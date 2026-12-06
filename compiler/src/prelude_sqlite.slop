@@ -1,10 +1,11 @@
 // What a program using SQLite gets on top of prelude_sql.slop.
-extern "sloppy_sqlite.h" {
+extern "sloppy_sqlite.h" checked {
   fn sl_db_open(path: string, statementMs: int, lockMs: int, wal: bool): Db?
   fn sl_db_open_error(): string
   fn sl_db_user_version(db: Db): int
   fn sl_db_lock_timeout(db: Db, ms: int)
   fn sl_db_json_quote(text: string): string
+  fn sl_db_run_rows(db: Db, id: int, text: string, columns: string, params: int, kinds: string): DbRows? // for an insert's list of rows
 }
 
 // The file is created if missing. Foreign keys are enforced. `lockTimeout` is how long to wait on a database another connection is writing to,

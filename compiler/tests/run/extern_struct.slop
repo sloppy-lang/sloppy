@@ -1,0 +1,82 @@
+// A C struct in an `extern` block is a record here, copied a field at a time each way: by value, returned, behind a pointer, as an `out` and
+// as an `inout`, with structs and arrays of numbers in it, and on the pool. The block is `checked`, so each field is compared with the header.
+link "support/extern_struct.c"
+link "m"
+
+extern "support/extern_struct.h" checked {
+  type Vec = struct { x: f32, y: f32 }
+  // C's has an `owner` too, which this doesn't name, so it's NULL going in and dropped coming back.
+  type Box = struct {
+    min: Vec
+    max: Vec
+    layer: cint
+    hidden: bool
+  }
+  // A number type the header names is a field's type as it's a parameter's.
+  type Start = int "span_start"
+  type Span = struct "struct span" { from: Start, width: cushort, step: cschar }
+  type Grid = struct { m: f32[4], rows: cint[2], big: culong[2], scale: float }
+  fn vec_add(a: Vec, b: Vec): Vec
+  fn vec_length(v: pointer Vec): f32
+  fn box_around(center: Vec, half: f32): Box
+  fn box_owned(box: Box): bool
+  fn box_area(box: pointer Box): f32
+  fn box_grow(box: inout Box, by: f32): cint
+  fn span_read(span: out Span)
+  fn span_twice(s: Span): Span
+  fn span_split(s: pointer Span, first: out Span, second: out Span): cint
+  fn grid_scaled(g: Grid, by: float): Grid
+  fn grid_sum(g: pointer Grid): float
+  blocking fn vec_slow(a: Vec, ms: cint): Vec
+  blocking fn box_slow_grow(box: inout Box, ms: cint, center: out Vec): cint
+}
+
+// Outside an `extern` block, `struct` is a name like any other.
+fn struct(struct: int): int {
+  return struct + 1
+}
+
+fn shown(b: Box): string {
+  return "${b.min.x},${b.min.y} to ${b.max.x},${b.max.y} on ${b.layer}${if b.hidden { ", hidden" } else { "" }}"
+}
+
+fn main() {
+  print("${struct(1)}") // expect: 2
+
+  // It's a record: made with its fields, read by them, compared and copied like one.
+  let a = Vec { x: 3.0, y: 4.0 }
+  let sum = vec_add(a, Vec { x: 1.0, y: 1.0 })
+  print("${sum.x} ${sum.y} ${vec_length(a)} ${sum == Vec { x: 4.0, y: 5.0 }}") // expect: 4.0 5.0 5.0 true
+
+  // A struct in a struct, and a field C has that this doesn't name.
+  let box = box_around(a, 1.0)
+  print(shown(box)) // expect: 2.0,3.0 to 4.0,5.0 on 2, hidden
+  print("${box_owned(box)} ${box_area(box)}") // expect: false 4.0
+
+  // An `inout` is copied in and back, and the one passed is as it was.
+  let (layer, grown) = box_grow(box, 0.5)
+  print("${layer}: ${shown(grown)}") // expect: 3: 1.5,2.5 to 4.5,5.5 on 3
+  print(shown(box with { layer: 9 })) // expect: 2.0,3.0 to 4.0,5.0 on 9, hidden
+
+  // C's own number types in fields, in a struct C calls something else, as an `out`.
+  let span = span_read()
+  print("${span.from} ${span.width} ${span.step}") // expect: 1099511627776 65535 -3
+  let twice = span_twice(Span { from: 5, width: 300, step: -4 })
+  print("${twice.from} ${twice.width} ${twice.step}") // expect: 10 600 -8
+  let (parts, first, second) = span_split(Span { from: 10, width: 7, step: 1 })
+  print("${parts}: ${first.from}+${first.width}, ${second.from}+${second.width}") // expect: 2: 10+3, 13+4
+
+  // An array of numbers is a list of exactly that many.
+  let grid = Grid { m: [1.0, 2.0, 3.0, 4.0], rows: [10, 20], big: [1, 2], scale: 0.5 }
+  let scaled = grid_scaled(grid, 2.0)
+  print("${scaled.m} ${scaled.rows} ${scaled.big} ${scaled.scale} ${grid_sum(scaled)}") // expect: [2.0, 4.0, 6.0, 8.0] [20, 40] [1, 2] 1.0 83.0
+
+  // On the pool, the struct is on this task's stack while another task runs.
+  scope s {
+    s.spawn(() => print("meanwhile")) // expect: meanwhile
+    let turned = vec_slow(a, 10)
+    print("${turned.x} ${turned.y}") // expect: 4.0 3.0
+    let (slowLayer, slowBox, center) = box_slow_grow(box, 5)
+    print("${slowLayer}: ${shown(slowBox)} around ${center.x},${center.y}") // expect: 3: 1.0,2.0 to 5.0,6.0 on 3 around 3.0,4.0
+  }
+}

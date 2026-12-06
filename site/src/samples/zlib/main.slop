@@ -1,0 +1,32 @@
+link "pkg:zlib"
+
+extern "zlib.h" checked {
+  const Z_OK: cint
+  fn compressBound(sourceLength: culong): culong
+  fn compress2(into: pointer MutBytes, used: inout culong = lengthOf into, source: pointer Bytes, sourceLength: culong = lengthOf source, level: cint): cint
+  fn uncompress(into: pointer MutBytes, used: inout culong = lengthOf into, source: pointer Bytes, sourceLength: culong = lengthOf source): cint
+}
+
+fn compress(data: Bytes, level: int = 6): Result<Bytes, Error> {
+  let room = MutBytes.zeroed(compressBound(data.length))
+  let (status, used) = compress2(room, data, level)
+  if status != Z_OK { return Err(Error("zlib couldn't compress that: ${status}")) }
+  room.truncate(used)
+  return Ok(room.freeze())
+}
+
+fn decompress(data: Bytes, size: int): Result<Bytes, Error> {
+  let room = MutBytes.zeroed(size)
+  let (status, used) = uncompress(room, data)
+  if status != Z_OK { return Err(Error("zlib couldn't read that: ${status}")) }
+  room.truncate(used)
+  return Ok(room.freeze())
+}
+
+fn main(): Result<void, Error> {
+  let text = "Emma, Dune, Middlemarch. ".repeat(40)
+  let small = try compress(text.toBytes())
+  let back = try decompress(small, text.length)
+  print("${text.length} bytes as ${small.length}, and ${back.length} back")
+  return Ok()
+}

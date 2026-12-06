@@ -12,7 +12,7 @@ pub type __Sent = {
 
 pub let __AROUND: TaskLocal<fn(string, string, string, int, mutable fn(string): __Sent)> = TaskLocal { name: "fetch.around" }
 
-extern "fetch.h" {
+extern "fetch.h" checked {
   fn sl_fetch_method(call: FetchCall): string
 }
 

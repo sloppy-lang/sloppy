@@ -1,0 +1,29 @@
+extern "time.h" checked {
+  const CLOCK_REALTIME: cint
+  type Clock = int "clockid_t"
+  type Time = int "time_t"
+  type Timespec = struct "struct timespec" { tv_sec: Time, tv_nsec: clong }
+  fn clock_gettime(clock: Clock, now: out Timespec): cint
+  fn nanosleep(wanted: pointer Timespec, left: out Timespec): cint
+}
+
+extern "sys/stat.h" checked {
+  type Size = int "off_t"
+  type Mode = int "mode_t"
+  type Stat = struct "struct stat" {
+    st_size: Size
+    st_mode: Mode
+    st_mtim: Timespec // Linux's name for it, which macOS calls `st_mtimespec`
+  }
+  fn stat(path: string, into: out Stat): cint
+}
+
+fn main() {
+  let (_, left) = nanosleep(Timespec { tv_sec: 0, tv_nsec: 2_000_000 })
+  let (_, now) = clock_gettime(CLOCK_REALTIME)
+  let (found, usr) = stat("/usr")
+  if found == 0 {
+    let days = (now.tv_sec - usr.st_mtim.tv_sec) / 86400
+    print("${left.tv_nsec} left to sleep, and /usr is ${usr.st_size} bytes, changed ${days} days ago")
+  }
+}

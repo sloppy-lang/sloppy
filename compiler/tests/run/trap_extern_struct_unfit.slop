@@ -1,0 +1,16 @@
+// A field that's one of C's own number types is held to it like a parameter is: a number that doesn't fit panics where the struct is passed.
+link "support/extern_struct.c"
+link "m"
+
+extern "support/extern_struct.h" {
+  type Span = struct "struct span" { from: clong, width: cushort, step: cschar }
+  fn span_twice(s: Span): Span
+}
+
+fn main() {
+  print("${span_twice(Span { from: 1, width: 2, step: 3 }).width}") // expect: 4
+  let wide = Span { from: 1, width: 65536, step: 3 }
+  print("${span_twice(wide).width}") // expect-stderr: trap_extern_struct_unfit.slop:13: panic: 65536 doesn't fit `width` of the `Span` given to `span_twice`, which is a C `unsigned short`
+  print("not reached")
+}
+// expect-exit: 101

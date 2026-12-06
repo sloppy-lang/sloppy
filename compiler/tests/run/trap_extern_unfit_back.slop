@@ -1,0 +1,14 @@
+// What C returns as an unsigned number of 64 bits can be more than an `int` holds, and then it panics.
+link "support/extern_out.c"
+
+extern "support/extern_out.h" {
+  fn out_huge(): culong
+  fn out_count(text: string, n: csize = lengthOf text): csize
+}
+
+fn main() {
+  print("${out_count("fits")}") // expect: 4
+  print("${out_huge()}") // expect-stderr: trap_extern_unfit_back.slop:11: panic: 18446744073709551615 doesn't fit an `int`, and `out_huge` returned it as a C `unsigned long`
+  print("not reached")
+}
+// expect-exit: 101

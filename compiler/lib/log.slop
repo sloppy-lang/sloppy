@@ -11,8 +11,8 @@ import std/tasks { TaskLocal }
 import std/env
 import std/io { stderr }
 
-extern "sl_log.h" {
-  type Held
+extern "sl_log.h" checked {
+  type Held = "void *"
   fn sl_log_enabled(logger: string, level: int): bool
   fn sl_log_rule(logger: string): int
   fn sl_log_rules(rules: string)
@@ -29,7 +29,7 @@ extern "sl_log.h" {
   fn sl_log_file_write(file: int, line: string)
   blocking fn sl_log_wait(file: int) // waits up to 2 s for a writer to catch up
   fn sl_log_ending(): bool
-  fn sl_colors_for(fd: int): bool
+  fn sl_colors_for(fd: cint): bool
 }
 
 // How much something matters, from least to most. `Off` is for a rule or sink that takes none of it.

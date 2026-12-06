@@ -1,0 +1,26 @@
+extern "math.h" checked {
+  fn frexp(x: float, exponent: out cint): float
+}
+
+extern "stdlib.h" checked {
+  const RAND_MAX: cint
+  fn realpath(path: string, into: string?): string? frees free
+  fn free(text: string?)
+}
+
+extern "unistd.h" checked {
+  fn readlink(path: string, into: pointer MutBytes, size: csize = lengthOf into): cssize
+}
+
+fn main() {
+  let (fraction, exponent) = frexp(48.0)
+  print("${fraction} times 2 to the ${exponent}, and at most ${RAND_MAX}")
+  print(realpath("/usr/../usr", None) ?? "no such path")
+
+  let target = MutBytes.zeroed(4096)
+  let written = readlink("/proc/self/exe", target)
+  if written >= 0 {
+    target.truncate(written)
+    print("${target.length} bytes of a path")
+  }
+}

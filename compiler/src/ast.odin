@@ -23,6 +23,7 @@ Type_Name :: struct {
 
 Type_Optional :: struct {
 	inner: ^Type_Expr,
+	c_out: bool, // what an `out` in an `extern` block comes back as: `T?` for what C may leave NULL, and `T` itself for a struct
 }
 
 Type_Union :: struct {
@@ -127,6 +128,10 @@ Type_Decl :: struct {
 	rule_message: string, // and what it says, for a client to show. Plain text, so it can't show the value
 	is_generated: bool, // for a query's rows: nobody wrote it, and nobody can write its name
 	drops:      Token, // `type Conn drops conn_close` in an `extern` block: the C function that closes one, on its last release
+	c_spelling: string, // `type Tj = "tjhandle"` in an `extern` block: what the type is called in C, when it isn't `Tj *`
+	c_number:   string, // `type Off = int "off_t"` in an `extern` block: a whole number that's an `int` here, and what C calls it
+	c_header:   string, // and the header that has it
+	c_struct:   ^Extern_Struct, // `type Size = struct { width: f32, height: f32 }` in an `extern` block: a record here, and C's own struct there
 	database:   string, // the engine, when this is the type of a database named by its `schema`
 	derived:    ^Derived_Decl, // `view T { ... }` or `changes T { ... }`
 }
@@ -197,7 +202,66 @@ Fn_Decl :: struct {
 	value_loops: []Value_Loop, // each `inline for` over a value and not a type's fields, in the order they're written
 	not_asked:   bool, // what a build would call for a `Value_Loop`, which didn't check: whatever's wrong is said at the loop itself
 	c_name:   string, // an `extern`'s name in C, if it has since been renamed here
+	c_sig:    ^Extern_Sig, // what an `extern` is in C, when its declaration says more than its own parameters and result do
 	shown_as: string, // what a message calls it, when its name is one nobody wrote, as a step's is
+}
+
+// A struct of C's that's a record here, copied a field at a time each way. `Type_Decl.fields` has the fields as the program sees them,
+// and this has what each is in C, in the same order.
+Extern_Struct :: struct {
+	c_name:  string, // what C calls it: its own name, or what the declaration says, as `struct timespec`
+	fields:  []Extern_Field,
+	checked: bool, // its block is `checked`, so the C compiler compares each field with the header
+	header:  string,
+}
+
+Extern_Field :: struct {
+	c_type: string, // `long` for a `clong`, or nothing for a type that's the same in both
+	count:  int, // `m: f32[16]`: how many it's an array of, which is a list here. 0 for a field that isn't one
+	count_pos: Pos,
+	count_end: int,
+}
+
+// How a parameter of a C function is passed, when it isn't simply passed.
+Extern_Param_Kind :: enum {
+	Plain,
+	Out, // `width: out cint`: room on the stack that C fills, which comes back in the result
+	Inout, // `size: inout culong`: passed, and what C left there comes back
+	Length, // `size: csize = lengthOf data`: the length of another parameter, which the caller doesn't pass
+}
+
+Extern_Param :: struct {
+	name:      string,
+	pos:       Pos,
+	end:       int,
+	kind:      Extern_Param_Kind,
+	type:      ^Type_Expr, // as the program sees it, so `int` for a `cint`
+	c_type:    string, // `unsigned long` for a `culong`, or nothing for a type that's the same in both
+	pointer:   bool, // `pointer Bytes` or `pointer MutBytes`: the address of the bytes alone
+	length_of: Token, // `= lengthOf data`: the parameter it's the length of. An `inout` can start as one too
+	arg:       int, // which of the function's own parameters it is, or -1 for one the caller doesn't pass
+	frees:     Token, // `message: out string frees sqlite3_free`: the C function that frees the string C left there, once it's copied
+	frees_ok:  bool, // the checker found a string there to free, and then what frees it
+	frees_fn:  ^Fn_Info,
+	// Filled in by the checker.
+	resolved:  ^Type,
+	source:    int, // which of these `length_of` names
+}
+
+// A C function as its header has it: every parameter C takes, where `Fn_Decl.args` has only what a caller passes, and what comes back
+// from C itself, where `Fn_Decl.ret` is a tuple of that and each `out`. A declaration that uses none of this has none.
+Extern_Sig :: struct {
+	params:   []Extern_Param,
+	ret:      ^Type_Expr, // nil for nothing
+	ret_c_type: string,
+	ret_resolved: ^Type,
+	frees:    Token, // `: string frees sqlite3_free`: the C function that frees what came back, once it's copied
+	frees_ok: bool,
+	frees_fn: ^Fn_Info,
+	checked:  bool, // its block is `checked`, so the C compiler compares it with the header
+	is_const: bool, // `const NAME: T`: read, not called
+	header:   string,
+	runtime:  bool, // a library's that takes the runtime's own strings
 }
 
 Interface_Decl :: struct {
@@ -242,6 +306,7 @@ Const_Decl :: struct {
 	is_test: bool,
 	type:  ^Type_Expr,
 	value: ^Expr,
+	extern_const: ^Fn_Decl, // `const NAME: T` in an `extern` block: C's `NAME`, read where it's used and not kept
 }
 
 Import_Name :: struct {

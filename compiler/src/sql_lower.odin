@@ -193,6 +193,8 @@ scan_for_sql :: proc(root: ^Source_File) {
 		sqlite := engine == "sqlite"
 		text, _ := strings.replace_all(PRELUDE_ENGINE, "ENGINE_LINK", sqlite ? "pkg:sqlite3" : "pkg:libpq", context.temp_allocator)
 		text, _ = strings.replace_all(text, "ENGINE_HEADER", sqlite ? "sloppy_sqlite.h" : "sloppy_pg.h", context.temp_allocator)
+		text, _ = strings.replace_all(text, "ENGINE_DB", sqlite ? "SlSqliteDb" : "SlPgDb", context.temp_allocator)
+		text, _ = strings.replace_all(text, "ENGINE_ROWS", sqlite ? "SlSqliteRows" : "SlPgRows", context.temp_allocator)
 		// Each engine's C has its own names, so a program can have both.
 		text, _ = strings.replace_all(strings.concatenate({text, sqlite ? PRELUDE_SQLITE : PRELUDE_PG, traced ? PRELUDE_ENGINE_OTEL : ""}, context.temp_allocator), "sl_db_", engine_c_prefix(engine))
 		text, _ = strings.replace_all(text, "ENGINE_SYSTEM", sqlite ? "sqlite" : "postgresql")

@@ -14,7 +14,7 @@
 // A prompt writes to stderr, so stdout can go to a file. Where stdin isn't a terminal, each prompt reads a plain line instead.
 import std/io { stderr, stdin, stdout }
 
-extern "sl_term.h" {
+extern "sl_term.h" checked {
   fn sl_term_is_terminal(fd: int): bool
   fn sl_term_colors(fd: int): bool
   fn sl_term_size(): int

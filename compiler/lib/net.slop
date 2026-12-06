@@ -45,8 +45,8 @@
 import std/env
 import std/fs
 
-extern "sl_net.h" {
-  type Socket drops sl_net_free
+extern "sl_net.h" checked {
+  type Socket = "SlNet *" drops sl_net_free
   fn sl_net_free(s: Socket)
   fn sl_net_connect(host: string, port: int, ns: int): Socket
   fn sl_net_connect_unix(path: string, abstract: bool): Socket
@@ -69,7 +69,7 @@ extern "sl_net.h" {
   fn sl_net_from_port(s: Socket): int
   fn sl_net_tls_config(file: string): int
   fn sl_net_start_tls(s: Socket, config: int, host: string): bool
-  type Half drops sl_net_half_free // either half of a split connection, which C keeps safe from any thread, so the compiler lets a task capture one
+  type Half = "SlNet *" drops sl_net_half_free // either half of a split connection, which C keeps safe from any thread, so the compiler lets a task capture one
   fn sl_net_half_free(h: Half)
   fn sl_net_split(s: Socket): Half?
   fn sl_net_split_writer(reader: Half): Half

@@ -5,7 +5,7 @@
 //
 //   if pgparse.isReadOnlySelect(text) { ... }
 
-extern "sl_pgparse.h" {
+extern "sl_pgparse.h" checked {
   fn sl_pgparse_parses(sql: string): bool
   fn sl_pgparse_is_read_only_select(sql: string): bool
   fn sl_pgparse_tree(sql: string): string

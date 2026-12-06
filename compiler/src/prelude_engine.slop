@@ -2,9 +2,9 @@
 // call. The compiler names the C functions after the engine, as `sl_pg_run` and `sl_sqlite_run`, so a program can use both.
 link "ENGINE_LINK"
 
-extern "ENGINE_HEADER" {
-  pub type Db drops sl_db_close // an open database connection, closed once nothing holds it, or earlier by `close`
-  type DbRows
+extern "ENGINE_HEADER" checked {
+  pub type Db = "ENGINE_DB *" drops sl_db_close // an open database connection, closed once nothing holds it, or earlier by `close`
+  type DbRows = "ENGINE_ROWS *"
   fn sl_db_close(db: Db)
   fn sl_db_error_state(db: Db): string
   fn sl_db_error_message(db: Db): string
@@ -38,7 +38,6 @@ extern "ENGINE_HEADER" {
   fn sl_db_cell_null(db: Db)
   fn sl_db_rows_end(db: Db)
   fn sl_db_rows_done(db: Db)
-  fn sl_db_run_rows(db: Db, id: int, text: string, columns: string, params: int, kinds: string): DbRows? // SQLite's, for an insert's list of rows
 }
 
 pub fn Db.close(self) { sl_db_close(self) } // closes the connection now rather than once nothing holds it; it can't be used after

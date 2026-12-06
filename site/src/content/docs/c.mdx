@@ -4,7 +4,7 @@ group: Language
 order: 13
 ---
 
-A program compiles to C, so calling C takes only a declaration. An `extern` block names a header and declares what's in it. Nothing checks that the declarations are right.
+A program compiles to C, so calling C takes only a declaration. An `extern` block names a header and declares what's in it. A declaration is trusted, unless its block is [`checked`](#checking-against-the-header).
 
 ## What a header has
 
@@ -80,13 +80,17 @@ another task ran meanwhile
 7
 ```
 
-A `type` in an `extern` block is a pointer the program can hold and pass back, but can't look inside. A struct's fields or a callback need a small C helper.
+A `type` in an `extern` block is a pointer the program can hold and pass back, but can't look inside. A struct that's passed whole is declared with its fields, as [Structs](#structs) has it. A callback needs a small C helper.
+
+C calls it `Tally *`. Where it has another name, as a `typedef void *tjhandle` has, the declaration says so: `type Tj = "tjhandle"`.
 
 ## Closing what C returns
 
 `type Tally drops tally_close` calls `tally_close` when the last reference to a `Tally` is dropped. `lent` never closes its tally, and none is open afterwards. Calling `tally_close` by hand closes it at once, and only once.
 
 A function that returns a `Tally` is assumed to return a new one, owned by the program. One that returns a pointer it still owns mustn't be declared that way.
+
+What drops it returns nothing, or a number that's ignored, as the `int` of `fclose` and `sqlite3_close` is. Called by hand it gives the number back, and 0 for one that's closed already.
 
 Without `drops`, close it yourself with a `defer`.
 
@@ -96,9 +100,191 @@ A C function that sleeps or reads blocks every task on its thread. `blocking fn`
 
 It runs on another thread, so it can't rely on a thread-local that an earlier call set.
 
+## Results through pointers
+
+C has one return value, so a function with more to give writes it through a pointer. This program has no C of its own:
+
+```slop from results/main.slop
+extern "math.h" checked {
+  fn frexp(x: float, exponent: out cint): float
+}
+
+extern "stdlib.h" checked {
+  const RAND_MAX: cint
+  fn realpath(path: string, into: string?): string? frees free
+  fn free(text: string?)
+}
+
+extern "unistd.h" checked {
+  fn readlink(path: string, into: pointer MutBytes, size: csize = lengthOf into): cssize
+}
+```
+
+```slop from results/main.slop
+fn main() {
+  let (fraction, exponent) = frexp(48.0)
+  print("${fraction} times 2 to the ${exponent}, and at most ${RAND_MAX}")
+  print(realpath("/usr/../usr", None) ?? "no such path")
+
+  let target = MutBytes.zeroed(4096)
+  let written = readlink("/proc/self/exe", target)
+  if written >= 0 {
+    target.truncate(written)
+    print("${target.length} bytes of a path")
+  }
+}
+```
+
+On Linux, `sloppy run .` printed:
+
+```text
+0.75 times 2 to the 6, and at most 2147483647
+/usr
+87 bytes of a path
+```
+
+- **`out`** is a parameter the caller doesn't pass. The call makes room for it, passes its address, and gives back what C returned and each `out`, in order: one value, or a tuple of up to eight. It's a number, a `bool`, a `string`, a struct or an opaque type. An opaque type comes back as `T?`, as C may leave it NULL, and it's closed by its `drops` like one that was returned. A `string` is a pointer C leaves to a string of its own, through a `const char **`. It's copied, and it comes back as `string?` too. One C made for the caller, through a `char **`, says what frees it: `message: out string frees sqlite3_free`.
+- **`inout`** is a number or a struct that's passed and comes back, as the room in a buffer and how much of it was used.
+- **`const`** is a name the header gives a value: a `#define`, an `enum`'s member or a variable. It's a number, a `bool` or a `string`. C's name is written where it's used, so a variable is read each time, and nothing can assign to it.
+- **`frees`** after a `string` or a `string?` names the C function that frees what came back, once it's copied. `realpath` allocates its answer when it's given nowhere to put it, which is the `None`. What frees is declared in an `extern` block too, as taking the string, which is how `free` is here.
+
+## C's own number types
+
+`cint` in the block above is C's `int`. A header's types depend on the machine, so a block can name them as the header does:
+
+| Here | In C |
+|---|---|
+| `cchar`, `cschar`, `cuchar` | `char`, `signed char`, `unsigned char` |
+| `cshort`, `cushort` | `short`, `unsigned short` |
+| `cint`, `cuint` | `int`, `unsigned int` |
+| `clong`, `culong` | `long`, `unsigned long` |
+| `clonglong`, `culonglong` | `long long`, `unsigned long long` |
+| `csize`, `cssize` | `size_t`, `ssize_t` |
+
+They're types only in an `extern` block, and each is an `int` to the program. An `int` that doesn't fit panics where it's passed, with the parameter's name. What comes back always fits, but for an unsigned type of 64 bits past what an `int` holds, which panics too: declare that one `u64` to keep it.
+
+C's `char` is signed on some machines and unsigned on others, as it is on Linux for ARM. So a `cchar` takes -128 to 127 on one and 0 to 255 on the other. For a small number, write `cschar` or `cuchar`, which are the same everywhere.
+
+A header has names of its own for numbers too, as `off_t`, `time_t` and `mode_t`, and which of C's types each is depends on the machine. `type Size = int "off_t"` in a block names one: `Size` is an `int` to the program, and C's `off_t` wherever the block has it. It's held to what `off_t` holds, each way, as `clong` is to a `long`, whatever its size and sign where the program is built. An `enum`'s type is named the same way, `type Color = int "enum color"`. A name that isn't a whole number in the header fails the build, at that line.
+
+## Buffers
+
+Plain `Bytes` is passed as an `SlBytes`, which only C written for it takes. Most of C takes a pointer and a length:
+
+- **`pointer Bytes`** passes the address of the bytes, for C to read.
+- **`= lengthOf data`** after a parameter passes how many bytes `data` has: a `string`, a `Bytes` or a `MutBytes`. The caller doesn't pass it. On an `inout` it's what goes in.
+- **`pointer MutBytes`** lends C room to write into. `MutBytes.zeroed(n)` makes that much first, and `truncate(n)` keeps what C says it wrote. C is trusted to write no more than there's room for.
+
+zlib takes the room it has in the same place it leaves how much it used:
+
+```slop from zlib/main.slop
+extern "zlib.h" checked {
+  const Z_OK: cint
+  fn compressBound(sourceLength: culong): culong
+  fn compress2(into: pointer MutBytes, used: inout culong = lengthOf into, source: pointer Bytes, sourceLength: culong = lengthOf source, level: cint): cint
+  fn uncompress(into: pointer MutBytes, used: inout culong = lengthOf into, source: pointer Bytes, sourceLength: culong = lengthOf source): cint
+}
+
+fn compress(data: Bytes, level: int = 6): Result<Bytes, Error> {
+  let room = MutBytes.zeroed(compressBound(data.length))
+  let (status, used) = compress2(room, data, level)
+  if status != Z_OK { return Err(Error("zlib couldn't compress that: ${status}")) }
+  room.truncate(used)
+  return Ok(room.freeze())
+}
+```
+
+A `blocking fn` can have all of these. The pool's thread fills each `out` and the buffer while the calling task waits. No other task can change the buffer meanwhile, as a `MutBytes` can't go from one task to another.
+
+## Structs
+
+A struct C passes whole is declared with the fields the program needs, and is a record here:
+
+```slop from structs/main.slop
+extern "time.h" checked {
+  const CLOCK_REALTIME: cint
+  type Clock = int "clockid_t"
+  type Time = int "time_t"
+  type Timespec = struct "struct timespec" { tv_sec: Time, tv_nsec: clong }
+  fn clock_gettime(clock: Clock, now: out Timespec): cint
+  fn nanosleep(wanted: pointer Timespec, left: out Timespec): cint
+}
+
+extern "sys/stat.h" checked {
+  type Size = int "off_t"
+  type Mode = int "mode_t"
+  type Stat = struct "struct stat" {
+    st_size: Size
+    st_mode: Mode
+    st_mtim: Timespec // Linux's name for it, which macOS calls `st_mtimespec`
+  }
+  fn stat(path: string, into: out Stat): cint
+}
+```
+
+```slop from structs/main.slop
+fn main() {
+  let (_, left) = nanosleep(Timespec { tv_sec: 0, tv_nsec: 2_000_000 })
+  let (_, now) = clock_gettime(CLOCK_REALTIME)
+  let (found, usr) = stat("/usr")
+  if found == 0 {
+    let days = (now.tv_sec - usr.st_mtim.tv_sec) / 86400
+    print("${left.tv_nsec} left to sleep, and /usr is ${usr.st_size} bytes, changed ${days} days ago")
+  }
+}
+```
+
+The program is the same on Linux and macOS but for `st_mtim`, which only Linux's `struct stat` has. An `off_t` is a `long` on one and a `long long` on the other, and `Size` is either.
+
+`type Vec = struct { x: f32, y: f32 }` is C's `Vec`. A string after `struct` is what C calls it where that's something else, as `struct timespec` is. The record is made, read, compared and copied like any other, and nothing of C's is kept in it. It's copied into C's struct a field at a time where it's passed, and out of it where it comes back.
+
+- **A field** is named as C names it. It's a number, a `bool`, another such struct, or an array of numbers, written `m: f32[16]`, which is a `List<f32>` of exactly that many. A list of another length panics where the struct is passed. One of C's own number types is held to it as a parameter is.
+- **A field C has and the declaration doesn't** is zero going in and dropped coming back. `struct stat` has more than three fields, and this program reads three. So the layout is never guessed: the header has it.
+- **By value** is a plain parameter, `fn area(size: Size): f32`, and a plain result.
+- **`pointer Stat`** passes the address of a copy, for C to read. What C writes there is lost.
+- **`out`** is a struct C fills, which comes back as it is, not as `T?`. **`inout`** is copied in and back.
+
+What a struct can't have is a pointer, a string among them, as nothing says who frees what it points at. Nor is there a union or a bitfield, a field C declares `const`, or a struct inside itself. A struct C keeps a pointer to after the call is an opaque type, and so is one C owns and returns a pointer to. Those need a small C helper.
+
+## Checking against the header
+
+`extern "zlib.h" checked { ... }` has the C compiler compare each function, constant and struct in the block with the header. One that differs fails the build at its own line. With `fn strlen(text: string): int` in a checked block, where C has a `size_t`:
+
+```text
+main.slop:2:16: error: static assertion failed due to requirement '__builtin_types_compatible_p(unsigned long, long)': `strlen` doesn't return what string.h has it return. This `extern` makes it return `int64_t`, and the next error says what the header has. Write C's own types where they differ, as `csize` for a `size_t`.
+main.slop:2:317: error: controlling expression type 'sl_extern_returned' (aka 'unsigned long') not compatible with any generic association type
+```
+
+That's clang. The second error is the C compiler saying what the header has, in its own words, and gcc's are `'_Generic' selector of type 'long unsigned int' is not compatible with any association`. A check adds nothing to the program.
+
+What a function returns is compared exactly, and so is a constant. So an `int` here, which is C's `int64_t`, doesn't pass for a `long` on every machine, and `clong` does. A `string` passes for `char *` and `const char *`, and an opaque type for `T *` and `const T *`.
+
+C can't be asked for the type of one parameter, so the parameters are compared through a call. The C compiler is given a call of the function with what a call from here passes, and whatever it would convert with something lost is an error. With `fn write(to: cint, data: pointer Bytes, size: cint = lengthOf data): cssize`, where C has a `size_t`:
+
+```text
+main.slop:2:27: error: implicit conversion changes signedness: 'int' to 'size_t' (aka 'unsigned long') [-Werror,-Wsign-conversion]
+```
+
+- **A number** passes where every value of its type reaches C as it is. So `cint` passes for a `long`, and `clong` doesn't pass for an `int`, nor `cint` for an `unsigned int`.
+- **A `string`** passes for a pointer to `char`, `unsigned char` or `void`, `const` or not.
+- **`pointer Bytes`** passes for the same, but only `const`. C that takes a plain `char *` may write there, and a `Bytes` can't change. What C writes into is `pointer MutBytes`, which passes for either.
+- **An `out` or an `inout`** passes for a pointer to its own type, of the same sign.
+- **An opaque type** passes for `T *`, `const T *` and a pointer to `void`.
+
+As it's a call that's compared, a function can be a macro that takes arguments, as `WEXITSTATUS` is. It can take `...` too, as `open` and `printf` do: declare the parameters before the `...`, and those are what a call passes.
+
+A struct in the block has each of its fields compared too: that the header's struct has one of that name, and of exactly that type. A field that isn't there is the C compiler's own error, at the field's line.
+
+The standard library's own blocks are `checked`, for the functions a program calls.
+
 ## What nobody checks
 
-A declaration is trusted. One that's badly wrong fails when the C is compiled, with the C compiler's message, not this one's. One that's nearly right, an `i32` where C has a `long`, compiles and does the wrong thing.
+Outside a `checked` block a declaration is trusted. One that's badly wrong fails when the C is compiled, with the C compiler's message, not this one's. One that's nearly right, an `i32` where C has a `long`, compiles and does the wrong thing.
+
+Two things are held to the header in any block, as C reaches them through memory and not by value:
+
+- **An `out` or an `inout`** of the wrong C type never compiles, as C would write past the end of it. For an `out string`, C's parameter has to be a `const char **`, or a `char **` where `frees` follows.
+- **A struct's field** never compiles if the header's struct has none of that name. Nor does one that's another size or another kind of number there, an array of another length, or a struct of another type. A field that's another type of the same size and sign, as `int` for a `long` where both have 64 bits, is copied right, as it's assigned by name.
 
 What C does with memory is C's. The compiler can't see a pointer C frees while the program holds it, or a string C keeps after the call.
 

@@ -10,6 +10,14 @@
 #include <stdint.h>
 #include <string.h>
 
+/* A program's C is compiled without `-w`, which would also silence the warnings its `extern` checks make errors with a `#pragma` of their own. So the
+ * warnings are turned off here, for all that follows. gcc has no one name for them all, and what it still warns of is shown only if the build fails. */
+#ifdef __clang__
+#pragma clang diagnostic ignored "-Weverything"
+#else
+#pragma GCC diagnostic ignored "-Wattributes"
+#endif
+
 #define SL_UNLIKELY(x) __builtin_expect(!!(x), 0)
 
 /*
@@ -498,11 +506,16 @@ SlString *sl_bytes_slice(const SlString *s, int64_t from, int64_t to);
 SlString *sl_bytes_of(const int64_t *values, int64_t count);
 __attribute__((cold)) void sl_byte_unfit(const char *where, int64_t value);
 __attribute__((cold)) void sl_bytes_index_unfit(const char *where, int64_t at, int64_t len);
+/* A number that doesn't fit where an `extern` declaration says it goes: an `int` into one of C's number types, and one of those back into an `int`. */
+__attribute__((cold)) void sl_c_unfit(const char *where, int64_t value, const char *what);
+__attribute__((cold)) void sl_c_unfit_back(const char *where, uint64_t value, const char *what);
 
 /* `MutBytes`: a string's object that changes in place, with how much room its bytes have in the word after it. There's a byte more than that, for the 0
  * that every string has after its bytes, which `freeze` puts there. */
 static inline int64_t *sl_mutbytes_room(SlString *b) { return (int64_t *)(b + 1); }
 SlString *sl_mutbytes_of(const char *bytes, int64_t len); /* a new one, holding a copy of these */
+SlString *sl_mutbytes_zeroed(int64_t len); /* a new one, of that many zeros */
+void sl_mutbytes_truncate(SlString *b, int64_t len); /* keeps the first `len`, or panics if it holds fewer */
 bool sl_mutbytes_reserve(SlString *b, int64_t more); /* room for `more` past what it holds, or a panic that says why not, and false */
 SlString *sl_mutbytes_freeze(SlString *b); /* takes it, and is the same object if nothing else held it */
 

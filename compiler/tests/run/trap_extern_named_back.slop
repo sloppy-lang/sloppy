@@ -1,0 +1,17 @@
+// A number type the header names is held to what C's type holds, whatever that is here: an unsigned one of 64 bits can be more than an `int`.
+link "support/extern_out.c"
+
+extern "support/extern_out.h" {
+  type Offset = int "out_offset"
+  type Serial = int "out_serial"
+  fn out_seek(by: Offset, at: inout Offset): Offset
+  fn out_last(): Serial
+}
+
+fn main() {
+  let (at, left) = out_seek(2, 3)
+  print("${at} ${left}") // expect: 5 5
+  print("${out_last()}") // expect-stderr: trap_extern_named_back.slop:14: panic: 18446744073709551615 doesn't fit an `int`, and `out_last` returned it as a C `out_serial`
+  print("not reached")
+}
+// expect-exit: 101

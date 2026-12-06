@@ -1,0 +1,18 @@
+// An `int` that one of C's own number types can't hold panics where it's passed. C would have taken the low bits of it without a word.
+link "support/extern_out.c"
+
+extern "support/extern_out.h" {
+  type Handle = "out_handle" drops out_close
+  fn out_open(n: cint): Handle
+  fn out_close(h: Handle): cint
+  fn out_value(h: Handle): cint
+}
+
+fn main() {
+  print("${out_value(out_open(2147483647))}") // expect: 2147483647
+  print("${out_value(out_open(-2147483648))}") // expect: -2147483648
+  let big = 2147483648
+  print("${out_value(out_open(big))}") // expect-stderr: trap_extern_unfit.slop:15: panic: 2147483648 doesn't fit `n` of `out_open`, which is a C `int`
+  print("not reached")
+}
+// expect-exit: 101

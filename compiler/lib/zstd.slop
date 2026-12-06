@@ -9,7 +9,7 @@
 // left to the default, it's about a third of the size and compiles in a fraction of the time. A level from 5 to 22, or one computed at runtime, builds
 // all of it.
 
-extern "sl_zstd.h" {
+extern "sl_zstd.h" checked {
   fn sl_zstd_decompress(data: string, maxBytes: int): string?
   fn sl_zstd_too_large(): bool
   fn sl_zstd_error(): string
@@ -43,8 +43,8 @@ pub fn decompress(data: Bytes, maxBytes: int): Result<Bytes, Failure> {
 // files made once. A big one doesn't hold up other tasks.
 pub fn compress(data: Bytes, level: int = 3): Bytes { return Bytes(sl_zstd_enc_frame(__unchecked(data), levelChecked(level))) }
 
-extern "sl_zstd.h" {
-  type ZstdStream drops sl_zstd_enc_stream_free
+extern "sl_zstd.h" checked {
+  type ZstdStream = "SlZstdStream *" drops sl_zstd_enc_stream_free
   fn sl_zstd_enc_stream_new(level: int, window: int): ZstdStream
   fn sl_zstd_enc_stream_free(s: ZstdStream)
   fn sl_zstd_enc_stream_add(s: ZstdStream, data: string): string
@@ -80,8 +80,8 @@ pub fn Compressor.finish(self): Bytes {
   return Bytes(sl_zstd_enc_frame("", self.level))
 }
 
-extern "sl_zstd.h" {
-  type UnzstdState drops sl_unzstd_free
+extern "sl_zstd.h" checked {
+  type UnzstdState = "SlUnzstd *" drops sl_unzstd_free
   fn sl_unzstd_new(window: int): UnzstdState
   fn sl_unzstd_free(z: UnzstdState)
   fn sl_unzstd_feed(z: UnzstdState, data: string)

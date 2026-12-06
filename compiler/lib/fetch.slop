@@ -25,7 +25,7 @@ import std/url as urls
 import std/tasks { Atom, Cancel, catchPanic }
 import std/uuid { Uuid }
 
-extern "fetch.h" {
+extern "fetch.h" checked {
   type FetchCall drops sl_fetch_free
   fn sl_fetch_new(method: string, url: string): FetchCall
   fn sl_fetch_free(call: FetchCall)
@@ -1033,7 +1033,7 @@ pub fn closeIdle() { sl_fetch_close_idle() }
 //
 // The socket has the methods of `http`'s end: `recv()`, `recvWithin(d)`, `send(value)`, `ping()`, `close(code:, reason:)`, `closing()` and
 // `protocol`. The block runs on the task that asks, and its connection is its own. A status other than `101` is a `Declined`.
-extern "fetch.h" {
+extern "fetch.h" checked {
   fn sl_fetch_ws_open(call: FetchCall, tls: int, protocols: string, connectMs: int, totalMs: int, maxHead: int, maxMessage: int)
   fn sl_fetch_ws_take(call: FetchCall): int
   fn sl_fetch_ws_protocol(socket: int): string

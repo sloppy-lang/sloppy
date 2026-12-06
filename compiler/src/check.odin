@@ -489,25 +489,34 @@ settle_uses :: proc() {
 	clear(&c.key_uses)
 }
 
-// `type Conn drops conn_close`: a C function in the same `extern` block that takes one of them and returns nothing.
+// `type Conn drops conn_close`: a C function in the same `extern` block that takes one of them and returns nothing, or a number that's ignored
+// on the last release, as the `int` of `fclose` and `sqlite3_close` is. And `frees sqlite3_free`, which is found the same way.
 @(private = "file")
 check_drops :: proc(ast: ^File_AST) {
+	for d in ast.fns {
+		sig := d.c_sig
+		if sig == nil do continue
+		if sig.frees_ok do sig.frees_fn = what_frees(sig.frees)
+		for &x in sig.params do if x.frees_ok do x.frees_fn = what_frees(x.frees)
+	}
 	for d in ast.types {
+		if d.c_struct != nil do check_extern_struct(d, c.in_prelude ? c.prelude.types[d.name] : c.pkg.types[d.name])
 		if d.kind != .Foreign || d.drops.text == "" do continue
 		info := c.in_prelude ? c.prelude.types[d.name] : c.pkg.types[d.name]
 		if info == nil || info.type_decl != d do continue
 		name := d.drops.text
 		fns := c.in_prelude ? c.prelude.fns : c.pkg.fns
 		f, ok := fns[name]
-		help := fmt.tprintf("Declare it in an `extern` block as `fn %s(x: %s)`, as what closes one, and nothing else.", name, d.name)
+		help := fmt.tprintf("Declare it in an `extern` block as `fn %s(x: %s)`, as what closes one, and nothing else. It can return a number, as `fn %s(x: %s): cint`.", name, d.name, name, d.name)
 		if !ok || !f.decl.is_extern {
 			error(d.drops.pos, d.drops.end, fmt.tprintf("`%s` drops with `%s`, which isn't a C function here", d.name, name), help)
 			continue
 		}
 		takes := len(f.params) == 1 && prune(f.params[0].type).kind == .Named && prune(f.params[0].type).info == info
-		returns := f.decl.ret == nil
+		takes = takes && (f.decl.c_sig == nil || len(f.decl.c_sig.params) == 1 && f.decl.c_sig.params[0].kind == .Plain)
+		returns := f.decl.ret == nil || f.ret != nil && is_c_number(f.ret)
 		if !takes || !returns {
-			error(d.drops.pos, d.drops.end, fmt.tprintf("`%s` has to take one `%s` and return nothing to drop it", name, d.name), help)
+			error(d.drops.pos, d.drops.end, fmt.tprintf("`%s` has to take one `%s`, and return nothing or a number, to drop it", name, d.name), help)
 			continue
 		}
 		info.drops = f
@@ -1565,7 +1574,7 @@ is_extern_type :: proc(t: ^Type, returning: bool) -> bool {
 	case .Void:
 		return returning
 	case .Named:
-		if t.info.kind == .Foreign do return true
+		if t.info.kind == .Foreign || c_struct_of(t) != nil do return true
 		if t.info == option_info {
 			inner := prune(t.args[0])
 			return inner.kind == .Named && inner.info.kind == .Foreign || inner.kind == .Prim && inner.prim == .String
@@ -1586,18 +1595,266 @@ check_extern_signature :: proc(d: ^Fn_Decl, f: ^Fn_Info) {
 		if !keeps_length && t.kind == .Named && t.info == option_info do t = prune(t.args[0])
 		return t.kind == .Named && t.info == bytes_info
 	}
-	for a, i in d.args {
-		if a.default != nil do error(a.pos, a.end, "a C function's parameters can't have defaults")
-		if !is_extern_type(f.params[i].type, false) && !is_bytes(f.params[i].type, keeps_length) {
-			error(a.pos, a.end, fmt.tprintf("`%s` can't be passed to C", type_name(f.params[i].type)), help)
+	for a in d.args {
+		if a.default != nil do error(a.pos, a.end, "a C function's parameters can't have defaults", d.c_sig != nil ? "The one thing that can follow a `=` here is `lengthOf` and another parameter's name." : "")
+	}
+	// `fn lseek(fd: cint, at: Off, from: cint): Off` with `type Off = int "off_t"`: only here is `Off` known to be one of C's numbers, so a
+	// declaration the parser thought plain gets the signature it would have had.
+	if d.c_sig == nil {
+		named := d.ret != nil && named_c_number(d.ret) != ""
+		for a in d.args do named = named || a.type != nil && named_c_number(a.type) != ""
+		if named {
+			d.c_sig = new(Extern_Sig)
+			d.c_sig.ret = d.ret
+			d.c_sig.params = make([]Extern_Param, len(d.args))
+			for a, i in d.args do d.c_sig.params[i] = Extern_Param{name = a.name, pos = a.pos, end = a.end, type = a.type, arg = i}
 		}
 	}
-	if d.ret != nil {
-		ret := resolve_type(d.ret, nil, true)
+	sig := d.c_sig
+	seen := make(map[string]bool, context.temp_allocator)
+	if sig != nil {
+		for x in sig.params {
+			if x.name in seen do error(x.pos, x.end, fmt.tprintf("`%s` has two parameters called `%s`", d.shown_as != "" ? d.shown_as : d.name, x.name))
+			seen[x.name] = true
+		}
+	} else {
+		for a in d.args {
+			if a.name in seen do error(a.pos, a.end, fmt.tprintf("`%s` has two parameters called `%s`", d.name, a.name))
+			seen[a.name] = true
+		}
+	}
+	if sig == nil {
+		for a, i in d.args {
+			if !is_extern_type(f.params[i].type, false) && !is_bytes(f.params[i].type, keeps_length) {
+				error(a.pos, a.end, fmt.tprintf("`%s` can't be passed to C", type_name(f.params[i].type)), is_mut_bytes(f.params[i].type) ? MUT_BYTES_HELP : help)
+			}
+		}
+	} else {
+		sig.runtime = keeps_length || f.library == "prelude"
+		check_extern_params(f, sig, keeps_length, help)
+	}
+	ret_expr := sig != nil ? sig.ret : d.ret
+	if sig != nil && sig.ret_c_type == "" && ret_expr != nil do sig.ret_c_type = named_c_number(ret_expr)
+	if sig != nil && sig.is_const {
+		ret := resolve_type(ret_expr, nil, true)
+		sig.ret_resolved = ret
+		if r := prune(ret); !(r.kind == .Poison || r.kind == .Prim && r.prim != .Char && r.prim != .Decimal) {
+			error(d.pos, d.end, fmt.tprintf("a C constant is a number, a `bool` or a `string`, and `%s` is `%s`", d.c_name, type_name(ret)), "Read anything else through a function, in a small C helper if needed.")
+		}
+		return
+	}
+	if sig != nil && ret_expr == nil && sig.frees.text != "" {
+		error(sig.frees.pos, sig.frees.end, "`frees` goes after a `string` that C made for the caller")
+	}
+	if ret_expr != nil {
+		ret := resolve_type(ret_expr, nil, true)
+		if sig != nil {
+			sig.ret_resolved = ret
+			r := prune(ret)
+			if r.kind == .Named && r.info == option_info do r = prune(r.args[0])
+			if sig.frees.text != "" && !(r.kind == .Poison || r.kind == .Prim && r.prim == .String && !sig.runtime) {
+				error(sig.frees.pos, sig.frees.end, fmt.tprintf("`frees` goes after a `string` that C made for the caller, and `%s` returns `%s`", d.name, type_name(ret)), "A `string` or a `string?` is copied, and then freed with the function named. Anything else is freed by a function of its own, as an opaque type's `drops` is.")
+			} else if sig.frees.text != "" && r.kind != .Poison {
+				sig.frees_ok = true
+			}
+		}
 		if !is_extern_type(ret, true) && !is_bytes(ret, keeps_length) do error(d.ret.pos, d.ret.end, fmt.tprintf("`%s` can't come back from C", type_name(ret)), help)
 		// Such a library makes its strings itself, which on the pool would be on another thread, where the counts aren't atomic.
 		if r := prune(ret); d.is_blocking && keeps_length && !(r.kind == .Prim && r.prim != .String) {
 			error(d.ret.pos, d.ret.end, "a `blocking` function of a library that takes the runtime's strings can only return a number or a `bool`")
+		}
+	}
+}
+
+// `frees sqlite3_free`: a C function declared in an `extern` block here, that takes the string and returns nothing, or a number that's ignored.
+// Looked for once every function is declared, as `drops` is, since what frees can be declared after what it frees.
+@(private = "file")
+what_frees :: proc(named: Token) -> ^Fn_Info {
+	fns := c.in_prelude ? c.prelude.fns : c.pkg.fns
+	f, ok := fns[named.text]
+	help := fmt.tprintf("Declare it in an `extern` block as `fn %s(text: string)`, as what frees one.", named.text)
+	if !ok || !f.decl.is_extern {
+		error(named.pos, named.end, fmt.tprintf("`%s` frees the string, and it isn't a C function here", named.text), help)
+		return nil
+	}
+	takes := len(f.params) == 1 && (f.decl.c_sig == nil || len(f.decl.c_sig.params) == 1 && f.decl.c_sig.params[0].kind == .Plain && !f.decl.c_sig.params[0].pointer)
+	if takes {
+		t := prune(f.params[0].type)
+		if t.kind == .Named && t.info == option_info do t = prune(t.args[0])
+		takes = t.kind == .Prim && t.prim == .String
+	}
+	if !takes || !(f.decl.ret == nil || f.ret != nil && is_c_number(f.ret)) {
+		error(named.pos, named.end, fmt.tprintf("`%s` has to take one `string`, and return nothing or a number, to free one", named.text), help)
+		return nil
+	}
+	return f
+}
+
+// `type Off = int "off_t"`: what C calls the number a written type names, or nothing for any other type.
+named_c_number :: proc(te: ^Type_Expr) -> string {
+	if te == nil do return ""
+	name, is_name := te.v.(Type_Name)
+	if !is_name || len(name.args) > 0 || len(name.parts) > 2 do return ""
+	info: ^Named_Info
+	if len(name.parts) == 2 {
+		pkg := qualifier_in_scope(name.parts[0], te.pos, te.pos.offset + len(name.parts[0]), true)
+		if pkg == nil do return ""
+		info = pkg.types[name.parts[1]] or_else nil
+	} else {
+		if name.parts[0] in c.prims do return ""
+		info, _ = type_in_scope(name.parts[0], te.pos, te.pos.offset + len(name.parts[0]), true)
+	}
+	if info == nil || info.type_decl == nil do return ""
+	return info.type_decl.c_number
+}
+
+@(private = "file")
+MUT_BYTES_HELP :: "Write `pointer MutBytes` to lend C the room to write into. The program makes it the size wanted first, with `MutBytes.zeroed(n)`."
+
+@(private = "file")
+is_mut_bytes :: proc(t: ^Type) -> bool {
+	t := prune(t)
+	return t.kind == .Named && t.info.is_prelude && t.info.name == "MutBytes"
+}
+
+// A whole number or a float, which is what one of C's own number types can be converted to and from.
+is_c_number :: proc(t: ^Type) -> bool {
+	t := prune(t)
+	if t.kind != .Prim do return false
+	#partial switch t.prim {
+	case .Bool, .String, .Char, .Decimal: return false
+	}
+	return true
+}
+
+// The struct of C's a type is, or nil: one declared `type T = struct { ... }` in an `extern` block.
+c_struct_of :: proc(t: ^Type) -> ^Extern_Struct {
+	t := prune(t)
+	if t == nil || t.kind != .Named || t.info == nil || t.info.type_decl == nil do return nil
+	return t.info.type_decl.c_struct
+}
+
+// A C struct's fields are what can be copied with nothing to free and nothing to keep: numbers, `bool`s, other such structs, and arrays of numbers.
+@(private = "file")
+check_extern_struct :: proc(d: ^Type_Decl, info: ^Named_Info) {
+	if info == nil || info.type_decl != d do return
+	for f, i in info.fields {
+		if i >= len(d.fields) || i >= len(d.c_struct.fields) do break
+		at := d.fields[i]
+		if d.c_struct.fields[i].c_type == "" {
+			written := at.type
+			if list, is_name := written.v.(Type_Name); d.c_struct.fields[i].count_end > 0 && is_name && len(list.args) == 1 do written = list.args[0]
+			d.c_struct.fields[i].c_type = named_c_number(written)
+		}
+		in_c := d.c_struct.fields[i]
+		t := prune(f.type)
+		if t.kind == .Poison do continue
+		if in_c.count_end > 0 {
+			item := t.kind == .Named && len(t.args) == 1 ? prune(t.args[0]) : t
+			if item.kind == .Poison do continue
+			if !is_c_number(item) {
+				error(at.pos, in_c.count_end, fmt.tprintf("an array in a C struct is of numbers, and `%s` is of `%s`", at.name, type_name(item)), "Anything else needs a small C helper.")
+			} else if in_c.count < 1 {
+				error(in_c.count_pos, in_c.count_end, fmt.tprintf("`%s` is an array of %d, and C has none that short", at.name, in_c.count))
+			}
+			continue
+		}
+		if is_c_number(t) || t.kind == .Prim && t.prim == .Bool do continue
+		if c_struct_of(t) != nil {
+			if t.info == info {
+				error(at.pos, at.end, fmt.tprintf("`%s` can't hold a `%s`, which is itself", d.name, d.name), "In C that's a pointer to one, which a struct here can't have.")
+			} else if through := struct_holds(t.info, info, make(map[^Named_Info]bool, context.temp_allocator)); through != "" {
+				error(at.pos, at.end, fmt.tprintf("`%s` can't hold a `%s`, as `%s` holds `%s` %s", d.name, t.info.name, t.info.name, d.name, through), "A struct is copied whole, so one can't be inside itself. In C that's a pointer to one, which a struct here can't have.")
+			}
+			continue
+		}
+		why := "A field is a number, a `bool`, another `struct` of an `extern` block, or an array of numbers, as `f32[16]`. Leave out a field the program doesn't need: C has it as zero."
+		if t.kind == .Prim && t.prim == .String || t.kind == .Named && (t.info.kind == .Foreign || t.info == option_info || t.info == bytes_info) {
+			error(at.pos, at.end, fmt.tprintf("`%s` is a pointer in C, and a struct here can't have one", at.name), fmt.tprintf("Nothing says who frees what it points at, or for how long it's good. %s", why))
+		} else {
+			error(at.pos, at.end, fmt.tprintf("`%s` can't be a field of a C struct, as it's `%s`", at.name, type_name(t)), why)
+		}
+	}
+}
+
+// How a C struct has another inside it, however deep: "in turn" for a field of that type, or "through `C`", or nothing.
+@(private = "file")
+struct_holds :: proc(outer, wanted: ^Named_Info, seen: map[^Named_Info]bool) -> string {
+	seen := seen
+	if outer in seen do return ""
+	seen[outer] = true
+	for f in outer.fields {
+		t := prune(f.type)
+		if c_struct_of(t) == nil do continue
+		if t.info == wanted do return "in turn"
+		if struct_holds(t.info, wanted, seen) != "" do return fmt.tprintf("through `%s`", t.info.name)
+	}
+	return ""
+}
+
+// Each parameter C takes, where the declaration says how it's passed: see `Extern_Sig`.
+@(private = "file")
+check_extern_params :: proc(f: ^Fn_Info, sig: ^Extern_Sig, keeps_length: bool, help: string) {
+	is_bytes :: proc(t: ^Type) -> bool {
+		t := prune(t)
+		return t.kind == .Named && t.info == bytes_info
+	}
+	for &x in sig.params {
+		x.resolved = x.arg >= 0 ? f.params[x.arg].type : resolve_type(x.type, nil)
+		x.source = -1
+		if x.c_type == "" do x.c_type = named_c_number(x.type)
+		t := prune(x.resolved)
+		if t.kind == .Poison do continue
+		if x.frees.text != "" {
+			if x.kind == .Out && t.kind == .Prim && t.prim == .String && !sig.runtime {
+				x.frees_ok = true
+			} else {
+				error(x.frees.pos, x.frees.end, fmt.tprintf("`frees` goes after a `string` that C made for the caller, and `%s` is %s`%s`", x.name, x.kind == .Out ? "an `out` " : "", type_name(t)), "An `out string` is copied, and then freed with the function named. Anything else is freed by a function of its own, as an opaque type's `drops` is.")
+			}
+		}
+		switch {
+		case x.pointer && x.length_of.text != "":
+			error(x.pos, x.end, fmt.tprintf("`%s` is a `pointer`, so it can't be a length too", x.name), fmt.tprintf("A length is a number, as in `%s: csize = lengthOf %s`. What's lent with `pointer` is passed by the caller.", x.name, x.length_of.text))
+			x.length_of = {}
+		case x.pointer:
+			if !is_bytes(t) && !is_mut_bytes(t) && c_struct_of(t) == nil {
+				error(x.pos, x.end, fmt.tprintf("`pointer` lends C the address of some bytes or of a struct, and `%s` is `%s`", x.name, type_name(t)), "Write `pointer Bytes` for what C reads, `pointer MutBytes` for room it writes into, or `pointer T` for a `struct` it reads.")
+			}
+		case x.kind == .Out:
+			inner := t
+			if inner.kind == .Named && inner.info == option_info do inner = prune(inner.args[0])
+			if !(is_c_number(t) || t.kind == .Prim && t.prim == .Bool || inner.kind == .Prim && inner.prim == .String || inner.kind == .Named && inner.info.kind == .Foreign || c_struct_of(t) != nil) {
+				error(x.pos, x.end, fmt.tprintf("`%s` can't be an `out`, as `%s` isn't a number, a `bool`, a `string`, a `struct` or an opaque `extern` type", x.name, type_name(t)), "C fills an `out` through a pointer to it. Anything else needs a small C helper.")
+			}
+		case x.kind == .Inout:
+			if !is_c_number(t) && c_struct_of(t) == nil do error(x.pos, x.end, fmt.tprintf("`%s` can't be an `inout`, as `%s` isn't a number or a `struct`", x.name, type_name(t)), "An `inout` is passed and comes back, as the room in a buffer and how much of it was used.")
+		case x.kind == .Length:
+			if !is_c_number(t) do error(x.pos, x.end, fmt.tprintf("`%s` is a length, and `%s` isn't a number", x.name, type_name(t)), fmt.tprintf("Write the number type C has before the `=`, as in `%s: csize = lengthOf %s`.", x.name, x.length_of.text))
+		case is_mut_bytes(t):
+			error(x.pos, x.end, "`MutBytes` can't be passed to C", MUT_BYTES_HELP)
+		case:
+			is_c_bytes := is_bytes(t) || !keeps_length && t.kind == .Named && t.info == option_info && is_bytes(t.args[0])
+			if !is_extern_type(t, false) && !is_c_bytes do error(x.pos, x.end, fmt.tprintf("`%s` can't be passed to C", type_name(t)), help)
+		}
+	}
+	for &x in sig.params {
+		if x.length_of.text == "" do continue
+		for other, i in sig.params {
+			if other.name == x.length_of.text do x.source = i
+		}
+		if x.source < 0 {
+			error(x.length_of.pos, x.length_of.end, fmt.tprintf("`%s` has no parameter `%s` to be the length of", f.name, x.length_of.text))
+			continue
+		}
+		of := sig.params[x.source]
+		t := prune(of.resolved)
+		if t.kind == .Poison do continue
+		if of.arg < 0 {
+			error(x.length_of.pos, x.length_of.end, fmt.tprintf("`lengthOf` is the length of something the caller passes, and `%s` isn't passed", of.name))
+			x.source = -1
+		} else if !(is_bytes(t) || is_mut_bytes(t) || t.kind == .Prim && t.prim == .String) {
+			error(x.length_of.pos, x.length_of.end, fmt.tprintf("`lengthOf` is how many bytes a `string`, a `Bytes` or a `MutBytes` has, and `%s` is `%s`", of.name, type_name(t)))
+			x.source = -1
 		}
 	}
 }
@@ -1607,7 +1864,10 @@ resolve_type :: proc(te: ^Type_Expr, params: []^Type, quiet: bool = false) -> ^T
 	if te == nil do return t_void
 	switch v in te.v {
 	case Type_Optional:
-		return option_of(resolve_type(v.inner, params, quiet))
+		inner := resolve_type(v.inner, params, quiet)
+		// A struct C fills is always there, and so is a number, where a pointer it leaves may be NULL.
+		if v.c_out && (c_struct_of(inner) != nil || named_c_number(v.inner) != "") do return inner
+		return option_of(inner)
 	case Type_Union:
 		members := make([dynamic]^Type)
 		for m in v.members do append(&members, resolve_type(m, params, quiet))
@@ -2333,6 +2593,7 @@ finish_started_let :: proc(b: ^Binding) {
 	t := prune(b.type)
 	switch {
 	case t.kind == .Poison:
+	case d.extern_const != nil: // what a C constant can be is its declaration's to say: see check_extern_signature
 	case has_unknown(t):
 		error(d.pos, d.end, fmt.tprintf("can't infer the type of `%s`", d.name), fmt.tprintf("Write it: `let %s: ... = ...`.", d.name))
 	case t.kind == .Void || t.kind == .Never:

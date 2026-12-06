@@ -25,8 +25,8 @@
 // error names the zone to write, as `(due_at at time zone 'Europe/Oslo')::date`. `sloppy lint` turns a business date in a `where` into a range from
 // `PlainDate.startOfDay(zone).instant`, which an index on the moment can find. A connection's session is in UTC unless `timeZone` names another zone,
 // or is `None`, which leaves it to the server.
-extern "sloppy_db.h" {
-  type __DbAny drops sl_db_close // a connection of either engine, for pools and streams; the same object as its `Db`
+extern "sloppy_db.h" checked {
+  type __DbAny = "void *" drops sl_db_close // a connection of either engine, for pools and streams; the same object as its `Db`
   fn sl_db_close(db: __DbAny)
   fn sl_db_error_state(db: __DbAny): string
   fn sl_db_error_message(db: __DbAny): string
@@ -39,7 +39,7 @@ extern "sloppy_db.h" {
   fn sl_db_stream_next(db: __DbAny, stream: int): int
   fn sl_db_stream_value(db: __DbAny, row: int, column: int): string?
   fn sl_db_stream_close(db: __DbAny, stream: int)
-  type __DbStreamReader drops sl_db_stream_drop // what a `DbStream` holds, so that dropping it ends its stream without waiting
+  type __DbStreamReader = "SlDbReader *" drops sl_db_stream_drop // what a `DbStream` holds, so that dropping it ends its stream without waiting
   fn sl_db_stream_drop(reader: __DbStreamReader)
   fn sl_db_stream_reader(db: __DbAny, stream: int): __DbStreamReader
   fn sl_db_finish(db: __DbAny)
@@ -49,7 +49,7 @@ extern "sloppy_db.h" {
   fn sl_db_ping(db: __DbAny): bool
   fn sl_db_check(db: __DbAny, ms: int): bool
   fn sl_db_abandon(db: __DbAny)
-  type __PoolHeld
+  type __PoolHeld = "void *"
   fn sl_db_pool_id(): int
   fn sl_db_pool_here(id: int): __PoolHeld?
   fn sl_db_pool_keep(id: int, state: __PoolHeld)

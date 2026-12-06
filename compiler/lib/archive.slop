@@ -28,8 +28,8 @@
 import std/collections { MutMap }
 import std/fs
 
-extern "sl_archive.h" {
-  type Dir drops sl_archive_free
+extern "sl_archive.h" checked {
+  type Dir = "SlArchiveDir *" drops sl_archive_free
   fn sl_archive_dir(path: string): Dir
   fn sl_archive_free(d: Dir)
   fn sl_archive_error(d: Dir): string

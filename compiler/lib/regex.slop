@@ -20,7 +20,7 @@
 // A `Regex` is immutable, so compile one once and share it between tasks and handlers.
 import std/collections { Map }
 
-extern "sl_regex.h" {
+extern "sl_regex.h" checked {
   fn sl_regex_compile(pattern: string): string?
   fn sl_regex_error(): string
   fn sl_regex_groups(program: string): int

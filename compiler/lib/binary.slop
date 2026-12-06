@@ -16,8 +16,8 @@
 // `be` is big-endian (most significant byte first, as network protocols use) and `le` is little-endian. These return an `int`, which can't hold every `u64`,
 // so there's no `u64be`: `i64be` reads and writes the same bytes. Floats are IEEE 754's bits, and varints are protobuf's.
 
-extern "sl_binary.h" {
-  type Buffer drops sl_binary_free
+extern "sl_binary.h" checked {
+  type Buffer = "SlBinary *" drops sl_binary_free
   fn sl_binary_new(): Buffer
   fn sl_binary_free(b: Buffer)
   fn sl_binary_int(b: Buffer, value: int, size: int, big: bool)

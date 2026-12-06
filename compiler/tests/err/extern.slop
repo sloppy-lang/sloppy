@@ -15,7 +15,7 @@ extern "stdlib.h" {
   fn withBody(): int { return 1 } // error: can't have a body
   fn Handle.method(self) // error: a C function can't be a method
   fn generic<T>(x: i32) // error: a C function can't be generic
-  let x = 1 // error: expected `fn` or `type` in an `extern` block
+  let x = 1 // error: expected `fn`, `type` or `const` in an `extern` block
 }
 
 fn handlesAreNotShareable(h: Handle) {

@@ -6,7 +6,7 @@
 import std/collections { MutSet }
 import std/test { Choices }
 
-extern "sl_time.h" {
+extern "sl_time.h" checked {
   fn sl_time_now_nanos(): int
   fn sl_time_steady_nanos(): int
   fn sl_time_hold(nanos: int)

@@ -34,7 +34,7 @@ import std/json
 import std/time { Instant, Now }
 import std/format { Redacted }
 
-extern "sl_crypto.h" {
+extern "sl_crypto.h" checked {
   fn sl_crypto_random(count: int): string?
   fn sl_crypto_sha256(data: string): string
   fn sl_crypto_hmac_sha256(key: string, message: string): string
@@ -90,13 +90,13 @@ pub fn hkdfSha256(key: Key, length: int, salt: string | Bytes = "", info: string
 // right.
 pub fn equal(a: string | Bytes, b: string | Bytes): bool { return sl_crypto_equal(raw(a), raw(b)) }
 
-extern "sl_crypto.h" {
+extern "sl_crypto.h" checked {
   fn sl_crypto_sha1(data: string): string
   fn sl_crypto_sha384(data: string): string
   fn sl_crypto_sha512(data: string): string
   fn sl_crypto_hmac(hash: int, key: string, message: string): string
   fn sl_crypto_hotp(hash: int, key: string, counter: int, digits: int): string
-  type __Derived drops sl_crypto_derived_free
+  type __Derived = "void *" drops sl_crypto_derived_free
   fn sl_crypto_derived_free(derived: __Derived)
   fn sl_crypto_derived_new(size: int): __Derived
   blocking fn sl_crypto_pbkdf2(derived: __Derived, hash: int, password: string, salt: string, iterations: int)
@@ -110,7 +110,7 @@ pub fn sha1(data: string | Bytes): Bytes { return Bytes(sl_crypto_sha1(raw(data)
 pub fn sha384(data: string | Bytes): Bytes { return Bytes(sl_crypto_sha384(raw(data))) } // the 48 bytes of its hash
 pub fn sha512(data: string | Bytes): Bytes { return Bytes(sl_crypto_sha512(raw(data))) } // the 64 bytes of its hash
 
-extern "sl_crypto.h" {
+extern "sl_crypto.h" checked {
   fn sl_crypto_blake3(data: string): string
   fn sl_crypto_sha3(data: string, size: int): string
   fn sl_crypto_blake3_hashing(): __Hashing
@@ -167,13 +167,13 @@ pub fn verifyHmac(hash: Hash, key: Key, message: string | Bytes, tag: Bytes): bo
   return sl_crypto_equal(sl_crypto_hmac(hash.code(), rawKey(key), raw(message)), __unchecked(tag))
 }
 
-extern "sl_crypto.h" {
-  type __Hashing drops sl_crypto_hashing_free
+extern "sl_crypto.h" checked {
+  type __Hashing = "void *" drops sl_crypto_hashing_free
   fn sl_crypto_hashing_free(hashing: __Hashing)
   fn sl_crypto_hashing_new(hash: int, key: string, keyed: bool): __Hashing
   fn sl_crypto_hashing_add(hashing: __Hashing, data: string)
   fn sl_crypto_hashing_finish(hashing: __Hashing): string
-  type __HashedFile drops sl_crypto_file_free
+  type __HashedFile = "void *" drops sl_crypto_file_free
   fn sl_crypto_file_free(file: __HashedFile)
   fn sl_crypto_file_new(): __HashedFile
   blocking fn sl_crypto_file_open(file: __HashedFile, path: string): bool
@@ -389,7 +389,7 @@ pub fn Hotp.uri(self, account: string, issuer: string, counter: int = 0): Redact
 }
 
 // From here on it's OpenSSL's, in lib/sl_crypto_openssl.c, and a program that calls none of it doesn't link that.
-extern "sl_crypto.h" {
+extern "sl_crypto.h" checked {
   fn sl_openssl_public_pem(pem: string): string?
   fn sl_openssl_private_pem(pem: string): string?
   fn sl_openssl_rsa_public(modulus: Bytes, exponent: Bytes): string?
@@ -615,8 +615,8 @@ pub fn AesKey.open(self, sealed: Bytes, associated: string | Bytes = ""): Result
   return Ok(Bytes(opened))
 }
 
-extern "sl_crypto.h" {
-  type __Argon2 drops sl_openssl_argon2_free
+extern "sl_crypto.h" checked {
+  type __Argon2 = "void *" drops sl_openssl_argon2_free
   fn sl_openssl_argon2_free(job: __Argon2)
   fn sl_openssl_argon2_new(size: int): __Argon2
   blocking fn sl_openssl_argon2(job: __Argon2, password: string, salt: Bytes, memory: int, passes: int, lanes: int): bool

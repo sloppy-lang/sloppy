@@ -25,6 +25,12 @@ Parser :: struct {
 	// While trying out a reading of the code, mistakes mean "it's not that" and aren't reported.
 	speculating:      int,
 	in_fixture:       bool, // where `provide` means something
+	// Reading a function's parameters and result in an `extern` block, where `out`, `inout`, `pointer`, `lengthOf` and `frees` are words, and
+	// what was read of them.
+	in_extern:        bool,
+	extern_params:    [dynamic]Extern_Param,
+	extern_ret_c:     string,
+	extern_frees:     Token,
 	run_fixture:      string, // the run-wide fixture this is in, by name, for what `provide` and `skip` become
 	provides:         int, // how many `provide`s this fixture has so far
 	in_test:          bool, // in a test's own block, where `cases` could have gone
@@ -1414,7 +1420,11 @@ parse_import :: proc(p: ^Parser, ast: ^File_AST) {
 parse_extern :: proc(p: ^Parser, ast: ^File_AST) {
 	expect(p, .Extern)
 	header := expect(p, .String)
-	if header.kind == .String do add_once(&ast.includes, strings.trim(header.text, "\""))
+	header_name := header.kind == .String ? strings.trim(header.text, "\"") : ""
+	if header.kind == .String do add_once(&ast.includes, header_name)
+	// `extern "turbojpeg.h" checked { ... }` has the C compiler compare each declaration with the header.
+	checked := at(p, .Ident) && token_at(p).text == "checked" && kind_at(p, 1) == .LBrace
+	if checked do next(p)
 	expect(p, .LBrace)
 	for !at(p, .RBrace) && !at(p, .EOF) {
 		mark_item(p)
@@ -1422,9 +1432,19 @@ parse_extern :: proc(p: ^Parser, ast: ^File_AST) {
 		// `blocking fn read_card(): string` can wait, so a program with tasks calls it on the blocking pool.
 		is_blocking := at(p, .Ident) && token_at(p).text == "blocking" && kind_at(p, 1) == .Fn
 		if is_blocking do next(p)
+		// `const TJPF_RGB: cint` is a name the header gives a value: a `#define`, an `enum`'s member or a variable.
+		if !is_blocking && at(p, .Ident) && token_at(p).text == "const" && kind_at(p, 1) == .Ident {
+			next(p)
+			parse_extern_const(p, ast, is_pub, checked, header_name)
+			continue
+		}
 		#partial switch kind_at(p) {
 		case .Fn:
+			p.in_extern = true
+			clear(&p.extern_params)
+			p.extern_ret_c, p.extern_frees = "", {}
 			d := parse_fn(p, is_pub)
+			p.in_extern = false
 			d.is_extern = true
 			d.is_blocking = is_blocking
 			at_name := Token {
@@ -1435,13 +1455,39 @@ parse_extern :: proc(p: ^Parser, ast: ^File_AST) {
 			// `fn math.sqrt(x: float): float` is C's `sqrt`, reached through `math`. With `self` it would need wrapping.
 			if d.has_self do fail(p, at_name, "a C function can't be a method", "Wrap it in a Sloppy method if that's how it should read.")
 			if len(d.params) > 0 do fail(p, at_name, "a C function can't be generic")
+			extern_signature(p, d, at_name, checked, header_name)
 			append(&ast.fns, d)
 		case .Type:
 			next(p)
 			name := expect_name(p, "a type's name")
 			d := new(Type_Decl)
 			d.name, d.pos, d.end, d.kind, d.is_mutable, d.is_pub = name.text, name.pos, name.end, .Foreign, true, is_pub
-			if at(p, .Assign) do fail(p, peek(p), "a C type is opaque here, so it's only declared by name", "Reach inside it through functions, in a small C helper if needed.")
+			// `type Tj = "tjhandle"`: what C calls it, for a handle that isn't a pointer to a struct of this name.
+			if at(p, .Assign) && kind_at(p, 1) == .String {
+				next(p)
+				d.c_spelling = c_name_written(p, next(p))
+			} else if at(p, .Assign) && kind_at(p, 1) == .Ident && token_at(p, 1).text == "struct" && (kind_at(p, 2) == .LBrace || kind_at(p, 2) == .String) {
+				// `type Size = struct { width: f32, height: f32 }`: a struct that's passed and returned whole, and a record here.
+				next(p)
+				next(p)
+				parse_extern_struct(p, d, checked, header_name)
+			} else if at(p, .Assign) && kind_at(p, 1) == .Ident && token_at(p, 1).text == "int" && kind_at(p, 2) == .String {
+				// `type Off = int "off_t"`: a whole number C has a name of its own for, and an `int` here.
+				next(p)
+				target := parse_type(p)
+				d.kind, d.is_mutable, d.target = .Alias, false, target
+				d.c_number = c_name_written(p, next(p))
+				d.c_header = header_name
+			} else if at(p, .Assign) {
+				fail(p, peek(p), "a C type is opaque here, unless it's a `struct` or a number", "`type T = struct { x: f32, y: f32 }` is a struct that's copied each way, with those fields. `type T = int \"c_name\"` is a whole number C has a name for, as `off_t`. `type T = \"c_name\"` says what C calls an opaque one, which is reached into through functions.")
+				for !at(p, .EOF) && !at(p, .RBrace) && !token_at(p).newline_before do next(p)
+			}
+			if d.c_struct != nil && at(p, .Ident) && token_at(p).text == "drops" {
+				fail(p, peek(p), "a `struct` is copied, so there's nothing of C's to drop", "Leave `drops` out. What C keeps and closes is an opaque type: `type T drops close`.")
+			}
+			if d.c_number != "" && at(p, .Ident) && token_at(p).text == "drops" {
+				fail(p, peek(p), "a number is copied, so there's nothing of C's to drop", "Leave `drops` out. What C keeps and closes is an opaque type: `type T drops close`.")
+			}
 			if at(p, .Ident) && token_at(p).text == "drops" {
 				next(p)
 				d.drops = expect_name(p, "the C function that closes it")
@@ -1449,12 +1495,154 @@ parse_extern :: proc(p: ^Parser, ast: ^File_AST) {
 			end_statement(p)
 			append(&ast.types, d)
 		case:
-			fail(p, peek(p), fmt.tprintf("expected `fn` or `type` in an `extern` block, but found %s", describe(peek(p))))
+			fail(p, peek(p), fmt.tprintf("expected `fn`, `type` or `const` in an `extern` block, but found %s", describe(peek(p))))
 			next(p)
 			for !at(p, .EOF) && !at(p, .RBrace) && !token_at(p).newline_before do next(p)
 		}
 	}
 	expect(p, .RBrace)
+}
+
+// What a string in an `extern` block says C calls something, which can't be nothing.
+@(private = "file")
+c_name_written :: proc(p: ^Parser, written: Token) -> string {
+	name := strings.trim_space(strings.trim(written.text, "\""))
+	if name == "" do fail(p, written, "this is where C's name for it goes, and there's none", "Write what the header calls it, as `\"struct timespec\"`, or leave the string out where C's name is the same.")
+	return name
+}
+
+// `struct { width: f32, height: f32 }`, or `struct "struct timespec" { tv_sec: clong, tv_nsec: clong }` where C calls it something else. A field
+// is named as C names it. Its type is a number, a `bool`, another struct, or `f32[16]` for an array of numbers.
+@(private = "file")
+parse_extern_struct :: proc(p: ^Parser, d: ^Type_Decl, checked: bool, header: string) {
+	in_c := new(Extern_Struct)
+	in_c.c_name, in_c.checked, in_c.header = d.name, checked, header
+	if at(p, .String) {
+		if written := c_name_written(p, next(p)); written != "" do in_c.c_name = written
+	}
+	d.kind, d.is_mutable, d.c_struct = .Record, false, in_c
+	fields := make([dynamic]Field_Decl)
+	c_fields := make([dynamic]Extern_Field)
+	expect(p, .LBrace)
+	for !at(p, .RBrace) && !at(p, .EOF) {
+		mark_item(p)
+		before := p.i
+		if keyword_at(p) && kind_at(p, 1) != .Colon do break
+		name := expect_field_name(p)
+		expect(p, .Colon)
+		type, c_type := c_number_type(parse_type(p))
+		field := Extern_Field{c_type = c_type}
+		if at(p, .LBracket) && kind_at(p, 1) == .Int && kind_at(p, 2) == .RBracket {
+			next(p)
+			count := next(p)
+			fits: bool
+			field.count, fits = strconv.parse_int(count.text)
+			if !fits || field.count > MAX_C_ARRAY {
+				fail(p, count, fmt.tprintf("`%s` can't be an array of that many", name.text), fmt.tprintf("An array in a C struct is a list here, and it's copied each way, so it has at most %d.", MAX_C_ARRAY))
+				field.count = 1
+			}
+			field.count_pos, field.count_end = count.pos, count.end
+			close := next(p)
+			list := new(Type_Expr)
+			list.pos, list.end = type.pos, close.end
+			list.v = Type_Name{slice.clone([]string{"List"}), slice.clone([]^Type_Expr{type})}
+			type = list
+		} else if at(p, .Assign) {
+			fail(p, peek(p), "a field of a C struct can't have a default", "One that isn't set is zero in C. Set it where the struct is made.")
+			next(p)
+			_ = parse_expr(p)
+		}
+		append(&fields, Field_Decl{name = name.text, pos = name.pos, end = name.end, type = type})
+		append(&c_fields, field)
+		if p.i == before || (!accept_comma(p) && !token_at(p).newline_before) do break
+	}
+	expect(p, .RBrace)
+	d.fields, in_c.fields = fields[:], c_fields[:]
+}
+
+// The most an array in a C struct can have. One is copied whole wherever its struct goes, so this is far more than any should.
+MAX_C_ARRAY :: 1 << 20
+
+// What a function just read is in C, kept only if its declaration says more than its own parameters and result do: any `out`, `inout`,
+// `pointer`, `lengthOf` or `frees`, one of C's own number types, or a `checked` block. What the function returns here is then C's result and
+// each `out` and `inout`, in order: a tuple if that's more than one.
+@(private = "file")
+extern_signature :: proc(p: ^Parser, d: ^Fn_Decl, at_name: Token, checked: bool, header: string) {
+	needed := checked || p.extern_ret_c != "" || p.extern_frees.text != ""
+	for x in p.extern_params do needed = needed || x.kind != .Plain || x.pointer || x.c_type != "" || x.frees.text != ""
+	if !needed do return
+	// `: void` is nothing, so an `out` beside it comes back alone.
+	if d.ret != nil {
+		if name, is_name := d.ret.v.(Type_Name); is_name && len(name.parts) == 1 && name.parts[0] == "void" do d.ret = nil
+	}
+	sig := new(Extern_Sig)
+	sig.params = slice.clone(p.extern_params[:])
+	sig.ret, sig.ret_c_type, sig.frees, sig.checked, sig.header = d.ret, p.extern_ret_c, p.extern_frees, checked, header
+	d.c_sig = sig
+	parts := make([dynamic]^Type_Expr)
+	if d.ret != nil do append(&parts, d.ret)
+	for x in sig.params {
+		if x.kind != .Out && x.kind != .Inout || x.type == nil do continue
+		part := x.type
+		// C may leave an opaque type's pointer NULL, or a string's, so that comes back as `T?`.
+		name, is_name := part.v.(Type_Name)
+		if x.kind == .Out && is_name && !(len(name.parts) == 1 && is_number_name(name.parts[0])) {
+			part = new(Type_Expr)
+			part.pos, part.end = x.type.pos, x.type.end
+			part.v = Type_Optional{x.type, true}
+		}
+		append(&parts, part)
+	}
+	if len(parts) == (d.ret != nil ? 1 : 0) do return
+	if len(parts) == 1 {
+		d.ret = parts[0]
+		return
+	}
+	if len(parts) > MAX_TUPLE {
+		fail(p, at_name, fmt.tprintf("`%s` would return a tuple of %d values, and a tuple can hold at most %d", d.name, len(parts), MAX_TUPLE), "What C returns and each `out` and `inout` come back together. Wrap it in a small C helper that gives back fewer.")
+		resize(&parts, MAX_TUPLE)
+	}
+	t := new(Type_Expr)
+	t.pos, t.end = at_name.pos, at_name.end
+	t.v = Type_Name{slice.clone([]string{tuple_name(len(parts))}), parts[:]}
+	d.ret = t
+}
+
+@(private = "file")
+is_number_name :: proc(name: string) -> bool {
+	switch name {
+	case "int", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "float", "f32", "bool": return true
+	}
+	return false
+}
+
+// `const NAME: T` in an `extern` block: a top-level `let` whose value is C's `NAME`, read where it's used. It's a call of a function of its
+// own that nobody can name, so that it's checked and converted as what a C function returns is.
+@(private = "file")
+parse_extern_const :: proc(p: ^Parser, ast: ^File_AST, is_pub, checked: bool, header: string) {
+	name := expect_name(p, "a constant's name")
+	if !accept(p, .Colon) {
+		fail(p, name, fmt.tprintf("the constant `%s` needs a type", name.text), fmt.tprintf("Write `const %s: i32`, or whichever number type, `bool` or `string` it is in C.", name.text))
+		for !at(p, .EOF) && !at(p, .RBrace) && !token_at(p).newline_before do next(p)
+		return
+	}
+	type, c_type := c_number_type(parse_type(p))
+	if at(p, .Assign) {
+		fail(p, peek(p), fmt.tprintf("`%s` is C's, so its value is the header's to give", name.text), "Take the `=` and what follows out. A constant of this program's own is a `let` outside the block.")
+		for !at(p, .EOF) && !at(p, .RBrace) && !token_at(p).newline_before do next(p)
+	}
+	end_statement(p)
+	f := new(Fn_Decl)
+	f.name, f.pos, f.end, f.ret = fmt.aprintf("__const_%s", name.text), name.pos, name.end, type
+	f.is_extern, f.is_generated, f.c_name, f.shown_as = true, true, name.text, name.text
+	f.c_sig = new(Extern_Sig)
+	f.c_sig.ret, f.c_sig.ret_c_type, f.c_sig.checked, f.c_sig.is_const, f.c_sig.header = type, c_type, checked, true, header
+	append(&ast.fns, f)
+	d := new(Const_Decl)
+	d.name, d.pos, d.end, d.is_pub, d.type = name.text, name.pos, name.end, is_pub, type
+	d.value = new_expr(name.pos, name.end, Call{callee = new_expr(name.pos, name.end, Ident{f.name})})
+	d.extern_const = f
+	append(&ast.consts, d)
 }
 
 @(private = "file")
@@ -2158,15 +2346,60 @@ parse_fn_after_keyword :: proc(p: ^Parser, is_pub: bool, in_interface := false, 
 				end  = name.end,
 				comptime = known,
 			}
+			in_c := Extern_Param {
+				name = name.text,
+				pos  = name.pos,
+				end  = name.end,
+				arg  = -1,
+			}
 			if accept(p, .Colon) {
+				if p.in_extern do extern_param_word(p, &in_c)
 				param.type = parse_type(p)
+				if p.in_extern do param.type, in_c.c_type = c_number_type(param.type)
+				// `message: out string frees sqlite3_free`: C made the string for the caller, who frees it with that.
+				if p.in_extern && at(p, .Ident) && token_at(p).text == "frees" && followed_on_line(p, 1, .Ident) {
+					next(p)
+					in_c.frees = next(p)
+				}
+				// `n: out int` in a function of the program's own, as C# and Swift have it.
+				if word, is_name := param.type.v.(Type_Name); !p.in_extern && is_name && len(word.parts) == 1 && len(word.args) == 0 && followed_on_line(p, 0, .Ident) {
+					switch word.parts[0] {
+					case "out", "inout", "pointer":
+						fail(p, Token{pos = param.type.pos, end = param.type.end}, fmt.tprintf("`%s` is only a word in an `extern` block, for a C function's parameters", word.parts[0]), "A function here returns what it makes: a tuple, as `(int, int)`, for more than one value.")
+						param.type = parse_type(p)
+					}
+				}
 			} else if followed_on_line(p, 0, .Ident) {
 				// `a int`
 				param.type = parse_type(p)
 				fixed(fail(p, name, "a parameter's type goes after a `:`", fmt.tprintf("Write `%s: %s`.", name.text, source_of(p, param.type.pos, param.type.end))), name.end, param.type.pos.offset, ": ")
 			}
-			if accept(p, .Assign) do param.default = parse_bracketed(p)
-			append(&args, param)
+			if p.in_extern && at(p, .Assign) && kind_at(p, 1) == .Ident && peek(p, 1).text == "lengthOf" && followed_on_line(p, 2, .Ident) {
+				// `size: csize = lengthOf data`: how long another parameter is, which the caller doesn't pass.
+				next(p)
+				next(p)
+				in_c.length_of = next(p)
+				if in_c.kind == .Out {
+					fail(p, in_c.length_of, fmt.tprintf("`%s` is an `out`, which C fills, so it can't start as a length", name.text), "Write `inout` for what's passed and comes back.")
+				} else if in_c.kind == .Plain {
+					in_c.kind = .Length
+				}
+			} else if p.in_extern && in_c.kind == .Out && at(p, .Assign) {
+				fail(p, next(p), fmt.tprintf("`%s` is an `out`, which C fills, so it can't have a default", name.text), "Take the `=` and what follows out. The caller doesn't pass an `out`.")
+				_ = parse_bracketed(p)
+			} else if accept(p, .Assign) {
+				param.default = parse_bracketed(p)
+			}
+			if p.in_extern {
+				in_c.type = param.type
+				if in_c.kind == .Plain || in_c.kind == .Inout && in_c.length_of.text == "" {
+					in_c.arg = len(args)
+					append(&args, param)
+				}
+				append(&p.extern_params, in_c)
+			} else {
+				append(&args, param)
+			}
 		}
 		if !accept_comma(p) do break
 	}
@@ -2174,9 +2407,22 @@ parse_fn_after_keyword :: proc(p: ^Parser, is_pub: bool, in_interface := false, 
 	d.args = args[:]
 	if accept(p, .Colon) {
 		d.ret = parse_type(p)
+		if p.in_extern {
+			d.ret, p.extern_ret_c = c_number_type(d.ret)
+			// `: string frees sqlite3_free`: C made it for the caller, who frees it with that.
+			if at(p, .Ident) && token_at(p).text == "frees" && followed_on_line(p, 1, .Ident) {
+				next(p)
+				p.extern_frees = next(p)
+			}
+		}
+	} else if p.in_extern && at(p, .Ident) && token_at(p).text == "frees" && followed_on_line(p, 0, .Ident) && followed_on_line(p, 1, .Ident) {
+		// With nothing returned, which the checker says can't be freed.
+		next(p)
+		p.extern_frees = next(p)
 	} else if at_thin_arrow(p) || followed_on_line(p, 0, .Ident) {
 		misplaced_return_type(p, fmt.tprintf("fn %s", source_of(p, first.pos, previous_end(p))))
 	}
+	p.in_extern = false
 	p.ast.returns_value = false
 	p.ast.reads_types = false
 	p.ast.asks_kind = false
@@ -2192,6 +2438,54 @@ parse_fn_after_keyword :: proc(p: ^Parser, is_pub: bool, in_interface := false, 
 	if d.reads_types && len(p.ast.sql.queries) > queries do fail(p, first, fmt.tprintf("`%s` reads types, with an `inline for` or a `match type`, so it can't have a query in it yet", d.name), "Put the query in a function of its own, and call that.")
 	if len(p.ast.previous_calls) > 0 do d.previous_calls = slice.clone(p.ast.previous_calls[:])
 	return d
+}
+
+// `out`, `inout` or `pointer` before a parameter's type in an `extern` block. Each is only a word with a type after it, so a type can
+// still be called that.
+@(private = "file")
+extern_param_word :: proc(p: ^Parser, in_c: ^Extern_Param) {
+	if !at(p, .Ident) || !followed_on_line(p, 1, .Ident) do return
+	switch token_at(p).text {
+	case "out": in_c.kind = .Out
+	case "inout": in_c.kind = .Inout
+	case "pointer": in_c.pointer = true
+	case: return
+	}
+	next(p)
+}
+
+// C's own number types, which an `extern` block can name so that its declarations say what the header says. Each is an `int` to the program.
+C_NUMBER_TYPES := [?][2]string {
+	{"cchar", "char"},
+	{"cschar", "signed char"},
+	{"cuchar", "unsigned char"},
+	{"cshort", "short"},
+	{"cushort", "unsigned short"},
+	{"cint", "int"},
+	{"cuint", "unsigned int"},
+	{"clong", "long"},
+	{"culong", "unsigned long"},
+	{"clonglong", "long long"},
+	{"culonglong", "unsigned long long"},
+	{"csize", "size_t"},
+	{"cssize", "ssize_t"},
+}
+
+// `cint` as the `int` the program sees, and the `int` that C does. Any other type is as it was, with no C type.
+@(private = "file")
+c_number_type :: proc(te: ^Type_Expr) -> (^Type_Expr, string) {
+	if te == nil do return te, ""
+	name, is_name := te.v.(Type_Name)
+	if !is_name || len(name.parts) != 1 || len(name.args) > 0 do return te, ""
+	for pair in C_NUMBER_TYPES {
+		if pair[0] != name.parts[0] do continue
+		t := new(Type_Expr)
+		t.pos, t.end = te.pos, te.end
+		t.v = Type_Name{slice.clone([]string{"int"}), nil}
+		t.text = "int"
+		return t, pair[1]
+	}
+	return te, ""
 }
 
 parse_type :: proc(p: ^Parser) -> ^Type_Expr {
@@ -2348,7 +2642,7 @@ optional_suffix :: proc(p: ^Parser, inner: ^Type_Expr) -> ^Type_Expr {
 		written := source_of(p, inner.pos, inner.end)
 		fixed(fail(p, q, "an optional inside another is written `Option<T?>`", fmt.tprintf("Write `Option<%s?>`.", written)), inner.pos.offset, q.end, fmt.tprintf("Option<%s?>", written))
 		outer := new(Type_Expr)
-		outer.pos, outer.end, outer.v = t.pos, q.end, Type_Optional{t}
+		outer.pos, outer.end, outer.v = t.pos, q.end, Type_Optional{t, false}
 		return outer
 	}
 	// One `?`: an optional optional is written `Option<T?>`.
@@ -2358,7 +2652,7 @@ optional_suffix :: proc(p: ^Parser, inner: ^Type_Expr) -> ^Type_Expr {
 		add_link(p)
 		outer := new(Type_Expr)
 		outer.pos, outer.end = t.pos, previous_end(p)
-		outer.v = Type_Optional{t}
+		outer.v = Type_Optional{t, false}
 		t = outer
 	}
 	return t

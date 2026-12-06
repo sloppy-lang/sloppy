@@ -17,8 +17,12 @@ QUERY_PROJECT :: PROJECTS + "/query"
 @(private = "file")
 is_contextual_word :: proc(word: string) -> bool {
 	switch word {
-	case "component", "alias", "test", "sim", "step", "skip", "timeout", "fixture", "provide", "use", "lifetime", "Test", "Run", "link", "drops", "blocking", "schema", "sqlite", "column", "as", "where", "view", "changes", "Invalid", "sql", "_", "self", "scope", "void", "never", "toString", "inline", "comptime", "fieldsOf", "variantsOf", "has", "record", "union":
+	case "component", "alias", "test", "sim", "step", "skip", "timeout", "fixture", "provide", "use", "lifetime", "Test", "Run", "link", "drops", "blocking", "schema", "sqlite", "column", "as", "where", "view", "changes", "Invalid", "sql", "_", "self", "scope", "void", "never", "toString", "inline", "comptime", "fieldsOf", "variantsOf", "has", "record", "union", "checked", "const", "out", "inout", "pointer", "lengthOf", "frees", "struct":
 		return true
+	}
+	// C's own number types, which are types only in an `extern` block.
+	for pair in C_NUMBER_TYPES {
+		if pair[0] == word do return true
 	}
 	return false
 }

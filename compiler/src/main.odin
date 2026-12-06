@@ -1022,7 +1022,9 @@ compile :: proc(path, c_source: string, options: Options) -> string {
 	else if loop_remarks != "" do append(&command, "-fsave-optimization-record", fmt.aprintf("-foptimization-record-file=%s", loop_remarks), "-foptimization-record-passes=loop-vectorize")
 	// A header's small functions are compiled into the program's own C, and a debugger would step into those too.
 	if options.symbols do append(&command, "-Dinline=inline __attribute__((nodebug))", "-gno-column-info")
-	append(&command, "-std=gnu11", "-w", debug_info, options.release ? "-O2" : "-O0", "-D_GNU_SOURCE", "-fwrapv", fmt.aprintf("-I%s", cache), fmt.aprintf("-I%s", source_dir))
+	// Not `-w`, which would also silence what a `#pragma` in the program's C makes an error: a call with an `out`, and a `checked` block's
+	// comparisons. sloppy.h turns the warnings off instead, and nothing shows them unless the build fails.
+	append(&command, "-std=gnu11", debug_info, options.release ? "-O2" : "-O0", "-D_GNU_SOURCE", "-fwrapv", fmt.aprintf("-I%s", cache), fmt.aprintf("-I%s", source_dir))
 	// The program's `main` is the first task's, and the runtime's own `main` is what every task's frames unwind to when it gives way: see tasks.c.
 	if wasm && program_uses_tasks() do append(&command, "-Dmain=sl_program_main")
 	if wasm {

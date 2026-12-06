@@ -1,5 +1,5 @@
 // What a program using PostgreSQL gets on top of prelude_sql.slop.
-extern "sloppy_pg.h" {
+extern "sloppy_pg.h" checked {
   fn sl_db_connect(url: string, statementMs: int, lockMs: int, idleMs: int, applicationName: string, oauthToken: string, zone: string): Db?
   fn sl_db_connect_error(): string
   fn sl_db_connect_state(): string

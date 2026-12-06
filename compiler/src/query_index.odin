@@ -1501,7 +1501,27 @@ walk_fn :: proc(w: ^Walker, d: ^Fn_Decl, f: ^Fn_Info) {
 			walk_type(w, a.type)
 			walk_expr(w, a.default)
 		}
-		walk_type(w, d.ret)
+		if sig := d.c_sig; sig != nil {
+			// What a caller doesn't pass has a name only C's header cares for, and so has what a length is of. `frees sqlite3_free` names a C
+			// function, as a call to it would.
+			frees :: proc(w: ^Walker, named: Token, f: ^Fn_Info) {
+				if named.text == "" do return
+				if f != nil do add_use(w, named.pos.offset, named.text, symbol_of_fn(f))
+				else do append(&w.index.unnamed, Span{w.file, named.pos.offset, named.pos.offset + len(named.text)})
+			}
+			for p in sig.params {
+				if p.arg < 0 {
+					append(&w.index.unnamed, Span{w.file, p.pos.offset, p.pos.offset + len(p.name)})
+					walk_type(w, p.type)
+				}
+				if p.length_of.text != "" do append(&w.index.unnamed, Span{w.file, p.length_of.pos.offset, p.length_of.pos.offset + len(p.length_of.text)})
+				frees(w, p.frees, p.frees_fn)
+			}
+			frees(w, sig.frees, sig.frees_fn)
+			if sig.ret != nil do walk_type(w, sig.ret)
+		} else {
+			walk_type(w, d.ret)
+		}
 		if d.fixture_provides != nil do walk_type(w, d.fixture_provides)
 	}
 	if d.body != nil {

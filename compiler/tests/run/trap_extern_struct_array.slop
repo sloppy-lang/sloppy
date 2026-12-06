@@ -1,0 +1,16 @@
+// An array in a C struct has a length, and a list of any other length panics where the struct is passed.
+link "support/extern_struct.c"
+link "m"
+
+extern "support/extern_struct.h" {
+  type Grid = struct { m: f32[4], rows: cint[2], big: culong[2], scale: float }
+  fn grid_sum(g: pointer Grid): float
+}
+
+fn main() {
+  print("${grid_sum(Grid { m: [1.0, 2.0, 3.0, 4.0], rows: [1, 2], big: [3, 4], scale: 1.0 })}") // expect: 20.0
+  let short = Grid { m: [1.0, 2.0], rows: [1, 2], big: [3, 4], scale: 1.0 }
+  print("${grid_sum(short)}") // expect-stderr: trap_extern_struct_array.slop:13: panic: `m` of a `Grid` is an array of 4 in C, and the list given to `grid_sum` isn't that long
+  print("not reached")
+}
+// expect-exit: 101

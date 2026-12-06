@@ -16,8 +16,8 @@
 import std/collections { MutMap }
 import std/fs
 
-extern "sl_watch.h" {
-  type Notify drops sl_watch_free
+extern "sl_watch.h" checked {
+  type Notify = "SlWatch *" drops sl_watch_free
   fn sl_watch_new(): Notify
   fn sl_watch_free(w: Notify)
   fn sl_watch_usable(w: Notify): bool

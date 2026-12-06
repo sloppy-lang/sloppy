@@ -25,7 +25,7 @@
 import std/collections { Map }
 import std/io { stderr }
 
-extern "gooey.h" {
+extern "gooey.h" checked {
   fn gooey_open()
   fn gooey_close()
   fn gooey_quit()
@@ -210,7 +210,7 @@ extern "gooey.h" {
   fn gooey_test_within(t: GooeyTest, role: string, name: string)
 }
 
-extern "math.h" {
+extern "math.h" checked {
   fn floor(x: float): float
   fn ceil(x: float): float
   fn fmod(a: float, b: float): float

@@ -1,0 +1,145 @@
+// What an `extern` block can say beyond a function's own parameters: C's constants and number types, what an opaque type is called, results
+// through pointers, buffers, and a string the caller frees. The block is `checked`, so the C compiler compares each line with the header.
+link "support/extern_out.c"
+
+extern "support/extern_out.h" checked {
+  const OUT_ANSWER: cint
+  const OUT_BIG: cuint
+  const OUT_GREETING: string
+  const OUT_GREEN: i32
+  const OUT_HALF: float
+  const out_live: cint
+  type Handle = "out_handle" drops out_close
+  type OutBox drops out_box_close
+  fn out_open(n: cint): Handle
+  fn out_close(h: Handle): cint
+  fn out_value(h: Handle): cint
+  fn out_dims(h: Handle, width: out cint, height: out clong, wide: out bool): cint
+  fn out_only(n: cshort, twice: out cushort)
+  fn out_pair(a: out i32, b: out cint)
+  fn out_count(text: string, n: csize = lengthOf text): csize
+  fn out_box_open(name: string, box: out OutBox): cint
+  fn out_box_size(box: OutBox): cint
+  fn out_box_close(box: OutBox)
+  fn out_fill(into: pointer MutBytes, length: inout csize = lengthOf into): cint
+  fn out_sum(data: pointer Bytes, n: csize = lengthOf data): clong
+  fn out_grow(n: inout cint): cint
+  fn out_made(name: string): string frees out_free
+  fn out_made_or_not(make: cint): string? frees out_free
+  blocking fn out_slow_fill(into: pointer MutBytes, n: culong = lengthOf into, written: out cint): cint
+  blocking fn out_slow_made(n: cint, twice: out clong): string frees out_free
+  fn out_free(made: string?)
+  fn out_name(n: cint, name: out string): cint
+  fn out_message(n: cint, message: out string frees out_free): cint
+  type Color = int "enum OutColor"
+  type Offset = int "out_offset"
+  fn out_next(color: Color): Color
+  fn out_seek(by: Offset, at: inout Offset): Offset
+  fn out_total(n: cint): cint
+  fn OUT_TWICE(x: cint): cint
+  fn out_join(a: string, b: string, c: string, d: string, e: string, f: string, g: pointer Bytes, h: pointer Bytes, i: pointer Bytes, j: string, k: pointer MutBytes, l: pointer MutBytes): cint
+  blocking fn out_slow_box(ms: cint, box: out OutBox): cint
+  blocking fn out_slow_add(a: clong, b: clong): clong
+}
+
+// The same C function declared again, another way. Each declaration's calls on the pool pass what it says, not what the first one called did.
+type Narrow = { n: int }
+
+extern "support/extern_out.h" {
+  blocking fn Narrow.out_slow_add(a: i32, b: i32): i32
+}
+
+// The words are only words in an `extern` block.
+fn words(out: int, inout: int, pointer: int, lengthOf: int, frees: int, checked: int, const: int): int {
+  return out + inout + pointer + lengthOf + frees + checked + const
+}
+
+fn main() {
+  print("${words(1, 2, 3, 4, 5, 6, 7)}") // expect: 28
+
+  // A constant is compared where it's a pattern, as one of the program's own is.
+  let colour = match 42 {
+    OUT_ANSWER => "the answer"
+    _ => "another"
+  }
+  print(colour) // expect: the answer
+
+  // A variable is read each time.
+  let h = out_open(21)
+  print("${out_live}") // expect: 1
+  let (status, width, height, wide) = out_dims(h)
+  print("${status} ${width} ${height} ${wide} ${out_value(h)}") // expect: 0 21 42 true 21
+  // What drops it gives its number back when it's called by hand, and nothing is left to close.
+  print("${out_close(h)} ${out_close(h)} ${out_live}") // expect: 3 0 0
+
+  print("${out_only(21)}") // expect: 42
+  let (a, b) = out_pair()
+  print("${a} ${b}") // expect: 1 2
+  print("${out_count("héllo")}") // expect: 6
+
+  // An opaque type comes back as `T?`, and it's dropped like one that was returned.
+  let (opened, box) = out_box_open("four")
+  if let Some(found) = box {
+    print("${opened} ${out_box_size(found)} ${out_live}") // expect: 0 4 1
+  }
+  let (refused, none) = out_box_open("")
+  print("${refused} ${none.isNone()}") // expect: 1 true
+
+  let room = MutBytes.zeroed(8)
+  print("${room.length} ${room.at(7)}") // expect: 8 0
+  let (_, written) = out_fill(room)
+  room.truncate(written)
+  print("${written} ${room.length} ${out_sum(room.freeze())}") // expect: 5 5 495
+  print("${MutBytes.zeroed(0).length} ${out_sum(Bytes.new([]))}") // expect: 0 0
+
+  let (more, n) = out_grow(3)
+  print("${more} ${n}") // expect: 1 4
+  print("${out_made("you")} ${out_made_or_not(1) ?? "none"} ${out_made_or_not(0) ?? "none"}") // expect: made you made it none
+
+  // As a value, it's still a call that leaves out what the caller doesn't pass.
+  let pairs = [1, 2].map(out_only)
+  print("${pairs}") // expect: [2, 4]
+
+  // On the pool, C writes to this task's stack and into its buffer while another task runs.
+  let slow = MutBytes.zeroed(4)
+  scope s {
+    s.spawn(() => print("meanwhile")) // expect: meanwhile
+    let (_, count) = out_slow_fill(slow)
+    print("${count} ${slow.at(3)}") // expect: 4 120
+    let (made, twice) = out_slow_made(4)
+    print("${made} ${twice}") // expect: made slowly 8
+    print("${Narrow.out_slow_add(1, 2)} ${out_slow_add(4_000_000_000, 5_000_000_000)}") // expect: 3 9000000000
+  }
+
+  // A string C leaves through a pointer is copied, and C keeps its own. NULL is `None`. One C made for the caller is freed once it's copied.
+  let (some, name) = out_name(1)
+  print("${some} ${name ?? "nothing"}") // expect: 1 some
+  let (few, message) = out_message(2)
+  let (enough, quiet) = out_message(3)
+  print("${few} ${message ?? "nothing"}, ${enough} ${quiet ?? "nothing"}") // expect: 1 made too few, 0 nothing
+
+  // A number type the header names is an `int` here, held to C's type each way. An `enum` is one.
+  let (at, left) = out_seek(-5, 12)
+  print("${out_next(7)} ${out_next(0)} ${at} ${left}") // expect: 0 7 7 7
+
+  // A function that takes `...` is declared with the parameters it names, and a macro that takes arguments as a function.
+  print("${out_total(3)} ${OUT_TWICE(21)}") // expect: 3 42
+
+  // Each parameter is compared by itself, so it doesn't matter how many of them C could write more than one way.
+  let one = Bytes.new([1])
+  let k = MutBytes.zeroed(2)
+  print("${out_join("a", "b", "c", "d", "e", "f", one, one, one, "j", k, MutBytes.zeroed(1))} ${k.at(1)}") // expect: 10 107
+
+  // A task cancelled while C makes its handle still closes it. The handle is held as soon as C returns, and the task stops at its next wait.
+  let before = out_live
+  scope s {
+    s.spawn(() => {
+      let (_, box) = out_slow_box(30)
+      sleep(Duration.millis(1))
+      print("never printed: ${box is Some}")
+    })
+    sleep(Duration.millis(5))
+    s.cancel()
+  }
+  print("${out_live - before}") // expect: 0
+}

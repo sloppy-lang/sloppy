@@ -11,7 +11,7 @@
 // The decoder is brotli's own. Its 122 KB dictionary is in the program as 59 KB of gzip, unpacked the first time a stream is read.
 import std/gzip
 
-extern "sl_brotli.h" {
+extern "sl_brotli.h" checked {
   fn sl_brotli_decompress(data: string, maxBytes: int): string?
   fn sl_brotli_too_large(): bool
   fn sl_brotli_error(): string
@@ -35,8 +35,8 @@ pub fn decompress(data: Bytes, maxBytes: int): Result<Bytes, Failure> {
   return Ok(Bytes(out))
 }
 
-extern "sl_brotli.h" {
-  type UnbrotliState drops sl_unbrotli_free
+extern "sl_brotli.h" checked {
+  type UnbrotliState = "SlUnbrotli *" drops sl_unbrotli_free
   fn sl_unbrotli_new(window: int): UnbrotliState
   fn sl_unbrotli_free(b: UnbrotliState)
   fn sl_unbrotli_feed(b: UnbrotliState, data: string)

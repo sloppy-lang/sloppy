@@ -1,0 +1,74 @@
+// What an `extern` block's own words can say, and where they're words at all.
+extern "stdlib.h" {
+  type Handle
+  const NO_TYPE // error: the constant `NO_TYPE` needs a type
+  const VALUED: i32 = 3 // error: `VALUED` is C's, so its value is the header's to give
+  const A_HANDLE: Handle // error: a C constant is a number, a `bool` or a `string`, and `A_HANDLE` is `Handle`
+  const SOME_BYTES: Bytes // error: a C constant is a number, a `bool` or a `string`, and `SOME_BYTES` is `Bytes`
+  const FINE: cint
+  fn outThenLength(data: Bytes, n: out csize = lengthOf data) // error `data`: `n` is an `out`, which C fills, so it can't start as a length
+  fn pointerToNumber(n: pointer int) // error: `pointer` lends C the address of some bytes or of a struct, and `n` is `int`
+  fn pointerToString(s: pointer string) // error: `pointer` lends C the address of some bytes or of a struct, and `s` is `string`
+  fn outBytes(b: out Bytes) // error: `b` can't be an `out`, as `Bytes` isn't a number, a `bool`, a `string`, a `struct` or an opaque `extern` type
+  fn outList(xs: out List<int>) // error: `xs` can't be an `out`, as `List<int>` isn't a number
+  fn inoutBool(b: inout bool) // error: `b` can't be an `inout`, as `bool` isn't a number or a `struct`
+  fn inoutHandle(h: inout Handle) // error: `h` can't be an `inout`, as `Handle` isn't a number or a `struct`
+  fn lengthAsString(data: Bytes, n: string = lengthOf data) // error: `n` is a length, and `string` isn't a number
+  fn lengthOfNothing(data: Bytes, n: csize = lengthOf other) // error `other`: `lengthOfNothing` has no parameter `other` to be the length of
+  fn lengthOfNumber(count: int, n: csize = lengthOf count) // error: `lengthOf` is how many bytes a `string`, a `Bytes` or a `MutBytes` has, and `count` is `int`
+  fn lengthOfOut(count: out cint, n: csize = lengthOf count) // error: `lengthOf` is the length of something the caller passes, and `count` isn't passed
+  fn plainMutBytes(room: MutBytes) // error: `MutBytes` can't be passed to C
+  fn freesNumber(): cint frees free // error `free`: `frees` goes after a `string` that C made for the caller, and `freesNumber` returns `int`
+  fn freesNothing() frees free // error: `frees` goes after a `string` that C made for the caller
+  fn freesBytes(): Bytes frees free // error: `freesBytes` returns `Bytes`
+  fn defaulted(n: cint = 3) // error: a C function's parameters can't have defaults
+  fn defaultedOut(n: out cint = 5) // error `=`: `n` is an `out`, which C fills, so it can't have a default
+  fn pointerLength(a: pointer Bytes, b: pointer MutBytes = lengthOf a) // error: `b` is a `pointer`, so it can't be a length too
+  fn sameName(a: cint, b: out cint, a: cint) // error: `sameName` has two parameters called `a`
+  fn sameNamePlain(a: i32, a: i32) // error: `sameNamePlain` has two parameters called `a`
+  fn freesUnknown(): string frees no_such_free // error `no_such_free`: `no_such_free` frees the string, and it isn't a C function here
+  fn freesWrongly(): string frees fine // error `fine`: `fine` has to take one `string`, and return nothing or a number, to free one
+  fn free(text: string)
+  fn outFreed(text: out string frees free): cint
+  fn outNumberFreed(n: out cint frees free) // error `free`: `frees` goes after a `string` that C made for the caller, and `n` is an `out` `int`
+  fn plainFreed(text: string frees free) // error `free`: `frees` goes after a `string` that C made for the caller, and `text` is `string`
+  fn voidOut(n: out cint): void
+  type Unnamed = "" // error `""`: this is where C's name for it goes, and there's none
+  type Off = int "off_t"
+  type NoNumber = int " " // error: this is where C's name for it goes, and there's none
+  type Kept = int "kept_t" drops free // error `drops`: a number is copied, so there's nothing of C's to drop
+  type Fraction = float "double_t" // error `=`: a C type is opaque here, unless it's a `struct` or a number
+  fn seek(by: Off, at: inout Off, end: out Off): Off
+  fn tooMany(a: out cint, b: out cint, c: out cint, d: out cint, e: out cint, f: out cint, g: out cint, h: out cint): cint // error: `tooMany` would return a tuple of 9 values, and a tuple can hold at most 8
+  fn fine(h: Handle, data: pointer Bytes, n: csize = lengthOf data, room: pointer MutBytes, got: out cint, more: inout clong): string? frees free
+  fn text(data: string, n: cint = lengthOf data, h: out Handle): clong
+  type Closed drops closed_text // error: `closed_text` has to take one `Closed`, and return nothing or a number, to drop it
+  fn closed_text(c: Closed): string
+  type Twice drops twice_close // error: `twice_close` has to take one `Twice`, and return nothing or a number, to drop it
+  fn twice_close(t: Twice, status: out cint)
+  type Counted = "counted_t" drops counted_close
+  fn counted_close(c: Counted): cint
+}
+
+// Outside the block they're names like any other, and C's number types aren't types.
+fn notWordsHere(n: out int) {} // error `out`: `out` is only a word in an `extern` block
+fn noCTypesHere(n: cint) {} // error: there's no type called `cint`
+fn words(out: int, inout: int, pointer: int, lengthOf: int, frees: int, checked: int, const: int): int { return out + const }
+
+fn main() {
+  FINE = 3 // error: `FINE` is a constant, so it can't be assigned to
+  // What comes back is what C returned and then each `out` and `inout`, and the caller passes neither an `out` nor a length.
+  let (status, got, more) = fine(Handle {}, Bytes.new([]), MutBytes.zeroed(4), 2) // error: `Handle` isn't a record
+  let (size, handle) = text("abc")
+  // What a `void` function leaves in its one `out` comes back alone, and a number type the header names is an `int`.
+  let alone: int = voidOut()
+  let (at, now, end): (int, int, int) = seek(1, 2)
+  let (said, freed): (int, string?) = outFreed()
+  let wrong: Handle = handle // error: expected `Handle`, but this is `Handle?`
+  let extra = text("abc", 3) // error: `text` takes 1 argument, but this call has 2
+  let _ = counted_close // error: `counted_close` is what drops a `Counted`, so it can only be called
+  // A buffer lent to a `blocking` function can't be given more room meanwhile, as no other task can have it.
+  let room = MutBytes.zeroed(4)
+  scope s { s.spawn(() => room.push(1)) } // error `room`: this closure captures `room`, which can change // related `() => room.push(1)`: the closure
+  let carried = Channel.bounded<MutBytes>(1) // error: a `Channel` can't carry `MutBytes`, because it can change
+}

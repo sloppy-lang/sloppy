@@ -3272,6 +3272,188 @@ the_system_zone_follows_tz :: proc(t: ^testing.T) {
 }
 
 // C leaves these undefined, so what a missing check does depends on the optimizer: -O0 and -O2 gave different garbage.
+// A `checked` block's declarations are compared with the header by the C compiler, clang or gcc. One that differs fails the build at its own
+// line, with what the header has, and one that agrees adds nothing to the program.
+@(test)
+a_checked_extern_is_compared_with_its_header :: proc(t: ^testing.T) {
+	dir := "build/checked_extern_test"
+	header := "#define LIMIT 10\n#define MASK 0x80000000u\ntypedef void *box_t;\nstatic inline unsigned long box_size(const char *name, long *room) { *room = 4; return 2; }\nstatic inline box_t box_open(int n) { return 0; }\n"
+	right := "extern \"box.h\" checked {\n  const LIMIT: cint\n  const MASK: cuint\n  type Box = \"box_t\"\n  fn box_size(name: string, room: out clong): culong\n  fn box_open(n: cint): Box?\n}\nfn main() {\n  let (size, room) = box_size(\"a\")\n  print(\"${LIMIT} ${MASK} ${size} ${room} ${box_open(1).isNone()}\")\n}\n"
+	wrong := "extern \"box.h\" checked {\n  const LIMIT: int\n  type Box = \"char *\"\n  fn box_size(name: string, room: out i32): int\n  fn box_open(n: cint): Box?\n}\nfn main() {\n  let (size, room) = box_size(\"a\")\n  print(\"${LIMIT} ${size} ${room} ${box_open(1).isNone()}\")\n}\n"
+	unchecked, _ := strings.replace_all(wrong, " checked {", " {")
+	// An `out` of the wrong size is refused whether or not anything is checked, as C would write past the end of it.
+	wrong_out := strings.clone(unchecked)
+	unchecked, _ = strings.replace_all(unchecked, "room: out i32", "room: out clong")
+	compilers := make([dynamic]string)
+	for cc in ([]string{"clang", "gcc"}) {
+		if state, _, _, err := os.process_exec(os.Process_Desc{command = {cc, "--version"}}, context.allocator); err == nil && state.exit_code == 0 do append(&compilers, cc)
+	}
+	testing.expect(t, len(compilers) > 0, "there should be a C compiler to ask")
+	for cc in compilers {
+		env := []string{fmt.tprintf("SLOPPY_CC=%s", cc)}
+		write_program(t, dir, {{"main.slop", right}, {"box.h", header}})
+		code, output := sloppy_with_env(dir, env, "run", "main.slop")
+		testing.expectf(t, code == 0 && output == "10 2147483648 2 4 true\n", "%s, as the header has it: exit %d:\n%s", cc, code, output)
+		c_code, c_source := sloppy_with_env(dir, env, "emit-c", "main.slop")
+		testing.expectf(t, c_code == 0 && strings.count(c_source, "sl_extern_check_") == 4, "%s: a check for each of the four declarations, exit %d", cc, c_code)
+
+		write_program(t, dir, {{"main.slop", wrong}, {"box.h", header}})
+		code, output = sloppy_with_env(dir, env, "build", "main.slop")
+		testing.expectf(t, code == 1, "%s, not as the header has it: exit %d:\n%s", cc, code, output)
+		// Each is at the declaration's line, says what the declaration makes it, and then has the C compiler say what the header does.
+		// gcc and clang write a type their own way.
+		for wants in ([][]string {
+			{"main.slop:2:"},
+			{"declared as box.h has it. This `extern` makes it `int64_t`"},
+			{"main.slop:4:"},
+			{"return what box.h has it return. This `extern` makes it return `int64_t`"},
+			{"(aka 'unsigned long')", "selector of type 'long unsigned int'", "selector of type ‘long unsigned int’"},
+			{"to parameter of type 'long *'", "expected 'long int *' but argument is of type 'int32_t *'", "expected ‘long int *’ but argument is of type ‘int32_t *’"},
+			{"main.slop:5:"},
+			{"return what box.h has it return. This `extern` makes it return `char *`"},
+			{"box_t", "void *"},
+			{"own types where they differ, as `csize` for a `size_t`."},
+		}) {
+			said := false
+			for want in wants do said = said || strings.contains(output, want)
+			testing.expectf(t, said, "%s should say %q:\n%s", cc, wants[0], output)
+		}
+		// Nothing asks when the block doesn't, and the same declarations build.
+		write_program(t, dir, {{"main.slop", unchecked}, {"box.h", header}})
+		code, output = sloppy_with_env(dir, env, "run", "main.slop")
+		testing.expectf(t, code == 0 && output == "10 2 4 true\n", "%s, unchecked: exit %d:\n%s", cc, code, output)
+		write_program(t, dir, {{"main.slop", wrong_out}, {"box.h", header}})
+		code, output = sloppy_with_env(dir, env, "build", "main.slop")
+		testing.expectf(t, code == 1 && strings.contains(output, "incompatible pointer type") && strings.contains(output, "int32_t *"), "%s, an `out` of the wrong size: exit %d:\n%s", cc, code, output)
+	}
+	_ = os.remove_all(dir)
+}
+
+// A `checked` function is compared through a call of it, a parameter at a time: each has to take what a call here passes, with nothing lost.
+// So it can be a macro or take `...`, and it doesn't matter how many of its parameters C could write more than one way. What it returns is
+// compared exactly.
+@(test)
+a_checked_extern_holds_each_parameter :: proc(t: ^testing.T) {
+	dir := "build/checked_params_test"
+	header := "enum shade { DARK, LIGHT };\ntypedef unsigned short narrow_t;\n#define TWICE(x) ((x) * 2)\nstatic inline void writes(char *room) { room[0] = 'w'; }\nstatic inline int reads(const char *data) { return data[0]; }\nstatic inline void ufill(unsigned int *x) { *x = 7; }\nstatic inline long narrow(int n) { return n; }\nstatic inline int vsum(int n, ...) { return n; }\nstatic inline enum shade other(enum shade s) { return s == DARK ? LIGHT : DARK; }\nstatic inline narrow_t narrowed(narrow_t n) { return n; }\nstatic inline int many(const char *a, char *b, const char *c, const char *d, const char *e, const char *f, const char *g, const void *h, const unsigned char *i, const signed char *j) { return a[0] + b[0] + c[0] + d[0] + e[0] + f[0] + g[0] + *(const char *)h + i[0] + j[0]; }\n"
+	right := "extern \"calls.h\" checked {\n  type Shade = int \"enum shade\"\n  type Narrow = int \"narrow_t\"\n  fn writes(room: pointer MutBytes)\n  fn reads(data: pointer Bytes): cint\n  fn ufill(x: out cuint)\n  fn narrow(n: cint): clong\n  fn vsum(n: cint): cint\n  fn TWICE(x: cint): cint\n  fn other(s: Shade): Shade\n  fn narrowed(n: Narrow): Narrow\n  fn many(a: string, b: string, c: string, d: string, e: string, f: string, g: string, h: pointer Bytes, i: pointer Bytes, j: pointer Bytes): cint\n}\nfn main() {\n  let room = MutBytes.zeroed(1)\n  writes(room)\n  let one = Bytes.new([1])\n  print(\"${room.at(0)} ${reads(one)} ${ufill()} ${narrow(4)} ${vsum(5)} ${TWICE(3)} ${other(0)} ${narrowed(65535)} ${many(\"a\", \"a\", \"a\", \"a\", \"a\", \"a\", \"a\", one, one, one)}\")\n}\n"
+	wrong := "extern \"calls.h\" checked {\n  fn writes(room: pointer Bytes)\n  fn ufill(x: out cint)\n  fn narrow(n: clong): clong\n  fn vsum(n: string): cint\n  fn TWICE(x: cint): clong\n  fn missing(x: cint)\n  fn reads(data: string): cint\n  type Wide = int \"double\"\n}\nfn main() {\n  writes(Bytes.new([1]))\n  print(\"${ufill()} ${narrow(4)} ${vsum(\"a\")} ${TWICE(3)} ${reads(\"a\")}\")\n  missing(1)\n}\n"
+	// An `out` is held to its type in any block, as C writes through it: a string's, and a number's sign.
+	unchecked := "extern \"calls.h\" {\n  fn ufill(x: out TYPE)\n}\nfn main() {\n  print(debug(ufill()))\n}\n"
+	for cc in ([]string{"clang", "gcc"}) {
+		if state, _, _, err := os.process_exec(os.Process_Desc{command = {cc, "--version"}}, context.allocator); err != nil || state.exit_code != 0 do continue
+		env := []string{fmt.tprintf("SLOPPY_CC=%s", cc)}
+		write_program(t, dir, {{"main.slop", right}, {"calls.h", header}})
+		code, output := sloppy_with_env(dir, env, "run", "main.slop")
+		testing.expectf(t, code == 0 && output == "119 1 7 4 5 6 1 65535 682\n", "%s, as the header has it: exit %d:\n%s", cc, code, output)
+
+		write_program(t, dir, {{"main.slop", wrong}, {"calls.h", header}})
+		code, output = sloppy_with_env(dir, env, "build", "main.slop")
+		testing.expectf(t, code == 1, "%s, not as the header has it: exit %d:\n%s", cc, code, output)
+		for wants in ([][]string {
+			{"main.slop:2:"},
+			{"to parameter of type 'char *' discards qualifiers", "discards 'const' qualifier", "discards ‘const’ qualifier"},
+			{"main.slop:3:"},
+			{"different sign", "differ in signedness"},
+			{"main.slop:4:"},
+			{"loses integer precision: 'long' to 'int'", "from 'long int' to 'int' may change value", "from ‘long int’ to ‘int’ may change value"},
+			{"main.slop:5:"},
+			{"pointer to integer conversion", "makes integer from pointer"},
+			{"main.slop:6:"},
+			{"return what calls.h has it return. This `extern` makes it return `long`"},
+			{"main.slop:7:"},
+			{"undeclared function 'missing'", "implicit declaration of function 'missing'", "implicit declaration of function ‘missing’"},
+			{"main.slop:9:"},
+			{"a whole number in calls.h, and `Wide` is declared as one"},
+		}) {
+			said := false
+			for want in wants do said = said || strings.contains(output, want)
+			testing.expectf(t, said, "%s should say %q:\n%s", cc, wants[0], output)
+		}
+		// A string is lent to a `const char *`, so nothing is said of line 8.
+		testing.expectf(t, !strings.contains(output, "main.slop:8:"), "%s: a `string` passes for a `const char *`:\n%s", cc, output)
+
+		for type in ([]string{"cint", "string"}) {
+			as_type, _ := strings.replace_all(unchecked, "TYPE", type)
+			write_program(t, dir, {{"main.slop", as_type}, {"calls.h", header}})
+			code, output = sloppy_with_env(dir, env, "build", "main.slop")
+			testing.expectf(t, code == 1 && strings.contains(output, "unsigned int *"), "%s, an `out %s` for an `unsigned int *`: exit %d:\n%s", cc, type, code, output)
+		}
+		as_cuint, _ := strings.replace_all(unchecked, "TYPE", "cuint")
+		write_program(t, dir, {{"main.slop", as_cuint}, {"calls.h", header}})
+		code, output = sloppy_with_env(dir, env, "run", "main.slop")
+		testing.expectf(t, code == 0 && output == "7\n", "%s, an `out cuint` unchecked: exit %d:\n%s", cc, code, output)
+	}
+	_ = os.remove_all(dir)
+}
+
+// A struct's fields are held to the header too: each one's type, and that it's there. Whatever the block, a field is held to what copying it
+// relies on: its size and kind of number, how many an array has, and that C lets it be assigned.
+@(test)
+a_checked_struct_is_compared_with_its_header :: proc(t: ^testing.T) {
+	dir := "build/checked_struct_test"
+	header := "typedef struct { float x; long n; int grid[3]; char *note; const int fixed; } Cell;\nstatic inline Cell cell_make(float x) { return (Cell){x, 7, {1, 2, 3}, 0}; }\nstatic inline long cell_sum(const Cell *c) { return c->n + c->grid[0] + c->grid[1] + c->grid[2]; }\n"
+	right := "extern \"cell.h\" checked {\n  type Cell = struct {\n    x: f32\n    n: clong\n    grid: cint[3]\n  }\n  fn cell_make(x: f32): Cell\n  fn cell_sum(c: pointer Cell): clong\n}\nfn main() {\n  let cell = cell_make(1.5)\n  print(\"${cell.x} ${cell.n} ${cell.grid} ${cell_sum(cell)}\")\n}\n"
+	wrong, _ := strings.replace_all(right, "x: f32\n", "x: float\n")
+	wrong, _ = strings.replace_all(wrong, "n: clong\n", "n: cint\n    gone: cint\n")
+	wrong, _ = strings.replace_all(wrong, "cint[3]", "cint[4]")
+	// Unchecked, a field can be another type of the same size and kind, as it's assigned by name. One of another size would be cut short
+	// with nothing said, and an array that's longer here would be copied past the end of C's, so neither compiles.
+	unchecked, _ := strings.replace_all(right, " checked {", " {")
+	unchecked, _ = strings.replace_all(unchecked, "n: clong\n", "n: int\n")
+	unchecked_wrong, _ := strings.replace_all(unchecked, "x: f32\n", "x: float\n")
+	unchecked_wrong, _ = strings.replace_all(unchecked_wrong, "n: int\n", "n: cint\n    fixed: cint\n")
+	unchecked_wrong, _ = strings.replace_all(unchecked_wrong, "cint[3]", "cint[4]")
+	for cc in ([]string{"clang", "gcc"}) {
+		if state, _, _, err := os.process_exec(os.Process_Desc{command = {cc, "--version"}}, context.allocator); err != nil || state.exit_code != 0 do continue
+		env := []string{fmt.tprintf("SLOPPY_CC=%s", cc)}
+		write_program(t, dir, {{"main.slop", right}, {"cell.h", header}})
+		code, output := sloppy_with_env(dir, env, "run", "main.slop")
+		testing.expectf(t, code == 0 && output == "1.5 7 [1, 2, 3] 13\n", "%s, as the header has it: exit %d:\n%s", cc, code, output)
+		c_code, c_source := sloppy_with_env(dir, env, "emit-c", "main.slop")
+		testing.expectf(t, c_code == 0 && strings.count(c_source, "sl_extern_check_") == 5, "%s: a check for each of three fields and two functions, exit %d", cc, c_code)
+
+		write_program(t, dir, {{"main.slop", wrong}, {"cell.h", header}})
+		code, output = sloppy_with_env(dir, env, "build", "main.slop")
+		testing.expectf(t, code == 1, "%s, not as the header has it: exit %d:\n%s", cc, code, output)
+		for wants in ([][]string {
+			{"main.slop:3:"},
+			{"declared as cell.h has it. This `extern` makes it `double`"},
+			{"(aka 'float')", "selector of type 'float'", "selector of type ‘float’"},
+			{"main.slop:4:"},
+			{"declared as cell.h has it. This `extern` makes it `int`,"},
+			{"main.slop:5:"},
+			{"no member named 'gone'", "has no member named 'gone'", "has no member named ‘gone’"},
+			{"main.slop:6:"},
+			{"declared as cell.h has it. This `extern` makes it `int[4]`"},
+			{"int (*)[3]"},
+		}) {
+			said := false
+			for want in wants do said = said || strings.contains(output, want)
+			testing.expectf(t, said, "%s should say %q:\n%s", cc, wants[0], output)
+		}
+		write_program(t, dir, {{"main.slop", unchecked}, {"cell.h", header}})
+		code, output = sloppy_with_env(dir, env, "run", "main.slop")
+		testing.expectf(t, code == 0 && output == "1.5 7 [1, 2, 3] 13\n", "%s, unchecked: exit %d:\n%s", cc, code, output)
+		write_program(t, dir, {{"main.slop", unchecked_wrong}, {"cell.h", header}})
+		code, output = sloppy_with_env(dir, env, "build", "main.slop")
+		testing.expectf(t, code == 1, "%s, unchecked and not as the header has it: exit %d:\n%s", cc, code, output)
+		for want in ([]string {
+			"main.slop:3:",
+			"the size or the kind of number in cell.h that `double` is",
+			"main.slop:4:",
+			"the size or the kind of number in cell.h that `int` is",
+			"main.slop:5:",
+			"`fixed` of `Cell` is `const` in cell.h, so nothing can be copied into it",
+			"main.slop:6:",
+			"an array of 4 in cell.h",
+		}) {
+			testing.expectf(t, strings.contains(output, want), "%s, unchecked, should say %q:\n%s", cc, want, output)
+		}
+	}
+	_ = os.remove_all(dir)
+}
+
 @(test)
 float_conversions_trap_in_release :: proc(t: ^testing.T) {
 	for name in ([]string{"trap_float_nan", "trap_float_narrow"}) {

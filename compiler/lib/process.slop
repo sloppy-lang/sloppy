@@ -17,8 +17,8 @@ import std/collections { Map }
 import std/tasks { Atom }
 import std/io { stdout }
 
-extern "sl_process.h" {
-  type Proc drops sl_process_free
+extern "sl_process.h" checked {
+  type Proc = "SlProcess *" drops sl_process_free
   fn sl_process_new(): Proc
   fn sl_process_free(p: Proc)
   fn sl_process_arg(p: Proc, arg: string)
@@ -158,7 +158,7 @@ pub fn Child.kill(self) { // stops it now, with SIGKILL
   sl_process_signal(self.proc, hard: true)
 }
 
-extern "sl_process.h" {
+extern "sl_process.h" checked {
   fn sl_process_kill(pid: int, signal: int): int
   fn sl_process_listen(signal: int): int
   fn sl_process_signal_wait(slot: int): bool

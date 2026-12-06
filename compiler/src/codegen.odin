@@ -218,6 +218,8 @@ Gen :: struct {
 	no_text:  bool, // for `check`, which keeps no C, so function bodies aren't written
 	asked_in_a_build: bool, // this is the program a build asks rules of, which `__askedInABuild` says
 	libraries_reached: map[string]bool, // the libraries whose C something reached calls, by name: see `program_reaches_library`
+	checks_reached: [dynamic]^Fn_Info, // each `checked` declaration of the compiler's own that something reached calls: see `extern_checks`
+	checks_noted: map[^Fn_Decl]bool,
 	needs_tls:   bool, // something reached needs OpenSSL
 	needs_fetch_tls: bool, // something reached needs OpenSSL, for `import std/fetch`
 	needs_net_tls: bool, // and for `import std/net`
@@ -5224,6 +5226,8 @@ gen_ident :: proc(e: ^Expr, v: Ident) -> string {
 		}
 		return new_owned_copy(ct, place)
 	case Res_Const:
+		// A C constant is C's name where it's used, so a variable is read each time.
+		if res.binding.at_start != nil && res.binding.at_start.extern_const != nil do return gen_expr(res.binding.at_start.value)
 		if res.binding.at_start != nil do return started_let(res.binding)
 		return constant_value(res.binding)
 	case Res_Fn:
@@ -5665,6 +5669,8 @@ gen_field :: proc(e: ^Expr, v: Field_Expr) -> string {
 	case Res_Fn:
 		return fn_value_closure(res)
 	case Res_Const:
+		// A C constant is C's name where it's used, so a variable is read each time.
+		if res.binding.at_start != nil && res.binding.at_start.extern_const != nil do return gen_expr(res.binding.at_start.value)
 		if res.binding.at_start != nil do return started_let(res.binding)
 		return constant_value(res.binding)
 	case Res_Local, Res_Call, Res_Variant_Call, Res_Conversion, Res_Value_Call, Res_Record, Res_Lambda:
@@ -5983,8 +5989,18 @@ gen_extern_call :: proc(e: ^Expr, res: Res_Call) -> string {
 	if len(f.params) == 1 && is_handle(f.params[0].type) && canon(f.params[0].type).info.drops == f {
 		note_extern(f)
 		value := borrow(res.slots[0])
-		w("if (%s->handle) {{ %s(%s->handle); %s->handle = NULL; }}", value, c_fn_name(f), value, value)
-		return "0"
+		ret := canon(f.ret)
+		if ret.kind == .Void {
+			w("if (%s->handle) {{ %s(%s->handle); %s->handle = NULL; }}", value, c_fn_name(f), value, value)
+			return "0"
+		}
+		// One that returns a number gives it back when it's called by hand, and 0 for a handle that was closed already.
+		c_type := f.decl.c_sig != nil && f.decl.c_sig.ret_c_type != "" ? f.decl.c_sig.ret_c_type : ctype(ret).name
+		r := local_name("r")
+		w("%s %s = 0;", c_type, r)
+		w("if (%s->handle) {{ %s = %s(%s->handle); %s->handle = NULL; }}", value, r, c_fn_name(f), value, value)
+		if f.decl.c_sig == nil || f.decl.c_sig.ret_c_type == "" do return r
+		return c_number_back(r, c_type, tprintf("`%s` returned it as a C `%s`", f.name, c_type), e.pos)
 	}
 	values := make([]string, len(res.slots), context.temp_allocator)
 	for slot, i in res.slots {
@@ -6000,6 +6016,10 @@ gen_extern_call :: proc(e: ^Expr, res: Res_Call) -> string {
 note_extern :: proc(f: ^Fn_Info) -> ^Library {
 	lib := find_library(f.library)
 	if lib != nil do g.libraries_reached[lib.name] = true
+	if d := f.decl; d != nil && d.c_sig != nil && d.c_sig.checked && f.pkg != nil && is_compilers_own(f.pkg) && !g.checks_noted[d] {
+		g.checks_noted[d] = true
+		append(&g.checks_reached, f)
+	}
 	if lib != nil && lib.on_tasks do g.needs_tasks = true
 	if f.name == TLS_ENTRY do g.needs_tls = true
 	if f.name == FETCH_TLS_ENTRY do g.needs_fetch_tls = true
@@ -6027,82 +6047,650 @@ extern_call :: proc(f: ^Fn_Info, values: []string, pos: Pos) -> string {
 	nul_panic := tprintf("sl_panic(%s, \"a string with a NUL byte in it was lent to `%s`, and C would only see the part before it\");", where_text(pos), f.name)
 	args := make([dynamic]string, context.temp_allocator)
 	arg_types := make([dynamic]string, context.temp_allocator) // what each is in C, for a call on the pool
-	for value, i in values {
-		type := canon(f.params[i].type)
+	sig := f.decl.c_sig
+	if sig == nil {
+		for value, i in values do extern_lend(f, canon(f.params[i].type), value, runtime, nul_panic, pos, &args, &arg_types)
+		return extern_returned(f, canon(f.ret), args[:], arg_types[:], runtime, pos)
+	}
+	// Each parameter C takes, where `values` has only what the caller passed: see `Extern_Sig`.
+	slots := make([dynamic]string, context.temp_allocator) // each `out` and `inout`, where C leaves it
+	slot_of := make([dynamic]int, context.temp_allocator)
+	held := make([dynamic]string, context.temp_allocator) // for each slot, the handle made of it as soon as C returns, or nothing
+	after := strings.builder_make(context.temp_allocator)
+	for x, i in sig.params {
+		type := canon(x.resolved)
+		value := x.arg >= 0 ? values[x.arg] : ""
+		c_type := x.c_type != "" ? x.c_type : ctype(type).name
+		what := tprintf("`%s` of `%s`, which is a C `%s`", x.name, f.name, c_type)
+		is_length := x.length_of.text != ""
+		if is_length do value = x.source >= 0 ? tprintf("%s->len", values[sig.params[x.source].arg]) : "0"
 		switch {
-		case !runtime && is_c_bytes(type):
-			// The bytes and how many, lent for the call: see `SlBytes` in sloppy.h. A `Bytes?` that's `None` has no bytes.
-			lent := local_name("y")
-			if type.info == option_info {
-				w("SlBytes %s = {{NULL, 0}};", lent)
-				w("if (%s.tag == 0) %s = (SlBytes){{(const uint8_t *)%s.as.v_f_Some.p0->bytes, %s.as.v_f_Some.p0->len}};", value, lent, value, value)
+		case x.pointer && c_struct_of(type) != nil:
+			// A copy's address, for C to read. What C writes there is lost: an `inout` is what comes back.
+			in_c := c_struct_of(type)
+			made := local_name("s")
+			w("%s %s = {{0}};", in_c.c_name, made)
+			struct_into(type, value, made, f.name, pos)
+			append(&args, tprintf("&%s", made))
+			append(&arg_types, tprintf("%s *", in_c.c_name))
+		case (x.kind == .Out || x.kind == .Inout) && c_struct_of(type) != nil:
+			in_c := c_struct_of(type)
+			slot := local_name("o")
+			w("%s %s = {{0}};", in_c.c_name, slot)
+			if x.kind == .Inout do struct_into(type, value, slot, f.name, pos)
+			append(&slots, slot)
+			append(&slot_of, i)
+			append(&held, "")
+			append(&args, tprintf("&%s", slot))
+			append(&arg_types, tprintf("%s *", in_c.c_name))
+		case x.pointer:
+			// The bytes alone, as C's own functions take them. A `MutBytes` has room for as many as it holds, and C is trusted to write no more.
+			// On the pool, C writes there while other tasks run. None of them can have it, as what can change never goes from one task to another.
+			append(&args, tprintf("(void *)%s->bytes", value))
+			append(&arg_types, "void *")
+		case x.kind == .Out || x.kind == .Inout:
+			// Room on this function's stack, which is the task's own, so the pool can write there while the task is parked.
+			if type.kind == .Named && type.info == option_info do type = canon(type.args[0])
+			if type.kind == .Named do c_type = opaque_spelling(type.info)
+			start := "0"
+			if x.kind == .Inout do start = x.c_type != "" || is_length ? c_number_into(value, c_type, what, pos) : value
+			slot := local_name("o")
+			append(&slots, slot)
+			append(&slot_of, i)
+			if type.kind == .Prim && type.prim == .String {
+				// C leaves a pointer to a string, which is copied once it returns: one of its own, through a `const char **`, or one it
+				// made for the caller, through a `char **`, which `frees` says. The slot is of that type, so C can't be writing anything else there.
+				pointee := x.frees.text != "" ? "char *" : "const char *"
+				w("%s%s = NULL;", pointee, slot)
+				append(&held, "")
+				append(&args, tprintf("&%s", slot))
+				append(&arg_types, tprintf("%s*", pointee))
+				continue
+			}
+			w("%s %s = %s;", c_type, slot, start)
+			if is_handle(type) {
+				// Held as soon as C returns, before anything can unwind the task, so what C made is dropped even then.
+				// Its place in what comes back, which is where its type is a `T?`.
+				came := sig.ret != nil ? 1 : 0
+				for other in sig.params do came += other.kind == .Out || other.kind == .Inout ? 1 : 0
+				ct := ctype(came == 1 ? canon(f.ret) : canon(canon(f.ret).args[len(slots) - 1 + (sig.ret != nil ? 1 : 0)]))
+				some := local_name("t")
+				w("%s %s = {{.tag = 1}};", ct.name, some)
+				pend(some, ct)
+				sbprintf(&after, "if (%s) {{ %s.tag = 0; %s.as.v_f_Some.p0 = sl_alloc(sizeof(SlHandle), %s); %s.as.v_f_Some.p0->handle = (void *)%s; }}\n", slot, some, some, drop_of(ctype(type)), some, slot)
+				append(&held, some)
 			} else {
-				w("SlBytes %s = {{(const uint8_t *)%s->bytes, %s->len}};", lent, value, value)
+				append(&held, "")
 			}
-			append(&args, lent)
-			append(&arg_types, "SlBytes")
-		case type.kind == .Named && type.info == option_info:
-			inner := canon(type.args[0])
-			some := tprintf("%s.as.v_f_Some.p0", value)
-			some_type := ctype(inner).name
-			if inner.kind == .Prim {
-				if f.library == "" {
-					w("if (%s.tag == 0 && sl_has_nul(%s)) %s", value, some, nul_panic)
-					emit_unwind_check()
-				}
-				some, some_type = tprintf("%s->bytes", some), "const char *"
-			}
-			if is_handle(inner) do some, some_type = tprintf("%s->handle", some), "void *"
-			append(&args, tprintf("(%s.tag == 0 ? %s : NULL)", value, some))
-			append(&arg_types, some_type)
-		case is_handle(type) && f.library != "":
-			// A library's own handles are its own, and it's trusted not to use one it's closed, as it is with NUL bytes.
-			append(&args, tprintf("%s->handle", value))
-			append(&arg_types, "void *")
-		case is_handle(type):
-			h := local_name("h")
-			w("void *%s = %s->handle;", h, value)
-			// A connection's C names are the engine's, and a stream's the pool's, but the program wrote `Db` and `close`.
-			sql := is_sql_pkg(type.info.pkg)
-			w("if (!%s) sl_panic(%s, \"this `%s` was used after `%s` closed it\");", h, where_text(pos), sql ? "Db" : type_name(type), sql ? "close" : type.info.drops.name)
-			emit_unwind_check()
-			append(&args, h)
-			append(&arg_types, "void *")
-		case type.kind == .Prim && type.prim == .String && !runtime:
-			if f.library == "" {
-				w("if (sl_has_nul(%s)) %s", value, nul_panic)
-				emit_unwind_check()
-			}
-			append(&args, tprintf("%s->bytes", value))
-			append(&arg_types, "const char *")
+			append(&args, tprintf("&%s", slot))
+			append(&arg_types, tprintf("%s *", c_type))
+		case x.c_type != "" || x.kind == .Length:
+			append(&args, c_number_into(value, c_type, what, pos))
+			append(&arg_types, c_type)
 		case:
-			append(&args, value)
-			append(&arg_types, ctype(type).name)
+			extern_lend(f, type, value, runtime, nul_panic, pos, &args, &arg_types)
 		}
 	}
+	// C would write a `long` through a pointer to an `int`, past the end of it, and clang only warns of that, which the build doesn't show. So a
+	// slot of the wrong type is an error here, as it is to gcc, and so is one of the other sign. A string that's lent is held to neither, as
+	// it's lent to an `unsigned char *` in any other call.
+	if len(slots) > 0 {
+		for &type, i in arg_types {
+			if type != "const char *" do continue
+			type = "const void *"
+			args[i] = tprintf("(const void *)%s", args[i])
+		}
+		w("%s", STRICT_POINTERS)
+	}
+	returned := extern_returned(f, sig.ret_resolved != nil ? canon(sig.ret_resolved) : canon(t_void), args[:], arg_types[:], runtime, pos, strings.trim_suffix(strings.to_string(after), "\n"), len(slots) > 0)
+	if len(slots) == 0 do return returned
+	w("_Pragma(\"GCC diagnostic pop\")")
+	// What C returned and what it left in each slot, in order, as one value or a tuple.
+	whole := canon(f.ret)
+	parts := make([dynamic]string, context.temp_allocator)
+	if sig.ret != nil do append(&parts, returned)
+	count := len(slots) + len(parts)
+	for slot, i in slots {
+		x := sig.params[slot_of[i]]
+		part := count == 1 ? whole : canon(whole.args[len(parts)])
+		switch {
+		case held[i] != "":
+			append(&parts, held[i])
+		case c_struct_of(part) != nil:
+			append(&parts, struct_back(part, slot, f.name, pos))
+		case part.kind == .Named && part.info == option_info:
+			inner := canon(part.args[0])
+			ct := ctype(part)
+			some := local_name("t")
+			w("%s %s = {{.tag = %s ? 0 : 1}};", ct.name, some, slot)
+			if inner.kind == .Prim {
+				w("if (%s) %s.as.v_f_Some.p0 = sl_string_copy_valid(%s, (int64_t)strlen(%s));", slot, some, slot, slot)
+				if x.frees_fn != nil {
+					note_extern(x.frees_fn)
+					w("if (%s) %s((void *)%s);", slot, c_fn_name(x.frees_fn), slot)
+				}
+			} else {
+				w("%s.as.v_f_Some.p0 = (void *)%s;", some, slot)
+			}
+			pend(some, ct)
+			append(&parts, some)
+		case x.c_type != "":
+			append(&parts, c_number_back(slot, x.c_type, tprintf("`%s` left it in `%s` as a C `%s`", f.name, x.name, x.c_type), pos))
+		case:
+			append(&parts, slot)
+		}
+	}
+	if count == 1 do return parts[0]
+	ct := ctype(whole)
+	tuple := new_temp(ct, object_alloc(ct, tprintf("sl_alloc(sizeof(%s), %s)", strings.trim_suffix(ct.name, " *"), drop_of(ct))))
+	for part, i in parts {
+		take(part)
+		w("%s->%s = %s;", tuple, c_field(tprintf("%d", i)), part)
+	}
+	return tuple
+}
 
-	ret := canon(f.ret)
+// What an `extern` block asks of the C compiler, written before `main` with a `#line` for each declaration, so that what's wrong is reported
+// at the declaration's own line. Nothing here is in the program that's built.
+//
+// A struct is always held to what its copying relies on: that an array has as many as it says, and that a number is of the size and kind
+// it says. A `checked` block's are compared exactly too, and so is each of its constants, with a `_Generic`, which is how C compares two types.
+// A `_Static_assert` says the declaration is wrong, and a second `_Generic` with nothing for any other type makes the C compiler say what
+// type the header gave.
+//
+// A `checked` function is compared through a call of it, as C has no way to ask for one parameter's type, and comparing a function's whole
+// type would need every way of writing every parameter at once. A call is also all that a macro or a function with `...` can be asked. See
+// `extern_check`.
+@(private = "file")
+extern_checks :: proc() -> string {
+	out := strings.builder_make(context.temp_allocator)
+	count := 0
+	for pkg in c.packages {
+		if pkg.ast == nil || is_compilers_own(pkg) do continue
+		for d in pkg.ast.types {
+			extern_number_check(&out, pkg, d, &count)
+			extern_struct_check(&out, pkg, d, &count)
+		}
+		for d in pkg.ast.fns do extern_check(&out, pkg, d, &count)
+	}
+	// A library's, the prelude's and SQL's are checked where a program calls them. Its header is there then, and a program doesn't
+	// pay for a comparison of what it doesn't use. The compiler's tests call them all between them.
+	for f in g.checks_reached do extern_check(&out, f.pkg, f.decl, &count)
+	if count > 0 do strings.write_string(&out, LINE_RESET)
+	return strings.clone(strings.to_string(out))
+}
+
+// Where a check's error is reported: the declaration's own line. Not `line_directive`, which keeps what it works out for the whole run of a
+// debug build, and a check is written in any build.
+@(private = "file")
+check_line :: proc(pkg: ^Package, pos: Pos) -> string {
+	whole := path_at(pkg.file, pos.offset)
+	// One of the compiler's own is named by its file alone, as the error names the function, and a line there moves when anything above it does.
+	if is_compilers_own(pkg) do return tprintf("#line 1 %s\n", c_string(whole))
+	if !filepath.is_abs(whole) {
+		cwd, _ := os.get_working_directory(context.temp_allocator)
+		whole, _ = filepath.clean(tprintf("%s/%s", cwd, whole), context.temp_allocator)
+	}
+	return tprintf("#line %d %s\n", pos.line, c_string(whole))
+}
+
+// A package the compiler has in it: the prelude, SQL's, or a library's.
+@(private = "file")
+is_compilers_own :: proc(pkg: ^Package) -> bool {
+	return pkg.lib != nil || pkg.file != nil && strings.has_prefix(pkg.file.path, "<")
+}
+
+// `type Off = int "off_t"`: that C's type is a whole number, as what's passed and what comes back are converted as one. A name the header
+// doesn't have is the C compiler's own error, at the type's line.
+@(private = "file")
+extern_number_check :: proc(out: ^strings.Builder, pkg: ^Package, d: ^Type_Decl, count: ^int) {
+	if d.c_number == "" do return
+	strings.write_string(out, check_line(pkg, d.pos))
+	why := tprintf("`%s` isn't a whole number in %s, and `%s` is declared as one. A number type here is for a C type that's an integer or an `enum`.", d.c_number, d.c_header, d.name)
+	sbprintf(out, "_Static_assert((%s)1.5 == 1, %s);\n", d.c_number, c_string(why))
+	count^ += 1
+}
+
+// A struct's checks. Whatever its block, what copying it a field at a time relies on: that an array has as many as the declaration says, that a
+// number is as big as the declaration says and of the same kind, and that C lets the field be assigned. In a `checked` block, also that each
+// field is exactly the type it says. A field that isn't there is the C compiler's own error, at the field's line.
+@(private = "file")
+extern_struct_check :: proc(out: ^strings.Builder, pkg: ^Package, d: ^Type_Decl, count: ^int) {
+	in_c := d.c_struct
+	if in_c == nil do return
+	info := pkg.types[d.name]
+	if info == nil || info.type_decl != d do return
+	for field, i in info.fields {
+		c_field_type := in_c.fields[i]
+		ft := canon(field.type)
+		item := c_field_type.count > 0 ? canon(ft.args[0]) : ft
+		type := c_field_type.c_type != "" ? c_field_type.c_type : c_struct_of(item) != nil ? c_struct_of(item).c_name : ctype(item).name
+		// The field's type is asked for once, so one the header doesn't have is one error.
+		id := count^
+		count^ += 1
+		line := check_line(pkg, d.fields[i].pos)
+		sbprintf(out, "%stypedef __typeof__(((%s *)0)->%s) sl_extern_field_%d;\n", line, in_c.c_name, field.name, id)
+		place := tprintf("(*(sl_extern_field_%d *)0)", id)
+		one := c_field_type.count > 0 ? tprintf("%s[0]", place) : place
+		shown := c_field_type.count > 0 ? tprintf("%s[%d]", type, c_field_type.count) : type
+		whose := tprintf("`%s` of `%s`", field.name, in_c.c_name)
+		if c_field_type.count > 0 {
+			strings.write_string(out, line)
+			why := tprintf("%s isn't an array of %d in %s. A list of that many would be copied into it, past its end if it's shorter.", whose, c_field_type.count, in_c.header)
+			sbprintf(out, "_Static_assert(__builtin_types_compatible_p(sl_extern_field_%d, __typeof__(%s)[%d]), %s);\n", id, one, c_field_type.count, c_string(why))
+		}
+		strings.write_string(out, line)
+		if c_struct_of(item) != nil {
+			why := tprintf("%s isn't a `%s` in %s.", whose, type, in_c.header)
+			sbprintf(out, "_Static_assert(__builtin_types_compatible_p(__typeof__(%s), %s), %s);\n", one, type, c_string(why))
+		} else {
+			why := tprintf("%s isn't the size or the kind of number in %s that `%s` is, so it would be copied wrong. Write C's own type for it, as `cint` for an `int`.", whose, in_c.header, type)
+			sbprintf(out, "_Static_assert(sizeof(%s) == sizeof(%s) && ((__typeof__(%s))-1 < 0) == ((%s)-1 < 0) && ((__typeof__(%s))1.5 == 1) == ((%s)1.5 == 1), %s);\n", one, type, one, type, one, type, c_string(why))
+		}
+		// `1 ? p : (void *)1` is a pointer to `void` that's `const` if what `p` points at is.
+		strings.write_string(out, line)
+		why := tprintf("%s is `const` in %s, so nothing can be copied into it. Leave it out of the declaration, and C has it as zero.", whose, in_c.header)
+		sbprintf(out, "_Static_assert(_Generic(1 ? &%s : (void *)1, const void *: 0, default: 1), %s);\n", one, c_string(why))
+		if !in_c.checked do continue
+		generic := tprintf("_Generic(%s, %s: 1", place, type)
+		if c_field_type.count > 0 do generic = tprintf("_Generic(&%s, %s (*)[%d]: 1", place, type, c_field_type.count)
+		strings.write_string(out, line)
+		why = tprintf("%s isn't declared as %s has it. This `extern` makes it `%s`, and the next error says what the header has.", whose, in_c.header, shown)
+		sbprintf(out, "_Static_assert(%s, default: 0), %s); enum {{ sl_extern_check_%d = %s) }};\n", generic, c_string(why), id, generic)
+	}
+}
+
+// What a call's check makes an error, where the C compiler would only warn, or say nothing: an argument that's converted and may not be the
+// same number after, a pointer to another type, and one that loses a `const`.
+@(private = "file")
+STRICT_CALL :: `#pragma GCC diagnostic push
+#pragma GCC diagnostic error "-Wconversion"
+#pragma GCC diagnostic error "-Wsign-conversion"
+#pragma GCC diagnostic error "-Wfloat-conversion"
+#pragma GCC diagnostic error "-Wincompatible-pointer-types"
+#pragma GCC diagnostic error "-Wint-conversion"
+#pragma GCC diagnostic error "-Wimplicit-function-declaration"
+#ifdef __clang__
+#pragma GCC diagnostic error "-Wincompatible-pointer-types-discards-qualifiers"
+#else
+#pragma GCC diagnostic error "-Wdiscarded-qualifiers"
+#endif
+`
+
+// And what the same call says nothing of, where it's written again only to ask what type it gives.
+@(private = "file")
+QUIET_CALL :: `#pragma GCC diagnostic ignored "-Wconversion"
+#pragma GCC diagnostic ignored "-Wsign-conversion"
+#pragma GCC diagnostic ignored "-Wfloat-conversion"
+#pragma GCC diagnostic ignored "-Wincompatible-pointer-types"
+#pragma GCC diagnostic ignored "-Wint-conversion"
+#pragma GCC diagnostic ignored "-Wimplicit-function-declaration"
+#pragma GCC diagnostic ignored "-Wpointer-sign"
+#ifndef __clang__
+#pragma GCC diagnostic ignored "-Wdiscarded-qualifiers"
+#endif
+`
+
+// How a parameter is asked about in a check.
+@(private = "file")
+Probe :: enum {
+	Typed, // passed as its own type, where C's `char` and `unsigned char` are one
+	Slot, // a number C writes through a pointer, which has to be of the same sign too
+	Bytes, // what C only reads, which the header has to say
+	Whole, // a struct by value, which nothing else stands in for
+}
+
+// A parameter's type as a call passes it: see `extern_call` and `extern_lend`, which this follows.
+@(private = "file")
+probe_type :: proc(sig: ^Extern_Sig, x: Extern_Param) -> (string, Probe) {
+	t := canon(x.resolved)
+	inner := t.kind == .Named && t.info == option_info ? canon(t.args[0]) : t
+	is_string := inner.kind == .Prim && inner.prim == .String
+	number :: proc(x: Extern_Param, t: ^Type) -> string {
+		return x.c_type != "" ? x.c_type : ctype(t).name
+	}
+	switch {
+	case c_struct_of(t) != nil:
+		if x.pointer || x.kind == .Out || x.kind == .Inout do return tprintf("%s *", c_struct_of(t).c_name), .Typed
+		return c_struct_of(t).c_name, .Whole
+	case x.pointer:
+		return "unsigned char *", t.kind == .Named && t.info == bytes_info ? .Bytes : .Typed
+	case x.kind == .Out || x.kind == .Inout:
+		if is_string do return x.frees.text != "" ? "char **" : "const char **", .Typed
+		if inner.kind == .Named do return tprintf("%s *", opaque_spelling(inner.info)), .Typed
+		return tprintf("%s *", number(x, t)), .Slot
+	case x.c_type != "" || x.kind == .Length:
+		return number(x, t), .Typed
+	case !sig.runtime && is_c_bytes(t):
+		return "SlBytes", .Whole
+	case is_string && (!sig.runtime || inner != t):
+		return "char *", .Typed
+	case inner.kind == .Named && inner.info.kind == .Foreign:
+		return opaque_spelling(inner.info), .Typed
+	}
+	return ctype(inner).name, .Typed
+}
+
+// A `checked` function's check: a function nothing calls, with a parameter for each one C takes, of the type a call here passes. In it,
+// a call of the C function with those, under `STRICT_CALL`, and a comparison of what the call gives with what the declaration says it
+// returns. So each parameter is held to taking what it's passed with nothing lost, and the result to being exactly the type declared.
+// A constant's is its value's type, compared exactly.
+@(private = "file")
+extern_check :: proc(out: ^strings.Builder, pkg: ^Package, d: ^Fn_Decl, count: ^int) {
+	sig := d.c_sig
+	if sig == nil || !sig.checked || !d.is_extern do return
+	name := d.c_name != "" ? d.c_name : d.name
+	returns := c_spellings(sig.ret_resolved, sig.ret_c_type, sig.runtime)
+	line := check_line(pkg, d.pos)
+	id := count^
+	count^ += 1
+	if sig.is_const {
+		generic := strings.builder_make(context.temp_allocator)
+		sbprintf(&generic, "_Generic((%s)", name)
+		for type in returns do sbprintf(&generic, ", %s: 1", type)
+		why := tprintf("`%s` isn't declared as %s has it. This `extern` makes it `%s`, and the next error says what the header has. Write C's own types where they differ, as `cuint` for an `unsigned`.", name, sig.header, returns[0])
+		strings.write_string(out, line)
+		sbprintf(out, "_Static_assert(%s, default: 0), %s); enum {{ sl_extern_check_%d = %s) }};\n", strings.to_string(generic), c_string(why), id, strings.to_string(generic))
+		return
+	}
+	params := make([dynamic]string, context.temp_allocator)
+	passed := make([dynamic]string, context.temp_allocator) // what the first call passes: everything, but a number's slot as a pointer to anything
+	signed := make([dynamic]string, context.temp_allocator) // and the second, where a pointer to a number of the other sign is an error
+	second := false
+	frees := make([dynamic]string, context.temp_allocator)
+	if sig.frees_fn != nil do append(&frees, c_fn_name(sig.frees_fn))
+	for x, i in sig.params {
+		type, probe := probe_type(sig, x)
+		append(&params, tprintf("%s sl_a%d", type, i))
+		append(&passed, probe == .Slot ? tprintf("(void *)sl_a%d", i) : tprintf("sl_a%d", i))
+		switch probe {
+		case .Typed: append(&signed, "0")
+		case .Slot, .Whole: append(&signed, tprintf("sl_a%d", i))
+		case .Bytes: append(&signed, tprintf("(const void *)sl_a%d", i))
+		}
+		second = second || probe == .Slot || probe == .Bytes
+		if x.frees_fn != nil do append(&frees, c_fn_name(x.frees_fn))
+	}
+	append(&params, "void *sl_freed")
+	call := tprintf("%s(%s)", name, strings.join(passed[:], ", ", context.temp_allocator))
+	sbprintf(out, "%s%sstatic inline void sl_extern_check_%d(%s) {{\n", STRICT_CALL, line, id, strings.join(params[:], ", ", context.temp_allocator))
+	sbprintf(out, "#pragma GCC diagnostic ignored \"-Wpointer-sign\"\n%s(void)%s;\n", line, call)
+	if second do sbprintf(out, "#pragma GCC diagnostic error \"-Wpointer-sign\"\n%s(void)%s(%s);\n", line, name, strings.join(signed[:], ", ", context.temp_allocator))
+	for free in frees do sbprintf(out, "%s(void)%s(sl_freed);\n", line, free)
+	// The call again, for its type alone: gcc says nothing of a conversion in a `__typeof__`, so the one above is what's held to them.
+	sbprintf(out, "%s%stypedef __typeof__(%s) sl_extern_returned;\n", QUIET_CALL, line, call)
+	// What it returns. `void` isn't a type a `_Generic` can name, so for that the C compiler is asked about a pointer to it.
+	nothing := returns[0] == "void"
+	compatible := strings.builder_make(context.temp_allocator)
+	generic := strings.builder_make(context.temp_allocator)
+	strings.write_string(&generic, nothing ? "_Generic((sl_extern_returned *)0" : "_Generic(*(sl_extern_returned *)0")
+	for type, i in returns {
+		sbprintf(&compatible, "%s__builtin_types_compatible_p(sl_extern_returned, %s)", i > 0 ? " || " : "", type)
+		sbprintf(&generic, nothing ? ", %s *: 1" : ", %s: 1", type)
+	}
+	makes := nothing ? "return nothing, and the next error says what the header has it return, as a pointer to one" : tprintf("return `%s`, and the next error says what the header has", returns[0])
+	why := tprintf("`%s` doesn't return what %s has it return. This `extern` makes it %s. Write C's own types where they differ, as `csize` for a `size_t`.", name, sig.header, makes)
+	sbprintf(out, "%s_Static_assert(%s, %s); enum {{ sl_extern_said = %s) }};\n", line, strings.to_string(compatible), c_string(why), strings.to_string(generic))
+	sbprintf(out, "%s}}\n#pragma GCC diagnostic pop\n", line)
+}
+
+// How what an `extern` declaration returns, or a constant is, can be written in C. More than one where the header may say either, as it
+// may say `char *` for a string that's copied as a `const char *`.
+@(private = "file")
+c_spellings :: proc(type: ^Type, c_type: string, runtime: bool) -> []string {
+	if c_type != "" do return slice.clone([]string{c_type}, context.temp_allocator)
+	if type == nil do return slice.clone([]string{"void"}, context.temp_allocator)
+	t := canon(type)
+	if t.kind == .Named && t.info == option_info do t = canon(t.args[0])
+	switch {
+	case t.kind == .Void:
+		return slice.clone([]string{"void"}, context.temp_allocator)
+	case c_struct_of(t) != nil:
+		return slice.clone([]string{c_struct_of(t).c_name}, context.temp_allocator)
+	case t.kind == .Prim && t.prim == .String || t.kind == .Named && t.info == bytes_info:
+		if runtime do return slice.clone([]string{"SlString *", "const SlString *"}, context.temp_allocator)
+		if t.kind == .Named do return slice.clone([]string{"SlBytes"}, context.temp_allocator)
+		return slice.clone([]string{"const char *", "char *"}, context.temp_allocator)
+	case t.kind == .Named && t.info.kind == .Foreign:
+		if t.info.type_decl != nil && t.info.type_decl.c_spelling != "" {
+			spelling := t.info.type_decl.c_spelling
+			// What's written as a pointer can be one to `const`, as `T *` can. A `typedef`'s name is all there is of it.
+			if strings.has_suffix(spelling, "*") && !strings.has_prefix(spelling, "const ") do return slice.clone([]string{spelling, tprintf("const %s", spelling)}, context.temp_allocator)
+			return slice.clone([]string{spelling}, context.temp_allocator)
+		}
+		return slice.clone([]string{tprintf("%s *", t.info.name), tprintf("const %s *", t.info.name)}, context.temp_allocator)
+	}
+	return slice.clone([]string{ctype(t).name}, context.temp_allocator)
+}
+
+// A record that's a C struct, copied into one of C's, a field at a time. A field C has and the declaration doesn't is left as zero.
+// `what` says whose it is, for a number that doesn't fit.
+@(private = "file")
+struct_into :: proc(type: ^Type, value, target, whose: string, pos: Pos) {
+	t := canon(type)
+	in_c := c_struct_of(t)
+	for field, i in t.info.fields {
+		c_field_type := in_c.fields[i]
+		ft := canon(field.type)
+		from := tprintf("%s->%s", value, c_field(field.name))
+		to := tprintf("%s.%s", target, field.name)
+		what := tprintf("`%s` of the `%s` given to `%s`", field.name, t.info.name, whose)
+		switch {
+		case c_field_type.count > 0:
+			emit_failed_check(tprintf("%s->f_length != %d", from, c_field_type.count), tprintf("sl_panic(%s, \"`%s` of a `%s` is an array of %d in C, and the list given to `%s` isn't that long\");", where_text(pos), field.name, t.info.name, c_field_type.count, whose))
+			i_name := local_name("i")
+			w("for (int64_t %s = 0; %s < %d; %s++) {{", i_name, i_name, c_field_type.count, i_name)
+			item := tprintf("%s->items[%s]", from, i_name)
+			if c_field_type.c_type != "" do item = c_number_into(item, c_field_type.c_type, what, pos)
+			w("%s[%s] = %s;", to, i_name, item)
+			w("}}")
+		case c_struct_of(ft) != nil:
+			struct_into(ft, from, to, whose, pos)
+		case c_field_type.c_type != "":
+			w("%s = %s;", to, c_number_into(from, c_field_type.c_type, tprintf("%s, which is a C `%s`", what, c_field_type.c_type), pos))
+		case:
+			w("%s = %s;", to, from)
+		}
+	}
+}
+
+// And back: a new record with what C's struct has in the fields the declaration names.
+@(private = "file")
+struct_back :: proc(type: ^Type, source, whose: string, pos: Pos) -> string {
+	t := canon(type)
+	in_c := c_struct_of(t)
+	ct := ctype(t)
+	values := make([dynamic]string, context.temp_allocator)
+	for field, i in t.info.fields {
+		c_field_type := in_c.fields[i]
+		ft := canon(field.type)
+		from := tprintf("%s.%s", source, field.name)
+		what := tprintf("`%s` left it in `%s` of a `%s` as a C `%s`", whose, field.name, t.info.name, c_field_type.c_type)
+		switch {
+		case c_field_type.count > 0:
+			list_ct := ctype(ft)
+			list := new_temp(list_ct, tprintf("list_new_%d(%d)", list_ct.id, c_field_type.count))
+			i_name := local_name("i")
+			w("for (int64_t %s = 0; %s < %d; %s++) {{", i_name, i_name, c_field_type.count, i_name)
+			item := tprintf("%s[%s]", from, i_name)
+			if c_field_type.c_type != "" do item = c_number_back(item, c_field_type.c_type, what, pos)
+			w("list_push_%d(%s, %s);", list_ct.id, list, item)
+			w("}}")
+			append(&values, list)
+		case c_struct_of(ft) != nil:
+			append(&values, struct_back(ft, from, whose, pos))
+		case c_field_type.c_type != "":
+			append(&values, c_number_back(from, c_field_type.c_type, what, pos))
+		case:
+			append(&values, from)
+		}
+	}
+	name := new_temp(ct, object_alloc(ct, tprintf("sl_alloc(sizeof(%s), %s)", strings.trim_suffix(ct.name, " *"), drop_of(ct))))
+	for field, i in t.info.fields {
+		take(values[i])
+		w("%s->%s = %s;", name, c_field(field.name), values[i])
+	}
+	return name
+}
+
+@(private = "file")
+STRICT_POINTERS :: "_Pragma(\"GCC diagnostic push\") _Pragma(\"GCC diagnostic error \\\"-Wincompatible-pointer-types\\\"\") _Pragma(\"GCC diagnostic error \\\"-Wpointer-sign\\\"\")"
+
+// What C calls an opaque type: what its declaration says, or a pointer to a type of its own name.
+@(private = "file")
+opaque_spelling :: proc(info: ^Named_Info) -> string {
+	if info.type_decl != nil && info.type_decl.c_spelling != "" do return info.type_decl.c_spelling
+	return tprintf("%s *", info.name)
+}
+
+// An `int` as one of C's own number types, or a panic if it doesn't fit, where C would have taken part of it without a word.
+@(private = "file")
+c_number_into :: proc(value, c_type, what: string, pos: Pos) -> string {
+	if c_type == "int64_t" || c_type == "long long" do return tprintf("(%s)%s", c_type, value)
+	n := local_name("n")
+	w("int64_t %s = %s;", n, value)
+	emit_failed_check(tprintf("(int64_t)(%s)%s != %s || ((%s)%s < 0) != (%s < 0)", c_type, n, n, c_type, n, n), tprintf("sl_c_unfit(%s, %s, %s);", where_text(pos), n, c_string(what)))
+	return tprintf("(%s)%s", c_type, n)
+}
+
+// One of C's own number types as an `int`. Only an unsigned one of 64 bits can hold what an `int` can't.
+@(private = "file")
+c_number_back :: proc(value, c_type, what: string, pos: Pos) -> string {
+	n := local_name("n")
+	w("int64_t %s = (int64_t)%s;", n, value)
+	switch c_type {
+	case "unsigned long", "unsigned long long", "size_t":
+		emit_failed_check(tprintf("%s < 0", n), tprintf("sl_c_unfit_back(%s, (uint64_t)%s, %s);", where_text(pos), n, c_string(what)))
+	case:
+		// A type the header names, as `ino_t`: whether it's one of those is the C compiler's to say.
+		if !is_c_number_name(c_type) do emit_failed_check(tprintf("(%s)-1 > 0 && sizeof(%s) >= 8 && %s < 0", c_type, c_type, n), tprintf("sl_c_unfit_back(%s, (uint64_t)%s, %s);", where_text(pos), n, c_string(what)))
+	}
+	return n
+}
+
+// One of C's number types that has a name here, as `long` has `clong`, and not one a declaration names itself.
+@(private = "file")
+is_c_number_name :: proc(c_type: string) -> bool {
+	for pair in C_NUMBER_TYPES do if pair[1] == c_type do return true
+	return false
+}
+
+// One value as C takes it, added to the call's arguments.
+@(private = "file")
+extern_lend :: proc(f: ^Fn_Info, type: ^Type, value: string, runtime: bool, nul_panic: string, pos: Pos, args, arg_types: ^[dynamic]string) {
+	switch {
+	case c_struct_of(type) != nil:
+		// A struct goes by value, as a copy made here.
+		in_c := c_struct_of(type)
+		made := local_name("s")
+		w("%s %s = {{0}};", in_c.c_name, made)
+		struct_into(type, value, made, f.name, pos)
+		append(args, made)
+		append(arg_types, in_c.c_name)
+	case !runtime && is_c_bytes(type):
+		// The bytes and how many, lent for the call: see `SlBytes` in sloppy.h. A `Bytes?` that's `None` has no bytes.
+		lent := local_name("y")
+		if type.info == option_info {
+			w("SlBytes %s = {{NULL, 0}};", lent)
+			w("if (%s.tag == 0) %s = (SlBytes){{(const uint8_t *)%s.as.v_f_Some.p0->bytes, %s.as.v_f_Some.p0->len}};", value, lent, value, value)
+		} else {
+			w("SlBytes %s = {{(const uint8_t *)%s->bytes, %s->len}};", lent, value, value)
+		}
+		append(args, lent)
+		append(arg_types, "SlBytes")
+	case type.kind == .Named && type.info == option_info:
+		inner := canon(type.args[0])
+		some := tprintf("%s.as.v_f_Some.p0", value)
+		some_type := ctype(inner).name
+		if inner.kind == .Prim {
+			if f.library == "" {
+				w("if (%s.tag == 0 && sl_has_nul(%s)) %s", value, some, nul_panic)
+				emit_unwind_check()
+			}
+			some, some_type = tprintf("%s->bytes", some), "const char *"
+		}
+		if is_handle(inner) do some, some_type = tprintf("%s->handle", some), "void *"
+		append(args, tprintf("(%s.tag == 0 ? %s : NULL)", value, some))
+		append(arg_types, some_type)
+	case is_handle(type) && f.library != "":
+		// A library's own handles are its own, and it's trusted not to use one it's closed, as it is with NUL bytes.
+		append(args, tprintf("%s->handle", value))
+		append(arg_types, "void *")
+	case is_handle(type):
+		h := local_name("h")
+		w("void *%s = %s->handle;", h, value)
+		// A connection's C names are the engine's, and a stream's the pool's, but the program wrote `Db` and `close`.
+		sql := is_sql_pkg(type.info.pkg)
+		w("if (!%s) sl_panic(%s, \"this `%s` was used after `%s` closed it\");", h, where_text(pos), sql ? "Db" : type_name(type), sql ? "close" : type.info.drops.name)
+		emit_unwind_check()
+		append(args, h)
+		append(arg_types, "void *")
+	case type.kind == .Prim && type.prim == .String && !runtime:
+		if f.library == "" {
+			w("if (sl_has_nul(%s)) %s", value, nul_panic)
+			emit_unwind_check()
+		}
+		append(args, tprintf("%s->bytes", value))
+		append(arg_types, "const char *")
+	case:
+		append(args, value)
+		append(arg_types, ctype(type).name)
+	}
+}
+
+// The call, from arguments in C's form, and what it returns in Sloppy's.
+@(private = "file")
+extern_returned :: proc(f: ^Fn_Info, ret: ^Type, args: []string, arg_types: []string, runtime: bool, pos: Pos, after := "", strict := false) -> string {
+	sig := f.decl.c_sig
+	frees := ""
+	if sig != nil && sig.frees_fn != nil {
+		note_extern(sig.frees_fn)
+		frees = c_fn_name(sig.frees_fn)
+	}
 	ct := ctype(ret)
 	copied_string := ret.kind == .Prim && ret.prim == .String && !runtime || ret.kind == .Named && ret.info == option_info && canon(ret.args[0]).kind == .Prim && !runtime
 	made_bytes := !runtime && is_c_bytes(ret)
 	ret_type := copied_string ? "const char *" : made_bytes ? "SlBytes" : ret.kind == .Named && (ret.info == option_info || ret.info.kind == .Foreign) ? "void *" : ct.name
+	c_number := sig != nil && sig.ret_c_type != "" && ret.kind == .Prim
+	if c_number do ret_type = sig.ret_c_type
+	returned_struct := c_struct_of(ret)
+	if returned_struct != nil do ret_type = returned_struct.c_name
 	call: string
-	if f.decl.is_blocking && g.tasks {
-		call = blocking_extern_call(f, args[:], arg_types[:], ret.kind == .Void ? "" : ret_type, copied_string)
+	if sig != nil && sig.is_const {
+		call = tprintf("(%s)", c_fn_name(f))
+	} else if f.decl.is_blocking && g.tasks {
+		call = blocking_extern_call(f, args[:], arg_types[:], ret.kind == .Void ? "" : ret_type, copied_string, frees, strict)
 	} else {
 		call = tprintf("%s(%s)", c_fn_name(f), strings.join(args[:], ", ", context.temp_allocator))
 	}
+	// A string the pool copied has been freed there too.
+	if f.decl.is_blocking && g.tasks do frees = ""
 	null_panic := tprintf("sl_panic(%s, \"%s returned NULL, but its `extern` declaration doesn't say it can be empty\");", where_text(pos), f.name)
+	if sig != nil && sig.is_const do null_panic = tprintf("sl_panic(%s, \"%s is NULL, but its `extern` declaration says it's a `string`\");", where_text(pos), f.decl.shown_as)
 	switch {
 	case ret.kind == .Void:
 		w("%s;", call)
+		if after != "" do w("%s", after)
 		emit_unwind_check()
 		return "0"
+	case returned_struct != nil:
+		r := local_name("r")
+		w("%s %s = %s;", ret_type, r, call)
+		if after != "" do w("%s", after)
+		emit_unwind_check()
+		return struct_back(ret, r, f.name, pos)
+	case c_number:
+		r := local_name("r")
+		w("%s %s = %s;", ret_type, r, call)
+		if after != "" do w("%s", after)
+		emit_unwind_check()
+		return c_number_back(r, ret_type, tprintf("`%s` %s it as a C `%s`", f.decl.shown_as != "" ? f.decl.shown_as : f.name, sig.is_const ? "has" : "returned", ret_type), pos)
 	case made_bytes:
 		// Room from `sl_bytes_alloc` that becomes the `Bytes` itself. It's adopted here, on the task's own thread, even after a call on the pool.
 		p := local_name("p")
 		fn_name := c_string(f.name)
 		w("SlBytes %s = %s;", p, call)
+		if after != "" do w("%s", after)
 		if ret.info == option_info {
 			result := local_name("t")
 			w("%s %s = {{.tag = %s.data ? 0 : 1}};", ct.name, result, p)
@@ -6119,10 +6707,12 @@ extern_call :: proc(f: ^Fn_Info, values: []string, pos: Pos) -> string {
 	case ret.kind == .Prim && ret.prim == .String && !runtime:
 		p := local_name("p")
 		w("const char *%s = %s;", p, call)
+		if after != "" do w("%s", after)
 		w("if (!%s) %s", p, null_panic)
 		emit_unwind_check()
 		copy := new_temp(ct, tprintf("sl_string_copy_valid(%s, (int64_t)strlen(%s))", p, p))
 		if f.decl.is_blocking && g.tasks do w("free((void *)%s);", p)
+		if frees != "" do w("%s((void *)%s);", frees, p)
 		return copy
 	case ret.kind == .Named && ret.info == option_info:
 		inner := canon(ret.args[0])
@@ -6130,10 +6720,12 @@ extern_call :: proc(f: ^Fn_Info, values: []string, pos: Pos) -> string {
 		result := local_name("t")
 		copied := inner.kind == .Prim && !runtime
 		w("%s %s = %s;", copied ? "const char *" : "void *", p, call)
+		if after != "" do w("%s", after)
 		w("%s %s = {{.tag = %s ? 0 : 1}};", ct.name, result, p)
 		if copied {
 			w("if (%s) %s.as.v_f_Some.p0 = sl_string_copy_valid(%s, (int64_t)strlen(%s));", p, result, p, p)
 			if f.decl.is_blocking && g.tasks do w("free((void *)%s);", p)
+			if frees != "" do w("if (%s) %s((void *)%s);", p, frees, p)
 		} else if is_handle(inner) {
 			inner_ct := ctype(inner)
 			w("if (%s) {{ %s.as.v_f_Some.p0 = sl_alloc(sizeof(SlHandle), %s); %s.as.v_f_Some.p0->handle = %s; }}", p, result, drop_of(inner_ct), result, p)
@@ -6146,6 +6738,7 @@ extern_call :: proc(f: ^Fn_Info, values: []string, pos: Pos) -> string {
 	case ret.kind == .Named && ret.info.kind == .Foreign:
 		p := local_name("p")
 		w("void *%s = %s;", p, call)
+		if after != "" do w("%s", after)
 		w("if (!%s) %s", p, null_panic)
 		if !is_handle(ret) {
 			emit_unwind_check()
@@ -6157,6 +6750,7 @@ extern_call :: proc(f: ^Fn_Info, values: []string, pos: Pos) -> string {
 		return handle
 	}
 	name := new_temp(ct, call)
+	if after != "" do w("%s", after)
 	emit_unwind_check()
 	return name
 }
@@ -6165,10 +6759,12 @@ extern_call :: proc(f: ^Fn_Info, values: []string, pos: Pos) -> string {
 // its own makes the call from there, on the pool or right here if nothing else is waiting for the thread. A C string that comes back is copied
 // on the pool, as it could be one of that thread's own. Returns the call's result, or nothing for a `void` one.
 @(private = "file")
-blocking_extern_call :: proc(f: ^Fn_Info, args: []string, arg_types: []string, ret_type: string, copied_string: bool) -> string {
+blocking_extern_call :: proc(f: ^Fn_Info, args: []string, arg_types: []string, ret_type: string, copied_string: bool, frees: string, strict: bool) -> string {
 	name := c_fn_name(f)
-	if _, ok := g.thunks[tprintf("blocking %s", name)]; !ok {
-		id := stable_id(tprintf("blocking %s", name))
+	// By what it's given and gives back too, as two packages can each declare the same C function, and not the same way.
+	key := tprintf("blocking %s(%s)%s%s%s", name, strings.join(arg_types, ",", context.temp_allocator), ret_type, copied_string ? " copied" : "", frees)
+	if _, ok := g.thunks[key]; !ok {
+		id := stable_id(key)
 		fields := strings.builder_make(context.temp_allocator)
 		call := strings.builder_make(context.temp_allocator)
 		sbprintf(&call, "%s(", name)
@@ -6184,13 +6780,17 @@ blocking_extern_call :: proc(f: ^Fn_Info, args: []string, arg_types: []string, r
 		body: string
 		switch {
 		case ret_type == "": body = tprintf("%s;", strings.to_string(call))
+		case copied_string && frees != "": body = tprintf("const char *r = %s;\n  b->r = r ? strdup(r) : NULL;\n  if (r && !b->r) abort();\n  if (r) %s((void *)r);", strings.to_string(call), frees)
 		case copied_string: body = tprintf("const char *r = %s;\n  b->r = r ? strdup(r) : NULL;\n  if (r && !b->r) abort();", strings.to_string(call))
 		case: body = tprintf("b->r = %s;", strings.to_string(call))
 		}
-		sbprintf(&g.funcs, "static void blocking_%d(void *arg) {{\n  SlBlockingCall%d *b = arg;\n  (void)b;\n  %s\n}}\n\n", id, id, body)
-		g.thunks[tprintf("blocking %s", name)] = aprintf("%d", id)
+		// One that fills an `out` is held to the pointer's type, as a call made here is: see `STRICT_POINTERS`.
+		if strict do sbprintf(&g.funcs, "%s\n", STRICT_POINTERS)
+		sbprintf(&g.funcs, "static void blocking_%d(void *arg) {{\n  SlBlockingCall%d *b = arg;\n  (void)b;\n  %s\n}}\n", id, id, body)
+		sbprintf(&g.funcs, strict ? "_Pragma(\"GCC diagnostic pop\")\n\n" : "\n")
+		g.thunks[strings.clone(key)] = aprintf("%d", id)
 	}
-	id := g.thunks[tprintf("blocking %s", name)]
+	id := g.thunks[key]
 	b := local_name("b")
 	init := strings.builder_make(context.temp_allocator)
 	for a, i in args do sbprintf(&init, "%s.a%d = %s", i > 0 ? ", " : "", i, a)
@@ -6506,7 +7106,7 @@ builtin_panics :: proc(f: ^Fn_Info) -> bool {
 	if names_callers_place(f) do return true
 	if f.decl.body != nil do return false
 	switch name {
-	case "Channel.bounded", "string.slice", "string.byteAt", "string.charAt", "string.toInt", "Bytes.new", "Bytes.at", "Bytes.slice", "float.fixed", "float.fromBits32", "float.roundToInt", "MutList.set", "MutList.insert", "MutList.remove", "Option.expect", "Result.expect", "Bytes.toMut", "MutBytes.empty", "MutBytes.push", "MutBytes.pushAll", "MutBytes.at", "MutBytes.set", "MutBytes.slice":
+	case "Channel.bounded", "string.slice", "string.byteAt", "string.charAt", "string.toInt", "Bytes.new", "Bytes.at", "Bytes.slice", "float.fixed", "float.fromBits32", "float.roundToInt", "MutList.set", "MutList.insert", "MutList.remove", "Option.expect", "Result.expect", "Bytes.toMut", "MutBytes.empty", "MutBytes.zeroed", "MutBytes.truncate", "MutBytes.push", "MutBytes.pushAll", "MutBytes.at", "MutBytes.set", "MutBytes.slice":
 		return true
 	case "Decimal.fromFloat", "Decimal.round", "Decimal.divide", "Decimal.movePoint":
 		return true
@@ -8289,7 +8889,7 @@ builtin_lends :: proc(f: ^Fn_Info) -> (mask: u8, leaf: bool) {
 		return 1, true
 	case "string.equalsIgnoringCase":
 		return 3, true
-	case "MutBytes.push", "MutBytes.at", "MutBytes.set", "MutBytes.slice", "Decimal.__parse", "Decimal.round", "Decimal.movePoint", "Decimal.normalized", "Decimal.abs":
+	case "MutBytes.push", "MutBytes.truncate", "MutBytes.at", "MutBytes.set", "MutBytes.slice", "Decimal.__parse", "Decimal.round", "Decimal.movePoint", "Decimal.normalized", "Decimal.abs":
 		return 1, true
 	case "Decimal.divide":
 		return 3, true
@@ -9348,6 +9948,10 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 	// A `MutBytes` is a string's object with how much room its bytes have in the word after it: see sl_mutbytes_of.
 	case "MutBytes.empty":
 		return "  return sl_mutbytes_of(NULL, 0);\n", true
+	case "MutBytes.zeroed":
+		return "  return sl_mutbytes_zeroed(a0);\n", true
+	case "MutBytes.truncate":
+		return "  sl_mutbytes_truncate(a0, a1);\n  return 0;\n", true
 	case "MutBytes.push":
 		return aprintf("  if ((uint64_t)a1 > 255) {{\n    sl_byte_unfit(sl_where, a1);%s\n    return 0;\n  }}\n  if (a0->len == *sl_mutbytes_room(a0) && !sl_mutbytes_reserve(a0, 1)) return 0;\n  ((char *)a0->bytes)[a0->len++] = (char)a1;\n  return 0;\n", never_back()), true
 	case "MutBytes.pushAll":
@@ -10207,6 +10811,7 @@ generate_pass :: proc(file: ^Source_File, mode: Generate_Mode, tasks: bool) -> s
 		if len(c.run_fixtures) > 0 do body, _ = strings.replace(body, SINCE_NAMES_GO_HERE, since_names_table(), 1)
 	}
 	if debug_lines do write_debug_script(&out)
+	strings.write_string(&out, extern_checks())
 	strings.write_string(&out, body)
 	if debug_lines {
 		tail := mark_helpers(strings.clone(strings.to_string(out)[layout.tail:]), nil)

@@ -2104,6 +2104,22 @@ void sl_bytes_index_unfit(const char *where, int64_t at, int64_t len) {
     sl_check_failed(where, why);
 }
 
+/* What these and the two after them say is in arrays of their own, not string literals: the linker keeps every literal of a file that has one in use,
+ * and a program that calls no C and makes no `MutBytes` would carry these. */
+void sl_c_unfit(const char *where, int64_t value, const char *what) {
+    char why[256];
+    static const char said[] = "%" PRId64 " doesn't fit %s";
+    snprintf(why, sizeof why, said, value, what);
+    sl_check_failed(where, why);
+}
+
+void sl_c_unfit_back(const char *where, uint64_t value, const char *what) {
+    char why[256];
+    static const char said[] = "%" PRIu64 " doesn't fit an `int`, and %s";
+    snprintf(why, sizeof why, said, value, what);
+    sl_check_failed(where, why);
+}
+
 /* The room is a buffer of its own, so it can grow, and `freeze` leaves it to the string the object then is, which frees it as any string's. The word after
  * the object, which nothing else reads, says how big the room is. */
 SlString *sl_mutbytes_of(const char *bytes, int64_t len) {
@@ -2123,6 +2139,46 @@ SlString *sl_mutbytes_of(const char *bytes, int64_t len) {
     b->len = len;
     *sl_mutbytes_room(b) = room;
     return b;
+}
+
+SlString *sl_mutbytes_zeroed(int64_t len) {
+    SlString *b = sl_mutbytes_of(NULL, 0);
+    if (len < 0 || len > PTRDIFF_MAX - 1) {
+        char why[96];
+        static const char said[] = "a `MutBytes` can't have %" PRId64 " bytes";
+        snprintf(why, sizeof why, said, len);
+        sl_check_failed(sl_where, why);
+        return b;
+    }
+    if (len <= *sl_mutbytes_room(b)) {
+        memset((char *)b->bytes, 0, (size_t)len);
+        b->len = len;
+        return b;
+    }
+    /* From `calloc`, so a large one's pages aren't touched until something is written there, and by the thread that writes it: a buffer lent to a
+     * `blocking` C function costs the task that made it nothing to clear. */
+    char *made = calloc(1, (size_t)len + 1);
+    if (!made) {
+        static const char said[] = "there's no memory for that many bytes";
+        sl_check_failed(sl_where, said);
+        return b;
+    }
+    sl_buf_free((void *)b->bytes);
+    b->bytes = made;
+    b->len = len;
+    *sl_mutbytes_room(b) = len;
+    return b;
+}
+
+void sl_mutbytes_truncate(SlString *b, int64_t len) {
+    if (len < 0 || len > b->len) {
+        char why[128];
+        static const char said[] = "can't keep the first %" PRId64 " of %" PRId64 " byte%s";
+        snprintf(why, sizeof why, said, len, b->len, b->len == 1 ? "" : "s");
+        sl_check_failed(sl_where, why);
+        return;
+    }
+    b->len = len;
 }
 
 bool sl_mutbytes_reserve(SlString *b, int64_t more) {

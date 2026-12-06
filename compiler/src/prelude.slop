@@ -1361,7 +1361,7 @@ fn Bytes.toMut(self): MutBytes // a copy that can be changed
 
 // Bytes as text and back, as RFC 4648 has it, for a key, a hash or a token that has to go where only text can. Reading is strict: text that isn't the encoding,
 // or isn't written the one way it can be, is an `Err` that says what was wrong and at which byte, with none of the text, as that may be a secret.
-extern "sloppy.h" {
+extern "sloppy.h" checked {
   fn sl_bytes_hex(data: string): string
   fn sl_bytes_base64(data: string, url: bool, padding: bool): string
   fn sl_bytes_base32(data: string, padding: bool): string
@@ -1401,6 +1401,7 @@ fn __unbased(text: string, kind: int, name: string): Result<Bytes, Error> {
 // else holds it.
 mutable opaque type MutBytes(string)
 fn MutBytes.empty(): MutBytes // a new one with nothing in it
+fn MutBytes.zeroed(length: int): MutBytes // a new one of that many zeros, as room for C to write into; panics if negative
 fn MutBytes.push(self, byte: int) // at the end; panics if it doesn't fit in a byte
 fn MutBytes.pushAll(self, data: Bytes) // all of them, at the end, in order
 fn MutBytes.at(self, at: int): int // panics out of range
@@ -1408,6 +1409,7 @@ fn MutBytes.get(self, at: int): int? { return if at >= 0 && at < self.length { s
 fn MutBytes.set(self, at: int, byte: int) // replaces the byte at `at`; panics out of range, or if it doesn't fit in a byte
 fn MutBytes.isEmpty(self): bool { return self.length == 0 } // whether there's nothing in it
 fn MutBytes.slice(self, from: int, to: int? = None): Bytes // a copy of those bytes, to the end by default; panics out of range
+fn MutBytes.truncate(self, length: int) // keeps the first `length` bytes, as what C wrote of the room it was lent; panics if it holds fewer
 fn MutBytes.freeze(self): Bytes // `Bytes` of it; copies unless nothing else holds it
 fn MutBytes.toString(self): string { return "<${self.length} bytes>" } // only the size, as in `<3 bytes>`
 
@@ -1815,8 +1817,8 @@ fn __unmarshal<T: Marshal>(wire: __Wire, d: __Decoding): T?
 
 // JSON written as it's computed, with no `__Wire` in between: every `Marshal` type has a `__writeJson` generated beside its `__marshal`. The two must agree, which
 // tests/run/json_direct.slop checks, and anything without its own writer goes through `__marshal`.
-extern "sloppy.h" {
-  type __JsonOut drops sl_json_free
+extern "sloppy.h" checked {
+  type __JsonOut = "SlJson *" drops sl_json_free
   fn sl_json_free(out: __JsonOut)
   fn sl_json_new(): __JsonOut
   fn sl_json_raw(out: __JsonOut, text: string)
@@ -1896,8 +1898,8 @@ fn __jsonRaw(out: __JsonOut, text: string) { sl_json_raw(out, text) }
 
 // Reading JSON straight into a type, with no `__Wire`. It's only for valid input: when unsure it gives up, and `json.decode` starts again the long way, which reports what's
 // wrong, so this never has to agree about a message. It must be stricter than the long way, never looser, as tests/run/json_read.slop checks.
-extern "sloppy.h" {
-  type __JsonIn drops sl_json_in_free
+extern "sloppy.h" checked {
+  type __JsonIn = "SlJsonIn *" drops sl_json_in_free
   fn sl_json_in_free(r: __JsonIn)
   fn sl_json_in_new(text: string, maxDepth: int): __JsonIn
   fn sl_json_in_finished(r: __JsonIn): bool
@@ -3246,7 +3248,7 @@ fn __tupleItem<U: Marshal>(items: List<__Wire>, at: int, d: __Decoding): U? {
 }
 
 // `Bytes` on the wire is base64, with the standard alphabet and padding, which a browser's `atob` and every other reader take. Reading also accepts it without padding.
-extern "sloppy.h" {
+extern "sloppy.h" checked {
   fn sl_json_base64(out: __JsonOut, data: string)
 }
 
@@ -3287,7 +3289,7 @@ fn __describeBytes(_: __Types): __Shape { return __Shape.Prim("Bytes") }
 // `uuid` column holds.
 opaque type Uuid(string): Marshal<string>
 
-extern "sloppy.h" {
+extern "sloppy.h" checked {
   fn sl_uuid_new(version: int): string?
   fn sl_uuid_parse(text: string): string?
 }
@@ -3423,8 +3425,8 @@ fn fs.move(from: string, to: string, replace: bool = false, progress: mutable fn
 }
 
 // `fs`'s longer work, which C does a step at a time on the blocking pool: see `sl_fs_job_run` in runtime/sloppy.c.
-extern "sloppy.h" {
-  type __FsJob drops sl_fs_job_free
+extern "sloppy.h" checked {
+  type __FsJob = "SlFsJob *" drops sl_fs_job_free
   fn sl_fs_job_free(job: __FsJob)
   fn sl_fs_job_new(kind: int, path: string, to: string, number: int, replace: bool): __FsJob
   fn sl_fs_job_undo(job: __FsJob)

@@ -7,7 +7,7 @@
 // let original = try gzip.decompress(try fs.readBytes("notes.gz"), maxBytes: 1 << 30).context("notes.gz")
 // ```
 
-extern "sl_gzip.h" {
+extern "sl_gzip.h" checked {
   fn sl_gzip_decompress(data: string, maxBytes: int): string?
   fn sl_gzip_too_large(): bool
   fn sl_gzip_error(): string
@@ -64,8 +64,8 @@ pub fn Compressor.finish(self): Bytes {
   return Bytes(out)
 }
 
-extern "sl_gzip.h" {
-  type InflateState drops sl_inflate_free
+extern "sl_gzip.h" checked {
+  type InflateState = "SlInflater *" drops sl_inflate_free
   fn sl_inflate_new(wrap: int): InflateState
   fn sl_inflate_free(z: InflateState)
   fn sl_inflate_feed(z: InflateState, data: string)

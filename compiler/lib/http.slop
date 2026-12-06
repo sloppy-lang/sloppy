@@ -37,7 +37,7 @@ import std/fs
 import std/program
 import std/io { stderr }
 
-extern "http.h" {
+extern "http.h" checked {
   type HttpConn drops sl_http_close
   fn sl_http_listen(host: string, port: int, workers: int): int
   fn sl_http_error(code: int): string
@@ -396,7 +396,7 @@ fn fileSent(request: Request, mime: string, tag: string, changed: string?, lasti
   return Some(Response { status: .Ok, headers: HeaderLines("Content-Type: ${mime}\r\nX-Content-Type-Options: nosniff\r\n${kept}${more}"), body: "", bytes, __file: file })
 }
 
-extern "http.h" {
+extern "http.h" checked {
   fn sl_http_date(seconds: int): string
 }
 
@@ -660,7 +660,7 @@ fn respond(conn: HttpConn, status: int, response: Response): bool {
   return sl_http_respond(conn, status, response.headers.value, body)
 }
 
-extern "http.h" {
+extern "http.h" checked {
   fn sl_http_h2_allow(conn: HttpConn)
   fn sl_http_h2_preface(conn: HttpConn): bool
   fn sl_http_h2_offer(id: int)
@@ -1836,7 +1836,7 @@ fn App.crossSite(self, found: int): Response {
 // When the client leaves or the server stops, the handler is cancelled wherever it's waiting and its `defer`s run, so it needn't check anything. A
 // browser's `EventSource` reconnects by itself, and `req.request.header("Last-Event-ID")` says the last `id` it got.
 
-extern "http.h" {
+extern "http.h" checked {
   fn sl_http_stream_open(headers: string, path: string, requestHead: string): int
   fn sl_http_stream_write(stream: int, text: string)
   fn sl_http_stream_wait(stream: int)
@@ -2417,7 +2417,7 @@ pub fn page(html: __HtmlTemplate): Response { return Response { status: .Ok, hea
 // sends the `101`, and from then on the connection belongs to the socket until one side closes it. A message that doesn't decode as `In` closes it
 // with 1007.
 
-extern "http.h" {
+extern "http.h" checked {
   fn sl_ws_refusal(method: string, head: string, origins: string): int
   fn sl_ws_chosen(head: string, protocols: string): string
   fn sl_ws_lines(head: string, chosen: string): string
@@ -2749,7 +2749,7 @@ pub fn Group.webSocket<In: Marshal = string, Out: Marshal = string, Path: Marsha
 //
 // A saved file is in a directory made for the request, under a name the client had no say in, and it's removed when the handler returns, however it returns,
 // unless it's been moved. A program that's killed leaves what it had saved. Text is read as UTF-8, with U+FFFD for what isn't, so a `_charset_` field is passed over.
-extern "http.h" {
+extern "http.h" checked {
   type HttpMultipart drops sl_http_mp_free
   fn sl_http_mp_open(path: string, requestHead: string, body: string, maxTotal: int, maxParts: int, maxPartHead: int, timeoutMs: int, dir: string): HttpMultipart
   fn sl_http_mp_free(reader: HttpMultipart)
@@ -3000,7 +3000,7 @@ fn App.takingLarge(self, method: string, pattern: string): App {
 // HTTP/2 one whose length wasn't said and hasn't all arrived, is left on its connection and read as the handler asks, as an upload's is. Over HTTP/2 its stream's
 // window is given back as the handler takes what's arrived, not as it arrives, so a handler that reads slowly holds its client back, by 256 KiB at most. A body
 // that isn't read to its end is the last on its HTTP/1.1 connection, and over HTTP/2 its stream is reset once the response has gone.
-extern "http.h" {
+extern "http.h" checked {
   fn sl_http_in_open(stream: int, path: string, requestHead: string, body: string, maxTotal: int, waitMs: int): HttpMultipart
   fn sl_http_in_read(reader: HttpMultipart, most: int): string
   fn sl_http_in_end(reader: HttpMultipart)

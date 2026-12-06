@@ -4,11 +4,9 @@ import std/sql { Db }
 // What it needs from C, and what's different, on PostgreSQL.
 schema {}
 
-extern "sl_dynamicsql.h" {
+extern "sl_dynamicsql.h" checked {
   type DynamicHandle drops sl_dyn_free
   fn sl_dyn_free(query: DynamicHandle)
-  fn sl_dyn_param(db: Db, index: int, value: string?)
-  fn sl_dyn_start(db: Db, sql: string, params: int): DynamicHandle
   fn sl_dyn_next(query: DynamicHandle, rows: int): int
   fn sl_dyn_take_copy(query: DynamicHandle): Bytes
   fn sl_dyn_copy_wait(query: DynamicHandle): int
@@ -29,6 +27,12 @@ extern "sl_dynamicsql.h" {
   fn sl_dyn_close(query: DynamicHandle)
   fn sl_dyn_cell(data: Bytes, row: int, column: int): string?
   fn sl_dyn_cell_is_null(data: Bytes, row: int, column: int): bool
+}
+
+// Not `checked`: the header takes a connection as a `void *`, as one header is for both engines, and a `Db` is its engine's own type.
+extern "sl_dynamicsql.h" {
+  fn sl_dyn_param(db: Db, index: int, value: string?)
+  fn sl_dyn_start(db: Db, sql: string, params: int): DynamicHandle
   fn sl_dyn_transaction(db: Db): int
   fn sl_dyn_backend_pid(db: Db): int
   fn sl_dyn_keep_notices(db: Db)

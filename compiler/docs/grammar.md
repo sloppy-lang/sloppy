@@ -104,7 +104,14 @@ params     = ('self' ','?)? param,*
 param      = 'comptime'? NAME (':' type)? ('=' expr)?    // the type can be left out where an interface gives it; `comptime` is only a word here
 component  = 'pub'? 'component' NAME type_params? '(' params ')' (':' type)? block   // Gooey
 
-extern     = 'extern' STRING '{' ('pub'? ('blocking'? fn_decl | 'type' NAME ('drops' NAME)?))* '}'   // no bodies. `blocking` runs it on the pool of threads
+extern     = 'extern' STRING 'checked'? '{' ('pub'? (c_fn | c_type | c_const))* '}'   // `checked`: the C compiler compares each line with the header
+c_fn       = 'blocking'? 'fn' NAME '(' c_param,* ')' (':' type ('frees' NAME)?)?   // no body. `blocking` runs it on the pool of threads
+c_param    = NAME ':' ('out' | 'inout' | 'pointer')? type ('frees' NAME)? ('=' 'lengthOf' NAME)?   // `out` and `lengthOf` parameters aren't passed, and an `out` comes back. `frees` is for an `out string`
+c_type     = 'type' NAME ('=' STRING)? ('drops' NAME)?   // the string is what C calls it
+           | 'type' NAME '=' 'struct' STRING? '{' c_field,* '}'   // a struct that's copied each way, and a record here
+           | 'type' NAME '=' 'int' STRING   // a whole number C has a name for, as `off_t`, and an `int` here
+c_field    = NAME ':' type ('[' INT ']')?   // `m: f32[16]` is an array of numbers, a list here
+c_const    = 'const' NAME ':' type
 link       = 'link' STRING
 schema     = 'pub'? 'schema' UPPER? 'sqlite'? (SQL_BLOCK | STRING)    // SQL, outside any braces
 column     = 'column' NAME ('.' NAME)+ ('in' NAME)? ':' NAME          // SQL: `column users.id: UserId`
@@ -625,6 +632,13 @@ These are ordinary names everywhere except here.
 | `provide` | As a statement in a fixture, followed by a value |
 | `skip` | As a statement, followed by a string |
 | `blocking` | Before `fn` in an `extern` block |
+| `checked` | After the header's name, before an `extern` block's `{` |
+| `const` | In an `extern` block, followed by a name |
+| `out`, `inout`, `pointer` | After a parameter's `:` in an `extern` block, followed by a type |
+| `lengthOf` | After a parameter's `=` in an `extern` block, followed by a parameter's name |
+| `struct` | After a type's `=` in an `extern` block, followed by `{` or a string |
+| `frees` | After what a function in an `extern` block returns, or an `out` parameter's type, followed by a C function's name |
+| `cint`, `cuint`, `clong`, `culong`, `csize` and the other C number types | As a whole type in an `extern` block |
 | `view`, `changes` | After a type's `=`, followed by a type's name on the same line |
 | `comptime` | Before a parameter's name |
 | `scope` | As a statement, followed by a name and `{` |

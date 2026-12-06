@@ -1,0 +1,41 @@
+// What a `struct` in an `extern` block can't have, and where one can't go.
+extern "shapes.h" {
+  type Handle
+  type Point = struct { x: f32, y: f32 }
+  type Named = struct {
+    name: string // error: `name` is a pointer in C, and a struct here can't have one
+    owner: Handle // error: `owner` is a pointer in C, and a struct here can't have one
+    maybe: int? // error: `maybe` is a pointer in C, and a struct here can't have one
+    data: Bytes // error: `data` is a pointer in C, and a struct here can't have one
+    points: List<int> // error: `points` can't be a field of a C struct, as it's `List<int>`
+    at: Point
+    corners: Point[4] // error: an array in a C struct is of numbers, and `corners` is of `Point`
+    flags: bool[2] // error: an array in a C struct is of numbers, and `flags` is of `bool`
+    none: cint[0] // error `0`: `none` is an array of 0, and C has none that short
+    next: Named // error: `Named` can't hold a `Named`, which is itself
+    huge: f32[99999999999999999999] // error `99999999999999999999`: `huge` can't be an array of that many
+  }
+  // One can't be inside itself by way of another either.
+  type Left = struct { x: i32, right: Right } // error `right`: `Left` can't hold a `Right`, as `Right` holds `Left` in turn
+  type Right = struct { x: i32, left: Left } // error `left`: `Right` can't hold a `Left`, as `Left` holds `Right` in turn
+  type First = struct { second: Second } // error: `First` can't hold a `Second`, as `Second` holds `First` through `Third`
+  type Second = struct { third: Third } // error: `Second` can't hold a `Third`, as `Third` holds `Second` through `First`
+  type Third = struct { first: First, at: Point } // error: `Third` can't hold a `First`, as `First` holds `Third` through `Second`
+  type Outside = struct { first: First, at: Point }
+  type Unnamed = struct "" { x: f32 } // error `""`: this is where C's name for it goes, and there's none
+  type Closed = struct { x: f32 } drops close // error `drops`: a `struct` is copied, so there's nothing of C's to drop
+  type Preset = struct { x: f32 = 1.0 } // error `=`: a field of a C struct can't have a default
+  type Wrong = Point // error `=`: a C type is opaque here, unless it's a `struct` or a number
+  fn close(c: Closed)
+  fn inoutHandle(h: inout Handle) // error: `h` can't be an `inout`, as `Handle` isn't a number or a `struct`
+  fn pointerToNumber(n: pointer int) // error: `pointer` lends C the address of some bytes or of a struct, and `n` is `int`
+  fn maybePoint(p: Point?) // error: `Point?` can't be passed to C
+  fn points(ps: List<Point>) // error: `List<Point>` can't be passed to C
+  fn fine(p: Point, q: pointer Point, r: out Point, s: inout Point): Point
+}
+
+fn main() {
+  let (a, b, c) = fine(Point { x: 1.0, y: 2.0 }, Point { x: 1.0, y: 2.0 }, Point { x: 1.0, y: 2.0 })
+  let missing = Point { x: 1.0 } // error: `Point` is missing `y`
+  print("${a.x} ${b.x} ${c.x} ${missing.x}")
+}

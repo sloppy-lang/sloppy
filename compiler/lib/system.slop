@@ -13,7 +13,7 @@
 // `process.run(command, cwd: dir)` runs another program in another directory.
 import std/env
 
-extern "sl_system.h" {
+extern "sl_system.h" checked {
   fn sl_system_os(): int
   fn sl_system_arch(): int
   fn sl_system_hostname(): string

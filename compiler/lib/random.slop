@@ -15,7 +15,7 @@
 //
 // The generator is xoshiro256**, seeded through SplitMix64.
 
-extern "sl_random.h" {
+extern "sl_random.h" checked {
   fn sl_random_seed(): int
   fn sl_random_ready(): bool
   fn sl_random_start(a: int, b: int, c: int, d: int)

@@ -52,7 +52,7 @@ import std/html { Html }
 import std/format { Redacted }
 import std/uuid { Uuid }
 
-extern "sl_mail.h" {
+extern "sl_mail.h" checked {
   fn sl_mail_base64(data: string, lines: bool): string
   fn sl_mail_from_base64(text: string): string?
   fn sl_mail_crlf(text: string): string

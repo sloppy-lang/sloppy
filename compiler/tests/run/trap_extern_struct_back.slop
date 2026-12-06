@@ -1,0 +1,14 @@
+// And coming back: an unsigned number of 64 bits in a field can be more than an `int` holds.
+link "support/extern_struct.c"
+link "m"
+
+extern "support/extern_struct.h" {
+  type Grid = struct { big: culong[2] }
+  fn grid_huge(g: inout Grid)
+}
+
+fn main() {
+  let grid = grid_huge(Grid { big: [1, 2] }) // expect-stderr: trap_extern_struct_back.slop:11: panic: 18446744073709551615 doesn't fit an `int`, and `grid_huge` left it in `big` of a `Grid` as a C `unsigned long`
+  print("not reached ${grid.big}")
+}
+// expect-exit: 101

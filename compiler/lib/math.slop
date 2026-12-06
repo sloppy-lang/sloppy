@@ -12,7 +12,7 @@ pub let PI = 3.141592653589793 // pi
 pub let E = 2.718281828459045 // Euler's number
 
 // Each of these is the C function of the same name.
-extern "math.h" {
+extern "math.h" checked {
   pub fn sqrt(x: float): float // NaN for a negative `x`
   pub fn pow(base: float, exponent: float): float // `base` raised to `exponent`
   pub fn sin(x: float): float // `x` in radians

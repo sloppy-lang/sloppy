@@ -3,7 +3,7 @@
 // named after the route pattern that matched, not the path the client requested.
 import std/otel
 
-extern "http.h" {
+extern "http.h" checked {
   fn sl_http_answering_tls(path: string, requestHead: string): bool
   fn sl_http_refused(status: int): int
   fn sl_http_answering_protocol(path: string, requestHead: string): string
