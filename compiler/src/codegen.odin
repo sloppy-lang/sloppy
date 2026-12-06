@@ -3327,9 +3327,11 @@ grows_without_end :: proc(t: ^Type) -> bool {
 	return true
 }
 
+// What the call is given is past the limit itself. Half the limit is only how the argument that grows is told from the others, as what a
+// function is given is under the limit when what it gives on is over.
 @(private = "file")
 report_grown_call :: proc(file: ^Source_File, pos: Pos, end: int, name: string, given: ^Type) {
-	said := type_size(given) > MAX_TYPE_SIZE / 2 && type_nesting(given, 0) <= MAX_TYPE_NESTING / 2 ? tprintf("a type of over %d types here, which is bigger than any is made", MAX_TYPE_SIZE / 2) : tprintf("a type %d deep here, which is deeper than any is made", MAX_TYPE_NESTING + 1)
+	said := type_size(given) > MAX_TYPE_SIZE / 2 && type_nesting(given, 0) <= MAX_TYPE_NESTING / 2 ? tprintf("a type of over %d types here, which is bigger than any is made", MAX_TYPE_SIZE) : tprintf("a type %d deep here, which is deeper than any is made", MAX_TYPE_NESTING + 1)
 	report(file, pos, end, tprintf("`%s` is given %s", name, said), "Give it the same type again, or keep what grows in a list or a type that holds itself. A generic function is compiled once for each type it's given.")
 }
 

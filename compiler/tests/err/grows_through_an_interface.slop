@@ -3,7 +3,7 @@ interface Hook { fn next<B>(self, b: B): int }
 type Again: Hook = {}
 fn Again.next<B>(self, b: B): int {
   let h: Hook = self
-  return h.next((b, b)) // error `h.next((b, b))`: `next` is given a type of over 1000 types here, which is bigger than any is made
+  return h.next((b, b)) // error `h.next((b, b))`: `next` is given a type of over 2000 types here, which is bigger than any is made
 }
 
 fn main() {

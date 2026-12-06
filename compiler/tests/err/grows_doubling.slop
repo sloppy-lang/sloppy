@@ -2,7 +2,7 @@
 // one that big would take more memory to write out than there is.
 fn grow<B>(b: B, n: int): int {
   if n == 0 { return 0 }
-  return 1 + grow((b, b), n - 1) // error `grow((b, b), n - 1)`: `grow` is given a type of over 1000 types here, which is bigger than any is made
+  return 1 + grow((b, b), n - 1) // error `grow((b, b), n - 1)`: `grow` is given a type of over 2000 types here, which is bigger than any is made
 }
 
 fn main() {
