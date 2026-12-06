@@ -96,7 +96,7 @@ fn Log.note<T>(self, note: T): Collector {
     http.Since => "${at(note.route)} since ${note.version}"
     http.DefaultVersion => "${at(note.route)} default version ${note.version}"
     http.Described => "described ${note.description}"
-    http.XmlRoute => "${at(note.route)} answers in XML${if note.json { " and JSON" } else { "" }}, with ${note.names().length} names"
+    http.XmlRoute => "${at(note.route)} answers in XML${if note.json { " and JSON" } else { "" }}, with ${note.names().length} names, first ${note.names().map(n => "${n[0]}.${n[1]} as ${n[2].get("name")?.asString() ?? "?"}").first() ?? ""}"
     http.Versions => "versions ${note.versions.join(", ")}, ${note.resolve.length} ways, default ${note.defaultVersion ?? "-"}"
     http.Entered => "entered ${note.group ?? "a block"} at ${if note.prefix.isEmpty() { "/" } else { note.prefix }}${if let d = note.defaultVersion { ", default version ${d}" } else { "" }}"
     http.Left => "left"
@@ -244,7 +244,7 @@ fn main() {
   // expect: 9 GET /notes: sent as text/event-stream
   // expect: 10 GET /live webSocket: Note void void -> Book | void
   // expect: 11 GET /books/:id/xml xml: void BookPath void -> Book | Missing
-  // expect: 11 GET /books/:id/xml: answers in XML and JSON, with 3 names
+  // expect: 11 GET /books/:id/xml: answers in XML and JSON, with 3 names, first Book. as book
   // expect: 12 GET /raw plain: void void void -> void | void
   // expect: shelf on floor 1
   // expect: entered Shelves at /shelves

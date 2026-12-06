@@ -143,7 +143,7 @@ pub fn Api.xml<Body: Marshal = void, Path: Marshal = void, Query: Marshal = void
   let enter = self.enter
   let style = self.style()
   let vary = "${if json { "Vary: Accept\r\n" } else { "" }}${if let v = self.versioning { varyLine(v.resolve) } else { "" }}"
-  let names: fn(): List<(string, string, __Wire)> = () => (answer?.__names() ?? []).concat(body?.__names() ?? [])
+  let names: fn(): List<(string, string, jsonText.Value)> = () => (answer?.__names() ?? []).concat(body?.__names() ?? []).map(n => (n[0], n[1], jsonText.Value.unmarshal(n[2]).expect("a name is a JSON object")))
   let answered: Handler = request => answerXml(request, params, enter, handler, answer, body, json, vary, style)
   let c = self.collector else { return self.placed(method, pattern, answered) }
   let route = self.placing(method, pattern)

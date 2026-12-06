@@ -7008,12 +7008,10 @@ find_field :: proc(t: ^Type, name: string) -> (Field, bool) {
 	return {}, false
 }
 
-// An `opaque` record shows other packages the fields marked `pub`, and nothing else. The standard libraries see all of each other's, as
-// `openapi` reads what `http.Api` keeps about its routes.
+// An `opaque` record shows other packages the fields marked `pub`, and nothing else, a standard library's as any other's.
 @(private = "file")
 field_is_hidden :: proc(info: ^Named_Info, name: string) -> bool {
 	if !info.is_opaque || info.kind != .Record || info.pkg == c.pkg || info.type_decl == nil do return false
-	if info.pkg != nil && info.pkg.lib != nil && c.pkg != nil && c.pkg.lib != nil do return false
 	for f in info.type_decl.fields {
 		if f.name == name do return !f.is_pub
 	}

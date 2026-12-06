@@ -61,7 +61,7 @@ pub fn document<Ctx>(api: http.Api<Ctx>, title: string, version: string, descrip
   for (op, _, _) in described {
     if let said = op.xml {
       for (named, field, object) in said() {
-        if !names.has("${named} ${field}") { names.put("${named} ${field}", object) }
+        if !names.has("${named} ${field}") { names.put("${named} ${field}", object.marshal()) }
       }
     }
   }
@@ -211,7 +211,7 @@ type Op = {
   groupDefault: string?,
   bodyKind: string = "application/json", // what its body is sent as
   kinds: List<string> = [], // what it accepts and returns when that isn't JSON alone, the first being what it returns unless the client asks for another
-  xml: Option<fn(): List<(string, string, __Wire)>> = None, // what its shapes call each field in XML
+  xml: Option<fn(): List<(string, string, jsonText.Value)>> = None, // what its shapes call each field in XML
   sent: Said? = None,
   markup: bool = false, // an `Html`, which is sent as text
   failing: Said? = None, // what it sends when it isn't a 200, which only a health route says

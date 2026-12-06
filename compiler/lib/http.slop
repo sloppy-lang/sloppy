@@ -1513,8 +1513,8 @@ pub type Described = { description: string } // `.describe` on a group
 pub type Versions = { versions: List<string>, resolve: List<VersionResolver>, defaultVersion: string? } // `.versions`, for the routes after it
 pub type Formats = { json: jsonText.Format, pathForm: PathForm } // `http.api(...)`, before anything else: how the `Api` writes JSON, and where its problems say something is
 // An `xml` route, just after it, in a program that imports `xml`: whether it answers in JSON too, and what its shapes call each field, as `xml.Shape`'s
-// `__names` gives them: the record, the field, or `field[]` for a list's items, and the name as OpenAPI's `xml` object says it.
-pub type XmlRoute = { route: RouteInfo, json: bool, names: fn(): List<(string, string, __Wire)> }
+// shape gives them: the record, the field, or `field[]` for a list's items, and the name as OpenAPI's `xml` object says it.
+pub type XmlRoute = { route: RouteInfo, json: bool, names: fn(): List<(string, string, jsonText.Value)> }
 // An `eventStream` route, just after it: what it's sent as. It's a note and not in the route's kind, so that a program with no stream has none of it.
 pub type StreamRoute = { route: RouteInfo, contentType: string }
 
