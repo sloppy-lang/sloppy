@@ -94,8 +94,8 @@ parse_file :: proc(file: ^Source_File) -> ^File_AST {
 	parsing_made = file.made
 	defer parsing_made = was
 	ast := new(File_AST)
-	// The compiler's own tests of what's internal are written as a library is, where `__x` is the library's own `$x`.
-	if !file.internal && len(file.parts) == 0 && tests_internals(file.path) do file.internal = true
+	// A standard library or a prelude read from its file, or the compiler's own tests of what's internal, which are written as a library is.
+	if !file.internal && len(file.parts) == 0 && source_is_internal(file.path) do file.internal = true
 	for part in parts_of(file) {
 		if part.not_sloppy do continue
 		p := Parser{file = file, tokens = tokenize(file, file.text[part.start:part.end], Pos{part.start, 1, 1}), ast = ast}
@@ -415,6 +415,7 @@ kept_tokens :: proc(file: ^Source_File, at: Pos, end: int) -> []Token {
 
 // For `sloppy fmt`: one file's tokens, marked with what parsing found, and its comments.
 parse_for_format :: proc(file: ^Source_File) -> (tokens, comments: []Token) {
+	if !file.internal && source_is_internal(file.path) do file.internal = true
 	found := make([dynamic]Token)
 	p := Parser{file = file, tokens = tokenize(file, file.text, Pos{0, 1, 1}, &found), ast = new(File_AST), data = strings.has_suffix(file.path, ".scoop")}
 	if p.data do data_fields(&p)

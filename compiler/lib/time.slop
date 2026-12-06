@@ -169,7 +169,7 @@ pub fn PlainDate.format(self, comptime pattern: Pattern<PlainDate>): string {
 // As `format`, for a pattern that's known only at runtime: an `Err` says what's wrong with it, as `patternProblem` would.
 pub fn PlainDate.formatWith(self, pattern: string): Result<string, Error> {
   if let why = patternProblem(pattern, "PlainDate") { return Err(Error(why)) }
-  return Ok(self.formatted(pattern, __where()))
+  return Ok(self.formatted(pattern, $where()))
 }
 
 fn PlainDate.formatted(self, pattern: string, at: int): string {
@@ -249,7 +249,7 @@ pub fn PlainYearMonth.format(self, comptime pattern: Pattern<PlainYearMonth>): s
 // As `format`, for a pattern that's known only at runtime: an `Err` says what's wrong with it, as `patternProblem` would.
 pub fn PlainYearMonth.formatWith(self, pattern: string): Result<string, Error> {
   if let why = patternProblem(pattern, "PlainYearMonth") { return Err(Error(why)) }
-  return Ok(self.formatted(pattern, __where()))
+  return Ok(self.formatted(pattern, $where()))
 }
 
 fn PlainYearMonth.formatted(self, pattern: string, at: int): string {
@@ -292,7 +292,7 @@ pub fn PlainMonthDay.format(self, comptime pattern: Pattern<PlainMonthDay>): str
 // As `format`, for a pattern that's known only at runtime: an `Err` says what's wrong with it, as `patternProblem` would.
 pub fn PlainMonthDay.formatWith(self, pattern: string): Result<string, Error> {
   if let why = patternProblem(pattern, "PlainMonthDay") { return Err(Error(why)) }
-  return Ok(self.formatted(pattern, __where()))
+  return Ok(self.formatted(pattern, $where()))
 }
 
 fn PlainMonthDay.formatted(self, pattern: string, at: int): string {
@@ -361,7 +361,7 @@ pub fn PlainTime.format(self, comptime pattern: Pattern<PlainTime>): string {
 // As `format`, for a pattern that's known only at runtime: an `Err` says what's wrong with it, as `patternProblem` would.
 pub fn PlainTime.formatWith(self, pattern: string): Result<string, Error> {
   if let why = patternProblem(pattern, "PlainTime") { return Err(Error(why)) }
-  return Ok(self.formatted(pattern, __where()))
+  return Ok(self.formatted(pattern, $where()))
 }
 
 fn PlainTime.formatted(self, pattern: string, at: int): string {
@@ -411,7 +411,7 @@ pub fn PlainDateTime.format(self, comptime pattern: Pattern<PlainDateTime>): str
 // As `format`, for a pattern that's known only at runtime: an `Err` says what's wrong with it, as `patternProblem` would.
 pub fn PlainDateTime.formatWith(self, pattern: string): Result<string, Error> {
   if let why = patternProblem(pattern, "PlainDateTime") { return Err(Error(why)) }
-  return Ok(self.formatted(pattern, __where()))
+  return Ok(self.formatted(pattern, $where()))
 }
 
 fn PlainDateTime.formatted(self, pattern: string, at: int): string {
@@ -518,7 +518,7 @@ pub fn Instant.format(self, comptime pattern: Pattern<Instant>): string {
 // As `format`, for a pattern that's known only at runtime: an `Err` says what's wrong with it, as `patternProblem` would.
 pub fn Instant.formatWith(self, pattern: string): Result<string, Error> {
   if let why = patternProblem(pattern, "Instant") { return Err(Error(why)) }
-  return Ok(self.formatted(pattern, __where()))
+  return Ok(self.formatted(pattern, $where()))
 }
 
 fn Instant.formatted(self, pattern: string, at: int): string {
@@ -527,7 +527,7 @@ fn Instant.formatted(self, pattern: string, at: int): string {
 }
 
 // What PostgreSQL's `timestamptz` looks like as text, with a space before the time and an offset that can leave out its minutes.
-pub fn Instant.__fromPostgres(text: string): Result<Instant, Error> {
+pub fn Instant.$fromPostgres(text: string): Result<Instant, Error> {
   let spaced = text.replace(" ", "T")
   let sign = spaced.lastIndexOf("+") ?? spaced.lastIndexOf("-") ?? -1
   if sign < 0 || spaced.length - sign != 3 { return Instant.parse(spaced) }
@@ -535,24 +535,24 @@ pub fn Instant.__fromPostgres(text: string): Result<Instant, Error> {
 }
 // How a `column` binding reads and writes one in a text column, as SQLite has: RFC 3339, written in UTC with six places, as
 // `2026-11-28T23:30:00.000000Z`, so text's order is time's and SQLite's date functions read it. Past a microsecond is cut, as PostgreSQL keeps none.
-pub fn Instant.__fromColumn(text: string): Result<Instant> { return Instant.parse(text) }
-pub fn Instant.__toColumn(self): string {
+pub fn Instant.$fromColumn(text: string): Result<Instant> { return Instant.parse(text) }
+pub fn Instant.$toColumn(self): string {
   let at = self.plainDateTimeAtOffset(0)
   return "${at.date.toString()}T${at.time.toMinuteString()}:${pad2(at.time.second)}.${(at.time.nanosecond / 1000).toString().padStart(6, "0")}Z"
 }
 
-pub fn PlainDateTime.__fromPostgres(text: string): Result<PlainDateTime, Error> { return PlainDateTime.parse(text.replace(" ", "T")) } // `timestamp`, which has a space where this has a `T`
-pub fn PlainDate.__fromPostgres(text: string): Result<PlainDate, Error> { return PlainDate.parse(text) } // `date`
-pub fn PlainTime.__fromPostgres(text: string): Result<PlainTime, Error> { return PlainTime.parse(text) } // `time`
+pub fn PlainDateTime.$fromPostgres(text: string): Result<PlainDateTime, Error> { return PlainDateTime.parse(text.replace(" ", "T")) } // `timestamp`, which has a space where this has a `T`
+pub fn PlainDate.$fromPostgres(text: string): Result<PlainDate, Error> { return PlainDate.parse(text) } // `date`
+pub fn PlainTime.$fromPostgres(text: string): Result<PlainTime, Error> { return PlainTime.parse(text) } // `time`
 
 // How a `column` binding reads and writes these in a text column, as SQLite has: as `toString` writes them, `2026-11-30`, `2026-11-30T13:05:00` and `13:05:00`,
 // so text's order is time's and SQLite's date functions read them. A date and time SQLite wrote, with a space for the `T`, reads too.
-pub fn PlainDate.__fromColumn(text: string): Result<PlainDate> { return PlainDate.parse(text) }
-pub fn PlainDate.__toColumn(self): string { return self.toString() }
-pub fn PlainDateTime.__fromColumn(text: string): Result<PlainDateTime> { return PlainDateTime.__fromPostgres(text) }
-pub fn PlainDateTime.__toColumn(self): string { return self.toString() }
-pub fn PlainTime.__fromColumn(text: string): Result<PlainTime> { return PlainTime.parse(text) }
-pub fn PlainTime.__toColumn(self): string { return self.toString() }
+pub fn PlainDate.$fromColumn(text: string): Result<PlainDate> { return PlainDate.parse(text) }
+pub fn PlainDate.$toColumn(self): string { return self.toString() }
+pub fn PlainDateTime.$fromColumn(text: string): Result<PlainDateTime> { return PlainDateTime.$fromPostgres(text) }
+pub fn PlainDateTime.$toColumn(self): string { return self.toString() }
+pub fn PlainTime.$fromColumn(text: string): Result<PlainTime> { return PlainTime.parse(text) }
+pub fn PlainTime.$toColumn(self): string { return self.toString() }
 
 // RFC 3339: `2026-11-02T13:05:00Z`, or with its offset, as in `2026-11-02T14:05:00+01:00`. Seconds are required; a fraction is optional, the `T` and
 // `Z` can be lower case, and the `T` can be a space, as in `2026-11-02 13:05:00Z`. A leap second, `23:59:60Z`, is the second before it, as in Temporal.
@@ -617,8 +617,8 @@ pub fn TimeZone.of(id: string): Result<TimeZone, Error> { // `Err` if the system
 }
 
 // How a `column` binding reads and writes one: its IANA name in a text column, or an enum's label, parsed as `of` parses it, so `europe/oslo` is rejected.
-pub fn TimeZone.__fromColumn(text: string): Result<TimeZone> { return TimeZone.of(text) }
-pub fn TimeZone.__toColumn(self): string { return self.id }
+pub fn TimeZone.$fromColumn(text: string): Result<TimeZone> { return TimeZone.of(text) }
+pub fn TimeZone.$toColumn(self): string { return self.id }
 
 pub fn TimeZone.utc(): TimeZone { return TimeZone { id: "UTC" } } // UTC, with no offset
 
@@ -639,8 +639,8 @@ pub fn TimeZone.offsetSecondsAtEpoch(self, epochSeconds: int): int {
 pub opaque type ZonedDateTime: Marshal<string> = { pub instant: Instant, pub zone: TimeZone, pub offsetSeconds: int }
 
 // How `column orders.due: ZonedDateTime` reads one from two columns, `due_at` and `due_zone`, and writes it to them: the moment, and the zone it's read in.
-pub fn ZonedDateTime.__fromColumns(at: Instant, zone: TimeZone): Result<ZonedDateTime> { return Ok(at.toZonedDateTime(zone)) }
-pub fn ZonedDateTime.__toColumns(self): (Instant, TimeZone) { return (self.instant, self.zone) }
+pub fn ZonedDateTime.$fromColumns(at: Instant, zone: TimeZone): Result<ZonedDateTime> { return Ok(at.toZonedDateTime(zone)) }
+pub fn ZonedDateTime.$toColumns(self): (Instant, TimeZone) { return (self.instant, self.zone) }
 
 pub fn ZonedDateTime.toPlainDateTime(self): PlainDateTime { return self.instant.plainDateTimeAtOffset(self.offsetSeconds) } // what the clock and calendar there say, with no zone
 pub fn ZonedDateTime.toPlainDate(self): PlainDate { return self.toPlainDateTime().date } // the date there
@@ -693,7 +693,7 @@ pub fn ZonedDateTime.format(self, comptime pattern: Pattern<ZonedDateTime>): str
 // As `format`, for a pattern that's known only at runtime: an `Err` says what's wrong with it, as `patternProblem` would.
 pub fn ZonedDateTime.formatWith(self, pattern: string): Result<string, Error> {
   if let why = patternProblem(pattern, "ZonedDateTime") { return Err(Error(why)) }
-  return Ok(self.formatted(pattern, __where()))
+  return Ok(self.formatted(pattern, $where()))
 }
 
 fn ZonedDateTime.formatted(self, pattern: string, at: int): string {
@@ -726,7 +726,7 @@ pub fn Now.plainTime(): PlainTime { return Now.plainDateTime().time } // in the 
 
 // Nanoseconds on a clock that only goes forward, for measuring time between two moments in this process, as `import std/resilience` does. It's `Now` while a
 // `TestClock` or a `sim test` holds the clock, so those move it too, and the monotonic clock otherwise, which a change to the system's time doesn't move.
-pub fn __steadyNanos(): int { return sl_time_steady_nanos() }
+pub fn $steadyNanos(): int { return sl_time_steady_nanos() }
 
 // A clock held still, for tests. From `freeze` until the test ends, `Now` returns its time in every task, and so does everything that uses `Now`,
 // such as `queue`. It moves only when told, so a 30-second backoff is `advance(Duration.seconds(30))` with no waiting. Sleeps, timers and
@@ -882,7 +882,7 @@ fn checkPattern(pattern: string, of: string): Result<List<Piece>, PatternProblem
 
 // What `format` writes, from what each type has. A type doesn't have what its pattern isn't allowed to ask for, so that can be anything.
 fn formatAs(pattern: string, of: string, date: PlainDate, time: PlainTime, offset: int, zone: string, at: int): string {
-  let pieces = checkPattern(pattern, of) else e { __panicAt(at, e.message) }
+  let pieces = checkPattern(pattern, of) else e { $panicAt(at, e.message) }
   let out = MutList.empty<string>()
   for piece in pieces { out.push(pieceText(piece, date, time, offset, zone)) }
   return out.join("")
@@ -897,7 +897,7 @@ fn piecesOf<T>(pattern: Pattern<T>): List<Piece> {
 
 // What's wrong with `pattern` for formatting a value of the type named `of` and parsing it back, as `xml.field`'s `format` requires: what `patternProblem` returns,
 // or what a value can't be parsed without, such as a `PlainDate`'s month or an `Instant`'s offset. `None` for a pattern that does both.
-pub fn __readProblem(pattern: string, of: string): string? {
+pub fn $readProblem(pattern: string, of: string): string? {
   let pieces = checkPattern(pattern, of) else e { return Some(e.message) }
   let letters = MutSet.empty<string>()
   for piece in pieces {
@@ -923,9 +923,9 @@ pub fn __readProblem(pattern: string, of: string): string? {
   return None
 }
 
-// A pattern `__readProblem` has passed, parsed once for `__write` and `__read`, which go through it with nothing left to check: a field is its
+// A pattern `$readProblem` has passed, parsed once for `$write` and `$read`, which go through it with nothing left to check: a field is its
 // letter and a digit for how many, as `y4`, and text is a `'`, its length, a `:` and itself, as `'1:.`.
-pub fn __compile(pattern: string): string {
+pub fn $compile(pattern: string): string {
   let pieces = checkPattern(pattern, "ZonedDateTime") else e { panic(e.message) }
   let out = MutList.empty<string>()
   for piece in pieces {
@@ -937,8 +937,8 @@ pub fn __compile(pattern: string): string {
   return out.join("")
 }
 
-// A value as a pattern `__compile` parsed writes it.
-pub fn __write<T>(value: T, compiled: string): string {
+// A value as a pattern `$compile` parsed writes it.
+pub fn $write<T>(value: T, compiled: string): string {
   return match type T {
     PlainDate => written(compiled, value, PlainTime { hour: 0, minute: 0, second: 0, nanosecond: 0 }, 0, "")
     PlainYearMonth => written(compiled, value.firstDay(), PlainTime { hour: 0, minute: 0, second: 0, nanosecond: 0 }, 0, "")
@@ -984,10 +984,10 @@ fn textIn(compiled: string, i: int): (int, int) {
   return (colon + 1, colon + 1 + length)
 }
 
-// A value from text a pattern wrote, for a library that has checked `pattern` with `__readProblem` and parsed it with `__compile`. Each number is
+// A value from text a pattern wrote, for a library that has checked `pattern` with `$readProblem` and parsed it with `$compile`. Each number is
 // as many digits as the pattern writes, a name as it writes it, or an offset in its letter's form, and nothing else may be there. An `Err` is in words
 // for whoever sent the text: what was expected, with an example, and what's wrong.
-pub fn __read<T>(text: string, pattern: string, compiled: string): Result<T, string> {
+pub fn $read<T>(text: string, pattern: string, compiled: string): Result<T, string> {
   return match type T {
     PlainDate => readAs(text, pattern, compiled, "PlainDate", f => f.date())
     PlainYearMonth => readAs(text, pattern, compiled, "PlainYearMonth", f => PlainYearMonth.of(f.at(YEAR), f.at(MONTH)))
@@ -1018,7 +1018,7 @@ fn unread(text: string, pattern: string, of: string, why: string): string {
     _ => "a moment in a zone"
   }
   // A day past 12, so that which of its numbers is the day is plain.
-  let example = formatAs(pattern, of, PlainDate { year: 2026, month: 11, day: 24 }, PlainTime { hour: 14, minute: 5, second: 9, nanosecond: 123456789 }, 0, "UTC", __where())
+  let example = formatAs(pattern, of, PlainDate { year: 2026, month: 11, day: 24 }, PlainTime { hour: 14, minute: 5, second: 9, nanosecond: 123456789 }, 0, "UTC", $where())
   return "`${shortened(text, 0, 40)}` isn't ${what} written as `${pattern}`, such as `${example}`: ${why}"
 }
 

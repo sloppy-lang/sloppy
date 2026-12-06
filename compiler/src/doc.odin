@@ -48,7 +48,7 @@ Doc_Source :: struct {
 @(private = "file")
 add_source :: proc(sources: ^[dynamic]^Doc_Source, name: string, imported: bool, paths, texts: []string) {
 	file := join_files(paths[0], paths, texts)
-	file.internal = true // the prelude's or a standard library's, whose `__x` are their own: see `tokenize`
+	file.internal = true // the prelude's or a standard library's, whose `$x` are their own: see `tokenize`
 	append(sources, collect_items(&Doc_Source{name = name, file = file, imported = imported, std = imported}))
 }
 

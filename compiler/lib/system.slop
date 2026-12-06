@@ -67,4 +67,4 @@ pub fn hostname(): string { return sl_system_hostname() }
 pub fn cpus(): int { return sl_cpus() }
 
 // The directory for temporary files: `$TMPDIR` without a `/` at the end, or `/tmp` if it isn't set. `fs.createTempFile` and `fs.createTempDir` make things in it.
-pub fn tempDir(): string { return __tempDir() }
+pub fn tempDir(): string { return $tempDir() }

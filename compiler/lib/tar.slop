@@ -300,7 +300,7 @@ pub fn Reader.next(self): Result<EntryInfo?, Failure> {
     let ustar = block.slice(257, to: 262) == Bytes("ustar")
     var rawName = field(block, 0, 100)
     if ustar && block.at(345) != 0 { rawName = Bytes.join([field(block, 345, 155), Bytes("/"), rawName]) }
-    self.name = archive.__entryName(rawName)
+    self.name = archive.$entryName(rawName)
     let size = number(block, 124, 12) else { return Err(self.wrong("header ${header} has a size that isn't one")) }
     if flag == 0x78 || flag == 0x67 || flag == 0x4C || flag == 0x4B {
       if size > MOST_EXTENDED { return Err(self.wrong("header ${header} is an extended header of ${size} bytes, and one over ${MOST_EXTENDED} isn't read")) }
@@ -312,13 +312,13 @@ pub fn Reader.next(self): Result<EntryInfo?, Failure> {
       self.name = ""
       continue
     }
-    let name = archive.__entryName(pax.get("GNU.sparse.name") ?? pax.get("path") ?? longName ?? rawName)
+    let name = archive.$entryName(pax.get("GNU.sparse.name") ?? pax.get("path") ?? longName ?? rawName)
     self.name = name
     if pax.has("GNU.sparse") || pax.has("GNU.sparse.name") {
       self.done = true
       return Err(Unsupported { entry: name, what: "a sparse file" })
     }
-    let target = archive.__entryName(pax.get("linkpath") ?? longLink ?? field(block, 157, 100))
+    let target = archive.$entryName(pax.get("linkpath") ?? longLink ?? field(block, 157, 100))
     var content = size
     if let text = pax.get("size") {
       let given = (text.toText() ?? "").toInt() else { return Err(self.wrong("its extended header has a size that isn't a number")) }
@@ -449,12 +449,12 @@ fn fits(text: string): bool { return text.length <= 100 && text.chars().all(c =>
 fn Writer.header(self, name: string, dir: bool, flag: int, size: int, modified: int?, mode: int, link: string): Bytes {
   if self.finished { panic("this tar is finished, so nothing can be added to it") }
   if self.open { panic("the entry before `${name}` was begun and hasn't been ended") }
-  let parts = archive.__safePath(name) else why { panic("`${name}` can't be an entry: ${why}") }
+  let parts = archive.$safePath(name) else why { panic("`${name}` can't be an entry: ${why}") }
   if parts.isEmpty() { panic("`${name}` can't be an entry: its name is the directory itself") }
   if link.contains("\0") { panic("what `${name}` links to has a NUL in it") }
   if size < 0 { panic("`${name}` can't have a negative size") }
   let path = "${parts.join("/")}${if dir { "/" } else { "" }}"
-  let at = (modified ?? archive.__now()) / 1000000000
+  let at = (modified ?? archive.$now()) / 1000000000
   let seconds = if at < 0 || at >= (1 << 33) { 0 } else { at }
   var records = ""
   if !fits(path) { records = "${records}${paxRecord("path", path)}" }
@@ -484,7 +484,7 @@ pub fn Writer.addLink(self, name: string, target: string, modified: int? = None)
 
 // Another name for the file added earlier as `target`.
 pub fn Writer.addHardLink(self, name: string, target: string, modified: int? = None): Bytes {
-  let to = archive.__safePath(target) else why { panic("`${name}` can't link to `${target}`: ${why}") }
+  let to = archive.$safePath(target) else why { panic("`${name}` can't link to `${target}`: ${why}") }
   return self.header(name, dir: false, flag: 0x31, size: 0, modified: modified, mode: 0x1A4, link: to.join("/"))
 }
 

@@ -310,7 +310,7 @@ pub mutable opaque type Pieces = { call: int, stop: Cancel }
 pub fn Pieces.send(self, piece: string | Bytes) {
   let bytes = match piece {
     text: string => text
-    raw: Bytes => __as<Bytes, string>(raw)
+    raw: Bytes => $as<Bytes, string>(raw)
   }
   sl_fetch_push(self.call, bytes)
   if !sl_fetch_wants(self.call) {
@@ -482,7 +482,7 @@ fn Client.prepared(self, method: string, url: string, headers: Headers, contentT
 
 fn Client.run(self, call: FetchCall, method: string, body: Bytes, headers: Headers): Result<FetchCall, Failure> {
   let tls = if let trust = self.tls { trust.config() } else { 0 }
-  sl_fetch_run(call, tls, __as<Bytes, string>(body), self.connectTimeout.__millisUp(), self.timeout.__millisUp(), self.maxHead, self.maxBody, self.maxIdlePerHost, self.idleTimeout.__millisUp())
+  sl_fetch_run(call, tls, $as<Bytes, string>(body), self.connectTimeout.$millisUp(), self.timeout.$millisUp(), self.maxHead, self.maxBody, self.maxIdlePerHost, self.idleTimeout.$millisUp())
   return self.ran(call, method, headers)
 }
 
@@ -495,8 +495,8 @@ fn Client.ran(self, call: FetchCall, method: string, headers: Headers): Result<F
 
 fn Client.runPieces(self, call: FetchCall, method: string, headers: Headers, make: fn(Pieces): Result<void, string>, length: int): Result<FetchCall, Failure> {
   let tls = if let trust = self.tls { trust.config() } else { 0 }
-  sl_fetch_pieces(call, tls, make, length, self.connectTimeout.__millisUp(), self.timeout.__millisUp(), self.maxHead, self.maxBody, self.maxIdlePerHost, self.idleTimeout.__millisUp())
-  // `Streaming.__answered` says how it went, once the head is in.
+  sl_fetch_pieces(call, tls, make, length, self.connectTimeout.$millisUp(), self.timeout.$millisUp(), self.maxHead, self.maxBody, self.maxIdlePerHost, self.idleTimeout.$millisUp())
+  // `Streaming.$answered` says how it went, once the head is in.
   if sl_fetch_unanswered(call) { return Ok(call) }
   return self.ran(call, method, headers)
 }
@@ -513,13 +513,13 @@ fn sl_fetch_pieces(call: FetchCall, tls: int, make: fn(Pieces): Result<void, str
   if sl_fetch_alongside(call) {
     let sending = sl_fetch_sender(call)
     let stop = Cancel.new()
-    sl_fetch_stop_sending_with(call, stop.__held())
+    sl_fetch_stop_sending_with(call, stop.$held())
     // A task that can't be started, for want of a stack, panics here, and the hold it would have let go of goes now, so the request is still freed.
     var started = false
     defer {
       if !started { sl_fetch_sending_free(sending) }
     }
-    __background(() => sendAlongside(sending, make, stop))
+    $background(() => sendAlongside(sending, make, stop))
     started = true
     if !sl_fetch_unanswered(call) { sl_fetch_answer(call) }
     return
@@ -560,7 +560,7 @@ pub opaque type Streaming = {
   headerLines: Redacted<string>,
   call: FetchCall,
   client: Client,
-  asked: Option<(string, Headers)> = None, // from `__streamLater`, the method and headers, until the head is in
+  asked: Option<(string, Headers)> = None, // from `$streamLater`, the method and headers, until the head is in
 }
 
 pub fn Streaming.ok(self): bool { return self.status >= 200 && self.status <= 299 } // whether its status is 2xx
@@ -570,7 +570,7 @@ pub fn Streaming.headers(self): List<(string, string)> { return pairsOf(self.hea
 pub fn Streaming.trailer(self, name: string): string? { return sl_fetch_header(sl_fetch_trailers(self.call), name) } // as `Response.trailer`, once `next` has returned `None`
 pub fn Streaming.trailers(self): List<(string, string)> { return pairsOf(sl_fetch_trailers(self.call)) } // as `Response.trailers`, once `next` has returned `None`
 // For a library whose replies can go on for ever, as gRPC's streams do: from here on `timeout` no longer covers it, as with `eventStream` once its head is in.
-pub fn Streaming.__unlimit(self) { sl_fetch_unlimit(self.call) }
+pub fn Streaming.$unlimit(self) { sl_fetch_unlimit(self.call) }
 
 // The next piece of the body, as much as has arrived up to 64 KiB, or `None` at its end.
 pub fn Streaming.next(self): Result<Bytes?, Failure> {
@@ -592,8 +592,8 @@ pub fn Client.stream(self, method: string, url: string, body: Body = "", headers
 
 // For a library whose request and response both stream and can go on for ever, as gRPC's calls both ways do: as `stream`, but with a body from `fromPieces`
 // over HTTP/2 it returns as soon as the request has started, with no head yet, as a server can wait for some of the body before it responds.
-// `__answered` waits for the head. `timeout` covers it until the head is in, and after that nothing does.
-pub fn Client.__streamLater(self, method: string, url: string, body: Streamed, headers: Headers = []): Result<Streaming, Failure> {
+// `$answered` waits for the head. `timeout` covers it until the head is in, and after that nothing does.
+pub fn Client.$streamLater(self, method: string, url: string, body: Streamed, headers: Headers = []): Result<Streaming, Failure> {
   let call = self.prepared(method, url, headers, "", stream: true)
   sl_fetch_open_ended(call)
   let _ = try body.send(self, call, method, headers)
@@ -601,8 +601,8 @@ pub fn Client.__streamLater(self, method: string, url: string, body: Streamed, h
   return Ok(Streaming { status: sl_fetch_status(call), protocol: protocolOf(call) ?? "", headerLines: Redacted.new(sl_fetch_head(call)), call, client: self, asked })
 }
 
-// The same stream once its head is in, for one from `__streamLater`, and `onFinish` is called then.
-pub fn Streaming.__answered(self): Result<Streaming, Failure> {
+// The same stream once its head is in, for one from `$streamLater`, and `onFinish` is called then.
+pub fn Streaming.$answered(self): Result<Streaming, Failure> {
   let (method, headers) = self.asked else { return Ok(self) }
   sl_fetch_answer(self.call)
   let call = try self.client.ran(self.call, method, headers)
@@ -657,7 +657,7 @@ pub fn Client.eventStream<Event: Marshal = string>(
 
 // An event's data as an `Event`: a `string` as it is, with no JSON involved, and anything else from JSON.
 fn dataOf<Event: Marshal>(text: string, format: json.Format?): Result<Event, Problems> {
-  if __isType<Event, string>() { return Ok(__asSame<string, Event>(text)) }
+  if $isType<Event, string>() { return Ok($asSame<string, Event>(text)) }
   return if let f = format { f.decode<Event>(text) } else { json.decode<Event>(text) }
 }
 
@@ -1078,7 +1078,7 @@ pub fn WebSocket.recvWithin(self, limit: Duration): Recv<In> { return self.inbox
 
 // Sends one message. If the socket has closed, this ends the block and `webSocket` returns a `Closed`, since nothing more can be received.
 pub fn WebSocket.send(self, value: Out) {
-  if __isType<Out, Bytes>() { self.frame(2, __unchecked(__asSame<Out, Bytes>(value))) } else { self.frame(1, self.encode(value)) } // a binary message for `Bytes`
+  if $isType<Out, Bytes>() { self.frame(2, $unchecked($asSame<Out, Bytes>(value))) } else { self.frame(1, self.encode(value)) } // a binary message for `Bytes`
 }
 
 // Sends a ping, which the server replies to by itself, and which stops a proxy deciding a quiet connection is dead.
@@ -1111,15 +1111,15 @@ fn WebSocket.frame(self, opcode: int, payload: string) {
 
 // A message as an `In`: a `string` takes the text as is, `void` takes nothing, and anything else is JSON. Otherwise it's the close code and reason.
 fn messageOf<In: Marshal>(kind: int, payload: string, format: json.Format?): Result<In, (int, string)> {
-  if __isVoid<In>() { return Err((1003, "this socket takes no messages")) }
+  if $isVoid<In>() { return Err((1003, "this socket takes no messages")) }
   // A socket of `Bytes` takes binary messages, as is, and any other takes text.
-  if __isType<In, Bytes>() {
+  if $isType<In, Bytes>() {
     if kind != 2 { return Err((1003, "this socket only takes binary messages")) }
-    return Ok(__asSame<Bytes, In>(payload.toBytes()))
+    return Ok($asSame<Bytes, In>(payload.toBytes()))
   }
   if kind != 1 { return Err((1003, "this socket only takes text")) }
   // Text as is, with no JSON involved, so a socket of strings doesn't pull JSON in at all.
-  if __isType<In, string>() { return Ok(__asSame<string, In>(payload)) }
+  if $isType<In, string>() { return Ok($asSame<string, In>(payload)) }
   return match if let f = format { f.decode<In>(payload) } else { json.decode<In>(payload) } {
     Ok(value) => Ok(value)
     Err(found) => Err((1007, found.problems.first()?.message ?? "that isn't what this socket takes"))
@@ -1160,7 +1160,7 @@ pub fn Client.webSocket<In: Marshal = string, Out: Marshal = string, R>(self, ur
   for (name, value) in headers { addHeader(call, name, value, ifAbsent: false) }
   for (name, value) in self.headers { addHeader(call, name, value, ifAbsent: true) }
   let tls = if let trust = self.tls { trust.config() } else { 0 }
-  sl_fetch_ws_open(call, tls, protocols.join(", "), self.connectTimeout.__millisUp(), self.timeout.__millisUp(), self.maxHead, self.maxBody)
+  sl_fetch_ws_open(call, tls, protocols.join(", "), self.connectTimeout.$millisUp(), self.timeout.$millisUp(), self.maxHead, self.maxBody)
   let declined = sl_fetch_kind(call) == 12
   let failure = if declined { None } else { self.failureOf(call) }
   if let hook = self.onFinish { hook(self.finished(call, "GET", headers, failure)) }

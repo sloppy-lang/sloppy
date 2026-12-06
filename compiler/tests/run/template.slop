@@ -78,7 +78,7 @@ fn main() {
   // expect: Upload { name: "a", data: <6 bytes>, more: [<1 bytes>] } <6 bytes>
   // expect: upload = Fields({"name": Text("a"), "data": Text("<6 bytes>"), "more": Items([Text("<1 bytes>")])})
   // expect: upload.data = Text("<6 bytes>")
-  print(debug(__marshal(upload))) // expect: Fields({"name": Text("a"), "data": Text("c2VjcmV0"), "more": Items([Text("AQ==")])})
+  print(debug($marshal(upload))) // expect: Fields({"name": Text("a"), "data": Text("c2VjcmV0"), "more": Items([Text("AQ==")])})
 
   // What can't go on the wire is what it shows as, and a record that can is its wire form, whether or not it says `Marshal`.
   described("${NotOnTheWire { id: 1 }}")

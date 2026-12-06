@@ -698,7 +698,7 @@ fn attachmentPart(a: Attachment): Part {
   var headers = header("Content-Type", "${a.contentType}; ${sl_mail_parameter("name", a.name)}")
   headers = "${headers}${header("Content-Disposition", "${disposition}; ${sl_mail_parameter("filename", a.name)}")}Content-Transfer-Encoding: base64\r\n"
   if let id = a.inlineId { headers = "${headers}Content-ID: <${id}>\r\n" }
-  return Part { headers, body: sl_mail_base64(__unchecked(a.data), lines: true) }
+  return Part { headers, body: sl_mail_base64($unchecked(a.data), lines: true) }
 }
 
 fn bodyOf(message: Message, eightBit: bool): Part {

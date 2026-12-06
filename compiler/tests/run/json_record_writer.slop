@@ -1,6 +1,6 @@
-// A `Marshal` record's JSON writer is the prelude's `__writeJsonRecord`, made for it with `inline for`. check_test.odin has the C of
-// `__writeJsonRecord<Line>` be what `lineJson`'s is, which is what the compiler wrote for each record before, by hand: a `__jsonRaw`
-// and a `__writeJson` for each field, read where it is, and nothing asked when it runs.
+// A `Marshal` record's JSON writer is the prelude's `$writeJsonRecord`, made for it with `inline for`. check_test.odin has the C of
+// `$writeJsonRecord<Line>` be what `lineJson`'s is, which is what the compiler wrote for each record before, by hand: a `$jsonRaw`
+// and a `$writeJson` for each field, read where it is, and nothing asked when it runs.
 import std/json
 import std/format { Redacted }
 
@@ -14,16 +14,16 @@ type Kind: Marshal =
   | Box { size: int }
   | Loose
 
-fn lineJson(value: Line, out: __JsonOut) {
-  __jsonRaw(out, "{\"sku\":")
-  __writeJson(value.sku, out)
-  __jsonRaw(out, ",\"quantity\":")
-  __writeJson(value.quantity, out)
-  __jsonRaw(out, ",\"note\":")
-  __writeJson(value.note, out)
-  __jsonRaw(out, ",\"tags\":")
-  __writeJson(value.tags, out)
-  __jsonRaw(out, "}")
+fn lineJson(value: Line, out: $JsonOut) {
+  $jsonRaw(out, "{\"sku\":")
+  $writeJson(value.sku, out)
+  $jsonRaw(out, ",\"quantity\":")
+  $writeJson(value.quantity, out)
+  $jsonRaw(out, ",\"note\":")
+  $writeJson(value.note, out)
+  $jsonRaw(out, ",\"tags\":")
+  $writeJson(value.tags, out)
+  $jsonRaw(out, "}")
 }
 
 fn main() {

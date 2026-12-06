@@ -64,15 +64,15 @@ fn xmlName(key: string): bool {
 }
 
 // A problem's member as RFC 9457's appendix B has it: an object is an element with its members in it, and a list is its items as `i` elements.
-fn problemNode(name: string, wire: __Wire): xmlText.Element {
+fn problemNode(name: string, wire: $Wire): xmlText.Element {
   let namespace = "urn:ietf:rfc:7807"
   return match wire {
-    __Wire.Fields(fields) => xmlText.element(name, namespace: namespace, children: fields.entries().filter(e => xmlName(e.key)).map(e => xmlText.Node.Element(problemNode(e.key, e.value))))
-    __Wire.Items(items) => xmlText.element(name, namespace: namespace, children: items.map(item => xmlText.Node.Element(problemNode("i", item))))
-    __Wire.Text(value) => xmlText.element(name, namespace: namespace, text: value)
-    __Wire.Number(value) => xmlText.element(name, namespace: namespace, text: value)
-    __Wire.Flag(value) => xmlText.element(name, namespace: namespace, text: "${value}")
-    __Wire.Null | __Wire.Absent => xmlText.element(name, namespace: namespace)
+    $Wire.Fields(fields) => xmlText.element(name, namespace: namespace, children: fields.entries().filter(e => xmlName(e.key)).map(e => xmlText.Node.Element(problemNode(e.key, e.value))))
+    $Wire.Items(items) => xmlText.element(name, namespace: namespace, children: items.map(item => xmlText.Node.Element(problemNode("i", item))))
+    $Wire.Text(value) => xmlText.element(name, namespace: namespace, text: value)
+    $Wire.Number(value) => xmlText.element(name, namespace: namespace, text: value)
+    $Wire.Flag(value) => xmlText.element(name, namespace: namespace, text: "${value}")
+    $Wire.Null | $Wire.Absent => xmlText.element(name, namespace: namespace)
   }
 }
 
@@ -80,7 +80,7 @@ fn problemNode(name: string, wire: __Wire): xmlText.Element {
 fn problemAsXml(response: Response): Response {
   let json = "Content-Type: application/problem+json\r\n"
   if !response.headers.value.contains(json) { return response }
-  let wire = jsonText.__read(response.body) else { return response }
+  let wire = jsonText.$read(response.body) else { return response }
   let body = xmlText.write(xmlText.document(problemNode("problem", wire))) else { return response }
   return response with { headers: HeaderLines(response.headers.value.replace(json, "Content-Type: application/problem+xml; charset=utf-8\r\n")), body }
 }
@@ -96,9 +96,9 @@ fn xmlProblems(failure: xmlText.Failure): Response {
 
 // What a route's handler gave, as what its shape writes: itself, or what an `http.created` or an `http.accepted` holds.
 fn sentOf<R, Sent>(value: R): Sent {
-  if __isType<R, Sent>() { return __asSame<R, Sent>(value) }
+  if $isType<R, Sent>() { return $asSame<R, Sent>(value) }
   match type R {
-    has marshal => { return __asSame(value.marshal()) }
+    has marshal => { return $asSame(value.marshal()) }
     _ => {}
   }
   panic("a route gives what its `answer` shape is for")
@@ -106,7 +106,7 @@ fn sentOf<R, Sent>(value: R): Sent {
 
 // Whether a handler's `R` is what the shape writes: the same type, or one that's sent as it, as `http.Created` is.
 fn sendsAs<R: Marshal, Sent: Marshal>(): bool {
-  if __isType<R, Sent>() { return true }
+  if $isType<R, Sent>() { return true }
   let types = shape.types()
   let wanted = shape.of<Sent>(types)
   return match shape.of<R>(types) {
@@ -137,13 +137,13 @@ pub fn Api.xml<Body: Marshal = void, Path: Marshal = void, Query: Marshal = void
 ): Api<Ctx> {
   let params = checkPath<Path>(pattern)
   checkQuery<Query>(pattern)
-  if !__isVoid<Body>() && body.isNone() { panic("the route `${pattern}` takes a `${shape.nameOf<Body>()}`, and has no `body` shape to read one with") }
-  if !__isVoid<R>() && answer.isNone() { panic("the route `${pattern}` gives a `${shape.nameOf<R>()}`, and has no `answer` shape to write one with") }
+  if !$isVoid<Body>() && body.isNone() { panic("the route `${pattern}` takes a `${shape.nameOf<Body>()}`, and has no `body` shape to read one with") }
+  if !$isVoid<R>() && answer.isNone() { panic("the route `${pattern}` gives a `${shape.nameOf<R>()}`, and has no `answer` shape to write one with") }
   if answer.isSome() && !sendsAs<R, Sent>() { panic("the route `${pattern}` gives a `${shape.nameOf<R>()}`, and its `answer` shape is for a `${shape.nameOf<Sent>()}`") }
   let enter = self.enter
   let style = self.style()
   let vary = "${if json { "Vary: Accept\r\n" } else { "" }}${if let v = self.versioning { varyLine(v.resolve) } else { "" }}"
-  let names: fn(): List<(string, string, jsonText.Value)> = () => (answer?.__names() ?? []).concat(body?.__names() ?? []).map(n => (n[0], n[1], jsonText.Value.unmarshal(n[2]).expect("a name is a JSON object")))
+  let names: fn(): List<(string, string, jsonText.Value)> = () => (answer?.$names() ?? []).concat(body?.$names() ?? []).map(n => (n[0], n[1], jsonText.Value.unmarshal(n[2]).expect("a name is a JSON object")))
   let answered: Handler = request => answerXml(request, params, enter, handler, answer, body, json, vary, style)
   let c = self.collector else { return self.placed(method, pattern, answered) }
   let route = self.placing(method, pattern)
@@ -202,10 +202,10 @@ fn xmlAnswered<Ctx, Body: Marshal, Path: Marshal, Query: Marshal, Sent: Marshal,
   let query = decodeParams<Query>(queryWire<Query>(request.query), problems, style.format, "query")
   var given: Body? = None
   let sentAs = bodyKind(request, json)
-  if __isVoid<Body>() {
+  if $isVoid<Body>() {
     given = decodeBody<Body>(request, problems, style)
   } else if request.bytes.length == 0 && sentAs != AS_JSON {
-    problems.push(Placed { problem: Problem { fields: [], code: "missing", message: "there's no body, and this takes a `<${body?.__root() ?? ""}>` element" }, place: Some("body") })
+    problems.push(Placed { problem: Problem { fields: [], code: "missing", message: "there's no body, and this takes a `<${body?.$root() ?? ""}>` element" }, place: Some("body") })
   } else {
     if sentAs == 0 { return problemSaying(.UnsupportedMediaType, Some(if json { "The body has to be `application/xml` or `application/json`." } else { "The body has to be `application/xml`." })) }
     if sentAs == AS_JSON {
@@ -226,11 +226,11 @@ fn xmlAnswered<Ctx, Body: Marshal, Path: Marshal, Query: Marshal, Sent: Marshal,
   let givenQuery = query else { return problemsResponse([]) }
   let givenBody = given else { return problemsResponse([]) }
   let value = handler(Req { request, ctx, body: givenBody, path: givenPath, query: givenQuery }) else why { return errorResponse(why, style) }
-  if kind == AS_JSON || __isVoid<R>() { return success(value, style) }
+  if kind == AS_JSON || $isVoid<R>() { return success(value, style) }
   let shape = answer else { return success(value, style) }
   let written = shape.encode(sentOf<R, Sent>(value)) else e {
     stderr.print("a request failed, and it got a 500 because its answer can't be written as XML: ${e.message()}")
-    return problem(.InternalServerError, "internal", __Wire.Null)
+    return problem(.InternalServerError, "internal", $Wire.Null)
   }
   return match value {
     said: Answer => Response { status: said.status(), headers: HeaderLines("Content-Type: ${XML_TYPE}\r\n${said.headers()}"), body: written, bytes: None }

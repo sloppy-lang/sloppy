@@ -45,7 +45,7 @@ extern "sl_crypto.h" checked {
 fn raw(data: string | Bytes): string {
   return match data {
     text: string => text
-    bytes: Bytes => __unchecked(bytes)
+    bytes: Bytes => $unchecked(bytes)
   }
 }
 
@@ -63,7 +63,7 @@ pub alias Key = string | Bytes | Redacted<string>
 fn rawKey(key: Key): string {
   return match key {
     text: string => text
-    bytes: Bytes => __unchecked(bytes)
+    bytes: Bytes => $unchecked(bytes)
     secret: Redacted<string> => secret.reveal()
   }
 }
@@ -75,7 +75,7 @@ pub fn hmacSha256(key: Key, message: string | Bytes): Bytes { return Bytes(sl_cr
 // Whether `tag` is the message's HMAC-SHA256 under `key`. It compares as `equal` does, so a wrong tag doesn't reveal how much of it was right. A tag of the wrong
 // length is just false.
 pub fn verifyHmacSha256(key: Key, message: string | Bytes, tag: Bytes): bool {
-  return sl_crypto_equal(sl_crypto_hmac_sha256(rawKey(key), raw(message)), __unchecked(tag))
+  return sl_crypto_equal(sl_crypto_hmac_sha256(rawKey(key), raw(message)), $unchecked(tag))
 }
 
 // `length` bytes made from `key` with HKDF-SHA256 (RFC 5869), extracting with `salt` and then expanding with `info`. It makes keys of their own from one secret,
@@ -96,11 +96,11 @@ extern "sl_crypto.h" checked {
   fn sl_crypto_sha512(data: string): string
   fn sl_crypto_hmac(hash: int, key: string, message: string): string
   fn sl_crypto_hotp(hash: int, key: string, counter: int, digits: int): string
-  type __Derived = "void *" drops sl_crypto_derived_free
-  fn sl_crypto_derived_free(derived: __Derived)
-  fn sl_crypto_derived_new(size: int): __Derived
-  blocking fn sl_crypto_pbkdf2(derived: __Derived, hash: int, password: string, salt: string, iterations: int)
-  fn sl_crypto_derived_bytes(derived: __Derived): string
+  type $Derived = "void *" drops sl_crypto_derived_free
+  fn sl_crypto_derived_free(derived: $Derived)
+  fn sl_crypto_derived_new(size: int): $Derived
+  blocking fn sl_crypto_pbkdf2(derived: $Derived, hash: int, password: string, salt: string, iterations: int)
+  fn sl_crypto_derived_bytes(derived: $Derived): string
 }
 
 // The 20 bytes of its SHA-1 hash. It's here because protocols still require it: TOTP by default, the WebSocket handshake, git's object ids and older webhook
@@ -113,8 +113,8 @@ pub fn sha512(data: string | Bytes): Bytes { return Bytes(sl_crypto_sha512(raw(d
 extern "sl_crypto.h" checked {
   fn sl_crypto_blake3(data: string): string
   fn sl_crypto_sha3(data: string, size: int): string
-  fn sl_crypto_blake3_hashing(): __Hashing
-  fn sl_crypto_sha3_hashing(size: int): __Hashing
+  fn sl_crypto_blake3_hashing(): $Hashing
+  fn sl_crypto_sha3_hashing(size: int): $Hashing
 }
 
 pub fn blake3(data: string | Bytes): Bytes { return Bytes(sl_crypto_blake3(raw(data))) } // the 32 bytes of its BLAKE3 hash
@@ -164,22 +164,22 @@ pub fn hmac(hash: Hash, key: Key, message: string | Bytes): Bytes { return Bytes
 // Whether `tag` is the message's HMAC under `key` with the hash given. It compares as `equal` does, so a wrong tag doesn't reveal how much of it was right. A tag of
 // the wrong length is just false.
 pub fn verifyHmac(hash: Hash, key: Key, message: string | Bytes, tag: Bytes): bool {
-  return sl_crypto_equal(sl_crypto_hmac(hash.code(), rawKey(key), raw(message)), __unchecked(tag))
+  return sl_crypto_equal(sl_crypto_hmac(hash.code(), rawKey(key), raw(message)), $unchecked(tag))
 }
 
 extern "sl_crypto.h" checked {
-  type __Hashing = "void *" drops sl_crypto_hashing_free
-  fn sl_crypto_hashing_free(hashing: __Hashing)
-  fn sl_crypto_hashing_new(hash: int, key: string, keyed: bool): __Hashing
-  fn sl_crypto_hashing_add(hashing: __Hashing, data: string)
-  fn sl_crypto_hashing_finish(hashing: __Hashing): string
-  type __HashedFile = "void *" drops sl_crypto_file_free
-  fn sl_crypto_file_free(file: __HashedFile)
-  fn sl_crypto_file_new(): __HashedFile
-  blocking fn sl_crypto_file_open(file: __HashedFile, path: string): bool
-  fn sl_crypto_file_error(file: __HashedFile): string
-  fn sl_crypto_file_size(file: __HashedFile): int
-  blocking fn sl_crypto_file_hash(file: __HashedFile, hashing: __Hashing, at: int, most: int): int
+  type $Hashing = "void *" drops sl_crypto_hashing_free
+  fn sl_crypto_hashing_free(hashing: $Hashing)
+  fn sl_crypto_hashing_new(hash: int, key: string, keyed: bool): $Hashing
+  fn sl_crypto_hashing_add(hashing: $Hashing, data: string)
+  fn sl_crypto_hashing_finish(hashing: $Hashing): string
+  type $HashedFile = "void *" drops sl_crypto_file_free
+  fn sl_crypto_file_free(file: $HashedFile)
+  fn sl_crypto_file_new(): $HashedFile
+  blocking fn sl_crypto_file_open(file: $HashedFile, path: string): bool
+  fn sl_crypto_file_error(file: $HashedFile): string
+  fn sl_crypto_file_size(file: $HashedFile): int
+  blocking fn sl_crypto_file_hash(file: $HashedFile, hashing: $Hashing, at: int, most: int): int
 }
 
 // A hash, or an HMAC, of something that comes a piece at a time, so it never has to be in memory at once: `add` each piece, however it's cut, then `finish`.
@@ -189,7 +189,7 @@ extern "sl_crypto.h" checked {
 //   let digest = hasher.finish()
 //
 // It returns what the hash of the pieces joined would. `hashFile` does this for a file.
-pub mutable opaque type Hasher = { state: __Hashing, var finished: bool }
+pub mutable opaque type Hasher = { state: $Hashing, var finished: bool }
 
 pub fn hasher(hash: Hash): Hasher { return Hasher { state: sl_crypto_hashing_new(hash.code(), "", keyed: false), finished: false } } // a new one for each thing hashed
 
@@ -214,7 +214,7 @@ pub fn Hasher.finish(self): Bytes {
 }
 
 // Finishes, and returns whether `expected` matches the result, comparing as `equal` does, so a wrong tag doesn't reveal how much of it was right.
-pub fn Hasher.verify(self, expected: Bytes): bool { return sl_crypto_equal(__unchecked(self.finish()), __unchecked(expected)) }
+pub fn Hasher.verify(self, expected: Bytes): bool { return sl_crypto_equal($unchecked(self.finish()), $unchecked(expected)) }
 
 // The hash of a file, read a piece at a time, so one of any size takes little memory: `(try crypto.hashFile(.Sha256, path)).toHex()` is what `sha256sum` prints.
 // `offset` and `length` take a part of it, as one part of an upload in parts is. Without `length` it's the rest of the file from `offset`.
@@ -289,7 +289,7 @@ fn otpSettings(hash: Hash, digits: int) {
 
 fn otpCode(key: OtpKey, hash: Hash, digits: int, counter: int): string {
   otpSettings(hash, digits)
-  return sl_crypto_hotp(hash.code(), __unchecked(key.secret.reveal()), counter, digits)
+  return sl_crypto_hotp(hash.code(), $unchecked(key.secret.reveal()), counter, digits)
 }
 
 // The last counter from `from` to `to` whose code is `code`. Every one is made and compared as `equal` does, so how long it takes says nothing about which matched
@@ -616,11 +616,11 @@ pub fn AesKey.open(self, sealed: Bytes, associated: string | Bytes = ""): Result
 }
 
 extern "sl_crypto.h" checked {
-  type __Argon2 = "void *" drops sl_openssl_argon2_free
-  fn sl_openssl_argon2_free(job: __Argon2)
-  fn sl_openssl_argon2_new(size: int): __Argon2
-  blocking fn sl_openssl_argon2(job: __Argon2, password: string, salt: Bytes, memory: int, passes: int, lanes: int): bool
-  fn sl_openssl_argon2_hash(job: __Argon2): Bytes
+  type $Argon2 = "void *" drops sl_openssl_argon2_free
+  fn sl_openssl_argon2_free(job: $Argon2)
+  fn sl_openssl_argon2_new(size: int): $Argon2
+  blocking fn sl_openssl_argon2(job: $Argon2, password: string, salt: Bytes, memory: int, passes: int, lanes: int): bool
+  fn sl_openssl_argon2_hash(job: $Argon2): Bytes
 }
 
 // OWASP's settings for Argon2id: 19 MiB, two passes and one lane.

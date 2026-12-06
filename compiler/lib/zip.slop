@@ -181,7 +181,7 @@ fn load(source: Source, size: int, maxEntries: int): Result<Archive, Failure> {
     if next > directory.length { return Err(wrong("its directory ends before entry ${index + 1} of ${count}")) }
     let flags = le16(directory, at + 8)
     let rawName = directory.slice(at + 46, to: at + 46 + nameLength)
-    var name = archive.__entryName(rawName, high: CP437)
+    var name = archive.$entryName(rawName, high: CP437)
     if (flags & 0x800) != 0 {
       let marked = rawName.toText() else { return Err(wrong("the name of entry ${index + 1} is marked as UTF-8 and isn't")) }
       name = marked
@@ -383,13 +383,13 @@ pub fn writer(): Writer { return Writer { written: MutList.empty(), held: MutLis
 fn Writer.entry(self, name: string, dir: bool, method: int, modified: int?, mode: int, fileType: int): Written {
   if self.finished { panic("this zip is finished, so nothing can be added to it") }
   if self.open.isSome() { panic("the entry before `${name}` was begun and hasn't been ended") }
-  let parts = archive.__safePath(name) else why { panic("`${name}` can't be an entry: ${why}") }
+  let parts = archive.$safePath(name) else why { panic("`${name}` can't be an entry: ${why}") }
   if parts.isEmpty() { panic("`${name}` can't be an entry: its name is the directory itself") }
   let path = "${parts.join("/")}${if dir { "/" } else { "" }}"
   if path.length > 65535 { panic("an entry's name can be at most 65535 bytes") }
   let flags = if path.chars().all(c => c.code() < 0x80) { 0 } else { 0x800 }
   let external = ((fileType | (mode & 0xFFF)) << 16) | (if dir { 0x10 } else { 0 })
-  return Written { rawName: Bytes(path), flags, method, modified: modified ?? archive.__now(), crc: 0, packed: 0, size: 0, at: self.at, external, large: false }
+  return Written { rawName: Bytes(path), flags, method, modified: modified ?? archive.$now(), crc: 0, packed: 0, size: 0, at: self.at, external, large: false }
 }
 
 fn timeField(w: binary.Writer, e: Written) {

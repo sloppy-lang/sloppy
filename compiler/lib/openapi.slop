@@ -57,7 +57,7 @@ pub fn document<Ctx>(api: http.Api<Ctx>, title: string, version: string, descrip
   let described = routesIn(notes.routes.filter(op => op.documented), notes.versions, version).map(op => (op, op.described(types), op.refusals.map(r => r(types))))
   let problems = requestProblems(types)
   let format = notes.format ?? jsonText.format()
-  let names = MutMap.empty<string, __Wire>()
+  let names = MutMap.empty<string, $Wire>()
   for (op, _, _) in described {
     if let said = op.xml {
       for (named, field, object) in said() {
@@ -66,7 +66,7 @@ pub fn document<Ctx>(api: http.Api<Ctx>, title: string, version: string, descrip
     }
   }
   let w = Writer { types, keys: schemaKeys(types), schemas: MutMap.empty(), schemes: MutMap.empty(), waiting: MutList.empty(), casing: format.casing, tag: format.unionTag, numbers: format.decimalForm is .Number, xml: names.freeze() }
-  let paths = MutMap.empty<string, MutMap<string, __Wire>>()
+  let paths = MutMap.empty<string, MutMap<string, $Wire>>()
   let ids = MutSet.empty<string>()
   for (op, shapes, refusals) in described {
     let path = "${versionPrefix(op, notes.versions, version)}${openApiPath(op.pattern)}"
@@ -80,22 +80,22 @@ pub fn document<Ctx>(api: http.Api<Ctx>, title: string, version: string, descrip
     ids.add(id)
     operations.put(method, w.operation(op, shapes, refusals, id, problems, versionParameter(op, notes)))
   }
-  let info = MutList.empty<(string, __Wire)>()
+  let info = MutList.empty<(string, $Wire)>()
   info.push(("title", text(title)))
   info.push(("version", text(version)))
   if !description.isEmpty() { info.push(("description", text(description))) }
-  let top = MutList.empty<(string, __Wire)>()
+  let top = MutList.empty<(string, $Wire)>()
   top.push(("openapi", text("3.1.0")))
-  top.push(("info", __object(info.freeze())))
-  if !notes.tags.isEmpty() { top.push(("tags", __Wire.Items(notes.tags.map(tagOf)))) }
-  top.push(("paths", __object(paths.entries().map(e => (e.key, __object(e.value.entries().map(o => (o.key, o.value))))))))
+  top.push(("info", $object(info.freeze())))
+  if !notes.tags.isEmpty() { top.push(("tags", $Wire.Items(notes.tags.map(tagOf)))) }
+  top.push(("paths", $object(paths.entries().map(e => (e.key, $object(e.value.entries().map(o => (o.key, o.value))))))))
   w.finish()
-  let components = MutList.empty<(string, __Wire)>()
+  let components = MutList.empty<(string, $Wire)>()
   components.push(("schemas", sorted(w.schemas)))
   if w.schemes.length > 0 { components.push(("securitySchemes", sorted(w.schemes))) }
-  top.push(("components", __object(components.freeze())))
+  top.push(("components", $object(components.freeze())))
   let out = MutList.empty<string>()
-  pretty(out, __object(top.freeze()), "")
+  pretty(out, $object(top.freeze()), "")
   out.push("\n")
   return out.freeze().join("")
 }
@@ -136,17 +136,17 @@ fn versionPrefix(op: Op, versions: http.Versions?, version: string): string {
   }
 }
 
-fn versionParameter(op: Op, notes: Notes): __Wire? {
+fn versionParameter(op: Op, notes: Notes): $Wire? {
   let v = notes.versions else { return None }
   if op.since == None { return None }
   return match firstShown(v) {
     Some(.Header(name)) => {
       let fallback = notes.defaultOf(op)
-      let schema = MutList.empty<(string, __Wire)>()
+      let schema = MutList.empty<(string, $Wire)>()
       schema.push(("type", text("string")))
-      schema.push(("enum", __Wire.Items(v.versions.map(text))))
+      schema.push(("enum", $Wire.Items(v.versions.map(text))))
       if let d = fallback { schema.push(("default", text(d))) }
-      Some(parameter(name, "header", "", __object(schema.freeze()), required: fallback == None))
+      Some(parameter(name, "header", "", $object(schema.freeze()), required: fallback == None))
     }
     _ => None
   }
@@ -180,7 +180,7 @@ type Shapes = { body: Shape, path: Shape, query: Shape, ok: Shape, failed: Shape
 // What a response says of itself that isn't in its type: a stream's events, a socket's messages, an `Html` page, or a health route's 503.
 type Said = { status: string, doc: string, kind: string }
 
-fn Said.answer(self, schema: __Wire): Answer { return Answer { status: self.status, doc: self.doc, kind: self.kind, schema: Some(schema) } }
+fn Said.answer(self, schema: $Wire): Answer { return Answer { status: self.status, doc: self.doc, kind: self.kind, schema: Some(schema) } }
 
 // OpenAPI can't describe a WebSocket, so it's a `101` whose body is one object with a field for each direction, which a generator can make types from:
 // `toServer` is the route's `In` and `fromServer` its `Out`, each one message.
@@ -204,7 +204,7 @@ type Op = {
   summary: string = "",
   description: string = "",
   id: string = "",
-  example: __Wire? = None,
+  example: $Wire? = None,
   since: string?, // the version it's in from, if there are versions
   versioned: bool, // one of the versions of its URL, which a default is chosen among
   routeDefault: string? = None,
@@ -283,7 +283,7 @@ fn Notes.note<T>(self, note: T): http.Collector {
     http.Formats => self with { format: Some(note.json) }
     http.About => self.shown(note.route, "about").on(note.route, op => op with { summary: note.summary ?? op.summary, description: note.description ?? op.description, id: note.id ?? op.id })
     http.Example => {
-      let wire = __marshal(note.value)
+      let wire = $marshal(note.value)
       self.shown(note.route, "example").on(note.route, op => op with { example: Some(wire) })
     }
     http.Since => self.on(note.route, op => op with { since: Some(note.version) })
@@ -372,55 +372,55 @@ fn kindWord(kind: http.RouteKind): string {
   }
 }
 
-fn tagOf(g: Tag): __Wire { return described(__object([("name", text(g.name))]), g.description) }
+fn tagOf(g: Tag): $Wire { return described($object([("name", text(g.name))]), g.description) }
 
-fn described(schema: __Wire, doc: string): __Wire {
+fn described(schema: $Wire, doc: string): $Wire {
   if doc.isEmpty() { return schema }
   return plus(schema, [("description", text(doc))])
 }
 
 // What a field is when it's left out, where its default is written as a value.
-fn defaulted(schema: __Wire, default: jsonText.Value?): __Wire {
+fn defaulted(schema: $Wire, default: jsonText.Value?): $Wire {
   let given = default else { return schema }
   return plus(schema, [("default", given.marshal())])
 }
 
 // A rule's limits in JSON Schema's words, in the rule's order. A word can only appear once in an object, so a repeat, as a prefix and a suffix are both a
 // `pattern`, goes in an `allOf` after the rest.
-fn limitWords(limits: List<shape.Limit>): List<(string, __Wire)> {
-  let out = MutList.empty<(string, __Wire)>()
-  let again = MutList.empty<__Wire>()
+fn limitWords(limits: List<shape.Limit>): List<(string, $Wire)> {
+  let out = MutList.empty<(string, $Wire)>()
+  let again = MutList.empty<$Wire>()
   for limit in limits {
     let (word, value) = limitWord(limit)
     if out.any(said => said[0] == word) {
-      again.push(__object([(word, value)]))
+      again.push($object([(word, value)]))
     } else {
       out.push((word, value))
     }
   }
-  if !again.isEmpty() { out.push(("allOf", __Wire.Items(again.freeze()))) }
+  if !again.isEmpty() { out.push(("allOf", $Wire.Items(again.freeze()))) }
   return out.freeze()
 }
 
-fn limitWord(limit: shape.Limit): (string, __Wire) {
+fn limitWord(limit: shape.Limit): (string, $Wire) {
   return match limit {
-    .Minimum(n) => ("minimum", __Wire.Number(n))
-    .ExclusiveMinimum(n) => ("exclusiveMinimum", __Wire.Number(n))
-    .Maximum(n) => ("maximum", __Wire.Number(n))
-    .ExclusiveMaximum(n) => ("exclusiveMaximum", __Wire.Number(n))
-    .MultipleOf(n) => ("multipleOf", __Wire.Number("${n}"))
-    .MinLength(n) => ("minLength", __Wire.Number("${n}"))
-    .MaxLength(n) => ("maxLength", __Wire.Number("${n}"))
-    .Pattern(p) => ("pattern", __Wire.Text(p))
-    .AnyOf(sides) => ("anyOf", __Wire.Items(sides.map(side => __object(limitWords(side)))))
+    .Minimum(n) => ("minimum", $Wire.Number(n))
+    .ExclusiveMinimum(n) => ("exclusiveMinimum", $Wire.Number(n))
+    .Maximum(n) => ("maximum", $Wire.Number(n))
+    .ExclusiveMaximum(n) => ("exclusiveMaximum", $Wire.Number(n))
+    .MultipleOf(n) => ("multipleOf", $Wire.Number("${n}"))
+    .MinLength(n) => ("minLength", $Wire.Number("${n}"))
+    .MaxLength(n) => ("maxLength", $Wire.Number("${n}"))
+    .Pattern(p) => ("pattern", $Wire.Text(p))
+    .AnyOf(sides) => ("anyOf", $Wire.Items(sides.map(side => $object(limitWords(side)))))
   }
 }
 
-fn sorted(entries: MutMap<string, __Wire>): __Wire {
-  return __object(entries.keys().sortedBy(k => k).map(k => (k, entries.get(k).expect("it's one of its keys"))))
+fn sorted(entries: MutMap<string, $Wire>): $Wire {
+  return $object(entries.keys().sortedBy(k => k).map(k => (k, entries.get(k).expect("it's one of its keys"))))
 }
 
-fn text(value: string): __Wire { return __Wire.Text(value) }
+fn text(value: string): $Wire { return $Wire.Text(value) }
 
 // `:id` becomes `{id}`, and a `*` becomes `{rest}`, which only clashes if the pattern also has a `:rest`.
 fn openApiPath(pattern: string): string {
@@ -510,13 +510,13 @@ fn requestProblems(types: Types): Shape {
 mutable type Writer = {
   types: Types,
   keys: Map<string, string>,
-  schemas: MutMap<string, __Wire>,
-  schemes: MutMap<string, __Wire>,
+  schemas: MutMap<string, $Wire>,
+  schemes: MutMap<string, $Wire>,
   waiting: MutList<string>,
   casing: Casing, // from the server's format, for property names
   tag: string, // and the key that names a union's variant
   numbers: bool, // and whether a `Decimal` is a number rather than text
-  xml: Map<string, __Wire>, // what a route's shapes call a record's element, as `Order `, a field's, as `Order size`, and a list's items', as `Order tags[]`
+  xml: Map<string, $Wire>, // what a route's shapes call a record's element, as `Order `, a field's, as `Order size`, and a list's items', as `Order tags[]`
 }
 
 // Follows what `id` is made of, which for `Marshal<Wire>` or a new type is its wire form.
@@ -529,12 +529,12 @@ fn Writer.resolved(self, shape: Shape): Shape {
 
 fn Writer.named(self, id: string): Named { return self.types.named.get(id).expect("everything has been described by now") }
 
-fn Writer.ref(self, id: string): __Wire {
+fn Writer.ref(self, id: string): $Wire {
   self.waiting.push(id)
   return ref(self.keys.get(id).expect("everything has been described by now"))
 }
 
-fn ref(key: string): __Wire { return __object([("$ref", text("#/components/schemas/${key}"))]) }
+fn ref(key: string): $Wire { return $object([("$ref", text("#/components/schemas/${key}"))]) }
 
 // Only what's been referred to, since an error's contents are described but appear in a document only as part of a problem.
 fn Writer.finish(self) {
@@ -548,12 +548,12 @@ fn Writer.finish(self) {
   }
 }
 
-fn plus(schema: __Wire, more: List<(string, __Wire)>): __Wire {
+fn plus(schema: $Wire, more: List<(string, $Wire)>): $Wire {
   return match schema {
-    __Wire.Fields(fields) => {
+    $Wire.Fields(fields) => {
       var out = fields
       for (key, value) in more { out = out.put(key, value) }
-      __Wire.Fields(out)
+      $Wire.Fields(out)
     }
     _ => panic("a schema is an object")
   }
@@ -561,23 +561,23 @@ fn plus(schema: __Wire, more: List<(string, __Wire)>): __Wire {
 
 // A union whose variants hold something is a `oneOf` with a `discriminator`, which is what a client's generator needs to make a union it can tell apart by its
 // tag. A discriminator's `mapping` is to schemas with names, so each variant is a schema of its own, `Delivery.Courier` for `Delivery`'s, as the program writes it.
-fn Writer.unionSchema(self, key: string, variants: List<Variant>): __Wire {
-  let refs = MutList.empty<__Wire>()
-  let mapping = MutList.empty<(string, __Wire)>()
+fn Writer.unionSchema(self, key: string, variants: List<Variant>): $Wire {
+  let refs = MutList.empty<$Wire>()
+  let mapping = MutList.empty<(string, $Wire)>()
   for v in variants {
     let own = "${key}.${v.name}"
-    self.defineOnce(own, described(self.objectSchema(v.fields, [(self.tag, __object([("const", text(v.name))]))]), v.doc))
+    self.defineOnce(own, described(self.objectSchema(v.fields, [(self.tag, $object([("const", text(v.name))]))]), v.doc))
     refs.push(ref(own))
     mapping.push((v.name, text("#/components/schemas/${own}")))
   }
-  return __object([("oneOf", __Wire.Items(refs.freeze())), ("discriminator", __object([("propertyName", text(self.tag)), ("mapping", __object(mapping.freeze()))]))])
+  return $object([("oneOf", $Wire.Items(refs.freeze())), ("discriminator", $object([("propertyName", text(self.tag)), ("mapping", $object(mapping.freeze()))]))])
 }
 
-fn Writer.namedSchema(self, key: string, named: Named): __Wire {
+fn Writer.namedSchema(self, key: string, named: Named): $Wire {
   // A file in a form, which is the part's content and nothing a client writes as an object.
-  if named.name == "http.Upload" { return __object([("type", text("string")), ("format", text("binary")), ("description", text("A file, as a part of the form"))]) }
-  if named.name == "json.Number" { return __object([("type", text("number"))]) }
-  let more = MutList.empty<(string, __Wire)>()
+  if named.name == "http.Upload" { return $object([("type", text("string")), ("format", text("binary")), ("description", text("A file, as a part of the form"))]) }
+  if named.name == "json.Number" { return $object([("type", text("number"))]) }
+  let more = MutList.empty<(string, $Wire)>()
   let said = [named.doc, named.rule.message].filter(part => !part.isEmpty()).join("\n\n")
   if !said.isEmpty() { more.push(("description", text(said))) }
   if !named.rule.code.isEmpty() { more.push(("x-problem-code", text(named.rule.code))) }
@@ -594,47 +594,47 @@ fn Writer.namedSchema(self, key: string, named: Named): __Wire {
   return plus(schema, more.freeze())
 }
 
-fn Writer.schema(self, shape: Shape): __Wire {
+fn Writer.schema(self, shape: Shape): $Wire {
   return match shape {
-    Shape.Nothing | Shape.Any | Shape.Unknown(_) => __object([]) // the last is only ever an error, which goes in `failures` below
-    Shape.OneOf(members) => __object([("oneOf", __Wire.Items(members.map(member => self.schema(member))))]) // an error's members go in `failures` too, and the rest can be told apart, as `Marshal` ensures
-    Shape.Scalar(name) => if name == "Decimal" && self.numbers { __object([("type", text("number"))]) } else { primSchema(name) }
-    Shape.Optional(inner) => __object([("oneOf", __Wire.Items([self.schema(inner), __object([("type", text("null"))])]))])
-    Shape.List(inner) => __object([("type", text("array")), ("items", self.schema(inner))])
-    Shape.Set(inner) => plus(self.schema(Shape.List(inner)), [("uniqueItems", __Wire.Flag(true))])
+    Shape.Nothing | Shape.Any | Shape.Unknown(_) => $object([]) // the last is only ever an error, which goes in `failures` below
+    Shape.OneOf(members) => $object([("oneOf", $Wire.Items(members.map(member => self.schema(member))))]) // an error's members go in `failures` too, and the rest can be told apart, as `Marshal` ensures
+    Shape.Scalar(name) => if name == "Decimal" && self.numbers { $object([("type", text("number"))]) } else { primSchema(name) }
+    Shape.Optional(inner) => $object([("oneOf", $Wire.Items([self.schema(inner), $object([("type", text("null"))])]))])
+    Shape.List(inner) => $object([("type", text("array")), ("items", self.schema(inner))])
+    Shape.Set(inner) => plus(self.schema(Shape.List(inner)), [("uniqueItems", $Wire.Flag(true))])
     Shape.Tuple(items) => {
-      let size = __Wire.Number("${items.length}")
-      __object([("type", text("array")), ("prefixItems", __Wire.Items(items.map(item => self.schema(item)))), ("items", __Wire.Flag(false)), ("minItems", size), ("maxItems", size)])
+      let size = $Wire.Number("${items.length}")
+      $object([("type", text("array")), ("prefixItems", $Wire.Items(items.map(item => self.schema(item)))), ("items", $Wire.Flag(false)), ("minItems", size), ("maxItems", size)])
     }
-    Shape.Map { values, .. } => __object([("type", text("object")), ("additionalProperties", self.schema(values))])
-    Shape.Secret(inner) => plus(self.schema(inner), [("writeOnly", __Wire.Flag(true)), ("description", text("Read as sent, and written as `***`."))])
+    Shape.Map { values, .. } => $object([("type", text("object")), ("additionalProperties", self.schema(values))])
+    Shape.Secret(inner) => plus(self.schema(inner), [("writeOnly", $Wire.Flag(true)), ("description", text("Read as sent, and written as `***`."))])
     Shape.Ref(id) => self.ref(id)
     Shape.Record(fields) => self.objectSchema(fields, [])
-    Shape.Enum(names) => __object([("type", text("string")), ("enum", __Wire.Items(names.map(text)))])
-    Shape.Union(variants) => __object([("oneOf", __Wire.Items(variants.map(v => described(self.objectSchema(v.fields, [(self.tag, __object([("const", text(v.name))]))]), v.doc))))])
+    Shape.Enum(names) => $object([("type", text("string")), ("enum", $Wire.Items(names.map(text)))])
+    Shape.Union(variants) => $object([("oneOf", $Wire.Items(variants.map(v => described(self.objectSchema(v.fields, [(self.tag, $object([("const", text(v.name))]))]), v.doc))))])
   }
 }
 
-fn primSchema(name: string): __Wire {
-  let whole = (format: string, least: string, most: string) => __object([("type", text("integer")), ("format", text(format)), ("minimum", __Wire.Number(least)), ("maximum", __Wire.Number(most))])
+fn primSchema(name: string): $Wire {
+  let whole = (format: string, least: string, most: string) => $object([("type", text("integer")), ("format", text(format)), ("minimum", $Wire.Number(least)), ("maximum", $Wire.Number(most))])
   return match name {
-    "int" | "i64" => __object([("type", text("integer")), ("format", text("int64"))])
+    "int" | "i64" => $object([("type", text("integer")), ("format", text("int64"))])
     "i8" => whole("int32", "-128", "127")
     "i16" => whole("int32", "-32768", "32767")
-    "i32" => __object([("type", text("integer")), ("format", text("int32"))])
+    "i32" => $object([("type", text("integer")), ("format", text("int32"))])
     "u8" => whole("int32", "0", "255")
     "u16" => whole("int32", "0", "65535")
     "u32" => whole("int64", "0", "4294967295")
-    "u64" => __object([("type", text("integer")), ("minimum", __Wire.Number("0")), ("maximum", __Wire.Number("18446744073709551615"))])
-    "float" => __object([("type", text("number")), ("format", text("double"))])
-    "f32" => __object([("type", text("number")), ("format", text("float"))])
-    "bool" => __object([("type", text("boolean"))])
-    "Char" => __object([("type", text("string")), ("minLength", __Wire.Number("1")), ("maxLength", __Wire.Number("1"))])
+    "u64" => $object([("type", text("integer")), ("minimum", $Wire.Number("0")), ("maximum", $Wire.Number("18446744073709551615"))])
+    "float" => $object([("type", text("number")), ("format", text("double"))])
+    "f32" => $object([("type", text("number")), ("format", text("float"))])
+    "bool" => $object([("type", text("boolean"))])
+    "Char" => $object([("type", text("string")), ("minLength", $Wire.Number("1")), ("maxLength", $Wire.Number("1"))])
     // Generators read `format: byte` as bytes, and `contentEncoding` says the same in JSON Schema 2020-12, which 3.1 uses, so tools of either kind get it.
-    "Bytes" => __object([("type", text("string")), ("format", text("byte")), ("contentEncoding", text("base64"))])
-    "Uuid" => __object([("type", text("string")), ("format", text("uuid"))])
-    "Decimal" => __object([("type", text("string")), ("format", text("decimal"))]) // the format registry's name: `"12.50"`, with its places
-    _ => __object([("type", text("string"))])
+    "Bytes" => $object([("type", text("string")), ("format", text("byte")), ("contentEncoding", text("base64"))])
+    "Uuid" => $object([("type", text("string")), ("format", text("uuid"))])
+    "Decimal" => $object([("type", text("string")), ("format", text("decimal"))]) // the format registry's name: `"12.50"`, with its places
+    _ => $object([("type", text("string"))])
   }
 }
 
@@ -648,7 +648,7 @@ fn isOptional(shape: Shape): bool {
 }
 
 // A property's schema with what a shape calls it in XML, and its items', if a route's shape says.
-fn Writer.inXml(self, of: string, field: string, schema: __Wire): __Wire {
+fn Writer.inXml(self, of: string, field: string, schema: $Wire): $Wire {
   if of.isEmpty() || self.xml.isEmpty() { return schema }
   var out = schema
   if let item = self.xml.get("${of} ${field}[]") {
@@ -660,7 +660,7 @@ fn Writer.inXml(self, of: string, field: string, schema: __Wire): __Wire {
 // Whether a shape writes a field in a format of its own, as a date in a pattern, which isn't what its type's schema says it is.
 fn Writer.formatted(self, of: string, field: string): bool {
   if of.isEmpty() || self.xml.isEmpty() { return false }
-  let __Wire.Fields(said) = self.xml.get("${of} ${field}") ?? __Wire.Null else { return false }
+  let $Wire.Fields(said) = self.xml.get("${of} ${field}") ?? $Wire.Null else { return false }
   return said.has("x-format")
 }
 
@@ -675,52 +675,52 @@ fn asText(shape: Shape): Shape {
 }
 
 // A list's schema with its items' `xml`, wherever the list is in it, as under the `oneOf` of one that's optional.
-fn itemsInXml(schema: __Wire, item: __Wire): __Wire {
-  let __Wire.Fields(fields) = schema else { return schema }
+fn itemsInXml(schema: $Wire, item: $Wire): $Wire {
+  let $Wire.Fields(fields) = schema else { return schema }
   if let items = fields.get("items") {
     return match items {
-      __Wire.Fields(_) => __Wire.Fields(fields.put("items", plus(items, [("xml", item)])))
+      $Wire.Fields(_) => $Wire.Fields(fields.put("items", plus(items, [("xml", item)])))
       _ => schema
     }
   }
-  if let __Wire.Items(members) = fields.get("oneOf") ?? __Wire.Null { return __Wire.Fields(fields.put("oneOf", __Wire.Items(members.map(member => itemsInXml(member, item))))) }
+  if let $Wire.Items(members) = fields.get("oneOf") ?? $Wire.Null { return $Wire.Fields(fields.put("oneOf", $Wire.Items(members.map(member => itemsInXml(member, item))))) }
   return schema
 }
 
 // `first` goes ahead of the fields, as `type` does in a variant. `of` is the record they're of, for what a shape calls them in XML.
-fn Writer.objectSchema(self, fields: List<Field>, first: List<(string, __Wire)>, of: string = ""): __Wire {
+fn Writer.objectSchema(self, fields: List<Field>, first: List<(string, $Wire)>, of: string = ""): $Wire {
   let required = fields.filter(f => !isOptional(f.shape) && !f.hasDefault).map(f => text(self.casing.spell(f.name)))
-  let properties = MutList.empty<(string, __Wire)>()
+  let properties = MutList.empty<(string, $Wire)>()
   for entry in first { properties.push(entry) }
   // A view method's value is read-only, so a client's generated type has it in responses and not in requests.
   for f in fields {
     let schema = defaulted(described(self.schema(if self.formatted(of, f.name) { asText(f.shape) } else { f.shape }), f.doc), f.default)
-    properties.push((self.casing.spell(f.name), self.inXml(of, f.name, if f.readOnly { plus(schema, [("readOnly", __Wire.Flag(true))]) } else { schema })))
+    properties.push((self.casing.spell(f.name), self.inXml(of, f.name, if f.readOnly { plus(schema, [("readOnly", $Wire.Flag(true))]) } else { schema })))
   }
   let allRequired = first.map(entry => text(entry[0])).concat(required)
-  let out = MutList.empty<(string, __Wire)>()
+  let out = MutList.empty<(string, $Wire)>()
   out.push(("type", text("object")))
-  out.push(("properties", __object(properties.freeze())))
-  if !allRequired.isEmpty() { out.push(("required", __Wire.Items(allRequired))) }
-  return __object(out.freeze())
+  out.push(("properties", $object(properties.freeze())))
+  if !allRequired.isEmpty() { out.push(("required", $Wire.Items(allRequired))) }
+  return $object(out.freeze())
 }
 
-fn Writer.operation(self, op: Op, shapes: Shapes, refusals: List<Shape>, id: string, problems: Shape, version: __Wire?): __Wire {
-  let out = MutList.empty<(string, __Wire)>()
+fn Writer.operation(self, op: Op, shapes: Shapes, refusals: List<Shape>, id: string, problems: Shape, version: $Wire?): $Wire {
+  let out = MutList.empty<(string, $Wire)>()
   out.push(("operationId", text(id)))
-  if let group = op.group { out.push(("tags", __Wire.Items([text(group)]))) }
+  if let group = op.group { out.push(("tags", $Wire.Items([text(group)]))) }
   if !op.summary.isEmpty() { out.push(("summary", text(op.summary))) }
   if !op.description.isEmpty() { out.push(("description", text(op.description))) }
   let found = self.parameters(op.pattern, shapes)
   let parameters = if let said = version { found.add(said) } else { found }
-  if !parameters.isEmpty() { out.push(("parameters", __Wire.Items(parameters))) }
+  if !parameters.isEmpty() { out.push(("parameters", $Wire.Items(parameters))) }
   if let body = self.requestBody(shapes.body, if op.kinds.isEmpty() { [op.bodyKind] } else { op.kinds }) { out.push(("requestBody", body)) }
   out.push(("responses", self.responses(op, shapes, refusals, problems)))
   if !op.schemes.isEmpty() {
-    for s in op.schemes { self.schemes.put(s.name, __object(s.how.map(entry => (entry[0], text(entry[1]))))) }
-    out.push(("security", __Wire.Items([__object(op.schemes.map(s => (s.name, __Wire.Items([]))))])))
+    for s in op.schemes { self.schemes.put(s.name, $object(s.how.map(entry => (entry[0], text(entry[1]))))) }
+    out.push(("security", $Wire.Items([$object(op.schemes.map(s => (s.name, $Wire.Items([]))))])))
   }
-  return __object(out.freeze())
+  return $object(out.freeze())
 }
 
 fn isNothing(shape: Shape): bool {
@@ -730,25 +730,25 @@ fn isNothing(shape: Shape): bool {
   }
 }
 
-fn Writer.requestBody(self, shape: Shape, kinds: List<string>): __Wire? {
+fn Writer.requestBody(self, shape: Shape, kinds: List<string>): $Wire? {
   if isNothing(shape) { return None }
   let schema = self.schema(shape)
-  let content = __object(kinds.map(kind => (kind, __object([("schema", schema)]))))
-  return Some(__object([("required", __Wire.Flag(!isOptional(shape))), ("content", content)]))
+  let content = $object(kinds.map(kind => (kind, $object([("schema", schema)]))))
+  return Some($object([("required", $Wire.Flag(!isOptional(shape))), ("content", content)]))
 }
 
 // Every `:name` must be declared, whether `Path` asks for it or not. One only in `Path` can't happen, since the route panics if it would.
-fn Writer.parameters(self, pattern: string, shapes: Shapes): List<__Wire> {
-  let out = MutList.empty<__Wire>()
+fn Writer.parameters(self, pattern: string, shapes: Shapes): List<$Wire> {
+  let out = MutList.empty<$Wire>()
   let fields = self.fieldsOf(shapes.path)
   for part in pattern.split("/") {
     if part == "*" {
-      out.push(parameter("rest", "path", "All of the rest of the path, which can have `/` in it.", __object([("type", text("string"))]), required: true))
+      out.push(parameter("rest", "path", "All of the rest of the path, which can have `/` in it.", $object([("type", text("string"))]), required: true))
     } else if part.startsWith(":") {
       let name = part.slice(1)
       let field = fields.filter(f => f.name == name).first()
       let doc = field?.doc ?? ""
-      let schema = if let f = field { self.schema(withoutNull(f.shape)) } else { __object([("type", text("string"))]) }
+      let schema = if let f = field { self.schema(withoutNull(f.shape)) } else { $object([("type", text("string"))]) }
       out.push(parameter(name, "path", doc, schema, required: true))
     }
   }
@@ -757,7 +757,7 @@ fn Writer.parameters(self, pattern: string, shapes: Shapes): List<__Wire> {
       for f in query { out.push(parameter(self.casing.spell(f.name), "query", f.doc, defaulted(self.schema(withoutNull(f.shape)), f.default), required: !isOptional(f.shape) && !f.hasDefault)) }
     }
     Shape.Map { .. } => {
-      out.push(plus(parameter("query", "query", "", self.schema(self.resolved(shapes.query)), required: false), [("style", text("form")), ("explode", __Wire.Flag(true))]))
+      out.push(plus(parameter("query", "query", "", self.schema(self.resolved(shapes.query)), required: false), [("style", text("form")), ("explode", $Wire.Flag(true))]))
     }
     _ => {}
   }
@@ -779,19 +779,19 @@ fn withoutNull(shape: Shape): Shape {
   }
 }
 
-fn parameter(name: string, where: string, doc: string, schema: __Wire, required: bool): __Wire {
-  let out = MutList.empty<(string, __Wire)>()
+fn parameter(name: string, where: string, doc: string, schema: $Wire, required: bool): $Wire {
+  let out = MutList.empty<(string, $Wire)>()
   out.push(("name", text(name)))
   out.push(("in", text(where)))
-  out.push(("required", __Wire.Flag(required)))
+  out.push(("required", $Wire.Flag(required)))
   if !doc.isEmpty() { out.push(("description", text(doc))) }
   out.push(("schema", schema))
-  return __object(out.freeze())
+  return $object(out.freeze())
 }
 
-type Answer = { status: string, doc: string, kind: string, schema: __Wire? }
+type Answer = { status: string, doc: string, kind: string, schema: $Wire? }
 
-fn Writer.responses(self, op: Op, shapes: Shapes, refusals: List<Shape>, problems: Shape): __Wire {
+fn Writer.responses(self, op: Op, shapes: Shapes, refusals: List<Shape>, problems: Shape): $Wire {
   let answers = MutList.empty<Answer>()
   answers.push(if let said = op.sent { said.answer(self.schema(shapes.ok)) } else { self.success(shapes.ok) })
   if !isNothing(shapes.body) || !isNothing(shapes.path) || !isNothing(shapes.query) { answers.push(self.invalidRequest(problems)) }
@@ -800,7 +800,7 @@ fn Writer.responses(self, op: Op, shapes: Shapes, refusals: List<Shape>, problem
   if let said = op.failing { answers.push(said.answer(self.schema(shapes.ok))) }
   let all = answers.freeze()
   let statuses = distinct(all.map(a => a.status)).sortedBy(s => s)
-  return __object(statuses.map(status => (status, self.response(all.filter(a => a.status == status), op.example, kinds: if all.first()?.status == Some(status) { op.kinds } else { [] }))))
+  return $object(statuses.map(status => (status, self.response(all.filter(a => a.status == status), op.example, kinds: if all.first()?.status == Some(status) { op.kinds } else { [] }))))
 }
 
 fn distinct<T>(items: List<T>): List<T> {
@@ -808,18 +808,18 @@ fn distinct<T>(items: List<T>): List<T> {
 }
 
 // Answers with the same status can only be told apart by their contents, which `oneOf` says. An example is for the first of them, the success if there is one.
-fn Writer.response(self, answers: List<Answer>, example: __Wire?, kinds: List<string> = []): __Wire {
-  let out = MutList.empty<(string, __Wire)>()
+fn Writer.response(self, answers: List<Answer>, example: $Wire?, kinds: List<string> = []): $Wire {
+  let out = MutList.empty<(string, $Wire)>()
   let schemas = distinct(answers.flatMap(a => if let schema = a.schema { [schema] } else { [] }))
   out.push(("description", text(distinct(answers.map(a => a.doc)).join(", "))))
   let first = answers[0]
   if !schemas.isEmpty() {
-    let schema = if schemas.length == 1 { schemas[0] } else { __object([("oneOf", __Wire.Items(schemas))]) }
-    let media = if let shown = example, first.kind == "application/json" { __object([("schema", schema), ("example", shown)]) } else { __object([("schema", schema)]) }
+    let schema = if schemas.length == 1 { schemas[0] } else { $object([("oneOf", $Wire.Items(schemas))]) }
+    let media = if let shown = example, first.kind == "application/json" { $object([("schema", schema), ("example", shown)]) } else { $object([("schema", schema)]) }
     // A route with XML gives what it gives in each of its kinds, and the rest in one.
-    out.push(("content", if kinds.isEmpty() { __object([(first.kind, media)]) } else { __object(kinds.map(kind => (kind, if kind == "application/json" { media } else { __object([("schema", schema)]) }))) }))
+    out.push(("content", if kinds.isEmpty() { $object([(first.kind, media)]) } else { $object(kinds.map(kind => (kind, if kind == "application/json" { media } else { $object([("schema", schema)]) }))) }))
   }
-  return __object(out.freeze())
+  return $object(out.freeze())
 }
 
 fn Writer.success(self, ok: Shape): Answer {
@@ -934,31 +934,31 @@ let ENVELOPE = ["type", "title", "status", "code"]
 
 // The envelope every problem has, with what's specific to this one beside it. What `http` won't let an error replace isn't listed here either: a union's tag when
 // it's `type`.
-fn Writer.problem(self, key: string, doc: string, status: string?, code: string?, fields: List<Field>, tagged: string? = None): __Wire {
+fn Writer.problem(self, key: string, doc: string, status: string?, code: string?, fields: List<Field>, tagged: string? = None): $Wire {
   self.defineOnce(PROBLEM, problemEnvelope())
-  let own = MutList.empty<(string, __Wire)>()
+  let own = MutList.empty<(string, $Wire)>()
   if let s = status {
-    if s.toInt() != None { own.push(("status", __object([("const", __Wire.Number(s))]))) }
+    if s.toInt() != None { own.push(("status", $object([("const", $Wire.Number(s))]))) }
   }
-  if let c = code { own.push(("code", __object([("const", text(c))]))) }
-  if let variant = tagged, !ENVELOPE.contains(self.tag) { own.push((self.tag, __object([("const", text(variant))]))) }
+  if let c = code { own.push(("code", $object([("const", text(c))]))) }
+  if let variant = tagged, !ENVELOPE.contains(self.tag) { own.push((self.tag, $object([("const", text(variant))]))) }
   let kept = fields.filter(f => !ENVELOPE.contains(self.casing.spell(f.name)))
-  self.defineOnce(key, described(__object([("allOf", __Wire.Items([ref(PROBLEM), self.objectSchema(kept, own.freeze())]))]), doc))
+  self.defineOnce(key, described($object([("allOf", $Wire.Items([ref(PROBLEM), self.objectSchema(kept, own.freeze())]))]), doc))
   return ref(key)
 }
 
-fn problemEnvelope(): __Wire {
-  let string = __object([("type", text("string"))])
-  return __object([
+fn problemEnvelope(): $Wire {
+  let string = $object([("type", text("string"))])
+  return $object([
     ("type", text("object")),
     ("description", text("RFC 9457. `type` is always `about:blank`, as `status` says what happened, and `code` is what a client can act on.")),
-    ("properties", __object([("type", string), ("title", string), ("status", __object([("type", text("integer"))])), ("code", string)])),
-    ("required", __Wire.Items([text("type"), text("title"), text("status"), text("code")])),
+    ("properties", $object([("type", string), ("title", string), ("status", $object([("type", text("integer"))])), ("code", string)])),
+    ("required", $Wire.Items([text("type"), text("title"), text("status"), text("code")])),
   ])
 }
 
 // A component made here can only have one meaning, from whichever route needs it first.
-fn Writer.defineOnce(self, key: string, schema: __Wire) {
+fn Writer.defineOnce(self, key: string, schema: $Wire) {
   if let existing = self.schemas.get(key) {
     if existing != schema { panic("two things in this API would be called `${key}` in its document, so one of them needs another name") }
     return
@@ -966,10 +966,10 @@ fn Writer.defineOnce(self, key: string, schema: __Wire) {
   self.schemas.put(key, schema)
 }
 
-fn pretty(out: MutList<string>, wire: __Wire, indent: string) {
+fn pretty(out: MutList<string>, wire: $Wire, indent: string) {
   let deeper = "${indent}  "
   match wire {
-    __Wire.Items(items) => {
+    $Wire.Items(items) => {
       if items.isEmpty() {
         out.push("[]")
         return
@@ -981,7 +981,7 @@ fn pretty(out: MutList<string>, wire: __Wire, indent: string) {
       }
       out.push("\n${indent}]")
     }
-    __Wire.Fields(fields) => {
+    $Wire.Fields(fields) => {
       if fields.length == 0 {
         out.push("{}")
         return
@@ -989,13 +989,13 @@ fn pretty(out: MutList<string>, wire: __Wire, indent: string) {
       out.push("{\n")
       for i, (name, value) in fields.entries() {
         out.push(if i > 0 { ",\n${deeper}" } else { deeper })
-        out.push(jsonText.__encode(text(name)))
+        out.push(jsonText.$encode(text(name)))
         out.push(": ")
         pretty(out, value, deeper)
       }
       out.push("\n${indent}}")
     }
-    other => out.push(jsonText.__encode(other))
+    other => out.push(jsonText.$encode(other))
   }
 }
 

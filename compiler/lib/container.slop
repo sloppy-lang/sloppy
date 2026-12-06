@@ -132,7 +132,7 @@ fn set_up(id: string, ports: List<int>, wait: Wait?, timeout: Duration): Result<
   if let wanted = wait {
     let waited = withTimeout(timeout, () => wait_until_ready(id, wanted)) else {
       let done = try process.run(["docker", "logs", id])
-      return Err(Error("it wasn't ready after ${timeout.__inWords()}:\n${tail_of("${done.stdout}${done.stderr}")}"))
+      return Err(Error("it wasn't ready after ${timeout.$inWords()}:\n${tail_of("${done.stdout}${done.stderr}")}"))
     }
     try waited
   }

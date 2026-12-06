@@ -1,6 +1,6 @@
-// A `Marshal` union's plain JSON writer is the prelude's `__writeJsonUnion`, an `inline for` over its variants that asks which one the
-// value is and hands it to `__writeJsonVariant`, or `__writeJsonNames` for a union of names. check_test.odin has the C of
-// `__writeJsonVariant<Kind.Box>` be what `boxJson`'s is, which is what the compiler wrote for that variant before, by hand, and the
+// A `Marshal` union's plain JSON writer is the prelude's `$writeJsonUnion`, an `inline for` over its variants that asks which one the
+// value is and hands it to `$writeJsonVariant`, or `$writeJsonNames` for a union of names. check_test.odin has the C of
+// `$writeJsonVariant<Kind.Box>` be what `boxJson`'s is, which is what the compiler wrote for that variant before, by hand, and the
 // union's be a test of the tag for each variant, with nothing made to hold the answer.
 import std/json
 
@@ -20,12 +20,12 @@ type Page<T>: Marshal =
 
 type Held: Marshal = { kind: Kind, color: Color, colors: List<Color> }
 
-fn boxJson(value: Kind.Box, out: __JsonOut) {
-  __jsonRaw(out, "{\"type\":\"Box\",\"size\":")
-  __writeJson(value.size, out)
-  __jsonRaw(out, ",\"label\":")
-  __writeJson(value.label, out)
-  __jsonRaw(out, "}")
+fn boxJson(value: Kind.Box, out: $JsonOut) {
+  $jsonRaw(out, "{\"type\":\"Box\",\"size\":")
+  $writeJson(value.size, out)
+  $jsonRaw(out, ",\"label\":")
+  $writeJson(value.label, out)
+  $jsonRaw(out, "}")
 }
 
 fn main() {

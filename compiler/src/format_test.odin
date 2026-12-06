@@ -9,9 +9,9 @@ import "core:strings"
 import "core:testing"
 
 @(private = "file")
-format_text :: proc(text: string) -> (string, bool) {
+format_text :: proc(text: string, path := "x.slop") -> (string, bool) {
 	file := new(Source_File)
-	file.path, file.text = "x.slop", text
+	file.path, file.text = path, text
 	return format_source(file)
 }
 
@@ -223,13 +223,13 @@ fmt_is_stable_and_keeps_every_comment :: proc(t: ^testing.T) {
 		defer free_all(context.allocator)
 		data, err := os.read_entire_file(path, context.allocator)
 		testing.expect(t, err == nil, path)
-		out, ok := format_text(string(data))
+		out, ok := format_text(string(data), path)
 		if !ok {
 			refused += 1
 			continue
 		}
 		formatted += 1
-		again, again_ok := format_text(out)
+		again, again_ok := format_text(out, path)
 		testing.expectf(t, again_ok && again == out, "%s changes when formatted twice", path)
 		testing.expectf(t, slice.equal(comments_of(string(data)), comments_of(out)), "%s lost or changed a comment", path)
 		testing.expectf(t, !strings.contains(out, " \n") || strings.contains(string(data), "\"\"\"") || strings.contains(string(data), ".sql") || strings.contains(string(data), "schema") || strings.contains(string(data), "/*"), "%s has spaces at the end of a line", path)
@@ -351,7 +351,7 @@ fmt_keeps_the_c_of :: proc(t: ^testing.T, paths: []string, least: int) {
 		fresh := load_file(path)
 		formatted := fresh
 		for part in parts_of(fresh) {
-			out, ok := format_text(fresh.text[part.start:part.end])
+			out, ok := format_text(fresh.text[part.start:part.end], part.path)
 			testing.expectf(t, ok, "%s doesn't format", part.path)
 			if ok do formatted = with_text(formatted, part_named(formatted, part.path), out)
 		}

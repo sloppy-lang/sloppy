@@ -57,7 +57,7 @@ pub type File = { name: string, bytes: Bytes, tag: string }
 // The files that `files` embedded, by name. `http`'s `.static` sends them, and `get` and `text` read one.
 pub opaque type Files = { byName: Map<string, File> }
 
-pub fn __files(all: List<File>): Files { // what the compiler makes of a call of `files`
+pub fn $files(all: List<File>): Files { // what the compiler makes of a call of `files`
   let byName = MutMap.empty<string, File>()
   for file in all { byName.put(file.name, file) }
   return Files { byName: byName.freeze() }

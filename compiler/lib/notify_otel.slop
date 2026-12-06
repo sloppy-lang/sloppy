@@ -10,11 +10,11 @@ pub fn publish<T: Marshal>(db: Db, topic: Topic<T>, value: T): Result<void, DbEr
   return otel.span(name: "${topic.name} send", kind: .Producer, attrs: about, f: () => previous(db, topic, value))
 }
 
-fn notes(): otel.__Named? { return otel.__named("sloppy.notify.notes", "{note}", "Notes given to subscriptions, and what they were told they missed") }
+fn notes(): otel.$Named? { return otel.$named("sloppy.notify.notes", "{note}", "Notes given to subscriptions, and what they were told they missed") }
 
 // The hub's task counts every note, so it finds the total once, as it starts, and holds it here. A subscriber's task counts only a payload it couldn't
 // read, and finds it then.
-let NOTES: TaskLocal<otel.__Named> = TaskLocal { name: "notify" }
+let NOTES: TaskLocal<otel.$Named> = TaskLocal { name: "notify" }
 
 fn Hub.run(self, open: fn(): Result<Db, DbError>, ready: Channel<Result<void, DbError>>) {
   let found = notes() else { return previous(open, ready) }
@@ -42,11 +42,11 @@ fn toldMissed(topic: string, why: Why, subscribers: int) {
 
 fn toldListening(connection: int) {
   previous(connection)
-  if connection > 1 { otel.__count("sloppy.notify.reconnects", "{connection}", "Times the listening connection was made again", "", () => [], 1) }
+  if connection > 1 { otel.$count("sloppy.notify.reconnects", "{connection}", "Times the listening connection was made again", "", () => [], 1) }
 }
 
 // Read with each check of the connection.
 fn toldQueue(used: float, before: float) {
   previous(used, before)
-  otel.__latest("sloppy.notify.queue.usage", "1", "How full PostgreSQL's notification queue is, from 0 to 1", used)
+  otel.$latest("sloppy.notify.queue.usage", "1", "How full PostgreSQL's notification queue is, from 0 to 1", used)
 }

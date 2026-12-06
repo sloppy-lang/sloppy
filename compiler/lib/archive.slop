@@ -96,11 +96,11 @@ pub fn Failed.toString(self): string { return "${named(self.entry)}${self.error.
 // What to do with a symbolic or hard link when unpacking: reject the archive, leave the link out, or create it.
 pub type Links = | Refuse | Skip | Create
 
-pub fn __now(): int { return sl_archive_now() } // the system clock in nanoseconds since 1970, for an entry `zip` and `tar` make now
+pub fn $now(): int { return sl_archive_now() } // the system clock in nanoseconds since 1970, for an entry `zip` and `tar` make now
 
 // The parts of an entry's name, if it leads somewhere under the directory it's unpacked in: `.` and empty parts are left out, so `./a//b` is `a` and `b`, and no
 // parts at all is the directory itself. An `Err` says why it doesn't.
-pub fn __safePath(name: string): Result<List<string>, string> {
+pub fn $safePath(name: string): Result<List<string>, string> {
   if name.isEmpty() { return Err("it has no name") }
   if name.contains("\0") { return Err("its name has a NUL in it") }
   if name.startsWith("/") { return Err("its name is an absolute path") }
@@ -141,7 +141,7 @@ fn safeTarget(parts: List<string>, target: string): Result<void, string> {
 
 // Bytes as a name: as they are if they're UTF-8, and otherwise each byte from 0x80 up as the character `high` has for it, or the one with that number, as Latin-1 has
 // it, if `high` is empty.
-pub fn __entryName(raw: Bytes, high: List<int> = []): string {
+pub fn $entryName(raw: Bytes, high: List<int> = []): string {
   if let text = raw.toText() { return text }
   let out = MutList.empty<string>()
   for at in 0..raw.length {
@@ -186,7 +186,7 @@ pub fn Unpacker.start(self, entry: EntryInfo): Result<bool, Failure> {
   self.count += 1
   if self.count > self.maxEntries { return Err(OverLimit { entry: Some(name), limit: .Entries, max: self.maxEntries }) }
   if name.length > self.maxNameLength { return Err(OverLimit { entry: Some(name), limit: .NameLength, max: self.maxNameLength }) }
-  let parts = __safePath(name) else why { return Err(Escapes { entry: name, why }) }
+  let parts = $safePath(name) else why { return Err(Escapes { entry: name, why }) }
   if parts.isEmpty() {
     if entry.kind is .Dir { return Ok(false) }
     return Err(Escapes { entry: name, why: "its name is the directory itself" })
@@ -220,7 +220,7 @@ pub fn Unpacker.start(self, entry: EntryInfo): Result<bool, Failure> {
       kind = 2
     }
     .HardLink => {
-      let to = __safePath(entry.target ?? "") else why { return Err(Escapes { entry: name, why: "it's a hard link, and of what it links to, ${why}" }) }
+      let to = $safePath(entry.target ?? "") else why { return Err(Escapes { entry: name, why: "it's a hard link, and of what it links to, ${why}" }) }
       target = to.join("/")
       kind = 3
     }
@@ -244,7 +244,7 @@ pub fn Unpacker.write(self, piece: Bytes): Result<void, Failure> {
   if self.left < 0 { return Err(Invalid { entry: Some(entry.name), why: "it holds more than its size says" }) }
   self.bytes += piece.length
   if self.bytes > self.maxBytes { return Err(OverLimit { entry: Some(entry.name), limit: .Bytes, max: self.maxBytes }) }
-  if sl_archive_write(self.dir, __unchecked(piece)) != 0 { return Err(Failed { entry: Some(entry.name), error: Error(sl_archive_error(self.dir)) }) }
+  if sl_archive_write(self.dir, $unchecked(piece)) != 0 { return Err(Failed { entry: Some(entry.name), error: Error(sl_archive_error(self.dir)) }) }
   return Ok()
 }
 

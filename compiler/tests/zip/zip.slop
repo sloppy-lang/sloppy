@@ -109,12 +109,12 @@ test "what's written is read back" {
 
 test "a time before 1980, after 2107 and now" {
   let w = zip.writer()
-  let before = archive.__now()
+  let before = archive.$now()
   let data = Bytes.join([w.add("old", Bytes("x"), modified: 86400000000000), w.add("far", Bytes("x"), modified: 5000000000000000000), w.add("now", Bytes("x")), w.finish()])
   let entries = zip.read(data).expect("a zip").entries()
   assert entries[0].modified == 86400000000000 // the extended timestamp says it, where the DOS time can't
   assert entries[1].modified == 4354819198000000000 // past what either can say: the DOS time's last
-  assert entries[2].modified >= before / 1000000000 * 1000000000 && entries[2].modified <= archive.__now()
+  assert entries[2].modified >= before / 1000000000 * 1000000000 && entries[2].modified <= archive.$now()
 }
 
 type Wrong = { what: string, data: Bytes, says: string }
@@ -229,7 +229,7 @@ test "where a name leads" {
     Named { name: "1:x", parts: "1:x" },
     Named { name: "x".repeat(255), parts: "x".repeat(255) },
   ]
-  for c in fine { assert archive.__safePath(c.name).map(parts => parts.join("|")) == Ok(c.parts) }
+  for c in fine { assert archive.$safePath(c.name).map(parts => parts.join("|")) == Ok(c.parts) }
   let refused = [
     Named { name: "", parts: "it has no name" },
     Named { name: "/a", parts: "its name is an absolute path" },
@@ -246,7 +246,7 @@ test "where a name leads" {
     Named { name: "z:/a", parts: "its name starts with a drive letter" },
     Named { name: "a/${"x".repeat(256)}/b", parts: "a part of its name is over 255 bytes" },
   ]
-  for c in refused { assert archive.__safePath(c.name) == Err(c.parts) }
+  for c in refused { assert archive.$safePath(c.name) == Err(c.parts) }
 }
 
 fn entry(name: string, kind: archive.Kind, target: string? = None, mode: int = 0x1A4): archive.EntryInfo {

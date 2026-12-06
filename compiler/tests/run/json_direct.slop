@@ -1,4 +1,4 @@
-// `json.encode` writes straight into a buffer, by code generated beside `__marshal`, and these have to come to the same text as `__marshal` and then writing the tree.
+// `json.encode` writes straight into a buffer, by code generated beside `$marshal`, and these have to come to the same text as `$marshal` and then writing the tree.
 import std/json
 import std/collections { Map }
 import std/format { Redacted }
@@ -25,7 +25,7 @@ type Holder: Marshal = { either: NumberOrName, again: NumberOrName, cents: Cents
 
 fn same<T: Marshal>(what: string, value: T) {
   let direct = json.encode(value)
-  let tree = json.__encode(__marshal(value))
+  let tree = json.$encode($marshal(value))
   if direct != tree {
     print("${what} differs:\n direct ${direct}\n tree   ${tree}")
     return

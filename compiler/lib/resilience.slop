@@ -27,10 +27,10 @@ import std/time
 import std/tasks { Atom }
 import std/collections { SharedMap }
 
-fn steadyNanos(): int { return time.__steadyNanos() }
+fn steadyNanos(): int { return time.$steadyNanos() }
 
 pub type TimedOut = { limit: Duration } // what `withTimeout` returns when `f` ran out of time, with the limit it had
-pub fn TimedOut.toString(self): string { return "it took longer than ${self.limit.__inWords()}" } // what happened, in words
+pub fn TimedOut.toString(self): string { return "it took longer than ${self.limit.$inWords()}" } // what happened, in words
 
 // Runs `f` in its own task. If it hasn't finished within `limit`, cancels it, waits for it to unwind, and returns `Err`. Code that holds the thread
 // can't be cancelled, so this only works as well as `f` reaches places where it can stop. A panic in it comes out here.
@@ -72,7 +72,7 @@ pub fn RetryPolicy.retries(self): int { return self.retries }
 
 // The wait after `failures` failures, or `None` when no retries are left. `draw` (0 to 1) feeds the jitter, so the same draw gives the same wait. It's random
 // by default; pass one to make it repeatable, as queue jobs do.
-pub fn RetryPolicy.wait(self, failures: int, draw: float = __draw()): Duration? {
+pub fn RetryPolicy.wait(self, failures: int, draw: float = $draw()): Duration? {
   if failures < 1 || failures > self.retries { return None }
   let limit = match self.max {
     Some(max) => max.totalNanos()

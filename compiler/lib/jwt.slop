@@ -131,18 +131,18 @@ fn keyFrom(jwk: Jwk): Key? {
 }
 
 fn parseSet(text: string): Result<List<Key>, Failure> {
-  let wire = json.__read(text) else { return Err(Failure.KeysUnavailable { why: "what came back isn't JSON" }) }
+  let wire = json.$read(text) else { return Err(Failure.KeysUnavailable { why: "what came back isn't JSON" }) }
   let fields = match wire {
-    __Wire.Fields(fields) => fields
+    $Wire.Fields(fields) => fields
     _ => { return Err(Failure.KeysUnavailable { why: "what came back isn't a JWK set" }) }
   }
-  let items = match fields.get("keys") ?? __Wire.Null {
-    __Wire.Items(items) => items
+  let items = match fields.get("keys") ?? $Wire.Null {
+    $Wire.Items(items) => items
     _ => { return Err(Failure.KeysUnavailable { why: "what came back has no `keys` list" }) }
   }
   let keys = MutList.empty<Key>()
   for item in items {
-    if let jwk = json.__from<Jwk>(item).ok() {
+    if let jwk = json.$from<Jwk>(item).ok() {
       if let key = keyFrom(jwk) { keys.push(key) }
     }
   }
@@ -159,7 +159,7 @@ pub fn keys(jwks: string): Result<Keys, Failure> {
 // `fetch` checks the certificate for `https://` and nothing for `http://`, so anyone in between could hand over their own keys, and checking with them would be
 // pointless. So `http://` is rejected, except on loopback, where it's only as safe as whatever can take that port on this machine. `oidc` holds an issuer and its
 // endpoints to the same. It's the text as written, as `url.parse` would also take `HTTPS://`, and makes `http://127.0.0.1:80` a URL with no port.
-pub fn __canTrust(url: string): bool { return url.startsWith("https://") || url.startsWith("http://127.0.0.1:") }
+pub fn $canTrust(url: string): bool { return url.startsWith("https://") || url.startsWith("http://127.0.0.1:") }
 
 fn shorter(a: Duration, b: Duration): Duration { return if a.compare(b) < 0 { a } else { b } }
 
@@ -173,7 +173,7 @@ pub fn remoteKeys(
   keepFor: Duration = Duration.hours(24),
   cooldown: Duration = Duration.seconds(30),
 ): Result<Keys, Failure> {
-  if !__canTrust(url) { return Err(Failure.KeysUnavailable { why: "a JWKS endpoint has to be `https://`, or `http://127.0.0.1:` to try it out, as nothing's checked over `http://`" }) }
+  if !$canTrust(url) { return Err(Failure.KeysUnavailable { why: "a JWKS endpoint has to be `https://`, or `http://127.0.0.1:` to try it out, as nothing's checked over `http://`" }) }
   let limit = Duration.seconds(5)
   let asking = client with { timeout: shorter(client.timeout, limit), connectTimeout: shorter(client.connectTimeout, limit), maxBody: if client.maxBody < MAX_JWKS { client.maxBody } else { MAX_JWKS } }
   let get: fn(): Result<List<Key>, Failure> = () => {
@@ -249,38 +249,38 @@ fn decoded(part: string, what: string): Result<Bytes, Failure> {
 }
 
 // The JSON in one part of the token.
-fn jsonIn(part: string, what: string): Result<__Wire, Failure> {
+fn jsonIn(part: string, what: string): Result<$Wire, Failure> {
   let bytes = try decoded(part, what)
   let text = bytes.toText() else { return Err(malformed("its ${what} isn't text")) }
-  return json.__read(text).mapErr(_ => malformed("its ${what} isn't JSON, or has the same key twice"))
+  return json.$read(text).mapErr(_ => malformed("its ${what} isn't JSON, or has the same key twice"))
 }
 
 // Its algorithm, from those allowed, and its `kid`. RFC 7515 4.1.11 says `crit` lists what must be understood, and nothing here understands any of it. RFC 7797's
 // `b64: false` would change what the signature covers.
 fn readHeader(part: string, allowed: List<Algorithm>): Result<(Algorithm, string?), Failure> {
   let fields = match try jsonIn(part, "header") {
-    __Wire.Fields(fields) => fields
+    $Wire.Fields(fields) => fields
     _ => { return Err(malformed("its header isn't an object")) }
   }
   if fields.has("crit") { return Err(Failure.RefusedHeader { why: "it has a `crit`" }) }
   if let b64 = fields.get("b64") {
-    if b64 != __Wire.Flag(true) { return Err(Failure.RefusedHeader { why: "it has a `b64` that isn't true" }) }
+    if b64 != $Wire.Flag(true) { return Err(Failure.RefusedHeader { why: "it has a `b64` that isn't true" }) }
   }
-  let name = match fields.get("alg") ?? __Wire.Absent {
-    __Wire.Text(name) => name
+  let name = match fields.get("alg") ?? $Wire.Absent {
+    $Wire.Text(name) => name
     _ => { return Err(malformed("its header has no `alg`")) }
   }
   let algorithm = algorithmNamed(name) else { return Err(Failure.RefusedHeader { why: "its `alg` isn't one this can check" }) }
   if !allowed.contains(algorithm) { return Err(Failure.RefusedHeader { why: "its `alg` isn't one of those allowed" }) }
-  return match fields.get("kid") ?? __Wire.Absent {
-    __Wire.Absent => Ok((algorithm, None))
-    __Wire.Text(kid) => Ok((algorithm, Some(kid)))
+  return match fields.get("kid") ?? $Wire.Absent {
+    $Wire.Absent => Ok((algorithm, None))
+    $Wire.Text(kid) => Ok((algorithm, Some(kid)))
     _ => Err(malformed("its `kid` isn't text"))
   }
 }
 
 // What a token says, if it's signed by one of these keys. Nothing is read from its claims before that. The bytes received are checked, not anything rebuilt from them.
-fn Keys.signedClaims(self, token: string, allowed: List<Algorithm>): Result<__Wire, Failure> {
+fn Keys.signedClaims(self, token: string, allowed: List<Algorithm>): Result<$Wire, Failure> {
   if token.length > MAX_TOKEN { return Err(malformed("it's longer than ${MAX_TOKEN} bytes")) }
   let parts = token.split(".")
   if parts.length != 3 { return Err(malformed("it doesn't have three parts")) }
@@ -295,8 +295,8 @@ fn problemsIn(problems: format.Problems): Failure {
   return Failure.BadClaims { why: problems.problems.map(p => if p.fields.isEmpty() { p.message } else { "`${p.fields.join("`, `")}`: ${p.message}" }).join("; ") }
 }
 
-fn checkClaims(wire: __Wire, issuer: string, audience: string, party: string?, anyParty: bool, leeway: Duration, requireExp: bool, now: Instant): Result<void, Failure> {
-  let claims = json.__from<Registered>(wire) else problems { return Err(problemsIn(problems)) }
+fn checkClaims(wire: $Wire, issuer: string, audience: string, party: string?, anyParty: bool, leeway: Duration, requireExp: bool, now: Instant): Result<void, Failure> {
+  let claims = json.$from<Registered>(wire) else problems { return Err(problemsIn(problems)) }
   let iss = claims.iss else { return Err(Failure.MissingClaim { name: "iss" }) }
   if iss != issuer { return Err(Failure.WrongIssuer) }
   let aud = claims.aud else { return Err(Failure.MissingClaim { name: "aud" }) }
@@ -352,5 +352,5 @@ pub fn Keys.verify<T: Marshal>(
   if anyParty && authorizedParty != None { panic("`anyParty: true` doesn't look at `azp`, so it can't be `authorizedParty` too") }
   let wire = try self.signedClaims(token, algorithms)
   try checkClaims(wire, issuer, audience, authorizedParty, anyParty, leeway, requireExp, now)
-  return json.__from<T>(wire, format: format).mapErr(problemsIn)
+  return json.$from<T>(wire, format: format).mapErr(problemsIn)
 }

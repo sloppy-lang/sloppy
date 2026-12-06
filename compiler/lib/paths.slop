@@ -106,7 +106,7 @@ pub fn relative(from: string, to: string): string? {
 }
 
 // The parts of a path, without empty or `.` ones: `split("/a//b/./c")` is `["/", "a", "b", "c"]`, where the first `/` marks it as absolute. `..` stays.
-pub fn split(path: string): List<string> { return __pathParts(path) }
+pub fn split(path: string): List<string> { return $pathParts(path) }
 
 // Whether a path matches a pattern, without looking at the disk, as in `paths.matches("src/**/*.slop", p)`.
 //
@@ -116,7 +116,7 @@ pub fn split(path: string): List<string> { return __pathParts(path) }
 // - A path that starts with `/` matches a pattern that does, or one that starts with `**`.
 // - `**` doesn't go past a hidden name anywhere in the path, so match only what's under the directory that was walked, as in
 //   `paths.matches("**/*.slop", paths.relative(root, p) ?? p)`.
-pub fn matches(pattern: string, path: string): bool { return __globMatch(pattern, path) }
+pub fn matches(pattern: string, path: string): bool { return $globMatch(pattern, path) }
 
 fn trimSlashes(path: string): string {
   var end = path.length

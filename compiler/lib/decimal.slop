@@ -20,12 +20,12 @@ import std/test { Choices }
 // Parses `-12.50`, `+3`, `.5`, `5.` and `1.5E-3`, as PostgreSQL and Java do. Spaces, `_`, `,`, `NaN` and `Infinity` are rejected, and so is
 // anything past PostgreSQL's limits: 131072 digits before the point and 16383 after.
 pub fn Decimal.parse(text: string): Result<Decimal, Error> {
-  return match Decimal.__parse(text) {
+  return match Decimal.$parse(text) {
     Ok(d) => Ok(d)
     Err(why) => Err(Error("`${text}` ${why}"))
   }
 }
-fn Decimal.__parse(text: string): Result<Decimal, string>
+fn Decimal.$parse(text: string): Result<Decimal, string>
 
 pub fn Decimal.fromFloat(x: float): Decimal? // the shortest number that converts back to `x`, so `0.1` is `0.1`; `None` for NaN and the infinities
 pub fn Decimal.toString(self): string { return "${self}" } // with all its places, and never an exponent: `2.50`, `0.0000001`
@@ -44,19 +44,19 @@ pub fn Decimal.abs(self): Decimal // without its sign
 pub fn Decimal.isZero(self): bool { return self.sign == 0 } // whether it's 0, at any scale
 
 // On the wire it's text with all its places, as `"12.50"`, since a JavaScript client would read a JSON number into a float. A number is read too, from its
-// text, so `12.50` keeps its two places. `json.format(decimalForm: .Number)` writes numbers. The code generator sends a `Decimal`'s `__marshal` and the rest here.
-fn __marshalDecimal(value: Decimal): __Wire { return __Wire.Text("${value}") }
+// text, so `12.50` keeps its two places. `json.format(decimalForm: .Number)` writes numbers. The code generator sends a `Decimal`'s `$marshal` and the rest here.
+fn $marshalDecimal(value: Decimal): $Wire { return $Wire.Text("${value}") }
 
-fn __unmarshalDecimal(wire: __Wire, d: __Decoding): Decimal? {
+fn $unmarshalDecimal(wire: $Wire, d: $Decoding): Decimal? {
   let text = match wire {
-    __Wire.Text(t) => t
-    __Wire.Number(n) => n
+    $Wire.Text(t) => t
+    $Wire.Number(n) => n
     _ => {
       d.wrong(wire, "a decimal number, as text or a number")
       return None
     }
   }
-  return match Decimal.__parse(text) {
+  return match Decimal.$parse(text) {
     Ok(value) => Some(value)
     Err(why) => {
       d.problem("invalid", "`${text}` ${why}")
@@ -65,24 +65,24 @@ fn __unmarshalDecimal(wire: __Wire, d: __Decoding): Decimal? {
   }
 }
 
-fn __writeJsonDecimal(value: Decimal, out: __JsonOut) { __jsonDecimal(out, "${value}") }
+fn $writeJsonDecimal(value: Decimal, out: $JsonOut) { $jsonDecimal(out, "${value}") }
 
-fn __readJsonDecimal(r: __JsonIn): Decimal? {
-  let text = __jsonInNumberOrText(r) else { return None }
-  return Decimal.__parse(text).ok()
+fn $readJsonDecimal(r: $JsonIn): Decimal? {
+  let text = $jsonInNumberOrText(r) else { return None }
+  return Decimal.$parse(text).ok()
 }
 
 // `shape.of<Decimal>()` is `Decimal` by name, as it's text with all its places on the wire, or a number in a format that says so.
 
 // PostgreSQL's `numeric` as its text, where `NaN` and the infinities, which a `Decimal` hasn't got, are rejected by name.
-pub fn Decimal.__fromPostgres(text: string): Result<Decimal, Error> {
+pub fn Decimal.$fromPostgres(text: string): Result<Decimal, Error> {
   if text == "NaN" || text.endsWith("Infinity") { return Err(Error("`${text}` was read, and a `Decimal` has no NaN or infinity: add a `check` to the column, or read it with `::text`")) }
   return Decimal.parse(text)
 }
 
 // This as the text for a `numeric(precision, scale)` column, or why it doesn't fit as it is: generated SQL checks before it sends one, as PostgreSQL would
 // silently round extra places away. `below` is 10 to the `precision - scale`.
-pub fn Decimal.__toNumeric(self, precision: int, scale: int, below: Decimal): Result<string, string> {
+pub fn Decimal.$toNumeric(self, precision: int, scale: int, below: Decimal): Result<string, string> {
   let text = "${self}"
   if self.scale > scale && self.movePoint(scale).normalized().scale > 0 {
     if scale < 0 { return Err("`${text}` isn't a whole number of ${Decimal(1).movePoint(-scale)}") }

@@ -7,13 +7,13 @@ import std/format { Casing, DecimalForm, Invalid, NoneForm, PathForm, Problem, P
 import std/collections { Map, MutMap }
 
 pub fn decode<T: Marshal>(text: string, pathForm: PathForm = PathForm.Accessor, maxDepth: int = 128): Result<T, Problems> { // `Err` lists every problem; text that isn't JSON, or is nested more than `maxDepth` deep, is one `invalid_json`
-  if let value = __decodeJson<T>(text, maxDepth: maxDepth) { return Ok(value) } // valid input is read directly; only invalid input needs the rest, to say why
-  let wire = try __read(text, maxDepth: maxDepth)
-  return __from<T>(wire, pathForm: pathForm)
+  if let value = $decodeJson<T>(text, maxDepth: maxDepth) { return Ok(value) } // valid input is read directly; only invalid input needs the rest, to say why
+  let wire = try $read(text, maxDepth: maxDepth)
+  return $from<T>(wire, pathForm: pathForm)
 }
 
 // `decode` in two steps, for code that must inspect what's there before deciding what it is, including what no type could distinguish from a missing value.
-pub fn __read(text: string, maxDepth: int = MAX_DEPTH): Result<__Wire, Problems> {
+pub fn $read(text: string, maxDepth: int = MAX_DEPTH): Result<$Wire, Problems> {
   let reader = Reader { text, maxDepth, at: 0 }
   let wire = reader.document() else why { return Err(Problems { problems: [Problem { fields: [], code: "invalid_json", message: reader.say(why) }] }) }
   return Ok(wire)
@@ -22,7 +22,7 @@ pub fn __read(text: string, maxDepth: int = MAX_DEPTH): Result<__Wire, Problems>
 // A document as it is, for one whose shape isn't known before reading, like EXPLAIN output, a webhook or an OpenAPI file. `parse` reads one, a `match` or the methods
 // below walk it, and `write` writes it. An object keeps its keys in written order, each once. It's `Marshal` as plain JSON, so a record can type what it's sure of and
 // hold the rest as one: `type Envelope: Marshal = { op: int, d: json.Value }`, then `envelope.d.decode<Hello>()` once `op` shows what it is.
-pub type Value: Marshal<__Wire> =
+pub type Value: Marshal<$Wire> =
   | Null
   | Flag(bool)
   | Number(Numeral) // as written, so a big integer or a long decimal isn't squeezed through a float
@@ -35,7 +35,7 @@ pub type Value: Marshal<__Wire> =
 // `Result`: `try json.Numeral(text)`. `Value.number(n)` creates a number `Value` from an `int`, a `float` or a `Decimal`.
 pub type Numeral(text: string) where isNumeral(self) else "this has to be a number as JSON writes one, such as `-12.5e3`"
 
-fn isNumeral(text: string): bool { return __isNumber(text) || text == ".inf" || text == "-.inf" || text == ".nan" }
+fn isNumeral(text: string): bool { return $isNumber(text) || text == ".inf" || text == "-.inf" || text == ".nan" }
 
 // A number, as `json.Value.number(3)`, `json.Value.number(0.5)` or `json.Value.number(price)` for a `Decimal` with all its places. Panics for a NaN or an
 // infinity, as `encode` does.
@@ -66,14 +66,14 @@ pub fn parse(text: string, maxDepth: int = 128, maxBytes: int = 16777216): Resul
   return Ok(valueOf(wire))
 }
 
-fn valueOf(wire: __Wire): Value {
+fn valueOf(wire: $Wire): Value {
   return match wire {
-    __Wire.Absent | __Wire.Null => Value.Null
-    __Wire.Flag(b) => .Flag(b)
-    __Wire.Number(n) => if let numeral = Numeral(n) { .Number(numeral) } else { .Text(n) } // never text, from the readers here
-    __Wire.Text(s) => .Text(s)
-    __Wire.Items(items) => .Items(items.map(valueOf))
-    __Wire.Fields(fields) => {
+    $Wire.Absent | $Wire.Null => Value.Null
+    $Wire.Flag(b) => .Flag(b)
+    $Wire.Number(n) => if let numeral = Numeral(n) { .Number(numeral) } else { .Text(n) } // never text, from the readers here
+    $Wire.Text(s) => .Text(s)
+    $Wire.Items(items) => .Items(items.map(valueOf))
+    $Wire.Fields(fields) => {
       let out = MutMap.empty<string, Value>()
       for (key, value) in fields.entries() { out.put(key, valueOf(value)) }
       .Fields(out.freeze())
@@ -82,28 +82,28 @@ fn valueOf(wire: __Wire): Value {
 }
 
 // Compact JSON, as `encode` writes.
-pub fn write(value: Value): string { return __encodeWire(wireOf(value)) }
+pub fn write(value: Value): string { return $encodeWire(wireOf(value)) }
 
-fn wireOf(value: Value): __Wire {
+fn wireOf(value: Value): $Wire {
   return match value {
-    .Null => __Wire.Null
-    .Flag(b) => __Wire.Flag(b)
-    .Number(n) => __Wire.Number(n.text)
-    .Text(s) => __Wire.Text(s)
-    .Items(items) => __Wire.Items(items.map(wireOf))
+    .Null => $Wire.Null
+    .Flag(b) => $Wire.Flag(b)
+    .Number(n) => $Wire.Number(n.text)
+    .Text(s) => $Wire.Text(s)
+    .Items(items) => $Wire.Items(items.map(wireOf))
     .Fields(fields) => {
-      let out = MutMap.empty<string, __Wire>()
+      let out = MutMap.empty<string, $Wire>()
       for (key, item) in fields.entries() { out.put(key, wireOf(item)) }
-      __Wire.Fields(out.freeze())
+      $Wire.Fields(out.freeze())
     }
   }
 }
 
-pub fn Value.marshal(self): __Wire { return wireOf(self) } // the document itself
-pub fn Value.unmarshal(raw: __Wire): Result<Value, Error> { return Ok(valueOf(raw)) } // the document as read
+pub fn Value.marshal(self): $Wire { return wireOf(self) } // the document itself
+pub fn Value.unmarshal(raw: $Wire): Result<Value, Error> { return Ok(valueOf(raw)) } // the document as read
 
 // This as a `T`, with the same problems `decode` would find, their pointers starting from here.
-pub fn Value.decode<T: Marshal>(self, pathForm: PathForm = PathForm.Accessor): Result<T, Problems> { return __from<T>(wireOf(self), pathForm: pathForm) }
+pub fn Value.decode<T: Marshal>(self, pathForm: PathForm = PathForm.Accessor): Result<T, Problems> { return $from<T>(wireOf(self), pathForm: pathForm) }
 
 pub fn Value.get(self, key: string): Value? { // an object's value for `key`, or `None` if it's missing or this isn't an object
   return if let .Fields(fields) = self { fields.get(key) } else { None }
@@ -140,22 +140,22 @@ pub fn Value.asDecimal(self): Decimal? {
 pub fn Value.isNull(self): bool { return self is .Null } // `null`. A missing value is `None` from `get` and `at`, and `v.get(key) ?? .Null` reads one as `null`
 
 // Where decoding starts, for a format if there is one. `fromText` is for values that only come as text, as in a query.
-pub fn __decodingFor(format: Format?, pointers: bool, fromText: bool = false): __Decoding {
-  return __decoding(pointers: pointers, casing: format?.casing.__number() ?? 0, tag: format?.unionTag ?? "type", fromText: fromText)
+pub fn $decodingFor(format: Format?, pointers: bool, fromText: bool = false): $Decoding {
+  return $decoding(pointers: pointers, casing: format?.casing.$number() ?? 0, tag: format?.unionTag ?? "type", fromText: fromText)
 }
 
-pub fn __from<T: Marshal>(wire: __Wire, pathForm: PathForm = PathForm.Accessor, format: Format? = None): Result<T, Problems> {
-  let d = __decodingFor(format, pointers: pathForm is .Pointer)
-  if let value = __unmarshal<T>(wire, d) { return Ok(value) }
+pub fn $from<T: Marshal>(wire: $Wire, pathForm: PathForm = PathForm.Accessor, format: Format? = None): Result<T, Problems> {
+  let d = $decodingFor(format, pointers: pathForm is .Pointer)
+  if let value = $unmarshal<T>(wire, d) { return Ok(value) }
   let problems = MutList.empty<Problem>()
   for p in d.problems { problems.push(Problem { fields: p.fields, code: p.code, message: p.message }) }
   return Err(Problems { problems: problems.freeze() })
 }
 
 // For JSON built by hand, such as an envelope around something else.
-pub fn __encode(wire: __Wire): string { return __encodeWire(wire) }
+pub fn $encode(wire: $Wire): string { return $encodeWire(wire) }
 
-pub fn encode<T: Marshal>(value: T): string { return __encodeJson(value) } // compact JSON; panics for a NaN or infinity, or for a value nested more than 1000 deep
+pub fn encode<T: Marshal>(value: T): string { return $encodeJson(value) } // compact JSON; panics for a NaN or infinity, or for a value nested more than 1000 deep
 
 // Settings for all of an API's JSON, when its names aren't spelled the way the program's are, or its decimals are numbers: `let github = json.format(casing: .SnakeCase)`, then
 // `github.decode<User>(body)` and `github.encode(event)`, or `http.api(format: github)` for a server's bodies, responses, problems and document. It covers a whole API.
@@ -170,11 +170,11 @@ pub type Format: Marshal = {
 
 // A `Decimal` encoded as a JSON number, where the rest of an API encodes them as text: a view's method that returns one changes one field, as
 // `type OrderOut = view Order { id, total = totalNumber }` with `fn Order.totalNumber(self): json.Number { return json.Number(self.total) }`.
-pub type Number(Decimal): Marshal<__Wire>
-pub fn Number.marshal(self): __Wire { return __Wire.Number("${self.value}") } // `12.50`, with all its places
-pub fn Number.unmarshal(raw: __Wire): Result<Number, Error> { // a number or text, as a `Decimal` is decoded
+pub type Number(Decimal): Marshal<$Wire>
+pub fn Number.marshal(self): $Wire { return $Wire.Number("${self.value}") } // `12.50`, with all its places
+pub fn Number.unmarshal(raw: $Wire): Result<Number, Error> { // a number or text, as a `Decimal` is decoded
   let text = match raw {
-    __Wire.Number(n) | __Wire.Text(n) => n
+    $Wire.Number(n) | $Wire.Text(n) => n
     _ => return Err(Error("this has to be a decimal number"))
   }
   return Ok(Number(try Decimal.parse(text)))
@@ -184,36 +184,36 @@ pub fn Number.unmarshal(raw: __Wire): Result<Number, Error> { // a number or tex
 pub fn format(casing: Casing = Casing.AsWritten, unionTag: string = "type", decimalForm: DecimalForm = DecimalForm.Text, noneForm: NoneForm = NoneForm.Null): Format {
   return Format { casing, unionTag, decimalForm, noneForm }.expect("json.format")
 }
-pub fn Format.__plain(self): bool { return self.casing is .AsWritten && self.unionTag == "type" } // whether it decodes as `json.decode` does
+pub fn Format.$plain(self): bool { return self.casing is .AsWritten && self.unionTag == "type" } // whether it decodes as `json.decode` does
 
 // `json.encode`, spelled this way, at about the same cost.
 pub fn Format.encode<T: Marshal>(self, value: T): string {
-  if self.__plain() && self.decimalForm is .Text && self.noneForm is .Null { return __encodeJson(value) }
-  let out = self.__out()
-  __writeJsonSpelled(value, out)
-  return __jsonTake(out)
+  if self.$plain() && self.decimalForm is .Text && self.noneForm is .Null { return $encodeJson(value) }
+  let out = self.$out()
+  $writeJsonSpelled(value, out)
+  return $jsonTake(out)
 }
 
-// What `__marshal` returns, spelled this way, for `yaml` and `toml` to encode with: encoded as JSON and decoded again, as only a type's encoder has which keys are names.
-pub fn Format.__wire<T: Marshal>(self, value: T): __Wire {
-  if self.__plain() { return __marshal(value) }
-  return __read(self.encode(value)).expect("JSON that was just written")
+// What `$marshal` returns, spelled this way, for `yaml` and `toml` to encode with: encoded as JSON and decoded again, as only a type's encoder has which keys are names.
+pub fn Format.$wire<T: Marshal>(self, value: T): $Wire {
+  if self.$plain() { return $marshal(value) }
+  return $read(self.encode(value)).expect("JSON that was just written")
 }
 
-// Where to write JSON spelled this way. Each type's `__writeJsonSpelled` calls it to spell each key.
-pub fn Format.__out(self): __JsonOut {
-  let out = __jsonSpelling(self.casing.__number(), self.unionTag)
-  if self.decimalForm is .Number { __jsonNumbers(out) }
-  if self.noneForm is .LeftOut { __jsonSparse(out) }
+// Where to write JSON spelled this way. Each type's `$writeJsonSpelled` calls it to spell each key.
+pub fn Format.$out(self): $JsonOut {
+  let out = $jsonSpelling(self.casing.$number(), self.unionTag)
+  if self.decimalForm is .Number { $jsonNumbers(out) }
+  if self.noneForm is .LeftOut { $jsonSparse(out) }
   return out
 }
 
 // `json.decode`, spelled this way. Problems are located with the encoded names, as `lines[0].product_id`.
 pub fn Format.decode<T: Marshal>(self, text: string, pathForm: PathForm = PathForm.Accessor, maxDepth: int = 128): Result<T, Problems> {
-  if self.__plain() { return decode<T>(text, pathForm: pathForm, maxDepth: maxDepth) }
-  if let value = __decodeSpelled<T>(text, self.casing.__number(), self.unionTag, maxDepth: maxDepth) { return Ok(value) }
-  let wire = try __read(text, maxDepth: maxDepth)
-  return __from<T>(wire, pathForm: pathForm, format: self)
+  if self.$plain() { return decode<T>(text, pathForm: pathForm, maxDepth: maxDepth) }
+  if let value = $decodeSpelled<T>(text, self.casing.$number(), self.unionTag, maxDepth: maxDepth) { return Ok(value) }
+  let wire = try $read(text, maxDepth: maxDepth)
+  return $from<T>(wire, pathForm: pathForm, format: self)
 }
 
 // Deep enough for any real document, and `maxDepth:` raises it. Each level takes a few calls, so this stays well inside a task's stack.
@@ -244,7 +244,7 @@ fn Reader.say(self, why: Failure): string {
 
 fn Reader.fail(self, message: string): Failure { return Failure { at: self.at, message } }
 
-fn Reader.document(self): Result<__Wire, Failure> {
+fn Reader.document(self): Result<$Wire, Failure> {
   let value = try self.value(0)
   self.skipSpace()
   if self.at < self.text.length { return Err(self.fail("there's more here after the end of the value")) }
@@ -264,12 +264,12 @@ fn Reader.next(self): int? {
   return None
 }
 
-fn Reader.value(self, depth: int): Result<__Wire, Failure> {
+fn Reader.value(self, depth: int): Result<$Wire, Failure> {
   self.skipSpace()
   let b = self.next() else { return Err(self.fail("the text ends where a value should be")) }
   if b == 0x22 {
     let text = try self.string()
-    return Ok(__Wire.Text(text))
+    return Ok($Wire.Text(text))
   }
   if b == 0x7B || b == 0x5B {
     if depth >= self.maxDepth { return Err(Failure { at: self.at, message: "this is nested too deeply", deep: true }) }
@@ -277,9 +277,9 @@ fn Reader.value(self, depth: int): Result<__Wire, Failure> {
     return self.array(depth)
   }
   if b == 0x2D || isDigit(b) { return self.number() }
-  if self.accept("true") { return Ok(__Wire.Flag(true)) }
-  if self.accept("false") { return Ok(__Wire.Flag(false)) }
-  if self.accept("null") { return Ok(__Wire.Null) }
+  if self.accept("true") { return Ok($Wire.Flag(true)) }
+  if self.accept("false") { return Ok($Wire.Flag(false)) }
+  if self.accept("null") { return Ok($Wire.Null) }
   return Err(self.fail("this isn't the start of a value"))
 }
 
@@ -295,13 +295,13 @@ fn Reader.accept(self, word: string): bool {
   return true
 }
 
-fn Reader.array(self, depth: int): Result<__Wire, Failure> {
+fn Reader.array(self, depth: int): Result<$Wire, Failure> {
   self.at = self.at + 1
-  let items = MutList.empty<__Wire>()
+  let items = MutList.empty<$Wire>()
   self.skipSpace()
   if self.next() == Some(0x5D) {
     self.at = self.at + 1
-    return Ok(__Wire.Items(items.freeze()))
+    return Ok($Wire.Items(items.freeze()))
   }
   while true {
     let item = try self.value(depth + 1)
@@ -311,7 +311,7 @@ fn Reader.array(self, depth: int): Result<__Wire, Failure> {
       self.at = self.at + 1
     } else if self.next() == Some(0x5D) {
       self.at = self.at + 1
-      return Ok(__Wire.Items(items.freeze()))
+      return Ok($Wire.Items(items.freeze()))
     } else {
       return Err(self.fail("a list goes on with a comma or ends with `]`"))
     }
@@ -319,13 +319,13 @@ fn Reader.array(self, depth: int): Result<__Wire, Failure> {
   return Err(self.fail("a list goes on with a comma or ends with `]`"))
 }
 
-fn Reader.object(self, depth: int): Result<__Wire, Failure> {
+fn Reader.object(self, depth: int): Result<$Wire, Failure> {
   self.at = self.at + 1
-  let fields = MutMap.empty<string, __Wire>()
+  let fields = MutMap.empty<string, $Wire>()
   self.skipSpace()
   if self.next() == Some(0x7D) {
     self.at = self.at + 1
-    return Ok(__Wire.Fields(fields.freeze()))
+    return Ok($Wire.Fields(fields.freeze()))
   }
   while true {
     self.skipSpace()
@@ -344,7 +344,7 @@ fn Reader.object(self, depth: int): Result<__Wire, Failure> {
       self.at = self.at + 1
     } else if self.next() == Some(0x7D) {
       self.at = self.at + 1
-      return Ok(__Wire.Fields(fields.freeze()))
+      return Ok($Wire.Fields(fields.freeze()))
     } else {
       return Err(self.fail("an object goes on with a comma or ends with `}`"))
     }
@@ -358,7 +358,7 @@ fn Reader.digits(self): int {
   return self.at - start
 }
 
-fn Reader.number(self): Result<__Wire, Failure> {
+fn Reader.number(self): Result<$Wire, Failure> {
   let start = self.at
   if self.next() == Some(0x2D) { self.at = self.at + 1 }
   let first = self.next()
@@ -374,7 +374,7 @@ fn Reader.number(self): Result<__Wire, Failure> {
     if self.next() == Some(0x2B) || self.next() == Some(0x2D) { self.at = self.at + 1 }
     if self.digits() == 0 { return Err(self.fail("a number needs digits in its exponent")) }
   }
-  return Ok(__Wire.Number(self.text.slice(start, to: self.at)))
+  return Ok($Wire.Number(self.text.slice(start, to: self.at)))
 }
 
 fn Reader.string(self): Result<string, Failure> {

@@ -1379,7 +1379,7 @@ names_internal :: proc(name: string) -> bool {
 	return strings.has_prefix(name, "sl_") && program_writes() && c.pkg.lib == nil && c.pkg.engine == "" && c.pkg != c.sql_pkg && !c.file.internal
 }
 
-// A type of the prelude's or a standard library's, whose `__` fields are its own.
+// A type of the prelude's or a standard library's, whose `$` fields are its own.
 is_library_type :: proc(info: ^Named_Info) -> bool {
 	return info.is_prelude || info.pkg != nil && (info.pkg.lib != nil || is_sql_pkg(info.pkg))
 }
@@ -1390,7 +1390,7 @@ library_own_field :: proc(info: ^Named_Info, name: string) -> bool {
 	return strings.has_prefix(name, "$") && is_library_type(info) && !c.in_prelude && c.pkg != nil && c.pkg.lib == nil && c.pkg.engine == "" && c.pkg != c.sql_pkg
 }
 
-// The compiler's own tests of what's internal, as the JSON writer a type's `__writeJson` is made into. Only these files, in the tests of the
+// The compiler's own tests of what's internal, as the JSON writer a type's `$writeJson` is made into. Only these files, in the tests of the
 // checkout this compiler was built from, can name it: no program anywhere else can.
 @(private = "file")
 INTERNALS_TESTED :: []string{"json_union_writer.slop", "json_record_writer.slop", "json_direct.slop", "json_format.slop", "json_read.slop", "marshal_sets_tuples_bytes.slop", "marshal_union.slop", "template.slop", "queue_otel.slop", "http_page.slop", "zip.slop"}
@@ -1400,6 +1400,18 @@ tests_internals :: proc(path: string) -> bool {
 	real, err := absolute_path(path, context.temp_allocator)
 	tests, _ := filepath.join({filepath.dir(strings.trim_suffix(#directory, "/")), "tests"}, context.temp_allocator)
 	return err == nil && strings.has_prefix(real, tests)
+}
+
+// A file whose `$x` are its own, read from where it's kept: the standard libraries' and the preludes' in the checkout this compiler was built from, and
+// the tests above. A library or prelude the compiler has built in is internal without this, as it isn't read from a file.
+source_is_internal :: proc(path: string) -> bool {
+	if !strings.has_suffix(path, ".slop") do return false
+	if tests_internals(path) do return true
+	real, err := absolute_path(path, context.temp_allocator)
+	if err != nil do return false
+	src := strings.trim_suffix(#directory, "/")
+	lib, _ := filepath.join({filepath.dir(src), "lib"}, context.temp_allocator)
+	return filepath.dir(real) == lib || filepath.dir(real) == src && strings.has_prefix(filepath.base(real), "prelude")
 }
 
 // A function the program declared itself, and not one the compiler made for it, as a type's `__marshal`.
@@ -1565,13 +1577,11 @@ library_shows :: proc(text, name: string, types_only := false) -> bool {
 			if i == 0 || i + 1 >= len(fields) || !(field == "type" || field == "alias" || field == "fn" || field == "component" || field == "let" || field == "interface") do continue
 			declared := fields[i + 1]
 			for r, at in declared {
-				if !(r == '_' || ('0' <= r && r <= '9') || ('a' <= r && r <= 'z') || ('A' <= r && r <= 'Z')) {
+				if !(r == '_' || r == '$' || ('0' <= r && r <= '9') || ('a' <= r && r <= 'z') || ('A' <= r && r <= 'Z')) {
 					declared = declared[:at]
 					break
 				}
 			}
-			// A library's `__x` is its own `$x`, as `tokenize` reads it, and never a program's `__x`.
-			if strings.contains(declared, "__") do declared, _ = strings.replace_all(declared, "__", "$", context.temp_allocator)
 			// `pub fn Currency.parse` is a method of `Currency`, not what declares it.
 			if declared == name && !strings.has_prefix(fields[i + 1][len(declared):], ".") && (!types_only || field == "type" || field == "alias" || field == "interface") do return true
 			break

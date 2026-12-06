@@ -55,7 +55,7 @@ fn main() {
   for format in [github, kebab, pascal, camel] {
     assert format.decode<Names>(format.encode(fields)) == Ok(fields)
     // And the long way, which reads with the prelude's spelling where the writer used the compiler's.
-    assert json.__from<Names>(json.parse(format.encode(fields)).expect("it's JSON").marshal(), format: format) == Ok(fields)
+    assert json.$from<Names>(json.parse(format.encode(fields)).expect("it's JSON").marshal(), format: format) == Ok(fields)
   }
 
   let order = Order {
@@ -112,8 +112,8 @@ fn main() {
   print("plain path: ${format.problemAt(@Order.shipTo.postCode, "x", "y").render().fields.join(", ")}")
 
   // A program with a format has writers that ask how to spell each key, and as written they have to say what the tree does.
-  assert json.encode(order) == json.__encode(__marshal(order))
-  assert json.encode(events) == json.__encode(__marshal(events))
+  assert json.encode(order) == json.$encode($marshal(order))
+  assert json.encode(events) == json.$encode($marshal(events))
 
   // What a format can't do says so when it's asked, and plain JSON is as it was.
   print("clash plain: ${json.encode(Clash { userId: 1, userID: 2 })}")

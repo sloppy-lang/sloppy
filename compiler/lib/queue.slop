@@ -546,7 +546,7 @@ fn unbroken<T>(done: Result<T, UniqueViolation | DbError>): Result<T, DbError> {
 // How long until the next try after this many failures, or `None` if there are no more. The jitter is drawn from the job and the count, so it's the same
 // each time it's computed, and differs from the next job's.
 fn delayFor(policy: resilience.RetryPolicy, id: int, failures: int): int? {
-  let wait = policy.wait(failures, draw: __unit(id *% 1000003 +% failures)) else { return None }
+  let wait = policy.wait(failures, draw: $unit(id *% 1000003 +% failures)) else { return None }
   return Some(wait.wholeMillis())
 }
 

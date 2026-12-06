@@ -24,9 +24,9 @@ type Partial: Marshal = { keep: int }
 
 // Which way it went, and that it came to what the long way says, whatever that is.
 fn same<T: Marshal>(text: string): string {
-  let quick = __decodeJson<T>(text)
-  let slow = json.__from<T>(json.__read(text) ?? __Wire.Absent)
-  let wired = json.__read(text)
+  let quick = $decodeJson<T>(text)
+  let slow = json.$from<T>(json.$read(text) ?? $Wire.Absent)
+  let wired = json.$read(text)
   if let q = quick {
     if !wired.isOk() { panic("taken straight in, but the long way says it isn't JSON: ${text}") }
     let long = slow.expect("taken straight in, but the long way says it's wrong: ${text}")

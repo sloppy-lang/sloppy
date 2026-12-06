@@ -40,7 +40,7 @@ type Opt = { field: string, flag: string, doc: string, kind: Kind, short: string
 
 type Spec = { title: string, about: string, options: List<Opt>, positional: List<Opt> }
 
-fn kebab(name: string): string { return __respell(name, "-") } // `dryRun` is `dry-run`, and `userID` is `user-id`, as `Casing.KebabCase` has it
+fn kebab(name: string): string { return $respell(name, "-") } // `dryRun` is `dry-run`, and `userID` is `user-id`, as `Casing.KebabCase` has it
 
 fn resolved(shape: Shape, types: Types): Shape {
   return match shape {
@@ -75,17 +75,17 @@ fn kindOf(flag: string, shape: Shape, types: Types): Kind {
 }
 
 // A default as an argument would say it: a name as it's written there, and a list as its items. Nothing for one an argument can't say.
-fn argumentText(wire: __Wire, kind: Kind): string? {
+fn argumentText(wire: $Wire, kind: Kind): string? {
   let names = match kind {
     Kind.One(_, c) => !c.isEmpty()
     Kind.Many(_, c) => !c.isEmpty()
     Kind.Switch => false
   }
   return match wire {
-    __Wire.Flag(on) => Some("${on}")
-    __Wire.Number(n) => Some(n)
-    __Wire.Text(text) => Some(if names { kebab(text) } else if text.isEmpty() { "\"\"" } else { text })
-    __Wire.Items(items) => {
+    $Wire.Flag(on) => Some("${on}")
+    $Wire.Number(n) => Some(n)
+    $Wire.Text(text) => Some(if names { kebab(text) } else if text.isEmpty() { "\"\"" } else { text })
+    $Wire.Items(items) => {
       let each = items.filterMap(item => argumentText(item, kind))
       if each.isEmpty() || each.length != items.length { None } else { Some(each.join(", ")) }
     }
@@ -95,8 +95,8 @@ fn argumentText(wire: __Wire, kind: Kind): string? {
 
 // What each field with a default is when it's left out, by its name, for `--help`. A command's are by its name and the field's, as `Watch.every`, and
 // one that holds a record has that record's.
-fn defaultsOf<T>(): Map<string, __Wire> {
-  let into = MutMap.empty<string, __Wire>()
+fn defaultsOf<T>(): Map<string, $Wire> {
+  let into = MutMap.empty<string, $Wire>()
   match type T {
     union => {
       inline for v in variantsOf<T>() {
@@ -104,7 +104,7 @@ fn defaultsOf<T>(): Map<string, __Wire> {
           if f.name == "0" {
             fieldDefaults<f.Type>("${v.name}.", into)
           } else if f.hasDefault {
-            into.put("${v.name}.${f.name}", __marshal(f.default))
+            into.put("${v.name}.${f.name}", $marshal(f.default))
           }
         }
       }
@@ -114,18 +114,18 @@ fn defaultsOf<T>(): Map<string, __Wire> {
   return into.freeze()
 }
 
-fn fieldDefaults<R>(prefix: string, into: MutMap<string, __Wire>) {
+fn fieldDefaults<R>(prefix: string, into: MutMap<string, $Wire>) {
   match type R {
     record => {
       inline for f in fieldsOf<R>() {
-        if f.hasDefault { into.put("${prefix}${f.name}", __marshal(f.default)) }
+        if f.hasDefault { into.put("${prefix}${f.name}", $marshal(f.default)) }
       }
     }
     _ => {}
   }
 }
 
-fn specOf(title: string, about: string, fields: List<Field>, positional: List<string>, short: List<(string, string)>, types: Types, defaults: Map<string, __Wire> = Map.empty(), command: string = ""): Spec {
+fn specOf(title: string, about: string, fields: List<Field>, positional: List<string>, short: List<(string, string)>, types: Types, defaults: Map<string, $Wire> = Map.empty(), command: string = ""): Spec {
   let opts = fields.map(field => {
     let letter = short.find(pair => pair[1] == field.name)?.[0]
     let kind = kindOf("--${kebab(field.name)}", field.shape, types)
@@ -224,15 +224,15 @@ fn store(values: MutMap<string, MutList<string>>, opt: Opt, value: string) {
   }
 }
 
-fn wireOf(opt: Opt, values: List<string>): __Wire {
+fn wireOf(opt: Opt, values: List<string>): $Wire {
   return match opt.kind {
-    Kind.Switch => __Wire.Flag(values.last() == Some("true"))
-    Kind.One(_, _) => __Wire.Text(values.last() ?? "")
-    Kind.Many(_, _) => __Wire.Items(values.map(v => __Wire.Text(v)))
+    Kind.Switch => $Wire.Flag(values.last() == Some("true"))
+    Kind.One(_, _) => $Wire.Text(values.last() ?? "")
+    Kind.Many(_, _) => $Wire.Items(values.map(v => $Wire.Text(v)))
   }
 }
 
-fn gather(spec: Spec, args: List<string>): Result<Map<string, __Wire>, Stop> {
+fn gather(spec: Spec, args: List<string>): Result<Map<string, $Wire>, Stop> {
   let values: MutMap<string, MutList<string>> = MutMap.empty()
   let loose: MutList<string> = MutList.empty()
   var i = 0
@@ -240,7 +240,7 @@ fn gather(spec: Spec, args: List<string>): Result<Map<string, __Wire>, Stop> {
   while i < args.length {
     let arg = args[i]
     i += 1
-    if onlyLoose || arg == "-" || !arg.startsWith("-") || __isNumber(arg) {
+    if onlyLoose || arg == "-" || !arg.startsWith("-") || $isNumber(arg) {
       loose.push(arg)
     } else if arg == "--" {
       onlyLoose = true
@@ -309,14 +309,14 @@ fn gather(spec: Spec, args: List<string>): Result<Map<string, __Wire>, Stop> {
   }
   if taken < loose.length { return Err(wrong(spec, "`${loose.get(taken).expect("in range")}` wasn't expected here")) }
 
-  var fields: Map<string, __Wire> = Map.empty()
+  var fields: Map<string, $Wire> = Map.empty()
   for opt in spec.options.concat(spec.positional) {
     if let list = values.get(opt.field) {
       fields = fields.put(opt.field, wireOf(opt, list.freeze()))
     } else if !opt.hasDefault { // one with a default is that, which reading it gives
       match opt.kind { // nothing to give for these isn't a mistake
-        Kind.Switch => { fields = fields.put(opt.field, __Wire.Flag(false)) }
-        Kind.Many(_, _) => { fields = fields.put(opt.field, __Wire.Items([])) }
+        Kind.Switch => { fields = fields.put(opt.field, $Wire.Flag(false)) }
+        Kind.Many(_, _) => { fields = fields.put(opt.field, $Wire.Items([])) }
         Kind.One(_, _) => {}
       }
     }
@@ -335,7 +335,7 @@ fn commands(name: string, about: string, variants: List<Sub>): string {
   return parts.freeze().join("\n")
 }
 
-fn inCommand(name: string, about: string, variants: List<Sub>, positional: List<string>, short: List<(string, string)>, args: List<string>, types: Types, defaults: Map<string, __Wire>): Result<(__Wire, Spec), Stop> {
+fn inCommand(name: string, about: string, variants: List<Sub>, positional: List<string>, short: List<(string, string)>, args: List<string>, types: Types, defaults: Map<string, $Wire>): Result<($Wire, Spec), Stop> {
   let word = args.first() ?? ""
   if word.isEmpty() || word == "--help" || word == "-h" {
     let list = commands(name, about, variants)
@@ -352,16 +352,16 @@ fn inCommand(name: string, about: string, variants: List<Sub>, positional: List<
     if let Shape.Record(fields) = inner { // `Build(BuildOptions)`
       let spec = specOf(title, variant.doc, fields, positional, short, types, defaults: defaults, command: "${variant.name}.")
       let got = try gather(spec, args.drop(1))
-      return Ok((__Wire.Fields(Map.empty<string, __Wire>().put("type", __Wire.Text(variant.name)).put("value", __Wire.Fields(got))), spec))
+      return Ok(($Wire.Fields(Map.empty<string, $Wire>().put("type", $Wire.Text(variant.name)).put("value", $Wire.Fields(got))), spec))
     }
   }
   let own = if lone { ["value"] } else { positional } // `Open(string)` takes it as an argument, with nothing else there to call it
   let spec = specOf(title, variant.doc, variant.fields, own, short, types, defaults: defaults, command: "${variant.name}.")
   let got = try gather(spec, args.drop(1))
-  return Ok((__Wire.Fields(got.put("type", __Wire.Text(variant.name))), spec))
+  return Ok(($Wire.Fields(got.put("type", $Wire.Text(variant.name))), spec))
 }
 
-fn said(spec: Spec, p: __Problem): string {
+fn said(spec: Spec, p: $Problem): string {
   let path = (p.fields.first() ?? "").stripPrefix("/") ?? ""
   let top = path.split("/").filter(step => step != "value" || path == "value").first() ?? path
   let label = if spec.positional.any(opt => opt.field == top) { "<${kebab(top)}>" } else { "--${kebab(top)}" }
@@ -369,9 +369,9 @@ fn said(spec: Spec, p: __Problem): string {
   return "`${label}`: ${p.message.stripSuffix(", and it's text") ?? p.message}"
 }
 
-fn decoded<T: Marshal>(wire: __Wire, spec: Spec): Result<T, Stop> {
-  let d = __decodingText()
-  if let value = __unmarshal<T>(wire, d) { return Ok(value) }
+fn decoded<T: Marshal>(wire: $Wire, spec: Spec): Result<T, Stop> {
+  let d = $decodingText()
+  if let value = $unmarshal<T>(wire, d) { return Ok(value) }
   let problems = d.problems.freeze().map(p => "${spec.title}: ${said(spec, p)}").join("\n")
   return Err(Stop.Usage("${problems}\n${usageLine(spec)}\nSee `${spec.title} --help` for more."))
 }
@@ -441,7 +441,7 @@ fn specMistakes(top: Shape, positional: List<string>, short: List<(string, strin
 
 // What's wrong with the fields `positional` names, as the build that reads a written-out list says it: see `Positionals`.
 fn positionalProblem<T: Marshal>(names: List<string>): string? {
-  if !__askedInABuild() { return None }
+  if !$askedInABuild() { return None }
   let types = shape.types()
   let mistakes = specMistakes(resolved(shape.outline<T>(types), types), names, [], types)
   return if mistakes.isEmpty() { None } else { Some(mistakes.join("\n")) }
@@ -449,7 +449,7 @@ fn positionalProblem<T: Marshal>(names: List<string>): string? {
 
 // The same for `short`: see `Shorts`.
 fn shortsProblem<T: Marshal>(pairs: List<(string, string)>): string? {
-  if !__askedInABuild() { return None }
+  if !$askedInABuild() { return None }
   let types = shape.types()
   let mistakes = specMistakes(resolved(shape.outline<T>(types), types), [], pairs, types)
   return if mistakes.isEmpty() { None } else { Some(mistakes.join("\n")) }
@@ -476,7 +476,7 @@ pub fn parse<T: Marshal>(args: List<string>, name: string, about: string = "", c
     Shape.Record(fields) => {
       let spec = specOf(name, about, fields, positional.value, short.value, types, defaults: defaultsOf<T>())
       let got = try gather(spec, args)
-      return decoded<T>(__Wire.Fields(got), spec)
+      return decoded<T>($Wire.Fields(got), spec)
     }
     Shape.Union(variants) => {
       let (wire, spec) = try inCommand(name, about, variants.map(v => Sub { name: v.name, doc: v.doc, fields: v.fields }), positional.value, short.value, args, types, defaultsOf<T>())
@@ -485,7 +485,7 @@ pub fn parse<T: Marshal>(args: List<string>, name: string, about: string = "", c
     Shape.Enum(names) => {
       let variants = names.map(n => Sub { name: n, doc: "", fields: [] })
       let (wire, spec) = try inCommand(name, about, variants, positional.value, short.value, args, types, Map.empty())
-      return decoded<T>(if let __Wire.Fields(f) = wire { f.get("type") ?? __Wire.Absent } else { wire }, spec)
+      return decoded<T>(if let $Wire.Fields(f) = wire { f.get("type") ?? $Wire.Absent } else { wire }, spec)
     }
     _ => panic("arguments are read into a record or a union, which this isn't")
   }

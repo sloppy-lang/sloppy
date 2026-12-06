@@ -37,7 +37,7 @@ Database :: struct {
 	info:      ^Named_Info,
 	key:       string, // the key its errors are kept under: its name, or `shop.Orders` for one from elsewhere
 	owner:     string, // what generated code declares its query methods on; for one from elsewhere, a stand-in for its type
-	qualifier: string, // what generated code here calls the package it's from, such as `__sqlpkg1.`, a name no file imports it by
+	qualifier: string, // what generated code here calls the package it's from, such as `$sqlpkg1.`, a name no file imports it by
 	enum_tag:  string, // and what its enums' helpers here have in their names, so they don't clash with this package's own
 }
 
@@ -113,7 +113,7 @@ Sql_Lint :: struct {
 Sql_Pair :: struct {
 	name:     string, // `total`, what a row's field is called
 	relation: string, // `public.orders`
-	type:     string, // as generated code names it, as `__sqlmoney.Money`
+	type:     string, // as generated code names it, as `$sqlmoney.Money`
 	shown:    string, // as the binding wrote it, for errors
 	parts:    []Sql_Pair_Part,
 	by_columns: bool, // made by `__fromColumns`, rather than as a record
@@ -202,7 +202,7 @@ scan_for_sql :: proc(root: ^Source_File) {
 		// Each engine's C has its own names, so a program can have both.
 		text, _ = strings.replace_all(strings.concatenate({text, sqlite ? PRELUDE_SQLITE : PRELUDE_PG, traced ? PRELUDE_ENGINE_OTEL : "", sqlite && notified ? PRELUDE_SQLITE_NOTIFY : ""}, context.temp_allocator), "sl_db_", engine_c_prefix(engine))
 		text, _ = strings.replace_all(text, "ENGINE_SYSTEM", sqlite ? "sqlite" : "postgresql")
-		text, _ = strings.replace_all(text, "__DBX_", engine_helper_prefix(engine))
+		text, _ = strings.replace_all(text, "$DBX_", engine_helper_prefix(engine))
 		engine_source := new(Source_File)
 		engine_source.path = fmt.aprintf("<sql %s>", engine)
 		engine_source.internal = true
@@ -460,7 +460,7 @@ lower_sql :: proc(file: ^Source_File, ast: ^File_AST) {
 		}
 		strings.write_string(&text, engine_names(strings.concatenate({strings.to_string(l.decls), strings.to_string(l.out)}), db.engine))
 	}
-	// Each query becomes a method, `db.__sql_1(...)`, so the receiver's type picks the database's function.
+	// Each query becomes a method, `db.$sql_1(...)`, so the receiver's type picks the database's function.
 	if methods {
 		for q in ast.sql.queries {
 			call, is_call := &q.call.v.(Call)
@@ -476,7 +476,7 @@ lower_sql :: proc(file: ^Source_File, ast: ^File_AST) {
 	merge_source(ast, databases[:], "<generated from SQL>", strings.concatenate({strings.to_string(shared.types), strings.to_string(text)}), shared.made_for)
 }
 
-// Renames `sl_db_` to the engine's own C prefix and `__DBX_` to its own helpers' prefix in generated code, but not inside its strings, which hold SQL that can say anything.
+// Renames `sl_db_` to the engine's own C prefix and `$DBX_` to its own helpers' prefix in generated code, but not inside its strings, which hold SQL that can say anything.
 @(private = "file")
 engine_names :: proc(text, engine: string) -> string {
 	prefix, helpers := engine_c_prefix(engine), engine_helper_prefix(engine)
@@ -494,9 +494,9 @@ engine_names :: proc(text, engine: string) -> string {
 			i += len("sl_db_") - 1
 			continue
 		}
-		if !in_string && strings.has_prefix(text[i:], "__DBX_") {
+		if !in_string && strings.has_prefix(text[i:], "$DBX_") {
 			strings.write_string(&b, helpers)
-			i += len("__DBX_") - 1
+			i += len("$DBX_") - 1
 			continue
 		}
 		strings.write_byte(&b, text[i])
@@ -556,9 +556,9 @@ generate_migrate :: proc(l: ^Lower) {
 	// What libraries make that the schema names goes first, in the same transaction, as the schema's migrations can name it.
 	if len(l.library_scripts) > 0 {
 		strings.write_string(&l.decls, "  return self.transaction(() => {\n")
-		for each in l.library_scripts do fmt.sbprintf(&l.decls, "    try __DBX_Library(self, %s, %s, %s, \"%s\")\n", quoted(strings.concatenate({STD, each.library}, context.temp_allocator)), quoted(l.db.name), quoted(each.script), each.checksum)
+		for each in l.library_scripts do fmt.sbprintf(&l.decls, "    try $DBX_Library(self, %s, %s, %s, \"%s\")\n", quoted(strings.concatenate({STD, each.library}, context.temp_allocator)), quoted(l.db.name), quoted(each.script), each.checksum)
 	}
-	fmt.sbprintf(&l.decls, "  return __DBX_Migrate(self, %s, %s, [", quoted(key), quoted(l.db.name))
+	fmt.sbprintf(&l.decls, "  return $DBX_Migrate(self, %s, %s, [", quoted(key), quoted(l.db.name))
 	for script, i in l.migrations {
 		if i > 0 do strings.write_string(&l.decls, ", ")
 		strings.write_string(&l.decls, quoted(script))
@@ -589,10 +589,10 @@ generate_database :: proc(l: ^Lower) {
 	name := l.db.name
 	fmt.sbprintf(&l.decls, "pub opaque type %s(Db)\n\n", name)
 	if l.engine == .SQLite {
-		fmt.sbprintf(&l.decls, "pub fn %s.open(path: string, statementTimeout: Duration? = None, lockTimeout: Duration? = None, wal: bool = true): Result<%s, DbError> {{\n  return Ok(%s(try __DBX_Open(path, statementTimeout, lockTimeout, wal)))\n}}\n\n", name, name, name)
+		fmt.sbprintf(&l.decls, "pub fn %s.open(path: string, statementTimeout: Duration? = None, lockTimeout: Duration? = None, wal: bool = true): Result<%s, DbError> {{\n  return Ok(%s(try $DBX_Open(path, statementTimeout, lockTimeout, wal)))\n}}\n\n", name, name, name)
 		return
 	}
-	fmt.sbprintf(&l.decls, "pub fn %s.connect(\n  url: string,\n  statementTimeout: Duration? = None,\n  lockTimeout: Duration? = None,\n  idleInTransactionTimeout: Duration? = None,\n  applicationName: string? = None,\n  oauthToken: Redacted<string>? = None,\n  timeZone: string? = \"UTC\",\n): Result<%s, DbError> {{\n  return Ok(%s(try __DBX_Connect(url, statementTimeout, lockTimeout, idleInTransactionTimeout, applicationName, oauthToken: oauthToken, timeZone: timeZone)))\n}}\n\n", name, name, name)
+	fmt.sbprintf(&l.decls, "pub fn %s.connect(\n  url: string,\n  statementTimeout: Duration? = None,\n  lockTimeout: Duration? = None,\n  idleInTransactionTimeout: Duration? = None,\n  applicationName: string? = None,\n  oauthToken: Redacted<string>? = None,\n  timeZone: string? = \"UTC\",\n): Result<%s, DbError> {{\n  return Ok(%s(try $DBX_Connect(url, statementTimeout, lockTimeout, idleInTransactionTimeout, applicationName, oauthToken: oauthToken, timeZone: timeZone)))\n}}\n\n", name, name, name)
 }
 
 // A position from a byte offset in the file, since the SQL parser only gives offsets.
@@ -1147,7 +1147,7 @@ library_type :: proc(l: ^Lower, written: string, pos: Pos, end: int) -> (^Named_
 	return info, library_name(info)
 }
 
-// Generated code calls a library's type through a name for its package that no file can have imported it by, as `__sqlmoney.Currency`.
+// Generated code calls a library's type through a name for its package that no file can have imported it by, as `$sqlmoney.Currency`.
 @(private = "file")
 library_name :: proc(info: ^Named_Info) -> string {
 	if info.is_prelude {
@@ -1168,13 +1168,13 @@ library_name :: proc(info: ^Named_Info) -> string {
 	return fmt.aprintf("%s.%s", qualifier, info.name)
 }
 
-// Whether a binding's type is a library's, named as `library_name` names it, rather than this package's or another's through `__sqlpkg1.`.
+// Whether a binding's type is a library's, named as `library_name` names it, rather than this package's or another's through `$sqlpkg1.`.
 @(private = "file")
 library_bound :: proc(bound: string) -> bool {
 	return strings.has_prefix(bound, "$sql") && !strings.has_prefix(bound, "$sqlpkg")
 }
 
-// What generated code calls the type of a library type's part, as `__sqldecimal.Decimal` or `int`, and the library's type it is, if it's one.
+// What generated code calls the type of a library type's part, as `$sqldecimal.Decimal` or `int`, and the library's type it is, if it's one.
 @(private = "file")
 lowered_type :: proc(l: ^Lower, t: ^Type) -> (name: string, library: ^Named_Info) {
 	t := prune(t)
@@ -1697,7 +1697,7 @@ decode_expr :: proc(l: ^Lower, pg_type, origin, text, column: string, items_opti
 		case "float":
 			value = fmt.aprintf("try $dbFloat(%s, %s)", text, quoted(column))
 		case "bool":
-			value = fmt.aprintf("__DBX_Bool(%s)", text)
+			value = fmt.aprintf("$DBX_Bool(%s)", text)
 		case "string":
 			value = text
 		case "Bytes":
@@ -1757,7 +1757,7 @@ decode_document :: proc(l: ^Lower, type, text, column: string) -> string {
 }
 
 // Whether an array parameter takes a `List<T?>` as well as a `List<T>`: one written to a column whose elements can be NULL, which the analyzer
-// says, on PostgreSQL. The function a query calls is then made for its items' type, `List<__E1>`, and each `None` is sent as a NULL element,
+// says, on PostgreSQL. The function a query calls is then made for its items' type, `List<$E1>`, and each `None` is sent as a NULL element,
 // which `param_text` picks where the function is made, so a `List<T>` is sent as it was. A list of rows has none, as a column that's a list
 // can't take one, and a change written out at check time, or a library's type in the column, takes a `List<T>` as before.
 @(private = "file")
@@ -2689,7 +2689,7 @@ lower_query :: proc(l: ^Lower, q: ^Sql_Query) -> (lowered: Lowered) {
 	if q.stream {
 		fmt.sbprintf(out, "  let stream = sl_db_stream(db, %d, %s, %s, %d, %s, $dbFetch(fetch))\n", l.first_query + q.id, quoted(sent), quoted(strings.to_string(names)), len(result.params), quoted(param_kinds(l, q, result)))
 		if traced do strings.write_string(out, "  $dbQueryEnd($q, if stream == 0 { sl_db_error_state(db) } else { \"\" })\n")
-		fmt.sbprintf(out, "  if stream == 0 {{ return Err(__DBX_Error(db)) }}\n  return Ok($dbStream(__DBX_Any(db), stream, $sql_%d_%d_row))\n}}\n\n", l.index, q.id)
+		fmt.sbprintf(out, "  if stream == 0 {{ return Err($DBX_Error(db)) }}\n  return Ok($dbStream($DBX_Any(db), stream, $sql_%d_%d_row))\n}}\n\n", l.index, q.id)
 		fmt.sbprintf(out, "fn $sql_%d_%d_row(db: $DbAny, i: int): Result<%s, DbError> {{\n  return Ok(%s)\n}}\n\n", l.index, q.id, row_type, row_expr(l, fields[:], q.target, row_type, "$dbCell(db, i, %d)"))
 		return
 	}
@@ -2842,7 +2842,7 @@ write_run :: proc(l: ^Lower, q: ^Sql_Query, result: sql.Analysis, fields: []Fiel
 			}
 		}
 	}
-	strings.write_string(out, "    return Err(__DBX_Error(db))\n  }\n  defer sl_db_clear(rows)\n")
+	strings.write_string(out, "    return Err($DBX_Error(db))\n  }\n  defer sl_db_clear(rows)\n")
 	if traced do strings.write_string(out, "  $dbQueryEnd($q, \"\")\n")
 
 	switch result.cardinality {
@@ -3283,7 +3283,7 @@ document_target :: proc(l: ^Lower, q: ^Sql_Query, s: ^sql.Json_Shape, column_typ
 @(private = "file")
 same_sql_type :: proc(generated, written: string) -> bool {
 	if generated == written do return true
-	// Inside a list, as `List<__sqldecimal.Decimal?>` against `List<Decimal?>`: each name without what it's qualified by.
+	// Inside a list, as `List<$sqldecimal.Decimal?>` against `List<Decimal?>`: each name without what it's qualified by.
 	if strings.contains_rune(generated, '<') do return unqualified(generated) == unqualified(written)
 	if !library_bound(generated) do return false
 	name := generated[strings.index_byte(generated, '.') + 1:]
@@ -3906,11 +3906,11 @@ param_kind :: proc(l: ^Lower, param: sql.Param) -> string {
 	return "t"
 }
 
-// A `set` that takes changes. The statement for when everything's set is `__sql_N_all`, the one any `update` has. `__sql_N_some` takes
+// A `set` that takes changes. The statement for when everything's set is `$sql_N_all`, the one any `update` has. `$sql_N_some` takes
 // a `FieldChange` for each assignment that can be left out, and sends only what's set: a separate statement for each combination, put
 // together at run time from the pieces of the checked one, since every subset of a valid `set` is valid. If nothing is set, no `update`
-// is sent: with a `returning` it reads the row with the same `where`, and without one it's done. A query calls `__sql_N`, which is made
-// for what it's called with, so a call given only values is just `__sql_N_all`.
+// is sent: with a `returning` it reads the row with the same `where`, and without one it's done. A query calls `$sql_N`, which is made
+// for what it's called with, so a call given only values is just `$sql_N_all`.
 @(private = "file")
 write_set_variants :: proc(l: ^Lower, q: ^Sql_Query, result: sql.Analysis, shape: Set_Shape, fields: []Field, row_type, ok_type, errors: string, error_kinds: []sql.Violation_Kind, names: string, sent: string, param_types: []string) {
 	out := &l.out
@@ -3941,7 +3941,7 @@ write_set_variants :: proc(l: ^Lower, q: ^Sql_Query, result: sql.Analysis, shape
 	generics := strings.builder_make(context.temp_allocator)
 	for _, i in result.params {
 		if is_slot[i] do fmt.sbprintf(&generics, "%s$C%d", strings.builder_len(generics) > 0 ? ", " : "<", i + 1)
-		// An array that takes optional items, and isn't a change, is a `List<__E1>` here too.
+		// An array that takes optional items, and isn't a change, is a `List<$E1>` here too.
 		if !is_slot[i] && l.items[i] do fmt.sbprintf(&generics, "%s$E%d", strings.builder_len(generics) > 0 ? ", " : "<", i + 1)
 	}
 	strings.write_string(&generics, ">")
@@ -4790,9 +4790,9 @@ change_by_name :: proc(l: ^Lower, q: ^Sql_Query, written: string, from: ^Package
 // `set ${...}` given a change whose type isn't written where it's declared, as `set ${req.body}` or `set ${patchFor(order)}`. Its type is
 // only known once it's checked, and the statement's columns and parameters depend on it. So the statement is written out for each change
 // it could be, and each is checked against the schema as a written one is. What went wrong is kept for each that can't be written. The
-// query's own function, `__sql_N`, takes whatever it's given. Checking the call picks the function made for the change it turns out to be,
+// query's own function, `$sql_N`, takes whatever it's given. Checking the call picks the function made for the change it turns out to be,
 // in `pick_set_change`, so its errors are that change's own. A `T` that's only known once the function it's in is made for a type is asked
-// about then, by `__sql_N`, whose errors are any of theirs.
+// about then, by `$sql_N`, whose errors are any of theirs.
 Deferred_Set :: struct {
 	param:      string, // the parameter of the query's function that's given the change, as `p2`
 	at:         Sql_Placeholder, // where the `${...}` is written

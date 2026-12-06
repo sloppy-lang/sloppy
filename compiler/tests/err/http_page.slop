@@ -3,7 +3,7 @@ import std/http
 
 fn wrong(): Result<string> { return Ok("x") }
 
-fn keeps(page: __HtmlTemplate): string {
+fn keeps(page: $HtmlTemplate): string {
   let kept = page // error: `page` is a `StringTemplate`, which only lasts as long as the call it was passed to
   return kept.text()
 }

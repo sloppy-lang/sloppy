@@ -12,7 +12,7 @@ import std/tasks { Atom }
 pub fn App.grpc(self, service: grpcWire.Service, maxMessage: int = 4194304): App {
   var app = self
   for method in service.methods { app = app.grpcMethod("/${service.name}/${method.name}", method, maxMessage) }
-  return app.route("POST", "/${service.name}/*", request => grpcAnswer([("grpc-status", "12"), ("grpc-message", grpcWire.__percented("the server has no method `${request.path}`"))]))
+  return app.route("POST", "/${service.name}/*", request => grpcAnswer([("grpc-status", "12"), ("grpc-message", grpcWire.$percented("the server has no method `${request.path}`"))]))
 }
 
 pub fn Api.grpc(self, service: grpcWire.Service, maxMessage: int = 4194304): Api<Ctx> { return self with { app: self.app.grpc(service, maxMessage: maxMessage) } } // `App.grpc`
@@ -41,7 +41,7 @@ pub fn App.grpcWeb(self, service: grpcWire.Service, maxMessage: int = 4194304): 
   var app = self with { policy: policy with { cors } }
   for method in service.methods { app = app.grpcWebMethod("/${service.name}/${method.name}", method, maxMessage, cors) }
   let missing: Handler = request => {
-    let lines = [("grpc-status", "12"), ("grpc-message", grpcWire.__percented("the server has no method `${request.path}`"))]
+    let lines = [("grpc-status", "12"), ("grpc-message", grpcWire.$percented("the server has no method `${request.path}`"))]
     return if let kind = grpcWebKind(request.header("content-type")) { grpcWebHead(kind, lines) } else { grpcAnswer(lines) }
   }
   return app.route("POST", "/${service.name}/*", missing) with { policy }
@@ -50,7 +50,7 @@ pub fn App.grpcWeb(self, service: grpcWire.Service, maxMessage: int = 4194304): 
 pub fn Api.grpcWeb(self, service: grpcWire.Service, maxMessage: int = 4194304): Api<Ctx> { return self with { app: self.app.grpcWeb(service, maxMessage: maxMessage) } } // `App.grpcWeb`
 
 // What `grpc.health` needs from a check: its name, and why it failed, as a health route runs it.
-pub fn Check.__outcome(self): (string, string?) {
+pub fn Check.$outcome(self): (string, string?) {
   let result = self.outcome()
   return (self.name, if result.status == "ok" { None } else { Some(result.error ?? result.status) })
 }
@@ -75,11 +75,11 @@ fn grpcMetadata(request: Request): grpcWire.Metadata {
 // What's refused before a method runs: a `content-type` that isn't gRPC's, which RFC 9110 calls a 415, compression, and a `grpc-timeout`
 // that can't be read.
 fn grpcRefusal(request: Request): Response? {
-  if !grpcWire.__speaks(request.header("content-type")) { return Some(status(.UnsupportedMediaType, "gRPC is sent as application/grpc\n")) }
+  if !grpcWire.$speaks(request.header("content-type")) { return Some(status(.UnsupportedMediaType, "gRPC is sent as application/grpc\n")) }
   if let coding = request.header("grpc-encoding"), coding.trim(ascii: true) != "identity" {
-    return Some(grpcAnswer([("grpc-status", "12"), ("grpc-message", grpcWire.__percented("this server takes no compression, and `${coding}` was asked for")), ("grpc-accept-encoding", "identity")]))
+    return Some(grpcAnswer([("grpc-status", "12"), ("grpc-message", grpcWire.$percented("this server takes no compression, and `${coding}` was asked for")), ("grpc-accept-encoding", "identity")]))
   }
-  if let raw = request.header("grpc-timeout"), grpcWire.__timeout(raw.trim(ascii: true)) == None {
+  if let raw = request.header("grpc-timeout"), grpcWire.$timeout(raw.trim(ascii: true)) == None {
     return Some(grpcAnswer([("grpc-status", "13"), ("grpc-message", "the request's grpc-timeout isn't one")]))
   }
   return None
@@ -90,16 +90,16 @@ fn App.grpcMethod(self, path: string, method: grpcWire.Method, maxMessage: int):
   let limits = ReceiveLimits { maxTotal: 9223372036854775807, wait: Some(Duration.hours(24 * 365)) }
   let taking: Handler = request => {
     if let refused = grpcRefusal(request) { return refused }
-    let left = if let raw = request.header("grpc-timeout") { grpcWire.__timeout(raw.trim(ascii: true)) } else { None }
-    let call = grpcWire.__call(grpcMetadata(request), left, maxMessage)
-    let streams = sl_http_answering_h2(request.__conn)
+    let left = if let raw = request.header("grpc-timeout") { grpcWire.$timeout(raw.trim(ascii: true)) } else { None }
+    let call = grpcWire.$call(grpcMetadata(request), left, maxMessage)
+    let streams = sl_http_answering_h2(request.$conn)
     // Over HTTP/1.1, where a client sends all of its body before it reads, the body is read to its end first, as for `duplex`.
     let whole = if streams { request.bytes } else {
       let first = incomingOf(0, request, limits)
       defer sl_http_in_end(first.reader)
       match grpcWhole(first, maxMessage) {
         Ok(all) => all
-        Err(.Refused(failed)) => { return grpcAnswer(call.__ending(Some(failed))) }
+        Err(.Refused(failed)) => { return grpcAnswer(call.$ending(Some(failed))) }
         Err(.Unread(why)) => { return why.response() }
       }
     }
@@ -127,7 +127,7 @@ fn grpcWhole(body: Incoming, maxMessage: int): Result<Bytes, GrpcUnread> {
     all.pushAll(piece)
     while all.length >= next + 5 {
       let size = (all.at(next + 1) << 24) + (all.at(next + 2) << 16) + (all.at(next + 3) << 8) + all.at(next + 4)
-      if size > maxMessage { return Err(.Refused(grpcWire.__oversized(size, maxMessage))) }
+      if size > maxMessage { return Err(.Refused(grpcWire.$oversized(size, maxMessage))) }
       next += 5 + size
     }
   }
@@ -138,7 +138,7 @@ fn grpcWhole(body: Incoming, maxMessage: int): Result<Bytes, GrpcUnread> {
 // cancels, with its replies sent as they're made and its status in the trailers. A call that sent nothing is answered by the head the
 // returned response is, which has its status.
 fn runGrpc(request: Request, streams: bool, call: grpcWire.Call, method: grpcWire.Method, limits: ReceiveLimits): Response? {
-  let conn = sl_http_stream_open("Content-Type: application/grpc\r\n", request.__conn)
+  let conn = sl_http_stream_open("Content-Type: application/grpc\r\n", request.$conn)
   if conn == 0 { return Some(grpcAnswer([("grpc-status", "14"), ("grpc-message", "the request isn't on a connection")])) }
   let answer: Atom<Response?> = Atom.new(None)
   defer sl_http_stream_end(conn)
@@ -155,12 +155,12 @@ fn runGrpc(request: Request, streams: bool, call: grpcWire.Call, method: grpcWir
       }
       let put: fn(Bytes) = message => {
         if sl_http_stream_unsent(conn) {
-          sl_http_stream_rehead(conn, "Content-Type: application/grpc\r\n${grpcLines(call.__heading())}")
+          sl_http_stream_rehead(conn, "Content-Type: application/grpc\r\n${grpcLines(call.$heading())}")
           sl_http_stream_chunked(conn)
         }
-        sl_http_stream_write(conn, __unchecked(message))
+        sl_http_stream_write(conn, $unchecked(message))
       }
-      let ending = call.__ending(method.__serve(call, take, put))
+      let ending = call.$ending(method.$serve(call, take, put))
       if sl_http_stream_unsent(conn) {
         answer.set(Some(grpcAnswer(ending)))
       } else {
@@ -195,9 +195,9 @@ fn grpcWebHead(kind: string, lines: grpcWire.Metadata): Response {
 // What `grpcRefusal` refuses once the `content-type` is gRPC-Web's.
 fn grpcWebRefusal(request: Request, kind: string): Response? {
   if let coding = request.header("grpc-encoding"), coding.trim(ascii: true) != "identity" {
-    return Some(grpcWebHead(kind, [("grpc-status", "12"), ("grpc-message", grpcWire.__percented("this server takes no compression, and `${coding}` was asked for")), ("grpc-accept-encoding", "identity")]))
+    return Some(grpcWebHead(kind, [("grpc-status", "12"), ("grpc-message", grpcWire.$percented("this server takes no compression, and `${coding}` was asked for")), ("grpc-accept-encoding", "identity")]))
   }
-  if let raw = request.header("grpc-timeout"), grpcWire.__timeout(raw.trim(ascii: true)) == None {
+  if let raw = request.header("grpc-timeout"), grpcWire.$timeout(raw.trim(ascii: true)) == None {
     return Some(grpcWebHead(kind, [("grpc-status", "13"), ("grpc-message", "the request's grpc-timeout isn't one")]))
   }
   return None
@@ -215,16 +215,16 @@ fn App.grpcWebMethod(self, path: string, method: grpcWire.Method, maxMessage: in
     }
     if let refused = grpcWebRefusal(request, kind) { return refused }
     let text = kind.startsWith("application/grpc-web-text")
-    let left = if let raw = request.header("grpc-timeout") { grpcWire.__timeout(raw.trim(ascii: true)) } else { None }
-    let call = grpcWire.__call(grpcMetadata(request).filter(line => line[0] != "x-grpc-web"), left, maxMessage)
-    let streams = sl_http_answering_h2(request.__conn)
+    let left = if let raw = request.header("grpc-timeout") { grpcWire.$timeout(raw.trim(ascii: true)) } else { None }
+    let call = grpcWire.$call(grpcMetadata(request).filter(line => line[0] != "x-grpc-web"), left, maxMessage)
+    let streams = sl_http_answering_h2(request.$conn)
     // Over HTTP/1.1 the body is read to its end first, as for `grpc`, and out of base64 as it comes.
     let whole = if streams { request.bytes } else {
       let first = incomingOf(0, request, limits)
       defer sl_http_in_end(first.reader)
       match grpcWebWhole(first, maxMessage, text) {
         Ok(all) => all
-        Err(.Refused(failed)) => { return grpcWebHead(kind, call.__ending(Some(failed))) }
+        Err(.Refused(failed)) => { return grpcWebHead(kind, call.$ending(Some(failed))) }
         Err(.Unread(why)) => { return why.response() }
       }
     }
@@ -255,7 +255,7 @@ fn grpcWebWhole(body: Incoming, maxMessage: int, text: bool): Result<Bytes, Grpc
     }
     while all.length >= next + 5 {
       let size = (all.at(next + 1) << 24) + (all.at(next + 2) << 16) + (all.at(next + 3) << 8) + all.at(next + 4)
-      if size > maxMessage { return Err(.Refused(grpcWire.__oversized(size, maxMessage))) }
+      if size > maxMessage { return Err(.Refused(grpcWire.$oversized(size, maxMessage))) }
       next += 5 + size
     }
   }
@@ -273,7 +273,7 @@ mutable type Unbased = { var held: Bytes }
 // Base64 from `from` to `to` of `text`, which is whole groups, onto the end of `out`.
 fn decodedInto(text: Bytes, from: int, to: int, out: MutBytes): Result<void, grpcWire.Failed> {
   if to == from { return Ok() }
-  let decoded = Bytes.fromBase64(__unchecked(text.slice(from, to: to))) else {
+  let decoded = Bytes.fromBase64($unchecked(text.slice(from, to: to))) else {
     return Err(grpcWire.Failed { status: .Internal, message: "the request isn't base64, as application/grpc-web-text has it" })
   }
   out.pushAll(decoded)
@@ -317,7 +317,7 @@ fn Unbased.end(self): Result<Bytes, grpcWire.Failed> {
 fn runGrpcWeb(request: Request, kind: string, cors: Cors?, streams: bool, call: grpcWire.Call, method: grpcWire.Method, limits: ReceiveLimits): Response? {
   let head = "Content-Type: ${kind}\r\n${corsLines(cors, request)}"
   let text = kind.startsWith("application/grpc-web-text")
-  let conn = sl_http_stream_open(head, request.__conn)
+  let conn = sl_http_stream_open(head, request.$conn)
   if conn == 0 { return Some(grpcWebHead(kind, [("grpc-status", "14"), ("grpc-message", "the request isn't on a connection")])) }
   let answer: Atom<Response?> = Atom.new(None)
   defer sl_http_stream_end(conn)
@@ -339,19 +339,19 @@ fn runGrpcWeb(request: Request, kind: string, cors: Cors?, streams: bool, call: 
         }
         return if unbase { Ok(Some(try unbased.take(piece))) } else { Ok(Some(piece)) }
       }
-      let send: fn(Bytes) = bytes => sl_http_stream_write(conn, if text { bytes.toBase64() } else { __unchecked(bytes) })
+      let send: fn(Bytes) = bytes => sl_http_stream_write(conn, if text { bytes.toBase64() } else { $unchecked(bytes) })
       let put: fn(Bytes) = message => {
         if sl_http_stream_unsent(conn) {
-          sl_http_stream_rehead(conn, "${head}${grpcLines(call.__heading())}")
+          sl_http_stream_rehead(conn, "${head}${grpcLines(call.$heading())}")
           sl_http_stream_chunked(conn)
         }
         send(message)
       }
-      let ending = call.__ending(method.__serve(call, take, put))
+      let ending = call.$ending(method.$serve(call, take, put))
       if sl_http_stream_unsent(conn) {
         answer.set(Some(grpcWebHead(kind, ending)))
       } else {
-        send(grpcWire.__webTrailers(grpcLines(ending)))
+        send(grpcWire.$webTrailers(grpcLines(ending)))
         sl_http_stream_last_chunk(conn)
       }
     })

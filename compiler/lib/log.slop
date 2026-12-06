@@ -133,7 +133,7 @@ pub fn setup(outputs: List<Output>, levels: string = "") {
 }
 
 fn use(outputs: List<Output>) {
-  if let was = sl_log_config() { flushAll(__as<Held, Config>(was)) }
+  if let was = sl_log_config() { flushAll($as<Held, Config>(was)) }
   var least = 5
   var fields = false
   for output in outputs {
@@ -143,11 +143,11 @@ fn use(outputs: List<Output>) {
   sl_log_unruled(least)
   let config = Config { outputs, fields }
   let flush: mutable fn() = () => flushAll(config)
-  sl_log_install(__as<Config, Held>(config), __as<mutable fn(), Held>(flush))
+  sl_log_install($as<Config, Held>(config), $as<mutable fn(), Held>(flush))
 }
 
 fn current(): Config {
-  if let held = sl_log_config() { return __as<Held, Config>(held) }
+  if let held = sl_log_config() { return $as<Held, Config>(held) }
   // Nothing usable here, and a task on another core mustn't set one up for everybody.
   if sl_log_other_core() {
     let output = console()
@@ -163,7 +163,7 @@ fn flushAll(config: Config) {
 
 // Flushes what every sink has buffered, and waits up to 2 seconds for each.
 pub fn flush() {
-  if let held = sl_log_config() { flushAll(__as<Held, Config>(held)) }
+  if let held = sl_log_config() { flushAll($as<Held, Config>(held)) }
 }
 
 let CONTEXT: TaskLocal<List<Field>> = TaskLocal { name: "log" }
@@ -172,7 +172,7 @@ let CONTEXT: TaskLocal<List<Field>> = TaskLocal { name: "log" }
 // of the same name wins.
 pub fn context<T, R>(name: string, value: T, f: mutable fn(): R): R {
   let outer = CONTEXT.get() ?? []
-  return CONTEXT.holding(outer.filter(field => field.name != name).add(__part(name, value)), f)
+  return CONTEXT.holding(outer.filter(field => field.name != name).add($part(name, value)), f)
 }
 
 fn emit(logger: string, level: Level, message: StringTemplate, cause: string?) {
@@ -259,10 +259,10 @@ fn Level.color(self): int { // magenta, blue, green, yellow and red, as ANSI num
   }
 }
 
-fn textOf(wire: __Wire): string {
+fn textOf(wire: $Wire): string {
   return match wire {
-    __Wire.Number(text) => text
-    __Wire.Text(text) => if text.contains(" ") || text.contains("\"") || controlAt(text, 0) != None { json.encode(wire).replace("\u{7F}", "\\u007f") } else { text }
+    $Wire.Number(text) => text
+    $Wire.Text(text) => if text.contains(" ") || text.contains("\"") || controlAt(text, 0) != None { json.encode(wire).replace("\u{7F}", "\\u007f") } else { text }
     _ => json.encode(wire)
   }
 }
@@ -291,19 +291,19 @@ fn oneLine(text: string): string {
   return out.join("")
 }
 
-fn objectOf(fields: List<Field>): __Wire {
-  return __object(fields.map(field => (field.name, field.value)))
+fn objectOf(fields: List<Field>): $Wire {
+  return $object(fields.map(field => (field.name, field.value)))
 }
 
 // A record as `Format.Json` writes it, with its line break, for a program's own sink.
 pub fn jsonLine(record: Record): string {
-  let parts = MutList.empty<(string, __Wire)>()
-  parts.push(("time", __Wire.Text(sl_log_stamp(record.at, utc: true))))
-  parts.push(("level", __Wire.Text(record.level.toString())))
-  parts.push(("logger", __Wire.Text(record.logger)))
-  parts.push(("message", __Wire.Text(record.message)))
+  let parts = MutList.empty<(string, $Wire)>()
+  parts.push(("time", $Wire.Text(sl_log_stamp(record.at, utc: true))))
+  parts.push(("level", $Wire.Text(record.level.toString())))
+  parts.push(("logger", $Wire.Text(record.logger)))
+  parts.push(("message", $Wire.Text(record.message)))
   if !record.fields.isEmpty() { parts.push(("fields", objectOf(record.fields))) }
   if !record.context.isEmpty() { parts.push(("context", objectOf(record.context))) }
-  if let why = record.cause { parts.push(("cause", __Wire.Text(why))) }
-  return "${json.encode(__object(parts.freeze()))}\n"
+  if let why = record.cause { parts.push(("cause", $Wire.Text(why))) }
+  return "${json.encode($object(parts.freeze()))}\n"
 }

@@ -285,7 +285,7 @@ fn encodingOf(name: string): int {
 
 // The encoding a declaration at the very start names, read only as far as that takes.
 fn declared(head: Bytes): string? {
-  let raw = __unchecked(head)
+  let raw = $unchecked(head)
   if has(raw, 0, "<?xml") != 1 { return None }
   let close = head.indexOf(Bytes("?>")) else { return None }
   let text = head.slice(0, to: close).toText() else { return None }
@@ -309,7 +309,7 @@ fn Reader.decoded(self, piece: Bytes, last: bool): Result<Bytes, Invalid | TooLa
   var data = piece
   if self.encoding == 0 {
     let all = if self.head.isEmpty() { piece } else { Bytes.join([self.head, piece]) }
-    let raw = __unchecked(all)
+    let raw = $unchecked(all)
     let n = all.length
     if !last && n < 4 {
       self.head = all
@@ -355,7 +355,7 @@ fn Reader.decoded(self, piece: Bytes, last: bool): Result<Bytes, Invalid | TooLa
 let WINDOWS_1252 = [0x20AC, 0x81, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x8D, 0x017D, 0x8F, 0x90, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x9D, 0x017E, 0x0178]
 
 fn fromLatin(data: Bytes, windows: bool): Bytes {
-  let raw = __unchecked(data)
+  let raw = $unchecked(data)
   let parts = MutList.empty<Bytes>()
   var from = 0
   for i in 0..data.length {
@@ -373,7 +373,7 @@ fn fromLatin(data: Bytes, windows: bool): Bytes {
 
 fn Reader.fromUtf16(self, data: Bytes, last: bool): Bytes {
   let all = if self.half.isEmpty() { data } else { Bytes.join([self.half, data]) }
-  let raw = __unchecked(all)
+  let raw = $unchecked(all)
   let n = all.length
   let big = self.encoding == 3
   let out = MutList.empty<string>()
@@ -414,7 +414,7 @@ fn Reader.feed(self, piece: Bytes, out: MutList<Event>, last: bool): Result<void
     text = valid
   } else {
     // What's before the bad byte is read first, as anything wrong there comes first.
-    text = whole.slice(0, to: firstBad(__unchecked(whole))).toText() ?? ""
+    text = whole.slice(0, to: firstBad($unchecked(whole))).toText() ?? ""
     self.broken = Some("there are bytes here that aren't UTF-8")
   }
   try self.tokens(text, out, last && self.broken.isNone())

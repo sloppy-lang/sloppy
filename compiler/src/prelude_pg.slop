@@ -30,29 +30,29 @@ pub fn Db.connect(
   oauthToken: Redacted<string>? = None,
   timeZone: string? = "UTC",
 ): Result<Db, DbError> {
-  return __DBX_Connect(url, statementTimeout, lockTimeout, idleInTransactionTimeout, applicationName, oauthToken: oauthToken, timeZone: timeZone)
+  return $DBX_Connect(url, statementTimeout, lockTimeout, idleInTransactionTimeout, applicationName, oauthToken: oauthToken, timeZone: timeZone)
 }
 
 // `Db.connect`, and what a database named by its `schema` connects with.
-fn __DBX_Connect(url: string, statementTimeout: Duration?, lockTimeout: Duration?, idleInTransactionTimeout: Duration?, applicationName: string?, oauthToken: Redacted<string>? = None, timeZone: string? = "UTC"): Result<Db, DbError> {
-  let db = sl_db_connect(url, __dbMillisOr(statementTimeout), __dbMillisOr(lockTimeout), __dbMillisOr(idleInTransactionTimeout), applicationName ?? "", oauthToken?.reveal() ?? "", timeZone ?? "") else {
+fn $DBX_Connect(url: string, statementTimeout: Duration?, lockTimeout: Duration?, idleInTransactionTimeout: Duration?, applicationName: string?, oauthToken: Redacted<string>? = None, timeZone: string? = "UTC"): Result<Db, DbError> {
+  let db = sl_db_connect(url, $dbMillisOr(statementTimeout), $dbMillisOr(lockTimeout), $dbMillisOr(idleInTransactionTimeout), applicationName ?? "", oauthToken?.reveal() ?? "", timeZone ?? "") else {
     return Err(DbError { state: sl_db_connect_state(), message: sl_db_connect_error() })
   }
   return Ok(db)
 }
 
-fn __DBX_Bool(text: string): bool { return text == "t" }
+fn $DBX_Bool(text: string): bool { return text == "t" }
 
 // `db.migrate()` has always kept `sloppy_migrations` on PostgreSQL, so there's no older count to start from.
-fn __DBX_Adopted(db: Db): int {
+fn $DBX_Adopted(db: Db): int {
   let _ = db
   return 0
 }
 
 // An array, each of whose elements goes through `decode`, and a NULL one is `None`. PostgreSQL can't say that an array has no NULL in it, so this is
 // how one is read unless something else does.
-fn __pgArrayItems<T>(text: string, column: string, decode: mutable fn(string): Result<T, DbError>): Result<List<T?>, DbError> {
-  let count = try __pgArrayCount(text, column)
+fn $pgArrayItems<T>(text: string, column: string, decode: mutable fn(string): Result<T, DbError>): Result<List<T?>, DbError> {
+  let count = try $pgArrayCount(text, column)
   let out: MutList<T?> = MutList.empty()
   var i = 0
   while i < count {
@@ -62,51 +62,51 @@ fn __pgArrayItems<T>(text: string, column: string, decode: mutable fn(string): R
     }
     i += 1
   }
-  try __pgArrayEnd(text, column)
+  try $pgArrayEnd(text, column)
   return Ok(out.freeze())
 }
 
 // An array that the schema, the query or a `column` line, which is `said`, says has no NULL element. One that has fails the query.
-fn __pgArray<T>(text: string, column: string, said: string, decode: mutable fn(string): Result<T, DbError>): Result<List<T>, DbError> {
-  let count = try __pgArrayCount(text, column)
+fn $pgArray<T>(text: string, column: string, said: string, decode: mutable fn(string): Result<T, DbError>): Result<List<T>, DbError> {
+  let count = try $pgArrayCount(text, column)
   let out = MutList.empty()
   var i = 0
   while i < count {
     let element = sl_pg_array_next() else {
       if said != "" {
-        return Err(__dbDecodeError(column, "element ${i + 1} of this array is NULL, and `${said}` says none is. `array_remove(${column}, NULL)` in the query leaves them out, or without the line they're read as `None`"))
+        return Err($dbDecodeError(column, "element ${i + 1} of this array is NULL, and `${said}` says none is. `array_remove(${column}, NULL)` in the query leaves them out, or without the line they're read as `None`"))
       }
-      return Err(__dbDecodeError(column, "element ${i + 1} of this array is NULL, and the schema says none can be, so the database isn't what the schema says. `sloppy sql verify` says how they differ"))
+      return Err($dbDecodeError(column, "element ${i + 1} of this array is NULL, and the schema says none can be, so the database isn't what the schema says. `sloppy sql verify` says how they differ"))
     }
     out.push(try decode(element))
     i += 1
   }
-  try __pgArrayEnd(text, column)
+  try $pgArrayEnd(text, column)
   return Ok(out.freeze())
 }
 
 // How many elements an array has, which starts `sl_pg_array_next` on it. A list holds one dimension, so an array of more, as `{{1,2},{3,4}}`,
 // fails the query. What reads an element mustn't read another array before the next.
-fn __pgArrayCount(text: string, column: string): Result<int, DbError> {
+fn $pgArrayCount(text: string, column: string): Result<int, DbError> {
   let count = sl_pg_array_count(text)
   if count < 0 {
-    return Err(__dbDecodeError(column, "this isn't an array of one dimension, which is what a list holds. `${column}::text` reads it as text, and `array(select unnest(${column}))` as one list"))
+    return Err($dbDecodeError(column, "this isn't an array of one dimension, which is what a list holds. `${column}::text` reads it as text, and `array(select unnest(${column}))` as one list"))
   }
   return Ok(count)
 }
 
 // Each element was read, and nothing came after the last.
-fn __pgArrayEnd(text: string, column: string): Result<void, DbError> {
-  if !sl_pg_array_end(text) { return Err(__dbDecodeError(column, "this array's text has more after its last element, which isn't PostgreSQL's array text")) }
+fn $pgArrayEnd(text: string, column: string): Result<void, DbError> {
+  if !sl_pg_array_end(text) { return Err($dbDecodeError(column, "this array's text has more after its last element, which isn't PostgreSQL's array text")) }
   return Ok()
 }
 
-fn __pgArrayText(items: List<string>): string {
+fn $pgArrayText(items: List<string>): string {
   return "{${items.map(item => sl_pg_array_quote(item)).join(",")}}"
 }
 
 // An array of optionals, each `None` the word NULL. Everything else is quoted, so the text "NULL" stays text.
-fn __pgArrayItemsText(items: List<string?>): string {
+fn $pgArrayItemsText(items: List<string?>): string {
   return "{${items.map(item => match item {
     Some(text) => sl_pg_array_quote(text)
     None => "NULL"
@@ -115,23 +115,23 @@ fn __pgArrayItemsText(items: List<string?>): string {
 
 // The text of a list whose items may be optional, each as `encode` makes it, where what they are has no name: the arm for its type is all
 // that's made.
-fn __pgListText<E, T>(items: List<E>, encode: mutable fn(T): string): string {
+fn $pgListText<E, T>(items: List<E>, encode: mutable fn(T): string): string {
   return match type E {
-    Option => __pgArrayItemsText(items.map(item => match item {
+    Option => $pgArrayItemsText(items.map(item => match item {
       Some(v) => Some(encode(v))
       None => None
     }))
-    _ => __pgArrayText(items.map(item => encode(item)))
+    _ => $pgArrayText(items.map(item => encode(item)))
   }
 }
 
-// The same for a `numeric(p,s)[]`, each item held to it as `__dbNumerics` does.
-fn __pgListTextChecked<E, T>(items: List<E>, encode: mutable fn(T): Result<string, string>, column: string, kind: string): Result<string, DbError> {
+// The same for a `numeric(p,s)[]`, each item held to it as `$dbNumerics` does.
+fn $pgListTextChecked<E, T>(items: List<E>, encode: mutable fn(T): Result<string, string>, column: string, kind: string): Result<string, DbError> {
   return match type E {
-    Option => Ok(__pgArrayItemsText(try __dbNumericItems(items.map(item => match item {
+    Option => Ok($pgArrayItemsText(try $dbNumericItems(items.map(item => match item {
       Some(v) => Some(encode(v))
       None => None
     }), column, kind)))
-    _ => Ok(__pgArrayText(try __dbNumerics(items.map(item => encode(item)), column, kind)))
+    _ => Ok($pgArrayText(try $dbNumerics(items.map(item => encode(item)), column, kind)))
   }
 }

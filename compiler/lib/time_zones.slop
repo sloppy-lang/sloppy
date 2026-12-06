@@ -11,14 +11,14 @@
 
 // How a `column` binding reads a zone from its key and writes its key. A key the list hasn't got, or a name the system's tzdata hasn't got, fails
 // the row, and a zone with no key fails the statement before it's sent.
-pub fn TimeZone.__fromColumnInt(key: int): Result<TimeZone> {
+pub fn TimeZone.$fromColumnInt(key: int): Result<TimeZone> {
   let count = ZONE_STARTS.length - 1
   if key < 1 || key > count { return Err(Error("`${key}` isn't a zone's key: this build's are 1 to ${count}, and a newer Sloppy's may go further")) }
   let name = ZONE_NAMES.slice(ZONE_STARTS[key - 1], to: ZONE_STARTS[key] - 1)
   return TimeZone.of(name).mapErr(_ => Error("`${key}` is `${name}`, which the system's zone database hasn't got, as its tzdata is older than this build's list"))
 }
 
-pub fn TimeZone.__toColumnInt(self): Result<int> {
+pub fn TimeZone.$toColumnInt(self): Result<int> {
   let key = zoneKey(self.id) else { return Err(Error("`${self.id}` has no key in this build's list of zones: a newer Sloppy's may have it, and a `text` column holds any zone's name")) }
   return Ok(key)
 }

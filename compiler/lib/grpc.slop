@@ -401,7 +401,7 @@ fn endedWith(head: Metadata, trailers: Metadata, http: int): Failed? {
 // A call whose reply streams, as far as its head: an HTTP status that isn't 2xx, a content-type that isn't gRPC, or a status in the head
 // ends it there.
 fn opened(conn: Connection, path: string, body: fetch.Body, metadata: Metadata, ask: Cancel): Result<fetch.Streaming, Failed> {
-  let call = match conn.client.stream("POST", url(conn, path), body: body, headers: asking(metadata, ask.__due())) {
+  let call = match conn.client.stream("POST", url(conn, path), body: body, headers: asking(metadata, ask.$due())) {
     Ok(call) => call
     Err(failure) => return Err(transport(failure))
   }
@@ -544,7 +544,7 @@ pub fn streamed<T>(conn: Connection, path: string, request: Bytes, read: fn(Byte
     Err(Cancelled { timedOut }) => return Err(stoppedBy(timedOut))
     Err(failed: Failed) => return Err(failed)
   }
-  call.__unlimit()
+  call.$unlimit()
   return Ok(replies(call, read, ask, conn.maxMessage))
 }
 
@@ -595,7 +595,7 @@ pub fn duplex<Req, Rep, E>(conn: Connection, path: string, encode: fn(Req): Byte
   let ask = cancel ?? Cancel.new()
   let stopped = Atom.new<E?>(None)
   let body = alongside(encode, write, stopped, ask)
-  let begun = ask.run(() => match conn.client.__streamLater("POST", url(conn, path), body, headers: asking(metadata, ask.__due())) {
+  let begun = ask.run(() => match conn.client.$streamLater("POST", url(conn, path), body, headers: asking(metadata, ask.$due())) {
     Ok(call) => Ok(call)
     Err(failure) => Err(transport(failure))
   })
@@ -604,7 +604,7 @@ pub fn duplex<Req, Rep, E>(conn: Connection, path: string, encode: fn(Req): Byte
     Err(Cancelled { timedOut }) => return Err(stoppedBy(timedOut))
     Err(failed: Failed) => return Err(failed)
   }
-  let answer: mutable fn(): Result<fetch.Streaming, Failed> = () => match call.__answered() {
+  let answer: mutable fn(): Result<fetch.Streaming, Failed> = () => match call.$answered() {
     Ok(answered) => headed(answered)
     Err(failure) => Err(transport(failure))
   }
@@ -638,14 +638,14 @@ pub opaque type Call = {
 }
 
 // A call for a server's transport to pass to a method: what `grpc-timeout` said, or no deadline.
-pub fn __call(metadata: Metadata, left: Duration?, maxMessage: int): Call {
+pub fn $call(metadata: Metadata, left: Duration?, maxMessage: int): Call {
   let cancel = if let time = left { Cancel.after(time) } else { Cancel.new() }
   return Call { metadata, cancel, headers: Atom.new([]), trailers: Atom.new([]), headed: Atom.new(false), maxMessage }
 }
 
 pub fn Call.value(self, name: string): string? { return valueOf(self.metadata, name.lower(ascii: true)) } // the first value sent by that name
 
-pub fn Call.left(self): Duration? { return self.cancel.__due() } // how long the caller's deadline has left, or `None` if it set none
+pub fn Call.left(self): Duration? { return self.cancel.$due() } // how long the caller's deadline has left, or `None` if it set none
 
 // metadata for the head of the reply. It goes with the first message, so after that it panics.
 pub fn Call.header(self, name: string, value: string) {
@@ -669,13 +669,13 @@ fn metadataLine(name: string, value: string): (string, string) {
 }
 
 // The head's metadata, once: the first message is going.
-pub fn Call.__heading(self): Metadata {
+pub fn Call.$heading(self): Metadata {
   self.headed.set(true)
   return self.headers.get()
 }
 
 // What ends the reply: its status and message, then the trailers' metadata. When nothing has been sent yet, it all goes in the head instead.
-pub fn Call.__ending(self, failed: Failed?): Metadata {
+pub fn Call.$ending(self, failed: Failed?): Metadata {
   let status: Metadata = if let f = failed {
     let said = percented(f.message)
     if said.isEmpty() { [("grpc-status", "${f.status.code()}")] } else { [("grpc-status", "${f.status.code()}"), ("grpc-message", said)] }
@@ -686,11 +686,11 @@ pub fn Call.__ending(self, failed: Failed?): Metadata {
   return status.concat(own)
 }
 
-pub fn __percented(text: string): string { return percented(text) } // for a server's transport to say a status's message with
+pub fn $percented(text: string): string { return percented(text) } // for a server's transport to say a status's message with
 
 // The end of a gRPC-Web reply, which has no trailers of HTTP's own: the status and trailers' metadata as header lines, in one more message
 // marked 0x80.
-pub fn __webTrailers(lines: string): Bytes {
+pub fn $webTrailers(lines: string): Bytes {
   let w = binary.writer()
   w.u8(128)
   w.u32be(lines.length)
@@ -761,7 +761,7 @@ pub fn Requests.next(self): Result<T?, Failed> {
       if flag == 1 { return Err(Failed { status: .Internal, message: "a request's message is compressed, which this server doesn't take" }) }
       if flag != 0 { return Err(Failed { status: .Internal, message: "a request's message starts with a flag gRPC hasn't got: only 0, or 1 for one that's compressed" }) }
       let size = (self.held.at(at + 1) << 24) + (self.held.at(at + 2) << 16) + (self.held.at(at + 3) << 8) + self.held.at(at + 4)
-      if size > self.maxMessage { return Err(__oversized(size, self.maxMessage)) }
+      if size > self.maxMessage { return Err($oversized(size, self.maxMessage)) }
       need = 5 + size
       if left >= need {
         let message = self.held.slice(at + 5, to: at + need)
@@ -792,7 +792,7 @@ pub fn Requests.next(self): Result<T?, Failed> {
 }
 
 // A request's message over the server's `maxMessage`, as its prefix says, for a server's transport to reject before the rest of it comes.
-pub fn __oversized(size: int, maxMessage: int): Failed {
+pub fn $oversized(size: int, maxMessage: int): Failed {
   return Failed { status: .ResourceExhausted, message: "a request's message is ${size} bytes, more than ${maxMessage}, which is the server's `maxMessage`" }
 }
 
@@ -825,13 +825,13 @@ fn ownText<E>(why: E): string {
   return match type E {
     has toString => why.toString()
     union => {
-      var said = __typeName(why)
+      var said = $typeName(why)
       inline for v in variantsOf<E>() {
         if let held = v.of(why) { said = memberText(held, said) }
       }
       said
     }
-    _ => __typeName(why)
+    _ => $typeName(why)
   }
 }
 
@@ -861,7 +861,7 @@ fn endingFor<E>(why: E, method: string): Failed {
 }
 
 // How a method ends: `None` for OK, or the status of the handler's error, `Internal` after a panic, `Cancelled`, or `DeadlineExceeded`.
-pub fn Method.__serve(self, call: Call, take: mutable fn(): Result<Bytes?, Failed>, put: fn(Bytes)): Failed? {
+pub fn Method.$serve(self, call: Call, take: mutable fn(): Result<Bytes?, Failed>, put: fn(Bytes)): Failed? {
   let run = self.run
   let ended = match catchPanic(() => call.cancel.run(() => Ok(run(call, take, put)))) {
     Ok(Ok(failed)) => failed
@@ -925,14 +925,14 @@ pub fn serveDuplex<Req, Rep, E>(name: string, read: fn(Bytes): Result<Req, BadMe
 // What `health` runs: a check that `http.check` creates, as `http.check("db", () => pool.check())`, in a program that imports `http` too,
 // which is where a service is mounted. It's run as an `http` health route runs it, with its timeout, and a panic in it counts as failing.
 pub interface HealthCheck {
-  fn __outcome(self): (string, string?) // its name, and why it failed or `None`
+  fn $outcome(self): (string, string?) // its name, and why it failed or `None`
 }
 
 // A check's outcome. `http.Check` can't say it's a `HealthCheck`, as `http` doesn't import this package and this one can't import `http`,
 // so a check is asked whether it has the method instead.
 fn outcomeOf<C>(check: C): (string, string?) {
   return match type C {
-    has __outcome => check.__outcome()
+    has $outcome => check.$outcome()
   }
 }
 
@@ -1217,7 +1217,7 @@ let REFLECTION_DESCRIPTOR = "CiNncnBjL3JlZmxlY3Rpb24vdjEvcmVmbGVjdGlvbi5wcm90bxI
 
 // `grpc-timeout` as a duration: at most eight digits and a unit, `H`, `M`, `S`, `m`, `u` or `n`, or `None` for anything else.
 // One past what an `int` of nanoseconds holds, 292 years, is as long as it holds.
-pub fn __timeout(text: string): Duration? {
+pub fn $timeout(text: string): Duration? {
   // A header can end in a character of several bytes, which the unit's cut would go through.
   if text.length < 2 || text.length > 9 || text.byteAt(text.length - 1) >= 0x80 { return None }
   let digits = text.slice(0, to: text.length - 1)
@@ -1244,7 +1244,7 @@ fn bytesAll(text: string, test: fn(int): bool): bool { // whether every byte of 
 }
 
 // Whether a request's `content-type` is gRPC's.
-pub fn __speaks(kind: string?): bool { return speaksGrpc(kind) }
+pub fn $speaks(kind: string?): bool { return speaksGrpc(kind) }
 
 // A message's bytes, read a field at a time, as the code `grpc.client` generates decodes them. Each read is of one value of a field whose key
 // `key` has read: `bytes` is a length and that many bytes, `int32` is the varint's low 32 bits, and so on.

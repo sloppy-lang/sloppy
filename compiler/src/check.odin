@@ -2259,7 +2259,7 @@ is_query_items :: proc(t: ^Type) -> bool {
 	return t.kind == .Named && t.info == list_info && len(t.args) == 1 && prune(t.args[0]).kind == .Param
 }
 
-// A query's array parameter that takes optional items, as `takes_items` in sql_lower.odin makes it, is a `List<__E1>`: here what it's given is
+// A query's array parameter that takes optional items, as `takes_items` in sql_lower.odin makes it, is a `List<$E1>`: here what it's given is
 // held to the `List<T>` of the query's `_items`, and a `List<T?>` fits it too, its `None`s sent as NULL elements. False for any other parameter.
 @(private = "file")
 hold_items :: proc(f: ^Fn_Info, name: string, declared, given: ^Type, at: ^Expr) -> bool {
@@ -6519,7 +6519,7 @@ float_from_written :: proc(a, b: ^Type, a_written, b_written: bool) -> bool {
 	return false
 }
 
-// Whether `e` is what a query gives, as `try db.sql { ... }` or a `let` that holds that is, which lowering made a call of a `__sql_` function.
+// Whether `e` is what a query gives, as `try db.sql { ... }` or a `let` that holds that is, which lowering made a call of a `$sql_` function.
 @(private = "file")
 is_query_value :: proc(e: ^Expr) -> bool {
 	if e == nil do return false

@@ -31,13 +31,13 @@ import std/collections { Map, Set, MutMap, MutSet }
 
 // A piece of HTML, from markup written here with a `${...}` for each value. It must be whole elements, so it parses the same wherever it's put. A string not
 // written here is all text, and comes out escaped.
-pub fn fragment(html: __HtmlTemplate): Html { return __safeHtml(html.text()) }
+pub fn fragment(html: $HtmlTemplate): Html { return $safeHtml(html.text()) }
 
 // Text that's HTML already, put in as it is, anywhere. Whatever made it must have escaped outside input, so this is the one place to look when that goes wrong.
-pub fn raw(html: string): Html { return __safeHtml(html) }
+pub fn raw(html: string): Html { return $safeHtml(html) }
 
 // Escapes text for use between tags or in a quoted attribute, for markup built by hand: `&`, `<`, `>`, `"` and `'` become their entities.
-pub fn escape(text: string): string { return __htmlEscape(text) }
+pub fn escape(text: string): string { return $htmlEscape(text) }
 
 // A `<script type="application/json">` with `value` in it as JSON, for a page's own script to read with `JSON.parse(document.getElementById(id).textContent)`,
 // as a page sent with the first data it shows does. JSON there isn't read as HTML, so escaping it for HTML would be wrong, and a `${...}` inside `<script>` doesn't
@@ -45,7 +45,7 @@ pub fn escape(text: string): string { return __htmlEscape(text) }
 // can't end the script or change how it's read. U+2028 and U+2029 are written the same way, for an older reader that takes them as line breaks.
 pub fn jsonScript<T: Marshal>(id: string, value: T): Html {
   let text = json.encode(value).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026").replace("\u{2028}", "\\u2028").replace("\u{2029}", "\\u2029")
-  return __safeHtml("<script type=\"application/json\" id=\"${__htmlEscape(id)}\">${text}</script>")
+  return $safeHtml("<script type=\"application/json\" id=\"${$htmlEscape(id)}\">${text}</script>")
 }
 
 pub type Attribute = { name: string, value: string } // `name="value"` on an element, with its character references decoded: `&amp;` is `&`
@@ -136,7 +136,7 @@ pub let COMMENTS: Allowed = allow(["b", "i", "em", "strong", "a[href]", "p", "br
 pub fn sanitize(markup: string, allowed: Allowed = COMMENTS): Html {
   let p = parser(markup, 256, fragment: true)
   p.run()
-  return __safeHtml(p.cleaned(allowed))
+  return $safeHtml(p.cleaned(allowed))
 }
 
 // An attribute's value by name, or `None` if it isn't there.
@@ -2745,7 +2745,7 @@ fn Parser.cleaned(self, allowed: Allowed): string {
   self.walk(root, n => {
     let kind = self.kinds[n]
     if kind == TEXT_NODE {
-      out.push(__htmlEscape(self.names[n]))
+      out.push($htmlEscape(self.names[n]))
       return false
     }
     if kind != ELEMENT_NODE || self.spaces[n] != IN_HTML || dropsAll(self.ids[n]) { return false }
@@ -2756,7 +2756,7 @@ fn Parser.cleaned(self, allowed: Allowed): string {
       if a.name.startsWith("on") || !(names.has(a.name) || allowed.everywhere.has(a.name)) { continue }
       if a.name == "srcset" && !safeSrcset(a.value, allowed.dataImages) { continue }
       if isUrlAttribute(a.name) && !safeUrl(a.value, allowed.dataImages) { continue }
-      out.push(" ${a.name}=\"${__htmlEscape(a.value)}\"")
+      out.push(" ${a.name}=\"${$htmlEscape(a.value)}\"")
     }
     out.push(">")
     let first = self.firsts[n]

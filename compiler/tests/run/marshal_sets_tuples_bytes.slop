@@ -34,7 +34,7 @@ let JOBS: queue.Kind<(Set<string>, Bytes)> = queue.Kind { name: "shapes" }
 
 fn same<T: Marshal>(what: string, value: T) {
   let direct = json.encode(value)
-  let tree = json.__encode(__marshal(value))
+  let tree = json.$encode($marshal(value))
   if direct != tree { print("${what} differs:\n direct ${direct}\n tree   ${tree}") } else { print("${what}: ${direct}") }
 }
 

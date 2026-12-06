@@ -72,7 +72,7 @@ fn Writer.set(self, at: int, value: int, big: bool) {
   sl_binary_set(self.buffer, at, value, 4, big)
 }
 
-pub fn Writer.bytes(self, data: Bytes) { sl_binary_bytes(self.buffer, __unchecked(data)) } // as they are
+pub fn Writer.bytes(self, data: Bytes) { sl_binary_bytes(self.buffer, $unchecked(data)) } // as they are
 pub fn Writer.text(self, text: string) { sl_binary_bytes(self.buffer, text) } // as UTF-8, with no length before it
 
 pub fn Writer.f32be(self, value: float) { self.u32be(value.bits32()) } // 4 bytes of IEEE 754 binary32, most significant first, rounded as `bits32` does
@@ -112,7 +112,7 @@ fn bytes(count: int): string { return if count == 1 { "1 byte" } else { "${count
 
 fn Reader.number(self, size: int, what: string, big: bool): Result<int> {
   if self.remaining() < size { return Err(self.short(bytes(size), " for ${what}")) }
-  let value = sl_binary_number(__unchecked(self.data), self.at, size, big)
+  let value = sl_binary_number($unchecked(self.data), self.at, size, big)
   self.at += size
   return Ok(value)
 }
@@ -148,7 +148,7 @@ pub fn Reader.uvarint(self): Result<int> { return self.varying(zigzag: false) }
 pub fn Reader.varint(self): Result<int> { return self.varying(zigzag: true) } // a zig-zag varint, as `Writer.varint` writes it, with the same errors
 
 fn Reader.varying(self, zigzag: bool): Result<int> {
-  let data = __unchecked(self.data)
+  let data = $unchecked(self.data)
   let size = sl_binary_varint_size(data, self.at)
   if size == 0 { return Err(self.short(if self.remaining() == 0 { "1 byte" } else { "more than ${bytes(self.remaining())}" }, " for a varint")) }
   if size == -1 { return Err(Error("the varint at offset ${self.at} goes on past 10 bytes")) }
@@ -169,10 +169,10 @@ pub fn Reader.take(self, count: int): Result<Bytes> {
 
 // CRC-32 of `data`, as zip, gzip, PNG and Ethernet have it: `crc32("123456789".toBytes())` is 0xCBF43926. For data that comes in pieces, `continuing` is what the
 // pieces before came to: `sum = binary.crc32(piece, continuing: sum)`.
-pub fn crc32(data: Bytes, continuing: int = 0): int { return sl_binary_crc(__unchecked(data), continuing, castagnoli: false) }
+pub fn crc32(data: Bytes, continuing: int = 0): int { return sl_binary_crc($unchecked(data), continuing, castagnoli: false) }
 
 // CRC-32C, Castagnoli's, as Kafka, iSCSI and ext4 have it: 0xE3069283 for the same nine digits. `continuing` is as for `crc32`.
-pub fn crc32c(data: Bytes, continuing: int = 0): int { return sl_binary_crc(__unchecked(data), continuing, castagnoli: true) }
+pub fn crc32c(data: Bytes, continuing: int = 0): int { return sl_binary_crc($unchecked(data), continuing, castagnoli: true) }
 
 // Adler-32, as zlib has it: 0x091E01DE for the same nine digits. It starts at 1, not 0, and `continuing` is what the pieces before came to.
-pub fn adler32(data: Bytes, continuing: int = 1): int { return sl_binary_adler(__unchecked(data), continuing) }
+pub fn adler32(data: Bytes, continuing: int = 1): int { return sl_binary_adler($unchecked(data), continuing) }

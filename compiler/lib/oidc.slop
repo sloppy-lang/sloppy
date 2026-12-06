@@ -107,13 +107,13 @@ fn discovery(why: string): Failure { return Failure.Discovery { why } }
 // tokens say in `iss`. It's rejected unless the document has the same, and unless the issuer and every endpoint a secret or a browser is sent to have TLS. `client`
 // makes every request to the provider from then on, with `tls: fetch.systemCerts()` for `https://`.
 pub fn discover(client: fetch.Client, issuer: string): Result<Provider, Failure> {
-  if !jwt.__canTrust(issuer) { return Err(discovery("the issuer has to be `https://`, or `http://127.0.0.1:` to try it out, as it says whose keys to believe")) }
+  if !jwt.$canTrust(issuer) { return Err(discovery("the issuer has to be `https://`, or `http://127.0.0.1:` to try it out, as it says whose keys to believe")) }
   let asking = client with { maxBody: if client.maxBody < MAX_ANSWER { client.maxBody } else { MAX_ANSWER } }
   let found = asking.get("${issuer.stripSuffix("/") ?? issuer}/.well-known/openid-configuration") else why { return Err(discovery("asking the issuer what it has: ${why}")) }
   if !found.ok() { return Err(discovery("asking the issuer what it has: it said ${found.status}")) }
   let said = found.json<Discovered>(format: SNAKE) else why { return Err(discovery("what the issuer has: ${why}")) }
   let endpoints = [said.authorizationEndpoint, said.tokenEndpoint].concat(if let end = said.endSessionEndpoint { [end] } else { [] })
-  if said.issuer != issuer || !endpoints.all(jwt.__canTrust) {
+  if said.issuer != issuer || !endpoints.all(jwt.$canTrust) {
     return Err(discovery("the issuer's discovery document says it's `${shown(said.issuer)}`, with its tokens at `${shown(said.tokenEndpoint)}`, and that or another endpoint can't be relied on"))
   }
   let keys = jwt.remoteKeys(asking, said.jwksUri) else why { return Err(discovery("the issuer's keys: ${why}")) }

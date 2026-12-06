@@ -136,7 +136,7 @@ pub fn Child.read(self): Bytes? { // what it's written since the last read, wait
 pub fn Child.write(self, data: string | Bytes): bool { // to its stdin, waiting while the pipe is full; false if it's stopped reading
   return sl_process_write(self.proc, match data {
     text: string => text
-    bytes: Bytes => __unchecked(bytes)
+    bytes: Bytes => $unchecked(bytes)
   })
 }
 
@@ -234,7 +234,7 @@ pub fn onSignal(signal: Signal, handler: fn()) {
   if signal is .Kill || signal is .Stop || signal is .Cont { panic("`onSignal` takes `.Hup`, `.Usr1` and `.Usr2`: SIGKILL and SIGSTOP can't be caught, and SIGCONT needs no handler") }
   let slot = sl_process_listen(signal.code())
   if slot < 0 { panic("`onSignal` has 64 handlers already, which is as many as it keeps") }
-  __background(() => {
+  $background(() => {
     defer sl_process_unlisten(slot)
     while sl_process_signal_wait(slot) { handler() }
   })

@@ -98,13 +98,13 @@ fn Result.mapErr<F>(self, f: mutable fn(E): F): Result<T, F> { // applies `f` to
 // In lower case, by Unicode's full mappings, so the text can get longer, and a capital sigma that ends a word becomes `ς`. The same in every language:
 // Turkish and Lithuanian rules, such as dotted and dotless i, aren't applied. `ascii:` is for a name a protocol or format says is ASCII and
 // case-insensitive, such as an HTTP header: only `A` to `Z` changes, so the length can't change, where `lower` itself can make the text longer.
-fn string.lower(self, ascii: bool = false): string { return if ascii { self.__asciiLower() } else { self.__unicodeLower() } }
+fn string.lower(self, ascii: bool = false): string { return if ascii { self.$asciiLower() } else { self.$unicodeLower() } }
 // In upper case, by Unicode's full mappings, so `"ß".upper()` is `"SS"`. The same in every language, as `lower` is. `ascii:` is as `lower` takes it.
-fn string.upper(self, ascii: bool = false): string { return if ascii { self.__asciiUpper() } else { self.__unicodeUpper() } }
-fn string.__asciiLower(self): string
-fn string.__asciiUpper(self): string
-fn string.__unicodeLower(self): string
-fn string.__unicodeUpper(self): string
+fn string.upper(self, ascii: bool = false): string { return if ascii { self.$asciiUpper() } else { self.$unicodeUpper() } }
+fn string.$asciiLower(self): string
+fn string.$asciiUpper(self): string
+fn string.$unicodeLower(self): string
+fn string.$unicodeUpper(self): string
 // Case folded, by Unicode's full folding, for comparing without case: `"Straße"` and `"STRASSE"` fold the same. Not for showing, and not by any one language's rules.
 fn string.caseFold(self): string
 fn string.equalsIgnoringCase(self, other: string): bool // whether both case fold the same, without making either
@@ -115,9 +115,9 @@ fn string.isEmpty(self): bool { return self.length == 0 } // whether its length 
 fn string.isDigits(self): bool { return !self.isEmpty() && self.chars().all(c => c.isAsciiDigit()) } // at least one character, and all of them `0` to `9`
 // Without Unicode whitespace (White_Space) at either end, such as a no-break space. `ascii:` takes off only the ASCII whitespace — space, tab, line
 // feed, vertical tab, form feed and carriage return — as a protocol or format counts only those, so a no-break space survives at the ends.
-fn string.trim(self, ascii: bool = false): string { return if ascii { self.__asciiTrim() } else { self.__unicodeTrim() } }
-fn string.__asciiTrim(self): string
-fn string.__unicodeTrim(self): string
+fn string.trim(self, ascii: bool = false): string { return if ascii { self.$asciiTrim() } else { self.$unicodeTrim() } }
+fn string.$asciiTrim(self): string
+fn string.$unicodeTrim(self): string
 fn string.split(self, sep: string): List<string> // keeps empty items, and an empty `sep` gives the characters
 fn string.startsWith(self, part: string): bool // byte for byte, so case-sensitive; an empty `part` always matches
 fn string.endsWith(self, part: string): bool // byte for byte, so case-sensitive; an empty `part` always matches
@@ -137,14 +137,14 @@ fn string.graphemes(self, from: int = 0): Graphemes {
 }
 // In one of Unicode's normal forms, so text that looks the same is the same bytes: `.NFC` for storing and comparing, `.NFKC` to also make `ﬁ` `fi` and `²` `2`.
 fn string.normalize(self, form: NormalForm): string {
-  return self.__normalize(match form {
+  return self.$normalize(match form {
     .NFC => 0
     .NFD => 1
     .NFKC => 2
     .NFKD => 3
   })
 }
-fn string.__normalize(self, form: int): string
+fn string.$normalize(self, form: int): string
 type NormalForm = | NFC | NFD | NFKC | NFKD // composed, decomposed, and each with compatibility characters replaced
 fn string.slice(self, from: int, to: int? = None): string // by byte offsets, to the end by default; panics in the middle of a character
 // The longest start of it that's at most `at` bytes and ends where a character starts, so it never panics: `"blåbær".cut(3)` is `"bl"`, where `slice(0, to: 3)`
@@ -160,12 +160,12 @@ fn string.cut(self, at: int): string {
 fn string.toInt(self, radix: int = 10): int?
 fn string.toFloat(self): float? // the same, in decimal only, and `nan`, `inf` and `-inf` as `toString` writes them; too small for a float is `0.0`
 // What a build sends of a written-out value, to ask its rule: see `rule_run_source` in the compiler.
-fn __ruleInt(text: string): int {
+fn $ruleInt(text: string): int {
   let n = text.toInt() else { panic("the compiler sent `${text}` as a whole number") }
   return n
 }
 // What a rule gave, for the build that asked: nothing if it holds, and otherwise `0`, or `1` and what the rule said is wrong, on one line.
-fn __ruleSaid<A>(answer: A): string {
+fn $ruleSaid<A>(answer: A): string {
   return match type A {
     bool => if answer { "" } else { "0" }
     Option => match answer {
@@ -176,22 +176,22 @@ fn __ruleSaid<A>(answer: A): string {
   }
 }
 // A part of a value that isn't sent as it is: read as its type is from JSON, or `None` for a type that can't be.
-fn __ruleJson<T>(text: string): T? {
+fn $ruleJson<T>(text: string): T? {
   return match type T {
-    Marshal => __decodeJson<T>(text)
+    Marshal => $decodeJson<T>(text)
     _ => None
   }
 }
 // What an `inline for` goes over, for the build that asked: `1` and the list as Sloppy source, on one line.
-fn __ctSaid<T>(items: List<T>): string {
+fn $ctSaid<T>(items: List<T>): string {
   let parts = MutList.empty<string>()
-  for item in items { parts.push(__source(item)) }
+  for item in items { parts.push($source(item)) }
   return "1[${parts.join(", ")}]".replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r")
 }
 
 // A value as source that makes it again, typed by where it goes: a record is `.{ a: 1 }` and a variant `.Name`, as only the compiler
 // knows what their types are called where this is read. Not everything can be written: a function can't, or a type of one value.
-fn __source<T>(x: T): string {
+fn $source<T>(x: T): string {
   match type T {
     string => {
       let inside = x.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\t", "\\t").replace("\r", "\\r").replace("$", "\\$")
@@ -203,18 +203,18 @@ fn __source<T>(x: T): string {
     Option => {
       return match x {
         None => "None"
-        Some(inner) => __source(inner)
+        Some(inner) => $source(inner)
       }
     }
     List => {
       let parts = MutList.empty<string>()
-      for item in x { parts.push(__source(item)) }
+      for item in x { parts.push($source(item)) }
       return "[${parts.join(", ")}]"
     }
-    record => { return ".${__sourceFields(x)}" }
+    record => { return ".${$sourceFields(x)}" }
     union => {
       inline for v in variantsOf<T>() {
-        if let found = v.of(x) { return ".${v.name}${__sourceHeld(found)}" }
+        if let found = v.of(x) { return ".${v.name}${$sourceHeld(found)}" }
       }
       panic("a value of no variant")
     }
@@ -222,24 +222,24 @@ fn __source<T>(x: T): string {
   }
 }
 
-fn __sourceFields<T>(x: T): string {
+fn $sourceFields<T>(x: T): string {
   let parts = MutList.empty<string>()
-  inline for f in fieldsOf<T>() { parts.push("${f.name}: ${__source(f.get(x))}") }
+  inline for f in fieldsOf<T>() { parts.push("${f.name}: ${$source(f.get(x))}") }
   return "{ ${parts.join(", ")} }"
 }
 
 // What a variant holds: nothing, values by position, or fields.
-fn __sourceHeld<V>(x: V): string {
+fn $sourceHeld<V>(x: V): string {
   if fieldsOf<V>().length == 0 { return "" }
   let parts = MutList.empty<string>()
   var named = true
   inline for f in fieldsOf<V>() {
     if f.name == "0" { named = false }
-    parts.push(if named { "${f.name}: ${__source(f.get(x))}" } else { __source(f.get(x)) })
+    parts.push(if named { "${f.name}: ${$source(f.get(x))}" } else { $source(f.get(x)) })
   }
   return if named { " { ${parts.join(", ")} }" } else { "(${parts.join(", ")})" }
 }
-fn __ruleFloat(text: string): float {
+fn $ruleFloat(text: string): float {
   let n = text.toFloat() else { panic("the compiler sent `${text}` as a number") }
   return n
 }
@@ -275,9 +275,9 @@ fn string.repeat(self, count: int): string {
 // radix outside 2 to 36 panics.
 fn int.toString(self, radix: int = 10): string {
   if radix == 10 { return "${self}" }
-  return __intRadix(self, radix)
+  return $intRadix(self, radix)
 }
-fn __intRadix(value: int, radix: int): string
+fn $intRadix(value: int, radix: int): string
 // The shortest digits that `toFloat` reads back exactly, and a whole number keeps its `.0`. NaN and the infinities are `nan`, `inf` and `-inf`,
 // which `toFloat` reads back too.
 fn float.toString(self): string { return "${self}" }
@@ -310,7 +310,7 @@ fn Range.isEmpty(self): bool { return self.to < self.from || self.to == self.fro
 type List<T> = { length: int } // never changes; `add` and the rest return a new list
 fn List.empty(): List<T> // an empty list, like `[]`; `List.empty<int>()` gives the item type where nothing else does
 fn List.get(self, index: int): T? // `None` out of range, where `xs[i]` panics
-fn List.__item(self, index: int): T { return self[index] }
+fn List.$item(self, index: int): T { return self[index] }
 fn List.add(self, item: T): List<T> // a new list with `item` at the end
 fn List.sortedBy<K: Ord>(self, key: mutable fn(T): K): List<T> // stable, calling `key` once per item; the key needs an order
 fn List.toMut(self): MutList<T> // a copy that can be changed
@@ -355,23 +355,23 @@ fn List.map<U>(self, f: mutable fn(T): U): List<U> { // a new list of what `f` r
 // For waiting on sockets at once, `s.spawn` is cheaper: a core only earns its keep on work that uses it.
 fn List.parallelMap<U>(self, f: fn(T): U, limit: int? = None): List<U> {
   if let most = limit {
-    if most < 1 { __panicAtCaller("the `limit` of `parallelMap` has to be at least 1") }
+    if most < 1 { $panicAtCaller("the `limit` of `parallelMap` has to be at least 1") }
   }
   let out: MutList<U?> = MutList.empty()
   for _ in self { out.push(None) }
   // Erased so that a `T` or `U` that can't cross is reported once, about the call, not again about this closure. Each slot is written by one thread, and nothing reads them until
   // all have finished.
-  let slots = __as<List<U?>, __Erased>(out.freeze())
-  let items = __as<List<T>, __Erased>(self)
-  __parallelFor(self.length, limit ?? 0, (from, to) => {
-    let given = __as<__Erased, List<T>>(items)
-    let made = __as<__Erased, MutList<U?>>(slots)
+  let slots = $as<List<U?>, $Erased>(out.freeze())
+  let items = $as<List<T>, $Erased>(self)
+  $parallelFor(self.length, limit ?? 0, (from, to) => {
+    let given = $as<$Erased, List<T>>(items)
+    let made = $as<$Erased, MutList<U?>>(slots)
     for i in from..to { made.set(i, Some(f(given[i]))) }
   })
-  return __as<__Erased, List<U?>>(slots).map(slot => slot.expect("every item was worked out"))
+  return $as<$Erased, List<U?>>(slots).map(slot => slot.expect("every item was worked out"))
 }
-fn __parallelFor(count: int, limit: int, body: fn(int, int))
-fn __notOnOtherCore(why: string) // panics saying `why`, if this is a task on another core
+fn $parallelFor(count: int, limit: int, body: fn(int, int))
+fn $notOnOtherCore(why: string) // panics saying `why`, if this is a task on another core
 
 fn List.filter(self, keep: mutable fn(T): bool): List<T> { // a new list of the items `keep` says yes to, in order
   let out = MutList.empty()
@@ -399,7 +399,7 @@ mutable type MutList<T> = { length: int }
 fn MutList.empty(): MutList<T> // a new one with nothing in it
 fn MutList.push(self, item: T) // at the end
 fn MutList.get(self, index: int): T? // `None` out of range, where `xs[i]` panics
-fn MutList.__item(self, index: int): T { return self[index] }
+fn MutList.$item(self, index: int): T { return self[index] }
 fn MutList.first(self): T? { return self.get(0) } // `None` if empty
 fn MutList.last(self): T? { return self.get(self.length - 1) } // `None` if empty
 fn MutList.isEmpty(self): bool { return self.length == 0 } // whether nothing's in it
@@ -447,7 +447,7 @@ fn Set.add(self, item: T): Set<T> // a new set with `item`
 
 fn print(text: string) // writes the text and a line break to stdout
 fn panic(why: string): never // unwinds and exits with code 101, unless `catchPanic` stops it
-fn __embed(path: string, hash: string): Bytes // a file's bytes, kept in the program by C's `#embed`, which `build.files` becomes: see embedded.odin
+fn $embed(path: string, hash: string): Bytes // a file's bytes, kept in the program by C's `#embed`, which `build.files` becomes: see embedded.odin
 
 // What `scope s { ... }` names. `spawn` takes a plain `fn`, which keeps mutable state out of other tasks.
 type Scope = {}
@@ -459,7 +459,7 @@ fn Scope.onEnd(self, f: fn())
 
 // Work running on another core, from `s.parallel`. It stays on the thread that started it, and `wait()` is an ordinary call that parks the task until there's an answer.
 // `Task.all` and `Task.allSettled` run a list of work at once, on this core.
-opaque type Task<T> = { slot: __Erased, running: __Erased }
+opaque type Task<T> = { slot: $Erased, running: $Erased }
 
 // Starts `task` on another core. The scope waits for it before ending, and cancels it if left early. Only immutable values and things made to be shared go there and come
 // back. A panic in it comes out of the scope, as any task's does. Use it for work that keeps a core busy; `s.spawn` is cheaper for waiting on things at once.
@@ -467,19 +467,19 @@ fn Scope.parallel<T>(self, task: fn(): T): Task<T> {
   let out: MutList<T?> = MutList.empty()
   out.push(None)
   // Erased as in `parallelMap`. The worker lets go of what's in the slot before saying it's done, and then nothing else holds it.
-  let slot = __as<List<T?>, __Erased>(out.freeze())
-  let running = __parallelStart(self, () => __as<__Erased, MutList<T?>>(slot).set(0, Some(task())), -1)
+  let slot = $as<List<T?>, $Erased>(out.freeze())
+  let running = $parallelStart(self, () => $as<$Erased, MutList<T?>>(slot).set(0, Some(task())), -1)
   return Task { slot, running }
 }
 
 // Waits for the task's result. Waiting again gives the same answer. Panics if the task was cancelled.
 fn Task.wait(self): T {
-  __parallelWait(self.running)
-  for held in __as<__Erased, List<T?>>(self.slot) {
+  $parallelWait(self.running)
+  for held in $as<$Erased, List<T?>>(self.slot) {
     if let value = held { return value }
   }
-  __panicAtCaller("this task was cancelled, so it has nothing to give")
-  return __as<__Erased, List<T?>>(self.slot)[0].expect("it's panicked already")
+  $panicAtCaller("this task was cancelled, so it has nothing to give")
+  return $as<$Erased, List<T?>>(self.slot)[0].expect("it's panicked already")
 }
 
 // Runs all of `work` at once and returns the answers in order, or the first `Err` to come back, which cancels the rest:
@@ -522,25 +522,25 @@ fn Task.allSettled(work: List<fn(): T>): List<T> {
   return out.freeze().map(slot => slot.expect("each task gave one"))
 }
 
-fn __parallelStart(scope: Scope, body: fn(), worker: int): __Erased
-fn __parallelWait(running: __Erased)
-fn __panicAtCaller(why: string) // for checks here that only fail when called wrongly, so the line it names is the caller's
-// The same for a library function that calls other code before it knows: it saves its caller's line first, with `__where()`, and names it with `__panicAt`.
+fn $parallelStart(scope: Scope, body: fn(), worker: int): $Erased
+fn $parallelWait(running: $Erased)
+fn $panicAtCaller(why: string) // for checks here that only fail when called wrongly, so the line it names is the caller's
+// The same for a library function that calls other code before it knows: it saves its caller's line first, with `$where()`, and names it with `$panicAt`.
 // The function called must be listed in `builtin_panics` in codegen.odin.
-fn __where(): int
+fn $where(): int
 // Whether this is the program a build asks rules of, and not the program itself: for a rule about what's there as the program is built, such as a
 // file's contents, which a program that's running reads for itself and answers for with a `Result`.
-fn __askedInABuild(): bool
-fn __panicAt(at: int, why: string): never
+fn $askedInABuild(): bool
+fn $panicAt(at: int, why: string): never
 
 // A bounded queue between tasks. `send` on a closed channel drops the item, and `recv` is `None` once it's closed and empty.
 type Channel<T> = {}
 fn Channel.bounded(capacity: int): Channel<T> // holds `capacity` items, at least 1, and panics for less; `send` waits while it's full
 fn Channel.send(self, item: T) { // waits while the channel is full; the item is dropped if it's closed
-  if __isShared(self) { __markShared(() => { let _ = item }) }
-  self.__send(item)
+  if $isShared(self) { $markShared(() => { let _ = item }) }
+  self.$send(item)
 }
-fn Channel.__send(self, item: T)
+fn Channel.$send(self, item: T)
 fn Channel.recv(self): T? // waits for an item; `None` once it's closed and empty
 fn Channel.close(self) // no more sends; what's queued can still be received
 
@@ -550,10 +550,10 @@ fn Channel.close(self) // no more sends; what's queued can still be received
 // settings file. `parse` reads both. The `total` methods that give a `float` are exact for whole numbers only up to 2^53.
 opaque type Duration(int): Marshal<string>
 
-fn __marshalDuration(value: Duration): __Wire { return __Wire.Text(value.toString().replace("PT", "").lower(ascii: true)) } // as `1h1m5.5s`, which `parse` reads
-fn __unmarshalDuration(wire: __Wire, d: __Decoding): Duration? {
-  let raw = __unmarshal<string>(wire, d) else { return None }
-  return __passed(Duration.parse(raw), d)
+fn $marshalDuration(value: Duration): $Wire { return $Wire.Text(value.toString().replace("PT", "").lower(ascii: true)) } // as `1h1m5.5s`, which `parse` reads
+fn $unmarshalDuration(wire: $Wire, d: $Decoding): Duration? {
+  let raw = $unmarshal<string>(wire, d) else { return None }
+  return $passed(Duration.parse(raw), d)
 }
 // `shape.of<Duration>()` is text, as that's how one is on the wire.
 
@@ -566,11 +566,11 @@ fn Duration.parse(given: string): Result<Duration, Error> {
   if at == text.length { return Err(bad) }
   var total = 0
   while at < text.length {
-    let wholeEnd = __digitsFrom(text, at)
+    let wholeEnd = $digitsFrom(text, at)
     if wholeEnd == at || wholeEnd - at > 18 { return Err(bad) }
     var fractionEnd = wholeEnd
     if wholeEnd < text.length && text.byteAt(wholeEnd) == 0x2E {
-      fractionEnd = __digitsFrom(text, wholeEnd + 1)
+      fractionEnd = $digitsFrom(text, wholeEnd + 1)
       if fractionEnd == wholeEnd + 1 { return Err(bad) }
     }
     var unitEnd = fractionEnd
@@ -644,7 +644,7 @@ fn Duration.toString(self): string {
   let hourText = if hours > 0 { "${hours}H" } else { "" }
   let minuteText = if minutes > 0 { "${minutes}M" } else { "" }
   let showSeconds = seconds > 0 || nanos > 0 || (hours == 0 && minutes == 0)
-  let secondText = if showSeconds { "${seconds}${__fractionText(nanos)}S" } else { "" }
+  let secondText = if showSeconds { "${seconds}${$fractionText(nanos)}S" } else { "" }
   return "${sign}PT${hourText}${minuteText}${secondText}"
 }
 
@@ -654,12 +654,12 @@ fn Duration.toShortString(self): string {
   if self.value < 0 { return "-${self.negated().toShortString()}" }
   let n = self.value
   if n < 1000 { return "${n}ns" }
-  if n < 1000000 { return "${n / 1000}${__fractionText(n % 1000 * 1000000)}us" }
-  return "${n / 1000000}${__fractionText(n % 1000000 * 1000)}ms"
+  if n < 1000000 { return "${n / 1000}${$fractionText(n % 1000 * 1000000)}us" }
+  return "${n / 1000000}${$fractionText(n % 1000000 * 1000)}ms"
 }
 
 // For a message a person reads, where `toString` is ISO 8601 for the wire: `20 ms`, `1.5 s`, `1 h 30 min`, and under a millisecond `1.5 µs` or `40 ns`.
-fn Duration.__inWords(self): string {
+fn Duration.$inWords(self): string {
   // Split before the sign comes off, as the lowest duration has no positive one.
   let sign = if self.value < 0 { "-" } else { "" }
   let whole = (self.value / 1000000000).abs()
@@ -667,11 +667,11 @@ fn Duration.__inWords(self): string {
   if whole == 0 {
     if nanos == 0 { return "0 s" }
     if nanos < 1000 { return "${sign}${nanos} ns" }
-    if nanos < 1000000 { return "${sign}${nanos / 1000}${__fractionText(nanos % 1000 * 1000000)} µs" }
-    return "${sign}${nanos / 1000000}${__fractionText(nanos % 1000000 * 1000)} ms"
+    if nanos < 1000000 { return "${sign}${nanos / 1000}${$fractionText(nanos % 1000 * 1000000)} µs" }
+    return "${sign}${nanos / 1000000}${$fractionText(nanos % 1000000 * 1000)} ms"
   }
   let parts = [(whole / 3600, "h"), (whole % 3600 / 60, "min")].filter(part => part[0] > 0).map(part => "${part[0]} ${part[1]}")
-  let seconds = if whole % 60 > 0 || nanos > 0 { ["${whole % 60}${__fractionText(nanos)} s"] } else { [] }
+  let seconds = if whole % 60 > 0 || nanos > 0 { ["${whole % 60}${$fractionText(nanos)} s"] } else { [] }
   return "${sign}${parts.concat(seconds).join(" ")}"
 }
 
@@ -679,7 +679,7 @@ fn Duration.__inWords(self): string {
 // `Duration.millis(1567).round(Duration.millis(100))` is 1.6 seconds. Panics unless `unit` is positive.
 fn Duration.round(self, unit: Duration, rounding: RoundingMode = .HalfExpand): Duration {
   if unit.value <= 0 { panic("a duration can only be rounded to a unit longer than nothing, not ${unit.toShortString()}") }
-  return Duration(__roundTo(self.value, unit.value, rounding))
+  return Duration($roundTo(self.value, unit.value, rounding))
 }
 
 // Which way `round` goes between two whole units, with Temporal's names. Times of day and moments round as if positive, so for
@@ -695,7 +695,7 @@ type RoundingMode =
   | HalfTrunc // exactly half goes towards zero
   | HalfEven // exactly half goes to the even one, as banks round
 
-fn __roundTo(n: int, unit: int, rounding: RoundingMode): int {
+fn $roundTo(n: int, unit: int, rounding: RoundingMode): int {
   let rest = if n % unit < 0 { n % unit + unit } else { n % unit }
   if rest == 0 { return n }
   let down = n - rest
@@ -714,7 +714,7 @@ fn __roundTo(n: int, unit: int, rounding: RoundingMode): int {
   return if up { down + unit } else { down }
 }
 
-fn __fractionText(nanos: int): string {
+fn $fractionText(nanos: int): string {
   if nanos == 0 { return "" }
   var digits = nanos
   var width = 9
@@ -726,7 +726,7 @@ fn __fractionText(nanos: int): string {
 }
 
 // In whole milliseconds, rounded up, for waits: less than a millisecond doesn't become no wait at all.
-fn Duration.__millisUp(self): int { return if self.value % 1000000 > 0 { self.value / 1000000 + 1 } else { self.value / 1000000 } }
+fn Duration.$millisUp(self): int { return if self.value % 1000000 > 0 { self.value / 1000000 + 1 } else { self.value / 1000000 } }
 
 fn sleep(time: Duration) // parks this task for that long while others run
 fn yield() // lets other tasks run first
@@ -760,22 +760,22 @@ fn fs.writeText(path: string, text: string, atomic: bool = false): Result<void, 
 
 fn fs.create(path: string, text: string): Result<void, Error> // makes a new file with that text; an `Err` if anything is already at `path`, even something made a moment ago
 fn fs.list(path: string): Result<List<string>, Error> // sorted, without `.` and `..`
-fn fs.__entries(path: string): Result<List<string>, Error> // the same, with `/` after each directory's name, without a separate check for each
+fn fs.$entries(path: string): Result<List<string>, Error> // the same, with `/` after each directory's name, without a separate check for each
 
 // Every file under a directory, at any depth, each starting with `path`, in the same order every time. Links are listed, not followed, so loops
 // are fine. `enter` is asked about each directory below; one it rejects is skipped with everything in it, as in `dir => !dir.endsWith("/.git")`.
 fn fs.walk(path: string, enter: mutable fn(string): bool = _ => true): Result<List<string>, Error> {
   let files: MutList<string> = MutList.empty()
-  try __walk(path, enter, files)
+  try $walk(path, enter, files)
   return Ok(files.freeze())
 }
 
-fn __walk(dir: string, enter: mutable fn(string): bool, files: MutList<string>): Result<void, Error> {
+fn $walk(dir: string, enter: mutable fn(string): bool, files: MutList<string>): Result<void, Error> {
   let start = if dir.endsWith("/") { dir } else { "${dir}/" }
-  for entry in try fs.__entries(dir) {
+  for entry in try fs.$entries(dir) {
     if let name = entry.stripSuffix("/") {
       let sub = "${start}${name}"
-      if enter(sub) { try __walk(sub, enter, files) }
+      if enter(sub) { try $walk(sub, enter, files) }
     } else {
       files.push("${start}${entry}")
     }
@@ -796,48 +796,48 @@ fn __walk(dir: string, enter: mutable fn(string): bool, files: MutList<string>):
 // without a wildcard names one.
 fn fs.glob(pattern: string): Result<List<string>, Error> {
   let found: MutSet<string> = MutSet.empty()
-  for each in __globBraces(pattern) {
+  for each in $globBraces(pattern) {
     let dirs = each.endsWith("/") && each.length > 1
     let start = if each.startsWith("/") { "/" } else { "" }
     let parts = each.split("/").filter(part => part != "")
-    try __globFrom(start, parts, 0, dirs, found)
+    try $globFrom(start, parts, 0, dirs, found)
   }
   return Ok(found.toList().sorted())
 }
 
 // Matches `parts[i]` and the rest under `dir`, which is a directory, or "" for the current one.
-fn __globFrom(dir: string, parts: List<string>, i: int, dirs: bool, found: MutSet<string>): Result<void, Error> {
+fn $globFrom(dir: string, parts: List<string>, i: int, dirs: bool, found: MutSet<string>): Result<void, Error> {
   if i == parts.length {
     if dir != "" { found.add(if dirs && !dir.endsWith("/") { "${dir}/" } else { dir }) }
     return Ok()
   }
   let part = parts[i]
   let last = i + 1 == parts.length
-  if !__globWild(part) {
-    let next = __globJoin(dir, part)
+  if !$globWild(part) {
+    let next = $globJoin(dir, part)
     if last && !dirs {
       if fs.exists(next) { found.add(next) }
     } else if fs.isDir(next) {
-      try __globFrom(next, parts, i + 1, dirs, found)
+      try $globFrom(next, parts, i + 1, dirs, found)
     }
     return Ok()
   }
   let any = part == "**"
-  if any { try __globFrom(dir, parts, i + 1, dirs, found) }
-  for entry in try fs.__entries(if dir == "" { "." } else { dir }) {
+  if any { try $globFrom(dir, parts, i + 1, dirs, found) }
+  for entry in try fs.$entries(if dir == "" { "." } else { dir }) {
     let name = entry.stripSuffix("/") ?? entry
     let isDir = name.length < entry.length
-    let next = __globJoin(dir, name)
+    let next = $globJoin(dir, name)
     if any {
       if name.startsWith(".") { continue }
       if isDir {
-        try __globFrom(next, parts, i, dirs, found)
+        try $globFrom(next, parts, i, dirs, found)
       } else if last && !dirs {
         found.add(next)
       }
-    } else if __globPart(part, name) {
+    } else if $globPart(part, name) {
       if isDir {
-        try __globFrom(next, parts, i + 1, dirs, found)
+        try $globFrom(next, parts, i + 1, dirs, found)
       } else if last && !dirs {
         found.add(next)
       }
@@ -846,13 +846,13 @@ fn __globFrom(dir: string, parts: List<string>, i: int, dirs: bool, found: MutSe
   return Ok()
 }
 
-fn __globJoin(dir: string, name: string): string {
+fn $globJoin(dir: string, name: string): string {
   if dir == "" { return name }
   return if dir.endsWith("/") { "${dir}${name}" } else { "${dir}/${name}" }
 }
 
 // Whether a part of a pattern has anything but plain text in it.
-fn __globWild(part: string): bool {
+fn $globWild(part: string): bool {
   for i in 0..part.length {
     let b = part.byteAt(i)
     if b == '*' || b == '?' || b == '[' || b == '\\' { return true }
@@ -861,7 +861,7 @@ fn __globWild(part: string): bool {
 }
 
 // A pattern with each `{a,b}` written out: `{src,test}/*.{c,h}` is four. A `{` with no `,` before its `}` is plain text.
-fn __globBraces(pattern: string): List<string> {
+fn $globBraces(pattern: string): List<string> {
   var i = 0
   while i < pattern.length {
     let b = pattern.byteAt(i)
@@ -894,7 +894,7 @@ fn __globBraces(pattern: string): List<string> {
         let after = pattern.slice(at + 1)
         let all: MutList<string> = MutList.empty()
         for k in 0..(cuts.length - 1) {
-          for one in __globBraces("${before}${pattern.slice(cuts[k] + 1, to: cuts[k + 1])}${after}") { all.push(one) }
+          for one in $globBraces("${before}${pattern.slice(cuts[k] + 1, to: cuts[k + 1])}${after}") { all.push(one) }
         }
         return all.freeze()
       }
@@ -905,16 +905,16 @@ fn __globBraces(pattern: string): List<string> {
 }
 
 // Whether a whole path matches a pattern, part by part. A `/` at the start is a part that only `/` and `**` match.
-fn __globMatch(pattern: string, path: string): bool {
-  let parts = __pathParts(path)
-  for one in __globBraces(pattern) {
-    if __globParts(__pathParts(one), 0, parts, 0) { return true }
+fn $globMatch(pattern: string, path: string): bool {
+  let parts = $pathParts(path)
+  for one in $globBraces(pattern) {
+    if $globParts($pathParts(one), 0, parts, 0) { return true }
   }
   return false
 }
 
 // A path's parts, with `/` first if it starts with one, and without empty or `.` parts.
-fn __pathParts(path: string): List<string> {
+fn $pathParts(path: string): List<string> {
   let parts: MutList<string> = MutList.empty()
   if path.startsWith("/") { parts.push("/") }
   for part in path.split("/") {
@@ -923,23 +923,23 @@ fn __pathParts(path: string): List<string> {
   return parts.freeze()
 }
 
-fn __globParts(pattern: List<string>, p: int, parts: List<string>, n: int): bool {
+fn $globParts(pattern: List<string>, p: int, parts: List<string>, n: int): bool {
   if p == pattern.length { return n == parts.length }
   let part = pattern[p]
   if part == "**" {
     var k = n
     while true {
-      if __globParts(pattern, p + 1, parts, k) { return true }
+      if $globParts(pattern, p + 1, parts, k) { return true }
       if k == parts.length || parts[k].startsWith(".") { return false }
       k += 1
     }
   }
   if n == parts.length || (part == "/") != (parts[n] == "/") { return false }
-  return __globPart(part, parts[n]) && __globParts(pattern, p + 1, parts, n + 1)
+  return $globPart(part, parts[n]) && $globParts(pattern, p + 1, parts, n + 1)
 }
 
 // Whether one name matches one part of a pattern: `*`, `?`, `[...]` and `\`. A `*` that fails goes back to take one more character, so it's linear for one `*`.
-fn __globPart(pattern: string, name: string): bool {
+fn $globPart(pattern: string, name: string): bool {
   if name.startsWith(".") && !pattern.startsWith(".") && !pattern.startsWith("\\.") { return false }
   var p = 0
   var n = 0
@@ -960,9 +960,9 @@ fn __globPart(pattern: string, name: string): bool {
         continue
       }
       if b == '[' {
-        if let end = __globClassEnd(pattern, p) {
+        if let end = $globClassEnd(pattern, p) {
           let c = name.charAt(n)
-          if __globClassHas(pattern, p, end, c) {
+          if $globClassHas(pattern, p, end, c) {
             p = end
             n += c.byteLength()
             continue
@@ -991,7 +991,7 @@ fn __globPart(pattern: string, name: string): bool {
 }
 
 // Where a `[...]` that starts at `p` ends, after its `]`, or `None` if it isn't closed. A `]` straight after `[` or `[!` is one of its characters.
-fn __globClassEnd(pattern: string, p: int): int? {
+fn $globClassEnd(pattern: string, p: int): int? {
   var at = p + 1
   if at < pattern.length && (pattern.byteAt(at) == '!' || pattern.byteAt(at) == '^') { at += 1 }
   if at < pattern.length && pattern.byteAt(at) == ']' { at += 1 }
@@ -1002,7 +1002,7 @@ fn __globClassEnd(pattern: string, p: int): int? {
   return None
 }
 
-fn __globClassHas(pattern: string, p: int, end: int, c: Char): bool {
+fn $globClassHas(pattern: string, p: int, end: int, c: Char): bool {
   var at = p + 1
   let negated = pattern.byteAt(at) == '!' || pattern.byteAt(at) == '^'
   if negated { at += 1 }
@@ -1180,12 +1180,12 @@ fn string.splitOnce(self, sep: string): (string, string)? {
   return Some((self.slice(0, to: at), self.slice(at + sep.length)))
 }
 
-fn string.trimStart(self, ascii: bool = false): string { return if ascii { self.__asciiTrimStart() } else { self.__unicodeTrimStart() } } // as `trim`, at the start only
-fn string.trimEnd(self, ascii: bool = false): string { return if ascii { self.__asciiTrimEnd() } else { self.__unicodeTrimEnd() } } // as `trim`, at the end only
-fn string.__asciiTrimStart(self): string
-fn string.__asciiTrimEnd(self): string
-fn string.__unicodeTrimStart(self): string
-fn string.__unicodeTrimEnd(self): string
+fn string.trimStart(self, ascii: bool = false): string { return if ascii { self.$asciiTrimStart() } else { self.$unicodeTrimStart() } } // as `trim`, at the start only
+fn string.trimEnd(self, ascii: bool = false): string { return if ascii { self.$asciiTrimEnd() } else { self.$unicodeTrimEnd() } } // as `trim`, at the end only
+fn string.$asciiTrimStart(self): string
+fn string.$asciiTrimEnd(self): string
+fn string.$unicodeTrimStart(self): string
+fn string.$unicodeTrimEnd(self): string
 fn string.lastIndexOf(self, part: string): int? // in bytes
 
 // As `padStart`, on the other side.
@@ -1256,31 +1256,31 @@ fn fs.sync(path: string): Result<void, Error> // returns once what's been writte
 //
 //   let scratch = try fs.createTempFile(prefix: "report-")
 //   defer { let _ = fs.remove(scratch) }
-fn fs.createTempFile(prefix: string = "tmp."): Result<string, Error> { return __temp(prefix, directory: false) }
+fn fs.createTempFile(prefix: string = "tmp."): Result<string, Error> { return $temp(prefix, directory: false) }
 
 // A new, empty directory with a name no one else has, and its path, as `fs.createTempFile` makes a file. Only this user can go into it, and it stays until it's
 // removed, as with `defer { let _ = fs.removeTree(dir) }`.
-fn fs.createTempDir(prefix: string = "tmp."): Result<string, Error> { return __temp(prefix, directory: true) }
+fn fs.createTempDir(prefix: string = "tmp."): Result<string, Error> { return $temp(prefix, directory: true) }
 
-fn __temp(prefix: string, directory: bool): Result<string, Error> {
+fn $temp(prefix: string, directory: bool): Result<string, Error> {
   if prefix.contains("/") { return Err(Error("a temporary name's prefix can't have a `/` in it, and `${prefix}` does")) }
-  return fs.__makeTemp(__tempDir(), prefix, directory: directory)
+  return fs.$makeTemp($tempDir(), prefix, directory: directory)
 }
 
-fn fs.__makeTemp(within: string, prefix: string, directory: bool): Result<string, Error>
+fn fs.$makeTemp(within: string, prefix: string, directory: bool): Result<string, Error>
 
 // `$TMPDIR` without a `/` at the end, or `/tmp` if it isn't set.
-fn __tempDir(): string {
+fn $tempDir(): string {
   var dir = env.get("TMPDIR") ?? ""
   while dir.length > 1 && dir.endsWith("/") { dir = dir.slice(0, to: dir.length - 1) }
   return if dir == "" { "/tmp" } else { dir }
 }
 
 fn Channel.sendIfOpen(self, item: T): bool { // `send`, and false if it's closed, so a producer can stop
-  if __isShared(self) { __markShared(() => { let _ = item }) }
-  return self.__sendIfOpen(item)
+  if $isShared(self) { $markShared(() => { let _ = item }) }
+  return self.$sendIfOpen(item)
 }
-fn Channel.__sendIfOpen(self, item: T): bool // the send itself, once `sendIfOpen` has marked the item shared if the channel is
+fn Channel.$sendIfOpen(self, item: T): bool // the send itself, once `sendIfOpen` has marked the item shared if the channel is
 
 // Characters and bytes. A `string` is always valid UTF-8, and its positions are byte offsets. What might not be text is `Bytes`.
 
@@ -1290,23 +1290,23 @@ fn Channel.__sendIfOpen(self, item: T): bool // the send itself, once `sendIfOpe
 fn Char.code(self): int // its Unicode number, from 0 to 0x10FFFF, but never a surrogate (0xD800 to 0xDFFF)
 fn Char.fromCode(code: int): Char? // `None` if no character has that number
 fn Char.byteLength(self): int { return if self.code() < 0x80 { 1 } else if self.code() < 0x800 { 2 } else if self.code() < 0x10000 { 3 } else { 4 } } // how many bytes it takes in UTF-8, from 1 to 4
-fn Char.isDigit(self): bool { return if self.code() < 0x80 { self.isAsciiDigit() } else { self.__unicode() & 8 != 0 } } // a decimal digit in any script (Nd), such as `'٣'`
-fn Char.isUpper(self): bool { return if self.code() < 0x80 { self.isAsciiUpper() } else { self.__unicode() & 2 != 0 } } // Unicode's Uppercase
-fn Char.isLower(self): bool { return if self.code() < 0x80 { self.isAsciiLower() } else { self.__unicode() & 4 != 0 } } // Unicode's Lowercase
-fn Char.isLetter(self): bool { return if self.code() < 0x80 { self.isAsciiLetter() } else { self.__unicode() & 1 != 0 } } // a letter in any script (L), such as `'é'` or `'中'`
-fn Char.isAlphanumeric(self): bool { return if self.code() < 0x80 { self.isAsciiLetter() || self.isAsciiDigit() } else { self.__unicode() & 9 != 0 } } // `isLetter() || isDigit()`
+fn Char.isDigit(self): bool { return if self.code() < 0x80 { self.isAsciiDigit() } else { self.$unicode() & 8 != 0 } } // a decimal digit in any script (Nd), such as `'٣'`
+fn Char.isUpper(self): bool { return if self.code() < 0x80 { self.isAsciiUpper() } else { self.$unicode() & 2 != 0 } } // Unicode's Uppercase
+fn Char.isLower(self): bool { return if self.code() < 0x80 { self.isAsciiLower() } else { self.$unicode() & 4 != 0 } } // Unicode's Lowercase
+fn Char.isLetter(self): bool { return if self.code() < 0x80 { self.isAsciiLetter() } else { self.$unicode() & 1 != 0 } } // a letter in any script (L), such as `'é'` or `'中'`
+fn Char.isAlphanumeric(self): bool { return if self.code() < 0x80 { self.isAsciiLetter() || self.isAsciiDigit() } else { self.$unicode() & 9 != 0 } } // `isLetter() || isDigit()`
 fn Char.isWhitespace(self): bool // Unicode's White_Space, such as a no-break space, which `trim` takes off
-fn Char.upper(self, ascii: bool = false): Char { return if ascii || self.code() < 0x80 { self.__asciiUpper() } else { self.__unicodeCase(upper: true) } } // Unicode's simple mapping, one character to one: `'ß'` stays as it is, and `ascii:` only knows `a` to `z`, for protocols and formats
-fn Char.lower(self, ascii: bool = false): Char { return if ascii || self.code() < 0x80 { self.__asciiLower() } else { self.__unicodeCase(upper: false) } } // Unicode's simple mapping, one character to one. `ascii:` is as `upper` takes it
+fn Char.upper(self, ascii: bool = false): Char { return if ascii || self.code() < 0x80 { self.$asciiUpper() } else { self.$unicodeCase(upper: true) } } // Unicode's simple mapping, one character to one: `'ß'` stays as it is, and `ascii:` only knows `a` to `z`, for protocols and formats
+fn Char.lower(self, ascii: bool = false): Char { return if ascii || self.code() < 0x80 { self.$asciiLower() } else { self.$unicodeCase(upper: false) } } // Unicode's simple mapping, one character to one. `ascii:` is as `upper` takes it
 fn Char.isAsciiDigit(self): bool { return self >= '0' && self <= '9' } // `'0'` to `'9'`
 fn Char.isAsciiUpper(self): bool { return self >= 'A' && self <= 'Z' } // `'A'` to `'Z'`
 fn Char.isAsciiLower(self): bool { return self >= 'a' && self <= 'z' } // `'a'` to `'z'`
 fn Char.isAsciiLetter(self): bool { return self.isAsciiUpper() || self.isAsciiLower() } // `'a'` to `'z'` and `'A'` to `'Z'`
 fn Char.isAsciiWhitespace(self): bool { return self is ' ' | '\t' | '\n' | '\r' | '\u{b}' | '\u{c}' } // space, tab, line feed, vertical tab, form feed and carriage return
-fn Char.__asciiUpper(self): Char { return if self.isAsciiLower() { Char.fromCode(self.code() - 32).expect("A to Z") } else { self } } // anything but `a` to `z` stays as it is
-fn Char.__asciiLower(self): Char { return if self.isAsciiUpper() { Char.fromCode(self.code() + 32).expect("a to z") } else { self } } // anything but `A` to `Z` stays as it is
-fn Char.__unicode(self): int // Letter, Uppercase, Lowercase and Nd, as bits 1, 2, 4 and 8
-fn Char.__unicodeCase(self, upper: bool): Char
+fn Char.$asciiUpper(self): Char { return if self.isAsciiLower() { Char.fromCode(self.code() - 32).expect("A to Z") } else { self } } // anything but `a` to `z` stays as it is
+fn Char.$asciiLower(self): Char { return if self.isAsciiUpper() { Char.fromCode(self.code() + 32).expect("a to z") } else { self } } // anything but `A` to `Z` stays as it is
+fn Char.$unicode(self): int // Letter, Uppercase, Lowercase and Nd, as bits 1, 2, 4 and 8
+fn Char.$unicodeCase(self, upper: bool): Char
 
 opaque type Chars = { text: string, from: int } // what `chars()` makes, to loop over
 fn Chars.count(self): int { // walks the text, so it takes linear time
@@ -1351,7 +1351,7 @@ fn Bytes.get(self, at: int): int? { return if at >= 0 && at < self.value.length 
 fn Bytes.startsWith(self, part: Bytes): bool { return self.value.startsWith(part.value) } // whether it begins with those bytes
 fn Bytes.indexOf(self, part: Bytes, from: int = 0): int? { return self.value.indexOf(part.value, from: from) } // where those bytes first are, searching from `from`
 fn Bytes.contains(self, part: Bytes): bool { return self.indexOf(part).isSome() } // whether those bytes are in it
-fn __unchecked(bytes: Bytes): string { return bytes.value } // for handing to C, which only cares how long it is; nothing that reads it as text may see it
+fn $unchecked(bytes: Bytes): string { return bytes.value } // for handing to C, which only cares how long it is; nothing that reads it as text may see it
 fn Bytes.at(self, at: int): int // panics out of range
 fn Bytes.slice(self, from: int, to: int? = None): Bytes // to the end by default; panics out of range
 fn Bytes.toText(self): string? // `None` if it isn't valid UTF-8
@@ -1370,21 +1370,21 @@ extern "sloppy.h" checked {
 }
 fn Bytes.toHex(self): string { return sl_bytes_hex(self.value) } // two lowercase digits for each byte
 // Hex digits of either case, two for each byte. A space, a `0x` or an odd number of digits is an `Err`.
-fn Bytes.fromHex(text: string): Result<Bytes, Error> { return __unbased(text, 4, "hex") }
+fn Bytes.fromHex(text: string): Result<Bytes, Error> { return $unbased(text, 4, "hex") }
 // Base64 in RFC 4648's standard alphabet, padded with `=`, as a header, a mail or `Bytes` on the wire has it. `url: true` is its URL-safe alphabet, with `-` and
 // `_` for `+` and `/`, and `padding: false` leaves the `=` off, as a JWT and a cookie have it.
 fn Bytes.toBase64(self, url: bool = false, padding: bool = true): string { return sl_bytes_base64(self.value, url, padding) }
 // Base64 in the standard alphabet, or the URL-safe one with `url: true`, padded or not. The other alphabet, a space, a line break, padding that's partly there or a
 // last character with bits it couldn't have is an `Err`.
-fn Bytes.fromBase64(text: string, url: bool = false): Result<Bytes, Error> { return if url { __unbased(text, 7, "base64url") } else { __unbased(text, 6, "base64") } }
+fn Bytes.fromBase64(text: string, url: bool = false): Result<Bytes, Error> { return if url { $unbased(text, 7, "base64url") } else { $unbased(text, 6, "base64") } }
 // Base32 in capitals, padded with `=` to a whole group of 8, which is how an authenticator app takes a key. `padding: false` leaves the `=` off.
 fn Bytes.toBase32(self, padding: bool = true): string { return sl_bytes_base32(self.value, padding) }
 // Base32 in either case, padded or not. A character outside `A` to `Z` and `2` to `7`, a length no number of bytes has, padding that's partly there or a last
 // character with bits it couldn't have is an `Err`.
-fn Bytes.fromBase32(text: string): Result<Bytes, Error> { return __unbased(text, 5, "base32") }
+fn Bytes.fromBase32(text: string): Result<Bytes, Error> { return $unbased(text, 5, "base32") }
 
 // By its number in runtime/sloppy.c: 4 for hex, 5 for base32, 6 for base64 and 7 for base64url.
-fn __unbased(text: string, kind: int, name: string): Result<Bytes, Error> {
+fn $unbased(text: string, kind: int, name: string): Result<Bytes, Error> {
   if let bytes = sl_bytes_unbase(text, kind) { return Ok(Bytes(bytes)) }
   let fault = sl_bytes_unbase_fault(text, kind)
   let why = match fault & 7 {
@@ -1422,7 +1422,7 @@ fn stdin.readBytes(): Result<Bytes, Error> // the rest of the input
 // A string inside another value is written as its literal is, as `["a\"b\n"]`, and a cycle through something mutable ends at `<cycle>`.
 fn debug<T>(value: T): string
 
-// Marshalling, shared by every format: a type's generated `__marshal` and `__unmarshal` (see marshal_lower.odin) work on this tree, and
+// Marshalling, shared by every format: a type's generated `$marshal` and `$unmarshal` (see marshal_lower.odin) work on this tree, and
 // a format only reads text into it and writes it back out.
 
 interface Marshal<R = void> {} // what `json` can read and write; a type whose parts are is `Marshal` without saying so. `: Marshal<string>` makes it text on the wire
@@ -1431,40 +1431,40 @@ interface Marshal<R = void> {} // what `json` can read and write; a type whose p
 interface Ord {} // `<`, `>`, `<=`, `>=` and being a `sortedBy` key: numbers, strings, `Char`, tuples of those, and types with `compare(self, other): int`
 interface Arithmetic {} // `+`, `-`, `*`, `/`, `%`, `-x`, an order, and `0` as a `T`: the numbers, and a type of one value that says `: Arithmetic`, as in `type Quantity(int): Arithmetic`
 
-type __Wire =
+type $Wire =
   | Absent // a field that wasn't there, which only a lookup makes
   | Null
   | Flag(bool)
   | Number(string) // as written, so a big integer never passes through a float
   | Text(string)
-  | Items(List<__Wire>)
-  | Fields(Map<string, __Wire>)
+  | Items(List<$Wire>)
+  | Fields(Map<string, $Wire>)
 
-type __Problem = { fields: List<string>, code: string, message: string }
+type $Problem = { fields: List<string>, code: string, message: string }
 
-type __Step =
+type $Step =
   | Key(string) // as it is on the wire
   | Index(int)
   | Field(string) // a field as the program names it, as in a path made from a type; the format respells it when written out
   | Tag // what says which variant a union is
 
 // Where decoding has got to (only made into text if something's wrong there) and the problems so far. `casing` and `tag` are how a `json.Format` spells what's on the wire.
-mutable type __Decoding = { steps: MutList<__Step>, problems: MutList<__Problem>, fromText: bool, pointers: bool, casing: int = 0, tag: string = "type" }
+mutable type $Decoding = { steps: MutList<$Step>, problems: MutList<$Problem>, fromText: bool, pointers: bool, casing: int = 0, tag: string = "type" }
 
-fn __decoding(pointers: bool = false, casing: int = 0, tag: string = "type", fromText: bool = false): __Decoding { return __Decoding { steps: MutList.empty(), problems: MutList.empty(), fromText, pointers, casing, tag } }
+fn $decoding(pointers: bool = false, casing: int = 0, tag: string = "type", fromText: bool = false): $Decoding { return $Decoding { steps: MutList.empty(), problems: MutList.empty(), fromText, pointers, casing, tag } }
 
 // What a field called `name` is called on the wire.
-fn __Decoding.key(self, name: string): string { return __spell(name, self.casing) }
+fn $Decoding.key(self, name: string): string { return $spell(name, self.casing) }
 
 // Whether `name` can be respelled: a key that couldn't be a name, as `user-id`, is a view's own, and stays as it's written.
-fn __spellable(name: string): bool { return !name.isEmpty() && name.chars().all(c => c == '_' || c.isLetter() || c.isDigit()) }
+fn $spellable(name: string): bool { return !name.isEmpty() && name.chars().all(c => c == '_' || c.isLetter() || c.isDigit()) }
 
 // A name as the `format.Casing` numbered `casing` spells it: the one place where `json`, `xml`, `yaml` and `toml` respell a name. `spell` in the compiler's marshal_lower.odin
 // does the same for the keys a writer has built in, and tests/run/json_format.slop holds the two to the same answers.
-fn __spell(name: string, casing: int): string {
-  if casing == 0 || !__spellable(name) { return name }
-  if casing == 1 { return __respell(name, "_") }
-  if casing == 2 { return __respell(name, "-") }
+fn $spell(name: string, casing: int): string {
+  if casing == 0 || !$spellable(name) { return name }
+  if casing == 1 { return $respell(name, "_") }
+  if casing == 2 { return $respell(name, "-") }
   let chars = name.chars().toList()
   if casing == 3 { return "${chars[0].upper()}${name.slice(chars[0].byteLength())}" }
   var small = 0
@@ -1475,8 +1475,8 @@ fn __spell(name: string, casing: int): string {
 }
 
 // A name's words in lower case, joined by `separator`, by `Casing`'s rules: what `SnakeCase` and `KebabCase` are, and what `cli` and `config` respell a field with.
-fn __respell(name: string, separator: string): string {
-  if !__spellable(name) { return name }
+fn $respell(name: string, separator: string): string {
+  if !$spellable(name) { return name }
   let chars = name.chars().toList()
   let out = MutList.empty<string>()
   for i, c in chars {
@@ -1495,41 +1495,41 @@ fn __respell(name: string, separator: string): string {
 }
 
 // For input that only comes as text, like a path or a query, where `7` is a number if a number is wanted. The caller reads the name back out of its pointer; a client never sees one.
-fn __decodingText(): __Decoding { return __Decoding { steps: MutList.empty(), problems: MutList.empty(), fromText: true, pointers: true } }
+fn $decodingText(): $Decoding { return $Decoding { steps: MutList.empty(), problems: MutList.empty(), fromText: true, pointers: true } }
 
-fn __digitsFrom(text: string, start: int): int {
+fn $digitsFrom(text: string, start: int): int {
   var at = start
   while at < text.length && text.byteAt(at) >= 0x30 && text.byteAt(at) <= 0x39 { at += 1 }
   return at
 }
 
 // Whether `text` is a number as JSON writes it, which is what a `Number` always holds.
-fn __isNumber(text: string): bool {
+fn $isNumber(text: string): bool {
   let whole = if text.startsWith("-") { 1 } else { 0 }
-  var at = __digitsFrom(text, whole)
+  var at = $digitsFrom(text, whole)
   if at == whole || (text.byteAt(whole) == 0x30 && at > whole + 1) { return false }
   if at < text.length && text.byteAt(at) == 0x2E {
     let point = at + 1
-    at = __digitsFrom(text, point)
+    at = $digitsFrom(text, point)
     if at == point { return false }
   }
   if at < text.length && (text.byteAt(at) == 0x65 || text.byteAt(at) == 0x45) {
     var sign = at + 1
     if sign < text.length && (text.byteAt(sign) == 0x2B || text.byteAt(sign) == 0x2D) { sign += 1 }
-    at = __digitsFrom(text, sign)
+    at = $digitsFrom(text, sign)
     if at == sign { return false }
   }
   return at == text.length
 }
 
 // `wire`, with text that reads as a number, `true` or `false` turned into one when decoding text-only input, for something that wants a number or a flag.
-fn __Decoding.spelled(self, wire: __Wire): __Wire {
+fn $Decoding.spelled(self, wire: $Wire): $Wire {
   if !self.fromText { return wire }
   match wire {
-    __Wire.Text(text) => {
-      if __isNumber(text) { return __Wire.Number(text) }
-      if text == "true" { return __Wire.Flag(true) }
-      if text == "false" { return __Wire.Flag(false) }
+    $Wire.Text(text) => {
+      if $isNumber(text) { return $Wire.Number(text) }
+      if text == "true" { return $Wire.Flag(true) }
+      if text == "false" { return $Wire.Flag(false) }
     }
     _ => {}
   }
@@ -1537,28 +1537,28 @@ fn __Decoding.spelled(self, wire: __Wire): __Wire {
 }
 
 // JSON Pointer, where `~` and `/` in a key are written `~0` and `~1`.
-fn __pointerOf(steps: List<__Step>, casing: int, tag: string): string {
+fn $pointerOf(steps: List<$Step>, casing: int, tag: string): string {
   var out = ""
   for step in steps {
     match step {
-      __Step.Index(index) => { out = "${out}/${index}" }
-      _ => { out = "${out}/${__keyOf(step, casing, tag).replace("~", "~0").replace("/", "~1")}" }
+      $Step.Index(index) => { out = "${out}/${index}" }
+      _ => { out = "${out}/${$keyOf(step, casing, tag).replace("~", "~0").replace("/", "~1")}" }
     }
   }
   return out
 }
 
 // A step that's a key, as it's spelled on the wire.
-fn __keyOf(step: __Step, casing: int, tag: string): string {
+fn $keyOf(step: $Step, casing: int, tag: string): string {
   return match step {
-    __Step.Key(key) => key
-    __Step.Field(name) => __spell(name, casing)
-    __Step.Tag => tag
-    __Step.Index(index) => "${index}"
+    $Step.Key(key) => key
+    $Step.Field(name) => $spell(name, casing)
+    $Step.Tag => tag
+    $Step.Index(index) => "${index}"
   }
 }
 
-fn __isName(key: string): bool {
+fn $isName(key: string): bool {
   if key.isEmpty() { return false }
   for i in 0..key.length {
     let c = key.byteAt(i)
@@ -1570,15 +1570,15 @@ fn __isName(key: string): bool {
 
 // Where some steps lead, as JavaScript would write it: `stay.from` and `lines[2].quantity`, with a key that isn't a name as `prices["a.b"]`. Or a pointer, if asked for.
 // It's the one place that writes these, for decoding problems and `FieldPath`s alike, so the two can't disagree.
-fn __placeOf(steps: List<__Step>, pointers: bool, casing: int = 0, tag: string = "type"): string {
-  if pointers { return __pointerOf(steps, casing, tag) }
+fn $placeOf(steps: List<$Step>, pointers: bool, casing: int = 0, tag: string = "type"): string {
+  if pointers { return $pointerOf(steps, casing, tag) }
   var out = ""
   for step in steps {
     match step {
-      __Step.Index(index) => { out = "${out}[${index}]" }
+      $Step.Index(index) => { out = "${out}[${index}]" }
       _ => {
-        let key = __keyOf(step, casing, tag)
-        if !__isName(key) {
+        let key = $keyOf(step, casing, tag)
+        if !$isName(key) {
           out = "${out}[\"${key.replace("\\", "\\\\").replace("\"", "\\\"")}\"]"
         } else if out.isEmpty() {
           out = key
@@ -1591,115 +1591,115 @@ fn __placeOf(steps: List<__Step>, pointers: bool, casing: int = 0, tag: string =
   return out
 }
 
-fn __Decoding.place(self): string { return __placeOf(self.steps.freeze(), self.pointers) }
+fn $Decoding.place(self): string { return $placeOf(self.steps.freeze(), self.pointers) }
 
 // A place in a `Root`, as it is on the wire, that holds a `T`. One is written with `@`, as `@NewOrder.lines[2].productId`, or `@.lines[2].productId` where what it goes to says
 // where it starts: a step is a field, or a list's item, a tuple's part (its position written out) or a map's key in brackets, and an optional's contents are reached as if present. Each step is checked against the type
 // it's at, so renaming a field breaks a path that names the old one. `format.ProblemsIn` takes one to say where a problem is.
-type FieldPath<Root, T>: Located<Root, T> = { __steps: List<__Step> }
-fn FieldPath.__path(self): FieldPath<Root, T> { return self }
+type FieldPath<Root, T>: Located<Root, T> = { $steps: List<$Step> }
+fn FieldPath.$path(self): FieldPath<Root, T> { return self }
 
 // This path, inside something that holds its `Root` at `outer`: `@Address.city.under(@NewOrder.shipping)` is `@NewOrder.shipping.city`.
-fn FieldPath.under<Outer>(self, outer: Located<Outer, Root>): FieldPath<Outer, T> { return FieldPath { __steps: outer.__path().__steps.concat(self.__steps) } }
+fn FieldPath.under<Outer>(self, outer: Located<Outer, Root>): FieldPath<Outer, T> { return FieldPath { $steps: outer.$path().$steps.concat(self.$steps) } }
 
 // Anything that says where in a `Root` a `T` is, which a `FieldPath` does, so `@NewOrder.lines[2]` is the whole line.
-interface Located<Root, T> { fn __path(self): FieldPath<Root, T> }
+interface Located<Root, T> { fn $path(self): FieldPath<Root, T> }
 
 // A map's key as it is on the wire, as a step in a path through the map.
-fn __keyStep<K: Marshal>(key: K): __Step {
-  return match __marshal(key) {
-    __Wire.Text(text) => __Step.Key(text)
+fn $keyStep<K: Marshal>(key: K): $Step {
+  return match $marshal(key) {
+    $Wire.Text(text) => $Step.Key(text)
     _ => panic("a map's key has to be text on the wire")
   }
 }
 
 // A request can repeat a mistake any number of times, and the problems sent back shouldn't grow with it.
-fn __Decoding.problem(self, code: string, message: string) {
+fn $Decoding.problem(self, code: string, message: string) {
   if self.problems.length < 100 {
     // The whole document has no pointer, which is how a client sees a request-level problem.
     let fields = if self.steps.length == 0 { List.empty<string>() } else { [self.place()] }
-    self.problems.push(__Problem { fields, code, message })
+    self.problems.push($Problem { fields, code, message })
   }
 }
 
 // A rule's problem, reported at each of these fields of the current value, since those are what have to change.
-fn __Decoding.problemAt(self, names: List<string>, code: string, message: string) {
+fn $Decoding.problemAt(self, names: List<string>, code: string, message: string) {
   if self.problems.length >= 100 { return }
   let fields = MutList.empty<string>()
   for name in names {
-    self.steps.push(__Step.Key(self.key(name)))
+    self.steps.push($Step.Key(self.key(name)))
     fields.push(self.place())
     self.leave()
   }
-  self.problems.push(__Problem { fields: fields.freeze(), code, message })
+  self.problems.push($Problem { fields: fields.freeze(), code, message })
 }
 
-fn __Wire.describe(self): string {
+fn $Wire.describe(self): string {
   return match self {
-    __Wire.Absent => "nothing"
-    __Wire.Null => "null"
-    __Wire.Flag(_) => "true or false"
-    __Wire.Number(_) => "a number"
-    __Wire.Text(_) => "text"
-    __Wire.Items(_) => "a list"
-    __Wire.Fields(_) => "an object"
+    $Wire.Absent => "nothing"
+    $Wire.Null => "null"
+    $Wire.Flag(_) => "true or false"
+    $Wire.Number(_) => "a number"
+    $Wire.Text(_) => "text"
+    $Wire.Items(_) => "a list"
+    $Wire.Fields(_) => "an object"
   }
 }
 
-fn __Decoding.wrong(self, wire: __Wire, want: string) {
+fn $Decoding.wrong(self, wire: $Wire, want: string) {
   match wire {
-    __Wire.Absent => self.problem("missing", "this has to be there, as ${want}")
+    $Wire.Absent => self.problem("missing", "this has to be there, as ${want}")
     _ => self.problem("wrong_type", "this has to be ${want}, and it's ${wire.describe()}")
   }
 }
 
-fn __Decoding.fields(self, wire: __Wire): Map<string, __Wire>? {
+fn $Decoding.fields(self, wire: $Wire): Map<string, $Wire>? {
   match wire {
-    __Wire.Fields(fields) => { return Some(fields) }
+    $Wire.Fields(fields) => { return Some(fields) }
     _ => {}
   }
   self.wrong(wire, "an object")
   return None
 }
 
-fn __Decoding.leave(self) {
+fn $Decoding.leave(self) {
   let _ = self.steps.pop()
 }
 
-fn __oneOf(names: string): string { return "this has to be one of ${names}" }
+fn $oneOf(names: string): string { return "this has to be one of ${names}" }
 
-fn __Decoding.unknownTag(self, names: string) {
-  self.steps.push(__Step.Key(self.tag))
-  self.problem("unknown_variant", __oneOf(names))
+fn $Decoding.unknownTag(self, names: string) {
+  self.steps.push($Step.Key(self.tag))
+  self.problem("unknown_variant", $oneOf(names))
   self.leave()
 }
 
-fn __tagOf(fields: Map<string, __Wire>, d: __Decoding): string? {
-  d.steps.push(__Step.Key(d.tag))
-  let tag = __unmarshal<string>(fields.get(d.tag) ?? __Wire.Absent, d)
+fn $tagOf(fields: Map<string, $Wire>, d: $Decoding): string? {
+  d.steps.push($Step.Key(d.tag))
+  let tag = $unmarshal<string>(fields.get(d.tag) ?? $Wire.Absent, d)
   d.leave()
   return tag
 }
 
-fn __object(entries: List<(string, __Wire)>): __Wire {
-  let fields = MutMap.empty<string, __Wire>()
+fn $object(entries: List<(string, $Wire)>): $Wire {
+  let fields = MutMap.empty<string, $Wire>()
   for (name, value) in entries { fields.put(name, value) }
-  return __Wire.Fields(fields.freeze())
+  return $Wire.Fields(fields.freeze())
 }
 
-fn __field<T: Marshal>(fields: Map<string, __Wire>, name: string, d: __Decoding): T? {
+fn $field<T: Marshal>(fields: Map<string, $Wire>, name: string, d: $Decoding): T? {
   let key = d.key(name)
-  d.steps.push(__Step.Key(key))
-  let value = __unmarshal<T>(fields.get(key) ?? __Wire.Absent, d)
+  d.steps.push($Step.Key(key))
+  let value = $unmarshal<T>(fields.get(key) ?? $Wire.Absent, d)
   d.leave()
   return value
 }
 
 // Whether a field with a default was given, in which case it's read.
-fn __has(fields: Map<string, __Wire>, name: string, d: __Decoding): bool { return fields.has(d.key(name)) }
+fn $has(fields: Map<string, $Wire>, name: string, d: $Decoding): bool { return fields.has(d.key(name)) }
 
 // What a `check` or an `unmarshal` said, as a problem.
-fn __passed<T, E>(result: Result<T, E>, d: __Decoding): T? {
+fn $passed<T, E>(result: Result<T, E>, d: $Decoding): T? {
   match result {
     Ok(value) => { return Some(value) }
     Err(why) => { d.problem("invalid", "${why}") }
@@ -1708,167 +1708,167 @@ fn __passed<T, E>(result: Result<T, E>, d: __Decoding): T? {
 }
 
 // A `Marshal` record's tree, generated for each record that's marshalled, adding each field to the object as it's computed.
-fn __marshalRecord<T: Marshal>(value: T): __Wire {
-  let fields = MutMap.empty<string, __Wire>()
+fn $marshalRecord<T: Marshal>(value: T): $Wire {
+  let fields = MutMap.empty<string, $Wire>()
   inline for f in fieldsOf<T>() {
-    fields.put(f.name, __marshal(f.get(value)))
+    fields.put(f.name, $marshal(f.get(value)))
   }
-  return __Wire.Fields(fields.freeze())
+  return $Wire.Fields(fields.freeze())
 }
 
-// A union of names is the name, and any other union an object, as `__writeJsonNames` and `__writeJsonUnion` write them. The code after the
+// A union of names is the name, and any other union an object, as `$writeJsonNames` and `$writeJsonUnion` write them. The code after the
 // loop is never reached, as the value is one of its variants.
-fn __marshalNames<U: Marshal>(value: U): __Wire {
+fn $marshalNames<U: Marshal>(value: U): $Wire {
   inline for v in variantsOf<U>() {
-    if let _ = v.of(value) { return __Wire.Text(v.name) }
+    if let _ = v.of(value) { return $Wire.Text(v.name) }
   }
-  return __Wire.Null
+  return $Wire.Null
 }
 
-fn __marshalUnion<U: Marshal>(value: U): __Wire {
+fn $marshalUnion<U: Marshal>(value: U): $Wire {
   inline for v in variantsOf<U>() {
-    if let x = v.of(value) { return __marshalVariant(x) }
+    if let x = v.of(value) { return $marshalVariant(x) }
   }
-  return __Wire.Null
+  return $Wire.Null
 }
 
-fn __marshalVariant<V>(value: V): __Wire {
-  let fields = MutMap.empty<string, __Wire>()
+fn $marshalVariant<V>(value: V): $Wire {
+  let fields = MutMap.empty<string, $Wire>()
   inline for v in variantsOf<V>() {
-    fields.put("type", __Wire.Text(v.name))
+    fields.put("type", $Wire.Text(v.name))
   }
   inline for f in fieldsOf<V>() {
-    fields.put(if f.name == "0" { "value" } else { f.name }, __marshal(f.get(value)))
+    fields.put(if f.name == "0" { "value" } else { f.name }, $marshal(f.get(value)))
   }
-  return __Wire.Fields(fields.freeze())
+  return $Wire.Fields(fields.freeze())
 }
 
-// A `Marshal` record's tree reader, made for each record that's read, and a union's, made for each union. They're what `__marshalRecord`,
-// `__marshalNames` and `__marshalUnion` write, read back.
-fn __unmarshalRecord<T: Marshal>(wire: __Wire, d: __Decoding): T? {
+// A `Marshal` record's tree reader, made for each record that's read, and a union's, made for each union. They're what `$marshalRecord`,
+// `$marshalNames` and `$marshalUnion` write, read back.
+fn $unmarshalRecord<T: Marshal>(wire: $Wire, d: $Decoding): T? {
   let fields = d.fields(wire) else { return None }
-  return __unmarshalFields<T>(fields, d)
+  return $unmarshalFields<T>(fields, d)
 }
 
-fn __unmarshalNames<U: Marshal>(wire: __Wire, d: __Decoding): U? {
-  let tag = __unmarshal<string>(wire, d) else { return None }
+fn $unmarshalNames<U: Marshal>(wire: $Wire, d: $Decoding): U? {
+  let tag = $unmarshal<string>(wire, d) else { return None }
   inline for v in variantsOf<U>() {
-    if tag == v.name { return __madeFromDefaults<v.Type>() }
+    if tag == v.name { return $madeFromDefaults<v.Type>() }
   }
-  d.problem("unknown_variant", __oneOf(__variantNames<U>()))
+  d.problem("unknown_variant", $oneOf($variantNames<U>()))
   return None
 }
 
-fn __unmarshalUnion<U: Marshal>(wire: __Wire, d: __Decoding): U? {
+fn $unmarshalUnion<U: Marshal>(wire: $Wire, d: $Decoding): U? {
   let fields = d.fields(wire) else { return None }
-  let tag = __tagOf(fields, d) else { return None }
+  let tag = $tagOf(fields, d) else { return None }
   inline for v in variantsOf<U>() {
     if tag == v.name {
-      let made = __unmarshalFields<v.Type>(fields, d) else { return None }
+      let made = $unmarshalFields<v.Type>(fields, d) else { return None }
       return made
     }
   }
-  d.unknownTag(__variantNames<U>())
+  d.unknownTag($variantNames<U>())
   return None
 }
 
 // A record or a variant from its object's fields. Every field is read before any is found wrong, so a client hears of all of them at once,
 // and one that isn't there is its default if it has one. What a variant holds by position is its `value`. A broken rule is said at the
 // fields the rule reads.
-fn __unmarshalFields<T>(fields: Map<string, __Wire>, d: __Decoding): T? {
+fn $unmarshalFields<T>(fields: Map<string, $Wire>, d: $Decoding): T? {
   let parts = (inline for f in fieldsOf<T>() {
     if f.hasDefault {
-      if __has(fields, f.name, d) { __field<f.Type>(fields, f.name, d) } else { Some(f.default) }
+      if $has(fields, f.name, d) { $field<f.Type>(fields, f.name, d) } else { Some(f.default) }
     } else {
-      __field<f.Type>(fields, if f.name == "0" { "value" } else { f.name }, d)
+      $field<f.Type>(fields, if f.name == "0" { "value" } else { f.name }, d)
     }
   })
   let made = T { inline for i, f in fieldsOf<T>() { f: if let value = parts[i] { value } else { return None } } } else {
-    __brokeRule<T>(d)
+    $brokeRule<T>(d)
     return None
   }
   return Some(made)
 }
 
 // A variant with nothing in it, as a union of names has, which is made of what its fields' defaults are, as it has none.
-fn __madeFromDefaults<V>(): V {
+fn $madeFromDefaults<V>(): V {
   return V { inline for f in fieldsOf<V>() { f: f.default } }.expect("a variant has no rule to break")
 }
 
-fn __variantNames<U>(): string // a union's variants, as a problem lists them: "Low, High"
+fn $variantNames<U>(): string // a union's variants, as a problem lists them: "Low, High"
 
 // What a reader says when a record it made breaks its rule: the rule's `else`, at the fields the rule reads, or at the whole value if it
 // asks about all of it. Only the declaration knows these, so the compiler gives them.
-fn __brokeRule<T>(d: __Decoding) {
-  let reads = __ruleReads<T>()
+fn $brokeRule<T>(d: $Decoding) {
+  let reads = $ruleReads<T>()
   if reads.isEmpty() {
-    d.problem(__ruleCode<T>(), __ruleMessage<T>())
+    d.problem($ruleCode<T>(), $ruleMessage<T>())
   } else {
-    d.problemAt(reads, __ruleCode<T>(), __ruleMessage<T>())
+    d.problemAt(reads, $ruleCode<T>(), $ruleMessage<T>())
   }
 }
-fn __ruleCode<T>(): string // the code of the rule's `else`, or `invalid`
-fn __ruleMessage<T>(): string // the message of the rule's `else`, or that the value isn't valid
-fn __ruleReads<T>(): List<string> // the fields the rule reads, in the order it reads them, or none if it asks about the whole value
+fn $ruleCode<T>(): string // the code of the rule's `else`, or `invalid`
+fn $ruleMessage<T>(): string // the message of the rule's `else`, or that the value isn't valid
+fn $ruleReads<T>(): List<string> // the fields the rule reads, in the order it reads them, or none if it asks about the whole value
 
 // One call for any type. Once the type is known, the code generator sends each call to one of these or to the type's own.
-fn __marshal<T: Marshal>(value: T): __Wire
-fn __unmarshal<T: Marshal>(wire: __Wire, d: __Decoding): T?
+fn $marshal<T: Marshal>(value: T): $Wire
+fn $unmarshal<T: Marshal>(wire: $Wire, d: $Decoding): T?
 
-// JSON written as it's computed, with no `__Wire` in between: every `Marshal` type has a `__writeJson` generated beside its `__marshal`. The two must agree, which
-// tests/run/json_direct.slop checks, and anything without its own writer goes through `__marshal`.
+// JSON written as it's computed, with no `$Wire` in between: every `Marshal` type has a `$writeJson` generated beside its `$marshal`. The two must agree, which
+// tests/run/json_direct.slop checks, and anything without its own writer goes through `$marshal`.
 extern "sloppy.h" checked {
-  type __JsonOut = "SlJson *" drops sl_json_free
-  fn sl_json_free(out: __JsonOut)
-  fn sl_json_new(): __JsonOut
-  fn sl_json_raw(out: __JsonOut, text: string)
-  fn sl_json_text(out: __JsonOut, text: string)
-  fn sl_json_int(out: __JsonOut, value: int)
-  fn sl_json_take(out: __JsonOut): string
-  fn sl_json_spell(out: __JsonOut, casing: int, tag: string)
-  fn sl_json_numbers(out: __JsonOut)
-  fn sl_json_sparse(out: __JsonOut)
-  fn sl_json_none(out: __JsonOut)
-  fn sl_json_decimal(out: __JsonOut, text: string)
-  fn sl_json_key(out: __JsonOut, spellings: string)
-  fn sl_json_tag(out: __JsonOut, before: string, after: string, fields: string): string?
+  type $JsonOut = "SlJson *" drops sl_json_free
+  fn sl_json_free(out: $JsonOut)
+  fn sl_json_new(): $JsonOut
+  fn sl_json_raw(out: $JsonOut, text: string)
+  fn sl_json_text(out: $JsonOut, text: string)
+  fn sl_json_int(out: $JsonOut, value: int)
+  fn sl_json_take(out: $JsonOut): string
+  fn sl_json_spell(out: $JsonOut, casing: int, tag: string)
+  fn sl_json_numbers(out: $JsonOut)
+  fn sl_json_sparse(out: $JsonOut)
+  fn sl_json_none(out: $JsonOut)
+  fn sl_json_decimal(out: $JsonOut, text: string)
+  fn sl_json_key(out: $JsonOut, spellings: string)
+  fn sl_json_tag(out: $JsonOut, before: string, after: string, fields: string): string?
 }
 
-// What a `json.Format` writes with: every type that has keys gets a `__writeJsonSpelled` beside its `__writeJson`, which asks the `__JsonOut` how to spell each key. A type
+// What a `json.Format` writes with: every type that has keys gets a `$writeJsonSpelled` beside its `$writeJson`, which asks the `$JsonOut` how to spell each key. A type
 // with no keys, or no writer of its own, uses its plain one. A program that never uses a format reaches none of these, so it has none of them.
-fn __writeJsonSpelled<T: Marshal>(value: T, out: __JsonOut)
-fn __jsonKey(out: __JsonOut, spellings: string) { sl_json_key(out, spellings) } // a key as written, in snake_case and in kebab-case, with a `\u{1}` between each
-// Writes `before`, the tag's key as the format spells it, then `after`. `fields` are the variant's keys, as `__jsonKey` has them with `\u{2}` between each; panics if one is the tag.
-fn __jsonTag(out: __JsonOut, before: string, after: string, fields: string) {
+fn $writeJsonSpelled<T: Marshal>(value: T, out: $JsonOut)
+fn $jsonKey(out: $JsonOut, spellings: string) { sl_json_key(out, spellings) } // a key as written, in snake_case and in kebab-case, with a `\u{1}` between each
+// Writes `before`, the tag's key as the format spells it, then `after`. `fields` are the variant's keys, as `$jsonKey` has them with `\u{2}` between each; panics if one is the tag.
+fn $jsonTag(out: $JsonOut, before: string, after: string, fields: string) {
   if let why = sl_json_tag(out, before, after, fields) { panic(why) }
 }
 
-fn __writeJsonSpelledOption<U: Marshal>(value: U?, out: __JsonOut) {
+fn $writeJsonSpelledOption<U: Marshal>(value: U?, out: $JsonOut) {
   if let inner = value {
-    __writeJsonSpelled(inner, out)
+    $writeJsonSpelled(inner, out)
   } else {
     sl_json_none(out)
   }
 }
 
-fn __writeJsonSpelledList<U: Marshal>(value: List<U>, out: __JsonOut) {
+fn $writeJsonSpelledList<U: Marshal>(value: List<U>, out: $JsonOut) {
   sl_json_raw(out, "[")
   for i, item in value {
     if i > 0 { sl_json_raw(out, ",") }
-    __writeJsonSpelled(item, out)
+    $writeJsonSpelled(item, out)
   }
   sl_json_raw(out, "]")
 }
 
-// A map's keys are data, and are never respelled. Keys of their own type can turn out to have two that are the same, which is checked, as `__marshalMap` does.
-fn __writeJsonSpelledMap<K: Marshal, V: Marshal>(value: Map<K, V>, out: __JsonOut) {
+// A map's keys are data, and are never respelled. Keys of their own type can turn out to have two that are the same, which is checked, as `$marshalMap` does.
+fn $writeJsonSpelledMap<K: Marshal, V: Marshal>(value: Map<K, V>, out: $JsonOut) {
   let seen = MutSet.empty<string>()
   sl_json_raw(out, "{")
   for i, (key, item) in value.entries() {
     if i > 0 { sl_json_raw(out, ",") }
-    let text = if __isType<K, string>() { __asSame<K, string>(key) } else {
-      match __marshal(key) {
-        __Wire.Text(text) => {
+    let text = if $isType<K, string>() { $asSame<K, string>(key) } else {
+      match $marshal(key) {
+        $Wire.Text(text) => {
           if seen.has(text) { panic("two keys of a map are the same on the wire") }
           seen.add(text)
           text
@@ -1878,101 +1878,101 @@ fn __writeJsonSpelledMap<K: Marshal, V: Marshal>(value: Map<K, V>, out: __JsonOu
     }
     sl_json_text(out, text)
     sl_json_raw(out, ":")
-    __writeJsonSpelled(item, out)
+    $writeJsonSpelled(item, out)
   }
   sl_json_raw(out, "}")
 }
 
 // Where to write JSON with each key spelled as a format says: 1 is snake_case and 2 kebab-case, and `tag` says which variant a union is.
-fn __jsonSpelling(casing: int, tag: string): __JsonOut {
+fn $jsonSpelling(casing: int, tag: string): $JsonOut {
   let out = sl_json_new()
   sl_json_spell(out, casing, tag)
   return out
 }
-fn __jsonTake(out: __JsonOut): string { return sl_json_take(out) }
-fn __jsonSparse(out: __JsonOut) { sl_json_sparse(out) } // a `None` written after this is left out of an object, as `json.format(noneForm: .LeftOut)` asks
-fn __jsonNumbers(out: __JsonOut) { sl_json_numbers(out) } // a `Decimal` written after this is a JSON number, as `json.format(decimalForm: .Number)` asks
-fn __jsonDecimal(out: __JsonOut, text: string) { sl_json_decimal(out, text) } // a `Decimal`'s text, in quotes unless `__jsonNumbers` came first
+fn $jsonTake(out: $JsonOut): string { return sl_json_take(out) }
+fn $jsonSparse(out: $JsonOut) { sl_json_sparse(out) } // a `None` written after this is left out of an object, as `json.format(noneForm: .LeftOut)` asks
+fn $jsonNumbers(out: $JsonOut) { sl_json_numbers(out) } // a `Decimal` written after this is a JSON number, as `json.format(decimalForm: .Number)` asks
+fn $jsonDecimal(out: $JsonOut, text: string) { sl_json_decimal(out, text) } // a `Decimal`'s text, in quotes unless `$jsonNumbers` came first
 
-fn __jsonRaw(out: __JsonOut, text: string) { sl_json_raw(out, text) }
+fn $jsonRaw(out: $JsonOut, text: string) { sl_json_raw(out, text) }
 
-// Reading JSON straight into a type, with no `__Wire`. It's only for valid input: when unsure it gives up, and `json.decode` starts again the long way, which reports what's
+// Reading JSON straight into a type, with no `$Wire`. It's only for valid input: when unsure it gives up, and `json.decode` starts again the long way, which reports what's
 // wrong, so this never has to agree about a message. It must be stricter than the long way, never looser, as tests/run/json_read.slop checks.
 extern "sloppy.h" checked {
-  type __JsonIn = "SlJsonIn *" drops sl_json_in_free
-  fn sl_json_in_free(r: __JsonIn)
-  fn sl_json_in_new(text: string, maxDepth: int): __JsonIn
-  fn sl_json_in_finished(r: __JsonIn): bool
-  fn sl_json_in_failed(r: __JsonIn): bool
-  fn sl_json_in_object(r: __JsonIn): bool
-  fn sl_json_in_array(r: __JsonIn): bool
-  fn sl_json_in_key(r: __JsonIn): int
-  fn sl_json_in_item(r: __JsonIn): int
-  fn sl_json_in_key_is(r: __JsonIn, name: string): bool
-  fn sl_json_in_spell(r: __JsonIn, casing: int, tag: string)
-  fn sl_json_in_key_spelled(r: __JsonIn, spellings: string): bool
-  fn sl_json_in_tag_is(r: __JsonIn): bool
-  fn sl_json_in_tag_free(r: __JsonIn, variant: string, fields: string): string?
-  fn sl_json_in_mark(r: __JsonIn): int
-  fn sl_json_in_note(r: __JsonIn, mark: int): bool
-  fn sl_json_in_skip(r: __JsonIn, mark: int): bool
-  fn sl_json_in_leave(r: __JsonIn, mark: int)
-  fn sl_json_in_null(r: __JsonIn): bool
-  fn sl_json_in_int(r: __JsonIn): int
-  fn sl_json_in_float(r: __JsonIn): float
-  fn sl_json_in_bool(r: __JsonIn): bool
-  fn sl_json_in_text(r: __JsonIn): string?
-  fn sl_json_in_number_or_text(r: __JsonIn): string?
-  fn sl_json_in_last_key(r: __JsonIn): string
+  type $JsonIn = "SlJsonIn *" drops sl_json_in_free
+  fn sl_json_in_free(r: $JsonIn)
+  fn sl_json_in_new(text: string, maxDepth: int): $JsonIn
+  fn sl_json_in_finished(r: $JsonIn): bool
+  fn sl_json_in_failed(r: $JsonIn): bool
+  fn sl_json_in_object(r: $JsonIn): bool
+  fn sl_json_in_array(r: $JsonIn): bool
+  fn sl_json_in_key(r: $JsonIn): int
+  fn sl_json_in_item(r: $JsonIn): int
+  fn sl_json_in_key_is(r: $JsonIn, name: string): bool
+  fn sl_json_in_spell(r: $JsonIn, casing: int, tag: string)
+  fn sl_json_in_key_spelled(r: $JsonIn, spellings: string): bool
+  fn sl_json_in_tag_is(r: $JsonIn): bool
+  fn sl_json_in_tag_free(r: $JsonIn, variant: string, fields: string): string?
+  fn sl_json_in_mark(r: $JsonIn): int
+  fn sl_json_in_note(r: $JsonIn, mark: int): bool
+  fn sl_json_in_skip(r: $JsonIn, mark: int): bool
+  fn sl_json_in_leave(r: $JsonIn, mark: int)
+  fn sl_json_in_null(r: $JsonIn): bool
+  fn sl_json_in_int(r: $JsonIn): int
+  fn sl_json_in_float(r: $JsonIn): float
+  fn sl_json_in_bool(r: $JsonIn): bool
+  fn sl_json_in_text(r: $JsonIn): string?
+  fn sl_json_in_number_or_text(r: $JsonIn): string?
+  fn sl_json_in_last_key(r: $JsonIn): string
 }
 
-fn __jsonInObject(r: __JsonIn): bool { return sl_json_in_object(r) }
-fn __jsonInKey(r: __JsonIn): int { return sl_json_in_key(r) }
-fn __jsonInKeyIs(r: __JsonIn, name: string): bool { return sl_json_in_key_is(r, name) }
-fn __jsonInMark(r: __JsonIn): int { return sl_json_in_mark(r) }
-fn __jsonInNote(r: __JsonIn, mark: int): bool { return sl_json_in_note(r, mark) }
-fn __jsonInSkip(r: __JsonIn, mark: int): bool { return sl_json_in_skip(r, mark) }
-fn __jsonInLeave(r: __JsonIn, mark: int) { sl_json_in_leave(r, mark) }
-fn __jsonInText(r: __JsonIn): string? { return sl_json_in_text(r) }
-fn __jsonInNumberOrText(r: __JsonIn): string? { return sl_json_in_number_or_text(r) } // a number as it's written, or text, for a `Decimal`
+fn $jsonInObject(r: $JsonIn): bool { return sl_json_in_object(r) }
+fn $jsonInKey(r: $JsonIn): int { return sl_json_in_key(r) }
+fn $jsonInKeyIs(r: $JsonIn, name: string): bool { return sl_json_in_key_is(r, name) }
+fn $jsonInMark(r: $JsonIn): int { return sl_json_in_mark(r) }
+fn $jsonInNote(r: $JsonIn, mark: int): bool { return sl_json_in_note(r, mark) }
+fn $jsonInSkip(r: $JsonIn, mark: int): bool { return sl_json_in_skip(r, mark) }
+fn $jsonInLeave(r: $JsonIn, mark: int) { sl_json_in_leave(r, mark) }
+fn $jsonInText(r: $JsonIn): string? { return sl_json_in_text(r) }
+fn $jsonInNumberOrText(r: $JsonIn): string? { return sl_json_in_number_or_text(r) } // a number as it's written, or text, for a `Decimal`
 
-fn __readJson<T: Marshal>(r: __JsonIn): T?
-fn __readJsonNo<T: Marshal>(r: __JsonIn): T? { return None } // for a type with no reader of its own: gives up
+fn $readJson<T: Marshal>(r: $JsonIn): T?
+fn $readJsonNo<T: Marshal>(r: $JsonIn): T? { return None } // for a type with no reader of its own: gives up
 
 // A `Marshal` record's reader, made for each record that's read, and a union's, made for each union. Anything they aren't sure of gives up,
-// for `__unmarshalRecord` and the rest to say what's wrong.
-fn __readJsonRecord<T: Marshal>(r: __JsonIn): T? {
+// for `$unmarshalRecord` and the rest to say what's wrong.
+fn $readJsonRecord<T: Marshal>(r: $JsonIn): T? {
   if !sl_json_in_object(r) { return None }
-  return __readJsonFields<T>(r, sl_json_in_mark(r))
+  return $readJsonFields<T>(r, sl_json_in_mark(r))
 }
 
-fn __readJsonNames<U: Marshal>(r: __JsonIn): U? {
+fn $readJsonNames<U: Marshal>(r: $JsonIn): U? {
   let tag = sl_json_in_text(r) else { return None }
   inline for v in variantsOf<U>() {
-    if tag == v.name { return __madeFromDefaults<v.Type>() }
+    if tag == v.name { return $madeFromDefaults<v.Type>() }
   }
   return None
 }
 
 // The tag has to be the first key.
-fn __readJsonUnion<U: Marshal>(r: __JsonIn): U? {
+fn $readJsonUnion<U: Marshal>(r: $JsonIn): U? {
   if !sl_json_in_object(r) || sl_json_in_key(r) != 1 || !sl_json_in_key_is(r, "type") { return None }
   let mark = sl_json_in_mark(r)
   if !sl_json_in_note(r, mark) { return None }
   let tag = sl_json_in_text(r) else { return None }
   inline for v in variantsOf<U>() {
     if tag == v.name {
-      let made = __readJsonFields<v.Type>(r, mark) else { return None }
+      let made = $readJsonFields<v.Type>(r, mark) else { return None }
       return made
     }
   }
   return None
 }
 
-// The rest of an object's fields, in any order, as a record or a variant: `__jsonInObject` has been called, and `mark` is where what's been
+// The rest of an object's fields, in any order, as a record or a variant: `$jsonInObject` has been called, and `mark` is where what's been
 // noted about this object starts. A key twice, a field it can't read and a broken rule each give up.
-fn __readJsonFields<T>(r: __JsonIn, mark: int): T? {
-  var parts = (inline for f in fieldsOf<T>() { __none<f.Type>() })
+fn $readJsonFields<T>(r: $JsonIn, mark: int): T? {
+  var parts = (inline for f in fieldsOf<T>() { $none<f.Type>() })
   while true {
     let more = sl_json_in_key(r)
     if more == 0 { break }
@@ -1981,7 +1981,7 @@ fn __readJsonFields<T>(r: __JsonIn, mark: int): T? {
     inline for i, f in fieldsOf<T>() {
       if !known && sl_json_in_key_is(r, if f.name == "0" { "value" } else { f.name }) {
         if parts[i].isSome() { return None }
-        parts[i] = __readJson<f.Type>(r)
+        parts[i] = $readJson<f.Type>(r)
         if parts[i] is None { return None }
         known = true
       }
@@ -1990,57 +1990,57 @@ fn __readJsonFields<T>(r: __JsonIn, mark: int): T? {
   }
   sl_json_in_leave(r, mark)
   inline for i, f in fieldsOf<T>() {
-    if parts[i] is None { parts[i] = if f.hasDefault { Some(f.default) } else { __jsonAbsent<f.Type>() } }
+    if parts[i] is None { parts[i] = if f.hasDefault { Some(f.default) } else { $jsonAbsent<f.Type>() } }
   }
   return T { inline for i, f in fieldsOf<T>() { f: if let value = parts[i] { value } else { return None } } }.ok()
 }
 
-fn __none<T>(): T? { return None }
-fn __jsonAbsent<T: Marshal>(): T? { return __unmarshal<T>(__Wire.Absent, __decoding()) } // what a missing field becomes: `None` unless it's optional
+fn $none<T>(): T? { return None }
+fn $jsonAbsent<T: Marshal>(): T? { return $unmarshal<T>($Wire.Absent, $decoding()) } // what a missing field becomes: `None` unless it's optional
 
-fn __decodeJson<T: Marshal>(text: string, maxDepth: int = 128): T? {
+fn $decodeJson<T: Marshal>(text: string, maxDepth: int = 128): T? {
   let r = sl_json_in_new(text, maxDepth)
-  let value = __readJson<T>(r) else { return None }
+  let value = $readJson<T>(r) else { return None }
   if !sl_json_in_finished(r) { return None }
   return Some(value)
 }
 
-// The same, with each key spelled as a format says, through each type's `__readJsonSpelled`, the reading side of `__writeJsonSpelled`. `tag` must live as long as `r`.
-fn __decodeSpelled<T: Marshal>(text: string, casing: int, tag: string, maxDepth: int = 128): T? {
+// The same, with each key spelled as a format says, through each type's `$readJsonSpelled`, the reading side of `$writeJsonSpelled`. `tag` must live as long as `r`.
+fn $decodeSpelled<T: Marshal>(text: string, casing: int, tag: string, maxDepth: int = 128): T? {
   let r = sl_json_in_new(text, maxDepth)
   sl_json_in_spell(r, casing, tag)
-  let value = __readJsonSpelled<T>(r) else { return None }
+  let value = $readJsonSpelled<T>(r) else { return None }
   if !sl_json_in_finished(r) { return None }
   return Some(value)
 }
-fn __readJsonSpelled<T: Marshal>(r: __JsonIn): T?
-fn __jsonInKeySpelled(r: __JsonIn, spellings: string): bool { return sl_json_in_key_spelled(r, spellings) } // as `__jsonKey` has them
-fn __jsonInTagIs(r: __JsonIn): bool { return sl_json_in_tag_is(r) }
-fn __jsonInTagFree(r: __JsonIn, variant: string, fields: string) { // panics if one of these is the tag, as `__jsonTag` does
+fn $readJsonSpelled<T: Marshal>(r: $JsonIn): T?
+fn $jsonInKeySpelled(r: $JsonIn, spellings: string): bool { return sl_json_in_key_spelled(r, spellings) } // as `$jsonKey` has them
+fn $jsonInTagIs(r: $JsonIn): bool { return sl_json_in_tag_is(r) }
+fn $jsonInTagFree(r: $JsonIn, variant: string, fields: string) { // panics if one of these is the tag, as `$jsonTag` does
   if let why = sl_json_in_tag_free(r, variant, fields) { panic(why) }
 }
 
-fn __readJsonSpelledOption<U: Marshal>(r: __JsonIn): Option<U?> {
+fn $readJsonSpelledOption<U: Marshal>(r: $JsonIn): Option<U?> {
   if sl_json_in_null(r) { return Some(None) }
-  let inner = __readJsonSpelled<U>(r) else { return None }
+  let inner = $readJsonSpelled<U>(r) else { return None }
   return Some(Some(inner))
 }
 
-fn __readJsonSpelledList<U: Marshal>(r: __JsonIn): List<U>? {
+fn $readJsonSpelledList<U: Marshal>(r: $JsonIn): List<U>? {
   if !sl_json_in_array(r) { return None }
   let out = MutList.empty<U>()
   while true {
     let more = sl_json_in_item(r)
     if more == 0 { return Some(out.freeze()) }
     if more < 0 { return None }
-    let item = __readJsonSpelled<U>(r) else { return None }
+    let item = $readJsonSpelled<U>(r) else { return None }
     out.push(item)
   }
   return None
 }
 
-fn __readJsonSpelledMap<K: Marshal, V: Marshal>(r: __JsonIn): Map<K, V>? {
-  if !__isType<K, string>() || !sl_json_in_object(r) { return None }
+fn $readJsonSpelledMap<K: Marshal, V: Marshal>(r: $JsonIn): Map<K, V>? {
+  if !$isType<K, string>() || !sl_json_in_object(r) { return None }
   let mark = sl_json_in_mark(r)
   let out = MutMap.empty<K, V>()
   while true {
@@ -2051,65 +2051,65 @@ fn __readJsonSpelledMap<K: Marshal, V: Marshal>(r: __JsonIn): Map<K, V>? {
     }
     if more < 0 || !sl_json_in_note(r, mark) { return None }
     let key = sl_json_in_last_key(r)
-    let value = __readJsonSpelled<V>(r) else { return None }
-    out.put(__asSame<string, K>(key), value)
+    let value = $readJsonSpelled<V>(r) else { return None }
+    out.put($asSame<string, K>(key), value)
   }
   return None
 }
 
-fn __readJsonWhole(r: __JsonIn, low: int, high: int): int? {
+fn $readJsonWhole(r: $JsonIn, low: int, high: int): int? {
   let n = sl_json_in_int(r)
   if sl_json_in_failed(r) || n < low || n > high { return None }
   return Some(n)
 }
-fn __readJson_int(r: __JsonIn): int? {
+fn $readJson_int(r: $JsonIn): int? {
   let n = sl_json_in_int(r)
   return if sl_json_in_failed(r) { None } else { Some(n) }
 }
-fn __readJson_i64(r: __JsonIn): i64? {
-  let n = __readJson_int(r) else { return None }
+fn $readJson_i64(r: $JsonIn): i64? {
+  let n = $readJson_int(r) else { return None }
   return Some(i64(n))
 }
-fn __readJson_i32(r: __JsonIn): i32? {
-  let n = __readJsonWhole(r, -2147483648, 2147483647) else { return None }
+fn $readJson_i32(r: $JsonIn): i32? {
+  let n = $readJsonWhole(r, -2147483648, 2147483647) else { return None }
   return Some(i32(n))
 }
-fn __readJson_u32(r: __JsonIn): u32? {
-  let n = __readJsonWhole(r, 0, 4294967295) else { return None }
+fn $readJson_u32(r: $JsonIn): u32? {
+  let n = $readJsonWhole(r, 0, 4294967295) else { return None }
   return Some(u32(n))
 }
-fn __readJson_float(r: __JsonIn): float? {
+fn $readJson_float(r: $JsonIn): float? {
   let n = sl_json_in_float(r)
   return if sl_json_in_failed(r) { None } else { Some(n) }
 }
-fn __readJson_bool(r: __JsonIn): bool? {
+fn $readJson_bool(r: $JsonIn): bool? {
   let b = sl_json_in_bool(r)
   return if sl_json_in_failed(r) { None } else { Some(b) }
 }
-fn __readJson_string(r: __JsonIn): string? { return sl_json_in_text(r) }
-fn __readJson_void(r: __JsonIn): void? { return None }
+fn $readJson_string(r: $JsonIn): string? { return sl_json_in_text(r) }
+fn $readJson_void(r: $JsonIn): void? { return None }
 
-fn __readJsonOption<U: Marshal>(r: __JsonIn): Option<U?> {
+fn $readJsonOption<U: Marshal>(r: $JsonIn): Option<U?> {
   if sl_json_in_null(r) { return Some(None) }
-  let inner = __readJson<U>(r) else { return None }
+  let inner = $readJson<U>(r) else { return None }
   return Some(Some(inner))
 }
 
-fn __readJsonList<U: Marshal>(r: __JsonIn): List<U>? {
+fn $readJsonList<U: Marshal>(r: $JsonIn): List<U>? {
   if !sl_json_in_array(r) { return None }
   let out = MutList.empty<U>()
   while true {
     let more = sl_json_in_item(r)
     if more == 0 { return Some(out.freeze()) }
     if more < 0 { return None }
-    let item = __readJson<U>(r) else { return None }
+    let item = $readJson<U>(r) else { return None }
     out.push(item)
   }
   return None
 }
 
-fn __readJsonMap<K: Marshal, V: Marshal>(r: __JsonIn): Map<K, V>? {
-  if !__isType<K, string>() || !sl_json_in_object(r) { return None }
+fn $readJsonMap<K: Marshal, V: Marshal>(r: $JsonIn): Map<K, V>? {
+  if !$isType<K, string>() || !sl_json_in_object(r) { return None }
   let mark = sl_json_in_mark(r)
   let out = MutMap.empty<K, V>()
   while true {
@@ -2120,150 +2120,150 @@ fn __readJsonMap<K: Marshal, V: Marshal>(r: __JsonIn): Map<K, V>? {
     }
     if more < 0 || !sl_json_in_note(r, mark) { return None }
     let key = sl_json_in_last_key(r)
-    let value = __readJson<V>(r) else { return None }
-    out.put(__asSame<string, K>(key), value)
+    let value = $readJson<V>(r) else { return None }
+    out.put($asSame<string, K>(key), value)
   }
   return None
 }
 
-fn __writeJson<T: Marshal>(value: T, out: __JsonOut)
-fn __writeJsonVia<T: Marshal>(value: T, out: __JsonOut) { __writeJsonWire(__marshal(value), out) }
+fn $writeJson<T: Marshal>(value: T, out: $JsonOut)
+fn $writeJsonVia<T: Marshal>(value: T, out: $JsonOut) { $writeJsonWire($marshal(value), out) }
 
 // A `Marshal` record's writer, generated for each record that's written. Each key goes in one piece of text with what's before it, so the C
-// matches writing the fields out by hand: a `__jsonRaw` and a `__writeJson` for each, then the `}`. One with no fields is `{}`.
-fn __writeJsonRecord<T: Marshal>(value: T, out: __JsonOut) {
+// matches writing the fields out by hand: a `$jsonRaw` and a `$writeJson` for each, then the `}`. One with no fields is `{}`.
+fn $writeJsonRecord<T: Marshal>(value: T, out: $JsonOut) {
   inline for i, f in fieldsOf<T>() {
-    __jsonRaw(out, if i == 0 { "{\"${f.name}\":" } else { ",\"${f.name}\":" })
-    __writeJson(f.get(value), out)
+    $jsonRaw(out, if i == 0 { "{\"${f.name}\":" } else { ",\"${f.name}\":" })
+    $writeJson(f.get(value), out)
   }
-  __jsonRaw(out, if fieldsOf<T>().length == 0 { "{}" } else { "}" })
+  $jsonRaw(out, if fieldsOf<T>().length == 0 { "{}" } else { "}" })
 }
 
 // A union whose variants are only names is the name, as a string.
-fn __writeJsonNames<U: Marshal>(value: U, out: __JsonOut) {
+fn $writeJsonNames<U: Marshal>(value: U, out: $JsonOut) {
   inline for v in variantsOf<U>() {
     if let _ = v.of(value) {
-      __jsonRaw(out, "\"${v.name}\"")
+      $jsonRaw(out, "\"${v.name}\"")
       return
     }
   }
 }
 
 // Any other union is an object naming its variant in `type`, beside the variant's fields or its one value as
-// `value`, as `__writeJsonVariant` writes it.
-fn __writeJsonUnion<U: Marshal>(value: U, out: __JsonOut) {
+// `value`, as `$writeJsonVariant` writes it.
+fn $writeJsonUnion<U: Marshal>(value: U, out: $JsonOut) {
   inline for v in variantsOf<U>() {
     if let x = v.of(value) {
-      __writeJsonVariant(x, out)
+      $writeJsonVariant(x, out)
       return
     }
   }
 }
 
-// One variant, written as `__writeJsonRecord` writes a record, with the tag in the same piece of text as its first key, or as the `}` if it has
+// One variant, written as `$writeJsonRecord` writes a record, with the tag in the same piece of text as its first key, or as the `}` if it has
 // no fields. `variantsOf` a variant's own type is just that variant, which gives its name. `V` has no `Marshal` bound, as one
 // would turn a variant into its union, which is what `json.encode(Shape.Dot)` means.
-fn __writeJsonVariant<V>(value: V, out: __JsonOut) {
+fn $writeJsonVariant<V>(value: V, out: $JsonOut) {
   inline for v in variantsOf<V>() {
     inline for i, f in fieldsOf<V>() {
-      __jsonRaw(out, if i > 0 { ",\"${f.name}\":" } else if f.name == "0" { "{\"type\":\"${v.name}\",\"value\":" } else { "{\"type\":\"${v.name}\",\"${f.name}\":" })
-      __writeJson(f.get(value), out)
+      $jsonRaw(out, if i > 0 { ",\"${f.name}\":" } else if f.name == "0" { "{\"type\":\"${v.name}\",\"value\":" } else { "{\"type\":\"${v.name}\",\"${f.name}\":" })
+      $writeJson(f.get(value), out)
     }
-    __jsonRaw(out, if fieldsOf<V>().length == 0 { "{\"type\":\"${v.name}\"}" } else { "}" })
+    $jsonRaw(out, if fieldsOf<V>().length == 0 { "{\"type\":\"${v.name}\"}" } else { "}" })
   }
 }
 
-fn __encodeJson<T: Marshal>(value: T): string {
+fn $encodeJson<T: Marshal>(value: T): string {
   let out = sl_json_new()
-  __writeJson(value, out)
+  $writeJson(value, out)
   return sl_json_take(out)
 }
 
-fn __encodeWire(wire: __Wire): string {
+fn $encodeWire(wire: $Wire): string {
   let out = sl_json_new()
-  __writeJsonWire(wire, out)
+  $writeJsonWire(wire, out)
   return sl_json_take(out)
 }
 
-fn __writeJsonWire(wire: __Wire, out: __JsonOut) {
+fn $writeJsonWire(wire: $Wire, out: $JsonOut) {
   match wire {
-    __Wire.Absent | __Wire.Null => sl_json_raw(out, "null")
-    __Wire.Flag(value) => sl_json_raw(out, if value { "true" } else { "false" })
-    __Wire.Number(text) => {
+    $Wire.Absent | $Wire.Null => sl_json_raw(out, "null")
+    $Wire.Flag(value) => sl_json_raw(out, if value { "true" } else { "false" })
+    $Wire.Number(text) => {
       // YAML's `.inf`, `-.inf` and `.nan`, which a `json.Value` can hold.
       if text.endsWith("inf") || text.endsWith("nan") { panic("JSON has no NaN or infinity, and this is `${text}`") }
       sl_json_raw(out, text)
     }
-    __Wire.Text(text) => sl_json_text(out, text)
-    __Wire.Items(items) => {
+    $Wire.Text(text) => sl_json_text(out, text)
+    $Wire.Items(items) => {
       sl_json_raw(out, "[")
       for i, item in items {
         if i > 0 { sl_json_raw(out, ",") }
-        __writeJsonWire(item, out)
+        $writeJsonWire(item, out)
       }
       sl_json_raw(out, "]")
     }
-    __Wire.Fields(fields) => {
+    $Wire.Fields(fields) => {
       sl_json_raw(out, "{")
       for i, (name, value) in fields.entries() {
         if i > 0 { sl_json_raw(out, ",") }
         sl_json_text(out, name)
         sl_json_raw(out, ":")
-        __writeJsonWire(value, out)
+        $writeJsonWire(value, out)
       }
       sl_json_raw(out, "}")
     }
   }
 }
 
-fn __writeJson__Wire(value: __Wire, out: __JsonOut) { __writeJsonWire(value, out) }
-fn __writeJson_int(value: int, out: __JsonOut) { sl_json_int(out, value) }
-fn __writeJson_i8(value: i8, out: __JsonOut) { sl_json_int(out, int(value)) }
-fn __writeJson_i16(value: i16, out: __JsonOut) { sl_json_int(out, int(value)) }
-fn __writeJson_i32(value: i32, out: __JsonOut) { sl_json_int(out, int(value)) }
-fn __writeJson_i64(value: i64, out: __JsonOut) { sl_json_int(out, int(value)) }
-fn __writeJson_u8(value: u8, out: __JsonOut) { sl_json_int(out, int(value)) }
-fn __writeJson_u16(value: u16, out: __JsonOut) { sl_json_int(out, int(value)) }
-fn __writeJson_u32(value: u32, out: __JsonOut) { sl_json_int(out, int(value)) }
-fn __writeJson_bool(value: bool, out: __JsonOut) { sl_json_raw(out, if value { "true" } else { "false" }) }
-fn __writeJson_string(value: string, out: __JsonOut) { sl_json_text(out, value) }
-fn __writeJson_void(value: void, out: __JsonOut) { sl_json_raw(out, "null") }
+fn $writeJson$Wire(value: $Wire, out: $JsonOut) { $writeJsonWire(value, out) }
+fn $writeJson_int(value: int, out: $JsonOut) { sl_json_int(out, value) }
+fn $writeJson_i8(value: i8, out: $JsonOut) { sl_json_int(out, int(value)) }
+fn $writeJson_i16(value: i16, out: $JsonOut) { sl_json_int(out, int(value)) }
+fn $writeJson_i32(value: i32, out: $JsonOut) { sl_json_int(out, int(value)) }
+fn $writeJson_i64(value: i64, out: $JsonOut) { sl_json_int(out, int(value)) }
+fn $writeJson_u8(value: u8, out: $JsonOut) { sl_json_int(out, int(value)) }
+fn $writeJson_u16(value: u16, out: $JsonOut) { sl_json_int(out, int(value)) }
+fn $writeJson_u32(value: u32, out: $JsonOut) { sl_json_int(out, int(value)) }
+fn $writeJson_bool(value: bool, out: $JsonOut) { sl_json_raw(out, if value { "true" } else { "false" }) }
+fn $writeJson_string(value: string, out: $JsonOut) { sl_json_text(out, value) }
+fn $writeJson_void(value: void, out: $JsonOut) { sl_json_raw(out, "null") }
 
-fn __writeJsonOption<U: Marshal>(value: U?, out: __JsonOut) {
+fn $writeJsonOption<U: Marshal>(value: U?, out: $JsonOut) {
   if let inner = value {
-    __writeJson(inner, out)
+    $writeJson(inner, out)
   } else {
     sl_json_none(out)
   }
 }
 
-fn __writeJsonMap<K: Marshal, V: Marshal>(value: Map<K, V>, out: __JsonOut) {
-  if !__isType<K, string>() { // a key of its own type can turn out equal to one already there, which `__marshal` checks for
-    __writeJsonWire(__marshalMap(value), out)
+fn $writeJsonMap<K: Marshal, V: Marshal>(value: Map<K, V>, out: $JsonOut) {
+  if !$isType<K, string>() { // a key of its own type can turn out equal to one already there, which `$marshal` checks for
+    $writeJsonWire($marshalMap(value), out)
     return
   }
   sl_json_raw(out, "{")
   for i, (key, item) in value.entries() {
     if i > 0 { sl_json_raw(out, ",") }
-    sl_json_text(out, __asSame<K, string>(key))
+    sl_json_text(out, $asSame<K, string>(key))
     sl_json_raw(out, ":")
-    __writeJson(item, out)
+    $writeJson(item, out)
   }
   sl_json_raw(out, "}")
 }
 
-fn __writeJsonList<U: Marshal>(value: List<U>, out: __JsonOut) {
+fn $writeJsonList<U: Marshal>(value: List<U>, out: $JsonOut) {
   sl_json_raw(out, "[")
   for i, item in value {
     if i > 0 { sl_json_raw(out, ",") }
-    __writeJson(item, out)
+    $writeJson(item, out)
   }
   sl_json_raw(out, "]")
 }
 
 // Already a wire value, as a log record's parts and a `json.Value` are. Reading one takes anything present, as with any field that isn't a `T?`.
-fn __marshal__Wire(value: __Wire): __Wire { return value }
-fn __unmarshal__Wire(wire: __Wire, d: __Decoding): __Wire? {
+fn $marshal$Wire(value: $Wire): $Wire { return value }
+fn $unmarshal$Wire(wire: $Wire, d: $Decoding): $Wire? {
   if wire is .Absent {
     d.wrong(wire, "any value")
     return None
@@ -2272,70 +2272,70 @@ fn __unmarshal__Wire(wire: __Wire, d: __Decoding): __Wire? {
 }
 
 // What a new type is made of, which is the same in memory. A new type of a list has no other way back to the list.
-fn __as<T, U>(value: T): U
-fn __isVoid<T>(): bool
-fn __isType<T, U>(): bool // whether they're the same type; known at compile time, so an untaken branch on it costs nothing
-// That the program has what `Tag` stands for, for a `T`, which `__marked<Tag, T>()` asks. It does nothing when it runs: it's there or it isn't, as
+fn $as<T, U>(value: T): U
+fn $isVoid<T>(): bool
+fn $isType<T, U>(): bool // whether they're the same type; known at compile time, so an untaken branch on it costs nothing
+// That the program has what `Tag` stands for, for a `T`, which `$marked<Tag, T>()` asks. It does nothing when it runs: it's there or it isn't, as
 // whatever reaches it is.
-fn __mark<Tag, T>()
-// Whether a `__mark<Tag, T>()` is anywhere in the program. As the whole condition of an `if`, a branch on one that isn't is never made, nor anything
+fn $mark<Tag, T>()
+// Whether a `$mark<Tag, T>()` is anywhere in the program. As the whole condition of an `if`, a branch on one that isn't is never made, nor anything
 // only it reaches, so code a library needs only for what another part of the program asked for, such as `xml.field`'s `format`, costs a program that
 // never asks nothing at all. A program that has a mark is generated a second time, knowing it.
-fn __marked<Tag, T>(): bool
-fn __asSame<T, U>(value: T): U // `value` where `__isType<T, U>()` is true, and a panic anywhere else, so the code compiles for both
-fn __typeName<T>(value: T): string // the type's name, without any of the value
+fn $marked<Tag, T>(): bool
+fn $asSame<T, U>(value: T): U // `value` where `$isType<T, U>()` is true, and a panic anywhere else, so the code compiles for both
+fn $typeName<T>(value: T): string // the type's name, without any of the value
 // The name of the function a call to this is written in, as `place` or `Order.cancel`, after its package's name outside the program's own: `orders.place`.
 // As a parameter's default it's the caller's, since a default is made where the call is. A closure's is the function it's written in.
-fn __callerName(): string
+fn $callerName(): string
 
-fn __number<N>(value: N): __Wire {
+fn $number<N>(value: N): $Wire {
   let text = "${value}"
   if text.endsWith("inf") || text.endsWith("nan") { panic("${text} can't be marshalled, as it isn't a number on the wire") }
-  return __Wire.Number(text)
+  return $Wire.Number(text)
 }
-fn __marshal_int(value: int): __Wire { return __number(value) }
-fn __marshal_i8(value: i8): __Wire { return __number(value) }
-fn __marshal_i16(value: i16): __Wire { return __number(value) }
-fn __marshal_i32(value: i32): __Wire { return __number(value) }
-fn __marshal_i64(value: i64): __Wire { return __number(value) }
-fn __marshal_u8(value: u8): __Wire { return __number(value) }
-fn __marshal_u16(value: u16): __Wire { return __number(value) }
-fn __marshal_u32(value: u32): __Wire { return __number(value) }
-fn __marshal_u64(value: u64): __Wire { return __number(value) }
-fn __marshal_float(value: float): __Wire { return __number(value) }
-fn __marshal_f32(value: f32): __Wire { return __number(value) }
-fn __marshal_bool(value: bool): __Wire { return __Wire.Flag(value) }
-fn __marshal_string(value: string): __Wire { return __Wire.Text(value) }
-fn __marshal_Char(value: Char): __Wire { return __Wire.Text("${value}") }
+fn $marshal_int(value: int): $Wire { return $number(value) }
+fn $marshal_i8(value: i8): $Wire { return $number(value) }
+fn $marshal_i16(value: i16): $Wire { return $number(value) }
+fn $marshal_i32(value: i32): $Wire { return $number(value) }
+fn $marshal_i64(value: i64): $Wire { return $number(value) }
+fn $marshal_u8(value: u8): $Wire { return $number(value) }
+fn $marshal_u16(value: u16): $Wire { return $number(value) }
+fn $marshal_u32(value: u32): $Wire { return $number(value) }
+fn $marshal_u64(value: u64): $Wire { return $number(value) }
+fn $marshal_float(value: float): $Wire { return $number(value) }
+fn $marshal_f32(value: f32): $Wire { return $number(value) }
+fn $marshal_bool(value: bool): $Wire { return $Wire.Flag(value) }
+fn $marshal_string(value: string): $Wire { return $Wire.Text(value) }
+fn $marshal_Char(value: Char): $Wire { return $Wire.Text("${value}") }
 
-fn __marshalOption<U: Marshal>(value: U?): __Wire {
-  if let inner = value { return __marshal(inner) }
-  return __Wire.Null
-}
-
-fn __marshalList<U: Marshal>(value: List<U>): __Wire {
-  let items = MutList.empty<__Wire>()
-  for item in value { items.push(__marshal(item)) }
-  return __Wire.Items(items.freeze())
+fn $marshalOption<U: Marshal>(value: U?): $Wire {
+  if let inner = value { return $marshal(inner) }
+  return $Wire.Null
 }
 
-fn __marshalMap<K: Marshal, V: Marshal>(value: Map<K, V>): __Wire {
-  let fields = MutMap.empty<string, __Wire>()
+fn $marshalList<U: Marshal>(value: List<U>): $Wire {
+  let items = MutList.empty<$Wire>()
+  for item in value { items.push($marshal(item)) }
+  return $Wire.Items(items.freeze())
+}
+
+fn $marshalMap<K: Marshal, V: Marshal>(value: Map<K, V>): $Wire {
+  let fields = MutMap.empty<string, $Wire>()
   for (key, item) in value.entries() {
-    match __marshal(key) {
-      __Wire.Text(text) => {
+    match $marshal(key) {
+      $Wire.Text(text) => {
         if fields.has(text) { panic("two keys of a map are the same on the wire") }
-        fields.put(text, __marshal(item))
+        fields.put(text, $marshal(item))
       }
       _ => panic("a map's key has to be text") // the checker has already said so
     }
   }
-  return __Wire.Fields(fields.freeze())
+  return $Wire.Fields(fields.freeze())
 }
 
-fn __whole(wire: __Wire, d: __Decoding, low: int, high: int): int? {
+fn $whole(wire: $Wire, d: $Decoding, low: int, high: int): int? {
   match d.spelled(wire) {
-    __Wire.Number(text) => {
+    $Wire.Number(text) => {
       if let n = text.toInt() {
         if n >= low && n <= high { return Some(n) }
       } else if text.contains(".") || text.contains("e") || text.contains("E") {
@@ -2350,40 +2350,40 @@ fn __whole(wire: __Wire, d: __Decoding, low: int, high: int): int? {
   return None
 }
 
-fn __unmarshal_int(wire: __Wire, d: __Decoding): int? { return __whole(wire, d, -9223372036854775807 - 1, 9223372036854775807) }
-fn __unmarshal_i64(wire: __Wire, d: __Decoding): i64? {
-  let n = __unmarshal_int(wire, d) else { return None }
+fn $unmarshal_int(wire: $Wire, d: $Decoding): int? { return $whole(wire, d, -9223372036854775807 - 1, 9223372036854775807) }
+fn $unmarshal_i64(wire: $Wire, d: $Decoding): i64? {
+  let n = $unmarshal_int(wire, d) else { return None }
   return Some(i64(n))
 }
-fn __unmarshal_i8(wire: __Wire, d: __Decoding): i8? {
-  let n = __whole(wire, d, -128, 127) else { return None }
+fn $unmarshal_i8(wire: $Wire, d: $Decoding): i8? {
+  let n = $whole(wire, d, -128, 127) else { return None }
   return Some(i8(n))
 }
-fn __unmarshal_i16(wire: __Wire, d: __Decoding): i16? {
-  let n = __whole(wire, d, -32768, 32767) else { return None }
+fn $unmarshal_i16(wire: $Wire, d: $Decoding): i16? {
+  let n = $whole(wire, d, -32768, 32767) else { return None }
   return Some(i16(n))
 }
-fn __unmarshal_i32(wire: __Wire, d: __Decoding): i32? {
-  let n = __whole(wire, d, -2147483648, 2147483647) else { return None }
+fn $unmarshal_i32(wire: $Wire, d: $Decoding): i32? {
+  let n = $whole(wire, d, -2147483648, 2147483647) else { return None }
   return Some(i32(n))
 }
-fn __unmarshal_u8(wire: __Wire, d: __Decoding): u8? {
-  let n = __whole(wire, d, 0, 255) else { return None }
+fn $unmarshal_u8(wire: $Wire, d: $Decoding): u8? {
+  let n = $whole(wire, d, 0, 255) else { return None }
   return Some(u8(n))
 }
-fn __unmarshal_u16(wire: __Wire, d: __Decoding): u16? {
-  let n = __whole(wire, d, 0, 65535) else { return None }
+fn $unmarshal_u16(wire: $Wire, d: $Decoding): u16? {
+  let n = $whole(wire, d, 0, 65535) else { return None }
   return Some(u16(n))
 }
-fn __unmarshal_u32(wire: __Wire, d: __Decoding): u32? {
-  let n = __whole(wire, d, 0, 4294967295) else { return None }
+fn $unmarshal_u32(wire: $Wire, d: $Decoding): u32? {
+  let n = $whole(wire, d, 0, 4294967295) else { return None }
   return Some(u32(n))
 }
 
 // An `int` can't hold the top half of these, so it's put together from a part that fits.
-fn __unmarshal_u64(wire: __Wire, d: __Decoding): u64? {
+fn $unmarshal_u64(wire: $Wire, d: $Decoding): u64? {
   match wire {
-    __Wire.Number(text) => {
+    $Wire.Number(text) => {
       if text.contains(".") || text.contains("e") || text.contains("E") {
         if text.contains("e") || text.contains("E") { d.wrong(wire, "a whole number") } else { d.problem("wrong_type", "this has to be a whole number, and it's ${text}") }
         return None
@@ -2403,9 +2403,9 @@ fn __unmarshal_u64(wire: __Wire, d: __Decoding): u64? {
   return None
 }
 
-fn __unmarshal_float(wire: __Wire, d: __Decoding): float? {
+fn $unmarshal_float(wire: $Wire, d: $Decoding): float? {
   match d.spelled(wire) {
-    __Wire.Number(text) => {
+    $Wire.Number(text) => {
       if let n = text.toFloat() {
         if n.isFinite() { return Some(n) }
       }
@@ -2424,8 +2424,8 @@ fn __unmarshal_float(wire: __Wire, d: __Decoding): float? {
   return None
 }
 
-fn __unmarshal_f32(wire: __Wire, d: __Decoding): f32? {
-  let n = __unmarshal_float(wire, d) else { return None }
+fn $unmarshal_f32(wire: $Wire, d: $Decoding): f32? {
+  let n = $unmarshal_float(wire, d) else { return None }
   if n >= 340282356779733661637539395458142568448.0 || n <= -340282356779733661637539395458142568448.0 { // halfway past the largest, as its text `3.4028235e+38` is
     d.problem("out_of_range", "this is too big to be a number here")
     return None
@@ -2433,28 +2433,28 @@ fn __unmarshal_f32(wire: __Wire, d: __Decoding): f32? {
   return Some(f32(n))
 }
 
-fn __unmarshal_bool(wire: __Wire, d: __Decoding): bool? {
+fn $unmarshal_bool(wire: $Wire, d: $Decoding): bool? {
   match d.spelled(wire) {
-    __Wire.Flag(value) => { return Some(value) }
+    $Wire.Flag(value) => { return Some(value) }
     _ => d.wrong(wire, "true or false")
   }
   return None
 }
 
-fn __marshal_void(value: void): __Wire { return __Wire.Null }
-fn __nothing() {}
-fn __unmarshal_void(wire: __Wire, d: __Decoding): void? { return Some(__nothing()) }
+fn $marshal_void(value: void): $Wire { return $Wire.Null }
+fn $nothing() {}
+fn $unmarshal_void(wire: $Wire, d: $Decoding): void? { return Some($nothing()) }
 
-fn __unmarshal_string(wire: __Wire, d: __Decoding): string? {
+fn $unmarshal_string(wire: $Wire, d: $Decoding): string? {
   match wire {
-    __Wire.Text(value) => { return Some(value) }
+    $Wire.Text(value) => { return Some(value) }
     _ => d.wrong(wire, "text")
   }
   return None
 }
 
-fn __unmarshal_Char(wire: __Wire, d: __Decoding): Char? {
-  let text = __unmarshal_string(wire, d) else { return None }
+fn $unmarshal_Char(wire: $Wire, d: $Decoding): Char? {
+  let text = $unmarshal_string(wire, d) else { return None }
   if let first = text.peek(0) {
     if first.byteLength() == text.length { return Some(first) }
   }
@@ -2463,24 +2463,24 @@ fn __unmarshal_Char(wire: __Wire, d: __Decoding): Char? {
 }
 
 // A missing field and `null` both mean nothing, which gives `Some(None)`; `None` means a problem.
-fn __unmarshalOption<U: Marshal>(wire: __Wire, d: __Decoding): Option<U?> {
+fn $unmarshalOption<U: Marshal>(wire: $Wire, d: $Decoding): Option<U?> {
   match wire {
-    __Wire.Absent | __Wire.Null => { return Some(None) }
+    $Wire.Absent | $Wire.Null => { return Some(None) }
     _ => {}
   }
-  let inner = __unmarshal<U>(wire, d) else { return None }
+  let inner = $unmarshal<U>(wire, d) else { return None }
   return Some(Some(inner))
 }
 
 // Carries on past a bad item, so a client hears about all of them.
-fn __unmarshalList<U: Marshal>(wire: __Wire, d: __Decoding): List<U>? {
+fn $unmarshalList<U: Marshal>(wire: $Wire, d: $Decoding): List<U>? {
   match wire {
-    __Wire.Items(items) => {
+    $Wire.Items(items) => {
       let out = MutList.empty<U>()
       var ok = true
       for i, item in items {
-        d.steps.push(__Step.Index(i))
-        if let value = __unmarshal<U>(item, d) { out.push(value) } else { ok = false }
+        d.steps.push($Step.Index(i))
+        if let value = $unmarshal<U>(item, d) { out.push(value) } else { ok = false }
         d.leave()
       }
       return if ok { Some(out.freeze()) } else { None }
@@ -2490,19 +2490,19 @@ fn __unmarshalList<U: Marshal>(wire: __Wire, d: __Decoding): List<U>? {
   return None
 }
 
-fn __unmarshalMap<K: Marshal, V: Marshal>(wire: __Wire, d: __Decoding): Map<K, V>? {
+fn $unmarshalMap<K: Marshal, V: Marshal>(wire: $Wire, d: $Decoding): Map<K, V>? {
   let fields = d.fields(wire) else { return None }
   let out = MutMap.empty<K, V>()
   var ok = true
   for (name, item) in fields.entries() {
-    d.steps.push(__Step.Key(name))
-    let key = __unmarshal<K>(__Wire.Text(name), d)
-    let value = __unmarshal<V>(item, d)
+    d.steps.push($Step.Key(name))
+    let key = $unmarshal<K>($Wire.Text(name), d)
+    let value = $unmarshal<V>(item, d)
     d.leave()
     if let k = key {
       // Keys that differ on the wire but are equal once read; otherwise one would be lost silently.
       if out.has(k) {
-        d.steps.push(__Step.Key(name))
+        d.steps.push($Step.Key(name))
         d.problem("duplicate_key", "this key is here twice")
         d.leave()
         ok = false
@@ -2524,28 +2524,28 @@ type Recv<T> =
   | Closed
   | TimedOut
 
-fn Channel.__recvWithin(self, nanos: int): T?
-fn Channel.__isClosed(self): bool
+fn Channel.$recvWithin(self, nanos: int): T?
+fn Channel.$isClosed(self): bool
 
 // `recv`, waiting at most `limit`. With `Duration.nanos(0)` it only checks.
 fn Channel.recvWithin(self, limit: Duration): Recv<T> {
-  if let item = self.__recvWithin(limit.value) { return .Item(item) }
-  return if self.__isClosed() { .Closed } else { .TimedOut }
+  if let item = self.$recvWithin(limit.value) { return .Item(item) }
+  return if self.$isClosed() { .Closed } else { .TimedOut }
 }
 
 fn Channel.trySend(self, item: T): bool { // without waiting: false, and the item dropped, if it's full or closed
-  if __isShared(self) { __markShared(() => { let _ = item }) }
-  return self.__trySend(item)
+  if $isShared(self) { $markShared(() => { let _ = item }) }
+  return self.$trySend(item)
 }
-fn Channel.__trySend(self, item: T): bool
+fn Channel.$trySend(self, item: T): bool
 
 fn Scope.cancel(self) // cancels all its tasks, as leaving it early would, and carries on. They're still waited for at the scope's end
 
 // A new number from 0 to 1 on each call, for `import std/resilience`'s jitter: the monotonic clock, mixed. Don't use it for anything that must be unguessable.
-fn __draw(): float { return __unit(__clockNanos()) }
+fn $draw(): float { return $unit($clockNanos()) }
 
 // A number from 0 to 1, the same for the same `seed` and far from the next seed's: SplitMix64's mixing.
-fn __unit(seed: int): float {
+fn $unit(seed: int): float {
   var z = seed +% -7046029254386353131
   z = (z ^ ((z >> 30) & 17179869183)) *% -4658895280553007687
   z = (z ^ ((z >> 27) & 137438953471)) *% -7723592293110705685
@@ -2553,8 +2553,8 @@ fn __unit(seed: int): float {
   return float(z & 9007199254740991) / 9007199254740992.0
 }
 
-fn __clockNanos(): int // the monotonic clock, for uses that only need it to change
-fn __stdinOnTasks() // has `sl_stdin_byte` park only its task, in a program with tasks: `term` reads keys with it
+fn $clockNanos(): int // the monotonic clock, for uses that only need it to change
+fn $stdinOnTasks() // has `sl_stdin_byte` park only its task, in a program with tasks: `term` reads keys with it
 
 // Work that can be stopped from anywhere else, like an `AbortController`: `let stop = Cancel.new()`, then `stop.run(() => work())` where the work is, and
 // `stop.cancel()` from any task. The work stops at the next place it waits, as a cancelled task would, with its `defer`s run, and `run` returns `Err(Cancelled)`
@@ -2562,59 +2562,59 @@ fn __stdinOnTasks() // has `sl_stdin_byte` park only its task, in a program with
 // A `Cancel` doesn't change, as a `Channel` doesn't, so a handler or another task can hold one. Once cancelled it stays cancelled, and a later `run` doesn't start.
 // Nested runs stop at whichever fires first: `req.gone.run(() => Cancel.after(Duration.seconds(5)).run(() => ...))` is "until the client goes, or 5 s".
 // Code that holds the thread can't be stopped, so a loop that never waits must `yield()` now and then to be stoppable.
-opaque type Cancel = { state: __Erased }
+opaque type Cancel = { state: $Erased }
 
 // Why `Cancel.run` stopped its work: `timedOut` if the deadline passed, not `cancel()`.
 type Cancelled = { timedOut: bool }
 fn Cancelled.toString(self): string { return if self.timedOut { "it ran out of time" } else { "it was cancelled" } } // which of the two it was, in words
 
-fn Cancel.new(): Cancel { return Cancel { state: __cancelNew(-1) } } // until `cancel()` is called
+fn Cancel.new(): Cancel { return Cancel { state: $cancelNew(-1) } } // until `cancel()` is called
 fn Cancel.after(time: Duration): Cancel { // which cancels itself that long from now, or at `cancel()` if that's sooner; a time that's negative is now, as for `sleep`
-  return Cancel { state: __cancelNew(time.value.max(0)) }
+  return Cancel { state: $cancelNew(time.value.max(0)) }
 }
-fn Cancel.cancel(self) { __cancelCancel(self.state) } // stops what's running under it now, on every task, and anything that would run under it later
-fn Cancel.cancelled(self): bool { return __cancelState(self.state) != 0 } // whether it's cancelled, by `cancel()` or by running out of time
-fn Cancel.timedOut(self): bool { return __cancelState(self.state) == 2 } // whether it was cancelled by running out of time
+fn Cancel.cancel(self) { $cancelCancel(self.state) } // stops what's running under it now, on every task, and anything that would run under it later
+fn Cancel.cancelled(self): bool { return $cancelState(self.state) != 0 } // whether it's cancelled, by `cancel()` or by running out of time
+fn Cancel.timedOut(self): bool { return $cancelState(self.state) == 2 } // whether it was cancelled by running out of time
 fn Cancel.run<T, E>(self, work: mutable fn(): Result<T, E>): Result<T, E | Cancelled> { // runs `work` on this task, unless it's stopped
   var out: Result<T, E>? = None
-  let why = __cancelRun(self.state, () => { out = Some(work()) })
+  let why = $cancelRun(self.state, () => { out = Some(work()) })
   if why != 0 { return Err(Cancelled { timedOut: why == 2 }) }
   return match out.expect("it ran to the end") {
     Ok(value) => Ok(value)
     Err(e) => Err(e)
   }
 }
-fn __cancelNew(nanos: int): __Erased // with no deadline if it's negative
-fn __cancelCancel(c: __Erased)
-fn __cancelState(c: __Erased): int
-fn __cancelRun(c: __Erased, f: mutable fn()): int
+fn $cancelNew(nanos: int): $Erased // with no deadline if it's negative
+fn $cancelCancel(c: $Erased)
+fn $cancelState(c: $Erased): int
+fn $cancelRun(c: $Erased, f: mutable fn()): int
 // For a server: cancelled when the other end of `fd` hangs up, until it's unwatched.
-fn Cancel.__watch(self, fd: int) { __cancelWatch(self.state, fd) }
-fn Cancel.__unwatch(self, fd: int) { __cancelUnwatch(fd) }
-fn __cancelWatch(c: __Erased, fd: int)
-fn __cancelUnwatch(fd: int)
+fn Cancel.$watch(self, fd: int) { $cancelWatch(self.state, fd) }
+fn Cancel.$unwatch(self, fd: int) { $cancelUnwatch(fd) }
+fn $cancelWatch(c: $Erased, fd: int)
+fn $cancelUnwatch(fd: int)
 // For a server: what C holds to cancel this with, as an HTTP/2 stream's reset does. C releases it.
-fn Cancel.__held(self): int { return __cancelHeld(self.state) }
-fn __cancelHeld(c: __Erased): int
+fn Cancel.$held(self): int { return $cancelHeld(self.state) }
+fn $cancelHeld(c: $Erased): int
 // For a library that tells a server when to give up, as gRPC's `grpc-timeout` does: how long this has left, or `None` with no deadline.
-fn Cancel.__due(self): Duration? {
-  return match __cancelDue(self.state) { -1 => None, nanos => Some(Duration.nanos(nanos)) }
+fn Cancel.$due(self): Duration? {
+  return match $cancelDue(self.state) { -1 => None, nanos => Some(Duration.nanos(nanos)) }
 }
-fn __cancelDue(c: __Erased): int // in nanoseconds, or -1 with no deadline
+fn $cancelDue(c: $Erased): int // in nanoseconds, or -1 with no deadline
 // A task owned by the program, cancelled and waited for when the program ends, for what a library keeps running by itself, such as a pool's connections.
-fn __background(task: fn())
+fn $background(task: fn())
 // The parts of a whole-run fixture, which the compiler writes in `parse_fixture`.
-fn __fixtureUse(key: string): Result<string, Error>
-fn __fixtureHostGive(json: string): Result<void, Error>
-fn __fixtureHostSkip(why: string): Result<void, Error>
+fn $fixtureUse(key: string): Result<string, Error>
+fn $fixtureHostGive(json: string): Result<void, Error>
+fn $fixtureHostSkip(why: string): Result<void, Error>
 
 // The program as a whole, from anywhere in it. Using it takes over SIGTERM and SIGINT from then on, unless something else already has them, as Gooey does. A
 // server takes them when it starts serving, whatever had them, and stops when this says to. A second signal ends the program at once, so a stuck one can still be
 // stopped.
 type program = {}
 fn program.stopping(): bool // whether it's been asked to stop
-fn program.waitForStop(within: Duration? = None): bool { return program.__waitForStop(if let d = within { d.value.max(0) } else { -1 }) } // waits until asked to stop, or at most `within`; returns whether it was
-fn program.__waitForStop(nanos: int): bool // with no limit if negative
+fn program.waitForStop(within: Duration? = None): bool { return program.$waitForStop(if let d = within { d.value.max(0) } else { -1 }) } // waits until asked to stop, or at most `within`; returns whether it was
+fn program.$waitForStop(nanos: int): bool // with no limit if negative
 fn program.stop() // the same as being sent a signal, for when the program decides it's done; in a `test`, only until that test ends
 
 // One changing value that a handler or spawned task can capture, so it's how they share state: `let seen = Atom.new(Set.empty<string>())`, `seen.update(s => s.add(url))`.
@@ -2622,27 +2622,27 @@ fn program.stop() // the same as being sent a signal, for when the program decid
 // sleeps, or uses a channel or anything else that waits, that panics, and so does changing this same `Atom` inside it. `trySend` doesn't wait, so it and `close` are fine, as are
 // database calls, which block everything instead. A panic in it leaves the old value. `workers` are threads, so they all see the same one.
 // An `Atom` on a cycle, as one holding a function that uses it, is never collected once it has gone to another core.
-opaque type Atom<T> = { cell: __Erased }
-mutable type __AtomCell<T> = { var value: T, var changes: int }
+opaque type Atom<T> = { cell: $Erased }
+mutable type $AtomCell<T> = { var value: T, var changes: int }
 
-fn Atom.new(value: T): Atom<T> { return Atom { cell: __as<__AtomCell<T>, __Erased>(__AtomCell { value, changes: 0 }) } } // holding `value`, which must be immutable
+fn Atom.new(value: T): Atom<T> { return Atom { cell: $as<$AtomCell<T>, $Erased>($AtomCell { value, changes: 0 }) } } // holding `value`, which must be immutable
 fn Atom.get(self): T { // what it holds now
-  let cell = __as<__Erased, __AtomCell<T>>(self.cell)
-  __atomRead(self.cell)
+  let cell = $as<$Erased, $AtomCell<T>>(self.cell)
+  $atomRead(self.cell)
   let value = cell.value
-  __atomReadDone(self.cell)
+  $atomReadDone(self.cell)
   return value
 }
 fn Atom.set(self, value: T) { // replaces what it holds
-  let cell = __as<__Erased, __AtomCell<T>>(self.cell)
-  if __isShared(self.cell) {
-    __markShared(() => { let _ = value })
-    __atomWriteBegin(self.cell)
-    __atomRead(self.cell)
+  let cell = $as<$Erased, $AtomCell<T>>(self.cell)
+  if $isShared(self.cell) {
+    $markShared(() => { let _ = value })
+    $atomWriteBegin(self.cell)
+    $atomRead(self.cell)
     cell.value = value
     cell.changes += 1
-    __atomReadDone(self.cell)
-    __atomWriteEnd(self.cell)
+    $atomReadDone(self.cell)
+    $atomWriteEnd(self.cell)
     return
   }
   cell.value = value
@@ -2650,190 +2650,190 @@ fn Atom.set(self, value: T) { // replaces what it holds
 }
 fn Atom.update(self, f: mutable fn(T): T) { let _ = self.modify(value => (f(value), true)) } // replaces what it holds with what `f` makes of it; `f` can't give way: see `Atom`
 // `update` that also returns something, as in `let id = next.modify(n => (n + 1, n))`.
-fn Atom.modify<R>(self, f: mutable fn(T): (T, R)): R { return self.__modifyBy(f, false) }
+fn Atom.modify<R>(self, f: mutable fn(T): (T, R)): R { return self.$modifyBy(f, false) }
 // For a library's own state, such as a counter, which may be touched from inside another `Atom`'s `update`. Its locks are taken after any other, never before one,
 // so `f` can't change or wait on anything else, and every write to this `Atom` must come through here.
-fn Atom.__modifyAlone<R>(self, f: mutable fn(T): (T, R)): R { return self.__modifyBy(f, true) }
-fn Atom.__updateAlone(self, f: mutable fn(T): T) { let _ = self.__modifyAlone(value => (f(value), true)) }
-fn Atom.__setAlone(self, value: T) { let _ = self.__modifyAlone(_ => (value, true)) }
-fn Atom.__modifyBy<R>(self, f: mutable fn(T): (T, R), alone: bool): R {
-  let cell = __as<__Erased, __AtomCell<T>>(self.cell)
-  let shared = __isShared(self.cell)
-  if shared { if alone { __atomAloneBegin(self.cell) } else { __atomWriteBegin(self.cell) } }
+fn Atom.$modifyAlone<R>(self, f: mutable fn(T): (T, R)): R { return self.$modifyBy(f, true) }
+fn Atom.$updateAlone(self, f: mutable fn(T): T) { let _ = self.$modifyAlone(value => (f(value), true)) }
+fn Atom.$setAlone(self, value: T) { let _ = self.$modifyAlone(_ => (value, true)) }
+fn Atom.$modifyBy<R>(self, f: mutable fn(T): (T, R), alone: bool): R {
+  let cell = $as<$Erased, $AtomCell<T>>(self.cell)
+  let shared = $isShared(self.cell)
+  if shared { if alone { $atomAloneBegin(self.cell) } else { $atomWriteBegin(self.cell) } }
   defer {
-    if shared { if alone { __atomAloneEnd(self.cell) } else { __atomWriteEnd(self.cell) } }
+    if shared { if alone { $atomAloneEnd(self.cell) } else { $atomWriteEnd(self.cell) } }
   }
   let seen = cell.changes
   var out: R? = None
-  __holdStill(() => {
+  $holdStill(() => {
     let before = cell.value
     let (value, said) = f(before)
-    // The function has finished, so this only catches what got past `__holdStill`: changing it from inside. That change is undone, as a panic in `update`
+    // The function has finished, so this only catches what got past `$holdStill`: changing it from inside. That change is undone, as a panic in `update`
     // leaves the value it started from.
     if cell.changes != seen {
-      __atomRead(self.cell)
+      $atomRead(self.cell)
       cell.value = before
-      __atomReadDone(self.cell)
-      __panicHeld("this `Atom` changed while its `update` was running, which would have lost that change")
+      $atomReadDone(self.cell)
+      $panicHeld("this `Atom` changed while its `update` was running, which would have lost that change")
     }
-    if shared { __markShared(() => { let _ = value }) }
-    __atomRead(self.cell)
+    if shared { $markShared(() => { let _ = value }) }
+    $atomRead(self.cell)
     cell.value = value
     cell.changes = seen + 1
-    __atomReadDone(self.cell)
+    $atomReadDone(self.cell)
     out = Some(said)
   })
   return out.expect("it panics if it didn't finish")
 }
 // Adds to a library's own counter, on any core and from inside any `update`, for the price of a `get`: the one lock a reader takes, with no function to call. It
 // wraps around, as nothing may panic there, and every write to this `Atom` must come through here.
-fn __countUp(counter: Atom<int>, by: int) {
-  let cell = __as<__Erased, __AtomCell<int>>(counter.cell)
-  __atomRead(counter.cell)
+fn $countUp(counter: Atom<int>, by: int) {
+  let cell = $as<$Erased, $AtomCell<int>>(counter.cell)
+  $atomRead(counter.cell)
   cell.value = cell.value +% by
-  __atomReadDone(counter.cell)
+  $atomReadDone(counter.cell)
 }
-fn __holdStill(f: mutable fn())
-fn __hashOf<X>(value: X): int
+fn $holdStill(f: mutable fn())
+fn $hashOf<X>(value: X): int
 
 // A map that any core can use and change in place at once, for a cache of any size that's written to: a `Map` in an `Atom` is copied whole on every write, since
 // what `update` is given must survive a panic or stay readable by another core. It's split into parts, with locks inside, so cores mostly leave each other alone. Keys and values must be immutable, as with an `Atom`.
-opaque type SharedMap<K, V> = { shards: List<__Erased> }
+opaque type SharedMap<K, V> = { shards: List<$Erased> }
 
-let __SHARED_MAP_SHARDS = 32
+let $SHARED_MAP_SHARDS = 32
 
 fn SharedMap.empty(): SharedMap<K, V> { // a new one with nothing in it
-  let shards: MutList<__Erased> = MutList.empty()
-  for _ in 0..__SHARED_MAP_SHARDS {
-    let cell: __AtomCell<MutMap<K, V>> = __AtomCell { value: MutMap.empty(), changes: 0 }
-    shards.push(__as<__AtomCell<MutMap<K, V>>, __Erased>(cell))
+  let shards: MutList<$Erased> = MutList.empty()
+  for _ in 0..$SHARED_MAP_SHARDS {
+    let cell: $AtomCell<MutMap<K, V>> = $AtomCell { value: MutMap.empty(), changes: 0 }
+    shards.push($as<$AtomCell<MutMap<K, V>>, $Erased>(cell))
   }
   return SharedMap { shards: shards.freeze() }
 }
 
-fn SharedMap.__shard(self, key: K): __Erased { return self.shards[__hashOf(key) % __SHARED_MAP_SHARDS] }
+fn SharedMap.$shard(self, key: K): $Erased { return self.shards[$hashOf(key) % $SHARED_MAP_SHARDS] }
 
 fn SharedMap.get(self, key: K): V? { // `None` if `key` isn't there
-  let shard = self.__shard(key)
-  let cell = __as<__Erased, __AtomCell<MutMap<K, V>>>(shard)
-  __atomRead(shard)
+  let shard = self.$shard(key)
+  let cell = $as<$Erased, $AtomCell<MutMap<K, V>>>(shard)
+  $atomRead(shard)
   let value = cell.value.get(key)
-  __atomReadDone(shard)
+  $atomReadDone(shard)
   return value
 }
 
 fn SharedMap.has(self, key: K): bool { // whether `key` is in it
-  let shard = self.__shard(key)
-  let cell = __as<__Erased, __AtomCell<MutMap<K, V>>>(shard)
-  __atomRead(shard)
+  let shard = self.$shard(key)
+  let cell = $as<$Erased, $AtomCell<MutMap<K, V>>>(shard)
+  $atomRead(shard)
   let found = cell.value.has(key)
-  __atomReadDone(shard)
+  $atomReadDone(shard)
   return found
 }
 
 fn SharedMap.put(self, key: K, value: V) { // replaces the value if `key` is already there
-  let shard = self.__shard(key)
-  let cell = __as<__Erased, __AtomCell<MutMap<K, V>>>(shard)
-  let shared = __isShared(shard)
+  let shard = self.$shard(key)
+  let cell = $as<$Erased, $AtomCell<MutMap<K, V>>>(shard)
+  let shared = $isShared(shard)
   if shared {
-    __markShared(() => {
+    $markShared(() => {
       let _ = key
       let _ = value
     })
-    __atomWriteBegin(shard)
+    $atomWriteBegin(shard)
   }
-  __atomRead(shard)
+  $atomRead(shard)
   cell.value.put(key, value)
   cell.changes += 1
-  __atomReadDone(shard)
-  if shared { __atomWriteEnd(shard) }
+  $atomReadDone(shard)
+  if shared { $atomWriteEnd(shard) }
 }
 
 fn SharedMap.remove(self, key: K): V? { // what it was, if it was there
-  let shard = self.__shard(key)
-  let cell = __as<__Erased, __AtomCell<MutMap<K, V>>>(shard)
-  let shared = __isShared(shard)
-  if shared { __atomWriteBegin(shard) }
-  __atomRead(shard)
+  let shard = self.$shard(key)
+  let cell = $as<$Erased, $AtomCell<MutMap<K, V>>>(shard)
+  let shared = $isShared(shard)
+  if shared { $atomWriteBegin(shard) }
+  $atomRead(shard)
   let was = cell.value.remove(key)
   cell.changes += 1
-  __atomReadDone(shard)
-  if shared { __atomWriteEnd(shard) }
+  $atomReadDone(shard)
+  if shared { $atomWriteEnd(shard) }
   return was
 }
 
 // Stores what `f` returns, given the current value, with nothing else able to change that key in between. As with `Atom.update`, `f` can't wait or change a shared
 // `Atom`. It holds up the others in its part of the map while it runs.
 fn SharedMap.update(self, key: K, f: mutable fn(V?): V) {
-  let shard = self.__shard(key)
-  let cell = __as<__Erased, __AtomCell<MutMap<K, V>>>(shard)
-  let shared = __isShared(shard)
-  if shared { __atomWriteBegin(shard) }
+  let shard = self.$shard(key)
+  let cell = $as<$Erased, $AtomCell<MutMap<K, V>>>(shard)
+  let shared = $isShared(shard)
+  if shared { $atomWriteBegin(shard) }
   defer {
-    if shared { __atomWriteEnd(shard) }
+    if shared { $atomWriteEnd(shard) }
   }
-  __holdStill(() => {
+  $holdStill(() => {
     let seen = cell.changes
     let before = cell.value.get(key)
     let value = f(before)
-    if cell.changes != seen { __undoInside(cell, key, before) }
+    if cell.changes != seen { $undoInside(cell, key, before) }
     if shared {
-      __markShared(() => {
+      $markShared(() => {
         let _ = key
         let _ = value
       })
     }
-    __atomRead(shard)
+    $atomRead(shard)
     cell.value.put(key, value)
     cell.changes += 1
-    __atomReadDone(shard)
+    $atomReadDone(shard)
   })
 }
 
 // `update` that can also take the key out, by returning `None`, for a library that has to look at an entry and remove it in one step, as `import std/cache` does to evict
 // only what nothing has used since it looked. The same goes for `f` as in `update`.
-fn SharedMap.__change(self, key: K, f: mutable fn(V?): V?) {
-  let shard = self.__shard(key)
-  let cell = __as<__Erased, __AtomCell<MutMap<K, V>>>(shard)
-  let shared = __isShared(shard)
-  if shared { __atomWriteBegin(shard) }
+fn SharedMap.$change(self, key: K, f: mutable fn(V?): V?) {
+  let shard = self.$shard(key)
+  let cell = $as<$Erased, $AtomCell<MutMap<K, V>>>(shard)
+  let shared = $isShared(shard)
+  if shared { $atomWriteBegin(shard) }
   defer {
-    if shared { __atomWriteEnd(shard) }
+    if shared { $atomWriteEnd(shard) }
   }
-  __holdStill(() => {
+  $holdStill(() => {
     let seen = cell.changes
     let before = cell.value.get(key)
     let next = f(before)
-    if cell.changes != seen { __undoInside(cell, key, before) }
+    if cell.changes != seen { $undoInside(cell, key, before) }
     if shared {
-      __markShared(() => {
+      $markShared(() => {
         let _ = key
         let _ = next
       })
     }
-    __atomRead(shard)
+    $atomRead(shard)
     if let value = next { cell.value.put(key, value) } else { let _ = cell.value.remove(key) }
     cell.changes += 1
-    __atomReadDone(shard)
+    $atomReadDone(shard)
   })
 }
 
 // What `update` does once its function has changed something in the same part of the map: if that was the key being updated, the change is undone, as
 // in `Atom.update`, and it panics, as that change would have been lost. Another key is fine.
-fn __undoInside<K, V>(cell: __AtomCell<MutMap<K, V>>, key: K, before: V?) {
+fn $undoInside<K, V>(cell: $AtomCell<MutMap<K, V>>, key: K, before: V?) {
   if cell.value.get(key) == before { return }
   if let value = before { cell.value.put(key, value) } else { let _ = cell.value.remove(key) }
-  __panicHeld("this `SharedMap` changed this key while its `update` was running, which would have lost that change")
+  $panicHeld("this `SharedMap` changed this key while its `update` was running, which would have lost that change")
 }
 
 // How many entries there are, which may have changed by the time it returns. It's a call and not `.length`, as other tasks can change it while it counts.
 fn SharedMap.count(self): int {
   var total = 0
   for shard in self.shards {
-    let cell = __as<__Erased, __AtomCell<MutMap<K, V>>>(shard)
-    __atomRead(shard)
+    let cell = $as<$Erased, $AtomCell<MutMap<K, V>>>(shard)
+    $atomRead(shard)
     total += cell.value.keys().length
-    __atomReadDone(shard)
+    $atomReadDone(shard)
   }
   return total
 }
@@ -2841,29 +2841,29 @@ fn SharedMap.count(self): int {
 fn SharedMap.toMap(self): Map<K, V> { // a copy as an ordinary `Map`; each part is as it was when copied
   let out: MutMap<K, V> = MutMap.empty()
   for shard in self.shards {
-    let cell = __as<__Erased, __AtomCell<MutMap<K, V>>>(shard)
-    __atomRead(shard)
+    let cell = $as<$Erased, $AtomCell<MutMap<K, V>>>(shard)
+    $atomRead(shard)
     for entry in cell.value.entries() { out.put(entry.key, entry.value) }
-    __atomReadDone(shard)
+    $atomReadDone(shard)
   }
   return out.freeze()
 }
-fn __isShared<X>(value: X): bool // whether it's gone to another core
-fn __markShared(holding: fn()) // marks what `holding` captures as shared, so it can go to any core that what it's put into has gone to
-fn __atomRead(cell: __Erased)
-fn __atomReadDone(cell: __Erased)
-fn __atomWriteBegin(cell: __Erased)
-fn __atomWriteEnd(cell: __Erased)
-fn __atomAloneBegin(cell: __Erased)
-fn __atomAloneEnd(cell: __Erased)
+fn $isShared<X>(value: X): bool // whether it's gone to another core
+fn $markShared(holding: fn()) // marks what `holding` captures as shared, so it can go to any core that what it's put into has gone to
+fn $atomRead(cell: $Erased)
+fn $atomReadDone(cell: $Erased)
+fn $atomWriteBegin(cell: $Erased)
+fn $atomWriteEnd(cell: $Erased)
+fn $atomAloneBegin(cell: $Erased)
+fn $atomAloneEnd(cell: $Erased)
 
-// Any value, which only the code that made it can get back with `__as`.
-type __Erased = {}
+// Any value, which only the code that made it can get back with `$as`.
+type $Erased = {}
 
 // Text that's built only if the function asks for it, with `text()` or `render()`, and each time it does, so a logger can skip a message it won't print. The
 // caller doesn't run what's passed for it. What's written there must be a `string`, and `f(existing)` passes one `StringTemplate` on to another. It only lasts
 // as long as the call, so it can't be kept, captured or returned, which lets it live on the caller's stack.
-opaque type StringTemplate = { __render: mutable fn(bool): RenderedTemplate }
+opaque type StringTemplate = { $render: mutable fn(bool): RenderedTemplate }
 
 // A `StringTemplate` once it has run.
 type RenderedTemplate = {
@@ -2872,18 +2872,18 @@ type RenderedTemplate = {
 }
 
 // One `${...}`. `name` is what was written, such as `order.id`; `value` is its wire form if it's `Marshal`, and otherwise its text.
-type TemplatePart = { name: string, value: __Wire }
+type TemplatePart = { name: string, value: $Wire }
 
-fn StringTemplate.text(self): string { return self.__render(false).text } // runs it and returns the text
-fn StringTemplate.render(self): RenderedTemplate { return self.__render(true) } // runs it and returns the text and each part
+fn StringTemplate.text(self): string { return self.$render(false).text } // runs it and returns the text
+fn StringTemplate.render(self): RenderedTemplate { return self.$render(true) } // runs it and returns the text and each part
 
-fn __part<T>(name: string, value: T): TemplatePart { return TemplatePart { name, value: __wireOf(value) } }
-fn __wireOf<T>(value: T): __Wire // its wire form if it has one, or else its text
-fn __shownWire<T>(value: T): __Wire { return __Wire.Text("${value}") }
+fn $part<T>(name: string, value: T): TemplatePart { return TemplatePart { name, value: $wireOf(value) } }
+fn $wireOf<T>(value: T): $Wire // its wire form if it has one, or else its text
+fn $shownWire<T>(value: T): $Wire { return $Wire.Text("${value}") }
 // Text for values a wire number can't hold, because logging must never panic.
-fn __wireFloat<N>(value: N): __Wire {
+fn $wireFloat<N>(value: N): $Wire {
   let text = "${value}"
-  return if text.endsWith("inf") || text.endsWith("nan") { __Wire.Text(text) } else { __Wire.Number(text) }
+  return if text.endsWith("inf") || text.endsWith("nan") { $Wire.Text(text) } else { $Wire.Number(text) }
 }
 
 // A value that never shows what it holds. `${secret}`, `debug(secret)` and anything showing what contains one say `***`. So does `Marshal` output, through any format,
@@ -2894,13 +2894,13 @@ fn Redacted.new(value: T): Redacted<T> { return Redacted { value } } // wraps `v
 fn Redacted.reveal(self): T { return self.value } // the value itself, from here on as visible as any other
 fn Redacted.toString(self): string { return "***" } // `***`, as it shows everywhere
 
-fn __marshalRedacted<U: Marshal>(value: Redacted<U>): __Wire { return __Wire.Text("***") }
+fn $marshalRedacted<U: Marshal>(value: Redacted<U>): $Wire { return $Wire.Text("***") }
 
 // Its written `***` can't be read back as the value, so a round trip through `Marshal`, like a queue's payload, fails instead of carrying on
 // with `***` as a password.
-fn __unmarshalRedacted<U: Marshal>(wire: __Wire, d: __Decoding): Redacted<U>? {
+fn $unmarshalRedacted<U: Marshal>(wire: $Wire, d: $Decoding): Redacted<U>? {
   match wire {
-    __Wire.Text(text) => {
+    $Wire.Text(text) => {
       if text == "***" {
         d.problem("redacted", "this was hidden when it was written, so it can't be read back")
         return None
@@ -2908,7 +2908,7 @@ fn __unmarshalRedacted<U: Marshal>(wire: __Wire, d: __Decoding): Redacted<U>? {
     }
     _ => {}
   }
-  let inner = __unmarshal<U>(wire, d) else { return None }
+  let inner = $unmarshal<U>(wire, d) else { return None }
   return Some(Redacted.new(inner))
 }
 
@@ -2920,29 +2920,29 @@ type TaskLocal<T> = { name: string }
 
 // Runs `f` with this holding `value`, for it and whatever it spawns, then restores what it held before.
 fn TaskLocal.holding<R>(self, value: T, f: mutable fn(): R): R {
-  let outer = __locals()
-  __setLocals(Some(__as<__LocalFrame, __Erased>(__LocalFrame { key: __as<TaskLocal<T>, __Erased>(self), value: __as<__Holding<T>, __Erased>(__Holding { value }), rest: outer })))
-  defer __setLocals(outer)
+  let outer = $locals()
+  $setLocals(Some($as<$LocalFrame, $Erased>($LocalFrame { key: $as<TaskLocal<T>, $Erased>(self), value: $as<$Holding<T>, $Erased>($Holding { value }), rest: outer })))
+  defer $setLocals(outer)
   return f()
 }
 
 // The value from the nearest enclosing `holding`, in this task or the one that spawned it.
 fn TaskLocal.get(self): T? {
-  var at = __locals()
+  var at = $locals()
   while let erased = at {
-    let frame = __as<__Erased, __LocalFrame>(erased)
-    if __same(frame.key, __as<TaskLocal<T>, __Erased>(self)) { return Some(__as<__Erased, __Holding<T>>(frame.value).value) }
+    let frame = $as<$Erased, $LocalFrame>(erased)
+    if $same(frame.key, $as<TaskLocal<T>, $Erased>(self)) { return Some($as<$Erased, $Holding<T>>(frame.value).value) }
     at = frame.rest
   }
   return None
 }
 
-// A frame's `value` is a `__Holding<T>` for a `T` that only its key `TaskLocal` knows, which is why keys are compared as objects, not by name.
-type __Holding<T> = { value: T }
-type __LocalFrame = { key: __Erased, value: __Erased, rest: __Erased? }
-fn __locals(): __Erased?
-fn __setLocals(frames: __Erased?)
-fn __same(a: __Erased, b: __Erased): bool
+// A frame's `value` is a `$Holding<T>` for a `T` that only its key `TaskLocal` knows, which is why keys are compared as objects, not by name.
+type $Holding<T> = { value: T }
+type $LocalFrame = { key: $Erased, value: $Erased, rest: $Erased? }
+fn $locals(): $Erased?
+fn $setLocals(frames: $Erased?)
+fn $same(a: $Erased, b: $Erased): bool
 
 // What only a type's declaration says, for a program that writes something about types with no value of one: `nameOf<T>()`, `docOf<T>()`, `ruleOf<T>()`,
 // `literalsOf<T>()` and `interfacesOf<T>()`. They're `std/shape`'s, which a program imports to name them, as the standard library does, and its `shape.of<T>()`
@@ -3005,50 +3005,50 @@ type Constant: Marshal =
   | Char(Char) // `'x'`
   | Variant(string) // `.NotFound` or `Status.NotFound`, by the variant's name
 
-// What the compiler's `__rule` and `__literals` are written with, and what a type without them gives. A program's own of the same name is another type.
-alias __Rule = Rule
-alias __Limit = Limit
-alias __Literal = Literal
-alias __Constant = Constant
-fn __noRule(): Rule { return Rule { limits: [], code: "", message: "" } }
-fn __noLiterals(): List<Literal> { return [] }
+// What the compiler's `$rule` and `$literals` are written with, and what a type without them gives. A program's own of the same name is another type.
+alias $Rule = Rule
+alias $Limit = Limit
+alias $Literal = Literal
+alias $Constant = Constant
+fn $noRule(): Rule { return Rule { limits: [], code: "", message: "" } }
+fn $noLiterals(): List<Literal> { return [] }
 
-// `TaskLocal.holding` in two halves, for what can't all be inside a closure. What this returns goes back to `__setLocals` when it's over.
-fn TaskLocal.__enter(self, value: T): __Erased? {
-  let outer = __locals()
-  __setLocals(Some(__as<__LocalFrame, __Erased>(__LocalFrame { key: __as<TaskLocal<T>, __Erased>(self), value: __as<__Holding<T>, __Erased>(__Holding { value }), rest: outer })))
+// `TaskLocal.holding` in two halves, for what can't all be inside a closure. What this returns goes back to `$setLocals` when it's over.
+fn TaskLocal.$enter(self, value: T): $Erased? {
+  let outer = $locals()
+  $setLocals(Some($as<$LocalFrame, $Erased>($LocalFrame { key: $as<TaskLocal<T>, $Erased>(self), value: $as<$Holding<T>, $Erased>($Holding { value }), rest: outer })))
   return outer
 }
 
 // A `StringTemplate` where each `${...}` is escaped for HTML, which makes the safe way the short way in `http.page`. It isn't a string, so a string passed as one is one part like any other.
 // It's here so that rewriting a call can always find it, and `Html` marks what's HTML already.
-opaque type __HtmlTemplate = { __render: mutable fn(bool): __HtmlText }
-type __HtmlText = { text: string }
-fn __HtmlTemplate.text(self): string { return self.__render(false).text }
+opaque type $HtmlTemplate = { $render: mutable fn(bool): $HtmlText }
+type $HtmlText = { text: string }
+fn $HtmlTemplate.text(self): string { return self.$render(false).text }
 
 // A piece of HTML in which everything from outside has been escaped, so it can go into a page, or another piece, as it is. `html.fragment("<li>${name}</li>")` makes one,
 // `html.raw(text)` says some text is one already, and nothing else can. In a page or a fragment, a `${...}` that's an `Html` goes in as it is, a `List<Html>` is each in turn, and an `Html?` is nothing
 // when it's `None`. A handler can return one. As JSON it's a string, and it can't be read from one, as that would be markup from outside.
 type Html: Marshal<string> = { html: string }
 fn Html.toString(self): string { return self.html } // the markup itself, as `"${piece}"` gives in an ordinary string
-fn __safeHtml(html: string): Html { return Html { html } }
+fn $safeHtml(html: string): Html { return Html { html } }
 
-fn __marshalHtml(value: Html): __Wire { return __Wire.Text(value.html) }
-fn __unmarshalHtml(_: __Wire, d: __Decoding): Html? {
+fn $marshalHtml(value: Html): $Wire { return $Wire.Text(value.html) }
+fn $unmarshalHtml(_: $Wire, d: $Decoding): Html? {
   d.problem("not_readable", "HTML can't come from outside: take a string, and put it in a fragment, which escapes it")
   return None
 }
 // `shape.of<Html>()` is text, as that's how it's written.
 
 // What each `${...}` of a page or a fragment becomes, once the checker knows its type and where in the markup it sits. See `check_html_part`.
-fn __htmlText(piece: Html): string { return piece.html }
-fn __htmlMaybe(piece: Html?): string { return piece?.html ?? "" }
-fn __htmlAll(pieces: List<Html>): string { return pieces.map(piece => piece.html).join("") }
-fn __htmlEscape(shown: string): string { return shown.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;") }
+fn $htmlText(piece: Html): string { return piece.html }
+fn $htmlMaybe(piece: Html?): string { return piece?.html ?? "" }
+fn $htmlAll(pieces: List<Html>): string { return pieces.map(piece => piece.html).join("") }
+fn $htmlEscape(shown: string): string { return shown.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;") }
 
 // At the start of a link, where escaped text could still be `javascript:`. A scheme is what's before a `:` that comes before any `/`, `?` or `#`, and it's compared as written, so a
 // space or tab in one, which a browser would ignore, is refused with the rest.
-fn __htmlUrl(shown: string): string {
+fn $htmlUrl(shown: string): string {
   if let colon = shown.indexOf(":") {
     let scheme = shown.slice(0, to: colon)
     if !scheme.contains("/") && !scheme.contains("?") && !scheme.contains("#") {
@@ -3056,7 +3056,7 @@ fn __htmlUrl(shown: string): string {
       if known != "http" && known != "https" && known != "mailto" { return "about:invalid" }
     }
   }
-  return __htmlEscape(shown)
+  return $htmlEscape(shown)
 }
 
 fn Channel.sendOrClose(self, item: T): bool { // without waiting; if it's full or closed, closes it and returns false, so a reader that can't keep up is let go rather than waited for
@@ -3086,28 +3086,28 @@ fn MutList.contains(self, item: T): bool { // compared with `==`
   return false
 }
 
-fn __panicHeld(why: string): never // names where the enclosing `update` was called from, whatever has run since
+fn $panicHeld(why: string): never // names where the enclosing `update` was called from, whatever has run since
 
-// `__Wire`'s variants as numbers, matching `Wire_Kind` in check.odin, for an unnamed union that has to go by what's there. `takes` has one bit for each kind one of its members can be read
+// `$Wire`'s variants as numbers, matching `Wire_Kind` in check.odin, for an unnamed union that has to go by what's there. `takes` has one bit for each kind one of its members can be read
 // from. Text-only input, like a path or a query, can be spelled as what's wanted. -1 means none of them, and that's been reported.
-fn __wireKind(wire: __Wire): int {
+fn $wireKind(wire: $Wire): int {
   return match wire {
-    __Wire.Absent => 0
-    __Wire.Null => 1
-    __Wire.Flag(_) => 2
-    __Wire.Number(_) => 3
-    __Wire.Text(_) => 4
-    __Wire.Items(_) => 5
-    __Wire.Fields(_) => 6
+    $Wire.Absent => 0
+    $Wire.Null => 1
+    $Wire.Flag(_) => 2
+    $Wire.Number(_) => 3
+    $Wire.Text(_) => 4
+    $Wire.Items(_) => 5
+    $Wire.Fields(_) => 6
   }
 }
 
-fn __unionKind(wire: __Wire, d: __Decoding, takes: int): int {
-  let kind = __wireKind(wire)
+fn $unionKind(wire: $Wire, d: $Decoding, takes: int): int {
+  let kind = $wireKind(wire)
   if takes >> kind & 1 == 1 { return kind }
-  let spelled = __wireKind(d.spelled(wire))
+  let spelled = $wireKind(d.spelled(wire))
   if takes >> spelled & 1 == 1 { return spelled }
-  let names = [__Wire.Null, __Wire.Flag(false), __Wire.Number(""), __Wire.Text(""), __Wire.Items([]), __Wire.Fields(Map.empty())].filter(w => takes >> __wireKind(w) & 1 == 1)
+  let names = [$Wire.Null, $Wire.Flag(false), $Wire.Number(""), $Wire.Text(""), $Wire.Items([]), $Wire.Fields(Map.empty())].filter(w => takes >> $wireKind(w) & 1 == 1)
   d.wrong(wire, names.map(w => w.describe()).join(" or "))
   return -1
 }
@@ -3117,7 +3117,7 @@ fn __unionKind(wire: __Wire, d: __Decoding, takes: int): int {
 // copies a weakly held list, as it would one held twice. Two are equal if they refer to the same object, whether or not it still exists.
 // A local holds its value until its last use, not until the end of its block. So when `Weak.new(x)` is the last use of `x`, and nothing else holds
 // what's in it, `get` gives `None` straight away.
-opaque type Weak<T>(__Erased)
+opaque type Weak<T>($Erased)
 fn Weak.new(value: T): Weak<T> // refers to `value` without holding it
 fn Weak.get(self): T? // what it refers to, or `None` once nothing holds that
 
@@ -3146,20 +3146,20 @@ fn float.fromBits32(bits: int): float // the float with these binary32 bits, whi
 
 // A `Set` on the wire is a list, in the order its items were added, so the output is the same each time. Reading one with an item twice is an error, at the second,
 // since dropping it would silently lose what a client meant.
-fn __marshalSet<U: Marshal>(value: Set<U>): __Wire {
-  let items = MutList.empty<__Wire>()
-  for item in value { items.push(__marshal(item)) }
-  return __Wire.Items(items.freeze())
+fn $marshalSet<U: Marshal>(value: Set<U>): $Wire {
+  let items = MutList.empty<$Wire>()
+  for item in value { items.push($marshal(item)) }
+  return $Wire.Items(items.freeze())
 }
 
-fn __unmarshalSet<U: Marshal>(wire: __Wire, d: __Decoding): Set<U>? {
+fn $unmarshalSet<U: Marshal>(wire: $Wire, d: $Decoding): Set<U>? {
   match wire {
-    __Wire.Items(items) => {
+    $Wire.Items(items) => {
       let out = MutSet.empty<U>()
       var ok = true
       for i, item in items {
-        d.steps.push(__Step.Index(i))
-        if let value = __unmarshal<U>(item, d) {
+        d.steps.push($Step.Index(i))
+        if let value = $unmarshal<U>(item, d) {
           if out.has(value) {
             d.problem("duplicate_item", "this appears twice, and a set has each item once")
             ok = false
@@ -3178,47 +3178,47 @@ fn __unmarshalSet<U: Marshal>(wire: __Wire, d: __Decoding): Set<U>? {
   return None
 }
 
-fn __writeJsonSet<U: Marshal>(value: Set<U>, out: __JsonOut) {
+fn $writeJsonSet<U: Marshal>(value: Set<U>, out: $JsonOut) {
   sl_json_raw(out, "[")
   for i, item in value {
     if i > 0 { sl_json_raw(out, ",") }
-    __writeJson(item, out)
+    $writeJson(item, out)
   }
   sl_json_raw(out, "]")
 }
 
-fn __writeJsonSpelledSet<U: Marshal>(value: Set<U>, out: __JsonOut) {
+fn $writeJsonSpelledSet<U: Marshal>(value: Set<U>, out: $JsonOut) {
   sl_json_raw(out, "[")
   for i, item in value {
     if i > 0 { sl_json_raw(out, ",") }
-    __writeJsonSpelled(item, out)
+    $writeJsonSpelled(item, out)
   }
   sl_json_raw(out, "]")
 }
 
 // An item that's there twice gives up, and the long way reports where.
-fn __readJsonSet<U: Marshal>(r: __JsonIn): Set<U>? {
+fn $readJsonSet<U: Marshal>(r: $JsonIn): Set<U>? {
   if !sl_json_in_array(r) { return None }
   let out = MutSet.empty<U>()
   while true {
     let more = sl_json_in_item(r)
     if more == 0 { return Some(out.freeze()) }
     if more < 0 { return None }
-    let item = __readJson<U>(r) else { return None }
+    let item = $readJson<U>(r) else { return None }
     if out.has(item) { return None }
     out.add(item)
   }
   return None
 }
 
-fn __readJsonSpelledSet<U: Marshal>(r: __JsonIn): Set<U>? {
+fn $readJsonSpelledSet<U: Marshal>(r: $JsonIn): Set<U>? {
   if !sl_json_in_array(r) { return None }
   let out = MutSet.empty<U>()
   while true {
     let more = sl_json_in_item(r)
     if more == 0 { return Some(out.freeze()) }
     if more < 0 { return None }
-    let item = __readJsonSpelled<U>(r) else { return None }
+    let item = $readJsonSpelled<U>(r) else { return None }
     if out.has(item) { return None }
     out.add(item)
   }
@@ -3227,11 +3227,11 @@ fn __readJsonSpelledSet<U: Marshal>(r: __JsonIn): Set<U>? {
 
 // `shape.of<Set<T>>()` is a list with no item twice, as it's written.
 
-// A tuple's items, which must be exactly `size`, or `None` once the problem has been reported. Each length's own functions, as `__unmarshal__Tuple2`, are
+// A tuple's items, which must be exactly `size`, or `None` once the problem has been reported. Each length's own functions, as `$unmarshal$Tuple2`, are
 // generated by `tuple_marshal_source` in marshal_lower.odin, and use these.
-fn __tupleItems(wire: __Wire, d: __Decoding, size: int): List<__Wire>? {
+fn $tupleItems(wire: $Wire, d: $Decoding, size: int): List<$Wire>? {
   match wire {
-    __Wire.Items(items) => {
+    $Wire.Items(items) => {
       if items.length == size { return Some(items) }
       d.problem("wrong_length", "this has to be a list of ${size} items, and it has ${items.length}")
     }
@@ -3240,43 +3240,43 @@ fn __tupleItems(wire: __Wire, d: __Decoding, size: int): List<__Wire>? {
   return None
 }
 
-fn __tupleItem<U: Marshal>(items: List<__Wire>, at: int, d: __Decoding): U? {
-  d.steps.push(__Step.Index(at))
-  let value = __unmarshal<U>(items[at], d)
+fn $tupleItem<U: Marshal>(items: List<$Wire>, at: int, d: $Decoding): U? {
+  d.steps.push($Step.Index(at))
+  let value = $unmarshal<U>(items[at], d)
   d.leave()
   return value
 }
 
 // `Bytes` on the wire is base64, with the standard alphabet and padding, which a browser's `atob` and every other reader take. Reading also accepts it without padding.
 extern "sloppy.h" checked {
-  fn sl_json_base64(out: __JsonOut, data: string)
+  fn sl_json_base64(out: $JsonOut, data: string)
 }
 
-fn __shownDepth(by: int): int // how deep the task is in `__wireShown`, after adding `by`
+fn $shownDepth(by: int): int // how deep the task is in `$wireShown`, after adding `by`
 
-fn __marshalBytes(value: Bytes): __Wire {
-  if __shownDepth(0) > 0 { return __Wire.Text(value.toString()) }
-  return __Wire.Text(value.toBase64())
+fn $marshalBytes(value: Bytes): $Wire {
+  if $shownDepth(0) > 0 { return $Wire.Text(value.toString()) }
+  return $Wire.Text(value.toBase64())
 }
 
-// What `__wireOf` gives for something containing `Bytes`, as a log's fields and a `StringTemplate`'s parts have it: its wire form, with each `Bytes` as `<3 bytes>`, since
+// What `$wireOf` gives for something containing `Bytes`, as a log's fields and a `StringTemplate`'s parts have it: its wire form, with each `Bytes` as `<3 bytes>`, since
 // its contents can be large or secret, and are no use in a log. The mark is per task, since a type's `marshal` can wait, and another task's JSON mustn't see it.
-fn __wireShown<T: Marshal>(value: T): __Wire {
-  let _ = __shownDepth(1)
-  defer { let _ = __shownDepth(-1) }
-  return __marshal(value)
+fn $wireShown<T: Marshal>(value: T): $Wire {
+  let _ = $shownDepth(1)
+  defer { let _ = $shownDepth(-1) }
+  return $marshal(value)
 }
 
-fn __unmarshalBytes(wire: __Wire, d: __Decoding): Bytes? {
-  let text = __unmarshal<string>(wire, d) else { return None }
+fn $unmarshalBytes(wire: $Wire, d: $Decoding): Bytes? {
+  let text = $unmarshal<string>(wire, d) else { return None }
   if let bytes = sl_bytes_unbase(text, 6) { return Some(Bytes(bytes)) }
   d.problem("not_base64", "this isn't base64")
   return None
 }
 
-fn __writeJsonBytes(value: Bytes, out: __JsonOut) { sl_json_base64(out, value.value) }
+fn $writeJsonBytes(value: Bytes, out: $JsonOut) { sl_json_base64(out, value.value) }
 
-fn __readJsonBytes(r: __JsonIn): Bytes? {
+fn $readJsonBytes(r: $JsonIn): Bytes? {
   let text = sl_json_in_text(r) else { return None }
   let bytes = sl_bytes_unbase(text, 6) else { return None }
   return Some(Bytes(bytes))
@@ -3309,17 +3309,17 @@ fn Uuid.parse(text: string): Result<Uuid, Error> {
 
 fn Uuid.toString(self): string { return self.value } // the 36 characters, in lower case
 // How a `column` binding reads and writes one in a text column, as SQLite has: the 36 characters, in lower case.
-fn Uuid.__fromColumn(text: string): Result<Uuid> { return Uuid.parse(text) }
-fn Uuid.__toColumn(self): string { return self.value }
+fn Uuid.$fromColumn(text: string): Result<Uuid> { return Uuid.parse(text) }
+fn Uuid.$toColumn(self): string { return self.value }
 fn Uuid.version(self): int { return "0123456789abcdef".indexOf(self.value.slice(14, to: 15)) ?? 0 } // 4 or 7 for those made here, from the digit that says it
 
-fn __marshalUuid(value: Uuid): __Wire { return __Wire.Text(value.value) }
-fn __unmarshalUuid(wire: __Wire, d: __Decoding): Uuid? {
-  let raw = __unmarshal<string>(wire, d) else { return None }
-  return __passed(Uuid.parse(raw), d)
+fn $marshalUuid(value: Uuid): $Wire { return $Wire.Text(value.value) }
+fn $unmarshalUuid(wire: $Wire, d: $Decoding): Uuid? {
+  let raw = $unmarshal<string>(wire, d) else { return None }
+  return $passed(Uuid.parse(raw), d)
 }
-fn __writeJsonUuid(value: Uuid, out: __JsonOut) { sl_json_text(out, value.value) }
-fn __readJsonUuid(r: __JsonIn): Uuid? {
+fn $writeJsonUuid(value: Uuid, out: $JsonOut) { sl_json_text(out, value.value) }
+fn $readJsonUuid(r: $JsonIn): Uuid? {
   let text = sl_json_in_text(r) else { return None }
   let canonical = sl_uuid_parse(text) else { return None }
   return Some(Uuid(canonical))
@@ -3364,30 +3364,30 @@ type fs.Space = { total: int, free: int, used: int }
 
 // What's at `path`, without following it if it's a link, as `lstat` does. Links on the way to it are followed.
 fn fs.info(path: string): Result<fs.Info, Error> {
-  let job = __fsDone(0, path)
+  let job = $fsDone(0, path)
   if let why = sl_fs_job_error(job) { return Err(Error(why)) }
-  return Ok(__fsInfo(job, 0))
+  return Ok($fsInfo(job, 0))
 }
 
 // What `fs.info` says about each entry in a directory, sorted as `fs.list` is, from one trip to the disk for them all. 50,000 entries take about 60 ms.
 fn fs.listInfo(path: string): Result<List<fs.Info>, Error> {
-  let job = __fsDone(1, path)
+  let job = $fsDone(1, path)
   if let why = sl_fs_job_error(job) { return Err(Error(why)) }
   let entries: MutList<fs.Info> = MutList.empty()
-  for at in 0..sl_fs_job_count(job) { entries.push(__fsInfo(job, at)) }
+  for at in 0..sl_fs_job_count(job) { entries.push($fsInfo(job, at)) }
   return Ok(entries.freeze())
 }
 
 // The size of the file system `path` is on, and how much of it is free.
 fn fs.space(path: string): Result<fs.Space, Error> {
-  let job = __fsDone(2, path)
+  let job = $fsDone(2, path)
   if let why = sl_fs_job_error(job) { return Err(Error(why)) }
   return Ok(fs.Space { total: sl_fs_job_total_bytes(job), free: sl_fs_job_bytes(job), used: sl_fs_job_used_bytes(job) })
 }
 
 // Sets the permission bits of what's at `path`, through a link, as `chmod` does; `755` is 0x1ED, as Sloppy has no octal. The owner stays the same.
 fn fs.setMode(path: string, mode: int): Result<void, Error> {
-  let job = __fsDone(3, path, number: mode)
+  let job = $fsDone(3, path, number: mode)
   if let why = sl_fs_job_error(job) { return Err(Error(why)) }
   return Ok()
 }
@@ -3397,7 +3397,7 @@ fn fs.setMode(path: string, mode: int): Result<void, Error> {
 // It gives way between pieces of the work, and a `Cancel` can stop it.
 fn fs.removeTree(path: string): Result<void, Error> {
   let job = sl_fs_job_new(4, path, "", 0, replace: false)
-  while fs.__run(job) {}
+  while fs.$run(job) {}
   if let why = sl_fs_job_error(job) { return Err(Error(why)) }
   return Ok()
 }
@@ -3414,54 +3414,54 @@ fn fs.removeTree(path: string): Result<void, Error> {
 //
 // with `stop.cancel()` from anywhere else.
 fn fs.copy(from: string, to: string, replace: bool = false, progress: mutable fn(fs.Progress) = _ => {}): Result<void, Error> {
-  return __fsCopy(sl_fs_job_new(5, from, to, 0, replace), progress)
+  return $fsCopy(sl_fs_job_new(5, from, to, 0, replace), progress)
 }
 
 // Moves a file, a link or a directory to `to`. On the same file system that's a rename, in one step; across two it's `fs.copy`, with `progress`, then
 // removing `from`. Anything already at `to` is an `Err` unless `replace` says to replace it. Stopped before the copy is complete, it leaves `from` as it was and
 // nothing at `to`. Stopped while removing `from`, it leaves both.
 fn fs.move(from: string, to: string, replace: bool = false, progress: mutable fn(fs.Progress) = _ => {}): Result<void, Error> {
-  return __fsCopy(sl_fs_job_new(6, from, to, 0, replace), progress)
+  return $fsCopy(sl_fs_job_new(6, from, to, 0, replace), progress)
 }
 
 // `fs`'s longer work, which C does a step at a time on the blocking pool: see `sl_fs_job_run` in runtime/sloppy.c.
 extern "sloppy.h" checked {
-  type __FsJob = "SlFsJob *" drops sl_fs_job_free
-  fn sl_fs_job_free(job: __FsJob)
-  fn sl_fs_job_new(kind: int, path: string, to: string, number: int, replace: bool): __FsJob
-  fn sl_fs_job_undo(job: __FsJob)
-  fn sl_fs_job_error(job: __FsJob): string?
-  fn sl_fs_job_count(job: __FsJob): int
-  fn sl_fs_job_name(job: __FsJob, at: int): string
-  fn sl_fs_job_kind(job: __FsJob, at: int): int
-  fn sl_fs_job_target_kind(job: __FsJob, at: int): int
-  fn sl_fs_job_size(job: __FsJob, at: int): int
-  fn sl_fs_job_mtime(job: __FsJob, at: int): int
-  fn sl_fs_job_mode(job: __FsJob, at: int): int
-  fn sl_fs_job_allocated(job: __FsJob, at: int): int
-  fn sl_fs_job_device(job: __FsJob, at: int): int
-  fn sl_fs_job_inode(job: __FsJob, at: int): int
-  fn sl_fs_job_links(job: __FsJob, at: int): int
-  fn sl_fs_job_target(job: __FsJob, at: int): string?
-  fn sl_fs_job_bytes(job: __FsJob): int
-  fn sl_fs_job_total_bytes(job: __FsJob): int
-  fn sl_fs_job_used_bytes(job: __FsJob): int
-  fn sl_fs_job_items(job: __FsJob): int
-  fn sl_fs_job_total_items(job: __FsJob): int
-  fn sl_fs_job_counting(job: __FsJob): bool
-  fn sl_fs_job_reports(job: __FsJob): bool
+  type $FsJob = "SlFsJob *" drops sl_fs_job_free
+  fn sl_fs_job_free(job: $FsJob)
+  fn sl_fs_job_new(kind: int, path: string, to: string, number: int, replace: bool): $FsJob
+  fn sl_fs_job_undo(job: $FsJob)
+  fn sl_fs_job_error(job: $FsJob): string?
+  fn sl_fs_job_count(job: $FsJob): int
+  fn sl_fs_job_name(job: $FsJob, at: int): string
+  fn sl_fs_job_kind(job: $FsJob, at: int): int
+  fn sl_fs_job_target_kind(job: $FsJob, at: int): int
+  fn sl_fs_job_size(job: $FsJob, at: int): int
+  fn sl_fs_job_mtime(job: $FsJob, at: int): int
+  fn sl_fs_job_mode(job: $FsJob, at: int): int
+  fn sl_fs_job_allocated(job: $FsJob, at: int): int
+  fn sl_fs_job_device(job: $FsJob, at: int): int
+  fn sl_fs_job_inode(job: $FsJob, at: int): int
+  fn sl_fs_job_links(job: $FsJob, at: int): int
+  fn sl_fs_job_target(job: $FsJob, at: int): string?
+  fn sl_fs_job_bytes(job: $FsJob): int
+  fn sl_fs_job_total_bytes(job: $FsJob): int
+  fn sl_fs_job_used_bytes(job: $FsJob): int
+  fn sl_fs_job_items(job: $FsJob): int
+  fn sl_fs_job_total_items(job: $FsJob): int
+  fn sl_fs_job_counting(job: $FsJob): bool
+  fn sl_fs_job_reports(job: $FsJob): bool
 }
 
 // A step of a job, and whether there's more. Between steps the task gives way, and a cancelled one stops there.
-fn fs.__run(job: __FsJob): bool
+fn fs.$run(job: $FsJob): bool
 
-fn __fsDone(kind: int, path: string, number: int = 0): __FsJob {
+fn $fsDone(kind: int, path: string, number: int = 0): $FsJob {
   let job = sl_fs_job_new(kind, path, "", number, replace: false)
-  while fs.__run(job) {}
+  while fs.$run(job) {}
   return job
 }
 
-fn __fsKind(kind: int): fs.Kind {
+fn $fsKind(kind: int): fs.Kind {
   return match kind {
     0 => fs.Kind.File
     1 => .Dir
@@ -3470,16 +3470,16 @@ fn __fsKind(kind: int): fs.Kind {
   }
 }
 
-fn __fsInfo(job: __FsJob, at: int): fs.Info {
+fn $fsInfo(job: $FsJob, at: int): fs.Info {
   let target = sl_fs_job_target_kind(job, at)
   return fs.Info {
     name: sl_fs_job_name(job, at),
-    kind: __fsKind(sl_fs_job_kind(job, at)),
+    kind: $fsKind(sl_fs_job_kind(job, at)),
     size: sl_fs_job_size(job, at),
     mtime: sl_fs_job_mtime(job, at),
     mode: sl_fs_job_mode(job, at),
     target: sl_fs_job_target(job, at),
-    targetKind: if target < 0 { None } else { __fsKind(target) },
+    targetKind: if target < 0 { None } else { $fsKind(target) },
     allocated: sl_fs_job_allocated(job, at),
     device: sl_fs_job_device(job, at),
     inode: sl_fs_job_inode(job, at),
@@ -3488,14 +3488,14 @@ fn __fsInfo(job: __FsJob, at: int): fs.Info {
 }
 
 // If stopped part-way, by a `Cancel`, its task ending or a panic, it removes what it made as it unwinds, while other tasks run.
-fn __fsCopy(job: __FsJob, progress: mutable fn(fs.Progress)): Result<void, Error> {
+fn $fsCopy(job: $FsJob, progress: mutable fn(fs.Progress)): Result<void, Error> {
   defer {
     sl_fs_job_undo(job)
-    while fs.__run(job) {}
+    while fs.$run(job) {}
   }
   var more = true
   while more {
-    more = fs.__run(job)
+    more = fs.$run(job)
     if sl_fs_job_reports(job) {
       progress(fs.Progress {
         bytes: sl_fs_job_bytes(job),
@@ -3539,24 +3539,24 @@ fn FieldChange.then(self, later: FieldChange<T>): FieldChange<T> { // this, then
 }
 
 // A change is JSON Merge Patch on the wire: a field it keeps is absent, and one it sets is its value.
-fn __marshalFieldChange<U: Marshal>(value: FieldChange<U>): __Wire {
+fn $marshalFieldChange<U: Marshal>(value: FieldChange<U>): $Wire {
   return match value {
-    .Set(inner) => __marshal(inner)
-    .Keep => __Wire.Absent
+    .Set(inner) => $marshal(inner)
+    .Keep => $Wire.Absent
   }
 }
 
 // `null` clears a field that can be missing; for one that can't, it's reported, since a change can't empty a required field.
-fn __unmarshalFieldChange<U: Marshal>(wire: __Wire, d: __Decoding): Option<FieldChange<U>> {
-  if wire is .Null && !__canBeNone<U>() {
+fn $unmarshalFieldChange<U: Marshal>(wire: $Wire, d: $Decoding): Option<FieldChange<U>> {
+  if wire is .Null && !$canBeNone<U>() {
     d.problem("required", "this can't be cleared, as it has to be there")
     return None
   }
-  let inner = __unmarshal<U>(wire, d) else { return None }
+  let inner = $unmarshal<U>(wire, d) else { return None }
   return Some(FieldChange.Set(inner))
 }
 
-fn __canBeNone<U>(): bool {
+fn $canBeNone<U>(): bool {
   return match type U {
     Option => true
     _ => false
@@ -3566,24 +3566,24 @@ fn __canBeNone<U>(): bool {
 // `shape.of<FieldChange<T>>()` is what a `T` is, as a change on the wire is the value or nothing.
 
 // A change's tree, with only what it sets.
-fn __marshalChanges<T: Marshal>(value: T): __Wire {
-  let fields = MutMap.empty<string, __Wire>()
+fn $marshalChanges<T: Marshal>(value: T): $Wire {
+  let fields = MutMap.empty<string, $Wire>()
   inline for f in fieldsOf<T>() {
-    let wire = __marshal(f.get(value))
+    let wire = $marshal(f.get(value))
     if !(wire is .Absent) { fields.put(f.name, wire) }
   }
-  return __Wire.Fields(fields.freeze())
+  return $Wire.Fields(fields.freeze())
 }
 
 // A field of the changed type that the change doesn't list: the sender expected it to change, so it's reported, not ignored.
-fn __notPatchable(fields: Map<string, __Wire>, name: string, d: __Decoding) {
+fn $notPatchable(fields: Map<string, $Wire>, name: string, d: $Decoding) {
   if !fields.has(d.key(name)) { return }
   d.problemAt([name], "not_patchable", "this can't be changed here")
 }
 
-fn __dotted(first: string, rest: string): string { return "${first}.${rest}" }
+fn $dotted(first: string, rest: string): string { return "${first}.${rest}" }
 
-fn FieldChange.__set(self): T { // what it sets, where that's already been checked
+fn FieldChange.$set(self): T { // what it sets, where that's already been checked
   return match self {
     .Set(value) => value
     .Keep => panic("a change that keeps has nothing set")
@@ -3605,17 +3605,17 @@ fn NestedChange.isSet(self): bool { // whether it does anything
 }
 
 // On the wire it's absent, `null`, or the change inside it.
-fn __marshalNestedChange<U: Marshal>(value: NestedChange<U>): __Wire {
+fn $marshalNestedChange<U: Marshal>(value: NestedChange<U>): $Wire {
   return match value {
-    .Keep => __Wire.Absent
-    .Clear => __Wire.Null
-    .Merge(inner) => __marshal(inner)
+    .Keep => $Wire.Absent
+    .Clear => $Wire.Null
+    .Merge(inner) => $marshal(inner)
   }
 }
 
-fn __unmarshalNestedChange<U: Marshal>(wire: __Wire, d: __Decoding): Option<NestedChange<U>> {
+fn $unmarshalNestedChange<U: Marshal>(wire: $Wire, d: $Decoding): Option<NestedChange<U>> {
   if wire is .Null { return Some(NestedChange.Clear) }
-  let inner = __unmarshal<U>(wire, d) else { return None }
+  let inner = $unmarshal<U>(wire, d) else { return None }
   return Some(NestedChange.Merge(inner))
 }
 
@@ -3625,7 +3625,7 @@ fn __unmarshalNestedChange<U: Marshal>(wire: __Wire, d: __Decoding): Option<Nest
 fn env.all(): Map<string, string> {
   let all: MutMap<string, string> = MutMap.empty()
   var i = 0
-  while let raw = env.__name(i) {
+  while let raw = env.$name(i) {
     i += 1
     let name = raw.toText() else { continue }
     if name.isEmpty() || all.has(name) { continue }
@@ -3633,7 +3633,7 @@ fn env.all(): Map<string, string> {
   }
   return all.freeze()
 }
-fn env.__name(i: int): Bytes? // the name of the `i`th variable as the system has it, empty if it has no `=`, or `None` past the last
+fn env.$name(i: int): Bytes? // the name of the `i`th variable as the system has it, empty if it has no `=`, or `None` past the last
 
 // In a `sim test`, a value of `T` that the seed picks, from what `T` is made of: each field of a record, each variant of a union, and lists, maps,
 // sets, options, tuples, text and numbers, leaning towards the values that break things, as 0, -1, an `int`'s ends, NaN, an empty string and one
@@ -3641,152 +3641,152 @@ fn env.__name(i: int): Bytes? // the name of the `i`th variable as the system ha
 // can say how it's made with a `test fn T.any(c: Choices): T` of its own, which is used wherever one is needed, inside other values too. When a
 // test that called it fails, what it made is shrunk to the smallest that still fails, and said with `debug`.
 test fn any<T>(): T {
-  let label = __anyLabel()
-  let wrong = __anyRefused()
+  let label = $anyLabel()
+  let wrong = $anyRefused()
   if !wrong.isEmpty() { panic(wrong) }
-  let made = __anyOf<T>(Choices { size: __anySize(), depth: 0 })
-  if __anyTelling() { __anyTell(label, debug(made)) }
+  let made = $anyOf<T>(Choices { size: $anySize(), depth: 0 })
+  if $anyTelling() { $anyTell(label, debug(made)) }
   return made
 }
 
 // What a type's own `any` makes its value from: each call takes the next of the run's choices, so the same seed gives the same value, and a failure
 // shrinks through it too. `size` grows from 1 to 100 with the seed, for a value to keep in proportion.
 test opaque type Choices = { pub size: int, depth: int }
-test fn Choices.any<T>(self): T { return __anyOf<T>(self.__deeper()) } // a value of `T`, as `any<T>()` makes one, for a part of this one
+test fn Choices.any<T>(self): T { return $anyOf<T>(self.$deeper()) } // a value of `T`, as `any<T>()` makes one, for a part of this one
 test fn Choices.number(self, range: Range): int { // a whole number in `range`, leaning towards the one nearest 0, and the ends; panics if it's empty
   if range.isEmpty() { panic("`number` can't pick from a range with no numbers in it") }
-  return self.__whole(range.from, if range.inclusive { range.to } else { range.to - 1 })
+  return self.$whole(range.from, if range.inclusive { range.to } else { range.to - 1 })
 }
-test fn Choices.coin(self): bool { return self.__draw(2) == 1 } // `true` or `false`
+test fn Choices.coin(self): bool { return self.$draw(2) == 1 } // `true` or `false`
 test fn Choices.choice<T>(self, xs: List<T>): T? { // one item, the first being the simplest, or `None` if `xs` is empty
   if xs.isEmpty() { return None }
-  return xs[self.__draw(xs.length)]
+  return xs[self.$draw(xs.length)]
 }
 
-fn __anyRefused(): string // why `any` can't make a value here, or nothing in a seeded run on the test's own thread
-fn __anySize(): int
-fn __anyDraw(bound: int): int // the next choice, from 0 to `bound - 1`, with `bound` read as unsigned and 0 for all 64 bits
-fn __anyDrawAs(bound: int, value: int): int // the same, but `value` where a fresh one would be drawn, and what's given while shrinking
-fn __anyLabel(): string // what the call being made is bound to, as `order`, or how it's written
-fn __anyTelling(): bool // whether this run is the one that's reported
-fn __anyTell(label: string, text: string)
-fn __anyGaveUp() // a rule couldn't be kept, so the failure that follows isn't shrunk
-fn __anyNearest<U>(): int // which of a union's variants a value can end soonest in, by position: one that holds its own union again is further than one that doesn't
+fn $anyRefused(): string // why `any` can't make a value here, or nothing in a seeded run on the test's own thread
+fn $anySize(): int
+fn $anyDraw(bound: int): int // the next choice, from 0 to `bound - 1`, with `bound` read as unsigned and 0 for all 64 bits
+fn $anyDrawAs(bound: int, value: int): int // the same, but `value` where a fresh one would be drawn, and what's given while shrinking
+fn $anyLabel(): string // what the call being made is bound to, as `order`, or how it's written
+fn $anyTelling(): bool // whether this run is the one that's reported
+fn $anyTell(label: string, text: string)
+fn $anyGaveUp() // a rule couldn't be kept, so the failure that follows isn't shrunk
+fn $anyNearest<U>(): int // which of a union's variants a value can end soonest in, by position: one that holds its own union again is further than one that doesn't
 // What a type's rule says of its `field`th field, by `which`: 0 and 1 the least and most a whole number can be, 2 and 3 the shortest and longest it can
 // be, 4 and 5 a float's lowest and highest as its bits, and 6 and 7 whether each of those is left out, as 1. With nothing said, they're an `int`'s ends,
 // 0, the infinities and 0. `self >= 18` says it of a type of one value, `self.age >= 18` of a record's `age`, and `self.length <= 40` of a length.
-fn __ruleBound<T>(field: int, which: int): int
-test type __Bounds = { least: int, most: int, shortest: int, longest: int, low: float, high: float, lowOpen: bool, highOpen: bool }
-test fn __boundsOf<T>(field: int): __Bounds {
-  return __Bounds {
-    least: __ruleBound<T>(field, 0),
-    most: __ruleBound<T>(field, 1),
-    shortest: __ruleBound<T>(field, 2),
-    longest: __ruleBound<T>(field, 3),
-    low: float.fromBits(__ruleBound<T>(field, 4)),
-    high: float.fromBits(__ruleBound<T>(field, 5)),
-    lowOpen: __ruleBound<T>(field, 6) == 1,
-    highOpen: __ruleBound<T>(field, 7) == 1,
+fn $ruleBound<T>(field: int, which: int): int
+test type $Bounds = { least: int, most: int, shortest: int, longest: int, low: float, high: float, lowOpen: bool, highOpen: bool }
+test fn $boundsOf<T>(field: int): $Bounds {
+  return $Bounds {
+    least: $ruleBound<T>(field, 0),
+    most: $ruleBound<T>(field, 1),
+    shortest: $ruleBound<T>(field, 2),
+    longest: $ruleBound<T>(field, 3),
+    low: float.fromBits($ruleBound<T>(field, 4)),
+    high: float.fromBits($ruleBound<T>(field, 5)),
+    lowOpen: $ruleBound<T>(field, 6) == 1,
+    highOpen: $ruleBound<T>(field, 7) == 1,
   }
 }
-fn __ruleWritten<T>(): string // its rule, as it's written
+fn $ruleWritten<T>(): string // its rule, as it's written
 
-test fn Choices.__draw(self, bound: int): int { return __anyDraw(bound) }
-test fn Choices.__drawForced(self, bound: int, value: int): int { return __anyDrawAs(bound, value) }
-test fn Choices.__deeper(self): Choices { return Choices { size: self.size, depth: self.depth + 1 } }
-test fn Choices.__deep(self): bool { return self.depth > 3 + self.size / 25 } // past this, a union takes the variant nearest a leaf, and a list is empty
+test fn Choices.$draw(self, bound: int): int { return $anyDraw(bound) }
+test fn Choices.$drawForced(self, bound: int, value: int): int { return $anyDrawAs(bound, value) }
+test fn Choices.$deeper(self): Choices { return Choices { size: self.size, depth: self.depth + 1 } }
+test fn Choices.$deep(self): bool { return self.depth > 3 + self.size / 25 } // past this, a union takes the variant nearest a leaf, and a list is empty
 
 // Whether a list goes on, with the average length growing with the size and falling with depth. 0, the simplest choice, ends it.
-test fn Choices.__more(self): bool {
+test fn Choices.$more(self): bool {
   let average = (1 + self.size / 8) / (1 + self.depth)
-  if average == 0 || self.__deep() { return false }
-  return self.__draw(average + 1) != 0
+  if average == 0 || self.$deep() { return false }
+  return self.$draw(average + 1) != 0
 }
 
 // A whole number from `least` to `most`: mostly near the one of them nearest 0, sometimes an end or next to one, and sometimes anywhere. Away from
 // that one it's a side and a distance, so shrinking the distance comes back towards it, and finds where a test starts failing.
-test fn Choices.__whole(self, least: int, most: int): int {
+test fn Choices.$whole(self, least: int, most: int): int {
   let base = if least > 0 { least } else if most < 0 { most } else { 0 }
-  let kind = self.__draw(8)
+  let kind = self.$draw(8)
   // An end, the one next to it, or one either side of `base`: below it for an even pick, and above it for an odd one. It's kept as the side and
   // distance it would be, so it shrinks as any other number does.
-  let pick = if kind == 4 { self.__draw(6) } else { -1 }
+  let pick = if kind == 4 { self.$draw(6) } else { -1 }
   // How far each side goes, read as unsigned, as from 0 down to an `int`'s least is 2^63.
   let up = most -% base
   let down = base -% least
-  let below = up == 0 || down != 0 && (if pick >= 0 { self.__drawForced(2, if pick % 2 == 0 { 1 } else { 0 }) } else { self.__draw(2) }) == 1
+  let below = up == 0 || down != 0 && (if pick >= 0 { self.$drawForced(2, if pick % 2 == 0 { 1 } else { 0 }) } else { self.$draw(2) }) == 1
   let room = if below { down } else { up }
   let n = if kind < 4 {
-    self.__draw(self.size + 1)
+    self.$draw(self.size + 1)
   } else if kind == 4 {
-    self.__drawForced(room +% 1, if room == 0 { 0 } else if pick < 2 { room } else if pick < 4 { room -% 1 } else { 1 })
+    self.$drawForced(room +% 1, if room == 0 { 0 } else if pick < 2 { room } else if pick < 4 { room -% 1 } else { 1 })
   } else {
-    self.__draw(room +% 1)
+    self.$draw(room +% 1)
   }
   let far = if kind < 4 && (room >= 0 && n > room) { room } else { n }
   return if below { base -% far } else { base +% far }
 }
 
 // A `u64`'s bits, as an `int` holds them.
-test fn Choices.__wholeBits(self): u64 {
-  let kind = self.__draw(8)
-  let bits = if kind < 5 { self.__draw(self.size + 1) } else if kind == 5 { [0, 1, -1, -2, -9223372036854775807 - 1, 9223372036854775807][self.__draw(6)] } else { self.__draw(0) }
+test fn Choices.$wholeBits(self): u64 {
+  let kind = self.$draw(8)
+  let bits = if kind < 5 { self.$draw(self.size + 1) } else if kind == 5 { [0, 1, -1, -2, -9223372036854775807 - 1, 9223372036854775807][self.$draw(6)] } else { self.$draw(0) }
   return if bits >= 0 { u64(bits) } else { u64(bits & 9223372036854775807) + u64(9223372036854775807) + u64(1) }
 }
 
-test fn Choices.__float(self): float {
-  let kind = self.__draw(10)
-  if kind < 4 { return float(self.__whole(-self.size, self.size)) }
-  if kind < 6 { return float(self.__whole(-self.size, self.size)) + float(self.__draw(1024)) / 1024.0 }
+test fn Choices.$float(self): float {
+  let kind = self.$draw(10)
+  if kind < 4 { return float(self.$whole(-self.size, self.size)) }
+  if kind < 6 { return float(self.$whole(-self.size, self.size)) + float(self.$draw(1024)) / 1024.0 }
   if kind < 8 {
     // 0, -0, 1, -1, 0.1, NaN, the infinities, the largest, the smallest above 0, the smallest normal one, the gap after 1, and the one after 2^53,
     // past which not every whole number is a float.
     let bits = [0, -9223372036854775807 - 1, 4607182418800017408, -4616189618054758400, 4591870180066957722, 9221120237041090560, 9218868437227405312, -4503599627370496, 9218868437227405311, 1, 4503599627370496, 4372995238176751616, 4845873199050653697]
-    return float.fromBits(bits[self.__draw(bits.length)])
+    return float.fromBits(bits[self.$draw(bits.length)])
   }
-  return float.fromBits(self.__draw(0))
+  return float.fromBits(self.$draw(0))
 }
 
-test fn Choices.__f32(self): f32 {
-  let kind = self.__draw(10)
-  if kind < 6 { return f32(self.__float().clamp(-1000000.0, 1000000.0)) }
+test fn Choices.$f32(self): f32 {
+  let kind = self.$draw(10)
+  if kind < 6 { return f32(self.$float().clamp(-1000000.0, 1000000.0)) }
   if kind < 8 {
     // 0, -0, 1, NaN, the infinities, the largest, the smallest above 0, and the one after 2^24, past which not every whole number is an `f32`.
     let bits = [0, 2147483648, 1065353216, 2143289344, 2139095040, 4286578688, 2139095039, 1, 1266679809]
-    return f32(float.fromBits32(bits[self.__draw(bits.length)]))
+    return f32(float.fromBits32(bits[self.$draw(bits.length)]))
   }
-  return f32(float.fromBits32(self.__draw(4294967296)))
+  return f32(float.fromBits32(self.$draw(4294967296)))
 }
 
 // Mostly printable ASCII from `a`, and then control characters, NUL among them, two-byte ones, combining marks, three-byte and four-byte ones,
 // and a few that are known to trip text up: a byte order mark, a zero-width joiner, U+FFFD, the line and paragraph separators, and the last one.
-test fn Choices.__char(self): Char {
-  let kind = self.__draw(16)
+test fn Choices.$char(self): Char {
+  let kind = self.$draw(16)
   let code = if kind < 10 {
-    (65 + self.__draw(95)) % 95 + 32
+    (65 + self.$draw(95)) % 95 + 32
   } else if kind == 10 {
-    self.__draw(32)
+    self.$draw(32)
   } else if kind == 11 {
-    128 + self.__draw(1920)
+    128 + self.$draw(1920)
   } else if kind == 12 {
-    768 + self.__draw(112)
+    768 + self.$draw(112)
   } else if kind == 13 {
-    let n = 2048 + self.__draw(61440)
+    let n = 2048 + self.$draw(61440)
     if n >= 55296 { n + 2048 } else { n }
   } else if kind == 14 {
-    65536 + self.__draw(1048576)
+    65536 + self.$draw(1048576)
   } else {
-    [127, 160, 133, 65279, 8205, 65533, 8232, 8233, 128512, 1114111][self.__draw(10)]
+    [127, 160, 133, 65279, 8205, 65533, 8232, 8233, 128512, 1114111][self.$draw(10)]
   }
   return Char.fromCode(code).expect("a character's number, as it was drawn")
 }
 
 // Text of `shortest` to `longest` bytes.
-test fn Choices.__text(self, shortest: int, longest: int): string {
+test fn Choices.$text(self, shortest: int, longest: int): string {
   let parts = MutList.empty<string>()
   var length = 0
-  while length < shortest || length < longest && self.__more() {
-    var piece = self.__char().toString()
+  while length < shortest || length < longest && self.$more() {
+    var piece = self.$char().toString()
     if length + piece.length > longest { piece = "a" }
     parts.push(piece)
     length += piece.length
@@ -3794,104 +3794,104 @@ test fn Choices.__text(self, shortest: int, longest: int): string {
   return parts.join("")
 }
 
-test fn __anyOf<T>(c: Choices): T {
+test fn $anyOf<T>(c: Choices): T {
   return match type T {
     void => {}
-    bool => c.__draw(2) == 1
-    int => c.__whole(-9223372036854775807 - 1, 9223372036854775807)
-    i64 => i64(c.__whole(-9223372036854775807 - 1, 9223372036854775807))
-    i32 => i32(c.__whole(-2147483648, 2147483647))
-    i16 => i16(c.__whole(-32768, 32767))
-    i8 => i8(c.__whole(-128, 127))
-    u64 => c.__wholeBits()
-    u32 => u32(c.__whole(0, 4294967295))
-    u16 => u16(c.__whole(0, 65535))
-    u8 => u8(c.__whole(0, 255))
-    float => c.__float()
-    f32 => c.__f32()
-    Char => c.__char()
-    string => c.__text(0, 9223372036854775807)
-    Bytes => __anyBytes(c, 0, 9223372036854775807)
-    Duration => Duration.nanos(c.__whole(-9223372036854775807 - 1, 9223372036854775807))
-    Uuid => __anyUuid(c)
+    bool => c.$draw(2) == 1
+    int => c.$whole(-9223372036854775807 - 1, 9223372036854775807)
+    i64 => i64(c.$whole(-9223372036854775807 - 1, 9223372036854775807))
+    i32 => i32(c.$whole(-2147483648, 2147483647))
+    i16 => i16(c.$whole(-32768, 32767))
+    i8 => i8(c.$whole(-128, 127))
+    u64 => c.$wholeBits()
+    u32 => u32(c.$whole(0, 4294967295))
+    u16 => u16(c.$whole(0, 65535))
+    u8 => u8(c.$whole(0, 255))
+    float => c.$float()
+    f32 => c.$f32()
+    Char => c.$char()
+    string => c.$text(0, 9223372036854775807)
+    Bytes => $anyBytes(c, 0, 9223372036854775807)
+    Duration => Duration.nanos(c.$whole(-9223372036854775807 - 1, 9223372036854775807))
+    Uuid => $anyUuid(c)
     Option => {
       let none: T = None
-      __anyMaybe(c, none)
+      $anyMaybe(c, none)
     }
     List => {
       let none: T = List.empty()
-      __anyList(c, none, 0, 9223372036854775807)
+      $anyList(c, none, 0, 9223372036854775807)
     }
     Map => {
       let none: T = Map.empty()
-      __anyMap(c, none)
+      $anyMap(c, none)
     }
     Set => {
       let none: T = Set.empty()
-      __anySet(c, none)
+      $anySet(c, none)
     }
     Result => {
       let none: T? = None
-      __anyResult(c, none)
+      $anyResult(c, none)
     }
     has any => T.any(c)
-    union => __anyUnion<T>(c)
-    _ => __anyFields<T>(c)
+    union => $anyUnion<T>(c)
+    _ => $anyFields<T>(c)
   }
 }
 
-test fn __anyBytes(c: Choices, shortest: int, longest: int): Bytes {
+test fn $anyBytes(c: Choices, shortest: int, longest: int): Bytes {
   let out = MutList.empty<int>()
-  while out.length < shortest || out.length < longest && c.__more() { out.push(c.__draw(256)) }
+  while out.length < shortest || out.length < longest && c.$more() { out.push(c.$draw(256)) }
   return Bytes.new(out.freeze())
 }
 
 // Its sixteen bytes as they come, so the simplest is the nil UUID.
-test fn __anyUuid(c: Choices): Uuid {
-  let hex = __anyBytes(c, 16, 16).toHex()
+test fn $anyUuid(c: Choices): Uuid {
+  let hex = $anyBytes(c, 16, 16).toHex()
   return Uuid("${hex.slice(0, to: 8)}-${hex.slice(8, to: 12)}-${hex.slice(12, to: 16)}-${hex.slice(16, to: 20)}-${hex.slice(20)}")
 }
 
-test fn __anyMaybe<E>(c: Choices, _: E?): E? {
-  if c.__deep() || c.__draw(4) == 0 { return None }
-  return Some(__anyOf<E>(c.__deeper()))
+test fn $anyMaybe<E>(c: Choices, _: E?): E? {
+  if c.$deep() || c.$draw(4) == 0 { return None }
+  return Some($anyOf<E>(c.$deeper()))
 }
 
-test fn __anyResult<V, E>(c: Choices, _: Result<V, E>?): Result<V, E> {
-  if c.__draw(2) == 0 { return Ok(__anyOf<V>(c.__deeper())) }
-  return Err(__anyOf<E>(c.__deeper()))
+test fn $anyResult<V, E>(c: Choices, _: Result<V, E>?): Result<V, E> {
+  if c.$draw(2) == 0 { return Ok($anyOf<V>(c.$deeper())) }
+  return Err($anyOf<E>(c.$deeper()))
 }
 
-test fn __anyList<E>(c: Choices, _: List<E>, shortest: int, longest: int): List<E> {
+test fn $anyList<E>(c: Choices, _: List<E>, shortest: int, longest: int): List<E> {
   let out = MutList.empty<E>()
-  let inner = c.__deeper()
-  while out.length < shortest || out.length < longest && c.__more() { out.push(__anyOf<E>(inner)) }
+  let inner = c.$deeper()
+  while out.length < shortest || out.length < longest && c.$more() { out.push($anyOf<E>(inner)) }
   return out.freeze()
 }
 
-test fn __anyMap<K, V>(c: Choices, _: Map<K, V>): Map<K, V> {
+test fn $anyMap<K, V>(c: Choices, _: Map<K, V>): Map<K, V> {
   let out = MutMap.empty<K, V>()
-  let inner = c.__deeper()
-  while c.__more() { out.put(__anyOf<K>(inner), __anyOf<V>(inner)) }
+  let inner = c.$deeper()
+  while c.$more() { out.put($anyOf<K>(inner), $anyOf<V>(inner)) }
   return out.freeze()
 }
 
-test fn __anySet<E>(c: Choices, _: Set<E>): Set<E> {
+test fn $anySet<E>(c: Choices, _: Set<E>): Set<E> {
   let out = MutSet.empty<E>()
-  let inner = c.__deeper()
-  while c.__more() { out.add(__anyOf<E>(inner)) }
+  let inner = c.$deeper()
+  while c.$more() { out.add($anyOf<E>(inner)) }
   return out.freeze()
 }
 
 // Which variant is the seed's, where the first choice, 0, is the one nearest a leaf. Past the depth that ends a value, it's always that one.
-test fn __anyUnion<U>(c: Choices): U {
+test fn $anyUnion<U>(c: Choices): U {
   let count = variantsOf<U>().length
-  let nearest = __anyNearest<U>()
-  let pick = if c.__deep() { nearest } else { (nearest + c.__draw(count)) % count }
+  let nearest = $anyNearest<U>()
+  let pick = if c.$deep() { nearest } else { (nearest + c.$draw(count)) % count }
   var k = 0
   inline for v in variantsOf<U>() {
     if k == pick {
-      let made: U = __anyFields<v.Type>(c)
+      let made: U = $anyFields<v.Type>(c)
       return made
     }
     k += 1
@@ -3901,75 +3901,75 @@ test fn __anyUnion<U>(c: Choices): U {
 
 // A record, a variant, a tuple or a type of one value, from a value for each field. One with a rule is made again from new choices until it keeps
 // it, and what a rule bounds a number or a length to is read first, so most do.
-test fn __anyFields<T>(c: Choices): T {
+test fn $anyFields<T>(c: Choices): T {
   for _ in 0..100 {
-    let made = T { inline for i, f in fieldsOf<T>() { f: __anyWithin<f.Type>(c.__deeper(), __boundsOf<T>(i)) } } else { continue }
+    let made = T { inline for i, f in fieldsOf<T>() { f: $anyWithin<f.Type>(c.$deeper(), $boundsOf<T>(i)) } } else { continue }
     return made
   }
-  __anyGaveUp()
-  panic("`any` couldn't make a `${nameOf<T>()}` that keeps its rule, `${__ruleWritten<T>()}`, in 100 tries: give it a `test fn ${nameOf<T>()}.any(c: test.Choices): ${nameOf<T>()}` that makes one")
+  $anyGaveUp()
+  panic("`any` couldn't make a `${nameOf<T>()}` that keeps its rule, `${$ruleWritten<T>()}`, in 100 tries: give it a `test fn ${nameOf<T>()}.any(c: test.Choices): ${nameOf<T>()}` that makes one")
 }
 
 // A value of `T` inside the bounds `b`: between its least and most, if it's a whole number, its low and high, if it's a float, or its shortest and
-// longest, if it's text, `Bytes` or a list. With no bounds, it's as `__anyOf` makes it, NaN and the infinities among a float's.
-test fn __anyWithin<T>(c: Choices, b: __Bounds): T {
+// longest, if it's text, `Bytes` or a list. With no bounds, it's as `$anyOf` makes it, NaN and the infinities among a float's.
+test fn $anyWithin<T>(c: Choices, b: $Bounds): T {
   let least = b.least
   let most = b.most
   let unbounded = least == -9223372036854775807 - 1 && most == 9223372036854775807
   let real = !(b.low == -b.high && b.high == float.fromBits(9218868437227405312) && !b.lowOpen && !b.highOpen)
   return match type T {
-    int => c.__whole(least, most)
-    i64 => i64(c.__whole(least, most))
-    i32 => i32(c.__whole(least.max(-2147483648), most.min(2147483647)))
-    i16 => i16(c.__whole(least.max(-32768), most.min(32767)))
-    i8 => i8(c.__whole(least.max(-128), most.min(127)))
-    u64 => if unbounded { c.__wholeBits() } else { u64(c.__whole(least.max(0), most)) }
-    u32 => u32(c.__whole(least.max(0), most.min(4294967295)))
-    u16 => u16(c.__whole(least.max(0), most.min(65535)))
-    u8 => u8(c.__whole(least.max(0), most.min(255)))
-    float => if real { c.__real(b.low, b.high, b.lowOpen, b.highOpen) } else { c.__float() }
-    f32 => if real { f32(c.__real(b.low.max(-340282346638528859811704183484516925440.0), b.high.min(340282346638528859811704183484516925440.0), b.lowOpen, b.highOpen)) } else { c.__f32() }
-    string => c.__text(b.shortest.max(0), b.longest)
-    Bytes => __anyBytes(c, b.shortest.max(0), b.longest)
+    int => c.$whole(least, most)
+    i64 => i64(c.$whole(least, most))
+    i32 => i32(c.$whole(least.max(-2147483648), most.min(2147483647)))
+    i16 => i16(c.$whole(least.max(-32768), most.min(32767)))
+    i8 => i8(c.$whole(least.max(-128), most.min(127)))
+    u64 => if unbounded { c.$wholeBits() } else { u64(c.$whole(least.max(0), most)) }
+    u32 => u32(c.$whole(least.max(0), most.min(4294967295)))
+    u16 => u16(c.$whole(least.max(0), most.min(65535)))
+    u8 => u8(c.$whole(least.max(0), most.min(255)))
+    float => if real { c.$real(b.low, b.high, b.lowOpen, b.highOpen) } else { c.$float() }
+    f32 => if real { f32(c.$real(b.low.max(-340282346638528859811704183484516925440.0), b.high.min(340282346638528859811704183484516925440.0), b.lowOpen, b.highOpen)) } else { c.$f32() }
+    string => c.$text(b.shortest.max(0), b.longest)
+    Bytes => $anyBytes(c, b.shortest.max(0), b.longest)
     List => {
       let none: T = List.empty()
-      __anyList(c, none, b.shortest.max(0), b.longest)
+      $anyList(c, none, b.shortest.max(0), b.longest)
     }
-    _ => __anyOf<T>(c)
+    _ => $anyOf<T>(c)
   }
 }
 
 // A float from `low` to `high`, leaving out an end that's open: mostly near the one of them nearest 0, sometimes an end, and sometimes anywhere. Away
 // from that one it's a side and a fraction of the way, so shrinking comes back towards it.
-test fn Choices.__real(self, low: float, high: float, lowOpen: bool, highOpen: bool): float {
-  let least = if lowOpen { __floatAfter(low) } else { low }
-  let most = if highOpen { -__floatAfter(-high) } else { high }
+test fn Choices.$real(self, low: float, high: float, lowOpen: bool, highOpen: bool): float {
+  let least = if lowOpen { $floatAfter(low) } else { low }
+  let most = if highOpen { -$floatAfter(-high) } else { high }
   let base = if least > 0.0 { least } else if most < 0.0 { most } else { 0.0 }
-  let kind = self.__draw(8)
+  let kind = self.$draw(8)
   if kind == 4 {
-    let pick = self.__draw(3)
+    let pick = self.$draw(3)
     let end = if pick == 0 { least } else if pick == 1 { most } else { base }
     return if end.isFinite() { end } else { base }
   }
   let up = most - base
   let down = base - least
-  let below = up == 0.0 || down != 0.0 && self.__draw(2) == 1
+  let below = up == 0.0 || down != 0.0 && self.$draw(2) == 1
   let room = if below { down } else { up }
   // Near it is within the size, in 1024ths, or a 1024th of the room at a time where that's less; anywhere is a fraction of the room on that side,
   // which only a finite room has.
   let far = if kind < 4 && room < float(self.size + 1) {
-    room * float(self.__draw(1025)) / 1024.0
+    room * float(self.$draw(1025)) / 1024.0
   } else if kind < 4 || !room.isFinite() {
-    (float(self.__draw(self.size + 1)) + float(self.__draw(1024)) / 1024.0).min(room)
+    (float(self.$draw(self.size + 1)) + float(self.$draw(1024)) / 1024.0).min(room)
   } else {
-    room * float(self.__draw(9007199254740992)) / 9007199254740992.0
+    room * float(self.$draw(9007199254740992)) / 9007199254740992.0
   }
   let made = if below { base - far } else { base + far }
   return made.clamp(least, most)
 }
 
 // The float after `x`, towards the infinity above it.
-test fn __floatAfter(x: float): float {
+test fn $floatAfter(x: float): float {
   if x.isNaN() || x == float.fromBits(9218868437227405312) { return x }
   if x == 0.0 { return float.fromBits(1) }
   let bits = x.bits()

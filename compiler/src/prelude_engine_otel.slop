@@ -1,9 +1,9 @@
 
 // What's different about each engine's `Db` in a program that imports `otel`; it goes on the end of prelude_engine.slop and the engine's file. A commit is a statement like any other, and often the slowest.
 fn sl_db_commit(db: Db): bool {
-  let querying = __dbQuery("ENGINE_SYSTEM", "COMMIT", "", "")
-  defer __dbQueryEnd(querying, "cancelled")
+  let querying = $dbQuery("ENGINE_SYSTEM", "COMMIT", "", "")
+  defer $dbQueryEnd(querying, "cancelled")
   let committed = previous(db)
-  __dbQueryEnd(querying, if committed { "" } else { sl_db_error_state(db) })
+  $dbQueryEnd(querying, if committed { "" } else { sl_db_error_state(db) })
   return committed
 }

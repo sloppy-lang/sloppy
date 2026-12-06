@@ -351,7 +351,7 @@ pub mutable opaque type Decoder<T> = {
   reader: Reader,
   fields: List<Field>,
   renamed: List<(string, string)>,
-  read: fn(List<string>, List<int>, __Decoding): T?,
+  read: fn(List<string>, List<int>, $Decoding): T?,
   var columns: List<Column>?,
   var places: List<int>, // for each field of `T`, which cell of a row it's read from, or -1 for one no column gives
 }
@@ -366,7 +366,7 @@ pub fn decoder<T: Marshal>(separator: Char = ',', columns: List<(string, string)
 
 // A row as a `T`, each field read straight from its cell into its own type, with nothing made to hold the cells by name. Every cell is read
 // before any is found wrong, and a broken rule is said as the JSON readers say it.
-fn rowOf<T: Marshal>(row: List<string>, places: List<int>, d: __Decoding): T? {
+fn rowOf<T: Marshal>(row: List<string>, places: List<int>, d: $Decoding): T? {
   let parts = (inline for i, f in fieldsOf<T>() {
     if f.hasDefault {
       if let text = given<f.Type>(row, places[i], hasDefault: true) { cell<f.Type>(Some(text), f.name, d) } else { Some(f.default) }
@@ -375,7 +375,7 @@ fn rowOf<T: Marshal>(row: List<string>, places: List<int>, d: __Decoding): T? {
     }
   })
   let made = T { inline for i, f in fieldsOf<T>() { f: if let value = parts[i] { value } else { return None } } } else {
-    __brokeRule<T>(d)
+    $brokeRule<T>(d)
     return None
   }
   return Some(made)
@@ -393,9 +393,9 @@ fn given<F>(row: List<string>, place: int, hasDefault: bool): string? {
   }
 }
 
-fn cell<F: Marshal>(text: string?, name: string, d: __Decoding): F? {
-  d.steps.push(__Step.Key(name))
-  let value = __unmarshal<F>(if let given = text { __Wire.Text(given) } else { __Wire.Absent }, d)
+fn cell<F: Marshal>(text: string?, name: string, d: $Decoding): F? {
+  d.steps.push($Step.Key(name))
+  let value = $unmarshal<F>(if let given = text { $Wire.Text(given) } else { $Wire.Absent }, d)
   d.leave()
   return value
 }
@@ -429,7 +429,7 @@ fn Decoder.typed(self, rows: List<List<string>>, lines: MutList<int>): Result<Li
     if row.length != columns.length {
       return Err(Invalid { record, line, column: None, why: "this has ${row.length} ${if row.length == 1 { "field" } else { "fields" }}, and the header has ${columns.length}" })
     }
-    let d = __decodingText()
+    let d = $decodingText()
     let read = self.read
     if let value = read(row, self.places, d) {
       out.push(value)
@@ -491,7 +491,7 @@ pub fn write(rows: List<List<string>>, separator: Char = ',', crlf: bool = false
 }
 
 // Records of `T`s as text, one at a time: `header()` first, then `add` for each.
-pub opaque type Encoder<T> = { writer: Writer, names: List<string>, headers: List<string>, cells: fn(T): __Wire }
+pub opaque type Encoder<T> = { writer: Writer, names: List<string>, headers: List<string>, cells: fn(T): $Wire }
 
 // A new encoder. The header is the field names in order, or the names `columns` gives them, as for `decoder`. `None` is an empty cell, a `bool` is `true` or `false`,
 // and the rest is as `writer` describes. A `T` that isn't a record, or has a field that can't fit in one cell, is an error at the call.
@@ -501,7 +501,7 @@ pub fn encoder<T: Marshal>(separator: Char = ',', crlf: bool = false, guardFormu
     writer: writer(separator: separator, crlf: crlf, guardFormulas: guardFormulas),
     names,
     headers: names.map(name => headerOf(name, columns)),
-    cells: value => __marshal(value),
+    cells: value => $marshal(value),
   }
 }
 
@@ -510,12 +510,12 @@ pub fn Encoder.header(self): string { return self.writer.row(self.headers) } // 
 // One record, with its line end.
 pub fn Encoder.add(self, item: T): string {
   let cells = self.cells
-  let __Wire.Fields(fields) = cells(item) else { panic("a record is written as its fields") }
-  return self.writer.row(self.names.map(name => match fields.get(name) ?? __Wire.Absent {
-    __Wire.Text(text) => text
-    __Wire.Number(text) => text
-    __Wire.Flag(flag) => "${flag}"
-    __Wire.Absent | __Wire.Null => ""
+  let $Wire.Fields(fields) = cells(item) else { panic("a record is written as its fields") }
+  return self.writer.row(self.names.map(name => match fields.get(name) ?? $Wire.Absent {
+    $Wire.Text(text) => text
+    $Wire.Number(text) => text
+    $Wire.Flag(flag) => "${flag}"
+    $Wire.Absent | $Wire.Null => ""
     _ => panic("`${name}` can't be a cell")
   }))
 }

@@ -19,7 +19,7 @@ format_source :: proc(file: ^Source_File) -> (out: string, ok: bool) {
 	tokens, comments := parse_for_format(file)
 	if len(file.diagnostics) > 0 do return "", false
 	out = lay_out(file.text, tokens, comments)
-	if !same_tokens(tokens, comments, out) {
+	if !same_tokens(tokens, comments, out, file.internal) {
 		report(file, Pos{0, 1, 1}, 1, "`sloppy fmt` would change what this file means, so it's left as it is", "That's a bug in `sloppy fmt`.")
 		return "", false
 	}
@@ -309,9 +309,9 @@ pad_cells :: proc(text: string, bars: []$Bar, tables: int) -> string {
 }
 
 // Whether `out` still reads as exactly these tokens and comments, with line breaks in all the same places.
-same_tokens :: proc(tokens, comments: []Token, out: string) -> bool {
+same_tokens :: proc(tokens, comments: []Token, out: string, internal := false) -> bool {
 	check := new(Source_File)
-	check.text = out
+	check.text, check.internal = out, internal
 	found := make([dynamic]Token)
 	again := tokenize(check, out, Pos{0, 1, 1}, &found)
 	if len(check.diagnostics) > 0 || len(again) != len(tokens) || len(found) != len(comments) do return false

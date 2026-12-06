@@ -27,7 +27,7 @@ pub fn Invalid.toString(self): string { return self.why } // what's wrong, in wo
 // `data` decompressed. `maxBytes` caps the result; past it, this returns `TooLarge`. It's required because a few kilobytes can decompress to gigabytes. It
 // runs on another thread, so a big one doesn't hold up other tasks.
 pub fn decompress(data: Bytes, maxBytes: int): Result<Bytes, Failure> {
-  let out = sl_gzip_decompress(__unchecked(data), maxBytes) else {
+  let out = sl_gzip_decompress($unchecked(data), maxBytes) else {
     if sl_gzip_too_large() { return Err(TooLarge { max: maxBytes }) }
     return Err(Invalid { why: sl_gzip_error() })
   }
@@ -49,7 +49,7 @@ pub fn compressor(): Compressor { return Compressor { crc: 0, size: 0, started: 
 // `data` compressed, to send or write next. A piece of 256 KiB or more is compressed on another thread; a smaller one takes about a millisecond at most.
 pub fn Compressor.add(self, data: Bytes): Bytes {
   if data.length == 0 { return Bytes("") }
-  let text = __unchecked(data)
+  let text = $unchecked(data)
   let out = sl_gzip_deflate(text, !self.started)
   self.crc = sl_gzip_crc(self.crc, text)
   self.size += data.length
@@ -87,7 +87,7 @@ pub mutable opaque type Decompressor = { z: InflateState, maxBytes: int?, var ma
 // A new one for each file. Past `maxBytes` bytes of output, if there is one, `next` is a `TooLarge`.
 pub fn decompressor(maxBytes: int? = None): Decompressor { return Decompressor { z: sl_inflate_new(1), maxBytes, made: 0, ended: false } }
 
-pub fn Decompressor.add(self, piece: Bytes) { sl_inflate_feed(self.z, __unchecked(piece)) } // more of the file, cut anywhere
+pub fn Decompressor.add(self, piece: Bytes) { sl_inflate_feed(self.z, $unchecked(piece)) } // more of the file, cut anywhere
 
 pub fn Decompressor.end(self) { self.ended = true } // no more is coming: `next` returns what's left, and an `Err` if the file was cut short
 
@@ -138,7 +138,7 @@ fn Deflater.head(self): Bytes {
 pub fn Deflater.add(self, data: Bytes): Bytes {
   let head = self.head()
   if data.isEmpty() { return head }
-  let text = __unchecked(data)
+  let text = $unchecked(data)
   if self.zlib { self.adler = sl_gzip_adler(self.adler, text) }
   let out = Bytes(sl_gzip_deflate(text, first: false))
   return if head.isEmpty() { out } else { Bytes.join([head, out]) }

@@ -188,10 +188,10 @@ pub fn Currency.ofNumber(number: int): Result<Currency> {
 }
 
 // How a `column` binding reads and writes one: the code in a text column, and the number in an integer one.
-pub fn Currency.__fromColumn(text: string): Result<Currency> { return Currency.parse(text) }
-pub fn Currency.__toColumn(self): string { return "${self}" }
-pub fn Currency.__fromColumnInt(number: int): Result<Currency> { return Currency.ofNumber(number) }
-pub fn Currency.__toColumnInt(self): int { return self.number }
+pub fn Currency.$fromColumn(text: string): Result<Currency> { return Currency.parse(text) }
+pub fn Currency.$toColumn(self): string { return "${self}" }
+pub fn Currency.$fromColumnInt(number: int): Result<Currency> { return Currency.ofNumber(number) }
+pub fn Currency.$toColumnInt(self): int { return self.number }
 
 let BY_CODE = byCode()
 

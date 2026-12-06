@@ -161,7 +161,7 @@ mutable type State = {
   reported: MutMap<string, int>,
 }
 
-fn steadyMs(): int { return time.__steadyNanos() / 1000000 }
+fn steadyMs(): int { return time.$steadyNanos() / 1000000 }
 
 // What the hub says of itself. These do nothing: `notify_otel.slop` and `notify_log.slop` replace them in a program that imports `otel` or `log`.
 fn toldHeard(topic: string, subscribers: int) {

@@ -45,8 +45,8 @@ pub fn Db.close(self) { sl_db_close(self) } // closes the connection now rather 
 // Whether the database answers on this connection within `timeout`, with `57014` if it doesn't, for a program that keeps its own connection. A server asks its `Pool`, with `pool.check()`.
 // On PostgreSQL a late connection is given up on, since cancelling would mean waiting on a server that isn't answering, so it has to be opened again.
 pub fn Db.check(self, timeout: Duration = Duration.seconds(2)): Result<void, DbError> {
-  if sl_db_check(self, __dbMillis(timeout)) { return Ok() }
-  return Err(__DBX_Error(self))
+  if sl_db_check(self, $dbMillis(timeout)) { return Ok() }
+  return Err($DBX_Error(self))
 }
 
 // Commits if `work` returns `Ok`. An `Err`, a panic or cancellation undoes all of it. Inside another transaction it's a savepoint, so a failure here
@@ -72,19 +72,19 @@ pub fn Db.transaction<T, E>(
     Some(.Serializable) => 3
     None => 0
   }
-  let began = if nested { sl_db_savepoint(self) } else { sl_db_begin(self, level, readOnly, __dbMillisOr(statementTimeout), __dbMillisOr(lockTimeout)) }
-  if !began { return Err(__DBX_Error(self)) }
+  let began = if nested { sl_db_savepoint(self) } else { sl_db_begin(self, level, readOnly, $dbMillisOr(statementTimeout), $dbMillisOr(lockTimeout)) }
+  if !began { return Err($DBX_Error(self)) }
   var finished = false
   defer {
-    if !finished { __DBX_Undo(self, nested) }
+    if !finished { $DBX_Undo(self, nested) }
   }
   let done = work()
   if done is Ok(_) {
     if nested {
-      if !sl_db_release(self) { return Err(__DBX_Error(self)) }
+      if !sl_db_release(self) { return Err($DBX_Error(self)) }
     } else {
       let committed = sl_db_commit(self)
-      if !committed { return Err(__DBX_Error(self)) }
+      if !committed { return Err($DBX_Error(self)) }
       sl_db_finish(self)
     }
     finished = true
@@ -93,17 +93,17 @@ pub fn Db.transaction<T, E>(
 }
 
 // Its failures are ignored: they mean the connection is gone, or there's no transaction left to undo. A stream still going ends with it, cancelled.
-fn __DBX_Undo(db: Db, nested: bool) {
+fn $DBX_Undo(db: Db, nested: bool) {
   sl_db_rollback(db, nested)
   if !nested { sl_db_finish(db) }
 }
 
-fn __DBX_Error(db: Db): DbError {
+fn $DBX_Error(db: Db): DbError {
   return DbError { state: sl_db_error_state(db), message: sl_db_error_message(db) }
 }
 
 // The connection, typed for any engine, for a pool or a stream to use.
-fn __DBX_Any(db: Db): __DbAny { return __as<Db, __DbAny>(db) }
+fn $DBX_Any(db: Db): $DbAny { return $as<Db, $DbAny>(db) }
 
 // `db.migrate()`, generated for each package with a `schema`, with its migrations and their checksums. Those this database hasn't had are
 // applied in one transaction, and each is recorded in `sloppy_migrations` under the package and database name, so packages sharing a database
@@ -112,29 +112,29 @@ fn __DBX_Any(db: Db): __DbAny { return __as<Db, __DbAny>(db) }
 // What a library makes in the database that the program's schema names, as `import std/money`'s `money_currency`: one script that can run again,
 // recorded under the library's name. It's run if this database hasn't had it, and recorded as the library's next. One it's had, the last or an
 // earlier one, isn't run again, so a program built with an older list doesn't put that list back.
-fn __DBX_Library(db: Db, library: string, database: string, script: string, checksum: string): Result<void, DbError> {
-  if !sl_db_ledger_open(db) { return Err(__DBX_Error(db)) }
-  let had = sl_db_ledger_read(db, library, database) else { return Err(__DBX_Error(db)) }
+fn $DBX_Library(db: Db, library: string, database: string, script: string, checksum: string): Result<void, DbError> {
+  if !sl_db_ledger_open(db) { return Err($DBX_Error(db)) }
+  let had = sl_db_ledger_read(db, library, database) else { return Err($DBX_Error(db)) }
   let applied = if had == "" { List.empty() } else { had.split("\n") }
   if applied.contains(checksum) { return Ok() }
-  if !sl_db_ledger_apply(db, library, database, applied.length + 1, checksum, script) { return Err(__DBX_Error(db)) }
+  if !sl_db_ledger_apply(db, library, database, applied.length + 1, checksum, script) { return Err($DBX_Error(db)) }
   return Ok()
 }
 
-fn __DBX_Migrate(db: Db, package: string, database: string, scripts: List<string>, checksums: List<string>, adopt: bool): Result<void, DbError> {
+fn $DBX_Migrate(db: Db, package: string, database: string, scripts: List<string>, checksums: List<string>, adopt: bool): Result<void, DbError> {
   return db.transaction(() => {
-    if !sl_db_ledger_open(db) { return Err(__DBX_Error(db)) }
-    let had = sl_db_ledger_read(db, package, database) else { return Err(__DBX_Error(db)) }
+    if !sl_db_ledger_open(db) { return Err($DBX_Error(db)) }
+    let had = sl_db_ledger_read(db, package, database) else { return Err($DBX_Error(db)) }
     let applied = if had == "" { List.empty() } else { had.split("\n") }
-    let adopted = if adopt && applied.length == 0 { __DBX_Adopted(db) } else { 0 }
+    let adopted = if adopt && applied.length == 0 { $DBX_Adopted(db) } else { 0 }
     for i, script in scripts {
       let number = i + 1
       if i < applied.length {
-        if applied[i] != checksums[i] { return Err(__dbMigrationChanged(package, database, number)) }
+        if applied[i] != checksums[i] { return Err($dbMigrationChanged(package, database, number)) }
         continue
       }
       let run = if number <= adopted { "" } else { script }
-      if !sl_db_ledger_apply(db, package, database, number, checksums[i], run) { return Err(__DBX_Error(db)) }
+      if !sl_db_ledger_apply(db, package, database, number, checksums[i], run) { return Err($DBX_Error(db)) }
     }
     return Ok()
   })

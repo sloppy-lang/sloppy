@@ -41,7 +41,7 @@ import std/time
 import std/tasks { Atom }
 import std/collections { SharedMap }
 
-fn steadyNanos(): int { return time.__steadyNanos() }
+fn steadyNanos(): int { return time.$steadyNanos() }
 
 // A cache from `K` to `V`, whose loads fail with an `E`, which is `Error` unless declared. Created by `Cache.new`, and shared by every task and core that has it.
 pub opaque type Cache<K, V, E = Error> = {
@@ -96,7 +96,7 @@ fn Flight.new(open: bool): Flight<V, E> {
 }
 
 // Whether this task is the one to take up an open flight, which no other task can be then.
-fn Flight.claim(self): bool { return self.open.__modifyAlone(o => (false, o)) }
+fn Flight.claim(self): bool { return self.open.$modifyAlone(o => (false, o)) }
 
 let HIT_COUNTERS = 64
 
@@ -139,7 +139,7 @@ fn lasting(name: string, given: Duration?): int {
 // What's held for `key`, or `None` if there's nothing, or it's past its time to live.
 pub fn Cache.get(self, key: K): V? {
   if let .Value(value) = self.find(key) { return Some(value) }
-  __countUp(self.misses, 1)
+  $countUp(self.misses, 1)
   return None
 }
 
@@ -191,10 +191,10 @@ fn Cache.through(self, key: K, load: mutable fn(): Result<V, E>, ttl: Duration?,
     counting = None
     if let flight = led { return self.lead(key, flight, load, ttl, waited) }
     let flight = theirs.expect("a flight that's someone else's")
-    if !waited { __countUp(self.misses, 1) }
+    if !waited { $countUp(self.misses, 1) }
     waited = true
     if computing {
-      __countUp(flight.computing, 1)
+      $countUp(flight.computing, 1)
       counting = Some(flight)
     }
     let _ = flight.done.recv()
@@ -208,7 +208,7 @@ fn Cache.through(self, key: K, load: mutable fn(): Result<V, E>, ttl: Duration?,
 // so that one ends as a load that never finished does, and whoever waits on it looks again.
 fn Cache.stopCounting(self, key: K, counted: Flight<V, E>?) {
   let flight = counted else { return }
-  let left = flight.computing.__modifyAlone(n => (n - 1, n - 1))
+  let left = flight.computing.$modifyAlone(n => (n - 1, n - 1))
   if left != HANDED_ON { return }
   if let next = flight.next.get() {
     if next.claim() { self.unled(key, next) }
@@ -221,7 +221,7 @@ fn Cache.handOn(self, key: K, failed: Flight<V, E>) {
   let next: Flight<V, E> = Flight.new(open: true)
   failed.next.set(Some(next))
   self.flights.put(key, next)
-  if failed.computing.__modifyAlone(n => (n + HANDED_ON, n)) == 0 && next.claim() { self.unled(key, next) }
+  if failed.computing.$modifyAlone(n => (n + HANDED_ON, n)) == 0 && next.claim() { self.unled(key, next) }
 }
 
 fn Cache.unled(self, key: K, flight: Flight<V, E>) {
@@ -232,7 +232,7 @@ fn Cache.unled(self, key: K, flight: Flight<V, E>) {
 // Takes `key` out, and returns what was held for it.
 pub fn Cache.remove(self, key: K): V? {
   var was: Kept<V, E>? = None
-  self.entries.__change(key, entry => {
+  self.entries.$change(key, entry => {
     was = entry
     return None
   })
@@ -266,18 +266,18 @@ pub fn Cache.stats(self): CacheStats {
 fn Cache.find(self, key: K, counted: bool = false): Held<V, E>? {
   let entry = self.entries.get(key) else { return None }
   if self.over(entry) {
-    if self.take(key, entry.place) { __countUp(self.expired, 1) }
+    if self.take(key, entry.place) { $countUp(self.expired, 1) }
     return None
   }
   if entry.held is .Value(_) {
-    if !entry.used { self.entries.__change(key, was => if let e = was, e.place == entry.place { Some(e with { used: true }) } else { was }) }
+    if !entry.used { self.entries.$change(key, was => if let e = was, e.place == entry.place { Some(e with { used: true }) } else { was }) }
     if !counted { self.hit(key) }
   }
   return Some(entry.held)
 }
 
 // Hits are counted in several places, by key, so cores asking for different keys don't wait for each other to count.
-fn Cache.hit(self, key: K) { __countUp(self.hits[__hashOf(key) % HIT_COUNTERS], 1) }
+fn Cache.hit(self, key: K) { $countUp(self.hits[$hashOf(key) % HIT_COUNTERS], 1) }
 
 fn Cache.over(self, entry: Kept<V, E>): bool { return entry.expires != 0 && steadyNanos() >= entry.expires }
 
@@ -297,13 +297,13 @@ fn Cache.lead(self, key: K, mine: Flight<V, E>, load: mutable fn(): Result<V, E>
     mine.answer.set(Some(Ok(value)))
     return Ok(value)
   }
-  if !counted { __countUp(self.misses, 1) }
-  __countUp(self.loads, 1)
+  if !counted { $countUp(self.misses, 1) }
+  $countUp(self.loads, 1)
   let answer = self.loaded(load)
   match answer {
     Ok(value) => self.put(key, value, ttl: ttl)
     Err(e) => {
-      __countUp(self.loadFailures, 1)
+      $countUp(self.loadFailures, 1)
       if self.failuresFor > 0 { self.keep(key, .Failed(e), self.failuresFor) }
     }
   }
@@ -323,14 +323,14 @@ fn Cache.keep(self, key: K, held: Held<V, E>, lasts: int) {
   if weight < 0 { panic("the cache ${self.name} was given a weight of ${weight} for an entry, and a weight is 0 or more") }
   if weight > self.max {
     let _ = self.remove(key)
-    __countUp(self.evictions, 1)
+    $countUp(self.evictions, 1)
     return
   }
   let expires = if lasts > 0 { steadyNanos() + lasts } else { 0 }
   var change = 0
   var replaced = false
   if self.entries.has(key) {
-    self.entries.__change(key, was => {
+    self.entries.$change(key, was => {
       let e = was else { return None }
       replaced = true
       change = weight - e.weight
@@ -343,7 +343,7 @@ fn Cache.keep(self, key: K, held: Held<V, E>, lasts: int) {
     // entry or no key yet, and passes it by, which is why this looks afterwards at how far eviction has got.
     let place = self.nextPlace(key)
     var placed = false
-    self.entries.__change(key, was => {
+    self.entries.$change(key, was => {
       if let e = was {
         change = weight - e.weight
         return Some(Kept { held, place: e.place, weight, expires, used: e.used })
@@ -353,18 +353,18 @@ fn Cache.keep(self, key: K, held: Held<V, E>, lasts: int) {
       return Some(Kept { held, place, weight, expires, used: false })
     })
     if placed {
-      __countUp(self.size, 1)
+      $countUp(self.size, 1)
     } else {
       let _ = self.line.remove(place)
     }
-    if placed && self.head.get() > place && self.take(key, place) { __countUp(self.evictions, 1) }
+    if placed && self.head.get() > place && self.take(key, place) { $countUp(self.evictions, 1) }
   }
-  __countUp(self.weight, change)
+  $countUp(self.weight, change)
   self.makeRoom(0)
 }
 
 fn Cache.nextPlace(self, key: K): int {
-  let place = self.tail.__modifyAlone(t => (t + 1, t))
+  let place = self.tail.$modifyAlone(t => (t + 1, t))
   self.line.put(place, key)
   return place
 }
@@ -391,7 +391,7 @@ test pub fn Cache.audit(self): string? {
 // Takes `key` out if its entry is still the one at `place`, and says whether it did.
 fn Cache.take(self, key: K, place: int): bool {
   var taken: Kept<V, E>? = None
-  self.entries.__change(key, was => {
+  self.entries.$change(key, was => {
     if let e = was, e.place == place {
       taken = was
       return None
@@ -405,8 +405,8 @@ fn Cache.take(self, key: K, place: int): bool {
 
 // An entry that's been taken out no longer counts, and its place in line goes.
 fn Cache.gone(self, entry: Kept<V, E>) {
-  __countUp(self.size, -1)
-  __countUp(self.weight, -entry.weight)
+  $countUp(self.size, -1)
+  $countUp(self.weight, -entry.weight)
   let _ = self.line.remove(entry.place)
 }
 
@@ -417,7 +417,7 @@ fn Cache.makeRoom(self, incoming: int) {
   while self.weight.get() + incoming > self.max && steps > 0 {
     steps -= 1
     let tail = self.tail.get()
-    let at = self.head.__modifyAlone(h => if h < tail { (h + 1, h) } else { (h, -1) })
+    let at = self.head.$modifyAlone(h => if h < tail { (h + 1, h) } else { (h, -1) })
     if at < 0 { return }
     let key = self.line.remove(at) else { continue }
     let seen = self.entries.get(key) else { continue }
@@ -427,7 +427,7 @@ fn Cache.makeRoom(self, incoming: int) {
     let next = if seen.used && !late { self.nextPlace(key) } else { -1 }
     var moved = false
     var evicted: Kept<V, E>? = None
-    self.entries.__change(key, was => {
+    self.entries.$change(key, was => {
       let e = was else { return None }
       if e.place != at { return was }
       if next >= 0 {
@@ -438,11 +438,11 @@ fn Cache.makeRoom(self, incoming: int) {
       return None
     })
     if next >= 0 && !moved { let _ = self.line.remove(next) }
-    if moved && self.head.get() > next && self.take(key, next) { __countUp(self.evictions, 1) }
+    if moved && self.head.get() > next && self.take(key, next) { $countUp(self.evictions, 1) }
     if let entry = evicted {
-      __countUp(self.size, -1)
-      __countUp(self.weight, -entry.weight)
-      __countUp(if late { self.expired } else { self.evictions }, 1)
+      $countUp(self.size, -1)
+      $countUp(self.weight, -entry.weight)
+      $countUp(if late { self.expired } else { self.evictions }, 1)
     }
   }
 }

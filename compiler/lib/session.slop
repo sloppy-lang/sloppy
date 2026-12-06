@@ -73,7 +73,7 @@ pub fn Refused.code(self): string { // `unauthorized` or `unavailable`
 // A site's sessions: a store, and the rules for its cookie. A plain record, so handlers can capture it and `workers` share it.
 pub opaque type Sessions<T: Marshal> = { store: Store, pub cookie: string, pub idle: Duration, pub absolute: Duration, persist: bool, sweepEvery: Duration, swept: Atom<Instant> }
 
-// Sessions holding a `T`, kept in `store`. `cookie` is the cookie's name: on a site with TLS, `__Host-session` also stops a subdomain setting it. A session ends
+// Sessions holding a `T`, kept in `store`. `cookie` is the cookie's name: on a site with TLS, `$Host-session` also stops a subdomain setting it. A session ends
 // `idle` after its last use, to within a tenth of that, and `absolute` after it started. With `persist`, the cookie outlives the browser closing, for `absolute`.
 // `start` removes expired sessions from the store when that was last done `sweepEvery` ago in this process, and `sweep` does it when called.
 pub fn sessions<T: Marshal>(

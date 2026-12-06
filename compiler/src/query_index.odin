@@ -166,7 +166,7 @@ line_and_column :: proc(file: ^Source_File, offset: int) -> (line, column: int) 
 }
 
 is_word_char :: proc(c: u8) -> bool {
-	return c == '_' || c >= 0x80 || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+	return c == '_' || c == '$' || c >= 0x80 || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
 }
 
 // Whether that exact word is in the text here. This also keeps what the compiler made up, such as the `Some` around a value, from counting as written.
@@ -534,9 +534,6 @@ Moved_Key :: struct {
 
 @(private = "file")
 add_use :: proc(w: ^Walker, offset: int, name: string, symbol: Symbol, is_def := false, shorthand := Shorthand.None, insert_at := 0, expr: ^Expr = nil) {
-	// A library's own `$x` is written `__x` in its text, and in the compiler's own tests of it: see `tokenize`.
-	name := name
-	if w.file.internal && strings.contains(name, "$") do name, _ = strings.replace_all(name, "$", "__", context.temp_allocator)
 	if !word_at(w.file.text, offset, name) do return
 	use := Use {
 		symbol    = symbol,

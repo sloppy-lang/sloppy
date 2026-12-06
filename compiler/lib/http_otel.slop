@@ -12,42 +12,42 @@ extern "http.h" checked {
 // A method and a pattern with its handler; `:name` matches one path segment, and a trailing `*` matches the rest, as `req.param("*")`. With
 // `takes`, it's only for the requests it returns `true` for, and the rest go on to the routes after it. A route can be left out of traces, as
 // `health` is unless it sets `traced: true`: one polled every few seconds would be most of what the collector gets.
-pub type Route = { method: string, pattern: string, handler: Handler, policy: Policy = Policy {}, takes: Option<fn(Request): bool> = None, __untraced: bool = false }
+pub type Route = { method: string, pattern: string, handler: Handler, policy: Policy = Policy {}, takes: Option<fn(Request): bool> = None, $untraced: bool = false }
 
 fn App.untracedLast(self): App {
   let last = self.routes.last() else { return self }
-  return self with { routes: self.routes.take(self.routes.length - 1).add(last with { __untraced: true }) }
+  return self with { routes: self.routes.take(self.routes.length - 1).add(last with { $untraced: true }) }
 }
 
-fn App.answerRoute(self, route: Route, request: Request): Response { return traced(request, route.pattern, () => previous(route, request), untraced: route.__untraced) }
+fn App.answerRoute(self, route: Route, request: Request): Response { return traced(request, route.pattern, () => previous(route, request), untraced: route.$untraced) }
 fn App.answerUnmatched(self, request: Request, status: Status, allowed: string): Response { return traced(request, "", () => previous(request, status, allowed)) }
 
 fn traced(request: Request, route: string, answer: mutable fn(): Response, untraced: bool = false): Response {
-  if untraced || !otel.__on() { return answer() }
-  let scheme = if sl_http_answering_tls(request.__conn) { "https" } else { "http" }
-  let protocol = sl_http_answering_protocol(request.__conn)
-  return otel.__serving(request.method, route, request.path, scheme, request.header("traceparent"), request.header("x-request-id"), answer, response => response.status.code, protocol: protocol)
+  if untraced || !otel.$on() { return answer() }
+  let scheme = if sl_http_answering_tls(request.$conn) { "https" } else { "http" }
+  let protocol = sl_http_answering_protocol(request.$conn)
+  return otel.$serving(request.method, route, request.path, scheme, request.header("traceparent"), request.header("x-request-id"), answer, response => response.status.code, protocol: protocol)
 }
 
 fn App.serveBound(self, server: Server) {
-  otel.__countRefusals(status => sl_http_refused(status))
+  otel.$countRefusals(status => sl_http_refused(status))
   previous(server)
 }
 
 fn Http2.serveBound(self, server: Server) {
-  otel.__countRefusals(status => sl_http_refused(status))
+  otel.$countRefusals(status => sl_http_refused(status))
   previous(server)
 }
 
 // The first write is what starts the response. Until then it could still be answered with another status, and the span uses whichever is sent.
 fn sl_http_stream_write(stream: int, text: string) {
-  if sl_http_stream_unsent(stream) { otel.__streamOpened(200) }
+  if sl_http_stream_unsent(stream) { otel.$streamOpened(200) }
   previous(stream, text)
 }
 
 // A WebSocket gets one chance at this. If the client has gone by then, there's no answer, and the route's result says so.
 fn sl_ws_start(socket: int): bool {
   let started = previous(socket)
-  if started { otel.__streamOpened(101) }
+  if started { otel.$streamOpened(101) }
   return started
 }

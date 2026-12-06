@@ -121,24 +121,24 @@ fn problemInside<X>(_: X?, format: string, named: string): string? { return prob
 // What `time` says of a pattern for an `X`. `time` is reached only for one of its own types, so a shape with none has none of this.
 fn problemOf<X>(format: string, named: string): string? {
   return match type X {
-    time.PlainDate => time.__readProblem(format, "PlainDate")
-    time.PlainYearMonth => time.__readProblem(format, "PlainYearMonth")
-    time.PlainMonthDay => time.__readProblem(format, "PlainMonthDay")
-    time.PlainTime => time.__readProblem(format, "PlainTime")
-    time.PlainDateTime => time.__readProblem(format, "PlainDateTime")
-    time.Instant => time.__readProblem(format, "Instant")
-    time.ZonedDateTime => time.__readProblem(format, "ZonedDateTime")
+    time.PlainDate => time.$readProblem(format, "PlainDate")
+    time.PlainYearMonth => time.$readProblem(format, "PlainYearMonth")
+    time.PlainMonthDay => time.$readProblem(format, "PlainMonthDay")
+    time.PlainTime => time.$readProblem(format, "PlainTime")
+    time.PlainDateTime => time.$readProblem(format, "PlainDateTime")
+    time.Instant => time.$readProblem(format, "Instant")
+    time.ZonedDateTime => time.$readProblem(format, "ZonedDateTime")
     _ => Some("a `format` is a pattern for a date or a time, and this field is of type `${named}`")
   }
 }
 
-// What `__mark` and `__marked` know a date or a time with a format by: a type some field of some shape writes in a pattern. Reading and writing ask
+// What `$mark` and `$marked` know a date or a time with a format by: a type some field of some shape writes in a pattern. Reading and writing ask
 // whether there's one for the type in hand, so a program with no format has none of `time`'s patterns, and one with a format has them only for the
 // types it formats.
 type Formatted = {}
 
 fn markFormatted<F>() {
-  __mark<Formatted, Formatted>()
+  $mark<Formatted, Formatted>()
   match type F {
     Option => {
       let witness: F = None
@@ -148,16 +148,16 @@ fn markFormatted<F>() {
       let witness: F = []
       markInside(witness.first())
     }
-    _ => __mark<Formatted, F>()
+    _ => $mark<Formatted, F>()
   }
 }
 
-fn markInside<X>(_: X?) { __mark<Formatted, X>() }
+fn markInside<X>(_: X?) { $mark<Formatted, X>() }
 
 // What `field`'s `inline for` goes over: the format, if there is one.
 fn given(format: string): List<string> { return if format.isEmpty() { [] } else { [format] } }
 
-// A field's format: its pattern, and what `time.__compile` made of it, which is what reading and writing go by. It's taken apart once, when
+// A field's format: its pattern, and what `time.$compile` made of it, which is what reading and writing go by. It's taken apart once, when
 // `field` runs.
 type Formatting = { pattern: string, compiled: string }
 
@@ -171,16 +171,16 @@ type Placed = { field: string, path: string, format: Formatting? }
 // neither does a path that can't be read. `format` is how its value is written, as `xml.field(@.issued, "IssueDate", format: "dd.MM.yyyy")`, and how it's
 // read: see `Format`.
 pub fn field<Root, F: Marshal>(field: Located<Root, F>, comptime path: Path, comptime format: Format<F> = ""): Place<Root> {
-  let names = field.__path().__steps.map(step => match step {
-    __Step.Field(name) => name
-    __Step.Key(key) => key
-    __Step.Index(index) => "[${index}]"
-    __Step.Tag => "type"
+  let names = field.$path().$steps.map(step => match step {
+    $Step.Field(name) => name
+    $Step.Key(key) => key
+    $Step.Index(index) => "[${index}]"
+    $Step.Tag => "type"
   })
   // Worked out for each call when the program is built, so only a call with a format marks its type as one and carries it.
   inline for _ in given(format.value) {
     markFormatted<F>()
-    return Place(Placed { field: names.join("."), path: path.value, format: Some(Formatting { pattern: format.value, compiled: time.__compile(format.value) }) })
+    return Place(Placed { field: names.join("."), path: path.value, format: Some(Formatting { pattern: format.value, compiled: time.$compile(format.value) }) })
   }
   return Place(Placed { field: names.join("."), path: path.value, format: None })
 }
@@ -206,15 +206,15 @@ type Variant = { name: string, step: Step, targets: List<Target> }
 // A record's fields in order, or a union's variants.
 type Plan = { named: string, root: Step, targets: List<Target>, variants: List<Variant> }
 
-pub opaque type __Config = { named: string, root: string, casing: Casing, namespace: string?, attributes: bool, declared: List<Namespace>, entries: List<Placed> }
+pub opaque type $Config = { named: string, root: string, casing: Casing, namespace: string?, attributes: bool, declared: List<Namespace>, entries: List<Placed> }
 
 // What `shape`'s `using` takes: a `Shape`, whatever it's of.
-pub interface Part { fn __configs(self): List<__Config> }
+pub interface Part { fn $configs(self): List<$Config> }
 
 // A `T` in XML, made by `shape`. It holds no document, so one made once, as a top-level `let`, serves every task.
-pub opaque type Shape<T>: Part = { config: __Config, uses: List<__Config>, plans: List<Plan>, declared: List<Namespace>, from: fn(Element, Plan, Reading): T?, into: fn(T, Plan, List<Plan>): Made }
+pub opaque type Shape<T>: Part = { config: $Config, uses: List<$Config>, plans: List<Plan>, declared: List<Namespace>, from: fn(Element, Plan, Reading): T?, into: fn(T, Plan, List<Plan>): Made }
 
-mutable type Building = { base: __Config, configs: Map<string, __Config>, declared: List<Namespace>, plans: MutList<Plan>, index: MutMap<string, int> }
+mutable type Building = { base: $Config, configs: Map<string, $Config>, declared: List<Namespace>, plans: MutList<Plan>, index: MutMap<string, int> }
 
 let K_SCALAR = 0
 let K_RECORD = 1
@@ -234,7 +234,7 @@ fn shortName(named: string): string {
   return plain.slice(from)
 }
 
-fn Building.step(self, config: __Config, name: (string?, string), attribute: bool): Step {
+fn Building.step(self, config: $Config, name: (string?, string), attribute: bool): Step {
   let namespace = if name[0].isSome() || attribute { name[0] } else { config.namespace }
   var prefix = ""
   if let uri = namespace {
@@ -243,7 +243,7 @@ fn Building.step(self, config: __Config, name: (string?, string), attribute: boo
   return Step { local: name[1], namespace, prefix }
 }
 
-fn Building.wrong(self, config: __Config, why: string): string { return "xml.shape for `${self.base.named}`: in `${config.named}`, ${why}" }
+fn Building.wrong(self, config: $Config, why: string): string { return "xml.shape for `${self.base.named}`: in `${config.named}`, ${why}" }
 
 fn fieldCount<V>(): int {
   var count = 0
@@ -277,7 +277,7 @@ fn isText<F>(): bool {
   }
 }
 
-fn aboutOf<F: Marshal>(b: Building, config: __Config, field: string): About {
+fn aboutOf<F: Marshal>(b: Building, config: $Config, field: string): About {
   return match type F {
     Option => {
       let witness: F = None
@@ -295,18 +295,18 @@ fn aboutOf<F: Marshal>(b: Building, config: __Config, field: string): About {
   }
 }
 
-fn aboutInside<X: Marshal>(_: X?, b: Building, config: __Config, field: string, many: bool): About {
+fn aboutInside<X: Marshal>(_: X?, b: Building, config: $Config, field: string, many: bool): About {
   let inside = aboutOne<X>(b, config, field)
   return inside with { many }
 }
 
-fn aboutEntries<V: Marshal>(_: Map<string, V>, b: Building, config: __Config, field: string): About {
+fn aboutEntries<V: Marshal>(_: Map<string, V>, b: Building, config: $Config, field: string): About {
   let inside = aboutOne<V>(b, config, field)
   if inside.kind == K_CHOICE { panic(b.wrong(config, "`${field}` is a map of a union with fields, which has no place in XML: an entry's element is named by its key, and a variant's by its variant")) }
   return About { kind: K_MAP, part: inside.part, many: false }
 }
 
-fn aboutOne<X: Marshal>(b: Building, config: __Config, field: string): About {
+fn aboutOne<X: Marshal>(b: Building, config: $Config, field: string): About {
   return match type X {
     has unmarshal => aboutText<X>(b, config, field)
     record => About { kind: K_RECORD, part: planOf<X>(b), many: false }
@@ -315,13 +315,13 @@ fn aboutOne<X: Marshal>(b: Building, config: __Config, field: string): About {
   }
 }
 
-fn aboutText<X>(b: Building, config: __Config, field: string): About {
+fn aboutText<X>(b: Building, config: $Config, field: string): About {
   if !isText<X>() { panic(b.wrong(config, "`${field}` is of a type that text can't be: a field is a value read from text, a record, a union, or a `T?`, a `List` or a `Map<string, T>` of one of those")) }
   return About { kind: K_SCALAR, part: -1, many: false }
 }
 
 // A field's target, from what its type is to a shape. Only `aboutOf` depends on the type, so this is made once and not for each type a field has.
-fn targetOf(b: Building, config: __Config, field: string, about: About): Target {
+fn targetOf(b: Building, config: $Config, field: string, about: About): Target {
   let positional = field.byteAt(0) >= 0x30 && field.byteAt(0) <= 0x39
   let written = config.entries.find(entry => entry.field == field)?.path ?? (if positional { "." } else if config.attributes && about.kind == K_SCALAR && !about.many { "@${config.casing.spell(field)}" } else { config.casing.spell(field) })
   let parsed = parsePath(written) else why { panic(b.wrong(config, "`${field}` is at `${written}`, and ${why}")) }
@@ -329,7 +329,7 @@ fn targetOf(b: Building, config: __Config, field: string, about: About): Target 
   if parsed.kind == AT_ATTRIBUTE && about.kind != K_SCALAR && !parsed.every { panic(b.wrong(config, "`${field}` is at `${written}`, and an attribute holds text, which this isn't")) }
   // Looked for again, and only in a program where some field has a format, so one with none has nothing of it here.
   var format: Formatting? = None
-  if __marked<Formatted, Formatted>() { format = config.entries.find(entry => entry.field == field)?.format }
+  if $marked<Formatted, Formatted>() { format = config.entries.find(entry => entry.field == field)?.format }
   return Target {
     field,
     written,
@@ -344,7 +344,7 @@ fn targetOf(b: Building, config: __Config, field: string, about: About): Target 
   }
 }
 
-fn targetsOf<T>(b: Building, config: __Config): List<Target> {
+fn targetsOf<T>(b: Building, config: $Config): List<Target> {
   let out = MutList.empty<Target>()
   inline for f in fieldsOf<T>() { out.push(targetOf(b, config, f.name, aboutOf<f.Type>(b, config, f.name))) }
   if out.freeze().filter(target => target.field.byteAt(0) >= 0x30 && target.field.byteAt(0) <= 0x39).length > 1 {
@@ -412,9 +412,9 @@ pub fn shape<T: Marshal>(
   // Never run: it's here for the build to ask `Shaped`'s rule in what's made of this for `T`.
   match type T { _ => if false { let _: Shaped<T> = Shaped(0) } }
   let named = described.nameOf<T>()
-  let config = __Config { named, root, casing, namespace, attributes, declared: namespaces, entries: at.map(place => place.value) }
-  let uses = using.flatMap(part => part.__configs()).filter(other => other.named != named)
-  var configs = Map.empty<string, __Config>()
+  let config = $Config { named, root, casing, namespace, attributes, declared: namespaces, entries: at.map(place => place.value) }
+  let uses = using.flatMap(part => part.$configs()).filter(other => other.named != named)
+  var configs = Map.empty<string, $Config>()
   var declared = namespaces
   for other in uses {
     if !configs.has(other.named) { configs = configs.put(other.named, other) }
@@ -431,7 +431,7 @@ pub fn shape<T: Marshal>(
   return Shape { config, uses, plans: b.plans.freeze(), declared, from: (element, plan, r) => topFrom<T>(element, plan, r), into: (value, plan, plans) => topInto<T>(value, plan, plans) }
 }
 
-pub fn Shape.__configs(self): List<__Config> { return [self.config].concat(self.uses) } // this shape and the ones it uses, for another's `using`
+pub fn Shape.$configs(self): List<$Config> { return [self.config].concat(self.uses) } // this shape and the ones it uses, for another's `using`
 
 // What a shape is made for. A build asks the rule where `T` is known, and it makes a plan as a shape with no settings would, so a type with no
 // place in XML is an error at the program's call, in the words its panic has. What depends on the settings is said when the shape is made.
@@ -439,34 +439,34 @@ type Shaped<T: Marshal>(int) where shapeProblem<T>(self)
 
 fn shapeProblem<T: Marshal>(_: int): string? {
   let named = described.nameOf<T>()
-  let config = __Config { named, root: "", casing: Casing.AsWritten, namespace: None, attributes: false, declared: [], entries: [] }
-  let _ = planOf<T>(Building { base: config, configs: Map.empty<string, __Config>().put(named, config), declared: [], plans: MutList.empty(), index: MutMap.empty() })
+  let config = $Config { named, root: "", casing: Casing.AsWritten, namespace: None, attributes: false, declared: [], entries: [] }
+  let _ = planOf<T>(Building { base: config, configs: Map.empty<string, $Config>().put(named, config), declared: [], plans: MutList.empty(), index: MutMap.empty() })
   return None
 }
 
-fn nameObject(step: Step, more: List<(string, __Wire)>): __Wire {
-  var entries: List<(string, __Wire)> = [("name", __Wire.Text(step.local))]
+fn nameObject(step: Step, more: List<(string, $Wire)>): $Wire {
+  var entries: List<(string, $Wire)> = [("name", $Wire.Text(step.local))]
   if let namespace = step.namespace {
-    if !namespace.isEmpty() { entries = entries.add(("namespace", __Wire.Text(namespace))) }
+    if !namespace.isEmpty() { entries = entries.add(("namespace", $Wire.Text(namespace))) }
   }
-  if !step.prefix.isEmpty() { entries = entries.add(("prefix", __Wire.Text(step.prefix))) }
-  return __object(entries.concat(more))
+  if !step.prefix.isEmpty() { entries = entries.add(("prefix", $Wire.Text(step.prefix))) }
+  return $object(entries.concat(more))
 }
 
 // A field's `xml` object, and its items' for a list. One with a format has it as `x-format`, which tells `openapi` its text isn't what JSON has.
-fn Target.described(self, named: string, out: MutList<(string, string, __Wire)>) {
-  if __marked<Formatted, Formatted>() {
+fn Target.described(self, named: string, out: MutList<(string, string, $Wire)>) {
+  if $marked<Formatted, Formatted>() {
     if let format = self.format {
       let first = out.length
       (self with { format: None }).described(named, out)
       let (of, field, object) = out[first]
-      if let __Wire.Fields(fields) = object { out[first] = (of, field, __Wire.Fields(fields.put("x-format", __Wire.Text(format.pattern)))) }
+      if let $Wire.Fields(fields) = object { out[first] = (of, field, $Wire.Fields(fields.put("x-format", $Wire.Text(format.pattern)))) }
       return
     }
   }
-  let pathed: (string, __Wire) = ("x-path", __Wire.Text(self.written))
+  let pathed: (string, $Wire) = ("x-path", $Wire.Text(self.written))
   if self.kind == AT_ATTRIBUTE && !self.every {
-    out.push((named, self.field, nameObject(self.attribute, if self.steps.isEmpty() { [("attribute", __Wire.Flag(true))] } else { [("attribute", __Wire.Flag(true)), pathed] })))
+    out.push((named, self.field, nameObject(self.attribute, if self.steps.isEmpty() { [("attribute", $Wire.Flag(true))] } else { [("attribute", $Wire.Flag(true)), pathed] })))
     return
   }
   if self.kind == AT_ELEMENT && !self.choice && self.steps.length == 1 {
@@ -475,19 +475,19 @@ fn Target.described(self, named: string, out: MutList<(string, string, __Wire)>)
     return
   }
   if self.kind == AT_ELEMENT && !self.choice && self.steps.length == 2 && self.many {
-    out.push((named, self.field, nameObject(self.steps[0], [("wrapped", __Wire.Flag(true))])))
+    out.push((named, self.field, nameObject(self.steps[0], [("wrapped", $Wire.Flag(true))])))
     out.push((named, "${self.field}[]", nameObject(self.steps[1], [])))
     return
   }
-  out.push((named, self.field, if let last = self.steps.last() { nameObject(last, [pathed]) } else { __object([pathed]) }))
+  out.push((named, self.field, if let last = self.steps.last() { nameObject(last, [pathed]) } else { $object([pathed]) }))
 }
 
-pub fn Shape.__root(self): string { return self.plans[0].root.local } // its element's name, for reporting what was expected
+pub fn Shape.$root(self): string { return self.plans[0].root.local } // its element's name, for reporting what was expected
 
 // What a shape says of each record it reaches, as OpenAPI's `xml` objects, for a document: the record, then a field of it, `field[]` for a list's items
 // or nothing for the record's own element, then the object. What an `xml` object can't say, such as a path of several steps, is its `x-path`, as written.
-pub fn Shape.__names(self): List<(string, string, __Wire)> {
-  let out = MutList.empty<(string, string, __Wire)>()
+pub fn Shape.$names(self): List<(string, string, $Wire)> {
+  let out = MutList.empty<(string, string, $Wire)>()
   for plan in self.plans {
     if !plan.variants.isEmpty() { continue }
     out.push((plan.named, "", nameObject(plan.root, [])))
@@ -515,7 +515,7 @@ mutable type Count = { var left: int }
 // What reading keeps: the matches being looked at, as a stack, the records it's inside, and the first thing found wrong.
 mutable type Reading = {
   plans: List<Plan>,
-  d: __Decoding,
+  d: $Decoding,
   found: MutList<Element>,
   entered: MutList<Entered>,
   root: Element,
@@ -525,7 +525,7 @@ mutable type Reading = {
 }
 
 fn Shape.reading(self, root: Element, above: string = "", nth: int = 0): Reading {
-  return Reading { plans: self.plans, d: __decodingText(), found: MutList.empty(), entered: MutList.empty(), root, above, nth, failed: None }
+  return Reading { plans: self.plans, d: $decodingText(), found: MutList.empty(), entered: MutList.empty(), root, above, nth, failed: None }
 }
 
 // How many elements a tree has, itself included.
@@ -825,9 +825,9 @@ fn scalarFrom<X: Marshal>(holder: Element, target: Target, nth: int, parent: Ele
 // one difference from a cell, on purpose: it's `true`, `false`, `1` or `0`, as XML Schema's boolean is, since documents written to a schema have them.
 // A date or a time with a format is read in that instead.
 fn textAs<X: Marshal>(text: string, holder: Element, target: Target, nth: int, parent: Element, r: Reading, attribute: string = ""): X? {
-  if __marked<Formatted, X>() {
+  if $marked<Formatted, X>() {
     if let format = target.format {
-      let read = time.__read<X>(text.trim(ascii: true), format.pattern, format.compiled) else why {
+      let read = time.$read<X>(text.trim(ascii: true), format.pattern, format.compiled) else why {
         r.fail(parent, target, nth, why, attribute: attribute)
         return None
       }
@@ -839,7 +839,7 @@ fn textAs<X: Marshal>(text: string, holder: Element, target: Target, nth: int, p
     bool => asFlag(text.trim(ascii: true))
     _ => text.trim(ascii: true)
   }
-  let value = __unmarshal<X>(__Wire.Text(given), r.d)
+  let value = $unmarshal<X>($Wire.Text(given), r.d)
   if value.isNone() || !r.d.problems.isEmpty() {
     let said = r.d.problems.get(0)?.message ?? "this isn't a value `${target.field}` can have"
     r.d.problems.clear()
@@ -861,7 +861,7 @@ fn fieldsFrom<T>(element: Element, targets: List<Target>, r: Reading): T? {
     }
   })
   let made = T { inline for i, f in fieldsOf<T>() { f: if let value = parts[i] { value } else { return None } } } else {
-    __brokeRule<T>(r.d)
+    $brokeRule<T>(r.d)
     let said = r.d.problems.get(0)?.message ?? "this isn't valid"
     r.d.problems.clear()
     r.fail(element, None, -1, said)
@@ -1085,11 +1085,11 @@ fn Made.leaf(self, target: Target, each: bool): Made {
 
 // What a value is as text, or `None` for one that's nothing.
 fn textOf<X: Marshal>(value: X): string? {
-  return match __marshal(value) {
-    __Wire.Text(text) => Some(text)
-    __Wire.Number(text) => Some(text)
-    __Wire.Flag(flag) => Some("${flag}")
-    __Wire.Absent | __Wire.Null => None
+  return match $marshal(value) {
+    $Wire.Text(text) => Some(text)
+    $Wire.Number(text) => Some(text)
+    $Wire.Flag(flag) => Some("${flag}")
+    $Wire.Absent | $Wire.Null => None
     _ => panic("a `${described.nameOf<X>()}` isn't text")
   }
 }
@@ -1143,9 +1143,9 @@ fn oneInto<X: Marshal>(into: Made, target: Target, value: X, plans: List<Plan>, 
 }
 
 fn scalarInto<X: Marshal>(into: Made, target: Target, value: X, each: bool) {
-  if __marked<Formatted, X>() {
+  if $marked<Formatted, X>() {
     if let format = target.format {
-      let made = time.__write(value, format.compiled)
+      let made = time.$write(value, format.compiled)
       if target.kind == AT_ATTRIBUTE {
         into.leaf(target, each).attributes.push(Attribute { name: target.attribute.name(), value: made })
         return

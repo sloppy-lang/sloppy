@@ -133,13 +133,13 @@ pub fn Capturing.find<T: Marshal>(self, text: string, from: int = 0): Result<T?,
 
 fn capturedBy<T: Marshal>(pattern: Capturing<T>, text: string, from: int): Result<T?, Unfit> {
   let m = pattern.regex.find(text, from: from) else { return Ok(None) }
-  var fields: Map<string, __Wire> = Map.empty()
+  var fields: Map<string, $Wire> = Map.empty()
   // A group that took no part is left out, so its field is its default, or `None`.
   for entry in m.names.entries() {
-    if let found = m.groups[entry.value - 1] { fields = fields.put(entry.key, __Wire.Text(found)) }
+    if let found = m.groups[entry.value - 1] { fields = fields.put(entry.key, $Wire.Text(found)) }
   }
-  let d = __decodingText()
-  if let made = __unmarshal<T>(__Wire.Fields(fields), d) { return Ok(Some(made)) }
+  let d = $decodingText()
+  if let made = $unmarshal<T>($Wire.Fields(fields), d) { return Ok(Some(made)) }
   let problem = d.problems.get(0).expect("a value or a problem")
   let field = ((problem.fields.first() ?? "").stripPrefix("/") ?? "").split("/").first() ?? ""
   return Err(Unfit { text: m.text, field: if field.isEmpty() { None } else { Some(field) }, why: problem.message.stripSuffix(", and it's text") ?? problem.message })

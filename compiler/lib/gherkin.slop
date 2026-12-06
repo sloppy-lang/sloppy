@@ -15,18 +15,18 @@ import std/format { Casing, FoundIn, PathForm, ProblemIn, Problems }
 import std/io { stderr }
 
 // What says where in a value each thing wrong with it is, as `format.FoundIn` does.
-interface SaysWhere for FoundIn, ProblemIn { fn __rendered(self, pathForm: PathForm, casing: Casing, unionTag: string): Problems }
+interface SaysWhere for FoundIn, ProblemIn { fn $rendered(self, pathForm: PathForm, casing: Casing, unionTag: string): Problems }
 
 // What a step that takes a table returned, unchanged. When it's an error that says which fields were wrong, as `applyTo`'s does, each is reported
 // first at the table's cells: the one that set it, or those under it, or those under the nearest record around it that the table set,
 // or the table. A scenario's test calls a step through this only when the step takes a table. `places` is one string written out in the
 // program, so a step that passes costs nothing more: the `.feature` file's path on its first line, then a line for each cell, its path, as
 // `home.city`, a tab and `line:column`, with the table itself as the path "".
-pub fn __placed<T, E>(result: Result<T, E>, places: string): Result<T, E> {
+pub fn $placed<T, E>(result: Result<T, E>, places: string): Result<T, E> {
   if let Err(why) = result {
     match why {
-      found: SaysWhere => __sayPlaces(found.__rendered(PathForm.Accessor, Casing.AsWritten, "type"), __readPlaces(places))
-      problems: Problems => __sayPlaces(problems, __readPlaces(places))
+      found: SaysWhere => $sayPlaces(found.$rendered(PathForm.Accessor, Casing.AsWritten, "type"), $readPlaces(places))
+      problems: Problems => $sayPlaces(problems, $readPlaces(places))
       _ => {}
     }
   }
@@ -34,7 +34,7 @@ pub fn __placed<T, E>(result: Result<T, E>, places: string): Result<T, E> {
 }
 
 // Each cell's path, and where it is as `file:line:column`.
-fn __readPlaces(text: string): List<(string, string)> {
+fn $readPlaces(text: string): List<(string, string)> {
   let lines = text.split("\n")
   let file = lines.first() ?? ""
   return lines.drop(1).map(line => {
@@ -43,10 +43,10 @@ fn __readPlaces(text: string): List<(string, string)> {
   })
 }
 
-fn __sayPlaces(problems: Problems, places: List<(string, string)>) {
+fn $sayPlaces(problems: Problems, places: List<(string, string)>) {
   for problem in problems.problems {
     for field in problem.fields {
-      for (set, at) in __placesOf(field, places) {
+      for (set, at) in $placesOf(field, places) {
         let near = if set == field || set == "" { "" } else { ", where the table sets `${set}`" }
         stderr.print("${at}: ${field}: ${problem.message}${near}")
       }
@@ -56,21 +56,21 @@ fn __sayPlaces(problems: Problems, places: List<(string, string)>) {
 
 // The cell that set this path, or the cells under it, or under the nearest record around it that any cell set, or the table. `[1]` of a
 // list's table is that row's cells, and `lines[1]` the cells of that item, not of every item of `lines`.
-fn __placesOf(field: string, places: List<(string, string)>): List<(string, string)> {
+fn $placesOf(field: string, places: List<(string, string)>): List<(string, string)> {
   let exact = places.filter(each => each[0] == field)
   if !exact.isEmpty() { return exact }
   var around = field
   while true {
     let under = places.filter(each => each[0].startsWith("${around}.") || each[0].startsWith("${around}["))
     if !under.isEmpty() { return under }
-    let shorter = __around(around) else { break }
+    let shorter = $around(around) else { break }
     around = shorter
   }
   return places.filter(each => each[0] == "")
 }
 
 // A path without its last step: `home` for `home.zip`, `lines` for `lines[2]`, and none for `home`.
-fn __around(path: string): string? {
+fn $around(path: string): string? {
   let dot = path.lastIndexOf(".") ?? -1
   let bracket = path.lastIndexOf("[") ?? -1
   let at = if dot > bracket { dot } else { bracket }

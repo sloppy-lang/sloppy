@@ -1156,6 +1156,7 @@ query_symbols :: proc(path: string) -> Answer {
 		for e in embedded_files() {
 			if fmt.tprintf("<%s>", e.name) == key do file.text = e.text
 		}
+		file.internal = true // a standard library's or a prelude's, whose `$x` are their own
 	} else {
 		file.text = read_source(key)
 	}
@@ -1362,6 +1363,7 @@ find_unknown_word :: proc(index: ^Index, s: Symbol, scope_file: ^Source_File, wo
 @(private = "file")
 unknown_in :: proc(file: ^Source_File, from, to: int, word: string, index: ^Index, known: ^map[int]bool) -> (int, bool) {
 	throwaway := new(Source_File)
+	throwaway.internal = file.internal
 	tokens := tokenize(throwaway, file.text[from:to], Pos{from, 1, 1})
 	for t in tokens {
 		#partial switch t.kind {

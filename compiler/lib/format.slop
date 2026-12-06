@@ -19,10 +19,10 @@ pub type Casing: Marshal =
   | PascalCase // `UserID`, as .NET has it
   | CamelCase // `userID`, and `circle` for a variant
 
-pub fn Casing.spell(self, name: string): string { return __spell(name, self.__number()) } // the name in a document for a field or a variant called `name`
+pub fn Casing.spell(self, name: string): string { return $spell(name, self.$number()) } // the name in a document for a field or a variant called `name`
 
-// The number the prelude's `__spell` and the JSON encoders identify it by. A key that a writer has built in is in all five spellings, in this order.
-pub fn Casing.__number(self): int {
+// The number the prelude's `$spell` and the JSON encoders identify it by. A key that a writer has built in is in all five spellings, in this order.
+pub fn Casing.$number(self): int {
   return match self {
     .AsWritten => 0
     .SnakeCase => 1
@@ -62,22 +62,22 @@ pub fn Problems.toString(self): string { return self.problems.map(p => if p.fiel
 // One thing wrong that only the data can show, such as a lookup that found nothing, at a place in a `Root` that a path names:
 // `format.problemAt(@NewOrder.lines[2].productId, "unknown_product", "there's no such product")`. The path is checked where it's written, like any other code.
 // It isn't encoded until `render` sets how, by the same code that encodes where decoding found problems.
-pub type ProblemIn<Root> = { __at: List<List<__Step>>, code: string, message: string }
+pub type ProblemIn<Root> = { $at: List<List<$Step>>, code: string, message: string }
 
-pub fn problemAt<Root, T>(at: Located<Root, T>, code: string, message: string): ProblemIn<Root> { return ProblemIn { __at: [at.__path().__steps], code, message } } // `@NewOrder` itself is the whole request, which has no fields
-pub fn ProblemIn.also<T>(self, at: Located<Root, T>): ProblemIn<Root> { return self with { __at: self.__at.add(at.__path().__steps) } } // one more place this is about, for a problem that spans several
+pub fn problemAt<Root, T>(at: Located<Root, T>, code: string, message: string): ProblemIn<Root> { return ProblemIn { $at: [at.$path().$steps], code, message } } // `@NewOrder` itself is the whole request, which has no fields
+pub fn ProblemIn.also<T>(self, at: Located<Root, T>): ProblemIn<Root> { return self with { $at: self.$at.add(at.$path().$steps) } } // one more place this is about, for a problem that spans several
 // This problem, moved into something that holds its `Root` at `outer`: `city` in an `Address` becomes `shipping.city` under `@NewOrder.shipping`.
 pub fn ProblemIn.under<Outer>(self, outer: Located<Outer, Root>): ProblemIn<Outer> {
-  let before = outer.__path().__steps
-  return ProblemIn { __at: self.__at.map(steps => before.concat(steps)), code: self.code, message: self.message }
+  let before = outer.$path().$steps
+  return ProblemIn { $at: self.$at.map(steps => before.concat(steps)), code: self.code, message: self.message }
 }
 // What a client is sent, with `fields` as `lines[2].productId`, or `/lines/2/productId` for `.Pointer`, and each field name spelled as `casing` says, as
 // `lines[2].product_id`. `unionTag` is the key that names a union's variant, as a `json.Format` has it.
 pub fn ProblemIn.render(self, pathForm: PathForm = PathForm.Accessor, casing: Casing = Casing.AsWritten, unionTag: string = "type"): Problem {
-  let number = casing.__number()
-  return Problem { fields: self.__at.filter(steps => !steps.isEmpty()).map(steps => __placeOf(steps, pathForm is .Pointer, casing: number, tag: unionTag)), code: self.code, message: self.message }
+  let number = casing.$number()
+  return Problem { fields: self.$at.filter(steps => !steps.isEmpty()).map(steps => $placeOf(steps, pathForm is .Pointer, casing: number, tag: unionTag)), code: self.code, message: self.message }
 }
-pub fn ProblemIn.__rendered(self, pathForm: PathForm, casing: Casing, unionTag: string): Problems { return Problems { problems: [self.render(pathForm: pathForm, casing: casing, unionTag: unionTag)] } }
+pub fn ProblemIn.$rendered(self, pathForm: PathForm, casing: Casing, unionTag: string): Problems { return Problems { problems: [self.render(pathForm: pathForm, casing: casing, unionTag: unionTag)] } }
 
 // Where a check for what a type's rules can't express puts each problem it finds in a `Root`, so it can go on past the first. It changes in place, like a `MutList`,
 // and `orOk` or `freeze` produces the `FoundIn` to return:
@@ -114,24 +114,24 @@ pub fn FoundIn.isEmpty(self): bool { return self.found.isEmpty() } // whether no
 pub fn FoundIn.render(self, pathForm: PathForm = PathForm.Accessor, casing: Casing = Casing.AsWritten, unionTag: string = "type"): Problems {
   return Problems { problems: self.found.map(p => p.render(pathForm: pathForm, casing: casing, unionTag: unionTag)) }
 }
-pub fn FoundIn.__rendered(self, pathForm: PathForm, casing: Casing, unionTag: string): Problems { return self.render(pathForm: pathForm, casing: casing, unionTag: unionTag) }
+pub fn FoundIn.$rendered(self, pathForm: PathForm, casing: Casing, unionTag: string): Problems { return self.render(pathForm: pathForm, casing: casing, unionTag: unionTag) }
 pub fn FoundIn.toString(self): string { return self.render().toString() } // every problem, as one line
 
 // What a change's `applyTo` reports when its result breaks the rule of what it changed: the fields it set that the rule reads, since that's where the sender went wrong.
 // `fields` is each of those and whether it was set.
-pub fn __broke<Root>(fields: List<(string, bool)>, code: string, message: string): FoundIn<Root> {
-  let at = fields.filter(each => each[1]).map(each => [__Step.Field(each[0])])
-  return FoundIn { found: [ProblemIn { __at: if at.isEmpty() { [[]] } else { at }, code, message }] }
+pub fn $broke<Root>(fields: List<(string, bool)>, code: string, message: string): FoundIn<Root> {
+  let at = fields.filter(each => each[1]).map(each => [$Step.Field(each[0])])
+  return FoundIn { found: [ProblemIn { $at: if at.isEmpty() { [[]] } else { at }, code, message }] }
 }
 
 // Problems found by a change inside another, as the outer one reports them: under the field it changes.
-pub fn __inField<Outer, Inner>(found: FoundIn<Inner>, name: string): FoundIn<Outer> {
-  return FoundIn { found: found.found.map(p => ProblemIn { __at: p.__at.map(steps => [__Step.Field(name)].concat(steps)), code: p.code, message: p.message }) }
+pub fn $inField<Outer, Inner>(found: FoundIn<Inner>, name: string): FoundIn<Outer> {
+  return FoundIn { found: found.found.map(p => ProblemIn { $at: p.$at.map(steps => [$Step.Field(name)].concat(steps)), code: p.code, message: p.message }) }
 }
 
 // What a change reports when it would create a record that didn't exist without setting every required field: each missing one, as `required`.
-pub fn __missing<Root>(names: List<string>): FoundIn<Root> {
-  return FoundIn { found: names.map(name => ProblemIn { __at: [[__Step.Field(name)]], code: "required", message: "this has to be set, as there's nothing there to keep" }) }
+pub fn $missing<Root>(names: List<string>): FoundIn<Root> {
+  return FoundIn { found: names.map(name => ProblemIn { $at: [[$Step.Field(name)]], code: "required", message: "this has to be set, as there's nothing there to keep" }) }
 }
 
 // The text isn't a document of the format that parsed it, and where: what `json.parse`, `yaml.parse`, `toml.parse` and `xml.parse` return. `column` counts bytes,
@@ -143,10 +143,10 @@ pub type TooLarge = { line: int, column: int, limit: string, max: int }
 
 pub fn Invalid.toString(self): string { return "line ${self.line}, column ${self.column}: ${self.why}" } // as "line 3, column 7: `port` is here twice"
 
-pub fn TooLarge.toString(self): string { return "line ${self.line}, column ${self.column}: ${self.__said()}" } // what's wrong, in words
+pub fn TooLarge.toString(self): string { return "line ${self.line}, column ${self.column}: ${self.$said()}" } // what's wrong, in words
 
 // What's wrong, in words, without the position, as `config` puts its own in front: "it's nested more than 128 deep, which is the `maxDepth` it was given".
-pub fn TooLarge.__said(self): string {
+pub fn TooLarge.$said(self): string {
   let what = match self.limit {
     "maxDepth" => "it's nested more than ${self.max} deep"
     "maxKey" => "a key is longer than ${self.max} bytes"

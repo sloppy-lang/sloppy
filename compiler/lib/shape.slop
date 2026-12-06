@@ -165,7 +165,7 @@ fn describe<T, F>(types: Types): Shape {
         Uuid => scalarUuid
         Duration => scalarString
         Html => scalarString
-        __Wire => Shape.Any // what a `json.Value` is sent as
+        $Wire => Shape.Any // what a `json.Value` is sent as
         Option => Shape.Optional(argument<T, F>(types))
         List => Shape.List(argument<T, F>(types))
         Set => Shape.Set(argument<T, F>(types))
@@ -261,7 +261,7 @@ fn addField(out: MutList<Field>, name: string, doc: string, shape: Shape, hasDef
 // A value as it's sent, as JSON, or `None` for one that can't be.
 fn sentAs<V>(value: V): json.Value? {
   return match type V {
-    Marshal => json.Value.unmarshal(__marshal(value)).ok()
+    Marshal => json.Value.unmarshal($marshal(value)).ok()
     _ => None
   }
 }

@@ -28,7 +28,7 @@ type Everything: Marshal = {
 type Query: Marshal = { n: int | bool, s: string | int, m: (int | bool)? }
 opaque type Audience(List<string>): Marshal<string | List<string>>
 fn Audience.marshal(self): string | List<string> {
-  let all = __as<Audience, List<string>>(self)
+  let all = $as<Audience, List<string>>(self)
   return if all.length == 1 { all[0] } else { all }
 }
 fn Audience.unmarshal(raw: string | List<string>): Result<Audience> {
@@ -37,7 +37,7 @@ fn Audience.unmarshal(raw: string | List<string>): Result<Audience> {
     many: List<string> => many
   }))
 }
-fn Audience.has(self, who: string): bool { return __as<Audience, List<string>>(self).contains(who) }
+fn Audience.has(self, who: string): bool { return $as<Audience, List<string>>(self).contains(who) }
 type Token: Marshal = { aud: Audience }
 
 fn roundTrip(text: string) {
@@ -93,13 +93,13 @@ fn main() {
   print(debug(json.decode<string | int>(`true`).isErr()))
 
   // What only comes as text can be spelled as what's wanted, and text itself stays text.
-  let d = __decodingText()
-  let query = __unmarshal<Query>(__object([("n", __Wire.Text("7")), ("s", __Wire.Text("7"))]), d)
+  let d = $decodingText()
+  let query = $unmarshal<Query>($object([("n", $Wire.Text("7")), ("s", $Wire.Text("7"))]), d)
   print(debug(query))
-  let flag = __decodingText()
-  print(debug(__unmarshal<Query>(__object([("n", __Wire.Text("true")), ("s", __Wire.Text("x")), ("m", __Wire.Text("false"))]), flag)))
-  let bad = __decodingText()
-  print(debug(__unmarshal<Query>(__object([("n", __Wire.Text("x")), ("s", __Wire.Text("x"))]), bad)))
+  let flag = $decodingText()
+  print(debug($unmarshal<Query>($object([("n", $Wire.Text("true")), ("s", $Wire.Text("x")), ("m", $Wire.Text("false"))]), flag)))
+  let bad = $decodingText()
+  print(debug($unmarshal<Query>($object([("n", $Wire.Text("x")), ("s", $Wire.Text("x"))]), bad)))
   print(bad.problems[0].message)
 
   // As what a type says it is on the wire.

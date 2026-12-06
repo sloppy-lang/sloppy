@@ -26,33 +26,33 @@
 // `PlainDate.startOfDay(zone).instant`, which an index on the moment can find. A connection's session is in UTC unless `timeZone` names another zone,
 // or is `None`, which leaves it to the server.
 extern "sloppy_db.h" checked {
-  type __DbAny = "void *" drops sl_db_close // a connection of either engine, for pools and streams; the same object as its `Db`
-  fn sl_db_close(db: __DbAny)
-  fn sl_db_error_state(db: __DbAny): string
-  fn sl_db_error_message(db: __DbAny): string
-  fn sl_db_rollback(db: __DbAny, nested: bool)
-  fn sl_db_in_transaction(db: __DbAny): bool
+  type $DbAny = "void *" drops sl_db_close // a connection of either engine, for pools and streams; the same object as its `Db`
+  fn sl_db_close(db: $DbAny)
+  fn sl_db_error_state(db: $DbAny): string
+  fn sl_db_error_message(db: $DbAny): string
+  fn sl_db_rollback(db: $DbAny, nested: bool)
+  fn sl_db_in_transaction(db: $DbAny): bool
   fn sl_db_is_int(text: string): bool
   fn sl_db_to_int(text: string): int
   fn sl_db_is_float(text: string): bool
   fn sl_db_to_float(text: string): float
-  fn sl_db_stream_next(db: __DbAny, stream: int): int
-  fn sl_db_stream_value(db: __DbAny, row: int, column: int): string?
-  fn sl_db_stream_close(db: __DbAny, stream: int)
-  type __DbStreamReader = "SlDbReader *" drops sl_db_stream_drop // what a `DbStream` holds, so that dropping it ends its stream without waiting
-  fn sl_db_stream_drop(reader: __DbStreamReader)
-  fn sl_db_stream_reader(db: __DbAny, stream: int): __DbStreamReader
-  fn sl_db_finish(db: __DbAny)
+  fn sl_db_stream_next(db: $DbAny, stream: int): int
+  fn sl_db_stream_value(db: $DbAny, row: int, column: int): string?
+  fn sl_db_stream_close(db: $DbAny, stream: int)
+  type $DbStreamReader = "SlDbReader *" drops sl_db_stream_drop // what a `DbStream` holds, so that dropping it ends its stream without waiting
+  fn sl_db_stream_drop(reader: $DbStreamReader)
+  fn sl_db_stream_reader(db: $DbAny, stream: int): $DbStreamReader
+  fn sl_db_finish(db: $DbAny)
   fn sl_db_clock_ms(): int
   fn sl_db_pid(): int
-  fn sl_db_healthy(db: __DbAny): bool
-  fn sl_db_ping(db: __DbAny): bool
-  fn sl_db_check(db: __DbAny, ms: int): bool
-  fn sl_db_abandon(db: __DbAny)
-  type __PoolHeld = "void *"
+  fn sl_db_healthy(db: $DbAny): bool
+  fn sl_db_ping(db: $DbAny): bool
+  fn sl_db_check(db: $DbAny, ms: int): bool
+  fn sl_db_abandon(db: $DbAny)
+  type $PoolHeld = "void *"
   fn sl_db_pool_id(): int
-  fn sl_db_pool_here(id: int): __PoolHeld?
-  fn sl_db_pool_keep(id: int, state: __PoolHeld)
+  fn sl_db_pool_here(id: int): $PoolHeld?
+  fn sl_db_pool_keep(id: int, state: $PoolHeld)
   fn sl_db_pool_forget(id: int)
 }
 
@@ -88,15 +88,15 @@ pub type ByteaText(string) // PostgreSQL's `bytea` as the server writes it, `\x`
 pub type Isolation = | ReadCommitted | RepeatableRead | Serializable
 
 // A timeout in whole milliseconds, rounded up, so less than a millisecond doesn't become no timeout.
-fn __dbMillis(timeout: Duration): int {
-  let ms = timeout.__millisUp()
+fn $dbMillis(timeout: Duration): int {
+  let ms = timeout.$millisUp()
   if ms < 1 { panic("a timeout has to be more than nothing") }
   return ms
 }
 
-fn __dbMillisOr(timeout: Duration?): int {
+fn $dbMillisOr(timeout: Duration?): int {
   return match timeout {
-    Some(d) => __dbMillis(d)
+    Some(d) => $dbMillis(d)
     None => 0
   }
 }
@@ -111,7 +111,7 @@ fn __dbMillisOr(timeout: Duration?): int {
 // thread for a second goes, as it comes back, to a thread with none and a task waiting, so each moves at most once a second and every thread gets a turn.
 pub opaque type Pool<C> = {
   id: int,
-  open: fn(): Result<__DbAny, DbError>,
+  open: fn(): Result<$DbAny, DbError>,
   max: int,
   min: int,
   lifetimeMs: int,
@@ -137,11 +137,11 @@ pub opaque type Pool<C> = {
 // What one thread of one process of the program has. `opened` and `closed` count from the start, and `timedOut` is how many `use`s gave up waiting.
 pub type PoolStats = { open: int, idle: int, leased: int, opened: int, closed: int, timedOut: int }
 
-mutable type __PoolState = {
+mutable type $PoolState = {
   var pid: int,
   // Something for whoever has waited longest on this thread: a connection back in `idle`, or room for a new one.
   var tokens: Channel<int>?,
-  var idle: MutList<__PoolSlot>,
+  var idle: MutList<$PoolSlot>,
   var leased: int,
   var opening: int, // being opened, and nobody has them yet
   var waiting: int,
@@ -156,11 +156,11 @@ mutable type __PoolState = {
 }
 
 // `since` is when it was last put back, and 0 for one that never has been.
-mutable type __PoolSlot = { db: __DbAny, opened: int, since: int }
+mutable type $PoolSlot = { db: $DbAny, opened: int, since: int }
 
 // A connection unused for longer than this is checked before it's lent, since the server or something in between may have dropped it. It's also how long a
 // thread keeps one it isn't using while tasks on another thread wait.
-let __POOL_CHECK_AFTER_MS = 1000
+let $POOL_CHECK_AFTER_MS = 1000
 
 // `maxLifetime` is how long a connection is kept at all, so none outlives a load balancer's limit or the server's own. `idleTimeout` closes one unused
 // for that long, but never so many that fewer than `min` are left. `waitTimeout` is how long `use` waits for a free one before an `SLP02` error.
@@ -178,12 +178,12 @@ pub fn Pool.new(
   if min < 0 || min > max { panic("a pool's `min` is how many it keeps open, from 0 to its `max` of ${max}, not ${min}") }
   return Pool {
     id: sl_db_pool_id(),
-    open: () => __poolOpened(open),
+    open: () => $poolOpened(open),
     max,
     min,
-    lifetimeMs: __dbMillis(maxLifetime),
-    idleMs: __dbMillis(idleTimeout),
-    waitMs: __dbMillis(waitTimeout),
+    lifetimeMs: $dbMillis(maxLifetime),
+    idleMs: $dbMillis(idleTimeout),
+    waitMs: $dbMillis(waitTimeout),
     shut: Atom.new(false),
     finished: Atom.new(PoolStats { open: 0, idle: 0, leased: 0, opened: 0, closed: 0, timedOut: 0 }),
     total: Atom.new(0),
@@ -197,41 +197,41 @@ pub fn Pool.new(
 }
 
 // Room for one more in this process, if there is any, which is then counted as taken.
-fn __poolRoom<C>(pool: Pool<C>): bool {
+fn $poolRoom<C>(pool: Pool<C>): bool {
   return pool.total.modify(n => if n < pool.max { (n + 1, true) } else { (n, false) })
 }
 
 // What this thread has, lent out or not.
-fn __poolCount(state: __PoolState): int {
+fn $poolCount(state: $PoolState): int {
   return state.idle.length + state.leased + state.opening
 }
 
 // What every thread using it can have at once. A thread with more gives one up to a thread with fewer, and none is taken from a thread with exactly this many, so
 // what's left over when `max` doesn't divide stays where it is, where it would otherwise go round for ever.
-fn __poolFloor<C>(pool: Pool<C>): int {
+fn $poolFloor<C>(pool: Pool<C>): int {
   let threads = pool.threads.get()
   return if threads < 2 { pool.max } else { pool.max / threads }
 }
 
 // With more threads than connections there's no share to settle on, and they go round, to whichever thread has a task waiting.
-fn __poolShare<C>(pool: Pool<C>): int {
-  let floor = __poolFloor(pool)
+fn $poolShare<C>(pool: Pool<C>): int {
+  let floor = $poolFloor(pool)
   return if floor < 1 { 1 } else { floor }
 }
 
 // Whether a connection here, opened at `opened`, goes to make room for another thread, with `extra` more in hand than this thread counts. A thread with a share
 // gives up what it has beyond it. With more threads than connections there's none, and one goes once it's been here a second and another thread is in the
 // queue, so each moves at most once a second, rather than for nearly every `use`, and the threads take turns.
-fn __poolOwed<C>(pool: Pool<C>, state: __PoolState, opened: int, extra: int, now: int): bool {
+fn $poolOwed<C>(pool: Pool<C>, state: $PoolState, opened: int, extra: int, now: int): bool {
   if pool.wanted.get() == 0 { return false }
-  let floor = __poolFloor(pool)
-  if floor > 0 { return __poolCount(state) + extra > floor }
+  let floor = $poolFloor(pool)
+  if floor > 0 { return $poolCount(state) + extra > floor }
   let others = pool.queue.get().length - (if state.ticket != 0 { 1 } else { 0 })
-  return others > 0 && now - opened >= __POOL_CHECK_AFTER_MS && !(state.tops && __poolCount(state) + extra <= pool.min)
+  return others > 0 && now - opened >= $POOL_CHECK_AFTER_MS && !(state.tops && $poolCount(state) + extra <= pool.min)
 }
 
 // This thread is out of the queue, as it has one now or nothing's waiting for one.
-fn __poolUnqueue<C>(pool: Pool<C>, state: __PoolState) {
+fn $poolUnqueue<C>(pool: Pool<C>, state: $PoolState) {
   if state.ticket == 0 { return }
   let ticket = state.ticket
   state.ticket = 0
@@ -239,15 +239,15 @@ fn __poolUnqueue<C>(pool: Pool<C>, state: __PoolState) {
 }
 
 // Wakes whoever has waited longest on this thread, if anyone is, to look again.
-fn __poolNudge(state: __PoolState) {
+fn $poolNudge(state: $PoolState) {
   if state.waiting == 0 { return }
   if let tokens = state.tokens { let _ = tokens.trySend(0) }
 }
 
 // What this thread has of it, which nothing else can see.
-fn __poolState<C>(pool: Pool<C>): __PoolState {
-  if let held = sl_db_pool_here(pool.id) { return __as<__PoolHeld, __PoolState>(held) }
-  let state = __PoolState {
+fn $poolState<C>(pool: Pool<C>): $PoolState {
+  if let held = sl_db_pool_here(pool.id) { return $as<$PoolHeld, $PoolState>(held) }
+  let state = $PoolState {
     pid: 0,
     tokens: None,
     idle: MutList.empty(),
@@ -262,7 +262,7 @@ fn __poolState<C>(pool: Pool<C>): __PoolState {
     tops: false,
     ticket: 0,
   }
-  sl_db_pool_keep(pool.id, __as<__PoolState, __PoolHeld>(state))
+  sl_db_pool_keep(pool.id, $as<$PoolState, $PoolHeld>(state))
   return state
 }
 
@@ -270,22 +270,22 @@ fn __poolState<C>(pool: Pool<C>): __PoolState {
 // began and didn't end is rolled back, so nothing it did carries over to the next. A `set` it ran stays with the connection, so put settings on a transaction instead.
 // It mustn't keep the `Db` past the call, though nothing stops it.
 pub fn Pool.use<T, E>(self, work: mutable fn(C): Result<T, E>): Result<T, E | DbError> {
-  if self.shut.get() { return Err(__poolShut()) }
-  let state = __poolState(self)
-  let slot = try __poolAcquire(self, state, self.waitMs, ". `Pool.new(open, max: ..., waitTimeout: ...)` has more of them, or waits longer")
+  if self.shut.get() { return Err($poolShut()) }
+  let state = $poolState(self)
+  let slot = try $poolAcquire(self, state, self.waitMs, ". `Pool.new(open, max: ..., waitTimeout: ...)` has more of them, or waits longer")
   // Nothing between getting it and this can be cancelled, so it's always given back.
   state.leased += 1
-  let lease = __poolLease(state)
+  let lease = $poolLease(state)
   defer {
     state.leasedAt.set(lease, 0)
     state.leased -= 1
-    __poolRelease(self, state, slot)
+    $poolRelease(self, state, slot)
   }
-  return work(__as<__DbAny, C>(slot.db))
+  return work($as<$DbAny, C>(slot.db))
 }
 
 // Notes when one was lent, in a place that's free.
-fn __poolLease(state: __PoolState): int {
+fn $poolLease(state: $PoolState): int {
   let now = sl_db_clock_ms()
   for i, at in state.leasedAt {
     if at == 0 {
@@ -299,19 +299,19 @@ fn __poolLease(state: __PoolState): int {
 
 // A connection for a task on this thread: an idle one, a new one while there's room under `max`, or the next one given back here, in the order tasks asked. After
 // `waitMs` it's `SLP02`.
-fn __poolAcquire<C>(pool: Pool<C>, state: __PoolState, waitMs: int, hint: string): Result<__PoolSlot, DbError> {
-  let tokens = try __poolHere(pool, state)
+fn $poolAcquire<C>(pool: Pool<C>, state: $PoolState, waitMs: int, hint: string): Result<$PoolSlot, DbError> {
+  let tokens = try $poolHere(pool, state)
   // The clock is in whole milliseconds, rounded down, so a millisecond more: without it, one started late in a millisecond gave up as much as that much early.
   let giveUpAt = sl_db_clock_ms() + waitMs + if waitMs > 0 { 1 } else { 0 }
   var waited = false
   var got = false
   defer {
-    if got || state.waiting == 0 { __poolUnqueue(pool, state) }
+    if got || state.waiting == 0 { $poolUnqueue(pool, state) }
   }
   while !pool.shut.get() {
     // Whoever's already waiting goes first, so a newcomer only looks when nobody is.
     if waited || state.waiting == 0 {
-      if let slot = try __poolReady(pool, state) {
+      if let slot = try $poolReady(pool, state) {
         got = true
         return Ok(slot)
       }
@@ -319,19 +319,19 @@ fn __poolAcquire<C>(pool: Pool<C>, state: __PoolState, waitMs: int, hint: string
     let left = giveUpAt - sl_db_clock_ms()
     if left <= 0 {
       state.timedOut += 1
-      return Err(DbError { state: "SLP02", message: "no connection was free within ${waitMs} ms: all ${pool.__poolAll(state)} are in use, ${__poolLongest(state)}${hint}" })
+      return Err(DbError { state: "SLP02", message: "no connection was free within ${waitMs} ms: all ${pool.$poolAll(state)} are in use, ${$poolLongest(state)}${hint}" })
     }
     waited = true
-    if !__poolWait(pool, state, tokens, left) { break }
+    if !$poolWait(pool, state, tokens, left) { break }
   }
-  return Err(__poolShut())
+  return Err($poolShut())
 }
 
 // Waits for something to change for this thread: a connection given back on it, or room for a new one. False once the pool is closed.
-fn __poolWait<C>(pool: Pool<C>, state: __PoolState, tokens: Channel<int>, left: int): bool {
+fn $poolWait<C>(pool: Pool<C>, state: $PoolState, tokens: Channel<int>, left: int): bool {
   // One task of a thread with fewer than its share asks the other threads for room, and looks for it every millisecond, as nothing here hears another thread
   // close one. The rest wait to be told, by a task that gives one back or by this thread's keeper.
-  let seeks = !state.seeking && __poolCount(state) < __poolShare(pool)
+  let seeks = !state.seeking && $poolCount(state) < $poolShare(pool)
   if seeks {
     state.seeking = true
     pool.wanted.update(n => n + 1)
@@ -350,7 +350,7 @@ fn __poolWait<C>(pool: Pool<C>, state: __PoolState, tokens: Channel<int>, left: 
       state.seeking = false
       pool.wanted.update(n => n - 1)
       // Another task here takes over the looking, if the thread still has too few.
-      __poolNudge(state)
+      $poolNudge(state)
     } else {
       pool.hungry.update(n => n - 1)
     }
@@ -366,53 +366,53 @@ fn __poolWait<C>(pool: Pool<C>, state: __PoolState, tokens: Channel<int>, left: 
 // gave up, since a pool with nothing to lend can't serve a request either; a database that doesn't answer in time is `57014`. A failing connection is closed, so the next `use`
 // never gets it, and one dropped while idle is skipped for the next, or a new one, as `use` does.
 pub fn Pool.check(self, timeout: Duration = Duration.seconds(2)): Result<void, DbError> {
-  if self.shut.get() { return Err(__poolShut()) }
-  let ms = __dbMillis(timeout)
+  if self.shut.get() { return Err($poolShut()) }
+  let ms = $dbMillis(timeout)
   let until = sl_db_clock_ms() + ms
-  let state = __poolState(self)
+  let state = $poolState(self)
   // Opening one can wait as long as the system takes to give up on a missing server, which this cuts short. It comes a moment after `timeout`, when waiting for a
   // free one gives up by itself, so the two never fall due together. The check itself stops on its own.
-  let asked = Cancel.after(Duration.millis(ms + 20)).run(() => __poolAsk(self, state, until, ms))
+  let asked = Cancel.after(Duration.millis(ms + 20)).run(() => $poolAsk(self, state, until, ms))
   return match asked {
     Ok(_) => Ok()
     Err(e: DbError) => Err(e)
-    Err(_: Cancelled) => Err(__poolLate(ms))
+    Err(_: Cancelled) => Err($poolLate(ms))
   }
 }
 
-fn __poolLate(ms: int): DbError {
+fn $poolLate(ms: int): DbError {
   return DbError { state: "57014", message: "the database didn't answer a check within ${ms} ms" }
 }
 
 // Asks a connection that's free, or a new one if none of those answered. Whatever doesn't answer is closed.
-fn __poolAsk<C>(pool: Pool<C>, state: __PoolState, until: int, ms: int): Result<void, DbError> {
+fn $poolAsk<C>(pool: Pool<C>, state: $PoolState, until: int, ms: int): Result<void, DbError> {
   // What's being asked when this is cancelled must still be counted out.
-  var asking: __DbAny? = None
+  var asking: $DbAny? = None
   defer {
     if let db = asking {
       state.leased -= 1
-      __poolClose(pool, state, db)
+      $poolClose(pool, state, db)
     }
   }
   while true {
-    let slot = try __poolAcquire(pool, state, (until - sl_db_clock_ms()).max(0), "")
+    let slot = try $poolAcquire(pool, state, (until - sl_db_clock_ms()).max(0), "")
     let db = slot.db
     state.leased += 1
     asking = Some(db)
     let left = until - sl_db_clock_ms()
-    if left <= 0 { return Err(__poolLate(ms)) }
+    if left <= 0 { return Err($poolLate(ms)) }
     let live = sl_db_healthy(db)
     if live && sl_db_check(db, left) {
       asking = None
       state.leased -= 1
-      __poolRelease(pool, state, slot)
+      $poolRelease(pool, state, slot)
       return Ok()
     }
     // Running out of time is the answer, and so is a new one that doesn't answer. One the server dropped a while ago says nothing about now, so the next is asked.
-    if slot.since == 0 || (live && sl_db_error_state(db) == "57014") { return Err(__dbError(db)) }
+    if slot.since == 0 || (live && sl_db_error_state(db) == "57014") { return Err($dbError(db)) }
     asking = None
     state.leased -= 1
-    __poolClose(pool, state, db)
+    $poolClose(pool, state, db)
   }
   return Ok()
 }
@@ -421,48 +421,48 @@ fn __poolAsk<C>(pool: Pool<C>, state: __PoolState, until: int, ms: int): Result<
 pub fn Pool.close(self) {
   if self.shut.modify(was => (true, was)) { return }
   if let held = sl_db_pool_here(self.id) {
-    let state = __as<__PoolHeld, __PoolState>(held)
+    let state = $as<$PoolHeld, $PoolState>(held)
     if let tokens = state.tokens { tokens.close() }
-    __poolDrain(self, state)
+    $poolDrain(self, state)
   }
-  __poolForget(self)
+  $poolForget(self)
 }
 
 // This thread is finished with it, and what it counted goes where `stats` can still find it.
-fn __poolForget<C>(pool: Pool<C>) {
+fn $poolForget<C>(pool: Pool<C>) {
   let held = sl_db_pool_here(pool.id) else { return }
-  let state = __as<__PoolHeld, __PoolState>(held)
+  let state = $as<$PoolHeld, $PoolState>(held)
   if state.pid != 0 && state.pid == sl_db_pid() {
     pool.threads.update(n => n - 1)
-    __poolUnqueue(pool, state)
+    $poolUnqueue(pool, state)
   }
   pool.finished.update(f => f with { opened: f.opened + state.opened, closed: f.closed + state.closed, timedOut: f.timedOut + state.timedOut })
   sl_db_pool_forget(pool.id)
 }
 
 // What this thread has idle: closed if it's this process's, only forgotten if inherited. Each thread does its own, as its keeper notices.
-fn __poolDrain<C>(pool: Pool<C>, state: __PoolState) {
+fn $poolDrain<C>(pool: Pool<C>, state: $PoolState) {
   let own = state.pid == sl_db_pid()
   while let slot = state.idle.pop() {
-    if own { __poolClose(pool, state, slot.db) } else { sl_db_abandon(slot.db) }
+    if own { $poolClose(pool, state, slot.db) } else { sl_db_abandon(slot.db) }
   }
 }
 
 pub fn Pool.stats(self): PoolStats { // this thread's, in this process
   let held = sl_db_pool_here(self.id) else { return self.finished.get() }
-  let state = __as<__PoolHeld, __PoolState>(held)
+  let state = $as<$PoolHeld, $PoolState>(held)
   if state.pid != sl_db_pid() { return PoolStats { open: 0, idle: 0, leased: 0, opened: 0, closed: 0, timedOut: 0 } }
   let idle = state.idle.length
   return PoolStats { open: idle + state.leased, idle, leased: state.leased, opened: state.opened, closed: state.closed, timedOut: state.timedOut }
 }
 
-fn Pool.__poolAll(self, state: __PoolState): string {
+fn Pool.$poolAll(self, state: $PoolState): string {
   if state.leased == self.max { return "${state.leased} of this process's" }
   return "${self.max} of this process's, ${state.leased} on this thread,"
 }
 
 // A connection never given back is what a leak looks like in a pool. `use` always gives it back, so the closest thing is one held far too long.
-fn __poolLongest(state: __PoolState): string {
+fn $poolLongest(state: $PoolState): string {
   let now = sl_db_clock_ms()
   var longest = 0
   for at in state.leasedAt { if at != 0 && now - at > longest { longest = now - at } }
@@ -470,17 +470,17 @@ fn __poolLongest(state: __PoolState): string {
 }
 
 // What a pool keeps is a connection of whichever engine `open` makes.
-fn __poolOpened<C>(open: fn(): Result<C, DbError>): Result<__DbAny, DbError> {
-  return Ok(__as<C, __DbAny>(try open()))
+fn $poolOpened<C>(open: fn(): Result<C, DbError>): Result<$DbAny, DbError> {
+  return Ok($as<C, $DbAny>(try open()))
 }
 
-fn __poolShut(): DbError {
+fn $poolShut(): DbError {
   return DbError { state: "SLP01", message: "this pool has been closed" }
 }
 
 // The first use in each thread sets up that thread's state, and the first in a process says which thread keeps `min`: a forked process starts with nothing its parent had.
-fn __poolHere<C>(pool: Pool<C>, state: __PoolState): Result<Channel<int>, DbError> {
-  if pool.shut.get() { return Err(__poolShut()) }
+fn $poolHere<C>(pool: Pool<C>, state: $PoolState): Result<Channel<int>, DbError> {
+  if pool.shut.get() { return Err($poolShut()) }
   let pid = sl_db_pid()
   if state.pid != pid {
     while let slot = state.idle.pop() { sl_db_abandon(slot.db) }
@@ -508,7 +508,7 @@ fn __poolHere<C>(pool: Pool<C>, state: __PoolState): Result<Channel<int>, DbErro
     state.timedOut = 0
     state.ticket = 0
     pool.threads.update(n => n + 1)
-    __background(() => __poolKeep(pool))
+    $background(() => $poolKeep(pool))
   }
   return Ok(state.tokens.expect("it was set up above"))
 }
@@ -516,38 +516,38 @@ fn __poolHere<C>(pool: Pool<C>, state: __PoolState): Result<Channel<int>, DbErro
 // The pool's own task on this thread, until it's closed or the program ends: closes what's too old or idle too long, opens what `min` asks for, and lets go of
 // what another thread should have. It checks every quarter of the shorter of those two times, so nothing's kept much longer than it should be, at least once a
 // second, and every 50 ms once the pool has gone to another core, as that's how a thread learns what the others need.
-fn __poolKeep<C>(pool: Pool<C>) {
-  let state = __poolState(pool)
+fn $poolKeep<C>(pool: Pool<C>) {
+  let state = $poolState(pool)
   let pid = state.pid
   // However this ends, this thread's state goes with it, and a later use on this thread starts again.
-  defer { __poolForget(pool) }
+  defer { $poolForget(pool) }
   let shorter = if pool.idleMs < pool.lifetimeMs { pool.idleMs } else { pool.lifetimeMs }
   let every = if shorter / 4 < 10 { 10 } else if shorter / 4 > 1000 { 1000 } else { shorter / 4 }
   while !pool.shut.get() && state.pid == pid {
     let now = sl_db_clock_ms()
-    __poolReap(pool, state, now)
+    $poolReap(pool, state, now)
     // Another thread has fewer than its share and a task waiting, so what's idle here and owed to it is closed to make room, the most recently used first.
     var i = state.idle.length - 1
     while i >= 0 {
       let slot = state.idle.get(i).expect("it's in range")
-      if __poolOwed(pool, state, slot.opened, 0, now) {
+      if $poolOwed(pool, state, slot.opened, 0, now) {
         let _ = state.idle.remove(i)
-        __poolClose(pool, state, slot.db)
+        $poolClose(pool, state, slot.db)
       }
       i -= 1
     }
     // Tasks on another thread are waiting, and what this thread hasn't used for a while does more good there. Oldest first, and never what `min` keeps.
     while pool.hungry.get() > 0 && state.waiting == 0 {
       let oldest = state.idle.first() else { break }
-      if now - oldest.since < __POOL_CHECK_AFTER_MS || (state.tops && __poolCount(state) <= pool.min) { break }
+      if now - oldest.since < $POOL_CHECK_AFTER_MS || (state.tops && $poolCount(state) <= pool.min) { break }
       let _ = state.idle.remove(0)
-      __poolClose(pool, state, oldest.db)
+      $poolClose(pool, state, oldest.db)
     }
     // Room another thread made is news to whoever's waiting here.
-    if state.waiting > 0 && pool.total.get() < pool.max { __poolNudge(state) }
+    if state.waiting > 0 && pool.total.get() < pool.max { $poolNudge(state) }
     // One at a time, as it's only catching up. One that can't be opened is retried next time, as the server may be coming back.
-    while state.tops && !pool.shut.get() && pool.wanted.get() == 0 && __poolCount(state) < pool.min {
-      if !__poolRoom(pool) { break }
+    while state.tops && !pool.shut.get() && pool.wanted.get() == 0 && $poolCount(state) < pool.min {
+      if !$poolRoom(pool) { break }
       state.opening += 1
       let opened = (pool.open)()
       state.opening -= 1
@@ -557,68 +557,68 @@ fn __poolKeep<C>(pool: Pool<C>) {
           state.opened += 1
           let at = sl_db_clock_ms()
           if pool.shut.get() {
-            __poolClose(pool, state, db)
+            $poolClose(pool, state, db)
           } else {
-            state.idle.push(__PoolSlot { db, opened: at, since: at })
-            __poolNudge(state)
+            state.idle.push($PoolSlot { db, opened: at, since: at })
+            $poolNudge(state)
           }
         }
         Err(_) => break
       }
     }
-    sleep(Duration.millis(if __isShared(pool.wanted) && every > 50 { 50 } else { every }))
+    sleep(Duration.millis(if $isShared(pool.wanted) && every > 50 { 50 } else { every }))
   }
   // It was closed from somewhere else, and this is where this thread's waiting tasks and idle connections get noticed.
   if pool.shut.get() {
     if let tokens = state.tokens { tokens.close() }
-    __poolDrain(pool, state)
+    $poolDrain(pool, state)
   }
 }
 
 // One that's ready now, if there is one: the most recently used idle one, so the rest can go idle and be closed, after removing what's too old, or a new one if
 // there's room for it. `None` means waiting.
-fn __poolReady<C>(pool: Pool<C>, state: __PoolState): Result<__PoolSlot?, DbError> {
+fn $poolReady<C>(pool: Pool<C>, state: $PoolState): Result<$PoolSlot?, DbError> {
   let now = sl_db_clock_ms()
-  __poolReap(pool, state, now)
+  $poolReap(pool, state, now)
   // What's being looked at when this is cancelled must still be counted out.
-  var looking: __DbAny? = None
+  var looking: $DbAny? = None
   defer {
-    if let db = looking { __poolClose(pool, state, db) }
+    if let db = looking { $poolClose(pool, state, db) }
   }
   while let slot = state.idle.pop() {
     looking = Some(slot.db)
-    let fine = sl_db_healthy(slot.db) && (now - slot.since < __POOL_CHECK_AFTER_MS || sl_db_ping(slot.db))
+    let fine = sl_db_healthy(slot.db) && (now - slot.since < $POOL_CHECK_AFTER_MS || sl_db_ping(slot.db))
     looking = None
     if !fine {
-      __poolClose(pool, state, slot.db)
+      $poolClose(pool, state, slot.db)
       continue
     }
     return Ok(Some(slot))
   }
   // Room that was made for a thread with fewer than its share isn't for one that has its own, and with more threads than `max` it's for the first in the queue.
-  if pool.wanted.get() > 0 && __poolCount(state) >= __poolShare(pool) { return Ok(None) }
-  if __poolFloor(pool) == 0 {
+  if pool.wanted.get() > 0 && $poolCount(state) >= $poolShare(pool) { return Ok(None) }
+  if $poolFloor(pool) == 0 {
     if let first = pool.queue.get().first() { if first != state.ticket { return Ok(None) } }
   }
-  if !__poolRoom(pool) { return Ok(None) }
-  // However this ends, even cancelled midway, what `__poolRoom` counted goes back unless a connection came of it, and that's room for whoever's waiting here.
+  if !$poolRoom(pool) { return Ok(None) }
+  // However this ends, even cancelled midway, what `$poolRoom` counted goes back unless a connection came of it, and that's room for whoever's waiting here.
   state.opening += 1
   var counted = false
   defer {
     state.opening -= 1
     if !counted {
       pool.total.update(n => n - 1)
-      __poolNudge(state)
+      $poolNudge(state)
     }
   }
   let db = try (pool.open)()
   counted = true
   state.opened += 1
-  return Ok(Some(__PoolSlot { db, opened: sl_db_clock_ms(), since: 0 }))
+  return Ok(Some($PoolSlot { db, opened: sl_db_clock_ms(), since: 0 }))
 }
 
 // Too-old connections go regardless of `min`, and the keeper opens another. Idle ones go while there are more than `min`, oldest first, as `idle` is ordered.
-fn __poolReap<C>(pool: Pool<C>, state: __PoolState, now: int) {
+fn $poolReap<C>(pool: Pool<C>, state: $PoolState, now: int) {
   let keep = if state.tops { pool.min } else { 0 }
   var i = 0
   while i < state.idle.length {
@@ -627,14 +627,14 @@ fn __poolReap<C>(pool: Pool<C>, state: __PoolState, now: int) {
     let over = state.idle.length + state.leased > pool.max
     if over || now - slot.opened >= pool.lifetimeMs || (spare && now - slot.since >= pool.idleMs) {
       let _ = state.idle.remove(i)
-      __poolClose(pool, state, slot.db)
+      $poolClose(pool, state, slot.db)
     } else {
       i += 1
     }
   }
 }
 
-fn __poolRelease<C>(pool: Pool<C>, state: __PoolState, slot: __PoolSlot) {
+fn $poolRelease<C>(pool: Pool<C>, state: $PoolState, slot: $PoolSlot) {
   let db = slot.db
   // A rollback ends a stream that's still going too, by cancelling it, where closing it in the transaction would read the rest.
   if sl_db_in_transaction(db) {
@@ -644,18 +644,18 @@ fn __poolRelease<C>(pool: Pool<C>, state: __PoolState, slot: __PoolSlot) {
   sl_db_stream_close(db, 0)
   let now = sl_db_clock_ms()
   // Another thread has a task waiting and fewer than its share, which this one gives up, counting the one in hand.
-  let owed = __poolOwed(pool, state, slot.opened, 1, now)
+  let owed = $poolOwed(pool, state, slot.opened, 1, now)
   if pool.shut.get() || owed || !sl_db_healthy(db) || now - slot.opened >= pool.lifetimeMs {
-    __poolClose(pool, state, db)
+    $poolClose(pool, state, db)
     return
   }
-  state.idle.push(__PoolSlot { db, opened: slot.opened, since: now })
-  __poolNudge(state)
+  state.idle.push($PoolSlot { db, opened: slot.opened, since: now })
+  $poolNudge(state)
 }
 
 // Once the pool is closed, what this thread counted may already be gone, so this goes straight to where it would have ended up. One fewer is room for a new one,
 // which a task waiting here may be able to use.
-fn __poolClose<C>(pool: Pool<C>, state: __PoolState, db: __DbAny) {
+fn $poolClose<C>(pool: Pool<C>, state: $PoolState, db: $DbAny) {
   sl_db_close(db)
   pool.total.update(n => n - 1)
   if pool.shut.get() {
@@ -663,19 +663,19 @@ fn __poolClose<C>(pool: Pool<C>, state: __PoolState, db: __DbAny) {
   } else {
     state.closed += 1
   }
-  __poolNudge(state)
+  $poolNudge(state)
 }
 
 // Rows as they arrive, from `db.sql { ... }.stream()`, `fetch` rows at a time, so the result never has to fit in memory at once. The stream holds the connection until it's read
 // to the end or closed, and anything else on it fails until then. One that nothing holds any more ends without waiting, as a `Db` does: on SQLite there and then,
 // and on PostgreSQL the rest is cancelled and read by the connection's next statement. So a `return` from inside a loop over one leaves the connection usable.
 pub mutable opaque type DbStream<T> = {
-  db: __DbAny,
+  db: $DbAny,
   var id: int, // 0 once it's over, after which it's only ever over
-  decode: mutable fn(__DbAny, int): Result<T, DbError>,
+  decode: mutable fn($DbAny, int): Result<T, DbError>,
   var at: int,
   var size: int,
-  reader: __DbStreamReader,
+  reader: $DbStreamReader,
 }
 
 // The next row, or `None` once there are no more, which gives the connection back. It only waits on the database when its buffered rows run out.
@@ -686,7 +686,7 @@ pub fn DbStream.next(self): Result<T?, DbError> {
     if self.size <= 0 { self.id = 0 }
     if self.size < 0 {
       self.size = 0
-      return Err(__dbError(self.db))
+      return Err($dbError(self.db))
     }
     if self.size == 0 { return Ok(None) }
   }
@@ -710,47 +710,47 @@ pub fn DbStream.map<U>(self, f: mutable fn(T): U): DbStream<U> {
   return DbStream { db: self.db, id: self.id, decode: (db, row) => Ok(f(try decode(db, row))), at: self.at, size: self.size, reader: self.reader }
 }
 
-fn __dbStream<T>(db: __DbAny, id: int, decode: mutable fn(__DbAny, int): Result<T, DbError>): DbStream<T> {
+fn $dbStream<T>(db: $DbAny, id: int, decode: mutable fn($DbAny, int): Result<T, DbError>): DbStream<T> {
   return DbStream { db, id, decode, at: 0, size: 0, reader: sl_db_stream_reader(db, id) }
 }
 
-fn __dbFetch(fetch: int): int {
+fn $dbFetch(fetch: int): int {
   if fetch < 1 { panic("`fetch` is how many rows come at a time, so it has to be at least 1, not ${fetch}") }
   return fetch
 }
 
 // A value from the stream's current row, for the generated reader.
-fn __dbCell(db: __DbAny, row: int, column: int): string? { return sl_db_stream_value(db, row, column) }
+fn $dbCell(db: $DbAny, row: int, column: int): string? { return sl_db_stream_value(db, row, column) }
 
-fn __dbError(db: __DbAny): DbError {
+fn $dbError(db: $DbAny): DbError {
   return DbError { state: sl_db_error_state(db), message: sl_db_error_message(db) }
 }
 
-fn __dbDecodeError(column: string, why: string): DbError {
+fn $dbDecodeError(column: string, why: string): DbError {
   return DbError { state: "SL002", message: "column `${column}`: ${why}" }
 }
 
 // A value for a `numeric(p,s)` column, as its text, or what PostgreSQL's 22003 says when one doesn't fit, here for one it would have rounded too.
-fn __dbNumeric(checked: Result<string, string>, column: string, kind: string): Result<string, DbError> {
+fn $dbNumeric(checked: Result<string, string>, column: string, kind: string): Result<string, DbError> {
   return match checked {
     Ok(text) => Ok(text)
     Err(why) => Err(DbError { state: "22003", message: "numeric field overflow: ${why}, so it doesn't fit `${column}`, which is `${kind}`" })
   }
 }
 
-// The items for a `numeric(p,s)[]` column, as `__dbNumeric` has one value: the first that doesn't fit fails the statement.
-fn __dbNumerics(checked: List<Result<string, string>>, column: string, kind: string): Result<List<string>, DbError> {
+// The items for a `numeric(p,s)[]` column, as `$dbNumeric` has one value: the first that doesn't fit fails the statement.
+fn $dbNumerics(checked: List<Result<string, string>>, column: string, kind: string): Result<List<string>, DbError> {
   let out: MutList<string> = MutList.empty()
-  for item in checked { out.push(try __dbNumeric(item, column, kind)) }
+  for item in checked { out.push(try $dbNumeric(item, column, kind)) }
   return Ok(out.freeze())
 }
 
 // And of a list whose items may be `None`, which stay so.
-fn __dbNumericItems(checked: List<Result<string, string>?>, column: string, kind: string): Result<List<string?>, DbError> {
+fn $dbNumericItems(checked: List<Result<string, string>?>, column: string, kind: string): Result<List<string?>, DbError> {
   let out: MutList<string?> = MutList.empty()
   for item in checked {
     match item {
-      Some(each) => out.push(Some(try __dbNumeric(each, column, kind)))
+      Some(each) => out.push(Some(try $dbNumeric(each, column, kind)))
       None => out.push(None)
     }
   }
@@ -758,7 +758,7 @@ fn __dbNumericItems(checked: List<Result<string, string>?>, column: string, kind
 }
 
 // A migration that differs from the one applied can't be applied again, and nothing here can tell what the difference did.
-fn __dbMigrationChanged(package: string, database: string, number: int): DbError {
+fn $dbMigrationChanged(package: string, database: string, number: int): DbError {
   let owner = if package == "" { "this program" } else { "`${package}`" }
   let which = if database == "Db" { "" } else { " for `${database}`" }
   return DbError { state: "SL005", message: "migration ${number} of ${owner}${which} isn't what this database had applied, so it's been changed since: put the change in a new migration instead" }
@@ -766,36 +766,36 @@ fn __dbMigrationChanged(package: string, database: string, number: int): DbError
 
 // The cells of a pair's columns, as `total_amount` and `total_currency` for a `Money`: none when all are NULL, and a row that can't be read when only
 // some are, as half of a value isn't one.
-fn __dbParts(cells: List<string?>, columns: string): Result<List<string>?, DbError> {
+fn $dbParts(cells: List<string?>, columns: string): Result<List<string>?, DbError> {
   let out: MutList<string> = MutList.empty()
   for cell in cells {
     if let text = cell { out.push(text) }
   }
   if out.length == 0 { return Ok(None) }
-  if out.length < cells.length { return Err(__dbDecodeError(columns, "only some of these are NULL: a value needs all of them, and there's none when all are NULL")) }
+  if out.length < cells.length { return Err($dbDecodeError(columns, "only some of these are NULL: a value needs all of them, and there's none when all are NULL")) }
   return Ok(Some(out.freeze()))
 }
 
-fn __dbRequired(value: string?, column: string): Result<string, DbError> {
+fn $dbRequired(value: string?, column: string): Result<string, DbError> {
   return match value {
     Some(text) => Ok(text)
-    None => Err(__dbDecodeError(column, "the compiler worked out this can't be NULL, but it was. Please report this query."))
+    None => Err($dbDecodeError(column, "the compiler worked out this can't be NULL, but it was. Please report this query."))
   }
 }
 
-fn __dbInt(text: string, column: string): Result<int, DbError> {
-  if !sl_db_is_int(text) { return Err(__dbDecodeError(column, "`${text}` isn't an integer")) }
+fn $dbInt(text: string, column: string): Result<int, DbError> {
+  if !sl_db_is_int(text) { return Err($dbDecodeError(column, "`${text}` isn't an integer")) }
   return Ok(sl_db_to_int(text))
 }
 
 // A SQLite blob crosses the driver as `\x` and two hex digits per byte, since it can hold a zero. A blob column can hold text, which gives
 // that text's bytes.
-fn __dbBlob(text: string): Bytes {
+fn $dbBlob(text: string): Bytes {
   let hex = text.stripPrefix("\\x") else { return Bytes(text) }
   return Bytes.fromHex(hex) ?? Bytes(text)
 }
 
-fn __dbBlobText(data: string | Bytes): string {
+fn $dbBlobText(data: string | Bytes): string {
   let bytes = match data {
     text: string => text.toBytes()
     bytes: Bytes => bytes
@@ -803,24 +803,24 @@ fn __dbBlobText(data: string | Bytes): string {
   return "\\x${bytes.toHex()}"
 }
 
-fn __dbFloat(text: string, column: string): Result<float, DbError> {
-  if !sl_db_is_float(text) { return Err(__dbDecodeError(column, "`${text}` isn't a number")) }
+fn $dbFloat(text: string, column: string): Result<float, DbError> {
+  if !sl_db_is_float(text) { return Err($dbDecodeError(column, "`${text}` isn't a number")) }
   return Ok(sl_db_to_float(text))
 }
 
 // Where a parameter goes in a statement built at run time, as `$2::text` or `?2`.
-fn __dbPlace(mark: string, index: int, cast: string): string { return "${mark}${index + 1}${cast}" }
+fn $dbPlace(mark: string, index: int, cast: string): string { return "${mark}${index + 1}${cast}" }
 
 // A value for an integer column that a library's type can fail to give, as a zone with no key: the statement fails before it's sent.
-fn __dbColumnInt(given: Result<int, Error>, column: string): Result<string, DbError> {
+fn $dbColumnInt(given: Result<int, Error>, column: string): Result<string, DbError> {
   return match given {
     Ok(n) => Ok("${n}")
     Err(e) => Err(DbError { state: "22023", message: "column `${column}`: ${e.message()}" })
   }
 }
 
-fn __dbColumnInts(given: List<Result<int, Error>>, column: string): Result<List<string>, DbError> {
+fn $dbColumnInts(given: List<Result<int, Error>>, column: string): Result<List<string>, DbError> {
   let out: MutList<string> = MutList.empty()
-  for item in given { out.push(try __dbColumnInt(item, column)) }
+  for item in given { out.push(try $dbColumnInt(item, column)) }
   return Ok(out.freeze())
 }
