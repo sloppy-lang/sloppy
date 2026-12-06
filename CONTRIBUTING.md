@@ -68,6 +68,7 @@ No test runs on a Mac by itself. On Linux, `test.sh` builds for macOS in `tests/
 | `src/diagnostics.odin` | Error messages with the source line |
 | `src/codegen.odin` | Liveness, ownership and C generation |
 | `src/c_files.odin` | A build's C split into files, so an edit recompiles only the files it changed |
+| `src/c_errors.odin` | What the compiler says of a C compiler's or a linker's error before their own lines |
 | `src/main.odin`, `program.odin` | The command line, loading a program, and running the C compiler |
 | `src/packages.odin` | Finding packages, what each shows, and what a name in a file can mean |
 | `src/libraries.odin` | What `import` can name, and the cache of compiled C |

@@ -203,6 +203,7 @@ Fn_Decl :: struct {
 	value_loops: []Value_Loop, // each `inline for` over a value and not a type's fields, in the order they're written
 	not_asked:   bool, // what a build would call for a `Value_Loop`, which didn't check: whatever's wrong is said at the loop itself
 	c_name:   string, // an `extern`'s name in C, if it has since been renamed here
+	c_header: string, // an `extern`'s header, as its block names it
 	c_sig:    ^Extern_Sig, // what an `extern` is in C, when its declaration says more than its own parameters and result do
 	shown_as: string, // what a message calls it, when its name is one nobody wrote, as a step's is
 }

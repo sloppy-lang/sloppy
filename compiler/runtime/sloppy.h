@@ -11,11 +11,30 @@
 #include <string.h>
 
 /* A program's C is compiled without `-w`, which would also silence the warnings its `extern` checks make errors with a `#pragma` of their own. So the
- * warnings are turned off here, for all that follows. gcc has no one name for them all, and what it still warns of is shown only if the build fails. */
+ * warnings are turned off here, for all that follows: the program's C, its `extern` headers, and a linked file that includes this. gcc has no one name for
+ * them all, and what it still warns of is shown only if the build fails. Turning clang's off turns off what it makes an error by default too, which `-w`
+ * didn't, so the ones C interop can meet are errors again: a call of a function no header declares, which would be taken to return an `int`, a number
+ * where a pointer goes, a pointer to another type, and a `return` without a value. gcc 14 and clang 22 make all of them errors by default, and older
+ * ones are held to that too. */
 #ifdef __clang__
 #pragma clang diagnostic ignored "-Weverything"
+#pragma clang diagnostic error "-Wimplicit-function-declaration"
+#pragma clang diagnostic error "-Wimplicit-int"
+#pragma clang diagnostic error "-Wint-conversion"
+#pragma clang diagnostic error "-Wincompatible-pointer-types"
+#pragma clang diagnostic ignored "-Wincompatible-pointer-types-discards-qualifiers"
+#if __has_warning("-Wreturn-mismatch")
+#pragma clang diagnostic error "-Wreturn-mismatch"
+#endif
 #else
 #pragma GCC diagnostic ignored "-Wattributes"
+#pragma GCC diagnostic error "-Wimplicit-function-declaration"
+#pragma GCC diagnostic error "-Wimplicit-int"
+#pragma GCC diagnostic error "-Wint-conversion"
+#pragma GCC diagnostic error "-Wincompatible-pointer-types"
+#if __GNUC__ >= 14
+#pragma GCC diagnostic error "-Wreturn-mismatch"
+#endif
 #endif
 
 #define SL_UNLIKELY(x) __builtin_expect(!!(x), 0)

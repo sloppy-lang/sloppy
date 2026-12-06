@@ -1065,13 +1065,26 @@ compile :: proc(path, c_source: string, options: Options) -> string {
 	if grouped do append(&command, "-Wl,--end-group")
 	append(&command, "-o", unfinished)
 	before_link := enter_phase(.Link)
-	linked_ok := exec(command[:])
+	linked_ok := exec_c(command[:])
 	enter_phase(before_link)
 	for object in objects do os.remove(object)
 	if !linked_ok do os.exit(1)
 	if wasm && !wasm_finish(unfinished, options, strip) do os.exit(1)
 	publish(unfinished, binary)
 	return binary
+}
+
+// `exec`, for the C compiler's run that compiles what's left and links: a failure has what the compiler can say of it first.
+@(private = "file")
+exec_c :: proc(command: []string) -> bool {
+	run := run_child(command, capture = true)
+	exit_if_told_to_stop()
+	if run.cant_start != "" {
+		fmt.eprintfln("sloppy: can't run %s: %s", command[0], run.cant_start)
+		return false
+	}
+	if run.code != 0 do report_c_failure(command[0], string(run.stderr))
+	return run.code == 0
 }
 
 // `sloppy build --target wasm32-wasi`, for WASI preview 1. A spike: see tasks.c's SL_WASM for what's there and what isn't.
@@ -1242,7 +1255,7 @@ compile_parts :: proc(command, link_args: []string, c_source, stem: string, file
 		if run.cant_start != "" || run.code != 0 {
 			for object in objects do if object != "" do os.remove(object)
 			if run.cant_start != "" do fmt.eprintfln("sloppy: can't run %s: %s", commands[j][0], run.cant_start)
-			else do fmt.eprintfln("sloppy: %s failed:\n%s", commands[j][0], string(run.stderr))
+			else do report_c_failure(commands[j][0], string(run.stderr))
 			os.exit(1)
 		}
 		// Kept for next time. If another compiler got there first, it's the same object.

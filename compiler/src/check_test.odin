@@ -3393,6 +3393,39 @@ a_checked_extern_is_compared_with_its_header :: proc(t: ^testing.T) {
 	_ = os.remove_all(dir)
 }
 
+// What the C compiler makes an error by default stays one in any block, though sloppy.h turns its warnings off. A function the header doesn't
+// declare would otherwise be taken to return an `int`, and a string returned that way crashed the program. The compiler says which declaration
+// it is first, and the C compiler's lines follow. That's so as one file, and split into files, where each file is compiled on its own.
+@(test)
+what_c_refuses_by_default_stays_an_error :: proc(t: ^testing.T) {
+	dir := "build/c_default_errors_test"
+	header := "static inline int answer(void) { return 42; }\n"
+	undeclared := "extern \"answer.h\" {\n  fn answer(): cint\n  fn nowhere(): string\n}\nfn main() {\n  print(\"${answer()} ${nowhere()}\")\n}\n"
+	wrong_return := "extern \"answer.h\" {\n  fn answer(): string\n}\nfn main() {\n  print(answer())\n}\n"
+	for cc in ([]string{"clang", "gcc"}) {
+		if state, _, _, err := os.process_exec(os.Process_Desc{command = {cc, "--version"}}, context.allocator); err != nil || state.exit_code != 0 do continue
+		for split in ([]string{"SLOPPY_SPLIT_BYTES=", "SLOPPY_SPLIT_BYTES=100"}) {
+			env := []string{fmt.tprintf("SLOPPY_CC=%s", cc), split}
+			write_program(t, dir, {{"main.slop", undeclared}, {"answer.h", header}})
+			code, output := sloppy_with_env(dir, env, "build", "main.slop")
+			testing.expectf(t, code == 1, "%s %s, a function the header doesn't declare: exit %d:\n%s", cc, split, code, output)
+			explained := strings.index(output, "main.slop:3: `nowhere` is in an `extern` block for answer.h, and C finds no declaration of it there")
+			from_c := strings.index(output, fmt.tprintf("%s failed:", cc))
+			testing.expectf(t, explained >= 0 && from_c > explained, "%s %s: the compiler's word, then the C compiler's:\n%s", cc, split, output)
+			said := false
+			for want in ([]string{"call to undeclared function 'nowhere'", "implicit declaration of function 'nowhere'", "implicit declaration of function ‘nowhere’"}) do said = said || strings.contains(output, want)
+			testing.expectf(t, said, "%s %s: the C compiler's own error should be there:\n%s", cc, split, output)
+			testing.expectf(t, !strings.contains(output, "`answer` is in an `extern` block"), "%s %s: only the one it's about:\n%s", cc, split, output)
+
+			write_program(t, dir, {{"main.slop", wrong_return}, {"answer.h", header}})
+			code, output = sloppy_with_env(dir, env, "build", "main.slop")
+			testing.expectf(t, code == 1 && (strings.contains(output, "incompatible integer to pointer conversion") || strings.contains(output, "makes pointer from integer")), "%s %s, an `int` declared to return a string: exit %d:\n%s", cc, split, code, output)
+			testing.expectf(t, !strings.contains(output, "is in an `extern` block"), "%s %s: that one is declared, so there's nothing to say of it:\n%s", cc, split, output)
+		}
+	}
+	_ = os.remove_all(dir)
+}
+
 // A `checked` function is compared through a call of it, a parameter at a time: each has to take what a call here passes, with nothing lost.
 // So it can be a macro or take `...`, and it doesn't matter how many of its parameters C could write more than one way. What it returns is
 // compared exactly.

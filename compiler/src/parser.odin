@@ -1478,6 +1478,7 @@ parse_extern :: proc(p: ^Parser, ast: ^File_AST) {
 			p.in_extern = false
 			d.is_extern = true
 			d.is_blocking = is_blocking
+			d.c_header = header_name
 			at_name := Token {
 				pos = d.pos,
 				end = d.end,
