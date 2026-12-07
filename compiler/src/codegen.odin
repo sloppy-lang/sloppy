@@ -7469,8 +7469,6 @@ builtin_panics :: proc(f: ^Fn_Info) -> bool {
 	// A send that puts what can't go to another core into a channel that has gone to one.
 	if f.owner.is_prelude && f.owner.name == "Channel" && (f.name == "send" || f.name == "sendIfOpen" || f.name == "trySend") do return g.file != c.prelude.file
 	if f.owner.is_prelude && f.owner.name == "SharedMap" && (f.name == "update" || f.name == "put" || f.name == "remove") do return g.file != c.prelude.file
-	// A pattern `time` can't write is reported where `format` was called, with `$where`.
-	if f.library == "time" && f.name == "format" do return true
 	if names_callers_place(f) do return true
 	if f.decl.body != nil do return false
 	switch name {
