@@ -1,0 +1,21 @@
+// Answers of a package's own, with only what `http` gives any package: `http.Answer`, which says a typed route's status and headers as `http.Created` does.
+import std/http
+
+// A redirect a browser follows with a `GET`, as after a form. It's sent as where it goes.
+pub type Moved: Marshal<string>, http.Answer = { to: string, note: string? }
+fn Moved.marshal(self): string { return self.to }
+fn Moved.unmarshal(raw) { return Ok(Moved { to: raw, note: None }) }
+fn Moved.status(self): http.Status { return .SeeOther }
+fn Moved.headers(self): List<(string, string)> {
+  let lines = [("Location", self.to)]
+  return if let note = self.note { lines.add(("X-Note", note)) } else { lines }
+}
+fn Moved.doc(self): string { return "Sends the browser on" }
+
+pub fn moved(to: string): Moved { return Moved { to, note: None } }
+pub fn Moved.noting(self, note: string): Moved { return self with { note: Some(note) } }
+
+// Part of something, with how much there is in all: a record sent as it is, with a status and a header of its own.
+pub type Partial<T>: Marshal, http.Answer = { items: List<T>, total: int }
+fn Partial.status(self): http.Status { return if self.items.length < self.total { .PartialContent } else { .Ok } }
+fn Partial.headers(self): List<(string, string)> { return [("X-Total", "${self.total}")] }

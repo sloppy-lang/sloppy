@@ -1118,20 +1118,31 @@ pub type Created<T>: Marshal<T>, Answer = { location: string?, value: T }
 fn Created.marshal(self): T { return self.value }
 fn Created.unmarshal(raw) { return Ok(Created { location: None, value: raw }) }
 fn Created.status(self): Status { return .Created }
-fn Created.headers(self): string { return locationLine(self.location) }
+fn Created.headers(self): List<(string, string)> { return located(self.location) }
 pub fn Created.at(self, location: string): Created<T> { return self with { location: Some(location) } } // a copy with a `Location` header saying where it is
 pub type Accepted<T>: Marshal<T>, Answer = { location: string?, value: T } // `Created`, with status 202: work that's been taken on and isn't done yet
 fn Accepted.marshal(self): T { return self.value }
 fn Accepted.unmarshal(raw) { return Ok(Accepted { location: None, value: raw }) }
 fn Accepted.status(self): Status { return .Accepted }
-fn Accepted.headers(self): string { return locationLine(self.location) }
+fn Accepted.headers(self): List<(string, string)> { return located(self.location) }
 pub fn Accepted.at(self, location: string): Accepted<T> { return self with { location: Some(location) } } // a copy with a `Location` header saying where to check on it
 pub fn created<T>(value: T): Created<T> { return Created { location: None, value } } // status 201, for `Ok(http.created(user))`
 pub fn accepted<T>(value: T): Accepted<T> { return Accepted { location: None, value } } // status 202, for work taken on that can be checked on later
 
-interface Answer {
-  fn status(self): Status
-  fn headers(self): string
+// What a typed route's `Ok` can be to say its own status and headers, as `http.created(user)` is a 201 with a `Location`. A type says it's one where it's
+// declared, beside what it's sent as, and the body is that, as JSON:
+//
+//   type Moved: Marshal<string>, http.Answer = { to: string }
+//   fn Moved.marshal(self): string { return self.to }
+//   fn Moved.unmarshal(raw) { return Ok(Moved { to: raw }) }
+//   fn Moved.status(self): http.Status { return .SeeOther }
+//   fn Moved.headers(self): List<(string, string)> { return [("Location", self.to)] }
+//
+// A handler then returns `Ok(Moved { to: "/users/7" })`. A `status` that returns a literal, as `.SeeOther`, is one a collector can read from the type alone,
+// so a document says 303 for that route. A header is added as `Response.header` adds one, and panics as it does.
+pub interface Answer {
+  fn status(self): Status // the response's status
+  fn headers(self): List<(string, string)> // headers after `Content-Type`, or none
   fn $marshal(self): $Wire
 }
 
@@ -1158,7 +1169,7 @@ fn answerTyped<Ctx, Body: Marshal, Path: Marshal, Query: Marshal, R: Marshal, E>
 fn success<R: Marshal>(value: R, style: Style): Response {
   if $isVoid<R>() { return Response { status: .NoContent, headers: HeaderLines(""), body: "", bytes: None } }
   return match value {
-    sent: Answer => Response { status: sent.status(), headers: HeaderLines("Content-Type: application/json\r\n${sent.headers()}"), body: if let f = style.format { f.encode(value) } else { jsonText.$encode(sent.$marshal()) }, bytes: None }
+    sent: Answer => withHeaders(Response { status: sent.status(), headers: HeaderLines("Content-Type: application/json\r\n"), body: if let f = style.format { f.encode(value) } else { jsonText.$encode(sent.$marshal()) }, bytes: None }, sent.headers())
     _ => rawJson(style.encode(value))
   }
 }
@@ -1388,9 +1399,16 @@ pub fn request(method: string, target: string, body: string = "", headers: List<
   return Request { method, path, query, headerBlock: lines, bytes: Bytes(body), pattern: "", gone: Cancel.new() }
 }
 
-fn locationLine(location: string?): string {
-  if let place = location { return "Location: ${place}\r\n" }
-  return ""
+fn located(location: string?): List<(string, string)> {
+  if let place = location { return [("Location", place)] }
+  return []
+}
+
+// An `Answer`'s headers, each added as `Response.header` adds one.
+fn withHeaders(response: Response, headers: List<(string, string)>): Response {
+  var sent = response
+  for (name, value) in headers { sent = sent.header(name, value) }
+  return sent
 }
 
 // Routes that belong together, under a name, with a shared path if `prefix` is given, as in `.group("Orders", prefix: "/orders") { g => g.get(...) }`. A name can be

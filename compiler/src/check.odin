@@ -3111,6 +3111,8 @@ methods_of :: proc(t, iface: ^Type) -> string {
 			if is_wire_method(name) && says_its_form(t.info) && t.info.pkg != nil && t.info.pkg.unwired do continue
 			// What saying it's an `http.HttpError` makes for it: see `make_error_headers`.
 			if name == "$headers" && is_http_error(iface.info) do continue
+			// What only saying it's `Marshal` makes for it, which is what to write, as its name is one a program can't.
+			if is_wire_method(name) && !says_its_form(t.info) do return fmt.tprintf("it doesn't say it's `Marshal`, which `%s` is for, as in `type %s: Marshal, ...`", iface.info.name, t.info.name)
 			return fmt.tprintf("it has no method `%s`", name)
 		}
 		// Generated wire methods count toward an interface that asks for them, as `http.HttpError` does, only for a type that says it's `Marshal`. A

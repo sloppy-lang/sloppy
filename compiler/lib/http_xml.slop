@@ -232,7 +232,7 @@ fn xmlAnswered<Ctx, Body: Marshal, Path: Marshal, Query: Marshal, Sent: Marshal,
     return problem(.InternalServerError, "internal", $Wire.Null)
   }
   return match value {
-    said: Answer => Response { status: said.status(), headers: HeaderLines("Content-Type: ${XML_TYPE}\r\n${said.headers()}"), body: written, bytes: None }
+    said: Answer => withHeaders(Response { status: said.status(), headers: HeaderLines("Content-Type: ${XML_TYPE}\r\n"), body: written, bytes: None }, said.headers())
     _ => Response { status: .Ok, headers: HeaderLines("Content-Type: ${XML_TYPE}\r\n"), body: written, bytes: None }
   }
 }

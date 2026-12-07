@@ -1,0 +1,38 @@
+// A package of a user's own, `moves`, whose types answer a typed route with their own status and headers, as `http.created` does: `http.Answer` is public, so
+// what `Created` is made of is there for any package. A header goes through `Response.header`, so one with a line break is a panic and not a second header.
+// A document reads a literal `status` and a `doc` from the type, as it does for `Created`.
+import moves
+import std/http { Response }
+import std/json
+import std/openapi
+
+type Book: Marshal = { title: string }
+
+fn show(r: Response): string { return "${r.status.code} | ${r.headers.value.split("\r\n").filter(line => !line.isEmpty()).join(" | ")} | ${r.body}" }
+
+fn main() {
+  let api = http.api(collect: openapi.collector())
+    .post("/go", _ => Ok(moves.moved("/books")))
+    .post("/noted", _ => Ok(moves.moved("/books").noting("saved")))
+    .post("/broken", _ => Ok(moves.moved("/books").noting("a\r\nSet-Cookie: x=1")))
+    .get("/some", _ => Ok(moves.Partial { items: [Book { title: "Emma" }], total: 3 }))
+    .get("/all", _ => Ok(moves.Partial { items: [Book { title: "Emma" }], total: 1 }))
+    .post<Body = Book>("/books", req => Ok(http.created(req.body).at("/books/1")))
+    .post<Body = Book>("/later", req => Ok(http.accepted(req.body)))
+  let app = api.app
+  print(show(app.handle(http.request("POST", "/go")))) // expect: 303 | Content-Type: application/json | Location: /books | "/books"
+  print(show(app.handle(http.request("POST", "/noted")))) // expect: 303 | Content-Type: application/json | Location: /books | X-Note: saved | "/books"
+  print("${app.handle(http.request("POST", "/broken")).status.code}") // expect: 500
+  print(show(app.handle(http.request("GET", "/some")))) // expect: 206 | Content-Type: application/json | X-Total: 3 | {"items":[{"title":"Emma"}],"total":3}
+  print(show(app.handle(http.request("GET", "/all")))) // expect: 200 | Content-Type: application/json | X-Total: 1 | {"items":[{"title":"Emma"}],"total":1}
+  print(show(app.handle(http.request("POST", "/books", body: `{"title":"Emma"}`)))) // expect: 201 | Content-Type: application/json | Location: /books/1 | {"title":"Emma"}
+  print(show(app.handle(http.request("POST", "/later", body: `{"title":"Emma"}`)))) // expect: 202 | Content-Type: application/json | {"title":"Emma"}
+
+  // With a format, the body is spelled as the format has it, and the status and headers are the same.
+  let snake = http.api(format: json.format(casing: .SnakeCase)).get("/some", _ => Ok(moves.Partial { items: [Book { title: "Emma" }], total: 3 }))
+  print(show(snake.app.handle(http.request("GET", "/some")))) // expect: 206 | Content-Type: application/json | X-Total: 3 | {"items":[{"title":"Emma"}],"total":3}
+
+  let document = openapi.document(api, title: "Moves", version: "1").replace(" ", "").replace("\n", "")
+  print("${document.contains(`"/go":{"post":{"operationId":"postGo","responses":{"303":{"description":"Sendsthebrowseron"`)}") // expect: true
+  print("${document.contains(`"201":{"description":"Success"`)}") // expect: true
+}

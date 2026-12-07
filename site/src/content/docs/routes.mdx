@@ -24,9 +24,22 @@ Any type can be decoded from a request and encoded in a response, if everything 
 |---|---|
 | `Ok(value)` | 200, with the value as JSON |
 | `Ok(http.created(value))` | 201, with the value, and `.at(path)` adds a `Location` |
+| `Ok(answer)`, where `answer`'s type conforms to `http.Answer` | the answer's own `status` and `headers`, with what it's sent as |
 | `Ok()` | 204, with no body |
 | `Err(e)`, where `e`'s type conforms to `http.HttpError` | the error's own `status`, with its `code` and its fields as a problem |
 | any other `Err` | 500, with nothing of the error in it |
+
+`http.created` is made of what any program has. A type that says `http.Answer`, beside what it's sent as, gives its own status and headers:
+
+```ts
+type Moved: Marshal<string>, http.Answer = { to: string }
+fn Moved.marshal(self): string { return self.to }
+fn Moved.unmarshal(raw) { return Ok(Moved { to: raw }) }
+fn Moved.status(self): http.Status { return .SeeOther }
+fn Moved.headers(self): List<(string, string)> { return [("Location", self.to)] }
+```
+
+`Ok(Moved { to: "/books" })` is then a 303 with that `Location`. A `status` that returns a literal is in a [document](/docs/openapi) as that status.
 
 A problem is the JSON of RFC 9457, sent as `application/problem+json`: that's the 404 above. Its `code` is for a program to act on, and stays the same when the wording changes.
 
