@@ -343,6 +343,9 @@ extern "picture.h" checked {
   let half = picture_size_halve(info.size)
   print("${info.frames} frames of ${picture_size_width(info.size)} by ${picture_size_height(info.size)}, the first at ${picture_first_frame(info)}")
   print("halved: ${picture_size_width(half)} by ${picture_size_height(half)}, and it's shown as ${debug(info)}")
+
+  let (failed, _) = picture_read(0)
+  print(picture_status_message(failed) ?? "read")
 ```
 
 `sloppy run .` printed:
@@ -350,7 +353,10 @@ extern "picture.h" checked {
 ```text
 3 frames of 640 by 480, the first at 4096
 halved: 320 by 240, and it's shown as Info { size: Size { .. }, frames: 3, .. }
+#picture: no frames
 ```
+
+The last line is a status that failed, read by the library's own function from the pointer the record kept.
 
 - **Coming back,** all of C's struct is kept in the record, and the fields the declaration names are read out of it as before. **Going in,** C gets the struct as it was kept, with the named fields set over it. So `info with { frames: 1 }` changes that field and nothing else C has.
 - **It goes wherever a struct goes:** by value, returned, as `pointer`, `out` and `inout`, in another struct's field, and in a `blocking fn`.

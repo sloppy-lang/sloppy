@@ -103,7 +103,7 @@ The compiler reports these too, where they're written.
 | Keep a secret out of output | `format.Redacted.new(x)` shows as `***`, and `.reveal()` returns the value. `import std/crypto` has password hashing, as `crypto.hashPassword(p)`, one-time codes, signatures, encryption and random bytes, and `uuid.Uuid.v7()` is a new ID |
 | Hold something for a task | A top-level `let SPAN: tasks.TaskLocal<Span> = tasks.TaskLocal { name: "span" }`, then `SPAN.holding(span, () => ...)` and `SPAN.get()`, inherited by what it spawns |
 | Point back without keeping alive | `tasks.Weak.new(node)`: `w.get()` is `None` once no other reference holds it. A cycle through something `mutable` is collected while the program waits, and `SLOPPY_CHECK_LEAKS=1` names any left at the end |
-| Have C close what it returned | In `extern`, `type Conn drops conn_close` calls it at the last reference, or earlier, once. |
+| Have C close what it returned | In `extern`, `type Conn drops conn_close` calls it at the last reference, or earlier, once |
 | Call C with pointers, buffers or structs | In `extern`: `let (status, w) = f(x)`: `w: out cint`. `data: pointer Bytes, size: csize = lengthOf data` lends bytes, `pointer MutBytes` from `MutBytes.zeroed(n)`, in struct fields too. `type P = struct {x: f32, ..}` keeps C's rest. `type Off = int "off_t"`. `extern "x.h" checked` checks it. `link "x.h" defines ["X"]` compiles it |
 
 ## Types with rules
