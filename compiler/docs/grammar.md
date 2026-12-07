@@ -98,7 +98,7 @@ variant    = '|' NAME ('(' type,* ')' | '{' field* '}')?
 rule       = 'where' expr ('else' (STRING | 'Invalid' '(' STRING ',' STRING ')'))?
 type_params = '<' (NAME (':' type ('+' type)*)? ('=' type)?),* '>'   // bounds, as in `T: Ord + Shown`, and a default
 
-interface  = 'pub'? 'mutable'? 'interface' NAME type_params? ('for' type,+)? '{' fn_decl* '}'   // `for`: types that are one without saying so
+interface  = 'pub'? 'mutable'? 'interface' NAME type_params? ('for' type,+)? '{' fn_decl* '}'   // `for`: types that are one without saying so; a `fn_decl` with a block gives the method a default
 fn_decl    = 'pub'? 'fn' (NAME '.' (NAME | keyword) | NAME) type_params? '(' params ')' (':' type)? block?   // a method, or an interface's, can be called what a keyword is
 params     = ('self' ','?)? param,*
 param      = 'comptime'? NAME (':' type)? ('=' expr)?    // the type can be left out where an interface gives it; `comptime` is only a word here
@@ -126,6 +126,7 @@ column     = 'column' NAME ('.' NAME)+ ('in' NAME)? ':' NAME          // SQL: `c
 - **`test` before a declaration,** on the same line, as in `test pub fn` or `test type`, leaves it out of a program: only `test` blocks and other `test` declarations can use it. `pub test` is refused, saying to write `test pub`.
 - **`cases`:** the first thing in a test's block. The rest of the block runs once for each row, with the header's names for that row's cells. It's read as the `for` over a list of tuples it could be written as. A failed `assert` straight inside a test's `for` says what the loop was on and goes on to the next item, so here it says which row, and the next row runs. A row is one line, with as many cells as the header has columns (up to eight). A comment or a blank line can go between two rows. A `|` outside brackets ends a cell, so `a | b` as a cell is written `(a | b)`, while `||`, a closure and a `match` work as cells unchanged. A column with no type has the type a list of its cells would have. A column with a type has each cell checked against it.
 - **`: Shape` after a type's name** is what makes it a `Shape`: having the methods isn't enough. On a type of one value, it also gives the type each of the interface's methods it doesn't write, made from what it holds.
+- **A block after an interface's method** is its default: a type that says the interface and doesn't write the method has it, and one that writes it has its own. The default's `self` is whichever type took it, so it's seen only through the interface's methods, and every other name in the block is what it is in the interface's file. What else the block asks of `self`, as `json.encode(self)` does, is asked of each type that takes the default, where that type is declared. A method with no `self` can't have a default, a default can't have an `inline for` or a `match type`, and `pub`, `test` and `blocking` can't go before a method in an interface. A type that says two interfaces with a method of one name, either of which has a default, writes the method. A type the interface lists with `for` has a default only where it's used as the interface.
 - **`for` in an interface,** as in `interface Shown for int, string`, lists types that are one without saying so, as a primitive or a library's type can't say it. It's only in the interface's own declaration, so only its package can list types. A generic type written without type arguments, as `List`, is listed with any, and `List<int>` only as that.
 - **`where`:** the rule refuses a `mutable type`, a union, an alias, a view and a change. A generic record can have one. In a record's rule, `self` is the value being made. In a one-value type's rule, `self` is what it holds, as in `where self >= 0`, and `self.name` is the type's own `name` if it has one, and otherwise the `name` of what it holds. `else` after a rule says what a client is told, and must be plain text.
 
@@ -151,6 +152,7 @@ mutable type Tally = {
 
 interface Named {
   fn shown(self): string
+  fn loud(self): string { return self.shown().upper() } // a default: a type that doesn't write `loud` has this one
 }
 
 interface Shouted for string { // `string` can't say it's one, so it's listed here

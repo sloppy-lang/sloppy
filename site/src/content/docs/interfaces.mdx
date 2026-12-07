@@ -50,6 +50,80 @@ Its methods can leave out their parameter and return types, which come from the 
 
 A `List<Shape>` holds different types at once.
 
+## A default
+
+A method in an interface can have a body. That's its default: a type that declares the interface and doesn't write the method has it, and a type that writes it has its own.
+
+```slop
+interface Shape {
+  fn area(self): float
+  fn describe(self): string { return "a shape of ${self.area()}" }
+  fn twice(self): string { return "${self.describe()}, ${self.describe()}" }
+}
+
+type Square: Shape = { side: float }
+
+fn Square.area(self) { return self.side * self.side }
+
+type Circle: Shape = { radius: float }
+
+fn Circle.area(self) { return 3.14 * self.radius * self.radius }
+fn Circle.describe(self) { return "a circle" }
+
+fn main() {
+  print(Square { side: 2.0 }.describe())
+  let shapes: List<Shape> = [Square { side: 1.0 }, Circle { radius: 1.0 }]
+  for shape in shapes { print(shape.twice()) }
+}
+```
+
+`Square` writes `area` and has `describe` and `twice` as well. `Circle` writes its own `describe`, and `twice`, which it took, calls that one. A default costs what the method written on the type costs: each type that takes it gets its own copy, compiled for that type.
+
+A default's `self` is whichever type took it, so the body sees it only through the interface's methods. A field is the type's own business:
+
+```slop fails "only through `Shape`'s methods"
+interface Shape {
+  fn area(self): float
+  fn side(self): float { return self.side }
+}
+
+fn main() {}
+```
+
+What else a default does with `self`, such as encoding it, is asked of each type that takes it, and the error is at the type that can't:
+
+```slop fails "can't take `sent` from `Sent`"
+import std/json
+
+interface Sent {
+  fn sent(self): string { return json.encode(self) }
+}
+
+type Note: Sent = { text: string }
+type Hook: Sent = { run: fn(): int }
+
+fn main() {
+  print(Note { text: "hi" }.sent())
+}
+```
+
+`Note` can be encoded, so it takes `sent`. `Hook` holds a function, so it's told to write `fn Hook.sent(self): string` itself. Nothing is asked of a type that writes the method, and an interface never asks that every type that declares it can be encoded.
+
+The names in a default's body are the ones in the interface's file. A type in another package takes the default without importing what it uses, and its own functions of the same names aren't the ones called.
+
+Adding a method with a default to an interface breaks no type that already declares it. A type that says two interfaces with a method of the same name, where either gives a default, writes the method itself, as nothing else in its declaration would say which body runs:
+
+```slop fails "gets `label` from both"
+interface Titled { fn label(self): string { return "a title" } }
+interface Tagged { fn label(self): string { return "a tag" } }
+
+type Post: Titled, Tagged = { text: string }
+
+fn main() {}
+```
+
+A type the interface lists, as `int` in `interface Shown for int`, has a default only where it's used as the interface, as nothing can add a method to `int`. A type of one value gets a method from what it holds before it takes a default. A method with no `self` can't have a default.
+
 ## A type that can't declare it
 
 A number or a string has no declaration of yours to add `: Shown` to. The interface lists them instead:
