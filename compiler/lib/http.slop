@@ -1010,10 +1010,10 @@ pub interface HttpError {
 }
 
 // An error's fields as a format spells them. They go beside a problem's own fields, so they're written and read back, a cost only errors pay.
-fn spelledFields(known: HttpError, format: jsonText.Format): $Wire {
+fn spelledFields(known: HttpError, format: jsonText.Format): jsonText.Value {
   let out = format.$out()
   known.$writeJsonSpelled(out)
-  return jsonText.$read($jsonTake(out)) ?? $Wire.Null
+  return jsonText.$read($jsonTake(out)) ?? jsonText.Value.Null
 }
 
 // What a route's handler is passed.
@@ -1190,7 +1190,7 @@ fn success<R: Marshal>(value: R, style: Style): Response {
       // A 204 and a 304 have no body, which a socket wouldn't send, so nothing is written for one and it says no type: `handle` shows what's sent.
       // A 205 has none either, by RFC 9110, and a socket says so with a `Content-Length` of 0.
       let bare = status == .NoContent || status == .NotModified || status == .ResetContent
-      withHeaders(Response { status, headers: HeaderLines(if bare { "" } else { "Content-Type: application/json\r\n" }), body: if bare { "" } else { style.encode(value) }, bytes: None }, sent.headers())
+      withHeaders(Response { status, headers: HeaderLines(if bare { "" } else { "Content-Type: application/json\r\n" }), body: if bare { "" } else if let f = style.format { f.encode(value) } else { jsonText.write(sent.$marshal()) }, bytes: None }, sent.headers())
     }
     _ => rawJson(style.encode(value))
   }
@@ -1207,7 +1207,7 @@ fn errorResponse<E>(why: E, style: Style): Response {
     }
     _ => {
       stderr.print("a request failed, and it got a 500 because this isn't an `HttpError`: ${whatFailed(why)}")
-      problem(.InternalServerError, "internal", $Wire.Null)
+      problem(.InternalServerError, "internal", jsonText.Value.Null)
     }
   }
 }
@@ -1278,35 +1278,35 @@ type Placed = { problem: Problem, place: string? }
 
 fn problemsResponse(problems: List<Placed>): Response {
   let each = problems.map(p => {
-    let $Wire.Fields(fields) = $marshal(p.problem) else { return $Wire.Null }
-    return if let place = p.place { $Wire.Fields(fields.put("in", $Wire.Text(place))) } else { $Wire.Fields(fields) }
+    let .Fields(fields) = jsonText.Value.of(p.problem) else { return jsonText.Value.Null }
+    return if let place = p.place { jsonText.Value.Fields(fields.put("in", jsonText.Value.Text(place))) } else { jsonText.Value.Fields(fields) }
   })
-  return problem(.BadRequest, "invalid_request", $object([("problems", $Wire.Items(each))]))
+  return problem(.BadRequest, "invalid_request", jsonText.Value.object([("problems", jsonText.Value.Items(each))]))
 }
 
 fn inBody(problems: List<Problem>): List<Placed> { return problems.map(p => Placed { problem: p, place: Some("body") }) }
 
 // RFC 9457. The type is `about:blank` because the status says what happened and `code` says the rest. The error's fields go beside those and can't replace them.
-fn problem(status: Status, code: string, extra: $Wire): Response {
-  let fields = MutMap.empty<string, $Wire>()
-  fields.put("type", $Wire.Text("about:blank"))
-  fields.put("title", $Wire.Text(status.title))
-  fields.put("status", $numbered("${status.code}"))
-  fields.put("code", $Wire.Text(code))
+fn problem(status: Status, code: string, extra: jsonText.Value): Response {
+  let fields = MutMap.empty<string, jsonText.Value>()
+  fields.put("type", jsonText.Value.Text("about:blank"))
+  fields.put("title", jsonText.Value.Text(status.title))
+  fields.put("status", jsonText.Value.number(status.code))
+  fields.put("code", jsonText.Value.Text(code))
   match extra {
-    $Wire.Fields(more) => {
+    jsonText.Value.Fields(more) => {
       for (name, value) in more.entries() {
         if !fields.has(name) { fields.put(name, value) }
       }
     }
     _ => {}
   }
-  return Response { status, headers: HeaderLines("Content-Type: application/problem+json\r\n"), body: jsonText.$encode($Wire.Fields(fields.freeze())), bytes: None }
+  return Response { status, headers: HeaderLines("Content-Type: application/problem+json\r\n"), body: jsonText.write(jsonText.Value.Fields(fields.freeze())), bytes: None }
 }
 
 // A path or query has no document to point into, so a problem's `fields` are the names as they were sent, as `id`, whatever the server's `pathForm`.
 // `place` is `path` or `query`.
-fn decodeParams<T: Marshal>(wire: $Wire, problems: MutList<Placed>, format: jsonText.Format?, place: string): T? {
+fn decodeParams<T: Marshal>(wire: jsonText.Value, problems: MutList<Placed>, format: jsonText.Format?, place: string): T? {
   let d = if format == None { $decodingText() } else { jsonText.$decodingFor(format, pointers: true, fromText: true) }
   let value = $unmarshal<T>(wire, d)
   for p in d.problems { problems.push(Placed { problem: Problem { fields: p.fields.map(f => f.slice(1)), code: p.code, message: p.message }, place: Some(place) }) }
@@ -1314,7 +1314,7 @@ fn decodeParams<T: Marshal>(wire: $Wire, problems: MutList<Placed>, format: json
 }
 
 // A form's parts, which are a body, so their problems point into it as a JSON body's do.
-fn decodeForm<T: Marshal>(wire: $Wire, problems: MutList<Placed>, style: Style): T? {
+fn decodeForm<T: Marshal>(wire: jsonText.Value, problems: MutList<Placed>, style: Style): T? {
   let d = jsonText.$decodingFor(style.format, pointers: style.pathForm is .Pointer, fromText: true)
   let value = $unmarshal<T>(wire, d)
   for p in d.problems { problems.push(Placed { problem: Problem { fields: p.fields, code: p.code, message: p.message }, place: Some("body") }) }
@@ -1343,12 +1343,12 @@ fn decodeBody<B: Marshal>(request: Request, problems: MutList<Placed>, style: St
 }
 
 // `params` are the names in the route's pattern, worked out once when it was added.
-fn pathWire(request: Request, params: List<string>): $Wire {
-  let fields = MutMap.empty<string, $Wire>()
+fn pathWire(request: Request, params: List<string>): jsonText.Value {
+  let fields = MutMap.empty<string, jsonText.Value>()
   for name in params {
-    if let value = request.param(name) { fields.put(name, $Wire.Text(value)) }
+    if let value = request.param(name) { fields.put(name, jsonText.Value.Text(value)) }
   }
-  return $Wire.Fields(fields.freeze())
+  return jsonText.Value.Fields(fields.freeze())
 }
 
 fn pathNames(pattern: string): List<string> {
@@ -1358,9 +1358,9 @@ fn pathNames(pattern: string): List<string> {
 // A name is looked for as it was sent, and its value is that of the first pair whose name decodes to it, as `queryParam` gives. So the first value wins,
 // and a percent-encoded name counts only where the same name is there as it is too. It's one pass, as a query can have thousands of pairs, and none for a
 // route with no `Query`.
-fn queryWire<Query>(query: string): $Wire {
-  let fields = MutMap.empty<string, $Wire>()
-  if $isVoid<Query>() { return $Wire.Fields(fields.freeze()) }
+fn queryWire<Query>(query: string): jsonText.Value {
+  let fields = MutMap.empty<string, jsonText.Value>()
+  if $isVoid<Query>() { return jsonText.Value.Fields(fields.freeze()) }
   let first = MutMap.empty<string, string>()
   let names = MutList.empty<string>()
   for pair in query.split("&") {
@@ -1372,16 +1372,16 @@ fn queryWire<Query>(query: string): $Wire {
   }
   for name in names {
     if fields.has(name) { continue }
-    if let value = first.get(name) { fields.put(name, $Wire.Text(value)) }
+    if let value = first.get(name) { fields.put(name, jsonText.Value.Text(value)) }
   }
-  return $Wire.Fields(fields.freeze())
+  return jsonText.Value.Fields(fields.freeze())
 }
 
 // A field of `Path` that's in no pattern could never be given, so every request would get a 400. Decoding nothing finds which fields are required, since a type
 // can't be asked. It gives the pattern's names, for `pathWire`.
 fn checkPath<Path: Marshal>(pattern: string): List<string> {
   let d = $decodingText()
-  let _ = $unmarshal<Path>($Wire.Fields(Map.empty()), d)
+  let _ = $unmarshal<Path>(jsonText.Value.Fields(Map.empty()), d)
   let names = pathNames(pattern)
   for p in d.problems {
     if p.code != "missing" || p.fields.isEmpty() { continue }
@@ -1857,7 +1857,7 @@ fn versionInPath(versions: List<string>, prefix: string, path: string): string? 
 }
 
 fn versionProblem(code: string, versions: List<string>): Response {
-  return problem(.BadRequest, code, $object([("supported", $Wire.Items(versions.map(name => $Wire.Text(name))))]))
+  return problem(.BadRequest, code, jsonText.Value.object([("supported", jsonText.Value.Items(versions.map(name => jsonText.Value.Text(name))))]))
 }
 
 // A response that sends the browser elsewhere. 302 is for following a link, and 303 for after a form. Panics on a line break, as `.header` does.
@@ -2596,11 +2596,11 @@ fn runChecks(checks: List<Check>): List<CheckResult> {
 }
 
 // A `Health` as JSON, written out here so a missing `error` is left out rather than `null`.
-fn healthResponse(status: string, checks: List<(string, $Wire)>): Response {
+fn healthResponse(status: string, checks: List<(string, jsonText.Value)>): Response {
   return Response {
     status: if status == "ok" { .Ok } else { .ServiceUnavailable },
     headers: HeaderLines("Content-Type: application/json\r\nCache-Control: no-store\r\n"),
-    body: jsonText.$encode($object([("status", $Wire.Text(status)), ("checks", $object(checks))])),
+    body: jsonText.write(jsonText.Value.object([("status", jsonText.Value.Text(status)), ("checks", jsonText.Value.object(checks))])),
     bytes: None,
   }
 }
@@ -2631,13 +2631,13 @@ fn healthHandler(pattern: string, checks: List<Check>, detail: bool, reuse: Dura
     }
     let results = runChecks(checks)
     var failing = Set.empty<string>()
-    var shown = List.empty<(string, $Wire)>()
+    var shown = List.empty<(string, jsonText.Value)>()
     for i, check in checks {
       let result = results[i]
       if result.status != "ok" { failing = failing.add(check.name) }
-      var fields = [("status", $Wire.Text(result.status)), ("ms", $numbered("${result.ms}"))]
-      if let why = result.error, detail { fields = fields.add(("error", $Wire.Text(why))) }
-      shown = shown.add((check.name, $object(fields)))
+      var fields = [("status", jsonText.Value.Text(result.status)), ("ms", jsonText.Value.number(result.ms))]
+      if let why = result.error, detail { fields = fields.add(("error", jsonText.Value.Text(why))) }
+      shown = shown.add((check.name, jsonText.Value.object(fields)))
     }
     let response = healthResponse(if failing.length == 0 { "ok" } else { "failed" }, shown)
     let was = state.modify(s => (HealthState { failing, at: $clockNanos(), last: Some(response) }, s.failing))
@@ -3486,35 +3486,35 @@ fn formShape<Body>(format: jsonText.Format?): FormShape {
 
 // The parts a `Body` has a field for, as what it's decoded from: text for a field, and a saved file for a part with a file name. A part it has no field for is
 // passed over, so nothing is saved that nobody asked for, and so is a file input with nothing chosen, which a browser sends as an empty file with no name.
-fn formWire(form: Multipart, shape: FormShape): Result<$Wire, UploadError> {
-  let found = MutList.empty<(string, $Wire)>()
+fn formWire(form: Multipart, shape: FormShape): Result<jsonText.Value, UploadError> {
+  let found = MutList.empty<(string, jsonText.Value)>()
   while let part = try form.next() {
     let name = part.name
     if !shape.fields.any(field => field[0] == name) { continue }
     if part.filename.isNone() {
-      found.push((name, $Wire.Text(try part.text())))
+      found.push((name, jsonText.Value.Text(try part.text())))
       continue
     }
     let saved = try part.save()
     if saved.filename.isEmpty() && saved.size == 0 { continue }
-    let file = MutMap.empty<string, $Wire>()
-    file.put(shape.upload[0], $Wire.Text(saved.filename))
-    file.put(shape.upload[1], $Wire.Text(saved.contentType))
-    file.put(shape.upload[2], $Wire.Text(saved.path))
-    file.put(shape.upload[3], $numbered("${saved.size}"))
-    found.push((name, $Wire.Fields(file.freeze())))
+    let file = MutMap.empty<string, jsonText.Value>()
+    file.put(shape.upload[0], jsonText.Value.Text(saved.filename))
+    file.put(shape.upload[1], jsonText.Value.Text(saved.contentType))
+    file.put(shape.upload[2], jsonText.Value.Text(saved.path))
+    file.put(shape.upload[3], jsonText.Value.number(saved.size))
+    found.push((name, jsonText.Value.Fields(file.freeze())))
   }
   let parts = found.freeze()
-  let out = MutMap.empty<string, $Wire>()
+  let out = MutMap.empty<string, jsonText.Value>()
   for (name, many) in shape.fields {
     let values = parts.filter(part => part[0] == name).map(part => part[1])
     if many || values.length > 1 {
-      out.put(name, $Wire.Items(values))
+      out.put(name, jsonText.Value.Items(values))
     } else if values.length == 1 {
       out.put(name, values[0])
     }
   }
-  return Ok($Wire.Fields(out.freeze()))
+  return Ok(jsonText.Value.Fields(out.freeze()))
 }
 
 // `App.upload` as a typed route: `Body` is a record with a field for each part of the form it expects, by name. A field that's an `http.Upload` is a file, saved

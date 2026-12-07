@@ -1,0 +1,29 @@
+// What `http` does to send an `http.HttpError` as a problem, written again as a package of a user's own with what `json` gives any package: the
+// error's fields as a `json.Value` in whatever format the API has, put beside the problem's own and written out. The tree that `json.Value.of`
+// gives is the one `http` builds its answer from, so this costs what `http`'s does, and `main.slop` holds the two to the same bytes.
+import std/http { Response }
+import std/json
+
+pub interface Fails {
+  fn status(self): http.Status
+  fn code(self): string
+  fn headers(self): List<(string, string)>
+  fn fields(self, format: json.Format?): json.Value // what's sent beside the code: `json.Value.of(self, format: format)` for all of it
+}
+
+// RFC 9457, as `http` writes one: the error's fields go beside the problem's own and can't replace them.
+pub fn problem<E>(why: E, format: json.Format? = None): Response {
+  return match why {
+    known: Fails => {
+      let status = known.status()
+      var all = [("type", json.Value.Text("about:blank")), ("title", json.Value.Text(status.title)), ("status", json.Value.number(status.code)), ("code", json.Value.Text(known.code()))]
+      for (name, value) in known.fields(format).fields().entries() {
+        if !all.any(have => have[0] == name) { all = all.add((name, value)) }
+      }
+      var sent = http.rawJson(json.write(json.Value.object(all))) with { status }
+      for (name, value) in known.headers() { sent = sent.header(name, value) }
+      sent
+    }
+    _ => http.problemFor(.InternalServerError)
+  }
+}

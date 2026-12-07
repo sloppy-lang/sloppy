@@ -1230,7 +1230,7 @@ programs_run_on_the_free_lists :: proc(t: ^testing.T) {
 		append(&runs, program_run(fmt.tprintf("%s/run/%s.slop", TESTS_DIR, name), sanitize = false, release = true))
 	}
 	// A program in a directory, which is a package of its own.
-	for name in ([]string{"http_collector_package", "http_answer_package", "http_error_package"}) {
+	for name in ([]string{"http_collector_package", "http_answer_package", "http_error_package", "json_problem_package"}) {
 		append(&runs, program_run(fmt.tprintf("%s/run/%s", TESTS_DIR, name), sanitize = false))
 		append(&runs, program_run(fmt.tprintf("%s/run/%s", TESTS_DIR, name), sanitize = false, release = true))
 	}

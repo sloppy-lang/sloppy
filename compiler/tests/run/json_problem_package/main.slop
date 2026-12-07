@@ -1,0 +1,121 @@
+// `json.Value.of(value, format:)` is what a format's `encode` writes, as a tree: its casing, its union tag, its decimals as numbers and what's
+// `None` left out. A package of a user's own, `problems`, sends an error with it the way `http` sends an `http.HttpError`, and each line here
+// holds the two to the same bytes: the same error, through `http.api(format:)` and through the package, in every format an API can have.
+import problems
+import std/collections { Map }
+import std/decimal { Decimal }
+import std/http { Request, Response }
+import std/json
+
+type Line: Marshal = { productId: string, unitPrice: Decimal, giftNote: string? }
+type Reason: Marshal =
+  | OutOfStock { leftInStock: int, nextDelivery: string? }
+  | Withdrawn
+
+// Every kind of thing a format spells: names of two words, a decimal, a `None`, a union with fields, a list of records, and a map, whose keys
+// are data and stay as they are. `title` is one of a problem's own names, which an error's field can't replace.
+type Refused: Marshal, http.HttpError, problems.Fails = {
+  orderId: int,
+  retryAfter: int?,
+  grandTotal: Decimal,
+  orderLines: List<Line>,
+  theReason: Reason,
+  byShelf: Map<string, int>,
+  title: string,
+}
+fn Refused.status(self): http.Status { return .Conflict }
+fn Refused.code(self) { return "refused" }
+fn Refused.headers(self): List<(string, string)> { return [("Retry-After", "30")] }
+fn Refused.fields(self, format: json.Format?): json.Value { return json.Value.of(self, format: format) }
+
+// A union that's an error, one variant with fields and one without.
+type Shut: Marshal, http.HttpError, problems.Fails =
+  | Closed { opensAt: string, staffOnly: bool? }
+  | Banned
+fn Shut.status(self): http.Status { return .Forbidden }
+fn Shut.code(self) { return "shut" }
+fn Shut.headers(self): List<(string, string)> { return [] }
+fn Shut.fields(self, format: json.Format?): json.Value { return json.Value.of(self, format: format) }
+
+fn refused(): Refused {
+  let price = Decimal.parse("12.50").expect("a decimal")
+  return Refused {
+    orderId: 7,
+    retryAfter: None,
+    grandTotal: Decimal.parse("1250.00").expect("a decimal"),
+    orderLines: [Line { productId: "p-1", unitPrice: price, giftNote: None }, Line { productId: "p-2", unitPrice: price, giftNote: Some("for Ada") }],
+    theReason: Reason.OutOfStock { leftInStock: 0, nextDelivery: None },
+    byShelf: Map.empty<string, int>().put("topShelf", 2).put("low_shelf", 0),
+    title: "mine",
+  }
+}
+
+// Held as each interface, which is how a function that fails in several ways says it.
+fn heldByHttp(which: string): Result<string, http.HttpError> {
+  if which == "refused" { return Err(refused()) }
+  return Err(Shut.Closed { opensAt: "09:00", staffOnly: None })
+}
+fn heldByPackage(which: string): problems.Fails {
+  if which == "refused" { return refused() }
+  return Shut.Closed { opensAt: "09:00", staffOnly: None }
+}
+
+fn show(r: Response): string { return "${r.status.code} ${r.body}" }
+
+// The same errors through `http` and through the package, in one format. It prints what `http` sent once, and whether every one was the same.
+fn compare(named: string, format: json.Format?) {
+  let app = http.api(format: format)
+    .get("/refused", _ => if true { Err(refused()) } else { Ok("fine") })
+    .get("/closed", _ => if true { Err(Shut.Closed { opensAt: "09:00", staffOnly: Some(true) }) } else { Ok("fine") })
+    .get("/banned", _ => if true { Err(Shut.Banned) } else { Ok("fine") })
+    .get("/held/refused", _ => heldByHttp("refused"))
+    .get("/held/closed", _ => heldByHttp("closed"))
+    .app
+  let theirs = ["/refused", "/closed", "/banned", "/held/refused", "/held/closed"].map(path => show(app.handle(http.request("GET", path))))
+  let ours = [
+    show(problems.problem(refused(), format: format)),
+    show(problems.problem(Shut.Closed { opensAt: "09:00", staffOnly: Some(true) }, format: format)),
+    show(problems.problem(Shut.Banned, format: format)),
+    show(problems.problem(heldByPackage("refused"), format: format)),
+    show(problems.problem(heldByPackage("closed"), format: format)),
+  ]
+  print("${named}: ${theirs == ours}")
+  print(theirs[0])
+  print(theirs[4])
+  // And the tree by itself is what the format's `encode` writes.
+  let f = format ?? json.format()
+  print("${json.write(json.Value.of(refused(), format: format)) == f.encode(refused())} ${json.write(json.Value.of(Shut.Banned, format: format)) == f.encode(Shut.Banned)}")
+}
+
+fn main() {
+  compare("no format", None) // expect: no format: true
+  // expect: 409 {"type":"about:blank","title":"Conflict","status":409,"code":"refused","orderId":7,"retryAfter":null,"grandTotal":"1250.00","orderLines":[{"productId":"p-1","unitPrice":"12.50","giftNote":null},{"productId":"p-2","unitPrice":"12.50","giftNote":"for Ada"}],"theReason":{"type":"OutOfStock","leftInStock":0,"nextDelivery":null},"byShelf":{"topShelf":2,"low_shelf":0}}
+  // expect: 403 {"type":"about:blank","title":"Forbidden","status":403,"code":"shut","opensAt":"09:00","staffOnly":null}
+  // expect: true true
+  compare("as written", Some(json.format())) // expect: as written: true
+  // expect: 409 {"type":"about:blank","title":"Conflict","status":409,"code":"refused","orderId":7,"retryAfter":null,"grandTotal":"1250.00","orderLines":[{"productId":"p-1","unitPrice":"12.50","giftNote":null},{"productId":"p-2","unitPrice":"12.50","giftNote":"for Ada"}],"theReason":{"type":"OutOfStock","leftInStock":0,"nextDelivery":null},"byShelf":{"topShelf":2,"low_shelf":0}}
+  // expect: 403 {"type":"about:blank","title":"Forbidden","status":403,"code":"shut","opensAt":"09:00","staffOnly":null}
+  // expect: true true
+  compare("snake_case", Some(json.format(casing: .SnakeCase))) // expect: snake_case: true
+  // expect: 409 {"type":"about:blank","title":"Conflict","status":409,"code":"refused","order_id":7,"retry_after":null,"grand_total":"1250.00","order_lines":[{"product_id":"p-1","unit_price":"12.50","gift_note":null},{"product_id":"p-2","unit_price":"12.50","gift_note":"for Ada"}],"the_reason":{"type":"OutOfStock","left_in_stock":0,"next_delivery":null},"by_shelf":{"topShelf":2,"low_shelf":0}}
+  // expect: 403 {"type":"about:blank","title":"Forbidden","status":403,"code":"shut","opens_at":"09:00","staff_only":null}
+  // expect: true true
+  compare("a tag of its own", Some(json.format(unionTag: "kind"))) // expect: a tag of its own: true
+  // expect: 409 {"type":"about:blank","title":"Conflict","status":409,"code":"refused","orderId":7,"retryAfter":null,"grandTotal":"1250.00","orderLines":[{"productId":"p-1","unitPrice":"12.50","giftNote":null},{"productId":"p-2","unitPrice":"12.50","giftNote":"for Ada"}],"theReason":{"kind":"OutOfStock","leftInStock":0,"nextDelivery":null},"byShelf":{"topShelf":2,"low_shelf":0}}
+  // expect: 403 {"type":"about:blank","title":"Forbidden","status":403,"code":"shut","kind":"Closed","opensAt":"09:00","staffOnly":null}
+  // expect: true true
+  compare("decimals as numbers", Some(json.format(decimalForm: .Number))) // expect: decimals as numbers: true
+  // expect: 409 {"type":"about:blank","title":"Conflict","status":409,"code":"refused","orderId":7,"retryAfter":null,"grandTotal":1250.00,"orderLines":[{"productId":"p-1","unitPrice":12.50,"giftNote":null},{"productId":"p-2","unitPrice":12.50,"giftNote":"for Ada"}],"theReason":{"type":"OutOfStock","leftInStock":0,"nextDelivery":null},"byShelf":{"topShelf":2,"low_shelf":0}}
+  // expect: 403 {"type":"about:blank","title":"Forbidden","status":403,"code":"shut","opensAt":"09:00","staffOnly":null}
+  // expect: true true
+  compare("nothing left out", Some(json.format(noneForm: .LeftOut))) // expect: nothing left out: true
+  // expect: 409 {"type":"about:blank","title":"Conflict","status":409,"code":"refused","orderId":7,"grandTotal":"1250.00","orderLines":[{"productId":"p-1","unitPrice":"12.50"},{"productId":"p-2","unitPrice":"12.50","giftNote":"for Ada"}],"theReason":{"type":"OutOfStock","leftInStock":0},"byShelf":{"topShelf":2,"low_shelf":0}}
+  // expect: 403 {"type":"about:blank","title":"Forbidden","status":403,"code":"shut","opensAt":"09:00"}
+  // expect: true true
+  compare("all of it", Some(json.format(casing: .SnakeCase, unionTag: "kind", decimalForm: .Number, noneForm: .LeftOut))) // expect: all of it: true
+  // expect: 409 {"type":"about:blank","title":"Conflict","status":409,"code":"refused","order_id":7,"grand_total":1250.00,"order_lines":[{"product_id":"p-1","unit_price":12.50},{"product_id":"p-2","unit_price":12.50,"gift_note":"for Ada"}],"the_reason":{"kind":"OutOfStock","left_in_stock":0},"by_shelf":{"topShelf":2,"low_shelf":0}}
+  // expect: 403 {"type":"about:blank","title":"Forbidden","status":403,"code":"shut","kind":"Closed","opens_at":"09:00"}
+  // expect: true true
+  // The package's own answer has the error's headers, after what it's sent as.
+  print(problems.problem(refused()).headers.value.split("\r\n").filter(line => !line.isEmpty()).join(" | ")) // expect: Content-Type: application/json | Retry-After: 30
+}
