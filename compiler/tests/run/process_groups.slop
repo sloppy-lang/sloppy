@@ -1,7 +1,7 @@
 // `process.start`'s options: a child's stderr read apart from its stdout or merged into it, its pid, any signal, and a group of its own, which reaches what
 // the child starts. Every child here is stopped before the program ends.
 import std/process
-import std/tasks { Atom }
+import std/tasks { Atom, Cancel }
 import std/time { Now }
 
 fn sh(script: string): List<string> { return ["sh", "-c", script] }
@@ -115,6 +115,33 @@ fn main(): Result<void> {
   }
   print("ended while its output stays open: ${leaver.ended() ?? -1}, then wait: ${leaver.wait()}")
 
+  // A command killed for its output takes its group with it, or what it started would hold the other output open, and `run` would wait for that.
+  let flooded = Now.instant()
+  let over = process.run(sh("sleep 20 & yes"), maxOutput: 100000, group: true)
+  print("killed for its output: ${over.isErr()}, within 5 s: ${Now.instant().since(flooded) < Duration.seconds(5)}")
+
+  // A line read with a time limit that runs out leaves what it had for the next read.
+  let halves = try process.start(sh("printf 'first half, '; sleep 1; echo 'second half'"))
+  let cut = Cancel.after(Duration.millis(300)).run(() => Ok(halves.readLine()))
+  print("cut short: ${cut.isErr()}, then: ${halves.readLine() ?? "none"}, ${halves.wait()}")
+
+  // A child that's stopped, as one that reads the terminal from a group of its own and doesn't ignore SIGTTIN is, says so, and goes on with `.Cont`.
+  let stopping = try process.start(sh("kill -s STOP $$; echo went on"), group: true)
+  var looks = 0
+  while !stopping.stopped() && looks < 500 {
+    sleep(Duration.millis(10))
+    looks += 1
+  }
+  print("stopped: ${stopping.stopped()}")
+  stopping.signal(.Cont)
+  let after = stopping.readLine() ?? "none"
+  looks = 0
+  while stopping.stopped() && looks < 500 { // that it went on can be told a moment after it has
+    sleep(Duration.millis(10))
+    looks += 1
+  }
+  print("then: ${after}, stopped: ${stopping.stopped()}, ${stopping.wait()}")
+
   // Without a group, `terminate` reaches the child alone, as it always has, and the grandchild is stopped here by its pid.
   let alone = try process.start(sh("sleep 30 & echo $!; wait"))
   let other = (alone.readLine() ?? "").toInt() ?? 0
@@ -140,5 +167,9 @@ fn main(): Result<void> {
 // expect: guards in their groups at once: 40 of 40, left after each was dropped: 0
 // expect: another task ran while a child kept writing: true, within half a second: true
 // expect: ended while its output stays open: 3, then wait: 3
+// expect: killed for its output: true, within 5 s: true
+// expect: cut short: true, then: first half, second half, 0
+// expect: stopped: true
+// expect: then: went on, stopped: false, 0
 // expect: without a group: 143, grandchild still there: true
 // expect: then stopped by its pid: true

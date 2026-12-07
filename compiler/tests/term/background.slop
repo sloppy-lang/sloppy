@@ -1,5 +1,6 @@
 // For tests/term/test.sh: a child in a group of its own is in the background on the terminal, and one that reads from the terminal gets an error, where it
-// would be stopped and wait for good. So it ends, and says why.
+// would be stopped and wait for good. So it ends, and says why. One that changes the terminal's settings is stopped instead, so the settings stay this
+// program's, and `stopped` says so.
 import std/process
 import std/tasks { Cancel }
 
@@ -10,6 +11,20 @@ fn main(): Result<void> {
     return Ok("${lines.join(", ")}, and it exited with ${child.wait()}")
   })
   print(said.ok() ?? "it was still waiting after 5 s")
+
+  let before = try process.text(["sh", "-c", "stty -g </dev/tty"])
+  let changer = try process.start(["sh", "-c", "stty -echo </dev/tty; echo changed"], group: true)
+  var looks = 0
+  while !changer.stopped() && changer.ended().isNone() && looks < 300 {
+    sleep(Duration.millis(10))
+    looks += 1
+  }
+  let stopped = changer.stopped()
+  changer.kill()
+  let _ = changer.wait()
+  let after = try process.text(["sh", "-c", "stty -g </dev/tty"])
+  print("changing the terminal stopped it: ${stopped}, and the settings are as they were: ${before == after}")
+  if before != after { let _ = process.run(["sh", "-c", "stty \"$1\" </dev/tty", "sh", before]) }
   print("done")
   return Ok()
 }

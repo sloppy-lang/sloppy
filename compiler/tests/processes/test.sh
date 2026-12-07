@@ -312,7 +312,9 @@ fi
 
 # The guard is a small `sh` in the group, and not a copy of the program, which would hold all its memory for as long as the child runs.
 rm -f "$work/ready.group"
-start -- "$work/groups" big
+exec 7</dev/null # open across exec, as a descriptor this program didn't make can be, so the guard mustn't keep it
+start PATH="$work/path:$PATH" -- "$work/groups" big
+exec 7<&-
 is_ready
 for _ in $(seq 1 200); do
     [ -s "$work/ready.group" ] && break
@@ -322,6 +324,11 @@ group=$(cat "$work/ready.group" 2>/dev/null)
 guard_kb=$(ps -A -o pgid=,rss=,args= | awk -v g="$group" '$1 == g && /sloppy-guard/ { print $2 }')
 check "process.start with a group: the guard is in the group when start returns" test -n "$guard_kb"
 check "process.start with a group: the guard holds little, here ${guard_kb:-no} KB, while the program holds 300 MB" test "${guard_kb:-99999999}" -lt 20000
+guard_pid=$(ps -A -o pgid=,pid=,args= | awk -v g="$group" '$1 == g && /sloppy-guard/ { print $2 }')
+guard_fds=$(ls "/proc/$guard_pid/fd" 2>/dev/null | sort -n | tr '\n' ' ')
+check "process.start with a group: the guard holds only its stdin, stdout and stderr, here ${guard_fds:-none}" test "$guard_fds" = "0 1 2 "
+# Its `sleep` is looked for on the program's PATH first, as on NixOS there's none in /usr/bin or /bin.
+check "process.start with a group: the guard looks for sleep on the program's PATH" grep -qz "^PATH=$work/path:" "/proc/$guard_pid/environ"
 kill -KILL "$started"
 expect_clean "process.start with a group, the program holding 300 MB killed: the child goes"
 # It sends SIGTERM, waits a second, and ends with SIGKILL to the group, itself in it.
@@ -335,6 +342,19 @@ guard_gone() {
     return 1
 }
 check "and so does the guard, within 5 s" guard_gone
+
+# Without /bin/sh there's no guard, and until the child has been waited for, `terminate` still reaches its group. A namespace of this user's own hides the
+# shell by mounting /dev/null over it, which no other process sees.
+"$sloppy" build -o "$work/noguard" "$fixtures/noguard.slop" || exit 1
+if unshare -rm true 2>/dev/null; then
+    timeout 20 unshare -rm sh -c 'mount --bind /dev/null "$(readlink -f /bin/sh)" && exec "$@"' sh "$work/noguard" >"$work/noguard.out" 2>&1
+    group=$(sed -n 's/^group //p' "$work/noguard.out")
+    check "process.start with a group, no /bin/sh for a guard: terminate ends the child" grep -qx "terminated: 143" "$work/noguard.out"
+    check "and what it started" guard_gone
+    [ -n "$group" ] && kill -KILL -- "-$group" 2>/dev/null
+else
+    skip "process.start with a group, no /bin/sh: this system doesn't let a user make a namespace"
+fi
 
 
 if ! pkg-config --exists sdl3; then

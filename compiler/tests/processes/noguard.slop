@@ -1,0 +1,14 @@
+// For test.sh, which runs this where /bin/sh can't run, so a group has no guard. `terminate` still reaches what the child started, as the child holds its
+// group's number until it has been waited for. `xargs` runs `sleep` as a child of its own and passes no signal on.
+import std/process
+
+fn main(): Result<void> {
+  let child = try process.start(["xargs", "sleep"], group: true)
+  let _ = child.write("1000\n")
+  child.closeInput()
+  sleep(Duration.millis(500))
+  print("group ${child.pid()}")
+  child.terminate()
+  print("terminated: ${child.wait()}")
+  return Ok()
+}

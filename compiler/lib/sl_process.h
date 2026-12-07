@@ -31,6 +31,7 @@ SlString *sl_process_read(SlProcess *p, int64_t stream); /* what's arrived, as i
 SlString *sl_process_read_either(SlProcess *p); /* what's arrived on either, or NULL once both have ended; `read_from` says which */
 int64_t sl_process_read_from(SlProcess *p);
 int64_t sl_process_pid(SlProcess *p); /* its process id, which with a group is also the group's, or 0 once it's been waited for */
+bool sl_process_stopped(SlProcess *p); /* whether it's stopped by a signal now, as one that read the terminal is; if it has ended, as `ended` */
 int64_t sl_process_ended(SlProcess *p); /* its exit code if it has ended, reaping it, or -1 if it's still running; never waits */
 bool sl_process_write(SlProcess *p, const SlString *data); /* false if it's stopped reading */
 void sl_process_close_input(SlProcess *p);

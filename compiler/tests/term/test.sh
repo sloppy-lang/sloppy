@@ -155,10 +155,12 @@ check "the size, and after a resize" said size "exit 0"
 printf '\n' | "$keys" size >"$work/piped.out" 2>&1
 check "no terminal, no size" has "$work/piped.out" '^size 0 0$'
 
-# `log` colors its levels on a terminal, and only there.
 build/sloppy build --sanitize -o "$work/background" tests/term/background.slop || exit 1
 on_pty background "wait done" "$work/background"
 check "a child in a group of its own that reads the terminal gets an error and ends" wrote background "read gave 1, settings read, and it exited with 0"
+check "and one that changes the terminal's settings is stopped, and they stay" wrote background "changing the terminal stopped it: true, and the settings are as they were: true"
+
+# `log` colors its levels on a terminal, and only there.
 
 build/sloppy build --release -o "$work/logs" tests/term/logs.slop || exit 1
 on_pty logs "wait broken" "$work/logs"

@@ -39,6 +39,7 @@ extern "sl_process.h" checked {
   fn sl_process_read_from(p: Proc): int
   fn sl_process_pid(p: Proc): int
   fn sl_process_ended(p: Proc): int
+  fn sl_process_stopped(p: Proc): bool
   fn sl_process_send(p: Proc, signal: int)
   fn sl_process_write(p: Proc, data: string): bool
   fn sl_process_close_input(p: Proc)
@@ -161,10 +162,13 @@ pub type Piece = { stream: Stream, bytes: Bytes }
 // With `group: true` it leads a process group of its own, and what it starts is in that group. Then `terminate`, `kill` and `signal` reach all of them, what's
 // left in the group is killed when the `Child` is dropped, and Ctrl-C on a terminal reaches none of them. A guard waits in the group, and when this program has
 // gone, however it went, SIGKILL included, it sends the group SIGTERM and a second later SIGKILL. The guard is `sh`, started without copying this program, so
-// asking for a group costs a small process for as long as the `Child` is kept. Where there's no `/bin/sh`, as in an empty container, there's no guard.
+// asking for a group costs a small process for as long as the `Child` is kept. Its second is `sleep`, found on this program's `PATH` or in /usr/bin or /bin,
+// and without one SIGKILL comes at once. Where there's no `/bin/sh`, as in an empty container, there's no guard: the group is reached as with one until the
+// child has been waited for, and only a program that dies leaves what's in the group running.
 //
-// In a group of its own the child is in the background on this program's terminal, so reading from the terminal fails for it, with an error it can say,
-// where it would otherwise stop and wait for good: `sudo`, `ssh` and `git` asking for a password fail at once.
+// In a group of its own the child is in the background on this program's terminal, so reading from the terminal fails for it, with an error it can say:
+// `sudo`, `ssh` and `git` asking for a password fail at once. A program that undoes that, as an interactive shell does, is stopped instead, and waits until
+// it's sent `.Cont`, which `stopped` tells. Nothing in the group can change the terminal's settings: that stops it too.
 pub fn start(command: List<string>, cwd: string? = None, env: Map<string, string>? = None, stderr: Stderr = .Theirs, group: bool = false): Result<Child, Error> {
   let proc = try started(command, cwd, env, PIPED, PIPED, if stderr is .Piped { PIPED } else { THEIRS }, group: group, merged: stderr is .Merged)
   if group { sl_process_guard(proc) }
@@ -177,6 +181,12 @@ pub fn Child.pid(self): int {
   return sl_process_pid(self.proc)
 }
 
+// Whether it's stopped now, as by `signal(.Stop)` or by reading the terminal from a group of its own, without waiting. That it has gone on with `.Cont` can
+// be told a moment after it has. Only the child itself is looked at, not what it started.
+pub fn Child.stopped(self): bool {
+  return sl_process_stopped(self.proc)
+}
+
 // Its exit code if it has ended, or `None` if it's still running, without waiting. Then `wait` gives the same code at once. A child can end while something it
 // started still holds its output open, so its output ending isn't how to tell.
 pub fn Child.ended(self): int? {
@@ -184,8 +194,8 @@ pub fn Child.ended(self): int? {
   return if code < 0 { None } else { Some(code) }
 }
 
-// The next line of that output without its `\n`, or `None` at the end. A child started with `stderr: .Piped` that fills its stderr while only its stdout is
-// read waits for good, and so does this: `readEither` reads both.
+// The next line of that output without its `\n`, or `None` at the end. A read that's cancelled, as by a time limit, leaves what it had of the line for the
+// next. A child started with `stderr: .Piped` that fills its stderr while only its stdout is read waits for good, and so does this: `readEither` reads both.
 pub fn Child.readLine(self, stream: Stream = .Stdout): string? {
   return sl_process_read_line(self.proc, stream.index())
 }
@@ -224,8 +234,8 @@ pub fn Child.wait(self): int {
 
 // Each of these reaches the child alone, or with `group: true`, everything in its group, the guard too. The guard ignores SIGTERM, SIGINT, SIGHUP, SIGUSR1
 // and SIGUSR2, so `terminate` and those leave it. `kill` and `signal(.Kill)` end it, after which nothing stops the group if this program goes, though they've
-// ended the group too. `signal(.Stop)` stops it with the rest, and it can't act until `.Cont`. Once the child has been waited for, these reach what's left in
-// its group, and without a group, nothing.
+// ended the group too. `signal(.Stop)` stops it with the rest, and it can't act until `.Cont`. A stopped process acts on SIGTERM only once it's sent `.Cont`.
+// Once the child has been waited for, these reach what's left in its group while its guard is there, and otherwise nothing.
 pub fn Child.terminate(self) { // asks it to stop with SIGTERM, so it can tidy up
   sl_process_signal(self.proc, hard: false)
 }
