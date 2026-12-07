@@ -1,0 +1,10 @@
+// `StopSignal` is under `program`, as `fs.Info` is under `fs`: it's written `program.StopSignal`, after `import std/program`, and there's no `StopSignal`
+// without one.
+fn number(s: program.StopSignal): int { return s.number() } // error: It's in `program`, which this file doesn't import. Write `import std/program` at the top.
+
+fn bare(s: StopSignal): int { return 0 } // error: there's no type called `StopSignal`
+
+fn main() {
+  let _ = number
+  let _ = bare
+}

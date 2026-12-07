@@ -1,0 +1,15 @@
+// With `import std/program`, the program's own `StopSignal` and `program.StopSignal` are two types, each with what's on it.
+import std/program
+
+type StopSignal = | Soft | Hard | Int
+
+fn StopSignal.number(self): int { return match self { .Soft => 1, .Hard => 2, .Int => 3 } }
+
+fn main() {
+  let own: StopSignal = .Int
+  let theirs: program.StopSignal = .Int
+  print("${own.number()} ${theirs.number()} ${program.StopSignal.Term.number()}")
+  print("${program.stopSignal().isSome()}")
+}
+// expect: 3 2 15
+// expect: false

@@ -2618,13 +2618,13 @@ fn program.$waitForStop(nanos: int): bool // with no limit if negative
 fn program.stop() // the same as being sent a signal, for when the program decides it's done; in a `test`, only until that test ends
 // Which signal asked it to stop, the first if there were two, or `None` if none has, as after `stop()`. A program that ends as the signal would have exits
 // with 128 plus its `number()`, as a shell's do.
-fn program.stopSignal(): StopSignal? {
+fn program.stopSignal(): program.StopSignal? {
   return match program.__stopSignal() { 2 => Some(.Int), 15 => Some(.Term), _ => None }
 }
 fn program.__stopSignal(): int // the signal's number, or 0
 // A signal that asks a program to stop: SIGINT, as Ctrl-C sends, or SIGTERM, as `kill` and a service manager do.
-type StopSignal = | Int | Term
-fn StopSignal.number(self): int { return if self is .Int { 2 } else { 15 } } // as the system numbers it, the same on Linux and macOS
+type program.StopSignal = | Int | Term
+fn program.StopSignal.number(self): int { return if self is .Int { 2 } else { 15 } } // as the system numbers it, the same on Linux and macOS
 
 // One changing value that a handler or spawned task can capture, so it's how they share state: `let seen = Atom.new(Set.empty<string>())`, `seen.update(s => s.add(url))`.
 // Its value is immutable and only ever replaced whole, so it can't hold a `MutMap` or anything else mutable. `update`'s function can't give way, which makes it atomic: if it

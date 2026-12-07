@@ -1,0 +1,10 @@
+// `StopSignal` is under `program`, as `fs.Info` is under `fs`, so a program's own type of that name is its own, whether or not it imports `std/program`.
+type StopSignal = | Soft | Hard
+
+fn StopSignal.number(self): int { return if self is .Soft { 1 } else { 2 } }
+
+fn main() {
+  let s: StopSignal = .Hard
+  print("${s.number()} ${s}")
+}
+// expect: 2 Hard
