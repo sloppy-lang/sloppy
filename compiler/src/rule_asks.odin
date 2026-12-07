@@ -27,7 +27,7 @@ RULES_DIR_VARIABLE :: "SLOPPY_RULES_DIR"
 
 Rule_Answer :: struct {
 	answered: bool,
-	text:     string, // what `__ruleSaid` gave, or what the program said as it ended without answering
+	text:     string, // what `$ruleSaid` gave, or what the program said as it ended without answering
 	slow:     bool, // it was still going when its time was up, rather than ended
 }
 
@@ -196,7 +196,7 @@ run_pending_rules :: proc(file: ^Source_File) {
 	// was given is written in the call, so that's an error at the call, as a rule's panic is.
 	for ask, i in loops {
 		answer := answers[len(pending) + i]
-		// The prelude's `__source` panics with these words for an item it can't write, which is the build's limit and not the program's panic.
+		// The prelude's `$source` panics with these words for an item it can't write, which is the build's limit and not the program's panic.
 		if !answer.answered && !answer.slow && !strings.contains(answer.text, "can't be written out as source") {
 			over := ask.use.f.pkg.file.text[ask.loop.from:ask.loop.to]
 			report(ask.use.file, ask.use.e.pos, ask.use.e.end, fmt.tprintf("`%s` panicked while the build evaluated the `inline for` in `%s` for this call: %s", over, ask.use.f.name, said_shortly(answer.text)), "The build evaluates it from what the call writes out, so the program would panic here too.")
@@ -358,7 +358,7 @@ rules_answered :: proc(path, c_source: string, requests: []string) -> (answers: 
 	return nil, false, !CAN_START_PROGRAMS
 }
 
-// What `__ruleSaid` and `machine_text` escaped to keep on one line, back as it was.
+// What `$ruleSaid` and `machine_text` escaped to keep on one line, back as it was.
 @(private = "file")
 runner_text :: proc(text: string) -> string {
 	b := strings.builder_make()

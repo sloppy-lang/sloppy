@@ -8,7 +8,7 @@ import "core:unicode"
 import "core:unicode/utf8"
 
 // A record, a union or a type of one value has one obvious way to be taken apart and rebuilt, so that's written out here as Sloppy, the way a
-// person would. Each type gets `__marshal` and `__unmarshal`, checked like any other function, so a rule or a user's `of` runs because the code
+// person would. Each type gets `$marshal` and `$unmarshal`, checked like any other function, so a rule or a user's `of` runs because the code
 // calls it. A record's and a union's plain writers and readers, and the tree they're written as, are templates in the prelude, which the code
 // generator goes to directly: what's left here for them is a format's writer and reader, and a view's and a change's readers. A type gets them whether or not it says `: Marshal`, since being on the wire is automatic, like equality: where a value is written or
 // read, the checker says whether what it's made of can be. A type that says so, and a type of one primitive, gets them here; the rest get them the
@@ -448,7 +448,7 @@ write_arm :: proc(b: ^strings.Builder, method: string, p: ^Pattern, value: strin
 marshal_source :: proc(file: ^Source_File, ast: ^File_AST, d: ^Type_Decl) -> string {
 	says := says_marshal(d)
 	if says == nil {
-		// A view or a change gets its own here too, since what's made for another can call its methods by name (`__into`).
+		// A view or a change gets its own here too, since what's made for another can call its methods by name (`$into`).
 		if d.derived != nil && d.kind == .Record && on_the_wire_unasked(d) do return record_source(file, d)
 		is_plain_new_type := d.kind == .Distinct && !d.is_opaque && d.target != nil && is_primitive_name(d.target)
 		return is_plain_new_type ? new_type_source(file, ast, d) : ""
@@ -655,7 +655,7 @@ write_literal :: proc(b: ^strings.Builder, target: string, fields: []Field_Decl)
 }
 
 // Which of a type's two JSON writers and readers is being written: the one with keys built in, used by `json.encode` and `json.decode`, or the one a `json.Format` uses,
-// which asks the `__JsonOut` or `__JsonIn` how to spell each key. Both are generated for every type, and only what a program reaches gets as far as C, so a program that
+// which asks the `$JsonOut` or `$JsonIn` how to spell each key. Both are generated for every type, and only what a program reaches gets as far as C, so a program that
 // never uses a format has none of the second.
 @(private = "file")
 spelled_pass: bool
@@ -719,11 +719,11 @@ variant_spellings :: proc(fields: []string) -> string {
 	return strings.to_string(b)
 }
 
-// What each `format.Casing` is called in a message, by the number `Casing.__number` gives it.
+// What each `format.Casing` is called in a message, by the number `Casing.$number` gives it.
 @(private = "file")
 CASINGS := [5]string{"as written", "snake_case", "kebab-case", "PascalCase", "camelCase"}
 
-// `__spell` in the prelude, which says why, for the keys a writer has built in. tests/run/json_format.slop holds the two to the same answers.
+// `$spell` in the prelude, which says why, for the keys a writer has built in. tests/run/json_format.slop holds the two to the same answers.
 spell :: proc(name: string, casing: int) -> string {
 	if casing == 0 || !key_is_name(name) do return name
 	if casing == 1 do return respell(name, '_')
@@ -741,7 +741,7 @@ spell :: proc(name: string, casing: int) -> string {
 	return strings.to_string(b)
 }
 
-// `__respell` in the prelude, for snake_case and kebab-case.
+// `$respell` in the prelude, for snake_case and kebab-case.
 respell :: proc(name: string, separator: byte) -> string {
 	if !key_is_name(name) do return name
 	runes := utf8.string_to_runes(name, context.temp_allocator)
@@ -761,7 +761,7 @@ respell :: proc(name: string, separator: byte) -> string {
 	return strings.to_string(b)
 }
 
-// A format's writer's fields, each key in all five spellings, and the tag as the `__JsonOut` has it. A variant's fields go with its tag, so a field the format would spell as its tag is refused.
+// A format's writer's fields, each key in all five spellings, and the tag as the `$JsonOut` has it. A variant's fields go with its tag, so a field the format would spell as its tag is refused.
 @(private = "file")
 write_spelled_entries :: proc(b: ^strings.Builder, tag: string, fields: []string, values: []string) {
 	pending := "{"
@@ -812,7 +812,7 @@ key_of :: proc(f: Field_Decl) -> string {
 	return f.wire != "" ? f.wire : f.name
 }
 
-// Whether a key could be a field's name: letters of any script, digits and `_`, as `__spellable` has it. One that couldn't, as `user-id`, is a view's own, and a
+// Whether a key could be a field's name: letters of any script, digits and `_`, as `$spellable` has it. One that couldn't, as `user-id`, is a view's own, and a
 // format leaves it as it's written: respelling is of names.
 key_is_name :: proc(key: string) -> bool {
 	if key == "" do return false
@@ -838,9 +838,9 @@ write_read_header :: proc(b: ^strings.Builder, d: ^Type_Decl) {
 	fmt.sbprintf(b, "fn %s.%s($r: $JsonIn): %s? {{\n", d.name, reader_name(), self_source(d))
 }
 
-// Reads one object's fields, in any order, into `__v0` and on; `__jsonInObject` has already been called. Anything wrong just gives up. A key that appears twice makes the
-// object invalid, which `__seen` and `__jsonInNote` watch for, or past 60 fields, more than there are bits for, whether the field was read already. This is a
-// format's, and the prelude's `__readJsonFields` is the plain one.
+// Reads one object's fields, in any order, into `$v0` and on; `$jsonInObject` has already been called. Anything wrong just gives up. A key that appears twice makes the
+// object invalid, which `$seen` and `$jsonInNote` watch for, or past 60 fields, more than there are bits for, whether the field was read already. This is a
+// format's, and the prelude's `$readJsonFields` is the plain one.
 @(private = "file")
 write_read_fields :: proc(b: ^strings.Builder, fields: []Read_Field, mark := "") { // `mark` is where what's already been noted about this object starts, if something has
 	bits := len(fields) <= 60
@@ -876,7 +876,7 @@ record_source :: proc(file: ^Source_File, d: ^Type_Decl) -> string {
 		append(&names, key_of(f))
 		append(&values, fmt.tprintf("self.%s", f.name))
 	}
-	// A change is JSON Merge Patch: a kept field is left out, which the prelude's `__marshalChanges` does. It's written from that tree and
+	// A change is JSON Merge Patch: a kept field is left out, which the prelude's `$marshalChanges` does. It's written from that tree and
 	// read into one, since the readers that go straight from text know nothing of leaving a field out. What it's read from can't name a
 	// field of the changed type that the change doesn't list, since the sender expected that to change.
 	changes := d.derived != nil && d.derived.changes
@@ -893,14 +893,14 @@ record_source :: proc(file: ^Source_File, d: ^Type_Decl) -> string {
 		strings.write_string(&b, ")\n}\n")
 		return strings.to_string(b)
 	}
-	// The tree is the prelude's `__marshalRecord`, which the code generator calls directly; this is what an interface's table holds.
+	// The tree is the prelude's `$marshalRecord`, which the code generator calls directly; this is what an interface's table holds.
 	fmt.sbprintf(&b, "fn %s.$marshal(self): $Wire {{\nreturn $marshalRecord(self)\n}}\n", d.name)
 	view := d.derived != nil && !d.derived.changes
 	for spelled in ([]bool{false, true}) {
 		spelled_pass = spelled
 		defer spelled_pass = false
-		clash := spelled ? spelling_clash(d) : ""
-		// The plain writer is the prelude's `__writeJsonRecord`, made for each record that's written. A format's writer is still made here.
+		if spelled && write_clash(&b, d) do continue
+		// The plain writer is the prelude's `$writeJsonRecord`, made for each record that's written. A format's writer is still made here.
 		if spelled {
 			fmt.sbprintf(&b, "fn %s.%s(self, $o: $JsonOut) {{\n", d.name, writer_name())
 			write_clash_guard(&b, d, clash)
@@ -915,7 +915,7 @@ record_source :: proc(file: ^Source_File, d: ^Type_Decl) -> string {
 			write_view_reader(&b, file, d)
 			continue
 		}
-		// The plain reader is the prelude's `__readJsonRecord`, made for each record that's read. A format's reader is still made here.
+		// The plain reader is the prelude's `$readJsonRecord`, made for each record that's read. A format's reader is still made here.
 		if !spelled do continue
 
 		write_read_header(&b, d)
@@ -928,20 +928,20 @@ record_source :: proc(file: ^Source_File, d: ^Type_Decl) -> string {
 		strings.write_string(&b, "return Some($made)\n}\n")
 	}
 
-	// The tree reader is the prelude's `__unmarshalRecord`, made for each record that's read.
+	// The tree reader is the prelude's `$unmarshalRecord`, made for each record that's read.
 	if view do write_view_tree_reader(&b, file, d)
 	return strings.to_string(b)
 }
 
 // A view is read back into what it's of: its fields are read, what its methods gave is ignored, what it's of is made from them and checked
 // against its rule, and the view is made from that again, so a client can send back what it was given. Each reader has a twin that stops at
-// what it's of, as `__into` does for a view already made, and `Marshal<View>` on what it's of reads with those. A view that leaves out a field
+// what it's of, as `$into` does for a view already made, and `Marshal<View>` on what it's of reads with those. A view that leaves out a field
 // of what it's of can only be written and has no readers; the checker says so where one would be read.
 @(private = "file")
 View_Read :: struct {
 	fields: []Field_Decl, // what's read: the view's fields that aren't what a method gave
 	of:     string, // what it's of, as it's written here, with what a generic one is given
-	made:   string, // that, as a literal made from `__v0` and on
+	made:   string, // that, as a literal made from `$v0` and on
 }
 
 @(private = "file")
@@ -1024,16 +1024,15 @@ union_source :: proc(file: ^Source_File, d: ^Type_Decl) -> string {
 	for v in d.variants do only_names = only_names && len(v.fields) == 0 && len(v.payload) == 0
 	b := strings.builder_make(context.temp_allocator)
 
-	// The tree is the prelude's `__marshalNames` or `__marshalUnion`, as with a record's.
+	// The tree is the prelude's `$marshalNames` or `$marshalUnion`, as with a record's.
 	fmt.sbprintf(&b, "fn %s.$marshal(self): $Wire {{\nreturn %s(self)\n}}\n", d.name, only_names ? "$marshalNames" : "$marshalUnion")
 
 	// A union of names has no keys, so a format writes and reads it with the plain ones, which the code generator falls back to.
 	for spelled in ([]bool{false, true}) {
 		spelled_pass = spelled
 		defer spelled_pass = false
-		if spelled && only_names && write_keyless(&b, d) do continue
-		clash := spelled ? spelling_clash(d) : ""
-		// The plain writer is the prelude's `__writeJsonNames` or `__writeJsonUnion`, made for each union that's written. A format's writer is still made here.
+		if spelled && (only_names && write_keyless(&b, d) || write_clash(&b, d)) do continue
+		// The plain writer is the prelude's `$writeJsonNames` or `$writeJsonUnion`, made for each union that's written. A format's writer is still made here.
 		if spelled {
 			fmt.sbprintf(&b, "fn %s.%s(self, $o: $JsonOut) {{\n", d.name, writer_name())
 			write_clash_guard(&b, d, clash)
@@ -1064,7 +1063,7 @@ union_source :: proc(file: ^Source_File, d: ^Type_Decl) -> string {
 			}
 			strings.write_string(&b, "}\n}\n")
 		}
-		// The plain reader is the prelude's `__readJsonNames` or `__readJsonUnion`, made for each union that's read. A format's reader is
+		// The plain reader is the prelude's `$readJsonNames` or `$readJsonUnion`, made for each union that's read. A format's reader is
 		// still made here.
 		if !spelled do continue
 		if clash != "" {
@@ -1107,7 +1106,7 @@ union_source :: proc(file: ^Source_File, d: ^Type_Decl) -> string {
 		}
 	}
 
-	// The tree reader is the prelude's `__unmarshalNames` or `__unmarshalUnion`, made for each union that's read.
+	// The tree reader is the prelude's `$unmarshalNames` or `$unmarshalUnion`, made for each union that's read.
 	return strings.to_string(b)
 }
 
@@ -1247,7 +1246,7 @@ custom_source :: proc(file: ^Source_File, ast: ^File_AST, d: ^Type_Decl, wire: ^
 }
 
 // A tuple is a list of exactly its length on the wire, as `[1, "a"]`. There's one tuple type per length and no way to write a function for all of them, so the prelude's
-// `__marshal__Tuple2` and the rest are written out here, the same seven for each length. They go after everything else in the prelude, so nothing before them is renumbered.
+// `$marshal$Tuple2` and the rest are written out here, the same seven for each length. They go after everything else in the prelude, so nothing before them is renumbered.
 tuple_marshal_source :: proc() -> string {
 	b := strings.builder_make(context.temp_allocator)
 	for size in 2 ..= MAX_TUPLE {

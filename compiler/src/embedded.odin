@@ -9,11 +9,11 @@ import "core:slice"
 import "core:strings"
 
 // `let page = build.files("web/dist")`: every file under a directory, in the program itself. The directory is read here, before the package
-// is checked, and the call is given what it's made of, as `Call.made`: a list of the files, each `__embed("/the/whole/path", "<hash>")`, as
-// `build.__files([build.File { name: "index.html", bytes: __embed(...), tag: "\"<hash>\"" }, ...])`, written where the call is. The checker
+// is checked, and the call is given what it's made of, as `Call.made`: a list of the files, each `$embed("/the/whole/path", "<hash>")`, as
+// `build.$files([build.File { name: "index.html", bytes: $embed(...), tag: "\"<hash>\"" }, ...])`, written where the call is. The checker
 // checks that, and the code generator makes it in place of the call, which stays as it's written for the editor to find its names in.
 //
-// The code generator makes each `__embed` an immortal `Bytes` defined in a C file of its own, whose bytes are C23's `#embed` of the file (see
+// The code generator makes each `$embed` an immortal `Bytes` defined in a C file of its own, whose bytes are C23's `#embed` of the file (see
 // `embeds_c_text`). So a few MB cost clang about as much as reading them, where escaped literals would be a parse of four times as much text, and
 // the program's start nothing. The hash is of the file's bytes: what's defined is named by it, so the same file twice is in the program once, and
 // that C file's text, which its object is kept by, changes when a file does. `--watch` is told about every file under the directory.

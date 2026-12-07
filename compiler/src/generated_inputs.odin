@@ -250,7 +250,7 @@ no_bounds :: proc() -> Rule_Bounds {
 	return {min(i64), max(i64), 0, max(i64), math.inf_f64(-1), math.inf_f64(1), false, false}
 }
 
-// The bounds as the prelude's `__ruleBound` gives them, by number: `least`, `most`, `shortest`, `longest`, the bits of `low` and `high`, and whether
+// The bounds as the prelude's `$ruleBound` gives them, by number: `least`, `most`, `shortest`, `longest`, the bits of `low` and `high`, and whether
 // each of those is open, as 1.
 rule_bound_words :: proc(b: Rule_Bounds) -> [8]i64 {
 	return {b.least, b.most, b.shortest, b.longest, transmute(i64)b.low, transmute(i64)b.high, b.low_open ? 1 : 0, b.high_open ? 1 : 0}

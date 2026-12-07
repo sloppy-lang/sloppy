@@ -1814,8 +1814,8 @@ an_inline_for_is_its_fields_written_out :: proc(t: ^testing.T) {
 	testing.expectf(t, strings.contains(made, "->f_x;") && !strings.contains(made, "sl_alloc") && !strings.contains(made, "List"), "each field should be read where it is, with nothing made to loop over:\n%s", made)
 }
 
-// A `Marshal` record's JSON writer is the prelude's `__writeJsonRecord`. What it makes for a record is what the compiler used to write for
-// it, as `lineJson` does by hand: a `__jsonRaw` and a `__writeJson` for each field, read where it is, with the `if i == 0` that picks each
+// A `Marshal` record's JSON writer is the prelude's `$writeJsonRecord`. What it makes for a record is what the compiler used to write for
+// it, as `lineJson` does by hand: a `$jsonRaw` and a `$writeJson` for each field, read where it is, with the `if i == 0` that picks each
 // key's text decided before it runs, and nothing made to loop over. A record with no fields gets one too, which writes `{}` at once.
 @(test)
 a_records_json_writer_is_its_fields_written_out :: proc(t: ^testing.T) {
@@ -1847,10 +1847,10 @@ a_records_json_writer_is_its_fields_written_out :: proc(t: ^testing.T) {
 	testing.expectf(t, strings.count(empty, "___jsonRaw_lent(") == 1 && !strings.contains(empty, "if ("), "a record with no fields should write `{}` at once:\n%s", empty)
 }
 
-// A `Marshal` union's JSON writer is the prelude's `__writeJsonUnion`, which asks which variant the value is and hands it to
-// `__writeJsonVariant`, made for that variant. What that makes for `Kind.Box` is what the compiler used to write in that arm of its
+// A `Marshal` union's JSON writer is the prelude's `$writeJsonUnion`, which asks which variant the value is and hands it to
+// `$writeJsonVariant`, made for that variant. What that makes for `Kind.Box` is what the compiler used to write in that arm of its
 // `match`, as `boxJson` does by hand. The union's own writer is a tag test for each variant, with nothing made to hold the answer and no
-// reference taken to it. `__writeJsonNames` is a test and a `__jsonRaw` for each.
+// reference taken to it. `$writeJsonNames` is a test and a `$jsonRaw` for each.
 @(test)
 a_unions_json_writer_is_its_variants_written_out :: proc(t: ^testing.T) {
 	code, c := sloppy_in(".", "emit-c", TESTS_DIR + "/run/json_union_writer.slop")
@@ -1883,7 +1883,7 @@ a_unions_json_writer_is_its_variants_written_out :: proc(t: ^testing.T) {
 	testing.expectf(t, len(names) == 1 && strings.count(names[0], "->tag == ") == 2 && strings.count(names[0], "___jsonRaw_lent(") == 2 && !strings.contains(names[0], "sl_retain"), "a union of names should be a test and a `__jsonRaw` for each:\n%v", names)
 }
 
-// A record's readers are the prelude's `__readJsonRecord` and `__unmarshalRecord`, made for it only where it's read, so a program that only
+// A record's readers are the prelude's `$readJsonRecord` and `$unmarshalRecord`, made for it only where it's read, so a program that only
 // writes it has neither. Straight from text, each key is asked about once for each field, the record is the one thing made, and its rule is
 // asked by a call that only reads it.
 @(test)

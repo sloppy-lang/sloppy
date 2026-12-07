@@ -461,7 +461,7 @@ member_as_written :: proc(file: ^Source_File, ast: ^File_AST, target: Derived_Ta
 		}
 		return default_member(file, ast, target, name)
 	}
-	// A library's own field or method, as a response's `__file`, isn't there for a program to list: see `library_own_field`.
+	// A library's own field or method, as a problem's `$at`, isn't there for a program to list: see `library_own_field`.
 	if library_own_field(target.info, name) do return {}
 	for f in target.info.fields {
 		if f.name == name do return Member{found = true, text = pinned(f.type), type = f.type}
@@ -844,7 +844,7 @@ lower_changes :: proc(file: ^Source_File, ast: ^File_AST, d: ^Type_Decl, target:
 		fmt.sbprintf(b, "], %s, %s))\n}}\n", quoted(code), quoted(message))
 	}
 
-	// What it makes is `__applyTo`, `__setFields` and `__then`, which other generated code calls, and the names a program calls go to those unless the
+	// What it makes is `$applyTo`, `$setFields` and `$then`, which other generated code calls, and the names a program calls go to those unless the
 	// change has its own by that name.
 	forward :: proc(b: ^strings.Builder, ast: ^File_AST, d: ^Type_Decl, visible, name, params, args, ret: string) {
 		if has_own(ast, d, name) do return
@@ -975,7 +975,7 @@ lower_changes :: proc(file: ^Source_File, ast: ^File_AST, d: ^Type_Decl, target:
 	parse_generated(file, strings.to_string(b), d.pos, d.end, ast)
 }
 
-// `type Status(code: int, title: string) = | Ok(200, "OK") | ...`: `status.code` calls `__value_code`, a `match` over the variants, which C
+// `type Status(code: int, title: string) = | Ok(200, "OK") | ...`: `status.code` calls `$value_code`, a `match` over the variants, which C
 // makes a table of. A value is written out with its variant, so it's a literal, which is also what lets `v.code` in an `inline for` over the
 // variants be that literal itself.
 @(private = "file")

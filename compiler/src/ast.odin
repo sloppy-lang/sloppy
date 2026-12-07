@@ -195,7 +195,7 @@ Fn_Decl :: struct {
 	is_component: bool,
 	is_generated: bool, // the compiler wrote it, as a type's `of`: errors about what it mentions are reported at the type, not in it
 	holds_one:    bool, // the rule of a type of one value, whose `self` is what it holds
-	rule_of:      ^Type_Decl, // the type this is the rule of, as `__where_T`, or as `__why_T`, which gives what the rule gives
+	rule_of:      ^Type_Decl, // the type this is the rule of, as `$where_T`, or as `$why_T`, which gives what the rule gives
 	written_at:   ^Pos, // for what's generated from a query: where the query is, since its own positions are in text nobody can see
 	returns_value: bool, // it says `return x`, so what it returns depends on what's in it
 	previous_calls: []^Expr, // its `previous(...)` calls; a library's `with` makes `previous` the function this one replaced. See keep_last_of_each

@@ -66,7 +66,7 @@ embed_way :: proc(cc: C_Compiler) -> Embed_Way {
 	return tried
 }
 
-// The C that defines what `__embed`s a program has, by name, from their paths: empty if it has none.
+// The C that defines what `$embed`s a program has, by name, from their paths: empty if it has none.
 embeds_c_text :: proc(embeds: map[string]string, way: Embed_Way) -> string {
 	if len(embeds) == 0 do return ""
 	names := make([dynamic]string, context.temp_allocator)
