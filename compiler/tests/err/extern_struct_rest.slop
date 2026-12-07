@@ -13,6 +13,9 @@ extern "shapes.h" {
 }
 
 type Held = { name: string, config: Config }
+type Shape = | Sized(Config) | Named { name: string } | Empty
+type Framed = | Still { image: Image } | None
+type Box<T> = { held: T }
 
 fn main() {
   let a = shape_config()
@@ -22,6 +25,15 @@ fn main() {
   print("${shape_image() == shape_image()}") // error: `Image` keeps the rest of C's struct, which `==` can't see, so two can't be compared
   print("${Some(a) == None}") // error: `Config?` holds a `Config`, which keeps the rest of C's struct, which `==` can't see, so two can't be compared
   print("${Held { name: "a", config: a } == Held { name: "a", config: b }}") // error: `Held` holds a `Config`, which keeps the rest of C's struct, which `==` can't see, so two can't be compared
+  // Through a union's variants, positional and named, and through what a generic type is of, a list among them.
+  let shape: Shape = Shape.Sized(a)
+  let framed: Framed = Framed.Still { image: shape_image() }
+  print("${shape == Shape.Empty} ${framed != Framed.None}") // error: `Shape` holds a `Config`, which keeps the rest of C's struct, which `==` can't see, so two can't be compared // error: `Framed` holds a `Image`, which keeps the rest of C's struct, which `!=` can't see, so two can't be compared
+  print("${Shape.Sized(a) == Shape.Empty}") // error: `Shape.Sized` holds a `Config`, which keeps the rest of C's struct, which `==` can't see, so two can't be compared
+  print("${Framed.Still { image: shape_image() } != Framed.None}") // error: `Framed.Still` holds a `Image`, which keeps the rest of C's struct, which `!=` can't see, so two can't be compared
+  print("${Box { held: a } == Box { held: b }}") // error: `Box<Config>` holds a `Config`, which keeps the rest of C's struct, which `==` can't see, so two can't be compared
+  print("${[a] == [b]}") // error: `List<Config>` holds a `Config`, which keeps the rest of C's struct, which `==` can't see, so two can't be compared
+  print("${Box { held: 1 } == Box { held: 2 }}")
   // One that names all it has is compared like any record.
   print("${Plain { x: 1.0, y: 2.0 } == Plain { x: 1.0, y: 2.0 }}")
   let byConfig = Map.empty<Config, int>() // error: a `Map`'s keys can't be `Config`, as it keeps the rest of C's struct, which has no equality to hash

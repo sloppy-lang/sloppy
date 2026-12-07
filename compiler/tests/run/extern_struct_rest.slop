@@ -1,6 +1,8 @@
 // `..` in a struct of an `extern` block keeps the rest of C's struct in the record: the fields it names are read and set, and what it doesn't
 // name comes back as C left it and goes in as it came. By value, returned, behind a pointer, as an `out` and an `inout`, in another struct's
 // field, and on the pool. The block is `checked`.
+import std/collections { MutSet }
+
 extern "support/extern_rest.h" checked {
   // All of it is the library's, so nothing is named.
   type Config = struct "rest_config" { .. }
@@ -25,6 +27,18 @@ extern "support/extern_rest.h" checked {
 }
 
 type Held = { name: string, config: Config }
+
+type Box<T> = { held: T }
+type Sized = | Of(Config) | Unknown
+
+// How many of a list are different, by what a set of them holds.
+fn different<T>(items: List<T>): int {
+  let seen: MutSet<T> = MutSet.empty()
+  for item in items { seen.add(item) }
+  return seen.length
+}
+
+fn same<T>(a: T, b: T): bool { return a == b }
 
 fn size(c: Config): string {
   return "${rest_config_width(c)} by ${rest_config_height(c)}"
@@ -74,6 +88,12 @@ fn main() {
   // A list can't tell two apart by what C keeps, so one is only ever the same as itself.
   let configs = [set, empty]
   print("${configs.contains(set)} ${configs.contains(Config {})}") // expect: true false
+
+  // In a generic function, where the checker can't see what's compared or hashed, one is the same as itself and nothing else: in a
+  // set, in a record of a generic type, and in a union.
+  let twin = rest_config_make(640, 480)
+  print("${different([set, twin, set, set, twin])} ${different([Box { held: set }, Box { held: set }, Box { held: twin }])}") // expect: 2 2
+  print("${same(Sized.Of(set), Sized.Of(set))} ${same(Sized.Of(set), Sized.Of(twin))} ${same(Sized.Unknown, Sized.Unknown)}") // expect: true false true
 
   // On the pool, C's struct is on this task's stack while another task runs.
   scope s {
