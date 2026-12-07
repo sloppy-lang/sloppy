@@ -1,0 +1,262 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Held",
+    "version": "1.0.0"
+  },
+  "paths": {
+    "/held/{which}": {
+      "get": {
+        "operationId": "held",
+        "parameters": [
+          {
+            "name": "which",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestProblem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/mixed/{which}": {
+      "get": {
+        "operationId": "mixed",
+        "parameters": [
+          {
+            "name": "which",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "missing",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MissingProblem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalProblem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "InternalProblem": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ProblemDetails"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "const": 500
+              },
+              "code": {
+                "const": "internal"
+              }
+            },
+            "required": [
+              "status",
+              "code"
+            ]
+          }
+        ],
+        "description": "What failed isn't something a client is told about."
+      },
+      "InvalidRequestProblem": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ProblemDetails"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "const": 400
+              },
+              "code": {
+                "const": "invalid_request"
+              },
+              "problems": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/RequestProblem"
+                }
+              }
+            },
+            "required": [
+              "status",
+              "code",
+              "problems"
+            ]
+          }
+        ],
+        "description": "Every problem found with the request, all at once."
+      },
+      "MissingProblem": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ProblemDetails"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "const": 404
+              },
+              "code": {
+                "const": "missing"
+              },
+              "what": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "status",
+              "code",
+              "what"
+            ]
+          }
+        ]
+      },
+      "ProblemDetails": {
+        "type": "object",
+        "description": "RFC 9457. `type` is always `about:blank`, as `status` says what happened, and `code` is what a client can act on.",
+        "properties": {
+          "type": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          },
+          "code": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "title",
+          "status",
+          "code"
+        ]
+      },
+      "RequestProblem": {
+        "type": "object",
+        "properties": {
+          "fields": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "in": {
+            "type": "string",
+            "enum": [
+              "path",
+              "query",
+              "body"
+            ],
+            "description": "Where it was found. One that a handler found has none."
+          }
+        },
+        "required": [
+          "fields",
+          "code",
+          "message"
+        ],
+        "description": "One thing wrong. `fields` says where each thing involved is: usually one, none for the request as a whole, and several for a rule about several fields, such as `from`\ncoming before `to`."
+      }
+    }
+  }
+}

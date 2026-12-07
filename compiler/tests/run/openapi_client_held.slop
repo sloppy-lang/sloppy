@@ -1,0 +1,77 @@
+// A route whose error is `http.HttpError` itself is in a document as a problem under `default`, as nothing says which types it holds. A client made
+// from that document, `openapi_client_held.json`, written with `sloppy run tests/run/openapi_client_held.slop tests/run/openapi_client_held.json`,
+// reads whatever isn't a 2xx as that problem, with the status and code the error had, after the statuses the route does document.
+import std/fetch
+import std/http
+import std/openapi
+import std/fs
+
+let api = openapi.client("openapi_client_held.json")
+
+type Which: Marshal = { which: string }
+type Missing: Marshal, http.HttpError = { what: string }
+fn Missing.status(self): http.Status { return .NotFound }
+fn Missing.code(self) { return "missing" }
+fn Missing.headers(self) { return [] }
+type Slowed: Marshal, http.HttpError = { retryAfter: int }
+fn Slowed.status(self): http.Status { return .TooManyRequests }
+fn Slowed.code(self) { return "slowed" }
+fn Slowed.headers(self) { return [("Retry-After", "${self.retryAfter}")] }
+type Hidden = { secret: string }
+
+fn held(which: string): Result<string, http.HttpError> {
+  if which == "missing" { return Err(Missing { what: "book" }) }
+  if which == "slowed" { return Err(Slowed { retryAfter: 30 }) }
+  return Ok(which)
+}
+
+// One it names, one it holds, and one a client hears nothing of.
+fn mixed(which: string): Result<string, http.HttpError | Missing | Hidden> {
+  if which == "missing" { return Err(Missing { what: "book" }) }
+  if which == "hidden" { return Err(Hidden { secret: "x" }) }
+  if which == "slowed" {
+    let held: http.HttpError = Slowed { retryAfter: 30 }
+    return Err(held)
+  }
+  return Ok(which)
+}
+
+fn routes(): http.Api<void> {
+  return http.api(collect: openapi.collector())
+    .get<Path = Which>("/held/:which", req => held(req.path.which)).about(id: "held")
+    .get<Path = Which>("/mixed/:which", req => mixed(req.path.which)).about(id: "mixed")
+}
+
+fn main(args: List<string>): Result<void> {
+  let served = routes()
+  if let path = args.first() { return fs.writeText(path, openapi.document(served, title: "Held", version: "1.0.0")) }
+  let server = http.bind("127.0.0.1", 0).expect("binding")
+  scope s {
+    s.spawn(() => served.app.serve(server))
+    let shop = api.Api { client: fetch.client(timeout: Duration.seconds(5)), base: "http://127.0.0.1:${server.port}" }
+    print(shop.held("fine") ?? "failed") // expect: fine
+    for which in ["missing", "slowed"] {
+      match shop.held(which) {
+        Err(.ProblemDetails(problem)) => print("${problem.status} ${problem.code}: ${problem.title}")
+        _ => print("it answered, or with something else")
+      }
+    }
+    // expect: 404 missing: Not Found
+    // expect: 429 slowed: Too Many Requests
+    for which in ["missing", "slowed", "hidden", "fine"] {
+      match shop.mixed(which) {
+        Ok(said) => print(said)
+        Err(.MissingProblem(problem)) => print("named: ${problem.status} ${problem.code} ${problem.what}")
+        Err(.ProblemDetails(problem)) => print("held: ${problem.status} ${problem.code}")
+        Err(.InternalProblem(problem)) => print("neither: ${problem.status} ${problem.code}")
+        _ => print("something else")
+      }
+    }
+    // expect: named: 404 missing book
+    // expect: held: 429 slowed
+    // expect: neither: 500 internal
+    // expect: fine
+    server.stop()
+  }
+  return Ok()
+}

@@ -43,7 +43,7 @@ every_name_in_the_samples_is_known :: proc(t: ^testing.T) {
 	defer virtual.arena_destroy(&arena)
 	for path in paths {
 		// A package made when a program is built is made by the compiler running itself, and this isn't the compiler.
-		if strings.has_suffix(path, "/openapi_client.slop") || strings.has_suffix(path, "/openapi_client_required.slop") || strings.has_suffix(path, "/openapi_client_answers.slop") || strings.has_suffix(path, "/csv_table.slop") || strings.has_suffix(path, "/csv_table_kinds.slop") do continue
+		if strings.has_suffix(path, "/openapi_client.slop") || strings.has_suffix(path, "/openapi_client_required.slop") || strings.has_suffix(path, "/openapi_client_answers.slop") || strings.has_suffix(path, "/openapi_client_held.slop") || strings.has_suffix(path, "/csv_table.slop") || strings.has_suffix(path, "/csv_table_kinds.slop") do continue
 		context.allocator = virtual.arena_allocator(&arena)
 		defer {
 			query_reset()

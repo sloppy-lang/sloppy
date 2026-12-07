@@ -890,6 +890,8 @@ fn Writer.failures(self, shape: Shape, into: MutList<Answer>) {
       // Anything else is a 500 with nothing of it, an `http.Answer` too, as that's what `http` sends for an `Err` that isn't an `HttpError`.
       if implementsHttpError(named) { self.httpErrors(id, named, into) } else { into.push(self.internal()) }
     }
+    // An error that's `http.HttpError` itself is whichever type the handler holds, sent with that type's own status, so it's a problem under `default`.
+    Shape.Unknown(name) => into.push(if name == "http.HttpError" { self.anyError() } else { self.internal() })
     _ => into.push(self.internal())
   }
 }
@@ -951,6 +953,13 @@ fn Writer.httpErrors(self, id: string, named: Named, into: MutList<Answer>) {
     }
     _ => add("", "", self.fieldsOf(Shape.Ref(id)), false)
   }
+}
+
+// What a route answers with for an error whose type isn't known to a document: a problem, with whatever status and code it has, and fields of its own
+// that aren't said.
+fn Writer.anyError(self): Answer {
+  self.defineOnce(PROBLEM, problemEnvelope())
+  return Answer { status: "default", doc: "An error", kind: "application/problem+json", schema: Some(ref(PROBLEM)) }
 }
 
 fn Writer.internal(self): Answer {
