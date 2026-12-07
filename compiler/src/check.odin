@@ -2756,7 +2756,7 @@ finish_started_let :: proc(b: ^Binding) {
 		error(d.value.pos, d.value.end, fmt.tprintf("`%s` would be shared by the whole program, and `%s` can change", d.name, type_name(t)), top_level_help(d.name, t))
 	case d.is_pub && d.type == nil:
 		problem := error(d.pos, d.end, fmt.tprintf("`pub let %s` needs its type written", d.name), fmt.tprintf("Write `: %s` after the name. Public signatures are written out, so a package can be checked on its own.", type_name(t)))
-		if !strings.contains(type_name(t), "_") && !strings.contains(type_name(t), "{") do fixed(problem, d.end, d.end, fmt.tprintf(": %s", type_name(t)))
+		if can_be_spelled(t) do fixed(problem, d.end, d.end, fmt.tprintf(": %s", type_name(t)))
 	}
 }
 
@@ -4940,7 +4940,7 @@ coerce :: proc(got, want: ^Type, at: ^Expr, what: string = "", may_lift := true)
 			message = fmt.tprintf("a `List` goes here, and this is `%s`", type_name(g))
 			help = fmt.tprintf("`in (${{...}})` and `values ${{...}}` take a `List`: write `${{%s.toList()}}`.", written(at))
 		}
-	case what == "this query parameter" && type_name(w) == "time.Instant" && type_name(g) == "time.ZonedDateTime":
+	case what == "this query parameter" && is_time_type(w, "Instant") && is_time_type(g, "ZonedDateTime"):
 		// A `timestamptz` keeps the moment and not the zone, as `day.startOfDay(zone)` against `due_at`.
 		value := written(at, "value")
 		if strings.contains_any(value, " ?") do value = fmt.tprintf("(%s)", value)
@@ -5149,7 +5149,7 @@ check_bodies :: proc(ast: ^File_AST) {
 		if d.is_pub && !d.is_generated && d.ret == nil && d.body != nil && f.ret != nil && prune(f.ret).kind != .Void && prune(f.ret).kind != .Never && prune(f.ret).kind != .Poison {
 			problem := error(d.pos, d.end, fmt.tprintf("`pub fn %s` needs an explicit return type", d.name), fmt.tprintf("Write `: %s` after the parameters. Public signatures are written out, so a package can be checked on its own.", type_name(f.ret)))
 			// A type that can't be written, such as something still unknown or a query's row, can't be the fix.
-			if d.body != nil && !strings.contains(type_name(f.ret), "_") && !strings.contains(type_name(f.ret), "{") {
+			if d.body != nil && can_be_spelled(f.ret) {
 				at := d.body.pos.offset
 				for at > 0 && checked_text()[at - 1] == ' ' do at -= 1
 				fixed(problem, at, at, fmt.tprintf(": %s", type_name(f.ret)))
@@ -5817,6 +5817,35 @@ finish_lets :: proc() {
 	}
 }
 
+// Whether what `type_name` says of a type can be written in its place, as a fix's `: T`: not while some of it is still unknown, which it
+// shows as `_`, nor a query's row, which has no name, nor one a mistake left. It asks the type, as a type's own name can have a `_` in it.
+can_be_spelled :: proc(t: ^Type) -> bool {
+	t := prune(t)
+	if t == nil do return true
+	#partial switch t.kind {
+	case .Poison:
+		return false
+	case .Var:
+		return t.literal != .None
+	case .Named, .Variant:
+		if t.kind == .Named && is_query_row(t.info) do return false
+		for a in t.args do if !can_be_spelled(a) do return false
+	case .Fn:
+		for a in t.params do if !can_be_spelled(a) do return false
+		return can_be_spelled(t.ret)
+	case .Set:
+		for m in t.members do if !can_be_spelled(m) do return false
+	}
+	return true
+}
+
+// Whether a type is the `time` library's of this name, and not one a program's own package called `time` declares.
+@(private = "file")
+is_time_type :: proc(t: ^Type, name: string) -> bool {
+	t := prune(t)
+	return t != nil && t.kind == .Named && t.info.name == name && t.info.pkg != nil && t.info.pkg.lib != nil && t.info.pkg.lib.name == "time"
+}
+
 has_unknown :: proc(t: ^Type) -> bool {
 	t := prune(t)
 	if t == nil do return false
@@ -6440,7 +6469,7 @@ explain_narrow_var :: proc(subject: ^Expr, before: int) {
 		if d.fix.has || !(strings.contains(d.message, "can't be `") || strings.contains(d.message, "can never run")) do continue
 		why := fmt.tprintf("`%s` is only ever given a `%s`, so that's all it is. If it's to hold any `%s`, write `var %s: %s`.", b.name, type_name(t), union_name, b.name, union_name)
 		d.help = d.help == "" ? why : fmt.tprintf("%s %s", d.help, why)
-		if !strings.contains(union_name, "_") do fixed(&d, b.end, b.end, fmt.tprintf(": %s", union_name))
+		if can_be_spelled(named_type(t.info, t.args)) do fixed(&d, b.end, b.end, fmt.tprintf(": %s", union_name))
 		return
 	}
 }

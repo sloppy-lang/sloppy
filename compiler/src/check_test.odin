@@ -814,6 +814,33 @@ a_bound_fix_adds_to_what_is_there :: proc(t: ^testing.T) {
 	}
 }
 
+// A type written into a signature by a fix is whatever the type is, and `Order_Line` has a `_` in its name as much as `List<_>` has one where
+// nothing says what's in it: only the second is left without a fix, as `_` can't be written for a type.
+@(test)
+a_type_with_an_underscore_in_its_name_is_written_by_a_fix :: proc(t: ^testing.T) {
+	cases := []struct {
+		source, fixed: string,
+	}{
+		{"pub type Order_Line = { id: int }\npub fn first() {\n  return Order_Line { id: 1 }\n}\nfn main() { print(\"${first().id}\") }\n", "pub fn first(): Order_Line {"},
+		{"pub type Order_Line = { id: int }\nfn line(): Order_Line { return Order_Line { id: 2 } }\npub let LINE = line()\nfn main() { print(\"${LINE.id}\") }\n", "pub let LINE: Order_Line = line()"},
+		{"type Shape_Kind = | Round | Square\nfn main() {\n  var kind = Shape_Kind.Round\n  match kind {\n    Shape_Kind.Square => print(\"square\"),\n    _ => print(\"other\"),\n  }\n  kind = Shape_Kind.Round\n}\n", "var kind: Shape_Kind = Shape_Kind.Round"},
+		// What's in the list is still unknown, so there's nothing to write.
+		{"pub fn none() {\n  return []\n}\nfn main() { print(\"${none().length}\") }\n", ""},
+	}
+	for each in cases {
+		file := new(Source_File)
+		file.path = "x.slop"
+		file.text = each.source
+		check_program(file)
+		ok := len(file.diagnostics) >= 1 && file.diagnostics[0].fix.has == (each.fixed != "")
+		if ok && each.fixed != "" {
+			fix := file.diagnostics[0].fix
+			ok = strings.contains(strings.concatenate({file.text[:fix.from], fix.text, file.text[fix.to:]}, context.temp_allocator), each.fixed)
+		}
+		testing.expectf(t, ok, "expected a first error whose fix makes %q, in:\n%s\ngot:\n%s", each.fixed, each.source, format_diagnostics(file))
+	}
+}
+
 // A top-level `let` of something that can change is told the function to write instead, named after it.
 @(test)
 a_top_level_call_is_told_what_function_to_write :: proc(t: ^testing.T) {
