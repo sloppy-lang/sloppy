@@ -1,0 +1,16 @@
+// A C struct that names no field and doesn't keep the rest can only pass zeros and drop what C set, and no check against the header finds
+// that, as there's nothing to compare. So it's refused, and told what it probably meant.
+extern "status.h" checked {
+  type Status = struct "lib_status" {} // error `Status`: `Status` names none of the fields C's `lib_status` has, so C would get zeros, and what C sets in one would be lost
+  type Bare = struct { // error `Bare`: `Bare` names none of the fields C's `Bare` has, so C would get zeros, and what C sets in one would be lost
+  }
+  type Kept = struct "lib_status" { .. }
+  type Named = struct "lib_point" { x: f32 }
+  fn lib_make(bad: cint): Status
+  fn lib_ok(s: Kept, at: Named, b: Bare): cint
+}
+
+fn main() {
+  let _ = lib_make(1)
+  print("${lib_ok(Kept {}, Named { x: 1.0 }, Bare {})}")
+}

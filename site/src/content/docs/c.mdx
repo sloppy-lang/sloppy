@@ -353,6 +353,7 @@ halved: 320 by 240, and it's shown as Info { size: Size { .. }, frames: 3, .. }
 - **Coming back,** all of C's struct is kept in the record, and the fields the declaration names are read out of it as before. **Going in,** C gets the struct as it was kept, with the named fields set over it. So `info with { frames: 1 }` changes that field and nothing else C has.
 - **It goes wherever a struct goes:** by value, returned, as `pointer`, `out` and `inout`, in another struct's field, and in a `blocking fn`.
 - **One made here,** as `Size {}`, is zero but for the fields it names.
+- **A struct has to name a field or say `..`.** `struct "picture_size" {}` is an error, as it could only pass zeros and lose what C set.
 - **It can't be compared** with `==`, be a map's key or be encoded, as two that have the same fields may differ where the program can't see. A list's `contains` finds one only where it's the very same value. `debug` shows it as it's declared.
 - **C has to complete the type.** A record holds it whole, so the header has to say what's in it. One the header only names, as a library's decoder often is, is an opaque type, and the build says so.
 - **What it keeps is whatever C put there,** a pointer too, and the compiler can't see one. A status that points at text C never frees is safe to keep, as `Status` is above. A struct that C leaves pointing at memory the program lent it is not: once the call is back, nothing holds that memory for the struct. Declare such a struct opaque, or make and use it inside one small C helper, so it never outlives the call.
@@ -434,6 +435,10 @@ Two things are held to the header in any block, as C reaches them through memory
 
 - **An `out` or an `inout`** of the wrong C type never compiles, as C would write past the end of it. For an `out string`, C's parameter has to be a `const char **`, or a `char **` where `frees` follows.
 - **A struct's field** never compiles if the header's struct has none of that name. Nor does one that's another size or another kind of number there, an array of another length, or a struct of another type. A field that's another type of the same size and sign, as `int` for a `long` where both have 64 bits, is copied right, as it's assigned by name.
+
+One thing a trusted declaration can lose without a word is **what C returns**. A function declared with no `: T` is called for what it does, and whatever C returns is dropped, a status that says it failed among them. In a `checked` block that's an error, as the header says it returns one. So a library that reports through what it returns wants `checked`.
+
+A struct can't lose what C sets that way. One that names no field and has no `..` is an error in any block: it would pass C zeros and drop all C set, and it has no field for a check to compare.
 
 What C does with memory is C's. The compiler can't see a pointer C frees while the program holds it, or a string C keeps after the call.
 

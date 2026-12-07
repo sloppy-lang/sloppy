@@ -1771,6 +1771,12 @@ c_struct_of :: proc(t: ^Type) -> ^Extern_Struct {
 @(private = "file")
 check_extern_struct :: proc(d: ^Type_Decl, info: ^Named_Info) {
 	if info == nil || info.type_decl != d do return
+	// A struct that names nothing and keeps nothing would go to C as zeros and drop whatever C set in it, whatever the header has, and no
+	// check against the header would find that: there's no field to compare.
+	if len(d.fields) == 0 && len(d.c_struct.lengths) == 0 && !d.c_struct.rest {
+		c_name := d.c_struct.c_name != "" ? d.c_struct.c_name : d.name
+		error(d.pos, d.end, fmt.tprintf("`%s` names none of the fields C's `%s` has, so C would get zeros, and what C sets in one would be lost", d.name, c_name), "Write `struct { .. }` to keep C's struct whole, as C left it, which is what a struct read only through C's own functions wants. Or name the fields the program reads and sets, as in `struct { x: f32 }`.")
+	}
 	for f, i in info.fields {
 		if i >= len(d.fields) || i >= len(d.c_struct.fields) do break
 		at := d.fields[i]
