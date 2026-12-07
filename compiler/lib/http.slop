@@ -984,7 +984,9 @@ fn App.answerUnmatched(self, request: Request, status: Status, allowed: string):
 // An error a client gets to see. A type conforms only if it declares it, as `type NotFound: http.HttpError = { what: string }`. Having a `status`
 // and a `code`, or being `Marshal`, isn't enough: what reaches a client from a failure is declared, not inferred. Its fields go in the response beside these, encoded
 // as JSON like any other type. Any other error is a 500 with no detail, and standard error gets its name, or its own
-// `toString` or `Error` message if it has one, but never its fields. A `headers` method, which an error can leave out, adds headers to its response:
+// `toString` or `Error` message if it has one, but never its fields. A `headers` method, which an error can leave out, adds headers to its response.
+// Each is added as `Response.header` adds one, and panics as it does, which is a 500. A problem is sent as `application/problem+json`, so a
+// `Content-Type` among them panics too:
 //
 //   type BadToken: http.HttpError = {}
 //   fn BadToken.status(self): http.Status { return .Unauthorized }
@@ -1192,9 +1194,7 @@ fn errorResponse<E>(why: E, style: Style): Response {
   return match why {
     found: SaysWhere => problemsResponse(found.$rendered(style.pathForm, style.format?.casing ?? Casing.AsWritten, style.format?.unionTag ?? "type").problems.map(p => Placed { problem: p, place: None }))
     known: HttpError => {
-      var sent = problem(known.status(), known.code(), if let f = style.format { spelledFields(known, f) } else { known.$marshal() })
-      for (name, value) in known.$headers() { sent = sent.header(name, value) }
-      sent
+      withHeaders(problem(known.status(), known.code(), if let f = style.format { spelledFields(known, f) } else { known.$marshal() }), known.$headers())
     }
     _ => {
       stderr.print("a request failed, and it got a 500 because this isn't an `HttpError`: ${whatFailed(why)}")
@@ -1416,7 +1416,7 @@ fn located(location: string?): List<(string, string)> {
 }
 
 // Whether a header's name is `Content-Type`, however it's cased. It's read a byte at a time, as lowering the name would bring the code that changes
-// a string's case into a program whose routes answer with an `Answer`. A carriage return where the `-` is reads as one, and it's a panic in `Response.header` either way.
+// a string's case into a program whose routes answer with an `Answer` or an `HttpError`. A carriage return where the `-` is reads as one, and it's a panic in `Response.header` either way.
 fn saysType(name: string): bool {
   if name.length != 12 { return false }
   for i in 0..12 {
@@ -1425,12 +1425,12 @@ fn saysType(name: string): bool {
   return true
 }
 
-// An `Answer`'s headers, each added as `Response.header` adds one. What the answer is sent as is the route's to say, as how long it is is the server's, so
-// a `Content-Type` among them panics as a `Content-Length` does, where it would have been a second one beside the route's.
+// An `Answer`'s headers, or an `HttpError`'s, each added as `Response.header` adds one. What either is sent as is the route's to say, as how long it is is
+// the server's, so a `Content-Type` among them panics as a `Content-Length` does, where it would have been a second one beside the route's or a problem's.
 fn withHeaders(response: Response, headers: List<(string, string)>): Response {
   var sent = response
   for (name, value) in headers {
-    if saysType(name) { panic("an answer's `headers` can't have `Content-Type`, as a typed route says what its answer is sent as") }
+    if saysType(name) { panic("an answer's `headers`, or an error's, can't have `Content-Type`, as a typed route says what it sends") }
     sent = sent.header(name, value)
   }
   return sent

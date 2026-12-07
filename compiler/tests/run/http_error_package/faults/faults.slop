@@ -1,0 +1,44 @@
+// Errors of a package's own, with only what `http` gives any package: `http.HttpError`, which says what a client hears of a typed route's failure.
+import std/http
+
+// Nothing by that name. Its field goes in the problem, beside its `code`.
+pub type Missing: http.HttpError = { what: string }
+fn Missing.status(self): http.Status { return .NotFound }
+fn Missing.code(self) { return "missing" }
+
+// Who's asking isn't known, and a header says how to say so.
+pub type Unknown: http.HttpError = { realm: string }
+fn Unknown.status(self): http.Status { return .Unauthorized }
+fn Unknown.code(self) { return "unknown_caller" }
+fn Unknown.headers(self): List<(string, string)> { return [("WWW-Authenticate", "Bearer realm=\"${self.realm}\"")] }
+
+// Too many requests, with headers of any names, as one that sets two cookies has, or one that tries to say what it's sent as.
+pub type Slowed: http.HttpError = { retryAfter: int, lines: List<(string, string)> }
+fn Slowed.status(self): http.Status { return .TooManyRequests }
+fn Slowed.code(self) { return "slowed" }
+fn Slowed.headers(self): List<(string, string)> { return [("Retry-After", "${self.retryAfter}")].concat(self.lines) }
+
+pub fn slowed(retryAfter: int, lines: List<(string, string)> = []): Slowed { return Slowed { retryAfter, lines } }
+
+// One type for several failures, each with a status of its own and one with a header.
+pub type Refused: http.HttpError =
+  | Closed { until: string }
+  | Banned
+fn Refused.status(self): http.Status {
+  return match self {
+    .Closed { .. } => .ServiceUnavailable
+    .Banned => .Forbidden
+  }
+}
+fn Refused.code(self) {
+  return match self {
+    .Closed { .. } => "closed"
+    .Banned => "banned"
+  }
+}
+fn Refused.headers(self): List<(string, string)> {
+  return match self {
+    .Closed { until } => [("X-Open-At", until)]
+    .Banned => []
+  }
+}

@@ -49,6 +49,8 @@ A header is added as `Response.header` adds one, so a line break in it panics, a
 
 A problem is the JSON of RFC 9457, sent as `application/problem+json`: that's the 404 above. Its `code` is for a program to act on, and stays the same when the wording changes.
 
+An `http.HttpError` can have a `headers` method too, `fn BadToken.headers(self): List<(string, string)>`, as for a `WWW-Authenticate` beside a 401. Each is added as an answer's is: a line break in one panics, which is a 500, and so does a `Content-Type`, as a problem is always sent as `application/problem+json`.
+
 The 500 reveals nothing of an error's contents, whatever methods it has, and the server prints what failed to stderr.
 
 ## Invalid requests

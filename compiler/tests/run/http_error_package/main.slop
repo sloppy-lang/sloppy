@@ -1,0 +1,104 @@
+// A package of a user's own, `faults`, whose types are what a typed route fails with: a status, a problem with their fields, and headers of their own.
+// A header goes through `Response.header`, so one with a line break is a panic and not a second header, and what a problem is sent as is `http`'s to
+// say, so a `Content-Type` among them is a panic too. A document reads each one's literal `status` and `code` from the type.
+import faults
+import std/http { Request, Response }
+import std/json
+import std/openapi
+
+type Which: Marshal = { which: string }
+
+// It has an error's methods and doesn't say it's one, so a client hears nothing of it.
+type Lookalike = { secret: string }
+fn Lookalike.status(self): http.Status { return .Conflict }
+fn Lookalike.code(self) { return "lookalike" }
+fn Lookalike.headers(self): List<(string, string)> { return [("X-Secret", self.secret)] }
+
+fn show(r: Response): string { return "${r.status.code} | ${r.headers.value.split("\r\n").filter(line => !line.isEmpty()).join(" | ")} | ${r.body}" }
+
+fn known(request: Request): Result<string, faults.Unknown> {
+  return if let who = request.header("X-Who") { Ok(who) } else { Err(faults.Unknown { realm: "shop" }) }
+}
+
+// Held as the interface, which is all a function that fails in several ways has to say.
+fn held(which: string): Result<string, http.HttpError> {
+  if which == "missing" { return Err(faults.Missing { what: "book" }) }
+  if which == "slowed" { return Err(faults.slowed(30)) }
+  if which == "closed" { return Err(faults.Refused.Closed { until: "09:00" }) }
+  return Ok(which)
+}
+
+fn main() {
+  let api = http.api(collect: openapi.collector())
+    .get("/missing", _ => if true { Err(faults.Missing { what: "book" }) } else { Ok("fine") })
+    .get("/unknown", _ => if true { Err(faults.Unknown { realm: "shop" }) } else { Ok("fine") })
+    .get("/slowed", _ => if true { Err(faults.slowed(30)) } else { Ok("fine") })
+    .get("/broken", _ => if true { Err(faults.slowed(30, lines: [("X-Note", "a\r\nSet-Cookie: x=1")])) } else { Ok("fine") })
+    .get("/cookies", _ => if true { Err(faults.slowed(30, lines: [("Set-Cookie", "a=1"), ("Set-Cookie", "b=2")])) } else { Ok("fine") })
+    .get("/typed", _ => if true { Err(faults.slowed(30, lines: [("Content-Type", "text/plain")])) } else { Ok("fine") })
+    .get("/typed-quietly", _ => if true { Err(faults.slowed(30, lines: [("content-TYPE", "text/plain")])) } else { Ok("fine") })
+    .get("/nearly-typed", _ => if true { Err(faults.slowed(30, lines: [("Content-Typed", "by hand"), ("X-Content-Type", "csv")])) } else { Ok("fine") })
+    .get<Path = Which>("/refused/:which", req => {
+      if req.path.which == "closed" { return Err(faults.Refused.Closed { until: "09:00" }) }
+      if req.path.which == "banned" { return Err(faults.Refused.Banned) }
+      return Ok("fine")
+    })
+    .get<Path = Which>("/either/:which", req => {
+      if req.path.which == "missing" { return Err(faults.Missing { what: "book" }) }
+      if req.path.which == "unknown" { return Err(faults.Unknown { realm: "shop" }) }
+      if req.path.which == "lookalike" { return Err(Lookalike { secret: "hunter2" }) }
+      return Ok("fine")
+    })
+    .get<Path = Which>("/held/:which", req => held(req.path.which))
+    .get("/lookalike", _ => if true { Err(Lookalike { secret: "hunter2" }) } else { Ok("fine") })
+    .guard(known)
+    .get("/mine", req => if true { Ok(req.ctx) } else { Err(faults.Missing { what: "nothing" }) })
+  let app = api.app
+  print(show(app.handle(http.request("GET", "/missing")))) // expect: 404 | Content-Type: application/problem+json | {"type":"about:blank","title":"Not Found","status":404,"code":"missing","what":"book"}
+  print(show(app.handle(http.request("GET", "/unknown")))) // expect: 401 | Content-Type: application/problem+json | WWW-Authenticate: Bearer realm="shop" | {"type":"about:blank","title":"Unauthorized","status":401,"code":"unknown_caller","realm":"shop"}
+  print(show(app.handle(http.request("GET", "/slowed")))) // expect: 429 | Content-Type: application/problem+json | Retry-After: 30 | {"type":"about:blank","title":"Too Many Requests","status":429,"code":"slowed","retryAfter":30,"lines":[]}
+  // A line break in a header is a panic, so nothing of the error is sent, and no header after it.
+  print(show(app.handle(http.request("GET", "/broken")))) // expect: 500 | Content-Type: application/problem+json | {"type":"about:blank","title":"Internal Server Error","status":500,"code":"internal"}
+  // A header can be there twice, as two cookies are. What a problem is sent as is never there twice: a `Content-Type` among an error's headers is a
+  // panic, however it's spelled, and only that name is.
+  print(show(app.handle(http.request("GET", "/cookies")))) // expect: 429 | Content-Type: application/problem+json | Retry-After: 30 | Set-Cookie: a=1 | Set-Cookie: b=2 | {"type":"about:blank","title":"Too Many Requests","status":429,"code":"slowed","retryAfter":30,"lines":[["Set-Cookie","a=1"],["Set-Cookie","b=2"]]}
+  print(show(app.handle(http.request("GET", "/typed")))) // expect: 500 | Content-Type: application/problem+json | {"type":"about:blank","title":"Internal Server Error","status":500,"code":"internal"}
+  print("${app.handle(http.request("GET", "/typed-quietly")).status.code}") // expect: 500
+  print("${app.handle(http.request("GET", "/nearly-typed")).headers.value.replace("\r\n", " | ")}") // expect: Content-Type: application/problem+json | Retry-After: 30 | Content-Typed: by hand | X-Content-Type: csv | 
+  // A union's variants are one type, whose methods say which it is.
+  print(show(app.handle(http.request("GET", "/refused/closed")))) // expect: 503 | Content-Type: application/problem+json | X-Open-At: 09:00 | {"type":"about:blank","title":"Service Unavailable","status":503,"code":"closed","until":"09:00"}
+  print(show(app.handle(http.request("GET", "/refused/banned")))) // expect: 403 | Content-Type: application/problem+json | {"type":"about:blank","title":"Forbidden","status":403,"code":"banned"}
+  // A handler that fails with one of several types sends the one that's there, and one that isn't an error a client hears of is a 500.
+  print(show(app.handle(http.request("GET", "/either/missing")))) // expect: 404 | Content-Type: application/problem+json | {"type":"about:blank","title":"Not Found","status":404,"code":"missing","what":"book"}
+  print(show(app.handle(http.request("GET", "/either/unknown")))) // expect: 401 | Content-Type: application/problem+json | WWW-Authenticate: Bearer realm="shop" | {"type":"about:blank","title":"Unauthorized","status":401,"code":"unknown_caller","realm":"shop"}
+  print(show(app.handle(http.request("GET", "/either/lookalike")))) // expect: 500 | Content-Type: application/problem+json | {"type":"about:blank","title":"Internal Server Error","status":500,"code":"internal"}
+  print(show(app.handle(http.request("GET", "/lookalike")))) // expect: 500 | Content-Type: application/problem+json | {"type":"about:blank","title":"Internal Server Error","status":500,"code":"internal"}
+  // Held as `http.HttpError`, an error still sends its own fields and headers.
+  print(show(app.handle(http.request("GET", "/held/missing")))) // expect: 404 | Content-Type: application/problem+json | {"type":"about:blank","title":"Not Found","status":404,"code":"missing","what":"book"}
+  print(show(app.handle(http.request("GET", "/held/slowed")))) // expect: 429 | Content-Type: application/problem+json | Retry-After: 30 | {"type":"about:blank","title":"Too Many Requests","status":429,"code":"slowed","retryAfter":30,"lines":[]}
+  print(show(app.handle(http.request("GET", "/held/closed")))) // expect: 503 | Content-Type: application/problem+json | X-Open-At: 09:00 | {"type":"about:blank","title":"Service Unavailable","status":503,"code":"closed","until":"09:00"}
+  print(show(app.handle(http.request("GET", "/held/fine")))) // expect: 200 | Content-Type: application/json | "fine"
+  // A guard's error is sent the same way.
+  print(show(app.handle(http.request("GET", "/mine")))) // expect: 401 | Content-Type: application/problem+json | WWW-Authenticate: Bearer realm="shop" | {"type":"about:blank","title":"Unauthorized","status":401,"code":"unknown_caller","realm":"shop"}
+  print(show(app.handle(http.request("GET", "/mine", headers: [http.Header { name: "X-Who", value: "ann" }])))) // expect: 200 | Content-Type: application/json | "ann"
+
+  // With a format, an error's fields are spelled as the format has them, and the status and headers are the same.
+  let snake = http.api(format: json.format(casing: .SnakeCase))
+    .get("/slowed", _ => if true { Err(faults.slowed(30)) } else { Ok("fine") })
+    .get("/typed", _ => if true { Err(faults.slowed(30, lines: [("Content-Type", "text/plain")])) } else { Ok("fine") })
+  print(show(snake.app.handle(http.request("GET", "/slowed")))) // expect: 429 | Content-Type: application/problem+json | Retry-After: 30 | {"type":"about:blank","title":"Too Many Requests","status":429,"code":"slowed","retry_after":30,"lines":[]}
+  print("${snake.app.handle(http.request("GET", "/typed")).status.code}") // expect: 500
+
+  let document = openapi.document(api, title: "Faults", version: "1").replace(" ", "").replace("\n", "")
+  // A document asks what `http` asks, whether the type says `http.HttpError`, and reads each one's literal `status` and `code` from it.
+  print("${document.contains(`"/unknown":{"get":{"operationId":"getUnknown","responses":{"200":{"description":"Success","content":{"application/json":{"schema":{"type":"string"}}}},"401":{"description":"unknown_caller","content":{"application/problem+json":{"schema":{"$ref":"#/components/schemas/UnknownProblem"}}}}}}}`)}") // expect: true
+  print("${document.contains(`"UnknownProblem":{"allOf":[{"$ref":"#/components/schemas/ProblemDetails"},{"type":"object","properties":{"status":{"const":401},"code":{"const":"unknown_caller"},"realm":{"type":"string"}},"required":["status","code","realm"]}]`)}") // expect: true
+  // Each variant of a union is under its own status, a handler's several types each under theirs, and what isn't an `HttpError` is a 500 there too.
+  print("${document.contains(`"403":{"description":"banned","content":{"application/problem+json":{"schema":{"$ref":"#/components/schemas/RefusedBannedProblem"}}}},"503":{"description":"closed","content":{"application/problem+json":{"schema":{"$ref":"#/components/schemas/RefusedClosedProblem"}}}}}}}`)}") // expect: true
+  print("${document.contains(`"RefusedClosedProblem":{"allOf":[{"$ref":"#/components/schemas/ProblemDetails"},{"type":"object","properties":{"status":{"const":503},"code":{"const":"closed"},"until":{"type":"string"}},"required":["status","code","until"]}]`)}") // expect: true
+  print("${document.contains(`"401":{"description":"unknown_caller","content":{"application/problem+json":{"schema":{"$ref":"#/components/schemas/UnknownProblem"}}}},"404":{"description":"missing","content":{"application/problem+json":{"schema":{"$ref":"#/components/schemas/MissingProblem"}}}},"500":{"description":"internal","content":{"application/problem+json":{"schema":{"$ref":"#/components/schemas/InternalProblem"}}}}}}}`)}") // expect: true
+  print("${document.contains(`"/lookalike":{"get":{"operationId":"getLookalike","responses":{"200":{"description":"Success","content":{"application/json":{"schema":{"type":"string"}}}},"500":{"description":"internal","content":{"application/problem+json":{"schema":{"$ref":"#/components/schemas/InternalProblem"}}}}}}}`)}") // expect: true
+  // A guard's error is among what a route behind it answers with.
+  print("${document.contains(`"/mine":{"get":{"operationId":"getMine","responses":{"200":{"description":"Success","content":{"application/json":{"schema":{"type":"string"}}}},"401":{"description":"unknown_caller"`)}") // expect: true
+  print("${document.contains("schemas/Lookalike")} ${document.contains("secret")}") // expect: false false
+}
