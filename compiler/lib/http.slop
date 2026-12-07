@@ -1214,36 +1214,53 @@ fn errorResponse<E>(why: E, style: Style): Response {
 
 // An error can hold anything, so only its name is reported, unless its author chose what it says. An `E` that's a union says what the
 // member that's there says. One that's an interface is "a value held as `Shape`", as the interface's name isn't the name of what's there.
-fn whatFailed<E>(why: E): string {
+// This is what standard error gets, and `checkFailed` what a client can.
+fn whatFailed<E>(why: E): string { return failedAs<E, Logged>(why) }
+
+// What a health route says of a check that failed, to whoever it gives details to: as `whatFailed`, but an interface is its name alone.
+fn checkFailed<E>(why: E): string { return failedAs<E, void>(why) }
+
+// Where what's said of an error goes, when it's standard error.
+type Logged = {}
+
+fn failedAs<E, To>(why: E): string {
   return match why {
     plain: Error => plain.message()
-    _ => ownText(why)
+    _ => ownText<E, To>(why)
   }
+}
+
+// A type's name as it's said on standard error, where an interface is what a value is held as, and anywhere else, where it's the name.
+fn namedAs<T, To>(name: string): string {
+  if $isInterface<T>() {
+    if $isType<To, Logged>() { return "a value held as `${name}`" }
+  }
+  return name
 }
 
 // Its own `toString`, or what the member of a union that's there says, or its name. A template, so apart from `whatFailed`, which asks
 // what a value is.
-fn ownText<E>(why: E): string {
+fn ownText<E, To>(why: E): string {
   return match type E {
     has toString => why.toString()
     union => {
       var said = $typeName(why)
       inline for v in variantsOf<E>() {
-        if let held = v.of(why) { said = memberText(held, said) }
+        if let held = v.of(why) { said = memberText<To = To>(held, said) }
       }
       said
     }
-    _ => $typeName(why)
+    _ => namedAs<E, To>($typeName(why))
   }
 }
 
 // A member's own `toString`, or what it says if it's a union itself, or else `name`, which is the member's for a union of types and the
 // union's for one of its variants.
-fn memberText<M>(held: M, name: string): string {
+fn memberText<M, To>(held: M, name: string): string {
   return match type M {
     has toString => held.toString()
-    union => ownText(held)
-    _ => name
+    union => ownText<M, To>(held)
+    _ => namedAs<M, To>(name)
   }
 }
 
@@ -2534,7 +2551,7 @@ pub fn check<E>(name: string, run: fn(): Result<void, E>, timeout: Duration = Du
     timeout,
     run: () => match run() {
       Ok(_) => None
-      Err(why) => Some(whatFailed(why))
+      Err(why) => Some(checkFailed(why))
     },
   }
 }

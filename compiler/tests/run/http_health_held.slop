@@ -1,0 +1,28 @@
+// What a health route gives for a check whose error is held as an interface, with `detail: true`: the interface's name alone, alone and as a
+// member of a union, as it's what a client reads. Standard error has it for a handler's error as "a value held as `Faulty`": see
+// tests/http_errors.
+import std/http
+
+interface Faulty {
+  fn fault(self): int
+}
+
+type Hidden: Faulty = { secret: string }
+fn Hidden.fault(self): int { return 1 }
+type Quiet = { secret: string }
+
+fn held(): Result<void, Faulty> { return Err(Hidden { secret: "hunter2" }) }
+fn either(which: int): Result<void, Quiet | Faulty> {
+  let held: Faulty = Hidden { secret: "hunter2" }
+  return if which == 1 { Err(held) } else { Err(Quiet { secret: "hunter2" }) }
+}
+
+fn main() {
+  let app = http.api()
+    .health("/readyz", checks: [http.check("a", () => held()), http.check("b", () => either(1)), http.check("c", () => either(2))], detail: true)
+    .app
+  let res = app.handle(http.request("GET", "/readyz"))
+  let checks = res.body.slice(res.body.indexOf("\"checks\"") ?? 0)
+  print("${res.status.code} ${checks.replace("\"ms\":0,", "")}")
+  // expect: 503 "checks":{"a":{"status":"failed","error":"Faulty"},"b":{"status":"failed","error":"Faulty"},"c":{"status":"failed","error":"Quiet"}}}
+}

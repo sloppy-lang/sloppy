@@ -831,8 +831,14 @@ fn ownText<E>(why: E): string {
       }
       said
     }
-    _ => $typeName(why)
+    _ => heldAs<E>($typeName(why))
   }
+}
+
+// An interface's name isn't the name of what's there, so it's said to be what the value is held as.
+fn heldAs<T>(name: string): string {
+  if $isInterface<T>() { return "a value held as `${name}`" }
+  return name
 }
 
 // A member's own `toString`, or what it says if it's a union itself, or else `name`, which is the member's for a union of types and the
@@ -841,7 +847,7 @@ fn memberText<M>(held: M, name: string): string {
   return match type M {
     has toString => held.toString()
     union => ownText(held)
-    _ => name
+    _ => heldAs<M>(name)
   }
 }
 

@@ -8175,7 +8175,7 @@ emit_if :: proc(e: ^Expr, v: If_Expr, result: string, type: ^Type) {
 	w("}}")
 }
 
-// What `__isType<A, B>()` or `__isVoid<T>()` comes to once `T` is settled, if that's the whole condition.
+// What `__isType<A, B>()`, `__isVoid<T>()` or `__isInterface<T>()` comes to once `T` is settled, if that's the whole condition.
 @(private = "file")
 known_condition :: proc(cond: ^Expr) -> (taken, known: bool) {
 	if _, is_call := cond.v.(Call); !is_call do return false, false
@@ -8186,6 +8186,9 @@ known_condition :: proc(cond: ^Expr) -> (taken, known: bool) {
 		return types_equal(canon(mono(res.to[0])), canon(mono(res.to[1]))), true
 	case "$isVoid":
 		return mono(res.to[0]).kind == .Void, true
+	case "$isInterface":
+		t := canon(mono(res.to[0]))
+		return t.kind == .Named && t.info != nil && t.info.kind == .Interface, true
 	case "$marked":
 		return marked_key(res.to) in marks_known, true
 	}
@@ -9769,6 +9772,9 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 		return aprintf("  SlBuilder b;\n  sl_b_init(&b);\n  %s\n%s  return sl_b_finish(&b);\n", interpolate_call(inst.to[0], "&b", "a0", inside = true), release != "" ? tprintf("  %s\n", release) : ""), true
 	case ".$isVoid":
 		return aprintf("  return %d;\n", inst.to[0].kind == .Void ? 1 : 0), true
+	case ".$isInterface":
+		t := canon(inst.to[0])
+		return aprintf("  return %d;\n", t.kind == .Named && t.info != nil && t.info.kind == .Interface ? 1 : 0), true
 	case ".$callerName":
 		// Only reached as a value, where no call says whose it is.
 		return aprintf("  return %s;\n", string_literal("")), true
@@ -9778,19 +9784,14 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 		if types_equal(canon(inst.to[0]), canon(inst.to[1])) do return "  return a0;\n", true
 		return aprintf("  sl_panic(\"__asSame\", \"`%s` isn't `%s`\");\n", type_name(inst.to[0]), type_name(inst.to[1])), true
 	case ".$typeName":
-		// An interface's name isn't the name of what's there, which is a type that only the value knows, so it's said to be what the value is held as.
-		named :: proc(t: ^Type) -> string {
-			if it := canon(t); it.kind == .Named && it.info != nil && it.info.kind == .Interface do return tprintf("a value held as `%s`", type_name(t))
-			return type_name(t)
-		}
 		t := canon(inst.to[0])
 		b := strings.builder_make(context.temp_allocator)
 		if t.kind == .Set {
 			strings.write_string(&b, "  SlString *out = 0;\n  switch (a0.tag) {\n")
-			for m, i in t.members do sbprintf(&b, "  case %d: out = %s; break;\n", i, string_literal(named(m)))
+			for m, i in t.members do sbprintf(&b, "  case %d: out = %s; break;\n", i, string_literal(type_name(m)))
 			strings.write_string(&b, "  }\n")
 		} else {
-			sbprintf(&b, "  SlString *out = %s;\n", string_literal(named(t)))
+			sbprintf(&b, "  SlString *out = %s;\n", string_literal(type_name(t)))
 		}
 		if rel := release_of(ctype(t), "a0"); rel != "" do sbprintf(&b, "  %s\n", rel)
 		strings.write_string(&b, "  return out;\n")
