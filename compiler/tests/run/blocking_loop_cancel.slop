@@ -1,0 +1,66 @@
+// A `blocking` call coming back isn't a place a cancelled task stops: what C returned may be something the program has to close. So a loop of
+// such calls runs to its end however its task was cancelled, unless there's a wait in it, which `yield()` is. Alone, where each call is made
+// on the task's own thread; beside another task, where each is on the pool; and in a scope that's cancelled.
+import std/tasks { Atom, Cancel }
+import std/time { Duration }
+
+link "support/blocking_helper.c"
+
+extern "support/blocking_helper.h" {
+  blocking fn nap_ms(ms: int): int
+}
+
+let PIECES = 40
+
+// Forty calls of two milliseconds, counting each as it's back. C here never asks `sl_cancelled`, as a library that knows nothing of tasks doesn't.
+fn pieces(done: Atom<int>, yields: bool): Result<void, Error> {
+  for _ in 0..PIECES {
+    let _ = nap_ms(2)
+    done.update(n => n + 1)
+    if yields { yield() }
+  }
+  return Ok()
+}
+
+// Under a `Cancel` that's due long before the loop is done.
+fn underDeadline(yields: bool): string {
+  let done = Atom.new(0)
+  let c = Cancel.after(Duration.millis(5))
+  let stopped = c.run(() => pieces(done, yields)).isErr()
+  return "${if stopped { "stopped early" } else { "ran to the end" }}, all ${PIECES}: ${done.get() == PIECES}, timed out: ${c.timedOut()}"
+}
+
+// In a scope that's cancelled once the first piece is back.
+fn inCancelledScope(yields: bool): string {
+  let done = Atom.new(0)
+  let finished = Atom.new(false)
+  let started: Channel<int> = Channel.bounded(1)
+  scope s {
+    s.spawn(() => {
+      let _ = nap_ms(2)
+      started.send(1)
+      let _ = pieces(done, yields)
+      finished.set(true)
+    })
+    let _ = started.recv()
+    s.cancel()
+  }
+  return "${if finished.get() { "ran to the end" } else { "stopped early" }}, all ${PIECES}: ${done.get() == PIECES}"
+}
+
+fn main() {
+  // Alone, each call is made where the task is, so nothing else runs, and the deadline passes without a word.
+  print(underDeadline(false)) // expect: ran to the end, all 40: true, timed out: true
+  print(underDeadline(true)) // expect: stopped early, all 40: false, timed out: true
+
+  // Beside a task that's asleep, each call goes to the pool and the task parks. Coming back still isn't a wait.
+  scope s {
+    s.spawn(() => sleep(Duration.seconds(60)))
+    print(underDeadline(false)) // expect: ran to the end, all 40: true, timed out: true
+    print(underDeadline(true)) // expect: stopped early, all 40: false, timed out: true
+    s.cancel()
+  }
+
+  print(inCancelledScope(false)) // expect: ran to the end, all 40: true
+  print(inCancelledScope(true)) // expect: stopped early, all 40: false
+}

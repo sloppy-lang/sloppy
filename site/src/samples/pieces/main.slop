@@ -1,0 +1,25 @@
+import std/tasks { Cancel }
+import std/time { Duration }
+
+extern "pieces.h" {
+  blocking fn work_on(piece: int): int
+}
+
+fn total(pieces: int): int {
+  var sum = 0
+  for piece in 0..pieces {
+    sum = sum + work_on(piece)
+    yield() // where a cancelled task stops, as the call coming back isn't
+  }
+  return sum
+}
+
+fn main() {
+  let c = Cancel.new()
+  c.cancel()
+  match c.run(() => Ok(total(1000))) {
+    Ok(sum) => print("ran to the end: ${sum}")
+    Err(_) => print("stopped at the first `yield()`")
+  }
+  print("uncancelled: ${total(1000)}")
+}

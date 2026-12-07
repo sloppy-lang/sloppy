@@ -138,7 +138,20 @@ A C function that sleeps or reads blocks every task on its thread. `blocking fn`
 
 It runs on another thread, so it can't rely on a thread-local that an earlier call set.
 
-A cancelled task stops at its next wait, after the call is back, and C can't be interrupted. C that runs a long time can ask whether to stop, with `sl_cancelled()`. It's in `sloppy.h`, which a `link`ed file can include, or it can declare `bool sl_cancelled(void);` itself:
+A cancelled task stops at its next wait, and C can't be interrupted. A `blocking` call coming back isn't such a wait, on the pool or not: what C returned may be something the program has to close, so the task goes on with it. So a loop of `blocking` calls, as one that hands a decoder its input a piece at a time, runs to its end however its task was cancelled, unless there's a wait in it. `yield()` is one, and costs next to nothing:
+
+```slop from pieces/main.slop
+fn total(pieces: int): int {
+  var sum = 0
+  for piece in 0..pieces {
+    sum = sum + work_on(piece)
+    yield() // where a cancelled task stops, as the call coming back isn't
+  }
+  return sum
+}
+```
+
+That stops a loop between two calls. Within one call, C that runs a long time can ask whether to stop, with `sl_cancelled()`. It's in `sloppy.h`, which a `link`ed file can include, or it can declare `bool sl_cancelled(void);` itself:
 
 ```c
 #include "sloppy.h"
