@@ -20,7 +20,7 @@ pub fn problem<E>(why: E, format: json.Format? = None): Response {
       for (name, value) in known.fields(format).fields().entries() {
         if !all.any(have => have[0] == name) { all = all.add((name, value)) }
       }
-      var sent = http.rawJson(json.write(json.Value.object(all))) with { status }
+      var sent = http.rawJson(json.write(json.Value.object(all))).withoutHeader("Content-Type").header("Content-Type", "application/problem+json") with { status }
       for (name, value) in known.headers() { sent = sent.header(name, value) }
       sent
     }

@@ -36,9 +36,11 @@ fn main() {
   print("${spelled.get("sent_by")?.get("kind")?.asString() ?? ""} ${spelled.get("raw_event")?.has("isNew") ?? false}") // expect: PickUp true
 
   // Each setting by itself, against what `encode` writes with it.
-  for f in [json.format(casing: .SnakeCase), json.format(casing: .KebabCase), json.format(unionTag: "kind"), json.format(decimalForm: .Number), json.format(noneForm: .LeftOut)] {
+  for f in [json.format(casing: .SnakeCase), json.format(casing: .KebabCase), json.format(casing: .PascalCase), json.format(casing: .CamelCase), json.format(unionTag: "kind"), json.format(decimalForm: .Number), json.format(noneForm: .LeftOut)] {
     print("${json.write(json.Value.of(order(), format: f)) == f.encode(order())} ${json.write(json.Value.of([order()], format: f)) == f.encode([order()])}")
   }
+  // expect: true true
+  // expect: true true
   // expect: true true
   // expect: true true
   // expect: true true

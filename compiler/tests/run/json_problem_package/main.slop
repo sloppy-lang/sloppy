@@ -61,8 +61,10 @@ fn heldByPackage(which: string): problems.Fails {
 }
 
 fn show(r: Response): string { return "${r.status.code} ${r.body}" }
+fn whole(r: Response): string { return "${r.status.code}\n${r.headers.value}\n${r.body}" }
 
-// The same errors through `http` and through the package, in one format. It prints what `http` sent once, and whether every one was the same.
+// The same errors through `http` and through the package, in one format. It prints what `http` sent once, and whether every one was the same:
+// its status, its headers and its body.
 fn compare(named: string, format: json.Format?) {
   let app = http.api(format: format)
     .get("/refused", _ => if true { Err(refused()) } else { Ok("fine") })
@@ -71,17 +73,18 @@ fn compare(named: string, format: json.Format?) {
     .get("/held/refused", _ => heldByHttp("refused"))
     .get("/held/closed", _ => heldByHttp("closed"))
     .app
-  let theirs = ["/refused", "/closed", "/banned", "/held/refused", "/held/closed"].map(path => show(app.handle(http.request("GET", path))))
+  let sent = ["/refused", "/closed", "/banned", "/held/refused", "/held/closed"].map(path => app.handle(http.request("GET", path)))
+  let theirs = sent.map(whole)
   let ours = [
-    show(problems.problem(refused(), format: format)),
-    show(problems.problem(Shut.Closed { opensAt: "09:00", staffOnly: Some(true) }, format: format)),
-    show(problems.problem(Shut.Banned, format: format)),
-    show(problems.problem(heldByPackage("refused"), format: format)),
-    show(problems.problem(heldByPackage("closed"), format: format)),
+    whole(problems.problem(refused(), format: format)),
+    whole(problems.problem(Shut.Closed { opensAt: "09:00", staffOnly: Some(true) }, format: format)),
+    whole(problems.problem(Shut.Banned, format: format)),
+    whole(problems.problem(heldByPackage("refused"), format: format)),
+    whole(problems.problem(heldByPackage("closed"), format: format)),
   ]
   print("${named}: ${theirs == ours}")
-  print(theirs[0])
-  print(theirs[4])
+  print(show(sent[0]))
+  print(show(sent[4]))
   // And the tree by itself is what the format's `encode` writes.
   let f = format ?? json.format()
   print("${json.write(json.Value.of(refused(), format: format)) == f.encode(refused())} ${json.write(json.Value.of(Shut.Banned, format: format)) == f.encode(Shut.Banned)}")
@@ -100,6 +103,18 @@ fn main() {
   // expect: 409 {"type":"about:blank","title":"Conflict","status":409,"code":"refused","order_id":7,"retry_after":null,"grand_total":"1250.00","order_lines":[{"product_id":"p-1","unit_price":"12.50","gift_note":null},{"product_id":"p-2","unit_price":"12.50","gift_note":"for Ada"}],"the_reason":{"type":"OutOfStock","left_in_stock":0,"next_delivery":null},"by_shelf":{"topShelf":2,"low_shelf":0}}
   // expect: 403 {"type":"about:blank","title":"Forbidden","status":403,"code":"shut","opens_at":"09:00","staff_only":null}
   // expect: true true
+  compare("kebab-case", Some(json.format(casing: .KebabCase))) // expect: kebab-case: true
+  // expect: 409 {"type":"about:blank","title":"Conflict","status":409,"code":"refused","order-id":7,"retry-after":null,"grand-total":"1250.00","order-lines":[{"product-id":"p-1","unit-price":"12.50","gift-note":null},{"product-id":"p-2","unit-price":"12.50","gift-note":"for Ada"}],"the-reason":{"type":"OutOfStock","left-in-stock":0,"next-delivery":null},"by-shelf":{"topShelf":2,"low_shelf":0}}
+  // expect: 403 {"type":"about:blank","title":"Forbidden","status":403,"code":"shut","opens-at":"09:00","staff-only":null}
+  // expect: true true
+  compare("PascalCase", Some(json.format(casing: .PascalCase))) // expect: PascalCase: true
+  // expect: 409 {"type":"about:blank","title":"Conflict","status":409,"code":"refused","OrderId":7,"RetryAfter":null,"GrandTotal":"1250.00","OrderLines":[{"ProductId":"p-1","UnitPrice":"12.50","GiftNote":null},{"ProductId":"p-2","UnitPrice":"12.50","GiftNote":"for Ada"}],"TheReason":{"type":"OutOfStock","LeftInStock":0,"NextDelivery":null},"ByShelf":{"topShelf":2,"low_shelf":0},"Title":"mine"}
+  // expect: 403 {"type":"about:blank","title":"Forbidden","status":403,"code":"shut","OpensAt":"09:00","StaffOnly":null}
+  // expect: true true
+  compare("camelCase", Some(json.format(casing: .CamelCase))) // expect: camelCase: true
+  // expect: 409 {"type":"about:blank","title":"Conflict","status":409,"code":"refused","orderId":7,"retryAfter":null,"grandTotal":"1250.00","orderLines":[{"productId":"p-1","unitPrice":"12.50","giftNote":null},{"productId":"p-2","unitPrice":"12.50","giftNote":"for Ada"}],"theReason":{"type":"OutOfStock","leftInStock":0,"nextDelivery":null},"byShelf":{"topShelf":2,"low_shelf":0}}
+  // expect: 403 {"type":"about:blank","title":"Forbidden","status":403,"code":"shut","opensAt":"09:00","staffOnly":null}
+  // expect: true true
   compare("a tag of its own", Some(json.format(unionTag: "kind"))) // expect: a tag of its own: true
   // expect: 409 {"type":"about:blank","title":"Conflict","status":409,"code":"refused","orderId":7,"retryAfter":null,"grandTotal":"1250.00","orderLines":[{"productId":"p-1","unitPrice":"12.50","giftNote":null},{"productId":"p-2","unitPrice":"12.50","giftNote":"for Ada"}],"theReason":{"kind":"OutOfStock","leftInStock":0,"nextDelivery":null},"byShelf":{"topShelf":2,"low_shelf":0}}
   // expect: 403 {"type":"about:blank","title":"Forbidden","status":403,"code":"shut","kind":"Closed","opensAt":"09:00","staffOnly":null}
@@ -117,5 +132,5 @@ fn main() {
   // expect: 403 {"type":"about:blank","title":"Forbidden","status":403,"code":"shut","kind":"Closed","opens_at":"09:00"}
   // expect: true true
   // The package's own answer has the error's headers, after what it's sent as.
-  print(problems.problem(refused()).headers.value.split("\r\n").filter(line => !line.isEmpty()).join(" | ")) // expect: Content-Type: application/json | Retry-After: 30
+  print(problems.problem(refused()).headers.value.split("\r\n").filter(line => !line.isEmpty()).join(" | ")) // expect: Content-Type: application/problem+json | Retry-After: 30
 }
