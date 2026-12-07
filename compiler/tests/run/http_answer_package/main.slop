@@ -7,6 +7,7 @@ import std/json
 import std/openapi
 
 type Book: Marshal = { title: string }
+type Which: Marshal = { which: string }
 
 // It has an answer's methods and doesn't say it's one, so `http` sends it as any value, a 200, and a document says the same.
 type Lookalike: Marshal = { to: string }
@@ -29,6 +30,18 @@ fn main() {
     .put<Body = Book>("/taken", _ => Ok(moves.Taken { at: "/books/1" }))
     .post("/reset", _ => Ok(moves.Cleared { form: "search" }))
     .get("/same", _ => Ok(moves.Same { tag: "\"v1\"" }))
+    .get<Path = Which>("/either/:which", req => {
+      let sent: moves.Moved | Book = if req.path.which == "moved" { moves.moved("/books") } else { Book { title: "Emma" } }
+      return Ok(sent)
+    }).example(Book { title: "Persuasion" })
+    .get("/one-of-three", _ => {
+      let sent: moves.Taken | Book | int = 7
+      return Ok(sent)
+    })
+    .get("/either-answer", _ => {
+      let sent: moves.Moved | moves.Partial<Book> = moves.Partial { items: [Book { title: "Emma" }], total: 1 }
+      return Ok(sent)
+    })
     .get("/lookalike", _ => Ok(Lookalike { to: "/books" }))
     .get("/failed", _ => if true { Err(moves.moved("/books")) } else { Ok("fine") })
     .get("/cookies", _ => Ok(moves.Said { text: "hi", lines: [("Set-Cookie", "a=1"), ("Set-Cookie", "b=2")] }))
@@ -56,6 +69,11 @@ fn main() {
   print("${show(app.handle(http.request("PUT", "/taken", body: `{"title":"Emma"}`)))}|") // expect: 204 | Content-Location: /books/1 | |
   print("${show(app.handle(http.request("GET", "/same")))}|") // expect: 304 | ETag: "v1" | |
   print("${show(app.handle(http.request("POST", "/reset")))}|") // expect: 205 | X-Form: search | |
+  // One of a union is an answer where it's a type that says so, and the others are sent as any value is.
+  print(show(app.handle(http.request("GET", "/either/moved")))) // expect: 303 | Content-Type: application/json | Location: /books | "/books"
+  print(show(app.handle(http.request("GET", "/either/book")))) // expect: 200 | Content-Type: application/json | {"title":"Emma"}
+  print(show(app.handle(http.request("GET", "/one-of-three")))) // expect: 200 | Content-Type: application/json | 7
+  print(show(app.handle(http.request("GET", "/either-answer")))) // expect: 200 | Content-Type: application/json | X-Total: 1 | {"items":[{"title":"Emma"}],"total":1}
   // Only a type that says `http.Answer` is one: with the methods alone it's a value like any other, and as an `Err` an answer is no `HttpError`.
   print(show(app.handle(http.request("GET", "/lookalike")))) // expect: 200 | Content-Type: application/json | {"to":"/books"}
   print("${app.handle(http.request("GET", "/failed")).status.code}") // expect: 500
@@ -75,4 +93,9 @@ fn main() {
   print("${document.contains(`"/reset":{"post":{"operationId":"postReset","responses":{"205":{"description":"Cleartheform"}}}}`)}") // expect: true
   print("${document.contains(`"/same":{"get":{"operationId":"getSame","responses":{"304":{"description":"Nothingtosendback"}}}}`)}") // expect: true
   print("${document.contains(`"/kept":{"get":{"operationId":"getKept","responses":{"2XX":{"description":"Success","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Book"}}}}}}}`)}") // expect: true
+  // A union's members that are answers are each under their own status in a document, as they're sent, and the rest are a 200 between them,
+  // which is what the route's example is shown for.
+  print("${document.contains(`"responses":{"200":{"description":"Success","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Book"},"example":{"title":"Persuasion"}}}},"303":{"description":"Sendsthebrowseron","content":{"application/json":{"schema":{"type":"string"}}}},"400":`)}") // expect: true
+  print("${document.contains(`"/one-of-three":{"get":{"operationId":"getOneOfThree","responses":{"200":{"description":"Success","content":{"application/json":{"schema":{"oneOf":[{"$ref":"#/components/schemas/Book"},{"type":"integer","format":"int64"}]}}}},"204":{"description":"Nothingtosendback"}}}}`)}") // expect: true
+  print("${document.contains(`"/either-answer":{"get":{"operationId":"getEitherAnswer","responses":{"2XX":{"description":"Success","content":{"application/json":{"schema":{"type":"object","properties":{"items":{"type":"array","items":{"$ref":"#/components/schemas/Book"}},"total":{"type":"integer","format":"int64"}},"required":["items","total"]}}}},"303":{"description":"Sendsthebrowseron","content":{"application/json":{"schema":{"type":"string"}}}}}}}`)}") // expect: true
 }

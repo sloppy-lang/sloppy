@@ -792,14 +792,18 @@ type Answer = { status: string, doc: string, kind: string, schema: Value? }
 
 fn Writer.responses(self, op: Op, shapes: Shapes, refusals: List<Shape>, problems: Shape): Value {
   let answers = MutList.empty<Answer>()
-  answers.push(if let said = op.sent { said.answer(self.schema(shapes.ok)) } else { self.success(shapes.ok) })
+  if let said = op.sent { answers.push(said.answer(self.schema(shapes.ok))) } else { self.successes(shapes.ok, answers) }
   if !isNothing(shapes.body) || !isNothing(shapes.path) || !isNothing(shapes.query) { answers.push(self.invalidRequest(problems)) }
   for refusal in refusals { self.failures(refusal, answers) }
   self.failures(shapes.failed, answers)
   if let said = op.failing { answers.push(said.answer(self.schema(shapes.ok))) }
   let all = answers.freeze()
   let statuses = distinct(all.map(a => a.status)).sortedBy(s => s)
-  return Value.object(statuses.map(status => (status, self.response(all.filter(a => a.status == status), op.example, kinds: if all.first()?.status == Some(status) { op.kinds } else { [] }))))
+  // The route's example and its kinds of content are for what it answers with first, which a union's answers after that aren't sent as.
+  return Value.object(statuses.map(status => {
+    let first = all.first()?.status == Some(status)
+    (status, self.response(all.filter(a => a.status == status), if first { op.example } else { None }, kinds: if first { op.kinds } else { [] }))
+  }))
 }
 
 fn distinct<T>(items: List<T>): List<T> {
@@ -819,6 +823,32 @@ fn Writer.response(self, answers: List<Answer>, example: Value?, kinds: List<str
     out.push(("content", if kinds.isEmpty() { Value.object([(first.kind, media)]) } else { Value.object(kinds.map(kind => (kind, if kind == "application/json" { media } else { Value.object([("schema", schema)]) }))) }))
   }
   return Value.object(out.freeze())
+}
+
+// What a route sends when it doesn't fail. Of `A | B`, each member that's an answer is sent with its own status, so it's under that, and the rest are
+// a 200 between them, which comes first as it's what the route's example and its kinds of content are for.
+fn Writer.successes(self, ok: Shape, into: MutList<Answer>) {
+  for part in self.sentApart(ok) { into.push(self.success(part)) }
+}
+
+// A shape in the parts that are each sent with a status of their own: all of it, unless it's a union with answers among its members.
+fn Writer.sentApart(self, ok: Shape): List<Shape> {
+  let .OneOf(members) = ok else { return [ok] }
+  let rest = MutList.empty<Shape>()
+  let said = MutList.empty<Shape>()
+  for member in members {
+    if self.isAnswer(member) { said.push(member) } else { rest.push(member) }
+  }
+  if said.isEmpty() { return [ok] }
+  let parts = MutList.empty<Shape>()
+  if rest.length == 1 { parts.push(rest[0]) } else if rest.length > 1 { parts.push(Shape.OneOf(rest.freeze())) }
+  for member in said { parts.push(member) }
+  return parts.freeze()
+}
+
+fn Writer.isAnswer(self, member: Shape): bool {
+  let .Ref(id) = member else { return false }
+  return self.named(id).interfaces.contains("http.Answer")
 }
 
 fn Writer.success(self, ok: Shape): Answer {
