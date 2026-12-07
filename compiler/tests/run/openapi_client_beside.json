@@ -4,6 +4,11 @@
     "title": "Beside",
     "version": "1.0.0"
   },
+  "tags": [
+    {
+      "name": "guarded"
+    }
+  ],
   "paths": {
     "/beside/{which}": {
       "get": {
@@ -272,6 +277,63 @@
                     },
                     {
                       "$ref": "#/components/schemas/TwinProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/guarded/{which}": {
+      "get": {
+        "operationId": "guarded",
+        "tags": [
+          "guarded"
+        ],
+        "parameters": [
+          {
+            "name": "which",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestProblem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error, varies",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/VariesProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemDetails"
                     }
                   ]
                 }

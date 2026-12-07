@@ -83,6 +83,17 @@ fn twins(which: string): Result<string, Twin | Other> {
   return Ok(which)
 }
 
+// A guard that refuses with whatever it holds, which a document comes to before the errors of the routes it guards.
+fn checked(req: http.Request): Result<int, http.HttpError> {
+  if req.header("x-refused") is Some(_) { return Err(Slowed { retryAfter: 9 }) }
+  return Ok(1)
+}
+
+fn guarded(which: string): Result<string, Varies> {
+  if which == "varies" { return Err(Varies { n: 1 }) }
+  return Ok(which)
+}
+
 fn routes(): http.Api<void> {
   return http.api(collect: openapi.collector())
     .get<Path = Which>("/beside/:which", req => beside(req.path.which)).about(id: "beside")
@@ -90,6 +101,7 @@ fn routes(): http.Api<void> {
     .get<Path = Which>("/either/:which", req => either(req.path.which)).about(id: "either")
     .get<Path = Which>("/same/:which", req => same(req.path.which)).about(id: "same")
     .get<Path = Which>("/twins/:which", req => twins(req.path.which)).about(id: "twins")
+    .group("guarded", prefix: "/guarded", routes: g => g.guard(checked).get<Path = Which>("/:which", req => guarded(req.path.which)).about(id: "guarded"))
 }
 
 fn main(args: List<string>): Result<void> {
@@ -99,6 +111,8 @@ fn main(args: List<string>): Result<void> {
   let doc = json.parse(written).expect("it's JSON")
   let under = (path: string, status: string) => json.write(doc.get("paths")?.get(path)?.get("get")?.get("responses")?.get(status)?.get("content")?.get("application/problem+json")?.get("schema") ?? .Null)
   print(under("/beside/{which}", "default")) // expect: {"anyOf":[{"$ref":"#/components/schemas/VariesProblem"},{"$ref":"#/components/schemas/ProblemDetails"}]}
+  // The problem of any kind is last wherever it came from, as it is here from a guard, which is before the route's own error.
+  print(under("/guarded/{which}", "default")) // expect: {"anyOf":[{"$ref":"#/components/schemas/VariesProblem"},{"$ref":"#/components/schemas/ProblemDetails"}]}
   print(under("/unsaid/{which}", "default")) // expect: {"$ref":"#/components/schemas/ProblemDetails"}
   // An error that's left to the problem of any kind has no schema of its own, as nothing would point at it.
   print("${written.contains("UnsaidProblem")}") // expect: false
@@ -125,6 +139,10 @@ fn main(args: List<string>): Result<void> {
     // expect: Err(VariesProblem(VariesProblem { title: "Conflict", status: 409, code: "varies", n: 1 }))
     // Two that nothing tells apart are the status that came, with its body, as either's fields may be the other's too.
     print(debug(shop.twins("twin"))) // expect: Err(Status { status: 410, body: "{\"type\":\"about:blank\",\"title\":\"Gone\",\"status\":410,\"code\":\"twin\",\"a\":1}" })
+    // Behind a guard that holds its error: the route's own is read as itself, and what the guard refused with as a problem of any kind.
+    print(debug(shop.guarded("varies"))) // expect: Err(VariesProblem(VariesProblem { title: "Conflict", status: 409, code: "varies", n: 1 }))
+    let refused = api.Api { client: fetch.client(timeout: Duration.seconds(5)), base: "http://127.0.0.1:${server.port}", headers: [("x-refused", "1")] }
+    print(debug(refused.guarded("varies"))) // expect: Err(ProblemDetails(ProblemDetails { title: "Too Many Requests", status: 429, code: "slowed" }))
     server.stop()
   }
   return Ok()

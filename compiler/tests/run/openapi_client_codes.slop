@@ -60,6 +60,10 @@ fn main() {
     print(debug(at(404, "x").optionalOrNone())) // expect: Err(Optional(Optional { code: Some("X"), message: Some("m") }))
     print(debug(at(404, "none").optionalOrNone())) // expect: Err(NoCode(NoCode { message: "gone" }))
     print(debug(at(404, "y").optionalOrNone())) // expect: Err(NoCode(NoCode { message: "m" }))
+    // Two that say no `code` can't be told apart, though what came could be read as the first, so neither is read: under a status, and under `default`.
+    print(debug(at(404, "none").neither())) // expect: Err(Status { status: 404, body: "{\"message\":\"gone\"}" })
+    print(debug(at(404, "x").neither())) // expect: Err(Status { status: 404, body: "{\"code\":\"X\",\"message\":\"m\"}" })
+    print(debug(at(500, "x").neitherAny())) // expect: Err(Status { status: 500, body: "{\"code\":\"X\",\"message\":\"m\"}" })
     server.stop()
   }
 }

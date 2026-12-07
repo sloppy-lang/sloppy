@@ -33,6 +33,7 @@ interface Broken {
   fn back(self): Nowhere // error: there's no type called `Nowhere`
   fn takes(self, o: List<Nowhere>): bool // error: there's no type called `Nowhere`
   fn bound<R: Nowhere>(self): int // error: there's no type called `Nowhere`
+  fn given<D = Nowhere>(self): int // error: there's no type called `Nowhere`
   fn other(self, n: int): string
 }
 type Mended: Broken = { n: int } // error: Write `fn Mended.fine(self): int` and `fn Mended.other(self, n: int): string`, which `Broken` asks for.
