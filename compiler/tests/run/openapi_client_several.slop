@@ -61,6 +61,16 @@ fn main() {
     print(debug(at(201, "book").untyped())) // expect: Ok(Some(Book { title: "Emma" }))
     print(debug(at(201, "null").untyped())) // expect: Ok(None)
 
+    // Several successes that are all one type are read whatever 2xx comes, as one alone is.
+    let one: Result<api.Book, api.Failed> = at(201, "book").same()
+    print(debug(one)) // expect: Ok(Book { title: "Emma" })
+    print(debug(at(202, "book").same())) // expect: Ok(Book { title: "Emma" })
+    // Several that differ are each read for their own status, and a 2xx the document doesn't have is the status that came, with its body.
+    let either: Result<api.Book | api.Receipt, api.Failed> = at(201, "receipt").differ()
+    print(debug(either)) // expect: Ok(Receipt { id: 7, total: 1.5 })
+    print(debug(at(202, "book").differ())) // expect: Err(Status { status: 202, body: "{\"title\":\"Emma\"}" })
+    print(debug(at(201, "book").repeated())) // expect: Ok(Book { title: "Emma" })
+    print(debug(at(202, "receipt").repeated())) // expect: Ok(Receipt { id: 7, total: 1.5 })
     server.stop()
   }
 }
