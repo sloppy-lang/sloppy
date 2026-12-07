@@ -509,8 +509,13 @@ merge_source :: proc(ast: ^File_AST, databases: []^Database, path, text: string,
 	source := new(Source_File)
 	source.path, source.text, source.made = path, text, true
 	parsed := parse_file(source)
+	// What a query names is checked before its code is written, so this is the compiler's mistake. It's an error at the first query, and not a
+	// panic, as a program can reach it and the LSP checks as it's typed: what parsed is merged, as a program's own broken file is.
 	if len(source.diagnostics) > 0 {
-		fmt.panicf("the code generated for SQL doesn't parse:\n%s\n%s", format_diagnostics(source), text)
+		pos, end := Pos{}, 0
+		if len(ast.sql.queries) > 0 do pos, end = ast.sql.queries[0].pos, ast.sql.queries[0].end
+		first := source.diagnostics[0]
+		report(c.file, pos, end, fmt.tprintf("the code Sloppy writes for this file's SQL doesn't parse, which is Sloppy's mistake: %s", first.message), "Please report it with the query. Renaming a column with `as` may get around it.")
 	}
 	for d in parsed.types do d.is_generated = true
 	for d in parsed.fns do d.is_generated = d.owner == "Db"
@@ -1538,7 +1543,8 @@ camel_case :: proc(name: string) -> string {
 
 @(private = "file")
 valid_field_name :: proc(name: string) -> bool {
-	if name == "" do return false
+	// `_` says a name isn't wanted, so nothing can be called that: a column `_`, or `__`, which is `_` here, is renamed with `as`.
+	if name == "" || name == "_" do return false
 	for c, i in name {
 		ok := c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (i > 0 && c >= '0' && c <= '9')
 		if !ok do return false
@@ -1594,6 +1600,11 @@ ensure_enum :: proc(l: ^Lower, info: ^sql.Type_Info) {
 	}
 	l.shared.enums[key] = labels
 	l.shared.enum_from[key] = l.db.name
+	// The union is named after the type, so a type called `_` or `9lives` has no name it can be.
+	if type_name := pascal_case(info.name); type_name == "" || type_name[0] >= '0' && type_name[0] <= '9' {
+		report(l.file, l.db.schemas[0].pos, l.db.schemas[0].end, fmt.tprintf("the enum `%s` is a union here, and `%s` can't be the name of a type", info.name, info.name), "Rename the type, or read the column as text with a cast, as `x::text`.")
+		return
+	}
 	// Each label is a variant, so two that come to the same name, as `Etc/GMT+5` and `Etc/GMT-5`, can't both be one.
 	variants := make(map[string]string, context.temp_allocator)
 	for label in info.labels {

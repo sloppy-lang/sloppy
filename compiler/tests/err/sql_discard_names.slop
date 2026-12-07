@@ -1,0 +1,15 @@
+// `_` says a name isn't wanted, so no field or type can be called that, and a column or an enum that would be one is an error where it's
+// written, not code that doesn't parse. A column `__` is `_` as a field's name, as `a__b` is `aB`.
+import std/sql { Db, DbError }
+
+schema { create type "_" as enum ('a', 'b'); create table t (id int primary key, "_" int not null, "__" int not null, n int not null); } // error: the enum `_` is a union here, and `_` can't be the name of a type
+
+fn one(db: Db): Result<void, DbError> {
+  let rows = try db.sql { select id as _, n from t } // error `_`: the column `_` can't be a field name
+  let more = try db.sql { select "__", n from t } // error: the column `__` can't be a field name
+  let all = try db.sql { select * from t } // error: the column `_` can't be a field name
+  let only = try db.sql { select "_" from t }
+  return Ok()
+}
+
+fn main() {}
