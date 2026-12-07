@@ -1431,10 +1431,37 @@ interface Marshal<R = void> {} // what `json` can read and write; a type whose p
 interface Ord {} // `<`, `>`, `<=`, `>=` and being a `sortedBy` key: numbers, strings, `Char`, tuples of those, and types with `compare(self, other): int`
 interface Arithmetic {} // `+`, `-`, `*`, `/`, `%`, `-x`, an order, and `0` as a `T`: the numbers, and a type of one value that says `: Arithmetic`, as in `type Quantity(int): Arithmetic`
 
+// A number as JSON writes it, kept as its text, as `-12.50` or `1e400`, or as YAML's `.inf`, `-.inf` and `.nan`, which `import std/yaml` reads into a `Value` and
+// JSON has none of, so `write` and `encode` panic for one. `json.Numeral("12.50")` is checked at compile time, and one that isn't written out is a
+// `Result`: `try json.Numeral(text)`. `Value.number(n)` creates a number `Value` from an `int`, a `float` or a `Decimal`.
+type Numeral(text: string) where isNumeral(self) else "this has to be a number as JSON writes one, such as `-12.5e3`"
+
+fn isNumeral(text: string): bool { return $isNumber(text) || text == ".inf" || text == "-.inf" || text == ".nan" }
+
+// Text that's known to be a number as JSON writes one, as a number's own text is, without asking again.
+fn $numeral(text: string): Numeral { return $as<string, Numeral>(text) }
+fn $numbered(text: string): $Wire { return $Wire.Number($numeral(text)) }
+
+// On the wire it's its text, as a type of one string is, and what's read has to be a number.
+fn $marshalNumeral(value: Numeral): $Wire { return $Wire.Text(value.text) }
+fn $unmarshalNumeral(wire: $Wire, d: $Decoding): Numeral? {
+  let raw = $unmarshal<string>(wire, d) else { return None }
+  if !isNumeral(raw) {
+    d.problem("invalid", "this has to be a number as JSON writes one, such as `-12.5e3`")
+    return None
+  }
+  return Some($numeral(raw))
+}
+fn $writeJsonNumeral(value: Numeral, out: $JsonOut) { sl_json_text(out, value.text) }
+fn $readJsonNumeral(r: $JsonIn): Numeral? {
+  let text = sl_json_in_text(r) else { return None }
+  return if isNumeral(text) { Some($numeral(text)) } else { None }
+}
+
 type $Wire =
   | Null
   | Flag(bool)
-  | Number(string) // as written, so a big integer never passes through a float
+  | Number(Numeral) // as written, so a big integer never passes through a float
   | Text(string)
   | Items(List<$Wire>)
   | Fields(Map<string, $Wire>)
@@ -1527,7 +1554,7 @@ fn $Decoding.spelled(self, wire: $Wire): $Wire {
   if !self.fromText { return wire }
   match wire {
     $Wire.Text(text) => {
-      if $isNumber(text) { return $Wire.Number(text) }
+      if $isNumber(text) { return $numbered(text) }
       if text == "true" { return $Wire.Flag(true) }
       if text == "false" { return $Wire.Flag(false) }
     }
@@ -2204,8 +2231,9 @@ fn $writeJsonWire(wire: $Wire, out: $JsonOut) {
   match wire {
     $Wire.Null => sl_json_raw(out, "null")
     $Wire.Flag(value) => sl_json_raw(out, if value { "true" } else { "false" })
-    $Wire.Number(text) => {
+    $Wire.Number(n) => {
       // YAML's `.inf`, `-.inf` and `.nan`, which a `json.Value` can hold.
+      let text = n.text
       if text.endsWith("inf") || text.endsWith("nan") { panic("JSON has no NaN or infinity, and this is `${text}`") }
       sl_json_raw(out, text)
     }
@@ -2308,7 +2336,7 @@ fn $callerName(): string
 fn $number<N>(value: N): $Wire {
   let text = "${value}"
   if text.endsWith("inf") || text.endsWith("nan") { panic("${text} can't be marshalled, as it isn't a number on the wire") }
-  return $Wire.Number(text)
+  return $numbered(text)
 }
 fn $marshal_int(value: int): $Wire { return $number(value) }
 fn $marshal_i8(value: i8): $Wire { return $number(value) }
@@ -2352,7 +2380,8 @@ fn $marshalMap<K: Marshal, V: Marshal>(value: Map<K, V>): $Wire {
 
 fn $whole(wire: $Wire, d: $Decoding, low: int, high: int): int? {
   match d.spelled(wire) {
-    $Wire.Number(text) => {
+    $Wire.Number(numeral) => {
+      let text = numeral.text
       if let n = text.toInt() {
         if n >= low && n <= high { return Some(n) }
       } else if text.contains(".") || text.contains("e") || text.contains("E") {
@@ -2400,7 +2429,8 @@ fn $unmarshal_u32(wire: $Wire, d: $Decoding): u32? {
 // An `int` can't hold the top half of these, so it's put together from a part that fits.
 fn $unmarshal_u64(wire: $Wire, d: $Decoding): u64? {
   match wire {
-    $Wire.Number(text) => {
+    $Wire.Number(numeral) => {
+      let text = numeral.text
       if text.contains(".") || text.contains("e") || text.contains("E") {
         if text.contains("e") || text.contains("E") { d.wrong(wire, "a whole number") } else { d.problem("wrong_type", "this has to be a whole number, and it's ${text}") }
         return None
@@ -2422,7 +2452,8 @@ fn $unmarshal_u64(wire: $Wire, d: $Decoding): u64? {
 
 fn $unmarshal_float(wire: $Wire, d: $Decoding): float? {
   match d.spelled(wire) {
-    $Wire.Number(text) => {
+    $Wire.Number(numeral) => {
+      let text = numeral.text
       if let n = text.toFloat() {
         if n.isFinite() { return Some(n) }
       }
@@ -2906,7 +2937,7 @@ fn $shownWire<T>(value: T): $Wire { return $Wire.Text("${value}") }
 // Text for values a wire number can't hold, because logging must never panic.
 fn $wireFloat<N>(value: N): $Wire {
   let text = "${value}"
-  return if text.endsWith("inf") || text.endsWith("nan") { $Wire.Text(text) } else { $Wire.Number(text) }
+  return if text.endsWith("inf") || text.endsWith("nan") { $Wire.Text(text) } else { $numbered(text) }
 }
 
 // A value that never shows what it holds. `${secret}`, `debug(secret)` and anything showing what contains one say `***`. So does `Marshal` output, through any format,
@@ -3129,7 +3160,7 @@ fn $unionKind(wire: $Wire, d: $Decoding, takes: int): int {
   if takes >> kind & 1 == 1 { return kind }
   let spelled = $wireKind(d.spelled(wire))
   if takes >> spelled & 1 == 1 { return spelled }
-  let names = [$Wire.Null, $Wire.Flag(false), $Wire.Number(""), $Wire.Text(""), $Wire.Items([]), $Wire.Fields(Map.empty())].filter(w => takes >> $wireKind(w) & 1 == 1)
+  let names = [$Wire.Null, $Wire.Flag(false), $numbered("0"), $Wire.Text(""), $Wire.Items([]), $Wire.Fields(Map.empty())].filter(w => takes >> $wireKind(w) & 1 == 1)
   d.wrong(wire, names.map(w => w.describe()).join(" or "))
   return -1
 }

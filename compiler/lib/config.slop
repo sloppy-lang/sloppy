@@ -224,7 +224,7 @@ fn fromText(text: string, shape: Shape): $Wire {
         if text == "false" { return $Wire.Flag(false) }
         return $Wire.Text(text)
       }
-      return if $isNumber(text) { $Wire.Number(text) } else { $Wire.Text(text) }
+      return if $isNumber(text) { $numbered(text) } else { $Wire.Text(text) }
     }
     _ => { return $Wire.Text(text) }
   }
@@ -484,7 +484,7 @@ fn Reader.number(self): Result<$Wire, string> {
   }
   let written = self.text.slice(start, to: self.at)
   let digits = written.replace("_", "")
-  if $isNumber(digits) { return Ok($Wire.Number(digits)) }
+  if $isNumber(digits) { return Ok($numbered(digits)) }
   self.at = start
   return Err(self.fail("`${written}` isn't a number, so it has to be in quotes, as \"${written}\""))
 }

@@ -513,7 +513,7 @@ pub fn Encoder.add(self, item: T): string {
   let $Wire.Fields(fields) = cells(item) else { panic("a record is written as its fields") }
   return self.writer.row(self.names.map(name => match fields.get(name) ?? $Wire.Null {
     $Wire.Text(text) => text
-    $Wire.Number(text) => text
+    $Wire.Number(n) => n.text
     $Wire.Flag(flag) => "${flag}"
     $Wire.Null => ""
     _ => panic("`${name}` can't be a cell")

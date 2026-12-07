@@ -912,7 +912,7 @@ fn quoted(text: string): string {
 fn anyValue(wire: $Wire): string {
   return match wire {
     $Wire.Text(text) => "{\"stringValue\":${quoted(text)}}"
-    $Wire.Number(text) => if let whole = text.toInt() { "{\"intValue\":\"${whole}\"}" } else { "{\"doubleValue\":${text}}" }
+    $Wire.Number(n) => if let whole = n.text.toInt() { "{\"intValue\":\"${whole}\"}" } else { "{\"doubleValue\":${n.text}}" }
     $Wire.Flag(value) => "{\"boolValue\":${value}}"
     $Wire.Items(items) => "{\"arrayValue\":{\"values\":[${items.map(item => anyValue(item)).join(",")}]}}"
     $Wire.Fields(fields) => "{\"kvlistValue\":{\"values\":[${fields.entries().map(field => keyValue(field.key, field.value)).join(",")}]}}"

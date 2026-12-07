@@ -458,6 +458,7 @@ type_name :: proc(t: ^Type) -> string {
 qualified_name :: proc(info: ^Named_Info) -> string {
 	// Each engine has a `Db`, so in a program with both, the name says which engine too.
 	if info.pkg != nil && info.pkg.engine != "" && is_sql_pkg(info.pkg) && len(c.sql_engines) > 1 do return fmt.tprintf("%s (%s)", info.name, info.pkg.engine == "sqlite" ? "SQLite" : "PostgreSQL")
+	if library := prelude_qualifier(info); library != "" && !(c.pkg != nil && c.pkg.lib != nil && c.pkg.lib.name == library) do return fmt.tprintf("%s.%s", library, info.name)
 	if info.pkg == nil || info.pkg == c.pkg || is_sql_pkg(info.pkg) || info.is_prelude do return info.name
 	if info.pkg.lib != nil && info.pkg.lib.shown_as != "" do return fmt.tprintf("%s.%s", info.pkg.lib.shown_as, info.name)
 	return fmt.tprintf("%s.%s", info.pkg.name, info.name)

@@ -83,7 +83,7 @@ fn argumentText(wire: $Wire, kind: Kind): string? {
   }
   return match wire {
     $Wire.Flag(on) => Some("${on}")
-    $Wire.Number(n) => Some(n)
+    $Wire.Number(n) => Some(n.text)
     $Wire.Text(text) => Some(if names { kebab(text) } else if text.isEmpty() { "\"\"" } else { text })
     $Wire.Items(items) => {
       let each = items.filterMap(item => argumentText(item, kind))

@@ -50,7 +50,7 @@ fn $marshalDecimal(value: Decimal): $Wire { return $Wire.Text("${value}") }
 fn $unmarshalDecimal(wire: $Wire, d: $Decoding): Decimal? {
   let text = match wire {
     $Wire.Text(t) => t
-    $Wire.Number(n) => n
+    $Wire.Number(n) => n.text
     _ => {
       d.wrong(wire, "a decimal number, as text or a number")
       return None

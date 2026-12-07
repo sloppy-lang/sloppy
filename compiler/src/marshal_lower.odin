@@ -38,7 +38,7 @@ lower_marshal :: proc(file: ^Source_File, ast: ^File_AST) {
 // What a type's declaration says that no field or variant can: what its rule allows, as `ruleOf<T>()` gives it, and what its methods return where
 // that's written as a literal, as `literalsOf<T>()` does. Made the first time code generation asks, like the wire methods, so a program that never
 // asks has none of it. See `make_fact_methods`.
-fact_source :: proc(file: ^Source_File, ast: ^File_AST, d: ^Type_Decl) -> string {
+fact_source :: proc(file: ^Source_File, ast: ^File_AST, d: ^Type_Decl, methods: ^File_AST = nil) -> string { // `methods` is the file its methods are in, where that's another
 	b := strings.builder_make(context.temp_allocator)
 	if d.rule != nil {
 		strings.write_string(&b, "fn ")
@@ -48,7 +48,7 @@ fact_source :: proc(file: ^Source_File, ast: ^File_AST, d: ^Type_Decl) -> string
 		fmt.sbprintf(&b, "], code: %s, message: %s }\n}\n", quoted(d.rule_code), quoted(d.rule_message))
 	}
 	said := strings.builder_make(context.temp_allocator)
-	write_says(&said, ast, d)
+	write_says(&said, methods != nil ? methods : ast, d)
 	if strings.builder_len(said) > 0 do fmt.sbprintf(&b, "fn %s.$literals(): List<$Literal> {{\nreturn [%s]\n}}\n", d.name, strings.to_string(said))
 	return strings.to_string(b)
 }

@@ -1776,6 +1776,22 @@ IMPORTED_NAMES :: [][2]string {
 	{"Limit", "shape"},
 	{"Literal", "shape"},
 	{"Constant", "shape"},
+	{"Numeral", "json"},
+	{"isNumeral", "json"},
+}
+
+// What's listed above only so that it's no program's name: `json.Numeral`'s rule is `isNumeral(self)`, which a message and `sloppy doc` show, and
+// which was `json`'s own function, never a public one. No import gives it.
+PRIVATE_NAMES :: []string{"isNumeral"}
+
+// What's `json`'s own in everything but where it's declared: the prelude's tree is what a `json.Value` is, so the prelude declares it, and a
+// message, a description and a document call it `json`'s, as they would if `lib/json.slop` declared it.
+QUALIFIED_NAMES :: []string{"Numeral"}
+
+// The library a prelude type is called as part of, as `json.Value`, or "" for one called by its name alone, as `Map` is.
+prelude_qualifier :: proc(info: ^Named_Info) -> string {
+	if info == nil || !info.is_prelude || !slice.contains(QUALIFIED_NAMES, info.name) do return ""
+	return prelude_library(info.name)
 }
 
 // The library whose import names this prelude name, or "" for one every program has. A type under a namespace, as `fs.Info`, is the namespace's.
@@ -1814,7 +1830,7 @@ program_writes :: proc() -> bool {
 // The standard library that names this, when only its import does: `collections` for `Map`, `tasks` for `catchPanic`, and `sql` for `Db` in a program with SQL.
 library_naming :: proc(name: string, types_only := false) -> string {
 	if info, ok := c.prelude.types[name]; ok && needs_import(info) do return prelude_library(name)
-	if _, ok := c.prelude.fns[name]; ok && !types_only && prelude_library(name) != "" do return prelude_library(name)
+	if _, ok := c.prelude.fns[name]; ok && !types_only && prelude_library(name) != "" && !slice.contains(PRIVATE_NAMES, name) do return prelude_library(name)
 	if c.sql_pkg == nil do return ""
 	if is_public_type(c.sql_pkg, name) do return "sql"
 	for _, pkg in c.sql_engines do if is_public_type(pkg, name) do return "sql"

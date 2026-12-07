@@ -1087,7 +1087,7 @@ fn Made.leaf(self, target: Target, each: bool): Made {
 fn textOf<X: Marshal>(value: X): string? {
   return match $marshal(value) {
     $Wire.Text(text) => Some(text)
-    $Wire.Number(text) => Some(text)
+    $Wire.Number(n) => Some(n.text)
     $Wire.Flag(flag) => Some("${flag}")
     $Wire.Null => None
     _ => panic("a `${described.nameOf<X>()}` isn't text")

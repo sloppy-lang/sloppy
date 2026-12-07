@@ -407,7 +407,7 @@ check_package :: proc(pkg: ^Package) {
 	// What the prelude has that only this library's import names, as `collections` names `Map`, so a file that doesn't import it can have a `Map` of its own. A
 	// namespace brings what's under it, as `fs` brings `fs.Info`. See `IMPORTED_NAMES`.
 	if pkg.lib != nil {
-		for row in IMPORTED_NAMES do if row[1] == pkg.lib.name {
+		for row in IMPORTED_NAMES do if row[1] == pkg.lib.name && !slice.contains(PRIVATE_NAMES, row[0]) {
 			if f, is_fn := c.prelude.fns[row[0]]; is_fn {
 				f.decl.is_pub = true
 				pkg.fns[row[0]] = f
@@ -13612,14 +13612,20 @@ make_wire_methods :: proc(info: ^Named_Info) {
 // Makes a type's `__rule` and `__literals`, what `ruleOf<T>()` and `literalsOf<T>()` call, the first time code generation asks for either, in the
 // type's package. They're read from its declaration, as `fact_source` says, and their bodies wait as a wire method's do.
 make_fact_methods :: proc(info: ^Named_Info) {
-	if info == nil || info.is_prelude || info.type_decl == nil || info.pkg == nil || info.pkg.ast == nil || info in c.facts_made do return
+	// `json.Value` and `json.Numeral` are the prelude's, with their methods in `json`'s file.
+	library := prelude_qualifier(info)
+	if info == nil || info.is_prelude && library == "" || info.type_decl == nil || info.pkg == nil || info.pkg.ast == nil || info in c.facts_made do return
 	c.facts_made[info] = true
 	d := info.type_decl
 	saved_pkg, saved_file, saved_prelude := c.pkg, c.file, c.in_prelude
 	defer c.pkg, c.file, c.in_prelude = saved_pkg, saved_file, saved_prelude
-	c.pkg, c.file, c.in_prelude = info.pkg, info.pkg.file, false
+	c.pkg, c.file, c.in_prelude = info.pkg, info.pkg.file, info.is_prelude
 	ast := info.pkg.ast
-	text := fact_source(info.pkg.file, ast, d)
+	methods: ^File_AST
+	if library != "" {
+		for pkg in c.packages do if pkg.lib != nil && pkg.lib.name == library do methods = pkg.ast
+	}
+	text := fact_source(info.pkg.file, ast, d, methods)
 	if text == "" do return
 	before := len(ast.fns)
 	parse_generated(info.pkg.file, text, d.pos, d.end, ast)
@@ -13807,7 +13813,7 @@ wire_named :: proc(t: ^Type, ways: Wire_Ways, seen: ^map[^Named_Info]bool, insid
 		return wire_leaf(t, "is a handle for C, which has no encoded form", fmt.tprintf("is `%s`, a handle for C, which has no encoded form", name))
 	case c_struct_of(t) != nil && c_struct_of(t).rest:
 		return wire_leaf(t, "keeps the rest of C's struct, which has no encoded form", fmt.tprintf("is `%s`, which keeps the rest of C's struct, and that has no encoded form", name), "Encode a record of the program's own, made of the fields it reads from this one.")
-	case d == nil || info.is_prelude && says_marshal(d) == nil:
+	case d == nil || info.is_prelude && says_marshal(d) == nil && prelude_qualifier(info) == "": // `json.Numeral` is asked as a library's type is
 		return wire_leaf(t, "has no encoded form", fmt.tprintf("is `%s`, which has no encoded form", name))
 	}
 	says := says_marshal(d)

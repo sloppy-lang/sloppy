@@ -1291,7 +1291,7 @@ fn problem(status: Status, code: string, extra: $Wire): Response {
   let fields = MutMap.empty<string, $Wire>()
   fields.put("type", $Wire.Text("about:blank"))
   fields.put("title", $Wire.Text(status.title))
-  fields.put("status", $Wire.Number("${status.code}"))
+  fields.put("status", $numbered("${status.code}"))
   fields.put("code", $Wire.Text(code))
   match extra {
     $Wire.Fields(more) => {
@@ -2635,7 +2635,7 @@ fn healthHandler(pattern: string, checks: List<Check>, detail: bool, reuse: Dura
     for i, check in checks {
       let result = results[i]
       if result.status != "ok" { failing = failing.add(check.name) }
-      var fields = [("status", $Wire.Text(result.status)), ("ms", $Wire.Number("${result.ms}"))]
+      var fields = [("status", $Wire.Text(result.status)), ("ms", $numbered("${result.ms}"))]
       if let why = result.error, detail { fields = fields.add(("error", $Wire.Text(why))) }
       shown = shown.add((check.name, $object(fields)))
     }
@@ -3501,7 +3501,7 @@ fn formWire(form: Multipart, shape: FormShape): Result<$Wire, UploadError> {
     file.put(shape.upload[0], $Wire.Text(saved.filename))
     file.put(shape.upload[1], $Wire.Text(saved.contentType))
     file.put(shape.upload[2], $Wire.Text(saved.path))
-    file.put(shape.upload[3], $Wire.Number("${saved.size}"))
+    file.put(shape.upload[3], $numbered("${saved.size}"))
     found.push((name, $Wire.Fields(file.freeze())))
   }
   let parts = found.freeze()

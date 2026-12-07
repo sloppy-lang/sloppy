@@ -9848,6 +9848,7 @@ described_name :: proc(t: ^Type) -> string {
 @(private = "file")
 described_qualifier :: proc(info: ^Named_Info) -> string {
 	if info.is_prelude {
+		if library := prelude_qualifier(info); library != "" do return library
 		if !needs_import(info) do return ""
 		for pkg in c.packages do if pkg.lib == nil && info.name in pkg.types do return prelude_library(info.name)
 		if c.root != nil && info.name in c.root.types do return prelude_library(info.name)
@@ -10105,7 +10106,7 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 		t := canon(inst.to[0])
 		answer := marshal_helper(none)
 		answer_inst: ^Instance
-		if (t.kind == .Named || t.kind == .Variant) && !t.info.is_prelude {
+		if (t.kind == .Named || t.kind == .Variant) && (!t.info.is_prelude || prelude_qualifier(t.info) != "") {
 			make_fact_methods(t.info)
 			if m, ok := t.info.methods[method]; ok && m.decl != nil && m.decl.is_generated {
 				answer = m

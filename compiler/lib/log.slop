@@ -261,7 +261,7 @@ fn Level.color(self): int { // magenta, blue, green, yellow and red, as ANSI num
 
 fn textOf(wire: $Wire): string {
   return match wire {
-    $Wire.Number(text) => text
+    $Wire.Number(n) => n.text
     $Wire.Text(text) => if text.contains(" ") || text.contains("\"") || controlAt(text, 0) != None { json.encode(wire).replace("\u{7F}", "\\u007f") } else { text }
     _ => json.encode(wire)
   }

@@ -855,25 +855,25 @@ fn resolved(text: string, at: int): Result<$Wire, Failure> {
   if kind == "!!str" { return Ok($Wire.Text(text)) }
   if kind == "!!null" { return Ok($Wire.Null) }
   if kind == "!!bool" { return Ok($Wire.Flag(text.byteAt(0) == 0x74 || text.byteAt(0) == 0x54)) }
-  if $isNumber(text) { return Ok($Wire.Number(text)) }
+  if $isNumber(text) { return Ok($numbered(text)) }
   if text.startsWith("0x") || text.startsWith("0o") {
     // `kindOf` found only digits of the base after the prefix, so this is `None` only for one too big.
     let n = text.slice(2).toInt(radix: if text.byteAt(1) == 0x78 { 16 } else { 8 }) else { return bad(at, "`${text}` is too big a whole number to read: quote it if it's text") }
-    return Ok($Wire.Number("${n}"))
+    return Ok($numbered("${n}"))
   }
   let lower = text.lower(ascii: true)
-  if lower.endsWith(".inf") { return Ok($Wire.Number(if text.startsWith("-") { "-.inf" } else { ".inf" })) }
-  if lower == ".nan" { return Ok($Wire.Number(".nan")) }
+  if lower.endsWith(".inf") { return Ok($numbered(if text.startsWith("-") { "-.inf" } else { ".inf" })) }
+  if lower == ".nan" { return Ok($numbered(".nan")) }
   let sign = if text.startsWith("-") { "-" } else { "" }
   let signed = if text.startsWith("-") || text.startsWith("+") { 1 } else { 0 }
   let point = digitsFrom(text, signed)
   var whole = text.slice(signed, to: point)
   while whole.length > 1 && whole.startsWith("0") { whole = whole.slice(1) }
-  if kind == "!!int" { return Ok($Wire.Number("${sign}${whole}")) }
+  if kind == "!!int" { return Ok($numbered("${sign}${whole}")) }
   let pointed = text.byteAt(point) == 0x2E
   let exponent = if pointed { digitsFrom(text, point + 1) } else { point }
   let fraction = if !pointed { "" } else if exponent > point + 1 { text.slice(point, to: exponent) } else { ".0" }
-  return Ok($Wire.Number("${sign}${if whole.isEmpty() { "0" } else { whole }}${fraction}${text.slice(exponent).lower(ascii: true).replace("e+", "e")}"))
+  return Ok($numbered("${sign}${if whole.isEmpty() { "0" } else { whole }}${fraction}${text.slice(exponent).lower(ascii: true).replace("e+", "e")}"))
 }
 
 // Whether what goes where `shape` is takes text and nothing else, so that a plain scalar there is its text as written.
@@ -1174,7 +1174,7 @@ fn emitScalar(wire: $Wire, pad: string, first: bool, out: MutList<string>) {
   if !first { out.push(" ") }
   out.push(match wire {
     $Wire.Flag(flag) => "${flag}"
-    $Wire.Number(number) => number
+    $Wire.Number(number) => number.text
     $Wire.Text(text) => scalar(text, pad)
     $Wire.Items(_) => "[]"
     $Wire.Fields(_) => "{}"

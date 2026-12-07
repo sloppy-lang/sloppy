@@ -169,6 +169,7 @@ doc_sources :: proc() -> []^Doc_Source {
 	kept := make([dynamic]Doc_Item)
 	for item in prelude.items {
 		library := prelude_library(item.owner != "" ? item.owner : item.name)
+		if item.owner == "" && slice.contains(PRIVATE_NAMES, item.name) do continue
 		if library == "" {
 			append(&kept, item)
 			continue

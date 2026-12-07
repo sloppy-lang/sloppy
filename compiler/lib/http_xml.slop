@@ -70,7 +70,7 @@ fn problemNode(name: string, wire: $Wire): xmlText.Element {
     $Wire.Fields(fields) => xmlText.element(name, namespace: namespace, children: fields.entries().filter(e => xmlName(e.key)).map(e => xmlText.Node.Element(problemNode(e.key, e.value))))
     $Wire.Items(items) => xmlText.element(name, namespace: namespace, children: items.map(item => xmlText.Node.Element(problemNode("i", item))))
     $Wire.Text(value) => xmlText.element(name, namespace: namespace, text: value)
-    $Wire.Number(value) => xmlText.element(name, namespace: namespace, text: value)
+    $Wire.Number(value) => xmlText.element(name, namespace: namespace, text: value.text)
     $Wire.Flag(value) => xmlText.element(name, namespace: namespace, text: "${value}")
     $Wire.Null => xmlText.element(name, namespace: namespace)
   }
