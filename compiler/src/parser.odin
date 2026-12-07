@@ -845,7 +845,7 @@ parse_top_level :: proc(p: ^Parser, ast: ^File_AST) {
 				fail(p, named, fmt.tprintf("`link` compiles C, and `%s` is assembly", link.path), "Build it into a `.o` with an assembler, and `link` that.")
 			case ".so", ".dylib", ".dll":
 				base := strings.trim_prefix(filepath.stem(link.path), "lib")
-				fail(p, named, fmt.tprintf("`%s` is a shared library, which `link` names without its file", link.path), fmt.tprintf("`link \"%s\"` links it from where the system's linker looks, and `link \"pkg:%s\"` from where pkg-config says it is.", base, base))
+				fail(p, named, fmt.tprintf("`%s` is a shared library, which `link` names without its file", link.path), fmt.tprintf("Link it by its name, `link \"%s\"`, which the linker finds where it looks for libraries. A library pkg-config knows can be `link \"pkg:NAME\"`, with the name pkg-config has for it.", base))
 			case:
 				refused = false
 			}
