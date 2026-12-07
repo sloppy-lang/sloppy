@@ -96,10 +96,15 @@ pub fn Value.of<T: Marshal>(value: T, format: Format? = None): Value {
 // What isn't a type's own is kept out of `Value.of`, which is made again for each type: where a format's spelling is written, or `None` for one
 // that changes nothing, and the tree of what was written there.
 fn spelling(format: Format): $JsonOut? { return if format.$plain() && format.decimalForm is .Text && format.noneForm is .Null { None } else { Some(format.$out()) } }
-// What was written is JSON nested no deeper than the writer allows, which is 1000, so it reads back with that limit. If it somehow doesn't, that's
-// a panic, not a `Null`.
+// What was written is JSON nested no deeper than the writer allows, which is 1000, so it reads back with that limit. Most is shallow, and is read
+// with a call for each level, which is quicker, as deep as any stack holds; what's deeper is read again without, as 1000 calls deep would take
+// more than a task's stack. If it somehow doesn't read back, that's a panic, not a `Null`.
 fn reread(out: $JsonOut): Value {
-  let value = $read($jsonTake(out), maxDepth: 1000) else { panic("`json.Value.of` couldn't read back what its format wrote") }
+  let text = $jsonTake(out)
+  let shallow = Reader { text, maxDepth: 64, at: 0 }
+  if let value = shallow.document() { return value }
+  let reader = Reader { text, maxDepth: 1000, at: 0 }
+  let value = reader.flat() else { panic("`json.Value.of` couldn't read back what its format wrote") }
   return value
 }
 
@@ -335,6 +340,69 @@ fn Reader.value(self, depth: int): Result<Value, Failure> {
   if self.accept("false") { return Ok(Value.Flag(false)) }
   if self.accept("null") { return Ok(Value.Null) }
   return Err(self.fail("this isn't the start of a value"))
+}
+
+// A list or an object `flat` is in the middle of: what it has so far, and for an object, the key of what comes next.
+mutable type Open = { object: bool, items: MutList<Value>, fields: MutMap<string, Value>, var key: string }
+
+// `document`, with the lists and objects it's inside kept in a list of its own rather than in calls, so how deep it can go doesn't depend on the
+// stack it runs on. What it reads and refuses is what `document` does.
+fn Reader.flat(self): Result<Value, Failure> {
+  let open = MutList.empty<Open>()
+  while true {
+    self.skipSpace()
+    let b = self.next() else { return Err(self.fail("the text ends where a value should be")) }
+    var value = Value.Null
+    if b == 0x7B || b == 0x5B {
+      if open.length >= self.maxDepth { return Err(Failure { at: self.at, message: "this is nested too deeply", deep: true }) }
+      self.at = self.at + 1
+      self.skipSpace()
+      if self.next() != Some(if b == 0x7B { 0x7D } else { 0x5D }) {
+        let opened = Open { object: b == 0x7B, items: MutList.empty(), fields: MutMap.empty(), key: "" }
+        if opened.object { opened.key = try self.key(opened.fields) }
+        open.push(opened)
+        continue
+      }
+      self.at = self.at + 1
+      value = if b == 0x7B { Value.Fields(Map.empty()) } else { Value.Items([]) }
+    } else {
+      value = try self.value(0) // not a list or an object, so it's read without going deeper
+    }
+    // Where it goes, and each list or object that ends after it, which goes where that one was.
+    while true {
+      let inner = open.last() else {
+        self.skipSpace()
+        if self.at < self.text.length { return Err(self.fail("there's more here after the end of the value")) }
+        return Ok(value)
+      }
+      if inner.object { inner.fields.put(inner.key, value) } else { inner.items.push(value) }
+      self.skipSpace()
+      if self.next() == Some(0x2C) {
+        self.at = self.at + 1
+        if inner.object { inner.key = try self.key(inner.fields) }
+        break
+      }
+      if inner.object && self.next() != Some(0x7D) { return Err(self.fail("an object goes on with a comma or ends with `}`")) }
+      if !inner.object && self.next() != Some(0x5D) { return Err(self.fail("a list goes on with a comma or ends with `]`")) }
+      self.at = self.at + 1
+      let _ = open.pop()
+      value = if inner.object { Value.Fields(inner.fields.freeze()) } else { Value.Items(inner.items.freeze()) }
+    }
+  }
+  return Err(self.fail("the text ends where a value should be"))
+}
+
+// An object's next key and its `:`, refused if the object already has it, as `object` refuses it.
+fn Reader.key(self, fields: MutMap<string, Value>): Result<string, Failure> {
+  self.skipSpace()
+  if self.next() != Some(0x22) { return Err(self.fail("a key has to be in double quotes")) }
+  let start = self.at
+  let key = try self.string()
+  if fields.has(key) { return Err(Failure { at: start, message: "this key is here twice" }) }
+  self.skipSpace()
+  if self.next() != Some(0x3A) { return Err(self.fail("a key is followed by `:`")) }
+  self.at = self.at + 1
+  return Ok(key)
 }
 
 fn isDigit(b: int): bool { return b >= 0x30 && b <= 0x39 }

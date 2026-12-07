@@ -1435,6 +1435,13 @@ the_server_survives_running_out_of_address_space :: proc(t: ^testing.T) {
 	run_with_expectations(t, TESTS_DIR + "/run/support/low_memory.slop_", sanitize = false)
 }
 
+// `json.Value.of` with a format reads back what it wrote with no call for each level, so a value as deep as the writer goes fits a task's stack in a
+// debug build, where the recursive reader overflowed it.
+@(test)
+a_deep_value_reads_back_in_a_task :: proc(t: ^testing.T) {
+	run_with_expectations(t, TESTS_DIR + "/run/support/deep_in_a_task.slop_", sanitize = false)
+}
+
 // Mutable collections of what can't lead back to them, and records that can't reach anything mutable, get none of the cycle collector. Where something can close a cycle,
 // only what's on one is traced: here not `Leaf`, a large acyclic tree, nor `Keeper`, the mutable record that holds it.
 @(test)

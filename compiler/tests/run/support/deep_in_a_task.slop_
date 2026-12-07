@@ -1,0 +1,26 @@
+// A value as deep as JSON's writer goes, 1000, made into a `json.Value` in a format's spelling in a task, whose stack is 1 MiB. It's written and read
+// back, and reading back goes as deep as that with no call for each level, where it overflowed a task's stack at about 950. Built for debugging, without
+// the sanitizers, whose larger frames take a task's stack sooner in what's still recursive: writing, and `json.write`.
+import std/json
+
+type Node: Marshal = { childNode: Node?, n: int }
+
+fn chain(depth: int): Node {
+  var node = Node { childNode: None, n: 0 }
+  for i in 1..depth { node = Node { childNode: Some(node), n: i } }
+  return node
+}
+
+fn main() {
+  let node = chain(1000)
+  let snake = json.format(casing: .SnakeCase)
+  scope s {
+    s.spawn(() => {
+      let text = json.write(json.Value.of(node, format: snake))
+      print("${text.length} ${text.startsWith(`{"child_node":{"child_node":`)}") // expect: 22894 true
+    })
+  }
+  scope s {
+    s.spawn(() => print("${json.write(json.Value.of(node)).length}")) // expect: 21894
+  }
+}
