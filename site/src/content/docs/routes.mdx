@@ -51,7 +51,7 @@ A problem is the JSON of RFC 9457, sent as `application/problem+json`: that's th
 
 A type is an `http.HttpError` by saying so where it's declared, beside `Marshal`, which is what its fields are sent as, and by having the three methods the interface asks for: `status`, `code` and `headers`. It's an interface like any other, so a type that's missing one is told which. Only a type that says so is one: any other error, whatever methods it has, is the 500.
 
-Most errors have no headers and say `[]`, as `NoSuchBook` does above. One that has some gives them as pairs, as for a `WWW-Authenticate` beside a 401: `fn BadToken.headers(self) { return [("WWW-Authenticate", "Bearer")] }`. Each is added as an answer's is: a line break in one panics, which is a 500, and so does a `Content-Type`, as a problem is always sent as `application/problem+json`.
+Most errors have no headers and say `[]`, as `NoSuchBook` does above. One that has some gives them as pairs, as for a `WWW-Authenticate` beside a 401: `fn BadToken.headers(self) { return [("WWW-Authenticate", "Bearer")] }`. Each is added as an answer's is: a line break in one panics, which is a 500, and so does a `Content-Type`, as what a problem is sent as isn't the error's to say: `application/problem+json`, or `application/problem+xml` from an `.xml` route to a client that gets XML.
 
 A function that fails in several ways can return `Result<T, http.HttpError>`. Each error it holds is sent as its own type is, with its status, code, fields and headers. A [document](/docs/openapi) can't tell which types those are, so it has such a route's errors as a problem under `default`.
 

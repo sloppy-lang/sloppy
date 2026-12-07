@@ -986,7 +986,8 @@ fn App.answerUnmatched(self, request: Request, status: Status, allowed: string):
 // inferred. Its fields go in the response beside its `status` and `code`, encoded as JSON like any other type. Any other error is a 500 with no detail,
 // and standard error gets its name, or its own `toString` or `Error` message if it has one, but never its fields. Its `headers` are added to its
 // response, and most have none, which is `[]`. Each is added as `Response.header` adds one, and panics as it does, which is a 500. A problem is sent
-// as `application/problem+json`, so a `Content-Type` among them panics too:
+// as `application/problem+json`, or as `application/problem+xml` from an `xml` route to a client that gets XML, and that's not the error's to say, so
+// a `Content-Type` among them panics too:
 //
 //   type NotFound: Marshal, http.HttpError = { what: string }
 //   fn NotFound.status(self): http.Status { return .NotFound }

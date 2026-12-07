@@ -67,3 +67,29 @@ fn routes() {
 Without `scheme:`, the document has the guard's 401 but no `security`.
 
 A group becomes a tag, and its `.describe` is the tag's description. [`openapi`](/library/openapi) has the rest.
+
+## Clients
+
+`openapi.client` makes a client from a document when the program is built, as a package: each schema is a type, and each operation a method of `Api`, named by its `operationId`.
+
+```ts
+let shop = openapi.client("shop.json")
+
+let api = shop.Api { client: fetch.client(), base: "http://localhost:8080" }
+let book = try api.getBook(7)
+```
+
+A call gives what the operation's 2xx is documented to have, or a `Failed`:
+
+| The document has | A call gives | And reads |
+|---|---|---|
+| one success, a `Book` | `Book` | any 2xx as a `Book` |
+| several successes, all a `Book` | `Book` | any 2xx as a `Book` |
+| a 200 that's a `Book` and a 201 that's a `Receipt` | `Book \| Receipt` | each status as its own type |
+| a 200 that's a `Book` and a 204 with no body | `Book?` | `None` for the 204 |
+| a 200 that's a `Book` or `null`, and a 201 that's a `Book` | `Book?` | `None` for a `null` |
+| a `Book` or `null`, a `Receipt`, or no body | `(Book \| Receipt)?` | `None` for a `null` and for no body |
+
+Where the successes differ, the document's set is closed: a 2xx it doesn't have is `Err(.Status { status, body })`, with the status that came, unless one of them is documented as `2XX`, which is read for any other. A schema that isn't one type, as a `oneOf` with no discriminator, is a `json.Value` to walk.
+
+What an operation documents for a status that isn't a 2xx is a variant of `Failed`, named as its schema is: `Err(.NotFoundProblem(problem))` has the body, decoded. One under `default` is read for any status the document doesn't have, which is how a client hears of a route whose error is `http.HttpError` itself. Anything else is `.Status`, with the body as text. [`openapi.client`](/library/openapi) has the rest.
