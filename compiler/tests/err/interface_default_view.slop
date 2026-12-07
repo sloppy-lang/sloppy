@@ -1,0 +1,22 @@
+// A view can call a default its record took when the default says what it returns in types a view can write. One of an interface with
+// type parameters says it in terms of those, so the record writes the method if a view is to list it.
+interface Of<T> {
+  fn one(self): T
+  fn two(self): List<T> { return [self.one(), self.one()] }
+  fn count(self, times: int): int { return times }
+  fn size(self): int { return 2 }
+}
+interface Sized {
+  fn count(self, times: int): int { return times }
+  fn size(self): int { return 2 }
+}
+type User: Of<int> = { id: int }
+fn User.one(self) { return self.id }
+type Card = view User { id, two } // error `two`: `User.two` is the default of `Of`, which says what it returns in terms of `Of`'s own type parameters, so a view can't call it unless `User` writes it
+type Plain: Sized = { id: int }
+type Counted = view Plain { id, count } // error `count`: `Plain.count` takes more than `self`, so a view can't call it
+type Fine = view Plain { id, size }
+
+fn main() {
+  print("${Fine.from(Plain { id: 1 }).size}")
+}

@@ -459,7 +459,7 @@ member_as_written :: proc(file: ^Source_File, ast: ^File_AST, target: Derived_Ta
 			if f.ret == nil do return Member{why = fmt.tprintf("`%s.%s` doesn't say what it returns, which a view needs to know", target.decl.name, name)}
 			return Member{found = true, is_method = true, text = type_text(file, f.ret), expr = f.ret}
 		}
-		return {}
+		return default_member(file, ast, target, name)
 	}
 	// A library's own field or method, as a response's `__file`, isn't there for a program to list: see `library_own_field`.
 	if library_own_field(target.info, name) do return {}
@@ -470,6 +470,46 @@ member_as_written :: proc(file: ^Source_File, ast: ^File_AST, target: Derived_Ta
 	if m, has := target.info.methods[name]; has && m.decl != nil && m.decl.is_pub && !m.decl.is_generated {
 		if !m.has_self || len(m.decl.args) > 0 || len(m.decl.params) > 0 do return Member{why = fmt.tprintf("`%s.%s` takes more than `self`, so a view can't call it", target.text, name)}
 		if m.ret == nil do return Member{why = fmt.tprintf("`%s.%s` doesn't say what it returns", target.text, name)}
+		return Member{found = true, is_method = true, text = pinned(m.ret), type = m.ret}
+	}
+	return {}
+}
+
+// A method the record doesn't write and takes from the default of an interface it says. Views are made before any type has taken a
+// default, so it's found as it will be taken: an interface the record says, in this file or by a name that's in scope, whose method of that
+// name has a body. One of an interface with type parameters says what it returns in terms of them, which can't be written here.
+@(private = "file")
+default_member :: proc(file: ^Source_File, ast: ^File_AST, target: Derived_Target, name: string) -> Member {
+	for te in target.decl.conforms {
+		said, is_name := te.v.(Type_Name)
+		if !is_name || len(said.parts) == 0 || len(said.parts) > 2 do continue
+		generic :: proc(target: Derived_Target, of, name: string) -> Member {
+			return Member{why = fmt.tprintf("`%s.%s` is the default of `%s`, which says what it returns in terms of `%s`'s own type parameters, so a view can't call it unless `%s` writes it", target.decl.name, name, of, of, target.decl.name)}
+		}
+		if len(said.parts) == 1 {
+			for d in ast.interfaces {
+				if d.name != said.parts[0] do continue
+				for m in d.methods {
+					if m.name != name || m.default == nil do continue
+					if len(m.args) > 0 || len(m.params) > 0 do return Member{why = fmt.tprintf("`%s.%s` takes more than `self`, so a view can't call it", target.decl.name, name)}
+					if m.ret == nil do return Member{why = fmt.tprintf("`%s.%s` doesn't say what it returns, which a view needs to know", target.decl.name, name)}
+					if len(d.params) > 0 do return generic(target, d.name, name)
+					return Member{found = true, is_method = true, text = type_text(file, m.ret), expr = m.ret}
+				}
+			}
+		}
+		info: ^Named_Info
+		if len(said.parts) == 1 {
+			info, _ = type_in_scope(said.parts[0], te.pos, te.pos.offset + len(said.parts[0]), true)
+		} else if pkg := qualifier_in_scope(said.parts[0], te.pos, te.pos.offset + len(said.parts[0]), true); pkg != nil {
+			info = pkg.types[said.parts[1]]
+		}
+		if info == nil || info.kind != .Interface || info.pkg == c.pkg || name not_in info.method_defaults do continue
+		m := info.methods[name]
+		if m == nil || !info.is_pub do continue
+		if len(m.decl.args) > 0 || len(m.decl.params) > 0 do return Member{why = fmt.tprintf("`%s.%s` takes more than `self`, so a view can't call it", target.decl.name, name)}
+		if m.ret == nil do return Member{why = fmt.tprintf("`%s.%s` doesn't say what it returns", target.decl.name, name)}
+		if len(info.params) > 0 do return generic(target, info.name, name)
 		return Member{found = true, is_method = true, text = pinned(m.ret), type = m.ret}
 	}
 	return {}

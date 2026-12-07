@@ -1,0 +1,5 @@
+// An interface with a default, for a view of a record in another package to list.
+pub interface Kind {
+  fn name(self): string
+  fn framed(self): string { return "[${self.name()}]" }
+}

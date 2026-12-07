@@ -1,0 +1,22 @@
+// A view lists a method its record took from an interface's default, of this file or another package's, as it lists one the record wrote.
+// Views are made before any type has taken a default, and this said the record had no such method.
+import std/json
+import kinds
+interface Named {
+  fn name(self): string
+  fn label(self): string { return "<${self.name()}>" }
+  fn rank(self): int { return 1 }
+}
+interface Of<T> {
+  fn one(self): T
+  fn two(self): List<T> { return [self.one(), self.one()] }
+}
+type User: Named, kinds.Kind, Of<int> = { id: int, first: string }
+fn User.name(self) { return self.first }
+fn User.rank(self): int { return 7 }
+fn User.one(self) { return self.id }
+type Card = view User { id, shown = label, rank, framed }
+fn main() {
+  let u = User { id: 1, first: "ada" }
+  print(json.encode(Card.from(u))) // expect: {"id":1,"shown":"<ada>","rank":7,"framed":"[ada]"}
+}
