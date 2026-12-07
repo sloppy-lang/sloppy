@@ -15,19 +15,26 @@ report_c_failure :: proc(program, said: string) {
 	fmt.eprintfln("sloppy: %s failed:\n%s", program, said)
 }
 
+// Where the program's own C is written, and its name, which begins each of its files: a linked file's begins `linked-`. Set by `compile`.
+c_program_dir, c_program_name: string
+
 explain_c_errors :: proc(said: string) -> string {
 	out := strings.builder_make(context.temp_allocator)
-	// clang says "call to undeclared function 'f'", and gcc "implicit declaration of function 'f'", with its own quotes where it can.
+	// clang says "call to undeclared function 'f'", and gcc "implicit declaration of function 'f'", with its own quotes where it can. Only an error in the
+	// program's own C, which every `extern` header is included in, is the `extern` block's: a linked file that calls it without the header has its own.
 	told := make(map[string]bool, context.temp_allocator)
-	for prefix in ([]string{"call to undeclared function ", "call to undeclared library function ", "implicit declaration of function "}) {
-		for name in names_after(said, prefix) {
-			if name in told do continue
-			told[name] = true
-			undeclared_extern(&out, name)
+	for line in strings.split_lines(said, context.temp_allocator) {
+		if !in_programs_c(line) do continue
+		for prefix in ([]string{"call to undeclared function ", "call to undeclared library function ", "implicit declaration of function "}) {
+			for name in names_after(line, prefix) {
+				if name in told do continue
+				told[name] = true
+				undeclared_extern(&out, name)
+			}
 		}
 	}
 	defined := duplicate_symbols(said)
-	if len(defined) > 0 do defined_in_extern_header(&out, defined[:])
+	if len(defined) > 0 do defined_in_extern_header(&out, defined[:], objects_named(said))
 	// What answers `sl_cancelled` is only linked where C the build reads has its name: see `asks_cancelled`. lld says "undefined symbol: sl_cancelled",
 	// GNU ld "undefined reference to `sl_cancelled'", and macOS's ld lists "_sl_cancelled" under "Undefined symbols".
 	if strings.contains(said, "undefined symbol: sl_cancelled") || strings.contains(said, "undefined reference to `sl_cancelled'") || strings.contains(said, "undefined reference to ‘sl_cancelled’") || strings.contains(said, "Undefined symbols") && strings.contains(said, "\"_sl_cancelled\"") {
@@ -35,6 +42,56 @@ explain_c_errors :: proc(said: string) -> string {
 		strings.write_string(&out, "  A library that's linked as it was built, a `.a` or one pkg-config names, isn't read. Declare `bool sl_cancelled(void);` in the header its `extern` block names.\n")
 	}
 	return strings.to_string(out)
+}
+
+// Whether a C compiler's line is about a file of the program's own C, as `path:line:column: ...` says: one in its directory that isn't a linked file's.
+@(private = "file")
+in_programs_c :: proc(line: string) -> bool {
+	colon := strings.index(line, ":")
+	if colon <= 0 do return false
+	if c_program_dir == "" do return true
+	path := line[:colon]
+	return strings.has_prefix(path, c_program_dir) && strings.has_prefix(filepath.base(path), fmt.tprintf("%s-", c_program_name)) || filepath.base(path) == fmt.tprintf("%s.c", c_program_name)
+}
+
+// The object files a linker's message names, each once: lld's `>>>` lines, GNU ld's before a function or a place, and macOS's list.
+objects_named :: proc(said: string) -> []string {
+	found := make([dynamic]string, context.temp_allocator)
+	for line in strings.split_lines(said, context.temp_allocator) {
+		rest := line
+		for {
+			at := strings.index(rest, ".o")
+			if at < 0 do break
+			end := at + 2
+			// A build's own name for it, `x.o.123.tmp`.
+			if strings.has_prefix(rest[end:], ".") {
+				digits := end + 1
+				for digits < len(rest) && rest[digits] >= '0' && rest[digits] <= '9' do digits += 1
+				if digits > end + 1 && strings.has_prefix(rest[digits:], ".tmp") do end = digits + len(".tmp")
+			}
+			if end < len(rest) && !strings.contains_rune(":() \t'", rune(rest[end])) {
+				rest = rest[at + 2:]
+				continue
+			}
+			start := at
+			for start > 0 && !strings.contains_rune(" \t;'`(", rune(rest[start - 1])) do start -= 1
+			if !slice.contains(found[:], rest[start:end]) do append(&found, rest[start:end])
+			rest = rest[end:]
+		}
+	}
+	return found[:]
+}
+
+// Whether an object the linker named was compiled from C that includes `header`: the program's own C includes each `extern` header, and a linked file's
+// list of what it read says whether it did. One the linker names otherwise, a library's, doesn't.
+@(private = "file")
+object_includes :: proc(object, header: string) -> bool {
+	base := filepath.base(object)
+	if strings.has_prefix(base, "linked-") {
+		name := object[:strings.last_index(object, ".o")]
+		return slice.contains(deps_list_read(fmt.tprintf("%s.deps", name)), header)
+	}
+	return c_program_name == "" || strings.has_prefix(base, fmt.tprintf("%s-", c_program_name))
 }
 
 // What a linker says is defined twice, each once. lld says "duplicate symbol: f", GNU ld "multiple definition of `f'", with its own quotes where it
@@ -106,7 +163,7 @@ undeclared_extern :: proc(out: ^strings.Builder, name: string) {
 // program's C includes them, in order, with `#ifdef` and the like followed. So a symbol two linked files both define, which a header only defines
 // when they ask, gets nothing.
 @(private = "file")
-defined_in_extern_header :: proc(out: ^strings.Builder, names: []string) {
+defined_in_extern_header :: proc(out: ^strings.Builder, names: []string, objects: []string) {
 	root := root_package_dir()
 	pre := C_Preprocessed{defined = make(map[string]bool, context.temp_allocator), seen = make(map[string]int, context.temp_allocator)}
 	said_once := false
@@ -127,6 +184,11 @@ defined_in_extern_header :: proc(out: ^strings.Builder, names: []string) {
 			c_preprocess(&pre, whole, string(text))
 			// What each file defines, said once for the file, with the first few names.
 			for file in pre.files {
+				// Only a header an object the linker named was compiled with, if it named any.
+				whole_file, _ := filepath.clean(file.path, context.temp_allocator)
+				with_it := len(objects) == 0
+				for object in objects do with_it ||= object_includes(object, whole_file)
+				if !with_it do continue
 				found := make([dynamic]string, context.temp_allocator)
 				for name in names do if !(name in told) && c_defines(strings.to_string(file.active), name) do append(&found, name)
 				if len(found) == 0 do continue
@@ -141,7 +203,7 @@ defined_in_extern_header :: proc(out: ^strings.Builder, names: []string) {
 		}
 	}
 	if said_once {
-		strings.write_string(out, "  A debug build splits a program's C into more files as it grows, and each includes every `extern` header, so a header that defines something defines it in each of them. So does a linked C file that includes it. A header should only declare. Put what defines into a `.c` file that `link` names, which is compiled once. A library in one file, as stb's are, is linked with the define that turns on its implementation, as `link \"stb_image_write.h\" defines [\"STB_IMAGE_WRITE_IMPLEMENTATION\"]`, and the `extern` block names it without that define, or a small header of declarations.\n")
+		strings.write_string(out, "  Each file of the program's C includes it, so it's defined once in each. A header should only declare. Define it in a `.c` file that `link` names. A library in one header is linked with its define, as `link \"stb_image_write.h\" defines [\"STB_IMAGE_WRITE_IMPLEMENTATION\"]`.\n")
 	}
 }
 
@@ -293,10 +355,11 @@ c_defines :: proc(text, name: string) -> bool {
 		from = at + len(name)
 		if at > 0 && is_c_identifier_byte(text[at - 1]) do continue
 		if from < len(text) && is_c_identifier_byte(text[from]) do continue
-		// What's before it is a type: a word, or a `*`.
+		// What's before it is a type: a word, or a `*`. A `static` one is the file's own, and isn't defined twice.
 		before := at
 		for before > 0 && is_c_space(text[before - 1]) do before -= 1
 		if before == 0 || !(is_c_identifier_byte(text[before - 1]) || text[before - 1] == '*') do continue
+		if c_is_static(text, at) do continue
 		after := skip_c_space(text, from)
 		if after >= len(text) do return false
 		switch text[after] {
@@ -315,6 +378,26 @@ c_defines :: proc(text, name: string) -> bool {
 		}
 	}
 	return false
+}
+
+// Whether the declaration that `at` is in begins with `static`, among the words before its name: back to the end of what came before it.
+@(private = "file")
+c_is_static :: proc(text: string, at: int) -> bool {
+	start := at
+	for start > 0 && text[start - 1] != ';' && text[start - 1] != '}' && text[start - 1] != '{' && text[start - 1] != '#' do start -= 1
+	// A line that a directive is on ends it too.
+	if start > 0 && text[start - 1] == '#' {
+		if line_end := strings.index_byte(text[start:at], '\n'); line_end >= 0 do start += line_end + 1
+	}
+	words := text[start:at]
+	from := 0
+	for {
+		next := strings.index(words[from:], "static")
+		if next < 0 do return false
+		i := from + next
+		from = i + len("static")
+		if (i == 0 || !is_c_identifier_byte(words[i - 1])) && (from >= len(words) || !is_c_identifier_byte(words[from])) do return true
+	}
 }
 
 @(private = "file")

@@ -3289,6 +3289,36 @@ a_call_to_sl_cancelled_nothing_mentions_is_explained :: proc(t: ^testing.T) {
 	_ = os.remove_all(cache)
 }
 
+// The compiler's word on a C error is only said where it's true: a function an `extern` block declares that a linked file calls without its header is that
+// file's error, not the block's; a header's `static` function isn't what two linked files both define; and a header that does define what's twice
+// is still said, by lld in a debug build and by GNU ld in a release one.
+@(test)
+what_c_errors_are_explained_is_true :: proc(t: ^testing.T) {
+	env, cache := fresh_cache("true_explanations")
+	dir := fmt.aprintf("%s/program", cache)
+	cases := [][5]string {
+		{"a linked file without the header", "link \"lib.c\"\nlink \"other.c\"\n\nextern \"lib.h\" {\n  fn helper(): int\n}\n\nfn main() {\n  print(\"${helper()}\")\n}\n",
+			"#include <stdint.h>\nint64_t helper(void);\n", "#include \"lib.h\"\nint64_t helper(void) { return 1; }\n", "#include <stdint.h>\nint64_t other(void) { return helper() + 1; }\n"},
+		{"a static function and two linked ones", "link \"lib.c\"\nlink \"other.c\"\n\nextern \"lib.h\" {\n  fn helper(): int\n}\n\nfn main() {\n  print(\"${helper()}\")\n}\n",
+			"#include <stdint.h>\nstatic inline int64_t twice(int64_t n) { return n * 2; }\nint64_t helper(void);\n", "#include <stdint.h>\nint64_t twice(int64_t n) { return n * 2; }\nint64_t helper(void) { return twice(1); }\n", "#include <stdint.h>\nint64_t twice(int64_t n) { return n * 3; }\n"},
+		{"a header that defines", "link \"lib.c\"\n\nextern \"lib.h\" {\n  fn helper(): int\n}\n\nfn main() {\n  print(\"${helper()}\")\n}\n",
+			"#include <stdint.h>\nint64_t helper(void) { return 4; }\n", "#include \"lib.h\"\nint64_t used(void) { return helper(); }\n", ""},
+	}
+	for one in cases {
+		write_program(t, dir, {{"main.slop", one[1]}, {"lib.h", one[2]}, {"lib.c", one[3]}, {"other.c", one[4]}})
+		for mode in ([]string{"debug", "--release"}) {
+			args := make([dynamic]string)
+			append(&args, "build", "-o", "out")
+			if mode != "debug" do append(&args, mode)
+			append(&args, "main.slop")
+			code, output := sloppy_in_env(dir, env, ..args[:])
+			said := strings.contains(output, "is in an `extern` block") || strings.contains(output, "is defined in lib.h")
+			testing.expectf(t, code == 1 && said == (one[0] == "a header that defines"), "%s, %s: exit %d:\n%s", one[0], mode, code, output)
+		}
+	}
+	_ = os.remove_all(cache)
+}
+
 // A small program cut into more files than it has things to put in them, so some are empty and so the same, builds and runs, and as ThinLTO in
 // a release build, which refuses to be given one file twice.
 @(test)
@@ -3800,6 +3830,11 @@ a_header_that_defines_is_explained_when_the_link_fails :: proc(t: ^testing.T) {
 		testing.expectf(t, len(names) == 1 && names[0] == "lib_twice", "%q: %v", said, names)
 	}
 	testing.expect(t, c_defines(lib, "lib_twice") && c_defines(lib, "lib_error_bad"), "what lib.h defines")
+	testing.expect(t, !c_defines("#include <stdint.h>\nstatic inline int64_t twice(int64_t n) { return n * 2; }\nstatic const int table[] = {1};\n", "twice") && !c_defines("static\nconst int table[] = {1};\n", "table"), "a static one is the file's own")
+	for said in ([]string{"ld.lld: error: duplicate symbol: f\n>>> defined at a.c:2 (/p/a.c:2)\n>>>            /c/linked-a-1.o.12.tmp:(f)\n>>> defined at b.c:2\n>>>            /tmp/main-9f.o:(.text.f+0x0)", "/usr/bin/ld: /c/linked-a-1.o.12.tmp: in function `f':\nb.c:(.text.f+0x0): multiple definition of `f'; /tmp/main-9f.o:a.c:(.text.f+0x0): first defined here", "duplicate symbol '_f' in:\n    /c/linked-a-1.o.12.tmp\n    /tmp/main-9f.o\nld: 1 duplicate symbols"}) {
+		objects := objects_named(said)
+		testing.expectf(t, slice.equal(objects, []string{"/c/linked-a-1.o.12.tmp", "/tmp/main-9f.o"}), "%q: %v", said, objects)
+	}
 	testing.expect(t, !c_defines("int64_t lib_twice(int64_t x);\nint f(void) { return lib_twice(2); }\nint g(void) { int y; y = lib_twice(1); return y; }\n", "lib_twice"), "a declaration, a call and an assignment aren't definitions")
 	_ = os.remove_all(dir)
 }

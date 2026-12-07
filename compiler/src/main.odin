@@ -899,6 +899,7 @@ compile :: proc(path, c_source: string, options: Options) -> string {
 		os.exit(1)
 	}
 	generated := fmt.aprintf("%s/%s%s.c", program_dir, name, options.release ? "-release" : "")
+	c_program_dir, c_program_name = program_dir, name
 	// Stripping loses nothing a panic says: it names its file and line from `sl_where`, in the program's own text.
 	strip := options.release && !options.symbols && !options.sanitize && !options.tsan
 	// A debug build's C is split into files compiled at once. A small release build's stays one file, so everything can inline into
