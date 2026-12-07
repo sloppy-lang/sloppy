@@ -1,0 +1,42 @@
+// A type an interface lists takes the interface's defaults, where it's used as the interface, when it can give what each asks. One of the
+// package's own that has the method already keeps its own.
+import std/json
+
+type Mine = { f: fn(): int, n: int }
+fn Mine.lt(self, other: Sent): bool { return true } // a function can't be compared, so it says for itself
+fn Mine.wire(self): string { return "mine ${self.n}" }
+
+type Point = { x: int, y: int }
+fn Point.compare(self, other: Point): int { return self.x - other.x }
+
+interface Sent for Mine, int, string, Point {
+  fn lt(self, other: Sent): bool { return self < self }
+  fn wire(self): string { return "sent ${self}" }
+}
+
+interface Coded for int, string, Point {
+  fn code(self): string { return json.encode(self) }
+  fn least(self): string { return json.encode([self, self].sorted().first()) }
+}
+
+fn through<T: Sent>(x: T, other: Sent): string { return "${x.lt(other)} ${x.wire()}" }
+fn coded<T: Coded>(x: T): string { return "${x.code()} ${x.least()}" }
+
+fn main() {
+  let mine: Sent = Mine { f: () => 1, n: 1 }
+  print("${mine.lt(mine)} ${mine.wire()}") // expect: true mine 1
+  print(through(Mine { f: () => 2, n: 2 }, mine)) // expect: true mine 2
+  print(through(3, mine)) // expect: false sent 3
+  print(through("s", mine)) // expect: false sent s
+  print(through(Point { x: 1, y: 2 }, mine)) // expect: false sent Point { x: 1, y: 2 }
+  let held: List<Sent> = [4, "four", Point { x: 4, y: 4 }]
+  for h in held { print(h.wire()) }
+  // expect: sent 4
+  // expect: sent four
+  // expect: sent Point { x: 4, y: 4 }
+  print("${coded(5)} | ${coded("five")} | ${coded(Point { x: 5, y: 6 })}") // expect: 5 5 | "five" "five" | {"x":5,"y":6} {"x":5,"y":6}
+  let codes: List<Coded> = [6, Point { x: 6, y: 7 }]
+  for k in codes { print(k.least()) }
+  // expect: 6
+  // expect: {"x":6,"y":7}
+}

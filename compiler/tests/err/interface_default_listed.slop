@@ -1,0 +1,22 @@
+// A type an interface lists has every default the interface gives, so what a default asks of `self` beyond the interface is asked of each
+// listed type, where it's listed. Nothing asked them once, and a listed record with a function in it was sorted and compared as bytes.
+import std/json
+import std/tasks { Atom }
+
+type Mine = { f: fn(): int, n: int }
+type Fine = { n: int }
+type Own = { f: fn(): int }
+fn Own.wire(self): string { return "own" } // its own, so the default isn't its, and nothing's asked
+fn Own.lt(self): bool { return false }
+fn Own.least(self, n: int): string { return "own" }
+
+interface Sent for Mine, Error, int, bool, Atom, Fine, Own { // error `Mine`: `Mine` is listed for `Sent`, but it can't take the default of `wire`: `f` is a function, so `Mine` can't be encoded // error `Mine`: `Mine` is listed for `Sent`, but it can't take the default of `lt`: `Mine` has no order // error `Mine`: The default gives it to `sorted`, which needs an order. Take `Mine` off the list, write `fn Mine.least(self, n: int): string`, or change the default so it doesn't need that. // error `Error`: `Error` is listed for `Sent`, but it can't take the default of `wire`: `Error` has no encoded form // error `Error`: The default compares it with `self < self`, which needs an order. Take `Error` off the list, or change the default so it doesn't need that. // error `bool`: `bool` is listed for `Sent`, but it can't take the default of `lt`: `bool` has no order // error `bool`: `bool` is listed for `Sent`, but it can't take the default of `least` // error `Atom`: `Atom<T>` is listed for `Sent`, but it can't take the default of `wire` // error `Atom`: `Atom<T>` is listed for `Sent`, but it can't take the default of `lt` // error `Atom`: `Atom<T>` is listed for `Sent`, but it can't take the default of `least` // error `Fine`: `Fine` is listed for `Sent`, but it can't take the default of `lt`: `Fine` has no order // error `Fine`: `Fine` is listed for `Sent`, but it can't take the default of `least`
+  fn wire(self): string { return json.encode(self) } // related: the default asks it here // related: the default asks it here // related: the default asks it here
+  fn lt(self): bool { return self < self } // related: the default asks it here // related: the default asks it here // related: the default asks it here // related: the default asks it here // related: the default asks it here
+  fn least(self, n: int): string { return debug([self, self].sorted().length) } // related: the default asks it here // related: the default asks it here // related: the default asks it here // related: the default asks it here
+}
+
+fn main() {
+  let held: List<Sent> = [1, Fine { n: 1 }]
+  for h in held { print(h.wire()) }
+}

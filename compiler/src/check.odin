@@ -458,6 +458,9 @@ check_package :: proc(pkg: ^Package) {
 	for d in ast.types {
 		if info := pkg.types[d.name]; info != nil && info.type_decl == d do check_default_asks(info)
 	}
+	for d in ast.interfaces {
+		if info := pkg.types[d.name]; info != nil && info.iface_decl == d do check_listed_default_asks(info)
+	}
 	drop_yielding(pkg.file)
 	// A library's errors are reported with the program's, from its own file. They're the compiler's to fix, but a panic here left a core dump for every
 	// program checked while a library was being changed.
@@ -3743,6 +3746,41 @@ note_default_ask :: proc(use: Bound_Use) -> bool {
 	return true
 }
 
+// What a default asks of the type that takes it, beyond the interface, that this type can't give: why, what the default needs it for,
+// and where it asks. `self` is the type and `iface` the interface as the type is one.
+@(private = "file")
+default_ask_failure :: proc(given: ^Fn_Info, self, iface: ^Type) -> (why, needs: string, at: Default_Ask, failed: bool) {
+	ready_body(given) // a library's, which waited for something to take it
+	from, to := default_types(given, self, iface)
+	for ask in given.default_asks {
+		asked, bound := subst(ask.type, from, to), prune(subst(ask.bound, from, to))
+		ways := wire_ways_for(Bound_Use{callee = ask.callee, index = ask.index, bound = bound})
+		reason := satisfies(asked, bound, ways)
+		// `self < self` is asked as `<` asks a type that's written, which is more than a bound does: an `Error` has an order to `sorted` and none to `<`.
+		operator := ask.callee == nil && ask.param == ""
+		if reason == "" && operator && bound.kind == .Named && bound.info == ord_info && !is_ordered(asked) do reason = fmt.tprintf("`%s` has no order", type_name(asked))
+		if reason == "" do continue
+		why = reason
+		if bound.kind == .Named && bound.info == marshal_info && prune(asked).kind != .Param {
+			seen := make(map[^Named_Info]bool, context.temp_allocator)
+			problem := wire_problem(asked, ways, &seen)
+			cannot := ways == {.Write} ? "can't be encoded" : ways == {.Read} ? "can't be decoded" : "can't be encoded or decoded"
+			if said := wire_said(problem); said != "" {
+				why = problem.path == "" && strings.has_prefix(said, fmt.tprintf("`%s` ", type_name(asked))) ? said : fmt.tprintf("%s, so `%s` %s", said, type_name(asked), cannot)
+			}
+		}
+		switch {
+		case bound.kind == .Named && bound.info == ord_info && operator: needs = fmt.tprintf("The default compares it with `%s`, which needs an order.", ask.label)
+		case bound.kind == .Named && bound.info == ord_info: needs = fmt.tprintf("The default gives it to `%s`, which needs an order.", ask.label)
+		case bound.kind == .Named && bound.info == marshal_info: needs = fmt.tprintf("The default gives it to `%s`, which needs it to be `Marshal`.", ask.label)
+		case bound.kind == .Named && bound.info == arithmetic_info: needs = fmt.tprintf("The default gives it to `%s`, which needs a number.", ask.label)
+		case: needs = fmt.tprintf("The default gives it to `%s`, which needs it to be `%s`.", ask.label, bound_name(bound))
+		}
+		return why, needs, ask, true
+	}
+	return
+}
+
 // Asks a type what each default it took asks of the type that takes it, beyond the interface. What it can't give is said at the type, which is
 // where to write the method.
 @(private = "file")
@@ -3756,34 +3794,38 @@ check_default_asks :: proc(info: ^Named_Info) {
 		for m in iface.info.iface_decl.methods {
 			taken := info.methods[m.name]
 			if taken == nil || taken.taken == nil || taken.taken_as != target && prune(taken.taken_as) != iface do continue
-			given := taken.taken
-			ready_body(given) // a library's, which waited for something to take it
-			from, to := default_types(given, self, iface)
-			for ask in given.default_asks {
-				asked, bound := subst(ask.type, from, to), prune(subst(ask.bound, from, to))
-				ways := wire_ways_for(Bound_Use{callee = ask.callee, index = ask.index, bound = bound})
-				reason := satisfies(asked, bound, ways)
-				if reason == "" do continue
-				why := reason
-				if bound.kind == .Named && bound.info == marshal_info && prune(asked).kind != .Param {
-					seen := make(map[^Named_Info]bool, context.temp_allocator)
-					problem := wire_problem(asked, ways, &seen)
-					cannot := ways == {.Write} ? "can't be encoded" : ways == {.Read} ? "can't be decoded" : "can't be encoded or decoded"
-					if said := wire_said(problem); said != "" {
-						why = problem.path == "" && strings.has_prefix(said, fmt.tprintf("`%s` ", type_name(asked))) ? said : fmt.tprintf("%s, so `%s` %s", said, type_name(asked), cannot)
-					}
-				}
-				needs: string
-				switch {
-				case bound.kind == .Named && bound.info == ord_info: needs = fmt.tprintf("The default compares it with `%s`, which needs an order.", ask.label)
-				case bound.kind == .Named && bound.info == marshal_info: needs = fmt.tprintf("The default gives it to `%s`, which needs it to be `Marshal`.", ask.label)
-				case bound.kind == .Named && bound.info == arithmetic_info: needs = fmt.tprintf("The default gives it to `%s`, which needs a number.", ask.label)
-				case: needs = fmt.tprintf("The default gives it to `%s`, which needs it to be `%s`.", ask.label, bound_name(bound))
-				}
-				problem := error(info.pos, info.end, fmt.tprintf("`%s` can't take `%s` from `%s`: %s", info.name, m.name, type_name(iface), why), fmt.tprintf("Write `%s`. %s", method_to_write(info, iface, m.name), needs))
-				relate(problem, ask.pos, ask.end, "the default asks it here", ask.file != c.file ? ask.file : nil)
-				break
+			why, needs, ask, failed := default_ask_failure(taken.taken, self, iface)
+			if !failed do continue
+			problem := error(info.pos, info.end, fmt.tprintf("`%s` can't take `%s` from `%s`: %s", info.name, m.name, type_name(iface), why), fmt.tprintf("Write `%s`. %s", method_to_write(info, iface, m.name), needs))
+			relate(problem, ask.pos, ask.end, "the default asks it here", ask.file != c.file ? ask.file : nil)
+		}
+	}
+}
+
+// The same of each type an interface lists, which has every default the interface gives, as a type that isn't the package's own can't write
+// a method over one. It's said where the type is listed, as that's what made it take the default. A type with a method of that name of its
+// own has that one, and is asked nothing.
+@(private = "file")
+check_listed_default_asks :: proc(info: ^Named_Info) {
+	d := info.iface_decl
+	if d == nil || len(info.listed) != len(d.listed) || len(info.method_defaults) == 0 do return
+	iface := named_type(info, nil)
+	for listed, i in info.listed {
+		t := prune(listed)
+		if t.kind != .Named && t.kind != .Prim do continue
+		for m in d.methods {
+			given := info.method_defaults[m.name]
+			if given == nil || given.decl != m.default do continue
+			if own := t.info.methods[m.name]; own != nil && own.taken == nil do continue
+			why, needs, ask, failed := default_ask_failure(given, t, iface)
+			if !failed do continue
+			// Only a type of this package can be given a method of its own.
+			help := fmt.tprintf("Take `%s` off the list, or change the default so it doesn't need that.", type_name(t))
+			if t.info.type_decl != nil && t.info.pkg == c.pkg && !t.info.is_prelude {
+				help = fmt.tprintf("Take `%s` off the list, write `%s`, or change the default so it doesn't need that.", type_name(t), method_to_write(t.info, iface, m.name))
 			}
+			problem := error(d.listed[i].pos, d.listed[i].end, fmt.tprintf("`%s` is listed for `%s`, but it can't take the default of `%s`: %s", type_name(t), d.name, m.name, why), fmt.tprintf("%s %s", needs, help))
+			relate(problem, ask.pos, ask.end, "the default asks it here", ask.file != c.file ? ask.file : nil)
 		}
 	}
 }
