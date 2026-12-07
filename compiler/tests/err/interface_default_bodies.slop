@@ -2,6 +2,8 @@
 // declares, and what else it needs of `self` is asked of each type that takes it, where that type is declared.
 import std/json
 
+interface Other { fn other(self): int }
+
 interface Shape {
   fn area(self): float
   fn side(self): float { return self.side } // error `side`: `side` is a method, so it has to be called: `.side(...)`
@@ -10,6 +12,7 @@ interface Shape {
   fn sum(self): float { return self + self } // error: a default sees `self` only through `Shape`'s methods, so it can't be used as a number
   fn typed(self): int { return self } // error: this return: expected `int`, but this is `Self`
   fn named(self): string { let x: Self = self; return "x" } // error: A default's `self` is whichever type took the default, which has no name here.
+  fn held(self): int { let o: Other = self; return o.other() } // error: a default sees `self` only as `Shape`, so it can't be held as `Other`
 }
 
 // What a default asks of `self` beyond the interface is checked against each type that takes it. `Note` can be encoded and has no order;

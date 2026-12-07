@@ -4889,6 +4889,10 @@ coerce :: proc(got, want: ^Type, at: ^Expr, what: string = "", may_lift := true)
 	case w.kind == .Named && w.info.kind == .Interface && w.info.is_prelude && w.info.name == "Located":
 		message, help = not_that_place(g, w)
 		poison_unknowns(g)
+	case w.kind == .Named && w.info.kind == .Interface && g.kind == .Param && g.is_self:
+		// A default's `self`, which has no name to say it's one, and is whatever type takes the default.
+		message = fmt.tprintf("a default sees `self` only as `%s`, so it can't be held as `%s`", self_seen_through(g), type_name(w))
+		help = fmt.tprintf("Give it to a function of a `T: %s`, which asks it of each type that takes the default, or leave the default out and write the method on each type.", bound_name(w))
 	case w.kind == .Named && w.info.kind == .Interface:
 		if said, fix := undeclared(as_written(g), w); said != "" {
 			message, help = said, fix
