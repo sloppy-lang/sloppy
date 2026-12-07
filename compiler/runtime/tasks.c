@@ -1225,31 +1225,34 @@ static void wake_listen(void) {
     reactor_listen_for_pool();
 }
 
-static _Atomic int stop_asked, stop_can_wake; /* set in a signal handler on one thread, and read on the others */
+static _Atomic int stop_asked, stop_can_wake; /* set in a signal handler on one thread, and read on the others. `stop_asked` is the signal that asked first */
 static _Atomic bool stop_said; /* set by `program.stop()`, apart from `stop_asked`, which only a signal sets, so forgetting this after a test can't lose a signal */
 static _Atomic bool stop_watched;
-static _Atomic int stop_signal; /* the signal that asked, or 0 */
 static Sched *stop_sched; /* the thread that hears about stopping, which isn't a worker */
 static SlChan stop_waiters; /* only for its list of who's waiting */
 
 static void wake_one(SlTask **head, SlTask **tail);
 
 /* From a signal handler: it's all a handler can do, and the scheduler does the rest when it next looks. */
-void sl_program_note_stop(void) {
-    stop_asked = 1;
+static void wake_for_stop(void) {
     if (stop_can_wake) reactor_wake(stop_sched);
+}
+
+void sl_program_note_stop(int sig) {
+    stop_asked = sig;
+    wake_for_stop();
 }
 
 #ifndef SL_WASM /* which has no signals, so only `program.stop()` stops it */
 static void on_stop_signal(int sig) {
+    stop_asked = sig; /* the first, as this gives the signals back to the system */
     const int saved = errno;
-    if (!stop_signal) stop_signal = sig;
     /* A second one ends the program there and then, in case what's stopping is stuck. */
     struct sigaction ordinary = {.sa_handler = SIG_DFL};
     sigemptyset(&ordinary.sa_mask);
     sigaction(SIGTERM, &ordinary, NULL);
     sigaction(SIGINT, &ordinary, NULL);
-    sl_program_note_stop();
+    wake_for_stop();
     errno = saved;
 }
 #endif
@@ -2479,7 +2482,7 @@ static int frame_tasks(int64_t wait_ms, int64_t *due_ms, int *reactor_fd) {
     return ran;
 }
 
-int64_t sl_program_stop_signal(void) { return stop_signal; }
+int64_t sl_program_stop_signal(void) { return stop_asked; }
 
 bool sl_program_stopping(void) {
     watch_for_stop();

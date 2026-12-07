@@ -38,7 +38,7 @@ fn waitsThenStops(sig: int): string {
     let _ = program.stopping()
     mark("ready ${sig}")
     if !program.waitForStop() { panic("woke up without being asked") }
-    mark("heard ${program.stopSignal()}")
+    mark("heard ${program.stopSignal()?.number() ?? 0}")
   })
   ready("ready ${sig}")
   stop_test_signal(child, sig)
@@ -71,7 +71,7 @@ fn main(): Result<void, Error> {
       program.stop()
     }
     if !program.stopping() { panic("it should still say so") }
-    if program.stopSignal() != 0 { panic("no signal asked") }
+    if program.stopSignal().isSome() { panic("no signal asked") }
   })
   print("${stop_test_wait(itsOwn)} ${marked("own stop")}") // expect: 0 true
 

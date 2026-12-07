@@ -97,7 +97,7 @@ int64_t sl_program_stop_signal(void); /* the first signal that asked it to stop,
 bool sl_program_wait_for_stop(int64_t ns); /* waits until it's asked to stop or `ns` pass, and says whether it was asked. A negative `ns` waits with no limit */
 void sl_program_stop(void);
 void sl_program_stop_release(void); /* forgets a `program.stop()`, for the test runner after each test, and leaves a signal as it was */
-void sl_program_note_stop(void); /* for a signal handler that has the signals for its own reasons, so this hears too */
+void sl_program_note_stop(int sig); /* for a signal handler that has the signals for its own reasons, so this hears too, and which one */
 void sl_program_take_stop_signals(void); /* SIGTERM and SIGINT stop the program from here on, even if they were ignored, as a server needs */
 
 /* Runs `f`, which is lent. Anything in it that would give way stops there as a panic, instead of letting another task in. */

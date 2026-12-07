@@ -10151,7 +10151,7 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 	case "program.$waitForStop":
 		g.needs_tasks = true
 		return "  return sl_program_wait_for_stop(a0);\n", true
-	case "program.stopSignal":
+	case "program.__stopSignal":
 		g.needs_tasks = true
 		return "  return sl_program_stop_signal();\n", true
 	case "program.stop":
