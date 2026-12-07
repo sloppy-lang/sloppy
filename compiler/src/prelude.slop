@@ -2619,9 +2619,9 @@ fn program.stop() // the same as being sent a signal, for when the program decid
 // Which signal asked it to stop, the first if there were two, or `None` if none has, as after `stop()`. A program that ends as the signal would have exits
 // with 128 plus its `number()`, as a shell's do.
 fn program.stopSignal(): program.StopSignal? {
-  return match program.__stopSignal() { 2 => Some(.Int), 15 => Some(.Term), _ => None }
+  return match program.$stopSignal() { 2 => Some(.Int), 15 => Some(.Term), _ => None }
 }
-fn program.__stopSignal(): int // the signal's number, or 0
+fn program.$stopSignal(): int // the signal's number, or 0
 // A signal that asks a program to stop: SIGINT, as Ctrl-C sends, or SIGTERM, as `kill` and a service manager do.
 type program.StopSignal = | Int | Term
 fn program.StopSignal.number(self): int { return if self is .Int { 2 } else { 15 } } // as the system numbers it, the same on Linux and macOS

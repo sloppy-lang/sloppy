@@ -253,7 +253,7 @@ pub fn Child.signal(self, signal: Signal) { // any signal, as some programs want
   sl_process_send(self.proc, signal.code())
 }
 
-extern "sl_process.h" {
+extern "sl_process.h" checked {
   fn sl_process_kill(pid: int, signal: int): int
   fn sl_process_listen(signal: int): int
   fn sl_process_signal_wait(slot: int): bool
