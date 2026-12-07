@@ -1,0 +1,47 @@
+// A field that isn't there is told from one that's `null` wherever a tree is read: a `FieldChange` or `NestedChange` that's missing is missing, not
+// cleared; a `json.Number` or `toml.Value` that's missing is missing, not a value; and TOML's `inf` and `nan` held in a `json.Value` are text, as
+// JSON has no such numbers. Each is read from a parsed tree and from text, which take different paths.
+import std/format { FieldChange, Invalid, NestedChange, Problems, TooLarge }
+import std/json
+import std/toml
+
+type Inner: Marshal = { a: int }
+type Patch: Marshal = { d: FieldChange<int>, e: FieldChange<int?>, n: NestedChange<Inner> }
+type Num: Marshal = { n: json.Number }
+type Kept: Marshal = { v: toml.Value }
+type Held: Marshal = { v: json.Value, f: float? }
+
+fn said<T>(r: Result<T, Problems>): string {
+  return match r {
+    Ok(v) => "ok ${v}"
+    Err(e) => "err ${e.problems.map(p => "${p.fields.join(".")}:${p.code}").join(" ")}"
+  }
+}
+
+fn read<T>(r: Result<T, Invalid | TooLarge | Problems>): string {
+  return match r {
+    Ok(v) => "ok ${v}"
+    Err(e) => "err ${debug(e)}"
+  }
+}
+
+fn main() {
+  for text in ["{}", "{\"d\":null}", "{\"e\":null}", "{\"n\":null}", "{\"d\":1,\"e\":2,\"n\":{\"a\":3}}", "{\"n\":{}}"] {
+    print("${text} | ${said(json.parse(text).expect("json").decode<Patch>())} | ${said(json.decode<Patch>(text))}")
+  }
+  // expect: {} | err d:missing n:missing | err d:missing n:missing
+  // expect: {"d":null} | err d:required n:missing | err d:required n:missing
+  // expect: {"e":null} | err d:missing n:missing | err d:missing n:missing
+  // expect: {"n":null} | err d:missing | err d:missing
+  // expect: {"d":1,"e":2,"n":{"a":3}} | ok Patch { d: Set(1), e: Set(Some(2)), n: Merge(Inner { a: 3 }) } | ok Patch { d: Set(1), e: Set(Some(2)), n: Merge(Inner { a: 3 }) }
+  // expect: {"n":{}} | err d:missing n.a:missing | err d:missing n.a:missing
+  print(said(json.parse("{}").expect("json").decode<Num>())) // expect: err n:missing
+  print(said(json.parse("{\"n\":null}").expect("json").decode<Num>())) // expect: err n:invalid
+  print(read(toml.decode<Kept>(""))) // expect: err v: line 1, column 1: this has to be there, as any value
+  print(read(toml.decode<Kept>("v = 1"))) // expect: ok Kept { v: Int(1) }
+  print(read(toml.decode<Held>("v = inf\nf = 1.5"))) // expect: ok Held { v: Text("inf"), f: Some(1.5) }
+  print(read(toml.decode<Held>("v = [nan, -inf, 2]\n"))) // expect: ok Held { v: Items([Text("nan"), Text("-inf"), Number("2")]), f: None }
+  print(read(toml.decode<Held>("v = { x = inf }\nf = inf"))) // expect: err f: line 2, column 5: this is infinite, which a `float` here can't be
+  let table = toml.parse("v = inf\nw = [1, nan]").expect("toml")
+  print(said(toml.Value.Fields(table).decode<Held>())) // expect: ok Held { v: Text("inf"), f: None }
+}
