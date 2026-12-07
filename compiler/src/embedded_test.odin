@@ -79,6 +79,30 @@ a_directory_taken_in_is_from_the_file_that_names_it :: proc(t: ^testing.T) {
 	_ = os.remove_all(dir)
 }
 
+// A directory that's a link to one is taken in as the directory it points at, with each file named from there, whatever the link is called:
+// a longer name than the directory's, and a shorter one. A link in it to a file in it is that file, and one to a directory, in it or outside, is
+// left out, as is one to a file outside.
+@(test)
+a_directory_that_is_a_link_is_followed :: proc(t: ^testing.T) {
+	dir :: "build/embedded_through_a_link"
+	program :: proc(named: string) -> string {
+		return fmt.tprintf("import std/build\n\nlet page = build.files(\"%s\")\n\nfn main() {{\n  print(page.names().join(\" \"))\n  print(page.text(\"sub/more.txt\") ?? \"none\")\n}}\n", named)
+	}
+	write_program(t, dir, {{"main.slop", program("dist")}, {"dist/index.html", "the page"}, {"dist/sub/more.txt", "more of it"}, {"outside/secret.txt", "not this"}})
+	testing.expect(t, os.symlink("dist", dir + "/a-link-with-a-longer-name-than-what-it-points-at") == nil)
+	testing.expect(t, os.symlink("dist", dir + "/l") == nil)
+	testing.expect(t, os.symlink("index.html", dir + "/dist/same.html") == nil)
+	testing.expect(t, os.symlink("sub", dir + "/dist/again") == nil)
+	testing.expect(t, os.symlink("../outside", dir + "/dist/out") == nil)
+	testing.expect(t, os.symlink("../outside/secret.txt", dir + "/dist/secret.txt") == nil)
+	for named in ([]string{"dist", "a-link-with-a-longer-name-than-what-it-points-at", "l"}) {
+		testing.expect(t, os.write_entire_file(dir + "/main.slop", program(named)) == nil)
+		code, output := sloppy_in(dir, "run", "main.slop")
+		testing.expectf(t, code == 0 && output == "index.html same.html sub/more.txt\nmore of it\n", "through `%s`, exit %d:\n%s", named, code, output)
+	}
+	_ = os.remove_all(dir)
+}
+
 // `sloppy_in`, with these added to the environment.
 sloppy_with_env :: proc(dir: string, more: []string, args: ..string) -> (exit_code: int, output: string) {
 	cwd, _ := os.get_working_directory(context.allocator)

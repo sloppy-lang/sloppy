@@ -108,15 +108,19 @@ embedded_files :: proc(pkg: ^Package, d: ^Const_Decl) -> bool {
 			else if e.type == .Regular do append(found, e)
 		}
 	}
-	root, _ := absolute_path(dir, context.temp_allocator)
-	walk(dir, fmt.tprintf("%s/", root), &found)
+	// The directory itself can be a link, which is followed, as it's what was named. What's in it is listed from where it really is, which is
+	// where a link in it has to point too, and what each file's name is taken from.
+	root, root_err := absolute_path(dir, context.temp_allocator)
+	if root_err != nil do return failed(pkg, d, qualifier.name, d.value.pos, d.value.end, fmt.tprintf("`%s` can't be read: %s", written, os.error_string(root_err)), "")
+	walk(root, fmt.tprintf("%s/", root), &found)
 	slice.sort_by(found[:], proc(a, b: os.File_Info) -> bool {return a.fullpath < b.fullpath})
 
 	b := strings.builder_make(context.temp_allocator)
 	fmt.sbprintf(&b, "%s.$files([", qualifier.name)
 	total: i64
 	for f, i in found {
-		name := f.fullpath[len(dir) + 1:]
+		if !strings.has_prefix(f.fullpath, root) || len(f.fullpath) <= len(root) + 1 do continue
+		name := f.fullpath[len(root) + 1:]
 		if strings.contains_any(f.fullpath, "\"\\\n\r") {
 			return failed(pkg, d, qualifier.name, d.value.pos, d.value.end, fmt.tprintf("`%s` can't be taken in, as its path has a quote, a backslash or a line break in it", name), "C's `#embed` can't name it. Rename it, or move it out of the directory.")
 		}
