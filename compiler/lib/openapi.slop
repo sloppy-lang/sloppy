@@ -828,7 +828,12 @@ fn Writer.success(self, ok: Shape): Answer {
     Shape.Ref(id) => {
       let named = self.named(id)
       let methods = named.literals.map(s => s.method)
-      if methods.contains("status") && methods.contains("headers") { return Answer { status: statusSaid(named, "") ?? "2XX", doc: textSaid(named, "doc", "") ?? "Success", kind: textSaid(named, "kind", "") ?? "application/json", schema: Some(self.schema(named.shape)) } }
+      if methods.contains("status") && methods.contains("headers") {
+        let status = statusSaid(named, "") ?? "2XX"
+        // A 204 and a 304 have no body, whatever the type would be sent as.
+        if status == "204" || status == "304" { return Answer { status, doc: textSaid(named, "doc", "") ?? "Nothing to send back", kind: "", schema: None } }
+        return Answer { status, doc: textSaid(named, "doc", "") ?? "Success", kind: textSaid(named, "kind", "") ?? "application/json", schema: Some(self.schema(named.shape)) }
+      }
     }
     _ => {}
   }

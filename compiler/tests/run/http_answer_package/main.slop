@@ -19,6 +19,8 @@ fn main() {
     .get("/all", _ => Ok(moves.Partial { items: [Book { title: "Emma" }], total: 1 }))
     .post<Body = Book>("/books", req => Ok(http.created(req.body).at("/books/1")))
     .post<Body = Book>("/later", req => Ok(http.accepted(req.body)))
+    .get("/kept", req => Ok(moves.Kept { value: Book { title: "Emma" }, tag: "\"v1\"", has: req.request.header("If-None-Match") }))
+    .put<Body = Book>("/taken", _ => Ok(moves.Taken { at: "/books/1" }))
     .get("/cookies", _ => Ok(moves.Said { text: "hi", lines: [("Set-Cookie", "a=1"), ("Set-Cookie", "b=2")] }))
     .get("/typed", _ => Ok(moves.Said { text: "a,b", lines: [("Content-Type", "text/csv")] }))
     .get("/typed-quietly", _ => Ok(moves.Said { text: "a,b", lines: [("X-Kind", "csv"), ("content-TYPE", "text/csv")] }))
@@ -35,6 +37,10 @@ fn main() {
   print(show(app.handle(http.request("GET", "/cookies")))) // expect: 200 | Content-Type: application/json | Set-Cookie: a=1 | Set-Cookie: b=2 | "hi"
   print(show(app.handle(http.request("GET", "/typed")))) // expect: 500 | Content-Type: application/problem+json | {"type":"about:blank","title":"Internal Server Error","status":500,"code":"internal"}
   print("${app.handle(http.request("GET", "/typed-quietly")).status.code}") // expect: 500
+  // A 204 and a 304 have no body, so nothing is written for one and it says no type, from `handle` as on a socket.
+  print(show(app.handle(http.request("GET", "/kept")))) // expect: 200 | Content-Type: application/json | ETag: "v1" | {"title":"Emma"}
+  print("${show(app.handle(http.request("GET", "/kept", headers: [http.Header { name: "If-None-Match", value: "\"v1\"" }])))}|") // expect: 304 | ETag: "v1" | |
+  print("${show(app.handle(http.request("PUT", "/taken", body: `{"title":"Emma"}`)))}|") // expect: 204 | Content-Location: /books/1 | |
 
   // With a format, the body is spelled as the format has it, and the status and headers are the same.
   let snake = http.api(format: json.format(casing: .SnakeCase)).get("/some", _ => Ok(moves.Partial { items: [Book { title: "Emma" }], total: 3 }))
@@ -43,4 +49,7 @@ fn main() {
   let document = openapi.document(api, title: "Moves", version: "1").replace(" ", "").replace("\n", "")
   print("${document.contains(`"/go":{"post":{"operationId":"postGo","responses":{"303":{"description":"Sendsthebrowseron"`)}") // expect: true
   print("${document.contains(`"201":{"description":"Success"`)}") // expect: true
+  // A status that's a literal 204 has no body in a document either, and one that isn't a literal is some 2xx with the body.
+  print("${document.contains(`"/taken":{"put":{"operationId":"putTaken","requestBody":{"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/Book"}}}},"responses":{"204":{"description":"Nothingtosendback"},"400":`)}") // expect: true
+  print("${document.contains(`"/kept":{"get":{"operationId":"getKept","responses":{"2XX":{"description":"Success","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Book"}}}}}}}`)}") // expect: true
 }

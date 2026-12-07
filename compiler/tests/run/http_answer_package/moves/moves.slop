@@ -26,3 +26,17 @@ fn Said.marshal(self): string { return self.text }
 fn Said.unmarshal(raw) { return Ok(Said { text: raw, lines: [] }) }
 fn Said.status(self): http.Status { return .Ok }
 fn Said.headers(self): List<(string, string)> { return self.lines }
+
+// Something a client may have already: sent whole, or as a 304 that says only which one it still is.
+pub type Kept<T>: Marshal<T>, http.Answer = { value: T, tag: string, has: string? }
+fn Kept.marshal(self): T { return self.value }
+fn Kept.unmarshal(raw) { return Ok(Kept { value: raw, tag: "", has: None }) }
+fn Kept.status(self): http.Status { return if self.has == Some(self.tag) { .NotModified } else { .Ok } }
+fn Kept.headers(self): List<(string, string)> { return [("ETag", self.tag)] }
+
+// Taken, with nothing to send back but where it went.
+pub type Taken: Marshal<string>, http.Answer = { at: string }
+fn Taken.marshal(self): string { return self.at }
+fn Taken.unmarshal(raw) { return Ok(Taken { at: raw }) }
+fn Taken.status(self): http.Status { return .NoContent }
+fn Taken.headers(self): List<(string, string)> { return [("Content-Location", self.at)] }

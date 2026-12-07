@@ -232,7 +232,12 @@ fn xmlAnswered<Ctx, Body: Marshal, Path: Marshal, Query: Marshal, Sent: Marshal,
     return problem(.InternalServerError, "internal", $Wire.Null)
   }
   return match value {
-    said: Answer => withHeaders(Response { status: said.status(), headers: HeaderLines("Content-Type: ${XML_TYPE}\r\n"), body: written, bytes: None }, said.headers())
+    said: Answer => {
+      let status = said.status()
+      // As `success` has it: a 204 and a 304 have no body, and say no type.
+      let bare = status == .NoContent || status == .NotModified
+      withHeaders(Response { status, headers: HeaderLines(if bare { "" } else { "Content-Type: ${XML_TYPE}\r\n" }), body: if bare { "" } else { written }, bytes: None }, said.headers())
+    }
     _ => Response { status: .Ok, headers: HeaderLines("Content-Type: ${XML_TYPE}\r\n"), body: written, bytes: None }
   }
 }
