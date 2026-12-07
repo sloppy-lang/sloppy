@@ -1,0 +1,52 @@
+// `json.Value.of(value, format:)` is the tree of what the format's `encode` writes: names by its casing, a union's tag by its `unionTag`, a
+// decimal as a number, and what's `None` left out. A map's keys and a `json.Value` that's held are data, and stay as they are.
+import std/collections { Map }
+import std/decimal { Decimal }
+import std/json
+
+type Shipping: Marshal =
+  | PickUp { atCounter: int }
+  | Posted
+type Order: Marshal = { orderId: int, unitPrice: Decimal, giftNote: string?, sentBy: Shipping, byShelf: Map<string, int>, rawEvent: json.Value }
+
+fn order(): Order {
+  return Order {
+    orderId: 7,
+    unitPrice: Decimal.parse("12.50").expect("a decimal"),
+    giftNote: None,
+    sentBy: Shipping.PickUp { atCounter: 3 },
+    byShelf: Map.empty<string, int>().put("topShelf", 2),
+    rawEvent: json.Value.object([("eventId", json.Value.number(1)), ("isNew", .Null)]),
+  }
+}
+
+fn main() {
+  let plain = json.Value.of(order())
+  print(json.write(plain)) // expect: {"orderId":7,"unitPrice":"12.50","giftNote":null,"sentBy":{"type":"PickUp","atCounter":3},"byShelf":{"topShelf":2},"rawEvent":{"eventId":1,"isNew":null}}
+  // No format, and one that changes nothing, are that tree.
+  print("${json.Value.of(order(), format: None) == plain} ${json.Value.of(order(), format: json.format()) == plain}") // expect: true true
+
+  let api = json.format(casing: .SnakeCase, unionTag: "kind", decimalForm: .Number, noneForm: .LeftOut)
+  let spelled = json.Value.of(order(), format: api)
+  print(json.write(spelled)) // expect: {"order_id":7,"unit_price":12.50,"sent_by":{"kind":"PickUp","at_counter":3},"by_shelf":{"topShelf":2},"raw_event":{"eventId":1,"isNew":null}}
+  print("${json.write(spelled) == api.encode(order())}") // expect: true
+  print("${spelled.get("order_id")?.asInt() ?? 0} ${spelled.has("orderId")} ${spelled.has("gift_note")}") // expect: 7 false false
+  print("${spelled.get("unit_price") ?? .Null}") // expect: Number("12.50")
+  print("${plain.get("unitPrice") ?? .Null}") // expect: Text("12.50")
+  print("${spelled.get("sent_by")?.get("kind")?.asString() ?? ""} ${spelled.get("raw_event")?.has("isNew") ?? false}") // expect: PickUp true
+
+  // Each setting by itself, against what `encode` writes with it.
+  for f in [json.format(casing: .SnakeCase), json.format(casing: .KebabCase), json.format(unionTag: "kind"), json.format(decimalForm: .Number), json.format(noneForm: .LeftOut)] {
+    print("${json.write(json.Value.of(order(), format: f)) == f.encode(order())} ${json.write(json.Value.of([order()], format: f)) == f.encode([order()])}")
+  }
+  // expect: true true
+  // expect: true true
+  // expect: true true
+  // expect: true true
+  // expect: true true
+
+  // It reads back with the same format.
+  print("${api.decode<Order>(json.write(spelled)) == Ok(order())}") // expect: true
+  // What isn't a record: a number, text, nothing.
+  print("${json.Value.of(3, format: api)} ${json.Value.of("orderId", format: api)} ${json.Value.of(order().giftNote, format: api)}") // expect: Number("3") Text("orderId") Null
+}

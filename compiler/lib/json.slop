@@ -24,7 +24,7 @@ pub fn $read(text: string, maxDepth: int = MAX_DEPTH): Result<$Wire, Problems> {
 // A value that can be more than one of them, as an `int | float`, is taken too.
 pub fn Value.number<N>(n: N): Value {
   return match type N {
-    int => .Number(Numeral("${n}").expect("a whole number's text is JSON"))
+    int => $numbered("${n}") // a whole number's text is JSON, so nothing checks it
     float => {
       if !n.isFinite() { panic("JSON has no NaN or infinity") }
       .Number(Numeral("${n}").expect("a float's text is JSON"))
@@ -69,8 +69,9 @@ pub fn parse(text: string, maxDepth: int = 128, maxBytes: int = 16777216): Resul
 // Compact JSON, as `encode` writes, or with `indent:` spaces for each level, for a file people read and diff: each item and key on a line of its own, `": "`
 // after a key, and an empty list or object as `[]` or `{}`, as JavaScript's `JSON.stringify(value, null, 2)` writes it. Panics for a YAML infinity or NaN.
 pub fn write(value: Value, indent: int = 0): string {
+  if indent <= 0 { return $encodeWire(value) } // what `encode` writes a `Value` with, so a program that asks for no indent has only that
   let out = sl_json_new()
-  if indent > 0 { written(value, out, " ".repeat(indent), "\n") } else { written(value, out, "", "") }
+  written(value, out, " ".repeat(indent), "\n")
   return sl_json_take(out)
 }
 
@@ -83,10 +84,17 @@ pub fn Value.object(entries: List<(string, Value)>): Value {
 }
 
 // Any `Marshal` value as the `Value` that `encode` would write, without writing it out and parsing it back: `json.Value.of(order)`, then add to it or
-// put it in a document. Keys are spelled as the program spells them, as `encode` does.
-pub fn Value.of<T: Marshal>(value: T): Value { return $marshal(value) }
+// put it in a document. Keys are spelled as the program spells them, as `encode` does, or as a `format:` spells them, which is then all of what
+// `format.encode(value)` writes: its casing, its union tag, its decimals as numbers and what's `None` left out. A format costs writing it and reading it back.
+pub fn Value.of<T: Marshal>(value: T, format: Format? = None): Value {
+  let f = format else { return $marshal(value) }
+  if f.$plain() && f.decimalForm is .Text && f.noneForm is .Null { return $marshal(value) }
+  let out = f.$out()
+  $writeJsonSpelled(value, out)
+  return $read($jsonTake(out)) ?? .Null
+}
 
-// `step` is one level's indent, empty for compact JSON, and `at` is a newline and the indent so far.
+// `step` is one level's indent, and `at` is a newline and the indent so far.
 fn written(value: Value, out: $JsonOut, step: string, at: string) {
   match value {
     .Null => sl_json_raw(out, "null")
@@ -102,8 +110,8 @@ fn written(value: Value, out: $JsonOut, step: string, at: string) {
         sl_json_raw(out, "[]")
         return
       }
-      let deeper = if step.isEmpty() { "" } else { "${at}${step}" }
-      let between = if step.isEmpty() { "," } else { ",${deeper}" }
+      let deeper = "${at}${step}"
+      let between = ",${deeper}"
       sl_json_raw(out, "[")
       for i, item in items {
         sl_json_raw(out, if i > 0 { between } else { deeper })
@@ -117,14 +125,13 @@ fn written(value: Value, out: $JsonOut, step: string, at: string) {
         sl_json_raw(out, "{}")
         return
       }
-      let deeper = if step.isEmpty() { "" } else { "${at}${step}" }
-      let between = if step.isEmpty() { "," } else { ",${deeper}" }
-      let colon = if step.isEmpty() { ":" } else { ": " }
+      let deeper = "${at}${step}"
+      let between = ",${deeper}"
       sl_json_raw(out, "{")
       for i, (key, item) in fields.entries() {
         sl_json_raw(out, if i > 0 { between } else { deeper })
         sl_json_text(out, key)
-        sl_json_raw(out, colon)
+        sl_json_raw(out, ": ")
         written(item, out, step, deeper)
       }
       sl_json_raw(out, at)
