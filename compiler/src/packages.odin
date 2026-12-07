@@ -135,7 +135,7 @@ load_project :: proc(root: string, origin: ^Vendored = nil) -> ^Project {
 	append(&c.root_files, file)
 	is_program := len(c.projects) == 1 // this one, just added
 	manifest := read_manifest(file, entries = is_program)
-	if is_program && check_entries do for entry in manifest.entries do missing_entry(file, root, entry)
+	if is_program && check_entries do for entry in manifest.entries do missing_entry(file, root, entry, warn = entry_path(root, entry) != checked_path)
 	project.source = source_directory(root, manifest)
 	if named, said := manifest.source.?; said && !path_is_dir(project.source) {
 		report(file, named.pos, named.end, fmt.tprintf("`source` names `%s`, which isn't a directory", named.text), fmt.tprintf("A path in `source` starts where this `sloppy.scoop` is, so that's `%s`.", shown_path(project.source)))
@@ -269,8 +269,9 @@ Manifest :: struct {
 RUN_KEY :: "run"
 
 // Whether to say when an entry's program isn't there: in `sloppy check`, which is for finding what's wrong, and nowhere else, as building the project
-// doesn't need it.
+// doesn't need it. It's a warning, which leaves the exit code alone, unless the path checked is that entry's.
 check_entries: bool
+checked_path: string // in full
 
 // `sloppy run seed` for `seed: { path: "tools/seed.slop", args: ["--small"] }`: a program by its path from the `sloppy.scoop`, and arguments that come
 // before what's typed.
@@ -440,12 +441,23 @@ read_run_section :: proc(file: ^Source_File, field: Record_Field, m: ^Manifest) 
 	}
 }
 
-// Says so in `file`, the `sloppy.scoop` in `root`, if what `entry` runs isn't there.
-missing_entry :: proc(file: ^Source_File, root: string, entry: Run_Entry) -> bool {
+// What `entry` runs, in full, from the `sloppy.scoop` in `root`.
+entry_path :: proc(root: string, entry: Run_Entry) -> string {
 	whole, _ := filepath.join({root, entry.path.text}, context.temp_allocator)
-	if filepath.is_abs(entry.path.text) do whole = entry.path.text
-	if path_exists(whole) do return false
-	report(file, entry.path.pos, entry.path.end, fmt.tprintf("`%s` names `%s`, which isn't there", entry.name, entry.path.text), "A path in `run` starts where this `sloppy.scoop` is, and is a `.slop` file or a directory of them.")
+	if filepath.is_abs(entry.path.text) do whole, _ = filepath.clean(entry.path.text, context.temp_allocator)
+	return whole
+}
+
+// Says so in `file`, the `sloppy.scoop` in `root`, if what `entry` runs isn't there: as an error, or with `warn`, a warning, which doesn't stop anything.
+missing_entry :: proc(file: ^Source_File, root: string, entry: Run_Entry, warn := false) -> bool {
+	if path_exists(entry_path(root, entry)) do return false
+	message := fmt.tprintf("`%s` names `%s`, which isn't there", entry.name, entry.path.text)
+	help :: "A path in `run` starts where this `sloppy.scoop` is, and is a `.slop` file or a directory of them."
+	if warn {
+		fmt.eprintfln("%s:%d:%d: warning: %s\n  help: %s", file.path, entry.path.pos.line, entry.path.pos.col, message, help)
+	} else {
+		report(file, entry.path.pos, entry.path.end, message, help)
+	}
 	return true
 }
 

@@ -314,6 +314,10 @@ main :: proc() {
 	posix.unsetenv("SLOPPY_FROM")
 	check_entries = command == "check"
 	if command == "run" && path != "" do path, program_args = run_entry(path, program_args)
+	if command == "check" && path != "" {
+		whole, err := absolute_path(path, context.allocator)
+		if err == nil do checked_path, _ = filepath.clean(whole, context.allocator)
+	}
 	if path != "" do path = program_path(path)
 	if since_rev != "" && command == "test" && since_identities_out == "" do since_find_commit(path != "" ? path : ".")
 	if watch {

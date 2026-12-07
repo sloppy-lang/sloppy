@@ -2464,8 +2464,8 @@ named_entries_run_from_anywhere_in_the_project :: proc(t: ^testing.T) {
 
 	write_program(t, dir, {{"sloppy.scoop", "run: { dev: \"nope.slop\", \"two-words\": \"dev.slop\", seed: { args: [\"a\"] }, other: 3 }\n"}, {"dev.slop", "fn main() {}\n"}})
 	code, output = sloppy_in(dir, "check", "dev.slop")
-	testing.expectf(t, code == 1 && strings.contains(output, "sloppy.scoop:1:13: error: `dev` names `nope.slop`, which isn't there") && strings.contains(output, "an entry can't be called `two-words`") &&
-		strings.contains(output, "`seed` doesn't say its `path`") && strings.contains(output, "`other` is a path in double quotes, or `{ path, args }`") && strings.contains(output, "4 errors"), "what's wrong with entries. exit %d:\n%s", code, output)
+	testing.expectf(t, code == 1 && strings.contains(output, "sloppy.scoop:1:13: warning: `dev` names `nope.slop`, which isn't there") && strings.contains(output, "an entry can't be called `two-words`") &&
+		strings.contains(output, "`seed` doesn't say its `path`") && strings.contains(output, "`other` is a path in double quotes, or `{ path, args }`") && strings.contains(output, "3 errors"), "what's wrong with entries. exit %d:\n%s", code, output)
 	testing.expectf(t, strings.contains(output, "\n                           ^^^^^^^^^^^\n"), "the quotes around a name are under the caret too:\n%s", output)
 	code, output = sloppy_in(dir, "run", "dev")
 	testing.expectf(t, code == 1 && strings.contains(output, "an entry can't be called `two-words`") && strings.has_suffix(output, "\n3 errors\n"), "and `run` says what's wrong, with how many. exit %d:\n%s", code, output)
@@ -2479,7 +2479,7 @@ named_entries_run_from_anywhere_in_the_project :: proc(t: ^testing.T) {
 	code, output = sloppy_in(dir, "run", "gone")
 	testing.expectf(t, code == 1 && strings.contains(output, "`gone` names `gone.slop`, which isn't there") && strings.has_suffix(output, "\n1 error\n"), "running it says so. exit %d:\n%s", code, output)
 	code, output = sloppy_in(dir, "check", "dev.slop")
-	testing.expectf(t, code == 1 && strings.contains(output, "`gone` names `gone.slop`"), "and so does check. exit %d:\n%s", code, output)
+	testing.expectf(t, code == 0 && strings.contains(output, "sloppy.scoop:1:31: warning: `gone` names `gone.slop`, which isn't there"), "and check warns, but another entry is fine. exit %d:\n%s", code, output)
 
 	// A dependency's `run` is its own, however wrong, and doesn't touch a project that uses it.
 	write_program(t, dir, {{"app/sloppy.scoop", "deps: { lib: \"../lib\" }\nsource: \".\"\n"}, {"app/main.slop", "import lib/words\nfn main() { print(words.word()) }\n"},
