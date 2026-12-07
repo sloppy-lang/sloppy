@@ -1142,6 +1142,9 @@ pub fn accepted<T>(value: T): Accepted<T> { return Accepted { location: None, va
 // so a document says 303 for that route, and `2XX` for a status that's worked out. A `doc` method that returns a literal text is that response's description
 // in a document. A header is added as `Response.header` adds one, and panics as it does. `Content-Type` is the route's to say, so
 // one among the headers panics too. A header can be there more than once, as `Set-Cookie` is for two cookies.
+//
+// `status` and `headers` are called once the handler has returned its `Ok`. So a panic in one, or over a header, is a 500 for work that's done: a
+// `db.transaction` in the handler has committed by then. What can't be a header is better found in the handler, before it returns.
 pub interface Answer {
   fn status(self): Status // the response's status; with `.NoContent`, `.ResetContent` or `.NotModified` no body is sent, and no `Content-Type`
   fn headers(self): List<(string, string)> // headers after `Content-Type`, which can't be among them, or none
