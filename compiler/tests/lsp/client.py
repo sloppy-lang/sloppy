@@ -925,7 +925,7 @@ fn main() {
     refused("name = 1", 0, "isn't a name", extra={"newName": "two words"})
     refused("name = 1", 0, "`_` is how to say", extra={"newName": "_"})
     refused("name = 1", 0, "with a capital", extra={"newName": "Name"})
-    refused("name = 1", 0, "starting with `sl_`", extra={"newName": "sl_x"})
+    refused("clash()\n", 0, "part of the prelude", extra={"newName": "sl_json_new"})
     refused("name = 1", 0, "already called", extra={"newName": "name"})
     refused("clash()\n", 0, "this would cause an error", extra={"newName": "other"})
     # And what can't be known in code that doesn't check, which is the only thing about a mistake that stops one.
