@@ -4,7 +4,8 @@ import std/json
 
 interface Shape {
   fn area(self): float
-  fn side(self): float { return self.side } // error `side`: a default sees `self` only through `Shape`'s methods, and `Shape` has no `side`
+  fn side(self): float { return self.side } // error `side`: `side` is a method, so it has to be called: `.side(...)`
+  fn half(self): float { return self.width / 2.0 } // error `width`: a default sees `self` only through `Shape`'s methods, and `Shape` has no `width`
   fn other(self): float { return self.perimeter() } // error `perimeter`: Declare it in `Shape`, or leave the default out and write the method on each type.
   fn sum(self): float { return self + self } // error: a default sees `self` only through `Shape`'s methods, so it can't be used as a number
   fn typed(self): int { return self } // error: this return: expected `int`, but this is `Self`
