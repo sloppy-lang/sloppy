@@ -36,3 +36,13 @@ interface Broken {
   fn other(self, n: int): string
 }
 type Mended: Broken = { n: int } // error: Write `fn Mended.fine(self): int` and `fn Mended.other(self, n: int): string`, which `Broken` asks for.
+
+// A method's type parameter named as one of the type's own would be the type's, written on the type's method, so what to write names it
+// with a letter neither has, wherever it is: in what the method takes and gives, in a bound and in a default.
+interface Find<T> {
+  fn all(self): List<T>
+  fn find<C>(self, c: C): C?
+  fn pair<T2, C: Shown<T2>, U = C>(self, c: C): (T, T2, U)
+}
+type Has<C>: Find<C> = { n: C } // error: Write `fn Has.all(self): List<C>`, `fn Has.find<T>(self, c: T): T?` and `fn Has.pair<T2, T: Shown<T2>, U = T>(self, c: T): (C, T2, U)`, which `Find` asks for.
+type Both<T, U>: Find<T> = { n: T, m: U } // error: Write `fn Both.all(self): List<T>`, `fn Both.find<C>(self, c: C): C?` and `fn Both.pair<T2, C: Shown<T2>, V = C>(self, c: C): (T, T2, V)`, which `Find` asks for.

@@ -3315,21 +3315,42 @@ missing_method_help :: proc(info: ^Named_Info, iface: ^Type, lacks: Lacks) -> st
 	for name, i in names {
 		m := iface.info.methods[name]
 		fmt.sbprintf(&b, "%s`fn %s.%s", i == 0 ? "" : i == len(names) - 1 ? " and " : ", ", info.name, name)
-		// Its own type parameters, with what the interface asks of each and the default it gives, which the type's method has to match.
-		for p, at in own_tparams(m) {
-			fmt.sbprintf(&b, "%s%s", at == 0 ? "<" : ", ", p.name)
-			for bound, j in p.constraints do fmt.sbprintf(&b, "%s%s", j == 0 ? ": " : " + ", bound_name(subst(bound, iface.info.params, iface.args)))
-			if said, _ := slice.linear_search(m.tparams, p); m.tdefaults[said] != nil do fmt.sbprintf(&b, " = %s", type_name(subst(m.tdefaults[said], iface.info.params, iface.args)))
+		// Its own type parameters, with what the interface asks of each and the default it gives, which the type's method has to match. One named
+		// as a parameter of the type is, written on the type's method, the type's own, so it gets a letter that nothing here has.
+		theirs := own_tparams(m)
+		from := slice.concatenate([][]^Type{iface.info.params, theirs}, context.temp_allocator)
+		to := slice.concatenate([][]^Type{iface.args, theirs}, context.temp_allocator)
+		taken := make([dynamic]string, context.temp_allocator)
+		for p in info.params do append(&taken, p.name)
+		for p in theirs do append(&taken, p.name)
+		for p, at in theirs {
+			clashes := false
+			for own in info.params do if own.name == p.name do clashes = true
+			if !clashes do continue
+			renamed := new_clone(p^, context.temp_allocator)
+			for letter in "TUVWXYZABCDEFGHIJKLMNOPQRS" {
+				name := fmt.tprintf("%c", letter)
+				if slice.contains(taken[:], name) do continue
+				renamed.name = name
+				append(&taken, name)
+				break
+			}
+			to[len(iface.args) + at] = renamed
 		}
-		if len(own_tparams(m)) > 0 do strings.write_string(&b, ">")
+		for p, at in theirs {
+			fmt.sbprintf(&b, "%s%s", at == 0 ? "<" : ", ", to[len(iface.args) + at].name)
+			for bound, j in p.constraints do fmt.sbprintf(&b, "%s%s", j == 0 ? ": " : " + ", bound_name(subst(bound, from, to)))
+			if said, _ := slice.linear_search(m.tparams, p); m.tdefaults[said] != nil do fmt.sbprintf(&b, " = %s", type_name(subst(m.tdefaults[said], from, to)))
+		}
+		if len(theirs) > 0 do strings.write_string(&b, ">")
 		strings.write_string(&b, "(")
 		if m.has_self do strings.write_string(&b, "self")
 		for p, at in m.params {
 			if at > 0 || m.has_self do strings.write_string(&b, ", ")
-			fmt.sbprintf(&b, "%s: %s", p.name, type_name(subst(p.type, iface.info.params, iface.args)))
+			fmt.sbprintf(&b, "%s: %s", p.name, type_name(subst(p.type, from, to)))
 		}
 		strings.write_string(&b, ")")
-		if m.ret != nil && prune(m.ret).kind != .Void do fmt.sbprintf(&b, ": %s", type_name(subst(m.ret, iface.info.params, iface.args)))
+		if m.ret != nil && prune(m.ret).kind != .Void do fmt.sbprintf(&b, ": %s", type_name(subst(m.ret, from, to)))
 		strings.write_string(&b, "`")
 	}
 	fmt.sbprintf(&b, ", which `%s` asks for.", iface.info.name)
