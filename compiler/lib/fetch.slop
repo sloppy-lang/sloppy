@@ -657,8 +657,10 @@ pub fn Client.eventStream<Event: Marshal = string>(
 
 // An event's data as an `Event`: a `string` as it is, with no JSON involved, and anything else from JSON.
 fn dataOf<Event: Marshal>(text: string, format: json.Format?): Result<Event, Problems> {
-  if $isType<Event, string>() { return Ok($asSame<string, Event>(text)) }
-  return if let f = format { f.decode<Event>(text) } else { json.decode<Event>(text) }
+  return match type Event {
+    string => Ok(text)
+    _ => if let f = format { f.decode<Event>(text) } else { json.decode<Event>(text) }
+  }
 }
 
 // An event from an event stream.
