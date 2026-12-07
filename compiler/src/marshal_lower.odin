@@ -451,16 +451,8 @@ write_arm :: proc(b: ^strings.Builder, method: string, p: ^Pattern, value: strin
 marshal_source :: proc(file: ^Source_File, ast: ^File_AST, d: ^Type_Decl) -> string {
 	says := says_marshal(d)
 	if says == nil {
-		// A view or a change gets its own here too, since what's made for another can call its methods by name (`__into`). So does a type
-		// that names `http.HttpError`, which asks for `__marshal` where the type's declared.
+		// A view or a change gets its own here too, since what's made for another can call its methods by name (`__into`).
 		if d.derived != nil && d.kind == .Record && on_the_wire_unasked(d) do return record_source(file, d)
-		if names_http_error(d) && on_the_wire_unasked(d) {
-			#partial switch d.kind {
-			case .Record: return record_source(file, d)
-			case .Union: return union_source(file, d)
-			case .Distinct: return new_type_source(file, ast, d)
-			}
-		}
 		is_plain_new_type := d.kind == .Distinct && !d.is_opaque && d.target != nil && is_primitive_name(d.target)
 		return is_plain_new_type ? new_type_source(file, ast, d) : ""
 	}
@@ -477,7 +469,7 @@ marshal_source :: proc(file: ^Source_File, ast: ^File_AST, d: ^Type_Decl) -> str
 // What's generated for a type on the wire without saying so. It isn't made while lowering: see `make_wire_methods`. A type of one primitive
 // still gets its own while lowering, as it always has.
 wire_source :: proc(file: ^Source_File, ast: ^File_AST, d: ^Type_Decl) -> string {
-	if !on_the_wire_unasked(d) || has_own_form(ast, d) || d.derived != nil || names_http_error(d) || d.kind == .Distinct && is_primitive_name(d.target) do return ""
+	if !on_the_wire_unasked(d) || has_own_form(ast, d) || d.derived != nil || d.kind == .Distinct && is_primitive_name(d.target) do return ""
 	text: string
 	#partial switch d.kind {
 	case .Record: text = record_source(file, d)
@@ -494,15 +486,6 @@ on_the_wire_unasked :: proc(d: ^Type_Decl) -> bool {
 	#partial switch d.kind {
 	case .Record, .Union: return true
 	case .Distinct: return d.target != nil
-	}
-	return false
-}
-
-// Whether a declaration names `HttpError` among what it conforms to, as `http.HttpError` or as an import lists it. That's decided before names
-// are known, so a program's own interface of that name also gets its methods made here, which only costs what's declared.
-names_http_error :: proc(d: ^Type_Decl) -> bool {
-	for target in d.conforms {
-		if name, is_name := target.v.(Type_Name); is_name && len(name.parts) > 0 && name.parts[len(name.parts) - 1] == "HttpError" do return true
 	}
 	return false
 }
@@ -705,7 +688,7 @@ spelling_clash :: proc(d: ^Type_Decl) -> string {
 	return ""
 }
 
-// A format's writer for a type with no keys, which is the plain one, since an `HttpError` has to have both. Its reader is left out: the code generator falls back to the plain one.
+// A format's writer for a type with no keys, which is the plain one, since an interface that asks for a type's wire methods can ask for both. Its reader is left out: the code generator falls back to the plain one.
 @(private = "file")
 write_keyless :: proc(b: ^strings.Builder, d: ^Type_Decl) -> bool {
 	fmt.sbprintf(b, "fn %s.$writeJsonSpelled(self, $o: $JsonOut) {{\n$writeJson(self, $o)\n}}\n", d.name)

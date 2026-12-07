@@ -9,6 +9,7 @@ type Refusal: Marshal, HttpError =
   | Closed
 fn Refusal.status(self): http.Status { return match self { .Banned { .. } => .Forbidden, .Closed => .Gone } }
 fn Refusal.code(self) { return match self { .Banned { until: _ } => "banned", .Closed => "closed" } }
+fn Refusal.headers(self) { return [] }
 fn Refusal.message(self) { return "refused" }
 
 // Where a book is.

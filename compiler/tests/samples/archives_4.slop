@@ -1,9 +1,10 @@
 import std/http
 import std/zip
 
-type Refused: http.HttpError = { why: string }
+type Refused: Marshal, http.HttpError = { why: string }
 fn Refused.status(self): http.Status { return .Conflict }
 fn Refused.code(self): string { return "refused" }
+fn Refused.headers(self) { return [] }
 
 fn export(out: http.Rows<Bytes>): Result<void, Refused> {
   let w = zip.writer()

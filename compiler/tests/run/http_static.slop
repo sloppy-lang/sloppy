@@ -26,6 +26,7 @@ fn panicsFor(pattern: string): bool {
 type Unauthorized: Marshal, HttpError = {}
 fn Unauthorized.status(self): http.Status { return .Unauthorized }
 fn Unauthorized.code(self) { return "unauthorized" }
+fn Unauthorized.headers(self) { return [] }
 
 fn nobody(_: Request): Result<int, Unauthorized> { return Err(Unauthorized {}) }
 

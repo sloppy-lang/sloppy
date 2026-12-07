@@ -5,9 +5,10 @@ import std/openapi
 type Note: Marshal = { text: string }
 type Say: Marshal = { words: string }
 type RoomPath: Marshal = { room: string }
-type Refused: http.HttpError = { why: string }
+type Refused: Marshal, http.HttpError = { why: string }
 fn Refused.status(self): http.Status { return .Forbidden }
 fn Refused.code(self): string { return "refused" }
+fn Refused.headers(self) { return [] }
 
 fn says(doc: string, part: string): string { return if doc.contains(part) { "yes" } else { "no" } }
 

@@ -17,6 +17,7 @@ type Counted: Marshal = { pin: Redacted<int> }
 type Rejected: Marshal, HttpError = { user: string, password: Redacted<string> }
 fn Rejected.status(self): http.Status { return .Forbidden }
 fn Rejected.code(self) { return "rejected" }
+fn Rejected.headers(self) { return [] }
 
 fn problems<T>(result: Result<T, format.Problems>): string {
   return match result {

@@ -3,9 +3,10 @@ import std/http { Collector, Request, RouteInfo, RouteKind }
 type Book: Marshal = { title: string }
 type BookPath: Marshal = { id: int }
 type Staff = { name: string }
-type Refused: http.HttpError = {}
+type Refused: Marshal, http.HttpError = {}
 fn Refused.status(self): http.Status { return .Unauthorized }
 fn Refused.code(self): string { return "refused" }
+fn Refused.headers(self) { return [] }
 
 // A line for each route, with its place, its types and what `.about` said.
 type Table: Collector = { lines: List<string> }

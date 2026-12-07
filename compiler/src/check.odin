@@ -436,7 +436,6 @@ check_package :: proc(pkg: ^Package) {
 	for d in ast.types {
 		if info := pkg.types[d.name]; info != nil && info.type_decl == d {
 			delegate_methods(info)
-			make_error_headers(info)
 		}
 	}
 	for d in ast.types {
@@ -3109,8 +3108,6 @@ methods_of :: proc(t, iface: ^Type) -> string {
 		if !ok {
 			// One its `Marshal` would have given it, had its package got that far without errors: those are what's wrong.
 			if is_wire_method(name) && says_its_form(t.info) && t.info.pkg != nil && t.info.pkg.unwired do continue
-			// What saying it's an `http.HttpError` makes for it: see `make_error_headers`.
-			if name == "$headers" && is_http_error(iface.info) do continue
 			// What only saying it's `Marshal` makes for it, which is what to write, as its name is one a program can't.
 			if is_wire_method(name) && !says_its_form(t.info) do return fmt.tprintf("it doesn't say it's `Marshal`, which `%s` is for, as in `type %s: Marshal, ...`", iface.info.name, t.info.name)
 			return fmt.tprintf("it has no method `%s`", name)
@@ -3323,7 +3320,6 @@ check_conformance :: proc(info: ^Named_Info) {
 			if help == "" do help = missing_method_help(info, prune(target), reason)
 			error(info.pos, info.end, fmt.tprintf("`%s` conforms to `%s`, but %s", info.name, type_name(target), strings.trim_prefix(reason, "it ")), help)
 		}
-		if prune(target).kind == .Named && is_http_error(prune(target).info) do check_error_headers(info)
 	}
 }
 
@@ -3485,35 +3481,6 @@ mentions_info :: proc(t: ^Type, info: ^Named_Info, depth: int) -> bool {
 		return mentions_info(t.ret, info, depth + 1)
 	}
 	return false
-}
-
-// What `http` adds to an `HttpError`'s response: its `headers`, or none. `HttpError` asks for it as `__headers`, so an error that's a union
-// gets its member's own, through the table, and this writes it for each type that says it's one.
-@(private = "file")
-make_error_headers :: proc(info: ^Named_Info) {
-	d := info.type_decl
-	if d == nil || info.is_prelude || !declares_http_error(info) || "$headers" in info.methods do return
-	body := "[]"
-	if m, has := info.methods["headers"]; has && m.has_self && len(m.params) == 0 && m.ret != nil && type_name(m.ret) == "List<(string, string)>" do body = "self.headers()"
-	ast := info.pkg.ast
-	before := len(ast.fns)
-	parse_generated(info.pkg.file, fmt.tprintf("%sfn %s.$headers(self) {{\nreturn %s\n}}\n", d.is_pub ? "pub " : "", d.name, body), d.pos, d.end, ast)
-	for decl in ast.fns[before:] {
-		if decl.owner == d.name && decl.name not_in info.methods do info.methods[decl.name] = declare_fn(decl, info, info.params)
-	}
-}
-
-// An `http.HttpError` can have a `headers` method, which `http` adds to its response only if it's this shape. Any other would be passed over
-// without a word, so it's an error.
-@(private = "file")
-check_error_headers :: proc(info: ^Named_Info) {
-	m, has := info.methods["headers"]
-	if !has || m.decl == nil do return
-	WANT :: "List<(string, string)>"
-	if m.has_self && len(m.params) == 0 && m.ret != nil && type_name(m.ret) == WANT do return
-	why := "isn't"
-	if m.has_self && len(m.params) == 0 && m.ret == nil do why = "doesn't say it's"
-	error(m.decl.pos, m.decl.end, fmt.tprintf("`%s` is an `http.HttpError`, and its `headers` %s `fn(self): %s`, so they wouldn't be sent", info.name, why, WANT), fmt.tprintf("Write `fn %s.headers(self): %s`, which gives pairs such as `(\"WWW-Authenticate\", \"Bearer\")`.", info.name, WANT))
 }
 
 // `Db`, in a package with no `schema` of its own, in a program that has both engines.
@@ -12872,26 +12839,12 @@ holds_fn :: proc(t: ^Type, seen: ^map[^Named_Info]bool) -> ^Type {
 }
 
 // Whether a type says what it is on the wire, which makes its generated methods count toward an interface: `: Marshal` or `Marshal<W>`,
-// a type of one primitive, whose methods were always made without asking, or naming `http.HttpError`, which asks for them. See `implements`.
+// or a type of one primitive, whose methods were always made without asking. See `implements`.
 says_its_form :: proc(info: ^Named_Info) -> bool {
 	d := info.type_decl
 	if d == nil || info.is_prelude do return true
-	if says_marshal(d) != nil || declares_http_error(info) do return true
+	if says_marshal(d) != nil do return true
 	return d.kind == .Distinct && !d.is_opaque && d.target != nil && is_primitive_name(d.target)
-}
-
-// `http.HttpError`, which a type is by naming it where it's declared, as any interface: `type NotFound: http.HttpError = { ... }`. It's known
-// by name and package for what's asked of it beyond that: its wire methods, and the shape of a `headers` method.
-is_http_error :: proc(info: ^Named_Info) -> bool {
-	return info != nil && info.kind == .Interface && info.name == "HttpError" && info.pkg != nil && info.pkg.lib != nil && info.pkg.lib.name == "http"
-}
-
-declares_http_error :: proc(info: ^Named_Info) -> bool {
-	if info == nil do return false
-	for target in info.conforms {
-		if t := prune(target); t.kind == .Named && is_http_error(t.info) do return true
-	}
-	return false
 }
 
 // Where a function passes its own `T: Marshal` on: to which function, and which of that function's type parameters it becomes.

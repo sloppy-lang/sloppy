@@ -9,9 +9,10 @@ import std/env
 import std/io { stdout }
 
 type Count: Marshal = { n: int = 3, size: int = 1000 }
-type Refused: http.HttpError = { why: string }
+type Refused: Marshal, http.HttpError = { why: string }
 fn Refused.status(self): http.Status { return .Conflict }
 fn Refused.code(self): string { return "refused" }
+fn Refused.headers(self) { return [] }
 
 let WHEN = 1700000000000000000
 let LINE = "a line of an export that goes on like the last one did\n"

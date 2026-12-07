@@ -19,9 +19,10 @@ type Photo = {
 type Got: Marshal = { title: string, stars: int, tags: List<string>, note: string?, photo: string, photoType: string, photoSize: int, photoAt: string, spare: int?, extras: List<int> }
 
 type Where: Marshal = { keep: string? }
-type Denied: http.HttpError = {}
+type Denied: Marshal, http.HttpError = {}
 fn Denied.status(self): http.Status { return .Unauthorized }
 fn Denied.code(self): string { return "denied" }
+fn Denied.headers(self) { return [] }
 
 fn shown(text: string?): string { return if let said = text { http.jsonString(said) } else { "-" } }
 

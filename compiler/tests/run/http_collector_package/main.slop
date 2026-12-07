@@ -31,12 +31,14 @@ type Change: Marshal =
   | Added { book: Book }
   | Removed { id: int }
 type Session = { user: string }
-type Refused: http.HttpError = {}
+type Refused: Marshal, http.HttpError = {}
 fn Refused.status(self): http.Status { return .Unauthorized }
 fn Refused.code(self): string { return "refused" }
-type Missing: http.HttpError = { id: int }
+fn Refused.headers(self) { return [] }
+type Missing: Marshal, http.HttpError = { id: int }
 fn Missing.status(self): http.Status { return .NotFound }
 fn Missing.code(self): string { return "missing" }
+fn Missing.headers(self) { return [] }
 
 // The program's own, which only counts routes by kind.
 type Kinds: Collector = { seen: Map<string, int> }

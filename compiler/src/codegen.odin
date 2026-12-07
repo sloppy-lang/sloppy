@@ -3052,7 +3052,7 @@ vtable :: proc(concrete, iface: ^Type) -> string {
 method_thunk :: proc(concrete, iface: ^Type, method_name: string, given: []^Type = nil) -> string {
 	declared := iface.info.methods[method_name]
 	if given == nil && len(own_tparams(declared)) > 0 do return "0"
-	if method_name not_in concrete.info.methods do make_wire_methods(concrete.info) // what's generated for the wire, as `http.HttpError` asks for
+	if method_name not_in concrete.info.methods do make_wire_methods(concrete.info) // what's generated for the wire, which an interface can ask for, as `http.Answer` does
 	own := concrete.info.methods[method_name]
 	from, to := own_params(own), concrete.args
 	iface_from, iface_to := iface.info.params, iface.args

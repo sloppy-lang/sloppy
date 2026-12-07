@@ -981,23 +981,31 @@ fn App.answerUnmatched(self, request: Request, status: Status, allowed: string):
 // In this order: guards, then decoding, then the handler. Guards go first because a problem can reveal what a caller may not be allowed to know, such as whether a
 // site exists.
 
-// An error a client gets to see. A type conforms only if it declares it, as `type NotFound: http.HttpError = { what: string }`. Having a `status`
-// and a `code`, or being `Marshal`, isn't enough: what reaches a client from a failure is declared, not inferred. Its fields go in the response beside these, encoded
-// as JSON like any other type. Any other error is a 500 with no detail, and standard error gets its name, or its own
-// `toString` or `Error` message if it has one, but never its fields. A `headers` method, which an error can leave out, adds headers to its response.
-// Each is added as `Response.header` adds one, and panics as it does, which is a 500. A problem is sent as `application/problem+json`, so a
-// `Content-Type` among them panics too:
+// An error a client gets to see. A type says it's one where it's declared, beside `Marshal`, which is what its fields are sent as:
+// `type NotFound: Marshal, http.HttpError = { what: string }`. Having the methods isn't enough: what reaches a client from a failure is declared, not
+// inferred. Its fields go in the response beside its `status` and `code`, encoded as JSON like any other type. Any other error is a 500 with no detail,
+// and standard error gets its name, or its own `toString` or `Error` message if it has one, but never its fields. Its `headers` are added to its
+// response, and most have none, which is `[]`. Each is added as `Response.header` adds one, and panics as it does, which is a 500. A problem is sent
+// as `application/problem+json`, so a `Content-Type` among them panics too:
 //
-//   type BadToken: http.HttpError = {}
+//   type NotFound: Marshal, http.HttpError = { what: string }
+//   fn NotFound.status(self): http.Status { return .NotFound }
+//   fn NotFound.code(self) { return "not_found" }
+//   fn NotFound.headers(self) { return [] }
+//
+//   type BadToken: Marshal, http.HttpError = {}
 //   fn BadToken.status(self): http.Status { return .Unauthorized }
 //   fn BadToken.code(self) { return "invalid_token" }
-//   fn BadToken.headers(self): List<(string, string)> { return [("WWW-Authenticate", `Bearer error="invalid_token"`)] }
+//   fn BadToken.headers(self) { return [("WWW-Authenticate", `Bearer error="invalid_token"`)] }
+//
+// A function that fails in several ways can say `Result<T, http.HttpError>`, and what it holds is sent as its own type would be: its status, code,
+// fields and headers.
 pub interface HttpError {
   fn status(self): Status // the response's status
   fn code(self): string // what a client can act on; it stays the same when the wording changes
+  fn headers(self): List<(string, string)> // headers after `Content-Type`, which can't be among them, or none
   fn $marshal(self): $Wire
   fn $writeJsonSpelled(self, out: $JsonOut)
-  fn $headers(self): List<(string, string)> // its `headers`, or none: the compiler writes it for each type that says it's one
 }
 
 // An error's fields as a format spells them. They go beside a problem's own fields, so they're written and read back, a cost only errors pay.
@@ -1194,7 +1202,7 @@ fn errorResponse<E>(why: E, style: Style): Response {
   return match why {
     found: SaysWhere => problemsResponse(found.$rendered(style.pathForm, style.format?.casing ?? Casing.AsWritten, style.format?.unionTag ?? "type").problems.map(p => Placed { problem: p, place: None }))
     known: HttpError => {
-      withHeaders(problem(known.status(), known.code(), if let f = style.format { spelledFields(known, f) } else { known.$marshal() }), known.$headers())
+      withHeaders(problem(known.status(), known.code(), if let f = style.format { spelledFields(known, f) } else { known.$marshal() }), known.headers())
     }
     _ => {
       stderr.print("a request failed, and it got a 500 because this isn't an `HttpError`: ${whatFailed(why)}")
@@ -3091,7 +3099,7 @@ pub type UploadLimits = {
 
 // Why a body couldn't be read as `multipart/form-data`. It's an `HttpError`, so a typed route can return it as it is, and `response()` is the same answer for any
 // other handler. None of them holds anything the client sent.
-pub type UploadError: HttpError =
+pub type UploadError: Marshal, HttpError =
   | TooLarge { limit: string, max: int } // over the limit of that name in `UploadLimits`, which is `max`: a 413
   | Malformed { detail: string } // not a body as RFC 7578 defines it, and `detail` says where: a 400
   | NotMultipart // its `Content-Type` isn't `multipart/form-data`: a 415
@@ -3120,6 +3128,7 @@ fn UploadError.code(self): string {
     .NotSaved => "upload_not_saved"
   }
 }
+fn UploadError.headers(self) { return [] }
 
 // What a client is sent for it: a problem, as a typed route's errors are, with `limit` and `max` or `detail` beside its `code`. C writes it, so a server whose
 // upload routes aren't typed doesn't include JSON's encoder for this.
@@ -3322,7 +3331,7 @@ pub type ReceiveLimits = {
 }
 
 // Why a body couldn't be read to its end. It's an `HttpError`, so a typed route can return it as it is, and `response()` is the same answer for any other handler.
-pub type ReceiveError: HttpError =
+pub type ReceiveError: Marshal, HttpError =
   | TooLarge { max: int } // over `maxTotal`, which is `max`: a 413
   | CutShort { detail: string } // the client went, or reset its stream, or the request was cancelled, before all of it arrived: a 400
   | TimedOut // a piece took longer than `wait` to arrive: a 408
@@ -3342,6 +3351,7 @@ fn ReceiveError.code(self): string {
     .TimedOut => "body_timed_out"
   }
 }
+fn ReceiveError.headers(self) { return [] }
 
 // What a client is sent for it: a problem, with `limit` and `max` or `detail` beside its `code`.
 pub fn ReceiveError.response(self): Response {

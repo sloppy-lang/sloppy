@@ -29,7 +29,6 @@ lint_program :: proc(file: ^Source_File) -> int {
 	walk_package(&index, pkg)
 	l := Lint{pkg = pkg, file = file, index = &index}
 	lint_unused(&l)
-	lint_http_errors(&l)
 	for d in pkg.ast.fns {
 		if !has_written_body(&l, d) do continue
 		lint_block(&l, d.body)
@@ -50,24 +49,6 @@ lint_program :: proc(file: ^Source_File) -> int {
 		if q.file == file do found(&l, q.rule, q.pos, q.end, q.message, q.help)
 	}
 	return len(file.diagnostics) - before
-}
-
-// A type with a `status` and a `code`, in a program that serves HTTP, that doesn't name `http.HttpError`. As an error it's only a bare 500,
-// since its fields reach a client only when its declaration names the interface, which it most likely meant to.
-@(private = "file")
-lint_http_errors :: proc(l: ^Lint) {
-	if !c.libraries_imported["http"] do return
-	for d in l.pkg.ast.types {
-		if d.is_generated || !is_written(d, d.pos) || (d.kind != .Record && d.kind != .Union) do continue
-		info := l.pkg.types[d.name] or_else nil
-		if info == nil || info.type_decl != d || declares_http_error(info) do continue
-		says :: proc(info: ^Named_Info, name: string) -> bool {
-			f, ok := info.methods[name]
-			return ok && f.has_self && len(f.params) == 0 && !f.decl.is_generated
-		}
-		if !says(info, "status") || !says(info, "code") do continue
-		found(l, "not-an-http-error", d.pos, d.pos.offset + len(d.name), fmt.tprintf("`%s` has a `status` and a `code`, and isn't an `http.HttpError`, so as an error it's a 500 that says nothing", d.name), fmt.tprintf("If it's meant for a client, write `type %s: http.HttpError = ...`, which is the only way what's in one reaches it.", d.name))
-	}
 }
 
 // Whether this declaration was written in this package's files, rather than made from a query or a `where`.

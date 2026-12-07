@@ -1,0 +1,36 @@
+// What `http` does for an `http.HttpError`, written again as a package of a user's own, to show there's nothing in it the compiler does for `http`
+// alone: an interface that says what a client hears of a failure, and a route whose handler's error is whatever type it likes. A type says it's a
+// `Tells` where it's declared, and one held as the interface is sent as its own type is, since everything that's sent comes through the interface.
+// What `http` has that a package hasn't is a type's fields without a method for them, which a `Tells` writes as its `fields`.
+import std/http { Request, Response }
+import std/json
+
+pub interface Tells {
+  fn status(self): http.Status
+  fn code(self): string
+  fn headers(self): List<(string, string)>
+  fn fields(self): json.Value // what's sent beside the code: `json.Value.of(self)` for all of it
+}
+
+// A handler's `Ok` as text, or its error: a `Tells` as a problem with its own status, code, fields and headers, and anything else as a 500 that says
+// nothing of it.
+pub fn route<E>(handler: fn(Request): Result<string, E>): http.Handler {
+  return request => match handler(request) {
+    Ok(said) => http.text(said)
+    Err(why) => failure(why)
+  }
+}
+
+fn failure<E>(why: E): Response {
+  return match why {
+    known: Tells => {
+      let status = known.status()
+      let own = known.fields().fields().entries().map(e => (e.key, e.value))
+      let body = json.write(json.Value.object([("status", json.Value.number(status.code)), ("code", json.Value.Text(known.code()))].concat(own)))
+      var sent = http.rawJson(body) with { status }
+      for (name, value) in known.headers() { sent = sent.header(name, value) }
+      sent
+    }
+    _ => http.problemFor(.InternalServerError)
+  }
+}

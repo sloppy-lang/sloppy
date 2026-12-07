@@ -237,9 +237,10 @@ fn again() {
   print(debug(telemetry.stats()))
 }
 
-type Refused: http.HttpError = { why: string }
+type Refused: Marshal, http.HttpError = { why: string }
 fn Refused.status(self): http.Status { return .Unauthorized }
 fn Refused.code(self): string { return "refused" }
+fn Refused.headers(self) { return [] }
 
 fn nobodyHere(): Result<string, Refused> { return Err(Refused { why: "nobody" }) }
 

@@ -24,12 +24,14 @@ type Status: Marshal =
 type OutOfStock: Marshal, HttpError = { productId: string, inStock: int }
 fn OutOfStock.status(self): http.Status { return .Conflict }
 fn OutOfStock.code(self) { return "out_of_stock" }
+fn OutOfStock.headers(self) { return [] }
 
 type Refused: Marshal, HttpError =
   | TooLate { shippedAt: string }
   | NotYours
 fn Refused.status(self): http.Status { return .Forbidden }
 fn Refused.code(self) { return "refused" }
+fn Refused.headers(self) { return [] }
 
 type Ping: Marshal = { sentBy: string }
 

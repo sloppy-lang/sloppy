@@ -8,9 +8,10 @@ type Book: Marshal = { title: string }
 type BookPath: Marshal = { id: int }
 type Photo: Marshal = { title: string, file: http.Upload }
 type Session = { user: string }
-type Refused: http.HttpError = {}
+type Refused: Marshal, http.HttpError = {}
 fn Refused.status(self): http.Status { return .Unauthorized }
 fn Refused.code(self): string { return "refused" }
+fn Refused.headers(self) { return [] }
 
 // A collector the program has, and never uses.
 type Table: http.Collector = { lines: List<string> }

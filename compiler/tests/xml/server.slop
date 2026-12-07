@@ -10,12 +10,14 @@ type Tag = { name: string, weight: int }
 type Object = { key: string, size: int, modified: Instant, owner: string?, tags: List<Tag>, etag: string, labels: List<string> }
 type NewObject = { key: string, size: int, tags: List<Tag> }
 type ByKey = { key: string }
-type Missing: http.HttpError = { key: string }
+type Missing: Marshal, http.HttpError = { key: string }
 fn Missing.status(self): http.Status { return .NotFound }
 fn Missing.code(self): string { return "no_such_object" }
-type NoToken: http.HttpError = {}
+fn Missing.headers(self) { return [] }
+type NoToken: Marshal, http.HttpError = {}
 fn NoToken.status(self): http.Status { return .Unauthorized }
 fn NoToken.code(self): string { return "no_token" }
+fn NoToken.headers(self) { return [] }
 
 let S3 = "http://s3.amazonaws.com/doc/2006-03-01/"
 

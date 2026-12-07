@@ -19,7 +19,7 @@ type Caller = { client: string, roles: List<string> }
 
 // What another service is told when its bearer token is missing or no good, with RFC 6750's `WWW-Authenticate`, which says to get a new one only for a token
 // that's no good.
-type BadToken: HttpError =
+type BadToken: Marshal, HttpError =
   | Missing
   | Invalid
 fn BadToken.status(self): http.Status { return .Unauthorized }
@@ -39,6 +39,7 @@ fn BadToken.headers(self): List<(string, string)> {
 type Forbidden: Marshal, HttpError = { needs: string }
 fn Forbidden.status(self): http.Status { return .Forbidden }
 fn Forbidden.code(self) { return "forbidden" }
+fn Forbidden.headers(self) { return [] }
 
 type Auth = {
   logins: oidc.Logins<User>,

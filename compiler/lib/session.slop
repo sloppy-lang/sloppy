@@ -54,7 +54,7 @@ pub interface Store {
 pub type Session<T> = { data: T, user: string?, external: string?, created: Instant, expires: Instant }
 
 // Why a guard rejected a request: a 401 with the code `unauthorized`, or a 503 with `unavailable` when the store couldn't be queried.
-pub type Refused: HttpError =
+pub type Refused: Marshal, HttpError =
   | NoSession
   | Unavailable
 pub fn Refused.status(self): http.Status { // 401, or 503 when the store couldn't be queried
@@ -69,6 +69,7 @@ pub fn Refused.code(self): string { // `unauthorized` or `unavailable`
     .Unavailable => "unavailable"
   }
 }
+pub fn Refused.headers(self): List<(string, string)> { return [] } // none
 
 // A site's sessions: a store, and the rules for its cookie. A plain record, so handlers can capture it and `workers` share it.
 pub opaque type Sessions<T: Marshal> = { store: Store, pub cookie: string, pub idle: Duration, pub absolute: Duration, persist: bool, sweepEvery: Duration, swept: Atom<Instant> }

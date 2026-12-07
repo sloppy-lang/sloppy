@@ -3,9 +3,10 @@ import std/http
 
 type Order = { id: int, customer: string, total: float, paid: bool }
 type OrderPath: Marshal = { id: int }
-type NoSuchOrder: http.HttpError = { id: int }
+type NoSuchOrder: Marshal, http.HttpError = { id: int }
 fn NoSuchOrder.status(self): http.Status { return .NotFound }
 fn NoSuchOrder.code(self): string { return "no_such_order" }
+fn NoSuchOrder.headers(self) { return [] }
 
 fn row(o: Order): Html {
   let badge = if o.paid { Some(fragment("<b>paid</b>")) } else { None }

@@ -6,9 +6,10 @@ import std/io { stdout }
 type Line: Marshal = { orderId: int, customer: string, note: string? }
 
 type Count: Marshal = { n: int = 3 }
-type Refused: http.HttpError = { why: string }
+type Refused: Marshal, http.HttpError = { why: string }
 fn Refused.status(self): http.Status { return .Conflict }
 fn Refused.code(self): string { return "refused" }
+fn Refused.headers(self) { return [] }
 
 fn lines(n: int, out: http.Rows<Line>): Result<void, Refused> {
   for id in 1..=n { out.send(Line { orderId: id, customer: if id % 2 == 0 { "Hopper, Grace" } else { "=Ada" }, note: if id % 3 == 0 { Some("said \"hi\"") } else { None } }) }

@@ -17,6 +17,7 @@ type VaultDown = { password: string }
 type Unauthorized: Marshal, http.HttpError = {}
 fn Unauthorized.status(self): http.Status { return .Unauthorized }
 fn Unauthorized.code(self) { return "unauthorized" }
+fn Unauthorized.headers(self) { return [] }
 
 fn auth(request: Request): Result<string, Unauthorized> {
   if let who = request.header("X-User") { return Ok(who) }

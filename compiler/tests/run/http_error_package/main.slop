@@ -1,10 +1,12 @@
 // A package of a user's own, `faults`, whose types are what a typed route fails with: a status, a problem with their fields, and headers of their own.
+// Another, `tells`, is `http.HttpError` and a route that sends one written again, with what any package has.
 // A header goes through `Response.header`, so one with a line break is a panic and not a second header, and what a problem is sent as is `http`'s to
 // say, so a `Content-Type` among them is a panic too. A document reads each one's literal `status` and `code` from the type.
 import faults
 import std/http { Request, Response }
 import std/json
 import std/openapi
+import tells
 
 type Which: Marshal = { which: string }
 
@@ -26,6 +28,31 @@ fn held(which: string): Result<string, http.HttpError> {
   if which == "slowed" { return Err(faults.slowed(30)) }
   if which == "closed" { return Err(faults.Refused.Closed { until: "09:00" }) }
   return Ok(which)
+}
+
+// The same with an interface of a package's own, `tells.Tells`, and its own route: what `http` does for an `HttpError` is what any package can write.
+type Gone = { what: string }
+fn Gone.status(self): http.Status { return .Gone }
+fn Gone.code(self) { return "gone" }
+fn Gone.headers(self) { return [] }
+fn Gone.fields(self) { return json.Value.of(self) }
+
+type Later: tells.Tells = { seconds: int }
+fn Later.status(self): http.Status { return .ServiceUnavailable }
+fn Later.code(self) { return "later" }
+fn Later.headers(self) { return [("Retry-After", "${self.seconds}")] }
+fn Later.fields(self) { return json.Value.of(self) }
+
+type Lost: tells.Tells = { what: string, where: string }
+fn Lost.status(self): http.Status { return .NotFound }
+fn Lost.code(self) { return "lost" }
+fn Lost.headers(self) { return [] }
+fn Lost.fields(self) { return json.Value.object([("what", .Text(self.what))]) } // only what it chooses to say
+
+fn told(request: Request): Result<string, tells.Tells> {
+  if request.path == "/told/later" { return Err(Later { seconds: 5 }) }
+  if request.path == "/told/lost" { return Err(Lost { what: "book", where: "shelf 3" }) }
+  return Ok("fine")
 }
 
 fn main() {
@@ -88,6 +115,18 @@ fn main() {
     .get("/typed", _ => if true { Err(faults.slowed(30, lines: [("Content-Type", "text/plain")])) } else { Ok("fine") })
   print(show(snake.app.handle(http.request("GET", "/slowed")))) // expect: 429 | Content-Type: application/problem+json | Retry-After: 30 | {"type":"about:blank","title":"Too Many Requests","status":429,"code":"slowed","retry_after":30,"lines":[]}
   print("${snake.app.handle(http.request("GET", "/typed")).status.code}") // expect: 500
+
+  // An interface of a package's own, and its own route, do what `http.HttpError` and a typed route do: a status, a code, fields and headers, held as
+  // the interface too, and nothing of a type that has the methods and doesn't say it's one.
+  let own = http.app()
+    .get("/later", tells.route(_ => if true { Err(Later { seconds: 5 }) } else { Ok("fine") }))
+    .get("/gone", tells.route(_ => if true { Err(Gone { what: "book" }) } else { Ok("fine") }))
+    .get("/told/:which", tells.route(told))
+  print(show(own.handle(http.request("GET", "/later")))) // expect: 503 | Content-Type: application/json | Retry-After: 5 | {"status":503,"code":"later","seconds":5}
+  print(show(own.handle(http.request("GET", "/gone")))) // expect: 500 | Content-Type: application/problem+json | {"type":"about:blank","title":"Internal Server Error","status":500,"code":"internal"}
+  print(show(own.handle(http.request("GET", "/told/later")))) // expect: 503 | Content-Type: application/json | Retry-After: 5 | {"status":503,"code":"later","seconds":5}
+  print(show(own.handle(http.request("GET", "/told/lost")))) // expect: 404 | Content-Type: application/json | {"status":404,"code":"lost","what":"book"}
+  print(show(own.handle(http.request("GET", "/told/fine")))) // expect: 200 | Content-Type: text/plain; charset=utf-8 | fine
 
   let document = openapi.document(api, title: "Faults", version: "1").replace(" ", "").replace("\n", "")
   // A document asks what `http` asks, whether the type says `http.HttpError`, and reads each one's literal `status` and `code` from it.

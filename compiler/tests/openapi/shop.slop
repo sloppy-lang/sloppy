@@ -123,10 +123,13 @@ fn Unauthorized.code(self) { return "unauthorized" }
 fn Unauthorized.headers(self): List<(string, string)> { return [("WWW-Authenticate", "Bearer")] }
 fn NotFound.status(self): http.Status { return .NotFound }
 fn NotFound.code(self) { return "not_found" }
+fn NotFound.headers(self) { return [] }
 fn Taken.status(self): http.Status { return .Conflict }
 fn Taken.code(self) { return "name_taken" }
+fn Taken.headers(self) { return [] }
 fn Moody.status(self): http.Status { return if self.reason.isEmpty() { .InternalServerError } else { .ServiceUnavailable } }
 fn Moody.code(self) { return "moody" }
+fn Moody.headers(self) { return [] }
 fn Refusal.status(self): http.Status {
   return match self {
     Refusal.Closed => .Locked
@@ -147,12 +150,14 @@ fn Odd.code(self) {
     .Other => "other"
   }
 }
+fn Odd.headers(self) { return [] }
 fn Refusal.code(self) {
   return match self {
     .Banned { until: _ } => "banned"
     .Closed => "closed"
   }
 }
+fn Refusal.headers(self) { return [] }
 
 fn auth(request: Request): Result<Session, Unauthorized> {
   if let who = request.header("X-User") { return Ok(Session { user: who }) }

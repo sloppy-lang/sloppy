@@ -9,9 +9,10 @@ import std/io { stdout }
 type Note: Marshal = { text: string }
 type RoomPath: Marshal = { room: string }
 type Asked: Marshal = { times: int }
-type Refused: http.HttpError = { why: string }
+type Refused: Marshal, http.HttpError = { why: string }
 fn Refused.status(self): http.Status { return .Forbidden }
 fn Refused.code(self): string { return "refused" }
+fn Refused.headers(self) { return [] }
 
 fn gateKeeper(req: http.Request): Result<string, Refused> {
   let key = req.header("X-Key") else { return Err(Refused { why: "no key" }) }

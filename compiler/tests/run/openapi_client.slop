@@ -21,6 +21,7 @@ type Missing: Marshal, http.HttpError = { what: string }
 
 fn Missing.status(self): http.Status { return .NotFound }
 fn Missing.code(self) { return "missing" }
+fn Missing.headers(self) { return [] }
 
 fn routes(): http.Api<void> {
   return http.api(collect: openapi.collector())

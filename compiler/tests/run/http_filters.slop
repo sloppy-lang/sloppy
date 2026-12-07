@@ -10,6 +10,7 @@ type Item: Marshal = { name: string }
 
 fn Refused.status(self): http.Status { return .Unauthorized }
 fn Refused.code(self) { return "refused" }
+fn Refused.headers(self) { return [] }
 
 fn auth(request: Request): Result<Session, Refused> {
   let user = request.header("X-User") else { return Err(Refused {}) }

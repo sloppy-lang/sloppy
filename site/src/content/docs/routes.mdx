@@ -26,7 +26,7 @@ Any type can be decoded from a request and encoded in a response, if everything 
 | `Ok(http.created(value))` | 201, with the value, and `.at(path)` adds a `Location` |
 | `Ok(answer)`, where `answer`'s type conforms to `http.Answer` | the answer's own `status` and `headers`, with what it's sent as |
 | `Ok()` | 204, with no body |
-| `Err(e)`, where `e`'s type conforms to `http.HttpError` | the error's own `status`, with its `code` and its fields as a problem |
+| `Err(e)`, where `e`'s type conforms to `http.HttpError` | the error's own `status` and `headers`, with its `code` and its fields as a problem |
 | any other `Err` | 500, with nothing of the error in it |
 
 `http.created` is made of what any program has. A type that says `http.Answer`, beside what it's sent as, gives its own status and headers:
@@ -49,7 +49,11 @@ A header is added as `Response.header` adds one, so a line break in it panics, a
 
 A problem is the JSON of RFC 9457, sent as `application/problem+json`: that's the 404 above. Its `code` is for a program to act on, and stays the same when the wording changes.
 
-An `http.HttpError` can have a `headers` method too, `fn BadToken.headers(self): List<(string, string)>`, as for a `WWW-Authenticate` beside a 401. Each is added as an answer's is: a line break in one panics, which is a 500, and so does a `Content-Type`, as a problem is always sent as `application/problem+json`.
+A type is an `http.HttpError` by saying so where it's declared, beside `Marshal`, which is what its fields are sent as, and by having the three methods the interface asks for: `status`, `code` and `headers`. It's an interface like any other, so a type that's missing one is told which. Only a type that says so is one: any other error, whatever methods it has, is the 500.
+
+Most errors have no headers and say `[]`, as `NoSuchBook` does above. One that has some gives them as pairs, as for a `WWW-Authenticate` beside a 401: `fn BadToken.headers(self) { return [("WWW-Authenticate", "Bearer")] }`. Each is added as an answer's is: a line break in one panics, which is a 500, and so does a `Content-Type`, as a problem is always sent as `application/problem+json`.
+
+A function that fails in several ways can return `Result<T, http.HttpError>`. Each error it holds is sent as its own type is, with its status, code, fields and headers.
 
 The 500 reveals nothing of an error's contents, whatever methods it has, and the server prints what failed to stderr.
 

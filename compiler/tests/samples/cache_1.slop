@@ -6,6 +6,7 @@ type User: Marshal = { id: int, name: string }
 type NoSuchUser: Marshal, http.HttpError = { id: int }
 fn NoSuchUser.status(self): http.Status { return .NotFound }
 fn NoSuchUser.code(self): string { return "no_such_user" }
+fn NoSuchUser.headers(self) { return [] }
 
 fn find(id: int): Result<User, NoSuchUser> {
   sleep(Duration.millis(20)) // a query, or a request to another service

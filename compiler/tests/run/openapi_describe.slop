@@ -10,6 +10,7 @@ type State = { greeting: string, users: List<string> }
 type Stranger: Marshal, HttpError = {}
 fn Stranger.status(self): http.Status { return .Unauthorized }
 fn Stranger.code(self) { return "stranger" }
+fn Stranger.headers(self) { return [] }
 
 fn State.seen(self, req: Request): Result<Seen, Stranger> {
   let name = req.header("X-User") else { return Err(Stranger {}) }

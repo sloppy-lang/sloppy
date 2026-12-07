@@ -9,6 +9,7 @@ type User: Marshal = { id: int, name: string }
 type Missing: Marshal, http.HttpError = { id: int }
 fn Missing.status(self): http.Status { return .NotFound }
 fn Missing.code(self): string { return "missing" }
+fn Missing.headers(self) { return [] }
 
 fn find(id: int, asked: Atom<int>): Result<User, Missing> {
   asked.update(n => n + 1)

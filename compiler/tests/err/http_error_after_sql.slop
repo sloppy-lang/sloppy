@@ -14,6 +14,7 @@ type Card = { id: Uuid, title: Title }
 type NoSuchCard: Marshal, http.HttpError = { id: Uuid }
 fn NoSuchCard.status(self): http.Status { return .NotFound }
 fn NoSuchCard.code(self) { return "no_such_card" }
+fn NoSuchCard.headers(self) { return [] }
 
 fn cards(db: Db): Result<List<Card>, DbError> {
   return db.sql<Card> { select id, title from cards } // error: the column `title` is `string`, but `Card.title` is `Title`

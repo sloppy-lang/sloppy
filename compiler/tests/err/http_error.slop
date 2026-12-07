@@ -1,40 +1,54 @@
-// A type is an `http.HttpError`, whose fields go to a client, only by naming it where it's declared: having a `status` and a `code` isn't enough,
-// and neither is being `Marshal`.
+// A type is an `http.HttpError`, whose fields go to a client, only by naming it where it's declared, beside `Marshal`, which is what its fields are sent
+// as: having a `status`, a `code` and `headers` isn't enough, and neither is being `Marshal`. It's an interface like any other, so what a type that
+// names it is missing is said as it is for any.
 import std/http
 
-type Named: http.HttpError = { why: string }
+type Named: Marshal, http.HttpError = { why: string }
 fn Named.status(self): http.Status { return .Conflict }
 fn Named.code(self) { return "named" }
+fn Named.headers(self) { return [] }
 
 type Shaped: Marshal = { why: string }
 fn Shaped.status(self): http.Status { return .Conflict }
 fn Shaped.code(self) { return "shaped" }
+fn Shaped.headers(self): List<(string, string)> { return [] }
+
+// Its fields are what's sent, so it says what they're sent as.
+type Unwired: http.HttpError = { why: string } // error: `Unwired` conforms to `http.HttpError`, but doesn't say it's `Marshal`, which `HttpError` is for, as in `type Unwired: Marshal, ...`
+fn Unwired.status(self): http.Status { return .Conflict }
+fn Unwired.code(self) { return "unwired" }
+fn Unwired.headers(self) { return [] }
 
 // What it names still has to be something that can be written.
-type Hooked: http.HttpError = { why: string, hook: fn(): int } // error: `Hooked` conforms to `http.HttpError`, but `hook` is a function
+type Hooked: Marshal, http.HttpError = { why: string, hook: fn(): int } // error: `Hooked` conforms to `Marshal`, but its field `hook` can't be encoded: `fn(): int` is a function
 fn Hooked.status(self): http.Status { return .BadRequest }
 fn Hooked.code(self) { return "hooked" }
+fn Hooked.headers(self) { return [] }
 
-// Its headers are sent only if they're the one shape `http` looks for, so another is an error, not a header that never arrives.
-type Headed: http.HttpError = {}
+// Its headers are pairs, and one with none says so.
+type Headed: Marshal, http.HttpError = {}
 fn Headed.status(self): http.Status { return .Unauthorized }
 fn Headed.code(self) { return "headed" }
 fn Headed.headers(self): List<(string, string)> { return [("WWW-Authenticate", "Bearer")] }
 
-type Records: http.HttpError = {}
+type Inferred: Marshal, http.HttpError = {}
+fn Inferred.status(self): http.Status { return .Unauthorized }
+fn Inferred.code(self) { return "inferred" }
+fn Inferred.headers(self) { return [("WWW-Authenticate", "Bearer")] }
+
+type Bare: Marshal, http.HttpError = {} // error: Write `fn Bare.headers(self): List<(string, string)>`, which `HttpError` asks for.
+fn Bare.status(self): http.Status { return .Unauthorized }
+fn Bare.code(self) { return "bare" }
+
+type Records: Marshal, http.HttpError = {} // error: `Records` conforms to `http.HttpError`, but its `headers` returns `List<http.Header>` where the interface says `List<(string, string)>`
 fn Records.status(self): http.Status { return .Unauthorized }
 fn Records.code(self) { return "records" }
-fn Records.headers(self): List<http.Header> { return [] } // error `Records.headers`: `Records` is an `http.HttpError`, and its `headers` isn't `fn(self): List<(string, string)>`
+fn Records.headers(self): List<http.Header> { return [] }
 
-type Unsaid: http.HttpError = {}
-fn Unsaid.status(self): http.Status { return .Unauthorized }
-fn Unsaid.code(self) { return "unsaid" }
-fn Unsaid.headers(self) { return [("A", "b")] } // error: Write `fn Unsaid.headers(self): List<(string, string)>`
-
-type Asks: http.HttpError = {}
+type Asks: Marshal, http.HttpError = {} // error: `Asks` conforms to `http.HttpError`, but its `headers` takes different parameters
 fn Asks.status(self): http.Status { return .Unauthorized }
 fn Asks.code(self) { return "asks" }
-fn Asks.headers(self, realm: string): List<(string, string)> { return [("WWW-Authenticate", realm)] } // error: `Asks` is an `http.HttpError`, and its `headers` isn't
+fn Asks.headers(self, realm: string): List<(string, string)> { return [("WWW-Authenticate", realm)] }
 
 // Anything else can have a `headers` of its own.
 type Unrelated = {}
@@ -43,6 +57,6 @@ fn Unrelated.headers(self): int { return 1 }
 fn answer(failure: http.HttpError): int { return failure.status().code }
 
 fn main() {
-  print("${answer(Named { why: "a" })} ${answer(Headed {})} ${answer(Records {})} ${answer(Unsaid {})} ${answer(Asks {})} ${Unrelated {}.headers()}")
+  print("${answer(Named { why: "a" })} ${answer(Headed {})} ${answer(Inferred {})} ${Unrelated {}.headers()}")
   print("${answer(Shaped { why: "b" })}") // error: `Shaped` has the methods of `http.HttpError`, but its declaration doesn't name it
 }
