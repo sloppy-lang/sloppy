@@ -1,0 +1,35 @@
+// A default that divides the interface's `T`, or gives it to what does, taken by types whose `T` can be divided, and written over by one
+// whose `T` is a `Decimal`, which says how it divides.
+import std/decimal { Decimal }
+
+fn half<T: Arithmetic>(x: T, y: T): T { return x / y }
+
+interface Src<T: Arithmetic> {
+  fn a(self): T
+  fn b(self): T
+  fn ratio(self): T { return self.a() / self.b() }
+  fn through(self): T { return half(self.a(), self.b()) }
+  fn sum(self): T { return self.a() + self.b() }
+}
+
+type Ints: Src<int> = {}
+fn Ints.a(self) { return 9 }
+fn Ints.b(self) { return 2 }
+
+type Floats: Src<float> = {}
+fn Floats.a(self) { return 9.0 }
+fn Floats.b(self) { return 2.0 }
+
+type Exact: Src<Decimal> = {}
+fn Exact.a(self) { return Decimal.parse("4.5").expect("a") }
+fn Exact.b(self) { return Decimal.parse("9").expect("b") }
+fn Exact.ratio(self) { return self.a().divide(self.b(), scale: 2, rounding: .HalfEven) }
+fn Exact.through(self) { return self.ratio() }
+
+fn main() {
+  print("${Ints {}.ratio()} ${Ints {}.through()} ${Ints {}.sum()}") // expect: 4 4 11
+  print("${Floats {}.ratio()} ${Floats {}.through()} ${Floats {}.sum()}") // expect: 4.5 4.5 11.0
+  print("${Exact {}.ratio()} ${Exact {}.through()} ${Exact {}.sum()}") // expect: 0.50 0.50 13.5
+  let held: List<Src<Decimal>> = [Exact {}]
+  for h in held { print("${h.ratio()} ${h.sum()}") } // expect: 0.50 13.5
+}

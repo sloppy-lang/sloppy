@@ -3738,12 +3738,19 @@ also_has :: proc(info: ^Named_Info, iface: ^Type, name: string) -> ^Type {
 @(private = "file")
 note_default_ask :: proc(use: Bound_Use) -> bool {
 	f := use.in_fn
-	if f == nil || f.default_self == nil || !occurs(f.default_self, use.type) do return false
+	if f == nil || f.default_self == nil do return false
+	of_self := occurs(f.default_self, use.type)
+	// What's made of the interface's own `T` is asked here, of the `T`, as in any generic. A type that says the interface says what `T` is
+	// without a call, so what a call would be asked beyond the bound is asked of it too: see `asked_of_takers`.
+	if !of_self && !asked_of_takers(f, use) do return false
 	if prune(use.type) == f.default_self && asks(f.default_self, use.bound) do return false
-	for ask in f.default_asks do if ask.pos.offset == use.e.pos.offset && ask.label == use.label && types_equal(ask.bound, use.bound) do return true
-	at, end := call_place(use.e)
-	append(&f.default_asks, Default_Ask{type = use.type, bound = use.bound, label = use.label, param = use.param, pos = at, end = end, file = c.file, callee = use.callee, index = use.index})
-	return true
+	noted := false
+	for ask in f.default_asks do noted = noted || !ask.divides && ask.pos.offset == use.e.pos.offset && ask.label == use.label && types_equal(ask.bound, use.bound)
+	if !noted {
+		at, end := call_place(use.e)
+		append(&f.default_asks, Default_Ask{type = use.type, bound = use.bound, label = use.label, param = use.param, pos = at, end = end, file = c.file, callee = use.callee, index = use.index, tparam = use.tparam})
+	}
+	return of_self
 }
 
 // What a default asks of the type that takes it, beyond the interface, that this type can't give: why, what the default needs it for,
@@ -3755,7 +3762,18 @@ default_ask_failure :: proc(given: ^Fn_Info, self, iface: ^Type) -> (why, needs:
 	for ask in given.default_asks {
 		asked, bound := subst(ask.type, from, to), prune(subst(ask.bound, from, to))
 		ways := wire_ways_for(Bound_Use{callee = ask.callee, index = ask.index, bound = bound})
-		reason := satisfies(asked, bound, ways)
+		reason := ask.divides ? "" : satisfies(asked, bound, ways)
+		// A `Decimal` given to what's divided, which a bound can't see: see `check_division_use`. A generic type's own `T` might be one.
+		if _, divided := c.divisions[ask.tparam]; reason == "" && bound.kind == .Named && bound.info == arithmetic_info && (ask.divides || ask.tparam != nil && divided) {
+			what := ask.divides ? fmt.tprintf("the default divides with `%s`", ask.label) : fmt.tprintf("the default gives it to `%s`, which divides its `%s`", ask.label, ask.param)
+			if holds_decimal(asked) {
+				held := is_decimal(prune(asked)) ? "a `Decimal`" : fmt.tprintf("a `%s`, which holds a `Decimal`,", type_name(asked))
+				return fmt.tprintf("%s, and dividing %s needs a scale", what, held), "Say where to stop and which way to round, as `a.divide(b, scale: 2, rounding: .HalfEven)` does.", ask, true
+			}
+			if p := holds_number_param(asked); p != nil {
+				return fmt.tprintf("%s, and `%s` could be a `Decimal`, whose division needs a scale", what, p.name), "Say where to stop and which way to round there, or how this type divides.", ask, true
+			}
+		}
 		// `self < self` is asked as `<` asks a type that's written, which is more than a bound does: an `Error` has an order to `sorted` and none to `<`.
 		operator := ask.callee == nil && ask.param == ""
 		if reason == "" && operator && bound.kind == .Named && bound.info == ord_info && !is_ordered(asked) do reason = fmt.tprintf("`%s` has no order", type_name(asked))
@@ -3781,6 +3799,30 @@ default_ask_failure :: proc(given: ^Fn_Info, self, iface: ^Type) -> (why, needs:
 	return
 }
 
+// Whether what a default gave to a bounded type parameter, made of the interface's own type parameters and not of `self`, is asked again of
+// each type that takes the default, once what the interface is of is known. A bound says what a type is and not all a call asks of it: a
+// `Decimal` is `Arithmetic`, and can't be given to a `T` that's divided.
+@(private = "file")
+asked_of_takers :: proc(f: ^Fn_Info, use: Bound_Use) -> bool {
+	mentions := false
+	for p in f.tparams[1:min(len(f.tparams), 1 + len(f.default_of.params))] do mentions = mentions || occurs(p, use.type)
+	if !mentions do return false
+	bound := prune(use.bound)
+	return bound.kind == .Named && bound.info == arithmetic_info
+}
+
+// Whether a type is, or is made of, a type parameter that's a number: what a generic type that takes a default gives it.
+@(private = "file")
+holds_number_param :: proc(t: ^Type) -> ^Type {
+	t := prune(t)
+	if t.kind == .Param do return bound_of(t, arithmetic_info) != nil ? t : nil
+	for t.kind == .Named && says_arithmetic(t.info) && t.info.base != nil {
+		t = prune(subst(t.info.base, t.info.params, t.args))
+		if t.kind == .Param do return bound_of(t, arithmetic_info) != nil ? t : nil
+	}
+	return nil
+}
+
 // Asks a type what each default it took asks of the type that takes it, beyond the interface. What it can't give is said at the type, which is
 // where to write the method.
 @(private = "file")
@@ -3797,7 +3839,7 @@ check_default_asks :: proc(info: ^Named_Info) {
 			why, needs, ask, failed := default_ask_failure(taken.taken, self, iface)
 			if !failed do continue
 			problem := error(info.pos, info.end, fmt.tprintf("`%s` can't take `%s` from `%s`: %s", info.name, m.name, type_name(iface), why), fmt.tprintf("Write `%s`. %s", method_to_write(info, iface, m.name), needs))
-			relate(problem, ask.pos, ask.end, "the default asks it here", ask.file != c.file ? ask.file : nil)
+			relate(problem, ask.pos, ask.end, ask.divides ? "the default divides here" : "the default asks it here", ask.file != c.file ? ask.file : nil)
 		}
 	}
 }
@@ -3825,7 +3867,7 @@ check_listed_default_asks :: proc(info: ^Named_Info) {
 				help = fmt.tprintf("Take `%s` off the list, write `%s`, or change the default so it doesn't need that.", type_name(t), method_to_write(t.info, iface, m.name))
 			}
 			problem := error(d.listed[i].pos, d.listed[i].end, fmt.tprintf("`%s` is listed for `%s`, but it can't take the default of `%s`: %s", type_name(t), d.name, m.name, why), fmt.tprintf("%s %s", needs, help))
-			relate(problem, ask.pos, ask.end, "the default asks it here", ask.file != c.file ? ask.file : nil)
+			relate(problem, ask.pos, ask.end, ask.divides ? "the default divides here" : "the default asks it here", ask.file != c.file ? ask.file : nil)
 		}
 	}
 }
@@ -13071,7 +13113,15 @@ ORDER_HELP :: "Give it a `compare(self, other): int` method. Numbers, strings an
 // A `/` on a `T`, which then can't be a `Decimal`. A template's own check doesn't count, as its arms are checked again for each type.
 @(private = "file")
 note_division :: proc(t: ^Type, at: ^Expr) {
-	if t.kind != .Param || bound_of(t, arithmetic_info) == nil || t in c.divisions do return
+	if t.kind != .Param || bound_of(t, arithmetic_info) == nil do return
+	// A default that divides the interface's own `T`: a type that says the interface of a `Decimal` and takes this default is refused where
+	// it's declared, as saying so is no call for `check_division_use` to see. Each default says for itself, as a type may write one and take another.
+	if f := c.in_fn; f != nil && f.default_self != nil && slice.contains(f.tparams[1:min(len(f.tparams), 1 + len(f.default_of.params))], t) {
+		noted := false
+		for ask in f.default_asks do noted = noted || ask.divides && ask.type == t
+		if !noted do append(&f.default_asks, Default_Ask{type = t, bound = marker(arithmetic_info), label = strings.clone(written(at, "/")), pos = at.pos, end = at.end, file = c.file, index = -1, divides = true})
+	}
+	if t in c.divisions do return
 	if c.in_fn != nil && c.in_fn.decl != nil && c.in_fn.decl.reads_types do return
 	method := ""
 	if f := c.in_fn; f != nil && f.owner != nil && slice.contains(f.owner.params, t) do method = fmt.tprintf("%s.%s", f.owner.name, f.name)

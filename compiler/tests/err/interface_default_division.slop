@@ -1,0 +1,46 @@
+// Dividing a `Decimal` needs a scale, so a `T` that's divided can't be one, which is asked at each call that says what `T` is. A type that
+// says `Src<Decimal>` says it with no call, so it's asked where it takes a default that divides: these compiled, and gave wrong numbers.
+import std/decimal { Decimal }
+
+fn half<T: Arithmetic>(x: T, y: T): T { return x / y }
+
+interface Src<T: Arithmetic> {
+  fn a(self): T
+  fn b(self): T
+  fn ratio(self): T { return self.a() / self.b() } // related: the default divides here // related: the default divides here
+  fn through(self): T { return half(self.a(), self.b()) } // related: the default asks it here // related: the default asks it here
+  fn sum(self): T { return self.a() + self.b() } // no division, so a `Decimal` is fine
+  fn scaled<N: Arithmetic>(self, x: N, y: N): N { return x / y } // related: it divides here
+}
+
+type Halves: Src<Decimal> = {} // error `Halves`: `Halves` can't take `ratio` from `Src<Decimal>`: the default divides with `self.a() / self.b()`, and dividing a `Decimal` needs a scale // error: `Halves` can't take `through` from `Src<Decimal>`: the default gives it to `half`, which divides its `T`, and dividing a `Decimal` needs a scale
+fn Halves.a(self) { return Decimal.parse("4.5").expect("a") }
+fn Halves.b(self) { return Decimal.parse("9").expect("b") }
+
+// One that writes both has its own, and is asked nothing.
+type Own: Src<Decimal> = {}
+fn Own.a(self) { return Decimal.parse("4.5").expect("a") }
+fn Own.b(self) { return Decimal.parse("9").expect("b") }
+fn Own.ratio(self) { return self.a().divide(self.b(), scale: 2, rounding: .HalfEven) }
+fn Own.through(self) { return self.ratio() }
+
+// A generic type's own `T` might be a `Decimal`, and nothing later would ask.
+type Any<T: Arithmetic>: Src<T> = { x: T } // error: `Any` can't take `ratio` from `Src<T>`: the default divides with `self.a() / self.b()`, and `T` could be a `Decimal`, whose division needs a scale // error: `Any` can't take `through` from `Src<T>`
+fn Any.a(self) { return self.x }
+fn Any.b(self) { return self.x }
+
+// `self` given to what divides it.
+interface Split {
+  fn halved(self): string { return "${half(self, self)}" } // related: the default asks it here // related: the default asks it here
+}
+type Price(Decimal): Split, Arithmetic // error `Price`: `Price` can't take `halved` from `Split`: the default gives it to `half`, which divides its `T`, and dividing a `Price`, which holds a `Decimal`, needs a scale
+type Text: Split = { text: string } // error: `Text` can't take `halved` from `Split`: `Text` isn't a number
+type Count(int): Split, Arithmetic
+
+fn main() {
+  let d = Decimal.parse("1").expect("d")
+  print("${Own {}.sum()} ${Count(4).halved()}")
+  // A method's own `N` is asked at the call, as any function's is.
+  print("${Own {}.scaled(d, d)}") // error: `scaled` divides its `N`, and dividing a `Decimal` needs a scale
+  print("${Own {}.scaled(4, 2)}")
+}

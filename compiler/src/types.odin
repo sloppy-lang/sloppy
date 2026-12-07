@@ -293,6 +293,8 @@ Default_Ask :: struct {
 	file:   ^Source_File,
 	callee: ^Fn_Info, // for `Marshal`, which is asked only the ways the function it was given to writes or reads: see `wire_ways_for`
 	index:  int,
+	tparam: ^Type, // the type parameter it was given to, which a `Decimal` can't be if that's divided: see `check_division_use`
+	divides: bool, // the default's own `/` on the interface's `T`, which is asked nothing else
 }
 
 t_poison := &Type{kind = .Poison}
