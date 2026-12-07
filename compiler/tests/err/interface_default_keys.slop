@@ -1,0 +1,28 @@
+// What a default gives `json` with its `self` inside is asked of each type that takes it, and said there, where it's only wrong for some:
+// an `int` isn't text, so it can't be a map's key, and can't be told apart from a `float`. A part made without `self` that can't be encoded,
+// or an option of `self`, which has no order, is wrong whatever takes the default, and is said at the default.
+import std/json
+import std/collections { Map }
+
+fn one<K, V>(k: K, v: V): Map<K, V> { return Map.empty<K, V>().put(k, v) }
+fn eitherF<A>(a: A): A | float { return a }
+fn decLike<X: Marshal>(x: X): string { return debug(json.decode<X>(`"s"`)) }
+fn least<T: Ord>(xs: List<T>): int { return xs.sorted().length }
+
+interface Keyed {
+  fn tag(self): string
+  fn keyed(self): string { return json.encode(one(self, 1)) } // related: the default asks it here
+  fn read(self): string { return decLike(eitherF(self)) } // related: the default asks it here
+  fn hooked(self): string { return json.encode((one(self, () => 1), 1)) } // error: json.encode: `fn(): int` is a function, so `(Map<Self, fn(): int>, int)` can't be encoded, whichever type takes the default
+  fn maybe(self): int { return least([Some(self)]) } // error: `least` needs its `T` to have an order, and `Self?` doesn't
+}
+
+type Id(int): Keyed // error `Id`: `Id` can't take `keyed` from `Keyed`: the keys of `Map<Id, int>` aren't text // error: `Id` can't take `read` from `Keyed`: `Id | float` can't be told apart once encoded
+fn Id.tag(self) { return "i" }
+
+type Name(string): Keyed
+fn Name.tag(self) { return "n" }
+
+fn main() {
+  print(Name("a").keyed())
+}

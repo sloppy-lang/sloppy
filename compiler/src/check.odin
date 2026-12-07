@@ -3746,18 +3746,22 @@ note_default_ask :: proc(use: Bound_Use) -> bool {
 	if !of_self && !asked_of_takers(f, use) do return false
 	if prune(use.type) == f.default_self && asks(f.default_self, use.bound) do return false
 	// What's given with `self` that no type that takes the default could make fit, as a function in a tuple with it given to `json.encode`,
-	// is wrong here, and is said here: with an `int` for `self`, which can be encoded and has an order, it still doesn't fit.
-	if b := prune(use.bound); of_self && b.kind == .Named && (b.info == marshal_info || b.info == ord_info) && prune(use.type) != f.default_self {
-		without := subst(use.type, []^Type{f.default_self}, []^Type{t_int})
-		ways := wire_ways_for(use)
-		if satisfies(without, use.bound, ways) != "" {
-			if b.info != marshal_info do return false
-			seen := make(map[^Named_Info]bool, context.temp_allocator)
-			problem := wire_problem(without, ways, &seen)
-			cannot := ways == {.Write} ? "can't be encoded" : ways == {.Read} ? "can't be decoded" : "can't be encoded or decoded"
-			at, end := call_place(use.e)
-			error(at, end, fmt.tprintf("%s: %s, so `%s` %s, whichever type takes the default", use.label, wire_said(problem), type_name(use.type), cannot), problem.help)
-			return true
+	// is wrong here, and is said here.
+	if b := prune(use.bound); of_self && b.kind == .Named && prune(use.type) != f.default_self {
+		// An order is asked part by part, and an `int` has one, so what has none with an `int` for `self` has none whatever takes it.
+		if b.info == ord_info && satisfies(subst(use.type, []^Type{f.default_self}, []^Type{t_int}), use.bound, {}) != "" do return false
+		// What can be encoded isn't so: an `int` key isn't text, and `int | float` can't be told apart, where a `string` does for both. So
+		// only a part made without `self` that can't be encoded is said here; the rest is asked of each type that takes the default.
+		if b.info == marshal_info {
+			ways := wire_ways_for(use)
+			if part := unfit_without_self(use.type, f.default_self, use.bound, ways); part != nil {
+				seen := make(map[^Named_Info]bool, context.temp_allocator)
+				problem := wire_problem(part, ways, &seen)
+				cannot := ways == {.Write} ? "can't be encoded" : ways == {.Read} ? "can't be decoded" : "can't be encoded or decoded"
+				at, end := call_place(use.e)
+				error(at, end, fmt.tprintf("%s: %s, so `%s` %s, whichever type takes the default", use.label, wire_said(problem), type_name(use.type), cannot), problem.help)
+				return true
+			}
 		}
 	}
 	noted := false
@@ -3767,6 +3771,25 @@ note_default_ask :: proc(use: Bound_Use) -> bool {
 		append(&f.default_asks, Default_Ask{type = use.type, bound = use.bound, label = use.label, param = use.param, pos = at, end = end, file = c.file, callee = use.callee, index = use.index, tparam = use.tparam, ways = use.ways})
 	}
 	return of_self
+}
+
+// A part of `t` made without a default's `self` that can't be `bound` on its own, and so can't inside `t` whatever type takes the default, as
+// the function in `(self, () => 1)`. Only what holds each of its parts as they are is looked into: a tuple, a union, a list, an option, a map or a set.
+// A record's own type argument might not be in what's encoded, and a map's `int` key is only wrong as a key, so those are left to each type.
+@(private = "file")
+unfit_without_self :: proc(t, self, bound: ^Type, ways: Wire_Ways) -> ^Type {
+	t := prune(t)
+	if !occurs(self, t) do return satisfies(t, bound, ways) != "" ? t : nil
+	#partial switch t.kind {
+	case .Fn:
+		return t // a function can't be encoded, whatever it takes or gives
+	case .Set:
+		for m in t.members do if part := unfit_without_self(m, self, bound, ways); part != nil do return part
+	case .Named:
+		holds := t.info.is_tuple || t.info.is_prelude && (t.info.name == "List" || t.info.name == "Option" || t.info.name == "Map" || t.info.name == "Set")
+		if holds do for a in t.args do if part := unfit_without_self(a, self, bound, ways); part != nil do return part
+	}
+	return nil
 }
 
 // What a default asks of the type that takes it, beyond the interface, that this type can't give: why, what the default needs it for,

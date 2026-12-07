@@ -1,0 +1,25 @@
+// What a default gives `json` with its `self` inside is asked of each type that takes it. A `string` can be a map's key and told apart from a
+// `float`, so these fit, though an `int` in their place wouldn't.
+import std/json
+import std/collections { Map }
+
+fn one<K, V>(k: K, v: V): Map<K, V> { return Map.empty<K, V>().put(k, v) }
+fn eitherF<A>(a: A): A | float { return a }
+fn decLike<X: Marshal>(x: X): string { return debug(json.decode<X>(`"s"`)) }
+
+interface Keyed {
+  fn tag(self): string
+  fn keyed(self): string { return json.encode(one(self, 1)) }
+  fn read(self): string { return decLike(eitherF(self)) }
+}
+type Name(string): Keyed
+fn Name.tag(self) { return "n" }
+
+interface Listed for string { fn keyed(self): string { return json.encode(one(self, 1)) } }
+
+fn main() {
+  print(Name("a").keyed()) // expect: {"a":1}
+  print(Name("a").read()) // expect: Ok("s")
+  let listed: Listed = "s"
+  print(listed.keyed()) // expect: {"s":1}
+}
