@@ -2315,13 +2315,17 @@ emit_show :: proc(ct: ^C_Type, t: ^Type, id: int) {
 			if !row do sbprintf(&b, "  sl_b_text(b, \"%s\");\n", t.info.name)
 			// What a struct keeps of C's is shown as it's declared: `Status { .. }`.
 			rest := is_c_whole(t)
-			if len(t.info.fields) > 0 || rest do strings.write_string(&b, row ? "  sl_b_text(b, \"{ \");\n" : "  sl_b_text(b, \" { \");\n")
-			for f, i in t.info.fields {
+			// A field the prelude or a standard library keeps to itself, as `http.Request`'s connection, is one the program can't read, set or
+			// make, so it isn't shown either: a program sees a value as it could write it.
+			shown := make([dynamic]Field, context.temp_allocator)
+			for f in t.info.fields do if !is_made_name(f.name) do append(&shown, f)
+			if len(shown) > 0 || rest do strings.write_string(&b, row ? "  sl_b_text(b, \"{ \");\n" : "  sl_b_text(b, \" { \");\n")
+			for f, i in shown {
 				if i > 0 do strings.write_string(&b, "  sl_b_text(b, \", \");\n")
 				sbprintf(&b, "  sl_b_text(b, \"%s: \");\n  %s\n", f.name, show_call(subst(f.type, t.info.params, t.args), "b", tprintf("a->%s", c_field(f.name))))
 			}
-			if rest do strings.write_string(&b, len(t.info.fields) > 0 ? "  sl_b_text(b, \", ..\");\n" : "  sl_b_text(b, \"..\");\n")
-			if len(t.info.fields) > 0 || rest do strings.write_string(&b, "  sl_b_text(b, \" }\");\n")
+			if rest do strings.write_string(&b, len(shown) > 0 ? "  sl_b_text(b, \", ..\");\n" : "  sl_b_text(b, \"..\");\n")
+			if len(shown) > 0 || rest do strings.write_string(&b, "  sl_b_text(b, \" }\");\n")
 		}
 	}
 	body := strings.to_string(b)

@@ -1,0 +1,27 @@
+// `debug`, an assert and `${...}` show a value as the program could write it: a path as it's written, a problem as where it is and what's
+// wrong, and none of what the standard library keeps to itself, as a request's connection or a response's file.
+import std/format
+import std/http
+import std/collections { Map }
+import std/tasks
+
+type Line = { productId: int, quantity: int }
+type Order = { lines: List<Line>, prices: Map<string, int>, pair: (int, string) }
+
+fn main() {
+  print(debug(@Order.lines)) // expect: @Order.lines
+  print(debug(@Order.lines[2].productId)) // expect: @Order.lines[2].productId
+  print(debug(@Order.prices["a.b"])) // expect: @Order.prices["a.b"]
+  print(debug(@Order)) // expect: @Order
+  print("${@Line.quantity.under(@Order.lines[0])}") // expect: @Order.lines[0].quantity
+  let problem = format.problemAt(@Order.lines[1].quantity, "too_many", "that's more than there is")
+  print(debug(problem)) // expect: lines[1].quantity: that's more than there is
+  print(debug([problem.also(@Order.prices)])) // expect: [lines[1].quantity, prices: that's more than there is]
+  print(debug(http.text("hi"))) // expect: Response { status: 200, headers: "Content-Type: text/plain; charset=utf-8\r\n", body: "hi", bytes: None }
+  let app = http.app().get("/y", (r: http.Request) => {
+    print(debug(r)) // expect: Request { method: "GET", path: "/y", query: "", headerBlock: "", bytes: <0 bytes>, pattern: "/y", gone: Cancel }
+    return http.text("a")
+  })
+  let _ = app.handle(http.Request { method: "GET", path: "/y", query: "", headerBlock: "", bytes: Bytes(""), pattern: "", gone: tasks.Cancel.new() })
+  print("${debug(app).contains("$")}") // expect: false
+}

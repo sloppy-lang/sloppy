@@ -1646,6 +1646,11 @@ fn $Decoding.place(self): string { return $placeOf(self.steps.freeze(), self.poi
 // it's at, so renaming a field breaks a path that names the old one. `format.ProblemsIn` takes one to say where a problem is.
 type FieldPath<Root, T>: Located<Root, T> = { $steps: List<$Step> }
 fn FieldPath.$path(self): FieldPath<Root, T> { return self }
+// Where it leads, as it's written: `@NewOrder.lines[2].productId`, with a map's key as it is on the wire.
+fn FieldPath.toString(self): string {
+  let place = $placeOf(self.$steps, false)
+  return if place.isEmpty() || place.startsWith("[") { "@${nameOf<Root>()}${place}" } else { "@${nameOf<Root>()}.${place}" }
+}
 
 // This path, inside something that holds its `Root` at `outer`: `@Address.city.under(@NewOrder.shipping)` is `@NewOrder.shipping.city`.
 fn FieldPath.under<Outer>(self, outer: Located<Outer, Root>): FieldPath<Outer, T> { return FieldPath { $steps: outer.$path().$steps.concat(self.$steps) } }

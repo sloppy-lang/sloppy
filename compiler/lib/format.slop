@@ -77,6 +77,7 @@ pub fn ProblemIn.render(self, pathForm: PathForm = PathForm.Accessor, casing: Ca
   let number = casing.$number()
   return Problem { fields: self.$at.filter(steps => !steps.isEmpty()).map(steps => $placeOf(steps, pathForm is .Pointer, casing: number, tag: unionTag)), code: self.code, message: self.message }
 }
+pub fn ProblemIn.toString(self): string { return Problems { problems: [self.render()] }.toString() } // where it is and what's wrong, as one line, as `FoundIn` says
 pub fn ProblemIn.$rendered(self, pathForm: PathForm, casing: Casing, unionTag: string): Problems { return Problems { problems: [self.render(pathForm: pathForm, casing: casing, unionTag: unionTag)] } }
 
 // Where a check for what a type's rules can't express puts each problem it finds in a `Root`, so it can go on past the first. It changes in place, like a `MutList`,
