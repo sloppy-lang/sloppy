@@ -1139,7 +1139,8 @@ pub fn accepted<T>(value: T): Accepted<T> { return Accepted { location: None, va
 //   fn Moved.headers(self): List<(string, string)> { return [("Location", self.to)] }
 //
 // A handler then returns `Ok(Moved { to: "/users/7" })`. A `status` that returns a literal, as `.SeeOther`, is one a collector can read from the type alone,
-// so a document says 303 for that route. A header is added as `Response.header` adds one, and panics as it does. `Content-Type` is the route's to say, so
+// so a document says 303 for that route, and `2XX` for a status that's worked out. A `doc` method that returns a literal text is that response's description
+// in a document. A header is added as `Response.header` adds one, and panics as it does. `Content-Type` is the route's to say, so
 // one among the headers panics too. A header can be there more than once, as `Set-Cookie` is for two cookies.
 pub interface Answer {
   fn status(self): Status // the response's status; with `.NoContent` or `.NotModified` no body is sent, and no `Content-Type`

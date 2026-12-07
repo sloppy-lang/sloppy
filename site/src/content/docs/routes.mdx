@@ -39,7 +39,9 @@ fn Moved.status(self): http.Status { return .SeeOther }
 fn Moved.headers(self): List<(string, string)> { return [("Location", self.to)] }
 ```
 
-`Ok(Moved { to: "/books" })` is then a 303 with that `Location`. A `status` that returns a literal is in a [document](/docs/openapi) as that status.
+`Ok(Moved { to: "/books" })` is then a 303 with that `Location`. Only a type that says `http.Answer` is one: a type with a `status` and a `headers` that doesn't say so is sent as any value, as a 200.
+
+A [document](/docs/openapi) asks the same, and reads the rest from the type alone. A `status` that returns a literal, as `.SeeOther`, is in it as that status. One that's worked out is in it as `2XX`, so an answer that can be outside 200 to 299 is better as a type of its own with a literal. A `doc` method that returns a literal, as `fn Moved.doc(self): string { return "Sends the browser on" }`, is the response's description there, where it would be `Success`.
 
 A header is added as `Response.header` adds one, so a line break in it panics, and one can be there twice, as `Set-Cookie` is for two cookies. `Content-Type` can't be among them: the route says what its answer is sent as, so that panics too. An answer whose status is 204 or 304 has no body, so nothing is sent as one and it says no `Content-Type`, and a document shows none for a `status` that's a literal `.NoContent` or `.NotModified`.
 

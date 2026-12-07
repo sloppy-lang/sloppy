@@ -824,11 +824,11 @@ fn Writer.response(self, answers: List<Answer>, example: Value?, kinds: List<str
 fn Writer.success(self, ok: Shape): Answer {
   if isNothing(ok) { return Answer { status: "204", doc: "Nothing to send back", kind: "", schema: None } }
   match ok {
-    // A type that sends its own status, as `http.created` does. `http` decides by whether it has these, as it does for an error.
+    // A type that sends its own status, as `http.created` does. `http` decides by whether its declaration names `http.Answer`, as it does for an error:
+    // having a `status` and a `headers` isn't enough, and a type with only those is sent as a 200.
     Shape.Ref(id) => {
       let named = self.named(id)
-      let methods = named.literals.map(s => s.method)
-      if methods.contains("status") && methods.contains("headers") {
+      if named.interfaces.contains("http.Answer") {
         let status = statusSaid(named, "") ?? "2XX"
         // A 204 and a 304 have no body, whatever the type would be sent as.
         if status == "204" || status == "304" { return Answer { status, doc: textSaid(named, "doc", "") ?? "Nothing to send back", kind: "", schema: None } }
@@ -853,14 +853,8 @@ fn Writer.failures(self, shape: Shape, into: MutList<Answer>) {
     }
     Shape.Ref(id) => {
       let named = self.named(id)
-      if implementsHttpError(named) {
-        self.httpErrors(id, named, into)
-      } else if says(named, "status", "headers") {
-        // A success type that sets its own status and isn't a problem: a health route's 503, which has the same body as its 200.
-        into.push(self.success(shape))
-      } else {
-        into.push(self.internal())
-      }
+      // Anything else is a 500 with nothing of it, an `http.Answer` too, as that's what `http` sends for an `Err` that isn't an `HttpError`.
+      if implementsHttpError(named) { self.httpErrors(id, named, into) } else { into.push(self.internal()) }
     }
     _ => into.push(self.internal())
   }
@@ -869,11 +863,6 @@ fn Writer.failures(self, shape: Shape, into: MutList<Answer>) {
 // `http` decides by whether a type's declaration names `http.HttpError`, which is how an error's contents are allowed to reach a client; having a `status` and a
 // `code` isn't enough.
 fn implementsHttpError(named: Named): bool { return named.interfaces.contains("http.HttpError") }
-
-fn says(named: Named, one: string, other: string): bool {
-  let methods = named.literals.map(s => s.method)
-  return methods.contains(one) && methods.contains(other)
-}
 
 // A method's literal, preferring the variant's own if it has one.
 // What a type's `status` says, as its number: `return .NotFound` is `404`.
