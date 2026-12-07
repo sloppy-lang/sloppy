@@ -3036,7 +3036,12 @@ undeclared :: proc(t, iface: ^Type) -> (message, help: string) {
 	message = fmt.tprintf("`%s` has the methods of `%s`, but its declaration doesn't name it", type_name(whole), type_name(iface))
 	if d := t.info.type_decl; d != nil && !t.info.is_prelude && t.info.pkg != nil && t.info.pkg.lib == nil {
 		said := make([dynamic]string, context.temp_allocator)
-		for target in t.info.conforms do append(&said, type_name(target))
+		for target in t.info.conforms {
+			// `: Marshal` is kept as `Marshal<void>`, and is written as it was.
+			plain := prune(target)
+			is_bare_marshal := plain.kind == .Named && plain.info == marshal_info && (len(plain.args) == 0 || prune(plain.args[0]).kind == .Void)
+			append(&said, is_bare_marshal ? "Marshal" : type_name(target))
+		}
 		// Of its own parameters where it can be, as `Source<T>` for a `Cycle<T>` asked to be a `Source<int>` as a `Cycle<int>`.
 		args := make([]^Type, len(iface.args), context.temp_allocator)
 		for a, i in iface.args {

@@ -28,6 +28,14 @@ fn maybeArea<T>(x: T): float {
   }
 }
 
+// What it says already is written as it wrote it: `Marshal`, and what it's sent as only if it said so.
+type Wired: Marshal = { side: float }
+fn Wired.area(self): float { return self.side }
+type Texted: Marshal<string> = { side: float }
+fn Texted.marshal(self): string { return "${self.side}" }
+fn Texted.unmarshal(raw) { return Ok(Texted { side: raw.toFloat() ?? 0.0 }) }
+fn Texted.area(self): float { return self.side }
+
 fn main() {
   let a: Shape = Odd { side: 1.0 } // error: Write `type Odd: Shape`. A type is only the interfaces it names.
   let b = one(Odd { side: 1.0 }) // error: `Odd` has the methods of `Shape`
@@ -37,5 +45,7 @@ fn main() {
   let f: Shape = Plain { side: 1.0 } // error: `Plain` doesn't implement `Shape`: it has no method `area`
   let g: Shown = 5 // error: List it where `Shown` is declared: `interface Shown for int`.
   let h = maybeArea(Odd { side: 1.0 })
-  print("${a.area()} ${b} ${c.length} ${d} ${e.area()} ${f.area()} ${g} ${h}")
+  let i: Shape = Wired { side: 1.0 } // error: Write `type Wired: Marshal, Shape`. A type is only the interfaces it names.
+  let j: Shape = Texted { side: 1.0 } // error: Write `type Texted: Marshal<string>, Shape`. A type is only the interfaces it names.
+  print("${a.area()} ${b} ${c.length} ${d} ${e.area()} ${f.area()} ${g} ${h} ${i.area()} ${j.area()}")
 }
