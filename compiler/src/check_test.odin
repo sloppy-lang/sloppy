@@ -3065,6 +3065,36 @@ a_header_named_as_the_runtimes_is_the_programs_own :: proc(t: ^testing.T) {
 	_ = os.remove_all(cache)
 }
 
+// The program's files named as the runtime's or a library's, C files and headers alike, are the program's own, and the runtime's are still the runtime's,
+// in every kind of build: one file, split, release, which includes the runtime's `sloppy.c`, and sanitized. A `sloppy.c` of the program's made every
+// release build define its functions twice.
+@(test)
+files_named_as_the_runtimes_are_the_programs_own :: proc(t: ^testing.T) {
+	env, cache := fresh_cache("shadowed_runtime")
+	dir := fmt.aprintf("%s/program", cache)
+	refused :: "#error \"the program's own, which the compiler's C shouldn't find\"\n"
+	write_program(t, dir, {
+		{"main.slop", "link \"sloppy.c\"\nlink \"tasks.c\"\nimport std/crypto\n\nextern \"mine.h\" {\n  fn mine(): int\n  fn other(): int\n}\n\nfn main() {\n  scope s {\n    s.spawn(() => print(\"${mine()} ${other()} ${crypto.hashFile(crypto.Hash.Sha256, \"main.slop\").isOk()}\"))\n  }\n}\n"},
+		{"mine.h", "#include <stdint.h>\nint64_t mine(void);\nint64_t other(void);\n"},
+		{"sloppy.c", "#include \"mine.h\"\nint64_t mine(void) { return 9; }\n"},
+		{"tasks.c", "#include \"mine.h\"\nint64_t other(void) { return 4; }\n"},
+		{"sloppy.h", refused},
+		{"tasks.h", refused},
+		{"sl_crypto.h", refused},
+		{"sl_decimal.h", refused},
+		{"counters.h", refused},
+	})
+	for mode in ([][2]string{{"", "SLOPPY_SPLIT_BYTES="}, {"", "SLOPPY_SPLIT_BYTES=100"}, {"--release", "SLOPPY_SPLIT_BYTES="}, {"--sanitize", "SLOPPY_SPLIT_BYTES="}}) {
+		args := make([dynamic]string)
+		append(&args, "run")
+		if mode[0] != "" do append(&args, mode[0])
+		append(&args, "main.slop")
+		code, output := sloppy_in_env(dir, slice.concatenate([][]string{env, {mode[1]}}), ..args[:])
+		testing.expectf(t, code == 0 && output == "9 4 true\n", "%v: exit %d:\n%s", mode, code, output)
+	}
+	_ = os.remove_all(cache)
+}
+
 // What a package links with `defines` is its own: a program that imports it can't link the same file with others, and the error is at the program's line,
 // naming the package's. Linked the same way, it's compiled once.
 @(test)

@@ -921,7 +921,7 @@ compile :: proc(path, c_source: string, options: Options) -> string {
 	}
 	if files == 1 {
 		// Unused C still changes what gcc inlines in the rest of the file: with the atomic writes and temporary files in it, a plain server's code grew 320 bytes.
-		if options.release do write_atomic(generated, program_uses_tasks() ? "" : "#define SLOPPY_NO_TASKS\n", program_uses_atomic_or_temp() ? "" : "#define SL_NO_ATOMIC_OR_TEMP\n", "#include \"sloppy.c\"\n", c_source)
+		if options.release do write_atomic(generated, program_uses_tasks() ? "" : "#define SLOPPY_NO_TASKS\n", program_uses_atomic_or_temp() ? "" : "#define SL_NO_ATOMIC_OR_TEMP\n", runtime_include_line("sloppy.c"), c_source)
 		else do write_atomic(generated, c_source)
 	}
 	binary := options.output != "" ? options.output : fmt.aprintf("%s/%s%s", program_dir, name, options.release ? "-release" : "")

@@ -10794,10 +10794,13 @@ SNAPSHOT_C :: #load("../runtime/snapshot.c", string)
 
 // One of the runtime's or a library's headers, which `-I` finds in the cache, named first. A file of the same name in the program's directory would be
 // found before it, through the `-iquote` that's there for the program's own headers, so then it's included as `<...>`, which `-iquote` isn't for.
-@(private = "file")
+// The same for `sloppy.c`, which a one-file release build includes.
 runtime_include :: proc(out: ^strings.Builder, name: string) {
-	if path_exists(tprintf("%s/%s", root_package_dir(), name)) do sbprintf(out, "#include <%s>\n", name)
-	else do sbprintf(out, "#include \"%s\"\n", name)
+	strings.write_string(out, runtime_include_line(name))
+}
+
+runtime_include_line :: proc(name: string) -> string {
+	return path_exists(tprintf("%s/%s", root_package_dir(), name)) ? tprintf("#include <%s>\n", name) : tprintf("#include \"%s\"\n", name)
 }
 
 @(private = "file")
