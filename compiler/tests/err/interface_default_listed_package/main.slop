@@ -1,0 +1,8 @@
+// A listed type has a default only where it's the interface, and the error names the interface as this file would write it.
+import kinds
+
+fn main() {
+  let held: kinds.ForInt = 5
+  print(held.shown())
+  print(5.shown()) // error: `shown` is a default of `kinds.ForInt`, and `int` is a `kinds.ForInt` because `kinds.ForInt` lists it, so it has `shown` only where it's one: `let x: kinds.ForInt = ...`, or in a function of a `T: kinds.ForInt`.
+}

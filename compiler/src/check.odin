@@ -3689,7 +3689,8 @@ only_through_interface :: proc(t: ^Type, name: string) -> string {
 	look(c.pkg, t, name, &found)
 	for pkg in c.packages do look(pkg, t, name, &found)
 	if found == nil do return ""
-	return fmt.tprintf("`%s` is a default of `%s`, and `%s` is a `%s` because `%s` lists it, so it has `%s` only where it's one: `let x: %s = ...`, or in a function of a `T: %s`.", name, found.name, type_name(t), found.name, found.name, name, found.name, found.name)
+	of := qualified_name(found)
+	return fmt.tprintf("`%s` is a default of `%s`, and `%s` is a `%s` because `%s` lists it, so it has `%s` only where it's one: `let x: %s = ...`, or in a function of a `T: %s`.", name, of, type_name(t), of, of, name, of, of)
 }
 
 // Each method a type doesn't have, that an interface it says gives a default for, becomes one of its methods: after what it wrote, and after
@@ -3744,6 +3745,21 @@ note_default_ask :: proc(use: Bound_Use) -> bool {
 	// without a call, so what a call would be asked beyond the bound is asked of it too: see `asked_of_takers`.
 	if !of_self && !asked_of_takers(f, use) do return false
 	if prune(use.type) == f.default_self && asks(f.default_self, use.bound) do return false
+	// What's given with `self` that no type that takes the default could make fit, as a function in a tuple with it given to `json.encode`,
+	// is wrong here, and is said here: with an `int` for `self`, which can be encoded and has an order, it still doesn't fit.
+	if b := prune(use.bound); of_self && b.kind == .Named && (b.info == marshal_info || b.info == ord_info) && prune(use.type) != f.default_self {
+		without := subst(use.type, []^Type{f.default_self}, []^Type{t_int})
+		ways := wire_ways_for(use)
+		if satisfies(without, use.bound, ways) != "" {
+			if b.info != marshal_info do return false
+			seen := make(map[^Named_Info]bool, context.temp_allocator)
+			problem := wire_problem(without, ways, &seen)
+			cannot := ways == {.Write} ? "can't be encoded" : ways == {.Read} ? "can't be decoded" : "can't be encoded or decoded"
+			at, end := call_place(use.e)
+			error(at, end, fmt.tprintf("%s: %s, so `%s` %s, whichever type takes the default", use.label, wire_said(problem), type_name(use.type), cannot), problem.help)
+			return true
+		}
+	}
 	noted := false
 	for ask in f.default_asks do noted = noted || !ask.divides && ask.pos.offset == use.e.pos.offset && ask.label == use.label && types_equal(ask.bound, use.bound)
 	if !noted {
@@ -3804,6 +3820,18 @@ default_ask_failure :: proc(given: ^Fn_Info, self, iface: ^Type) -> (why, needs:
 		return why, needs, ask, true
 	}
 	return
+}
+
+// A comparison in a default of what holds its `self`, as a tuple of it, which is asked of each type that takes it, as `self < self` is.
+// Only where everything else in it has an order, as what hasn't is wrong whoever takes the default.
+@(private = "file")
+default_order_ask :: proc(e: ^Expr, l: ^Type) -> bool {
+	f := c.in_fn
+	if f == nil || f.default_self == nil || !occurs(f.default_self, l) do return false
+	if !is_ordered(subst(l, []^Type{f.default_self}, []^Type{t_int})) do return false
+	for ask in f.default_asks do if ask.pos.offset == e.pos.offset && ask.param == "" do return true
+	append(&f.default_asks, Default_Ask{type = l, bound = marker(ord_info), label = strings.clone(checked_text()[e.pos.offset:min(e.end, len(checked_text()))]), pos = e.pos, end = e.end, file = c.file, index = -1})
+	return true
 }
 
 // Whether what a default gave to a bounded type parameter, made of the interface's own type parameters and not of `self`, is asked again of
@@ -9864,7 +9892,7 @@ check_method_call :: proc(e: ^Expr, v: Call, callee: Field_Expr, expected: ^Type
 		}
 		if m == nil && receiver.is_self {
 			check_args_alone(v)
-			not_through_interface(receiver, callee.name, callee.name_pos, callee.name_end)
+			not_through_interface(receiver, callee.name, callee.name_pos, callee.name_end, true)
 			return t_poison
 		}
 		if m == nil {
@@ -10609,6 +10637,8 @@ check_binary :: proc(e: ^Expr, v: Binary, expected: ^Type) -> ^Type {
 		ordered := is_ordered(l)
 		if !ordered && l.kind == .Param {
 			unbounded(e.pos, e.end, l, fmt.tprintf("`%s` has no order here, so it can't be compared with `%s`", l.name, op), "Ord")
+		} else if !ordered && default_order_ask(e, l) {
+			// What holds a default's `self`, as `(self, 1) < (self, 2)`, has an order if the type that takes the default has.
 		} else if !ordered {
 			help := operator_method_help(v, l, right)
 			if help == "" && (l.kind == .Named || l.kind == .Variant) do help = "Give it a `compare(self, other): int` method to order it."
@@ -13375,8 +13405,17 @@ self_seen_through :: proc(t: ^Type) -> string {
 
 // A default's `self` asked for a field, or a method the interface doesn't declare, which differ from one type that takes it to the next.
 @(private = "file")
-not_through_interface :: proc(t: ^Type, name: string, pos: Pos, end: int) {
+not_through_interface :: proc(t: ^Type, name: string, pos: Pos, end: int, called := false) {
 	iface := self_seen_through(t)
+	// One the interface has, read without calling it.
+	if !called {
+		for b in t.constraints {
+			if of := prune(b); of.kind == .Named && of.info.kind == .Interface && name in of.info.methods {
+				fixed(error(pos, end, fmt.tprintf("`%s` is a method, so it has to be called: `.%s(...)`", name, name), fmt.tprintf("Write `self.%s(...)`, with what `%s` says it takes.", name, iface)), end, end, "()")
+				return
+			}
+		}
+	}
 	error(pos, end, fmt.tprintf("a default sees `self` only through `%s`'s methods, and `%s` has no `%s`", iface, iface, name), fmt.tprintf("Declare it in `%s`, or leave the default out and write the method on each type.", iface))
 }
 

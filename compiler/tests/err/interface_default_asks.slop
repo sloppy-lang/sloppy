@@ -1,0 +1,26 @@
+// What a default asks of what holds its `self` is asked of each type that takes it, as what it asks of `self` alone is. What no type could
+// make fit is wrong where it's written, and a method of the interface read without calling it is told to call it.
+import std/json
+
+interface K {
+  fn tag(self): string
+  fn pair(self): bool { return (self, 1) < (self, 2) } // related: the default asks it here
+  fn sent(self): string { return json.encode((self, 1)) } // related: the default asks it here
+  fn sorted(self): int { return [(self, "a")].sorted().length } // related: the default asks it here
+  fn maybe(self): bool { return Some(self) < None } // error: `Self?` has no order, so it can't be compared with `<`
+  fn called(self): string { return json.encode((self, () => 1)) } // error: json.encode: `fn(): int` is a function, so `(Self, fn(): int)` can't be encoded, whichever type takes the default
+  fn never(self): bool { return (self, () => 1) < (self, () => 2) } // error: `(Self, fn(): int)` has no order, so it can't be compared with `<`
+  fn read(self): string { return self.tag } // error `tag`: `tag` is a method, so it has to be called: `.tag(...)`
+  fn other(self): string { return self.name } // error `name`: a default sees `self` only through `K`'s methods, and `K` has no `name`
+}
+
+type Calls: K = { f: fn(): int } // error: `Calls` can't take `pair` from `K`: `(Calls, int)` has no order // error: `Calls` can't take `sent` from `K`: `f` is a function, so `(Calls, int)` can't be encoded // error: `Calls` can't take `sorted` from `K`: `(Calls, string)` has no order
+fn Calls.tag(self) { return "calls" }
+
+type Point: K = { n: int }
+fn Point.tag(self) { return "point" }
+fn Point.compare(self, other: Point): int { return self.n - other.n }
+
+fn main() {
+  print("${Point { n: 1 }.pair()} ${Point { n: 1 }.sent()} ${Point { n: 1 }.sorted()}")
+}
