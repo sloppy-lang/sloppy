@@ -571,7 +571,7 @@ what_a_rename_refuses :: proc(t: ^testing.T) {
 		{"not_a_name", "main.slop", "twice(value", 0, 0, "two words", "isn't a name"},
 		{"not_a_name_either", "main.slop", "twice(value", 0, 0, "1x", "isn't a name"},
 		{"an_underscore", "main.slop", "twice(value", 0, 0, "_", "`_`"},
-		{"compilers_own", "main.slop", "twice(value", 0, 0, "sl_json_new", "compiler's own"},
+		{"the_preludes_c_name", "main.slop", "twice(value", 0, 0, "sl_json_new", "part of the prelude"},
 		{"loses_its_capital", "main.slop", "Tally = {", 0, 0, "tally", "capital"},
 		{"gains_a_capital", "main.slop", "let count =", 0, 4, "Count", "capital"},
 		{"the_same", "main.slop", "twice(value", 0, 0, "twice", "already called"},

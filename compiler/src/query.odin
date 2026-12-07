@@ -1323,7 +1323,8 @@ refusal_for_name :: proc(old, new_name: string) -> string {
 		return fmt.tprintf("`%s` isn't a name", new_name)
 	}
 	if new_name == "_" do return "`_` is how to say a name isn't wanted, so nothing can be called that"
-	if is_internal_name(new_name) do return "names starting with `sl_` are the compiler's own"
+	// `$x` isn't a name a program can write, which `tokenize` has said, and a program's `sl_x` is its own like any other: one the prelude has, as
+	// `sl_json_new`, is refused as any prelude name is, by checking again.
 	if new_name == "self" do return "`self` is what a method's value is always called"
 	if is_capitalised(old) != is_capitalised(new_name) {
 		return fmt.tprintf("`%s` %s with a capital and `%s` %s, and that changes what a pattern means", old, is_capitalised(old) ? "starts" : "doesn't start", new_name, is_capitalised(new_name) ? "does" : "doesn't")
