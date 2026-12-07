@@ -996,7 +996,10 @@ query_hover :: proc(place: Place) -> Answer {
 		case "then": doc = "This and then `later`, as one change: where both set a field, `later` is what counts."
 		}
 	}
-	notes := [2]string{(s.kind == .Function || s.kind == .Method) && s.fn != nil ? template_note(s.fn.decl) : "", template_argument_note(&index, cursor)}
+	// A method the type didn't write: where it came from, which is where to read what it does.
+	taken := ""
+	if s.taken_by != nil && s.fn != nil && s.fn.owner != nil do taken = fmt.tprintf("The default of `%s`, taken by `%s`.", qualified_name(s.fn.owner), qualified_name(s.taken_by))
+	notes := [3]string{taken, (s.kind == .Function || s.kind == .Method) && s.fn != nil ? template_note(s.fn.decl) : "", template_argument_note(&index, cursor)}
 	for note in notes {
 		if note != "" do doc = doc == "" ? note : fmt.tprintf("%s\n%s", doc, note)
 	}
@@ -1191,7 +1194,7 @@ query_symbols :: proc(path: string) -> Answer {
 		for m in d.methods do append(&rows, Row{"method", m.name, m.pos.offset, len(m.name), 1})
 	}
 	for d in ast.fns {
-		if d.is_generated || strings.has_prefix(d.name, "$") do continue
+		if d.is_generated || d.default_of != nil || strings.has_prefix(d.name, "$") do continue
 		kind := d.is_component ? "component" : (d.owner != "" ? "method" : "function")
 		name := d.owner != "" ? fmt.aprintf("%s.%s", d.owner, d.name) : d.name
 		append(&rows, Row{kind, name, d.pos.offset, max(d.end - d.pos.offset, 1), 0})
@@ -1282,6 +1285,18 @@ refusal_for_symbol :: proc(s: Symbol, new_name: string) -> (message, help: strin
 	if (s.kind == .Field || s.kind == .Variant) && s.info != nil && s.info.type_decl != nil && s.info.type_decl.kind != .Distinct {
 		if says := says_marshal(s.info.type_decl); says != nil && len(says.v.(Type_Name).args) == 0 {
 			return fmt.tprintf("`%s` is part of what `%s: Marshal` reads and writes, so renaming it would change that without an error", s.name, s.info.name), ""
+		}
+	}
+	// A method an interface gives a default for is taken by a type that doesn't write it. So renaming a type's own would leave that type
+	// with the default, with everything still checking. The other way round is `parted_from_a_default`, once the whole project is indexed.
+	if s.kind == .Method && s.fn != nil && s.fn.owner != nil {
+		if of := s.fn.owner; of.kind != .Interface && s.fn.taken == nil {
+			for target in of.conforms {
+				said := prune(target)
+				if said.kind == .Named && s.name in said.info.method_defaults {
+					return fmt.tprintf("`%s.%s` is `%s`'s `%s`, written in place of its default, so renaming it would leave `%s` with the default, without an error", of.name, s.name, said.info.name, s.name, of.name), fmt.tprintf("Change the name by hand, here and where `%s` declares it, or take this method out if the default is what's wanted.", said.info.name)
+				}
+			}
 		}
 	}
 	if s.kind == .Function || s.kind == .Method {
@@ -1524,6 +1539,7 @@ query_rename :: proc(place: Place, new_name: string) -> Answer {
 		if offset, unknown := unknown_in(file, from, to, s.name, &index, &known); unknown do return refuse_unknown(&answer, &index, s.name, file, offset)
 	} else {
 		if targets == nil do targets = index_rest_of_project(&index, first, s)
+		if message, help, file, offset := parted_from_a_default(&index, s, new_name); message != "" do return refuse(&answer, message, help, file, offset)
 		keys = named_together(&index, s)
 		made = renamed_changes(&index, keys, new_name)
 		for &candidate in index.uses {
@@ -1590,6 +1606,25 @@ query_rename :: proc(place: Place, new_name: string) -> Answer {
 		say(&answer, "note", path, line, column, fmt.tprintf("`has %s` asks any type for a method of that name, so it's renamed for every type%s", s.name, also))
 	}
 	return answer
+}
+
+// Renaming an interface's method that has a default, where a type anywhere in the project writes its own: the type's would stop being the
+// interface's, and the type would take the default, with everything still checking. Where there's no default that's an error, which is
+// what refuses it.
+@(private = "file")
+parted_from_a_default :: proc(index: ^Index, s: Symbol, new_name: string) -> (message, help: string, file: ^Source_File, offset: int) {
+	if s.kind != .Method || s.fn == nil || s.fn.owner == nil || s.fn.owner.kind != .Interface do return
+	for use in index.uses {
+		own := use.symbol.fn
+		if !use.is_def || use.symbol.kind != .Method || use.symbol.name != s.name || own == nil || own.owner == nil || own.owner.kind == .Interface || own.taken != nil do continue
+		for target in own.owner.conforms {
+			said := prune(target)
+			if said.kind != .Named || said.info.kind != .Interface || s.name not_in said.info.method_defaults do continue
+			if symbol_of_fn(said.info.methods[s.name]).key != s.key do continue
+			return fmt.tprintf("`%s` writes its own `%s`, which would stop being `%s`'s and leave it with the default, without an error", own.owner.name, s.name, said.info.name), fmt.tprintf("Change the name by hand, here and on `%s.%s`, or take that method out first if the default is what's wanted.", own.owner.name, s.name), use.file, use.offset
+		}
+	}
+	return
 }
 
 // What a `match type` arm such as `has toWire` names, and what's called on the value inside it.

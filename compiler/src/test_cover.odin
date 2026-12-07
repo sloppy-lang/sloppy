@@ -61,6 +61,8 @@ since_shown :: proc(f: ^Fn_Info) -> string {
 	if f.decl.shown_as != "" do return f.decl.shown_as
 	if f.decl.is_fixture || f.decl.fixture_host do return strings.concatenate({"fixture ", f.name})
 	if f.owner != nil do return strings.concatenate({"fn ", f.owner.name, ".", f.name})
+	// An interface's default, which is one function however many types take it.
+	if f.default_of != nil do return strings.concatenate({"fn ", f.default_of.name, ".", f.name})
 	return strings.concatenate({"fn ", f.name})
 }
 

@@ -339,6 +339,50 @@ hover_shows_every_bound :: proc(t: ^testing.T) {
 	}
 }
 
+// An interface method's default is the interface's method, wherever it's met: its body's names are found, a call of it on a type that took
+// it goes to the default and says whose it is, and a rename that would quietly swap a type's own method for the default is refused.
+@(test)
+a_default_is_its_interfaces_method :: proc(t: ^testing.T) {
+	dir := "build/query_defaults"
+	write_program(t, dir, {
+		{"sloppy.scoop", "source: \".\"\n"},
+		{"kinds/kinds.slop", "fn frame(text: string): string { return \"[${text}]\" }\n\npub interface Kind {\n  fn name(self): string\n  fn framed(self, times: int): string { return frame(self.name()).repeat(times) }\n}\n"},
+		{"main.slop", "import kinds\n\ntype Cat: kinds.Kind = { lives: int }\nfn Cat.name(self) { return \"cat\" }\n\ntype Dog: kinds.Kind = { tricks: int }\nfn Dog.name(self) { return \"dog\" }\nfn Dog.framed(self, times) { return \"dog\".repeat(times) }\n\nfn main() {\n  print(Cat { lives: 9 }.framed(2))\n  print(Dog { tricks: 1 }.framed(2))\n}\n"},
+	})
+	// Hover on a call of what a type took says it's the default, and whose.
+	_, output := sloppy_in(dir, "hover", "--machine", place_in(dir, "main.slop", "framed(2)"))
+	testing.expectf(t, strings.contains(output, "hover\tmethod\tframed\tfn framed(self, times: int): string\tThe default of `kinds.Kind`, taken by `Cat`."), "hover on a taken default:\n%s", output)
+	_, output = sloppy_in(dir, "hover", "--machine", place_in(dir, "main.slop", "framed(2)", 1))
+	testing.expectf(t, strings.contains(output, "fn Dog.framed(self, times)") && !strings.contains(output, "default"), "hover on a type's own:\n%s", output)
+	// Going to it lands on the default, in the interface's file.
+	_, output = sloppy_in(dir, "definition", "--machine", place_in(dir, "main.slop", "framed(2)"))
+	testing.expectf(t, strings.contains(output, "kinds/kinds.slop\t5\t6\t"), "the definition of a taken default:\n%s", output)
+	// A default's body has names as any body does: its parameter, its `self`, and a private function of its file, which it uses.
+	_, output = sloppy_in(dir, "hover", "--machine", place_in(dir, "kinds/kinds.slop", "repeat(times)", 0, 7))
+	testing.expectf(t, strings.contains(output, "hover\tparameter\ttimes\tparameter times: int"), "a default's parameter:\n%s", output)
+	_, output = sloppy_in(dir, "references", "--machine", place_in(dir, "kinds/kinds.slop", "fn frame", 0, 3))
+	testing.expectf(t, strings.count(output, "reference\t") == 2 && strings.contains(output, "kinds/kinds.slop\t5\t"), "what a default calls is used:\n%s", output)
+	// Every use of the method, in the default's own file and where a type that took it calls it.
+	_, output = sloppy_in(dir, "references", "--machine", place_in(dir, "kinds/kinds.slop", "fn framed", 0, 3))
+	testing.expectf(t, strings.contains(output, "main.slop\t11\t") && strings.contains(output, "kinds/kinds.slop\t5\t6\t"), "the uses of a default:\n%s", output)
+	// The outline has the method once, under its interface.
+	_, output = sloppy_in(dir, "symbols", "--machine", "kinds/kinds.slop")
+	testing.expectf(t, strings.count(output, "framed") == 1 && strings.contains(output, "symbol\tmethod\tframed\t5\t6\t6\t1"), "the outline:\n%s", output)
+	// Renaming the interface's method alone would leave `Dog` with the default and its own `framed` beside it, with nothing said.
+	code: int
+	code, output = sloppy_in(dir, "rename", "--machine", place_in(dir, "kinds/kinds.slop", "fn framed", 0, 3), "boxed")
+	testing.expectf(t, code == 1 && strings.has_prefix(output, "refused\t") && strings.contains(output, "`Dog` writes its own `framed`"), "parting a default from what's written over it, exit %d:\n%s", code, output)
+	code, output = sloppy_in(dir, "rename", "--machine", place_in(dir, "main.slop", "Dog.framed", 0, 4), "boxed")
+	testing.expectf(t, code == 1 && strings.has_prefix(output, "refused\t") && strings.contains(output, "written in place of its default"), "renaming what's written over a default, exit %d:\n%s", code, output)
+	// A method with a default that nothing writes over renames everywhere it's called.
+	write_program(t, dir, {
+		{"main.slop", "interface Kind {\n  fn name(self): string\n  fn framed(self): string { return \"[${self.name()}]\" }\n  fn twice(self): string { return \"${self.framed()}${self.framed()}\" }\n}\ntype Cat: Kind = { lives: int }\nfn Cat.name(self) { return \"cat\" }\n\nfn main() {\n  print(Cat { lives: 9 }.framed())\n}\n"},
+	})
+	code, output = sloppy_in(dir, "rename", "--machine", place_in(dir, "main.slop", "fn framed", 0, 3), "boxed")
+	testing.expectf(t, code == 0 && strings.contains(output, "rename\tframed\tboxed\t4\t1"), "a default nothing writes over, exit %d:\n%s", code, output)
+	_ = os.remove_all(dir)
+}
+
 @(test)
 symbols_are_an_outline_even_of_a_broken_file :: proc(t: ^testing.T) {
 	dir := QUERY_PROJECT

@@ -31,6 +31,10 @@ Doc_Item :: struct {
 	iface:  ^Interface_Decl,
 	const:  ^Const_Decl,
 	file:   ^Source_File, // where it's declared, when that isn't its source's file, as for the prelude's `Map` under `collections`
+	// A method a type took from an interface's default: the interface as it's written where it's used, and where it's declared, which is
+	// what the default's types are read in. See `taken_defaults`.
+	taken_from:   string,
+	taken_source: ^Doc_Source,
 }
 
 // A package, or what the compiler has in place of one.
@@ -108,6 +112,7 @@ collect_items :: proc(start: ^Doc_Source) -> ^Doc_Source {
 	for d in ast.interfaces do add(source, Doc_Item{kind = .Interface, name = d.name, pos = d.pos, public = d.is_pub || everything_shows, iface = d})
 	for d in ast.consts do add(source, Doc_Item{kind = .Const, owner = d.owner, name = d.name, pos = d.pos, public = d.is_pub || everything_shows, test = d.is_test, const = d})
 	for d in ast.fns {
+		if d.default_of != nil do continue // an interface's default, which is shown in the interface and on each type that took it
 		add(source, Doc_Item{kind = .Fn, owner = d.owner, name = d.name, pos = d.pos, public = d.is_pub || everything_shows, test = d.is_test || owner_is_test(ast, d.owner), fn = d})
 	}
 	return source
@@ -451,7 +456,7 @@ derived_text :: proc(text: string, from: int) -> string {
 @(private = "file")
 item_signature :: proc(item: Doc_Item) -> string {
 	was := shown_source
-	shown_source = item.source
+	shown_source = item.taken_source != nil ? item.taken_source : item.source
 	defer shown_source = was
 	if item.test {
 		plain := item
@@ -530,7 +535,7 @@ item_signature :: proc(item: Doc_Item) -> string {
 		for m in d.methods {
 			if is_made_name(m.name) do continue
 			inner := Doc_Item{kind = .Fn, source = item.source, name = m.name, fn = m}
-			append(&parts, strings.trim_prefix(item_signature(inner), item.source.imported ? fmt.tprintf("fn %s.", item.source.name) : "fn "))
+			append(&parts, fmt.tprintf("%s%s", strings.trim_prefix(item_signature(inner), item.source.imported ? fmt.tprintf("fn %s.", item.source.name) : "fn "), default_text(m, text)))
 		}
 		word := d.is_mutable ? "mutable interface" : "interface"
 		listed := ""
@@ -553,6 +558,54 @@ item_signature :: proc(item: Doc_Item) -> string {
 		return fmt.tprintf("let %s%s = %s", item_name(item), written, value)
 	}
 	return item.name
+}
+
+// An interface method's default, after its signature: the body when it's one short line, as ` { return [] }`, and ` { ... }` for one that's more.
+@(private = "file")
+default_text :: proc(m: ^Fn_Decl, text: string) -> string {
+	if m.default == nil || m.default.body == nil do return ""
+	body := m.default.body
+	if body.pos.offset < 0 || body.end > len(text) || body.end <= body.pos.offset do return " { ... }"
+	written := text[body.pos.offset:body.end]
+	if len(written) > 60 || strings.contains_rune(written, '\n') || names_made(written) do return " { ... }"
+	return fmt.tprintf(" %s", unaliased(written))
+}
+
+// The methods a type took from the defaults of the interfaces it says: each one an interface gives a body for that the type doesn't write. They're
+// read from the declarations, as everything here is, so an interface is found by the name the type gives it: its own package's, the prelude's,
+// or `package.Name`. A type of one value isn't shown any, as what it holds may have the method, which comes first. Nor is a method two of
+// its interfaces have, which the type has to write.
+@(private = "file")
+taken_defaults :: proc(item: Doc_Item, sources: []^Doc_Source, written: []Doc_Item) -> []Doc_Item {
+	if item.kind != .Type || item.type == nil || item.type.kind == .Distinct || item.type.kind == .Alias || len(item.type.conforms) == 0 do return nil
+	said := make([dynamic]Doc_Item, context.temp_allocator)
+	for te in item.type.conforms {
+		named, is_name := te.v.(Type_Name)
+		if !is_name || len(named.parts) == 0 || len(named.parts) > 2 do continue
+		found: ^Doc_Item
+		for source in sources {
+			if len(named.parts) == 1 && source != item.source && source.name != "prelude" do continue
+			if len(named.parts) == 2 && source.name != named.parts[0] do continue
+			for &other in source.items {
+				if other.kind != .Interface || other.owner != "" || other.name != named.parts[len(named.parts) - 1] do continue
+				// The type's own package first, and one of the project's before a standard library of the same name.
+				if found == nil || source == item.source || found.source.std && !source.std do found = &other
+			}
+		}
+		if found != nil do append(&said, found^)
+	}
+	taken := make([dynamic]Doc_Item, context.temp_allocator)
+	for iface in said {
+		next: for m in iface.iface.methods {
+			if m.default == nil || is_made_name(m.name) do continue
+			for member in written do if member.kind == .Fn && member.name == m.name do continue next
+			for other in said do if other.iface != iface.iface {
+				for theirs in other.iface.methods do if theirs.name == m.name do continue next
+			}
+			append(&taken, Doc_Item{kind = .Fn, source = item.source, owner = declared_name(item), name = m.name, pos = m.default.pos, public = item.public && iface.public, test = item.test, fn = m.default, file = item_file(iface), taken_from = item_name(iface), taken_source = iface.source})
+		}
+	}
+	return taken[:]
 }
 
 // Whether a default names something of the standard library's own, which a reader couldn't write: read as the package it's in reads it.
@@ -756,7 +809,10 @@ doc_comment_at :: proc(text: string, offset: int) -> string {
 
 @(private = "file")
 item_comment :: proc(item: Doc_Item) -> string {
-	return doc_comment_at(item_file(item).text, item.pos.offset)
+	comment := doc_comment_at(item_file(item).text, item.pos.offset)
+	// What a type didn't write says where it came from first, as that's where to read what it does.
+	if item.taken_from != "" do return fmt.tprintf("From `%s`'s default.%s%s", item.taken_from, comment != "" ? " " : "", comment)
+	return comment
 }
 
 // What's passed for a `StringTemplate` isn't run up front, which a caller needs to know, since a `${expensive()}` in it might never run.
@@ -925,6 +981,8 @@ members_of :: proc(item: Doc_Item, sources: []^Doc_Source) -> []Doc_Item {
 	}
 	// A namespace's functions come first, then the types they take and give, as `fs.Info`.
 	slice.stable_sort_by(members[:], proc(a, b: Doc_Item) -> bool {return a.kind != .Type && b.kind == .Type})
+	// Then what it took from its interfaces' defaults, which it has without writing.
+	for taken in taken_defaults(item, sources, members[:]) do if taken.public || item.source.own do append(&members, taken)
 	return members[:]
 }
 
@@ -954,6 +1012,11 @@ made_by :: proc(item: Doc_Item) -> []string {
 @(private = "file")
 print_short :: proc(item: Doc_Item, indent: string) {
 	comment := first_sentence(item_comment(item))
+	// What a type took from a default says whose first, and then what the default's own comment starts with.
+	if item.taken_from != "" {
+		own := first_sentence(doc_comment_at(item_file(item).text, item.pos.offset))
+		comment = fmt.tprintf("From `%s`'s default.%s%s", item.taken_from, own != "" ? " " : "", own)
+	}
 	if comment != "" {
 		fmt.printfln("%s%s  // %s", indent, item_signature(item), comment)
 	} else {
@@ -1122,7 +1185,7 @@ print_machine_built_in :: proc(name: string) {
 
 // Everything in a package, with each built-in type ahead of the first thing on it.
 @(private = "file")
-print_machine_source :: proc(source: ^Doc_Source) {
+print_machine_source :: proc(source: ^Doc_Source, sources: []^Doc_Source) {
 	built_in := undeclared_owners(source)
 	said := make([dynamic]string, context.temp_allocator)
 	for item in source.items {
@@ -1132,6 +1195,9 @@ print_machine_source :: proc(source: ^Doc_Source) {
 			append(&said, item.owner)
 		}
 		print_machine_item(item)
+		if item.kind == .Type {
+			for member in members_of(item, sources) do if member.taken_from != "" && member.public do print_machine_item(member)
+		}
 	}
 }
 
@@ -1232,13 +1298,13 @@ run_doc :: proc(args: []string) -> int {
 			print_doc_index()
 			return 0
 		}
-		for source in sources do print_machine_source(source)
+		for source in sources do print_machine_source(source, sources[:])
 		return 0
 	}
 	found, source := find_items(sources, query)
 	if source != nil {
 		if machine {
-			print_machine_source(source)
+			print_machine_source(source, sources[:])
 		} else {
 			print_package(source, sources)
 		}

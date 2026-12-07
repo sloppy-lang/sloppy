@@ -44,6 +44,7 @@ Symbol :: struct {
 	variant:   int,
 	pkg:       ^Package,
 	type:      ^Type,
+	taken_by:  ^Named_Info, // a use of an interface's method that's its default, taken by this type, which hover says
 }
 
 // How a name that's two things at once has to change, since `{ lines }` is both the field `lines` and the name `lines`.
@@ -341,6 +342,15 @@ set_builtin_place :: proc(s: ^Symbol, owner: string) {
 }
 
 symbol_of_fn :: proc(f: ^Fn_Info) -> Symbol {
+	// An interface's default is the interface's method, wherever it's met: as the body itself, or as a method of a type that took it. So a
+	// rename of the method renames it for those types, and going to it lands on the default.
+	if of := f.taken != nil ? prune(f.taken_as).info : f.default_of; of != nil {
+		if m := of.methods[f.name]; m != nil && m != f {
+			s := symbol_of_fn(m)
+			if f.taken != nil do s.taken_by = f.owner
+			return s
+		}
+	}
 	s := Symbol{kind = f.owner != nil ? .Method : .Function, name = f.name, fn = f, info = f.owner, variant = -1}
 	d := f.decl
 	name_at := d.end - len(d.name)
@@ -1469,12 +1479,12 @@ find_declared_fn :: proc(pkg: ^Package, d: ^Fn_Decl) -> ^Fn_Info {
 }
 
 @(private = "file")
-walk_fn :: proc(w: ^Walker, d: ^Fn_Decl, f: ^Fn_Info) {
+walk_fn :: proc(w: ^Walker, d: ^Fn_Decl, f: ^Fn_Info, body_of: ^Fn_Info = nil) {
 	base := len(w.tparams)
 	defer resize(&w.tparams, base)
 	generated_rule := strings.has_prefix(d.name, "$where_")
 	if !generated_rule {
-		if d.owner != "" {
+		if d.owner != "" && d.default_of == nil {
 			owner_params(w, d.owner)
 			if info, ok := w.pkg.types[d.owner]; ok {
 				add_use(w, d.pos.offset, d.owner, symbol_of_type(info))
@@ -1495,8 +1505,9 @@ walk_fn :: proc(w: ^Walker, d: ^Fn_Decl, f: ^Fn_Info) {
 		for a in d.args {
 			w.params[a.pos.offset] = true
 			binding: ^Binding
-			if f != nil {
-				for bound in f.bindings {
+			// An interface's default has the method's parameters as its own names.
+			if checked := body_of != nil ? body_of : f; checked != nil {
+				for bound in checked.bindings {
 					if bound != nil && bound.pos.offset == a.pos.offset do binding = bound
 				}
 			}
@@ -1576,13 +1587,18 @@ walk_package :: proc(index: ^Index, pkg: ^Package) {
 		for m in d.methods {
 			var_f: ^Fn_Info
 			if info != nil && info.iface_decl == d do var_f = info.methods[m.name]
-			walk_fn(&w, m, var_f)
+			// A default is walked as the method it's the body of, so its names are found and what it uses is used.
+			if m.default != nil {
+				walk_fn(&w, m.default, var_f, info != nil && info.iface_decl == d ? info.method_defaults[m.name] : nil)
+			} else {
+				walk_fn(&w, m, var_f)
+			}
 		}
 		resize(&w.tparams, base)
 	}
 	for d in ast.fns {
 		if _, merged := merged_sources[d]; merged do continue
-		if d.is_generated do continue
+		if d.is_generated || d.default_of != nil do continue
 		walk_fn(&w, d, find_declared_fn(pkg, d))
 	}
 	for d in ast.consts {

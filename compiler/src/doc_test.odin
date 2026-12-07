@@ -259,6 +259,29 @@ doc_covers_the_prelude_the_libraries_and_your_own :: proc(t: ^testing.T) {
 	}
 }
 
+// An interface shows each default with its method, and a type shows what it took from one beside what it wrote, saying whose default it is.
+@(test)
+doc_says_which_methods_a_type_took_from_a_default :: proc(t: ^testing.T) {
+	dir := "build/doc_defaults"
+	write_program(t, dir, {
+		{"sloppy.scoop", "source: \".\"\n"},
+		{"kinds/kinds.slop", "import std/json\n\npub interface Kind {\n  fn name(self): string\n  // In brackets.\n  fn framed(self): string { return \"[${self.name()}]\" }\n  fn sent(self): string {\n    let text = json.encode(self)\n    return text\n  }\n}\n\npub type Bird: Kind = { wings: int }\npub fn Bird.name(self) { return \"bird\" }\n"},
+		{"main.slop", "import kinds\n\ntype Cat: kinds.Kind = { lives: int }\nfn Cat.name(self) { return \"cat\" }\nfn Cat.sent(self) { return \"a cat\" } // its own\n\nfn main() { print(Cat { lives: 9 }.framed()) }\n"},
+	})
+	code, own := sloppy_in(dir, "doc", "kinds")
+	// A short default is shown whole, and a longer one as that there is one.
+	testing.expectf(t, code == 0 && strings.contains(own, "interface kinds.Kind { name(self): string; framed(self): string { return \"[${self.name()}]\" }; sent(self): string { ... } }"), "an interface's defaults, exit %d:\n%s", code, own)
+	testing.expectf(t, strings.contains(own, "type kinds.Bird: Kind = { wings: int }\n  fn kinds.Bird.name(self)\n  fn kinds.Bird.framed(self): string  // From `kinds.Kind`'s default. In brackets.\n  fn kinds.Bird.sent(self): string  // From `kinds.Kind`'s default.\n"), "what a public type took:\n%s", own)
+	testing.expectf(t, strings.count(own, "framed(self)") == 2, "a default is in its interface and on the type that took it, and nowhere else:\n%s", own)
+	// A type in another package: what it took and not what it wrote over.
+	code, own = sloppy_in(dir, "doc", "Cat")
+	testing.expectf(t, code == 0 && strings.contains(own, "  fn doc_defaults.Cat.sent(self)  // its own\n  fn doc_defaults.Cat.framed(self): string  // From `kinds.Kind`'s default. In brackets.\n") && !strings.contains(own, "Cat.sent(self): string"), "a type of another package, exit %d:\n%s", code, own)
+	// For a machine, a taken method is a line of its own, at the default.
+	code, own = sloppy_in(dir, "doc", "--machine", "kinds")
+	testing.expectf(t, code == 0 && strings.contains(own, "doc\tfn\tkinds.Bird.framed\tfn kinds.Bird.framed(self): string\t") && strings.contains(own, "\t6\t6\tFrom `kinds.Kind`'s default. In brackets."), "for a machine, exit %d:\n%s", code, own)
+	_ = os.remove_all(dir)
+}
+
 @(test)
 doc_says_what_to_do_when_there_is_nothing :: proc(t: ^testing.T) {
 	expect_nothing :: proc(t: ^testing.T, query, want: string) {
