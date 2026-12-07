@@ -159,6 +159,7 @@ build/sloppy build --sanitize -o "$work/background" tests/term/background.slop |
 on_pty background "wait done" "$work/background"
 check "a child in a group of its own that reads the terminal gets an error and ends" wrote background "read gave 1, settings read, and it exited with 0"
 check "and one that changes the terminal's settings is stopped, and they stay" wrote background "changing the terminal stopped it: true, and the settings are as they were: true"
+check "and it isn't stopped once it has been killed and waited for" wrote background "and once it's killed and waited for, it's stopped: false"
 
 # `log` colors its levels on a terminal, and only there.
 

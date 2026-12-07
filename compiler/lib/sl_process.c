@@ -673,6 +673,7 @@ static bool collect(SlProcess *p, int flags) {
     if (got == 0) return false;
     p->code = got < 0 ? -1 : WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
     p->pid = 0;
+    p->stopped = false; /* it ended, however it was when `stopped` last looked */
     return true;
 }
 

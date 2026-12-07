@@ -142,6 +142,31 @@ fn main(): Result<void> {
   }
   print("then: ${after}, stopped: ${stopping.stopped()}, ${stopping.wait()}")
 
+  // One that's killed while it's stopped has ended, and isn't stopped any more, whether `ended` or `wait` found that it had.
+  let paused = try process.start(sh("kill -s STOP $$; echo went on"))
+  looks = 0
+  while !paused.stopped() && looks < 500 {
+    sleep(Duration.millis(10))
+    looks += 1
+  }
+  let wasStopped = paused.stopped()
+  paused.kill()
+  looks = 0
+  while paused.ended().isNone() && looks < 500 {
+    sleep(Duration.millis(10))
+    looks += 1
+  }
+  print("stopped: ${wasStopped}, killed: ${paused.ended() ?? -1}, stopped: ${paused.stopped()}")
+  let held = try process.start(sh("kill -s STOP $$; echo went on"), group: true)
+  looks = 0
+  while !held.stopped() && looks < 500 {
+    sleep(Duration.millis(10))
+    looks += 1
+  }
+  let wasHeld = held.stopped()
+  held.kill()
+  print("stopped: ${wasHeld}, killed and waited for: ${held.wait()}, stopped: ${held.stopped()}")
+
   // Without a group, `terminate` reaches the child alone, as it always has, and the grandchild is stopped here by its pid.
   let alone = try process.start(sh("sleep 30 & echo $!; wait"))
   let other = (alone.readLine() ?? "").toInt() ?? 0
@@ -171,5 +196,7 @@ fn main(): Result<void> {
 // expect: cut short: true, then: first half, second half, 0
 // expect: stopped: true
 // expect: then: went on, stopped: false, 0
+// expect: stopped: true, killed: 137, stopped: false
+// expect: stopped: true, killed and waited for: 137, stopped: false
 // expect: without a group: 143, grandchild still there: true
 // expect: then stopped by its pid: true

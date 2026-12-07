@@ -22,9 +22,11 @@ fn main(): Result<void> {
   let stopped = changer.stopped()
   changer.kill()
   let _ = changer.wait()
+  let still = changer.stopped() // it has ended, so it isn't stopped
   let after = try process.text(["sh", "-c", "stty -g </dev/tty"])
   print("changing the terminal stopped it: ${stopped}, and the settings are as they were: ${before == after}")
   if before != after { let _ = process.run(["sh", "-c", "stty \"$1\" </dev/tty", "sh", before]) }
+  print("and once it's killed and waited for, it's stopped: ${still}")
   print("done")
   return Ok()
 }
