@@ -1282,6 +1282,8 @@ report_no_member :: proc(pkg: ^Package, name: string, pos: Pos, end: int) {
 	_, is_type := pkg.types[name]
 	_, is_fn := pkg.fns[name]
 	_, is_const := pkg.consts[name]
+	// `json.isNumeral`, which the prelude declares for `json.Numeral`'s rule, is `json`'s private function as it was when `json` declared it.
+	is_fn = is_fn || pkg.lib != nil && slice.contains(PRIVATE_NAMES, name) && prelude_library(name) == pkg.lib.name
 	if (is_type || is_fn || is_const) && !is_internal_name(name) {
 		report(c.file, pos, end, fmt.tprintf("`%s` is private to `%s`", name, pkg.path), "Only what's declared with `pub` can be used outside its package.")
 		return
@@ -1682,7 +1684,7 @@ import_hint :: proc(name: string, offset: int, types_only := false) -> string {
 	// `Problems` is `format`'s and `proto`'s, and nothing here says which was meant.
 	having := make([dynamic]string, context.temp_allocator)
 	for library in LIBRARIES {
-		if importable(library) && library_shows(library.slop, name, types_only) do append(&having, library.name)
+		if importable(library) && (library_shows(library.slop, name, types_only) || prelude_shows_for(library.name, name, types_only)) do append(&having, library.name)
 	}
 	switch len(having) {
 	case 0:
@@ -1698,6 +1700,22 @@ import_hint :: proc(name: string, offset: int, types_only := false) -> string {
 @(private = "file")
 missing_import_hint :: proc(name, shown, path: string) -> string {
 	return fmt.tprintf("It's in `%s`, which this file doesn't import. Write `import %s {{ %s }}`, or `import %s.*`.", shown, path, name, path)
+}
+
+// Whether the prelude declares this as `library`'s, as it does `json.Value`, so the library has it in public though its text doesn't.
+@(private = "file")
+prelude_shows_for :: proc(library, name: string, types_only: bool) -> bool {
+	if prelude_library(name) != library || slice.contains(PRIVATE_NAMES, name) do return false
+	if _, ok := c.prelude.types[name]; ok do return true
+	_, is_fn := c.prelude.fns[name]
+	return is_fn && !types_only
+}
+
+// Whether a standard library other than `library` has this in public too, as `dbus`, `toml` and `proto` have a `Value` as well as `json`.
+@(private = "file")
+others_show :: proc(library, name: string, types_only: bool) -> bool {
+	for other in LIBRARIES do if other.name != library && importable(other) && library_shows(other.slop, name, types_only) do return true
+	return false
 }
 
 // Whether a library nothing has imported yet has this in public. Only lookups after a mistake get here, so it can afford to read the text.
@@ -1848,6 +1866,9 @@ sql_renamed :: proc(name: string) -> string {
 	return ""
 }
 
+// Whether the file at `offset` imports this standard library.
+imports_library :: proc(offset: int, library: string) -> bool { return library_import(offset, library) != nil }
+
 // The file's import of this library, as `import std/collections`, if the file at this offset has one.
 @(private = "file")
 library_import :: proc(offset: int, library: string) -> ^Import_Decl {
@@ -1877,6 +1898,7 @@ library_hint :: proc(name: string, offset: int, types_only := false) -> string {
 	library := library_naming(name, types_only)
 	if library == "" do return ""
 	d := library_import(offset, library)
+	if d == nil && others_show(library, name, types_only) do return "" // `Value`, which `dbus`, `toml` and `proto` have too: `import_hint` names them all
 	if is_namespace_library(library) do return d == nil ? fmt.tprintf("It's in `%s`, which this file doesn't import. Write `import std/%s` at the top.", library, library) : ""
 	if d == nil do return missing_import_hint(name, library, strings.concatenate({STD, library}, context.temp_allocator))
 	if len(d.names) > 0 do return fmt.tprintf("It's in `%s`, and this file's import of it doesn't list it. Write `%s`.", library, listed_with(d, name))
@@ -1893,6 +1915,7 @@ import_fix :: proc(d: ^Diagnostic, name: string, offset: int, types_only := fals
 	}
 	library := library_naming(name, types_only)
 	if d == nil || library == "" || already_hinted(fmt.tprintf("an import of %s written", library), offset) do return
+	if library_import(offset, library) == nil && others_show(library, name, types_only) do return // which one was meant isn't known
 	if listed := library_import(offset, library); listed != nil {
 		if is_namespace_library(library) do return
 		if len(listed.names) > 0 {

@@ -1,0 +1,12 @@
+// `json.Value` and `json.Numeral` are the prelude's, but to a file that doesn't import `json` they're as unknown as they were when `json` declared them:
+// `Value` names every library that has one, a method can't be added to one, and `Numeral` is only `json`'s.
+
+fn Value.shout(self): string { return "x" } // error: there's no type called `Value`
+
+fn made(): int {
+  let v = Value.Null // error: 4 standard libraries have one, and this file imports none of them. Write `import std/json { Value }` or `import std/dbus { Value }` or `import std/toml { Value }` or `import std/proto { Value }`.
+  let n = Numeral("1") // error: It's in `json`, which this file doesn't import. Write `import std/json { Numeral }`
+  return 1
+}
+
+fn main() { print("${made()}") }

@@ -1,0 +1,6 @@
+// `isNumeral`, `json.Numeral`'s rule, is the prelude's now, and still `json`'s private function, as it was when `json` declared it.
+import std/json
+
+fn checked(): bool { return json.isNumeral("1") } // error: `isNumeral` is private to `json`
+
+fn main() { print("${checked()}") }

@@ -1308,7 +1308,8 @@ lookup_owner :: proc(d: ^Fn_Decl) -> ^Named_Info {
 	}
 	// `json.Value` is the prelude's, as the tree is, and `lib/json.slop` has its methods.
 	if info, ok := c.prelude.types[d.owner]; ok && !c.in_prelude && c.pkg != nil && c.pkg.lib != nil && prelude_qualifier(info) == c.pkg.lib.name do return info
-	if info, ok := c.prelude.types[d.owner]; ok && !c.in_prelude {
+	// One only an import names, as `json.Value`, is a library's to a file that imports it; to one that doesn't, it's no type at all, below.
+	if info, ok := c.prelude.types[d.owner]; ok && !c.in_prelude && (!needs_import(info) || imports_library(d.pos.offset, prelude_library(info.name))) {
 		error(d.pos, d.end, fmt.tprintf("can't add methods to `%s` here, because it belongs to %s", d.owner, needs_import(info) ? fmt.tprintf("`%s`", prelude_library(info.name)) : "the prelude"))
 		return nil
 	}
