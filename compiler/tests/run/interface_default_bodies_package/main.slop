@@ -35,4 +35,5 @@ fn main() {
   // expect: 3 Some(6)
   // expect: -1 None
   print("${Mark { n: 1 }.n}") // expect: 1
+  print("${kinds.Bird { wings: 2 }.framed()} ${kinds.Bird { wings: 2 }.both()}") // expect: [bird] [bird] {"wings":2}
 }

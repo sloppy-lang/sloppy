@@ -1,0 +1,19 @@
+// What a default asks of a list, a tuple or an option of its `self` is asked of each type that takes it, as what it asks of `self` alone is,
+// and said at that type.
+import std/json
+
+interface Held {
+  fn tag(self): string
+  fn listed(self): string { return json.encode([self, self]) } // related: the default asks it here
+  fn paired(self): string { return json.encode((self.tag(), self)) } // related: the default asks it here
+  fn maybe(self): string { return json.encode(Some(self)) } // related: the default asks it here
+  fn least(self): int { return [self, self].sorted().length } // related: the default asks it here
+  fn later(self): bool { return (1, self) < (2, self) } // related: the default asks it here
+}
+
+type Hook: Held = { run: fn(): int } // error: `Hook` can't take `listed` from `Held`: `run` is a function, so `List<Hook>` can't be encoded // error: `Hook` can't take `paired` from `Held`: `run` is a function, so `(string, Hook)` can't be encoded // error: `Hook` can't take `maybe` from `Held`: `run` is a function, so `Hook?` can't be encoded // error: `Hook` can't take `least` from `Held`: `Hook` has no order // error: `Hook` can't take `later` from `Held`: `(int, Hook)` has no order
+fn Hook.tag(self) { return "hook" }
+
+fn main() {
+  print(Hook { run: () => 1 }.tag())
+}

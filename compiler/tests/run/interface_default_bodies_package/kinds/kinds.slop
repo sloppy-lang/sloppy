@@ -20,3 +20,7 @@ pub interface Stack<T> {
 }
 
 pub fn framedBy<K: Kind>(k: K): string { return k.framed() }
+
+// A public type that takes `Kind`'s defaults, which another package calls by name.
+pub type Bird: Kind = { wings: int }
+fn Bird.name(self) { return "bird" }

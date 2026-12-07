@@ -1,0 +1,35 @@
+// A type of one value gets a method from what it holds before it takes a default. Where what it holds can't give it, it takes the default
+// instead of being told to write the method: `count` takes a list of the type itself, `with` has a type parameter of its own, and what `twice`
+// returns would have to pass `Pos`'s rule. A type that says one interface twice takes its default once.
+
+interface Combine<T> {
+  fn plus(self, other: T): T
+  fn count(self, others: List<T>): int { return others.length + 1 }
+  fn twice(self, other: T): T { return self.plus(self.plus(other)) }
+  fn with<U>(self, u: U): string { return "default ${u}" }
+}
+
+type Bag: Combine<Bag> = { n: int }
+fn Bag.plus(self, other: Bag) { return Bag { n: self.n + other.n } }
+fn Bag.count(self, others: List<Bag>) { return 100 }
+fn Bag.twice(self, other: Bag) { return Bag { n: 1000 } }
+fn Bag.with<U>(self, u: U): string { return "bag ${u}" }
+
+type Sack(Bag): Combine<Sack>
+type Pos(Bag): Combine<Pos> where self.n >= 0
+fn Pos.plus(self, other: Pos): Pos { return Pos(Bag { n: self.value.n + other.value.n }).expect("both are at least 0") }
+
+interface Labelled { fn label(self): string { return "labelled" } }
+type Twice: Labelled, Labelled = {}
+interface Of<T> { fn of(self): string { return "of" } }
+type Same: Of<int>, Of<int> = {}
+
+fn main() {
+  let s = Sack(Bag { n: 1 })
+  print("${s.count([s, s])} ${s.plus(s).value.n} ${s.twice(s).value.n} ${s.with(2)}") // expect: 3 2 1000 default 2
+  let p = Pos(Bag { n: 1 })
+  print("${p.count([])} ${p.twice(p).value.n} ${p.with("u")}") // expect: 1 3 default u
+  let held: Combine<Sack> = s
+  print("${held.count([])} ${held.with(1.5)}") // expect: 1 default 1.5
+  print("${Twice {}.label()} ${Same {}.of()}") // expect: labelled of
+}

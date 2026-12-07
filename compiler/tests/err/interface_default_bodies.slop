@@ -56,6 +56,15 @@ interface Marked {
   fn g(self): int { } // error: `g` should return `int`, but it can reach the end without returning
 }
 
+// A type of one value reads what it holds with `.value`, so it can't take a default of that name. `int` isn't a `Valued`, so nothing's
+// handed on from it, and it's the default that's refused.
+interface Valued { fn value(self): int { return 1 } fn tag(self): string }
+type Cents(int): Valued // error `Cents`: `Cents` reads what it holds with `.value`, so it can't have `Valued`'s `value`
+fn Cents.tag(self) { return "cents" }
+
+// There's no method before a default for `previous` to call.
+interface Earlier { fn p(self): int { return previous() } } // error `p`: the default of `p` calls `previous`, and there's no method before a default
+
 // A listed type has a default only where it's the interface.
 interface Shown for int { fn shown(self): string { return "s" } }
 

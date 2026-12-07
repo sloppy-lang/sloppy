@@ -1,0 +1,36 @@
+// A default a generic type takes is one of its methods, which can tell a variant it holds from its union, as a written one can. Showing a
+// `Box<Kinds.Late>` runs the `toString` it took, made for the variant, so a printer that goes from a union to what its variant holds ends.
+
+type Kinds =
+  | Gone { what: string }
+  | Late
+
+interface Holder<T> {
+  fn held(self): T
+  fn toString(self): string { return labelOf(self.held()) }
+}
+
+type Box<T>: Holder<T> = { v: T }
+fn Box.held(self) { return self.v }
+
+fn labelOf<E>(x: E): string {
+  return match type E {
+    union => {
+      var out = "?"
+      inline for v in variantsOf<E>() {
+        if let held = v.of(x) { out = "${v.name}>${shown(Box { v: held })}" }
+      }
+      out
+    }
+    _ => "leaf"
+  }
+}
+
+fn shown<T>(b: Box<T>): string { return "${b}" }
+
+fn main() {
+  let k: Kinds = Kinds.Late
+  print(shown(Box { v: k })) // expect: Late>leaf
+  print(labelOf(Kinds.Gone { what: "x" })) // expect: Gone>leaf
+  print("${Box { v: 1 }}") // expect: leaf
+}

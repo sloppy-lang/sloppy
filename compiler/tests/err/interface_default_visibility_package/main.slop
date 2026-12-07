@@ -1,0 +1,12 @@
+// A taken default is one of the type's methods, called by its name, and public with the type when its interface is public. One from a private
+// interface is its package's own.
+import shapes
+
+fn main() {
+  let t = shapes.Tile { n: 1 }
+  print(t.shown())
+  print(shapes.hiddenOf(t))
+  let held: shapes.Public = t
+  print(held.shown())
+  print(t.hidden()) // error `hidden`: `Tile.hidden` is private to `shapes`
+}

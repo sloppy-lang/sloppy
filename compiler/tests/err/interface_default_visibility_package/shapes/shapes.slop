@@ -1,0 +1,12 @@
+// A public type that takes a default from a public interface and one from a private interface.
+interface Private { fn hidden(self): string { return "hidden" } }
+
+pub interface Public {
+  fn n(self): int
+  fn shown(self): string { return "shown ${self.n()}" }
+}
+
+pub type Tile: Private, Public = { n: int }
+fn Tile.n(self) { return self.n }
+
+pub fn hiddenOf(t: Tile): string { return t.hidden() }

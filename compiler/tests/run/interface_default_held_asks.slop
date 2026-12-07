@@ -1,0 +1,25 @@
+// What a default asks of what holds its `self`, a list, a tuple or an option of it, is asked of the type that takes it, which here has it.
+import std/json
+
+interface Held {
+  fn tag(self): string
+  fn listed(self): string { return json.encode([self, self]) }
+  fn paired(self): string { return json.encode((self.tag(), self)) }
+  fn maybe(self): string { return json.encode(Some(self)) }
+  fn least(self): int { return [self, self].sorted().length }
+  fn later(self): bool { return (1, self) < (2, self) }
+}
+
+type Note: Held = { n: int }
+fn Note.tag(self) { return "note" }
+fn Note.compare(self, other: Note): int { return self.n - other.n }
+
+fn main() {
+  let n = Note { n: 3 }
+  print(n.listed()) // expect: [{"n":3},{"n":3}]
+  print(n.paired()) // expect: ["note",{"n":3}]
+  print(n.maybe()) // expect: {"n":3}
+  print("${n.least()} ${n.later()}") // expect: 2 true
+  let held: Held = n
+  print("${held.listed()} ${held.later()}") // expect: [{"n":3},{"n":3}] true
+}
