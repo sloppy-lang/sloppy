@@ -1,0 +1,92 @@
+// A client made from a document whose routes answer with one of several successes: a route whose `Ok` is a union with `http.Answer`s among its members
+// is documented with each under its own status, and the client reads what came as the status it came with says. The document is this program's own,
+// written with `sloppy run tests/run/openapi_client_answers.slop tests/run/openapi_client_answers.json`.
+import std/fetch
+import std/http
+import std/openapi
+import std/fs
+
+let api = openapi.client("openapi_client_answers.json")
+
+type Book: Marshal = { title: string }
+type Which: Marshal = { which: int }
+
+// Taken, with nothing to send back.
+type Taken: Marshal<string>, http.Answer = { at: string }
+fn Taken.marshal(self): string { return self.at }
+fn Taken.unmarshal(raw) { return Ok(Taken { at: raw }) }
+fn Taken.status(self): http.Status { return .NoContent }
+fn Taken.headers(self): List<(string, string)> { return [] }
+
+// Part of something or all of it, so its status is worked out and a document says only that it's a 2xx.
+type Share: Marshal, http.Answer = { items: List<string>, total: int }
+fn Share.status(self): http.Status { return if self.items.length < self.total { .PartialContent } else { .Ok } }
+fn Share.headers(self): List<(string, string)> { return [] }
+
+fn routes(): http.Api<void> {
+  return http.api(collect: openapi.collector())
+    .get<Path = Which>("/made/:which", req => {
+      let sent: http.Created<Book> | int = if req.path.which == 1 { http.created(Book { title: "Emma" }) } else { 7 }
+      return Ok(sent)
+    }).about(id: "made")
+    .get<Path = Which>("/later/:which", req => {
+      let sent: http.Accepted<int> | Book = if req.path.which == 1 { http.accepted(5) } else { Book { title: "Emma" } }
+      return Ok(sent)
+    }).about(id: "later")
+    .get<Path = Which>("/either/:which", req => {
+      let sent: http.Accepted<int> | http.Created<Book> = if req.path.which == 1 { http.accepted(5) } else { http.created(Book { title: "Emma" }) }
+      return Ok(sent)
+    }).about(id: "either")
+    .get<Path = Which>("/taken/:which", req => {
+      let sent: Taken | Book = if req.path.which == 1 { Taken { at: "/books/1" } } else { Book { title: "Emma" } }
+      return Ok(sent)
+    }).about(id: "taken")
+    .get<Path = Which>("/taken-or/:which", req => {
+      let sent: Taken | http.Created<Book> | int = if req.path.which == 1 { Taken { at: "/books/1" } } else if req.path.which == 2 { http.created(Book { title: "Emma" }) } else { 7 }
+      return Ok(sent)
+    }).about(id: "takenOr")
+    .get<Path = Which>("/some/:which", req => {
+      let sent: Share | int = if req.path.which == 1 { Share { items: ["a"], total: 3 } } else if req.path.which == 2 { Share { items: ["a"], total: 1 } } else { 7 }
+      return Ok(sent)
+    }).about(id: "some")
+    .post<Body = Book>("/books", req => Ok(http.created(req.body))).about(id: "add")
+}
+
+fn main(args: List<string>): Result<void> {
+  let served = routes()
+  if let path = args.first() { return fs.writeText(path, openapi.document(served, title: "Answers", version: "1.0.0")) }
+  let server = http.bind("127.0.0.1", 0).expect("binding")
+  scope s {
+    s.spawn(() => served.app.serve(server))
+    let shop = api.Api { client: fetch.client(timeout: Duration.seconds(5)), base: "http://127.0.0.1:${server.port}" }
+    // A 200 that's a number and a 201 that's a book: what's given is either, and which is what the status said.
+    print(debug(shop.made(1))) // expect: Ok(Book { title: "Emma" })
+    print(debug(shop.made(0))) // expect: Ok(7)
+    match shop.made(1) {
+      Ok(book: api.Book) => print("a book, ${book.title}") // expect: a book, Emma
+      Ok(n: int) => print("a number, ${n}")
+      Err(_) => print("failed")
+    }
+    print(debug(shop.later(1))) // expect: Ok(5)
+    print(debug(shop.later(0))) // expect: Ok(Book { title: "Emma" })
+    // Neither is a 200.
+    print(debug(shop.either(1))) // expect: Ok(5)
+    print(debug(shop.either(0))) // expect: Ok(Book { title: "Emma" })
+    // One with no body beside one with: `None` for the 204.
+    print(debug(shop.taken(1))) // expect: Ok(None)
+    print(debug(shop.taken(0))) // expect: Ok(Some(Book { title: "Emma" }))
+    print(debug(shop.takenOr(1))) // expect: Ok(None)
+    print(debug(shop.takenOr(2))) // expect: Ok(Some(Book { title: "Emma" }))
+    print(debug(shop.takenOr(0))) // expect: Ok(Some(7))
+    // A status that's worked out is documented as any 2xx, so it's what's read for a status nothing else is under: a 206, and its 200 is read as the
+    // document's 200, which it isn't.
+    // An answer's own schema is written where it's sent and not as a name, so it's a `json.Value` here.
+    print(debug(shop.some(1))) // expect: Ok(Fields({"items": Items([Text("a")]), "total": Number("3")}))
+    print(debug(shop.some(0))) // expect: Ok(7)
+    print("${shop.some(2) is Err(.Unreadable(_))}") // expect: true
+    // One success is read as it always was.
+    print(debug(shop.add(api.Book { title: "Emma" }))) // expect: Ok(Book { title: "Emma" })
+    server.stop()
+  }
+  return Ok()
+}

@@ -1011,6 +1011,10 @@ fn Writer.defineOnce(self, key: string, schema: Value) {
 // is left out of what's sent, with `json.format(noneForm: .LeftOut)`. If a schema requires a property that can be `null`, they're sent as `null`.
 // What a type can't express is a `json.Value`, to walk: a `oneOf` without a discriminator, or with one on another property, as `kind`, or a tuple.
 //
+// An operation gives what its 2xx is documented to have. One that documents several that differ, as a route whose `Ok` is `http.Created<Book> | int`
+// does, a 201 and a 200, gives `Book | int`: each is read for the status that came, one documented as `2XX` for any other, and a 2xx the document
+// doesn't have is `.Status`. With a success that has no body among them, as a 204, what's given is a `T?`, and `None` for that one.
+//
 // What an operation documents for a status that isn't a 2xx is a variant of `Failed`, named as its schema is, so
 // `Err(.NotFoundProblem(problem))` has the body the server sent, decoded. Any other response is `.Status`, with the body as text.
 //
@@ -1388,12 +1392,26 @@ fn clientOperation(method: string, path: string, op: json.Value, schemas: Map<st
     args.push("body: ${clientType(body)}")
   }
   for arg in defaulted { args.push(arg) }
-  var gives = "void"
+  // Each success it's documented to answer with, as its status and what's read from it, or "" for one with no body. A route whose `Ok` is a union with
+  // answers among its members has one for each status they're sent with.
+  let successes = MutList.empty<(string, string)>()
+  let read = MutList.empty<string>()
   for response in (op.get("responses")?.fields() ?? Map.empty()).entries() {
     if !response.key.startsWith("2") { continue }
-    if let schema = response.value.get("content")?.get("application/json")?.get("schema"), !schema.isNull() { gives = clientType(schema) }
-    break
+    let schema = response.value.get("content")?.get("application/json")?.get("schema") ?? .Null
+    let kind = if schema.isNull() { "" } else { clientType(schema) }
+    successes.push((response.key, kind))
+    read.push(kind)
   }
+  let kinds = distinct(read.freeze().filter(kind => kind != ""))
+  let bare = read.freeze().contains("")
+  // One success, or several that are all read the same way, is read whatever 2xx comes. Several that differ are each read for the status that came,
+  // and what's given is whichever it was: `A | B`, or that or `None` where one of them has no body.
+  let apart = kinds.length > 1 || bare && !kinds.isEmpty()
+  // A member that can be `null` already would be lost in a `?`, so then it's a `json.Value` the caller reads.
+  let loose = apart && !kinds.filter(kind => kind.endsWith("?")).isEmpty()
+  let whole = if loose { "json.Value" } else { kinds.join(" | ") }
+  let gives = if kinds.isEmpty() { "void" } else if !apart { kinds[0] } else if !bare { whole } else if kinds.length == 1 || loose { "${whole}?" } else { "(${whole})?" }
   lines.push("  let url = \"\${self.base}${url}${if query { "\${if query.isEmpty() { \"\" } else { \"?\${url.query(query.freeze())}\" }}" } else { "" }}\"")
   let call = if sends {
     "self.client.${method}(url, json: body, headers: self.headers${if clientNeedsNull(schemas) { "" } else { ", format: SENT" }})"
@@ -1426,6 +1444,19 @@ fn clientOperation(method: string, path: string, op: json.Value, schemas: Map<st
   lines.push("  }")
   if gives == "void" {
     lines.push("  return Ok()")
+  } else if apart {
+    let reading = (kind: string) => {
+      if kind == "" { return "return Ok(None)" }
+      let given = if loose { "json.Value" } else { kind }
+      let widened = if kinds.length > 1 && !loose { "let given: ${whole} = value; " } else { "let given = value; " }
+      return "let value = res.json<${given}>() else e { return Err(Failed.Unreadable(e)) }; ${widened}return Ok(${if bare { "Some(given)" } else { "given" }})"
+    }
+    // The status that came says which it is, and one that's documented as any 2xx is what's left.
+    var rest = "return Err(Failed.Status { status: res.status, body: res.text() })"
+    for (status, kind) in successes {
+      if status.toInt() is Some(_) { lines.push("  if res.status == ${status} { ${reading(kind)} }") } else { rest = reading(kind) }
+    }
+    lines.push("  ${rest}")
   } else {
     lines.push("  let value = res.json<${gives}>() else e { return Err(Failed.Unreadable(e)) }")
     lines.push("  return Ok(value)")
