@@ -3270,6 +3270,15 @@ sl_cancelled_is_only_in_a_program_whose_c_asks :: proc(t: ^testing.T) {
 		state, stdout, _, _ := exec_through_signals(os.Process_Desc{command = {fmt.tprintf("%s/out", dir)}, working_dir = dir})
 		testing.expectf(t, state.exit_code == 0 && string(stdout) == (one[0] == "crypto.hashFile" ? "true\n" : "false\n"), "%s: ran: exit %d: %q", one[0], state.exit_code, string(stdout))
 	}
+	// C that `link` names from outside the program's directory is the program's too.
+	shared := fmt.aprintf("%s/%s/shared", cwd, cache)
+	_ = os.make_directory_all(shared)
+	testing.expect(t, os.write_entire_file(fmt.tprintf("%s/k.h", shared), "#include <stdbool.h>\nbool k_wait(void);\n") == nil)
+	testing.expect(t, os.write_entire_file(fmt.tprintf("%s/k.c", shared), "#include \"k.h\"\n#include \"sloppy.h\"\nbool k_wait(void) { return sl_cancelled(); }\n") == nil)
+	beside, _ := strings.replace_all(blocking("k.h"), "\"k.", "\"../shared/k.")
+	write_program(t, dir, {{"main.slop", beside}})
+	code, output := sloppy_in_env(dir, env, "run", "main.slop")
+	testing.expectf(t, code == 0 && output == "false\n", "C from outside the program's directory that asks: exit %d:\n%s", code, output)
 	_ = os.remove_all(cache)
 }
 

@@ -694,15 +694,31 @@ C_Deps_Compile :: struct {
 @(private = "file")
 file_states: map[string]string
 
-// Where the files are that are known by their text: the program's directory and each of its packages'.
+// Where the files are that are known by their text: the program's directory and each of its packages', and the directory of each C file that `link`
+// names and each header an `extern` block names, which may be outside them, as `link "../shared/k.c"` is.
 @(private = "file")
 project_dirs: [dynamic]string
 
 @(private = "file")
 in_project :: proc(path: string) -> bool {
 	if len(project_dirs) == 0 {
-		append(&project_dirs, root_package_dir())
+		root := root_package_dir()
+		append(&project_dirs, root)
 		for pkg in c.packages do if pkg.lib == nil && pkg.dir != "" do append(&project_dirs, pkg.dir)
+		for pkg in c.packages {
+			if pkg.lib != nil || pkg.ast == nil do continue
+			dir := pkg.dir != "" ? pkg.dir : root
+			named := make([dynamic]string, context.temp_allocator)
+			for link in pkg.ast.links do if strings.has_suffix(link.path, ".c") || strings.has_suffix(link.path, ".h") do append(&named, link.path)
+			append(&named, ..pkg.ast.includes[:])
+			for name in named {
+				// A whole path or a system's header is found where the C compiler looks, and isn't one of these.
+				if strings.has_prefix(name, "/") || strings.has_prefix(name, "<") do continue
+				whole, _ := filepath.clean(fmt.tprintf("%s/%s", dir, name), context.temp_allocator)
+				beside := strings.clone(filepath.dir(whole))
+				if !slice.contains(project_dirs[:], beside) do append(&project_dirs, beside)
+			}
+		}
 	}
 	for dir in project_dirs do if strings.has_prefix(path, dir) && (len(path) == len(dir) || path[len(dir)] == '/') do return true
 	return false
