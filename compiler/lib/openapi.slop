@@ -793,17 +793,21 @@ type Answer = { status: string, doc: string, kind: string, schema: Value? }
 fn Writer.responses(self, op: Op, shapes: Shapes, refusals: List<Shape>, problems: Shape): Value {
   let answers = MutList.empty<Answer>()
   if let said = op.sent { answers.push(said.answer(self.schema(shapes.ok))) } else { self.successes(shapes.ok, answers) }
+  // A union's answers after its first are each sent as a type of their own, which the route's example isn't one of.
+  let apart = MutList.empty<string>()
+  for i in 1..answers.length {
+    if answers[i].status != answers[0].status { apart.push(answers[i].status) }
+  }
   if !isNothing(shapes.body) || !isNothing(shapes.path) || !isNothing(shapes.query) { answers.push(self.invalidRequest(problems)) }
   for refusal in refusals { self.failures(refusal, answers) }
   self.failures(shapes.failed, answers)
   if let said = op.failing { answers.push(said.answer(self.schema(shapes.ok))) }
+  let others = apart.freeze()
   let all = answers.freeze()
   let statuses = distinct(all.map(a => a.status)).sortedBy(s => s)
-  // The route's example and its kinds of content are for what it answers with first, which a union's answers after that aren't sent as.
-  return Value.object(statuses.map(status => {
-    let first = all.first()?.status == Some(status)
-    (status, self.response(all.filter(a => a.status == status), if first { op.example } else { None }, kinds: if first { op.kinds } else { [] }))
-  }))
+  // The route's kinds of content are for what it answers with first. Its example is for whatever it answers with as JSON, as a health route's 503 is what
+  // its 200 is, but for a union's other answers.
+  return Value.object(statuses.map(status => (status, self.response(all.filter(a => a.status == status), if others.contains(status) { None } else { op.example }, kinds: if all.first()?.status == Some(status) { op.kinds } else { [] }))))
 }
 
 fn distinct<T>(items: List<T>): List<T> {
