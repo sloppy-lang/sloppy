@@ -700,6 +700,18 @@ the_type_of_a_mistake_isnt_shown :: proc(t: ^testing.T) {
 	testing.expectf(t, len(file.diagnostics) == 1 && !strings.contains(shown, "<error>"), "expected one error, about the closure, got:\n%s", shown)
 }
 
+// What a type that says an interface is told to write is for the error that it lacks a method. Another reason, as a method that takes something
+// else, comes first by the method's name, and has no help about the methods that are missing as well: those are the next error's.
+@(test)
+what_to_write_for_an_interface_is_only_for_a_missing_method :: proc(t: ^testing.T) {
+	file := new(Source_File)
+	file.path = "x.slop"
+	file.text = "interface Kept {\n  fn amount(self): int\n  fn clear(self)\n}\ntype Bag: Kept = { n: int }\nfn Bag.amount(self, more: int): int { return self.n + more }\nfn main() {}\n"
+	check_program(file)
+	ok := len(file.diagnostics) == 1 && strings.contains(file.diagnostics[0].message, "its `amount` takes different parameters") && file.diagnostics[0].help == ""
+	testing.expectf(t, ok, "expected one error, about what `amount` takes, with no help, got:\n%s", format_diagnostics(file))
+}
+
 // A record written without its type is told about `.{ }`, which is what it wanted where the type is known, and what the fix writes checks.
 @(test)
 a_record_without_its_type_is_told_about_the_dot :: proc(t: ^testing.T) {

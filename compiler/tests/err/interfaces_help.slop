@@ -1,0 +1,38 @@
+// What a type that says an interface and lacks its methods is told to write: each as the interface declares it, with a generic one's type
+// parameters, in terms of what the interface is of here, and without one the interface has wrong.
+type Local = { a: int }
+
+interface Shown<T> {
+  fn show(self): T
+}
+
+// A generic method is one to write as much as any other, with what the interface asks of each type parameter and the default it gives.
+interface Turned {
+  fn plain(self): int
+  fn each<T>(self, x: T): T
+  fn into<R: Shown<string> + Ord, E = string>(self, from: R): Result<R, E>
+}
+type Lacks: Turned = { n: int } // error: Write `fn Lacks.each<T>(self, x: T): T`, `fn Lacks.into<R: Shown<string> + Ord, E = string>(self, from: R): Result<R, E>` and `fn Lacks.plain(self): int`, which `Turned` asks for.
+type OnlyGeneric: Turned = { n: int } // error: Write `fn OnlyGeneric.each<T>(self, x: T): T`, which `Turned` asks for.
+fn OnlyGeneric.plain(self): int { return 1 }
+fn OnlyGeneric.into<R: Shown<string> + Ord, E = string>(self, from: R): Result<R, E> { return Ok(from) }
+
+// A generic interface's methods are written with what it's of: a type of the program's, or the type's own parameter.
+interface Far<T> {
+  fn take(self, thing: Local, other: T): Local?
+  fn give(self): List<T>
+  fn call(self, f: fn(Local): T)
+  fn pick<R: Shown<T>, D = T>(self, from: R): D
+}
+type Near: Far<Local> = { n: int } // error: Write `fn Near.call(self, f: fn(Local): Local)`, `fn Near.give(self): List<Local>`, `fn Near.pick<R: Shown<Local>, D = Local>(self, from: R): D` and `fn Near.take(self, thing: Local, other: Local): Local?`, which `Far` asks for.
+type Held<X>: Far<X> = { n: X } // error: Write `fn Held.call(self, f: fn(Local): X)`, `fn Held.give(self): List<X>`, `fn Held.pick<R: Shown<X>, D = X>(self, from: R): D` and `fn Held.take(self, thing: Local, other: X): Local?`, which `Far` asks for.
+
+// A method the interface declares with a type that isn't one has been said, there, and isn't something to write.
+interface Broken {
+  fn fine(self): int
+  fn back(self): Nowhere // error: there's no type called `Nowhere`
+  fn takes(self, o: List<Nowhere>): bool // error: there's no type called `Nowhere`
+  fn bound<R: Nowhere>(self): int // error: there's no type called `Nowhere`
+  fn other(self, n: int): string
+}
+type Mended: Broken = { n: int } // error: Write `fn Mended.fine(self): int` and `fn Mended.other(self, n: int): string`, which `Broken` asks for.

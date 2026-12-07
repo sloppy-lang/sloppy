@@ -2974,7 +2974,7 @@ is_default_literal :: proc(e: ^Expr) -> bool {
 
 // Why `t` doesn't implement the interface, or "" if it does. A type is one only if it says so, as in `type Square: Shape`, or the interface's
 // own package lists it, as in `interface Shown for int`, and it has the methods. A primitive's value is boxed by the code generator.
-implements :: proc(t, iface: ^Type) -> string {
+implements :: proc(t, iface: ^Type, lacks: ^Lacks = nil) -> string {
 	t, iface := prune(t), prune(iface)
 	// A value of the interface itself matches only with the same type arguments, which also settles a `T` in what's wanted.
 	if t.kind == .Named && t.info == iface.info {
@@ -2985,7 +2985,7 @@ implements :: proc(t, iface: ^Type) -> string {
 		if asks(t, iface) do return ""
 		return fmt.tprintf("`%s` isn't declared `%s: %s`", t.name, t.name, bound_name(iface))
 	}
-	if reason := has_methods_of(t, iface); reason != "" do return reason
+	if reason := has_methods_of(t, iface, lacks); reason != "" do return reason
 	if !says_it_is(t, iface) do return fmt.tprintf("`%s` isn't in `%s`'s declaration", type_name(iface), type_name(t))
 	return ""
 }
@@ -3076,7 +3076,7 @@ methods_asked_count: int
 
 // Why `t` doesn't have `iface`'s methods, or "" if it has them all, with what the interface asks of its own parameters. Whether it says it's one
 // is `says_it_is`.
-has_methods_of :: proc(t, iface: ^Type) -> string {
+has_methods_of :: proc(t, iface: ^Type, lacks: ^Lacks = nil) -> string {
 	t, iface := prune(t), prune(iface)
 	if t.kind == .Named && t.info == iface.info do return implements(t, iface)
 	if t.kind == .Param do return implements(t, iface)
@@ -3089,11 +3089,19 @@ has_methods_of :: proc(t, iface: ^Type) -> string {
 	methods_asked[methods_asked_count] = {t, iface}
 	methods_asked_count += 1
 	defer methods_asked_count -= 1
-	return methods_of(t, iface)
+	return methods_of(t, iface, lacks)
+}
+
+// What a reason `methods_of` gives is about, for the one who asked to say what to write: that the type has no method of that name, or that
+// it lacks what only saying `Marshal` makes. Anything else is `Nothing`, as a reason about what a method takes, or one from asking it of another type.
+Lacks :: enum {
+	Nothing,
+	Method,
+	Marshal,
 }
 
 @(private = "file")
-methods_of :: proc(t, iface: ^Type) -> string {
+methods_of :: proc(t, iface: ^Type, lacks: ^Lacks = nil) -> string {
 	if t.info.is_mutable && !iface.info.is_mutable {
 		return fmt.tprintf("`%s` is a `mutable type`, and `%s` isn't a `mutable interface`, so it can't be shared safely", t.info.name, iface.info.name)
 	}
@@ -3114,7 +3122,11 @@ methods_of :: proc(t, iface: ^Type) -> string {
 			// One its `Marshal` would have given it, had its package got that far without errors: those are what's wrong.
 			if is_wire_method(name) && says_its_form(t.info) && t.info.pkg != nil && t.info.pkg.unwired do continue
 			// What only saying it's `Marshal` makes for it, which is what to write, as its name is one a program can't.
-			if is_wire_method(name) && !says_its_form(t.info) do return fmt.tprintf("it doesn't say it's `Marshal`, which `%s` is for, as in `type %s: Marshal, ...`", iface.info.name, t.info.name)
+			if is_wire_method(name) && !says_its_form(t.info) {
+				if lacks != nil do lacks^ = .Marshal
+				return fmt.tprintf("it doesn't say it's `Marshal`, which `%s` is for, as in `type %s: Marshal, ...`", iface.info.name, t.info.name)
+			}
+			if lacks != nil do lacks^ = .Method
 			return fmt.tprintf("it has no method `%s`", name)
 		}
 		// Generated wire methods count toward an interface that asks for them, as `http.HttpError` does, only for a type that says it's `Marshal`. A
@@ -3270,19 +3282,30 @@ interface_sharing_help :: proc(t, iface: ^Type) -> string {
 }
 
 // What to write for the methods an interface asks for and a type that says it's one doesn't have: each as the interface declares it, all of them
-// at once. A type that's also told to say `Marshal`, for an interface that asks for what that makes, is told of them in the same error.
+// at once, a generic one with its type parameters. A type that's also told to say `Marshal`, for an interface that asks for what that makes, is
+// told of them in the same error. A method the interface declares with a type that's wrong is left out, as that's been said and there's nothing
+// right to write for it yet. A type is named as the interface's own file would, with its package, which is the name it has in any file that
+// imports that package, and a file that doesn't is told to by the error for the name.
 @(private = "file")
-missing_method_help :: proc(info: ^Named_Info, iface: ^Type, reason: string) -> string {
-	unwired := strings.contains(reason, "doesn't say it's `Marshal`")
-	if iface.kind != .Named || !unwired && !strings.has_prefix(reason, "it has no method `") do return ""
+missing_method_help :: proc(info: ^Named_Info, iface: ^Type, lacks: Lacks) -> string {
+	if iface.kind != .Named || lacks == .Nothing do return ""
 	names := make([dynamic]string, context.temp_allocator)
-	for name, m in iface.info.methods {
-		if name not_in info.methods && !is_wire_method(name) && len(own_tparams(m)) == 0 do append(&names, name)
+	next: for name, m in iface.info.methods {
+		if name in info.methods || is_wire_method(name) do continue
+		if m.ret != nil && has_poison(m.ret) do continue
+		for p in m.params do if has_poison(p.type) do continue next
+		for p in own_tparams(m) {
+			for b in p.constraints do if has_poison(b) do continue next
+		}
+		for d in m.tdefaults do if d != nil && has_poison(d) do continue next
+		// A bound that isn't a type is left out of what's asked of the parameter, so there are fewer than were written.
+		if m.decl != nil do for p, i in m.decl.params do if i < len(m.tparams) && len(p.bounds) > len(m.tparams[i].constraints) do continue next
+		append(&names, name)
 	}
 	if len(names) == 0 do return ""
 	slice.sort(names[:])
 	b := strings.builder_make(context.temp_allocator)
-	if unwired {
+	if lacks == .Marshal {
 		strings.write_string(&b, "It has no ")
 		for name, i in names do fmt.sbprintf(&b, "%s`%s`", i == 0 ? "" : i == len(names) - 1 ? " or " : ", ", name)
 		strings.write_string(&b, " either: write ")
@@ -3291,7 +3314,15 @@ missing_method_help :: proc(info: ^Named_Info, iface: ^Type, reason: string) -> 
 	}
 	for name, i in names {
 		m := iface.info.methods[name]
-		fmt.sbprintf(&b, "%s`fn %s.%s(", i == 0 ? "" : i == len(names) - 1 ? " and " : ", ", info.name, name)
+		fmt.sbprintf(&b, "%s`fn %s.%s", i == 0 ? "" : i == len(names) - 1 ? " and " : ", ", info.name, name)
+		// Its own type parameters, with what the interface asks of each and the default it gives, which the type's method has to match.
+		for p, at in own_tparams(m) {
+			fmt.sbprintf(&b, "%s%s", at == 0 ? "<" : ", ", p.name)
+			for bound, j in p.constraints do fmt.sbprintf(&b, "%s%s", j == 0 ? ": " : " + ", bound_name(subst(bound, iface.info.params, iface.args)))
+			if said, _ := slice.linear_search(m.tparams, p); m.tdefaults[said] != nil do fmt.sbprintf(&b, " = %s", type_name(subst(m.tdefaults[said], iface.info.params, iface.args)))
+		}
+		if len(own_tparams(m)) > 0 do strings.write_string(&b, ">")
+		strings.write_string(&b, "(")
 		if m.has_self do strings.write_string(&b, "self")
 		for p, at in m.params {
 			if at > 0 || m.has_self do strings.write_string(&b, ", ")
@@ -3326,7 +3357,8 @@ check_conformance :: proc(info: ^Named_Info) {
 			if !has_order(named_type(info, args)) do error(info.pos, info.end, fmt.tprintf("`%s` conforms to `Ord`, but has no order", info.name), "Give it a `compare(self, other): int` method.")
 			continue
 		}
-		reason := implements(named_type(info, args), target)
+		lacks: Lacks
+		reason := implements(named_type(info, args), target, &lacks)
 		renamed := strings.contains(reason, "'s own, named again")
 		// Why it couldn't get a method from what it holds has been said, which is what's missing.
 		if reason != "" && info in c.delegated && errors_within(info.pos, info.end) do continue
@@ -3337,7 +3369,7 @@ check_conformance :: proc(info: ^Named_Info) {
 			if help == "" && info.kind == .Distinct && info.base != nil {
 				if said, fix := undeclared(info.base, target); said != "" do help = fmt.tprintf("%s Then `%s` gets them from what it holds, which has them.", strings.trim_suffix(fix, " A type is only the interfaces it names."), info.name)
 			}
-			if help == "" do help = missing_method_help(info, prune(target), reason)
+			if help == "" do help = missing_method_help(info, prune(target), lacks)
 			error(info.pos, info.end, fmt.tprintf("`%s` conforms to `%s`, but %s", info.name, type_name(target), strings.trim_prefix(reason, "it ")), help)
 		}
 	}
