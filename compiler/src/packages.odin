@@ -135,7 +135,7 @@ load_project :: proc(root: string, origin: ^Vendored = nil) -> ^Project {
 	append(&c.root_files, file)
 	is_program := len(c.projects) == 1 // this one, just added
 	manifest := read_manifest(file, entries = is_program)
-	if is_program && check_entries do for entry in manifest.entries do missing_entry(file, root, entry, warn = entry_path(root, entry) != checked_path)
+	if is_program && check_entries do for entry in manifest.entries do missing_entry(file, root, entry, warn = true)
 	project.source = source_directory(root, manifest)
 	if named, said := manifest.source.?; said && !path_is_dir(project.source) {
 		report(file, named.pos, named.end, fmt.tprintf("`source` names `%s`, which isn't a directory", named.text), fmt.tprintf("A path in `source` starts where this `sloppy.scoop` is, so that's `%s`.", shown_path(project.source)))
@@ -269,9 +269,9 @@ Manifest :: struct {
 RUN_KEY :: "run"
 
 // Whether to say when an entry's program isn't there: in `sloppy check`, which is for finding what's wrong, and nowhere else, as building the project
-// doesn't need it. It's a warning, which leaves the exit code alone, unless the path checked is that entry's.
+// doesn't need it. It's a warning, which leaves the exit code alone. A path that's checked is read before its project is, so an entry that isn't there is
+// never the program being checked.
 check_entries: bool
-checked_path: string // in full
 
 // `sloppy run seed` for `seed: { path: "tools/seed.slop", args: ["--small"] }`: a program by its path from the `sloppy.scoop`, and arguments that come
 // before what's typed.

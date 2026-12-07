@@ -2480,6 +2480,9 @@ named_entries_run_from_anywhere_in_the_project :: proc(t: ^testing.T) {
 	testing.expectf(t, code == 1 && strings.contains(output, "`gone` names `gone.slop`, which isn't there") && strings.has_suffix(output, "\n1 error\n"), "running it says so. exit %d:\n%s", code, output)
 	code, output = sloppy_in(dir, "check", "dev.slop")
 	testing.expectf(t, code == 0 && strings.contains(output, "sloppy.scoop:1:31: warning: `gone` names `gone.slop`, which isn't there"), "and check warns, but another entry is fine. exit %d:\n%s", code, output)
+	// Checking the missing entry's own path never gets as far as the project, as the program is read first.
+	code, output = sloppy_in(dir, "check", "gone.slop")
+	testing.expectf(t, code == 1 && strings.contains(output, "can't read gone.slop") && !strings.contains(output, "which isn't there"), "checking what isn't there says only that. exit %d:\n%s", code, output)
 
 	// A dependency's `run` is its own, however wrong, and doesn't touch a project that uses it.
 	write_program(t, dir, {{"app/sloppy.scoop", "deps: { lib: \"../lib\" }\nsource: \".\"\n"}, {"app/main.slop", "import lib/words\nfn main() { print(words.word()) }\n"},
