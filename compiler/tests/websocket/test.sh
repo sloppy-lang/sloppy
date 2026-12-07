@@ -153,30 +153,35 @@ is "fetch: a subprotocol" "chat.v1 chat.v1" "$(fetched protocol)"
 is "fetch: headers go with the handshake" "hello sesame" "$(fetched guarded)"
 is "fetch: large" true "$(fetched large)"
 is "fetch: what isn't an In closes with 1007" "true 1007 line 1, column 1: this isn't the start of a value" "$(fetched bad-note)"
+# Each server writes its port to a file of its own. The shell truncates a file for a job it starts in the background only once that job runs, so a name
+# used twice could still have the last one's port in it when `test -s` looks, and then be emptied as it's read.
 for lie in wrong-accept not-websocket; do
-    python3 -I tests/websocket/liar.py "$lie" >"$work/liar" &
+    port_file=$(mktemp "$work/liar.XXXXXX")
+    python3 -I tests/websocket/liar.py "$lie" >"$port_file" &
     liar=$!
     started+=("$liar")
-    within 30 test -s "$work/liar" # Python can take a while to start on a loaded machine
+    within 30 test -s "$port_file" # Python can take a while to start on a loaded machine
     case $lie in
     wrong-accept) said="the answer to the key that was sent" ;;
     not-websocket) said="not to a WebSocket" ;;
     esac
-    check "fetch: a server that $lie is refused" bash -c "timeout 10 '$client' ws://127.0.0.1:$(cat "$work/liar") liar | grep -qF '$said'"
+    check "fetch: a server that $lie is refused" bash -c "timeout 10 '$client' ws://127.0.0.1:$(cat "$port_file") liar | grep -qF '$said'"
     wait "$liar"
 done
 # liar.py's servers that switch as they should, and then do what's awkward for a client: what it says after its port, and what the client printed.
 switching() { # kind, scenario, and the certificate and key for TLS, if it's over TLS
-    python3 -I tests/websocket/liar.py "$1" ${3:+"$3" "$4"} >"$work/liar" &
+    local port_file
+    port_file=$(mktemp "$work/liar.XXXXXX")
+    python3 -I tests/websocket/liar.py "$1" ${3:+"$3" "$4"} >"$port_file" &
     liar=$!
     started+=("$liar")
-    within 30 test -s "$work/liar"
+    within 30 test -s "$port_file"
     local scheme=ws ca=()
     [ -n "${3:-}" ] && scheme=wss ca=("$3")
     local said
-    said=$(timeout 30 "$client" "$scheme://localhost:$(head -1 "$work/liar")" "$2" ${ca[@]+"${ca[@]}"} 2>&1 | tr '\n' '|' | sed 's/|$//')
+    said=$(timeout 30 "$client" "$scheme://localhost:$(head -1 "$port_file")" "$2" ${ca[@]+"${ca[@]}"} 2>&1 | tr '\n' '|' | sed 's/|$//')
     wait "$liar"
-    echo "$(sed 1d "$work/liar" | tr '\n' '|')$said"
+    echo "$(sed 1d "$port_file" | tr '\n' '|')$said"
 }
 is "fetch: a frame bigger than there's memory for is closed with 1009, and nothing more" "close 1009|true" "$(switching huge-frame huge)"
 is "fetch: a message of 4 MiB doesn't leave the connection's buffer that big" "4194304 true" "$(switching big-message big-message)"
