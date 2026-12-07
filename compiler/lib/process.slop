@@ -163,8 +163,10 @@ pub type Piece = { stream: Stream, bytes: Bytes }
 // left in the group is killed when the `Child` is dropped, and Ctrl-C on a terminal reaches none of them. A guard waits in the group, and when this program has
 // gone, however it went, SIGKILL included, it sends the group SIGTERM and a second later SIGKILL. The guard is `sh`, started without copying this program, so
 // asking for a group costs a small process for as long as the `Child` is kept. Its second is `sleep`, found on this program's `PATH` or in /usr/bin or /bin,
-// and without one SIGKILL comes at once. Where there's no `/bin/sh`, as in an empty container, there's no guard: the group is reached as with one until the
-// child has been waited for, and only a program that dies leaves what's in the group running.
+// and without one SIGKILL comes at once. Where there's no `/bin/sh`, as in an empty container, there's no guard. Then the group is reached only until the
+// child is found to have ended, by `wait`, `ended` or `stopped`: after that `terminate`, `kill`, `signal` and dropping the `Child` send nothing, as the
+// group's number could be another's, and what the child started is left running. It's left running too if this program dies. So there, stop the group
+// before waiting for the child, and `run` with `group: true` leaves what its command started and didn't wait for.
 //
 // In a group of its own the child is in the background on this program's terminal. Reading from the terminal fails for it at once, with an error it can
 // say, so a prompt that only reads, as `git` asking for a username does, ends there. Nothing in the group can change the terminal's settings: a program that

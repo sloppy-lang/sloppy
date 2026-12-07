@@ -352,6 +352,15 @@ if unshare -rm true 2>/dev/null; then
     check "process.start with a group, no /bin/sh for a guard: terminate ends the child" grep -qx "terminated: 143" "$work/noguard.out"
     check "and what it started" guard_gone
     [ -n "$group" ] && kill -KILL -- "-$group" 2>/dev/null
+    # Once the child has been waited for, its group's number can be another's, and with no guard holding it nothing more is sent there: `kill` and dropping
+    # the `Child` leave what it started.
+    timeout 20 unshare -rm sh -c 'mount --bind /dev/null "$(readlink -f /bin/sh)" && exec "$@"' sh "$work/noguard" waited >"$work/noguard.out" 2>&1
+    group=$(sed -n 's/^group //p' "$work/noguard.out")
+    check "process.start with a group, no /bin/sh, the child waited for: it had ended" grep -qx "waited for: 143" "$work/noguard.out"
+    left_in_group() { [ -n "$group" ] && ps -A -o pgid=,args= | awk -v g="$group" '$1 == g && /sleep 1000/ { found = 1 } END { exit !found }'; }
+    check "and then kill and dropping it send nothing to the group, so what it started is left" left_in_group
+    [ -n "$group" ] && kill -KILL -- "-$group" 2>/dev/null
+    check "which this stops" guard_gone
 else
     skip "process.start with a group, no /bin/sh: this system doesn't let a user make a namespace"
 fi

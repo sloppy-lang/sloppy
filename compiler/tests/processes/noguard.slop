@@ -1,13 +1,22 @@
 // For test.sh, which runs this where /bin/sh can't run, so a group has no guard. `terminate` still reaches what the child started, as the child holds its
 // group's number until it has been waited for. `xargs` runs `sleep` as a child of its own and passes no signal on.
+//
+// With `waited`, the child is ended alone by its pid and waited for first. Then nothing is sent, by `kill` or by dropping the `Child`, as the group's number
+// could be another's by then, and what the child started is left for test.sh to find and stop.
 import std/process
 
-fn main(): Result<void> {
+fn main(args: List<string>): Result<void> {
   let child = try process.start(["xargs", "sleep"], group: true)
   let _ = child.write("1000\n")
   child.closeInput()
   sleep(Duration.millis(500))
   print("group ${child.pid()}")
+  if args.first() == Some("waited") {
+    try process.kill(child.pid(), .Term).mapErr(e => Error("${e}"))
+    print("waited for: ${child.wait()}")
+    child.kill()
+    return Ok()
+  }
   child.terminate()
   print("terminated: ${child.wait()}")
   return Ok()
