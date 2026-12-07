@@ -19,3 +19,10 @@ pub fn Moved.noting(self, note: string): Moved { return self with { note: Some(n
 pub type Partial<T>: Marshal, http.Answer = { items: List<T>, total: int }
 fn Partial.status(self): http.Status { return if self.items.length < self.total { .PartialContent } else { .Ok } }
 fn Partial.headers(self): List<(string, string)> { return [("X-Total", "${self.total}")] }
+
+// An answer with headers of any names, as one that sets two cookies has, or one that tries to say what it's sent as.
+pub type Said: Marshal<string>, http.Answer = { text: string, lines: List<(string, string)> }
+fn Said.marshal(self): string { return self.text }
+fn Said.unmarshal(raw) { return Ok(Said { text: raw, lines: [] }) }
+fn Said.status(self): http.Status { return .Ok }
+fn Said.headers(self): List<(string, string)> { return self.lines }

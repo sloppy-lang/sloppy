@@ -19,6 +19,9 @@ fn main() {
     .get("/all", _ => Ok(moves.Partial { items: [Book { title: "Emma" }], total: 1 }))
     .post<Body = Book>("/books", req => Ok(http.created(req.body).at("/books/1")))
     .post<Body = Book>("/later", req => Ok(http.accepted(req.body)))
+    .get("/cookies", _ => Ok(moves.Said { text: "hi", lines: [("Set-Cookie", "a=1"), ("Set-Cookie", "b=2")] }))
+    .get("/typed", _ => Ok(moves.Said { text: "a,b", lines: [("Content-Type", "text/csv")] }))
+    .get("/typed-quietly", _ => Ok(moves.Said { text: "a,b", lines: [("X-Kind", "csv"), ("content-TYPE", "text/csv")] }))
   let app = api.app
   print(show(app.handle(http.request("POST", "/go")))) // expect: 303 | Content-Type: application/json | Location: /books | "/books"
   print(show(app.handle(http.request("POST", "/noted")))) // expect: 303 | Content-Type: application/json | Location: /books | X-Note: saved | "/books"
@@ -27,6 +30,11 @@ fn main() {
   print(show(app.handle(http.request("GET", "/all")))) // expect: 200 | Content-Type: application/json | X-Total: 1 | {"items":[{"title":"Emma"}],"total":1}
   print(show(app.handle(http.request("POST", "/books", body: `{"title":"Emma"}`)))) // expect: 201 | Content-Type: application/json | Location: /books/1 | {"title":"Emma"}
   print(show(app.handle(http.request("POST", "/later", body: `{"title":"Emma"}`)))) // expect: 202 | Content-Type: application/json | {"title":"Emma"}
+  // A header can be there twice, as two cookies are. What the answer is sent as is the route's to say, so it's never there twice: a `Content-Type` among
+  // an answer's headers is a panic, however it's spelled, as a `Content-Length` is.
+  print(show(app.handle(http.request("GET", "/cookies")))) // expect: 200 | Content-Type: application/json | Set-Cookie: a=1 | Set-Cookie: b=2 | "hi"
+  print(show(app.handle(http.request("GET", "/typed")))) // expect: 500 | Content-Type: application/problem+json | {"type":"about:blank","title":"Internal Server Error","status":500,"code":"internal"}
+  print("${app.handle(http.request("GET", "/typed-quietly")).status.code}") // expect: 500
 
   // With a format, the body is spelled as the format has it, and the status and headers are the same.
   let snake = http.api(format: json.format(casing: .SnakeCase)).get("/some", _ => Ok(moves.Partial { items: [Book { title: "Emma" }], total: 3 }))
