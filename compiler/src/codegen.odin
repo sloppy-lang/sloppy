@@ -10906,7 +10906,8 @@ generate_pass :: proc(file: ^Source_File, mode: Generate_Mode, tasks: bool) -> s
 	}
 	for lib in c.libraries {
 		if !program_reaches_library(lib.lib) do continue
-		for header in lib.ast.includes do runtime_include(&out, header)
+		// `sloppy.h` is above already, and a library's extern block can name it, as `json`'s does for what its reader of a `Value` adds to the prelude's.
+		for header in lib.ast.includes do if header != "sloppy.h" do runtime_include(&out, header)
 	}
 	// `main` is written before what it reaches is, so what it calls as it ends is a macro, defined here, where what was reached is known.
 	strings.write_string(&out, "#define SL_LIBRARY_ENDS() do {")
