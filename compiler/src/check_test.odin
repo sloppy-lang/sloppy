@@ -4352,6 +4352,35 @@ a_struct_kept_whole_is_held_to_the_header :: proc(t: ^testing.T) {
 	_ = os.remove_all(dir)
 }
 
+// The struct a `..` keeps is a member of a record, which is aligned to 16 bytes and no more. One that C aligns to more, as for AVX or a
+// cache line, would reach C at an address it can't be at, so it's refused in any block, and told to be an opaque type. One aligned to 16,
+// as with an SSE vector in it, is kept.
+@(test)
+a_struct_kept_whole_is_aligned_as_a_record_is :: proc(t: ^testing.T) {
+	dir := "build/checked_align_test"
+	header := "#include <stdint.h>\n#include <stdalign.h>\ntypedef struct { alignas(64) int32_t x; int32_t hidden; } line_t;\ntypedef struct { alignas(16) int32_t x; int32_t hidden; } vec_t;\nstatic inline void line_fill(line_t *a, int v) { a->x = v; a->hidden = v * 2; }\nstatic inline int line_hidden(const line_t *a) { return a->hidden + (int)((uintptr_t)a % alignof(line_t)); }\nstatic inline void vec_fill(vec_t *a, int v) { a->x = v; a->hidden = v * 2; }\nstatic inline int vec_hidden(const vec_t *a) { return a->hidden + (int)((uintptr_t)a % alignof(vec_t)); }\n"
+	fits := "extern \"al.h\" {\n  type Vec = struct \"vec_t\" { x: i32, .. }\n  fn vec_fill(a: out Vec, v: cint)\n  fn vec_hidden(a: pointer Vec): cint\n}\nfn main() {\n  let kept: MutList<Vec> = MutList.empty()\n  for i in 0..9 { kept.push(vec_fill(i)) }\n  var sum = 0\n  for v in kept { sum += vec_hidden(v) + int(v.x) }\n  print(\"${sum}\")\n}\n"
+	over, _ := strings.replace_all(fits, "vec_", "line_")
+	over, _ = strings.replace_all(over, "Vec", "Line")
+	for cc in ([]string{"clang", "gcc"}) {
+		if state, _, _, err := os.process_exec(os.Process_Desc{command = {cc, "--version"}}, context.allocator); err != nil || state.exit_code != 0 do continue
+		for checked in ([]string{"", " checked"}) {
+			env := []string{fmt.tprintf("SLOPPY_CC=%s", cc)}
+			block := fmt.tprintf("extern \"al.h\"%s {{", checked)
+			source, _ := strings.replace_all(fits, "extern \"al.h\" {", block)
+			write_program(t, dir, {{"main.slop", source}, {"al.h", header}})
+			code, output := sloppy_with_env(dir, env, "run", "--release", "main.slop")
+			testing.expectf(t, code == 0 && output == "108\n", "%s%s, aligned to 16: exit %d:\n%s", cc, checked, code, output)
+
+			source, _ = strings.replace_all(over, "extern \"al.h\" {", block)
+			write_program(t, dir, {{"main.slop", source}, {"al.h", header}})
+			code, output = sloppy_with_env(dir, env, "build", "main.slop")
+			testing.expectf(t, code == 1 && strings.contains(output, "main.slop:2:") && strings.contains(output, "al.h aligns `line_t`, which `Line` keeps whole with `..`, to more bytes than a record here is aligned to") && strings.contains(output, "Make it an opaque type, `type Line = \\\"line_t *\\\"`") , "%s%s, aligned to 64: exit %d:\n%s", cc, checked, code, output)
+		}
+	}
+	_ = os.remove_all(dir)
+}
+
 // A buffer lent in a struct's field is held to the header as a lent parameter is. In any block, C's field has to be a pointer to bytes and
 // its length a number of the size it says, as both are copied in. In a `checked` block a `pointer Bytes` has to be a pointer to `const`
 // there, as C that may write is lent a `MutBytes`, and the length is exactly the type it says.

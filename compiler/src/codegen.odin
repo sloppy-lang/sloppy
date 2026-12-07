@@ -6333,6 +6333,11 @@ extern_struct_check :: proc(out: ^strings.Builder, pkg: ^Package, d: ^Type_Decl,
 	if in_c.rest {
 		sbprintf(out, "%senum {{ sl_extern_whole_%d = sizeof(%s) }};\n", check_line(pkg, d.pos), count^, in_c.c_name)
 		count^ += 1
+		// And it's a member of the record, so it's only aligned as well as a record is. `sl_new_block` in sloppy.c hands out memory in steps
+		// of 16 bytes from what `malloc` returned, so a record is aligned to 16, or to what `malloc` aligns to where that's less, which is
+		// `max_align_t`'s. A struct C aligns to more, as one with an AVX vector or an `alignas(64)` in it, would be handed to C misaligned.
+		why := tprintf("%s aligns `%s`, which `%s` keeps whole with `..`, to more bytes than a record here is aligned to, so C would get one at an address it can't be at. Make it an opaque type, `type %s = \"%s *\"`, which C allocates where it has to be, with `drops` naming what frees one.", in_c.header, in_c.c_name, d.name, d.name, in_c.c_name)
+		sbprintf(out, "%s_Static_assert(_Alignof(%s) <= (_Alignof(max_align_t) < 16 ? _Alignof(max_align_t) : 16), %s);\n", check_line(pkg, d.pos), in_c.c_name, c_string(why))
 	}
 	for field, i in info.fields {
 		c_field_type := in_c.fields[i]
