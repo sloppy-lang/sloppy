@@ -1772,6 +1772,18 @@ walk_type_decl :: proc(w: ^Walker, d: ^Type_Decl) {
 	// `drops conn_close` names a C function, as a call to it would.
 	// One the block doesn't declare is C's alone, with nothing here to go to.
 	if own && info.drops != nil && !info.drops.decl.drops_only do add_use(w, d.drops.pos.offset, d.drops.text, symbol_of_fn(info.drops))
+	else if d.drops.text != "" && info.drops != nil && info.drops.decl.drops_only do append(&w.index.unnamed, Span{w.file, d.drops.pos.offset, d.drops.pos.offset + len(d.drops.text)})
+	// `len: csize = lengthOf ptr` in a C struct: the length is C's field alone, which nothing here reads or sets, and `ptr` is the field it's the length of.
+	if d.c_struct != nil {
+		for length in d.c_struct.lengths {
+			append(&w.index.unnamed, Span{w.file, length.pos.offset, length.pos.offset + len(length.name)})
+			walk_type(w, length.type)
+			s, ok := Symbol{}, false
+			if own do s, ok = symbol_of_field(info, -1, length.length_of.text)
+			if ok do add_use(w, length.length_of.pos.offset, length.length_of.text, s)
+			else do append(&w.index.unnamed, Span{w.file, length.length_of.pos.offset, length.length_of.pos.offset + len(length.length_of.text)})
+		}
+	}
 	// A `where` is walked with the function it becomes.
 }
 
