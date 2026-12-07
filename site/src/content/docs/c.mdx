@@ -130,6 +130,8 @@ A function that returns a `Tally` is assumed to return a new one, owned by the p
 
 What drops it returns nothing, or a number that's ignored, as the `int` of `fclose` and `sqlite3_close` is. Called by hand it gives the number back, and 0 for one that's closed already.
 
+What drops it doesn't have to be declared. `type Png = "png_reader *" drops free` in a block with no `free` of its own is dropped with C's `free`, as the header has it, and so can as many types as C's function takes: one declared as `fn free(reader: Png)` could drop only that. Such a function can't be called by hand, as nothing here declares it. In a [`checked`](#checking-against-the-header) block C is asked whether it's a function that takes one, and a name C doesn't have fails the build in any block, with the `drops` it's for. A macro that drops is declared, as a macro has no type to ask about.
+
 Without `drops`, close it yourself with a `defer`.
 
 ## C that waits

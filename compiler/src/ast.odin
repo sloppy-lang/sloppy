@@ -131,7 +131,8 @@ Type_Decl :: struct {
 	drops:      Token, // `type Conn drops conn_close` in an `extern` block: the C function that closes one, on its last release
 	c_spelling: string, // `type Tj = "tjhandle"` in an `extern` block: what the type is called in C, when it isn't `Tj *`
 	c_number:   string, // `type Off = int "off_t"` in an `extern` block: a whole number that's an `int` here, and what C calls it
-	c_header:   string, // and the header that has it
+	c_header:   string, // and the header that has it. An opaque type's too, for what it `drops` with
+	c_checked:  bool, // an opaque type's block is `checked`, so what it `drops` with is compared with the header where the block doesn't declare it
 	c_struct:   ^Extern_Struct, // `type Size = struct { width: f32, height: f32 }` in an `extern` block: a record here, and C's own struct there
 	database:   string, // the engine, when this is the type of a database named by its `schema`
 	derived:    ^Derived_Decl, // `view T { ... }` or `changes T { ... }`
@@ -206,6 +207,7 @@ Fn_Decl :: struct {
 	c_header: string, // an `extern`'s header, as its block names it
 	c_sig:    ^Extern_Sig, // what an `extern` is in C, when its declaration says more than its own parameters and result do
 	shown_as: string, // what a message calls it, when its name is one nobody wrote, as a step's is
+	drops_only: bool, // `type T drops free`, where no block declares `free`: C's own function of that name, which is all that's known of it. Nothing can call it
 }
 
 // A struct of C's that's a record here, copied a field at a time each way. `Type_Decl.fields` has the fields as the program sees them,

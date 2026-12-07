@@ -174,6 +174,14 @@ undeclared_extern :: proc(out: ^strings.Builder, name: string) {
 			fmt.sbprintf(out, "  Check its name, and that the header declares it. Some single-header libraries declare a function only in their implementation part. Then write a small header that declares the ones you call, and name that in the `extern` block.\n")
 			return
 		}
+		// What a type drops with, where no block declares it: C's own function of that name, which the header was to have.
+		for d in pkg.ast.types {
+			info := pkg.types[d.name] or_else nil
+			if d.drops.text != name || info == nil || info.type_decl != d || info.drops == nil || !info.drops.decl.drops_only do continue
+			fmt.sbprintf(out, "sloppy: %s:%d: `%s` drops with `%s`, which no `extern` block here declares, and C finds no declaration of it in %s either.\n", path_at(pkg.file, d.drops.pos.offset), d.drops.pos.line, d.name, name, d.c_header)
+			fmt.sbprintf(out, "  Check its name. What drops a type is a C function that takes one, as `free` or `fclose` is, and the header the block names has to declare it.\n")
+			return
+		}
 	}
 }
 

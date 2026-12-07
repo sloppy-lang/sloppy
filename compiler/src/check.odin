@@ -494,6 +494,10 @@ settle_uses :: proc() {
 
 // `type Conn drops conn_close`: a C function in the same `extern` block that takes one of them and returns nothing, or a number that's ignored
 // on the last release, as the `int` of `fclose` and `sqlite3_close` is. And `frees sqlite3_free`, which is found the same way.
+//
+// `type Png drops free`, where nothing here is called `free`: C's own function of that name, as the header has it. It isn't declared, so
+// nothing can call it, and as many types as it takes can name it, which one declared to take a `Png` couldn't be. Each type gets a function
+// of its own to drop with, which is only C's name and what it's passed. A `checked` block asks C whether it takes one: see `extern_drop_check`.
 @(private = "file")
 check_drops :: proc(ast: ^File_AST) {
 	for d in ast.fns {
@@ -511,19 +515,37 @@ check_drops :: proc(ast: ^File_AST) {
 		fns := c.in_prelude ? c.prelude.fns : c.pkg.fns
 		f, ok := fns[name]
 		help := fmt.tprintf("Declare it in an `extern` block as `fn %s(x: %s)`, as what closes one, and nothing else. It can return a number, as `fn %s(x: %s): cint`.", name, d.name, name, d.name)
-		if !ok || !f.decl.is_extern {
-			error(d.drops.pos, d.drops.end, fmt.tprintf("`%s` drops with `%s`, which isn't a C function here", d.name, name), help)
+		if !ok {
+			info.drops = undeclared_drop(d, info)
+			continue
+		}
+		if !f.decl.is_extern {
+			error(d.drops.pos, d.drops.end, fmt.tprintf("`%s` drops with `%s`, which isn't a C function here", d.name, name), fmt.tprintf("What drops one is C's. %s", help))
 			continue
 		}
 		takes := len(f.params) == 1 && prune(f.params[0].type).kind == .Named && prune(f.params[0].type).info == info
 		takes = takes && (f.decl.c_sig == nil || len(f.decl.c_sig.params) == 1 && f.decl.c_sig.params[0].kind == .Plain)
 		returns := f.decl.ret == nil || f.ret != nil && is_c_number(f.ret)
 		if !takes || !returns {
-			error(d.drops.pos, d.drops.end, fmt.tprintf("`%s` has to take one `%s`, and return nothing or a number, to drop it", name, d.name), help)
+			error(d.drops.pos, d.drops.end, fmt.tprintf("`%s` has to take one `%s`, and return nothing or a number, to drop it", name, d.name), fmt.tprintf("%s One that drops more than one type, as C's `free` does, is left out of the block, and each type names it.", help))
 			continue
 		}
 		info.drops = f
 	}
+}
+
+// What a type drops with where no block declares it: a function nobody wrote and nothing can name, which is C's own of that name, taking one.
+@(private = "file")
+undeclared_drop :: proc(d: ^Type_Decl, info: ^Named_Info) -> ^Fn_Info {
+	decl := new(Fn_Decl)
+	decl.name, decl.pos, decl.end = d.drops.text, d.drops.pos, d.drops.end
+	decl.is_extern, decl.is_generated, decl.drops_only, decl.c_header = true, true, true, d.c_header
+	f := new(Fn_Info)
+	f.name, f.decl, f.pkg, f.state, f.ret = decl.name, decl, c.pkg, .Done, t_void
+	f.library = c.in_prelude ? "prelude" : (c.pkg.lib != nil ? c.pkg.lib.name : "")
+	f.params = make([]Param_Info, 1)
+	f.params[0] = Param_Info{name = "x", type = named_type(info, nil)}
+	return f
 }
 
 // What the program's start calls: `main` gets nothing or the command line, and gives back nothing or a `Result<void, E>`, whose `Err` it prints before

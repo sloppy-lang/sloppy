@@ -1770,7 +1770,8 @@ walk_type_decl :: proc(w: ^Walker, d: ^Type_Decl) {
 	}
 	walk_type(w, d.target)
 	// `drops conn_close` names a C function, as a call to it would.
-	if own && info.drops != nil do add_use(w, d.drops.pos.offset, d.drops.text, symbol_of_fn(info.drops))
+	// One the block doesn't declare is C's alone, with nothing here to go to.
+	if own && info.drops != nil && !info.drops.decl.drops_only do add_use(w, d.drops.pos.offset, d.drops.text, symbol_of_fn(info.drops))
 	// A `where` is walked with the function it becomes.
 }
 

@@ -1,0 +1,44 @@
+// `drops` can name a C function no block declares, which is then C's own of that name: `free`, for two types at once, which a `free` declared
+// to take one of them couldn't be, and `fclose`, which returns a number. Each is dropped once, at its last release: this runs with leak checking.
+extern "support/drops_undeclared.h" checked {
+  type First = "first_t *" drops free
+  type Second = "struct second *" drops free
+  type File = "FILE *" drops fclose
+  fn first_new(n: cint): First?
+  fn first_value(f: First): cint
+  fn second_new(x: float): Second
+  fn second_value(s: Second): float
+  fn second_leave(into: out Second, x: float)
+  fn tmpfile(): File?
+  fn fputs(text: string, to: File): cint
+  fn ftell(of: File): clong
+}
+
+type Pair = { first: First, second: Second }
+
+fn total(pairs: List<Pair>): float {
+  var sum = 0.0
+  for pair in pairs { sum = sum + float(first_value(pair.first)) + second_value(pair.second) }
+  return sum
+}
+
+fn main() {
+  let first = first_new(4) else { panic("no memory") }
+  let second = second_new(2.5)
+  print("${first_value(first)} ${second_value(second)}") // expect: 4 2.5
+
+  // Held in a record and a list, and by a closure, and dropped with whatever held them last.
+  let pairs = [Pair { first, second }, Pair { first, second: second_new(0.5) }]
+  print("${total(pairs)}") // expect: 11.0
+  let later = () => first_value(first) + 1
+  print("${later()}") // expect: 5
+
+  // One C leaves in an `out` is dropped the same way.
+  let left = second_leave(1.5) else { panic("no memory") }
+  print("${second_value(left)}") // expect: 1.5
+
+  // And one whose function returns a number, which nobody reads.
+  let file = tmpfile() else { panic("no temporary file") }
+  let _ = fputs("twelve bytes", file)
+  print("${ftell(file)}") // expect: 12
+}

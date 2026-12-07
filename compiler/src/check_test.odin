@@ -4243,6 +4243,71 @@ a_checked_struct_is_compared_with_its_header :: proc(t: ^testing.T) {
 	_ = os.remove_all(dir)
 }
 
+// `drops` can name a C function no block declares: C's own, as `free`. A `checked` block asks C whether it takes one of the type, and says so
+// at the `drops` in this compiler's words, with the C compiler's after. A name C doesn't have fails in any block, and the compiler says which
+// `drops` it is first. One that's declared, as a function here or as taking something else, is still held to its declaration.
+@(test)
+a_drop_no_block_declares_is_held_to_the_header :: proc(t: ^testing.T) {
+	dir := "build/checked_drops_test"
+	header := "#include <stdlib.h>\ntypedef struct { int n; } thing_t;\ntypedef struct { int n; } other_t;\nstatic inline thing_t *thing_new(void) { return calloc(1, sizeof(thing_t)); }\nstatic inline other_t *other_new(void) { return calloc(1, sizeof(other_t)); }\nstatic inline void takes_number(int n) { (void)n; }\nstatic inline void takes_other(other_t *o) { free(o); }\nstatic inline int takes_two(thing_t *t, int n) { free(t); return n; }\nstatic inline int thing_close(const thing_t *t) { free((void *)t); return 0; }\n#define THING_FREE(t) free(t)\n"
+	program := "extern \"thing.h\" checked {\n  type Thing = \"thing_t *\" drops DROP\n  type Other = \"other_t *\" drops free\n  fn thing_new(): Thing?\n  fn other_new(): Other?\n}\nfn main() {\n  print(\"${thing_new().isSome()} ${other_new().isSome()}\")\n}\n"
+	with :: proc(program, drop: string) -> string {
+		made, _ := strings.replace_all(program, "DROP", drop)
+		return made
+	}
+	for cc in ([]string{"clang", "gcc"}) {
+		if state, _, _, err := os.process_exec(os.Process_Desc{command = {cc, "--version"}}, context.allocator); err != nil || state.exit_code != 0 do continue
+		env := []string{fmt.tprintf("SLOPPY_CC=%s", cc), "SLOPPY_CHECK_LEAKS=1"}
+		// `free` for both, and one that takes a pointer to `const` and returns a number.
+		for drop in ([]string{"free", "thing_close"}) {
+			write_program(t, dir, {{"main.slop", with(program, drop)}, {"thing.h", header}})
+			code, output := sloppy_with_env(dir, env, "run", "--sanitize", "main.slop")
+			testing.expectf(t, code == 0 && output == "true true\n", "%s, dropped with `%s`: exit %d:\n%s", cc, drop, code, output)
+		}
+		c_code, c_source := sloppy_with_env(dir, env, "emit-c", "main.slop")
+		testing.expectf(t, c_code == 0 && strings.count(c_source, "static inline void sl_extern_check_") == 4, "%s: a check for each of two drops and two functions, exit %d", cc, c_code)
+		unchecked, _ := strings.replace_all(with(program, "free"), " checked {", " {")
+		write_program(t, dir, {{"main.slop", unchecked}, {"thing.h", header}})
+		c_code, c_source = sloppy_with_env(dir, env, "emit-c", "main.slop")
+		testing.expectf(t, c_code == 0 && !strings.contains(c_source, "sl_extern_check_"), "%s: nothing is asked when the block doesn't, exit %d", cc, c_code)
+
+		// gcc writes a `'` in a message as `\'`, so what's looked for has none.
+		for wrong in ([][]string {
+			{"takes_number", "drop a `Thing`: in thing.h it", "to parameter of type 'int'", "makes integer from pointer"},
+			{"takes_other", "drop a `Thing`: in thing.h it", "to parameter of type 'other_t *'", "incompatible pointer type"},
+			{"takes_two", "drop a `Thing`: in thing.h it", "too few arguments"},
+		}) {
+			write_program(t, dir, {{"main.slop", with(program, wrong[0])}, {"thing.h", header}})
+			code, output := sloppy_with_env(dir, env, "build", "main.slop")
+			ours := strings.index(output, wrong[1])
+			theirs := -1
+			for want in wrong[2:] do theirs = max(theirs, strings.last_index(output, want))
+			// One that takes more can't be called to ask what it returns, so what it is can't be compared, and the C compiler's count is all that's said.
+			in_order := theirs > ours && ours >= 0 || wrong[0] == "takes_two" && theirs >= 0
+			testing.expectf(t, code == 1 && strings.contains(output, "main.slop:2:") && in_order, "%s, `drops %s`: this compiler's words at the `drops`, then the C compiler's. exit %d:\n%s", cc, wrong[0], code, output)
+		}
+		// A name C doesn't have, whether or not the block is checked.
+		for checked in ([]bool{true, false}) {
+			source := with(program, "thing_gone")
+			if !checked do source, _ = strings.replace_all(source, " checked {", " {")
+			write_program(t, dir, {{"main.slop", source}, {"thing.h", header}})
+			code, output := sloppy_with_env(dir, env, "build", "main.slop")
+			explained := strings.index(output, "main.slop:2: `Thing` drops with `thing_gone`, which no `extern` block here declares, and C finds no declaration of it in thing.h either.")
+			from_c := strings.index(output, fmt.tprintf("%s failed:", cc))
+			testing.expectf(t, code == 1 && explained >= 0 && from_c > explained, "%s, a drop C doesn't have, checked %v: the compiler's word, then the C compiler's. exit %d:\n%s", cc, checked, code, output)
+		}
+		// A macro has no type to ask about, so it's declared, where a call is what's compared.
+		declared, _ := strings.replace_all(with(program, "THING_FREE"), "  fn thing_new", "  fn THING_FREE(thing: Thing)\n  fn thing_new")
+		write_program(t, dir, {{"main.slop", declared}, {"thing.h", header}})
+		code, output := sloppy_with_env(dir, env, "run", "--sanitize", "main.slop")
+		testing.expectf(t, code == 0 && output == "true true\n", "%s, a macro that's declared: exit %d:\n%s", cc, code, output)
+		write_program(t, dir, {{"main.slop", with(program, "THING_FREE")}, {"thing.h", header}})
+		code, output = sloppy_with_env(dir, env, "build", "main.slop")
+		testing.expectf(t, code == 1 && strings.contains(output, "main.slop:2:"), "%s, a macro that isn't: exit %d:\n%s", cc, code, output)
+	}
+	_ = os.remove_all(dir)
+}
+
 @(test)
 float_conversions_trap_in_release :: proc(t: ^testing.T) {
 	for name in ([]string{"trap_float_nan", "trap_float_narrow"}) {

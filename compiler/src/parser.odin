@@ -1607,6 +1607,7 @@ parse_extern :: proc(p: ^Parser, ast: ^File_AST) {
 			if at(p, .Ident) && token_at(p).text == "drops" {
 				next(p)
 				d.drops = expect_name(p, "the C function that closes it")
+				d.c_header, d.c_checked = header_name, checked
 			}
 			end_statement(p)
 			append(&ast.types, d)

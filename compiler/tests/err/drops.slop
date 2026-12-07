@@ -7,6 +7,11 @@ extern "support/ffi_helper.h" {
   fn third_free(a: Third, b: Third)
   type Fourth drops fourth_free
   fn fourth_free(f: Fourth)
+  // One that's declared is held to its declaration, though C's would take any pointer. Left undeclared, it's C's own, for as many types as name it.
+  type Fifth drops text_free // error: `text_free` has to take one `Fifth`, and return nothing or a number, to drop it
+  fn text_free(text: string?)
+  type Sixth drops free
+  type Seventh drops free
 }
 
 fn counter_gone(c: Counter) {}

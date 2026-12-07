@@ -6223,6 +6223,7 @@ extern_checks :: proc() -> string {
 		for d in pkg.ast.types {
 			extern_number_check(&out, pkg, d, &count)
 			extern_struct_check(&out, pkg, d, &count)
+			extern_drop_check(&out, pkg, d, &count)
 		}
 		for d in pkg.ast.fns do extern_check(&out, pkg, d, &count)
 	}
@@ -6262,6 +6263,36 @@ extern_number_check :: proc(out: ^strings.Builder, pkg: ^Package, d: ^Type_Decl,
 	why := tprintf("`%s` isn't a whole number in %s, and `%s` is declared as one. A number type here is for a C type that's an integer or an `enum`.", d.c_number, d.c_header, d.name)
 	sbprintf(out, "_Static_assert((%s)1.5 == 1, %s);\n", d.c_number, c_string(why))
 	count^ += 1
+}
+
+// `type Png = "wuffs_png__decoder *" drops free` in a `checked` block that doesn't declare `free`: that C has a function of that name which takes
+// one. Nothing else is known of it, so it's asked two ways. Its own type is compared with a function's that takes the type, a pointer to
+// `const` of it, or a pointer to `void`, whatever it returns, which is what says so in this compiler's words. Then a call of it with one,
+// under `STRICT_CALL`, has the C compiler say what it takes instead. A name C doesn't have is the C compiler's error at the first of these.
+// A macro has no type to compare, so one that drops is declared in the block, where a call is all that's asked of it.
+@(private = "file")
+extern_drop_check :: proc(out: ^strings.Builder, pkg: ^Package, d: ^Type_Decl, count: ^int) {
+	if d.kind != .Foreign || !d.c_checked || d.drops.text == "" do return
+	info := pkg.types[d.name]
+	if info == nil || info.type_decl != d || info.drops == nil || !info.drops.decl.drops_only do return
+	name := d.drops.text
+	spelling := opaque_spelling(info)
+	line := check_line(pkg, d.drops.pos)
+	id := count^
+	count^ += 1
+	takes := make([dynamic]string, context.temp_allocator)
+	append(&takes, spelling)
+	if strings.has_suffix(spelling, "*") && !strings.has_prefix(spelling, "const ") do append(&takes, tprintf("const %s", spelling))
+	append(&takes, "void *", "const void *")
+	compatible := strings.builder_make(context.temp_allocator)
+	for type, i in takes do sbprintf(&compatible, "%s__builtin_types_compatible_p(__typeof__(&%s), sl_extern_returned (*)(%s))", i > 0 ? " || " : "", name, type)
+	why := tprintf("`%s` can't drop a `%s`: in %s it isn't a function that takes one `%s` and nothing else. The next error says what it takes.", name, d.name, d.c_header, spelling)
+	sbprintf(out, "%s%sstatic inline void sl_extern_check_%d(%s sl_a0) {{\n", STRICT_CALL, line, id, spelling)
+	sbprintf(out, "#pragma GCC diagnostic push\n%s#pragma GCC diagnostic error \"-Wimplicit-function-declaration\"\n", QUIET_CALL)
+	sbprintf(out, "%stypedef __typeof__(%s(sl_a0)) sl_extern_returned;\n", line, name)
+	sbprintf(out, "%s_Static_assert(%s, %s);\n", line, strings.to_string(compatible), c_string(why))
+	sbprintf(out, "#pragma GCC diagnostic pop\n%s(void)%s(sl_a0);\n", line, name)
+	sbprintf(out, "%s}}\n#pragma GCC diagnostic pop\n", line)
 }
 
 // A struct's checks. Whatever its block, what copying it a field at a time relies on: that an array has as many as the declaration says, that a
