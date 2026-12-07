@@ -3346,9 +3346,12 @@ instance :: proc(f: ^Fn_Info, from, to: []^Type) -> ^Instance {
 	return inst
 }
 
-// An instance for a call written out, which says itself which parameters it gives.
+// An instance for a call written out, which says itself which parameters it gives. A method a type takes from its interface's default is the
+// default's body, made for the type (`taken_instance`).
 @(private = "file")
 instance_called :: proc(f: ^Fn_Info, from, to: []^Type) -> ^Instance {
+	f, from, to := f, from, to
+	if f.taken != nil do f, from, to = taken_instance(f, from, to)
 	ready_body(f)
 	inst := find_instance(f, from, to)
 	if c.started_lets > 0 do needs(inst.name, f)
