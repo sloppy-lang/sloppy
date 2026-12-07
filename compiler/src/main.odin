@@ -943,6 +943,10 @@ compile :: proc(path, c_source: string, options: Options) -> string {
 			case c_file != "":
 				append(c_files, c_file)
 				compiled[c_file] = Linked_C{dir, link.defines}
+			case strings.has_suffix(link.path, ".o") || strings.has_suffix(link.path, ".a"):
+				// An object or an archive someone built, given to the linker as it is.
+				whole, _ := filepath.clean(fmt.aprintf("%s/%s", dir, link.path), context.allocator)
+				append(libs, whole)
 			case link.path == "pkg:sqlite3" && wasm_target():
 				append(libs, WASM_SQLITE_MARK) // compiled from source below, as there's no system one to link
 			case strings.has_prefix(link.path, "pkg:"):
@@ -1119,6 +1123,7 @@ compile :: proc(path, c_source: string, options: Options) -> string {
 	for object in objects do os.remove(object)
 	for object in linked_private do os.remove(object)
 	if !linked_ok do os.exit(1)
+	forget_linked(program_dir)
 	if wasm && !wasm_finish(unfinished, options, strip) do os.exit(1)
 	publish(unfinished, binary)
 	return binary
@@ -1264,6 +1269,26 @@ cancelled_false :: proc(cc: C_Compiler, cache: string) -> string {
 	object := fmt.aprintf("%s/sl_cancelled_false.o", cache)
 	compile_once(cc, source, object, {})
 	return object
+}
+
+// What earlier builds kept of this program's linked C that this one didn't use: an object for older text, another set of defines or flags, or a file
+// that's no longer linked. Only once it's ten minutes old, so another build of the same program, with other text, keeps what it found. That one has
+// linked what it found to a name of its own anyway, and a file it's still writing has a name of its own, which goes after a day if a build never ended.
+@(private = "file")
+forget_linked :: proc(program_dir: string) {
+	used := make(map[string]bool, context.temp_allocator)
+	for d in linked_kept {
+		used[d.object] = true
+		used[d.list] = true
+		used[fmt.tprintf("%s.c", strings.trim_suffix(d.list, ".deps"))] = true
+	}
+	entries, err := os.read_all_directory_by_path(program_dir, context.temp_allocator)
+	if err != nil do return
+	for entry in entries {
+		if !strings.has_prefix(entry.name, "linked-") || entry.fullpath in used do continue
+		unfinished := strings.contains(entry.name, ".tmp")
+		if time.since(entry.modification_time) > (unfinished ? 24 * time.Hour : 10 * time.Minute) do os.remove(entry.fullpath)
+	}
 }
 
 // Whether a linked C file, or what it reaches, asks `sl_cancelled`, for `asks_cancelled`.

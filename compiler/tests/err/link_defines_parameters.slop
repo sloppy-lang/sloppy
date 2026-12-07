@@ -1,0 +1,2 @@
+// `defines` makes what `-D` makes, which is a name with a value, and not a macro with parameters.
+link "lib.h" defines ["MAX(a,b)=a"] // error: `MAX(a,b)` is a macro with parameters, which `defines` can't make

@@ -3,6 +3,7 @@ package sloppy
 import "core:fmt"
 import "core:hash"
 import "core:os"
+import "core:path/filepath"
 import "core:slice"
 import "core:strconv"
 import "core:strings"
@@ -834,8 +835,23 @@ parse_top_level :: proc(p: ^Parser, ast: ^File_AST) {
 			named := next(p)
 			link := Link_Decl{path = strings.trim(named.text, "\""), pos = named.pos, end = named.end}
 			is_c := strings.has_suffix(link.path, ".c") || strings.has_suffix(link.path, ".h")
+			wrote_defines := false
+			// What isn't C and isn't a library's name: an object or an archive is given to the linker as it is.
+			refused := true
+			switch filepath.ext(link.path) {
+			case ".cpp", ".cc", ".cxx", ".c++":
+				fail(p, named, fmt.tprintf("`link` compiles C, and `%s` is C++", link.path), "Build it into a `.a` or a `.o` with a C++ compiler, and `link` that, with the C++ library as `link \"stdc++\"`. What C calls in it is declared `extern \"C\"`.")
+			case ".S", ".s", ".asm":
+				fail(p, named, fmt.tprintf("`link` compiles C, and `%s` is assembly", link.path), "Build it into a `.o` with an assembler, and `link` that.")
+			case ".so", ".dylib", ".dll":
+				base := strings.trim_prefix(filepath.stem(link.path), "lib")
+				fail(p, named, fmt.tprintf("`%s` is a shared library, which `link` names without its file", link.path), fmt.tprintf("`link \"%s\"` links it from where the system's linker looks, and `link \"pkg:%s\"` from where pkg-config says it is.", base, base))
+			case:
+				refused = false
+			}
 			// `defines ["STB_IMAGE_WRITE_IMPLEMENTATION", "LEVEL=2"]`, which C sees as `-D` would give them.
 			if at(p, .Ident) && token_at(p).text == "defines" && kind_at(p, 1) == .LBracket {
+				wrote_defines = true
 				word := next(p)
 				next(p)
 				defines := make([dynamic]string)
@@ -844,12 +860,18 @@ parse_top_level :: proc(p: ^Parser, ast: ^File_AST) {
 					if item.kind != .String do break
 					define, escaped := define_text(item.text)
 					name, _, _ := strings.partition(define, "=")
+					control := false
+					for b in transmute([]u8)define do control ||= b < 0x20 || b == 0x7f
 					if !escaped {
 						fail(p, item, "a define's value can only have `\\\"` and `\\\\` escaped in it, and no `${`", "C is given the value as it's written here, as `-D` would give it.")
+					} else if control {
+						fail(p, item, "a define can't have a control character in it, as a line break or a carriage return", "C is given it as one argument, as `-D` would give it, and those would be read as something else on the way.")
+					} else if name == "" {
+						fail(p, item, "this define has no name before its `=`", "A define is a C name, with a value after `=` if it has one, as in `\"LEVEL=2\"`.")
+					} else if strings.contains(name, "(") {
+						fail(p, item, fmt.tprintf("`%s` is a macro with parameters, which `defines` can't make", name), "`defines` makes what `-D` makes: a name, with a value after `=` if it has one. Define the macro in a header the C file includes.")
 					} else if !is_c_name(name) {
 						fail(p, item, fmt.tprintf("`%s` isn't a name C can define", name), "A define is a C name, of letters, digits and `_`, not starting with a digit, with a value after `=` if it has one, as in `\"LEVEL=2\"`.")
-					} else if strings.contains_any(define, "\n\x00") {
-						fail(p, item, "a define's value has to be on one line")
 					} else {
 						for other in defines {
 							other_name, _, _ := strings.partition(other, "=")
@@ -864,7 +886,8 @@ parse_top_level :: proc(p: ^Parser, ast: ^File_AST) {
 				link.defines = defines[:]
 			}
 			// Without defines a header would be passed on as `-llib.h`, and the linker would say it can't find a library of that name.
-			if strings.has_suffix(link.path, ".h") && len(link.defines) == 0 {
+			if refused {
+			} else if strings.has_suffix(link.path, ".h") && !wrote_defines {
 				fail(p, named, "`link` takes a `.c` file or a library, and a header isn't either", "Name the header in an `extern` block, and `link` the `.c` file that defines what it declares. A library that's all in one header, as stb's are, is linked with the define that turns its implementation on: `link \"stb_image_write.h\" defines [\"STB_IMAGE_WRITE_IMPLEMENTATION\"]`.")
 			} else {
 				same := false

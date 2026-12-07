@@ -1,0 +1,4 @@
+// `link` compiles C. C++ and assembly are built some other way, into a `.a` or `.o` that `link` can name.
+link "f.cpp" // error: `link` compiles C, and `f.cpp` is C++
+link "f.S" // error: `link` compiles C, and `f.S` is assembly
+link "libf.so" // error: `libf.so` is a shared library, which `link` names without its file

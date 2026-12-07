@@ -18,7 +18,7 @@ A string is lent as C sees one, so `strlen` counts bytes too. One with a NUL in 
 
 ## A library of your own
 
-`link` adds a C file beside the source, a library, or `pkg:name` for pkg-config. This program has `tally.h`:
+`link` adds a C file beside the source, a library by its name, or `pkg:name` for pkg-config. A `.o` or `.a` file that was built some other way, as C++ or assembly is, is given to the linker as it is. This program has `tally.h`:
 
 ```c from tally/tally.h
 typedef struct Tally Tally;

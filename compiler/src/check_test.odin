@@ -3319,6 +3319,68 @@ what_c_errors_are_explained_is_true :: proc(t: ^testing.T) {
 	_ = os.remove_all(cache)
 }
 
+// An object or an archive that `link` names is given to the linker as it is, from beside the file that names it.
+@(test)
+link_takes_an_object_and_an_archive :: proc(t: ^testing.T) {
+	env, cache := fresh_cache("link_objects")
+	cwd, _ := os.get_working_directory(context.allocator)
+	dir := fmt.aprintf("%s/%s/program", cwd, cache)
+	write_program(t, dir, {
+		{"main.slop", "link \"built/f.o\"\nlink \"built/libg.a\"\n\nextern \"fg.h\" {\n  fn f(): int\n  fn g(): int\n}\n\nfn main() {\n  print(\"${f()} ${g()}\")\n}\n"},
+		{"fg.h", "#include <stdint.h>\nint64_t f(void);\nint64_t g(void);\n"},
+		{"built/f.c", "#include <stdint.h>\nint64_t f(void) { return 3; }\n"},
+		{"built/g.c", "#include <stdint.h>\nint64_t g(void) { return 4; }\n"},
+	})
+	for command in ([][]string{{"clang", "-c", "built/f.c", "-o", "built/f.o"}, {"clang", "-c", "built/g.c", "-o", "built/g.o"}, {"ar", "rcs", "built/libg.a", "built/g.o"}}) {
+		state, _, stderr, _ := exec_through_signals(os.Process_Desc{command = command, working_dir = dir})
+		testing.expectf(t, state.exit_code == 0, "%v: %s", command, string(stderr))
+	}
+	for mode in ([]string{"debug", "--release"}) {
+		args := make([dynamic]string)
+		append(&args, "run")
+		if mode != "debug" do append(&args, mode)
+		append(&args, "main.slop")
+		code, output := sloppy_in_env(dir, env, ..args[:])
+		testing.expectf(t, code == 0 && output == "3 4\n", "%s: exit %d:\n%s", mode, code, output)
+	}
+	_ = os.remove_all(cache)
+}
+
+// What a program's builds kept of its linked C and the last build didn't use goes, once it's ten minutes old: an object for older text, for other defines,
+// or of a file no longer linked. A younger one stays, as another build of the same program may still be using it.
+@(test)
+linked_objects_no_build_uses_go :: proc(t: ^testing.T) {
+	env, cache := fresh_cache("linked_cleanup")
+	dir := fmt.aprintf("%s/program", cache)
+	program :: proc(define: string, other: bool) -> string {
+		return strings.concatenate({"link \"k.c\" defines [\"", define, "\"]\n", other ? "link \"other.c\"\n" : "", "\nextern \"k.h\" {\n  fn k(): int\n}\n\nfn main() {\n  print(\"${k()}\")\n}\n"})
+	}
+	write_program(t, dir, {{"main.slop", program("V=1", true)}, {"k.h", "#include <stdint.h>\nint64_t k(void);\n"}, {"k.c", "#include \"k.h\"\nint64_t k(void) { return V; }\n"}, {"other.c", "int other_one(void) { return 1; }\n"}})
+	linked :: proc(cache: string) -> (objects: int, names: [dynamic]string) {
+		for file in cache_entries(cache) {
+			if !strings.has_prefix(file.name, "linked-") do continue
+			append(&names, file.name)
+			if strings.has_suffix(file.name, ".o") do objects += 1
+		}
+		return
+	}
+	run :: proc(t: ^testing.T, dir: string, env: []string, want: string) {
+		code, output := sloppy_in_env(dir, env, "run", "main.slop")
+		testing.expectf(t, code == 0 && output == want, "exit %d:\n%s", code, output)
+	}
+	run(t, dir, env, "1\n")
+	testing.expect(t, os.write_entire_file(fmt.tprintf("%s/main.slop", dir), program("V=2", false)) == nil)
+	run(t, dir, env, "2\n")
+	objects, names := linked(cache)
+	testing.expectf(t, objects == 3, "what's under ten minutes old stays: %v", names)
+	// Ten minutes later: only what the build used is left.
+	for file in cache_entries(cache) do if strings.has_prefix(file.name, "linked-") do _ = os.change_times(file.fullpath, time.now(), time.time_add(time.now(), -11 * time.Minute))
+	run(t, dir, env, "2\n")
+	objects, names = linked(cache)
+	testing.expectf(t, objects == 1, "only the object the build used is left: %v", names)
+	_ = os.remove_all(cache)
+}
+
 // A small program cut into more files than it has things to put in them, so some are empty and so the same, builds and runs, and as ThinLTO in
 // a release build, which refuses to be given one file twice.
 @(test)

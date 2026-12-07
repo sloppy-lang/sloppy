@@ -1,0 +1,2 @@
+// A define begins with its name.
+link "lib.h" defines ["=1"] // error: this define has no name before its `=`

@@ -1,0 +1,2 @@
+// A define has no line breaks or other control characters in it, which a shell or a C compiler would read otherwise.
+link "lib.h" defines ["LIB_IMPLEMENTATION=12"] // error: a define can't have a control character in it

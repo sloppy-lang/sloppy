@@ -187,7 +187,7 @@ write_watch_inputs :: proc(path: string) {
 		dir := pkg.dir
 		if dir == "" do dir = root
 		for link in pkg.ast.links {
-			if !strings.has_suffix(link.path, ".c") && !strings.has_suffix(link.path, ".h") do continue
+			if !strings.has_suffix(link.path, ".c") && !strings.has_suffix(link.path, ".h") && !strings.has_suffix(link.path, ".o") && !strings.has_suffix(link.path, ".a") do continue
 			c_file, _ := filepath.join({dir, link.path})
 			note_c_file(c_file, dir, root)
 		}
