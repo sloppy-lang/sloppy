@@ -1,10 +1,11 @@
 // For tests/term/test.sh: a child in a group of its own is in the background on the terminal, and one that reads from the terminal gets an error, where it
 // would be stopped and wait for good. So it ends, and says why. One that changes the terminal's settings is stopped instead, so the settings stay this
-// program's, and `stopped` says so.
+// program's, and `stopped` says so. That's what a password prompt does, which turns the echo off before it reads: tests/term/prompt.c, whose path is the
+// first argument, is one.
 import std/process
 import std/tasks { Cancel }
 
-fn main(): Result<void> {
+fn main(args: List<string>): Result<void> {
   let child = try process.start(["sh", "-c", "read x </dev/tty; echo \"read gave $?\"; stty -g </dev/tty >/dev/null && echo settings read"], group: true)
   let said = Cancel.after(Duration.seconds(5)).run(() => {
     let lines = [child.readLine() ?? "none", child.readLine() ?? "none"]
@@ -27,6 +28,20 @@ fn main(): Result<void> {
   print("changing the terminal stopped it: ${stopped}, and the settings are as they were: ${before == after}")
   if before != after { let _ = process.run(["sh", "-c", "stty \"$1\" </dev/tty", "sh", before]) }
   print("and once it's killed and waited for, it's stopped: ${still}")
+
+  let asker = try process.start([args.first() ?? "prompt"], stderr: .Merged, group: true)
+  looks = 0
+  while !asker.stopped() && asker.ended().isNone() && looks < 300 {
+    sleep(Duration.millis(10))
+    looks += 1
+  }
+  let asking = "${asker.stopped()}, ended: ${asker.ended().isSome()}"
+  // Stopped, it says nothing and never ends, so a read of it is given a time limit.
+  let heard = Cancel.after(Duration.millis(100)).run(() => Ok(asker.readLine()))
+  asker.kill()
+  let code = asker.wait()
+  let last = try process.text(["sh", "-c", "stty -g </dev/tty"])
+  print("a password prompt is stopped: ${asking}, said something: ${heard.isOk()}, killed: ${code}, stopped: ${asker.stopped()}, settings as they were: ${before == last}")
   print("done")
   return Ok()
 }

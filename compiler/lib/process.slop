@@ -166,9 +166,12 @@ pub type Piece = { stream: Stream, bytes: Bytes }
 // and without one SIGKILL comes at once. Where there's no `/bin/sh`, as in an empty container, there's no guard: the group is reached as with one until the
 // child has been waited for, and only a program that dies leaves what's in the group running.
 //
-// In a group of its own the child is in the background on this program's terminal, so reading from the terminal fails for it, with an error it can say:
-// `sudo`, `ssh` and `git` asking for a password fail at once. A program that undoes that, as an interactive shell does, is stopped instead, and waits until
-// it's sent `.Cont`, which `stopped` tells. Nothing in the group can change the terminal's settings: that stops it too.
+// In a group of its own the child is in the background on this program's terminal. Reading from the terminal fails for it at once, with an error it can
+// say, so a prompt that only reads, as `git` asking for a username does, ends there. Nothing in the group can change the terminal's settings: a program that
+// tries is stopped, and that's what a prompt that turns the echo off does, as `git` asking for a password does, and anything that calls `getpass`. A program
+// that takes reading the terminal back, as an interactive shell does, is stopped when it reads. A stopped child writes nothing and doesn't end, and `.Cont`
+// only lets it try again, which stops it again. So give a read of it a time limit, ask `stopped` when that runs out, and `kill` one that is. `process.call`
+// is for a command that has to ask at the terminal.
 pub fn start(command: List<string>, cwd: string? = None, env: Map<string, string>? = None, stderr: Stderr = .Theirs, group: bool = false): Result<Child, Error> {
   let proc = try started(command, cwd, env, PIPED, PIPED, if stderr is .Piped { PIPED } else { THEIRS }, group: group, merged: stderr is .Merged)
   if group { sl_process_guard(proc) }
@@ -181,8 +184,8 @@ pub fn Child.pid(self): int {
   return sl_process_pid(self.proc)
 }
 
-// Whether it's stopped now, as by `signal(.Stop)` or by reading the terminal from a group of its own, without waiting. That it has gone on with `.Cont` can
-// be told a moment after it has. Only the child itself is looked at, not what it started.
+// Whether it's stopped now, as by `signal(.Stop)` or by changing the terminal's settings from a group of its own, without waiting. That it has gone on with
+// `.Cont` can be told a moment after it has, and one that has ended isn't stopped. Only the child itself is looked at, not what it started.
 pub fn Child.stopped(self): bool {
   return sl_process_stopped(self.proc)
 }

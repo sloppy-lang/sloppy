@@ -156,10 +156,15 @@ printf '\n' | "$keys" size >"$work/piped.out" 2>&1
 check "no terminal, no size" has "$work/piped.out" '^size 0 0$'
 
 build/sloppy build --sanitize -o "$work/background" tests/term/background.slop || exit 1
-on_pty background "wait done" "$work/background"
+${CC:-cc} -O1 -o "$work/prompt" tests/term/prompt.c || exit 1
+on_pty background "wait done" "$work/background" "$work/prompt"
 check "a child in a group of its own that reads the terminal gets an error and ends" wrote background "read gave 1, settings read, and it exited with 0"
 check "and one that changes the terminal's settings is stopped, and they stay" wrote background "changing the terminal stopped it: true, and the settings are as they were: true"
 check "and it isn't stopped once it has been killed and waited for" wrote background "and once it's killed and waited for, it's stopped: false"
+check "a password prompt, which turns the echo off, is stopped until it's killed, and the echo stays on" wrote background "a password prompt is stopped: true, ended: false, said something: false, killed: 137, stopped: false, settings as they were: true"
+# The same prompt in the foreground gets as far as reading, so it's the group that stopped it.
+on_pty prompt $'wait echo off\nexpect noecho\nsend secret\\r\nwait read 7' "$work/prompt"
+check "and the same prompt in the foreground turns it off and reads" said prompt "exit 0"
 
 # `log` colors its levels on a terminal, and only there.
 
