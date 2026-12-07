@@ -1,0 +1,176 @@
+// A method of an interface can have a body, which is what a type that says the interface does when it doesn't write the method itself.
+// The body sees `self` only through the interface's methods, and a type that writes the method has its own instead.
+import std/json
+
+interface Shape {
+  fn area(self): float
+  fn describe(self): string { return "a shape of ${self.area()}" }
+  fn twice(self): string { return "${self.describe()} and ${self.describe()}" }
+}
+
+type Square: Shape = { side: float }
+fn Square.area(self) { return self.side * self.side }
+
+type Circle: Shape = { r: float }
+fn Circle.area(self) { return 3.0 * self.r * self.r }
+fn Circle.describe(self) { return "a circle" }
+
+fn show<T: Shape>(x: T): string { return x.describe() }
+
+// A generic interface: the default is of `Self` and `T`.
+interface Source<T> {
+  fn next(self): T
+  fn pair(self): (T, T) { return (self.next(), self.next()) }
+  fn label(self): string { return "a source" }
+}
+type Ones: Source<int> = {}
+fn Ones.next(self) { return 1 }
+type Words: Source<string> = { word: string }
+fn Words.next(self) { return self.word }
+fn Words.label(self) { return "words" }
+type Same<T>: Source<T> = { item: T }
+fn Same.next(self) { return self.item }
+
+// A generic method with a default, and one without.
+interface Collector {
+  fn note<T>(self, what: T): string { return "${self.name()} noted ${what}" }
+  fn name(self): string
+}
+type Quiet: Collector = {}
+fn Quiet.name(self) { return "quiet" }
+type Loud: Collector = {}
+fn Loud.name(self) { return "loud" }
+fn Loud.note<T>(self, what: T): string { return "LOUD ${what}" }
+
+// A union takes it once, and a variant handed on is its union.
+interface Named {
+  fn name(self): string
+  fn greeting(self): string { return "hello, ${self.name()}" }
+  fn same(self): bool { return self == self }
+  fn shown(self): string { return "${self}" }
+  fn held(self): string { let h: Named = self; return h.name() }
+}
+type Pet: Named =
+  | Cat { lives: int }
+  | Dog
+fn Pet.name(self) { return match self { .Cat { .. } => "cat", .Dog => "dog" } }
+
+// What a default asks beyond the interface.
+interface Sent {
+  fn wire(self): string { return json.encode(self) }
+  fn tag(self): string
+}
+type Note: Sent = { text: string }
+fn Note.tag(self) { return "note" }
+type Hook: Sent = { run: fn(): int }
+fn Hook.tag(self) { return "hook" }
+fn Hook.wire(self) { return "\"a hook\"" }
+
+// Two defaults that call each other: a type writes one.
+interface Eq {
+  fn eq(self, other: int): bool { return !self.ne(other) }
+  fn ne(self, other: int): bool { return !self.eq(other) }
+}
+type Five: Eq = {}
+fn Five.eq(self, other) { return other == 5 }
+
+// One-value types: what it holds first, then the default.
+interface Sized {
+  fn size(self): int
+  fn big(self): bool { return self.size() > 3 }
+}
+type Bag: Sized = { n: int }
+fn Bag.size(self) { return self.n }
+fn Bag.big(self) { return true }
+type Wrapped(Bag): Sized
+type Count(int): Sized
+fn Count.size(self) { return self.value }
+
+// A listed type takes it through the interface only.
+interface Shown for int, string {
+  fn shown(self): string { return "<${self}>" }
+}
+fn through<T: Shown>(x: T): string { return x.shown() }
+
+// An opaque type takes one as any other does.
+opaque type Token: Named = { text: string }
+fn Token.name(self) { return self.text }
+
+// A default added to an interface that types already conform to. `Old` wrote `area` and nothing else, and still conforms: it has `describe`
+// and `twice` now. `Circle`, above, had a `describe` of its own before the interface had one, and keeps it.
+type Old: Shape = { w: float, h: float }
+fn Old.area(self) { return self.w * self.h }
+
+// A mutable interface's default changes `self` through its methods, in a closure too, and passes an error on with `try`.
+mutable interface Counter {
+  fn bump(self)
+  fn count(self): int
+  fn bumpTwice(self): int { self.bump(); self.bump(); return self.count() }
+  fn each(self, times: int): List<int> {
+    let step = () => { self.bump(); return self.count() }
+    var out: List<int> = []
+    for _ in 0..times { out = out.concat([step()]) }
+    return out
+  }
+  fn half(self): Result<int, string> {
+    let n = try self.checked()
+    return Ok(n / 2)
+  }
+  fn checked(self): Result<int, string> { return if self.count() % 2 == 0 { Ok(self.count()) } else { Err("odd") } }
+}
+mutable type Tally: Counter = { var n: int }
+fn Tally.bump(self) { self.n += 1 }
+fn Tally.count(self) { return self.n }
+fn main() {
+  let s = Square { side: 2.0 }
+  print(s.describe()) // expect: a shape of 4.0
+  print(Circle { r: 1.0 }.describe()) // expect: a circle
+  print(show(s)) // expect: a shape of 4.0
+  print(show(Circle { r: 1.0 })) // expect: a circle
+  let held: List<Shape> = [s, Circle { r: 1.0 }]
+  for h in held { print(h.twice()) }
+  // expect: a shape of 4.0 and a shape of 4.0
+  // expect: a circle and a circle
+  print("${Ones {}.pair()}") // expect: (1, 1)
+  print("${Words { word: "w" }.pair()} ${Words { word: "w" }.label()} ${Ones {}.label()}") // expect: ("w", "w") words a source
+  print("${Same { item: 2.5 }.pair()}") // expect: (2.5, 2.5)
+  let sources: List<Source<int>> = [Ones {}, Same { item: 7 }]
+  for s in sources { print("${s.pair()} ${s.label()}") }
+  // expect: (1, 1) a source
+  // expect: (7, 7) a source
+  print(Quiet {}.note(3)) // expect: quiet noted 3
+  print(Loud {}.note("x")) // expect: LOUD x
+  let collectors: List<Collector> = [Quiet {}, Loud {}]
+  for k in collectors { print(k.note(1.5)); print(k.note("s")) }
+  // expect: quiet noted 1.5
+  // expect: quiet noted s
+  // expect: LOUD 1.5
+  // expect: LOUD s
+  let cat = Pet.Cat { lives: 9 }
+  print(cat.greeting()) // expect: hello, cat
+  print(Pet.Dog.greeting()) // expect: hello, dog
+  print("${cat.same()} ${cat.shown()} ${Pet.Dog.shown()} ${cat.held()}") // expect: true Cat { lives: 9 } Dog cat
+  let pets: List<Named> = [cat, Pet.Dog]
+  for p in pets { print(p.greeting()) }
+  // expect: hello, cat
+  // expect: hello, dog
+  print(Note { text: "hi" }.wire()) // expect: {"text":"hi"}
+  print(Hook { run: () => 1 }.wire()) // expect: "a hook"
+  let sent: List<Sent> = [Note { text: "held" }]
+  for s in sent { print(s.wire()) } // expect: {"text":"held"}
+  print("${Five {}.ne(5)} ${Five {}.ne(4)}") // expect: false true
+  print("${Wrapped(Bag { n: 1 }).big()} ${Count(1).big()} ${Count(9).big()}") // expect: true false true
+  print("${through(5)} ${through("s")}") // expect: <5> <s>
+  let shown: List<Shown> = [5, "five"]
+  for s in shown { print(s.shown()) }
+  // expect: <5>
+  // expect: <five>
+  print(Token { text: "tok" }.greeting()) // expect: hello, tok
+  print(Old { w: 2.0, h: 3.0 }.twice()) // expect: a shape of 6.0 and a shape of 6.0
+  let tally = Tally { n: 0 }
+  print("${tally.bumpTwice()}") // expect: 2
+  print("${tally.each(3)}") // expect: [3, 4, 5]
+  print("${debug(tally.half())}") // expect: Err("odd")
+  let counter: Counter = tally
+  print("${counter.bumpTwice()} ${debug(counter.half())}") // expect: 7 Err("odd")
+}

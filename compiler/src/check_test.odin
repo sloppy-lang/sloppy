@@ -712,6 +712,36 @@ what_to_write_for_an_interface_is_only_for_a_missing_method :: proc(t: ^testing.
 	testing.expectf(t, ok, "expected one error, about what `amount` takes, with no help, got:\n%s", format_diagnostics(file))
 }
 
+// A default's type parameters are its `self`'s type, the interface's own and then the method's, and only the method's are written on it.
+// So the fix for a bound that's missing goes where the parameter is written: on the method, or on the interface. This used to index the
+// method's with the default's, and crash.
+@(test)
+a_missing_bound_in_a_default_is_fixed_where_its_parameter_is_written :: proc(t: ^testing.T) {
+	cases := [][2]string {
+		{"interface Src<T> {\n  fn next(self): T\n  fn lt(self): bool { return self.next() < self.next() }\n}\nfn main() {}\n", "interface Src<T: Ord> {"},
+		{"interface Src<A, T: Shown> {\n  fn next(self): T\n  fn lt(self): bool { return self.next() < self.next() }\n}\ninterface Shown { fn shown(self): string }\nfn main() {}\n", "interface Src<A, T: Shown + Ord> {"},
+		{"interface Col<X> {\n  fn note<A, U>(self, a: A, u: U): bool { return u < u }\n}\nfn main() {}\n", "fn note<A, U: Ord>(self"},
+		{"import std/json\ninterface Col {\n  fn note<U>(self, u: U): string { return json.encode(u) }\n}\nfn main() {}\n", "fn note<U: Marshal>(self"},
+		{"interface Col<T: Ord> {\n  fn next(self): T\n  fn sum(self): T { return self.next() + self.next() }\n}\nfn main() {}\n", "interface Col<T: Arithmetic> {"},
+	}
+	for each in cases {
+		file := new(Source_File)
+		file.path = "x.slop"
+		file.text = each[0]
+		check_program(file)
+		ok := len(file.diagnostics) == 1 && file.diagnostics[0].fix.has
+		testing.expectf(t, ok, "expected one error with a fix, got:\n%s", format_diagnostics(file))
+		if !ok do continue
+		fix := file.diagnostics[0].fix
+		again := new(Source_File)
+		again.path = "x.slop"
+		again.text = strings.concatenate({each[0][:fix.from], fix.text, each[0][fix.to:]})
+		testing.expectf(t, strings.contains(again.text, each[1]), "the fix should write %q, and wrote:\n%s", each[1], again.text)
+		check_program(again)
+		testing.expectf(t, len(again.diagnostics) == 0, "what the fix wrote should check, got:\n%s", format_diagnostics(again))
+	}
+}
+
 // A record written without its type is told about `.{ }`, which is what it wanted where the type is known, and what the fix writes checks.
 @(test)
 a_record_without_its_type_is_told_about_the_dot :: proc(t: ^testing.T) {

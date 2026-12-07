@@ -1,0 +1,33 @@
+// A default that asks of a type parameter what it isn't bound by. The parameter is the method's own or the interface's, and the error says
+// where each is written. These used to crash the compiler, as a default has its `self`'s type and the interface's parameters ahead of the
+// method's own, and the fix was looked for among the method's alone.
+import std/json
+
+interface Src<T> {
+  fn next(self): T
+  fn enc(self): string { return json.encode(self.next()) } // error: `json.encode` needs its `T` to be `Marshal`, but `T` isn't declared `T: Marshal`
+  fn lt(self): bool { return self.next() < self.next() } // error: Write `Src<T: Ord>`, which asks it of every type that says it's a `Src`, or leave the default out and write `lt` on each type.
+}
+
+interface Bounded<T: Shown> {
+  fn next(self): T
+  fn sum(self): T { return self.next() + self.next() } // error: Write `Bounded<T: Shown + Arithmetic>`, which asks it of every type that says it's a `Bounded`
+}
+interface Shown { fn shown(self): string }
+
+interface Col {
+  fn name(self): string
+  fn note<A, U>(self, a: A, u: U): string { return json.encode(u) } // error: Write `<U: Marshal>`.
+  fn less<A, U>(self, a: A, u: U): bool { return u < u } // error: `U` has no order here, so it can't be compared with `<`
+  fn more<A: Ord, U>(self, a: A, u: U): A { return a + a } // error: Write `<A: Arithmetic>`, which has an order too.
+}
+
+// A closure in a default, and a name for `self`, ask what the default would.
+interface K {
+  fn a(self): bool { let f = () => self < self; return f() } // related: the default asks it here
+  fn b(self): bool { let me = self; return me >= self } // related: the default asks it here
+  fn c(self): bool { return [1].map(_ => self > self)[0] } // related: the default asks it here
+}
+type R: K = { f: fn(): int } // error: `R` can't take `a` from `K`: `R` has no order // error: `R` can't take `b` from `K` // error: `R` can't take `c` from `K`
+
+fn main() {}

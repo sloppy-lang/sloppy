@@ -13184,7 +13184,10 @@ ask_for_bound :: proc(d: ^Diagnostic, t: ^Type, bound: string, f: ^Fn_Info) {
 		in_scope := slice.concatenate([][]^Type{own_params(f), f.tparams}, context.temp_allocator)
 		for p, i in f.tparams {
 			if p != t do continue
-			for te in f.decl.params[i].bounds {
+			written, of_interface := written_type_param(f, i)
+			if written == nil do break
+			if of_interface do d.help = fmt.tprintf("Write `Arithmetic` in place of `Ord` where `%s` declares `%s`, as `%s: Arithmetic` has an order too.", f.default_of.name, t.name, t.name)
+			for te in written.bounds {
 				if r := prune(resolve_type(te, in_scope, true)); r.kind == .Named && r.info == ord_info {
 					fixed(d, te.pos.offset, te.end, "Arithmetic")
 					return
@@ -13199,11 +13202,17 @@ ask_for_bound :: proc(d: ^Diagnostic, t: ^Type, bound: string, f: ^Fn_Info) {
 	decl := f.decl
 	for p, i in f.tparams {
 		if p != t do continue
-		if written := decl.params[i].bounds; len(written) > 0 {
+		param, of_interface := written_type_param(f, i)
+		if param == nil do return
+		// The interface's own, in a default: what's asked of it there is asked of every type that says the interface.
+		if of_interface {
+			d.help = fmt.tprintf("Write `%s<%s>`, which asks it of every type that says it's a `%s`, or leave the default out and write `%s` on each type.", f.default_of.name, strings.trim_suffix(strings.trim_prefix(d.help, "Write `<"), ">`."), f.default_of.name, f.name)
+		}
+		if written := param.bounds; len(written) > 0 {
 			after := slice.last(written).end
 			fixed(d, after, after, fmt.tprintf(" + %s", bound))
 		} else {
-			after := decl.params[i].pos.offset + len(p.name)
+			after := param.pos.offset + len(p.name)
 			fixed(d, after, after, fmt.tprintf(": %s", bound))
 		}
 		return
@@ -13220,6 +13229,18 @@ ask_for_bound :: proc(d: ^Diagnostic, t: ^Type, bound: string, f: ^Fn_Info) {
 		}
 		return
 	}
+}
+
+// Where a function's type parameter is written. A default's are its `self`'s type, which is written nowhere, then the interface's own, then
+// the method's, and only the method's are in its declaration.
+@(private = "file")
+written_type_param :: proc(f: ^Fn_Info, i: int) -> (param: ^Type_Param_Decl, of_interface: bool) {
+	if f.default_self == nil do return i >= 0 && i < len(f.decl.params) ? &f.decl.params[i] : nil, false
+	of := f.default_of
+	if i <= 0 || of == nil || of.iface_decl == nil do return nil, false
+	if i <= len(of.params) do return i - 1 < len(of.iface_decl.params) ? &of.iface_decl.params[i - 1] : nil, true
+	own := i - 1 - len(of.params)
+	return own < len(f.decl.params) ? &f.decl.params[own] : nil, false
 }
 
 // A `T` used for what it isn't bound by: reports it, with how to ask for the bound.
