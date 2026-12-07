@@ -55,3 +55,11 @@ fn Cleared.unmarshal(raw) { return Ok(Cleared { form: raw }) }
 fn Cleared.status(self): http.Status { return .ResetContent }
 fn Cleared.headers(self): List<(string, string)> { return [("X-Form", self.form)] }
 fn Cleared.doc(self): string { return "Clear the form" }
+
+// It has a `kind` that names another type of content. `http` sends an answer as the route does, so that's a method like any other, which nothing asks.
+pub type Sheet: Marshal<string>, http.Answer = { rows: string }
+fn Sheet.marshal(self): string { return self.rows }
+fn Sheet.unmarshal(raw) { return Ok(Sheet { rows: raw }) }
+fn Sheet.status(self): http.Status { return .Ok }
+fn Sheet.headers(self): List<(string, string)> { return [] }
+pub fn Sheet.kind(self): string { return "text/csv" }

@@ -48,6 +48,7 @@ fn main() {
     .get("/typed", _ => Ok(moves.Said { text: "a,b", lines: [("Content-Type", "text/csv")] }))
     .get("/typed-quietly", _ => Ok(moves.Said { text: "a,b", lines: [("X-Kind", "csv"), ("content-TYPE", "text/csv")] }))
     .get("/nearly-typed", _ => Ok(moves.Said { text: "hi", lines: [("Content", "all"), ("Content-Typed", "by hand"), ("X-Content-Type", "csv")] }))
+    .get("/sheet", _ => Ok(moves.Sheet { rows: "a,b" }))
   let app = api.app
   print(show(app.handle(http.request("POST", "/go")))) // expect: 303 | Content-Type: application/json | Location: /books | "/books"
   print(show(app.handle(http.request("POST", "/noted")))) // expect: 303 | Content-Type: application/json | Location: /books | X-Note: saved | "/books"
@@ -63,6 +64,8 @@ fn main() {
   print("${app.handle(http.request("GET", "/typed-quietly")).status.code}") // expect: 500
   // Only that name is refused: one that starts as it does, or that it starts, is a header like any other.
   print(show(app.handle(http.request("GET", "/nearly-typed")))) // expect: 200 | Content-Type: application/json | Content: all | Content-Typed: by hand | X-Content-Type: csv | "hi"
+  // An answer is sent as the route sends it, whatever a method of its own calls it, and a document says what's sent.
+  print("${moves.Sheet { rows: "" }.kind()} ${show(app.handle(http.request("GET", "/sheet")))}") // expect: text/csv 200 | Content-Type: application/json | "a,b"
   // A 204, a 205 and a 304 have no body, so nothing is written for one and it says no type, from `handle` as on a socket.
   print(show(app.handle(http.request("GET", "/kept")))) // expect: 200 | Content-Type: application/json | ETag: "v1" | {"title":"Emma"}
   print("${show(app.handle(http.request("GET", "/kept", headers: [http.Header { name: "If-None-Match", value: "\"v1\"" }])))}|") // expect: 304 | ETag: "v1" | |
@@ -88,6 +91,7 @@ fn main() {
   // A document asks what `http` asks: whether the type says `http.Answer`, and not whether it has the methods.
   print("${document.contains(`"/lookalike":{"get":{"operationId":"getLookalike","responses":{"200":{"description":"Success","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Lookalike"}}}}}}}`)}") // expect: true
   print("${document.contains(`"/failed":{"get":{"operationId":"getFailed","responses":{"200":{"description":"Success","content":{"application/json":{"schema":{"type":"string"}}}},"500":{"description":"internal"`)}") // expect: true
+  print("${document.contains(`"/sheet":{"get":{"operationId":"getSheet","responses":{"200":{"description":"Success","content":{"application/json":{"schema":{"type":"string"}}}}}}}`)}") // expect: true
   // A status that's a literal 204, 205 or 304 has no body in a document either, and one that isn't a literal is some 2xx with the body.
   print("${document.contains(`"/taken":{"put":{"operationId":"putTaken","requestBody":{"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/Book"}}}},"responses":{"204":{"description":"Nothingtosendback"},"400":`)}") // expect: true
   print("${document.contains(`"/reset":{"post":{"operationId":"postReset","responses":{"205":{"description":"Cleartheform"}}}}`)}") // expect: true
