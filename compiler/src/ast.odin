@@ -219,6 +219,7 @@ Extern_Struct :: struct {
 	header:  string,
 	rest:    bool, // `{ x: f32, .. }`: C's own struct is kept whole in the record, beside the fields it names, so what it doesn't name comes back as C left it
 	rest_pos: Pos,
+	lengths: []Extern_Length, // `len: csize = lengthOf ptr`: fields of C's that the record doesn't have, each filled with how long a lent buffer is
 }
 
 Extern_Field :: struct {
@@ -226,6 +227,20 @@ Extern_Field :: struct {
 	count:  int, // `m: f32[16]`: how many it's an array of, which is a list here. 0 for a field that isn't one
 	count_pos: Pos,
 	count_end: int,
+	pointer: bool, // `ptr: pointer MutBytes`: a buffer of the program's, lent for the call. C's field is the address of its bytes
+}
+
+// A field of a C struct that's the length of a buffer lent in another of its fields. It's C's alone: the program doesn't set or read it.
+Extern_Length :: struct {
+	name:      string,
+	pos:       Pos,
+	end:       int,
+	type:      ^Type_Expr, // as written, which has to be a number
+	c_type:    string,
+	length_of: Token,
+	// Filled in by the checker.
+	source:    int, // which of the record's fields it's the length of, or -1
+	resolved:  ^Type,
 }
 
 // How a parameter of a C function is passed, when it isn't simply passed.

@@ -6193,7 +6193,8 @@ extern_call :: proc(f: ^Fn_Info, values: []string, pos: Pos) -> string {
 		case held[i] != "":
 			append(&parts, held[i])
 		case c_struct_of(part) != nil:
-			append(&parts, struct_back(part, slot, f.name, pos))
+			// An `inout` that lends a buffer gets the same buffer back, from the record that was passed.
+			append(&parts, struct_back(part, slot, f.name, pos, x.kind == .Inout && x.arg >= 0 && lends_a_buffer(part) ? values[x.arg] : ""))
 		case part.kind == .Named && part.info == option_info:
 			inner := canon(part.args[0])
 			ct := ctype(part)
@@ -6336,6 +6337,10 @@ extern_struct_check :: proc(out: ^strings.Builder, pkg: ^Package, d: ^Type_Decl,
 	for field, i in info.fields {
 		c_field_type := in_c.fields[i]
 		ft := canon(field.type)
+		if c_field_type.pointer {
+			extern_lent_check(out, pkg, d, in_c, field.name, d.fields[i].pos, ft.kind == .Named && ft.info == bytes_info, count)
+			continue
+		}
 		item := c_field_type.count > 0 ? canon(ft.args[0]) : ft
 		type := c_field_type.c_type != "" ? c_field_type.c_type : c_struct_of(item) != nil ? c_struct_of(item).c_name : ctype(item).name
 		// The field's type is asked for once, so one the header doesn't have is one error.
@@ -6371,6 +6376,47 @@ extern_struct_check :: proc(out: ^strings.Builder, pkg: ^Package, d: ^Type_Decl,
 		why = tprintf("%s isn't declared as %s has it. This `extern` makes it `%s`, and the next error says what the header has.", whose, in_c.header, shown)
 		sbprintf(out, "_Static_assert(%s, default: 0), %s); enum {{ sl_extern_check_%d = %s) }};\n", generic, c_string(why), id, generic)
 	}
+	// `len: csize = lengthOf ptr`: a number field of C's, held to its size and kind as any number field is, and compared exactly where the block is `checked`.
+	for length in in_c.lengths {
+		if length.resolved == nil do continue
+		type := length.c_type != "" ? length.c_type : ctype(canon(length.resolved)).name
+		id := count^
+		count^ += 1
+		line := check_line(pkg, length.pos)
+		sbprintf(out, "%stypedef __typeof__(((%s *)0)->%s) sl_extern_field_%d;\n", line, in_c.c_name, length.name, id)
+		place := tprintf("(*(sl_extern_field_%d *)0)", id)
+		whose := tprintf("`%s` of `%s`", length.name, in_c.c_name)
+		why := tprintf("%s isn't the size or the kind of number in %s that `%s` is, so it would be copied wrong. Write C's own type for it, as `csize` for a `size_t`.", whose, in_c.header, type)
+		sbprintf(out, "%s_Static_assert(sizeof(%s) == sizeof(%s) && ((__typeof__(%s))-1 < 0) == ((%s)-1 < 0) && ((__typeof__(%s))1.5 == 1) == ((%s)1.5 == 1), %s);\n", line, place, type, place, type, place, type, c_string(why))
+		why = tprintf("%s is `const` in %s, so nothing can be copied into it.", whose, in_c.header)
+		sbprintf(out, "%s_Static_assert(_Generic(1 ? &%s : (void *)1, const void *: 0, default: 1), %s);\n", line, place, c_string(why))
+		if !in_c.checked do continue
+		generic := tprintf("_Generic(%s, %s: 1", place, type)
+		why = tprintf("%s isn't declared as %s has it. This `extern` makes it `%s`, and the next error says what the header has.", whose, in_c.header, type)
+		sbprintf(out, "%s_Static_assert(%s, default: 0), %s); enum {{ sl_extern_check_%d = %s) }};\n", line, generic, c_string(why), id, generic)
+	}
+}
+
+// A field that lends a buffer, as `ptr: pointer MutBytes`. Whatever its block, C's field has to be a pointer to bytes, or to `void`, that
+// can be assigned, as the address of the buffer's bytes is copied into it. In a `checked` block a `pointer Bytes` has to be a pointer to
+// `const` too, as a parameter has: C that may write through it is lent a `MutBytes`.
+@(private = "file")
+extern_lent_check :: proc(out: ^strings.Builder, pkg: ^Package, d: ^Type_Decl, in_c: ^Extern_Struct, name: string, pos: Pos, reads: bool, count: ^int) {
+	id := count^
+	count^ += 1
+	line := check_line(pkg, pos)
+	sbprintf(out, "%stypedef __typeof__(((%s *)0)->%s) sl_extern_field_%d;\n", line, in_c.c_name, name, id)
+	place := tprintf("(*(sl_extern_field_%d *)0)", id)
+	whose := tprintf("`%s` of `%s`", name, in_c.c_name)
+	READS :: "const char *: 1, const signed char *: 1, const unsigned char *: 1, const void *: 1"
+	WRITES :: "char *: 1, signed char *: 1, unsigned char *: 1, void *: 1"
+	why := tprintf("%s isn't a pointer to bytes in %s, so a buffer can't be lent in it. A `pointer` field is C's `uint8_t *`, `char *` or `void *`, `const` or not.", whose, in_c.header)
+	sbprintf(out, "%s_Static_assert(_Generic(%s, %s, %s, default: 0), %s);\n", line, place, READS, WRITES, c_string(why))
+	why = tprintf("%s is `const` in %s, so nothing can be copied into it.", whose, in_c.header)
+	sbprintf(out, "%s_Static_assert(_Generic(1 ? &%s : (void *)1, const void *: 0, default: 1), %s);\n", line, place, c_string(why))
+	if !in_c.checked || !reads do return
+	why = tprintf("%s isn't a pointer to `const` in %s, so C may write through it, and a `Bytes` can't change. Write `pointer MutBytes` for it, and lend a `MutBytes`: `data.toMut()` copies a `Bytes` into one.", whose, in_c.header)
+	sbprintf(out, "%s_Static_assert(_Generic(%s, %s, default: 0), %s);\n", line, place, READS, c_string(why))
 }
 
 // What a call's check makes an error, where the C compiler would only warn, or say nothing: an argument that's converted and may not be the
@@ -6560,6 +6606,9 @@ struct_into :: proc(type: ^Type, value, target, whose: string, pos: Pos) {
 			if c_field_type.c_type != "" do item = c_number_into(item, c_field_type.c_type, what, pos)
 			w("%s[%s] = %s;", to, i_name, item)
 			w("}}")
+		case c_field_type.pointer:
+			// A buffer lent for the call: the address of its bytes, as a `pointer` parameter passes. See `extern_call`.
+			w("%s = (void *)%s->bytes;", to, from)
 		case c_struct_of(ft) != nil:
 			struct_into(ft, from, to, whose, pos)
 		case c_field_type.c_type != "":
@@ -6568,21 +6617,42 @@ struct_into :: proc(type: ^Type, value, target, whose: string, pos: Pos) {
 			w("%s = %s;", to, from)
 		}
 	}
+	// And how long each lent buffer is, in the field of C's that says so, which the record doesn't have.
+	for length in in_c.lengths {
+		if length.source < 0 do continue
+		bytes := tprintf("%s->%s->len", value, c_field(t.info.fields[length.source].name))
+		c_type := length.c_type != "" ? length.c_type : ctype(canon(length.resolved)).name
+		w("%s.%s = %s;", target, length.name, c_number_into(bytes, c_type, tprintf("the length of `%s` of the `%s` given to `%s`, which is a C `%s`", t.info.fields[length.source].name, t.info.name, whose, c_type), pos))
+	}
 }
 
 // And back: a new record with what C's struct has in the fields the declaration names.
+//
+// A buffer that was lent in a field isn't C's to give back, so the new record holds the one the record passed held, which is `lent`: only
+// an `inout` brings back a struct that lends, as the checker refuses one as an `out` or returned. C is held to having left the pointer and
+// its length as they were. One it moved would be memory nothing here knows of, so that's a panic where the call is.
 @(private = "file")
-struct_back :: proc(type: ^Type, source, whose: string, pos: Pos) -> string {
+struct_back :: proc(type: ^Type, source, whose: string, pos: Pos, lent := "") -> string {
 	t := canon(type)
 	in_c := c_struct_of(t)
 	ct := ctype(t)
 	values := make([dynamic]string, context.temp_allocator)
+	kept := make([dynamic]bool, context.temp_allocator) // a lent buffer, which is the passed record's, and so needs a reference of this one's own
 	for field, i in t.info.fields {
 		c_field_type := in_c.fields[i]
 		ft := canon(field.type)
 		from := tprintf("%s.%s", source, field.name)
 		what := tprintf("`%s` left it in `%s` of a `%s` as a C `%s`", whose, field.name, t.info.name, c_field_type.c_type)
+		append(&kept, c_field_type.pointer)
 		switch {
+		case c_field_type.pointer:
+			was := tprintf("%s->%s", lent, c_field(field.name))
+			emit_failed_check(tprintf("(const void *)%s != (const void *)%s->bytes", from, was), tprintf("sl_panic(%s, \"`%s` moved `%s` of the `%s` it was lent, and a buffer that's lent stays the program's: C can't swap it for memory of its own\");", where_text(pos), whose, field.name, t.info.name))
+			for length in in_c.lengths {
+				if length.source != i do continue
+				emit_failed_check(tprintf("(int64_t)%s.%s != %s->len", source, length.name, was), tprintf("sl_panic(%s, \"`%s` changed `%s` of the `%s` it was lent, which is how long the buffer in `%s` is, and that's the program's to say\");", where_text(pos), whose, length.name, t.info.name, field.name))
+			}
+			append(&values, was)
 		case c_field_type.count > 0:
 			list_ct := ctype(ft)
 			list := new_temp(list_ct, tprintf("list_new_%d(%d)", list_ct.id, c_field_type.count))
@@ -6594,7 +6664,7 @@ struct_back :: proc(type: ^Type, source, whose: string, pos: Pos) -> string {
 			w("}}")
 			append(&values, list)
 		case c_struct_of(ft) != nil:
-			append(&values, struct_back(ft, from, whose, pos))
+			append(&values, struct_back(ft, from, whose, pos, lent != "" ? tprintf("%s->%s", lent, c_field(field.name)) : ""))
 		case c_field_type.c_type != "":
 			append(&values, c_number_back(from, c_field_type.c_type, what, pos))
 		case:
@@ -6603,6 +6673,11 @@ struct_back :: proc(type: ^Type, source, whose: string, pos: Pos) -> string {
 	}
 	name := new_temp(ct, object_alloc(ct, tprintf("sl_alloc(sizeof(%s), %s)", strings.trim_suffix(ct.name, " *"), drop_of(ct))))
 	for field, i in t.info.fields {
+		if kept[i] {
+			w("%s->%s = %s;", name, c_field(field.name), values[i])
+			if r := retain_of(ctype(canon(field.type)), values[i]); r != "" do w("%s", r)
+			continue
+		}
 		take(values[i])
 		w("%s->%s = %s;", name, c_field(field.name), values[i])
 	}

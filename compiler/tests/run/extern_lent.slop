@@ -1,0 +1,90 @@
+// A struct of an `extern` block can lend a buffer in a field, with its length in a field the program doesn't set: `ptr: pointer MutBytes,
+// len: csize = lengthOf ptr`. It's lent for the call, as a `pointer` parameter is: by value, behind a pointer, as an `inout`, and in another
+// struct's field. An `inout` gives back the same buffer and the numbers C left around it. The blocks are `checked`.
+extern "sys/uio.h" checked {
+  // POSIX's own, with the names it has there.
+  type Iovec = struct "struct iovec" { iov_base: pointer MutBytes, iov_len: csize = lengthOf iov_base }
+  fn readv(fd: cint, into: pointer Iovec, count: cint): cssize
+  fn writev(fd: cint, from: pointer Iovec, count: cint): cssize
+}
+
+extern "stdio.h" checked {
+  type File = "FILE *" drops fclose
+  fn tmpfile(): File?
+  fn fileno(of: File): cint
+}
+
+extern "unistd.h" checked {
+  type Off = int "off_t"
+  fn lseek(fd: cint, to: Off, from: cint): Off
+}
+
+extern "support/extern_lent.h" checked {
+  type Slice = struct "lent_slice" { ptr: pointer MutBytes, len: csize = lengthOf ptr }
+  type Meta = struct "lent_meta" { wi: csize, ri: csize, pos: u64, closed: bool }
+  type Buffer = struct "lent_buffer" { data: Slice, meta: Meta }
+  // C only reads these, and says so, so they're lent as `Bytes`. What it doesn't name is kept, and the buffer is still only lent.
+  type Words = struct "lent_words" { text: pointer Bytes, length: i32 = lengthOf text, .. }
+  fn lent_sum(s: Slice): u64
+  fn lent_fill(s: Slice, value: u8)
+  fn lent_unread(b: pointer Buffer): csize
+  fn lent_copy(dst: inout Buffer, src: inout Buffer): cint
+  blocking fn lent_copy_slowly(dst: inout Buffer, src: inout Buffer, ms: cint): cint
+  fn lent_count(w: Words, of: cchar): i32
+}
+
+fn fresh(room: MutBytes, wi: int): Buffer {
+  return Buffer { data: Slice { ptr: room }, meta: Meta { wi, ri: 0, pos: 0, closed: false } }
+}
+
+fn main() {
+  // libc: one `struct iovec` written from and one read into, through a temporary file.
+  let file = tmpfile() else { panic("no temporary file") }
+  let written = writev(fileno(file), Iovec { iov_base: "lent in a field".toBytes().toMut() }, 1)
+  let _ = lseek(fileno(file), 0, 0)
+  let room = MutBytes.zeroed(64)
+  let got = readv(fileno(file), Iovec { iov_base: room }, 1)
+  room.truncate(got)
+  print("${written} written, ${got} read: ${room.freeze().toText() ?? "not text"}") // expect: 15 written, 15 read: lent in a field
+
+  // By value: C reads the bytes, and writes them, through a copy of the struct that points at the program's own buffer.
+  let bytes = MutBytes.zeroed(4)
+  let slice = Slice { ptr: bytes }
+  lent_fill(slice, 7)
+  print("${lent_sum(slice)} ${bytes.at(3)}") // expect: 28 7
+  // The record holds the buffer itself, so it's as long as the buffer is now, each time it's lent.
+  bytes.push(100)
+  print("${lent_sum(slice)} ${lent_sum(Slice { ptr: MutBytes.empty() })}") // expect: 128 0
+
+  // An `inout`, twice over: a source of ten bytes copied into room for four at a time. The numbers come back, the buffers are the same ones,
+  // and the position is the program's to carry.
+  let input = MutBytes.empty()
+  for i in 0..10 { input.push(i + 1) }
+  var src = fresh(input, 10)
+  let output = MutBytes.zeroed(4)
+  let all = MutBytes.empty()
+  var position = 0
+  while lent_unread(src) > 0 {
+    let (more, dst, left) = lent_copy(Buffer { data: Slice { ptr: output }, meta: Meta { wi: 0, ri: 0, pos: u64(position), closed: false } }, src)
+    src = left
+    position = int(dst.meta.pos)
+    all.pushAll(output.slice(0, to: dst.meta.wi))
+    print("${dst.meta.wi} copied, ${lent_unread(src)} left, more: ${more == 1}, at ${position}")
+    // expect: 4 copied, 6 left, more: true, at 4
+    // expect: 4 copied, 2 left, more: true, at 8
+    // expect: 2 copied, 0 left, more: false, at 10
+  }
+  print("${all.freeze() == input.freeze()} ${src.meta.ri}") // expect: true 10
+
+  // What's read only, lent as `Bytes`, in a struct that keeps the rest of C's.
+  let words = "a buffer lent in a field".toBytes()
+  print("${lent_count(Words { text: words }, 101)}") // expect: 3
+
+  // On the pool, both structs are on this task's stack and the buffers stay put while another task runs.
+  scope s {
+    s.spawn(() => print("meanwhile")) // expect: meanwhile
+    let big = MutBytes.zeroed(16)
+    let (more, dst, left) = lent_copy_slowly(fresh(big, 0), fresh(input, 10), 5)
+    print("${more} ${dst.meta.wi} ${left.meta.ri} ${big.at(9)}") // expect: 0 10 10 10
+  }
+}

@@ -357,6 +357,44 @@ halved: 320 by 240, and it's shown as Info { size: Size { .. }, frames: 3, .. }
 - **C has to complete the type.** A record holds it whole, so the header has to say what's in it. One the header only names, as a library's decoder often is, is an opaque type, and the build says so.
 - **What it keeps is whatever C put there,** a pointer too, and the compiler can't see one. A status that points at text C never frees is safe to keep, as `Status` is above. A struct that C leaves pointing at memory the program lent it is not: once the call is back, nothing holds that memory for the struct. Declare such a struct opaque, or make and use it inside one small C helper, so it never outlives the call.
 
+### A buffer in a field
+
+Some C takes its buffer inside a struct, with the numbers that say how much of it is used: POSIX's `struct iovec`, or the I/O buffer of a library that works a piece at a time. A field that says `pointer` lends the buffer for the call, as a `pointer` parameter does, and a field with `= lengthOf` is how long it is:
+
+```slop from lent/main.slop
+extern "span.h" checked {
+  type Span = struct "span" { data: pointer MutBytes, size: csize = lengthOf data, written: csize }
+  fn span_write(into: inout Span, byte: u8, count: csize): bool
+}
+```
+
+```slop from lent/main.slop
+  let room = MutBytes.zeroed(8)
+  var span = Span { data: room, written: 0 }
+  for byte in [104, 105, 33] {
+    let (fits, after) = span_write(span, byte, 3)
+    span = after
+    print("${fits}, ${span.written} written")
+  }
+  print(room.slice(0, to: span.written).toText() ?? "not text")
+```
+
+`sloppy run .` printed:
+
+```text
+true, 3 written
+true, 6 written
+false, 6 written
+hhhiii
+```
+
+- **The record holds the buffer,** a `MutBytes` or a `Bytes`, and C's struct gets the address of its bytes each time it's passed. The length is C's field alone. The record doesn't have it, and nothing sets it: it's how long the buffer is when the call is made.
+- **It's lent for the call.** C can read and write the bytes until the call is back, and mustn't keep the pointer. That's the rule a `pointer` parameter has, and nobody checks it here either.
+- **Such a struct is passed,** by value, as `pointer` or as `inout`, in a `blocking fn` too. It can't be an `out` or be returned: a struct C made would point at memory of C's, and nothing says whose that is.
+- **An `inout` gives back the same buffer** and the numbers C left around it. C that points the struct somewhere else, or changes the length, is a panic at the call: `span_write` moved `data` of the `Span` it was lent.
+- **`pointer Bytes` is for a field C declares `const`.** In a `checked` block one that isn't `const` is an error, as C may write through it. `pointer MutBytes` fits either.
+- **The field is a pointer to bytes** in C: `uint8_t *`, `char *` or `void *`. A pointer to anything else is still a helper's job.
+
 ## Checking against the header
 
 `extern "zlib.h" checked { ... }` has the C compiler compare each function, constant and struct in the block with the header. One that differs fails the build at its own line. With `fn strlen(text: string): int` in a checked block, where C has a `size_t`:

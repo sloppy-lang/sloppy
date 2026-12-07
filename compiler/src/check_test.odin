@@ -4352,6 +4352,74 @@ a_struct_kept_whole_is_held_to_the_header :: proc(t: ^testing.T) {
 	_ = os.remove_all(dir)
 }
 
+// A buffer lent in a struct's field is held to the header as a lent parameter is. In any block, C's field has to be a pointer to bytes and
+// its length a number of the size it says, as both are copied in. In a `checked` block a `pointer Bytes` has to be a pointer to `const`
+// there, as C that may write is lent a `MutBytes`, and the length is exactly the type it says.
+@(test)
+a_lent_field_is_held_to_the_header :: proc(t: ^testing.T) {
+	dir := "build/checked_lent_test"
+	header := "#include <stddef.h>\n#include <stdint.h>\ntypedef struct { uint8_t *ptr; size_t len; long at; } span_t;\ntypedef struct { const void *ptr; unsigned long long len; } view_t;\nstatic inline int span_first(span_t s) { return s.len > 0 ? s.ptr[0] : -1; }\nstatic inline void span_fill(span_t *s) { for (size_t i = 0; i < s->len; i++) s->ptr[i] = 9; s->at = (long)s->len; }\nstatic inline int view_first(view_t v) { return v.len > 0 ? *(const unsigned char *)v.ptr : -1; }\n"
+	right := "extern \"span.h\" checked {\n  type Span = struct \"span_t\" {\n    ptr: pointer MutBytes\n    len: csize = lengthOf ptr\n    at: clong\n  }\n  type View = struct \"view_t\" {\n    ptr: pointer Bytes\n    len: culonglong = lengthOf ptr\n  }\n  fn span_first(s: Span): cint\n  fn span_fill(s: inout Span)\n  fn view_first(v: View): cint\n}\nfn main() {\n  let room = MutBytes.zeroed(3)\n  let filled = span_fill(Span { ptr: room, at: 0 })\n  print(\"${span_first(filled)} ${filled.at} ${room.at(2)} ${view_first(View { ptr: room.freeze() })}\")\n}\n"
+	// Each on a line of its own, so what's said can be told apart: a `Bytes` where C may write, and lengths that aren't C's types.
+	wrong, _ := strings.replace_all(right, "    ptr: pointer MutBytes\n", "    ptr: pointer Bytes\n")
+	wrong, _ = strings.replace_all(wrong, "    len: csize = lengthOf ptr\n", "    len: culonglong = lengthOf ptr\n")
+	wrong, _ = strings.replace_all(wrong, "Span { ptr: room, at: 0 }", "Span { ptr: room.freeze(), at: 0 }")
+	wrong, _ = strings.replace_all(wrong, "room.at(2)", "filled.ptr.at(2)")
+	// Unchecked, what's of the same size passes, and what copying relies on still doesn't: a length that's shorter, and a field that isn't a pointer.
+	unchecked, _ := strings.replace_all(wrong, " checked {", " {")
+	unchecked_wrong, _ := strings.replace_all(unchecked, "    len: culonglong = lengthOf ptr\n", "    len: cint = lengthOf ptr\n")
+	unchecked_wrong, _ = strings.replace_all(unchecked_wrong, "    at: clong\n", "    at: clong\n    gone: cint = lengthOf ptr\n")
+	not_pointer := "extern \"span.h\" {\n  type Span = struct \"span_t\" {\n    at: pointer MutBytes\n  }\n  fn span_first(s: Span): cint\n}\nfn main() {\n  print(\"${span_first(Span { at: MutBytes.zeroed(1) })}\")\n}\n"
+	for cc in ([]string{"clang", "gcc"}) {
+		if state, _, _, err := os.process_exec(os.Process_Desc{command = {cc, "--version"}}, context.allocator); err != nil || state.exit_code != 0 do continue
+		env := []string{fmt.tprintf("SLOPPY_CC=%s", cc)}
+		write_program(t, dir, {{"main.slop", right}, {"span.h", header}})
+		code, output := sloppy_with_env(dir, env, "run", "main.slop")
+		testing.expectf(t, code == 0 && output == "9 3 9 9\n", "%s, as the header has it: exit %d:\n%s", cc, code, output)
+
+		write_program(t, dir, {{"main.slop", wrong}, {"span.h", header}})
+		code, output = sloppy_with_env(dir, env, "build", "main.slop")
+		testing.expectf(t, code == 1, "%s, not as the header has it: exit %d:\n%s", cc, code, output)
+		for wants in ([][]string {
+			{"main.slop:3:"},
+			{"a pointer to `const` in span.h, so C may write through it, and a `Bytes` can"},
+			{"Write `pointer MutBytes` for it, and lend a `MutBytes`"},
+			{"main.slop:4:"},
+			{"`len` of `span_t` isn", "declared as span.h has it. This `extern` makes it `unsigned long long`"},
+			{"declared as span.h has it. This `extern` makes it `unsigned long long`"},
+		}) {
+			said := false
+			for want in wants do said = said || strings.contains(output, want)
+			testing.expectf(t, said, "%s should say %q:\n%s", cc, wants[0], output)
+		}
+		// C's `const void *` takes a `Bytes`, so nothing is said of the other struct.
+		testing.expectf(t, !strings.contains(output, "main.slop:8:") && !strings.contains(output, "main.slop:9:"), "%s: a `Bytes` passes for a pointer to `const`:\n%s", cc, output)
+
+		write_program(t, dir, {{"main.slop", unchecked}, {"span.h", header}})
+		code, output = sloppy_with_env(dir, env, "run", "main.slop")
+		// Unchecked, C is trusted not to write through what's lent as `Bytes`, as it is for a parameter. This C does, into the frozen copy, and the buffer it was frozen from is as it was.
+		testing.expectf(t, code == 0 && output == "9 3 9 0\n", "%s, unchecked: exit %d:\n%s", cc, code, output)
+
+		write_program(t, dir, {{"main.slop", unchecked_wrong}, {"span.h", header}})
+		code, output = sloppy_with_env(dir, env, "build", "main.slop")
+		testing.expectf(t, code == 1, "%s, unchecked and not as the header has it: exit %d:\n%s", cc, code, output)
+		for wants in ([][]string {
+			{"main.slop:4:"},
+			{"the size or the kind of number in span.h that `int` is"},
+			{"main.slop:6:"},
+			{"no member named 'gone'", "has no member named 'gone'", "has no member named ‘gone’"},
+		}) {
+			said := false
+			for want in wants do said = said || strings.contains(output, want)
+			testing.expectf(t, said, "%s, unchecked, should say %q:\n%s", cc, wants[0], output)
+		}
+		write_program(t, dir, {{"main.slop", not_pointer}, {"span.h", header}})
+		code, output = sloppy_with_env(dir, env, "build", "main.slop")
+		testing.expectf(t, code == 1 && strings.contains(output, "main.slop:3:") && strings.contains(output, "a pointer to bytes in span.h, so a buffer can"), "%s, a field that isn't a pointer: exit %d:\n%s", cc, code, output)
+	}
+	_ = os.remove_all(dir)
+}
+
 @(test)
 float_conversions_trap_in_release :: proc(t: ^testing.T) {
 	for name in ([]string{"trap_float_nan", "trap_float_narrow"}) {

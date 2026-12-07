@@ -111,6 +111,8 @@ c_type     = 'type' NAME ('=' STRING)? ('drops' NAME)?   // the string is what C
            | 'type' NAME '=' 'struct' STRING? '{' c_field,* '..'? '}'   // a struct that's copied each way, and a record here. `..` keeps the rest of C's struct in it
            | 'type' NAME '=' 'int' STRING   // a whole number C has a name for, as `off_t`, and an `int` here
 c_field    = NAME ':' type ('[' INT ']')?   // `m: f32[16]` is an array of numbers, a list here
+           | NAME ':' 'pointer' type        // `ptr: pointer MutBytes` lends a buffer for the call. `Bytes` or `MutBytes`
+           | NAME ':' type '=' 'lengthOf' NAME   // how long the buffer in that field is. C's field alone: the record doesn't have it
 c_const    = 'const' NAME ':' type
 link       = 'link' STRING
 schema     = 'pub'? 'schema' UPPER? 'sqlite'? (SQL_BLOCK | STRING)    // SQL, outside any braces
@@ -634,8 +636,8 @@ These are ordinary names everywhere except here.
 | `blocking` | Before `fn` in an `extern` block |
 | `checked` | After the header's name, before an `extern` block's `{` |
 | `const` | In an `extern` block, followed by a name |
-| `out`, `inout`, `pointer` | After a parameter's `:` in an `extern` block, followed by a type |
-| `lengthOf` | After a parameter's `=` in an `extern` block, followed by a parameter's name |
+| `out`, `inout`, `pointer` | After a parameter's `:` in an `extern` block, followed by a type. `pointer` after a struct's field's `:` there too |
+| `lengthOf` | After a parameter's `=` in an `extern` block, or a struct's field's, followed by a parameter's or a field's name |
 | `struct` | After a type's `=` in an `extern` block, followed by `{` or a string |
 | `frees` | After what a function in an `extern` block returns, or an `out` parameter's type, followed by a C function's name |
 | `cint`, `cuint`, `clong`, `culong`, `csize` and the other C number types | As a whole type in an `extern` block |

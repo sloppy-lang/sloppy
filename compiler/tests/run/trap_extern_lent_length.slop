@@ -1,0 +1,12 @@
+// And C that says a buffer it was lent is another length: how long it is is the program's to say.
+extern "support/extern_lent.h" {
+  type Slice = struct "lent_slice" { ptr: pointer MutBytes, len: csize = lengthOf ptr }
+  fn lent_shortens(s: inout Slice)
+}
+
+fn main() {
+  let room = MutBytes.zeroed(8)
+  let shorter = lent_shortens(Slice { ptr: room }) // expect-stderr: trap_extern_lent_length.slop:9: panic: `lent_shortens` changed `len` of the `Slice` it was lent, which is how long the buffer in `ptr` is, and that's the program's to say
+  print("not reached ${shorter.ptr.length}")
+}
+// expect-exit: 101

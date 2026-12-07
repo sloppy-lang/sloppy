@@ -1641,6 +1641,7 @@ parse_extern_struct :: proc(p: ^Parser, d: ^Type_Decl, checked: bool, header: st
 	d.kind, d.is_mutable, d.c_struct = .Record, false, in_c
 	fields := make([dynamic]Field_Decl)
 	c_fields := make([dynamic]Extern_Field)
+	lengths := make([dynamic]Extern_Length)
 	expect(p, .LBrace)
 	for !at(p, .RBrace) && !at(p, .EOF) {
 		mark_item(p)
@@ -1659,8 +1660,23 @@ parse_extern_struct :: proc(p: ^Parser, d: ^Type_Decl, checked: bool, header: st
 		if keyword_at(p) && kind_at(p, 1) != .Colon do break
 		name := expect_field_name(p)
 		expect(p, .Colon)
+		// `ptr: pointer MutBytes` lends a buffer for the call, as a parameter does. Only a word with a type after it, so a type can be called that.
+		lent := at(p, .Ident) && token_at(p).text == "pointer" && followed_on_line(p, 1, .Ident)
+		if lent do next(p)
 		type, c_type := c_number_type(parse_type(p))
-		field := Extern_Field{c_type = c_type}
+		field := Extern_Field{c_type = c_type, pointer = lent}
+		// `len: csize = lengthOf ptr`: how long the buffer in another field is. C's struct has it and the record doesn't.
+		if at(p, .Assign) && kind_at(p, 1) == .Ident && peek(p, 1).text == "lengthOf" && followed_on_line(p, 2, .Ident) {
+			next(p)
+			next(p)
+			of := next(p)
+			if !lent {
+				append(&lengths, Extern_Length{name = name.text, pos = name.pos, end = name.end, type = type, c_type = c_type, length_of = of, source = -1})
+				if p.i == before || (!accept_comma(p) && !token_at(p).newline_before) do break
+				continue
+			}
+			fail(p, name, fmt.tprintf("`%s` is a `pointer`, so it can't be a length too", name.text), fmt.tprintf("A length is a number, in a field of its own, as in `size: csize = lengthOf %s`.", name.text))
+		}
 		if at(p, .LBracket) && kind_at(p, 1) == .Int && kind_at(p, 2) == .RBracket {
 			next(p)
 			count := next(p)
@@ -1677,7 +1693,7 @@ parse_extern_struct :: proc(p: ^Parser, d: ^Type_Decl, checked: bool, header: st
 			list.v = Type_Name{slice.clone([]string{"List"}), slice.clone([]^Type_Expr{type})}
 			type = list
 		} else if at(p, .Assign) {
-			fail(p, peek(p), "a field of a C struct can't have a default", "One that isn't set is zero in C. Set it where the struct is made.")
+			fail(p, peek(p), "a field of a C struct can't have a default", "One that isn't set is zero in C. Set it where the struct is made. The one thing that can follow a `=` here is `lengthOf` and the name of a field that lends a buffer.")
 			next(p)
 			_ = parse_expr(p)
 		}
@@ -1686,7 +1702,7 @@ parse_extern_struct :: proc(p: ^Parser, d: ^Type_Decl, checked: bool, header: st
 		if p.i == before || (!accept_comma(p) && !token_at(p).newline_before) do break
 	}
 	expect(p, .RBrace)
-	d.fields, in_c.fields = fields[:], c_fields[:]
+	d.fields, in_c.fields, in_c.lengths = fields[:], c_fields[:], lengths[:]
 }
 
 // The most an array in a C struct can have. One is copied whole wherever its struct goes, so this is far more than any should.

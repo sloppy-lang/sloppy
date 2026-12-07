@@ -1,0 +1,14 @@
+// C that points a struct it was lent at memory of its own is caught when the call is back, as nothing here would know whose that memory is.
+extern "support/extern_lent.h" {
+  type Slice = struct "lent_slice" { ptr: pointer MutBytes, len: csize = lengthOf ptr }
+  type Meta = struct "lent_meta" { wi: csize, ri: csize, pos: u64, closed: bool }
+  type Buffer = struct "lent_buffer" { data: Slice, meta: Meta }
+  fn lent_moves(b: inout Buffer)
+}
+
+fn main() {
+  let room = MutBytes.zeroed(8)
+  let moved = lent_moves(Buffer { data: Slice { ptr: room }, meta: Meta { wi: 0, ri: 0, pos: 0, closed: false } }) // expect-stderr: trap_extern_lent_moved.slop:11: panic: `lent_moves` moved `ptr` of the `Slice` it was lent, and a buffer that's lent stays the program's: C can't swap it for memory of its own
+  print("not reached ${moved.meta.wi}")
+}
+// expect-exit: 101

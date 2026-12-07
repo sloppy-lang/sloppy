@@ -1686,6 +1686,9 @@ check_extern_signature :: proc(d: ^Fn_Decl, f: ^Fn_Info) {
 			}
 		}
 		if !is_extern_type(ret, true) && !is_bytes(ret, keeps_length) do error(d.ret.pos, d.ret.end, fmt.tprintf("`%s` can't come back from C", type_name(ret)), help)
+		if lends_a_buffer(ret) {
+			error(ret_expr.pos, ret_expr.end, fmt.tprintf("`%s` can't return a `%s`, as that lends C a buffer, and one that C makes would point at memory of C's", d.name, type_name(ret)), LENT_ONLY_HELP)
+		}
 		// Such a library makes its strings itself, which on the pool would be on another thread, where the counts aren't atomic.
 		if r := prune(ret); d.is_blocking && keeps_length && !(r.kind == .Prim && r.prim != .String) {
 			error(d.ret.pos, d.ret.end, "a `blocking` function of a library that takes the runtime's strings can only return a number or a `bool`")
@@ -1734,6 +1737,9 @@ named_c_number :: proc(te: ^Type_Expr) -> string {
 	if info == nil || info.type_decl == nil do return ""
 	return info.type_decl.c_number
 }
+
+@(private = "file")
+LENT_ONLY_HELP :: "Nothing says whose that memory is, or for how long it's good. A struct that lends a buffer is passed: by value, as `pointer`, or as `inout`, which gives back the numbers around the buffer and the same buffer. What C makes is copied out by a small C helper, into a `pointer MutBytes` the program lends."
 
 @(private = "file")
 MUT_BYTES_HELP :: "Write `pointer MutBytes` to lend C the room to write into. The program makes it the size wanted first, with `MutBytes.zeroed(n)`."
@@ -1786,6 +1792,13 @@ check_extern_struct :: proc(d: ^Type_Decl, info: ^Named_Info) {
 			}
 			continue
 		}
+		// `ptr: pointer MutBytes`: a buffer lent for the call, under the rules a lent parameter has.
+		if in_c.pointer {
+			if !(t.kind == .Named && t.info == bytes_info) && !is_mut_bytes(t) {
+				error(at.pos, at.end, fmt.tprintf("`pointer` in a struct lends C the address of some bytes, and `%s` is `%s`", at.name, type_name(t)), "Write `pointer Bytes` for what C reads, or `pointer MutBytes` for room it writes into. A struct inside a struct is a field of that struct's type, with no `pointer`.")
+			}
+			continue
+		}
 		if is_c_number(t) || t.kind == .Prim && t.prim == .Bool do continue
 		if c_struct_of(t) != nil {
 			if t.info == info {
@@ -1796,12 +1809,58 @@ check_extern_struct :: proc(d: ^Type_Decl, info: ^Named_Info) {
 			continue
 		}
 		why := "A field is a number, a `bool`, another `struct` of an `extern` block, or an array of numbers, as `f32[16]`. Leave out a field the program doesn't need: C has it as zero."
-		if t.kind == .Prim && t.prim == .String || t.kind == .Named && (t.info.kind == .Foreign || t.info == option_info || t.info == bytes_info) {
+		if t.kind == .Named && t.info == bytes_info || is_mut_bytes(t) {
+			// The one pointer a struct can have is to a buffer it's lent, which says for how long it's good: the call.
+			error(at.pos, at.end, fmt.tprintf("`%s` is a pointer in C, and a struct here can't have one", at.name), fmt.tprintf("Nothing says who frees what it points at, or for how long it's good. A buffer lent for the call says `pointer`: `%s: pointer %s`, with its length in a field of its own, as `len: csize = lengthOf %s`.", at.name, type_name(t), at.name))
+		} else if t.kind == .Prim && t.prim == .String || t.kind == .Named && (t.info.kind == .Foreign || t.info == option_info) {
 			error(at.pos, at.end, fmt.tprintf("`%s` is a pointer in C, and a struct here can't have one", at.name), fmt.tprintf("Nothing says who frees what it points at, or for how long it's good. %s", why))
 		} else {
 			error(at.pos, at.end, fmt.tprintf("`%s` can't be a field of a C struct, as it's `%s`", at.name, type_name(t)), why)
 		}
 	}
+	// `len: csize = lengthOf ptr`: a number, of a field here that lends a buffer.
+	names := make(map[string]bool, context.temp_allocator)
+	for f in d.fields do names[f.name] = true
+	for &length in d.c_struct.lengths {
+		length.source = -1
+		if length.name in names do error(length.pos, length.end, fmt.tprintf("`%s` has two fields called `%s`", d.name, length.name))
+		names[length.name] = true
+		if length.c_type == "" do length.c_type = named_c_number(length.type)
+		length.resolved = resolve_type(length.type, nil)
+		t := prune(length.resolved)
+		if t.kind != .Poison && !is_c_number(t) {
+			error(length.pos, length.end, fmt.tprintf("`%s` is a length, and `%s` isn't a number", length.name, type_name(t)), fmt.tprintf("Write the number type C has before the `=`, as in `%s: csize = lengthOf %s`.", length.name, length.length_of.text))
+		}
+		for f, i in d.fields {
+			if f.name == length.length_of.text do length.source = i
+		}
+		if length.source < 0 {
+			error(length.length_of.pos, length.length_of.end, fmt.tprintf("`%s` has no field `%s` to be the length of", d.name, length.length_of.text))
+		} else if !d.c_struct.fields[length.source].pointer {
+			error(length.length_of.pos, length.length_of.end, fmt.tprintf("`lengthOf` in a struct is how many bytes a buffer it lends has, and `%s` isn't one", length.length_of.text), fmt.tprintf("A lent buffer is `%s: pointer Bytes` or `%s: pointer MutBytes`.", length.length_of.text, length.length_of.text))
+			length.source = -1
+		}
+	}
+}
+
+// Whether a C struct lends a buffer, in a field of its own or of a struct inside it. Such a struct is only ever passed: C makes none, as
+// nothing would say whose memory its pointer is.
+lends_a_buffer :: proc(t: ^Type) -> bool {
+	in_c := c_struct_of(t)
+	if in_c == nil do return false
+	info := prune(t).info
+	for f, i in info.fields {
+		if i < len(in_c.fields) && in_c.fields[i].pointer do return true
+		// A struct can't be inside itself, which is an error of its own, so this ends.
+		if ft := prune(f.type); ft.kind == .Named && ft.info != info && c_struct_of(ft) != nil && !holds_itself(ft.info) && lends_a_buffer(ft) do return true
+	}
+	return false
+}
+
+// Whether a C struct is inside itself, which has been reported, and which walking its fields wouldn't come back from.
+@(private = "file")
+holds_itself :: proc(info: ^Named_Info) -> bool {
+	return struct_holds(info, info, make(map[^Named_Info]bool, context.temp_allocator)) != ""
 }
 
 // A struct declared with `..`, which keeps C's own struct whole, that a type is or holds, or nil. Two that look the same may differ in what
@@ -1885,6 +1944,8 @@ check_extern_params :: proc(f: ^Fn_Info, sig: ^Extern_Sig, keeps_length: bool, h
 			if inner.kind == .Named && inner.info == option_info do inner = prune(inner.args[0])
 			if !(is_c_number(t) || t.kind == .Prim && t.prim == .Bool || inner.kind == .Prim && inner.prim == .String || inner.kind == .Named && inner.info.kind == .Foreign || c_struct_of(t) != nil) {
 				error(x.pos, x.end, fmt.tprintf("`%s` can't be an `out`, as `%s` isn't a number, a `bool`, a `string`, a `struct` or an opaque `extern` type", x.name, type_name(t)), "C fills an `out` through a pointer to it. Anything else needs a small C helper.")
+			} else if lends_a_buffer(t) {
+				error(x.pos, x.end, fmt.tprintf("`%s` can't be an `out`, as a `%s` lends C a buffer, and one that C fills would point at memory of C's", x.name, type_name(t)), LENT_ONLY_HELP)
 			}
 		case x.kind == .Inout:
 			if !is_c_number(t) && c_struct_of(t) == nil do error(x.pos, x.end, fmt.tprintf("`%s` can't be an `inout`, as `%s` isn't a number or a `struct`", x.name, type_name(t)), "An `inout` is passed and comes back, as the room in a buffer and how much of it was used.")

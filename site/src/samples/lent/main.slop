@@ -1,0 +1,15 @@
+extern "span.h" checked {
+  type Span = struct "span" { data: pointer MutBytes, size: csize = lengthOf data, written: csize }
+  fn span_write(into: inout Span, byte: u8, count: csize): bool
+}
+
+fn main() {
+  let room = MutBytes.zeroed(8)
+  var span = Span { data: room, written: 0 }
+  for byte in [104, 105, 33] {
+    let (fits, after) = span_write(span, byte, 3)
+    span = after
+    print("${fits}, ${span.written} written")
+  }
+  print(room.slice(0, to: span.written).toText() ?? "not text")
+}

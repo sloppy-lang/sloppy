@@ -1,0 +1,32 @@
+// A buffer lent in a field of a C struct: what the field and its length can be, and where a struct that lends can't go.
+extern "shapes.h" {
+  type Handle
+  type Point = struct { x: f32, y: f32 }
+  type Slice = struct { ptr: pointer MutBytes, len: csize = lengthOf ptr }
+  type Reads = struct { ptr: pointer Bytes, len: csize = lengthOf ptr }
+  type Buffer = struct { data: Slice, at: csize }
+  type Bare = struct { ptr: MutBytes, n: cint } // error: `ptr` is a pointer in C, and a struct here can't have one
+  type Text = struct { ptr: pointer string } // error: `pointer` in a struct lends C the address of some bytes, and `ptr` is `string`
+  type Number = struct { ptr: pointer int } // error: `pointer` in a struct lends C the address of some bytes, and `ptr` is `int`
+  type Nested = struct { at: pointer Point } // error: `pointer` in a struct lends C the address of some bytes, and `at` is `Point`
+  type Both = struct { ptr: pointer MutBytes = lengthOf ptr } // error: `ptr` is a `pointer`, so it can't be a length too
+  type Missing = struct { ptr: pointer MutBytes, len: csize = lengthOf nothing } // error `nothing`: `Missing` has no field `nothing` to be the length of
+  type OfNumber = struct { n: cint, len: csize = lengthOf n } // error `n`: `lengthOf` in a struct is how many bytes a buffer it lends has, and `n` isn't one
+  type NotNumber = struct { ptr: pointer MutBytes, len: bool = lengthOf ptr } // error `len`: `len` is a length, and `bool` isn't a number
+  type Named = struct { ptr: pointer MutBytes, ptr: csize = lengthOf ptr } // error: `Named` has two fields called `ptr`
+  type Preset = struct { n: cint = 4 } // error `=`: a field of a C struct can't have a default
+  fn made(): Slice // error `Slice`: `made` can't return a `Slice`, as that lends C a buffer, and one that C makes would point at memory of C's
+  fn filled(s: out Slice) // error `s`: `s` can't be an `out`, as a `Slice` lends C a buffer, and one that C fills would point at memory of C's
+  fn deep(b: out Buffer): cint // error `b`: `b` can't be an `out`, as a `Buffer` lends C a buffer, and one that C fills would point at memory of C's
+  fn deepMade(): Buffer // error: `deepMade` can't return a `Buffer`, as that lends C a buffer, and one that C makes would point at memory of C's
+  fn fine(a: Slice, b: pointer Slice, c: inout Slice, d: inout Buffer, e: Reads): cint
+}
+
+// The length is C's field alone: the record has the buffer, which knows how long it is.
+fn main() {
+  let room = MutBytes.zeroed(4)
+  let (n, c, d) = fine(Slice { ptr: room }, Slice { ptr: room }, Slice { ptr: room }, Buffer { data: Slice { ptr: room }, at: 0 }, Reads { ptr: room.freeze() })
+  let withLength = Slice { ptr: room, len: 4 } // error `len`: `Slice` has no field called `len`
+  let wrong = Slice { ptr: room.freeze() } // error: the field `ptr`: expected `MutBytes`, but this is `Bytes`
+  print("${n} ${c.ptr.length} ${d.at} ${c.len} ${withLength.ptr.length} ${wrong.ptr.length}") // error `len`: `Slice` has no field or method called `len`
+}

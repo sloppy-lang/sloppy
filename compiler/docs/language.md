@@ -104,7 +104,7 @@ The compiler reports these too, where they're written.
 | Hold something for a task | A top-level `let SPAN: tasks.TaskLocal<Span> = tasks.TaskLocal { name: "span" }`, then `SPAN.holding(span, () => ...)` and `SPAN.get()`, inherited by what it spawns |
 | Point back without keeping alive | `tasks.Weak.new(node)`: `w.get()` is `None` once no other reference holds it. A cycle through something `mutable` is collected while the program waits, and `SLOPPY_CHECK_LEAKS=1` names any left at the end |
 | Have C close what it returned | In `extern`, `type Conn drops conn_close` calls `conn_close` when the last reference to one is dropped, and calling it earlier still closes it once. `drops free`, with no `free` declared, is C's own, for as many types as it takes |
-| Call C with pointers, buffers or structs | In `extern`: `let (status, w) = f(x)`: `w: out cint`. `data: pointer Bytes, size: csize = lengthOf data` passes bytes, `pointer MutBytes` from `MutBytes.zeroed(n)`. `type P = struct {x: f32}`, and `{x: f32, ..}` keeps what it doesn't name as C had it. `type Off = int "off_t"`. `extern "x.h" checked` checks it. `link "x.h" defines ["X"]` compiles it |
+| Call C with pointers, buffers or structs | In `extern`: `let (status, w) = f(x)`: `w: out cint`. `data: pointer Bytes, size: csize = lengthOf data` passes bytes, `pointer MutBytes` from `MutBytes.zeroed(n)`. `type P = struct {x: f32}`, and `{x: f32, ..}` keeps what it doesn't name as C had it, and `{ptr: pointer MutBytes, len: csize = lengthOf ptr}` lends a buffer in a field for the call. `type Off = int "off_t"`. `extern "x.h" checked` checks it. `link "x.h" defines ["X"]` compiles it |
 
 ## Types with rules
 
