@@ -1,0 +1,2 @@
+// A type with a function in it, which can't be encoded.
+pub type Pet = { name: string, call: fn(): string }

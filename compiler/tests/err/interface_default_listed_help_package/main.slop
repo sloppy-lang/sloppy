@@ -1,0 +1,12 @@
+// An interface lists a type of another package, which it can't take a default for. The type can't be given a method here, so the help
+// doesn't say to write one, as it does for a type of this package.
+import std/json
+import pets
+
+type Mine = { call: fn(): string }
+
+interface Sent for pets.Pet, Mine { // error `pets.Pet`: The default gives it to `json.encode`, which needs it to be `Marshal`. Take `pets.Pet` off the list, or change the default so it doesn't need that. // error `Mine`: Take `Mine` off the list, write `fn Mine.wire(self): string`, or change the default so it doesn't need that.
+  fn wire(self): string { return json.encode(self) } // related: the default asks it here // related: the default asks it here
+}
+
+fn main() {}

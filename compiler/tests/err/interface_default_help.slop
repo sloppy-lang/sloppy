@@ -1,0 +1,22 @@
+// What a type that takes a default is told to do, where the default reads it: a view can be read only when it lists every field, and a
+// function can't be read at all. A type of another package that an interface lists can't be given a method here, so it isn't told to write one.
+import std/json
+import std/tasks { Atom }
+
+type User = { id: int, name: string, secret: string }
+fn dec<T: Marshal>(x: T): string { return debug(json.decode<T>("{}")) }
+
+interface Read {
+  fn text(self): string
+  fn back(self): string { return dec(self) } // related: the default asks it here // related: the default asks it here
+}
+type Card: Read = view User { id, name } // error `Card`: A view can be decoded when it lists every field of `User`, and otherwise it can only be encoded.
+fn Card.text(self) { return "c" }
+type Hook: Read = { f: fn(): int } // error `Hook`: The default gives it to `dec`. Change the type to hold data in its place.
+fn Hook.text(self) { return "h" }
+
+interface Kept for Atom { // error `Atom`: The default compares it with `self < self`, which needs an order. Take `Atom<T>` off the list, or change the default so it doesn't need that.
+  fn lt(self): bool { return self < self } // related: the default asks it here
+}
+
+fn main() {}
