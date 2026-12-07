@@ -1,0 +1,13 @@
+// An `extern` can't declare what Sloppy's runtime declares in C, which every program's C is compiled with. A C library's own `sl_` name is
+// fine.
+extern "mine.h" {
+  fn sl_buf_free(x: int): int // error `sl_buf_free`: `sl_buf_free` is declared by Sloppy's runtime, in the C every program is compiled with, so another can't be declared here
+  fn sl_chan_send(x: int): int // error: `sl_chan_send` is declared by Sloppy's runtime
+  const SL_IMMORTAL: int // error `SL_IMMORTAL`: `SL_IMMORTAL` is declared by Sloppy's runtime
+  type Text = "SlString" // error: `SlString` is declared by Sloppy's runtime
+  type Point = struct "SlObj" { x: int } // error: `SlObj` is declared by Sloppy's runtime
+  type Count = int "SlUnit" // error: `SlUnit` is declared by Sloppy's runtime
+  type Handle drops sl_free // error `sl_free`: `sl_free` is declared by Sloppy's runtime
+  fn sl_mine(x: int): int
+  fn sl_buffer_free(x: int): int
+}

@@ -56,3 +56,36 @@ c_field_names_read_back :: proc(t: ^testing.T) {
 		testing.expectf(t, c_field_name(pair[0]) == pair[1], "`%s` is `%s`, not `%s`", pair[0], pair[1], c_field_name(pair[0]))
 	}
 }
+
+// What the runtime's headers declare is read from them: every kind of name, and nothing they only use.
+@(test)
+runtime_c_names_are_what_the_headers_declare :: proc(t: ^testing.T) {
+	names := runtime_c_names()
+	for name in ([]string{"sl_buf_free", "SlString", "SlObj", "SL_ADD", "SL_IMMORTAL", "SL_UNWIND_PANIC", "sl_fd_io_hook", "sl_test_reads", "SlStdinRead", "SlTask", "sl_chan_send", "SlDecimal", "SlPgDb", "SlSqliteDb"}) {
+		testing.expectf(t, name in names, "the runtime declares `%s`", name)
+	}
+	for name in ([]string{"int64_t", "msghdr", "sockaddr", "o", "fn", "arg", "block", "int", "__attribute__", "sl_mine", "malloc", "printf"}) {
+		testing.expectf(t, !(name in names), "the runtime doesn't declare `%s`", name)
+	}
+	sample := `#define ONE 1
+#define TWO(x) \
+	((x) * 2)
+/* static int commented(void); */
+// int lined;
+typedef struct Pair { int64_t left; int64_t right; } Pair;
+enum Kind { KIND_A = (1 << 2), KIND_B, KIND_C = ONE };
+typedef enum { SHADE_DARK, SHADE_LIGHT } Shade;
+extern void (*hook)(int fd);
+typedef int64_t (*Reader)(char *into, size_t room);
+extern const char *names[3], *other;
+struct timespec;
+int64_t uses_system(const struct timespec *at, Pair p);
+static inline enum Kind kind_of(int64_t n) { int64_t local = n; return local ? KIND_A : KIND_B; }
+__attribute__((unused)) static int attributed(void);
+`
+	got := make(map[string]bool, context.temp_allocator)
+	declared_in_c(sample, &got)
+	want := []string{"ONE", "TWO", "Pair", "KIND_A", "KIND_B", "KIND_C", "Kind", "SHADE_DARK", "SHADE_LIGHT", "Shade", "hook", "Reader", "names", "other", "uses_system", "kind_of", "attributed"}
+	for name in want do testing.expectf(t, name in got, "`%s` is declared", name)
+	testing.expectf(t, len(got) == len(want), "only those are declared, and found %v", got)
+}

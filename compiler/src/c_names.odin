@@ -1,10 +1,11 @@
 package sloppy
 
+import "base:runtime"
 import "core:strings"
 
-// The C names an `extern` can't give, because the C a program is compiled as has them already: what the generator calls its own. C has one
-// space of names for functions, variables, types and macros, so a C function of the same name is never reached from a program, and its
-// header fails to compile beside the generated C. Each one is refused at the declaration.
+// The C names an `extern` can't give, because the C a program is compiled as has them already: what the generator calls its own, and what the
+// runtime's headers declare. C has one space of names for functions, variables, types and macros, so a C function of the same name as either
+// is never reached from a program, and its header fails to compile beside the generated C. Each one is refused at the declaration.
 
 // What the generator calls a local or a parameter in a function a program wrote, where an `extern` is called, and its types: each a prefix
 // and a number and nothing more, as `t12`, `a0` and `T12`, from `local_name`, the parameters' `a%d` and the `T%d` of a type.
@@ -48,7 +49,140 @@ is_generated_c_name :: proc(name: string) -> bool {
 	}
 }
 
-// What C won't take as a name.
+// Every name a runtime header declares where a program's C sees it: its functions, variables, types, a struct's, a union's or an enum's tag,
+// an enum's values, and its macros. Worked out once from the headers built into the compiler, so it's always what they say.
+runtime_c_names :: proc() -> map[string]bool {
+	@(static) names: map[string]bool
+	@(static) made: bool
+	if made do return names
+	names = make(map[string]bool, allocator = runtime.heap_allocator())
+	for header in ([]string{RUNTIME_H, TASKS_LIB.h, UNICODE_LIB.h, RUNTIME_DECIMAL_H, RUNTIME_DB_H, RUNTIME_PG_H, RUNTIME_SQLITE_H, RUNTIME_VECTOR_H, COUNTERS_H}) {
+		declared_in_c(header, &names)
+	}
+	made = true
+	return names
+}
+
+// What C declares at the top of `text`, added to `names`. It reads C as tokens and doesn't expand macros, which is enough for a header: a
+// name followed by `(` outside any brackets is a function or a macro called there, one followed by `;`, `=`, `,` or `[` is a variable or a
+// typedef, `(*name)` is a pointer to a function, one after `struct`, `union` or `enum` and before `{` is a tag, and in an enum's braces each
+// value is one. `#define`'s is a macro. Every `#if`'s branches are read. Keywords and names starting `__`, as `__attribute__`, aren't counted.
+declared_in_c :: proc(text: string, names: ^map[string]bool) {
+	is_start :: proc(ch: u8) -> bool {return ch == '_' || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')}
+	is_part :: proc(ch: u8) -> bool {return is_start(ch) || (ch >= '0' && ch <= '9')}
+	add :: proc(names: ^map[string]bool, name: string) {
+		if strings.has_prefix(name, "__") do return
+		for keyword in C_KEYWORDS do if name == keyword do return
+		names[name] = true
+	}
+	braces, parens := 0, 0
+	enum_depth := -1 // the depth of the braces of the enum being read, if one is
+	tag_next := false // the last word was `struct`, `union` or `enum`
+	enum_next := false // and it was `enum`
+	last := u8(';') // the last thing that wasn't a space or a name
+	before := u8(';') // and the one before it
+	line_start := true
+	i := 0
+	for i < len(text) {
+		ch := text[i]
+		switch {
+		case ch == '\n':
+			line_start = true
+			i += 1
+			continue
+		case ch == ' ' || ch == '\t' || ch == '\r' || ch == '\\':
+			i += 1
+			continue
+		case ch == '#' && line_start:
+			// A directive: only `#define NAME` declares anything. It runs to the end of the line, and past it after a `\`.
+			j := i + 1
+			for j < len(text) && (text[j] == ' ' || text[j] == '\t') do j += 1
+			if strings.has_prefix(text[j:], "define") {
+				j += len("define")
+				for j < len(text) && (text[j] == ' ' || text[j] == '\t') do j += 1
+				from := j
+				for j < len(text) && is_part(text[j]) do j += 1
+				if j > from do add(names, text[from:j])
+			}
+			for j < len(text) && text[j] != '\n' {
+				if text[j] == '\\' && j + 1 < len(text) && text[j + 1] == '\n' do j += 1
+				else if text[j] == '/' && j + 1 < len(text) && text[j + 1] == '*' {
+					end := strings.index(text[j + 2:], "*/")
+					j = end < 0 ? len(text) : j + 2 + end + 1
+				}
+				j += 1
+			}
+			i = j
+			continue
+		}
+		line_start = false
+		switch {
+		case ch == '/' && i + 1 < len(text) && text[i + 1] == '/':
+			end := strings.index_byte(text[i:], '\n')
+			i = end < 0 ? len(text) : i + end
+		case ch == '/' && i + 1 < len(text) && text[i + 1] == '*':
+			end := strings.index(text[i + 2:], "*/")
+			i = end < 0 ? len(text) : i + 2 + end + 2
+		case ch == '"' || ch == '\'':
+			j := i + 1
+			for j < len(text) && text[j] != ch {
+				if text[j] == '\\' do j += 1
+				j += 1
+			}
+			i = j + 1
+			last = ch
+		case is_start(ch):
+			from := i
+			for i < len(text) && is_part(text[i]) do i += 1
+			word := text[from:i]
+			j := i
+			for j < len(text) && (text[j] == ' ' || text[j] == '\t' || text[j] == '\n' || text[j] == '\r') do j += 1
+			after := j < len(text) ? text[j] : 0
+			switch {
+			case word == "struct" || word == "union" || word == "enum":
+				tag_next, enum_next = true, word == "enum"
+				continue
+			case tag_next:
+				// Where it's defined, not `struct msghdr *` or `struct msghdr;` naming the system's.
+				if braces == 0 && after == '{' do add(names, word)
+			case enum_depth >= 0 && braces == enum_depth + 1 && parens == 0 && (last == '{' || last == ','):
+				add(names, word)
+			case braces == 0 && parens == 0 && after == '(':
+				// Not the type a pointer to a function returns, as `int64_t` in `typedef int64_t (*SlStdinRead)(...)`.
+				k := j + 1
+				for k < len(text) && (text[k] == ' ' || text[k] == '\t') do k += 1
+				if k >= len(text) || text[k] != '*' do add(names, word)
+			case braces == 0 && parens == 0 && (after == ';' || after == '=' || after == ',' || after == '['):
+				add(names, word)
+			case braces == 0 && parens == 1 && before == '(' && last == '*' && after == ')':
+				add(names, word)
+			}
+			tag_next = false
+			before, last = last, 'a'
+		case:
+			switch ch {
+			case '{':
+				if enum_next && enum_depth < 0 do enum_depth = braces
+				braces += 1
+			case '}':
+				braces -= 1
+				if braces == enum_depth do enum_depth = -1
+			case '(': parens += 1
+			case ')': parens -= 1
+			case '=':
+				// An enum's value is `NAME = 1`: what follows isn't another value until the next `,`.
+				if enum_depth >= 0 do last = '='
+			}
+			// `enum Kind f(void) { ... }` is a function's body.
+			if ch == '{' || ch == ';' || ch == '(' do enum_next = false
+			tag_next = false
+			if ch != '=' || enum_depth < 0 do before, last = last, ch
+			i += 1
+		}
+	}
+}
+
+// What C won't take as a name, which no header declares.
 C_KEYWORDS :: []string{
 	"auto", "break", "case", "char", "const", "continue", "default", "do", "double", "else", "enum", "extern", "float", "for", "goto", "if", "inline",
 	"int", "long", "register", "restrict", "return", "short", "signed", "sizeof", "static", "struct", "switch", "typedef", "union", "unsigned",
@@ -61,6 +195,9 @@ extern_c_name_refused :: proc(name: string) -> (message, help: string) {
 	WRAP :: "Give it another name in a header of your own, as a C function that calls it or a `typedef`, and declare that one here."
 	if is_generated_c_name(name) {
 		return strings.concatenate({"`", name, "` is a name the C Sloppy writes gives one of its own, so C's `", name, "` can't be reached from here"}, context.temp_allocator), WRAP
+	}
+	if name in runtime_c_names() {
+		return strings.concatenate({"`", name, "` is declared by Sloppy's runtime, in the C every program is compiled with, so another can't be declared here"}, context.temp_allocator), WRAP
 	}
 	return "", ""
 }
