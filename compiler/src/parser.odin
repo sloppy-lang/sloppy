@@ -670,6 +670,27 @@ expect_field_name :: proc(p: ^Parser) -> Token {
 	return next(p) if keyword_at(p) else expect_name(p, "a field's name")
 }
 
+// The name a declaration gives, which can't be `_`: that's how a `let`, a parameter or a pattern says a value isn't wanted, so nothing
+// could ever name what was called it.
+@(private = "file")
+expect_declared_name :: proc(p: ^Parser, what: string) -> Token {
+	name := expect_name(p, what)
+	refuse_discard_name(p, name)
+	return name
+}
+
+@(private = "file")
+expect_declared_field_name :: proc(p: ^Parser) -> Token {
+	name := expect_field_name(p)
+	refuse_discard_name(p, name)
+	return name
+}
+
+@(private = "file")
+refuse_discard_name :: proc(p: ^Parser, name: Token) {
+	if name.kind == .Ident && name.text == "_" do fail(p, name, "`_` is how to say a name isn't wanted, so nothing can be called that", "Give it a name. `_` is for a `let`, a parameter or a pattern whose value isn't used.")
+}
+
 @(private = "file")
 previous_end :: proc(p: ^Parser) -> int {
 	return p.tokens[p.i - 1].end if p.i > 0 else 0
@@ -799,12 +820,12 @@ parse_top_level :: proc(p: ^Parser, ast: ^File_AST) {
 	case .Let:
 		if is_mutable || is_opaque do fail(p, t, "only types can be `mutable` or `opaque`", "Delete the word.")
 		next(p)
-		name := expect_name(p, "a constant's name")
+		name := expect_declared_name(p, "a constant's name")
 		c := new(Const_Decl)
 		c.name, c.pos, c.end, c.is_pub, c.is_test = name.text, name.pos, name.end, is_pub, is_test
 		// `let math.PI = ...`: a constant that lives on a type, like `fn math.sqrt(...)`.
 		if accept(p, .Dot) {
-			inner := expect_name(p, "a constant's name")
+			inner := expect_declared_name(p, "a constant's name")
 			c.owner, c.name, c.end = name.text, inner.text, inner.end
 		}
 		if accept(p, .Colon) do c.type = parse_type(p)
@@ -1591,7 +1612,7 @@ parse_extern :: proc(p: ^Parser, ast: ^File_AST) {
 			append(&ast.fns, d)
 		case .Type:
 			next(p)
-			name := expect_name(p, "a type's name")
+			name := expect_declared_name(p, "a type's name")
 			d := new(Type_Decl)
 			d.name, d.pos, d.end, d.kind, d.is_mutable, d.is_pub = name.text, name.pos, name.end, .Foreign, true, is_pub
 			// `type Tj = "tjhandle"`: what C calls it, for a handle that isn't a pointer to a struct of this name.
@@ -1674,7 +1695,7 @@ parse_extern_struct :: proc(p: ^Parser, d: ^Type_Decl, checked: bool, header: st
 			break
 		}
 		if keyword_at(p) && kind_at(p, 1) != .Colon do break
-		name := expect_field_name(p)
+		name := expect_declared_field_name(p)
 		expect(p, .Colon)
 		// `ptr: pointer MutBytes` lends a buffer for the call, as a parameter does. Only a word with a type after it, so a type can be called that.
 		lent := at(p, .Ident) && token_at(p).text == "pointer" && followed_on_line(p, 1, .Ident)
@@ -1781,7 +1802,7 @@ is_number_name :: proc(name: string) -> bool {
 // own that nobody can name, so that it's checked and converted as what a C function returns is.
 @(private = "file")
 parse_extern_const :: proc(p: ^Parser, ast: ^File_AST, is_pub, checked: bool, header: string) {
-	name := expect_name(p, "a constant's name")
+	name := expect_declared_name(p, "a constant's name")
 	if !accept(p, .Colon) {
 		fail(p, name, fmt.tprintf("the constant `%s` needs a type", name.text), fmt.tprintf("Write `const %s: i32`, or whichever number type, `bool` or `string` it is in C.", name.text))
 		for !at(p, .EOF) && !at(p, .RBrace) && !token_at(p).newline_before do next(p)
@@ -1825,7 +1846,7 @@ parse_type_params :: proc(p: ^Parser) -> []Type_Param_Decl {
 	next(p)
 	params := make([dynamic]Type_Param_Decl)
 	for !at(p, .Gt) && !at(p, .EOF) {
-		name := expect_name(p, "a type parameter's name")
+		name := expect_declared_name(p, "a type parameter's name")
 		param := Type_Param_Decl {
 			name = name.text,
 			pos  = name.pos,
@@ -1879,7 +1900,7 @@ parse_fields :: proc(p: ^Parser, in_mutable: bool, in_opaque := false, owner := 
 		}
 		// Without a `:`, this is the next declaration, and the `}` is missing.
 		if keyword_at(p) && kind_at(p, 1) != .Colon do break
-		name := expect_field_name(p)
+		name := expect_declared_field_name(p)
 		expect(p, .Colon)
 		type := parse_type(p)
 		default: ^Expr
@@ -1894,12 +1915,12 @@ parse_fields :: proc(p: ^Parser, in_mutable: bool, in_opaque := false, owner := 
 @(private = "file")
 parse_type_decl :: proc(p: ^Parser, is_pub, is_mutable, is_opaque: bool) -> ^Type_Decl {
 	keyword := expect(p, .Type)
-	name := expect_name(p, "a type's name")
+	name := expect_declared_name(p, "a type's name")
 	d := new(Type_Decl)
 	d.name, d.pos, d.end, d.is_pub, d.is_mutable, d.is_opaque = name.text, name.pos, name.end, is_pub, is_mutable, is_opaque
 	// `type fs.Info = ...`: a type under one of the prelude's namespaces, which checking allows only there. See `namespaced_type`.
 	if accept(p, .Dot) {
-		inner := expect_name(p, "a type's name")
+		inner := expect_declared_name(p, "a type's name")
 		d.name, d.end = fmt.aprintf("%s.%s", name.text, inner.text), inner.end
 	}
 	d.params = parse_type_params(p)
@@ -1910,7 +1931,7 @@ parse_type_decl :: proc(p: ^Parser, is_pub, is_mutable, is_opaque: bool) -> ^Typ
 		next(p)
 		values := make([dynamic]Field_Decl)
 		for !at(p, .RParen) && !at(p, .EOF) {
-			field := expect_field_name(p)
+			field := expect_declared_field_name(p)
 			expect(p, .Colon)
 			append(&values, Field_Decl{name = field.text, pos = field.pos, end = field.end, type = parse_type(p)})
 			// `tags: List<string> = []`, as a record's field can have. Read past, so the variants are still read.
@@ -1930,7 +1951,7 @@ parse_type_decl :: proc(p: ^Parser, is_pub, is_mutable, is_opaque: bool) -> ^Typ
 		d.kind = .Distinct
 		// `type Age(years: int)`: what it holds has a name, so only `age.years` reads it.
 		if kind_at(p, 1) == .Colon {
-			held := expect_field_name(p)
+			held := expect_declared_field_name(p)
 			d.held_name, d.held_pos, d.held_end = held.text, held.pos, held.end
 			expect(p, .Colon)
 		}
@@ -1984,7 +2005,7 @@ parse_type_decl :: proc(p: ^Parser, is_pub, is_mutable, is_opaque: bool) -> ^Typ
 		d.unmarked = !at(p, .Pipe)
 		variants := make([dynamic]Variant_Decl)
 		for first := d.unmarked; first || accept(p, .Pipe); first = false {
-			v := expect_name(p, "a variant's name")
+			v := expect_declared_name(p, "a variant's name")
 			variant := Variant_Decl {
 				name = v.text,
 				pos  = v.pos,
@@ -2163,7 +2184,7 @@ parse_keyed_item :: proc(p: ^Parser, changes: bool) -> (item: Derived_Item, ok: 
 @(private = "file")
 parse_alias :: proc(p: ^Parser, is_pub: bool) -> ^Type_Decl {
 	keyword := next(p)
-	name := expect_name(p, "an alias's name")
+	name := expect_declared_name(p, "an alias's name")
 	d := new(Type_Decl)
 	d.name, d.pos, d.end, d.is_pub, d.kind = name.text, name.pos, name.end, is_pub, .Alias
 	d.params = parse_type_params(p)
@@ -2391,7 +2412,7 @@ generated_block :: proc(d: ^Type_Decl, stmts: ..^Stmt) -> ^Block {
 @(private = "file")
 parse_interface :: proc(p: ^Parser, is_pub, is_mutable: bool) -> ^Interface_Decl {
 	expect(p, .Interface)
-	name := expect_name(p, "an interface's name")
+	name := expect_declared_name(p, "an interface's name")
 	d := new(Interface_Decl)
 	d.name, d.pos, d.end, d.is_pub, d.is_mutable = name.text, name.pos, name.end, is_pub, is_mutable
 	// `interface text.Shown for int`: an interface's list is in its own declaration, so another package can't add to it.
@@ -2511,7 +2532,7 @@ parse_fn_after_keyword :: proc(p: ^Parser, is_pub: bool, in_interface := false, 
 	if step != nil {
 		first = step^
 	} else {
-		first = next(p) if in_interface && keyword_at(p) else expect_name(p, "a function's name")
+		first = next(p) if in_interface && keyword_at(p) else expect_declared_name(p, "a function's name")
 	}
 	d := new(Fn_Decl)
 	d.pos, d.end, d.is_pub = first.pos, first.end, is_pub
@@ -2525,13 +2546,13 @@ parse_fn_after_keyword :: proc(p: ^Parser, is_pub: bool, in_interface := false, 
 		d.name = fmt.aprintf("$step%08x_%d", hash.fnv32a(transmute([]u8)sentence), same)
 	}
 	if step == nil && accept(p, .Dot) {
-		method := next(p) if keyword_at(p) else expect_name(p, "a method's name")
+		method := next(p) if keyword_at(p) else expect_declared_name(p, "a method's name")
 		d.owner = first.text
 		d.name = method.text
 		d.end = method.end
 		// `fn fs.Info.dangling(self)`: a method of a type under a namespace.
 		if accept(p, .Dot) {
-			inner := next(p) if keyword_at(p) else expect_name(p, "a method's name")
+			inner := next(p) if keyword_at(p) else expect_declared_name(p, "a method's name")
 			d.owner, d.name, d.end = fmt.aprintf("%s.%s", first.text, method.text), inner.text, inner.end
 		}
 	}
@@ -3224,7 +3245,7 @@ parse_cases :: proc(p: ^Parser, word: Token) -> ^Case_Table {
 @(private = "file")
 parse_fixture :: proc(p: ^Parser, is_pub: bool) -> ^Fn_Decl {
 	next(p)
-	name := expect_name(p, "a fixture's name")
+	name := expect_declared_name(p, "a fixture's name")
 	d := new(Fn_Decl)
 	d.name, d.pos, d.end, d.is_pub, d.is_test, d.is_fixture = name.text, name.pos, name.end, is_pub, true, true
 	for_the_run := false

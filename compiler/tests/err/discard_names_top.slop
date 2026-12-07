@@ -1,0 +1,11 @@
+// Nor can a type, a constant or what's in an `extern` block, any more than a function can.
+type _ = { x: int } // error: `_` is how to say a name isn't wanted, so nothing can be called that
+let _ = 5 // error: `_` is how to say a name isn't wanted
+alias _ = int // error: `_` is how to say a name isn't wanted
+interface _ { fn shown(self): string } // error: `_` is how to say a name isn't wanted
+extern "math.h" {
+  fn _(x: float): float // error: `_` is how to say a name isn't wanted
+  const _: int // error: `_` is how to say a name isn't wanted
+}
+
+fn main() {}

@@ -654,7 +654,7 @@ These are ordinary names everywhere except here.
 | `drops` | After `type Name` in an `extern` block |
 | `as` | After an import's path |
 | `self` | As the first parameter |
-| `_` | Where a name or a pattern goes |
+| `_` | Where a `let`'s, a parameter's or a loop's name, or a pattern, goes, and never as the name a declaration gives |
 
 
 ## Accepted only to say what to write

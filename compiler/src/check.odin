@@ -912,6 +912,7 @@ declare_all :: proc(ast: ^File_AST) {
 	}
 	names := make(map[string]Claimed)
 	claim :: proc(names: ^map[string]Claimed, name: string, pos: Pos, end: int) {
+		if name == "_" do return // which parsing refused
 		first, taken := names[name]
 		if !taken {
 			names[name] = {pos, end}

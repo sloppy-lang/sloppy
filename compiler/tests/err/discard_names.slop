@@ -1,0 +1,27 @@
+// `_` says a value isn't wanted, in a `let`, a parameter or a pattern, so nothing declared can be called it: nothing could ever name it.
+fn _(): int { return 1 } // error: `_` is how to say a name isn't wanted, so nothing can be called that
+type Record = { _: int, kept: int } // error: `_` is how to say a name isn't wanted
+fn Record._(self): int { return 2 } // error: `_` is how to say a name isn't wanted
+type Choice = | _ | Other // error: `_` is how to say a name isn't wanted
+type Shaped = | Circle { _: float } | Dot // error: `_` is how to say a name isn't wanted
+interface Shown { fn _(self): string } // error: `_` is how to say a name isn't wanted
+type Boxed<_> = { item: int } // error: `_` is how to say a name isn't wanted
+fn generic<_>(x: int): int { return x } // error: `_` is how to say a name isn't wanted
+type Age(_: int) // error: `_` is how to say a name isn't wanted
+type Level(_: int) = | Low(1) | High(2) // error: `_` is how to say a name isn't wanted
+extern "math.h" {
+  type Point = struct { _: f32, y: f32 } // error: `_` is how to say a name isn't wanted
+}
+
+fn two(_: int, _: int): int {
+  let _ = 3
+  let f = (_: int) => 1
+  return match f(2) {
+    1 => 1,
+    _ => 2,
+  }
+}
+
+fn main() {
+  print("${two(1, 2)}")
+}
