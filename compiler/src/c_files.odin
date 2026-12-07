@@ -169,6 +169,8 @@ split_c :: proc(text: string, files: int) -> ^C_Split {
 			}
 		}
 		name := declared_name(declared)
+		// A constant, as whether anything gives a parameter a value: `enum { NAME = 0 };`, which every file that names it declares for itself.
+		if strings.has_prefix(line, "enum { ") do name = line[len("enum { "):strings.index(line, " = ")]
 		index := add_decl(s, strings.concatenate({declared, "\n"}), false)
 		if name != "" do name_it(s, name, index)
 		if definition != "" do append(&data, Data{name, strings.concatenate({definition, "\n"})})

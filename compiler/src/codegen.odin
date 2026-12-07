@@ -148,6 +148,10 @@ Instance :: struct {
 	asked_at:  Pos,
 	asked_end: int,
 	asked_by:  ^Instance, // the instance whose body asked, if it was one
+	// Which of its parameters something may give a value: every one, unless all that asks for it is calls that leave one out. `folds` is
+	// those whose default is `None`, which the function's first lines put back when `given` says nothing gave it: see `emit_unasked`.
+	given:     u64,
+	folds:     u64,
 }
 
 Gen :: struct {
@@ -242,6 +246,7 @@ Gen :: struct {
 	locals_declared: bool, // what a `TaskLocal` uses when there are no tasks
 	shown_declared:  bool, // what `__shownDepth` uses when there are no tasks
 	absent_declared: bool, // the tree's `Null` that stands for a field that wasn't there
+	folded:    [dynamic]^Instance, // those with `folds`, in the order they were made
 	on_cycle:  map[string]bool, // see "Cycles"
 	reachable: map[string]map[string]^Type,
 	traces:    strings.Builder, // what the cycle collector needs, written out only if something could close a cycle
@@ -3336,12 +3341,36 @@ Instance_Key :: struct {
 
 @(private = "file")
 instance :: proc(f: ^Fn_Info, from, to: []^Type) -> ^Instance {
-	f, from, to := f, from, to
-	if f.taken != nil do f, from, to = taken_instance(f, from, to)
+	inst := instance_called(f, from, to)
+	inst.given = max(u64) // a function's value, an interface's table or anything else can pass it whatever it likes
+	return inst
+}
+
+// An instance for a call written out, which says itself which parameters it gives.
+@(private = "file")
+instance_called :: proc(f: ^Fn_Info, from, to: []^Type) -> ^Instance {
 	ready_body(f)
 	inst := find_instance(f, from, to)
 	if c.started_lets > 0 do needs(inst.name, f)
 	return inst
+}
+
+// A parameter that's `None` unless it's given, as `format: Format? = None`, is `None` to the C compiler too when no call in the program gives
+// it, so what the function does with one isn't in the program: `json.Value.of(order)` has no writer for a format's spelling, and nothing to
+// read it back. A call passes the default itself, so this is the same value, said where the C compiler can see that it never varies: a
+// constant that's only known once every call has been generated, which is why it's declared after them and before any function.
+@(private = "file")
+emit_unasked :: proc(inst: ^Instance) {
+	f := inst.f
+	offset := f.has_self ? 1 : 0
+	for arg, i in f.decl.args {
+		if i >= 64 || arg.default == nil || i + offset >= len(inst.params) do continue
+		name, is_name := arg.default.v.(Ident)
+		if !is_name || name.name != "None" do continue
+		if inst.folds == 0 do append(&g.folded, inst)
+		inst.folds |= 1 << uint(i)
+		w("if (!%s_given%d) a%d = %s;", inst.name, i, i + offset, value_as(arg.default, inst.params[i + offset]))
+	}
 }
 
 // How far a type is nested, as `List<List<int>>` is 2, stopping once it's past what's asked about.
@@ -3828,6 +3857,7 @@ emit_instance :: proc(inst: ^Instance) {
 		w("const char *sl_at = sl_where;")
 		ctx.callers_place = true
 	}
+	emit_unasked(inst)
 	index := 0
 	declare_param :: proc(f: ^Fn_Info, b: ^Binding, index: int) {
 		value := tprintf("a%d", index)
@@ -7138,13 +7168,14 @@ finish_call :: proc(e: ^Expr, res: Res_Call, f: ^Fn_Info, to: []^Type, receiver,
 	}
 
 	g.at = e // what asked for it, if it's new
-	inst := instance(f, res.from, to)
+	inst := instance_called(f, res.from, to)
 	offset := f.has_self ? 1 : 0
 	params := inst.params[offset:]
 	lends := e.v.(Call)
 	// What's lent in place is read at the call, after everything else here. `analyze_expr` has to walk them in this order too.
 	args := make([]string, len(res.slots))
 	for slot, i in res.slots {
+		if slot != nil || i >= 64 do inst.given |= i >= 64 ? max(u64) : 1 << uint(i)
 		if lends_in_place(lends, lending, i + offset) do continue
 		switch {
 		case slot != nil:
@@ -11205,6 +11236,9 @@ generate_pass :: proc(file: ^Source_File, mode: Generate_Mode, tasks: bool) -> s
 	strings.write_string(&out, "\n")
 	layout.protos = strings.builder_len(out)
 	strings.write_string(&out, strings.to_string(g.protos))
+	for inst in g.folded {
+		for i in 0 ..< uint(64) do if inst.folds & (1 << i) != 0 do sbprintf(&out, "enum {{ %s_given%d = %d }};\n", inst.name, i, inst.given & (1 << i) != 0 ? 1 : 0)
+	}
 	strings.write_string(&out, "\n")
 	layout.funcs = strings.builder_len(out)
 	strings.write_string(&out, debug_lines ? mark_helpers(strings.to_string(g.funcs), g.cuts[:]) : strings.to_string(g.funcs))
