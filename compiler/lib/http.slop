@@ -1411,12 +1411,22 @@ fn located(location: string?): List<(string, string)> {
   return []
 }
 
+// Whether a header's name is `Content-Type`, however it's cased. It's read a byte at a time, as lowering the name would bring the code that changes
+// a string's case into a program whose routes answer with an `Answer`. A carriage return where the `-` is reads as one, and it's a panic in `Response.header` either way.
+fn saysType(name: string): bool {
+  if name.length != 12 { return false }
+  for i in 0..12 {
+    if (name.byteAt(i) | 0x20) != "content-type".byteAt(i) { return false }
+  }
+  return true
+}
+
 // An `Answer`'s headers, each added as `Response.header` adds one. What the answer is sent as is the route's to say, as how long it is is the server's, so
 // a `Content-Type` among them panics as a `Content-Length` does, where it would have been a second one beside the route's.
 fn withHeaders(response: Response, headers: List<(string, string)>): Response {
   var sent = response
   for (name, value) in headers {
-    if name.length == 12 && name.lower(ascii: true) == "content-type" { panic("an answer's `headers` can't have `Content-Type`, as a typed route says what its answer is sent as") }
+    if saysType(name) { panic("an answer's `headers` can't have `Content-Type`, as a typed route says what its answer is sent as") }
     sent = sent.header(name, value)
   }
   return sent

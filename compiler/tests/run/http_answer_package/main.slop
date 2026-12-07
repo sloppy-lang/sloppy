@@ -32,6 +32,7 @@ fn main() {
     .get("/cookies", _ => Ok(moves.Said { text: "hi", lines: [("Set-Cookie", "a=1"), ("Set-Cookie", "b=2")] }))
     .get("/typed", _ => Ok(moves.Said { text: "a,b", lines: [("Content-Type", "text/csv")] }))
     .get("/typed-quietly", _ => Ok(moves.Said { text: "a,b", lines: [("X-Kind", "csv"), ("content-TYPE", "text/csv")] }))
+    .get("/nearly-typed", _ => Ok(moves.Said { text: "hi", lines: [("Content", "all"), ("Content-Typed", "by hand"), ("X-Content-Type", "csv")] }))
   let app = api.app
   print(show(app.handle(http.request("POST", "/go")))) // expect: 303 | Content-Type: application/json | Location: /books | "/books"
   print(show(app.handle(http.request("POST", "/noted")))) // expect: 303 | Content-Type: application/json | Location: /books | X-Note: saved | "/books"
@@ -45,6 +46,8 @@ fn main() {
   print(show(app.handle(http.request("GET", "/cookies")))) // expect: 200 | Content-Type: application/json | Set-Cookie: a=1 | Set-Cookie: b=2 | "hi"
   print(show(app.handle(http.request("GET", "/typed")))) // expect: 500 | Content-Type: application/problem+json | {"type":"about:blank","title":"Internal Server Error","status":500,"code":"internal"}
   print("${app.handle(http.request("GET", "/typed-quietly")).status.code}") // expect: 500
+  // Only that name is refused: one that starts as it does, or that it starts, is a header like any other.
+  print(show(app.handle(http.request("GET", "/nearly-typed")))) // expect: 200 | Content-Type: application/json | Content: all | Content-Typed: by hand | X-Content-Type: csv | "hi"
   // A 204 and a 304 have no body, so nothing is written for one and it says no type, from `handle` as on a socket.
   print(show(app.handle(http.request("GET", "/kept")))) // expect: 200 | Content-Type: application/json | ETag: "v1" | {"title":"Emma"}
   print("${show(app.handle(http.request("GET", "/kept", headers: [http.Header { name: "If-None-Match", value: "\"v1\"" }])))}|") // expect: 304 | ETag: "v1" | |
