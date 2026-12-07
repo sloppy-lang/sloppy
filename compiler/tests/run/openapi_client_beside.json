@@ -1,0 +1,551 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Beside",
+    "version": "1.0.0"
+  },
+  "paths": {
+    "/beside/{which}": {
+      "get": {
+        "operationId": "beside",
+        "parameters": [
+          {
+            "name": "which",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestProblem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "varies, An error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/VariesProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemDetails"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/unsaid/{which}": {
+      "get": {
+        "operationId": "unsaid",
+        "parameters": [
+          {
+            "name": "which",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestProblem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/either/{which}": {
+      "get": {
+        "operationId": "either",
+        "parameters": [
+          {
+            "name": "which",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestProblem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "shifts, varies",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ShiftsProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/VariesProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/same/{which}": {
+      "get": {
+        "operationId": "same",
+        "parameters": [
+          {
+            "name": "which",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestProblem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "counted",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CountedProblem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "slowed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SlowedProblem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "varies",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VariesProblem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/twins/{which}": {
+      "get": {
+        "operationId": "twins",
+        "parameters": [
+          {
+            "name": "which",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestProblem"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "twin",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/OtherProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/TwinProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "CountedProblem": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ProblemDetails"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "const": 409
+              },
+              "code": {
+                "const": "counted"
+              },
+              "n": {
+                "type": "integer",
+                "format": "int64"
+              }
+            },
+            "required": [
+              "status",
+              "code",
+              "n"
+            ]
+          }
+        ],
+        "description": "What it has is what a `Varies` has, so only its `code` says it isn't one."
+      },
+      "InvalidRequestProblem": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ProblemDetails"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "const": 400
+              },
+              "code": {
+                "const": "invalid_request"
+              },
+              "problems": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/RequestProblem"
+                }
+              }
+            },
+            "required": [
+              "status",
+              "code",
+              "problems"
+            ]
+          }
+        ],
+        "description": "Every problem found with the request, all at once."
+      },
+      "OtherProblem": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ProblemDetails"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "const": 410
+              },
+              "code": {
+                "const": "twin"
+              },
+              "b": {
+                "type": "integer",
+                "format": "int64"
+              }
+            },
+            "required": [
+              "status",
+              "code",
+              "b"
+            ]
+          }
+        ]
+      },
+      "ProblemDetails": {
+        "type": "object",
+        "description": "RFC 9457. `type` is always `about:blank`, as `status` says what happened, and `code` is what a client can act on.",
+        "properties": {
+          "type": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          },
+          "code": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "title",
+          "status",
+          "code"
+        ]
+      },
+      "RequestProblem": {
+        "type": "object",
+        "properties": {
+          "fields": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "in": {
+            "type": "string",
+            "enum": [
+              "path",
+              "query",
+              "body"
+            ],
+            "description": "Where it was found. One that a handler found has none."
+          }
+        },
+        "required": [
+          "fields",
+          "code",
+          "message"
+        ],
+        "description": "One thing wrong. `fields` says where each thing involved is: usually one, none for the request as a whole, and several for a rule about several fields, such as `from`\ncoming before `to`."
+      },
+      "ShiftsProblem": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ProblemDetails"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "code": {
+                "const": "shifts"
+              },
+              "n": {
+                "type": "integer",
+                "format": "int64"
+              }
+            },
+            "required": [
+              "code",
+              "n"
+            ]
+          }
+        ]
+      },
+      "SlowedProblem": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ProblemDetails"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "const": 429
+              },
+              "code": {
+                "const": "slowed"
+              },
+              "retryAfter": {
+                "type": "integer",
+                "format": "int64"
+              }
+            },
+            "required": [
+              "status",
+              "code",
+              "retryAfter"
+            ]
+          }
+        ]
+      },
+      "TwinProblem": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ProblemDetails"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "const": 410
+              },
+              "code": {
+                "const": "twin"
+              },
+              "a": {
+                "type": "integer",
+                "format": "int64"
+              }
+            },
+            "required": [
+              "status",
+              "code",
+              "a"
+            ]
+          }
+        ],
+        "description": "Two with a status and a code between them."
+      },
+      "UnsaidProblem": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ProblemDetails"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "n": {
+                "type": "integer",
+                "format": "int64"
+              }
+            },
+            "required": [
+              "n"
+            ]
+          }
+        ],
+        "description": "Neither its status nor its code is a literal, so nothing sent says it's this."
+      },
+      "VariesProblem": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ProblemDetails"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "code": {
+                "const": "varies"
+              },
+              "n": {
+                "type": "integer",
+                "format": "int64"
+              }
+            },
+            "required": [
+              "code",
+              "n"
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

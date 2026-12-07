@@ -788,7 +788,8 @@ fn parameter(name: string, where: string, doc: string, schema: Value, required: 
   return Value.object(out.freeze())
 }
 
-type Answer = { status: string, doc: string, kind: string, schema: Value? }
+// `coded` is whether what's sent always has the one `code`, which is what tells a problem from another with the same status.
+type Answer = { status: string, doc: string, kind: string, schema: Value?, coded: bool = true }
 
 fn Writer.responses(self, op: Op, shapes: Shapes, refusals: List<Shape>, problems: Shape): Value {
   let answers = MutList.empty<Answer>()
@@ -815,13 +816,22 @@ fn distinct<T>(items: List<T>): List<T> {
 }
 
 // Answers with the same status can only be told apart by their contents, which `oneOf` says. An example is for the first of them, the success if there is one.
+// A problem of any kind beside others is `anyOf`, and last: each of the others is a problem too, so what's sent for one is both, which `oneOf` would say never
+// happens. One of the others whose `code` isn't a literal is left to it, as nothing in what's sent says which of the two it is.
 fn Writer.response(self, answers: List<Answer>, example: Value?, kinds: List<string> = []): Value {
   let out = MutList.empty<(string, Value)>()
-  let schemas = distinct(answers.flatMap(a => if let schema = a.schema { [schema] } else { [] }))
+  let any = answers.any(a => a.schema == Some(ref(PROBLEM)))
+  let schemas = distinct(answers.flatMap(a => if let schema = a.schema, !any || a.coded { [schema] } else { [] }))
   out.push(("description", text(distinct(answers.map(a => a.doc)).join(", "))))
   let first = answers[0]
   if !schemas.isEmpty() {
-    let schema = if schemas.length == 1 { schemas[0] } else { Value.object([("oneOf", Value.Items(schemas))]) }
+    let schema = if schemas.length == 1 {
+      schemas[0]
+    } else if any {
+      Value.object([("anyOf", Value.Items(schemas.filter(each => each != ref(PROBLEM)).add(ref(PROBLEM))))])
+    } else {
+      Value.object([("oneOf", Value.Items(schemas))])
+    }
     let media = if let shown = example, first.kind == "application/json" { Value.object([("schema", schema), ("example", shown)]) } else { Value.object([("schema", schema)]) }
     // A route with XML gives what it gives in each of its kinds, and the rest in one.
     out.push(("content", if kinds.isEmpty() { Value.object([(first.kind, media)]) } else { Value.object(kinds.map(kind => (kind, if kind == "application/json" { media } else { Value.object([("schema", schema)]) }))) }))
@@ -942,7 +952,7 @@ fn Writer.httpErrors(self, id: string, named: Named, into: MutList<Answer>) {
     let status = statusSaid(named, variant)
     let code = textSaid(named, "code", variant)
     let schema = self.problem("${key}${name}Problem", named.doc, status, code, fields, tagged: if tagged { Some(variant) } else { None })
-    into.push(Answer { status: status ?? "default", doc: code ?? "An error", kind: "application/problem+json", schema: Some(schema) })
+    into.push(Answer { status: status ?? "default", doc: code ?? "An error", kind: "application/problem+json", schema: Some(schema), coded: code is Some(_) })
   }
   match self.resolved(Shape.Ref(id)) {
     Shape.Union(variants) => {
@@ -1030,7 +1040,10 @@ fn Writer.defineOnce(self, key: string, schema: Value) {
 // `(A | B)?` for several types, and `None` for that one. Several successes that are all one type are read as one is: whatever 2xx comes.
 //
 // What an operation documents for a status that isn't a 2xx is a variant of `Failed`, named as its schema is, so
-// `Err(.NotFoundProblem(problem))` has the body the server sent, decoded. Any other response is `.Status`, with the body as text.
+// `Err(.NotFoundProblem(problem))` has the body the server sent, decoded. It's read for the status it's under, and one under `default` after
+// those, for anything that isn't a 2xx and wasn't read as one of them. Only a schema with a name is read: a `$ref`, or several under `anyOf` or
+// `oneOf`. One that says its `code`, as a `const`, is read only when that's the `code` that came, and the one that doesn't for what's left;
+// two that say the same `code`, or two that say none, can't be told apart and aren't read. Any other response is `.Status`, with the body as text.
 //
 // A parameter that isn't a single value is left out, and so is an operation whose path names what it has no parameter for. Limits a
 // schema gives, as a `maximum`, aren't checked here: the server checks them.
@@ -1309,6 +1322,27 @@ fn clientDeclared(name: string, s: json.Value, schemas: Map<string, json.Value>)
   return if shape == made { "" } else { "${about}pub alias ${made} = ${shape}" }
 }
 
+// The problems a status is documented to answer with, each with the `code` that tells it from the others, in the order to try them: one schema, or
+// several under `anyOf` or `oneOf`. What's sent could be read as more than one of them, or as one when it's another that the status isn't documented
+// for, as a problem's own fields can be another's too. So each is read only for the `code` its schema says it always has, if no other there has it.
+// One that says no `code` is what's left, and it's read last if it's the only one: two of those can't be told apart, and neither is read.
+type ClientProblem = { ref: string, code: string? }
+
+fn clientProblems(schema: json.Value, schemas: Map<string, json.Value>): List<ClientProblem> {
+  let members = if schema.has("$ref") { [schema] } else if schema.has("anyOf") { schema.get("anyOf")?.items() ?? [] } else { schema.get("oneOf")?.items() ?? [] }
+  let found = MutList.empty<ClientProblem>()
+  for member in members {
+    let ref = member.get("$ref")?.asString() else { return [] }
+    let properties = MutMap.empty<string, json.Value>()
+    let known = clientProperties(member, schemas, properties, MutList.empty(), 0)
+    found.push(ClientProblem { ref, code: if known { properties.get("code")?.get("const")?.asString() } else { None } })
+  }
+  let all = found.freeze()
+  let told = all.filter(each => each.code is Some(_) && all.filter(other => other.code == each.code).length == 1)
+  let rest = all.filter(each => each.code is None)
+  return if rest.length == 1 { told.add(rest[0]) } else { told }
+}
+
 // Why a body of this schema can't be the type made for it, as "`Shape` has to have `type`": a record in it, however deep, leaves out a
 // property the document requires. It follows what `clientType` makes, so what's a `json.Value` already is passed over. A union's `type` is
 // its tag, which is how it's written, so only its variants' other properties count.
@@ -1442,16 +1476,20 @@ fn clientOperation(method: string, path: string, op: json.Value, schemas: Map<st
   var otherwise = ""
   for response in (op.get("responses")?.fields() ?? Map.empty()).entries() {
     if response.key.startsWith("2") { continue }
-    var ref = response.value.get("content")?.get("application/problem+json")?.get("schema")?.get("$ref")?.asString() ?? ""
-    if ref == "" { ref = response.value.get("content")?.get("application/json")?.get("schema")?.get("$ref")?.asString() ?? "" }
-    if ref == "" { continue }
-    let problem = clientRefName(ref)
-    if !problems.freeze().contains(problem) { problems.push(problem) }
-    let read = "if let Ok(problem) = json.decode<${problem}>(said) { return Err(Failed.${problem}(problem)) }"
+    var schema = response.value.get("content")?.get("application/problem+json")?.get("schema") ?? .Null
+    if schema.isNull() { schema = response.value.get("content")?.get("application/json")?.get("schema") ?? .Null }
+    let reads = MutList.empty<string>()
+    for each in clientProblems(schema, schemas) {
+      let problem = clientRefName(each.ref)
+      if !problems.freeze().contains(problem) { problems.push(problem) }
+      let told = if let code = each.code { ", problem.code == ${clientText(code)}" } else { "" }
+      reads.push("if let Ok(problem) = json.decode<${problem}>(said)${told} { return Err(Failed.${problem}(problem)) }")
+    }
+    if reads.isEmpty() { continue }
     if response.key.toInt() is Some(_) {
-      lines.push("    if res.status == ${response.key} { ${read} }")
+      lines.push("    if res.status == ${response.key} { ${reads.join("; ")} }")
     } else if response.key == "default" {
-      otherwise = "    ${read}"
+      otherwise = reads.freeze().map(read => "    ${read}").join("\n")
     }
   }
   if otherwise != "" { lines.push(otherwise) }

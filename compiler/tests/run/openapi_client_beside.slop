@@ -1,0 +1,129 @@
+// Several problems under one status, in a document and in the client made from it. A route whose error is `http.HttpError` itself beside an error whose
+// status isn't a literal has both under `default`: `anyOf`, with a problem of any kind last, as what's sent for the other is a problem too. Two errors
+// with one status are `oneOf`. A client made from that document, `openapi_client_beside.json`, written with
+// `sloppy run tests/run/openapi_client_beside.slop tests/run/openapi_client_beside.json`, reads each for the `code` its schema says it always has, since
+// one's fields can be another's, and the problem of any kind for what's left.
+import std/fetch
+import std/http
+import std/json
+import std/openapi
+import std/fs
+
+let api = openapi.client("openapi_client_beside.json")
+
+type Which: Marshal = { which: string }
+type Varies: Marshal, http.HttpError = { n: int }
+fn Varies.status(self): http.Status { return if self.n > 0 { .Conflict } else { .Gone } }
+fn Varies.code(self) { return "varies" }
+fn Varies.headers(self) { return [] }
+type Shifts: Marshal, http.HttpError = { n: int }
+fn Shifts.status(self): http.Status { return if self.n > 0 { .Conflict } else { .Gone } }
+fn Shifts.code(self) { return "shifts" }
+fn Shifts.headers(self) { return [] }
+// What it has is what a `Varies` has, so only its `code` says it isn't one.
+type Counted: Marshal, http.HttpError = { n: int }
+fn Counted.status(self): http.Status { return .Conflict }
+fn Counted.code(self) { return "counted" }
+fn Counted.headers(self) { return [] }
+type Slowed: Marshal, http.HttpError = { retryAfter: int }
+fn Slowed.status(self): http.Status { return .TooManyRequests }
+fn Slowed.code(self) { return "slowed" }
+fn Slowed.headers(self) { return [] }
+// Neither its status nor its code is a literal, so nothing sent says it's this.
+type Unsaid: Marshal, http.HttpError = { n: int }
+fn Unsaid.status(self): http.Status { return if self.n > 0 { .Conflict } else { .Gone } }
+fn Unsaid.code(self) { return if self.n > 0 { "over" } else { "under" } }
+fn Unsaid.headers(self) { return [] }
+// Two with a status and a code between them.
+type Twin: Marshal, http.HttpError = { a: int }
+fn Twin.status(self): http.Status { return .Gone }
+fn Twin.code(self) { return "twin" }
+fn Twin.headers(self) { return [] }
+type Other: Marshal, http.HttpError = { b: int }
+fn Other.status(self): http.Status { return .Gone }
+fn Other.code(self) { return "twin" }
+fn Other.headers(self) { return [] }
+
+fn beside(which: string): Result<string, http.HttpError | Varies> {
+  if which == "varies" { return Err(Varies { n: 1 }) }
+  if which == "counted" {
+    let held: http.HttpError = Counted { n: 2 }
+    return Err(held)
+  }
+  if which == "slowed" {
+    let held: http.HttpError = Slowed { retryAfter: 3 }
+    return Err(held)
+  }
+  return Ok(which)
+}
+
+fn unsaid(which: string): Result<string, Unsaid | http.HttpError> {
+  if which == "unsaid" { return Err(Unsaid { n: 1 }) }
+  if which == "slowed" {
+    let held: http.HttpError = Slowed { retryAfter: 3 }
+    return Err(held)
+  }
+  return Ok(which)
+}
+
+fn either(which: string): Result<string, Varies | Shifts> {
+  if which == "varies" { return Err(Varies { n: 1 }) }
+  if which == "shifts" { return Err(Shifts { n: 0 }) }
+  return Ok(which)
+}
+
+fn same(which: string): Result<string, Counted | Varies | Slowed> {
+  if which == "counted" { return Err(Counted { n: 1 }) }
+  if which == "varies" { return Err(Varies { n: 1 }) }
+  return Ok(which)
+}
+
+fn twins(which: string): Result<string, Twin | Other> {
+  if which == "twin" { return Err(Twin { a: 1 }) }
+  return Ok(which)
+}
+
+fn routes(): http.Api<void> {
+  return http.api(collect: openapi.collector())
+    .get<Path = Which>("/beside/:which", req => beside(req.path.which)).about(id: "beside")
+    .get<Path = Which>("/unsaid/:which", req => unsaid(req.path.which)).about(id: "unsaid")
+    .get<Path = Which>("/either/:which", req => either(req.path.which)).about(id: "either")
+    .get<Path = Which>("/same/:which", req => same(req.path.which)).about(id: "same")
+    .get<Path = Which>("/twins/:which", req => twins(req.path.which)).about(id: "twins")
+}
+
+fn main(args: List<string>): Result<void> {
+  let served = routes()
+  let written = openapi.document(served, title: "Beside", version: "1.0.0")
+  if let path = args.first() { return fs.writeText(path, written) }
+  let doc = json.parse(written).expect("it's JSON")
+  let under = (path: string, status: string) => json.write(doc.get("paths")?.get(path)?.get("get")?.get("responses")?.get(status)?.get("content")?.get("application/problem+json")?.get("schema") ?? .Null)
+  print(under("/beside/{which}", "default")) // expect: {"anyOf":[{"$ref":"#/components/schemas/VariesProblem"},{"$ref":"#/components/schemas/ProblemDetails"}]}
+  print(under("/unsaid/{which}", "default")) // expect: {"$ref":"#/components/schemas/ProblemDetails"}
+  print(under("/either/{which}", "default")) // expect: {"oneOf":[{"$ref":"#/components/schemas/ShiftsProblem"},{"$ref":"#/components/schemas/VariesProblem"}]}
+  let server = http.bind("127.0.0.1", 0).expect("binding")
+  scope s {
+    s.spawn(() => served.app.serve(server))
+    let shop = api.Api { client: fetch.client(timeout: Duration.seconds(5)), base: "http://127.0.0.1:${server.port}" }
+    // The one it names is read as that, and one it holds as a problem of any kind, though it has the fields the named one has.
+    for which in ["fine", "varies", "counted", "slowed"] { print(debug(shop.beside(which))) }
+    // expect: Ok("fine")
+    // expect: Err(VariesProblem(VariesProblem { title: "Conflict", status: 409, code: "varies", n: 1 }))
+    // expect: Err(ProblemDetails(ProblemDetails { title: "Conflict", status: 409, code: "counted" }))
+    // expect: Err(ProblemDetails(ProblemDetails { title: "Too Many Requests", status: 429, code: "slowed" }))
+    for which in ["unsaid", "slowed"] { print(debug(shop.unsaid(which))) }
+    // expect: Err(ProblemDetails(ProblemDetails { title: "Conflict", status: 409, code: "over" }))
+    // expect: Err(ProblemDetails(ProblemDetails { title: "Too Many Requests", status: 429, code: "slowed" }))
+    // Two under `default`. Then one under a 409 and one under `default` that's sent as a 409 too, with the same fields.
+    for which in ["varies", "shifts"] { print(debug(shop.either(which))) }
+    // expect: Err(VariesProblem(VariesProblem { title: "Conflict", status: 409, code: "varies", n: 1 }))
+    // expect: Err(ShiftsProblem(ShiftsProblem { title: "Gone", status: 410, code: "shifts", n: 0 }))
+    for which in ["counted", "varies"] { print(debug(shop.same(which))) }
+    // expect: Err(CountedProblem(CountedProblem { title: "Conflict", status: 409, code: "counted", n: 1 }))
+    // expect: Err(VariesProblem(VariesProblem { title: "Conflict", status: 409, code: "varies", n: 1 }))
+    // Two that nothing tells apart are the status that came, with its body, as either's fields may be the other's too.
+    print(debug(shop.twins("twin"))) // expect: Err(Status { status: 410, body: "{\"type\":\"about:blank\",\"title\":\"Gone\",\"status\":410,\"code\":\"twin\",\"a\":1}" })
+    server.stop()
+  }
+  return Ok()
+}
