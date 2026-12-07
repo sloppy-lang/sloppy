@@ -3267,6 +3267,27 @@ interface_sharing_help :: proc(t, iface: ^Type) -> string {
 	return fmt.tprintf("Declare `mutable interface %s`, whose values stay on one task, or hold something that can't change.", iface.info.name)
 }
 
+// What to write for a method an interface asks for and a type that says it's one doesn't have: the method as the interface declares it.
+@(private = "file")
+missing_method_help :: proc(info: ^Named_Info, iface: ^Type, reason: string) -> string {
+	PREFIX :: "it has no method `"
+	if iface.kind != .Named || !strings.has_prefix(reason, PREFIX) || !strings.has_suffix(reason, "`") do return ""
+	name := reason[len(PREFIX):len(reason) - 1]
+	m, has := iface.info.methods[name]
+	if !has || len(own_tparams(m)) > 0 do return ""
+	b := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&b, "Write `fn %s.%s(", info.name, name)
+	if m.has_self do strings.write_string(&b, "self")
+	for p, i in m.params {
+		if i > 0 || m.has_self do strings.write_string(&b, ", ")
+		fmt.sbprintf(&b, "%s: %s", p.name, type_name(subst(p.type, iface.info.params, iface.args)))
+	}
+	strings.write_string(&b, ")")
+	if m.ret != nil && prune(m.ret).kind != .Void do fmt.sbprintf(&b, ": %s", type_name(subst(m.ret, iface.info.params, iface.args)))
+	fmt.sbprintf(&b, "`, which `%s` asks for.", iface.info.name)
+	return strings.to_string(b)
+}
+
 @(private = "file")
 check_conformance :: proc(info: ^Named_Info) {
 	if info.is_prelude do return
@@ -3299,6 +3320,7 @@ check_conformance :: proc(info: ^Named_Info) {
 			if help == "" && info.kind == .Distinct && info.base != nil {
 				if said, fix := undeclared(info.base, target); said != "" do help = fmt.tprintf("%s Then `%s` gets them from what it holds, which has them.", strings.trim_suffix(fix, " A type is only the interfaces it names."), info.name)
 			}
+			if help == "" do help = missing_method_help(info, prune(target), reason)
 			error(info.pos, info.end, fmt.tprintf("`%s` conforms to `%s`, but %s", info.name, type_name(target), strings.trim_prefix(reason, "it ")), help)
 		}
 		if prune(target).kind == .Named && is_http_error(prune(target).info) do check_error_headers(info)
