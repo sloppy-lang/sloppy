@@ -190,6 +190,7 @@ SlString *sl_http_header_name(SlString *head, int64_t index);
 SlString *sl_http_header_value(SlString *head, int64_t index);
 SlString *sl_http_query_param(SlString *query, SlString *name);
 SlString *sl_http_json_string(SlString *text);
+SlString *sl_http_problem_beside(SlString *problem, SlString *written); /* an error's own members after a problem's four: see `errorProblem` */
 bool sl_http_header_ok(SlString *name, SlString *value);
 SlString *sl_http_trailed(SlString *spec, SlString *line); /* a response's file spec with a trailer line added in front: see `open_named` */
 SlString *sl_http_answering_protocol(int64_t serial); /* "2" or "1.1" */

@@ -1192,7 +1192,7 @@ interface SaysWhere for FoundIn, ProblemIn { fn $rendered(self, pathForm: PathFo
 fn errorResponse<E>(why: E, style: Style): Response {
   return match why {
     found: SaysWhere => problemsResponse(found.$rendered(style.pathForm, style.format?.casing ?? Casing.AsWritten, style.format?.unionTag ?? "type").problems.map(p => Placed { problem: p, place: None }))
-    known: HttpError => withHeaders(problem(known.status(), known.code(), jsonText.Value.of(known, format: style.format)), known.headers())
+    known: HttpError => withHeaders(errorProblem(known, style.format), known.headers())
     _ => {
       stderr.print("a request failed, and it got a 500 because this isn't an `HttpError`: ${whatFailed(why)}")
       problem(.InternalServerError, "internal", jsonText.Value.Null)
@@ -1273,6 +1273,19 @@ fn problemsResponse(problems: List<Placed>): Response {
 }
 
 fn inBody(problems: List<Problem>): List<Placed> { return problems.map(p => Placed { problem: p, place: Some("body") }) }
+
+extern "http.h" checked {
+  fn sl_http_problem_beside(problem: string, written: string): string
+}
+
+// An error as a problem: its status and code, and the fields its type writes, in the API's format, put straight beside the problem's own
+// four, which they can't replace (`sl_http_problem_beside`). Nothing is read back, and no tree is made of them.
+fn errorProblem(known: HttpError, format: jsonText.Format?): Response {
+  let own = problem(known.status(), known.code(), jsonText.Value.Null)
+  let out = if let f = format { f.$out() } else { $jsonSpelling(0, "type") }
+  known.$writeJsonSpelled(out)
+  return own with { body: sl_http_problem_beside(own.body, $jsonTake(out)) }
+}
 
 // RFC 9457. The type is `about:blank` because the status says what happened and `code` says the rest. The error's fields go beside those and can't replace them.
 fn problem(status: Status, code: string, extra: jsonText.Value): Response {

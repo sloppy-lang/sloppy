@@ -73,7 +73,13 @@ fn Worded.status(self): http.Status { return .BadRequest }
 fn Worded.code(self) { return "worded" }
 fn Worded.headers(self) { return [] }
 
-fn failing(which: string): Result<string, Owed | Shut | Plainly | Worded> {
+// What's written in a field can look like JSON's own punctuation, and a field can be named as one of a problem's own, which it can't replace.
+type Tricky: Marshal, http.HttpError, tells.Tells = { title: string, saysThat: string, partsOf: List<List<string>> }
+fn Tricky.status(self): http.Status { return .UnprocessableContent }
+fn Tricky.code(self) { return "tricky" }
+fn Tricky.headers(self) { return [] }
+
+fn failing(which: string): Result<string, Owed | Shut | Plainly | Worded | Tricky> {
   return match which {
     "owed" => Err(Owed { retryAfter: 30, owedAmount: Decimal.parse("12.50").expect("a decimal"), lastNote: None })
     "noted" => Err(Owed { retryAfter: 5, owedAmount: Decimal.parse("1").expect("a decimal"), lastNote: Some("late") })
@@ -81,6 +87,7 @@ fn failing(which: string): Result<string, Owed | Shut | Plainly | Worded> {
     "moved" => Err(Shut.Moved { newPlace: "/b" })
     "plainly" => Err(Plainly { status: "mine" })
     "worded" => Err(Worded { text: "no" })
+    "tricky" => Err(Tricky { title: "mine", saysThat: "a \"quoted\" },{ \\ [ thing", partsOf: [["x,y", "}"], []] })
     _ => Ok(which)
   }
 }
@@ -92,6 +99,7 @@ fn heldAsHttp(which: string): Result<string, http.HttpError> {
     Err(s: Shut) => Err(s)
     Err(p: Plainly) => Err(p)
     Err(w: Worded) => Err(w)
+    Err(t: Tricky) => Err(t)
   }
 }
 
@@ -102,6 +110,7 @@ fn heldAsTells(which: string): Result<string, tells.Tells> {
     Err(s: Shut) => Err(s)
     Err(p: Plainly) => Err(p)
     Err(w: Worded) => Err(w)
+    Err(t: Tricky) => Err(t)
   }
 }
 
@@ -195,7 +204,7 @@ fn main() {
     let copied = http.app()
       .get("/own/:which", tells.route(req => failing(req.param("which") ?? ""), format: format))
       .get("/held/:which", tells.route(req => heldAsTells(req.param("which") ?? ""), format: format))
-    for path in ["owed", "noted", "closed", "moved", "plainly", "worded"] {
+    for path in ["owed", "noted", "closed", "moved", "plainly", "worded", "tricky"] {
       for how in ["own", "held"] {
         let fromHttp = typed.app.handle(http.request("GET", "/${how}/${path}"))
         let fromTells = copied.handle(http.request("GET", "/${how}/${path}"))
@@ -204,7 +213,7 @@ fn main() {
       }
     }
   }
-  print("compared ${compared}") // expect: compared 48
+  print("compared ${compared}") // expect: compared 56
   // What they both sent, for one of each kind of format.
   let snakeCase = json.format(casing: .SnakeCase, unionTag: "kind", decimalForm: .Number, noneForm: .LeftOut)
   let told = http.app().get("/:which", tells.route(req => heldAsTells(req.param("which") ?? ""), format: Some(snakeCase)))
@@ -212,6 +221,7 @@ fn main() {
   print(show(told.handle(http.request("GET", "/closed")))) // expect: 503 | Content-Type: application/problem+json | {"type":"about:blank","title":"Service Unavailable","status":503,"code":"shut","kind":"Closed","until_time":"09:00"}
   print(show(told.handle(http.request("GET", "/plainly")))) // expect: 409 | Content-Type: application/problem+json | {"type":"about:blank","title":"Conflict","status":409,"code":"plainly"}
   print(show(told.handle(http.request("GET", "/worded")))) // expect: 400 | Content-Type: application/problem+json | {"type":"about:blank","title":"Bad Request","status":400,"code":"worded"}
+  print(show(told.handle(http.request("GET", "/tricky")))) // expect: 422 | Content-Type: application/problem+json | {"type":"about:blank","title":"Unprocessable Content","status":422,"code":"tricky","says_that":"a \"quoted\" },{ \\ [ thing","parts_of":[["x,y","}"],[]]}
 
   let document = openapi.document(api, title: "Faults", version: "1").replace(" ", "").replace("\n", "")
   // A document asks what `http` asks, whether the type says `http.HttpError`, and reads each one's literal `status` and `code` from it.

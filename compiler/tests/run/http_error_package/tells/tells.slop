@@ -4,7 +4,6 @@
 // as an interface that says its types are `Marshal` is encoded as what it holds. What a failure usually says is the interface's to give: no headers.
 // A route sends one as a typed route of `http`'s does, byte for byte: an RFC 9457 problem with its status, code and fields, in a format's spelling
 // if it has one, and its headers after its `Content-Type`.
-import std/collections { MutMap }
 import std/http { Request, Response }
 import std/json
 
@@ -27,16 +26,12 @@ fn failure<E>(why: E, format: json.Format?): Response {
   return match why {
     known: Tells => {
       let status = known.status()
-      // The problem's own four first, and the error's fields beside them, which can't replace them.
-      let fields = MutMap.empty<string, json.Value>()
-      fields.put("type", .Text("about:blank"))
-      fields.put("title", .Text(status.title))
-      fields.put("status", json.Value.number(status.code))
-      fields.put("code", .Text(known.code()))
-      for (name, value) in json.Value.of(known, format: format).fields().entries() {
-        if !fields.has(name) { fields.put(name, value) }
-      }
-      var sent = http.rawJson(json.write(.Fields(fields.freeze()))).withoutHeader("Content-Type").header("Content-Type", "application/problem+json") with { status }
+      let code = known.code()
+      // What its type writes, encoded as any `Marshal` value is, and its members put straight beside the problem's own four, which they can't
+      // replace. Nothing is read back.
+      let written = (format ?? json.format()).encode(known)
+      let body = "{\"type\":\"about:blank\",\"title\":${json.encode(status.title)},\"status\":${status.code},\"code\":${json.encode(code)}${membersBeside(written)}}"
+      var sent = http.rawJson(body).withoutHeader("Content-Type").header("Content-Type", "application/problem+json") with { status }
       for (name, value) in known.headers() {
         if name.lower(ascii: true) == "content-type" { panic("a `Tells`'s `headers` can't have `Content-Type`, as a problem says what it's sent as") }
         sent = sent.header(name, value)
@@ -45,4 +40,50 @@ fn failure<E>(why: E, format: json.Format?): Response {
     }
     _ => http.problemFor(.InternalServerError)
   }
+}
+
+// The members of the object `written` is, each after a comma, but for one named as a problem's own are, or nothing if it isn't an object.
+fn membersBeside(written: string): string {
+  if written.length < 2 || written.byteAt(0) != 0x7B { return "" }
+  var kept = ""
+  var at = 1
+  while at < written.length && written.byteAt(at) == 0x22 {
+    let keyEnd = quotedEnd(written, at)
+    let key = written.slice(at + 1, to: keyEnd - 1)
+    let end = valueEnd(written, keyEnd)
+    if key != "type" && key != "title" && key != "status" && key != "code" { kept = "${kept},${written.slice(at, to: end)}" }
+    if end >= written.length || written.byteAt(end) != 0x2C { break }
+    at = end + 1
+  }
+  return kept
+}
+
+// Just past the string that starts at `at`.
+fn quotedEnd(text: string, at: int): int {
+  var i = at + 1
+  while i < text.length && text.byteAt(i) != 0x22 { i += if text.byteAt(i) == 0x5C { 2 } else { 1 } }
+  return i + 1
+}
+
+// Where the value after a key ends: at the comma or the brace after it, outside anything it holds.
+fn valueEnd(text: string, at: int): int {
+  var depth = 0
+  var i = at
+  while i < text.length {
+    let b = text.byteAt(i)
+    if b == 0x22 {
+      i = quotedEnd(text, i)
+      continue
+    }
+    if b == 0x7B || b == 0x5B {
+      depth += 1
+    } else if b == 0x7D || b == 0x5D {
+      if depth == 0 { return i }
+      depth -= 1
+    } else if b == 0x2C && depth == 0 {
+      return i
+    }
+    i += 1
+  }
+  return i
 }

@@ -3819,6 +3819,56 @@ SlString *sl_http_json_string(SlString *text) {
     return sl_b_finish(&b);
 }
 
+/* Just past the JSON string whose opening quote is at `at`. */
+static int64_t json_string_end(const char *s, int64_t at, int64_t n) {
+    for (at++; at < n && s[at] != '"'; at++) {
+        if (s[at] == '\\') at++;
+    }
+    return at + 1;
+}
+
+/* A problem's JSON, `problem`, with the members of the object an error's type wrote, `written`, after its own four, but for any of the same
+ * names, which can't replace them. Nothing if `written` isn't an object. It's JSON the writer made, so only where each member ends is found. */
+SlString *sl_http_problem_beside(SlString *problem, SlString *written) {
+    const char *s = written->bytes;
+    const int64_t n = written->len;
+    SlBuilder b;
+    sl_b_init(&b);
+    sl_b_bytes(&b, problem->bytes, problem->len - 1);
+    for (int64_t at = 1; n > 2 && s[0] == '{' && at < n && s[at] == '"';) {
+        const int64_t key_end = json_string_end(s, at, n);
+        int64_t end = key_end;
+        for (int depth = 0; end < n; end++) {
+            const char c = s[end];
+            if (c == '"') {
+                end = json_string_end(s, end, n) - 1;
+            } else if (c == '{' || c == '[') {
+                depth++;
+            } else if (c == '}' || c == ']') {
+                if (depth == 0) break;
+                depth--;
+            } else if (c == ',' && depth == 0) {
+                break;
+            }
+        }
+        const char *key = s + at + 1;
+        const int64_t len = key_end - at - 2;
+        /* Letter by letter, and the `,` and `}` copied from what's there, so a program that never sends an error has no string of this in it. */
+        const bool own = (len == 4 && key[0] == 't' && key[1] == 'y' && key[2] == 'p' && key[3] == 'e') ||
+                         (len == 4 && key[0] == 'c' && key[1] == 'o' && key[2] == 'd' && key[3] == 'e') ||
+                         (len == 5 && key[0] == 't' && key[1] == 'i' && key[2] == 't' && key[3] == 'l' && key[4] == 'e') ||
+                         (len == 6 && key[0] == 's' && key[1] == 't' && key[2] == 'a' && key[3] == 't' && key[4] == 'u' && key[5] == 's');
+        if (!own) {
+            /* With the `{` or `,` before it, which is made a `,`. */
+            sl_b_bytes(&b, s + at - 1, end - at + 1);
+            b.bytes[b.len - (end - at) - 1] = ',';
+        }
+        at = end + 1;
+    }
+    sl_b_bytes(&b, problem->bytes + problem->len - 1, 1); /* the `}` */
+    return sl_b_finish(&b);
+}
+
 /* What a status is called in a problem's `code`: its words in lower case with `_` between them, except for a 500, whose words say nothing a client can use. */
 static size_t problem_code(char *out, const char *title, size_t len) {
     if (strcmp(title, "Internal Server Error") == 0) {
