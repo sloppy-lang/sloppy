@@ -9778,14 +9778,19 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 		if types_equal(canon(inst.to[0]), canon(inst.to[1])) do return "  return a0;\n", true
 		return aprintf("  sl_panic(\"__asSame\", \"`%s` isn't `%s`\");\n", type_name(inst.to[0]), type_name(inst.to[1])), true
 	case ".$typeName":
+		// An interface's name isn't the name of what's there, which is a type that only the value knows, so it's said to be what the value is held as.
+		named :: proc(t: ^Type) -> string {
+			if it := canon(t); it.kind == .Named && it.info != nil && it.info.kind == .Interface do return tprintf("a value held as `%s`", type_name(t))
+			return type_name(t)
+		}
 		t := canon(inst.to[0])
 		b := strings.builder_make(context.temp_allocator)
 		if t.kind == .Set {
 			strings.write_string(&b, "  SlString *out = 0;\n  switch (a0.tag) {\n")
-			for m, i in t.members do sbprintf(&b, "  case %d: out = %s; break;\n", i, string_literal(type_name(m)))
+			for m, i in t.members do sbprintf(&b, "  case %d: out = %s; break;\n", i, string_literal(named(m)))
 			strings.write_string(&b, "  }\n")
 		} else {
-			sbprintf(&b, "  SlString *out = %s;\n", string_literal(type_name(t)))
+			sbprintf(&b, "  SlString *out = %s;\n", string_literal(named(t)))
 		}
 		if rel := release_of(ctype(t), "a0"); rel != "" do sbprintf(&b, "  %s\n", rel)
 		strings.write_string(&b, "  return out;\n")

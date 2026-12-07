@@ -1,6 +1,7 @@
 // Handlers whose errors aren't `HttpError`s, each answered with a 500 and said on standard error, which test.sh reads. What's said is the
 // error's own `toString`, an `Error`'s message, or else only its type's name. An error that's a union says what the member that's there
-// says, a union inside it too, and a declared union without a `toString` says its own name.
+// says, a union inside it too, and a declared union without a `toString` says its own name. An interface isn't the name of what's there, so
+// an error held as one is said to be that, alone and in a union, unless the interface has a `toString`.
 import std/http
 
 type Said = { why: string }
@@ -15,6 +16,16 @@ type Told =
   | Missing { what: string }
   | Slow
 fn Told.toString(self): string { return "told" }
+interface Faulty {
+  fn fault(self): int
+}
+type Hidden: Faulty = { secret: string }
+fn Hidden.fault(self): int { return 1 }
+interface Worded {
+  fn toString(self): string
+}
+type Plain: Worded = { secret: string }
+fn Plain.toString(self): string { return "worded" }
 alias Inner = Said | Quiet
 alias Outer = Inner | Error
 
@@ -56,8 +67,21 @@ fn main() {
       let failed: Result<string, Kinds> = Err(Kinds.Late)
       failed
     })
+    .get("/held", req => {
+      let failed: Result<string, Faulty> = Err(Hidden { secret: "hunter2" })
+      failed
+    })
+    .get("/either", req => {
+      let held: Faulty = Hidden { secret: "hunter2" }
+      let failed: Result<string, Quiet | Faulty> = if req.request.queryParam("k") == Some("held") { Err(held) } else { Err(Quiet { secret: "hunter2" }) }
+      failed
+    })
+    .get("/worded", req => {
+      let failed: Result<string, Worded> = Err(Plain { secret: "hunter2" })
+      failed
+    })
     .app
-  for path in ["/union?k=said", "/union?k=error", "/union?k=quiet", "/nested?k=said", "/nested?k=error", "/nested?k=quiet", "/members?k=spoken", "/members?k=kinds", "/members?k=told", "/alone", "/quiet", "/declared"] {
+  for path in ["/union?k=said", "/union?k=error", "/union?k=quiet", "/nested?k=said", "/nested?k=error", "/nested?k=quiet", "/members?k=spoken", "/members?k=kinds", "/members?k=told", "/alone", "/quiet", "/declared", "/held", "/either?k=held", "/either?k=quiet", "/worded"] {
     print("${path} ${app.handle(http.request("GET", path)).status}")
   }
 }

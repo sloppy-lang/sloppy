@@ -811,7 +811,7 @@ pub type Service = { name: string, methods: List<Method> }
 pub opaque type Method = { pub name: string, run: fn(Call, mutable fn(): Result<Bytes?, Failed>, fn(Bytes)): Failed? }
 
 // What an error says on standard error: its own `toString` or `Error` message, or else only its type's name, as it can hold anything.
-// An `E` that's a union says what the member that's there says.
+// An `E` that's a union says what the member that's there says, and one that's an interface that it's a value held as that.
 fn described<E>(why: E): string {
   return match why {
     plain: Error => plain.message()

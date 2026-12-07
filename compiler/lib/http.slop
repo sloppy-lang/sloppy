@@ -1213,7 +1213,7 @@ fn errorResponse<E>(why: E, style: Style): Response {
 }
 
 // An error can hold anything, so only its name is reported, unless its author chose what it says. An `E` that's a union says what the
-// member that's there says.
+// member that's there says. One that's an interface is "a value held as `Shape`", as the interface's name isn't the name of what's there.
 fn whatFailed<E>(why: E): string {
   return match why {
     plain: Error => plain.message()
