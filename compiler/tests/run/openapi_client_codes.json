@@ -112,6 +112,182 @@
           }
         }
       }
+    },
+    "/optional": {
+      "get": {
+        "operationId": "optional",
+        "responses": {
+          "200": {
+            "description": "x",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "x",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Optional"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/bare": {
+      "get": {
+        "operationId": "bare",
+        "responses": {
+          "200": {
+            "description": "x",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "x",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Bare"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/nullable": {
+      "get": {
+        "operationId": "nullable",
+        "responses": {
+          "200": {
+            "description": "x",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "x",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Nullable"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/defaulted": {
+      "get": {
+        "operationId": "defaulted",
+        "responses": {
+          "200": {
+            "description": "x",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "x",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Defaulted"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/optionals": {
+      "get": {
+        "operationId": "optionals",
+        "responses": {
+          "200": {
+            "description": "x",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "x",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/Optional"
+                    },
+                    {
+                      "$ref": "#/components/schemas/OptionalY"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/optionalOrNone": {
+      "get": {
+        "operationId": "optionalOrNone",
+        "responses": {
+          "200": {
+            "description": "x",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "x",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/Optional"
+                    },
+                    {
+                      "$ref": "#/components/schemas/NoCode"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -188,6 +364,87 @@
           "code": {
             "const": "X"
           },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "Optional": {
+        "type": "object",
+        "required": [],
+        "properties": {
+          "code": {
+            "type": "string",
+            "const": "X"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "Bare": {
+        "type": "object",
+        "required": [],
+        "properties": {
+          "code": {
+            "const": "X"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "Nullable": {
+        "type": "object",
+        "required": [
+          "code"
+        ],
+        "properties": {
+          "code": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "const": "X"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "Defaulted": {
+        "type": "object",
+        "required": [],
+        "properties": {
+          "code": {
+            "type": "string",
+            "const": "X",
+            "default": "D"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "OptionalY": {
+        "type": "object",
+        "required": [],
+        "properties": {
+          "code": {
+            "type": "string",
+            "const": "Y"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "NoCode": {
+        "type": "object",
+        "required": [
+          "message"
+        ],
+        "properties": {
           "message": {
             "type": "string"
           }

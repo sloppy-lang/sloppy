@@ -1,7 +1,8 @@
 // What a client makes of a problem's `code`, from `openapi_client_codes.json`, which is written by hand as another server's document might be. A
 // problem is read only for the `code` its schema says it always has, as a `const`, and only where the record made for it has a `code` that's text
 // to compare: a `const` on a property that's a schema with a name, or an `allOf` or a `oneOf`, is another type there, so that problem is read
-// whatever its `code`, as one that says none is. The server here answers with whatever status and body the URL asks for.
+// whatever its `code`, as one that says none is. A `code` that can be left out or `null` says what it is when it's there, so a problem without
+// one is still that problem, unless another there could be. The server here answers with whatever status and body the URL asks for.
 import std/fetch
 import std/http
 import std/openapi
@@ -37,6 +38,28 @@ fn main() {
     // One that's text is, so a problem with another `code` isn't taken for this one.
     print(debug(at(404, "x").const())) // expect: Err(Const(Const { code: "X", message: Some("m") }))
     print(debug(at(404, "y").const())) // expect: Err(Status { status: 404, body: "{\"code\":\"Y\",\"message\":\"m\"}" })
+
+    // A `code` that can be left out, with a type or without, or that can be `null`: the problem is read without one, and for its own, and not for another.
+    print(debug(at(404, "none").optional())) // expect: Err(Optional(Optional { code: None, message: Some("gone") }))
+    print(debug(at(404, "null").optional())) // expect: Err(Optional(Optional { code: None, message: Some("m") }))
+    print(debug(at(404, "x").optional())) // expect: Err(Optional(Optional { code: Some("X"), message: Some("m") }))
+    print(debug(at(404, "y").optional())) // expect: Err(Status { status: 404, body: "{\"code\":\"Y\",\"message\":\"m\"}" })
+    print(debug(at(404, "none").bare())) // expect: Err(Bare(Bare { code: None, message: Some("gone") }))
+    print(debug(at(404, "y").bare())) // expect: Err(Status { status: 404, body: "{\"code\":\"Y\",\"message\":\"m\"}" })
+    print(debug(at(404, "null").nullable())) // expect: Err(Nullable(Nullable { code: None, message: Some("m") }))
+    print(debug(at(404, "x").nullable())) // expect: Err(Nullable(Nullable { code: Some("X"), message: Some("m") }))
+    print(debug(at(404, "y").nullable())) // expect: Err(Status { status: 404, body: "{\"code\":\"Y\",\"message\":\"m\"}" })
+    // One that's left out with a `default` that isn't its `const` is that default in the record, so the problem is read whatever its `code`.
+    print(debug(at(404, "none").defaulted())) // expect: Err(Defaulted(Defaulted { code: "D", message: Some("gone") }))
+    print(debug(at(404, "y").defaulted())) // expect: Err(Defaulted(Defaulted { code: "Y", message: Some("m") }))
+    // Two whose `code` can be left out: each is read for its own, and one without a `code` could be either, so it's neither.
+    print(debug(at(404, "x").optionals())) // expect: Err(Optional(Optional { code: Some("X"), message: Some("m") }))
+    print(debug(at(404, "y").optionals())) // expect: Err(OptionalY(OptionalY { code: Some("Y"), message: Some("m") }))
+    print(debug(at(404, "none").optionals())) // expect: Err(Status { status: 404, body: "{\"message\":\"gone\"}" })
+    // Beside one that says no `code`, that's what a problem without one is, and with another `code`.
+    print(debug(at(404, "x").optionalOrNone())) // expect: Err(Optional(Optional { code: Some("X"), message: Some("m") }))
+    print(debug(at(404, "none").optionalOrNone())) // expect: Err(NoCode(NoCode { message: "gone" }))
+    print(debug(at(404, "y").optionalOrNone())) // expect: Err(NoCode(NoCode { message: "m" }))
     server.stop()
   }
 }

@@ -1326,33 +1326,43 @@ fn clientDeclared(name: string, s: json.Value, schemas: Map<string, json.Value>)
 // several under `anyOf` or `oneOf`. What's sent could be read as more than one of them, or as one when it's another that the status isn't documented
 // for, as a problem's own fields can be another's too. So each is read only for the `code` its schema says it always has, if no other there has it.
 // One that says no `code` is what's left, and it's read last if it's the only one: two of those can't be told apart, and neither is read.
-type ClientProblem = { ref: string, code: string? }
+//
+// A `code` that can be left out or `null` says what it is when it's there, so `bare` is whether a problem without one is this one: it is where
+// nothing else there could be, neither another whose `code` can be left out nor the one that says none.
+type ClientProblem = { ref: string, code: string?, optional: bool = false, bare: bool = false }
 
 fn clientProblems(schema: json.Value, schemas: Map<string, json.Value>): List<ClientProblem> {
   let members = if schema.has("$ref") { [schema] } else if schema.has("anyOf") { schema.get("anyOf")?.items() ?? [] } else { schema.get("oneOf")?.items() ?? [] }
   let found = MutList.empty<ClientProblem>()
   for member in members {
     let ref = member.get("$ref")?.asString() else { return [] }
-    found.push(ClientProblem { ref, code: clientSaidCode(member, schemas) })
+    found.push(clientSaidCode(ref, member, schemas))
   }
   let all = found.freeze()
   let told = all.filter(each => each.code is Some(_) && all.filter(other => other.code == each.code).length == 1)
   let rest = all.filter(each => each.code is None)
-  return if rest.length == 1 { told.add(rest[0]) } else { told }
+  let alone = told.filter(each => each.optional).length + rest.length == 1
+  let tried = told.map(each => each with { bare: each.optional && alone })
+  return if rest.length == 1 { tried.add(rest[0]) } else { tried }
 }
 
 // The `code` a problem's schema says it always has, if the record made for it has a `code` that's text to compare it with: a `const` on a
 // property that's a `string`. One that's a schema with a name, or `allOf` or `oneOf`, is another type here, whatever its `const`, and so is
-// a schema that's made a union.
-fn clientSaidCode(member: json.Value, schemas: Map<string, json.Value>): string? {
-  let ref = member.get("$ref")?.asString() ?? ""
-  if let named = schemas.get(ref.slice((ref.lastIndexOf("/") ?? -1) + 1)), clientUnion(named, schemas) is Some(_) { return None }
+// a schema that's made a union. `optional` is whether the record's `code` is a `string?`, for one that can be left out or `null`. One that's
+// left out with a `default` is that default in the record, so it's compared only if that's the `const` too.
+fn clientSaidCode(ref: string, member: json.Value, schemas: Map<string, json.Value>): ClientProblem {
+  let none = ClientProblem { ref, code: None }
+  if let named = schemas.get(ref.slice((ref.lastIndexOf("/") ?? -1) + 1)), clientUnion(named, schemas) is Some(_) { return none }
   let properties = MutMap.empty<string, json.Value>()
-  if !clientProperties(member, schemas, properties, MutList.empty(), 0) { return None }
-  let property = properties.get("code") else { return None }
+  let required = MutList.empty<string>()
+  if !clientProperties(member, schemas, properties, required, 0) { return none }
+  let property = properties.get("code") else { return none }
   let shape = clientType(property)
-  if shape != "string" && shape != "string?" { return None }
-  return property.get("const")?.asString()
+  if shape != "string" && shape != "string?" { return none }
+  let code = property.get("const")?.asString() else { return none }
+  if required.freeze().contains("code") { return ClientProblem { ref, code: Some(code), optional: shape == "string?" } }
+  if let given = clientDefault(shape, property, schemas) { return if given == clientText(code) { ClientProblem { ref, code: Some(code) } } else { none } }
+  return ClientProblem { ref, code: Some(code), optional: true }
 }
 
 // Why a body of this schema can't be the type made for it, as "`Shape` has to have `type`": a record in it, however deep, leaves out a
@@ -1494,7 +1504,11 @@ fn clientOperation(method: string, path: string, op: json.Value, schemas: Map<st
     for each in clientProblems(schema, schemas) {
       let problem = clientRefName(each.ref)
       if !problems.freeze().contains(problem) { problems.push(problem) }
-      let told = if let code = each.code { ", problem.code == ${clientText(code)}" } else { "" }
+      let told = if let code = each.code {
+        if each.bare { ", (problem.code ?? ${clientText(code)}) == ${clientText(code)}" } else if each.optional { ", problem.code == Some(${clientText(code)})" } else { ", problem.code == ${clientText(code)}" }
+      } else {
+        ""
+      }
       reads.push("if let Ok(problem) = json.decode<${problem}>(said)${told} { return Err(Failed.${problem}(problem)) }")
     }
     if reads.isEmpty() { continue }
