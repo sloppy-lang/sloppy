@@ -3425,8 +3425,8 @@ link_takes_an_object_and_an_archive :: proc(t: ^testing.T) {
 	_ = os.remove_all(cache)
 }
 
-// What a program's builds kept of its linked C and the last build didn't use goes, once it's ten minutes old: an object for older text, for other defines,
-// or of a file no longer linked. A younger one stays, as another build of the same program may still be using it.
+// What a program's builds kept of its linked C and no build has used for a day goes: an object for older text, for other defines, or of a file no longer
+// linked. What a debug build uses and what a release build uses are both kept while either kind is built now and then, as they share the directory.
 @(test)
 linked_objects_no_build_uses_go :: proc(t: ^testing.T) {
 	env, cache := fresh_cache("linked_cleanup")
@@ -3443,20 +3443,34 @@ linked_objects_no_build_uses_go :: proc(t: ^testing.T) {
 		}
 		return
 	}
-	run :: proc(t: ^testing.T, dir: string, env: []string, want: string) {
-		code, output := sloppy_in_env(dir, env, "run", "main.slop")
+	run :: proc(t: ^testing.T, dir: string, env: []string, want: string, release := false) {
+		args := make([dynamic]string)
+		append(&args, "run")
+		if release do append(&args, "--release")
+		append(&args, "main.slop")
+		code, output := sloppy_in_env(dir, env, ..args[:])
 		testing.expectf(t, code == 0 && output == want, "exit %d:\n%s", code, output)
+	}
+	older :: proc(cache: string, by: time.Duration) {
+		for file in cache_entries(cache) do if strings.has_prefix(file.name, "linked-") do _ = os.change_times(file.fullpath, time.time_add(time.now(), -by), time.time_add(file.modification_time, -by))
 	}
 	run(t, dir, env, "1\n")
 	testing.expect(t, os.write_entire_file(fmt.tprintf("%s/main.slop", dir), program("V=2", false)) == nil)
 	run(t, dir, env, "2\n")
+	run(t, dir, env, "2\n", release = true)
 	objects, names := linked(cache)
-	testing.expectf(t, objects == 3, "what's under ten minutes old stays: %v", names)
-	// Ten minutes later: only what the build used is left.
-	for file in cache_entries(cache) do if strings.has_prefix(file.name, "linked-") do _ = os.change_times(file.fullpath, time.now(), time.time_add(time.now(), -11 * time.Minute))
+	testing.expectf(t, objects == 4, "what's new stays: %v", names)
+	// An hour on, a debug build doesn't take what the release build uses.
+	older(cache, time.Hour)
 	run(t, dir, env, "2\n")
 	objects, names = linked(cache)
-	testing.expectf(t, objects == 1, "only the object the build used is left: %v", names)
+	testing.expectf(t, objects == 4, "an hour on, all stay: %v", names)
+	// A release build a day after the debug build took what it used too.
+	older(cache, 25 * time.Hour)
+	run(t, dir, env, "2\n", release = true)
+	run(t, dir, env, "2\n")
+	objects, names = linked(cache)
+	testing.expectf(t, objects == 2, "a day on, only the objects the builds used are left: %v", names)
 	_ = os.remove_all(cache)
 }
 

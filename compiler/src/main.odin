@@ -1304,9 +1304,9 @@ cancelled_false :: proc(cc: C_Compiler, cache: string) -> string {
 	return object
 }
 
-// What earlier builds kept of this program's linked C that this one didn't use: an object for older text, another set of defines or flags, or a file
-// that's no longer linked. Only once it's ten minutes old, so another build of the same program, with other text, keeps what it found. That one has
-// linked what it found to a name of its own anyway, and a file it's still writing has a name of its own, which goes after a day if a build never ended.
+// What builds kept of this program's linked C that none has used for a day: an object for older text, another set of defines or flags, or a file that's no
+// longer linked. What this build used is marked used now, by its time, as a debug and a release build of a program share its directory and each keeps
+// its own, and either may not be built for a while. A file a build is still writing has a name of its own, and goes after a day too if it never ended.
 @(private = "file")
 forget_linked :: proc(program_dir: string) {
 	used := make(map[string]bool, context.temp_allocator)
@@ -1315,12 +1315,13 @@ forget_linked :: proc(program_dir: string) {
 		used[d.list] = true
 		used[fmt.tprintf("%s.c", strings.trim_suffix(d.list, ".deps"))] = true
 	}
+	now := time.now()
+	for path in used do _ = os.change_times(path, now, now)
 	entries, err := os.read_all_directory_by_path(program_dir, context.temp_allocator)
 	if err != nil do return
 	for entry in entries {
 		if !strings.has_prefix(entry.name, "linked-") || entry.fullpath in used do continue
-		unfinished := strings.contains(entry.name, ".tmp")
-		if time.since(entry.modification_time) > (unfinished ? 24 * time.Hour : 10 * time.Minute) do os.remove(entry.fullpath)
+		if time.since(entry.modification_time) > 24 * time.Hour do os.remove(entry.fullpath)
 	}
 }
 
