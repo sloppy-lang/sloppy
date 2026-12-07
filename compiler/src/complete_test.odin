@@ -117,7 +117,7 @@ completion_offers_what_the_checker_would_take :: proc(t: ^testing.T) {
 	}
 }
 
-// A step of an `@` path is a field of what the path is at, wherever it starts, and then the path's own methods.
+// A step of an `@` path is a field of what the path is at, wherever it starts, and then the path's own methods, `toString` and `under`.
 @(test)
 completion_offers_the_steps_of_a_path :: proc(t: ^testing.T) {
 	types := "import std/format { FieldPath, Located }\ntype Page<T> = { items: List<T>, total: int }\nfn take<R, T>(at: Located<R, T>) {}\nfn into(at: FieldPath<Page<Basket>, int>) {}\n"
@@ -126,10 +126,10 @@ completion_offers_the_steps_of_a_path :: proc(t: ^testing.T) {
 		names: string,
 	}
 	cases := []Case {
-		{"fn a() {\n  into(@.@@)\n}\n", "items total under"},
-		{"fn a() {\n  take(@Page<Basket>.@@)\n}\n", "items total under"},
-		{"fn a() {\n  take(@Page<Basket>.items[0].@@)\n}\n", "id lines note order under"},
-		{"fn a() {\n  take(@Basket.order.@@)\n}\n", "cents type user under"},
+		{"fn a() {\n  into(@.@@)\n}\n", "items total toString under"},
+		{"fn a() {\n  take(@Page<Basket>.@@)\n}\n", "items total toString under"},
+		{"fn a() {\n  take(@Page<Basket>.items[0].@@)\n}\n", "id lines note order toString under"},
+		{"fn a() {\n  take(@Basket.order.@@)\n}\n", "cents type user toString under"},
 		{"fn a() {\n  take(@Bas@@)\n}\n", "Basket"},
 		{"fn a() {\n  take(@Basket.no@@)\n}\n", "note"},
 	}
