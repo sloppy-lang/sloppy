@@ -3269,24 +3269,39 @@ interface_sharing_help :: proc(t, iface: ^Type) -> string {
 	return fmt.tprintf("Declare `mutable interface %s`, whose values stay on one task, or hold something that can't change.", iface.info.name)
 }
 
-// What to write for a method an interface asks for and a type that says it's one doesn't have: the method as the interface declares it.
+// What to write for the methods an interface asks for and a type that says it's one doesn't have: each as the interface declares it, all of them
+// at once. A type that's also told to say `Marshal`, for an interface that asks for what that makes, is told of them in the same error.
 @(private = "file")
 missing_method_help :: proc(info: ^Named_Info, iface: ^Type, reason: string) -> string {
-	PREFIX :: "it has no method `"
-	if iface.kind != .Named || !strings.has_prefix(reason, PREFIX) || !strings.has_suffix(reason, "`") do return ""
-	name := reason[len(PREFIX):len(reason) - 1]
-	m, has := iface.info.methods[name]
-	if !has || len(own_tparams(m)) > 0 do return ""
-	b := strings.builder_make(context.temp_allocator)
-	fmt.sbprintf(&b, "Write `fn %s.%s(", info.name, name)
-	if m.has_self do strings.write_string(&b, "self")
-	for p, i in m.params {
-		if i > 0 || m.has_self do strings.write_string(&b, ", ")
-		fmt.sbprintf(&b, "%s: %s", p.name, type_name(subst(p.type, iface.info.params, iface.args)))
+	unwired := strings.contains(reason, "doesn't say it's `Marshal`")
+	if iface.kind != .Named || !unwired && !strings.has_prefix(reason, "it has no method `") do return ""
+	names := make([dynamic]string, context.temp_allocator)
+	for name, m in iface.info.methods {
+		if name not_in info.methods && !is_wire_method(name) && len(own_tparams(m)) == 0 do append(&names, name)
 	}
-	strings.write_string(&b, ")")
-	if m.ret != nil && prune(m.ret).kind != .Void do fmt.sbprintf(&b, ": %s", type_name(subst(m.ret, iface.info.params, iface.args)))
-	fmt.sbprintf(&b, "`, which `%s` asks for.", iface.info.name)
+	if len(names) == 0 do return ""
+	slice.sort(names[:])
+	b := strings.builder_make(context.temp_allocator)
+	if unwired {
+		strings.write_string(&b, "It has no ")
+		for name, i in names do fmt.sbprintf(&b, "%s`%s`", i == 0 ? "" : i == len(names) - 1 ? " or " : ", ", name)
+		strings.write_string(&b, " either: write ")
+	} else {
+		strings.write_string(&b, "Write ")
+	}
+	for name, i in names {
+		m := iface.info.methods[name]
+		fmt.sbprintf(&b, "%s`fn %s.%s(", i == 0 ? "" : i == len(names) - 1 ? " and " : ", ", info.name, name)
+		if m.has_self do strings.write_string(&b, "self")
+		for p, at in m.params {
+			if at > 0 || m.has_self do strings.write_string(&b, ", ")
+			fmt.sbprintf(&b, "%s: %s", p.name, type_name(subst(p.type, iface.info.params, iface.args)))
+		}
+		strings.write_string(&b, ")")
+		if m.ret != nil && prune(m.ret).kind != .Void do fmt.sbprintf(&b, ": %s", type_name(subst(m.ret, iface.info.params, iface.args)))
+		strings.write_string(&b, "`")
+	}
+	fmt.sbprintf(&b, ", which `%s` asks for.", iface.info.name)
 	return strings.to_string(b)
 }
 

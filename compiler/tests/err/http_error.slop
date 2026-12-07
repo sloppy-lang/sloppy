@@ -19,6 +19,10 @@ fn Unwired.status(self): http.Status { return .Conflict }
 fn Unwired.code(self) { return "unwired" }
 fn Unwired.headers(self) { return [] }
 
+// One that's missing a method as well is told of both at once, as for any interface that asks for what `Marshal` makes.
+type Neither: http.HttpError = { why: string } // error: It has no `code` or `headers` either: write `fn Neither.code(self): string` and `fn Neither.headers(self): List<(string, string)>`, which `HttpError` asks for.
+fn Neither.status(self): http.Status { return .Conflict }
+
 // What it names still has to be something that can be written.
 type Hooked: Marshal, http.HttpError = { why: string, hook: fn(): int } // error: `Hooked` conforms to `Marshal`, but its field `hook` can't be encoded: `fn(): int` is a function
 fn Hooked.status(self): http.Status { return .BadRequest }

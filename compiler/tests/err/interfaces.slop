@@ -20,6 +20,12 @@ fn passes(dog: Dog, rock: Rock, m: Mislabelled) {
 
 type Declared: Named = { n: int } // error: `Declared` conforms to `Named`, but has no method `name`
 type Told: Named = { n: int } // error: Write `fn Told.name(self): string`, which `Named` asks for.
+interface Kept {
+  fn size(self): int
+  fn label(self, prefix: string): string
+  fn clear(self)
+}
+type Bare: Kept = { n: int } // error: Write `fn Bare.clear(self)`, `fn Bare.label(self, prefix: string): string` and `fn Bare.size(self): int`, which `Kept` asks for.
 
 type NotAnInterface: Dog = { n: int } // error: `Dog` isn't an interface
 
