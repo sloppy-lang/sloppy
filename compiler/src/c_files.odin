@@ -5,8 +5,10 @@ import "core:hash/xxhash"
 import "core:os"
 import "core:path/filepath"
 import "core:slice"
+import "core:fmt"
 import "core:strconv"
 import "core:strings"
+import "core:time"
 
 // Where the parts of the last generated C are, for split_c.
 C_Layout :: struct {
@@ -663,4 +665,160 @@ root_package_dir :: proc() -> string {
 	if c.root.dir != "" do return c.root.dir
 	whole, err := absolute_path(c.root.file.path, context.temp_allocator)
 	return err == nil ? filepath.dir(whole) : "."
+}
+
+// A hash of a file's text, which is 0 for none: XXH3 won't take an empty one.
+text_hash :: proc(text: string) -> u64 {
+	return len(text) == 0 ? 0 : xxhash.XXH3_64(transmute([]u8)text)
+}
+
+// An object the C compiler keeps by what it read. It's compiled with `-MD`, which lists every file it read, through `-I` and `<...>`, through a macro, and
+// the system's headers; the list is kept beside its objects, and an object's name is a hash of that list and of each file on it as it is now. So an object
+// is only ever found while every file it was compiled from is as it was, and an edit anywhere in them compiles it again. The first build has no list, and
+// what `c_includes` finds goes into the name too, so a header that would now be found first counts as well. A file the program has, or a package, is
+// known by a hash of its text. Any other one, a system header or what pkg-config names, by its size and when it was last changed: a file can include a few
+// hundred of those, and a change to one is an install, which changes both.
+C_Deps_Compile :: struct {
+	seed:    string, // what else names the object: its flags, and what `c_includes` found
+	stem:    string, // the object is this and a hash, with `.o`
+	list:    string, // what the C compiler read the last time, one path to a line
+	private: string, // where it's compiled, and what this build links
+	depfile: string,
+	started: time.Time,
+	cache:   string, // the runtime's headers, written once by name
+	program: string, // the program's directory, whose files the compiler wrote and named by what's in them
+	object:  string, // once it's compiled: the name it's kept under, or nothing if a file changed while it was read
+}
+
+// What this process has found of each file a list names, so a header that every file of a split build reads is looked at once.
+@(private = "file")
+file_states: map[string]string
+
+// Where the files are that are known by their text: the program's directory and each of its packages'.
+@(private = "file")
+project_dirs: [dynamic]string
+
+@(private = "file")
+in_project :: proc(path: string) -> bool {
+	if len(project_dirs) == 0 {
+		append(&project_dirs, root_package_dir())
+		for pkg in c.packages do if pkg.lib == nil && pkg.dir != "" do append(&project_dirs, pkg.dir)
+	}
+	for dir in project_dirs do if strings.has_prefix(path, dir) && (len(path) == len(dir) || path[len(dir)] == '/') do return true
+	return false
+}
+
+// How a file is: a hash of its text, or its size and time, or that it isn't there. `now` reads it again, past what this process has seen.
+file_state :: proc(path: string, now := false) -> string {
+	if !now {
+		if state, seen := file_states[path]; seen do return state
+	}
+	state := "missing"
+	if info, err := os.stat(path, context.temp_allocator); err == nil {
+		if !in_project(path) {
+			state = fmt.aprintf("%d %d", info.size, time.to_unix_nanoseconds(info.modification_time))
+		} else if file, read := c_files_read[path]; read && file.found && !now {
+			state = fmt.aprintf("%016x", text_hash(file.text))
+		} else if data, read_err := os.read_entire_file(path, context.temp_allocator); read_err == nil {
+			state = fmt.aprintf("%016x", text_hash(string(data)))
+		}
+	}
+	if !now do file_states[strings.clone(path)] = state
+	return state
+}
+
+// The files on a list, each as it is: part of an object's name.
+deps_states :: proc(paths: []string) -> string {
+	b := strings.builder_make(context.temp_allocator)
+	for path in paths do fmt.sbprintf(&b, "%s\x00%s\x00", path, file_state(path))
+	return strings.to_string(b)
+}
+
+// What the last compile read, as `deps_list_write` kept it, or nothing.
+deps_list_read :: proc(list: string) -> []string {
+	data, err := os.read_entire_file(list, context.allocator)
+	if err != nil do return nil
+	paths := make([dynamic]string)
+	text := string(data)
+	for line in strings.split_lines_iterator(&text) do if line != "" do append(&paths, line)
+	return paths[:]
+}
+
+deps_list_write :: proc(list: string, paths: []string) {
+	if slice.equal(deps_list_read(list), paths) do return
+	write_atomic(list, strings.join(paths, "\n", context.temp_allocator), "\n")
+}
+
+// The files a make rule from `-MD` names after its target, each whole and cleaned, without those in `leave_out`'s directory, which the compiler wrote itself
+// and names by what's in them. A space in a name is `\ `, a `$` is `$$`, and a line goes on after a `\` at its end.
+deps_of :: proc(depfile, leave_out: string) -> []string {
+	data, err := os.read_entire_file(depfile, context.temp_allocator)
+	if err != nil do return nil
+	text := string(data)
+	colon := strings.index(text, ": ")
+	if colon < 0 do colon = strings.index(text, ":\n")
+	if colon < 0 do return nil
+	cwd, _ := os.get_working_directory(context.temp_allocator)
+	paths := make([dynamic]string)
+	word := strings.builder_make(context.temp_allocator)
+	end_word :: proc(word: ^strings.Builder, paths: ^[dynamic]string, cwd, leave_out: string) {
+		if strings.builder_len(word^) == 0 do return
+		name := strings.to_string(word^)
+		whole := filepath.is_abs(name) ? name : fmt.tprintf("%s/%s", cwd, name)
+		path, _ := filepath.clean(whole, context.allocator)
+		strings.builder_reset(word)
+		if leave_out != "" && strings.has_prefix(path, leave_out) && len(path) > len(leave_out) && path[len(leave_out)] == '/' do return
+		append(paths, path)
+	}
+	for i := colon + 1; i < len(text); i += 1 {
+		ch := text[i]
+		switch {
+		case ch == '\\' && i + 1 < len(text) && text[i + 1] == '\n':
+			end_word(&word, &paths, cwd, leave_out)
+			i += 1
+		case ch == '\\' && i + 1 < len(text) && (text[i + 1] == ' ' || text[i + 1] == '#'):
+			strings.write_byte(&word, text[i + 1])
+			i += 1
+		case ch == '$' && i + 1 < len(text) && text[i + 1] == '$':
+			strings.write_byte(&word, '$')
+			i += 1
+		case ch == ' ' || ch == '\t' || ch == '\r':
+			end_word(&word, &paths, cwd, leave_out)
+		case ch == '\n':
+			end_word(&word, &paths, cwd, leave_out)
+			i = len(text) // one rule: without `-MP` there are no others
+		case:
+			strings.write_byte(&word, ch)
+		}
+	}
+	end_word(&word, &paths, cwd, leave_out)
+	slice.sort(paths[:])
+	unique := slice.unique(paths[:])
+	return unique
+}
+
+// Whether a file on the list may have changed while it was read. One that was looked at before is looked at again; any other one, which the C compiler
+// found where nothing said it would, was last changed after the compile began, or so near it that the kernel's clock can't say. The cache's own files
+// are written once, by name, and don't count.
+deps_moved :: proc(paths: []string, started: time.Time, cache: string) -> bool {
+	for path in paths {
+		if strings.has_prefix(path, cache) do continue
+		if before, seen := file_states[path]; seen {
+			if before != file_state(path, now = true) do return true
+			continue
+		}
+		info, err := os.stat(path, context.temp_allocator)
+		if err != nil || time.diff(started, info.modification_time) > -10 * time.Millisecond do return true
+	}
+	return false
+}
+
+// The name an object compiled as `d` is kept under, from what it read: `object` stays empty if something changed meanwhile.
+finish_deps :: proc(d: ^C_Deps_Compile) {
+	paths := deps_of(d.depfile, d.program)
+	os.remove(d.depfile)
+	if paths == nil || deps_moved(paths, d.started, d.cache) do return
+	deps_list_write(d.list, paths)
+	d.object = fmt.aprintf("%s%016x.o", d.stem, xxhash.XXH3_64(transmute([]u8)strings.concatenate({d.seed, deps_states(paths)}, context.temp_allocator)))
+	_ = os.link(d.private, d.object)
 }

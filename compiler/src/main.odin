@@ -1106,6 +1106,7 @@ compile :: proc(path, c_source: string, options: Options) -> string {
 	linked_ok := exec_c(command[:])
 	enter_phase(before_link)
 	for object in objects do os.remove(object)
+	for object in linked_private do os.remove(object)
 	if !linked_ok do os.exit(1)
 	if wasm && !wasm_finish(unfinished, options, strip) do os.exit(1)
 	publish(unfinished, binary)
@@ -1212,20 +1213,19 @@ Linked_C :: struct {
 	defines: []string,
 }
 
-// A hash of a file's text, which is 0 for none: XXH3 won't take an empty one.
-@(private = "file")
-text_hash :: proc(text: string) -> u64 {
-	return len(text) == 0 ? 0 : xxhash.XXH3_64(transmute([]u8)text)
-}
-
 // How many of the C files `link` names were compiled, and how many there were, for `--time`.
 @(private = "file")
 linked_compiled, linked_total: int
 
-// A C file that `link` names, compiled on its own and quietly, as the libraries' own C is, and kept in the program's directory. Its object is named for a hash of
-// what it's made from: the flags, its text, and every header its `#include "..."`s reach, as `c_includes` finds them, so a change to any of those compiles it
-// again, and nothing else does. The C compiler and the build's kind name the cache's directory already. Its warnings aren't shown: it's most often someone
-// else's C, and what C makes an error by default still is one. What was compiled for an older text of the same file, with the same flags, is removed.
+// What this build links of them, under names of its own, removed once it's linked; and the names they're kept under, which `forget_linked` leaves.
+@(private = "file")
+linked_private: [dynamic]string
+@(private = "file")
+linked_kept: [dynamic]^C_Deps_Compile
+
+// A C file that `link` names, compiled on its own and quietly, as the libraries' own C is, and kept in the program's directory, by what the C compiler read
+// to compile it: see `C_Deps_Compile`. Its flags name the list of what it read, so another set of defines is another object. The C compiler and the build's
+// kind name the cache's directory already. Its warnings aren't shown: it's most often someone else's C, and what C makes an error by default still is one.
 @(private = "file")
 compile_linked :: proc(cc: C_Compiler, source: string, one: Linked_C, source_dir, program_dir: string, common: []string) -> string {
 	linked_total += 1
@@ -1237,10 +1237,10 @@ compile_linked :: proc(cc: C_Compiler, source: string, one: Linked_C, source_dir
 	for word in cc.words do sbprintf(&settings, "%s\x00", word)
 	for flag in flags do sbprintf(&settings, "%s\x00", flag)
 	sbprintf(&settings, "%s\x00", source)
-	made_from := strings.builder_make(context.temp_allocator)
-	text, err := os.read_entire_file(source, context.temp_allocator)
-	if err == nil {
-		sbprintf(&made_from, "%016x", text_hash(string(text)))
+	// What `#include "..."` reaches, as the watcher finds it, which also has where a header isn't yet and would be found first.
+	seed := strings.builder_make()
+	sbprintf(&seed, "%s\x00%s\x00", source, file_state(source))
+	if text, err := os.read_entire_file(source, context.temp_allocator); err == nil {
 		dirs := make([dynamic]string, context.temp_allocator)
 		append(&dirs, package_dir)
 		for dir in ([]string{cc.cache, source_dir}) do if !slice.contains(dirs[:], dir) do append(&dirs, dir)
@@ -1249,27 +1249,40 @@ compile_linked :: proc(cc: C_Compiler, source: string, one: Linked_C, source_dir
 		seen[source] = true
 		reached := make([dynamic]C_Include, context.temp_allocator)
 		c_includes(source, string(text), dirs[:], &seen, &reached)
-		for file in reached do sbprintf(&made_from, "\x00%s\x00%s\x00%016x", file.path, file.found ? "found" : "missing", text_hash(file.text))
+		for file in reached do sbprintf(&seed, "%s\x00%s\x00", file.path, file.found ? file_state(file.path) : "missing")
 	}
-	stem := fmt.aprintf("linked-%s-%016x-", filepath.stem(source), xxhash.XXH3_64(transmute([]u8)strings.to_string(settings)))
-	object := fmt.aprintf("%s/%s%016x.o", program_dir, stem, xxhash.XXH3_64(transmute([]u8)strings.to_string(made_from)))
-	if !path_exists(object) do linked_compiled += 1
+	name := fmt.aprintf("%s/linked-%s-%016x", program_dir, filepath.stem(source), xxhash.XXH3_64(transmute([]u8)strings.to_string(settings)))
+	d := new(C_Deps_Compile)
+	d^ = C_Deps_Compile {
+		seed    = strings.to_string(seed),
+		stem    = fmt.aprintf("%s-", name),
+		list    = fmt.aprintf("%s.deps", name),
+		private = private_name(fmt.aprintf("%s.o", name)),
+		started = time.now(),
+		cache   = cc.cache,
+		program = program_dir,
+	}
+	d.depfile = fmt.aprintf("%s.d", d.private)
+	append(&linked_private, d.private)
+	append(&linked_kept, d)
+	os.remove(d.private)
+	if paths := deps_list_read(d.list); len(paths) > 0 {
+		kept := fmt.aprintf("%s%016x.o", d.stem, xxhash.XXH3_64(transmute([]u8)strings.concatenate({d.seed, deps_states(paths)}, context.temp_allocator)))
+		if os.link(kept, d.private) == nil {
+			d.object = kept
+			return d.private
+		}
+	}
+	linked_compiled += 1
 	// A header with defines is compiled as C, through a file that includes it, as a `.h` would be taken for one to include. A file that isn't there is the C
 	// compiler's to say so.
 	compiled := source
 	if strings.has_suffix(source, ".h") {
-		compiled = fmt.aprintf("%s.c", strings.trim_suffix(object, ".o"))
+		compiled = fmt.aprintf("%s.c", name)
 		write_once(compiled, fmt.tprintf("#include \"%s\"\n", source))
 	}
-	compile_once(cc, compiled, object, flags[:])
-	if entries, err := os.read_all_directory_by_path(program_dir, context.temp_allocator); err == nil {
-		// Not what another build is still writing, whose name ends otherwise.
-		for entry in entries {
-			if !strings.has_prefix(entry.name, stem) || entry.fullpath == object || entry.fullpath == compiled do continue
-			if strings.has_suffix(entry.name, ".o") || strings.has_suffix(entry.name, ".c") do os.remove(entry.fullpath)
-		}
-	}
-	return object
+	compile_with_deps(cc, compiled, flags[:], d)
+	return d.private
 }
 
 // How many of the last build's C files were compiled, and how many it had, for `--time`.
@@ -1294,9 +1307,10 @@ compile_parts :: proc(command, link_args: []string, c_source, stem: string, file
 	// memory the runtime allocated, so it's aligned, and a null dereference still stops the program with ASan's report.
 	if sanitize do append(&flags, "-fno-sanitize=alignment,null,pointer-overflow")
 
-	// What every file's object depends on besides its own C: the flags, and every header its includes reach, as `c_includes` finds them, beside
-	// the file and through each `-I`. Through each package's directory too, as the watcher looks there, so a build it starts for a change there
-	// doesn't keep what it should compile again.
+	// What every file's object depends on besides its own C: the flags, every file the C compiler read for the files compiled last, as each one's
+	// `-MD` listed them (see `C_Deps_Compile`), and every header its includes reach, as `c_includes` finds them, beside the file and through each `-I`.
+	// Through each package's directory too, as the watcher looks there, so a build it starts for a change there doesn't keep what it should compile again.
+	started := time.now()
 	shared := strings.builder_make()
 	for flag in flags do sbprintf(&shared, "%s\x00", flag)
 	dirs := make([dynamic]string, context.temp_allocator)
@@ -1305,10 +1319,10 @@ compile_parts :: proc(command, link_args: []string, c_source, stem: string, file
 	seen := make(map[string]bool, context.temp_allocator)
 	reached := make([dynamic]C_Include, context.temp_allocator)
 	c_includes(fmt.tprintf("%s/part.c", filepath.dir(stem)), c_source[:c_layout.includes_end], dirs[:], &seen, &reached)
-	// Each by a hash of its text, so a large header isn't copied first.
-	for file in reached do sbprintf(&shared, "%s\x00%s\x00%016x\x00", file.path, file.found ? "found" : "missing", text_hash(file.text))
-
-	shared_hash := xxhash.XXH3_64(transmute([]u8)strings.to_string(shared))
+	for file in reached do sbprintf(&shared, "%s\x00%s\x00", file.path, file.found ? file_state(file.path) : "missing")
+	list := fmt.aprintf("%s.deps", stem)
+	read := deps_list_read(list)
+	shared_hash := xxhash.XXH3_64(transmute([]u8)strings.concatenate({strings.to_string(shared), deps_states(read)}, context.temp_allocator))
 	objects := make([]string, len(parts.files))
 	kept := make(map[string]bool, context.temp_allocator)
 	commands := make([dynamic][]string)
@@ -1326,7 +1340,7 @@ compile_parts :: proc(command, link_args: []string, c_source, stem: string, file
 		write_atomic(source, part_text(parts, i))
 		one := make([dynamic]string)
 		append(&one, ..flags[:])
-		append(&one, "-c", source, "-o", objects[i])
+		append(&one, "-MD", "-MF", fmt.aprintf("%s.d", objects[i]), "-c", source, "-o", objects[i])
 		append(&commands, one[:])
 		append(&compiling, i)
 	}
@@ -1354,13 +1368,38 @@ compile_parts :: proc(command, link_args: []string, c_source, stem: string, file
 	for run, j in runs {
 		if run.cant_start != "" || run.code != 0 {
 			for object in objects do if object != "" do os.remove(object)
+			for i in compiling do os.remove(fmt.tprintf("%s.d", objects[i]))
 			if run.cant_start != "" do fmt.eprintfln("sloppy: can't run %s: %s", commands[j][0], run.cant_start)
 			else do report_c_failure(commands[j][0], string(run.stderr))
 			os.exit(1)
 		}
-		// Kept for next time. If another compiler got there first, it's the same object.
-		object := objects[compiling[j]]
-		_ = os.link(object, strings.trim_suffix(object, fmt.tprintf(".%d.tmp", os.get_pid())))
+	}
+	// What the files compiled now read. If that isn't what the list had, as on a first build, they're kept by the names it gives, which the next build
+	// will look for; the files kept from before are compiled again then. None is kept if a file changed while it was read.
+	if len(compiling) > 0 {
+		program_dir := filepath.dir(stem)
+		paths := make([dynamic]string, context.temp_allocator)
+		for i in compiling {
+			depfile := fmt.tprintf("%s.d", objects[i])
+			append(&paths, ..deps_of(depfile, program_dir))
+			os.remove(depfile)
+		}
+		slice.sort(paths[:])
+		now := slice.unique(paths[:])
+		moved := deps_moved(now, started, filepath.dir(filepath.dir(program_dir))) // the cache is above its programs
+		if !slice.equal(now, read) && !moved {
+			deps_list_write(list, now)
+			shared_hash = xxhash.XXH3_64(transmute([]u8)strings.concatenate({strings.to_string(shared), deps_states(now)}, context.temp_allocator))
+		}
+		for i in compiling {
+			if moved do continue
+			// Kept for next time, with the C it was compiled from beside it. If another compiler got there first, it's the same object.
+			name := fmt.tprintf("%s-%016x", stem, part_key(parts, i, shared_hash))
+			kept[filepath.base(name)] = true
+			was := strings.trim_suffix(objects[i], fmt.tprintf(".o.%d.tmp", os.get_pid()))
+			if was != name do _ = os.link(fmt.tprintf("%s.c", was), fmt.tprintf("%s.c", name))
+			_ = os.link(objects[i], fmt.tprintf("%s.o", name))
+		}
 	}
 	// Removes what this program's earlier builds kept and this one didn't use.
 	if entries, err := os.read_all_directory_by_path(filepath.dir(stem), context.temp_allocator); err == nil {

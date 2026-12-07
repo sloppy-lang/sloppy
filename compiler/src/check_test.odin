@@ -3102,12 +3102,92 @@ a_linked_c_file_is_compiled_again_only_when_it_changes :: proc(t: ^testing.T) {
 		said := fmt.tprintf("%s linked C files compiled", step[3])
 		testing.expectf(t, code == 0 && strings.contains(output, fmt.tprintf("%s\n", step[2])) && strings.contains(output, said), "after %q: exit %d, wanted %q and %q:\n%s", step[0], code, step[2], said, output)
 	}
-	kept := 0
-	for file in cache_entries(cache) do if strings.has_prefix(file.name, "linked-impl-") do kept += 1
-	testing.expectf(t, kept == 1, "only the last object should be kept, and there are %d: %v", kept, cache_files(cache))
 	// Sanitized, it's compiled with the same checks as the program.
 	code, output := sloppy_in_env(dir, env, "run", "--sanitize", "main.slop")
 	testing.expectf(t, code == 0 && output == "level then: 62\n", "--sanitize: exit %d:\n%s", code, output)
+	_ = os.remove_all(cache)
+}
+
+// What the C compiler read counts, not only what `#include "..."` names: a header found through `-I` by `#include <...>`, and one that a macro names.
+// A change to either used to keep the old object.
+@(test)
+a_linked_c_file_follows_every_header_the_c_compiler_read :: proc(t: ^testing.T) {
+	env, cache := fresh_cache("linked_c_deps")
+	dir := fmt.aprintf("%s/program", cache)
+	write_program(t, dir, {
+		{"main.slop", "link \"impl.c\"\n\nextern \"impl.h\" {\n  fn level(): int\n}\n\nfn main() {\n  print(\"level: ${level()}\")\n}\n"},
+		{"impl.h", "#include <stdint.h>\nint64_t level(void);\n"},
+		{"impl.c", "#include \"impl.h\"\n#include <angle.h>\n#define CONF \"conf/macro.h\"\n#include CONF\nint64_t level(void) { return ANGLE + MACRO; }\n"},
+		{"angle.h", "#define ANGLE 10\n"}, // through the program's directory, which the build names with `-I`
+		{"conf/macro.h", "#define MACRO 1\n"},
+	})
+	steps := [][4]string {
+		{"", "", "level: 11", "1 of 1"},
+		{"", "", "level: 11", "0 of 1"},
+		{"angle.h", "#define ANGLE 20\n", "level: 21", "1 of 1"},
+		{"", "", "level: 21", "0 of 1"},
+		{"conf/macro.h", "#define MACRO 2\n", "level: 22", "1 of 1"},
+	}
+	for step in steps {
+		if step[0] != "" do testing.expect(t, os.write_entire_file(fmt.tprintf("%s/%s", dir, step[0]), step[1]) == nil)
+		code, output := sloppy_in_env(dir, env, "run", "--time", "main.slop")
+		said := fmt.tprintf("%s linked C files compiled", step[3])
+		testing.expectf(t, code == 0 && strings.contains(output, fmt.tprintf("%s\n", step[2])) && strings.contains(output, said), "after %q: exit %d, wanted %q and %q:\n%s", step[0], code, step[2], said, output)
+	}
+	_ = os.remove_all(cache)
+}
+
+// The same for a split build's files, whose `extern` header includes with `<...>` and through a macro.
+@(test)
+a_split_build_follows_every_header_the_c_compiler_read :: proc(t: ^testing.T) {
+	env, cache := fresh_cache("split_deps")
+	split := make([dynamic]string)
+	append(&split, ..env)
+	append(&split, "SLOPPY_SPLIT_BYTES=100")
+	dir := fmt.aprintf("%s/program", cache)
+	write_program(t, dir, {
+		{"main.slop", "extern \"api.h\" {\n  fn answer(): int\n}\n\nfn main() {\n  print(\"header: ${answer()}\")\n}\n"},
+		{"api.h", "#pragma once\n#include <stdint.h>\n#include <angle_v.h>\n#define MACRO_H \"macro_v.h\"\n#include MACRO_H\nstatic int64_t answer(void) { return ANGLE + MACRO; }\n"},
+		{"angle_v.h", "#define ANGLE 10\n"},
+		{"macro_v.h", "#define MACRO 1\n"},
+	})
+	steps := [][3]string {
+		{"", "", "header: 11"},
+		{"angle_v.h", "#define ANGLE 20\n", "header: 21"},
+		{"", "", "header: 21"},
+		{"macro_v.h", "#define MACRO 2\n", "header: 22"},
+	}
+	for step in steps {
+		if step[0] != "" do testing.expect(t, os.write_entire_file(fmt.tprintf("%s/%s", dir, step[0]), step[1]) == nil)
+		code, output := sloppy_in_env(dir, split[:], "run", "main.slop")
+		testing.expectf(t, code == 0 && output == fmt.tprintf("%s\n", step[2]), "after %q: exit %d, wanted %q:\n%s", step[0], code, step[2], output)
+	}
+	_ = os.remove_all(cache)
+}
+
+// A file saved while the C compiler reads it leaves no object named for what it was before: here the C compiler is a script that saves the header
+// first. Set back as it was, the next build compiles it again, and doesn't take what was compiled from the other text.
+@(test)
+a_file_saved_while_it_compiles_leaves_no_object :: proc(t: ^testing.T) {
+	env, cache := fresh_cache("saved_mid_compile")
+	cwd, _ := os.get_working_directory(context.allocator)
+	dir := fmt.aprintf("%s/%s/program", cwd, cache) // whole, as the script runs where the C compiler does
+	one := "#include <stdint.h>\n#ifdef ONE_IMPL\nint64_t one_value(void) { return 1; }\n#endif\n"
+	write_program(t, dir, {
+		{"main.slop", "link \"one.h\" defines [\"ONE_IMPL\"]\n\nextern \"decl.h\" {\n  fn one_value(): int\n}\n\nfn main() {\n  print(\"${one_value()}\")\n}\n"},
+		{"decl.h", "#include <stdint.h>\nint64_t one_value(void);\n"},
+		{"one.h", one},
+		{"save", ""},
+		{"cc.sh", fmt.tprintf("#!/bin/sh\nif [ -f %s/save ]; then case \"$*\" in *linked-one*) printf '#include <stdint.h>\\n#ifdef ONE_IMPL\\nint64_t one_value(void) {{ return 2; }}\\n#endif\\n' > %s/one.h; rm %s/save;; esac; fi\nexec clang \"$@\"\n", dir, dir, dir)},
+	})
+	_ = os.chmod(fmt.tprintf("%s/cc.sh", dir), {.Read_User, .Write_User, .Execute_User})
+	with_cc := slice.concatenate([][]string{env, {fmt.tprintf("SLOPPY_CC=%s/cc.sh", dir)}})
+	code, output := sloppy_in_env(dir, with_cc, "run", "main.slop")
+	testing.expectf(t, code == 0, "exit %d:\n%s", code, output)
+	testing.expect(t, !path_exists(fmt.tprintf("%s/save", dir)), "the script should have saved the header")
+	testing.expect(t, os.write_entire_file(fmt.tprintf("%s/one.h", dir), one) == nil)
+	code, output = sloppy_in_env(dir, with_cc, "run", "main.slop")
+	testing.expectf(t, code == 0 && output == "1\n", "set back: exit %d:\n%s", code, output)
 	_ = os.remove_all(cache)
 }
 

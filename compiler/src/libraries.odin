@@ -657,6 +657,7 @@ write_once :: proc(path, text: string) {
 Queued_Compile :: struct {
 	command:            []string,
 	unfinished, object: string,
+	deps:               ^C_Deps_Compile, // kept by what it read, and not published under `object`
 }
 @(private = "file")
 queued_compiles: [dynamic]Queued_Compile
@@ -673,7 +674,19 @@ compile_once :: proc(cc: C_Compiler, source, object: string, flags: []string) {
 	append(&command, ..cc.sanitize)
 	append(&command, ..flags)
 	append(&command, "-c", source, "-o", unfinished)
-	append(&queued_compiles, Queued_Compile{command[:], unfinished, object})
+	append(&queued_compiles, Queued_Compile{command[:], unfinished, object, nil})
+}
+
+// As `compile_once`, for an object kept by what the C compiler read: see `C_Deps_Compile`. It's compiled to `deps.private`, which the build links.
+compile_with_deps :: proc(cc: C_Compiler, source: string, flags: []string, deps: ^C_Deps_Compile) {
+	command := make([dynamic]string)
+	append(&command, ..cc.words)
+	append(&command, "-std=gnu11", "-w", cc.debug_info, "-O2", "-D_GNU_SOURCE", fmt.aprintf("-I%s", cc.cache))
+	append(&command, ..SECTION_FLAGS)
+	append(&command, ..cc.sanitize)
+	append(&command, ..flags)
+	append(&command, "-MD", "-MF", deps.depfile, "-c", source, "-o", deps.private)
+	append(&queued_compiles, Queued_Compile{command[:], deps.private, "", deps})
 }
 
 // Runs what's queued and `also` at once, no more at a time than there are cores. On an empty cache, the queue run one by one would be most of a build, as it's
@@ -689,11 +702,13 @@ compile_queued :: proc(also: [][]string, made: []string = nil) -> []Child_Run {
 	for queued, i in queued_compiles {
 		run := runs[i]
 		if run.cant_start == "" && run.code == 0 {
-			publish(queued.unfinished, queued.object)
+			if queued.deps != nil do finish_deps(queued.deps)
+			else do publish(queued.unfinished, queued.object)
 			continue
 		}
 		failed = true
 		os.remove(queued.unfinished)
+		if queued.deps != nil do os.remove(queued.deps.depfile)
 		if run.cant_start != "" do fmt.eprintfln("sloppy: can't run %s: %s", queued.command[0], run.cant_start)
 		else do report_c_failure(queued.command[0], fmt.tprintf("%s%s", string(run.stdout), string(run.stderr)))
 	}
