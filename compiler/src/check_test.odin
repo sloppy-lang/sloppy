@@ -1908,7 +1908,7 @@ a_records_readers_are_made_where_its_read :: proc(t: ^testing.T) {
 		testing.expectf(t, len(direct) == (reads ? 1 : 0) && len(tree) == (reads ? 1 : 0), "reads %v: there are %d readers from text and %d from the tree", reads, len(direct), len(tree))
 		if len(direct) == 1 {
 			made := direct[0]
-			testing.expectf(t, strings.count(made, "sl_json_in_key_is(") == 2 && strings.count(made, "sl_alloc(") == 1 && strings.contains(made, "___where_Span_lent("), "a key test for each field, the record and its rule:\n%s", made)
+			testing.expectf(t, strings.count(made, "sl_json_in_key_is(") == 2 && strings.count(made, "sl_alloc(") == 1 && strings.contains(made, "___where_uSpan_lent("), "a key test for each field, the record and its rule:\n%s", made)
 		}
 	}
 	_ = os.remove_all(dir)
