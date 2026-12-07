@@ -6680,6 +6680,8 @@ extern_returned :: proc(f: ^Fn_Info, ret: ^Type, args: []string, arg_types: []st
 	if f.decl.is_blocking && g.tasks do frees = ""
 	null_panic := tprintf("sl_panic(%s, \"%s returned NULL, but its `extern` declaration doesn't say it can be empty\");", where_text(pos), f.name)
 	if sig != nil && sig.is_const do null_panic = tprintf("sl_panic(%s, \"%s is NULL, but its `extern` declaration says it's a `string`\");", where_text(pos), f.decl.shown_as)
+	// C that was told its task is cancelled can return anything, NULL too: the task stops as soon as it's back, and an empty result is nothing to release.
+	null_unless_told := f.decl.is_blocking && g.tasks ? " && !sl_unwinding" : ""
 	switch {
 	case ret.kind == .Void:
 		w("%s;", call)
@@ -6712,7 +6714,7 @@ extern_returned :: proc(f: ^Fn_Info, ret: ^Type, args: []string, arg_types: []st
 			emit_unwind_check()
 			return result
 		}
-		w("if (!%s.data) %s", p, null_panic)
+		w("if (!%s.data%s) %s", p, null_unless_told, null_panic)
 		// A task that stops as soon as C is back, as one that C was told is cancelled does, has the room go back.
 		if f.decl.is_blocking && g.tasks do w("if (sl_unwinding && %s.data) sl_bytes_free((uint8_t *)%s.data);", p, p)
 		emit_unwind_check()
@@ -6723,7 +6725,7 @@ extern_returned :: proc(f: ^Fn_Info, ret: ^Type, args: []string, arg_types: []st
 		p := local_name("p")
 		w("const char *%s = %s;", p, call)
 		if after != "" do w("%s", after)
-		w("if (!%s) %s", p, null_panic)
+		w("if (!%s%s) %s", p, null_unless_told, null_panic)
 		// The pool's copy, or what `frees` names, goes back if the task stops here, as one that C was told is cancelled does.
 		if f.decl.is_blocking && g.tasks do w("if (sl_unwinding) free((void *)%s);", p)
 		else if frees != "" do w("if (sl_unwinding && %s) %s((void *)%s);", p, frees, p)
@@ -6757,7 +6759,7 @@ extern_returned :: proc(f: ^Fn_Info, ret: ^Type, args: []string, arg_types: []st
 		p := local_name("p")
 		w("void *%s = %s;", p, call)
 		if after != "" do w("%s", after)
-		w("if (!%s) %s", p, null_panic)
+		w("if (!%s%s) %s", p, null_unless_told, null_panic)
 		if !is_handle(ret) {
 			emit_unwind_check()
 			return p

@@ -3191,6 +3191,40 @@ a_file_saved_while_it_compiles_leaves_no_object :: proc(t: ^testing.T) {
 	_ = os.remove_all(cache)
 }
 
+// C that was told its task is cancelled can return anything, NULL too, and the task stops without a panic that it was empty: a `string`, `Bytes`, and an
+// opaque type with `drops` and without. The same where C wasn't told is a panic, as it was. In a debug build, a release one, and under the sanitizers.
+@(test)
+c_told_its_task_is_cancelled_can_return_nothing :: proc(t: ^testing.T) {
+	env, cache := fresh_cache("told_nulls")
+	cwd, _ := os.get_working_directory(context.allocator)
+	dir := fmt.aprintf("%s/%s/program", cwd, cache)
+	write_program(t, dir, {
+		{"k.h", "#include <stdint.h>\n#include <stdbool.h>\n#include \"sloppy.h\"\ntypedef struct Thing Thing;\ntypedef struct Raw Raw;\nchar *k_str(bool ask);\nSlBytes k_bytes(bool ask);\nThing *k_thing(bool ask);\nRaw *k_raw(bool ask);\nvoid k_free(char *p);\nvoid k_thing_free(Thing *t);\n"},
+		{"k.c", "#include \"k.h\"\n#include <stdlib.h>\n#include <time.h>\n" +
+			"static bool told(bool ask) { for (int i = 0; i < 3000; i++) { if (ask && sl_cancelled()) return true; struct timespec t = {0, 100000}; nanosleep(&t, NULL); } return true; }\n" +
+			"char *k_str(bool ask) { told(ask); return NULL; }\n" +
+			"SlBytes k_bytes(bool ask) { told(ask); return (SlBytes){NULL, 0}; }\n" +
+			"Thing *k_thing(bool ask) { told(ask); return NULL; }\n" +
+			"Raw *k_raw(bool ask) { told(ask); return NULL; }\n" +
+			"void k_free(char *p) { free(p); }\nvoid k_thing_free(Thing *t) { free(t); }\n"},
+		{"main.slop", "import std/time { Duration }\nimport std/tasks { Cancel, catchPanic }\n\nlink \"k.c\"\n\nextern \"k.h\" {\n  type Thing = \"Thing *\" drops k_thing_free\n  type Raw = \"Raw *\"\n" +
+			"  blocking fn k_str(ask: bool): string frees k_free\n  blocking fn k_bytes(ask: bool): Bytes\n  blocking fn k_thing(ask: bool): Thing\n  blocking fn k_raw(ask: bool): Raw\n  fn k_free(p: string?)\n  fn k_thing_free(t: Thing)\n}\n\n" +
+			"fn told(what: string, call: fn()) {\n  scope s {\n    s.spawn(() => sleep(Duration.millis(50)))\n    s.spawn(() => {\n      let r = Cancel.after(Duration.millis(10)).run(() => { call(); return Ok(0) })\n      print(\"${what}: ${debug(r.err())}\")\n    })\n  }\n}\n\n" +
+			"fn main() {\n  told(\"string\", () => print(k_str(ask: true)))\n  told(\"bytes\", () => print(\"${k_bytes(ask: true).length}\"))\n  told(\"thing\", () => { let _ = k_thing(ask: true) })\n  told(\"raw\", () => { let _ = k_raw(ask: true) })\n" +
+			"  scope s {\n    s.spawn(() => sleep(Duration.millis(50)))\n    s.spawn(() => print(\"${debug(catchPanic(() => k_str(ask: false)).err() != None)}\"))\n  }\n}\n"},
+	})
+	want := "string: Some(it ran out of time)\nbytes: Some(it ran out of time)\nthing: Some(it ran out of time)\nraw: Some(it ran out of time)\ntrue\nmain.slop:34: panic: k_str returned NULL, but its `extern` declaration doesn't say it can be empty\n"
+	for mode in ([]string{"", "--release", "--sanitize"}) {
+		args := make([dynamic]string)
+		append(&args, "run")
+		if mode != "" do append(&args, mode)
+		append(&args, "main.slop")
+		code, output := sloppy_in_env(dir, env, ..args[:])
+		testing.expectf(t, code == 0 && output == want, "%s: exit %d:\n%s", mode == "" ? "debug" : mode, code, output)
+	}
+	_ = os.remove_all(cache)
+}
+
 // A small program cut into more files than it has things to put in them, so some are empty and so the same, builds and runs, and as ThinLTO in
 // a release build, which refuses to be given one file twice.
 @(test)
