@@ -295,6 +295,7 @@ Default_Ask :: struct {
 	index:  int,
 	tparam: ^Type, // the type parameter it was given to, which a `Decimal` can't be if that's divided: see `check_division_use`
 	divides: bool, // the default's own `/` on the interface's `T`, which is asked nothing else
+	ways:   Wire_Ways, // for what's asked of `Marshal` with no call: see `Bound_Use`
 }
 
 t_poison := &Type{kind = .Poison}

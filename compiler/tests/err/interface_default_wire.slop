@@ -1,0 +1,44 @@
+// What a default does with the interface's own `T` is asked of each type that says what `T` is, where it says so, as a call that named
+// the type would be asked. A view that leaves a field out can be encoded and not decoded, which `T: Marshal` alone doesn't say: taking
+// a default that decodes one stopped the compiler.
+import std/json
+import std/toml
+
+type User = { id: int, name: string, secret: string }
+type Card = view User { id, name }
+type Sparse = { rows: List<int?> }
+
+interface Src<T: Marshal> {
+  fn text(self): string
+  fn dec(self): string { return debug(json.decode<T>(self.text())) } // related: the default asks it here
+  fn enc(self, x: T): string { return json.encode([x]) }
+  fn conf(self, x: T): string { return toml.encode(x) } // related: the default asks it here
+}
+
+type Cards: Src<Card> = {} // error `Cards`: `Cards` can't take `dec` from `Src<Card>`: `Card` leaves out `User.secret`, so it can't be decoded
+fn Cards.text(self) { return "{}" }
+fn Cards.conf(self, x) { return "" }
+
+// It writes `dec`, so only encoding is asked, which a view can do.
+type Shown: Src<Card> = {}
+fn Shown.text(self) { return "{}" }
+fn Shown.dec(self) { return "shown" }
+fn Shown.conf(self, x) { return "" }
+
+type Rows: Src<Sparse> = {} // error: `Rows` can't take `conf` from `Src<Sparse>`: `rows` is `List<int?>`, which can hold a `None`, and a list in TOML can't, as it has no null
+fn Rows.text(self) { return "{}" }
+
+// What the interface asks of its `T` is said once, and not again by each default.
+type Calls: Src<fn(): int> = {} // error: `Calls` conforms to `Src<fn(): int>`, but `Src` asks for a `T` that's `Marshal`, and `fn(): int` is a function
+fn Calls.text(self) { return "{}" }
+
+// A generic type's own `T` is asked when a value is made, as its bound says.
+type Box<T: Marshal>: Src<T> = { x: T }
+fn Box.text(self) { return "1" }
+
+fn main() {
+  let u = User { id: 1, name: "n", secret: "s" }
+  print(Shown {}.enc(Card.from(u)))
+  print(Box { x: 1 }.dec())
+  print(Box { x: Card.from(u) }.enc(Card.from(u))) // error: Box: `Card` leaves out `User.secret`, so it can't be decoded
+}

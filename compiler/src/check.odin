@@ -3748,7 +3748,7 @@ note_default_ask :: proc(use: Bound_Use) -> bool {
 	for ask in f.default_asks do noted = noted || !ask.divides && ask.pos.offset == use.e.pos.offset && ask.label == use.label && types_equal(ask.bound, use.bound)
 	if !noted {
 		at, end := call_place(use.e)
-		append(&f.default_asks, Default_Ask{type = use.type, bound = use.bound, label = use.label, param = use.param, pos = at, end = end, file = c.file, callee = use.callee, index = use.index, tparam = use.tparam})
+		append(&f.default_asks, Default_Ask{type = use.type, bound = use.bound, label = use.label, param = use.param, pos = at, end = end, file = c.file, callee = use.callee, index = use.index, tparam = use.tparam, ways = use.ways})
 	}
 	return of_self
 }
@@ -3761,8 +3761,13 @@ default_ask_failure :: proc(given: ^Fn_Info, self, iface: ^Type) -> (why, needs:
 	from, to := default_types(given, self, iface)
 	for ask in given.default_asks {
 		asked, bound := subst(ask.type, from, to), prune(subst(ask.bound, from, to))
-		ways := wire_ways_for(Bound_Use{callee = ask.callee, index = ask.index, bound = bound})
+		ways := wire_ways_for(Bound_Use{callee = ask.callee, index = ask.index, bound = bound, ways = ask.ways})
 		reason := ask.divides ? "" : satisfies(asked, bound, ways)
+		// What TOML can't hold, which `Marshal` doesn't say: see `check_toml_use`.
+		if reason == "" && ask.callee != nil && ask.callee.library == "toml" && (ask.callee.name == "encode" || ask.callee.name == "decode") && bound.kind == .Named && bound.info == marshal_info && prune(asked).kind != .Param {
+			seen := make(map[^Named_Info]bool, context.temp_allocator)
+			if p := toml_problem(asked, &seen); p.alone != "" do return wire_said(p), fmt.tprintf("The default gives it to `%s`.", ask.label), ask, true
+		}
 		// A `Decimal` given to what's divided, which a bound can't see: see `check_division_use`. A generic type's own `T` might be one.
 		if _, divided := c.divisions[ask.tparam]; reason == "" && bound.kind == .Named && bound.info == arithmetic_info && (ask.divides || ask.tparam != nil && divided) {
 			what := ask.divides ? fmt.tprintf("the default divides with `%s`", ask.label) : fmt.tprintf("the default gives it to `%s`, which divides its `%s`", ask.label, ask.param)
@@ -3786,6 +3791,8 @@ default_ask_failure :: proc(given: ^Fn_Info, self, iface: ^Type) -> (why, needs:
 			if said := wire_said(problem); said != "" {
 				why = problem.path == "" && strings.has_prefix(said, fmt.tprintf("`%s` ", type_name(asked))) ? said : fmt.tprintf("%s, so `%s` %s", said, type_name(asked), cannot)
 			}
+			// What would make it fit to be read, where there's something: a view that lists every field can be decoded.
+			if problem.help != "" && .Read in ways do return why, fmt.tprintf("The default gives it to `%s`. %s", ask.label, problem.help), ask, true
 		}
 		switch {
 		case bound.kind == .Named && bound.info == ord_info && operator: needs = fmt.tprintf("The default compares it with `%s`, which needs an order.", ask.label)
@@ -3801,14 +3808,11 @@ default_ask_failure :: proc(given: ^Fn_Info, self, iface: ^Type) -> (why, needs:
 
 // Whether what a default gave to a bounded type parameter, made of the interface's own type parameters and not of `self`, is asked again of
 // each type that takes the default, once what the interface is of is known. A bound says what a type is and not all a call asks of it: a
-// `Decimal` is `Arithmetic`, and can't be given to a `T` that's divided.
+// `Decimal` is `Arithmetic`, and can't be given to a `T` that's divided, and a view is `Marshal`, and can't be given to `json.decode`.
 @(private = "file")
 asked_of_takers :: proc(f: ^Fn_Info, use: Bound_Use) -> bool {
-	mentions := false
-	for p in f.tparams[1:min(len(f.tparams), 1 + len(f.default_of.params))] do mentions = mentions || occurs(p, use.type)
-	if !mentions do return false
-	bound := prune(use.bound)
-	return bound.kind == .Named && bound.info == arithmetic_info
+	for p in f.tparams[1:min(len(f.tparams), 1 + len(f.default_of.params))] do if occurs(p, use.type) do return true
+	return false
 }
 
 // Whether a type is, or is made of, a type parameter that's a number: what a generic type that takes a default gives it.
@@ -3833,6 +3837,13 @@ check_default_asks :: proc(info: ^Named_Info) {
 	for target in info.conforms {
 		iface := prune(target)
 		if iface.kind != .Named || iface.info.kind != .Interface || iface.info.iface_decl == nil || len(iface.info.method_defaults) == 0 do continue
+		// What the interface is of isn't what it asks for, which has been said, and every default would say it again.
+		unfit := false
+		for p, i in iface.info.params {
+			if i >= len(iface.args) do break
+			for b in p.constraints do unfit = unfit || satisfies(iface.args[i], subst(b, iface.info.params, iface.args)) != ""
+		}
+		if unfit do continue
 		for m in iface.info.iface_decl.methods {
 			taken := info.methods[m.name]
 			if taken == nil || taken.taken == nil || taken.taken_as != target && prune(taken.taken_as) != iface do continue

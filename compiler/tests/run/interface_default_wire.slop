@@ -1,0 +1,35 @@
+// A default that encodes and decodes the interface's own `T`, taken by types whose `T` can be both, and by one whose `T` is a view,
+// which writes the method that would decode it.
+import std/json
+
+type User = { id: int, name: string, secret: string }
+type Card = view User { id, name }
+
+interface Src<T: Marshal> {
+  fn text(self): string
+  fn dec(self): string { return debug(json.decode<T>(self.text())) }
+  fn enc(self, x: T): string { return json.encode([x]) }
+}
+
+type Ints: Src<int> = {}
+fn Ints.text(self) { return "7" }
+
+type Users: Src<User> = {}
+fn Users.text(self) { return `{"id":1,"name":"ann","secret":"s"}` }
+
+type Cards: Src<Card> = {}
+fn Cards.text(self) { return "{}" }
+fn Cards.dec(self) { return "a card is only shown" }
+
+type Box<T: Marshal>: Src<T> = { x: T }
+fn Box.text(self) { return json.encode(self.x) }
+
+fn main() {
+  let u = User { id: 1, name: "ann", secret: "s" }
+  print("${Ints {}.dec()} ${Ints {}.enc(3)}") // expect: Ok(7) [3]
+  print(Users {}.dec()) // expect: Ok(User { id: 1, name: "ann", secret: "s" })
+  print("${Cards {}.dec()} ${Cards {}.enc(Card.from(u))}") // expect: a card is only shown [{"id":1,"name":"ann"}]
+  print("${Box { x: [1, 2] }.dec()} ${Box { x: "s" }.enc("t")}") // expect: Ok([1, 2]) ["t"]
+  let held: List<Src<Card>> = [Cards {}]
+  for h in held { print(h.enc(Card.from(u))) } // expect: [{"id":1,"name":"ann"}]
+}
