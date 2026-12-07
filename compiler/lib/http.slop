@@ -1143,7 +1143,7 @@ pub fn accepted<T>(value: T): Accepted<T> { return Accepted { location: None, va
 // in a document. A header is added as `Response.header` adds one, and panics as it does. `Content-Type` is the route's to say, so
 // one among the headers panics too. A header can be there more than once, as `Set-Cookie` is for two cookies.
 pub interface Answer {
-  fn status(self): Status // the response's status; with `.NoContent` or `.NotModified` no body is sent, and no `Content-Type`
+  fn status(self): Status // the response's status; with `.NoContent`, `.ResetContent` or `.NotModified` no body is sent, and no `Content-Type`
   fn headers(self): List<(string, string)> // headers after `Content-Type`, which can't be among them, or none
   fn $marshal(self): $Wire
 }
@@ -1174,7 +1174,8 @@ fn success<R: Marshal>(value: R, style: Style): Response {
     sent: Answer => {
       let status = sent.status()
       // A 204 and a 304 have no body, which a socket wouldn't send, so nothing is written for one and it says no type: `handle` shows what's sent.
-      let bare = status == .NoContent || status == .NotModified
+      // A 205 has none either, by RFC 9110, and a socket says so with a `Content-Length` of 0.
+      let bare = status == .NoContent || status == .NotModified || status == .ResetContent
       withHeaders(Response { status, headers: HeaderLines(if bare { "" } else { "Content-Type: application/json\r\n" }), body: if bare { "" } else if let f = style.format { f.encode(value) } else { jsonText.$encode(sent.$marshal()) }, bytes: None }, sent.headers())
     }
     _ => rawJson(style.encode(value))

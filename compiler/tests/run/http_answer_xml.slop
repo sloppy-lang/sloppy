@@ -1,5 +1,5 @@
-// An `Answer` from a route that answers in XML: its status and headers are the answer's, as they are in JSON, around what its shape writes. A 204 and a 304
-// have no body and say no type, and a `Content-Type` among the headers is a panic, as the route says what it's sent as.
+// An `Answer` from a route that answers in XML: its status and headers are the answer's, as they are in JSON, around what its shape writes. A 204, a 205 and a
+// 304 have no body and say no type, and a `Content-Type` among the headers is a panic, as the route says what it's sent as.
 import std/http { Response }
 import std/xml
 
@@ -24,6 +24,7 @@ fn main() {
     .xml("GET", "/made", _ => Ok(http.created(emma).at("/books/1")), answer: book)
     .xml("GET", "/none", _ => Ok(Said { book: emma, as: .NoContent, lines: [("Content-Location", "/books/1")] }), answer: book)
     .xml("GET", "/kept", _ => Ok(Said { book: emma, as: .NotModified, lines: [("ETag", "\"v1\"")] }), answer: book)
+    .xml("GET", "/reset", _ => Ok(Said { book: emma, as: .ResetContent, lines: [("X-Form", "search")] }), answer: book)
     .xml("GET", "/typed", _ => Ok(Said { book: emma, as: .Ok, lines: [("X-Kind", "csv"), ("content-TYPE", "text/csv")] }), answer: book)
     .xml("GET", "/broken", _ => Ok(Said { book: emma, as: .Ok, lines: [("X-Note", "a\r\nSet-Cookie: x=1")] }), answer: book)
     .xml("GET", "/either", _ => Ok(Said { book: emma, as: .NoContent, lines: [("X-Total", "3")] }), answer: book, json: true)
@@ -33,6 +34,7 @@ fn main() {
   print(show(app.handle(http.request("GET", "/made")))) // expect: 201 | Content-Type: application/xml; charset=utf-8 | Location: /books/1 | <?xml version="1.0" encoding="UTF-8"?><Book><title>Emma</title></Book>
   print("${show(app.handle(http.request("GET", "/none")))}|") // expect: 204 | Content-Location: /books/1 | |
   print("${show(app.handle(http.request("GET", "/kept")))}|") // expect: 304 | ETag: "v1" | |
+  print("${show(app.handle(http.request("GET", "/reset")))}|") // expect: 205 | X-Form: search | |
   print(show(app.handle(http.request("GET", "/typed")))) // expect: 500 | Content-Type: application/problem+json | {"type":"about:blank","title":"Internal Server Error","status":500,"code":"internal"}
   print("${app.handle(http.request("GET", "/broken")).status.code}") // expect: 500
   // Answered in JSON, where the route does both, it's the same.

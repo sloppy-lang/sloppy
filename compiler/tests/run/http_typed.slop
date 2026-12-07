@@ -26,6 +26,13 @@ type Tagged: Marshal, HttpError =
   | Plain
   | Odd { n: int, title: string }
 
+// A form to clear: an answer that's a 205, which has no body.
+type Cleared: Marshal<string>, http.Answer = { form: string }
+fn Cleared.marshal(self): string { return self.form }
+fn Cleared.unmarshal(raw) { return Ok(Cleared { form: raw }) }
+fn Cleared.status(self): http.Status { return .ResetContent }
+fn Cleared.headers(self): List<(string, string)> { return [("X-Form", self.form)] }
+
 // Isn't an `HttpError`, so a client mustn't hear anything about it.
 type DbDown = { password: string }
 
@@ -58,6 +65,7 @@ fn routes(): Api<Session> {
     .post<Body = int?>("/optional", req => Ok(req.body ?? -1))
     .post("/ignored", _ => Ok("not read"))
     .get<Query = Words>("/words", req => Ok("${debug(req.query.a)} ${debug(req.query.ab)}"))
+    .post("/reset", _ => Ok(Cleared { form: "search" }))
     .guard(auth)
     .get<Path = UserPath, Query = Paging>("/users/:id", req => {
       let id = try lookup(req.path.id.value)
@@ -207,6 +215,10 @@ fn overTheWire(app: App) {
     print(refused.split("\r\n")[0]) // expect: HTTP/1.1 401 Unauthorized
     print(debug(refused.contains("Content-Type: application/problem+json\r\n"))) // expect: true
     print(debug(refused.contains("WWW-Authenticate: Bearer realm=\"test\"\r\n"))) // expect: true
+    // A 205 is sent with its words, and no content: a length of 0, as RFC 9110 has it, and no type.
+    let reset = client_exchange(server.port, "POST /reset HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+    print(reset.split("\r\n")[0]) // expect: HTTP/1.1 205 Reset Content
+    print("${reset.contains("X-Form: search\r\n")} ${reset.contains("Content-Length: 0\r\n")} ${reset.contains("Content-Type")} [${reset.split("\r\n\r\n")[1]}]") // expect: true true false []
     server.stop()
   }
 }

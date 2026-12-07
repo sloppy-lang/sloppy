@@ -830,8 +830,8 @@ fn Writer.success(self, ok: Shape): Answer {
       let named = self.named(id)
       if named.interfaces.contains("http.Answer") {
         let status = statusSaid(named, "") ?? "2XX"
-        // A 204 and a 304 have no body, whatever the type would be sent as.
-        if status == "204" || status == "304" { return Answer { status, doc: textSaid(named, "doc", "") ?? "Nothing to send back", kind: "", schema: None } }
+        // A 204, a 205 and a 304 have no body, whatever the type would be sent as.
+        if status == "204" || status == "205" || status == "304" { return Answer { status, doc: textSaid(named, "doc", "") ?? "Nothing to send back", kind: "", schema: None } }
         return Answer { status, doc: textSaid(named, "doc", "") ?? "Success", kind: textSaid(named, "kind", "") ?? "application/json", schema: Some(self.schema(named.shape)) }
       }
     }

@@ -47,3 +47,11 @@ fn Same.marshal(self): string { return self.tag }
 fn Same.unmarshal(raw) { return Ok(Same { tag: raw }) }
 fn Same.status(self): http.Status { return .NotModified }
 fn Same.headers(self): List<(string, string)> { return [("ETag", self.tag)] }
+
+// A form to clear, which is all a 205 says.
+pub type Cleared: Marshal<string>, http.Answer = { form: string }
+fn Cleared.marshal(self): string { return self.form }
+fn Cleared.unmarshal(raw) { return Ok(Cleared { form: raw }) }
+fn Cleared.status(self): http.Status { return .ResetContent }
+fn Cleared.headers(self): List<(string, string)> { return [("X-Form", self.form)] }
+fn Cleared.doc(self): string { return "Clear the form" }
