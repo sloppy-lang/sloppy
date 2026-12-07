@@ -788,8 +788,7 @@ fn parameter(name: string, where: string, doc: string, schema: Value, required: 
   return Value.object(out.freeze())
 }
 
-// `coded` is whether what's sent always has the one `code`, which is what tells a problem from another with the same status.
-type Answer = { status: string, doc: string, kind: string, schema: Value?, coded: bool = true }
+type Answer = { status: string, doc: string, kind: string, schema: Value? }
 
 fn Writer.responses(self, op: Op, shapes: Shapes, refusals: List<Shape>, problems: Shape): Value {
   let answers = MutList.empty<Answer>()
@@ -800,8 +799,10 @@ fn Writer.responses(self, op: Op, shapes: Shapes, refusals: List<Shape>, problem
     if answers[i].status != answers[0].status { apart.push(answers[i].status) }
   }
   if !isNothing(shapes.body) || !isNothing(shapes.path) || !isNothing(shapes.query) { answers.push(self.invalidRequest(problems)) }
-  for refusal in refusals { self.failures(refusal, answers) }
-  self.failures(shapes.failed, answers)
+  // Whether an error here is `http.HttpError` itself, which is a problem of any kind under `default`: see `httpErrors`.
+  let held = holdsAny(shapes.failed) || refusals.any(refusal => holdsAny(refusal))
+  for refusal in refusals { self.failures(refusal, answers, held) }
+  self.failures(shapes.failed, answers, held)
   if let said = op.failing { answers.push(said.answer(self.schema(shapes.ok))) }
   let others = apart.freeze()
   let all = answers.freeze()
@@ -817,17 +818,16 @@ fn distinct<T>(items: List<T>): List<T> {
 
 // Answers with the same status can only be told apart by their contents, which `oneOf` says. An example is for the first of them, the success if there is one.
 // A problem of any kind beside others is `anyOf`, and last: each of the others is a problem too, so what's sent for one is both, which `oneOf` would say never
-// happens. One of the others whose `code` isn't a literal is left to it, as nothing in what's sent says which of the two it is.
+// happens.
 fn Writer.response(self, answers: List<Answer>, example: Value?, kinds: List<string> = []): Value {
   let out = MutList.empty<(string, Value)>()
-  let any = answers.any(a => a.schema == Some(ref(PROBLEM)))
-  let schemas = distinct(answers.flatMap(a => if let schema = a.schema, !any || a.coded { [schema] } else { [] }))
+  let schemas = distinct(answers.flatMap(a => if let schema = a.schema { [schema] } else { [] }))
   out.push(("description", text(distinct(answers.map(a => a.doc)).join(", "))))
   let first = answers[0]
   if !schemas.isEmpty() {
     let schema = if schemas.length == 1 {
       schemas[0]
-    } else if any {
+    } else if schemas.contains(ref(PROBLEM)) {
       Value.object([("anyOf", Value.Items(schemas.filter(each => each != ref(PROBLEM)).add(ref(PROBLEM))))])
     } else {
       Value.object([("oneOf", Value.Items(schemas))])
@@ -889,16 +889,16 @@ fn Writer.invalidRequest(self, problems: Shape): Answer {
 }
 
 // What a client receives for each kind of error, as `http` writes it.
-fn Writer.failures(self, shape: Shape, into: MutList<Answer>) {
+fn Writer.failures(self, shape: Shape, into: MutList<Answer>, held: bool) {
   match shape {
     Shape.Nothing => {}
     Shape.OneOf(members) => {
-      for m in members { self.failures(m, into) }
+      for m in members { self.failures(m, into, held) }
     }
     Shape.Ref(id) => {
       let named = self.named(id)
       // Anything else is a 500 with nothing of it, an `http.Answer` too, as that's what `http` sends for an `Err` that isn't an `HttpError`.
-      if implementsHttpError(named) { self.httpErrors(id, named, into) } else { into.push(self.internal()) }
+      if implementsHttpError(named) { self.httpErrors(id, named, into, held) } else { into.push(self.internal()) }
     }
     // An error that's `http.HttpError` itself is whichever type the handler holds, sent with that type's own status, so it's a problem under `default`.
     Shape.Unknown(name) => into.push(if name == "http.HttpError" { self.anyError() } else { self.internal() })
@@ -946,13 +946,28 @@ fn saidBy(named: Named, method: string, variant: string): shape.Constant? {
   return None
 }
 
-fn Writer.httpErrors(self, id: string, named: Named, into: MutList<Answer>) {
+// Whether an error is `http.HttpError` itself, or has it among its members.
+fn holdsAny(shape: Shape): bool {
+  return match shape {
+    Shape.OneOf(members) => members.any(m => holdsAny(m))
+    Shape.Unknown(name) => name == "http.HttpError"
+    _ => false
+  }
+}
+
+// `held` is whether the route also answers with a problem of any kind under `default`. An error here with neither a literal status nor a literal `code`
+// would be there beside it with nothing sent that says which of the two it is, so it's left to that one, and no schema is made for it.
+fn Writer.httpErrors(self, id: string, named: Named, into: MutList<Answer>, held: bool) {
   let key = self.keys.get(id).expect("everything has been described by now")
   let add = (name: string, variant: string, fields: List<Field>, tagged: bool) => {
     let status = statusSaid(named, variant)
     let code = textSaid(named, "code", variant)
+    if held && status is None && code is None {
+      into.push(self.anyError())
+      return
+    }
     let schema = self.problem("${key}${name}Problem", named.doc, status, code, fields, tagged: if tagged { Some(variant) } else { None })
-    into.push(Answer { status: status ?? "default", doc: code ?? "An error", kind: "application/problem+json", schema: Some(schema), coded: code is Some(_) })
+    into.push(Answer { status: status ?? "default", doc: code ?? "An error", kind: "application/problem+json", schema: Some(schema) })
   }
   match self.resolved(Shape.Ref(id)) {
     Shape.Union(variants) => {
@@ -1043,7 +1058,9 @@ fn Writer.defineOnce(self, key: string, schema: Value) {
 // `Err(.NotFoundProblem(problem))` has the body the server sent, decoded. It's read for the status it's under, and one under `default` after
 // those, for anything that isn't a 2xx and wasn't read as one of them. Only a schema with a name is read: a `$ref`, or several under `anyOf` or
 // `oneOf`. One that says its `code`, as a `const`, is read only when that's the `code` that came, and the one that doesn't for what's left;
-// two that say the same `code`, or two that say none, can't be told apart and aren't read. Any other response is `.Status`, with the body as text.
+// two that say the same `code`, or two that say none, can't be told apart and aren't read. A `code` that can be left out or `null` says what
+// it is when it's there, so a problem without one is read too, unless another there could be it. A `const` on a `code` that isn't made a
+// `string`, as one that's a schema with a name, isn't compared. Any other response is `.Status`, with the body as text.
 //
 // A parameter that isn't a single value is left out, and so is an operation whose path names what it has no parameter for. Limits a
 // schema gives, as a `maximum`, aren't checked here: the server checks them.

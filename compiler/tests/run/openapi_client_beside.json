@@ -503,26 +503,6 @@
         ],
         "description": "Two with a status and a code between them."
       },
-      "UnsaidProblem": {
-        "allOf": [
-          {
-            "$ref": "#/components/schemas/ProblemDetails"
-          },
-          {
-            "type": "object",
-            "properties": {
-              "n": {
-                "type": "integer",
-                "format": "int64"
-              }
-            },
-            "required": [
-              "n"
-            ]
-          }
-        ],
-        "description": "Neither its status nor its code is a literal, so nothing sent says it's this."
-      },
       "VariesProblem": {
         "allOf": [
           {

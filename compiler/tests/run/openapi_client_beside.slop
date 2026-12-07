@@ -100,6 +100,8 @@ fn main(args: List<string>): Result<void> {
   let under = (path: string, status: string) => json.write(doc.get("paths")?.get(path)?.get("get")?.get("responses")?.get(status)?.get("content")?.get("application/problem+json")?.get("schema") ?? .Null)
   print(under("/beside/{which}", "default")) // expect: {"anyOf":[{"$ref":"#/components/schemas/VariesProblem"},{"$ref":"#/components/schemas/ProblemDetails"}]}
   print(under("/unsaid/{which}", "default")) // expect: {"$ref":"#/components/schemas/ProblemDetails"}
+  // An error that's left to the problem of any kind has no schema of its own, as nothing would point at it.
+  print("${written.contains("UnsaidProblem")}") // expect: false
   print(under("/either/{which}", "default")) // expect: {"oneOf":[{"$ref":"#/components/schemas/ShiftsProblem"},{"$ref":"#/components/schemas/VariesProblem"}]}
   let server = http.bind("127.0.0.1", 0).expect("binding")
   scope s {
