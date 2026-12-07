@@ -34,6 +34,10 @@ fn main() {
       let sent: moves.Moved | Book = if req.path.which == "moved" { moves.moved("/books") } else { Book { title: "Emma" } }
       return Ok(sent)
     }).example(Book { title: "Persuasion" })
+    .get("/said-or-book", _ => {
+      let sent: moves.Said | Book = Book { title: "Emma" }
+      return Ok(sent)
+    }).example(Book { title: "Persuasion" })
     .get("/one-of-three", _ => {
       let sent: moves.Taken | Book | int = 7
       return Ok(sent)
@@ -103,6 +107,8 @@ fn main() {
   // A union's members that are answers are each under their own status in a document, as they're sent, and the rest are a 200 between them,
   // which is what the route's example is shown for.
   print("${document.contains(`"responses":{"200":{"description":"Success","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Book"},"example":{"title":"Persuasion"}}}},"303":{"description":"Sendsthebrowseron","content":{"application/json":{"schema":{"type":"string"}}}},"400":`)}") // expect: true
+  // A member that's an answer with the status the rest have, a 200, is there beside them, and the route's example is still shown for it.
+  print("${document.contains(`"/said-or-book":{"get":{"operationId":"getSaidOrBook","responses":{"200":{"description":"Success","content":{"application/json":{"schema":{"oneOf":[{"$ref":"#/components/schemas/Book"},{"type":"string"}]},"example":{"title":"Persuasion"}}}}}}}`)}") // expect: true
   print("${document.contains(`"/one-of-three":{"get":{"operationId":"getOneOfThree","responses":{"200":{"description":"Success","content":{"application/json":{"schema":{"oneOf":[{"$ref":"#/components/schemas/Book"},{"type":"integer","format":"int64"}]}}}},"204":{"description":"Nothingtosendback"}}}}`)}") // expect: true
   print("${document.contains(`"/either-answer":{"get":{"operationId":"getEitherAnswer","responses":{"2XX":{"description":"Success","content":{"application/json":{"schema":{"type":"object","properties":{"items":{"type":"array","items":{"$ref":"#/components/schemas/Book"}},"total":{"type":"integer","format":"int64"}},"required":["items","total"]}}}},"303":{"description":"Sendsthebrowseron","content":{"application/json":{"schema":{"type":"string"}}}}}}}`)}") // expect: true
 }
