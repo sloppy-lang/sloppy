@@ -1013,7 +1013,9 @@ pub interface HttpError {
 fn spelledFields(known: HttpError, format: jsonText.Format): jsonText.Value {
   let out = format.$out()
   known.$writeJsonSpelled(out)
-  return jsonText.$read($jsonTake(out)) ?? jsonText.Value.Null
+  // As deep as the writer goes, 1000, and never a `Null` for what couldn't be read, as `json.Value.of` does.
+  let fields = jsonText.$read($jsonTake(out), maxDepth: 1000) else { panic("an error's fields couldn't be read back as they were written") }
+  return fields
 }
 
 // What a route's handler is passed.

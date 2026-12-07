@@ -1,0 +1,27 @@
+// `json.Value.of(value, format:)` reads back what it wrote as deep as the writer goes, 1000 levels, and past that it panics as `encode` does:
+// it never gives a `Null` for a tree it couldn't read.
+import std/json
+import std/tasks { catchPanic }
+
+type Node: Marshal = { childNode: Node?, n: int }
+
+fn nested(levels: int): Node {
+  var x = Node { childNode: None, n: 0 }
+  for i in 1..levels { x = Node { childNode: Some(x), n: i } }
+  return x
+}
+
+fn main() {
+  let f = json.format(casing: .SnakeCase)
+  for levels in [3, 128, 129, 200, 1000] {
+    let x = nested(levels)
+    let tree = json.Value.of(x, format: f)
+    print("${levels}: ${json.write(tree) == f.encode(x)} ${tree.has("child_node")}")
+  }
+  // expect: 3: true true
+  // expect: 128: true true
+  // expect: 129: true true
+  // expect: 200: true true
+  // expect: 1000: true true
+  print("${catchPanic(() => f.encode(nested(1001))).isErr()} ${catchPanic(() => json.Value.of(nested(1001), format: f)).isErr()}") // expect: true true
+}

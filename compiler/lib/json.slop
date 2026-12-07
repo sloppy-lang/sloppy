@@ -96,7 +96,12 @@ pub fn Value.of<T: Marshal>(value: T, format: Format? = None): Value {
 // What isn't a type's own is kept out of `Value.of`, which is made again for each type: where a format's spelling is written, or `None` for one
 // that changes nothing, and the tree of what was written there.
 fn spelling(format: Format): $JsonOut? { return if format.$plain() && format.decimalForm is .Text && format.noneForm is .Null { None } else { Some(format.$out()) } }
-fn reread(out: $JsonOut): Value { return $read($jsonTake(out)) ?? .Null }
+// What was written is JSON nested no deeper than the writer allows, which is 1000, so it reads back with that limit. If it somehow doesn't, that's
+// a panic, not a `Null`.
+fn reread(out: $JsonOut): Value {
+  let value = $read($jsonTake(out), maxDepth: 1000) else { panic("`json.Value.of` couldn't read back what its format wrote") }
+  return value
+}
 
 // `step` is one level's indent, and `at` is a newline and the indent so far.
 fn written(value: Value, out: $JsonOut, step: string, at: string) {
