@@ -4,7 +4,7 @@
 import std/http { Request, Response, SentFile }
 
 fn madeUp(r: Response): Response {
-  return r with { file: Some(SentFile("p/etc/passwd")) } // error: `SentFile` is opaque, so only `http` can make one
+  return r with { file: Some(SentFile("p/etc/passwd")) } // error: `http.SentFile` is opaque, so only `http` can make one
 }
 
 fn kept(r: Response, from: Response): Response {
