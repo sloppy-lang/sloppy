@@ -25,12 +25,10 @@ type CardPath: Marshal = { id: Uuid }
 type NoSuchCard: Marshal, HttpError = { id: Uuid }
 fn NoSuchCard.status(self): http.Status { return .NotFound }
 fn NoSuchCard.code(self) { return "no_such_card" }
-fn NoSuchCard.headers(self) { return [] }
 
 type NotYours: Marshal, HttpError = { owner: string }
 fn NotYours.status(self): http.Status { return .Forbidden }
 fn NotYours.code(self) { return "not_yours" }
-fn NotYours.headers(self) { return [] }
 
 fn allCards(db: Db): Result<List<Card>, DbError> {
   return db.sql<Card> { select id, title, owner, done, created from cards order by created, id }

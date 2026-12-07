@@ -14,7 +14,6 @@ fn Broke.why(self): string { return self.what }
 type Slowed: Marshal, http.HttpError = { retryAfter: int }
 fn Slowed.status(self): http.Status { return .TooManyRequests }
 fn Slowed.code(self) { return "slowed" }
-fn Slowed.headers(self) { return [] }
 
 fn held(): Result<string, http.HttpError> { return Err(Slowed { retryAfter: 1 }) }
 fn other(): Result<string, Oops> { return Err(Broke { what: "x" }) }

@@ -21,7 +21,6 @@ type NewLine = { sku: string, qty: int }
 type NotFound: Marshal, http.HttpError = { what: string }
 fn NotFound.status(self): http.Status { return .NotFound }
 fn NotFound.code(self) { return "not_found" }
-fn NotFound.headers(self) { return [] }
 type Undeclared = { what: string, secret: string }
 fn Undeclared.status(self): http.Status { return .Conflict }
 fn Undeclared.code(self) { return "undeclared" }

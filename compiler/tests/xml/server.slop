@@ -13,11 +13,9 @@ type ByKey = { key: string }
 type Missing: Marshal, http.HttpError = { key: string }
 fn Missing.status(self): http.Status { return .NotFound }
 fn Missing.code(self): string { return "no_such_object" }
-fn Missing.headers(self) { return [] }
 type NoToken: Marshal, http.HttpError = {}
 fn NoToken.status(self): http.Status { return .Unauthorized }
 fn NoToken.code(self): string { return "no_token" }
-fn NoToken.headers(self) { return [] }
 
 let S3 = "http://s3.amazonaws.com/doc/2006-03-01/"
 

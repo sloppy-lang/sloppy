@@ -12,10 +12,8 @@ type NoSuchSite: Marshal, HttpError = { id: SiteId }
 
 fn Unauthorized.status(self): http.Status { return .Unauthorized }
 fn Unauthorized.code(self) { return "unauthorized" }
-fn Unauthorized.headers(self) { return [] }
 fn NoSuchSite.status(self): http.Status { return .NotFound }
 fn NoSuchSite.code(self) { return "no_such_site" }
-fn NoSuchSite.headers(self) { return [] }
 
 fn auth(request: Request): Result<Session, Unauthorized> {
   let user = request.header("X-User") else { return Err(Unauthorized {}) }

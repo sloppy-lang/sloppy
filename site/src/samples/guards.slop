@@ -5,7 +5,6 @@ type Unauthorized: Marshal, HttpError = {}
 
 fn Unauthorized.status(self): http.Status { return .Unauthorized }
 fn Unauthorized.code(self) { return "unauthorized" }
-fn Unauthorized.headers(self) { return [] }
 
 fn signedIn(request: Request): Result<Session, Unauthorized> {
   let user = request.header("X-User") else { return Err(Unauthorized {}) }

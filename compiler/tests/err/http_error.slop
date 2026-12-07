@@ -6,28 +6,25 @@ import std/http
 type Named: Marshal, http.HttpError = { why: string }
 fn Named.status(self): http.Status { return .Conflict }
 fn Named.code(self) { return "named" }
-fn Named.headers(self) { return [] }
 
 type Shaped: Marshal = { why: string }
 fn Shaped.status(self): http.Status { return .Conflict }
 fn Shaped.code(self) { return "shaped" }
 fn Shaped.headers(self): List<(string, string)> { return [] }
 
-// Its fields are what's sent, so it says what they're sent as.
+// Its fields are what's sent, so it says what they're sent as, which `HttpError` asks of it, and the help is the line to write.
 type Unwired: http.HttpError = { why: string } // error: `Unwired` conforms to `http.HttpError`, but doesn't say it's `Marshal`, which `HttpError` is for, as in `type Unwired: Marshal, ...`
 fn Unwired.status(self): http.Status { return .Conflict }
 fn Unwired.code(self) { return "unwired" }
-fn Unwired.headers(self) { return [] }
 
-// One that's missing a method as well is told of both at once, as for any interface that asks for what `Marshal` makes.
-type Neither: http.HttpError = { why: string } // error: It has no `code` or `headers` either: write `fn Neither.code(self): string` and `fn Neither.headers(self): List<(string, string)>`, which `HttpError` asks for.
+// One that's missing a method as well is told of both at once: the line to write, then the method. `headers` has a default, so it isn't missing.
+type Neither: http.HttpError = { why: string } // error: Write `type Neither: Marshal, http.HttpError`. It has no `code` either: write `fn Neither.code(self): string`, which `HttpError` asks for.
 fn Neither.status(self): http.Status { return .Conflict }
 
 // What it names still has to be something that can be written.
 type Hooked: Marshal, http.HttpError = { why: string, hook: fn(): int } // error: `Hooked` conforms to `Marshal`, but its field `hook` can't be encoded: `fn(): int` is a function
 fn Hooked.status(self): http.Status { return .BadRequest }
 fn Hooked.code(self) { return "hooked" }
-fn Hooked.headers(self) { return [] }
 
 // Its headers are pairs, and one with none says so.
 type Headed: Marshal, http.HttpError = {}
@@ -40,7 +37,8 @@ fn Inferred.status(self): http.Status { return .Unauthorized }
 fn Inferred.code(self) { return "inferred" }
 fn Inferred.headers(self) { return [("WWW-Authenticate", "Bearer")] }
 
-type Bare: Marshal, http.HttpError = {} // error: Write `fn Bare.headers(self): List<(string, string)>`, which `HttpError` asks for.
+// One with no headers needn't write them: it has `HttpError`'s, which are none.
+type Bare: Marshal, http.HttpError = {}
 fn Bare.status(self): http.Status { return .Unauthorized }
 fn Bare.code(self) { return "bare" }
 
@@ -61,6 +59,6 @@ fn Unrelated.headers(self): int { return 1 }
 fn answer(failure: http.HttpError): int { return failure.status().code }
 
 fn main() {
-  print("${answer(Named { why: "a" })} ${answer(Headed {})} ${answer(Inferred {})} ${Unrelated {}.headers()}")
+  print("${answer(Named { why: "a" })} ${answer(Headed {})} ${answer(Inferred {})} ${answer(Bare {})} ${Unrelated {}.headers()}")
   print("${answer(Shaped { why: "b" })}") // error: `Shaped` has the methods of `http.HttpError`, but its declaration doesn't name it
 }

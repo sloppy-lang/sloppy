@@ -14,7 +14,6 @@ type NoSuchBook: Marshal, HttpError = { id: int }
 
 fn NoSuchBook.status(self): http.Status { return .NotFound }
 fn NoSuchBook.code(self) { return "no_such_book" }
-fn NoSuchBook.headers(self) { return [] }
 
 fn routes() {
   return http.api(collect: openapi.collector())

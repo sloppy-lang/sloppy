@@ -18,7 +18,6 @@ type Refused: Marshal, HttpError =
   | NotYours
 fn Refused.status(self): http.Status { return .Forbidden }
 fn Refused.code(self) { return "refused" }
-fn Refused.headers(self) { return [] }
 
 fn compact(value: json.Value?): string { return json.write(value ?? .Null) }
 

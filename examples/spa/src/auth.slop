@@ -39,7 +39,6 @@ fn BadToken.headers(self): List<(string, string)> {
 type Forbidden: Marshal, HttpError = { needs: string }
 fn Forbidden.status(self): http.Status { return .Forbidden }
 fn Forbidden.code(self) { return "forbidden" }
-fn Forbidden.headers(self) { return [] }
 
 type Auth = {
   logins: oidc.Logins<User>,

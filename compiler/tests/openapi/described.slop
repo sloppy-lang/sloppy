@@ -14,7 +14,6 @@ type Reader = { name: string }
 type NoKey: Marshal, HttpError = {}
 fn NoKey.status(self): http.Status { return .Unauthorized }
 fn NoKey.code(self) { return "no_key" }
-fn NoKey.headers(self) { return [] }
 
 type Store = { client: fetch.Client, base: string, key: string, notes: Atom<List<Note>> }
 

@@ -6,7 +6,6 @@ type Note: Marshal = { text: string }
 type NoSuchTopic: Marshal, http.HttpError = { name: string }
 fn NoSuchTopic.status(self): http.Status { return .NotFound }
 fn NoSuchTopic.code(self): string { return "no_such_topic" }
-fn NoSuchTopic.headers(self) { return [] }
 
 fn known(name: string): Result<string, NoSuchTopic> {
   return if name == "news" { Ok(name) } else { Err(NoSuchTopic { name }) }

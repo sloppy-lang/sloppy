@@ -12,7 +12,6 @@ type Which: Marshal = { which: string }
 type Missing: Marshal, http.HttpError = { what: string }
 fn Missing.status(self): http.Status { return .NotFound }
 fn Missing.code(self) { return "missing" }
-fn Missing.headers(self) { return [] }
 type Slowed: Marshal, http.HttpError = { retryAfter: int }
 fn Slowed.status(self): http.Status { return .TooManyRequests }
 fn Slowed.code(self) { return "slowed" }

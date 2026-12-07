@@ -982,17 +982,17 @@ fn App.answerUnmatched(self, request: Request, status: Status, allowed: string):
 // site exists.
 
 // An error a client gets to see. A type says it's one where it's declared, beside `Marshal`, which is what its fields are sent as:
-// `type NotFound: Marshal, http.HttpError = { what: string }`. Having the methods isn't enough: what reaches a client from a failure is declared, not
-// inferred. Its fields go in the response beside its `status` and `code`, encoded as JSON like any other type. Any other error is a 500 with no detail,
-// and standard error gets its name, or its own `toString` or `Error` message if it has one, but never its fields. Its `headers` are added to its
-// response, and most have none, which is `[]`. Each is added as `Response.header` adds one, and panics as it does, which is a 500. A problem is sent
-// as `application/problem+json`, or as `application/problem+xml` from an `xml` route to a client that gets XML, and that's not the error's to say, so
-// a `Content-Type` among them panics too:
+// `type NotFound: Marshal, http.HttpError = { what: string }`. `HttpError` asks for `Marshal` itself, so a type that leaves it out is told to write
+// it. Having the methods isn't enough: what reaches a client from a failure is declared, not inferred. Its fields go in the response beside its
+// `status` and `code`, encoded as JSON like any other type, in the route's `format` if it has one. Any other error is a 500 with no detail, and
+// standard error gets its name, or its own `toString` or `Error` message if it has one, but never its fields. Its `headers` are added to its
+// response, and most have none, which is what it has if it doesn't write them. Each is added as `Response.header` adds one, and panics as it does,
+// which is a 500. A problem is sent as `application/problem+json`, or as `application/problem+xml` from an `xml` route to a client that gets XML,
+// and that's not the error's to say, so a `Content-Type` among them panics too:
 //
 //   type NotFound: Marshal, http.HttpError = { what: string }
 //   fn NotFound.status(self): http.Status { return .NotFound }
 //   fn NotFound.code(self) { return "not_found" }
-//   fn NotFound.headers(self) { return [] }
 //
 //   type BadToken: Marshal, http.HttpError = {}
 //   fn BadToken.status(self): http.Status { return .Unauthorized }
@@ -1001,21 +1001,10 @@ fn App.answerUnmatched(self, request: Request, status: Status, allowed: string):
 //
 // A function that fails in several ways can say `Result<T, http.HttpError>`, and what it holds is sent as its own type would be: its status, code,
 // fields and headers.
-pub interface HttpError {
+pub interface HttpError: Marshal {
   fn status(self): Status // the response's status
   fn code(self): string // what a client can act on; it stays the same when the wording changes
-  fn headers(self): List<(string, string)> // headers after `Content-Type`, which can't be among them, or none
-  fn $marshal(self): $Wire
-  fn $writeJsonSpelled(self, out: $JsonOut)
-}
-
-// An error's fields as a format spells them. They go beside a problem's own fields, so they're written and read back, a cost only errors pay.
-fn spelledFields(known: HttpError, format: jsonText.Format): jsonText.Value {
-  let out = format.$out()
-  known.$writeJsonSpelled(out)
-  // As deep as the writer goes, 1000, and never a `Null` for what couldn't be read, as `json.Value.of` does.
-  let fields = jsonText.$read($jsonTake(out), maxDepth: 1000) else { panic("an error's fields couldn't be read back as they were written") }
-  return fields
+  fn headers(self): List<(string, string)> { return [] } // headers after `Content-Type`, which can't be among them; none unless a type writes its own
 }
 
 // What a route's handler is passed.
@@ -1143,7 +1132,7 @@ pub fn created<T>(value: T): Created<T> { return Created { location: None, value
 pub fn accepted<T>(value: T): Accepted<T> { return Accepted { location: None, value } } // status 202, for work taken on that can be checked on later
 
 // What a typed route's `Ok` can be to say its own status and headers, as `http.created(user)` is a 201 with a `Location`. A type says it's one where it's
-// declared, beside what it's sent as, and the body is that, as JSON:
+// declared, and the body is what the type is sent as, as JSON, which the route asks of it as it does of any answer:
 //
 //   type Moved: Marshal<string>, http.Answer = { to: string }
 //   fn Moved.marshal(self): string { return self.to }
@@ -1161,7 +1150,6 @@ pub fn accepted<T>(value: T): Accepted<T> { return Accepted { location: None, va
 pub interface Answer {
   fn status(self): Status // the response's status; with `.NoContent`, `.ResetContent` or `.NotModified` no body is sent, and no `Content-Type`
   fn headers(self): List<(string, string)> // headers after `Content-Type`, which can't be among them, or none
-  fn $marshal(self): $Wire
 }
 
 fn answerTyped<Ctx, Body: Marshal, Path: Marshal, Query: Marshal, R: Marshal, E>(request: Request, params: List<string>, enter: fn(Request): Result<Ctx, Response>, handler: fn(Req<Ctx, Body, Path, Query>): Result<R, E>, style: Style): Response {
@@ -1204,9 +1192,7 @@ interface SaysWhere for FoundIn, ProblemIn { fn $rendered(self, pathForm: PathFo
 fn errorResponse<E>(why: E, style: Style): Response {
   return match why {
     found: SaysWhere => problemsResponse(found.$rendered(style.pathForm, style.format?.casing ?? Casing.AsWritten, style.format?.unionTag ?? "type").problems.map(p => Placed { problem: p, place: None }))
-    known: HttpError => {
-      withHeaders(problem(known.status(), known.code(), if let f = style.format { spelledFields(known, f) } else { known.$marshal() }), known.headers())
-    }
+    known: HttpError => withHeaders(problem(known.status(), known.code(), jsonText.Value.of(known, format: style.format)), known.headers())
     _ => {
       stderr.print("a request failed, and it got a 500 because this isn't an `HttpError`: ${whatFailed(why)}")
       problem(.InternalServerError, "internal", jsonText.Value.Null)
@@ -3148,7 +3134,6 @@ fn UploadError.code(self): string {
     .NotSaved => "upload_not_saved"
   }
 }
-fn UploadError.headers(self) { return [] }
 
 // What a client is sent for it: a problem, as a typed route's errors are, with `limit` and `max` or `detail` beside its `code`. C writes it, so a server whose
 // upload routes aren't typed doesn't include JSON's encoder for this.
@@ -3371,7 +3356,6 @@ fn ReceiveError.code(self): string {
     .TimedOut => "body_timed_out"
   }
 }
-fn ReceiveError.headers(self) { return [] }
 
 // What a client is sent for it: a problem, with `limit` and `max` or `detail` beside its `code`.
 pub fn ReceiveError.response(self): Response {

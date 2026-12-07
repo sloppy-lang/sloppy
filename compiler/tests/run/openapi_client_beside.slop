@@ -15,34 +15,27 @@ type Which: Marshal = { which: string }
 type Varies: Marshal, http.HttpError = { n: int }
 fn Varies.status(self): http.Status { return if self.n > 0 { .Conflict } else { .Gone } }
 fn Varies.code(self) { return "varies" }
-fn Varies.headers(self) { return [] }
 type Shifts: Marshal, http.HttpError = { n: int }
 fn Shifts.status(self): http.Status { return if self.n > 0 { .Conflict } else { .Gone } }
 fn Shifts.code(self) { return "shifts" }
-fn Shifts.headers(self) { return [] }
 // What it has is what a `Varies` has, so only its `code` says it isn't one.
 type Counted: Marshal, http.HttpError = { n: int }
 fn Counted.status(self): http.Status { return .Conflict }
 fn Counted.code(self) { return "counted" }
-fn Counted.headers(self) { return [] }
 type Slowed: Marshal, http.HttpError = { retryAfter: int }
 fn Slowed.status(self): http.Status { return .TooManyRequests }
 fn Slowed.code(self) { return "slowed" }
-fn Slowed.headers(self) { return [] }
 // Neither its status nor its code is a literal, so nothing sent says it's this.
 type Unsaid: Marshal, http.HttpError = { n: int }
 fn Unsaid.status(self): http.Status { return if self.n > 0 { .Conflict } else { .Gone } }
 fn Unsaid.code(self) { return if self.n > 0 { "over" } else { "under" } }
-fn Unsaid.headers(self) { return [] }
 // Two with a status and a code between them.
 type Twin: Marshal, http.HttpError = { a: int }
 fn Twin.status(self): http.Status { return .Gone }
 fn Twin.code(self) { return "twin" }
-fn Twin.headers(self) { return [] }
 type Other: Marshal, http.HttpError = { b: int }
 fn Other.status(self): http.Status { return .Gone }
 fn Other.code(self) { return "twin" }
-fn Other.headers(self) { return [] }
 
 fn beside(which: string): Result<string, http.HttpError | Varies> {
   if which == "varies" { return Err(Varies { n: 1 }) }

@@ -14,7 +14,6 @@ type Count: Marshal = { n: int = 10 }
 type Refused: Marshal, http.HttpError = { why: string }
 fn Refused.status(self): http.Status { return .Conflict }
 fn Refused.code(self): string { return "refused" }
-fn Refused.headers(self) { return [] }
 
 // Not a real compression, just something a client can recognise, which puts each piece in brackets.
 fn marks(): http.Encoding {

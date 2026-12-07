@@ -403,7 +403,7 @@ the_library_surface_says_what_it_does :: proc(t: ^testing.T) {
 doc_keeps_what_is_the_compilers_own_to_itself :: proc(t: ^testing.T) {
 	doc_says(t, "format.ProblemIn", "type format.ProblemIn<Root> = { code: string, message: string }")
 	doc_says(t, "FieldPath", "type format.FieldPath<Root, T>: Located<Root, T>\n")
-	doc_says(t, "http.HttpError", "interface http.HttpError { status(self): Status; code(self): string; headers(self): List<(string, string)> }")
+	doc_says(t, "http.HttpError", "interface http.HttpError: Marshal { status(self): Status; code(self): string; headers(self): List<(string, string)> { return [] } }")
 	doc_says(t, "resilience.RetryPolicy.wait", "draw: float = ...)")
 	doc_says(t, "html.fragment", "fn html.fragment(html: StringTemplate): Html")
 	for query in ([]string{"format.ProblemIn.__at", "json.Value.marshal", "FieldPath.__steps"}) {

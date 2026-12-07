@@ -40,7 +40,7 @@ import std/http
 import std/json { Value }
 import std/collections { MutMap, MutSet, Map }
 import std/fs
-import std/shape { Field, Named, Shape, Types, Variant }
+import std/shape { Field, Named, Shape, Types, Variant, nameOf }
 
 pub fn bearer(): http.Scheme { return http.Scheme { name: "bearer", how: [("type", "http"), ("scheme", "bearer")] } } // `Authorization: Bearer ...`
 pub fn header(header: string): http.Scheme { return http.Scheme { name: header, how: [("type", "apiKey"), ("in", "header"), ("name", header)] } } // a key in this header
@@ -862,7 +862,7 @@ fn Writer.sentApart(self, ok: Shape): List<Shape> {
 
 fn Writer.isAnswer(self, member: Shape): bool {
   let .Ref(id) = member else { return false }
-  return self.named(id).interfaces.contains("http.Answer")
+  return self.named(id).interfaces.contains(nameOf<http.Answer>())
 }
 
 fn Writer.success(self, ok: Shape): Answer {
@@ -872,7 +872,7 @@ fn Writer.success(self, ok: Shape): Answer {
     // having a `status` and a `headers` isn't enough, and a type with only those is sent as a 200.
     Shape.Ref(id) => {
       let named = self.named(id)
-      if named.interfaces.contains("http.Answer") {
+      if named.interfaces.contains(nameOf<http.Answer>()) {
         let status = statusSaid(named, "") ?? "2XX"
         // A 204, a 205 and a 304 have no body, whatever the type would be sent as.
         if status == "204" || status == "205" || status == "304" { return Answer { status, doc: textSaid(named, "doc", "") ?? "Nothing to send back", kind: "", schema: None } }
@@ -901,14 +901,14 @@ fn Writer.failures(self, shape: Shape, into: MutList<Answer>, held: bool) {
       if implementsHttpError(named) { self.httpErrors(id, named, into, held) } else { into.push(self.internal()) }
     }
     // An error that's `http.HttpError` itself is whichever type the handler holds, sent with that type's own status, so it's a problem under `default`.
-    Shape.Unknown(name) => into.push(if name == "http.HttpError" { self.anyError() } else { self.internal() })
+    Shape.Unknown(name) => into.push(if name == nameOf<http.HttpError>() { self.anyError() } else { self.internal() })
     _ => into.push(self.internal())
   }
 }
 
 // `http` decides by whether a type's declaration names `http.HttpError`, which is how an error's contents are allowed to reach a client; having a `status` and a
 // `code` isn't enough.
-fn implementsHttpError(named: Named): bool { return named.interfaces.contains("http.HttpError") }
+fn implementsHttpError(named: Named): bool { return named.interfaces.contains(nameOf<http.HttpError>()) }
 
 // A method's literal, preferring the variant's own if it has one.
 // What a type's `status` says, as its number: `return .NotFound` is `404`.
@@ -950,7 +950,7 @@ fn saidBy(named: Named, method: string, variant: string): shape.Constant? {
 fn holdsAny(shape: Shape): bool {
   return match shape {
     Shape.OneOf(members) => members.any(m => holdsAny(m))
-    Shape.Unknown(name) => name == "http.HttpError"
+    Shape.Unknown(name) => name == nameOf<http.HttpError>()
     _ => false
   }
 }

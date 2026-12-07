@@ -5,7 +5,6 @@ import std/http
 pub type Missing: Marshal, http.HttpError = { what: string }
 fn Missing.status(self): http.Status { return .NotFound }
 fn Missing.code(self) { return "missing" }
-fn Missing.headers(self) { return [] }
 
 // Who's asking isn't known, and a header says how to say so.
 pub type Unknown: Marshal, http.HttpError = { realm: string }

@@ -3,6 +3,7 @@
 // A header goes through `Response.header`, so one with a line break is a panic and not a second header, and what a problem is sent as is `http`'s to
 // say, so a `Content-Type` among them is a panic too. A document reads each one's literal `status` and `code` from the type.
 import faults
+import std/decimal { Decimal }
 import std/http { Request, Response }
 import std/json
 import std/openapi
@@ -36,17 +37,73 @@ type Gone = { what: string }
 fn Gone.status(self): http.Status { return .Gone }
 fn Gone.code(self) { return "gone" }
 fn Gone.headers(self) { return [] }
-fn Gone.fields(self) { return json.Value.of(self) }
 
-type Later: tells.Tells = { seconds: int }
+type Later: Marshal, tells.Tells = { seconds: int }
 fn Later.status(self): http.Status { return .ServiceUnavailable }
 fn Later.code(self) { return "later" }
-fn Later.headers(self) { return [("Retry-After", "${self.seconds}")] } // and its fields are all of them, which is `Tells`'s default
+fn Later.headers(self) { return [("Retry-After", "${self.seconds}")] }
 
-type Lost: tells.Tells = { what: string, where: string }
+type Lost: Marshal, tells.Tells = { what: string, where: string }
 fn Lost.status(self): http.Status { return .NotFound }
 fn Lost.code(self) { return "lost" } // and no headers, which is `Tells`'s default
-fn Lost.fields(self) { return json.Value.object([("what", .Text(self.what))]) } // only what it chooses to say
+
+// Errors that are both, to send each through `http`'s typed route and through `tells.route`, which send the same bytes, in every format. Each writes
+// `headers`, as two interfaces it says have a default for it.
+type Owed: Marshal, http.HttpError, tells.Tells = { retryAfter: int, owedAmount: Decimal, lastNote: string? }
+fn Owed.status(self): http.Status { return .TooManyRequests }
+fn Owed.code(self) { return "owed" }
+fn Owed.headers(self) { return [("Retry-After", "${self.retryAfter}")] }
+
+type Shut: Marshal, http.HttpError, tells.Tells =
+  | Closed { untilTime: string }
+  | Moved { newPlace: string }
+fn Shut.status(self): http.Status { return .ServiceUnavailable }
+fn Shut.code(self) { return "shut" }
+fn Shut.headers(self) { return [] }
+
+// A field can't replace one of a problem's own, and an error sent as text, as `Worded` is, has nothing to put beside them.
+type Plainly: Marshal, http.HttpError, tells.Tells = { status: string }
+fn Plainly.status(self): http.Status { return .Conflict }
+fn Plainly.code(self) { return "plainly" }
+fn Plainly.headers(self) { return [] }
+type Worded: Marshal<string>, http.HttpError, tells.Tells = { text: string }
+fn Worded.marshal(self): string { return self.text }
+fn Worded.unmarshal(raw: string): Result<Worded, Error> { return Ok(Worded { text: raw }) }
+fn Worded.status(self): http.Status { return .BadRequest }
+fn Worded.code(self) { return "worded" }
+fn Worded.headers(self) { return [] }
+
+fn failing(which: string): Result<string, Owed | Shut | Plainly | Worded> {
+  return match which {
+    "owed" => Err(Owed { retryAfter: 30, owedAmount: Decimal.parse("12.50").expect("a decimal"), lastNote: None })
+    "noted" => Err(Owed { retryAfter: 5, owedAmount: Decimal.parse("1").expect("a decimal"), lastNote: Some("late") })
+    "closed" => Err(Shut.Closed { untilTime: "09:00" })
+    "moved" => Err(Shut.Moved { newPlace: "/b" })
+    "plainly" => Err(Plainly { status: "mine" })
+    "worded" => Err(Worded { text: "no" })
+    _ => Ok(which)
+  }
+}
+
+fn heldAsHttp(which: string): Result<string, http.HttpError> {
+  return match failing(which) {
+    Ok(said) => Ok(said)
+    Err(o: Owed) => Err(o)
+    Err(s: Shut) => Err(s)
+    Err(p: Plainly) => Err(p)
+    Err(w: Worded) => Err(w)
+  }
+}
+
+fn heldAsTells(which: string): Result<string, tells.Tells> {
+  return match failing(which) {
+    Ok(said) => Ok(said)
+    Err(o: Owed) => Err(o)
+    Err(s: Shut) => Err(s)
+    Err(p: Plainly) => Err(p)
+    Err(w: Worded) => Err(w)
+  }
+}
 
 fn told(request: Request): Result<string, tells.Tells> {
   if request.path == "/told/later" { return Err(Later { seconds: 5 }) }
@@ -121,11 +178,40 @@ fn main() {
     .get("/later", tells.route(_ => if true { Err(Later { seconds: 5 }) } else { Ok("fine") }))
     .get("/gone", tells.route(_ => if true { Err(Gone { what: "book" }) } else { Ok("fine") }))
     .get("/told/:which", tells.route(told))
-  print(show(own.handle(http.request("GET", "/later")))) // expect: 503 | Content-Type: application/json | Retry-After: 5 | {"status":503,"code":"later","seconds":5}
+  print(show(own.handle(http.request("GET", "/later")))) // expect: 503 | Content-Type: application/problem+json | Retry-After: 5 | {"type":"about:blank","title":"Service Unavailable","status":503,"code":"later","seconds":5}
   print(show(own.handle(http.request("GET", "/gone")))) // expect: 500 | Content-Type: application/problem+json | {"type":"about:blank","title":"Internal Server Error","status":500,"code":"internal"}
-  print(show(own.handle(http.request("GET", "/told/later")))) // expect: 503 | Content-Type: application/json | Retry-After: 5 | {"status":503,"code":"later","seconds":5}
-  print(show(own.handle(http.request("GET", "/told/lost")))) // expect: 404 | Content-Type: application/json | {"status":404,"code":"lost","what":"book"}
+  print(show(own.handle(http.request("GET", "/told/later")))) // expect: 503 | Content-Type: application/problem+json | Retry-After: 5 | {"type":"about:blank","title":"Service Unavailable","status":503,"code":"later","seconds":5}
+  print(show(own.handle(http.request("GET", "/told/lost")))) // expect: 404 | Content-Type: application/problem+json | {"type":"about:blank","title":"Not Found","status":404,"code":"lost","what":"book","where":"shelf 3"}
   print(show(own.handle(http.request("GET", "/told/fine")))) // expect: 200 | Content-Type: text/plain; charset=utf-8 | fine
+
+  // Byte for byte what `http` sends, for each error, held as its own type and as the interface, with no format and with each kind of format. What
+  // differs is printed; nothing is.
+  let formats: List<json.Format?> = [None, Some(json.format()), Some(json.format(casing: .SnakeCase, unionTag: "kind", decimalForm: .Number, noneForm: .LeftOut)), Some(json.format(casing: .KebabCase, noneForm: .LeftOut))]
+  var compared = 0
+  for format in formats {
+    let typed = http.api(format: format)
+      .get<Path = Which>("/own/:which", req => failing(req.path.which))
+      .get<Path = Which>("/held/:which", req => heldAsHttp(req.path.which))
+    let copied = http.app()
+      .get("/own/:which", tells.route(req => failing(req.param("which") ?? ""), format: format))
+      .get("/held/:which", tells.route(req => heldAsTells(req.param("which") ?? ""), format: format))
+    for path in ["owed", "noted", "closed", "moved", "plainly", "worded"] {
+      for how in ["own", "held"] {
+        let fromHttp = typed.app.handle(http.request("GET", "/${how}/${path}"))
+        let fromTells = copied.handle(http.request("GET", "/${how}/${path}"))
+        if fromHttp.status != fromTells.status || fromHttp.headers.value != fromTells.headers.value || fromHttp.body != fromTells.body { print("differs: ${debug(format)} /${how}/${path}\n  ${show(fromHttp)}\n  ${show(fromTells)}") }
+        compared += 1
+      }
+    }
+  }
+  print("compared ${compared}") // expect: compared 48
+  // What they both sent, for one of each kind of format.
+  let snakeCase = json.format(casing: .SnakeCase, unionTag: "kind", decimalForm: .Number, noneForm: .LeftOut)
+  let told = http.app().get("/:which", tells.route(req => heldAsTells(req.param("which") ?? ""), format: Some(snakeCase)))
+  print(show(told.handle(http.request("GET", "/owed")))) // expect: 429 | Content-Type: application/problem+json | Retry-After: 30 | {"type":"about:blank","title":"Too Many Requests","status":429,"code":"owed","retry_after":30,"owed_amount":12.50}
+  print(show(told.handle(http.request("GET", "/closed")))) // expect: 503 | Content-Type: application/problem+json | {"type":"about:blank","title":"Service Unavailable","status":503,"code":"shut","kind":"Closed","until_time":"09:00"}
+  print(show(told.handle(http.request("GET", "/plainly")))) // expect: 409 | Content-Type: application/problem+json | {"type":"about:blank","title":"Conflict","status":409,"code":"plainly"}
+  print(show(told.handle(http.request("GET", "/worded")))) // expect: 400 | Content-Type: application/problem+json | {"type":"about:blank","title":"Bad Request","status":400,"code":"worded"}
 
   let document = openapi.document(api, title: "Faults", version: "1").replace(" ", "").replace("\n", "")
   // A document asks what `http` asks, whether the type says `http.HttpError`, and reads each one's literal `status` and `code` from it.

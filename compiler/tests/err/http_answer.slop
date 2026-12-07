@@ -1,10 +1,15 @@
-// `http.Answer` is for a type that says what it's sent as, and its `headers` are pairs, as an `HttpError`'s are, so a line of text can't be put among a
-// response's headers.
+// `http.Answer` asks nothing of what a type is sent as: the route does, as it does of any answer, so what can't be encoded is said where it's
+// answered with. Its `headers` are pairs, as an `HttpError`'s are, so a line of text can't be put among a response's headers.
 import std/http
 
-type Moved: http.Answer = { to: string } // error: `Moved` conforms to `http.Answer`, but doesn't say it's `Marshal`, which `Answer` is for, as in `type Moved: Marshal, ...`
+// Sent as its fields, which the route asks of it.
+type Moved: http.Answer = { to: string }
 fn Moved.status(self): http.Status { return .SeeOther }
 fn Moved.headers(self): List<(string, string)> { return [("Location", self.to)] }
+
+type Hooked: http.Answer = { to: string, then: fn(): int }
+fn Hooked.status(self): http.Status { return .SeeOther }
+fn Hooked.headers(self): List<(string, string)> { return [("Location", self.to)] }
 
 type Lines: Marshal, http.Answer = { to: string } // error: `Lines` conforms to `http.Answer`, but its `headers` returns `string` where the interface says `List<(string, string)>`
 fn Lines.status(self): http.Status { return .SeeOther }
@@ -12,4 +17,5 @@ fn Lines.headers(self): string { return "Location: ${self.to}\r\n" }
 
 fn main() {
   let _ = http.api().post("/moved", _ => Ok(Moved { to: "/x" })).post("/lines", _ => Ok(Lines { to: "/x" }))
+  let _ = http.api().post("/hooked", _ => Ok(Hooked { to: "/x", then: () => 1 })) // error: post<R = Hooked>: `then` is a function, so `Hooked` can't be encoded
 }
