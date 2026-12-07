@@ -243,23 +243,59 @@ c_spelling_names :: proc(spelling: string) -> []string {
 // the prelude and a standard library reach the runtime through a block of the runtime's own header, as a program can.
 refuse_taken_c_names :: proc(ast: ^File_AST) {
 	if c.pkg == nil || c.file == nil do return
-	refuse :: proc(name, header: string, pos: Pos, end: int) {
-		if message, help := extern_c_name_refused(name, header); message != "" do report(c.file, pos, end, message, help)
+	for n in extern_c_names(ast) {
+		if message, help := extern_c_name_refused(n.name, n.header); message != "" do report(c.file, n.pos, n.end, message, help)
 	}
+}
+
+// A C name an `extern` block gives, with the header the block names.
+Extern_C_Name :: struct {
+	name, header: string,
+	pos:          Pos,
+	end:          int,
+}
+
+// Each C name a file's `extern` blocks give: a function's or a constant's, what one frees, and what a type is called in C or `drops` with.
+extern_c_names :: proc(ast: ^File_AST) -> []Extern_C_Name {
+	out := make([dynamic]Extern_C_Name, context.temp_allocator)
 	declared := make(map[string]bool, context.temp_allocator)
 	for d in ast.fns {
 		if !d.is_extern || d.drops_only do continue
 		declared[d.name] = true
 		// A constant is a function nobody can name, `$const_NAME`, whose name in C is the constant's.
-		refuse(d.c_name != "" ? d.c_name : d.name, d.c_header, d.pos, d.end)
+		append(&out, Extern_C_Name{d.c_name != "" ? d.c_name : d.name, d.c_header, d.pos, d.end})
 		if d.c_sig == nil do continue
-		if d.c_sig.frees.text != "" do refuse(d.c_sig.frees.text, d.c_header, d.c_sig.frees.pos, d.c_sig.frees.end)
-		for x in d.c_sig.params do if x.frees.text != "" do refuse(x.frees.text, d.c_header, x.frees.pos, x.frees.end)
+		if d.c_sig.frees.text != "" do append(&out, Extern_C_Name{d.c_sig.frees.text, d.c_header, d.c_sig.frees.pos, d.c_sig.frees.end})
+		for x in d.c_sig.params do if x.frees.text != "" do append(&out, Extern_C_Name{x.frees.text, d.c_header, x.frees.pos, x.frees.end})
 	}
 	for d in ast.types {
-		if d.c_spelling != "" do for name in c_spelling_names(d.c_spelling) do refuse(name, d.c_header, d.pos, d.end)
-		if d.c_number != "" do for name in c_spelling_names(d.c_number) do refuse(name, d.c_header, d.pos, d.end)
-		if d.c_struct != nil do for name in c_spelling_names(d.c_struct.c_name) do refuse(name, d.c_header, d.pos, d.end)
-		if d.drops.text != "" && !(d.drops.text in declared) do refuse(d.drops.text, d.c_header, d.drops.pos, d.drops.end)
+		if d.c_spelling != "" do for name in c_spelling_names(d.c_spelling) do append(&out, Extern_C_Name{name, d.c_header, d.pos, d.end})
+		if d.c_number != "" do for name in c_spelling_names(d.c_number) do append(&out, Extern_C_Name{name, d.c_header, d.pos, d.end})
+		if d.c_struct != nil do for name in c_spelling_names(d.c_struct.c_name) do append(&out, Extern_C_Name{name, d.c_header, d.pos, d.end})
+		if d.drops.text != "" && !(d.drops.text in declared) do append(&out, Extern_C_Name{d.drops.text, d.c_header, d.drops.pos, d.drops.end})
+	}
+	return out[:]
+}
+
+// What the headers of the standard libraries a program imports declare, which its C includes as it does the runtime's: one of those names in
+// a block of another header is refused in every package, as the runtime's are, once every package is checked and it's known which are
+// imported. A block of the library's own header, as `extern "http.h" checked { ... }`, binds to what it declares.
+refuse_library_c_names :: proc() {
+	declares := make(map[string]string, context.temp_allocator) // name: the header that has it
+	for loaded in c.libraries {
+		if loaded.lib.h == "" do continue
+		header := strings.concatenate({loaded.lib.c_name, ".h"}, context.temp_allocator)
+		names := make(map[string]bool, context.temp_allocator)
+		declared_in_c(loaded.lib.h, &names)
+		for name in names do if name not_in declares && name not_in runtime_c_names() do declares[name] = header
+	}
+	if len(declares) == 0 do return
+	for pkg in c.packages {
+		if pkg.ast == nil || pkg.file == nil do continue
+		for n in extern_c_names(pkg.ast) {
+			header, taken := declares[n.name]
+			if !taken || header == n.header do continue
+			report(pkg.file, n.pos, n.end, fmt.tprintf("`%s` is declared by `%s`, which a library this program imports has its C include, so another can't be declared here", n.name, header), fmt.tprintf("To call the library's own, declare it in a block of its header: `extern \"%s\" checked {{ ... }}`. Give it another name in a header of your own, as a C function that calls it or a `typedef`, and declare that one here.", header))
+		}
 	}
 }

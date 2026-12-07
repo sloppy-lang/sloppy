@@ -1,0 +1,18 @@
+// A standard library's header is in the C of every program that imports the library, so an `extern` in that program can't declare what the
+// header does, in a block of another header: clang would find two. A block of the library's own header binds to what it declares, and a
+// name of a library the program doesn't import is free.
+import std/http
+
+extern "mine.h" {
+  fn sl_http_header_ok(x: int): int // error `sl_http_header_ok`: `sl_http_header_ok` is declared by `http.h`, which a library this program imports has its C include, so another can't be declared here
+  fn sl_crypto_equal(x: int): int
+}
+
+extern "http.h" checked {
+  fn sl_http_query_param(query: string, name: string): string?
+}
+
+fn main() {
+  print(http.text("x").header("A", "b").body)
+  print("${sl_http_header_ok(1)} ${sl_crypto_equal(1)} ${sl_http_query_param("a=1", "a") ?? ""}")
+}

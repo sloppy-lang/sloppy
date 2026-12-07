@@ -364,6 +364,7 @@ check_program :: proc(file: ^Source_File) {
 	c.root = new_root_package(file)
 	scan_for_sql(file)
 	check_package(c.root)
+	refuse_library_c_names()
 	check_linked_defines()
 }
 
