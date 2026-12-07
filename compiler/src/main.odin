@@ -974,17 +974,11 @@ compile :: proc(path, c_source: string, options: Options) -> string {
 		for arg in link_libs do if strings.has_prefix(arg, "-I") || strings.has_prefix(arg, "-D") do append(&flags, arg)
 		for &arg in link_args do if one, is_c := linked_c[arg]; is_c do arg = compile_linked(cc_info, arg, one, source_dir, program_dir, flags[:])
 	}
-	// C that a program brings can ask `sl_cancelled`. Where nothing could be cancelled, which is a program with no `blocking` C function or without tasks,
-	// it's told false, by a weak one that tasks.c's replaces: see SL_BLOCKING_C there. A program with no C of its own has neither.
-	own_c := c.user_ast != nil && (len(c.user_ast.includes) > 0 || len(c.user_ast.links) > 0)
-	for pkg in c.packages do own_c ||= pkg.lib == nil && pkg.ast != nil && (len(pkg.ast.includes) > 0 || len(pkg.ast.links) > 0)
-	if own_c {
-		source := fmt.aprintf("%s/sl_cancelled_false.c", cache)
-		write_once(source, "#include <stdbool.h>\n__attribute__((weak)) bool sl_cancelled(void) { return false; }\n")
-		object := fmt.aprintf("%s/sl_cancelled_false.o", cache)
-		compile_once(cc_info, source, object, {})
-		append(&link_args, object)
-	}
+	// C can ask `sl_cancelled`. When C the program is built from does, the build has tasks.c's, which answers it (see SL_BLOCKING_C there), and a weak one
+	// that says false, for a program without tasks. When none does, it has neither, and pays nothing.
+	split_stem := fmt.aprintf("%s/%s%s", program_dir, name, thin ? "-thin" : "")
+	asks := asks_cancelled(c_source, cache, source_dir, program_dir, split_stem)
+	if asks do append(&link_args, cancelled_false(cc_info, cache))
 	// lld links a debug build in half the time GNU ld takes, so it's used when it's there. A release build keeps the system's linker, unless it's ThinLTO.
 	lld := thin
 	when ODIN_OS == .Linux {
@@ -1021,11 +1015,11 @@ compile :: proc(path, c_source: string, options: Options) -> string {
 		}
 	}
 
-	// What tells `blocking` C that its task is cancelled is only in a program that calls one, so the rest have none of it.
+	tasks_at, tasks_end := len(link_args), len(link_args)
 	if program_uses_tasks() {
-		blocking_c := strings.contains(c_source, "sl_blocking_extern(")
-		if blocking_c do write_once(fmt.aprintf("%s/tasks.h", cache), TASKS_LIB.h)
-		append(&link_args, ..build_library(Loaded_Library{lib = blocking_c ? &TASKS_BLOCKING_LIB : &TASKS_LIB}, cc_info))
+		if asks do write_once(fmt.aprintf("%s/tasks.h", cache), TASKS_LIB.h)
+		append(&link_args, ..build_library(Loaded_Library{lib = asks ? &TASKS_BLOCKING_LIB : &TASKS_LIB}, cc_info))
+		tasks_end = len(link_args)
 	}
 	if program_uses_unicode() do append(&link_args, ..build_library(Loaded_Library{lib = &UNICODE_LIB}, cc_info))
 	if c.sqlite_decimal do append(&link_args, sqlite_decimal_object(cc_info))
@@ -1088,8 +1082,22 @@ compile :: proc(path, c_source: string, options: Options) -> string {
 	if program_uses_tasks() && !wasm do append(&command, "-fstack-clash-protection")
 	if lld && !thin do append(&command, "-fuse-ld=lld")
 	objects: []string
-	if files > 1 do objects = compile_parts(command[:], link_args[:], c_source, fmt.aprintf("%s/%s%s", program_dir, name, thin ? "-thin" : ""), files, options.sanitize, thin)
+	if files > 1 do objects = compile_parts(command[:], link_args[:], c_source, split_stem, files, options.sanitize, thin)
 	else do compile_queued(nil)
+	// C compiled for the first time can have read a header that asks, which only its list of what it read says. Then what answers is built now.
+	if !asks && asks_cancelled_after(cache, split_stem) {
+		object := cancelled_false(cc_info, cache)
+		if tasks_end > tasks_at {
+			write_once(fmt.aprintf("%s/tasks.h", cache), TASKS_LIB.h)
+			told := build_library(Loaded_Library{lib = &TASKS_BLOCKING_LIB}, cc_info)
+			rest := slice.clone(link_args[tasks_end:], context.temp_allocator)
+			resize(&link_args, tasks_at)
+			append(&link_args, ..told)
+			append(&link_args, ..rest)
+		}
+		append(&link_args, object)
+		compile_queued(nil)
+	}
 	append(&command, ..(files > 1 ? objects : []string{generated}))
 	if !options.release || thin do append(&command, runtime_obj)
 	// Functions whose machine code came out the same are kept once, when nothing takes the address of any of them. Most are one generic function made
@@ -1215,6 +1223,52 @@ Linked_C :: struct {
 	defines: []string,
 }
 
+// Whether C the program is built from asks `sl_cancelled`: its `extern` headers and what they include, and its linked C and what that read, as the last
+// build's lists of what each file read have it, and each library's C, std's as any other's. The runtime's own headers, which declare it, are in the cache
+// and don't count. A library that's linked as it was built, a `.a` or one pkg-config names, isn't read: its call has nothing to link to, unless something
+// else asks, and then it's told the same.
+@(private = "file")
+asks_cancelled :: proc(c_source, cache, source_dir, program_dir, split_stem: string) -> bool {
+	if linked_asks do return true
+	for lib in c.libraries {
+		if !program_reaches_library(lib.lib) do continue
+		for text in ([]string{lib.lib.c, lib.lib.h, lib.lib.sqlite_c, lib.lib.postgres_c}) do if strings.contains(text, "sl_cancelled") do return true
+	}
+	dirs := make([dynamic]string, context.temp_allocator)
+	append(&dirs, root_package_dir(), cache, source_dir)
+	for pkg in c.packages do if pkg.lib == nil && pkg.dir != "" do append(&dirs, pkg.dir)
+	seen := make(map[string]bool, context.temp_allocator)
+	reached := make([dynamic]C_Include, context.temp_allocator)
+	c_includes(fmt.tprintf("%s/part.c", program_dir), c_source[:c_layout.includes_end], dirs[:], &seen, &reached)
+	paths := make([dynamic]string, context.temp_allocator)
+	for file in reached do if file.found do append(&paths, file.path)
+	append(&paths, ..deps_list_read(fmt.tprintf("%s.deps", split_stem)))
+	return mentions_in_files(paths[:], cache, "sl_cancelled")
+}
+
+// The same, from what the files compiled now read.
+@(private = "file")
+asks_cancelled_after :: proc(cache, split_stem: string) -> bool {
+	paths := make([dynamic]string, context.temp_allocator)
+	append(&paths, ..deps_list_read(fmt.tprintf("%s.deps", split_stem)))
+	for d in linked_kept do append(&paths, ..deps_list_read(d.list))
+	return mentions_in_files(paths[:], cache, "sl_cancelled")
+}
+
+// A `sl_cancelled` that says false, which tasks.c's replaces where it's linked.
+@(private = "file")
+cancelled_false :: proc(cc: C_Compiler, cache: string) -> string {
+	source := fmt.aprintf("%s/sl_cancelled_false.c", cache)
+	write_once(source, "#include <stdbool.h>\n__attribute__((weak)) bool sl_cancelled(void) { return false; }\n")
+	object := fmt.aprintf("%s/sl_cancelled_false.o", cache)
+	compile_once(cc, source, object, {})
+	return object
+}
+
+// Whether a linked C file, or what it reaches, asks `sl_cancelled`, for `asks_cancelled`.
+@(private = "file")
+linked_asks: bool
+
 // How many of the C files `link` names were compiled, and how many there were, for `--time`.
 @(private = "file")
 linked_compiled, linked_total: int
@@ -1257,6 +1311,10 @@ compile_linked :: proc(cc: C_Compiler, source: string, one: Linked_C, source_dir
 		reached := make([dynamic]C_Include, context.temp_allocator)
 		c_includes(source, string(text), dirs[:], &seen, &reached)
 		for file in reached do sbprintf(&seed, "%s\x00%s\x00", file.path, file.found ? file_state(file.path) : "missing")
+		paths := make([dynamic]string, context.temp_allocator)
+		append(&paths, source)
+		for file in reached do if file.found do append(&paths, file.path)
+		linked_asks ||= mentions_in_files(paths[:], cc.cache, "sl_cancelled")
 	}
 	name := fmt.aprintf("%s/linked-%s-%016x", program_dir, filepath.stem(source), xxhash.XXH3_64(transmute([]u8)strings.to_string(settings)))
 	d := new(C_Deps_Compile)
@@ -1274,6 +1332,7 @@ compile_linked :: proc(cc: C_Compiler, source: string, one: Linked_C, source_dir
 	append(&linked_kept, d)
 	os.remove(d.private)
 	if paths := deps_list_read(d.list); len(paths) > 0 {
+		linked_asks ||= mentions_in_files(paths, cc.cache, "sl_cancelled")
 		kept := fmt.aprintf("%s%016x.o", d.stem, xxhash.XXH3_64(transmute([]u8)strings.concatenate({d.seed, deps_states(paths)}, context.temp_allocator)))
 		if os.link(kept, d.private) == nil {
 			d.object = kept

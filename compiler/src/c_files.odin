@@ -822,3 +822,19 @@ finish_deps :: proc(d: ^C_Deps_Compile) {
 	d.object = fmt.aprintf("%s%016x.o", d.stem, xxhash.XXH3_64(transmute([]u8)strings.concatenate({d.seed, deps_states(paths)}, context.temp_allocator)))
 	_ = os.link(d.private, d.object)
 }
+
+// Whether any of these files, the program's or a package's, has `word` in its text, read once by this process. A file in the cache is the runtime's
+// or a library's, which `mentions_in_libraries` reads where it's built in, and a system header isn't read.
+mentions_in_files :: proc(paths: []string, cache, word: string) -> bool {
+	for path in paths {
+		if strings.has_prefix(path, cache) || !in_project(path) do continue
+		file, read := c_files_read[path]
+		if !read {
+			file = C_Include{path = strings.clone(path)}
+			if data, err := os.read_entire_file(file.path, context.allocator); err == nil do file.text, file.found = string(data), true
+			c_files_read[file.path] = file
+		}
+		if file.found && strings.contains(file.text, word) do return true
+	}
+	return false
+}

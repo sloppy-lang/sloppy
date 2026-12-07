@@ -28,6 +28,12 @@ explain_c_errors :: proc(said: string) -> string {
 	}
 	defined := duplicate_symbols(said)
 	if len(defined) > 0 do defined_in_extern_header(&out, defined[:])
+	// What answers `sl_cancelled` is only linked where C the build reads has its name: see `asks_cancelled`. lld says "undefined symbol: sl_cancelled",
+	// GNU ld "undefined reference to `sl_cancelled'", and macOS's ld lists "_sl_cancelled" under "Undefined symbols".
+	if strings.contains(said, "undefined symbol: sl_cancelled") || strings.contains(said, "undefined reference to `sl_cancelled'") || strings.contains(said, "undefined reference to ‘sl_cancelled’") || strings.contains(said, "Undefined symbols") && strings.contains(said, "\"_sl_cancelled\"") {
+		strings.write_string(&out, "sloppy: C calls `sl_cancelled`, and nothing of the C this build reads has its name, so nothing answers it.\n")
+		strings.write_string(&out, "  A library that's linked as it was built, a `.a` or one pkg-config names, isn't read. Declare `bool sl_cancelled(void);` in the header its `extern` block names.\n")
+	}
 	return strings.to_string(out)
 }
 

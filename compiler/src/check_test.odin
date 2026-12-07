@@ -3237,6 +3237,58 @@ c_told_its_task_is_cancelled_can_return_nothing :: proc(t: ^testing.T) {
 	_ = os.remove_all(cache)
 }
 
+// What answers `sl_cancelled` is only in a program whose C asks, through any header it reads, and std's C is read as any other: a `blocking fn` whose C
+// never asks, and `crypto.hashFile`, have nothing of it. C that asks only through `#include <...>` gets it too, though that's only known once it's
+// compiled. A program without tasks whose C asks is told false.
+@(test)
+sl_cancelled_is_only_in_a_program_whose_c_asks :: proc(t: ^testing.T) {
+	env, cache := fresh_cache("asks_cancelled")
+	cwd, _ := os.get_working_directory(context.allocator)
+	dir := fmt.aprintf("%s/%s/program", cwd, cache)
+	blocking :: proc(header: string) -> string {
+		return strings.concatenate({"link \"k.c\"\n\nextern \"", header, "\" {\n  blocking fn k_wait(): bool\n}\n\nfn main() {\n  scope s {\n    s.spawn(() => print(\"${k_wait()}\"))\n  }\n}\n"})
+	}
+	cases := [][4]string {
+		{"a blocking fn whose C never asks", blocking("k.h"), "#include \"k.h\"\nbool k_wait(void) { return false; }\n", "no"},
+		{"crypto.hashFile", "import std/crypto\n\nfn main() {\n  scope s {\n    s.spawn(() => print(\"${crypto.hashFile(crypto.Hash.Sha256, \"main.slop\").isOk()}\"))\n  }\n}\n", "", "no"},
+		{"C that asks", blocking("k.h"), "#include \"k.h\"\n#include \"sloppy.h\"\nbool k_wait(void) { return sl_cancelled(); }\n", "yes"},
+		{"C that asks through <...>", blocking("k.h"), "#include \"k.h\"\n#include <asks.h>\nbool k_wait(void) { return ASKS(); }\n", "yes"},
+		{"C that asks without tasks", "link \"k.c\"\n\nextern \"k.h\" {\n  fn k_wait(): bool\n}\n\nfn main() {\n  print(\"${k_wait()}\")\n}\n", "#include \"k.h\"\n#include \"sloppy.h\"\nbool k_wait(void) { return sl_cancelled(); }\n", "yes"},
+	}
+	for one in cases {
+		write_program(t, dir, {
+			{"main.slop", one[1]},
+			{"k.h", "#include <stdbool.h>\nbool k_wait(void);\n"},
+			{"k.c", one[2] != "" ? one[2] : "\n"},
+			{"asks.h", "bool sl_cancelled(void);\n#define ASKS() sl_cancelled()\n"},
+		})
+		code, output := sloppy_in_env(dir, env, "build", "-o", "out", "main.slop")
+		testing.expectf(t, code == 0, "%s: exit %d:\n%s", one[0], code, output)
+		data, _ := os.read_entire_file(fmt.tprintf("%s/out", dir), context.allocator)
+		has := strings.contains(string(data), "sl_cancelled")
+		testing.expectf(t, has == (one[3] == "yes"), "%s: has sl_cancelled: %v", one[0], has)
+		state, stdout, _, _ := exec_through_signals(os.Process_Desc{command = {fmt.tprintf("%s/out", dir)}, working_dir = dir})
+		testing.expectf(t, state.exit_code == 0 && string(stdout) == (one[0] == "crypto.hashFile" ? "true\n" : "false\n"), "%s: ran: exit %d: %q", one[0], state.exit_code, string(stdout))
+	}
+	_ = os.remove_all(cache)
+}
+
+// C that calls `sl_cancelled` where nothing the build reads has the name, as a library linked as it was built would, has nothing to link to, and the
+// error says why and what to do.
+@(test)
+a_call_to_sl_cancelled_nothing_mentions_is_explained :: proc(t: ^testing.T) {
+	env, cache := fresh_cache("hidden_cancelled")
+	dir := fmt.aprintf("%s/program", cache)
+	write_program(t, dir, {
+		{"main.slop", "link \"k.c\"\n\nextern \"k.h\" {\n  fn k_wait(): bool\n}\n\nfn main() {\n  print(\"${k_wait()}\")\n}\n"},
+		{"k.h", "#include <stdbool.h>\nbool k_wait(void);\n"},
+		{"k.c", "#include \"k.h\"\n#define PASTE(a, b) a##b\nbool PASTE(sl_, cancelled)(void);\nbool k_wait(void) { return PASTE(sl_, cancelled)(); }\n"},
+	})
+	code, output := sloppy_in_env(dir, env, "build", "-o", "out", "main.slop")
+	testing.expectf(t, code == 1 && strings.has_prefix(output, "sloppy: C calls `sl_cancelled`, and nothing of the C this build reads has its name, so nothing answers it.\n"), "exit %d:\n%s", code, output)
+	_ = os.remove_all(cache)
+}
+
 // A small program cut into more files than it has things to put in them, so some are empty and so the same, builds and runs, and as ThinLTO in
 // a release build, which refuses to be given one file twice.
 @(test)
