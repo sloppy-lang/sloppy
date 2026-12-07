@@ -1,0 +1,22 @@
+// An `extern` can't give a name the C Sloppy writes gives one of its own, as a local, a parameter, a function or a type. C's names that only
+// look like them are fine.
+extern "math.h" {
+  fn t1(x: int): int // error: `t1` is a name the C Sloppy writes gives one of its own, so C's `t1` can't be reached from here
+  fn a0(): int // error: `a0` is a name the C Sloppy writes gives one of its own
+  fn out(): int // error: `out` is a name the C Sloppy writes gives one of its own
+  fn main(): int // error: `main` is a name the C Sloppy writes gives one of its own
+  fn fn_12_f_main(): int // error: `fn_12_f_main` is a name the C Sloppy writes gives one of its own
+  fn lambda_fn_12_f_main_3(): int // error: `lambda_fn_12_f_main_3` is a name the C Sloppy writes gives one of its own
+  fn show_2489528(): int // error: `show_2489528` is a name the C Sloppy writes gives one of its own
+  const T43429152: int // error: `T43429152` is a name the C Sloppy writes gives one of its own
+  type Box12 = struct { x: int } // error: `Box12` is a name the C Sloppy writes gives one of its own
+  type Size = int "it3" // error: `it3` is a name the C Sloppy writes gives one of its own
+  fn y1(x: float): float
+  fn j0(x: float): float
+  fn atan2(y: float, x: float): float
+  fn log10(x: float): float
+  const E2BIG: int
+  fn test_case(): int
+  fn Tj_init(): int
+  fn fnord(): int
+}

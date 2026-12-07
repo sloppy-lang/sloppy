@@ -1,0 +1,58 @@
+package sloppy
+
+import "core:strings"
+import "core:testing"
+
+// Each prefix codegen.odin numbers a name of its own with is one an `extern` is refused: a local's, from `local_name("t")`, and the rest's,
+// from a format such as `"show_%d"`. So a new one can't be added and forgotten here.
+@(test)
+c_names_follow_the_generator :: proc(t: ^testing.T) {
+	text := #load("codegen.odin", string)
+	listed :: proc(prefix: string) -> bool {
+		for each in GENERATED_NUMBERED do if each == prefix do return true
+		for each in GENERATED_GLOBALS do if each == prefix do return true
+		return false
+	}
+	found := 0
+	for at := 0; at < len(text); {
+		i := strings.index(text[at:], "local_name(\"")
+		if i < 0 do break
+		at += i + len("local_name(\"")
+		end := strings.index_byte(text[at:], '"')
+		prefix := text[at:at + end]
+		testing.expectf(t, listed(prefix), "codegen.odin names a local `%s` and a number, which GENERATED_NUMBERED doesn't list", prefix)
+		found += 1
+	}
+	for at := 0; at < len(text); {
+		i := strings.index(text[at:], "%d")
+		if i < 0 do break
+		from := at + i
+		at = from + 2
+		start := from
+		for start > 0 && (text[start - 1] == '_' || (text[start - 1] >= 'a' && text[start - 1] <= 'z') || (text[start - 1] >= 'A' && text[start - 1] <= 'Z')) do start -= 1
+		if start == from || start == 0 || text[start - 1] != '"' do continue
+		prefix := text[start:from]
+		testing.expectf(t, listed(prefix), "codegen.odin writes `%s` and a number as a name, which neither GENERATED_NUMBERED nor GENERATED_GLOBALS lists", prefix)
+		found += 1
+	}
+	testing.expectf(t, found > 30, "the generator's names should be found, and %d were", found)
+}
+
+@(test)
+generated_c_names_are_told_from_c_libraries :: proc(t: ^testing.T) {
+	for name in ([]string{"t1", "a0", "it12", "sl_a3", "out", "main", "env", "self", "T43429152", "D7", "Box12", "fn_12_f_main", "lambda_fn_12_f_main_3", "show_2489528", "cmp_v8", "table_find_4", "Env_fn_9_f_x"}) {
+		testing.expectf(t, is_generated_c_name(name), "`%s` is a name the generator gives", name)
+	}
+	// libm's Bessel functions, `y0` and `y1`, are why no local is `y` and a number.
+	for name in ([]string{"y0", "y1", "j0", "log10", "atan2", "sha256", "E2BIG", "Tj_init", "Tj", "test_case", "fnord", "outside", "t", "a", "showing", "T1x", "sqrt"}) {
+		testing.expectf(t, !is_generated_c_name(name), "`%s` isn't a name the generator gives", name)
+	}
+}
+
+// What `sloppy loops` says a loop calls is the name as written, from its C.
+@(test)
+c_field_names_read_back :: proc(t: ^testing.T) {
+	for pair in ([][2]string{{"_c3_a9", "é"}, {"_uc3_ua9", "_c3_a9"}, {"__marshal", "$marshal"}, {"_u_umarshal", "__marshal"}, {"a_ub", "a_b"}, {"plain", "plain"}}) {
+		testing.expectf(t, c_field_name(pair[0]) == pair[1], "`%s` is `%s`, not `%s`", pair[0], pair[1], c_field_name(pair[0]))
+	}
+}

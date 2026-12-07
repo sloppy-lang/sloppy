@@ -1,0 +1,44 @@
+// Each name is its own in C: a name past ASCII and one that spells its bytes, a program's `__x` and `x`, and C's `y1`, called where bytes
+// are lent to C.
+extern "math.h" {
+  fn y1(x: float): float
+  fn j0(x: float): float
+}
+
+extern "support/c_names.h" {
+  fn c_names_count(b: Bytes): int
+}
+
+type Odd = { é: int, _c3_a9: int, a_: int, a__b: int, __x: int, x: int, _u: int, u: int }
+
+type Spelled = | é(int) | _c3_a9(string) | __Odd { é: int, _c3_a9: int } | Odd
+
+fn é(): int { return 1 }
+fn _c3_a9(): int { return 2 }
+
+fn named(s: Spelled): string {
+  return match s {
+    .é(n) => "é ${n}",
+    ._c3_a9(t) => "_c3_a9 ${t}",
+    .__Odd { é, _c3_a9 } => "__Odd ${é} ${_c3_a9}",
+    .Odd => "Odd",
+  }
+}
+
+fn lent(text: string): float {
+  let n = c_names_count(text.toBytes())
+  return y1(1.0) + j0(1.0) + float(n)
+}
+
+fn main() {
+  let o = Odd { é: 1, _c3_a9: 2, a_: 3, a__b: 4, __x: 5, x: 6, _u: 7, u: 8 }
+  print(debug(o)) // expect: Odd { é: 1, _c3_a9: 2, a_: 3, a__b: 4, __x: 5, x: 6, _u: 7, u: 8 }
+  print("${o.é + o._c3_a9} ${o.__x} ${o.x} ${o._u} ${o.u}") // expect: 3 5 6 7 8
+  for s in [Spelled.é(1), ._c3_a9("two"), .__Odd { é: 3, _c3_a9: 4 }, .Odd] { print(named(s)) }
+  // expect: é 1
+  // expect: _c3_a9 two
+  // expect: __Odd 3 4
+  // expect: Odd
+  print("${é()} ${_c3_a9()}") // expect: 1 2
+  print("${lent("abc") > 2.0}") // expect: true
+}

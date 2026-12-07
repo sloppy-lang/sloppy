@@ -824,13 +824,42 @@ calls_in :: proc(text: string) -> C_Calls {
 		case strings.has_prefix(word, "fn_"):
 			at := strings.index(word, "_f_")
 			if at < 0 do continue
-			name := strings.trim_suffix(word[at + 3:], "_lent")
+			name := c_field_name(strings.trim_suffix(word[at + 3:], "_lent"))
 			if !slice.contains(out.fns[:], name) do append(&out.fns, name)
 		case strings.has_prefix(word, "sl_") && word != "sl_where":
 			if !slice.contains(out.runtime[:], word) do append(&out.runtime, word)
 		}
 	}
 	return out
+}
+
+// The name `c_field` in codegen.odin wrote, without its `f_`: `__` is `$`, `_u` is `_`, and `_` and two hex digits a byte.
+c_field_name :: proc(written: string) -> string {
+	b := strings.builder_make(context.temp_allocator)
+	for i := 0; i < len(written); i += 1 {
+		if written[i] != '_' || i + 1 >= len(written) {
+			strings.write_byte(&b, written[i])
+			continue
+		}
+		switch next := written[i + 1]; {
+		case next == '_':
+			strings.write_byte(&b, '$')
+			i += 1
+		case next == 'u':
+			strings.write_byte(&b, '_')
+			i += 1
+		case i + 2 < len(written):
+			if byte, ok := strconv.parse_uint(written[i + 1:i + 3], 16); ok {
+				strings.write_byte(&b, u8(byte))
+				i += 2
+			} else {
+				strings.write_byte(&b, '_')
+			}
+		case:
+			strings.write_byte(&b, '_')
+		}
+	}
+	return strings.to_string(b)
 }
 
 // Whether the checked `/`, `%` or shift whose arguments start here is by a number written out, other than 0 and -1, which clang folds away: as

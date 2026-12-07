@@ -434,6 +434,7 @@ check_package :: proc(pkg: ^Package) {
 	}
 	check_field_defaults(ast)
 	check_drops(ast)
+	refuse_taken_c_names(ast)
 	check_public_signatures(ast)
 	// In written order, since a map's order changes from run to run, and this can be what first works out a function's return type,
 	// which numbers the names in the C.

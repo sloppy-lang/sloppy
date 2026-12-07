@@ -3862,17 +3862,17 @@ pub fn unused(n: int): int { return previous(n) + 9 }
 	testing.expectf(t, errors == "", "with both of them:\n%s", errors)
 	last := c_of_function(text, "_f_twice")
 	testing.expectf(t, strings.contains(last, "1000LL") && strings.contains(last, "__previous"), "the last says what it adds, and calls the one before it:\n%s", last)
-	// Each replaced function is renamed `__previousN_twice`, where N is the position of the one that replaced it among all the library's functions.
-	first_with := c_of_function(text, "_f___previous8_twice")
-	testing.expectf(t, strings.contains(first_with, "100LL") && strings.contains(first_with, "__previous6_twice") && !strings.contains(first_with, "1000LL"), "the one before it calls the one before that:\n%s", first_with)
-	original := c_of_function(text, "_f___previous6_twice")
+	// Each replaced function is renamed `$previousN_twice`, which C has as `__previousN_utwice`, where N is the position of the one that replaced it among all the library's functions.
+	first_with := c_of_function(text, "_f___previous8_utwice")
+	testing.expectf(t, strings.contains(first_with, "100LL") && strings.contains(first_with, "__previous6_utwice") && !strings.contains(first_with, "1000LL"), "the one before it calls the one before that:\n%s", first_with)
+	original := c_of_function(text, "_f___previous6_utwice")
 	testing.expectf(t, strings.contains(original, "2LL") && strings.count(original, "__previous") == 1, "and the one it all comes down to is what the library says:\n%s", original)
 	// One that doesn't ask for what it replaced just replaces it, and `previous` after that is that one, and not what it replaced.
-	replaced := c_of_function(text, "_f___previous12_unused")
-	testing.expectf(t, strings.contains(replaced, "5LL") && strings.count(replaced, "__previous") == 1 && !strings.contains(text, "previous7_unused"), "a function that doesn't say `previous` just replaces what it says again:\n%s", replaced)
+	replaced := c_of_function(text, "_f___previous12_uunused")
+	testing.expectf(t, strings.contains(replaced, "5LL") && strings.count(replaced, "__previous") == 1 && !strings.contains(text, "previous7_uunused"), "a function that doesn't say `previous` just replaces what it says again:\n%s", replaced)
 	// An `extern` is still what C calls it.
-	testing.expectf(t, strings.contains(c_of_function(text, "_f_labs"), "labs(") && !strings.contains(text, "__previous11_labs("), "an `extern` under another name still has to call C's:\n%s", c_of_function(text, "_f_labs"))
-	testing.expectf(t, strings.contains(c_of_function(text, "_f_get_lent"), "__previous9_get"), "a method's `previous` has the same `self`:\n%s", c_of_function(text, "_f_get_lent"))
+	testing.expectf(t, strings.contains(c_of_function(text, "_f_labs"), "labs(") && !strings.contains(text, "__previous11_ulabs("), "an `extern` under another name still has to call C's:\n%s", c_of_function(text, "_f_labs"))
+	testing.expectf(t, strings.contains(c_of_function(text, "_f_get_lent"), "__previous9_uget"), "a method's `previous` has the same `self`:\n%s", c_of_function(text, "_f_get_lent"))
 
 	text, errors = compiled(t, dir, "one.slop", strings.concatenate({"import std/base\nimport std/two\n", USES}))
 	testing.expectf(t, errors == "", "with the second alone:\n%s", errors)

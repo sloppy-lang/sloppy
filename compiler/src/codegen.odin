@@ -706,6 +706,9 @@ is_list :: proc(info: ^Named_Info) -> bool {return info.is_prelude && (info.name
 @(private = "file")
 is_table :: proc(info: ^Named_Info) -> bool {return info.is_prelude && (info.name == "Map" || info.name == "MutMap" || info.name == "Set" || info.name == "MutSet")}
 
+// A name as C can have it, after `f_`. Each `_` written starts an escape, so no two names are written alike: `$` is `__`, as in the
+// compiler's `$marshal`, a `_` of the name's own is `_u`, and a byte past ASCII is `_` and two hex digits, as `é` is `_c3_a9`. So a
+// program's `__x` is `f__u_ux`, never the compiler's `$x`, and its `_c3_a9` is never `é`. `u` isn't a hex digit.
 @(private = "file")
 c_field :: proc(name: string) -> string {
 	b := strings.builder_make(context.temp_allocator)
@@ -713,7 +716,9 @@ c_field :: proc(name: string) -> string {
 	for i in 0 ..< len(name) {
 		ch := name[i]
 		if ch == '$' {
-			strings.write_string(&b, "__") // the compiler's own, as `__marshal`, which never sits beside a program's `__marshal` in one record
+			strings.write_string(&b, "__")
+		} else if ch == '_' {
+			strings.write_string(&b, "_u")
 		} else if ch < 0x80 {
 			strings.write_byte(&b, ch)
 		} else {
@@ -6931,7 +6936,7 @@ extern_lend :: proc(f: ^Fn_Info, type: ^Type, value: string, runtime: bool, nul_
 		append(arg_types, in_c.c_name)
 	case !runtime && is_c_bytes(type):
 		// The bytes and how many, lent for the call: see `SlBytes` in sloppy.h. A `Bytes?` that's `None` has no bytes.
-		lent := local_name("y")
+		lent := local_name("t") // not `y`, as C has `y0` and `y1`: see GENERATED_NUMBERED
 		if type.info == option_info {
 			w("SlBytes %s = {{NULL, 0}};", lent)
 			w("if (%s.tag == 0) %s = (SlBytes){{(const uint8_t *)%s.as.v_f_Some.p0->bytes, %s.as.v_f_Some.p0->len}};", value, lent, value, value)
