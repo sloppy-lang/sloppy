@@ -1,0 +1,41 @@
+// An `Answer` from a route that answers in XML: its status and headers are the answer's, as they are in JSON, around what its shape writes. A 204 and a 304
+// have no body and say no type, and a `Content-Type` among the headers is a panic, as the route says what it's sent as.
+import std/http { Response }
+import std/xml
+
+type Book = { title: string }
+
+// A book with whatever status and headers it's given.
+type Said: Marshal<Book>, http.Answer = { book: Book, as: http.Status, lines: List<(string, string)> }
+fn Said.marshal(self): Book { return self.book }
+fn Said.unmarshal(raw) { return Ok(Said { book: raw, as: .Ok, lines: [] }) }
+fn Said.status(self): http.Status { return self.as }
+fn Said.headers(self): List<(string, string)> { return self.lines }
+
+let book = xml.shape<Book>()
+let emma = Book { title: "Emma" }
+
+fn show(r: Response): string { return "${r.status.code} | ${r.headers.value.split("\r\n").filter(line => !line.isEmpty()).join(" | ")} | ${r.body.replace("\n", "")}" }
+
+fn main() {
+  let app = http.api()
+    .xml("GET", "/plain", _ => Ok(emma), answer: book)
+    .xml("GET", "/noted", _ => Ok(Said { book: emma, as: .PartialContent, lines: [("X-Total", "3"), ("Set-Cookie", "a=1"), ("Set-Cookie", "b=2")] }), answer: book)
+    .xml("GET", "/made", _ => Ok(http.created(emma).at("/books/1")), answer: book)
+    .xml("GET", "/none", _ => Ok(Said { book: emma, as: .NoContent, lines: [("Content-Location", "/books/1")] }), answer: book)
+    .xml("GET", "/kept", _ => Ok(Said { book: emma, as: .NotModified, lines: [("ETag", "\"v1\"")] }), answer: book)
+    .xml("GET", "/typed", _ => Ok(Said { book: emma, as: .Ok, lines: [("X-Kind", "csv"), ("content-TYPE", "text/csv")] }), answer: book)
+    .xml("GET", "/broken", _ => Ok(Said { book: emma, as: .Ok, lines: [("X-Note", "a\r\nSet-Cookie: x=1")] }), answer: book)
+    .xml("GET", "/either", _ => Ok(Said { book: emma, as: .NoContent, lines: [("X-Total", "3")] }), answer: book, json: true)
+    .app
+  print(show(app.handle(http.request("GET", "/plain")))) // expect: 200 | Content-Type: application/xml; charset=utf-8 | <?xml version="1.0" encoding="UTF-8"?><Book><title>Emma</title></Book>
+  print(show(app.handle(http.request("GET", "/noted")))) // expect: 206 | Content-Type: application/xml; charset=utf-8 | X-Total: 3 | Set-Cookie: a=1 | Set-Cookie: b=2 | <?xml version="1.0" encoding="UTF-8"?><Book><title>Emma</title></Book>
+  print(show(app.handle(http.request("GET", "/made")))) // expect: 201 | Content-Type: application/xml; charset=utf-8 | Location: /books/1 | <?xml version="1.0" encoding="UTF-8"?><Book><title>Emma</title></Book>
+  print("${show(app.handle(http.request("GET", "/none")))}|") // expect: 204 | Content-Location: /books/1 | |
+  print("${show(app.handle(http.request("GET", "/kept")))}|") // expect: 304 | ETag: "v1" | |
+  print(show(app.handle(http.request("GET", "/typed")))) // expect: 500 | Content-Type: application/problem+json | {"type":"about:blank","title":"Internal Server Error","status":500,"code":"internal"}
+  print("${app.handle(http.request("GET", "/broken")).status.code}") // expect: 500
+  // Answered in JSON, where the route does both, it's the same.
+  print("${show(app.handle(http.request("GET", "/either")))}|") // expect: 204 | X-Total: 3 | Vary: Accept | |
+  print("${show(app.handle(http.request("GET", "/either", headers: [http.Header { name: "Accept", value: "application/json" }])))}|") // expect: 204 | X-Total: 3 | Vary: Accept | |
+}
