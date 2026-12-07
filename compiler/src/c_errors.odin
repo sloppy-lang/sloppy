@@ -37,7 +37,7 @@ explain_c_errors :: proc(said: string) -> string {
 	if len(defined) > 0 do defined_in_extern_header(&out, defined[:], objects_named(said))
 	// What answers `sl_cancelled` is only linked where C the build reads has its name: see `asks_cancelled`. lld says "undefined symbol: sl_cancelled",
 	// GNU ld "undefined reference to `sl_cancelled'", and macOS's ld lists "_sl_cancelled" under "Undefined symbols".
-	if strings.contains(said, "undefined symbol: sl_cancelled") || strings.contains(said, "undefined reference to `sl_cancelled'") || strings.contains(said, "undefined reference to ‘sl_cancelled’") || strings.contains(said, "Undefined symbols") && strings.contains(said, "\"_sl_cancelled\"") {
+	if cancelled_undefined(said) {
 		strings.write_string(&out, "sloppy: C calls `sl_cancelled`, and nothing of the C this build reads has its name, so nothing answers it.\n")
 		strings.write_string(&out, "  A library that's linked as it was built, a `.a` or one pkg-config names, isn't read. Declare `bool sl_cancelled(void);` in the header its `extern` block names.\n")
 	}
@@ -52,6 +52,26 @@ in_programs_c :: proc(line: string) -> bool {
 	if c_program_dir == "" do return true
 	path := line[:colon]
 	return strings.has_prefix(path, c_program_dir) && strings.has_prefix(filepath.base(path), fmt.tprintf("%s-", c_program_name)) || filepath.base(path) == fmt.tprintf("%s.c", c_program_name)
+}
+
+// Whether a link failed as C of the build's own calls `sl_cancelled`, which nothing answers: what's undefined is only that, and one of the objects that
+// call it was compiled from C this build compiled, the program's or a linked file's, which is in its directory, or a file the C compiler made of the
+// program's C as it linked, which has the program's name.
+cancelled_asked_by_own :: proc(said: string) -> bool {
+	if !cancelled_undefined(said) do return false
+	for line in strings.split_lines(said, context.temp_allocator) {
+		if (strings.contains(line, "undefined symbol: ") || strings.contains(line, "undefined reference to ")) && !strings.contains(line, "sl_cancelled") do return false
+	}
+	for object in objects_named(said) {
+		if c_program_dir != "" && strings.has_prefix(object, c_program_dir) do return true
+		if c_program_name != "" && strings.has_prefix(filepath.base(object), fmt.tprintf("%s-", c_program_name)) && !strings.has_prefix(object, root_package_dir()) do return true
+	}
+	return false
+}
+
+@(private = "file")
+cancelled_undefined :: proc(said: string) -> bool {
+	return strings.contains(said, "undefined symbol: sl_cancelled") || strings.contains(said, "undefined reference to `sl_cancelled'") || strings.contains(said, "undefined reference to ‘sl_cancelled’") || strings.contains(said, "Undefined symbols") && strings.contains(said, "\"_sl_cancelled\"")
 }
 
 // The object files a linker's message names, each once: lld's `>>>` lines, GNU ld's before a function or a place, and macOS's list.

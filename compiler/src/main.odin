@@ -1091,18 +1091,12 @@ compile :: proc(path, c_source: string, options: Options) -> string {
 	else do compile_queued(nil)
 	// C compiled for the first time can have read a header that asks, which only its list of what it read says. Then what answers is built now.
 	if !asks && asks_cancelled_after(cache, split_stem) {
-		object := cancelled_false(cc_info, cache)
-		if tasks_end > tasks_at {
-			write_once(fmt.aprintf("%s/tasks.h", cache), TASKS_LIB.h)
-			told := build_library(Loaded_Library{lib = &TASKS_BLOCKING_LIB}, cc_info)
-			rest := slice.clone(link_args[tasks_end:], context.temp_allocator)
-			resize(&link_args, tasks_at)
-			append(&link_args, ..told)
-			append(&link_args, ..rest)
-		}
-		append(&link_args, object)
-		compile_queued(nil)
+		answer_cancelled(&link_args, tasks_at, tasks_end, cc_info, cache)
+		asks = true
 	}
+	// The program's C compiled as it's linked says what it read too, for the next build: see `asks_cancelled`.
+	one_deps := fmt.aprintf("%s.one.d", split_stem)
+	if files == 1 do append(&command, "-MD", "-MF", one_deps)
 	append(&command, ..(files > 1 ? objects : []string{generated}))
 	if !options.release || thin do append(&command, runtime_obj)
 	// Functions whose machine code came out the same are kept once, when nothing takes the address of any of them. Most are one generic function made
@@ -1110,15 +1104,32 @@ compile :: proc(path, c_source: string, options: Options) -> string {
 	// keeps every function, so a backtrace or a debugger names the right one. Only lld does it, so a release build too small to split, which links
 	// with the system's linker, keeps them too.
 	if thin && strip do append(&command, "-Wl,--icf=safe")
-	append(&command, ..link_args[:])
+	link_at := len(command)
 	unfinished := private_name(binary)
+	ending := make([dynamic]string, context.temp_allocator)
 	// `main`'s C stack is 64 KiB unless set (a native one is 8 MiB), and it overflows below address 0 silently.
-	if wasm do append(&command, "-lwasi-emulated-getpid", "-lsetjmp", "-Wl,-z,stack-size=8388608")
-	append(&command, "-lm")
-	if grouped do append(&command, "-Wl,--end-group")
-	append(&command, "-o", unfinished)
+	if wasm do append(&ending, "-lwasi-emulated-getpid", "-lsetjmp", "-Wl,-z,stack-size=8388608")
+	append(&ending, "-lm")
+	if grouped do append(&ending, "-Wl,--end-group")
+	append(&ending, "-o", unfinished)
+	append(&command, ..link_args[:])
+	append(&command, ..ending[:])
 	before_link := enter_phase(.Link)
-	linked_ok := exec_c(command[:])
+	// C of the build's own that asks in a way nothing could read before it was compiled, as by a name it pastes together, is only found by the link
+	// that fails for it. Then it's linked again, with what answers. A one-file build's list of what it read finds a header's next time.
+	asked := false
+	linked_ok := exec_c(command[:], asks ? nil : &asked)
+	if asked {
+		answer_cancelled(&link_args, tasks_at, tasks_end, cc_info, cache)
+		resize(&command, link_at)
+		append(&command, ..link_args[:])
+		append(&command, ..ending[:])
+		linked_ok = exec_c(command[:])
+	}
+	if files == 1 {
+		if paths := deps_of(one_deps, program_dir); paths != nil do deps_list_write(fmt.aprintf("%s.one.deps", split_stem), paths)
+		os.remove(one_deps)
+	}
 	enter_phase(before_link)
 	for object in objects do os.remove(object)
 	for object in linked_private do os.remove(object)
@@ -1129,13 +1140,18 @@ compile :: proc(path, c_source: string, options: Options) -> string {
 	return binary
 }
 
-// `exec`, for the C compiler's run that compiles what's left and links: a failure has what the compiler can say of it first.
+// `exec`, for the C compiler's run that compiles what's left and links: a failure has what the compiler can say of it first. With `asked`, a link that
+// fails only as C of the build's own calls `sl_cancelled` and nothing answers it says so there, and nothing else.
 @(private = "file")
-exec_c :: proc(command: []string) -> bool {
+exec_c :: proc(command: []string, asked: ^bool = nil) -> bool {
 	run := run_child(command, capture = true)
 	exit_if_told_to_stop()
 	if run.cant_start != "" {
 		fmt.eprintfln("sloppy: can't run %s: %s", command[0], run.cant_start)
+		return false
+	}
+	if run.code != 0 && asked != nil && cancelled_asked_by_own(string(run.stderr)) {
+		asked^ = true
 		return false
 	}
 	if run.code != 0 do report_c_failure(command[0], string(run.stderr))
@@ -1249,6 +1265,7 @@ asks_cancelled :: proc(c_source, cache, source_dir, program_dir, split_stem: str
 	paths := make([dynamic]string, context.temp_allocator)
 	for file in reached do if file.found do append(&paths, file.path)
 	append(&paths, ..deps_list_read(fmt.tprintf("%s.deps", split_stem)))
+	append(&paths, ..deps_list_read(fmt.tprintf("%s.one.deps", split_stem)))
 	return mentions_in_files(paths[:], cache, "sl_cancelled")
 }
 
@@ -1259,6 +1276,22 @@ asks_cancelled_after :: proc(cache, split_stem: string) -> bool {
 	append(&paths, ..deps_list_read(fmt.tprintf("%s.deps", split_stem)))
 	for d in linked_kept do append(&paths, ..deps_list_read(d.list))
 	return mentions_in_files(paths[:], cache, "sl_cancelled")
+}
+
+// What answers `sl_cancelled`, put into what's linked: tasks.c built with it in place of the one without, and the weak one for a program without tasks.
+@(private = "file")
+answer_cancelled :: proc(link_args: ^[dynamic]string, tasks_at, tasks_end: int, cc_info: C_Compiler, cache: string) {
+	object := cancelled_false(cc_info, cache)
+	if tasks_end > tasks_at {
+		write_once(fmt.aprintf("%s/tasks.h", cache), TASKS_LIB.h)
+		told := build_library(Loaded_Library{lib = &TASKS_BLOCKING_LIB}, cc_info)
+		rest := slice.clone(link_args[tasks_end:], context.temp_allocator)
+		resize(link_args, tasks_at)
+		append(link_args, ..told)
+		append(link_args, ..rest)
+	}
+	append(link_args, object)
+	compile_queued(nil)
 }
 
 // A `sl_cancelled` that says false, which tasks.c's replaces where it's linked.

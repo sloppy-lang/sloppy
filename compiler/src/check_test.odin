@@ -3280,6 +3280,7 @@ sl_cancelled_is_only_in_a_program_whose_c_asks :: proc(t: ^testing.T) {
 	}
 	cases := [][4]string {
 		{"a blocking fn whose C never asks", blocking("k.h"), "#include \"k.h\"\nbool k_wait(void) { return false; }\n", "no"},
+		{"a blocking fn whose C only says the name in a comment", blocking("k.h"), "#include \"k.h\"\n// It could ask sl_cancelled().\nbool k_wait(void) { return false; }\n", "no"},
 		{"crypto.hashFile", "import std/crypto\n\nfn main() {\n  scope s {\n    s.spawn(() => print(\"${crypto.hashFile(crypto.Hash.Sha256, \"main.slop\").isOk()}\"))\n  }\n}\n", "", "no"},
 		{"C that asks", blocking("k.h"), "#include \"k.h\"\n#include \"sloppy.h\"\nbool k_wait(void) { return sl_cancelled(); }\n", "yes"},
 		{"C that asks through <...>", blocking("k.h"), "#include \"k.h\"\n#include <asks.h>\nbool k_wait(void) { return ASKS(); }\n", "yes"},
@@ -3312,19 +3313,58 @@ sl_cancelled_is_only_in_a_program_whose_c_asks :: proc(t: ^testing.T) {
 	_ = os.remove_all(cache)
 }
 
-// C that calls `sl_cancelled` where nothing the build reads has the name, as a library linked as it was built would, has nothing to link to, and the
-// error says why and what to do.
+// C that asks `sl_cancelled` by a way the compiler can't read before it compiles, through `#include <...>` or a macro from an `extern` header, or by a
+// name it pastes together, is told in every kind of build, the first and the second time. Only C that's linked as it was built, an archive, gets the
+// error that says nothing answers it.
 @(test)
-a_call_to_sl_cancelled_nothing_mentions_is_explained :: proc(t: ^testing.T) {
-	env, cache := fresh_cache("hidden_cancelled")
-	dir := fmt.aprintf("%s/program", cache)
-	write_program(t, dir, {
-		{"main.slop", "link \"k.c\"\n\nextern \"k.h\" {\n  fn k_wait(): bool\n}\n\nfn main() {\n  print(\"${k_wait()}\")\n}\n"},
-		{"k.h", "#include <stdbool.h>\nbool k_wait(void);\n"},
-		{"k.c", "#include \"k.h\"\n#define PASTE(a, b) a##b\nbool PASTE(sl_, cancelled)(void);\nbool k_wait(void) { return PASTE(sl_, cancelled)(); }\n"},
-	})
-	code, output := sloppy_in_env(dir, env, "build", "-o", "out", "main.slop")
-	testing.expectf(t, code == 1 && strings.has_prefix(output, "sloppy: C calls `sl_cancelled`, and nothing of the C this build reads has its name, so nothing answers it.\n"), "exit %d:\n%s", code, output)
+c_that_asks_where_the_compiler_cant_see_is_told :: proc(t: ^testing.T) {
+	env, cache := fresh_cache("asks_unseen")
+	cwd, _ := os.get_working_directory(context.allocator)
+	dir := fmt.aprintf("%s/%s/program", cwd, cache)
+	body :: "#include <stdint.h>\n#include <stdbool.h>\n#include <time.h>\n#define CAT(a, b) a##b\nbool CAT(sl_, cancelled)(void);\nstatic inline int64_t work(int64_t ms) { for (int64_t i = 0; i < ms; i++) { if (CAT(sl_, cancelled)()) return -1; struct timespec t = {0, 1000000}; nanosleep(&t, NULL); } return ms; }\n"
+	asks, _ := strings.replace_all(body, "CAT(sl_, cancelled)", "sl_cancelled")
+	linked, _ := strings.replace(body, "static inline ", "", 1)
+	decl :: "#include <stdint.h>\nint64_t work(int64_t ms);\n"
+	program :: proc(link: string) -> string {
+		return strings.concatenate({"import std/time { Duration }\nimport std/tasks { Cancel }\n", link, "\nextern \"api.h\" {\n  blocking fn work(ms: int): int\n}\n\nfn main() {\n  scope s {\n    s.spawn(() => { for _ in 0..50 { sleep(Duration.millis(2)) } })\n    s.spawn(() => {\n      let r = Cancel.after(Duration.millis(20)).run(() => Ok(work(3000)))\n      print(\"${r.isErr()}\")\n    })\n  }\n}\n"})
+	}
+	routes := [][3]string {
+		{"<...>", "#include <ask.h>\n", asks},
+		{"a macro", "#define ASK_H \"inc/ask.h\"\n#include ASK_H\n", asks},
+		{"a pasted name", decl, linked},
+	}
+	modes := [][2]string{{"", "SLOPPY_SPLIT_BYTES="}, {"--release", "SLOPPY_SPLIT_BYTES="}, {"--sanitize", "SLOPPY_SPLIT_BYTES="}, {"", "SLOPPY_SPLIT_BYTES=100"}}
+	for route in routes {
+		for mode in modes {
+			files := [][2]string{{"main.slop", program(route[0] == "a pasted name" ? "link \"impl.c\"" : "")}, {"api.h", route[1]}, {"ask.h", route[2]}, {"inc/ask.h", route[2]}, {"impl.c", route[2]}}
+			write_program(t, dir, files)
+			for time in ([]string{"first", "second"}) {
+				args := make([dynamic]string)
+				append(&args, "build")
+				if mode[0] != "" do append(&args, mode[0])
+				append(&args, "-o", "out", "main.slop")
+				code, output := sloppy_in_env(dir, slice.concatenate([][]string{env, {mode[1]}}), ..args[:])
+				testing.expectf(t, code == 0, "%s, %v, the %s build: exit %d:\n%s", route[0], mode, time, code, output)
+				if code != 0 do continue
+				state, stdout, _, _ := exec_through_signals(os.Process_Desc{command = {fmt.tprintf("%s/out", dir)}, working_dir = dir})
+				testing.expectf(t, state.exit_code == 0 && string(stdout) == "true\n", "%s, %v, the %s build: told: exit %d: %q", route[0], mode, time, state.exit_code, string(stdout))
+			}
+		}
+	}
+	// An archive isn't read, and nothing else has the name.
+	write_program(t, dir, {{"main.slop", program("link \"built/libask.a\"")}, {"api.h", decl}, {"built/impl.c", linked}})
+	for command in ([][]string{{"clang", "-c", "built/impl.c", "-o", "built/impl.o"}, {"ar", "rcs", "built/libask.a", "built/impl.o"}}) {
+		state, _, stderr, _ := exec_through_signals(os.Process_Desc{command = command, working_dir = dir})
+		testing.expectf(t, state.exit_code == 0, "%v: %s", command, string(stderr))
+	}
+	for mode in modes[:2] {
+		args := make([dynamic]string)
+		append(&args, "build")
+		if mode[0] != "" do append(&args, mode[0])
+		append(&args, "-o", "out", "main.slop")
+		code, output := sloppy_in_env(dir, slice.concatenate([][]string{env, {mode[1]}}), ..args[:])
+		testing.expectf(t, code == 1 && strings.has_prefix(output, "sloppy: C calls `sl_cancelled`, and nothing of the C this build reads has its name"), "an archive, %v: exit %d:\n%s", mode, code, output)
+	}
 	_ = os.remove_all(cache)
 }
 
@@ -3931,6 +3971,8 @@ a_header_that_defines_is_explained_when_the_link_fails :: proc(t: ^testing.T) {
 		testing.expectf(t, len(names) == 1 && names[0] == "lib_twice", "%q: %v", said, names)
 	}
 	testing.expect(t, c_defines(lib, "lib_twice") && c_defines(lib, "lib_error_bad"), "what lib.h defines")
+	testing.expect(t, c_mentions("bool sl_cancelled(void);", "sl_cancelled") && c_mentions("#define ASK() sl_cancelled()\n", "sl_cancelled"), "a declaration and a macro ask")
+	testing.expect(t, !c_mentions("// sl_cancelled\n/* sl_cancelled */ const char *s = \"sl_cancelled \\\" sl_cancelled\"; int my_sl_cancelled;\n", "sl_cancelled"), "a comment, a string and a longer name don't")
 	testing.expect(t, !c_defines("#include <stdint.h>\nstatic inline int64_t twice(int64_t n) { return n * 2; }\nstatic const int table[] = {1};\n", "twice") && !c_defines("static\nconst int table[] = {1};\n", "table"), "a static one is the file's own")
 	for said in ([]string{"ld.lld: error: duplicate symbol: f\n>>> defined at a.c:2 (/p/a.c:2)\n>>>            /c/linked-a-1.o.12.tmp:(f)\n>>> defined at b.c:2\n>>>            /tmp/main-9f.o:(.text.f+0x0)", "/usr/bin/ld: /c/linked-a-1.o.12.tmp: in function `f':\nb.c:(.text.f+0x0): multiple definition of `f'; /tmp/main-9f.o:a.c:(.text.f+0x0): first defined here", "duplicate symbol '_f' in:\n    /c/linked-a-1.o.12.tmp\n    /tmp/main-9f.o\nld: 1 duplicate symbols"}) {
 		objects := objects_named(said)

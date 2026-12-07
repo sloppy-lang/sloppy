@@ -850,7 +850,38 @@ mentions_in_files :: proc(paths: []string, cache, word: string) -> bool {
 			if data, err := os.read_entire_file(file.path, context.allocator); err == nil do file.text, file.found = string(data), true
 			c_files_read[file.path] = file
 		}
-		if file.found && strings.contains(file.text, word) do return true
+		if file.found && c_mentions(file.text, word) do return true
+	}
+	return false
+}
+
+// Whether C's text has `word` as a name, outside its comments, strings and characters.
+c_mentions :: proc(text, word: string) -> bool {
+	if !strings.contains(text, word) do return false
+	is_name :: proc(b: u8) -> bool {return b == '_' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9'}
+	for i := 0; i < len(text); {
+		switch {
+		case strings.has_prefix(text[i:], "//"):
+			end := strings.index_byte(text[i:], '\n')
+			i = end < 0 ? len(text) : i + end
+		case strings.has_prefix(text[i:], "/*"):
+			end := strings.index(text[i + 2:], "*/")
+			i = end < 0 ? len(text) : i + 2 + end + 2
+		case text[i] == '"' || text[i] == '\'':
+			quote := text[i]
+			i += 1
+			for i < len(text) && text[i] != quote && text[i] != '\n' {
+				if text[i] == '\\' do i += 1
+				i += 1
+			}
+			i += 1
+		case is_name(text[i]):
+			start := i
+			for i < len(text) && is_name(text[i]) do i += 1
+			if text[start:i] == word do return true
+		case:
+			i += 1
+		}
 	}
 	return false
 }
