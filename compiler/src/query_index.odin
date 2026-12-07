@@ -1583,6 +1583,7 @@ walk_package :: proc(index: ^Index, pkg: ^Package) {
 		add_use(&w, d.pos.offset, d.name, info != nil && info.iface_decl == d ? symbol_of_type(info) : symbol_at(&w, .Type, d.name, d.pos.offset), is_def = true)
 		base := len(w.tparams)
 		walk_params(&w, d.params)
+		for te in d.asks do walk_type(&w, te)
 		for te in d.listed do walk_type(&w, te)
 		for m in d.methods {
 			var_f: ^Fn_Info

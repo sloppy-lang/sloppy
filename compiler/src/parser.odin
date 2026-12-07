@@ -324,6 +324,22 @@ parse_generated :: proc(file: ^Source_File, text: string, at: Pos, end: int, ast
 	for f in ast.fns[before:] do f.is_generated = true
 }
 
+// An interface's methods the compiler writes for it, as `declare_wire_of` writes what a value held as one is encoded with. They sit where
+// the interface is written, and aren't among its declaration's methods, so nothing that reads what was written sees them.
+parse_generated_methods :: proc(file: ^Source_File, text: string, at: Pos, end: int) -> []^Fn_Decl {
+	was := parsing_made
+	parsing_made = true
+	defer parsing_made = was
+	tokens := tokenize(file, text, made = true)
+	for &t in tokens do t.pos, t.end = at, end
+	ast := new(File_AST)
+	p := Parser{file = file, tokens = tokens, ast = ast, made = true}
+	parse_declarations(&p, ast, written = false)
+	if len(ast.interfaces) != 1 do return nil
+	for m in ast.interfaces[0].methods do m.is_generated = true
+	return ast.interfaces[0].methods
+}
+
 // A type or a value the compiler writes for a program. It sits where what it's for was written, and keeps its own text, as there's none
 // in the file to read back. See derived_lower.odin.
 parse_generated_type :: proc(file: ^Source_File, text: string, at: Pos, end: int, ast: ^File_AST) -> ^Type_Expr {
@@ -2388,6 +2404,15 @@ parse_interface :: proc(p: ^Parser, is_pub, is_mutable: bool) -> ^Interface_Decl
 		d.name, d.end = last.text, max(last.end, name.end)
 	}
 	d.params = parse_type_params(p)
+	// `interface HttpError: Marshal`, what each of its types says too. Only `Marshal` means anything there, which the checker says.
+	if accept(p, .Colon) {
+		asks := make([dynamic]^Type_Expr)
+		for {
+			append(&asks, parse_type(p))
+			if !accept_comma(p) do break
+		}
+		d.asks = asks[:]
+	}
 	if accept(p, .For) {
 		listed := make([dynamic]^Type_Expr)
 		for {
@@ -5778,6 +5803,9 @@ parse_match_type :: proc(p: ^Parser, t: Token) -> ^Expr {
 		case word.kind == .Ident && (word.text == "record" || word.text == "union" || word.text == "tuple") && ends_arm(p, 1):
 			next(p)
 			arm.kind = .Record if word.text == "record" else .Union if word.text == "union" else .Tuple
+		case word.kind == .Interface && ends_arm(p, 1):
+			next(p)
+			arm.kind = .Interface
 		case word.kind == .Ident && word.text == "has" && (ends_arm(p, 1) || kind_at(p, 1) == .Ident):
 			next(p)
 			arm.kind = .Has

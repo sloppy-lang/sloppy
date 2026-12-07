@@ -3126,7 +3126,9 @@ vtable :: proc(concrete, iface: ^Type) -> string {
 method_thunk :: proc(concrete, iface: ^Type, method_name: string, given: []^Type = nil) -> string {
 	declared := iface.info.methods[method_name]
 	if given == nil && len(own_tparams(declared)) > 0 do return "0"
-	if method_name not_in concrete.info.methods do make_wire_methods(concrete.info) // what's generated for the wire, which an interface can ask for, as `http.Answer` does
+	// What a value held as an interface that says `: Marshal` is written with: the type's own writer, found as writing the type finds it, so
+	// a held value is written as the type is. See `declare_wire_of`.
+	if declared.decl.is_generated && is_wire_method(method_name) do return wire_thunk(concrete, iface, method_name)
 	own := concrete.info.methods[method_name]
 	if own == nil do own = listed_default(concrete, iface, method_name) // a type the interface lists, which has the interface's default only through it
 	from, to := own_params(own), concrete.args
@@ -3179,6 +3181,38 @@ method_thunk :: proc(concrete, iface: ^Type, method_name: string, given: []^Type
 	} else {
 		strings.write_string(&b, "  return out;\n}\n\n")
 	}
+	strings.write_string(&g.funcs, strings.to_string(b))
+	return name
+}
+
+// A table's place for `__marshal` or `__writeJsonSpelled`, which an interface that says `: Marshal` has: the writer of the type that's held,
+// given the box, or what's in it, as its own.
+@(private = "file")
+wire_thunk :: proc(concrete, iface: ^Type, method_name: string) -> string {
+	whole := concrete.kind == .Variant ? parent_of(concrete) : concrete
+	inst := marshal_target_of(whole, method_name)
+	declared := iface.info.methods[method_name]
+	name := aprintf("thunk_%d_%s", stable_id(tprintf("vt %s:%s", key_apart(concrete, iface), type_key(iface))), c_field(method_name))
+	ret_ct := ctype(canon_in(declared.ret, iface.info.params, iface.args))
+	b := strings.builder_make()
+	sbprintf(&b, "static %s %s(SlObj *self", ret_ct.name, name)
+	for p, i in declared.params do sbprintf(&b, ", %s a%d", ctype(canon_in(p.type, iface.info.params, iface.args)).name, i)
+	strings.write_string(&b, ")")
+	signature := strings.clone(strings.to_string(b))
+	sbprintf(&g.protos, "%s;\n", signature)
+	strings.builder_reset(&b)
+	self_ct := ctype(concrete)
+	self := tprintf("(%s)self", self_ct.name)
+	sbprintf(&b, "%s {{\n", signature)
+	if !self_ct.heap {
+		sbprintf(&b, "  %s v = ((%s *)self)->v;\n", self_ct.name, held_box(self_ct))
+		if r := retain_of(self_ct, "v"); r != "" do sbprintf(&b, "  %s\n", r)
+		strings.write_string(&b, "  sl_release(self);\n")
+		self = "v"
+	}
+	sbprintf(&b, "  %s%s(%s", ret_ct.name == "void" ? "" : "return ", inst.name, self)
+	for _, i in declared.params do sbprintf(&b, ", a%d", i)
+	strings.write_string(&b, ");\n}\n\n")
 	strings.write_string(&g.funcs, strings.to_string(b))
 	return name
 }
@@ -10060,6 +10094,19 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 	key := tprintf("%s.%s", owner, f.name)
 	ret_ct := ctype(inst.ret)
 	r := ret_ct.name
+
+	// A value held as an interface that says `: Marshal`, written by what its table holds for the type that's there: see `wire_thunk`.
+	if f.owner != nil && f.owner.kind == .Interface && f.decl.is_generated && is_wire_method(f.name) {
+		index := 0
+		for name, i in sorted_methods(f.owner) do if name == f.name do index = i
+		b := strings.builder_make(context.temp_allocator)
+		sbprintf(&b, "((%s (*)(SlObj *", r)
+		for p in inst.params[1:] do sbprintf(&b, ", %s", ctype(p).name)
+		sbprintf(&b, "))a0.vt[%d])(a0.self", index)
+		for _, i in inst.params[1:] do sbprintf(&b, ", a%d", i + 1)
+		strings.write_string(&b, ")")
+		return aprintf("  %s%s;\n", r == "void" ? "" : "return ", strings.to_string(b)), true
+	}
 
 	switch key {
 	case ".$as":

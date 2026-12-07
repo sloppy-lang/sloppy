@@ -107,7 +107,7 @@ fn main() {
 }
 ```
 
-`Note` can be encoded, so it takes `sent`. `Hook` holds a function, so it's told to write `fn Hook.sent(self): string` itself. Nothing is asked of a type that writes the method, and an interface never asks that every type that declares it can be encoded.
+`Note` can be encoded, so it takes `sent`. `Hook` holds a function, so it's told to write `fn Hook.sent(self): string` itself. Nothing is asked of a type that writes the method. An interface asks that every type that declares it can be encoded only by saying so: see [Asking for `Marshal`](#asking-for-marshal).
 
 The names in a default's body are the ones in the interface's file. A type in another package takes the default without importing what it uses, and its own functions of the same names aren't the ones called.
 
@@ -123,6 +123,28 @@ fn main() {}
 ```
 
 A type the interface lists, as `int` in `interface Shown for int`, has a default only where it's used as the interface, as nothing can add a method to `int`. A type of one value gets a method from what it holds before it takes a default. A method with no `self` can't have a default.
+
+## Asking for `Marshal`
+
+An interface can ask that each of its types is `Marshal`, and nothing else: `interface Sent: Marshal`. A type that says `Sent` says `Marshal` too, where it's declared, and the error at one that doesn't has the line to write. A value held as a `Sent` is then encoded as the type it holds is, in every format, and a default can encode `self`:
+
+```slop
+import std/json
+
+interface Sent: Marshal {
+  fn sent(self): string { return json.encode(self) }
+}
+
+type Note: Marshal, Sent = { text: string }
+type Count: Marshal, Sent = { n: int }
+
+fn main() {
+  let all: List<Sent> = [Note { text: "hi" }, Count { n: 2 }]
+  for one in all { print(json.encode(one)) }
+}
+```
+
+That prints `{"text":"hi"}` and `{"n":2}`. A `T: Sent` is a `T: Marshal`. A held `Sent` can't be decoded, as nothing that's read says which of its types to make: decode one of them, and hold that. `http.HttpError` is such an interface.
 
 ## A type that can't declare it
 

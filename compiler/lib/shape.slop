@@ -22,7 +22,7 @@
 //
 // It's ordinary Sloppy, made of what any program can use: `match type`, `inline for` over `fieldsOf`, `variantsOf`, `typeArgsOf` and `unionOf`, and
 // `nameOf`, `docOf`, `ruleOf`, `literalsOf` and `interfacesOf`. `of` takes any type, with no bound: one that `json.encode` can't take, as a route's error
-// needn't be, is `Unknown`. Each type it's asked about is another copy of it to compile, as for any generic function, and a program that never asks has none.
+// needn't be, is `Unknown`, and so is an interface. Each type it's asked about is another copy of it to compile, as for any generic function, and a program that never asks has none.
 //
 // A shape is the type as it goes on the wire, as `json.encode` writes it: a field's name is its key before a format's `casing`, which `casing.spell(name)`
 // applies, a type that says `Marshal<W>` is the shape of its `W`, a type of one value is what it holds, and a variant's type is its union. What the program
@@ -52,7 +52,7 @@ pub type Shape: Marshal =
   | Enum(List<string>) // a union of names only, which is a variant's name as text
   | Union(List<Variant>) // a union whose variants hold something: an object, with its variant's name under the format's tag, `type` unless it says
   | OneOf(List<Shape>) // `A | B`: one of these, each as it is on its own
-  | Unknown(string) // what `json.encode` can't take, as a function, a mutable type or a map whose keys aren't text: its type's name
+  | Unknown(string) // what `json.encode` can't take, as a function, a mutable type or a map whose keys aren't text, or an interface, which is whichever of its types a value holds: its type's name
 
 // A record's field, or one a variant holds.
 pub type Field: Marshal = {
@@ -140,6 +140,7 @@ fn describe<T, F>(types: Types): Shape {
   return match type T {
     void => Shape.Nothing
     never => Shape.Nothing
+    interface => Shape.Unknown(nameOf<T>()) // whichever of its types a value holds, which only the value says, as for `http.HttpError`
     Marshal => if unionOf<T>().length > 0 {
       var whole = Shape.Nothing
       inline for u in unionOf<T>() { whole = describe<u.Type, F>(types) }

@@ -547,7 +547,8 @@ item_signature :: proc(item: Doc_Item) -> string {
 		}
 		word := d.is_mutable ? "mutable interface" : "interface"
 		listed := ""
-		if len(d.listed) > 0 do listed = fmt.tprintf(" for %s", types_text(d.listed))
+		if len(d.asks) > 0 do listed = fmt.tprintf(": %s", types_text(d.asks))
+		if len(d.listed) > 0 do listed = fmt.tprintf("%s for %s", listed, types_text(d.listed))
 		if len(parts) == 0 do return fmt.tprintf("%s %s%s%s", word, item_name(item), type_params_text(d.params), listed)
 		return fmt.tprintf("%s %s%s%s {{ %s }}", word, item_name(item), type_params_text(d.params), listed, strings.join(parts[:], "; ", context.temp_allocator))
 	case .Const:

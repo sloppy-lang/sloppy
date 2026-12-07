@@ -38,7 +38,7 @@ fn main() {
 }
 ```
 
-A `mutable type` is an error the same way, and so are a `MutList`, a `MutMap`, a `MutSet` and an interface's value.
+A `mutable type` is an error the same way, and so are a `MutList`, a `MutMap`, a `MutSet` and an interface's value, unless the interface asks for `Marshal`, as `interface Sent: Marshal` does. Each type that says `Sent` then says `Marshal` too, and a value held as a `Sent` is encoded as the type it holds is. It can't be decoded, as nothing that's read says which of its types to make.
 
 `: Marshal` on a type changes nothing about it. It makes the compiler report that error at the type, whether or not anything encodes one yet.
 

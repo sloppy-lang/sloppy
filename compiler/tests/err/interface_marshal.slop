@@ -1,0 +1,38 @@
+// `interface Sent: Marshal` asks each of its types to say `Marshal` itself, and nothing else can be asked that way. A value held as one can be
+// encoded, and not decoded, as nothing that's read says which of its types to make.
+import std/json
+
+interface Shape { fn area(self): float }
+interface Sent: Marshal { fn label(self): string }
+interface Inherits: Shape { fn label(self): string } // error: only `Marshal` can be asked of the types that say `Inherits`, and `Shape` isn't it
+interface Formed: Marshal<string> { fn label(self): string } // error: `Formed` can ask that its types are `Marshal`, but what each one is sent as is that type's to say
+mutable interface Changing: Marshal { fn label(self): string } // error: `Changing` is a `mutable interface`, and a mutable type can't be encoded yet, so it can't ask that its types are `Marshal`
+interface Twice: Marshal, Marshal { fn label(self): string } // error: `Twice` says `Marshal` twice
+
+// Said where it's declared, with the line to write as the help, and what else is missing after it.
+type Quiet: Sent = { n: int } // error: Write `type Quiet: Marshal, Sent`.
+fn Quiet.label(self) { return "quiet" }
+type Short: Sent = { n: int } // error: Write `type Short: Marshal, Sent`. It has no `label` either: write `fn Short.label(self): string`, which `Sent` asks for.
+type Code(string): Sent // error: Write `type Code(string): Marshal, Sent`.
+fn Code.label(self) { return "code" }
+type Page<T>: Sent = { items: List<T> } // error: Write `type Page<T>: Marshal, Sent`.
+fn Page.label(self) { return "page" }
+
+// Saying it is what counts. Being on the wire without saying so isn't enough, and saying it is still held to what it's made of.
+type Hooked: Marshal, Sent = { hook: fn(): int } // error: `Hooked` conforms to `Marshal`, but its field `hook` can't be encoded: `fn(): int` is a function
+fn Hooked.label(self) { return "hooked" }
+
+// A type of the program's own that it lists says so too.
+interface Listed: Marshal for Handle { fn label(self): string } // error: `Handle` is listed for `Listed`, but it doesn't say it's `Marshal`, which `Listed` is for
+type Handle = { open: fn(): int }
+fn Handle.label(self): string { return "handle" }
+
+type Fine: Marshal, Sent = { n: int }
+fn Fine.label(self) { return "fine" }
+
+fn main() {
+  let held: Sent = Fine { n: 1 }
+  print(json.encode(held))
+  let read = json.decode<Sent>("{}") // error: `Sent` is an interface: a value held as one is encoded as the type it holds, but nothing that's read says which of its types to make, so it can't be decoded
+  let quiet: Sent = Quiet { n: 1 } // error: `Quiet` doesn't implement `Sent`: it doesn't say it's `Marshal`
+}

@@ -298,6 +298,7 @@ Interface_Decl :: struct {
 	is_pub:     bool,
 	is_mutable: bool,
 	params:     []Type_Param_Decl,
+	asks:       []^Type_Expr, // `interface HttpError: Marshal`: what every type that says it has to say too, which can only be `Marshal`
 	listed:     []^Type_Expr, // `interface Shown for int, string`: types this package says are one, which can't say so themselves
 	methods:    []^Fn_Decl,
 }
@@ -964,6 +965,7 @@ Type_Arm_Kind :: enum {
 	Record,
 	Union,
 	Tuple, // `tuple`: any tuple, of any length
+	Interface, // `interface`: a value held as an interface, which is whichever of its types it holds
 	Rest, // `_`
 }
 

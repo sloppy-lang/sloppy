@@ -1192,7 +1192,7 @@ type_arm_test :: proc(arm: Type_Arm) -> Type_Arm_Test {
 			found: bool
 			info, found = type_in_scope(word, te.pos, te.end, true)
 			if !found && word[0] >= 'a' && word[0] <= 'z' {
-				keep_said(report(c.file, te.pos, te.end, fmt.tprintf("`%s` isn't something a `match type` arm can ask", word), "An arm is a type, as `int` or `List`, an interface or a bound, as `Shown` or `Arithmetic`, `has` and a method's name, `record`, `union`, `tuple`, or `_`."))
+				keep_said(report(c.file, te.pos, te.end, fmt.tprintf("`%s` isn't something a `match type` arm can ask", word), "An arm is a type, as `int` or `List`, an interface or a bound, as `Shown` or `Arithmetic`, `has` and a method's name, `record`, `union`, `tuple`, `interface`, or `_`."))
 				return Type_Arm_Test{exact = t_poison}
 			}
 		} else if len(name.parts) == 2 {
@@ -1225,6 +1225,9 @@ type_arm_takes :: proc(t: ^Type, test: Type_Arm_Test) -> bool {
 	case .Tuple:
 		// A tuple of any length, as `(int, string)`: `typeArgsOf` gives its items.
 		return t.kind == .Named && t.info != nil && t.info.is_tuple
+	case .Interface:
+		// A value held as one, which is whichever of its types it holds: nothing about that type is known here.
+		return t.kind == .Named && t.info != nil && t.info.kind == .Interface
 	case .Has:
 		if t.kind != .Named && t.kind != .Variant && t.kind != .Prim do return false
 		return t.info != nil && test.name in t.info.methods

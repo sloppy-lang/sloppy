@@ -223,6 +223,7 @@ Named_Info :: struct {
 	database:   ^Named_Info, // the engine's `Db`, for a database named by its `schema`, which is one of those
 	conforms:   []^Type,
 	listed:     []^Type, // Interface: the types its `for` says are one
+	asks_marshal: bool, // Interface: it says `: Marshal`, so each of its types says `Marshal`, and a value held as it is written as what it holds: see `declare_wire_of`
 	methods:    map[string]^Fn_Info,
 	drops:      ^Fn_Info, // Foreign: closes one on its last release; having one makes it a counted object
 	consts:     map[string]^Binding,

@@ -20,10 +20,7 @@ lower_marshal :: proc(file: ^Source_File, ast: ^File_AST) {
 	before := enter_phase(.Lower)
 	defer enter_phase(before)
 	// Nothing will be generated from this, and what was parsed may not hang together.
-	if len(file.diagnostics) > 0 {
-		if c.pkg != nil do c.pkg.unwired = true
-		return
-	}
+	if len(file.diagnostics) > 0 do return
 	for d in ast.types {
 		if d.is_generated && says_marshal(d) == nil do continue // a query's rows aren't for the wire, and a schema's enum, which says it is, goes as any union of names does
 		if d.rule_message != "" && takes_what_is_on_the_wire(file, ast, d) {

@@ -152,11 +152,11 @@ The compiler reports these too, where they're written.
   - In a pattern, a lowercase name binds a new variable, and an uppercase constant compares with `==`. `'a'..='z'` and `1..=5` include both ends.
   - `s: Status =>` matches a value that's a `Status`, and covers the union members that are.
   - On a generic `T`, `n: int =>` checks which type `T` is, and needs a `_ =>` for the rest.
-  - In a function, `match type T { int => ... }` branches on the type itself. An arm can be a type, `List` for any list, an interface or a bound such as `Arithmetic`, `has toWire`, `record`, `union` (`A | B` too) or `_`. The first arm that matches `T` is the body, checked with `T` as that type. A type no arm matches is an error at the call.
+  - In a function, `match type T { int => ... }` branches on the type itself. An arm can be a type, `List` for any list, an interface or a bound such as `Arithmetic`, `has toWire`, `record`, `union` (`A | B` too), `interface` (any) or `_`. The first arm that matches `T` is the body, checked with `T` as that type. A type no arm matches is an error at the call.
 - **A parameter with a default is passed by name,** as in `box("ok", width: 4)`. So is a literal `true` or `false`, as in `fetchMore(tab, all: true)`, unless it's the only parameter. A default that means "not given" is `T? = None`, never a `-1` someone could pass. Type arguments can be named too: `f<Body = NewUser>(...)` leaves the rest to inference, then to defaults (`fn f<Body = void>`).
 - **`for` needs no parentheses and `if` needs braces.** A line break ends a statement, so `;` is only for two on one line. Inside `( )` and `[ ]` a line break never ends an expression, so `(a` and `+ b)` on the next line is one sum. A line there that starts with `(` or `[` is still a list's next item, not a call or an index. Outside them `a + b` can't break before `+`, but a chain can go on with `.` and a lowercase name on the next line (`.Done` or `.{ ... }` there is a value of its own), and `&&`, `||` and `??` can start one. Nothing can follow a `return` in its block, so its value goes on its line.
 - **Overflow panics,** and so do dividing by zero and `xs[i]` out of range. `x = x +% 1` wraps, and `xs.get(i)` is a `T?`.
-- **A plain `fn` can't capture anything mutable,** and `s.spawn` and HTTP handlers take a plain `fn`. Copy what it needs into a `let` of immutable data, pass values through a `Channel`, or share a value in an `Atom`: `let seen = tasks.Atom.new(0)`, `seen.update(n => n + 1)`, `seen.get()`. The function passed to `update` can't wait, and a process's threads and workers share one `Atom`. `mutable` means the same on a `type`, a `fn` and an `interface`: it can hold state that changes, so it stays on the task that has it.
+- **A plain `fn` can't capture anything mutable,** and `s.spawn` and HTTP handlers take a plain `fn`. Copy what it needs into a `let` of immutable data, pass values through a `Channel`, or share a value in an `Atom`: `let seen = tasks.Atom.new(0)`, `seen.update(n => n + 1)`, `seen.get()`. The function passed to `update` can't wait, and a process's threads and workers share one `Atom`. `mutable` on a `type`, `fn` or `interface` means it can hold changing state, so it stays on its task.
 - **Everything is private to its package** unless it's declared `pub`. A `pub` function that returns a value declares its return type; anything else may omit it.
 - **`import` names the package,** and what's in it is qualified, as in `time.Instant`, unless the import lists it: `import std/time { Instant }`, or `import std/time.*` for all of it. Without `std/`, it's the project's package or a dependency's.
 - **A type conforms to an interface only if it declares it:** `type Square: Shape = { side: float }`. Only having the methods is an error where it's used as one.
@@ -164,14 +164,14 @@ The compiler reports these too, where they're written.
   - A method with a body, `fn m(self): T {...}`, is a default for types that don't write it, seeing `self` only through the interface.
   - A type of one value that declares one gets each method it doesn't write from what it holds: `type Email(string): Shown` has the `string`'s `toString`. What it holds has to conform too, or have the methods if it can't declare it. A parameter or return of the type itself is unwrapped and wrapped: `type Quantity(int): Arithmetic` has `qty * 2`.
 - **There's no reflection, inheritance or exceptions.** A panic ends the program, or only what's inside `tasks.catchPanic`.
-- **A `StringTemplate` argument isn't evaluated first.** As with `&&`, `logger.debug("${expensive()}")` doesn't call `expensive()` if debug is off, so don't put anything there that has to happen. `try` can't go in one. A `StringTemplate` can't be kept: call `.text()` or `.render()`, or pass it straight on.
+- **A `StringTemplate` argument isn't evaluated first.** As with `&&`, `logger.debug("${expensive()}")` doesn't call `expensive()` if debug is off. `try` can't go in one. A `StringTemplate` can't be kept: call `.text()` or `.render()`, or pass it straight on.
 - **Smaller things that are there:**
   - `x is .Paid` checks which variant something is, without binding anything.
   - `.{ a: 1 }` is a record typed by where it goes, as in `within: .{ role: .Row, name: "6" }`.
   - `if let a = x, a > 0 { }` takes several clauses, separated by commas, and so does `while`.
   - A bare `{ ... }` is an expression that evaluates to its last value.
   - `defer f()` runs when its block ends, however it ends, and the last one written runs first.
-  - `import std/time as t` renames a package, a top-level `pub let shop = openapi.client("shop.json")` is a package generated at compile time, here a typed client for an API, as is any `let` assigned a `build.PackageSource`, and `let Tally.START = 0` puts a constant on a type.
+  - `import std/time as t` renames a package, a top-level `pub let shop = openapi.client("shop.json")` is a package generated at compile time, as is any `let` assigned a `build.PackageSource`, and `let Tally.START = 0` puts a constant on a type.
   - `(x: int): int => x` gives a closure's return type, and `Page<Job> { items: [] }` a literal's type arguments.
   - After `?.`, a field, a method and an index all evaluate to `None` on an empty value: `user?.tags[0]`.
   - A top-level `let` can call a function. If anything uses it, it runs once before `main`, after the ones it needs, and it holds only immutable data.
@@ -182,8 +182,8 @@ The compiler reports these too, where they're written.
 ## On the wire
 
 - A type can be encoded without declaring anything: `json.encode(order)` and `json.decode<Order>(text)` work for any record, union or type of one value whose fields can be.
-- One holding a function, an `Atom`, a channel, a `mutable type` or an interface's value is an error where it's encoded or decoded, naming the path to the field.
-- Encoding and decoding are checked separately: a view that lists every field of its source can be decoded into it, and one that leaves a field out can only be encoded.
+- One holding a function, an `Atom`, a channel, a `mutable type` or an interface's value is an error where it's encoded or decoded, naming the path to the field. A value held as an `interface Sent: Marshal`, whose types must say `Marshal`, is encoded as what it holds, and can't be decoded.
+- Encoding and decoding are checked separately: a view listing every field of its source can be decoded into it, and one leaving a field out only encoded.
 - An `opaque type`, or one with its own `marshal`, declares its encoded form, as in `Marshal<string>`.
 
 ## Reading types at compile time

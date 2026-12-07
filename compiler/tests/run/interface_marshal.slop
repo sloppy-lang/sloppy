@@ -1,0 +1,72 @@
+// `interface Sent: Marshal`: each type that says `Sent` says `Marshal`, and a value held as `Sent` is encoded as its own type is, in every format,
+// through the interface's table. A `T: Sent` is `Marshal` too, and so is `self` in a default.
+import std/collections { Map }
+import std/decimal { Decimal }
+import std/json
+import std/yaml
+
+interface Sent: Marshal {
+  fn label(self): string
+  fn shown(self): string { return json.encode(self) } // `self` is `Marshal`, as the interface says, so nothing more is asked of a type that takes it
+}
+
+type Plain: Marshal, Sent = { retryAfter: int, owedAmount: Decimal, lastNote: string?, tags: List<string> }
+fn Plain.label(self) { return "plain" }
+
+type Kind: Marshal, Sent =
+  | Closed { untilTime: string }
+  | Open
+fn Kind.label(self) { return "kind" }
+
+// One with a form of its own is sent as that, held or not.
+type Code: Marshal<string>, Sent = { text: string }
+fn Code.marshal(self): string { return self.text }
+fn Code.unmarshal(raw: string): Result<Code, Error> { return Ok(Code { text: raw }) }
+fn Code.label(self) { return "code" }
+
+type Count(int): Marshal, Sent
+fn Count.label(self) { return "count" }
+
+// A type the interface lists, which can't say anything, and is one.
+interface Numbered: Marshal for int {
+  fn toString(self): string
+}
+
+// `match type`'s `interface` arm takes a value held as one, which is whichever of its types it holds, before `Marshal` would.
+fn what<T>(): string {
+  return match type T {
+    interface => "held"
+    Marshal => "encoded"
+    _ => "not encoded"
+  }
+}
+
+fn pair<T: Sent>(x: T): string { return json.encode([x, x]) } // `T: Sent` is `Marshal`
+
+let snake = json.format(casing: .SnakeCase, unionTag: "kind", decimalForm: .Number, noneForm: .LeftOut)
+
+fn same<T: Marshal + Sent>(x: T) {
+  let held: Sent = x
+  assert json.encode(held) == json.encode(x)
+  assert snake.encode(held) == snake.encode(x)
+  assert json.Value.of(held) == json.Value.of(x)
+  assert json.Value.of(held, format: snake) == json.Value.of(x, format: snake)
+  assert yaml.encode(held) == yaml.encode(x)
+  print("${held.label()}: ${json.encode(held)} ${snake.encode(held)} ${held.shown()}")
+}
+
+fn main() {
+  same(Plain { retryAfter: 30, owedAmount: Decimal.parse("12.50").expect("a decimal"), lastNote: None, tags: ["a"] }) // expect: plain: {"retryAfter":30,"owedAmount":"12.50","lastNote":null,"tags":["a"]} {"retry_after":30,"owed_amount":12.50,"tags":["a"]} {"retryAfter":30,"owedAmount":"12.50","lastNote":null,"tags":["a"]}
+  same(Kind.Closed { untilTime: "09:00" }) // expect: kind: {"type":"Closed","untilTime":"09:00"} {"kind":"Closed","until_time":"09:00"} {"type":"Closed","untilTime":"09:00"}
+  same(Kind.Open) // expect: kind: {"type":"Open"} {"kind":"Open"} {"type":"Open"}
+  same(Code { text: "x" }) // expect: code: "x" "x" "x"
+  same(Count(3)) // expect: count: 3 3 3
+  let all: List<Sent> = [Kind.Open, Code { text: "y" }, Count(4)]
+  print(json.encode(all)) // expect: [{"type":"Open"},"y",4]
+  print(snake.encode(Map.empty<string, Sent>().put("a", Kind.Closed { untilTime: "10:00" }))) // expect: {"a":{"kind":"Closed","until_time":"10:00"}}
+  print(json.encode(Some(all[1]))) // expect: "y"
+  print(pair(Count(5))) // expect: [5,5]
+  let n: Numbered = 7
+  print("${n.toString()} ${json.encode(n)}") // expect: 7 7
+  print("${what<Sent>()}, ${what<Plain>()}, ${what<fn(): int>()}") // expect: held, encoded, not encoded
+}

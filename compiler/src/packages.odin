@@ -27,7 +27,6 @@ Package :: struct {
 	imports: []File_Imports, // by the package file that wrote them
 	row_count_queries: map[string]bool, // the generated functions for statements that only say how many rows they touched
 	failed:  bool, // an import already reported, so what's asked of it isn't reported too
-	unwired: bool, // `Marshal`'s methods weren't made for its types, as it had errors first, so an interface that asks for them isn't reported as unmet
 	hinted:  map[string]int, // names already reported as needing an import, by where
 	step_lines: [dynamic]Step_Line, // each line of a `.feature` file and the step it was bound to, for an editor: see gherkin.odin
 	// What's generated for this package on its engine's `Db`, which belongs to SQL: `db.migrate()`, its own migrations, and a query's function

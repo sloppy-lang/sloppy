@@ -1049,6 +1049,7 @@ declare_all :: proc(ast: ^File_AST) {
 			}
 			info.methods[m.name] = f
 		}
+		if len(d.asks) > 0 do declare_wire_of(info, d)
 		if len(d.listed) > 0 do info.listed = resolve_listed(info, d)
 	}
 
@@ -3235,6 +3236,21 @@ has_methods_of :: proc(t, iface: ^Type, lacks: ^Lacks = nil) -> string {
 	return methods_of(t, iface, lacks)
 }
 
+// Why a type of an interface that says its types are `Marshal` isn't, or "". One that's declared has to say it, as `type NotFound: Marshal,
+// http.HttpError`, explicitly, as what reaches a client is decided. One that can't say anything, as a type the interface lists, has to be one.
+// Whether what it's made of can be written is asked where it says `Marshal`, as for any type.
+@(private = "file")
+unsaid_marshal :: proc(t, iface: ^Type) -> string {
+	if t.info.type_decl != nil && !t.info.is_prelude {
+		if says_marshal(t.info.type_decl) != nil do return ""
+		return fmt.tprintf("it doesn't say it's `Marshal`, which `%s` is for, as in `type %s: Marshal, ...`", iface.info.name, t.info.name)
+	}
+	seen := make(map[^Named_Info]bool, context.temp_allocator)
+	whole := t.kind == .Variant ? named_type(t.info, t.args) : t
+	if reason := marshal_reason(whole, &seen, {.Write}); reason != "" do return fmt.tprintf("it can't be encoded, which `%s` asks of its types: %s", iface.info.name, reason)
+	return ""
+}
+
 // What a reason `methods_of` gives is about, for the one who asked to say what to write: that the type has no method of that name, or that
 // it lacks what only saying `Marshal` makes. Anything else is `Nothing`, as a reason about what a method takes, or one from asking it of another type.
 Lacks :: enum {
@@ -3255,11 +3271,20 @@ methods_of :: proc(t, iface: ^Type, lacks: ^Lacks = nil) -> string {
 			return fmt.tprintf("%s, which %s, and `%s` isn't a `mutable interface`, so it can't be shared safely", part, itself ? "can change" : "has something in it that can change", iface.info.name)
 		}
 	}
+	// `interface HttpError: Marshal` asks each of its types to say so itself, and a type the interface lists, which can't, to be one anyway.
+	if iface.info.asks_marshal {
+		if reason := unsaid_marshal(t, iface); reason != "" {
+			if lacks != nil do lacks^ = .Marshal
+			return reason
+		}
+	}
 	names := make([dynamic]string, context.temp_allocator)
 	for name in iface.info.methods do append(&names, name)
 	slice.sort(names[:])
 	for name in names {
 		m := iface.info.methods[name]
+		// What a held value is written with, which the interface made for itself, and which each type has as it has its writers.
+		if m.decl.is_generated && is_wire_method(name) do continue
 		own, ok := t.info.methods[name]
 		// One the interface gives a default for is had: taken, by a type that says the interface, and through the interface for one it lists. A type
 		// that says two interfaces with the method has been told to write it.
@@ -3267,25 +3292,8 @@ methods_of :: proc(t, iface: ^Type, lacks: ^Lacks = nil) -> string {
 		// And one it took is the interface's own, so there's nothing to compare.
 		if ok && own.taken != nil && prune(own.taken_as).info == iface.info do continue
 		if !ok {
-			// One its `Marshal` would have given it, had its package got that far without errors: those are what's wrong.
-			if is_wire_method(name) && says_its_form(t.info) && t.info.pkg != nil && t.info.pkg.unwired do continue
-			// What only saying it's `Marshal` makes for it, which is what to write, as its name is one a program can't.
-			if is_wire_method(name) && !says_its_form(t.info) {
-				if lacks != nil do lacks^ = .Marshal
-				return fmt.tprintf("it doesn't say it's `Marshal`, which `%s` is for, as in `type %s: Marshal, ...`", iface.info.name, t.info.name)
-			}
 			if lacks != nil do lacks^ = .Method
 			return fmt.tprintf("it has no method `%s`", name)
-		}
-		// Generated wire methods count toward an interface that asks for them, as `http.HttpError` does, only for a type that says it's `Marshal`. A
-		// type on the wire without saying so has the same methods once something writes it, but what reaches a client from a failure is decided, not
-		// inferred: an error with a `status` and a `code` is still a 500 that says nothing until its type says so.
-		if own.decl.is_generated && is_wire_method(name) {
-			if !says_its_form(t.info) do return fmt.tprintf("`%s` doesn't conform to `Marshal`, so its generated `%s` doesn't count", t.info.name, name)
-			seen := make(map[^Named_Info]bool, context.temp_allocator)
-			whole := t.kind == .Variant ? named_type(t.info, t.args) : t
-			if reason := marshal_reason(whole, &seen, {.Write}); reason != "" do return reason
-			continue // made to fit, and its body is only checked once it's reached: see `ready_wire_method`
 		}
 		if own.has_self != m.has_self || len(own.params) < len(m.params) {
 			return fmt.tprintf("its `%s` takes different parameters", name)
@@ -3548,9 +3556,66 @@ check_conformance :: proc(info: ^Named_Info) {
 				if said, fix := undeclared(info.base, target); said != "" do help = fmt.tprintf("%s Then `%s` gets them from what it holds, which has them.", strings.trim_suffix(fix, " A type is only the interfaces it names."), info.name)
 			}
 			if help == "" do help = missing_method_help(info, prune(target), lacks)
+			// The line to write, first, with what else is missing after it.
+			if lacks == .Marshal && info.type_decl != nil do help = strings.trim_space(fmt.tprintf("Write `%s`. %s", declaration_saying_marshal(info), help))
 			error(info.pos, info.end, fmt.tprintf("`%s` conforms to `%s`, but %s", info.name, type_name(target), strings.trim_prefix(reason, "it ")), help)
 		}
 	}
+}
+
+// What `interface Sent: Marshal` says: that every type that says `Sent` says `Marshal` too, which `methods_of` asks of each, and so that a value
+// held as `Sent` can be written as what it holds is. Only `Marshal` can be asked, and only as itself: what each type is sent as is its own to say.
+// A value held as one is written through its table, which gets the two methods a held value is written with, made here: `__marshal` for the tree,
+// which the plain writer goes through too, and `__writeJsonSpelled` for a format's. Their names are the compiler's, so no file can write or call
+// them, and `sloppy doc` and the rest don't show them. Each type's are found as its own writers are (`method_thunk`).
+@(private = "file")
+declare_wire_of :: proc(info: ^Named_Info, d: ^Interface_Decl) {
+	said := false
+	for te in d.asks {
+		resolving_bound = true
+		t := prune(resolve_type(te, info.params))
+		resolving_bound = false
+		if t.kind == .Poison do continue
+		written := c.file != nil && te.pos.offset >= 0 && te.end <= len(c.file.text) && te.end > te.pos.offset ? c.file.text[te.pos.offset:te.end] : type_name(t)
+		switch {
+		case t.kind != .Named || t.info != marshal_info:
+			error(te.pos, te.end, fmt.tprintf("only `Marshal` can be asked of the types that say `%s`, and `%s` isn't it", d.name, written), fmt.tprintf("Take `%s` out, and write it on each type that's one, as `type T: %s, %s`.", written, written, d.name))
+		case len(t.args) > 0 && prune(t.args[0]).kind != .Void:
+			error(te.pos, te.end, fmt.tprintf("`%s` can ask that its types are `Marshal`, but what each one is sent as is that type's to say", d.name), fmt.tprintf("Write `interface %s: Marshal`, and `: Marshal<%s>` on a type that's sent as that.", d.name, type_name(t.args[0])))
+		case said:
+			error(te.pos, te.end, fmt.tprintf("`%s` says `Marshal` twice", d.name), "Take one out.")
+		case d.is_mutable:
+			error(te.pos, te.end, fmt.tprintf("`%s` is a `mutable interface`, and a mutable type can't be encoded yet, so it can't ask that its types are `Marshal`", d.name), "Take `: Marshal` out, or `mutable`.")
+			said = true
+		case:
+			said = true
+			info.asks_marshal = true
+		}
+	}
+	if !info.asks_marshal do return
+	for m in parse_generated_methods(c.file, "interface Sent {\nfn $marshal(self): $Wire\nfn $writeJsonSpelled(self, out: $JsonOut)\n}\n", d.pos, d.end) {
+		info.methods[m.name] = declare_fn(m, info, info.params)
+	}
+}
+
+// A type's declaration as far as `=`, saying `Marshal` first and then what it says now, as `type NotFound: Marshal, http.HttpError`.
+@(private = "file")
+declaration_saying_marshal :: proc(info: ^Named_Info) -> string {
+	d := info.type_decl
+	said := make([dynamic]string, context.temp_allocator)
+	append(&said, "Marshal")
+	for target in info.conforms do append(&said, type_name(target))
+	params := ""
+	if len(d.params) > 0 {
+		names := make([dynamic]string, context.temp_allocator)
+		for p in d.params do append(&names, p.name)
+		params = fmt.tprintf("<%s>", strings.join(names[:], ", ", context.temp_allocator))
+	}
+	held := ""
+	if d.kind == .Distinct && info.base != nil {
+		held = d.held_name != "" ? fmt.tprintf("(%s: %s)", d.held_name, type_name(info.base)) : fmt.tprintf("(%s)", type_name(info.base))
+	}
+	return fmt.tprintf("type %s%s%s: %s", d.name, params, held, strings.join(said[:], ", ", context.temp_allocator))
 }
 
 // The types an interface's `for` lists, in the order written, with poison for one that's wrong, which has been reported. A generic type is listed
@@ -5422,12 +5487,13 @@ forget_body :: proc(m: Body_Mark, from, to: int, said: ^map[Said]bool, undo := t
 	}
 	// What a template's body reports about how it's written stays, as checking it again would only repeat it. See comptime.odin.
 	keep(&c.file.diagnostics, m.diagnostics, from, to, proc(d: Diagnostic) -> int {return Said{d.pos.offset, d.message} in c.comptime.kept ? -1 : d.pos.offset})
-	keep(&c.int_literals, m.int_literals, from, to, proc(u: Int_Literal_Use) -> int {return u.expr != nil ? u.expr.pos.offset : -1})
-	keep(&c.rule_uses, m.rule_uses, from, to, proc(u: Rule_Use) -> int {return u.expr != nil ? u.expr.pos.offset : -1})
-	keep(&c.channel_uses, m.channel_uses, from, to, proc(e: ^Expr) -> int {return e != nil ? e.pos.offset : -1})
-	keep(&c.bound_uses, m.bound_uses, from, to, proc(u: Bound_Use) -> int {return u.e != nil ? u.e.pos.offset : -1})
-	keep(&c.key_uses, m.key_uses, from, to, proc(e: ^Expr) -> int {return e != nil ? e.pos.offset : -1})
-	keep(&c.locals, m.locals, from, to, proc(b: ^Binding) -> int {return b != nil ? b.pos.offset : -1})
+	// What a library's function left, checked in its own file while this was, isn't in this file at all, whatever its offset: see `fn_return`.
+	keep(&c.int_literals, m.int_literals, from, to, proc(u: Int_Literal_Use) -> int {return u.expr != nil && u.expr not_in c.reached_by ? u.expr.pos.offset : -1})
+	keep(&c.rule_uses, m.rule_uses, from, to, proc(u: Rule_Use) -> int {return u.expr != nil && u.expr not_in c.reached_by ? u.expr.pos.offset : -1})
+	keep(&c.channel_uses, m.channel_uses, from, to, proc(e: ^Expr) -> int {return e != nil && e not_in c.reached_by ? e.pos.offset : -1})
+	keep(&c.bound_uses, m.bound_uses, from, to, proc(u: Bound_Use) -> int {return u.e != nil && u.e not_in c.reached_by ? u.e.pos.offset : -1})
+	keep(&c.key_uses, m.key_uses, from, to, proc(e: ^Expr) -> int {return e != nil && e not_in c.reached_by ? e.pos.offset : -1})
+	keep(&c.locals, m.locals, from, to, proc(b: ^Binding) -> int {return b != nil && b not_in c.reached_by ? b.pos.offset : -1})
 	keep(&c.widened_uses, m.widened_uses, from, to, proc(e: ^Expr) -> int {return e.pos.offset})
 	keep(&c.open_paths, m.open_paths, from, to, proc(e: ^Expr) -> int {return e.pos.offset})
 	// An `inline for`'s body as written keeps its rewrites: it isn't checked again, and is only there for the editor to read. See comptime.odin.
@@ -13080,6 +13146,7 @@ asks :: proc(t: ^Type, bound: ^Type) -> bool {
 		have := prune(have)
 		if have.kind != .Named do continue
 		if bound.info == ord_info && have.info == arithmetic_info do return true
+		if bound.info == marshal_info && have.info.asks_marshal do return true // `T: HttpError`, whose types are all `Marshal`
 		if have.info == bound.info && (len(bound.args) == 0 || bound.info == marshal_info || types_equal(have, bound)) do return true
 		// A call's own `T` in it, as `Source<T>` is for `S: Source<T>`, is what the bound that's there says, as it would be from a type's method.
 		if have.info == bound.info && has_open_var(bound) && unifiable(have, bound) do return unify(have, bound)
@@ -13522,15 +13589,6 @@ holds_fn :: proc(t: ^Type, seen: ^map[^Named_Info]bool) -> ^Type {
 	return nil
 }
 
-// Whether a type says what it is on the wire, which makes its generated methods count toward an interface: `: Marshal` or `Marshal<W>`,
-// or a type of one primitive, whose methods were always made without asking. See `implements`.
-says_its_form :: proc(info: ^Named_Info) -> bool {
-	d := info.type_decl
-	if d == nil || info.is_prelude do return true
-	if says_marshal(d) != nil do return true
-	return d.kind == .Distinct && !d.is_opaque && d.target != nil && is_primitive_name(d.target)
-}
-
 // Where a function passes its own `T: Marshal` on: to which function, and which of that function's type parameters it becomes.
 Wire_Edge :: struct {
 	callee: ^Fn_Info,
@@ -13690,7 +13748,14 @@ marshal_wire_type :: proc(info: ^Named_Info) -> ^Type {
 
 // A `T: Marshal`, or a `T` of a type that's `Marshal`.
 is_marshal :: proc(t: ^Type) -> bool {
-	return bound_of(t, marshal_info) != nil
+	if bound_of(t, marshal_info) != nil do return true
+	// Or bound by an interface that says its types are, as `T: HttpError` is.
+	p := prune(t)
+	if p.kind != .Param do return false
+	for have in p.constraints {
+		if b := prune(have); b.kind == .Named && b.info != nil && b.info.asks_marshal do return true
+	}
+	return false
 }
 
 // The ways a value goes over the wire: written out, and read back in. `json.encode` and a route's answer ask that a type can be written;
@@ -13811,6 +13876,10 @@ wire_named :: proc(t: ^Type, ways: Wire_Ways, seen: ^map[^Named_Info]bool, insid
 	d := info.type_decl
 	name := type_name(t)
 	switch {
+	case info.kind == .Interface && info.asks_marshal:
+		// Written as what it holds, through its table. Nothing that's read says which of its types to make.
+		if .Read not_in ways do return {}
+		return Wire_Problem{alone = fmt.tprintf("`%s` is an interface: a value held as one is encoded as the type it holds, but nothing that's read says which of its types to make, so it can't be decoded", name), at = fmt.tprintf("is `%s`, an interface, which can be encoded but not decoded, as nothing that's read says which of its types to make", name), reading = true, help = fmt.tprintf("Decode one of the types that says `%s`, and hold that as `%s`.", name, name)}
 	case info.kind == .Interface:
 		return wire_leaf(t, "is an interface, which could hold anything", fmt.tprintf("is `%s`, an interface, which could hold anything", name))
 	case info.kind == .Foreign:
@@ -14186,3 +14255,4 @@ check_custom_marshal :: proc(failed: ^bool, info: ^Named_Info, wire: ^Type) {
 		at = prune(next)
 	}
 }
+

@@ -826,7 +826,7 @@ variant_text :: proc(file: ^Source_File, v: Variant_Decl) -> string {
 type_signature :: proc(info: ^Named_Info) -> string {
 	if info.kind == .Prim do return fmt.tprintf("built-in type %s", info.name)
 	file := info.pkg != nil ? info.pkg.file : nil
-	if info.iface_decl != nil do return fmt.tprintf("interface %s {{ %d methods }}", info.name, len(info.iface_decl.methods))
+	if info.iface_decl != nil do return fmt.tprintf("interface %s%s {{ %d methods }}", info.name, info.asks_marshal ? ": Marshal" : "", len(info.iface_decl.methods))
 	d := info.type_decl
 	if d == nil || file == nil do return fmt.tprintf("type %s", info.name)
 	if source, merged := merged_sources[d]; merged do file = source
