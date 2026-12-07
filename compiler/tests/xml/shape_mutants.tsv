@@ -4,9 +4,9 @@ any_child_is_the_step	compiler/lib/xml_shape.slop	    if child.name.local != ste
 two_where_one_goes_is_the_first	compiler/lib/xml_shape.slop	  if count != 1 {	  if count == 0 {
 two_of_an_optional_is_the_first	compiler/lib/xml_shape.slop	  if count > 1 {	  if false {
 nil_is_not_looked_at	compiler/lib/xml_shape.slop	return element.attribute("nil", namespace: Some(XSI_NS)) == Some("true")	return element.attribute("nil", namespace: Some(XSI_NS)) == Some("yes")
-spaces_stay_on_a_number	compiler/lib/xml_shape.slop	    _ => text.trim()	    _ => text
-one_and_zero_are_not_a_bool	compiler/lib/xml_shape.slop	    bool => asFlag(text.trim())	    bool => text.trim()
-an_empty_element_is_a_value	compiler/lib/xml_shape.slop	      if text.trim().isEmpty() { return Some(None) }	      if false && text.trim().isEmpty() { return Some(None) }
+spaces_stay_on_a_number	compiler/lib/xml_shape.slop	    _ => text.trim(ascii: true)	    _ => text
+one_and_zero_are_not_a_bool	compiler/lib/xml_shape.slop	    bool => asFlag(text.trim(ascii: true))	    bool => text.trim(ascii: true)
+an_empty_element_is_a_value	compiler/lib/xml_shape.slop	      if text.trim(ascii: true).isEmpty() { return Some(None) }	      if false && text.trim(ascii: true).isEmpty() { return Some(None) }
 pascal_case_is_as_written	compiler/src/prelude.slop	  if casing == 3 { return "${chars[0].upper()}${name.slice(chars[0].byteLength())}" }	  if casing == 3 { return name }
 camel_case_is_as_written	compiler/src/prelude.slop	  if small == 0 { return name }	  if small >= 0 { return name }
 a_part_keeps_no_namespace	compiler/lib/xml_shape.slop	own with { namespace: if own.namespace.isSome() { own.namespace } else { b.base.namespace } }	own
@@ -32,7 +32,7 @@ a_key_twice_is_the_last	compiler/lib/xml_shape.slop	      if out.has(child.name.
 elements_in_a_value_are_passed_over	compiler/lib/xml_shape.slop	      Node.Element(_) => return None	      Node.Element(_) => {}
 a_tuple_is_text	compiler/lib/xml_shape.slop	  if !isText<X>() { panic(	  if false { panic(
 a_default_is_never_used	compiler/lib/xml_shape.slop	      if r.has(element, targets[i]) { fieldFrom<f.Type>(element, targets[i], r) } else { Some(f.default) }	      if true { fieldFrom<f.Type>(element, targets[i], r) } else { Some(f.default) }
-a_list_at_two_steps_is_not_wrapped	compiler/lib/xml_shape.slop	nameObject(self.steps[0], [("wrapped", __Wire.Flag(true))])	nameObject(self.steps[0], [])
+a_list_at_two_steps_is_not_wrapped	compiler/lib/xml_shape.slop	nameObject(self.steps[0], [("wrapped", $Wire.Flag(true))])	nameObject(self.steps[0], [])
 a_client_that_takes_neither_is_answered	compiler/lib/http_xml.slop	  if forXml <= 0.0 && forJson <= 0.0 { return 0 }	  if false { return 0 }
 json_is_never_preferred	compiler/lib/http_xml.slop	  return if forJson > forXml { AS_JSON } else { AS_XML }	  return AS_XML
 any_body_is_taken_as_xml	compiler/lib/http_xml.slop	    if sentAs == 0 { return problemSaying(.UnsupportedMediaType	    if false { return problemSaying(.UnsupportedMediaType
@@ -45,8 +45,8 @@ a_created_is_a_200	compiler/lib/http_xml.slop	      withHeaders(Response { statu
 no_body_is_read_as_one	compiler/lib/http_xml.slop	  } else if request.bytes.length == 0 && sentAs != AS_JSON {	  } else if false {
 a_document_has_json_only	compiler/lib/openapi.slop	  if let body = self.requestBody(shapes.body, if op.kinds.isEmpty() { [op.bodyKind] } else { op.kinds }) {	  if let body = self.requestBody(shapes.body, [op.bodyKind]) {
 a_schema_has_no_xml_names	compiler/lib/openapi.slop	  return if let object = self.xml.get("${of} ${field}") { plus(out, [("xml", object)]) } else { out }	  return out
-a_format_is_not_written	compiler/lib/xml_shape.slop	      let made = time.__write(value, format.compiled)	      let made = textOf(value) ?? format.compiled
-a_format_is_not_read	compiler/lib/xml_shape.slop	      let read = time.__read<X>(text.trim(), format.pattern, format.compiled) else why {	      let read = time.__read<X>(text.trim(), format.pattern, time.__compile("yyyy-MM-dd")) else why {
+a_format_is_not_written	compiler/lib/xml_shape.slop	      let made = time.$write(value, format.compiled)	      let made = textOf(value) ?? format.compiled
+a_format_is_not_read	compiler/lib/xml_shape.slop	      let read = time.$read<X>(text.trim(ascii: true), format.pattern, format.compiled) else why {	      let read = time.$read<X>(text.trim(ascii: true), format.pattern, time.$compile("yyyy-MM-dd")) else why {
 any_field_takes_a_format	compiler/lib/xml_shape.slop	    _ => Some("a `format` is a pattern for a date or a time, and this field is of type `${named}`")	    _ => None
 a_moment_needs_no_offset	compiler/lib/time.slop	  if of == "Instant" && !offset && !letters.has("V") { return missing(	  if false { return missing(
 a_format_reads_a_beginning	compiler/lib/time.slop	  if at < text.length { return Err("there	  if false { return Err("there
@@ -54,5 +54,5 @@ a_zone_takes_any_offset	compiler/lib/time.slop	  if made.offsetSeconds != offset
 a_weekday_is_not_checked	compiler/lib/time.slop	    if made.dayOfWeek().number() != weekday	    if false
 a_zone_is_any_bytes	compiler/lib/time.slop	 && zoneByte(text.byteAt(end)) { end += 1 }	 { end += 1 }
 openapi_says_a_format_is_rfc_3339	compiler/lib/openapi.slop	if self.formatted(of, f.name) { asText(f.shape) }	if false { asText(f.shape) }
-a_target_keeps_no_format	compiler/lib/xml_shape.slop	  if __marked<Formatted, Formatted>() { format = config.entries.find(entry => entry.field == field)?.format }	  if false { format = config.entries.find(entry => entry.field == field)?.format }
+a_target_keeps_no_format	compiler/lib/xml_shape.slop	  if $marked<Formatted, Formatted>() { format = config.entries.find(entry => entry.field == field)?.format }	  if false { format = config.entries.find(entry => entry.field == field)?.format }
 openapi_has_no_x_format	compiler/lib/xml_shape.slop	    if let format = self.format {	    if let format = (self with { format: None }).format {
