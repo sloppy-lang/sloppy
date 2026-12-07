@@ -4352,6 +4352,45 @@ a_struct_kept_whole_is_held_to_the_header :: proc(t: ^testing.T) {
 	_ = os.remove_all(dir)
 }
 
+// What a `drops` that no block declares gets wrong, each said by this compiler before the C compiler's words, which don't say a drop is
+// what they're about: a function that takes more than the value, in any block; a macro, which a `checked` block can't ask the type of;
+// and a function the header declares that nothing defines. And in a `checked` block one that returns a pointer is refused, as a declared
+// one is: what a drop returns is thrown away.
+@(test)
+a_drop_no_block_declares_says_what_is_wrong :: proc(t: ^testing.T) {
+	dir := "build/checked_drops_said_test"
+	header := "#include <stdlib.h>\ntypedef struct thing { int n; } thing;\nstatic inline thing *thing_new(void) { return calloc(1, sizeof(thing)); }\nstatic inline int thing_n(const thing *t) { return t->n; }\nstatic inline void thing_free2(thing *t, int flags) { (void)flags; free(t); }\nstatic inline thing *thing_free_ret(thing *t) { free(t); return NULL; }\nstatic inline int thing_free_int(thing *t) { free(t); return 0; }\nvoid thing_free_missing(thing *t);\n#define thing_free_macro(t) free(t)\n"
+	Case :: struct { drops, checked: string, wants: []string }
+	cases := []Case {
+		{"thing_free_int", " checked", nil},
+		{"thing_free_macro", "", nil},
+		{"thing_free2", "", {"sloppy: main.slop:2: `T` drops with `thing_free2`, and in d.h that takes more than the one `T`", "Write a small C helper that takes one and calls `thing_free2` with the rest"}},
+		{"thing_free2", " checked", {"sloppy: main.slop:2: `T` drops with `thing_free2`, and in d.h that takes more than the one `T`"}},
+		{"thing_free_macro", " checked", {"sloppy: main.slop:2: `T` drops with `thing_free_macro`, which isn't a function in d.h: it's a macro", "Declare it in the block, as `fn thing_free_macro(value: T)`"}},
+		{"thing_free_missing", "", {"sloppy: main.slop:2: `T` drops with `thing_free_missing`, which d.h declares and nothing that's linked defines", "`link` the C file or the library that has it"}},
+		{"thing_free_ret", " checked", {"main.slop:2:", "in d.h it returns something that isn", "what a drop returns is thrown away"}},
+	}
+	for cc in ([]string{"clang", "gcc"}) {
+		if state, _, _, err := os.process_exec(os.Process_Desc{command = {cc, "--version"}}, context.allocator); err != nil || state.exit_code != 0 do continue
+		env := []string{fmt.tprintf("SLOPPY_CC=%s", cc)}
+		for c in cases {
+			source := fmt.tprintf("extern \"d.h\"%s {{\n  type T = \"thing *\" drops %s\n  fn thing_new(): T?\n  fn thing_n(t: T): cint\n}}\nfn main() {{\n  let t = thing_new() else {{ return }}\n  print(\"${{thing_n(t)}}\")\n}}\n", c.checked, c.drops)
+			write_program(t, dir, {{"main.slop", source}, {"d.h", header}})
+			code, output := sloppy_with_env(dir, env, "run", "main.slop")
+			if c.wants == nil {
+				testing.expectf(t, code == 0 && output == "0\n", "%s%s, %s: exit %d:\n%s", cc, c.checked, c.drops, code, output)
+				continue
+			}
+			testing.expectf(t, code == 1, "%s%s, %s: exit %d:\n%s", cc, c.checked, c.drops, code, output)
+			for want in c.wants do testing.expectf(t, strings.contains(output, want), "%s%s, %s should say %q:\n%s", cc, c.checked, c.drops, want, output)
+			if strings.has_prefix(c.wants[0], "sloppy:") {
+				testing.expectf(t, strings.index(output, c.wants[0]) < strings.index(output, fmt.tprintf("%s failed:", cc)) && strings.count(output, c.wants[0]) == 1, "%s%s, %s: said first, and once:\n%s", cc, c.checked, c.drops, output)
+			}
+		}
+	}
+	_ = os.remove_all(dir)
+}
+
 // The struct a `..` keeps is a member of a record, which is aligned to 16 bytes and no more. One that C aligns to more, as for AVX or a
 // cache line, would reach C at an address it can't be at, so it's refused in any block, and told to be an opaque type. One aligned to 16,
 // as with an SSE vector in it, is kept.

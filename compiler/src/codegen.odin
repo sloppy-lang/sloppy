@@ -6318,6 +6318,9 @@ extern_drop_check :: proc(out: ^strings.Builder, pkg: ^Package, d: ^Type_Decl, c
 	sbprintf(out, "#pragma GCC diagnostic push\n%s#pragma GCC diagnostic error \"-Wimplicit-function-declaration\"\n", QUIET_CALL)
 	sbprintf(out, "%stypedef __typeof__(%s(sl_a0)) sl_extern_returned;\n", line, name)
 	sbprintf(out, "%s_Static_assert(%s, %s);\n", line, strings.to_string(compatible), c_string(why))
+	// And it returns nothing or a number, as a declared one has to: what it returns is thrown away, so a pointer would be lost.
+	why = tprintf("`%s` can't drop a `%s`: in %s it returns something that isn't a number, and what a drop returns is thrown away, so a pointer it returned would never be freed. Write a small C helper that calls it and returns nothing, and name that.", name, d.name, d.c_header)
+	sbprintf(out, "%s_Static_assert(_Generic((sl_extern_returned *)0, void *: 1, _Bool *: 1, char *: 1, signed char *: 1, unsigned char *: 1, short *: 1, unsigned short *: 1, int *: 1, unsigned *: 1, long *: 1, unsigned long *: 1, long long *: 1, unsigned long long *: 1, float *: 1, double *: 1, long double *: 1, default: 0), %s);\n", line, c_string(why))
 	sbprintf(out, "#pragma GCC diagnostic pop\n%s(void)%s(sl_a0);\n", line, name)
 	sbprintf(out, "%s}}\n#pragma GCC diagnostic pop\n", line)
 }

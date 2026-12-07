@@ -33,6 +33,7 @@ explain_c_errors :: proc(said: string) -> string {
 			}
 		}
 	}
+	undeclared_drops(&out, said, told)
 	incomplete_structs(&out, said)
 	array_structs(&out, said)
 	defined := duplicate_symbols(said)
@@ -183,6 +184,44 @@ undeclared_extern :: proc(out: ^strings.Builder, name: string) {
 			fmt.sbprintf(out, "sloppy: %s:%d: `%s` drops with `%s`, which no `extern` block here declares, and C finds no declaration of it in %s either.\n", path_at(pkg.file, d.drops.pos.offset), d.drops.pos.line, d.name, name, d.c_header)
 			fmt.sbprintf(out, "  Check its name. What drops a type is a C function that takes one, as `free` or `fclose` is, and the header the block names has to declare it.\n")
 			return
+		}
+	}
+}
+
+// What a type `drops` with, where no block declares it and C's own function of that name can't be the one. The C compiler's words for each
+// don't say which `drops` they're about, or that a drop is what's wrong:
+//
+// - One that takes more than the value: "too few arguments to function call", with the name in a note (clang) or in the error (gcc).
+// - A macro, in a `checked` block, which asks for the function's type: "use of undeclared identifier" (clang) and "undeclared" (gcc), where
+//   a name C doesn't have at all is "call to undeclared function", which `undeclared_extern` has said already.
+// - One the header declares and nothing that's linked defines: the linker's "undefined symbol" (lld), "undefined reference to" (GNU ld) or
+//   `"_name", referenced from` (macOS).
+@(private = "file")
+undeclared_drops :: proc(out: ^strings.Builder, said: string, told: map[string]bool) {
+	for pkg in c.packages {
+		if pkg.ast == nil do continue
+		for d in pkg.ast.types {
+			info := pkg.types[d.name] or_else nil
+			name := d.drops.text
+			if name == "" || info == nil || info.type_decl != d || info.drops == nil || !info.drops.decl.drops_only || name in told do continue
+			at := fmt.tprintf("sloppy: %s:%d: `%s` drops with `%s`", path_at(pkg.file, d.drops.pos.offset), d.drops.pos.line, d.name, name)
+			quoted := false
+			for quote in ([][2]string{{"'", "'"}, {"‘", "’"}, {"`", "'"}}) do quoted = quoted || strings.contains(said, fmt.tprintf("%s%s%s", quote[0], name, quote[1]))
+			undeclared := false
+			for words in ([]string{"use of undeclared identifier '%s'", "‘%s’ undeclared", "'%s' undeclared"}) do undeclared = undeclared || strings.contains(said, fmt.tprintf(words, name))
+			undefined := false
+			for words in ([]string{"undefined symbol: %s\n", "undefined reference to `%s'", "undefined reference to '%s'", "\"_%s\", referenced from"}) do undefined = undefined || strings.contains(said, fmt.tprintf(words, name))
+			switch {
+			case strings.contains(said, "too few arguments to function") && quoted:
+				fmt.sbprintf(out, "%s, and in %s that takes more than the one `%s`, so there's nothing to pass it for the rest.\n", at, d.c_header, d.name)
+				fmt.sbprintf(out, "  What drops a type is a C function that takes one and nothing else, as `free` or `fclose` is. Write a small C helper that takes one and calls `%s` with the rest, and name that.\n", name)
+			case undeclared:
+				fmt.sbprintf(out, "%s, which isn't a function in %s: it's a macro, or something else with no type to ask about, and a `checked` block asks.\n", at, d.c_header)
+				fmt.sbprintf(out, "  Declare it in the block, as `fn %s(value: %s)`, which is checked as a call and so can be a macro.\n", name, d.name)
+			case undefined:
+				fmt.sbprintf(out, "%s, which %s declares and nothing that's linked defines.\n", at, d.c_header)
+				fmt.sbprintf(out, "  `link` the C file or the library that has it.\n")
+			}
 		}
 	}
 }
