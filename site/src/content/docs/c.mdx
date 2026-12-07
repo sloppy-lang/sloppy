@@ -315,7 +315,7 @@ The program is the same on Linux and macOS but for `st_mtim`, which only Linux's
 - **`pointer Stat`** passes the address of a copy, for C to read. What C writes there is lost.
 - **`out`** is a struct C fills, which comes back as it is, not as `T?`. **`inout`** is copied in and back.
 
-What a struct can't have is a pointer, a string among them, as nothing says who frees what it points at. Nor is there a union or a bitfield, a field C declares `const`, or a struct inside itself. A struct C keeps a pointer to after the call is an opaque type, and so is one C owns and returns a pointer to. Those need a small C helper.
+What a struct can't have is a pointer, a string among them, as nothing says who frees what it points at. The one exception is a buffer lent for the call, below. Nor is there a union or a bitfield, a field C declares `const`, or a struct inside itself. A struct C keeps a pointer to after the call is an opaque type, and so is one C owns and returns a pointer to. Those need a small C helper.
 
 ### Keeping the rest
 
