@@ -214,7 +214,7 @@ pub fn Child.read(self, stream: Stream = .Stdout): Bytes? {
 
 // What it's written to either output since the last read, from whichever has something first, or `None` once both have ended. It's how one task reads both
 // outputs of a child started with `stderr: .Piped`, as a `Child` stays with one task. Two lines, one on each, come in the order they're read, which can differ
-// from the order they were written.
+// from the order they were written: with something on both, stdout's comes first, unless the last piece was stdout's, so neither keeps the other waiting.
 pub fn Child.readEither(self): Piece? {
   let some = sl_process_read_either(self.proc) else { return None }
   return Piece { stream: if sl_process_read_from(self.proc) == 1 { .Stderr } else { .Stdout }, bytes: Bytes(some) }

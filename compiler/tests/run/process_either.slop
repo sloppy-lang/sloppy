@@ -1,0 +1,69 @@
+// `readEither`: which output comes first when both have something, and that a read cancelled part way loses nothing.
+import std/fs
+import std/process
+import std/tasks { Atom, Cancel }
+
+fn sh(script: string): List<string> { return ["sh", "-c", script] }
+
+// Whether the file is there within 10 s. The child makes one once it has written, so both outputs have something by then.
+fn written(path: string): bool {
+  var looks = 0
+  while !fs.exists(path) && looks < 1000 {
+    sleep(Duration.millis(10))
+    looks += 1
+  }
+  return fs.exists(path)
+}
+
+fn main(): Result<void> {
+  // With something on both, stdout's comes first, at the start and after stderr's. After stdout's it's stderr's, so neither waits on the other. The child
+  // writes each step, makes that step's file, and waits to be told to go on.
+  let dir = try process.text(["mktemp", "-d", "/tmp/sloppy-process-either.XXXXXX"])
+  defer { let _ = fs.removeTree(dir) }
+  let steps = "printf a; printf b >&2; : >$0/1; read x; printf c; printf d >&2; : >$0/2; read x; printf e; : >$0/3; read x; printf f; printf g >&2; : >$0/4; read x"
+  let turns = try process.start(["sh", "-c", steps, dir], stderr: .Piped)
+  var heard: List<string> = []
+  for step in 1..=4 {
+    if !written("${dir}/${step}") { heard = heard.add("step ${step} never came") }
+    for _ in 0..(if step == 3 { 1 } else { 2 }) {
+      if let piece = turns.readEither() { heard = heard.add("${if piece.stream is .Stderr { "!" } else { "" }}${piece.bytes.toTextLossy()}") }
+    }
+    let _ = turns.write("\n")
+  }
+  print("in turn: ${heard.join(" ")}, then ${turns.readEither().isNone()}, ${turns.wait()}")
+
+  // Two outputs that never let up, read under a time limit that keeps running out. A read that's cancelled while it lets other tasks run keeps what it had
+  // read for the next, so every byte arrives once, in order, and none is given to a task that's on its way out.
+  let flood = try process.start(sh("seq 1 300000 & seq 1 300000 >&2; wait"), stderr: .Piped)
+  let lengths = [Atom.new(0), Atom.new(0)]
+  let sums = [Atom.new(0), Atom.new(0)]
+  let ended = Atom.new(false)
+  var cancelled = 0
+  while !ended.get() {
+    let ran = Cancel.after(Duration.nanos(300000)).run(() => {
+      while let piece = flood.readEither() {
+        let which = if piece.stream is .Stderr { 1 } else { 0 }
+        var sum = sums[which].get()
+        for byte in piece.bytes { sum = (sum * 31 + byte) % 1000000007 }
+        sums[which].set(sum)
+        lengths[which].update(n => n + piece.bytes.length)
+      }
+      ended.set(true)
+      return Ok()
+    })
+    if ran.isErr() { cancelled += 1 }
+  }
+  var whole = 0
+  var bytes = 0
+  for n in 1..=300000 {
+    for byte in "${n}\n".toBytes() { whole = (whole * 31 + byte) % 1000000007 }
+    bytes += "${n}".length + 1
+  }
+  print("cut short more than once: ${cancelled > 1}, and it exited with ${flood.wait()}")
+  print("stdout whole: ${lengths[0].get() == bytes && sums[0].get() == whole}, stderr whole: ${lengths[1].get() == bytes && sums[1].get() == whole}")
+  return Ok()
+}
+
+// expect: in turn: a !b c !d e !g f, then true, 0
+// expect: cut short more than once: true, and it exited with 0
+// expect: stdout whole: true, stderr whole: true
