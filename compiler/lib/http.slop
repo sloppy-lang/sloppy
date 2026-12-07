@@ -1322,8 +1322,16 @@ fn decodeForm<T: Marshal>(wire: jsonText.Value, problems: MutList<Placed>, style
   return value
 }
 
+// Whether a route's body is `void`, so there's none to read.
+fn bodyless<B>(): bool {
+  return match type B {
+    void => true
+    _ => false
+  }
+}
+
 fn decodeBody<B: Marshal>(request: Request, problems: MutList<Placed>, style: Style): B? {
-  if $isVoid<B>() || request.bytes.length == 0 {
+  if bodyless<B>() || request.bytes.length == 0 {
     let d = jsonText.$decodingFor(style.format, pointers: style.pathForm is .Pointer)
     let value = $unmarshal<B>($absent(), d)
     for p in d.problems { problems.push(Placed { problem: Problem { fields: p.fields, code: p.code, message: p.message }, place: Some("body") }) }
@@ -1361,7 +1369,10 @@ fn pathNames(pattern: string): List<string> {
 // route with no `Query`.
 fn queryWire<Query>(query: string): jsonText.Value {
   let fields = MutMap.empty<string, jsonText.Value>()
-  if $isVoid<Query>() { return jsonText.Value.Fields(fields.freeze()) }
+  match type Query {
+    void => { return jsonText.Value.Fields(fields.freeze()) }
+    _ => {}
+  }
   let first = MutMap.empty<string, string>()
   let names = MutList.empty<string>()
   for pair in query.split("&") {
