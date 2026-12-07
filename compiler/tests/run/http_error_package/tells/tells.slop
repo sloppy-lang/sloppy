@@ -1,15 +1,16 @@
 // What `http` does for an `http.HttpError`, written again as a package of a user's own, to show there's nothing in it the compiler does for `http`
 // alone: an interface that says what a client hears of a failure, and a route whose handler's error is whatever type it likes. A type says it's a
 // `Tells` where it's declared, and one held as the interface is sent as its own type is, since everything that's sent comes through the interface.
-// What `http` has that a package hasn't is a type's fields without a method for them, which a `Tells` writes as its `fields`.
+// What a failure usually says is the interface's to give: no headers, and all its fields. Those are defaults, so a type writes `status` and
+// `code` and only what it does differently, and the default of `fields` asks that a type that takes it can be encoded, where the type's declared.
 import std/http { Request, Response }
 import std/json
 
 pub interface Tells {
   fn status(self): http.Status
   fn code(self): string
-  fn headers(self): List<(string, string)>
-  fn fields(self): json.Value // what's sent beside the code: `json.Value.of(self)` for all of it
+  fn headers(self): List<(string, string)> { return [] }
+  fn fields(self): json.Value { return json.Value.of(self) } // what's sent beside the code: all of it, unless the type writes its own
 }
 
 // A handler's `Ok` as text, or its error: a `Tells` as a problem with its own status, code, fields and headers, and anything else as a 500 that says

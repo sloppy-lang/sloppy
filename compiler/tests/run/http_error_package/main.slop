@@ -31,6 +31,7 @@ fn held(which: string): Result<string, http.HttpError> {
 }
 
 // The same with an interface of a package's own, `tells.Tells`, and its own route: what `http` does for an `HttpError` is what any package can write.
+// `Gone` doesn't say it's one, so it has none of the interface's defaults and writes every method to look like one.
 type Gone = { what: string }
 fn Gone.status(self): http.Status { return .Gone }
 fn Gone.code(self) { return "gone" }
@@ -40,13 +41,11 @@ fn Gone.fields(self) { return json.Value.of(self) }
 type Later: tells.Tells = { seconds: int }
 fn Later.status(self): http.Status { return .ServiceUnavailable }
 fn Later.code(self) { return "later" }
-fn Later.headers(self) { return [("Retry-After", "${self.seconds}")] }
-fn Later.fields(self) { return json.Value.of(self) }
+fn Later.headers(self) { return [("Retry-After", "${self.seconds}")] } // and its fields are all of them, which is `Tells`'s default
 
 type Lost: tells.Tells = { what: string, where: string }
 fn Lost.status(self): http.Status { return .NotFound }
-fn Lost.code(self) { return "lost" }
-fn Lost.headers(self) { return [] }
+fn Lost.code(self) { return "lost" } // and no headers, which is `Tells`'s default
 fn Lost.fields(self) { return json.Value.object([("what", .Text(self.what))]) } // only what it chooses to say
 
 fn told(request: Request): Result<string, tells.Tells> {
