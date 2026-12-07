@@ -33,6 +33,7 @@ explain_c_errors :: proc(said: string) -> string {
 			}
 		}
 	}
+	incomplete_structs(&out, said)
 	defined := duplicate_symbols(said)
 	if len(defined) > 0 do defined_in_extern_header(&out, defined[:], objects_named(said))
 	// What answers `sl_cancelled` is only linked where C the build reads has its name: see `asks_cancelled`. lld says "undefined symbol: sl_cancelled",
@@ -181,6 +182,25 @@ undeclared_extern :: proc(out: ^strings.Builder, name: string) {
 			fmt.sbprintf(out, "sloppy: %s:%d: `%s` drops with `%s`, which no `extern` block here declares, and C finds no declaration of it in %s either.\n", path_at(pkg.file, d.drops.pos.offset), d.drops.pos.line, d.name, name, d.c_header)
 			fmt.sbprintf(out, "  Check its name. What drops a type is a C function that takes one, as `free` or `fclose` is, and the header the block names has to declare it.\n")
 			return
+		}
+	}
+}
+
+// A struct declared with `..` whose type C only names, so nothing can hold one whole. clang says "incomplete type 'T'", and gcc the same with its own
+// quotes, each where the program's C asks how big it is. What a library keeps the inside of to itself is reached through a pointer, as an opaque type.
+@(private = "file")
+incomplete_structs :: proc(out: ^strings.Builder, said: string) {
+	if !strings.contains(said, "incomplete type") do return
+	for pkg in c.packages {
+		if pkg.ast == nil do continue
+		for d in pkg.ast.types {
+			in_c := d.c_struct
+			if in_c == nil || !in_c.rest do continue
+			named := false
+			for quote in ([][2]string{{"'", "'"}, {"‘", "’"}, {"`", "'"}}) do named = named || strings.contains(said, fmt.tprintf("incomplete type %s%s%s", quote[0], in_c.c_name, quote[1]))
+			if !named do continue
+			fmt.sbprintf(out, "sloppy: %s:%d: `%s` keeps C's `%s` whole, with `..`, and %s only names that type: it doesn't say what's in it or how big it is.\n", path_at(pkg.file, d.pos.offset), d.pos.line, d.name, in_c.c_name, in_c.header)
+			fmt.sbprintf(out, "  Make it an opaque type, `type %s = \"%s *\"`, which is a pointer the library's own functions make and take, with `drops` naming what frees one.\n", d.name, in_c.c_name)
 		}
 	}
 }

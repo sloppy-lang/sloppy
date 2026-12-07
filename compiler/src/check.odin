@@ -1804,6 +1804,39 @@ check_extern_struct :: proc(d: ^Type_Decl, info: ^Named_Info) {
 	}
 }
 
+// A struct declared with `..`, which keeps C's own struct whole, that a type is or holds, or nil. Two that look the same may differ in what
+// the program can't see, so nothing here compares one, hashes one or encodes one.
+keeps_c_whole :: proc(t: ^Type, seen: ^map[^Named_Info]bool) -> ^Type {
+	t := prune(t)
+	#partial switch t.kind {
+	case .Set:
+		for m in t.members {
+			if inside := keeps_c_whole(m, seen); inside != nil do return inside
+		}
+	case .Named, .Variant:
+		if in_c := c_struct_of(t); in_c != nil && in_c.rest do return t
+		for a in t.args {
+			if inside := keeps_c_whole(a, seen); inside != nil do return inside
+		}
+		// As for a function inside: what's mutable is compared by which one it is, and so is a value of an interface.
+		info := t.info
+		if info.is_mutable || info.kind == .Interface || info.kind == .Foreign || info in seen do return nil
+		seen[info] = true
+		for f in info.fields {
+			if inside := keeps_c_whole(subst(f.type, info.params, t.args), seen); inside != nil do return inside
+		}
+		for v in info.variants {
+			for f in v.fields {
+				if inside := keeps_c_whole(subst(f.type, info.params, t.args), seen); inside != nil do return inside
+			}
+			for p in v.payload {
+				if inside := keeps_c_whole(subst(p, info.params, t.args), seen); inside != nil do return inside
+			}
+		}
+	}
+	return nil
+}
+
 // How a C struct has another inside it, however deep: "in turn" for a field of that type, or "through `C`", or nothing.
 @(private = "file")
 struct_holds :: proc(outer, wanted: ^Named_Info, seen: map[^Named_Info]bool) -> string {
@@ -10144,7 +10177,13 @@ check_binary :: proc(e: ^Expr, v: Binary, expected: ^Type) -> ^Type {
 
 	case .Eq, .Ne:
 		left, right := check_sides(v, nil)
-		compare_types(e, v, left, right)
+		if compare_types(e, v, left, right) {
+			seen := make(map[^Named_Info]bool, context.temp_allocator)
+			if whole := keeps_c_whole(left, &seen); whole != nil {
+				holds := types_equal(whole, prune(left)) ? "" : fmt.tprintf(" holds a `%s`, which", type_name(whole))
+				error(e.pos, e.end, fmt.tprintf("`%s`%s keeps the rest of C's struct, which `%s` can't see, so two can't be compared", type_name(left), holds, op), fmt.tprintf("Compare the fields it names, as `a.x %s b.x`, or what the library's own functions say of each. Two that have the same fields may differ in the rest.", op))
+			}
+		}
 		return t_bool
 
 	case .Lt, .Gt, .Le, .Ge:
@@ -12887,6 +12926,13 @@ check_key :: proc(e: ^Expr) {
 	if !is_call || len(res.to) == 0 do return
 	key := res.to[0]
 	seen := make(map[^Named_Info]bool, context.temp_allocator)
+	whole_seen := make(map[^Named_Info]bool, context.temp_allocator)
+	if whole := keeps_c_whole(key, &whole_seen); whole != nil {
+		what := "keys" if res.f.owner.name != "Set" && res.f.owner.name != "MutSet" else "items"
+		holds := types_equal(whole, prune(key)) ? "it" : fmt.tprintf("it holds `%s`, which", type_name(whole))
+		error(e.pos, e.end, fmt.tprintf("a `%s`'s %s can't be `%s`, as %s keeps the rest of C's struct, which has no equality to hash", res.f.owner.name, what, type_name(key), holds), "Key it by the fields it names, or by something of the program's own.")
+		return
+	}
 	if inside := holds_fn(key, &seen); inside != nil {
 		what := "keys" if res.f.owner.name != "Set" && res.f.owner.name != "MutSet" else "items"
 		if types_equal(inside, key) {
@@ -13220,6 +13266,8 @@ wire_named :: proc(t: ^Type, ways: Wire_Ways, seen: ^map[^Named_Info]bool, insid
 		return wire_leaf(t, "is an interface, which could hold anything", fmt.tprintf("is `%s`, an interface, which could hold anything", name))
 	case info.kind == .Foreign:
 		return wire_leaf(t, "is a handle for C, which has no encoded form", fmt.tprintf("is `%s`, a handle for C, which has no encoded form", name))
+	case c_struct_of(t) != nil && c_struct_of(t).rest:
+		return wire_leaf(t, "keeps the rest of C's struct, which has no encoded form", fmt.tprintf("is `%s`, which keeps the rest of C's struct, and that has no encoded form", name), "Encode a record of the program's own, made of the fields it reads from this one.")
 	case d == nil || info.is_prelude && says_marshal(d) == nil:
 		return wire_leaf(t, "has no encoded form", fmt.tprintf("is `%s`, which has no encoded form", name))
 	}

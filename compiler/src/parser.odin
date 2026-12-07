@@ -1629,7 +1629,8 @@ c_name_written :: proc(p: ^Parser, written: Token) -> string {
 }
 
 // `struct { width: f32, height: f32 }`, or `struct "struct timespec" { tv_sec: clong, tv_nsec: clong }` where C calls it something else. A field
-// is named as C names it. Its type is a number, a `bool`, another struct, or `f32[16]` for an array of numbers.
+// is named as C names it. Its type is a number, a `bool`, another struct, or `f32[16]` for an array of numbers. A `..` after the fields keeps
+// the rest of C's struct in the record, as `struct "wuffs_base__status" { .. }` keeps all of one whose fields aren't the program's to read.
 @(private = "file")
 parse_extern_struct :: proc(p: ^Parser, d: ^Type_Decl, checked: bool, header: string) {
 	in_c := new(Extern_Struct)
@@ -1644,6 +1645,17 @@ parse_extern_struct :: proc(p: ^Parser, d: ^Type_Decl, checked: bool, header: st
 	for !at(p, .RBrace) && !at(p, .EOF) {
 		mark_item(p)
 		before := p.i
+		// `..` is the rest of C's struct, kept as C has it. It's the last thing in the braces, as it is in a pattern.
+		if at(p, .DotDot) {
+			dots := next(p)
+			in_c.rest, in_c.rest_pos = true, dots.pos
+			accept_comma(p)
+			if !at(p, .RBrace) && !at(p, .EOF) {
+				fail(p, peek(p), "`..` is the rest of the struct, so it goes last", "Write the fields the program reads and sets first, and then `..`.")
+				for !at(p, .RBrace) && !at(p, .EOF) do next(p)
+			}
+			break
+		}
 		if keyword_at(p) && kind_at(p, 1) != .Colon do break
 		name := expect_field_name(p)
 		expect(p, .Colon)

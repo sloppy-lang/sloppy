@@ -862,6 +862,8 @@ type_signature :: proc(info: ^Named_Info) -> string {
 		shown := make([dynamic]Field_Decl, context.temp_allocator)
 		for f in d.fields do if !is_internal_name(f.name) && (!d.is_opaque || f.is_pub || !info.is_prelude && info.pkg.lib == nil) do append(&shown, f)
 		if len(shown) == 0 && len(d.fields) > 0 do return fmt.tprintf("%s %s%s", word, d.name, params)
+		// A struct of C's that keeps what it doesn't name says so, as its declaration does.
+		if d.c_struct != nil && d.c_struct.rest do return fmt.tprintf("%s %s = {{ %s%s.. }}", word, d.name, fields_text(file, shown[:]), len(shown) > 0 ? ", " : "")
 		return fmt.tprintf("%s %s%s = {{ %s }}", word, d.name, params, fields_text(file, shown[:]))
 	case .Union:
 		parts := make([dynamic]string, context.temp_allocator)

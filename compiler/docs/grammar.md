@@ -108,7 +108,7 @@ extern     = 'extern' STRING 'checked'? '{' ('pub'? (c_fn | c_type | c_const))* 
 c_fn       = 'blocking'? 'fn' NAME '(' c_param,* ')' (':' type ('frees' NAME)?)?   // no body. `blocking` runs it on the pool of threads
 c_param    = NAME ':' ('out' | 'inout' | 'pointer')? type ('frees' NAME)? ('=' 'lengthOf' NAME)?   // `out` and `lengthOf` parameters aren't passed, and an `out` comes back. `frees` is for an `out string`
 c_type     = 'type' NAME ('=' STRING)? ('drops' NAME)?   // the string is what C calls it. `drops` names a function of the block's, or C's own, as `free`
-           | 'type' NAME '=' 'struct' STRING? '{' c_field,* '}'   // a struct that's copied each way, and a record here
+           | 'type' NAME '=' 'struct' STRING? '{' c_field,* '..'? '}'   // a struct that's copied each way, and a record here. `..` keeps the rest of C's struct in it
            | 'type' NAME '=' 'int' STRING   // a whole number C has a name for, as `off_t`, and an `int` here
 c_field    = NAME ':' type ('[' INT ']')?   // `m: f32[16]` is an array of numbers, a list here
 c_const    = 'const' NAME ':' type

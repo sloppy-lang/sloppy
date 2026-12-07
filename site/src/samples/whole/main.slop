@@ -1,0 +1,22 @@
+extern "picture.h" checked {
+  type Size = struct "picture_size" { .. }
+  type Status = struct "picture_status" { .. }
+  type Info = struct "picture_info" { size: Size, frames: i32, .. }
+  fn picture_read(into: out Info, frames: i32): Status
+  fn picture_status_message(s: pointer Status): string?
+  fn picture_size_width(s: pointer Size): u32
+  fn picture_size_height(s: pointer Size): u32
+  fn picture_size_halve(s: inout Size)
+  fn picture_first_frame(i: pointer Info): u64
+}
+
+fn main() {
+  let (status, info) = picture_read(3)
+  if let Some(message) = picture_status_message(status) { panic(message) }
+  let half = picture_size_halve(info.size)
+  print("${info.frames} frames of ${picture_size_width(info.size)} by ${picture_size_height(info.size)}, the first at ${picture_first_frame(info)}")
+  print("halved: ${picture_size_width(half)} by ${picture_size_height(half)}, and it's shown as ${debug(info)}")
+
+  let (failed, _) = picture_read(0)
+  print(picture_status_message(failed) ?? "read")
+}

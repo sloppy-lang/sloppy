@@ -1,0 +1,86 @@
+// `..` in a struct of an `extern` block keeps the rest of C's struct in the record: the fields it names are read and set, and what it doesn't
+// name comes back as C left it and goes in as it came. By value, returned, behind a pointer, as an `out` and an `inout`, in another struct's
+// field, and on the pool. The block is `checked`.
+extern "support/extern_rest.h" checked {
+  // All of it is the library's, so nothing is named.
+  type Config = struct "rest_config" { .. }
+  type Status = struct "rest_status" { .. }
+  // One field read here, one struct kept whole inside it, and the rest kept too.
+  type Image = struct "rest_image" { pixcfg: Config, frames: i32, .. }
+
+  fn rest_config_set(c: inout Config, format: u32, width: u32, height: u32)
+  fn rest_config_width(c: pointer Config): u32
+  fn rest_config_height(c: pointer Config): u32
+  fn rest_config_make(width: u32, height: u32): Config
+  fn rest_config_area(c: Config): u32
+  fn rest_check(n: cint): Status
+  fn rest_status_message(s: pointer Status): string?
+  fn rest_status_is_suspension(s: pointer Status): bool
+  fn rest_image_fill(into: out Image, width: u32, height: u32)
+  fn rest_image_first(i: pointer Image): u64
+  fn rest_image_opaque(i: Image): bool
+  fn rest_image_next(i: inout Image): cint
+  blocking fn rest_image_slowly(i: Image, ms: cint): Image
+  blocking fn rest_image_slow_next(i: inout Image, ms: cint, left: out Config): Status
+}
+
+type Held = { name: string, config: Config }
+
+fn size(c: Config): string {
+  return "${rest_config_width(c)} by ${rest_config_height(c)}"
+}
+
+fn said(s: Status): string {
+  let message = rest_status_message(s) else { return "ok" }
+  return if rest_status_is_suspension(s) { "wants more: ${message}" } else { "failed: ${message}" }
+}
+
+fn main() {
+  // What C set is there when it's read back, though the program names none of it. One made here starts as zeros.
+  let empty = Config {}
+  print(size(empty)) // expect: 0 by 0
+  let set = rest_config_set(empty, 1, 640, 480)
+  print("${size(set)}, and the one passed is still ${size(empty)}") // expect: 640 by 480, and the one passed is still 0 by 0
+  print("${rest_config_area(rest_config_make(3, 5))}") // expect: 15
+
+  // A status is a pointer to text C never frees, kept and read by the library's own functions.
+  print("${said(rest_check(1))}; ${said(rest_check(-1))}; ${said(rest_check(10))}") // expect: ok; failed: rest: below zero; wants more: rest: more wanted
+
+  // An `out`: the field that's named is read, the struct in it is kept whole, and so is what's private beside them.
+  let image = rest_image_fill(320, 200)
+  print("${image.frames} frames of ${size(image.pixcfg)}, first at ${rest_image_first(image)}, opaque ${rest_image_opaque(image)}") // expect: 3 frames of 320 by 200, first at 1234567890163, opaque true
+
+  // An `inout`: named and unnamed both changed by C, and both come back.
+  let (frames, next) = rest_image_next(image)
+  print("${frames} ${next.frames} ${size(next.pixcfg)} ${rest_image_first(next)}") // expect: 4 4 640 by 200 1234567891163
+  print("${image.frames} ${size(image.pixcfg)} ${rest_image_first(image)}") // expect: 3 320 by 200 1234567890163
+
+  // A field set here goes in over what was kept, and the rest still goes with it: a `with`, and a struct inside replaced.
+  let fewer = next with { frames: 1 }
+  let (after, _) = rest_image_next(fewer)
+  print("${after} ${rest_image_first(fewer)}") // expect: 2 1234567891163
+  let resized = image with { pixcfg: rest_config_make(8, 9) }
+  let (_, doubled) = rest_image_next(resized)
+  print("${size(resized.pixcfg)} then ${size(doubled.pixcfg)}, opaque ${rest_image_opaque(doubled)}") // expect: 8 by 9 then 16 by 9, opaque true
+
+  // One made here has zeros for all it doesn't name.
+  let made = Image { pixcfg: set, frames: 2 }
+  print("${made.frames} ${size(made.pixcfg)} ${rest_image_first(made)} ${rest_image_opaque(made)}") // expect: 2 640 by 480 0 false
+
+  // Shown as it's declared, and held in a record and a list like any other value.
+  print("${debug(set)} ${debug(image)}") // expect: Config { .. } Image { pixcfg: Config { .. }, frames: 3, .. }
+  let held = [Held { name: "a", config: set }, Held { name: "b", config: rest_config_make(1, 2) }]
+  print(held.map(h => "${h.name}: ${size(h.config)}").join(", ")) // expect: a: 640 by 480, b: 1 by 2
+  // A list can't tell two apart by what C keeps, so one is only ever the same as itself.
+  let configs = [set, empty]
+  print("${configs.contains(set)} ${configs.contains(Config {})}") // expect: true false
+
+  // On the pool, C's struct is on this task's stack while another task runs.
+  scope s {
+    s.spawn(() => print("meanwhile")) // expect: meanwhile
+    let slow = rest_image_slowly(image, 5)
+    print("${slow.frames} ${rest_image_first(slow)}") // expect: 3 1234567890164
+    let (status, later, left) = rest_image_slow_next(next, 5)
+    print("${said(status)}, ${later.frames} frames of ${size(left)}") // expect: ok, 5 frames of 1280 by 200
+  }
+}

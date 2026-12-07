@@ -1327,6 +1327,9 @@ define_record :: proc(ct: ^C_Type, t: ^Type) {
 	ct.root = is_cycle_root(t)
 	sbprintf(&g.types, "struct T%d {{\n  SlObj h;\n%s", ct.id, ct.root ? ROOT_AT : "")
 	for f, i in t.info.fields do sbprintf(&g.types, "  %s %s;\n", debug_lines ? declared_ctype(subst(f.type, t.info.params, t.args)) : fields[i].name, c_field(f.name))
+	// `struct "wuffs_base__status" { .. }`: C's own struct, whole, after the fields the declaration names. See `struct_into`.
+	whole := c_struct_of(t) != nil && c_struct_of(t).rest ? c_struct_of(t).c_name : ""
+	if whole != "" do sbprintf(&g.types, "  %s %s;\n", whole, C_WHOLE)
 	sbprintf(&g.types, "}};\n")
 
 	struct_name := tprintf("T%d", ct.id)
@@ -1363,6 +1366,7 @@ define_record :: proc(ct: ^C_Type, t: ^Type) {
 		names[i] = c_field(f.name)
 		sbprintf(&layout, ", %s", place_of(fields[i]))
 	}
+	if whole != "" do sbprintf(&layout, ", whole %s", whole)
 	ct.drop_fn = define_drop({
 		own = tprintf("%d", ct.id),
 		struct_name = struct_name,
@@ -1383,6 +1387,16 @@ cycle_name :: proc(t: ^Type) -> string {
 	// What a `TaskLocal` holds, which the program wrote as itself.
 	if t.kind == .Named && t.info.is_prelude && t.info.name == "$Holding" do return type_name(t.args[0])
 	return type_name(t)
+}
+
+// Where a record of a struct declared with `..` keeps C's own. A field's name here starts `f_`, so no field is called this.
+C_WHOLE :: "c_whole"
+
+// Whether a type is such a struct, which is the same as another only when it's that one: see `keeps_c_whole` in check.odin.
+@(private = "file")
+is_c_whole :: proc(t: ^Type) -> bool {
+	in_c := c_struct_of(t)
+	return in_c != nil && in_c.rest
 }
 
 // The fields a variant holds, as (C name, type) pairs.
@@ -1887,6 +1901,10 @@ need_eq :: proc(ct: ^C_Type) {
 			strings.write_string(&b, "  return a == b;\n")
 		case t.info.kind == .Interface:
 			strings.write_string(&b, "  return a.self == b.self;\n")
+		case is_c_whole(t):
+			// The checker refuses `==` on one. Where it can't see one, as in a list's `contains`, it's the same only as itself, as what it
+			// keeps of C's can't be compared from here.
+			strings.write_string(&b, "  return a == b;\n")
 		case:
 			strings.write_string(&b, "  if (a == b) return true;\n")
 			for f in t.info.fields {
@@ -1966,6 +1984,8 @@ need_hash :: proc(ct: ^C_Type) {
 			strings.write_string(&b, "  return sl_hash_int((uint64_t)(uintptr_t)a);\n")
 		case t.info.kind == .Interface:
 			strings.write_string(&b, "  return sl_hash_int((uint64_t)(uintptr_t)a.self);\n")
+		case is_c_whole(t):
+			strings.write_string(&b, "  return sl_hash_int((uint64_t)(uintptr_t)a);\n")
 		case:
 			strings.write_string(&b, "  uint64_t h = 17;\n")
 			for f in t.info.fields {
@@ -2237,12 +2257,15 @@ emit_show :: proc(ct: ^C_Type, t: ^Type, id: int) {
 			// A query's row has a name only the compiler knows, so it's its fields, as the checker shows its type.
 			row := is_query_row(t.info)
 			if !row do sbprintf(&b, "  sl_b_text(b, \"%s\");\n", t.info.name)
-			if len(t.info.fields) > 0 do strings.write_string(&b, row ? "  sl_b_text(b, \"{ \");\n" : "  sl_b_text(b, \" { \");\n")
+			// What a struct keeps of C's is shown as it's declared: `Status { .. }`.
+			rest := is_c_whole(t)
+			if len(t.info.fields) > 0 || rest do strings.write_string(&b, row ? "  sl_b_text(b, \"{ \");\n" : "  sl_b_text(b, \" { \");\n")
 			for f, i in t.info.fields {
 				if i > 0 do strings.write_string(&b, "  sl_b_text(b, \", \");\n")
 				sbprintf(&b, "  sl_b_text(b, \"%s: \");\n  %s\n", f.name, show_call(subst(f.type, t.info.params, t.args), "b", tprintf("a->%s", c_field(f.name))))
 			}
-			if len(t.info.fields) > 0 do strings.write_string(&b, "  sl_b_text(b, \" }\");\n")
+			if rest do strings.write_string(&b, len(t.info.fields) > 0 ? "  sl_b_text(b, \", ..\");\n" : "  sl_b_text(b, \"..\");\n")
+			if len(t.info.fields) > 0 || rest do strings.write_string(&b, "  sl_b_text(b, \" }\");\n")
 		}
 	}
 	body := strings.to_string(b)
@@ -6304,6 +6327,12 @@ extern_struct_check :: proc(out: ^strings.Builder, pkg: ^Package, d: ^Type_Decl,
 	if in_c == nil do return
 	info := pkg.types[d.name]
 	if info == nil || info.type_decl != d do return
+	// With `..`, a record holds C's struct whole, so C has to say how big it is. One it only names, as a library's decoder often is, can't be
+	// held: `explain_c_errors` says so before the C compiler's "incomplete type", which this asks for at the declaration's line.
+	if in_c.rest {
+		sbprintf(out, "%senum {{ sl_extern_whole_%d = sizeof(%s) }};\n", check_line(pkg, d.pos), count^, in_c.c_name)
+		count^ += 1
+	}
 	for field, i in info.fields {
 		c_field_type := in_c.fields[i]
 		ft := canon(field.type)
@@ -6513,6 +6542,9 @@ c_spellings :: proc(type: ^Type, c_type: string, runtime: bool) -> []string {
 struct_into :: proc(type: ^Type, value, target, whose: string, pos: Pos) {
 	t := canon(type)
 	in_c := c_struct_of(t)
+	// With `..`, C's own struct first, as the record kept it, and then the fields the declaration names over it. By `memcpy`, as C won't assign
+	// a struct that has a `const` member.
+	if in_c.rest do w("memcpy(&%s, &%s->%s, sizeof(%s));", target, value, C_WHOLE, target)
 	for field, i in t.info.fields {
 		c_field_type := in_c.fields[i]
 		ft := canon(field.type)
@@ -6574,6 +6606,8 @@ struct_back :: proc(type: ^Type, source, whose: string, pos: Pos) -> string {
 		take(values[i])
 		w("%s->%s = %s;", name, c_field(field.name), values[i])
 	}
+	// And with `..`, all of C's struct as it came back, which is where what the declaration doesn't name is kept.
+	if in_c.rest do w("memcpy(&%s->%s, &%s, sizeof(%s));", name, C_WHOLE, source, source)
 	return name
 }
 
@@ -6703,7 +6737,7 @@ extern_returned :: proc(f: ^Fn_Info, ret: ^Type, args: []string, arg_types: []st
 	if sig != nil && sig.is_const {
 		call = tprintf("(%s)", c_fn_name(f))
 	} else if f.decl.is_blocking && g.tasks {
-		call = blocking_extern_call(f, args[:], arg_types[:], ret.kind == .Void ? "" : ret_type, copied_string, frees, strict)
+		call = blocking_extern_call(f, args[:], arg_types[:], ret.kind == .Void ? "" : ret_type, copied_string, frees, strict, returned_struct != nil && returned_struct.rest)
 	} else {
 		call = tprintf("%s(%s)", c_fn_name(f), strings.join(args[:], ", ", context.temp_allocator))
 	}
@@ -6810,10 +6844,10 @@ extern_returned :: proc(f: ^Fn_Info, ret: ^Type, args: []string, arg_types: []st
 // its own makes the call from there, on the pool or right here if nothing else is waiting for the thread. A C string that comes back is copied
 // on the pool, as it could be one of that thread's own. Returns the call's result, or nothing for a `void` one.
 @(private = "file")
-blocking_extern_call :: proc(f: ^Fn_Info, args: []string, arg_types: []string, ret_type: string, copied_string: bool, frees: string, strict: bool) -> string {
+blocking_extern_call :: proc(f: ^Fn_Info, args: []string, arg_types: []string, ret_type: string, copied_string: bool, frees: string, strict: bool, whole := false) -> string {
 	name := c_fn_name(f)
 	// By what it's given and gives back too, as two packages can each declare the same C function, and not the same way.
-	key := tprintf("blocking %s(%s)%s%s%s", name, strings.join(arg_types, ",", context.temp_allocator), ret_type, copied_string ? " copied" : "", frees)
+	key := tprintf("blocking %s(%s)%s%s%s%s", name, strings.join(arg_types, ",", context.temp_allocator), ret_type, copied_string ? " copied" : "", frees, whole ? " whole" : "")
 	if _, ok := g.thunks[key]; !ok {
 		id := stable_id(key)
 		fields := strings.builder_make(context.temp_allocator)
@@ -6833,6 +6867,8 @@ blocking_extern_call :: proc(f: ^Fn_Info, args: []string, arg_types: []string, r
 		case ret_type == "": body = tprintf("%s;", strings.to_string(call))
 		case copied_string && frees != "": body = tprintf("const char *r = %s;\n  b->r = r ? strdup(r) : NULL;\n  if (r && !b->r) abort();\n  if (r) %s((void *)r);", strings.to_string(call), frees)
 		case copied_string: body = tprintf("const char *r = %s;\n  b->r = r ? strdup(r) : NULL;\n  if (r && !b->r) abort();", strings.to_string(call))
+		// A struct kept whole may have a `const` member, which C won't assign a struct with.
+		case whole: body = tprintf("%s r = %s;\n  memcpy(&b->r, &r, sizeof r);", ret_type, strings.to_string(call))
 		case: body = tprintf("b->r = %s;", strings.to_string(call))
 		}
 		// One that fills an `out` is held to the pointer's type, as a call made here is: see `STRICT_POINTERS`.

@@ -317,6 +317,46 @@ The program is the same on Linux and macOS but for `st_mtim`, which only Linux's
 
 What a struct can't have is a pointer, a string among them, as nothing says who frees what it points at. Nor is there a union or a bitfield, a field C declares `const`, or a struct inside itself. A struct C keeps a pointer to after the call is an opaque type, and so is one C owns and returns a pointer to. Those need a small C helper.
 
+### Keeping the rest
+
+Some libraries keep what's in a struct to themselves: its fields are private, and it's read and set through the library's functions. Such a struct has to go back to C as C left it. `..` after the fields says so. The record then holds C's own struct, whole, beside the fields it names:
+
+```slop from whole/main.slop
+extern "picture.h" checked {
+  type Size = struct "picture_size" { .. }
+  type Status = struct "picture_status" { .. }
+  type Info = struct "picture_info" { size: Size, frames: i32, .. }
+  fn picture_read(into: out Info, frames: i32): Status
+  fn picture_status_message(s: pointer Status): string?
+  fn picture_size_width(s: pointer Size): u32
+  fn picture_size_height(s: pointer Size): u32
+  fn picture_size_halve(s: inout Size)
+  fn picture_first_frame(i: pointer Info): u64
+}
+```
+
+```slop from whole/main.slop
+  let (status, info) = picture_read(3)
+  if let Some(message) = picture_status_message(status) { panic(message) }
+  let half = picture_size_halve(info.size)
+  print("${info.frames} frames of ${picture_size_width(info.size)} by ${picture_size_height(info.size)}, the first at ${picture_first_frame(info)}")
+  print("halved: ${picture_size_width(half)} by ${picture_size_height(half)}, and it's shown as ${debug(info)}")
+```
+
+`sloppy run .` printed:
+
+```text
+3 frames of 640 by 480, the first at 4096
+halved: 320 by 240, and it's shown as Info { size: Size { .. }, frames: 3, .. }
+```
+
+- **Coming back,** all of C's struct is kept in the record, and the fields the declaration names are read out of it as before. **Going in,** C gets the struct as it was kept, with the named fields set over it. So `info with { frames: 1 }` changes that field and nothing else C has.
+- **It goes wherever a struct goes:** by value, returned, as `pointer`, `out` and `inout`, in another struct's field, and in a `blocking fn`.
+- **One made here,** as `Size {}`, is zero but for the fields it names.
+- **It can't be compared** with `==`, be a map's key or be encoded, as two that have the same fields may differ where the program can't see. A list's `contains` finds one only where it's the very same value. `debug` shows it as it's declared.
+- **C has to complete the type.** A record holds it whole, so the header has to say what's in it. One the header only names, as a library's decoder often is, is an opaque type, and the build says so.
+- **What it keeps is whatever C put there,** a pointer too, and the compiler can't see one. A status that points at text C never frees is safe to keep, as `Status` is above. A struct that C leaves pointing at memory the program lent it is not: once the call is back, nothing holds that memory for the struct. Declare such a struct opaque, or make and use it inside one small C helper, so it never outlives the call.
+
 ## Checking against the header
 
 `extern "zlib.h" checked { ... }` has the C compiler compare each function, constant and struct in the block with the header. One that differs fails the build at its own line. With `fn strlen(text: string): int` in a checked block, where C has a `size_t`:

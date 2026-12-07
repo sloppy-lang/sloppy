@@ -4308,6 +4308,50 @@ a_drop_no_block_declares_is_held_to_the_header :: proc(t: ^testing.T) {
 	_ = os.remove_all(dir)
 }
 
+// A struct with `..` keeps C's own struct in its record, so C has to complete the type: one it only names, as a library's decoder is, gets this
+// compiler's word first, which says to make it opaque. The fields such a struct does name are held to the header as any struct's are, and a
+// build split into files has C's type wherever the record is.
+@(test)
+a_struct_kept_whole_is_held_to_the_header :: proc(t: ^testing.T) {
+	dir := "build/checked_rest_test"
+	header := "#include <stdint.h>\ntypedef struct { struct { uint32_t width; } private_impl; long seen; } cfg_t;\ntypedef struct dec_s dec_t;\nstatic inline void cfg_set(cfg_t *c, uint32_t width) { c->private_impl.width = width; c->seen += 1; }\nstatic inline uint32_t cfg_width(const cfg_t *c) { return c->private_impl.width; }\nstatic inline void dec_reset(dec_t *d) { (void)d; }\n"
+	right := "extern \"cfg.h\" checked {\n  type Config = struct \"cfg_t\" { seen: clong, .. }\n  fn cfg_set(c: inout Config, width: u32)\n  fn cfg_width(c: pointer Config): u32\n}\n\nfn other(n: int): int {\n  return n + 1\n}\n\nfn main() {\n  let c = cfg_set(Config { seen: other(1) }, 640)\n  print(\"width after set: ${cfg_width(c)}, seen ${c.seen}\")\n}\n"
+	wrong, _ := strings.replace_all(right, "seen: clong, ..", "seen: cint, gone: cint, ..")
+	wrong, _ = strings.replace_all(wrong, "Config { seen: other(1) }", "Config { seen: other(1), gone: 0 }")
+	incomplete := "extern \"cfg.h\" checked {\n  type Decoder = struct \"dec_t\" { .. }\n  fn dec_reset(d: inout Decoder)\n}\nfn main() {\n  let d = dec_reset(Decoder {})\n  print(debug(d))\n}\n"
+	for cc in ([]string{"clang", "gcc"}) {
+		if state, _, _, err := os.process_exec(os.Process_Desc{command = {cc, "--version"}}, context.allocator); err != nil || state.exit_code != 0 do continue
+		for split in ([]string{"SLOPPY_SPLIT_BYTES=", "SLOPPY_SPLIT_BYTES=100"}) {
+			env := []string{fmt.tprintf("SLOPPY_CC=%s", cc), split}
+			write_program(t, dir, {{"main.slop", right}, {"cfg.h", header}})
+			code, output := sloppy_with_env(dir, env, "run", "main.slop")
+			testing.expectf(t, code == 0 && output == "width after set: 640, seen 3\n", "%s %s, as the header has it: exit %d:\n%s", cc, split, code, output)
+
+			write_program(t, dir, {{"main.slop", wrong}, {"cfg.h", header}})
+			code, output = sloppy_with_env(dir, env, "build", "main.slop")
+			testing.expectf(t, code == 1, "%s %s, not as the header has it: exit %d:\n%s", cc, split, code, output)
+			// Split into files, the one that fails first may be one that uses the field and not the one with the checks.
+			for wants in ([][]string {
+				{split == "SLOPPY_SPLIT_BYTES=" ? "main.slop:2:" : "gone"},
+				{split == "SLOPPY_SPLIT_BYTES=" ? "declared as cfg.h has it. This `extern` makes it `int`," : "gone"},
+				{"no member named 'gone'", "has no member named 'gone'", "has no member named ‘gone’"},
+			}) {
+				said := false
+				for want in wants do said = said || strings.contains(output, want)
+				testing.expectf(t, said, "%s %s should say %q:\n%s", cc, split, wants[0], output)
+			}
+
+			write_program(t, dir, {{"main.slop", incomplete}, {"cfg.h", header}})
+			code, output = sloppy_with_env(dir, env, "build", "main.slop")
+			explained := strings.index(output, "main.slop:2: `Decoder` keeps C's `dec_t` whole, with `..`, and cfg.h only names that type")
+			from_c := strings.index(output, fmt.tprintf("%s failed:", cc))
+			testing.expectf(t, code == 1 && explained >= 0 && from_c > explained && strings.contains(output, "Make it an opaque type, `type Decoder = \"dec_t *\"`") && strings.contains(output, "incomplete type"), "%s %s, a type C only names: the compiler's word, then the C compiler's. exit %d:\n%s", cc, split, code, output)
+			testing.expectf(t, strings.count(output, "keeps C's `dec_t` whole") == 1, "%s %s: said once:\n%s", cc, split, output)
+		}
+	}
+	_ = os.remove_all(dir)
+}
+
 @(test)
 float_conversions_trap_in_release :: proc(t: ^testing.T) {
 	for name in ([]string{"trap_float_nan", "trap_float_narrow"}) {

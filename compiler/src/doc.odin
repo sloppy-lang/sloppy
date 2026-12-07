@@ -483,6 +483,8 @@ item_signature :: proc(item: Doc_Item) -> string {
 			// A view or a change is shown as it's written, as its fields are only worked out when it's checked.
 			if d.derived != nil do return fmt.tprintf("%s = %s", head, derived_text(text, d.derived.word.offset))
 			fields := fields_list_text(d.fields, d.is_opaque, text)
+			// A struct of C's that keeps what it doesn't name says so, as its declaration does.
+			if d.c_struct != nil && d.c_struct.rest do return fmt.tprintf("%s = {{ %s%s.. }}", head, fields, fields != "" ? ", " : "")
 			if len(d.fields) == 0 do return fmt.tprintf("%s%s = {{}}%s", head, said, rule)
 			// One whose fields are all hidden shows only its name, as an opaque one does.
 			if fields == "" do return fmt.tprintf("%s%s", head, said)

@@ -1,0 +1,32 @@
+// A struct that keeps the rest of C's, with `..`: where the `..` goes, and what such a struct can't do, as part of it is out of sight.
+import std/collections { Map, Set }
+import std/json
+
+extern "shapes.h" {
+  type Config = struct "shape_config" { .. }
+  type Image = struct "shape_image" { config: Config, frames: i32, .. }
+  type Plain = struct { x: f32, y: f32 }
+  type First = struct { .., x: f32 } // error `x`: `..` is the rest of the struct, so it goes last
+  type Twice = struct { x: f32, .., .. } // error `..`: `..` is the rest of the struct, so it goes last
+  fn shape_config(): Config
+  fn shape_image(): Image
+}
+
+type Held = { name: string, config: Config }
+
+fn main() {
+  let a = shape_config()
+  let b = shape_config()
+  print("${a == b}") // error: `Config` keeps the rest of C's struct, which `==` can't see, so two can't be compared
+  print("${a != b}") // error: `Config` keeps the rest of C's struct, which `!=` can't see, so two can't be compared
+  print("${shape_image() == shape_image()}") // error: `Image` keeps the rest of C's struct, which `==` can't see, so two can't be compared
+  print("${Some(a) == None}") // error: `Config?` holds a `Config`, which keeps the rest of C's struct, which `==` can't see, so two can't be compared
+  print("${Held { name: "a", config: a } == Held { name: "a", config: b }}") // error: `Held` holds a `Config`, which keeps the rest of C's struct, which `==` can't see, so two can't be compared
+  // One that names all it has is compared like any record.
+  print("${Plain { x: 1.0, y: 2.0 } == Plain { x: 1.0, y: 2.0 }}")
+  let byConfig = Map.empty<Config, int>() // error: a `Map`'s keys can't be `Config`, as it keeps the rest of C's struct, which has no equality to hash
+  let seen = Set.empty<Held>() // error: a `Set`'s items can't be `Held`, as it holds `Config`, which keeps the rest of C's struct, which has no equality to hash
+  print("${byConfig.length} ${seen.length}")
+  print(json.encode(a)) // error: `Config` keeps the rest of C's struct, which has no encoded form
+  print(json.encode(Held { name: "a", config: a })) // error: `config` is `Config`, which keeps the rest of C's struct, and that has no encoded form
+}

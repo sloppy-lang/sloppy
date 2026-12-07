@@ -217,6 +217,8 @@ Extern_Struct :: struct {
 	fields:  []Extern_Field,
 	checked: bool, // its block is `checked`, so the C compiler compares each field with the header
 	header:  string,
+	rest:    bool, // `{ x: f32, .. }`: C's own struct is kept whole in the record, beside the fields it names, so what it doesn't name comes back as C left it
+	rest_pos: Pos,
 }
 
 Extern_Field :: struct {
