@@ -405,7 +405,10 @@ doc_keeps_what_is_the_compilers_own_to_itself :: proc(t: ^testing.T) {
 	doc_says(t, "FieldPath", "type format.FieldPath<Root, T>: Located<Root, T>\n")
 	doc_says(t, "http.HttpError", "interface http.HttpError: Marshal { status(self): Status; code(self): string; headers(self): List<(string, string)> { return [] } }")
 	doc_says(t, "resilience.RetryPolicy.wait", "draw: float = ...)")
-	doc_says(t, "html.fragment", "fn html.fragment(html: StringTemplate): Html")
+	// What's written for one is escaped HTML, which a program can take and pass on itself, so it's shown as what it is.
+	doc_says(t, "html.fragment", "fn html.fragment(html: HtmlTemplate): Html")
+	doc_says(t, "http.page", "fn http.page(html: HtmlTemplate): Response")
+	doc_says(t, "http.page", "What's passed for `html` is an `HtmlTemplate`, so it runs only if it's needed.")
 	for query in ([]string{"format.ProblemIn.__at", "json.Value.marshal", "FieldPath.__steps"}) {
 		code, output := sloppy_in(".", "doc", query)
 		testing.expectf(t, code == 1, "sloppy doc %s should have nothing. exit %d:\n%s", query, code, output)

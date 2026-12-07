@@ -238,14 +238,14 @@ hidden_name :: proc(source: ^Doc_Source, name: string) -> bool {
 }
 
 // Whether a type names something of the standard library's or the compiler's own, which can't be written in a program. A tuple is `$Tuple`
-// only underneath, and an `$HtmlTemplate` is shown as the `StringTemplate` it's written as.
+// only underneath.
 @(private = "file")
 type_is_internal :: proc(t: ^Type_Expr) -> bool {
 	if t == nil do return false
 	switch v in t.v {
 	case Type_Name:
 		last := v.parts[len(v.parts) - 1]
-		if strings.has_prefix(last, "$") && !strings.has_prefix(last, "$Tuple") && last != "$HtmlTemplate" do return true
+		if strings.has_prefix(last, "$") && !strings.has_prefix(last, "$Tuple") do return true
 		for a in v.args do if type_is_internal(a) do return true
 	case Type_Optional:
 		return type_is_internal(v.inner)
@@ -270,7 +270,6 @@ type_text :: proc(t: ^Type_Expr) -> string {
 	switch v in t.v {
 	case Type_Name:
 		name := strings.join(v.parts, ".", context.temp_allocator)
-		if name == "$HtmlTemplate" do return "StringTemplate"
 		if len(v.parts) == 1 {
 			if pkg := imported_from_package(v.parts[0]); pkg != "" do name = fmt.tprintf("%s.%s", pkg, name)
 		}
@@ -829,8 +828,8 @@ template_note :: proc(fn_decl: ^Fn_Decl) -> string {
 	if fn_decl == nil do return ""
 	for a in fn_decl.args {
 		if a.type == nil do continue
-		if name, ok := a.type.v.(Type_Name); ok && len(name.parts) == 1 && (name.parts[0] == "StringTemplate" || name.parts[0] == "$HtmlTemplate") {
-			return fmt.tprintf("What's passed for `%s` is a `StringTemplate`, so it runs only if it's needed.", a.name)
+		if name, ok := a.type.v.(Type_Name); ok && len(name.parts) == 1 && (name.parts[0] == "StringTemplate" || name.parts[0] == "HtmlTemplate") {
+			return fmt.tprintf("What's passed for `%s` is %s, so it runs only if it's needed.", a.name, name.parts[0] == "HtmlTemplate" ? "an `HtmlTemplate`" : "a `StringTemplate`")
 		}
 	}
 	return ""

@@ -2734,7 +2734,7 @@ pub fn Request.form(self, name: string): string? {
 // A response with a page in it. Each `${...}` is shown as it would be anywhere else, then escaped, so outside input can't become part of the page. An `Html` goes in
 // as it is (`html.fragment` makes one from a piece of markup), a `List<Html>` is each item in turn, and an `Html?` is nothing when `None`. Where escaping isn't
 // enough, as inside `<script>`, it doesn't compile. For markup written whole in advance, `http.rawHtml` takes it as it is.
-pub fn page(html: $HtmlTemplate): Response { return Response { status: .Ok, headers: HeaderLines("Content-Type: text/html; charset=utf-8\r\n"), body: html.text(), bytes: None } }
+pub fn page(html: HtmlTemplate): Response { return Response { status: .Ok, headers: HeaderLines("Content-Type: text/html; charset=utf-8\r\n"), body: html.text(), bytes: None } }
 
 // WebSockets: a route that a browser's `new WebSocket(url)` opens, and that both sides can send on while it's open.
 //

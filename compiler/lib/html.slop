@@ -6,8 +6,8 @@
 //   fn table(orders: List<Order>): Html { return html.fragment("<table>${orders.map(row)}</table>") }
 //
 // Each `${...}` is shown as it would be anywhere else, then escaped, so outside input can't become markup. An `Html` goes in as it is, a `List<Html>` is each
-// item in turn (a loop), and an `Html?` is nothing when `None` (an `if`). A layout is a function that takes an `Html`. `http.page` reads its argument the same
-// way, and a handler can return an `Html`. Writing the type's name takes `import std/html { Html }`, or `html.Html`.
+// item in turn (a loop), and an `Html?` is nothing when `None` (an `if`). A layout is a function that takes an `Html`. One that takes an `HtmlTemplate` is
+// written to as `fragment` is, and passes it on: `let inside = html.fragment(body)`. `http.page` reads its argument the same way, and a handler can return an `Html`. Writing the type's name takes `import std/html { Html }`, or `html.Html`.
 //
 // Escaping is enough between tags and inside a quoted attribute, so a `${...}` that isn't an `Html` can only go there. Anywhere else it doesn't compile: inside
 // `<script>` or `<style>`, in `onclick="..."` and the like, in `style="..."` unless it's a number, as an unquoted value, or as a tag, an attribute or its name. At the start of a link, as in
@@ -31,7 +31,7 @@ import std/collections { Map, Set, MutMap, MutSet }
 
 // A piece of HTML, from markup written here with a `${...}` for each value. It must be whole elements, so it parses the same wherever it's put. A string not
 // written here is all text, and comes out escaped.
-pub fn fragment(html: $HtmlTemplate): Html { return $safeHtml(html.text()) }
+pub fn fragment(html: HtmlTemplate): Html { return $safeHtml(html.text()) }
 
 // Text that's HTML already, put in as it is, anywhere. Whatever made it must have escaped outside input, so this is the one place to look when that goes wrong.
 pub fn raw(html: string): Html { return $safeHtml(html) }

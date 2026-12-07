@@ -1,0 +1,20 @@
+// A program's own component can take what's written for a piece of HTML, escaped where it's written, and pass it on to `html.fragment` or
+// `http.page`, as a layout does with what goes inside it.
+import std/html { Html }
+import std/http
+
+fn card(title: string, body: HtmlTemplate): Html {
+  let inside = html.fragment(body)
+  return html.fragment("<div class=\"card\"><h2>${title}</h2>${inside}</div>")
+}
+
+fn layout(body: HtmlTemplate): http.Response { return http.page(body) }
+
+fn twice(body: HtmlTemplate): string { return "${body.text()}${body.text()}" }
+
+fn main() {
+  let who = "<b>you</b>"
+  print(card("A & B", "<p>hello ${who}</p>").html) // expect: <div class="card"><h2>A &amp; B</h2><p>hello &lt;b&gt;you&lt;/b&gt;</p></div>
+  print(layout("<i>${who}</i>").body) // expect: <i>&lt;b&gt;you&lt;/b&gt;</i>
+  print(twice("<br>${1 + 1}")) // expect: <br>2<br>2
+}

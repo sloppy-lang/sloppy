@@ -29,7 +29,7 @@ const prelude = [
   { title: "Collections", types: ["List", "MutList", "Range"] },
   { title: "Tasks", types: ["Scope", "Task", "Channel", "Recv"] },
   { title: "Time", types: ["Duration", "RoundingMode"] },
-  { title: "Templates", types: ["StringTemplate", "RenderedTemplate", "TemplatePart"] },
+  { title: "Templates", types: ["StringTemplate", "RenderedTemplate", "TemplatePart", "HtmlTemplate"] },
   { title: "What a type can do", types: ["Marshal", "Ord", "Arithmetic"] },
 ];
 

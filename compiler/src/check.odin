@@ -990,7 +990,7 @@ declare_all :: proc(ast: ^File_AST) {
 		graphemes_info = c.pkg.types["Graphemes"]
 		bytes_info = c.pkg.types["Bytes"]
 		template_info = c.pkg.types["StringTemplate"]
-		html_template_info = c.pkg.types["$HtmlTemplate"]
+		html_template_info = c.pkg.types["HtmlTemplate"]
 		html_info = c.pkg.types["Html"]
 		rendered_info = c.pkg.types["RenderedTemplate"]
 		redacted_info = c.pkg.types["Redacted"]
@@ -4270,7 +4270,7 @@ crossing_problems :: proc(e: ^Expr, types: []^Type, name: string, captured_type:
 stays_on_its_thread :: proc(info: ^Named_Info) -> bool {
 	if info.is_prelude {
 		switch info.name {
-		case "Task", "Weak", "Scope", "StringTemplate", "$HtmlTemplate":
+		case "Task", "Weak", "Scope", "StringTemplate", "HtmlTemplate":
 			return true
 		}
 	}
@@ -7510,7 +7510,8 @@ check_ident :: proc(e: ^Expr, v: Ident, expected: ^Type) -> ^Type {
 		if b.comptime != nil do return comptime_ident(e, b, expected)
 		if b.each_held != nil do return held_alone(e, b)
 		if is_template(b.type) && (c.template_read != e || b.lambda_depth < c.lambda_depth) {
-			error(e.pos, e.end, fmt.tprintf("`%s` is a `StringTemplate`, which only lasts as long as the call it was passed to, so it can't be kept, captured or passed around", v.name), "Call `.text()` or `.render()` on it, or pass it straight on to another `StringTemplate` parameter.")
+			html := prune(b.type).info == html_template_info
+			error(e.pos, e.end, fmt.tprintf("`%s` is %s, which only lasts as long as the call it was passed to, so it can't be kept, captured or passed around", v.name, html ? "an `HtmlTemplate`" : "a `StringTemplate`"), html ? "Call `.text()` on it, or pass it straight on to another `HtmlTemplate` parameter, as `html.fragment` has." : "Call `.text()` or `.render()` on it, or pass it straight on to another `StringTemplate` parameter.")
 		}
 		note_capture(b, false, e)
 		b.used = true
@@ -8738,7 +8739,7 @@ is_template :: proc(t: ^Type) -> bool {
 //       RenderedTemplate { text: "a ${__p0}", parts: if __want { [__part("x.y", __p0)] } else { [] } }
 //     } }
 //
-// Each part runs once, however the text and the parts use it. Only the code generator knows the two are on the stack. For a `__HtmlTemplate`, each part's text is a call that
+// Each part runs once, however the text and the parts use it. Only the code generator knows the two are on the stack. For an `HtmlTemplate`, each part's text is a call that
 // `check_html_part` chooses once it knows the part's type and where it sits in the markup. What isn't written as a literal is one part, as it's a string from who knows where.
 @(private = "file")
 make_lazy :: proc(slot: ^Expr, html := false) {
@@ -8827,7 +8828,7 @@ make_lazy :: proc(slot: ^Expr, html := false) {
 	closure := node(pos, end, Lambda{params = params, body = node(pos, end, Block_Expr{block(pos, end, stmts[:])}), on_stack = true})
 	made := make([]Record_Field, 1)
 	made[0] = Record_Field{name = "$render", pos = pos, end = end, value = closure}
-	slot.v = Record_Lit{target = node(pos, end, Ident{html ? "$HtmlTemplate" : "StringTemplate"}), fields = made, known = html ? html_template_info : template_info, on_stack = true}
+	slot.v = Record_Lit{target = node(pos, end, Ident{html ? "HtmlTemplate" : "StringTemplate"}), fields = made, known = html ? html_template_info : template_info, on_stack = true}
 }
 
 // Where each `${...}` of a page or a fragment sits, going by the markup between them, and what the markup is still inside at its end, if anything. It reads tags as a browser does, as far

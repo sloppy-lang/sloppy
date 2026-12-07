@@ -1,10 +1,10 @@
-// What's written for `http.page` has the rules of a `StringTemplate`, and looks inside nothing for you.
+// What's written for `http.page` is an `HtmlTemplate`, with the rules of a `StringTemplate`, and looks inside nothing for you.
 import std/http
 
 fn wrong(): Result<string> { return Ok("x") }
 
-fn keeps(page: $HtmlTemplate): string {
-  let kept = page // error: `page` is a `StringTemplate`, which only lasts as long as the call it was passed to
+fn keeps(page: HtmlTemplate): string {
+  let kept = page // error: `page` is an `HtmlTemplate`, which only lasts as long as the call it was passed to
   return kept.text()
 }
 
