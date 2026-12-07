@@ -159,7 +159,11 @@ pub opaque type HeaderLines(string)
 // A body is text, and `bytes`, if set, is sent instead, for content that can't be text. One from `http.file`, or from `static` for a directory, sends a file
 // instead, read as it's sent, when what it would send otherwise is empty. So one made from it `with` a `body` or `bytes` that isn't empty sends that, and a 204
 // or a 304 sends nothing and doesn't touch the file. `sent` returns whichever it is.
-pub type Response = { status: Status, headers: HeaderLines, body: string, bytes: Bytes?, file: string? = None } // `file` says which, as `open_named` in http.c reads it
+pub type Response = { status: Status, headers: HeaderLines, body: string, bytes: Bytes?, file: SentFile? = None }
+
+// Which file a response sends, and its trailers. Only `http.file`, `static` and `trailer` make one, as `open_named` in http.c reads what it holds and a
+// program's own text mustn't reach that; a program can keep one and put it in another response.
+pub opaque type SentFile(string)
 
 // A status a server sends, by its name in RFC 9110: `.NotFound` is 404. `fetch.Status` is the same type, which a response's `known()` returns.
 pub alias Status = httpstatus.Status
@@ -168,7 +172,7 @@ pub alias Status = httpstatus.Status
 // `Content-Encoding` the head still has: the server sends the plain file then, with a head made again for it.
 pub fn Response.sent(self): Bytes {
   let body = self.bytes ?? Bytes(self.body)
-  if let file = self.file, body.isEmpty() && self.status != .NoContent && self.status != .NotModified { return Bytes(sl_http_file_bytes(file)) }
+  if let file = self.file, body.isEmpty() && self.status != .NoContent && self.status != .NotModified { return Bytes(sl_http_file_bytes(file.value)) }
   return body
 }
 
@@ -181,7 +185,7 @@ pub fn Response.header(self, name: string, value: string): Response { // a new r
 // a 304, an HTTP/1.0 client and a file sent over HTTP/1.1 get none. Panics as `header` does.
 pub fn Response.trailer(self, name: string, value: string): Response {
   if !sl_http_header_ok(name, value) { panic("a trailer can't have line breaks or control characters in it, or be `Content-Length` or `Transfer-Encoding`") }
-  return self with { file: Some(sl_http_trailed(self.file ?? "", "${name}: ${value}\r\n")) }
+  return self with { file: Some(SentFile(sl_http_trailed(self.file?.value ?? "", "${name}: ${value}\r\n"))) }
 }
 
 // What a handler can return. A plain string is sent as text, and `Unhandled {}` as this app's own 404, however that's set to look. In a program that imports
@@ -374,7 +378,7 @@ fn fileUnder(request: Request, dir: string, name: string, lasting: bool): Respon
   let changed = sl_http_date((tag.split("-")[0].toInt() ?? 0) / 1000000000)
   sl_http_sends_files()
   // What `sl_http_respond_file` opens: `c` for a compressed copy and `s` for the plain file, the tag it had, then the directory, by its length, and the name under it.
-  return fileSent(request, contentType(name), "\"${tag}\"", Some(changed), lasting, coding, br.isSome() || zst.isSome() || gz.isSome(), None, Some("${if coding.isSome() { "c" } else { "s" }}${tag} ${dir.length}:${dir}${chosen}"))
+  return fileSent(request, contentType(name), "\"${tag}\"", Some(changed), lasting, coding, br.isSome() || zst.isSome() || gz.isSome(), None, Some(SentFile("${if coding.isSome() { "c" } else { "s" }}${tag} ${dir.length}:${dir}${chosen}")))
 }
 
 fn tagUnder(dir: string, name: string): string? {
@@ -400,7 +404,7 @@ fn coded<F>(request: Request, plain: F, br: F?, zst: F?, gz: F?): (F, string?) {
 }
 
 // The file, from memory or from the path, or a 304 for a client that has it already, by its tag or, with no `If-None-Match`, by the time it changed.
-fn fileSent(request: Request, mime: string, tag: string, changed: string?, lasting: bool, coding: string?, varies: bool, bytes: Bytes?, file: string?): Response? {
+fn fileSent(request: Request, mime: string, tag: string, changed: string?, lasting: bool, coding: string?, varies: bool, bytes: Bytes?, file: SentFile?): Response? {
   let kept = "ETag: ${tag}\r\nCache-Control: ${if lasting { "public, max-age=31536000, immutable" } else { "no-cache" }}\r\n${if varies { "Vary: Accept-Encoding\r\n" } else { "" }}"
   let has = if let wanted = request.header("If-None-Match") {
     wanted.split(",").any(one => one.trim(ascii: true) == "*" || one.trim(ascii: true).replace("W/", "") == tag)
@@ -490,7 +494,7 @@ pub fn file(path: string, contentType: string = "application/octet-stream", file
   if contentType.contains("\r") || contentType.contains("\n") { panic("a content type can't have line breaks in it") }
   let saved = if let name = filename { "Content-Disposition: ${attachment(name)}\r\n" } else { "" }
   sl_http_sends_files()
-  return Response { status: .Ok, headers: HeaderLines("Content-Type: ${contentType}\r\n${saved}"), body: "", bytes: None, file: Some("p${path}") }
+  return Response { status: .Ok, headers: HeaderLines("Content-Type: ${contentType}\r\n${saved}"), body: "", bytes: None, file: Some(SentFile("p${path}")) }
 }
 
 // A string as a quoted, escaped JSON value, for building JSON by hand. Usually `json` is what's wanted.
@@ -674,7 +678,7 @@ fn serveConnection(app: App, id: int, fd: int) {
 // Sends a response with that status, and says whether the connection carries on.
 fn respond(conn: HttpConn, status: int, response: Response): bool {
   let body = $unchecked(response.bytes ?? Bytes(response.body))
-  if let file = response.file { return sl_http_respond_file(conn, status, response.headers.value, body, file) }
+  if let file = response.file { return sl_http_respond_file(conn, status, response.headers.value, body, file.value) }
   return sl_http_respond(conn, status, response.headers.value, body)
 }
 
@@ -879,7 +883,7 @@ fn serveStream(app: App, stream: int) {
 }
 
 fn respondH2(stream: int, status: int, response: Response) {
-  sl_http_h2_respond(stream, status, response.headers.value, $unchecked(response.bytes ?? Bytes(response.body)), response.file ?? "")
+  sl_http_h2_respond(stream, status, response.headers.value, $unchecked(response.bytes ?? Bytes(response.body)), response.file?.value ?? "")
 }
 
 // What `sl_http_next` refuses with, by its number. Not `Status.fromCode`, which every server would then carry for this.
@@ -3642,7 +3646,10 @@ pub type RouteInfo = {
 // ask. A handler gets what its filters passed on.
 pub fn Request.route(self): RouteInfo? {
   if self.routeNumber == 0 { return None }
-  return RouteInfo { method: sl_http_route_method(self.routeNumber), pattern: sl_http_route_pattern(self.routeNumber), index: sl_http_route_index(self.routeNumber) }
+  // A number no route was given, as a program can set, is no route: C gives it no method.
+  let method = sl_http_route_method(self.routeNumber)
+  if method.isEmpty() { return None }
+  return RouteInfo { method, pattern: sl_http_route_pattern(self.routeNumber), index: sl_http_route_index(self.routeNumber) }
 }
 
 // Routes added after this go through `filter` first, until the end of the group. With `routes`, it's only those added in that block:

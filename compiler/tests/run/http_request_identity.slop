@@ -1,0 +1,13 @@
+// A request's `connection` and `routeNumber` are fields like the rest, so a program can set them to anything. What C reads them by checks
+// them: a connection number that isn't the request this task is answering is no connection, and a route number no route was given is no route.
+import std/http
+
+fn main() {
+  let made = http.request("GET", "/") with { connection: 12345, routeNumber: 99999 }
+  print(debug(made.clientAddress())) // expect: None
+  print(debug(made.route())) // expect: None
+  let routed = made with { routeNumber: -3 }
+  print(debug(routed.route())) // expect: None
+  let app = http.app().get("/", (r: http.Request) => http.text("${r.connection}"))
+  print(app.handle(made).body) // expect: 0
+}

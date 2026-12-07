@@ -2093,7 +2093,7 @@ int64_t sl_http_route_note(SlString *method, SlString *pattern, int64_t index) {
 
 static RouteNote route_noted(int64_t id) {
     pthread_mutex_lock(&route_notes_lock);
-    /* `routeNumber` is a field a program can set, so one that was never noted is a route with no method or pattern. */
+    /* `routeNumber` is a field a program can set, so one that was never noted is a route with no method or pattern, which `Request.route` takes for none. */
     const RouteNote note = id >= 1 && id <= route_notes_len ? route_notes[id - 1] : (RouteNote){.method = "", .pattern = ""};
     pthread_mutex_unlock(&route_notes_lock);
     return note;

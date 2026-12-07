@@ -16,8 +16,8 @@ upload short send counted as whole	compiler/lib/fetch.c	            *sent += (ui
 upload shorter file carries on	compiler/lib/fetch.c	        if (n == 0) { /* the file ends before the part of it that was to go: it got shorter */	        if (n == 0 && false) { /* the file ends before the part of it that was to go: it got shorter */
 a send's time not moved on by a file	compiler/lib/http.c	            *deadline = sending_deadline(c); /* some went, so the client is reading */	            /* some went, so the client is reading */
 a send's time not moved on in memory	compiler/lib/http.c	        if (sent > 0) *deadline = sending_deadline(c);	        if (sent < 0) *deadline = sending_deadline(c);
-the 403 loses an error page that's a file	compiler/lib/http.slop	bytes: shown.bytes, __file: shown.__file }	bytes: shown.bytes }
-the 429 loses an error page that's a file	compiler/lib/http_resilience.slop	body, bytes: shown.bytes, __file: shown.__file }	body, bytes: shown.bytes }
+the 403 loses an error page that's a file	compiler/lib/http.slop	bytes: shown.bytes, file: shown.file }	bytes: shown.bytes }
+the 429 loses an error page that's a file	compiler/lib/http_resilience.slop	body, bytes: shown.bytes, file: shown.file }	body, bytes: shown.bytes }
 a response with its own body still sends the file	compiler/lib/http.c	    return body->len == 0 && status != 204 && status != 304 && respond ? respond(c, status, headers, file) : sl_http_respond(c, status, headers, body);	    return body->len == 0 && respond ? respond(c, status, headers, file) : sl_http_respond(c, status, headers, body);
 a file renamed over keeps its old tag	compiler/lib/http.c	    SlString *changed = was && (plain || strncmp(was, tag, tag_len) != 0 || was[tag_len] != ' ') ? retagged(headers, tag, mtime_s, plain) : NULL;	    SlString *changed = was && plain ? retagged(headers, tag, mtime_s, plain) : NULL;
 a compressed copy that's gone is a 404	compiler/lib/http.c	    if (fd < 0 && !sl_unwinding && spec->bytes[0] == 'c' && name_len > 3	    if (fd < 0 && !sl_unwinding && spec->bytes[0] == 'x' && name_len > 3

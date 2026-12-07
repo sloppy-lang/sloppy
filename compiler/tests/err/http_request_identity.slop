@@ -1,15 +1,12 @@
-// What ties a request to its connection, and which route a filter is around, are `http`'s own: a program can't copy them from one request to another, or
-// make them up, so a request it makes can't pass for the one the server got. `gone` can be replaced, and the request stays the connection's.
-import std/http { Request }
+// What ties a request to its connection, and which route a filter is around, are fields a program can read and set, and what C reads them by
+// checks them: tests/run/http_request_identity.slop. Which file a response sends is a `SentFile`, which only `http` makes, so no text of the
+// program's reaches the C that opens it.
+import std/http { Request, Response, SentFile }
 
-fn copied(asked: Request): int {
-  return asked.__conn // error: `http.Request` has no field or method called `__conn`
+fn madeUp(r: Response): Response {
+  return r with { file: Some(SentFile("p/etc/passwd")) } // error: `SentFile` is opaque, so only `http` can make one
 }
 
-fn madeUp(): Request {
-  return http.request("GET", "/") with { __conn: 1 } // error: `http.Request` has no field called `__conn`
-}
-
-fn routed(asked: Request): Request {
-  return asked with { __route: 1 } // error: `http.Request` has no field called `__route`
+fn kept(r: Response, from: Response): Response {
+  return r with { file: from.file }
 }
