@@ -41,7 +41,7 @@ plus_xml_is_not_xml	compiler/lib/http_xml.slop	 || said == "text/xml" || said.en
 problems_stay_json	compiler/lib/http_xml.slop	  let sent = if kind == AS_XML { problemAsXml(response) } else { response }	  let sent = response
 past_a_limit_is_a_400	compiler/lib/http_xml.slop	    large: TooLarge => problemSaying(.ContentTooLarge, Some("${large}"))	    large: TooLarge => problemSaying(.BadRequest, Some("${large}"))
 no_vary	compiler/lib/http_xml.slop	  let vary = "${if json { "Vary: Accept\r\n" } else { "" }}	  let vary = "${if false { "Vary: Accept\r\n" } else { "" }}
-a_created_is_a_200	compiler/lib/http_xml.slop	    said: Answer => Response { status: said.status(), headers: HeaderLines("Content-Type: ${XML_TYPE}\r\n${said.headers()}"), body: written, bytes: None }	    said: Answer => Response { status: .Ok, headers: HeaderLines("Content-Type: ${XML_TYPE}\r\n${said.headers()}"), body: written, bytes: None }
+a_created_is_a_200	compiler/lib/http_xml.slop	      withHeaders(Response { status, headers: HeaderLines(if bare	      withHeaders(Response { status: .Ok, headers: HeaderLines(if bare
 no_body_is_read_as_one	compiler/lib/http_xml.slop	  } else if request.bytes.length == 0 && sentAs != AS_JSON {	  } else if false {
 a_document_has_json_only	compiler/lib/openapi.slop	  if let body = self.requestBody(shapes.body, if op.kinds.isEmpty() { [op.bodyKind] } else { op.kinds }) {	  if let body = self.requestBody(shapes.body, [op.bodyKind]) {
 a_schema_has_no_xml_names	compiler/lib/openapi.slop	  return if let object = self.xml.get("${of} ${field}") { plus(out, [("xml", object)]) } else { out }	  return out
