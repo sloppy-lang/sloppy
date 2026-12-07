@@ -1801,8 +1801,7 @@ SlString *sl_http_static_tags(SlString *dir, SlString *name) {
 }
 
 /* The file a response names, opened, with its size. For one from `.static`, `tag` is what it is now and `was` what it was when the request was answered, and
- * `plain` says it's the plain file in place of a compressed copy that's gone. -1 if it's gone, or the name is malformed, which only code in this package could make
- * it. */
+ * `plain` says it's the plain file in place of a compressed copy that's gone. -1 if it's gone, or the name is malformed, as a program's own `file` can be. */
 static int open_named(SlString *named, int64_t *size, char *tag, size_t room, const char **was, int64_t *mtime_s, bool *plain) {
     *was = NULL;
     *plain = false;
@@ -2052,7 +2051,7 @@ static bool asked_text(HttpConn *c, size_t at, size_t len, SlString *s, SlString
 
 static int64_t serials;
 
-/* A number for the request a connection has just read, which the `Request` made from it keeps where a program can't reach it. A copy of that request keeps it
+/* A number for the request a connection has just read, which the `Request` made from it keeps as its `connection`. A copy of that request keeps it
  * too, as a filter's changed one does, whatever its `gone`. A request made with `http.request` has none, and one kept from before on a kept-alive connection
  * has an older one, so neither is answered on this connection. */
 int64_t sl_http_serial(HttpConn *c) { return c->serial = __atomic_add_fetch(&serials, 1, __ATOMIC_RELAXED); }
@@ -2094,7 +2093,8 @@ int64_t sl_http_route_note(SlString *method, SlString *pattern, int64_t index) {
 
 static RouteNote route_noted(int64_t id) {
     pthread_mutex_lock(&route_notes_lock);
-    const RouteNote note = route_notes[id - 1];
+    /* `routeNumber` is a field a program can set, so one that was never noted is a route with no method or pattern. */
+    const RouteNote note = id >= 1 && id <= route_notes_len ? route_notes[id - 1] : (RouteNote){.method = "", .pattern = ""};
     pthread_mutex_unlock(&route_notes_lock);
     return note;
 }

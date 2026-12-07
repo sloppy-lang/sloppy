@@ -1,6 +1,10 @@
-// A library's own fields, as a response's `__file`, aren't there for a program however it goes about it. `fieldsOf` leaves them out, so a record made a field
+// A library's own fields, as a problem's `__at`, aren't there for a program however it goes about it. `fieldsOf` leaves them out, so a record made a field
 // at a time can't set one and `f.get` can't read one. tests/err/internal_names.slop has the rest: naming one, in a record, a `with`, a pattern, a view or a change.
+// A response's file is an ordinary field, so it's listed, and a copy made a field at a time sends the file too.
+import std/format
 import std/http
+
+type Point = { x: int, y: int }
 
 fn names<T>(): List<string> {
   let out = MutList.empty<string>()
@@ -11,9 +15,10 @@ fn names<T>(): List<string> {
 fn copied<T>(from: T): T? { return T { inline for f in fieldsOf<T>() { f: f.get(from) } }.ok() }
 
 fn main() {
-  print(names<http.Response>().join(", ")) // expect: status, headers, body, bytes
+  print(names<format.ProblemIn<Point>>().join(", ")) // expect: code, message
+  print(names<http.Response>().join(", ")) // expect: status, headers, body, bytes, file
   let file = http.file("tests/run/library_own_fields.slop")
   print("${file.sent().length > 0}") // expect: true
   let made = copied(file) ?? http.text("none")
-  print("${made.status.code} ${made.sent().length}") // expect: 200 0
+  print("${made.status.code} ${made.sent().length == file.sent().length}") // expect: 200 true
 }

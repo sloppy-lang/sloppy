@@ -1,5 +1,5 @@
 // `debug`, an assert and `${...}` show a value as the program could write it: a path as it's written, a problem as where it is and what's
-// wrong, and none of what the standard library keeps to itself, as a request's connection or a response's file.
+// wrong, and a request's connection or a response's file as the ordinary fields they are, with no `$` name the program couldn't write.
 import std/format
 import std/http
 import std/collections { Map }
@@ -17,9 +17,9 @@ fn main() {
   let problem = format.problemAt(@Order.lines[1].quantity, "too_many", "that's more than there is")
   print(debug(problem)) // expect: lines[1].quantity: that's more than there is
   print(debug([problem.also(@Order.prices)])) // expect: [lines[1].quantity, prices: that's more than there is]
-  print(debug(http.text("hi"))) // expect: Response { status: 200, headers: "Content-Type: text/plain; charset=utf-8\r\n", body: "hi", bytes: None }
+  print(debug(http.text("hi"))) // expect: Response { status: 200, headers: "Content-Type: text/plain; charset=utf-8\r\n", body: "hi", bytes: None, file: None }
   let app = http.app().get("/y", (r: http.Request) => {
-    print(debug(r)) // expect: Request { method: "GET", path: "/y", query: "", headerBlock: "", bytes: <0 bytes>, pattern: "/y", gone: Cancel }
+    print(debug(r)) // expect: Request { method: "GET", path: "/y", query: "", headerBlock: "", bytes: <0 bytes>, pattern: "/y", gone: Cancel, connection: 0, routeNumber: 0, render: <fn> }
     return http.text("a")
   })
   let _ = app.handle(http.Request { method: "GET", path: "/y", query: "", headerBlock: "", bytes: Bytes(""), pattern: "", gone: tasks.Cancel.new() })

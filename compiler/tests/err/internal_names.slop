@@ -37,23 +37,30 @@ fn fields(p: format.ProblemIn<Point>) {
 }
 
 // Nor listed in a view or a change, which would read or set it, nor matched. A pattern that names all the rest needs no `..` for it.
-type Patch = changes http.Response { __file } // error: `http.Response` has no field called `__file`
-type Peek = view http.Response { status, __file } // error: `http.Response` has no field or method called `__file`
+type Patch = changes format.ProblemIn<Point> { __at } // error: has no field called `__at`
+type Peek = view format.ProblemIn<Point> { code, __at } // error: has no field or method called `__at`
 
-fn patterned(r: http.Response): bool {
-  return match r {
-    http.Response { __file: f, .. } => f.isSome() // error: `Response` has no field called `__file`
+fn patterned(p: format.ProblemIn<Point>): bool {
+  return match p {
+    format.ProblemIn { __at: at, .. } => at.isEmpty() // error: has no field called `__at`
   }
 }
 
-fn whole(r: http.Response): string {
-  return match r {
-    http.Response { status, headers, body, bytes } => "${status.code} ${headers.value} ${body} ${bytes?.length ?? 0}"
+fn whole(p: format.ProblemIn<Point>): string {
+  return match p {
+    format.ProblemIn { code, message } => "${code} ${message}"
   }
 }
 
-// Nor set: a response's file is what `http.file` and `static` say, and nothing else.
-fn setting(r: http.Response): http.Response {
-  let made = http.Response { status: .Ok, headers: r.headers, body: "", bytes: None, __file: Some("p/etc/passwd") } // error: has no field called `__file`
-  return made with { __file: None } // error: has no field called `__file`
+// Nor set: where a problem is is what `problemAt` says, and nothing else.
+fn setting(p: format.ProblemIn<Point>): format.ProblemIn<Point> {
+  let made = format.ProblemIn<Point> { code: "x", message: "y", __at: [] } // error: has no field called `__at`
+  return made with { __at: [] } // error: has no field called `__at`
+}
+
+// A response's file is an ordinary field, which a pattern names with the rest.
+fn wholeResponse(r: http.Response): string {
+  return match r {
+    http.Response { status, headers, body, bytes, file } => "${status.code} ${headers.value} ${body} ${bytes?.length ?? 0} ${file ?? ""}"
+  }
 }

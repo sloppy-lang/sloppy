@@ -12,20 +12,20 @@ extern "http.h" checked {
 // A method and a pattern with its handler; `:name` matches one path segment, and a trailing `*` matches the rest, as `req.param("*")`. With
 // `takes`, it's only for the requests it returns `true` for, and the rest go on to the routes after it. A route can be left out of traces, as
 // `health` is unless it sets `traced: true`: one polled every few seconds would be most of what the collector gets.
-pub type Route = { method: string, pattern: string, handler: Handler, policy: Policy = Policy {}, takes: Option<fn(Request): bool> = None, $untraced: bool = false }
+pub type Route = { method: string, pattern: string, handler: Handler, policy: Policy = Policy {}, takes: Option<fn(Request): bool> = None, untraced: bool = false }
 
 fn App.untracedLast(self): App {
   let last = self.routes.last() else { return self }
-  return self with { routes: self.routes.take(self.routes.length - 1).add(last with { $untraced: true }) }
+  return self with { routes: self.routes.take(self.routes.length - 1).add(last with { untraced: true }) }
 }
 
-fn App.answerRoute(self, route: Route, request: Request): Response { return traced(request, route.pattern, () => previous(route, request), untraced: route.$untraced) }
+fn App.answerRoute(self, route: Route, request: Request): Response { return traced(request, route.pattern, () => previous(route, request), untraced: route.untraced) }
 fn App.answerUnmatched(self, request: Request, status: Status, allowed: string): Response { return traced(request, "", () => previous(request, status, allowed)) }
 
 fn traced(request: Request, route: string, answer: mutable fn(): Response, untraced: bool = false): Response {
   if untraced || !otel.$on() { return answer() }
-  let scheme = if sl_http_answering_tls(request.$conn) { "https" } else { "http" }
-  let protocol = sl_http_answering_protocol(request.$conn)
+  let scheme = if sl_http_answering_tls(request.connection) { "https" } else { "http" }
+  let protocol = sl_http_answering_protocol(request.connection)
   return otel.$serving(request.method, route, request.path, scheme, request.header("traceparent"), request.header("x-request-id"), answer, response => response.status.code, protocol: protocol)
 }
 
