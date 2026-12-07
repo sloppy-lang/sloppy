@@ -841,6 +841,26 @@ a_type_with_an_underscore_in_its_name_is_written_by_a_fix :: proc(t: ^testing.T)
 	}
 }
 
+// What a standard library called something before is told to a program that uses the library's type, and not to one whose own type has the
+// library's name: `fs.delete` on a program's `type fs` isn't `fs.remove`, nor is `.file` on its `type fetch` `.formFile`.
+@(test)
+a_programs_own_type_gets_no_old_name_hint :: proc(t: ^testing.T) {
+	sources := []string {
+		"type fs = | remove | keep\nfn fs.label(self): string { return \"x\" }\nfn main() {\n  let a = fs.delete\n  print(a.label())\n}\n",
+		"type fetch = | one | two\nfn fetch.formFile(self): int { return 1 }\nfn main() {\n  let a = fetch.one\n  print(\"${a.file()}\")\n}\n",
+		"type fetch = | one | two\nfn fetch.formFile(self): int { return 1 }\nfn main() {\n  let a = fetch.one\n  print(\"${a.file}\")\n}\n",
+	}
+	for source in sources {
+		file := new(Source_File)
+		file.path = "x.slop"
+		file.text = source
+		check_program(file)
+		ok := len(file.diagnostics) >= 1
+		for d in file.diagnostics do if strings.contains(d.help, "now") || d.fix.has do ok = false
+		testing.expectf(t, ok, "expected an error with no old name's hint, in:\n%s\ngot:\n%s", source, format_diagnostics(file))
+	}
+}
+
 // A top-level `let` of something that can change is told the function to write instead, named after it.
 @(test)
 a_top_level_call_is_told_what_function_to_write :: proc(t: ^testing.T) {

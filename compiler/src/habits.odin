@@ -346,7 +346,8 @@ renamed_to :: proc(pkg: ^Package, name: string) -> string {
 
 // The same, for something on a type: `fs.delete`, `text.removePrefix(p)`, `.Es256`.
 renamed_member :: proc(info: ^Named_Info, name: string) -> string {
-	if info == nil do return ""
+	// Only a built-in type's, the prelude's or a standard library's: a program's own `type fs = | remove | keep` isn't `fs`.
+	if info == nil || info.pkg != nil && info.pkg.lib == nil && !info.is_prelude do return ""
 	owner := info.pkg != nil && info.pkg.lib != nil && !info.is_prelude ? fmt.tprintf("%s.%s", info.pkg.path, info.name) : info.name
 	for row in RENAMED {
 		if row[0] == owner && row[1] == name do return row[2]
