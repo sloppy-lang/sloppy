@@ -850,11 +850,11 @@ fn kindOf(text: string): string {
 
 // A plain scalar as what the core schema says it is. A number is written as JSON would write it, which is what a `Number` holds: `0x1F` is `31`,
 // `+.5` is `0.5`, and `.inf`, `-.inf` and `.nan` are those words, which nothing reads as a `float`.
-fn resolved(text: string, at: int): Result<$Wire, Failure> {
+fn resolved(text: string, at: int): Result<Value, Failure> {
   let kind = kindOf(text)
-  if kind == "!!str" { return Ok($Wire.Text(text)) }
-  if kind == "!!null" { return Ok($Wire.Null) }
-  if kind == "!!bool" { return Ok($Wire.Flag(text.byteAt(0) == 0x74 || text.byteAt(0) == 0x54)) }
+  if kind == "!!str" { return Ok(Value.Text(text)) }
+  if kind == "!!null" { return Ok(Value.Null) }
+  if kind == "!!bool" { return Ok(Value.Flag(text.byteAt(0) == 0x74 || text.byteAt(0) == 0x54)) }
   if $isNumber(text) { return Ok($numbered(text)) }
   if text.startsWith("0x") || text.startsWith("0o") {
     // `kindOf` found only digits of the base after the prefix, so this is `None` only for one too big.
@@ -903,19 +903,19 @@ fn shapeUnder(shape: Shape, key: string, fields: Map<string, Node>, casing: Casi
 // A document as what `json` reads into a type, with each plain scalar as the core schema has it, or as its text where `shape` says only text goes.
 // `depth` is how many lists and maps this is in. It's counted again here because an alias can stand for something deep, somewhere deep.
 // It recurses once for each level, as the reader does, so it's kept as small.
-fn Reader.wireOf(self, node: Node, shape: Shape, types: Types, depth: int = 0, casing: Casing = Casing.AsWritten): Result<$Wire, Failure> {
-  let inner = unwrapped(node, shape, types) else { return Ok($Wire.Null) }
+fn Reader.wireOf(self, node: Node, shape: Shape, types: Types, depth: int = 0, casing: Casing = Casing.AsWritten): Result<Value, Failure> {
+  let inner = unwrapped(node, shape, types) else { return Ok(Value.Null) }
   if depth >= self.maxDepth && node.text() == None { return past(node.at(), "maxDepth", self.maxDepth) }
   match node {
     .Items { items, .. } => {
-      let out = MutList.empty<$Wire>()
+      let out = MutList.empty<Value>()
       for i, item in items { out.push(try self.wireOf(item, itemShape(inner, i), types, depth: depth + 1, casing: casing)) }
-      return Ok($Wire.Items(out.freeze()))
+      return Ok(Value.Items(out.freeze()))
     }
     .Fields { fields, .. } => {
-      let out = MutMap.empty<string, $Wire>()
+      let out = MutMap.empty<string, Value>()
       for (key, value) in fields.entries() { out.put(key, try self.wireOf(value, shapeUnder(inner, key, fields, casing), types, depth: depth + 1, casing: casing)) }
-      return Ok($Wire.Fields(out.freeze()))
+      return Ok(Value.Fields(out.freeze()))
     }
     _ => return scalarWire(node, inner)
   }
@@ -951,10 +951,10 @@ fn itemShape(shape: Shape, i: int): Shape {
   }
 }
 
-fn scalarWire(node: Node, shape: Shape): Result<$Wire, Failure> {
+fn scalarWire(node: Node, shape: Shape): Result<Value, Failure> {
   return match node {
-    .Plain { text, at } => if wantsText(shape) { Ok($Wire.Text(text)) } else { resolved(text, at) }
-    _ => Ok($Wire.Text(node.text() ?? ""))
+    .Plain { text, at } => if wantsText(shape) { Ok(Value.Text(text)) } else { resolved(text, at) }
+    _ => Ok(Value.Text(node.text() ?? ""))
   }
 }
 
@@ -1043,14 +1043,14 @@ pub fn decodeAll<T: Marshal>(text: string, pathForm: PathForm = PathForm.Accesso
 
 // What `config` reads from a `.yaml` or `.yml` file, in a program that imports both: the file as settings of this shape, and into `lines` where each
 // value is, by its JSON pointer, and each key, by `#` and its pointer, as `line:column`.
-pub fn $settings(text: string, source: string, shape: Shape, types: Types, lines: MutMap<string, string>): Result<$Wire, string> {
+pub fn $settings(text: string, source: string, shape: Shape, types: Types, lines: MutMap<string, string>): Result<Value, string> {
   let got = read(text, 128, 1024, 100000, 16777216) else problem { return Err(sourced(source, problem)) }
   let (r, documents) = got
   let node = documents.first() ?? Node.Plain { text: "", at: 0 }
   if documents.length > 1 || !(node is .Fields) && !documents.isEmpty() { return Err("${source}:1:1: settings are one document, with a map of them at its top") }
   let wire = r.wireOf(node, shape, types) else failure { return Err(sourced(source, r.problem(failure))) }
   r.places(node, "", lines)
-  return Ok(if documents.isEmpty() { $Wire.Fields(Map.empty()) } else { wire })
+  return Ok(if documents.isEmpty() { Value.Fields(Map.empty()) } else { wire })
 }
 
 fn Reader.places(self, node: Node, pointer: string, lines: MutMap<string, string>) {
@@ -1142,10 +1142,10 @@ fn scalar(text: string, pad: string): string {
 
 // Writes what goes after a `key:` or a `- `, or a whole document if `first`: on that line if it's one value, and a map or a list on lines that start
 // with `pad`, the first of them on that line after a `- `. It recurses once for each level, so what isn't a map or a list is written by `emitScalar`.
-fn emit(wire: $Wire, pad: string, first: bool, out: MutList<string>) {
+fn emit(wire: Value, pad: string, first: bool, out: MutList<string>) {
   var here = first
   match wire {
-    $Wire.Fields(fields) if !fields.isEmpty() => {
+    Value.Fields(fields) if !fields.isEmpty() => {
       if !first { out.push("\n") }
       let inner = "${pad}  "
       for (key, value) in fields.entries() {
@@ -1156,7 +1156,7 @@ fn emit(wire: $Wire, pad: string, first: bool, out: MutList<string>) {
         emit(value, inner, first: false, out: out)
       }
     }
-    $Wire.Items(items) if !items.isEmpty() => {
+    Value.Items(items) if !items.isEmpty() => {
       if !first { out.push("\n") }
       let inner = "${pad}  "
       for item in items {
@@ -1170,20 +1170,20 @@ fn emit(wire: $Wire, pad: string, first: bool, out: MutList<string>) {
   }
 }
 
-fn emitScalar(wire: $Wire, pad: string, first: bool, out: MutList<string>) {
+fn emitScalar(wire: Value, pad: string, first: bool, out: MutList<string>) {
   if !first { out.push(" ") }
   out.push(match wire {
-    $Wire.Flag(flag) => "${flag}"
-    $Wire.Number(number) => number.text
-    $Wire.Text(text) => scalar(text, pad)
-    $Wire.Items(_) => "[]"
-    $Wire.Fields(_) => "{}"
+    Value.Flag(flag) => "${flag}"
+    Value.Number(number) => number.text
+    Value.Text(text) => scalar(text, pad)
+    Value.Items(_) => "[]"
+    Value.Fields(_) => "{}"
     _ => "null"
   })
   out.push("\n")
 }
 
-fn written(wire: $Wire): string {
+fn written(wire: Value): string {
   let out = MutList.empty<string>()
   emit(wire, "", first: true, out: out)
   return out.join("")

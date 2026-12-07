@@ -133,11 +133,11 @@ fn keyFrom(jwk: Jwk): Key? {
 fn parseSet(text: string): Result<List<Key>, Failure> {
   let wire = json.$read(text) else { return Err(Failure.KeysUnavailable { why: "what came back isn't JSON" }) }
   let fields = match wire {
-    $Wire.Fields(fields) => fields
+    json.Value.Fields(fields) => fields
     _ => { return Err(Failure.KeysUnavailable { why: "what came back isn't a JWK set" }) }
   }
-  let items = match fields.get("keys") ?? $Wire.Null {
-    $Wire.Items(items) => items
+  let items = match fields.get("keys") ?? json.Value.Null {
+    json.Value.Items(items) => items
     _ => { return Err(Failure.KeysUnavailable { why: "what came back has no `keys` list" }) }
   }
   let keys = MutList.empty<Key>()
@@ -249,7 +249,7 @@ fn decoded(part: string, what: string): Result<Bytes, Failure> {
 }
 
 // The JSON in one part of the token.
-fn jsonIn(part: string, what: string): Result<$Wire, Failure> {
+fn jsonIn(part: string, what: string): Result<json.Value, Failure> {
   let bytes = try decoded(part, what)
   let text = bytes.toText() else { return Err(malformed("its ${what} isn't text")) }
   return json.$read(text).mapErr(_ => malformed("its ${what} isn't JSON, or has the same key twice"))
@@ -259,28 +259,28 @@ fn jsonIn(part: string, what: string): Result<$Wire, Failure> {
 // `b64: false` would change what the signature covers.
 fn readHeader(part: string, allowed: List<Algorithm>): Result<(Algorithm, string?), Failure> {
   let fields = match try jsonIn(part, "header") {
-    $Wire.Fields(fields) => fields
+    json.Value.Fields(fields) => fields
     _ => { return Err(malformed("its header isn't an object")) }
   }
   if fields.has("crit") { return Err(Failure.RefusedHeader { why: "it has a `crit`" }) }
   if let b64 = fields.get("b64") {
-    if b64 != $Wire.Flag(true) { return Err(Failure.RefusedHeader { why: "it has a `b64` that isn't true" }) }
+    if b64 != json.Value.Flag(true) { return Err(Failure.RefusedHeader { why: "it has a `b64` that isn't true" }) }
   }
-  let name = match fields.get("alg") ?? $Wire.Null {
-    $Wire.Text(name) => name
+  let name = match fields.get("alg") ?? json.Value.Null {
+    json.Value.Text(name) => name
     _ => { return Err(malformed("its header has no `alg`")) }
   }
   let algorithm = algorithmNamed(name) else { return Err(Failure.RefusedHeader { why: "its `alg` isn't one this can check" }) }
   if !allowed.contains(algorithm) { return Err(Failure.RefusedHeader { why: "its `alg` isn't one of those allowed" }) }
   return match fields.get("kid") {
     None => Ok((algorithm, None))
-    Some($Wire.Text(kid)) => Ok((algorithm, Some(kid)))
+    Some(json.Value.Text(kid)) => Ok((algorithm, Some(kid)))
     _ => Err(malformed("its `kid` isn't text"))
   }
 }
 
 // What a token says, if it's signed by one of these keys. Nothing is read from its claims before that. The bytes received are checked, not anything rebuilt from them.
-fn Keys.signedClaims(self, token: string, allowed: List<Algorithm>): Result<$Wire, Failure> {
+fn Keys.signedClaims(self, token: string, allowed: List<Algorithm>): Result<json.Value, Failure> {
   if token.length > MAX_TOKEN { return Err(malformed("it's longer than ${MAX_TOKEN} bytes")) }
   let parts = token.split(".")
   if parts.length != 3 { return Err(malformed("it doesn't have three parts")) }
@@ -295,7 +295,7 @@ fn problemsIn(problems: format.Problems): Failure {
   return Failure.BadClaims { why: problems.problems.map(p => if p.fields.isEmpty() { p.message } else { "`${p.fields.join("`, `")}`: ${p.message}" }).join("; ") }
 }
 
-fn checkClaims(wire: $Wire, issuer: string, audience: string, party: string?, anyParty: bool, leeway: Duration, requireExp: bool, now: Instant): Result<void, Failure> {
+fn checkClaims(wire: json.Value, issuer: string, audience: string, party: string?, anyParty: bool, leeway: Duration, requireExp: bool, now: Instant): Result<void, Failure> {
   let claims = json.$from<Registered>(wire) else problems { return Err(problemsIn(problems)) }
   let iss = claims.iss else { return Err(Failure.MissingClaim { name: "iss" }) }
   if iss != issuer { return Err(Failure.WrongIssuer) }

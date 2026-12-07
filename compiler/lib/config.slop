@@ -76,7 +76,7 @@ fn fileProblem<T: Marshal>(path: string): string? {
 fn misfits<T: Marshal>(files: List<string>, shape: Shape, types: Types, problems: MutList<string>) {
   let found = MutList.empty<string>()
   let at = MutMap.empty<string, string>()
-  var wire = $Wire.Fields(Map.empty())
+  var wire = json.Value.Fields(Map.empty())
   for file in files { wire = read(file, wire, shape, types, at, found) }
   if found.length == 0 {
     refuseUnknown(wire, shape, "", types, at, found)
@@ -95,7 +95,7 @@ fn misfits<T: Marshal>(files: List<string>, shape: Shape, types: Types, problems
 pub fn loadFrom<T: Marshal>(path: string, env: string? = None, profiles: List<string>? = None, environment: fn(string): string? = systemEnvironment): Result<T, Error> {
   let problems = MutList.empty<string>()
   let at = MutMap.empty<string, string>()
-  var wire = $Wire.Fields(Map.empty())
+  var wire = json.Value.Fields(Map.empty())
   let types = shape.types()
   let shape = shape.outline<T>(types)
   if fs.exists(path) { wire = read(path, wire, shape, types, at, problems) }
@@ -134,7 +134,7 @@ fn profilePath(path: string, profile: string): string {
   return "${path.slice(0, to: dot)}.${profile}${path.slice(dot)}"
 }
 
-fn read(path: string, onto: $Wire, shape: Shape, types: Types, at: MutMap<string, string>, problems: MutList<string>): $Wire {
+fn read(path: string, onto: json.Value, shape: Shape, types: Types, at: MutMap<string, string>, problems: MutList<string>): json.Value {
   let text = fs.readText(path) else e {
     problems.push("${path}: ${e.message()}")
     return onto
@@ -151,25 +151,25 @@ fn read(path: string, onto: $Wire, shape: Shape, types: Types, at: MutMap<string
 // What a file's text sets, and into `lines` where each value is, as the `Reader` below has it. In a program that imports `yaml`, `config_yaml.slop`
 // reads a file whose name ends in `.yaml` or `.yml` as YAML here, with `shape` saying where a `1.10` is text. Any other program has no YAML reader in it.
 // `config_toml.slop` does the same for `.toml`.
-fn layer(path: string, text: string, shape: Shape, types: Types, lines: MutMap<string, string>): Result<$Wire, string> {
+fn layer(path: string, text: string, shape: Shape, types: Types, lines: MutMap<string, string>): Result<json.Value, string> {
   if path.endsWith(".yaml") || path.endsWith(".yml") || path.endsWith(".toml") { return Err("${path}: a YAML or TOML file is read in a program that imports `yaml` or `toml`, and this one doesn't") }
   let reader = Reader { text, source: path, at: 0, line: 1, lineStart: 0, lines }
   return reader.fields("", None, 0, 0)
 }
 
 // Objects key by key, and anything else, a list included, is replaced whole.
-fn merge(under: $Wire, over: $Wire): $Wire {
-  if let ($Wire.Fields(a), $Wire.Fields(b)) = (under, over) {
+fn merge(under: json.Value, over: json.Value): json.Value {
+  if let (json.Value.Fields(a), json.Value.Fields(b)) = (under, over) {
     var out = a
-    for entry in b.entries() { out = out.put(entry.key, merge(a.get(entry.key) ?? $Wire.Null, entry.value)) }
-    return $Wire.Fields(out)
+    for entry in b.entries() { out = out.put(entry.key, merge(a.get(entry.key) ?? json.Value.Null, entry.value)) }
+    return json.Value.Fields(out)
   }
   return over
 }
 
 type Setting = { path: List<string>, name: string, shape: Shape }
 
-fn fromEnvironment(wire: $Wire, shape: Shape, prefix: string, environment: fn(string): string?, types: Types, at: MutMap<string, string>, problems: MutList<string>): $Wire {
+fn fromEnvironment(wire: json.Value, shape: Shape, prefix: string, environment: fn(string): string?, types: Types, at: MutMap<string, string>, problems: MutList<string>): json.Value {
   let found = MutList.empty<Setting>()
   settings(shape, [], prefix, types, [], found)
   let taken = MutMap.empty<string, string>()
@@ -215,25 +215,25 @@ fn upperSnake(name: string): string { // `poolSize` is `POOL_SIZE`, and `userID`
 }
 
 // Converts to what the type wants. What can't be converted stays text, and reading then reports it as wrong.
-fn fromText(text: string, shape: Shape): $Wire {
+fn fromText(text: string, shape: Shape): json.Value {
   match shape {
     Shape.Scalar(kind) => {
-      if kind == "string" || kind == "Char" { return $Wire.Text(text) }
+      if kind == "string" || kind == "Char" { return json.Value.Text(text) }
       if kind == "bool" {
-        if text == "true" { return $Wire.Flag(true) }
-        if text == "false" { return $Wire.Flag(false) }
-        return $Wire.Text(text)
+        if text == "true" { return json.Value.Flag(true) }
+        if text == "false" { return json.Value.Flag(false) }
+        return json.Value.Text(text)
       }
-      return if $isNumber(text) { $numbered(text) } else { $Wire.Text(text) }
+      return if $isNumber(text) { $numbered(text) } else { json.Value.Text(text) }
     }
-    _ => { return $Wire.Text(text) }
+    _ => { return json.Value.Text(text) }
   }
 }
 
-fn put(into: $Wire, path: List<string>, at: int, value: $Wire): $Wire {
+fn put(into: json.Value, path: List<string>, at: int, value: json.Value): json.Value {
   if at == path.length { return value }
-  let fields: Map<string, $Wire> = if let $Wire.Fields(f) = into { f } else { Map.empty() }
-  return $Wire.Fields(fields.put(path[at], put(fields.get(path[at]) ?? $Wire.Null, path, at + 1, value)))
+  let fields: Map<string, json.Value> = if let json.Value.Fields(f) = into { f } else { Map.empty() }
+  return json.Value.Fields(fields.put(path[at], put(fields.get(path[at]) ?? json.Value.Null, path, at + 1, value)))
 }
 
 fn escaped(key: string): string { return key.replace("~", "~0").replace("/", "~1") }
@@ -241,7 +241,7 @@ fn escaped(key: string): string { return key.replace("~", "~0").replace("/", "~1
 fn pointerOf(path: List<string>): string { return path.map(p => "/${escaped(p)}").join("") }
 
 // A misspelt key would otherwise do nothing at all.
-fn refuseUnknown(wire: $Wire, shape: Shape, pointer: string, types: Types, at: MutMap<string, string>, problems: MutList<string>) {
+fn refuseUnknown(wire: json.Value, shape: Shape, pointer: string, types: Types, at: MutMap<string, string>, problems: MutList<string>) {
   match shape {
     Shape.Ref(id) => {
       if let found = types.named.get(id) { refuseUnknown(wire, found.shape, pointer, types, at, problems) }
@@ -249,25 +249,25 @@ fn refuseUnknown(wire: $Wire, shape: Shape, pointer: string, types: Types, at: M
     Shape.Optional(inner) => { refuseUnknown(wire, inner, pointer, types, at, problems) }
     Shape.Secret(inner) => { refuseUnknown(wire, inner, pointer, types, at, problems) }
     Shape.List(inner) | Shape.Set(inner) => {
-      if let $Wire.Items(items) = wire {
+      if let json.Value.Items(items) = wire {
         for i, item in items { refuseUnknown(item, inner, "${pointer}/${i}", types, at, problems) }
       }
     }
     Shape.Tuple(shapes) => {
-      if let $Wire.Items(items) = wire {
+      if let json.Value.Items(items) = wire {
         for i, item in items {
           if i < shapes.length { refuseUnknown(item, shapes[i], "${pointer}/${i}", types, at, problems) }
         }
       }
     }
     Shape.Map { values: inner, .. } => {
-      if let $Wire.Fields(fields) = wire {
+      if let json.Value.Fields(fields) = wire {
         for entry in fields.entries() { refuseUnknown(entry.value, inner, "${pointer}/${escaped(entry.key)}", types, at, problems) }
       }
     }
     Shape.Record(known) => { refuseKeys(wire, known, [], pointer, types, at, problems) }
     Shape.Union(variants) => {
-      if let $Wire.Fields(fields) = wire, let $Wire.Text(tag) = fields.get("type") ?? $Wire.Null {
+      if let json.Value.Fields(fields) = wire, let json.Value.Text(tag) = fields.get("type") ?? json.Value.Null {
         if let variant = variants.find(v => v.name == tag) { refuseKeys(wire, variant.fields, ["type"], pointer, types, at, problems) }
       }
     }
@@ -275,8 +275,8 @@ fn refuseUnknown(wire: $Wire, shape: Shape, pointer: string, types: Types, at: M
   }
 }
 
-fn refuseKeys(wire: $Wire, known: List<Field>, also: List<string>, pointer: string, types: Types, at: MutMap<string, string>, problems: MutList<string>) {
-  let $Wire.Fields(fields) = wire else { return }
+fn refuseKeys(wire: json.Value, known: List<Field>, also: List<string>, pointer: string, types: Types, at: MutMap<string, string>, problems: MutList<string>) {
+  let .Fields(fields) = wire else { return }
   for entry in fields.entries() {
     let here = "${pointer}/${escaped(entry.key)}"
     if let f = known.find(f => f.name == entry.key) {
@@ -348,17 +348,17 @@ fn Reader.skipLines(self) {
 }
 
 // `key: value`s, up to `closer` or the end of the file. `opened` is where the `{` is, for one that's never closed.
-fn Reader.fields(self, pointer: string, closer: int?, depth: int, opened: int): Result<$Wire, string> {
-  var out: Map<string, $Wire> = Map.empty()
+fn Reader.fields(self, pointer: string, closer: int?, depth: int, opened: int): Result<json.Value, string> {
+  var out: Map<string, json.Value> = Map.empty()
   while true {
     self.skipLines()
     let b = self.byte() else {
       if closer != None { return Err(self.failAt(opened, "this `{` is never closed")) }
-      return Ok($Wire.Fields(out))
+      return Ok(json.Value.Fields(out))
     }
     if Some(b) == closer {
       self.at += 1
-      return Ok($Wire.Fields(out))
+      return Ok(json.Value.Fields(out))
     }
     let keyAt = self.at
     let keyPlace = self.here()
@@ -409,12 +409,12 @@ fn Reader.key(self): Result<string, string> {
   return Ok(word)
 }
 
-fn Reader.value(self, pointer: string, depth: int): Result<$Wire, string> {
+fn Reader.value(self, pointer: string, depth: int): Result<json.Value, string> {
   if depth >= 128 { return Err(self.fail("this goes more than 128 levels deep")) }
   self.lines.put(pointer, self.here())
   let b = self.byte() else { return Err(self.fail("a value should be here")) }
-  if b == 0x22 { return Ok($Wire.Text(try self.string())) }
-  if b == 0x60 { return Ok($Wire.Text(try self.raw())) }
+  if b == 0x22 { return Ok(json.Value.Text(try self.string())) }
+  if b == 0x60 { return Ok(json.Value.Text(try self.raw())) }
   if b == 0x7B {
     self.at += 1
     return self.fields(pointer, Some(0x7D), depth + 1, self.at - 1)
@@ -424,24 +424,24 @@ fn Reader.value(self, pointer: string, depth: int): Result<$Wire, string> {
   if b == 0x2D || (b >= 0x30 && b <= 0x39) { return self.number() }
   let start = self.at
   let word = self.word()
-  if word == "true" { return Ok($Wire.Flag(true)) }
-  if word == "false" { return Ok($Wire.Flag(false)) }
-  if word == "None" { return Ok($Wire.Null) }
+  if word == "true" { return Ok(json.Value.Flag(true)) }
+  if word == "false" { return Ok(json.Value.Flag(false)) }
+  if word == "None" { return Ok(json.Value.Null) }
   self.at = start
   if word.isEmpty() { return Err(self.fail("a value should be here: anything but a number, `true`, `false` or `None` goes in quotes")) }
   return Err(self.fail("`${word}` has to be in quotes, as \"${word}\""))
 }
 
-fn Reader.list(self, pointer: string, depth: int): Result<$Wire, string> {
+fn Reader.list(self, pointer: string, depth: int): Result<json.Value, string> {
   let opened = self.at
   self.at += 1
-  let items = MutList.empty<$Wire>()
+  let items = MutList.empty<json.Value>()
   while true {
     self.skipLines()
     let b = self.byte() else { return Err(self.failAt(opened, "this `[` is never closed")) }
     if b == 0x5D {
       self.at += 1
-      return Ok($Wire.Items(items.freeze()))
+      return Ok(json.Value.Items(items.freeze()))
     }
     items.push(try self.value("${pointer}/${items.length}", depth + 1))
     try self.afterItem(Some(0x5D))
@@ -450,7 +450,7 @@ fn Reader.list(self, pointer: string, depth: int): Result<$Wire, string> {
 }
 
 // `.Prod` reads as its name. `.Postgres { ... }` reads as its fields with `type` set to the name, and `.Name(x)` as `type` and `value`, as on the wire.
-fn Reader.variant(self, pointer: string, depth: int): Result<$Wire, string> {
+fn Reader.variant(self, pointer: string, depth: int): Result<json.Value, string> {
   self.at += 1
   let name = self.word()
   if name.isEmpty() { return Err(self.fail("a variant's name should be after the `.`")) }
@@ -458,9 +458,9 @@ fn Reader.variant(self, pointer: string, depth: int): Result<$Wire, string> {
   if self.byte() == Some(0x7B) {
     self.at += 1
     let body = try self.fields(pointer, Some(0x7D), depth + 1, self.at - 1)
-    let $Wire.Fields(fields) = body else { return Ok(body) }
+    let .Fields(fields) = body else { return Ok(body) }
     if fields.has("type") { return Err(self.fail("a variant can't have a field called `type` here, as that's what says which it is")) }
-    return Ok($Wire.Fields(fields.put("type", $Wire.Text(name))))
+    return Ok(json.Value.Fields(fields.put("type", json.Value.Text(name))))
   }
   if self.byte() == Some(0x28) {
     self.at += 1
@@ -469,12 +469,12 @@ fn Reader.variant(self, pointer: string, depth: int): Result<$Wire, string> {
     self.skipLines()
     if self.byte() != Some(0x29) { return Err(self.fail("this should be the `)` of `.${name}(`")) }
     self.at += 1
-    return Ok($Wire.Fields(Map.empty<string, $Wire>().put("type", $Wire.Text(name)).put("value", value)))
+    return Ok(json.Value.Fields(Map.empty<string, json.Value>().put("type", json.Value.Text(name)).put("value", value)))
   }
-  return Ok($Wire.Text(name))
+  return Ok(json.Value.Text(name))
 }
 
-fn Reader.number(self): Result<$Wire, string> {
+fn Reader.number(self): Result<json.Value, string> {
   let start = self.at
   self.at += 1
   while let b = self.byte() {

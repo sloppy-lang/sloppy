@@ -647,7 +647,7 @@ fn Instrument.newSeries(self, attributes: List<Attribute>): Series {
 
 fn keyOf(attributes: List<Attribute>): string {
   if attributes.isEmpty() { return "" }
-  return attributes.sortedBy(a => a.name).map(a => "${a.name}=${json.$encode(a.value)}").join("\n")
+  return attributes.sortedBy(a => a.name).map(a => "${a.name}=${json.write(a.value)}").join("\n")
 }
 
 fn Instrument.seriesOf(self, attributes: List<Attribute>): Series { return self.keyed(keyOf(attributes), () => attributes) }
@@ -906,21 +906,21 @@ fn Telemetry.failure(self, why: string) {
 let LONGEST_VALUE = 16384
 
 fn quoted(text: string): string {
-  return json.$encode($Wire.Text(text.cut(LONGEST_VALUE)))
+  return json.write(json.Value.Text(text.cut(LONGEST_VALUE)))
 }
 
-fn anyValue(wire: $Wire): string {
+fn anyValue(wire: json.Value): string {
   return match wire {
-    $Wire.Text(text) => "{\"stringValue\":${quoted(text)}}"
-    $Wire.Number(n) => if let whole = n.text.toInt() { "{\"intValue\":\"${whole}\"}" } else { "{\"doubleValue\":${n.text}}" }
-    $Wire.Flag(value) => "{\"boolValue\":${value}}"
-    $Wire.Items(items) => "{\"arrayValue\":{\"values\":[${items.map(item => anyValue(item)).join(",")}]}}"
-    $Wire.Fields(fields) => "{\"kvlistValue\":{\"values\":[${fields.entries().map(field => keyValue(field.key, field.value)).join(",")}]}}"
+    json.Value.Text(text) => "{\"stringValue\":${quoted(text)}}"
+    json.Value.Number(n) => if let whole = n.text.toInt() { "{\"intValue\":\"${whole}\"}" } else { "{\"doubleValue\":${n.text}}" }
+    json.Value.Flag(value) => "{\"boolValue\":${value}}"
+    json.Value.Items(items) => "{\"arrayValue\":{\"values\":[${items.map(item => anyValue(item)).join(",")}]}}"
+    json.Value.Fields(fields) => "{\"kvlistValue\":{\"values\":[${fields.entries().map(field => keyValue(field.key, field.value)).join(",")}]}}"
     _ => "{}"
   }
 }
 
-fn keyValue(name: string, wire: $Wire): string { return "{\"key\":${quoted(name)},\"value\":${anyValue(wire)}}" }
+fn keyValue(name: string, wire: json.Value): string { return "{\"key\":${quoted(name)},\"value\":${anyValue(wire)}}" }
 fn attributesJson(attributes: List<Attribute>): string { return attributes.map(a => keyValue(a.name, a.value)).join(",") }
 
 fn Telemetry.resourceJson(self): string {

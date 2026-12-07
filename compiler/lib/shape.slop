@@ -166,7 +166,7 @@ fn describe<T, F>(types: Types): Shape {
         Duration => scalarString
         Html => scalarString
         $Any => Shape.Any // what `json.Number` and `toml.Value` are sent as
-        $Wire => named<T, F>(types) // a `json.Value`, which is named, and is any JSON at all
+        json.Value => named<T, F>(types) // a `json.Value`, which is named, and is any JSON at all
         Option => Shape.Optional(argument<T, F>(types))
         List => Shape.List(argument<T, F>(types))
         Set => Shape.Set(argument<T, F>(types))

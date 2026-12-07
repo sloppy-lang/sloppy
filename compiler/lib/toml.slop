@@ -86,11 +86,11 @@ pub fn Value.marshal(self): $Any { return $Any(wireOfValue(self)) } // dates as 
 
 pub fn Value.unmarshal(raw: $Any): Result<Value, Error> { return fromWire(raw.tree) }
 
-fn fromWire(raw: $Wire): Result<Value, Error> { // a number is an `Int` if it's whole and fits, and a `Float` otherwise
+fn fromWire(raw: json.Value): Result<Value, Error> { // a number is an `Int` if it's whole and fits, and a `Float` otherwise
   return match raw {
-    $Wire.Null => Err(Error("TOML has no null"))
-    $Wire.Flag(b) => Ok(.Flag(b))
-    $Wire.Number(numeral) => {
+    json.Value.Null => Err(Error("TOML has no null"))
+    json.Value.Flag(b) => Ok(.Flag(b))
+    json.Value.Number(numeral) => {
       let n = numeral.text
       if let whole = n.toInt() { return Ok(.Int(whole)) }
       // What `wireOf` gives for TOML's own `inf` and `nan`.
@@ -99,13 +99,13 @@ fn fromWire(raw: $Wire): Result<Value, Error> { // a number is an `Int` if it's 
       let f = n.toFloat() else { return Err(Error("`${n}` is too big for a float")) }
       Ok(.Float(f))
     }
-    $Wire.Text(s) => Ok(.Text(s))
-    $Wire.Items(items) => {
+    json.Value.Text(s) => Ok(.Text(s))
+    json.Value.Items(items) => {
       let out = MutList.empty<Value>()
       for item in items { out.push(try fromWire(item)) }
       Ok(.Items(out.freeze()))
     }
-    $Wire.Fields(fields) => {
+    json.Value.Fields(fields) => {
       let out = MutMap.empty<string, Value>()
       for (key, item) in fields.entries() { out.put(key, try fromWire(item)) }
       Ok(.Fields(out.freeze()))
@@ -114,21 +114,21 @@ fn fromWire(raw: $Wire): Result<Value, Error> { // a number is an `Int` if it's 
 }
 
 // With `reading`, `inf` and `nan` are numbers, as a reader takes them, and otherwise text, as JSON has no such numbers.
-fn wireOfValue(value: Value, reading: bool = false): $Wire {
+fn wireOfValue(value: Value, reading: bool = false): json.Value {
   return match value {
-    .Text(s) => $Wire.Text(s)
+    .Text(s) => json.Value.Text(s)
     .Int(n) => $numbered("${n}")
-    .Float(f) => if f.isFinite() || reading { $numbered("${f}") } else { $Wire.Text("${f}") }
-    .Flag(b) => $Wire.Flag(b)
-    .Instant(i) => $Wire.Text(i.toString())
-    .DateTime(d) => $Wire.Text(d.toString())
-    .Date(d) => $Wire.Text(d.toString())
-    .Time(t) => $Wire.Text(t.toString())
-    .Items(items) => $Wire.Items(items.map(item => wireOfValue(item, reading: reading)))
+    .Float(f) => if f.isFinite() || reading { $numbered("${f}") } else { json.Value.Text("${f}") }
+    .Flag(b) => json.Value.Flag(b)
+    .Instant(i) => json.Value.Text(i.toString())
+    .DateTime(d) => json.Value.Text(d.toString())
+    .Date(d) => json.Value.Text(d.toString())
+    .Time(t) => json.Value.Text(t.toString())
+    .Items(items) => json.Value.Items(items.map(item => wireOfValue(item, reading: reading)))
     .Fields(fields) => {
-      let out = MutMap.empty<string, $Wire>()
+      let out = MutMap.empty<string, json.Value>()
       for (key, item) in fields.entries() { out.put(key, wireOfValue(item, reading: reading)) }
-      $Wire.Fields(out.freeze())
+      json.Value.Fields(out.freeze())
     }
   }
 }
@@ -159,14 +159,14 @@ fn valueOf(node: Node): Value {
   }
 }
 
-fn wireOf(node: Node): $Wire {
+fn wireOf(node: Node): json.Value {
   return match node {
     .Leaf { value, number, .. } => if number.isEmpty() { wireOfValue(value, reading: true) } else { $numbered(number) }
-    .Items { items, .. } => $Wire.Items(items.map(wireOf))
+    .Items { items, .. } => json.Value.Items(items.map(wireOf))
     .Fields { fields, .. } => {
-      let out = MutMap.empty<string, $Wire>()
+      let out = MutMap.empty<string, json.Value>()
       for (key, item) in fields.entries() { out.put(key, wireOf(item)) }
-      $Wire.Fields(out.freeze())
+      json.Value.Fields(out.freeze())
     }
   }
 }
@@ -850,7 +850,7 @@ pub fn decode<T: Marshal>(text: string, pathForm: PathForm = PathForm.Accessor, 
 
 // What `config` reads from a `.toml` file, in a program that imports both: the file as settings, and into `lines` where each value is, by its JSON
 // pointer, and each key, by `#` and its pointer, as `line:column`.
-pub fn $settings(text: string, source: string, lines: MutMap<string, string>): Result<$Wire, string> {
+pub fn $settings(text: string, source: string, lines: MutMap<string, string>): Result<json.Value, string> {
   let got = read(text, 128, 16777216) else problem { return Err(sourced(source, problem)) }
   let (r, node) = got
   r.places(node, "", lines)
@@ -972,7 +972,7 @@ fn timeName(shape: Shape, types: Types): string? {
 }
 
 // What's under `key` or at `i` in something of this shape, with its fields' names spelled as `casing` says.
-fn shapeAt(shape: Shape, types: Types, key: string, i: int, wire: Map<string, $Wire>, casing: Casing): Shape {
+fn shapeAt(shape: Shape, types: Types, key: string, i: int, wire: Map<string, json.Value>, casing: Casing): Shape {
   match shape {
     Shape.Ref(id) => {
       if let found = types.named.get(id) { return shapeAt(found.shape, types, key, i, wire, casing) }
@@ -986,7 +986,7 @@ fn shapeAt(shape: Shape, types: Types, key: string, i: int, wire: Map<string, $W
       if let field = known.find(f => casing.spell(f.name) == key) { return field.shape }
     }
     Shape.Union(variants) => {
-      if let $Wire.Text(named) = wire.get("type") ?? $Wire.Null, let variant = variants.find(v => v.name == named), let field = variant.fields.find(f => casing.spell(f.name) == key) { return field.shape }
+      if let json.Value.Text(named) = wire.get("type") ?? json.Value.Null, let variant = variants.find(v => v.name == named), let field = variant.fields.find(f => casing.spell(f.name) == key) { return field.shape }
     }
     _ => {}
   }
@@ -994,11 +994,11 @@ fn shapeAt(shape: Shape, types: Types, key: string, i: int, wire: Map<string, $W
 }
 
 // What a value marshals to, as TOML has it: `time` types as dates and times, and `None` for a null, which TOML leaves out.
-fn typed(wire: $Wire, shape: Shape, types: Types, casing: Casing): Value? {
+fn typed(wire: json.Value, shape: Shape, types: Types, casing: Casing): Value? {
   match wire {
-    $Wire.Null => return None
-    $Wire.Flag(b) => return Value.Flag(b)
-    $Wire.Number(numeral) => {
+    json.Value.Null => return None
+    json.Value.Flag(b) => return Value.Flag(b)
+    json.Value.Number(numeral) => {
       let n = numeral.text
       if !n.contains(".") && !n.contains("e") && !n.contains("E") {
         let whole = n.toInt() else { panic("${n} is too big for TOML, whose integers are 64 bits") }
@@ -1006,7 +1006,7 @@ fn typed(wire: $Wire, shape: Shape, types: Types, casing: Casing): Value? {
       }
       return Value.Float(n.toFloat() ?? 0.0)
     }
-    $Wire.Text(s) => {
+    json.Value.Text(s) => {
       let found = match timeName(shape, types) {
         Some("time.Instant") => if let i = time.Instant.parse(s) { Some(Value.Instant(i)) } else { None }
         Some("time.PlainDateTime") => if let d = time.PlainDateTime.parse(s) { Some(Value.DateTime(d)) } else { None }
@@ -1016,7 +1016,7 @@ fn typed(wire: $Wire, shape: Shape, types: Types, casing: Casing): Value? {
       }
       return found ?? Value.Text(s)
     }
-    $Wire.Items(items) => {
+    json.Value.Items(items) => {
       let out = MutList.empty<Value>()
       for i, item in items {
         let value = typed(item, shapeAt(shape, types, "", i, Map.empty(), casing), types, casing) else { panic("TOML has no null, so a list can't hold a `None`") }
@@ -1024,7 +1024,7 @@ fn typed(wire: $Wire, shape: Shape, types: Types, casing: Casing): Value? {
       }
       return Value.Items(out.freeze())
     }
-    $Wire.Fields(fields) => {
+    json.Value.Fields(fields) => {
       let out = MutMap.empty<string, Value>()
       for (key, item) in fields.entries() {
         if let value = typed(item, shapeAt(shape, types, key, 0, fields, casing), types, casing) { out.put(key, value) }

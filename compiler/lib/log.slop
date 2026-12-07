@@ -259,10 +259,10 @@ fn Level.color(self): int { // magenta, blue, green, yellow and red, as ANSI num
   }
 }
 
-fn textOf(wire: $Wire): string {
+fn textOf(wire: json.Value): string {
   return match wire {
-    $Wire.Number(n) => n.text
-    $Wire.Text(text) => if text.contains(" ") || text.contains("\"") || controlAt(text, 0) != None { json.encode(wire).replace("\u{7F}", "\\u007f") } else { text }
+    json.Value.Number(n) => n.text
+    json.Value.Text(text) => if text.contains(" ") || text.contains("\"") || controlAt(text, 0) != None { json.encode(wire).replace("\u{7F}", "\\u007f") } else { text }
     _ => json.encode(wire)
   }
 }
@@ -291,19 +291,19 @@ fn oneLine(text: string): string {
   return out.join("")
 }
 
-fn objectOf(fields: List<Field>): $Wire {
-  return $object(fields.map(field => (field.name, field.value)))
+fn objectOf(fields: List<Field>): json.Value {
+  return json.Value.object(fields.map(field => (field.name, field.value)))
 }
 
 // A record as `Format.Json` writes it, with its line break, for a program's own sink.
 pub fn jsonLine(record: Record): string {
-  let parts = MutList.empty<(string, $Wire)>()
-  parts.push(("time", $Wire.Text(sl_log_stamp(record.at, utc: true))))
-  parts.push(("level", $Wire.Text(record.level.toString())))
-  parts.push(("logger", $Wire.Text(record.logger)))
-  parts.push(("message", $Wire.Text(record.message)))
+  let parts = MutList.empty<(string, json.Value)>()
+  parts.push(("time", json.Value.Text(sl_log_stamp(record.at, utc: true))))
+  parts.push(("level", json.Value.Text(record.level.toString())))
+  parts.push(("logger", json.Value.Text(record.logger)))
+  parts.push(("message", json.Value.Text(record.message)))
   if !record.fields.isEmpty() { parts.push(("fields", objectOf(record.fields))) }
   if !record.context.isEmpty() { parts.push(("context", objectOf(record.context))) }
-  if let why = record.cause { parts.push(("cause", $Wire.Text(why))) }
-  return "${json.encode($object(parts.freeze()))}\n"
+  if let why = record.cause { parts.push(("cause", json.Value.Text(why))) }
+  return "${json.encode(json.Value.object(parts.freeze()))}\n"
 }

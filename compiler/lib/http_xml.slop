@@ -64,15 +64,15 @@ fn xmlName(key: string): bool {
 }
 
 // A problem's member as RFC 9457's appendix B has it: an object is an element with its members in it, and a list is its items as `i` elements.
-fn problemNode(name: string, wire: $Wire): xmlText.Element {
+fn problemNode(name: string, wire: jsonText.Value): xmlText.Element {
   let namespace = "urn:ietf:rfc:7807"
   return match wire {
-    $Wire.Fields(fields) => xmlText.element(name, namespace: namespace, children: fields.entries().filter(e => xmlName(e.key)).map(e => xmlText.Node.Element(problemNode(e.key, e.value))))
-    $Wire.Items(items) => xmlText.element(name, namespace: namespace, children: items.map(item => xmlText.Node.Element(problemNode("i", item))))
-    $Wire.Text(value) => xmlText.element(name, namespace: namespace, text: value)
-    $Wire.Number(value) => xmlText.element(name, namespace: namespace, text: value.text)
-    $Wire.Flag(value) => xmlText.element(name, namespace: namespace, text: "${value}")
-    $Wire.Null => xmlText.element(name, namespace: namespace)
+    jsonText.Value.Fields(fields) => xmlText.element(name, namespace: namespace, children: fields.entries().filter(e => xmlName(e.key)).map(e => xmlText.Node.Element(problemNode(e.key, e.value))))
+    jsonText.Value.Items(items) => xmlText.element(name, namespace: namespace, children: items.map(item => xmlText.Node.Element(problemNode("i", item))))
+    jsonText.Value.Text(value) => xmlText.element(name, namespace: namespace, text: value)
+    jsonText.Value.Number(value) => xmlText.element(name, namespace: namespace, text: value.text)
+    jsonText.Value.Flag(value) => xmlText.element(name, namespace: namespace, text: "${value}")
+    jsonText.Value.Null => xmlText.element(name, namespace: namespace)
   }
 }
 
@@ -229,7 +229,7 @@ fn xmlAnswered<Ctx, Body: Marshal, Path: Marshal, Query: Marshal, Sent: Marshal,
   let shape = answer else { return success(value, style) }
   let written = shape.encode(sentOf<R, Sent>(value)) else e {
     stderr.print("a request failed, and it got a 500 because its answer can't be written as XML: ${e.message()}")
-    return problem(.InternalServerError, "internal", $Wire.Null)
+    return problem(.InternalServerError, "internal", jsonText.Value.Null)
   }
   return match value {
     said: Answer => {

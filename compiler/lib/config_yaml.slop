@@ -4,7 +4,7 @@
 import std/yaml
 import std/collections { MutMap }
 import std/shape { Shape, Types }
-fn layer(path: string, text: string, shape: Shape, types: Types, lines: MutMap<string, string>): Result<$Wire, string> {
+fn layer(path: string, text: string, shape: Shape, types: Types, lines: MutMap<string, string>): Result<json.Value, string> {
   if !path.endsWith(".yaml") && !path.endsWith(".yml") { return previous(path, text, shape, types, lines) }
   return yaml.$settings(text, path, shape, types, lines)
 }
