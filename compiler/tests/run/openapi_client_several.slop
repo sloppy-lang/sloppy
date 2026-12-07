@@ -1,0 +1,66 @@
+// A client for an operation with several successes, made from `openapi_client_several.json`, which is written by hand: what a call gives is one type
+// for all of them, and each status is read as what the document says it is. The server here answers with whatever status and body the URL asks for,
+// so each is tried with what the document says and with what it doesn't.
+import std/fetch
+import std/http
+import std/json
+import std/openapi
+
+let api = openapi.client("openapi_client_several.json")
+
+fn canned(key: string): http.Response {
+  return match key {
+    "book" => http.rawJson(`{"title":"Emma"}`)
+    "receipt" => http.rawJson(`{"id":7,"total":1.5}`)
+    "text" => http.rawJson(`"hi"`)
+    "null" => http.rawJson("null")
+    _ => http.text("")
+  }
+}
+
+fn main() {
+  let app = http.app().get("/s/:status/:body/:op", req => {
+    let status = http.Status.fromCode(req.param("status")?.toInt() ?? 200) ?? .Ok
+    return canned(req.param("body") ?? "") with { status }
+  })
+  let server = http.bind("127.0.0.1", 0).expect("binding")
+  scope s {
+    s.spawn(() => app.serve(server))
+    let client = fetch.client(timeout: Duration.seconds(5))
+    let at = (status: int, body: string) => api.Api { client, base: "http://127.0.0.1:${server.port}/s/${status}/${body}" }
+
+    // A type that can be `null` beside the same type that can't, or beside a status with no body, is that type or `None`.
+    let same: Result<api.Book?, api.Failed> = at(200, "book").nullableSame()
+    print(debug(same)) // expect: Ok(Some(Book { title: "Emma" }))
+    print(debug(at(200, "null").nullableSame())) // expect: Ok(None)
+    print(debug(at(201, "book").nullableSame())) // expect: Ok(Some(Book { title: "Emma" }))
+    // The one that can't be `null` is held to that.
+    print("${at(201, "null").nullableSame() is Err(.Unreadable(_))}") // expect: true
+
+    let bare: Result<api.Book?, api.Failed> = at(200, "book").nullableBare()
+    print(debug(bare)) // expect: Ok(Some(Book { title: "Emma" }))
+    print(debug(at(200, "null").nullableBare())) // expect: Ok(None)
+    print(debug(at(204, "none").nullableBare())) // expect: Ok(None)
+
+    // Beside another type it's either of them or `None`, and so it is with a status that has no body.
+    let other: Result<(api.Book | api.Receipt)?, api.Failed> = at(200, "book").nullableOther()
+    print(debug(other)) // expect: Ok(Some(Book { title: "Emma" }))
+    print(debug(at(200, "null").nullableOther())) // expect: Ok(None)
+    print(debug(at(201, "receipt").nullableOther())) // expect: Ok(Some(Receipt { id: 7, total: 1.5 }))
+    print("${at(201, "null").nullableOther() is Err(.Unreadable(_))}") // expect: true
+
+    let text: Result<(string | api.Book)?, api.Failed> = at(200, "text").nullableText()
+    print(debug(text)) // expect: Ok(Some("hi"))
+    print(debug(at(200, "null").nullableText())) // expect: Ok(None)
+    print(debug(at(201, "book").nullableText())) // expect: Ok(Some(Book { title: "Emma" }))
+    print(debug(at(204, "none").nullableText())) // expect: Ok(None)
+
+    // Only a schema that isn't one type is a `json.Value`, as it is when it's the one success.
+    let untyped: Result<(json.Value | api.Book)?, api.Failed> = at(200, "receipt").untyped()
+    print(debug(untyped)) // expect: Ok(Some(Fields({"id": Number("7"), "total": Number("1.5")})))
+    print(debug(at(201, "book").untyped())) // expect: Ok(Some(Book { title: "Emma" }))
+    print(debug(at(201, "null").untyped())) // expect: Ok(None)
+
+    server.stop()
+  }
+}
