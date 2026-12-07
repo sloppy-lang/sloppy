@@ -300,16 +300,19 @@ Gen_Error :: struct {
 	pos:     Pos,
 	end:     int,
 	message: string,
+	taker:   Related, // where a type took the default this was found in, made for it: see `default_taker`
 }
 
 @(private = "file")
 gen_error :: proc(message: string) {
-	at := Gen_Error{g.file, Pos{0, 1, 1}, 1, message}
+	at := Gen_Error{file = g.file, pos = Pos{0, 1, 1}, end = 1, message = message}
 	if g.at != nil && is_users(g.file) {
 		at.pos, at.end = g.at.pos, g.at.end
 	} else {
 		at.file, at.pos, at.end = nearest_users_place()
 	}
+	// Said once the program's made, when what was being made is gone, so where the type took the default is kept now.
+	at.taker = default_taker()
 	append(&g.errors, at)
 }
 
@@ -318,26 +321,38 @@ gen_error :: proc(message: string) {
 // for, also points at where the type took the default: its declaration, or the interface's list.
 note_default_taker :: proc(d: ^Diagnostic, file: ^Source_File) {
 	if d == nil do return
+	if taker := default_taker(); taker.label != "" do relate_taker(d, file, taker)
+}
+
+// Points a diagnostic in `file` at where a type took a default, which `default_taker` found.
+relate_taker :: proc(d: ^Diagnostic, file: ^Source_File, taker: Related) {
+	if d == nil do return
+	for r in d.related do if r.pos.offset == taker.pos.offset && r.label == taker.label do return
+	relate(d, taker.pos, taker.end, taker.label, taker.file != file ? taker.file : nil)
+}
+
+// Where the type that a default is being made for, or what it asked for, took the default: its declaration, or the interface's list, with
+// the file that's in. An empty label when nothing being made is a default.
+default_taker :: proc() -> Related {
 	for by := g.emitting; by != nil; by = by.asked_by {
 		given := by.f
 		if given == nil || given.default_of == nil || len(by.to) == 0 do continue
 		taker := prune(by.to[0])
-		if taker.kind != .Named && taker.kind != .Prim && taker.kind != .Variant do return
+		if taker.kind != .Named && taker.kind != .Prim && taker.kind != .Variant do return {}
 		of := given.default_of
 		label := fmt.aprintf("made for `%s`, which takes `%s` from `%s` here", type_name(taker), given.name, of.name)
 		if of.iface_decl != nil && len(of.listed) == len(of.iface_decl.listed) {
 			for listed, i in of.listed {
 				if prune(listed).info != taker.info do continue
 				at := of.iface_decl.listed[i]
-				relate(d, at.pos, at.end, label, of.pkg != nil && of.pkg.file != file ? of.pkg.file : nil)
-				return
+				return Related{at.pos, at.end, label, of.pkg != nil ? of.pkg.file : nil}
 			}
 		}
 		info := taker.info
-		if info == nil || info.type_decl == nil || info.pkg == nil || info.pkg.file == nil do return
-		relate(d, info.pos, info.end, label, info.pkg.file != file ? info.pkg.file : nil)
-		return
+		if info == nil || info.type_decl == nil || info.pkg == nil || info.pkg.file == nil do return {}
+		return Related{info.pos, info.end, label, info.pkg.file}
 	}
+	return {}
 }
 
 // Where in the program's own code what's being generated was asked for: the call that made this instance, or the call that made the one
@@ -11089,7 +11104,10 @@ generate_pass :: proc(file: ^Source_File, mode: Generate_Mode, tasks: bool) -> s
 		}
 		write_dispatches()
 		g.file = file
-		for e in g.errors do report(e.file, e.pos, e.end, e.message)
+		for e in g.errors {
+			d := report(e.file, e.pos, e.end, e.message)
+			if e.taker.label != "" do relate_taker(d, e.file, e.taker)
+		}
 		clear(&g.errors)
 	}
 	switch mode {

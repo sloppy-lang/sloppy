@@ -1,0 +1,15 @@
+// What the code generator finds wrong in a default made for one type, as a `Weak` of what isn't an object, is said at the default, and
+// points at the type that took it, or where it's listed, though it's said once everything's made.
+import std/tasks { Weak }
+
+interface Kept for bool { // related `bool`: made for `bool`, which takes `weak` from `Kept` here
+  fn weak(self): bool { let w = Weak.new(self); return w.get() != None } // error: a `Weak` can only refer to an object, and `N` isn't one // error: a `Weak` can only refer to an object, and `bool` isn't one
+}
+type N(int): Kept // related `N`: made for `N`, which takes `weak` from `Kept` here
+type Box: Kept = { a: int }
+
+fn main() {
+  print("${N(4).weak()} ${Box { a: 1 }.weak()}")
+  let held: Kept = true
+  print("${held.weak()}")
+}
