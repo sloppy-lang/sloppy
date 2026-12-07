@@ -2,7 +2,7 @@
 
 What `src/parser.odin` accepts, as productions. The checker refuses more than this, and `sloppy reference` says what each thing means. Each section ends with a program using what it describes, and the tests compile those programs. Where a production disagrees with the parser, the parser is right.
 
-Notation: `x?` is optional, `x*` is any number, `x+` is at least one, and `a | b` is either. `x,*` is a list separated by commas. `UPPER` is a name that starts with an uppercase letter, ignoring a leading `__`, and `lower` is any other name. A `//` in a production is a note.
+Notation: `x?` is optional, `x*` is any number, `x+` is at least one, and `a | b` is either. `x,*` is a list separated by commas. `UPPER` is a name whose first letter after any leading `_` is uppercase, as `Shape` and `_Shape` are, and `lower` is any other name. A `//` in a production is a note.
 
 Record fields, record literals, field patterns and list items can be separated by a comma or a line break. Parameters, arguments, type arguments and tuples need commas. Two match arms on one line need a comma between them, unless the first ends with a block's `}`. Two commas in a row are refused.
 
