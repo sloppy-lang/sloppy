@@ -27,6 +27,7 @@ fn main() {
     .post<Body = Book>("/later", req => Ok(http.accepted(req.body)))
     .get("/kept", req => Ok(moves.Kept { value: Book { title: "Emma" }, tag: "\"v1\"", has: req.request.header("If-None-Match") }))
     .put<Body = Book>("/taken", _ => Ok(moves.Taken { at: "/books/1" }))
+    .get("/same", _ => Ok(moves.Same { tag: "\"v1\"" }))
     .get("/lookalike", _ => Ok(Lookalike { to: "/books" }))
     .get("/failed", _ => if true { Err(moves.moved("/books")) } else { Ok("fine") })
     .get("/cookies", _ => Ok(moves.Said { text: "hi", lines: [("Set-Cookie", "a=1"), ("Set-Cookie", "b=2")] }))
@@ -52,6 +53,7 @@ fn main() {
   print(show(app.handle(http.request("GET", "/kept")))) // expect: 200 | Content-Type: application/json | ETag: "v1" | {"title":"Emma"}
   print("${show(app.handle(http.request("GET", "/kept", headers: [http.Header { name: "If-None-Match", value: "\"v1\"" }])))}|") // expect: 304 | ETag: "v1" | |
   print("${show(app.handle(http.request("PUT", "/taken", body: `{"title":"Emma"}`)))}|") // expect: 204 | Content-Location: /books/1 | |
+  print("${show(app.handle(http.request("GET", "/same")))}|") // expect: 304 | ETag: "v1" | |
   // Only a type that says `http.Answer` is one: with the methods alone it's a value like any other, and as an `Err` an answer is no `HttpError`.
   print(show(app.handle(http.request("GET", "/lookalike")))) // expect: 200 | Content-Type: application/json | {"to":"/books"}
   print("${app.handle(http.request("GET", "/failed")).status.code}") // expect: 500
@@ -66,7 +68,8 @@ fn main() {
   // A document asks what `http` asks: whether the type says `http.Answer`, and not whether it has the methods.
   print("${document.contains(`"/lookalike":{"get":{"operationId":"getLookalike","responses":{"200":{"description":"Success","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Lookalike"}}}}}}}`)}") // expect: true
   print("${document.contains(`"/failed":{"get":{"operationId":"getFailed","responses":{"200":{"description":"Success","content":{"application/json":{"schema":{"type":"string"}}}},"500":{"description":"internal"`)}") // expect: true
-  // A status that's a literal 204 has no body in a document either, and one that isn't a literal is some 2xx with the body.
+  // A status that's a literal 204 or 304 has no body in a document either, and one that isn't a literal is some 2xx with the body.
   print("${document.contains(`"/taken":{"put":{"operationId":"putTaken","requestBody":{"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/Book"}}}},"responses":{"204":{"description":"Nothingtosendback"},"400":`)}") // expect: true
+  print("${document.contains(`"/same":{"get":{"operationId":"getSame","responses":{"304":{"description":"Nothingtosendback"}}}}`)}") // expect: true
   print("${document.contains(`"/kept":{"get":{"operationId":"getKept","responses":{"2XX":{"description":"Success","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Book"}}}}}}}`)}") // expect: true
 }

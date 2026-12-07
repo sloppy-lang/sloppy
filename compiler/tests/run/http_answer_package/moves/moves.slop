@@ -40,3 +40,10 @@ fn Taken.marshal(self): string { return self.at }
 fn Taken.unmarshal(raw) { return Ok(Taken { at: raw }) }
 fn Taken.status(self): http.Status { return .NoContent }
 fn Taken.headers(self): List<(string, string)> { return [("Content-Location", self.at)] }
+
+// What a client has is still what there is, whatever it asked with: a 304 every time.
+pub type Same: Marshal<string>, http.Answer = { tag: string }
+fn Same.marshal(self): string { return self.tag }
+fn Same.unmarshal(raw) { return Ok(Same { tag: raw }) }
+fn Same.status(self): http.Status { return .NotModified }
+fn Same.headers(self): List<(string, string)> { return [("ETag", self.tag)] }
