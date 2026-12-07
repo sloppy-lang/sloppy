@@ -1,0 +1,42 @@
+// What a client makes of a problem's `code`, from `openapi_client_codes.json`, which is written by hand as another server's document might be. A
+// problem is read only for the `code` its schema says it always has, as a `const`, and only where the record made for it has a `code` that's text
+// to compare: a `const` on a property that's a schema with a name, or an `allOf` or a `oneOf`, is another type there, so that problem is read
+// whatever its `code`, as one that says none is. The server here answers with whatever status and body the URL asks for.
+import std/fetch
+import std/http
+import std/openapi
+
+let api = openapi.client("openapi_client_codes.json")
+
+fn canned(key: string): http.Response {
+  return match key {
+    "x" => http.rawJson(`{"code":"X","message":"m"}`)
+    "y" => http.rawJson(`{"code":"Y","message":"m"}`)
+    "none" => http.rawJson(`{"message":"gone"}`)
+    "null" => http.rawJson(`{"code":null,"message":"m"}`)
+    _ => http.text("")
+  }
+}
+
+fn main() {
+  let app = http.app().get("/s/:status/:body/:op", req => {
+    let status = http.Status.fromCode(req.param("status")?.toInt() ?? 200) ?? .Ok
+    return canned(req.param("body") ?? "") with { status }
+  })
+  let server = http.bind("127.0.0.1", 0).expect("binding")
+  scope s {
+    s.spawn(() => app.serve(server))
+    let client = fetch.client(timeout: Duration.seconds(5))
+    let at = (status: int, body: string) => api.Api { client, base: "http://127.0.0.1:${server.port}/s/${status}/${body}" }
+
+    // A `code` that's a schema with a name is that type, and one that's `allOf` or `oneOf` is a `json.Value`: neither is compared with text.
+    print(debug(at(404, "x").refConst())) // expect: Err(RefConst(RefConst { code: X, message: Some("m") }))
+    print(debug(at(404, "y").refConst())) // expect: Err(RefConst(RefConst { code: Y, message: Some("m") }))
+    print(debug(at(404, "y").allOfConst())) // expect: Err(AllOfConst(AllOfConst { code: Text("Y"), message: Some("m") }))
+    print(debug(at(404, "y").oneOfConst())) // expect: Err(OneOfConst(OneOfConst { code: Text("Y"), message: Some("m") }))
+    // One that's text is, so a problem with another `code` isn't taken for this one.
+    print(debug(at(404, "x").const())) // expect: Err(Const(Const { code: "X", message: Some("m") }))
+    print(debug(at(404, "y").const())) // expect: Err(Status { status: 404, body: "{\"code\":\"Y\",\"message\":\"m\"}" })
+    server.stop()
+  }
+}

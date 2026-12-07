@@ -1333,14 +1333,26 @@ fn clientProblems(schema: json.Value, schemas: Map<string, json.Value>): List<Cl
   let found = MutList.empty<ClientProblem>()
   for member in members {
     let ref = member.get("$ref")?.asString() else { return [] }
-    let properties = MutMap.empty<string, json.Value>()
-    let known = clientProperties(member, schemas, properties, MutList.empty(), 0)
-    found.push(ClientProblem { ref, code: if known { properties.get("code")?.get("const")?.asString() } else { None } })
+    found.push(ClientProblem { ref, code: clientSaidCode(member, schemas) })
   }
   let all = found.freeze()
   let told = all.filter(each => each.code is Some(_) && all.filter(other => other.code == each.code).length == 1)
   let rest = all.filter(each => each.code is None)
   return if rest.length == 1 { told.add(rest[0]) } else { told }
+}
+
+// The `code` a problem's schema says it always has, if the record made for it has a `code` that's text to compare it with: a `const` on a
+// property that's a `string`. One that's a schema with a name, or `allOf` or `oneOf`, is another type here, whatever its `const`, and so is
+// a schema that's made a union.
+fn clientSaidCode(member: json.Value, schemas: Map<string, json.Value>): string? {
+  let ref = member.get("$ref")?.asString() ?? ""
+  if let named = schemas.get(ref.slice((ref.lastIndexOf("/") ?? -1) + 1)), clientUnion(named, schemas) is Some(_) { return None }
+  let properties = MutMap.empty<string, json.Value>()
+  if !clientProperties(member, schemas, properties, MutList.empty(), 0) { return None }
+  let property = properties.get("code") else { return None }
+  let shape = clientType(property)
+  if shape != "string" && shape != "string?" { return None }
+  return property.get("const")?.asString()
 }
 
 // Why a body of this schema can't be the type made for it, as "`Shape` has to have `type`": a record in it, however deep, leaves out a
