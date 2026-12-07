@@ -9,7 +9,7 @@ import "core:strings"
 // step is `.field` or `[index]`, and goes the way the type is on the wire, as that's what a client sees: `type Stay: Marshal<StayOnWire>` has
 // `StayOnWire`'s fields, a view has its keys, and a union has `type` and every field any of its variants has. `@.lines[2]` takes where it
 // starts from what's expected, as `.Draft` does. Nothing is made for a type ahead of time, so a program that writes no path pays nothing for
-// them. Checking makes it the `FieldPath` literal it means, `FieldPath { __steps: [__Step.Field("lines"), __Step.Index(2), ...] }`, and keeps
+// them. Checking makes it the `FieldPath` literal it means, `FieldPath { $steps: [$Step.Field("lines"), $Step.Index(2), ...] }`, and keeps
 // what was written in that literal's `path`, for the editor.
 
 // What a path can do once it's got to a type.
@@ -244,7 +244,7 @@ check_path :: proc(e: ^Expr, v: Path_Expr, expected: ^Type) -> ^Type {
 	}
 	if failed do return t_poison
 
-	// What it means, built as a `FieldPath` literal, and checked as one: an index there is checked as `__Step.Index` takes it.
+	// What it means, built as a `FieldPath` literal, and checked as one: an index there is checked as `$Step.Index` takes it.
 	items := make([]^Expr, len(steps))
 	for s, i in steps {
 		w := walked[i]
@@ -279,7 +279,7 @@ check_path :: proc(e: ^Expr, v: Path_Expr, expected: ^Type) -> ^Type {
 	e.v, e.res = Record_Lit{target = path_node(e.pos, e.pos.offset + 1, Ident{"FieldPath"}), fields = fields, known = path_info, path = kept}, nil
 	said := len(c.file.diagnostics)
 	check_expr(e, want)
-	// A list's position is what `__Step.Index` is given, which nobody wrote, so what's said about it is said of the position.
+	// A list's position is what `$Step.Index` is given, which nobody wrote, so what's said about it is said of the position.
 	for &d in c.file.diagnostics[said:] {
 		for s, i in steps {
 			if walked[i].kind == .Index && d.pos.offset == s.index.pos.offset && strings.has_prefix(d.message, "the argument `value`: ") {
@@ -288,7 +288,7 @@ check_path :: proc(e: ^Expr, v: Path_Expr, expected: ^Type) -> ^Type {
 		}
 	}
 
-	// A map's key has to be what the map is keyed by, which `__keyStep` alone doesn't ask.
+	// A map's key has to be what the map is keyed by, which `$keyStep` alone doesn't ask.
 	at := root
 	for s, i in steps {
 		if walked[i].kind == .Map_Key {

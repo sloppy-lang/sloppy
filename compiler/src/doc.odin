@@ -230,7 +230,7 @@ doc_sources :: proc() -> []^Doc_Source {
 	return sources[:]
 }
 
-// Whether a name is the standard library's or the compiler's own, which no program can write: a standard library's `__x`, read as `$x`, and the
+// Whether a name is the standard library's or the compiler's own, which no program can write: a standard library's `$x`, and the
 // prelude's C functions. A program's or a user package's `__x` is its own, and listed as anything else of theirs is.
 @(private = "file")
 hidden_name :: proc(source: ^Doc_Source, name: string) -> bool {

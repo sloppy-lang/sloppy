@@ -279,7 +279,7 @@ Checker :: struct {
 	parsed:       map[string]Parsed_Package, // each directory the program imports, read and parsed by scan_for_sql, for when it's checked
 	wire_known:   map[Wire_Known]Wire_Problem, // what each type declared by its fields has been found to be on the wire, each way: see `wire_own`
 	wire_made:    map[^Named_Info]bool, // each type whose wire methods have been made since checking: see `make_wire_methods`
-	facts_made:   map[^Named_Info]bool, // each type whose `__rule` and `__literals` have been made: see `make_fact_methods`
+	facts_made:   map[^Named_Info]bool, // each type whose `$rule` and `$literals` have been made: see `make_fact_methods`
 	delegated:    map[^Named_Info]bool, // each type of one value whose interfaces' methods have been made from what it holds: see `delegate_methods`
 	default_clashes: map[^Named_Info][dynamic]string, // by type, each method two of the interfaces it says have, one with a default, which it's been told to write: see `take_defaults`
 	wire_edges:   map[^Type][dynamic]Wire_Edge, // what each function's `T: Marshal` is passed on to: see `wire_ways_for`
@@ -1058,7 +1058,7 @@ declare_all :: proc(ast: ^File_AST) {
 	// Then functions, whose signatures can mention any type. Interface methods are ready, so conforming types can take types from them.
 	for d in ast.fns {
 		if d.default_of != nil do continue // an interface's default, declared with the interface's methods
-		// A method's name comes after its type's: `fn Age.__rule()`.
+		// A method's name comes after its type's: `fn Age.$rule()`.
 		if d.owner == "" {
 			// A second declaration is reported and otherwise ignored, as a type's is.
 			if d.name in names {
@@ -8166,7 +8166,7 @@ check_field :: proc(e: ^Expr, v: Field_Expr, expected: ^Type) -> ^Type {
 	}
 	f, found := find_field(unwrapped, v.name)
 	if !found {
-		// `status.code`, what a union's variants each have, is its `__value_code()`.
+		// `status.code`, what a union's variants each have, is its `$value_code()`.
 		if (unwrapped.kind == .Named || unwrapped.kind == .Variant) && unwrapped.info.type_decl != nil {
 			for value in unwrapped.info.type_decl.values {
 				if value.name != v.name do continue
@@ -8764,9 +8764,9 @@ is_template :: proc(t: ^Type) -> bool {
 // What's written for a `StringTemplate` parameter isn't run by the caller. Before it's checked, it's rewritten here into what makes one, so the rest of
 // the compiler sees an ordinary record holding an ordinary closure: `"a ${x.y}"` becomes
 //
-//     StringTemplate { __render: (__want) => {
-//       let __p0 = x.y
-//       RenderedTemplate { text: "a ${__p0}", parts: if __want { [__part("x.y", __p0)] } else { [] } }
+//     StringTemplate { $render: ($want) => {
+//       let $p0 = x.y
+//       RenderedTemplate { text: "a ${$p0}", parts: if $want { [$part("x.y", $p0)] } else { [] } }
 //     } }
 //
 // Each part runs once, however the text and the parts use it. Only the code generator knows the two are on the stack. For an `HtmlTemplate`, each part's text is a call that
@@ -9692,7 +9692,7 @@ rule_skipped :: proc() -> bool {
 }
 
 // The generated functions that make a value and then ask its rule themselves, to report what's wrong rather than panic or give a `Result`,
-// and a view's `__into`, which makes again what a reader made of the view and has already asked about.
+// and a view's `$into`, which makes again what a reader made of the view and has already asked about.
 asks_rules_itself :: proc(name: string) -> bool {
 	switch name {
 	case "$unmarshal", "$readJson", "$readJsonSpelled", "$unmarshalInto", "$readJsonInto", "$readJsonSpelledInto", "$applyTo", "$build", "$into":
@@ -10249,7 +10249,7 @@ check_record_fields :: proc(e: ^Expr, fields: []Record_Field, target: Record_Tar
 		}
 		seen[field.name] = true
 		if field.from_default do continue
-		// A library's field that's its own, as a response's `__file`, can't be set by a program any more than it can be read: see `check_field_is_visible`.
+		// A library's field that's its own, as a problem's `$at`, can't be set by a program any more than it can be read: see `check_field_is_visible`.
 		if info := target.info; info != nil && is_library_type(info) && names_internal(field.name) {
 			error(field.pos, field.pos.offset + len(field.name), fmt.tprintf("`%s` has no field called `%s`", target.name, field.name), NOTHING_BY_THAT_NAME)
 			check_expr(field.value, nil)
@@ -12711,7 +12711,7 @@ written_as_json :: proc(b: ^strings.Builder, e: ^Expr) -> bool {
 		if res, is_conversion := e.res.(Res_Conversion); is_conversion && res.info.kind != .Prim do return written_as_json(b, v.args[0].value)
 		if callee, is_name := v.callee.v.(Ident); is_name && callee.name == "Some" do return written_as_json(b, v.args[0].value)
 	case Record_Lit:
-		// A tuple's parts, by position, as the array a tuple is on the wire and `__ruleJson` reads it back from.
+		// A tuple's parts, by position, as the array a tuple is on the wire and `$ruleJson` reads it back from.
 		if name, is_name := v.target.v.(Ident); is_name && strings.has_prefix(name.name, "$Tuple") {
 			strings.write_byte(b, '[')
 			for field, i in v.fields {
@@ -13647,7 +13647,7 @@ Wire_Edge :: struct {
 }
 
 // What a call asks of a `T: Marshal`, from what the function does with it, through whatever it passes it on to: writing, as the prelude's
-// `__marshal`, `__writeJson` and `__writeJsonSpelled` do, or reading, as `__unmarshal`, `__readJson` and `__readJsonSpelled` do.
+// `$marshal`, `$writeJson` and `$writeJsonSpelled` do, or reading, as `$unmarshal`, `$readJson` and `$readJsonSpelled` do.
 // So `json.encode` and a route's answer ask that a type can be written, and `json.decode` and a route's body that it can be read, with no
 // name for either in a library's signatures. A function that passes it nowhere asks both, as that's what `Marshal` says, except a
 // template's, which is asked again for each type it's made for. A type's own bound asks both.
@@ -13727,7 +13727,7 @@ make_wire_methods :: proc(info: ^Named_Info) {
 	}
 }
 
-// Makes a type's `__rule` and `__literals`, what `ruleOf<T>()` and `literalsOf<T>()` call, the first time code generation asks for either, in the
+// Makes a type's `$rule` and `$literals`, what `ruleOf<T>()` and `literalsOf<T>()` call, the first time code generation asks for either, in the
 // type's package. They're read from its declaration, as `fact_source` says, and their bodies wait as a wire method's do.
 make_fact_methods :: proc(info: ^Named_Info) {
 	// `json.Value` and `json.Numeral` are the prelude's, with their methods in `json`'s file.
@@ -13752,7 +13752,7 @@ make_fact_methods :: proc(info: ^Named_Info) {
 	}
 }
 
-// A type's generated `__marshal` and the rest are checked the first time code generation reaches one, in the type's package: most types are
+// A type's generated `$marshal` and the rest are checked the first time code generation reaches one, in the type's package: most types are
 // never written or read, and by then whatever is reached has been asked whether it can be. A generic type that doesn't say `: Marshal` has its
 // `T`s taken to be `Marshal` while these are checked, as what each turned out to be was asked where it was written or read.
 // Off for a test that wants every body of the prelude checked, whatever a program reaches.
@@ -14114,7 +14114,7 @@ toml_problem :: proc(t: ^Type, seen: ^map[^Named_Info]bool) -> Wire_Problem {
 	return {}
 }
 
-// What can be seen of a value on the wire before reading it, in the order of `__Wire`'s variants, and so of the prelude's `__wireKind`.
+// What can be seen of a value on the wire before reading it, in the order of `$Wire`'s variants, and so of the prelude's `$wireKind`.
 Wire_Kind :: enum {
 	Absent,
 	Null,

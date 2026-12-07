@@ -1550,7 +1550,7 @@ source_is_internal :: proc(path: string) -> bool {
 	return filepath.dir(real) == lib || filepath.dir(real) == src && strings.has_prefix(filepath.base(real), "prelude")
 }
 
-// A function the program declared itself, and not one the compiler made for it, as a type's `__marshal`.
+// A function the program declared itself, and not one the compiler made for it, as a type's `$marshal`.
 users_own_fn :: proc(f: ^Fn_Info) -> bool {
 	return f.library == "" && f.decl != nil && !f.decl.is_generated
 }

@@ -505,13 +505,13 @@ named_text :: proc(t: ^Type) -> string {
 	return strings.to_string(b)
 }
 
-// Whether a name is one the compiler, the prelude or a standard library keeps to itself, as `__marshal` or `sl_json_new`. A program can't
+// Whether a name is one the compiler, the prelude or a standard library keeps to itself, as `$marshal` or `sl_json_new`. A program can't
 // name these, so nothing offers them: not `sloppy doc`, completion, or "did you mean".
 is_internal_name :: proc(name: string) -> bool {
 	return is_made_name(name) || strings.has_prefix(name, "sl_")
 }
 
-// A name the compiler made, or the prelude's or a standard library's own, which they write `__x` and which is read as `$x` (see `tokenize`). No
+// A name the compiler made, or the prelude's or a standard library's own, which they write `$x`, as only their text can (see `tokenize`). No
 // program can write one, so a program's own `__x` is never one of these.
 is_made_name :: proc(name: string) -> bool {
 	return len(name) > 0 && name[0] == '$'

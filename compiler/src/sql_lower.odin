@@ -91,7 +91,7 @@ Lower :: struct {
 	// In the query being lowered: the array parameters that take a `List<T?>` as well as a `List<T>`, as they're written to a column whose
 	// elements can be NULL. See `takes_items`.
 	items:    []bool,
-	// Columns bound to a library's type whose `__toColumnInt` gives a `Result`, as a zone with no key can't be written: by origin.
+	// Columns bound to a library's type whose `$toColumnInt` gives a `Result`, as a zone with no key can't be written: by origin.
 	form_can_fail: map[string]bool,
 	library_parts: []^Library_Part, // what libraries make in the database that its schema names, as `money_currency`
 	library_scripts: []Library_Script, // and each library's script of them, which `db.migrate()` runs first
@@ -108,7 +108,7 @@ Sql_Lint :: struct {
 }
 
 // `column orders.total: Money`: columns that a row reads into one value, and that `${m}` writes, one parameter each. A record's parts are its fields,
-// and a type that says `__fromColumns`, as `ZonedDateTime` does, has that function's parameters as its parts, and `__toColumns` to take one apart.
+// and a type that says `$fromColumns`, as `ZonedDateTime` does, has that function's parameters as its parts, and `$toColumns` to take one apart.
 @(private = "file")
 Sql_Pair :: struct {
 	name:     string, // `total`, what a row's field is called
@@ -116,7 +116,7 @@ Sql_Pair :: struct {
 	type:     string, // as generated code names it, as `$sqlmoney.Money`
 	shown:    string, // as the binding wrote it, for errors
 	parts:    []Sql_Pair_Part,
-	by_columns: bool, // made by `__fromColumns`, rather than as a record
+	by_columns: bool, // made by `$fromColumns`, rather than as a record
 	ruled:    bool, // a record with a rule, which each row is asked
 }
 
@@ -1194,8 +1194,8 @@ lowered_type :: proc(l: ^Lower, t: ^Type) -> (name: string, library: ^Named_Info
 	return "", nil
 }
 
-// `Currency` and `TimeZone` in a column: as text, read by the type's `__fromColumn` and written by `__toColumn`, or as a number, by `__fromColumnInt`
-// and `__toColumnInt`, as the column's type says. A column that already holds the type, as a `timestamptz` holds an `Instant`, needs nothing.
+// `Currency` and `TimeZone` in a column: as text, read by the type's `$fromColumn` and written by `$toColumn`, or as a number, by `$fromColumnInt`
+// and `$toColumnInt`, as the column's type says. A column that already holds the type, as a `timestamptz` holds an `Instant`, needs nothing.
 @(private = "file")
 bind_form :: proc(l: ^Lower, b: Sql_Binding, key, table, column: string, found: ^sql.Column, info: ^Named_Info) -> bool {
 	type_at, type_end := binding_place(l, b, .Type)
@@ -1789,7 +1789,7 @@ items_text :: proc(l: ^Lower, param: sql.Param, value: string) -> string {
 	return fmt.aprintf("$pgArrayItemsText(%s.map(item => match item {{\n      Some(v) => Some(%s)\n      None => None\n    }}))", value, encode_expr(l, element, param.origin, "v"))
 }
 
-// The same, where the items' type has no name of its own, as in a change's `_some`, through `__pgListText`.
+// The same, where the items' type has no name of its own, as in a change's `_some`, through `$pgListText`.
 @(private = "file")
 items_text_of :: proc(l: ^Lower, param: sql.Param, value: string) -> string {
 	element, _ := sql.element_of(l.cat, sql.base_of(l.cat, param.type))
@@ -2410,7 +2410,7 @@ spread_nullable :: proc(l: ^Lower, result: sql.Analysis, first: int) -> bool {
 	return true
 }
 
-// One part of a pair's value, from Sloppy: a record's field, or what `__toColumns` gives in its place.
+// One part of a pair's value, from Sloppy: a record's field, or what `$toColumns` gives in its place.
 @(private = "file")
 part_of :: proc(l: ^Lower, spread: Sql_Spread, k: int, value: string) -> string {
 	pair := l.pairs[spread.pair]
@@ -2725,7 +2725,7 @@ row_expr :: proc(l: ^Lower, fields: []Field, target: string, row_type: string, c
 	return strings.to_string(b)
 }
 
-// A pair's value from its columns' cells, each read as its column is: a record's rule is asked of it, and `__fromColumns` makes the rest. When the
+// A pair's value from its columns' cells, each read as its column is: a record's rule is asked of it, and `$fromColumns` makes the rest. When the
 // pair can be NULL, all its columns NULL is `None`, and only some of them is a row that can't be read.
 @(private = "file")
 pair_expr :: proc(l: ^Lower, f: Field, cells: string) -> string {
@@ -4300,7 +4300,7 @@ set_items :: proc(l: ^Lower, q: ^Sql_Query, table: string, from, to, number: int
 }
 
 // The value of a written-out assignment, as an expression. Made from its text, everything in it sits where `${...}` was, which for
-// `${patch.home}` leaves nothing at `home`'s position for an editor to describe. So there it's `__sqlPick(patch.home, (__r) => ...)`,
+// `${patch.home}` leaves nothing at `home`'s position for an editor to describe. So there it's `$sqlPick(patch.home, ($r) => ...)`,
 // picking from the `patch.home` that was written, or from a copy of it after the first.
 @(private = "file")
 written_value :: proc(l: ^Lower, text: string, whole: ^Expr, index: int, reached: bool) -> ^Expr {
@@ -4325,7 +4325,7 @@ written_value :: proc(l: ^Lower, text: string, whole: ^Expr, index: int, reached
 	found := false
 	for i := 0; i < len(text); {
 		end := i + len(root)
-		// `patch.home.city` is `__r.city`, and neither `patch.homeTown` nor `x.patch.home` is this.
+		// `patch.home.city` is `$r.city`, and neither `patch.homeTown` nor `x.patch.home` is this.
 		if end <= len(text) && text[i:end] == root && (i == 0 || !(is_name(text[i - 1]) || text[i - 1] == '.')) && (end == len(text) || !is_name(text[end])) {
 			strings.write_string(&b, "$r")
 			found = true
@@ -4360,8 +4360,8 @@ Set_Item :: struct {
 	value:         string,
 }
 
-// How a change is reached from the one written whole. Through an optional record, `prefix` and `suffix` wrap it, as `__sqlIn(patch.home,
-// (__s1) => ` and `)`, so it keeps unless that record is merged into; `cleared` is that record's change, whose `Clear` writes NULL.
+// How a change is reached from the one written whole. Through an optional record, `prefix` and `suffix` wrap it, as `$sqlIn(patch.home,
+// ($s1) => ` and `)`, so it keeps unless that record is merged into; `cleared` is that record's change, whose `Clear` writes NULL.
 @(private = "file")
 Set_Reach :: struct {
 	prefix, suffix: string,

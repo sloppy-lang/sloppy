@@ -107,7 +107,7 @@ Fn_Ctx :: struct {
 	returning: string, // C: while a `return`'s `defer`s run, what releases the value it's returning, should one of them unwind instead: see `emit_return`
 	shown:   string, // in a build for `--since`, what its report calls this function, as `fn Order.cancel`, if someone wrote it: see test_since.odin
 	since_part: bool, // and whether it's made for a function someone wrote, as a query's is, so it's part of what that function is
-	fn_info: ^Fn_Info, // the function this is, for `__callerName`; a closure has its `parent`'s
+	fn_info: ^Fn_Info, // the function this is, for `$callerName`; a closure has its `parent`'s
 }
 
 // A loop's counter that only goes through positions of a `List`, as in `for i in 0..xs.length` or `for i, x in xs`.
@@ -174,9 +174,9 @@ Gen :: struct {
 	sees_of:   map[^Fn_Info]Seen_Of, // what `sees` found
 	shows_apart: map[string]string, // the functions that show a type holding a variant its methods are made for, by its key: see `need_show`
 	sees_cycle: bool, // `sees` met a function it's still working out, so what it found may not be all yet
-	embeds:    map[string]string, // what `__embed`s reached define, by their C names, from the paths of their files: see embedded.odin
+	embeds:    map[string]string, // what `$embed`s reached define, by their C names, from the paths of their files: see embedded.odin
 	convs:     map[string]string,
-	marks:     map[string]bool, // each `__mark<Tag, T>()` this pass reached, by its types: see `marks_known`
+	marks:     map[string]bool, // each `$mark<Tag, T>()` this pass reached, by its types: see `marks_known`
 	vtables:   map[string]string,
 	tables_of: map[string][dynamic]Table_Made, // each table made, by its interface's `type_key`, in the order made: see `dispatch`
 	dispatches: [dynamic]^Dispatch, // each in the order first called
@@ -220,7 +220,7 @@ Gen :: struct {
 	let_named: struct {value: ^Expr, name: string}, // the `let` whose value is being written, which names what `any` makes
 	benched:   bool, // the test being written calls `bench`, which `sloppy test --bench` runs it for
 	no_text:  bool, // for `check`, which keeps no C, so function bodies aren't written
-	asked_in_a_build: bool, // this is the program a build asks rules of, which `__askedInABuild` says
+	asked_in_a_build: bool, // this is the program a build asks rules of, which `$askedInABuild` says
 	libraries_reached: map[string]bool, // the libraries whose C something reached calls, by name: see `program_reaches_library`
 	checks_reached: [dynamic]^Fn_Info, // each `checked` declaration of the compiler's own that something reached calls: see `extern_checks`
 	checks_noted: map[^Fn_Decl]bool,
@@ -238,15 +238,13 @@ Gen :: struct {
 	zstd_level_takers: [dynamic]^Fn_Info,
 	zstd_levels_passed_on: [dynamic]^Binding,
 	uses_decimal: bool, // a `Decimal` was reached, so `sl_decimal.h` is included
-	in_decoder:  bool, // generating a type's `__unmarshal`
+	in_decoder:  bool, // generating a type's `$unmarshal`
 	// `Age(n).expect("why")`, made with its rule asked in place, and the words its panic starts with. See `gen_expected`.
 	expected:     ^Expr,
 	expected_why: string,
 	written_at:  ^Pos, // what's being generated was made from this, as it has no file of its own
 	locals_declared: bool, // what a `TaskLocal` uses when there are no tasks
-	shown_declared:  bool, // what `__shownDepth` uses when there are no tasks
-	absent_declared: bool, // the tree's `Null` that stands for a field that wasn't there
-	folded:    [dynamic]^Instance, // those with `folds`, in the order they were made
+	shown_declared:  bool, // what `$shownDepth` uses when there are no tasks
 	on_cycle:  map[string]bool, // see "Cycles"
 	reachable: map[string]map[string]^Type,
 	traces:    strings.Builder, // what the cycle collector needs, written out only if something could close a cycle
@@ -288,7 +286,7 @@ Cut :: struct {
 // files are recompiled only when they change. A release build keeps them inline: it's one file, and its bytes are what ship.
 positions_apart: bool
 
-// What the last program generated has to be linked with for its `__embed`s: see embedded.odin.
+// What the last program generated has to be linked with for its `$embed`s: see embedded.odin.
 program_embeds: map[string]string
 
 // Whether the C says which line of which `.slop` file each statement came from, as `#line`, for a debugger: `-g`. Without it, a line added
@@ -708,7 +706,7 @@ is_table :: proc(info: ^Named_Info) -> bool {return info.is_prelude && (info.nam
 
 // A name as C can have it, after `f_`. Each `_` written starts an escape, so no two names are written alike: `$` is `__`, as in the
 // compiler's `$marshal`, a `_` of the name's own is `_u`, and a byte past ASCII is `_` and two hex digits, as `é` is `_c3_a9`. So a
-// program's `__x` is `f__u_ux`, never the compiler's `$x`, and its `_c3_a9` is never `é`. `u` isn't a hex digit.
+// program's `$x` is `f__u_ux`, never the compiler's `$x`, and its `_c3_a9` is never `é`. `u` isn't a hex digit.
 @(private = "file")
 c_field :: proc(name: string) -> string {
 	b := strings.builder_make(context.temp_allocator)
@@ -1132,7 +1130,7 @@ held_types :: proc(t: ^Type) -> []^Type {
 		case info.kind == .Distinct:
 			if info.base != nil do append(&out, subst(info.base, info.params, t.args))
 		case info.is_prelude && info.name == "Atom":
-			// It holds its cell as an erased value, which is an `__AtomCell<T>`.
+			// It holds its cell as an erased value, which is an `$AtomCell<T>`.
 			cell := new(Type)
 			cell.kind, cell.info, cell.args = .Named, info.pkg.types["$AtomCell"], t.args
 			append(&out, cell)
@@ -2182,7 +2180,7 @@ show_call :: proc(t: ^Type, b, value: string, inside := true) -> string {
 	return tprintf("{{ %s SlString *sl_shown = %s; sl_b_string(%s, sl_shown); sl_release(sl_shown); }}", retain_of(ct, value), call, b)
 }
 
-// A prelude type that's only what the runtime holds for it, behind `__Erased`, as `Atom`, `Cancel` and `Weak` are. It shows as its name, as a
+// A prelude type that's only what the runtime holds for it, behind `$Erased`, as `Atom`, `Cancel` and `Weak` are. It shows as its name, as a
 // `Channel` does: its fields are nothing a program can read.
 @(private = "file")
 hides_its_insides :: proc(t: ^Type) -> bool {
@@ -5945,7 +5943,7 @@ gen_call :: proc(e: ^Expr, v: Call) -> string {
 	return "0"
 }
 
-// What `__callerName()` says where it's written: the named function around the C being written, as a person calls it.
+// What `$callerName()` says where it's written: the named function around the C being written, as a person calls it.
 @(private = "file")
 callers_name :: proc() -> string {
 	for fc := g.fc; fc != nil; fc = fc.parent {
@@ -7471,7 +7469,7 @@ builtin_panics :: proc(f: ^Fn_Info) -> bool {
 	// A send that puts what can't go to another core into a channel that has gone to one.
 	if f.owner.is_prelude && f.owner.name == "Channel" && (f.name == "send" || f.name == "sendIfOpen" || f.name == "trySend") do return g.file != c.prelude.file
 	if f.owner.is_prelude && f.owner.name == "SharedMap" && (f.name == "update" || f.name == "put" || f.name == "remove") do return g.file != c.prelude.file
-	// A pattern `time` can't write is reported where `format` was called, with `__where`.
+	// A pattern `time` can't write is reported where `format` was called, with `$where`.
 	if f.library == "time" && f.name == "format" do return true
 	if names_callers_place(f) do return true
 	if f.decl.body != nil do return false
@@ -8475,7 +8473,7 @@ emit_if :: proc(e: ^Expr, v: If_Expr, result: string, type: ^Type) {
 		emit_if_clauses(v, result, type)
 		return
 	}
-	// A statement that branches on what a `T` is, as `if __isType<In, string>() { ... }`, is decided here, so only the branch taken is written. The other
+	// A statement that branches on what a `T` is, as `if $isType<In, string>() { ... }`, is decided here, so only the branch taken is written. The other
 	// costs nothing, not even the call.
 	if v.let_name == "" && result == "" {
 		if taken, known := known_condition(v.cond); known {
@@ -8519,7 +8517,7 @@ emit_if :: proc(e: ^Expr, v: If_Expr, result: string, type: ^Type) {
 	w("}}")
 }
 
-// What `__isType<A, B>()`, `__isVoid<T>()` or `__isInterface<T>()` comes to once `T` is settled, if that's the whole condition.
+// What `$isType<A, B>()`, `$isVoid<T>()` or `$isInterface<T>()` comes to once `T` is settled, if that's the whole condition.
 @(private = "file")
 known_condition :: proc(cond: ^Expr) -> (taken, known: bool) {
 	if _, is_call := cond.v.(Call); !is_call do return false, false
@@ -9745,7 +9743,7 @@ lend_in_place :: proc(e: ^Expr, want: ^Type, after: ^[dynamic]string) -> string 
 	return place
 }
 
-// `__marshal<T>` and `__unmarshal<T>` are the same call for any `T`, and this is where each goes once `T` is known. It's the one thing
+// `$marshal<T>` and `$unmarshal<T>` are the same call for any `T`, and this is where each goes once `T` is known. It's the one thing
 // marshalling needs from here: the rest is Sloppy, in the prelude and generated by marshal_lower.odin. The checker has made sure of `T`.
 @(private = "file")
 marshal_target :: proc(inst: ^Instance, name: string) -> ^Instance {
@@ -9805,8 +9803,8 @@ marshal_target_of :: proc(t: ^Type, name: string) -> ^Instance {
 		return instance(f, f.tparams, t.args)
 	}
 	if name == "$writeJson" && name not_in t.info.methods {
-		// A record's is the prelude's `__writeJsonRecord`, made for it, and a union's `__writeJsonNames` or `__writeJsonUnion`. One whose
-		// `Marshal` was refused was already reported at its declaration, and its `__marshal` has no body, so nothing is made that would
+		// A record's is the prelude's `$writeJsonRecord`, made for it, and a union's `$writeJsonNames` or `$writeJsonUnion`. One whose
+		// `Marshal` was refused was already reported at its declaration, and its `$marshal` has no body, so nothing is made that would
 		// report it again from inside the prelude.
 		if m, ok := t.info.methods["$marshal"]; ok && m.decl.is_generated && m.decl.body != nil && (t.info.kind == .Record || t.info.kind == .Union) {
 			writer := "$writeJsonRecord"
@@ -9818,10 +9816,10 @@ marshal_target_of :: proc(t: ^Type, name: string) -> ^Instance {
 			f := marshal_helper(writer)
 			return instance(f, f.tparams, []^Type{t})
 		}
-		return json_via(t) // an interface, which has only `__marshal`
+		return json_via(t) // an interface, which has only `$marshal`
 	}
-	// A plain record's readers are the prelude's `__unmarshalRecord` and `__readJsonRecord`, made for it, and a union's `__unmarshalNames`
-	// and `__readJsonNames` or `__unmarshalUnion` and `__readJsonUnion`. A view's and a change's are still its own.
+	// A plain record's readers are the prelude's `$unmarshalRecord` and `$readJsonRecord`, made for it, and a union's `$unmarshalNames`
+	// and `$readJsonNames` or `$unmarshalUnion` and `$readJsonUnion`. A view's and a change's are still its own.
 	if (name == "$unmarshal" || name == "$readJson") && name not_in t.info.methods && reads_as_fields(t.info) {
 		kind := "Record"
 		if t.info.kind == .Union {
@@ -9841,7 +9839,7 @@ marshal_target_of :: proc(t: ^Type, name: string) -> ^Instance {
 	return instance(t.info.methods[name], t.info.params, t.args)
 }
 
-// A `Decimal`'s `__marshal` and the rest are the `decimal` package's, as `__marshalDecimal`, since the prelude can't name it.
+// A `Decimal`'s `$marshal` and the rest are the `decimal` package's, as `$marshalDecimal`, since the prelude can't name it.
 @(private = "file")
 decimal_wire :: proc(name: string) -> ^Instance {
 	f, ok := t_decimal.info.pkg.fns[tprintf("%sDecimal", name)]
@@ -9850,7 +9848,7 @@ decimal_wire :: proc(name: string) -> ^Instance {
 }
 
 // Whether a type is read with the prelude's readers: a record or union of the program's that's on the wire as itself, whose generated
-// `__marshal` is there to say so, and which isn't a view or a change.
+// `$marshal` is there to say so, and which isn't a view or a change.
 @(private = "file")
 reads_as_fields :: proc(info: ^Named_Info) -> bool {
 	if info.kind != .Record && info.kind != .Union || info.type_decl == nil || info.type_decl.derived != nil do return false
@@ -9858,7 +9856,7 @@ reads_as_fields :: proc(info: ^Named_Info) -> bool {
 	return ok && m.decl.is_generated && m.decl.body != nil
 }
 
-// The template a generated method is nothing but a call of, as `fn Line.__marshal(self): __Wire { return __marshalRecord(self) }` is.
+// The template a generated method is nothing but a call of, as `fn Line.$marshal(self): $Wire { return $marshalRecord(self) }` is.
 @(private = "file")
 delegated_template :: proc(m: ^Fn_Info) -> ^Fn_Info {
 	ready_wire_method(m)
@@ -9877,14 +9875,14 @@ json_read_none :: proc(t: ^Type) -> ^Instance {
 	return instance(f, f.tparams, []^Type{t})
 }
 
-// What has no writer of its own goes through `__marshal`, as it did before there were writers.
+// What has no writer of its own goes through `$marshal`, as it did before there were writers.
 @(private = "file")
 json_via :: proc(t: ^Type) -> ^Instance {
 	f := marshal_helper("$writeJsonVia")
 	return instance(f, f.tparams, []^Type{t})
 }
 
-// An unnamed union is whichever member it holds, with nothing on the wire to say so, so reading one goes by what's there: `__unionKind` looks, and each member takes what it can be read from.
+// An unnamed union is whichever member it holds, with nothing on the wire to say so, so reading one goes by what's there: `$unionKind` looks, and each member takes what it can be read from.
 // The checker has made sure that's only one of them.
 @(private = "file")
 marshal_union :: proc(t: ^Type) -> string {
@@ -10082,7 +10080,7 @@ marshal_helper :: proc(name: string) -> ^Fn_Info {
 	return f
 }
 
-// What `__mark<Tag, T>()` and `__marked<Tag, T>()` are known by: their two types.
+// What `$mark<Tag, T>()` and `$marked<Tag, T>()` are known by: their two types.
 @(private = "file")
 mark_key :: proc(inst: ^Instance) -> string {return marked_key(inst.to)}
 
@@ -10584,7 +10582,7 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 	case ".$panicHeld":
 		g.needs_tasks = true
 		return "  sl_panic_held(a0);\n  return 0;\n", true
-	// What a `Cancel` holds is the runtime's, behind an `__Erased`, so it's freed like anything else once nothing holds it.
+	// What a `Cancel` holds is the runtime's, behind an `$Erased`, so it's freed like anything else once nothing holds it.
 	case ".$cancelNew":
 		g.needs_tasks = true
 		return aprintf("  return (%s)sl_cancel_new(a0);\n", r), true
@@ -10870,7 +10868,7 @@ Rule_Root :: struct {
 rule_roots: []Rule_Root
 rule_root_names: [dynamic]string
 
-// The C of a program that reads a line for each value, `name<tab>part<tab>part`, and answers with what `__ruleSaid` made of what its rule gave. Nothing if it can't be
+// The C of a program that reads a line for each value, `name<tab>part<tab>part`, and answers with what `$ruleSaid` made of what its rule gave. Nothing if it can't be
 // made: a rule that needs tasks is left for when the program runs.
 generate_rules_c :: proc(file: ^Source_File, roots: []Rule_Root) -> (text: string, ok: bool) {
 	rule_roots = roots
@@ -11002,7 +11000,7 @@ generate_c :: proc(file: ^Source_File, mode: Generate_Mode) -> string {
 	// with the checks in, so those that don't pay nothing, not even a branch.
 	// The first pass stops as soon as it's known, as everything after would be generated again, and its messages are taken back so
 	// the second pass reports them once, in full.
-	// The same for `__marked`: a pass takes only what an earlier one found to be marked, so a program with no `__mark` has nothing of what a
+	// The same for `$marked`: a pass takes only what an earlier one found to be marked, so a program with no `$mark` has nothing of what a
 	// branch on one holds, not even its types, and in one pass. One that has a mark is generated again knowing it.
 	said := make(map[^Source_File]int, context.temp_allocator)
 	for source in files_with_errors(file) do said[source] = len(source.diagnostics)
@@ -11022,7 +11020,7 @@ generate_c :: proc(file: ^Source_File, mode: Generate_Mode) -> string {
 	}
 }
 
-// What the pass before found to be marked, which a pass takes `__marked` to say: see `generate_c`.
+// What the pass before found to be marked, which a pass takes `$marked` to say: see `generate_c`.
 marks_known: map[string]bool
 
 // Whether this pass reached a mark the one before didn't, and if so, takes it for the next. Marks only ever grow, so passes come to an end.

@@ -187,7 +187,7 @@ fields_of :: proc(t: ^Type) -> []Field {
 	written := t.info.fields if t.kind == .Named else t.info.variants[t.variant].fields
 	out := make([dynamic]Field, 0, len(written))
 	for f in written {
-		// A library's own field, as a response's `__file`, isn't there for a program, which can't name it: see `library_own_field`.
+		// A library's own field, as a problem's `$at`, isn't there for a program, which can't name it: see `library_own_field`.
 		if library_own_field(t.info, f.name) do continue
 		append(&out, Field{f.name, subst(f.type, t.info.params, t.args), f.is_var, f.default})
 	}
@@ -414,7 +414,7 @@ unroll :: proc(s: ^Stmt, v: For_Stmt, written: ^Type_Expr, t: ^Type, over: Compt
 }
 
 // An instance's `inline for` over a value a build worked out: its body parsed again for each item, with the item as a `let` before it.
-// The items are Sloppy source, written as `__source` writes them: typed by where they go, which here is what the loop goes over.
+// The items are Sloppy source, written as `$source` writes them: typed by where they go, which here is what the loop goes over.
 @(private = "file")
 unroll_values :: proc(s: ^Stmt, v: For_Stmt, text: string) -> bool {
 	said := len(c.file.diagnostics)
@@ -496,7 +496,7 @@ comptime_binding_of :: proc(e: ^Expr) -> ^Binding {
 @(private = "file")
 comptime_name :: proc(b: ^Binding) -> string {
 	if b.comptime.is_variant && b.comptime.owner.kind == .Set {
-		// A member's name as the program would write it, as `__typeName` says it.
+		// A member's name as the program would write it, as `$typeName` says it.
 		saved := c.pkg
 		c.pkg = c.root
 		defer c.pkg = saved
@@ -537,7 +537,7 @@ comptime_ident :: proc(e: ^Expr, b: ^Binding, expected: ^Type) -> ^Type {
 	return field_path(e, b)
 }
 
-// A field as a value is its path, one step into what it's a field of, as `Address.at.city` is: `FieldPath { __steps: [__Step.Field("city")] }`.
+// A field as a value is its path, one step into what it's a field of, as `Address.at.city` is: `FieldPath { $steps: [$Step.Field("city")] }`.
 @(private = "file")
 field_path :: proc(e: ^Expr, b: ^Binding) -> ^Type {
 	append(&c.rewrites, Rewrite{e, e^})
@@ -795,7 +795,7 @@ comptime_call :: proc(e: ^Expr, v: Call, callee: Field_Expr, b: ^Binding, expect
 	return t
 }
 
-// `v.of(x)`: `x` as that variant, or `None`, written as `match x { __of: U.V => __of, _ => None }`. As an `if let` condition it's
+// `v.of(x)`: `x` as that variant, or `None`, written as `match x { $of: U.V => $of, _ => None }`. As an `if let` condition it's
 // `if let y: U.V = x` instead, made by `variant_if_let`, so nothing is made to hold the result.
 @(private = "file")
 variant_call :: proc(e: ^Expr, v: Call, callee: Field_Expr, b: ^Binding, expected: ^Type) -> ^Type {
@@ -899,7 +899,7 @@ comptime_length :: proc(e: ^Expr, written: ^Type_Expr, over: Comptime_Over, expe
 
 // In an instance, an `if` that asks only about what's known in each pass, as `if i == 0` or `if f.name == "id"`, becomes the branch it
 // takes in that pass, as in Zig: nothing is asked at run time, and the other branch isn't checked for that pass. A one-expression branch
-// becomes that expression, so `__jsonRaw(out, if i == 0 { "{" } else { "," })` passes the literal straight. `if let y = v.of(x)` asks
+// becomes that expression, so `$jsonRaw(out, if i == 0 { "{" } else { "," })` passes the literal straight. `if let y = v.of(x)` asks
 // only what `x` is. Nil for any other `if`, which is checked as written.
 decided_if :: proc(e: ^Expr, v: If_Expr) -> ^Expr {
 	if c.in_fn == nil || c.in_fn.specialization == nil do return nil
@@ -1415,7 +1415,7 @@ placed :: proc(sp: ^Specialization, d: Diagnostic) -> Said_In {
 	saved := c.pkg
 	c.pkg = c.root // named as the program would, as `sp.label` is
 	for by := sp.asked_by; !is_users(file) && by != nil; by = by.asked_by {
-		// Names nobody writes, such as the prelude's `__writeJson` that `json.encode` goes through, mean nothing to the program.
+		// Names nobody writes, such as the prelude's `$writeJson` that `json.encode` goes through, mean nothing to the program.
 		label := by.f.specialization != nil ? by.f.specialization.label : instance_label(by.f, by.to)
 		if !strings.has_prefix(label, "$") && !strings.contains(label, ".$") do inject_at(&through, 0, fmt.tprintf("`%s`", label))
 		file, at, end = by.asked_in, by.asked_at, by.asked_end
