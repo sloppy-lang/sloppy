@@ -1,0 +1,7 @@
+// An interface whose default asks more of `self` than the interface does. A type in another package that takes it is asked there.
+import std/json
+
+pub interface Kind {
+  fn name(self): string
+  fn sent(self): string { return json.encode(self) }
+}

@@ -1591,6 +1591,70 @@ LATER`
 	_ = os.remove_all(dir)
 }
 
+// A method taken from an interface's default is the C that the same method written on the type is: one function for each type that takes
+// it, called directly where the type is known and through the interface's table where it's held, and nothing more. Only the number in each
+// function's name differs, as that's made from where it was written.
+@(test)
+a_taken_default_costs_what_the_written_method_does :: proc(t: ^testing.T) {
+	PROGRAM :: `interface Shape {
+  fn area(self): float
+  fn describe(self): stringDEFAULT
+}
+type Square: Shape = { side: float }
+fn Square.area(self) { return self.side * self.side }SQUARE
+type Circle: Shape = { r: float }
+fn Circle.area(self) { return 3.0 * self.r * self.r }CIRCLE
+fn show<T: Shape>(x: T): string { return x.describe() }
+fn main() {
+  print(Square { side: 2.0 }.describe())
+  print(show(Circle { r: 2.0 }))
+  let held: List<Shape> = [Square { side: 1.0 }, Circle { r: 1.0 }]
+  for h in held { print(h.describe()) }
+}
+`
+	BODY :: " { return \"a shape of ${self.area()}\" }"
+	filled :: proc(program, default, square, circle: string) -> string {
+		text, _ := strings.replace_all(program, "DEFAULT", default, context.temp_allocator)
+		text, _ = strings.replace_all(text, "SQUARE", square, context.temp_allocator)
+		text, _ = strings.replace_all(text, "CIRCLE", circle, context.temp_allocator)
+		return text
+	}
+	// The C with each function's number taken out of its name.
+	unnumbered :: proc(c: string) -> string {
+		b := strings.builder_make(context.temp_allocator)
+		rest := c
+		for {
+			at := strings.index(rest, "fn_")
+			if at < 0 do break
+			strings.write_string(&b, rest[:at + 3])
+			rest = rest[at + 3:]
+			digits := 0
+			for digits < len(rest) && rest[digits] >= '0' && rest[digits] <= '9' do digits += 1
+			rest = rest[digits:]
+		}
+		strings.write_string(&b, rest)
+		return strings.to_string(b)
+	}
+	dir := "build/default_costs"
+	write_program(t, dir, {{"a.slop", filled(PROGRAM, BODY, "", "")}})
+	code, taken := sloppy_in(".", "emit-c", dir)
+	testing.expectf(t, code == 0, "the program that takes the default didn't compile:\n%s", taken)
+	write_program(t, dir, {{"a.slop", filled(PROGRAM, "", "\nfn Square.describe(self): string" + BODY, "\nfn Circle.describe(self): string" + BODY)}})
+	code2, written := sloppy_in(".", "emit-c", dir)
+	testing.expectf(t, code2 == 0, "the program that writes the method didn't compile:\n%s", written)
+	testing.expect(t, strings.contains(taken, "_f_describe_lent(") && strings.count(taken, "_f_describe_lent(") == strings.count(written, "_f_describe_lent("), "each has a `describe` for each type")
+	a, b := strings.split_lines(unnumbered(taken)), strings.split_lines(unnumbered(written))
+	testing.expectf(t, len(a) == len(b), "a taken default is %d lines of C, and the method written out is %d", len(a), len(b))
+	for line, i in a {
+		if i >= len(b) do break
+		if line != b[i] {
+			testing.expectf(t, false, "line %d of the C differs:\n  taken:   %s\n  written: %s", i + 1, line, b[i])
+			break
+		}
+	}
+	_ = os.remove_all(dir)
+}
+
 // `pair[0]` is the tuple's field and `id.value` is `id`, as `.0` was for each: no bounds check, and nothing beyond what the same function
 // on what it holds has.
 @(test)

@@ -281,6 +281,7 @@ Checker :: struct {
 	wire_made:    map[^Named_Info]bool, // each type whose wire methods have been made since checking: see `make_wire_methods`
 	facts_made:   map[^Named_Info]bool, // each type whose `__rule` and `__literals` have been made: see `make_fact_methods`
 	delegated:    map[^Named_Info]bool, // each type of one value whose interfaces' methods have been made from what it holds: see `delegate_methods`
+	default_clashes: map[^Named_Info][dynamic]string, // by type, each method two of the interfaces it says have, one with a default, which it's been told to write: see `take_defaults`
 	wire_edges:   map[^Type][dynamic]Wire_Edge, // what each function's `T: Marshal` is passed on to: see `wire_ways_for`
 	name_clashes: [dynamic]Name_Clash, // names declared in two files of a package, for `sloppy rename` to offer the second a name of its own
 	comptime:     Comptime_State, // templates, and what's been made of them: see comptime.odin
@@ -341,6 +342,9 @@ check_program :: proc(file: ^Source_File) {
 	declare_all(prelude)
 	for b in c.bound_decls do check_bound_decl(b)
 	clear(&c.bound_decls)
+	for d in prelude.types {
+		if info := c.prelude.types[d.name]; info != nil && info.type_decl == d do take_defaults(info)
+	}
 	check_drops(prelude)
 	check_bodies(prelude)
 	check_unused_locals()
@@ -439,6 +443,9 @@ check_package :: proc(pkg: ^Package) {
 		}
 	}
 	for d in ast.types {
+		if info := pkg.types[d.name]; info != nil && info.type_decl == d do take_defaults(info)
+	}
+	for d in ast.types {
 		if info := pkg.types[d.name]; info != nil && info.type_decl == d do check_conformance(info)
 	}
 	for d in ast.interfaces {
@@ -447,6 +454,10 @@ check_package :: proc(pkg: ^Package) {
 	check_bodies(ast)
 	if pkg == c.root do check_main_signature(pkg)
 	settle_uses()
+	// Once every default this package's types took has been checked, here or in a package before this one, and has said what it asks.
+	for d in ast.types {
+		if info := pkg.types[d.name]; info != nil && info.type_decl == d do check_default_asks(info)
+	}
 	drop_yielding(pkg.file)
 	// A library's errors are reported with the program's, from its own file. They're the compiler's to fix, but a panic here left a core dump for every
 	// program checked while a library was being changed.
@@ -1030,6 +1041,8 @@ declare_all :: proc(ast: ^File_AST) {
 			}
 			if first, taken := info.methods[m.name]; taken {
 				relate_first(error(m.pos, m.end, fmt.tprintf("`%s` already has a method called `%s`", info.name, m.name)), first.decl)
+			} else if m.default != nil {
+				declare_default(info, f)
 			}
 			info.methods[m.name] = f
 		}
@@ -1038,6 +1051,7 @@ declare_all :: proc(ast: ^File_AST) {
 
 	// Then functions, whose signatures can mention any type. Interface methods are ready, so conforming types can take types from them.
 	for d in ast.fns {
+		if d.default_of != nil do continue // an interface's default, declared with the interface's methods
 		// A method's name comes after its type's: `fn Age.__rule()`.
 		if d.owner == "" {
 			// A second declaration is reported and otherwise ignored, as a type's is.
@@ -2035,7 +2049,7 @@ resolve_type_name :: proc(te: ^Type_Expr, v: Type_Name, params: []^Type, quiet: 
 		// With types after it, a pin names a generic type for them, as a view of another package's `Box<T>` writes it. See derived_lower.odin.
 		if pin, is_pin := c.pkg.pins[name]; is_pin && len(v.args) == 0 do return pin
 		for p in params {
-			if p.name == name do return p
+			if p.name == name && !p.is_self do return p
 		}
 		if t, ok := c.prims[name]; ok do return t
 	}
@@ -2082,6 +2096,7 @@ resolve_type_name :: proc(te: ^Type_Expr, v: Type_Name, params: []^Type, quiet: 
 			// What it's given is still looked at, as `Pool<Db>` needs two names imported, and the second would only show once the first was.
 			if help != "" do for a in v.args do _ = resolve_type(a, params, quiet)
 			if help != "" && already_hinted(name, te.pos.offset) do return t_poison
+			if help == "" && name == "Self" && c.in_fn != nil && c.in_fn.default_self != nil do help = SELF_HAS_NO_NAME
 			if help == "" do help = type_habit(name)
 			generic := undeclared_type_param(name) if help == "" && len(parts) == 1 && len(v.args) == 0 else nil
 			if generic != nil && already_hinted(fmt.tprintf("<%s> on %s.%s", name, generic.owner, generic.name)) do return t_poison
@@ -3240,6 +3255,11 @@ methods_of :: proc(t, iface: ^Type, lacks: ^Lacks = nil) -> string {
 	for name in names {
 		m := iface.info.methods[name]
 		own, ok := t.info.methods[name]
+		// One the interface gives a default for is had: taken, by a type that says the interface, and through the interface for one it lists. A type
+		// that says two interfaces with the method has been told to write it.
+		if !ok && (name in iface.info.method_defaults || slice.contains((c.default_clashes[t.info] or_else nil)[:], name)) do continue
+		// And one it took is the interface's own, so there's nothing to compare.
+		if ok && own.taken != nil && prune(own.taken_as).info == iface.info do continue
 		if !ok {
 			// One its `Marshal` would have given it, had its package got that far without errors: those are what's wrong.
 			if is_wire_method(name) && says_its_form(t.info) && t.info.pkg != nil && t.info.pkg.unwired do continue
@@ -3413,7 +3433,7 @@ missing_method_help :: proc(info: ^Named_Info, iface: ^Type, lacks: Lacks) -> st
 	if iface.kind != .Named || lacks == .Nothing do return ""
 	names := make([dynamic]string, context.temp_allocator)
 	next: for name, m in iface.info.methods {
-		if name in info.methods || is_wire_method(name) do continue
+		if name in info.methods || is_wire_method(name) || name in iface.info.method_defaults do continue
 		if m.ret != nil && has_poison(m.ret) do continue
 		for p in m.params do if has_poison(p.type) do continue next
 		for p in own_tparams(m) {
@@ -3435,8 +3455,19 @@ missing_method_help :: proc(info: ^Named_Info, iface: ^Type, lacks: Lacks) -> st
 		strings.write_string(&b, "Write ")
 	}
 	for name, i in names {
+		fmt.sbprintf(&b, "%s`%s`", i == 0 ? "" : i == len(names) - 1 ? " and " : ", ", method_to_write(info, iface, name))
+	}
+	fmt.sbprintf(&b, ", which `%s` asks for.", iface.info.name)
+	return strings.to_string(b)
+}
+
+// A method of `iface` as `info` would write it, for an error's help: `fn Square.area(self): float`.
+@(private = "file")
+method_to_write :: proc(info: ^Named_Info, iface: ^Type, name: string) -> string {
+	{
+		b := strings.builder_make(context.temp_allocator)
 		m := iface.info.methods[name]
-		fmt.sbprintf(&b, "%s`fn %s.%s", i == 0 ? "" : i == len(names) - 1 ? " and " : ", ", info.name, name)
+		fmt.sbprintf(&b, "fn %s.%s", info.name, name)
 		// Its own type parameters, with what the interface asks of each and the default it gives, which the type's method has to match. One named
 		// as a parameter of the type is, written on the type's method, the type's own, so it gets a letter that nothing here has.
 		theirs := own_tparams(m)
@@ -3473,10 +3504,8 @@ missing_method_help :: proc(info: ^Named_Info, iface: ^Type, lacks: Lacks) -> st
 		}
 		strings.write_string(&b, ")")
 		if m.ret != nil && prune(m.ret).kind != .Void do fmt.sbprintf(&b, ": %s", type_name(subst(m.ret, from, to)))
-		strings.write_string(&b, "`")
+		return strings.to_string(b)
 	}
-	fmt.sbprintf(&b, ", which `%s` asks for.", iface.info.name)
-	return strings.to_string(b)
 }
 
 @(private = "file")
@@ -3566,6 +3595,199 @@ check_listed :: proc(info: ^Named_Info) {
 	}
 }
 
+// `fn describe(self): string { ... }` in an interface: the body is a function of the interface's package, generic over the type that takes it,
+// which has no name, then the interface's own type parameters and the method's own. Its `self` is that type, bound by the interface and so
+// seen only through it, and everything else in the body means what it means in the interface's file. `f` is the method it's the default of,
+// whose parameters and return it shares.
+@(private = "file")
+declare_default :: proc(info: ^Named_Info, f: ^Fn_Info) {
+	d := new(Fn_Info)
+	d.pkg, d.library, d.name, d.decl, d.has_self = f.pkg, f.library, f.name, f.decl.default, true
+	self := new(Type)
+	self.kind, self.name, self.is_self = .Param, "Self", true
+	self.constraints = slice.clone([]^Type{named_type(info, own_params(f))})
+	d.default_of, d.default_self = info, self
+	mine := own_tparams(f)
+	d.tparams = slice.concatenate([][]^Type{{self}, own_params(f), mine})
+	d.tdefaults = make([]^Type, len(d.tparams))
+	for p, i in mine {
+		if at, found := slice.linear_search(f.tparams, p); found do d.tdefaults[1 + len(own_params(f)) + i] = f.tdefaults[at]
+	}
+	d.params, d.ret = f.params, f.ret
+	if info.method_defaults == nil do info.method_defaults = make(map[string]^Fn_Info)
+	info.method_defaults[f.name] = d
+}
+
+// The types a default is made for, for a type that took it: the type itself, what it says the interface is of, and the method's own.
+default_types :: proc(given: ^Fn_Info, self: ^Type, iface: ^Type) -> (from, to: []^Type) {
+	from = given.tparams
+	to = make([]^Type, len(from))
+	copy(to, from)
+	to[0] = self
+	for a, i in iface.args do if 1 + i < len(to) do to[1 + i] = a
+	return
+}
+
+// A default as a method of a type that took it: what the interface's method is for that type, with nothing to check, as the default was
+// checked where it's written. It's public with the type when the interface is, as a method written for the interface would be.
+@(private = "file")
+taken_default :: proc(info: ^Named_Info, iface: ^Type, given: ^Fn_Info, is_pub: bool) -> ^Fn_Info {
+	m := iface.info.methods[given.name]
+	decl := new_clone(given.decl^)
+	decl.is_pub = is_pub
+	t := new(Fn_Info)
+	t.pkg, t.name, t.owner, t.decl, t.has_self, t.state = info.pkg, given.name, info, decl, true, .Done
+	t.library = info.is_prelude ? "prelude" : (info.pkg != nil && info.pkg.lib != nil ? info.pkg.lib.name : "")
+	t.taken, t.taken_as = given, iface
+	from, to := own_params(m), iface.args
+	t.tparams = slice.clone(own_tparams(m))
+	t.tdefaults = make([]^Type, len(t.tparams))
+	for p, i in t.tparams {
+		if at, found := slice.linear_search(m.tparams, p); found && m.tdefaults[at] != nil do t.tdefaults[i] = subst(m.tdefaults[at], from, to)
+	}
+	t.params = make([]Param_Info, len(m.params))
+	for p, i in m.params {
+		t.params[i] = p
+		t.params[i].type = subst(p.type, from, to)
+	}
+	t.ret = subst(m.ret != nil ? m.ret : t_void, from, to)
+	return t
+}
+
+// What a type an interface lists calls for a method the interface gives a default for, through the interface: a bound or a value of it. It isn't
+// one of the type's methods, as an `int` can't be given one, so `5.shown()` stays what it was.
+listed_default :: proc(t: ^Type, iface: ^Type, name: string) -> ^Fn_Info {
+	t, iface := prune(t), prune(iface)
+	if iface.kind != .Named || iface.info.kind != .Interface || t.kind != .Named && t.kind != .Prim && t.kind != .Variant do return nil
+	given := iface.info.method_defaults[name]
+	if given == nil do return nil
+	if taken, has := given.default_taken[t.info]; has do return taken
+	if given.default_taken == nil do given.default_taken = make(map[^Named_Info]^Fn_Info)
+	taken := taken_default(t.info, iface, given, false)
+	given.default_taken[t.info] = taken
+	return taken
+}
+
+// What to say where a method is asked of a type an interface lists, as `5.shown()` with `interface Shown for int`, and the method is one
+// the interface gives a default for: the type has it, though only where it's a `Shown`.
+@(private = "file")
+only_through_interface :: proc(t: ^Type, name: string) -> string {
+	t := prune(t)
+	if t.kind != .Prim && t.kind != .Named && t.kind != .Variant do return ""
+	// An interface lists types only in its own package, so it's one this package can see: its own, or one that's done.
+	found: ^Named_Info
+	look :: proc(pkg: ^Package, t: ^Type, name: string, found: ^^Named_Info) {
+		if pkg == nil || found^ != nil do return
+		for _, info in pkg.types {
+			if info.kind != .Interface || name not_in info.method_defaults do continue
+			for listed in info.listed do if prune(listed).info == t.info && (found^ == nil || info.name < found^.name) do found^ = info
+		}
+	}
+	look(c.pkg, t, name, &found)
+	for pkg in c.packages do look(pkg, t, name, &found)
+	if found == nil do return ""
+	return fmt.tprintf("`%s` is a default of `%s`, and `%s` is a `%s` because `%s` lists it, so it has `%s` only where it's one: `let x: %s = ...`, or in a function of a `T: %s`.", name, found.name, type_name(t), found.name, found.name, name, found.name, found.name)
+}
+
+// Each method a type doesn't have, that an interface it says gives a default for, becomes one of its methods: after what it wrote, and after
+// what a type of one value got from what it holds. Where two of the interfaces it says have the method, it's told to write it, as which body
+// runs would otherwise be decided by something its declaration doesn't show.
+@(private = "file")
+take_defaults :: proc(info: ^Named_Info) {
+	d := info.type_decl
+	if d == nil || len(info.conforms) == 0 do return
+	for target in info.conforms {
+		iface := prune(target)
+		if iface.kind != .Named || iface.info.kind != .Interface || iface.info.iface_decl == nil || len(iface.info.method_defaults) == 0 do continue
+		for m in iface.info.iface_decl.methods {
+			given := iface.info.method_defaults[m.name]
+			if given == nil || given.decl != m.default || m.name in info.methods do continue
+			if slice.contains((c.default_clashes[info] or_else nil)[:], m.name) do continue
+			if other := also_has(info, iface, m.name); other != nil {
+				if info not_in c.default_clashes do c.default_clashes[info] = make([dynamic]string)
+				append(&c.default_clashes[info], m.name)
+				error(info.pos, info.end, fmt.tprintf("`%s` gets `%s` from both `%s` and `%s`", info.name, m.name, type_name(iface), type_name(other)), fmt.tprintf("Write `%s`, which both ask for.", method_to_write(info, iface, m.name)))
+				continue
+			}
+			if d.kind == .Distinct && is_held_name(d, m.name) {
+				error(d.pos, d.end, fmt.tprintf("`%s` reads what it holds with `.%s`, so it can't have `%s`'s `%s`", d.name, m.name, iface.info.name, m.name), fmt.tprintf("Name what it holds, as in `type %s(held: %s)`.", d.name, info.base != nil ? type_name(info.base) : "int"))
+				continue
+			}
+			info.methods[m.name] = taken_default(info, iface, given, d.is_pub && iface.info.is_pub)
+		}
+	}
+}
+
+// Another interface the type says that has a method of this name, or the same one said of other types.
+@(private = "file")
+also_has :: proc(info: ^Named_Info, iface: ^Type, name: string) -> ^Type {
+	for target in info.conforms {
+		other := prune(target)
+		if other == iface || other.kind != .Named || other.info.kind != .Interface || name not_in other.info.methods do continue
+		if other.info == iface.info && types_equal(other, iface) do continue
+		return other
+	}
+	return nil
+}
+
+// What a default's body gave its `self`'s type to, noted in place of asking it there, as the type isn't known: each type that takes the
+// default is asked, in `check_default_asks`. True if it was noted.
+@(private = "file")
+note_default_ask :: proc(use: Bound_Use) -> bool {
+	f := use.in_fn
+	if f == nil || f.default_self == nil || !occurs(f.default_self, use.type) do return false
+	if prune(use.type) == f.default_self && asks(f.default_self, use.bound) do return false
+	for ask in f.default_asks do if ask.pos.offset == use.e.pos.offset && ask.label == use.label && types_equal(ask.bound, use.bound) do return true
+	at, end := call_place(use.e)
+	append(&f.default_asks, Default_Ask{type = use.type, bound = use.bound, label = use.label, param = use.param, pos = at, end = end, file = c.file, callee = use.callee, index = use.index})
+	return true
+}
+
+// Asks a type what each default it took asks of the type that takes it, beyond the interface. What it can't give is said at the type, which is
+// where to write the method.
+@(private = "file")
+check_default_asks :: proc(info: ^Named_Info) {
+	d := info.type_decl
+	if d == nil || len(info.conforms) == 0 do return
+	self := named_type(info, info.params)
+	for target in info.conforms {
+		iface := prune(target)
+		if iface.kind != .Named || iface.info.kind != .Interface || iface.info.iface_decl == nil || len(iface.info.method_defaults) == 0 do continue
+		for m in iface.info.iface_decl.methods {
+			taken := info.methods[m.name]
+			if taken == nil || taken.taken == nil || taken.taken_as != target && prune(taken.taken_as) != iface do continue
+			given := taken.taken
+			ready_body(given) // a library's, which waited for something to take it
+			from, to := default_types(given, self, iface)
+			for ask in given.default_asks {
+				asked, bound := subst(ask.type, from, to), prune(subst(ask.bound, from, to))
+				ways := wire_ways_for(Bound_Use{callee = ask.callee, index = ask.index, bound = bound})
+				reason := satisfies(asked, bound, ways)
+				if reason == "" do continue
+				why := reason
+				if bound.kind == .Named && bound.info == marshal_info && prune(asked).kind != .Param {
+					seen := make(map[^Named_Info]bool, context.temp_allocator)
+					problem := wire_problem(asked, ways, &seen)
+					cannot := ways == {.Write} ? "can't be encoded" : ways == {.Read} ? "can't be decoded" : "can't be encoded or decoded"
+					if said := wire_said(problem); said != "" {
+						why = problem.path == "" && strings.has_prefix(said, fmt.tprintf("`%s` ", type_name(asked))) ? said : fmt.tprintf("%s, so `%s` %s", said, type_name(asked), cannot)
+					}
+				}
+				needs: string
+				switch {
+				case bound.kind == .Named && bound.info == ord_info: needs = fmt.tprintf("The default compares it with `%s`, which needs an order.", ask.label)
+				case bound.kind == .Named && bound.info == marshal_info: needs = fmt.tprintf("The default gives it to `%s`, which needs it to be `Marshal`.", ask.label)
+				case bound.kind == .Named && bound.info == arithmetic_info: needs = fmt.tprintf("The default gives it to `%s`, which needs a number.", ask.label)
+				case: needs = fmt.tprintf("The default gives it to `%s`, which needs it to be `%s`.", ask.label, bound_name(bound))
+				}
+				problem := error(info.pos, info.end, fmt.tprintf("`%s` can't take `%s` from `%s`: %s", info.name, m.name, type_name(iface), why), fmt.tprintf("Write `%s`. %s", method_to_write(info, iface, m.name), needs))
+				relate(problem, ask.pos, ask.end, "the default asks it here", ask.file != c.file ? ask.file : nil)
+				break
+			}
+		}
+	}
+}
+
 // `type Email(string): Shown` gets each method of `Shown` it doesn't write from the `string` it holds, as if it were written to call the same
 // method of what it holds. Only the interfaces it names are given, and only when what it holds is one, or has the methods if it's a type the
 // program can't change. A parameter or a return of the type itself is unwrapped and wrapped, as `Cents + Cents` gives a `Cents`.
@@ -3599,6 +3821,11 @@ delegate_methods :: proc(info: ^Named_Info) {
 				error(d.pos, d.end, fmt.tprintf("`%s` reads what it holds with `.%s`, so it can't have `%s`'s `%s`", d.name, m.name, iface.info.name, m.name), fmt.tprintf("Name what it holds, as in `type %s(held: %s)`.", d.name, type_name(info.base)))
 				continue
 			}
+			// What it can't get from what it holds, it takes from the interface's default, if there is one: see `take_defaults`. So does what its
+			// holding has only through the interface, as an `int` the interface lists has a default.
+			has_default := m.name in iface.info.method_defaults
+			if has_default && (base.kind != .Prim && base.kind != .Named && base.kind != .Variant || m.name not_in base.info.methods) do continue
+			if len(m.params) > 0 && has_default do continue
 			if len(m.params) > 0 {
 				error(d.pos, d.end, fmt.tprintf("`%s` can't get `%s` from what it holds, as `%s` has type parameters of its own", d.name, m.name, m.name), fmt.tprintf("Write `fn %s.%s` yourself.", d.name, m.name))
 				continue
@@ -3623,6 +3850,7 @@ delegate_methods :: proc(info: ^Named_Info) {
 			ret := prune(subst(whose.ret, iface.info.params, iface.args))
 			wraps := types_equal(ret, self_t)
 			if !wraps && mentions_info(ret, info, 0) do fits = false
+			if (!fits || wraps && d.rule != nil) && has_default do continue
 			if !fits {
 				error(d.pos, d.end, fmt.tprintf("`%s` can't get `%s` from what it holds, as `%s` has a `%s` inside another type", d.name, m.name, m.name, d.name), fmt.tprintf("Write `fn %s.%s` yourself.", d.name, m.name))
 				continue
@@ -4767,6 +4995,12 @@ join_or :: proc(items: []string) -> string {
 
 @(private = "file")
 find_fn :: proc(d: ^Fn_Decl) -> ^Fn_Info {
+	if d.default_of != nil {
+		info := c.pkg.types[d.owner]
+		if info == nil || info.iface_decl != d.default_of do return nil
+		f := info.method_defaults[d.name]
+		return f if f != nil && f.decl == d else nil
+	}
 	if d.owner == "" {
 		f := c.pkg.fns[d.name]
 		return f if f != nil && f.decl == d else nil
@@ -4919,10 +5153,14 @@ check_fn_once :: proc(f: ^Fn_Info, inferring: bool) {
 	push_scope()
 
 	if f.has_self {
-		args := make([]^Type, len(own_params(f)))
-		copy(args, own_params(f))
-		self_type := f.owner.self_type if f.owner.kind == .Prim else named_type(f.owner, args)
-		f.self_binding = declare("self", self_type, false, f.decl.pos, f.decl.end)
+		args := make([]^Type, f.default_self != nil ? 0 : len(own_params(f)))
+		if f.default_self == nil do copy(args, own_params(f))
+		self_type := f.default_self
+		if self_type == nil do self_type = f.owner.self_type if f.owner.kind == .Prim else named_type(f.owner, args)
+		// A default's own name starts where the method's does, with no type before it, so its `self` is declared where `self` is written.
+		at, end := f.decl.pos, f.decl.end
+		if f.default_self != nil do at, end = f.decl.self_pos, f.decl.self_pos.offset + len("self")
+		f.self_binding = declare("self", self_type, false, at, end)
 		f.self_binding.used = true
 	}
 	f.bindings = make([]^Binding, len(f.params))
@@ -7262,6 +7500,10 @@ missing_field :: proc(e: ^Expr, t: ^Type, name: string, pos: Pos, end: int) {
 		complete_members(t)
 		return
 	}
+	if t.kind == .Param && t.is_self {
+		not_through_interface(t, name, pos, end)
+		return
+	}
 	help := ""
 	// In the rule of a type of one value, `self.name` was asked of the type and then of what it holds, so the error says neither has it.
 	nothing := fmt.tprintf("`%s` has no field or method called `%s`", type_name(t), name)
@@ -7320,7 +7562,9 @@ missing_field :: proc(e: ^Expr, t: ^Type, name: string, pos: Pos, end: int) {
 			if field, is_field := call.callee.v.(Field_Expr); is_field do number = written(field.base, "1")
 		}
 		kind := t.literal == .Int ? t_int : t_float
-		error(pos, end, fmt.tprintf("`%s` has no field or method called `%s`", type_name(kind), name), number_unit_habit(name, number))
+		habit := number_unit_habit(name, number)
+		if habit == "" do habit = only_through_interface(kind, name)
+		error(pos, end, fmt.tprintf("`%s` has no field or method called `%s`", type_name(kind), name), habit)
 		return
 	}
 	if t.kind == .Var {
@@ -7346,6 +7590,10 @@ missing_field :: proc(e: ^Expr, t: ^Type, name: string, pos: Pos, end: int) {
 		}
 	}
 	if path_has_no_such(t, name, pos, end) do return
+	if through := only_through_interface(t, name); through != "" {
+		error(pos, end, nothing, through)
+		return
+	}
 	if habit := regex_replace_habit(t, name, e); habit != "" {
 		error(pos, end, nothing, habit)
 		return
@@ -9518,6 +9766,11 @@ check_method_call :: proc(e: ^Expr, v: Call, callee: Field_Expr, expected: ^Type
 				bound, m = b, found
 				break
 			}
+		}
+		if m == nil && receiver.is_self {
+			check_args_alone(v)
+			not_through_interface(receiver, callee.name, callee.name_pos, callee.name_end)
+			return t_poison
 		}
 		if m == nil {
 			check_args_alone(v)
@@ -12822,6 +13075,7 @@ check_division_use :: proc(use: Bound_Use) {
 
 @(private = "file")
 check_bound_use :: proc(use: Bound_Use) {
+	if note_default_ask(use) do return
 	ways := wire_ways_for(use)
 	reason := satisfies(use.type, use.bound, ways)
 	if reason == "" {
@@ -12971,7 +13225,35 @@ ask_for_bound :: proc(d: ^Diagnostic, t: ^Type, bound: string, f: ^Fn_Info) {
 // A `T` used for what it isn't bound by: reports it, with how to ask for the bound.
 @(private = "file")
 unbounded :: proc(pos: Pos, end: int, t: ^Type, message: string, bound: string) {
+	// A default's `self`, which is whatever type takes it. An order is asked of each type that does, as what it's given to a function for is.
+	// Arithmetic isn't yet, as a `Decimal` that's divided would have to be refused there too.
+	if t.is_self && c.in_fn != nil && c.in_fn.default_self == t {
+		if bound == "Ord" {
+			for ask in c.in_fn.default_asks do if ask.pos.offset == pos.offset && ask.param == "" do return
+			append(&c.in_fn.default_asks, Default_Ask{type = t, bound = marker(ord_info), label = strings.clone(checked_text()[pos.offset:min(end, len(checked_text()))]), pos = pos, end = end, file = c.file, index = -1})
+			return
+		}
+		iface := self_seen_through(t)
+		error(pos, end, fmt.tprintf("a default sees `self` only through `%s`'s methods, so it can't be used as a number", iface), fmt.tprintf("Declare a method for it in `%s`, or leave the default out and write `%s` on each type.", iface, c.in_fn.name))
+		return
+	}
 	ask_for_bound(error(pos, end, message), t, bound, c.in_fn)
+}
+
+SELF_HAS_NO_NAME :: "A default's `self` is whichever type took the default, which has no name here. It's seen only through the interface's methods."
+
+// The name of the interface a default's `self` is seen through.
+@(private = "file")
+self_seen_through :: proc(t: ^Type) -> string {
+	if len(t.constraints) == 0 do return "the interface"
+	return prune(t.constraints[0]).info.name
+}
+
+// A default's `self` asked for a field, or a method the interface doesn't declare, which differ from one type that takes it to the next.
+@(private = "file")
+not_through_interface :: proc(t: ^Type, name: string, pos: Pos, end: int) {
+	iface := self_seen_through(t)
+	error(pos, end, fmt.tprintf("a default sees `self` only through `%s`'s methods, and `%s` has no `%s`", iface, iface, name), fmt.tprintf("Declare it in `%s`, or leave the default out and write the method on each type.", iface))
 }
 
 // The one interface of this package with a method of this name: what a `T` that calls it would be bound by.

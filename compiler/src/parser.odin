@@ -2409,6 +2409,17 @@ parse_interface :: proc(p: ^Parser, is_pub, is_mutable: bool) -> ^Interface_Decl
 	methods := make([dynamic]^Fn_Decl)
 	for !at(p, .RBrace) && !at(p, .EOF) {
 		mark_item(p)
+		// A word that goes before a function elsewhere. A method here is only what a type has to have, and its default an ordinary body.
+		if kind_at(p, 1) == .Fn && (at(p, .Pub) || at(p, .Extern) || at(p, .Ident) && (token_at(p).text == "test" || token_at(p).text == "blocking")) {
+			word := next(p)
+			help: string
+			switch word.text {
+			case "pub": help = "Take `pub` off. A method of an interface is as public as the interface is."
+			case "test": help = "Take `test` off. An interface is in every build, and so is what its methods' defaults do."
+			case: help = fmt.tprintf("Take `%s` off. That's for a C function in an `extern` block, and a default is an ordinary body.", word.text)
+			}
+			fixed(fail(p, word, fmt.tprintf("a method in an interface can't be `%s`", word.text), help), word.pos.offset, token_at(p).pos.offset, "")
+		}
 		if !at(p, .Fn) {
 			fail(p, peek(p), fmt.tprintf("expected a method like `fn name(self): int`, but found %s", describe(peek(p))))
 			next(p)
@@ -2416,15 +2427,44 @@ parse_interface :: proc(p: ^Parser, is_pub, is_mutable: bool) -> ^Interface_Decl
 		}
 		expect(p, .Fn)
 		method := parse_fn_after_keyword(p, false, in_interface = true)
-		if method.body != nil {
-			fail(p, Token{pos = method.body.pos, end = method.body.pos.offset + 1}, fmt.tprintf("a method in an interface has no body: `%s` only says what a type must have", method.name), fmt.tprintf("End it after its return type, and write `fn T.%s(self) {{ ... }}` for each type that is one.", method.name))
-			method.body = nil
-		}
+		if method.body != nil do keep_default(p, d, method)
 		append(&methods, method)
 	}
 	expect(p, .RBrace)
 	d.methods = methods[:]
 	return d
+}
+
+// A body after an interface's method is its default: what a type that says the interface gets when it doesn't write the method. The method stays
+// as one with no body is, and the body is a function of the file's, so everything that walks functions' bodies comes to it. What can't be a
+// default says so here, and is then a method with no default.
+@(private = "file")
+keep_default :: proc(p: ^Parser, d: ^Interface_Decl, method: ^Fn_Decl) {
+	body := method.body
+	method.body = nil
+	at := Token{pos = method.pos, end = method.end}
+	switch {
+	case !method.has_self:
+		fail(p, Token{pos = body.pos, end = body.pos.offset + 1}, fmt.tprintf("`%s` has no `self`, so it can't have a default: a default is what a value of a type that says `%s` does", method.name, d.name), fmt.tprintf("Write `fn %s(self, ...)`, or end it after its return type and write `fn T.%s(...)` for each type that is one.", method.name, method.name))
+		return
+	case method.reads_types:
+		fail(p, at, fmt.tprintf("the default of `%s` reads types, with an `inline for` or a `match type`, which a default can't yet", method.name), "Put that in a function of its own, and call it from the default.")
+		return
+	}
+	for a in method.args do if a.comptime {
+		fail(p, Token{pos = a.pos, end = a.end}, fmt.tprintf("`%s` is `comptime`, which a method with a default can't take, as a call through `%s` doesn't say which type's method runs", a.name, d.name), "Take `comptime` off.")
+		return
+	}
+	if len(method.previous_calls) > 0 {
+		fail(p, at, fmt.tprintf("the default of `%s` calls `previous`, and there's no method before a default", method.name))
+		return
+	}
+	given := new_clone(method^)
+	given.body, given.owner, given.default_of = body, d.name, d
+	method.default = given
+	// The method itself is only its signature again.
+	method.returns_value, method.previous_calls, method.asks_kind, method.value_loops = false, nil, false, nil
+	append(&p.ast.fns, given)
 }
 
 @(private = "file")
@@ -2483,7 +2523,7 @@ parse_fn_after_keyword :: proc(p: ^Parser, is_pub: bool, in_interface := false, 
 			break
 		}
 		if name.text == "self" && len(args) == 0 {
-			d.has_self = true
+			d.has_self, d.self_pos = true, name.pos
 		} else {
 			param := Param_Decl {
 				name = name.text,

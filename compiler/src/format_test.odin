@@ -25,6 +25,8 @@ fmt_writes_the_one_style :: proc(t: ^testing.T) {
 		{"", ""},
 		{"\n\nfn a(){}\n", "fn a() {}\n"},
 		{"\n\n\n", ""},
+		// An interface method's default is a body as any other: on its line when it was, and indented under its method when it wasn't.
+		{"interface Shape {\n  fn area(self): float\n  fn describe(self): string {return \"a ${self.area()}\"}\n  fn long(self,   times: int): string {\n        var out = \"\"\n    for _ in 0..times {   out = \"${out}${self.describe()}\" }\n      return out\n  }\n      fn none(self): List<(string, string)> { return [] }   // nothing\n}\n", "interface Shape {\n  fn area(self): float\n  fn describe(self): string { return \"a ${self.area()}\" }\n  fn long(self, times: int): string {\n    var out = \"\"\n    for _ in 0..times { out = \"${out}${self.describe()}\" }\n    return out\n  }\n  fn none(self): List<(string, string)> { return [] } // nothing\n}\n"},
 		// `defines` after a `link` is a word, not something indexed.
 		{"link   \"one.h\"   defines[ \"ONE_IMPLEMENTATION\" ,\"LEVEL=2\"]\n", "link \"one.h\" defines [\"ONE_IMPLEMENTATION\", \"LEVEL=2\"]\n"},
 		// No blank line just inside a bracket.

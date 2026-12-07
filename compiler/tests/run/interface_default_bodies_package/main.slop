@@ -1,0 +1,38 @@
+// A default written in `kinds` and taken here. This file has a `frame` and a `Mark` of its own, which the default doesn't see, and it doesn't
+// import `std/json`, which the default uses.
+import kinds
+
+type Mark = { n: int }
+fn frame(text: string): string { return "mine: ${text}" }
+
+type Cat: kinds.Kind = { lives: int }
+fn Cat.name(self) { return "cat" } // not `pub`, and the default calls it through the interface
+
+type Dog: kinds.Kind = { tricks: List<string> }
+fn Dog.name(self) { return "dog" }
+fn Dog.framed(self) { return frame(self.name()) } // its own, which means this file's `frame`
+
+type Pile<T>: kinds.Stack<T> = { items: List<T> }
+fn Pile.top(self) { return self.items.last() }
+
+fn main() {
+  let cat = Cat { lives: 9 }
+  print(cat.framed()) // expect: [cat]
+  print(cat.sent()) // expect: {"lives":9}
+  print(cat.both()) // expect: [cat] {"lives":9}
+  print(Dog { tricks: ["sit"] }.both()) // expect: mine: dog {"tricks":["sit"]}
+  print(kinds.framedBy(cat)) // expect: [cat]
+  let held: List<kinds.Kind> = [cat, Dog { tricks: [] }]
+  for k in held { print(k.both()) }
+  // expect: [cat] {"lives":9}
+  // expect: mine: dog {"tricks":[]}
+  let pile = Pile { items: [1, 2, 3] }
+  let none = Pile { items: List.empty<string>() }
+  print("${pile.topOr(0)} ${none.topOr("nothing")}") // expect: 3 nothing
+  print("${debug(pile.described(n => "top ${n}"))} ${debug(none.described(s => s.length))}") // expect: Some("top 3") None
+  let stacks: List<kinds.Stack<int>> = [pile, Pile { items: [] }]
+  for s in stacks { print("${s.topOr(-1)} ${debug(s.described(n => n * 2))}") }
+  // expect: 3 Some(6)
+  // expect: -1 None
+  print("${Mark { n: 1 }.n}") // expect: 1
+}

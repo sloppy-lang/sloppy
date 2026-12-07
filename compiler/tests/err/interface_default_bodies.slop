@@ -1,0 +1,65 @@
+// What's wrong with a default, and with taking one. A default's `self` is whichever type took it, so the body sees only what the interface
+// declares, and what else it needs of `self` is asked of each type that takes it, where that type is declared.
+import std/json
+
+interface Shape {
+  fn area(self): float
+  fn side(self): float { return self.side } // error `side`: a default sees `self` only through `Shape`'s methods, and `Shape` has no `side`
+  fn other(self): float { return self.perimeter() } // error `perimeter`: Declare it in `Shape`, or leave the default out and write the method on each type.
+  fn sum(self): float { return self + self } // error: a default sees `self` only through `Shape`'s methods, so it can't be used as a number
+  fn typed(self): int { return self } // error: this return: expected `int`, but this is `Self`
+  fn named(self): string { let x: Self = self; return "x" } // error: A default's `self` is whichever type took the default, which has no name here.
+}
+
+// What a default asks of `self` beyond the interface is checked against each type that takes it. `Note` can be encoded and has no order;
+// `Hook` has neither; `Wrote` writes both, so nothing's asked of it.
+interface Sent {
+  fn wire(self): string { return json.encode(self) } // related: the default asks it here // related: the default asks it here
+  fn ordered(self): bool { return self < self } // related: the default asks it here // related: the default asks it here // related: the default asks it here
+  fn tag(self): string
+}
+type Note: Sent = { text: string, n: int } // error `Note`: `Note` can't take `ordered` from `Sent`: `Note` has no order
+fn Note.tag(self) { return "note" }
+type Hook: Sent = { run: fn(): int } // error: `Hook` can't take `wire` from `Sent`: `run` is a function, so `Hook` can't be encoded // error: Write `fn Hook.ordered(self): bool`. The default compares it with `self < self`, which needs an order.
+fn Hook.tag(self) { return "hook" }
+type Wrote: Sent = { run: fn(): int }
+fn Wrote.tag(self) { return "wrote" }
+fn Wrote.wire(self) { return "\"wrote\"" }
+fn Wrote.ordered(self) { return false }
+// A method with no default is still the type's to write, and isn't in the list of what a default can't give.
+type Bare: Sent = { run: fn(): int } // error: `Bare` conforms to `Sent`, but has no method `tag` // error: Write `fn Bare.wire(self): string`. The default gives it to `json.encode`, which needs it to be `Marshal`. // error: `Bare` can't take `ordered` from `Sent`
+
+// Two interfaces a type says, with a method of one name: which body ran would be decided by nothing the type's declaration shows.
+interface A { fn label(self): string { return "a" } }
+interface B { fn label(self): string }
+interface C { fn label(self): string { return "c" } }
+type Both: A, B = {} // error `Both`: `Both` gets `label` from both `A` and `B`
+type Two: A, C = {} // error: Write `fn Two.label(self): string`, which both ask for.
+type Own: A, C = {}
+fn Own.label(self) { return "own" }
+
+// A type's own method is held to what the interface says, default or not.
+type Wrong: A = {} // error: `Wrong` conforms to `A`, but its `label` returns `int` where the interface says `string`
+fn Wrong.label(self): int { return 1 }
+
+// What can't have a default, or can't be said of a method that has one.
+interface Made { fn make(): int { return 1 } } // error `{`: `make` has no `self`, so it can't have a default: a default is what a value of a type that says `Made` does
+interface Reads<T> { fn kind(self): string { match type T { int => { return "int" }, _ => { return "other" } } } } // error `kind`: the default of `kind` reads types, with an `inline for` or a `match type`, which a default can't yet
+interface Marked {
+  pub fn a(self): int { return 1 } // error `pub`: a method in an interface can't be `pub`
+  test fn b(self): int { return 1 } // error `test`: Take `test` off. An interface is in every build, and so is what its methods' defaults do.
+  blocking fn c(self): int { return 1 } // error `blocking`: a method in an interface can't be `blocking`
+  fn d(self, comptime n: int): int { return n } // error: `n` is `comptime`, which a method with a default can't take, as a call through `Marked` doesn't say which type's method runs
+  fn e(self, n: int = 2): int { return n } // error: a parameter of the interface method `e` can't have a default
+  fn f(self) { return 1 } // error: `f` doesn't declare a return type, so it can't return `int`
+  fn g(self): int { } // error: `g` should return `int`, but it can reach the end without returning
+}
+
+// A listed type has a default only where it's the interface.
+interface Shown for int { fn shown(self): string { return "s" } }
+
+fn main() {
+  let held: Shown = 5
+  print(held.shown())
+  print("${5.shown()}") // error: `shown` is a default of `Shown`, and `int` is a `Shown` because `Shown` lists it, so it has `shown` only where it's one
+}

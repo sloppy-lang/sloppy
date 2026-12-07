@@ -208,6 +208,12 @@ Fn_Decl :: struct {
 	c_sig:    ^Extern_Sig, // what an `extern` is in C, when its declaration says more than its own parameters and result do
 	shown_as: string, // what a message calls it, when its name is one nobody wrote, as a step's is
 	drops_only: bool, // `type T drops free`, where no block declares `free`: C's own function of that name, which is all that's known of it. Nothing can call it
+	// `fn describe(self): string { ... }` in an interface is two of these. The interface's method is the one in `Interface_Decl.methods`, with no
+	// body, as a method with no default is, and `default` is its body: a function of the file's `fns`, so whatever walks bodies comes to it, whose
+	// `owner` is the interface's name and whose `default_of` is the interface. A type that says the interface and doesn't write the method takes it.
+	default:    ^Fn_Decl,
+	default_of: ^Interface_Decl,
+	self_pos:   Pos, // where `self` is written, which is where a default's `self` is declared, as its method's name is where the method is
 }
 
 // A struct of C's that's a record here, copied a field at a time each way. `Type_Decl.fields` has the fields as the program sees them,

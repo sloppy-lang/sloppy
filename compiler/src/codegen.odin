@@ -3080,6 +3080,7 @@ method_thunk :: proc(concrete, iface: ^Type, method_name: string, given: []^Type
 	if given == nil && len(own_tparams(declared)) > 0 do return "0"
 	if method_name not_in concrete.info.methods do make_wire_methods(concrete.info) // what's generated for the wire, which an interface can ask for, as `http.Answer` does
 	own := concrete.info.methods[method_name]
+	if own == nil do own = listed_default(concrete, iface, method_name) // a type the interface lists, which has the interface's default only through it
 	from, to := own_params(own), concrete.args
 	iface_from, iface_to := iface.info.params, iface.args
 	identity := tprintf("vt %s:%s", key_apart(concrete, iface), type_key(iface))
@@ -3292,6 +3293,8 @@ Instance_Key :: struct {
 
 @(private = "file")
 instance :: proc(f: ^Fn_Info, from, to: []^Type) -> ^Instance {
+	f, from, to := f, from, to
+	if f.taken != nil do f, from, to = taken_instance(f, from, to)
 	ready_body(f)
 	inst := find_instance(f, from, to)
 	if c.started_lets > 0 do needs(inst.name, f)
@@ -3368,6 +3371,29 @@ report_grown_call :: proc(file: ^Source_File, pos: Pos, end: int, name: string, 
 	report(file, pos, end, tprintf("`%s` is given %s", name, said), "Give it the same type again, or keep what grows in a list or a type that holds itself. A generic function is compiled once for each type it's given.")
 }
 
+// A method a type took from an interface's default is the default, made for that type: itself, what it says the interface is of, and the
+// method's own type parameters, as this instance of it has them. So it's the function a method written on the type would be.
+@(private = "file")
+taken_instance :: proc(f: ^Fn_Info, from, to: []^Type) -> (^Fn_Info, []^Type, []^Type) {
+	given := f.taken
+	self: ^Type
+	if f.owner.kind == .Prim {
+		self = f.owner.self_type
+	} else {
+		self = new(Type)
+		self.kind, self.info = .Named, f.owner
+		self.args = make([]^Type, len(f.owner.params))
+		for p, i in f.owner.params do self.args[i] = canon_in(p, from, to)
+	}
+	types := make([]^Type, len(given.tparams))
+	types[0] = canon(self)
+	iface := prune(f.taken_as)
+	for a, i in iface.args do if 1 + i < len(types) do types[1 + i] = canon_in(a, from, to)
+	for p, i in f.tparams do if at := len(types) - len(f.tparams) + i; at > 0 do types[at] = canon_in(p, from, to)
+	for &t in types do if t == nil do t = t_never
+	return given, given.tparams, types
+}
+
 @(private = "file")
 find_instance :: proc(f: ^Fn_Info, from, to: []^Type) -> ^Instance {
 	// What reaches a template other than a call, as a function value does.
@@ -3423,12 +3449,14 @@ find_instance :: proc(f: ^Fn_Info, from, to: []^Type) -> ^Instance {
 	if g.at != nil do inst.asked_at, inst.asked_end = g.at.pos, g.at.end
 	// Named for where it's declared and what it's generated for, like `key` but without the pointer, which changes from run to run.
 	identity := strings.builder_make(context.temp_allocator)
-	sbprintf(&identity, "fn %s:%s.%s", f.library == "prelude" ? f.library : (f.library != "" ? tprintf("std/%s", f.library) : (f.pkg != nil ? since_package_id(f.pkg) : "")), f.owner != nil ? f.owner.name : "", f.name)
+	sbprintf(&identity, "fn %s:%s.%s", f.library == "prelude" ? f.library : (f.library != "" ? tprintf("std/%s", f.library) : (f.pkg != nil ? since_package_id(f.pkg) : "")), f.owner != nil ? f.owner.name : f.default_of != nil ? f.default_of.name : "", f.name)
 	for t, i in concrete do sbprintf(&identity, ",%s%s", type_key(t), parts[i])
 	inst.name = aprintf("fn_%d_%s", content_id("fn", strings.to_string(identity)), c_field(f.name)) // two generated in one place, such as an engine's queries, go in order
 	params := make([dynamic]^Type)
 	if f.has_self {
-		if f.owner.kind == .Prim {
+		if f.default_self != nil {
+			append(&params, canon_in(f.default_self, from, concrete)) // a default's, which is the type that took it
+		} else if f.owner.kind == .Prim {
 			append(&params, f.owner.self_type)
 		} else {
 			self := new(Type)
@@ -3515,6 +3543,7 @@ Seen_Of :: struct {
 @(private = "file")
 sees :: proc(f: ^Fn_Info) -> Seen {
 	ALL :: Seen{.Meant, .Handed, .Tells}
+	f := f.taken != nil ? f.taken : f // a default a type took sees what the default does
 	if f.decl.body == nil do return asks_what_type(f) ? {.Meant, .Handed} : {}
 	if known, ok := g.sees_of[f]; ok {
 		if known.busy do g.sees_cycle = true
@@ -7227,6 +7256,11 @@ bound_method :: proc(f: ^Fn_Info, receiver: ^Expr, from, to: []^Type) -> (^Fn_In
 	if (t.kind != .Named && t.kind != .Prim) || t.info == f.owner do return nil, nil, nil
 	if f.name not_in t.info.methods && is_wire_method(f.name) do make_wire_methods(t.info)
 	own, ok := t.info.methods[f.name]
+	// A type the interface lists, which has the interface's default only through it.
+	if !ok && t.info.kind != .Interface && f.owner != nil && f.owner.kind == .Interface && len(f.owner.params) == 0 {
+		own = listed_default(t, named_type(f.owner, nil), f.name)
+		ok = own != nil
+	}
 	if !ok || !own.has_self || !refines_only(own, t.args, len(own_tparams(own)) > 0) do return nil, nil, nil
 	if len(own_tparams(own)) == 0 do return own, own_params(own), t.args
 	// A method with type parameters of its own is given the ones the call gave the interface's, in order, as `h.added<string, int>()` gives
@@ -9109,6 +9143,7 @@ builtin_lends :: proc(f: ^Fn_Info) -> (mask: u8, leaf: bool) {
 
 // Whether this parameter of this function is lent, with self first.
 param_borrowed :: proc(f: ^Fn_Info, index: int) -> bool {
+	f := f.taken != nil ? f.taken : f // a default a type took is lent what the default is
 	if f.borrow_state == .Unchecked do infer_borrows(f)
 	// Still being worked out means recursion through another function, which then treats it as owned. That's only slower.
 	return f.borrow_state == .Done && index < len(f.borrows) && f.borrows[index]

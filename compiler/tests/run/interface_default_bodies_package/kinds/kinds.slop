@@ -1,0 +1,22 @@
+// An interface with defaults, in a package of its own. What a default's body names is this file's: `json`, which a program that takes the default
+// needn't import, and `frame` and `Mark`, which are private here.
+import std/json
+
+type Mark = { left: string, right: string }
+let marks = Mark { left: "[", right: "]" }
+fn frame(text: string): string { return "${marks.left}${text}${marks.right}" }
+
+pub interface Kind {
+  fn name(self): string
+  fn framed(self): string { return frame(self.name()) }
+  fn sent(self): string { return json.encode(self) }
+  fn both(self): string { return "${self.framed()} ${self.sent()}" }
+}
+
+pub interface Stack<T> {
+  fn top(self): T?
+  fn topOr(self, otherwise: T): T { return self.top() ?? otherwise }
+  fn described<R>(self, by: fn(T): R): R? { return if let t = self.top() { Some(by(t)) } else { None } }
+}
+
+pub fn framedBy<K: Kind>(k: K): string { return k.framed() }

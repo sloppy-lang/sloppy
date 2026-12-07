@@ -180,6 +180,7 @@ Type :: struct {
 	widens:   bool, // Var: a collection's unknown element, which a variant settles as its whole union
 	taken_apart: bool, // Variant: matched out or written out, which a call that asks what a type is doesn't widen (see `taken_apart` in comptime.odin)
 	canon_id: u32, // the code generator's number for a concrete type, set on its one interned copy: see `intern` in codegen.odin
+	is_self:  bool, // Param: the type a default's `self` is, which is whatever type took the default and has no name to write: see `declare_default`
 }
 
 Field :: struct {
@@ -230,6 +231,7 @@ Named_Info :: struct {
 	self_type:  ^Type, // Prim
 	resolving:  bool, // an alias being followed, to catch `type A = A`
 	is_tuple:   bool,
+	method_defaults: map[string]^Fn_Info, // Interface: each method's default body, as a function of the interface's package: see `declare_default`
 }
 
 Param_Info :: struct {
@@ -267,6 +269,30 @@ Fn_Info :: struct {
 	borrow_state: Fn_State,
 	borrows:      []bool, // by parameter, self first: this one is only read, so a caller keeps its reference and lends it
 	specialization: ^Specialization, // set when this is what a template was made into for one set of types: see comptime.odin
+	// An interface method's default body is a function of the interface's package, with no owner: `default_of` is the interface, and
+	// `default_self` its `self`'s type, the first of `tparams`, before the interface's own and the method's own. See `declare_default`.
+	default_of:   ^Named_Info,
+	default_self: ^Type,
+	default_asks: [dynamic]Default_Ask, // what its body asks of `self`'s type beyond the interface, which each type that takes it is asked
+	default_taken: map[^Named_Info]^Fn_Info, // what a type the interface lists calls through the interface, as `int` can't be given a method
+	// A method a type took from an interface's default, which is in the type's `methods` as one it wrote would be: `taken` is the default,
+	// which is what's generated for it, and `taken_as` the interface as the type says it. See `take_defaults`.
+	taken:    ^Fn_Info,
+	taken_as: ^Type,
+}
+
+// What a default's body gives its `self`'s type to that asks more of it than the interface does, as `json.Value.of(self)` asks that it's
+// `Marshal`, or `self < self` that it has an order. It isn't refused where it's written: each type that takes the default is asked.
+Default_Ask :: struct {
+	type:   ^Type, // what was given, which is or holds the default's `Self`
+	bound:  ^Type,
+	label:  string, // what asked, as `json.Value.of`, or the operator
+	param:  string, // which of its type parameters, or nothing for an operator
+	pos:    Pos, // where in the default
+	end:    int,
+	file:   ^Source_File,
+	callee: ^Fn_Info, // for `Marshal`, which is asked only the ways the function it was given to writes or reads: see `wire_ways_for`
+	index:  int,
 }
 
 t_poison := &Type{kind = .Poison}

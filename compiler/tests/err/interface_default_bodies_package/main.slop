@@ -1,0 +1,14 @@
+// A default that another package wrote can't be taken by a type it doesn't fit, and the error is at the type, in this file, where the
+// default's own `json.encode` isn't a name.
+import kinds
+
+type Cat: kinds.Kind = { lives: int }
+fn Cat.name(self) { return "cat" }
+
+type Hook: kinds.Kind = { run: fn(): int } // error `Hook`: `Hook` can't take `sent` from `kinds.Kind`: `run` is a function, so `Hook` can't be encoded
+fn Hook.name(self) { return "hook" }
+
+fn main() {
+  print(Cat { lives: 9 }.sent())
+  print(Cat { lives: 9 }.frame()) // error: `Cat` has no field or method called `frame`
+}

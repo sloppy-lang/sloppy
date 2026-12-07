@@ -7,7 +7,8 @@ type Order =
 
 interface Shape {
   fn area(self): float
-  fn name(self): string { return "shape" } // error: a method in an interface has no body
+  fn name(self): string { return "shape" } // a default, which a type that says `Shape` takes when it doesn't write `name`
+  fn unit(): Shape { return unit() } // error: `unit` has no `self`, so it can't have a default
 }
 
 opaque pub type Token(string) // error: `pub` goes before `opaque`
