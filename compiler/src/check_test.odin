@@ -3425,6 +3425,24 @@ link_takes_an_object_and_an_archive :: proc(t: ^testing.T) {
 	_ = os.remove_all(cache)
 }
 
+// The second build of a program in a fresh cache compiles nothing: what the first wrote to the cache, as a library's header, isn't a change to the C.
+@(test)
+a_second_build_in_a_fresh_cache_compiles_nothing :: proc(t: ^testing.T) {
+	env, cache := fresh_cache("second_build")
+	dir := fmt.aprintf("%s/program", cache)
+	write_program(t, dir, {
+		{"main.slop", "link \"k.c\"\nimport std/crypto\n\nextern \"k.h\" {\n  fn k(): int\n}\n\nfn main() {\n  scope s {\n    s.spawn(() => print(\"${k()} ${crypto.hashFile(crypto.Hash.Sha256, \"main.slop\").isOk()}\"))\n  }\n}\n"},
+		{"k.h", "#include <stdint.h>\nint64_t k(void);\n"},
+		{"k.c", "#include \"k.h\"\nint64_t k(void) { return 3; }\n"},
+	})
+	split := slice.concatenate([][]string{env, {"SLOPPY_SPLIT_BYTES=100"}})
+	code, output := sloppy_in_env(dir, split, "build", "--time", "-o", "out", "main.slop")
+	testing.expectf(t, code == 0, "the first: exit %d:\n%s", code, output)
+	code, output = sloppy_in_env(dir, split, "build", "--time", "-o", "out", "main.slop")
+	testing.expectf(t, code == 0 && strings.count(output, "  0 of ") == 2, "the second compiles nothing:\n%s", output)
+	_ = os.remove_all(cache)
+}
+
 // What a program's builds kept of its linked C and no build has used for a day goes: an object for older text, for other defines, or of a file no longer
 // linked. What a debug build uses and what a release build uses are both kept while either kind is built now and then, as they share the directory.
 @(test)

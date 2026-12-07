@@ -1370,7 +1370,8 @@ compile_linked :: proc(cc: C_Compiler, source: string, one: Linked_C, source_dir
 		seen[source] = true
 		reached := make([dynamic]C_Include, context.temp_allocator)
 		c_includes(source, string(text), dirs[:], &seen, &reached)
-		for file in reached do sbprintf(&seed, "%s\x00%s\x00", file.path, file.found ? file_state(file.path) : "missing")
+		// The cache's own headers are the compiler's, and one a library writes later in the build isn't a change.
+		for file in reached do if !strings.has_prefix(file.path, cc.cache) do sbprintf(&seed, "%s\x00%s\x00", file.path, file.found ? file_state(file.path) : "missing")
 		paths := make([dynamic]string, context.temp_allocator)
 		append(&paths, source)
 		for file in reached do if file.found do append(&paths, file.path)
@@ -1448,7 +1449,9 @@ compile_parts :: proc(command, link_args: []string, c_source, stem: string, file
 	seen := make(map[string]bool, context.temp_allocator)
 	reached := make([dynamic]C_Include, context.temp_allocator)
 	c_includes(fmt.tprintf("%s/part.c", filepath.dir(stem)), c_source[:c_layout.includes_end], dirs[:], &seen, &reached)
-	for file in reached do sbprintf(&shared, "%s\x00%s\x00", file.path, file.found ? file_state(file.path) : "missing")
+	// The cache's own headers are the compiler's, and one a library writes later in the build isn't a change.
+	cache := filepath.dir(filepath.dir(filepath.dir(stem)))
+	for file in reached do if !strings.has_prefix(file.path, cache) do sbprintf(&shared, "%s\x00%s\x00", file.path, file.found ? file_state(file.path) : "missing")
 	list := fmt.aprintf("%s.deps", stem)
 	read := deps_list_read(list)
 	shared_hash := xxhash.XXH3_64(transmute([]u8)strings.concatenate({strings.to_string(shared), deps_states(read)}, context.temp_allocator))
