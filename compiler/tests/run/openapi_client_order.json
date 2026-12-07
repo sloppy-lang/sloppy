@@ -1,0 +1,48 @@
+{
+  "openapi": "3.1.0",
+  "info": { "title": "Order", "version": "1.0.0" },
+  "paths": {
+    "/first": {
+      "get": {
+        "operationId": "defaultFirst",
+        "responses": {
+          "default": { "description": "An error", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } },
+          "200": { "description": "Success", "content": { "application/json": { "schema": { "type": "string" } } } },
+          "404": { "description": "missing", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Missing" } } } }
+        }
+      }
+    },
+    "/alone": {
+      "get": {
+        "operationId": "defaultAlone",
+        "responses": {
+          "200": { "description": "Success", "content": { "application/json": { "schema": { "type": "string" } } } },
+          "default": { "description": "An error", "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } } }
+        }
+      }
+    },
+    "/written": {
+      "get": {
+        "operationId": "defaultWritten",
+        "responses": {
+          "200": { "description": "Success", "content": { "application/json": { "schema": { "type": "string" } } } },
+          "default": { "description": "An error", "content": { "application/problem+json": { "schema": { "type": "object", "properties": { "status": { "type": "integer" } }, "required": ["status"] } } } }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Problem": {
+        "type": "object",
+        "properties": { "status": { "type": "integer" }, "code": { "type": "string" } },
+        "required": ["status", "code"]
+      },
+      "Missing": {
+        "type": "object",
+        "properties": { "status": { "type": "integer" }, "code": { "type": "string" }, "what": { "type": "string" } },
+        "required": ["status", "code", "what"]
+      }
+    }
+  }
+}

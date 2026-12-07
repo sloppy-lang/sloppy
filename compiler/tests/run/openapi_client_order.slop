@@ -1,0 +1,44 @@
+// When a client reads what's under `default`, made from `openapi_client_order.json`, which is written by hand with `default` before the statuses
+// in one operation. Wherever it is in the document, it's tried after them, as what's sent for a status the document names is a problem of any
+// kind too. It's for what isn't a 2xx, and it's read only where its schema is one with a name. The server here answers with whatever status and
+// body the URL asks for.
+import std/fetch
+import std/http
+import std/openapi
+
+let api = openapi.client("openapi_client_order.json")
+
+fn canned(key: string): http.Response {
+  return match key {
+    "missing" => http.rawJson(`{"status":404,"code":"missing","what":"book"}`)
+    "gone" => http.rawJson(`{"status":410,"code":"gone"}`)
+    "text" => http.rawJson(`"hi"`)
+    _ => http.text("")
+  }
+}
+
+fn main() {
+  let app = http.app().get("/s/:status/:body/:op", req => {
+    let status = http.Status.fromCode(req.param("status")?.toInt() ?? 200) ?? .Ok
+    return canned(req.param("body") ?? "") with { status }
+  })
+  let server = http.bind("127.0.0.1", 0).expect("binding")
+  scope s {
+    s.spawn(() => app.serve(server))
+    let client = fetch.client(timeout: Duration.seconds(5))
+    let at = (status: int, body: string) => api.Api { client, base: "http://127.0.0.1:${server.port}/s/${status}/${body}" }
+
+    // The status it names is read as what it's documented as, though `default` is before it and its problem would read that too.
+    print(debug(at(404, "missing").defaultFirst())) // expect: Err(Missing(Missing { status: 404, code: "missing", what: "book" }))
+    // Another status is `default`'s, and so is the named one when what came isn't what it's documented as.
+    print(debug(at(410, "gone").defaultFirst())) // expect: Err(Problem(Problem { status: 410, code: "gone" }))
+    print(debug(at(404, "gone").defaultFirst())) // expect: Err(Problem(Problem { status: 410, code: "gone" }))
+    // A 2xx the document doesn't have isn't `default`'s: it's read as the success, which is one type here, whatever 2xx comes.
+    print(debug(at(202, "text").defaultAlone())) // expect: Ok("hi")
+    print("${at(202, "gone").defaultAlone() is Err(.Unreadable(_))}") // expect: true
+    print(debug(at(500, "gone").defaultAlone())) // expect: Err(Problem(Problem { status: 410, code: "gone" }))
+    // A schema that's written where it's used has no name for a variant, so what's sent is the status that came, with its body.
+    print(debug(at(410, "gone").defaultWritten())) // expect: Err(Status { status: 410, body: "{\"status\":410,\"code\":\"gone\"}" })
+    server.stop()
+  }
+}

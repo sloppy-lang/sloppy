@@ -1,0 +1,44 @@
+// What a document says of a route whose error is an interface. `http.HttpError` itself is a problem under `default`, and the document has that
+// problem's schema though nothing else in it needs one: no route here takes anything, so there's no 400 to bring it. Any other interface is what
+// any other error is, a 500 that says nothing of it, as that's what's sent.
+import std/http
+import std/json
+import std/openapi
+
+interface Oops {
+  fn why(self): string
+}
+
+type Broke: Oops = { what: string }
+fn Broke.why(self): string { return self.what }
+type Slowed: Marshal, http.HttpError = { retryAfter: int }
+fn Slowed.status(self): http.Status { return .TooManyRequests }
+fn Slowed.code(self) { return "slowed" }
+fn Slowed.headers(self) { return [] }
+
+fn held(): Result<string, http.HttpError> { return Err(Slowed { retryAfter: 1 }) }
+fn other(): Result<string, Oops> { return Err(Broke { what: "x" }) }
+fn plain(): Result<string> { return Err(Error("x")) }
+
+fn failures(doc: json.Value, path: string): string {
+  let responses = doc.get("paths")?.get(path)?.get("get")?.get("responses")?.fields() else { return "no such route" }
+  return responses.entries().filter(each => each.key != "200").map(each => "${each.key} ${json.write(each.value.get("content")?.get("application/problem+json")?.get("schema") ?? .Null)}").join(", ")
+}
+
+fn schemas(doc: json.Value): string {
+  let all = doc.get("components")?.get("schemas")?.fields() else { return "none" }
+  return all.entries().map(each => each.key).join(", ")
+}
+
+fn main() {
+  let only = http.api(collect: openapi.collector()).get("/held", _ => held())
+  let doc = json.parse(openapi.document(only, title: "Held", version: "1.0.0")).expect("it's JSON")
+  print(failures(doc, "/held")) // expect: default {"$ref":"#/components/schemas/ProblemDetails"}
+  print(schemas(doc)) // expect: ProblemDetails
+
+  let others = http.api(collect: openapi.collector()).get("/other", _ => other()).get("/plain", _ => plain())
+  let rest = json.parse(openapi.document(others, title: "Others", version: "1.0.0")).expect("it's JSON")
+  print(failures(rest, "/other")) // expect: 500 {"$ref":"#/components/schemas/InternalProblem"}
+  print(failures(rest, "/plain")) // expect: 500 {"$ref":"#/components/schemas/InternalProblem"}
+  print(schemas(rest)) // expect: InternalProblem, ProblemDetails
+}
