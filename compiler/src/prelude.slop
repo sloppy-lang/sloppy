@@ -1708,7 +1708,6 @@ fn $Decoding.wrong(self, wire: $Wire, want: string) {
   }
 }
 
-
 fn $Decoding.fields(self, wire: $Wire): Map<string, $Wire>? {
   match wire {
     $Wire.Fields(fields) => { return Some(fields) }

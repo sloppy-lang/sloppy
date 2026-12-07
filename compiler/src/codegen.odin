@@ -3359,9 +3359,13 @@ instance_called :: proc(f: ^Fn_Info, from, to: []^Type) -> ^Instance {
 // it, so what the function does with one isn't in the program: `json.Value.of(order)` has no writer for a format's spelling, and nothing to
 // read it back. A call passes the default itself, so this is the same value, said where the C compiler can see that it never varies: a
 // constant that's only known once every call has been generated, which is why it's declared after them and before any function.
+// It's only for a function with type parameters, as `Value.of<T>`, whose instance is the one place a `T`'s code for it is reached from. In a
+// function of no type parameters it saves nothing that's per type, and what it does to clang's inlining went either way: `log.console()`
+// grew a program that logs by 112 bytes.
 @(private = "file")
 emit_unasked :: proc(inst: ^Instance) {
 	f := inst.f
+	if len(inst.from) == 0 do return
 	offset := f.has_self ? 1 : 0
 	for arg, i in f.decl.args {
 		if i >= 64 || arg.default == nil || i + offset >= len(inst.params) do continue
@@ -7257,6 +7261,8 @@ never_unwinds :: proc(f: ^Fn_Info) -> bool {
 	if f.owner == nil && f.library == "prelude" {
 		switch f.name {
 		case "docOf", "interfacesOf", "ruleOf", "literalsOf", "$noRule", "$noLiterals": return true
+		// The tree's number made from text that's known to be one, which is a cast and a variant, and the field that isn't there.
+		case "$as", "$numeral", "$numbered", "$absent", "$isAbsent": return true
 		}
 	}
 	if f.owner == nil || f.library != "prelude" && !is_decimal_pkg(f.pkg) do return false
@@ -9211,6 +9217,8 @@ builtin_lends :: proc(f: ^Fn_Info) -> (mask: u8, leaf: bool) {
 		return 1, false
 	case "Weak.new", "Weak.get":
 		return 1, true
+	case ".$isAbsent": // only its address is looked at
+		return 1, true
 	}
 	return 0, false
 }
@@ -10112,7 +10120,7 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 			sbprintf(&g.protos, "static %s sl_absent = {{%s, .tag = 0}};\n", strings.trim_suffix(tree.name, " *"), IMMORTAL_HEADER)
 		}
 		if f.name == "$absent" do return "  return &sl_absent;\n", true
-		return "  bool absent = a0 == &sl_absent;\n  sl_release(a0);\n  return absent;\n", true
+		return "  return a0 == &sl_absent;\n", true // it only reads it: see `builtin_lends`
 	case ".$same":
 		return "  bool same = a0 == a1;\n  sl_release(a0);\n  sl_release(a1);\n  return same;\n", true
 	case ".$marshal":
