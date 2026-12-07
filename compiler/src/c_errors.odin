@@ -34,6 +34,7 @@ explain_c_errors :: proc(said: string) -> string {
 		}
 	}
 	incomplete_structs(&out, said)
+	array_structs(&out, said)
 	defined := duplicate_symbols(said)
 	if len(defined) > 0 do defined_in_extern_header(&out, defined[:], objects_named(said))
 	// What answers `sl_cancelled` is only linked where C the build reads has its name: see `asks_cancelled`. lld says "undefined symbol: sl_cancelled",
@@ -201,6 +202,28 @@ incomplete_structs :: proc(out: ^strings.Builder, said: string) {
 			if !named do continue
 			fmt.sbprintf(out, "sloppy: %s:%d: `%s` keeps C's `%s` whole, with `..`, and %s only names that type: it doesn't say what's in it or how big it is.\n", path_at(pkg.file, d.pos.offset), d.pos.line, d.name, in_c.c_name, in_c.header)
 			fmt.sbprintf(out, "  Make it an opaque type, `type %s = \"%s *\"`, which is a pointer the library's own functions make and take, with `drops` naming what frees one.\n", d.name, in_c.c_name)
+		}
+	}
+}
+
+// A struct declared with `..` whose type in C is an array, as GMP's `mpz_t` is an array of one `__mpz_struct`, so that a variable of it is
+// storage and an argument of it is a pointer. Kept whole, it would be passed as a pointer to an array, and the C compiler says "incompatible
+// pointer types" at each call before it reaches the check that knows why. That check's words are what's looked for: see `extern_struct_check`.
+@(private = "file")
+array_structs :: proc(out: ^strings.Builder, said: string) {
+	if !strings.contains(said, " an array, so `") do return
+	for pkg in c.packages {
+		if pkg.ast == nil do continue
+		for d in pkg.ast.types {
+			in_c := d.c_struct
+			if in_c == nil || !in_c.rest do continue
+			// Only where the check failed: a C compiler shows the line of any error, and the check's own line has these words in it.
+			failed := false
+			marker := fmt.tprintf("makes `%s` an array, so `%s` can", in_c.c_name, d.name)
+			for line in strings.split_lines(said, context.temp_allocator) do failed = failed || strings.contains(line, "static assertion failed") && strings.contains(line, marker)
+			if !failed do continue
+			fmt.sbprintf(out, "sloppy: %s:%d: `%s` keeps C's `%s` whole, with `..`, and %s makes that type an array: C passes one as a pointer to its first item, never by value.\n", path_at(pkg.file, d.pos.offset), d.pos.line, d.name, in_c.c_name, in_c.header)
+			fmt.sbprintf(out, "  Declare the struct it's an array of, by that struct's own name in C, as `type %s = struct \"...\" {{ .. }}`. Passed as `pointer`, `out` or `inout`, it's what C's functions take.\n", d.name)
 		}
 	}
 }

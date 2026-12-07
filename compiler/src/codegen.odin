@@ -1325,11 +1325,14 @@ define_record :: proc(ct: ^C_Type, t: ^Type) {
 	fields := make([dynamic]^C_Type, context.temp_allocator)
 	for f in t.info.fields do append(&fields, field_ctype(t, f.type))
 	ct.root = is_cycle_root(t)
-	sbprintf(&g.types, "struct T%d {{\n  SlObj h;\n%s", ct.id, ct.root ? ROOT_AT : "")
-	for f, i in t.info.fields do sbprintf(&g.types, "  %s %s;\n", debug_lines ? declared_ctype(subst(f.type, t.info.params, t.args)) : fields[i].name, c_field(f.name))
 	// `struct "wuffs_base__status" { .. }`: C's own struct, whole, after the fields the declaration names. See `struct_into`.
 	whole := c_struct_of(t) != nil && c_struct_of(t).rest ? c_struct_of(t).c_name : ""
-	if whole != "" do sbprintf(&g.types, "  %s %s;\n", whole, C_WHOLE)
+	sbprintf(&g.types, "struct T%d {{\n  SlObj h;\n%s", ct.id, ct.root ? ROOT_AT : "")
+	for f, i in t.info.fields do sbprintf(&g.types, "  %s %s;\n", debug_lines ? declared_ctype(subst(f.type, t.info.params, t.args)) : fields[i].name, c_field(f.name))
+	// Its size is asked for first, inside the struct, so it's in every file the record is in. For a type C only names, that's an error
+	// that names the type, with both compilers, which `incomplete_structs` in c_errors.odin goes by. gcc's for the member itself only says
+	// "field 'c_whole' has incomplete type", and in a build split into files that can be the first file to fail.
+	if whole != "" do sbprintf(&g.types, "  _Static_assert(sizeof(%s) > 0, \"\");\n  %s %s;\n", whole, whole, C_WHOLE)
 	sbprintf(&g.types, "}};\n")
 
 	struct_name := tprintf("T%d", ct.id)
@@ -6333,6 +6336,24 @@ extern_struct_check :: proc(out: ^strings.Builder, pkg: ^Package, d: ^Type_Decl,
 	if in_c.rest {
 		sbprintf(out, "%senum {{ sl_extern_whole_%d = sizeof(%s) }};\n", check_line(pkg, d.pos), count^, in_c.c_name)
 		count^ += 1
+		// What's kept whole is copied in and out by value, which is right for a struct, and for a union, whose bytes are all there is to it.
+		// `__builtin_classify_type` is gcc's and clang's: 12 for a struct, 13 for a union, and 5 for a pointer, which is what an array is
+		// by the time it's a value. A type that's an array of one struct, as GMP's `mpz_t` is, is passed to C as a pointer to it, so a
+		// copy of it would be the wrong thing to pass, and C's own "incompatible pointer types" doesn't say why. A number or a pointer
+		// kept "whole" is a declaration that names the wrong type. A union can't have fields named, as they'd be written over each other.
+		kind := tprintf("__builtin_classify_type(*(%s *)0)", in_c.c_name)
+		// A value of an array type is a pointer, so its type isn't the type it was declared with. `explain_c_errors` says what to write
+		// before the C compiler's lines, as the calls fail first, with C's own words: see `array_structs` there, which looks for these.
+		is_array := tprintf("!__builtin_types_compatible_p(%s, __typeof__(((void)0, *(%s *)0)))", in_c.c_name, in_c.c_name)
+		line := check_line(pkg, d.pos)
+		why_array := tprintf("%s makes `%s` an array, so `%s` can't keep it whole with `..`.", in_c.header, in_c.c_name, d.name)
+		sbprintf(out, "%s_Static_assert(!(%s), %s);\n", line, is_array, c_string(why_array))
+		why_kind := tprintf("`%s` isn't a struct in %s, so `%s` can't be one that keeps it whole with `..`. A number has a type of its own here, as `type %s = int \"%s\"`, and a pointer is an opaque type, as `type %s = \"%s\"`.", in_c.c_name, in_c.header, d.name, d.name, in_c.c_name, d.name, in_c.c_name)
+		sbprintf(out, "%s_Static_assert(%s || %s == 12 || %s == 13, %s);\n", line, is_array, kind, kind, c_string(why_kind))
+		if len(d.fields) > 0 || len(in_c.lengths) > 0 {
+			why_union := tprintf("`%s` is a union in %s, whose members share their bytes, so the fields `%s` names would be written over each other. Name none and keep it whole, `struct \"%s\" {{ .. }}`, and read and set it through C's own functions.", in_c.c_name, in_c.header, d.name, in_c.c_name)
+			sbprintf(out, "%s_Static_assert(%s != 13, %s);\n", line, kind, c_string(why_union))
+		}
 		// And it's a member of the record, so it's only aligned as well as a record is. `sl_new_block` in sloppy.c hands out memory in steps
 		// of 16 bytes from what `malloc` returned, so a record is aligned to 16, or to what `malloc` aligns to where that's less, which is
 		// `max_align_t`'s. A struct C aligns to more, as one with an AVX vector or an `alignas(64)` in it, would be handed to C misaligned.

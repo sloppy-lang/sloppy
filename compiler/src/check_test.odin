@@ -4381,6 +4381,44 @@ a_struct_kept_whole_is_aligned_as_a_record_is :: proc(t: ^testing.T) {
 	_ = os.remove_all(dir)
 }
 
+// What `..` keeps is copied by value, so it has to be a struct in C, or a union that no field is named of. A number, an enum or a pointer
+// isn't one, and says what it is here. A type that's an array, as GMP's `mpz_t`, gets this compiler's word before the C compiler's
+// "incompatible pointer types", which is what its calls fail with.
+@(test)
+what_a_struct_keeps_whole_is_a_struct :: proc(t: ^testing.T) {
+	dir := "build/checked_kind_test"
+	header := "typedef struct thing { int n; } thing;\ntypedef int arr_t[4];\nstatic inline void arr_set(arr_t a) { a[0] = 5; }\ntypedef union { int i; float f; } un_t;\ntypedef enum { EA, EB } en_t;\nstatic inline void un_set(un_t *u, int i) { u->i = i; }\nstatic inline int un_get(const un_t *u) { return u->i; }\nstatic inline int en_get(en_t e) { return (int)e; }\nstatic inline int thing_get(thing *t) { return t ? t->n : -1; }\nstatic inline int int_get(int i) { return i; }\n"
+	Case :: struct { type, calls, use: string, wants: []string }
+	cases := []Case {
+		{"type U = struct \"un_t\" { .. }", "fn un_set(u: inout U, i: cint)\n  fn un_get(u: pointer U): cint", "un_get(un_set(U {}, 7))", nil},
+		{"type U = struct \"un_t\" { i: cint, .. }", "fn un_get(u: pointer U): cint", "un_get(U { i: 7 })", {"main.slop:2:", "`un_t` is a union in k.h, whose members share their bytes, so the fields `U` names would be written over each other", "Name none and keep it whole"}},
+		{"type I = struct \"int\" { .. }", "fn int_get(i: I): cint", "int_get(I {})", {"main.slop:2:", "a struct in k.h, so `I` can", "A number has a type of its own here"}},
+		{"type E = struct \"en_t\" { .. }", "fn en_get(e: E): cint", "en_get(E {})", {"main.slop:2:", "a struct in k.h, so `E` can"}},
+		{"type P = struct \"thing *\" { .. }", "fn thing_get(t: P): cint", "thing_get(P {})", {"main.slop:2:", "a struct in k.h, so `P` can", "a pointer is an opaque type"}},
+		{"type A = struct \"arr_t\" { .. }", "fn arr_set(a: inout A)", "debug(arr_set(A {}))", {"sloppy: main.slop:2: `A` keeps C's `arr_t` whole, with `..`, and k.h makes that type an array: C passes one as a pointer to its first item, never by value.", "Declare the struct it's an array of", "k.h makes `arr_t` an array, so `A` can"}},
+	}
+	for cc in ([]string{"clang", "gcc"}) {
+		if state, _, _, err := os.process_exec(os.Process_Desc{command = {cc, "--version"}}, context.allocator); err != nil || state.exit_code != 0 do continue
+		env := []string{fmt.tprintf("SLOPPY_CC=%s", cc)}
+		for checked in ([]string{"", " checked"}) {
+			for c in cases {
+				source := fmt.tprintf("extern \"k.h\"%s {{\n  %s\n  %s\n}}\nfn main() {{\n  print(\"${{%s}}\")\n}}\n", checked, c.type, c.calls, c.use)
+				write_program(t, dir, {{"main.slop", source}, {"k.h", header}})
+				code, output := sloppy_with_env(dir, env, "run", "main.slop")
+				if c.wants == nil {
+					testing.expectf(t, code == 0 && output == "7\n", "%s%s, %s: exit %d:\n%s", cc, checked, c.type, code, output)
+					continue
+				}
+				testing.expectf(t, code == 1, "%s%s, %s: exit %d:\n%s", cc, checked, c.type, code, output)
+				for want in c.wants do testing.expectf(t, strings.contains(output, want), "%s%s, %s should say %q:\n%s", cc, checked, c.type, want, output)
+				// The compiler's own word for an array comes before the C compiler's.
+				if strings.has_prefix(c.wants[0], "sloppy:") do testing.expectf(t, strings.index(output, c.wants[0]) < strings.index(output, fmt.tprintf("%s failed:", cc)), "%s%s: said first:\n%s", cc, checked, output)
+			}
+		}
+	}
+	_ = os.remove_all(dir)
+}
+
 // A buffer lent in a struct's field is held to the header as a lent parameter is. In any block, C's field has to be a pointer to bytes and
 // its length a number of the size it says, as both are copied in. In a `checked` block a `pointer Bytes` has to be a pointer to `const`
 // there, as C that may write is lent a `MutBytes`, and the length is exactly the type it says.
