@@ -313,6 +313,33 @@ gen_error :: proc(message: string) {
 	append(&g.errors, at)
 }
 
+// What's wrong in code made for one type is said where the code is written, which for an interface's default is the interface's file: the
+// same for every type that takes it, and possibly a library's. So an error found while a default is made for a type, or in what that asked
+// for, also points at where the type took the default: its declaration, or the interface's list.
+note_default_taker :: proc(d: ^Diagnostic, file: ^Source_File) {
+	if d == nil do return
+	for by := g.emitting; by != nil; by = by.asked_by {
+		given := by.f
+		if given == nil || given.default_of == nil || len(by.to) == 0 do continue
+		taker := prune(by.to[0])
+		if taker.kind != .Named && taker.kind != .Prim && taker.kind != .Variant do return
+		of := given.default_of
+		label := fmt.aprintf("made for `%s`, which takes `%s` from `%s` here", type_name(taker), given.name, of.name)
+		if of.iface_decl != nil && len(of.listed) == len(of.iface_decl.listed) {
+			for listed, i in of.listed {
+				if prune(listed).info != taker.info do continue
+				at := of.iface_decl.listed[i]
+				relate(d, at.pos, at.end, label, of.pkg != nil && of.pkg.file != file ? of.pkg.file : nil)
+				return
+			}
+		}
+		info := taker.info
+		if info == nil || info.type_decl == nil || info.pkg == nil || info.pkg.file == nil do return
+		relate(d, info.pos, info.end, label, info.pkg.file != file ? info.pkg.file : nil)
+		return
+	}
+}
+
 // Where in the program's own code what's being generated was asked for: the call that made this instance, or the call that made the one
 // that asked for it, and so on, past the prelude and libraries. The start of the file when there's none, as for `main` itself.
 nearest_users_place :: proc() -> (file: ^Source_File, pos: Pos, end: int) {

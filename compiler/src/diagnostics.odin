@@ -148,6 +148,7 @@ report :: proc(file: ^Source_File, pos: Pos, end: int, message: string, help: st
 	append(&file.diagnostics, Diagnostic{pos = pos, end = end, message = message, help = help, syntax = phase == .Lex || phase == .Parse})
 	d := &file.diagnostics[len(file.diagnostics) - 1]
 	if file.made_by.label != "" do append(&d.related, file.made_by)
+	note_default_taker(d, file)
 	return d
 }
 

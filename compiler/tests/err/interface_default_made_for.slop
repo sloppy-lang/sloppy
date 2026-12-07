@@ -1,0 +1,29 @@
+// What's only wrong once code is made for a type, as a template that reads fields given a union, is said where the code is written. For
+// a default that's the interface, whoever took it, so the error also points at the type that took the default, or where it's listed.
+import std/tasks { Atom }
+
+fn names<T>(x: T): List<string> {
+  var out: List<string> = []
+  inline for f in fieldsOf<T>() { out = out.add(f.name) } // error: `Kinds` is a union, so it has variants, not fields // error: `int` isn't a record, so `fieldsOf` has no fields to give
+  return out
+}
+
+interface Described for int { // related `int`: made for `int`, which takes `fields` from `Described` here
+  fn fields(self): List<string> { return names(self) } // related: `names<Kinds>` is asked for here // related: `names<int>` is asked for here
+}
+type Row: Described = { a: int, b: string }
+type Kinds: Described = | A | B { x: int } // related `Kinds`: made for `Kinds`, which takes `fields` from `Described` here
+
+mutable interface Counter {
+  fn bump(self)
+  fn kept(self): int { let a = Atom.new(self); a.get().bump(); return 3 } // error: an `Atom` can't hold `Tally`, because it can change
+}
+mutable type Tally: Counter = { var n: int } // related `Tally`: made for `Tally`, which takes `kept` from `Counter` here
+fn Tally.bump(self) { self.n += 1 }
+
+fn main() {
+  print("${Row { a: 1, b: "" }.fields()}")
+  let held: List<Described> = [5, Kinds.A]
+  for h in held { print("${h.fields()}") }
+  print("${Tally { n: 1 }.kept()}") // related: `kept<Tally>` is made for this call
+}
