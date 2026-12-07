@@ -266,15 +266,15 @@ fn readHeader(part: string, allowed: List<Algorithm>): Result<(Algorithm, string
   if let b64 = fields.get("b64") {
     if b64 != $Wire.Flag(true) { return Err(Failure.RefusedHeader { why: "it has a `b64` that isn't true" }) }
   }
-  let name = match fields.get("alg") ?? $Wire.Absent {
+  let name = match fields.get("alg") ?? $Wire.Null {
     $Wire.Text(name) => name
     _ => { return Err(malformed("its header has no `alg`")) }
   }
   let algorithm = algorithmNamed(name) else { return Err(Failure.RefusedHeader { why: "its `alg` isn't one this can check" }) }
   if !allowed.contains(algorithm) { return Err(Failure.RefusedHeader { why: "its `alg` isn't one of those allowed" }) }
-  return match fields.get("kid") ?? $Wire.Absent {
-    $Wire.Absent => Ok((algorithm, None))
-    $Wire.Text(kid) => Ok((algorithm, Some(kid)))
+  return match fields.get("kid") {
+    None => Ok((algorithm, None))
+    Some($Wire.Text(kid)) => Ok((algorithm, Some(kid)))
     _ => Err(malformed("its `kid` isn't text"))
   }
 }

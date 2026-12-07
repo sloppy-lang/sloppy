@@ -86,7 +86,7 @@ pub fn parse(text: string, maxDepth: int = 128, maxBytes: int = 16777216): Resul
 
 fn valueOf(wire: $Wire): Value {
   return match wire {
-    $Wire.Absent | $Wire.Null => Value.Null
+    $Wire.Null => Value.Null
     $Wire.Flag(b) => .Flag(b)
     $Wire.Number(n) => if let numeral = Numeral(n) { .Number(numeral) } else { .Text(n) } // never text, from the readers here
     $Wire.Text(s) => .Text(s)

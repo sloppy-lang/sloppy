@@ -369,9 +369,9 @@ fn said(spec: Spec, p: $Problem): string {
   return "`${label}`: ${p.message.stripSuffix(", and it's text") ?? p.message}"
 }
 
-fn decoded<T: Marshal>(wire: $Wire, spec: Spec): Result<T, Stop> {
+fn decoded<T: Marshal>(wire: $Wire, spec: Spec, given: bool = true): Result<T, Stop> { // `given` is false for what wasn't there at all
   let d = $decodingText()
-  if let value = $unmarshal<T>(wire, d) { return Ok(value) }
+  if let value = if given { $unmarshal<T>(wire, d) } else { $notThere<T>(d) } { return Ok(value) }
   let problems = d.problems.freeze().map(p => "${spec.title}: ${said(spec, p)}").join("\n")
   return Err(Stop.Usage("${problems}\n${usageLine(spec)}\nSee `${spec.title} --help` for more."))
 }
@@ -485,7 +485,8 @@ pub fn parse<T: Marshal>(args: List<string>, name: string, about: string = "", c
     Shape.Enum(names) => {
       let variants = names.map(n => Sub { name: n, doc: "", fields: [] })
       let (wire, spec) = try inCommand(name, about, variants, positional.value, short.value, args, types, Map.empty())
-      return decoded<T>(if let $Wire.Fields(f) = wire { f.get("type") ?? $Wire.Absent } else { wire }, spec)
+      let $Wire.Fields(f) = wire else { return decoded<T>(wire, spec) }
+      return if let named = f.get("type") { decoded<T>(named, spec) } else { decoded<T>($Wire.Null, spec, given: false) }
     }
     _ => panic("arguments are read into a record or a union, which this isn't")
   }

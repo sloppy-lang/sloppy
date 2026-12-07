@@ -72,7 +72,7 @@ fn problemNode(name: string, wire: $Wire): xmlText.Element {
     $Wire.Text(value) => xmlText.element(name, namespace: namespace, text: value)
     $Wire.Number(value) => xmlText.element(name, namespace: namespace, text: value)
     $Wire.Flag(value) => xmlText.element(name, namespace: namespace, text: "${value}")
-    $Wire.Null | $Wire.Absent => xmlText.element(name, namespace: namespace)
+    $Wire.Null => xmlText.element(name, namespace: namespace)
   }
 }
 

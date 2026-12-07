@@ -86,7 +86,7 @@ pub fn Value.marshal(self): $Wire { return wireOfValue(self) } // dates as text,
 
 pub fn Value.unmarshal(raw: $Wire): Result<Value, Error> { // a number is an `Int` if it's whole and fits, and a `Float` otherwise
   return match raw {
-    $Wire.Absent | $Wire.Null => Err(Error("TOML has no null"))
+    $Wire.Null => Err(Error("TOML has no null"))
     $Wire.Flag(b) => Ok(.Flag(b))
     $Wire.Number(n) => {
       if let whole = n.toInt() { return Ok(.Int(whole)) }
@@ -993,7 +993,7 @@ fn shapeAt(shape: Shape, types: Types, key: string, i: int, wire: Map<string, $W
 // What a value marshals to, as TOML has it: `time` types as dates and times, and `None` for a null, which TOML leaves out.
 fn typed(wire: $Wire, shape: Shape, types: Types, casing: Casing): Value? {
   match wire {
-    $Wire.Absent | $Wire.Null => return None
+    $Wire.Null => return None
     $Wire.Flag(b) => return Value.Flag(b)
     $Wire.Number(n) => {
       if !n.contains(".") && !n.contains("e") && !n.contains("E") {

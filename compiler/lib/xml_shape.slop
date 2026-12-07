@@ -1089,7 +1089,7 @@ fn textOf<X: Marshal>(value: X): string? {
     $Wire.Text(text) => Some(text)
     $Wire.Number(text) => Some(text)
     $Wire.Flag(flag) => Some("${flag}")
-    $Wire.Absent | $Wire.Null => None
+    $Wire.Null => None
     _ => panic("a `${described.nameOf<X>()}` isn't text")
   }
 }

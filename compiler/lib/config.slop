@@ -161,7 +161,7 @@ fn layer(path: string, text: string, shape: Shape, types: Types, lines: MutMap<s
 fn merge(under: $Wire, over: $Wire): $Wire {
   if let ($Wire.Fields(a), $Wire.Fields(b)) = (under, over) {
     var out = a
-    for entry in b.entries() { out = out.put(entry.key, merge(a.get(entry.key) ?? $Wire.Absent, entry.value)) }
+    for entry in b.entries() { out = out.put(entry.key, merge(a.get(entry.key) ?? $Wire.Null, entry.value)) }
     return $Wire.Fields(out)
   }
   return over
@@ -233,7 +233,7 @@ fn fromText(text: string, shape: Shape): $Wire {
 fn put(into: $Wire, path: List<string>, at: int, value: $Wire): $Wire {
   if at == path.length { return value }
   let fields: Map<string, $Wire> = if let $Wire.Fields(f) = into { f } else { Map.empty() }
-  return $Wire.Fields(fields.put(path[at], put(fields.get(path[at]) ?? $Wire.Absent, path, at + 1, value)))
+  return $Wire.Fields(fields.put(path[at], put(fields.get(path[at]) ?? $Wire.Null, path, at + 1, value)))
 }
 
 fn escaped(key: string): string { return key.replace("~", "~0").replace("/", "~1") }
@@ -267,7 +267,7 @@ fn refuseUnknown(wire: $Wire, shape: Shape, pointer: string, types: Types, at: M
     }
     Shape.Record(known) => { refuseKeys(wire, known, [], pointer, types, at, problems) }
     Shape.Union(variants) => {
-      if let $Wire.Fields(fields) = wire, let $Wire.Text(tag) = fields.get("type") ?? $Wire.Absent {
+      if let $Wire.Fields(fields) = wire, let $Wire.Text(tag) = fields.get("type") ?? $Wire.Null {
         if let variant = variants.find(v => v.name == tag) { refuseKeys(wire, variant.fields, ["type"], pointer, types, at, problems) }
       }
     }

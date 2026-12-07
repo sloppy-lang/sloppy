@@ -1432,7 +1432,6 @@ interface Ord {} // `<`, `>`, `<=`, `>=` and being a `sortedBy` key: numbers, st
 interface Arithmetic {} // `+`, `-`, `*`, `/`, `%`, `-x`, an order, and `0` as a `T`: the numbers, and a type of one value that says `: Arithmetic`, as in `type Quantity(int): Arithmetic`
 
 type $Wire =
-  | Absent // a field that wasn't there, which only a lookup makes
   | Null
   | Flag(bool)
   | Number(string) // as written, so a big integer never passes through a float
@@ -1449,7 +1448,8 @@ type $Step =
   | Tag // what says which variant a union is
 
 // Where decoding has got to (only made into text if something's wrong there) and the problems so far. `casing` and `tag` are how a `json.Format` spells what's on the wire.
-mutable type $Decoding = { steps: MutList<$Step>, problems: MutList<$Problem>, fromText: bool, pointers: bool, casing: int = 0, tag: string = "type" }
+// `absent` is set while what's read is a field that wasn't there, which is read from a `Null`: see `$notThere`.
+mutable type $Decoding = { steps: MutList<$Step>, problems: MutList<$Problem>, fromText: bool, pointers: bool, casing: int = 0, tag: string = "type", var absent: bool = false }
 
 fn $decoding(pointers: bool = false, casing: int = 0, tag: string = "type", fromText: bool = false): $Decoding { return $Decoding { steps: MutList.empty(), problems: MutList.empty(), fromText, pointers, casing, tag } }
 
@@ -1636,7 +1636,6 @@ fn $Decoding.problemAt(self, names: List<string>, code: string, message: string)
 
 fn $Wire.describe(self): string {
   return match self {
-    $Wire.Absent => "nothing"
     $Wire.Null => "null"
     $Wire.Flag(_) => "true or false"
     $Wire.Number(_) => "a number"
@@ -1647,10 +1646,26 @@ fn $Wire.describe(self): string {
 }
 
 fn $Decoding.wrong(self, wire: $Wire, want: string) {
-  match wire {
-    $Wire.Absent => self.problem("missing", "this has to be there, as ${want}")
-    _ => self.problem("wrong_type", "this has to be ${want}, and it's ${wire.describe()}")
+  if self.absent {
+    self.problem("missing", "this has to be there, as ${want}")
+  } else {
+    self.problem("wrong_type", "this has to be ${want}, and it's ${wire.describe()}")
   }
+}
+
+// A `T` from a field that wasn't there, which is `None` for an optional one and a `missing` problem for any other. The tree has no value for
+// what isn't there, so a `Null` is read with `absent` set, and whatever takes a `null` asks which it is.
+fn $notThere<T: Marshal>(d: $Decoding): T? {
+  d.absent = true
+  let value = $unmarshal<T>($Wire.Null, d)
+  d.absent = false
+  return value
+}
+
+// A `T` from `fields`' value for `key`, or from its not being there.
+fn $lookup<T: Marshal>(fields: Map<string, $Wire>, key: string, d: $Decoding): T? {
+  if let wire = fields.get(key) { return $unmarshal<T>(wire, d) }
+  return $notThere<T>(d)
 }
 
 fn $Decoding.fields(self, wire: $Wire): Map<string, $Wire>? {
@@ -1676,7 +1691,7 @@ fn $Decoding.unknownTag(self, names: string) {
 
 fn $tagOf(fields: Map<string, $Wire>, d: $Decoding): string? {
   d.steps.push($Step.Key(d.tag))
-  let tag = $unmarshal<string>(fields.get(d.tag) ?? $Wire.Absent, d)
+  let tag = $lookup<string>(fields, d.tag, d)
   d.leave()
   return tag
 }
@@ -1690,7 +1705,7 @@ fn $object(entries: List<(string, $Wire)>): $Wire {
 fn $field<T: Marshal>(fields: Map<string, $Wire>, name: string, d: $Decoding): T? {
   let key = d.key(name)
   d.steps.push($Step.Key(key))
-  let value = $unmarshal<T>(fields.get(key) ?? $Wire.Absent, d)
+  let value = $lookup<T>(fields, key, d)
   d.leave()
   return value
 }
@@ -1996,7 +2011,7 @@ fn $readJsonFields<T>(r: $JsonIn, mark: int): T? {
 }
 
 fn $none<T>(): T? { return None }
-fn $jsonAbsent<T: Marshal>(): T? { return $unmarshal<T>($Wire.Absent, $decoding()) } // what a missing field becomes: `None` unless it's optional
+fn $jsonAbsent<T: Marshal>(): T? { return $notThere<T>($decoding()) } // what a missing field becomes: `None` unless it's optional
 
 fn $decodeJson<T: Marshal>(text: string, maxDepth: int = 128): T? {
   let r = sl_json_in_new(text, maxDepth)
@@ -2187,7 +2202,7 @@ fn $encodeWire(wire: $Wire): string {
 
 fn $writeJsonWire(wire: $Wire, out: $JsonOut) {
   match wire {
-    $Wire.Absent | $Wire.Null => sl_json_raw(out, "null")
+    $Wire.Null => sl_json_raw(out, "null")
     $Wire.Flag(value) => sl_json_raw(out, if value { "true" } else { "false" })
     $Wire.Number(text) => {
       // YAML's `.inf`, `-.inf` and `.nan`, which a `json.Value` can hold.
@@ -2264,7 +2279,7 @@ fn $writeJsonList<U: Marshal>(value: List<U>, out: $JsonOut) {
 // Already a wire value, as a log record's parts and a `json.Value` are. Reading one takes anything present, as with any field that isn't a `T?`.
 fn $marshal$Wire(value: $Wire): $Wire { return value }
 fn $unmarshal$Wire(wire: $Wire, d: $Decoding): $Wire? {
-  if wire is .Absent {
+  if d.absent {
     d.wrong(wire, "any value")
     return None
   }
@@ -2466,10 +2481,7 @@ fn $unmarshal_Char(wire: $Wire, d: $Decoding): Char? {
 
 // A missing field and `null` both mean nothing, which gives `Some(None)`; `None` means a problem.
 fn $unmarshalOption<U: Marshal>(wire: $Wire, d: $Decoding): Option<U?> {
-  match wire {
-    $Wire.Absent | $Wire.Null => { return Some(None) }
-    _ => {}
-  }
+  if wire is .Null { return Some(None) }
   let inner = $unmarshal<U>(wire, d) else { return None }
   return Some(Some(inner))
 }
@@ -3099,11 +3111,10 @@ fn MutList.contains(self, item: T): bool { // compared with `==`
 
 fn $panicHeld(why: string): never // names where the enclosing `update` was called from, whatever has run since
 
-// `$Wire`'s variants as numbers, matching `Wire_Kind` in check.odin, for an unnamed union that has to go by what's there. `takes` has one bit for each kind one of its members can be read
+// What's there as a number, matching `Wire_Kind` in check.odin, whose 0 is a field that wasn't there, for an unnamed union that has to go by what's there. `takes` has one bit for each kind one of its members can be read
 // from. Text-only input, like a path or a query, can be spelled as what's wanted. -1 means none of them, and that's been reported.
 fn $wireKind(wire: $Wire): int {
   return match wire {
-    $Wire.Absent => 0
     $Wire.Null => 1
     $Wire.Flag(_) => 2
     $Wire.Number(_) => 3
@@ -3114,7 +3125,7 @@ fn $wireKind(wire: $Wire): int {
 }
 
 fn $unionKind(wire: $Wire, d: $Decoding, takes: int): int {
-  let kind = $wireKind(wire)
+  let kind = if d.absent { 0 } else { $wireKind(wire) }
   if takes >> kind & 1 == 1 { return kind }
   let spelled = $wireKind(d.spelled(wire))
   if takes >> spelled & 1 == 1 { return spelled }
@@ -3549,17 +3560,18 @@ fn FieldChange.then(self, later: FieldChange<T>): FieldChange<T> { // this, then
   }
 }
 
-// A change is JSON Merge Patch on the wire: a field it keeps is absent, and one it sets is its value.
+// A change is JSON Merge Patch on the wire: a field it keeps is absent, which `$marshalChanges` leaves out, and one it sets is its value.
+// Anywhere else a kept one is `null`, as there's nothing to leave it out of.
 fn $marshalFieldChange<U: Marshal>(value: FieldChange<U>): $Wire {
   return match value {
     .Set(inner) => $marshal(inner)
-    .Keep => $Wire.Absent
+    .Keep => $Wire.Null
   }
 }
 
 // `null` clears a field that can be missing; for one that can't, it's reported, since a change can't empty a required field.
 fn $unmarshalFieldChange<U: Marshal>(wire: $Wire, d: $Decoding): Option<FieldChange<U>> {
-  if wire is .Null && !$canBeNone<U>() {
+  if wire is .Null && !d.absent && !$canBeNone<U>() {
     d.problem("required", "this can't be cleared, as it has to be there")
     return None
   }
@@ -3576,12 +3588,20 @@ fn $canBeNone<U>(): bool {
 
 // `shape.of<FieldChange<T>>()` is what a `T` is, as a change on the wire is the value or nothing.
 
+// Whether a change's field is one it keeps, which is left out. A change inside one that isn't optional is always there.
+fn $keeps<F>(change: F): bool {
+  return match type F {
+    FieldChange => !change.isSet()
+    NestedChange => !change.isSet()
+    _ => false
+  }
+}
+
 // A change's tree, with only what it sets.
 fn $marshalChanges<T: Marshal>(value: T): $Wire {
   let fields = MutMap.empty<string, $Wire>()
   inline for f in fieldsOf<T>() {
-    let wire = $marshal(f.get(value))
-    if !(wire is .Absent) { fields.put(f.name, wire) }
+    if !$keeps(f.get(value)) { fields.put(f.name, $marshal(f.get(value))) }
   }
   return $Wire.Fields(fields.freeze())
 }
@@ -3618,14 +3638,13 @@ fn NestedChange.isSet(self): bool { // whether it does anything
 // On the wire it's absent, `null`, or the change inside it.
 fn $marshalNestedChange<U: Marshal>(value: NestedChange<U>): $Wire {
   return match value {
-    .Keep => $Wire.Absent
-    .Clear => $Wire.Null
+    .Keep | .Clear => $Wire.Null
     .Merge(inner) => $marshal(inner)
   }
 }
 
 fn $unmarshalNestedChange<U: Marshal>(wire: $Wire, d: $Decoding): Option<NestedChange<U>> {
-  if wire is .Null { return Some(NestedChange.Clear) }
+  if wire is .Null && !d.absent { return Some(NestedChange.Clear) }
   let inner = $unmarshal<U>(wire, d) else { return None }
   return Some(NestedChange.Merge(inner))
 }
