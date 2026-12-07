@@ -1615,6 +1615,7 @@ parse_extern :: proc(p: ^Parser, ast: ^File_AST) {
 			name := expect_declared_name(p, "a type's name")
 			d := new(Type_Decl)
 			d.name, d.pos, d.end, d.kind, d.is_mutable, d.is_pub = name.text, name.pos, name.end, .Foreign, true, is_pub
+			d.c_header = header_name
 			// `type Tj = "tjhandle"`: what C calls it, for a handle that isn't a pointer to a struct of this name.
 			if at(p, .Assign) && kind_at(p, 1) == .String {
 				next(p)

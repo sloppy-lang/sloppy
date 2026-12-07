@@ -1,5 +1,5 @@
 // An `extern` can't declare what Sloppy's runtime declares in C, which every program's C is compiled with. A C library's own `sl_` name is
-// fine.
+// fine, and so is the runtime's own in a block of the runtime's header, which is how `std/system` and the prelude reach it too.
 extern "mine.h" {
   fn sl_buf_free(x: int): int // error `sl_buf_free`: `sl_buf_free` is declared by Sloppy's runtime, in the C every program is compiled with, so another can't be declared here
   fn sl_chan_send(x: int): int // error: `sl_chan_send` is declared by Sloppy's runtime
@@ -10,4 +10,12 @@ extern "mine.h" {
   type Handle drops sl_free // error `sl_free`: `sl_free` is declared by Sloppy's runtime
   fn sl_mine(x: int): int
   fn sl_buffer_free(x: int): int
+}
+
+extern "sloppy.h" checked {
+  fn sl_cpus(): int
+}
+
+extern "mine.h" {
+  fn sl_now_ns(): int // error: `sl_now_ns` is declared by Sloppy's runtime
 }

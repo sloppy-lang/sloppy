@@ -13,13 +13,17 @@
 // `process.run(command, cwd: dir)` runs another program in another directory.
 import std/env
 
+// How many CPUs, as the runtime counts them for its own threads.
+extern "sloppy.h" checked {
+  fn sl_cpus(): int
+}
+
 extern "sl_system.h" checked {
   fn sl_system_os(): int
   fn sl_system_arch(): int
   fn sl_system_hostname(): string
   fn sl_system_cwd(): string?
   fn sl_system_home(): string?
-  fn sl_cpus(): int
 }
 
 // An operating system a program can be built for.

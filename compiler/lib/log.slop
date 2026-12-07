@@ -11,6 +11,11 @@ import std/tasks { TaskLocal }
 import std/env
 import std/io { stderr }
 
+// Whether a descriptor gets color, as the runtime decides it for every program, so `log` and `print` agree.
+extern "sloppy.h" checked {
+  fn sl_colors_for(fd: cint): bool
+}
+
 extern "sl_log.h" checked {
   type Held = "void *"
   fn sl_log_enabled(logger: string, level: int): bool
@@ -29,7 +34,6 @@ extern "sl_log.h" checked {
   fn sl_log_file_write(file: int, line: string)
   blocking fn sl_log_wait(file: int) // waits up to 2 s for a writer to catch up
   fn sl_log_ending(): bool
-  fn sl_colors_for(fd: cint): bool
 }
 
 // How much something matters, from least to most. `Off` is for a rule or sink that takes none of it.

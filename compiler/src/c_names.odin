@@ -1,6 +1,8 @@
 package sloppy
 
 import "base:runtime"
+import "core:fmt"
+import "core:slice"
 import "core:strings"
 
 // The C names an `extern` can't give, because the C a program is compiled as has them already: what the generator calls its own, and what the
@@ -61,6 +63,18 @@ runtime_c_names :: proc() -> map[string]bool {
 	}
 	made = true
 	return names
+}
+
+// Which of the runtime's headers declares `name`, for the help that says where to declare it.
+runtime_header_of :: proc(name: string) -> string {
+	texts := []string{RUNTIME_H, TASKS_LIB.h, UNICODE_LIB.h, RUNTIME_DECIMAL_H, RUNTIME_DB_H, RUNTIME_PG_H, RUNTIME_SQLITE_H, RUNTIME_VECTOR_H, COUNTERS_H}
+	headers := RUNTIME_HEADERS
+	for text, i in texts {
+		names := make(map[string]bool, context.temp_allocator)
+		declared_in_c(text, &names)
+		if name in names do return headers[i]
+	}
+	return "sloppy.h"
 }
 
 // What C declares at the top of `text`, added to `names`. It reads C as tokens and doesn't expand macros, which is enough for a header: a
@@ -190,14 +204,18 @@ C_KEYWORDS :: []string{
 	"typeof", "asm", "bool", "true", "false",
 }
 
-// Why an `extern` can't give C `name`, as a message and its help, or "" if it can.
-extern_c_name_refused :: proc(name: string) -> (message, help: string) {
+// The headers of Sloppy's runtime, as a program's C includes them. An `extern` block that names one of these binds to what it declares, and
+// a `checked` one has what it says compared with it, which is how the prelude and a standard library reach the runtime, and how any package can.
+RUNTIME_HEADERS :: []string{"sloppy.h", "tasks.h", "sl_unicode.h", "sl_decimal.h", "sloppy_db.h", "sloppy_pg.h", "sloppy_sqlite.h", "sloppy_vector.h", "counters.h"}
+
+// Why an `extern` block with `header` can't give C `name`, as a message and its help, or "" if it can.
+extern_c_name_refused :: proc(name: string, header: string) -> (message, help: string) {
 	WRAP :: "Give it another name in a header of your own, as a C function that calls it or a `typedef`, and declare that one here."
 	if is_generated_c_name(name) {
 		return strings.concatenate({"`", name, "` is a name the C Sloppy writes gives one of its own, so C's `", name, "` can't be reached from here"}, context.temp_allocator), WRAP
 	}
-	if name in runtime_c_names() {
-		return strings.concatenate({"`", name, "` is declared by Sloppy's runtime, in the C every program is compiled with, so another can't be declared here"}, context.temp_allocator), WRAP
+	if name in runtime_c_names() && !slice.contains(RUNTIME_HEADERS, header) {
+		return strings.concatenate({"`", name, "` is declared by Sloppy's runtime, in the C every program is compiled with, so another can't be declared here"}, context.temp_allocator), fmt.tprintf("To call the runtime's own, declare it in a block of its header: `extern \"%s\" checked {{ ... }}`. %s", runtime_header_of(name), WRAP)
 	}
 	return "", ""
 }
@@ -221,27 +239,27 @@ c_spelling_names :: proc(spelling: string) -> []string {
 	return out[:]
 }
 
-// Each C name a program's `extern` blocks give, refused where the C a program is compiled as has it already. The prelude's, a standard
-// library's and an SQL prelude's are the runtime's own, and left alone.
+// Each C name a package's `extern` blocks give, refused where the C a program is compiled as has it already. The same for every package:
+// the prelude and a standard library reach the runtime through a block of the runtime's own header, as a program can.
 refuse_taken_c_names :: proc(ast: ^File_AST) {
-	if c.in_prelude || c.pkg == nil || c.pkg.lib != nil || c.file == nil || c.file.internal || c.file.made do return
-	refuse :: proc(name: string, pos: Pos, end: int) {
-		if message, help := extern_c_name_refused(name); message != "" do report(c.file, pos, end, message, help)
+	if c.pkg == nil || c.file == nil do return
+	refuse :: proc(name, header: string, pos: Pos, end: int) {
+		if message, help := extern_c_name_refused(name, header); message != "" do report(c.file, pos, end, message, help)
 	}
 	declared := make(map[string]bool, context.temp_allocator)
 	for d in ast.fns {
 		if !d.is_extern || d.drops_only do continue
 		declared[d.name] = true
 		// A constant is a function nobody can name, `$const_NAME`, whose name in C is the constant's.
-		refuse(d.c_name != "" ? d.c_name : d.name, d.pos, d.end)
+		refuse(d.c_name != "" ? d.c_name : d.name, d.c_header, d.pos, d.end)
 		if d.c_sig == nil do continue
-		if d.c_sig.frees.text != "" do refuse(d.c_sig.frees.text, d.c_sig.frees.pos, d.c_sig.frees.end)
-		for x in d.c_sig.params do if x.frees.text != "" do refuse(x.frees.text, x.frees.pos, x.frees.end)
+		if d.c_sig.frees.text != "" do refuse(d.c_sig.frees.text, d.c_header, d.c_sig.frees.pos, d.c_sig.frees.end)
+		for x in d.c_sig.params do if x.frees.text != "" do refuse(x.frees.text, d.c_header, x.frees.pos, x.frees.end)
 	}
 	for d in ast.types {
-		if d.c_spelling != "" do for name in c_spelling_names(d.c_spelling) do refuse(name, d.pos, d.end)
-		if d.c_number != "" do for name in c_spelling_names(d.c_number) do refuse(name, d.pos, d.end)
-		if d.c_struct != nil do for name in c_spelling_names(d.c_struct.c_name) do refuse(name, d.pos, d.end)
-		if d.drops.text != "" && !(d.drops.text in declared) do refuse(d.drops.text, d.drops.pos, d.drops.end)
+		if d.c_spelling != "" do for name in c_spelling_names(d.c_spelling) do refuse(name, d.c_header, d.pos, d.end)
+		if d.c_number != "" do for name in c_spelling_names(d.c_number) do refuse(name, d.c_header, d.pos, d.end)
+		if d.c_struct != nil do for name in c_spelling_names(d.c_struct.c_name) do refuse(name, d.c_header, d.pos, d.end)
+		if d.drops.text != "" && !(d.drops.text in declared) do refuse(d.drops.text, d.c_header, d.drops.pos, d.drops.end)
 	}
 }
