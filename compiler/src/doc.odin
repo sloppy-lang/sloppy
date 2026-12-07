@@ -167,6 +167,7 @@ doc_sources :: proc() -> []^Doc_Source {
 	// What the prelude declares that only a library's import names, as `Map` and `fs`, is shown under that library. See `IMPORTED_NAMES`.
 	prelude := sources[0]
 	kept := make([dynamic]Doc_Item)
+	first := make(map[^Doc_Source]int, context.temp_allocator) // how many of a library's own types the prelude declares have gone at its start
 	for item in prelude.items {
 		library := prelude_library(item.owner != "" ? item.owner : item.name)
 		if item.owner == "" && slice.contains(PRIVATE_NAMES, item.name) do continue
@@ -176,6 +177,12 @@ doc_sources :: proc() -> []^Doc_Source {
 		}
 		item := item
 		item.source, item.file = source_named[library], prelude.file
+		// `json.Value` and `json.Numeral` come first, where `lib/json.slop` had them.
+		if item.owner == "" && slice.contains(QUALIFIED_NAMES, item.name) {
+			inject_at(&item.source.items, first[item.source], item)
+			first[item.source] += 1
+			continue
+		}
 		append(&item.source.items, item)
 	}
 	prelude.items = kept
@@ -313,7 +320,7 @@ imported_from_package :: proc(name: string) -> string {
 			if named do break
 		}
 	}
-	if !named || pkg == "sql" || prelude_library(name) == pkg do return ""
+	if !named || pkg == "sql" || prelude_library(name) == pkg && !slice.contains(QUALIFIED_NAMES, name) do return ""
 	if lib := find_library(pkg); lib != nil && lib.shown_as != "" do return lib.shown_as
 	return pkg
 }

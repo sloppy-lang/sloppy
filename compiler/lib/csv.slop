@@ -395,7 +395,7 @@ fn given<F>(row: List<string>, place: int, hasDefault: bool): string? {
 
 fn cell<F: Marshal>(text: string?, name: string, d: $Decoding): F? {
   d.steps.push($Step.Key(name))
-  let value = if let given = text { $unmarshal<F>($Wire.Text(given), d) } else { $notThere<F>(d) }
+  let value = $unmarshal<F>(if let given = text { $Wire.Text(given) } else { $absent() }, d)
   d.leave()
   return value
 }

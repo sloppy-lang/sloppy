@@ -19,17 +19,6 @@ pub fn $read(text: string, maxDepth: int = MAX_DEPTH): Result<$Wire, Problems> {
   return Ok(wire)
 }
 
-// A document as it is, for one whose shape isn't known before reading, like EXPLAIN output, a webhook or an OpenAPI file. `parse` reads one, a `match` or the methods
-// below walk it, and `write` writes it. An object keeps its keys in written order, each once. It's `Marshal` as plain JSON, so a record can type what it's sure of and
-// hold the rest as one: `type Envelope: Marshal = { op: int, d: json.Value }`, then `envelope.d.decode<Hello>()` once `op` shows what it is.
-pub type Value: Marshal<$Wire> =
-  | Null
-  | Flag(bool)
-  | Number(Numeral) // as written, so a big integer or a long decimal isn't squeezed through a float
-  | Text(string)
-  | Items(List<Value>)
-  | Fields(Map<string, Value>)
-
 // A number, as `json.Value.number(3)`, `json.Value.number(0.5)` or `json.Value.number(price)` for a `Decimal` with all its places. Panics for a NaN or an
 // infinity, as `encode` does. Which it is is known where it's called, so a program that only gives it whole numbers has none of the others' formatting.
 // A value that can be more than one of them, as an `int | float`, is taken too.
@@ -74,29 +63,14 @@ pub fn parse(text: string, maxDepth: int = 128, maxBytes: int = 16777216): Resul
     if why.deep { return Err(TooLarge { line, column, limit: "maxDepth", max: maxDepth }) }
     return Err(Invalid { line, column, why: why.message })
   }
-  return Ok(valueOf(wire))
-}
-
-fn valueOf(wire: $Wire): Value {
-  return match wire {
-    $Wire.Null => Value.Null
-    $Wire.Flag(b) => .Flag(b)
-    $Wire.Number(n) => if let numeral = Numeral(n.text) { .Number(numeral) } else { .Text(n.text) } // never text, from the readers here
-    $Wire.Text(s) => .Text(s)
-    $Wire.Items(items) => .Items(items.map(valueOf))
-    $Wire.Fields(fields) => {
-      let out = MutMap.empty<string, Value>()
-      for (key, value) in fields.entries() { out.put(key, valueOf(value)) }
-      .Fields(out.freeze())
-    }
-  }
+  return Ok(wire)
 }
 
 // Compact JSON, as `encode` writes, or with `indent:` spaces for each level, for a file people read and diff: each item and key on a line of its own, `": "`
 // after a key, and an empty list or object as `[]` or `{}`, as JavaScript's `JSON.stringify(value, null, 2)` writes it. Panics for a YAML infinity or NaN.
 pub fn write(value: Value, indent: int = 0): string {
   let out = sl_json_new()
-  if indent > 0 { written(value, out, " ".repeat(indent), "\n") } else { value.$writeJson(out) }
+  if indent > 0 { written(value, out, " ".repeat(indent), "\n") } else { written(value, out, "", "") }
   return sl_json_take(out)
 }
 
@@ -110,62 +84,7 @@ pub fn Value.object(entries: List<(string, Value)>): Value {
 
 // Any `Marshal` value as the `Value` that `encode` would write, without writing it out and parsing it back: `json.Value.of(order)`, then add to it or
 // put it in a document. Keys are spelled as the program spells them, as `encode` does.
-pub fn Value.of<T: Marshal>(value: T): Value { return valueOf($marshal(value)) }
-
-// Written straight from the value, with no tree in between, by `encode`, `write` and a record that holds one. A `Value`'s keys are data, so a
-// `Format` writes them as they are.
-fn Value.$writeJson(self, out: $JsonOut) { written(self, out, "", "") }
-fn Value.$writeJsonSpelled(self, out: $JsonOut) { written(self, out, "", "") }
-
-// Read straight from the text, with no tree in between, by `parse`, `decode` and a record that holds one. What it isn't sure of gives up, and the
-// long way reads it or says what's wrong: a key with an escape in it, or a key that's there twice.
-fn Value.$readJson(r: $JsonIn): Value? { return read(r) }
-fn Value.$readJsonSpelled(r: $JsonIn): Value? { return read(r) }
-
-extern "sloppy.h" checked {
-  fn sl_json_in_peek(r: $JsonIn): int
-}
-
-fn read(r: $JsonIn): Value? {
-  let next = sl_json_in_peek(r)
-  if next == 0x22 {
-    let text = sl_json_in_text(r) else { return None }
-    return .Text(text)
-  }
-  if next == 0x7B {
-    if !sl_json_in_object(r) { return None }
-    let fields = MutMap.empty<string, Value>()
-    while true {
-      let more = sl_json_in_key(r)
-      if more == 0 { return .Fields(fields.freeze()) }
-      let key = if more > 0 { sl_json_in_last_key(r) } else { return None }
-      if fields.has(key) { return None }
-      let value = read(r) else { return None }
-      fields.put(key, value)
-    }
-    return None
-  }
-  if next == 0x5B {
-    if !sl_json_in_array(r) { return None }
-    let items = MutList.empty<Value>()
-    while true {
-      let more = sl_json_in_item(r)
-      if more == 0 { return .Items(items.freeze()) }
-      if more < 0 { return None }
-      let item = read(r) else { return None }
-      items.push(item)
-    }
-    return None
-  }
-  if next == 0x74 || next == 0x66 {
-    let flag = sl_json_in_bool(r)
-    return if sl_json_in_failed(r) { None } else { .Flag(flag) }
-  }
-  if next == 0x6E { return if sl_json_in_null(r) { .Null } else { None } }
-  let number = sl_json_in_number_or_text(r) else { return None }
-  let numeral = Numeral(number).ok() else { return None }
-  return .Number(numeral)
-}
+pub fn Value.of<T: Marshal>(value: T): Value { return $marshal(value) }
 
 // `step` is one level's indent, empty for compact JSON, and `at` is a newline and the indent so far.
 fn written(value: Value, out: $JsonOut, step: string, at: string) {
@@ -214,26 +133,11 @@ fn written(value: Value, out: $JsonOut, step: string, at: string) {
   }
 }
 
-fn wireOf(value: Value): $Wire {
-  return match value {
-    .Null => $Wire.Null
-    .Flag(b) => $Wire.Flag(b)
-    .Number(n) => $Wire.Number(n)
-    .Text(s) => $Wire.Text(s)
-    .Items(items) => $Wire.Items(items.map(wireOf))
-    .Fields(fields) => {
-      let out = MutMap.empty<string, $Wire>()
-      for (key, item) in fields.entries() { out.put(key, wireOf(item)) }
-      $Wire.Fields(out.freeze())
-    }
-  }
-}
-
-pub fn Value.marshal(self): $Wire { return wireOf(self) } // the document itself
-pub fn Value.unmarshal(raw: $Wire): Result<Value, Error> { return Ok(valueOf(raw)) } // the document as read
+pub fn Value.marshal(self): $Wire { return self } // the document itself
+pub fn Value.unmarshal(raw: $Wire): Result<Value, Error> { return Ok(raw) } // the document as read
 
 // This as a `T`, with the same problems `decode` would find, their pointers starting from here.
-pub fn Value.decode<T: Marshal>(self, pathForm: PathForm = PathForm.Accessor): Result<T, Problems> { return $from<T>(wireOf(self), pathForm: pathForm) }
+pub fn Value.decode<T: Marshal>(self, pathForm: PathForm = PathForm.Accessor): Result<T, Problems> { return $from<T>(self, pathForm: pathForm) }
 
 pub fn Value.get(self, key: string): Value? { // an object's value for `key`, or `None` if it's missing or this isn't an object
   return if let .Fields(fields) = self { fields.get(key) } else { None }
@@ -274,8 +178,10 @@ pub fn $decodingFor(format: Format?, pointers: bool, fromText: bool = false): $D
   return $decoding(pointers: pointers, casing: format?.casing.$number() ?? 0, tag: format?.unionTag ?? "type", fromText: fromText)
 }
 
-pub fn $from<T: Marshal>(wire: $Wire, pathForm: PathForm = PathForm.Accessor, format: Format? = None): Result<T, Problems> {
+// `wild` is for a tree read from TOML, where `inf` and `nan` are numbers: see the prelude's `$tamed`.
+pub fn $from<T: Marshal>(wire: $Wire, pathForm: PathForm = PathForm.Accessor, format: Format? = None, wild: bool = false): Result<T, Problems> {
   let d = $decodingFor(format, pointers: pathForm is .Pointer)
+  d.wild = wild
   if let value = $unmarshal<T>(wire, d) { return Ok(value) }
   let problems = MutList.empty<Problem>()
   for p in d.problems { problems.push(Problem { fields: p.fields, code: p.code, message: p.message }) }
@@ -300,10 +206,10 @@ pub type Format: Marshal = {
 
 // A `Decimal` encoded as a JSON number, where the rest of an API encodes them as text: a view's method that returns one changes one field, as
 // `type OrderOut = view Order { id, total = totalNumber }` with `fn Order.totalNumber(self): json.Number { return json.Number(self.total) }`.
-pub type Number(Decimal): Marshal<$Wire>
-pub fn Number.marshal(self): $Wire { return $numbered("${self.value}") } // `12.50`, with all its places
-pub fn Number.unmarshal(raw: $Wire): Result<Number, Error> { // a number or text, as a `Decimal` is decoded
-  let text = match raw {
+pub type Number(Decimal): Marshal<$Any>
+pub fn Number.marshal(self): $Any { return $Any($numbered("${self.value}")) } // `12.50`, with all its places
+pub fn Number.unmarshal(raw: $Any): Result<Number, Error> { // a number or text, as a `Decimal` is decoded
+  let text = match raw.tree {
     $Wire.Number(n) => n.text
     $Wire.Text(n) => n
     _ => return Err(Error("this has to be a decimal number"))

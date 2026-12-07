@@ -1776,6 +1776,7 @@ IMPORTED_NAMES :: [][2]string {
 	{"Limit", "shape"},
 	{"Literal", "shape"},
 	{"Constant", "shape"},
+	{"Value", "json"},
 	{"Numeral", "json"},
 	{"isNumeral", "json"},
 }
@@ -1786,7 +1787,7 @@ PRIVATE_NAMES :: []string{"isNumeral"}
 
 // What's `json`'s own in everything but where it's declared: the prelude's tree is what a `json.Value` is, so the prelude declares it, and a
 // message, a description and a document call it `json`'s, as they would if `lib/json.slop` declared it.
-QUALIFIED_NAMES :: []string{"Numeral"}
+QUALIFIED_NAMES :: []string{"Value", "Numeral"}
 
 // The library a prelude type is called as part of, as `json.Value`, or "" for one called by its name alone, as `Map` is.
 prelude_qualifier :: proc(info: ^Named_Info) -> string {

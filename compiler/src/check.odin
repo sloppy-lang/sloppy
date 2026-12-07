@@ -1306,6 +1306,8 @@ lookup_owner :: proc(d: ^Fn_Decl) -> ^Named_Info {
 		}
 		return info
 	}
+	// `json.Value` is the prelude's, as the tree is, and `lib/json.slop` has its methods.
+	if info, ok := c.prelude.types[d.owner]; ok && !c.in_prelude && c.pkg != nil && c.pkg.lib != nil && prelude_qualifier(info) == c.pkg.lib.name do return info
 	if info, ok := c.prelude.types[d.owner]; ok && !c.in_prelude {
 		error(d.pos, d.end, fmt.tprintf("can't add methods to `%s` here, because it belongs to %s", d.owner, needs_import(info) ? fmt.tprintf("`%s`", prelude_library(info.name)) : "the prelude"))
 		return nil
@@ -11745,7 +11747,8 @@ resolve_ctor :: proc(v: Pat_Ctor, subject: ^Type, pos: Pos) -> (shape: Ctor_Shap
 	// `time.Weekday.Monday` or `ui.Point { x, y }`, which have to be that package's.
 	if len(parts) >= 2 {
 		if pkg, is_package := ctor_package(v, pos); is_package && subject.kind != .Set {
-			if (subject.kind != .Named && subject.kind != .Variant) || subject.info.pkg != pkg do return {}, false
+			// `json.Value.Text(s)`: a prelude type that a library's import names is that package's too.
+			if (subject.kind != .Named && subject.kind != .Variant) || subject.info.pkg != pkg && (pkg.types[subject.info.name] or_else nil) != subject.info do return {}, false
 			parts = parts[1:]
 		}
 	}
@@ -13774,7 +13777,7 @@ wire_problem :: proc(t: ^Type, ways: Wire_Ways, seen: ^map[^Named_Info]bool, ins
 		return wire_leaf(t, "is one variant of a union, which can't be encoded on its own", fmt.tprintf("is `%s`, one variant of a union, which can't be encoded on its own", type_name(t)), "Use its union's type instead.")
 	case .Named:
 		info := t.info
-		if info.is_prelude && info.name == "$Wire" do return {} // already on the wire, which is what a log record's fields are
+		if info.is_prelude && (info.name == "Value" || info.name == "$Any") do return {} // already the tree, which is what a log record's fields are
 		if info == redacted_info do return wire_problem(t.args[0], ways, seen, inside)
 		// A change to a field is that field's value, or absent.
 		if info.is_prelude && (info.name == "FieldChange" || info.name == "NestedChange") do return wire_problem(t.args[0], ways, seen, inside)
@@ -14018,7 +14021,7 @@ wire_kinds :: proc(t: ^Type, seen: ^map[^Named_Info]bool) -> bit_set[Wire_Kind] 
 		case info.is_prelude && info.name == "NestedChange": return wire_kinds(t.args[0], seen) + {.Absent, .Null}
 		case info == list_info || info.is_tuple || info.is_prelude && info.name == "Set": return {.Items}
 		case info.is_prelude && info.name == "Map": return {.Fields}
-		case info.is_prelude && info.name == "$Wire": return ALL
+		case info.is_prelude && (info.name == "Value" || info.name == "$Any"): return ALL
 		case info in seen: return ALL
 		}
 		seen[info] = true

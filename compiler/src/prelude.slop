@@ -1431,6 +1431,17 @@ interface Marshal<R = void> {} // what `json` can read and write; a type whose p
 interface Ord {} // `<`, `>`, `<=`, `>=` and being a `sortedBy` key: numbers, strings, `Char`, tuples of those, and types with `compare(self, other): int`
 interface Arithmetic {} // `+`, `-`, `*`, `/`, `%`, `-x`, an order, and `0` as a `T`: the numbers, and a type of one value that says `: Arithmetic`, as in `type Quantity(int): Arithmetic`
 
+// A document as it is, for one whose shape isn't known before reading, like EXPLAIN output, a webhook or an OpenAPI file. `parse` reads one, a `match` or the methods
+// below walk it, and `write` writes it. An object keeps its keys in written order, each once. It's `Marshal` as plain JSON, so a record can type what it's sure of and
+// hold the rest as one: `type Envelope: Marshal = { op: int, d: json.Value }`, then `envelope.d.decode<Hello>()` once `op` shows what it is.
+type Value: Marshal =
+  | Null
+  | Flag(bool)
+  | Number(Numeral) // as written, so a big integer or a long decimal isn't squeezed through a float
+  | Text(string)
+  | Items(List<Value>)
+  | Fields(Map<string, Value>)
+
 // A number as JSON writes it, kept as its text, as `-12.50` or `1e400`, or as YAML's `.inf`, `-.inf` and `.nan`, which `import std/yaml` reads into a `Value` and
 // JSON has none of, so `write` and `encode` panic for one. `json.Numeral("12.50")` is checked at compile time, and one that isn't written out is a
 // `Result`: `try json.Numeral(text)`. `Value.number(n)` creates a number `Value` from an `int`, a `float` or a `Decimal`.
@@ -1458,13 +1469,23 @@ fn $readJsonNumeral(r: $JsonIn): Numeral? {
   return if isNumeral(text) { Some($numeral(text)) } else { None }
 }
 
-type $Wire =
-  | Null
-  | Flag(bool)
-  | Number(Numeral) // as written, so a big integer never passes through a float
-  | Text(string)
-  | Items(List<$Wire>)
-  | Fields(Map<string, $Wire>)
+// The tree by the name every format's code has for it: what a type's `$marshal` makes and its `$unmarshal` reads is a `json.Value`, so
+// nothing is converted between what a program holds and what's written or read. The prelude declares it, as marshalling is the prelude's,
+// and `lib/json.slop` has its methods.
+alias $Wire = Value
+
+// Any tree, as what a standard library's type is sent as: `json.Number` and `toml.Value` say `Marshal<$Any>`, and are described as any
+// JSON at all, where a type that says `Marshal<json.Value>` is described as holding one. It's the tree in memory.
+type $Any(tree: $Wire)
+fn $marshal$Any(value: $Any): $Wire { return value.tree }
+fn $unmarshal$Any(wire: $Wire, d: $Decoding): $Any? {
+  if $isAbsent(wire) {
+    d.wrong(wire, "any value")
+    return None
+  }
+  return Some($Any(wire))
+}
+fn $writeJson$Any(value: $Any, out: $JsonOut) { $writeJsonWire(value.tree, out) }
 
 type $Problem = { fields: List<string>, code: string, message: string }
 
@@ -1475,8 +1496,8 @@ type $Step =
   | Tag // what says which variant a union is
 
 // Where decoding has got to (only made into text if something's wrong there) and the problems so far. `casing` and `tag` are how a `json.Format` spells what's on the wire.
-// `absent` is set while what's read is a field that wasn't there, which is read from a `Null`: see `$notThere`.
-mutable type $Decoding = { steps: MutList<$Step>, problems: MutList<$Problem>, fromText: bool, pointers: bool, casing: int = 0, tag: string = "type", var absent: bool = false }
+// `wild` is for a tree whose numbers can be TOML's `inf` and `nan`: see `$tamed`.
+mutable type $Decoding = { steps: MutList<$Step>, problems: MutList<$Problem>, fromText: bool, pointers: bool, casing: int = 0, tag: string = "type", var wild: bool = false }
 
 fn $decoding(pointers: bool = false, casing: int = 0, tag: string = "type", fromText: bool = false): $Decoding { return $Decoding { steps: MutList.empty(), problems: MutList.empty(), fromText, pointers, casing, tag } }
 
@@ -1661,7 +1682,7 @@ fn $Decoding.problemAt(self, names: List<string>, code: string, message: string)
   self.problems.push($Problem { fields: fields.freeze(), code, message })
 }
 
-fn $Wire.describe(self): string {
+fn Value.$describe(self): string {
   return match self {
     $Wire.Null => "null"
     $Wire.Flag(_) => "true or false"
@@ -1672,28 +1693,21 @@ fn $Wire.describe(self): string {
   }
 }
 
+// What a lookup gives for a field that wasn't there: a `Null` that isn't the `Null`, at an address of its own, which is all that tells them
+// apart. The tree has no variant for it, as a `json.Value` has none, and nothing a program can ask tells it from `null`. Only what reads a
+// tree asks, with `$isAbsent`: an optional field takes either, anything else says `missing` for this one, and it never reaches a program, as
+// `$unmarshalValue` refuses it.
+fn $absent(): $Wire
+fn $isAbsent(wire: $Wire): bool
+
 fn $Decoding.wrong(self, wire: $Wire, want: string) {
-  if self.absent {
+  if $isAbsent(wire) {
     self.problem("missing", "this has to be there, as ${want}")
   } else {
-    self.problem("wrong_type", "this has to be ${want}, and it's ${wire.describe()}")
+    self.problem("wrong_type", "this has to be ${want}, and it's ${wire.$describe()}")
   }
 }
 
-// A `T` from a field that wasn't there, which is `None` for an optional one and a `missing` problem for any other. The tree has no value for
-// what isn't there, so a `Null` is read with `absent` set, and whatever takes a `null` asks which it is.
-fn $notThere<T: Marshal>(d: $Decoding): T? {
-  d.absent = true
-  let value = $unmarshal<T>($Wire.Null, d)
-  d.absent = false
-  return value
-}
-
-// A `T` from `fields`' value for `key`, or from its not being there.
-fn $lookup<T: Marshal>(fields: Map<string, $Wire>, key: string, d: $Decoding): T? {
-  if let wire = fields.get(key) { return $unmarshal<T>(wire, d) }
-  return $notThere<T>(d)
-}
 
 fn $Decoding.fields(self, wire: $Wire): Map<string, $Wire>? {
   match wire {
@@ -1718,7 +1732,7 @@ fn $Decoding.unknownTag(self, names: string) {
 
 fn $tagOf(fields: Map<string, $Wire>, d: $Decoding): string? {
   d.steps.push($Step.Key(d.tag))
-  let tag = $lookup<string>(fields, d.tag, d)
+  let tag = $unmarshal<string>(fields.get(d.tag) ?? $absent(), d)
   d.leave()
   return tag
 }
@@ -1732,7 +1746,7 @@ fn $object(entries: List<(string, $Wire)>): $Wire {
 fn $field<T: Marshal>(fields: Map<string, $Wire>, name: string, d: $Decoding): T? {
   let key = d.key(name)
   d.steps.push($Step.Key(key))
-  let value = $lookup<T>(fields, key, d)
+  let value = $unmarshal<T>(fields.get(key) ?? $absent(), d)
   d.leave()
   return value
 }
@@ -1966,6 +1980,7 @@ extern "sloppy.h" checked {
   fn sl_json_in_text(r: $JsonIn): string?
   fn sl_json_in_number_or_text(r: $JsonIn): string?
   fn sl_json_in_last_key(r: $JsonIn): string
+  fn sl_json_in_peek(r: $JsonIn): int
 }
 
 fn $jsonInObject(r: $JsonIn): bool { return sl_json_in_object(r) }
@@ -2038,7 +2053,7 @@ fn $readJsonFields<T>(r: $JsonIn, mark: int): T? {
 }
 
 fn $none<T>(): T? { return None }
-fn $jsonAbsent<T: Marshal>(): T? { return $notThere<T>($decoding()) } // what a missing field becomes: `None` unless it's optional
+fn $jsonAbsent<T: Marshal>(): T? { return $unmarshal<T>($absent(), $decoding()) } // what a missing field becomes: `None` unless it's optional
 
 fn $decodeJson<T: Marshal>(text: string, maxDepth: int = 128): T? {
   let r = sl_json_in_new(text, maxDepth)
@@ -2259,7 +2274,7 @@ fn $writeJsonWire(wire: $Wire, out: $JsonOut) {
   }
 }
 
-fn $writeJson$Wire(value: $Wire, out: $JsonOut) { $writeJsonWire(value, out) }
+fn $writeJsonValue(value: $Wire, out: $JsonOut) { $writeJsonWire(value, out) }
 fn $writeJson_int(value: int, out: $JsonOut) { sl_json_int(out, value) }
 fn $writeJson_i8(value: i8, out: $JsonOut) { sl_json_int(out, int(value)) }
 fn $writeJson_i16(value: i16, out: $JsonOut) { sl_json_int(out, int(value)) }
@@ -2304,14 +2319,71 @@ fn $writeJsonList<U: Marshal>(value: List<U>, out: $JsonOut) {
   sl_json_raw(out, "]")
 }
 
-// Already a wire value, as a log record's parts and a `json.Value` are. Reading one takes anything present, as with any field that isn't a `T?`.
-fn $marshal$Wire(value: $Wire): $Wire { return value }
-fn $unmarshal$Wire(wire: $Wire, d: $Decoding): $Wire? {
-  if d.absent {
+// Already the tree, as a log record's parts and a `json.Value` are. Reading one takes anything present, as with any field that isn't a `T?`.
+fn $marshalValue(value: $Wire): $Wire { return value }
+fn $unmarshalValue(wire: $Wire, d: $Decoding): $Wire? {
+  if $isAbsent(wire) {
     d.wrong(wire, "any value")
     return None
   }
-  return Some(wire)
+  return Some(if d.wild { $tamed(wire) } else { wire })
+}
+
+// A tree read from TOML, whose `inf` and `nan` are numbers in it for a `float` to refuse by name, as a program holds it: text there, as a
+// `Numeral` is only what JSON or YAML writes.
+fn $tamed(wire: $Wire): $Wire {
+  return match wire {
+    $Wire.Number(n) => if isNumeral(n.text) { wire } else { $Wire.Text(n.text) }
+    $Wire.Items(items) => $Wire.Items(items.map($tamed))
+    $Wire.Fields(fields) => {
+      let out = MutMap.empty<string, $Wire>()
+      for (key, value) in fields.entries() { out.put(key, $tamed(value)) }
+      $Wire.Fields(out.freeze())
+    }
+    _ => wire
+  }
+}
+
+// Read straight from the text, with no second tree in between, by `json.parse`, `json.decode` and a record that holds one. What it isn't sure of
+// gives up, and the long way reads it or says what's wrong: a key with an escape in it, or a key that's there twice.
+fn $readJsonValue(r: $JsonIn): Value? {
+  let next = sl_json_in_peek(r)
+  if next == 0x22 {
+    let text = sl_json_in_text(r) else { return None }
+    return .Text(text)
+  }
+  if next == 0x7B {
+    if !sl_json_in_object(r) { return None }
+    let fields = MutMap.empty<string, Value>()
+    while true {
+      let more = sl_json_in_key(r)
+      if more == 0 { return .Fields(fields.freeze()) }
+      let key = if more > 0 { sl_json_in_last_key(r) } else { return None }
+      if fields.has(key) { return None }
+      let value = $readJsonValue(r) else { return None }
+      fields.put(key, value)
+    }
+    return None
+  }
+  if next == 0x5B {
+    if !sl_json_in_array(r) { return None }
+    let items = MutList.empty<Value>()
+    while true {
+      let more = sl_json_in_item(r)
+      if more == 0 { return .Items(items.freeze()) }
+      if more < 0 { return None }
+      let item = $readJsonValue(r) else { return None }
+      items.push(item)
+    }
+    return None
+  }
+  if next == 0x74 || next == 0x66 {
+    let flag = sl_json_in_bool(r)
+    return if sl_json_in_failed(r) { None } else { .Flag(flag) }
+  }
+  if next == 0x6E { return if sl_json_in_null(r) { .Null } else { None } }
+  let number = sl_json_in_number_or_text(r) else { return None }
+  return if isNumeral(number) { .Number($numeral(number)) } else { None }
 }
 
 // What a new type is made of, which is the same in memory. A new type of a list has no other way back to the list.
@@ -3156,12 +3228,12 @@ fn $wireKind(wire: $Wire): int {
 }
 
 fn $unionKind(wire: $Wire, d: $Decoding, takes: int): int {
-  let kind = if d.absent { 0 } else { $wireKind(wire) }
+  let kind = if $isAbsent(wire) { 0 } else { $wireKind(wire) }
   if takes >> kind & 1 == 1 { return kind }
   let spelled = $wireKind(d.spelled(wire))
   if takes >> spelled & 1 == 1 { return spelled }
   let names = [$Wire.Null, $Wire.Flag(false), $numbered("0"), $Wire.Text(""), $Wire.Items([]), $Wire.Fields(Map.empty())].filter(w => takes >> $wireKind(w) & 1 == 1)
-  d.wrong(wire, names.map(w => w.describe()).join(" or "))
+  d.wrong(wire, names.map(w => w.$describe()).join(" or "))
   return -1
 }
 
@@ -3602,7 +3674,7 @@ fn $marshalFieldChange<U: Marshal>(value: FieldChange<U>): $Wire {
 
 // `null` clears a field that can be missing; for one that can't, it's reported, since a change can't empty a required field.
 fn $unmarshalFieldChange<U: Marshal>(wire: $Wire, d: $Decoding): Option<FieldChange<U>> {
-  if wire is .Null && !d.absent && !$canBeNone<U>() {
+  if wire is .Null && !$isAbsent(wire) && !$canBeNone<U>() {
     d.problem("required", "this can't be cleared, as it has to be there")
     return None
   }
@@ -3675,7 +3747,7 @@ fn $marshalNestedChange<U: Marshal>(value: NestedChange<U>): $Wire {
 }
 
 fn $unmarshalNestedChange<U: Marshal>(wire: $Wire, d: $Decoding): Option<NestedChange<U>> {
-  if wire is .Null && !d.absent { return Some(NestedChange.Clear) }
+  if wire is .Null && !$isAbsent(wire) { return Some(NestedChange.Clear) }
   let inner = $unmarshal<U>(wire, d) else { return None }
   return Some(NestedChange.Merge(inner))
 }

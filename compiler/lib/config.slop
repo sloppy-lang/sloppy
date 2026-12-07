@@ -80,7 +80,7 @@ fn misfits<T: Marshal>(files: List<string>, shape: Shape, types: Types, problems
   for file in files { wire = read(file, wire, shape, types, at, found) }
   if found.length == 0 {
     refuseUnknown(wire, shape, "", types, at, found)
-    if let Err(wrong) = json.$from<T>(wire, pathForm: .Pointer) {
+    if let Err(wrong) = json.$from<T>(wire, pathForm: .Pointer, wild: true) {
       for p in wrong.problems {
         if p.code != "missing" { found.push(said(p.fields.first() ?? "", p.message, at)) }
       }
@@ -111,7 +111,7 @@ pub fn loadFrom<T: Marshal>(path: string, env: string? = None, profiles: List<st
   if problems.length > 0 { return Err(all(problems)) }
   if let prefix = env { wire = fromEnvironment(wire, shape, prefix, environment, types, at, problems) }
   refuseUnknown(wire, shape, "", types, at, problems)
-  match json.$from<T>(wire, pathForm: .Pointer) {
+  match json.$from<T>(wire, pathForm: .Pointer, wild: true) {
     Ok(value) => { if problems.length == 0 { return Ok(value) } }
     Err(found) => {
       for p in found.problems { problems.push(said(p.fields.first() ?? "", p.message, at)) }

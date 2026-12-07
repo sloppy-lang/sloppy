@@ -972,7 +972,7 @@ fn Reader.one(self, documents: List<Node>): Result<Node, Invalid | TooLarge> {
 
 fn Reader.valueOf(self, node: Node): Result<Value, Invalid | TooLarge> {
   let wire = self.wireOf(node, Shape.Any, shape.types()) else failure { return Err(self.problem(failure)) }
-  return Ok(Value.unmarshal(wire) ?? Value.Null)
+  return Ok(wire)
 }
 
 // The node a JSON pointer leads to, or the last one on the way that's there, which is where to say a missing field is.

@@ -165,7 +165,8 @@ fn describe<T, F>(types: Types): Shape {
         Uuid => scalarUuid
         Duration => scalarString
         Html => scalarString
-        $Wire => Shape.Any // what a `json.Value` is sent as
+        $Any => Shape.Any // what `json.Number` and `toml.Value` are sent as
+        $Wire => named<T, F>(types) // a `json.Value`, which is named, and is any JSON at all
         Option => Shape.Optional(argument<T, F>(types))
         List => Shape.List(argument<T, F>(types))
         Set => Shape.Set(argument<T, F>(types))
@@ -203,7 +204,9 @@ fn arguments<T, F>(types: Types): List<Shape> {
 fn named<T, F>(types: Types): Shape {
   let name = nameOf<T>()
   if types.begin(name) {
-    let shape = if typeArgsOf<T, Marshal>().length > 0 {
+    let shape = if $isType<T, json.Value>() {
+      Shape.Any
+    } else if typeArgsOf<T, Marshal>().length > 0 {
       var own = Shape.Nothing
       inline for w in typeArgsOf<T, Marshal>() { own = describe<w.Type, F>(types) }
       own
@@ -261,7 +264,7 @@ fn addField(out: MutList<Field>, name: string, doc: string, shape: Shape, hasDef
 // A value as it's sent, as JSON, or `None` for one that can't be.
 fn sentAs<V>(value: V): json.Value? {
   return match type V {
-    Marshal => json.Value.unmarshal($marshal(value)).ok()
+    Marshal => Some($marshal(value))
     _ => None
   }
 }

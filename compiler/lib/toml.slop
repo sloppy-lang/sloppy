@@ -43,7 +43,7 @@ fn sourced(source: string, problem: Invalid | TooLarge): string { // as `config`
 // its keys in written order.
 //
 // It's `Marshal`, so a record can hold what it doesn't know as one, as `plugins: Map<string, toml.Value>`. Decoded that way, a date is `Text`.
-pub type Value: Marshal<$Wire> =
+pub type Value: Marshal<$Any> =
   | Text(string)
   | Int(int)
   | Float(float)
@@ -80,11 +80,13 @@ pub fn Value.asDecimal(self): Decimal? {
 }
 
 // This as a `T`, with the same problems `json.decode` would find.
-pub fn Value.decode<T: Marshal>(self, pathForm: PathForm = PathForm.Accessor): Result<T, Problems> { return json.$from<T>(wireOfValue(self, reading: true), pathForm: pathForm) }
+pub fn Value.decode<T: Marshal>(self, pathForm: PathForm = PathForm.Accessor): Result<T, Problems> { return json.$from<T>(wireOfValue(self, reading: true), pathForm: pathForm, wild: true) }
 
-pub fn Value.marshal(self): $Wire { return wireOfValue(self) } // dates as text, and `inf` and `nan` as text too
+pub fn Value.marshal(self): $Any { return $Any(wireOfValue(self)) } // dates as text, and `inf` and `nan` as text too
 
-pub fn Value.unmarshal(raw: $Wire): Result<Value, Error> { // a number is an `Int` if it's whole and fits, and a `Float` otherwise
+pub fn Value.unmarshal(raw: $Any): Result<Value, Error> { return fromWire(raw.tree) }
+
+fn fromWire(raw: $Wire): Result<Value, Error> { // a number is an `Int` if it's whole and fits, and a `Float` otherwise
   return match raw {
     $Wire.Null => Err(Error("TOML has no null"))
     $Wire.Flag(b) => Ok(.Flag(b))
@@ -100,12 +102,12 @@ pub fn Value.unmarshal(raw: $Wire): Result<Value, Error> { // a number is an `In
     $Wire.Text(s) => Ok(.Text(s))
     $Wire.Items(items) => {
       let out = MutList.empty<Value>()
-      for item in items { out.push(try Value.unmarshal(item)) }
+      for item in items { out.push(try fromWire(item)) }
       Ok(.Items(out.freeze()))
     }
     $Wire.Fields(fields) => {
       let out = MutMap.empty<string, Value>()
-      for (key, item) in fields.entries() { out.put(key, try Value.unmarshal(item)) }
+      for (key, item) in fields.entries() { out.put(key, try fromWire(item)) }
       Ok(.Fields(out.freeze()))
     }
   }
@@ -833,9 +835,9 @@ pub fn decode<T: Marshal>(text: string, pathForm: PathForm = PathForm.Accessor, 
   let (r, node) = try read(text, maxDepth, maxBytes)
   let wire = wireOf(node)
   let format = json.format(casing: casing)
-  let value = json.$from<T>(wire, pathForm: pathForm, format: format) else found {
+  let value = json.$from<T>(wire, pathForm: pathForm, format: format, wild: true) else found {
     // The same problems again by pointer, which is what leads back to a node.
-    let pointed = if let Err(again) = json.$from<T>(wire, pathForm: .Pointer, format: format) { again.problems } else { [] }
+    let pointed = if let Err(again) = json.$from<T>(wire, pathForm: .Pointer, format: format, wild: true) { again.problems } else { [] }
     let out = MutList.empty<Problem>()
     for i, p in found.problems {
       let (line, column) = r.place(under(node, pointed.get(i)?.fields.first() ?? "").at())

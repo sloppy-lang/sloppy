@@ -241,6 +241,7 @@ Gen :: struct {
 	written_at:  ^Pos, // what's being generated was made from this, as it has no file of its own
 	locals_declared: bool, // what a `TaskLocal` uses when there are no tasks
 	shown_declared:  bool, // what `__shownDepth` uses when there are no tasks
+	absent_declared: bool, // the tree's `Null` that stands for a field that wasn't there
 	on_cycle:  map[string]bool, // see "Cycles"
 	reachable: map[string]map[string]^Type,
 	traces:    strings.Builder, // what the cycle collector needs, written out only if something could close a cycle
@@ -10072,6 +10073,15 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 			strings.write_string(&g.protos, "static int64_t sl_shown_depth;\n")
 		}
 		return "  sl_shown_depth += a0;\n  return sl_shown_depth;\n", true
+	case ".$absent", ".$isAbsent":
+		// A `Null` of the tree at an address of its own, which `$isAbsent` tells from the `Null` by. `Null` is `Value`'s first variant.
+		if !g.absent_declared {
+			g.absent_declared = true
+			tree := f.name == "$absent" ? ret_ct : ctype(inst.params[0])
+			sbprintf(&g.protos, "static %s sl_absent = {{%s, .tag = 0}};\n", strings.trim_suffix(tree.name, " *"), IMMORTAL_HEADER)
+		}
+		if f.name == "$absent" do return "  return &sl_absent;\n", true
+		return "  bool absent = a0 == &sl_absent;\n  sl_release(a0);\n  return absent;\n", true
 	case ".$same":
 		return "  bool same = a0 == a1;\n  sl_release(a0);\n  sl_release(a1);\n  return same;\n", true
 	case ".$marshal":

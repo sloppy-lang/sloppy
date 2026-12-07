@@ -1324,7 +1324,7 @@ fn decodeForm<T: Marshal>(wire: $Wire, problems: MutList<Placed>, style: Style):
 fn decodeBody<B: Marshal>(request: Request, problems: MutList<Placed>, style: Style): B? {
   if $isVoid<B>() || request.bytes.length == 0 {
     let d = jsonText.$decodingFor(style.format, pointers: style.pathForm is .Pointer)
-    let value = $notThere<B>(d)
+    let value = $unmarshal<B>($absent(), d)
     for p in d.problems { problems.push(Placed { problem: Problem { fields: p.fields, code: p.code, message: p.message }, place: Some("body") }) }
     return value
   }
