@@ -1192,7 +1192,7 @@ fn success<R: Marshal>(value: R, style: Style): Response {
       // A 204 and a 304 have no body, which a socket wouldn't send, so nothing is written for one and it says no type: `handle` shows what's sent.
       // A 205 has none either, by RFC 9110, and a socket says so with a `Content-Length` of 0.
       let bare = status == .NoContent || status == .NotModified || status == .ResetContent
-      withHeaders(Response { status, headers: HeaderLines(if bare { "" } else { "Content-Type: application/json\r\n" }), body: if bare { "" } else if let f = style.format { f.encode(value) } else { jsonText.write(sent.$marshal()) }, bytes: None }, sent.headers())
+      withHeaders(Response { status, headers: HeaderLines(if bare { "" } else { "Content-Type: application/json\r\n" }), body: if bare { "" } else if let f = style.format { f.encode(value) } else { jsonText.$encode(sent.$marshal()) }, bytes: None }, sent.headers())
     }
     _ => rawJson(style.encode(value))
   }
@@ -1280,7 +1280,7 @@ type Placed = { problem: Problem, place: string? }
 
 fn problemsResponse(problems: List<Placed>): Response {
   let each = problems.map(p => {
-    let .Fields(fields) = jsonText.Value.of(p.problem) else { return jsonText.Value.Null }
+    let .Fields(fields) = $marshal(p.problem) else { return jsonText.Value.Null }
     return if let place = p.place { jsonText.Value.Fields(fields.put("in", jsonText.Value.Text(place))) } else { jsonText.Value.Fields(fields) }
   })
   return problem(.BadRequest, "invalid_request", jsonText.Value.object([("problems", jsonText.Value.Items(each))]))
@@ -1303,7 +1303,7 @@ fn problem(status: Status, code: string, extra: jsonText.Value): Response {
     }
     _ => {}
   }
-  return Response { status, headers: HeaderLines("Content-Type: application/problem+json\r\n"), body: jsonText.write(jsonText.Value.Fields(fields.freeze())), bytes: None }
+  return Response { status, headers: HeaderLines("Content-Type: application/problem+json\r\n"), body: jsonText.$encode(jsonText.Value.Fields(fields.freeze())), bytes: None }
 }
 
 // A path or query has no document to point into, so a problem's `fields` are the names as they were sent, as `id`, whatever the server's `pathForm`.
@@ -2602,7 +2602,7 @@ fn healthResponse(status: string, checks: List<(string, jsonText.Value)>): Respo
   return Response {
     status: if status == "ok" { .Ok } else { .ServiceUnavailable },
     headers: HeaderLines("Content-Type: application/json\r\nCache-Control: no-store\r\n"),
-    body: jsonText.write(jsonText.Value.object([("status", jsonText.Value.Text(status)), ("checks", jsonText.Value.object(checks))])),
+    body: jsonText.$encode(jsonText.Value.object([("status", jsonText.Value.Text(status)), ("checks", jsonText.Value.object(checks))])),
     bytes: None,
   }
 }

@@ -5065,6 +5065,50 @@ measuring_tests_leave_tasks_out :: proc(t: ^testing.T) {
 	_ = os.remove_all(dir)
 }
 
+// A generic function's parameter that's `None` unless it's given, which no call gives, is `None` to the C compiler (`emit_unasked`): a constant
+// after the calls, and a `let ... else` on it tests that first, so even `-O0` leaves out the rest. One a call gives, or a function's value
+// could, isn't. That they're given the right values is `tests/run/unasked_parameters.slop`.
+@(test)
+a_parameter_no_call_gives_is_a_constant :: proc(t: ^testing.T) {
+	dir := "build/unasked_fold_test"
+	write_program(t, dir, {{"a.slop", `import std/json
+
+type Order: Marshal = { orderId: int }
+
+fn first<T>(x: T, extra: T? = None): T {
+  let e = extra else { return x }
+  return e
+}
+
+fn second<T>(x: T, extra: T? = None): T {
+  let e = extra else { return x }
+  return e
+}
+
+fn third<T>(x: T, extra: T? = None): T {
+  let e = extra else { return x }
+  return e
+}
+
+fn main() {
+  print(json.write(json.Value.of(Order { orderId: 1 })))
+  let f: fn(int, int?): int = third
+  print("${first(1)} ${second(2, extra: Some(3))} ${f(4, None)}")
+}
+`}})
+	code, output := sloppy_in(dir, "emit-c", "a.slop")
+	testing.expectf(t, code == 0, "exit %d:\n%s", code, output)
+	for name in ([]string{"of", "first"}) {
+		testing.expectf(t, strings.contains(output, fmt.tprintf("_f_%s_given1 = 0 }};", name)) && strings.contains(output, fmt.tprintf("_f_%s_given1 || ", name)), "`%s`'s `None` that no call gives isn't folded", name)
+	}
+	for name in ([]string{"second", "third"}) {
+		testing.expectf(t, strings.contains(output, fmt.tprintf("_f_%s_given1 = 1 }};", name)), "`%s` is given its parameter, by a call or as a function's value", name)
+	}
+	code, output = sloppy_in(dir, "run", "a.slop")
+	testing.expectf(t, code == 0 && output == "{\"orderId\":1}\n1 3 4\n", "exit %d:\n%s", code, output)
+	_ = os.remove_all(dir)
+}
+
 // The same in a test program whose tests use no tasks of their own, for an `assert`, a `snapshot` and a panic in whatever a test calls: each fails
 // its test, says what it would have, and the tests after it run. What each function held on the way out is released, so nothing leaks.
 @(test)

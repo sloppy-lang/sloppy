@@ -3377,6 +3377,23 @@ emit_unasked :: proc(inst: ^Instance) {
 	}
 }
 
+// `let f = format else { ... }` on a parameter `emit_unasked` folds says so in its test, as `!NAME_givenN || `: when no call gives it, the
+// test is a constant the C compiler sees through even at `-O0`, which then leaves out the rest of the function and what only it calls.
+// Without this a debug build had `json.Value.of`'s writer for a format's spelling, and its reading back, for each type, in a program that
+// never gives a format.
+@(private = "file")
+unasked_guard :: proc(value: ^Expr) -> string {
+	inst := g.emitting
+	if inst == nil || inst.folds == 0 || g.fc == nil || g.fc.fn_info != inst.f do return ""
+	if _, is_name := value.v.(Ident); !is_name do return ""
+	local, is_local := value.res.(Res_Local)
+	if !is_local do return ""
+	for b, i in inst.f.bindings {
+		if b == local.binding && i < 64 && inst.folds & (1 << uint(i)) != 0 do return tprintf("!%s_given%d || ", inst.name, i)
+	}
+	return ""
+}
+
 // How far a type is nested, as `List<List<int>>` is 2, stopping once it's past what's asked about.
 MAX_TYPE_NESTING :: 48
 
@@ -4133,7 +4150,7 @@ emit_let :: proc(s: ^Stmt, v: Let_Stmt) {
 		name := local_name("t")
 		w("%s %s = %s;", ct.name, name, value)
 		is_option := value_type.info == option_info
-		w("if (%s.tag != 0) {{", name)
+		w("if (%s%s.tag != 0) {{", unasked_guard(v.value), name)
 		push_frame()
 		if v.err_name != "" {
 			declare_owned(c.bindings[rawptr(uintptr(s) + 1)], tprintf("%s.as.v_f_Err.p0", name))

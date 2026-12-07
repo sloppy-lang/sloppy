@@ -647,7 +647,7 @@ fn Instrument.newSeries(self, attributes: List<Attribute>): Series {
 
 fn keyOf(attributes: List<Attribute>): string {
   if attributes.isEmpty() { return "" }
-  return attributes.sortedBy(a => a.name).map(a => "${a.name}=${json.write(a.value)}").join("\n")
+  return attributes.sortedBy(a => a.name).map(a => "${a.name}=${json.$encode(a.value)}").join("\n")
 }
 
 fn Instrument.seriesOf(self, attributes: List<Attribute>): Series { return self.keyed(keyOf(attributes), () => attributes) }
@@ -906,7 +906,7 @@ fn Telemetry.failure(self, why: string) {
 let LONGEST_VALUE = 16384
 
 fn quoted(text: string): string {
-  return json.write(json.Value.Text(text.cut(LONGEST_VALUE)))
+  return json.$encode(json.Value.Text(text.cut(LONGEST_VALUE)))
 }
 
 fn anyValue(wire: json.Value): string {
