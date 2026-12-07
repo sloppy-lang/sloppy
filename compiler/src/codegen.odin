@@ -10792,6 +10792,14 @@ COUNTERS_H :: #load("../runtime/counters.h", string)
 COUNTERS_C :: #load("../runtime/counters.c", string)
 SNAPSHOT_C :: #load("../runtime/snapshot.c", string)
 
+// One of the runtime's or a library's headers, which `-I` finds in the cache, named first. A file of the same name in the program's directory would be
+// found before it, through the `-iquote` that's there for the program's own headers, so then it's included as `<...>`, which `-iquote` isn't for.
+@(private = "file")
+runtime_include :: proc(out: ^strings.Builder, name: string) {
+	if path_exists(tprintf("%s/%s", root_package_dir(), name)) do sbprintf(out, "#include <%s>\n", name)
+	else do sbprintf(out, "#include \"%s\"\n", name)
+}
+
 @(private = "file")
 generate_pass :: proc(file: ^Source_File, mode: Generate_Mode, tasks: bool) -> string {
 	before := enter_phase(.Generate)
@@ -10866,11 +10874,12 @@ generate_pass :: proc(file: ^Source_File, mode: Generate_Mode, tasks: bool) -> s
 	if g.tasks do strings.write_string(&out, "#define SLOPPY_USES_TASKS\n")
 	if c.sqlite_decimal do strings.write_string(&out, "#define SL_SQLITE_DECIMAL\n") // see sl_sqlite_open
 	if c.libraries_imported["notify"] do strings.write_string(&out, "#define SLOPPY_USES_NOTIFY\n") // what only `import std/notify` calls, at the end of each engine's header
-	strings.write_string(&out, "#include <math.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include \"sloppy.h\"\n")
-	if g.uses_decimal do strings.write_string(&out, "#include \"sl_decimal.h\"\n")
-	// A package's own header is only found by its path, since each might have a `util.h`. So is the program's, as the runtime's and the libraries'
-	// headers are found first, where a `tasks.h` of the program's own would be the runtime's. One that isn't beside it is the system's, or one a
-	// `-I` finds.
+	strings.write_string(&out, "#include <math.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n")
+	runtime_include(&out, "sloppy.h")
+	if g.uses_decimal do runtime_include(&out, "sl_decimal.h")
+	// The program's own headers are found through `-iquote`, which the build names its directory with, and which `#include "..."` looks in before the
+	// runtime's and the libraries' headers, so a `tasks.h` of its own is its own. A package's is named by its path from there, since each might have a
+	// `util.h`. One that isn't beside it is the system's, or one a `-I` finds.
 	written := make(map[string]bool, context.temp_allocator)
 	// What SQL's engines share goes after the engines' own, as it calls whichever the program has. The program's own come first.
 	packages := make([dynamic]^Package, context.temp_allocator)
@@ -10883,7 +10892,10 @@ generate_pass :: proc(file: ^Source_File, mode: Generate_Mode, tasks: bool) -> s
 		dir := pkg == c.root ? root_package_dir() : pkg.dir
 		for header in ast.includes {
 			text := header
-			if local := tprintf("%s/%s", dir, header); !filepath.is_abs(header) && path_exists(local) do text, _ = filepath.clean(local, context.temp_allocator)
+			if local := tprintf("%s/%s", dir, header); pkg != c.root && !filepath.is_abs(header) && path_exists(local) {
+				whole, _ := filepath.clean(local, context.temp_allocator)
+				text, _ = filepath.rel(root_package_dir(), whole, context.temp_allocator)
+			}
 			if text in written do continue
 			written[strings.clone(text)] = true
 			sbprintf(&out, "#include \"%s\"\n", text)
@@ -10891,8 +10903,7 @@ generate_pass :: proc(file: ^Source_File, mode: Generate_Mode, tasks: bool) -> s
 	}
 	for lib in c.libraries {
 		if !program_reaches_library(lib.lib) do continue
-		// `sloppy.h` is above already, and a library's extern block can name it, as `json`'s does for what its reader of a `Value` adds to the prelude's.
-		for header in lib.ast.includes do if header != "sloppy.h" do sbprintf(&out, "#include \"%s\"\n", header)
+		for header in lib.ast.includes do runtime_include(&out, header)
 	}
 	// `main` is written before what it reaches is, so what it calls as it ends is a macro, defined here, where what was reached is known.
 	strings.write_string(&out, "#define SL_LIBRARY_ENDS() do {")
@@ -10900,7 +10911,10 @@ generate_pass :: proc(file: ^Source_File, mode: Generate_Mode, tasks: bool) -> s
 		if lib.lib.at_end != "" && program_reaches_library(lib.lib) do sbprintf(&out, " extern void %s(void); %s();", lib.lib.at_end, lib.lib.at_end)
 	}
 	strings.write_string(&out, " } while (0)\n")
-	if g.tasks do strings.write_string(&out, "#include \"tasks.h\"\n#define sl_panic sl_panic_soft\n#define sl_panic_string sl_panic_string_soft\n")
+	if g.tasks {
+		runtime_include(&out, "tasks.h")
+		strings.write_string(&out, "#define sl_panic sl_panic_soft\n#define sl_panic_string sl_panic_string_soft\n")
+	}
 	// Here and not with what uses them, as what's after this is hidden when the C is split into files, and what's declared in a system header has to stay visible.
 	if mode == .Rules || program_limited do strings.write_string(&out, LIMITS_INCLUDES)
 	if mode == .Tests && test_cover do strings.write_string(&out, "#include <fcntl.h>\n#include <fnmatch.h>\n#include <sys/mman.h>\n#include <unistd.h>\n")

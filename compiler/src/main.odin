@@ -958,7 +958,8 @@ compile :: proc(path, c_source: string, options: Options) -> string {
 	// Each linked C file is compiled on its own and kept, as the libraries' own C is: see `compile_linked`.
 	{
 		flags := make([dynamic]string)
-		append(&flags, "-fwrapv", fmt.aprintf("-I%s", source_dir))
+		// Its `#include "..."` finds the program's headers before the runtime's, as the program's own C does.
+		append(&flags, "-fwrapv", fmt.aprintf("-iquote%s", root_package_dir()), fmt.aprintf("-I%s", source_dir))
 		// A build for a debugger can step into it. Otherwise it's optimised, as the libraries' C is, since it's compiled again only when it changes. A stripped
 		// one has no unwind tables, as the program's own C hasn't.
 		if strip do append(&flags, "-g0", "-fno-asynchronous-unwind-tables")
@@ -1062,7 +1063,8 @@ compile :: proc(path, c_source: string, options: Options) -> string {
 	if options.symbols do append(&command, "-Dinline=inline __attribute__((nodebug))", "-gno-column-info")
 	// Not `-w`, which would also silence what a `#pragma` in the program's C makes an error: a call with an `out`, and a `checked` block's
 	// comparisons. sloppy.h turns the warnings off instead, and nothing shows them unless the build fails.
-	append(&command, "-std=gnu11", debug_info, options.release ? "-O2" : "-O0", "-D_GNU_SOURCE", "-fwrapv", fmt.aprintf("-I%s", cache), fmt.aprintf("-I%s", source_dir))
+	// `#include "..."` looks through `-iquote` first, and `<...>` only through `-I`: the program's own headers are found first, and the runtime's in the cache.
+	append(&command, "-std=gnu11", debug_info, options.release ? "-O2" : "-O0", "-D_GNU_SOURCE", "-fwrapv", fmt.aprintf("-iquote%s", root_package_dir()), fmt.aprintf("-I%s", cache), fmt.aprintf("-I%s", source_dir))
 	// The program's `main` is the first task's, and the runtime's own `main` is what every task's frames unwind to when it gives way: see tasks.c.
 	if wasm && program_uses_tasks() do append(&command, "-Dmain=sl_program_main")
 	if wasm {
@@ -1231,6 +1233,8 @@ compile_linked :: proc(cc: C_Compiler, source: string, one: Linked_C, source_dir
 	linked_total += 1
 	package_dir := one.dir
 	flags := make([dynamic]string, context.temp_allocator)
+	// A package's C finds its package's headers first, then the program's.
+	if package_dir != root_package_dir() do append(&flags, fmt.aprintf("-iquote%s", package_dir))
 	append(&flags, ..common)
 	for define in one.defines do append(&flags, fmt.aprintf("-D%s", define))
 	settings := strings.builder_make(context.temp_allocator)
@@ -1244,7 +1248,10 @@ compile_linked :: proc(cc: C_Compiler, source: string, one: Linked_C, source_dir
 		dirs := make([dynamic]string, context.temp_allocator)
 		append(&dirs, package_dir)
 		for dir in ([]string{cc.cache, source_dir}) do if !slice.contains(dirs[:], dir) do append(&dirs, dir)
-		for flag in flags do if strings.has_prefix(flag, "-I") && len(flag) > 2 && !slice.contains(dirs[:], flag[2:]) do append(&dirs, flag[2:])
+		for flag in flags {
+			dir := strings.has_prefix(flag, "-iquote") ? flag[len("-iquote"):] : strings.has_prefix(flag, "-I") ? flag[2:] : ""
+			if dir != "" && !slice.contains(dirs[:], dir) do append(&dirs, dir)
+		}
 		seen := make(map[string]bool, context.temp_allocator)
 		seen[source] = true
 		reached := make([dynamic]C_Include, context.temp_allocator)
@@ -1314,7 +1321,10 @@ compile_parts :: proc(command, link_args: []string, c_source, stem: string, file
 	shared := strings.builder_make()
 	for flag in flags do sbprintf(&shared, "%s\x00", flag)
 	dirs := make([dynamic]string, context.temp_allocator)
-	for flag in flags do if strings.has_prefix(flag, "-I") && len(flag) > 2 do append(&dirs, flag[2:])
+	for flag in flags {
+		dir := strings.has_prefix(flag, "-iquote") ? flag[len("-iquote"):] : strings.has_prefix(flag, "-I") ? flag[2:] : ""
+		if dir != "" && !slice.contains(dirs[:], dir) do append(&dirs, dir)
+	}
 	for pkg in c.packages do if pkg.lib == nil && pkg.dir != "" && !slice.contains(dirs[:], pkg.dir) do append(&dirs, pkg.dir)
 	seen := make(map[string]bool, context.temp_allocator)
 	reached := make([dynamic]C_Include, context.temp_allocator)

@@ -3050,6 +3050,18 @@ a_header_named_as_the_runtimes_is_the_programs_own :: proc(t: ^testing.T) {
 		code, output = sloppy_in_env(dir, both, "run", "main.slop")
 		testing.expectf(t, code == 0 && output == "mine: 7\n", "%s, after a change: exit %d:\n%s", split, code, output)
 	}
+	// Without its whole path in the C, which would then be another C wherever the program is, as a package's is not.
+	code, output := sloppy_in_env(dir, env, "emit-c", "main.slop")
+	testing.expectf(t, code == 0 && strings.contains(output, "#include \"tasks.h\"\n") && !strings.contains(output, dir[len("build/"):]), "the C names the header by its path:\n%s", output[:min(len(output), 600)])
+	// A linked C file's `#include "tasks.h"` is the program's too.
+	write_program(t, dir, {
+		{"main.slop", "link \"third_party/lib.c\"\n\nextern \"third_party/lib.h\" {\n  fn theirs(): int\n}\n\nfn main() {\n  scope s {\n    s.spawn(() => print(\"theirs: ${theirs()}\"))\n  }\n}\n"},
+		{"third_party/lib.h", "#include <stdint.h>\nint64_t theirs(void);\n"},
+		{"third_party/lib.c", "#include \"lib.h\"\n#include \"tasks.h\"\nint64_t theirs(void) { return mine() + 1; }\n"},
+		{"tasks.h", "#include <stdint.h>\nstatic int64_t mine(void) { return 7; }\n"},
+	})
+	code, output = sloppy_in_env(dir, env, "run", "main.slop")
+	testing.expectf(t, code == 0 && output == "theirs: 8\n", "linked: exit %d:\n%s", code, output)
 	_ = os.remove_all(cache)
 }
 
