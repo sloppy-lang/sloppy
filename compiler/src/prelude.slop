@@ -1351,7 +1351,7 @@ fn Bytes.get(self, at: int): int? { return if at >= 0 && at < self.value.length 
 fn Bytes.startsWith(self, part: Bytes): bool { return self.value.startsWith(part.value) } // whether it begins with those bytes
 fn Bytes.indexOf(self, part: Bytes, from: int = 0): int? { return self.value.indexOf(part.value, from: from) } // where those bytes first are, searching from `from`
 fn Bytes.contains(self, part: Bytes): bool { return self.indexOf(part).isSome() } // whether those bytes are in it
-fn $unchecked(bytes: Bytes): string { return bytes.value } // for handing to C, which only cares how long it is; nothing that reads it as text may see it
+// C is handed `Bytes` by an `extern` that takes `Bytes`, and never a `string` made of them, which would be text that isn't
 fn Bytes.at(self, at: int): int // panics out of range
 fn Bytes.slice(self, from: int, to: int? = None): Bytes // to the end by default; panics out of range
 fn Bytes.toText(self): string? // `None` if it isn't valid UTF-8
