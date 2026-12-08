@@ -496,7 +496,7 @@ comptime_binding_of :: proc(e: ^Expr) -> ^Binding {
 @(private = "file")
 comptime_name :: proc(b: ^Binding) -> string {
 	if b.comptime.is_variant && b.comptime.owner.kind == .Set {
-		// A member's name as the program would write it, as `$typeName` says it.
+		// A member's name as the program would write it.
 		saved := c.pkg
 		c.pkg = c.root
 		defer c.pkg = saved

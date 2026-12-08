@@ -8888,7 +8888,7 @@ asks_what_type :: proc(f: ^Fn_Info) -> bool {
 	if f.decl.asks_kind do return true
 	if f.decl.body != nil || f.library != "prelude" || f.owner != nil do return false
 	switch f.name {
-	case "$typeName", "$isType", "$asSame", "$variantNames", "nameOfValue": return true
+	case "$isType", "$asSame", "$variantNames", "nameOfValue": return true
 	}
 	return false
 }

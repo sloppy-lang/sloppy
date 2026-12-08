@@ -8807,7 +8807,7 @@ emit_if :: proc(e: ^Expr, v: If_Expr, result: string, type: ^Type) {
 	w("}}")
 }
 
-// What `$isType<A, B>()`, `$isVoid<T>()` or `$isInterface<T>()` comes to once `T` is settled, if that's the whole condition.
+// What `$isType<A, B>()` or `$isVoid<T>()` comes to once `T` is settled, if that's the whole condition.
 @(private = "file")
 known_condition :: proc(cond: ^Expr) -> (taken, known: bool) {
 	if _, is_call := cond.v.(Call); !is_call do return false, false
@@ -8818,9 +8818,6 @@ known_condition :: proc(cond: ^Expr) -> (taken, known: bool) {
 		return types_equal(canon(mono(res.to[0])), canon(mono(res.to[1]))), true
 	case "$isVoid":
 		return mono(res.to[0]).kind == .Void, true
-	case "$isInterface":
-		t := canon(mono(res.to[0]))
-		return t.kind == .Named && t.info != nil && t.info.kind == .Interface, true
 	case "$marked":
 		return marked_key(res.to) in marks_known, true
 	}
@@ -10428,9 +10425,6 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 		return aprintf("  SlBuilder b;\n  sl_b_init(&b);\n  %s\n%s  return sl_b_finish(&b);\n", interpolate_call(inst.to[0], "&b", "sl_a0", inside = true), release != "" ? tprintf("  %s\n", release) : ""), true
 	case ".$isVoid":
 		return aprintf("  return %d;\n", inst.to[0].kind == .Void ? 1 : 0), true
-	case ".$isInterface":
-		t := canon(inst.to[0])
-		return aprintf("  return %d;\n", t.kind == .Named && t.info != nil && t.info.kind == .Interface ? 1 : 0), true
 	case ".$callerName":
 		// Only reached as a value, where no call says whose it is.
 		return aprintf("  return %s;\n", string_literal("")), true
@@ -10439,19 +10433,6 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 	case ".$asSame":
 		if types_equal(canon(inst.to[0]), canon(inst.to[1])) do return "  return sl_a0;\n", true
 		return aprintf("  sl_panic(\"__asSame\", \"`%s` isn't `%s`\");\n", type_name(inst.to[0]), type_name(inst.to[1])), true
-	case ".$typeName":
-		t := canon(inst.to[0])
-		b := strings.builder_make(context.temp_allocator)
-		if t.kind == .Set {
-			strings.write_string(&b, "  SlString *out = 0;\n  switch (sl_a0.tag) {\n")
-			for m, i in t.members do sbprintf(&b, "  case %d: out = %s; break;\n", i, string_literal(type_name(m)))
-			strings.write_string(&b, "  }\n")
-		} else {
-			sbprintf(&b, "  SlString *out = %s;\n", string_literal(type_name(t)))
-		}
-		if rel := release_of(ctype(t), "sl_a0"); rel != "" do sbprintf(&b, "  %s\n", rel)
-		strings.write_string(&b, "  return out;\n")
-		return strings.clone(strings.to_string(b)), true
 	case ".$wireOf":
 		return aprintf("  return %s(sl_a0);\n", wire_target(inst).name), true
 	case ".$locals":
