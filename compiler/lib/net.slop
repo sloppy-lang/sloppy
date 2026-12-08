@@ -61,9 +61,9 @@ extern "sl_net.h" checked {
   fn sl_net_read(s: Socket): string?
   fn sl_net_read_line(s: Socket, max: int): string?
   fn sl_net_read_exactly(s: Socket, count: int): string?
-  fn sl_net_write(s: Socket, data: string): bool
+  fn sl_net_write(s: Socket, data: Bytes): bool
   fn sl_net_close_write(s: Socket)
-  fn sl_net_send_to(s: Socket, data: string, host: string, port: int): bool
+  fn sl_net_send_to(s: Socket, data: Bytes, host: string, port: int): bool
   fn sl_net_receive(s: Socket): string?
   fn sl_net_from_host(s: Socket): string
   fn sl_net_from_port(s: Socket): int
@@ -82,10 +82,10 @@ extern "sl_net.h" checked {
   fn sl_net_half_read(h: Half): string?
   fn sl_net_half_read_line(h: Half, max: int): string?
   fn sl_net_half_read_exactly(h: Half, count: int): string?
-  fn sl_net_half_write(h: Half, data: string): bool
+  fn sl_net_half_write(h: Half, data: Bytes): bool
   fn sl_net_random(): int
   fn sl_net_address_bytes(text: string): string?
-  fn sl_net_address_text(bytes: string): string
+  fn sl_net_address_text(bytes: Bytes): string
 }
 
 fn opened(socket: Socket): Result<Socket, Error> {
@@ -98,10 +98,10 @@ fn clean(host: string): Result<void, Error> {
   return Ok()
 }
 
-fn raw(data: string | Bytes): string {
+fn raw(data: string | Bytes): Bytes {
   return match data {
-    text: string => text
-    bytes: Bytes => $unchecked(bytes)
+    text: string => Bytes(text)
+    bytes: Bytes => bytes
   }
 }
 
@@ -610,7 +610,7 @@ fn lowered(b: int): int { return if b >= 65 && b <= 90 { b + 32 } else { b } }
 fn overUdp(server: Server, asked: Bytes, deadline: int): Heard {
   let socket = sl_net_udp(if server.address.length == 16 { "::" } else { "0.0.0.0" }, 0)
   if let why = sl_net_failure(socket) { return .Broken { why } }
-  if !sl_net_send_to(socket, $unchecked(asked), server.host, server.port) { return .Broken { why: sl_net_failure(socket) ?? "can't send" } }
+  if !sl_net_send_to(socket, asked, server.host, server.port) { return .Broken { why: sl_net_failure(socket) ?? "can't send" } }
   while true {
     let left = deadline - $clockNanos()
     if left <= 0 { return .Silent }
@@ -639,7 +639,7 @@ fn overTcp(server: Server, asked: Bytes, deadline: int): Heard {
   let left = deadline - $clockNanos()
   if left <= 0 { return .Silent }
   sl_net_set_timeout(socket, left)
-  if sl_net_write(socket, $unchecked(framed.freeze())) {
+  if sl_net_write(socket, framed.freeze()) {
     if let head = sl_net_read_exactly(socket, 2) {
       let size = Bytes(head)
       if let data = sl_net_read_exactly(socket, size.at(0) * 256 + size.at(1)) {
@@ -768,7 +768,7 @@ fn readName(message: Bytes, at: int): (string, int)? {
 
 fn Rdata.address(self, size: int): string? {
   if self.end - self.at != size { return None }
-  return sl_net_address_text($unchecked(self.message.slice(self.at, to: self.end)))
+  return sl_net_address_text(self.message.slice(self.at, to: self.end))
 }
 
 // A name that fills the data from `from`.

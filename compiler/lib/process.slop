@@ -41,7 +41,7 @@ extern "sl_process.h" checked {
   fn sl_process_ended(p: Proc): int
   fn sl_process_stopped(p: Proc): bool
   fn sl_process_send(p: Proc, signal: int)
-  fn sl_process_write(p: Proc, data: string): bool
+  fn sl_process_write(p: Proc, data: Bytes): bool
   fn sl_process_close_input(p: Proc)
   fn sl_process_wait(p: Proc): int
   fn sl_process_signal(p: Proc, hard: bool)
@@ -222,8 +222,8 @@ pub fn Child.readEither(self): Piece? {
 
 pub fn Child.write(self, data: string | Bytes): bool { // to its stdin, waiting while the pipe is full; false if it's stopped reading
   return sl_process_write(self.proc, match data {
-    text: string => text
-    bytes: Bytes => $unchecked(bytes)
+    text: string => Bytes(text)
+    bytes: Bytes => bytes
   })
 }
 

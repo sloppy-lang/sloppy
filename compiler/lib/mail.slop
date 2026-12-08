@@ -53,7 +53,7 @@ import std/format { Redacted }
 import std/uuid { Uuid }
 
 extern "sl_mail.h" checked {
-  fn sl_mail_base64(data: string, lines: bool): string
+  fn sl_mail_base64(data: Bytes, lines: bool): string
   fn sl_mail_from_base64(text: string): string?
   fn sl_mail_crlf(text: string): string
   fn sl_mail_kind(text: string): int
@@ -459,7 +459,7 @@ fn starting(security: Security): Trust? {
   }
 }
 
-fn base64(text: string): string { return sl_mail_base64(text, lines: false) }
+fn base64(text: string): string { return sl_mail_base64(Bytes(text), lines: false) }
 
 fn authDone(reply: Reply): Result<void, Failure> {
   if reply.code == 235 { return Ok() }
@@ -698,7 +698,7 @@ fn attachmentPart(a: Attachment): Part {
   var headers = header("Content-Type", "${a.contentType}; ${sl_mail_parameter("name", a.name)}")
   headers = "${headers}${header("Content-Disposition", "${disposition}; ${sl_mail_parameter("filename", a.name)}")}Content-Transfer-Encoding: base64\r\n"
   if let id = a.inlineId { headers = "${headers}Content-ID: <${id}>\r\n" }
-  return Part { headers, body: sl_mail_base64($unchecked(a.data), lines: true) }
+  return Part { headers, body: sl_mail_base64(a.data, lines: true) }
 }
 
 fn bodyOf(message: Message, eightBit: bool): Part {

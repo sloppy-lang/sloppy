@@ -36,7 +36,7 @@ extern "sl_dbus.h" checked {
   fn sl_dbus_read(wire: int, count: int): string?
   fn sl_dbus_skip(wire: int, count: int): bool
   fn sl_dbus_read_line(wire: int, max: int, ns: int): string?
-  fn sl_dbus_write(wire: int, data: string): bool
+  fn sl_dbus_write(wire: int, data: Bytes): bool
   fn sl_dbus_shutdown(wire: int)
 }
 
@@ -1132,7 +1132,7 @@ fn Link.readAll(self) {
 fn Link.writeAll(self) {
   defer sl_dbus_release(self.wire)
   while let data = self.outbox.recv() {
-    if !sl_dbus_write(self.wire, $unchecked(data)) {
+    if !sl_dbus_write(self.wire, data) {
       sl_dbus_shutdown(self.wire)
       return
     }
@@ -1500,12 +1500,12 @@ fn opened(path: string, abstract: bool, maxMessage: int, timeout: Duration): Res
 
 // SASL, as the spec has it for a Unix socket: `EXTERNAL` with nothing after it, so the bus goes by the credentials the socket carries, and then `BEGIN`.
 fn authenticate(wire: int, timeout: Duration): Result<void, Error> {
-  if !sl_dbus_write(wire, "\0AUTH EXTERNAL\r\nDATA\r\n") { return Err(Error(sl_dbus_failure(wire) ?? "the bus hung up")) }
+  if !sl_dbus_write(wire, Bytes("\0AUTH EXTERNAL\r\nDATA\r\n")) { return Err(Error(sl_dbus_failure(wire) ?? "the bus hung up")) }
   for _ in 0..4 {
     let line = sl_dbus_read_line(wire, 512, timeout.totalNanos()) else { return Err(Error(sl_dbus_failure(wire) ?? "the bus hung up while this was saying who it is")) }
     if line == "DATA" || line.startsWith("DATA ") { continue }
     if line.startsWith("OK ") {
-      if !sl_dbus_write(wire, "BEGIN\r\n") { return Err(Error(sl_dbus_failure(wire) ?? "the bus hung up")) }
+      if !sl_dbus_write(wire, Bytes("BEGIN\r\n")) { return Err(Error(sl_dbus_failure(wire) ?? "the bus hung up")) }
       return Ok()
     }
     return Err(Error("the bus wouldn't let this in: it said `${line}`"))

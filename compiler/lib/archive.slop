@@ -34,7 +34,7 @@ extern "sl_archive.h" checked {
   fn sl_archive_free(d: Dir)
   fn sl_archive_error(d: Dir): string
   blocking fn sl_archive_make(d: Dir, name: string, kind: int, mode: int, target: string): int
-  blocking fn sl_archive_write(d: Dir, data: string): int
+  blocking fn sl_archive_write(d: Dir, data: Bytes): int
   blocking fn sl_archive_close(d: Dir, modified: int): int
   fn sl_archive_now(): int
 }
@@ -244,7 +244,7 @@ pub fn Unpacker.write(self, piece: Bytes): Result<void, Failure> {
   if self.left < 0 { return Err(Invalid { entry: Some(entry.name), why: "it holds more than its size says" }) }
   self.bytes += piece.length
   if self.bytes > self.maxBytes { return Err(OverLimit { entry: Some(entry.name), limit: .Bytes, max: self.maxBytes }) }
-  if sl_archive_write(self.dir, $unchecked(piece)) != 0 { return Err(Failed { entry: Some(entry.name), error: Error(sl_archive_error(self.dir)) }) }
+  if sl_archive_write(self.dir, piece) != 0 { return Err(Failed { entry: Some(entry.name), error: Error(sl_archive_error(self.dir)) }) }
   return Ok()
 }
 
