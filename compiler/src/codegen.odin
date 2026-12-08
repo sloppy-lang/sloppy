@@ -10514,9 +10514,10 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 		return aprintf("  SlString *e = NULL;\n  SlString *out = sl_fs_real_path(sl_a0, &e, %s);\n  %s r = {{.tag = e ? 1 : 0}};\n  if (e) r.as.v_f_Err.sl_p0 = e;\n  else r.as.v_f_Ok.sl_p0 = out;\n  return r;\n", fs_runner(), r), true
 	case "env.get":
 		return aprintf("  SlString *value = sl_env_get(sl_a0);\n  %s r = {{.tag = value ? 0 : 1}};\n  if (value) r.as.v_f_Some.sl_p0 = value;\n  return r;\n", r), true
-	// Here and not in the runtime, so only a program that asks for every variable has this.
+	// Here and not in the runtime, so only a program that asks for every variable has this. It's the C library's, so it isn't hidden as what a
+	// split build's files declare is.
 	case "env.$name":
-		return aprintf("  extern char **environ;\n  %s r = {{.tag = 1}};\n  for (int64_t i = 0; sl_a0 >= 0 && environ && environ[i]; i++) {{\n    if (i < sl_a0) continue;\n    const char *equals = strchr(environ[i], '=');\n    r.tag = 0;\n    r.as.v_f_Some.sl_p0 = sl_string_copy(environ[i], equals ? (int64_t)(equals - environ[i]) : 0);\n    break;\n  }}\n  return r;\n", r), true
+		return aprintf("  extern __attribute__((visibility(\"default\"))) char **environ;\n  %s r = {{.tag = 1}};\n  for (int64_t i = 0; sl_a0 >= 0 && environ && environ[i]; i++) {{\n    if (i < sl_a0) continue;\n    const char *equals = strchr(environ[i], '=');\n    r.tag = 0;\n    r.as.v_f_Some.sl_p0 = sl_string_copy(environ[i], equals ? (int64_t)(equals - environ[i]) : 0);\n    break;\n  }}\n  return r;\n", r), true
 	case ".sleep":
 		g.needs_tasks = true
 		return "  sl_sleep_ns(sl_a0);\n  return 0;\n", true

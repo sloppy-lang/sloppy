@@ -3943,6 +3943,31 @@ fn main() {
 	testing.expectf(t, len(shapes.files) > 10 && most * 5 <= all, "one file has %d of %d lines: %v", most, all, shapes.files)
 }
 
+// `env.all()` declares the C library's `environ` where it reads it. A release build cut into files says what they declare is hidden, which
+// isn't so of `environ`, and it didn't link.
+@(test)
+a_split_release_build_reads_every_variable :: proc(t: ^testing.T) {
+	env, cache := fresh_cache("release_environ")
+	split := make([dynamic]string)
+	append(&split, ..env)
+	append(&split, "SLOPPY_SPLIT_BYTES=2000", "SLOPPY_SEEN=yes")
+	path, out := fmt.aprintf("%s/main.slop", cache), fmt.aprintf("%s/out", cache)
+	_ = os.write_entire_file(path, `import std/env
+
+fn main() {
+  print("${env.all().get("SLOPPY_SEEN") == Some("yes")}")
+}
+`)
+	state, _, stderr, _ := exec_through_signals(os.Process_Desc{command = {"build/sloppy", "build", "--release", "-o", out, path}, env = split[:]})
+	testing.expectf(t, state.exit_code == 0, "didn't build:\n%s", string(stderr))
+	parts := 0
+	for file in cache_entries(cache) do if strings.contains(file.name, "-thin-") && strings.has_suffix(file.name, ".c") do parts += 1
+	testing.expectf(t, parts > 2, "it wasn't cut into files: %d", parts)
+	_, stdout, _, _ := exec_through_signals(os.Process_Desc{command = {out}, env = split[:]})
+	testing.expectf(t, string(stdout) == "true\n", "%q", string(stdout))
+	_ = os.remove_all(cache)
+}
+
 // A health route with no checks has none of the code that runs them, documented or not: its handler is made before the collector's branch, so the empty
 // list it's given reaches the test of it. The code that runs checks is some 45 KB, and the rest of the route is under 20. That's as one file: linked as
 // ThinLTO, the empty list doesn't reach the test across files, with a collector or without, so the code is there.
