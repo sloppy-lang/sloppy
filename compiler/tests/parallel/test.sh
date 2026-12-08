@@ -51,6 +51,9 @@ if build/sloppy build --tsan -o "$work/map_tsan" tests/run/parallel_map.slop 2>"
     build/sloppy build --tsan -o "$work/late_tsan" tests/run/parallel_channel_late.slop || exit 1
     check "no races on a channel that goes to other cores with tasks already waiting on it" no_races "$work/late_tsan"
     check "and nothing was lost or given twice" says_what_it_should tests/run/parallel_channel_late.slop
+    build/sloppy build --tsan -o "$work/adapted_tsan" tests/run/fn_value_conversions_parallel.slop || exit 1
+    check "no races in function values converted to another fn, on other cores and through a channel" no_races "$work/adapted_tsan"
+    check "and they were called" says_what_it_should tests/run/fn_value_conversions_parallel.slop
     build/sloppy build --tsan -o "$work/libraries_tsan" tests/parallel/libraries.slop || exit 1
     check "no races logging and using files and tasks from other cores" no_races "$work/libraries_tsan"
     build/sloppy build --tsan -o "$work/data_tsan" tests/parallel/data_libraries.slop || exit 1

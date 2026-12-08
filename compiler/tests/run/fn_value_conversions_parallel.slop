@@ -1,0 +1,41 @@
+import std/tasks { Atom }
+import std/decimal { Decimal }
+
+// Function values converted to another `fn`, going to other cores: in a list `parallelMap`'s closure holds, made there, and through a
+// `Channel` from one task to another. The closure that converts one says what it holds, so what it holds goes too, and this runs under
+// ThreadSanitizer in tests/parallel/test.sh. tests/run/fn_value_conversions.slop has the rest.
+type Big = { name: string, items: List<int> }
+fn big(x: int): Big { return Big { name: "big ${x}", items: [x, x + 1] } }
+fn money(x: int): Decimal? { return Some(Decimal.parse("1234567890123456789012345678901234567890.5").expect("50 digits")) }
+let TOP = big
+let STARTED: fn(int) = TOP
+
+fn main() {
+  let count = Atom.new(0)
+  let b = (x: int): Big => {
+    count.update(n => n + 1)
+    Big { name: "counted", items: [x] }
+  }
+  let fs: List<fn(int)> = [b, money, STARTED, b]
+  var nums: List<int> = []
+  for i in 0..200 { nums = nums.add(i) }
+  let out = nums.parallelMap(i => {
+    let f = fs[i % 4]
+    f(i)
+    let g: fn(int) = money
+    g(i)
+    i
+  })
+  print("${out.length} ${count.get()}") // expect: 200 100
+  let ch: Channel<fn(int)> = Channel.bounded(4)
+  scope s {
+    s.spawn(() => {
+      for _ in 0..50 { ch.send(b) }
+      ch.close()
+    })
+    s.spawn(() => {
+      while let f = ch.recv() { f(1) }
+    })
+  }
+  print("${count.get()}") // expect: 150
+}

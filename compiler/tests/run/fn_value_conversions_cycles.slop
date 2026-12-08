@@ -1,0 +1,36 @@
+import std/tasks { Weak, Atom }
+
+// Cycles through a function value converted to another `fn`: the closure that converts it holds it, and tells the collector so, so they're
+// collected while the program waits. The leak check at the end only passes if they were. tests/run/fn_value_conversions.slop has the rest.
+type Big = { name: string, items: List<int> }
+mutable type Node = { var f: mutable fn(int), value: int }
+fn quiet(x: int) {}
+
+// All of this is garbage once it returns, and the `Weak`s say when the cycles have gone.
+fn garbage(): (Weak<Node>, Weak<Atom<fn(int)>>, string) {
+  // A node holding, converted, a closure that holds the node.
+  let n = Node { f: quiet, value: 1 }
+  let g: mutable fn(int): Big = (x: int): Big => Big { name: "n ${n.value}", items: [x] }
+  n.f = g
+  n.f(2)
+  // An `Atom` holding, converted, a closure that reads the `Atom`.
+  let atom: Atom<fn(int)> = Atom.new(quiet)
+  let h = (x: int): Big => {
+    atom.get()(x)
+    Big { name: "a", items: [] }
+  }
+  atom.set(h)
+  return (Weak.new(n), Weak.new(atom), "made")
+}
+
+fn main() {
+  let (node, atom, said) = garbage()
+  print(said) // expect: made
+  // The collector runs while the program waits, as often as it finds work, so this waits for it to have found these.
+  var waited = 0
+  while (node.get().isSome() || atom.get().isSome()) && waited < 1000 {
+    sleep(Duration.millis(10))
+    waited += 1
+  }
+  print("${node.get().isSome()} ${atom.get().isSome()}") // expect: false false
+}
