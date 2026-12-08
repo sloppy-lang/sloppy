@@ -4,6 +4,7 @@ import std/archive
 import std/binary
 import std/brotli
 import std/crypto
+import std/format { Redacted }
 import std/fs
 import std/gzip
 import std/mail
@@ -36,6 +37,7 @@ fn hashes() {
   let tag = crypto.hmacSha256(ODD, ODD)
   print("hmac ${tag.toHex()}, checks ${crypto.verifyHmacSha256(ODD, ODD, tag)}, with one byte less ${crypto.verifyHmacSha256(ODD, ODD.slice(1), tag)}")
   print("hkdf ${crypto.hkdfSha256(ODD, 16, salt: ODD, info: ODD).toHex()}")
+  print("hmac under a kept secret with a NUL in it ${crypto.hmacSha256(Redacted.new("key\0key"), ODD).toHex()}")
   print("pbkdf2 ${crypto.pbkdf2(.Sha256, ODD, ODD, 2, 16).toHex()}")
   print("equal ${crypto.equal(ODD, ODD)}, to its first eight ${crypto.equal(ODD, ODD.slice(0, to: 8))}")
   let h = crypto.hasher(.Sha256)
@@ -155,6 +157,7 @@ fn main() {
 // expect: sha3-256 797855149cd8c3adf1737ae3c14cd8b972911fe54d9eb83a74e1881a307925ca
 // expect: hmac ae3e3c1d2cf386d7f5d245065fb0ad199bee9e533341fa92157f5c593d799cb3, checks true, with one byte less false
 // expect: hkdf 9d81c92ca65e93786256ba009051b904
+// expect: hmac under a kept secret with a NUL in it 34851cd7d769215f60b284e35f570ea0b723ee8850f16dbdcf06c66065a58c9b
 // expect: pbkdf2 35a04713df2221f47d3cd3244030b043
 // expect: equal true, to its first eight false
 // expect: hasher verifies true
