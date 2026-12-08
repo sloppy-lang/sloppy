@@ -1191,8 +1191,6 @@ void sl_json_int(SlJson *j, int64_t value) {
 }
 
 /* How a `json.Format` spells what's written from here on. Only a program that has one generates writers that ask. */
-bool sl_json_spells(const SlJson *j) { return j->casing != 0; }
-
 void sl_json_spell(SlJson *j, int64_t casing, const SlString *tag) {
     j->casing = (int)casing;
     const size_t at = j->size;
@@ -4671,3 +4669,5 @@ int64_t sl_cpus(void) {
     atomic_store_explicit(&known, cpus, memory_order_relaxed);
     return cpus;
 }
+
+bool sl_json_spells(const SlJson *j) { return j->casing != 0; }
