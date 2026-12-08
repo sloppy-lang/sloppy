@@ -11,6 +11,14 @@ extern "math.h" {
   const sl_T43429152: int // error: `sl_T43429152` is a name the C Sloppy writes gives one of its own
   type Box12 = struct "sl_Box12" { x: int } // error: `sl_Box12` is a name the C Sloppy writes gives one of its own
   type Size = int "sl_it3" // error: `sl_it3` is a name the C Sloppy writes gives one of its own
+  fn sl_absent(x: int): int // error: `sl_absent` is a name the C Sloppy writes gives one of its own
+  const sl_shown_depth: int // error: `sl_shown_depth` is a name the C Sloppy writes gives one of its own
+  fn sl_timed_now(): int // error: `sl_timed_now` is a name the C Sloppy writes gives one of its own
+  fn sl_fixture_whatever(): int // error: `sl_fixture_whatever` is a name the C Sloppy writes gives one of its own
+  fn SlBlockingCall82122299(): int // error: `SlBlockingCall82122299` is a name the C Sloppy writes gives one of its own
+  fn sl_line_end(x: int): int // error: `sl_line_end` is a name the C Sloppy writes gives one of its own
+  fn frames_for_core(): int // error: `frames_for_core` is a name the C Sloppy writes gives one of its own
+  fn sl_absently(): int
   fn t1(x: int): int
   fn a0(): int
   const T43429152: int

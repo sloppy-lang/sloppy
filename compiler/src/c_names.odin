@@ -21,18 +21,46 @@ GENERATED_GLOBALS :: []string{
 	"Env_", "env_", "fn_", "let_", "start_let_", "thunk_", "test_", "lambda_", "closure_", "closure_obj_", "rel_", "ret_", "lit_", "drop_", "match_",
 	"if_", "list_new_", "list_push_", "list_copy_", "show_", "shv_", "eq_", "hash_", "cmp_", "cmp_v", "conv_", "const_", "declit_", "items_", "unit_",
 	"share_", "trace_", "trv_", "clone_", "dyn_", "vt_", "record_", "blocking_", "table_find_", "table_put_", "table_new_", "table_index_",
-	"table_copy_", "table_take_", "sl_extern_check_", "sl_extern_field_", "sl_extern_whole_",
+	"table_copy_", "table_take_", "sl_extern_check_", "sl_extern_field_", "sl_extern_whole_", "SlBlockingCall", "SlDecLit",
 }
 
-// And the names it gives that have no number in them.
+// And the names it gives that have no number in them: its functions', variables' and macros', and the locals it gives a name of its own, as
+// `sl_shown`, which a header's macro of that name would break as surely. `generated_c_is_all_listed` in c_names_test.odin finds every one in
+// the C of programs and test builds of each kind, and in what codegen.odin writes, so a new one can't be added and forgotten here.
 GENERATED_NAMES :: []string{
 	"main", "out", "env", "self", "sl_where", "sl_freed", "sl_start_lets", "sl_test_chosen", "sl_test_tagged", "sl_test_source", "sl_snapshot_checked",
-	"sl_gdb_script", "SL_LIBRARY_ENDS",
+	"sl_gdb_script", "SL_LIBRARY_ENDS", "frames_for_core", "frames_for_core_offered", "sl_absent", "sl_answer_text", "sl_asked", "SlAsked", "sl_at",
+	"sl_bpf", "sl_bpf_program", "sl_broker_answer", "sl_counters_test_ended", "sl_cycles_start", "sl_cycle_types", "sl_extern_returned",
+	"sl_extern_said", "SlFixture", "sl_locals", "SL_LIMITED_ARCH", "sl_new_block", "SLOPPY_USES_NOTIFY", "SLOPPY_USES_TASKS", "sl_repeated",
+	"sl_repeats", "sl_root", "sl_rules_limited", "sl_run_fixture_runtime", "sl_said_page", "sl_shares_start", "sl_share_types", "sl_shown",
+	"sl_shown_depth", "SL_SQLITE_DECIMAL", "sl_tag_skipped", "sl_test_failed", "sl_write_all",
+}
+
+// And the families of names a test build gives, each a prefix and anything after it, so one more of a family is already its own. A name the
+// runtime's headers declare isn't one of these, as `sl_any_called_as`: a block of its header can still declare it.
+GENERATED_FAMILIES :: []string{
+	"sl_cover_", "sl_embed_", "sl_fixture_", "sl_fixtures_", "sl_host_", "sl_js_", "sl_limited_", "sl_machine_", "sl_repeat_", "sl_skip_",
+	"sl_step_", "sl_timed_",
+}
+
+// What the runtime's C files that the generator writes into a program's own C declare, as a test build's snapshots and `test.any`: they're no
+// header a block could name, so each of their names is as much the generator's as `out` is.
+pasted_c_names :: proc() -> map[string]bool {
+	@(static) names: map[string]bool
+	@(static) made: bool
+	if made do return names
+	names = make(map[string]bool, allocator = runtime.heap_allocator())
+	for text in ([]string{COUNTERS_C, SNAPSHOT_C, ANY_C}) do declared_in_c(text, &names)
+	for name in runtime_c_names() do delete_key(&names, name)
+	made = true
+	return names
 }
 
 // Whether the generator could call something of its own `name`.
 is_generated_c_name :: proc(name: string) -> bool {
 	for each in GENERATED_NAMES do if name == each do return true
+	for each in GENERATED_FAMILIES do if strings.has_prefix(name, each) && !(name in runtime_c_names()) do return true
+	if name in pasted_c_names() do return true
 	digits :: proc(text: string) -> int {
 		n := 0
 		for n < len(text) && text[n] >= '0' && text[n] <= '9' do n += 1
@@ -261,7 +289,7 @@ C_KEYWORDS :: []string{
 	"auto", "break", "case", "char", "const", "continue", "default", "do", "double", "else", "enum", "extern", "float", "for", "goto", "if", "inline",
 	"int", "long", "register", "restrict", "return", "short", "signed", "sizeof", "static", "struct", "switch", "typedef", "union", "unsigned",
 	"void", "volatile", "while", "_Bool", "_Atomic", "_Thread_local", "_Static_assert", "_Alignas", "_Alignof", "_Noreturn", "_Generic",
-	"typeof", "asm", "bool", "true", "false",
+	"typeof", "asm", "bool", "true", "false", "_Pragma",
 }
 
 // The headers of Sloppy's runtime, as a program's C includes them. An `extern` block that names one of these binds to what it declares, and

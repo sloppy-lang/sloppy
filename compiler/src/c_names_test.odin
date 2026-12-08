@@ -108,3 +108,71 @@ int shown_instead(void);
 	for name in ([]string{"fetch_h2_alongside", "sl_http_header_ok", "sl_pg_tokens_lock", "sl_pg_hook_once"}) do testing.expectf(t, name in headers, "`%s` is declared", name)
 	for name in ([]string{"PTHREAD_MUTEX_INITIALIZER", "PTHREAD_ONCE_INIT", "http_large_taker", "http_stopping"}) do testing.expectf(t, !(name in headers), "`%s` isn't declared where a program sees it", name)
 }
+
+// Every name the generator gives where an `extern`'s would meet it is refused: each declared at the top of the C of programs and test builds
+// that between them reach each kind the generator writes, and each that looks like the runtime's in what codegen.odin writes, which has the
+// test builds' kinds these programs don't ask for, as `--machine`'s and `--cover`'s. Each is the runtime's, a library header's, or listed in
+// c_names.odin. A name with nothing like `sl_` in front, as `frames_for_core`, is only found in the programs' C.
+@(test)
+generated_c_is_all_listed :: proc(t: ^testing.T) {
+	known := make(map[string]bool, context.temp_allocator)
+	for name in runtime_c_names() do known[name] = true
+	for lib in LIBRARIES do if lib.h != "" do declared_in_c(lib.h, &known)
+	text := #load("codegen.odin", string)
+	is_part :: proc(ch: u8) -> bool {return ch == '_' || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')}
+	for i := 0; i < len(text); i += 1 {
+		if strings.has_prefix(text[i:], "//") {
+			for i < len(text) && text[i] != '\n' do i += 1
+			continue
+		}
+		if text[i] == '\'' {
+			i += text[i + 1] == '\\' ? 3 : 2
+			continue
+		}
+		if text[i] != '"' && text[i] != '`' do continue
+		quote := text[i]
+		j := i + 1
+		for j < len(text) && text[j] != quote {
+			if quote == '"' && text[j] == '\\' do j += 1
+			j += 1
+		}
+		literal := text[i + 1:min(j, len(text))]
+		for k := 0; k < len(literal); {
+			if !is_part(literal[k]) || (literal[k] >= '0' && literal[k] <= '9') {
+				k += 1
+				continue
+			}
+			from := k
+			for k < len(literal) && is_part(literal[k]) do k += 1
+			word := literal[from:k]
+			// A piece of a name made with a format, as `sl_a` of `sl_a%d`, a header's name, as `sl_unicode.h`, and words of a comment.
+			if from > 0 && (literal[from - 1] == '%' || literal[from - 1] == '\\') do continue
+			if k < len(literal) && (literal[k] == '%' || strings.has_prefix(literal[k:], ".h")) do continue
+			if !(strings.has_prefix(word, "sl_") || strings.has_prefix(word, "Sl") || strings.has_prefix(word, "SL_")) || word == "Sloppy" do continue
+			// And what begins a numbered name, as `"sl_T"` that a distinct type's name is told by.
+			begins := false
+			for each in GENERATED_NUMBERED do begins ||= strings.has_prefix(each, word)
+			for each in GENERATED_GLOBALS do begins ||= strings.has_prefix(each, word)
+			if begins do continue
+			testing.expectf(t, word in known || is_generated_c_name(word), "codegen.odin writes `%s`, which no runtime or library header declares and c_names.odin doesn't list", word)
+		}
+		i = j
+	}
+	Built :: struct {
+		dir, file: string,
+		tests:     bool,
+	}
+	for each in ([]Built{
+		{"run", "log_sink.slop", false}, {"run", "decimal.slop", false}, {"run", "decimal_arithmetic.slop", false}, {"run", "blocking_extern.slop", false},
+		{"run", "http_static_cache.slop", false}, {"run", "extern_out.slop", false}, {"run", "extern_struct.slop", false}, {"run", "task_local_alone.slop", false},
+		{"run", "template.slop", false}, {"run", "notify_sqlite.slop", false}, {"run", "sqlite_decimal.slop", false}, {"run", "marshal_sets_tuples_bytes.slop", false},
+		{"run", "crypto_pieces.slop", false}, {"generated_inputs", "timeouts.slop", true}, {"s3", "minio.slop", true}, {"tar", "tar.slop", true},
+	}) {
+		args := each.tests ? []string{"emit-c", "--tests", each.file} : []string{"emit-c", each.file}
+		code, c := sloppy_in(strings.concatenate({TESTS_DIR, "/", each.dir}, context.temp_allocator), ..args)
+		testing.expectf(t, code == 0, "%s/%s didn't build:\n%s", each.dir, each.file, c)
+		names := make(map[string]bool, context.temp_allocator)
+		declared_in_c(c, &names)
+		for name in names do testing.expectf(t, name in known || is_generated_c_name(name), "the C of %s/%s declares `%s`, which no runtime or library header does and c_names.odin doesn't list", each.dir, each.file, name)
+	}
+}
