@@ -228,24 +228,27 @@ static __attribute__((noinline, unused)) void sl_http_failed(SlString *what) {
     funlockfile(stderr);
 }
 
-/* What standard error gets of an error, from what `debug` wrote of it and its type's or variant's name as `shape.nameOf` writes it: the text as
- * it is if it starts with that name as `debug` writes one, unqualified and without type arguments, followed by ` {`, `(` or nothing, and
- * otherwise `name: text`, as for a type with a `debug` or `toString` of its own. `http` and `grpc`'s `whatFailed` call it, once in a program
- * however many types of error it logs, and only a program that logs one has it. */
+/* What standard error gets of an error, from its type's or variant's name as `shape.nameOf` and `nameOfValue` write it, as `xml.Position` or
+ * `Odd.Up`, and what `debug` wrote of it: the name, then the text after the name it starts with as `debug` writes one, unqualified and without
+ * type arguments, followed by ` {`, `(` or nothing, as `xml.Position { line: 3 }`, and otherwise `name: text`, as for a type with a `toString`
+ * of its own. So an error is said the same whether it's held as an interface or not. `http` and `grpc`'s `whatFailed` call it, once in a
+ * program however many types of error it logs, and only a program that logs one has it. */
 static __attribute__((noinline, unused)) SlString *sl_http_named(SlString *name, SlString *text) {
     const char *end = memchr(name->bytes, '<', (size_t)name->len), *bare;
     if (!end) end = name->bytes + name->len;
     for (bare = end; bare > name->bytes && bare[-1] != '.';) bare--;
-    const size_t n = (size_t)(end - bare), had = (size_t)name->len, len = had + 2 + (size_t)text->len;
-    if ((size_t)text->len >= n && memcmp(text->bytes, bare, n) == 0 && ((size_t)text->len == n || text->bytes[n] == ' ' || text->bytes[n] == '(')) {
+    const size_t n = (size_t)(end - bare), had = (size_t)name->len;
+    const int starts = (size_t)text->len >= n && memcmp(text->bytes, bare, n) == 0 && ((size_t)text->len == n || text->bytes[n] == ' ' || text->bytes[n] == '(');
+    if (starts && n == had) {
         sl_retain(text);
         return text;
     }
+    const size_t skip = starts ? n : 0, gap = starts ? 0 : 2, len = had + gap + (size_t)text->len - skip;
     char *joined = sl_buf_alloc(len + 1);
     if (!joined) __builtin_abort();
     memcpy(joined, name->bytes, had);
-    memcpy(joined + had, ": ", 2);
-    memcpy(joined + had + 2, text->bytes, (size_t)text->len);
+    memcpy(joined + had, ": ", gap);
+    memcpy(joined + had + gap, text->bytes + skip, (size_t)text->len - skip);
     joined[len] = 0;
     return sl_string_take(joined, (int64_t)len);
 }

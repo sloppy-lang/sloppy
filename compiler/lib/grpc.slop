@@ -843,10 +843,10 @@ fn whatFailed<E>(why: E): string {
       }
       said
     }
-    // As what it holds would be, and a held variant's union before it, as `Odd.Up { n: 1 }`: never by the interface's `toString`.
-    interface => if let at = shapes.nameOfValue(why).slice(0, to: shapes.nameOfValue(why).indexOf("<")).lastIndexOf(".") { "${shapes.nameOfValue(why).slice(0, to: at + 1)}${sl_http_named(shapes.nameOfValue(why).slice(at + 1), cutShort(why))}" } else { sl_http_named(shapes.nameOfValue(why), cutShort(why)) }
-    record => sl_http_named(shapes.nameOf<E>(), cutShort(why))
-    _ => "${shapes.nameOf<E>()}: ${cutShort(why)}"
+    // As what it holds would be, `Odd.Up { n: 1 }` for a held variant, never by the interface's `toString`. So one is said as it is when its
+    // type is written, as `xml.Position { line: 3, column: 7 }` for both.
+    interface => sl_http_named(shapes.nameOfValue(why), cutShort(why))
+    _ => sl_http_named(shapes.nameOf<E>(), cutShort(why))
   }
 }
 

@@ -4,7 +4,8 @@
 // that's there by its type's name, a declared union's by its variant and one held as an interface by the type it holds, then its own
 // `debug`, its own text or its fields, cut short, and `Redacted` as `***`. A type's own `debug` is after its name, and a value held as
 // an interface, in an error or as one, is said as the type it holds would be, never by the interface's `toString`: a `url.Url`'s would
-// say its password, and so would a `Link`'s, which it has from the `url.Url` it holds, as it has its `debug`.
+// say its password. A `DelLink` has its `toString` and its `debug` from the `url.Url` it holds, so it says none, and a `Link` and a
+// `Leaky` have a `toString` of their own and no `debug`, so what that says is said, as it would be of one that isn't held.
 import std/format { Redacted }
 import std/grpc
 import std/http
@@ -31,22 +32,27 @@ fn Hidden.fault(self): int { return 1 }
 type Deep = { name: string, inner: Deep? }
 type Muted = { secret: string }
 fn Muted.debug(self): string { return "muted" }
-// Its `toString` says the secret and its `debug` doesn't, which is what's said of it held as `Shown`.
 type Leaky = { secret: string }
 fn Leaky.toString(self): string { return "leaky ${self.secret}" }
-fn Leaky.debug(self): string { return "leaky ***" }
+// Its `toString` says the secret and its `debug` doesn't, which is what's said of it held as `Shown`.
+type Minded = { secret: string }
+fn Minded.toString(self): string { return "minded ${self.secret}" }
+fn Minded.debug(self): string { return "minded ***" }
 type Carries = { inner: Shown }
 interface Linked {
   fn toString(self): string
   fn isLink(self): bool
 }
-type Link(url.Url): Linked, Shown
+type Link(url.Url): Linked
+fn Link.toString(self): string { return "${self.value}" }
 fn Link.isLink(self): bool { return true }
+type DelLink(url.Url): Linked, Shown
+fn DelLink.isLink(self): bool { return true }
 alias Failure = Inner | Error | Kinds | Told | Faulty | Deep | Muted | Carries | Linked
 
-fn link(): Link {
-  return match url.parse("https://bob:hunter2@example.com/x") {
-    Ok(link) => Link(link)
+fn link(password: string): url.Url {
+  return match url.parse("https://bob:${password}@example.com/x") {
+    Ok(link) => link
     Err(_) => panic("a URL that parses")
   }
 }
@@ -68,9 +74,14 @@ fn Greeter.sayHello(self, request: hello.HelloRequest, call: grpc.Call): Result<
     }
     "deep" => Err(deep(6))
     "muted" => Err(Muted { secret: "hunter2" })
-    "carries" => Err(Carries { inner: Leaky { secret: "hunter2" } })
+    "carries" => Err(Carries { inner: Leaky { secret: "out-loud" } })
+    "minded" => Err(Carries { inner: Minded { secret: "hunter2" } })
     "linked" => {
-      let held: Linked = link()
+      let held: Linked = Link(link("out-loud"))
+      Err(held)
+    }
+    "dellinked" => {
+      let held: Linked = DelLink(link("hunter2"))
       Err(held)
     }
     _ => Ok(hello.HelloReply { message: "Hello, ${request.name}" })
@@ -82,7 +93,7 @@ fn main(): Result<void, Error | grpc.Failed> {
   scope s {
     let server = try app.http2().start(s, "127.0.0.1", 0)
     let api = hello.GreeterClient { conn: grpc.connect("http://127.0.0.1:${server.port}", timeout: Duration.seconds(20)) }
-    for name in ["said", "error", "quiet", "kinds", "told", "held", "deep", "muted", "carries", "linked"] {
+    for name in ["said", "error", "quiet", "kinds", "told", "held", "deep", "muted", "carries", "minded", "linked", "dellinked"] {
       match api.sayHello(hello.HelloRequest { name }) {
         Ok(reply) => print("${name}: answered ${reply.message}")
         Err(failed) => print("${name}: ${failed.status} \"${failed.message}\"")
