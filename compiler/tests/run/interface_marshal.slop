@@ -27,6 +27,12 @@ fn Code.label(self) { return "code" }
 type Count(int): Marshal, Sent
 fn Count.label(self) { return "count" }
 
+// Held by value, as what they hold, which is counted: what's in them is kept as long as the value is, however often it's written.
+type Maybe(string?): Marshal, Sent
+fn Maybe.label(self) { return "maybe" }
+type Pair((string, int)): Marshal, Sent
+fn Pair.label(self) { return "pair" }
+
 // A type the interface lists, which can't say anything, and is one.
 interface Numbered: Marshal for int {
   fn toString(self): string
@@ -61,6 +67,9 @@ fn main() {
   same(Kind.Open) // expect: kind: {"type":"Open"} {"kind":"Open"} {"type":"Open"}
   same(Code { text: "x" }) // expect: code: "x" "x" "x"
   same(Count(3)) // expect: count: 3 3 3
+  let k = 3
+  same(Maybe(Some("made ${k}"))) // expect: maybe: "made 3" "made 3" "made 3"
+  same(Pair(("made ${k}", k))) // expect: pair: ["made 3",3] ["made 3",3] ["made 3",3]
   let all: List<Sent> = [Kind.Open, Code { text: "y" }, Count(4)]
   print(json.encode(all)) // expect: [{"type":"Open"},"y",4]
   print(snake.encode(Map.empty<string, Sent>().put("a", Kind.Closed { untilTime: "10:00" }))) // expect: {"a":{"kind":"Closed","until_time":"10:00"}}
