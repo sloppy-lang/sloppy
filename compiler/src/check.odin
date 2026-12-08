@@ -271,6 +271,7 @@ Checker :: struct {
 	signature_of: ^Fn_Decl, // the function whose parameters and return type are being resolved, for a `T` it didn't declare
 	template_read: ^Expr, // the one `StringTemplate` parameter about to be used in an allowed way
 	held_read:    ^Expr, // in the rule of a type of one value: the `self` of a `self.value` or `self.ownMethod()` about to be read, which is the type's own value
+	asked_as:     [dynamic]Asked_As, // in an instance, the interfaces the `match type` arms it's inside took its types as: see `reached_through`
 	prelude_ast:  ^File_AST,
 	libraries:    [dynamic]Loaded_Library, // what `import` brought in, each once
 	user_ast:     ^File_AST,
@@ -292,6 +293,12 @@ Checker :: struct {
 Rewrite :: struct {
 	at:  ^Expr,
 	was: Expr,
+}
+
+// A type a `match type` arm took as an interface, as `Code` by `Marshal<string> =>`, while the arm's body is checked.
+Asked_As :: struct {
+	type:  ^Type,
+	iface: ^Type,
 }
 
 Pattern_Rewrite :: struct {
@@ -3640,19 +3647,6 @@ check_fulfilling_is_pub :: proc(info: ^Named_Info, said: []^Type) {
 			if at := fn_keyword_before(c.file, m.decl.pos.offset); at >= 0 do fixed(d, at, at, "pub ")
 		}
 	}
-}
-
-// Whether a method is one of those that make its type a public interface it says it is, which can be called through that interface from any
-// package. For a public type it's `pub` as well; a private one is no other package's to name, so it's only reached that way.
-fulfils_public_interface :: proc(f: ^Fn_Info) -> bool {
-	owner := f.owner
-	if owner == nil || owner.kind == .Interface || owner.methods[f.name] != f do return false
-	for target in owner.conforms {
-		iface := prune(target)
-		if iface.kind != .Named || iface.info == nil || !iface.info.is_pub && !iface.info.is_prelude do continue
-		if slice.contains(fulfilling_names(iface), f.name) do return true
-	}
-	return false
 }
 
 // A type's own `any` is called by the prelude's `test.any`, which is another package's code, as a package of the program's own that made values
@@ -7015,8 +7009,10 @@ check_statement_expr :: proc(e: ^Expr) -> ^Type {
 		return e.type
 	case Match_Type:
 		// An instance's is the arm that takes its type, from here on.
-		if chosen, _ := check_match_type(e, v, nil, false); chosen != nil {
+		if chosen, _, took := check_match_type(e, v, nil, false); chosen != nil {
 			e^ = chosen^
+			if took.iface != nil do append(&c.asked_as, took)
+			defer if took.iface != nil do pop(&c.asked_as)
 			return check_statement_expr(e)
 		}
 		e.type = expr_diverges(e) ? t_never : t_void
@@ -7217,9 +7213,11 @@ check_expr_inner :: proc(e: ^Expr, expected: ^Type) -> ^Type {
 		return check_match(e, v, expected, true)
 	case Match_Type:
 		// An instance's is the arm that takes its type, from here on, and checked as that.
-		chosen, t := check_match_type(e, v, expected, true)
+		chosen, t, took := check_match_type(e, v, expected, true)
 		if chosen == nil do return t
 		e^ = chosen^
+		if took.iface != nil do append(&c.asked_as, took)
+		defer if took.iface != nil do pop(&c.asked_as)
 		return check_expr(e, expected)
 	case Is_Expr:
 		subject := check_expr(v.value, nil)
@@ -8183,29 +8181,48 @@ hidden_member :: proc(pkg: ^Package, name: string, pos: Pos, end: int) -> bool {
 	return pkg.project == nil && names_internal(name)
 }
 
-// Whether a type's method is the `toString` that `${value}` shows it with: one that needs nothing but `self`.
-shows_by :: proc(m: ^Fn_Info) -> bool {
-	if m.name != "toString" || !m.has_self || m.owner == nil || m.owner.kind == .Interface do return false
-	for p in m.params do if !p.has_default do return false
-	return true
-}
-
-// Checks that what's being checked may use this method or static function from another package.
+// Checks that what's being checked may use this method or static function of `on` from another package, or this function.
 @(private = "file")
-check_fn_is_visible :: proc(f: ^Fn_Info, pos: Pos, end: int) {
+check_fn_is_visible :: proc(f: ^Fn_Info, pos: Pos, end: int, on: ^Named_Info = nil) {
 	if names_internal(f.name) && !users_own_fn(f) {
 		owner := f.owner != nil ? qualified_name(f.owner) : ""
 		error(pos, end, owner != "" ? fmt.tprintf("`%s` has no field or method called `%s`", owner, f.name) : fmt.tprintf("there's nothing called `%s` here", f.name), NOTHING_BY_THAT_NAME)
 		return
 	}
-	if f.decl.is_pub || f.pkg == c.pkg || f.pkg == c.prelude do return
-	if is_sql_pkg(f.pkg) && package_has_sql() do return // what generated code calls
-	// Through an interface, a bound's or a value's: a public type's method that fulfils a public interface is `pub` (`check_fulfilling_is_pub`).
-	if f.owner != nil && f.owner.kind == .Interface do return
-	// A private type's is called through the interface too, by whatever its package handed the type to, as a template that asks `has marshal`.
-	if fulfils_public_interface(f) do return
+	if may_call(f, on) do return
 	label := f.owner != nil ? fmt.tprintf("%s.%s", f.owner.name, f.name) : f.name
-	error(pos, end, fmt.tprintf("`%s` is private to `%s`", label, f.pkg.path), "Only what's declared with `pub` can be used outside its package.")
+	help := "Only what's declared with `pub` can be used outside its package."
+	// What it gives is what `${value}` shows, from any package.
+	if f.name == "toString" && f.has_self && len(f.params) == 0 do help = strings.concatenate({help, " `\"${value}\"` shows it with its own `toString`, from any package."}, context.temp_allocator)
+	error(pos, end, fmt.tprintf("`%s` is private to `%s`", label, f.pkg.path), help)
+}
+
+// Whether the code being checked may call this method or static function of `on`, or this function: what's `pub`, its own package's, the
+// prelude's, an interface's, and what it reaches through an interface it asked `on` to be (`reached_through`). A `has` arm asks it too.
+may_call :: proc(f: ^Fn_Info, on: ^Named_Info = nil) -> bool {
+	if f.decl == nil || f.decl.is_pub || f.pkg == c.pkg || f.pkg == c.prelude do return true
+	if is_sql_pkg(f.pkg) && package_has_sql() do return true // what generated code calls
+	// Through an interface, a bound's or a value's: a public type's method that fulfils a public interface is `pub` (`check_fulfilling_is_pub`).
+	if f.owner != nil && f.owner.kind == .Interface do return true
+	return on != nil && reached_through(f, on)
+}
+
+// Whether an instance of a template reaches `f`, a method of `on`, through an interface it asked for `on` as: the bound of the `T` it's made
+// for, or a `match type` arm it's inside, as `Marshal<string> => value.marshal()` is. That's calling the interface's method, as a value of the
+// interface would, which reaches a private type's: it got to the template from its package. A `has` arm asks for no interface, so it reaches
+// only what's `pub`.
+@(private = "file")
+reached_through :: proc(f: ^Fn_Info, on: ^Named_Info) -> bool {
+	if f.owner != on || on.methods[f.name] != f do return false
+	asks :: proc(iface, t: ^Type, on: ^Named_Info, name: string) -> bool {
+		t := prune(t)
+		return (t.kind == .Named || t.kind == .Variant) && t.info == on && slice.contains(fulfilling_names(iface), name)
+	}
+	for took in c.asked_as do if asks(took.iface, took.type, on, f.name) do return true
+	if c.in_fn == nil || c.in_fn.specialization == nil do return false
+	for p in c.in_fn.tparams do for b in p.constraints do if asks(b, p, on, f.name) do return true
+	for p in c.in_fn.owner_params do for b in p.constraints do if asks(b, p, on, f.name) do return true
+	return false
 }
 
 // Only its package may read what an opaque type of one value holds, unless that's a primitive, which `string(email)` could always read anywhere.
@@ -8267,7 +8284,7 @@ check_field :: proc(e: ^Expr, v: Field_Expr, expected: ^Type) -> ^Type {
 			return variant_type(info, args, i)
 		}
 		if m, ok := info.methods[v.name]; ok && !m.has_self {
-			check_fn_is_visible(m, v.name_pos, v.name_end)
+			check_fn_is_visible(m, v.name_pos, v.name_end, info)
 			return fn_value(m, e)
 		}
 		if b, ok := info.consts[v.name]; ok {
@@ -10026,7 +10043,7 @@ check_static_call :: proc(e: ^Expr, v: Call, info: ^Named_Info, callee: Field_Ex
 		error(callee.name_pos, callee.name_end, fmt.tprintf("`%s` is a method, so it's called on a value of `%s`", callee.name, info.name), fmt.tprintf("Write `value.%s(...)`, where `value` is a `%s`.", callee.name, info.name))
 		return t_poison
 	}
-	check_fn_is_visible(m, callee.name_pos, callee.name_end)
+	check_fn_is_visible(m, callee.name_pos, callee.name_end, info)
 	owner_args := given_args
 	if !through_param || len(owner_args) != len(info.params) {
 		owner_args = fresh_vars(len(info.params))
@@ -10109,8 +10126,7 @@ check_method_call :: proc(e: ^Expr, v: Call, callee: Field_Expr, expected: ^Type
 			return t_poison
 		}
 		if ok && m.has_self {
-			// A type's own `toString` is how `${value}` shows it, from any package, so calling it is no more than that.
-			if !(callee.name == "toString" && len(v.args) == 0 && v.trailing == nil && shows_by(m)) do check_fn_is_visible(m, callee.name_pos, callee.name_end)
+			check_fn_is_visible(m, callee.name_pos, callee.name_end, receiver.info)
 			args := receiver.args
 			if receiver.kind == .Prim do args = nil
 			result = check_fn_call(e, v, m, args, optional ? nil : expected, callee.name)

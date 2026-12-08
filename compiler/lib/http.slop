@@ -1234,7 +1234,7 @@ fn namedAs<T, To>(name: string): string {
 // what a value is.
 fn ownText<E, To>(why: E): string {
   return match type E {
-    has toString => why.toString()
+    has toString => "${why}"
     union => {
       var said = $typeName(why)
       inline for v in variantsOf<E>() {
@@ -1250,7 +1250,7 @@ fn ownText<E, To>(why: E): string {
 // union's for one of its variants.
 fn memberText<M, To>(held: M, name: string): string {
   return match type M {
-    has toString => held.toString()
+    has toString => "${held}"
     union => ownText<M, To>(held)
     _ => namedAs<M, To>(name)
   }

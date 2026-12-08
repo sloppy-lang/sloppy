@@ -306,12 +306,14 @@ fn aboutEntries<V: Marshal>(_: Map<string, V>, b: Building, config: $Config, fie
   return About { kind: K_MAP, part: inside.part, many: false }
 }
 
+// One whose declaration says what it's sent as, as `type Stamp: Marshal<string>` does, is that, whatever it holds.
 fn aboutOne<X: Marshal>(b: Building, config: $Config, field: string): About {
-  return match type X {
-    has unmarshal => aboutText<X>(b, config, field)
-    record => About { kind: K_RECORD, part: planOf<X>(b), many: false }
-    union => if namesOnly<X>() { About { kind: K_SCALAR, part: -1, many: false } } else { About { kind: K_CHOICE, part: planOf<X>(b), many: false } }
-    _ => aboutText<X>(b, config, field)
+  return if typeArgsOf<X, Marshal>().length > 0 { aboutText<X>(b, config, field) } else {
+    match type X {
+      record => About { kind: K_RECORD, part: planOf<X>(b), many: false }
+      union => if namesOnly<X>() { About { kind: K_SCALAR, part: -1, many: false } } else { About { kind: K_CHOICE, part: planOf<X>(b), many: false } }
+      _ => aboutText<X>(b, config, field)
+    }
   }
 }
 
@@ -666,12 +668,13 @@ fn isNil(element: Element): bool {
 
 // Whether an empty element is a `None` of this, which it is for anything read from text but a `string`, whose empty text is a value.
 fn blankIsNone<X>(): bool {
-  return match type X {
-    string => false
-    has unmarshal => true
-    record => false
-    union => namesOnly<X>()
-    _ => true
+  return if typeArgsOf<X, Marshal>().length > 0 { true } else {
+    match type X {
+      string => false
+      record => false
+      union => namesOnly<X>()
+      _ => true
+    }
   }
 }
 
@@ -784,25 +787,26 @@ fn entriesFrom<V: Marshal>(element: Element, target: Target, r: Reading): Map<st
 // One value from the element it's in, or its attribute. `nth` is which match of `target` from `parent` that element is, for saying where. `outer` is the
 // map's own target, for an entry of one.
 fn valueFrom<X: Marshal>(holder: Element, target: Target, nth: int, parent: Element, r: Reading, outer: Target? = None): X? {
-  return match type X {
-    has unmarshal => scalarFrom<X>(holder, target, nth, parent, r, outer)
-    record => {
-      r.entered.push(Entered { parent, target: outer ?? target, nth })
-      let value = fieldsFrom<X>(holder, r.plans[target.part].targets, r)
-      let _ = r.entered.pop()
-      value
-    }
-    union => {
-      if namesOnly<X>() {
-        scalarFrom<X>(holder, target, nth, parent, r, outer)
-      } else {
+  return if typeArgsOf<X, Marshal>().length > 0 { scalarFrom<X>(holder, target, nth, parent, r, outer) } else {
+    match type X {
+      record => {
         r.entered.push(Entered { parent, target: outer ?? target, nth })
-        let value = variantFrom<X>(holder, r.plans[target.part], r)
+        let value = fieldsFrom<X>(holder, r.plans[target.part].targets, r)
         let _ = r.entered.pop()
         value
       }
+      union => {
+        if namesOnly<X>() {
+          scalarFrom<X>(holder, target, nth, parent, r, outer)
+        } else {
+          r.entered.push(Entered { parent, target: outer ?? target, nth })
+          let value = variantFrom<X>(holder, r.plans[target.part], r)
+          let _ = r.entered.pop()
+          value
+        }
+      }
+      _ => scalarFrom<X>(holder, target, nth, parent, r, outer)
     }
-    _ => scalarFrom<X>(holder, target, nth, parent, r, outer)
   }
 }
 
@@ -1128,17 +1132,20 @@ fn entriesInto<V: Marshal>(into: Made, target: Target, value: Map<string, V>, pl
 
 // One value at `target`. `each` is for an item of a list, which gets an element of its own even where it's that element's attribute.
 fn oneInto<X: Marshal>(into: Made, target: Target, value: X, plans: List<Plan>, each: bool) {
-  match type X {
-    has unmarshal => scalarInto<X>(into, target, value, each)
-    record => fieldsInto<X>(into.leaf(target, each), plans[target.part].targets, value, plans)
-    union => {
-      if namesOnly<X>() {
-        scalarInto<X>(into, target, value, each)
-      } else {
-        variantInto<X>(into.through(target.steps, target.steps.length), plans[target.part], value, plans)
+  if typeArgsOf<X, Marshal>().length > 0 {
+    scalarInto<X>(into, target, value, each)
+  } else {
+    match type X {
+      record => fieldsInto<X>(into.leaf(target, each), plans[target.part].targets, value, plans)
+      union => {
+        if namesOnly<X>() {
+          scalarInto<X>(into, target, value, each)
+        } else {
+          variantInto<X>(into.through(target.steps, target.steps.length), plans[target.part], value, plans)
+        }
       }
+      _ => scalarInto<X>(into, target, value, each)
     }
-    _ => scalarInto<X>(into, target, value, each)
   }
 }
 

@@ -131,6 +131,26 @@ an_unclosed_interpolation_is_one_error :: proc(t: ^testing.T) {
 	}
 }
 
+// A standard library's template is held to what's `pub`, as any package's is: it reaches the program's private type's method only through the
+// interface it asked for the type as, and its `has` arm doesn't take a type whose method it couldn't call, so the one call that asked for
+// nothing is the one mistake.
+@(test)
+a_library_template_reaches_only_what_it_could_call :: proc(t: ^testing.T) {
+	REACHING :: "// One.\npub fn secret<T>(x: T): string {\n  return match type T {\n    _ => x.secret()\n  }\n}\n\n// Two.\npub fn told<T>(x: T): string {\n  return match type T {\n    has secret => x.secret()\n    _ => \"none\"\n  }\n}\n\n// Three.\npub fn sent<T>(x: T): string {\n  return match type T {\n    Marshal<string> => x.marshal()\n    _ => \"?\"\n  }\n}\n"
+	kept := LIBRARIES
+	LIBRARIES = slice.concatenate([][]Library{kept, {{name = "reaching", slop = REACHING}}})
+	defer LIBRARIES = kept
+	file := new(Source_File)
+	file.path = "main.slop"
+	file.text = "import std/reaching\n\ntype Code: Marshal<string> = { n: int }\nfn Code.marshal(self): string { return \"c\" }\nfn Code.unmarshal(raw: string): Result<Code> { return Ok(Code { n: 1 }) }\nfn Code.secret(self): string { return \"s\" }\n\nfn main() {\n  print(reaching.told(Code { n: 1 }))\n  print(reaching.sent(Code { n: 1 }))\n  print(reaching.secret(Code { n: 1 }))\n}\n"
+	check_program(file)
+	if !program_has_errors(file) do check_generated_code(file)
+	b := strings.builder_make(context.temp_allocator)
+	for source in files_with_errors(file) do strings.write_string(&b, format_diagnostics(source))
+	got := strings.to_string(b)
+	testing.expectf(t, strings.count(got, "error:") == 1 && strings.contains(got, "error: `Code.secret` is private to") && strings.contains(got, "reaching.secret<Code>"), "only the call that asked for nothing:\n%s", got)
+}
+
 // A mistake in a library's code, which is only checked once a program calls it, is said in the library's file, at its line, and points at the
 // program's call that reached it, through other functions of the library or not. Said at once or once the program's types are settled, it's the same.
 @(test)

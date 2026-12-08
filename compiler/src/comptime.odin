@@ -1074,7 +1074,7 @@ Type_Arm_Test :: struct {
 
 // `match type T { ... }`. In an instance: the arm that takes `T`, which the caller puts in its place and checks. At the template: nil and
 // the type it would have, with every arm checked and what that said forgotten, as for an `inline for`'s body.
-check_match_type :: proc(e: ^Expr, v: Match_Type, expected: ^Type, want_value: bool) -> (chosen: ^Expr, t: ^Type) {
+check_match_type :: proc(e: ^Expr, v: Match_Type, expected: ^Type, want_value: bool) -> (chosen: ^Expr, t: ^Type, took: Asked_As) {
 	in_template(e.pos, v.subject.end, "a `match type`")
 	subject := match_subject(v.subject)
 	tests := make([]Type_Arm_Test, len(v.arms), context.temp_allocator)
@@ -1095,15 +1095,16 @@ check_match_type :: proc(e: ^Expr, v: Match_Type, expected: ^Type, want_value: b
 	}
 
 	if c.in_fn != nil && c.in_fn.specialization != nil {
-		if subject.kind == .Poison do return nil, t_poison
+		if subject.kind == .Poison do return nil, t_poison, {}
 		for test, i in tests {
 			if type_arm_takes(subject, test) {
 				if len(v.arms) > 1 do c.comptime.dropped = true
-				return v.arms[i].body, nil
+				// An interface's arm reaches what makes the type that interface, as a bound does: see `reached_through`.
+				return v.arms[i].body, nil, Asked_As{subject, test.bound}
 			}
 		}
 		// A query's `set ${...}` given what isn't a change it can write says why, at the query.
-		if set_refused(c.in_fn, subject, e) do return nil, t_poison
+		if set_refused(c.in_fn, subject, e) do return nil, t_poison, {}
 		// A type a library's template doesn't take is said at the caller's call, since it's theirs to change.
 		names := make([dynamic]string, context.temp_allocator)
 		for arm in v.arms do append(&names, fmt.tprintf("`%s`", checked_text()[arm.pos.offset:arm.end]))
@@ -1116,7 +1117,7 @@ check_match_type :: proc(e: ^Expr, v: Match_Type, expected: ^Type, want_value: b
 		c.pkg = saved
 		d := report(c.file, e.pos, v.subject.end, message, help)
 		c.comptime.at_call[Said{d.pos.offset, d.message}] = true
-		return nil, t_poison
+		return nil, t_poison, {}
 	}
 
 	// Each arm is checked with `T` as the arm takes it, where that's known, so an editor sees what it would mean: `value.upper()` in a
@@ -1142,8 +1143,8 @@ check_match_type :: proc(e: ^Expr, v: Match_Type, expected: ^Type, want_value: b
 		if target != nil do target^ = saved
 		if result == nil && clean && as == nil && tests[i].bound == nil do result = got
 	}
-	if !want_value do return nil, t_void
-	return nil, expected if expected != nil else result if result != nil else t_poison
+	if !want_value do return nil, t_void, {}
+	return nil, expected if expected != nil else result if result != nil else t_poison, {}
 }
 
 // An arm at the template, with what checking it said forgotten except how it's written. Its type, if checking said nothing.
@@ -1229,11 +1230,20 @@ type_arm_takes :: proc(t: ^Type, test: Type_Arm_Test) -> bool {
 		// A value held as one, which is whichever of its types it holds: nothing about that type is known here.
 		return t.kind == .Named && t.info != nil && t.info.kind == .Interface
 	case .Has:
-		if t.kind != .Named && t.kind != .Variant && t.kind != .Prim do return false
-		return t.info != nil && test.name in t.info.methods
+		// A method the template's package could call, as code there could: another package's private one isn't there for it. A type's own
+		// `toString` is what `${value}` shows it with, from any package, so `has toString` takes it, and `"${value}"` shows it.
+		if t.kind != .Named && t.kind != .Variant && t.kind != .Prim || t.info == nil do return false
+		m, has := t.info.methods[test.name]
+		if has && test.name == "toString" && to_string_method(t) != nil do return true
+		return has && may_call(m, t.info)
 	case .Type:
 		switch {
 		case test.any_of != nil: return (t.kind == .Named || t.kind == .Variant) && through_alias(t.info) == test.any_of
+		// `Marshal<string>` takes a type whose declaration says it's sent as a `string`, as `typeArgsOf<T, Marshal>()` reads it, so its
+		// `marshal` gives one. Any other type that can be encoded is `Marshal`, but sent field by field, or as what it is.
+		case test.bound != nil && said_wire(test.bound) != nil:
+			given := type_args_of(t, test.bound)
+			return len(given) == 1 && types_equal(given[0], said_wire(test.bound))
 		// A variant is one of its union's values, so it satisfies what its union does, as a call's `T` would.
 		case test.bound != nil: return satisfies(t.kind == .Variant ? named_type(t.info, t.args) : t, test.bound) == ""
 		case: return types_equal(t, test.exact)
@@ -1296,6 +1306,13 @@ specialize :: proc(f: ^Fn_Info, types: []^Type, asked_in: ^Source_File, at: ^Exp
 
 	saved_pkg, saved_file, saved_prelude, saved_binding := c.pkg, c.file, c.in_prelude, c.next_binding
 	defer c.pkg, c.file, c.in_prelude, c.next_binding = saved_pkg, saved_file, saved_prelude, saved_binding
+	// What the arms of the instance that asked for this one took its types as are that one's: this one asks for its own.
+	saved_asked := c.asked_as
+	c.asked_as = nil
+	defer {
+		delete(c.asked_as)
+		c.asked_as = saved_asked
+	}
 	c.pkg = c.root // named as the program would write it
 	sp.label = instance_label(f, types)
 	c.pkg, c.file, c.in_prelude = f.pkg, f.pkg.file, f.library == "prelude"

@@ -98,7 +98,7 @@ fn xmlProblems(failure: xmlText.Failure): Response {
 fn sentOf<R, Sent>(value: R): Sent {
   if $isType<R, Sent>() { return $asSame<R, Sent>(value) }
   match type R {
-    has marshal => { return $asSame(value.marshal()) }
+    Marshal<Sent> => { return value.marshal() }
     _ => {}
   }
   panic("a route gives what its `answer` shape is for")

@@ -823,7 +823,7 @@ fn described<E>(why: E): string {
 // what a value is.
 fn ownText<E>(why: E): string {
   return match type E {
-    has toString => why.toString()
+    has toString => "${why}"
     union => {
       var said = $typeName(why)
       inline for v in variantsOf<E>() {
@@ -845,7 +845,7 @@ fn heldAs<T>(name: string): string {
 // union's for one of its variants.
 fn memberText<M>(held: M, name: string): string {
   return match type M {
-    has toString => held.toString()
+    has toString => "${held}"
     union => ownText(held)
     _ => heldAs<M>(name)
   }

@@ -1,10 +1,10 @@
 // `T.f()` in a `match type` arm is the function of the type `T` turned out to be, and is held to what this package can see, as writing the type's
-// name would be.
+// name would be. So `has` takes only a type whose function this package could call.
 import secret
 
 fn build<T>(): T {
   return match type T {
-    has make => T.make() // error: private
+    _ => T.make() // error: private
   }
 }
 
@@ -14,7 +14,14 @@ fn issued<T>(): T {
   }
 }
 
+fn made<T>(): T {
+  return match type T { // related: here, in `made<secret.Token>`
+    has make => T.make()
+  }
+}
+
 fn main() {
   print(build<secret.Token>().value) // related: is asked for here
   print(issued<secret.Token>().value)
+  print(made<secret.Token>().value) // error: `made` doesn't take `secret.Token`, as no arm of its `match type` does
 }

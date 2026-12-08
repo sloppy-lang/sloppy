@@ -9,4 +9,20 @@ pub fn Tag.unmarshal(raw: string): Result<Tag> {
 // Kept to this package, though any can show a `Tag` with it, as `${tag}` does.
 fn Tag.toString(self): string { return "tag ${self.name}" }
 
+// Kept to this package, and nothing shows a `Tag` with it.
+fn Tag.label(self): string { return "tag label" }
+
 pub fn tag(name: string): Tag { return Tag { name } }
+
+// A public type sent as a number, which a template asking for text doesn't take.
+pub type Count: Marshal<int> = { n: int }
+pub fn Count.marshal(self): int { return self.n }
+pub fn Count.unmarshal(raw: int): Result<Count> { return Ok(Count { n: raw }) }
+
+// A public type with a `marshal` of its own that it doesn't say makes it anything.
+pub type Loose = { n: int }
+pub fn Loose.marshal(self): string { return "loose" }
+
+// A public type whose `label` is `pub`, which any template can call.
+pub type Badge = { n: int }
+pub fn Badge.label(self): string { return "badge ${self.n}" }

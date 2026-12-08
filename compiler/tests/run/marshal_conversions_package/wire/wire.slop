@@ -1,9 +1,17 @@
 // A user's own format, which writes and reads a type sent as text through its conversions, as a standard library would.
 
-// What a value is sent as, when it's sent as text.
+// What a value is sent as, when its declaration says it's sent as text.
 pub fn text<T>(value: T): string {
   return match type T {
     Marshal<string> => value.marshal()
+    _ => "?"
+  }
+}
+
+// Each of them, as text, in a closure inside the arm.
+pub fn texts<T>(values: List<T>): string {
+  return match type T {
+    Marshal<string> => values.map(v => v.marshal()).join(",")
     _ => "?"
   }
 }
@@ -16,10 +24,38 @@ pub fn read<T>(raw: string): T? {
   }
 }
 
-// What a value says of itself, if it has a `toString` of its own: calling it is what showing it does, from any package.
+// What a value says of itself, if it has a `toString` of its own: `${value}` shows it with that, from any package.
 pub fn said<T>(value: T): string {
   return match type T {
-    has toString => value.toString()
+    has toString => "${value}"
     _ => "plain"
   }
 }
+
+// What a value's `label` says, where this package could call it: another package's private one isn't, so the arm doesn't take its type.
+pub fn labelled<T>(value: T): string {
+  return match type T {
+    has label => value.label()
+    _ => "unlabelled"
+  }
+}
+
+pub interface Named { fn name(self): string }
+
+// A value's name, through the interface its type says it is, as a value of `Named` would give it.
+pub fn nameOf<T>(value: T): string {
+  return match type T {
+    Named => value.name()
+    _ => "-"
+  }
+}
+
+// Which of two comes first, through the `Ord` it's bound by, in a template made for each type.
+pub fn compared<T: Ord>(a: T, b: T): int {
+  return match type T {
+    _ => a.compare(b)
+  }
+}
+
+// The least of them, as `<` orders them.
+pub fn least<T: Ord>(values: List<T>): T { return values.sortedBy(v => v)[0] }
