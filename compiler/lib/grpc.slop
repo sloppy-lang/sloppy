@@ -121,6 +121,11 @@ import std/program
 import std/io { stderr }
 import std/shape as shapes
 
+// `http`'s C, which says an error with its name in front unless what `debug` wrote of it starts with it: see `whatFailed`.
+extern "http.h" checked {
+  fn sl_http_named(name: string, text: string): string
+}
+
 // A gRPC status, as a call fails with one. The OK status isn't here, as a call that has it doesn't fail; a number the codes don't name is
 // `.Unrecognized`, kept so it can be matched, logged and sent back.
 pub type Status =
@@ -834,12 +839,12 @@ fn whatFailed<E>(why: E): string {
     union => {
       var said = shapes.nameOf<E>()
       inline for v in variantsOf<E>() {
-        if let held = v.of(why) { said = if v.isMember { whatFailed(held) } else { "${shapes.nameOf<E>()}.${named(v.name, cutShort(held))}" } }
+        if let held = v.of(why) { said = if v.isMember { whatFailed(held) } else { "${shapes.nameOf<E>()}.${sl_http_named(v.name, cutShort(held))}" } }
       }
       said
     }
     interface => heldFailed(why)
-    record => named(shapes.nameOf<E>(), cutShort(why))
+    record => sl_http_named(shapes.nameOf<E>(), cutShort(why))
     _ => "${shapes.nameOf<E>()}: ${cutShort(why)}"
   }
 }
@@ -850,15 +855,6 @@ fn heldFailed<E>(why: E): string {
     Shown => "${shapes.nameOfValue(why)}: ${debug("${why}", total: 1000)}"
     _ => shapes.nameOfValue(why)
   }
-}
-
-// What `debug` wrote of a value of the type or variant `name`, which starts with that name, unqualified, unless it has a `debug` or
-// `toString` of its own: then `name` goes first, as `Told.Missing: told`.
-fn named(name: string, text: string): string {
-  var bare = if let at = name.indexOf("<") { name.slice(0, to: at) } else { name }
-  if let at = bare.indexOf(".") { bare = bare.slice(at + 1) }
-  let n = bare.length
-  return if text.startsWith(bare) && (text.length == n || text.byteAt(n) == 32 || text.byteAt(n) == 40) { text } else { "${name}: ${text}" }
 }
 
 // Three values deep, ten items, a hundred characters of a string and a thousand bytes in all.

@@ -218,6 +218,28 @@ void sl_http_h2_watch(int64_t stream, int64_t gone); /* the request's `gone`, a 
 void sl_http_h2_respond(int64_t stream, int64_t status, SlString *headers, SlString *body, SlString *file);
 void sl_http_h2_trail(int64_t stream, SlString *lines); /* `sl_http_stream_trail` over HTTP/2, apart so only a program that reaches it has it */
 
+/* What standard error gets of an error, from what `debug` wrote of it and its type's or variant's name as `shape.nameOf` writes it: the text as
+ * it is if it starts with that name as `debug` writes one, unqualified and without type arguments, followed by ` {`, `(` or nothing, and
+ * otherwise `name: text`, as for a type with a `debug` or `toString` of its own. `http` and `grpc`'s `whatFailed` call it, once in a program
+ * however many types of error it logs, and only a program that logs one has it. */
+static __attribute__((noinline, unused)) SlString *sl_http_named(SlString *name, SlString *text) {
+    const char *end = memchr(name->bytes, '<', (size_t)name->len), *bare;
+    if (!end) end = name->bytes + name->len;
+    for (bare = end; bare > name->bytes && bare[-1] != '.';) bare--;
+    const size_t n = (size_t)(end - bare), had = (size_t)name->len, len = had + 2 + (size_t)text->len;
+    if ((size_t)text->len >= n && memcmp(text->bytes, bare, n) == 0 && ((size_t)text->len == n || text->bytes[n] == ' ' || text->bytes[n] == '(')) {
+        sl_retain(text);
+        return text;
+    }
+    char *joined = sl_buf_alloc(len + 1);
+    if (!joined) __builtin_abort();
+    memcpy(joined, name->bytes, had);
+    memcpy(joined + had, ": ", 2);
+    memcpy(joined + had + 2, text->bytes, (size_t)text->len);
+    joined[len] = 0;
+    return sl_string_take(joined, (int64_t)len);
+}
+
 /* A 405's `Allow` so far, as `GET, POST`, with `method` after it unless it's there already, as two routes on a pattern can have the same method. Here rather than in
  * http.c, so it's built with the program, which every server is: the libraries' C keeps an unwind table for each function, even in a stripped build. */
 static inline SlString *sl_http_allowing(SlString *allowed, SlString *method) {

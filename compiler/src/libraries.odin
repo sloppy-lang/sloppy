@@ -272,7 +272,8 @@ LIBRARIES := []Library {
 	{name = "semver", slop = #load("../lib/semver.slop", string)},
 	{name = "gherkin", slop = #load("../lib/gherkin.slop", string)},
 	{name = "proto", slop = #load("../lib/proto.slop", string) + PROTO_BUNDLED},
-	{name = "grpc", slop = #load("../lib/grpc.slop", string)},
+	// Its one `extern` is `http.h`'s `sl_http_named`, which takes and gives the runtime's strings, as `http`'s own do.
+	{name = "grpc", slop = #load("../lib/grpc.slop", string), lends_strings = true},
 	{name = "decimal", slop = #load("../lib/decimal.slop", string)},
 	{name = "format", slop = #load("../lib/format.slop", string)},
 	{name = "shape", slop = #load("../lib/shape.slop", string)},

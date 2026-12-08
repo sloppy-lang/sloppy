@@ -1204,6 +1204,9 @@ fn errorResponse<E>(why: E, style: Style): Response {
   }
 }
 
+// An error's name in front of what `debug` wrote of it, unless that starts with the name, as a type without its own `debug` does.
+extern "http.h" checked { fn sl_http_named(name: string, text: string): string }
+
 // What standard error gets of an error: its type's name, as `nameOfValue` says it, so a declared union's is its variant's, as `Told.Missing`,
 // and a value held as an interface, at any depth, is the type it holds. Then its own text, or else its fields as `debug` shows them, a
 // `Redacted` one as `***`, cut short. Only the server's log has it: what the client is sent says nothing of it.
@@ -1214,12 +1217,12 @@ fn whatFailed<E>(why: E): string {
     union => {
       var said = nameOf<E>()
       inline for v in variantsOf<E>() {
-        if let held = v.of(why) { said = if v.isMember { whatFailed(held) } else { "${nameOf<E>()}.${named(v.name, cutShort(held))}" } }
+        if let held = v.of(why) { said = if v.isMember { whatFailed(held) } else { "${nameOf<E>()}.${sl_http_named(v.name, cutShort(held))}" } }
       }
       said
     }
     interface => heldFailed(why)
-    record => named(nameOf<E>(), cutShort(why))
+    record => sl_http_named(nameOf<E>(), cutShort(why))
     _ => "${nameOf<E>()}: ${cutShort(why)}"
   }
 }
@@ -1230,15 +1233,6 @@ fn heldFailed<E>(why: E): string {
     Shown => "${nameOfValue(why)}: ${debug("${why}", total: 1000)}"
     _ => nameOfValue(why)
   }
-}
-
-// What `debug` wrote of a value of the type or variant `name`, which starts with that name, unqualified, as `Quiet { `, unless it has a
-// `debug` or `toString` of its own: then `name` goes first, as `Told.Missing: told`.
-fn named(name: string, text: string): string {
-  var bare = if let at = name.indexOf("<") { name.slice(0, to: at) } else { name }
-  if let at = bare.indexOf(".") { bare = bare.slice(at + 1) }
-  let n = bare.length
-  return if text.startsWith(bare) && (text.length == n || text.byteAt(n) == 32 || text.byteAt(n) == 40) { text } else { "${name}: ${text}" }
 }
 
 // Three values deep, ten items, a hundred characters of a string and a thousand bytes in all, so a huge error is a line.
