@@ -14,6 +14,10 @@ type Odd: Faulty = | Up { n: int } | Down
 fn Odd.fault(self): int { return 2 }
 type Code(int): Faulty
 fn Code.fault(self): int { return 3 }
+type Box<T> = { inner: T }
+fn describe<T>(): string { return shape.nameOf<T>() }
+fn describeValue<T>(x: T): string { return shape.nameOfValue(x) }
+fn Box.named(self): string { return describeValue(self.inner) }
 
 fn main() {
   let a: Faulty = Hidden { note: "n" }
@@ -33,4 +37,11 @@ fn main() {
   // Each function type is named for what it takes and gives, though in C each is the same.
   print("${shape.nameOf<fn(): int>()}; ${shape.nameOf<fn(int): string>()}; ${shape.nameOf<List<fn(string, bool)>>()}") // expect: fn(): int; fn(int): string; List<fn(string, bool)>
   print("${shape.nameOfValue(() => 1)}; ${shape.nameOfValue((x: int) => "${x}")}") // expect: fn(): int; fn(int): string
+  // And through a generic function, or a generic type's method, which is made for each function type it's given, as `nameOf` is.
+  print("${describe<fn(): int>()}; ${describe<fn(int): string>()}") // expect: fn(): int; fn(int): string
+  print("${describe<Box<fn(): int>>()}; ${describe<Box<fn(int): string>>()}") // expect: Box<fn(): int>; Box<fn(int): string>
+  let f = () => 1
+  let g = (x: int) => "${x}"
+  print("${describeValue(f)}; ${describeValue(g)}; ${describeValue(Box { inner: f })}; ${describeValue(Box { inner: g })}") // expect: fn(): int; fn(int): string; Box<fn(): int>; Box<fn(int): string>
+  print("${Box { inner: f }.named()}; ${Box { inner: g }.named()}") // expect: fn(): int; fn(int): string
 }
