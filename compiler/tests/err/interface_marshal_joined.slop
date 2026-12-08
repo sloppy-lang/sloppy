@@ -1,0 +1,4 @@
+// An interface asks only that its types are `Marshal`, and not as a bound is written, with more joined on.
+interface Joined: Marshal + Ord { fn label(self): string } // error: an interface can ask only that its types are `Marshal`, so nothing's joined to it with `+`
+
+fn main() {}

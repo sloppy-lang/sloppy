@@ -4,6 +4,7 @@ import std/json
 import std/tasks
 
 interface Sent: Marshal { fn label(self): string }
+interface Said: Marshal<void> { fn label(self): string } // error: `Said` can ask that its types are `Marshal`, but what each one is sent as is that type's to say
 
 type Count(int): Marshal, Sent
 fn Count.label(self) { return "count" }

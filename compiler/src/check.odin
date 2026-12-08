@@ -3583,6 +3583,9 @@ declare_wire_of :: proc(info: ^Named_Info, d: ^Interface_Decl) {
 			error(te.pos, te.end, fmt.tprintf("only `Marshal` can be asked of the types that say `%s`, and `%s` isn't it", d.name, written), fmt.tprintf("Take `%s` out, and write it on each type that's one, as `type T: %s, %s`.", written, written, d.name))
 		case len(t.args) > 0 && prune(t.args[0]).kind != .Void:
 			error(te.pos, te.end, fmt.tprintf("`%s` can ask that its types are `Marshal`, but what each one is sent as is that type's to say", d.name), fmt.tprintf("Write `interface %s: Marshal`, and `: Marshal<%s>` on a type that's sent as that.", d.name, type_name(t.args[0])))
+		case written_args(te):
+			// `Marshal<void>` is `Marshal`, but saying so says what its types are sent as, which isn't the interface's to say.
+			error(te.pos, te.end, fmt.tprintf("`%s` can ask that its types are `Marshal`, but what each one is sent as is that type's to say", d.name), fmt.tprintf("Write `interface %s: Marshal`.", d.name))
 		case said:
 			error(te.pos, te.end, fmt.tprintf("`%s` says `Marshal` twice", d.name), "Take one out.")
 		case d.is_mutable:
@@ -3597,6 +3600,13 @@ declare_wire_of :: proc(info: ^Named_Info, d: ^Interface_Decl) {
 	for m in parse_generated_methods(c.file, "interface Sent {\nfn $marshal(self): $Wire\nfn $writeJsonSpelled(self, out: $JsonOut)\n}\n", d.pos, d.end) {
 		info.methods[m.name] = declare_fn(m, info, info.params)
 	}
+}
+
+// Whether a type is written with type arguments, as `Marshal<void>` is.
+@(private = "file")
+written_args :: proc(te: ^Type_Expr) -> bool {
+	name, is_name := te.v.(Type_Name)
+	return is_name && len(name.args) > 0
 }
 
 // A type's declaration as far as `=`, saying `Marshal` first and then what it says now, as `type NotFound: Marshal, http.HttpError`.

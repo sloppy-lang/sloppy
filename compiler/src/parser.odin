@@ -2409,6 +2409,12 @@ parse_interface :: proc(p: ^Parser, is_pub, is_mutable: bool) -> ^Interface_Decl
 		asks := make([dynamic]^Type_Expr)
 		for {
 			append(&asks, parse_type(p))
+			// `interface E: Marshal + Ord`, as a bound is written: only `Marshal` can be asked, and nothing's joined to it.
+			for at(p, .Plus) {
+				joined := next(p)
+				_ = parse_type(p)
+				fail(p, joined, "an interface can ask only that its types are `Marshal`, so nothing's joined to it with `+`", "Take `+` and what follows it out, and write that on each type that's one.")
+			}
 			if !accept_comma(p) do break
 		}
 		d.asks = asks[:]
