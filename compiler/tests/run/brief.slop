@@ -1,0 +1,51 @@
+// `brief` tells a value as a server logs an error: its type's name, a declared union's by its variant and one held as an interface's by
+// the type it holds, then its own text if it's `Shown`, or else its fields as `debug` shows them, cut short past a depth, a number of
+// items, a string's characters and a total, each cut said with `…`. A `Redacted` value is `***`. A bracket, a quote or a comma inside a
+// string or a character is part of it.
+import std/collections { Map }
+import std/format { Redacted }
+
+type Said = { why: string }
+fn Said.toString(self): string { return "said ${self.why}" }
+type Kept = { user: string, password: Redacted<string> }
+type Kinds =
+  | Gone { what: string }
+  | Late
+type Told =
+  | Missing { what: string }
+  | Slow
+fn Told.toString(self): string { return "told" }
+interface Faulty { fn fault(self): int }
+type Hidden: Faulty = { note: string }
+fn Hidden.fault(self): int { return 1 }
+type Odd: Faulty = | Up { n: int } | Down
+fn Odd.fault(self): int { return 2 }
+interface Worded { fn toString(self): string }
+type Plain: Worded = { secret: string }
+fn Plain.toString(self): string { return "worded" }
+type Deep = { name: string, inner: Deep? }
+type Marks = { text: string, c: Char, tags: Map<string, int> }
+
+fn deep(levels: int): Deep { return Deep { name: "${levels}", inner: if levels > 1 { Some(deep(levels - 1)) } else { None } } }
+
+fn main() {
+  print(brief(Said { why: "w" })) // expect: Said: said w
+  print(brief(Kept { user: "ada", password: Redacted.new("hunter2") })) // expect: Kept { user: "ada", password: *** }
+  print(brief(Kinds.Gone { what: "x" })) // expect: Kinds.Gone { what: "x" }
+  print(brief(Kinds.Late)) // expect: Kinds.Late
+  print(brief(Told.Missing { what: "hunter2" })) // expect: Told.Missing: told
+  print(brief(Error("a message"))) // expect: Error: a message
+  let hidden: Faulty = Hidden { note: "n" }
+  let odd: Faulty = Odd.Up { n: 1 }
+  let worded: Worded = Plain { secret: "hunter2" }
+  print("${brief(hidden)}, ${brief(odd)}, ${brief(worded)}") // expect: Hidden { note: "n" }, Odd.Up { n: 1 }, Plain: worded
+  let either: Said | Kinds = Kinds.Late
+  print(brief(either)) // expect: Kinds.Late
+  print(brief(5)) // expect: int: 5
+  print(brief(deep(5))) // expect: Deep { name: "5", inner: Some(Deep { name: "4", inner: Some(…) }) }
+  print(brief(deep(3), depth: 1)) // expect: Deep { name: "3", inner: Some(…) }
+  print(brief([1, 2, 3, 4, 5], items: 2)) // expect: List<int>: [1, 2, …]
+  print(brief(Said { why: "w" }, total: 4)) // expect: Said…
+  print(brief(Marks { text: "a, \"b\" [c] {d} (e)", c: '{', tags: Map.empty<string, int>().put("k", 1).put("l", 2) }, items: 1)) // expect: Marks { text: "a, \"b\" [c] {d} (e)", … }
+  print(brief(Marks { text: "abcdef", c: '"', tags: Map.empty<string, int>().put("k", 1).put("l", 2) }, chars: 3)) // expect: Marks { text: "abc…", c: '"', tags: {"k": 1, "l": 2} }
+}

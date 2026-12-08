@@ -3261,6 +3261,7 @@ Dispatch :: struct {
 	at:       ^Expr, // the call that asked for it first, and where, for what's made for it that grows
 	file:     ^Source_File,
 	by:       ^Instance,
+	told:     bool, // `$heldDescribed`'s, which tells what each table's type is rather than calling a method: see `held_told`
 }
 
 // The function that calls `f` with `given` on a value of `iface`, as C, first asked for by the call `e`: `params` and `ret` are what the call
@@ -3284,6 +3285,65 @@ dispatch :: proc(e: ^Expr, iface: ^Type, f: ^Fn_Info, given, params: []^Type, re
 	}
 	if c.started_lets > 0 do needs(d.name)
 	return d.name
+}
+
+// The function that tells what a value of `iface` holds, as `describe` tells a value of that type: its type's name, a union's by its variant,
+// then its own text if it has a `toString`, or else what `debug` shows. Only the program's tables know which types it can be, so it's a
+// `dispatch` with a case for each, made as they are.
+@(private = "file")
+held_told :: proc(e: ^Expr, iface: ^Type) -> string {
+	key := tprintf("told %s", type_key(iface))
+	d, made := g.dispatch_of[key]
+	if !made {
+		d = new(Dispatch)
+		d.name = aprintf("dyn_%d", stable_id(tprintf("dyn %s", key)))
+		d.iface, d.method, d.ret, d.told = iface, "$heldDescribed", t_string, true
+		d.at, d.file, d.by = e, g.file, g.emitting
+		g.dispatch_of[strings.clone(key)] = d
+		append(&g.dispatches, d)
+		sbprintf(&g.protos, "static void %s_made(void);\n%s;\n", d.name, dispatch_signature(d))
+	}
+	if c.started_lets > 0 do needs(d.name)
+	return d.name
+}
+
+// The case of `held_told` for one table: what's in the box is read, not taken, as showing a value borrows it.
+@(private = "file")
+told_case :: proc(table: Table_Made) -> string {
+	t := canon(table.concrete)
+	ct := ctype(t)
+	b := strings.builder_make(context.temp_allocator)
+	sbprintf(&b, "  if (vt == %s) {{\n    SlBuilder b;\n    sl_b_init(&b);\n", table.name)
+	if ct.heap {
+		sbprintf(&b, "    %s v = (%s)self;\n", ct.name, ct.name)
+	} else {
+		sbprintf(&b, "    %s v = ((%s *)self)->v;\n", ct.name, held_box(ct))
+	}
+	is_union := t.kind == .Named && t.info != nil && (t.info.kind == .Union || is_by_value_union(t.info))
+	own := show_method(shown_as(t, false), false) != nil
+	if is_union {
+		access := is_by_value_union(t.info) ? "v." : "v->"
+		sbprintf(&b, "    sl_b_text(&b, %s);\n", c_string(fmt.tprintf("%s.", type_name(t))))
+		if own {
+			sbprintf(&b, "    switch (%stag) {{\n", access)
+			for variant, i in t.info.variants do sbprintf(&b, "    case %d: sl_b_text(&b, %s); break;\n", i, c_string(fmt.tprintf("%s: ", variant.name)))
+			strings.write_string(&b, "    default: break;\n    }\n")
+		}
+	} else if own || !shows_its_name(t) {
+		sbprintf(&b, "    sl_b_text(&b, %s);\n", c_string(fmt.tprintf("%s: ", type_name(t))))
+	}
+	sbprintf(&b, "    %s\n", interpolate_call(t, "&b", "v", inside = !own))
+	strings.write_string(&b, "    return sl_b_finish(&b);\n  }\n")
+	return strings.clone(strings.to_string(b))
+}
+
+// Whether what `debug` shows of a value starts with its type's name, as a record's does: `Quiet { secret: "***" }`.
+@(private = "file")
+shows_its_name :: proc(t: ^Type) -> bool {
+	s := shown_as(t, true)
+	if s.kind != .Named || s.info == nil || show_method(s, true) != nil do return false
+	if s.info.kind == .Union || is_by_value_union(s.info) do return true
+	return s.info.kind == .Record && !s.info.is_tuple && !is_list(s.info) && !is_table(s.info) && !is_query_row(s.info)
 }
 
 // `type_key`, with each variant in it told from its union, at any depth, and one that was handed from one that was meant (see `variant_part`).
@@ -3327,6 +3387,12 @@ cover_dispatches :: proc() -> bool {
 			// What's made for a table is asked for where the type became a value of the interface, as its table's own thunks are, unless it's
 			// the call's types that grew, as `h.next((b, b))` makes them do.
 			g.at, g.file, g.emitting = table.at, table.file, table.by
+			if d.told {
+				if c.started_lets > 0 do needs(table.name)
+				append(&d.cases, told_case(table))
+				added = true
+				continue
+			}
 			for t in d.given do if type_size(t) > MAX_TYPE_SIZE / 2 || type_nesting(t, 0) > MAX_TYPE_NESTING / 2 do g.at, g.file, g.emitting = d.at, d.file, d.by
 			thunk := method_thunk(table.concrete, table.iface, d.method, d.given)
 			if c.started_lets > 0 do needs(table.name)
@@ -10194,6 +10260,14 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 	case ".$asSame":
 		if types_equal(canon(inst.to[0]), canon(inst.to[1])) do return "  return sl_a0;\n", true
 		return aprintf("  sl_panic(\"__asSame\", \"`%s` isn't `%s`\");\n", type_name(inst.to[0]), type_name(inst.to[1])), true
+	case ".$heldDescribed":
+		t := canon(inst.to[0])
+		if t.kind != .Named || t.info == nil || t.info.kind != .Interface || is_bound_only(t.info) {
+			return aprintf("  SlBuilder b;\n  sl_b_init(&b);\n  %s\n%s  return sl_b_finish(&b);\n", interpolate_call(t, "&b", "sl_a0", inside = true), release_of(ctype(t), "sl_a0") != "" ? tprintf("  %s\n", release_of(ctype(t), "sl_a0")) : ""), true
+		}
+		told := held_told(nil, t)
+		release := release_of(ctype(t), "sl_a0")
+		return aprintf("  %s_made();\n  SlString *out = %s(sl_a0.self, sl_a0.vt);\n%s  return out;\n", told, told, release != "" ? tprintf("  %s\n", release) : ""), true
 	case ".$typeName":
 		t := canon(inst.to[0])
 		b := strings.builder_make(context.temp_allocator)
