@@ -3809,6 +3809,8 @@ find_instance :: proc(f: ^Fn_Info, from, to: []^Type) -> ^Instance {
 	parts := make([]string, len(concrete), context.temp_allocator)
 	of := f.specialization != nil ? f.specialization.template : f
 	for t, i in concrete do if t.kind == .Variant || (t.kind == .Named && len(t.args) > 0) do parts[i] = variant_part(of, t)
+	// Every function type is `fn` in a key, as each is a closure in C, but `nameOf` and `nameOfValue` write out which.
+	if names_a_type(of) do for t, i in concrete do if has_a_fn_type(t) do parts[i] = tprintf("%s=%s", parts[i], described_name(t))
 	b := strings.builder_make(context.temp_allocator)
 	sbprintf(&b, "%p", f)
 	for t, i in concrete do sbprintf(&b, ",%s%s", type_key(t), parts[i])
@@ -3894,6 +3896,23 @@ key_apart :: proc(t: ^Type, iface: ^Type, method: ^Fn_Info = nil) -> string {
 		sbprintf(&b, ",%s", part)
 	}
 	return strings.to_string(b) if apart else key
+}
+
+// `shape.nameOf` and `shape.nameOfValue`, whose instance writes out its type's name.
+@(private = "file")
+names_a_type :: proc(f: ^Fn_Info) -> bool {
+	return f.library == "prelude" && f.owner == nil && f.decl.body == nil && (f.name == "nameOf" || f.name == "nameOfValue")
+}
+
+// Whether a function type is in `t`, which its key doesn't tell from another.
+@(private = "file")
+has_a_fn_type :: proc(t: ^Type) -> bool {
+	t := prune(t)
+	if t == nil do return false
+	if t.kind == .Fn do return true
+	for a in t.args do if has_a_fn_type(a) do return true
+	for m in t.members do if has_a_fn_type(m) do return true
+	return false
 }
 
 // What a variant adds to the key and the name of `f`'s instance: nothing where `f` can't tell it from its union, its name where it can, and a `~`

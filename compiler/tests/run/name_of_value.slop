@@ -30,4 +30,7 @@ fn main() {
   print("${shape.nameOfValue(5)} ${shape.nameOfValue(maybe)} ${shape.nameOfValue([1])} ${shape.nameOfValue("s")}") // expect: int int? List<int> string
   let held: List<Faulty> = [a, b, c, Odd.Down]
   print(held.map(x => shape.nameOfValue(x)).join(", ")) // expect: Hidden, Odd.Up, Code, Odd.Down
+  // Each function type is named for what it takes and gives, though in C each is the same.
+  print("${shape.nameOf<fn(): int>()}; ${shape.nameOf<fn(int): string>()}; ${shape.nameOf<List<fn(string, bool)>>()}") // expect: fn(): int; fn(int): string; List<fn(string, bool)>
+  print("${shape.nameOfValue(() => 1)}; ${shape.nameOfValue((x: int) => "${x}")}") // expect: fn(): int; fn(int): string
 }
