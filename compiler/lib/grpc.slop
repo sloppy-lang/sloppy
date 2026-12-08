@@ -844,7 +844,7 @@ fn whatFailed<E>(why: E): string {
       said
     }
     // As what it holds would be, and a held variant's union before it, as `Odd.Up { n: 1 }`: never by the interface's `toString`.
-    interface => if let at = shapes.nameOfValue(why).split("<")[0].lastIndexOf(".") { "${shapes.nameOfValue(why).slice(0, to: at + 1)}${sl_http_named(shapes.nameOfValue(why).slice(at + 1), cutShort(why))}" } else { sl_http_named(shapes.nameOfValue(why), cutShort(why)) }
+    interface => if let at = shapes.nameOfValue(why).slice(0, to: shapes.nameOfValue(why).indexOf("<")).lastIndexOf(".") { "${shapes.nameOfValue(why).slice(0, to: at + 1)}${sl_http_named(shapes.nameOfValue(why).slice(at + 1), cutShort(why))}" } else { sl_http_named(shapes.nameOfValue(why), cutShort(why)) }
     record => sl_http_named(shapes.nameOf<E>(), cutShort(why))
     _ => "${shapes.nameOf<E>()}: ${cutShort(why)}"
   }
