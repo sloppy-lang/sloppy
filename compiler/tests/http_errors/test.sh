@@ -2,8 +2,9 @@
 # What `http` says on standard error for a handler's error that isn't an `HttpError`: tests/http_errors/errors.slop under ASan and UBSan
 # with leak checking, and then with --release, whose free lists ASan bypasses. Each line is a member of a union, one inside another, or an
 # error that isn't a union, or one held as an interface, named by its type, then with its own text or its fields, cut short where they're
-# long, and never what's `Redacted`. One held as an interface is named by the type it holds, with no fields. What the client is sent is the
-# same for each.
+# long, and never what's `Redacted`. One held as an interface is named by the type it holds, with no fields, nor its `toString` when the
+# interface has one: `Plain` was `Plain: worded`, and will say its type's `debug` once a value held as an interface can, which `url.Url`'s
+# password, hidden when it's the error itself, is here for. What the client is sent is the same for each.
 set -u
 guard_seconds=300
 . "$(dirname "$0")/../guard.sh"
@@ -34,13 +35,18 @@ $said Kinds.Late
 $said Hidden
 $said Hidden
 $said $quiet
-$said Plain: worded
+$said Plain
 $said Deep { name: \"6\", inner: Some(Deep { name: \"5\", inner: Some(…) }) }
 $said Odd.Up
 $said Muted: muted
 $said Hush.Loud: hushed
 $said Carries { inner: Leaky, all: [Leaky, Said] }
-$said Failed { user: \"u-42\", cause: \"db timed out\" }"
+$said Failed { user: \"u-42\", cause: \"db timed out\" }
+$said url.Url: https://bob:***@example.com/x
+$said url.Url
+$said Coded.Numbered(7)
+$said Position { line: 3, column: 7 }
+$said Boxed { inner: 7 }"
 # Ten of the list's thousand items, a hundred of each string's characters, and a thousand bytes in all, each cut said with `…`.
 huge="$said Huge { items: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, …], text: \"$(printf 'x%.0s' $(seq 100))…\", more: [\"$(printf '1%.0s' $(seq 100))…\", "
 sent='sent: {"type":"about:blank","title":"Internal Server Error","status":500,"code":"internal"}'
@@ -53,7 +59,7 @@ for flavour in sanitize release; do
     fi
     timeout -k 5 60 "$work/errors-$flavour" >"$work/out-$flavour" 2>"$work/err-$flavour"
     code=$?
-    check "$flavour: every request got a 500, exit code $code" sh -c "[ $code -eq 0 ] && [ \$(grep -c ' 500\$' '$work/out-$flavour') -eq 23 ]"
+    check "$flavour: every request got a 500, exit code $code" sh -c "[ $code -eq 0 ] && [ \$(grep -c ' 500\$' '$work/out-$flavour') -eq 28 ]"
     is "$flavour: each was sent the same problem, which says nothing of the error" "$sent" "$(grep '^sent: ' "$work/out-$flavour")"
     is "$flavour: what each error says on standard error" "$expected" "$(grep -v 'AddressSanitizer\|LeakSanitizer\|runtime error\|leaked \|Huge {' "$work/err-$flavour")"
     long=$(grep -F 'Huge {' "$work/err-$flavour")

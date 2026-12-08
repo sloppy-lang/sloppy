@@ -1212,7 +1212,7 @@ extern "http.h" checked { fn sl_http_failed(what: string) }
 extern "http.h" checked { fn sl_http_named(name: string, text: string): string }
 
 // What standard error gets of an error: its type's name, as `nameOfValue` says it, so a declared union's is its variant's, as `Told.Missing`,
-// and a value held as an interface, at any depth, is the type it holds. Then its own text, or else its fields as `debug` shows them, a
+// and a value held as an interface, at any depth, is only the type it holds. Then its own text, or else its fields as `debug` shows them, a
 // `Redacted` one as `***`, cut short. Only the server's log has it: what the client is sent says nothing of it.
 fn whatFailed<E>(why: E): string {
   return match type E {
@@ -1225,17 +1225,10 @@ fn whatFailed<E>(why: E): string {
       }
       said
     }
-    interface => heldFailed(why)
+    // Only the name of the type it holds, for now, as inside an error: a `Shown`'s `toString` needn't hide what that type's `debug` does.
+    interface => nameOfValue(why)
     record => sl_http_named(nameOf<E>(), cutShort(why))
     _ => "${nameOf<E>()}: ${cutShort(why)}"
-  }
-}
-
-// A value held as an interface: the type it holds, and its own text if the interface is `Shown`, as its author chose what that says.
-fn heldFailed<E>(why: E): string {
-  return match type E {
-    Shown => "${nameOfValue(why)}: ${debug("${why}", total: 1000)}"
-    _ => nameOfValue(why)
   }
 }
 

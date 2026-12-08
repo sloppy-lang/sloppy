@@ -843,17 +843,10 @@ fn whatFailed<E>(why: E): string {
       }
       said
     }
-    interface => heldFailed(why)
+    // Only the name of the type it holds, for now, as inside an error: a `Shown`'s `toString` needn't hide what that type's `debug` does.
+    interface => shapes.nameOfValue(why)
     record => sl_http_named(shapes.nameOf<E>(), cutShort(why))
     _ => "${shapes.nameOf<E>()}: ${cutShort(why)}"
-  }
-}
-
-// A value held as an interface: the type it holds, and its own text if the interface is `Shown`, as its author chose what that says.
-fn heldFailed<E>(why: E): string {
-  return match type E {
-    Shown => "${shapes.nameOfValue(why)}: ${debug("${why}", total: 1000)}"
-    _ => shapes.nameOfValue(why)
   }
 }
 

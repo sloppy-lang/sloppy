@@ -2,11 +2,13 @@
 // with neither, declared unions with and without a `toString`, one held as an interface and one too deep to say all of. Each call ends
 // Unknown, saying nothing to the caller, and what the error was is said on the server's standard error, which test.sh reads: the member
 // that's there by its type's name, a declared union's by its variant and one held as an interface by the type it holds, then its own
-// text or its fields, cut short, and `Redacted` as `***`. A type's own `debug` is after its name, and a value held as an interface inside an
-// error is only the name of the type it holds, whatever its `toString` says.
+// text or its fields, cut short, and `Redacted` as `***`. A type's own `debug` is after its name, and a value held as an interface, in an
+// error or as one, is only the name of the type it holds, whatever its `toString` says: a `url.Url`'s would say its password. That's for
+// now, until `debug` of a value held as an interface shows it as its own type would.
 import std/format { Redacted }
 import std/grpc
 import std/http
+import std/url
 
 pub let hello = grpc.service("cases/hello.proto")
 
@@ -32,7 +34,21 @@ fn Muted.debug(self): string { return "muted" }
 type Leaky = { secret: string }
 fn Leaky.toString(self): string { return "leaky ${self.secret}" }
 type Carries = { inner: Shown }
-alias Failure = Inner | Error | Kinds | Told | Faulty | Deep | Muted | Carries
+interface Linked {
+  fn toString(self): string
+  fn isLink(self): bool
+}
+type Link(url.Url): Linked
+fn Link.toString(self): string { return "${self.value}" }
+fn Link.isLink(self): bool { return true }
+alias Failure = Inner | Error | Kinds | Told | Faulty | Deep | Muted | Carries | Linked
+
+fn link(): Link {
+  return match url.parse("https://bob:hunter2@example.com/x") {
+    Ok(link) => Link(link)
+    Err(_) => panic("a URL that parses")
+  }
+}
 
 fn deep(levels: int): Deep { return Deep { name: "${levels}", inner: if levels > 1 { Some(deep(levels - 1)) } else { None } } }
 
@@ -52,6 +68,10 @@ fn Greeter.sayHello(self, request: hello.HelloRequest, call: grpc.Call): Result<
     "deep" => Err(deep(6))
     "muted" => Err(Muted { secret: "hunter2" })
     "carries" => Err(Carries { inner: Leaky { secret: "hunter2" } })
+    "linked" => {
+      let held: Linked = link()
+      Err(held)
+    }
     _ => Ok(hello.HelloReply { message: "Hello, ${request.name}" })
   }
 }
@@ -61,7 +81,7 @@ fn main(): Result<void, Error | grpc.Failed> {
   scope s {
     let server = try app.http2().start(s, "127.0.0.1", 0)
     let api = hello.GreeterClient { conn: grpc.connect("http://127.0.0.1:${server.port}", timeout: Duration.seconds(20)) }
-    for name in ["said", "error", "quiet", "kinds", "told", "held", "deep", "muted", "carries"] {
+    for name in ["said", "error", "quiet", "kinds", "told", "held", "deep", "muted", "carries", "linked"] {
       match api.sayHello(hello.HelloRequest { name }) {
         Ok(reply) => print("${name}: answered ${reply.message}")
         Err(failed) => print("${name}: ${failed.status} \"${failed.message}\"")
