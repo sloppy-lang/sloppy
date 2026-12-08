@@ -2578,19 +2578,20 @@ cut_record :: proc(b: ^strings.Builder, t: ^Type, name, open: string, rest: bool
 	for f, i in t.info.fields {
 		sbprintf(&names, "\x00%s%s: ", i > 0 ? ", " : "", f.name)
 		ft := subst(f.type, t.info.params, t.args)
-		kind := cut_kind(ft)
-		at := 0
-		if kind == "SL_CUT_BY" {
-			at = len(by)
+		how := cut_kind(ft)
+		if how == "SL_CUT_BY" {
+			how = tprintf("SL_CUT_BY + %d", len(by))
 			append(&by, cut_at(ft))
 		}
-		sbprintf(&fields, "{{(uint32_t)offsetof(__typeof__(*(%s)0), %s), %s, %d}}, ", ct.name, c_field(f.name), kind, at)
+		sbprintf(&fields, "{{(uint32_t)offsetof(__typeof__(*(%s)0), %s), %s}}, ", ct.name, c_field(f.name), how)
 	}
 	if rest {
 		sbprintf(&names, "\x00%s", len(t.info.fields) > 0 ? ", .." : "..")
-		strings.write_string(&fields, "{0, SL_CUT_REST, 0}, ")
+		strings.write_string(&fields, "{0, SL_CUT_REST}, ")
 	}
+	// Each field's place and how it's written fit in the table's 32 bits only while the record does, so C says so rather than wrap one.
 	sbprintf(&g.funcs, "static const SlCutField %s_fields[] = {{%s}};\n", name, strings.to_string(fields))
+	sbprintf(&g.funcs, "_Static_assert(sizeof(*(%s)0) <= UINT32_MAX && SL_CUT_BY + %dull <= UINT32_MAX, \"a record too big for sl_cut_record\");\n", ct.name, len(by))
 	table := "NULL"
 	if len(by) > 0 {
 		table = tprintf("%s_by", name)

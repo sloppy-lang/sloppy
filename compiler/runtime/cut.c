@@ -106,12 +106,12 @@ static SL_CUT bool sl_cut_next(SlBuilder *b, SlCut *c, int64_t at, const char *b
     return !c->full;
 }
 
-/* A record's field for `sl_cut_record`: how far into the record it is, and whether it's a string, an `int`, the `..` of a C struct's rest,
- * which is only its name, or written by the `by`th of the record's functions, given where it is. */
+/* A record's field for `sl_cut_record`: how far into the record it is, and how it's written: as a string, an `int`, the `..` of a C
+ * struct's rest, which is only its name, or, from `SL_CUT_BY` on, by the record's `how - SL_CUT_BY`th function, given where it is. Both
+ * are 32 bits, and codegen.odin's `cut_record` has C check each table fits them, so neither wraps for any record. */
 enum { SL_CUT_QUOTED, SL_CUT_INT, SL_CUT_REST, SL_CUT_BY };
 typedef struct SlCutField {
-    uint32_t at;
-    uint8_t kind, by;
+    uint32_t at, how;
 } SlCutField;
 
 /* A record, as `Quiet { a: 1, b: "x" }`, from its table: `names` is what opens it, then what's before each field, each after the NUL of
@@ -123,14 +123,12 @@ static SL_CUT void sl_cut_record(SlBuilder *b, SlCut *c, const char *record, con
         before += strlen(before) + 1;
         if (!sl_cut_next(b, c, i, before)) break;
         const void *at = record + fields[i].at;
-        switch (fields[i].kind) {
-        case SL_CUT_QUOTED: sl_cut_quoted(b, c, *(SlString *const *)at); break;
-        case SL_CUT_INT:
+        uint32_t how = fields[i].how;
+        if (how >= SL_CUT_BY) by[how - SL_CUT_BY](b, c, at);
+        else if (how == SL_CUT_QUOTED) sl_cut_quoted(b, c, *(SlString *const *)at);
+        else if (how == SL_CUT_INT) {
             sl_b_int(b, *(const int64_t *)at);
             sl_cut_over(b, c);
-            break;
-        case SL_CUT_BY: by[fields[i].by](b, c, at); break;
-        default: break;
         }
     }
     sl_cut_close(b, c, " }");
