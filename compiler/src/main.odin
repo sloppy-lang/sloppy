@@ -915,7 +915,7 @@ compile :: proc(path, c_source: string, options: Options) -> string {
 	// everything else. A big one's is split too where clang and lld can link it as ThinLTO: each file is then optimised on its own core
 	// and still inlines the others' functions and the runtime's, which is one of the files. As one file, a program of dbui's size took
 	// a core nearly two minutes.
-	files := c_file_count(c_source)
+	files := c_file_count(c_source, options.release)
 	thin := options.release && files > 1 && links_thin(cc, options)
 	if options.release && !thin do files = 1
 	if thin {
@@ -1431,7 +1431,7 @@ c_files_compiled, c_files_total: int
 @(private = "file")
 compile_parts :: proc(command, link_args: []string, c_source, stem: string, files: int, sanitize: bool, release: bool = false) -> []string {
 	before_split := enter_phase(.Split)
-	parts := split_c(c_source, files)
+	parts := split_c(c_source, files, release)
 	flags := make([dynamic]string)
 	append(&flags, ..command)
 	// What pkg-config said a library's headers need, without what's only for linking.

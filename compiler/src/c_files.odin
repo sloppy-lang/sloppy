@@ -29,12 +29,18 @@ SPLIT_BYTES :: 160_000
 // recompiles stays the same size as a program grows. Each core compiles one file at a time. The count used to be capped at two per core,
 // which made dbui's 48 files 390 KB each and an edit's two files 300 ms. `SLOPPY_SPLIT_BYTES` sets the size per file so tests can split
 // small programs too. Then the count is capped at two per core, or the default count if that's more, since each file pays for its headers again.
-c_file_count :: proc(c_source: string) -> int {
+// A release build counts lines, at `RELEASE_LINE_BYTES` each, as a name's length changes how many bytes there are and not how many lines: a
+// rename can't then turn a one-file build into a split one, or cut it into one file more.
+c_file_count :: proc(c_source: string, release := false) -> int {
 	size := SPLIT_BYTES
 	if n, ok := strconv.parse_int(os.get_env("SLOPPY_SPLIT_BYTES", context.temp_allocator)); ok && n > 0 do size = n
-	most := max(2 * max(os.get_processor_core_count(), 1), len(c_source) / SPLIT_BYTES)
-	return clamp(len(c_source) / size, 1, most)
+	length := release ? strings.count(c_source, "\n") * RELEASE_LINE_BYTES : len(c_source)
+	most := max(2 * max(os.get_processor_core_count(), 1), length / SPLIT_BYTES)
+	return clamp(length / size, 1, most)
 }
+
+// About how many bytes a line of generated C has: from 26 to 39 in the programs measured, and 28 in most.
+RELEASE_LINE_BYTES :: 28
 
 // Something a file can hold on its own: a work item's functions, a test, a piece of data, or the tail. Its text is as the generator
 // wrote it; `statics` marks the lines starting with a `static ` that a file of its own leaves out.
@@ -80,8 +86,9 @@ C_Split :: struct {
 // a hash of its name, and each file keeps them in name order. Positions get a file of their own, since a line added above something
 // changes them. Each file starts with the types, prototypes and `extern`s it needs, worked out from the names in it, so a file holds
 // no more than it uses. Functions and data aren't `static` here, so the files can see each other's; they're hidden, so nothing outside
-// the program can. Only one-line functions stay `static`, copied into each file that uses them.
-split_c :: proc(text: string, files: int) -> ^C_Split {
+// the program can. Only one-line functions stay `static`, copied into each file that uses them. A release build's are cut otherwise:
+// see `release_files`.
+split_c :: proc(text: string, files: int, release := false) -> ^C_Split {
 	l := c_layout
 	s := new(C_Split)
 	s.includes = strings.concatenate({text[:l.includes_end], "#pragma GCC visibility push(hidden)\n"})
@@ -223,6 +230,7 @@ split_c :: proc(text: string, files: int) -> ^C_Split {
 		append(&cut_units, unit_of(s, "tail", text[l.tail:]))
 		append(&owned, "")
 	}
+	data_from := len(cut_units)
 	positions := make([dynamic]C_Unit)
 	for d in data {
 		if strings.has_prefix(d.text, "const char ") {
@@ -239,18 +247,138 @@ split_c :: proc(text: string, files: int) -> ^C_Split {
 	}
 	function_files := max(files - 1, 1)
 	s.files = make([][dynamic]C_Unit, function_files + 1)
+	kept := make([dynamic]int, 0, len(cut_units), context.temp_allocator)
 	for unit, i in cut_units {
 		if owned[i] != "" {
 			// What's lent is the function itself, and only an owned entry can be left out.
 			id := find_name(&s.declared, owned[i], hash_name(owned[i]))
 			if id >= 0 && !named[id] do continue
 		}
-		append(&s.files[int(unit.key % u32(function_files))], unit)
+		append(&kept, i)
 	}
 	s.files[function_files] = positions
+	if release {
+		release_files(s, cut_units[:], kept[:], data_from, function_files)
+		return s
+	}
+	for i in kept do append(&s.files[int(cut_units[i].key % u32(function_files))], cut_units[i])
 	by_unit_name :: proc(a, b: C_Unit) -> bool {return a.key != b.key ? a.key < b.key : a.name < b.name}
 	for &file in s.files do slice.sort_by(file[:], by_unit_name)
 	return s
+}
+
+/*
+A release build's files, which ThinLTO links: what's in one file can be inlined into anything else there, and what's in another only as far as
+ThinLTO imports it. So which file a function is in changes what's inlined, and the program's size. Placed by a hash of its name, as in a debug
+build, a rename, or a change that numbers things differently, moved functions between files, and changed a release binary's size by up to
+13 KB with no change to its code. Here nothing depends on a name.
+
+Each work item goes in a file picked by a hash of its shape: its C without what a name decides (`shape_hash`). That's the same whatever
+anything is called, however things are numbered and wherever the program is, and an edit moves only what it changes. Work items of the same
+shape, as one generic function's instances often are, share a file. The hash picks the file as a jump consistent hash does, so when the
+program grows by a file, a file's share of its work items moves to the new one and the rest stay.
+
+It scatters, as a hash of the name did. Keeping callers beside what they call, with runs of the order the generator wrote them in, which is a
+walk down from `main`, made the programs measured 2.3% bigger: more is inlined in a file than ThinLTO imports across files. What comes after the
+work items (the cycle collector's tables and `main`) is placed the same way. A piece of data goes in the file of the first work item that
+names it, or by its shape if none does.
+
+Each file has what's in it in the order of the hash's low 32 bits, and then the order it was written. Where each function starts changes how
+fast a hot loop runs, so the order was chosen by measuring `benchmarks/json/value.slop`, whose functions are all in one file. In the order
+they were written, which is one file's order, or of the whole hash, its writer was 8 to 10% slower than in the order of a hash of each name,
+which it had before. In this order it's as fast.
+*/
+@(private = "file")
+release_files :: proc(s: ^C_Split, units: []C_Unit, kept: []int, data_from, function_files: int) {
+	Placed :: struct {
+		shape: u64,
+		unit:  int,
+	}
+	placed := make([][dynamic]Placed, function_files, context.temp_allocator)
+	first_use := make([]i32, len(s.declared.names), context.temp_allocator)
+	slice.fill(first_use, -1)
+	for i in kept {
+		shape := shape_hash(s, units[i].text)
+		file := -1
+		if i >= data_from {
+			id := find_name(&s.declared, units[i].name, hash_name(units[i].name))
+			if id >= 0 do file = int(first_use[id])
+		}
+		if file < 0 do file = jump_hash(shape, function_files)
+		append(&placed[file], Placed{shape, i})
+		if i < data_from do for use in s.uses[units[i].uses[0]:units[i].uses[1]] do if first_use[use >> 1] < 0 do first_use[use >> 1] = i32(file)
+	}
+	for &file, i in placed {
+		slice.sort_by(file[:], proc(a, b: Placed) -> bool {return u32(a.shape) != u32(b.shape) ? u32(a.shape) < u32(b.shape) : a.unit < b.unit})
+		for p in file do append(&s.files[i], units[p.unit])
+	}
+}
+
+// A hash of some C without what a name decides: every name the program declares, every one with a digit in it (as a local's, or a helper's
+// numbered by its type), every field (`f_...`) and member after a `.` or a `->` (a variant's too), and every string, character, comment and
+// space. So it's the same whatever anything is called and however things are numbered, and with a path in a string, wherever the program is.
+@(private = "file")
+shape_hash :: proc(s: ^C_Split, c: string) -> u64 {
+	h: u64 = 14695981039346656037
+	mix :: #force_inline proc(h: ^u64, b: u8) {h^ = (h^ ~ u64(b)) * 1099511628211}
+	member := false // after a `.` or a `->`
+	for i := 0; i < len(c); {
+		ch := c[i]
+		switch {
+		case C_NAME_START[ch]:
+			from := i
+			name_h: u32 = 2166136261
+			numbered := false
+			for i < len(c) && C_NAME_PART[c[i]] {
+				name_h = (name_h ~ u32(c[i])) * 16777619
+				numbered ||= c[i] >= '0' && c[i] <= '9'
+				i += 1
+			}
+			word := c[from:i]
+			if member || numbered || len(word) >= 2 && word[0] == 'f' && word[1] == '_' || find_name(&s.declared, word, name_h) >= 0 {
+				mix(&h, '$')
+			} else {
+				for b in transmute([]u8)word do mix(&h, b)
+				mix(&h, ' ')
+			}
+			member = false
+		case ch == '"' || ch == '\'':
+			i += 1
+			for i < len(c) && c[i] != ch {
+				if c[i] == '\\' do i += 1
+				i += 1
+			}
+			i += 1
+			mix(&h, ch)
+			member = false
+		case ch == '/' && i + 1 < len(c) && c[i + 1] == '*':
+			end := strings.index(c[i + 2:], "*/")
+			i = end < 0 ? len(c) : i + 2 + end + 2
+		case ch == '/' && i + 1 < len(c) && c[i + 1] == '/':
+			end := strings.index_byte(c[i:], '\n')
+			i = end < 0 ? len(c) : i + end
+		case ch == ' ' || ch == '\n' || ch == '\t':
+			i += 1
+		case:
+			member = ch == '.' || ch == '>' && i > 0 && c[i - 1] == '-'
+			mix(&h, ch)
+			i += 1
+		}
+	}
+	return h
+}
+
+// Which of `buckets` a key goes in, by Lamping and Veach's jump consistent hash: with one bucket more, only the keys that go in the new one move.
+@(private = "file")
+jump_hash :: proc(key: u64, buckets: int) -> int {
+	key := key
+	b, j := i64(-1), i64(0)
+	for j < i64(buckets) {
+		b = j
+		key = key * 2862933555777941757 + 1
+		j = i64(f64(b + 1) * (f64(i64(1) << 31) / f64((key >> 33) + 1)))
+	}
+	return int(b)
 }
 
 @(private = "file")

@@ -3768,6 +3768,79 @@ a_program_cut_into_empty_files_builds :: proc(t: ^testing.T) {
 	_ = os.remove_all(cache)
 }
 
+// A release build cut into files for ThinLTO puts each function in the same file whatever it and its types are called, so a rename doesn't
+// change what's inlined, and the machine code is the same size. Not the same bytes: ThinLTO orders some of what it makes by the files' names,
+// which a hash of their C, names and all, gives them, so where some data goes can move.
+@(test)
+a_rename_leaves_a_split_release_build_as_it_was :: proc(t: ^testing.T) {
+	env, cache := fresh_cache("release_rename")
+	split := make([dynamic]string)
+	append(&split, ..env)
+	append(&split, "SLOPPY_SPLIT_BYTES=2000")
+	path := fmt.aprintf("%s/main.slop", cache)
+	program := `type Point = { x: int, y: int }
+
+fn shift<T>(items: List<T>, by: fn(T): T): List<T> {
+  return items.map(by)
+}
+
+fn area(p: Point): int {
+  return p.x * p.y
+}
+
+fn grow(p: Point): Point {
+  return Point { x: p.x + 1, y: p.y * 2 }
+}
+
+fn total(points: List<Point>): int {
+  var sum = 0
+  for p in points { sum += area(p) }
+  return sum
+}
+
+fn main() {
+  let points = shift([Point { x: 1, y: 2 }, Point { x: 3, y: 4 }], grow)
+  print("${total(points)} ${shift([1, 2, 3], n => n * 7).map(n => "${n}").join(",")}")
+}
+`
+	renamed, _ := strings.replace_all(program, "Point", "SomewhereOnAPlane")
+	renamed, _ = strings.replace_all(renamed, "area", "surfaceOf")
+	renamed, _ = strings.replace_all(renamed, "grow", "g")
+	// The size of a 64-bit ELF file's `.text`, from its section headers.
+	text_size :: proc(elf: []byte) -> int {
+		if len(elf) < 64 || string(elf[:4]) != "\x7fELF" do return -1
+		read :: proc(b: []byte, at, size: int) -> int {
+			n := 0
+			for i := size - 1; i >= 0; i -= 1 do n = n << 8 | int(b[at + i])
+			return n
+		}
+		headers, size, count := read(elf, 0x28, 8), read(elf, 0x3A, 2), read(elf, 0x3C, 2)
+		names := read(elf, headers + read(elf, 0x3E, 2) * size + 0x18, 8)
+		for i in 0 ..< count {
+			at := headers + i * size
+			name := names + read(elf, at, 4)
+			if name + 6 <= len(elf) && string(elf[name:name + 6]) == ".text\x00" do return read(elf, at + 0x20, 8)
+		}
+		return -1
+	}
+	binaries: [2][]byte
+	for text, i in ([]string{program, renamed}) {
+		_ = os.write_entire_file(path, text)
+		out := fmt.aprintf("%s/out%d", cache, i)
+		state, _, stderr, _ := exec_through_signals(os.Process_Desc{command = {"build/sloppy", "build", "--release", "-o", out, path}, env = split[:]})
+		testing.expectf(t, state.exit_code == 0, "didn't build:\n%s", string(stderr))
+		_, stdout, _, _ := exec_through_signals(os.Process_Desc{command = {out}})
+		testing.expectf(t, string(stdout) == "40 7,14,21\n", "%q", string(stdout))
+		binaries[i], _ = os.read_entire_file(out, context.allocator)
+	}
+	parts := 0
+	for file in cache_entries(cache) do if strings.contains(file.name, "-thin-") && strings.has_suffix(file.name, ".c") do parts += 1
+	testing.expectf(t, parts > 2, "it wasn't cut into files: %d", parts)
+	before, after := text_size(binaries[0]), text_size(binaries[1])
+	testing.expectf(t, before > 0 && before == after, "renamed, its code is %d bytes, and %d before", after, before)
+	_ = os.remove_all(cache)
+}
+
 // A health route with no checks has none of the code that runs them, documented or not: its handler is made before the collector's branch, so the empty
 // list it's given reaches the test of it. The code that runs checks is some 45 KB, and the rest of the route is under 20. That's as one file: linked as
 // ThinLTO, the empty list doesn't reach the test across files, with a collector or without, so the code is there.
