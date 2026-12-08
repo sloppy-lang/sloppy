@@ -5038,11 +5038,33 @@ wrap_named_fn :: proc(at: ^Expr, got, want: ^Type) -> bool {
 	}
 	call := new(Expr)
 	call.pos, call.end, call.v = at.pos, at.end, Call{callee = new_clone(at^), args = args}
+	body := call
+	// Where nothing is wanted back, what it gives is dropped, as it is for a function that takes only what's wanted.
+	if ret.kind == .Void && prune(g.ret).kind != .Void {
+		dropped := new(Stmt)
+		dropped.pos, dropped.end, dropped.v = at.pos, at.end, Let_Stmt{name = "_", name_pos = at.pos, name_end = at.end, value = call}
+		stmts := make([]^Stmt, 1)
+		stmts[0] = dropped
+		block := new(Block)
+		block.pos, block.end, block.close, block.stmts = at.pos, at.end, at.pos, stmts
+		body = new(Expr)
+		body.pos, body.end, body.v = at.pos, at.end, Block_Expr{block}
+	}
 	append(&c.rewrites, Rewrite{at, at^})
-	at.v = Lambda{params = params, body = call}
+	at.v = Lambda{params = params, body = body}
 	at.res = nil
 	at.type = check_lambda(at, at.v.(Lambda), want)
 	return assignable(at.type, want)
+}
+
+// The first parameter past `given` that has no default, of a function by name, so it can't go where a `fn` that takes `given` is wanted: or "".
+@(private = "file")
+lacks_default :: proc(at: ^Expr, given: int) -> string {
+	if at == nil do return ""
+	res, by_name := at.res.(Res_Fn)
+	if !by_name || res.f == nil || res.f.decl == nil do return ""
+	for arg, i in res.f.decl.args do if i >= given && arg.default == nil do return arg.name
+	return ""
 }
 
 @(private = "file")
@@ -5108,6 +5130,8 @@ coerce :: proc(got, want: ^Type, at: ^Expr, what: string = "", may_lift := true)
 		help = "Wrap it in `Ok(...)` to return it."
 	case w.kind == .Named && w.info == option_info && g.kind == .Named && g.info == result_info && types_equal(w.args[0], g.args[0]):
 		help = "Use `.ok()` to make it optional, without why it failed."
+	case g.kind == .Fn && w.kind == .Fn && len(g.params) > len(w.params) && lacks_default(at, len(w.params)) != "":
+		help = fmt.tprintf("Its parameter `%s` has no default, so it can't be left out. A function goes where one that takes fewer is wanted only when each parameter past those has a default.", lacks_default(at, len(w.params)))
 	case g.kind == .Fn && w.kind == .Fn && g.mutable && !w.mutable:
 		message = g.captured != "" ? fmt.tprintf("this closure captures `%s`, which can change, so it can't be used where a plain `fn` is expected", g.captured) : fmt.tprintf("a `mutable fn` can't be used where a plain `fn` is expected")
 		help = "Copy what it needs into a `let` of immutable data first. A plain `fn` may run on another task, so it can only capture immutable values."

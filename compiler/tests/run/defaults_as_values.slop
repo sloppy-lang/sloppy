@@ -1,8 +1,16 @@
 // A function whose last parameters all have defaults goes where one taking fewer is wanted, and a call through it has those defaults, as a
-// call that leaves them out does: `debug` as a `fn(T): string`, and one of the program's own. One that wants a parameter without a default
-// can't, which is check_test's.
+// call that leaves them out does: `debug` as a `fn(T): string`, and one of the program's own. Where nothing is wanted back, what it gives is
+// dropped, as it is for one that takes only what's wanted. One that wants a parameter without a default can't: tests/err/defaults_as_values.slop.
 fn radix(n: int, base: int = 10, prefix: string = ""): string { return "${prefix}${n}/${base}" }
 fn shout(s: string, times: int = 2) { print(s.repeat(times)) }
+fn noted(s: string, mark: string = "!"): string {
+  print("${s}${mark}")
+  return s
+}
+fn plain(s: string): string {
+  print(s)
+  return s
+}
 fn each(xs: List<string>, f: fn(string)) { for x in xs { f(x) } }
 fn apply(f: fn(List<int>): string): string { return f([1, 2]) }
 fn twice(f: fn(int, int): string): string { return f(7, 2) }
@@ -16,4 +24,6 @@ fn main() {
   print(twice(radix)) // expect: 7/2
   each(["a", "b"], shout) // expect: aa
   // expect: bb
+  each(["c"], noted) // expect: c!
+  each(["d"], plain) // expect: d
 }
