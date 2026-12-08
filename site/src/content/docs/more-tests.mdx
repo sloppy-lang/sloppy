@@ -115,7 +115,7 @@ In a `sim test`, `any<T>()` from `import std/test` is a value of `T` generated f
 
 When a test fails, the value is shrunk to the smallest that still fails in the same place: a book from 2099 became one from 2027, with an empty title. The failure names the seed that reproduces it.
 
-A type can define how its values are generated, with a `test fn T.any(c: test.Choices): T`. [`test`](/library/test) has how.
+A type can define how its values are generated, with a `test pub fn T.any(c: test.Choices): T`. [`test`](/library/test) has how.
 
 ## Containers
 

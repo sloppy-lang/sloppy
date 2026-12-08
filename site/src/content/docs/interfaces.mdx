@@ -48,6 +48,24 @@ fn main() {
 
 Its methods can leave out their parameter and return types, which come from the interface.
 
+A `pub` type's methods for a public interface it declares are `pub` too, as `marshal` and `unmarshal` are for `Marshal<string>`, and `compare` for `: Ord`. Any package can call them through the interface, so they say they can, as in Go. The error says where to write it, and `sloppy fix` writes it:
+
+```slop fails "so it has to be `pub`"
+pub interface Shape {
+  fn area(self): float
+}
+
+pub type Square: Shape = { side: float }
+
+fn Square.area(self) { return self.side * self.side }
+
+fn main() {
+  print("${Square { side: 2.0 }.area()}")
+}
+```
+
+A private type, or a private interface, is its package's own, so it asks nothing.
+
 A `List<Shape>` holds different types at once.
 
 ## A default

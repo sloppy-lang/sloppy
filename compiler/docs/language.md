@@ -1,6 +1,6 @@
 # Sloppy on one page
 
-Sloppy compiles to C through this one binary. It needs `clang`, or `SLOPPY_CC=gcc`, and no runtime. SQLite, PostgreSQL, TLS and Gooey also need `pkg-config` and their development packages. `sloppy doc` lists what's there to use, and `sloppy doc NAME` shows any of it with its signature and comment. `sloppy help run` lists a command's flags.
+Sloppy compiles to C through this one binary. It needs `clang`, or `SLOPPY_CC=gcc`, and no runtime. SQLite, PostgreSQL, TLS and Gooey also need `pkg-config` and their development packages. `sloppy doc` lists what's there to use, and `sloppy doc NAME` shows any of it with its signature and comment.
 
 ```sh
 sloppy check app.slop     # everything but running the C compiler: the fastest way to find out
@@ -59,8 +59,6 @@ fn main(args: List<string>): Result<void> {
 ```
 
 ## Not in Sloppy, and what to write
-
-The compiler reports these too, where they're written.
 
 | You might write | Write |
 |---|---|
@@ -159,7 +157,7 @@ The compiler reports these too, where they're written.
 - **A plain `fn` can't capture anything mutable,** and `s.spawn` and HTTP handlers take a plain `fn`. Copy what it needs into a `let` of immutable data, pass values through a `Channel`, or share a value in an `Atom`: `let seen = tasks.Atom.new(0)`, `seen.update(n => n + 1)`, `seen.get()`. The function passed to `update` can't wait, and a process's threads and workers share one `Atom`. `mutable` on a `type`, `fn` or `interface` means it can hold changing state, so it stays on its task.
 - **Everything is private to its package** unless it's declared `pub`. A `pub` function that returns a value declares its return type; anything else may omit it.
 - **`import` names the package,** and what's in it is qualified, as in `time.Instant`, unless the import lists it: `import std/time { Instant }`, or `import std/time.*` for all of it. Without `std/`, it's the project's package or a dependency's.
-- **A type conforms to an interface only if it declares it:** `type Square: Shape = { side: float }`. Only having the methods is an error where it's used as one.
+- **A type conforms to an interface only if it declares it:** `type Square: Shape = { side: float }`. Only having the methods is an error where it's used as one. If it's `pub`, so are its methods for a public interface, as `marshal` is for `Marshal<string>`.
   - A type that can't, as `int` or a library's, is listed by the interface's package: `interface Shown for int, string { ... }`.
   - A method with a body, `fn m(self): T {...}`, is a default for types that don't write it, seeing `self` only through the interface.
   - A type of one value that declares one gets each method it doesn't write from what it holds: `type Email(string): Shown` has the `string`'s `toString`. What it holds has to conform too, or have the methods if it can't declare it. A parameter or return of the type itself is unwrapped and wrapped: `type Quantity(int): Arithmetic` has `qty * 2`.
@@ -210,7 +208,7 @@ The compiler reports these too, where they're written.
 - `fixture db(): Db { let it = try open(); defer it.close(); provide it }` is what a test gets with `let db = try use(db)`: one per test that asks, ended after it.
 - `fixture db(lifetime: .Run): Db` makes it one for the whole run, in its own process, so what it provides has to be `Marshal`.
 - `sim test "name" { }` runs on 100 seeds, on a clock that moves only when no task can run, tasks ordered by the seed. Waits are free, failures give the seed, and `http`, `fetch` and `net` use the test's own network.
-- In one, `test.any<T>()` is a value the seed picks, which a failure shrinks to the smallest that still fails. `test fn T.any(c: test.Choices): T` defines how a `T` is generated.
+- In one, `test.any<T>()` is a value the seed picks, which a failure shrinks to the smallest that still fails. `test pub fn T.any(c: test.Choices): T` defines how a `T` is generated.
 
 ## Tasks
 
