@@ -218,8 +218,8 @@ type Tag = { name: string, description: string } // one heading, however many gr
 // A group or a filter's block: the guards added in it, and the group's name and default version.
 type Frame = { group: string?, refusals: List<fn(Types): Shape>, schemes: List<http.Scheme>, groupDefault: string? }
 
-// Only what needs the route's types is here, as there's a copy of this for each set of them: the rest is `added`, once.
 pub fn Notes.route<Body: Marshal, Path: Marshal, Query: Marshal, R: Marshal, E>(self, route: http.RouteInfo, kind: http.RouteKind): http.Collector {
+  // Only what needs the route's types is here, as there's a copy of this for each set of them: the rest is `added`, once.
   let shapes: fn(Types): Shapes = t => Shapes { body: shape.of<Body>(t), path: shape.of<Path>(t), query: shape.of<Query>(t), ok: shape.of<R>(t), failed: shape.of<E>(t) }
   return self.added(route, kind, shapes, markup: shape.nameOf<R>() == "Html")
 }

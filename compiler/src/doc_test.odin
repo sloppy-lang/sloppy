@@ -271,14 +271,33 @@ doc_says_which_methods_a_type_took_from_a_default :: proc(t: ^testing.T) {
 	code, own := sloppy_in(dir, "doc", "kinds")
 	// A short default is shown whole, and a longer one as that there is one.
 	testing.expectf(t, code == 0 && strings.contains(own, "interface kinds.Kind { name(self): string; framed(self): string { return \"[${self.name()}]\" }; sent(self): string { ... } }"), "an interface's defaults, exit %d:\n%s", code, own)
-	testing.expectf(t, strings.contains(own, "type kinds.Bird: Kind = { wings: int }\n  fn kinds.Bird.name(self)\n  fn kinds.Bird.framed(self): string  // From `kinds.Kind`'s default. In brackets.\n  fn kinds.Bird.sent(self): string  // From `kinds.Kind`'s default.\n"), "what a public type took:\n%s", own)
+	testing.expectf(t, strings.contains(own, "type kinds.Bird: Kind = { wings: int }\n  fn kinds.Bird.name(self): string\n  fn kinds.Bird.framed(self): string  // From `kinds.Kind`'s default. In brackets.\n  fn kinds.Bird.sent(self): string  // From `kinds.Kind`'s default.\n"), "what a public type took:\n%s", own)
 	testing.expectf(t, strings.count(own, "framed(self)") == 2, "a default is in its interface and on the type that took it, and nowhere else:\n%s", own)
 	// A type in another package: what it took and not what it wrote over.
 	code, own = sloppy_in(dir, "doc", "Cat")
-	testing.expectf(t, code == 0 && strings.contains(own, "  fn doc_defaults.Cat.sent(self)  // its own\n  fn doc_defaults.Cat.framed(self): string  // From `kinds.Kind`'s default. In brackets.\n") && !strings.contains(own, "Cat.sent(self): string"), "a type of another package, exit %d:\n%s", code, own)
+	testing.expectf(t, code == 0 && strings.contains(own, "  fn doc_defaults.Cat.sent(self): string  // its own\n  fn doc_defaults.Cat.framed(self): string  // From `kinds.Kind`'s default. In brackets.\n") && !strings.contains(own, "Cat.sent(self): string  // From"), "a type of another package, exit %d:\n%s", code, own)
 	// For a machine, a taken method is a line of its own, at the default.
 	code, own = sloppy_in(dir, "doc", "--machine", "kinds")
 	testing.expectf(t, code == 0 && strings.contains(own, "doc\tfn\tkinds.Bird.framed\tfn kinds.Bird.framed(self): string\t") && strings.contains(own, "\t6\t6\tFrom `kinds.Kind`'s default. In brackets."), "for a machine, exit %d:\n%s", code, own)
+	_ = os.remove_all(dir)
+}
+
+// A method that's what an interface its type says asks for, with no comment of its own, has what the interface says of it, and the types
+// it leaves out are what the interface says, of what the type gives it. The interface is the one the type's package means by the name:
+// imported by name, under the name it's imported as, or its own.
+@(test)
+doc_says_what_an_interface_says_of_a_method_for_it :: proc(t: ^testing.T) {
+	dir := "build/doc_fulfilled"
+	write_program(t, dir, {
+		{"sloppy.scoop", "source: \".\"\n"},
+		{"kinds/kinds.slop", "pub interface Kind<T> {\n  // What it's called.\n  fn name(self): T\n}\n"},
+		{"beasts/beasts.slop", "import std/http { Answer }\nimport kinds as k\n\npub interface Kind { fn name(self): int } // another, of this package\n\npub type Made: Answer = { n: int }\npub fn Made.status(self) { return .Created }\npub fn Made.headers(self) { return [] }\n\npub type Bird: k.Kind<string> = { wings: int }\npub fn Bird.name(self) { return \"bird\" }\n\n// Its own.\npub fn Bird.sing(self): string { return \"tweet\" }\n"},
+		{"main.slop", "import beasts\n\nfn main() { print(beasts.Bird { wings: 2 }.name()) }\n"},
+	})
+	code, own := sloppy_in(dir, "doc", "beasts")
+	testing.expectf(t, code == 0 && strings.contains(own, "  fn beasts.Made.status(self): http.Status  // For `Answer`: the response's status;"), "an interface imported by name, exit %d:\n%s", code, own)
+	testing.expectf(t, strings.contains(own, "  fn beasts.Made.headers(self): List<(string, string)>  // For `Answer`: headers after `Content-Type`"), "and its other method:\n%s", own)
+	testing.expectf(t, strings.contains(own, "  fn beasts.Bird.name(self): string  // For `k.Kind<string>`: What it's called.\n  fn beasts.Bird.sing(self): string  // Its own.\n"), "an interface of a package imported as another name:\n%s", own)
 	_ = os.remove_all(dir)
 }
 

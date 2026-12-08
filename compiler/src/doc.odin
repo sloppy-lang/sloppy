@@ -69,6 +69,20 @@ bare_imports: map[^Doc_Source]map[string]string
 star_imports: map[^Doc_Source][dynamic]string
 @(private = "file")
 source_named: map[string]^Doc_Source
+// What each package imports, by the name it's written with: a package by its last word or its `as`, and a type by its own name, as
+// `import std/http { Answer }` does, each with the path it's imported from. See `said_interface`.
+@(private = "file")
+Doc_Imports :: struct {
+	packages, names: map[string]string,
+}
+@(private = "file")
+doc_imports: map[^Doc_Source]Doc_Imports
+// While a signature is made: what a type parameter of an interface stands for, written, where a method leaves out what its interface says.
+@(private = "file")
+doc_said_as: map[string]string
+// And the package of that interface, when it's another's, which a name it declares is written with: `http.Status`.
+@(private = "file")
+doc_qualified_by: string
 
 // The package of what a signature is being made for, which a bare name in it is looked up from.
 @(private = "file")
@@ -90,6 +104,12 @@ collect_items :: proc(start: ^Doc_Source) -> ^Doc_Source {
 	}
 	bare_imports[source] = names
 	star_imports[source] = stars
+	imported := Doc_Imports{make(map[string]string), make(map[string]string)}
+	for d in ast.imports {
+		imported.packages[d.alias != "" ? d.alias : d.path[strings.last_index_byte(d.path, '/') + 1:]] = d.path
+		for n in d.names do imported.names[n.name] = d.path
+	}
+	doc_imports[source] = imported
 	if source.name not_in source_named do source_named[source.name] = source
 	add :: proc(source: ^Doc_Source, item: Doc_Item) {
 		if hidden_name(source, item.name) || hidden_name(source, item.owner) do return
@@ -274,9 +294,13 @@ type_text :: proc(t: ^Type_Expr) -> string {
 	if t == nil do return "_"
 	switch v in t.v {
 	case Type_Name:
+		if len(v.parts) == 1 && len(v.args) == 0 {
+			if said, ok := doc_said_as[v.parts[0]]; ok do return said
+		}
 		name := strings.join(v.parts, ".", context.temp_allocator)
 		if len(v.parts) == 1 {
 			if pkg := imported_from_package(v.parts[0]); pkg != "" do name = fmt.tprintf("%s.%s", pkg, name)
+			else if doc_qualified_by != "" && declares_type(shown_source, v.parts[0]) do name = fmt.tprintf("%s.%s", doc_qualified_by, name)
 		}
 		if len(v.parts) > 1 {
 			if real, aliased := import_aliases[v.parts[0]]; aliased do name = strings.join({real, name[len(v.parts[0]) + 1:]}, ".", context.temp_allocator)
@@ -481,8 +505,17 @@ item_signature :: proc(item: Doc_Item) -> string {
 		d := item.fn
 		parts := make([dynamic]string, context.temp_allocator)
 		if d.has_self do append(&parts, "self")
-		for a in d.args do append(&parts, arg_text(a, text))
+		// What a method leaves out, its interface says: shown as it's said there, of what its type gives the interface.
+		said, iface, as := fulfilled(item)
+		for a, i in d.args {
+			if a.type == nil && said != nil && i < len(said.args) && said.args[i].type != nil {
+				append(&parts, fmt.tprintf("%s: %s", a.name, interface_text(said.args[i].type, iface, as)))
+				continue
+			}
+			append(&parts, arg_text(a, text))
+		}
 		ret := d.ret != nil ? fmt.tprintf(": %s", type_text(d.ret)) : ""
+		if d.ret == nil && said != nil && said.ret != nil do ret = fmt.tprintf(": %s", interface_text(said.ret, iface, as))
 		word := d.is_component ? "component" : "fn"
 		return fmt.tprintf("%s %s%s(%s)%s", word, item_name(item), type_params_text(d.params), strings.join(parts[:], ", ", context.temp_allocator), ret)
 	case .Type:
@@ -830,43 +863,106 @@ item_comment :: proc(item: Doc_Item) -> string {
 }
 
 // A method with no comment of its own that's one an interface its type says asks for, which is `pub` with its type: what the interface says
-// of it. An interface is found by the name the type gives it, as `taken_defaults` finds one.
+// of it, or what `Marshal<W>` and `Ord` ask of it.
 @(private = "file")
 fulfilled_comment :: proc(item: Doc_Item) -> string {
 	if item.kind != .Fn || item.owner == "" || item.fn == nil || item.source == nil do return ""
-	owner: ^Type_Decl
-	for other in item.source.items do if other.kind == .Type && other.type != nil && other.owner == "" && other.name == item.owner do owner = other.type
+	owner := owner_decl(item)
 	if owner == nil do return ""
 	for te in owner.conforms {
-		named, is_name := te.v.(Type_Name)
-		if !is_name || len(named.parts) == 0 || len(named.parts) > 2 do continue
-		last := named.parts[len(named.parts) - 1]
+		iface := said_interface(te, item.source)
+		if iface == nil || iface.source.name != "prelude" do continue
+		named := te.v.(Type_Name)
 		switch {
-		case last == "Marshal" && len(named.parts) == 1 && len(named.args) == 1:
+		case iface.name == "Marshal" && len(named.args) == 1:
 			if item.name == "marshal" do return fmt.tprintf("What it's sent as, for `%s`.", type_text(te))
 			if item.name == "unmarshal" do return fmt.tprintf("It again, from what it was sent as, for `%s`.", type_text(te))
-			continue
-		case last == "Ord" && len(named.parts) == 1:
+		case iface.name == "Ord":
 			if item.name == "compare" do return "Below 0, 0 or above 0, as this is before, the same as or after the other, for `Ord`."
-			continue
-		}
-		found: ^Doc_Item
-		for source in doc_all_sources {
-			if len(named.parts) == 1 && source != item.source && source.name != "prelude" do continue
-			if len(named.parts) == 2 && source.name != named.parts[0] do continue
-			for &other in source.items {
-				if other.kind != .Interface || other.owner != "" || other.name != last do continue
-				if found == nil || source == item.source || found.source.std && !source.std do found = &other
-			}
-		}
-		if found == nil || found.iface == nil do continue
-		for m in found.iface.methods {
-			if m.name != item.name do continue
-			said := doc_comment_at(item_file(found^).text, m.pos.offset)
-			if said != "" do return fmt.tprintf("For `%s`: %s", type_text(te), said)
 		}
 	}
-	return ""
+	said, iface, as := fulfilled(item)
+	if said == nil do return ""
+	comment := doc_comment_at(item_file(iface^).text, said.pos.offset)
+	return comment != "" ? fmt.tprintf("For `%s`: %s", type_text(as), comment) : ""
+}
+
+// The declaration of the type a method is of, in its package.
+@(private = "file")
+owner_decl :: proc(item: Doc_Item) -> ^Type_Decl {
+	for other in item.source.items do if other.kind == .Type && other.type != nil && other.owner == "" && other.name == item.owner do return other.type
+	return nil
+}
+
+// The method of an interface its type says that a method is, with the interface and how the type says it, as `Conv<int>`, or nil for one
+// that's its type's own.
+@(private = "file")
+fulfilled :: proc(item: Doc_Item) -> (said: ^Fn_Decl, iface: ^Doc_Item, as: ^Type_Expr) {
+	if item.kind != .Fn || item.owner == "" || item.fn == nil || item.source == nil || item.taken_from != "" do return nil, nil, nil
+	owner := owner_decl(item)
+	if owner == nil do return nil, nil, nil
+	for te in owner.conforms {
+		found := said_interface(te, item.source)
+		if found == nil || found.iface == nil do continue
+		for m in found.iface.methods do if m.name == item.name do return m, found, te
+	}
+	return nil, nil, nil
+}
+
+// The interface a type says it is, as written in its package: its own, one imported by name, as `import std/http { Answer }` does, one of a
+// package it imports, by the name or the `as` it's imported with, or the prelude's.
+@(private = "file")
+said_interface :: proc(te: ^Type_Expr, from: ^Doc_Source) -> ^Doc_Item {
+	named, is_name := te.v.(Type_Name)
+	if !is_name || len(named.parts) == 0 || len(named.parts) > 2 do return nil
+	called := named.parts[len(named.parts) - 1]
+	in_source :: proc(source: ^Doc_Source, called: string) -> ^Doc_Item {
+		if source == nil do return nil
+		for &item in source.items do if item.kind == .Interface && item.owner == "" && item.name == called do return &item
+		return nil
+	}
+	at_path :: proc(path: string) -> ^Doc_Source {
+		path := strings.trim_prefix(path, "std/")
+		for source in doc_all_sources do if source.name == path do return source
+		return nil
+	}
+	imported := doc_imports[from]
+	if len(named.parts) == 2 {
+		path, ok := imported.packages[named.parts[0]]
+		return in_source(at_path(path), called) if ok else nil
+	}
+	if found := in_source(from, called); found != nil do return found
+	if path, ok := imported.names[called]; ok do return in_source(at_path(path), called)
+	for star in star_imports[from] {
+		if found := in_source(source_named[star] or_else nil, called); found != nil && found.public do return found
+	}
+	return in_source(source_named["prelude"] or_else nil, called)
+}
+
+// A type an interface's method is declared with, as the type that says `as` gets it: in the interface's package's terms, with its own type
+// parameters as what `as` gives them.
+@(private = "file")
+interface_text :: proc(t: ^Type_Expr, iface: ^Doc_Item, as: ^Type_Expr) -> string {
+	given := as.v.(Type_Name).args
+	said_as := make(map[string]string, context.temp_allocator)
+	for p, i in iface.iface.params do if i < len(given) do said_as[p.name] = type_text(given[i])
+	qualified := ""
+	if iface.source != shown_source {
+		qualified = iface.source.name[strings.last_index_byte(iface.source.name, '/') + 1:]
+		if lib := find_library(qualified); lib != nil && lib.shown_as != "" do qualified = lib.shown_as
+	}
+	was, was_said, was_qualified := shown_source, doc_said_as, doc_qualified_by
+	shown_source, doc_said_as, doc_qualified_by = iface.source, said_as, qualified
+	defer shown_source, doc_said_as, doc_qualified_by = was, was_said, was_qualified
+	return type_text(t)
+}
+
+// Whether a package declares a type or an interface of this name.
+@(private = "file")
+declares_type :: proc(source: ^Doc_Source, name: string) -> bool {
+	if source == nil do return false
+	for item in source.items do if item.owner == "" && item.name == name && (item.kind == .Type || item.kind == .Interface) do return true
+	return false
 }
 
 // What's passed for a `StringTemplate` isn't run up front, which a caller needs to know, since a `${expensive()}` in it might never run.
