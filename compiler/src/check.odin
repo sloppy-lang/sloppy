@@ -1584,6 +1584,7 @@ declare_fn :: proc(d: ^Fn_Decl, owner: ^Named_Info, owner_params: []^Type) -> ^F
 		f.ret = t_void // the prelude, or an interface method
 	case from_interface != nil:
 		f.ret = subst(from_interface.ret, iface_from, iface_to)
+		f.ret_said = true
 	}
 	return f
 }
@@ -3529,6 +3530,7 @@ method_to_write :: proc(info: ^Named_Info, iface: ^Type, name: string) -> string
 @(private = "file")
 check_conformance :: proc(info: ^Named_Info) {
 	if info.is_prelude do return
+	check_fulfilling_is_pub(info, info.conforms)
 	for target in info.conforms {
 		if prune(target).kind == .Named && prune(target).info == marshal_info {
 			check_marshal_conformance(info, prune(target))
@@ -3565,6 +3567,62 @@ check_conformance :: proc(info: ^Named_Info) {
 			error(info.pos, info.end, fmt.tprintf("`%s` conforms to `%s`, but %s", info.name, type_name(target), strings.trim_prefix(reason, "it ")), help)
 		}
 	}
+}
+
+@(private = "file")
+fulfilling_conversions := []string{"marshal", "unmarshal"}
+@(private = "file")
+fulfilling_order := []string{"compare"}
+
+// The methods of a type that make it the interface `iface` is: the interface's own, `marshal` and `unmarshal` for `Marshal<string>`, and `compare`
+// for `Ord`. Plain `Marshal` and `Arithmetic` have none the type writes, nor has a `$` method the compiler declares on an interface.
+fulfilling_names :: proc(iface: ^Type) -> []string {
+	t := prune(iface)
+	if t.kind != .Named || t.info == nil || t.info.kind != .Interface do return nil
+	switch t.info {
+	case marshal_info: return len(t.args) > 0 && prune(t.args[0]).kind != .Void ? fulfilling_conversions : nil
+	case ord_info: return fulfilling_order
+	case arithmetic_info: return nil
+	}
+	d := t.info.iface_decl
+	if d == nil do return nil
+	names := make([dynamic]string, context.temp_allocator)
+	for m in d.methods do if !strings.has_prefix(m.name, "$") do append(&names, m.name)
+	return names[:]
+}
+
+// What a public type does to be a public interface can be called through it from any package, so it says it can: each method that fulfils one
+// is `pub`, as in Go. A default it took is public with it already (`taken_default`), and so is what a type of one value got from what it holds
+// (`delegate_methods`). A private type is no package's but its own to name, and a private interface can only be called through in its own
+// package, so neither asks anything.
+@(private = "file")
+check_fulfilling_is_pub :: proc(info: ^Named_Info, said: []^Type) {
+	if !info.is_pub do return
+	told := make(map[string]bool, context.temp_allocator)
+	for target in said {
+		iface := prune(target)
+		if iface.kind != .Named || iface.info == nil || !iface.info.is_pub && !iface.info.is_prelude do continue
+		for name in fulfilling_names(iface) {
+			m, ok := info.methods[name]
+			if !ok || name in told || m.owner != info || m.taken != nil || m.decl == nil || m.decl.is_pub || m.decl.is_generated do continue
+			told[name] = true
+			said_as := type_name(iface)
+			if iface.info == marshal_info do said_as = fmt.tprintf("Marshal<%s>", type_name(iface.args[0]))
+			d := error(m.decl.pos, m.decl.end, fmt.tprintf("`%s.%s` is part of how `%s` is `%s`, so it has to be `pub`, as `%s` is", info.name, name, info.name, said_as, info.name), fmt.tprintf("Write `pub fn %s.%s`. Any package can call it through `%s`.", info.name, name, said_as))
+			if at := fn_keyword_before(c.file, m.decl.pos.offset); at >= 0 do fixed(d, at, at, "pub ")
+		}
+	}
+}
+
+// Where the `fn` of a function's declaration starts, given where its name does, or -1.
+@(private = "file")
+fn_keyword_before :: proc(file: ^Source_File, name_at: int) -> int {
+	if file == nil || name_at > len(file.text) do return -1
+	at := name_at
+	for at > 0 && (file.text[at - 1] == ' ' || file.text[at - 1] == '\t') do at -= 1
+	if at < 2 || file.text[at - 2:at] != "fn" do return -1
+	if at > 2 && !strings.contains_rune(" \t\n\r", rune(file.text[at - 3])) do return -1
+	return at - 2
 }
 
 // What `interface Sent: Marshal` says: that every type that says `Sent` says `Marshal` too, which `methods_of` asks of each, and so that a value
@@ -3676,6 +3734,21 @@ check_listed :: proc(info: ^Named_Info) {
 		if prune(t).kind == .Poison do continue
 		if reason := has_methods_of(t, iface); reason != "" {
 			error(d.listed[i].pos, d.listed[i].end, fmt.tprintf("`%s` is listed for `%s`, but %s", type_name(t), d.name, reason), interface_sharing_help(t, iface))
+			continue
+		}
+		listed := prune(t)
+		if listed.kind != .Named && listed.kind != .Variant || listed.info == nil || listed.info.is_prelude do continue
+		// One of this package's, which it could have said it is: the same as if it had.
+		if listed.info.pkg == c.pkg {
+			check_fulfilling_is_pub(listed.info, {iface})
+			continue
+		}
+		// Another package's, whose private method this package can't call, and so can't have called through the interface either.
+		for name in fulfilling_names(iface) {
+			m, ok := listed.info.methods[name]
+			if !ok || m.taken != nil || m.decl == nil || m.decl.is_pub || m.pkg == c.pkg do continue
+			error(d.listed[i].pos, d.listed[i].end, fmt.tprintf("`%s` is listed for `%s`, but its `%s` is private to `%s`", type_name(t), d.name, name, m.pkg.path), fmt.tprintf("Only what's declared with `pub` can be used outside its package. Wrap it in a type of one value that writes `%s`, as `type Wrapped(%s): %s`.", name, type_name(t), d.name))
+			break
 		}
 	}
 }
@@ -5146,8 +5219,9 @@ check_bodies :: proc(ast: ^File_AST) {
 		// program uses few of them, and checking them all was a third of what a small program took.
 		if lazy_bodies && d.body != nil && (c.in_prelude && c.pkg == c.prelude && ast == c.prelude.ast || !c.in_prelude && c.pkg != c.root && c.pkg.lib != nil) do continue
 		fn_return(f, d.pos, d.end)
-		// Leaving the return type out says it returns nothing, so it only has to be written for a value.
-		if d.is_pub && !d.is_generated && d.ret == nil && d.body != nil && f.ret != nil && prune(f.ret).kind != .Void && prune(f.ret).kind != .Never && prune(f.ret).kind != .Poison {
+		// Leaving the return type out says it returns nothing, so it only has to be written for a value. A method can leave out what the
+		// interface it's for says, as that's written where the interface is.
+		if d.is_pub && !d.is_generated && !f.ret_said && d.ret == nil && d.body != nil && f.ret != nil && prune(f.ret).kind != .Void && prune(f.ret).kind != .Never && prune(f.ret).kind != .Poison {
 			problem := error(d.pos, d.end, fmt.tprintf("`pub fn %s` needs an explicit return type", d.name), fmt.tprintf("Write `: %s` after the parameters. Public signatures are written out, so a package can be checked on its own.", type_name(f.ret)))
 			// A type that can't be written, such as something still unknown or a query's row, can't be the fix.
 			if d.body != nil && can_be_spelled(f.ret) {

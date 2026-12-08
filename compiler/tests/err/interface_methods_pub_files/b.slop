@@ -1,0 +1,4 @@
+// The methods of a type in the file before.
+fn Ticket.cents(self): int { return 1200 } // error: `Ticket.cents` is part of how `Ticket` is `Priced`, so it has to be `pub`, as `Ticket` is
+pub fn Ticket.marshal(self): string { return self.seat }
+fn Ticket.unmarshal(raw: string): Result<Ticket> { return Ok(Ticket { seat: raw }) } // error: `Ticket.unmarshal` is part of how `Ticket` is `Marshal<string>`, so it has to be `pub`, as `Ticket` is

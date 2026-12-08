@@ -1,0 +1,6 @@
+// A public type with a method it keeps to itself, and one it shows.
+pub type Room = { name: string }
+fn Room.label(self): string { return "room ${self.name}" }
+pub fn Room.title(self): string { return self.name }
+
+pub fn room(name: string): Room { return Room { name } }

@@ -261,6 +261,7 @@ Fn_Info :: struct {
 	owner_params: []^Type,
 	params:   []Param_Info,
 	ret:      ^Type, // nil until inferred
+	ret_said: bool, // its return is what the interface its type says it is says, which leaves it out: see `declare_fn`
 	has_self: bool,
 	state:    Fn_State,
 	// For the code generator.

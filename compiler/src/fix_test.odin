@@ -262,3 +262,27 @@ fix_only_takes_a_code_errors_have :: proc(t: ^testing.T) {
 	code, output = sloppy_in(".", "fix", "--only")
 	testing.expectf(t, code == 2 && strings.contains(output, "`--only` takes one of `unknown-name`"), "exit %d:\n%s", code, output)
 }
+
+// A public type's methods that make it an interface it says are each made `pub` by `sloppy fix`, in whichever of the package's files they're in,
+// and what's fixed checks and runs, with another package's template reaching the conversions through `Marshal<string>`.
+@(test)
+sloppy_fix_makes_what_fulfils_an_interface_pub :: proc(t: ^testing.T) {
+	dir := "build/fix_fulfils"
+	_ = os.remove_all(dir)
+	defer os.remove_all(dir)
+	testing.expect(t, os.make_directory_all(fmt.aprintf("%s/seats", dir)) == nil)
+	testing.expect(t, os.write_entire_file(fmt.aprintf("%s/sloppy.scoop", dir), "source: \".\"\n") == nil)
+	testing.expect(t, os.write_entire_file(fmt.aprintf("%s/seats/a.slop", dir), "pub interface Priced { fn cents(self): int }\npub type Seat: Priced, Marshal<string> = { row: string }\nfn Seat.cents(self) { return 900 }\n") == nil)
+	testing.expect(t, os.write_entire_file(fmt.aprintf("%s/seats/b.slop", dir), "fn Seat.marshal(self): string { return self.row }\nfn Seat.unmarshal(raw: string): Result<Seat> { return Ok(Seat { row: raw }) }\n") == nil)
+	testing.expect(t, os.write_entire_file(fmt.aprintf("%s/main.slop", dir), "import seats\n\nfn sent<T>(x: T): string {\n  return match type T {\n    Marshal<string> => x.marshal()\n    _ => \"\"\n  }\n}\n\nfn main() { print(\"${sent(seats.Seat { row: \"B\" })} ${seats.Seat { row: \"C\" }.cents()}\") }\n") == nil)
+	code, output := sloppy_in(dir, "check", "--machine", ".")
+	testing.expectf(t, code == 1 && strings.count(output, "\tneeds-pub\t") == 3, "exit %d:\n%s", code, output)
+	code, output = sloppy_in(dir, "fix", ".")
+	testing.expectf(t, code == 0 && strings.contains(output, "fixed 3 errors"), "exit %d:\n%s", code, output)
+	data, _ := os.read_entire_file(fmt.aprintf("%s/seats/a.slop", dir), context.allocator)
+	testing.expect_value(t, string(data), "pub interface Priced { fn cents(self): int }\npub type Seat: Priced, Marshal<string> = { row: string }\npub fn Seat.cents(self) { return 900 }\n")
+	data, _ = os.read_entire_file(fmt.aprintf("%s/seats/b.slop", dir), context.allocator)
+	testing.expect_value(t, string(data), "pub fn Seat.marshal(self): string { return self.row }\npub fn Seat.unmarshal(raw: string): Result<Seat> { return Ok(Seat { row: raw }) }\n")
+	code, output = sloppy_in(dir, "run", ".")
+	testing.expectf(t, code == 0 && output == "B 900\n", "exit %d:\n%s", code, output)
+}

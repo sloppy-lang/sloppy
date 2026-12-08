@@ -19,6 +19,7 @@ error_code :: proc(message: string, help := "") -> string {
 	case has(message, "has no field or method called"), has(message, "has no variant or function called"), has(message, "has nothing public called"), has(message, "has no field called"), has(message, "has no variant called"): return "unknown-member"
 	case starts(message, "there's no package called"): return "unknown-package"
 	case has(message, "is declared here and in"): return "name-clash"
+	case has(message, "so it has to be `pub`"): return "needs-pub"
 	case starts(message, "Sloppy has no"), has(message, "isn't written"), has(message, "doesn't go after a value"), has(message, "has no parentheses"), has(message, "has to be called"), has(message, "goes after"), has(message, "doesn't start with"), has(message, "written with"), has(message, "starts with the package"), has(message, "arrow is"): return "other-language"
 	case has(message, "is never used"): return "unused-name"
 	case has(message, "and nothing uses it"), has(message, "doesn't change what it's called on"): return "dropped-value"
@@ -107,7 +108,7 @@ fix_only: string
 // Applies every fix that has one answer, until nothing certain is left, and reports what remains. A round that doesn't leave fewer errors is undone.
 // With no path, it fixes every package of the surrounding project, one after another, since each can change files another reads.
 // Every code `error_code` gives, for `fix --only` to check what it's asked for against.
-ERROR_CODES :: []string{"unknown-name", "unknown-type", "unknown-member", "unknown-package", "name-clash", "other-language", "unused-name", "dropped-value", "optional-not-handled", "result-not-handled", "wrong-type", "undeclared-error", "needs-return-type", "missing-return", "match-not-exhaustive", "cant-change", "captures-what-changes", "wrong-arguments", "syntax", "path", "dot-number", "missing-import"}
+ERROR_CODES :: []string{"unknown-name", "unknown-type", "unknown-member", "unknown-package", "name-clash", "other-language", "unused-name", "dropped-value", "optional-not-handled", "result-not-handled", "wrong-type", "undeclared-error", "needs-return-type", "missing-return", "match-not-exhaustive", "cant-change", "captures-what-changes", "wrong-arguments", "syntax", "path", "dot-number", "missing-import", "needs-pub"}
 
 run_fix :: proc(args: []string) -> int {
 	args := args

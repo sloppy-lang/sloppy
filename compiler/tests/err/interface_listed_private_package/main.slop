@@ -1,0 +1,11 @@
+// An interface lists another package's type only with methods this package could call itself: one that's private to its package can't be
+// called through the interface either.
+import rooms
+
+interface Labelled for rooms.Room { fn label(self): string } // error `rooms.Room`: `rooms.Room` is listed for `Labelled`, but its `label` is private to `rooms`
+interface Titled for rooms.Room { fn title(self): string }
+
+fn main() {
+  let t: Titled = rooms.room("a")
+  print(t.title())
+}

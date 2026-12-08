@@ -1,0 +1,6 @@
+// A public type in one file of a package, and the methods that make it an interface it says in another: the error is in the file the method is in.
+pub interface Priced { fn cents(self): int }
+
+pub type Ticket: Priced, Marshal<string> = { seat: string }
+
+fn main() { print("${Ticket { seat: "A1" }.cents()}") }
