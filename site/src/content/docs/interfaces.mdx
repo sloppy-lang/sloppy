@@ -305,6 +305,8 @@ There's no `Eq`, `Hash` or `ToString` to write. Every type has `==`, and every t
 
 `Ord`, `Shown` and `Marshal` aren't declared. A type has an order from its `compare` method, is `Shown` by its own `toString`, and can be encoded if its fields can.
 
+A value of an interface's type is shown by `debug`, and inside another value, as what it holds would be: by that type's own `debug`, its `toString`, or its fields. `"${value}"` of the value itself calls the interface's `toString`, which needn't hide what the type's `debug` does.
+
 Values of an interface's type compare by identity, not by the value they hold. Another boxed `5` isn't the first one, so a list of them that holds a `5` still returns `false` from `contains(5)`.
 
 Functions compare by identity too. A function that gives something, passed where a `fn` that gives nothing is wanted, is held in a new closure each time, which calls it and lets go of what it gave. So with `let f = parse` and `let fs: List<fn(string)> = [f]`, `fs.contains(f)` is `false`.
