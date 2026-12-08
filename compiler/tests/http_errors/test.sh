@@ -22,7 +22,7 @@ $said Quiet
 $said said nested words
 $said a nested error
 $said Quiet
-$said Spoken
+$said spoken aloud
 $said Kinds
 $said told
 $said said alone

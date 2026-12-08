@@ -27,7 +27,7 @@ fn names<U>(): string {
 // What a value says: a member's own `toString`, an `Error`'s message, a declared union's variant, or the member's name.
 fn said<E>(why: E): string {
   return match type E {
-    has toString => why.toString()
+    Shown => why.toString()
     Error => why.message()
     union => {
       var out = "?"
@@ -65,10 +65,10 @@ fn which(value: int | string): string {
   return out
 }
 
-// `has` asks the union itself, which has no methods, even when every member has the one asked for.
+// `Shown` asks the union itself, which has no `toString`, even when every member has one.
 fn shown<T>(value: T): string {
   return match type T {
-    has toString => "has toString"
+    Shown => "Shown"
     union => "a union"
     _ => "other"
   }
@@ -89,5 +89,5 @@ fn main() {
   print(defaults<int | string | Said>()) // expect: [none][0][empty]
   print("${which(3)} ${which("x")}") // expect: int string
   let both: Said | Told = Told.Slow
-  print("${shown(both)} ${shown(Told.Slow)} ${shown(Said { why: "w" })}") // expect: a union has toString has toString
+  print("${shown(both)} ${shown(Told.Slow)} ${shown(Said { why: "w" })}") // expect: a union Shown Shown
 }

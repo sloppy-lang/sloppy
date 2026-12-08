@@ -1,14 +1,13 @@
 // For test.sh: a service whose error is a union, one inside another, with a member that has its own `toString`, one that's an `Error`, one
 // with neither, and declared unions with and without a `toString`. Each call ends Unknown, saying nothing to the caller, and what the error
-// was is said on the server's standard error, which test.sh reads: what the member that's there says with a `pub` `toString`, or only its
-// type's name.
+// was is said on the server's standard error, which test.sh reads: what the member that's there says, or only its type's name.
 import std/grpc
 import std/http
 
 pub let hello = grpc.service("cases/hello.proto")
 
 type Said = { why: string }
-pub fn Said.toString(self): string { return "said ${self.why}" }
+fn Said.toString(self): string { return "said ${self.why}" }
 type Quiet = { secret: string }
 type Kinds =
   | Gone { what: string }
@@ -16,7 +15,7 @@ type Kinds =
 type Told =
   | Missing { what: string }
   | Slow
-pub fn Told.toString(self): string { return "told" }
+fn Told.toString(self): string { return "told" }
 alias Inner = Said | Quiet
 alias Failure = Inner | Error | Kinds | Told
 

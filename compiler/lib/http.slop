@@ -989,7 +989,7 @@ fn App.answerUnmatched(self, request: Request, status: Status, allowed: string):
 // `type NotFound: Marshal, http.HttpError = { what: string }`. `HttpError` asks for `Marshal` itself, so a type that leaves it out is told to write
 // it. Having the methods isn't enough: what reaches a client from a failure is declared, not inferred. Its fields go in the response beside its
 // `status` and `code`, encoded as JSON like any other type, in the route's `format` if it has one. Any other error is a 500 with no detail, and
-// standard error gets its name, or its own `pub` `toString` or `Error` message if it has one, but never its fields. Its `headers` are added to its
+// standard error gets its name, or its own `toString` or `Error` message if it has one, but never its fields. Its `headers` are added to its
 // response, and most have none, which is what it has if it doesn't write them. Each is added as `Response.header` adds one, and panics as it does,
 // which is a 500. A problem is sent as `application/problem+json`, or as `application/problem+xml` from an `xml` route to a client that gets XML,
 // and that's not the error's to say, so a `Content-Type` among them panics too:
@@ -1230,11 +1230,11 @@ fn namedAs<T, To>(name: string): string {
   return name
 }
 
-// Its own `pub` `toString`, or what the member of a union that's there says, or its name. A template, so apart from `whatFailed`, which asks
+// Its own `toString`, or what the member of a union that's there says, or its name. A template, so apart from `whatFailed`, which asks
 // what a value is.
 fn ownText<E, To>(why: E): string {
   return match type E {
-    has toString => "${why}"
+    Shown => "${why}"
     union => {
       var said = $typeName(why)
       inline for v in variantsOf<E>() {
@@ -1246,11 +1246,11 @@ fn ownText<E, To>(why: E): string {
   }
 }
 
-// A member's own `pub` `toString`, or what it says if it's a union itself, or else `name`, which is the member's for a union of types and the
+// A member's own `toString`, or what it says if it's a union itself, or else `name`, which is the member's for a union of types and the
 // union's for one of its variants.
 fn memberText<M, To>(held: M, name: string): string {
   return match type M {
-    has toString => "${held}"
+    Shown => "${held}"
     union => ownText<M, To>(held)
     _ => namedAs<M, To>(name)
   }
@@ -2622,7 +2622,7 @@ fn healthResponse(status: string, checks: List<(string, jsonText.Value)>): Respo
 }
 
 // Reported once when a check starts failing and once when it passes again, however often it's run: on standard error, or to the logger `http.health` in a program
-// that imports `log`. The reason is reported whether or not the route shows it, as the error's name, or its own `pub` `toString` or `Error` message, never its fields.
+// that imports `log`. The reason is reported whether or not the route shows it, as the error's name, or its own `toString` or `Error` message, never its fields.
 fn healthChanged(pattern: string, name: string, failure: string?) {
   if let why = failure {
     stderr.print("http: the health check `${name}` on ${pattern} is failing: ${why}")

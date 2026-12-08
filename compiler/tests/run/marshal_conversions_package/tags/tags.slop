@@ -6,8 +6,8 @@ pub fn Tag.unmarshal(raw: string): Result<Tag> {
   return Ok(Tag { name: raw.slice(1) })
 }
 
-// Kept to this package, though any can show a `Tag` with it, as `${tag}` does. Another package's `has toString` arm doesn't take it.
-fn Tag.toString(self): string { return "tag ${self.name}" }
+// What makes it `Shown`, so it's `pub`, as `Tag` is.
+pub fn Tag.toString(self): string { return "tag ${self.name}" }
 
 // Kept to this package, and nothing shows a `Tag` with it.
 fn Tag.label(self): string { return "tag label" }

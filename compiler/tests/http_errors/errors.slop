@@ -1,21 +1,21 @@
 // Handlers whose errors aren't `HttpError`s, each answered with a 500 and said on standard error, which test.sh reads. What's said is the
-// error's own `toString` if it's `pub`, as `http` can call only that, an `Error`'s message, or else only its type's name. An error that's a union says what the member that's there
+// error's own `toString`, an `Error`'s message, or else only its type's name. An error that's a union says what the member that's there
 // says, a union inside it too, and a declared union without a `toString` says its own name. An interface isn't the name of what's there, so
 // an error held as one is said to be that, alone and in a union, unless the interface has a `toString`.
 import std/http
 
 type Said = { why: string }
-pub fn Said.toString(self): string { return "said ${self.why}" }
+fn Said.toString(self): string { return "said ${self.why}" }
 type Quiet = { secret: string }
 type Spoken(string)
-fn Spoken.toString(self): string { return "spoken ${self.value}" } // kept to this package, so it's said as `Spoken`
+fn Spoken.toString(self): string { return "spoken ${self.value}" }
 type Kinds =
   | Gone { what: string }
   | Late
 type Told =
   | Missing { what: string }
   | Slow
-pub fn Told.toString(self): string { return "told" }
+fn Told.toString(self): string { return "told" }
 interface Faulty {
   fn fault(self): int
 }
