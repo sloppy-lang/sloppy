@@ -1,0 +1,10 @@
+// What `main` fails with is shown as `debug` shows it, after its type's name, so a `url.Url` says no password, as its `toString` would.
+import std/url
+
+fn main(): Result<void, url.Url> {
+  let link = url.parse("https://bob:hunter2@example.com/x") else { return Ok() }
+  print("started") // expect: started
+  return Err(link)
+}
+// expect-exit: 1
+// expect-stderr: error: url.Url: https://bob:***@example.com/x

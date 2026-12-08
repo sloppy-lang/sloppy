@@ -1,4 +1,4 @@
-// What `main` returns goes through `toString` too.
+// What `main` fails with is said as a server logs an error: its type's name, then its own `debug`, or else its `toString`, as here.
 type Problem = { why: string }
 fn Problem.toString(self): string { return "problem: ${self.why}" }
 fn main(): Result<void, Problem> {
@@ -6,4 +6,4 @@ fn main(): Result<void, Problem> {
   return Err(Problem { why: "it failed".upper() })
 }
 // expect-exit: 1
-// expect-stderr: error: problem: IT FAILED
+// expect-stderr: error: Problem: problem: IT FAILED

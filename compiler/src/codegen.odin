@@ -12654,6 +12654,67 @@ static void sl_limited_reads_start(void) {}
 #endif
 `
 
+// What a program's `main` failed with, after `error: `, as a server's log says an error (`whatFailed` in lib/http.slop): its type's name,
+// as `nameOfValue` says it, then what `debug` writes of it, without the name that starts with, so its own `debug` or else its own text or
+// its fields, a `Redacted` one as `***`, and what's held as an interface as that would be. A `url.Url` says no password. An `Error` and a
+// primitive are said as they always were, without a name, which would say nothing `error: ` doesn't: `error: the file isn't there`.
+@(private = "file")
+failed_text :: proc(t: ^Type, b, value: string) -> string {
+	if says_failed_as_text(t) do return interpolate_call(t, b, value)
+	named := strings.builder_make(context.temp_allocator)
+	failed_named(&named, t, value, "    ")
+	return tprintf("{{\n    SlString *out = NULL;\n%s    SlBuilder shown;\n    sl_b_init(&shown);\n    %s\n    SlString *said = sl_b_finish(&shown);\n    sl_main_named(%s, out, said);\n    sl_release(said);\n    }}", strings.to_string(named), interpolate_call(t, "&shown", value, inside = true), b)
+}
+
+// Whether what `main` failed with is said as `${value}` says it, with no name: an `Error`, a primitive, or a union of only those.
+@(private = "file")
+says_failed_as_text :: proc(t: ^Type) -> bool {
+	t := canon(t)
+	if t.kind == .Set {
+		for m in t.members do if !says_failed_as_text(m) do return false
+		return true
+	}
+	return t.kind == .Prim || t.kind == .Named && t.info == error_info
+}
+
+// C that sets `out` to the name `failed_text` puts first, as `value_named` does, or leaves it `NULL` for what has none.
+@(private = "file")
+failed_named :: proc(b: ^strings.Builder, t: ^Type, value, indent: string) {
+	t := canon(t)
+	if t.kind == .Set {
+		sbprintf(b, "%sswitch (%s.tag) {{\n", indent, value)
+		for m, i in t.members {
+			sbprintf(b, "%scase %d:\n", indent, i)
+			failed_named(b, m, tprintf("%s.as.sl_m%d", value, i), tprintf("%s  ", indent))
+			sbprintf(b, "%s  break;\n", indent)
+		}
+		sbprintf(b, "%s}}\n", indent)
+		return
+	}
+	if says_failed_as_text(t) do return
+	value_named(b, t, value, indent)
+}
+
+// The name `failed_text` puts first, then what `debug` wrote of the value, without the name if it starts with it as `debug` writes one,
+// unqualified and without type arguments, followed by ` {`, `(` or nothing, and otherwise after `: `. As `sl_http_named` in lib/http.h.
+MAIN_NAMED :: `static void sl_main_named(SlBuilder *b, SlString *name, SlString *text) {
+  if (name) {
+    const char *end = memchr(name->bytes, '<', (size_t)name->len), *bare;
+    if (!end) end = name->bytes + name->len;
+    for (bare = end; bare > name->bytes && bare[-1] != '.';) bare--;
+    const size_t n = (size_t)(end - bare);
+    sl_b_string(b, name);
+    if ((size_t)text->len >= n && memcmp(text->bytes, bare, n) == 0 && ((size_t)text->len == n || text->bytes[n] == ' ' || text->bytes[n] == '(')) {
+      sl_b_bytes(b, text->bytes + n, text->len - (int64_t)n);
+      return;
+    }
+    sl_b_text(b, ": ");
+  }
+  sl_b_string(b, text);
+}
+
+`
+
 @(private = "file")
 emit_program_main :: proc(file: ^Source_File, b: ^strings.Builder) {
 	f, ok := c.root.fns["main"]
@@ -12664,6 +12725,7 @@ emit_program_main :: proc(file: ^Source_File, b: ^strings.Builder) {
 	inst := instance(f, nil, nil)
 	ret := canon(inst.ret)
 	if program_limited do strings.write_string(b, RULES_LIMITS + LIMITED_READS)
+	if ret.kind == .Named && ret.info == result_info && !says_failed_as_text(ret.args[1]) do strings.write_string(b, MAIN_NAMED)
 	strings.write_string(b, "int main(int argc, char **argv) {\n")
 	if program_limited do strings.write_string(b, "  sl_limited_reads_start();\n  const char *unlimited = sl_rules_limited();\n  if (unlimited) {\n    fprintf(stderr, \"sloppy: --limited can't keep this program from the network and from changing files. %s\\n\", unlimited);\n    return 1;\n  }\n")
 	strings.write_string(b, LETS_GO_HERE)
@@ -12676,7 +12738,7 @@ emit_program_main :: proc(file: ^Source_File, b: ^strings.Builder) {
 	if ret.kind == .Named && ret.info == result_info {
 		ret_ct := ctype(ret)
 		err := ctype(ret.args[1])
-		shown := interpolate_call(ret.args[1], "&text", "result.as.v_f_Err.sl_p0")
+		shown := failed_text(ret.args[1], "&text", "result.as.v_f_Err.sl_p0")
 		sbprintf(b, "  %s result = %s(%s);\n  if (result.tag != 0) {{\n    SlBuilder text;\n    sl_b_init(&text);\n    %s\n    SlString *s = sl_b_finish(&text);\n    fflush(stdout);%s\n    fprintf(stderr, \"error: %%.*s\\n\", (int)s->len, s->bytes);\n    sl_release(s);\n    %s\n    return 1;\n  }}\n  %s\n", ret_ct.name, inst.name, args, shown, g.tasks ? "\n    if (sl_unwinding) exit(101);" : "", release_of(err, "result.as.v_f_Err.sl_p0"), release_of(ctype(ret.args[0]), "result.as.v_f_Ok.sl_p0"))
 	} else {
 		ret_ct := ctype(ret)
