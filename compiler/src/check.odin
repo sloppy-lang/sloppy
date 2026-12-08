@@ -13310,6 +13310,14 @@ check_bound_use :: proc(use: Bound_Use) {
 	ways := wire_ways_for(use)
 	reason := satisfies(use.type, use.bound, ways)
 	if reason == "" {
+		// `T: Sent`, where `interface Sent: Marshal`, is asked what `T: Marshal` would be: a `Sent` itself can be written and not read.
+		if b := prune(use.bound); b.kind == .Named && b.info != marshal_info && means_marshal(b) {
+			as_marshal := use
+			as_marshal.bound = named_type(marshal_info, nil)
+			as_marshal.ways = ways
+			check_bound_use(as_marshal)
+			return
+		}
 		check_division_use(use)
 		check_toml_use(use)
 		return
@@ -13603,7 +13611,7 @@ Wire_Edge :: struct {
 wire_ways_for :: proc(use: Bound_Use) -> Wire_Ways {
 	b := prune(use.bound)
 	if use.ways != {} do return use.ways
-	if use.callee == nil || use.index < 0 || b.kind != .Named || b.info != marshal_info do return WIRE_BOTH
+	if use.callee == nil || use.index < 0 || !means_marshal(b) do return WIRE_BOTH
 	seen := make(map[^Type]bool, context.temp_allocator)
 	ways := wire_ways_of(use.callee, use.index, &seen)
 	if ways == {} && !use.callee.decl.reads_types do return WIRE_BOTH
@@ -13628,12 +13636,17 @@ wire_ways_of :: proc(f: ^Fn_Info, index: int, seen: ^map[^Type]bool) -> Wire_Way
 	return ways
 }
 
+// A bound that's `Marshal`, or an interface that says each of its types is, as `T: http.HttpError`: a call that gives one is asked what
+// `Marshal` would ask, by what the function does with it, as for `T: Marshal`.
+means_marshal :: proc(b: ^Type) -> bool {
+	return b.kind == .Named && b.info != nil && (b.info == marshal_info || b.info.kind == .Interface && b.info.asks_marshal)
+}
+
 // Notes where a function passes its own `T: Marshal` on, as itself or inside something such as `List<T>`, before what's been given is asked.
 @(private = "file")
 note_wire_edge :: proc(use: Bound_Use) {
 	if use.callee == nil || use.in_fn == nil || use.index < 0 || len(use.in_fn.tparams) == 0 do return
-	b := prune(use.bound)
-	if b.kind != .Named || b.info != marshal_info do return
+	if !means_marshal(prune(use.bound)) do return
 	note :: proc(t: ^Type, use: Bound_Use, depth: int) {
 		t := prune(t)
 		if depth > 16 do return

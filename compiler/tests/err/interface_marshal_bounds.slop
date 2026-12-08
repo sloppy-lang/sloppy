@@ -1,0 +1,35 @@
+// A function's `T: Sent`, where `interface Sent: Marshal`, asks of what it's given what `T: Marshal` would, by what the function does with it,
+// however far it's passed on.
+import std/json
+
+interface Sent: Marshal { fn label(self): string }
+
+type Count(int): Marshal, Sent
+fn Count.label(self) { return "count" }
+type Holder: Marshal, Sent = { next: Sent? }
+fn Holder.label(self) { return "holder" }
+
+fn dec<T: Sent>(s: string): T? { return json.decode<T>(s).ok() }
+fn decAny<T: Marshal>(s: string): T? { return json.decode<T>(s).ok() }
+fn dec1<T: Sent>(s: string): T? { return decAny<T>(s) }
+fn dec2<T: Marshal + Sent>(s: string): T? { return json.decode<T>(s).ok() }
+fn dec3<T: Sent>(s: string): T? { return dec1<T>(s) }
+fn decList<T: Sent>(s: string): List<T>? { return json.decode<List<T>>(s).ok() }
+fn enc<T: Sent>(x: T): string { return json.encode(x) }
+fn enc1<T: Sent>(x: T): string { return enc(x) }
+
+fn main() {
+  print(debug(dec<Count>("3")?.label()))
+  print(debug(dec3<Count>("3")?.label()))
+  print(debug(decList<Count>("[3]")?.length))
+  let held: Sent = Count(2)
+  print(enc(held))
+  print(enc1(held))
+  print(debug(dec<Sent>("3")?.label())) // error: dec<Sent>: `Sent` is an interface: a value held as one is encoded as the type it holds, but it can't be decoded, as nothing that's read says which of its types to make
+  print(debug(dec1<Sent>("3")?.label())) // error: dec1<Sent>: `Sent` is an interface
+  print(debug(dec2<Sent>("3")?.label())) // error: dec2<Sent>: `Sent` is an interface
+  print(debug(dec3<Sent>("3")?.label())) // error: dec3<Sent>: `Sent` is an interface
+  print(debug(decList<Sent>("[]")?.length)) // error: decList<Sent>: `Sent` is an interface
+  print(debug(dec<Holder>("{}")?.label())) // error: dec<Holder>: `next` is `Sent`, an interface, which can be encoded but not decoded, as nothing that's read says which of its types to make, so `Holder` can be encoded but not decoded
+  print(debug(json.decode<List<Sent>>("[]").isOk())) // error: json.decode<List<Sent>>: `Sent` is an interface: a value held as one is encoded as the type it holds, but it can't be decoded, as nothing that's read says which of its types to make, so `List<Sent>` can be encoded but not decoded
+}
