@@ -8,11 +8,11 @@
 // ```
 
 extern "sl_gzip.h" checked {
-  fn sl_gzip_decompress(data: Bytes, maxBytes: int): string?
+  fn sl_gzip_decompress(data: Bytes, maxBytes: int): Bytes?
   fn sl_gzip_too_large(): bool
   fn sl_gzip_error(): string
-  fn sl_gzip_deflate(data: Bytes, first: bool): string
-  fn sl_gzip_end(crc: int, size: int, first: bool): string
+  fn sl_gzip_deflate(data: Bytes, first: bool): Bytes
+  fn sl_gzip_end(crc: int, size: int, first: bool): Bytes
   fn sl_gzip_crc(soFar: int, data: Bytes): int
 }
 
@@ -31,7 +31,7 @@ pub fn decompress(data: Bytes, maxBytes: int): Result<Bytes, Failure> {
     if sl_gzip_too_large() { return Err(TooLarge { max: maxBytes }) }
     return Err(Invalid { why: sl_gzip_error() })
   }
-  return Ok(Bytes(out))
+  return Ok(out)
 }
 
 // All of `data`, as one gzip file. A big one doesn't hold up other tasks.
@@ -53,14 +53,14 @@ pub fn Compressor.add(self, data: Bytes): Bytes {
   self.crc = sl_gzip_crc(self.crc, data)
   self.size += data.length
   self.started = true
-  return Bytes(out)
+  return out
 }
 
 // The end of the file, to send last. Without it, the reader sees the file as cut short.
 pub fn Compressor.finish(self): Bytes {
   let out = sl_gzip_end(self.crc, self.size, !self.started)
   self.started = true
-  return Bytes(out)
+  return out
 }
 
 extern "sl_gzip.h" checked {
@@ -68,7 +68,7 @@ extern "sl_gzip.h" checked {
   fn sl_inflate_new(wrap: int): InflateState
   fn sl_inflate_free(z: InflateState)
   fn sl_inflate_feed(z: InflateState, data: Bytes)
-  fn sl_inflate_next(z: InflateState, last: bool): string?
+  fn sl_inflate_next(z: InflateState, last: bool): Bytes?
   fn sl_inflate_done(z: InflateState): bool
   fn sl_inflate_unused(z: InflateState): int
   fn sl_gzip_adler(soFar: int, data: Bytes): int
@@ -96,7 +96,7 @@ pub fn Decompressor.next(self): Result<Bytes?, Failure> {
   if out.isEmpty() { return Ok(None) }
   self.made += out.length
   if let max = self.maxBytes, self.made > max { return Err(TooLarge { max }) }
-  return Ok(Some(Bytes(out)))
+  return Ok(Some(out))
 }
 
 pub fn Decompressor.done(self): bool { return sl_inflate_done(self.z) } // whether its end has been read: for gzip, only after `end`, as another file can follow
@@ -138,7 +138,7 @@ pub fn Deflater.add(self, data: Bytes): Bytes {
   let head = self.head()
   if data.isEmpty() { return head }
   if self.zlib { self.adler = sl_gzip_adler(self.adler, data) }
-  let out = Bytes(sl_gzip_deflate(data, first: false))
+  let out = sl_gzip_deflate(data, first: false)
   return if head.isEmpty() { out } else { Bytes.join([head, out]) }
 }
 

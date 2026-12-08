@@ -12,7 +12,7 @@
 import std/gzip
 
 extern "sl_brotli.h" checked {
-  fn sl_brotli_decompress(data: Bytes, maxBytes: int): string?
+  fn sl_brotli_decompress(data: Bytes, maxBytes: int): Bytes?
   fn sl_brotli_too_large(): bool
   fn sl_brotli_error(): string
 }
@@ -32,7 +32,7 @@ pub fn decompress(data: Bytes, maxBytes: int): Result<Bytes, Failure> {
     if sl_brotli_too_large() { return Err(TooLarge { max: maxBytes }) }
     return Err(Invalid { why: sl_brotli_error() })
   }
-  return Ok(Bytes(out))
+  return Ok(out)
 }
 
 extern "sl_brotli.h" checked {
@@ -40,7 +40,7 @@ extern "sl_brotli.h" checked {
   fn sl_unbrotli_new(window: int): UnbrotliState
   fn sl_unbrotli_free(b: UnbrotliState)
   fn sl_unbrotli_feed(b: UnbrotliState, data: Bytes)
-  fn sl_unbrotli_next(b: UnbrotliState, last: bool): string?
+  fn sl_unbrotli_next(b: UnbrotliState, last: bool): Bytes?
   fn sl_unbrotli_done(b: UnbrotliState): bool
 }
 
@@ -67,7 +67,7 @@ pub fn Decompressor.next(self): Result<Bytes?, Failure> {
   if out.isEmpty() { return Ok(None) }
   self.made += out.length
   if let max = self.maxBytes, self.made > max { return Err(TooLarge { max }) }
-  return Ok(Some(Bytes(out)))
+  return Ok(Some(out))
 }
 
 pub fn Decompressor.done(self): bool { return sl_unbrotli_done(self.b) } // whether its end has been read, with nothing after it: only after `end`

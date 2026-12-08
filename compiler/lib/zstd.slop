@@ -10,10 +10,10 @@
 // all of it.
 
 extern "sl_zstd.h" checked {
-  fn sl_zstd_decompress(data: Bytes, maxBytes: int): string?
+  fn sl_zstd_decompress(data: Bytes, maxBytes: int): Bytes?
   fn sl_zstd_too_large(): bool
   fn sl_zstd_error(): string
-  fn sl_zstd_enc_frame(data: Bytes, level: int): string
+  fn sl_zstd_enc_frame(data: Bytes, level: int): Bytes
 }
 
 pub type TooLarge = { max: int } // it decompresses to more than `max` bytes, as a small file made to expand would
@@ -36,19 +36,19 @@ pub fn decompress(data: Bytes, maxBytes: int): Result<Bytes, Failure> {
     if sl_zstd_too_large() { return Err(TooLarge { max: maxBytes }) }
     return Err(Invalid { why: sl_zstd_error() })
   }
-  return Ok(Bytes(out))
+  return Ok(out)
 }
 
 // All of `data` as one frame, with its size and a checksum. `level` is 1 to 22: 1 is fastest, 3 is the `zstd` tool's, and 19 and up are slow and small, for
 // files made once. A big one doesn't hold up other tasks.
-pub fn compress(data: Bytes, level: int = 3): Bytes { return Bytes(sl_zstd_enc_frame(data, levelChecked(level))) }
+pub fn compress(data: Bytes, level: int = 3): Bytes { return sl_zstd_enc_frame(data, levelChecked(level)) }
 
 extern "sl_zstd.h" checked {
   type ZstdStream = "SlZstdStream *" drops sl_zstd_enc_stream_free
   fn sl_zstd_enc_stream_new(level: int, window: int): ZstdStream
   fn sl_zstd_enc_stream_free(s: ZstdStream)
-  fn sl_zstd_enc_stream_add(s: ZstdStream, data: Bytes): string
-  fn sl_zstd_enc_stream_end(s: ZstdStream): string
+  fn sl_zstd_enc_stream_add(s: ZstdStream, data: Bytes): Bytes
+  fn sl_zstd_enc_stream_end(s: ZstdStream): Bytes
 }
 
 // zstd, made a piece at a time. By default each piece is a frame of its own, so the reader can use it as soon as it arrives and nothing is kept between pieces,
@@ -65,19 +65,19 @@ pub fn compressor(level: int = 3, window: int? = None): Compressor {
 pub fn Compressor.add(self, data: Bytes): Bytes {
   if data.length == 0 { return Bytes("") }
   self.started = true
-  if let s = self.stream { return Bytes(sl_zstd_enc_stream_add(s, data)) }
-  return Bytes(sl_zstd_enc_frame(data, self.level))
+  if let s = self.stream { return sl_zstd_enc_stream_add(s, data) }
+  return sl_zstd_enc_frame(data, self.level)
 }
 
 // What has to come last: the end of the frame with `window`, or an empty frame if nothing was added, as zstd is at least one frame.
 pub fn Compressor.finish(self): Bytes {
   if let s = self.stream {
     self.started = true
-    return Bytes(sl_zstd_enc_stream_end(s))
+    return sl_zstd_enc_stream_end(s)
   }
   if self.started { return Bytes("") }
   self.started = true
-  return Bytes(sl_zstd_enc_frame(Bytes(""), self.level))
+  return sl_zstd_enc_frame(Bytes(""), self.level)
 }
 
 extern "sl_zstd.h" checked {
@@ -85,7 +85,7 @@ extern "sl_zstd.h" checked {
   fn sl_unzstd_new(window: int): UnzstdState
   fn sl_unzstd_free(z: UnzstdState)
   fn sl_unzstd_feed(z: UnzstdState, data: Bytes)
-  fn sl_unzstd_next(z: UnzstdState, last: bool): string?
+  fn sl_unzstd_next(z: UnzstdState, last: bool): Bytes?
   fn sl_unzstd_done(z: UnzstdState): bool
 }
 
@@ -112,7 +112,7 @@ pub fn Decompressor.next(self): Result<Bytes?, Failure> {
   if out.isEmpty() { return Ok(None) }
   self.made += out.length
   if let max = self.maxBytes, self.made > max { return Err(TooLarge { max }) }
-  return Ok(Some(Bytes(out)))
+  return Ok(Some(out))
 }
 
 pub fn Decompressor.done(self): bool { return sl_unzstd_done(self.z) } // whether its end has been read: only after `end`, as another frame can follow
