@@ -227,8 +227,13 @@ doc_sources :: proc() -> []^Doc_Source {
 			}
 		}
 	}
+	doc_all_sources = sources[:]
 	return sources[:]
 }
+
+// What `doc_sources` last gave, for what a comment is looked up in: see `fulfilled_comment`.
+@(private = "file")
+doc_all_sources: []^Doc_Source
 
 // Whether a name is the standard library's or the compiler's own, which no program can write: a standard library's `$x`, and the
 // prelude's C functions. A program's or a user package's `__x` is its own, and listed as anything else of theirs is.
@@ -818,9 +823,50 @@ doc_comment_at :: proc(text: string, offset: int) -> string {
 @(private = "file")
 item_comment :: proc(item: Doc_Item) -> string {
 	comment := doc_comment_at(item_file(item).text, item.pos.offset)
+	if comment == "" && item.taken_from == "" do comment = fulfilled_comment(item)
 	// What a type didn't write says where it came from first, as that's where to read what it does.
 	if item.taken_from != "" do return fmt.tprintf("From `%s`'s default.%s%s", item.taken_from, comment != "" ? " " : "", comment)
 	return comment
+}
+
+// A method with no comment of its own that's one an interface its type says asks for, which is `pub` with its type: what the interface says
+// of it. An interface is found by the name the type gives it, as `taken_defaults` finds one.
+@(private = "file")
+fulfilled_comment :: proc(item: Doc_Item) -> string {
+	if item.kind != .Fn || item.owner == "" || item.fn == nil || item.source == nil do return ""
+	owner: ^Type_Decl
+	for other in item.source.items do if other.kind == .Type && other.type != nil && other.owner == "" && other.name == item.owner do owner = other.type
+	if owner == nil do return ""
+	for te in owner.conforms {
+		named, is_name := te.v.(Type_Name)
+		if !is_name || len(named.parts) == 0 || len(named.parts) > 2 do continue
+		last := named.parts[len(named.parts) - 1]
+		switch {
+		case last == "Marshal" && len(named.parts) == 1 && len(named.args) == 1:
+			if item.name == "marshal" do return fmt.tprintf("What it's sent as, for `%s`.", type_text(te))
+			if item.name == "unmarshal" do return fmt.tprintf("It again, from what it was sent as, for `%s`.", type_text(te))
+			continue
+		case last == "Ord" && len(named.parts) == 1:
+			if item.name == "compare" do return "Below 0, 0 or above 0, as this is before, the same as or after the other, for `Ord`."
+			continue
+		}
+		found: ^Doc_Item
+		for source in doc_all_sources {
+			if len(named.parts) == 1 && source != item.source && source.name != "prelude" do continue
+			if len(named.parts) == 2 && source.name != named.parts[0] do continue
+			for &other in source.items {
+				if other.kind != .Interface || other.owner != "" || other.name != last do continue
+				if found == nil || source == item.source || found.source.std && !source.std do found = &other
+			}
+		}
+		if found == nil || found.iface == nil do continue
+		for m in found.iface.methods {
+			if m.name != item.name do continue
+			said := doc_comment_at(item_file(found^).text, m.pos.offset)
+			if said != "" do return fmt.tprintf("For `%s`: %s", type_text(te), said)
+		}
+	}
+	return ""
 }
 
 // What's passed for a `StringTemplate` isn't run up front, which a caller needs to know, since a `${expensive()}` in it might never run.
