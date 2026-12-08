@@ -13,8 +13,7 @@
 // Each connection is a task, with keep-alive and pipelining. A panic in a handler becomes a 500. Handlers are a plain `fn`, so they can't capture anything mutable
 // except an `Atom`, which is how requests on different connections share state.
 //
-// `.listen("127.0.0.1", 8080, workers: http.cores())` serves from one thread per core, each with its own socket. They're one process, so a crash in one takes down
-// the rest.
+// `.listen("127.0.0.1", 8080, workers: http.cores())` serves from one thread per core, each with its own socket. They're one process, so a crash in one takes down the rest.
 //
 // `.listen("0.0.0.0", 8443, tls: http.tlsFiles("cert.pem", "key.pem"))` serves TLS through the system's OpenSSL, which is linked only into programs that use it.
 //
@@ -1205,33 +1204,41 @@ fn errorResponse<E>(why: E, style: Style): Response {
   }
 }
 
-// What standard error gets of an error: its type's name, as `nameOfValue` says it, so a declared union's is its variant's, as
-// `Told.Missing`, and a value held as an interface is the type it holds. Then its own text if it's `Shown`, or else its fields as `debug`
-// shows them, a `Redacted` one as `***`, each cut short. What an interface's value holds is only that type's name, as `debug` shows the
-// value as the interface's, `<Shape>`. Only the server's log has it: what the client is sent says nothing of it.
+// What standard error gets of an error: its type's name, as `nameOfValue` says it, so a declared union's is its variant's, as `Told.Missing`,
+// and a value held as an interface, at any depth, is the type it holds. Then its own text, or else its fields as `debug` shows them, a
+// `Redacted` one as `***`, cut short. Only the server's log has it: what the client is sent says nothing of it.
 fn whatFailed<E>(why: E): string {
   return match type E {
+    never => "never"
     Error => "Error: ${debug(why.message(), total: 1000)}"
     union => {
       var said = nameOf<E>()
       inline for v in variantsOf<E>() {
-        if let held = v.of(why) { said = if v.isMember { whatFailed(held) } else { variantFailed(held, nameOf<E>(), v.name) } }
+        if let held = v.of(why) { said = if v.isMember { whatFailed(held) } else { "${nameOf<E>()}.${named(v.name, cutShort(held))}" } }
       }
       said
     }
-    Shown => "${nameOfValue(why)}: ${cutShort(why)}"
-    interface => nameOfValue(why)
-    record => cutShort(why)
+    interface => heldFailed(why)
+    record => named(nameOf<E>(), cutShort(why))
     _ => "${nameOf<E>()}: ${cutShort(why)}"
   }
 }
 
-// A declared union's variant, named as `Told.Missing`, which `debug` names by the variant alone, so it's after its union's name.
-fn variantFailed<V>(held: V, union: string, name: string): string {
-  return match type V {
-    Shown => "${union}.${name}: ${cutShort(held)}"
-    _ => "${union}.${cutShort(held)}"
+// A value held as an interface: the type it holds, and its own text if the interface is `Shown`, as its author chose what that says.
+fn heldFailed<E>(why: E): string {
+  return match type E {
+    Shown => "${nameOfValue(why)}: ${debug("${why}", total: 1000)}"
+    _ => nameOfValue(why)
   }
+}
+
+// What `debug` wrote of a value of the type or variant `name`, which starts with that name, unqualified, as `Quiet { `, unless it has a
+// `debug` or `toString` of its own: then `name` goes first, as `Told.Missing: told`.
+fn named(name: string, text: string): string {
+  var bare = if let at = name.indexOf("<") { name.slice(0, to: at) } else { name }
+  if let at = bare.indexOf(".") { bare = bare.slice(at + 1) }
+  let n = bare.length
+  return if text.startsWith(bare) && (text.length == n || text.byteAt(n) == 32 || text.byteAt(n) == 40) { text } else { "${name}: ${text}" }
 }
 
 // Three values deep, ten items, a hundred characters of a string and a thousand bytes in all, so a huge error is a line.
