@@ -5899,3 +5899,19 @@ loops_leave_out_what_they_can :: proc(t: ^testing.T) {
 	}
 	testing.expectf(t, held != "" && !strings.contains(held, "sl_retain") && !strings.contains(held, "sl_release"), "`let _ = item` of what a closure holds keeps nothing:\n%s", held)
 }
+
+// `"${value}"`, all of a string, of a value with a `toString` of its own is that `toString`'s call, as `value.toString()` is, for a value
+// held as an interface too: nothing is built around it.
+@(test)
+a_value_shown_alone_is_its_to_string_call :: proc(t: ^testing.T) {
+	emit :: proc(own, held: string) -> string {
+		file := new(Source_File)
+		file.path = "main.slop"
+		file.text = strings.concatenate({"interface Said { fn toString(self): string }\ntype Why: Said = { n: int }\nfn Why.toString(self): string { return \"why \" }\nfn own(w: Why): string { return ", own, " }\nfn held(s: Said): string { return ", held, " }\nfn main() {\n  print(own(Why { n: 1 }))\n  print(held(Why { n: 2 }))\n}\n"})
+		check_program(file)
+		if program_has_errors(file) do return format_diagnostics(file)
+		return c_without_positions(generate_c(file, .Program))
+	}
+	shown, called := emit("\"${w}\"", "\"${s}\""), emit("w.toString()", "s.toString()")
+	testing.expectf(t, shown == called && !strings.contains(shown, "sl_b_init"), "shown alone, it's the call:\n%s\n\ncalled:\n%s", shown, called)
+}

@@ -5833,6 +5833,9 @@ gen_string :: proc(e: ^Expr, v: String_Lit) -> string {
 	reuse := g.reuse_text
 	g.reuse_text = false
 	if len(v.parts) == 0 do return string_literal(v.segments[0])
+	if !reuse {
+		if call, shown := shown_by_call(e, v); shown do return gen_expr(call)
+	}
 	b := local_name("b")
 	w("SlBuilder %s;", b)
 	if reuse {
@@ -5853,6 +5856,40 @@ gen_string :: proc(e: ^Expr, v: String_Lit) -> string {
 	}
 	take(b)
 	return new_temp(ctype(t_string), tprintf("sl_b_finish(&%s)", b))
+}
+
+// `"${value}"`, all of the text, of a value with a `toString` of its own, is what that gives: the call, as `value.toString()`, with nothing
+// built around it.
+@(private = "file")
+shown_by_call :: proc(e: ^Expr, v: String_Lit) -> (^Expr, bool) {
+	if len(v.parts) != 1 || v.segments[0] != "" || v.segments[1] != "" do return nil, false
+	part := v.parts[0]
+	t := canon(mono(part.type))
+	if t.kind != .Named || shown_as(t, false) != t do return nil, false
+	f := show_method(t, false)
+	if f == nil || f.owner == nil || f.owner != t.info do return nil, false
+	from, to: []^Type
+	if len(f.owner.params) > 0 {
+		owner := own_params(f)
+		from = slice.concatenate([][]^Type{owner, f.tparams})
+		mine := make([]^Type, len(f.tparams))
+		for p, i in f.tparams {
+			at, refines := slice.linear_search(owner, p)
+			if !refines || at >= len(t.args) do return nil, false
+			mine[i] = t.args[at]
+		}
+		to = slice.concatenate([][]^Type{t.args, mine})
+	} else if len(f.tparams) > 0 {
+		return nil, false
+	}
+	callee := new(Expr)
+	callee.pos, callee.end = part.pos, part.end
+	callee.v = Field_Expr{base = part, name = f.name, name_pos = part.pos, name_end = part.end}
+	call := new(Expr)
+	call.pos, call.end, call.type = e.pos, e.end, e.type
+	call.v = Call{callee = callee}
+	call.res = Res_Call{f, from, to, make([]^Expr, len(f.params)), part, 0}
+	return call, true
 }
 
 @(private = "file")
@@ -9438,6 +9475,12 @@ walk_expr :: proc(walk: ^Read_Walk, e: ^Expr, keeps: bool) {
 			if b := res.binding; b.read_walk == walk.id do walk.consumed[b.read_index] = true
 		}
 	case String_Lit:
+		// What's only the call of an interface's `toString` gives the value to that call, as any call of an interface's method does: see
+		// `shown_by_call`. A type's own only reads it, as showing it would.
+		if call, shown := shown_by_call(e, v); shown && call.res.(Res_Call).f.owner.kind == .Interface {
+			walk_expr(walk, call, keeps)
+			return
+		}
 		for part in v.parts do walk_expr(walk, part, false)
 	case List_Lit:
 		for item in v.items do walk_expr(walk, item, true)
