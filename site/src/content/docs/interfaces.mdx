@@ -307,4 +307,6 @@ There's no `Eq`, `Hash` or `ToString` to write. Every type has `==`, and every t
 
 Values of an interface's type compare by identity, not by the value they hold. Another boxed `5` isn't the first one, so a list of them that holds a `5` still returns `false` from `contains(5)`.
 
+Functions compare by identity too. A function that gives something, passed where a `fn` that gives nothing is wanted, is held in a new closure each time, which calls it and lets go of what it gave. So with `let f = parse` and `let fs: List<fn(string)> = [f]`, `fs.contains(f)` is `false`.
+
 An interface has no `Self` and no associated types. A method that returns its own type can say it through a type parameter of the interface, as in `interface Builder<S> { fn with<T>(self, value: T): S }` and `type Lines: Builder<Lines>`.

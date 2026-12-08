@@ -178,6 +178,7 @@ The compiler reports these too, where they're written.
   - A type parameter `T` has `==` and `"${t}"` and nothing else unless it's bound by interfaces joined with `+`, as in `T: Ord + Shown`.
   - `fn largest<T: Ord>(a: T, b: T)` can use `<`, `T: Arithmetic` gives arithmetic and `0`, and `T: Shown` gives that interface's methods.
   - Whatever conforms to an interface can be held as one, a number too: `let xs: List<Shown> = [cat, 5]` boxes the `5`. Its values compare by identity: `xs.contains(5)` is false.
+  - Functions compare by identity too. One that gives something, passed where a `fn` that gives nothing is wanted, is held in a new closure each time, so with `let f = parse`, `let fs: List<fn(string)> = [f]` and `fs.contains(f)` is false.
 
 ## On the wire
 
