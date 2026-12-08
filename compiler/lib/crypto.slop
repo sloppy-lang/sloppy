@@ -35,10 +35,10 @@ import std/time { Instant, Now }
 import std/format { Redacted }
 
 extern "sl_crypto.h" checked {
-  fn sl_crypto_random(count: int): string?
-  fn sl_crypto_sha256(data: Bytes): string
-  fn sl_crypto_hmac_sha256(key: Bytes, message: Bytes): string
-  fn sl_crypto_hkdf_sha256(key: Bytes, salt: Bytes, info: Bytes, length: int): string
+  fn sl_crypto_random(count: int): Bytes?
+  fn sl_crypto_sha256(data: Bytes): Bytes
+  fn sl_crypto_hmac_sha256(key: Bytes, message: Bytes): Bytes
+  fn sl_crypto_hkdf_sha256(key: Bytes, salt: Bytes, info: Bytes, length: int): Bytes
   fn sl_crypto_equal(a: Bytes, b: Bytes): bool
 }
 
@@ -52,10 +52,10 @@ fn raw(data: string | Bytes): Bytes {
 // `count` bytes from the system's secure source, as a key or session id needs. Panics rather than return anything weaker, since a program can't use less.
 pub fn randomBytes(count: int): Bytes {
   if count < 0 { panic("`randomBytes` can't make ${count} bytes") }
-  return Bytes(sl_crypto_random(count).expect("the system has no secure random bytes to give"))
+  return sl_crypto_random(count).expect("the system has no secure random bytes to give")
 }
 
-pub fn sha256(data: string | Bytes): Bytes { return Bytes(sl_crypto_sha256(raw(data))) } // the 32 bytes of its hash
+pub fn sha256(data: string | Bytes): Bytes { return sl_crypto_sha256(raw(data)) } // the 32 bytes of its hash
 
 // What `hmac`, `hkdfSha256` and `pbkdf2` take as a key or a password. `config` reads secrets as `Redacted<string>`, which goes in as is, with no `reveal()` that could leak it.
 pub alias Key = string | Bytes | Redacted<string>
@@ -70,12 +70,12 @@ fn rawKey(key: Key): Bytes {
 
 // The message's 32-byte HMAC-SHA256 tag under `key` (RFC 2104): only someone with the key could have made it for that message. Send it as `tag.toHex()` or
 // `tag.toBase64(url: true, padding: false)`. To check a received one, use `verifyHmacSha256`, never `==`.
-pub fn hmacSha256(key: Key, message: string | Bytes): Bytes { return Bytes(sl_crypto_hmac_sha256(rawKey(key), raw(message))) }
+pub fn hmacSha256(key: Key, message: string | Bytes): Bytes { return sl_crypto_hmac_sha256(rawKey(key), raw(message)) }
 
 // Whether `tag` is the message's HMAC-SHA256 under `key`. It compares as `equal` does, so a wrong tag doesn't reveal how much of it was right. A tag of the wrong
 // length is just false.
 pub fn verifyHmacSha256(key: Key, message: string | Bytes, tag: Bytes): bool {
-  return sl_crypto_equal(Bytes(sl_crypto_hmac_sha256(rawKey(key), raw(message))), tag)
+  return sl_crypto_equal(sl_crypto_hmac_sha256(rawKey(key), raw(message)), tag)
 }
 
 // `length` bytes made from `key` with HKDF-SHA256 (RFC 5869), extracting with `salt` and then expanding with `info`. It makes keys of their own from one secret,
@@ -83,7 +83,7 @@ pub fn verifyHmacSha256(key: Key, message: string | Bytes, tag: Bytes): bool {
 // out, and it's better as random bytes kept beside what was made. Panics for a `length` over 8160, which is as much as HKDF-SHA256 can make.
 pub fn hkdfSha256(key: Key, length: int, salt: string | Bytes = "", info: string | Bytes = ""): Bytes {
   if length < 0 || length > 255 * 32 { panic("HKDF-SHA256 makes from 0 to 8160 bytes, and this asked for ${length}") }
-  return Bytes(sl_crypto_hkdf_sha256(rawKey(key), raw(salt), raw(info), length))
+  return sl_crypto_hkdf_sha256(rawKey(key), raw(salt), raw(info), length)
 }
 
 // Whether they're the same, in time that depends on their length, not on where they differ. Use it for secrets, where `==` would reveal how much of a guess was
@@ -91,36 +91,36 @@ pub fn hkdfSha256(key: Key, length: int, salt: string | Bytes = "", info: string
 pub fn equal(a: string | Bytes, b: string | Bytes): bool { return sl_crypto_equal(raw(a), raw(b)) }
 
 extern "sl_crypto.h" checked {
-  fn sl_crypto_sha1(data: Bytes): string
-  fn sl_crypto_sha384(data: Bytes): string
-  fn sl_crypto_sha512(data: Bytes): string
-  fn sl_crypto_hmac(hash: int, key: Bytes, message: Bytes): string
+  fn sl_crypto_sha1(data: Bytes): Bytes
+  fn sl_crypto_sha384(data: Bytes): Bytes
+  fn sl_crypto_sha512(data: Bytes): Bytes
+  fn sl_crypto_hmac(hash: int, key: Bytes, message: Bytes): Bytes
   fn sl_crypto_hotp(hash: int, key: Bytes, counter: int, digits: int): string
   type Derived = "void *" drops sl_crypto_derived_free
   fn sl_crypto_derived_free(derived: Derived)
   fn sl_crypto_derived_new(size: int): Derived
   blocking fn sl_crypto_pbkdf2(derived: Derived, hash: int, password: Bytes, salt: Bytes, iterations: int)
-  fn sl_crypto_derived_bytes(derived: Derived): string
+  fn sl_crypto_derived_bytes(derived: Derived): Bytes
 }
 
 // The 20 bytes of its SHA-1 hash. It's here because protocols still require it: TOTP by default, the WebSocket handshake, git's object ids and older webhook
 // signatures.
-pub fn sha1(data: string | Bytes): Bytes { return Bytes(sl_crypto_sha1(raw(data))) }
+pub fn sha1(data: string | Bytes): Bytes { return sl_crypto_sha1(raw(data)) }
 
-pub fn sha384(data: string | Bytes): Bytes { return Bytes(sl_crypto_sha384(raw(data))) } // the 48 bytes of its hash
-pub fn sha512(data: string | Bytes): Bytes { return Bytes(sl_crypto_sha512(raw(data))) } // the 64 bytes of its hash
+pub fn sha384(data: string | Bytes): Bytes { return sl_crypto_sha384(raw(data)) } // the 48 bytes of its hash
+pub fn sha512(data: string | Bytes): Bytes { return sl_crypto_sha512(raw(data)) } // the 64 bytes of its hash
 
 extern "sl_crypto.h" checked {
-  fn sl_crypto_blake3(data: Bytes): string
-  fn sl_crypto_sha3(data: Bytes, size: int): string
+  fn sl_crypto_blake3(data: Bytes): Bytes
+  fn sl_crypto_sha3(data: Bytes, size: int): Bytes
   fn sl_crypto_blake3_hashing(): Hashing
   fn sl_crypto_sha3_hashing(size: int): Hashing
 }
 
-pub fn blake3(data: string | Bytes): Bytes { return Bytes(sl_crypto_blake3(raw(data))) } // the 32 bytes of its BLAKE3 hash
+pub fn blake3(data: string | Bytes): Bytes { return sl_crypto_blake3(raw(data)) } // the 32 bytes of its BLAKE3 hash
 
-pub fn sha3_256(data: string | Bytes): Bytes { return Bytes(sl_crypto_sha3(raw(data), 32)) } // the 32 bytes of its SHA3-256 hash (FIPS 202)
-pub fn sha3_512(data: string | Bytes): Bytes { return Bytes(sl_crypto_sha3(raw(data), 64)) } // the 64 bytes of its SHA3-512 hash (FIPS 202)
+pub fn sha3_256(data: string | Bytes): Bytes { return sl_crypto_sha3(raw(data), 32) } // the 32 bytes of its SHA3-256 hash (FIPS 202)
+pub fn sha3_512(data: string | Bytes): Bytes { return sl_crypto_sha3(raw(data), 64) } // the 64 bytes of its SHA3-512 hash (FIPS 202)
 
 // Which hash `hmac`, `pbkdf2` and one-time codes are made with, where that's a setting. `Sha1` is here because protocols still require it.
 pub type Hash =
@@ -159,12 +159,12 @@ pub fn Hash.digest(self, data: string | Bytes): Bytes { // the hash of `data`, a
 
 // The message's HMAC tag under `key` (RFC 2104), made with the hash given and as long as one of its hashes. `hmacSha256` is this with `.Sha256`, and a program with
 // only that links one hash, not four. To check a received tag, use `verifyHmac`, never `==`.
-pub fn hmac(hash: Hash, key: Key, message: string | Bytes): Bytes { return Bytes(sl_crypto_hmac(hash.code(), rawKey(key), raw(message))) }
+pub fn hmac(hash: Hash, key: Key, message: string | Bytes): Bytes { return sl_crypto_hmac(hash.code(), rawKey(key), raw(message)) }
 
 // Whether `tag` is the message's HMAC under `key` with the hash given. It compares as `equal` does, so a wrong tag doesn't reveal how much of it was right. A tag of
 // the wrong length is just false.
 pub fn verifyHmac(hash: Hash, key: Key, message: string | Bytes, tag: Bytes): bool {
-  return sl_crypto_equal(Bytes(sl_crypto_hmac(hash.code(), rawKey(key), raw(message))), tag)
+  return sl_crypto_equal(sl_crypto_hmac(hash.code(), rawKey(key), raw(message)), tag)
 }
 
 extern "sl_crypto.h" checked {
@@ -172,7 +172,7 @@ extern "sl_crypto.h" checked {
   fn sl_crypto_hashing_free(hashing: Hashing)
   fn sl_crypto_hashing_new(hash: int, key: Bytes, keyed: bool): Hashing
   fn sl_crypto_hashing_add(hashing: Hashing, data: Bytes)
-  fn sl_crypto_hashing_finish(hashing: Hashing): string
+  fn sl_crypto_hashing_finish(hashing: Hashing): Bytes
   type HashedFile = "void *" drops sl_crypto_file_free
   fn sl_crypto_file_free(file: HashedFile)
   fn sl_crypto_file_new(): HashedFile
@@ -210,7 +210,7 @@ pub fn Hasher.add(self, data: string | Bytes) { // the next piece, of any length
 pub fn Hasher.finish(self): Bytes {
   if self.finished { panic("this hasher has finished already: `crypto.hasher` makes a new one") }
   self.finished = true
-  return Bytes(sl_crypto_hashing_finish(self.state))
+  return sl_crypto_hashing_finish(self.state)
 }
 
 // Finishes, and returns whether `expected` matches the result, comparing as `equal` does, so a wrong tag doesn't reveal how much of it was right.
@@ -254,7 +254,7 @@ pub fn pbkdf2(hash: Hash, password: Key, salt: string | Bytes, iterations: int, 
   if length < 0 { panic("`pbkdf2` can't make ${length} bytes") }
   let derived = sl_crypto_derived_new(length)
   sl_crypto_pbkdf2(derived, hash.code(), rawKey(password), raw(salt), iterations)
-  return Bytes(sl_crypto_derived_bytes(derived))
+  return sl_crypto_derived_bytes(derived)
 }
 
 // The secret a server shares with a user's authenticator app, which one-time codes are made from. It shows as `***`. `base32` and `reveal` get it out, to store it
@@ -390,19 +390,19 @@ pub fn Hotp.uri(self, account: string, issuer: string, counter: int = 0): Redact
 
 // From here on it's OpenSSL's, in lib/sl_crypto_openssl.c, and a program that calls none of it doesn't link that.
 extern "sl_crypto.h" checked {
-  fn sl_openssl_public_pem(pem: string): string?
-  fn sl_openssl_private_pem(pem: string): string?
-  fn sl_openssl_rsa_public(modulus: Bytes, exponent: Bytes): string?
-  fn sl_openssl_p256_public(x: Bytes, y: Bytes): string?
-  fn sl_openssl_ed25519_public(raw: Bytes): string?
-  fn sl_openssl_ed25519_private(seed: Bytes): string?
-  fn sl_openssl_generate(kind: int): string?
-  fn sl_openssl_public_of(der: Bytes): string?
+  fn sl_openssl_public_pem(pem: string): Bytes?
+  fn sl_openssl_private_pem(pem: string): Bytes?
+  fn sl_openssl_rsa_public(modulus: Bytes, exponent: Bytes): Bytes?
+  fn sl_openssl_p256_public(x: Bytes, y: Bytes): Bytes?
+  fn sl_openssl_ed25519_public(raw: Bytes): Bytes?
+  fn sl_openssl_ed25519_private(seed: Bytes): Bytes?
+  fn sl_openssl_generate(kind: int): Bytes?
+  fn sl_openssl_public_of(der: Bytes): Bytes?
   fn sl_openssl_pem(der: Bytes, private: bool): string?
   fn sl_openssl_verify(scheme: int, der: Bytes, message: Bytes, signature: Bytes): int
-  fn sl_openssl_sign(scheme: int, der: Bytes, message: Bytes): string?
-  fn sl_openssl_seal(key: Bytes, plain: Bytes, associated: Bytes): string?
-  fn sl_openssl_open(key: Bytes, sealed: Bytes, associated: Bytes): string?
+  fn sl_openssl_sign(scheme: int, der: Bytes, message: Bytes): Bytes?
+  fn sl_openssl_seal(key: Bytes, plain: Bytes, associated: Bytes): Bytes?
+  fn sl_openssl_open(key: Bytes, sealed: Bytes, associated: Bytes): Bytes?
 }
 
 // Why something here couldn't be done with what it was passed. Each describes it in this library's own words, with nothing of a key, a message or a password in it, so
@@ -472,9 +472,8 @@ pub opaque type PublicKey = { pub kind: KeyKind, der: Bytes }
 pub opaque type PrivateKey = { pub kind: KeyKind, der: Redacted<Bytes> }
 
 // What C gives back: a byte that says what kind of key the rest is, then its DER.
-fn split(held: string?, why: string): Result<(KeyKind, Bytes), Failure> {
-  let text = held else { return Err(Failure.BadKey { why }) }
-  let bytes = Bytes(text)
+fn split(held: Bytes?, why: string): Result<(KeyKind, Bytes), Failure> {
+  let bytes = held else { return Err(Failure.BadKey { why }) }
   let kind = match bytes.at(0) {
     1 => KeyKind.Ed25519
     2 => KeyKind.P256
@@ -483,12 +482,12 @@ fn split(held: string?, why: string): Result<(KeyKind, Bytes), Failure> {
   return Ok((kind, bytes.slice(1)))
 }
 
-fn publicFrom(held: string?, why: string): Result<PublicKey, Failure> {
+fn publicFrom(held: Bytes?, why: string): Result<PublicKey, Failure> {
   let (kind, der) = try split(held, why)
   return Ok(PublicKey { kind, der })
 }
 
-fn privateFrom(held: string?, why: string): Result<PrivateKey, Failure> {
+fn privateFrom(held: Bytes?, why: string): Result<PrivateKey, Failure> {
   let (kind, der) = try split(held, why)
   return Ok(PrivateKey { kind, der: Redacted.new(der) })
 }
@@ -583,7 +582,7 @@ pub fn verify(algorithm: Algorithm, key: PublicKey, message: string | Bytes, sig
 // and PS256 make a different one each time, and each one checks. A key of another kind than the algorithm takes is a `WrongKind`.
 pub fn sign(algorithm: Algorithm, key: PrivateKey, message: string | Bytes): Result<Bytes, Failure> {
   if key.kind != algorithm.kind() { return Err(Failure.WrongKind { want: algorithm.kind(), got: key.kind }) }
-  return Ok(Bytes(sl_openssl_sign(algorithm.code(), key.der.reveal(), raw(message)).expect("OpenSSL couldn't sign with a key it had read")))
+  return Ok(sl_openssl_sign(algorithm.code(), key.der.reveal(), raw(message)).expect("OpenSSL couldn't sign with a key it had read"))
 }
 
 // A 256-bit key for AES-GCM. It shows as `***`, and `reveal` is the only way to get its bytes, to store a new one.
@@ -606,13 +605,13 @@ pub fn AesKey.reveal(self): Bytes { return self.secret.reveal() } // its 32 byte
 // 16-byte tag, 28 bytes more than went in, which `open` takes as they are. `open` checks `associated` too, without it being in the box: a user's id there means
 // a box can't be moved to another user. A random nonce makes one key good for about four billion boxes.
 pub fn AesKey.seal(self, plaintext: string | Bytes, associated: string | Bytes = ""): Bytes {
-  return Bytes(sl_openssl_seal(self.secret.reveal(), raw(plaintext), raw(associated)).expect("the system has no secure random bytes to give"))
+  return sl_openssl_seal(self.secret.reveal(), raw(plaintext), raw(associated)).expect("the system has no secure random bytes to give")
 }
 
 // What `seal` sealed with this key and the same `associated`. Anything else is `Tampered`, including a box that was changed or cut short.
 pub fn AesKey.open(self, sealed: Bytes, associated: string | Bytes = ""): Result<Bytes, Failure> {
   let opened = sl_openssl_open(self.secret.reveal(), sealed, raw(associated)) else { return Err(Failure.Tampered) }
-  return Ok(Bytes(opened))
+  return Ok(opened)
 }
 
 extern "sl_crypto.h" checked {

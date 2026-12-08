@@ -3,8 +3,8 @@
 # compiler each time is most of what each one takes:
 #   tests/mutate.sh --timeout 600 tests/crypto/mutants.tsv -- bash -c 'mkdir -p build && sql/deps.sh && odin build src -out:build/sloppy -debug && tests/crypto/test.sh'
 # Nothing here can notice a comparison that stops at the first difference, as that only shows in how long it takes.
-hmac_any_tag_of_the_right_length	compiler/lib/crypto.slop	return sl_crypto_equal(Bytes(sl_crypto_hmac(hash.code(), rawKey(key), raw(message))), tag)	return sl_crypto_equal(Bytes(sl_crypto_hmac(hash.code(), rawKey(key), raw(message))), tag) || tag.length == hash.size()
-hmac_checked_with_sha256_whatever_is_asked	compiler/lib/crypto.slop	return sl_crypto_equal(Bytes(sl_crypto_hmac(hash.code(), rawKey(key), raw(message))), tag)	return sl_crypto_equal(Bytes(sl_crypto_hmac(1, rawKey(key), raw(message))), tag)
+hmac_any_tag_of_the_right_length	compiler/lib/crypto.slop	return sl_crypto_equal(sl_crypto_hmac(hash.code(), rawKey(key), raw(message)), tag)	return sl_crypto_equal(sl_crypto_hmac(hash.code(), rawKey(key), raw(message)), tag) || tag.length == hash.size()
+hmac_checked_with_sha256_whatever_is_asked	compiler/lib/crypto.slop	return sl_crypto_equal(sl_crypto_hmac(hash.code(), rawKey(key), raw(message)), tag)	return sl_crypto_equal(sl_crypto_hmac(1, rawKey(key), raw(message)), tag)
 otp_any_code_of_the_right_length	compiler/lib/crypto.slop	if sl_crypto_equal(Bytes(otpCode(key, hash, digits, counter)), Bytes(code)) { found = Some(counter) }	if sl_crypto_equal(Bytes(otpCode(key, hash, digits, counter)), Bytes(code)) || code.length == digits { found = Some(counter) }
 otp_the_end_of_a_code_is_enough	compiler/lib/crypto.slop	if sl_crypto_equal(Bytes(otpCode(key, hash, digits, counter)), Bytes(code)) { found = Some(counter) }	if otpCode(key, hash, digits, counter).endsWith(code) { found = Some(counter) }
 totp_a_period_further_back	compiler/lib/crypto.slop	code, now - window, now + window)	code, now - window - 1, now + window)
