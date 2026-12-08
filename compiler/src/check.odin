@@ -1646,13 +1646,13 @@ is_extern_type :: proc(t: ^Type, returning: bool) -> bool {
 @(private = "file")
 check_extern_signature :: proc(d: ^Fn_Decl, f: ^Fn_Info) {
 	help := "Put it in a small C helper that takes and returns simpler types: numbers, `bool`, `string`, `Bytes`, opaque `extern` types, and `T?` of the last three."
-	// A library that takes the runtime's strings gets `Bytes` as their underlying form, with the length. Any other gets an `SlBytes`, the bytes and their
-	// length, and can be given or return a `Bytes?` too: see `extern_call`.
+	// A library that takes the runtime's strings gets `Bytes` as their underlying form, with the length, and can return a `Bytes?` as it does a `string?`,
+	// with NULL for `None`. Any other gets an `SlBytes`, the bytes and their length, and can be given or return a `Bytes?` too: see `extern_call`.
 	lib := find_library(f.library)
 	keeps_length := lib != nil && (lib.on_tasks || lib.lends_strings)
-	is_bytes :: proc(t: ^Type, keeps_length: bool) -> bool {
+	is_bytes :: proc(t: ^Type, keeps_length: bool, returning := false) -> bool {
 		t := prune(t)
-		if !keeps_length && t.kind == .Named && t.info == option_info do t = prune(t.args[0])
+		if (!keeps_length || returning) && t.kind == .Named && t.info == option_info do t = prune(t.args[0])
 		return t.kind == .Named && t.info == bytes_info
 	}
 	for a in d.args {
@@ -1718,7 +1718,7 @@ check_extern_signature :: proc(d: ^Fn_Decl, f: ^Fn_Info) {
 				sig.frees_ok = true
 			}
 		}
-		if !is_extern_type(ret, true) && !is_bytes(ret, keeps_length) do error(d.ret.pos, d.ret.end, fmt.tprintf("`%s` can't come back from C", type_name(ret)), help)
+		if !is_extern_type(ret, true) && !is_bytes(ret, keeps_length, returning = true) do error(d.ret.pos, d.ret.end, fmt.tprintf("`%s` can't come back from C", type_name(ret)), help)
 		if lends_a_buffer(ret) {
 			error(ret_expr.pos, ret_expr.end, fmt.tprintf("`%s` can't return a `%s`, as that lends C a buffer, and one that C makes would point at memory of C's", d.name, type_name(ret)), LENT_ONLY_HELP)
 		}
