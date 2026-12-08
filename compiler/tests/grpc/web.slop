@@ -169,6 +169,9 @@ fn checks(client: fetch.Client, base: string, protocol: string): Result<void, Er
   // Bytes that aren't UTF-8 at all, with a NUL among them, aren't base64 either.
   let notText = try ask(client, base, path, Bytes.join([Bytes("AAAAAAII"), Bytes.new([0xFF, 0]), Bytes("w==")]), text: true)
   assert notText.said("grpc-status") == Some("13") && (notText.said("grpc-message") ?? "").contains("base64") && notText.frames == ""
+  // A whole group of four that isn't UTF-8, before a request in base64 that's fine, is refused for that group, and not for anything after it.
+  let notTextFirst = try ask(client, base, path, Bytes.join([Bytes.new([0xFF, 0]), Bytes("=="), Bytes(invoiceOf(10).toBase64())]), text: true)
+  assert notTextFirst.said("grpc-status") == Some("13") && (notTextFirst.said("grpc-message") ?? "").contains("base64") && notTextFirst.frames == ""
   let cutWrong = try ask(client, base, path, inPieces("AAAAAAIIB*==", [3]), text: true)
   assert cutWrong.said("grpc-status") == Some("13")
 
