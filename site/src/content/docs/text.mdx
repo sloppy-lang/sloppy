@@ -10,7 +10,7 @@ A `string` is bytes that are always valid UTF-8. Lists, tuples and ranges are bu
 
 <Sample file="text.slop" />
 
-`"${...}"` puts any expression into text, and there's no `+` for strings. A string in backquotes is raw, and keeps `${` and `\n` as they're written.
+`"${...}"` puts any expression into text, and there's no `+` for strings. A string in backquotes is raw, and keeps `${` and `\n` as they're written. A value inside a list, a map or a record is written as `debug` writes it: a string in quotes, a type's own `debug` before its `toString`, and a value held as an interface as what it holds would be.
 
 `.chars()` iterates over the characters, one `Char` at a time, written `'a'`. `.chars().count()` walks the text to count them.
 

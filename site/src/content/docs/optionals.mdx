@@ -62,6 +62,6 @@ The errors here are ordinary records, so they carry what the message needs.
 
 <Sample file="port.slop" exit={1} />
 
-`main` can return a `Result`. An `Err` returned from `main` is printed, and the exit code is 1. `.context("...")` puts what was being done in front of the message.
+`main` can return a `Result`. An `Err` returned from `main` is printed, and the exit code is 1. `.context("...")` puts what was being done in front of the message. An `Error` or a string is printed as its text. Any other error is its type's name and then what `debug` shows of it, as a server logs one, so `error: NotFound { id: 7 }`, and a `url.Url` hides its password: `error: url.Url: https://bob:***@example.com/x`.
 
 `main` takes nothing, or `args: List<string>` for the program's arguments. It returns nothing, `never`, or a `Result<void, E>` with any error type. Any other exit code comes from `exit(n)`.

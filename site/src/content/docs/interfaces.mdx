@@ -201,7 +201,7 @@ fn main() {
 }
 ```
 
-`Email` gets `toString` from the string, and `Cents` writes its own. Only the named interface's methods come along, so an `Email` isn't a `string`. `Shown` is the prelude's interface of a `toString`, which `Cents` would be without saying so, and `Email` is because it says so. A type that gets its `toString` this way gets its `debug` with it, so `type Link(url.Url): Shown` hides a password in `debug` as a `url.Url` does, unless it writes its own.
+`Email` gets `toString` from the string, and `Cents` writes its own. Only the named interface's methods come along, so an `Email` isn't a `string`. `Shown` is the prelude's interface of a `toString`, which `Cents` would be without saying so, and `Email` is because it says so. A type that gets its `toString` this way gets its `debug` with it, when what it holds has its own or is a value of an interface, as if it wrote `fn Link.debug(self) { return debug(self.value) }`. So `type Link(url.Url): Shown` hides a password in `debug` as a `url.Url` does. One that writes its own `toString` and no `debug` shows as its `toString` says.
 
 ## Generics
 
@@ -305,7 +305,7 @@ There's no `Eq`, `Hash` or `ToString` to write. Every type has `==`, and every t
 
 `Ord`, `Shown` and `Marshal` aren't declared. A type has an order from its `compare` method, is `Shown` by its own `toString`, and can be encoded if its fields can.
 
-A value of an interface's type is shown by `debug`, and inside another value, as what it holds would be: by that type's own `debug`, its `toString`, or its fields. `"${value}"` of the value itself calls the interface's `toString`, which needn't hide what the type's `debug` does.
+A value of an interface's type is shown by `debug`, and inside another value, as what it holds would be: by that type's own `debug`, its `toString`, or its fields. That's `"${...}"` of a list, a map or a record of them too, so `"${[word]}"` of a string held as `Shown` writes it in quotes, as a list of strings does. `"${value}"` of the value itself calls the interface's `toString`, which needn't hide what the type's `debug` does, or for an interface without one is its name, as `<Labelled>`, where `"${[value]}"` shows what it holds.
 
 Values of an interface's type compare by identity, not by the value they hold. Another boxed `5` isn't the first one, so a list of them that holds a `5` still returns `false` from `contains(5)`.
 
