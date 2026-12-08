@@ -33,6 +33,6 @@ fn Fine.label(self) { return "fine" }
 fn main() {
   let held: Sent = Fine { n: 1 }
   print(json.encode(held))
-  let read = json.decode<Sent>("{}") // error: `Sent` is an interface: a value held as one is encoded as the type it holds, but nothing that's read says which of its types to make, so it can't be decoded
+  let read = json.decode<Sent>("{}") // error: `Sent` is an interface: a value held as one is encoded as the type it holds, but it can't be decoded, as nothing that's read says which of its types to make
   let quiet: Sent = Quiet { n: 1 } // error: `Quiet` doesn't implement `Sent`: it doesn't say it's `Marshal`
 }

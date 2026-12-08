@@ -13879,7 +13879,7 @@ wire_named :: proc(t: ^Type, ways: Wire_Ways, seen: ^map[^Named_Info]bool, insid
 	case info.kind == .Interface && info.asks_marshal:
 		// Written as what it holds, through its table. Nothing that's read says which of its types to make.
 		if .Read not_in ways do return {}
-		return Wire_Problem{alone = fmt.tprintf("`%s` is an interface: a value held as one is encoded as the type it holds, but nothing that's read says which of its types to make, so it can't be decoded", name), at = fmt.tprintf("is `%s`, an interface, which can be encoded but not decoded, as nothing that's read says which of its types to make", name), reading = true, help = fmt.tprintf("Decode one of the types that says `%s`, and hold that as `%s`.", name, name)}
+		return Wire_Problem{alone = fmt.tprintf("`%s` is an interface: a value held as one is encoded as the type it holds, but it can't be decoded, as nothing that's read says which of its types to make", name), at = fmt.tprintf("is `%s`, an interface, which can be encoded but not decoded, as nothing that's read says which of its types to make", name), reading = true, help = fmt.tprintf("Decode one of the types that says `%s`, and hold that as `%s`.", name, name)}
 	case info.kind == .Interface:
 		return wire_leaf(t, "is an interface, which could hold anything", fmt.tprintf("is `%s`, an interface, which could hold anything", name))
 	case info.kind == .Foreign:
