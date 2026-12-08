@@ -3819,12 +3819,12 @@ SlString *sl_http_json_string(SlString *text) {
     return sl_b_finish(&b);
 }
 
-/* Just past the JSON string whose opening quote is at `at`. */
+/* Just past the JSON string whose opening quote is at `at`, or `n` if it doesn't end. */
 static int64_t json_string_end(const char *s, int64_t at, int64_t n) {
     for (at++; at < n && s[at] != '"'; at++) {
         if (s[at] == '\\') at++;
     }
-    return at + 1;
+    return at < n ? at + 1 : n;
 }
 
 /* A problem's JSON, `problem`, with the members of the object an error's type wrote, `written`, after its own four, but for any of the same
