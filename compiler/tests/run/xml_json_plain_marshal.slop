@@ -1,0 +1,21 @@
+// A type that says plain `Marshal` is sent field by field, by `xml` as by `json`, whatever `marshal` and `unmarshal` of its own it has:
+// only `Marshal<W>` makes them its form on the wire.
+import std/json
+import std/xml
+
+type Point: Marshal = { x: int, y: int }
+fn Point.marshal(self): string { return "${self.x},${self.y}" }
+fn Point.unmarshal(raw: string): Result<Point> { return Ok(Point { x: 0, y: 0 }) }
+
+type Box = { at: Point, name: string }
+
+let BOX = xml.shape<Box>(root: "box")
+
+fn main() {
+  let box = Box { at: Point { x: 3, y: 4 }, name: "b" }
+  print(json.encode(box)) // expect: {"at":{"x":3,"y":4},"name":"b"}
+  print(BOX.encode(box, declaration: false) ?? "failed") // expect: <box><at><x>3</x><y>4</y></at><name>b</name></box>
+  print(debug(json.decode<Box>("{\"at\":{\"x\":5,\"y\":6},\"name\":\"c\"}").ok())) // expect: Some(Box { at: Point { x: 5, y: 6 }, name: "c" })
+  print(debug(BOX.decode("<box><at><x>5</x><y>6</y></at><name>c</name></box>").ok())) // expect: Some(Box { at: Point { x: 5, y: 6 }, name: "c" })
+  print(debug(json.decode<Box>("{\"at\":\"5,6\",\"name\":\"c\"}").isOk())) // expect: false
+}
