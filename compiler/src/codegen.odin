@@ -3618,8 +3618,8 @@ held_show_fn :: proc(table: Table_Made, hs: ^Held_Show) -> string {
 }
 
 // Puts each function `held_show_fn` made in its table's place, now that every table and every place is known: each table's size, in its
-// prototype and its definition, and what's in it, from the end of the C back, so what's before each is where it was. A work item's end
-// is moved by what went in before it.
+// prototype and its definition, and what's in it. The edits are made in order, at the places `vtable` kept in the C as it was, and a work
+// item's end is moved by what went in before it.
 @(private = "file")
 grow_tables :: proc() {
 	if len(g.table_grows) == 0 do return

@@ -45,7 +45,8 @@ fn main() {
   // expect: nothing
   // expect: <2 bytes>
   // expect: 7
-  print("${things}") // expect: [cat Tom, 5, 2.5, text, true, c, 3 pcs, 41 years, called Ada, held, nothing, <2 bytes>, 7]
+  // Inside a list, each is shown as what it holds would be there, so a string and a `Char` are quoted, as in a list of them.
+  print("${things}") // expect: [cat Tom, 5, 2.5, "text", true, 'c', 3 pcs, 41 years, called Ada, held, nothing, <2 bytes>, 7]
 
   print("${ONE} ${WORD} ${LISTED}") // expect: 1 word [cat Kit, 2, 4 pcs]
   print(show(42)) // expect: 42
@@ -59,7 +60,8 @@ fn main() {
 
   // Without a `toString` of its own, a boxed value shows as a record does through the same interface.
   let labelled: List<Labelled> = [Cat { name: "Tom" }, Qty(2)]
-  print("${labelled} ${labelled.map(l => l.label())}") // expect: [<Labelled>, <Labelled>] ["a cat", "a quantity"]
+  // An interface with no `toString` too: what each holds is shown as it would be, where it was the interface's name.
+  print("${labelled} ${labelled.map(l => l.label())}") // expect: [cat Tom, 2 pcs] ["a cat", "a quantity"]
   let capped: Capped = 3
   print("${capped.max(5)} ${capped.max(1)}") // expect: 5 3
 
