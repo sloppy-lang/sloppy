@@ -1194,13 +1194,13 @@ fn success<R: Marshal>(value: R, style: Style): Response {
 interface SaysWhere for FoundIn, ProblemIn { fn $rendered(self, pathForm: PathForm, casing: Casing, unionTag: string): Problems }
 
 fn errorResponse<E>(why: E, style: Style): Response {
-  return match why {
-    found: SaysWhere => problemsResponse(found.$rendered(style.pathForm, style.format?.casing ?? Casing.AsWritten, style.format?.unionTag ?? "type").problems.map(p => Placed { problem: p, place: None }))
-    known: HttpError => withHeaders(errorProblem(known, style.format), known.headers())
-    _ => {
-      sl_http_failed(whatFailed(why))
-      problem(.InternalServerError, "internal", jsonText.Value.Null)
-    }
+  return match type E {
+    never => failedResponse(why, style) // as it would be, though it can't be called
+    // An `HttpError`, the interface too, and an `A | B` of them member by member, is answered as one, with no log line, so a server whose
+    // errors are all `HttpError`s has none of the code for one.
+    HttpError => withHeaders(errorProblem(why, style.format), why.headers())
+    union => { inline for v in variantsOf<E>() { if let held = v.of(why) { return if v.isMember { errorResponse(held, style) } else { failedResponse(why, style) } } }; panic("a union's value is one of its variants") }
+    _ => failedResponse(why, style)
   }
 }
 
@@ -3827,4 +3827,18 @@ pub fn Response.withoutHeader(self, name: string): Response { return self with {
 fn withoutLines(lines: string, name: string): string {
   let start = "${name.lower(ascii: true)}:"
   return lines.split("\r\n").filter(line => !line.isEmpty() && !line.lower(ascii: true).startsWith(start)).map(line => "${line}\r\n").join("")
+}
+
+// What an error that isn't an `HttpError` is answered with, or one that might be, held as an interface: the problems a handler found, the
+// `HttpError`'s own problem, or a 500 that says nothing of it, with what it was on standard error. Last in the file, so what's before it is
+// where it was. See `errorResponse`.
+fn failedResponse<E>(why: E, style: Style): Response {
+  return match why {
+    found: SaysWhere => problemsResponse(found.$rendered(style.pathForm, style.format?.casing ?? Casing.AsWritten, style.format?.unionTag ?? "type").problems.map(p => Placed { problem: p, place: None }))
+    known: HttpError => withHeaders(errorProblem(known, style.format), known.headers())
+    _ => {
+      sl_http_failed(whatFailed(why))
+      problem(.InternalServerError, "internal", jsonText.Value.Null)
+    }
+  }
 }
