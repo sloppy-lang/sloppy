@@ -31,7 +31,7 @@ GENERATED_NAMES :: []string{
 	"main", "out", "env", "self", "sl_where", "sl_freed", "sl_start_lets", "sl_test_chosen", "sl_test_tagged", "sl_test_source", "sl_snapshot_checked",
 	"sl_gdb_script", "SL_LIBRARY_ENDS", "frames_for_core", "frames_for_core_offered", "sl_absent", "sl_answer_text", "sl_asked", "SlAsked", "sl_at",
 	"sl_bpf", "sl_bpf_program", "sl_broker_answer", "sl_counters_test_ended", "sl_cycles_start", "sl_cycle_types", "sl_extern_returned",
-	"sl_extern_said", "SlFixture", "sl_locals", "SL_LIMITED_ARCH", "sl_new_block", "SLOPPY_USES_NOTIFY", "SLOPPY_USES_TASKS", "sl_repeated",
+	"sl_extern_said", "SlFixture", "sl_locals", "SL_LIMITED_ARCH", "sl_main_named", "sl_new_block", "SLOPPY_USES_NOTIFY", "SLOPPY_USES_TASKS", "sl_repeated",
 	"sl_repeats", "sl_root", "sl_rules_limited", "sl_run_fixture_runtime", "sl_said_page", "sl_shares_start", "sl_share_types", "sl_shown",
 	"sl_shown_depth", "SL_SQLITE_DECIMAL", "sl_tag_skipped", "sl_test_failed", "sl_write_all",
 }
