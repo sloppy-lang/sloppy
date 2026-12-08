@@ -219,7 +219,7 @@ type Tag = { name: string, description: string } // one heading, however many gr
 type Frame = { group: string?, refusals: List<fn(Types): Shape>, schemes: List<http.Scheme>, groupDefault: string? }
 
 // Only what needs the route's types is here, as there's a copy of this for each set of them: the rest is `added`, once.
-fn Notes.route<Body: Marshal, Path: Marshal, Query: Marshal, R: Marshal, E>(self, route: http.RouteInfo, kind: http.RouteKind): http.Collector {
+pub fn Notes.route<Body: Marshal, Path: Marshal, Query: Marshal, R: Marshal, E>(self, route: http.RouteInfo, kind: http.RouteKind): http.Collector {
   let shapes: fn(Types): Shapes = t => Shapes { body: shape.of<Body>(t), path: shape.of<Path>(t), query: shape.of<Query>(t), ok: shape.of<R>(t), failed: shape.of<E>(t) }
   return self.added(route, kind, shapes, markup: shape.nameOf<R>() == "Html")
 }
@@ -267,14 +267,14 @@ fn Op.described(self, t: Types): Shapes {
 
 fn message(name: string, of: Shape): Field { return Field { name, doc: "", shape: of, hasDefault: false, readOnly: false, default: None } }
 
-fn Notes.guard<S, E>(self, scheme: http.Scheme?): http.Collector {
+pub fn Notes.guard<S, E>(self, scheme: http.Scheme?): http.Collector {
   let refusal: fn(Types): Shape = t => shape.of<E>(t)
   let top = self.frames.last() else { return self }
   let guarded = top with { refusals: top.refusals.add(refusal), schemes: if let said = scheme { top.schemes.add(said) } else { top.schemes } }
   return self with { frames: self.frames.take(self.frames.length - 1).add(guarded) }
 }
 
-fn Notes.note<T>(self, note: T): http.Collector {
+pub fn Notes.note<T>(self, note: T): http.Collector {
   return match type T {
     http.Formats => self with { format: Some(note.json) }
     http.About => self.shown(note.route, "about").on(note.route, op => op with { summary: note.summary ?? op.summary, description: note.description ?? op.description, id: note.id ?? op.id })
@@ -299,7 +299,7 @@ fn Notes.note<T>(self, note: T): http.Collector {
   }
 }
 
-fn Notes.find<C>(self): C? {
+pub fn Notes.find<C>(self): C? {
   return match type C {
     Notes => Some(self)
     _ => None

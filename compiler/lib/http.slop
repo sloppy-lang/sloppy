@@ -1121,16 +1121,16 @@ pub fn Api.listen(self, host: string, port: int, workers: int = 1, tls: Tls? = N
 
 // A value sent with a status other than 200. It's encoded as the value alone. It's a type of its own so the status is known without a value to look at.
 pub type Created<T>: Marshal<T>, Answer = { location: string?, value: T }
-fn Created.marshal(self): T { return self.value }
-fn Created.unmarshal(raw) { return Ok(Created { location: None, value: raw }) }
-fn Created.status(self): Status { return .Created }
-fn Created.headers(self): List<(string, string)> { return located(self.location) }
+pub fn Created.marshal(self): T { return self.value }
+pub fn Created.unmarshal(raw): Result<Created<T>> { return Ok(Created { location: None, value: raw }) }
+pub fn Created.status(self): Status { return .Created }
+pub fn Created.headers(self): List<(string, string)> { return located(self.location) }
 pub fn Created.at(self, location: string): Created<T> { return self with { location: Some(location) } } // a copy with a `Location` header saying where it is
 pub type Accepted<T>: Marshal<T>, Answer = { location: string?, value: T } // `Created`, with status 202: work that's been taken on and isn't done yet
-fn Accepted.marshal(self): T { return self.value }
-fn Accepted.unmarshal(raw) { return Ok(Accepted { location: None, value: raw }) }
-fn Accepted.status(self): Status { return .Accepted }
-fn Accepted.headers(self): List<(string, string)> { return located(self.location) }
+pub fn Accepted.marshal(self): T { return self.value }
+pub fn Accepted.unmarshal(raw): Result<Accepted<T>> { return Ok(Accepted { location: None, value: raw }) }
+pub fn Accepted.status(self): Status { return .Accepted }
+pub fn Accepted.headers(self): List<(string, string)> { return located(self.location) }
 pub fn Accepted.at(self, location: string): Accepted<T> { return self with { location: Some(location) } } // a copy with a `Location` header saying where to check on it
 pub fn created<T>(value: T): Created<T> { return Created { location: None, value } } // status 201, for `Ok(http.created(user))`
 pub fn accepted<T>(value: T): Accepted<T> { return Accepted { location: None, value } } // status 202, for work taken on that can be checked on later
@@ -3141,7 +3141,7 @@ pub type UploadError: Marshal, HttpError =
   | TimedOut // it took longer to arrive than `timeout`, or a piece of it than the server's `readTimeout`: a 408
   | NotSaved // a file couldn't be written, and standard error says why: a 500
 
-fn UploadError.status(self): Status {
+pub fn UploadError.status(self): Status {
   return match self {
     .TooLarge { .. } => .ContentTooLarge
     .Malformed { .. } => .BadRequest
@@ -3152,7 +3152,7 @@ fn UploadError.status(self): Status {
   }
 }
 
-fn UploadError.code(self): string {
+pub fn UploadError.code(self): string {
   return match self {
     .TooLarge { .. } => "upload_too_large"
     .Malformed { .. } => "upload_malformed"
@@ -3369,7 +3369,7 @@ pub type ReceiveError: Marshal, HttpError =
   | CutShort { detail: string } // the client went, or reset its stream, or the request was cancelled, before all of it arrived: a 400
   | TimedOut // a piece took longer than `wait` to arrive: a 408
 
-fn ReceiveError.status(self): Status {
+pub fn ReceiveError.status(self): Status {
   return match self {
     .TooLarge { .. } => .ContentTooLarge
     .CutShort { .. } => .BadRequest
@@ -3377,7 +3377,7 @@ fn ReceiveError.status(self): Status {
   }
 }
 
-fn ReceiveError.code(self): string {
+pub fn ReceiveError.code(self): string {
   return match self {
     .TooLarge { .. } => "body_too_large"
     .CutShort { .. } => "body_cut_short"

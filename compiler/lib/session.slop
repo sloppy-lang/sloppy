@@ -210,14 +210,14 @@ fn Memory.held<R>(self, key: string, work: mutable fn(): R): R {
   return work()
 }
 
-fn Memory.insert(self, row: Row): Result<void, Error> {
+pub fn Memory.insert(self, row: Row): Result<void, Error> {
   self.rows.put(row.key, row)
   return Ok()
 }
 
-fn Memory.find(self, key: string): Result<Row?, Error> { return Ok(self.rows.get(key)) }
+pub fn Memory.find(self, key: string): Result<Row?, Error> { return Ok(self.rows.get(key)) }
 
-fn Memory.change(self, key: string, work: mutable fn(Row): Row?): Result<Row?, Error> {
+pub fn Memory.change(self, key: string, work: mutable fn(Row): Row?): Result<Row?, Error> {
   return Ok(self.held(key, () => {
     let row = self.rows.get(key) else { return None }
     let kept = work(row) else {
@@ -229,7 +229,7 @@ fn Memory.change(self, key: string, work: mutable fn(Row): Row?): Result<Row?, E
   }))
 }
 
-fn Memory.remove(self, key: string): Result<Row?, Error> { return Ok(self.held(key, () => self.rows.remove(key))) }
+pub fn Memory.remove(self, key: string): Result<Row?, Error> { return Ok(self.held(key, () => self.rows.remove(key))) }
 
 fn Memory.removeWhere(self, gone: fn(Row): bool): int {
   var count = 0
@@ -239,6 +239,6 @@ fn Memory.removeWhere(self, gone: fn(Row): bool): int {
   return count
 }
 
-fn Memory.removeUser(self, user: string): Result<int, Error> { return Ok(self.removeWhere(row => row.user == Some(user))) }
-fn Memory.removeExternal(self, external: string): Result<int, Error> { return Ok(self.removeWhere(row => row.external == Some(external))) }
-fn Memory.removeExpired(self, now: Instant): Result<int, Error> { return Ok(self.removeWhere(row => !later(row.idleExpires, now))) }
+pub fn Memory.removeUser(self, user: string): Result<int, Error> { return Ok(self.removeWhere(row => row.user == Some(user))) }
+pub fn Memory.removeExternal(self, external: string): Result<int, Error> { return Ok(self.removeWhere(row => row.external == Some(external))) }
+pub fn Memory.removeExpired(self, now: Instant): Result<int, Error> { return Ok(self.removeWhere(row => !later(row.idleExpires, now))) }
