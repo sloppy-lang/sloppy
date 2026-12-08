@@ -79,7 +79,7 @@ fn main() {
 
 A record's rule is checked whenever one is created, by a literal or by `with`. Here `self` is the record. Only the fields the rule reads have to be written out for it to be checked at compile time.
 
-A `with` checks again only if it changes a field the rule reads, and then evaluates to a `Result`. So `stretch` returns one, and the second line prints its `Err`. `debug(x)` is any value as text, `Ok(...)` and `Err(...)` included, where `"${x}"` would reject a `Result`. Given limits, as `debug(x, depth: 3, items: 10, chars: 100, total: 1000)`, it stops past them, each cut said with `…`. As its limits have defaults, `debug` still goes where a `fn(T): string` is wanted, as in `xs.map(debug)`, as any function does whose last parameters all have defaults.
+A `with` checks again only if it changes a field the rule reads, and then evaluates to a `Result`. So `stretch` returns one, and the second line prints its `Err`. `debug(x)` is any value as text, `Ok(...)` and `Err(...)` included, where `"${x}"` would reject a `Result`. Given limits, as `debug(x, depth: 3, items: 10, chars: 100, total: 1000)`, it stops past them, each cut said with `…`, and a value held as an interface is only the name of the type it holds. As its limits have defaults, `debug` still goes where a `fn(T): string` is wanted, as in `xs.map(debug)`, as any function does whose last parameters all have defaults.
 
 ## A rule that calls a function
 

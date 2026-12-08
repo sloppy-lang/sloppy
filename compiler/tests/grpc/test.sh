@@ -232,9 +232,9 @@ part_errors() {
     timeout -k 5 60 "$work/errors-$flavour" >"$work/errors-$flavour.out" 2>"$work/errors-$flavour.err"
     local code=$?
     is "$flavour: each call ends Unknown with nothing said to the caller, exit code $code" \
-        "$(printf '%s: unknown ""\n' said error quiet kinds told held deep)"$'\n'"Hello, Ada" "$(cat "$work/errors-$flavour.out")"
+        "$(printf '%s: unknown ""\n' said error quiet kinds told held deep muted carries)"$'\n'"Hello, Ada" "$(cat "$work/errors-$flavour.out")"
     is "$flavour: a union's member is named, one held as an interface by what it holds, then says its own toString, an Error's message, or its fields, cut short" \
-        "$said Said: said its own words"$'\n'"$said Error: an error's message"$'\n'"$said Quiet { note: \"plain\", secret: *** }"$'\n'"$said Kinds.Gone { what: \"gone\" }"$'\n'"$said Told.Missing: told"$'\n'"$said Hidden"$'\n'"$said Deep { name: \"6\", inner: Some(Deep { name: \"5\", inner: Some(…) }) }" \
+        "$said Said: said its own words"$'\n'"$said Error: an error's message"$'\n'"$said Quiet { note: \"plain\", secret: *** }"$'\n'"$said Kinds.Gone { what: \"gone\" }"$'\n'"$said Told.Missing: told"$'\n'"$said Hidden"$'\n'"$said Deep { name: \"6\", inner: Some(Deep { name: \"5\", inner: Some(…) }) }"$'\n'"$said Muted: muted"$'\n'"$said Carries { inner: Leaky }" \
         "$(grep -v 'AddressSanitizer\|LeakSanitizer\|runtime error\|leaked ' "$work/errors-$flavour.err")"
     check "$flavour: nothing Redacted is said" sh -c "! grep -q hunter2 '$work/errors-$flavour.err'"
     quiet "$flavour: the errors" "$work/errors-$flavour.out" "$work/errors-$flavour.err"

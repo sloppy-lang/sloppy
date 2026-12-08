@@ -36,7 +36,11 @@ $said Hidden
 $said $quiet
 $said Plain: worded
 $said Deep { name: \"6\", inner: Some(Deep { name: \"5\", inner: Some(…) }) }
-$said Odd.Up"
+$said Odd.Up
+$said Muted: muted
+$said Hush.Loud: hushed
+$said Carries { inner: Leaky, all: [Leaky, Said] }
+$said Failed { user: \"u-42\", cause: \"db timed out\" }"
 # Ten of the list's thousand items, a hundred of each string's characters, and a thousand bytes in all, each cut said with `…`.
 huge="$said Huge { items: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, …], text: \"$(printf 'x%.0s' $(seq 100))…\", more: [\"$(printf '1%.0s' $(seq 100))…\", "
 sent='sent: {"type":"about:blank","title":"Internal Server Error","status":500,"code":"internal"}'
@@ -49,7 +53,7 @@ for flavour in sanitize release; do
     fi
     timeout -k 5 60 "$work/errors-$flavour" >"$work/out-$flavour" 2>"$work/err-$flavour"
     code=$?
-    check "$flavour: every request got a 500, exit code $code" sh -c "[ $code -eq 0 ] && [ \$(grep -c ' 500\$' '$work/out-$flavour') -eq 19 ]"
+    check "$flavour: every request got a 500, exit code $code" sh -c "[ $code -eq 0 ] && [ \$(grep -c ' 500\$' '$work/out-$flavour') -eq 23 ]"
     is "$flavour: each was sent the same problem, which says nothing of the error" "$sent" "$(grep '^sent: ' "$work/out-$flavour")"
     is "$flavour: what each error says on standard error" "$expected" "$(grep -v 'AddressSanitizer\|LeakSanitizer\|runtime error\|leaked \|Huge {' "$work/err-$flavour")"
     long=$(grep -F 'Huge {' "$work/err-$flavour")

@@ -1422,7 +1422,7 @@ fn stdin.readBytes(): Result<Bytes, Error> // the rest of the input
 // A string inside another value is written as its literal is, as `["a\"b\n"]`, and a cycle through something mutable ends at `<cycle>`.
 // With limits, as `debug(error, depth: 3, items: 10, chars: 100, total: 1000)`, it's cut short as it's written: past `depth` values inside
 // one another, `items` of a list, a map or a record, `chars` characters of a string, and `total` bytes in all, each cut said with `…`, so
-// what's past them isn't looked at. One that isn't given is no limit.
+// what's past them isn't looked at. One that isn't given is no limit. A value held as an interface is the name of the type it holds.
 fn debug<T>(value: T, depth: int? = None, items: int? = None, chars: int? = None, total: int? = None): string
 
 // Marshalling, shared by every format: a type's generated `$marshal` and `$unmarshal` (see marshal_lower.odin) work on this tree, and

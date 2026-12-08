@@ -1078,6 +1078,7 @@ Program_Run :: struct {
 	sanitize:        bool,
 	release:         bool,
 	env:             []string,
+	build_env:       []string, // what it's built with, if not this process's: see `debug_with_limits_shows_what_debug_does`
 	expected_lines:  [dynamic]string,
 	expected_exit:   int,
 	expected_stderr: string,
@@ -1089,7 +1090,7 @@ Program_Run :: struct {
 }
 
 @(private = "file")
-program_run :: proc(path: string, sanitize := true, release := false) -> Program_Run {
+program_run :: proc(path: string, sanitize := true, release := false, debug_both := false) -> Program_Run {
 	r := Program_Run{path = path, sanitize = sanitize, release = release, expected_lines = make([dynamic]string)}
 	for line in strings.split_lines(load_file(path).text) { // a directory's expectations are in the order its files are
 		if at := strings.index(line, "// expect: "); at >= 0 {
@@ -1103,10 +1104,16 @@ program_run :: proc(path: string, sanitize := true, release := false) -> Program
 		}
 	}
 	// Each way of building has its own binary, so the same program built two ways can run at once.
-	r.binary = fmt.aprintf("build/run_%s%s", strings.trim_suffix(filepath.base(path), ".slop"), sanitize ? "" : release ? "_release" : "_plain")
+	r.binary = fmt.aprintf("build/run_%s%s", strings.trim_suffix(filepath.base(path), ".slop"), debug_both ? "_debug_both" : sanitize ? "" : release ? "_release" : "_plain")
 	env := make([dynamic]string)
 	environ, _ := os.environ(context.allocator)
 	append(&env, ..environ)
+	if debug_both {
+		build_env := make([dynamic]string)
+		append(&build_env, ..environ)
+		append(&build_env, "SLOPPY_TEST_DEBUG_BOTH=1")
+		r.build_env = build_env[:]
+	}
 	append(&env, "SLOPPY_CHECK_LEAKS=1")
 	// For a program that writes a file of its own, so each way it's built gets its own file.
 	append(&env, fmt.aprintf("SLOPPY_TEST_BINARY=%s", r.binary))
@@ -1156,7 +1163,7 @@ exec_through_signals :: proc(desc: os.Process_Desc) -> (state: os.Process_State,
 @(private = "file")
 build_and_run :: proc(r: ^Program_Run) {
 	build_command := r.sanitize ? []string{"build/sloppy", "build", "--sanitize", "-o", r.binary, r.path} : (r.release ? []string{"build/sloppy", "build", "--release", "-o", r.binary, r.path} : []string{"build/sloppy", "build", "-o", r.binary, r.path})
-	build_state, _, build_err, _ := exec_through_signals(os.Process_Desc{command = build_command})
+	build_state, _, build_err, _ := exec_through_signals(os.Process_Desc{command = build_command, env = r.build_env})
 	r.built = build_state.exit_code == 0
 	r.build_err = string(build_err)
 	if !r.built do return
@@ -1266,6 +1273,33 @@ programs_produce_the_right_output :: proc(t: ^testing.T) {
 	for path in paths do if !is_slow_on_purpose(path) do append(&runs, program_run(path))
 	run_all(t, runs[:])
 	fmt.printfln("ran %d programs, %d at a time", len(runs), program_jobs())
+}
+
+// `debug` with no limit given shows a value as `debug` without limits does. Each program here that calls `debug` is built so that every value it
+// shows is written both ways, and standard error says where they differ. A value held as an interface is left out, as with limits it's its held
+// type's name: tests/run/debug_limits.slop has those. Its own output has to be what it says too.
+@(test)
+debug_with_limits_shows_what_debug_does :: proc(t: ^testing.T) {
+	runs := make([dynamic]Program_Run)
+	for path in list_slop(TESTS_DIR + "/run") do if strings.contains(load_file(path).text, "debug(") do append(&runs, program_run(path, sanitize = false, debug_both = true))
+	testing.expect(t, len(runs) >= 100, "the programs that call `debug` should be there")
+	run_all(t, runs[:])
+	for r in runs do testing.expectf(t, !strings.contains(r.stderr, "debug with limits wrote"), "%s: %s", r.path, r.stderr)
+}
+
+// `debug` without limits is the printer it always was, as a value too, so a program that gives none has nothing of runtime/cut.c; one that
+// gives one has it.
+@(test)
+debug_without_limits_has_nothing_of_cuts :: proc(t: ^testing.T) {
+	dir := "build/debug_without_limits"
+	for limited in ([]bool{false, true}) {
+		call := limited ? "debug(r, total: 5)" : "debug(r)"
+		write_program(t, dir, {{"a.slop", fmt.tprintf("type R = {{ a: int, s: string }}\nfn main() {{\n  let r = R {{ a: 1, s: \"x\" }}\n  print(%s)\n  print([r].map(debug).join(\"\"))\n}}\n", call)}})
+		code, c := sloppy_in(".", "emit-c", dir)
+		if !testing.expectf(t, code == 0, "didn't compile:\n%s", c) do continue
+		testing.expectf(t, strings.contains(c, "sl_cut_debug(") == limited && strings.contains(c, "SlCut") == limited, "%s: runtime/cut.c is in the C only with a limit", call)
+	}
+	_ = os.remove_all(dir)
 }
 
 // Under ASan every object goes to malloc, so these also run without it, to give the free lists the same work. A mistake there shows as wrong output or a crash.

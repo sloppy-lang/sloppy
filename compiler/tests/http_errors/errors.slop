@@ -2,7 +2,8 @@
 // is the error's type's name, then its own `toString`, an `Error`'s message, or else its fields, cut short, with a `Redacted` one as `***`.
 // An error that's a union is named by the member that's there, a union inside it too, and a declared union's by its variant, as
 // `Kinds.Gone`. One held as an interface is named by the type it holds, alone and in a union, with its own text if the interface has a
-// `toString`, and otherwise nothing more, as `debug` shows it as the interface's.
+// `toString`, and otherwise nothing more. Inside an error, one is only that name, whatever its `toString` says. A type's own `debug` is
+// after its name, which it needn't say, and a type of one value is what it holds.
 import std/format { Redacted }
 import std/http
 
@@ -36,6 +37,17 @@ alias Inner = Said | Quiet
 alias Outer = Inner | Error
 type Huge = { items: List<int>, text: string, more: List<string> }
 type Deep = { name: string, inner: Deep? }
+type Muted = { secret: string }
+fn Muted.debug(self): string { return "muted" }
+type Hush =
+  | Loud { secret: string }
+  | Soft
+fn Hush.debug(self): string { return "hushed" }
+type Leaky = { secret: string }
+fn Leaky.toString(self): string { return "leaky ${self.secret}" }
+type Carries = { inner: Shown, all: List<Shown> }
+type UserId(string)
+type Failed = { user: UserId, cause: Error }
 
 fn quiet(): Quiet { return Quiet { note: "plain", secret: Redacted.new("hunter2") } }
 
@@ -106,9 +118,25 @@ fn main() {
       let failed: Result<string, Faulty> = Err(Odd.Up { n: 1 })
       failed
     })
+    .get("/muted", req => {
+      let failed: Result<string, Muted> = Err(Muted { secret: "hunter2" })
+      failed
+    })
+    .get("/hushed", req => {
+      let failed: Result<string, Hush> = Err(Hush.Loud { secret: "hunter2" })
+      failed
+    })
+    .get("/carries", req => {
+      let failed: Result<string, Carries> = Err(Carries { inner: Leaky { secret: "hunter2" }, all: [Leaky { secret: "hunter2" }, Said { why: "w" }] })
+      failed
+    })
+    .get("/failed", req => {
+      let failed: Result<string, Failed> = Err(Failed { user: UserId("u-42"), cause: Error("db timed out") })
+      failed
+    })
     .app
   let bodies = MutList.empty<string>()
-  for path in ["/union?k=said", "/union?k=error", "/union?k=quiet", "/nested?k=said", "/nested?k=error", "/nested?k=quiet", "/members?k=spoken", "/members?k=kinds", "/members?k=told", "/alone", "/quiet", "/declared", "/held", "/either?k=held", "/either?k=quiet", "/worded", "/huge", "/deep", "/variant"] {
+  for path in ["/union?k=said", "/union?k=error", "/union?k=quiet", "/nested?k=said", "/nested?k=error", "/nested?k=quiet", "/members?k=spoken", "/members?k=kinds", "/members?k=told", "/alone", "/quiet", "/declared", "/held", "/either?k=held", "/either?k=quiet", "/worded", "/huge", "/deep", "/variant", "/muted", "/hushed", "/carries", "/failed"] {
     let answer = app.handle(http.request("GET", path))
     if !bodies.freeze().contains(answer.body) { bodies.push(answer.body) }
     print("${path} ${answer.status}")

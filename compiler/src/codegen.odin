@@ -2380,6 +2380,13 @@ debug_cut_body :: proc(inst: ^Instance) -> string {
 	limit :: proc(i: int) -> string {
 		return tprintf("sl_a%d.tag == 0 ? sl_a%d.as.v_f_Some.sl_p0 : INT64_MAX", i, i)
 	}
+	release := release_of(ctype(inst.to[0]), "sl_a0")
+	return aprintf("  SlString *out = sl_cut_debug(%s, &sl_a0, %s, %s, %s, %s);\n%s  return out;\n", debug_writes(inst), limit(1), limit(2), limit(3), limit(4), release != "" ? tprintf("  %s\n", release) : "")
+}
+
+// The function that writes a value of what `debug`'s instance `inst` shows, cut short as `c` says, for runtime/cut.c's `sl_cut_debug`.
+@(private = "file")
+debug_writes :: proc(inst: ^Instance) -> string {
 	t := shown_as(inst.to[0], true)
 	shown: string
 	switch {
@@ -2392,26 +2399,79 @@ debug_cut_body :: proc(inst: ^Instance) -> string {
 	write := tprintf("%s_writes", inst.name)
 	sbprintf(&g.protos, "static void %s(SlBuilder *b, SlCut *c, const void *value);\n", write)
 	sbprintf(&g.funcs, "static void %s(SlBuilder *b, SlCut *c, const void *value) {{\n  %s a = *(%s *)value;\n  %s\n}}\n\n", write, ct.name, ct.name, shown)
-	release := release_of(ct, "sl_a0")
-	return aprintf("  SlString *out = sl_cut_debug(%s, &sl_a0, %s, %s, %s, %s);\n%s  return out;\n", write, limit(1), limit(2), limit(3), limit(4), release != "" ? tprintf("  %s\n", release) : "")
+	return write
+}
+
+// Whether `debug` without limits checks itself against `debug` with none given, for a test: see `debug_with_limits_shows_what_debug_does`.
+@(private = "file")
+debug_both :: proc() -> bool {
+	return os.get_env("SLOPPY_TEST_DEBUG_BOTH", context.temp_allocator) != ""
+}
+
+// `debug` without limits, which also writes the value as `debug` with no limit given does and says on standard error where that's different,
+// for `debug_both`. A value held as an interface is shown as its held type's name with limits, so what holds one isn't compared: that's "".
+@(private = "file")
+debug_checked_body :: proc(inst: ^Instance, plain: string) -> string {
+	seen := make(map[string]bool, context.temp_allocator)
+	if holds_an_interface(inst.to[0], &seen) do return ""
+	release := release_of(ctype(inst.to[0]), "sl_a0")
+	compared := tprintf("  SlString *cut = sl_cut_debug(%s, &sl_a0, INT64_MAX, INT64_MAX, INT64_MAX, INT64_MAX);\n  if (out && cut && (out->len != cut->len || memcmp(out->bytes, cut->bytes, (size_t)out->len) != 0)) fprintf(stderr, \"debug with limits wrote %%.*s where debug wrote %%.*s\\n\", (int)cut->len, cut->bytes, (int)out->len, out->bytes);\n  sl_release(cut);\n", debug_writes(inst))
+	return aprintf("  SlBuilder b;\n  sl_b_init(&b);\n  %s\n  SlString *out = sl_b_finish(&b);\n%s%s  return out;\n", plain, compared, release != "" ? tprintf("  %s\n", release) : "")
+}
+
+// Whether a value of `t` can hold a value of an interface, at any depth.
+@(private = "file")
+holds_an_interface :: proc(t: ^Type, seen: ^map[string]bool) -> bool {
+	t := canon(t)
+	if t.kind == .Variant do t = parent_of(t)
+	#partial switch t.kind {
+	case .Set:
+		for m in t.members do if holds_an_interface(m, seen) do return true
+	case .Named:
+		if t.info.kind == .Interface do return true
+		key := type_key(t)
+		if key in seen do return false
+		seen[strings.clone(key, context.temp_allocator)] = true
+		for a in t.args do if holds_an_interface(a, seen) do return true
+		for f in t.info.fields do if holds_an_interface(subst(f.type, t.info.params, t.args), seen) do return true
+		for _, i in t.info.variants do for slot in variant_slots(t, i) do if holds_an_interface(slot.type, seen) do return true
+		if t.info.kind == .Distinct && t.info.base != nil do return holds_an_interface(subst(t.info.base, t.info.params, t.args), seen)
+	}
+	return false
 }
 
 // C that writes a value inside another for `debug` with limits, into `b` as `c` says: as `show_call` does, through a function of
-// `need_cut`'s, or by its own `debug` or `toString`, which only `total` cuts.
+// `need_cut`'s, or by its own `debug` or `toString`, which only `total` cuts. A value held as an interface is the name of the type it holds,
+// as `nameOfValue` says it: its interface's `toString` would be the held type's, which needn't hide what its `debug` does.
 @(private = "file")
 cut_call :: proc(t: ^Type, value: string) -> string {
 	t := shown_as(t, true)
-	if show_method(t, true) != nil do return tprintf("%s sl_cut_over(b, c);", show_call(t, "b", value))
+	if t.kind == .Named && t.info.kind == .Interface && !is_bound_only(t.info) {
+		b := strings.builder_make(context.temp_allocator)
+		strings.write_string(&b, "{\n  SlString *out = NULL;\n")
+		value_named(&b, t, value, "  ")
+		strings.write_string(&b, "  if (!c->full) {\n    sl_b_string(b, out);\n    sl_cut_over(b, c);\n  }\n  }")
+		return strings.to_string(b)
+	}
+	if show_method(t, true) != nil do return tprintf("if (!c->full) {{ %s sl_cut_over(b, c); }}", show_call(t, "b", value))
 	if hides_its_insides(t) do return tprintf("sl_cut_text(b, c, %s);", c_string(t.info.name))
 	return tprintf("%s(b, c, %s);", need_cut(t), value)
 }
 
-// The function that writes a `t` for `debug` with limits, made the first time it's asked for, as `need_show`'s are for `debug` without.
+// The function that writes a `t` for `debug` with limits, made the first time it's asked for, as `need_show`'s are for `debug` without:
+// one for each C type, from the first type that had it, so a type of one value is what it holds, or one for a type holding a variant.
 @(private = "file")
 need_cut :: proc(t: ^Type) -> string {
 	t := canon(t)
 	if t.kind == .Variant do t = parent_of(t) // shown as its union is
-	key := tprintf("%s%s", type_key(t), held_part(t))
+	ct := ctype(t)
+	key: string
+	if apart := held_part(t); apart != "" {
+		key = tprintf("%s%s", type_key(t), apart)
+	} else {
+		key = ct.key
+		if held_part(ct.type) == "" do t = ct.type
+	}
 	name, made := g.cut_shows[key]
 	if !made {
 		name = aprintf("cut_%d", stable_id(tprintf("cut %s", key)))
@@ -2423,7 +2483,8 @@ need_cut :: proc(t: ^Type) -> string {
 }
 
 // What `emit_show` writes, through `c`: a value inside others is `…` past `depth`, an item past `items` is `…` and so are the rest, and
-// nothing more is written or walked once `total` is reached. A function is only called while there's room, so it doesn't ask.
+// nothing more is written or walked once `total` is reached. A function is only called while there's room, so it doesn't ask: a map's
+// value is after its key and `: `, so it asks there.
 @(private = "file")
 emit_cut :: proc(t: ^Type, name: string) {
 	saved_node := enter_node(name)
@@ -2479,7 +2540,7 @@ emit_cut :: proc(t: ^Type, name: string) {
 		case is_table(t.info):
 			strings.write_string(&b, "  if (sl_cut_open(b, c, \"{\", \"}\")) {\n    int64_t n = 0;\n    for (int64_t i = 0; i < a->used; i++) {\n      if (a->entries[i].hash & SL_ENTRY_DEAD) continue;\n      if (!sl_cut_next(b, c, n, n > 0 ? \", \" : \"\")) break;\n      n++;\n")
 			sbprintf(&b, "      %s\n", cut_call(t.args[0], "a->entries[i].k"))
-			if len(t.args) > 1 do sbprintf(&b, "      sl_cut_text(b, c, \": \");\n      %s\n", cut_call(t.args[1], "a->entries[i].v"))
+			if len(t.args) > 1 do sbprintf(&b, "      sl_cut_text(b, c, \": \");\n      if (!c->full) {{\n        %s\n      }}\n", cut_call(t.args[1], "a->entries[i].v"))
 			strings.write_string(&b, "    }\n    sl_cut_close(b, c, \"}\");\n  }\n")
 		case t.info.kind == .Interface:
 			sbprintf(&b, "  sl_cut_text(b, c, \"<%s>\");\n", t.info.name)
@@ -10440,6 +10501,9 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 	case ".debug":
 		if len(inst.params) > 1 do return debug_cut_body(inst), true
 		shown := ctype(inst.to[0])
+		if debug_both() {
+			if body := debug_checked_body(inst, interpolate_call(inst.to[0], "&b", "sl_a0", inside = true)); body != "" do return body, true
+		}
 		release := release_of(shown, "sl_a0")
 		return aprintf("  SlBuilder b;\n  sl_b_init(&b);\n  %s\n%s  return sl_b_finish(&b);\n", interpolate_call(inst.to[0], "&b", "sl_a0", inside = true), release != "" ? tprintf("  %s\n", release) : ""), true
 	case ".$isVoid":
