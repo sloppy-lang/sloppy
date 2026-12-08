@@ -64,7 +64,7 @@ fn main() {
 }
 ```
 
-A private type, or a private interface, is its package's own, so it asks nothing. Another package reaches a private type's methods only through an interface the type says: a value of it, a bound, or a `match type` arm, as `Marshal<string> => value.marshal()`.
+A private type, or a private interface, is its package's own, so it asks nothing. Another package reaches a private type's methods only through an interface the type has: one it says, by a value of it, a bound, or a `match type` arm, as `Marshal<string> => value.marshal()`, or `Shown` or `Ord`, which it has by its methods alone. So `"${x}"` and `x.toString()` of any `T` call a private `toString`, as `Shown`'s, and `<` under `T: Ord` a private `compare`.
 
 A `List<Shape>` holds different types at once.
 

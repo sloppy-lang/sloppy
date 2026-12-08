@@ -1,6 +1,6 @@
 # Sloppy on one page
 
-Sloppy compiles to C through this one binary. It needs `clang`, or `SLOPPY_CC=gcc`, and no runtime. SQLite, PostgreSQL, TLS and Gooey also need `pkg-config` and their development packages. `sloppy doc` lists what's there to use, and `sloppy doc NAME` shows any of it with its signature and comment.
+Sloppy compiles to C through this one binary. It needs `clang`, or `SLOPPY_CC=gcc`, and no runtime. SQLite, PostgreSQL, TLS and Gooey also need `pkg-config` and their development packages. `sloppy doc` lists what's there to use, and `sloppy doc NAME` shows any of it with its signature and comment. `sloppy help run` lists a command's flags.
 
 ```sh
 sloppy check app.slop     # everything but running the C compiler: the fastest way to find out
@@ -59,6 +59,8 @@ fn main(args: List<string>): Result<void> {
 ```
 
 ## Not in Sloppy, and what to write
+
+The compiler reports these too, where they're written.
 
 | You might write | Write |
 |---|---|
@@ -150,14 +152,14 @@ fn main(args: List<string>): Result<void> {
   - In a pattern, a lowercase name binds a new variable, and an uppercase constant compares with `==`. `'a'..='z'` and `1..=5` include both ends.
   - `s: Status =>` matches a value that's a `Status`, and covers the union members that are.
   - On a generic `T`, `n: int =>` checks which type `T` is, and needs a `_ =>` for the rest.
-  - In a function, `match type T { int => ... }` branches on the type itself. An arm can be a type, `List` for any list, an interface or a bound such as `Arithmetic`, `has toWire` (one it may call), `record`, `union` (`A | B` too), `interface` (any) or `_`. The first arm matching `T` is the body, with `T` as that type. No arm matching is an error at the call.
+  - In a function, `match type T { int => ... }` branches on the type itself. An arm can be a type, `List` for any list, an interface or a bound such as `Arithmetic`, `has toWire`, `record`, `union` (`A | B` too), `interface` (any) or `_`. The first arm matching `T` is the body, with `T` as that type, or the call is an error.
 - **A parameter with a default is passed by name,** as in `box("ok", width: 4)`. So is a literal `true` or `false`, as in `fetchMore(tab, all: true)`, unless it's the only parameter. A default that means "not given" is `T? = None`, never a `-1` someone could pass. Type arguments can be named too: `f<Body = NewUser>(...)` leaves the rest to inference, then to defaults (`fn f<Body = void>`).
 - **`for` needs no parentheses and `if` needs braces.** A line break ends a statement, so `;` is only for two on one line. Inside `( )` and `[ ]` a line break never ends an expression, so `(a` and `+ b)` on the next line is one sum. A line there that starts with `(` or `[` is still a list's next item, not a call or an index. Outside them `a + b` can't break before `+`, but a chain can go on with `.` and a lowercase name on the next line (`.Done` or `.{ ... }` there is a value of its own), and `&&`, `||` and `??` can start one. Nothing can follow a `return` in its block, so its value goes on its line.
 - **Overflow panics,** and so do dividing by zero and `xs[i]` out of range. `x = x +% 1` wraps, and `xs.get(i)` is a `T?`.
 - **A plain `fn` can't capture anything mutable,** and `s.spawn` and HTTP handlers take a plain `fn`. Copy what it needs into a `let` of immutable data, pass values through a `Channel`, or share a value in an `Atom`: `let seen = tasks.Atom.new(0)`, `seen.update(n => n + 1)`, `seen.get()`. The function passed to `update` can't wait, and a process's threads and workers share one `Atom`. `mutable` on a `type`, `fn` or `interface` means it can hold changing state, so it stays on its task.
 - **Everything is private to its package** unless it's declared `pub`. A `pub` function that returns a value declares its return type; anything else may omit it.
 - **`import` names the package,** and what's in it is qualified, as in `time.Instant`, unless the import lists it: `import std/time { Instant }`, or `import std/time.*` for all of it. Without `std/`, it's the project's package or a dependency's.
-- **A type conforms to an interface only if it declares it:** `type Square: Shape = { side: float }`. Only having the methods is an error where it's used as one, but its own `compare` makes a type `Ord`, and its `toString`, `Shown`. If it's `pub`, so are its methods for a public interface, as `marshal` is for `Marshal<string>`.
+- **A type conforms to an interface only if it declares it:** `type Square: Shape = { side: float }`. Only having the methods is an error where it's used as one, but `compare` makes a type `Ord`, and `toString` `Shown`. A `pub` type's methods for public interfaces are `pub`.
   - A type that can't, as `int` or a library's, is listed by the interface's package: `interface Priced for int, string { ... }`.
   - A method with a body, `fn m(self): T {...}`, is a default for types that don't write it, seeing `self` only through the interface.
   - A type of one value that declares one gets each method it doesn't write from what it holds: `type Email(string): Shown` has the `string`'s `toString`. What it holds has to conform too, or have the methods if it can't declare it. A parameter or return of the type itself is unwrapped and wrapped: `type Quantity(int): Arithmetic` has `qty * 2`.
