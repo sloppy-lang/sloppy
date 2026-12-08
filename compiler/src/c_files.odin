@@ -273,50 +273,49 @@ ThinLTO imports it. So which file a function is in changes what's inlined, and t
 build, a rename, or a change that numbers things differently, moved functions between files, and changed a release binary's size by up to
 13 KB with no change to its code. Here nothing depends on a name.
 
-Each work item goes in a file picked by a hash of its shape: its C without what a name decides (`shape_hash`). That's the same whatever
-anything is called, however things are numbered and wherever the program is, and an edit moves only what it changes. Work items of the same
-shape, as one generic function's instances often are, share a file. The hash picks the file as a jump consistent hash does, so when the
-program grows by a file, a file's share of its work items moves to the new one and the rest stay.
+Each work item goes in a file picked by a hash of its shape, its C without what a name decides (`shape_hash`), and of how many before it, in
+the order they were written, had the same shape. That's the same whatever anything is called, however things are numbered, wherever the
+program is and wherever a line was added, and an edit moves only what it changes. Without the count, work items of the same shape, as one
+generic function's instances for records of the same field types are, all went in one file: 200 such records made one file 24 times the mean,
+and the build three times as long. The hash picks the file as a jump consistent hash does, so when the program grows by a file, a
+file's share of its work items moves to the new one and the rest stay.
 
 It scatters, as a hash of the name did. Keeping callers beside what they call, with runs of the order the generator wrote them in, which is a
 walk down from `main`, made the programs measured 2.3% bigger: more is inlined in a file than ThinLTO imports across files. What comes after the
 work items (the cycle collector's tables and `main`) is placed the same way. A piece of data goes in the file of the first work item that
 names it, or by its shape if none does.
 
-Each file has what's in it in the order of the hash's low 32 bits, and then the order it was written. Where each function starts changes how
-fast a hot loop runs, so the order was chosen by measuring `benchmarks/json/value.slop`, whose functions are all in one file. In the order
-they were written, which is one file's order, or of the whole hash, its writer was 8 to 10% slower than in the order of a hash of each name,
-which it had before. In this order it's as fast.
+Each file has what's in it in the order it was written, which is the order one file has. Where each function starts changes how fast a hot
+loop runs, by several percent, with either compiler: `benchmarks/json/value.slop`'s writer is 6 to 11% faster or slower with no more than the
+directory it's built in changed, and no order of the functions was found that's faster in general.
 */
 @(private = "file")
 release_files :: proc(s: ^C_Split, units: []C_Unit, kept: []int, data_from, function_files: int) {
-	Placed :: struct {
-		shape: u64,
-		unit:  int,
-	}
-	placed := make([][dynamic]Placed, function_files, context.temp_allocator)
 	first_use := make([]i32, len(s.declared.names), context.temp_allocator)
 	slice.fill(first_use, -1)
+	seen := make(map[u64]u64, context.temp_allocator) // how many of each shape so far
 	for i in kept {
-		shape := shape_hash(s, units[i].text)
 		file := -1
 		if i >= data_from {
 			id := find_name(&s.declared, units[i].name, hash_name(units[i].name))
 			if id >= 0 do file = int(first_use[id])
 		}
-		if file < 0 do file = jump_hash(shape, function_files)
-		append(&placed[file], Placed{shape, i})
+		if file < 0 {
+			shape := shape_hash(s, units[i].text)
+			before := seen[shape]
+			seen[shape] = before + 1
+			file = jump_hash(shape ~ before * 0x9E3779B97F4A7C15, function_files)
+		}
+		append(&s.files[file], units[i])
 		if i < data_from do for use in s.uses[units[i].uses[0]:units[i].uses[1]] do if first_use[use >> 1] < 0 do first_use[use >> 1] = i32(file)
-	}
-	for &file, i in placed {
-		slice.sort_by(file[:], proc(a, b: Placed) -> bool {return u32(a.shape) != u32(b.shape) ? u32(a.shape) < u32(b.shape) : a.unit < b.unit})
-		for p in file do append(&s.files[i], units[p.unit])
 	}
 }
 
 // A hash of some C without what a name decides: every name the program declares, every one with a digit in it (as a local's, or a helper's
-// numbered by its type), every field (`f_...`) and member after a `.` or a `->` (a variant's too), and every string, character, comment and
-// space. So it's the same whatever anything is called and however things are numbered, and with a path in a string, wherever the program is.
+// numbered by its type), every field (`f_...`) and member after a `.` or a `->` (a variant's too), every number, as a union's members and an
+// interface's methods are numbered in the order of their names, and every string, character, comment and space. So it's the same whatever
+// anything is called and however things are numbered, with a path in a string wherever the program is, and with `-g`'s `#line`s, a number
+// and a path, wherever a line was added.
 @(private = "file")
 shape_hash :: proc(s: ^C_Split, c: string) -> u64 {
 	h: u64 = 14695981039346656037
@@ -325,6 +324,11 @@ shape_hash :: proc(s: ^C_Split, c: string) -> u64 {
 	for i := 0; i < len(c); {
 		ch := c[i]
 		switch {
+		case ch >= '0' && ch <= '9':
+			// With what follows it: `0x1F`, `10ULL`, `1.5e-3`.
+			for i < len(c) && (C_NAME_PART[c[i]] || c[i] == '.' || (c[i] == '-' || c[i] == '+') && (c[i - 1] | 0x20 == 'e' || c[i - 1] | 0x20 == 'p')) do i += 1
+			mix(&h, '0')
+			member = false
 		case C_NAME_START[ch]:
 			from := i
 			name_h: u32 = 2166136261

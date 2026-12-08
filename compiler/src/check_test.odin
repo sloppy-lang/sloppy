@@ -3768,17 +3768,29 @@ a_program_cut_into_empty_files_builds :: proc(t: ^testing.T) {
 	_ = os.remove_all(cache)
 }
 
-// A release build cut into files for ThinLTO puts each function in the same file whatever it and its types are called, so a rename doesn't
-// change what's inlined, and the machine code is the same size. Not the same bytes: ThinLTO orders some of what it makes by the files' names,
-// which a hash of their C, names and all, gives them, so where some data goes can move.
+// A release build cut into files for ThinLTO puts each function in the same file whatever it, its types, their fields, a variant, a union's
+// members or an interface's methods are called, so a rename doesn't change what's inlined, and the machine code is the same size. Not the same
+// bytes: ThinLTO orders some of what it makes by the files' names, which a hash of their C, names and all, gives them, so where some data goes
+// can move. A line added to the source doesn't move anything either, with `-g`, whose C says each statement's line. And many functions of
+// one shape, one generic function's instances for records of the same field types, aren't all in one file.
 @(test)
 a_rename_leaves_a_split_release_build_as_it_was :: proc(t: ^testing.T) {
-	env, cache := fresh_cache("release_rename")
-	split := make([dynamic]string)
-	append(&split, ..env)
-	append(&split, "SLOPPY_SPLIT_BYTES=2000")
-	path := fmt.aprintf("%s/main.slop", cache)
 	program := `type Point = { x: int, y: int }
+type Shape =
+  | Dot
+  | Circle { radius: int }
+  | Square { side: int }
+type Cat = { lives: int }
+type Dog = { barks: int }
+type Bird = { wings: int }
+alias Pet = Cat | Dog | Bird
+interface Sized {
+  fn alpha(self): int
+  fn beta(self): int
+}
+type Box: Sized = { w: int }
+fn Box.alpha(self): int { return self.w }
+fn Box.beta(self): int { return self.w * 2 }
 
 fn shift<T>(items: List<T>, by: fn(T): T): List<T> {
   return items.map(by)
@@ -3798,14 +3810,53 @@ fn total(points: List<Point>): int {
   return sum
 }
 
+fn sizeOf(s: Shape): int {
+  return match s {
+    .Circle { radius } => radius * 3
+    .Square { side } => side * side
+    .Dot => 0
+  }
+}
+
+fn legs(p: Pet): int {
+  return match p {
+    c: Cat => c.lives
+    d: Dog => d.barks * 4
+    b: Bird => b.wings
+  }
+}
+
+fn measure(s: Sized): int {
+  return s.alpha() + s.beta()
+}
+
 fn main() {
   let points = shift([Point { x: 1, y: 2 }, Point { x: 3, y: 4 }], grow)
-  print("${total(points)} ${shift([1, 2, 3], n => n * 7).map(n => "${n}").join(",")}")
+  let shapes = [Shape.Dot, Shape.Circle { radius: 2 }, Shape.Square { side: 3 }]
+  let pets: List<Pet> = [Cat { lives: 9 }, Dog { barks: 2 }, Bird { wings: 2 }]
+  print("${total(points)} ${shift([1, 2, 3], n => n * 7).map(n => "${n}").join(",")} ${shapes.map(sizeOf).join(",")} ${pets.map(legs).join(",")} ${measure(Box { w: 5 })}")
+  print(debug(points[0]))
 }
 `
-	renamed, _ := strings.replace_all(program, "Point", "SomewhereOnAPlane")
-	renamed, _ = strings.replace_all(renamed, "area", "surfaceOf")
-	renamed, _ = strings.replace_all(renamed, "grow", "g")
+	said := "40 7,14,21 0,6,9 9,8,2 15\nPoint { x: 2, y: 4 }\n"
+	// What's renamed, with what the program then prints.
+	Rename :: struct {
+		what: string,
+		from: []string,
+		to:   []string,
+	}
+	renames := []Rename {
+		{"functions and a type, whose name `debug` prints", {"Point", "area", "grow"}, {"SomewhereOnAPlane", "surfaceOf", "g"}},
+		{"a variant", {"Circle"}, {"Ring"}},
+		{"fields", {"radius", "lives", "w:", "self.w"}, {"span", "souls", "width:", "self.width"}},
+		{"a union's member, which puts it last", {"Cat"}, {"Zcat"}},
+		{"an interface's method, which puts it last", {"alpha"}, {"zeta"}},
+	}
+	renamed :: proc(text: string, from, to: []string) -> string {
+		out := text
+		for each, i in from do out, _ = strings.replace_all(out, each, to[i])
+		return out
+	}
 	// The size of a 64-bit ELF file's `.text`, from its section headers.
 	text_size :: proc(elf: []byte) -> int {
 		if len(elf) < 64 || string(elf[:4]) != "\x7fELF" do return -1
@@ -3823,22 +3874,73 @@ fn main() {
 		}
 		return -1
 	}
-	binaries: [2][]byte
-	for text, i in ([]string{program, renamed}) {
-		_ = os.write_entire_file(path, text)
-		out := fmt.aprintf("%s/out%d", cache, i)
-		state, _, stderr, _ := exec_through_signals(os.Process_Desc{command = {"build/sloppy", "build", "--release", "-o", out, path}, env = split[:]})
-		testing.expectf(t, state.exit_code == 0, "didn't build:\n%s", string(stderr))
-		_, stdout, _, _ := exec_through_signals(os.Process_Desc{command = {out}})
-		testing.expectf(t, string(stdout) == "40 7,14,21\n", "%q", string(stdout))
-		binaries[i], _ = os.read_entire_file(out, context.allocator)
+	// A build, in a cache of its own, of `text`: its `.text`'s size, what it printed, and how many lines each file it was cut into has, smallest
+	// first, which no name changes.
+	Built :: struct {
+		text:  int,
+		said:  string,
+		files: []int,
 	}
-	parts := 0
-	for file in cache_entries(cache) do if strings.contains(file.name, "-thin-") && strings.has_suffix(file.name, ".c") do parts += 1
-	testing.expectf(t, parts > 2, "it wasn't cut into files: %d", parts)
-	before, after := text_size(binaries[0]), text_size(binaries[1])
-	testing.expectf(t, before > 0 && before == after, "renamed, its code is %d bytes, and %d before", after, before)
-	_ = os.remove_all(cache)
+	build :: proc(t: ^testing.T, name, text: string, flags: ..string) -> Built {
+		env, cache := fresh_cache(name)
+		split := make([dynamic]string)
+		append(&split, ..env)
+		append(&split, "SLOPPY_SPLIT_BYTES=2000")
+		path, out := fmt.aprintf("%s/main.slop", cache), fmt.aprintf("%s/out", cache)
+		_ = os.write_entire_file(path, text)
+		command := make([dynamic]string)
+		append(&command, "build/sloppy", "build", "--release")
+		append(&command, ..flags)
+		append(&command, "-o", out, path)
+		state, _, stderr, _ := exec_through_signals(os.Process_Desc{command = command[:], env = split[:]})
+		testing.expectf(t, state.exit_code == 0, "%s didn't build:\n%s", name, string(stderr))
+		_, stdout, _, _ := exec_through_signals(os.Process_Desc{command = {out}})
+		binary, _ := os.read_entire_file(out, context.allocator)
+		files := make([dynamic]int)
+		seen := make(map[string]bool) // what's in the files, each once, as the same file can be there under two names
+		for file in cache_entries(cache) do if strings.contains(file.name, "-thin-") && strings.has_suffix(file.name, ".c") {
+			c, _ := os.read_entire_file(file.fullpath, context.allocator)
+			if seen[string(c)] do continue
+			seen[string(c)] = true
+			append(&files, strings.count(string(c), "\n"))
+		}
+		slice.sort(files[:])
+		_ = os.remove_all(cache)
+		return {text_size(binary), string(stdout), files[:]}
+	}
+
+	before := build(t, "release_rename_0", program)
+	testing.expectf(t, before.said == said, "%q", before.said)
+	testing.expectf(t, len(before.files) > 4, "it wasn't cut into files: %v", before.files)
+	testing.expect(t, before.text > 0)
+	for each, i in renames {
+		after := build(t, fmt.aprintf("release_rename_%d", i + 1), renamed(program, each.from, each.to))
+		testing.expectf(t, after.said == renamed(said, each.from, each.to), "renamed %s, it printed %q", each.what, after.said)
+		testing.expectf(t, slice.equal(after.files, before.files), "renamed %s, its files have %v lines, and %v before", each.what, after.files, before.files)
+		testing.expectf(t, after.text == before.text, "renamed %s, its code is %d bytes, and %d before", each.what, after.text, before.text)
+	}
+
+	lines := build(t, "release_rename_g", program, "-g")
+	shifted := build(t, "release_rename_h", strings.concatenate({"// A line more.\n", program}), "-g")
+	testing.expectf(t, slice.equal(shifted.files, lines.files), "with a line more, its files have %v lines, and %v before", shifted.files, lines.files)
+	testing.expectf(t, shifted.text == lines.text, "with a line more, its code is %d bytes, and %d before", shifted.text, lines.text)
+
+	// Forty records of the same field types, each through the same generic function. The function's instances are the same but for names.
+	same := strings.builder_make()
+	for i in 0 ..< 40 do fmt.sbprintf(&same, "type R%d = {{ a%d: int, b%d: string, c%d: List<int>, d%d: bool, e%d: string? }}\n", i, i, i, i, i, i)
+	strings.write_string(&same, "fn show<T>(x: T): string { return debug(x) }\n")
+	for i in 0 ..< 40 do fmt.sbprintf(&same, "fn make%d(): int {{ return show(R%d {{ a%d: %d, b%d: \"x\", c%d: [%d], d%d: true, e%d: None }}).length }}\n", i, i, i, i, i, i, i, i, i)
+	strings.write_string(&same, "fn main() {\n  print(\"${0")
+	for i in 0 ..< 40 do fmt.sbprintf(&same, " + make%d()", i)
+	strings.write_string(&same, "}\")\n}\n")
+	shapes := build(t, "release_rename_s", strings.to_string(same))
+	testing.expectf(t, shapes.said == "2240\n", "%q", shapes.said)
+	most, all := 0, 0
+	for n in shapes.files {
+		most = max(most, n)
+		all += n
+	}
+	testing.expectf(t, len(shapes.files) > 10 && most * 5 <= all, "one file has %d of %d lines: %v", most, all, shapes.files)
 }
 
 // A health route with no checks has none of the code that runs them, documented or not: its handler is made before the collector's branch, so the empty
