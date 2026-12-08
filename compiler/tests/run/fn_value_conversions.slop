@@ -1,0 +1,291 @@
+// A function value that gives something, where a `fn` that gives nothing is wanted, or one that never returns where one that gives a value is:
+// C calls it through a closure that calls it as what it is and lets go of what it gave (`fn_adapter` in codegen.odin), wherever the value came
+// from and wherever it goes. C called it as the other before, which UBSan said, what it gave was never let go of, and an `Option<Decimal>`, given
+// back through memory the caller passes, was written over the closure. What's called the same way isn't wrapped. What a value would need
+// converted is refused: tests/err/fn_value_conversions.slop. A function by name is made a closure by the checker: tests/run/defaults_as_values.slop.
+import std/collections { Map }
+import std/decimal { Decimal }
+import std/tasks { Atom, catchPanic }
+
+type Big = { name: string, items: List<int> }
+type Order = | Paid { n: int } | Open { n: int }
+type Box = { give: fn(int): string, big: fn(int): Big, money: fn(int): Decimal? }
+type Holder = { run: fn(int) }
+type WithDefault = { run: fn(int) = big }
+interface Maker { fn make(self): fn(int) }
+interface Getter { fn get(self): int | string }
+type Thing: Maker, Getter = { label: string }
+
+fn Thing.make(self): fn(int): string {
+  let label = self.label
+  return n => {
+    print("${label} ${n}")
+    "${label} ${n}"
+  }
+}
+fn Thing.get(self): int { return self.label.length }
+
+fn text(x: int): string {
+  print("text ${x}")
+  return "v${x}"
+}
+fn big(x: int): Big {
+  print("big ${x}")
+  return Big { name: "big ${x}", items: [x, x + 1] }
+}
+fn money(x: int): Decimal? {
+  print("money ${x}")
+  if x > 1 { return Some(Decimal.parse("1234567890123456789012345678901234567890.5").expect("50 digits")) }
+  return None
+}
+fn count(x: int): int {
+  print("count ${x}")
+  return x
+}
+fn paid(x: int): Order.Paid { return Order.Paid { n: x } }
+fn fails(x: int): never { panic("no ${x}") }
+fn ident<T>(x: T): T {
+  print("ident")
+  return x
+}
+fn size(b: Big): int {
+  print("size ${b.items.length}")
+  return b.items.length
+}
+fn last(a: Decimal, b: Decimal, c: Decimal): Decimal {
+  print("last ${c}")
+  return c
+}
+fn quiet(x: int) {}
+
+fn each(xs: List<int>, f: fn(int)) { for x in xs { f(x) } }
+fn calls(f: fn(int), at: int = 2) { f(at) }
+fn withDefault(f: fn(int) = big) { f(11) }
+fn pickText(on: bool): fn(int): string { if on { return text } return x => "other ${x}" }
+fn pickBig(on: bool): fn(int): Big { if on { return big } return x => Big { name: "other", items: [] } }
+fn pickMoney(): fn(int): Decimal? { return money }
+fn maybeBig(on: bool): (fn(int): Big)? { if on { return Some(big) } return None }
+fn viaGeneric<R>(xs: List<int>, f: fn(int): R) { each(xs, f) }
+fn returned(f: fn(int): Big): fn(int) { return f }
+fn giveBack(on: bool): fn(int) {
+  let b = big
+  if on { return b }
+  let g = maybeBig(true) else { return quiet }
+  return g
+}
+fn made<M: Maker>(m: M) { m.make()(9) }
+fn got<G: Getter>(g: G): string { return "${g.get()}" }
+
+// Each place a function value comes from, giving something, where a `fn(int)` that gives nothing is wanted.
+fn sources(seen: Atom<int>) {
+  let t = text
+  let b = big
+  let m = money
+  let box = Box {
+    give: text,
+    big: b,
+    money: x => {
+      seen.update(n => n + 1)
+      if x > 0 { Some(Decimal.parse("98765432109876543210987654321098765432109.25").expect("d")) } else { None }
+    },
+  }
+  let list = [b, big, pickBig(false)]
+  let monies = [money, pickMoney()]
+  calls(t) // expect: text 2
+  calls(b) // expect: big 2
+  calls(m) // expect: money 2
+  calls(box.give) // expect: text 2
+  calls(box.big) // expect: big 2
+  calls(box.money)
+  print("seen ${seen.get()}") // expect: seen 1
+  calls(pickText(true)) // expect: text 2
+  calls(pickBig(true)) // expect: big 2
+  calls(pickMoney()) // expect: money 2
+  calls(list[0]) // expect: big 2
+  calls(list[2])
+  calls(monies[1]) // expect: money 2
+  viaGeneric([1], t) // expect: text 1
+  viaGeneric([3], m) // expect: money 3
+  viaGeneric([4], b) // expect: big 4
+  viaGeneric([5], box.money)
+  viaGeneric([6], (x: int) => { seen.update(n => n + x) })
+  print("seen ${seen.get()}") // expect: seen 8
+  // A generic function, made for `int` and held.
+  let i: fn(int): int = ident
+  calls(i) // expect: ident
+  let c = count
+  calls(c) // expect: count 2
+  // A closure that says what it gives.
+  calls((x: int): Big => Big { name: "lambda", items: [x] })
+  each([1, 2, 3], m)
+  // expect: money 1
+  // expect: money 2
+  // expect: money 3
+}
+
+// Each place it can go: a `let`, a field, a list, a branch, a `Some`, a `var`, a `return`, a generic's `T`, a tuple, a map and the rest.
+fn places(on: bool) {
+  let b = big
+  let m = money
+  let asLet: fn(int) = b
+  let held = Holder { run: m }
+  let changed = held with { run: b }
+  let listed: List<fn(int)> = [b, m]
+  let branched: fn(int) = if on { b } else { m }
+  let matched: fn(int) = match on {
+    true => m
+    false => b
+  }
+  let mixed: fn(int) = if on { b } else { (x: int) => {} }
+  let some: (fn(int))? = Some(b)
+  let lifted: (fn(int))? = m
+  var assigned: fn(int) = (x: int) => {}
+  assigned = b
+  let kept: MutList<fn(int)> = MutList.empty()
+  kept.push(m)
+  let named: Map<string, fn(int)> = Map.empty()
+  let named2 = named.put("money", m)
+  let pair: (fn(int), int) = (b, 1)
+  let ok: Result<fn(int), string> = Ok(m)
+  calls(asLet)
+  calls(held.run)
+  calls(changed.run)
+  calls(branched)
+  calls(matched)
+  calls(mixed)
+  calls(assigned)
+  for f in listed { calls(f) }
+  for f in kept { calls(f) }
+  calls(returned(b))
+  calls(pair[0])
+  if let Some(f) = some { calls(f) }
+  if let Some(f) = lifted { calls(f) }
+  if let Some(f) = named2.get("money") { calls(f) }
+  if let Ok(f) = ok { calls(f) }
+}
+
+fn morePlaces() {
+  let b = big
+  let fallback: fn(int) = maybeBig(true) ?? b
+  calls(fallback) // expect: big 2
+  calls(at: 3, f: b) // expect: big 3
+  withDefault() // expect: big 11
+  calls(WithDefault {}.run) // expect: big 2
+  let block: fn(int) = {
+    let inner = b
+    inner
+  }
+  calls(block) // expect: big 2
+  let mk = (): fn(int) => b
+  calls(mk()) // expect: big 2
+  let mk2 = (): fn(int) => { return b }
+  calls(mk2()) // expect: big 2
+  calls(giveBack(true)) // expect: big 2
+  calls(giveBack(false)) // expect: big 2
+  let atom: Atom<fn(int)> = Atom.new(quiet)
+  atom.set(b)
+  calls(atom.get()) // expect: big 2
+  let ch: Channel<fn(int)> = Channel.bounded(2)
+  ch.send(b)
+  calls(ch.recv() ?? quiet) // expect: big 2
+  let none: List<fn(int)> = []
+  calls(none.add(b)[0]) // expect: big 2
+}
+
+// What's called the same way isn't wrapped, and what never returns gives the zero a call that's unwinding gives.
+fn alike() {
+  let p = paid
+  let asUnion: fn(int): Order = p
+  let shown = match asUnion(4) {
+    Order.Paid { n } => "paid ${n}"
+    Order.Open { n } => "open ${n}"
+  }
+  print(shown) // expect: paid 4
+  let t = text
+  let changing: mutable fn(int): string = t
+  print(changing(5)) // expect: text 5
+  // expect: v5
+  let n = fails
+  let asInt: fn(int): int = n
+  let asNothing: fn(int) = n
+  print("${catchPanic(() => { let _ = asInt(6) }).isErr()}") // expect: true
+  print("${catchPanic(() => each([7], asNothing)).isErr()}") // expect: true
+}
+
+// A function that's lent what it's given is called through its owning entry, and a `Decimal` past the registers goes by pointer, as it came.
+fn lentAndPointers() {
+  let s = size
+  let sized: fn(Big) = s
+  sized(Big { name: "lent ${1}", items: [1, 2, 3] }) // expect: size 3
+  let l = last
+  let dropped: fn(Decimal, Decimal, Decimal) = l
+  let wide = Decimal.parse("1234567890123456789012345678901234567890.1234567890").expect("50 digits")
+  dropped(1.5, 2.5, wide) // expect: last 1234567890123456789012345678901234567890.1234567890
+}
+
+// Through an interface: its table, and a `T`'s bound, which calls the type's own method and gives what the interface's gives.
+fn throughInterfaces() {
+  let maker: Maker = Thing { label: "held" }
+  maker.make()(8) // expect: held 8
+  made(Thing { label: "bound" }) // expect: bound 9
+  print(got(Thing { label: "four" })) // expect: 4
+  let getter: Getter = Thing { label: "three" }
+  print(got(getter)) // expect: 5
+}
+
+// Held by a closure that goes to other cores.
+fn shared() {
+  let quietBig = (x: int): Big => Big { name: "quiet", items: [x] }
+  let g: fn(int) = quietBig
+  let out = [1, 2, 3].parallelMap(n => {
+    g(n)
+    n * 2
+  })
+  print("${out}") // expect: [2, 4, 6]
+}
+
+let TOP = big
+let STARTED: fn(int) = TOP
+
+fn main() {
+  sources(Atom.new(0))
+  morePlaces()
+  alike()
+  lentAndPointers()
+  throughInterfaces()
+  shared()
+  places(true)
+  // expect: big 2
+  // expect: money 2
+  // expect: big 2
+  // expect: big 2
+  // expect: money 2
+  // expect: big 2
+  // expect: big 2
+  // expect: big 2
+  // expect: money 2
+  // expect: money 2
+  // expect: big 2
+  // expect: big 2
+  // expect: big 2
+  // expect: money 2
+  // expect: money 2
+  // expect: money 2
+  places(false)
+  // expect: big 2
+  // expect: money 2
+  // expect: big 2
+  // expect: money 2
+  // expect: big 2
+  // expect: big 2
+  // expect: big 2
+  // expect: money 2
+  // expect: money 2
+  // expect: big 2
+  // expect: big 2
+  // expect: big 2
+  // expect: money 2
+  // expect: money 2
+  // expect: money 2
+  STARTED(1) // expect: big 1
+}

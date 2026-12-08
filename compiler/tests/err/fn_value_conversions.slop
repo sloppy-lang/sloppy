@@ -1,0 +1,20 @@
+// A function value whose result would have to be converted to go where another `fn` is wanted is refused, as nothing it's called through would
+// convert it: made an option, or widened to a union or a wider error. A closure that calls it converts it, and a function by name is made one.
+// One that gives something where nothing is wanted, or that never returns, goes through a closure that calls it as what it is, and so does one
+// a variant gives where its union is wanted, which is called the same way: tests/run/fn_value_conversions.slop.
+fn count(x: int): int { return x }
+fn checked(x: int): Result<int, string> { return Ok(x) }
+fn pad(s: string, width: int = 2): string { return s.padStart(width, " ") }
+
+fn main() {
+  let c = count
+  let lifted: fn(int): int? = c // error: It returns `int`, and that has to be converted to `int?`. A closure does that: `(a1) => c(a1)`.
+  let widened: fn(int): int | string = c // error: It returns `int`, and that has to be converted to `int | string`. A closure does that: `(a1) => c(a1)`.
+  let o = checked
+  let wider: fn(int): Result<int, string | bool> = o // error: A closure does that: `(a1) => o(a1)`.
+  // A value's type has no defaults, so nothing can fill one in.
+  let p = pad
+  let fewer: fn(string): string = p // error: expected `fn(string): string`, but this is `fn(string, int): string`
+  let byName: fn(int): int? = count // by name, it's made into a closure that converts it
+  let written: fn(int): int? = a => c(a) // and this is how
+}

@@ -1315,7 +1315,7 @@ debug_without_limits_has_nothing_of_cuts :: proc(t: ^testing.T) {
 @(test)
 programs_run_on_the_free_lists :: proc(t: ^testing.T) {
 	runs := make([dynamic]Program_Run)
-	for name in ([]string{"lending", "ownership", "collections", "collections_mut", "deep", "unions", "tasks_panic", "tasks_cancel", "tasks_cancel_handle", "tasks_pipeline", "tasks_within", "tasks_timers", "tasks_fs", "parallel_task", "parallel_map", "pool_cancelled", "update_in_place", "atom", "cycles", "drops", "sqlite_drops", "sqlite_pool", "fs_tree", "mut_bytes", "decimal_function_values", "interface_generic_methods", "interface_generic_collector", "interface_generic_unconverted", "match_type_in_methods", "http_collector", "http_collector_unused"}) {
+	for name in ([]string{"lending", "ownership", "collections", "collections_mut", "deep", "unions", "tasks_panic", "tasks_cancel", "tasks_cancel_handle", "tasks_pipeline", "tasks_within", "tasks_timers", "tasks_fs", "parallel_task", "parallel_map", "pool_cancelled", "update_in_place", "atom", "cycles", "drops", "sqlite_drops", "sqlite_pool", "fs_tree", "mut_bytes", "decimal_function_values", "fn_value_conversions", "interface_generic_methods", "interface_generic_collector", "interface_generic_unconverted", "match_type_in_methods", "http_collector", "http_collector_unused"}) {
 		append(&runs, program_run(fmt.tprintf("%s/run/%s.slop", TESTS_DIR, name), sanitize = false))
 		append(&runs, program_run(fmt.tprintf("%s/run/%s.slop", TESTS_DIR, name), sanitize = false, release = true))
 	}
