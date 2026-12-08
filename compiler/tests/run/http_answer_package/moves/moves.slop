@@ -3,10 +3,10 @@ import std/http
 
 // A redirect a browser follows with a `GET`, as after a form. It's sent as where it goes.
 pub type Moved: Marshal<string>, http.Answer = { to: string, note: string? }
-fn Moved.marshal(self): string { return self.to }
-fn Moved.unmarshal(raw) { return Ok(Moved { to: raw, note: None }) }
-fn Moved.status(self): http.Status { return .SeeOther }
-fn Moved.headers(self): List<(string, string)> {
+pub fn Moved.marshal(self): string { return self.to }
+pub fn Moved.unmarshal(raw): Result<Moved> { return Ok(Moved { to: raw, note: None }) }
+pub fn Moved.status(self): http.Status { return .SeeOther }
+pub fn Moved.headers(self): List<(string, string)> {
   let lines = [("Location", self.to)]
   return if let note = self.note { lines.add(("X-Note", note)) } else { lines }
 }
@@ -17,49 +17,49 @@ pub fn Moved.noting(self, note: string): Moved { return self with { note: Some(n
 
 // Part of something, with how much there is in all: a record sent as it is, with a status and a header of its own.
 pub type Partial<T>: Marshal, http.Answer = { items: List<T>, total: int }
-fn Partial.status(self): http.Status { return if self.items.length < self.total { .PartialContent } else { .Ok } }
-fn Partial.headers(self): List<(string, string)> { return [("X-Total", "${self.total}")] }
+pub fn Partial.status(self): http.Status { return if self.items.length < self.total { .PartialContent } else { .Ok } }
+pub fn Partial.headers(self): List<(string, string)> { return [("X-Total", "${self.total}")] }
 
 // An answer with headers of any names, as one that sets two cookies has, or one that tries to say what it's sent as.
 pub type Said: Marshal<string>, http.Answer = { text: string, lines: List<(string, string)> }
-fn Said.marshal(self): string { return self.text }
-fn Said.unmarshal(raw) { return Ok(Said { text: raw, lines: [] }) }
-fn Said.status(self): http.Status { return .Ok }
-fn Said.headers(self): List<(string, string)> { return self.lines }
+pub fn Said.marshal(self): string { return self.text }
+pub fn Said.unmarshal(raw): Result<Said> { return Ok(Said { text: raw, lines: [] }) }
+pub fn Said.status(self): http.Status { return .Ok }
+pub fn Said.headers(self): List<(string, string)> { return self.lines }
 
 // Something a client may have already: sent whole, or as a 304 that says only which one it still is.
 pub type Kept<T>: Marshal<T>, http.Answer = { value: T, tag: string, has: string? }
-fn Kept.marshal(self): T { return self.value }
-fn Kept.unmarshal(raw) { return Ok(Kept { value: raw, tag: "", has: None }) }
-fn Kept.status(self): http.Status { return if self.has == Some(self.tag) { .NotModified } else { .Ok } }
-fn Kept.headers(self): List<(string, string)> { return [("ETag", self.tag)] }
+pub fn Kept.marshal(self): T { return self.value }
+pub fn Kept.unmarshal(raw): Result<Kept<T>> { return Ok(Kept { value: raw, tag: "", has: None }) }
+pub fn Kept.status(self): http.Status { return if self.has == Some(self.tag) { .NotModified } else { .Ok } }
+pub fn Kept.headers(self): List<(string, string)> { return [("ETag", self.tag)] }
 
 // Taken, with nothing to send back but where it went.
 pub type Taken: Marshal<string>, http.Answer = { at: string }
-fn Taken.marshal(self): string { return self.at }
-fn Taken.unmarshal(raw) { return Ok(Taken { at: raw }) }
-fn Taken.status(self): http.Status { return .NoContent }
-fn Taken.headers(self): List<(string, string)> { return [("Content-Location", self.at)] }
+pub fn Taken.marshal(self): string { return self.at }
+pub fn Taken.unmarshal(raw): Result<Taken> { return Ok(Taken { at: raw }) }
+pub fn Taken.status(self): http.Status { return .NoContent }
+pub fn Taken.headers(self): List<(string, string)> { return [("Content-Location", self.at)] }
 
 // What a client has is still what there is, whatever it asked with: a 304 every time.
 pub type Same: Marshal<string>, http.Answer = { tag: string }
-fn Same.marshal(self): string { return self.tag }
-fn Same.unmarshal(raw) { return Ok(Same { tag: raw }) }
-fn Same.status(self): http.Status { return .NotModified }
-fn Same.headers(self): List<(string, string)> { return [("ETag", self.tag)] }
+pub fn Same.marshal(self): string { return self.tag }
+pub fn Same.unmarshal(raw): Result<Same> { return Ok(Same { tag: raw }) }
+pub fn Same.status(self): http.Status { return .NotModified }
+pub fn Same.headers(self): List<(string, string)> { return [("ETag", self.tag)] }
 
 // A form to clear, which is all a 205 says.
 pub type Cleared: Marshal<string>, http.Answer = { form: string }
-fn Cleared.marshal(self): string { return self.form }
-fn Cleared.unmarshal(raw) { return Ok(Cleared { form: raw }) }
-fn Cleared.status(self): http.Status { return .ResetContent }
-fn Cleared.headers(self): List<(string, string)> { return [("X-Form", self.form)] }
+pub fn Cleared.marshal(self): string { return self.form }
+pub fn Cleared.unmarshal(raw): Result<Cleared> { return Ok(Cleared { form: raw }) }
+pub fn Cleared.status(self): http.Status { return .ResetContent }
+pub fn Cleared.headers(self): List<(string, string)> { return [("X-Form", self.form)] }
 fn Cleared.doc(self): string { return "Clear the form" }
 
 // It has a `kind` that names another type of content. `http` sends an answer as the route does, so that's a method like any other, which nothing asks.
 pub type Sheet: Marshal<string>, http.Answer = { rows: string }
-fn Sheet.marshal(self): string { return self.rows }
-fn Sheet.unmarshal(raw) { return Ok(Sheet { rows: raw }) }
-fn Sheet.status(self): http.Status { return .Ok }
-fn Sheet.headers(self): List<(string, string)> { return [] }
+pub fn Sheet.marshal(self): string { return self.rows }
+pub fn Sheet.unmarshal(raw): Result<Sheet> { return Ok(Sheet { rows: raw }) }
+pub fn Sheet.status(self): http.Status { return .Ok }
+pub fn Sheet.headers(self): List<(string, string)> { return [] }
 pub fn Sheet.kind(self): string { return "text/csv" }

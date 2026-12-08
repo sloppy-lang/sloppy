@@ -29,7 +29,7 @@ pub opaque type Atlas: Collector = { name: string, entries: List<Entry>, frames:
 
 pub fn start(name: string): Atlas { return Atlas { name, entries: [], frames: [Frame { group: None, guards: [], refusals: [] }], versions: [] } }
 
-fn Atlas.route<Body: Marshal, Path: Marshal, Query: Marshal, R: Marshal, E>(self, route: RouteInfo, kind: RouteKind): Collector {
+pub fn Atlas.route<Body: Marshal, Path: Marshal, Query: Marshal, R: Marshal, E>(self, route: RouteInfo, kind: RouteKind): Collector {
   let groups = self.frames.filterMap(f => f.group)
   let entry = Entry {
     route,
@@ -45,14 +45,14 @@ fn Atlas.route<Body: Marshal, Path: Marshal, Query: Marshal, R: Marshal, E>(self
   return self with { entries: self.entries.add(entry) }
 }
 
-fn Atlas.guard<S, E>(self, scheme: http.Scheme?): Collector {
+pub fn Atlas.guard<S, E>(self, scheme: http.Scheme?): Collector {
   let name = scheme?.name ?? "guard"
   let top = self.frames.last() else { return self }
   let refusal: fn(Types): Shape = t => shape.of<E>(t)
   return self with { frames: self.frames.take(self.frames.length - 1).add(top with { guards: top.guards.add(name), refusals: top.refusals.add(refusal) }) }
 }
 
-fn Atlas.note<T>(self, note: T): Collector {
+pub fn Atlas.note<T>(self, note: T): Collector {
   return match type T {
     http.Entered => self with { frames: self.frames.add(Frame { group: note.group, guards: [], refusals: [] }) }
     http.Left => self with { frames: self.frames.take(self.frames.length - 1) }
@@ -64,7 +64,7 @@ fn Atlas.note<T>(self, note: T): Collector {
   }
 }
 
-fn Atlas.find<C>(self): C? {
+pub fn Atlas.find<C>(self): C? {
   return match type C {
     Atlas => Some(self)
     _ => None

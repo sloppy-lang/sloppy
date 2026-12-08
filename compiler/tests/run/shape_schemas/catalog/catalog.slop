@@ -4,5 +4,5 @@ pub opaque type Shelf: Marshal<string> =
   | Bottom
 
 pub fn top(): Shelf { return .Top }
-fn Shelf.marshal(self): string { return match self { .Top => "top", .Bottom => "bottom" } }
-fn Shelf.unmarshal(raw: string): Result<Shelf> { return if raw == "top" { Ok(.Top) } else { Ok(.Bottom) } }
+pub fn Shelf.marshal(self): string { return match self { .Top => "top", .Bottom => "bottom" } }
+pub fn Shelf.unmarshal(raw: string): Result<Shelf> { return if raw == "top" { Ok(.Top) } else { Ok(.Bottom) } }

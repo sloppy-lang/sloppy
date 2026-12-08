@@ -7,6 +7,6 @@ pub interface Public {
 }
 
 pub type Tile: Private, Public = { n: int }
-fn Tile.n(self) { return self.n }
+pub fn Tile.n(self) { return self.n }
 
 pub fn hiddenOf(t: Tile): string { return t.hidden() }
