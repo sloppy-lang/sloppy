@@ -830,8 +830,8 @@ fn endingFor<E>(why: E, method: string): Failed {
   }
 }
 
-// What standard error gets of an error, as `http` says it of a route's: its type's name, as `nameOfValue` says it, then its own text, or
-// else its fields as `debug` shows them, a `Redacted` one as `***`, cut short. A value held as an interface, at any depth, is the type it holds.
+// What standard error gets of an error, as `http` says it of a route's: its type's name, as `nameOfValue` says it, then its own `debug`, its
+// own text, or else its fields, a `Redacted` one as `***`, cut short. What's held as an interface, in it or as it, is shown as `debug` shows that.
 fn whatFailed<E>(why: E): string {
   return match type E {
     never => "never"
@@ -843,8 +843,8 @@ fn whatFailed<E>(why: E): string {
       }
       said
     }
-    // Only the name of the type it holds, for now, as inside an error: a `Shown`'s `toString` needn't hide what that type's `debug` does.
-    interface => shapes.nameOfValue(why)
+    // As what it holds would be, and a held variant's union before it, as `Odd.Up { n: 1 }`: never by the interface's `toString`.
+    interface => if let at = shapes.nameOfValue(why).split("<")[0].lastIndexOf(".") { "${shapes.nameOfValue(why).slice(0, to: at + 1)}${sl_http_named(shapes.nameOfValue(why).slice(at + 1), cutShort(why))}" } else { sl_http_named(shapes.nameOfValue(why), cutShort(why)) }
     record => sl_http_named(shapes.nameOf<E>(), cutShort(why))
     _ => "${shapes.nameOf<E>()}: ${cutShort(why)}"
   }

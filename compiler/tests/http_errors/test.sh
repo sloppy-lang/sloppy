@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
 # What `http` says on standard error for a handler's error that isn't an `HttpError`: tests/http_errors/errors.slop under ASan and UBSan
 # with leak checking, and then with --release, whose free lists ASan bypasses. Each line is a member of a union, one inside another, or an
-# error that isn't a union, or one held as an interface, named by its type, then with its own text or its fields, cut short where they're
-# long, and never what's `Redacted`. One held as an interface is named by the type it holds, with no fields, nor its `toString` when the
-# interface has one: `Plain` was `Plain: worded`, and will say its type's `debug` once a value held as an interface can, which `url.Url`'s
-# password, hidden when it's the error itself, is here for. What the client is sent is the same for each.
+# error that isn't a union, or one held as an interface, named by its type, then with its own `debug`, its own text or its fields, cut
+# short where they're long, and never what's `Redacted`. One held as an interface is said as the type it holds would be, in the error or
+# as it, so a `url.Url` held as `Shown` hides its password as it does when it's the error itself. What the client is sent is the same for each.
 set -u
 guard_seconds=300
 . "$(dirname "$0")/../guard.sh"
@@ -32,18 +31,18 @@ $said Told.Missing: told
 $said Said: said alone
 $said $quiet
 $said Kinds.Late
-$said Hidden
-$said Hidden
+$said Hidden { secret: *** }
+$said Hidden { secret: *** }
 $said $quiet
-$said Plain
+$said Plain: worded
 $said Deep { name: \"6\", inner: Some(Deep { name: \"5\", inner: Some(…) }) }
-$said Odd.Up
+$said Odd.Up { n: 1 }
 $said Muted: muted
 $said Hush.Loud: hushed
-$said Carries { inner: Leaky, all: [Leaky, Said] }
+$said Carries { inner: leaky ***, all: [leaky ***, said w] }
 $said Failed { user: \"u-42\", cause: \"db timed out\" }
 $said url.Url: https://bob:***@example.com/x
-$said url.Url
+$said url.Url: https://bob:***@example.com/x
 $said Coded.Numbered(7)
 $said Position { line: 3, column: 7 }
 $said Boxed { inner: 7 }

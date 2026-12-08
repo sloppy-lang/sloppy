@@ -2,9 +2,9 @@
 // with neither, declared unions with and without a `toString`, one held as an interface and one too deep to say all of. Each call ends
 // Unknown, saying nothing to the caller, and what the error was is said on the server's standard error, which test.sh reads: the member
 // that's there by its type's name, a declared union's by its variant and one held as an interface by the type it holds, then its own
-// text or its fields, cut short, and `Redacted` as `***`. A type's own `debug` is after its name, and a value held as an interface, in an
-// error or as one, is only the name of the type it holds, whatever its `toString` says: a `url.Url`'s would say its password. That's for
-// now, until `debug` of a value held as an interface shows it as its own type would.
+// `debug`, its own text or its fields, cut short, and `Redacted` as `***`. A type's own `debug` is after its name, and a value held as
+// an interface, in an error or as one, is said as the type it holds would be, never by the interface's `toString`: a `url.Url`'s would
+// say its password, and so would a `Link`'s, which it has from the `url.Url` it holds, as it has its `debug`.
 import std/format { Redacted }
 import std/grpc
 import std/http
@@ -31,15 +31,16 @@ fn Hidden.fault(self): int { return 1 }
 type Deep = { name: string, inner: Deep? }
 type Muted = { secret: string }
 fn Muted.debug(self): string { return "muted" }
+// Its `toString` says the secret and its `debug` doesn't, which is what's said of it held as `Shown`.
 type Leaky = { secret: string }
 fn Leaky.toString(self): string { return "leaky ${self.secret}" }
+fn Leaky.debug(self): string { return "leaky ***" }
 type Carries = { inner: Shown }
 interface Linked {
   fn toString(self): string
   fn isLink(self): bool
 }
-type Link(url.Url): Linked
-fn Link.toString(self): string { return "${self.value}" }
+type Link(url.Url): Linked, Shown
 fn Link.isLink(self): bool { return true }
 alias Failure = Inner | Error | Kinds | Told | Faulty | Deep | Muted | Carries | Linked
 

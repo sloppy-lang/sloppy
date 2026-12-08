@@ -1211,9 +1211,9 @@ extern "http.h" checked { fn sl_http_failed(what: string) }
 // An error's name in front of what `debug` wrote of it, unless that starts with the name, as a type without its own `debug` does.
 extern "http.h" checked { fn sl_http_named(name: string, text: string): string }
 
-// What standard error gets of an error: its type's name, as `nameOfValue` says it, so a declared union's is its variant's, as `Told.Missing`,
-// and a value held as an interface, at any depth, is only the type it holds. Then its own text, or else its fields as `debug` shows them, a
-// `Redacted` one as `***`, cut short. Only the server's log has it: what the client is sent says nothing of it.
+// What standard error gets of an error: its type's name, as `nameOfValue` says it, a declared union's by its variant, as `Told.Missing`, and
+// one held as an interface's by what it holds. Then its own `debug`, its own text or else its fields, a `Redacted` one as `***`, cut short,
+// and what's held as an interface, in it or as it, as `debug` shows that. Only the server's log has it: what the client is sent says nothing of it.
 fn whatFailed<E>(why: E): string {
   return match type E {
     never => "never"
@@ -1225,8 +1225,8 @@ fn whatFailed<E>(why: E): string {
       }
       said
     }
-    // Only the name of the type it holds, for now, as inside an error: a `Shown`'s `toString` needn't hide what that type's `debug` does.
-    interface => nameOfValue(why)
+    // As what it holds would be, and a held variant's union before it, as `Odd.Up { n: 1 }`: never by the interface's `toString`.
+    interface => if let at = nameOfValue(why).split("<")[0].lastIndexOf(".") { "${nameOfValue(why).slice(0, to: at + 1)}${sl_http_named(nameOfValue(why).slice(at + 1), cutShort(why))}" } else { sl_http_named(nameOfValue(why), cutShort(why)) }
     record => sl_http_named(nameOf<E>(), cutShort(why))
     _ => "${nameOf<E>()}: ${cutShort(why)}"
   }

@@ -1,12 +1,11 @@
 // Handlers whose errors aren't `HttpError`s, each answered with the same 500 and said on standard error, which test.sh reads. What's said
 // is the error's type's name, then its own `toString`, an `Error`'s message, or else its fields, cut short, with a `Redacted` one as `***`.
 // An error that's a union is named by the member that's there, a union inside it too, and a declared union's by its variant, as
-// `Kinds.Gone`, and a variant that holds a value with it, as `Coded.Numbered(7)`. One held as an interface is named by the type it holds,
-// alone and in a union, and nothing more, even if the interface has a `toString`, as a `url.Url` held as `Shown` would say its password:
-// that's for now, until `debug` of a value held as an interface shows it as its own type would. Inside an error, one is only that name. A
-// type's own `debug` is after its name, which it needn't say, so a `url.Url` hides its password, and a type of one value is what it holds,
-// given its `debug` with its `toString`, as `Wrapped` is.
-// A type from another package is named as `debug` names it, and so is a generic one, without its type's arguments.
+// `Kinds.Gone`, and a variant that holds a value with it, as `Coded.Numbered(7)`. One held as an interface is said as if it were the type
+// it holds, alone and in a union, by its own `debug` and never by the interface's `toString`, which for a `url.Url` held as `Shown` would
+// say its password, and so is one inside an error. A type's own `debug` is after its name, which it needn't say, so a `url.Url` hides its
+// password, and a type of one value is what it holds, given its `debug` with its `toString`, as `Wrapped` is. A type from another package
+// is named as `debug` names it, and so is a generic one, without its type's arguments.
 import std/format { Redacted }
 import std/http
 import std/url
@@ -48,8 +47,10 @@ type Hush =
   | Loud { secret: string }
   | Soft
 fn Hush.debug(self): string { return "hushed" }
+// Its `toString` says the secret and its `debug` doesn't, which is what's said of it held as `Shown`.
 type Leaky = { secret: string }
 fn Leaky.toString(self): string { return "leaky ${self.secret}" }
+fn Leaky.debug(self): string { return "leaky ***" }
 type Carries = { inner: Shown, all: List<Shown> }
 type UserId(string)
 type Failed = { user: UserId, cause: Error }

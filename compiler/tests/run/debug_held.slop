@@ -1,17 +1,94 @@
-// `debug` of a type of one value given its `toString` by the `url.Url` it holds is given its `debug` with it, which hides the password, at the
-// top and inside another value, with limits too. One that writes its own `debug` shows that. `${value}` is the `toString`, which says the
-// password, as it always did.
+// `debug` of a value held as an interface shows it as `debug` of what it holds would: by its own `debug`, which hides what its `toString`
+// says, as a URL's password, or else its own text or its fields, with `Redacted` as `***`. That's so at the top, and inside a record, a list,
+// a map, an optional, a tuple, a variant and a union of types, and held inside what's held, with limits too, each cut where it would be for
+// the type it holds. A string held as `Shown` is quoted inside another value, as a string is. A type of one value given its `toString` by
+// the `url.Url` it holds is given its `debug` with it. `${value}` is the `toString`, which says the password, as it always did.
+import std/collections { Map }
+import std/format { Redacted }
 import std/url
 
+interface Faulty { fn fault(self): int }
+type Hidden: Faulty = { note: string, secret: Redacted<string> }
+fn Hidden.fault(self): int { return 1 }
+type Muted: Faulty = { secret: string }
+fn Muted.fault(self): int { return 2 }
+fn Muted.debug(self): string { return "muted" }
+type Odd: Faulty =
+  | Up { n: int }
+  | Down
+fn Odd.fault(self): int { return 3 }
+type Boxed<T>: Faulty = { inner: T }
+fn Boxed.fault(self): int { return 4 }
+type Runs: Faulty = { run: fn(): int }
+fn Runs.fault(self): int { return 5 }
+type Outer: Faulty = { held: Faulty, shown: Shown }
+fn Outer.fault(self): int { return 6 }
 type BadLink(url.Url): Shown
 type OwnLink(url.Url): Shown
 fn OwnLink.debug(self): string { return "own link" }
+type Held = { at: Shown }
+mutable interface Linked { fn name(self): string }
+mutable type Node: Linked = { label: string, next: MutList<Linked> }
+fn Node.name(self): string { return self.label }
+type Kinds =
+  | Holding(Faulty)
+  | Named { at: Shown }
 
 fn main() {
   let u = url.parse("https://bob:hunter2@example.com/") else { return }
+  let s: Shown = u
+  let f: Faulty = Hidden { note: "n", secret: Redacted.new("hunter2") }
+  let m: Faulty = Muted { secret: "hunter2" }
+  let up: Faulty = Odd.Up { n: 1 }
+  let down: Faulty = Odd.Down
+  let boxed: Faulty = Boxed { inner: [1, 2] }
+  let runs: Faulty = Runs { run: () => 1 }
+  let word: Shown = "word"
+  let letter: Shown = 'c'
+  let number: Shown = 7
+  let outer: Faulty = Outer { held: m, shown: s }
+  print(debug(s)) // expect: https://bob:***@example.com/
+  print(debug(Held { at: u })) // expect: Held { at: https://bob:***@example.com/ }
+  print(debug(f)) // expect: Hidden { note: "n", secret: *** }
+  print(debug(m)) // expect: muted
+  print(debug(up)) // expect: Up { n: 1 }
+  print(debug(down)) // expect: Down
+  print(debug(boxed)) // expect: Boxed { inner: [1, 2] }
+  print(debug(runs)) // expect: Runs { run: <fn> }
+  print(debug(word)) // expect: word
+  print(debug(letter)) // expect: c
+  print(debug(number)) // expect: 7
+  print(debug(outer)) // expect: Outer { held: muted, shown: https://bob:***@example.com/ }
+  print(debug([s, word, letter, number])) // expect: [https://bob:***@example.com/, "word", 'c', 7]
+  print(debug(Map.empty<string, Faulty>().put("k", f).put("m", m))) // expect: {"k": Hidden { note: "n", secret: *** }, "m": muted}
+  print(debug(Some(up))) // expect: Some(Up { n: 1 })
+  let none: Faulty? = None
+  print(debug(none)) // expect: None
+  print(debug((s, up, 1))) // expect: (https://bob:***@example.com/, Up { n: 1 }, 1)
+  print(debug(Kinds.Holding(m))) // expect: Holding(muted)
+  print(debug(Kinds.Named { at: s })) // expect: Named { at: https://bob:***@example.com/ }
+  let either: int | Faulty = f
+  print(debug(either)) // expect: Hidden { note: "n", secret: *** }
   print(debug(BadLink(u))) // expect: https://bob:***@example.com/
   print("${BadLink(u)}") // expect: https://bob:hunter2@example.com/
   print(debug(OwnLink(u))) // expect: own link
+  let wrapped: Shown = BadLink(u)
+  print(debug(wrapped)) // expect: https://bob:***@example.com/
   print(debug([BadLink(u)])) // expect: [https://bob:***@example.com/]
+  print(debug(s, total: 100)) // expect: https://bob:***@example.com/
+  print(debug(Held { at: u }, depth: 3)) // expect: Held { at: https://bob:***@example.com/ }
+  print(debug(outer, depth: 1)) // expect: Outer { held: muted, shown: https://bob:***@example.com/ }
+  print(debug([s, word, letter, number], items: 3)) // expect: [https://bob:***@example.com/, "word", 'c', …]
+  print(debug(word, chars: 2)) // expect: wo…
+  print(debug([word], chars: 2)) // expect: ["wo…"]
   print(debug(BadLink(u), total: 1000)) // expect: https://bob:***@example.com/
+  print(debug(wrapped, total: 1000)) // expect: https://bob:***@example.com/
+  print("${s}") // expect: https://bob:hunter2@example.com/
+  // A cycle through a value held as an interface ends at `<cycle>`, as one through the type does.
+  let node = Node { label: "a", next: MutList.empty<Linked>() }
+  let linked: Linked = node
+  node.next.push(linked)
+  print(debug(linked)) // expect: Node { label: "a", next: [<cycle>] }
+  print(debug(linked, depth: 5)) // expect: Node { label: "a", next: [<cycle>] }
+  let _ = node.next.pop() // or the cycle would be left at the end
 }

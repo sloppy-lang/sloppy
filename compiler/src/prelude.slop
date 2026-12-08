@@ -1418,11 +1418,11 @@ fn fs.writeBytes(path: string, data: Bytes, atomic: bool = false): Result<void, 
 fn stdin.readBytes(): Result<Bytes, Error> // the rest of the input
 
 // As a developer wants to see it: `Some("bob")`, not text to show users. It's `${value}`, except that a type with a `fn T.debug(self): string` of its own
-// shows as that, here and inside anything that holds one, so a value whose `toString` has a secret in it, as a URL's password, can leave it out.
-// A string inside another value is written as its literal is, as `["a\"b\n"]`, and a cycle through something mutable ends at `<cycle>`.
-// With limits, as `debug(error, depth: 3, items: 10, chars: 100, total: 1000)`, it's cut short as it's written: past `depth` values inside
-// one another, `items` of a list, a map or a record, `chars` characters of a string, and `total` bytes in all, each cut said with `…`, so
-// what's past them isn't looked at. One that isn't given is no limit. A value held as an interface is the name of the type it holds.
+// shows as that, here and inside anything that holds one, so a value whose `toString` has a secret in it, as a URL's password, can leave it out, and
+// a value held as an interface, as `Shown`, shows as what it holds would. A string inside another value is written as its literal is, as `["a\"b\n"]`,
+// and a cycle through something mutable ends at `<cycle>`. With limits, as `debug(error, depth: 3, items: 10, chars: 100, total: 1000)`, it's cut
+// short as it's written: past `depth` values inside one another, `items` of a list, a map or a record, `chars` characters of a string, and `total`
+// bytes in all, each cut said with `…`, so what's past them isn't looked at. One that isn't given is no limit.
 fn debug<T>(value: T, depth: int? = None, items: int? = None, chars: int? = None, total: int? = None): string
 
 // Marshalling, shared by every format: a type's generated `$marshal` and `$unmarshal` (see marshal_lower.odin) work on this tree, and
