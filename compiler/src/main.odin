@@ -1516,7 +1516,9 @@ compile_parts :: proc(command, link_args: []string, c_source, stem: string, file
 		}
 	}
 	// What the files compiled now read. If that isn't what the list had, as on a first build, they're kept by the names it gives, which the next build
-	// will look for; the files kept from before are compiled again then. None is kept if a file changed while it was read.
+	// will look for; the files kept from before are compiled again then. None is kept if a file changed while it was read. When only some were
+	// compiled, what the rest read last time is still on the list: without it, two sets of files that read different headers would each change
+	// the list the other's objects are named by, and each build would compile one set again.
 	if len(compiling) > 0 {
 		program_dir := filepath.dir(stem)
 		paths := make([dynamic]string, context.temp_allocator)
@@ -1525,6 +1527,7 @@ compile_parts :: proc(command, link_args: []string, c_source, stem: string, file
 			append(&paths, ..deps_of(depfile, program_dir))
 			os.remove(depfile)
 		}
+		if len(compiling) < len(kept) do append(&paths, ..read)
 		slice.sort(paths[:])
 		now := slice.unique(paths[:])
 		moved := deps_moved(now, started, filepath.dir(filepath.dir(program_dir))) // the cache is above its programs
