@@ -21,18 +21,18 @@ import std/collections { Map }
 import std/shape { nameOf }
 
 extern "sl_regex.h" checked {
-  fn sl_regex_compile(pattern: string): string?
+  fn sl_regex_compile(pattern: string): Bytes?
   fn sl_regex_error(): string
-  fn sl_regex_groups(program: string): int
-  fn sl_regex_name(program: string, group: int): string?
-  fn sl_regex_can_skip(program: string, group: int): bool
-  fn sl_regex_find(program: string, text: string, from: int, groups: bool): bool
+  fn sl_regex_groups(program: Bytes): int
+  fn sl_regex_name(program: Bytes, group: int): string?
+  fn sl_regex_can_skip(program: Bytes, group: int): bool
+  fn sl_regex_find(program: Bytes, text: string, from: int, groups: bool): bool
   fn sl_regex_at(slot: int): int
   fn sl_regex_next(text: string, at: int): int
 }
 
 // A compiled pattern, from `regex.of` or `regex.compile`. It never changes, so compile one once and share it between tasks and handlers.
-pub opaque type Regex = { source: string, program: string, groups: int, names: Map<string, int> } // `program` isn't text, and nothing shows it
+pub opaque type Regex = { source: string, program: Bytes, groups: int, names: Map<string, int> } // `program` is the pattern compiled, which isn't text
 
 // One match. `start` and `end` are byte offsets, and `end` is just past it.
 pub type Match = { text: string, start: int, end: int, groups: List<string?>, names: Map<string, int> }
