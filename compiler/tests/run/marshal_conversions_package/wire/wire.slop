@@ -24,10 +24,18 @@ pub fn read<T>(raw: string): T? {
   }
 }
 
-// What a value says of itself, if it has a `toString` of its own: `${value}` shows it with that, from any package.
+// What a value says of itself, if it has a `toString` of its own that this package could call, as any other `has` arm asks.
 pub fn said<T>(value: T): string {
   return match type T {
     has toString => "${value}"
+    _ => "plain"
+  }
+}
+
+// The same, calling it: an arm takes only a type whose `toString` this call can reach.
+pub fn told<T>(value: T): string {
+  return match type T {
+    has toString => value.toString()
     _ => "plain"
   }
 }

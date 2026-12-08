@@ -6,7 +6,7 @@ pub fn Tag.unmarshal(raw: string): Result<Tag> {
   return Ok(Tag { name: raw.slice(1) })
 }
 
-// Kept to this package, though any can show a `Tag` with it, as `${tag}` does.
+// Kept to this package, though any can show a `Tag` with it, as `${tag}` does. Another package's `has toString` arm doesn't take it.
 fn Tag.toString(self): string { return "tag ${self.name}" }
 
 // Kept to this package, and nothing shows a `Tag` with it.
@@ -23,6 +23,7 @@ pub fn Count.unmarshal(raw: int): Result<Count> { return Ok(Count { n: raw }) }
 pub type Loose = { n: int }
 pub fn Loose.marshal(self): string { return "loose" }
 
-// A public type whose `label` is `pub`, which any template can call.
+// A public type whose `label` and `toString` are `pub`, which any template can call.
 pub type Badge = { n: int }
 pub fn Badge.label(self): string { return "badge ${self.n}" }
+pub fn Badge.toString(self): string { return "badge #${self.n}" }

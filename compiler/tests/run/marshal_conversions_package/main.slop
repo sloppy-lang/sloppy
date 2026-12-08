@@ -1,7 +1,7 @@
 // A package's template reaches what makes a type an interface through the arm or the bound that asks for it: another package's public
 // type's, which is `pub`, and this package's private type's, as a value of the interface would. An arm for `Marshal<string>` takes only
-// a type whose declaration says it's sent as a `string`. A `has` arm takes a type whose method the template's package could call, and a
-// type's own `toString`, which `${value}` shows it with from any package.
+// a type whose declaration says it's sent as a `string`. A `has` arm takes a type whose method the template's package could call, `toString`
+// as much as any other, though `${value}` shows a value with its own from any package.
 import tags
 import wire
 
@@ -27,8 +27,9 @@ fn main() {
   print("${wire.read<Code>("c9")?.n ?? 0}") // expect: 9
   print("${wire.text(5)} ${wire.text(Plain { n: 1 })} ${wire.text(tags.Count { n: 3 })} ${wire.text(tags.Loose { n: 1 })}") // expect: ? ? ? ?
   print("${wire.read<int>("5") ?? 0} ${wire.read<tags.Count>("3")?.n ?? 0}") // expect: 0 0
-  print(wire.said(tags.tag("red"))) // expect: tag red
-  print(wire.said(Code { n: 1 })) // expect: plain
+  print("${tags.tag("red")}") // expect: tag red
+  print("${wire.said(tags.tag("red"))} ${wire.said(Code { n: 1 })} ${wire.said(tags.Badge { n: 2 })}") // expect: plain plain badge #2
+  print("${wire.told(tags.tag("red"))} ${wire.told(tags.Badge { n: 3 })}") // expect: plain badge #3
   print("${wire.labelled(tags.tag("red"))}, ${wire.labelled(Code { n: 1 })}, ${wire.labelled(tags.Badge { n: 2 })}") // expect: unlabelled, unlabelled, badge 2
   print("${wire.nameOf(Dog { called: "rex" })} ${wire.nameOf(Plain { n: 1 })}") // expect: rex -
   print("${wire.compared(Rank { n: 1 }, Rank { n: 2 })} ${wire.least([Rank { n: 1 }, Rank { n: 3 }]).n}") // expect: 1 3

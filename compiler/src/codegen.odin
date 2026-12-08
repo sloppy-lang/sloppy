@@ -2121,7 +2121,7 @@ cmp_fn :: proc(t: ^Type) -> string {
 
 // The method `${value}` calls, if its type has one. Numbers and strings don't: `int.toString` is written with `${self}`. With `name` as `debug`, it's the
 // form a type gives for `debug()` and inside other values instead, such as a URL's with its password as `***`, where its `toString` has to show it.
-// A `has toString` arm asks it too.
+@(private = "file")
 to_string_method :: proc(t: ^Type, name := "toString") -> ^Fn_Info {
 	if t.kind != .Named && t.kind != .Variant do return nil
 	f, ok := t.info.methods[name]

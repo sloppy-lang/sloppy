@@ -45,7 +45,7 @@ An `if` on only what's known in a copy, such as `if i == 0` or `if f.name == "id
 - a type;
 - a generic type's name, such as `List`, for any of its types;
 - a bound, such as `Arithmetic`;
-- `has NAME`, for a type with a method of that name that the function's package could call: one that's `pub`, or its own. A type's own `toString` counts, as `"${value}"` shows it from any package;
+- `has NAME`, for a type with a method of that name that the function's package could call: one that's `pub`, or its own. That's so for `toString` too, though `"${value}"` shows a value with a private one from any package;
 - `record`, `union`, `tuple`, `interface` or `_`. `union` matches a declared union and an `A | B`, `tuple` any tuple, whose items are its `typeArgsOf<T>()`, and `interface` any interface, which is what a value held as one is.
 
 A bound arm is the same test as the bound: `Marshal` matches exactly what `json.encode` takes, and a variant's type matches it when its union does. That includes an interface that asks for `Marshal`, as `http.HttpError` does, which has no fields of its own to read: an `interface` arm before it takes those. `Marshal<string>`, which no bound can ask, matches a type whose declaration says it, as `typeArgsOf` reads it. Inside an interface's arm, as under a bound, what makes the type that interface can be called, a private type's too: `Marshal<string> => value.marshal()`.

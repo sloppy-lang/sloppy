@@ -1230,11 +1230,10 @@ type_arm_takes :: proc(t: ^Type, test: Type_Arm_Test) -> bool {
 		// A value held as one, which is whichever of its types it holds: nothing about that type is known here.
 		return t.kind == .Named && t.info != nil && t.info.kind == .Interface
 	case .Has:
-		// A method the template's package could call, as code there could: another package's private one isn't there for it. A type's own
-		// `toString` is what `${value}` shows it with, from any package, so `has toString` takes it, and `"${value}"` shows it.
+		// A method the template's package could call, as code there could: another package's private one isn't there for it, `toString` as
+		// much as any other.
 		if t.kind != .Named && t.kind != .Variant && t.kind != .Prim || t.info == nil do return false
 		m, has := t.info.methods[test.name]
-		if has && test.name == "toString" && to_string_method(t) != nil do return true
 		return has && may_call(m, t.info)
 	case .Type:
 		switch {
