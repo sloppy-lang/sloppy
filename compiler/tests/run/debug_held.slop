@@ -2,7 +2,9 @@
 // says, as a URL's password, or else its own text or its fields, with `Redacted` as `***`. That's so at the top, and inside a record, a list,
 // a map, an optional, a tuple, a variant and a union of types, and held inside what's held, with limits too, each cut where it would be for
 // the type it holds. A string held as `Shown` is quoted inside another value, as a string is. A type of one value given its `toString` by
-// the `url.Url` it holds is given its `debug` with it. `${value}` is the `toString`, which says the password, as it always did.
+// what it holds is given its `debug` with it, when that has one or is a value of an interface, as if both were written to call what it holds:
+// a `url.Url`, and a `Shown` holding a type whose `debug` hides what its `toString` says. One with its own `toString` and no `debug` says
+// what that does, held or not. `${value}` is the `toString`, which says the password, as it always did.
 import std/collections { Map }
 import std/format { Redacted }
 import std/url
@@ -27,6 +29,16 @@ type BadLink(url.Url): Shown
 type OwnLink(url.Url): Shown
 fn OwnLink.debug(self): string { return "own link" }
 type Held = { at: Shown }
+type HandLink(url.Url): Shown
+fn HandLink.toString(self): string { return "${self.value}" }
+type Minded: Faulty = { secret: string }
+fn Minded.fault(self): int { return 3 }
+fn Minded.toString(self): string { return "minded ${self.secret}" }
+fn Minded.debug(self): string { return "minded ***" }
+type Wraps(Shown): Shown
+type HandWraps(Shown): Shown
+fn HandWraps.toString(self): string { return self.value.toString() }
+fn HandWraps.debug(self): string { return debug(self.value) }
 mutable interface Linked { fn name(self): string }
 mutable type Node: Linked = { label: string, next: MutList<Linked> }
 fn Node.name(self): string { return self.label }
@@ -84,6 +96,16 @@ fn main() {
   print(debug(BadLink(u), total: 1000)) // expect: https://bob:***@example.com/
   print(debug(wrapped, total: 1000)) // expect: https://bob:***@example.com/
   print("${s}") // expect: https://bob:hunter2@example.com/
+  // Its own `toString`, and no `debug`, says the password, written as the type or held as `Shown`.
+  let hand: Shown = HandLink(u)
+  print("${debug(HandLink(u))} | ${debug(hand)} | ${debug([hand], total: 100)}") // expect: https://bob:hunter2@example.com/ | https://bob:hunter2@example.com/ | [https://bob:hunter2@example.com/]
+  // A type of one value holding a `Shown` shows what that holds as `debug` would, as one written to does, with limits and without.
+  let minded: Shown = Minded { secret: "hunter2" }
+  let wraps: Shown = Wraps(minded)
+  print("${debug(Wraps(minded))} | ${debug(wraps)} | ${debug([wraps])} | ${debug(Held { at: wraps })} | ${wraps}") // expect: minded *** | minded *** | [minded ***] | Held { at: minded *** } | minded hunter2
+  print("${debug(Wraps(minded), total: 100)} | ${debug([wraps], depth: 1)} | ${debug(Held { at: wraps }, items: 1)}") // expect: minded *** | [minded ***] | Held { at: minded *** }
+  print("${debug(HandWraps(minded))} | ${debug([HandWraps(minded)], total: 100)} | ${HandWraps(minded)}") // expect: minded *** | [minded ***] | minded hunter2
+  print("${debug(Wraps(u))} | ${debug(Wraps("text"))} | ${debug([Wraps("text")])}") // expect: https://bob:***@example.com/ | text | [text]
   // A cycle through a value held as an interface ends at `<cycle>`, as one through the type does.
   let node = Node { label: "a", next: MutList.empty<Linked>() }
   let linked: Linked = node

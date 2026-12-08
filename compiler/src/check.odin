@@ -4232,16 +4232,19 @@ delegate_methods :: proc(info: ^Named_Info) {
 			}
 		}
 	}
+	// And a `debug` with a `toString` from what it holds, when that shows other than by its `toString` for `debug`: by a `debug` of its own,
+	// or as a value of an interface, which shows what it holds. As if written, so `type Link(url.Url): Shown` hides a password as a `url.Url`
+	// does. A `toString` written for it is what it shows, as it was written to be.
+	if "toString" in made && "debug" not_in info.methods && base.kind == .Named && ("debug" in base.info.methods || base.info.kind == .Interface && !is_bound_only(base.info)) {
+		made["debug"] = true
+		fmt.sbprintf(&text, "fn %s.debug(self) {{\nreturn debug(self.%s)\n}}\n", d.name, held)
+	}
 	if len(made) == 0 do return
 	ast := info.pkg.ast
 	before := len(ast.fns)
 	parse_generated(info.pkg.file, strings.to_string(text), d.pos, d.end, ast)
 	for decl in ast.fns[before:] {
-		if decl.owner == d.name && decl.name not_in info.methods {
-			f := declare_fn(decl, info, info.params)
-			f.delegated = true
-			info.methods[decl.name] = f
-		}
+		if decl.owner == d.name && decl.name not_in info.methods do info.methods[decl.name] = declare_fn(decl, info, info.params)
 	}
 }
 

@@ -2,7 +2,7 @@
 // variant's fields, past `chars` characters of a string and past `total` bytes in all, each cut said with `…`. A type's own text is cut
 // only by `total`, and a `Redacted` value is `***`. A bracket, a quote or a comma inside a string is part of it, and a cut is never inside
 // a character's bytes. Without limits it's `debug` as it always was. A value held as an interface, anywhere in what's shown, is shown as
-// what it holds would be, with the same limits: by its own `debug`, never the interface's `toString`, or else its own text or its fields.
+// what it holds would be, with the same limits: by its own `debug`, or else its own text or its fields, as `Leaky`'s says its secret.
 import std/collections { Map }
 import std/format { Redacted }
 
@@ -21,7 +21,11 @@ type Marks = { text: string, c: Char, tags: Map<string, int> }
 type Node = { name: string, next: MutList<Node> }
 type Leaky = { secret: string }
 fn Leaky.toString(self): string { return "leaky ${self.secret}" }
-fn Leaky.debug(self): string { return "leaky ***" }
+// Its `toString` says the secret and its `debug` doesn't, and a type of one value holding one as `Shown` is given both.
+type Minded = { secret: string }
+fn Minded.toString(self): string { return "minded ${self.secret}" }
+fn Minded.debug(self): string { return "minded ***" }
+type Wraps(Shown): Shown
 type Quiet = { n: int }
 fn Quiet.debug(self): string { return "quiet" }
 type Holds = { shown: Shown, faulty: Faulty, all: List<Shown>, by: Map<string, Shown>, maybe: Faulty? }
@@ -64,14 +68,21 @@ fn main() {
   print(debug(held, depth: 0)) // expect: Hidden { … }
   let leaky: Shown = Leaky { secret: "hunter2" }
   let holds = Holds { shown: leaky, faulty: held, all: [leaky, Said { why: "w" }], by: Map.empty<string, Shown>().put("k", leaky), maybe: Some(held) }
-  print(debug(holds, total: 1000)) // expect: Holds { shown: leaky ***, faulty: Hidden { note: "n" }, all: [leaky ***, said w], by: {"k": leaky ***}, maybe: Some(Hidden { note: "n" }) }
-  print(debug(holds, depth: 1, items: 4)) // expect: Holds { shown: leaky ***, faulty: Hidden { … }, all: […], by: {…}, … }
-  print(debug(holds, total: 60)) // expect: Holds { shown: leaky ***, faulty: Hidden { note: "n" }, all:…
+  print(debug(holds, total: 1000)) // expect: Holds { shown: leaky hunter2, faulty: Hidden { note: "n" }, all: [leaky hunter2, said w], by: {"k": leaky hunter2}, maybe: Some(Hidden { note: "n" }) }
+  print(debug(holds, depth: 1, items: 4)) // expect: Holds { shown: leaky hunter2, faulty: Hidden { … }, all: […], by: {…}, … }
+  print(debug(holds, total: 60)) // expect: Holds { shown: leaky hunter2, faulty: Hidden { note: "n" }, …
   // Each cut where it would be if the values were of the types they hold.
   let direct = Direct { shown: Leaky { secret: "hunter2" }, faulty: Hidden { note: "n" }, all: [Leaky { secret: "hunter2" }], by: Map.empty<string, Leaky>().put("k", Leaky { secret: "hunter2" }), maybe: Some(Hidden { note: "n" }) }
-  print(debug(direct, depth: 1, items: 4)) // expect: Direct { shown: leaky ***, faulty: Hidden { … }, all: […], by: {…}, … }
-  print(debug(direct, depth: 2)) // expect: Direct { shown: leaky ***, faulty: Hidden { note: "n" }, all: [leaky ***], by: {"k": leaky ***}, maybe: Some(Hidden { … }) }
-  print(debug(holds, depth: 2)) // expect: Holds { shown: leaky ***, faulty: Hidden { note: "n" }, all: [leaky ***, said w], by: {"k": leaky ***}, maybe: Some(Hidden { … }) }
+  print(debug(direct, depth: 1, items: 4)) // expect: Direct { shown: leaky hunter2, faulty: Hidden { … }, all: […], by: {…}, … }
+  print(debug(direct, depth: 2)) // expect: Direct { shown: leaky hunter2, faulty: Hidden { note: "n" }, all: [leaky hunter2], by: {"k": leaky hunter2}, maybe: Some(Hidden { … }) }
+  print(debug(holds, depth: 2)) // expect: Holds { shown: leaky hunter2, faulty: Hidden { note: "n" }, all: [leaky hunter2, said w], by: {"k": leaky hunter2}, maybe: Some(Hidden { … }) }
+  // One whose `debug` hides what its `toString` says, held as `Shown`, and in a type of one value that holds a `Shown`.
+  let minded: Shown = Minded { secret: "hunter2" }
+  print(debug([minded], depth: 1, total: 100)) // expect: [minded ***]
+  print(debug(Wraps(minded), total: 100)) // expect: minded ***
+  print(debug([Wraps(Minded { secret: "hunter2" })], items: 1)) // expect: [minded ***]
+  let wraps: Shown = Wraps(minded)
+  print(debug(Holds { shown: wraps, faulty: held, all: [wraps], by: Map.empty<string, Shown>(), maybe: None }, depth: 2)) // expect: Holds { shown: minded ***, faulty: Hidden { note: "n" }, all: [minded ***], by: {}, maybe: None }
   // What's in a list, a variant and a map is shown as it is by itself: a `Redacted` one as `***`, and one with its own `toString` or `debug` by that.
   print(debug([Redacted.new("hunter2")], items: 5)) // expect: [***]
   print(debug([Said { why: "a" }, Said { why: "b" }], items: 5)) // expect: [said a, said b]
