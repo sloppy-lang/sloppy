@@ -42,7 +42,7 @@ type Everything = {
 }
 
 // Retrying can't find an `@` often enough, so it says how one is made, and that's used wherever an `Email` is.
-test fn Email.any(c: Choices): Email {
+test pub fn Email.any(c: Choices): Email {
   return Email("${c.choice(["ada", "bo", "cy"]) ?? "x"}${c.number(0..100)}@example.com").expect("it has an @")
 }
 

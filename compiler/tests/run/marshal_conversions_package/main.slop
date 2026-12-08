@@ -1,0 +1,19 @@
+// A package's template reaches a type's `Marshal<string>` conversions, `marshal` and `unmarshal`, through the arm that asks for it: another
+// package's public type, whose conversions are `pub`, and this package's private one, whose conversions are reached through `Marshal<string>`.
+// A type's own `toString` is what `${value}` shows it with from any package, so a template calls it too.
+import tags
+import wire
+
+type Code: Marshal<string> = { n: int }
+fn Code.marshal(self): string { return "c${self.n}" }
+fn Code.unmarshal(raw: string): Result<Code> { return if let n = raw.slice(1).toInt() { Ok(Code { n }) } else { Err(Error("not a code")) } }
+
+fn main() {
+  print(wire.text(tags.tag("red"))) // expect: #red
+  print(wire.read<tags.Tag>("#blue")?.name ?? "none") // expect: blue
+  print(wire.read<tags.Tag>("blue")?.name ?? "none") // expect: none
+  print(wire.text(Code { n: 7 })) // expect: c7
+  print("${wire.read<Code>("c9")?.n ?? 0}") // expect: 9
+  print(wire.said(tags.tag("red"))) // expect: tag red
+  print(wire.said(Code { n: 1 })) // expect: plain
+}

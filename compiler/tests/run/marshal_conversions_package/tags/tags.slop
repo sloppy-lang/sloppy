@@ -1,0 +1,12 @@
+// A public type sent as text, whose conversions are `pub`, as what makes a public type a `Marshal<string>` is.
+pub type Tag: Marshal<string> = { name: string }
+pub fn Tag.marshal(self): string { return "#${self.name}" }
+pub fn Tag.unmarshal(raw: string): Result<Tag> {
+  if !raw.startsWith("#") { return Err(Error("a tag starts with #")) }
+  return Ok(Tag { name: raw.slice(1) })
+}
+
+// Kept to this package, though any can show a `Tag` with it, as `${tag}` does.
+fn Tag.toString(self): string { return "tag ${self.name}" }
+
+pub fn tag(name: string): Tag { return Tag { name } }

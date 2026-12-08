@@ -3531,6 +3531,7 @@ method_to_write :: proc(info: ^Named_Info, iface: ^Type, name: string) -> string
 check_conformance :: proc(info: ^Named_Info) {
 	if info.is_prelude do return
 	check_fulfilling_is_pub(info, info.conforms)
+	check_own_any_is_pub(info)
 	for target in info.conforms {
 		if prune(target).kind == .Named && prune(target).info == marshal_info {
 			check_marshal_conformance(info, prune(target))
@@ -3612,6 +3613,31 @@ check_fulfilling_is_pub :: proc(info: ^Named_Info, said: []^Type) {
 			if at := fn_keyword_before(c.file, m.decl.pos.offset); at >= 0 do fixed(d, at, at, "pub ")
 		}
 	}
+}
+
+// Whether a method is one of those that make its type a public interface it says it is, which can be called through that interface from any
+// package. For a public type it's `pub` as well; a private one is no other package's to name, so it's only reached that way.
+fulfils_public_interface :: proc(f: ^Fn_Info) -> bool {
+	owner := f.owner
+	if owner == nil || owner.kind == .Interface || owner.methods[f.name] != f do return false
+	for target in owner.conforms {
+		iface := prune(target)
+		if iface.kind != .Named || iface.info == nil || !iface.info.is_pub && !iface.info.is_prelude do continue
+		if slice.contains(fulfilling_names(iface), f.name) do return true
+	}
+	return false
+}
+
+// A type's own `any` is called by the prelude's `test.any`, which is another package's code, as a package of the program's own that made values
+// would be. So it's `pub`, whether its type is or not, and this says so where it's written rather than where a test first asks for one.
+@(private = "file")
+check_own_any_is_pub :: proc(info: ^Named_Info) {
+	has, wrong := own_any(info)
+	if !has || wrong != "" do return
+	m := info.methods["any"]
+	if m == nil || m.owner != info || m.decl == nil || m.decl.is_pub || m.decl.is_generated do return
+	d := error(m.decl.pos, m.decl.end, fmt.tprintf("`%s.any` is how `test.any` makes one, from the prelude, so it has to be `pub`", info.name), fmt.tprintf("Write `test pub fn %s.any`. `any` calls it as another package would.", info.name))
+	if at := fn_keyword_before(c.file, m.decl.pos.offset); at >= 0 do fixed(d, at, at, "pub ")
 }
 
 // Where the `fn` of a function's declaration starts, given where its name does, or -1.
@@ -8130,6 +8156,13 @@ hidden_member :: proc(pkg: ^Package, name: string, pos: Pos, end: int) -> bool {
 	return pkg.project == nil && names_internal(name)
 }
 
+// Whether a type's method is the `toString` that `${value}` shows it with: one that needs nothing but `self`.
+shows_by :: proc(m: ^Fn_Info) -> bool {
+	if m.name != "toString" || !m.has_self || m.owner == nil || m.owner.kind == .Interface do return false
+	for p in m.params do if !p.has_default do return false
+	return true
+}
+
 // Checks that what's being checked may use this method or static function from another package.
 @(private = "file")
 check_fn_is_visible :: proc(f: ^Fn_Info, pos: Pos, end: int) {
@@ -8140,10 +8173,10 @@ check_fn_is_visible :: proc(f: ^Fn_Info, pos: Pos, end: int) {
 	}
 	if f.decl.is_pub || f.pkg == c.pkg || f.pkg == c.prelude do return
 	if is_sql_pkg(f.pkg) && package_has_sql() do return // what generated code calls
+	// Through an interface, a bound's or a value's: a public type's method that fulfils a public interface is `pub` (`check_fulfilling_is_pub`).
 	if f.owner != nil && f.owner.kind == .Interface do return
-	// A standard library's template asks what a type has, as `has toString` in `http` does of an error to log it, and calls it as
-	// a value of an interface would, private or not. A program's own templates are held to what's `pub`.
-	if f.owner != nil && c.pkg != nil && c.pkg.lib != nil && c.in_fn != nil && c.in_fn.decl != nil && c.in_fn.decl.reads_types do return
+	// A private type's is called through the interface too, by whatever its package handed the type to, as a template that asks `has marshal`.
+	if fulfils_public_interface(f) do return
 	label := f.owner != nil ? fmt.tprintf("%s.%s", f.owner.name, f.name) : f.name
 	error(pos, end, fmt.tprintf("`%s` is private to `%s`", label, f.pkg.path), "Only what's declared with `pub` can be used outside its package.")
 }
@@ -9966,9 +9999,7 @@ check_static_call :: proc(e: ^Expr, v: Call, info: ^Named_Info, callee: Field_Ex
 		error(callee.name_pos, callee.name_end, fmt.tprintf("`%s` is a method, so it's called on a value of `%s`", callee.name, info.name), fmt.tprintf("Write `value.%s(...)`, where `value` is a `%s`.", callee.name, info.name))
 		return t_poison
 	}
-	// Through the prelude's own template, as `any` reaches a type's own `any`, it's the function the type's package gave it, as a type's own `debug` is found
-	// wherever it's shown. Anywhere else, `T.f` is held to what the code that writes it can see.
-	if !through_param || c.in_fn == nil || c.in_fn.library != "prelude" do check_fn_is_visible(m, callee.name_pos, callee.name_end)
+	check_fn_is_visible(m, callee.name_pos, callee.name_end)
 	owner_args := given_args
 	if !through_param || len(owner_args) != len(info.params) {
 		owner_args = fresh_vars(len(info.params))
@@ -10051,7 +10082,8 @@ check_method_call :: proc(e: ^Expr, v: Call, callee: Field_Expr, expected: ^Type
 			return t_poison
 		}
 		if ok && m.has_self {
-			check_fn_is_visible(m, callee.name_pos, callee.name_end)
+			// A type's own `toString` is how `${value}` shows it, from any package, so calling it is no more than that.
+			if !(callee.name == "toString" && len(v.args) == 0 && v.trailing == nil && shows_by(m)) do check_fn_is_visible(m, callee.name_pos, callee.name_end)
 			args := receiver.args
 			if receiver.kind == .Prim do args = nil
 			result = check_fn_call(e, v, m, args, optional ? nil : expected, callee.name)

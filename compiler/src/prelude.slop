@@ -3777,7 +3777,7 @@ fn env.$name(i: int): Bytes? // the name of the `i`th variable as the system has
 // In a `sim test`, a value of `T` that the seed picks, from what `T` is made of: each field of a record, each variant of a union, and lists, maps,
 // sets, options, tuples, text and numbers, leaning towards the values that break things, as 0, -1, an `int`'s ends, NaN, an empty string and one
 // with combining marks. Early seeds make small values and later ones larger. A type with a rule is only ever given values that keep it. A type
-// can say how it's made with a `test fn T.any(c: Choices): T` of its own, which is used wherever one is needed, inside other values too. When a
+// can say how it's made with a `test pub fn T.any(c: Choices): T` of its own, which is used wherever one is needed, inside other values too. When a
 // test that called it fails, what it made is shrunk to the smallest that still fails, and said with `debug`.
 test fn any<T>(): T {
   let label = $anyLabel()

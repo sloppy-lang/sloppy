@@ -1,0 +1,70 @@
+// What a public type does to be a public interface it says can be called through the interface from any package, so each method that does it is
+// `pub`: one with `self`, one without, one with type parameters of its own, `Marshal<string>`'s `marshal` and `unmarshal`, `Ord`'s `compare`, and
+// one written in place of a default. What it took from a default, what a type of one value got from what it holds, a private type's, and what's
+// only for a private interface ask nothing. A type's own `any` is called by `test.any`, which is the prelude's, so it's `pub` whatever its type is.
+import std/test { any, Choices }
+
+pub interface Shape {
+  fn area(self): float
+  fn named(self): string { return "a shape" }
+  fn sides(self): int { return 0 }
+}
+
+pub interface Made { fn make(n: int): Made }
+
+pub interface Mapped { fn each<R>(self, f: fn(int): R): List<R> }
+
+pub interface Shown for Badge { fn toString(self): string }
+
+interface Kept { fn kept(self): int }
+
+pub type Square: Shape, Kept = { side: float }
+fn Square.area(self): float { return self.side * self.side } // error `Square.area`: `Square.area` is part of how `Square` is `Shape`, so it has to be `pub`, as `Square` is
+fn Square.sides(self): int { return 4 } // error: `Square.sides` is part of how `Square` is `Shape`, so it has to be `pub`, as `Square` is
+fn Square.kept(self): int { return 1 }
+
+pub type Circle: Shape = { r: float }
+pub fn Circle.area(self): float { return 3.0 * self.r * self.r }
+
+pub type Box: Made = { n: int }
+fn Box.make(n: int): Made { return Box { n } } // error: `Box.make` is part of how `Box` is `Made`, so it has to be `pub`, as `Box` is
+
+pub type Bag: Mapped = { items: List<int> }
+fn Bag.each<R>(self, f: fn(int): R): List<R> { return self.items.map(f) } // error: `Bag.each` is part of how `Bag` is `Mapped`, so it has to be `pub`, as `Bag` is
+
+pub type Tag: Marshal<string> = { name: string }
+fn Tag.marshal(self): string { return self.name } // error: `Tag.marshal` is part of how `Tag` is `Marshal<string>`, so it has to be `pub`, as `Tag` is
+fn Tag.unmarshal(raw: string): Result<Tag> { return Ok(Tag { name: raw }) } // error: `Tag.unmarshal` is part of how `Tag` is `Marshal<string>`, so it has to be `pub`, as `Tag` is
+
+pub type Rank: Ord = { n: int }
+fn Rank.compare(self, other: Rank): int { return self.n - other.n } // error: `Rank.compare` is part of how `Rank` is `Ord`, so it has to be `pub`, as `Rank` is
+
+pub type Badge = { text: string }
+fn Badge.toString(self): string { return self.text } // error: `Badge.toString` is part of how `Badge` is `Shown`, so it has to be `pub`, as `Badge` is
+
+pub type Name(string): Shown
+pub type Count(int): Arithmetic
+
+type Hidden: Shape, Marshal<string> = { side: float }
+fn Hidden.area(self): float { return self.side }
+fn Hidden.marshal(self): string { return "${self.side}" }
+fn Hidden.unmarshal(raw: string): Result<Hidden> { return if let side = raw.toFloat() { Ok(Hidden { side }) } else { Err(Error("not a side")) } }
+
+pub type Email(string) where self.contains("@")
+test fn Email.any(c: Choices): Email { // error: `Email.any` is how `test.any` makes one, from the prelude, so it has to be `pub`
+  return Email("${c.number(1..=9)}@example.com").expect("it has an @")
+}
+
+type Phone(string) where self.startsWith("+")
+test fn Phone.any(c: Choices): Phone { // error: `Phone.any` is how `test.any` makes one, from the prelude, so it has to be `pub`
+  return Phone("+${c.number(1..=9)}").expect("it starts with +")
+}
+
+sim test "made" {
+  assert any<Email>() == any<Email>() || true
+  assert any<Phone>() == any<Phone>() || true
+}
+
+fn main() {
+  print("${Square { side: 2.0 }.named()} ${Circle { r: 1.0 }.sides()} ${Name("n").toString()} ${Count(1) + Count(2) > Count(2)} ${Hidden { side: 1.0 }.area()}")
+}

@@ -15,7 +15,7 @@
 //
 // `any<T>()` generates a `T` from choices the seed draws, so each of a `sim test`'s seeds tries another value. When one fails, the choices are
 // shrunk to the smallest that still fails in the same place, and the test reports the value it generated, and the seed that generates it again.
-// A type can define how it's generated with a `test fn T.any(c: Choices): T`, which draws from `c`.
+// A type can define how it's generated with a `test pub fn T.any(c: Choices): T`, which draws from `c`.
 //
 // ```slop
 // import std/test { any, Choices }
@@ -26,7 +26,7 @@
 // type Email(string) where self.contains("@")
 // type Order = { lines: List<Line>, contact: Email }
 //
-// test fn Email.any(c: Choices): Email {
+// test pub fn Email.any(c: Choices): Email {
 //   return Email("${c.choice(["ada", "bo"]) ?? "x"}${c.number(1..=99)}@example.com").expect("it has an @")
 // }
 //

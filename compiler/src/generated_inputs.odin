@@ -43,9 +43,9 @@ check_any_call :: proc(e: ^Expr, f: ^Fn_Info, fresh: []^Type) {
 @(private = "file")
 own_any_help :: proc(info: ^Named_Info, name: string) -> string {
 	if info.is_prelude || info.pkg != nil && info.pkg.lib != nil {
-		return fmt.tprintf("Give the type that holds it a `test fn T.any(c: test.Choices): T` of its own, which `any` uses instead. `%s` doesn't say how one is made.", info.is_prelude ? "the prelude" : info.pkg.path)
+		return fmt.tprintf("Give the type that holds it a `test pub fn T.any(c: test.Choices): T` of its own, which `any` uses instead. `%s` doesn't say how one is made.", info.is_prelude ? "the prelude" : info.pkg.path)
 	}
-	return fmt.tprintf("Give `%s` a `test fn %s.any(c: test.Choices): %s` that makes one, which `any` uses wherever one is needed.", name, name, name)
+	return fmt.tprintf("Give `%s` a `test pub fn %s.any(c: test.Choices): %s` that makes one, which `any` uses wherever one is needed.", name, name, name)
 }
 
 // Whether nothing in it is still to be worked out, as a template's `T` is.
@@ -112,7 +112,7 @@ cannot_make :: proc(t: ^Type, seen: ^map[string]bool, path: string, depth: int) 
 		return parts_cannot(info.fields, seen, path, depth, info.params, t.args)
 	}
 	if has, wrong := own_any(info); has {
-		if wrong != "" do return fmt.tprintf("%s has an `any` that %s, so it isn't what makes one", who, wrong), fmt.tprintf("Give it another name. `any<%s>()` uses a `test fn %s.any(c: test.Choices): %s` when there is one, so a function of that name that isn't one is in its way.", name, name, name)
+		if wrong != "" do return fmt.tprintf("%s has an `any` that %s, so it isn't what makes one", who, wrong), fmt.tprintf("Give it another name. `any<%s>()` uses a `test pub fn %s.any(c: test.Choices): %s` when there is one, so a function of that name that isn't one is in its way.", name, name, name)
 		return "", ""
 	}
 	if info.is_prelude do return fmt.tprintf("%s can't be made from choices", who), ""

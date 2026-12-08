@@ -18,7 +18,7 @@ type Email(string) where self.contains("@")
 fn Bag.any(self, test: fn(int): bool): bool { return self.items.any(test) }
 fn Color.any(): Color { return Color.Red }
 
-test fn Email.any(c: Choices): Email {
+test pub fn Email.any(c: Choices): Email {
   return c.any<Email>() // error: `Email.any` asks for one of its own type, which would ask again, for ever
 }
 

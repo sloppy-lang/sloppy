@@ -1,0 +1,25 @@
+// A user's own format, which writes and reads a type sent as text through its conversions, as a standard library would.
+
+// What a value is sent as, when it's sent as text.
+pub fn text<T>(value: T): string {
+  return match type T {
+    Marshal<string> => value.marshal()
+    _ => "?"
+  }
+}
+
+// A value read back from text, when it's read from text.
+pub fn read<T>(raw: string): T? {
+  return match type T {
+    Marshal<string> => T.unmarshal(raw).ok()
+    _ => None
+  }
+}
+
+// What a value says of itself, if it has a `toString` of its own: calling it is what showing it does, from any package.
+pub fn said<T>(value: T): string {
+  return match type T {
+    has toString => value.toString()
+    _ => "plain"
+  }
+}
