@@ -1,0 +1,19 @@
+// A function whose last parameters all have defaults goes where one taking fewer is wanted, and a call through it has those defaults, as a
+// call that leaves them out does: `debug` as a `fn(T): string`, and one of the program's own. One that wants a parameter without a default
+// can't, which is check_test's.
+fn radix(n: int, base: int = 10, prefix: string = ""): string { return "${prefix}${n}/${base}" }
+fn shout(s: string, times: int = 2) { print(s.repeat(times)) }
+fn each(xs: List<string>, f: fn(string)) { for x in xs { f(x) } }
+fn apply(f: fn(List<int>): string): string { return f([1, 2]) }
+fn twice(f: fn(int, int): string): string { return f(7, 2) }
+
+fn main() {
+  print([1, 2].map(debug).join(", ")) // expect: 1, 2
+  print(apply(debug)) // expect: [1, 2]
+  let shown: fn(string): string = debug
+  print(shown("x")) // expect: x
+  print([3, 4].map(radix).join(", ")) // expect: 3/10, 4/10
+  print(twice(radix)) // expect: 7/2
+  each(["a", "b"], shout) // expect: aa
+  // expect: bb
+}

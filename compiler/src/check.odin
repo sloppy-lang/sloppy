@@ -5002,29 +5002,39 @@ has_open_var :: proc(t: ^Type, depth := 0) -> bool {
 }
 
 // `.get("/", user)`, where `user` returns a `Response` and a `fn(Request): Reply` is wanted. Its result has to be converted, as a closure's
-// last value is, so it becomes the closure `(a) => user(a)`. Only for a function by name, which is the same function each time it's read.
+// last value is, so it becomes the closure `(a) => user(a)`. Only for a function by name, which is the same function each time it's read. One
+// that takes more, all with defaults past what's wanted, is the closure that calls it with those.
 @(private = "file")
 wrap_named_fn :: proc(at: ^Expr, got, want: ^Type) -> bool {
 	if at == nil do return false
 	if _, by_name := at.res.(Res_Fn); !by_name do return false
 	g, w := prune(got), prune(want)
-	if g.kind != .Fn || w.kind != .Fn || len(g.params) != len(w.params) do return false
-	for p, i in g.params {
-		if !unify(p, w.params[i]) do return false
+	if g.kind != .Fn || w.kind != .Fn || len(g.params) < len(w.params) do return false
+	// One whose last parameters have defaults goes where fewer are wanted, as `debug` does for a `fn(T): string`, and they're filled in.
+	fewer := len(g.params) > len(w.params)
+	f := at.res.(Res_Fn).f
+	if fewer {
+		for i in len(w.params) ..< len(g.params) {
+			if i >= len(f.decl.args) || f.decl.args[i].default == nil do return false
+		}
+	}
+	for p, i in w.params {
+		if !unify(g.params[i], p) do return false
 	}
 	ret := prune(w.ret)
-	if ret.kind == .Void do return false
-	if !assignable(g.ret, ret) && !(lifts_into_option(g.ret, ret) && assignable(g.ret, ret.args[0])) do return false
+	if ret.kind == .Void && !fewer do return false
+	if ret.kind != .Void && !assignable(g.ret, ret) && !(lifts_into_option(g.ret, ret) && assignable(g.ret, ret.args[0])) do return false
 
-	params := make([]Lambda_Param, len(g.params))
-	args := make([]Call_Arg, len(g.params))
+	params := make([]Lambda_Param, len(w.params))
+	args := make([]Call_Arg, len(w.params))
 	for _, i in params {
 		// A name nobody can write, so it can't be anything else's.
 		name := fmt.aprintf("%d", i + 1)
 		params[i] = Lambda_Param{name = name, pos = at.pos}
 		arg := new(Expr)
 		arg.pos, arg.end, arg.v = at.pos, at.end, Ident{name}
-		args[i] = Call_Arg{pos = at.pos, value = arg}
+		// One with a default is passed by name, as a call has to.
+		args[i] = Call_Arg{name = i < len(f.decl.args) && f.decl.args[i].default != nil ? f.decl.args[i].name : "", pos = at.pos, value = arg}
 	}
 	call := new(Expr)
 	call.pos, call.end, call.v = at.pos, at.end, Call{callee = new_clone(at^), args = args}

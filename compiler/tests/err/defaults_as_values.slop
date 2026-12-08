@@ -1,0 +1,8 @@
+// A function goes where one taking fewer parameters is wanted only if each it leaves out has a default: tests/run/defaults_as_values.slop
+// has those that do.
+fn pad(s: string, width: int, fill: string = " "): string { return s.padStart(width, fill) }
+fn apply(f: fn(string): string): string { return f("x") }
+
+fn main() {
+  print(apply(pad)) // error: the argument `f`: expected `fn(string): string`, but this is `fn(string, int, string): string`
+}
