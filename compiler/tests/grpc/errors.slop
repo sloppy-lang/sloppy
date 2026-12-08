@@ -1,6 +1,8 @@
 // For test.sh: a service whose error is a union, one inside another, with a member that has its own `toString`, one that's an `Error`, one
-// with neither, and declared unions with and without a `toString`. Each call ends Unknown, saying nothing to the caller, and what the error
-// was is said on the server's standard error, which test.sh reads: what the member that's there says, or only its type's name.
+// with neither, declared unions with and without a `toString`, one held as an interface and one too deep to say all of. Each call ends
+// Unknown, saying nothing to the caller, and what the error was is said on the server's standard error, which test.sh reads: the member
+// that's there by its type's name, a declared union's by its variant, then its own text or its fields, cut short, and `Redacted` as `***`.
+import std/format { Redacted }
 import std/grpc
 import std/http
 
@@ -8,7 +10,7 @@ pub let hello = grpc.service("cases/hello.proto")
 
 type Said = { why: string }
 fn Said.toString(self): string { return "said ${self.why}" }
-type Quiet = { secret: string }
+type Quiet = { note: string, secret: Redacted<string> }
 type Kinds =
   | Gone { what: string }
   | Late
@@ -17,7 +19,15 @@ type Told =
   | Slow
 fn Told.toString(self): string { return "told" }
 alias Inner = Said | Quiet
-alias Failure = Inner | Error | Kinds | Told
+interface Faulty {
+  fn fault(self): int
+}
+type Hidden: Faulty = { secret: Redacted<string> }
+fn Hidden.fault(self): int { return 1 }
+type Deep = { name: string, inner: Deep? }
+alias Failure = Inner | Error | Kinds | Told | Faulty | Deep
+
+fn deep(levels: int): Deep { return Deep { name: "${levels}", inner: if levels > 1 { Some(deep(levels - 1)) } else { None } } }
 
 type Greeter: hello.Greeter<Failure> = {}
 
@@ -25,9 +35,14 @@ fn Greeter.sayHello(self, request: hello.HelloRequest, call: grpc.Call): Result<
   return match request.name {
     "said" => Err(Said { why: "its own words" })
     "error" => Err(Error("an error's message"))
-    "quiet" => Err(Quiet { secret: "hunter2" })
-    "kinds" => Err(Kinds.Gone { what: "hunter2" })
+    "quiet" => Err(Quiet { note: "plain", secret: Redacted.new("hunter2") })
+    "kinds" => Err(Kinds.Gone { what: "gone" })
     "told" => Err(Told.Missing { what: "hunter2" })
+    "held" => {
+      let held: Faulty = Hidden { secret: Redacted.new("hunter2") }
+      Err(held)
+    }
+    "deep" => Err(deep(6))
     _ => Ok(hello.HelloReply { message: "Hello, ${request.name}" })
   }
 }
@@ -37,7 +52,7 @@ fn main(): Result<void, Error | grpc.Failed> {
   scope s {
     let server = try app.http2().start(s, "127.0.0.1", 0)
     let api = hello.GreeterClient { conn: grpc.connect("http://127.0.0.1:${server.port}", timeout: Duration.seconds(20)) }
-    for name in ["said", "error", "quiet", "kinds", "told"] {
+    for name in ["said", "error", "quiet", "kinds", "told", "held", "deep"] {
       match api.sayHello(hello.HelloRequest { name }) {
         Ok(reply) => print("${name}: answered ${reply.message}")
         Err(failed) => print("${name}: ${failed.status} \"${failed.message}\"")

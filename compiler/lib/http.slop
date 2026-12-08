@@ -989,7 +989,7 @@ fn App.answerUnmatched(self, request: Request, status: Status, allowed: string):
 // `type NotFound: Marshal, http.HttpError = { what: string }`. `HttpError` asks for `Marshal` itself, so a type that leaves it out is told to write
 // it. Having the methods isn't enough: what reaches a client from a failure is declared, not inferred. Its fields go in the response beside its
 // `status` and `code`, encoded as JSON like any other type, in the route's `format` if it has one. Any other error is a 500 with no detail, and
-// standard error gets its name, or its own `toString` or `Error` message if it has one, but never its fields. Its `headers` are added to its
+// standard error gets it as `brief` tells it: its name, then its own text or its fields, cut short, a `Redacted` one as `***`. Its `headers` are added to its
 // response, and most have none, which is what it has if it doesn't write them. Each is added as `Response.header` adds one, and panics as it does,
 // which is a 500. A problem is sent as `application/problem+json`, or as `application/problem+xml` from an `xml` route to a client that gets XML,
 // and that's not the error's to say, so a `Content-Type` among them panics too:
@@ -1204,55 +1204,43 @@ fn errorResponse<E>(why: E, style: Style): Response {
   }
 }
 
-// An error can hold anything, so only its name is reported, unless its author chose what it says. An `E` that's a union says what the
-// member that's there says. One that's an interface is "a value held as `Shape`", as the interface's name isn't the name of what's there.
-// This is what standard error gets, and `checkFailed` what a client can.
-fn whatFailed<E>(why: E): string { return failedAs<E, Logged>(why) }
+// What standard error gets of an error: its type's name, then its own text or its fields, cut short, as `brief` tells a value. Only the
+// server's log has it: what the client is sent says nothing of it.
+fn whatFailed<E>(why: E): string { return brief(why) }
 
-// What a health route says of a check that failed, to whoever it gives details to: as `whatFailed`, but an interface is its name alone.
-fn checkFailed<E>(why: E): string { return failedAs<E, void>(why) }
-
-// Where what's said of an error goes, when it's standard error.
-type Logged = {}
-
-fn failedAs<E, To>(why: E): string {
+// What a health route says of a check that failed, to whoever it gives details to: its own `toString` or `Error` message, or else only its
+// type's name, never its fields. An `E` that's a union says what the member that's there says, and one held as an interface is that
+// interface's name.
+fn checkFailed<E>(why: E): string {
   return match why {
     plain: Error => plain.message()
-    _ => ownText<E, To>(why)
+    _ => ownText(why)
   }
 }
 
-// A type's name as it's said on standard error, where an interface is what a value is held as, and anywhere else, where it's the name.
-fn namedAs<T, To>(name: string): string {
-  if $isInterface<T>() {
-    if $isType<To, Logged>() { return "a value held as `${name}`" }
-  }
-  return name
-}
-
-// Its own `toString`, or what the member of a union that's there says, or its name. A template, so apart from `whatFailed`, which asks
+// Its own `toString`, or what the member of a union that's there says, or its name. A template, so apart from `checkFailed`, which asks
 // what a value is.
-fn ownText<E, To>(why: E): string {
+fn ownText<E>(why: E): string {
   return match type E {
     Shown => "${why}"
     union => {
       var said = $typeName(why)
       inline for v in variantsOf<E>() {
-        if let held = v.of(why) { said = memberText<To = To>(held, said) }
+        if let held = v.of(why) { said = memberText(held, said) }
       }
       said
     }
-    _ => namedAs<E, To>($typeName(why))
+    _ => $typeName(why)
   }
 }
 
 // A member's own `toString`, or what it says if it's a union itself, or else `name`, which is the member's for a union of types and the
 // union's for one of its variants.
-fn memberText<M, To>(held: M, name: string): string {
+fn memberText<M>(held: M, name: string): string {
   return match type M {
     Shown => "${held}"
-    union => ownText<M, To>(held)
-    _ => namedAs<M, To>(name)
+    union => ownText(held)
+    _ => name
   }
 }
 

@@ -219,24 +219,24 @@ part_service() {
     fi
     quiet "$flavour: the service" "$work/service-$flavour.out" "$work/service-$flavour.err"
     # What a handler's error that isn't a grpc.Failed was, said on the server's side only.
-    if grep -q "ended Unknown because this isn't a \`grpc.Failed\`: a detail the caller mustn't see" "$work/service-$flavour.err"; then
+    if grep -q "ended Unknown because this isn't a \`grpc.Failed\`: Error: a detail the caller mustn't see" "$work/service-$flavour.err"; then
         pass "$flavour: an unmapped error is said on standard error"
     else
         fail "$flavour: an unmapped error is said on standard error"
     fi
 }
 
-# A handler's error that's a union, said on the server's side as what the member that's there says, and nothing of it to the caller.
+# A handler's error that's a union, said on the server's side by the member that's there, and nothing of it to the caller.
 part_errors() {
     local flavour=$1 said="a gRPC call to SayHello failed, and it ended Unknown because this isn't a \`grpc.Failed\`:"
     timeout -k 5 60 "$work/errors-$flavour" >"$work/errors-$flavour.out" 2>"$work/errors-$flavour.err"
     local code=$?
     is "$flavour: each call ends Unknown with nothing said to the caller, exit code $code" \
-        "$(printf '%s: unknown ""\n' said error quiet kinds told)"$'\n'"Hello, Ada" "$(cat "$work/errors-$flavour.out")"
-    is "$flavour: a union's member says its own toString, an Error's message, or its type's name" \
-        "$said said its own words"$'\n'"$said an error's message"$'\n'"$said Quiet"$'\n'"$said Kinds"$'\n'"$said told" \
+        "$(printf '%s: unknown ""\n' said error quiet kinds told held deep)"$'\n'"Hello, Ada" "$(cat "$work/errors-$flavour.out")"
+    is "$flavour: a union's member is named, then says its own toString, an Error's message, or its fields, cut short" \
+        "$said Said: said its own words"$'\n'"$said Error: an error's message"$'\n'"$said Quiet { note: \"plain\", secret: *** }"$'\n'"$said Kinds.Gone { what: \"gone\" }"$'\n'"$said Told.Missing: told"$'\n'"$said Hidden { secret: *** }"$'\n'"$said Deep { name: \"6\", inner: Some(Deep { name: \"5\", inner: Some(…) }) }" \
         "$(grep -v 'AddressSanitizer\|LeakSanitizer\|runtime error\|leaked ' "$work/errors-$flavour.err")"
-    check "$flavour: no secret is said" sh -c "! grep -q hunter2 '$work/errors-$flavour.err'"
+    check "$flavour: nothing Redacted is said" sh -c "! grep -q hunter2 '$work/errors-$flavour.err'"
     quiet "$flavour: the errors" "$work/errors-$flavour.out" "$work/errors-$flavour.err"
 }
 

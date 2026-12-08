@@ -1,12 +1,13 @@
-// Handlers whose errors aren't `HttpError`s, each answered with a 500 and said on standard error, which test.sh reads. What's said is the
-// error's own `toString`, an `Error`'s message, or else only its type's name. An error that's a union says what the member that's there
-// says, a union inside it too, and a declared union without a `toString` says its own name. An interface isn't the name of what's there, so
-// an error held as one is said to be that, alone and in a union, unless the interface has a `toString`.
+// Handlers whose errors aren't `HttpError`s, each answered with the same 500 and said on standard error, which test.sh reads. What's said
+// is the error's type's name, then its own `toString`, an `Error`'s message, or else its fields, cut short, with a `Redacted` one as `***`.
+// An error that's a union is named by the member that's there, a union inside it too, and a declared union's by its variant, as
+// `Kinds.Gone`. One held as an interface is named by the type it holds, alone and in a union.
+import std/format { Redacted }
 import std/http
 
 type Said = { why: string }
 fn Said.toString(self): string { return "said ${self.why}" }
-type Quiet = { secret: string }
+type Quiet = { note: string, secret: Redacted<string> }
 type Spoken(string)
 fn Spoken.toString(self): string { return "spoken ${self.value}" }
 type Kinds =
@@ -19,8 +20,12 @@ fn Told.toString(self): string { return "told" }
 interface Faulty {
   fn fault(self): int
 }
-type Hidden: Faulty = { secret: string }
+type Hidden: Faulty = { secret: Redacted<string> }
 fn Hidden.fault(self): int { return 1 }
+type Odd: Faulty =
+  | Up { n: int }
+  | Down
+fn Odd.fault(self): int { return 2 }
 interface Worded {
   fn toString(self): string
 }
@@ -28,6 +33,12 @@ type Plain: Worded = { secret: string }
 fn Plain.toString(self): string { return "worded" }
 alias Inner = Said | Quiet
 alias Outer = Inner | Error
+type Huge = { items: List<int>, text: string, more: List<string> }
+type Deep = { name: string, inner: Deep? }
+
+fn quiet(): Quiet { return Quiet { note: "plain", secret: Redacted.new("hunter2") } }
+
+fn deep(levels: int): Deep { return Deep { name: "${levels}", inner: if levels > 1 { Some(deep(levels - 1)) } else { None } } }
 
 fn main() {
   let app = http.api()
@@ -35,7 +46,7 @@ fn main() {
       let failed: Result<string, Said | Error | Quiet> = match req.request.queryParam("k") ?? "" {
         "said" => Err(Said { why: "its own words" })
         "error" => Err(Error("an error's message"))
-        _ => Err(Quiet { secret: "hunter2" })
+        _ => Err(quiet())
       }
       failed
     })
@@ -43,14 +54,14 @@ fn main() {
       let failed: Result<string, Outer> = match req.request.queryParam("k") ?? "" {
         "said" => Err(Said { why: "nested words" })
         "error" => Err(Error("a nested error"))
-        _ => Err(Quiet { secret: "hunter2" })
+        _ => Err(quiet())
       }
       failed
     })
     .get("/members", req => {
       let failed: Result<string, Spoken | Kinds | Told> = match req.request.queryParam("k") ?? "" {
         "spoken" => Err(Spoken("aloud"))
-        "kinds" => Err(Kinds.Gone { what: "hunter2" })
+        "kinds" => Err(Kinds.Gone { what: "gone" })
         _ => Err(Told.Missing { what: "hunter2" })
       }
       failed
@@ -60,7 +71,7 @@ fn main() {
       failed
     })
     .get("/quiet", req => {
-      let failed: Result<string, Quiet> = Err(Quiet { secret: "hunter2" })
+      let failed: Result<string, Quiet> = Err(quiet())
       failed
     })
     .get("/declared", req => {
@@ -68,20 +79,39 @@ fn main() {
       failed
     })
     .get("/held", req => {
-      let failed: Result<string, Faulty> = Err(Hidden { secret: "hunter2" })
+      let failed: Result<string, Faulty> = Err(Hidden { secret: Redacted.new("hunter2") })
       failed
     })
     .get("/either", req => {
-      let held: Faulty = Hidden { secret: "hunter2" }
-      let failed: Result<string, Quiet | Faulty> = if req.request.queryParam("k") == Some("held") { Err(held) } else { Err(Quiet { secret: "hunter2" }) }
+      let held: Faulty = Hidden { secret: Redacted.new("hunter2") }
+      let failed: Result<string, Quiet | Faulty> = if req.request.queryParam("k") == Some("held") { Err(held) } else { Err(quiet()) }
       failed
     })
     .get("/worded", req => {
       let failed: Result<string, Worded> = Err(Plain { secret: "hunter2" })
       failed
     })
+    .get("/huge", req => {
+      var items = MutList.empty<int>()
+      for i in 0..1000 { items.push(i) }
+      let failed: Result<string, Huge> = Err(Huge { items: items.freeze(), text: "x".repeat(5000), more: [1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => "${n}".repeat(200)) })
+      failed
+    })
+    .get("/deep", req => {
+      let failed: Result<string, Deep> = Err(deep(6))
+      failed
+    })
+    .get("/variant", req => {
+      let failed: Result<string, Faulty> = Err(Odd.Up { n: 1 })
+      failed
+    })
     .app
-  for path in ["/union?k=said", "/union?k=error", "/union?k=quiet", "/nested?k=said", "/nested?k=error", "/nested?k=quiet", "/members?k=spoken", "/members?k=kinds", "/members?k=told", "/alone", "/quiet", "/declared", "/held", "/either?k=held", "/either?k=quiet", "/worded"] {
-    print("${path} ${app.handle(http.request("GET", path)).status}")
+  let bodies = MutList.empty<string>()
+  for path in ["/union?k=said", "/union?k=error", "/union?k=quiet", "/nested?k=said", "/nested?k=error", "/nested?k=quiet", "/members?k=spoken", "/members?k=kinds", "/members?k=told", "/alone", "/quiet", "/declared", "/held", "/either?k=held", "/either?k=quiet", "/worded", "/huge", "/deep", "/variant"] {
+    let answer = app.handle(http.request("GET", path))
+    if !bodies.freeze().contains(answer.body) { bodies.push(answer.body) }
+    print("${path} ${answer.status}")
   }
+  // What a client is sent is the same for each, and says nothing of the error.
+  for body in bodies.freeze() { print("sent: ${body}") }
 }

@@ -810,47 +810,6 @@ pub type Service = { name: string, methods: List<Method> }
 // One rpc of a service, by its name in the `.proto`, as one of `serveUnary`, `serveStreamed`, `serveCollected` and `serveDuplex` makes it.
 pub opaque type Method = { pub name: string, run: fn(Call, mutable fn(): Result<Bytes?, Failed>, fn(Bytes)): Failed? }
 
-// What an error says on standard error: its own `toString` or `Error` message, or else only its type's name, as it can hold anything.
-// An `E` that's a union says what the member that's there says, and one that's an interface that it's a value held as that.
-fn described<E>(why: E): string {
-  return match why {
-    plain: Error => plain.message()
-    _ => ownText(why)
-  }
-}
-
-// Its own `toString`, or what the member of a union that's there says, or its name. A template, so apart from `described`, which asks
-// what a value is.
-fn ownText<E>(why: E): string {
-  return match type E {
-    Shown => "${why}"
-    union => {
-      var said = $typeName(why)
-      inline for v in variantsOf<E>() {
-        if let held = v.of(why) { said = memberText(held, said) }
-      }
-      said
-    }
-    _ => heldAs<E>($typeName(why))
-  }
-}
-
-// An interface's name isn't the name of what's there, so it's said to be what the value is held as.
-fn heldAs<T>(name: string): string {
-  if $isInterface<T>() { return "a value held as `${name}`" }
-  return name
-}
-
-// A member's own `toString`, or what it says if it's a union itself, or else `name`, which is the member's for a union of types and the
-// union's for one of its variants.
-fn memberText<M>(held: M, name: string): string {
-  return match type M {
-    Shown => "${held}"
-    union => ownText(held)
-    _ => heldAs<M>(name)
-  }
-}
-
 // An error a handler gave back, as the status the call ends with: a `Failed` says its own, a `Cancelled` is the deadline or the caller,
 // and anything else is `Unknown`, with nothing said to the caller and what it was on standard error, as an unmapped error on a typed
 // route is a 500.
@@ -859,8 +818,8 @@ fn endingFor<E>(why: E, method: string): Failed {
     f: Failed => Failed { status: f.status, message: f.message }
     c: Cancelled => stoppedBy(c.timedOut)
     _ => {
-      let what = described(why)
-      stderr.print("a gRPC call to ${method} failed, and it ended Unknown because this isn't a `grpc.Failed`: ${what}")
+      // Its type's name, then its own text or its fields, cut short, as `brief` tells a value, on the server's side only.
+      stderr.print("a gRPC call to ${method} failed, and it ended Unknown because this isn't a `grpc.Failed`: ${brief(why)}")
       Failed { status: .Unknown, message: "" }
     }
   }
