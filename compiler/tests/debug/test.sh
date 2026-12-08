@@ -130,6 +130,7 @@ if command -v python3 >/dev/null && [ "$(gdb --version | sed -n '1s/.* \([0-9][0
     check "an editor's locals are shown as the language writes them" has "$work/dap.out" '^Locals: order = Order.Draft { id: 3, lines: \[..2\] }$'
     check "and open into their fields" has "$work/dap.out" '^  order.lines = \[Line { sku: "apple", qty: 2 }, Line { sku: "pear", qty: 3 }\]$'
     check "and a Map into its keys" has "$work/dap.out" '^  ages.\["ada"\] = 36$'
+    check "and a variant into what it holds, by place" has "$work/dap.out" '^  some.0 = 5$'
     check "an editor's step goes to the next line" has "$work/dap.out" '^after next: shop.slop:49$'
     if command -v gdbserver >/dev/null; then
         timeout -k 5 60 python3 tests/debug/dap.py "$work/waits" tests/debug/waits.slop 5 "| gdbserver --once - $work/waits" >"$work/dap_remote.out" 2>&1 </dev/null

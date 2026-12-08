@@ -178,7 +178,7 @@ def sloppy_closure(pointer):
 
 def sloppy_env(obj, depth):
     names = SLOPPY_TYPES[sloppy_struct_name(obj.type)][2]
-    return "{ %s }" % ", ".join("%s: %s" % (name, sloppy_show(obj["c%d" % i], depth + 1)) for i, name in enumerate(names)) if names else "{}"
+    return "{ %s }" % ", ".join("%s: %s" % (name, sloppy_show(obj["sl_c%d" % i], depth + 1)) for i, name in enumerate(names)) if names else "{}"
 
 
 def sloppy_object(obj, depth):
@@ -261,9 +261,9 @@ def sloppy_children(value):
             return [("[%s]" % sloppy_show(k, 3), v) for k, v in sloppy_items(value, SLOPPY_CHILDREN)[0]]
         if entry[0] in ("union", "option"):
             held = sloppy_variant(value)[1]
-            return [] if held is None else [(sloppy_field_name(f.name) if f.name.startswith("f_") else f.name[1:], held[f.name]) for f in sloppy_fields(held)]
+            return [] if held is None else [(sloppy_field_name(f.name) if f.name.startswith("f_") else f.name[len("sl_p"):], held[f.name]) for f in sloppy_fields(held)]
         if entry[0] == "env":
-            return [(name, value["c%d" % i]) for i, name in enumerate(entry[2])]
+            return [(name, value["sl_c%d" % i]) for i, name in enumerate(entry[2])]
         if entry[0] == "box":
             return sloppy_children(value["v"])
         return [(sloppy_field_name(f.name), value[f.name]) for f in sloppy_fields(value)]
