@@ -34,8 +34,8 @@ extern "sl_process.h" checked {
   fn sl_process_feed(handle: int, data: string)
   fn sl_process_drained(p: Proc, stream: int): string
   fn sl_process_read_line(p: Proc, stream: int): string?
-  fn sl_process_read(p: Proc, stream: int): string?
-  fn sl_process_read_either(p: Proc): string?
+  fn sl_process_read(p: Proc, stream: int): Bytes?
+  fn sl_process_read_either(p: Proc): Bytes?
   fn sl_process_read_from(p: Proc): int
   fn sl_process_pid(p: Proc): int
   fn sl_process_ended(p: Proc): int
@@ -208,8 +208,7 @@ pub fn Child.readLine(self, stream: Stream = .Stdout): string? {
 // What it's written there since the last read, waiting until there's something, or `None` at the end. As with `readLine`, reading only one of two piped
 // outputs can wait for good, and `readEither` reads both.
 pub fn Child.read(self, stream: Stream = .Stdout): Bytes? {
-  let some = sl_process_read(self.proc, stream.index()) else { return None }
-  return Bytes(some)
+  return sl_process_read(self.proc, stream.index())
 }
 
 // What it's written to either output since the last read, from whichever has something first, or `None` once both have ended. It's how one task reads both
@@ -217,7 +216,7 @@ pub fn Child.read(self, stream: Stream = .Stdout): Bytes? {
 // from the order they were written: with something on both, stdout's comes first, unless the last piece was stdout's, so neither keeps the other waiting.
 pub fn Child.readEither(self): Piece? {
   let some = sl_process_read_either(self.proc) else { return None }
-  return Piece { stream: if sl_process_read_from(self.proc) == 1 { .Stderr } else { .Stdout }, bytes: Bytes(some) }
+  return Piece { stream: if sl_process_read_from(self.proc) == 1 { .Stderr } else { .Stdout }, bytes: some }
 }
 
 pub fn Child.write(self, data: string | Bytes): bool { // to its stdin, waiting while the pipe is full; false if it's stopped reading

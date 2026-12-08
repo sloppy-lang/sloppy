@@ -58,13 +58,13 @@ extern "sl_net.h" checked {
   fn sl_net_failure(s: Socket): string?
   fn sl_net_port(s: Socket): int
   fn sl_net_peer(s: Socket): string
-  fn sl_net_read(s: Socket): string?
+  fn sl_net_read(s: Socket): Bytes?
   fn sl_net_read_line(s: Socket, max: int): string?
-  fn sl_net_read_exactly(s: Socket, count: int): string?
+  fn sl_net_read_exactly(s: Socket, count: int): Bytes?
   fn sl_net_write(s: Socket, data: Bytes): bool
   fn sl_net_close_write(s: Socket)
   fn sl_net_send_to(s: Socket, data: Bytes, host: string, port: int): bool
-  fn sl_net_receive(s: Socket): string?
+  fn sl_net_receive(s: Socket): Bytes?
   fn sl_net_from_host(s: Socket): string
   fn sl_net_from_port(s: Socket): int
   fn sl_net_tls_config(file: string): int
@@ -79,12 +79,12 @@ extern "sl_net.h" checked {
   fn sl_net_half_timeout(h: Half, ns: int)
   fn sl_net_half_failure(h: Half): string?
   fn sl_net_half_peer(h: Half): string
-  fn sl_net_half_read(h: Half): string?
+  fn sl_net_half_read(h: Half): Bytes?
   fn sl_net_half_read_line(h: Half, max: int): string?
-  fn sl_net_half_read_exactly(h: Half, count: int): string?
+  fn sl_net_half_read_exactly(h: Half, count: int): Bytes?
   fn sl_net_half_write(h: Half, data: Bytes): bool
   fn sl_net_random(): int
-  fn sl_net_address_bytes(text: string): string?
+  fn sl_net_address_bytes(text: string): Bytes?
   fn sl_net_address_text(bytes: Bytes): string
 }
 
@@ -162,7 +162,7 @@ pub fn Connection.peer(self): string { return sl_net_peer(self.socket) } // who'
 
 pub fn Connection.read(self): Result<Bytes?, Error> { // whatever has arrived, waiting until there's something, or `None` once the other end hangs up
   let some = sl_net_read(self.socket) else { return self.ended() }
-  return Ok(Some(Bytes(some)))
+  return Ok(Some(some))
 }
 
 // The next line without its `\n` or `\r\n`, as text with U+FFFD for invalid UTF-8, or `None` at the end. Text after the last line break counts as a line once
@@ -180,7 +180,7 @@ pub fn Connection.readExactly(self, count: int, max: int = 16777216): Result<Byt
   let some = sl_net_read_exactly(self.socket, count) else {
     return Err(Error(sl_net_failure(self.socket) ?? "stopped reading"))
   }
-  return Ok(Bytes(some))
+  return Ok(some)
 }
 
 // All of it, waiting while the other end can't take any more. If that runs out of time after part of it was sent, every write after is an `Err` that says why,
@@ -245,7 +245,7 @@ pub fn ReadHalf.peer(self): string { return sl_net_half_peer(self.half) } // who
 
 pub fn ReadHalf.read(self): Result<Bytes?, Error> { // as `Connection.read`
   let some = sl_net_half_read(self.half) else { return self.ended() }
-  return Ok(Some(Bytes(some)))
+  return Ok(Some(some))
 }
 
 pub fn ReadHalf.readLine(self, max: int = 1048576): Result<string?, Error> { // as `Connection.readLine`
@@ -259,7 +259,7 @@ pub fn ReadHalf.readExactly(self, count: int, max: int = 16777216): Result<Bytes
   let some = sl_net_half_read_exactly(self.half, count) else {
     return Err(Error(sl_net_half_failure(self.half) ?? "stopped reading"))
   }
-  return Ok(Bytes(some))
+  return Ok(some)
 }
 
 // Stops reading, from any task. A read that's waiting, on whatever task, stops with an `Err`, and so does every read after. The other end isn't told, as TCP has
@@ -336,7 +336,7 @@ pub fn Udp.sendTo(self, data: string | Bytes, host: string, port: int): Result<v
 
 pub fn Udp.receive(self): Result<Datagram, Error> { // waits for the next datagram
   let data = sl_net_receive(self.socket) else { return Err(Error(sl_net_failure(self.socket) ?? "stopped receiving")) }
-  return Ok(Datagram { data: Bytes(data), host: sl_net_from_host(self.socket), port: sl_net_from_port(self.socket) })
+  return Ok(Datagram { data, host: sl_net_from_host(self.socket), port: sl_net_from_port(self.socket) })
 }
 
 pub fn Udp.close(self) { sl_net_close(self.socket) } // now, instead of when the last reference is dropped
@@ -394,7 +394,7 @@ pub fn lookup<T>(name: string, kind: RecordType<T>): Result<List<T>, LookupError
   let conf = try resolverSettings()
   var names = searched(name, conf)
   if kind.code == 12 {
-    if let address = sl_net_address_bytes(name) { names = [reversed(Bytes(address))] }
+    if let address = sl_net_address_bytes(name) { names = [reversed(address)] }
   }
   var start = 0
   if conf.rotate && conf.servers.length > 1 { start = randomBits() % conf.servers.length }
@@ -498,7 +498,7 @@ fn readServer(given: string): Server? {
   }
   let bare = if let (before, _) = host.splitOnce("%") { before } else { host }
   let address = sl_net_address_bytes(bare) else { return None }
-  return Server { host, port, address: Bytes(address) }
+  return Server { host, port, address }
 }
 
 // The names to try, in order.
@@ -615,13 +615,12 @@ fn overUdp(server: Server, asked: Bytes, deadline: int): Heard {
     let left = deadline - $clockNanos()
     if left <= 0 { return .Silent }
     sl_net_set_timeout(socket, left)
-    let data = sl_net_receive(socket) else {
+    let message = sl_net_receive(socket) else {
       if $clockNanos() >= deadline { return .Silent }
       return .Broken { why: sl_net_failure(socket) ?? "stopped receiving" }
     }
-    let message = Bytes(data)
     if sl_net_from_port(socket) == server.port && answers(message, asked) {
-      if let from = sl_net_address_bytes(sl_net_from_host(socket)), Bytes(from) == server.address { return .Answer { message } }
+      if let from = sl_net_address_bytes(sl_net_from_host(socket)), from == server.address { return .Answer { message } }
     }
   }
   return .Silent
@@ -640,10 +639,8 @@ fn overTcp(server: Server, asked: Bytes, deadline: int): Heard {
   if left <= 0 { return .Silent }
   sl_net_set_timeout(socket, left)
   if sl_net_write(socket, framed.freeze()) {
-    if let head = sl_net_read_exactly(socket, 2) {
-      let size = Bytes(head)
-      if let data = sl_net_read_exactly(socket, size.at(0) * 256 + size.at(1)) {
-        let message = Bytes(data)
+    if let size = sl_net_read_exactly(socket, 2) {
+      if let message = sl_net_read_exactly(socket, size.at(0) * 256 + size.at(1)) {
         if answers(message, asked) { return .Answer { message } }
         return .Garbled { why: "its answer over TCP is to another question" }
       }

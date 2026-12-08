@@ -24,7 +24,7 @@ extern "sl_binary.h" checked {
   fn sl_binary_set(b: Buffer, at: int, value: int, size: int, big: bool)
   fn sl_binary_bytes(b: Buffer, data: Bytes)
   fn sl_binary_size(b: Buffer): int
-  fn sl_binary_finish(b: Buffer): string
+  fn sl_binary_finish(b: Buffer): Bytes
   fn sl_binary_number(data: Bytes, at: int, size: int, big: bool): int
   fn sl_binary_varint_put(b: Buffer, value: int, zigzag: bool)
   fn sl_binary_varint_size(data: Bytes, at: int): int
@@ -87,7 +87,7 @@ pub fn Writer.uvarint(self, value: int) { sl_binary_varint_put(self.buffer, valu
 // A zig-zag varint, as protobuf's `sint64` and Kafka's records have them: 0, -1, 1 and -2 go as 0, 1, 2 and 3, so a small number of either sign is short.
 pub fn Writer.varint(self, value: int) { sl_binary_varint_put(self.buffer, value, zigzag: true) }
 
-pub fn Writer.finish(self): Bytes { return Bytes(sl_binary_finish(self.buffer)) } // all of it, without copying; the writer starts again empty
+pub fn Writer.finish(self): Bytes { return sl_binary_finish(self.buffer) } // all of it, without copying; the writer starts again empty
 
 // Bytes being read in order. A read that needs more bytes than are left is an `Err` that says what it was reading, where, and how many were left, as "needed 4
 // bytes for a u32 at offset 17, and 2 are left". Then none are used up.

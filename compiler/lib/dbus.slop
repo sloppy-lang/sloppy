@@ -33,7 +33,7 @@ extern "sl_dbus.h" checked {
   fn sl_dbus_retain(wire: int)
   fn sl_dbus_release(wire: int)
   fn sl_dbus_failure(wire: int): string?
-  fn sl_dbus_read(wire: int, count: int): string?
+  fn sl_dbus_read(wire: int, count: int): Bytes?
   fn sl_dbus_skip(wire: int, count: int): bool
   fn sl_dbus_read_line(wire: int, max: int, ns: int): string?
   fn sl_dbus_write(wire: int, data: Bytes): bool
@@ -1154,7 +1154,7 @@ fn Link.ended(self) {
 
 fn Link.receive(self): Next {
   let head = sl_dbus_read(self.wire, 16) else { return Next.Ended }
-  let fixed = readFixed(Bytes(head)) else { return Next.Ended } // the stream can't be followed after this
+  let fixed = readFixed(head) else { return Next.Ended } // the stream can't be followed after this
   if 16 + fixed.rest() > self.maxMessage {
     // Read past it, and say so to whoever it was for if the header's small enough to read.
     let padded = (fixed.fieldsLength + 7) / 8 * 8
@@ -1164,12 +1164,12 @@ fn Link.receive(self): Next {
     }
     let fields = sl_dbus_read(self.wire, padded) else { return Next.Ended }
     if !sl_dbus_skip(self.wire, fixed.bodyLength) { return Next.Ended }
-    let header = readHeader(fixed, Bytes(fields)) else { return Next.Skipped }
+    let header = readHeader(fixed, fields) else { return Next.Skipped }
     let (m, _) = header
     return Next.Unreadable { message: m, why: "it's ${16 + fixed.rest()} bytes, and the most this takes is ${self.maxMessage}" }
   }
   let rest = sl_dbus_read(self.wire, fixed.rest()) else { return Next.Ended }
-  let header = readHeader(fixed, Bytes(rest)) else { return Next.Skipped }
+  let header = readHeader(fixed, rest) else { return Next.Skipped }
   let (m, input) = header
   return match readBody(m, input, fixed) {
     Ok(whole) => Next.Got(whole)
