@@ -141,6 +141,7 @@ bool sl_ws_send(int64_t sock, int64_t opcode, SlString *payload); /* false once 
 void sl_ws_close(int64_t sock, int64_t code, SlString *reason);
 int64_t sl_ws_read(int64_t sock); /* 1 for text, 2 for binary, or 0 once it's over */
 SlString *sl_ws_message(int64_t sock);
+#define sl_ws_text sl_ws_message /* a text message, which the reader has checked is UTF-8, so it's a `string` where the other is `Bytes` */
 int64_t sl_ws_peer_code(int64_t sock);
 SlString *sl_ws_peer_reason(int64_t sock);
 void sl_ws_end(int64_t sock);

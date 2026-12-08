@@ -1043,6 +1043,7 @@ extern "fetch.h" checked {
   fn sl_fetch_ws_close(socket: int, code: int, reason: string)
   fn sl_fetch_ws_read(socket: int): int
   fn sl_fetch_ws_message(socket: int): Bytes
+  fn sl_fetch_ws_text(socket: int): string // the same, for a text message, which C has checked is UTF-8
   fn sl_fetch_ws_peer_code(socket: int): int
   fn sl_fetch_ws_peer_reason(socket: int): string
   fn sl_fetch_ws_free(socket: int)
@@ -1112,17 +1113,16 @@ fn WebSocket.frame(self, opcode: int, payload: Bytes) {
 }
 
 // A message as an `In`: a `string` takes the text as is, `void` takes nothing, and anything else is JSON. Otherwise it's the close code and reason.
-fn messageOf<In: Marshal>(kind: int, payload: Bytes, format: json.Format?): Result<In, (int, string)> {
-  if $isVoid<In>() { return Err((1003, "this socket takes no messages")) }
-  // A socket of `Bytes` takes binary messages, as is, and any other takes text.
-  if $isType<In, Bytes>() {
-    if kind != 2 { return Err((1003, "this socket only takes binary messages")) }
-    return Ok($asSame<Bytes, In>(payload))
+fn messageOf<In: Marshal>(kind: int, socket: int, format: json.Format?): Result<In, (int, string)> {
+  // A socket of `Bytes` takes binary messages, as is, and any other takes text, which C has checked is UTF-8. Either way, this takes the message.
+  if $isVoid<In>() || $isType<In, Bytes>() || kind != 1 {
+    let message = sl_fetch_ws_message(socket)
+    if $isVoid<In>() { return Err((1003, "this socket takes no messages")) }
+    if !$isType<In, Bytes>() { return Err((1003, "this socket only takes text")) }
+    return if kind == 2 { Ok($asSame<Bytes, In>(message)) } else { Err((1003, "this socket only takes binary messages")) }
   }
-  if kind != 1 { return Err((1003, "this socket only takes text")) }
-  let text = payload.toText() else { return Err((1007, "a text message has to be UTF-8")) } // which C has checked already
-  if $isType<In, string>() { return Ok($asSame<string, In>(text)) } // as is, with no JSON involved, so a socket of strings doesn't pull JSON in at all
-  return match if let f = format { f.decode<In>(text) } else { json.decode<In>(text) } {
+  if $isType<In, string>() { return Ok($asSame<string, In>(sl_fetch_ws_text(socket))) } // as is, with no JSON involved, so a socket of strings doesn't pull JSON in at all
+  return match if let f = format { f.decode<In>(sl_fetch_ws_text(socket)) } else { json.decode<In>(sl_fetch_ws_text(socket)) } {
     Ok(value) => Ok(value)
     Err(found) => Err((1007, found.problems.first()?.message ?? "that isn't what this socket takes"))
   }
@@ -1139,7 +1139,7 @@ fn readMessages<In: Marshal, Out: Marshal>(socket: WebSocket<In, Out>): Result<v
   while true {
     let kind = sl_fetch_ws_read(socket.conn)
     if kind == 0 { return Ok() }
-    match messageOf<In>(kind, sl_fetch_ws_message(socket.conn), socket.format) {
+    match messageOf<In>(kind, socket.conn, socket.format) {
       Ok(value) => socket.inbox.send(value)
       Err((code, why)) => {
         sl_fetch_ws_close(socket.conn, code, why.cut(123))
