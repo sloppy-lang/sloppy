@@ -3999,10 +3999,12 @@ find_instance :: proc(f: ^Fn_Info, from, to: []^Type) -> ^Instance {
 
 // `type_key`, and which variant each type argument is when a method of `t`'s that a table or helper calls, those `iface` has or `method`, can tell
 // a variant from its union (see `variant_part`). `Box<Shape.Circle>`'s table calls other instances than `Box<Shape>`'s then, and otherwise it's
-// the same table.
+// the same table. Which function types are in `t` are in it too, as in `find_instance`'s key, so `Box<fn(): int>`'s table isn't
+// `Box<fn(int): string>`'s, whose methods are other instances; a type that has none has the key, and the C, it had.
 @(private = "file")
 key_apart :: proc(t: ^Type, iface: ^Type, method: ^Fn_Info = nil) -> string {
 	key := type_key(t)
+	if has_a_fn_type(t) do key = tprintf("%s;%s", key, described_name(t))
 	if t.kind != .Named do return key
 	has_variant := false
 	for a in t.args do if prune(a).kind == .Variant do has_variant = true

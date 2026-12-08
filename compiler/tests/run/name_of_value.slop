@@ -18,6 +18,9 @@ type Box<T> = { inner: T }
 fn describe<T>(): string { return shape.nameOf<T>() }
 fn describeValue<T>(x: T): string { return shape.nameOfValue(x) }
 fn Box.named(self): string { return describeValue(self.inner) }
+interface Named { fn named(self): string }
+type Held<T>: Named = { inner: T }
+fn Held.named(self): string { return shape.nameOf<T>() }
 
 fn main() {
   let a: Faulty = Hidden { note: "n" }
@@ -44,4 +47,10 @@ fn main() {
   let g = (x: int) => "${x}"
   print("${describeValue(f)}; ${describeValue(g)}; ${describeValue(Box { inner: f })}; ${describeValue(Box { inner: g })}") // expect: fn(): int; fn(int): string; Box<fn(): int>; Box<fn(int): string>
   print("${Box { inner: f }.named()}; ${Box { inner: g }.named()}") // expect: fn(): int; fn(int): string
+  // A generic type held as an interface has a table for each function type it's given, so its methods are those made for that one.
+  let one: Named = Held { inner: f }
+  let two: Named = Held { inner: g }
+  print("${two.named()}; ${one.named()}; ${shape.nameOfValue(two)}; ${shape.nameOfValue(one)}") // expect: fn(int): string; fn(): int; Held<fn(int): string>; Held<fn(): int>
+  let named: List<Named> = [Held { inner: g }, Held { inner: f }, Held { inner: 1 }]
+  print(named.map(x => x.named()).join(", ")) // expect: fn(int): string, fn(): int, int
 }
