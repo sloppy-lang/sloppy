@@ -1,5 +1,6 @@
 // Each name is its own in C: a name past ASCII and one that spells its bytes, a program's `__x` and `x`, and C's `y1`, called where bytes
-// are lent to C.
+// are lent to C. A header's `u32` and `p256`, and its macros `a0`, `p0`, `t1` and `T1`, meet nothing of the generator's, which numbers its
+// own after `sl_`.
 extern "math.h" {
   fn y1(x: float): float
   fn j0(x: float): float
@@ -7,6 +8,14 @@ extern "math.h" {
 
 extern "support/c_names.h" {
   fn c_names_count(b: Bytes): int
+  type U32 = int "u32"
+  fn add_u32(a: U32, b: U32): U32
+  fn p256(x: int): int
+}
+
+fn twice(a: int, b: int?): int {
+  let t = a + (b ?? 0)
+  return p256(t)
 }
 
 type Odd = { é: int, _c3_a9: int, a_: int, a__b: int, __x: int, x: int, _u: int, u: int }
@@ -41,4 +50,5 @@ fn main() {
   // expect: Odd
   print("${é()} ${_c3_a9()}") // expect: 1 2
   print("${lent("abc") > 2.0}") // expect: true
+  print("${twice(1, Some(2))} ${add_u32(U32(2), U32(3))}") // expect: 6 5
 }

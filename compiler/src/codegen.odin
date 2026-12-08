@@ -375,7 +375,8 @@ nearest_users_place :: proc() -> (file: ^Source_File, pos: Pos, end: int) {
 @(private = "file")
 IMMORTAL_HEADER :: "{{{1, SL_IMMORTAL}}, NULL}"
 
-// A local's name, such as `t12`: the prefix and then `next_id`, in one allocation and without a format. dbui's `check` makes more than 80,000.
+// A local's name, such as `sl_t12`: `sl_`, the prefix and then `next_id`, in one allocation and without a format. The `sl_` is so no C library's
+// name, as `u32` or `p256`, is ever one of them, where a local would hide it: see GENERATED_NUMBERED. dbui's `check` makes more than 80,000.
 @(private = "file")
 local_name :: proc(prefix: string) -> string {
 	n := next_id()
@@ -387,7 +388,7 @@ local_name :: proc(prefix: string) -> string {
 		n /= 10
 		if n == 0 do break
 	}
-	return strings.concatenate({prefix, string(digits[i:])})
+	return strings.concatenate({"sl_", prefix, string(digits[i:])})
 }
 
 // A number for a local, counted per function, so a function's C doesn't depend on any other.
@@ -849,7 +850,7 @@ note_debug_type :: proc(ct: ^C_Type, t: ^Type) {
 	case is_table(info): kind = len(t.args) > 1 ? "map" : "set"
 	case info.kind == .Union: kind = "union"
 	}
-	sbprintf(&g.debug_types, "'T%d':('%s','%s'", ct.id, kind, type_name(t))
+	sbprintf(&g.debug_types, "'sl_T%d':('%s','%s'", ct.id, kind, type_name(t))
 	if info.kind == .Union && !is_list(info) && !is_table(info) {
 		strings.write_string(&g.debug_types, ",[")
 		for v in info.variants do sbprintf(&g.debug_types, "'%s',", v.name)
@@ -870,14 +871,14 @@ declared_ctype :: proc(type: ^Type) -> string {
 	key := type_key(t)
 	if name, ok := g.debug_distinct[key]; ok do return name
 	name := ct.name
-	if strings.has_prefix(ct.name, "T") {
+	if strings.has_prefix(ct.name, "sl_T") {
 		tag := strings.trim_suffix(ct.name, " *")
 		if tag != ct.name && strings.contains(string(g.types.buf[:]), tprintf("struct %s {{", tag)) {
-			name = aprintf("D%d", stable_id(tprintf("distinct %s", key)))
+			name = aprintf("sl_D%d", stable_id(tprintf("distinct %s", key)))
 			sbprintf(&g.debug_typedefs, "typedef struct %s %s;\n", tag, tag)
 		}
 	} else if ct.name != "SlUnit" {
-		name = aprintf("D%d", stable_id(tprintf("distinct %s", key)))
+		name = aprintf("sl_D%d", stable_id(tprintf("distinct %s", key)))
 	}
 	if name != ct.name {
 		sbprintf(&g.debug_typedefs, "typedef %s %s; /* %s */\n", ct.name, name, key)
@@ -1053,8 +1054,8 @@ without_names :: proc(b: ^strings.Builder, struct_name: string, names: []string,
 				continue
 			}
 			at := -1
-			// A field's C name starts `f_`, a variant's `v_f_`, and a variant's unnamed value is `p0` and on.
-			if word[0] == 'f' || word[0] == 'v' || word[0] == 'p' {
+			// A field's C name starts `f_`, a variant's `v_f_`, and a variant's unnamed value is `sl_p0` and on.
+			if word[0] == 'f' || word[0] == 'v' || strings.has_prefix(word, "sl_p") {
 				for name, j in names {
 					if name == word {
 						at = j
@@ -1224,7 +1225,7 @@ visit_of :: proc(ct: ^C_Type, t: ^Type, value, label: string) -> string {
 		sbprintf(&b, "static void trv_%d(%s x, SlVisit visit, const char *label) {{\n  switch (x.tag) {{\n", ct.id, ct.name)
 		if u.kind == .Set {
 			for m, i in u.members {
-				if v := visit_of(ctype(m), m, tprintf("x.as.m%d", i), "label"); v != "" do sbprintf(&b, "  case %d: %s break;\n", i, v)
+				if v := visit_of(ctype(m), m, tprintf("x.as.sl_m%d", i), "label"); v != "" do sbprintf(&b, "  case %d: %s break;\n", i, v)
 			}
 		} else {
 			for variant, i in u.info.variants {
@@ -1293,7 +1294,7 @@ share_of :: proc(ct: ^C_Type, value: string, protos, bodies: ^strings.Builder) -
 		sbprintf(&b, "static void shv_%d(%s x) {{\n  switch (x.tag) {{\n", ct.id, ct.name)
 		if u.kind == .Set {
 			for m, i in u.members {
-				if s := share_of(ctype(m), tprintf("x.as.m%d", i), protos, bodies); s != "" do sbprintf(&b, "  case %d: %s break;\n", i, s)
+				if s := share_of(ctype(m), tprintf("x.as.sl_m%d", i), protos, bodies); s != "" do sbprintf(&b, "  case %d: %s break;\n", i, s)
 			}
 		} else {
 			for variant, i in u.info.variants {
@@ -1369,16 +1370,16 @@ is_cycle_root :: proc(t: ^Type) -> bool {
 
 @(private = "file")
 define_record :: proc(ct: ^C_Type, t: ^Type) {
-	ct.name = aprintf("T%d *", ct.id)
+	ct.name = aprintf("sl_T%d *", ct.id)
 	ct.rc, ct.heap = true, true
 	ct.zero = "NULL"
-	sbprintf(&g.types, "typedef struct T%d T%d; /* %s */\n", ct.id, ct.id, ct.key)
+	sbprintf(&g.types, "typedef struct sl_T%d sl_T%d; /* %s */\n", ct.id, ct.id, ct.key)
 	fields := make([dynamic]^C_Type, context.temp_allocator)
 	for f in t.info.fields do append(&fields, field_ctype(t, f.type))
 	ct.root = is_cycle_root(t)
 	// `struct "wuffs_base__status" { .. }`: C's own struct, whole, after the fields the declaration names. See `struct_into`.
 	whole := c_struct_of(t) != nil && c_struct_of(t).rest ? c_struct_of(t).c_name : ""
-	sbprintf(&g.types, "struct T%d {{\n  SlObj h;\n%s", ct.id, ct.root ? ROOT_AT : "")
+	sbprintf(&g.types, "struct sl_T%d {{\n  SlObj h;\n%s", ct.id, ct.root ? ROOT_AT : "")
 	for f, i in t.info.fields do sbprintf(&g.types, "  %s %s;\n", debug_lines ? declared_ctype(subst(f.type, t.info.params, t.args)) : fields[i].name, c_field(f.name))
 	// Its size is asked for first, inside the struct, so it's in every file the record is in. For a type C only names, that's an error
 	// that names the type, with both compilers, which `incomplete_structs` in c_errors.odin goes by. gcc's for the member itself only says
@@ -1386,9 +1387,9 @@ define_record :: proc(ct: ^C_Type, t: ^Type) {
 	if whole != "" do sbprintf(&g.types, "  _Static_assert(sizeof(%s) > 0, \"\");\n  %s %s;\n", whole, whole, C_WHOLE)
 	sbprintf(&g.types, "}};\n")
 
-	struct_name := tprintf("T%d", ct.id)
+	struct_name := tprintf("sl_T%d", ct.id)
 	drop := strings.builder_make(context.temp_allocator)
-	sbprintf(&drop, "\n%s  T%d *x = (T%d *)o;\n", ct.root ? "  sl_cycle_forget(o);\n" : "", ct.id, ct.id)
+	sbprintf(&drop, "\n%s  sl_T%d *x = (sl_T%d *)o;\n", ct.root ? "  sl_cycle_forget(o);\n" : "", ct.id, ct.id)
 	for f, i in t.info.fields {
 		if rel := release_of(fields[i], tprintf("x->%s", c_field(f.name))); rel != "" do sbprintf(&drop, "  %s\n", rel)
 	}
@@ -1466,7 +1467,7 @@ variant_slots :: proc(t: ^Type, index: int) -> []Slot {
 	variant := t.info.variants[index]
 	slots := make([dynamic]Slot)
 	for f in variant.fields do append(&slots, Slot{c_field(f.name), field_ctype(t, f.type), subst(f.type, t.info.params, t.args)})
-	for p, i in variant.payload do append(&slots, Slot{aprintf("p%d", i), field_ctype(t, p), subst(p, t.info.params, t.args)})
+	for p, i in variant.payload do append(&slots, Slot{aprintf("sl_p%d", i), field_ctype(t, p), subst(p, t.info.params, t.args)})
 	return slots[:]
 }
 
@@ -1509,20 +1510,20 @@ write_release_switch :: proc(b: ^strings.Builder, t: ^Type, slots: [][]Slot, acc
 
 @(private = "file")
 define_heap_union :: proc(ct: ^C_Type, t: ^Type) {
-	ct.name = aprintf("T%d *", ct.id)
+	ct.name = aprintf("sl_T%d *", ct.id)
 	ct.rc, ct.heap = !is_enum(t.info), true
 	ct.zero = "NULL"
-	sbprintf(&g.types, "typedef struct T%d T%d; /* %s */\n", ct.id, ct.id, ct.key)
+	sbprintf(&g.types, "typedef struct sl_T%d sl_T%d; /* %s */\n", ct.id, ct.id, ct.key)
 	slots := make([][]Slot, len(t.info.variants))
 	for _, i in t.info.variants do slots[i] = variant_slots(t, i)
 	ct.root = is_cycle_root(t)
-	sbprintf(&g.types, "struct T%d {{\n  SlObj h;\n%s  int32_t tag;\n", ct.id, ct.root ? ROOT_AT : "")
+	sbprintf(&g.types, "struct sl_T%d {{\n  SlObj h;\n%s  int32_t tag;\n", ct.id, ct.root ? ROOT_AT : "")
 	write_union_body(&g.types, t, slots)
 	sbprintf(&g.types, "}};\n")
 
-	struct_name := tprintf("T%d", ct.id)
+	struct_name := tprintf("sl_T%d", ct.id)
 	drop := strings.builder_make(context.temp_allocator)
-	sbprintf(&drop, "\n%s  T%d *x = (T%d *)o;\n", ct.root ? "  sl_cycle_forget(o);\n" : "", ct.id, ct.id)
+	sbprintf(&drop, "\n%s  sl_T%d *x = (sl_T%d *)o;\n", ct.root ? "  sl_cycle_forget(o);\n" : "", ct.id, ct.id)
 	write_release_switch(&drop, t, slots, "x->")
 
 	share := Share_Def{struct_name = struct_name}
@@ -1603,7 +1604,7 @@ counts :: proc(t: ^Type) -> bool {
 // `Option` and `Result` live on the stack: they're everywhere, and they can't be recursive on their own.
 @(private = "file")
 define_by_value_union :: proc(ct: ^C_Type, t: ^Type) {
-	ct.name = aprintf("T%d", ct.id)
+	ct.name = aprintf("sl_T%d", ct.id)
 	ct.rc = counts(t)
 	slots := make([][]Slot, len(t.info.variants))
 	for _, i in t.info.variants do slots[i] = variant_slots(t, i)
@@ -1616,13 +1617,13 @@ define_by_value_union :: proc(ct: ^C_Type, t: ^Type) {
 	b := strings.builder_make(context.temp_allocator)
 	sbprintf(&b, "typedef struct {{ /* %s */\n  uint8_t tag;\n", ct.key)
 	write_union_body(&b, t, slots)
-	sbprintf(&b, "}} T%d;\n", ct.id)
+	sbprintf(&b, "}} sl_T%d;\n", ct.id)
 	strings.write_string(&g.types, strings.to_string(b))
 	if !ct.rc do return
-	sbprintf(&g.protos, "static void ret_%d(T%d x);\nstatic void rel_%d(T%d x);\n", ct.id, ct.id, ct.id, ct.id)
-	sbprintf(&g.funcs, "static void rel_%d(T%d x) {{\n", ct.id, ct.id)
+	sbprintf(&g.protos, "static void ret_%d(sl_T%d x);\nstatic void rel_%d(sl_T%d x);\n", ct.id, ct.id, ct.id, ct.id)
+	sbprintf(&g.funcs, "static void rel_%d(sl_T%d x) {{\n", ct.id, ct.id)
 	write_release_switch(&g.funcs, t, slots, "x.")
-	sbprintf(&g.funcs, "}}\n\nstatic void ret_%d(T%d x) {{\n  switch (x.tag) {{\n", ct.id, ct.id)
+	sbprintf(&g.funcs, "}}\n\nstatic void ret_%d(sl_T%d x) {{\n  switch (x.tag) {{\n", ct.id, ct.id)
 	for s, i in slots {
 		for slot in s {
 			if r := retain_of(slot.ct, tprintf("x.as.%s.%s", c_variant(t.info.variants[i].name), slot.name)); r != "" {
@@ -1635,7 +1636,7 @@ define_by_value_union :: proc(ct: ^C_Type, t: ^Type) {
 
 @(private = "file")
 define_set :: proc(ct: ^C_Type, t: ^Type) {
-	ct.name = aprintf("T%d", ct.id)
+	ct.name = aprintf("sl_T%d", ct.id)
 	ct.rc = counts(t) // before its members are defined, as for an `Option`
 	members := make([]^C_Type, len(t.members))
 	members_count := false
@@ -1646,81 +1647,81 @@ define_set :: proc(ct: ^C_Type, t: ^Type) {
 	if members_count != ct.rc do gen_error(aprintf("the code generator worked out wrongly whether `%s` holds anything counted", type_name(t)))
 	b := strings.builder_make(context.temp_allocator)
 	sbprintf(&b, "typedef struct {{ /* %s */\n  int32_t tag;\n  union {{\n", ct.key)
-	for m, i in members do sbprintf(&b, "    %s m%d;\n", m.name, i)
-	sbprintf(&b, "  }} as;\n}} T%d;\n", ct.id)
+	for m, i in members do sbprintf(&b, "    %s sl_m%d;\n", m.name, i)
+	sbprintf(&b, "  }} as;\n}} sl_T%d;\n", ct.id)
 	strings.write_string(&g.types, strings.to_string(b))
 	if !ct.rc do return
-	sbprintf(&g.protos, "static void ret_%d(T%d x);\nstatic void rel_%d(T%d x);\n", ct.id, ct.id, ct.id, ct.id)
-	sbprintf(&g.funcs, "static void rel_%d(T%d x) {{\n  switch (x.tag) {{\n", ct.id, ct.id)
+	sbprintf(&g.protos, "static void ret_%d(sl_T%d x);\nstatic void rel_%d(sl_T%d x);\n", ct.id, ct.id, ct.id, ct.id)
+	sbprintf(&g.funcs, "static void rel_%d(sl_T%d x) {{\n  switch (x.tag) {{\n", ct.id, ct.id)
 	for m, i in members {
-		if rel := release_of(m, tprintf("x.as.m%d", i)); rel != "" do sbprintf(&g.funcs, "  case %d: %s break;\n", i, rel)
+		if rel := release_of(m, tprintf("x.as.sl_m%d", i)); rel != "" do sbprintf(&g.funcs, "  case %d: %s break;\n", i, rel)
 	}
-	sbprintf(&g.funcs, "  default: break;\n  }}\n}}\n\nstatic void ret_%d(T%d x) {{\n  switch (x.tag) {{\n", ct.id, ct.id)
+	sbprintf(&g.funcs, "  default: break;\n  }}\n}}\n\nstatic void ret_%d(sl_T%d x) {{\n  switch (x.tag) {{\n", ct.id, ct.id)
 	for m, i in members {
-		if r := retain_of(m, tprintf("x.as.m%d", i)); r != "" do sbprintf(&g.funcs, "  case %d: %s break;\n", i, r)
+		if r := retain_of(m, tprintf("x.as.sl_m%d", i)); r != "" do sbprintf(&g.funcs, "  case %d: %s break;\n", i, r)
 	}
 	sbprintf(&g.funcs, "  default: break;\n  }}\n}}\n\n")
 }
 
 @(private = "file")
 define_interface :: proc(ct: ^C_Type, t: ^Type) {
-	ct.name = aprintf("T%d", ct.id)
+	ct.name = aprintf("sl_T%d", ct.id)
 	ct.rc = true
-	sbprintf(&g.types, "typedef struct {{ /* %s */\n  SlObj *self;\n  void *const *vt;\n}} T%d;\n", ct.key, ct.id)
-	sbprintf(&g.protos, "static void ret_%d(T%d x) {{ sl_retain(x.self); }}\nstatic void rel_%d(T%d x) {{ sl_release(x.self); }}\n", ct.id, ct.id, ct.id, ct.id)
+	sbprintf(&g.types, "typedef struct {{ /* %s */\n  SlObj *self;\n  void *const *vt;\n}} sl_T%d;\n", ct.key, ct.id)
+	sbprintf(&g.protos, "static void ret_%d(sl_T%d x) {{ sl_retain(x.self); }}\nstatic void rel_%d(sl_T%d x) {{ sl_release(x.self); }}\n", ct.id, ct.id, ct.id, ct.id)
 }
 
 @(private = "file")
 define_list :: proc(ct: ^C_Type, t: ^Type) {
-	ct.name = aprintf("T%d *", ct.id)
+	ct.name = aprintf("sl_T%d *", ct.id)
 	ct.rc, ct.heap = true, true
 	ct.zero = "NULL"
 	id := ct.id
 	item := ctype(t.args[0])
 	ct.root = is_cycle_root(t)
 	room := twin_is_root(t)
-	sbprintf(&g.types, "typedef struct T%d {{ /* %s */\n  SlObj h;\n%s  int64_t f_length;\n  int64_t cap;\n  %s *items;\n}} T%d;\n", id, ct.key, room ? ROOT_AT : "", debug_lines ? declared_ctype(t.args[0]) : item.name, id)
+	sbprintf(&g.types, "typedef struct sl_T%d {{ /* %s */\n  SlObj h;\n%s  int64_t f_length;\n  int64_t cap;\n  %s *items;\n}} sl_T%d;\n", id, ct.key, room ? ROOT_AT : "", debug_lines ? declared_ctype(t.args[0]) : item.name, id)
 	rel := release_of(item, "l->items[i]")
 	ret := retain_of(item, "out->items[i]")
 	trace := ""
 	if v := visit_of(item, t.args[0], "x->items[i]", `"[]"`); v != "" do trace = tprintf("  for (int64_t i = 0; i < x->f_length; i++) {{ %s }}\n", v)
 	ct.drop_fn = define_drop({
 		own = tprintf("%d", id),
-		struct_name = tprintf("T%d", id),
-		body = tprintf("%s\n  T%d *l = (T%d *)o;\n  for (int64_t i = 0; i < l->f_length; i++) {{ %s }}\n  if ((void *)l->items != (void *)(l + 1)) sl_buf_free(l->items);\n", ct.root ? "\n  sl_cycle_forget(o);" : "", id, id, rel),
+		struct_name = tprintf("sl_T%d", id),
+		body = tprintf("%s\n  sl_T%d *l = (sl_T%d *)o;\n  for (int64_t i = 0; i < l->f_length; i++) {{ %s }}\n  if ((void *)l->items != (void *)(l + 1)) sl_buf_free(l->items);\n", ct.root ? "\n  sl_cycle_forget(o);" : "", id, id, rel),
 		// Never refused, even for a `MutList`: `freeze` keeps the object it was given, so a list that's now immutable can have this drop. What holds a `MutList` is refused instead.
-		share = {struct_name = tprintf("T%d", id), fields = []Share_Field{{item, "x->items[i]", ""}}, each = true, forget = ct.root},
+		share = {struct_name = tprintf("sl_T%d", id), fields = []Share_Field{{item, "x->items[i]", ""}}, each = true, forget = ct.root},
 		trace = trace,
 		label = c_string(cycle_name(t)),
 		root = ct.root,
 		layout = tprintf("list%s, %s", room ? ", root" : "", place_of(item)),
 	})
-	sbprintf(&g.protos, "static T%d *list_new_%d(int64_t cap);\nstatic void list_push_%d(T%d *l, %s item);\nstatic T%d *list_copy_%d(T%d *from);\n", id, id, id, id, item.name, id, id, id)
-	sbprintf(&g.funcs, `static T%d *list_new_%d(int64_t cap) {{
+	sbprintf(&g.protos, "static sl_T%d *list_new_%d(int64_t cap);\nstatic void list_push_%d(sl_T%d *l, %s item);\nstatic sl_T%d *list_copy_%d(sl_T%d *from);\n", id, id, id, id, item.name, id, id, id)
+	sbprintf(&g.funcs, `static sl_T%d *list_new_%d(int64_t cap) {{
   if (cap <= 0) cap = 4;
   size_t bytes = sizeof(%s) * (size_t)cap;
   bool inside = bytes <= SL_LIST_INSIDE;
-  T%d *l = %s;
+  sl_T%d *l = %s;
   l->cap = cap;
   l->items = inside ? (void *)(l + 1) : sl_buf_alloc(bytes);
   if (!l->items) abort();
   return l;
 }}
 
-static void list_push_%d(T%d *l, %s item) {{
+static void list_push_%d(sl_T%d *l, %s item) {{
   if (l->f_length == l->cap) l->items = sl_list_grow(l->items, &l->cap, l + 1, sizeof(%s));
   l->items[l->f_length++] = item;
 }}
 
-static T%d *list_copy_%d(T%d *from) {{
-  T%d *out = list_new_%d(from->f_length + 1);
+static sl_T%d *list_copy_%d(sl_T%d *from) {{
+  sl_T%d *out = list_new_%d(from->f_length + 1);
   out->f_length = from->f_length;
   memcpy(out->items, from->items, sizeof(%s) * (size_t)from->f_length);
   for (int64_t i = 0; i < out->f_length; i++) {{ %s }}
   return out;
 }}
 
-`, id, id, item.name, id, object_alloc(ct, tprintf("sl_alloc_more(sizeof(T%d), inside ? bytes : 0, %s)", id, ct.drop_fn)), id, id, item.name, item.name, id, id, id, id, id, item.name, ret)
+`, id, id, item.name, id, object_alloc(ct, tprintf("sl_alloc_more(sizeof(sl_T%d), inside ? bytes : 0, %s)", id, ct.drop_fn)), id, id, item.name, item.name, id, id, id, id, id, item.name, ret)
 }
 
 @(private = "file")
@@ -1752,7 +1753,7 @@ define_channel :: proc(ct: ^C_Type, t: ^Type) {
 // and everything that walks `entries` steps over holes. `used` is how far entries go. Once a quarter of the room is holes, adding closes them up instead of growing.
 @(private = "file")
 define_table :: proc(ct: ^C_Type, t: ^Type) {
-	ct.name = aprintf("T%d *", ct.id)
+	ct.name = aprintf("sl_T%d *", ct.id)
 	ct.rc, ct.heap = true, true
 	ct.zero = "NULL"
 	id := ct.id
@@ -1763,26 +1764,26 @@ define_table :: proc(ct: ^C_Type, t: ^Type) {
 	// A set counts its changes, so a `for` over a `MutSet` can tell it changed. A `Set` is the same in memory, as `freeze` hands one over as the other.
 	counted := t.info.name == "Set" || t.info.name == "MutSet"
 	bump := counted ? "\n  m->changes++;" : ""
-	sbprintf(&g.types, "typedef struct {{ %s k; %s v; uint64_t hash; }} E%d;\n", debug_lines ? declared_ctype(t.args[0]) : k.name, debug_lines && len(t.args) > 1 ? declared_ctype(t.args[1]) : v.name, id)
+	sbprintf(&g.types, "typedef struct {{ %s k; %s v; uint64_t hash; }} sl_E%d;\n", debug_lines ? declared_ctype(t.args[0]) : k.name, debug_lines && len(t.args) > 1 ? declared_ctype(t.args[1]) : v.name, id)
 	ct.root = is_cycle_root(t)
 	room := twin_is_root(t)
-	sbprintf(&g.types, "typedef struct T%d {{ /* %s */\n  SlObj h;\n%s  int64_t f_length;\n  int64_t used;\n  int64_t cap;\n  E%d *entries;\n  int64_t index_cap;\n  int32_t *index;\n%s}} T%d;\n", id, ct.key, room ? ROOT_AT : "", id, counted ? "  int64_t changes;\n" : "", id)
-	sbprintf(&g.protos, "static void table_take_%d(T%d *m, int64_t e);\n", id, id)
+	sbprintf(&g.types, "typedef struct sl_T%d {{ /* %s */\n  SlObj h;\n%s  int64_t f_length;\n  int64_t used;\n  int64_t cap;\n  sl_E%d *entries;\n  int64_t index_cap;\n  int32_t *index;\n%s}} sl_T%d;\n", id, ct.key, room ? ROOT_AT : "", id, counted ? "  int64_t changes;\n" : "", id)
+	sbprintf(&g.protos, "static void table_take_%d(sl_T%d *m, int64_t e);\n", id, id)
 	visit_k, visit_v := visit_of(k, t.args[0], "x->entries[i].k", `"[key]"`), len(t.args) > 1 ? visit_of(v, t.args[1], "x->entries[i].v", `"[]"`) : ""
 	trace := ""
 	if visit_k != "" || visit_v != "" do trace = tprintf("  for (int64_t i = 0; i < x->used; i++) {{ if (x->entries[i].hash & SL_ENTRY_DEAD) continue; %s %s }}\n", visit_k, visit_v)
 	ct.drop_fn = define_drop({
 		own = tprintf("%d", id),
-		struct_name = tprintf("T%d", id),
-		body = tprintf("%s\n  T%d *m = (T%d *)o;\n  for (int64_t i = 0; i < m->used; i++) {{ if (m->entries[i].hash & SL_ENTRY_DEAD) continue; %s %s }}\n  sl_buf_free(m->entries);\n  sl_buf_free(m->index);\n", ct.root ? "\n  sl_cycle_forget(o);" : "", id, id, release_of(k, "m->entries[i].k"), release_of(v, "m->entries[i].v")),
-		share = {struct_name = tprintf("T%d", id), fields = []Share_Field{{k, "x->entries[i].k", ""}, {v, "x->entries[i].v", ""}}, each = true, forget = ct.root, table = true},
+		struct_name = tprintf("sl_T%d", id),
+		body = tprintf("%s\n  sl_T%d *m = (sl_T%d *)o;\n  for (int64_t i = 0; i < m->used; i++) {{ if (m->entries[i].hash & SL_ENTRY_DEAD) continue; %s %s }}\n  sl_buf_free(m->entries);\n  sl_buf_free(m->index);\n", ct.root ? "\n  sl_cycle_forget(o);" : "", id, id, release_of(k, "m->entries[i].k"), release_of(v, "m->entries[i].v")),
+		share = {struct_name = tprintf("sl_T%d", id), fields = []Share_Field{{k, "x->entries[i].k", ""}, {v, "x->entries[i].v", ""}}, each = true, forget = ct.root, table = true},
 		trace = trace,
 		label = c_string(cycle_name(t)),
 		root = ct.root,
 		layout = tprintf("table%s, %s, %s", room ? ", root" : "", place_of(k), place_of(v)),
 	})
-	sbprintf(&g.protos, "static T%d *table_new_%d(void);\nstatic int64_t table_find_%d(T%d *m, %s k, uint64_t h);\nstatic void table_put_%d(T%d *m, %s k, %s v);\nstatic T%d *table_copy_%d(T%d *from);\n", id, id, id, id, k.name, id, id, k.name, v.name, id, id, id)
-	sbprintf(&g.funcs, `static void table_index_%d(T%d *m) {{
+	sbprintf(&g.protos, "static sl_T%d *table_new_%d(void);\nstatic int64_t table_find_%d(sl_T%d *m, %s k, uint64_t h);\nstatic void table_put_%d(sl_T%d *m, %s k, %s v);\nstatic sl_T%d *table_copy_%d(sl_T%d *from);\n", id, id, id, id, k.name, id, id, k.name, v.name, id, id, id)
+	sbprintf(&g.funcs, `static void table_index_%d(sl_T%d *m) {{
   memset(m->index, 0xff, sizeof(int32_t) * (size_t)m->index_cap);
   uint64_t mask = (uint64_t)m->index_cap - 1;
   for (int64_t i = 0; i < m->used; i++) {{
@@ -1793,11 +1794,11 @@ define_table :: proc(ct: ^C_Type, t: ^Type) {
   }}
 }}
 
-static T%d *table_new_%d(void) {{
-  T%d *m = %s;
+static sl_T%d *table_new_%d(void) {{
+  sl_T%d *m = %s;
   m->used = 0;%s
   m->cap = 8;
-  m->entries = sl_buf_alloc(sizeof(E%d) * 8);
+  m->entries = sl_buf_alloc(sizeof(sl_E%d) * 8);
   m->index_cap = 16;
   m->index = sl_buf_alloc(sizeof(int32_t) * 16);
   if (!m->entries || !m->index) abort();
@@ -1805,7 +1806,7 @@ static T%d *table_new_%d(void) {{
   return m;
 }}
 
-static int64_t table_find_%d(T%d *m, %s k, uint64_t h) {{
+static int64_t table_find_%d(sl_T%d *m, %s k, uint64_t h) {{
   h &= ~SL_ENTRY_DEAD;
   uint64_t mask = (uint64_t)m->index_cap - 1;
   for (uint64_t at = h & mask;; at = (at + 1) & mask) {{
@@ -1815,7 +1816,7 @@ static int64_t table_find_%d(T%d *m, %s k, uint64_t h) {{
   }}
 }}
 
-static void table_put_%d(T%d *m, %s k, %s v) {{
+static void table_put_%d(sl_T%d *m, %s k, %s v) {{
   uint64_t h = hash_%d(k) & ~SL_ENTRY_DEAD;
   int64_t found = table_find_%d(m, k, h);
   if (found >= 0) {{
@@ -1834,7 +1835,7 @@ static void table_put_%d(T%d *m, %s k, %s v) {{
       table_index_%d(m);
     }} else {{
       m->cap *= 2;
-      m->entries = sl_buf_grow(m->entries, sizeof(E%d) * (size_t)m->cap);
+      m->entries = sl_buf_grow(m->entries, sizeof(sl_E%d) * (size_t)m->cap);
       if (!m->entries) abort();
     }}
   }}
@@ -1849,12 +1850,12 @@ static void table_put_%d(T%d *m, %s k, %s v) {{
   uint64_t at = h & mask;
   while (m->index[at] >= 0) at = (at + 1) & mask;
   m->index[at] = (int32_t)m->used;
-  m->entries[m->used++] = (E%d){{k, v, h}};
+  m->entries[m->used++] = (sl_E%d){{k, v, h}};
   m->f_length++;%s
 }}
 
 /* Takes an entry out of the index, moving back whatever probed past it so nothing has to step over a gap there, and leaves a hole in the entries. */
-static void table_take_%d(T%d *m, int64_t e) {{
+static void table_take_%d(sl_T%d *m, int64_t e) {{
   uint64_t mask = (uint64_t)m->index_cap - 1;
   uint64_t hole = m->entries[e].hash & mask;
   while (m->index[hole] != (int32_t)e) hole = (hole + 1) & mask;
@@ -1871,10 +1872,10 @@ static void table_take_%d(T%d *m, int64_t e) {{
   while (m->used > 0 && (m->entries[m->used - 1].hash & SL_ENTRY_DEAD)) m->used--;
 }}
 
-static T%d *table_copy_%d(T%d *from) {{
-  T%d *m = table_new_%d();
+static sl_T%d *table_copy_%d(sl_T%d *from) {{
+  sl_T%d *m = table_new_%d();
   for (int64_t i = 0; i < from->used; i++) {{
-    E%d e = from->entries[i];
+    sl_E%d e = from->entries[i];
     if (e.hash & SL_ENTRY_DEAD) continue;
     %s
     %s
@@ -1884,7 +1885,7 @@ static T%d *table_copy_%d(T%d *from) {{
 }}
 
 `,
-		id, id, id, id, id, object_alloc(ct, tprintf("sl_alloc(sizeof(T%d), %s)", id, ct.drop_fn)), counted ? "\n  m->changes = 0;" : "", id,
+		id, id, id, id, id, object_alloc(ct, tprintf("sl_alloc(sizeof(sl_T%d), %s)", id, ct.drop_fn)), counted ? "\n  m->changes = 0;" : "", id,
 		id, id, k.name, k.id,
 		id, id, k.name, v.name, k.id, id, release_of(k, "k"), release_of(v, "m->entries[found].v"), id, id, id, id, bump,
 		id, id, bump, id, id, id, id, id, id, retain_of(k, "e.k"), retain_of(v, "e.v"), id)
@@ -1973,7 +1974,7 @@ need_eq :: proc(ct: ^C_Type) {
 		for m, i in t.members {
 			member := ctype(m)
 			need_eq(member)
-			sbprintf(&b, "  case %d: return eq_%d(a.as.m%d, b.as.m%d);\n", i, member.id, i, i)
+			sbprintf(&b, "  case %d: return eq_%d(a.as.sl_m%d, b.as.sl_m%d);\n", i, member.id, i, i)
 		}
 		strings.write_string(&b, "  default: return true;\n  }\n")
 	case .Fn:
@@ -2054,7 +2055,7 @@ need_hash :: proc(ct: ^C_Type) {
 		for m, i in t.members {
 			member := ctype(m)
 			need_hash(member)
-			sbprintf(&b, "  case %d: return sl_hash_combine(%d, hash_%d(a.as.m%d));\n", i, i, member.id, i)
+			sbprintf(&b, "  case %d: return sl_hash_combine(%d, hash_%d(a.as.sl_m%d));\n", i, i, member.id, i)
 		}
 		strings.write_string(&b, "  default: return 0;\n  }\n")
 	case .Fn:
@@ -2261,7 +2262,7 @@ emit_show :: proc(ct: ^C_Type, t: ^Type, id: int) {
 	case .Set:
 		strings.write_string(&b, "  switch (a.tag) {\n")
 		for m, i in t.members {
-			sbprintf(&b, "  case %d: %s break;\n", i, show_call(m, "b", tprintf("a.as.m%d", i)))
+			sbprintf(&b, "  case %d: %s break;\n", i, show_call(m, "b", tprintf("a.as.sl_m%d", i)))
 		}
 		strings.write_string(&b, "  default: break;\n  }\n")
 	case .Named:
@@ -2656,7 +2657,7 @@ write_function :: proc(signature: string, ctx: ^Fn_Ctx, pos: Pos) {
 	sbprintf(&g.funcs, "}}\n%s\n", LINE_RESET)
 }
 
-// A local someone named, which the C calls `v7`, and the parameter it starts as a copy of, if it's one.
+// A local someone named, which the C calls `sl_v7`, and the parameter it starts as a copy of, if it's one.
 Named_Local :: struct {
 	c, source, param: string,
 }
@@ -2664,9 +2665,17 @@ Named_Local :: struct {
 @(private = "file")
 note_local :: proc(c_name: string, b: ^Binding, value: string) {
 	if !g.fc.debug do return
-	param := len(value) >= 2 && value[0] == 'a' ? value : ""
-	for ch in param[min(1, len(param)):] do if ch < '0' || ch > '9' do param = ""
+	param := len(value) >= 5 && strings.has_prefix(value, "sl_a") ? value : ""
+	for ch in param[min(4, len(param)):] do if ch < '0' || ch > '9' do param = ""
 	append(&g.fc.named, Named_Local{c_name, b.name, param})
+}
+
+// The number of a local the generator named, as `7` of `sl_v7`.
+@(private = "file")
+local_number :: proc(c_name: string) -> string {
+	digits := len(c_name)
+	for digits > 0 && c_name[digits - 1] >= '0' && c_name[digits - 1] <= '9' do digits -= 1
+	return c_name[digits:]
 }
 
 // Source names a local can't keep in C, whatever else is in the function: C's keywords, and what a system header defines as something else.
@@ -2680,7 +2689,7 @@ C_TAKEN :: []string{
 
 // For a debugger: a function's locals under their source names, where C and the rest of the function allow it, with its temporaries hidden.
 // A local keeps its name if nothing else in the function's C has it and no other local in scope does; otherwise it's `name_7`. A parameter's
-// copy becomes the parameter. Names the generator made up (`t12`, `i5`) are marked as nothing a debugger should show.
+// copy becomes the parameter. Names the generator made up (`sl_t12`, `sl_i5`) are marked as nothing a debugger should show.
 @(private = "file")
 name_locals :: proc(ctx: ^Fn_Ctx, signature, body: string) -> (string, string) {
 	body := body
@@ -2728,7 +2737,7 @@ name_locals :: proc(ctx: ^Fn_Ctx, signature, body: string) -> (string, string) {
 	might: [128]u32
 	for local in ctx.named {
 		names.sources[local.c] = local
-		for name in ([]string{local.source, local.param, local.source == "" ? "" : aprintf("%s_%s", local.source, local.c[1:])}) {
+		for name in ([]string{local.source, local.param, local.source == "" ? "" : aprintf("%s_%s", local.source, local_number(local.c))}) {
 			if name == "" do continue
 			names.used[name] = 0
 			might[name[0] & 127] |= 1 << uint(min(len(name), 31))
@@ -2763,7 +2772,7 @@ name_locals :: proc(ctx: ^Fn_Ctx, signature, body: string) -> (string, string) {
 			if ch == '_' do plain = false
 		}
 		if plain && !(source in names.visible) && uses(names, source) == 0 do return source
-		suffixed := aprintf("%s_%s", source, local.c[1:])
+		suffixed := aprintf("%s_%s", source, local_number(local.c))
 		if suffixed in names.visible || uses(names, suffixed) != 0 do return ""
 		return suffixed
 	}
@@ -2837,8 +2846,8 @@ name_locals :: proc(ctx: ^Fn_Ctx, signature, body: string) -> (string, string) {
 			// A temporary, where it's declared: `T t12 = ...;` or `T t12;`.
 			digits := 0
 			for digits < len(word) && word[len(word) - 1 - digits] >= '0' && word[len(word) - 1 - digits] <= '9' do digits += 1
-			prefix := word[:len(word) - digits]
-			if word in names.hidden || !slice.contains([]string{"t", "it", "i", "r", "b", "u", "n", "m", "p", "h", "e"}, prefix) do continue
+			prefix := strings.trim_prefix(word[:len(word) - digits], "sl_")
+			if word in names.hidden || digits == 0 || !strings.has_prefix(word, "sl_") || !slice.contains([]string{"t", "it", "i", "r", "b", "u", "n", "m", "p", "h", "e"}, prefix) do continue
 			names.hidden[word] = true // only where first seen, which is where it's declared
 			declares := (previous != "" && previous != "return" && previous != "goto" && previous != "else" && previous != "case" && previous != "sizeof") || before == '*'
 			next := i
@@ -2993,19 +3002,19 @@ conversion :: proc(from, to: ^Type) -> string {
 		for m, i in from.members {
 			at := member_index(to, m)
 			inner := conversion(m, to.members[at])
-			sbprintf(&b, "  case %d: r.tag = %d; r.as.m%d = %s(x.as.m%d); break;\n", i, at, at, inner, i)
+			sbprintf(&b, "  case %d: r.tag = %d; r.as.sl_m%d = %s(x.as.sl_m%d); break;\n", i, at, at, inner, i)
 		}
 		strings.write_string(&b, "  default: break;\n  }\n")
 	case to.kind == .Set:
 		at := member_index(to, from)
-		sbprintf(&b, "  r.tag = %d;\n  r.as.m%d = %s(x);\n", at, at, conversion(from, to.members[at]))
+		sbprintf(&b, "  r.tag = %d;\n  r.as.sl_m%d = %s(x);\n", at, at, conversion(from, to.members[at]))
 	case to.kind == .Named && to.info == result_info && from.kind == .Named && from.info == result_info:
 		ok_conv := conversion(from.args[0], to.args[0])
 		err_conv := conversion(from.args[1], to.args[1])
-		sbprintf(&b, "  r.tag = x.tag;\n  if (x.tag == 0) r.as.v_f_Ok.p0 = %s(x.as.v_f_Ok.p0);\n  else r.as.v_f_Err.p0 = %s(x.as.v_f_Err.p0);\n", ok_conv, err_conv)
+		sbprintf(&b, "  r.tag = x.tag;\n  if (x.tag == 0) r.as.v_f_Ok.sl_p0 = %s(x.as.v_f_Ok.sl_p0);\n  else r.as.v_f_Err.sl_p0 = %s(x.as.v_f_Err.sl_p0);\n", ok_conv, err_conv)
 	case to.kind == .Named && to.info == option_info && from.kind == .Named && from.info == option_info:
 		inner := conversion(from.args[0], to.args[0])
-		sbprintf(&b, "  r.tag = x.tag;\n  if (x.tag == 0) r.as.v_f_Some.p0 = %s(x.as.v_f_Some.p0);\n", inner)
+		sbprintf(&b, "  r.tag = x.tag;\n  if (x.tag == 0) r.as.v_f_Some.sl_p0 = %s(x.as.v_f_Some.sl_p0);\n", inner)
 	case to.kind == .Named && to.info.kind == .Interface && from_ct.heap:
 		sbprintf(&b, "  r.self = (SlObj *)x;\n  r.vt = %s;\n", vtable(from, to))
 	case to.kind == .Named && to.info.kind == .Interface:
@@ -3157,7 +3166,7 @@ method_thunk :: proc(concrete, iface: ^Type, method_name: string, given: []^Type
 
 	b := strings.builder_make()
 	sbprintf(&b, "static %s %s(SlObj *self", ret_ct.name, name)
-	for t, i in param_types do sbprintf(&b, ", %s a%d", ctype(t).name, i)
+	for t, i in param_types do sbprintf(&b, ", %s sl_a%d", ctype(t).name, i)
 	strings.write_string(&b, ")")
 	signature := strings.clone(strings.to_string(b))
 	sbprintf(&g.protos, "%s;\n", signature)
@@ -3175,7 +3184,7 @@ method_thunk :: proc(concrete, iface: ^Type, method_name: string, given: []^Type
 	}
 	sbprintf(&b, "  %s out = %s(%s", ctype(inst.ret).name, inst.name, self)
 	// A method may take a narrower or wider type than the interface says; the checker made sure they fit.
-	for _, i in param_types do sbprintf(&b, ", a%d", i)
+	for _, i in param_types do sbprintf(&b, ", sl_a%d", i)
 	// And what it takes beyond those, each with its default, which the checker made sure is written out.
 	for i in len(param_types) ..< len(own.params) do sbprintf(&b, ", %s", default_c(own.decl.args[i].default, inst.params[i + (own.has_self ? 1 : 0)]))
 	strings.write_string(&b, ");\n")
@@ -3293,7 +3302,7 @@ key_telling_variants :: proc(t: ^Type) -> string {
 dispatch_signature :: proc(d: ^Dispatch) -> string {
 	b := strings.builder_make(context.temp_allocator)
 	sbprintf(&b, "static %s %s(SlObj *self, void *const *vt", ctype(d.ret).name, d.name)
-	for t, i in d.params do sbprintf(&b, ", %s a%d", ctype(t).name, i)
+	for t, i in d.params do sbprintf(&b, ", %s sl_a%d", ctype(t).name, i)
 	strings.write_string(&b, ")")
 	return strings.to_string(b)
 }
@@ -3320,7 +3329,7 @@ cover_dispatches :: proc() -> bool {
 			thunk := method_thunk(table.concrete, table.iface, d.method, d.given)
 			if c.started_lets > 0 do needs(table.name)
 			args := strings.builder_make(context.temp_allocator)
-			for _, j in d.params do sbprintf(&args, ", a%d", j)
+			for _, j in d.params do sbprintf(&args, ", sl_a%d", j)
 			append(&d.cases, aprintf("  if (vt == %s) return %s(self%s);\n", table.name, thunk, strings.to_string(args)))
 			added = true
 		}
@@ -3413,7 +3422,7 @@ emit_unasked :: proc(inst: ^Instance) {
 		if !is_name || name.name != "None" do continue
 		if inst.folds == 0 do append(&g.folded, inst)
 		inst.folds |= 1 << uint(i)
-		w("if (!%s_given%d) a%d = %s;", inst.name, i, i + offset, value_as(arg.default, inst.params[i + offset]))
+		w("if (!%s_given%d) sl_a%d = %s;", inst.name, i, i + offset, value_as(arg.default, inst.params[i + offset]))
 	}
 }
 
@@ -3807,7 +3816,7 @@ instance_signature :: proc(inst: ^Instance, name: string) -> string {
 	sbprintf(&sig, "static %s %s(", ctype(inst.ret).name, name)
 	for t, i in inst.params {
 		if i > 0 do strings.write_string(&sig, ", ")
-		sbprintf(&sig, "%s a%d", declared_ctype(t), i)
+		sbprintf(&sig, "%s sl_a%d", declared_ctype(t), i)
 	}
 	if len(inst.params) == 0 do strings.write_string(&sig, "void")
 	strings.write_string(&sig, ")")
@@ -3843,9 +3852,9 @@ emit_owned_entry :: proc(inst: ^Instance) {
 	releases := strings.builder_make(context.temp_allocator)
 	for t, i in inst.params {
 		if i > 0 do strings.write_string(&args, ", ")
-		sbprintf(&args, "a%d", i)
+		sbprintf(&args, "sl_a%d", i)
 		if param_borrowed(inst.f, i) {
-			if rel := release_of(ctype(t), tprintf("a%d", i)); rel != "" do sbprintf(&releases, "  %s\n", rel)
+			if rel := release_of(ctype(t), tprintf("sl_a%d", i)); rel != "" do sbprintf(&releases, "  %s\n", rel)
 		}
 	}
 	// Asking for a type can write its helpers, which have to stay, so what's written first isn't part of what's cut out here.
@@ -3921,7 +3930,7 @@ emit_instance :: proc(inst: ^Instance) {
 	emit_unasked(inst)
 	index := 0
 	declare_param :: proc(f: ^Fn_Info, b: ^Binding, index: int) {
-		value := tprintf("a%d", index)
+		value := tprintf("sl_a%d", index)
 		if param_borrowed(f, index) {
 			declare_lent(b, value)
 		} else {
@@ -3988,7 +3997,7 @@ declare_lent :: proc(b: ^Binding, value: string) {
 @(private = "file")
 held_box :: proc(ct: ^C_Type) -> string {
 	if ct.held != "" do return ct.held
-	name := aprintf("Held%d", ct.id)
+	name := aprintf("sl_Held%d", ct.id)
 	ct.held = name
 	sbprintf(&g.types, "typedef struct {{ SlObj h; %s v; }} %s;\n", ct.name, name)
 	if debug_lines do sbprintf(&g.debug_types, "'%s':('box',''),\n", name)
@@ -4012,7 +4021,7 @@ held_box :: proc(ct: ^C_Type) -> string {
 @(private = "file")
 box_type :: proc(ct: ^C_Type) -> string {
 	if name, ok := g.boxes[ct.key]; ok do return name
-	name := aprintf("Box%d", ct.id)
+	name := aprintf("sl_Box%d", ct.id)
 	g.boxes[ct.key] = name
 	// What it holds could lead to a closure, which could hold this box. A report gets which `var` it is from the closure.
 	root := reaches_anything(ct.type)
@@ -4193,16 +4202,16 @@ emit_let :: proc(s: ^Stmt, v: Let_Stmt) {
 		w("if (%s%s.tag != 0) {{", unasked_guard(v.value), name)
 		push_frame()
 		if v.err_name != "" {
-			declare_owned(c.bindings[rawptr(uintptr(s) + 1)], tprintf("%s.as.v_f_Err.p0", name))
+			declare_owned(c.bindings[rawptr(uintptr(s) + 1)], tprintf("%s.as.v_f_Err.sl_p0", name))
 		} else if !is_option {
-			if rel := release_of(ctype(value_type.args[1]), tprintf("%s.as.v_f_Err.p0", name)); rel != "" do w("%s", rel)
+			if rel := release_of(ctype(value_type.args[1]), tprintf("%s.as.v_f_Err.sl_p0", name)); rel != "" do w("%s", rel)
 		}
 		emit_block(v.otherwise)
 		pop_frame()
 		w("}}")
 		variant := is_option ? "v_f_Some" : "v_f_Ok"
 		flush_temps()
-		declare_owned(b, tprintf("%s.as.%s.p0", name, variant))
+		declare_owned(b, tprintf("%s.as.%s.sl_p0", name, variant))
 		return
 	}
 	value := value_as(v.value, mono(b.type))
@@ -4357,7 +4366,7 @@ emit_return :: proc(s: ^Stmt, v: Return_Stmt) {
 		w("free(%s_state.skip); %s_state.skip = strndup(%s->bytes, (size_t)%s->len);", g.fc.name, g.fc.name, why, why)
 		out := local_name("t")
 		w("%s %s = {{.tag = 1}};", ctype(g.fc.ret).name, out)
-		w("%s.as.v_f_Err.p0 = %s;", out, why)
+		w("%s.as.v_f_Err.sl_p0 = %s;", out, why)
 		emit_unwind_all()
 		w("return %s;", out)
 		return
@@ -4676,8 +4685,8 @@ steady_place :: proc(e: ^Expr) -> bool {
 
 @(private = "file")
 is_temp_name :: proc(value: string) -> bool {
-	if len(value) < 2 || value[0] != 't' do return false
-	for c in value[1:] do if c < '0' || c > '9' do return false
+	if len(value) < 5 || !strings.has_prefix(value, "sl_t") do return false
+	for c in value[4:] do if c < '0' || c > '9' do return false
 	return true
 }
 
@@ -4766,7 +4775,7 @@ emit_while :: proc(s: ^Stmt, v: While_Stmt) {
 		w("}}")
 		take(value)
 		flush_temps()
-		declare_owned(c.bindings[s], tprintf("%s.as.v_f_Some.p0", value))
+		declare_owned(c.bindings[s], tprintf("%s.as.v_f_Some.sl_p0", value))
 	} else {
 		cond := gen_expr(v.cond)
 		name := local_name("t")
@@ -4898,7 +4907,7 @@ emit_for :: proc(s: ^Stmt, v: For_Stmt) {
 		if fixed {
 			used, entries = local_name("n"), local_name("e")
 			// Its type written out, not `__typeof__`: a debugger is only kept from showing a temporary that follows the name of a type (see `name_locals`).
-			w("int64_t %s = %s->used; E%d *%s = %s->entries;", used, holder, ct.id, entries, holder)
+			w("int64_t %s = %s->used; sl_E%d *%s = %s->entries;", used, holder, ct.id, entries, holder)
 		}
 		if t.info.name == "MutSet" {
 			// What a loop over a set that changes would visit depends on the table's layout, so a change is a panic at the next step. It's looked for before
@@ -5030,7 +5039,7 @@ field_place :: proc(base: string, t: ^Type, name: string, pos := Pos{}) -> strin
 		if t.kind == .Variant {
 			variant := t.info.variants[t.variant]
 			// `square[0]`, what it holds by position.
-			if len(variant.payload) > 0 && len(name) > 0 && name[0] >= '0' && name[0] <= '9' do return tprintf("%s%sas.%s.p%s", base, is_by_value_union(t.info) ? "." : "->", c_variant(variant.name), name)
+			if len(variant.payload) > 0 && len(name) > 0 && name[0] >= '0' && name[0] <= '9' do return tprintf("%s%sas.%s.sl_p%s", base, is_by_value_union(t.info) ? "." : "->", c_variant(variant.name), name)
 			return tprintf("%s->as.%s.%s", base, c_variant(variant.name), c_field(name))
 		}
 		// Whichever variants have it. The checker made sure the value can only be one of those.
@@ -5056,7 +5065,7 @@ field_place :: proc(base: string, t: ^Type, name: string, pos := Pos{}) -> strin
 		b := strings.builder_make(context.temp_allocator)
 		strings.write_byte(&b, '(')
 		for m, i in t.members {
-			inner := field_place(tprintf("%s.as.m%d", base, i), m, name)
+			inner := field_place(tprintf("%s.as.sl_m%d", base, i), m, name)
 			if i < len(t.members) - 1 {
 				sbprintf(&b, "%s.tag == %d ? %s : ", base, i, inner)
 			} else {
@@ -5687,7 +5696,7 @@ constant_data :: proc(e: ^Expr, want: ^Type) -> string {
 		case Res_Variant_Call:
 			b := strings.builder_make(context.temp_allocator)
 			for slot, i in res.slots {
-				sbprintf(&b, ".p%d = %s, ", i, constant_data(slot, subst(res.info.variants[res.index].payload[i], t.info.params, t.args)))
+				sbprintf(&b, ".sl_p%d = %s, ", i, constant_data(slot, subst(res.info.variants[res.index].payload[i], t.info.params, t.args)))
 			}
 			return variant_of(t, ct, res.index, strings.to_string(b))
 		case Res_Conversion:
@@ -5723,9 +5732,9 @@ fn_value_closure :: proc(res: Res_Fn) -> string {
 	args := strings.builder_make(context.temp_allocator)
 	by_pointer := closure_takes_pointer(inst.params)
 	for t, i in inst.params {
-		sbprintf(&b, by_pointer[i] ? ", const %s *a%d" : ", %s a%d", ctype(t).name, i)
+		sbprintf(&b, by_pointer[i] ? ", const %s *sl_a%d" : ", %s sl_a%d", ctype(t).name, i)
 		if i > 0 do strings.write_string(&args, ", ")
-		sbprintf(&args, by_pointer[i] ? "*a%d" : "a%d", i)
+		sbprintf(&args, by_pointer[i] ? "*sl_a%d" : "sl_a%d", i)
 	}
 	strings.write_string(&b, ")")
 	// Declared with its parameters, as `()` would conflict with a `bool` one, which C promotes in a call through an unprototyped name.
@@ -5763,12 +5772,12 @@ extern_value_closure :: proc(f: ^Fn_Info) -> string {
 	by_pointer := closure_takes_pointer(param_types)
 	for p, i in f.params {
 		ct := ctype(param_types[i])
-		values[i] = aprintf("a%d", i)
+		values[i] = aprintf("sl_a%d", i)
 		if by_pointer[i] {
-			sbprintf(&signature, ", const %s *p%d", ct.name, i)
-			w("%s a%d = *p%d;", ct.name, i, i)
+			sbprintf(&signature, ", const %s *sl_p%d", ct.name, i)
+			w("%s sl_a%d = *sl_p%d;", ct.name, i, i)
 		} else {
-			sbprintf(&signature, ", %s a%d", ct.name, i)
+			sbprintf(&signature, ", %s sl_a%d", ct.name, i)
 		}
 		append(&top_frame().locals, Local{values[i], ct})
 	}
@@ -5884,14 +5893,14 @@ gen_field :: proc(e: ^Expr, v: Field_Expr) -> string {
 		w("%s %s = {{.tag = 1}};", ct.name, result)
 		inner_type := canon(base_type.args[0])
 		field, _ := find_field(inner_type, v.name)
-		place := field_place(tprintf("%s.as.v_f_Some.p0", base), inner_type, v.name, e.pos)
+		place := field_place(tprintf("%s.as.v_f_Some.sl_p0", base), inner_type, v.name, e.pos)
 		field_ct := ctype(field.type)
 		w("if (%s.tag == 0) {{", base)
 		if field_ct == ct {
 			w("%s = %s;", result, place)
 		} else {
 			w("%s.tag = 0;", result)
-			w("%s.as.v_f_Some.p0 = %s;", result, place)
+			w("%s.as.v_f_Some.sl_p0 = %s;", result, place)
 		}
 		if r := retain_of(ct, result); r != "" do w("%s", r)
 		w("}}")
@@ -6148,7 +6157,7 @@ gen_fn_call :: proc(e: ^Expr, v: Call, res: Res_Call) -> string {
 			push_frame()
 			inner := canon(base_type.args[0])
 			inner_ct := ctype(inner)
-			receiver := new_owned_copy(inner_ct, tprintf("%s.as.v_f_Some.p0", base))
+			receiver := new_owned_copy(inner_ct, tprintf("%s.as.v_f_Some.sl_p0", base))
 			value := finish_call(e, res, f, to, receiver, "")
 			ret_type := canon_in(f.ret, res.from, to)
 			if canon(mono(e.type)).kind == .Void {
@@ -6159,7 +6168,7 @@ gen_fn_call :: proc(e: ^Expr, v: Call, res: Res_Call) -> string {
 			} else {
 				take(value)
 				w("%s.tag = 0;", result)
-				w("%s.as.v_f_Some.p0 = %s;", result, value)
+				w("%s.as.v_f_Some.sl_p0 = %s;", result, value)
 			}
 			pop_frame()
 			w("}}")
@@ -6319,7 +6328,7 @@ extern_call :: proc(f: ^Fn_Info, values: []string, pos: Pos) -> string {
 				some := local_name("t")
 				w("%s %s = {{.tag = 1}};", ct.name, some)
 				pend(some, ct)
-				sbprintf(&after, "if (%s) {{ %s.tag = 0; %s.as.v_f_Some.p0 = sl_alloc(sizeof(SlHandle), %s); %s.as.v_f_Some.p0->handle = (void *)%s; }}\n", slot, some, some, drop_of(ctype(type)), some, slot)
+				sbprintf(&after, "if (%s) {{ %s.tag = 0; %s.as.v_f_Some.sl_p0 = sl_alloc(sizeof(SlHandle), %s); %s.as.v_f_Some.sl_p0->handle = (void *)%s; }}\n", slot, some, some, drop_of(ctype(type)), some, slot)
 				append(&held, some)
 			} else {
 				append(&held, "")
@@ -6367,13 +6376,13 @@ extern_call :: proc(f: ^Fn_Info, values: []string, pos: Pos) -> string {
 			some := local_name("t")
 			w("%s %s = {{.tag = %s ? 0 : 1}};", ct.name, some, slot)
 			if inner.kind == .Prim {
-				w("if (%s) %s.as.v_f_Some.p0 = sl_string_copy_valid(%s, (int64_t)strlen(%s));", slot, some, slot, slot)
+				w("if (%s) %s.as.v_f_Some.sl_p0 = sl_string_copy_valid(%s, (int64_t)strlen(%s));", slot, some, slot, slot)
 				if x.frees_fn != nil {
 					note_extern(x.frees_fn)
 					w("if (%s) %s((void *)%s);", slot, c_fn_name(x.frees_fn), slot)
 				}
 			} else {
-				w("%s.as.v_f_Some.p0 = (void *)%s;", some, slot)
+				w("%s.as.v_f_Some.sl_p0 = (void *)%s;", some, slot)
 			}
 			pend(some, ct)
 			append(&parts, some)
@@ -6937,7 +6946,7 @@ extern_lend :: proc(f: ^Fn_Info, type: ^Type, value: string, runtime: bool, nul_
 		lent := local_name("t") // not `y`, as C has `y0` and `y1`: see GENERATED_NUMBERED
 		if type.info == option_info {
 			w("SlBytes %s = {{NULL, 0}};", lent)
-			w("if (%s.tag == 0) %s = (SlBytes){{(const uint8_t *)%s.as.v_f_Some.p0->bytes, %s.as.v_f_Some.p0->len}};", value, lent, value, value)
+			w("if (%s.tag == 0) %s = (SlBytes){{(const uint8_t *)%s.as.v_f_Some.sl_p0->bytes, %s.as.v_f_Some.sl_p0->len}};", value, lent, value, value)
 		} else {
 			w("SlBytes %s = {{(const uint8_t *)%s->bytes, %s->len}};", lent, value, value)
 		}
@@ -6945,7 +6954,7 @@ extern_lend :: proc(f: ^Fn_Info, type: ^Type, value: string, runtime: bool, nul_
 		append(arg_types, "SlBytes")
 	case type.kind == .Named && type.info == option_info:
 		inner := canon(type.args[0])
-		some := tprintf("%s.as.v_f_Some.p0", value)
+		some := tprintf("%s.as.v_f_Some.sl_p0", value)
 		some_type := ctype(inner).name
 		if inner.kind == .Prim {
 			if f.library == "" {
@@ -7041,7 +7050,7 @@ extern_returned :: proc(f: ^Fn_Info, ret: ^Type, args: []string, arg_types: []st
 		if ret.info == option_info {
 			result := local_name("t")
 			w("%s %s = {{.tag = %s.data ? 0 : 1}};", ct.name, result, p)
-			w("if (%s.data) %s.as.v_f_Some.p0 = sl_bytes_adopt(%s, %s, %s);", p, result, p, where_text(pos), fn_name)
+			w("if (%s.data) %s.as.v_f_Some.sl_p0 = sl_bytes_adopt(%s, %s, %s);", p, result, p, where_text(pos), fn_name)
 			pend(result, ct)
 			emit_unwind_check()
 			return result
@@ -7075,14 +7084,14 @@ extern_returned :: proc(f: ^Fn_Info, ret: ^Type, args: []string, arg_types: []st
 		if after != "" do w("%s", after)
 		w("%s %s = {{.tag = %s ? 0 : 1}};", ct.name, result, p)
 		if copied {
-			w("if (%s) %s.as.v_f_Some.p0 = sl_string_copy_valid(%s, (int64_t)strlen(%s));", p, result, p, p)
+			w("if (%s) %s.as.v_f_Some.sl_p0 = sl_string_copy_valid(%s, (int64_t)strlen(%s));", p, result, p, p)
 			if f.decl.is_blocking && g.tasks do w("free((void *)%s);", p)
 			if frees != "" do w("if (%s) %s((void *)%s);", p, frees, p)
 		} else if is_handle(inner) {
 			inner_ct := ctype(inner)
-			w("if (%s) {{ %s.as.v_f_Some.p0 = sl_alloc(sizeof(SlHandle), %s); %s.as.v_f_Some.p0->handle = %s; }}", p, result, drop_of(inner_ct), result, p)
+			w("if (%s) {{ %s.as.v_f_Some.sl_p0 = sl_alloc(sizeof(SlHandle), %s); %s.as.v_f_Some.sl_p0->handle = %s; }}", p, result, drop_of(inner_ct), result, p)
 		} else {
-			w("%s.as.v_f_Some.p0 = %s;", result, p)
+			w("%s.as.v_f_Some.sl_p0 = %s;", result, p)
 		}
 		pend(result, ct)
 		emit_unwind_check()
@@ -7121,8 +7130,8 @@ blocking_extern_call :: proc(f: ^Fn_Info, args: []string, arg_types: []string, r
 		call := strings.builder_make(context.temp_allocator)
 		sbprintf(&call, "%s(", name)
 		for t, i in arg_types {
-			sbprintf(&fields, " %s a%d;", t, i)
-			sbprintf(&call, "%sb->a%d", i > 0 ? ", " : "", i)
+			sbprintf(&fields, " %s sl_a%d;", t, i)
+			sbprintf(&call, "%sb->sl_a%d", i > 0 ? ", " : "", i)
 		}
 		strings.write_string(&call, ")")
 		if ret_type != "" do sbprintf(&fields, " %s r;", ret_type)
@@ -7147,7 +7156,7 @@ blocking_extern_call :: proc(f: ^Fn_Info, args: []string, arg_types: []string, r
 	id := g.thunks[key]
 	b := local_name("b")
 	init := strings.builder_make(context.temp_allocator)
-	for a, i in args do sbprintf(&init, "%s.a%d = %s", i > 0 ? ", " : "", i, a)
+	for a, i in args do sbprintf(&init, "%s.sl_a%d = %s", i > 0 ? ", " : "", i, a)
 	w("SlBlockingCall%s %s = {{%s}};", id, b, strings.to_string(init))
 	w("sl_blocking_extern(blocking_%s, &%s);", id, b)
 	return ret_type == "" ? "(void)0" : tprintf("%s.r", b)
@@ -7513,7 +7522,7 @@ gen_variant_call :: proc(e: ^Expr, res: Res_Variant_Call) -> string {
 		w("%s %s = {{.tag = %d}};", ct.name, name, res.index)
 		for value, i in values {
 			take(value)
-			w("%s.as.%s.p%d = %s;", name, c_variant(variant.name), i, value)
+			w("%s.as.%s.sl_p%d = %s;", name, c_variant(variant.name), i, value)
 		}
 		pend(name, ct)
 		return name
@@ -7523,7 +7532,7 @@ gen_variant_call :: proc(e: ^Expr, res: Res_Variant_Call) -> string {
 	w("%s->tag = %d;", name, res.index)
 	for value, i in values {
 		take(value)
-		w("%s->as.%s.p%d = %s;", name, c_variant(variant.name), i, value)
+		w("%s->as.%s.sl_p%d = %s;", name, c_variant(variant.name), i, value)
 	}
 	return name
 }
@@ -7658,7 +7667,7 @@ gen_value_call :: proc(e: ^Expr, v: Call, res: Res_Value_Call) -> string {
 			push_frame()
 			t := canon(mono(v.callee.type))
 			// With a reference of its own, since its arguments can replace what holds it, and so can the closure while it runs.
-			closure := new_owned_copy(ctype(t), field_place(tprintf("%s.as.v_f_Some.p0", base), canon(base_type.args[0]), field.name))
+			closure := new_owned_copy(ctype(t), field_place(tprintf("%s.as.v_f_Some.sl_p0", base), canon(base_type.args[0]), field.name))
 			value := call_closure(closure, t, res)
 			if nothing {
 				// `a?.run()` with nothing to return.
@@ -7668,7 +7677,7 @@ gen_value_call :: proc(e: ^Expr, v: Call, res: Res_Value_Call) -> string {
 			} else {
 				take(value)
 				w("%s.tag = 0;", result)
-				w("%s.as.v_f_Some.p0 = %s;", result, value)
+				w("%s.as.v_f_Some.sl_p0 = %s;", result, value)
 			}
 			pop_frame()
 			w("}}")
@@ -7801,11 +7810,11 @@ gen_ruled :: proc(e: ^Expr, info: ^Named_Info, made: string, t: ^Type, ct: ^C_Ty
 	take(made)
 	w("%s %s = {{.tag = 0}};", result_ct.name, result)
 	if ok == "" {
-		w("%s.as.v_f_Ok.p0 = %s;", result, made)
+		w("%s.as.v_f_Ok.sl_p0 = %s;", result, made)
 	} else {
 		d := info.type_decl
 		why := d.rule_message != "" ? d.rule_message : tprintf("this isn't a valid `%s`, which has to satisfy `%s`", info.name, d.rule_text)
-		w("if (%s) {{ %s.as.v_f_Ok.p0 = %s; }} else {{ %s %s.tag = 1; %s.as.v_f_Err.p0 = %s; }}", ok, result, made, release_of(ct, made), result, result, string_literal(why))
+		w("if (%s) {{ %s.as.v_f_Ok.sl_p0 = %s; }} else {{ %s %s.tag = 1; %s.as.v_f_Err.sl_p0 = %s; }}", ok, result, made, release_of(ct, made), result, result, string_literal(why))
 	}
 	pend(result, result_ct)
 	return result
@@ -7988,7 +7997,7 @@ gen_lambda :: proc(e: ^Expr, v: Lambda) -> string {
 	// Merged, see "Closures": its struct is named for what's in it, so closures that hold the same things are one struct.
 	env := aprintf("Env_%s", id)
 	fields := strings.builder_make(context.temp_allocator)
-	for ct, i in capture_cts do sbprintf(&fields, "  %s c%d;\n", ct.name, i)
+	for ct, i in capture_cts do sbprintf(&fields, "  %s sl_c%d;\n", ct.name, i)
 	if merge_closures do env = aprintf("Env_%d", stable_id(tprintf("env %s", strings.to_string(fields))))
 	if env not_in g.closures_made {
 		g.closures_made[env] = true
@@ -8002,7 +8011,7 @@ gen_lambda :: proc(e: ^Expr, v: Lambda) -> string {
 	drop := strings.builder_make(context.temp_allocator)
 	sbprintf(&drop, "\n  %s *x = (%s *)o;\n", env, env)
 	for ct, i in capture_cts {
-		if rel := release_of(ct, tprintf("x->c%d", i)); rel != "" do sbprintf(&drop, "  %s\n", rel)
+		if rel := release_of(ct, tprintf("x->sl_c%d", i)); rel != "" do sbprintf(&drop, "  %s\n", rel)
 	}
 	// A closure is only reached through a `fn`, so it can only be on a cycle through what it captured if that could lead to one too.
 	trace := strings.builder_make(context.temp_allocator)
@@ -8011,8 +8020,8 @@ gen_lambda :: proc(e: ^Expr, v: Lambda) -> string {
 		if !reaches_anything(value) do continue
 		label := c_string(tprintf(" captures %s%s", b.boxed ? "var " : "", b.name))
 		if b.boxed {
-			sbprintf(&trace, "  visit((SlObj *)x->c%d, %s);\n", i, label)
-		} else if v := visit_of(capture_cts[i], value, tprintf("x->c%d", i), label); v != "" {
+			sbprintf(&trace, "  visit((SlObj *)x->sl_c%d, %s);\n", i, label)
+		} else if v := visit_of(capture_cts[i], value, tprintf("x->sl_c%d", i), label); v != "" {
 			sbprintf(&trace, "  %s\n", v)
 		}
 	}
@@ -8020,7 +8029,7 @@ gen_lambda :: proc(e: ^Expr, v: Lambda) -> string {
 	layout := strings.builder_make(context.temp_allocator)
 	strings.write_string(&layout, "closure")
 	for ct, i in capture_cts {
-		append(&shared, Share_Field{ct, tprintf("x->c%d", i), ""})
+		append(&shared, Share_Field{ct, tprintf("x->sl_c%d", i), ""})
 		sbprintf(&layout, ", %s", place_of(ct))
 	}
 	env_drop := define_drop({
@@ -8037,7 +8046,7 @@ gen_lambda :: proc(e: ^Expr, v: Lambda) -> string {
 	takes := strings.builder_make(context.temp_allocator)
 	strings.write_string(&takes, "(SlClosure *self")
 	by_pointer := closure_takes_pointer(t.params)
-	for p, i in t.params do sbprintf(&takes, by_pointer[i] ? ", const %s *p%d" : ", %s a%d", declared_ctype(p), i)
+	for p, i in t.params do sbprintf(&takes, by_pointer[i] ? ", const %s *sl_p%d" : ", %s sl_a%d", declared_ctype(p), i)
 	strings.write_string(&takes, ")")
 	fn_name := aprintf("lambda_%s", id)
 	if !merge_closures do sbprintf(&g.protos, "static %s %s%s;\n", ret_ct.name, fn_name, strings.to_string(takes))
@@ -8059,12 +8068,12 @@ gen_lambda :: proc(e: ^Expr, v: Lambda) -> string {
 	push_frame()
 	sbprintf(&ctx.b, "%s *env = (%s *)self;\n", env, env)
 	for p, i in t.params {
-		if by_pointer[i] do sbprintf(&ctx.b, "%s a%d = *p%d;\n", declared_ctype(p), i, i)
+		if by_pointer[i] do sbprintf(&ctx.b, "%s sl_a%d = *sl_p%d;\n", declared_ctype(p), i, i)
 	}
 	for b, i in res.captures {
-		ctx.names[b] = b.boxed ? aprintf("env->c%d->v", i) : aprintf("env->c%d", i)
+		ctx.names[b] = b.boxed ? aprintf("env->sl_c%d->v", i) : aprintf("env->sl_c%d", i)
 	}
-	for b, i in res.params do declare_owned(b, tprintf("a%d", i))
+	for b, i in res.params do declare_owned(b, tprintf("sl_a%d", i))
 
 	if block, is_block := v.body.v.(Block_Expr); is_block {
 		discard := canon(t.ret).kind == .Void
@@ -8135,7 +8144,7 @@ gen_lambda :: proc(e: ^Expr, v: Lambda) -> string {
 			// The box itself: `v12->v` minus the field. Inside another closure it's `env->c3->v`.
 			place = strings.trim_suffix(place, "->v")
 		}
-		w("((%s *)%s)->c%d = %s;", env, name, i, place)
+		w("((%s *)%s)->sl_c%d = %s;", env, name, i, place)
 		if r := retain_of(capture_cts[i], place); r != "" do w("%s", r)
 	}
 	return name
@@ -8219,7 +8228,7 @@ gen_binary :: proc(e: ^Expr, v: Binary) -> string {
 		if type_key(t) == type_key(left_type) {
 			w("%s = %s;", result, left)
 		} else {
-			w("%s = %s.as.%s.p0;", result, left, left_type.info == result_info ? "v_f_Ok" : "v_f_Some")
+			w("%s = %s.as.%s.sl_p0;", result, left, left_type.info == result_info ? "v_f_Ok" : "v_f_Some")
 		}
 		if r := retain_of(ct, result); r != "" do w("%s", r)
 		w("}} else {{")
@@ -8375,20 +8384,20 @@ gen_try :: proc(e: ^Expr, v: Try_Expr) -> string {
 		err_ct := ctype(result_type.args[1])
 		b := local_name("b")
 		w("SlBuilder %s; sl_b_init(&%s);", b, b)
-		w("%s", interpolate_call(result_type.args[1], tprintf("&%s", b), tprintf("%s.as.v_f_Err.p0", name)))
-		if rel := release_of(err_ct, tprintf("%s.as.v_f_Err.p0", name)); rel != "" do w("%s", rel)
+		w("%s", interpolate_call(result_type.args[1], tprintf("&%s", b), tprintf("%s.as.v_f_Err.sl_p0", name)))
+		if rel := release_of(err_ct, tprintf("%s.as.v_f_Err.sl_p0", name)); rel != "" do w("%s", rel)
 		out := local_name("t")
 		w("%s %s = {{.tag = 1}};", ctype(canon(g.fc.ret)).name, out)
-		w("%s.as.v_f_Err.p0 = sl_b_finish(&%s);", out, b)
+		w("%s.as.v_f_Err.sl_p0 = sl_b_finish(&%s);", out, b)
 		emit_unwind_all()
 		w("return %s;", out)
 	} else if g.fc.in_test {
 		err_ct := ctype(result_type.args[1])
 		b := local_name("b")
 		w("SlBuilder %s; sl_b_init(&%s);", b, b)
-		w("%s", interpolate_call(result_type.args[1], tprintf("&%s", b), tprintf("%s.as.v_f_Err.p0", name)))
+		w("%s", interpolate_call(result_type.args[1], tprintf("&%s", b), tprintf("%s.as.v_f_Err.sl_p0", name)))
 		w("{{ SlString *s = sl_b_finish(&%s); %sfprintf(stderr, \"%%s: test failed with an error: %%.*s\\n\", %s, (int)s->len, s->bytes); sl_release(s); }}", b, c.fixtures_used ? "if (!sl_skip_reason) " : "", where_text(e.pos))
-		if rel := release_of(err_ct, tprintf("%s.as.v_f_Err.p0", name)); rel != "" do w("%s", rel)
+		if rel := release_of(err_ct, tprintf("%s.as.v_f_Err.sl_p0", name)); rel != "" do w("%s", rel)
 		emit_unwind_all()
 		w("return false;")
 	} else {
@@ -8397,13 +8406,13 @@ gen_try :: proc(e: ^Expr, v: Try_Expr) -> string {
 		err_conv := conversion(result_type.args[1], ret.args[1])
 		out := local_name("t")
 		w("%s %s = {{.tag = 1}};", ret_ct.name, out)
-		w("%s.as.v_f_Err.p0 = %s(%s.as.v_f_Err.p0);", out, err_conv, name)
+		w("%s.as.v_f_Err.sl_p0 = %s(%s.as.v_f_Err.sl_p0);", out, err_conv, name)
 		emit_unwind_all()
 		w("return %s;", out)
 	}
 	w("}}")
 	ok_ct := ctype(result_type.args[0])
-	return new_temp(ok_ct, tprintf("%s.as.v_f_Ok.p0", name))
+	return new_temp(ok_ct, tprintf("%s.as.v_f_Ok.sl_p0", name))
 }
 
 @(private = "file")
@@ -8495,7 +8504,7 @@ emit_if :: proc(e: ^Expr, v: If_Expr, result: string, type: ^Type) {
 		push_frame()
 		b := c.bindings[e]
 		ct := ctype(mono(b.type))
-		place := tprintf("%s.as.v_f_Some.p0", value)
+		place := tprintf("%s.as.v_f_Some.sl_p0", value)
 		if r := retain_of(ct, place); r != "" do w("%s", r)
 		declare_owned(b, place)
 	} else {
@@ -8640,7 +8649,7 @@ ctor_access :: proc(v: Pat_Ctor, place: string, t: ^Type) -> (Ctor_Access, bool)
 		}
 	case .Set:
 		for m, i in t.members {
-			inner, ok := ctor_access(v, tprintf("%s.as.m%d", place, i), m)
+			inner, ok := ctor_access(v, tprintf("%s.as.sl_m%d", place, i), m)
 			if ok {
 				inner.cond = aprintf("(%s.tag == %d && %s)", place, i, inner.cond)
 				return inner, true
@@ -8652,7 +8661,7 @@ ctor_access :: proc(v: Pat_Ctor, place: string, t: ^Type) -> (Ctor_Access, bool)
 
 @(private = "file")
 payload_place :: proc(access: Ctor_Access, i: int) -> string {
-	return access.held ? access.base : tprintf("%sp%d", access.base, i)
+	return access.held ? access.base : tprintf("%ssl_p%d", access.base, i)
 }
 
 @(private = "file")
@@ -8785,13 +8794,13 @@ emit_pattern_bindings :: proc(p: ^Pattern, place: string, t: ^Type) {
 			if t.kind == .Set {
 				for m, i in t.members {
 					if !implements_here(m, target) do continue
-					w("if (%s.tag == %d) {{ %s }}", place, i, bind_as_interface(name, tprintf("%s.as.m%d", place, i), m, target))
+					w("if (%s.tag == %d) {{ %s }}", place, i, bind_as_interface(name, tprintf("%s.as.sl_m%d", place, i), m, target))
 				}
 			} else if implements_here(t, target) {
 				w("%s", bind_as_interface(name, place, t, target))
 			}
 		case t.kind == .Set && has_member(t, target):
-			bind_copy(binding, tprintf("%s.as.m%d", place, member_index(t, target)))
+			bind_copy(binding, tprintf("%s.as.sl_m%d", place, member_index(t, target)))
 		case t.kind == .Set:
 			declare_owned(binding, zero_literal(ctype(target)))
 		case target.kind == .Variant || type_key(t) == type_key(target):
@@ -9885,8 +9894,8 @@ json_via :: proc(t: ^Type) -> ^Instance {
 @(private = "file")
 marshal_union :: proc(t: ^Type) -> string {
 	b := strings.builder_make(context.temp_allocator)
-	strings.write_string(&b, "  switch (a0.tag) {\n")
-	for m, i in t.members do sbprintf(&b, "  case %d: return %s(a0.as.m%d);\n", i, marshal_target_of(m, "$marshal").name, i)
+	strings.write_string(&b, "  switch (sl_a0.tag) {\n")
+	for m, i in t.members do sbprintf(&b, "  case %d: return %s(sl_a0.as.sl_m%d);\n", i, marshal_target_of(m, "$marshal").name, i)
 	strings.write_string(&b, "  }\n  __builtin_unreachable();\n")
 	return strings.clone(strings.to_string(b))
 }
@@ -9898,13 +9907,13 @@ unmarshal_union :: proc(inst: ^Instance, t: ^Type) -> string {
 	takes: bit_set[Wire_Kind]
 	seen := make(map[^Named_Info]bool, context.temp_allocator)
 	for m in t.members do takes += wire_kinds(m, &seen)
-	sbprintf(&b, "  %s\n  %s\n  switch (%s(a0, a1, %d)) {{\n", retain_of(wire_ct, "a0"), retain_of(decoding_ct, "a1"), instance(marshal_helper("$unionKind"), nil, nil).name, transmute(u8)takes)
+	sbprintf(&b, "  %s\n  %s\n  switch (%s(sl_a0, sl_a1, %d)) {{\n", retain_of(wire_ct, "sl_a0"), retain_of(decoding_ct, "sl_a1"), instance(marshal_helper("$unionKind"), nil, nil).name, transmute(u8)takes)
 	for m in t.members {
 		for kind in wire_kinds(m, &seen) do sbprintf(&b, "  case %d:\n", int(kind))
 		member := marshal_target_of(m, "$unmarshal")
-		sbprintf(&b, "    return %s(%s(a0, a1));\n", conversion(member.ret, inst.ret), member.name)
+		sbprintf(&b, "    return %s(%s(sl_a0, sl_a1));\n", conversion(member.ret, inst.ret), member.name)
 	}
-	sbprintf(&b, "  }}\n  %s\n  %s\n  return (%s)%s;\n", release_of(wire_ct, "a0"), release_of(decoding_ct, "a1"), ctype(inst.ret).name, "{.tag = 1}")
+	sbprintf(&b, "  }}\n  %s\n  %s\n  return (%s)%s;\n", release_of(wire_ct, "sl_a0"), release_of(decoding_ct, "sl_a1"), ctype(inst.ret).name, "{.tag = 1}")
 	return strings.clone(strings.to_string(b))
 }
 
@@ -10121,12 +10130,12 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 			if from == nil || !(from.name == "$DbAny" || from.name == "Db" && is_sql_pkg(from.pkg)) do gen_error(aprintf("a `Pool` is for a database's connections, and its `open` makes a `%s`", type_name(inst.to[0])))
 		}
 		// Only a `TaskLocal`'s frames hold one type as another, and then it takes a cast.
-		if ctype(inst.to[0]) != ret_ct do return aprintf("  return (%s)a0;\n", r), true
-		return "  return a0;\n", true
+		if ctype(inst.to[0]) != ret_ct do return aprintf("  return (%s)sl_a0;\n", r), true
+		return "  return sl_a0;\n", true
 	case ".debug":
 		shown := ctype(inst.to[0])
-		release := release_of(shown, "a0")
-		return aprintf("  SlBuilder b;\n  sl_b_init(&b);\n  %s\n%s  return sl_b_finish(&b);\n", interpolate_call(inst.to[0], "&b", "a0", inside = true), release != "" ? tprintf("  %s\n", release) : ""), true
+		release := release_of(shown, "sl_a0")
+		return aprintf("  SlBuilder b;\n  sl_b_init(&b);\n  %s\n%s  return sl_b_finish(&b);\n", interpolate_call(inst.to[0], "&b", "sl_a0", inside = true), release != "" ? tprintf("  %s\n", release) : ""), true
 	case ".$isVoid":
 		return aprintf("  return %d;\n", inst.to[0].kind == .Void ? 1 : 0), true
 	case ".$isInterface":
@@ -10138,30 +10147,30 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 	case ".$isType":
 		return aprintf("  return %d;\n", types_equal(canon(inst.to[0]), canon(inst.to[1])) ? 1 : 0), true
 	case ".$asSame":
-		if types_equal(canon(inst.to[0]), canon(inst.to[1])) do return "  return a0;\n", true
+		if types_equal(canon(inst.to[0]), canon(inst.to[1])) do return "  return sl_a0;\n", true
 		return aprintf("  sl_panic(\"__asSame\", \"`%s` isn't `%s`\");\n", type_name(inst.to[0]), type_name(inst.to[1])), true
 	case ".$typeName":
 		t := canon(inst.to[0])
 		b := strings.builder_make(context.temp_allocator)
 		if t.kind == .Set {
-			strings.write_string(&b, "  SlString *out = 0;\n  switch (a0.tag) {\n")
+			strings.write_string(&b, "  SlString *out = 0;\n  switch (sl_a0.tag) {\n")
 			for m, i in t.members do sbprintf(&b, "  case %d: out = %s; break;\n", i, string_literal(type_name(m)))
 			strings.write_string(&b, "  }\n")
 		} else {
 			sbprintf(&b, "  SlString *out = %s;\n", string_literal(type_name(t)))
 		}
-		if rel := release_of(ctype(t), "a0"); rel != "" do sbprintf(&b, "  %s\n", rel)
+		if rel := release_of(ctype(t), "sl_a0"); rel != "" do sbprintf(&b, "  %s\n", rel)
 		strings.write_string(&b, "  return out;\n")
 		return strings.clone(strings.to_string(b)), true
 	case ".$wireOf":
-		return aprintf("  return %s(a0);\n", wire_target(inst).name), true
+		return aprintf("  return %s(sl_a0);\n", wire_target(inst).name), true
 	case ".$locals":
 		// One slot, per task if there are tasks. Without them it's here, so a program that uses this and no tasks doesn't link the scheduler.
 		if !g.tasks && !g.locals_declared {
 			g.locals_declared = true
 			strings.write_string(&g.protos, "static SlObj *sl_locals;\n")
 		}
-		return aprintf("  SlObj *held = %s;\n  %s r = {{.tag = held ? 0 : 1}};\n  if (held) {{\n    sl_retain(held);\n    r.as.v_f_Some.p0 = (void *)held;\n  }}\n  return r;\n", g.tasks ? "sl_task_locals()" : "sl_locals", r), true
+		return aprintf("  SlObj *held = %s;\n  %s r = {{.tag = held ? 0 : 1}};\n  if (held) {{\n    sl_retain(held);\n    r.as.v_f_Some.sl_p0 = (void *)held;\n  }}\n  return r;\n", g.tasks ? "sl_task_locals()" : "sl_locals", r), true
 	case ".$setLocals":
 		if !g.tasks && !g.locals_declared {
 			g.locals_declared = true
@@ -10171,15 +10180,15 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 			g.locals_declared = true
 			frames_for_core()
 		}
-		return aprintf("  SlObj *next = a0.tag == 0 ? (SlObj *)a0.as.v_f_Some.p0 : NULL;\n  %s\n  return 0;\n", g.tasks ? "sl_task_set_locals(next);" : "SlObj *was = sl_locals;\n  sl_locals = next;\n  sl_release(was);"), true
+		return aprintf("  SlObj *next = sl_a0.tag == 0 ? (SlObj *)sl_a0.as.v_f_Some.sl_p0 : NULL;\n  %s\n  return 0;\n", g.tasks ? "sl_task_set_locals(next);" : "SlObj *was = sl_locals;\n  sl_locals = next;\n  sl_release(was);"), true
 	case ".$shownDepth":
 		// The task's own, as a type's `marshal` can wait while another task writes JSON. Without tasks there's only one, in a slot here.
-		if g.tasks do return "  return sl_task_shown(a0);\n", true
+		if g.tasks do return "  return sl_task_shown(sl_a0);\n", true
 		if !g.shown_declared {
 			g.shown_declared = true
 			strings.write_string(&g.protos, "static int64_t sl_shown_depth;\n")
 		}
-		return "  sl_shown_depth += a0;\n  return sl_shown_depth;\n", true
+		return "  sl_shown_depth += sl_a0;\n  return sl_shown_depth;\n", true
 	case ".$absent", ".$isAbsent":
 		// A `Null` of the tree at an address of its own, which `$isAbsent` tells from the `Null` by. `Null` is `Value`'s first variant.
 		if !g.absent_declared {
@@ -10188,31 +10197,31 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 			sbprintf(&g.protos, "static %s sl_absent = {{%s, .tag = 0}};\n", strings.trim_suffix(tree.name, " *"), IMMORTAL_HEADER)
 		}
 		if f.name == "$absent" do return "  return &sl_absent;\n", true
-		return "  return a0 == &sl_absent;\n", true // it only reads it: see `builtin_lends`
+		return "  return sl_a0 == &sl_absent;\n", true // it only reads it: see `builtin_lends`
 	case ".$same":
-		return "  bool same = a0 == a1;\n  sl_release(a0);\n  sl_release(a1);\n  return same;\n", true
+		return "  bool same = sl_a0 == sl_a1;\n  sl_release(sl_a0);\n  sl_release(sl_a1);\n  return same;\n", true
 	case ".$marshal":
 		if t := canon(inst.to[0]); t.kind == .Set do return marshal_union(t), true
-		return aprintf("  return %s(a0);\n", marshal_target(inst, "$marshal").name), true
+		return aprintf("  return %s(sl_a0);\n", marshal_target(inst, "$marshal").name), true
 	case ".$unmarshal":
 		if t := canon(inst.to[0]); t.kind == .Set do return unmarshal_union(inst, t), true
-		return aprintf("  return %s(a0, a1);\n", marshal_target(inst, "$unmarshal").name), true
+		return aprintf("  return %s(sl_a0, sl_a1);\n", marshal_target(inst, "$unmarshal").name), true
 	case ".$readJson":
-		if t := canon(inst.to[0]); t.kind == .Set do return aprintf("  return %s(a0);\n", json_read_none(t).name), true
-		return aprintf("  return %s(a0);\n", marshal_target(inst, "$readJson").name), true
+		if t := canon(inst.to[0]); t.kind == .Set do return aprintf("  return %s(sl_a0);\n", json_read_none(t).name), true
+		return aprintf("  return %s(sl_a0);\n", marshal_target(inst, "$readJson").name), true
 	case ".$writeJson", ".$writeJsonSpelled":
 		name := f.name
 		if t := canon(inst.to[0]); t.kind == .Set {
 			b := strings.builder_make(context.temp_allocator)
-			strings.write_string(&b, "  switch (a0.tag) {\n")
-			for m, i in t.members do sbprintf(&b, "  case %d: return %s(a0.as.m%d, a1);\n", i, marshal_target_of(m, name).name, i)
+			strings.write_string(&b, "  switch (sl_a0.tag) {\n")
+			for m, i in t.members do sbprintf(&b, "  case %d: return %s(sl_a0.as.sl_m%d, sl_a1);\n", i, marshal_target_of(m, name).name, i)
 			strings.write_string(&b, "  }\n  __builtin_unreachable();\n")
 			return strings.clone(strings.to_string(b)), true
 		}
-		return aprintf("  return %s(a0, a1);\n", marshal_target(inst, name).name), true
+		return aprintf("  return %s(sl_a0, sl_a1);\n", marshal_target(inst, name).name), true
 	case ".$readJsonSpelled":
-		if t := canon(inst.to[0]); t.kind == .Set do return aprintf("  return %s(a0);\n", json_read_none(t).name), true
-		return aprintf("  return %s(a0);\n", marshal_target(inst, "$readJsonSpelled").name), true
+		if t := canon(inst.to[0]); t.kind == .Set do return aprintf("  return %s(sl_a0);\n", json_read_none(t).name), true
+		return aprintf("  return %s(sl_a0);\n", marshal_target(inst, "$readJsonSpelled").name), true
 	case ".nameOf":
 		return aprintf("  return %s;\n", string_literal(described_name(inst.to[0]))), true
 	case ".docOf":
@@ -10281,23 +10290,23 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 		switch f.name {
 		case "$anyRefused": return "  return sl_any_refused();\n", true
 		case "$anySize": return "  return sl_any_size();\n", true
-		case "$anyDraw": return "  return sl_any_draw(a0);\n", true
-		case "$anyDrawAs": return "  return sl_any_draw_as(a0, a1);\n", true
+		case "$anyDraw": return "  return sl_any_draw(sl_a0);\n", true
+		case "$anyDrawAs": return "  return sl_any_draw_as(sl_a0, sl_a1);\n", true
 		case "$anyLabel": return "  return sl_any_label();\n", true
 		case "$anyTelling": return "  return sl_any_telling();\n", true
 		case "$anyGaveUp": return "  sl_any_gave_up();\n  return 0;\n", true
 		}
-		return "  sl_any_tell(a0, a1);\n  sl_release(a1);\n  sl_release(a0);\n  return 0;\n", true
+		return "  sl_any_tell(sl_a0, sl_a1);\n  sl_release(sl_a1);\n  sl_release(sl_a0);\n  return 0;\n", true
 	case ".$anyNearest":
 		return aprintf("  return %d;\n", any_nearest(canon(inst.to[0]))), true
 	case ".$ruleBound":
 		// One answer for each field, by its position, and each of its bounds: a type with no rule has none, and gets what having none says.
 		b := strings.builder_make(context.temp_allocator)
-		strings.write_string(&b, "  switch (a0 * 8 + a1) {\n")
+		strings.write_string(&b, "  switch (sl_a0 * 8 + sl_a1) {\n")
 		for bounds, i in fields_bounds(canon(inst.to[0])) {
 			for n, which in rule_bound_words(bounds) do if n != rule_bound_words(no_bounds())[which] do sbprintf(&b, "  case %d: return %s;\n", i * 8 + which, int64_text(n))
 		}
-		strings.write_string(&b, "  }\n  switch (a1) {\n")
+		strings.write_string(&b, "  }\n  switch (sl_a1) {\n")
 		for n, which in rule_bound_words(no_bounds()) do sbprintf(&b, "  case %d: return %s;\n", which, int64_text(n))
 		strings.write_string(&b, "  }\n  return 0;\n")
 		return strings.clone(strings.to_string(b)), true
@@ -10312,203 +10321,203 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 		}
 		return constant_strings(inst, names), true
 	case ".print":
-		return "  sl_print(a0);\n  return 0;\n", true
+		return "  sl_print(sl_a0);\n  return 0;\n", true
 	case "string.$asciiLower":
-		return "  return sl_string_lower(a0);\n", true
+		return "  return sl_string_lower(sl_a0);\n", true
 	case "string.$asciiUpper":
-		return "  return sl_string_upper(a0);\n", true
+		return "  return sl_string_upper(sl_a0);\n", true
 	case "string.$asciiTrim":
-		return "  return sl_string_trim(a0);\n", true
+		return "  return sl_string_trim(sl_a0);\n", true
 	case "string.$asciiTrimStart":
-		return "  return sl_string_trim_ends(a0, true, false);\n", true
+		return "  return sl_string_trim_ends(sl_a0, true, false);\n", true
 	case "string.$asciiTrimEnd":
-		return "  return sl_string_trim_ends(a0, false, true);\n", true
+		return "  return sl_string_trim_ends(sl_a0, false, true);\n", true
 	// Unicode's, which link sl_unicode.c. The public case and trim functions are written in Sloppy, and call these on their `ascii:` parameter.
 	case "string.$unicodeLower", "string.$unicodeUpper", "string.caseFold", "string.$unicodeTrim", "string.$unicodeTrimStart", "string.$unicodeTrimEnd", "string.equalsIgnoringCase", "string.$normalize", "Char.$unicode", "Char.$unicodeCase", "Char.isWhitespace":
 		g.needs_unicode = true
 		switch f.name {
 		case "$unicodeLower":
-			return "  return sl_unicode_lower(a0);\n", true
+			return "  return sl_unicode_lower(sl_a0);\n", true
 		case "$unicodeUpper":
-			return "  return sl_unicode_upper(a0);\n", true
+			return "  return sl_unicode_upper(sl_a0);\n", true
 		case "caseFold":
-			return "  return sl_unicode_fold(a0);\n", true
+			return "  return sl_unicode_fold(sl_a0);\n", true
 		case "$unicodeTrim", "$unicodeTrimStart", "$unicodeTrimEnd":
-			return aprintf("  return sl_unicode_trim(a0, %s, %s);\n", f.name == "$unicodeTrimEnd" ? "false" : "true", f.name == "$unicodeTrimStart" ? "false" : "true"), true
+			return aprintf("  return sl_unicode_trim(sl_a0, %s, %s);\n", f.name == "$unicodeTrimEnd" ? "false" : "true", f.name == "$unicodeTrimStart" ? "false" : "true"), true
 		case "equalsIgnoringCase":
-			return "  return sl_unicode_equal_folded(a0, a1);\n", true
+			return "  return sl_unicode_equal_folded(sl_a0, sl_a1);\n", true
 		case "$normalize":
-			return "  return sl_unicode_normalize(a0, a1);\n", true
+			return "  return sl_unicode_normalize(sl_a0, sl_a1);\n", true
 		case "$unicode":
-			return "  return sl_unicode_props(a0);\n", true
+			return "  return sl_unicode_props(sl_a0);\n", true
 		case "$unicodeCase":
-			return "  return sl_unicode_char_case(a0, a1);\n", true
+			return "  return sl_unicode_char_case(sl_a0, sl_a1);\n", true
 		case:
-			return "  return sl_unicode_white(a0);\n", true
+			return "  return sl_unicode_white(sl_a0);\n", true
 		}
 	case "string.lastIndexOf":
-		return aprintf("  int64_t at = sl_string_last_index_of(a0, a1);\n  %s r = {{.tag = at < 0 ? 1 : 0}};\n  if (at >= 0) r.as.v_f_Some.p0 = at;\n  return r;\n", r), true
+		return aprintf("  int64_t at = sl_string_last_index_of(sl_a0, sl_a1);\n  %s r = {{.tag = at < 0 ? 1 : 0}};\n  if (at >= 0) r.as.v_f_Some.sl_p0 = at;\n  return r;\n", r), true
 	case "float.floor":
-		return "  return __builtin_floor(a0);\n", true
+		return "  return __builtin_floor(sl_a0);\n", true
 	case "float.ceil":
-		return "  return __builtin_ceil(a0);\n", true
+		return "  return __builtin_ceil(sl_a0);\n", true
 	case "float.round":
-		return "  return __builtin_round(a0);\n", true
+		return "  return __builtin_round(sl_a0);\n", true
 	case "float.roundToInt":
 		lo, hi := float_to_int_range(.Int)
-		return aprintf("  return SL_FLOAT_TO_INT(int64_t, __builtin_round(a0), %s, %s, \"int\", sl_where);\n", lo, hi), true
+		return aprintf("  return SL_FLOAT_TO_INT(int64_t, __builtin_round(sl_a0), %s, %s, \"int\", sl_where);\n", lo, hi), true
 	case ".exit":
-		return "  sl_exit(a0);\n  return 0;\n", true
+		return "  sl_exit(sl_a0);\n  return 0;\n", true
 	case "stdout.write":
-		return "  sl_stdout_write(a0);\n  return 0;\n", true
+		return "  sl_stdout_write(sl_a0);\n  return 0;\n", true
 	case "stdout.flush":
 		return "  sl_stdout_flush();\n  return 0;\n", true
 	case "stderr.write":
-		return "  sl_stderr_write(a0, false);\n  return 0;\n", true
+		return "  sl_stderr_write(sl_a0, false);\n  return 0;\n", true
 	case "stderr.print":
-		return "  sl_stderr_write(a0, true);\n  return 0;\n", true
+		return "  sl_stderr_write(sl_a0, true);\n  return 0;\n", true
 	case "stdin.readLine":
-		return aprintf("  SlString *line = sl_stdin_line(%s);\n  %s r = {{.tag = line ? 0 : 1}};\n  if (line) r.as.v_f_Some.p0 = line;\n  return r;\n", g.tasks ? "sl_stdin_read" : "NULL", r), true
+		return aprintf("  SlString *line = sl_stdin_line(%s);\n  %s r = {{.tag = line ? 0 : 1}};\n  if (line) r.as.v_f_Some.sl_p0 = line;\n  return r;\n", g.tasks ? "sl_stdin_read" : "NULL", r), true
 	case "stdin.readAll", "stdin.readBytes":
-		return aprintf("  SlFileResult x = sl_stdin_all(%s, %s);\n  %s r = {{.tag = x.text ? 0 : 1}};\n  if (x.text) r.as.v_f_Ok.p0 = x.text;\n  else r.as.v_f_Err.p0 = x.error;\n  return r;\n", f.name == "readAll" ? "true" : "false", g.tasks ? "sl_stdin_read" : "NULL", r), true
+		return aprintf("  SlFileResult x = sl_stdin_all(%s, %s);\n  %s r = {{.tag = x.text ? 0 : 1}};\n  if (x.text) r.as.v_f_Ok.sl_p0 = x.text;\n  else r.as.v_f_Err.sl_p0 = x.error;\n  return r;\n", f.name == "readAll" ? "true" : "false", g.tasks ? "sl_stdin_read" : "NULL", r), true
 	case "fs.rename", "fs.remove", "fs.mkdir":
-		call := f.name == "rename" ? "sl_fs_rename(a0, a1, %s)" : (f.name == "remove" ? "sl_fs_remove(a0, %s)" : "sl_fs_mkdir(a0, %s)")
-		return aprintf("  SlString *e = %s;\n  %s r = {{.tag = e ? 1 : 0}};\n  if (e) r.as.v_f_Err.p0 = e;\n  return r;\n", tprintf(call, fs_runner()), r), true
+		call := f.name == "rename" ? "sl_fs_rename(sl_a0, sl_a1, %s)" : (f.name == "remove" ? "sl_fs_remove(sl_a0, %s)" : "sl_fs_mkdir(sl_a0, %s)")
+		return aprintf("  SlString *e = %s;\n  %s r = {{.tag = e ? 1 : 0}};\n  if (e) r.as.v_f_Err.sl_p0 = e;\n  return r;\n", tprintf(call, fs_runner()), r), true
 	case "fs.mtime", "fs.size":
-		return aprintf("  int64_t at = 0;\n  SlString *e = sl_fs_%s(a0, &at, %s);\n  %s r = {{.tag = e ? 1 : 0}};\n  if (e) r.as.v_f_Err.p0 = e;\n  else r.as.v_f_Ok.p0 = at;\n  return r;\n", f.name, fs_runner(), r), true
+		return aprintf("  int64_t at = 0;\n  SlString *e = sl_fs_%s(sl_a0, &at, %s);\n  %s r = {{.tag = e ? 1 : 0}};\n  if (e) r.as.v_f_Err.sl_p0 = e;\n  else r.as.v_f_Ok.sl_p0 = at;\n  return r;\n", f.name, fs_runner(), r), true
 	case "fs.sync":
-		return aprintf("  SlString *e = sl_fs_sync(a0, %s);\n  %s r = {{.tag = e ? 1 : 0}};\n  if (e) r.as.v_f_Err.p0 = e;\n  return r;\n", fs_runner(), r), true
+		return aprintf("  SlString *e = sl_fs_sync(sl_a0, %s);\n  %s r = {{.tag = e ? 1 : 0}};\n  if (e) r.as.v_f_Err.sl_p0 = e;\n  return r;\n", fs_runner(), r), true
 	case "fs.$run":
 		// Between two steps a task yields, and a cancelled one stops, as at any other wait. Not where yielding is a panic: there C holds everything up as it always has.
-		job := release_of(ctype(inst.params[0]), "a0")
-		if g.tasks do return aprintf("  if (sl_fs_job_begun(a0->handle) && !sl_task_held()) {{\n    sl_yield();\n    if (sl_unwinding) {{\n      %s\n      return false;\n    }}\n  }}\n  bool more = sl_fs_job_run(a0->handle, sl_blocking_fs);\n  %s\n  return more;\n", job, job), true
-		return aprintf("  bool more = sl_fs_job_run(a0->handle, NULL);\n  %s\n  return more;\n", job), true
+		job := release_of(ctype(inst.params[0]), "sl_a0")
+		if g.tasks do return aprintf("  if (sl_fs_job_begun(sl_a0->handle) && !sl_task_held()) {{\n    sl_yield();\n    if (sl_unwinding) {{\n      %s\n      return false;\n    }}\n  }}\n  bool more = sl_fs_job_run(sl_a0->handle, sl_blocking_fs);\n  %s\n  return more;\n", job, job), true
+		return aprintf("  bool more = sl_fs_job_run(sl_a0->handle, NULL);\n  %s\n  return more;\n", job), true
 	case "fs.readAt":
-		return aprintf("  SlFileResult x = sl_read_range(a0, a1, a2, %s);\n  %s r = {{.tag = x.text ? 0 : 1}};\n  if (x.text) r.as.v_f_Ok.p0 = x.text;\n  else r.as.v_f_Err.p0 = x.error;\n  return r;\n", fs_runner(), r), true
+		return aprintf("  SlFileResult x = sl_read_range(sl_a0, sl_a1, sl_a2, %s);\n  %s r = {{.tag = x.text ? 0 : 1}};\n  if (x.text) r.as.v_f_Ok.sl_p0 = x.text;\n  else r.as.v_f_Err.sl_p0 = x.error;\n  return r;\n", fs_runner(), r), true
 	case "Option.expect":
 		// Copied first: in a program with tasks, showing an error can run a `toString` that lets another task call something else.
-		return aprintf("  const char *at = sl_where;\n  if (a0.tag == 0) {{\n    sl_release(a1);\n    return a0.as.v_f_Some.p0;\n  }}\n  sl_panic_string(at, a1);\n  return %s;\n", zero_literal(ret_ct)), true
+		return aprintf("  const char *at = sl_where;\n  if (sl_a0.tag == 0) {{\n    sl_release(sl_a1);\n    return sl_a0.as.v_f_Some.sl_p0;\n  }}\n  sl_panic_string(at, sl_a1);\n  return %s;\n", zero_literal(ret_ct)), true
 	case "Result.expect":
 		err := inst.params[0].args[1]
-		giving_up := g.tasks ? tprintf("  if (sl_unwinding) {{\n    sl_b_free(&b);\n    %s\n    sl_release(a1);\n    return %s;\n  }}\n", release_of(ctype(err), "a0.as.v_f_Err.p0"), zero_literal(ret_ct)) : ""
-		return aprintf("  const char *at = sl_where;\n  if (a0.tag == 0) {{\n    sl_release(a1);\n    return a0.as.v_f_Ok.p0;\n  }}\n  SlBuilder b;\n  sl_b_init(&b);\n  sl_b_string(&b, a1);\n  sl_b_text(&b, \": \");\n  %s\n%s  %s\n  sl_release(a1);\n  sl_panic_string(at, sl_b_finish(&b));\n  return %s;\n", interpolate_call(err, "&b", "a0.as.v_f_Err.p0"), giving_up, release_of(ctype(err), "a0.as.v_f_Err.p0"), zero_literal(ret_ct)), true
+		giving_up := g.tasks ? tprintf("  if (sl_unwinding) {{\n    sl_b_free(&b);\n    %s\n    sl_release(sl_a1);\n    return %s;\n  }}\n", release_of(ctype(err), "sl_a0.as.v_f_Err.sl_p0"), zero_literal(ret_ct)) : ""
+		return aprintf("  const char *at = sl_where;\n  if (sl_a0.tag == 0) {{\n    sl_release(sl_a1);\n    return sl_a0.as.v_f_Ok.sl_p0;\n  }}\n  SlBuilder b;\n  sl_b_init(&b);\n  sl_b_string(&b, sl_a1);\n  sl_b_text(&b, \": \");\n  %s\n%s  %s\n  sl_release(sl_a1);\n  sl_panic_string(at, sl_b_finish(&b));\n  return %s;\n", interpolate_call(err, "&b", "sl_a0.as.v_f_Err.sl_p0"), giving_up, release_of(ctype(err), "sl_a0.as.v_f_Err.sl_p0"), zero_literal(ret_ct)), true
 	case "string.contains":
-		return "  return sl_string_contains(a0, a1);\n", true
+		return "  return sl_string_contains(sl_a0, sl_a1);\n", true
 	case "string.startsWith":
-		return "  return sl_string_starts_with(a0, a1);\n", true
+		return "  return sl_string_starts_with(sl_a0, sl_a1);\n", true
 	case "string.endsWith":
-		return "  return sl_string_ends_with(a0, a1);\n", true
+		return "  return sl_string_ends_with(sl_a0, sl_a1);\n", true
 	case "string.replace":
-		return "  return sl_string_replace(a0, a1, a2);\n", true
+		return "  return sl_string_replace(sl_a0, sl_a1, sl_a2);\n", true
 	case "string.slice":
-		return "  return sl_string_slice(a0, a1, a2.tag == 0 ? a2.as.v_f_Some.p0 : INT64_MAX);\n", true
+		return "  return sl_string_slice(sl_a0, sl_a1, sl_a2.tag == 0 ? sl_a2.as.v_f_Some.sl_p0 : INT64_MAX);\n", true
 	case "float.fixed":
-		return "  return sl_float_fixed(a0, a1);\n", true
+		return "  return sl_float_fixed(sl_a0, sl_a1);\n", true
 	case "Decimal.$parse":
-		return aprintf("  SlDecimal d = {{0, 0}};\n  const char *why = sl_dec_parse(&d, a0->bytes, a0->len);\n  %s r = {{.tag = why ? 1 : 0}};\n  if (why) r.as.v_f_Err.p0 = sl_string_copy(why, (int64_t)strlen(why));\n  else r.as.v_f_Ok.p0 = d;\n  return r;\n", r), true
+		return aprintf("  SlDecimal d = {{0, 0}};\n  const char *why = sl_dec_parse(&d, sl_a0->bytes, sl_a0->len);\n  %s r = {{.tag = why ? 1 : 0}};\n  if (why) r.as.v_f_Err.sl_p0 = sl_string_copy(why, (int64_t)strlen(why));\n  else r.as.v_f_Ok.sl_p0 = d;\n  return r;\n", r), true
 	case "Decimal.fromFloat":
-		return aprintf("  %s r = {{.tag = 1}};\n  if (isfinite(a0)) {{\n    SlDecimal d = {{0, 0}};\n    const char *why = sl_dec_from_double(&d, a0);\n    if (why) sl_panic(sl_where, why);\n    r.tag = 0;\n    r.as.v_f_Some.p0 = d;\n  }}\n  return r;\n", r), true
+		return aprintf("  %s r = {{.tag = 1}};\n  if (isfinite(sl_a0)) {{\n    SlDecimal d = {{0, 0}};\n    const char *why = sl_dec_from_double(&d, sl_a0);\n    if (why) sl_panic(sl_where, why);\n    r.tag = 0;\n    r.as.v_f_Some.sl_p0 = d;\n  }}\n  return r;\n", r), true
 	case "Decimal.round", "Decimal.movePoint", "Decimal.divide":
-		call := f.name == "round" ? "sl_dec_round(&r, a0, a1, a2->tag)" : f.name == "movePoint" ? "sl_dec_move_point(&r, a0, a1)" : ""
+		call := f.name == "round" ? "sl_dec_round(&r, sl_a0, sl_a1, sl_a2->tag)" : f.name == "movePoint" ? "sl_dec_move_point(&r, sl_a0, sl_a1)" : ""
 		if f.name == "divide" {
 			// `by` is a `Decimal | int`, and an `int` is made one, which is exact.
 			by := canon(inst.params[1])
 			whole, exact := "0", "0"
 			for m, i in by.members {
-				if is_decimal(m) do exact = tprintf("a1.as.m%d", i)
-				else do whole = tprintf("a1.as.m%d", i)
+				if is_decimal(m) do exact = tprintf("sl_a1.as.sl_m%d", i)
+				else do whole = tprintf("sl_a1.as.sl_m%d", i)
 			}
-			for m, i in by.members do if is_decimal(m) do call = tprintf("sl_dec_divide(&r, a0, a1.tag == %d ? %s : sl_dec_from_int(%s), a2, a3->tag)", i, exact, whole)
+			for m, i in by.members do if is_decimal(m) do call = tprintf("sl_dec_divide(&r, sl_a0, sl_a1.tag == %d ? %s : sl_dec_from_int(%s), sl_a2, sl_a3->tag)", i, exact, whole)
 		}
 		return aprintf("  SlDecimal r = {{0, 0}};\n  const char *why = %s;\n  if (why) sl_panic(sl_where, why);\n  return r;\n", call), true
 	case "Decimal.normalized":
-		return "  return sl_dec_normalized(a0);\n", true
+		return "  return sl_dec_normalized(sl_a0);\n", true
 	case "Decimal.abs":
-		return "  return sl_dec_abs(a0);\n", true
+		return "  return sl_dec_abs(sl_a0);\n", true
 	case "float.bits":
-		return "  int64_t bits;\n  memcpy(&bits, &a0, sizeof bits);\n  return bits;\n", true
+		return "  int64_t bits;\n  memcpy(&bits, &sl_a0, sizeof bits);\n  return bits;\n", true
 	case "float.fromBits":
-		return "  double v;\n  memcpy(&v, &a0, sizeof v);\n  return v;\n", true
+		return "  double v;\n  memcpy(&v, &sl_a0, sizeof v);\n  return v;\n", true
 	case "float.bits32":
-		return "  float narrow = (float)a0;\n  uint32_t bits;\n  memcpy(&bits, &narrow, sizeof bits);\n  return (int64_t)bits;\n", true
+		return "  float narrow = (float)sl_a0;\n  uint32_t bits;\n  memcpy(&bits, &narrow, sizeof bits);\n  return (int64_t)bits;\n", true
 	case "float.fromBits32":
-		return "  if ((uint64_t)a0 > 0xFFFFFFFFu) {\n    char why[96];\n    snprintf(why, sizeof why, \"%lld isn't the bits of a binary32, which go from 0 to 4294967295\", (long long)a0);\n    sl_panic(sl_where, why);\n  }\n  uint32_t bits = (uint32_t)a0;\n  float narrow;\n  memcpy(&narrow, &bits, sizeof narrow);\n  return (double)narrow;\n", true
+		return "  if ((uint64_t)sl_a0 > 0xFFFFFFFFu) {\n    char why[96];\n    snprintf(why, sizeof why, \"%lld isn't the bits of a binary32, which go from 0 to 4294967295\", (long long)sl_a0);\n    sl_panic(sl_where, why);\n  }\n  uint32_t bits = (uint32_t)sl_a0;\n  float narrow;\n  memcpy(&narrow, &bits, sizeof narrow);\n  return (double)narrow;\n", true
 	case ".$intRadix":
-		return "  return sl_int_radix(a0, a1);\n", true
+		return "  return sl_int_radix(sl_a0, sl_a1);\n", true
 	case "string.byteAt":
-		if !g.tasks do return "  if ((uint64_t)a1 < (uint64_t)a0->len) return (unsigned char)a0->bytes[a1];\n  sl_string_byte_at(a0, a1);\n  __builtin_unreachable();\n", true
-		return "  if ((uint64_t)a1 < (uint64_t)a0->len) return (unsigned char)a0->bytes[a1];\n  return sl_string_byte_at(a0, a1);\n", true
+		if !g.tasks do return "  if ((uint64_t)sl_a1 < (uint64_t)sl_a0->len) return (unsigned char)sl_a0->bytes[sl_a1];\n  sl_string_byte_at(sl_a0, sl_a1);\n  __builtin_unreachable();\n", true
+		return "  if ((uint64_t)sl_a1 < (uint64_t)sl_a0->len) return (unsigned char)sl_a0->bytes[sl_a1];\n  return sl_string_byte_at(sl_a0, sl_a1);\n", true
 	case "string.charAt":
-		return "  if ((uint64_t)a1 < (uint64_t)a0->len && (unsigned char)a0->bytes[a1] < 0x80) return (unsigned char)a0->bytes[a1];\n  return sl_string_char_at(a0, a1);\n", true
+		return "  if ((uint64_t)sl_a1 < (uint64_t)sl_a0->len && (unsigned char)sl_a0->bytes[sl_a1] < 0x80) return (unsigned char)sl_a0->bytes[sl_a1];\n  return sl_string_char_at(sl_a0, sl_a1);\n", true
 	case "string.checkOffset":
-		return "  if (a1 != a0->len) sl_string_char_at(a0, a1);\n  return 0;\n", true
+		return "  if (sl_a1 != sl_a0->len) sl_string_char_at(sl_a0, sl_a1);\n  return 0;\n", true
 	case "string.peek":
-		return aprintf("  %s r = {{.tag = 1}};\n  if ((uint64_t)a1 < (uint64_t)a0->len && ((unsigned char)a0->bytes[a1] & 0xC0) != 0x80) {{\n    int64_t next;\n    r.tag = 0;\n    r.as.v_f_Some.p0 = sl_char_at(a0, a1, &next);\n  }}\n  return r;\n", r), true
+		return aprintf("  %s r = {{.tag = 1}};\n  if ((uint64_t)sl_a1 < (uint64_t)sl_a0->len && ((unsigned char)sl_a0->bytes[sl_a1] & 0xC0) != 0x80) {{\n    int64_t next;\n    r.tag = 0;\n    r.as.v_f_Some.sl_p0 = sl_char_at(sl_a0, sl_a1, &next);\n  }}\n  return r;\n", r), true
 	case "Bytes.new":
-		return "  SlString *out = sl_bytes_of(a0->items, a0->f_length);\n  sl_release(a0);\n  return out;\n", true
+		return "  SlString *out = sl_bytes_of(sl_a0->items, sl_a0->f_length);\n  sl_release(sl_a0);\n  return out;\n", true
 	case "Bytes.at", "MutBytes.at":
-		return aprintf("  if ((uint64_t)a1 < (uint64_t)a0->len) return (unsigned char)a0->bytes[a1];\n  sl_bytes_index_unfit(sl_where, a1, a0->len);%s\n  return 0;\n", never_back()), true
+		return aprintf("  if ((uint64_t)sl_a1 < (uint64_t)sl_a0->len) return (unsigned char)sl_a0->bytes[sl_a1];\n  sl_bytes_index_unfit(sl_where, sl_a1, sl_a0->len);%s\n  return 0;\n", never_back()), true
 	case "Bytes.toMut":
-		return "  return sl_mutbytes_of(a0->bytes, a0->len);\n", true
+		return "  return sl_mutbytes_of(sl_a0->bytes, sl_a0->len);\n", true
 	// A `MutBytes` is a string's object with how much room its bytes have in the word after it: see sl_mutbytes_of.
 	case "MutBytes.empty":
 		return "  return sl_mutbytes_of(NULL, 0);\n", true
 	case "MutBytes.zeroed":
-		return "  return sl_mutbytes_zeroed(a0);\n", true
+		return "  return sl_mutbytes_zeroed(sl_a0);\n", true
 	case "MutBytes.truncate":
-		return "  sl_mutbytes_truncate(a0, a1);\n  return 0;\n", true
+		return "  sl_mutbytes_truncate(sl_a0, sl_a1);\n  return 0;\n", true
 	case "MutBytes.push":
-		return aprintf("  if ((uint64_t)a1 > 255) {{\n    sl_byte_unfit(sl_where, a1);%s\n    return 0;\n  }}\n  if (a0->len == *sl_mutbytes_room(a0) && !sl_mutbytes_reserve(a0, 1)) return 0;\n  ((char *)a0->bytes)[a0->len++] = (char)a1;\n  return 0;\n", never_back()), true
+		return aprintf("  if ((uint64_t)sl_a1 > 255) {{\n    sl_byte_unfit(sl_where, sl_a1);%s\n    return 0;\n  }}\n  if (sl_a0->len == *sl_mutbytes_room(sl_a0) && !sl_mutbytes_reserve(sl_a0, 1)) return 0;\n  ((char *)sl_a0->bytes)[sl_a0->len++] = (char)sl_a1;\n  return 0;\n", never_back()), true
 	case "MutBytes.pushAll":
-		return "  if (!sl_mutbytes_reserve(a0, a1->len)) return 0;\n  if (a1->len > 0) memcpy((char *)a0->bytes + a0->len, a1->bytes, (size_t)a1->len);\n  a0->len += a1->len;\n  return 0;\n", true
+		return "  if (!sl_mutbytes_reserve(sl_a0, sl_a1->len)) return 0;\n  if (sl_a1->len > 0) memcpy((char *)sl_a0->bytes + sl_a0->len, sl_a1->bytes, (size_t)sl_a1->len);\n  sl_a0->len += sl_a1->len;\n  return 0;\n", true
 	case "MutBytes.set":
-		return aprintf("  if ((uint64_t)a1 >= (uint64_t)a0->len) {{\n    sl_bytes_index_unfit(sl_where, a1, a0->len);%s\n    return 0;\n  }}\n  if ((uint64_t)a2 > 255) {{\n    sl_byte_unfit(sl_where, a2);%s\n    return 0;\n  }}\n  ((char *)a0->bytes)[a1] = (char)a2;\n  return 0;\n", never_back(), never_back()), true
+		return aprintf("  if ((uint64_t)sl_a1 >= (uint64_t)sl_a0->len) {{\n    sl_bytes_index_unfit(sl_where, sl_a1, sl_a0->len);%s\n    return 0;\n  }}\n  if ((uint64_t)sl_a2 > 255) {{\n    sl_byte_unfit(sl_where, sl_a2);%s\n    return 0;\n  }}\n  ((char *)sl_a0->bytes)[sl_a1] = (char)sl_a2;\n  return 0;\n", never_back(), never_back()), true
 	case "MutBytes.slice":
-		return "  return sl_bytes_slice(a0, a1, a2.tag == 0 ? a2.as.v_f_Some.p0 : INT64_MAX);\n", true
+		return "  return sl_bytes_slice(sl_a0, sl_a1, sl_a2.tag == 0 ? sl_a2.as.v_f_Some.sl_p0 : INT64_MAX);\n", true
 	case "MutBytes.freeze":
-		return "  return sl_mutbytes_freeze(a0);\n", true
+		return "  return sl_mutbytes_freeze(sl_a0);\n", true
 	case "Bytes.slice":
-		return "  return sl_bytes_slice(a0, a1, a2.tag == 0 ? a2.as.v_f_Some.p0 : INT64_MAX);\n", true
+		return "  return sl_bytes_slice(sl_a0, sl_a1, sl_a2.tag == 0 ? sl_a2.as.v_f_Some.sl_p0 : INT64_MAX);\n", true
 	case "Bytes.toText":
-		return aprintf("  %s r = {{.tag = 1}};\n  if (sl_utf8_valid(a0->bytes, a0->len)) {{\n    r.tag = 0;\n    r.as.v_f_Some.p0 = a0;\n  }} else {{\n    sl_release(a0);\n  }}\n  return r;\n", r), true
+		return aprintf("  %s r = {{.tag = 1}};\n  if (sl_utf8_valid(sl_a0->bytes, sl_a0->len)) {{\n    r.tag = 0;\n    r.as.v_f_Some.sl_p0 = sl_a0;\n  }} else {{\n    sl_release(sl_a0);\n  }}\n  return r;\n", r), true
 	case "Bytes.toTextLossy":
-		return "  return sl_string_make_valid(a0);\n", true
+		return "  return sl_string_make_valid(sl_a0);\n", true
 	case "Char.code":
-		return "  return (int64_t)a0;\n", true
+		return "  return (int64_t)sl_a0;\n", true
 	case "Char.fromCode":
-		return aprintf("  %s r = {{.tag = 1}};\n  if (a0 >= 0 && a0 <= 0x10FFFF && (a0 < 0xD800 || a0 > 0xDFFF)) {{\n    r.tag = 0;\n    r.as.v_f_Some.p0 = (uint32_t)a0;\n  }}\n  return r;\n", r), true
+		return aprintf("  %s r = {{.tag = 1}};\n  if (sl_a0 >= 0 && sl_a0 <= 0x10FFFF && (sl_a0 < 0xD800 || sl_a0 > 0xDFFF)) {{\n    r.tag = 0;\n    r.as.v_f_Some.sl_p0 = (uint32_t)sl_a0;\n  }}\n  return r;\n", r), true
 	case "string.indexOf":
-		return aprintf("  int64_t at = sl_string_index_of(a0, a1, a2);\n  %s r = {{.tag = at < 0 ? 1 : 0}};\n  if (at >= 0) r.as.v_f_Some.p0 = at;\n  return r;\n", r), true
+		return aprintf("  int64_t at = sl_string_index_of(sl_a0, sl_a1, sl_a2);\n  %s r = {{.tag = at < 0 ? 1 : 0}};\n  if (at >= 0) r.as.v_f_Some.sl_p0 = at;\n  return r;\n", r), true
 	case "string.toInt", "string.toFloat":
-		call := f.name == "toInt" ? "int64_t value = 0;\n  bool ok = sl_string_to_int(a0, a1, &value);" : "double value = 0;\n  bool ok = sl_string_to_float(a0, &value);"
-		return aprintf("  %s\n  %s r = {{.tag = ok ? 0 : 1}};\n  if (ok) r.as.v_f_Some.p0 = value;\n  return r;\n", call, r), true
+		call := f.name == "toInt" ? "int64_t value = 0;\n  bool ok = sl_string_to_int(sl_a0, sl_a1, &value);" : "double value = 0;\n  bool ok = sl_string_to_float(sl_a0, &value);"
+		return aprintf("  %s\n  %s r = {{.tag = ok ? 0 : 1}};\n  if (ok) r.as.v_f_Some.sl_p0 = value;\n  return r;\n", call, r), true
 	case "string.words", "string.lines", "string.split":
 		call: string
 		switch f.name {
-		case "words": call = "sl_string_split(a0, false, "
-		case "lines": call = "sl_string_split(a0, true, "
-		case "split": call = "sl_string_split_on(a0, a1, "
+		case "words": call = "sl_string_split(sl_a0, false, "
+		case "lines": call = "sl_string_split(sl_a0, true, "
+		case "split": call = "sl_string_split_on(sl_a0, sl_a1, "
 		}
-		return aprintf("  T%d *out = list_new_%d(8);\n  %s(SlStringList *)out);\n  return out;\n", ret_ct.id, ret_ct.id, call), true
+		return aprintf("  sl_T%d *out = list_new_%d(8);\n  %s(SlStringList *)out);\n  return out;\n", ret_ct.id, ret_ct.id, call), true
 	case "fs.list", "fs.$entries":
 		list := ctype(canon(inst.ret.args[0]))
-		return aprintf("  T%d *out = list_new_%d(8);\n  SlString *e = sl_list_dir(a0, %s, (SlStringList *)out, %s);\n  %s r = {{.tag = e ? 1 : 0}};\n  if (e) {{\n    sl_release(out);\n    r.as.v_f_Err.p0 = e;\n  }} else {{\n    r.as.v_f_Ok.p0 = out;\n  }}\n  return r;\n", list.id, list.id, key == "fs.$entries" ? "true" : "false", fs_runner(), r), true
+		return aprintf("  sl_T%d *out = list_new_%d(8);\n  SlString *e = sl_list_dir(sl_a0, %s, (SlStringList *)out, %s);\n  %s r = {{.tag = e ? 1 : 0}};\n  if (e) {{\n    sl_release(out);\n    r.as.v_f_Err.sl_p0 = e;\n  }} else {{\n    r.as.v_f_Ok.sl_p0 = out;\n  }}\n  return r;\n", list.id, list.id, key == "fs.$entries" ? "true" : "false", fs_runner(), r), true
 	case "fs.exists":
-		return aprintf("  return sl_path_exists(a0, %s);\n", fs_runner()), true
+		return aprintf("  return sl_path_exists(sl_a0, %s);\n", fs_runner()), true
 	case "fs.isFile":
-		return aprintf("  return sl_path_is_file(a0, %s);\n", fs_runner()), true
+		return aprintf("  return sl_path_is_file(sl_a0, %s);\n", fs_runner()), true
 	case "fs.isDir":
-		return aprintf("  return sl_path_is_dir(a0, %s);\n", fs_runner()), true
+		return aprintf("  return sl_path_is_dir(sl_a0, %s);\n", fs_runner()), true
 	case "fs.realPath":
-		return aprintf("  SlString *e = NULL;\n  SlString *out = sl_fs_real_path(a0, &e, %s);\n  %s r = {{.tag = e ? 1 : 0}};\n  if (e) r.as.v_f_Err.p0 = e;\n  else r.as.v_f_Ok.p0 = out;\n  return r;\n", fs_runner(), r), true
+		return aprintf("  SlString *e = NULL;\n  SlString *out = sl_fs_real_path(sl_a0, &e, %s);\n  %s r = {{.tag = e ? 1 : 0}};\n  if (e) r.as.v_f_Err.sl_p0 = e;\n  else r.as.v_f_Ok.sl_p0 = out;\n  return r;\n", fs_runner(), r), true
 	case "env.get":
-		return aprintf("  SlString *value = sl_env_get(a0);\n  %s r = {{.tag = value ? 0 : 1}};\n  if (value) r.as.v_f_Some.p0 = value;\n  return r;\n", r), true
+		return aprintf("  SlString *value = sl_env_get(sl_a0);\n  %s r = {{.tag = value ? 0 : 1}};\n  if (value) r.as.v_f_Some.sl_p0 = value;\n  return r;\n", r), true
 	// Here and not in the runtime, so only a program that asks for every variable has this.
 	case "env.$name":
-		return aprintf("  extern char **environ;\n  %s r = {{.tag = 1}};\n  for (int64_t i = 0; a0 >= 0 && environ && environ[i]; i++) {{\n    if (i < a0) continue;\n    const char *equals = strchr(environ[i], '=');\n    r.tag = 0;\n    r.as.v_f_Some.p0 = sl_string_copy(environ[i], equals ? (int64_t)(equals - environ[i]) : 0);\n    break;\n  }}\n  return r;\n", r), true
+		return aprintf("  extern char **environ;\n  %s r = {{.tag = 1}};\n  for (int64_t i = 0; sl_a0 >= 0 && environ && environ[i]; i++) {{\n    if (i < sl_a0) continue;\n    const char *equals = strchr(environ[i], '=');\n    r.tag = 0;\n    r.as.v_f_Some.sl_p0 = sl_string_copy(environ[i], equals ? (int64_t)(equals - environ[i]) : 0);\n    break;\n  }}\n  return r;\n", r), true
 	case ".sleep":
 		g.needs_tasks = true
-		return "  sl_sleep_ns(a0);\n  return 0;\n", true
+		return "  sl_sleep_ns(sl_a0);\n  return 0;\n", true
 	case ".yield":
 		g.needs_tasks = true
 		return "  sl_yield();\n  return 0;\n", true
@@ -10522,7 +10531,7 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 		return "  return sl_program_stopping();\n", true
 	case "program.$waitForStop":
 		g.needs_tasks = true
-		return "  return sl_program_wait_for_stop(a0);\n", true
+		return "  return sl_program_wait_for_stop(sl_a0);\n", true
 	case "program.$stopSignal":
 		g.needs_tasks = true
 		return "  return sl_program_stop_signal();\n", true
@@ -10531,123 +10540,123 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 		return "  sl_program_stop();\n  return 0;\n", true
 	case ".$holdStill":
 		g.needs_tasks = true
-		return "  sl_hold_still(a0);\n  sl_release(a0);\n  return 0;\n", true
+		return "  sl_hold_still(sl_a0);\n  sl_release(sl_a0);\n  return 0;\n", true
 	case ".$hashOf":
 		key_ct := ctype(inst.params[0])
 		need_hash(key_ct)
-		return aprintf("  int64_t h = (int64_t)(hash_%d(a0) & 0x7fffffffffffffffULL);\n  %s\n  return h;\n", key_ct.id, release_of(key_ct, "a0")), true
+		return aprintf("  int64_t h = (int64_t)(hash_%d(sl_a0) & 0x7fffffffffffffffULL);\n  %s\n  return h;\n", key_ct.id, release_of(key_ct, "sl_a0")), true
 	case ".$isShared":
-		return "  bool shared = (((SlObj *)a0)->flags & SL_SHARED) != 0;\n  sl_release(a0);\n  return shared;\n", true
+		return "  bool shared = (((SlObj *)sl_a0)->flags & SL_SHARED) != 0;\n  sl_release(sl_a0);\n  return shared;\n", true
 	case ".$markShared":
 		// Only a program that sends something to another core can have anything shared. The runtime sets this pointer when it does, so a program that
 		// doesn't never calls it, and doesn't link the code it points to.
-		return "  void (*share)(SlObj *) = __atomic_load_n(&sl_share_loudly, __ATOMIC_RELAXED);\n  if (share) share(&a0->h);\n  sl_release(a0);\n  return 0;\n", true
+		return "  void (*share)(SlObj *) = __atomic_load_n(&sl_share_loudly, __ATOMIC_RELAXED);\n  if (share) share(&sl_a0->h);\n  sl_release(sl_a0);\n  return 0;\n", true
 	case ".$atomRead":
-		return "  if (SL_UNLIKELY(((SlObj *)a0)->flags & SL_SHARED)) sl_atom_value_lock(a0);\n  sl_release(a0);\n  return 0;\n", true
+		return "  if (SL_UNLIKELY(((SlObj *)sl_a0)->flags & SL_SHARED)) sl_atom_value_lock(sl_a0);\n  sl_release(sl_a0);\n  return 0;\n", true
 	case ".$atomReadDone":
-		return "  if (SL_UNLIKELY(((SlObj *)a0)->flags & SL_SHARED)) sl_atom_value_unlock(a0);\n  sl_release(a0);\n  return 0;\n", true
+		return "  if (SL_UNLIKELY(((SlObj *)sl_a0)->flags & SL_SHARED)) sl_atom_value_unlock(sl_a0);\n  sl_release(sl_a0);\n  return 0;\n", true
 	case ".$atomWriteBegin":
-		return "  sl_atom_write_begin(a0);\n  sl_release(a0);\n  return 0;\n", true
+		return "  sl_atom_write_begin(sl_a0);\n  sl_release(sl_a0);\n  return 0;\n", true
 	case ".$atomWriteEnd":
-		return "  sl_atom_write_end(a0);\n  sl_release(a0);\n  return 0;\n", true
+		return "  sl_atom_write_end(sl_a0);\n  sl_release(sl_a0);\n  return 0;\n", true
 	case ".$atomAloneBegin":
-		return "  sl_atom_alone_begin(a0);\n  sl_release(a0);\n  return 0;\n", true
+		return "  sl_atom_alone_begin(sl_a0);\n  sl_release(sl_a0);\n  return 0;\n", true
 	case ".$atomAloneEnd":
-		return "  sl_atom_alone_end(a0);\n  sl_release(a0);\n  return 0;\n", true
+		return "  sl_atom_alone_end(sl_a0);\n  sl_release(sl_a0);\n  return 0;\n", true
 	case ".$parallelStart":
 		g.needs_tasks = true
 		g.needs_shares = true
-		return aprintf("  %s running = sl_parallel_start(a0, a1, a2);\n  sl_release(a0);\n  return running;\n", r), true
+		return aprintf("  %s running = sl_parallel_start(sl_a0, sl_a1, sl_a2);\n  sl_release(sl_a0);\n  return running;\n", r), true
 	case ".$parallelWait":
 		g.needs_tasks = true
-		return "  sl_parallel_wait(a0);\n  sl_release(a0);\n  return 0;\n", true
+		return "  sl_parallel_wait(sl_a0);\n  sl_release(sl_a0);\n  return 0;\n", true
 	case ".$panicAtCaller":
 		g.needs_tasks = true
-		return "  sl_panic_string_soft(sl_where, a0);\n  return 0;\n", true
+		return "  sl_panic_string_soft(sl_where, sl_a0);\n  return 0;\n", true
 	case ".$askedInABuild":
 		return g.asked_in_a_build ? "  return true;\n" : "  return false;\n", true
 	case ".$where":
 		return "  return (int64_t)(intptr_t)sl_where;\n", true
 	case ".$panicAt":
-		return "  sl_panic_string((const char *)(intptr_t)a0, a1);\n  return 0;\n", true
+		return "  sl_panic_string((const char *)(intptr_t)sl_a0, sl_a1);\n  return 0;\n", true
 	case ".$notOnOtherCore":
 		g.needs_tasks = true
-		return "  if (sl_worker_thread) sl_panic_string_soft(sl_where, a0);\n  else sl_release(a0);\n  return 0;\n", true
+		return "  if (sl_worker_thread) sl_panic_string_soft(sl_where, sl_a0);\n  else sl_release(sl_a0);\n  return 0;\n", true
 	case ".$parallelFor":
 		g.needs_tasks = true
 		g.needs_shares = true
-		return "  sl_parallel_for(a2, a0, a1);\n  sl_release(a2);\n  return 0;\n", true
+		return "  sl_parallel_for(sl_a2, sl_a0, sl_a1);\n  sl_release(sl_a2);\n  return 0;\n", true
 	case ".$panicHeld":
 		g.needs_tasks = true
-		return "  sl_panic_held(a0);\n  return 0;\n", true
+		return "  sl_panic_held(sl_a0);\n  return 0;\n", true
 	// What a `Cancel` holds is the runtime's, behind an `$Erased`, so it's freed like anything else once nothing holds it.
 	case ".$cancelNew":
 		g.needs_tasks = true
-		return aprintf("  return (%s)sl_cancel_new(a0);\n", r), true
+		return aprintf("  return (%s)sl_cancel_new(sl_a0);\n", r), true
 	case ".$cancelCancel":
 		g.needs_tasks = true
-		return "  sl_cancel_cancel((SlCancel *)a0);\n  sl_release(a0);\n  return 0;\n", true
+		return "  sl_cancel_cancel((SlCancel *)sl_a0);\n  sl_release(sl_a0);\n  return 0;\n", true
 	case ".$cancelState":
 		g.needs_tasks = true
-		return "  int64_t state = sl_cancel_state((SlCancel *)a0);\n  sl_release(a0);\n  return state;\n", true
+		return "  int64_t state = sl_cancel_state((SlCancel *)sl_a0);\n  sl_release(sl_a0);\n  return state;\n", true
 	case ".$cancelRun":
 		g.needs_tasks = true
-		return "  int64_t why = sl_cancel_run((SlCancel *)a0, a1);\n  sl_release(a1);\n  sl_release(a0);\n  return why;\n", true
+		return "  int64_t why = sl_cancel_run((SlCancel *)sl_a0, sl_a1);\n  sl_release(sl_a1);\n  sl_release(sl_a0);\n  return why;\n", true
 	case ".$cancelWatch":
 		g.needs_tasks = true
-		return "  sl_fd_watch_gone((int)a1, (SlCancel *)a0);\n  sl_release(a0);\n  return 0;\n", true
+		return "  sl_fd_watch_gone((int)sl_a1, (SlCancel *)sl_a0);\n  sl_release(sl_a0);\n  return 0;\n", true
 	case ".$cancelUnwatch":
 		g.needs_tasks = true
-		return "  sl_fd_unwatch_gone((int)a0);\n  return 0;\n", true
+		return "  sl_fd_unwatch_gone((int)sl_a0);\n  return 0;\n", true
 	case ".$cancelHeld":
 		g.needs_tasks = true
-		return "  return (int64_t)(intptr_t)a0;\n", true
+		return "  return (int64_t)(intptr_t)sl_a0;\n", true
 	case ".$cancelDue":
 		g.needs_tasks = true
-		return "  int64_t due = sl_cancel_due((SlCancel *)a0);\n  sl_release(a0);\n  return due;\n", true
+		return "  int64_t due = sl_cancel_due((SlCancel *)sl_a0);\n  sl_release(sl_a0);\n  return due;\n", true
 	case ".$fixtureUse":
 		g.needs_tasks = true
-		return aprintf("  SlString *said = NULL;\n  int kind = sl_fixture_ask(a0, &said);\n  sl_release(a0);\n  %s r = {{.tag = kind ? 1 : 0}};\n  if (kind) r.as.v_f_Err.p0 = said; else r.as.v_f_Ok.p0 = said;\n  return r;\n", ret_ct.name), true
+		return aprintf("  SlString *said = NULL;\n  int kind = sl_fixture_ask(sl_a0, &said);\n  sl_release(sl_a0);\n  %s r = {{.tag = kind ? 1 : 0}};\n  if (kind) r.as.v_f_Err.sl_p0 = said; else r.as.v_f_Ok.sl_p0 = said;\n  return r;\n", ret_ct.name), true
 	case ".$fixtureHostGive":
 		g.needs_tasks = true
-		return aprintf("  sl_host_say(\"ok\", a0->bytes, (size_t)a0->len);\n  sl_host_wait();\n  sl_release(a0);\n  %s r = {{.tag = 0}};\n  return r;\n", ret_ct.name), true
+		return aprintf("  sl_host_say(\"ok\", sl_a0->bytes, (size_t)sl_a0->len);\n  sl_host_wait();\n  sl_release(sl_a0);\n  %s r = {{.tag = 0}};\n  return r;\n", ret_ct.name), true
 	case ".$fixtureHostSkip":
 		g.needs_tasks = true
-		return aprintf("  sl_host_skipped = true;\n  sl_host_say(\"skip\", a0->bytes, (size_t)a0->len);\n  %s r = {{.tag = 1}};\n  r.as.v_f_Err.p0 = a0;\n  return r;\n", ret_ct.name), true
+		return aprintf("  sl_host_skipped = true;\n  sl_host_say(\"skip\", sl_a0->bytes, (size_t)sl_a0->len);\n  %s r = {{.tag = 1}};\n  r.as.v_f_Err.sl_p0 = sl_a0;\n  return r;\n", ret_ct.name), true
 	case ".$background":
 		g.needs_tasks = true
-		return "  sl_background_spawn(a0);\n  return 0;\n", true
+		return "  sl_background_spawn(sl_a0);\n  return 0;\n", true
 	case ".catchPanic":
 		g.needs_tasks = true
 		value := ctype(inst.ret.args[0])
-		return aprintf("  %s v = ((%s (*)(SlClosure *))a0->fn)(a0);\n  sl_release(a0);\n  %s r = {{.tag = 0}};\n  if (sl_unwinding == SL_UNWIND_PANIC) {{\n    %s\n    r.tag = 1;\n    r.as.v_f_Err.p0 = sl_take_panic();\n  }} else {{\n    r.as.v_f_Ok.p0 = v;\n  }}\n  return r;\n", value.name, value.name, r, release_of(value, "v")), true
+		return aprintf("  %s v = ((%s (*)(SlClosure *))sl_a0->fn)(sl_a0);\n  sl_release(sl_a0);\n  %s r = {{.tag = 0}};\n  if (sl_unwinding == SL_UNWIND_PANIC) {{\n    %s\n    r.tag = 1;\n    r.as.v_f_Err.sl_p0 = sl_take_panic();\n  }} else {{\n    r.as.v_f_Ok.sl_p0 = v;\n  }}\n  return r;\n", value.name, value.name, r, release_of(value, "v")), true
 	case ".snapshot":
-		return "  sl_snapshot_differs = !sl_snapshot(a0, a1);\n  sl_release(a1);\n  sl_release(a0);\n  return 0;\n", true
+		return "  sl_snapshot_differs = !sl_snapshot(sl_a0, sl_a1);\n  sl_release(sl_a1);\n  sl_release(sl_a0);\n  return 0;\n", true
 	case ".bench":
 		// Once, as a test, unless the program is `sloppy test --bench`'s, where it's runtime/counters.c's loop. What a run gives is kept from being
 		// optimised away, so a run that only works something out isn't measured as nothing.
 		value := ctype(canon(inst.params[1]).ret)
-		run := aprintf("%s v = ((%s (*)(SlClosure *))a1->fn)(a1);", value.name, value.name)
+		run := aprintf("%s v = ((%s (*)(SlClosure *))sl_a1->fn)(sl_a1);", value.name, value.name)
 		release := release_of(value, "v")
-		if !test_bench do return aprintf("  %s\n  %s\n  sl_release(a1);\n  sl_release(a0);\n  return 0;\n", run, release), true
+		if !test_bench do return aprintf("  %s\n  %s\n  sl_release(sl_a1);\n  sl_release(sl_a0);\n  return 0;\n", run, release), true
 		stop := g.tasks ? aprintf("\n    if (sl_unwinding) {{\n      %s\n      finished = false;\n      break;\n    }}", release) : ""
-		return aprintf("  SlBench *b = sl_bench_start(a0->bytes, a0->len);\n  bool finished = true;\n  while (sl_bench_more(b)) {{\n    %s%s\n    sl_bench_keep(&v);\n    %s\n  }}\n  sl_bench_end(b, finished);\n  sl_release(a1);\n  sl_release(a0);\n  return 0;\n", run, stop, release), true
+		return aprintf("  SlBench *b = sl_bench_start(sl_a0->bytes, sl_a0->len);\n  bool finished = true;\n  while (sl_bench_more(b)) {{\n    %s%s\n    sl_bench_keep(&v);\n    %s\n  }}\n  sl_bench_end(b, finished);\n  sl_release(sl_a1);\n  sl_release(sl_a0);\n  return 0;\n", run, stop, release), true
 	case "Channel.bounded":
-		return aprintf("  return sl_chan_new(a0, sizeof(%s), %s);\n", ctype(inst.ret.args[0]).name, drop_of(ret_ct)), true
+		return aprintf("  return sl_chan_new(sl_a0, sizeof(%s), %s);\n", ctype(inst.ret.args[0]).name, drop_of(ret_ct)), true
 	case "fs.readText", "fs.readBytes":
-		return aprintf("  SlFileResult x = sl_read_file(a0, %s, %s);\n  %s r = {{.tag = x.text ? 0 : 1}};\n  if (x.text) r.as.v_f_Ok.p0 = x.text;\n  else r.as.v_f_Err.p0 = x.error;\n  return r;\n", f.name == "readText" ? "true" : "false", fs_runner(), r), true
+		return aprintf("  SlFileResult x = sl_read_file(sl_a0, %s, %s);\n  %s r = {{.tag = x.text ? 0 : 1}};\n  if (x.text) r.as.v_f_Ok.sl_p0 = x.text;\n  else r.as.v_f_Err.sl_p0 = x.error;\n  return r;\n", f.name == "readText" ? "true" : "false", fs_runner(), r), true
 	case "fs.writeText", "fs.create", "fs.append":
 		how := f.name == "create" ? "SL_WRITE_CREATE" : f.name == "append" ? "SL_WRITE_APPEND" : "SL_WRITE_OVER"
-		write := aprintf("sl_write_file(a0, a1, %s, %s)", how, fs_runner())
+		write := aprintf("sl_write_file(sl_a0, sl_a1, %s, %s)", how, fs_runner())
 		// In a release build, a call without `atomic: true` is inlined with its `false`, so sl_write_atomic isn't linked.
 		if f.name == "writeText" {
 			g.needs_atomic_or_temp = true
-			write = aprintf("a2 ? sl_write_atomic(a0, a1, %s) : %s", fs_runner(), write)
+			write = aprintf("sl_a2 ? sl_write_atomic(sl_a0, sl_a1, %s) : %s", fs_runner(), write)
 		}
-		return aprintf("  SlString *e = %s;\n  %s r = {{.tag = e ? 1 : 0}};\n  if (e) r.as.v_f_Err.p0 = e;\n  return r;\n", write, r), true
+		return aprintf("  SlString *e = %s;\n  %s r = {{.tag = e ? 1 : 0}};\n  if (e) r.as.v_f_Err.sl_p0 = e;\n  return r;\n", write, r), true
 	case "fs.$makeTemp":
 		g.needs_atomic_or_temp = true
-		return aprintf("  SlString *e = NULL;\n  SlString *out = sl_fs_temp(a0, a1, a2, &e, %s);\n  %s r = {{.tag = e ? 1 : 0}};\n  if (e) r.as.v_f_Err.p0 = e;\n  else r.as.v_f_Ok.p0 = out;\n  return r;\n", fs_runner(), r), true
+		return aprintf("  SlString *e = NULL;\n  SlString *out = sl_fs_temp(sl_a0, sl_a1, sl_a2, &e, %s);\n  %s r = {{.tag = e ? 1 : 0}};\n  if (e) r.as.v_f_Err.sl_p0 = e;\n  else r.as.v_f_Ok.sl_p0 = out;\n  return r;\n", fs_runner(), r), true
 	}
 
 	self_type := len(inst.params) > 0 ? inst.params[0] : inst.ret
@@ -10655,60 +10664,60 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 	id := self_ct.id
 	switch key {
 	case "Scope.spawn":
-		return "  sl_scope_spawn(a0, a1);\n  sl_release(a0);\n  return 0;\n", true
+		return "  sl_scope_spawn(sl_a0, sl_a1);\n  sl_release(sl_a0);\n  return 0;\n", true
 	case "Scope.cancel":
-		return "  sl_scope_cancel(a0);\n  sl_release(a0);\n  return 0;\n", true
+		return "  sl_scope_cancel(sl_a0);\n  sl_release(sl_a0);\n  return 0;\n", true
 	case "Scope.onEnd":
-		return "  sl_scope_on_end(a0, a1);\n  sl_release(a0);\n  return 0;\n", true
+		return "  sl_scope_on_end(sl_a0, sl_a1);\n  sl_release(sl_a0);\n  return 0;\n", true
 	case "Channel.$trySend":
-		return aprintf("  bool ok = sl_chan_try_send(a0, &a1);\n  if (!ok) {{ %s }}\n  sl_release(a0);\n  return ok;\n", release_of(ctype(self_type.args[0]), "a1")), true
+		return aprintf("  bool ok = sl_chan_try_send(sl_a0, &sl_a1);\n  if (!ok) {{ %s }}\n  sl_release(sl_a0);\n  return ok;\n", release_of(ctype(self_type.args[0]), "sl_a1")), true
 	case "Channel.$recvWithin":
-		return aprintf("  %s r = {{.tag = 1}};\n  if (sl_chan_recv_within(a0, &r.as.v_f_Some.p0, a1)) r.tag = 0;\n  sl_release(a0);\n  return r;\n", r), true
+		return aprintf("  %s r = {{.tag = 1}};\n  if (sl_chan_recv_within(sl_a0, &r.as.v_f_Some.sl_p0, sl_a1)) r.tag = 0;\n  sl_release(sl_a0);\n  return r;\n", r), true
 	case "Channel.$isClosed":
-		return "  bool closed = sl_chan_is_closed(a0);\n  sl_release(a0);\n  return closed;\n", true
+		return "  bool closed = sl_chan_is_closed(sl_a0);\n  sl_release(sl_a0);\n  return closed;\n", true
 	case "Channel.$send", "Channel.$sendIfOpen":
 		item := ctype(self_type.args[0])
-		return aprintf("  bool ok = sl_chan_send(a0, &a1);\n  if (!ok) {{ %s }}\n  sl_release(a0);\n  return %s;\n", release_of(item, "a1"), f.name == "$send" ? "0" : "ok"), true
+		return aprintf("  bool ok = sl_chan_send(sl_a0, &sl_a1);\n  if (!ok) {{ %s }}\n  sl_release(sl_a0);\n  return %s;\n", release_of(item, "sl_a1"), f.name == "$send" ? "0" : "ok"), true
 	case "Channel.recv":
-		return aprintf("  %s r = {{.tag = 1}};\n  if (sl_chan_recv(a0, &r.as.v_f_Some.p0)) r.tag = 0;\n  sl_release(a0);\n  return r;\n", r), true
+		return aprintf("  %s r = {{.tag = 1}};\n  if (sl_chan_recv(sl_a0, &r.as.v_f_Some.sl_p0)) r.tag = 0;\n  sl_release(sl_a0);\n  return r;\n", r), true
 	case "Channel.close":
-		return "  sl_chan_close(a0);\n  sl_release(a0);\n  return 0;\n", true
+		return "  sl_chan_close(sl_a0);\n  sl_release(sl_a0);\n  return 0;\n", true
 	case "Weak.new":
 		if !ctype(inst.to[0]).heap do gen_error(tprintf("a `Weak` can only refer to an object, and `%s` isn't one", type_name(inst.to[0])))
-		return aprintf("  return (%s)sl_weak_new((SlObj *)a0);\n", r), true
+		return aprintf("  return (%s)sl_weak_new((SlObj *)sl_a0);\n", r), true
 	case "Weak.get":
-		return aprintf("  %s r = {{.tag = 1}};\n  void *o = sl_weak_get(a0);\n  if (o) {{\n    r.tag = 0;\n    r.as.v_f_Some.p0 = o;\n  }}\n  return r;\n", r), true
+		return aprintf("  %s r = {{.tag = 1}};\n  void *o = sl_weak_get(sl_a0);\n  if (o) {{\n    r.tag = 0;\n    r.as.v_f_Some.sl_p0 = o;\n  }}\n  return r;\n", r), true
 	case "List.empty", "MutList.empty":
 		return aprintf("  return list_new_%d(0);\n", ret_ct.id), true
 	case "List.get", "MutList.get":
 		item := ctype(self_type.args[0])
-		return aprintf("  %s r = {{.tag = 1}};\n  if (a1 >= 0 && a1 < a0->f_length) {{\n    r.tag = 0;\n    r.as.v_f_Some.p0 = a0->items[a1];\n    %s\n  }}\n  return r;\n", r, retain_of(item, "r.as.v_f_Some.p0")), true
+		return aprintf("  %s r = {{.tag = 1}};\n  if (sl_a1 >= 0 && sl_a1 < sl_a0->f_length) {{\n    r.tag = 0;\n    r.as.v_f_Some.sl_p0 = sl_a0->items[sl_a1];\n    %s\n  }}\n  return r;\n", r, retain_of(item, "r.as.v_f_Some.sl_p0")), true
 	case "List.add":
-		return aprintf("  if (!sl_is_unique(a0)) {{\n    T%d *c = list_copy_%d(a0);\n    sl_release(a0);\n    a0 = c;\n  }}\n  list_push_%d(a0, a1);\n  return a0;\n", id, id, id), true
+		return aprintf("  if (!sl_is_unique(sl_a0)) {{\n    sl_T%d *c = list_copy_%d(sl_a0);\n    sl_release(sl_a0);\n    sl_a0 = c;\n  }}\n  list_push_%d(sl_a0, sl_a1);\n  return sl_a0;\n", id, id, id), true
 	case "MutList.push":
-		return aprintf("  list_push_%d(a0, a1);\n  return 0;\n", id), true
+		return aprintf("  list_push_%d(sl_a0, sl_a1);\n  return 0;\n", id), true
 	case "MutList.freeze":
 		// If nothing else can see it, it becomes the immutable list in place, since they have the same layout.
-		return aprintf("  if (sl_is_unique(a0)) return (%s)a0;\n  T%d *c = list_copy_%d(a0);\n  c->h.drop = a0->h.drop;\n  sl_release(a0);\n  return (%s)c;\n", r, id, id, r), true
+		return aprintf("  if (sl_is_unique(sl_a0)) return (%s)sl_a0;\n  sl_T%d *c = list_copy_%d(sl_a0);\n  c->h.drop = sl_a0->h.drop;\n  sl_release(sl_a0);\n  return (%s)c;\n", r, id, id, r), true
 	case "List.toMut":
 		// The copy is made as the immutable list, so if a mutable one is registered, this one has to take the mutable drop and be registered too.
 		registered := ret_ct.root ? tprintf("  c->h.drop = %s;\n  sl_cycle_root(c);\n", drop_of(ret_ct)) : ""
-		return aprintf("  T%d *c = list_copy_%d(a0);\n%s  sl_release(a0);\n  return (%s)c;\n", id, id, registered, r), true
+		return aprintf("  sl_T%d *c = list_copy_%d(sl_a0);\n%s  sl_release(sl_a0);\n  return (%s)c;\n", id, id, registered, r), true
 	case "List.join":
-		return aprintf("  SlBuilder b;\n  sl_b_init(&b);\n  for (int64_t i = 0; i < a0->f_length; i++) {{\n    if (i > 0) sl_b_string(&b, a1);\n    %s\n  }}\n  return sl_b_finish(&b);\n", interpolate_call(self_type.args[0], "&b", "a0->items[i]")), true
+		return aprintf("  SlBuilder b;\n  sl_b_init(&b);\n  for (int64_t i = 0; i < sl_a0->f_length; i++) {{\n    if (i > 0) sl_b_string(&b, sl_a1);\n    %s\n  }}\n  return sl_b_finish(&b);\n", interpolate_call(self_type.args[0], "&b", "sl_a0->items[i]")), true
 	case "List.sortedBy":
 		key_ct := ctype(inst.to[len(inst.to) - 1])
 		compare := cmp_fn(inst.to[len(inst.to) - 1])
-		if compare == "" do return "  return a0;\n", true // already reported where it's called
+		if compare == "" do return "  return sl_a0;\n", true // already reported where it's called
 		item := ctype(self_type.args[0])
-		return aprintf(`  int64_t n = a0->f_length;
+		return aprintf(`  int64_t n = sl_a0->f_length;
   %s *keys = sl_buf_alloc((sizeof(%s) + 2 * sizeof(int64_t)) * (size_t)(n + 1));
   if (!keys) abort();
   int64_t *order = (int64_t *)(keys + n + 1);
   int64_t *scratch = order + n + 1;
   for (int64_t i = 0; i < n; i++) {{
     %s
-    keys[i] = ((%s (*)(SlClosure *, %s))a1->fn)(a1, a0->items[i]);
+    keys[i] = ((%s (*)(SlClosure *, %s))sl_a1->fn)(sl_a1, sl_a0->items[i]);
     order[i] = i;%s
   }}
   for (int64_t width = 1; width < n; width *= 2) {{
@@ -10721,75 +10730,75 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
     }}
     int64_t *swap = order; order = scratch; scratch = swap;
   }}
-  T%d *out = list_new_%d(n);
+  sl_T%d *out = list_new_%d(n);
   for (int64_t i = 0; i < n; i++) {{
     %s
-    list_push_%d(out, a0->items[order[i]]);
+    list_push_%d(out, sl_a0->items[order[i]]);
     %s
   }}
   sl_buf_free(keys);
   return out;
-`, key_ct.name, key_ct.name, retain_of(item, "a0->items[i]"), key_ct.name, item.name, sorted_by_unwind(key_ct), compare, id, id, retain_of(item, "a0->items[order[i]]"), id, release_of(key_ct, "keys[i]")), true
+`, key_ct.name, key_ct.name, retain_of(item, "sl_a0->items[i]"), key_ct.name, item.name, sorted_by_unwind(key_ct), compare, id, id, retain_of(item, "sl_a0->items[order[i]]"), id, release_of(key_ct, "keys[i]")), true
 
 	case "MutList.set":
-		return aprintf("  if ((uint64_t)a1 >= (uint64_t)a0->f_length) {{\n    sl_index_unfit(sl_where, a1, a0->f_length);%s\n    %s\n  }} else {{\n    %s old = a0->items[a1];\n    a0->items[a1] = a2;\n    %s\n  }}\n  return 0;\n", never_back(), release_of(ctype(self_type.args[0]), "a2"), ctype(self_type.args[0]).name, release_of(ctype(self_type.args[0]), "old")), true
+		return aprintf("  if ((uint64_t)sl_a1 >= (uint64_t)sl_a0->f_length) {{\n    sl_index_unfit(sl_where, sl_a1, sl_a0->f_length);%s\n    %s\n  }} else {{\n    %s old = sl_a0->items[sl_a1];\n    sl_a0->items[sl_a1] = sl_a2;\n    %s\n  }}\n  return 0;\n", never_back(), release_of(ctype(self_type.args[0]), "sl_a2"), ctype(self_type.args[0]).name, release_of(ctype(self_type.args[0]), "old")), true
 	case "MutList.pop":
-		return aprintf("  %s r = {{.tag = 1}};\n  if (a0->f_length > 0) {{\n    r.tag = 0;\n    r.as.v_f_Some.p0 = a0->items[--a0->f_length];\n  }}\n  return r;\n", r), true
+		return aprintf("  %s r = {{.tag = 1}};\n  if (sl_a0->f_length > 0) {{\n    r.tag = 0;\n    r.as.v_f_Some.sl_p0 = sl_a0->items[--sl_a0->f_length];\n  }}\n  return r;\n", r), true
 	case "MutList.insert":
 		item := ctype(self_type.args[0])
-		return aprintf("  if (a1 < 0 || a1 > a0->f_length) {{\n    sl_index_unfit(sl_where, a1, a0->f_length);%s\n    %s\n  }} else {{\n    list_push_%d(a0, a2);\n    memmove(a0->items + a1 + 1, a0->items + a1, sizeof(%s) * (size_t)(a0->f_length - 1 - a1));\n    a0->items[a1] = a2;\n  }}\n  return 0;\n", never_back(), release_of(item, "a2"), id, item.name), true
+		return aprintf("  if (sl_a1 < 0 || sl_a1 > sl_a0->f_length) {{\n    sl_index_unfit(sl_where, sl_a1, sl_a0->f_length);%s\n    %s\n  }} else {{\n    list_push_%d(sl_a0, sl_a2);\n    memmove(sl_a0->items + sl_a1 + 1, sl_a0->items + sl_a1, sizeof(%s) * (size_t)(sl_a0->f_length - 1 - sl_a1));\n    sl_a0->items[sl_a1] = sl_a2;\n  }}\n  return 0;\n", never_back(), release_of(item, "sl_a2"), id, item.name), true
 	case "MutList.remove":
 		item := ctype(self_type.args[0])
-		return aprintf("  %s out = %s;\n  if ((uint64_t)a1 >= (uint64_t)a0->f_length) {{\n    sl_index_unfit(sl_where, a1, a0->f_length);%s\n  }} else {{\n    out = a0->items[a1];\n    a0->f_length--;\n    memmove(a0->items + a1, a0->items + a1 + 1, sizeof(%s) * (size_t)(a0->f_length - a1));\n  }}\n  return out;\n", item.name, item.zero, never_back(), item.name), true
+		return aprintf("  %s out = %s;\n  if ((uint64_t)sl_a1 >= (uint64_t)sl_a0->f_length) {{\n    sl_index_unfit(sl_where, sl_a1, sl_a0->f_length);%s\n  }} else {{\n    out = sl_a0->items[sl_a1];\n    sl_a0->f_length--;\n    memmove(sl_a0->items + sl_a1, sl_a0->items + sl_a1 + 1, sizeof(%s) * (size_t)(sl_a0->f_length - sl_a1));\n  }}\n  return out;\n", item.name, item.zero, never_back(), item.name), true
 	case "MutList.clear":
-		return aprintf("  while (a0->f_length > 0) {{\n    a0->f_length--;\n    %s\n  }}\n  return 0;\n", release_of(ctype(self_type.args[0]), "a0->items[a0->f_length]")), true
+		return aprintf("  while (sl_a0->f_length > 0) {{\n    sl_a0->f_length--;\n    %s\n  }}\n  return 0;\n", release_of(ctype(self_type.args[0]), "sl_a0->items[sl_a0->f_length]")), true
 
 	case "Map.empty", "MutMap.empty", "Set.empty", "MutSet.empty":
 		return aprintf("  return table_new_%d();\n", ret_ct.id), true
 	case "Map.get", "MutMap.get":
 		k := ctype(self_type.args[0])
 		v := ctype(self_type.args[1])
-		return aprintf("  %s r = {{.tag = 1}};\n  int64_t at = table_find_%d(a0, a1, hash_%d(a1));\n  if (at >= 0) {{\n    r.tag = 0;\n    r.as.v_f_Some.p0 = a0->entries[at].v;\n    %s\n  }}\n  return r;\n", r, id, k.id, retain_of(v, "r.as.v_f_Some.p0")), true
+		return aprintf("  %s r = {{.tag = 1}};\n  int64_t at = table_find_%d(sl_a0, sl_a1, hash_%d(sl_a1));\n  if (at >= 0) {{\n    r.tag = 0;\n    r.as.v_f_Some.sl_p0 = sl_a0->entries[at].v;\n    %s\n  }}\n  return r;\n", r, id, k.id, retain_of(v, "r.as.v_f_Some.sl_p0")), true
 	case "Set.has", "MutSet.has", "Map.has", "MutMap.has":
 		k := ctype(self_type.args[0])
-		return aprintf("  return table_find_%d(a0, a1, hash_%d(a1)) >= 0;\n", id, k.id), true
+		return aprintf("  return table_find_%d(sl_a0, sl_a1, hash_%d(sl_a1)) >= 0;\n", id, k.id), true
 	case "Map.put":
-		return aprintf("  if (!sl_is_unique(a0)) {{\n    T%d *c = table_copy_%d(a0);\n    sl_release(a0);\n    a0 = c;\n  }}\n  table_put_%d(a0, a1, a2);\n  return a0;\n", id, id, id), true
+		return aprintf("  if (!sl_is_unique(sl_a0)) {{\n    sl_T%d *c = table_copy_%d(sl_a0);\n    sl_release(sl_a0);\n    sl_a0 = c;\n  }}\n  table_put_%d(sl_a0, sl_a1, sl_a2);\n  return sl_a0;\n", id, id, id), true
 	case "Set.add":
-		return aprintf("  if (!sl_is_unique(a0)) {{\n    T%d *c = table_copy_%d(a0);\n    sl_release(a0);\n    a0 = c;\n  }}\n  table_put_%d(a0, a1, 0);\n  return a0;\n", id, id, id), true
+		return aprintf("  if (!sl_is_unique(sl_a0)) {{\n    sl_T%d *c = table_copy_%d(sl_a0);\n    sl_release(sl_a0);\n    sl_a0 = c;\n  }}\n  table_put_%d(sl_a0, sl_a1, 0);\n  return sl_a0;\n", id, id, id), true
 	case "MutMap.put":
-		return aprintf("  table_put_%d(a0, a1, a2);\n  return 0;\n", id), true
+		return aprintf("  table_put_%d(sl_a0, sl_a1, sl_a2);\n  return 0;\n", id), true
 	case "MutSet.add":
-		return aprintf("  table_put_%d(a0, a1, 0);\n  return 0;\n", id), true
+		return aprintf("  table_put_%d(sl_a0, sl_a1, 0);\n  return 0;\n", id), true
 	case "Map.remove", "Set.remove":
-		return aprintf("  if (!sl_is_unique(a0)) {{\n    T%d *c = table_copy_%d(a0);\n    sl_release(a0);\n    a0 = c;\n  }}\n  int64_t at = table_find_%d(a0, a1, hash_%d(a1));\n  %s\n  if (at >= 0) {{\n    %s\n    %s\n  }}\n  return a0;\n", id, id, id, ctype(self_type.args[0]).id, release_of(ctype(self_type.args[0]), "a1"), table_entry_release(self_type, "at"), table_remove(self_type, "at")), true
+		return aprintf("  if (!sl_is_unique(sl_a0)) {{\n    sl_T%d *c = table_copy_%d(sl_a0);\n    sl_release(sl_a0);\n    sl_a0 = c;\n  }}\n  int64_t at = table_find_%d(sl_a0, sl_a1, hash_%d(sl_a1));\n  %s\n  if (at >= 0) {{\n    %s\n    %s\n  }}\n  return sl_a0;\n", id, id, id, ctype(self_type.args[0]).id, release_of(ctype(self_type.args[0]), "sl_a1"), table_entry_release(self_type, "at"), table_remove(self_type, "at")), true
 	case "MutMap.remove":
 		value := ctype(self_type.args[1])
-		return aprintf("  %s r = {{.tag = 1}};\n  int64_t at = table_find_%d(a0, a1, hash_%d(a1));\n  if (at >= 0) {{\n    r.tag = 0;\n    r.as.v_f_Some.p0 = a0->entries[at].v;\n    %s\n    %s\n  }}\n  return r;\n", r, id, ctype(self_type.args[0]).id, release_of(ctype(self_type.args[0]), "a0->entries[at].k"), table_remove(self_type, "at")), true
+		return aprintf("  %s r = {{.tag = 1}};\n  int64_t at = table_find_%d(sl_a0, sl_a1, hash_%d(sl_a1));\n  if (at >= 0) {{\n    r.tag = 0;\n    r.as.v_f_Some.sl_p0 = sl_a0->entries[at].v;\n    %s\n    %s\n  }}\n  return r;\n", r, id, ctype(self_type.args[0]).id, release_of(ctype(self_type.args[0]), "sl_a0->entries[at].k"), table_remove(self_type, "at")), true
 	case "MutSet.remove":
-		return aprintf("  int64_t at = table_find_%d(a0, a1, hash_%d(a1));\n  if (at >= 0) {{\n    %s\n    %s\n  }}\n  return at >= 0;\n", id, ctype(self_type.args[0]).id, table_entry_release(self_type, "at"), table_remove(self_type, "at")), true
+		return aprintf("  int64_t at = table_find_%d(sl_a0, sl_a1, hash_%d(sl_a1));\n  if (at >= 0) {{\n    %s\n    %s\n  }}\n  return at >= 0;\n", id, ctype(self_type.args[0]).id, table_entry_release(self_type, "at"), table_remove(self_type, "at")), true
 	case "MutMap.clear":
-		return aprintf("  for (int64_t i = 0; i < a0->used; i++) {{\n    if (a0->entries[i].hash & SL_ENTRY_DEAD) continue;\n    %s\n  }}\n  a0->used = a0->f_length = 0;\n  memset(a0->index, 0xff, sizeof(int32_t) * (size_t)a0->index_cap);\n  return 0;\n", table_entry_release(self_type, "i")), true
+		return aprintf("  for (int64_t i = 0; i < sl_a0->used; i++) {{\n    if (sl_a0->entries[i].hash & SL_ENTRY_DEAD) continue;\n    %s\n  }}\n  sl_a0->used = sl_a0->f_length = 0;\n  memset(sl_a0->index, 0xff, sizeof(int32_t) * (size_t)sl_a0->index_cap);\n  return 0;\n", table_entry_release(self_type, "i")), true
 	case "Map.keys", "MutMap.keys", "Map.values", "MutMap.values", "Set.toList", "MutSet.toList":
 		field, item := "k", ctype(self_type.args[0])
 		if f.name == "values" do field, item = "v", ctype(self_type.args[1])
-		return aprintf("  T%d *out = list_new_%d(a0->f_length);\n  for (int64_t i = 0; i < a0->used; i++) {{\n    if (a0->entries[i].hash & SL_ENTRY_DEAD) continue;\n    %s\n    list_push_%d(out, a0->entries[i].%s);\n  }}\n  return out;\n", ret_ct.id, ret_ct.id, retain_of(item, tprintf("a0->entries[i].%s", field)), ret_ct.id, field), true
+		return aprintf("  sl_T%d *out = list_new_%d(sl_a0->f_length);\n  for (int64_t i = 0; i < sl_a0->used; i++) {{\n    if (sl_a0->entries[i].hash & SL_ENTRY_DEAD) continue;\n    %s\n    list_push_%d(out, sl_a0->entries[i].%s);\n  }}\n  return out;\n", ret_ct.id, ret_ct.id, retain_of(item, tprintf("sl_a0->entries[i].%s", field)), ret_ct.id, field), true
 	case "MutSet.freeze":
-		return aprintf("  if (sl_is_unique(a0)) return (%s)a0;\n  T%d *c = table_copy_%d(a0);\n  sl_release(a0);\n  return (%s)c;\n", r, id, id, r), true
+		return aprintf("  if (sl_is_unique(sl_a0)) return (%s)sl_a0;\n  sl_T%d *c = table_copy_%d(sl_a0);\n  sl_release(sl_a0);\n  return (%s)c;\n", r, id, id, r), true
 	case "MutMap.freeze":
-		return aprintf("  if (sl_is_unique(a0)) return (%s)a0;\n  T%d *c = table_copy_%d(a0);\n  sl_release(a0);\n  return (%s)c;\n", r, id, id, r), true
+		return aprintf("  if (sl_is_unique(sl_a0)) return (%s)sl_a0;\n  sl_T%d *c = table_copy_%d(sl_a0);\n  sl_release(sl_a0);\n  return (%s)c;\n", r, id, id, r), true
 	case "Map.entries", "MutMap.entries":
 		entry_type := canon(inst.ret.args[0])
 		entry := ctype(entry_type)
 		k := ctype(self_type.args[0])
 		v := ctype(self_type.args[1])
 		struct_name := strings.trim_suffix(entry.name, " *")
-		return aprintf(`  T%d *out = list_new_%d(a0->f_length);
-  for (int64_t i = 0; i < a0->used; i++) {{
-    if (a0->entries[i].hash & SL_ENTRY_DEAD) continue;
+		return aprintf(`  sl_T%d *out = list_new_%d(sl_a0->f_length);
+  for (int64_t i = 0; i < sl_a0->used; i++) {{
+    if (sl_a0->entries[i].hash & SL_ENTRY_DEAD) continue;
     %s e = sl_alloc(sizeof(%s), %s);
-    e->f_key = a0->entries[i].k;
-    e->f_value = a0->entries[i].v;
+    e->f_key = sl_a0->entries[i].k;
+    e->f_value = sl_a0->entries[i].v;
     %s
     %s
     list_push_%d(out, e);
@@ -10813,7 +10822,7 @@ frames_for_core :: proc() {
 	sbprintf(&g.funcs, `static SlObj *frames_for_core(SlObj *at, bool (*crosses)(SlObj *)) {{
   if (!at) return NULL;
   %s f = (%s)at;
-  SlObj *rest = frames_for_core(f->%s.tag == 0 ? (SlObj *)f->%s.as.v_f_Some.p0 : NULL, crosses);
+  SlObj *rest = frames_for_core(f->%s.tag == 0 ? (SlObj *)f->%s.as.v_f_Some.sl_p0 : NULL, crosses);
   if (!crosses((SlObj *)f->%s)) return rest;
   %s n = %s;
   n->%s = f->%s;
@@ -10821,7 +10830,7 @@ frames_for_core :: proc() {
   n->%s = f->%s;
   %s
   n->%s = (%s){{.tag = rest ? 0 : 1}};
-  if (rest) n->%s.as.v_f_Some.p0 = (void *)rest;
+  if (rest) n->%s.as.v_f_Some.sl_p0 = (void *)rest;
   return (SlObj *)n;
 }}
 
@@ -10836,12 +10845,12 @@ __attribute__((constructor)) static void frames_for_core_offered(void) {{ sl_fra
 @(private = "file")
 table_entry_release :: proc(t: ^Type, at: string) -> string {
 	v := ctype(len(t.args) > 1 ? t.args[1] : t_void)
-	return aprintf("%s %s", release_of(ctype(t.args[0]), tprintf("a0->entries[%s].k", at)), release_of(v, tprintf("a0->entries[%s].v", at)))
+	return aprintf("%s %s", release_of(ctype(t.args[0]), tprintf("sl_a0->entries[%s].k", at)), release_of(v, tprintf("sl_a0->entries[%s].v", at)))
 }
 
 @(private = "file")
 table_remove :: proc(t: ^Type, at: string) -> string {
-	return aprintf("table_take_%d(a0, %s);", ctype(t).id, at)
+	return aprintf("table_take_%d(sl_a0, %s);", ctype(t).id, at)
 }
 
 // If the key function panicked, the keys so far have to be released, and the rest can't be compared.
@@ -10980,7 +10989,7 @@ emit_rules_main :: proc(b: ^strings.Builder) {
 	// arranged, as in a page, both are one stream, so an answer also starts with a byte nothing prints, for whoever reads them to go by.
 	strings.write_string(b, "int main(void) {\n  int limited = sl_rules_limited() == NULL;\n  FILE *answers = stdout, *questions = stdin;\n#ifndef __wasi__\n  answers = fdopen(dup(1), \"w\");\n  dup2(2, 1);\n  questions = fdopen(dup(0), \"r\");\n  int nothing = open(\"/dev/null\", O_RDONLY);\n  if (nothing >= 0) {\n    dup2(nothing, 0);\n    close(nothing);\n  }\n#endif\n" + LETS_GO_HERE)
 	strings.write_string(b, "  char *line = NULL;\n  size_t room = 0;\n  ssize_t n;\n  while ((n = getline(&line, &room, questions)) > 0) {\n    if (!limited) {\n      fputs(\"\\x1e!\\n\", answers);\n      fflush(answers);\n      continue;\n    }\n    if (line[n - 1] == '\\n') line[--n] = 0;\n")
-	sbprintf(b, "    T%d *leaves = list_new_%d(4);\n", list.id, list.id)
+	sbprintf(b, "    sl_T%d *leaves = list_new_%d(4);\n", list.id, list.id)
 	strings.write_string(b, "    char *name = line, *at = strchr(line, '\\t');\n    while (at) {\n      *at++ = 0;\n      char *end = strchr(at, '\\t');\n      size_t length = end ? (size_t)(end - at) : strlen(at), kept = 0;\n")
 	strings.write_string(b, "      for (size_t i = 0; i < length; i++) {\n        char ch = at[i];\n        if (ch == '\\\\' && i + 1 < length) {\n          ch = at[++i];\n          ch = ch == 'n' ? '\\n' : ch == 't' ? '\\t' : ch == 'r' ? '\\r' : ch;\n        }\n        at[kept++] = ch;\n      }\n")
 	sbprintf(b, "      list_push_%d(leaves, sl_string_copy_valid(at, (int64_t)kept));\n      at = end;\n    }\n    SlString *said;\n    if (0) {{\n    }}", list.id)
@@ -12071,14 +12080,14 @@ emit_program_main :: proc(file: ^Source_File, b: ^strings.Builder) {
 	args := ""
 	if len(f.params) == 1 {
 		list := ctype(f.params[0].type)
-		sbprintf(b, "  T%d *args = list_new_%d(argc);\n  for (int i = 1; i < argc; i++) list_push_%d(args, sl_string_copy_valid(argv[i], (int64_t)strlen(argv[i])));\n", list.id, list.id, list.id)
+		sbprintf(b, "  sl_T%d *args = list_new_%d(argc);\n  for (int i = 1; i < argc; i++) list_push_%d(args, sl_string_copy_valid(argv[i], (int64_t)strlen(argv[i])));\n", list.id, list.id, list.id)
 		args = "args" // the checker said if it's anything but a `List<string>`: see check_main_signature
 	}
 	if ret.kind == .Named && ret.info == result_info {
 		ret_ct := ctype(ret)
 		err := ctype(ret.args[1])
-		shown := interpolate_call(ret.args[1], "&text", "result.as.v_f_Err.p0")
-		sbprintf(b, "  %s result = %s(%s);\n  if (result.tag != 0) {{\n    SlBuilder text;\n    sl_b_init(&text);\n    %s\n    SlString *s = sl_b_finish(&text);\n    fflush(stdout);%s\n    fprintf(stderr, \"error: %%.*s\\n\", (int)s->len, s->bytes);\n    sl_release(s);\n    %s\n    return 1;\n  }}\n  %s\n", ret_ct.name, inst.name, args, shown, g.tasks ? "\n    if (sl_unwinding) exit(101);" : "", release_of(err, "result.as.v_f_Err.p0"), release_of(ctype(ret.args[0]), "result.as.v_f_Ok.p0"))
+		shown := interpolate_call(ret.args[1], "&text", "result.as.v_f_Err.sl_p0")
+		sbprintf(b, "  %s result = %s(%s);\n  if (result.tag != 0) {{\n    SlBuilder text;\n    sl_b_init(&text);\n    %s\n    SlString *s = sl_b_finish(&text);\n    fflush(stdout);%s\n    fprintf(stderr, \"error: %%.*s\\n\", (int)s->len, s->bytes);\n    sl_release(s);\n    %s\n    return 1;\n  }}\n  %s\n", ret_ct.name, inst.name, args, shown, g.tasks ? "\n    if (sl_unwinding) exit(101);" : "", release_of(err, "result.as.v_f_Err.sl_p0"), release_of(ctype(ret.args[0]), "result.as.v_f_Ok.sl_p0"))
 	} else {
 		ret_ct := ctype(ret)
 		sbprintf(b, "  %s result = %s(%s);\n  %s\n", ret_ct.name, inst.name, args, release_of(ret_ct, "result"))
@@ -12239,7 +12248,7 @@ emit_test_main :: proc(file: ^Source_File, b: ^strings.Builder) {
 		for f in c.run_fixtures {
 			host := instance(f.pkg.fns[strings.trim_prefix(f.name, "$fixture_use_")], nil, nil)
 			ret := ctype(host.ret)
-			sbprintf(b, "    if (strcmp(argv[2], %s) == 0) {{ %s r = %s(); failed = sl_host_finished(r.tag != 0 ? (SlString *)r.as.v_f_Err.p0 : NULL); %s hosted = true;%s }}\n", c_string(f.decl.fixture_key), ret.name, host.name, release_of(ret, "r"), test_since ? tprintf(" sl_cover_hosted(argv[2], %s);", c_string(host.name)) : "")
+			sbprintf(b, "    if (strcmp(argv[2], %s) == 0) {{ %s r = %s(); failed = sl_host_finished(r.tag != 0 ? (SlString *)r.as.v_f_Err.sl_p0 : NULL); %s hosted = true;%s }}\n", c_string(f.decl.fixture_key), ret.name, host.name, release_of(ret, "r"), test_since ? tprintf(" sl_cover_hosted(argv[2], %s);", c_string(host.name)) : "")
 		}
 		strings.write_string(b, "    if (!hosted) {\n      fprintf(stderr, \"this program has no fixture %s\\n\", argv[2]);\n      return 1;\n    }\n")
 		emit_library_ends(b)
@@ -12647,7 +12656,7 @@ type_layout :: proc(type: ^Type) -> Type_Layout {
 		for m, i in t.members {
 			inner := ctype(m)
 			s, _ := value_size(inner)
-			append(&fields, Layout_Field{"value", tprintf("as.m%d", i), type_name(m), align_up(4, body_align), s, holds_address(inner), type_name(m), address_inside(inner)})
+			append(&fields, Layout_Field{"value", tprintf("as.sl_m%d", i), type_name(m), align_up(4, body_align), s, holds_address(inner), type_name(m), address_inside(inner)})
 		}
 		out.size, out.align = struct_size({{4, 4}, {align_up(body, body_align), body_align}})
 	case t == nil || t.kind != .Named || t.info.kind != .Record && t.info.kind != .Union || strings.has_prefix(ct.name, "Sl"):

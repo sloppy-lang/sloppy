@@ -1781,7 +1781,7 @@ fn main() {
 	}
 	first := body(c, "first")
 	testing.expectf(t, strings.contains(first, "->f_0;") && strings.contains(first, "->f_1->len") && !strings.contains(first, "sl_index_unfit"), "a tuple's part is read as its field:\n%s", first)
-	testing.expectf(t, strings.contains(body(c, "area"), "v_f_Box.p0") && !strings.contains(body(c, "area"), "sl_index_unfit"), "and so is what a variant holds by position:\n%s", body(c, "area"))
+	testing.expectf(t, strings.contains(body(c, "area"), "v_f_Box.sl_p0") && !strings.contains(body(c, "area"), "sl_index_unfit"), "and so is what a variant holds by position:\n%s", body(c, "area"))
 	testing.expectf(t, strings.contains(body(c, "held"), "return") && body(c, "held") == body(c, "plain"), "`id.value` should be the `int` itself:\n%s\nand:\n%s", body(c, "held"), body(c, "plain"))
 	ran, out := sloppy_in(".", "run", dir)
 	testing.expectf(t, ran == 0 && out == "2 0 3 3 6\n", "exit %d:\n%s", ran, out)
@@ -1877,7 +1877,7 @@ a_unions_json_writer_is_its_variants_written_out :: proc(t: ^testing.T) {
 	for made in unions {
 		for k in 0 ..< 3 do testing.expectf(t, strings.count(made, fmt.tprintf("->tag == %d)", k)) == 1, "each variant should be asked about once:\n%s", made)
 		testing.expectf(t, strings.count(made, "___writeJsonVariant_lent(") == 3, "each variant should be handed to its own writer, which only reads it:\n%s", made)
-		testing.expectf(t, !strings.contains(made, "v_f_Some") && !strings.contains(made, "sl_alloc") && !strings.contains(made, "sl_retain(v1)") && !strings.contains(made, "sl_panic"), "nothing should be made to hold the answer, and the value isn't held again:\n%s", made)
+		testing.expectf(t, !strings.contains(made, "v_f_Some") && !strings.contains(made, "sl_alloc") && !strings.contains(made, "sl_retain(sl_v1)") && !strings.contains(made, "sl_panic"), "nothing should be made to hold the answer, and the value isn't held again:\n%s", made)
 	}
 	names := bodies(c, "_f___writeJsonNames_lent(")
 	testing.expectf(t, len(names) == 1 && strings.count(names[0], "->tag == ") == 2 && strings.count(names[0], "___jsonRaw_lent(") == 2 && !strings.contains(names[0], "sl_retain"), "a union of names should be a test and a `__jsonRaw` for each:\n%v", names)
@@ -1925,7 +1925,7 @@ a_match_type_is_its_arm :: proc(t: ^testing.T) {
 		inside := false
 		for line in strings.split_lines(c) {
 			if !inside {
-				inside = strings.contains(line, fmt.tprintf("_f_%s(int64_t a0) {{", name))
+				inside = strings.contains(line, fmt.tprintf("_f_%s(int64_t sl_a0) {{", name))
 				continue
 			}
 			if line == "}" do break
@@ -3231,9 +3231,9 @@ fn main() {
 		strings.write_bytes(&c, data)
 	}
 	text := strings.to_string(c)
-	testing.expect(t, strings.contains(text, "_f_whisper(SlString * a0) {"), "passing `whisper` needs its owned entry")
-	testing.expect(t, strings.contains(text, "_f_shout_lent(SlString * a0) {"), "the search below has to be able to find something")
-	testing.expect(t, !strings.contains(text, "_f_shout(SlString * a0) {"), "nothing names `shout`'s owned entry, so it shouldn't be compiled")
+	testing.expect(t, strings.contains(text, "_f_whisper(SlString * sl_a0) {"), "passing `whisper` needs its owned entry")
+	testing.expect(t, strings.contains(text, "_f_shout_lent(SlString * sl_a0) {"), "the search below has to be able to find something")
+	testing.expect(t, !strings.contains(text, "_f_shout(SlString * sl_a0) {"), "nothing names `shout`'s owned entry, so it shouldn't be compiled")
 	_ = os.remove_all(cache)
 }
 
@@ -5569,10 +5569,10 @@ fn main() {
 `}})
 	code, output := sloppy_in(".", "emit-c", dir)
 	testing.expectf(t, code == 0, "exit %d:\n%s", code, output)
-	testing.expectf(t, strings.count(output, "static T") >= 2 && strings.count(output, "items_") == 2, "the list's items should be declared and used once:\n%s", output)
+	testing.expectf(t, strings.count(output, "static sl_T") >= 2 && strings.count(output, "items_") == 2, "the list's items should be declared and used once:\n%s", output)
 	main_at := strings.index(output, "f_main(void) {")
 	testing.expect(t, main_at >= 0)
-	testing.expectf(t, !strings.contains(output[main_at:], "list_push_") && !strings.contains(output[main_at:], "sl_alloc(sizeof(T"), "using it shouldn't build anything:\n%s", output[main_at:])
+	testing.expectf(t, !strings.contains(output[main_at:], "list_push_") && !strings.contains(output[main_at:], "sl_alloc(sizeof(sl_T"), "using it shouldn't build anything:\n%s", output[main_at:])
 	_ = os.remove_all(dir)
 }
 
@@ -5657,7 +5657,7 @@ loops_leave_out_what_they_can :: proc(t: ^testing.T) {
 	}
 	for name in ([]string{"_f_byPosition_lent", "_f_withPosition_lent"}) {
 		loop := c_of_loop(c_of_function(c, name))
-		testing.expectf(t, strings.contains(loop, "[i") && !strings.contains(loop, "sl_index_unfit"), "%s: `xs[i]` needs no check where the loop only goes through positions of `xs`:\n%s", name, loop)
+		testing.expectf(t, strings.contains(loop, "[sl_i") && !strings.contains(loop, "sl_index_unfit"), "%s: `xs[i]` needs no check where the loop only goes through positions of `xs`:\n%s", name, loop)
 	}
 	// A `for i in` a range whose body calls nothing reads the length of each list it indexes, and where its items are, before it starts, and a
 	// `MutList` it goes through needs no check either.

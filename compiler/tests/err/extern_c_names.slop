@@ -1,16 +1,22 @@
 // An `extern` can't give a name the C Sloppy writes gives one of its own, as a local, a parameter, a function or a type. C's names that only
-// look like them are fine.
+// look like them are fine, and so is a letter or two and a number, as `u32` or `p256`: what Sloppy numbers starts `sl_`.
 extern "math.h" {
-  fn t1(x: int): int // error: `t1` is a name the C Sloppy writes gives one of its own, so C's `t1` can't be reached from here
-  fn a0(): int // error: `a0` is a name the C Sloppy writes gives one of its own
+  fn sl_t1(x: int): int // error: `sl_t1` is a name the C Sloppy writes gives one of its own, so C's `sl_t1` can't be reached from here
+  fn sl_a0(): int // error: `sl_a0` is a name the C Sloppy writes gives one of its own
   fn out(): int // error: `out` is a name the C Sloppy writes gives one of its own
   fn main(): int // error: `main` is a name the C Sloppy writes gives one of its own
   fn fn_12_f_main(): int // error: `fn_12_f_main` is a name the C Sloppy writes gives one of its own
   fn lambda_fn_12_f_main_3(): int // error: `lambda_fn_12_f_main_3` is a name the C Sloppy writes gives one of its own
   fn show_2489528(): int // error: `show_2489528` is a name the C Sloppy writes gives one of its own
-  const T43429152: int // error: `T43429152` is a name the C Sloppy writes gives one of its own
-  type Box12 = struct { x: int } // error: `Box12` is a name the C Sloppy writes gives one of its own
-  type Size = int "it3" // error: `it3` is a name the C Sloppy writes gives one of its own
+  const sl_T43429152: int // error: `sl_T43429152` is a name the C Sloppy writes gives one of its own
+  type Box12 = struct "sl_Box12" { x: int } // error: `sl_Box12` is a name the C Sloppy writes gives one of its own
+  type Size = int "sl_it3" // error: `sl_it3` is a name the C Sloppy writes gives one of its own
+  fn t1(x: int): int
+  fn a0(): int
+  const T43429152: int
+  type U32 = int "u32"
+  fn p256(x: int): int
+  fn h2(): int
   fn y1(x: float): float
   fn j0(x: float): float
   fn atan2(y: float, x: float): float

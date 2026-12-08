@@ -783,7 +783,7 @@ fn main() {
 	made := string(stdout)
 	testing.expectf(t, state.exit_code == 0, "exit %d:\n%s", state.exit_code, string(stderr))
 	testing.expectf(t, !strings.contains(made, "__where_Unit") && !strings.contains(made, "f_given("), "the rule and the loop are worked out in the build:\n%s", made)
-	testing.expectf(t, strings.count(made, "_f_label_lent(SlString * a0, SlString * a1, SlString * a2) {") == 1, "the two calls with no unit share one function:\n%s", made)
+	testing.expectf(t, strings.count(made, "_f_label_lent(SlString * sl_a0, SlString * sl_a1, SlString * sl_a2) {") == 1, "the two calls with no unit share one function:\n%s", made)
 	state, stdout, stderr, _ = exec_through_signals(os.Process_Desc{command = {"build/sloppy", "run", fmt.tprintf("%s/a.slop", dir)}, env = env[:]})
 	testing.expectf(t, state.exit_code == 0 && string(stdout) == "a: plain\nb: other\nc: 3 kg (2 letters)\n", "exit %d:\n%s%s", state.exit_code, string(stdout), string(stderr))
 	_ = os.remove_all(dir)

@@ -63,7 +63,7 @@ check "and one that makes another, which is then one too" same_lambda "$work/clo
 check "but not one that captures an i32 where the other has an int" other_lambda "$work/closures.c" atLeast smallAtLeast
 check "a generic function's lambda is one for the types that are the same in C" test "$(lambdas_in "$work/closures.c" names | sort -u | wc -l)" = 2
 shared=$(lambdas_in "$work/closures.c" above)
-check "and a shared one is written once" test "$(grep -c "^static bool $shared(SlClosure \*self, int64_t a0) {" "$work/closures.c")" = 1
+check "and a shared one is written once" test "$(grep -c "^static bool $shared(SlClosure \*self, int64_t sl_a0) {" "$work/closures.c")" = 1
 check "a build that keeps names keeps each" test "$(lambdas_in "$work/closures_named.c" names | sort -u | wc -l)" = 3 -a "$(grep -c '^static [^;]* lambda_[0-9A-Za-z_]*(.*) {$' "$work/closures_named.c")" = 16
 check "with the function it's in in its name" other_lambda "$work/closures_named.c" above over
 
@@ -79,7 +79,7 @@ fi
 # Which drop a type's objects are made with, in some C: the type is named in a comment where it's declared.
 drop_of() { # the C, then the type
     local id
-    id=$(sed -n "s|^typedef struct \(T[0-9]*\) T[0-9]*; /\* $2 \*/\$|\1|p" "$1" | head -1)
+    id=$(sed -n "s|^typedef struct \(sl_T[0-9]*\) sl_T[0-9]*; /\* $2 \*/\$|\1|p" "$1" | head -1)
     [ -n "$id" ] && grep -o "sl_alloc(sizeof($id), drop_[0-9a-z_]*)" "$1" | head -1 | sed 's/.*, //; s/)$//'
 }
 build/sloppy emit-c tests/drops/kinds.slop >"$work/kinds.c"

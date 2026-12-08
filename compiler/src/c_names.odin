@@ -9,10 +9,11 @@ import "core:strings"
 // runtime's headers declare. C has one space of names for functions, variables, types and macros, so a C function of the same name as either
 // is never reached from a program, and its header fails to compile beside the generated C. Each one is refused at the declaration.
 
-// What the generator calls a local or a parameter in a function a program wrote, where an `extern` is called, and its types: each a prefix
-// and a number and nothing more, as `t12`, `a0` and `T12`, from `local_name`, the parameters' `a%d` and the `T%d` of a type.
-// `c_names_follow_the_generator` in c_names_test.odin finds each prefix in codegen.odin.
-GENERATED_NUMBERED :: []string{"a", "b", "c", "e", "h", "i", "it", "m", "n", "o", "p", "r", "s", "t", "u", "v", "sl_a", "T", "D", "E", "Box", "Held"}
+// What the generator calls a local or a parameter in a function a program wrote, where an `extern` is called, and its types: each `sl_`, a
+// prefix and a number and nothing more, as `sl_t12`, `sl_a0` and `sl_T12`, from `local_name`, the parameters' `sl_a%d` and the `sl_T%d` of a
+// type. The `sl_` is so they never meet a C library's own, as `u32`, `p256` or `T1`: no C name but `sl_` and one of these and a number is
+// refused. `c_names_follow_the_generator` in c_names_test.odin finds each prefix in codegen.odin.
+GENERATED_NUMBERED :: []string{"sl_a", "sl_b", "sl_c", "sl_e", "sl_h", "sl_i", "sl_it", "sl_m", "sl_n", "sl_o", "sl_p", "sl_r", "sl_s", "sl_t", "sl_u", "sl_v", "sl_T", "sl_D", "sl_E", "sl_Box", "sl_Held"}
 
 // And what it calls its own functions and data: a prefix, a number and maybe more, as `fn_12_f_main` and `show_12`, or a prefix and another
 // of them, as `lambda_fn_12_f_main_3`.

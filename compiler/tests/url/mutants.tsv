@@ -32,4 +32,4 @@ relative_to_nothing	compiler/lib/url.slop	if from.host.isNone() && !from.path.st
 password_in_a_log	compiler/lib/url.slop	Some("${name}:***")	Some(if name == name { info } else { "" })
 debug_shows_the_password	compiler/lib/url.slop	pub fn Url.debug(self): string { return self.redacted() }	pub fn Url.debug(self): string { return self.toString() }
 a_debug_form_unused_inside	compiler/src/codegen.odin	if f := to_string_method(t, "debug"); f != nil do return f	if f := to_string_method(t, "debug"); f != nil && false do return f
-debug_alone_uses_toString	compiler/src/codegen.odin	interpolate_call(inst.to[0], "&b", "a0", inside = true)	interpolate_call(inst.to[0], "&b", "a0", inside = false)
+debug_alone_uses_toString	compiler/src/codegen.odin	interpolate_call(inst.to[0], "&b", "sl_a0", inside = true)	interpolate_call(inst.to[0], "&b", "sl_a0", inside = false)

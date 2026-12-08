@@ -14,7 +14,7 @@ bytes_returned_null_is_some	compiler/src/codegen.odin	w("%s %s = {{.tag = %s.dat
 blocking_call_woken_by_cancel	compiler/runtime/tasks.c	    case WAIT_BLOCKING: /* a running call can't be interrupted; it sees the flag when it returns */	    case WAIT_BLOCKING: make_runnable(t); break;
 mutbytes_frozen_without_its_zero	compiler/runtime/sloppy.c	    ((char *)b->bytes)[b->len] = 0;	    (void)b;
 mutbytes_shared_frozen_in_place	compiler/runtime/sloppy.c	    if (!sl_is_unique(b)) {	    if (false) {
-mutbytes_push_without_room	compiler/src/codegen.odin	if (a0->len == *sl_mutbytes_room(a0) && !sl_mutbytes_reserve(a0, 1)) return 0;	(void)0;
+mutbytes_push_without_room	compiler/src/codegen.odin	if (sl_a0->len == *sl_mutbytes_room(sl_a0) && !sl_mutbytes_reserve(sl_a0, 1)) return 0;	(void)0;
 mutbytes_no_memory_kills	compiler/runtime/sloppy.c	    if (!grown && room > need) grown = sl_buf_grow((void *)b->bytes, (size_t)(room = need) + 1); /* what's needed may fit where twice what it had doesn't */	    if (!grown) sl_panic(sl_where, "there's no memory for that many bytes");
 mutbytes_push_any_number	compiler/src/codegen.odin	if ((uint64_t)a1 > 255) {\n    sl_byte_unfit(sl_where, a1);	if ((uint64_t)a1 > 256) {\n    sl_byte_unfit(sl_where, a1);
 mutbytes_set_one_past	compiler/src/codegen.odin	if ((uint64_t)a1 >= (uint64_t)a0->len) {\n    sl_bytes_index_unfit	if ((uint64_t)a1 > (uint64_t)a0->len) {\n    sl_bytes_index_unfit

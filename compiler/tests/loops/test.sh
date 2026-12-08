@@ -86,10 +86,10 @@ if [ -n "$generated" ]; then
     is "the C compiler agrees with every size, alignment and offset" 0 "$clang_code"
     [ "$clang_code" = 0 ] || sed 's/^/  | /' "$work/clang.err" | head -20
     # And that the assertions can fail, so the check above isn't empty.
-    sed 's/^_Static_assert(sizeof(\(T[0-9]*\)) == \([0-9]*\),/_Static_assert(sizeof(\1) == \2 + 8,/' "$work/asserted.c" >"$work/wrong.c"
+    sed 's/^_Static_assert(sizeof(\(sl_T[0-9]*\)) == \([0-9]*\),/_Static_assert(sizeof(\1) == \2 + 8,/' "$work/asserted.c" >"$work/wrong.c"
     check "a wrong size is caught" sh -c "! clang -std=gnu11 -w -fsyntax-only -D_GNU_SOURCE -I '${generated%/programs/*}' '$work/wrong.c' 2>/dev/null"
 fi
-for t in 'Flags	T[0-9]*	object	64	8	1	14' 'Shape	T[0-9]*	object	48	8	1	4' 'Flags?	T[0-9]*	value	16	8	1	7' 'Node	T[0-9]*	object	48	8	1	0' 'int | string	T[0-9]*	value	16	8	1	4'; do
+for t in 'Flags	sl_T[0-9]*	object	64	8	1	14' 'Shape	sl_T[0-9]*	object	48	8	1	4' 'Flags?	sl_T[0-9]*	value	16	8	1	7' 'Node	sl_T[0-9]*	object	48	8	1	0' 'int | string	sl_T[0-9]*	value	16	8	1	4'; do
     check "layout: $t" grep -q "^layout	$t\$" "$work/layout.tsv"
 done
 

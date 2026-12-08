@@ -19,7 +19,7 @@ c_names_follow_the_generator :: proc(t: ^testing.T) {
 		if i < 0 do break
 		at += i + len("local_name(\"")
 		end := strings.index_byte(text[at:], '"')
-		prefix := text[at:at + end]
+		prefix := strings.concatenate({"sl_", text[at:at + end]}, context.temp_allocator)
 		testing.expectf(t, listed(prefix), "codegen.odin names a local `%s` and a number, which GENERATED_NUMBERED doesn't list", prefix)
 		found += 1
 	}
@@ -40,11 +40,12 @@ c_names_follow_the_generator :: proc(t: ^testing.T) {
 
 @(test)
 generated_c_names_are_told_from_c_libraries :: proc(t: ^testing.T) {
-	for name in ([]string{"t1", "a0", "it12", "sl_a3", "out", "main", "env", "self", "T43429152", "D7", "Box12", "fn_12_f_main", "lambda_fn_12_f_main_3", "show_2489528", "cmp_v8", "table_find_4", "Env_fn_9_f_x"}) {
+	for name in ([]string{"sl_t1", "sl_a0", "sl_it12", "sl_p0", "out", "main", "env", "self", "sl_T43429152", "sl_D7", "sl_Box12", "fn_12_f_main", "lambda_fn_12_f_main_3", "show_2489528", "cmp_v8", "table_find_4", "Env_fn_9_f_x"}) {
 		testing.expectf(t, is_generated_c_name(name), "`%s` is a name the generator gives", name)
 	}
 	// libm's Bessel functions, `y0` and `y1`, are why no local is `y` and a number.
-	for name in ([]string{"y0", "y1", "j0", "log10", "atan2", "sha256", "E2BIG", "Tj_init", "Tj", "test_case", "fnord", "outside", "t", "a", "showing", "T1x", "sqrt"}) {
+	// Nor is a C library's name of a letter or two and a number, which a local's `sl_` keeps apart.
+	for name in ([]string{"y0", "y1", "j0", "log10", "atan2", "sha256", "E2BIG", "Tj_init", "Tj", "test_case", "fnord", "outside", "t", "a", "showing", "T1x", "sqrt", "u8", "u32", "u64", "i32", "i64", "s32", "b64", "p256", "h2", "t0", "a0", "T1", "D7", "sl_t", "sl_x1"}) {
 		testing.expectf(t, !is_generated_c_name(name), "`%s` isn't a name the generator gives", name)
 	}
 }

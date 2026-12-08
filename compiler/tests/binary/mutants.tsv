@@ -14,4 +14,4 @@ radix_times_overflows	compiler/runtime/sloppy.c	!__builtin_mul_overflow(value, r
 radix_minus_overflows	compiler/runtime/sloppy.c	&& !__builtin_sub_overflow(value, digit, &value);	&& ((value = (int64_t)((uint64_t)value - (uint64_t)digit)), true);
 radix_positive_overflows	compiler/runtime/sloppy.c	if (ok && !negative) ok = !__builtin_sub_overflow((int64_t)0, value, &value);	if (ok && !negative) value = (int64_t)(0 - (uint64_t)value);
 radix_text_too_short	compiler/runtime/sloppy.c	char text[66]; /* 64 binary digits and a sign */	char text[64];
-bits32_too_big	compiler/src/codegen.odin	if ((uint64_t)a0 > 0xFFFFFFFFu) {	if ((uint64_t)a0 > 0x1FFFFFFFFu) {
+bits32_too_big	compiler/src/codegen.odin	if ((uint64_t)sl_a0 > 0xFFFFFFFFu) {	if ((uint64_t)sl_a0 > 0x1FFFFFFFFu) {

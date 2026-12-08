@@ -40,7 +40,7 @@ check "JSON is read into a Decimal directly" grep -q 'sl_json_in_number_or_text(
 
 # A function that only computes is lent a `MutList`'s items in place, with no count of their own: decimal.slop's test of it runs under --sanitize.
 build/sloppy emit-c tests/decimal/lend.slop >"$work/lend.c" 2>"$work/err"
-check "a function that only computes is lent a MutList's items" grep -q '_f_sizes_lent(v[0-9]*->items\[i[0-9]*\], v[0-9]*->items\[i[0-9]*\])' "$work/lend.c"
+check "a function that only computes is lent a MutList's items" grep -q '_f_sizes_lent(sl_v[0-9]*->items\[sl_i[0-9]*\], sl_v[0-9]*->items\[sl_i[0-9]*\])' "$work/lend.c"
 
 build/sloppy emit-c tests/image/plain.slop >"$work/plain.c" 2>"$work/err"
 check "a program with no Decimal has none of it" [ -s "$work/plain.c" ] && check "not even its header" sh -c "! grep -q 'sl_decimal\|SlDecimal' '$work/plain.c'"

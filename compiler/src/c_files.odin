@@ -407,8 +407,18 @@ C_Scan :: enum {
 	Unit, // code, with each line that starts with `static ` noted
 }
 
+// Whether `rest` is lower-case letters and then only digits, as `t12` of a local's `sl_t12`.
+@(private = "file")
+numbered_local :: #force_inline proc(rest: string) -> bool {
+	i := 0
+	for i < len(rest) && rest[i] >= 'a' && rest[i] <= 'z' do i += 1
+	if i == len(rest) do return false
+	for j in i ..< len(rest) do if rest[j] < '0' || rest[j] > '9' do return false
+	return true
+}
+
 // Appends each declared name in some C to `uses`, once, skipping its strings and comments and names that can't be declared at the top
-// level, such as a local's `t12` or a field's `f_name`.
+// level, such as a local's `sl_t12` or a field's `f_name`.
 @(private = "file")
 scan_c :: proc(s: ^C_Split, c: string, mode: C_Scan) {
 	s.scan += 1
@@ -424,9 +434,9 @@ scan_c :: proc(s: ^C_Split, c: string, mode: C_Scan) {
 				i += 1
 			}
 			word := c[from:i]
-			// A local or a field is never declared at the top level.
+			// A local or a field is never declared at the top level: `sl_` and a lower-case letter and a number, or `f_`.
 			id := i32(-1)
-			if !(len(word) >= 2 && (word[0] >= 'a' && word[0] <= 'z' && word[1] >= '0' && word[1] <= '9' || word[0] == 'f' && word[1] == '_')) {
+			if !(len(word) >= 2 && word[0] == 'f' && word[1] == '_' || len(word) >= 5 && word[0] == 's' && word[1] == 'l' && word[2] == '_' && word[3] >= 'a' && word[3] <= 'z' && word[len(word) - 1] >= '0' && word[len(word) - 1] <= '9' && numbered_local(word[3:])) {
 				id = find_name(&s.declared, word, h)
 			}
 			if id < 0 do continue
