@@ -7693,10 +7693,13 @@ finish_call :: proc(e: ^Expr, res: Res_Call, f: ^Fn_Info, to: []^Type, receiver,
 	f, res, to := f, res, to
 	// What's lent in place was decided by the callee as it was checked, and the walk before this one went by that too.
 	lending := res
+	// What the call gives, where a type's own method may give less: `fn Point.size(self): int` for a `fn size(self): int | string`.
+	said: ^Type
 	// A method of a `T`'s bound, in an instance where `T` is a type of its own: that type's method, called directly. Or another interface's,
 	// through its own table.
 	if f.owner != nil && f.owner.kind == .Interface && res.receiver != nil {
 		if own, own_from, own_to := bound_method(f, res.receiver, res.from, to); own != nil {
+			said = canon_in(f.ret, res.from, to)
 			res.f, res.from, res.to = own, own_from, own_to
 			f, to = own, own_to
 			// One that takes more than the interface says gets the rest from their defaults, below.
@@ -7760,6 +7763,7 @@ finish_call :: proc(e: ^Expr, res: Res_Call, f: ^Fn_Info, to: []^Type, receiver,
 		name := new_temp(ctype(ret), strings.to_string(call))
 		for a in after do w("%s", a)
 		emit_unwind_check()
+		if said != nil do return convert(name, ret, said)
 		return name
 	}
 
@@ -7821,6 +7825,7 @@ finish_call :: proc(e: ^Expr, res: Res_Call, f: ^Fn_Info, to: []^Type, receiver,
 	}
 	for a in after do w("%s", a)
 	if in_place == "" && !never_unwinds(f) do emit_unwind_check()
+	if said != nil do return convert(name, inst.ret, said)
 	return name
 }
 
