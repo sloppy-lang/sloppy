@@ -30,7 +30,7 @@ const prelude = [
   { title: "Tasks", types: ["Scope", "Task", "Channel", "Recv"] },
   { title: "Time", types: ["Duration", "RoundingMode"] },
   { title: "Templates", types: ["StringTemplate", "RenderedTemplate", "TemplatePart", "HtmlTemplate"] },
-  { title: "What a type can do", types: ["Marshal", "Ord", "Arithmetic"] },
+  { title: "What a type can do", types: ["Marshal", "Ord", "Arithmetic", "Shown"] },
 ];
 
 const slug = (title: string) => title.toLowerCase().replaceAll(" ", "-");

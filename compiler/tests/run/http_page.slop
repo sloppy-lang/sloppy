@@ -4,8 +4,8 @@ import std/http { Request, Response }
 import std/tasks { Atom }
 
 type Name(string)
-type Shown = { n: int }
-fn Shown.toString(self): string { return "<${self.n}>" }
+type Angled = { n: int }
+fn Angled.toString(self): string { return "<${self.n}>" }
 
 fn bodyOf(page: Response): string { return page.body }
 
@@ -25,7 +25,7 @@ fn main(): Result<void> {
   print(bodyOf(http.page(evil)))
   print(bodyOf(http.page(evil.replace("script", "style"))))
   // Whatever shows as text goes the same way: a number, a new type, and its own `toString`.
-  print(bodyOf(http.page("${1} ${1.5} ${true} ${'<'} ${Name("<n>")} ${Shown { n: 1 }}")))
+  print(bodyOf(http.page("${1} ${1.5} ${true} ${'<'} ${Name("<n>")} ${Angled { n: 1 }}")))
   // Several, with what's between them left alone. The same text in both is treated by where it's from, so this is no search and replace.
   let same = "<b>"
   print(bodyOf(http.page("<b>${same}<b>${same}</b>")))

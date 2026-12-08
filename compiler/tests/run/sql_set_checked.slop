@@ -19,7 +19,7 @@ type UpdateUser: Marshal = changes User { name, email, displayName, home { city,
 type Rename: Marshal = changes User { name }
 type Holder = { patch: UpdateUser }
 type UserPath: Marshal = { id: int }
-type Shown: Marshal = { name: string, email: string }
+type Public: Marshal = { name: string, email: string }
 type Message =
   | Patch(UpdateUser)
   | Nothing
@@ -75,7 +75,7 @@ fn open(): Result<Db, DbError> {
 
 fn routes(pool: Pool<Db>) {
   return http.api()
-    .patch<Body = UpdateUser, Path = UserPath>("/users/:id", req => pool.use(db => db.sql<Shown> { update users set ${req.body} where id = ${req.path.id} returning name, email }))
+    .patch<Body = UpdateUser, Path = UserPath>("/users/:id", req => pool.use(db => db.sql<Public> { update users set ${req.body} where id = ${req.path.id} returning name, email }))
 }
 
 fn writes(db: Db): Result<string, DbError> {
