@@ -4,7 +4,7 @@ import "core:strings"
 import "core:testing"
 
 // Each prefix codegen.odin numbers a name of its own with is one an `extern` is refused: a local's, from `local_name("t")`, and the rest's,
-// from a format such as `"show_%d"`. So a new one can't be added and forgotten here.
+// from a format such as `"show_%d"` or `", %s sl_a%d"`. So a new one can't be added and forgotten here.
 @(test)
 c_names_follow_the_generator :: proc(t: ^testing.T) {
 	text := #load("codegen.odin", string)
@@ -30,8 +30,16 @@ c_names_follow_the_generator :: proc(t: ^testing.T) {
 		at = from + 2
 		start := from
 		for start > 0 && (text[start - 1] == '_' || (text[start - 1] >= 'a' && text[start - 1] <= 'z') || (text[start - 1] >= 'A' && text[start - 1] <= 'Z')) do start -= 1
-		if start == from || start == 0 || text[start - 1] != '"' do continue
+		if start == from || start == 0 do continue
+		// Wherever the name starts in the format, as `", %s sl_a%d"` has it: not after a digit or a `\`, as `0x%d` or `\t%d` isn't one.
+		before := text[start - 1]
+		if before == '\\' || (before >= '0' && before <= '9') do continue
 		prefix := text[start:from]
+		// After a `%s`, `%ssl_p%d` is a field of what the `%s` is, and `%s_at%d` is the end of a name the generator made already.
+		if before == '%' {
+			prefix = prefix[1:]
+			if prefix == "" || prefix[0] == '_' do continue
+		}
 		testing.expectf(t, listed(prefix), "codegen.odin writes `%s` and a number as a name, which neither GENERATED_NUMBERED nor GENERATED_GLOBALS lists", prefix)
 		found += 1
 	}
