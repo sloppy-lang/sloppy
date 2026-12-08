@@ -5005,7 +5005,8 @@ has_open_var :: proc(t: ^Type, depth := 0) -> bool {
 
 // `.get("/", user)`, where `user` returns a `Response` and a `fn(Request): Reply` is wanted. Its result has to be converted, as a closure's
 // last value is, so it becomes the closure `(a) => user(a)`. Only for a function by name, which is the same function each time it's read. One
-// that takes more, all with defaults past what's wanted, is the closure that calls it with those.
+// that takes more, all with defaults past what's wanted, is the closure that calls it with those. One whose result is only dropped needn't be
+// made one, as codegen calls any function value that way (`fn_adapter`), but it's quicker: see `drops_its_result`.
 @(private = "file")
 wrap_named_fn :: proc(at: ^Expr, got, want: ^Type) -> bool {
 	if at == nil do return false
@@ -5059,7 +5060,10 @@ wrap_named_fn :: proc(at: ^Expr, got, want: ^Type) -> bool {
 	return assignable(at.type, want)
 }
 
-// Whether this is a function by name that gives a value, going where a `fn` that gives nothing is wanted.
+// Whether this is a function by name that gives a value, going where a `fn` that gives nothing is wanted. Making it a closure here is only
+// quicker: any function value is called that way through `fn_adapter` in codegen.odin, which is what every other value goes through. A
+// closure the checker writes calls the function directly, and the adapter calls the value's own closure, which calls it: through a loop
+// that calls a function by name, that measured 25 to 40% slower.
 @(private = "file")
 drops_its_result :: proc(at: ^Expr, got, want: ^Type) -> bool {
 	if at == nil do return false
