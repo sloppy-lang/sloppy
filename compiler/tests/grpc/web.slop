@@ -166,6 +166,9 @@ fn checks(client: fetch.Client, base: string, protocol: string): Result<void, Er
     assert refused.said("grpc-status") == Some("13") && (refused.said("grpc-message") ?? "").contains("base64")
     assert refused.frames == "" && refused.kind == "application/grpc-web-text+proto"
   }
+  // Bytes that aren't UTF-8 at all, with a NUL among them, aren't base64 either.
+  let notText = try ask(client, base, path, Bytes.join([Bytes("AAAAAAII"), Bytes.new([0xFF, 0]), Bytes("w==")]), text: true)
+  assert notText.said("grpc-status") == Some("13") && (notText.said("grpc-message") ?? "").contains("base64") && notText.frames == ""
   let cutWrong = try ask(client, base, path, inPieces("AAAAAAIIB*==", [3]), text: true)
   assert cutWrong.said("grpc-status") == Some("13")
 

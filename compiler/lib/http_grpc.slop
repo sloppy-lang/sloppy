@@ -158,7 +158,7 @@ fn runGrpc(request: Request, streams: bool, call: grpcWire.Call, method: grpcWir
           sl_http_stream_rehead(conn, "Content-Type: application/grpc\r\n${grpcLines(call.$heading())}")
           sl_http_stream_chunked(conn)
         }
-        sl_http_stream_write(conn, $unchecked(message))
+        sl_http_stream_write(conn, message)
       }
       let ending = call.$ending(method.$serve(call, take, put))
       if sl_http_stream_unsent(conn) {
@@ -273,12 +273,13 @@ mutable type Unbased = { var held: Bytes }
 // Base64 from `from` to `to` of `text`, which is whole groups, onto the end of `out`.
 fn decodedInto(text: Bytes, from: int, to: int, out: MutBytes): Result<void, grpcWire.Failed> {
   if to == from { return Ok() }
-  let decoded = Bytes.fromBase64($unchecked(text.slice(from, to: to))) else {
-    return Err(grpcWire.Failed { status: .Internal, message: "the request isn't base64, as application/grpc-web-text has it" })
-  }
+  let base64 = text.slice(from, to: to).toText() else { return Err(notBase64()) } // what isn't UTF-8 isn't base64 either
+  let decoded = Bytes.fromBase64(base64) else { return Err(notBase64()) }
   out.pushAll(decoded)
   return Ok()
 }
+
+fn notBase64(): grpcWire.Failed { return grpcWire.Failed { status: .Internal, message: "the request isn't base64, as application/grpc-web-text has it" } }
 
 // The bytes this piece finishes, with what's left of it held for the next.
 fn Unbased.take(self, piece: Bytes): Result<Bytes, grpcWire.Failed> {
@@ -339,7 +340,7 @@ fn runGrpcWeb(request: Request, kind: string, cors: Cors?, streams: bool, call: 
         }
         return if unbase { Ok(Some(try unbased.take(piece))) } else { Ok(Some(piece)) }
       }
-      let send: fn(Bytes) = bytes => sl_http_stream_write(conn, if text { bytes.toBase64() } else { $unchecked(bytes) })
+      let send: fn(Bytes) = bytes => sl_http_stream_write(conn, if text { Bytes(bytes.toBase64()) } else { bytes })
       let put: fn(Bytes) = message => {
         if sl_http_stream_unsent(conn) {
           sl_http_stream_rehead(conn, "${head}${grpcLines(call.$heading())}")
