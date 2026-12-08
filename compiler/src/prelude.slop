@@ -1365,7 +1365,7 @@ extern "sloppy.h" checked {
   fn sl_bytes_hex(data: string): string
   fn sl_bytes_base64(data: string, url: bool, padding: bool): string
   fn sl_bytes_base32(data: string, padding: bool): string
-  fn sl_bytes_unbase(text: string, kind: int): string?
+  fn sl_bytes_unbase(text: string, kind: int): Bytes?
   fn sl_bytes_unbase_fault(text: string, kind: int): int
 }
 fn Bytes.toHex(self): string { return sl_bytes_hex(self.value) } // two lowercase digits for each byte
@@ -1385,7 +1385,7 @@ fn Bytes.fromBase32(text: string): Result<Bytes, Error> { return $unbased(text, 
 
 // By its number in runtime/sloppy.c: 4 for hex, 5 for base32, 6 for base64 and 7 for base64url.
 fn $unbased(text: string, kind: int, name: string): Result<Bytes, Error> {
-  if let bytes = sl_bytes_unbase(text, kind) { return Ok(Bytes(bytes)) }
+  if let bytes = sl_bytes_unbase(text, kind) { return Ok(bytes) }
   let fault = sl_bytes_unbase_fault(text, kind)
   let why = match fault & 7 {
     1 => if kind == 4 { "a character that isn't a hex digit" } else { "a character that isn't in ${name}'s alphabet" }
@@ -3412,7 +3412,7 @@ fn $wireShown<T: Marshal>(value: T): $Wire {
 
 fn $unmarshalBytes(wire: $Wire, d: $Decoding): Bytes? {
   let text = $unmarshal<string>(wire, d) else { return None }
-  if let bytes = sl_bytes_unbase(text, 6) { return Some(Bytes(bytes)) }
+  if let bytes = sl_bytes_unbase(text, 6) { return Some(bytes) }
   d.problem("not_base64", "this isn't base64")
   return None
 }
@@ -3422,7 +3422,7 @@ fn $writeJsonBytes(value: Bytes, out: $JsonOut) { sl_json_base64(out, value.valu
 fn $readJsonBytes(r: $JsonIn): Bytes? {
   let text = sl_json_in_text(r) else { return None }
   let bytes = sl_bytes_unbase(text, 6) else { return None }
-  return Some(Bytes(bytes))
+  return Some(bytes)
 }
 
 // `shape.of<Bytes>()` is `Bytes` by name, as it's base64 text on the wire.
