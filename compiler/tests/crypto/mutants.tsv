@@ -3,10 +3,10 @@
 # compiler each time is most of what each one takes:
 #   tests/mutate.sh --timeout 600 tests/crypto/mutants.tsv -- bash -c 'mkdir -p build && sql/deps.sh && odin build src -out:build/sloppy -debug && tests/crypto/test.sh'
 # Nothing here can notice a comparison that stops at the first difference, as that only shows in how long it takes.
-hmac_any_tag_of_the_right_length	compiler/lib/crypto.slop	return sl_crypto_equal(sl_crypto_hmac(hash.code(), rawKey(key), raw(message)), __unchecked(tag))	return sl_crypto_equal(sl_crypto_hmac(hash.code(), rawKey(key), raw(message)), __unchecked(tag)) || tag.length == hash.size()
-hmac_checked_with_sha256_whatever_is_asked	compiler/lib/crypto.slop	return sl_crypto_equal(sl_crypto_hmac(hash.code(), rawKey(key), raw(message)), __unchecked(tag))	return sl_crypto_equal(sl_crypto_hmac(1, rawKey(key), raw(message)), __unchecked(tag))
-otp_any_code_of_the_right_length	compiler/lib/crypto.slop	if sl_crypto_equal(otpCode(key, hash, digits, counter), code) { found = Some(counter) }	if sl_crypto_equal(otpCode(key, hash, digits, counter), code) || code.length == digits { found = Some(counter) }
-otp_the_end_of_a_code_is_enough	compiler/lib/crypto.slop	if sl_crypto_equal(otpCode(key, hash, digits, counter), code) { found = Some(counter) }	if otpCode(key, hash, digits, counter).endsWith(code) { found = Some(counter) }
+hmac_any_tag_of_the_right_length	compiler/lib/crypto.slop	return sl_crypto_equal(Bytes(sl_crypto_hmac(hash.code(), rawKey(key), raw(message))), tag)	return sl_crypto_equal(Bytes(sl_crypto_hmac(hash.code(), rawKey(key), raw(message))), tag) || tag.length == hash.size()
+hmac_checked_with_sha256_whatever_is_asked	compiler/lib/crypto.slop	return sl_crypto_equal(Bytes(sl_crypto_hmac(hash.code(), rawKey(key), raw(message))), tag)	return sl_crypto_equal(Bytes(sl_crypto_hmac(1, rawKey(key), raw(message))), tag)
+otp_any_code_of_the_right_length	compiler/lib/crypto.slop	if sl_crypto_equal(Bytes(otpCode(key, hash, digits, counter)), Bytes(code)) { found = Some(counter) }	if sl_crypto_equal(Bytes(otpCode(key, hash, digits, counter)), Bytes(code)) || code.length == digits { found = Some(counter) }
+otp_the_end_of_a_code_is_enough	compiler/lib/crypto.slop	if sl_crypto_equal(Bytes(otpCode(key, hash, digits, counter)), Bytes(code)) { found = Some(counter) }	if otpCode(key, hash, digits, counter).endsWith(code) { found = Some(counter) }
 totp_a_period_further_back	compiler/lib/crypto.slop	code, now - window, now + window)	code, now - window - 1, now + window)
 totp_a_period_further_ahead	compiler/lib/crypto.slop	code, now - window, now + window)	code, now - window, now + window + 1)
 totp_a_period_less_back	compiler/lib/crypto.slop	code, now - window, now + window)	code, now - window + 1, now + window)
@@ -43,7 +43,7 @@ unbase_a_whole_group_unchecked	compiler/runtime/sloppy.c	if ((a | b | c | d) & w
 unhex_a_whole_pair_unchecked	compiler/runtime/sloppy.c	if ((a | b) & wrong) break;	if (a & wrong) break;
 base64url_in_the_other_alphabet	compiler/runtime/sloppy.c	const unsigned char wrong = kind == 7 ? 0x40 : 0x80;	const unsigned char wrong = 0x80;
 sha1_rotates_by_29	compiler/lib/sl_sha1.h	c = b << 30 | b >> 2;	c = b << 29 | b >> 3;
-pieces_any_digest_of_the_right_length	compiler/lib/crypto.slop	return sl_crypto_equal(__unchecked(self.finish()), __unchecked(expected))	return sl_crypto_equal(__unchecked(self.finish()), __unchecked(expected)) || expected.length == 64
+pieces_any_digest_of_the_right_length	compiler/lib/crypto.slop	return sl_crypto_equal(self.finish(), expected)	return sl_crypto_equal(self.finish(), expected) || expected.length == 64
 pieces_added_after_the_end	compiler/lib/crypto.slop	if self.finished { panic("this hasher has finished, so	if false { panic("this hasher has finished, so
 pieces_finished_twice	compiler/lib/crypto.slop	if self.finished { panic("this hasher has finished already	if false { panic("this hasher has finished already
 file_shorter_than_asked_is_taken	compiler/lib/crypto.slop	  if wanted > size - offset {	  if wanted > size - offset + 1 {
