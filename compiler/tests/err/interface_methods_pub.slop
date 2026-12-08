@@ -1,7 +1,9 @@
 // What a public type does to be a public interface it says can be called through the interface from any package, so each method that does it is
 // `pub`: one with `self`, one without, one with type parameters of its own, `Marshal<string>`'s `marshal` and `unmarshal`, `Ord`'s `compare`, and
-// one written in place of a default. What it took from a default, what a type of one value got from what it holds, a private type's, and what's
-// only for a private interface ask nothing. A type's own `any` is called by `test.any`, which is the prelude's, so it's `pub` whatever its type is.
+// one written in place of a default, and a `compare` that orders its type, which makes it `Ord` without saying so. What it took from a default,
+// what a type of one value got from what it holds, a private type's, what's only for a private interface, a `compare` that doesn't order its
+// type, a `marshal` of a type that's plain `Marshal`, and a method that isn't what the interface says, which is told that, ask nothing. A type's
+// own `any` is called by `test.any`, which is the prelude's, so it's `pub` whatever its type is.
 import std/test { any, Choices }
 
 pub interface Shape {
@@ -38,6 +40,19 @@ fn Tag.unmarshal(raw: string): Result<Tag> { return Ok(Tag { name: raw }) } // e
 
 pub type Rank: Ord = { n: int }
 fn Rank.compare(self, other: Rank): int { return self.n - other.n } // error: `Rank.compare` is part of how `Rank` is `Ord`, so it has to be `pub`, as `Rank` is
+
+pub type Seat = { row: int }
+fn Seat.compare(self, other: Seat): int { return self.row - other.row } // error: `Seat.compare` is part of how `Seat` is `Ord`, so it has to be `pub`, as `Seat` is
+
+pub type Odd = { n: int }
+fn Odd.compare(self, other: int): int { return self.n - other }
+
+pub type Plain: Marshal = { n: int }
+fn Plain.marshal(self): string { return "plain" }
+
+pub interface Conv<T> { fn conv(self): T }
+pub type Many: Conv<int> = { v: int } // error: `Many` conforms to `Conv<int>`
+fn Many.conv<X>(self, x: X): X { return x }
 
 pub type Badge = { text: string }
 fn Badge.toString(self): string { return self.text } // error: `Badge.toString` is part of how `Badge` is `Shown`, so it has to be `pub`, as `Badge` is

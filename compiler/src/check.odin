@@ -3530,9 +3530,14 @@ method_to_write :: proc(info: ^Named_Info, iface: ^Type, name: string) -> string
 @(private = "file")
 check_conformance :: proc(info: ^Named_Info) {
 	if info.is_prelude do return
-	check_fulfilling_is_pub(info, info.conforms)
 	check_own_any_is_pub(info)
+	// What it is of what it says, and `Ord` for one ordered by its `compare`, which `<` and a `T: Ord` reach from any package as they
+	// would one that says so. One it isn't has been told so, and is told about what's `pub` once it is.
+	is := make([dynamic]^Type, context.temp_allocator)
+	if orders_itself(info) do append(&is, named_type(ord_info, nil))
 	for target in info.conforms {
+		before := len(c.file.diagnostics)
+		defer if len(c.file.diagnostics) == before do append(&is, target)
 		if prune(target).kind == .Named && prune(target).info == marshal_info {
 			check_marshal_conformance(info, prune(target))
 			continue
@@ -3554,7 +3559,10 @@ check_conformance :: proc(info: ^Named_Info) {
 		reason := implements(named_type(info, args), target, &lacks)
 		renamed := strings.contains(reason, "'s own, named again")
 		// Why it couldn't get a method from what it holds has been said, which is what's missing.
-		if reason != "" && info in c.delegated && errors_within(info.pos, info.end) do continue
+		if reason != "" && info in c.delegated && errors_within(info.pos, info.end) {
+			before = -1
+			continue
+		}
 		if reason != "" {
 			help := interface_sharing_help(named_type(info, args), target)
 			if renamed do help = fmt.tprintf("A method's type parameter named as one of `%s`'s is that one, the same for every call. Give the method's own another name, as `<R>`.", info.name)
@@ -3568,6 +3576,7 @@ check_conformance :: proc(info: ^Named_Info) {
 			error(info.pos, info.end, fmt.tprintf("`%s` conforms to `%s`, but %s", info.name, type_name(target), strings.trim_prefix(reason, "it ")), help)
 		}
 	}
+	check_fulfilling_is_pub(info, is[:])
 }
 
 @(private = "file")
@@ -3581,7 +3590,7 @@ fulfilling_names :: proc(iface: ^Type) -> []string {
 	t := prune(iface)
 	if t.kind != .Named || t.info == nil || t.info.kind != .Interface do return nil
 	switch t.info {
-	case marshal_info: return len(t.args) > 0 && prune(t.args[0]).kind != .Void ? fulfilling_conversions : nil
+	case marshal_info: return said_wire(t) != nil ? fulfilling_conversions : nil
 	case ord_info: return fulfilling_order
 	case arithmetic_info: return nil
 	}
@@ -3590,6 +3599,24 @@ fulfilling_names :: proc(iface: ^Type) -> []string {
 	names := make([dynamic]string, context.temp_allocator)
 	for m in d.methods do if !strings.has_prefix(m.name, "$") do append(&names, m.name)
 	return names[:]
+}
+
+// Whether a type has a `compare` of its own that orders it, as `order_method` finds one, which makes it `Ord` whether it says so or not.
+@(private = "file")
+orders_itself :: proc(info: ^Named_Info) -> bool {
+	m, ok := info.methods["compare"]
+	if !ok || m.owner != info || m.taken != nil || m.decl == nil || !m.has_self || len(m.params) != 1 do return false
+	other := prune(m.params[0].type)
+	if other.kind != .Named || other.info != info do return false
+	ret := prune(fn_return(m, m.decl.pos, m.decl.end))
+	return ret != nil && ret.kind == .Prim && ret.prim == .Int
+}
+
+// What `Marshal<W>` says its types are sent as, `W`, or nil for plain `Marshal` and any other interface.
+said_wire :: proc(iface: ^Type) -> ^Type {
+	t := prune(iface)
+	if t.kind != .Named || t.info != marshal_info || len(t.args) == 0 || prune(t.args[0]).kind == .Void do return nil
+	return t.args[0]
 }
 
 // What a public type does to be a public interface can be called through it from any package, so it says it can: each method that fulfils one
@@ -3609,7 +3636,7 @@ check_fulfilling_is_pub :: proc(info: ^Named_Info, said: []^Type) {
 			told[name] = true
 			said_as := type_name(iface)
 			if iface.info == marshal_info do said_as = fmt.tprintf("Marshal<%s>", type_name(iface.args[0]))
-			d := error(m.decl.pos, m.decl.end, fmt.tprintf("`%s.%s` is part of how `%s` is `%s`, so it has to be `pub`, as `%s` is", info.name, name, info.name, said_as, info.name), fmt.tprintf("Write `pub fn %s.%s`. Any package can call it through `%s`.", info.name, name, said_as))
+			d := error(m.decl.pos, m.decl.end, fmt.tprintf("`%s.%s` is part of how `%s` is `%s`, so it has to be `pub`, as `%s` is", info.name, name, info.name, said_as, info.name), fmt.tprintf("Write `%spub fn %s.%s`. Any package can call it through `%s`.", m.decl.is_test ? "test " : "", info.name, name, said_as))
 			if at := fn_keyword_before(c.file, m.decl.pos.offset); at >= 0 do fixed(d, at, at, "pub ")
 		}
 	}
