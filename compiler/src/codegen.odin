@@ -182,11 +182,6 @@ Gen :: struct {
 	marks:     map[string]bool, // each `$mark<Tag, T>()` this pass reached, by its types: see `marks_known`
 	vtables:   map[string]string,
 	tables_of: map[string][dynamic]Table_Made, // each table made, by its interface's `type_key`, in the order made: see `dispatch`
-	tables_at: map[string]Table_At, // where each table's size and end are in the C, by its name: see `grow_tables`
-	held_shows: [dynamic]^Held_Show, // each way `debug` shows what a value of an interface holds, in the order first asked: see `held_show`
-	held_show_of: map[string]^Held_Show, // by interface, and whether it's with limits
-	grown_by: map[string]int, // by interface: how many places its tables have past its methods
-	table_grows: map[string][dynamic]string, // by table: what goes in those places, in order
 	dispatches: [dynamic]^Dispatch, // each in the order first called
 	dispatch_of: map[string]^Dispatch, // by interface, method and types
 	thunks:    map[string]string,
@@ -2452,10 +2447,7 @@ cut_top :: proc(t: ^Type, value: string) -> string {
 @(private = "file")
 cut_call :: proc(t: ^Type, value: string, top := false) -> string {
 	t := shown_as(t, true)
-	if shows_what_it_holds(t) {
-		hs := held_show(t, true)
-		return tprintf("((void (*)(SlBuilder *, SlCut *, SlObj *, bool))%s.vt[%d])(b, c, %s.self, %s);", value, hs.place, value, top ? "true" : "false")
-	}
+	if shows_what_it_holds(t) do return held_show_call(t, "b", value, top, with_limits = true)
 	if show_method(t, true) != nil do return tprintf("if (!c->full) {{ %s sl_cut_over(b, c); }}", show_call(t, "b", value))
 	if hides_its_insides(t) do return tprintf("sl_cut_text(b, c, %s);", c_string(t.info.name))
 	return tprintf("%s(b, c, %s);", need_cut(t), value)
@@ -3522,61 +3514,17 @@ vtable :: proc(concrete, iface: ^Type) -> string {
 	saved_node := enter_node(name)
 	defer g.node = saved_node
 	names := sorted_methods(iface.info)
-	size := tprintf("%d", max(len(names), 1))
-	at: Table_At
-	sbprintf(&g.protos, "static void *const %s[", name)
-	at.proto_size = strings.builder_len(g.protos)
-	sbprintf(&g.protos, "%s];\n", size)
+	sbprintf(&g.protos, "static void *const %s[%d];\n", name, max(len(names), 1))
 	b := strings.builder_make()
-	sbprintf(&b, "static void *const %s[", name)
-	size_in_b := strings.builder_len(b)
-	sbprintf(&b, "%s] = {{", size)
+	sbprintf(&b, "static void *const %s[%d] = {{", name, max(len(names), 1))
 	for method_name, i in names {
 		if i > 0 do strings.write_string(&b, ", ")
 		strings.write_string(&b, method_thunk(concrete, iface, method_name))
 	}
 	if len(names) == 0 do strings.write_string(&b, "0")
-	end_in_b := strings.builder_len(b)
 	strings.write_string(&b, "};\n\n")
-	// What `method_thunk` wrote is before it, so where it is in `funcs` is only known now.
-	at.size = strings.builder_len(g.funcs) + size_in_b
-	at.end = strings.builder_len(g.funcs) + end_in_b
-	at.length, at.count = len(size), max(len(names), 1)
-	g.tables_at[name] = at
 	strings.write_string(&g.funcs, strings.to_string(b))
 	return name
-}
-
-// Where a table is in the C: its size, `count`, in its prototype and in its definition, which are `length` bytes, and the end of what's in it.
-Table_At :: struct {
-	proto_size, size, length, end, count: int,
-}
-
-// How `debug` shows what a value of `iface` holds, as `debug` of that would, through a place in each of the interface's tables past its
-// methods: `with_limits` for `debug` given any. A program that never asks has no such place, so its tables are as they were. Its tables
-// are written as they're made, before it's known whether one is asked, so `cover_dispatches` makes a function for each and `grow_tables`
-// puts them in once the program's generated. The function is given whether the value is `debug`'s own, which shows a string unquoted.
-Held_Show :: struct {
-	iface:       ^Type,
-	with_limits: bool,
-	place:       int,
-	covered:     int, // how many of the interface's tables have a function for it
-}
-
-// The place in `iface`'s tables that shows what's held, made the first time it's asked for.
-@(private = "file")
-held_show :: proc(iface: ^Type, with_limits: bool) -> ^Held_Show {
-	iface_key := type_key(iface)
-	key := tprintf("%s %s", with_limits ? "cut" : "show", iface_key)
-	if hs, made := g.held_show_of[key]; made do return hs
-	hs := new(Held_Show)
-	hs.iface, hs.with_limits = iface, with_limits
-	grown := g.grown_by[iface_key]
-	hs.place = max(len(iface.info.methods), 1) + grown
-	g.grown_by[strings.clone(iface_key)] = grown + 1
-	g.held_show_of[strings.clone(key)] = hs
-	append(&g.held_shows, hs)
-	return hs
 }
 
 // Whether `debug` shows a value of `t` by what it holds: a value of an interface that can be one.
@@ -3585,80 +3533,12 @@ shows_what_it_holds :: proc(t: ^Type) -> bool {
 	return t.kind == .Named && t.info.kind == .Interface && !is_bound_only(t.info)
 }
 
-// C that shows what `value`, of the interface `t`, holds, as `debug` would show it: `top` if it's the value `debug` was given.
+// C that shows what `value`, of the interface `t`, holds, as `debug` shows a value of that type: with `debug`'s limits, `c`, if
+// `with_limits`, and `top` if it's the value `debug` was given, which shows a string unquoted. See `held_show`.
 @(private = "file")
-held_show_call :: proc(t: ^Type, b, value: string, top: bool) -> string {
-	hs := held_show(t, false)
-	return tprintf("((void (*)(SlBuilder *, SlObj *, bool))%s.vt[%d])(%s, %s.self, %s);", value, hs.place, b, value, top ? "true" : "false")
-}
-
-// The function in `table`'s place for `hs`: what's in the box is read, not taken, and shown as `debug` shows a value of its type.
-@(private = "file")
-held_show_fn :: proc(table: Table_Made, hs: ^Held_Show) -> string {
-	t := canon(table.concrete)
-	ct := ctype(t)
-	name := aprintf("%s_%s", table.name, hs.with_limits ? "cut" : "shown")
-	saved_node := enter_node(name)
-	defer g.node = saved_node
-	value := ct.heap ? tprintf("(%s)self", ct.name) : tprintf("((%s *)self)->v", held_box(ct))
-	signature := hs.with_limits ? tprintf("static void %s(SlBuilder *b, SlCut *c, SlObj *self, bool top)", name) : tprintf("static void %s(SlBuilder *b, SlObj *self, bool top)", name)
-	sbprintf(&g.protos, "%s;\n", signature)
-	top, inside: string
-	if hs.with_limits {
-		top, inside = cut_top(t, "a"), cut_call(t, "a")
-	} else {
-		top, inside = interpolate_call(t, "b", "a", inside = true), show_call(t, "b", "a")
-	}
-	if top == inside {
-		sbprintf(&g.funcs, "%s {{\n  %s a = %s;\n  (void)top;\n  %s\n}}\n\n", signature, ct.name, value, inside)
-	} else {
-		sbprintf(&g.funcs, "%s {{\n  %s a = %s;\n  if (top) {{\n    %s\n  }} else {{\n    %s\n  }}\n}}\n\n", signature, ct.name, value, top, inside)
-	}
-	return name
-}
-
-// Puts each function `held_show_fn` made in its table's place, now that every table and every place is known: each table's size, in its
-// prototype and its definition, and what's in it. The edits are made in order, at the places `vtable` kept in the C as it was, and a work
-// item's end is moved by what went in before it.
-@(private = "file")
-grow_tables :: proc() {
-	if len(g.table_grows) == 0 do return
-	Edit :: struct {
-		at, cut: int,
-		text:    string,
-	}
-	protos := make([dynamic]Edit, context.temp_allocator)
-	funcs := make([dynamic]Edit, context.temp_allocator)
-	for name, grows in g.table_grows {
-		at := g.tables_at[name]
-		size := tprintf("%d", at.count + len(grows))
-		append(&protos, Edit{at.proto_size, at.length, size})
-		append(&funcs, Edit{at.size, at.length, size})
-		b := strings.builder_make(context.temp_allocator)
-		for f in grows do sbprintf(&b, ", %s", f)
-		append(&funcs, Edit{at.end, 0, strings.to_string(b)})
-	}
-	apply :: proc(builder: ^strings.Builder, edits: []Edit, cuts: []Cut) {
-		slice.sort_by(edits, proc(a, b: Edit) -> bool {return a.at < b.at})
-		text := strings.to_string(builder^)
-		out := strings.builder_make(0, len(text) + 64 * len(edits))
-		from := 0
-		for e in edits {
-			strings.write_string(&out, text[from:e.at])
-			strings.write_string(&out, e.text)
-			from = e.at + e.cut
-		}
-		strings.write_string(&out, text[from:])
-		for &cut in cuts {
-			moved := 0
-			for e in edits do if e.at < cut.end do moved += len(e.text) - e.cut
-			cut.end += moved
-		}
-		strings.builder_destroy(builder)
-		builder^ = out
-	}
-	apply(&g.protos, protos[:], nil)
-	apply(&g.funcs, funcs[:], g.cuts[:])
+held_show_call :: proc(t: ^Type, b, value: string, top: bool, with_limits := false) -> string {
+	d := held_show(t, with_limits)
+	return tprintf("%s_made(); %s(%s%s, %s.self, %s.vt, %s);", d, d, b, with_limits ? ", c" : "", value, value, top ? "true" : "false")
 }
 
 // Adapts a concrete method to the shape the interface promises: an untyped self, and its return type. For a method with type parameters of its
@@ -3789,6 +3669,13 @@ Dispatch :: struct {
 	file:     ^Source_File,
 	by:       ^Instance,
 	names:    bool, // `nameOfValue`'s, which names each table's type rather than calling a method: see `held_name`
+	shows:    Held_Shows, // `debug`'s, which shows what each table's type holds rather than calling a method: see `held_show`
+}
+
+Held_Shows :: enum u8 {
+	None,
+	Plain, // as `debug` with no limits shows it
+	Cut, // as `debug` with limits does
 }
 
 // The function that calls `f` with `given` on a value of `iface`, as C, first asked for by the call `e`: `params` and `ret` are what the call
@@ -3846,6 +3733,43 @@ name_case :: proc(table: Table_Made) -> string {
 	return strings.clone(strings.to_string(b))
 }
 
+// The function that shows what a value of `iface` holds, as `debug` shows a value of that type, `with_limits` for `debug` given any. Only the
+// program's tables know which types it can be, so it's a `dispatch` with a case for each, as `held_name` is, and a program that never shows
+// one has none, and its tables are as they'd be without it. Each case is given whether the value is `debug`'s own, which shows a string
+// unquoted.
+@(private = "file")
+held_show :: proc(iface: ^Type, with_limits: bool) -> string {
+	key := tprintf("%s %s", with_limits ? "cut" : "show", type_key(iface))
+	d, made := g.dispatch_of[key]
+	if !made {
+		d = new(Dispatch)
+		d.name = aprintf("dyn_%d", stable_id(tprintf("dyn %s", key)))
+		d.iface, d.method, d.shows = iface, "debug", with_limits ? .Cut : .Plain
+		d.at, d.file, d.by = g.at, g.file, g.emitting
+		g.dispatch_of[strings.clone(key)] = d
+		append(&g.dispatches, d)
+		sbprintf(&g.protos, "static void %s_made(void);\n%s;\n", d.name, dispatch_signature(d))
+	}
+	if c.started_lets > 0 do needs(d.name)
+	return d.name
+}
+
+// `held_show`'s case for one table: what's in the box is read, not taken, and shown as `debug` shows a value of its type.
+@(private = "file")
+show_case :: proc(table: Table_Made, with_limits: bool) -> string {
+	t := canon(table.concrete)
+	ct := ctype(t)
+	value := ct.heap ? tprintf("(%s)self", ct.name) : tprintf("((%s *)self)->v", held_box(ct))
+	top, inside: string
+	if with_limits {
+		top, inside = cut_top(t, "a"), cut_call(t, "a")
+	} else {
+		top, inside = interpolate_call(t, "b", "a", inside = true), show_call(t, "b", "a")
+	}
+	if top == inside do return aprintf("  if (vt == %s) {{\n    %s a = %s;\n    %s\n    return;\n  }}\n", table.name, ct.name, value, inside)
+	return aprintf("  if (vt == %s) {{\n    %s a = %s;\n    if (top) {{\n      %s\n    }} else {{\n      %s\n    }}\n    return;\n  }}\n", table.name, ct.name, value, top, inside)
+}
+
 // C that sets `out` to the name of the type `value` is, as `nameOf` writes it: what a value of an interface holds, a declared union's value's
 // variant after its union, as `Told.Missing`, and a union of types' member, as that's named. An optional is its type, as it's written `int?`.
 @(private = "file")
@@ -3893,6 +3817,11 @@ key_telling_variants :: proc(t: ^Type) -> string {
 
 @(private = "file")
 dispatch_signature :: proc(d: ^Dispatch) -> string {
+	switch d.shows {
+	case .None:
+	case .Plain: return tprintf("static void %s(SlBuilder *b, SlObj *self, void *const *vt, bool top)", d.name)
+	case .Cut: return tprintf("static void %s(SlBuilder *b, SlCut *c, SlObj *self, void *const *vt, bool top)", d.name)
+	}
 	b := strings.builder_make(context.temp_allocator)
 	sbprintf(&b, "static %s %s(SlObj *self, void *const *vt", ctype(d.ret).name, d.name)
 	for t, i in d.params do sbprintf(&b, ", %s sl_a%d", ctype(t).name, i)
@@ -3924,6 +3853,12 @@ cover_dispatches :: proc() -> bool {
 				added = true
 				continue
 			}
+			if d.shows != .None {
+				if c.started_lets > 0 do needs(table.name)
+				append(&d.cases, show_case(table, d.shows == .Cut))
+				added = true
+				continue
+			}
 			for t in d.given do if type_size(t) > MAX_TYPE_SIZE / 2 || type_nesting(t, 0) > MAX_TYPE_NESTING / 2 do g.at, g.file, g.emitting = d.at, d.file, d.by
 			thunk := method_thunk(table.concrete, table.iface, d.method, d.given)
 			if c.started_lets > 0 do needs(table.name)
@@ -3933,26 +3868,6 @@ cover_dispatches :: proc() -> bool {
 			added = true
 		}
 		g.node = saved_node
-	}
-	// And each place `debug` shows what's held in: a function for each table, which can reach more, as a dispatch's case can.
-	for i := 0; i < len(g.held_shows); i += 1 {
-		hs := g.held_shows[i]
-		iface_key := type_key(hs.iface)
-		for hs.covered < len(g.tables_of[iface_key]) {
-			table := g.tables_of[iface_key][hs.covered]
-			hs.covered += 1
-			g.at, g.file, g.emitting = table.at, table.file, table.by
-			saved_node := enter_node(table.name)
-			shown := held_show_fn(table, hs)
-			if c.started_lets > 0 do needs(shown)
-			g.node = saved_node
-			if table.name not_in g.table_grows do g.table_grows[table.name] = make([dynamic]string)
-			grows := &g.table_grows[table.name]
-			at := hs.place - g.tables_at[table.name].count
-			for len(grows) <= at do append(grows, "0")
-			grows[at] = shown
-			added = true
-		}
 	}
 	return added
 }
@@ -3972,6 +3887,8 @@ write_dispatches :: proc() {
 		g.reached_from = len(g.reached)
 		for t in d.params do reach_type(t)
 		reach_type(d.ret)
+		// What `show_case` reads out of each box.
+		if d.shows != .None do for table in g.tables_of[type_key(d.iface)][:d.covered] do reach_type(table.concrete)
 		if len(d.cases) == 0 {
 			sbprintf(&g.funcs, "static void %s_made(void) {{\n#ifdef __OPTIMIZE__\n  __builtin_unreachable();\n#else\n  sl_panic(\"\", %s);\n#endif\n}}\n\n", d.name, c_string(tprintf("nothing is a `%s` value, so `%s` can't be called on one", type_name(d.iface), d.method)))
 		} else {
@@ -3979,7 +3896,7 @@ write_dispatches :: proc() {
 		}
 		sbprintf(&g.funcs, "%s {{\n", dispatch_signature(d))
 		for line in d.cases do strings.write_string(&g.funcs, line)
-		strings.write_string(&g.funcs, "  (void)self; (void)vt;\n  abort();\n}\n\n")
+		strings.write_string(&g.funcs, d.shows != .None ? "  (void)self; (void)vt; (void)top;\n  abort();\n}\n\n" : "  (void)self; (void)vt;\n  abort();\n}\n\n")
 		append(&g.cuts, Cut{reached = {g.reached_from, len(g.reached)}, end = strings.builder_len(g.funcs), name = d.name})
 	}
 }
@@ -11940,7 +11857,6 @@ generate_pass :: proc(file: ^Source_File, mode: Generate_Mode, tasks: bool) -> s
 	if g.stopped_for_tasks do return ""
 	starting := start_lets()
 	if mode == .Check do return ""
-	grow_tables()
 
 	out := strings.builder_make()
 	// Before any header, as `sloppy_pg.h` waits differently in a program with tasks.
