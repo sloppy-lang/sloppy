@@ -3241,12 +3241,13 @@ has_methods_of :: proc(t, iface: ^Type, lacks: ^Lacks = nil) -> string {
 // Whether what it's made of can be written is asked where it says `Marshal`, as for any type.
 @(private = "file")
 unsaid_marshal :: proc(t, iface: ^Type) -> string {
-	if t.info.type_decl != nil && !t.info.is_prelude {
-		if says_marshal(t.info.type_decl) != nil do return ""
-		return fmt.tprintf("it doesn't say it's `Marshal`, which `%s` is for, as in `type %s: Marshal, ...`", iface.info.name, t.info.name)
-	}
 	seen := make(map[^Named_Info]bool, context.temp_allocator)
 	whole := t.kind == .Variant ? named_type(t.info, t.args) : t
+	if t.info.type_decl != nil && !t.info.is_prelude {
+		if says_marshal(t.info.type_decl) == nil do return fmt.tprintf("it doesn't say it's `Marshal`, which `%s` is for, as in `type %s: Marshal, ...`", iface.info.name, t.info.name)
+		// What it's made of was asked where it says so, but not what a generic one is given: `Box<fn(): int>` can't be written.
+		return marshal_reason(whole, &seen, {.Write})
+	}
 	if reason := marshal_reason(whole, &seen, {.Write}); reason != "" do return fmt.tprintf("it can't be encoded, which `%s` asks of its types: %s", iface.info.name, reason)
 	return ""
 }

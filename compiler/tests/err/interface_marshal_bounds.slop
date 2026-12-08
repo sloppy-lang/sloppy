@@ -1,6 +1,7 @@
 // A function's `T: Sent`, where `interface Sent: Marshal`, asks of what it's given what `T: Marshal` would, by what the function does with it,
-// however far it's passed on.
+// however far it's passed on. A generic type that says `Sent` is asked, where it becomes one, whether what it's given can be encoded.
 import std/json
+import std/tasks
 
 interface Sent: Marshal { fn label(self): string }
 
@@ -8,6 +9,8 @@ type Count(int): Marshal, Sent
 fn Count.label(self) { return "count" }
 type Holder: Marshal, Sent = { next: Sent? }
 fn Holder.label(self) { return "holder" }
+type Box<T>: Marshal, Sent = { boxedValue: T }
+fn Box.label(self) { return "box" }
 
 fn dec<T: Sent>(s: string): T? { return json.decode<T>(s).ok() }
 fn decAny<T: Marshal>(s: string): T? { return json.decode<T>(s).ok() }
@@ -32,4 +35,8 @@ fn main() {
   print(debug(decList<Sent>("[]")?.length)) // error: decList<Sent>: `Sent` is an interface
   print(debug(dec<Holder>("{}")?.label())) // error: dec<Holder>: `next` is `Sent`, an interface, which can be encoded but not decoded, as nothing that's read says which of its types to make, so `Holder` can be encoded but not decoded
   print(debug(json.decode<List<Sent>>("[]").isOk())) // error: json.decode<List<Sent>>: `Sent` is an interface: a value held as one is encoded as the type it holds, but it can't be decoded, as nothing that's read says which of its types to make, so `List<Sent>` can be encoded but not decoded
+  let s: Sent = Box { boxedValue: () => 1 } // error: `Box<fn(): int>` doesn't implement `Sent`: `fn(): int` is a function
+  let a: Sent = Box { boxedValue: tasks.Atom.new(1) } // error: `Box<Atom<int>>` doesn't implement `Sent`: `Atom<int>` has no encoded form
+  print(s.label())
+  print(a.label())
 }
