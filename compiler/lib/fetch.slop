@@ -54,14 +54,14 @@ extern "fetch.h" checked {
   fn sl_fetch_responded(call: FetchCall): bool
   fn sl_fetch_status(call: FetchCall): int
   fn sl_fetch_head(call: FetchCall): string
-  fn sl_fetch_body(call: FetchCall): string
+  fn sl_fetch_body(call: FetchCall): Bytes
   fn sl_fetch_trailers(call: FetchCall): string
   fn sl_fetch_shown_url(call: FetchCall): string
   fn sl_fetch_took_ms(call: FetchCall): int
   fn sl_fetch_reused(call: FetchCall): bool
   fn sl_fetch_retried(call: FetchCall): bool
   fn sl_fetch_stream(call: FetchCall)
-  fn sl_fetch_next(call: FetchCall): string
+  fn sl_fetch_next(call: FetchCall): Bytes
   fn sl_fetch_unlimit(call: FetchCall)
   fn sl_fetch_close_idle()
   fn sl_fetch_header(head: string, name: string): string?
@@ -407,7 +407,7 @@ fn Client.exchangeFollowing(self, limit: int, method: string, url: string, body:
 
 fn Client.received(self, call: FetchCall, url: string): Result<Response, Failure> {
   let lines = sl_fetch_head(call)
-  let raw = Bytes(sl_fetch_body(call))
+  let raw = sl_fetch_body(call)
   let bytes = if let decoder = self.decode { try decoder.run(self, call, raw, lines) } else { raw }
   return Ok(Response { status: sl_fetch_status(call), bytes, protocol: protocolOf(call) ?? "", headerLines: Redacted.new(lines), trailerLines: Redacted.new(sl_fetch_trailers(call)), finalUrl: Redacted.new(url) })
 }
@@ -576,7 +576,7 @@ pub fn Streaming.$unlimit(self) { sl_fetch_unlimit(self.call) }
 pub fn Streaming.next(self): Result<Bytes?, Failure> {
   let piece = sl_fetch_next(self.call)
   if let wrong = self.client.failureOf(self.call) { return Err(wrong) }
-  return if piece.isEmpty() { Ok(None) } else { Ok(Some(Bytes(piece))) }
+  return if piece.isEmpty() { Ok(None) } else { Ok(Some(piece)) }
 }
 
 // Any method, as with `send`, with the body read as it arrives. `onFinish` is called once the head has arrived.
@@ -718,7 +718,7 @@ pub fn EventStream.next(self): Result<ServerEvent<Event>?, EventFailure> {
         }
       } else if piece.isEmpty() {
         self.call = None
-      } else if !self.reader.feed(Bytes(piece)) {
+      } else if !self.reader.feed(piece) {
         // The events before it in this piece go first.
         self.call = None
         self.over = true
@@ -1042,7 +1042,7 @@ extern "fetch.h" checked {
   fn sl_fetch_ws_send(socket: int, opcode: int, payload: Bytes): bool
   fn sl_fetch_ws_close(socket: int, code: int, reason: string)
   fn sl_fetch_ws_read(socket: int): int
-  fn sl_fetch_ws_message(socket: int): string
+  fn sl_fetch_ws_message(socket: int): Bytes
   fn sl_fetch_ws_peer_code(socket: int): int
   fn sl_fetch_ws_peer_reason(socket: int): string
   fn sl_fetch_ws_free(socket: int)
@@ -1112,17 +1112,17 @@ fn WebSocket.frame(self, opcode: int, payload: Bytes) {
 }
 
 // A message as an `In`: a `string` takes the text as is, `void` takes nothing, and anything else is JSON. Otherwise it's the close code and reason.
-fn messageOf<In: Marshal>(kind: int, payload: string, format: json.Format?): Result<In, (int, string)> {
+fn messageOf<In: Marshal>(kind: int, payload: Bytes, format: json.Format?): Result<In, (int, string)> {
   if $isVoid<In>() { return Err((1003, "this socket takes no messages")) }
   // A socket of `Bytes` takes binary messages, as is, and any other takes text.
   if $isType<In, Bytes>() {
     if kind != 2 { return Err((1003, "this socket only takes binary messages")) }
-    return Ok($asSame<Bytes, In>(payload.toBytes()))
+    return Ok($asSame<Bytes, In>(payload))
   }
   if kind != 1 { return Err((1003, "this socket only takes text")) }
-  // Text as is, with no JSON involved, so a socket of strings doesn't pull JSON in at all.
-  if $isType<In, string>() { return Ok($asSame<string, In>(payload)) }
-  return match if let f = format { f.decode<In>(payload) } else { json.decode<In>(payload) } {
+  let text = payload.toText() else { return Err((1007, "a text message has to be UTF-8")) } // which C has checked already
+  if $isType<In, string>() { return Ok($asSame<string, In>(text)) } // as is, with no JSON involved, so a socket of strings doesn't pull JSON in at all
+  return match if let f = format { f.decode<In>(text) } else { json.decode<In>(text) } {
     Ok(value) => Ok(value)
     Err(found) => Err((1007, found.problems.first()?.message ?? "that isn't what this socket takes"))
   }
@@ -1166,7 +1166,7 @@ pub fn Client.webSocket<In: Marshal = string, Out: Marshal = string, R>(self, ur
   let declined = sl_fetch_kind(call) == 12
   let failure = if declined { None } else { self.failureOf(call) }
   if let hook = self.onFinish { hook(self.finished(call, "GET", headers, failure)) }
-  if declined { return Err(Declined { host: sl_fetch_host(call), status: sl_fetch_status(call), body: Bytes(sl_fetch_body(call)).toTextLossy() }) }
+  if declined { return Err(Declined { host: sl_fetch_host(call), status: sl_fetch_status(call), body: sl_fetch_body(call).toTextLossy() }) }
   if let wrong = failure { return Err(wrong) }
   let conn = sl_fetch_ws_take(call)
   let chosen = sl_fetch_ws_protocol(conn)

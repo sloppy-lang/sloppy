@@ -65,14 +65,14 @@ extern "http.h" checked {
   fn sl_http_path(conn: HttpConn): string
   fn sl_http_query(conn: HttpConn): string
   fn sl_http_head(conn: HttpConn): string
-  fn sl_http_body(conn: HttpConn): string
+  fn sl_http_body(conn: HttpConn): Bytes
   fn sl_http_serial(conn: HttpConn): int
   fn sl_http_respond(conn: HttpConn, status: int, headers: string, body: Bytes): bool
   fn sl_http_respond_file(conn: HttpConn, status: int, headers: string, body: Bytes, file: string): bool
   fn sl_http_sends_files()
   fn sl_http_static_tag(dir: string, name: string): string?
   fn sl_http_static_tags(dir: string, name: string): string?
-  fn sl_http_file_bytes(file: string): string
+  fn sl_http_file_bytes(file: string): Bytes
   fn sl_http_match(pattern: string, path: string): bool
   fn sl_http_param(pattern: string, path: string, name: string): string?
   fn sl_http_header(head: string, name: string): string?
@@ -172,7 +172,7 @@ pub alias Status = httpstatus.Status
 // `Content-Encoding` the head still has: the server sends the plain file then, with a head made again for it.
 pub fn Response.sent(self): Bytes {
   let body = self.bytes ?? Bytes(self.body)
-  if let file = self.file, body.isEmpty() && self.status != .NoContent && self.status != .NotModified { return Bytes(sl_http_file_bytes(file.value)) }
+  if let file = self.file, body.isEmpty() && self.status != .NoContent && self.status != .NotModified { return sl_http_file_bytes(file.value) }
   return body
 }
 
@@ -652,7 +652,7 @@ fn serveConnection(app: App, id: int, fd: int) {
       return
     }
     let serial = sl_http_serial(conn)
-    let sent = Bytes(sl_http_body(conn))
+    let sent = sl_http_body(conn)
     let gone = Cancel.new()
     gone.$watch(fd)
     let request = Request {
@@ -696,7 +696,7 @@ extern "http.h" checked {
   fn sl_http_h2_path(stream: int): string
   fn sl_http_h2_query(stream: int): string
   fn sl_http_h2_head(stream: int): string
-  fn sl_http_h2_bytes(stream: int): string
+  fn sl_http_h2_bytes(stream: int): Bytes
   fn sl_http_h2_serial(stream: int): int
   fn sl_http_h2_watch(stream: int, gone: int)
   fn sl_http_h2_respond(stream: int, status: int, headers: string, body: Bytes, file: string)
@@ -812,7 +812,7 @@ fn serveConnectionH2(h2: Http2, id: int, fd: int) {
       return
     }
     let serial = sl_http_serial(conn)
-    let sent = Bytes(sl_http_body(conn))
+    let sent = sl_http_body(conn)
     let gone = Cancel.new()
     gone.$watch(fd)
     let request = Request {
@@ -862,7 +862,7 @@ fn serveStream(app: App, stream: int) {
     return
   }
   let serial = sl_http_h2_serial(stream)
-  let sent = Bytes(sl_http_h2_bytes(stream))
+  let sent = sl_http_h2_bytes(stream)
   let gone = Cancel.new()
   sl_http_h2_watch(stream, gone.$held())
   let request = Request {
@@ -2789,7 +2789,7 @@ extern "http.h" checked {
   fn sl_ws_send(socket: int, opcode: int, payload: Bytes): bool
   fn sl_ws_close(socket: int, code: int, reason: string)
   fn sl_ws_read(socket: int): int
-  fn sl_ws_message(socket: int): string
+  fn sl_ws_message(socket: int): Bytes
   fn sl_ws_peer_code(socket: int): int
   fn sl_ws_peer_reason(socket: int): string
   fn sl_ws_end(socket: int)
@@ -2886,17 +2886,17 @@ fn WebSocket.gone(self) {
 }
 
 // A message as an `In`: a `string` takes the text as is, `void` takes nothing, and anything else is JSON. Otherwise it's the close code and reason.
-fn messageOf<In: Marshal>(kind: int, payload: string, format: jsonText.Format?): Result<In, (int, string)> {
+fn messageOf<In: Marshal>(kind: int, payload: Bytes, format: jsonText.Format?): Result<In, (int, string)> {
   if $isVoid<In>() { return Err((1003, "this socket takes no messages")) }
   // A socket of `Bytes` takes binary messages, as is, and any other takes text.
   if $isType<In, Bytes>() {
     if kind != 2 { return Err((1003, "this socket only takes binary messages")) }
-    return Ok($asSame<Bytes, In>(payload.toBytes()))
+    return Ok($asSame<Bytes, In>(payload))
   }
   if kind != 1 { return Err((1003, "this socket only takes text")) }
-  // Text as is, with no JSON involved, so a socket of strings doesn't pull JSON in at all.
-  if $isType<In, string>() { return Ok($asSame<string, In>(payload)) }
-  return match if let f = format { f.decode<In>(payload) } else { jsonText.decode<In>(payload) } {
+  let text = payload.toText() else { return Err((1007, "a text message has to be UTF-8")) } // which C has checked already
+  if $isType<In, string>() { return Ok($asSame<string, In>(text)) } // as is, with no JSON involved, so a socket of strings doesn't pull JSON in at all
+  return match if let f = format { f.decode<In>(text) } else { jsonText.decode<In>(text) } {
     Ok(value) => Ok(value)
     Err(found) => Err((1007, found.problems.first()?.message ?? "that isn't what this socket takes"))
   }
@@ -3120,7 +3120,7 @@ extern "http.h" checked {
   fn sl_http_mp_name(reader: HttpMultipart): string
   fn sl_http_mp_filename(reader: HttpMultipart): string?
   fn sl_http_mp_type(reader: HttpMultipart): string?
-  fn sl_http_mp_read(reader: HttpMultipart, most: int, which: int, limit: int): string
+  fn sl_http_mp_read(reader: HttpMultipart, most: int, which: int, limit: int): Bytes
   fn sl_http_mp_save(reader: HttpMultipart, limit: int): string
   fn sl_http_mp_saved_size(reader: HttpMultipart): int
   fn sl_http_mp_failed(reader: HttpMultipart): int
@@ -3258,7 +3258,7 @@ fn Part.pieces(self, which: int, limit: int): Result<Bytes, UploadError> {
   while true {
     let piece = sl_http_mp_read(reader, 65536, which, limit)
     if piece.isEmpty() { break }
-    pieces.push(Bytes(piece))
+    pieces.push(piece)
   }
   if let why = self.of.failure() { return Err(why) }
   return Ok(Bytes.join(pieces.freeze()))
@@ -3273,7 +3273,7 @@ pub fn Part.bytes(self): Result<Bytes, UploadError> { return self.pieces(4, self
 // The next piece of it, of at most 64 KiB, or `None` at its end, so a file of any size up to `maxFile` can go somewhere other than a file.
 pub fn Part.read(self): Result<Bytes?, UploadError> {
   let piece = sl_http_mp_read(self.reader(), 65536, 4, self.of.limits.maxFile)
-  if !piece.isEmpty() { return Ok(Some(Bytes(piece))) }
+  if !piece.isEmpty() { return Ok(Some(piece)) }
   if let why = self.of.failure() { return Err(why) }
   return Ok(None)
 }
@@ -3365,7 +3365,7 @@ fn App.takingLarge(self, method: string, pattern: string): App {
 // that isn't read to its end is the last on its HTTP/1.1 connection, and over HTTP/2 its stream is reset once the response has gone.
 extern "http.h" checked {
   fn sl_http_in_open(stream: int, serial: int, body: Bytes, maxTotal: int, waitMs: int): HttpMultipart
-  fn sl_http_in_read(reader: HttpMultipart, most: int): string
+  fn sl_http_in_read(reader: HttpMultipart, most: int): Bytes
   fn sl_http_in_end(reader: HttpMultipart)
   fn sl_http_answering_h2(serial: int): bool
 }
@@ -3430,7 +3430,7 @@ fn Incoming.failure(self): ReceiveError? {
 // The next piece, as much as has arrived up to 64 KiB, waiting for some if none has, or `None` at the end. Once it's an `Err`, every call after is the same.
 pub fn Incoming.read(self): Result<Bytes?, ReceiveError> {
   let piece = sl_http_in_read(self.reader, 65536)
-  if !piece.isEmpty() { return Ok(Some(Bytes(piece))) }
+  if !piece.isEmpty() { return Ok(Some(piece)) }
   if let why = self.failure() { return Err(why) }
   return Ok(None)
 }
