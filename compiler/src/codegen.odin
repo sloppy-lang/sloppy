@@ -2415,7 +2415,9 @@ debug_checked_body :: proc(inst: ^Instance, plain: string) -> string {
 	seen := make(map[string]bool, context.temp_allocator)
 	if holds_an_interface(inst.to[0], &seen) do return ""
 	release := release_of(ctype(inst.to[0]), "sl_a0")
-	compared := tprintf("  SlString *cut = sl_cut_debug(%s, &sl_a0, INT64_MAX, INT64_MAX, INT64_MAX, INT64_MAX);\n  if (out && cut && (out->len != cut->len || memcmp(out->bytes, cut->bytes, (size_t)out->len) != 0)) fprintf(stderr, \"debug with limits wrote %%.*s where debug wrote %%.*s\\n\", (int)cut->len, cut->bytes, (int)out->len, out->bytes);\n  sl_release(cut);\n", debug_writes(inst))
+	// `short` cuts it at a byte, so a test can see that a difference is said.
+	total := os.get_env("SLOPPY_TEST_DEBUG_BOTH", context.temp_allocator) == "short" ? "1" : "INT64_MAX"
+	compared := tprintf("  SlString *cut = sl_cut_debug(%s, &sl_a0, INT64_MAX, INT64_MAX, INT64_MAX, %s);\n  if (out && cut && (out->len != cut->len || memcmp(out->bytes, cut->bytes, (size_t)out->len) != 0)) fprintf(stderr, \"debug with limits wrote %%.*s where debug wrote %%.*s\\n\", (int)cut->len, cut->bytes, (int)out->len, out->bytes);\n  sl_release(cut);\n", debug_writes(inst), total)
 	return aprintf("  SlBuilder b;\n  sl_b_init(&b);\n  %s\n  SlString *out = sl_b_finish(&b);\n%s%s  return out;\n", plain, compared, release != "" ? tprintf("  %s\n", release) : "")
 }
 

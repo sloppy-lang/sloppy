@@ -1090,7 +1090,7 @@ Program_Run :: struct {
 }
 
 @(private = "file")
-program_run :: proc(path: string, sanitize := true, release := false, debug_both := false) -> Program_Run {
+program_run :: proc(path: string, sanitize := true, release := false, debug_both := "") -> Program_Run {
 	r := Program_Run{path = path, sanitize = sanitize, release = release, expected_lines = make([dynamic]string)}
 	for line in strings.split_lines(load_file(path).text) { // a directory's expectations are in the order its files are
 		if at := strings.index(line, "// expect: "); at >= 0 {
@@ -1104,14 +1104,14 @@ program_run :: proc(path: string, sanitize := true, release := false, debug_both
 		}
 	}
 	// Each way of building has its own binary, so the same program built two ways can run at once.
-	r.binary = fmt.aprintf("build/run_%s%s", strings.trim_suffix(filepath.base(path), ".slop"), debug_both ? "_debug_both" : sanitize ? "" : release ? "_release" : "_plain")
+	r.binary = fmt.aprintf("build/run_%s%s", strings.trim_suffix(filepath.base(path), ".slop"), debug_both != "" ? "_debug_both" : sanitize ? "" : release ? "_release" : "_plain")
 	env := make([dynamic]string)
 	environ, _ := os.environ(context.allocator)
 	append(&env, ..environ)
-	if debug_both {
+	if debug_both != "" {
 		build_env := make([dynamic]string)
 		append(&build_env, ..environ)
-		append(&build_env, "SLOPPY_TEST_DEBUG_BOTH=1")
+		append(&build_env, fmt.aprintf("SLOPPY_TEST_DEBUG_BOTH=%s", debug_both))
 		r.build_env = build_env[:]
 	}
 	append(&env, "SLOPPY_CHECK_LEAKS=1")
@@ -1276,15 +1276,24 @@ programs_produce_the_right_output :: proc(t: ^testing.T) {
 }
 
 // `debug` with no limit given shows a value as `debug` without limits does. Each program here that calls `debug` is built so that every value it
-// shows is written both ways, and standard error says where they differ. A value held as an interface is left out, as with limits it's its held
-// type's name: tests/run/debug_limits.slop has those. Its own output has to be what it says too.
+// shows is written both ways, and standard error says where they differ, which one built to differ shows it does. A value held as an
+// interface is left out, as with limits it's its held type's name: tests/run/debug_limits.slop has those. Its own output has to be what it
+// says too.
 @(test)
 debug_with_limits_shows_what_debug_does :: proc(t: ^testing.T) {
 	runs := make([dynamic]Program_Run)
-	for path in list_slop(TESTS_DIR + "/run") do if strings.contains(load_file(path).text, "debug(") do append(&runs, program_run(path, sanitize = false, debug_both = true))
+	for path in list_slop(TESTS_DIR + "/run") do if strings.contains(load_file(path).text, "debug(") do append(&runs, program_run(path, sanitize = false, debug_both = "1"))
 	testing.expect(t, len(runs) >= 100, "the programs that call `debug` should be there")
+	// And one where they're different, as the check writes the value with `total: 1` for `short`: what's compared is said, and a record
+	// that holds no interface is compared.
+	dir :: "build/debug_both_differs"
+	write_program(t, dir, {{"a.slop", "type R = { a: int, s: string }\nfn main() {\n  print(debug(R { a: 1, s: \"x\" })) // expect: R { a: 1, s: \"x\" }\n}\n"}})
+	append(&runs, program_run(dir + "/a.slop", sanitize = false, debug_both = "short"))
 	run_all(t, runs[:])
-	for r in runs do testing.expectf(t, !strings.contains(r.stderr, "debug with limits wrote"), "%s: %s", r.path, r.stderr)
+	for r in runs[:len(runs) - 1] do testing.expectf(t, !strings.contains(r.stderr, "debug with limits wrote"), "%s: %s", r.path, r.stderr)
+	control := runs[len(runs) - 1]
+	testing.expectf(t, strings.contains(control.stderr, "debug with limits wrote R… where debug wrote R { a: 1, s: \"x\" }"), "a value written two ways that differ is said: %s", control.stderr)
+	_ = os.remove_all(dir)
 }
 
 // `debug` without limits is the printer it always was, as a value too, so a program that gives none has nothing of runtime/cut.c; one that

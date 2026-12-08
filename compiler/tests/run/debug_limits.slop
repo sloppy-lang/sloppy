@@ -69,6 +69,8 @@ fn main() {
   print(debug([Inside.Kept(Redacted.new("hunter2")), Inside.Own(Said { why: "o" }), Inside.Hushed { q: Quiet { n: 2 } }], depth: 3)) // expect: [Kept(***), Own(said o), Hushed { q: quiet }]
   print(debug(Map.empty<string, Redacted<string>>().put("k", Redacted.new("hunter2")), items: 5)) // expect: {"k": ***}
   print(debug(Map.empty<string, Said>().put("k", Said { why: "m" }), items: 5)) // expect: {"k": said m}
+  // A map's value isn't written once what's before it reached `total`.
+  print(debug(Map.empty<string, int>().put("k", 12345), total: 4)) // expect: {"k"…
   print(debug(Map.empty<string, Quiet>().put("k", Quiet { n: 3 }), items: 5)) // expect: {"k": quiet}
   // Past `total` after a map's key, its value isn't written, even one with its own `toString`.
   print(debug(Map.empty<string, Said>().put("k", Said { why: "m" }), total: 4)) // expect: {"k"…
