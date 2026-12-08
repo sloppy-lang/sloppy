@@ -219,6 +219,7 @@ void sl_json_text(SlJson *j, const SlString *text); /* between quotes, and escap
 void sl_json_int(SlJson *j, int64_t value);
 void sl_json_base64(SlJson *j, const SlString *data); /* `Bytes`, as standard base64 between quotes */
 void sl_json_spell(SlJson *j, int64_t casing, const SlString *tag); /* how a `json.Format` spells what's written after this */
+bool sl_json_spells(const SlJson *j); /* whether names are spelled in a casing, and not as they're written */
 void sl_json_key(SlJson *j, const SlString *spellings); /* as written, snake_case and kebab-case, with a 1 byte between each */
 void sl_json_numbers(SlJson *j); /* a `Decimal` written after this is a number, not text */
 void sl_json_sparse(SlJson *j); /* a `None` written after this is left out of an object, with its key */

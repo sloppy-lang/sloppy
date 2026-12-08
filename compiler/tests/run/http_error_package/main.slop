@@ -79,7 +79,13 @@ fn Tricky.status(self): http.Status { return .UnprocessableContent }
 fn Tricky.code(self) { return "tricky" }
 fn Tricky.headers(self) { return [] }
 
-fn failing(which: string): Result<string, Owed | Shut | Plainly | Worded | Tricky> {
+// Two fields a casing spells the same, which a format that spells names can't write, and plain JSON can.
+type Collide: Marshal, http.HttpError, tells.Tells = { userId: int, user_id: int }
+fn Collide.status(self): http.Status { return .Conflict }
+fn Collide.code(self) { return "collide" }
+fn Collide.headers(self) { return [] }
+
+fn failing(which: string): Result<string, Owed | Shut | Plainly | Worded | Tricky | Collide> {
   return match which {
     "owed" => Err(Owed { retryAfter: 30, owedAmount: Decimal.parse("12.50").expect("a decimal"), lastNote: None })
     "noted" => Err(Owed { retryAfter: 5, owedAmount: Decimal.parse("1").expect("a decimal"), lastNote: Some("late") })
@@ -88,6 +94,7 @@ fn failing(which: string): Result<string, Owed | Shut | Plainly | Worded | Trick
     "plainly" => Err(Plainly { status: "mine" })
     "worded" => Err(Worded { text: "no" })
     "tricky" => Err(Tricky { title: "mine", saysThat: "a \"quoted\" },{ \\ [ thing", partsOf: [["x,y", "}"], []] })
+    "collide" => Err(Collide { userId: 1, user_id: 2 })
     _ => Ok(which)
   }
 }
@@ -100,6 +107,7 @@ fn heldAsHttp(which: string): Result<string, http.HttpError> {
     Err(p: Plainly) => Err(p)
     Err(w: Worded) => Err(w)
     Err(t: Tricky) => Err(t)
+    Err(c: Collide) => Err(c)
   }
 }
 
@@ -111,6 +119,7 @@ fn heldAsTells(which: string): Result<string, tells.Tells> {
     Err(p: Plainly) => Err(p)
     Err(w: Worded) => Err(w)
     Err(t: Tricky) => Err(t)
+    Err(c: Collide) => Err(c)
   }
 }
 
@@ -170,6 +179,9 @@ fn main() {
   print(show(app.handle(http.request("GET", "/held/slowed")))) // expect: 429 | Content-Type: application/problem+json | Retry-After: 30 | {"type":"about:blank","title":"Too Many Requests","status":429,"code":"slowed","retryAfter":30,"lines":[]}
   print(show(app.handle(http.request("GET", "/held/closed")))) // expect: 503 | Content-Type: application/problem+json | X-Open-At: 09:00 | {"type":"about:blank","title":"Service Unavailable","status":503,"code":"closed","until":"09:00"}
   print(show(app.handle(http.request("GET", "/held/fine")))) // expect: 200 | Content-Type: application/json | "fine"
+  // With no format, an error's fields are what `json.encode` writes, as two that a casing would spell the same are.
+  let plain = http.api().get<Path = Which>("/:which", req => failing(req.path.which)).app
+  print(show(plain.handle(http.request("GET", "/collide")))) // expect: 409 | Content-Type: application/problem+json | {"type":"about:blank","title":"Conflict","status":409,"code":"collide","userId":1,"user_id":2}
   // A guard's error is sent the same way.
   print(show(app.handle(http.request("GET", "/mine")))) // expect: 401 | Content-Type: application/problem+json | WWW-Authenticate: Bearer realm="shop" | {"type":"about:blank","title":"Unauthorized","status":401,"code":"unknown_caller","realm":"shop"}
   print(show(app.handle(http.request("GET", "/mine", headers: [http.Header { name: "X-Who", value: "ann" }])))) // expect: 200 | Content-Type: application/json | "ann"
@@ -204,7 +216,7 @@ fn main() {
     let copied = http.app()
       .get("/own/:which", tells.route(req => failing(req.param("which") ?? ""), format: format))
       .get("/held/:which", tells.route(req => heldAsTells(req.param("which") ?? ""), format: format))
-    for path in ["owed", "noted", "closed", "moved", "plainly", "worded", "tricky"] {
+    for path in ["owed", "noted", "closed", "moved", "plainly", "worded", "tricky", "collide"] {
       for how in ["own", "held"] {
         let fromHttp = typed.app.handle(http.request("GET", "/${how}/${path}"))
         let fromTells = copied.handle(http.request("GET", "/${how}/${path}"))
@@ -213,7 +225,7 @@ fn main() {
       }
     }
   }
-  print("compared ${compared}") // expect: compared 56
+  print("compared ${compared}") // expect: compared 64
   // What they both sent, for one of each kind of format.
   let snakeCase = json.format(casing: .SnakeCase, unionTag: "kind", decimalForm: .Number, noneForm: .LeftOut)
   let told = http.app().get("/:which", tells.route(req => heldAsTells(req.param("which") ?? ""), format: Some(snakeCase)))

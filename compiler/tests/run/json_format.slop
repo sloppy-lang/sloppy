@@ -119,6 +119,8 @@ fn main() {
   print("clash plain: ${json.encode(Clash { userId: 1, userID: 2 })}")
   print("clash written: ${catchPanic(() => github.encode(Clash { userId: 1, userID: 2 })).isErr()}")
   print("clash read: ${catchPanic(() => github.decode<Clash>("{\"user_id\":1}")).isErr()}")
+  // A format that leaves names as they're written has nothing to spell the same, so it writes them as `json.encode` does.
+  print("clash as written: ${json.format(noneForm: .LeftOut).encode(Clash { userId: 1, userID: 2 })}")
   print("no fields: ${github.encode([Kinds.Plain])}")
   print("another tag: ${kebab.encode(Kinds.Sorted { kind: "a" })}")
   match catchPanic(() => github.encode(Kinds.Sorted { kind: "a" })) {
@@ -167,6 +169,7 @@ fn main() {
 // expect: clash plain: {"userId":1,"userID":2}
 // expect: clash written: true
 // expect: clash read: true
+// expect: clash as written: {"userId":1,"userID":2}
 // expect: no fields: [{"kind":"Plain"}]
 // expect: another tag: {"type":"Sorted","kind":"a"}
 // expect: `Sorted` has a field that this format calls `kind`, which is what says which variant a union is, so one of the two needs another name

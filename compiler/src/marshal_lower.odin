@@ -667,7 +667,8 @@ writer_name :: proc() -> string {return spelled_pass ? "$writeJsonSpelled" : "$w
 reader_name :: proc() -> string {return spelled_pass ? "$readJsonSpelled" : "$readJson"}
 
 // Two fields a format would spell the same, as `userId` and `userID` are both `user_id`, would be one key twice, which can't be read back. So a type with them can't be
-// written or read in a format, and says so when that's tried, since nothing tells the compiler whether it will be.
+// written or read in a format that spells them, and says so when that's tried, since nothing tells the compiler whether it will be. One that leaves them as
+// they're written, as `json.format(noneForm: .LeftOut)`, or an error's problem with no format, writes them as `json.encode` does.
 @(private = "file")
 spelling_clash :: proc(d: ^Type_Decl) -> string {
 	clash :: proc(fields: []Field_Decl) -> string {
@@ -692,15 +693,17 @@ write_keyless :: proc(b: ^strings.Builder, d: ^Type_Decl) -> bool {
 	return true
 }
 
-// The writer and reader for a format of a type that can't have one, which say why when called.
+// The start of a format's writer for a type with fields a casing would spell the same: it says why, unless the format leaves names as they're written.
 @(private = "file")
-write_clash :: proc(b: ^strings.Builder, d: ^Type_Decl) -> bool {
-	why := spelling_clash(d)
-	if why == "" do return false
-	fmt.sbprintf(b, "fn %s.$writeJsonSpelled(self, $o: $JsonOut) {{\npanic(%s)\n}}\n", d.name, quoted(fmt.tprintf("`%s`: %s", d.name, why)))
+write_clash_guard :: proc(b: ^strings.Builder, d: ^Type_Decl, why: string) {
+	if why != "" do fmt.sbprintf(b, "if $jsonSpells($o) {{\npanic(%s)\n}}\n", quoted(fmt.tprintf("`%s`: %s", d.name, why)))
+}
+
+// A format's reader for a type that can't have one, which says why when called.
+@(private = "file")
+write_clash_reader :: proc(b: ^strings.Builder, d: ^Type_Decl, why: string) {
 	write_read_header(b, d)
 	fmt.sbprintf(b, "panic(%s)\n}}\n", quoted(fmt.tprintf("`%s`: %s", d.name, why)))
-	return true
 }
 
 // A variant's fields as a format could spell them, for checking that none is the format's tag: each field's five spellings, with a `\u{2}` between fields.
@@ -896,12 +899,17 @@ record_source :: proc(file: ^Source_File, d: ^Type_Decl) -> string {
 	for spelled in ([]bool{false, true}) {
 		spelled_pass = spelled
 		defer spelled_pass = false
-		if spelled && write_clash(&b, d) do continue
+		clash := spelled ? spelling_clash(d) : ""
 		// The plain writer is the prelude's `__writeJsonRecord`, made for each record that's written. A format's writer is still made here.
 		if spelled {
 			fmt.sbprintf(&b, "fn %s.%s(self, $o: $JsonOut) {{\n", d.name, writer_name())
+			write_clash_guard(&b, d, clash)
 			write_spelled_entries(&b, "", names[:], values[:])
 			strings.write_string(&b, "}\n")
+		}
+		if clash != "" {
+			write_clash_reader(&b, d, clash)
+			continue
 		}
 		if view {
 			write_view_reader(&b, file, d)
@@ -1023,10 +1031,13 @@ union_source :: proc(file: ^Source_File, d: ^Type_Decl) -> string {
 	for spelled in ([]bool{false, true}) {
 		spelled_pass = spelled
 		defer spelled_pass = false
-		if spelled && (only_names && write_keyless(&b, d) || write_clash(&b, d)) do continue
+		if spelled && only_names && write_keyless(&b, d) do continue
+		clash := spelled ? spelling_clash(d) : ""
 		// The plain writer is the prelude's `__writeJsonNames` or `__writeJsonUnion`, made for each union that's written. A format's writer is still made here.
 		if spelled {
-			fmt.sbprintf(&b, "fn %s.%s(self, $o: $JsonOut) {{\nmatch self {{\n", d.name, writer_name())
+			fmt.sbprintf(&b, "fn %s.%s(self, $o: $JsonOut) {{\n", d.name, writer_name())
+			write_clash_guard(&b, d, clash)
+			strings.write_string(&b, "match self {\n")
 			for v in d.variants {
 				switch {
 				case len(v.fields) > 0:
@@ -1056,6 +1067,10 @@ union_source :: proc(file: ^Source_File, d: ^Type_Decl) -> string {
 		// The plain reader is the prelude's `__readJsonNames` or `__readJsonUnion`, made for each union that's read. A format's reader is
 		// still made here.
 		if !spelled do continue
+		if clash != "" {
+			write_clash_reader(&b, d, clash)
+			continue
+		}
 
 		write_read_header(&b, d)
 		if only_names {

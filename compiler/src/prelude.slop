@@ -1881,6 +1881,7 @@ extern "sloppy.h" checked {
   fn sl_json_int(out: $JsonOut, value: int)
   fn sl_json_take(out: $JsonOut): string
   fn sl_json_spell(out: $JsonOut, casing: int, tag: string)
+  fn sl_json_spells(out: $JsonOut): bool
   fn sl_json_numbers(out: $JsonOut)
   fn sl_json_sparse(out: $JsonOut)
   fn sl_json_none(out: $JsonOut)
@@ -1945,6 +1946,7 @@ fn $jsonSpelling(casing: int, tag: string): $JsonOut {
   return out
 }
 fn $jsonTake(out: $JsonOut): string { return sl_json_take(out) }
+fn $jsonSpells(out: $JsonOut): bool { return sl_json_spells(out) } // whether names written after this are spelled in a casing, and not as they're written
 fn $jsonSparse(out: $JsonOut) { sl_json_sparse(out) } // a `None` written after this is left out of an object, as `json.format(noneForm: .LeftOut)` asks
 fn $jsonNumbers(out: $JsonOut) { sl_json_numbers(out) } // a `Decimal` written after this is a JSON number, as `json.format(decimalForm: .Number)` asks
 fn $jsonDecimal(out: $JsonOut, text: string) { sl_json_decimal(out, text) } // a `Decimal`'s text, in quotes unless `$jsonNumbers` came first
