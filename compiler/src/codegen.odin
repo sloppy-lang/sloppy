@@ -245,6 +245,8 @@ Gen :: struct {
 	written_at:  ^Pos, // what's being generated was made from this, as it has no file of its own
 	locals_declared: bool, // what a `TaskLocal` uses when there are no tasks
 	shown_declared:  bool, // what `$shownDepth` uses when there are no tasks
+	absent_declared: bool, // the tree's `Null` that stands for a field that wasn't there
+	folded:    [dynamic]^Instance, // those with `folds`, in the order they were made
 	on_cycle:  map[string]bool, // see "Cycles"
 	reachable: map[string]map[string]^Type,
 	traces:    strings.Builder, // what the cycle collector needs, written out only if something could close a cycle
@@ -3208,7 +3210,7 @@ wire_thunk :: proc(concrete, iface: ^Type, method_name: string) -> string {
 	ret_ct := ctype(canon_in(declared.ret, iface.info.params, iface.args))
 	b := strings.builder_make()
 	sbprintf(&b, "static %s %s(SlObj *self", ret_ct.name, name)
-	for p, i in declared.params do sbprintf(&b, ", %s a%d", ctype(canon_in(p.type, iface.info.params, iface.args)).name, i)
+	for p, i in declared.params do sbprintf(&b, ", %s sl_a%d", ctype(canon_in(p.type, iface.info.params, iface.args)).name, i)
 	strings.write_string(&b, ")")
 	signature := strings.clone(strings.to_string(b))
 	sbprintf(&g.protos, "%s;\n", signature)
@@ -3223,7 +3225,7 @@ wire_thunk :: proc(concrete, iface: ^Type, method_name: string) -> string {
 		self = "v"
 	}
 	sbprintf(&b, "  %s%s(%s", ret_ct.name == "void" ? "" : "return ", inst.name, self)
-	for _, i in declared.params do sbprintf(&b, ", a%d", i)
+	for _, i in declared.params do sbprintf(&b, ", sl_a%d", i)
 	strings.write_string(&b, ");\n}\n\n")
 	strings.write_string(&g.funcs, strings.to_string(b))
 	return name
@@ -10112,8 +10114,8 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 		b := strings.builder_make(context.temp_allocator)
 		sbprintf(&b, "((%s (*)(SlObj *", r)
 		for p in inst.params[1:] do sbprintf(&b, ", %s", ctype(p).name)
-		sbprintf(&b, "))a0.vt[%d])(a0.self", index)
-		for _, i in inst.params[1:] do sbprintf(&b, ", a%d", i + 1)
+		sbprintf(&b, "))sl_a0.vt[%d])(sl_a0.self", index)
+		for _, i in inst.params[1:] do sbprintf(&b, ", sl_a%d", i + 1)
 		strings.write_string(&b, ")")
 		return aprintf("  %s%s;\n", r == "void" ? "" : "return ", strings.to_string(b)), true
 	}

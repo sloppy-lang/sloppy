@@ -899,7 +899,7 @@ record_source :: proc(file: ^Source_File, d: ^Type_Decl) -> string {
 	for spelled in ([]bool{false, true}) {
 		spelled_pass = spelled
 		defer spelled_pass = false
-		if spelled && write_clash(&b, d) do continue
+		clash := spelled ? spelling_clash(d) : ""
 		// The plain writer is the prelude's `$writeJsonRecord`, made for each record that's written. A format's writer is still made here.
 		if spelled {
 			fmt.sbprintf(&b, "fn %s.%s(self, $o: $JsonOut) {{\n", d.name, writer_name())
@@ -1031,7 +1031,8 @@ union_source :: proc(file: ^Source_File, d: ^Type_Decl) -> string {
 	for spelled in ([]bool{false, true}) {
 		spelled_pass = spelled
 		defer spelled_pass = false
-		if spelled && (only_names && write_keyless(&b, d) || write_clash(&b, d)) do continue
+		if spelled && only_names && write_keyless(&b, d) do continue
+		clash := spelled ? spelling_clash(d) : ""
 		// The plain writer is the prelude's `$writeJsonNames` or `$writeJsonUnion`, made for each union that's written. A format's writer is still made here.
 		if spelled {
 			fmt.sbprintf(&b, "fn %s.%s(self, $o: $JsonOut) {{\n", d.name, writer_name())
