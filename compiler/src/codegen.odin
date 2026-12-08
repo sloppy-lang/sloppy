@@ -3333,8 +3333,8 @@ conversion :: proc(from, to: ^Type) -> string {
 }
 
 /*
-A function value where a `fn` is wanted whose C function gives something else in C: one that gives a value where one that gives nothing is, or one
-that never returns where one that gives a value is. `assignable` lets both through, and calling one as the other is a call through the wrong C
+A function value where a `fn` is wanted whose C function gives something else: one that gives a value where one that gives nothing is, or one that
+never returns where one that gives a value is. `assignable` lets both through, and calling one as the other is a call through the wrong C
 type, which UBSan reports. What's given is never let go of, and one given back through memory the caller passes, as a 24-byte `Option<Decimal>` is,
 is written over whatever the caller passed there instead. So it's a closure that holds the value, calls it as what it is, and lets go of what it
 gave, or makes it what's wanted, which for one that never returns is the zero a call that's unwinding gives. Its parameters are the same as the
