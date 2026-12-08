@@ -2380,7 +2380,7 @@ debug_cut_body :: proc(inst: ^Instance) -> string {
 	limit :: proc(i: int) -> string {
 		return tprintf("sl_a%d.tag == 0 ? sl_a%d.as.v_f_Some.sl_p0 : INT64_MAX", i, i)
 	}
-	release := release_of(ctype(inst.to[0]), "sl_a0")
+	release := param_borrowed(inst.f, 0) ? "" : release_of(ctype(inst.to[0]), "sl_a0")
 	return aprintf("  SlString *out = sl_cut_debug(%s, &sl_a0, %s, %s, %s, %s);\n%s  return out;\n", debug_writes(inst), limit(1), limit(2), limit(3), limit(4), release != "" ? tprintf("  %s\n", release) : "")
 }
 
@@ -2552,10 +2552,7 @@ emit_cut :: proc(t: ^Type, name: string) {
 			// A query's row has a name only the compiler knows, so it's its fields, as the checker shows its type.
 			row := is_query_row(t.info)
 			rest := is_c_whole(t)
-			shown := make([dynamic]Part, context.temp_allocator)
-			for f, i in t.info.fields do append(&shown, Part{tprintf("%s%s: ", i > 0 ? ", " : "", f.name), cut_call(subst(f.type, t.info.params, t.args), tprintf("a->%s", c_field(f.name)))})
-			if rest do append(&shown, Part{len(t.info.fields) > 0 ? ", .." : "..", ""})
-			if len(shown) > 0 do parts(&b, row ? "{ " : tprintf("%s {{ ", t.info.name), " }", shown[:], "  ")
+			if len(t.info.fields) > 0 || rest do cut_record(&b, t, name, row ? "{ " : tprintf("%s {{ ", t.info.name), rest)
 			else if !row do sbprintf(&b, "  sl_cut_text(b, c, \"%s\");\n", t.info.name)
 		}
 	}
@@ -2564,6 +2561,72 @@ emit_cut :: proc(t: ^Type, name: string) {
 		body = tprintf("  if (sl_b_showing(b, a)) {{\n    sl_cut_text(b, c, \"<cycle>\");\n    return;\n  }}\n  SlShowing here = {{a, b->showing}};\n  b->showing = &here;\n%s  b->showing = here.outer;\n", body)
 	}
 	sbprintf(&g.funcs, "static void %s(SlBuilder *b, SlCut *c, %s a) {{\n%s}}\n\n", name, ct.name, body)
+}
+
+// A record's fields, written by runtime/cut.c's `sl_cut_record` from a table of where each is and how it's written, so a type of error
+// a server logs is a table and a call, not a function's worth of calls. A string and an `int` are written there; anything else by a function
+// of `cut_at`'s, which the record's table points to. Its names are one string, each after the one before's NUL.
+@(private = "file")
+cut_record :: proc(b: ^strings.Builder, t: ^Type, name, open: string, rest: bool) {
+	ct := ctype(t)
+	names := strings.builder_make(context.temp_allocator)
+	fields := strings.builder_make(context.temp_allocator)
+	by := make([dynamic]string, context.temp_allocator)
+	strings.write_string(&names, open)
+	for f, i in t.info.fields {
+		sbprintf(&names, "\x00%s%s: ", i > 0 ? ", " : "", f.name)
+		ft := subst(f.type, t.info.params, t.args)
+		kind := cut_kind(ft)
+		at := 0
+		if kind == "SL_CUT_BY" {
+			at = len(by)
+			append(&by, cut_at(ft))
+		}
+		sbprintf(&fields, "{{(uint32_t)offsetof(__typeof__(*(%s)0), %s), %s, %d}}, ", ct.name, c_field(f.name), kind, at)
+	}
+	if rest {
+		sbprintf(&names, "\x00%s", len(t.info.fields) > 0 ? ", .." : "..")
+		strings.write_string(&fields, "{0, SL_CUT_REST, 0}, ")
+	}
+	sbprintf(&g.funcs, "static const SlCutField %s_fields[] = {{%s}};\n", name, strings.to_string(fields))
+	table := "NULL"
+	if len(by) > 0 {
+		table = tprintf("%s_by", name)
+		sbprintf(&g.funcs, "static void (*const %s[])(SlBuilder *, SlCut *, const void *) = {{%s}};\n", table, strings.join(by[:], ", ", context.temp_allocator))
+	}
+	count := len(t.info.fields) + (rest ? 1 : 0)
+	sbprintf(b, "  sl_cut_record(b, c, (const char *)a, %s, %s_fields, %d, %s);\n", c_string(strings.to_string(names)), name, count, table)
+}
+
+// How `sl_cut_record` writes a field of type `t`, as `cut_call` would: a string or an `int` itself, and anything else by a function.
+@(private = "file")
+cut_kind :: proc(t: ^Type) -> string {
+	t := shown_as(t, true)
+	if t.kind == .Named && t.info.kind == .Interface || show_method(t, true) != nil || hides_its_insides(t) do return "SL_CUT_BY"
+	held := canon(t)
+	if held.kind == .Variant do held = parent_of(held)
+	ct := ctype(held)
+	if held_part(held) != "" || ct.type == nil || ct.type.kind != .Prim do return "SL_CUT_BY"
+	if is_string_ct(ct) do return "SL_CUT_QUOTED"
+	if ct.name == "int64_t" && prim_shown(ct, ct.type) == "sl_b_int" do return "SL_CUT_INT"
+	return "SL_CUT_BY"
+}
+
+// A function that writes a `t` for `sl_cut_record`, given where it is, as `cut_call` does: one for each way of writing one.
+@(private = "file")
+cut_at :: proc(t: ^Type) -> string {
+	ct := ctype(t)
+	call := cut_call(t, "a")
+	key := tprintf("%s|%s", ct.name, call)
+	name, made := g.cut_shows[key]
+	if !made {
+		name = aprintf("cut_at_%d", stable_id(tprintf("cut at %s", key)))
+		g.cut_shows[strings.clone(key)] = name
+		sbprintf(&g.protos, "static void %s(SlBuilder *b, SlCut *c, const void *at);\n", name)
+		sbprintf(&g.funcs, "static void %s(SlBuilder *b, SlCut *c, const void *at) {{\n  %s a = *(%s const *)at;\n  %s\n}}\n\n", name, ct.name, ct.name, call)
+	}
+	if c.started_lets > 0 do needs(name)
+	return name
 }
 
 @(private = "file")
@@ -9643,6 +9706,8 @@ builtin_lends :: proc(f: ^Fn_Info) -> (mask: u8, leaf: bool) {
 		return 1, true
 	case ".$isAbsent": // only its address is looked at
 		return 1, true
+	case ".debug": // with limits, which runtime/cut.c is lent; without, it's the one `debug_alone` makes, and its C is as it was
+		if len(f.params) > 1 do return 1, false
 	}
 	return 0, false
 }
@@ -10073,6 +10138,8 @@ lends_in_place :: proc(v: Call, res: Res_Call, index: int) -> bool {
 @(private = "file")
 lends_param :: proc(res: Res_Call, index: int) -> bool {
 	if is_bound_call(res) do return true
+	// `debug` with no limit given is `debug_alone`'s, which isn't lent anything.
+	if is_debug(res.f) && !gives_a_limit(res.slots) do return false
 	return param_borrowed(res.f, index)
 }
 

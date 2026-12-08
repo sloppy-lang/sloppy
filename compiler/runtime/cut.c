@@ -106,6 +106,36 @@ static SL_CUT bool sl_cut_next(SlBuilder *b, SlCut *c, int64_t at, const char *b
     return !c->full;
 }
 
+/* A record's field for `sl_cut_record`: how far into the record it is, and whether it's a string, an `int`, the `..` of a C struct's rest,
+ * which is only its name, or written by the `by`th of the record's functions, given where it is. */
+enum { SL_CUT_QUOTED, SL_CUT_INT, SL_CUT_REST, SL_CUT_BY };
+typedef struct SlCutField {
+    uint32_t at;
+    uint8_t kind, by;
+} SlCutField;
+
+/* A record, as `Quiet { a: 1, b: "x" }`, from its table: `names` is what opens it, then what's before each field, each after the NUL of
+ * the one before. codegen.odin's `cut_record` makes the table, so a type costs that and a call, not a function's worth of calls. */
+static SL_CUT void sl_cut_record(SlBuilder *b, SlCut *c, const char *record, const char *names, const SlCutField *fields, int64_t n, void (*const *by)(SlBuilder *, SlCut *, const void *)) {
+    if (!sl_cut_open(b, c, names, " }")) return;
+    const char *before = names;
+    for (int64_t i = 0; i < n; i++) {
+        before += strlen(before) + 1;
+        if (!sl_cut_next(b, c, i, before)) break;
+        const void *at = record + fields[i].at;
+        switch (fields[i].kind) {
+        case SL_CUT_QUOTED: sl_cut_quoted(b, c, *(SlString *const *)at); break;
+        case SL_CUT_INT:
+            sl_b_int(b, *(const int64_t *)at);
+            sl_cut_over(b, c);
+            break;
+        case SL_CUT_BY: by[fields[i].by](b, c, at); break;
+        default: break;
+        }
+    }
+    sl_cut_close(b, c, " }");
+}
+
 /* `debug` with limits of a value that `write` writes, as codegen.odin makes one for each type. */
 static SL_CUT SlString *sl_cut_debug(void (*write)(SlBuilder *, SlCut *, const void *), const void *value, int64_t depth, int64_t items, int64_t chars, int64_t total) {
     SlBuilder b;

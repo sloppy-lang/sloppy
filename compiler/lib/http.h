@@ -218,6 +218,16 @@ void sl_http_h2_watch(int64_t stream, int64_t gone); /* the request's `gone`, a 
 void sl_http_h2_respond(int64_t stream, int64_t status, SlString *headers, SlString *body, SlString *file);
 void sl_http_h2_trail(int64_t stream, SlString *lines); /* `sl_http_stream_trail` over HTTP/2, apart so only a program that reaches it has it */
 
+/* `http`'s line on standard error for a handler's error that isn't an `HttpError`, with what `whatFailed` says of it. */
+static __attribute__((noinline, unused)) void sl_http_failed(SlString *what) {
+    static const char said[] = "a request failed, and it got a 500 because this isn't an `HttpError`: ";
+    flockfile(stderr);
+    fwrite(said, 1, sizeof said - 1, stderr);
+    fwrite(what->bytes, 1, (size_t)what->len, stderr);
+    fputc('\n', stderr);
+    funlockfile(stderr);
+}
+
 /* What standard error gets of an error, from what `debug` wrote of it and its type's or variant's name as `shape.nameOf` writes it: the text as
  * it is if it starts with that name as `debug` writes one, unqualified and without type arguments, followed by ` {`, `(` or nothing, and
  * otherwise `name: text`, as for a type with a `debug` or `toString` of its own. `http` and `grpc`'s `whatFailed` call it, once in a program

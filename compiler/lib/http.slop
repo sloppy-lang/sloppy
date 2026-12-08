@@ -1198,11 +1198,15 @@ fn errorResponse<E>(why: E, style: Style): Response {
     found: SaysWhere => problemsResponse(found.$rendered(style.pathForm, style.format?.casing ?? Casing.AsWritten, style.format?.unionTag ?? "type").problems.map(p => Placed { problem: p, place: None }))
     known: HttpError => withHeaders(errorProblem(known, style.format), known.headers())
     _ => {
-      stderr.print("a request failed, and it got a 500 because this isn't an `HttpError`: ${whatFailed(why)}")
+      sl_http_failed(whatFailed(why))
       problem(.InternalServerError, "internal", jsonText.Value.Null)
     }
   }
 }
+
+// What failed, on standard error, for a 500 for an error that isn't an `HttpError`: one C function, which a server has once however many types
+// of error it logs.
+extern "http.h" checked { fn sl_http_failed(what: string) }
 
 // An error's name in front of what `debug` wrote of it, unless that starts with the name, as a type without its own `debug` does.
 extern "http.h" checked { fn sl_http_named(name: string, text: string): string }
