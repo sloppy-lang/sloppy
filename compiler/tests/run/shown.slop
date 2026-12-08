@@ -5,6 +5,11 @@ fn Tag.toString(self): string { return "tag ${self.name}" }
 type Says: Shown = { n: int }
 fn Says.toString(self): string { return "says ${self.n}" }
 type Bare = { n: int }
+// A `toString` that needs more than `self` isn't one `"${x}"` can call, and one whose other parameters have defaults is.
+type Needs = { n: int }
+fn Needs.toString(self, base: int): string { return "needs ${base}" }
+type Radix = { n: int }
+fn Radix.toString(self, base: int = 16): string { return "radix ${base}" }
 
 fn said<T: Shown>(x: T): string { return x.toString() }
 
@@ -20,4 +25,5 @@ fn main() {
   print(held.map(h => h.toString()).join(", ")) // expect: tag a, says 2
   print("${said(Tag { name: "b" })}, ${said(3)}, ${said("text")}, ${said(1.5)}") // expect: tag b, 3, text, 1.5
   print("${told(Tag { name: "c" })}, ${told(Bare { n: 1 })}, ${told(true)}") // expect: shown tag c, not shown, shown true
+  print("${told(Needs { n: 1 })}, ${told(Radix { n: 1 })}") // expect: not shown, shown radix 16
 }
