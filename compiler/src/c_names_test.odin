@@ -83,10 +83,28 @@ struct timespec;
 int64_t uses_system(const struct timespec *at, Pair p);
 static inline enum Kind kind_of(int64_t n) { int64_t local = n; return local ? KIND_A : KIND_B; }
 __attribute__((unused)) static int attributed(void);
+extern const Pair weakly __attribute__((weak));
+static pthread_once_t once = PTHREAD_ONCE_INIT, twice;
+static int computed = COMPUTE(1);
+#ifdef SAMPLE_INTERNAL
+int hidden_inside(void);
+#ifdef NESTED
+int hidden_deeper(void);
+#endif
+#else
+int shown_instead(void);
+#endif
 `
 	got := make(map[string]bool, context.temp_allocator)
 	declared_in_c(sample, &got)
-	want := []string{"ONE", "TWO", "Pair", "KIND_A", "KIND_B", "KIND_C", "Kind", "SHADE_DARK", "SHADE_LIGHT", "Shade", "hook", "Reader", "names", "other", "uses_system", "kind_of", "attributed"}
+	want := []string{"ONE", "TWO", "Pair", "KIND_A", "KIND_B", "KIND_C", "Kind", "SHADE_DARK", "SHADE_LIGHT", "Shade", "hook", "Reader", "names", "other", "uses_system", "kind_of", "attributed", "weakly", "once", "twice", "computed", "shown_instead"}
 	for name in want do testing.expectf(t, name in got, "`%s` is declared", name)
 	testing.expectf(t, len(got) == len(want), "only those are declared, and found %v", got)
+	// As clang has them: a weak one with its attribute after its name, nothing an initializer uses, and nothing in http.h's part for http.c.
+	headers := make(map[string]bool, context.temp_allocator)
+	declared_in_c(#load("../lib/fetch.h", string), &headers)
+	declared_in_c(#load("../lib/http.h", string), &headers)
+	declared_in_c(RUNTIME_PG_H, &headers)
+	for name in ([]string{"fetch_h2_alongside", "sl_http_header_ok", "sl_pg_tokens_lock", "sl_pg_hook_once"}) do testing.expectf(t, name in headers, "`%s` is declared", name)
+	for name in ([]string{"PTHREAD_MUTEX_INITIALIZER", "PTHREAD_ONCE_INIT", "http_large_taker", "http_stopping"}) do testing.expectf(t, !(name in headers), "`%s` isn't declared where a program sees it", name)
 }

@@ -81,7 +81,10 @@ runtime_header_of :: proc(name: string) -> string {
 // What C declares at the top of `text`, added to `names`. It reads C as tokens and doesn't expand macros, which is enough for a header: a
 // name followed by `(` outside any brackets is a function or a macro called there, one followed by `;`, `=`, `,` or `[` is a variable or a
 // typedef, `(*name)` is a pointer to a function, one after `struct`, `union` or `enum` and before `{` is a tag, and in an enum's braces each
-// value is one. `#define`'s is a macro. Every `#if`'s branches are read. Keywords and names starting `__`, as `__attribute__`, aren't counted.
+// value is one. `#define`'s is a macro. Every `#if`'s branches are read but `#ifdef X_INTERNAL`'s, as http.h's, which is for its library's own
+// C, which defines `X_INTERNAL` before it includes the header; a program's never does. What's in an initializer, as `PTHREAD_ONCE_INIT` after
+// `=`, is only used there, and an `__attribute__((...))` or an `__asm__(...)` after a name is passed over to what follows it. Keywords and
+// names starting `__`, as `__attribute__`, aren't counted.
 declared_in_c :: proc(text: string, names: ^map[string]bool) {
 	is_start :: proc(ch: u8) -> bool {return ch == '_' || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')}
 	is_part :: proc(ch: u8) -> bool {return is_start(ch) || (ch >= '0' && ch <= '9')}
@@ -96,6 +99,7 @@ declared_in_c :: proc(text: string, names: ^map[string]bool) {
 	enum_next := false // and it was `enum`
 	last := u8(';') // the last thing that wasn't a space or a name
 	before := u8(';') // and the one before it
+	initializing := false // after a top-level `=`, until the `,` or `;` that ends what it gives
 	line_start := true
 	i := 0
 	for i < len(text) {
@@ -112,6 +116,31 @@ declared_in_c :: proc(text: string, names: ^map[string]bool) {
 			// A directive: only `#define NAME` declares anything. It runs to the end of the line, and past it after a `\`.
 			j := i + 1
 			for j < len(text) && (text[j] == ' ' || text[j] == '\t') do j += 1
+			// A header's part for its library's own C, which a program never sees: past it, to its `#else` or `#endif`.
+			if strings.has_prefix(text[j:], "ifdef") {
+				k := j + len("ifdef")
+				for k < len(text) && (text[k] == ' ' || text[k] == '\t') do k += 1
+				from := k
+				for k < len(text) && is_part(text[k]) do k += 1
+				if strings.has_suffix(text[from:k], "_INTERNAL") {
+					depth := 0
+					for k < len(text) {
+						eol := strings.index_byte(text[k:], '\n')
+						line := strings.trim_left(text[k:eol < 0 ? len(text) : k + eol], " \t")
+						k = eol < 0 ? len(text) : k + eol + 1
+						if !strings.has_prefix(line, "#") do continue
+						directive := strings.trim_left(line[1:], " \t")
+						if strings.has_prefix(directive, "if") do depth += 1
+						else if strings.has_prefix(directive, "endif") {
+							if depth == 0 do break
+							depth -= 1
+						} else if depth == 0 && (strings.has_prefix(directive, "else") || strings.has_prefix(directive, "elif")) do break
+					}
+					i = k
+					line_start = true
+					continue
+				}
+			}
 			if strings.has_prefix(text[j:], "define") {
 				j += len("define")
 				for j < len(text) && (text[j] == ' ' || text[j] == '\t') do j += 1
@@ -151,8 +180,35 @@ declared_in_c :: proc(text: string, names: ^map[string]bool) {
 			for i < len(text) && is_part(text[i]) do i += 1
 			word := text[from:i]
 			j := i
-			for j < len(text) && (text[j] == ' ' || text[j] == '\t' || text[j] == '\n' || text[j] == '\r') do j += 1
+			for {
+				for j < len(text) && (text[j] == ' ' || text[j] == '\t' || text[j] == '\n' || text[j] == '\r') do j += 1
+				// `name __attribute__((weak));` is `name;`.
+				said := ""
+				for each in ([]string{"__attribute__", "__asm__", "__asm"}) do if strings.has_prefix(text[j:], each) && (j + len(each) >= len(text) || !is_part(text[j + len(each)])) do said = each
+				if said == "" || word == said do break
+				j += len(said)
+				for j < len(text) && (text[j] == ' ' || text[j] == '\t') do j += 1
+				if j < len(text) && text[j] == '(' {
+					depth := 0
+					for j < len(text) {
+						if text[j] == '(' do depth += 1
+						if text[j] == ')' {
+							depth -= 1
+							if depth == 0 {
+								j += 1
+								break
+							}
+						}
+						j += 1
+					}
+				}
+			}
 			after := j < len(text) ? text[j] : 0
+			if initializing && braces == 0 {
+				tag_next = false
+				before, last = last, 'a'
+				continue
+			}
 			switch {
 			case word == "struct" || word == "union" || word == "enum":
 				tag_next, enum_next = true, word == "enum"
@@ -187,6 +243,9 @@ declared_in_c :: proc(text: string, names: ^map[string]bool) {
 			case '=':
 				// An enum's value is `NAME = 1`: what follows isn't another value until the next `,`.
 				if enum_depth >= 0 do last = '='
+				if braces == 0 && parens == 0 && enum_depth < 0 do initializing = true
+			case ',', ';':
+				if braces == 0 && parens == 0 do initializing = false
 			}
 			// `enum Kind f(void) { ... }` is a function's body.
 			if ch == '{' || ch == ';' || ch == '(' do enum_next = false
@@ -280,7 +339,9 @@ extern_c_names :: proc(ast: ^File_AST) -> []Extern_C_Name {
 
 // What the headers of the standard libraries a program imports declare, which its C includes as it does the runtime's: one of those names in
 // a block of another header is refused in every package, as the runtime's are, once every package is checked and it's known which are
-// imported. A block of the library's own header, as `extern "http.h" checked { ... }`, binds to what it declares.
+// imported. A block of the library's own header, as `extern "http.h" checked { ... }`, binds to what it declares. A file of the program's C
+// includes a library's header only where it uses something of the library's, so this refuses more than clang would see today: whether the
+// library is reached changes with any edit anywhere, and a name that built would fail when a call is added, far from the `extern`.
 refuse_library_c_names :: proc() {
 	declares := make(map[string]string, context.temp_allocator) // name: the header that has it
 	for loaded in c.libraries {
