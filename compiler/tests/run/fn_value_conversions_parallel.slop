@@ -26,7 +26,7 @@ fn main() {
     g(i)
     i
   })
-  print("${out.length} ${count.get()}") // expect: 200 100
+  print("${out.length} ${count.get()}")
   let ch: Channel<fn(int)> = Channel.bounded(4)
   scope s {
     s.spawn(() => {
@@ -37,5 +37,7 @@ fn main() {
       while let f = ch.recv() { f(1) }
     })
   }
-  print("${count.get()}") // expect: 150
+  print("${count.get()}")
 }
+// expect: 200 100
+// expect: 150
