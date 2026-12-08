@@ -3252,6 +3252,8 @@ conversion :: proc(from, to: ^Type) -> string {
 	from, to := canon(from), canon(to)
 	if from.kind == .Variant do from = parent_of(from)
 	if to.kind == .Variant do to = parent_of(to)
+	// Every function value is a `SlClosure *`, but what its C function takes and gives is its type's.
+	if from.kind == .Fn && to.kind == .Fn do return fn_adapter(from, to)
 	from_ct, to_ct := ctype(from), ctype(to)
 	if from_ct == to_ct do return ""
 
@@ -3327,6 +3329,106 @@ conversion :: proc(from, to: ^Type) -> string {
 	}
 	strings.write_string(&b, "  return r;\n}\n\n")
 	strings.write_string(&g.funcs, strings.to_string(b))
+	return name
+}
+
+/*
+A function value where a `fn` is wanted whose C function gives something else in C: one that gives a value where one that gives nothing is, or one
+that never returns where one that gives a value is. `assignable` lets both through, and calling one as the other is a call through the wrong C
+type, which UBSan reports. What's given is never let go of, and one given back through memory the caller passes, as a 24-byte `Option<Decimal>` is,
+is written over whatever the caller passed there instead. So it's a closure that holds the value, calls it as what it is, and lets go of what it
+gave, or makes it what's wanted, which for one that never returns is the zero a call that's unwinding gives. Its parameters are the same as the
+value's, as `assignable` asks, and a function by name that's given defaults or whose result is converted is a closure the checker wrote already
+(`wrap_named_fn`). Where the two are called the same way, as a variant's union is the variant in memory, it's "". One of each for each pair of C
+signatures, so its names come from those.
+*/
+@(private = "file")
+fn_adapter :: proc(from, to: ^Type) -> string {
+	from_ret, to_ret := ctype(from.ret), ctype(to.ret)
+	same := from_ret.name == to_ret.name && len(from.params) == len(to.params)
+	for p, i in from.params {
+		if !same do break
+		same = ctype(p).name == ctype(to.params[i]).name
+	}
+	if same do return ""
+	if len(from.params) != len(to.params) {
+		gen_error(aprintf("the code generator can't call a `%s` as a `%s`", type_name(from), type_name(to)))
+		return ""
+	}
+	key_b := strings.builder_make(context.temp_allocator)
+	sbprintf(&key_b, "adapt %s(", type_key(from.ret))
+	for p, i in from.params do sbprintf(&key_b, i > 0 ? ",%s" : "%s", type_key(p))
+	sbprintf(&key_b, ") to %s", type_key(to.ret))
+	key := strings.to_string(key_b)
+	if name, ok := g.convs[key]; ok {
+		if c.started_lets > 0 do needs(name)
+		return name
+	}
+	id := stable_id(key)
+	name := aprintf("conv_%d", id)
+	g.convs[strings.clone(key)] = name
+	if c.started_lets > 0 do needs(name)
+	saved_node := enter_node(name)
+	defer g.node = saved_node
+
+	// What it holds: the value, whose reference it takes.
+	from_ct := ctype(from)
+	env := aprintf("Env_%d", id)
+	sbprintf(&g.types, "typedef struct {{\n  SlClosure c;\n  %s sl_c0;\n}} %s;\n", from_ct.name, env)
+	if debug_lines do sbprintf(&g.debug_types, "'%s':('env','',['adapted',]),\n", env)
+	trace := ""
+	if v := visit_of(from_ct, from, "x->sl_c0", c_string(" wraps")); v != "" do trace = tprintf("  %s\n", v)
+	shared := make([]Share_Field, 1, context.temp_allocator)
+	shared[0] = Share_Field{from_ct, "x->sl_c0", ""}
+	env_drop := define_drop({
+		own = tprintf("env_%d", id),
+		struct_name = env,
+		body = tprintf("\n  %s *x = (%s *)o;\n  %s\n", env, env, release_of(from_ct, "x->sl_c0")),
+		share = {struct_name = env, fields = shared},
+		trace = trace,
+		label = c_string("adapted function value"),
+		layout = tprintf("closure, %s", place_of(from_ct)),
+	})
+
+	// The closure's C function: the call as the value's own, with what it's given passed on as it came, since the parameters are the same.
+	by_pointer := closure_takes_pointer(from.params)
+	takes := strings.builder_make(context.temp_allocator)
+	called_as := strings.builder_make(context.temp_allocator)
+	passed := strings.builder_make(context.temp_allocator)
+	strings.write_string(&takes, "(SlClosure *self")
+	sbprintf(&called_as, "%s (*)(SlClosure *", from_ret.name)
+	strings.write_string(&passed, "f")
+	for p, i in from.params {
+		ct := ctype(p)
+		if by_pointer[i] {
+			sbprintf(&takes, ", const %s *sl_p%d", ct.name, i)
+			sbprintf(&called_as, ", const %s *", ct.name)
+			sbprintf(&passed, ", sl_p%d", i)
+		} else {
+			sbprintf(&takes, ", %s sl_a%d", ct.name, i)
+			sbprintf(&called_as, ", %s", ct.name)
+			sbprintf(&passed, ", sl_a%d", i)
+		}
+	}
+	strings.write_string(&takes, ")")
+	strings.write_string(&called_as, ")")
+	fn_name := aprintf("closure_%d", id)
+	signature := tprintf("static %s %s%s", to_ret.name, fn_name, strings.to_string(takes))
+	sbprintf(&g.protos, "%s;\n", signature)
+	body := strings.builder_make(context.temp_allocator)
+	sbprintf(&body, "%s {{\n  SlClosure *f = ((%s *)self)->sl_c0;\n", signature, env)
+	sbprintf(&body, "  %s r = ((%s)f->fn)(%s);\n", from_ret.name, strings.to_string(called_as), strings.to_string(passed))
+	if canon(to.ret).kind == .Void {
+		if rel := release_of(from_ret, "r"); rel != "" do sbprintf(&body, "  %s\n", rel)
+		strings.write_string(&body, "  return 0;\n}\n\n")
+	} else {
+		sbprintf(&body, "  return %s(r);\n}\n\n", conversion(from.ret, to.ret))
+	}
+	strings.write_string(&g.funcs, strings.to_string(body))
+
+	// Making one takes the value's reference.
+	sbprintf(&g.protos, "static SlClosure * %s(SlClosure * x);\n", name)
+	sbprintf(&g.funcs, "static SlClosure * %s(SlClosure * x) {{\n  SlClosure * r = sl_alloc(sizeof(%s), %s);\n  r->fn = (void *)%s;\n  ((%s *)r)->sl_c0 = x;\n  return r;\n}}\n\n", name, env, env_drop, fn_name, env)
 	return name
 }
 

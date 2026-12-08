@@ -3011,6 +3011,8 @@ assignable :: proc(got, want: ^Type) -> bool {
 
 	if want.kind == .Named && want.info.kind == .Interface do return implements(got, want) == ""
 
+	// What gives a value where nothing is wanted, or never returns where a value is, is called through a closure that calls it as what it is
+	// (`fn_adapter` in codegen.odin), as its C function gives something else.
 	if got.kind == .Fn && want.kind == .Fn {
 		if len(got.params) != len(want.params) do return false
 		for p, i in got.params {
