@@ -40,9 +40,9 @@ fn Http2.serveBound(self, server: Server) {
 }
 
 // The first write is what starts the response. Until then it could still be answered with another status, and the span uses whichever is sent.
-fn sl_http_stream_write(stream: int, text: string) {
+fn sl_http_stream_write(stream: int, data: Bytes) {
   if sl_http_stream_unsent(stream) { otel.$streamOpened(200) }
-  previous(stream, text)
+  previous(stream, data)
 }
 
 // A WebSocket gets one chance at this. If the client has gone by then, there's no answer, and the route's result says so.

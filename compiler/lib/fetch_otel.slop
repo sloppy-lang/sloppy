@@ -41,7 +41,7 @@ fn carrying(call: FetchCall, traceparent: string) {
   if !traceparent.isEmpty() { sl_fetch_add_header(call, "traceparent", traceparent, ifAbsent: true) }
 }
 
-fn sl_fetch_run(call: FetchCall, tls: int, body: string, connectMs: int, totalMs: int, maxHead: int, maxBody: int, maxIdle: int, idleMs: int) {
+fn sl_fetch_run(call: FetchCall, tls: int, body: Bytes, connectMs: int, totalMs: int, maxHead: int, maxBody: int, maxIdle: int, idleMs: int) {
   let around = $AROUND.get() else { return previous(call, tls, body, connectMs, totalMs, maxHead, maxBody, maxIdle, idleMs) }
   around(sl_fetch_method(call), sl_fetch_shown_url(call), sl_fetch_host(call), sl_fetch_port(call), traceparent => {
     carrying(call, traceparent)

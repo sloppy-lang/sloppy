@@ -67,8 +67,8 @@ extern "http.h" checked {
   fn sl_http_head(conn: HttpConn): string
   fn sl_http_body(conn: HttpConn): string
   fn sl_http_serial(conn: HttpConn): int
-  fn sl_http_respond(conn: HttpConn, status: int, headers: string, body: string): bool
-  fn sl_http_respond_file(conn: HttpConn, status: int, headers: string, body: string, file: string): bool
+  fn sl_http_respond(conn: HttpConn, status: int, headers: string, body: Bytes): bool
+  fn sl_http_respond_file(conn: HttpConn, status: int, headers: string, body: Bytes, file: string): bool
   fn sl_http_sends_files()
   fn sl_http_static_tag(dir: string, name: string): string?
   fn sl_http_static_tags(dir: string, name: string): string?
@@ -677,7 +677,7 @@ fn serveConnection(app: App, id: int, fd: int) {
 
 // Sends a response with that status, and says whether the connection carries on.
 fn respond(conn: HttpConn, status: int, response: Response): bool {
-  let body = $unchecked(response.bytes ?? Bytes(response.body))
+  let body = response.bytes ?? Bytes(response.body)
   if let file = response.file { return sl_http_respond_file(conn, status, response.headers.value, body, file.value) }
   return sl_http_respond(conn, status, response.headers.value, body)
 }
@@ -699,7 +699,7 @@ extern "http.h" checked {
   fn sl_http_h2_bytes(stream: int): string
   fn sl_http_h2_serial(stream: int): int
   fn sl_http_h2_watch(stream: int, gone: int)
-  fn sl_http_h2_respond(stream: int, status: int, headers: string, body: string, file: string)
+  fn sl_http_h2_respond(stream: int, status: int, headers: string, body: Bytes, file: string)
 }
 
 // An app that speaks HTTP/2 beside HTTP/1.1, on the same port and routes: `http.app().get("/", _ => "hi").http2().listen("0.0.0.0", 8443, tls: files)`. Over TLS each
@@ -883,7 +883,7 @@ fn serveStream(app: App, stream: int) {
 }
 
 fn respondH2(stream: int, status: int, response: Response) {
-  sl_http_h2_respond(stream, status, response.headers.value, $unchecked(response.bytes ?? Bytes(response.body)), response.file?.value ?? "")
+  sl_http_h2_respond(stream, status, response.headers.value, response.bytes ?? Bytes(response.body), response.file?.value ?? "")
 }
 
 // What `sl_http_next` refuses with, by its number. Not `Status.fromCode`, which every server would then carry for this.
@@ -2159,7 +2159,7 @@ fn App.crossSite(self, found: int): Response {
 
 extern "http.h" checked {
   fn sl_http_stream_open(headers: string, serial: int): int
-  fn sl_http_stream_write(stream: int, text: string)
+  fn sl_http_stream_write(stream: int, data: Bytes)
   fn sl_http_stream_wait(stream: int)
   fn sl_http_stream_hang_up(stream: int)
   fn sl_http_stream_end(stream: int)
@@ -2188,7 +2188,7 @@ pub fn Stream.comment(self, text: string) { self.write("${eventLines("", text)}\
 
 fn Stream.write(self, text: string) {
   if !self.open.get() { panic("this stream's handler has finished, so its client has gone") }
-  sl_http_stream_write(self.conn, text)
+  sl_http_stream_write(self.conn, Bytes(text))
 }
 
 fn eventLines(name: string, text: string): string { return text.replace("\r\n", "\n").replace("\r", "\n").split("\n").map(line => "${name}: ${line}\n").join("") }
@@ -2364,11 +2364,12 @@ let JSON_ARRAY = Framing { type: "application/json", open: "[", between: ",", cl
 // Where a `.jsonArray` or a `.csv` route's handler sends its items, one at a time: they go out as one JSON array, or as the lines of a CSV file. They're held until
 // there's enough to be worth sending, or they've waited a second.
 pub mutable opaque type Rows<Item> = {
-  stream: Stream<Item>,
+  stream: Stream<string>,
+  encode: fn(Item): Bytes,
   framing: Framing,
   encoding: string?, // the encoding the head names, if any
   encoder: Encoder?,
-  pending: MutList<string>,
+  pending: MutList<Bytes>,
   var held: int,
   var any: bool,
   var sentAt: int,
@@ -2377,20 +2378,20 @@ pub mutable opaque type Rows<Item> = {
 // Sends the next item, as JSON or a line of CSV. If the client has gone, or hasn't read anything for `readTimeout`, this ends the handler, as anywhere else it would wait.
 pub fn Rows.send(self, item: Item) {
   if !self.stream.open.get() { panic("this array's handler has finished, so its client has gone") }
-  let text = self.stream.encode(item)
-  self.pending.push(if self.any { self.framing.between } else { self.framing.open })
-  self.pending.push(text)
+  let piece = self.encode(item)
+  self.pending.push(Bytes(if self.any { self.framing.between } else { self.framing.open }))
+  self.pending.push(piece)
   self.any = true
-  self.held += text.length + 1
+  self.held += piece.length + 1
   if self.held >= 65536 || sl_http_now_ms() - self.sentAt >= 1000 { self.flush() }
 }
 
 fn Rows.take(self, ending: string): Bytes {
-  self.pending.push(ending)
-  let text = self.pending.freeze().join("")
+  self.pending.push(Bytes(ending))
+  let whole = Bytes.join(self.pending.freeze())
   self.pending.clear()
   self.held = 0
-  return Bytes(text)
+  return whole
 }
 
 fn Rows.flush(self) {
@@ -2400,7 +2401,7 @@ fn Rows.flush(self) {
 }
 
 fn Rows.write(self, data: Bytes) {
-  if data.length > 0 { sl_http_stream_write(self.stream.conn, $unchecked(data)) }
+  if data.length > 0 { sl_http_stream_write(self.stream.conn, data) }
 }
 
 // Ends the array after everything worked. If all of it is still held, it's one ordinary response, compressed only if that's worth a header.
@@ -2432,14 +2433,14 @@ fn wholeArray(framing: Framing, lines: string, body: Bytes): Response {
 // one. Each route must opt in to compression, since a response holding both a secret and attacker-chosen text can leak the secret through its size.
 pub fn Api.jsonArray<Item: Marshal, Path: Marshal = void, Query: Marshal = void, E>(self, pattern: string, handler: fn(Req<Ctx, void, Path, Query>, Rows<Item>): Result<void, E>, encodings: List<Encoding> = []): Api<Ctx> {
   let format = self.format
-  let encode: fn(Item): string = value => if let f = format { f.encode(value) } else { jsonText.encode(value) }
+  let encode: fn(Item): Bytes = value => Bytes(if let f = format { f.encode(value) } else { jsonText.encode(value) })
   let c = self.collector else { return self.framed<Item, Path, Query, E>(pattern, handler, encodings, JSON_ARRAY, encode) }
   let told = c.route<void, Path, Query, List<Item>, E>(self.placing("GET", pattern), .JsonArray)
   return self.framed<Item, Path, Query, E>(pattern, handler, encodings, JSON_ARRAY, encode).collectingRoute(told, self.placing("GET", pattern))
 }
 
 // `.jsonArray`, for anything that's items one after another with something around them.
-fn Api.framed<Item, Path: Marshal, Query: Marshal, E>(self, pattern: string, handler: fn(Req<Ctx, void, Path, Query>, Rows<Item>): Result<void, E>, encodings: List<Encoding>, framing: Framing, encode: fn(Item): string): Api<Ctx> {
+fn Api.framed<Item, Path: Marshal, Query: Marshal, E>(self, pattern: string, handler: fn(Req<Ctx, void, Path, Query>, Rows<Item>): Result<void, E>, encodings: List<Encoding>, framing: Framing, encode: fn(Item): Bytes): Api<Ctx> {
   let params = checkPath<Path>(pattern)
   checkQuery<Query>(pattern)
   let enter = self.enter
@@ -2452,9 +2453,9 @@ fn Api.framed<Item, Path: Marshal, Query: Marshal, E>(self, pattern: string, han
     let coded = if let e = chosen { "Content-Encoding: ${e.name}\r\n" } else { "" }
     let head = "Content-Type: ${framing.type}\r\n${framing.lines}X-Accel-Buffering: no\r\n${vary}${coded}${corsLines(cors, request)}"
     let answer: fn(Req<Ctx, void, Path, Query>): Result<void, E> = req => {
-      let refused = runStream<Item, E>(req.request, head, encode, stream => {
+      let refused = runStream<string, E>(req.request, head, text => text, stream => {
         sl_http_stream_chunked(stream.conn)
-        let out = Rows { stream, framing, encoding: chosen?.name, encoder: if let e = chosen { Some(e.start()) } else { None }, pending: MutList.empty(), held: 0, any: false, sentAt: sl_http_now_ms() }
+        let out = Rows { stream, encode, framing, encoding: chosen?.name, encoder: if let e = chosen { Some(e.start()) } else { None }, pending: MutList.empty(), held: 0, any: false, sentAt: sl_http_now_ms() }
         return match handler(req, out) {
           Ok(_) => {
             whole.set(out.finish(vary))
@@ -2489,9 +2490,9 @@ pub fn Group.jsonArray<Item: Marshal, Path: Marshal = void, Query: Marshal = voi
 pub fn Api.download<Path: Marshal = void, Query: Marshal = void, E>(self, pattern: string, handler: fn(Req<Ctx, void, Path, Query>, Rows<Bytes>): Result<void, E>, contentType: string = "application/octet-stream", filename: string? = None, encodings: List<Encoding> = []): Api<Ctx> {
   if contentType.contains("\r") || contentType.contains("\n") { panic("a content type can't have line breaks in it") }
   let framing = Framing { type: contentType, open: "", between: "", close: "", what: "a download", lines: if let name = filename { "Content-Disposition: ${attachment(name)}\r\n" } else { "" } }
-  let c = self.collector else { return self.framed<Bytes, Path, Query, E>(pattern, handler, encodings, framing, piece => $unchecked(piece)) }
+  let c = self.collector else { return self.framed<Bytes, Path, Query, E>(pattern, handler, encodings, framing, piece => piece) }
   let told = c.route<void, Path, Query, Bytes, E>(self.placing("GET", pattern), .Download { contentType })
-  return self.framed<Bytes, Path, Query, E>(pattern, handler, encodings, framing, piece => $unchecked(piece)).collectingRoute(told, self.placing("GET", pattern))
+  return self.framed<Bytes, Path, Query, E>(pattern, handler, encodings, framing, piece => piece).collectingRoute(told, self.placing("GET", pattern))
 }
 
 pub fn Group.download<Path: Marshal = void, Query: Marshal = void, E>(self, pattern: string, handler: fn(Req<Ctx, void, Path, Query>, Rows<Bytes>): Result<void, E>, contentType: string = "application/octet-stream", filename: string? = None, encodings: List<Encoding> = []): Group<Ctx> { // `Api.download`
@@ -2773,7 +2774,7 @@ extern "http.h" checked {
   fn sl_ws_unsent(socket: int): bool
   fn sl_ws_stopping(socket: int): bool
   fn sl_ws_start(socket: int): bool
-  fn sl_ws_send(socket: int, opcode: int, payload: string): bool
+  fn sl_ws_send(socket: int, opcode: int, payload: Bytes): bool
   fn sl_ws_close(socket: int, code: int, reason: string)
   fn sl_ws_read(socket: int): int
   fn sl_ws_message(socket: int): string
@@ -2822,11 +2823,11 @@ pub fn WebSocket.recvWithin(self, limit: Duration): Recv<In> {
 // Sends one message. If the socket has closed, or the client stops reading for `readTimeout`, this ends the handler, as anywhere else it would wait, since nothing more
 // would be read.
 pub fn WebSocket.send(self, value: Out) {
-  if $isType<Out, Bytes>() { self.frame(2, $unchecked($asSame<Out, Bytes>(value))) } else { self.frame(1, self.encode(value)) } // a binary message for `Bytes`
+  if $isType<Out, Bytes>() { self.frame(2, $asSame<Out, Bytes>(value)) } else { self.frame(1, Bytes(self.encode(value))) } // a binary message for `Bytes`
 }
 
 // Sends a ping, which the other side answers by itself, and which stops a proxy deciding a quiet connection is dead. A browser page never sees it.
-pub fn WebSocket.ping(self) { self.frame(9, "") }
+pub fn WebSocket.ping(self) { self.frame(9, Bytes("")) }
 
 // Starts closing from this side, with a code and reason. Nothing more can be sent, and `recv` returns `None` once the other side closes too, or after a second if it
 // doesn't. A handler that returns closes with 1000, or 1011 if it fails, so this is for sending something else. Panics on a code that can't be sent: anything but
@@ -2860,7 +2861,7 @@ fn WebSocket.start(self) {
   }
 }
 
-fn WebSocket.frame(self, opcode: int, payload: string) {
+fn WebSocket.frame(self, opcode: int, payload: Bytes) {
   self.check()
   self.start()
   if !sl_ws_send(self.conn, opcode, payload) { self.gone() }
@@ -3101,7 +3102,7 @@ pub fn Group.webSocket<In: Marshal = string, Out: Marshal = string, Path: Marsha
 // unless it's been moved. A program that's killed leaves what it had saved. Text is read as UTF-8, with U+FFFD for what isn't, so a `_charset_` field is passed over.
 extern "http.h" checked {
   type HttpMultipart drops sl_http_mp_free
-  fn sl_http_mp_open(serial: int, requestHead: string, body: string, maxTotal: int, maxParts: int, maxPartHead: int, timeoutMs: int, dir: string): HttpMultipart
+  fn sl_http_mp_open(serial: int, requestHead: string, body: Bytes, maxTotal: int, maxParts: int, maxPartHead: int, timeoutMs: int, dir: string): HttpMultipart
   fn sl_http_mp_free(reader: HttpMultipart)
   fn sl_http_mp_next(reader: HttpMultipart): int
   fn sl_http_mp_name(reader: HttpMultipart): string
@@ -3192,7 +3193,7 @@ pub type Upload: Marshal = { filename: string, contentType: string, path: string
 pub fn Upload.moveTo(self, to: string, replace: bool = false): Result<void, Error> { return fs.move(self.path, to, replace: replace) }
 
 fn multipartOf(request: Request, limits: UploadLimits): Result<Multipart, UploadError> {
-  let reader = sl_http_mp_open(request.connection, request.headerBlock, $unchecked(request.bytes), limits.maxTotal, limits.maxParts, limits.maxPartHead, limits.timeout.$millisUp(), limits.dir ?? "")
+  let reader = sl_http_mp_open(request.connection, request.headerBlock, request.bytes, limits.maxTotal, limits.maxParts, limits.maxPartHead, limits.timeout.$millisUp(), limits.dir ?? "")
   let form = Multipart { reader, limits, at: 0 }
   if let why = form.failure() { return Err(why) }
   return Ok(form)
@@ -3351,7 +3352,7 @@ fn App.takingLarge(self, method: string, pattern: string): App {
 // window is given back as the handler takes what's arrived, not as it arrives, so a handler that reads slowly holds its client back, by 256 KiB at most. A body
 // that isn't read to its end is the last on its HTTP/1.1 connection, and over HTTP/2 its stream is reset once the response has gone.
 extern "http.h" checked {
-  fn sl_http_in_open(stream: int, serial: int, body: string, maxTotal: int, waitMs: int): HttpMultipart
+  fn sl_http_in_open(stream: int, serial: int, body: Bytes, maxTotal: int, waitMs: int): HttpMultipart
   fn sl_http_in_read(reader: HttpMultipart, most: int): string
   fn sl_http_in_end(reader: HttpMultipart)
   fn sl_http_answering_h2(serial: int): bool
@@ -3401,7 +3402,7 @@ pub mutable opaque type Incoming = { reader: HttpMultipart }
 
 fn incomingOf(stream: int, request: Request, limits: ReceiveLimits): Incoming {
   let wait = if let w = limits.wait { if w.$millisUp() < 1 { 1 } else { w.$millisUp() } } else { 0 }
-  return Incoming { reader: sl_http_in_open(stream, request.connection, $unchecked(request.bytes), limits.maxTotal, wait) }
+  return Incoming { reader: sl_http_in_open(stream, request.connection, request.bytes, limits.maxTotal, wait) }
 }
 
 fn Incoming.failure(self): ReceiveError? {

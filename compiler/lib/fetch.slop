@@ -40,13 +40,13 @@ extern "fetch.h" checked {
   fn sl_fetch_unanswered(call: FetchCall): bool
   fn sl_fetch_answer(call: FetchCall)
   fn sl_fetch_wants(sending: int): bool
-  fn sl_fetch_push(sending: int, piece: string)
+  fn sl_fetch_push(sending: int, piece: Bytes)
   fn sl_fetch_fail(sending: int, why: string)
   fn sl_fetch_panicked(sending: int, why: string)
   fn sl_fetch_end(sending: int)
   fn sl_fetch_time_left_ms(sending: int): int
   fn sl_fetch_out_of_time(sending: int)
-  fn sl_fetch_run(call: FetchCall, tls: int, body: string, connectMs: int, totalMs: int, maxHead: int, maxBody: int, maxIdle: int, idleMs: int)
+  fn sl_fetch_run(call: FetchCall, tls: int, body: Bytes, connectMs: int, totalMs: int, maxHead: int, maxBody: int, maxIdle: int, idleMs: int)
   fn sl_fetch_kind(call: FetchCall): int
   fn sl_fetch_why(call: FetchCall): string
   fn sl_fetch_host(call: FetchCall): string
@@ -309,8 +309,8 @@ pub mutable opaque type Pieces = { call: int, stop: Cancel }
 // without waiting for the rest, this ends the function it's called from, as anywhere else it would wait.
 pub fn Pieces.send(self, piece: string | Bytes) {
   let bytes = match piece {
-    text: string => text
-    raw: Bytes => $as<Bytes, string>(raw)
+    text: string => Bytes(text)
+    raw: Bytes => raw
   }
   sl_fetch_push(self.call, bytes)
   if !sl_fetch_wants(self.call) {
@@ -482,7 +482,7 @@ fn Client.prepared(self, method: string, url: string, headers: Headers, contentT
 
 fn Client.run(self, call: FetchCall, method: string, body: Bytes, headers: Headers): Result<FetchCall, Failure> {
   let tls = if let trust = self.tls { trust.config() } else { 0 }
-  sl_fetch_run(call, tls, $as<Bytes, string>(body), self.connectTimeout.$millisUp(), self.timeout.$millisUp(), self.maxHead, self.maxBody, self.maxIdlePerHost, self.idleTimeout.$millisUp())
+  sl_fetch_run(call, tls, body, self.connectTimeout.$millisUp(), self.timeout.$millisUp(), self.maxHead, self.maxBody, self.maxIdlePerHost, self.idleTimeout.$millisUp())
   return self.ran(call, method, headers)
 }
 
@@ -1039,7 +1039,7 @@ extern "fetch.h" checked {
   fn sl_fetch_ws_open(call: FetchCall, tls: int, protocols: string, connectMs: int, totalMs: int, maxHead: int, maxMessage: int)
   fn sl_fetch_ws_take(call: FetchCall): int
   fn sl_fetch_ws_protocol(socket: int): string
-  fn sl_fetch_ws_send(socket: int, opcode: int, payload: string): bool
+  fn sl_fetch_ws_send(socket: int, opcode: int, payload: Bytes): bool
   fn sl_fetch_ws_close(socket: int, code: int, reason: string)
   fn sl_fetch_ws_read(socket: int): int
   fn sl_fetch_ws_message(socket: int): string
@@ -1080,11 +1080,11 @@ pub fn WebSocket.recvWithin(self, limit: Duration): Recv<In> { return self.inbox
 
 // Sends one message. If the socket has closed, this ends the block and `webSocket` returns a `Closed`, since nothing more can be received.
 pub fn WebSocket.send(self, value: Out) {
-  if $isType<Out, Bytes>() { self.frame(2, $unchecked($asSame<Out, Bytes>(value))) } else { self.frame(1, self.encode(value)) } // a binary message for `Bytes`
+  if $isType<Out, Bytes>() { self.frame(2, $asSame<Out, Bytes>(value)) } else { self.frame(1, Bytes(self.encode(value))) } // a binary message for `Bytes`
 }
 
 // Sends a ping, which the server replies to by itself, and which stops a proxy deciding a quiet connection is dead.
-pub fn WebSocket.ping(self) { self.frame(9, "") }
+pub fn WebSocket.ping(self) { self.frame(9, Bytes("")) }
 
 // Starts closing from this end, with a code and reason other than the 1000 sent when the block ends. `recv` returns `None` once the server closes too, or after a second
 // if it doesn't. Panics on a code that can't be sent: anything but 1000 to 1003, 1007 to 1014, and 3000 to 4999.
@@ -1103,7 +1103,7 @@ fn WebSocket.check(self) {
   if !self.live.get() { panic("this socket's block has finished, so it's closed") }
 }
 
-fn WebSocket.frame(self, opcode: int, payload: string) {
+fn WebSocket.frame(self, opcode: int, payload: Bytes) {
   self.check()
   if !sl_fetch_ws_send(self.conn, opcode, payload) {
     self.stopUse.cancel()
