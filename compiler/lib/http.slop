@@ -2386,6 +2386,7 @@ pub fn Rows.send(self, item: Item) {
   if self.held >= 65536 || sl_http_now_ms() - self.sentAt >= 1000 { self.flush() }
 }
 
+// What's held, with `ending` after it, as one piece, and nothing held after.
 fn Rows.take(self, ending: string): Bytes {
   self.pending.push(Bytes(ending))
   let whole = Bytes.join(self.pending.freeze())
@@ -2400,9 +2401,7 @@ fn Rows.flush(self) {
   self.write(if let e = self.encoder { e.add(raw) } else { raw })
 }
 
-fn Rows.write(self, data: Bytes) {
-  if data.length > 0 { sl_http_stream_write(self.stream.conn, data) }
-}
+fn Rows.write(self, data: Bytes) { if data.length > 0 { sl_http_stream_write(self.stream.conn, data) } }
 
 // Ends the array after everything worked. If all of it is still held, it's one ordinary response, compressed only if that's worth a header.
 fn Rows.finish(self, lines: string): Response? {
