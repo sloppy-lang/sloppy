@@ -1,0 +1,181 @@
+// `Bytes` with NUL bytes and bytes that aren't UTF-8 in them, handed to each library's C as `Bytes`, arrive whole: each check is against what Python's zlib,
+// hashlib and hmac give for the same nine bytes, or a round trip. bytes_over_http.slop does the same for what goes over HTTP.
+import std/archive
+import std/binary
+import std/brotli
+import std/crypto
+import std/fs
+import std/gzip
+import std/mail
+import std/net
+import std/process
+import std/xml
+import std/zstd
+
+// A NUL first, in the middle and near the end, 0xFF, an 0xC3 that 0x28 doesn't continue, a lone 0x80 and 0xFE: none of it is text.
+let ODD = Bytes.new([0, 255, 0xC3, 0x28, 0, 0x80, 97, 0, 0xFE])
+
+fn same(what: string, got: Bytes) { print("${what}: ${if got == ODD { "intact" } else { "changed to ${got.toHex()}" }}") }
+
+fn binaries() {
+  let w = binary.writer()
+  w.bytes(ODD)
+  w.text("é\0")
+  let written = w.finish()
+  same("binary writer", written.slice(0, to: ODD.length))
+  print("binary text: ${written.slice(ODD.length).toHex()}")
+  let r = binary.reader(ODD)
+  print("binary u16be ${r.u16be().ok() ?? -1}, u32le ${r.u32le().ok() ?? -1}, uvarint ${r.uvarint().ok() ?? -1}")
+  print("crc32 ${binary.crc32(ODD)}, crc32c ${binary.crc32c(ODD)}, adler32 ${binary.adler32(ODD)}")
+}
+
+fn hashes() {
+  print("sha256 ${crypto.sha256(ODD).toHex()}")
+  print("sha1 ${crypto.sha1(ODD).toHex()}")
+  print("sha3-256 ${crypto.sha3_256(ODD).toHex()}")
+  let tag = crypto.hmacSha256(ODD, ODD)
+  print("hmac ${tag.toHex()}, checks ${crypto.verifyHmacSha256(ODD, ODD, tag)}, with one byte less ${crypto.verifyHmacSha256(ODD, ODD.slice(1), tag)}")
+  print("hkdf ${crypto.hkdfSha256(ODD, 16, salt: ODD, info: ODD).toHex()}")
+  print("pbkdf2 ${crypto.pbkdf2(.Sha256, ODD, ODD, 2, 16).toHex()}")
+  print("equal ${crypto.equal(ODD, ODD)}, to its first eight ${crypto.equal(ODD, ODD.slice(0, to: 8))}")
+  let h = crypto.hasher(.Sha256)
+  h.add(ODD.slice(0, to: 5))
+  h.add(ODD.slice(5))
+  print("hasher verifies ${h.verify(crypto.sha256(ODD))}")
+  let key = crypto.generateAesKey()
+  let sealed = key.seal(ODD, associated: ODD)
+  same("aes open", key.open(sealed, associated: ODD).ok() ?? Bytes(""))
+  print("aes open with other associated bytes: ${key.open(sealed, associated: ODD.slice(1)).isErr()}")
+}
+
+fn piece<E>(next: Result<Bytes?, E>): Bytes {
+  return match next {
+    Ok(Some(bytes)) => bytes
+    _ => Bytes("")
+  }
+}
+
+fn compressed() {
+  same("gzip", gzip.decompress(gzip.compress(ODD), 100).ok() ?? Bytes(""))
+  same("deflate", gzip.inflate(gzip.deflate(ODD), 100).ok() ?? Bytes(""))
+  let z = gzip.deflater(zlib: true)
+  same("zlib", gzip.inflate(Bytes.join([z.add(ODD), z.finish()]), 100, zlib: true).ok() ?? Bytes(""))
+  let c = gzip.compressor()
+  let file = Bytes.join([c.add(ODD), c.finish()])
+  let d = gzip.decompressor()
+  d.add(file)
+  d.end()
+  same("gzip in pieces", piece(d.next()))
+  same("zstd", zstd.decompress(zstd.compress(ODD), 100).ok() ?? Bytes(""))
+  let zc = zstd.compressor(window: 1 << 20)
+  let frame = Bytes.join([zc.add(ODD), zc.finish()])
+  let zd = zstd.decompressor()
+  zd.add(frame)
+  zd.end()
+  same("zstd in pieces", piece(zd.next()))
+  let squeezed = Bytes.new([15, 4, 128, 0, 255, 195, 40, 0, 128, 97, 0, 254, 3]) // `brotli -c` of the same nine bytes
+  same("brotli", brotli.decompress(squeezed, 100).ok() ?? Bytes(""))
+  let bd = brotli.decompressor()
+  bd.add(squeezed)
+  bd.end()
+  same("brotli in pieces", piece(bd.next()))
+}
+
+fn attached(): Result<void> {
+  let message = mail.Message { from: mail.Address("a@example.com"), to: [mail.Address("b@example.com")], subject: "odd", text: Some("see attached"), attachments: [mail.attachment("odd.bin", ODD)] }
+  let text = message.render().ok() ?? ""
+  print("mail attachment as base64: ${text.contains("AP/DKACAYQD+")}")
+  return Ok()
+}
+
+fn piped(): Result<void> {
+  let cat = try process.start(["cat"])
+  print("process write: ${cat.write(ODD)}")
+  cat.closeInput()
+  var got = Bytes("")
+  while let piece = cat.read() { got = Bytes.join([got, piece]) }
+  same("process", got)
+  print("cat ended with ${cat.wait()}")
+  return Ok()
+}
+
+fn sockets(): Result<void> {
+  let listener = try net.listen("127.0.0.1", 0)
+  let conn = try net.connect("127.0.0.1", listener.port)
+  let other = try listener.accept()
+  try conn.write(ODD)
+  same("tcp", try other.readExactly(ODD.length))
+  let (_, writing) = conn.split()
+  try writing.write(ODD)
+  same("tcp half", try other.readExactly(ODD.length))
+  let udp = try net.udp(host: "127.0.0.1", port: 0)
+  let sender = try net.udp(host: "127.0.0.1", port: 0)
+  try sender.sendTo(ODD, "127.0.0.1", udp.port)
+  same("udp", (try udp.receive()).data)
+  return Ok()
+}
+
+fn unpacked(): Result<void> {
+  let dir = try process.text(["mktemp", "-d", "/tmp/sloppy-bytes-to-c.XXXXXX"])
+  defer { let _ = process.run(["rm", "-rf", dir]) }
+  let u = archive.unpacker(dir).ok() ?? panic("an unpacker")
+  if !(u.start(archive.EntryInfo { name: "odd.bin", kind: .File, size: ODD.length, modified: 0, mode: 420 }).ok() ?? false) { panic("started") }
+  if u.write(ODD.slice(0, to: 4)).isErr() || u.write(ODD.slice(4)).isErr() || u.finish().isErr() { panic("written") }
+  same("archive", try fs.readBytes("${dir}/odd.bin"))
+  return Ok()
+}
+
+// Read in Sloppy now, not handed to C as text: a declaration that says Latin-1, a byte order mark that says UTF-16, and where UTF-8 first goes wrong.
+fn documents() {
+  let latin = Bytes.join([Bytes("<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><a>caf"), Bytes.new([0xE9]), Bytes("</a>")])
+  print("latin-1: ${xml.parseBytes(latin).ok()?.root.text() ?? "not read"}")
+  let utf16 = Bytes.new([0xFF, 0xFE, 0x3C, 0, 0x61, 0, 0x3E, 0, 0xE9, 0, 0x3C, 0, 0x2F, 0, 0x61, 0, 0x3E, 0])
+  print("utf-16: ${xml.parseBytes(utf16).ok()?.root.text() ?? "not read"}")
+  let bad = Bytes.join([Bytes("<a>ok"), ODD.slice(1), Bytes("</a>")])
+  print("not utf-8: ${match xml.parseBytes(bad) { Ok(_) => "read", Err(e) => e.toString() }}")
+}
+
+fn main() {
+  binaries()
+  hashes()
+  compressed()
+  attached().expect("rendered")
+  piped().expect("piped")
+  sockets().expect("sent")
+  unpacked().expect("unpacked")
+  documents()
+}
+
+// expect: binary writer: intact
+// expect: binary text: c3a900
+// expect: binary u16be 255, u32le 2147494083, uvarint 97
+// expect: crc32 671209522, crc32c 4161329820, adler32 308741066
+// expect: sha256 3b1c75c5cb2f26542ef76a971fb1e33ed39c5401514f0091c3325644909c1bbc
+// expect: sha1 899c33aa6c91a9488450aeeee9a0206f9fb5c2a7
+// expect: sha3-256 797855149cd8c3adf1737ae3c14cd8b972911fe54d9eb83a74e1881a307925ca
+// expect: hmac ae3e3c1d2cf386d7f5d245065fb0ad199bee9e533341fa92157f5c593d799cb3, checks true, with one byte less false
+// expect: hkdf 9d81c92ca65e93786256ba009051b904
+// expect: pbkdf2 35a04713df2221f47d3cd3244030b043
+// expect: equal true, to its first eight false
+// expect: hasher verifies true
+// expect: aes open: intact
+// expect: aes open with other associated bytes: true
+// expect: gzip: intact
+// expect: deflate: intact
+// expect: zlib: intact
+// expect: gzip in pieces: intact
+// expect: zstd: intact
+// expect: zstd in pieces: intact
+// expect: brotli: intact
+// expect: brotli in pieces: intact
+// expect: mail attachment as base64: true
+// expect: process write: true
+// expect: process: intact
+// expect: cat ended with 0
+// expect: tcp: intact
+// expect: tcp half: intact
+// expect: udp: intact
+// expect: archive: intact
+// expect: latin-1: café
+// expect: utf-16: é
+// expect: not utf-8: line 1, column 6: there are bytes here that aren't UTF-8

@@ -1,0 +1,91 @@
+// `Bytes` with NUL bytes and bytes that aren't UTF-8 in them, between `import std/fetch` and `import std/http` over HTTP/1.1 and HTTP/2, arrive whole each way
+// C takes them: a request's body in one piece and in pieces, a response's, a download's pieces, a WebSocket's binary messages, a body read as it comes, and a
+// file in a form. bytes_to_c.slop does the same for the other libraries.
+import std/fetch
+import std/http
+
+// A NUL first, in the middle and near the end, 0xFF, an 0xC3 that 0x28 doesn't continue, a lone 0x80 and 0xFE: none of it is text.
+let ODD = Bytes.new([0, 255, 0xC3, 0x28, 0, 0x80, 97, 0, 0xFE])
+
+fn same(what: string, got: Bytes) { print("${what}: ${if got == ODD { "intact" } else { "changed to ${got.toHex()}" }}") }
+
+fn bytesOf(data: Bytes): http.Response { return http.status(.Ok, "") with { bytes: Some(data) } }
+
+fn app(): http.App {
+  let api = http.api()
+    .download("/twice", (_, out) => {
+      out.send(ODD)
+      out.send(ODD)
+      return Ok()
+    })
+    .webSocket<In = Bytes, Out = Bytes>("/echo", (_, socket) => {
+      while let message = socket.recv() { socket.send(message) }
+      return Ok()
+    })
+  return api.app
+    .post("/echo", req => bytesOf(req.bytes))
+    .receive("/in", (_, body) => {
+      var got = Bytes("")
+      while let piece = body.read().ok() ?? None { got = Bytes.join([got, piece]) }
+      return bytesOf(got)
+    })
+    .upload("/up", (_, form) => {
+      let part = form.next().ok() ?? None else { return http.status(.BadRequest, "no part") }
+      return bytesOf(part.bytes().ok() ?? Bytes(""))
+    })
+}
+
+fn asked(client: fetch.Client, base: string, how: string): Result<void> {
+  let whole = try client.send("POST", "${base}/echo", body: ODD).context("echoing")
+  same("${how} body and response", whole.bytes)
+  let pieces = try client.send("POST", "${base}/echo", body: fetch.fromPieces(out => {
+    out.send(ODD.slice(0, to: 4))
+    out.send(ODD.slice(4))
+    return Ok()
+  })).context("echoing pieces")
+  same("${how} body in pieces", pieces.bytes)
+  let counted = try client.send("POST", "${base}/echo", body: fetch.fromPieces(out => {
+    out.send(ODD)
+    return Ok()
+  }, length: ODD.length)).context("echoing a counted piece")
+  same("${how} body in a counted piece", counted.bytes)
+  let read = try client.send("POST", "${base}/in", body: ODD).context("receiving")
+  same("${how} body read as it comes", read.bytes)
+  let uploaded = try client.upload("${base}/up", [fetch.formBytes("file", ODD, "odd.bin")]).context("uploading")
+  same("${how} file in a form", uploaded.bytes)
+  let twice = try client.get("${base}/twice").context("downloading")
+  print("${how} download: ${twice.bytes == Bytes.join([ODD, ODD])}")
+  return Ok()
+}
+
+fn main() {
+  scope s {
+    let app = app()
+    let one = app.start(s, "127.0.0.1", 0).expect("serving HTTP/1.1")
+    let two = app.http2().start(s, "127.0.0.1", 0).expect("serving HTTP/2")
+    asked(fetch.client(), "http://127.0.0.1:${one.port}", "HTTP/1.1").expect("asked over HTTP/1.1")
+    let h2 = fetch.client(plain: fetch.http2())
+    print("spoken: ${(h2.get("http://127.0.0.1:${two.port}/twice").expect("an answer")).protocol}")
+    asked(h2, "http://127.0.0.1:${two.port}", "HTTP/2").expect("asked over HTTP/2")
+    let heard = fetch.client().webSocket<In = Bytes, Out = Bytes>("ws://127.0.0.1:${one.port}/echo") { socket =>
+      socket.send(ODD)
+      socket.recv()
+    }
+    same("WebSocket message", heard.expect("the socket") ?? Bytes(""))
+  }
+}
+
+// expect: HTTP/1.1 body and response: intact
+// expect: HTTP/1.1 body in pieces: intact
+// expect: HTTP/1.1 body in a counted piece: intact
+// expect: HTTP/1.1 body read as it comes: intact
+// expect: HTTP/1.1 file in a form: intact
+// expect: HTTP/1.1 download: true
+// expect: spoken: HTTP/2
+// expect: HTTP/2 body and response: intact
+// expect: HTTP/2 body in pieces: intact
+// expect: HTTP/2 body in a counted piece: intact
+// expect: HTTP/2 body read as it comes: intact
+// expect: HTTP/2 file in a form: intact
+// expect: HTTP/2 download: true
+// expect: WebSocket message: intact
