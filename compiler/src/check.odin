@@ -4237,7 +4237,11 @@ delegate_methods :: proc(info: ^Named_Info) {
 	before := len(ast.fns)
 	parse_generated(info.pkg.file, strings.to_string(text), d.pos, d.end, ast)
 	for decl in ast.fns[before:] {
-		if decl.owner == d.name && decl.name not_in info.methods do info.methods[decl.name] = declare_fn(decl, info, info.params)
+		if decl.owner == d.name && decl.name not_in info.methods {
+			f := declare_fn(decl, info, info.params)
+			f.delegated = true
+			info.methods[decl.name] = f
+		}
 	}
 }
 

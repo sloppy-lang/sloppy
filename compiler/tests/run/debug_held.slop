@@ -1,0 +1,17 @@
+// `debug` of a type of one value given its `toString` by the `url.Url` it holds is given its `debug` with it, which hides the password, at the
+// top and inside another value, with limits too. One that writes its own `debug` shows that. `${value}` is the `toString`, which says the
+// password, as it always did.
+import std/url
+
+type BadLink(url.Url): Shown
+type OwnLink(url.Url): Shown
+fn OwnLink.debug(self): string { return "own link" }
+
+fn main() {
+  let u = url.parse("https://bob:hunter2@example.com/") else { return }
+  print(debug(BadLink(u))) // expect: https://bob:***@example.com/
+  print("${BadLink(u)}") // expect: https://bob:hunter2@example.com/
+  print(debug(OwnLink(u))) // expect: own link
+  print(debug([BadLink(u)])) // expect: [https://bob:***@example.com/]
+  print(debug(BadLink(u), total: 1000)) // expect: https://bob:***@example.com/
+}

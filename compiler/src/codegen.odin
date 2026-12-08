@@ -2148,15 +2148,24 @@ show_method :: proc(t: ^Type, inside: bool) -> ^Fn_Info {
 }
 
 // A type of one value holding something with a `toString` of its own shows as that, unless it has one too. Otherwise `type Password(Redacted<string>) where ...` would go straight to the fields.
+// A `toString` it was given from what it holds (`delegate_methods`) is that one's, so inside another value, and for `debug`, it shows as what
+// it holds does when that has a `debug` of its own: `type Link(url.Url): Shown` hides the password as a `url.Url` does.
 @(private = "file")
 shown_as :: proc(t: ^Type, inside := true) -> ^Type {
 	t := canon(t)
-	for t.kind == .Named && t.info.kind == .Distinct && t.info.base != nil && show_method(t, inside) == nil && !hides_its_insides(t) {
+	for t.kind == .Named && t.info.kind == .Distinct && t.info.base != nil && !hides_its_insides(t) {
 		base := canon_in(t.info.base, t.info.params, t.args)
+		if f := show_method(t, inside); f != nil && !(inside && f.delegated && shows_by_debug(base)) do break
 		if base.kind != .Named do break
 		t = base
 	}
 	return t
+}
+
+// Whether `debug` shows a `t` by other than its `toString`: by a `debug` of its own.
+@(private = "file")
+shows_by_debug :: proc(t: ^Type) -> bool {
+	return to_string_method(shown_as(t, true), "debug") != nil
 }
 
 // C that appends a value as it's shown inside another, or by itself in `${value}` when not `inside`. This goes by type and not by C type, as a new type is

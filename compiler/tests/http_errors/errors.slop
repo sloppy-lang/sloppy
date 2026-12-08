@@ -4,7 +4,8 @@
 // `Kinds.Gone`, and a variant that holds a value with it, as `Coded.Numbered(7)`. One held as an interface is named by the type it holds,
 // alone and in a union, and nothing more, even if the interface has a `toString`, as a `url.Url` held as `Shown` would say its password:
 // that's for now, until `debug` of a value held as an interface shows it as its own type would. Inside an error, one is only that name. A
-// type's own `debug` is after its name, which it needn't say, so a `url.Url` hides its password, and a type of one value is what it holds.
+// type's own `debug` is after its name, which it needn't say, so a `url.Url` hides its password, and a type of one value is what it holds,
+// given its `debug` with its `toString`, as `Wrapped` is.
 // A type from another package is named as `debug` names it, and so is a generic one, without its type's arguments.
 import std/format { Redacted }
 import std/http
@@ -56,6 +57,7 @@ type Boxed<T> = { inner: T }
 type Coded =
   | Numbered(int)
   | Unnumbered
+type Wrapped(url.Url): Shown
 
 fn link(): url.Url {
   return match url.parse("https://bob:hunter2@example.com/x") {
@@ -170,9 +172,13 @@ fn main() {
       let failed: Result<string, Boxed<int>> = Err(Boxed { inner: 7 })
       failed
     })
+    .get("/wrapped", req => {
+      let failed: Result<string, Wrapped> = Err(Wrapped(link()))
+      failed
+    })
     .app
   let bodies = MutList.empty<string>()
-  for path in ["/union?k=said", "/union?k=error", "/union?k=quiet", "/nested?k=said", "/nested?k=error", "/nested?k=quiet", "/members?k=spoken", "/members?k=kinds", "/members?k=told", "/alone", "/quiet", "/declared", "/held", "/either?k=held", "/either?k=quiet", "/worded", "/huge", "/deep", "/variant", "/muted", "/hushed", "/carries", "/failed", "/link", "/linked", "/coded", "/at", "/boxed"] {
+  for path in ["/union?k=said", "/union?k=error", "/union?k=quiet", "/nested?k=said", "/nested?k=error", "/nested?k=quiet", "/members?k=spoken", "/members?k=kinds", "/members?k=told", "/alone", "/quiet", "/declared", "/held", "/either?k=held", "/either?k=quiet", "/worded", "/huge", "/deep", "/variant", "/muted", "/hushed", "/carries", "/failed", "/link", "/linked", "/coded", "/at", "/boxed", "/wrapped"] {
     let answer = app.handle(http.request("GET", path))
     if !bodies.freeze().contains(answer.body) { bodies.push(answer.body) }
     print("${path} ${answer.status}")

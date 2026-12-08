@@ -201,7 +201,7 @@ fn main() {
 }
 ```
 
-`Email` gets `toString` from the string, and `Cents` writes its own. Only the named interface's methods come along, so an `Email` isn't a `string`. `Shown` is the prelude's interface of a `toString`, which `Cents` would be without saying so, and `Email` is because it says so.
+`Email` gets `toString` from the string, and `Cents` writes its own. Only the named interface's methods come along, so an `Email` isn't a `string`. `Shown` is the prelude's interface of a `toString`, which `Cents` would be without saying so, and `Email` is because it says so. A type that gets its `toString` this way gets its `debug` with it, so `type Link(url.Url): Shown` hides a password in `debug` as a `url.Url` does, unless it writes its own.
 
 ## Generics
 
