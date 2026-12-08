@@ -88,12 +88,13 @@ A default is written as a value when it's a number, which can be negative, text 
 `import std/shape` adds functions that ask about a whole type:
 
 - `shape.nameOf<T>()` is the type's name as another package writes it, such as `"Page<Book>"` or `"time.Instant"`;
+- `shape.nameOfValue(value)` is the name of the type a value is, where that's more than its declared type says: what a value held as an interface holds, and a union's value's variant, as `"Told.Missing"`. It's the one that looks at a value, and the only one that can cost anything when the program runs;
 - `shape.docOf<T>()` is the comment above its declaration;
 - `shape.ruleOf<T>()` is what its [rule](/docs/rules) can be read as: limits such as `Minimum("0")`, and its message;
 - `shape.literalsOf<T>()` is what each of its methods that takes only `self` returns, where that's a literal, with its kind: `Number("404")`, `Text("404")`, `Flag(true)`, `Char('x')` or `Variant("NotFound")`;
 - `shape.interfacesOf<T>()` is the interfaces its declaration names.
 
-Each is worked out when the program is compiled. `shape.of<T>(types)` puts them all together, as [describing types](/docs/shapes) shows. They're `std/shape`'s, so a package that calls one imports it, as the standard library's own packages do. `fieldsOf`, `variantsOf`, `typeArgsOf`, `unionOf` and what `f.` and `v.` say are the language's, and need nothing.
+Each but `nameOfValue` is worked out when the program is compiled, and that one only goes through what the program made values of. `shape.of<T>(types)` puts them all together, as [describing types](/docs/shapes) shows. They're `std/shape`'s, so a package that calls one imports it, as the standard library's own packages do. `fieldsOf`, `variantsOf`, `typeArgsOf`, `unionOf` and what `f.` and `v.` say are the language's, and need nothing.
 
 A program can give its own things any name, `__rule` and `__marshal` too. The compiler keeps what it makes for a type apart from what the program declares, so a program's own `fn Age.__rule()` is a method like any other, and `ruleOf<Age>()` is still the rule.
 

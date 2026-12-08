@@ -1,0 +1,33 @@
+// `shape.nameOfValue(value)` names the type a value is, as `nameOf` writes names, where that's more than its declared type says: what a
+// value held as an interface holds, boxed or not, a declared union's value by its variant, and a union of types' by the member that's
+// there, named the same way. Anything else is what `nameOf` says, an optional too.
+import std/shape
+
+type Said = { why: string }
+type Told =
+  | Missing { what: string }
+  | Slow
+interface Faulty { fn fault(self): int }
+type Hidden: Faulty = { note: string }
+fn Hidden.fault(self): int { return 1 }
+type Odd: Faulty = | Up { n: int } | Down
+fn Odd.fault(self): int { return 2 }
+type Code(int): Faulty
+fn Code.fault(self): int { return 3 }
+
+fn main() {
+  let a: Faulty = Hidden { note: "n" }
+  let b: Faulty = Odd.Up { n: 1 }
+  let c: Faulty = Code(7)
+  print("${shape.nameOfValue(a)} ${shape.nameOfValue(b)} ${shape.nameOfValue(c)} ${shape.nameOf<Faulty>()}") // expect: Hidden Odd.Up Code Faulty
+  let t: Told = Told.Slow
+  print("${shape.nameOfValue(t)} ${shape.nameOfValue(Told.Missing { what: "x" })} ${shape.nameOf<Told>()}") // expect: Told.Slow Told.Missing Told
+  let either: Said | Faulty | Told = a
+  let other: Said | Faulty | Told = Said { why: "w" }
+  let third: Said | Faulty | Told = Told.Slow
+  print("${shape.nameOfValue(either)} ${shape.nameOfValue(other)} ${shape.nameOfValue(third)}") // expect: Hidden Said Told.Slow
+  let maybe: int? = Some(1)
+  print("${shape.nameOfValue(5)} ${shape.nameOfValue(maybe)} ${shape.nameOfValue([1])} ${shape.nameOfValue("s")}") // expect: int int? List<int> string
+  let held: List<Faulty> = [a, b, c, Odd.Down]
+  print(held.map(x => shape.nameOfValue(x)).join(", ")) // expect: Hidden, Odd.Up, Code, Odd.Down
+}

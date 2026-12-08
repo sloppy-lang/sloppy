@@ -3262,6 +3262,7 @@ Dispatch :: struct {
 	file:     ^Source_File,
 	by:       ^Instance,
 	told:     bool, // `$heldDescribed`'s, which tells what each table's type is rather than calling a method: see `held_told`
+	names:    bool, // `nameOfValue`'s, which names each table's type rather than calling a method: see `held_name`
 }
 
 // The function that calls `f` with `given` on a value of `iface`, as C, first asked for by the call `e`: `params` and `ret` are what the call
@@ -3346,6 +3347,69 @@ shows_its_name :: proc(t: ^Type) -> bool {
 	return s.info.kind == .Record && !s.info.is_tuple && !is_list(s.info) && !is_table(s.info) && !is_query_row(s.info)
 }
 
+// The function that names the type a value of `iface` holds, for `shape.nameOfValue`. Only the program's tables know which types it can be,
+// so it's a `dispatch` with a case for each, made as they are, and a program that doesn't ask has none.
+@(private = "file")
+held_name :: proc(iface: ^Type) -> string {
+	key := tprintf("name %s", type_key(iface))
+	d, made := g.dispatch_of[key]
+	if !made {
+		d = new(Dispatch)
+		d.name = aprintf("dyn_%d", stable_id(tprintf("dyn %s", key)))
+		d.iface, d.method, d.ret, d.names = iface, "nameOfValue", t_string, true
+		d.at, d.file, d.by = g.at, g.file, g.emitting
+		g.dispatch_of[strings.clone(key)] = d
+		append(&g.dispatches, d)
+		sbprintf(&g.protos, "static void %s_made(void);\n%s;\n", d.name, dispatch_signature(d))
+	}
+	if c.started_lets > 0 do needs(d.name)
+	return d.name
+}
+
+// `held_name`'s case for one table: what's in the box is read, not taken, and named as `nameOfValue` names a value of its type.
+@(private = "file")
+name_case :: proc(table: Table_Made) -> string {
+	t := canon(table.concrete)
+	ct := ctype(t)
+	b := strings.builder_make(context.temp_allocator)
+	sbprintf(&b, "  if (vt == %s) {{\n    SlString *out = NULL;\n", table.name)
+	value := ct.heap ? tprintf("((%s)self)", ct.name) : tprintf("((%s *)self)->v", held_box(ct))
+	value_named(&b, t, value, "    ")
+	strings.write_string(&b, "    return out;\n  }\n")
+	return strings.clone(strings.to_string(b))
+}
+
+// C that sets `out` to the name of the type `value` is, as `nameOf` writes it: what a value of an interface holds, a declared union's value's
+// variant after its union, as `Told.Missing`, and a union of types' member, as that's named. An optional is its type, as it's written `int?`.
+@(private = "file")
+value_named :: proc(b: ^strings.Builder, t: ^Type, value, indent: string) {
+	t := canon(t)
+	if t.kind == .Set {
+		sbprintf(b, "%sswitch (%s.tag) {{\n", indent, value)
+		for m, i in t.members {
+			sbprintf(b, "%scase %d:\n", indent, i)
+			value_named(b, m, tprintf("%s.as.sl_m%d", value, i), tprintf("%s  ", indent))
+			sbprintf(b, "%s  break;\n", indent)
+		}
+		sbprintf(b, "%s}}\n", indent)
+		return
+	}
+	if (t.kind == .Named || t.kind == .Variant) && t.info != option_info && (is_by_value_union(t.info) || t.info.kind == .Union) {
+		whole := named_type(t.info, t.args)
+		access := is_by_value_union(t.info) ? "." : "->"
+		sbprintf(b, "%sswitch (%s%stag) {{\n", indent, value, access)
+		for variant, i in t.info.variants do sbprintf(b, "%scase %d: out = %s; break;\n", indent, i, string_literal(tprintf("%s.%s", described_name(whole), variant.name)))
+		sbprintf(b, "%s}}\n", indent)
+		return
+	}
+	if t.kind == .Named && t.info.kind == .Interface && !is_bound_only(t.info) {
+		named := held_name(t)
+		sbprintf(b, "%s%s_made();\n%sout = %s(%s.self, %s.vt);\n", indent, named, indent, named, value, value)
+		return
+	}
+	sbprintf(b, "%sout = %s;\n", indent, string_literal(described_name(t)))
+}
+
 // `type_key`, with each variant in it told from its union, at any depth, and one that was handed from one that was meant (see `variant_part`).
 // For what's made for a set of types before it's known which method they're for, which keeps them apart if it can tell.
 @(private = "file")
@@ -3390,6 +3454,12 @@ cover_dispatches :: proc() -> bool {
 			if d.told {
 				if c.started_lets > 0 do needs(table.name)
 				append(&d.cases, told_case(table))
+				added = true
+				continue
+			}
+			if d.names {
+				if c.started_lets > 0 do needs(table.name)
+				append(&d.cases, name_case(table))
 				added = true
 				continue
 			}
@@ -7431,7 +7501,7 @@ never_unwinds :: proc(f: ^Fn_Info) -> bool {
 	// What a type's declaration says, which only makes values. `nameOf` isn't one of them, as the C of what called it before `shape` was is kept as it was.
 	if f.owner == nil && f.library == "prelude" {
 		switch f.name {
-		case "docOf", "interfacesOf", "ruleOf", "literalsOf", "$noRule", "$noLiterals": return true
+		case "docOf", "interfacesOf", "ruleOf", "literalsOf", "nameOfValue", "$noRule", "$noLiterals": return true
 		// The tree's number made from text that's known to be one, which is a cast and a variant, and the field that isn't there.
 		case "$as", "$numeral", "$numbered", "$absent", "$isAbsent": return true
 		}
@@ -10343,6 +10413,13 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 		return aprintf("  return %s(sl_a0);\n", marshal_target(inst, "$readJsonSpelled").name), true
 	case ".nameOf":
 		return aprintf("  return %s;\n", string_literal(described_name(inst.to[0]))), true
+	case ".nameOfValue":
+		b := strings.builder_make(context.temp_allocator)
+		strings.write_string(&b, "  SlString *out = NULL;\n")
+		value_named(&b, inst.to[0], "sl_a0", "  ")
+		if release := release_of(ctype(inst.to[0]), "sl_a0"); release != "" do sbprintf(&b, "  %s\n", release)
+		strings.write_string(&b, "  return out;\n")
+		return strings.clone(strings.to_string(b)), true
 	case ".docOf":
 		return aprintf("  return %s;\n", string_literal(type_doc(canon(inst.to[0])))), true
 	case ".ruleOf", ".literalsOf":

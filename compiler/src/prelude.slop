@@ -3242,6 +3242,12 @@ fn $same(a: $Erased, b: $Erased): bool
 // type called as a library's is, as `Rule`, the library's is `shape.Rule`.
 fn nameOf<T>(): string
 
+// The name of the type `value` is, as `nameOf` writes it, where that's more than `T` says: the type a value held as an interface holds, a
+// declared union's value by its variant, as `Told.Missing`, and a union of types' by the member that's there, named the same way. Anything
+// else, an optional too, is `nameOf<T>()`. A program that never asks has nothing of it, as `nameOf` has. For a log of whatever went wrong:
+// `"${shape.nameOfValue(error)}: ${debug(error)}"`.
+fn nameOfValue<T>(value: T): string
+
 // The comment above `T`'s declaration, or on its line, or "" for none, as for `int`. A field's and a variant's are `f.doc` and `v.doc` in an `inline for`.
 fn docOf<T>(): string
 

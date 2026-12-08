@@ -1785,6 +1785,7 @@ IMPORTED_NAMES :: [][2]string {
 	{"FieldPath", "format"},
 	{"Located", "format"},
 	{"nameOf", "shape"},
+	{"nameOfValue", "shape"},
 	{"docOf", "shape"},
 	{"ruleOf", "shape"},
 	{"literalsOf", "shape"},
