@@ -1,7 +1,8 @@
 // For test.sh: a service whose error is a union, one inside another, with a member that has its own `toString`, one that's an `Error`, one
 // with neither, declared unions with and without a `toString`, one held as an interface and one too deep to say all of. Each call ends
 // Unknown, saying nothing to the caller, and what the error was is said on the server's standard error, which test.sh reads: the member
-// that's there by its type's name, a declared union's by its variant, then its own text or its fields, cut short, and `Redacted` as `***`.
+// that's there by its type's name, a declared union's by its variant and one held as an interface by the type it holds, then its own
+// text or its fields, cut short, and `Redacted` as `***`.
 import std/format { Redacted }
 import std/grpc
 import std/http

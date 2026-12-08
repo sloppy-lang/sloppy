@@ -2,7 +2,8 @@
 # What `http` says on standard error for a handler's error that isn't an `HttpError`: tests/http_errors/errors.slop under ASan and UBSan
 # with leak checking, and then with --release, whose free lists ASan bypasses. Each line is a member of a union, one inside another, or an
 # error that isn't a union, or one held as an interface, named by its type, then with its own text or its fields, cut short where they're
-# long, and never what's `Redacted`. What the client is sent is the same for each.
+# long, and never what's `Redacted`. One held as an interface is named by the type it holds, with no fields. What the client is sent is the
+# same for each.
 set -u
 guard_seconds=300
 . "$(dirname "$0")/../guard.sh"
@@ -30,12 +31,12 @@ $said Told.Missing: told
 $said Said: said alone
 $said $quiet
 $said Kinds.Late
-$said Hidden { secret: *** }
-$said Hidden { secret: *** }
+$said Hidden
+$said Hidden
 $said $quiet
 $said Plain: worded
 $said Deep { name: \"6\", inner: Some(Deep { name: \"5\", inner: Some(…) }) }
-$said Odd.Up { n: 1 }"
+$said Odd.Up"
 # Ten of the list's thousand items, a hundred of each string's characters, and a thousand bytes in all, each cut said with `…`.
 huge="$said Huge { items: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, …], text: \"$(printf 'x%.0s' $(seq 100))…\", more: [\"$(printf '1%.0s' $(seq 100))…\", "
 sent='sent: {"type":"about:blank","title":"Internal Server Error","status":500,"code":"internal"}'

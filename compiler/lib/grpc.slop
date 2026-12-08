@@ -119,6 +119,7 @@ import std/tasks { Atom, Cancel, Cancelled, catchPanic }
 import std/fs
 import std/program
 import std/io { stderr }
+import std/shape as shapes
 
 // A gRPC status, as a call fails with one. The OK status isn't here, as a call that has it doesn't fail; a number the codes don't name is
 // `.Unrecognized`, kept so it can be matched, logged and sent back.
@@ -818,12 +819,42 @@ fn endingFor<E>(why: E, method: string): Failed {
     f: Failed => Failed { status: f.status, message: f.message }
     c: Cancelled => stoppedBy(c.timedOut)
     _ => {
-      // Its type's name, then its own text or its fields, cut short, as `brief` tells a value, on the server's side only.
-      stderr.print("a gRPC call to ${method} failed, and it ended Unknown because this isn't a `grpc.Failed`: ${brief(why)}")
+      stderr.print("a gRPC call to ${method} failed, and it ended Unknown because this isn't a `grpc.Failed`: ${whatFailed(why)}")
       Failed { status: .Unknown, message: "" }
     }
   }
 }
+
+// What standard error gets of an error, as `http` says it of a route's: its type's name, as `nameOfValue` says it, then its own text if
+// it's `Shown`, or else its fields as `debug` shows them, a `Redacted` one as `***`, each cut short. Of a value held as an interface it's
+// only the name of the type it holds.
+fn whatFailed<E>(why: E): string {
+  return match type E {
+    Error => "Error: ${debug(why.message(), total: 1000)}"
+    union => {
+      var said = shapes.nameOf<E>()
+      inline for v in variantsOf<E>() {
+        if let held = v.of(why) { said = if v.isMember { whatFailed(held) } else { variantFailed(held, shapes.nameOf<E>(), v.name) } }
+      }
+      said
+    }
+    Shown => "${shapes.nameOfValue(why)}: ${cutShort(why)}"
+    interface => shapes.nameOfValue(why)
+    record => cutShort(why)
+    _ => "${shapes.nameOf<E>()}: ${cutShort(why)}"
+  }
+}
+
+// A declared union's variant, named as `Told.Missing`, after its union's name, as `debug` names it by the variant alone.
+fn variantFailed<V>(held: V, union: string, name: string): string {
+  return match type V {
+    Shown => "${union}.${name}: ${cutShort(held)}"
+    _ => "${union}.${cutShort(held)}"
+  }
+}
+
+// Three values deep, ten items, a hundred characters of a string and a thousand bytes in all.
+fn cutShort<T>(value: T): string { return debug(value, depth: 3, items: 10, chars: 100, total: 1000) }
 
 // How a method ends: `None` for OK, or the status of the handler's error, `Internal` after a panic, `Cancelled`, or `DeadlineExceeded`.
 pub fn Method.$serve(self, call: Call, take: mutable fn(): Result<Bytes?, Failed>, put: fn(Bytes)): Failed? {

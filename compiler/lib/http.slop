@@ -36,6 +36,7 @@ import std/tasks { Atom, Cancel, Cancelled, catchPanic }
 import std/fs
 import std/program
 import std/io { stderr }
+import std/shape { nameOf, nameOfValue }
 
 extern "http.h" checked {
   type HttpConn drops sl_http_close
@@ -989,7 +990,7 @@ fn App.answerUnmatched(self, request: Request, status: Status, allowed: string):
 // `type NotFound: Marshal, http.HttpError = { what: string }`. `HttpError` asks for `Marshal` itself, so a type that leaves it out is told to write
 // it. Having the methods isn't enough: what reaches a client from a failure is declared, not inferred. Its fields go in the response beside its
 // `status` and `code`, encoded as JSON like any other type, in the route's `format` if it has one. Any other error is a 500 with no detail, and
-// standard error gets it as `brief` tells it: its name, then its own text or its fields, cut short, a `Redacted` one as `***`. Its `headers` are added to its
+// standard error gets its type's name, then its own text or its fields, cut short, a `Redacted` one as `***` (see `whatFailed`). Its `headers` are added to its
 // response, and most have none, which is what it has if it doesn't write them. Each is added as `Response.header` adds one, and panics as it does,
 // which is a 500. A problem is sent as `application/problem+json`, or as `application/problem+xml` from an `xml` route to a client that gets XML,
 // and that's not the error's to say, so a `Content-Type` among them panics too:
@@ -1204,9 +1205,37 @@ fn errorResponse<E>(why: E, style: Style): Response {
   }
 }
 
-// What standard error gets of an error: its type's name, then its own text or its fields, cut short, as `brief` tells a value. Only the
-// server's log has it: what the client is sent says nothing of it.
-fn whatFailed<E>(why: E): string { return brief(why) }
+// What standard error gets of an error: its type's name, as `nameOfValue` says it, so a declared union's is its variant's, as
+// `Told.Missing`, and a value held as an interface is the type it holds. Then its own text if it's `Shown`, or else its fields as `debug`
+// shows them, a `Redacted` one as `***`, each cut short. What an interface's value holds is only that type's name, as `debug` shows the
+// value as the interface's, `<Shape>`. Only the server's log has it: what the client is sent says nothing of it.
+fn whatFailed<E>(why: E): string {
+  return match type E {
+    Error => "Error: ${debug(why.message(), total: 1000)}"
+    union => {
+      var said = nameOf<E>()
+      inline for v in variantsOf<E>() {
+        if let held = v.of(why) { said = if v.isMember { whatFailed(held) } else { variantFailed(held, nameOf<E>(), v.name) } }
+      }
+      said
+    }
+    Shown => "${nameOfValue(why)}: ${cutShort(why)}"
+    interface => nameOfValue(why)
+    record => cutShort(why)
+    _ => "${nameOf<E>()}: ${cutShort(why)}"
+  }
+}
+
+// A declared union's variant, named as `Told.Missing`, which `debug` names by the variant alone, so it's after its union's name.
+fn variantFailed<V>(held: V, union: string, name: string): string {
+  return match type V {
+    Shown => "${union}.${name}: ${cutShort(held)}"
+    _ => "${union}.${cutShort(held)}"
+  }
+}
+
+// Three values deep, ten items, a hundred characters of a string and a thousand bytes in all, so a huge error is a line.
+fn cutShort<T>(value: T): string { return debug(value, depth: 3, items: 10, chars: 100, total: 1000) }
 
 // What a health route says of a check that failed, to whoever it gives details to: its own `toString` or `Error` message, or else only its
 // type's name, never its fields. An `E` that's a union says what the member that's there says, and one held as an interface is that
@@ -1224,23 +1253,21 @@ fn ownText<E>(why: E): string {
   return match type E {
     Shown => "${why}"
     union => {
-      var said = $typeName(why)
+      var said = nameOf<E>()
       inline for v in variantsOf<E>() {
-        if let held = v.of(why) { said = memberText(held, said) }
+        if let held = v.of(why) { said = if v.isMember { ownText(held) } else { variantText(held, said) } }
       }
       said
     }
-    _ => $typeName(why)
+    _ => nameOf<E>()
   }
 }
 
-// A member's own `toString`, or what it says if it's a union itself, or else `name`, which is the member's for a union of types and the
-// union's for one of its variants.
-fn memberText<M>(held: M, name: string): string {
-  return match type M {
+// A declared union's variant's own `toString`, or else its union's name.
+fn variantText<V>(held: V, union: string): string {
+  return match type V {
     Shown => "${held}"
-    union => ownText(held)
-    _ => name
+    _ => union
   }
 }
 

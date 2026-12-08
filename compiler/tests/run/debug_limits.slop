@@ -1,0 +1,60 @@
+// `debug` with limits is cut short as it's written: past `depth` values inside one another, past `items` of a list, a map, a record or a
+// variant's fields, past `chars` characters of a string and past `total` bytes in all, each cut said with `…`. A type's own text is cut
+// only by `total`, and a `Redacted` value is `***`. A bracket, a quote or a comma inside a string is part of it, and a cut is never inside
+// a character's bytes. Without limits it's `debug` as it always was.
+import std/collections { Map }
+import std/format { Redacted }
+
+type Said = { why: string }
+fn Said.toString(self): string { return "said ${self.why}" }
+type Kept = { user: string, password: Redacted<string> }
+type Kinds =
+  | Gone { what: string }
+  | Late
+  | Pair(int, string)
+interface Faulty { fn fault(self): int }
+type Hidden: Faulty = { note: string }
+fn Hidden.fault(self): int { return 1 }
+type Deep = { name: string, inner: Deep? }
+type Marks = { text: string, c: Char, tags: Map<string, int> }
+type Node = { name: string, next: MutList<Node> }
+
+fn deep(levels: int): Deep { return Deep { name: "${levels}", inner: if levels > 1 { Some(deep(levels - 1)) } else { None } } }
+
+fn main() {
+  print(debug(deep(2))) // expect: Deep { name: "2", inner: Some(Deep { name: "1", inner: None }) }
+  print(debug(deep(5), depth: 3)) // expect: Deep { name: "5", inner: Some(Deep { name: "4", inner: Some(…) }) }
+  print(debug(deep(3), depth: 1)) // expect: Deep { name: "3", inner: Some(…) }
+  print(debug(deep(3), depth: 0)) // expect: Deep { … }
+  print(debug(Some(Some(1)), depth: 1)) // expect: Some(Some(…))
+  print(debug(Kinds.Gone { what: "x" }, depth: 0)) // expect: Gone { … }
+  print(debug(Kinds.Late, depth: 0)) // expect: Late
+  print(debug([1, 2, 3, 4, 5], items: 2)) // expect: [1, 2, …]
+  print(debug([1, 2, 3], items: 0)) // expect: […]
+  print(debug((1, "two", 3.5), items: 2)) // expect: (1, "two", …)
+  print(debug(Kinds.Pair(1, "abcdef"), items: 1, chars: 2)) // expect: Pair(1, …)
+  print(debug(Kinds.Pair(1, "abcdef"), chars: 2)) // expect: Pair(1, "ab…")
+  print(debug(Marks { text: "a, \"b\" [c]", c: '{', tags: Map.empty<string, int>().put("k", 1).put("l", 2) }, items: 1)) // expect: Marks { text: "a, \"b\" [c]", … }
+  print(debug(Marks { text: "abcdef", c: '"', tags: Map.empty<string, int>().put("k", 1).put("l", 2) }, chars: 3)) // expect: Marks { text: "abc…", c: '"', tags: {"k": 1, "l": 2} }
+  print(debug(Marks { text: "abcdef", c: 'c', tags: Map.empty<string, int>().put("k", 1).put("l", 2) }, items: 3, depth: 1)) // expect: Marks { text: "abcdef", c: 'c', tags: {…} }
+  print(debug("héllo wörld", chars: 4)) // expect: héll…
+  print(debug("héllo wörld", total: 3)) // expect: hé…
+  print(debug(["héllo", "wörld"], total: 6)) // expect: ["hél…
+  print(debug(5, total: 0)) // expect: …
+  print(debug([1, 2, 3], total: 4)) // expect: [1, …
+  print(debug(Said { why: "w" }, depth: 0)) // expect: said w
+  print(debug(Said { why: "a long one" }, chars: 2, total: 6)) // expect: said a…
+  print(debug(Kept { user: "ada", password: Redacted.new("hunter2") }, chars: 1)) // expect: Kept { user: "a…", password: *** }
+  let held: Faulty = Hidden { note: "n" }
+  print(debug(held, depth: 2)) // expect: <Faulty>
+  print(debug(deep(2), depth: -1)) // expect: Deep { … }
+  // A thousand items, of which only what's shown is looked at, and a cycle, which ends as it does without limits.
+  var many = MutList.empty<int>()
+  for i in 0..1000 { many.push(i) }
+  print(debug(many, items: 3)) // expect: [0, 1, 2, …]
+  let a = Node { name: "a", next: MutList.empty<Node>() }
+  a.next.push(a)
+  print(debug(a.next, depth: 5)) // expect: [Node { name: "a", next: <cycle> }]
+  print(debug(a.next, depth: 1)) // expect: [Node { … }]
+  let _ = a.next.pop() // or the cycle would be left at the end, as this never waits for the collector to run
+}

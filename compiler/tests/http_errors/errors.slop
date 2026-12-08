@@ -1,7 +1,8 @@
 // Handlers whose errors aren't `HttpError`s, each answered with the same 500 and said on standard error, which test.sh reads. What's said
 // is the error's type's name, then its own `toString`, an `Error`'s message, or else its fields, cut short, with a `Redacted` one as `***`.
 // An error that's a union is named by the member that's there, a union inside it too, and a declared union's by its variant, as
-// `Kinds.Gone`. One held as an interface is named by the type it holds, alone and in a union.
+// `Kinds.Gone`. One held as an interface is named by the type it holds, alone and in a union, with its own text if the interface has a
+// `toString`, and otherwise nothing more, as `debug` shows it as the interface's.
 import std/format { Redacted }
 import std/http
 

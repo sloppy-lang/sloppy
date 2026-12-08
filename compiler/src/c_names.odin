@@ -50,7 +50,7 @@ pasted_c_names :: proc() -> map[string]bool {
 	@(static) made: bool
 	if made do return names
 	names = make(map[string]bool, allocator = runtime.heap_allocator())
-	for text in ([]string{COUNTERS_C, SNAPSHOT_C, ANY_C}) do declared_in_c(text, &names)
+	for text in ([]string{COUNTERS_C, SNAPSHOT_C, ANY_C, CUT_C}) do declared_in_c(text, &names)
 	for name in runtime_c_names() do delete_key(&names, name)
 	made = true
 	return names

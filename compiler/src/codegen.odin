@@ -173,6 +173,9 @@ Gen :: struct {
 	changes_nothing_of: map[^Fn_Info]bool, // what `changes_nothing` found
 	sees_of:   map[^Fn_Info]Seen_Of, // what `sees` found
 	shows_apart: map[string]string, // the functions that show a type holding a variant its methods are made for, by its key: see `need_show`
+	cut_shows: map[string]string, // the functions `debug` with limits shows each type with, by its key: see `need_cut`
+	debug_alone: ^Fn_Info, // `debug` without its limits: see `debug_alone`
+	cut_used:  bool, // `debug` was given a limit, so the program has runtime/cut.c
 	sees_cycle: bool, // `sees` met a function it's still working out, so what it found may not be all yet
 	embeds:    map[string]string, // what `$embed`s reached define, by their C names, from the paths of their files: see embedded.odin
 	convs:     map[string]string,
@@ -2249,16 +2252,7 @@ emit_show :: proc(ct: ^C_Type, t: ^Type, id: int) {
 	case .Void, .Never, .Poison, .Var:
 		strings.write_string(&b, "  sl_b_text(b, \"()\");\n")
 	case .Prim:
-		switch {
-		case is_string_ct(ct): strings.write_string(&b, "  sl_b_quoted(b, a);\n")
-		case t.prim == .Bool: strings.write_string(&b, "  sl_b_bool(b, a);\n")
-		case t.prim == .Char: strings.write_string(&b, "  sl_b_char_quoted(b, a);\n")
-		case t.prim == .F32: strings.write_string(&b, "  sl_b_f32(b, a);\n")
-		case t.prim == .Decimal: strings.write_string(&b, "  sl_b_dec(b, a);\n")
-		case is_float_prim(t.prim): strings.write_string(&b, "  sl_b_float(b, a);\n")
-		case t.prim == .U8, t.prim == .U16, t.prim == .U32, t.prim == .U64: strings.write_string(&b, "  sl_b_uint(b, a);\n")
-		case: strings.write_string(&b, "  sl_b_int(b, a);\n")
-		}
+		sbprintf(&b, "  %s(b, a);\n", prim_shown(ct, t))
 	case .Fn:
 		strings.write_string(&b, "  sl_b_text(b, \"<fn>\");\n")
 	case .Set:
@@ -2332,6 +2326,183 @@ emit_show :: proc(ct: ^C_Type, t: ^Type, id: int) {
 		body = tprintf("  if (sl_b_showing(b, a)) {{\n    sl_b_text(b, \"<cycle>\");\n    return;\n  }}\n  SlShowing here = {{a, b->showing}};\n  b->showing = &here;\n%s  b->showing = here.outer;\n", body)
 	}
 	sbprintf(&g.funcs, "static void show_%d(SlBuilder *b, %s a) {{\n%s}}\n\n", id, ct.name, body)
+}
+
+// The runtime's function that shows a value of a primitive type inside another.
+@(private = "file")
+prim_shown :: proc(ct: ^C_Type, t: ^Type) -> string {
+	switch {
+	case is_string_ct(ct): return "sl_b_quoted"
+	case t.prim == .Bool: return "sl_b_bool"
+	case t.prim == .Char: return "sl_b_char_quoted"
+	case t.prim == .F32: return "sl_b_f32"
+	case t.prim == .Decimal: return "sl_b_dec"
+	case is_float_prim(t.prim): return "sl_b_float"
+	case t.prim == .U8, t.prim == .U16, t.prim == .U32, t.prim == .U64: return "sl_b_uint"
+	}
+	return "sl_b_int"
+}
+
+// The prelude's `debug`, which takes limits.
+@(private = "file")
+is_debug :: proc(f: ^Fn_Info) -> bool {
+	return f != nil && f.owner == nil && f.library == "prelude" && f.name == "debug"
+}
+
+// Whether a call of `debug` gives it any limit, as `debug(x, depth: 2)` does.
+@(private = "file")
+gives_a_limit :: proc(slots: []^Expr) -> bool {
+	for slot, i in slots do if i > 0 && slot != nil do return true
+	return false
+}
+
+// `debug` as it was before it took limits, of only the value: what a call that gives none calls, so its C is what it was. One with limits is
+// another instance, shown by `need_cut`'s functions.
+@(private = "file")
+debug_alone :: proc(f: ^Fn_Info) -> ^Fn_Info {
+	if g.debug_alone == nil {
+		decl := new(Fn_Decl)
+		decl^ = f.decl^
+		decl.args = f.decl.args[:1]
+		alone := new(Fn_Info)
+		alone^ = f^
+		alone.decl, alone.params = decl, f.params[:1]
+		alone.borrow_state, alone.borrows = .Unchecked, nil
+		g.debug_alone = alone
+	}
+	return g.debug_alone
+}
+
+// The body of `debug` given limits: what it shows of the value, as `interpolate_call` with `inside`, cut short as it's written. A limit
+// that isn't given is `None`, and none. The builder is runtime/cut.c's, which is given what writes this type, so it's once in a program.
+@(private = "file")
+debug_cut_body :: proc(inst: ^Instance) -> string {
+	limit :: proc(i: int) -> string {
+		return tprintf("sl_a%d.tag == 0 ? sl_a%d.as.v_f_Some.sl_p0 : INT64_MAX", i, i)
+	}
+	t := shown_as(inst.to[0], true)
+	shown: string
+	switch {
+	case show_method(t, true) == nil && is_string_ct(ctype(t)): shown = "sl_cut_string(b, c, a);"
+	case show_method(t, true) == nil && t.kind == .Prim && t.prim == .Char: shown = "sl_b_char(b, a);\n  sl_cut_over(b, c);"
+	case: shown = cut_call(t, "a")
+	}
+	g.cut_used = true
+	ct := ctype(inst.to[0])
+	write := tprintf("%s_writes", inst.name)
+	sbprintf(&g.protos, "static void %s(SlBuilder *b, SlCut *c, const void *value);\n", write)
+	sbprintf(&g.funcs, "static void %s(SlBuilder *b, SlCut *c, const void *value) {{\n  %s a = *(%s *)value;\n  %s\n}}\n\n", write, ct.name, ct.name, shown)
+	release := release_of(ct, "sl_a0")
+	return aprintf("  SlString *out = sl_cut_debug(%s, &sl_a0, %s, %s, %s, %s);\n%s  return out;\n", write, limit(1), limit(2), limit(3), limit(4), release != "" ? tprintf("  %s\n", release) : "")
+}
+
+// C that writes a value inside another for `debug` with limits, into `b` as `c` says: as `show_call` does, through a function of
+// `need_cut`'s, or by its own `debug` or `toString`, which only `total` cuts.
+@(private = "file")
+cut_call :: proc(t: ^Type, value: string) -> string {
+	t := shown_as(t, true)
+	if show_method(t, true) != nil do return tprintf("%s sl_cut_over(b, c);", show_call(t, "b", value))
+	if hides_its_insides(t) do return tprintf("sl_cut_text(b, c, %s);", c_string(t.info.name))
+	return tprintf("%s(b, c, %s);", need_cut(t), value)
+}
+
+// The function that writes a `t` for `debug` with limits, made the first time it's asked for, as `need_show`'s are for `debug` without.
+@(private = "file")
+need_cut :: proc(t: ^Type) -> string {
+	t := canon(t)
+	if t.kind == .Variant do t = parent_of(t) // shown as its union is
+	key := tprintf("%s%s", type_key(t), held_part(t))
+	name, made := g.cut_shows[key]
+	if !made {
+		name = aprintf("cut_%d", stable_id(tprintf("cut %s", key)))
+		g.cut_shows[strings.clone(key)] = name
+	}
+	if c.started_lets > 0 do needs(name)
+	if !made do emit_cut(t, name)
+	return name
+}
+
+// What `emit_show` writes, through `c`: a value inside others is `…` past `depth`, an item past `items` is `…` and so are the rest, and
+// nothing more is written or walked once `total` is reached. A function is only called while there's room, so it doesn't ask.
+@(private = "file")
+emit_cut :: proc(t: ^Type, name: string) {
+	saved_node := enter_node(name)
+	defer g.node = saved_node
+	ct := ctype(t)
+	sbprintf(&g.protos, "static void %s(SlBuilder *b, SlCut *c, %s a);\n", name, ct.name)
+	b := strings.builder_make(context.temp_allocator)
+	Part :: struct {
+		before, call: string,
+	}
+	// What's between `open` and `close`, each part after what's `before` it.
+	parts :: proc(b: ^strings.Builder, open, close: string, parts: []Part, indent: string) {
+		sbprintf(b, "%sif (sl_cut_open(b, c, \"%s\", \"%s\")) {{\n%s  do {{\n", indent, open, close, indent)
+		for part, i in parts do sbprintf(b, "%s    if (!sl_cut_next(b, c, %d, \"%s\")) break;\n%s", indent, i, part.before, part.call != "" ? tprintf("%s    %s\n", indent, part.call) : "")
+		sbprintf(b, "%s  }} while (0);\n%s  sl_cut_close(b, c, \"%s\");\n%s}}\n", indent, indent, close, indent)
+	}
+	#partial switch t.kind {
+	case .Void, .Never, .Poison, .Var:
+		strings.write_string(&b, "  sl_cut_text(b, c, \"()\");\n")
+	case .Prim:
+		if is_string_ct(ct) do strings.write_string(&b, "  sl_cut_quoted(b, c, a);\n")
+		else do sbprintf(&b, "  %s(b, a);\n  sl_cut_over(b, c);\n", prim_shown(ct, t))
+	case .Fn:
+		strings.write_string(&b, "  sl_cut_text(b, c, \"<fn>\");\n")
+	case .Set:
+		strings.write_string(&b, "  switch (a.tag) {\n")
+		for m, i in t.members do sbprintf(&b, "  case %d: %s break;\n", i, cut_call(m, tprintf("a.as.sl_m%d", i)))
+		strings.write_string(&b, "  default: break;\n  }\n")
+	case .Named:
+		switch {
+		case is_by_value_union(t.info), t.info.kind == .Union:
+			access := is_by_value_union(t.info) ? "a." : "a->"
+			sbprintf(&b, "  switch (%stag) {{\n", access)
+			for variant, i in t.info.variants {
+				shown := make([dynamic]Part, context.temp_allocator)
+				has_names := len(variant.fields) > 0
+				for slot in variant_slots(t, i) {
+					if prune(slot.type).kind == .Void do continue // `Ok()`, as it's written: a `void` has nothing to show
+					before := tprintf("%s%s", len(shown) > 0 ? ", " : "", has_names ? tprintf("%s: ", variant.fields[len(shown)].name) : "")
+					append(&shown, Part{before, cut_call(slot.type, tprintf("%sas.%s.%s", access, c_variant(variant.name), slot.name))})
+				}
+				sbprintf(&b, "  case %d:\n", i)
+				switch {
+				case len(shown) > 0: parts(&b, tprintf("%s%s", variant.name, has_names ? " { " : "("), has_names ? " }" : ")", shown[:], "    ")
+				case len(variant_slots(t, i)) > 0: sbprintf(&b, "    sl_cut_text(b, c, \"%s()\");\n", variant.name)
+				case: sbprintf(&b, "    sl_cut_text(b, c, \"%s\");\n", variant.name)
+				}
+				strings.write_string(&b, "    break;\n")
+			}
+			strings.write_string(&b, "  default: break;\n  }\n")
+		case is_list(t.info):
+			sbprintf(&b, "  if (sl_cut_open(b, c, \"[\", \"]\")) {{\n    for (int64_t i = 0; i < a->f_length; i++) {{\n      if (!sl_cut_next(b, c, i, i > 0 ? \", \" : \"\")) break;\n      %s\n    }}\n    sl_cut_close(b, c, \"]\");\n  }}\n", cut_call(t.args[0], "a->items[i]"))
+		case is_table(t.info):
+			strings.write_string(&b, "  if (sl_cut_open(b, c, \"{\", \"}\")) {\n    int64_t n = 0;\n    for (int64_t i = 0; i < a->used; i++) {\n      if (a->entries[i].hash & SL_ENTRY_DEAD) continue;\n      if (!sl_cut_next(b, c, n, n > 0 ? \", \" : \"\")) break;\n      n++;\n")
+			sbprintf(&b, "      %s\n", cut_call(t.args[0], "a->entries[i].k"))
+			if len(t.args) > 1 do sbprintf(&b, "      sl_cut_text(b, c, \": \");\n      %s\n", cut_call(t.args[1], "a->entries[i].v"))
+			strings.write_string(&b, "    }\n    sl_cut_close(b, c, \"}\");\n  }\n")
+		case t.info.kind == .Interface:
+			sbprintf(&b, "  sl_cut_text(b, c, \"<%s>\");\n", t.info.name)
+		case t.info.is_tuple:
+			shown := make([dynamic]Part, context.temp_allocator)
+			for f, i in t.info.fields do append(&shown, Part{i > 0 ? ", " : "", cut_call(subst(f.type, t.info.params, t.args), tprintf("a->%s", c_field(f.name)))})
+			parts(&b, "(", ")", shown[:], "  ")
+		case:
+			// A query's row has a name only the compiler knows, so it's its fields, as the checker shows its type.
+			row := is_query_row(t.info)
+			rest := is_c_whole(t)
+			shown := make([dynamic]Part, context.temp_allocator)
+			for f, i in t.info.fields do append(&shown, Part{tprintf("%s%s: ", i > 0 ? ", " : "", f.name), cut_call(subst(f.type, t.info.params, t.args), tprintf("a->%s", c_field(f.name)))})
+			if rest do append(&shown, Part{len(t.info.fields) > 0 ? ", .." : "..", ""})
+			if len(shown) > 0 do parts(&b, row ? "{ " : tprintf("%s {{ ", t.info.name), " }", shown[:], "  ")
+			else if !row do sbprintf(&b, "  sl_cut_text(b, c, \"%s\");\n", t.info.name)
+		}
+	}
+	body := strings.to_string(b)
+	if t.kind == .Named && t.info.is_mutable && t.info.kind != .Interface && !is_by_value_union(t.info) {
+		body = tprintf("  if (sl_b_showing(b, a)) {{\n    sl_cut_text(b, c, \"<cycle>\");\n    return;\n  }}\n  SlShowing here = {{a, b->showing}};\n  b->showing = &here;\n%s  b->showing = here.outer;\n", body)
+	}
+	sbprintf(&g.funcs, "static void %s(SlBuilder *b, SlCut *c, %s a) {{\n%s}}\n\n", name, ct.name, body)
 }
 
 @(private = "file")
@@ -3261,7 +3432,6 @@ Dispatch :: struct {
 	at:       ^Expr, // the call that asked for it first, and where, for what's made for it that grows
 	file:     ^Source_File,
 	by:       ^Instance,
-	told:     bool, // `$heldDescribed`'s, which tells what each table's type is rather than calling a method: see `held_told`
 	names:    bool, // `nameOfValue`'s, which names each table's type rather than calling a method: see `held_name`
 }
 
@@ -3286,65 +3456,6 @@ dispatch :: proc(e: ^Expr, iface: ^Type, f: ^Fn_Info, given, params: []^Type, re
 	}
 	if c.started_lets > 0 do needs(d.name)
 	return d.name
-}
-
-// The function that tells what a value of `iface` holds, as `describe` tells a value of that type: its type's name, a union's by its variant,
-// then its own text if it has a `toString`, or else what `debug` shows. Only the program's tables know which types it can be, so it's a
-// `dispatch` with a case for each, made as they are.
-@(private = "file")
-held_told :: proc(e: ^Expr, iface: ^Type) -> string {
-	key := tprintf("told %s", type_key(iface))
-	d, made := g.dispatch_of[key]
-	if !made {
-		d = new(Dispatch)
-		d.name = aprintf("dyn_%d", stable_id(tprintf("dyn %s", key)))
-		d.iface, d.method, d.ret, d.told = iface, "$heldDescribed", t_string, true
-		d.at, d.file, d.by = e, g.file, g.emitting
-		g.dispatch_of[strings.clone(key)] = d
-		append(&g.dispatches, d)
-		sbprintf(&g.protos, "static void %s_made(void);\n%s;\n", d.name, dispatch_signature(d))
-	}
-	if c.started_lets > 0 do needs(d.name)
-	return d.name
-}
-
-// The case of `held_told` for one table: what's in the box is read, not taken, as showing a value borrows it.
-@(private = "file")
-told_case :: proc(table: Table_Made) -> string {
-	t := canon(table.concrete)
-	ct := ctype(t)
-	b := strings.builder_make(context.temp_allocator)
-	sbprintf(&b, "  if (vt == %s) {{\n    SlBuilder b;\n    sl_b_init(&b);\n", table.name)
-	if ct.heap {
-		sbprintf(&b, "    %s v = (%s)self;\n", ct.name, ct.name)
-	} else {
-		sbprintf(&b, "    %s v = ((%s *)self)->v;\n", ct.name, held_box(ct))
-	}
-	is_union := t.kind == .Named && t.info != nil && (t.info.kind == .Union || is_by_value_union(t.info))
-	own := show_method(shown_as(t, false), false) != nil
-	if is_union {
-		access := is_by_value_union(t.info) ? "v." : "v->"
-		sbprintf(&b, "    sl_b_text(&b, %s);\n", c_string(fmt.tprintf("%s.", type_name(t))))
-		if own {
-			sbprintf(&b, "    switch (%stag) {{\n", access)
-			for variant, i in t.info.variants do sbprintf(&b, "    case %d: sl_b_text(&b, %s); break;\n", i, c_string(fmt.tprintf("%s: ", variant.name)))
-			strings.write_string(&b, "    default: break;\n    }\n")
-		}
-	} else if own || !shows_its_name(t) {
-		sbprintf(&b, "    sl_b_text(&b, %s);\n", c_string(fmt.tprintf("%s: ", type_name(t))))
-	}
-	sbprintf(&b, "    %s\n", interpolate_call(t, "&b", "v", inside = !own))
-	strings.write_string(&b, "    return sl_b_finish(&b);\n  }\n")
-	return strings.clone(strings.to_string(b))
-}
-
-// Whether what `debug` shows of a value starts with its type's name, as a record's does: `Quiet { secret: "***" }`.
-@(private = "file")
-shows_its_name :: proc(t: ^Type) -> bool {
-	s := shown_as(t, true)
-	if s.kind != .Named || s.info == nil || show_method(s, true) != nil do return false
-	if s.info.kind == .Union || is_by_value_union(s.info) do return true
-	return s.info.kind == .Record && !s.info.is_tuple && !is_list(s.info) && !is_table(s.info) && !is_query_row(s.info)
 }
 
 // The function that names the type a value of `iface` holds, for `shape.nameOfValue`. Only the program's tables know which types it can be,
@@ -3451,12 +3562,6 @@ cover_dispatches :: proc() -> bool {
 			// What's made for a table is asked for where the type became a value of the interface, as its table's own thunks are, unless it's
 			// the call's types that grew, as `h.next((b, b))` makes them do.
 			g.at, g.file, g.emitting = table.at, table.file, table.by
-			if d.told {
-				if c.started_lets > 0 do needs(table.name)
-				append(&d.cases, told_case(table))
-				added = true
-				continue
-			}
 			if d.names {
 				if c.started_lets > 0 do needs(table.name)
 				append(&d.cases, name_case(table))
@@ -3731,6 +3836,7 @@ find_instance :: proc(f: ^Fn_Info, from, to: []^Type) -> ^Instance {
 	identity := strings.builder_make(context.temp_allocator)
 	sbprintf(&identity, "fn %s:%s.%s", f.library == "prelude" ? f.library : (f.library != "" ? tprintf("std/%s", f.library) : (f.pkg != nil ? since_package_id(f.pkg) : "")), f.owner != nil ? f.owner.name : f.default_of != nil ? f.default_of.name : "", f.name)
 	for t, i in concrete do sbprintf(&identity, ",%s%s", type_key(t), parts[i])
+	if is_debug(f) && len(f.params) > 1 do strings.write_string(&identity, " with limits") // apart from `debug_alone`'s, which has the name it had
 	inst.name = aprintf("fn_%d_%s", content_id("fn", strings.to_string(identity)), c_field(f.name)) // two generated in one place, such as an engine's queries, go in order
 	params := make([dynamic]^Type)
 	if f.has_self {
@@ -7413,13 +7519,15 @@ finish_call :: proc(e: ^Expr, res: Res_Call, f: ^Fn_Info, to: []^Type, receiver,
 	}
 
 	g.at = e // what asked for it, if it's new
+	slots := res.slots
+	if is_debug(f) && !gives_a_limit(slots) do f, slots = debug_alone(f), slots[:min(1, len(slots))]
 	inst := instance_called(f, res.from, to)
 	offset := f.has_self ? 1 : 0
 	params := inst.params[offset:]
 	lends := e.v.(Call)
 	// What's lent in place is read at the call, after everything else here. `analyze_expr` has to walk them in this order too.
-	args := make([]string, len(res.slots))
-	for slot, i in res.slots {
+	args := make([]string, len(slots))
+	for slot, i in slots {
 		if slot != nil || i >= 64 do inst.given |= i >= 64 ? max(u64) : 1 << uint(i)
 		if lends_in_place(lends, lending, i + offset) do continue
 		switch {
@@ -7436,7 +7544,7 @@ finish_call :: proc(e: ^Expr, res: Res_Call, f: ^Fn_Info, to: []^Type, receiver,
 		}
 	}
 	after := make([dynamic]string, context.temp_allocator)
-	for slot, i in res.slots {
+	for slot, i in slots {
 		if lends_in_place(lends, lending, i + offset) do args[i] = lend_owned(slot, params[i], !param_borrowed(f, i + offset), &after)
 	}
 	receiver := receiver
@@ -10314,6 +10422,7 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 		if ctype(inst.to[0]) != ret_ct do return aprintf("  return (%s)sl_a0;\n", r), true
 		return "  return sl_a0;\n", true
 	case ".debug":
+		if len(inst.params) > 1 do return debug_cut_body(inst), true
 		shown := ctype(inst.to[0])
 		release := release_of(shown, "sl_a0")
 		return aprintf("  SlBuilder b;\n  sl_b_init(&b);\n  %s\n%s  return sl_b_finish(&b);\n", interpolate_call(inst.to[0], "&b", "sl_a0", inside = true), release != "" ? tprintf("  %s\n", release) : ""), true
@@ -10330,14 +10439,6 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 	case ".$asSame":
 		if types_equal(canon(inst.to[0]), canon(inst.to[1])) do return "  return sl_a0;\n", true
 		return aprintf("  sl_panic(\"__asSame\", \"`%s` isn't `%s`\");\n", type_name(inst.to[0]), type_name(inst.to[1])), true
-	case ".$heldDescribed":
-		t := canon(inst.to[0])
-		if t.kind != .Named || t.info == nil || t.info.kind != .Interface || is_bound_only(t.info) {
-			return aprintf("  SlBuilder b;\n  sl_b_init(&b);\n  %s\n%s  return sl_b_finish(&b);\n", interpolate_call(t, "&b", "sl_a0", inside = true), release_of(ctype(t), "sl_a0") != "" ? tprintf("  %s\n", release_of(ctype(t), "sl_a0")) : ""), true
-		}
-		told := held_told(nil, t)
-		release := release_of(ctype(t), "sl_a0")
-		return aprintf("  %s_made();\n  SlString *out = %s(sl_a0.self, sl_a0.vt);\n%s  return out;\n", told, told, release != "" ? tprintf("  %s\n", release) : ""), true
 	case ".$typeName":
 		t := canon(inst.to[0])
 		b := strings.builder_make(context.temp_allocator)
@@ -11510,6 +11611,8 @@ generate_pass :: proc(file: ^Source_File, mode: Generate_Mode, tasks: bool) -> s
 	if mode == .Tests && machine do strings.write_string(&out, "#include <time.h>\n#include <unistd.h>\n")
 	if mode == .Tests && (test_counters || test_bench) do strings.write_string(&out, COUNTERS_H)
 	// WASI has no signals, sockets or other processes, and its test `main` asks whatever runs it for what those are for.
+	// With the includes, as what's after them is hidden when the C is split into files, and each file that uses these has its own.
+	if g.cut_used do strings.write_string(&out, CUT_C)
 	if g.test_includes do strings.write_string(&out, "#include <errno.h>\n#include <fcntl.h>\n#include <limits.h>\n#include <time.h>\n#include <unistd.h>\n#ifndef __wasi__\n#include <signal.h>\n#include <sys/mman.h>\n#include <sys/socket.h>\n#include <sys/un.h>\n#include <sys/wait.h>\n#endif\n")
 	strings.write_string(&out, "\n")
 	layout := C_Layout{includes_end = strings.builder_len(out)}
@@ -12565,6 +12668,7 @@ SIM_TEST_GOES_HERE :: "/*sim test*/"
 // And where a test with a timeout, in the process that's given it, says when that is, so shrinking stops in time to say what it found.
 ANY_DEADLINE_GOES_HERE :: "/*any deadline*/"
 ANY_C :: #load("../runtime/any.c", string)
+CUT_C :: #load("../runtime/cut.c", string)
 
 @(private = "file")
 fixture_hashes :: proc(program: string) -> string {
