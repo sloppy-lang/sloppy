@@ -10,10 +10,10 @@
 // all of it.
 
 extern "sl_zstd.h" checked {
-  fn sl_zstd_decompress(data: string, maxBytes: int): string?
+  fn sl_zstd_decompress(data: Bytes, maxBytes: int): string?
   fn sl_zstd_too_large(): bool
   fn sl_zstd_error(): string
-  fn sl_zstd_enc_frame(data: string, level: int): string
+  fn sl_zstd_enc_frame(data: Bytes, level: int): string
 }
 
 pub type TooLarge = { max: int } // it decompresses to more than `max` bytes, as a small file made to expand would
@@ -32,7 +32,7 @@ fn levelChecked(level: int): int {
 // `data` decompressed. `maxBytes` caps the result; past it, this returns `TooLarge`. It's required because a few kilobytes can decompress to gigabytes.
 // It runs on another thread, so a big one doesn't hold up other tasks. As all of it is held anyway, a frame may have a window up to `maxBytes`.
 pub fn decompress(data: Bytes, maxBytes: int): Result<Bytes, Failure> {
-  let out = sl_zstd_decompress($unchecked(data), maxBytes) else {
+  let out = sl_zstd_decompress(data, maxBytes) else {
     if sl_zstd_too_large() { return Err(TooLarge { max: maxBytes }) }
     return Err(Invalid { why: sl_zstd_error() })
   }
@@ -41,13 +41,13 @@ pub fn decompress(data: Bytes, maxBytes: int): Result<Bytes, Failure> {
 
 // All of `data` as one frame, with its size and a checksum. `level` is 1 to 22: 1 is fastest, 3 is the `zstd` tool's, and 19 and up are slow and small, for
 // files made once. A big one doesn't hold up other tasks.
-pub fn compress(data: Bytes, level: int = 3): Bytes { return Bytes(sl_zstd_enc_frame($unchecked(data), levelChecked(level))) }
+pub fn compress(data: Bytes, level: int = 3): Bytes { return Bytes(sl_zstd_enc_frame(data, levelChecked(level))) }
 
 extern "sl_zstd.h" checked {
   type ZstdStream = "SlZstdStream *" drops sl_zstd_enc_stream_free
   fn sl_zstd_enc_stream_new(level: int, window: int): ZstdStream
   fn sl_zstd_enc_stream_free(s: ZstdStream)
-  fn sl_zstd_enc_stream_add(s: ZstdStream, data: string): string
+  fn sl_zstd_enc_stream_add(s: ZstdStream, data: Bytes): string
   fn sl_zstd_enc_stream_end(s: ZstdStream): string
 }
 
@@ -65,8 +65,8 @@ pub fn compressor(level: int = 3, window: int? = None): Compressor {
 pub fn Compressor.add(self, data: Bytes): Bytes {
   if data.length == 0 { return Bytes("") }
   self.started = true
-  if let s = self.stream { return Bytes(sl_zstd_enc_stream_add(s, $unchecked(data))) }
-  return Bytes(sl_zstd_enc_frame($unchecked(data), self.level))
+  if let s = self.stream { return Bytes(sl_zstd_enc_stream_add(s, data)) }
+  return Bytes(sl_zstd_enc_frame(data, self.level))
 }
 
 // What has to come last: the end of the frame with `window`, or an empty frame if nothing was added, as zstd is at least one frame.
@@ -77,14 +77,14 @@ pub fn Compressor.finish(self): Bytes {
   }
   if self.started { return Bytes("") }
   self.started = true
-  return Bytes(sl_zstd_enc_frame("", self.level))
+  return Bytes(sl_zstd_enc_frame(Bytes(""), self.level))
 }
 
 extern "sl_zstd.h" checked {
   type UnzstdState = "SlUnzstd *" drops sl_unzstd_free
   fn sl_unzstd_new(window: int): UnzstdState
   fn sl_unzstd_free(z: UnzstdState)
-  fn sl_unzstd_feed(z: UnzstdState, data: string)
+  fn sl_unzstd_feed(z: UnzstdState, data: Bytes)
   fn sl_unzstd_next(z: UnzstdState, last: bool): string?
   fn sl_unzstd_done(z: UnzstdState): bool
 }
@@ -102,7 +102,7 @@ pub mutable opaque type Decompressor = { z: UnzstdState, maxBytes: int?, var mad
 // A new one for each file. Past `maxBytes` bytes of output, if there is one, `next` is a `TooLarge`.
 pub fn decompressor(maxBytes: int? = None, window: int = 8 << 20): Decompressor { return Decompressor { z: sl_unzstd_new(window), maxBytes, made: 0, ended: false } }
 
-pub fn Decompressor.add(self, piece: Bytes) { sl_unzstd_feed(self.z, $unchecked(piece)) } // more of it, cut anywhere
+pub fn Decompressor.add(self, piece: Bytes) { sl_unzstd_feed(self.z, piece) } // more of it, cut anywhere
 
 pub fn Decompressor.end(self) { self.ended = true } // no more is coming: `next` returns what's left, and an `Err` if it was cut short
 

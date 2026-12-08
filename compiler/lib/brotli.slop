@@ -12,7 +12,7 @@
 import std/gzip
 
 extern "sl_brotli.h" checked {
-  fn sl_brotli_decompress(data: string, maxBytes: int): string?
+  fn sl_brotli_decompress(data: Bytes, maxBytes: int): string?
   fn sl_brotli_too_large(): bool
   fn sl_brotli_error(): string
 }
@@ -28,7 +28,7 @@ pub fn Invalid.toString(self): string { return self.why } // what's wrong, in wo
 // `data` decompressed. `maxBytes` caps the result; past it, this returns `TooLarge`. It's required because a few kilobytes can decompress to gigabytes.
 // It runs on another thread, so a big one doesn't hold up other tasks. As all of it is held anyway, any window is read.
 pub fn decompress(data: Bytes, maxBytes: int): Result<Bytes, Failure> {
-  let out = sl_brotli_decompress($unchecked(data), maxBytes) else {
+  let out = sl_brotli_decompress(data, maxBytes) else {
     if sl_brotli_too_large() { return Err(TooLarge { max: maxBytes }) }
     return Err(Invalid { why: sl_brotli_error() })
   }
@@ -39,7 +39,7 @@ extern "sl_brotli.h" checked {
   type UnbrotliState = "SlUnbrotli *" drops sl_unbrotli_free
   fn sl_unbrotli_new(window: int): UnbrotliState
   fn sl_unbrotli_free(b: UnbrotliState)
-  fn sl_unbrotli_feed(b: UnbrotliState, data: string)
+  fn sl_unbrotli_feed(b: UnbrotliState, data: Bytes)
   fn sl_unbrotli_next(b: UnbrotliState, last: bool): string?
   fn sl_unbrotli_done(b: UnbrotliState): bool
 }
@@ -57,7 +57,7 @@ pub mutable opaque type Decompressor = { b: UnbrotliState, maxBytes: int?, var m
 // A new one for each file. Past `maxBytes` bytes of output, if there is one, `next` is a `TooLarge`.
 pub fn decompressor(maxBytes: int? = None, window: int = 16 << 20): Decompressor { return Decompressor { b: sl_unbrotli_new(window), maxBytes, made: 0, ended: false } }
 
-pub fn Decompressor.add(self, piece: Bytes) { sl_unbrotli_feed(self.b, $unchecked(piece)) } // more of it, cut anywhere
+pub fn Decompressor.add(self, piece: Bytes) { sl_unbrotli_feed(self.b, piece) } // more of it, cut anywhere
 
 pub fn Decompressor.end(self) { self.ended = true } // no more is coming: `next` returns what's left, and an `Err` if it was cut short
 
