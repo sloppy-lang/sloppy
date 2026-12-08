@@ -1,0 +1,18 @@
+// What a function of a block `frees` with is a C name of that block's header as much as the function's own: the runtime's can't be one,
+// on a return or on an `out` parameter, even when a block of sloppy.h declares it. A function of the header's own is fine.
+extern "sloppy.h" checked {
+  fn sl_free(text: string)
+  fn sl_buf_free(text: string)
+}
+
+extern "mine.h" {
+  fn made(): string frees sl_free // error `sl_free`: `sl_free` is declared by Sloppy's runtime, in the C every program is compiled with, so another can't be declared here
+  fn give(said: out string frees sl_buf_free): int // error `sl_buf_free`: `sl_buf_free` is declared by Sloppy's runtime
+  fn mine_free(text: string)
+  fn kept(): string frees mine_free
+  fn lent(said: out string frees mine_free): int
+}
+
+fn main() {
+  print("${made()} ${kept()}")
+}

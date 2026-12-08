@@ -1,6 +1,18 @@
 // A request's `connection` and `routeNumber` are fields like the rest, so a program can set them to anything. What C reads them by checks
 // them: a connection number that isn't the request this task is answering is no connection, and a route number no route was given is no route.
+// So is one a handler sets to another request's, over a real socket: it's the other's, which this task isn't answering.
 import std/http
+import std/tasks { Atom }
+
+link "support/http_client.c"
+
+extern "support/http_client.h" {
+  fn client_exchange(port: int, request: string): string
+}
+
+fn body(reply: string): string {
+  return (reply.splitOnce("\r\n\r\n") ?? ("", reply))[1]
+}
 
 fn main() {
   let made = http.request("GET", "/") with { connection: 12345, routeNumber: 99999 }
@@ -10,4 +22,24 @@ fn main() {
   print(debug(routed.route())) // expect: None
   let app = http.app().get("/", (r: http.Request) => http.text("${r.connection}"))
   print(app.handle(made).body) // expect: 0
+
+  let earlier = Atom.new(0)
+  let served = http.app().get("/", (r: http.Request) => {
+    let before = earlier.get()
+    earlier.update(_ => r.connection)
+    let other = r with { connection: before }
+    let asked = http.request("GET", "/") with { connection: before }
+    return http.text("${r.connection != 0} ${before != r.connection} ${r.clientAddress().isSome()} ${debug(other.clientAddress())} ${debug(asked.clientAddress())}")
+  })
+  let server = http.bind("127.0.0.1", 0).expect("binding")
+  let port = server.port
+  scope s {
+    s.spawn(() => {
+      defer server.stop()
+      let ask = "GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"
+      print(body(client_exchange(port, ask))) // expect: true true true None None
+      print(body(client_exchange(port, ask))) // expect: true true true None None
+    })
+    served.serve(server)
+  }
 }
