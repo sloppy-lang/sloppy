@@ -5182,9 +5182,9 @@ coerce :: proc(got, want: ^Type, at: ^Expr, what: string = "", may_lift := true)
 		help = fmt.tprintf("Show it as text with interpolation: `\"${{%s}}\"`.", written(at))
 	case w.kind == .Prim && (is_int_prim(w.prim) || is_float_prim(w.prim)) && (g.kind == .Var && g.literal != .None || g.kind == .Prim && (is_int_prim(g.prim) || is_float_prim(g.prim))):
 		help = fmt.tprintf("Sloppy has no implicit conversions. Write `%s(%s)` to convert it.", type_name(w), written(at))
-	case g.kind == .Fn && w.kind == .Fn && len(g.params) == len(w.params) && prune(w.ret).kind != .Void && !types_equal(g.ret, w.ret) && assignable(g.ret, w.ret):
-		// Its result has to be converted to fit, which a function held in a variable doesn't get. A closure does, and so does a function by
-		// name, which is made into one.
+	case g.kind == .Fn && w.kind == .Fn && len(g.params) == len(w.params) && prune(w.ret).kind != .Void && !types_equal(g.ret, w.ret) && (assignable(g.ret, w.ret) || lifts_into_option(g.ret, w.ret) && assignable(g.ret, prune(w.ret).args[0])):
+		// Its result has to be converted to fit, widened or made an option, which a function held in a variable doesn't get. A closure does,
+		// and so does a function by name, which is made into one.
 		params := make([dynamic]string, context.temp_allocator)
 		for _, i in g.params do append(&params, fmt.tprintf("a%d", i + 1))
 		listed := strings.join(params[:], ", ", context.temp_allocator)
