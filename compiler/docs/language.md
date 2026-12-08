@@ -157,8 +157,8 @@ fn main(args: List<string>): Result<void> {
 - **A plain `fn` can't capture anything mutable,** and `s.spawn` and HTTP handlers take a plain `fn`. Copy what it needs into a `let` of immutable data, pass values through a `Channel`, or share a value in an `Atom`: `let seen = tasks.Atom.new(0)`, `seen.update(n => n + 1)`, `seen.get()`. The function passed to `update` can't wait, and a process's threads and workers share one `Atom`. `mutable` on a `type`, `fn` or `interface` means it can hold changing state, so it stays on its task.
 - **Everything is private to its package** unless it's declared `pub`. A `pub` function that returns a value declares its return type; anything else may omit it.
 - **`import` names the package,** and what's in it is qualified, as in `time.Instant`, unless the import lists it: `import std/time { Instant }`, or `import std/time.*` for all of it. Without `std/`, it's the project's package or a dependency's.
-- **A type conforms to an interface only if it declares it:** `type Square: Shape = { side: float }`. Only having the methods is an error where it's used as one. If it's `pub`, so are its methods for a public interface, as `marshal` is for `Marshal<string>`.
-  - A type that can't, as `int` or a library's, is listed by the interface's package: `interface Shown for int, string { ... }`.
+- **A type conforms to an interface only if it declares it:** `type Square: Shape = { side: float }`. Only having the methods is an error where it's used as one, but its own `compare` makes a type `Ord`, and its `toString`, `Shown`. If it's `pub`, so are its methods for a public interface, as `marshal` is for `Marshal<string>`.
+  - A type that can't, as `int` or a library's, is listed by the interface's package: `interface Priced for int, string { ... }`.
   - A method with a body, `fn m(self): T {...}`, is a default for types that don't write it, seeing `self` only through the interface.
   - A type of one value that declares one gets each method it doesn't write from what it holds: `type Email(string): Shown` has the `string`'s `toString`. What it holds has to conform too, or have the methods if it can't declare it. A parameter or return of the type itself is unwrapped and wrapped: `type Quantity(int): Arithmetic` has `qty * 2`.
 - **There's no reflection, inheritance or exceptions.** A panic ends the program, or only what's inside `tasks.catchPanic`.
@@ -173,9 +173,9 @@ fn main(args: List<string>): Result<void> {
   - `(x: int): int => x` gives a closure's return type, and `Page<Job> { items: [] }` a literal's type arguments.
   - After `?.`, a field, a method and an index all evaluate to `None` on an empty value: `user?.tags[0]`.
   - A top-level `let` can call a function. If anything uses it, it runs once before `main`, after the ones it needs, and it holds only immutable data.
-  - A type parameter `T` has `==` and `"${t}"` and nothing else unless it's bound by interfaces joined with `+`, as in `T: Ord + Shown`, with your own `interface Shown { fn toString(self): string }`.
+  - A type parameter `T` has `==` and `"${t}"` and nothing else unless it's bound by interfaces joined with `+`, as in `T: Ord + Shown`.
   - `fn largest<T: Ord>(a: T, b: T)` can use `<`, `T: Arithmetic` gives arithmetic and `0`, and `T: Shown` gives that interface's methods.
-  - Whatever conforms to an interface can be held as one, a listed number too: `let xs: List<Shown> = [cat, 5]` boxes the `5`. Its values compare by identity: `xs.contains(5)` is false.
+  - Whatever conforms to an interface can be held as one, a number too: `let xs: List<Shown> = [cat, 5]` boxes the `5`. Its values compare by identity: `xs.contains(5)` is false.
 
 ## On the wire
 

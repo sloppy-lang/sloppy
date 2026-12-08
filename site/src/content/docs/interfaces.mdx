@@ -48,7 +48,7 @@ fn main() {
 
 Its methods can leave out their parameter and return types, which come from the interface.
 
-A `pub` type's methods for a public interface it declares are `pub` too, as `marshal` and `unmarshal` are for `Marshal<string>`, and `compare` for `Ord`, which a `compare` that orders its type makes it whether it says so or not. Any package can call them through the interface, so they say they can, as in Go. The error says where to write it, and `sloppy fix` writes it:
+A `pub` type's methods for a public interface it declares are `pub` too, as `marshal` and `unmarshal` are for `Marshal<string>`, `compare` for `Ord`, which a `compare` that orders its type makes it whether it says so or not, and `toString` for `Shown`, which its own `toString(self): string` makes it. Any package can call them through the interface, so they say they can, as in Go. The error says where to write it, and `sloppy fix` writes it:
 
 ```slop fails "so it has to be `pub`"
 pub interface Shape {
@@ -140,7 +140,7 @@ type Post: Titled, Tagged = { text: string }
 fn main() {}
 ```
 
-A type the interface lists, as `int` in `interface Shown for int`, has a default only where it's used as the interface, as nothing can add a method to `int`. A type of one value gets a method from what it holds before it takes a default. A method with no `self` can't have a default.
+A type the interface lists, as `int` in `interface Printable for int`, has a default only where it's used as the interface, as nothing can add a method to `int`. A type of one value gets a method from what it holds before it takes a default. A method with no `self` can't have a default.
 
 ## Asking for `Marshal`
 
@@ -166,19 +166,19 @@ That prints `{"text":"hi"}` and `{"n":2}`. A `T: Sent` is a `T: Marshal`. A held
 
 ## A type that can't declare it
 
-A number or a string has no declaration of yours to add `: Shown` to. The interface lists them instead:
+A number or a string has no declaration of yours to add `: Printable` to. The interface lists them instead:
 
 ```slop
-interface Shown for int, string {
+interface Printable for int, string {
   fn toString(self): string
 }
 
-type Cat: Shown = { name: string }
+type Cat: Printable = { name: string }
 
 fn Cat.toString(self) { return "cat ${self.name}" }
 
 fn main() {
-  let things: List<Shown> = [Cat { name: "Tom" }, 5, "five"]
+  let things: List<Printable> = [Cat { name: "Tom" }, 5, "five"]
   print("${things}")
 }
 ```
@@ -190,10 +190,6 @@ Only the package that declares an interface can list types for it, and each must
 Methods can't be added to a built-in type or to another package's type. For an interface from another package, wrap the type. A type of one value that conforms to an interface gets the methods it doesn't define from the value it holds:
 
 ```slop
-interface Shown {
-  fn toString(self): string
-}
-
 type Email(string): Shown
 type Cents(int): Shown
 
@@ -205,7 +201,7 @@ fn main() {
 }
 ```
 
-`Email` gets `toString` from the string, and `Cents` writes its own. Only the named interface's methods come along, so an `Email` isn't a `string`.
+`Email` gets `toString` from the string, and `Cents` writes its own. Only the named interface's methods come along, so an `Email` isn't a `string`. `Shown` is the prelude's interface of a `toString`, which `Cents` would be without saying so, and `Email` is because it says so.
 
 ## Generics
 
@@ -303,11 +299,11 @@ fn main() {
 }
 ```
 
-There's no `Eq`, `Hash` or `ToString` to write. Every type has `==`, and every type but an optional or a `Result` can be put in a string. A map's keys are hashed as well, and a key type that can't be, such as a function, is an error where the map is made.
+There's no `Eq`, `Hash` or `ToString` to write. Every type has `==`, and every type but an optional or a `Result` can be put in a string. A type with its own `toString(self): string` is `Shown` without saying so, as one with a `compare` is `Ord`: a `T: Shown`, or a `Shown` arm of a `match type`, can call it, a private type's too. A map's keys are hashed as well, and a key type that can't be, such as a function, is an error where the map is made.
 
 ## Exceptions
 
-`Ord` and `Marshal` aren't declared. A type has an order from its `compare` method, and can be encoded if its fields can.
+`Ord`, `Shown` and `Marshal` aren't declared. A type has an order from its `compare` method, is `Shown` by its own `toString`, and can be encoded if its fields can.
 
 Values of an interface's type compare by identity, not by the value they hold. Another boxed `5` isn't the first one, so a list of them that holds a `5` still returns `false` from `contains(5)`.
 
