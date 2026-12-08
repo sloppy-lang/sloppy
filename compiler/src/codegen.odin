@@ -8113,15 +8113,14 @@ gen_conversion :: proc(e: ^Expr, v: Call, res: Res_Conversion) -> string {
 		}
 		return checked_temp(to_ct, "SL_CONVERT", value, where_text(e.pos))
 	}
-	// New and opaque types are their base in memory. What's given becomes the base first, as a `Cat` does to be held by `type Pet(Shown)`.
+	// New and opaque types are their base in memory. What's given becomes the base first, as a `Cat` does to be held by `type Pet(Shown)`,
+	// an `int` by `type U(int | string)`, and a function value that gives something by `type Handler(fn(int))`.
 	value := gen_expr(value_expr)
 	held := canon(mono(value_expr.type))
 	if made := canon(mono(v.asks ? canon(mono(e.type)).args[0] : e.type)); made.kind == .Named && made.info.kind == .Distinct && made.info.base != nil {
 		base := canon(subst(made.info.base, made.info.params, made.args))
-		if base.kind == .Named && base.info.kind == .Interface && type_key(base) != type_key(held) {
-			value = convert(value, held, base)
-			held = base
-		}
+		value = convert(value, held, base)
+		held = base
 	}
 	if v.asks do return gen_ruled(e, res.info, value, canon(mono(e.type)).args[0], ctype(held))
 	if !v.unchecked && !g.in_decoder do gen_rule_check(e, res.info, value, ctype(held))

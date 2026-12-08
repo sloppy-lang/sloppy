@@ -15,6 +15,22 @@ type WithDefault = { run: fn(int) = big }
 interface Maker { fn make(self): fn(int) }
 interface Getter { fn get(self): int | string }
 type Thing: Maker, Getter = { label: string }
+// A bound that's another interface, whose table gives less than the bound's method says.
+interface Wide for Narrow {
+  fn get(self): int | string
+  fn maker(self): fn(int)
+}
+interface Narrow {
+  fn get(self): int
+  fn maker(self): fn(int): Big
+}
+type Slim: Narrow = { label: string }
+// Types of one value, made of what has to be converted first.
+type Handler(fn(int))
+type Either(int | string)
+
+fn Slim.get(self): int { return self.label.length }
+fn Slim.maker(self): fn(int): Big { return big }
 
 fn Thing.make(self): fn(int): string {
   let label = self.label
@@ -231,6 +247,25 @@ fn throughInterfaces() {
   print(got(Thing { label: "four" })) // expect: 4
   let getter: Getter = Thing { label: "three" }
   print(got(getter)) // expect: 5
+  let narrow: Narrow = Slim { label: "slim" }
+  print(viaWide(narrow)) // expect: big 1
+  // expect: 4
+}
+
+fn viaWide<W: Wide>(w: W): string {
+  w.maker()(1)
+  return "${w.get()}"
+}
+
+// What a type of one value is made of becomes what it holds, as it's held.
+fn oneValue() {
+  let m = money
+  Handler(m).value(12) // expect: money 12
+  let handlers = [Handler(big), Handler(text), Handler(quiet)]
+  for h in handlers { h.value(13) }
+  // expect: big 13
+  // expect: text 13
+  print("${Either(5).value} ${Either("five").value}") // expect: 5 "five"
 }
 
 // Held by a closure that goes to other cores.
@@ -253,6 +288,7 @@ fn main() {
   alike()
   lentAndPointers()
   throughInterfaces()
+  oneValue()
   shared()
   places(true)
   // expect: big 2
