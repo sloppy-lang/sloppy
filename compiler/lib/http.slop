@@ -2377,8 +2377,7 @@ let JSON_ARRAY = Framing { type: "application/json", open: "[", between: ",", cl
 // Where a `.jsonArray` or a `.csv` route's handler sends its items, one at a time: they go out as one JSON array, or as the lines of a CSV file. They're held until
 // there's enough to be worth sending, or they've waited a second.
 pub mutable opaque type Rows<Item> = {
-  stream: Stream<string>,
-  encode: fn(Item): Bytes,
+  stream: Stream<Item>, // whose `encode` makes an item text, and which a download's `Bytes` don't go through
   framing: Framing,
   encoding: string?, // the encoding the head names, if any
   encoder: Encoder?,
@@ -2391,7 +2390,8 @@ pub mutable opaque type Rows<Item> = {
 // Sends the next item, as JSON or a line of CSV. If the client has gone, or hasn't read anything for `readTimeout`, this ends the handler, as anywhere else it would wait.
 pub fn Rows.send(self, item: Item) {
   if !self.stream.open.get() { panic("this array's handler has finished, so its client has gone") }
-  let piece = self.encode(item)
+  // A download's piece as it is, which has no text to go through, and anything else as the route's own text.
+  let piece = if $isType<Item, Bytes>() { $asSame<Item, Bytes>(item) } else { Bytes(self.stream.encode(item)) }
   self.pending.push(Bytes(if self.any { self.framing.between } else { self.framing.open }))
   self.pending.push(piece)
   self.any = true
@@ -2445,14 +2445,14 @@ fn wholeArray(framing: Framing, lines: string, body: Bytes): Response {
 // one. Each route must opt in to compression, since a response holding both a secret and attacker-chosen text can leak the secret through its size.
 pub fn Api.jsonArray<Item: Marshal, Path: Marshal = void, Query: Marshal = void, E>(self, pattern: string, handler: fn(Req<Ctx, void, Path, Query>, Rows<Item>): Result<void, E>, encodings: List<Encoding> = []): Api<Ctx> {
   let format = self.format
-  let encode: fn(Item): Bytes = value => Bytes(if let f = format { f.encode(value) } else { jsonText.encode(value) })
+  let encode: fn(Item): string = value => if let f = format { f.encode(value) } else { jsonText.encode(value) }
   let c = self.collector else { return self.framed<Item, Path, Query, E>(pattern, handler, encodings, JSON_ARRAY, encode) }
   let told = c.route<void, Path, Query, List<Item>, E>(self.placing("GET", pattern), .JsonArray)
   return self.framed<Item, Path, Query, E>(pattern, handler, encodings, JSON_ARRAY, encode).collectingRoute(told, self.placing("GET", pattern))
 }
 
 // `.jsonArray`, for anything that's items one after another with something around them.
-fn Api.framed<Item, Path: Marshal, Query: Marshal, E>(self, pattern: string, handler: fn(Req<Ctx, void, Path, Query>, Rows<Item>): Result<void, E>, encodings: List<Encoding>, framing: Framing, encode: fn(Item): Bytes): Api<Ctx> {
+fn Api.framed<Item, Path: Marshal, Query: Marshal, E>(self, pattern: string, handler: fn(Req<Ctx, void, Path, Query>, Rows<Item>): Result<void, E>, encodings: List<Encoding>, framing: Framing, encode: fn(Item): string): Api<Ctx> {
   let params = checkPath<Path>(pattern)
   checkQuery<Query>(pattern)
   let enter = self.enter
@@ -2465,9 +2465,9 @@ fn Api.framed<Item, Path: Marshal, Query: Marshal, E>(self, pattern: string, han
     let coded = if let e = chosen { "Content-Encoding: ${e.name}\r\n" } else { "" }
     let head = "Content-Type: ${framing.type}\r\n${framing.lines}X-Accel-Buffering: no\r\n${vary}${coded}${corsLines(cors, request)}"
     let answer: fn(Req<Ctx, void, Path, Query>): Result<void, E> = req => {
-      let refused = runStream<string, E>(req.request, head, text => text, stream => {
+      let refused = runStream<Item, E>(req.request, head, encode, stream => {
         sl_http_stream_chunked(stream.conn)
-        let out = Rows { stream, encode, framing, encoding: chosen?.name, encoder: if let e = chosen { Some(e.start()) } else { None }, pending: MutList.empty(), held: 0, any: false, sentAt: sl_http_now_ms() }
+        let out = Rows { stream, framing, encoding: chosen?.name, encoder: if let e = chosen { Some(e.start()) } else { None }, pending: MutList.empty(), held: 0, any: false, sentAt: sl_http_now_ms() }
         return match handler(req, out) {
           Ok(_) => {
             whole.set(out.finish(vary))
@@ -2502,9 +2502,9 @@ pub fn Group.jsonArray<Item: Marshal, Path: Marshal = void, Query: Marshal = voi
 pub fn Api.download<Path: Marshal = void, Query: Marshal = void, E>(self, pattern: string, handler: fn(Req<Ctx, void, Path, Query>, Rows<Bytes>): Result<void, E>, contentType: string = "application/octet-stream", filename: string? = None, encodings: List<Encoding> = []): Api<Ctx> {
   if contentType.contains("\r") || contentType.contains("\n") { panic("a content type can't have line breaks in it") }
   let framing = Framing { type: contentType, open: "", between: "", close: "", what: "a download", lines: if let name = filename { "Content-Disposition: ${attachment(name)}\r\n" } else { "" } }
-  let c = self.collector else { return self.framed<Bytes, Path, Query, E>(pattern, handler, encodings, framing, piece => piece) }
+  let c = self.collector else { return self.framed<Bytes, Path, Query, E>(pattern, handler, encodings, framing, _ => "") } // `Rows.send` sends a piece as it is
   let told = c.route<void, Path, Query, Bytes, E>(self.placing("GET", pattern), .Download { contentType })
-  return self.framed<Bytes, Path, Query, E>(pattern, handler, encodings, framing, piece => piece).collectingRoute(told, self.placing("GET", pattern))
+  return self.framed<Bytes, Path, Query, E>(pattern, handler, encodings, framing, _ => "").collectingRoute(told, self.placing("GET", pattern))
 }
 
 pub fn Group.download<Path: Marshal = void, Query: Marshal = void, E>(self, pattern: string, handler: fn(Req<Ctx, void, Path, Query>, Rows<Bytes>): Result<void, E>, contentType: string = "application/octet-stream", filename: string? = None, encodings: List<Encoding> = []): Group<Ctx> { // `Api.download`
