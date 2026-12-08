@@ -1,10 +1,10 @@
 // What's drawn again when one word changes has to come out as if all of it were. There's nothing behind the first word, its glyphs stand far out of its box, and a see-through box in a clip goes well past what changes.
 import std/gooey.*
 
-mutable type Shown = { var other: bool }
+mutable type Showing = { var other: bool }
 
 fn main() {
-  let shown = Shown { other: false }
+  let shown = Showing { other: false }
   runSurfaces(() => {
     Window("bands", width: 300, height: 400, background: COLOR_CLEAR) {
       for press in keyPresses() {

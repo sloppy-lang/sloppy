@@ -7,8 +7,8 @@ import std/openapi
 type Order = { id: int, customer: string, note: string? }
 type OrderPath: Marshal = { id: int }
 type Patch: Marshal = { target: string, piece: Html }
-type Shown = { n: int }
-fn Shown.toString(self): string { return "<${self.n}>" }
+type Angled = { n: int }
+fn Angled.toString(self): string { return "<${self.n}>" }
 
 fn row(o: Order): Html {
   return fragment("<tr id=\"order-${o.id}\"><td>${o.customer}</td>${o.note.map(n => fragment("<td>${n}</td>"))}</tr>")
@@ -33,7 +33,7 @@ fn main(): Result<void> {
   print(http.page("<table>${orders.map(row)}</table>").body)
   print("${fragment("<b>${fragment("<i>${"<&>"}</i>")}</b>")}")
   // Everything else is shown as it would be anywhere, and escaped.
-  print(fragment("${1} ${1.5} ${true} ${'<'} ${Shown { n: 1 }}").toString())
+  print(fragment("${1} ${1.5} ${true} ${'<'} ${Angled { n: 1 }}").toString())
   // A string that isn't written there is all text.
   let evil = "<script>alert('x' & \"y\")</script>"
   print(fragment(evil).toString())

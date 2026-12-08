@@ -6,7 +6,7 @@ type Holder = { name: string, f: fn(int): int }
 type Never(int) where self > 10 && self < 5
 type Gap(float) where self > 1 && self < 1
 type Bag = { items: List<int> }
-type Shown = { bag: Bag }
+type Bagged = { bag: Bag }
 type Box<T> = { item: T }
 type Two = { a: Box<int>, b: Box<fn(int): int> }
 type Color =
@@ -32,7 +32,7 @@ sim test "what can't be made" {
   let _ = any<Never>() // error: `Never` has a rule, `self > 10 && self < 5`, that nothing keeps
   let _ = any<Gap>() // error: `Gap` has a rule, `self > 1 && self < 1`, that nothing keeps
   let _ = any<List<TimeZone>>() // error: `time.TimeZone` is `opaque`, so only `time` knows what it's made of
-  let _ = any<Shown>() // error: `bag`, a `Bag`, has an `any` that takes `self`, so it isn't what makes one
+  let _ = any<Bagged>() // error: `bag`, a `Bag`, has an `any` that takes `self`, so it isn't what makes one
   let _ = any<Two>() // error: `b.item`, a `fn(int): int`, is a function
   let _ = any<Color>() // error: `Color` has an `any` that doesn't take one `test.Choices`, so it isn't what makes one
   let _ = any<Loop>() // error: `any` can't make a `Loop`, as every one holds another, with no end

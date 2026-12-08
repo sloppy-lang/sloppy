@@ -1,0 +1,23 @@
+// A type with a `toString` of its own is `Shown` without saying so, as a value held as one, under a bound and in a `match type` arm, and
+// so are the numbers and `string`. One that says `: Shown` is one too.
+type Tag = { name: string }
+fn Tag.toString(self): string { return "tag ${self.name}" }
+type Says: Shown = { n: int }
+fn Says.toString(self): string { return "says ${self.n}" }
+type Bare = { n: int }
+
+fn said<T: Shown>(x: T): string { return x.toString() }
+
+fn told<T>(x: T): string {
+  return match type T {
+    Shown => "shown ${x}"
+    _ => "not shown"
+  }
+}
+
+fn main() {
+  let held: List<Shown> = [Tag { name: "a" }, Says { n: 2 }]
+  print(held.map(h => h.toString()).join(", ")) // expect: tag a, says 2
+  print("${said(Tag { name: "b" })}, ${said(3)}, ${said("text")}, ${said(1.5)}") // expect: tag b, 3, text, 1.5
+  print("${told(Tag { name: "c" })}, ${told(Bare { n: 1 })}, ${told(true)}") // expect: shown tag c, not shown, shown true
+}

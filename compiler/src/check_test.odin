@@ -4991,15 +4991,15 @@ fn main(): Result<void> {
 a_failed_assert_says_what_it_saw :: proc(t: ^testing.T) {
 	dir := "build/assert_test"
 	write_program(t, dir, {{"a.slop", `type P = { n: int }
-type Shown = { n: int }
-fn Shown.toString(self): string { return "shown ${self.n}" }
+type Pictured = { n: int }
+fn Pictured.toString(self): string { return "shown ${self.n}" }
 fn two(): int { return 2 }
 test "numbers" { assert two() + 1 == 5 }
 test "strings" { assert "a".upper() != "A" }
 test "records" { assert P { n: 1 } == P { n: 2 } }
 test "order" { assert 3 < two() }
 test "floats" { assert 1.5 >= 2 }
-test "toString" { assert Shown { n: 1 } == Shown { n: 2 } }
+test "toString" { assert Pictured { n: 1 } == Pictured { n: 2 } }
 test "optional" { assert [1].first() == None }
 test "plain" {
   let on = false
@@ -5047,7 +5047,7 @@ test "sides of and" {
 		"a.slop:7: assertion failed: P { n: 1 } == P { n: 2 }\n  left:  P { n: 1 }\n  right: P { n: 2 }\n",
 		"a.slop:8: assertion failed: 3 < two()\n  left:  3\n  right: 2\n",
 		"a.slop:9: assertion failed: 1.5 >= 2\n  left:  1.5\n  right: 2.0\n",
-		"a.slop:10: assertion failed: Shown { n: 1 } == Shown { n: 2 }\n  left:  shown 1\n  right: shown 2\n",
+		"a.slop:10: assertion failed: Pictured { n: 1 } == Pictured { n: 2 }\n  left:  shown 1\n  right: shown 2\n",
 		"a.slop:11: assertion failed: [1].first() == None\n  left:  Some(1)\n  right: None\n",
 		"a.slop:14: assertion failed: on && two() == 2\n  on = false\nbuild/assert_test/a.slop:",
 		"a.slop:16: assertion failed: !(1 == 1)\n  1 == 1 = true\nbuild/assert_test/a.slop:",

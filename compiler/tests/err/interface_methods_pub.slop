@@ -47,6 +47,16 @@ fn Seat.compare(self, other: Seat): int { return self.row - other.row } // error
 pub type Odd = { n: int }
 fn Odd.compare(self, other: int): int { return self.n - other }
 
+// A `toString` of its own makes a type `Shown`, said or not, so on a public type it's `pub`. One that gives something else doesn't.
+pub type Label = { n: int }
+fn Label.toString(self): string { return "label" } // error: `Label.toString` is part of how `Label` is `Shown`, so it has to be `pub`, as `Label` is
+pub type Says: Shown = { n: int }
+fn Says.toString(self): string { return "says" } // error: `Says.toString` is part of how `Says` is `Shown`, so it has to be `pub`, as `Says` is
+pub type Counted = { n: int }
+fn Counted.toString(self): int { return self.n }
+type Quiet = { n: int }
+fn Quiet.toString(self): string { return "quiet" }
+
 pub type Plain: Marshal = { n: int }
 fn Plain.marshal(self): string { return "plain" }
 

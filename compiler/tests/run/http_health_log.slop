@@ -3,14 +3,14 @@ import std/http
 import std/log
 import std/tasks { Atom }
 
-mutable type Shown: log.Sink = {}
+mutable type Printed: log.Sink = {}
 
-fn Shown.write(self, record: log.Record) { print("${record.level} ${record.logger}: ${record.message}") }
+fn Printed.write(self, record: log.Record) { print("${record.level} ${record.logger}: ${record.message}") }
 
-fn Shown.flush(self) {}
+fn Printed.flush(self) {}
 
 fn main() {
-  log.setup([log.sink(Shown {})])
+  log.setup([log.sink(Printed {})])
   let well = Atom.new(true)
   let mail: fn(): Result<void, Error> = () => if well.get() { Ok() } else { Err(Error("the mail server said no")) }
   let app = http.app().health("/readyz", checks: [http.check("mail", mail)])

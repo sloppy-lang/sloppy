@@ -1,0 +1,13 @@
+// `Shown` is a type with a `toString(self): string` of its own, said or not. One without, or whose `toString` gives something else, isn't.
+type Bare = { n: int }
+type Counted = { n: int }
+fn Counted.toString(self): int { return self.n }
+
+fn said<T: Shown>(x: T): string { return x.toString() }
+
+fn main() {
+  print(said(Bare { n: 1 })) // error: `said` needs its `T` to implement `Shown`, and `Bare` doesn't: it has no method `toString`
+  print(said(Counted { n: 1 })) // error: its `toString` returns `int` where the interface says `string`
+  let held: Shown = Bare { n: 1 } // error: `Bare` doesn't implement `Shown`: it has no method `toString`
+  print(held.toString())
+}

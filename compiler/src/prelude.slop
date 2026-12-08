@@ -1431,6 +1431,12 @@ interface Marshal<R = void> {} // what `json` can read and write; a type whose p
 interface Ord {} // `<`, `>`, `<=`, `>=` and being a `sortedBy` key: numbers, strings, `Char`, tuples of those, and types with `compare(self, other): int`
 interface Arithmetic {} // `+`, `-`, `*`, `/`, `%`, `-x`, an order, and `0` as a `T`: the numbers, and a type of one value that says `: Arithmetic`, as in `type Quantity(int): Arithmetic`
 
+// A type with a `toString` of its own, which `"${value}"` shows it with. One is `Shown` by its shape, as a type with a `compare` is `Ord`,
+// and can say so too. A `T: Shown`, or a `Shown` arm of a `match type`, calls it from another package, a private type's too.
+interface Shown {
+  fn toString(self): string
+}
+
 // A document as it is, for one whose shape isn't known before reading, like EXPLAIN output, a webhook or an OpenAPI file. `parse` reads one, a `match` or the methods
 // below walk it, and `write` writes it. An object keeps its keys in written order, each once. It's `Marshal` as plain JSON, so a record can type what it's sure of and
 // hold the rest as one: `type Envelope: Marshal = { op: int, d: json.Value }`, then `envelope.d.decode<Hello>()` once `op` shows what it is.

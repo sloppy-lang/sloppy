@@ -42,7 +42,7 @@ test "a button counts its clicks, by its text or its name" {
 
 // A window says whether anyone can see it, so work for what's seen can wait. A replay's `hide` and `show` stand in for the window
 // system's hidden, minimized and covered.
-component Shown() {
+component Visibility() {
   Window("shown", width: 200, height: 100) {
     Text(if windowShown() { "Seen" } else { "Hidden" })
   }
@@ -100,7 +100,7 @@ test "a file dialog is answered once, whatever kind it is, and cancelling is an 
 }
 
 test "a window says when it's hidden, and when it's shown again" {
-  let ui = UiTest.open(() => Shown())
+  let ui = UiTest.open(() => Visibility())
   assert ui.shows("Seen")
   ui.send("hide")
   assert ui.shows("Hidden")
@@ -109,7 +109,7 @@ test "a window says when it's hidden, and when it's shown again" {
 }
 
 test "a theme's palette changes what's drawn with its slots, at another alpha too, and an empty one puts them back" {
-  let ui = UiTest.open(() => Shown())
+  let ui = UiTest.open(() => Visibility())
   assert COLOR_GROUND.resolve() == Color(0x161616FF) && COLOR_CLEAR.resolve() == COLOR_CLEAR
   setPalette(Map.empty().put(1, Color(0xF7F7F6FF)).put(9, Color(0xC8262CFF)))
   assert COLOR_GROUND.resolve() == Color(0xF7F7F6FF) && COLOR_DANGER.withAlpha(0x1F).resolve() == Color(0xC8262C1F)

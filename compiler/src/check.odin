@@ -13,7 +13,7 @@ PRELUDE := #load("prelude.slop", string)
 
 option_info, result_info, error_info, list_info, range_info, chars_info, graphemes_info, bytes_info, template_info, html_template_info, html_info, rendered_info, redacted_info: ^Named_Info
 // The prelude's bounds known here, because what they give is built in: `Ord` is `<` and `sortedBy`, `Arithmetic` is `+` and the rest, `Marshal` is the wire.
-ord_info, arithmetic_info, marshal_info: ^Named_Info
+ord_info, arithmetic_info, marshal_info, shown_info: ^Named_Info
 
 // Whether the type being resolved is written as a bound or a conformance, the only place `Ord`, `Arithmetic` and `Marshal` can go: see `is_bound_only`.
 // `typeArgsOf<T, Marshal>()` names one as a bound does.
@@ -1006,6 +1006,7 @@ declare_all :: proc(ast: ^File_AST) {
 		ord_info = c.pkg.types["Ord"]
 		arithmetic_info = c.pkg.types["Arithmetic"]
 		marshal_info = c.pkg.types["Marshal"]
+		shown_info = c.pkg.types["Shown"]
 	}
 
 	// What a type's parameters are bound by, now that every interface has a name. A `T` of a `Marshal` type is taken to be `Marshal`, and
@@ -3157,6 +3158,7 @@ says_it_is :: proc(t, iface: ^Type) -> bool {
 	t, iface := prune(t), prune(iface)
 	if iface.kind != .Named || iface.info.kind != .Interface || is_bound_only(iface.info) do return true
 	if t.kind != .Named && t.kind != .Variant && t.kind != .Prim do return false
+	if iface.info == shown_info && shown_by_shape(t.info) do return true
 	for target in t.info.conforms {
 		said := prune(target)
 		if said.kind != .Named || said.info != iface.info do continue
@@ -3542,6 +3544,7 @@ check_conformance :: proc(info: ^Named_Info) {
 	// would one that says so. One it isn't has been told so, and is told about what's `pub` once it is.
 	is := make([dynamic]^Type, context.temp_allocator)
 	if orders_itself(info) do append(&is, named_type(ord_info, nil))
+	if shown_by_shape(info) do append(&is, named_type(shown_info, nil))
 	for target in info.conforms {
 		before := len(c.file.diagnostics)
 		defer if len(c.file.diagnostics) == before do append(&is, target)
@@ -3617,6 +3620,17 @@ orders_itself :: proc(info: ^Named_Info) -> bool {
 	if other.kind != .Named || other.info != info do return false
 	ret := prune(fn_return(m, m.decl.pos, m.decl.end))
 	return ret != nil && ret.kind == .Prim && ret.prim == .Int
+}
+
+// Whether a type has a `toString` of its own that `Shown` asks for, which makes it `Shown` whether it says so or not, as a `compare` makes
+// one `Ord`. What a type of one value got from what it holds is `Shown` only if it says so.
+shown_by_shape :: proc(info: ^Named_Info) -> bool {
+	if info == nil || shown_info == nil || info == shown_info do return false
+	m, ok := info.methods["toString"]
+	if !ok || m.owner != info || m.taken != nil || !m.has_self do return false
+	for p in m.params do if !p.has_default do return false
+	ret := m.decl != nil ? prune(fn_return(m, m.decl.pos, m.decl.end)) : prune(m.ret)
+	return ret != nil && ret.kind == .Prim && ret.prim == .String
 }
 
 // What `Marshal<W>` says its types are sent as, `W`, or nil for plain `Marshal` and any other interface.

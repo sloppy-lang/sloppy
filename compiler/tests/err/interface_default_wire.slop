@@ -20,10 +20,10 @@ fn Cards.text(self) { return "{}" }
 fn Cards.conf(self, x) { return "" }
 
 // It writes `dec`, so only encoding is asked, which a view can do.
-type Shown: Src<Card> = {}
-fn Shown.text(self) { return "{}" }
-fn Shown.dec(self) { return "shown" }
-fn Shown.conf(self, x) { return "" }
+type Viewed: Src<Card> = {}
+fn Viewed.text(self) { return "{}" }
+fn Viewed.dec(self) { return "shown" }
+fn Viewed.conf(self, x) { return "" }
 
 type Rows: Src<Sparse> = {} // error: `Rows` can't take `conf` from `Src<Sparse>`: `rows` is `List<int?>`, which can hold a `None`, and a list in TOML can't, as it has no null
 fn Rows.text(self) { return "{}" }
@@ -38,7 +38,7 @@ fn Box.text(self) { return "1" }
 
 fn main() {
   let u = User { id: 1, name: "n", secret: "s" }
-  print(Shown {}.enc(Card.from(u)))
+  print(Viewed {}.enc(Card.from(u)))
   print(Box { x: 1 }.dec())
   print(Box { x: Card.from(u) }.enc(Card.from(u))) // error: Box: `Card` leaves out `User.secret`, so it can't be decoded
 }
