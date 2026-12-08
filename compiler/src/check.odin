@@ -5022,7 +5022,7 @@ wrap_named_fn :: proc(at: ^Expr, got, want: ^Type) -> bool {
 		if !unify(g.params[i], p) do return false
 	}
 	ret := prune(w.ret)
-	if ret.kind == .Void && !fewer do return false
+	if ret.kind == .Void && !fewer && prune(g.ret).kind == .Void do return false
 	if ret.kind != .Void && !assignable(g.ret, ret) && !(lifts_into_option(g.ret, ret) && assignable(g.ret, ret.args[0])) do return false
 
 	params := make([]Lambda_Param, len(w.params))
@@ -5057,6 +5057,15 @@ wrap_named_fn :: proc(at: ^Expr, got, want: ^Type) -> bool {
 	return assignable(at.type, want)
 }
 
+// Whether this is a function by name that gives a value, going where a `fn` that gives nothing is wanted.
+@(private = "file")
+drops_its_result :: proc(at: ^Expr, got, want: ^Type) -> bool {
+	if at == nil do return false
+	if _, by_name := at.res.(Res_Fn); !by_name do return false
+	g, w := prune(got), prune(want)
+	return g.kind == .Fn && w.kind == .Fn && prune(w.ret).kind == .Void && g.ret != nil && prune(g.ret).kind != .Void
+}
+
 // The first parameter past `given` that has no default, of a function by name, so it can't go where a `fn` that takes `given` is wanted: or "".
 @(private = "file")
 lacks_default :: proc(at: ^Expr, given: int) -> string {
@@ -5078,6 +5087,9 @@ wants_duration :: proc(t: ^Type) -> bool {
 // has been said about already: a type with an error in it, or an expression with one inside, would only say that again.
 coerce :: proc(got, want: ^Type, at: ^Expr, what: string = "", may_lift := true) -> bool {
 	if may_lift && lift(at, got, want) do return true
+	// A function by name that gives something, where one that gives nothing is wanted: a closure that drops what it gives, as C can't
+	// call one as the other.
+	if drops_its_result(at, got, want) && wrap_named_fn(at, got, want) do return true
 	if assignable(got, want) do return true
 	if wrap_named_fn(at, got, want) do return true
 	if has_poison(got) || has_poison(want) || errors_within(at.pos, at.end) do return false
