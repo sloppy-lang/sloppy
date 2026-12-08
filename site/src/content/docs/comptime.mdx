@@ -48,7 +48,7 @@ An `if` on only what's known in a copy, such as `if i == 0` or `if f.name == "id
 - `has NAME`, for a type with a method of that name;
 - `record`, `union`, `tuple`, `interface` or `_`. `union` matches a declared union and an `A | B`, `tuple` any tuple, whose items are its `typeArgsOf<T>()`, and `interface` any interface, which is what a value held as one is.
 
-A bound arm is the same test as the bound: `Marshal` matches exactly what `json.encode` takes, and a variant's type matches it when its union does.
+A bound arm is the same test as the bound: `Marshal` matches exactly what `json.encode` takes, and a variant's type matches it when its union does. That includes an interface that asks for `Marshal`, as `http.HttpError` does, which has no fields of its own to read: an `interface` arm before it takes those.
 
 Inside an arm, `T` is what the arm matched, so the `List` arm can call `map`.
 
