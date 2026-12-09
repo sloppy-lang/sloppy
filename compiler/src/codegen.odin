@@ -6220,27 +6220,6 @@ start_lets :: proc() -> string {
 // a conversion to be laid out is worked out at start instead, as the checker decides: see `laid_out_as`.
 @(private = "file")
 constant_data :: proc(e: ^Expr, want: ^Type) -> string {
-	// A literal whose every part is known when the program is built is one object wherever it's written, and what's in it is shared with any
-	// the same, since none of it can change: see `constant_literal`.
-	if !is_literal_data(e) || !resolved_data(e) do return constant_data_of(e, want)
-	t := canon(want)
-	if t.kind == .Variant do t = parent_of(t)
-	if !ctype(t).heap do return constant_data_of(e, want)
-	b := strings.builder_make(context.temp_allocator)
-	strings.write_string(&b, type_key(t))
-	literal_key(&b, e)
-	key := strings.to_string(b)
-	if name, ok := g.constants_laid_out[key]; ok do return name
-	saved := g.sharing_data
-	g.sharing_data = true
-	name := constant_data_of(e, want)
-	g.sharing_data = saved
-	g.constants_laid_out[strings.clone(key)] = name
-	return name
-}
-
-@(private = "file")
-constant_data_of :: proc(e: ^Expr, want: ^Type) -> string {
 	t := canon(want)
 	if t.kind == .Variant do t = parent_of(t)
 	ct := ctype(t)
@@ -6277,6 +6256,18 @@ constant_data_of :: proc(e: ^Expr, want: ^Type) -> string {
 		return object(ct, tprintf(", .f_length = %d, .cap = %d, .items = items_%d", len(v.items), len(v.items), id))
 	case Record_Lit:
 		res := e.res.(Res_Record)
+		// One the checker made as a constant, as an `@` path, is one object wherever it's written, and what's in it is shared with any the same,
+		// since none of it can change: see `gen_record`.
+		key := ""
+		saved_sharing := g.sharing_data
+		if v.constant && resolved_data(e) {
+			b := strings.builder_make(context.temp_allocator)
+			strings.write_string(&b, type_key(t))
+			literal_key(&b, e)
+			key = strings.to_string(b)
+			if name, ok := g.constants_laid_out[key]; ok do return name
+			g.sharing_data = true
+		}
 		declared := res.variant >= 0 ? res.info.variants[res.variant].fields : res.info.fields
 		b := strings.builder_make(context.temp_allocator)
 		for field in v.fields {
@@ -6285,8 +6276,10 @@ constant_data_of :: proc(e: ^Expr, want: ^Type) -> string {
 				sbprintf(&b, ".%s = %s, ", c_field(f.name), constant_data(field.value, subst(f.type, t.info.params, t.args)))
 			}
 		}
-		if res.variant >= 0 do return variant_of(t, ct, res.variant, strings.to_string(b))
-		return object(ct, tprintf(", %s", strings.to_string(b)))
+		name := res.variant >= 0 ? variant_of(t, ct, res.variant, strings.to_string(b)) : object(ct, tprintf(", %s", strings.to_string(b)))
+		g.sharing_data = saved_sharing
+		if key != "" do g.constants_laid_out[strings.clone(key)] = name
+		return name
 	case Call:
 		#partial switch res in e.res {
 		case Res_Variant_Call:
@@ -6489,7 +6482,6 @@ shown_by_call :: proc(e: ^Expr, v: String_Lit) -> (^Expr, bool) {
 @(private = "file")
 gen_list :: proc(e: ^Expr, v: List_Lit) -> string {
 	t := canon(mono(e.type))
-	if constant_literal(e) do return constant_data(e, t)
 	ct := ctype(t)
 	item := t.args[0]
 	values := make([dynamic]string, context.temp_allocator)
@@ -8201,7 +8193,6 @@ gen_variant_call :: proc(e: ^Expr, res: Res_Variant_Call) -> string {
 	t := new(Type)
 	t.kind, t.info = .Named, res.info
 	t.args = concrete_all(res.args)
-	if constant_literal(e) do return constant_data(e, t)
 	ct := ctype(t)
 	variant := res.info.variants[res.index]
 	params := make([]^Type, len(variant.payload))
@@ -8438,7 +8429,9 @@ gen_record :: proc(e: ^Expr, v: Record_Lit) -> string {
 	t.args = concrete_all(res.args)
 	ct := ctype(t)
 
-	if constant_literal(e) do return constant_data(e, t)
+	// What the checker made as a constant, as an `@` path, with nothing in it that's only known when the program runs (`@Order.lines[2]`, but
+	// not `@Order.lines[i]`), is laid out once, as a top-level `let`'s value is, so making one never allocates or counts.
+	if v.constant && resolved_data(e) do return constant_data(e, t)
 
 	if res.variant >= 0 && is_enum(res.info) do return unit_object(ct, res.variant)
 	declared: []Field = res.info.fields
@@ -10770,18 +10763,6 @@ resolved_data :: proc(e: ^Expr) -> bool {
 		return is_unit
 	}
 	return false
-}
-
-// Whether a literal written in a function is a constant: a value of a type nothing can change, an object, whose every part is known when the
-// program is built and is laid out as it's written, with nothing converted, as a top-level `let`'s value is. It's laid out once, as that is,
-// so making it never allocates or counts, and the same one written twice is one object.
-@(private = "file")
-constant_literal :: proc(e: ^Expr) -> bool {
-	if !resolved_data(e) do return false
-	if lit, is_record := e.v.(Record_Lit); is_record && lit.on_stack do return false
-	t := canon(mono(e.type))
-	if t.kind == .Variant do t = parent_of(t)
-	return ctype(t).heap && is_shareable(t) && can_be_laid_out(e, e.type)
 }
 
 // What literal data that `resolved_data` allows is, as text that two are the same by when they're the same value of the same type.
