@@ -1,0 +1,25 @@
+// A change of another package's, named for a record that's always there, can't make it, so a record that holds one can't be made either: what's
+// said is said at that record, through the package's name and through a name imported alone.
+import std/format
+import std/json
+import geo
+import geo { GeoLat }
+
+type Site: Marshal = { street: string, at: geo.Geo }
+type Plot: Marshal = { id: int, site: Site?, other: Site? }
+type Within: Marshal = changes Plot { site { street, at: geo.GeoLat }, other { street, at: GeoLat } }
+
+fn main(): Result<void, format.Problems> {
+  let empty = Plot { id: 4, site: None, other: None }
+  let built = Plot { id: 5, site: Some(Site { street: "Kai", at: geo.Geo { lat: 60, lng: 5 } }), other: None }
+  for (plot, text) in [(empty, `{"site":{"street":"Kai","at":{"lat":60}}}`), (empty, `{"other":{"street":"Kai"}}`), (built, `{"site":{"at":{"lat":61}}}`)] {
+    match (try json.decode<Within>(text)).applyTo(plot) {
+      Ok(p) => print(json.encode(p))
+      Err(found) => print(json.encode(found.render()))
+    }
+  }
+  // expect: {"problems":[{"fields":["site"],"code":"not_creatable","message":"this isn't there, and can't be made here"}]}
+  // expect: {"problems":[{"fields":["other"],"code":"not_creatable","message":"this isn't there, and can't be made here"}]}
+  // expect: {"id":5,"site":{"street":"Kai","at":{"lat":61,"lng":5}},"other":null}
+  return Ok()
+}

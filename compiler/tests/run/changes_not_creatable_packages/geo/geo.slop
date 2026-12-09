@@ -1,0 +1,3 @@
+// A place, and a change of it that can set its latitude alone, so it can't make one.
+pub type Geo: Marshal = { lat: int, lng: int }
+pub type GeoLat: Marshal = changes Geo { lat }

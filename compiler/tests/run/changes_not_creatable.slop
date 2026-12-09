@@ -1,0 +1,102 @@
+// Into a record that isn't there, a change has to make one from nothing. One that doesn't list a required field can't, whatever's sent, and
+// says so once, at the record, as `not_creatable`: a client is never told to send a field it can't. One that lists them all says which the
+// client left out, as `required`, at each. It's the same a level down, inside a record that's made too, through a change of its own name,
+// and in a route, where a whole replacement says `missing` at each field instead, as it can send them all.
+import std/format
+import std/http
+import std/json
+
+type Geo: Marshal = { lat: int, lng: int }
+type Home: Marshal = { street: string, zip: string, city: string, floor: int?, geo: Geo? }
+type User: Marshal = { id: int, name: string, home: Home? }
+type Profile: Marshal = { bio: string, home: Home? }
+type Account: Marshal = { id: int, profile: Profile }
+type Site: Marshal = { street: string, geo: Geo }
+type Plot: Marshal = { id: int, site: Site? }
+
+type Unlisted: Marshal = changes User { home { city, floor } } // `street` and `zip` aren't listed
+type Listed: Marshal = changes User { home { street, zip, city } }
+type Mixed: Marshal = changes User { home { street, city } } // `zip` isn't listed
+type Deeper: Marshal = changes User { home { street, zip, city, geo { lat } } } // a `Geo` needs `lng` too
+type Deep: Marshal = changes Account { profile { bio, home { city } } }
+type GeoLat: Marshal = changes Geo { lat }
+type Named: Marshal = changes User { home: Unlisted2 }
+type Unlisted2: Marshal = changes Home { city }
+type Within: Marshal = changes Plot { site { street, geo: GeoLat } } // a site always has a `Geo`, which `GeoLat` can't make
+type UserPath: Marshal = { id: int }
+
+fn show<C>(result: Result<User, format.FoundIn<C>>) {
+  match result {
+    Ok(u) => print(json.encode(u))
+    Err(found) => print(json.encode(found.render()))
+  }
+}
+
+fn routes(user: User) {
+  return http.api()
+    .patch<Body = Unlisted, Path = UserPath>("/unlisted/:id", req => Ok(try req.body.applyTo(user)))
+    .patch<Body = Listed, Path = UserPath>("/listed/:id", req => Ok(try req.body.applyTo(user)))
+    .patch<Body = Mixed, Path = UserPath>("/mixed/:id", req => Ok(try req.body.applyTo(user)))
+    .patch<Body = Deep, Path = UserPath>("/deep/:id", req => Ok(try req.body.applyTo(Account { id: user.id, profile: Profile { bio: "", home: user.home } })))
+    .put<Body = User, Path = UserPath>("/whole/:id", req => Ok(req.body))
+}
+
+fn main(): Result<void, format.Problems> {
+  let homeless = User { id: 1, name: "Ada", home: None }
+  let housed = User { id: 2, name: "Bo", home: Some(Home { street: "Main", zip: "0150", city: "Oslo", floor: None, geo: None }) }
+
+  // It can't make a `Home` with no street or zip, so whatever's sent, it's one problem at `home`; into one that's there it changes it.
+  show((try json.decode<Unlisted>(`{"home":{"city":"Bergen"}}`)).applyTo(homeless)) // expect: {"problems":[{"fields":["home"],"code":"not_creatable","message":"this isn't there, and can't be made here"}]}
+  show((try json.decode<Unlisted>(`{"home":{"city":"Bergen","floor":2}}`)).applyTo(homeless)) // expect: {"problems":[{"fields":["home"],"code":"not_creatable","message":"this isn't there, and can't be made here"}]}
+  show((try json.decode<Unlisted>(`{"home":{"city":"Bergen"}}`)).applyTo(housed)) // expect: {"id":2,"name":"Bo","home":{"street":"Main","zip":"0150","city":"Bergen","floor":null,"geo":null}}
+  // Listed, what's left out is the client's to send.
+  show((try json.decode<Listed>(`{"home":{"city":"Bergen"}}`)).applyTo(homeless)) // expect: {"problems":[{"fields":["home.street"],"code":"required","message":"this has to be set, as there's nothing there to keep"},{"fields":["home.zip"],"code":"required","message":"this has to be set, as there's nothing there to keep"}]}
+  show((try json.decode<Listed>(`{"home":{"city":"Bergen","street":"Kai","zip":"5003"}}`)).applyTo(homeless)) // expect: {"id":1,"name":"Ada","home":{"street":"Kai","zip":"5003","city":"Bergen","floor":null,"geo":null}}
+  // Some listed and some not: what it doesn't list can never be sent, so it's the record, even with what it lists left out too.
+  show((try json.decode<Mixed>(`{"home":{"city":"Bergen"}}`)).applyTo(homeless)) // expect: {"problems":[{"fields":["home"],"code":"not_creatable","message":"this isn't there, and can't be made here"}]}
+  show((try json.decode<Mixed>(`{"home":{"city":"Bergen","street":"Kai"}}`)).applyTo(homeless)) // expect: {"problems":[{"fields":["home"],"code":"not_creatable","message":"this isn't there, and can't be made here"}]}
+  show((try json.decode<Mixed>(`{"home":{"street":"Kai"}}`)).applyTo(housed)) // expect: {"id":2,"name":"Bo","home":{"street":"Kai","zip":"0150","city":"Oslo","floor":null,"geo":null}}
+
+  // Two deep: a `Geo` inside a home that's made too, which this change can't make, is said at the `Geo`; leaving it out makes the home.
+  show((try json.decode<Deeper>(`{"home":{"street":"Kai","zip":"5003","city":"Bergen","geo":{"lat":60}}}`)).applyTo(homeless)) // expect: {"problems":[{"fields":["home.geo"],"code":"not_creatable","message":"this isn't there, and can't be made here"}]}
+  show((try json.decode<Deeper>(`{"home":{"street":"Kai","zip":"5003","city":"Bergen"}}`)).applyTo(homeless)) // expect: {"id":1,"name":"Ada","home":{"street":"Kai","zip":"5003","city":"Bergen","floor":null,"geo":null}}
+  show((try json.decode<Deeper>(`{"home":{"city":"Bergen","geo":{"lat":60}}}`)).applyTo(homeless)) // expect: {"problems":[{"fields":["home.street"],"code":"required","message":"this has to be set, as there's nothing there to keep"},{"fields":["home.zip"],"code":"required","message":"this has to be set, as there's nothing there to keep"}]}
+  // A change inside a change, into a home that isn't there.
+  let account = Account { id: 3, profile: Profile { bio: "", home: None } }
+  match (try json.decode<Deep>(`{"profile":{"home":{"city":"Bergen"}}}`)).applyTo(account) {
+    Ok(a) => print(json.encode(a))
+    Err(found) => print(json.encode(found.render())) // expect: {"problems":[{"fields":["profile.home"],"code":"not_creatable","message":"this isn't there, and can't be made here"}]}
+  }
+  // Through a change of its own name, and one inside a record that's always there, which makes the record it's in one this change can't make.
+  show((try json.decode<Named>(`{"home":{"city":"Bergen"}}`)).applyTo(homeless)) // expect: {"problems":[{"fields":["home"],"code":"not_creatable","message":"this isn't there, and can't be made here"}]}
+  match (try json.decode<Within>(`{"site":{"street":"Kai","geo":{"lat":60}}}`)).applyTo(Plot { id: 4, site: None }) {
+    Ok(p) => print(json.encode(p))
+    Err(found) => print(json.encode(found.render())) // expect: {"problems":[{"fields":["site"],"code":"not_creatable","message":"this isn't there, and can't be made here"}]}
+  }
+  match (try json.decode<Within>(`{"site":{"geo":{"lat":61}}}`)).applyTo(Plot { id: 4, site: Some(Site { street: "Kai", geo: Geo { lat: 60, lng: 5 } }) }) {
+    Ok(p) => print(json.encode(p)) // expect: {"id":4,"site":{"street":"Kai","geo":{"lat":61,"lng":5}}}
+    Err(found) => print(json.encode(found.render()))
+  }
+
+  // In a route, the same 400 as any other bad request; a PUT can send every field, so it's told which are missing.
+  for (user, path, method, body) in [
+    (homeless, "/unlisted/1", "PATCH", `{"home":{"city":"Bergen"}}`),
+    (homeless, "/unlisted/1", "PATCH", `{"home":{"street":"Kai"}}`),
+    (housed, "/unlisted/2", "PATCH", `{"home":{"city":"Bergen"}}`),
+    (homeless, "/listed/1", "PATCH", `{"home":{"city":"Bergen"}}`),
+    (homeless, "/mixed/1", "PATCH", `{"home":{"city":"Bergen"}}`),
+    (homeless, "/deep/1", "PATCH", `{"profile":{"home":{"city":"Bergen"}}}`),
+    (homeless, "/whole/1", "PUT", `{"id":1,"name":"Ada","home":{"city":"Bergen"}}`),
+  ] {
+    let answer = routes(user).app.handle(http.request(method, path, body: body))
+    print("${answer.status} ${answer.body}")
+  }
+  // expect: 400 {"type":"about:blank","title":"Bad Request","status":400,"code":"invalid_request","problems":[{"fields":["home"],"code":"not_creatable","message":"this isn't there, and can't be made here"}]}
+  // expect: 400 {"type":"about:blank","title":"Bad Request","status":400,"code":"invalid_request","problems":[{"fields":["home.street"],"code":"not_patchable","message":"this can't be changed here","in":"body"}]}
+  // expect: 200 {"id":2,"name":"Bo","home":{"street":"Main","zip":"0150","city":"Bergen","floor":null,"geo":null}}
+  // expect: 400 {"type":"about:blank","title":"Bad Request","status":400,"code":"invalid_request","problems":[{"fields":["home.street"],"code":"required","message":"this has to be set, as there's nothing there to keep"},{"fields":["home.zip"],"code":"required","message":"this has to be set, as there's nothing there to keep"}]}
+  // expect: 400 {"type":"about:blank","title":"Bad Request","status":400,"code":"invalid_request","problems":[{"fields":["home"],"code":"not_creatable","message":"this isn't there, and can't be made here"}]}
+  // expect: 400 {"type":"about:blank","title":"Bad Request","status":400,"code":"invalid_request","problems":[{"fields":["profile.home"],"code":"not_creatable","message":"this isn't there, and can't be made here"}]}
+  // expect: 400 {"type":"about:blank","title":"Bad Request","status":400,"code":"invalid_request","problems":[{"fields":["home.street"],"code":"missing","message":"this has to be there, as text","in":"body"},{"fields":["home.zip"],"code":"missing","message":"this has to be there, as text","in":"body"}]}
+  return Ok()
+}

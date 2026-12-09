@@ -741,6 +741,28 @@ Change_Field :: struct {
 	name:    string,
 	kind:    Change_Kind,
 	through: string, // the change it goes through, for the last two
+	decl:    ^Type_Decl, // and its declaration, where it's found
+}
+
+// A change named for a field, as `Move` in `address: Move`, by its declaration: this package's, lowered first so what it can make is known, or another
+// package's, which is lowered by now.
+@(private = "file")
+change_named :: proc(file: ^Source_File, ast: ^File_AST, te: ^Type_Expr) -> ^Type_Decl {
+	name, is_name := te.v.(Type_Name)
+	if !is_name do return nil
+	if len(name.parts) == 1 {
+		for t in ast.types {
+			if t.name != name.parts[0] || t.derived == nil || !t.derived.changes do continue
+			if _, seen := derived_state[t]; !seen do lower_one(file, ast, t)
+			return t
+		}
+		if info, found := type_in_scope(name.parts[0], te.pos, te.pos.offset + len(name.parts[0]), true); found do return info.type_decl
+	} else if len(name.parts) == 2 {
+		if pkg := qualifier_in_scope(name.parts[0], te.pos, te.pos.offset + len(name.parts[0]), true); pkg != nil {
+			if info, exists := pkg.types[name.parts[1]]; exists do return info.type_decl
+		}
+	}
+	return nil
 }
 
 @(private = "file")
@@ -755,6 +777,7 @@ lower_changes :: proc(file: ^Source_File, ast: ^File_AST, d: ^Type_Decl, target:
 		}
 		is_record, optional := record_of(file, ast, m)
 		through := ""
+		decl: ^Type_Decl
 		switch {
 		case item.is_nested:
 			if !is_record {
@@ -778,13 +801,13 @@ lower_changes :: proc(file: ^Source_File, ast: ^File_AST, d: ^Type_Decl, target:
 			append(&ast.types, inner)
 			lower_one(file, ast, inner)
 			if inner.fields == nil do return
-			through = own_text(inner)
+			through, decl = own_text(inner), inner
 		case item.type != nil:
 			if !is_record {
 				report(file, item.type.pos, item.type.end, fmt.tprintf("`%s` isn't a record, so it has no change of its own to go through", item.name), fmt.tprintf("Write `%s` alone, and it's replaced whole.", item.name))
 				return
 			}
-			through = type_text(file, item.type)
+			through, decl = type_text(file, item.type), change_named(file, ast, item.type)
 		case is_record:
 			report(file, item.pos, item.end, fmt.tprintf("`%s` is a record, so a change has to say which of its fields can change", item.name), fmt.tprintf("List them, as `%s {{ ... }}`, or name a change of it, as `%s: ThatChange`. Otherwise a field added later could be changed without anyone deciding so.", item.name, item.name))
 			return
@@ -793,16 +816,16 @@ lower_changes :: proc(file: ^Source_File, ast: ^File_AST, d: ^Type_Decl, target:
 		case through != "" && optional:
 			type := parse_generated_type(file, fmt.aprintf("NestedChange<%s>", through), item.pos, item.end, ast)
 			append(&fields, Field_Decl{name = item.name, pos = item.pos, end = item.end, type = type, default = parse_generated_expr(file, "NestedChange.Keep", item.pos, item.end, ast), default_text = "NestedChange.Keep"})
-			append(&listed, Change_Field{item.name, .Maybe, through})
+			append(&listed, Change_Field{item.name, .Maybe, through, decl})
 		case through != "":
 			type := item.type != nil ? item.type : parse_generated_type(file, through, item.pos, item.end, ast)
 			keeps := fmt.aprintf("%s {{}}", literal_name(through))
 			append(&fields, Field_Decl{name = item.name, pos = item.pos, end = item.end, type = type, default = parse_generated_expr(file, keeps, item.pos, item.end, ast), default_text = keeps})
-			append(&listed, Change_Field{item.name, .Nested, through})
+			append(&listed, Change_Field{item.name, .Nested, through, decl})
 		case:
 			type := parse_generated_type(file, fmt.aprintf("FieldChange<%s>", m.text), item.pos, item.end, ast)
 			append(&fields, Field_Decl{name = item.name, pos = item.pos, end = item.end, type = type, default = parse_generated_expr(file, "FieldChange.Keep", item.pos, item.end, ast), default_text = "FieldChange.Keep"})
-			append(&listed, Change_Field{item.name, .Plain, ""})
+			append(&listed, Change_Field{item.name, .Plain, "", nil})
 		}
 	}
 	d.fields = fields[:]
@@ -888,67 +911,72 @@ lower_changes :: proc(file: ^Source_File, ast: ^File_AST, d: ^Type_Decl, target:
 	}
 	forward(&b, ast, d, visible, "applyTo", fmt.tprintf(", value: %s", target.text), "value", fmt.tprintf("Result<%s, $format.FoundIn<%s>>", target.text, own))
 
-	// What it would make from nothing, as a change into a record that isn't there must: every required field with no default must be set,
-	// and each one that isn't is reported.
-	fmt.sbprintf(&b, "%sfn %s.$build(self): Result<%s, $format.FoundIn<%s>> {{\nlet $missing = MutList.empty<string>()\n", visible, d.name, target.text, own)
+	// What it would make from nothing, as a change into a record that isn't there must. One that doesn't list a required field with no default
+	// can't, whatever's sent, and nor can one with a record that's always there that its own change can't make: that's said once, of the whole
+	// record, as a client can't send what's missing. Otherwise every required field it lists must be set, and each one that isn't is reported.
 	kind_of :: proc(listed: []Change_Field, name: string) -> (Change_Field, bool) {
 		for l in listed do if l.name == name do return l, true
 		return {}, false
 	}
 	for f in of {
 		l, is_listed := kind_of(listed[:], f.name)
-		if f.optional || f.has_default || (is_listed && l.kind == .Nested) do continue
-		if is_listed {
+		if !is_listed && !f.optional && !f.has_default do d.derived.cannot_make = true
+		if l.kind == .Nested && l.decl != nil && l.decl.derived != nil && l.decl.derived.cannot_make do d.derived.cannot_make = true
+	}
+	fmt.sbprintf(&b, "%sfn %s.$build(self): Result<%s, $format.FoundIn<%s>> {{\n", visible, d.name, target.text, own)
+	if d.derived.cannot_make {
+		fmt.sbprintf(&b, "return Err($format.FoundIn.whole<%s>(\"not_creatable\", \"this isn't there, and can't be made here\"))\n}}\n", own)
+	} else {
+		strings.write_string(&b, "let $missing = MutList.empty<string>()\n")
+		for f in of {
+			l, _ := kind_of(listed[:], f.name)
+			if f.optional || f.has_default || l.kind == .Nested do continue
 			fmt.sbprintf(&b, "if !self.%s.isSet() {{ $missing.push(%s) }}\n", f.name, quoted(f.name))
-		} else {
-			fmt.sbprintf(&b, "$missing.push(%s)\n", quoted(f.name))
 		}
-	}
-	fmt.sbprintf(&b, "if !$missing.isEmpty() {{ return Err($format.$missing<%s>($missing.freeze())) }}\n", own)
-	for l, i in listed {
-		switch l.kind {
-		case .Plain:
-		case .Nested:
-			fmt.sbprintf(&b, "let $n%d = match self.%s.$build() {{\nOk($x) => $x\nErr($e) => {{ return Err(%s) }}\n}}\n", i, l.name, under(own, l))
-		case .Maybe:
-			fmt.sbprintf(&b, "let $n%d = match self.%s {{\nNestedChange.Merge($c) => match $c.$build() {{\nOk($x) => Some($x)\nErr($e) => {{ return Err(%s) }}\n}}\n_ => None\n}}\n", i, l.name, under(own, l))
+		fmt.sbprintf(&b, "if !$missing.isEmpty() {{ return Err($format.$missing<%s>($missing.freeze())) }}\n", own)
+		for l, i in listed {
+			switch l.kind {
+			case .Plain:
+			case .Nested:
+				fmt.sbprintf(&b, "let $n%d = match self.%s.$build() {{\nOk($x) => $x\nErr($e) => {{ return Err(%s) }}\n}}\n", i, l.name, under(own, l))
+			case .Maybe:
+				fmt.sbprintf(&b, "let $n%d = match self.%s {{\nNestedChange.Merge($c) => match $c.$build() {{\nOk($x) => Some($x)\nErr($e) => {{ return Err(%s) }}\n}}\n_ => None\n}}\n", i, l.name, under(own, l))
+			}
 		}
-	}
-	// First the fields with no default, since a literal must give those, then the ones with a default that the change set.
-	fmt.sbprintf(&b, "let $base: %s = %s {{ ", target.text, target.lit)
-	count := 0
-	for f in of {
-		if f.has_default do continue
-		l, is_listed := kind_of(listed[:], f.name)
-		value := "None"
-		switch {
-		case is_listed && l.kind != .Plain:
-			for each, i in listed do if each.name == f.name do value = fmt.tprintf("$n%d", i)
-		case is_listed && f.optional:
-			value = fmt.tprintf("self.%s.or(None)", f.name)
-		case is_listed:
-			value = fmt.tprintf("self.%s.$set()", f.name)
-		case !f.optional:
-			value = "panic(\"this is never reached, as it was said to be missing\")"
+		// First the fields with no default, since a literal must give those, then the ones with a default that the change set.
+		fmt.sbprintf(&b, "let $base: %s = %s {{ ", target.text, target.lit)
+		count := 0
+		for f in of {
+			if f.has_default do continue
+			l, is_listed := kind_of(listed[:], f.name)
+			value := "None"
+			switch {
+			case is_listed && l.kind != .Plain:
+				for each, i in listed do if each.name == f.name do value = fmt.tprintf("$n%d", i)
+			case is_listed && f.optional:
+				value = fmt.tprintf("self.%s.or(None)", f.name)
+			case is_listed:
+				value = fmt.tprintf("self.%s.$set()", f.name)
+			}
+			fmt.sbprintf(&b, "%s%s: %s", count > 0 ? ", " : "", f.name, value)
+			count += 1
 		}
-		fmt.sbprintf(&b, "%s%s: %s", count > 0 ? ", " : "", f.name, value)
-		count += 1
-	}
-	strings.write_string(&b, " }\n")
-	count = 0
-	for f in of {
-		l, is_listed := kind_of(listed[:], f.name)
-		if !f.has_default || !is_listed do continue
-		value := fmt.tprintf("self.%s.or($base.%s)", f.name, f.name)
-		if l.kind != .Plain {
-			for each, i in listed do if each.name == f.name do value = fmt.tprintf("$n%d", i)
+		strings.write_string(&b, " }\n")
+		count = 0
+		for f in of {
+			l, is_listed := kind_of(listed[:], f.name)
+			if !f.has_default || !is_listed do continue
+			value := fmt.tprintf("self.%s.or($base.%s)", f.name, f.name)
+			if l.kind != .Plain {
+				for each, i in listed do if each.name == f.name do value = fmt.tprintf("$n%d", i)
+			}
+			fmt.sbprintf(&b, "%s%s: %s", count > 0 ? ", " : "let $made = $base with { ", f.name, value)
+			count += 1
 		}
-		fmt.sbprintf(&b, "%s%s: %s", count > 0 ? ", " : "let $made = $base with { ", f.name, value)
-		count += 1
+		strings.write_string(&b, count > 0 ? " }\n" : "let $made = $base\n")
+		ask_rule(&b, target, listed[:])
+		strings.write_string(&b, "return Ok($made)\n}\n")
 	}
-	strings.write_string(&b, count > 0 ? " }\n" : "let $made = $base\n")
-	ask_rule(&b, target, listed[:])
-	strings.write_string(&b, "return Ok($made)\n}\n")
 
 	fmt.sbprintf(&b, "%sfn %s.$setFields(self): List<string> {{\nlet $o = MutList.empty<string>()\n", visible, d.name)
 	for l in listed {

@@ -167,3 +167,7 @@ pub fn TooLarge.$said(self): string {
 pub interface SaysWhere {
   fn problems(self, pathForm: PathForm, casing: Casing, unionTag: string): Problems // each with its `fields` as `pathForm` writes a place, a field's name as `casing` spells it, and `unionTag` as the key that names a variant
 }
+
+// One problem with all of a `Root` and none of its fields, as `problemAt(@NewOrder, code, message)` is without a path. A change's `applyTo` finds
+// `FoundIn.whole<UpdateUserHome>("not_creatable", "this isn't there, and can't be made here")` of a home it can't make, and says it at `home`.
+pub fn FoundIn.whole(code: string, message: string): FoundIn<Root> { return FoundIn { found: [ProblemIn { $at: [[]], code, message }] } }

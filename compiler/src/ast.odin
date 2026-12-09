@@ -60,6 +60,9 @@ Derived_Decl :: struct {
 	parent:       ^Type_Decl,
 	parent_field: string,
 	hidden:       []string, // a change's: the fields of its source type that it doesn't list, which a client can't change by sending them
+	// A change's: it can't make what it's of from nothing, whatever a client sends, as a required field with no default is one it doesn't list,
+	// or a record that's always there is one its own change can't make.
+	cannot_make:  bool,
 	called:       []Derived_Item, // a view's: the methods it lists, which are written out, and ignored when a view is read back
 	// The source type, once found: its declaration, and for another package's type, what checking found.
 	target:       ^Type_Decl,
