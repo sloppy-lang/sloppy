@@ -27,6 +27,12 @@ fixes_remove_their_errors :: proc(t: ^testing.T, paths: []string) -> (offered, t
 		return out[:]
 	}
 	for path in paths {
+		// The compiler frees nothing, which is right for one program; here each is let go of once its fixes are tried, or the two tests hold
+		// every program checked, several times over, at once.
+		defer {
+			free_all(context.allocator)
+			free_all(context.temp_allocator)
+		}
 		program := load_file(path)
 		if len(program.parts) > 0 do continue // a directory's files have their own tests
 		check_program(program)
@@ -38,7 +44,13 @@ fixes_remove_their_errors :: proc(t: ^testing.T, paths: []string) -> (offered, t
 		}
 		for d in found {
 			offered += 1
-			text := strings.concatenate({program.text[:d.fix.from], d.fix.text, program.text[d.fix.to:]})
+			// With what has to change with it, from the end so each one's offsets still hold.
+			all := make([dynamic]Fix)
+			append(&all, d.fix)
+			for also in d.also do append(&all, also)
+			slice.sort_by(all[:], proc(a, b: Fix) -> bool { return a.from > b.from })
+			text := program.text
+			for f in all do text = strings.concatenate({text[:f.from], f.text, text[f.to:]})
 			file := new(Source_File)
 			file.path = program.path
 			file.text = text
@@ -372,4 +384,61 @@ a_scope_left_out_is_the_one_around_it :: proc(t: ^testing.T) {
 	testing.expectf(t, code == 1 && strings.contains(output, "help: Pass `s`, the scope this is in, and what it starts ends when that scope does. If the closure it's in goes to another core, as `s.parallel`'s does, `s` can't go with it, as a `Scope` stays on its thread: start `scope inner { ... }` inside the closure and pass `inner`.") && strings.contains(output, "1 error left"), "exit %d:\n%s", code, output)
 	data, _ = os.read_entire_file(path, context.allocator)
 	testing.expect_value(t, string(data), parallel)
+}
+
+// A value made with a rule fails with a `Refusal`, so a function written when it failed with an `Error` is declared `Result<T, Refusal>` where that's
+// all it fails with, together with each function that passes its error on and fails no other way, and a `let` that says its type is written so too.
+// What also fails with an `Error` of its own, has its error read, or is how its type is an interface is left, and the error says why and where.
+// Run again, it finds nothing more. What's fixed runs, and says the rule's words.
+@(test)
+sloppy_fix_declares_what_a_rule_refuses :: proc(t: ^testing.T) {
+	dir := "build/fix_refusal"
+	_ = os.remove_all(dir)
+	defer os.remove_all(dir)
+	testing.expect(t, os.make_directory_all(dir) == nil)
+	path := fmt.aprintf("%s/a.slop", dir)
+	head := "type Slug(string) where self.length > 3 else Invalid(\"too_short\", \"has to be longer than 3\")\n"
+	wrong := strings.concatenate({head, "fn slug(raw: string): Result<Slug> { return Slug(raw.trim()) }\nfn slugged(raw: string): Result<string, Error> {\n  let made = try slug(raw)\n  return Ok(made.value)\n}\nfn twice(raw: string): Result<string> { return slugged(\"${raw}${raw}\") }\nfn main(args: List<string>) {\n  let one: Result<Slug> = Slug(\"ab${args.length}\")\n  print(\"${debug(twice(\"a\"))} ${debug(one)} ${slug(\"abcd\").expect(\"long enough\").value}\")\n  print(\"${slugged(\"ab\").isErr()}\")\n}\n"})
+	right := strings.concatenate({head, "fn slug(raw: string): Result<Slug, Refusal> { return Slug(raw.trim()) }\nfn slugged(raw: string): Result<string, Refusal> {\n  let made = try slug(raw)\n  return Ok(made.value)\n}\nfn twice(raw: string): Result<string, Refusal> { return slugged(\"${raw}${raw}\") }\nfn main(args: List<string>) {\n  let one: Result<Slug, Refusal> = Slug(\"ab${args.length}\")\n  print(\"${debug(twice(\"a\"))} ${debug(one)} ${slug(\"abcd\").expect(\"long enough\").value}\")\n  print(\"${slugged(\"ab\").isErr()}\")\n}\n"})
+	testing.expect(t, os.write_entire_file(path, wrong) == nil)
+	code, output := sloppy_in(dir, "check", "a.slop")
+	testing.expectf(t, code == 1 && strings.contains(output, "2 errors") && strings.contains(output, "Declare `Result<Slug, Refusal>` to pass them on"), "exit %d:\n%s", code, output)
+	code, output = sloppy_in(dir, "fix", "a.slop")
+	testing.expectf(t, code == 0 && strings.contains(output, "fixed 2 errors"), "exit %d:\n%s", code, output)
+	data, _ := os.read_entire_file(path, context.allocator)
+	testing.expect_value(t, string(data), right)
+	code, output = sloppy_in(dir, "run", "a.slop")
+	testing.expectf(t, code == 0 && output == "Err(\"has to be longer than 3\") Err(\"has to be longer than 3\") abcd\ntrue\n", "exit %d:\n%s", code, output)
+	code, output = sloppy_in(dir, "fix", "a.slop")
+	testing.expectf(t, code == 0 && strings.contains(output, "nothing to fix"), "exit %d:\n%s", code, output)
+
+	// Left as it is, each saying why, with what reads it: an `Error` of its own, a use that reads the error as an `Error`'s, an interface's method.
+	left := strings.concatenate({head, "fn both(raw: string): Result<Slug> {\n  if raw.isEmpty() { return Err(Error(\"empty\")) }\n  return Slug(raw)\n}\nfn read(raw: string): Result<Slug> { return Slug(raw) }\ninterface Parses { fn parsed(self): Result<Slug> }\ntype Text: Parses = { raw: string }\nfn Text.parsed(self): Result<Slug> { return Slug(self.raw) }\nfn main() {\n  let shown = match read(\"ab\") {\n    Ok(s) => s.value\n    Err(e) => e.value\n  }\n  print(\"${debug(both(\"ab\"))} ${shown} ${debug(Text { raw: \"ab\" }.parsed())}\")\n}\n"})
+	testing.expect(t, os.write_entire_file(path, left) == nil)
+	code, output = sloppy_in(dir, "fix", "a.slop")
+	testing.expectf(t, code == 1 && !strings.contains(output, "fixed ") && strings.contains(output, "3 errors left") && strings.contains(output, "`sloppy fix` leaves it, as `both` fails with an `Error` of its own too.") && strings.contains(output, "`sloppy fix` leaves it, as what `read` gives is used where its error stays an `Error`.") && strings.contains(output, "a.slop:11:21: read here") && strings.contains(output, "`sloppy fix` leaves it, as `Text.parsed` is how `Text` is `Parses`, which says what it returns."), "exit %d:\n%s", code, output)
+	data, _ = os.read_entire_file(path, context.allocator)
+	testing.expect_value(t, string(data), left)
+	// What the help offers instead compiles: `.context(...)` makes it each function's own `Error`.
+	by_hand, _ := strings.replace_all(left, "return Slug(raw)\n}", "return Slug(raw).context(\"a slug\")\n}")
+	by_hand, _ = strings.replace_all(by_hand, "{ return Slug(raw) }", "{ return Slug(raw).context(\"a slug\") }")
+	by_hand, _ = strings.replace_all(by_hand, "{ return Slug(self.raw) }", "{ return Slug(self.raw).context(\"a slug\") }")
+	testing.expect(t, os.write_entire_file(path, by_hand) == nil)
+	code, output = sloppy_in(dir, "run", "a.slop")
+	testing.expectf(t, code == 0 && output == "Err(\"a slug: has to be longer than 3\") a slug: has to be longer than 3 Err(\"a slug: has to be longer than 3\")\n", "exit %d:\n%s", code, output)
+
+	// A public function another package passes on is left in its own package, which says where; one the other only `.expect`s is declared.
+	project := "build/fix_refusal_project"
+	_ = os.remove_all(project)
+	defer os.remove_all(project)
+	testing.expect(t, os.make_directory_all(fmt.aprintf("%s/slugs", project)) == nil)
+	testing.expect(t, os.write_entire_file(fmt.aprintf("%s/sloppy.scoop", project), "source: \".\"\n") == nil)
+	lib := strings.concatenate({"pub ", head, "pub fn slug(raw: string): Result<Slug> { return Slug(raw) }\npub fn sure(raw: string): Result<Slug> { return Slug(raw) }\n"})
+	testing.expect(t, os.write_entire_file(fmt.aprintf("%s/slugs/slugs.slop", project), lib) == nil)
+	testing.expect(t, os.write_entire_file(fmt.aprintf("%s/main.slop", project), "import slugs\n\nfn named(raw: string): Result<string> {\n  let s = try slugs.slug(raw)\n  if s.value == \"none\" { return Err(Error(\"not that one\")) }\n  return Ok(s.value)\n}\n\nfn main() { print(\"${debug(named(\"ab\"))} ${slugs.sure(\"abcd\").expect(\"long enough\").value}\") }\n") == nil)
+	code, output = sloppy_in(project, "fix", ".")
+	// Fixed on its own, the package can't see what imports it, so it's left; the program's turn sees both, and changes what nothing reads.
+	testing.expectf(t, code == 1 && strings.contains(output, "fixed 1 error") && strings.contains(output, "`sloppy fix` leaves it, as `slug` is public, and what the packages that import this one do with what it gives is only seen with them") && strings.contains(output, "`sloppy fix` leaves it, as what `slug` gives is used where its error stays an `Error`.") && strings.contains(output, "main.slop:4:15: read here"), "exit %d:\n%s", code, output)
+	data, _ = os.read_entire_file(fmt.aprintf("%s/slugs/slugs.slop", project), context.allocator)
+	testing.expect_value(t, string(data), strings.concatenate({"pub ", head, "pub fn slug(raw: string): Result<Slug> { return Slug(raw) }\npub fn sure(raw: string): Result<Slug, Refusal> { return Slug(raw) }\n"}))
 }

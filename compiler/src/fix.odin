@@ -40,7 +40,8 @@ error_code :: proc(message: string, help := "") -> string {
 
 // `from:to:text`, in bytes from the start of its file, or "".
 machine_fix :: proc(source: ^Source_File, d: Diagnostic) -> string {
-	if !d.fix.has do return ""
+	// One that has to change other places with it is `sloppy fix`'s, as an editor applying this one alone would break them.
+	if !d.fix.has || len(d.also) > 0 do return ""
 	start := part_start(source, d.fix.from)
 	return fmt.tprintf("%d:%d:%s", d.fix.from - start, d.fix.to - start, d.fix.text)
 }
@@ -68,6 +69,10 @@ fixed_texts :: proc(file: ^Source_File) -> (texts: map[string]string, count: int
 			for d in source.diagnostics {
 				if fix_only != "" && error_code(d.message, d.help) != fix_only do continue
 				if d.fix.has && d.fix.from >= part.start && d.fix.to <= part.end && path_at(source, d.fix.from) == part.path do append(&fixes, d.fix)
+				// What has to change with it, in this file or another of the package's, each applied in its own file.
+				if d.fix.has do for also in d.also {
+					if also.from >= part.start && also.to <= part.end && path_at(source, also.from) == part.path do append(&fixes, also)
+				}
 			}
 			if len(fixes) == 0 do continue
 			// At one place, what adds to the line goes before what starts a new one, so `import std/io` gets its ` { stdout }` before the
