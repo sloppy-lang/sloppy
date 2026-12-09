@@ -547,7 +547,7 @@ pub fn App.listen(
 
 // Serves until SIGTERM, SIGINT, `program.stop()` or `server.stop()`. Then requests in progress get to finish, and after `drainTimeout` the rest are cancelled.
 // A stop of the whole program comes after `stopDelay`, and a server's readiness reports `stopping` from the start. Connections with nothing to do are ended, event
-// streams end, and WebSockets are closed with 1001, for going away. A queue's worker handles the same stop itself. What has to go after them goes in a `defer`:
+// streams end, and WebSockets are closed with 1001, for going away. A queue's worker handles the same stop itself. What has to go after them goes in a `defer`, or a scope around theirs:
 //
 //   fn main(): Result<void> {
 //     scope app {

@@ -369,7 +369,7 @@ fn addHeader(call: FetchCall, name: string, value: HeaderValue, ifAbsent: bool) 
 
 fn Client.exchange(self, method: string, url: string, body: Body, headers: Headers, contentType: string): Result<Response, Failure> {
   if let redirects = self.redirects { return redirects.run(self, method, url, body, headers, contentType) }
-  let call = try self.start(method, url, body, headers, contentType, stream: false, within: None)
+  let call = try self.start(method, url, body, headers, contentType, stream: false)
   return self.received(call, url)
 }
 
@@ -383,7 +383,7 @@ fn Client.exchangeFollowing(self, limit: int, method: string, url: string, body:
   var spent = Duration.millis(0)
   var left = limit
   while true {
-    let call = try hop.start(verb, at, sending, own, kind, stream: false, within: None)
+    let call = try hop.start(verb, at, sending, own, kind, stream: false)
     let response = try self.received(call, at)
     if left <= 0 || !isRedirect(response.status) { return Ok(response) }
     let location = response.header("Location") else { return Ok(response) }
@@ -461,13 +461,13 @@ fn following(base: string, location: string): string? {
   return to.withFragment(None).toString()
 }
 
-// Sends the request and reads the head, and the body too unless `stream`. A body made in pieces goes alongside the answer on a task of `within`, if there's one.
-fn Client.start(self, method: string, url: string, body: Body, headers: Headers, contentType: string, stream: bool, within: Scope?): Result<FetchCall, Failure> {
+// Sends the request and reads the head, and the body too unless `stream`.
+fn Client.start(self, method: string, url: string, body: Body, headers: Headers, contentType: string, stream: bool): Result<FetchCall, Failure> {
   let call = self.prepared(method, url, headers, contentType, stream)
   match body {
     text: string => { return self.run(call, method, text.toBytes(), headers) }
     raw: Bytes => { return self.run(call, method, raw, headers) }
-    streamed: Streamed => { return streamed.send(self, call, method, headers, within) }
+    streamed: Streamed => { return streamed.send(self, call, method, headers, None) }
   }
 }
 
@@ -585,7 +585,7 @@ pub fn Streaming.next(self): Result<Bytes?, Failure> {
 // Any method, as with `send`, with the body read as it arrives. `onFinish` is called once the head has arrived. A body that isn't in memory, from `fromFile` or
 // `fromPieces`, goes with `duplex`, which is what can read the answer while that body is still going.
 pub fn Client.stream(self, method: string, url: string, body: string | Bytes = "", headers: Headers = []): Result<Streaming, Failure> {
-  let call = try self.start(method, url, body, headers, "", stream: true, within: None)
+  let call = try self.start(method, url, body, headers, "", stream: true)
   return Ok(Streaming { status: sl_fetch_status(call), protocol: protocolOf(call) ?? "", headerLines: Redacted.new(sl_fetch_head(call)), call, client: self })
 }
 
@@ -606,7 +606,8 @@ pub fn Client.stream(self, method: string, url: string, body: string | Bytes = "
 // that end up until it's dropped or its response ends. Over HTTP/1.1, and with a body from `fromFile`, all of the body goes before the head is read, as a
 // server there reads a request whole before it responds, and `s` isn't used.
 pub fn Client.duplex(self, s: Scope, method: string, url: string, body: Streamed, headers: Headers = []): Result<Streaming, Failure> {
-  let call = try self.start(method, url, body, headers, "", stream: true, within: Some(s))
+  let call = self.prepared(method, url, headers, "", stream: true)
+  let _ = try body.send(self, call, method, headers, Some(s))
   return Ok(Streaming { status: sl_fetch_status(call), protocol: protocolOf(call) ?? "", headerLines: Redacted.new(sl_fetch_head(call)), call, client: self })
 }
 
@@ -773,7 +774,7 @@ fn EventStream.connect(self): Result<void, EventFailure> {
     let last: HeaderValue = self.reader.lastId
     own = own.add(("Last-Event-ID", last))
   }
-  let call = match self.client.start("GET", self.url, "", own, "", stream: true, within: None) {
+  let call = match self.client.start("GET", self.url, "", own, "", stream: true) {
     Ok(call) => call
     Err(wrong) => {
       if worthRetrying(wrong) { return Ok() }
