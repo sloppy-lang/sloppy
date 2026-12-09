@@ -169,11 +169,11 @@ pub fn PlainDate.format(self, comptime pattern: Pattern<PlainDate>): string {
 // As `format`, for a pattern that's known only at runtime: an `Err` says what's wrong with it, as `patternProblem` would.
 pub fn PlainDate.formatWith(self, pattern: string): Result<string, Error> {
   if let why = patternProblem(pattern, "PlainDate") { return Err(Error(why)) }
-  return Ok(self.formatted(pattern, $where()))
+  return Ok(self.formatted(pattern))
 }
 
-fn PlainDate.formatted(self, pattern: string, at: int): string {
-  return formatAs(pattern, "PlainDate", self, PlainTime.MIDNIGHT, 0, "", at)
+fn PlainDate.formatted(self, pattern: string): string {
+  return formatAs(pattern, "PlainDate", self, PlainTime.MIDNIGHT, 0, "")
 }
 
 pub fn PlainDate.toPlainYearMonth(self): PlainYearMonth { return PlainYearMonth { year: self.year, month: self.month }.expect("a date's") } // without the day
@@ -249,11 +249,11 @@ pub fn PlainYearMonth.format(self, comptime pattern: Pattern<PlainYearMonth>): s
 // As `format`, for a pattern that's known only at runtime: an `Err` says what's wrong with it, as `patternProblem` would.
 pub fn PlainYearMonth.formatWith(self, pattern: string): Result<string, Error> {
   if let why = patternProblem(pattern, "PlainYearMonth") { return Err(Error(why)) }
-  return Ok(self.formatted(pattern, $where()))
+  return Ok(self.formatted(pattern))
 }
 
-fn PlainYearMonth.formatted(self, pattern: string, at: int): string {
-  return formatAs(pattern, "PlainYearMonth", self.firstDay(), PlainTime.MIDNIGHT, 0, "", at)
+fn PlainYearMonth.formatted(self, pattern: string): string {
+  return formatAs(pattern, "PlainYearMonth", self.firstDay(), PlainTime.MIDNIGHT, 0, "")
 }
 
 pub opaque type PlainMonthDay: Marshal<string> = { pub month: int, pub day: int } where // a month and a day with no year, such as 11-02
@@ -292,11 +292,11 @@ pub fn PlainMonthDay.format(self, comptime pattern: Pattern<PlainMonthDay>): str
 // As `format`, for a pattern that's known only at runtime: an `Err` says what's wrong with it, as `patternProblem` would.
 pub fn PlainMonthDay.formatWith(self, pattern: string): Result<string, Error> {
   if let why = patternProblem(pattern, "PlainMonthDay") { return Err(Error(why)) }
-  return Ok(self.formatted(pattern, $where()))
+  return Ok(self.formatted(pattern))
 }
 
-fn PlainMonthDay.formatted(self, pattern: string, at: int): string {
-  return formatAs(pattern, "PlainMonthDay", PlainDate { year: 2000, month: self.month, day: self.day }.expect("2000 is a leap year"), PlainTime.MIDNIGHT, 0, "", at)
+fn PlainMonthDay.formatted(self, pattern: string): string {
+  return formatAs(pattern, "PlainMonthDay", PlainDate { year: 2000, month: self.month, day: self.day }.expect("2000 is a leap year"), PlainTime.MIDNIGHT, 0, "")
 }
 
 pub opaque type PlainTime: Marshal<string> = { pub hour: int, pub minute: int, pub second: int, pub nanosecond: int } where // a time of day to the nanosecond, with no date or zone
@@ -361,11 +361,11 @@ pub fn PlainTime.format(self, comptime pattern: Pattern<PlainTime>): string {
 // As `format`, for a pattern that's known only at runtime: an `Err` says what's wrong with it, as `patternProblem` would.
 pub fn PlainTime.formatWith(self, pattern: string): Result<string, Error> {
   if let why = patternProblem(pattern, "PlainTime") { return Err(Error(why)) }
-  return Ok(self.formatted(pattern, $where()))
+  return Ok(self.formatted(pattern))
 }
 
-fn PlainTime.formatted(self, pattern: string, at: int): string {
-  return formatAs(pattern, "PlainTime", PlainDate { year: 1970, month: 1, day: 1 }, self, 0, "", at)
+fn PlainTime.formatted(self, pattern: string): string {
+  return formatAs(pattern, "PlainTime", PlainDate { year: 1970, month: 1, day: 1 }, self, 0, "")
 }
 
 let PlainTime.MIDNIGHT = PlainTime { hour: 0, minute: 0, second: 0, nanosecond: 0 }
@@ -411,11 +411,11 @@ pub fn PlainDateTime.format(self, comptime pattern: Pattern<PlainDateTime>): str
 // As `format`, for a pattern that's known only at runtime: an `Err` says what's wrong with it, as `patternProblem` would.
 pub fn PlainDateTime.formatWith(self, pattern: string): Result<string, Error> {
   if let why = patternProblem(pattern, "PlainDateTime") { return Err(Error(why)) }
-  return Ok(self.formatted(pattern, $where()))
+  return Ok(self.formatted(pattern))
 }
 
-fn PlainDateTime.formatted(self, pattern: string, at: int): string {
-  return formatAs(pattern, "PlainDateTime", self.date, self.time, 0, "", at)
+fn PlainDateTime.formatted(self, pattern: string): string {
+  return formatAs(pattern, "PlainDateTime", self.date, self.time, 0, "")
 }
 
 // Rounds the time as `PlainTime.round` does, except that rounding up to midnight gives the next day. `Duration.hours(24)` rounds to the nearest midnight.
@@ -518,12 +518,12 @@ pub fn Instant.format(self, comptime pattern: Pattern<Instant>): string {
 // As `format`, for a pattern that's known only at runtime: an `Err` says what's wrong with it, as `patternProblem` would.
 pub fn Instant.formatWith(self, pattern: string): Result<string, Error> {
   if let why = patternProblem(pattern, "Instant") { return Err(Error(why)) }
-  return Ok(self.formatted(pattern, $where()))
+  return Ok(self.formatted(pattern))
 }
 
-fn Instant.formatted(self, pattern: string, at: int): string {
+fn Instant.formatted(self, pattern: string): string {
   let local = self.plainDateTimeAtOffset(0)
-  return formatAs(pattern, "Instant", local.date, local.time, 0, "UTC", at)
+  return formatAs(pattern, "Instant", local.date, local.time, 0, "UTC")
 }
 
 // What PostgreSQL's `timestamptz` looks like as text, with a space before the time and an offset that can leave out its minutes.
@@ -693,12 +693,12 @@ pub fn ZonedDateTime.format(self, comptime pattern: Pattern<ZonedDateTime>): str
 // As `format`, for a pattern that's known only at runtime: an `Err` says what's wrong with it, as `patternProblem` would.
 pub fn ZonedDateTime.formatWith(self, pattern: string): Result<string, Error> {
   if let why = patternProblem(pattern, "ZonedDateTime") { return Err(Error(why)) }
-  return Ok(self.formatted(pattern, $where()))
+  return Ok(self.formatted(pattern))
 }
 
-fn ZonedDateTime.formatted(self, pattern: string, at: int): string {
+fn ZonedDateTime.formatted(self, pattern: string): string {
   let local = self.toPlainDateTime()
-  return formatAs(pattern, "ZonedDateTime", local.date, local.time, self.offsetSeconds, self.zone.id, at)
+  return formatAs(pattern, "ZonedDateTime", local.date, local.time, self.offsetSeconds, self.zone.id)
 }
 
 // What `toString` writes, with the moment as `Instant.parse` takes it. `Err` for a zone the system's database lacks, or an offset the zone doesn't
@@ -888,8 +888,8 @@ fn checkPattern(pattern: string, of: string): Result<List<Piece>, PatternProblem
 }
 
 // What `format` writes, from what each type has. A type doesn't have what its pattern isn't allowed to ask for, so that can be anything.
-fn formatAs(pattern: string, of: string, date: PlainDate, time: PlainTime, offset: int, zone: string, at: int): string {
-  let pieces = checkPattern(pattern, of) else e { $panicAt(at, e.message) }
+fn formatAs(pattern: string, of: string, date: PlainDate, time: PlainTime, offset: int, zone: string): string {
+  let pieces = checkPattern(pattern, of) else e { panic(e.message) } // never: each caller checked the pattern first, or compiled it
   let out = MutList.empty<string>()
   for piece in pieces { out.push(pieceText(piece, date, time, offset, zone)) }
   return out.join("")
@@ -1025,7 +1025,7 @@ fn unread(text: string, pattern: string, of: string, why: string): string {
     _ => "a moment in a zone"
   }
   // A day past 12, so that which of its numbers is the day is plain.
-  let example = formatAs(pattern, of, PlainDate { year: 2026, month: 11, day: 24 }, PlainTime { hour: 14, minute: 5, second: 9, nanosecond: 123456789 }, 0, "UTC", $where())
+  let example = formatAs(pattern, of, PlainDate { year: 2026, month: 11, day: 24 }, PlainTime { hour: 14, minute: 5, second: 9, nanosecond: 123456789 }, 0, "UTC")
   return "`${shortened(text, 0, 40)}` isn't ${what} written as `${pattern}`, such as `${example}`: ${why}"
 }
 
