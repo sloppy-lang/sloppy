@@ -12,6 +12,7 @@ Diagnostic :: struct {
 	message: string,
 	help:    string,
 	fix:     Fix,
+	also:    []Fix, // what has to change with `fix`, elsewhere in the same text, for the program to still compile; `sloppy fix` applies them together
 	lint:    string, // the `sloppy lint` rule that found it, which makes it a finding to look at, not an error
 	rename:  Fix, // a name proposed for what's between these offsets, offered as an editor rename of it and its uses; `sloppy fix` skips it, as a name is a choice
 	// About code made from a query, whose positions are in a text nobody sees: where the query is, which is where it's shown. A fix's

@@ -2,8 +2,12 @@
 type Age(years: int) where self >= 0
 type Span = { from: int, to: int } where self.to >= self.from
 
-fn older(n: int): Result<Age, Error> {
+fn older(n: int): Result<Age, Refusal> {
   return Ok(Age(n)) // error: `Age(n)` is a `Result` already, as its rule is checked when the program runs
+}
+
+fn olderStill(n: int): Result<Age, Error> {
+  return Ok(Age(n + 1)) // error: It fails with a `Refusal`: declare `Result<Age, Refusal>` to pass it on, or write `Age(n + 1).context("doing what")` to make an `Error` of it.
 }
 
 fn main(args: List<string>) {
@@ -12,6 +16,6 @@ fn main(args: List<string>) {
   let b = Age.of(n) // error: Write `Age(...)`, which is a `Result` when its rule can't be asked in the build.
   let d = Age(-1) // error: this isn't a valid `Age`, which has to satisfy `self >= 0`
   let span = Span { from: 0, to: 1 }
-  let e: Span = span with { to: n } // error: expected `Span`, but this is `Result<Span>`
-  print("${a.years} ${debug(b)} ${d.years} ${e.to} ${debug(older(n))}")
+  let e: Span = span with { to: n } // error: expected `Span`, but this is `Result<Span, Refusal>`
+  print("${a.years} ${debug(b)} ${d.years} ${e.to} ${debug(older(n))} ${debug(olderStill(n))}")
 }

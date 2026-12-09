@@ -1,0 +1,75 @@
+// A value made with a rule, as `Email(raw)`, fails with a `Refusal`: the rule's `else` as its code and message, or `invalid` and "this value isn't
+// valid" for a rule with none. What a developer reads, through `toString`, `debug` or `.context(...)`, is the rule as written for a rule with no
+// `else`, and the message for one with an `else`. What a client is told is only ever the code and the message, so a helper that passes the
+// `Refusal` on can put the rule's words at the field they're about, and the value is never in them. tests/run/unmarshal_text.slop has the
+// decoders, and tests/err/ruled_refusal.slop what a function that declares `Error` is told.
+import std/format
+import std/http
+import std/json
+
+type Email(string) where self.contains("@") && !self.startsWith("@") else Invalid("no_name_at", "has to be a name, an @ and a domain")
+type Nick(string) where self.length >= 2
+type Short(string) where self.length <= 8 else "has to be at most 8 letters"
+type Pair<T> = { low: T, high: T } where "${self.low}" <= "${self.high}"
+
+type NewUser: Marshal = { nick: string, email: string }
+
+// Helpers that pass the rule's words on, as they're declared to: one makes it, one maps what it made, and one `try`s it.
+fn parseEmail(raw: string): Result<Email, Refusal> { return Email(raw.trim().lower()) }
+fn domainOf(raw: string): Result<string, Refusal> { return parseEmail(raw).map(email => email.value.split("@")[1]) }
+fn both(user: NewUser): Result<string, Refusal> {
+  let domain = try domainOf(user.email)
+  let nick = try Nick(user.nick)
+  return Ok("${nick.value} at ${domain}")
+}
+
+// The handler says the client gave it, at the field it came from, and the client is told the rule's words.
+fn signUp(user: NewUser): Result<string, format.ProblemIn<NewUser>> {
+  return match domainOf(user.email) {
+    Ok(domain) => Ok("welcome, someone at ${domain}")
+    Err(why) => Err(format.located(@NewUser.email, why))
+  }
+}
+
+// Or it's the server's own, a 500, said in its log with the rule as written.
+fn internal(user: NewUser): Result<string> { return both(user).context("signing up") }
+
+fn shown<T>(made: Result<T, Refusal>): string {
+  return match made {
+    Ok(_) => "made"
+    Err(why) => "${why.code()} | ${why.message()} | ${why} | ${debug(why)}"
+  }
+}
+
+fn main(args: List<string>) {
+  let n = args.length // 0, as there are no arguments, so nothing here is known until it runs
+  let given = "nobody${n}"
+
+  // The three kinds of `Refusal`, as a developer and as a client read each.
+  print(shown(Email(given))) // expect: no_name_at | has to be a name, an @ and a domain | has to be a name, an @ and a domain | "has to be a name, an @ and a domain"
+  print(shown(Nick(given.slice(0, to: n + 1)))) // expect: invalid | this value isn't valid | this isn't a valid `Nick`, which has to satisfy `self.length >= 2` | "this isn't a valid `Nick`, which has to satisfy `self.length >= 2`"
+  print(shown(Short("${given}${given}"))) // expect: invalid | has to be at most 8 letters | has to be at most 8 letters | "has to be at most 8 letters"
+  let written = Refusal.of("not_a_nick", "has to be at least 2 letters")
+  print("${written.code()} | ${written.message()} | ${written} | ${debug(written)}") // expect: not_a_nick | has to be at least 2 letters | has to be at least 2 letters | "has to be at least 2 letters"
+  print(debug(Nick(given.slice(0, to: n + 1)))) // expect: Err("this isn't a valid `Nick`, which has to satisfy `self.length >= 2`")
+  print(debug(Pair { low: "b${n}", high: "a" })) // expect: Err("this isn't a valid `Pair`, which has to satisfy `\"\${self.low}\" <= \"\${self.high}\"`")
+  print(debug(Pair { low: n + 2, high: 1 }.err().map(why => why.message()))) // expect: Some("this value isn't valid")
+  print(debug(Nick(given.slice(0, to: n + 1)).context("naming"))) // expect: Err("naming: this isn't a valid `Nick`, which has to satisfy `self.length >= 2`")
+  print("${Email("ada@example.com${given.slice(0, to: n)}").expect("written out").value}") // expect: ada@example.com
+
+  // Through helpers, `.map` and `try`.
+  print(debug(domainOf("  Ada@Example.com "))) // expect: Ok("example.com")
+  print(debug(domainOf(given))) // expect: Err("has to be a name, an @ and a domain")
+  print(debug(both(NewUser { nick: "a", email: "ada@example.com" }))) // expect: Err("this isn't a valid `Nick`, which has to satisfy `self.length >= 2`")
+  print(debug(internal(NewUser { nick: "a", email: "ada@example.com" }))) // expect: Err("signing up: this isn't a valid `Nick`, which has to satisfy `self.length >= 2`")
+
+  // At a route: a 400 at the field, in the rule's words, with nothing of what was sent.
+  let app = http.api().post<Body = NewUser>("/users", req => signUp(req.body)).app
+  print(app.handle(http.request("POST", "/users", body: `{"nick":"ada","email":"ada@example.com"}`)).body) // expect: "welcome, someone at example.com"
+  let r = app.handle(http.request("POST", "/users", body: `{"nick":"ada","email":"hunter2-secret"}`))
+  print("${r.status.code} ${r.body}") // expect: 400 {"type":"about:blank","title":"Bad Request","status":400,"code":"invalid_request","problems":[{"fields":["email"],"code":"no_name_at","message":"has to be a name, an @ and a domain"}]}
+  print("${r.body.contains("hunter2") || r.body.contains("Email") || r.body.contains("self")}") // expect: false
+
+  // Read straight from the wire, a rule with no `else` is the generic words, and never the rule or the type.
+  print(json.decode<Pair<int>>(`{"low":3,"high":10}`).err().map(p => "${p}") ?? "read") // expect: this value isn't valid
+}

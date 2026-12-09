@@ -71,6 +71,6 @@ fn exponents() {
 
 // A mail address that isn't written out is a `Result`, as its rule is asked when the program runs. tests/err/mail_addresses.slop has ones that are.
 fn mailAddresses(text: string) {
-  let unknown: mail.Address = mail.Address(text) // error: expected `mail.Address`, but this is `Result<mail.Address>`
+  let unknown: mail.Address = mail.Address(text) // error: expected `mail.Address`, but this is `Result<mail.Address, Refusal>`
   print(unknown.email())
 }

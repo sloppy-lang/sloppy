@@ -268,6 +268,7 @@ Gen :: struct {
 	constants_laid_out: map[string]string, // each literal the checker made as a constant, as an `@` path, laid out once, by its type and contents: see `gen_record`
 	sharing_data: bool, // laying one out, whose objects are shared with any the same: see `constant_data`
 	data_shared: map[string]string, // those objects, by their C
+	refusals:  map[^Named_Info]string, // the `Refusal` each ruled type's make fails with, laid out once: see `rule_refusal`
 	interfaces_laid_out: map[string]string, // `interfacesOf`'s lists, by the names in them
 	// For a debugger, in a build that's for one: what each C type and function is in the source, as entries of the Python dicts `sloppy_load` takes,
 	// and the typedefs that give a type of one value a name of its own in C, by the type's key. See `write_debug_script`.
@@ -8498,12 +8499,40 @@ gen_ruled :: proc(e: ^Expr, info: ^Named_Info, made: string, t: ^Type, ct: ^C_Ty
 	if ok == "" {
 		w("%s.as.v_f_Ok.sl_p0 = %s;", result, made)
 	} else {
-		d := info.type_decl
-		why := d.rule_message != "" ? d.rule_message : tprintf("this isn't a valid `%s`, which has to satisfy `%s`", info.name, d.rule_text)
-		w("if (%s) {{ %s.as.v_f_Ok.sl_p0 = %s; }} else {{ %s %s.tag = 1; %s.as.v_f_Err.sl_p0 = %s; }}", ok, result, made, release_of(ct, made), result, result, string_literal(why))
+		w("if (%s) {{ %s.as.v_f_Ok.sl_p0 = %s; }} else {{ %s %s.tag = 1; %s.as.v_f_Err.sl_p0 = %s; }}", ok, result, made, release_of(ct, made), result, result, rule_refusal(info))
 	}
 	pend(result, result_ct)
 	return result
+}
+
+// The `Refusal` a type's rule fails with, laid out once as an immortal object, as literal data is, so a failure stores a pointer and
+// allocates nothing, as a string literal did. Its code and message are what the rule's `else` says, or `invalid` and "this value isn't valid",
+// which is what a decoder tells a client of a rule with none. Its `rule`, for a developer, is the type and the rule as written, and only a rule
+// with no `else` has one, as one with an `else` has its own words. A generic type's instances share one, as nothing in it names their arguments.
+@(private = "file")
+rule_refusal :: proc(info: ^Named_Info) -> string {
+	if name, ok := g.refusals[info]; ok do return name
+	d := info.type_decl
+	code := d.rule_code != "" ? d.rule_code : "invalid"
+	message := d.rule_message != "" ? d.rule_message : "this value isn't valid"
+	t := named_type(refusal_info, nil)
+	rule_field: Field
+	for f in refusal_info.fields do if f.name == "rule" do rule_field = f
+	option := canon(rule_field.type)
+	none, some := -1, -1
+	for v, i in option.info.variants {
+		if v.name == "None" do none = i
+		if v.name == "Some" do some = i
+	}
+	rule := tprintf("{{.tag = %d}}", none)
+	if d.rule_message == "" do rule = tprintf("{{.tag = %d, .as.%s = {{.sl_p0 = %s, }}}}", some, c_variant("Some"), string_literal(tprintf("this isn't a valid `%s`, which has to satisfy `%s`", info.name, d.rule_text)))
+	ct := ctype(t)
+	body := tprintf(", .%s = %s, .%s = %s, .%s = %s, ", c_field("code"), string_literal(code), c_field("message"), string_literal(message), c_field("rule"), rule)
+	id := content_id("const", tprintf("%s {%s", ct.name, body))
+	sbprintf(&g.protos, "static %s const_%d = {{%s%s}};\n", strings.trim_suffix(ct.name, " *"), id, IMMORTAL_HEADER, body)
+	name := aprintf("(&const_%d)", id)
+	g.refusals[info] = name
+	return name
 }
 
 // `value with { field: x }`: in place if nothing else holds the value, and otherwise a copy.

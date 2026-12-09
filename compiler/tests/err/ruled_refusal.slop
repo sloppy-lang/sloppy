@@ -1,0 +1,60 @@
+// A value made with a rule fails with a `Refusal`, so where a function declares `Result<T>` or `Result<T, Error>` and returns or `try`s one, it's
+// told the two ways on: declare `Result<T, Refusal>`, which `sloppy fix` writes where nothing else changes, or `.context(...)`. Each other place
+// that wants an `Error` is told the same. tests/run/ruled_refusal.slop has what each says when it runs.
+type Slug(string) where self.length > 3 && !self.contains(" ")
+type Email(string) where self.contains("@") else Invalid("no_at", "has to have an @")
+
+// Only a rule's: `sloppy fix` declares `Result<Slug, Refusal>`, and `slugged`, which passes it on and fails no other way, with it.
+fn slug(raw: string): Result<Slug> {
+  return Slug(raw.trim()) // error: A value made with a rule fails with a `Refusal`, the rule's code and message. Declare `Result<Slug, Refusal>` to pass them on
+}
+
+fn slugged(raw: string): Result<string, Error> {
+  let made = try slug(raw)
+  return Ok(made.value)
+}
+
+fn email(raw: string): Result<Email, Error> {
+  let made = try Email(raw) // error: this `try` can return the `Refusal` that `Email`'s rule fails with, but `email` only declares `Error`
+  return Ok(made)
+}
+
+// An `Error` of its own too, which only `.context(...)` joins to it.
+fn both(raw: string): Result<Slug> {
+  if raw.isEmpty() { return Err(Error("there's nothing to make a slug of")) }
+  return Slug(raw) // error: `sloppy fix` leaves it, as `both` fails with an `Error` of its own too.
+}
+
+// Its error read where it stays an `Error`, as `.value` is `Error`'s.
+fn read(raw: string): Result<Slug> {
+  return Slug(raw) // error: `sloppy fix` leaves it, as what `read` gives is used where its error stays an `Error`.
+}
+
+fn readsIt(raw: string): string {
+  return match read(raw) { // related `read(raw)`: read here
+    Ok(s) => s.value
+    Err(e) => e.value
+  }
+}
+
+// How a type is an interface, which says what the method returns.
+interface Parses {
+  fn parsed(self): Result<Slug>
+}
+type Text: Parses = { raw: string }
+fn Text.parsed(self): Result<Slug> {
+  return Slug(self.raw) // error: `sloppy fix` leaves it, as `Text.parsed` is how `Text` is `Parses`, which says what it returns.
+}
+
+fn takes(made: Result<Slug>): bool { return made.isOk() }
+
+fn main(args: List<string>) {
+  let raw = "a slug${args.length}"
+  let one: Result<Slug> = Slug(raw) // error: Write `Result<Slug, Refusal>` where this is declared to keep them, or `Slug(raw).context("doing what")` to make an `Error` of it.
+  let two: Result<Email, Error> = Email(raw) // error: expected `Result<Email>`, but this is `Result<Email, Refusal>`
+  let all: List<Result<Slug>> = [Slug(raw)] // error: a list item: expected `Result<Slug>`, but this is `Result<Slug, Refusal>`
+  print("${takes(Slug(raw))}") // error: the argument `made`: expected `Result<Slug>`, but this is `Result<Slug, Refusal>`
+  let made: fn(string): Result<Slug> = text => Slug(text) // error: this closure's result: expected `Result<Slug>`, but this is `Result<Slug, Refusal>`
+  let value = Slug(raw).mapErr(e => e.value) // error: `Refusal` has no field or method called `value`
+  print("${debug(slugged(raw))} ${debug(email(raw))} ${debug(both(raw))} ${readsIt(raw)} ${debug(Text { raw }.parsed())} ${debug(one)} ${debug(two)} ${all.length} ${debug(made(raw))} ${debug(value)}")
+}

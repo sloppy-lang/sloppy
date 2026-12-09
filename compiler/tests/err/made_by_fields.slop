@@ -9,7 +9,7 @@ fn ofAnother<T, U>(): T {
   return T { inline for f in fieldsOf<U>() { f: "" } } // error: this makes a `T` from the fields of `U`
 }
 
-fn otherName<T>(): Result<T> {
+fn otherName<T>(): Result<T, Refusal> {
   return T { inline for f in fieldsOf<T>() { g: "" } } // error `g`: each pass gives the field it's about, which is `f`
 }
 
@@ -33,7 +33,7 @@ fn changing<T>(): int {
 }
 
 fn main() {
-  let a: Result<Address> = otherName()
+  let a: Result<Address, Refusal> = otherName()
   print("${kept<Address>()} ${debug(a)} ${unnamed<Address>()} ${changing<Address>()}")
   let b: Address = ofVariants()
   let c: Address = ofAnother<Address, Address>()

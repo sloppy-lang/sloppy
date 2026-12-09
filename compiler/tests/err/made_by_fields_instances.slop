@@ -11,22 +11,22 @@ fn across<T>(): int {
   return n
 }
 
-fn defaults<T>(): Result<T, Error> {
+fn defaults<T>(): Result<T, Refusal> {
   return T { inline for f in fieldsOf<T>() { f: f.default } } // error: the field `street` has no default // error: the field `city` has no default
 }
 
-fn ones<T>(): Result<T, Error> {
+fn ones<T>(): Result<T, Refusal> {
   return T { inline for f in fieldsOf<T>() { f: 1 } } // error: `int` isn't a record, so `fieldsOf` has no fields to give
 }
 
-fn texts<T>(): Result<T, Error> {
+fn texts<T>(): Result<T, Refusal> {
   return T { inline for f in fieldsOf<T>() { f: "one" } } // error: the field `radius`: expected `int`, but this is `string`
 }
 
 fn main() {
   print("${across<Shape.Circle>()}") // related `across<Shape.Circle>()`: `across<Shape.Circle>` is asked for here
-  let a: Result<Address, Error> = defaults() // related `defaults()`: `defaults<Address>` is asked for here // related `defaults()`: `defaults<Address>` is asked for here
-  let n: Result<int, Error> = ones() // related `ones()`: `ones<int>` is asked for here
-  let c: Result<Shape.Circle, Error> = texts() // related `texts()`: `texts<Shape.Circle>` is asked for here
+  let a: Result<Address, Refusal> = defaults() // related `defaults()`: `defaults<Address>` is asked for here // related `defaults()`: `defaults<Address>` is asked for here
+  let n: Result<int, Refusal> = ones() // related `ones()`: `ones<int>` is asked for here
+  let c: Result<Shape.Circle, Refusal> = texts() // related `texts()`: `texts<Shape.Circle>` is asked for here
   print("${debug(a)} ${debug(n)} ${debug(c)}")
 }

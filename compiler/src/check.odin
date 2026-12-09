@@ -11,7 +11,7 @@ import "core:unicode/utf8"
 
 PRELUDE := #load("prelude.slop", string)
 
-option_info, result_info, error_info, list_info, range_info, chars_info, graphemes_info, bytes_info, template_info, html_template_info, html_info, rendered_info, redacted_info: ^Named_Info
+option_info, result_info, error_info, refusal_info, list_info, range_info, chars_info, graphemes_info, bytes_info, template_info, html_template_info, html_info, rendered_info, redacted_info: ^Named_Info
 // The prelude's bounds known here, because what they give is built in: `Ord` is `<` and `sortedBy`, `Arithmetic` is `+` and the rest, `Marshal` is the wire.
 ord_info, arithmetic_info, marshal_info, shown_info: ^Named_Info
 
@@ -153,6 +153,8 @@ Body :: struct {
 	last_stmt: ^Stmt, // a function's last statement, where a value is a missing `return`
 	last_is_value: bool,
 	started_let: string, // the value of a top-level `let` that's worked out at start, which has nowhere for `try` or `return` to go
+	fn: ^Fn_Info, // the function this is the body of, and nil for a closure
+	refusing: Refusing, // how it fails, if it declares `Error`: see `offer_refusal_fixes`
 }
 
 // `var s = Shape.Circle(2.0)` and then `s = .Dot`, which makes `s` a `Shape` from its start. The body is then checked again with `s` as a `Shape`.
@@ -293,6 +295,23 @@ Checker :: struct {
 	comptime:     Comptime_State, // templates, and what's been made of them: see comptime.odin
 	test_unsure:  bool, // something that isn't only for tests may use a `test` declaration, so `check_test_only` has to look: see `note_test_use`
 	declaring_test: bool, // the types being resolved are a `test` declaration's own
+	// What `sloppy fix` needs to make a function that fails with a rule's `Refusal` declare it: see `offer_refusal_fixes`.
+	refusing:     map[^Fn_Info]Refusing,
+	calls_of:     map[^Fn_Info][dynamic]Use_In, // each call of a function that declares `Error`, and each use of one as a value
+	passed_on:    map[^Expr]^Fn_Info, // a call whose error is only passed on, by `try` or `return`, by this function, or nil where nothing reads it
+}
+
+Use_In :: struct {
+	e:    ^Expr,
+	file: ^Source_File,
+}
+
+// A function that declares `Result<T>` or `Result<T, Error>`, and how it can fail, once its body is checked: see `offer_refusal_fixes`.
+Refusing :: struct {
+	file:      ^Source_File,
+	said:      [dynamic]int, // its errors for a `Refusal` where it declares `Error`, by where they are in `file.diagnostics`
+	other:     bool, // it fails some other way too, as with `Err(Error(...))`, which only `.context(...)` can join to a `Refusal`
+	passes_on: [dynamic]^Fn_Info, // what it calls and passes the error of on with `try` or `return`, each declaring `Error`
 }
 
 Rewrite :: struct {
@@ -376,6 +395,7 @@ check_program :: proc(file: ^Source_File) {
 	c.root = new_root_package(file)
 	scan_for_sql(file)
 	check_package(c.root)
+	offer_refusal_fixes()
 	refuse_library_c_names()
 	check_linked_defines()
 }
@@ -998,6 +1018,7 @@ declare_all :: proc(ast: ^File_AST) {
 		option_info = c.pkg.types["Option"]
 		result_info = c.pkg.types["Result"]
 		error_info = c.pkg.types["Error"]
+		refusal_info = c.pkg.types["Refusal"]
 		list_info = c.pkg.types["List"]
 		range_info = c.pkg.types["Range"]
 		chars_info = c.pkg.types["Chars"]
@@ -5205,6 +5226,12 @@ coerce :: proc(got, want: ^Type, at: ^Expr, what: string = "", may_lift := true)
 		} else if c.sql_engines["postgres"] != nil do help = "Leave them out with `.filterMap(x => x)` or with `array_remove(tags, NULL)` in the query, or say none ever is with `column posts.tags: List<string>`. A PostgreSQL array can hold NULL unless something rules it out."
 	case w.kind == .Named && w.info == option_info && (types_equal(w.args[0], g) || g.kind == .Var):
 		help = "Write `Some(...)` here: this is one place it isn't added for you."
+	case refusal_for_error(g, w):
+		// A value made with a rule fails with a `Refusal`, which a `Result` written before it did says is an `Error`.
+		text := written(at, "")
+		contexted := text != "" ? fmt.tprintf("`%s.context(\"doing what\")`", text) : "`.context(\"doing what\")` after it"
+		_, ruled := ruled_make(at)
+		help = fmt.tprintf("%s fails with a `Refusal`, a code and message for whoever gave the value. Write `%s` where this is declared to keep them, or %s to make an `Error` of it.", ruled ? "A value made with a rule" : "This", fmt.tprintf("Result<%s, Refusal>", type_name(w.args[0])), contexted)
 	case g.kind == .Named && g.info == result_info && types_equal(g.args[0], w) && asks_its_rule(at):
 		help = fmt.tprintf("Use `try` to pass the error on, `match` to handle it, or `.expect(\"why\")` where it can't break the rule. `%s`'s rule is checked when the program runs.", type_name(w))
 	case g.kind == .Named && g.info == result_info && types_equal(g.args[0], w):
@@ -5628,7 +5655,9 @@ check_fn_once :: proc(f: ^Fn_Info, inferring: bool) {
 		run_fixture = f.decl.fixture_host,
 		test_code = f.decl.is_test,
 		only_tests = is_test_fn(f),
+		fn = f,
 	}
+	body.refusing.file = c.file
 	c.body = &body
 	c.scope = nil
 	c.lambda_depth = 0
@@ -5707,6 +5736,7 @@ check_fn_once :: proc(f: ^Fn_Info, inferring: bool) {
 			missing_return_at(f.decl.body, fmt.tprintf("`%s` should return `%s`, but it can reach the end without returning", f.name, type_name(ret)), missing_return, true)
 		}
 	}
+	if !body.inferring && declares_error(f.ret) do c.refusing[f] = body.refusing
 	finish_lets()
 }
 
@@ -6580,7 +6610,7 @@ check_let :: proc(s: ^Stmt, v: Let_Stmt) {
 	given_void := prune(value).kind == .Void
 	if declared != nil {
 		// With an `else`, what's checked is what comes out of `v.value`, so that isn't what would get wrapped.
-		coerce(value, declared, v.value, may_lift = v.otherwise == nil)
+		if !coerce(value, declared, v.value, may_lift = v.otherwise == nil) do refusal_written(value, declared, v)
 		value = declared
 	}
 	pruned := prune(value)
@@ -6826,6 +6856,12 @@ check_return :: proc(s: ^Stmt, v: Return_Stmt) {
 			}
 			return
 		}
+		if refusal_for_error(t, body.ret) && !has_poison(t) && !errors_within(v.value.pos, v.value.end) {
+			owner := strings.has_prefix(body.name, "this ") ? body.name : fmt.tprintf("`%s`", body.name)
+			said_refusal(body, error(written_start(v.value), v.value.end, fmt.tprintf("this return: expected `%s`, but this is `%s`", type_name(body.ret), type_name(t)), refusal_help(v.value, body.ret, owner, false)))
+			return
+		}
+		note_failing(body, t, v.value)
 		coerce(t, body.ret, v.value, "this return")
 		return
 	}
@@ -7288,6 +7324,7 @@ check_expr :: proc(e: ^Expr, expected: ^Type) -> ^Type {
 	}
 	t := check_expr_inner(e, x)
 	e.type = t
+	if call, is_call := e.res.(Res_Call); is_call do note_error_use(e, call)
 	return t
 }
 
@@ -7904,6 +7941,7 @@ fn_value :: proc(f: ^Fn_Info, at: ^Expr) -> ^Type {
 	asks: u64
 	if asks_what_type(f) do for _, i in fresh do if at := len(to) - len(fresh) + i; at < 64 do asks |= 1 << u64(at)
 	at.res = Res_Fn{f, from, to, asks}
+	if declares_error_fn(f) do note_use_of(f, at)
 	note_generic_use(at, to)
 	if is_test_fn(f) do note_test_use()
 	for p, i in f.tparams {
@@ -10006,6 +10044,12 @@ check_variant_call :: proc(e: ^Expr, v: Call, info: ^Named_Info, index: int, exp
 		got := check_expr(value, args[0])
 		g, want := prune(got), prune(args[0])
 		if asks_its_rule(value) && g.kind == .Named && g.info == result_info && want.kind == .Named && want.info != result_info {
+			// Where an `Error` is wanted, leaving it out isn't all: its `Refusal` is declared, or made an `Error`, and which is the writer's to say.
+			if refusal_for_error(got, named_type(result_info, args)) {
+				text := written(value, "this")
+				error(e.pos, e.end, fmt.tprintf("`%s` is a `Result` already, as its rule is checked when the program runs", text), fmt.tprintf("Leave out the `Ok(...)`. It fails with a `Refusal`: declare `Result<%s, Refusal>` to pass it on, or write `%s.context(\"doing what\")` to make an `Error` of it.", type_name(args[0]), text))
+				return got
+			}
 			d := error(e.pos, e.end, fmt.tprintf("`%s` is a `Result` already, as its rule is checked when the program runs", written(value, "this")), "Leave out the `Ok(...)`.")
 			if value.end <= len(checked_text()) do fixed(d, e.pos.offset, e.end, checked_text()[value.pos.offset:value.end])
 			return got
@@ -10890,9 +10934,288 @@ check_record :: proc(e: ^Expr, v: Record_Lit, expected: ^Type) -> ^Type {
 }
 
 // What a value with a rule gives when its rule is asked as the program runs, as `Age(n)` and `Span { ... }` are when what the rule reads
-// isn't written out: the value, or why it breaks its rule.
+// isn't written out: the value, or the `Refusal` its rule's `else` says, which the code generator lays out once for the type.
 asked :: proc(t: ^Type) -> ^Type {
-	return result_of(t, named_type(error_info, nil))
+	return result_of(t, named_type(refusal_info, nil))
+}
+
+// A `Result<T, Refusal>` where a `Result<U, Error>` is wanted, as a value made with a rule is in a function written before it failed with one.
+refusal_for_error :: proc(got, want: ^Type) -> bool {
+	g, w := prune(got), prune(want)
+	if g == nil || w == nil || g.kind != .Named || w.kind != .Named || g.info != result_info || w.info != result_info do return false
+	ge, we := prune(g.args[1]), prune(w.args[1])
+	return ge.kind == .Named && ge.info == refusal_info && we.kind == .Named && we.info == error_info
+}
+
+// A `Result` whose error can be a `Refusal`, so what passes one on to it can be one.
+@(private = "file")
+takes_refusal :: proc(t: ^Type) -> bool {
+	r := prune(t)
+	return r != nil && r.kind == .Named && r.info == result_info && assignable(named_type(refusal_info, nil), r.args[1])
+}
+
+// `Result<T>` or `Result<T, Error>`.
+declares_error :: proc(t: ^Type) -> bool {
+	r := prune(t)
+	if r == nil || r.kind != .Named || r.info != result_info do return false
+	e := prune(r.args[1])
+	return e.kind == .Named && e.info == error_info
+}
+
+// A function of the program's own that's declared to return `Result<T>` or `Result<T, Error>`, which `sloppy fix` could declare `Refusal`.
+declares_error_fn :: proc(f: ^Fn_Info) -> bool {
+	return f != nil && f.library == "" && f.decl != nil && f.decl.ret != nil && !f.decl.is_generated && f.ret != nil && declares_error(f.ret)
+}
+
+// What a value made with a rule is, as `Slug` for `Slug(raw)`, which fails with its rule's `Refusal`.
+ruled_make :: proc(e: ^Expr) -> (string, bool) {
+	if !asks_its_rule(e) || e.type == nil do return "", false
+	r := prune(e.type)
+	if r.kind != .Named || r.info != result_info do return "", false
+	return type_name(r.args[0]), true
+}
+
+// What to do where a `Refusal` meets a declared `Error`: declare it, which passes its code and message on, or `.context(...)`, which makes it
+// the function's own error.
+refusal_help :: proc(value: ^Expr, ret: ^Type, owner: string, is_try: bool) -> string {
+	declared := fmt.tprintf("Result<%s, Refusal>", type_name(prune(ret).args[0]))
+	text := written(value, "")
+	contexted := "`.context(\"doing what\")` after it"
+	if text != "" do contexted = fmt.tprintf("`%s%s.context(\"doing what\")`", is_try ? "try " : "", text)
+	if _, ruled := ruled_make(value); ruled {
+		return fmt.tprintf("A value made with a rule fails with a `Refusal`, the rule's code and message. Declare `%s` to pass them on, as a decoder and `format.located` take them, or write %s to make it %s's own `Error`.", declared, contexted, owner)
+	}
+	return fmt.tprintf("Declare `%s` to pass its code and message on, as a decoder and `format.located` take them, or write %s to make it %s's own `Error`.", declared, contexted, owner)
+}
+
+// `let p: Result<Pattern<PlainDate>> = Pattern(text)`, written before a value made with a rule failed with a `Refusal`: the type written says
+// so, which is the one fix, as nothing else knows `p`'s type.
+@(private = "file")
+refusal_written :: proc(got, want: ^Type, v: Let_Stmt) {
+	if !refusal_for_error(got, want) || !asks_its_rule(v.value) || v.type == nil || len(c.file.diagnostics) == 0 do return
+	d := &c.file.diagnostics[len(c.file.diagnostics) - 1]
+	if d.pos.offset != written_start(v.value).offset do return
+	te := v.type
+	name, is_name := te.v.(Type_Name)
+	if !is_name || te.made || len(name.parts) != 1 || name.parts[0] != "Result" || te.end > len(c.file.text) do return
+	switch len(name.args) {
+	case 1:
+		if te.end >= 1 && c.file.text[te.end - 1] == '>' do fixed(d, te.end - 1, te.end - 1, ", Refusal")
+	case 2:
+		if e, is_error := name.args[1].v.(Type_Name); is_error && len(e.parts) == 1 && e.parts[0] == "Error" && len(e.args) == 0 do fixed(d, name.args[1].pos.offset, name.args[1].end, "Refusal")
+	}
+}
+
+// An error for a `Refusal` where a function declares `Error`, which `sloppy fix` may declare `Refusal`: see `offer_refusal_fixes`.
+@(private = "file")
+said_refusal :: proc(body: ^Body, d: ^Diagnostic) {
+	if d == nil || body.fn == nil || len(c.file.diagnostics) == 0 || d != &c.file.diagnostics[len(c.file.diagnostics) - 1] do return
+	body.refusing.file = c.file
+	append(&body.refusing.said, len(c.file.diagnostics) - 1)
+}
+
+// How a function that declares `Error` fails at a `try` or `return` that's no `Refusal`: by passing on what a call of another such function
+// gives, which can be declared `Refusal` with it, or some other way, which only `.context(...)` can join to a `Refusal`. A written `Ok(...)`
+// doesn't fail, and a closure's own `return` isn't its function's.
+@(private = "file")
+note_failing :: proc(body: ^Body, t: ^Type, value: ^Expr) {
+	if body.fn == nil do return
+	r := prune(t)
+	if r == nil || r.kind != .Named || r.info != result_info do return
+	#partial switch res in value.res {
+	case Res_Variant_Call:
+		if res.info == result_info && res.info.variants[res.index].name == "Ok" do return
+	case Res_Call:
+		if declares_error_fn(res.f) {
+			append(&body.refusing.passes_on, res.f)
+			c.passed_on[value] = body.fn
+			return
+		}
+	}
+	body.refusing.other = true
+}
+
+@(private = "file")
+note_use_of :: proc(f: ^Fn_Info, e: ^Expr) {
+	uses := c.calls_of[f]
+	append(&uses, Use_In{e, c.file})
+	c.calls_of[f] = uses
+}
+
+// A call of a function that declares `Error`, and a method of `Result` on one that doesn't read the error, as `.expect(...)` and `.context(...)`
+// work on any: what `offer_refusal_fixes` asks of each use.
+@(private = "file")
+note_error_use :: proc(e: ^Expr, call: Res_Call) {
+	if call.f == nil do return
+	if declares_error_fn(call.f) || call.f.library == "" && call.f.decl != nil && call.f.decl.ret == nil do note_use_of(call.f, e)
+	// Given where a function takes any `T`, as `debug(x)` does, it's only held, whatever its error is.
+	for p, i in call.f.params {
+		if i >= len(call.slots) || call.slots[i] == nil do continue
+		if t := prune(p.type); t != nil && t.kind == .Param && len(t.constraints) == 0 {
+			if _, is_call := call.slots[i].res.(Res_Call); is_call do c.passed_on[call.slots[i]] = nil
+		}
+	}
+	if call.f.owner != result_info || call.receiver == nil do return
+	switch call.f.name {
+	case "expect", "ok", "isOk", "isErr", "context", "unwrapOr":
+		if _, is_call := call.receiver.res.(Res_Call); is_call do c.passed_on[call.receiver] = nil
+	}
+}
+
+// `sloppy fix` declares `Result<T, Refusal>` where a function that declares `Result<T>` or `Result<T, Error>` fails only with a `Refusal`, as
+// one that returns or `try`s a value made with a rule does, so the rule's code and message go on to whoever reads them. A function whose error
+// it passes on with `try` or `return` is declared so with it if it fails no other way, and so is each it passes on. It's offered only where no
+// other use of any of them reads the error, as `.expect(...)` and `.context(...)` don't, and each is in the same package: otherwise the change
+// would break what compiles, so it's left, and the error says why. A method that's how its type is an interface keeps the interface's type.
+@(private = "file")
+offer_refusal_fixes :: proc() {
+	if len(c.refusing) == 0 do return
+	can := make(map[^Fn_Info]bool, context.temp_allocator)
+	why := make(map[^Fn_Info]string, context.temp_allocator)
+	where_read := make(map[^Fn_Info]Use_In, context.temp_allocator)
+	for f, r in c.refusing {
+		if len(r.said) == 0 && len(r.passes_on) == 0 do continue
+		if r.other {
+			why[f] = fmt.tprintf("`%s` fails with an `Error` of its own too", f.name)
+			continue
+		}
+		if said := may_declare_refusal(f); said != "" {
+			why[f] = said
+			continue
+		}
+		can[f] = true
+	}
+	for changed := true; changed; {
+		changed = false
+		now := make([dynamic]^Fn_Info, context.temp_allocator)
+		for f in can do append(&now, f)
+		for f in now {
+			r := c.refusing[f]
+			for g in r.passes_on do if !can[g] {
+				why[f] = fmt.tprintf("`%s` passes on what `%s` gives, which stays an `Error`", f.name, g.name)
+				break
+			}
+			// Each lookup is copied out first, as a loop over one that isn't there reads nothing.
+			uses := c.calls_of[f]
+			if _, stays := why[f]; !stays do for use in uses {
+				by, settled := c.passed_on[use.e]
+				if settled && by == nil do continue
+				if settled && by.decl.ret == nil && error_unread(by) do continue
+				if settled && takes_refusal(by.ret) do continue
+				if settled && can[by] && c.refusing[by].file == r.file do continue
+				why[f] = fmt.tprintf("what `%s` gives is used where its error stays an `Error`", f.name)
+				where_read[f] = use
+				break
+			}
+			if _, stays := why[f]; stays {
+				delete_key(&can, f)
+				changed = true
+			}
+		}
+	}
+	// What can be declared `Refusal` goes together: a function, each it passes on, and each that passes it on.
+	callers := make(map[^Fn_Info][dynamic]^Fn_Info, context.temp_allocator)
+	for f in can {
+		uses := c.calls_of[f]
+		for use in uses {
+			if by := c.passed_on[use.e]; by != nil && can[by] {
+				list := callers[f]
+				append(&list, by)
+				callers[f] = list
+			}
+		}
+	}
+	for f, r in c.refusing {
+		if len(r.said) == 0 do continue
+		if !can[f] {
+			reason := why[f] or_else fmt.tprintf("`%s` can't be declared otherwise", f.name)
+			for i in r.said {
+				if i >= len(r.file.diagnostics) do continue
+				d := &r.file.diagnostics[i]
+				d.help = fmt.aprintf("%s `sloppy fix` leaves it, as %s.", d.help, reason)
+				if use, read := where_read[f]; read do relate(d, use.e.pos, use.e.end, "read here", use.file != r.file ? use.file : nil)
+			}
+			continue
+		}
+		together := make([dynamic]^Fn_Info, context.temp_allocator)
+		seen := make(map[^Fn_Info]bool, context.temp_allocator)
+		append(&together, f)
+		seen[f] = true
+		for k := 0; k < len(together); k += 1 {
+			at := together[k]
+			below := c.refusing[at]
+			above := callers[at]
+			for g in below.passes_on do if can[g] && !seen[g] {
+				seen[g] = true
+				append(&together, g)
+			}
+			for g in above do if !seen[g] {
+				seen[g] = true
+				append(&together, g)
+			}
+		}
+		own, has_own := refusal_declared(f, r.file)
+		if !has_own do continue
+		also := make([dynamic]Fix)
+		for g in together[1:] {
+			if fix, ok := refusal_declared(g, r.file); ok do append(&also, fix)
+		}
+		for i in r.said {
+			if i >= len(r.file.diagnostics) do continue
+			d := &r.file.diagnostics[i]
+			if d.moved_to.line != 0 do continue
+			d.fix = own
+			d.also = also[:]
+		}
+	}
+}
+
+// A function whose return type is worked out from its body, which a `Refusal` passed on in it changes: `main`, which nothing calls, or one
+// whose every use doesn't read its error.
+@(private = "file")
+error_unread :: proc(f: ^Fn_Info) -> bool {
+	if f.name == "main" && f.owner == nil && f.pkg == c.root do return true
+	uses := c.calls_of[f]
+	for use in uses {
+		by, settled := c.passed_on[use.e]
+		if !settled || by != nil do return false
+	}
+	return true
+}
+
+// Why `sloppy fix` can't declare a function `Refusal` whatever its uses are, or "".
+@(private = "file")
+may_declare_refusal :: proc(f: ^Fn_Info) -> string {
+	if f.default_of != nil || f.taken != nil do return fmt.tprintf("`%s` is an interface's", f.name)
+	if f.owner != nil do for said in f.owner.conforms {
+		iface := prune(said)
+		if iface.kind != .Named || iface.info == nil || iface.info.iface_decl == nil do continue
+		for m in iface.info.iface_decl.methods do if m.name == f.name do return fmt.tprintf("`%s.%s` is how `%s` is `%s`, which says what it returns", f.owner.name, f.name, f.owner.name, iface.info.name)
+	}
+	if _, ok := refusal_declared(f, c.refusing[f].file); !ok do return fmt.tprintf("`%s`'s return type isn't written `Result<T>` or `Result<T, Error>`", f.name)
+	// A package checked on its own, which other packages import: what they do with what a public function gives isn't seen here. Its program,
+	// checked from its `main`, sees them.
+	if f.decl.is_pub && f.pkg == c.root && "main" not_in c.root.fns do return fmt.tprintf("`%s` is public, and what the packages that import this one do with what it gives is only seen with them: run `sloppy fix` on the program", f.name)
+	return ""
+}
+
+// `Result<T>` or `Result<T, Error>`, as a function's declaration writes it, made `Result<T, Refusal>`.
+@(private = "file")
+refusal_declared :: proc(f: ^Fn_Info, file: ^Source_File) -> (Fix, bool) {
+	te := f.decl.ret
+	if te == nil || te.made || te.text != "" || file == nil || te.end > len(file.text) do return {}, false
+	name, is_name := te.v.(Type_Name)
+	if !is_name || len(name.parts) != 1 || name.parts[0] != "Result" do return {}, false
+	switch len(name.args) {
+	case 1:
+		if te.end < 1 || file.text[te.end - 1] != '>' do return {}, false
+		return Fix{te.end - 1, te.end - 1, ", Refusal", true}, true
+	case 2:
+		e, is_error := name.args[1].v.(Type_Name)
+		if !is_error || len(e.parts) != 1 || e.parts[0] != "Error" || len(e.args) > 0 do return {}, false
+		return Fix{name.args[1].pos.offset, name.args[1].end, "Refusal", true}, true
+	}
+	return {}, false
 }
 
 // Whether a value goes where this is wanted, without settling anything to make it so unless it does.
@@ -11507,6 +11830,7 @@ check_binary :: proc(e: ^Expr, v: Binary, expected: ^Type) -> ^Type {
 			if unify(right.args[0], inner) do return left
 		}
 		coerce(right, inner, v.right, "`??`")
+		if _, is_call := v.left.res.(Res_Call); is_call do c.passed_on[v.left] = nil
 		return inner
 
 	case .Eq, .Ne:
@@ -11962,6 +12286,8 @@ check_try :: proc(e: ^Expr, v: Try_Expr, expected: ^Type) -> ^Type {
 	}
 	switch {
 	case body.in_test, body.in_fixture:
+		// A test's `try` takes any error, so what it's of can change.
+		if _, is_call := v.value.res.(Res_Call); is_call do c.passed_on[v.value] = nil
 	case body.inferring:
 		// Only the error side: a `try` says nothing about what this function succeeds with.
 		if !body.is_result {
@@ -11972,6 +12298,7 @@ check_try :: proc(e: ^Expr, v: Try_Expr, expected: ^Type) -> ^Type {
 			body.ok_ret = fresh_var()
 		}
 		if body.first_try == nil do body.first_try = e
+		if _, is_call := v.value.res.(Res_Call); is_call && body.fn != nil do c.passed_on[v.value] = body.fn
 		err := prune(t.args[1])
 		if err.kind != .Var do append(&body.errors, err)
 	case:
@@ -11986,6 +12313,14 @@ check_try :: proc(e: ^Expr, v: Try_Expr, expected: ^Type) -> ^Type {
 			}
 			break
 		}
+		if refusal_for_error(t, ret) {
+			owner := strings.has_prefix(body.name, "this ") ? body.name : fmt.tprintf("`%s`", body.name)
+			message := fmt.tprintf("this `try` can return `Refusal`, but %s only declares `Error`", owner)
+			if made, ruled := ruled_make(v.value); ruled do message = fmt.tprintf("this `try` can return the `Refusal` that `%s`'s rule fails with, but %s only declares `Error`", made, owner)
+			said_refusal(body, error(e.pos, end, message, refusal_help(v.value, ret, owner, true)))
+			break
+		}
+		note_failing(body, t, v.value)
 		if !assignable(t.args[1], ret.args[1]) {
 			declared := ret.args[1]
 			owner := strings.has_prefix(body.name, "this ") ? body.name : fmt.tprintf("`%s`", body.name)
