@@ -3626,10 +3626,10 @@ static bool share_crossing(SlObj *root, bool quiet) {
     return (root->flags & (SL_SHARED | SL_IMMORTAL)) != 0;
 }
 
-/* What `s.spawnOn(core, task)` says of a core that isn't running. */
+/* What `s.spawn(task, on: core)` says of a core that isn't running. */
 __attribute__((cold, noinline)) static void not_running(int64_t core) {
     /* Not a literal, which would be kept with the rest of the file's strings in a program that never calls this. */
-    static const char WHY[] = "core %lld isn't running anything of this program's, so `spawnOn` can't start a task there. `s.parallel(task, core: %lld)` starts it";
+    static const char WHY[] = "core %lld isn't running anything of this program's, so `spawn` with `on:` can't start one. `s.parallel(task, core: %lld)` starts it";
     char why[240];
     snprintf(why, sizeof why, WHY, (long long)core, (long long)core);
     sl_panic_soft(sl_where, why);

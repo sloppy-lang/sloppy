@@ -565,7 +565,7 @@ fn $poolKeepers<C>(keeping: Scope, pool: Pool<C>, here: int, ms: int): bool {
     match pool.keepers.recvWithin(Duration.millis(ms)) {
       .Item(core) => {
         let away = core != here
-        keeping.spawnOn(core, () => $poolKeep(pool, away))
+        keeping.spawn(() => $poolKeep(pool, away), on: core)
       }
       .Closed => return true
       .TimedOut => return false

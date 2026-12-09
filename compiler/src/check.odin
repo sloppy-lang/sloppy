@@ -4385,9 +4385,12 @@ report_crossing :: proc(file: ^Source_File, problem: Crossing_Problem) {
 	if problem.closure != nil do relate(d, problem.closure.pos, closure_head(problem.closure, file.text), "the closure")
 }
 
-goes_to_another_core :: proc(f: ^Fn_Info) -> bool {
+// Whether a call sends what it's given to another core, given what it was given by parameter (`Res_Call.slots`). `spawn` does only where `on:` is
+// written, even as a value that turns out to be `None`, so a plain `spawn` can still take what has to stay on its thread.
+goes_to_another_core :: proc(f: ^Fn_Info, slots: []^Expr) -> bool {
 	if f.owner == nil || !f.owner.is_prelude do return false
-	return f.owner.name == "List" && f.name == "parallelMap" || f.owner.name == "Scope" && (f.name == "parallel" || f.name == "spawnOn")
+	if f.owner.name == "Scope" && f.name == "spawn" do return len(slots) > 1 && slots[1] != nil
+	return f.owner.name == "List" && f.name == "parallelMap" || f.owner.name == "Scope" && f.name == "parallel"
 }
 
 // What's wrong with a call that sends something to another core, given its type arguments. What a closure given as a value holds can't be seen from here; the walk that
@@ -4398,7 +4401,7 @@ crossing_problems :: proc(e: ^Expr, types: []^Type, name: string, captured_type:
 		if !can_cross_threads(t) do append(&found, Crossing_Problem{e.pos, e.end, fmt.tprintf("`%s` can't use `%s`, because it can change or is only safe on the thread that made it", name, type_name(t)), "Pass a value that can't change, such as `.freeze()` of a mutable collection. What goes to another core or comes back has to be immutable.", nil})
 	}
 	v := e.v.(Call)
-	// What goes is the closure, whichever argument it is: `spawnOn` takes the core first.
+	// What goes is the closure, whichever argument it is: `spawn`'s comes before `on:`, or in a block after it.
 	closure := v.trailing
 	for arg in v.args {
 		if closure != nil do break
@@ -4407,11 +4410,14 @@ crossing_problems :: proc(e: ^Expr, types: []^Type, name: string, captured_type:
 	if closure == nil do return found[:]
 	lambda, is_lambda := closure.res.(Res_Lambda)
 	if !is_lambda do return found[:]
+	help := "Only immutable values, and what's made to be shared, can go to another core. Pass what it needs in, or do this part when it's finished."
+	// A `spawn` is checked so only for its `on:`, and without it would be fine.
+	if name == "spawn" do help = "`on:` can send it to another core, where only immutable values, and what's made to be shared, can go. Pass what it needs in, or leave `on:` out to run it on this core."
 	for b in lambda.captures {
 		t := captured_type != nil ? captured_type(b) : b.type
 		at, ok := captured_place(closure, b.name)
 		if !ok do at = {closure.pos, closure.end}
-		if !can_cross_threads(t) do append(&found, Crossing_Problem{at.pos, at.end, fmt.tprintf("this closure captures `%s`, which is `%s`, and that's only safe on the thread that made it", b.name, type_name(t)), "Only immutable values, and what's made to be shared, can go to another core. Pass what it needs in, or do this part when it's finished.", ok ? closure : nil})
+		if !can_cross_threads(t) do append(&found, Crossing_Problem{at.pos, at.end, fmt.tprintf("this closure captures `%s`, which is `%s`, and that's only safe on the thread that made it", b.name, type_name(t)), help, ok ? closure : nil})
 	}
 	return found[:]
 }
@@ -9582,7 +9588,7 @@ check_fn_call :: proc(e: ^Expr, v: Call, f: ^Fn_Info, owner_args: []^Type, expec
 	if f.owner == nil && f.pkg == c.prelude && f.name == "hashOf" do append(&c.key_uses, e)
 	if f.owner != nil && f.owner.is_prelude && ((f.owner.name == "Channel" && f.name == "bounded") || ((f.owner.name == "Atom" || f.owner.name == "Weak") && f.name == "new") || (f.owner.name == "Atom" && f.name == "leaf")) do append(&c.channel_uses, e)
 	if f.owner != nil && f.owner.name == "Pool" && f.name == "new" && is_sql_pkg(f.owner.pkg) do append(&c.channel_uses, e)
-	if goes_to_another_core(f) do append(&c.channel_uses, e)
+	if goes_to_another_core(f, slots) do append(&c.channel_uses, e)
 	if f.owner != nil && f.owner.is_prelude && f.owner.name == "SharedMap" && f.name == "empty" do append(&c.channel_uses, e)
 	if is_library_cache(f.owner) && f.name == "new" do append(&c.channel_uses, e)
 	if f.pkg == c.prelude && f.name == "any" && (f.owner == nil || f.owner.name == "Choices") do check_any_call(e, f, fresh)
@@ -9736,7 +9742,7 @@ has_order :: proc(t: ^Type) -> bool {
 check_channel_message :: proc(e: ^Expr) {
 	at, end := call_place(e)
 	res := e.res.(Res_Call)
-	if goes_to_another_core(res.f) {
+	if goes_to_another_core(res.f, res.slots) {
 		// A `T` is checked again where it's known, in the code generator.
 		for problem in crossing_problems(e, res.to, res.f.name) do report_crossing(c.file, problem)
 		return

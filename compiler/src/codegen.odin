@@ -175,7 +175,7 @@ Gen :: struct {
 	sees_of:   map[^Fn_Info]Seen_Of, // what `sees` found
 	shows_apart: map[string]string, // the functions that show a type holding a variant its methods are made for, by its key: see `need_show`
 	cut_shows: map[string]string, // the functions `debug` with limits shows each type with, by its key: see `need_cut`
-	as_it_was: map[^Fn_Info]^Fn_Info, // `debug` without its limits: see `as_it_was`
+	as_it_was: map[^Fn_Info]^Fn_Info, // `debug` without its limits and `spawn` without `on:`: see `as_it_was`
 	cut_used:  bool, // `debug` was given a limit, so the program has runtime/cut.c
 	sees_cycle: bool, // `sees` met a function it's still working out, so what it found may not be all yet
 	embeds:    map[string]string, // what `$embed`s reached define, by their C names, from the paths of their files: see embedded.odin
@@ -2355,14 +2355,15 @@ is_debug :: proc(f: ^Fn_Info) -> bool {
 }
 
 // A prelude built-in that has taken parameters since it was first written: how many it had then, after `self`, and what tells the instance given the
-// new ones apart. `debug` took limits. It's 0 for any other.
+// new ones apart. `debug` took limits, and `Scope.spawn` took `on:`. It's 0 for any other.
 @(private = "file")
 grew_params :: proc(f: ^Fn_Info) -> (had: int, apart: string) {
 	if is_debug(f) do return 1, " with limits"
+	if f != nil && f.owner != nil && f.owner.is_prelude && f.owner.name == "Scope" && f.name == "spawn" do return 1, " on a core"
 	return 0, ""
 }
 
-// Whether a call gives anything past the first `had` parameters, as `debug(x, depth: 2)` does.
+// Whether a call gives anything past the first `had` parameters, as `debug(x, depth: 2)` and `s.spawn(task, on: 1)` do.
 @(private = "file")
 gives_past :: proc(slots: []^Expr, had: int) -> bool {
 	for slot, i in slots do if i >= had && slot != nil do return true
@@ -2370,7 +2371,7 @@ gives_past :: proc(slots: []^Expr, had: int) -> bool {
 }
 
 // A built-in as it was before it took more parameters, of only those it had (`grew_params`): what a call that gives none of the new ones calls, so
-// its C is what it was. One that gives any is another instance: `debug`'s is shown by `need_cut`'s functions.
+// its C is what it was. One that gives any is another instance: `debug`'s is shown by `need_cut`'s functions, and `spawn`'s calls `sl_spawn_on`.
 @(private = "file")
 as_it_was :: proc(f: ^Fn_Info, had: int) -> ^Fn_Info {
 	if kept, ok := g.as_it_was[f]; ok do return kept
@@ -6738,7 +6739,7 @@ gen_fn_call :: proc(e: ^Expr, v: Call, res: Res_Call) -> string {
 		res.f, res.from = f, made_from(f)
 	}
 	callee, _ := v.callee.v.(Field_Expr)
-	if goes_to_another_core(f) do check_crossing(e, to, f.name)
+	if goes_to_another_core(f, res.slots) do check_crossing(e, to, f.name)
 	// As in gen_lambda: a `Channel<T>` looks fine to the checker until it's known what `T` is.
 	if f.owner != nil && f.owner.is_prelude && (f.owner.name == "Channel" && f.name == "bounded" || f.owner.name == "SharedMap" && f.name == "empty" || f.owner.name == "Atom" && (f.name == "new" || f.name == "leaf")) {
 		for t in to {
@@ -8110,7 +8111,7 @@ builtin_panics :: proc(f: ^Fn_Info) -> bool {
 	// It's written in Sloppy, but all it can panic about is what it was called with, and it calls C that reads where it was called.
 	if name == "string.chars" || name == "string.graphemes" || name == "Scope.parallel" || name == "int.toString" do return true
 	// And where a task was started is what the watchdog says, if it holds its thread. `onEnd` on a scope that's ended names its line.
-	if name == "Scope.spawn" || name == "Scope.spawnOn" || name == "Scope.onEnd" do return true
+	if name == "Scope.spawn" || name == "Scope.onEnd" do return true
 	// These too, but only when the program calls them: inside the prelude, as when `update` calls `modify`, the call isn't the line to name.
 	if f.owner.is_prelude && f.owner.name == "Atom" && (f.name == "update" || f.name == "modify" || f.name == "set") do return g.file != c.prelude.file
 	// A send that puts what can't go to another core into a channel that has gone to one.
@@ -11306,9 +11307,9 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 	id := self_ct.id
 	switch key {
 	case "Scope.spawn":
+		// Given `on:`, and on this core when that's `None`. Without it, it's `as_it_was`'s, which never links `sl_spawn_on`.
+		if len(inst.params) > 2 do return "  if (sl_a2.tag == 0) sl_spawn_on(sl_a0, sl_a1, sl_a2.as.v_f_Some.sl_p0);\n  else sl_scope_spawn(sl_a0, sl_a1);\n  sl_release(sl_a0);\n  return 0;\n", true
 		return "  sl_scope_spawn(sl_a0, sl_a1);\n  sl_release(sl_a0);\n  return 0;\n", true
-	case "Scope.spawnOn":
-		return "  sl_spawn_on(sl_a0, sl_a2, sl_a1);\n  sl_release(sl_a0);\n  return 0;\n", true
 	case "Scope.cancel":
 		return "  sl_scope_cancel(sl_a0);\n  sl_release(sl_a0);\n  return 0;\n", true
 	case "Scope.onEnd":

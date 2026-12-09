@@ -23,11 +23,14 @@ fn parallelToo() {
   }
 }
 
-// `spawnOn` takes the core first, and what it's given is checked as `parallel`'s is.
-fn spawnedOn() {
+// What `spawn` is given is checked as `parallel`'s is only where `on:` is written, even as `None`, and in a block after the parentheses too.
+fn spawnedOn(maybe: int?) {
   scope s {
     let u = s.parallel(() => 3)
-    s.spawnOn(1, () => print("${u.wait()}")) // error `u`: this closure captures `u` // related `() => print("${u.wait()}")`: the closure
+    s.spawn(() => print("${u.wait()}"))
+    s.spawn(() => print("${u.wait()}"), on: 1) // error `u`: this closure captures `u` // related `() => print("${u.wait()}")`: the closure
+    s.spawn(() => print("${u.wait()}"), on: None) // error `u`: this closure captures `u` // related `() => print("${u.wait()}")`: the closure
+    s.spawn(on: maybe) { print("${u.wait()}") } // error `u`: this closure captures `u` // related `{ print("${u.wait()}") }`: the closure
   }
 }
 
@@ -75,7 +78,7 @@ fn cantGoThere() {
 fn main() {
   captures()
   parallelToo()
-  spawnedOn()
+  spawnedOn(None)
   theScope()
   aConnection(panic("not reached"))
   aConnectionKept()

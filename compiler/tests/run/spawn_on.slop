@@ -1,35 +1,43 @@
-// `s.spawnOn(core, task)` starts a task in the scope on a core the program is already running on: this one, where it's `spawn`, even before anything has gone
-// to another, or one that `Task.core()` gave there. The scope waits for it, cancels it if left early, and a panic in it comes out of the scope. A core that
-// isn't running is a panic.
+// `s.spawn(task, on: core)` starts a task in the scope on a core the program is already running on: this one, where it's a plain `spawn`, even before anything
+// has gone to another, or one that `Task.core()` gave there. The scope waits for it, cancels it if left early, and a panic in it comes out of the scope. A core
+// that isn't running is a panic. `on: None` is this core.
 import std/time { Now }
 import std/tasks { catchPanic }
 
 fn main() {
   let ran: Channel<int> = Channel.bounded(4)
   scope s {
-    s.spawnOn(Task.core(), () => ran.send(Task.core()))
+    s.spawn(() => ran.send(Task.core()), on: Task.core())
   }
   print("${ran.recv() ?? -1}") // expect: 0
+  // `None`, written or as it turns out, is this core, and the closure can go in a block after the parentheses. A plain one beside them is as it was.
+  let nowhere: int? = None
+  scope s {
+    s.spawn(on: None) { ran.send(Task.core()) }
+    s.spawn(on: nowhere) { ran.send(Task.core()) }
+    s.spawn() { ran.send(Task.core()) }
+  }
+  print("${ran.recv() ?? -1} ${ran.recv() ?? -1} ${ran.recv() ?? -1}") // expect: 0 0 0
   var there = 0
   scope s {
     there = s.parallel(() => Task.core()).wait()
-    s.spawnOn(there, () => ran.send(Task.core()))
+    s.spawn(on: there) { ran.send(Task.core()) }
   }
   print("${(ran.recv() ?? -1) == there}") // expect: true
   // From that core back to this one.
   scope s {
-    s.spawnOn(there, () => {
+    s.spawn(on: there) {
       scope back {
-        back.spawnOn(0, () => ran.send(Task.core()))
+        back.spawn(() => ran.send(Task.core()), on: 0)
       }
-    })
+    }
   }
   print("${ran.recv() ?? -1}") // expect: 0
   // Left early, it's cancelled wherever it's waiting.
   let started = Now.instant()
   let early = catchPanic(() => {
     scope s {
-      s.spawnOn(there, () => sleep(Duration.seconds(30)))
+      s.spawn(() => sleep(Duration.seconds(30)), on: there)
       panic("left early")
     }
   })
@@ -37,12 +45,12 @@ fn main() {
   // A panic there comes out of the scope.
   let failed = catchPanic(() => {
     scope s {
-      s.spawnOn(there, () => panic("failed there"))
+      s.spawn(() => panic("failed there"), on: there)
     }
   })
   print(failed.err()?.message() ?? "no panic") // expect: failed there
   scope s {
-    s.spawnOn(100000, () => print("never"))
+    s.spawn(() => print("never"), on: 100000)
   }
-} // expect-stderr: panic: core 100000 isn't running anything of this program's, so `spawnOn` can't start a task there. `s.parallel(task, core: 100000)` starts it
+} // expect-stderr: panic: core 100000 isn't running anything of this program's, so `spawn` with `on:` can't start one. `s.parallel(task, core: 100000)` starts it
 // expect-exit: 101
