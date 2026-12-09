@@ -407,7 +407,7 @@ fn endedWith(head: Metadata, trailers: Metadata, http: int): Failed? {
 // A call whose reply streams, as far as its head: an HTTP status that isn't 2xx, a content-type that isn't gRPC, or a status in the head
 // ends it there.
 fn opened(conn: Connection, path: string, body: fetch.Body, metadata: Metadata, ask: Cancel): Result<fetch.Streaming, Failed> {
-  let call = match conn.client.stream("POST", url(conn, path), body: body, headers: asking(metadata, ask.$due())) {
+  let call = match conn.client.stream("POST", url(conn, path), body: body, headers: asking(metadata, ask.left())) {
     Ok(call) => call
     Err(failure) => return Err(transport(failure))
   }
@@ -601,7 +601,7 @@ pub fn duplex<Req, Rep, E>(conn: Connection, path: string, encode: fn(Req): Byte
   let ask = cancel ?? Cancel.new()
   let stopped = Atom.new<E?>(None)
   let body = alongside(encode, write, stopped, ask)
-  let begun = ask.run(() => match conn.client.$streamLater("POST", url(conn, path), body, headers: asking(metadata, ask.$due())) {
+  let begun = ask.run(() => match conn.client.$streamLater("POST", url(conn, path), body, headers: asking(metadata, ask.left())) {
     Ok(call) => Ok(call)
     Err(failure) => Err(transport(failure))
   })
@@ -651,7 +651,7 @@ pub fn $call(metadata: Metadata, left: Duration?, maxMessage: int): Call {
 
 pub fn Call.value(self, name: string): string? { return valueOf(self.metadata, name.lower(ascii: true)) } // the first value sent by that name
 
-pub fn Call.left(self): Duration? { return self.cancel.$due() } // how long the caller's deadline has left, or `None` if it set none
+pub fn Call.left(self): Duration? { return self.cancel.left() } // how long the caller's deadline has left, or `None` if it set none
 
 // metadata for the head of the reply. It goes with the first message, so after that it panics.
 pub fn Call.header(self, name: string, value: string) {

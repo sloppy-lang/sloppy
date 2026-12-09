@@ -86,9 +86,9 @@ An import names a package, and what's in it is accessed as `catalog.find`. Names
 
 These need an import to be named:
 
-- `Map`, `MutMap`, `Set`, `MutSet` and `SharedMap`: `import std/collections`.
+- `Map`, `MutMap`, `Set`, `MutSet`, `SharedMap` and `hashOf`: `import std/collections`.
 - `stdin`, `stdout` and `stderr`: `import std/io`.
-- `Atom`, `TaskLocal`, `Weak`, `Cancel` and `catchPanic`: `import std/tasks`.
+- `Atom`, `Counter`, `TaskLocal`, `Restore`, `Weak`, `Cancel` and `catchPanic`: `import std/tasks`.
 - `Redacted`, `FieldChange`, `NestedChange` and `FieldPath`: `import std/format`.
 
 A value of one of them, such as the `Map` from `env.all()`, needs no import.

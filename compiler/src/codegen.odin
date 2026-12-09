@@ -6719,7 +6719,7 @@ gen_fn_call :: proc(e: ^Expr, v: Call, res: Res_Call) -> string {
 		}
 	}
 	// And a `TaskLocal` is inherited by every task spawned inside it.
-	if f.owner != nil && f.owner.is_prelude && f.owner.name == "TaskLocal" && f.name == "holding" && !is_shareable(to[0]) {
+	if f.owner != nil && f.owner.is_prelude && f.owner.name == "TaskLocal" && (f.name == "holding" || f.name == "enter") && !is_shareable(to[0]) {
 		report_crossing_here({e.pos, e.end, tprintf("a `TaskLocal` can't hold `%s`, because it can change, and the tasks spawned inside would share it", type_name(to[0])), "Hold something immutable.", nil})
 	}
 

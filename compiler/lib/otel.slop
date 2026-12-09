@@ -25,7 +25,7 @@ import std/fetch
 import std/json
 import std/time { Now }
 import std/collections { Map, MutMap }
-import std/tasks { Atom, TaskLocal, catchPanic }
+import std/tasks { Atom, Restore, TaskLocal, catchPanic }
 import std/env
 import std/io { stderr }
 
@@ -286,20 +286,18 @@ fn Span.around<R>(self, f: mutable fn(): R): R {
 //
 // The `defer` is what makes this correct: until `end`, everything this task does is in this span. Used this way, a panic passing through isn't noticed, unlike
 // with `otel.span`.
-pub opaque type Entered = { outer: $Erased?, span: Span? }
+pub opaque type Entered = { restore: Restore?, span: Span? }
 
 pub fn enter(name: string = $callerName(), kind: SpanKind = .Internal, attrs: List<Attribute> = []): Entered { // starts the span under the current one. With no `run` around it, it starts nothing, and `end` is still fine to call
-  let outer = $locals()
-  let context = CURRENT.get() else { return Entered { outer, span: None } }
-  let telemetry = context.telemetry else { return Entered { outer, span: None } }
+  let context = CURRENT.get() else { return Entered { restore: None, span: None } }
+  let telemetry = context.telemetry else { return Entered { restore: None, span: None } }
   let span = telemetry.newSpan(name, kind, context.span?.context, attrs)
-  let _ = CURRENT.$enter(Context { telemetry: context.telemetry, span: Some(span) })
-  return Entered { outer, span: Some(span) }
+  return Entered { restore: Some(CURRENT.enter(Context { telemetry: context.telemetry, span: Some(span) })), span: Some(span) }
 }
 
 // Ends the span, and this task goes back to the span it was in before.
 pub fn Entered.end(self) {
-  $setLocals(self.outer)
+  if let restore = self.restore { restore.done() }
   if let span = self.span { span.end() }
 }
 

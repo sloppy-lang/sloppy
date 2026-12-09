@@ -98,6 +98,36 @@ fn main() {
 
 `run` returns the work's own `Result`, with `Cancelled` added to its errors.
 
+`c.left()` is how long a `Cancel` has until it cancels itself, or `None` without a deadline, for passing the deadline on to another server, as gRPC's `grpc-timeout` does. It's zero once the deadline has passed.
+
+## A value for the task
+
+A `TaskLocal`, from `import std/tasks`, is one value per task, inherited by what it spawns, as a request's id or its span is. It's a top-level `let`, as it's found again by being the same one, and `holding` sets it while a function runs:
+
+```slop
+import std/tasks { TaskLocal }
+
+let REQUEST: TaskLocal<string> = TaskLocal { name: "request" }
+
+fn log(line: string) { print("[${REQUEST.get() ?? "-"}] ${line}") }
+
+fn handle(id: string) {
+  let restore = REQUEST.enter(id)
+  defer restore.done()
+  log("started")
+  if id.isEmpty() { return }
+  log("done")
+}
+
+fn main() {
+  REQUEST.holding("r1", () => log("inside"))
+  handle("r2")
+  log("after")
+}
+```
+
+`enter` is `holding` in two halves, for what starts in one place and ends in another, as a span does. What it returns is a `Restore`, whose `done()` puts back what every `TaskLocal` held at `enter`. The `defer` is what makes it right: an early `return`, a `try` and a panic all run it.
+
 Tasks take turns on one thread. For other cores there's `s.parallel` and `xs.parallelMap`, on [Parallelism](/docs/cores).
 
 ## Limits

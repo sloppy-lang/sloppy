@@ -2745,8 +2745,9 @@ fn $cancelUnwatch(fd: int)
 // For a server: what C holds to cancel this with, as an HTTP/2 stream's reset does. C releases it.
 fn Cancel.$held(self): int { return $cancelHeld(self.state) }
 fn $cancelHeld(c: $Erased): int
-// For a library that tells a server when to give up, as gRPC's `grpc-timeout` does: how long this has left, or `None` with no deadline.
-fn Cancel.$due(self): Duration? {
+// How long until this cancels itself, or `None` if it has no deadline, as one from `Cancel.new()` hasn't: for telling another server when to give up, as
+// gRPC's `grpc-timeout` does. It's zero once the deadline has passed, and `cancel()` doesn't change it. In a `sim test` it's on the simulated clock.
+fn Cancel.left(self): Duration? {
   return match $cancelDue(self.state) { -1 => None, nanos => Some(Duration.nanos(nanos)) }
 }
 fn $cancelDue(c: $Erased): int // in nanoseconds, or -1 with no deadline
@@ -3203,12 +3204,22 @@ alias $Constant = Constant
 fn $noRule(): Rule { return Rule { limits: [], code: "", message: "" } }
 fn $noLiterals(): List<Literal> { return [] }
 
-// `TaskLocal.holding` in two halves, for what can't all be inside a closure. What this returns goes back to `$setLocals` when it's over.
-fn TaskLocal.$enter(self, value: T): $Erased? {
+// `holding` in two halves, for what can't all be inside a closure, as a span that starts in one function and ends when it returns:
+//
+//   let restore = SPAN.enter(span)
+//   defer restore.done()
+//
+// From here, this task and what it spawns see `value`, until `done` puts back what every `TaskLocal` held when `enter` was called. The `defer` is what makes
+// it right: an early return, a `try` and a panic run it, as they run any `defer`. A `done` that never comes leaves `value` there for the rest of the task.
+fn TaskLocal.enter(self, value: T): Restore {
   let outer = $locals()
   $setLocals(Some($as<$LocalFrame, $Erased>($LocalFrame { key: $as<TaskLocal<T>, $Erased>(self), value: $as<$Holding<T>, $Erased>($Holding { value }), rest: outer })))
-  return outer
+  return Restore { outer }
 }
+
+// What `TaskLocal.enter` returns, which puts back what every `TaskLocal` held before it.
+opaque type Restore = { outer: $Erased? }
+fn Restore.done(self) { $setLocals(self.outer) } // puts back what every `TaskLocal` of this task held when `enter` was called; calling it again does it again
 
 // A `StringTemplate` where each `${...}` is escaped for HTML, which makes the safe way the short way in `html.fragment` and `http.page`. It isn't a string, so a string passed as one is one part
 // like any other. A function that takes one, as a component taking what goes inside it, passes it on to another as it is: `let inside = html.fragment(body)`.

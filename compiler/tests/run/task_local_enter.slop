@@ -1,0 +1,101 @@
+// `TaskLocal.enter`, `holding` in two halves, whose `Restore` puts back what was there however the function is left, and `Cancel.left`, how long a
+// `Cancel` has until it cancels itself.
+import std/tasks { Cancel, Restore, TaskLocal, catchPanic }
+
+let REQUEST: TaskLocal<string> = TaskLocal { name: "request" }
+let DEPTH: TaskLocal<int> = TaskLocal { name: "depth" }
+
+fn current(): string { return "${REQUEST.get() ?? "none"} ${DEPTH.get() ?? 0}" }
+
+// Left early, by a `return` in the middle, which runs the `defer`.
+fn early(stop: bool): string {
+  let restore = REQUEST.enter("early")
+  defer restore.done()
+  if stop { return current() }
+  return "on to the end"
+}
+
+// Left by a `try`, which runs it too.
+fn failing(): Result<string> {
+  let restore = DEPTH.enter(7)
+  defer restore.done()
+  let n = try parsed("x")
+  return Ok("${n}")
+}
+
+fn parsed(text: string): Result<int> {
+  let n = text.toInt() else { return Err(Error("not a number")) }
+  return Ok(n)
+}
+
+fn panicking() {
+  let restore = REQUEST.enter("panicking")
+  defer restore.done()
+  panic("on purpose, at ${current()}")
+}
+
+// What a library hands back to be ended later, as a span is.
+type Entered = { restore: Restore }
+fn begin(name: string): Entered { return Entered { restore: REQUEST.enter(name) } }
+fn Entered.end(self) { self.restore.done() }
+
+fn main() {
+  print(current()) // expect: none 0
+  let restore = REQUEST.enter("outer")
+  print(current()) // expect: outer 0
+  print(early(true)) // expect: early 0
+  print(current()) // expect: outer 0
+  print(early(false)) // expect: on to the end
+  print("${failing().isErr()} ${current()}") // expect: true outer 0
+  print("${catchPanic(() => panicking()).isErr()} ${current()}") // expect: true outer 0
+
+  // `done` puts back every `TaskLocal`, as they were at `enter`, and what's held inside nests as `holding` does.
+  let inside = DEPTH.holding(1, () => {
+    let deeper = REQUEST.enter("inner")
+    let seen = DEPTH.holding(2, () => current())
+    deeper.done()
+    return "${seen}, then ${current()}"
+  })
+  print(inside) // expect: inner 2, then outer 1
+  let both = DEPTH.enter(3)
+  let _ = REQUEST.enter("named") // never done itself: `both` puts back what was there before it too
+  print(current()) // expect: named 3
+  both.done()
+  print(current()) // expect: outer 0
+  // Twice is the same as once.
+  both.done()
+  print(current()) // expect: outer 0
+
+  // What's spawned in between sees it, and keeps it after `done`, as the task it was spawned with.
+  let seen: Channel<string> = Channel.bounded(4)
+  scope s {
+    let span = begin("spawning")
+    s.spawn(() => {
+      sleep(Duration.millis(5))
+      seen.send(current())
+    })
+    span.end()
+    seen.send(current())
+  }
+  print("${seen.recv() ?? ""}, ${seen.recv() ?? ""}") // expect: outer 0, spawning 0
+
+  restore.done()
+  print(current()) // expect: none 0
+
+  // On other cores too.
+  let r = REQUEST.enter("everywhere")
+  print([1, 2].parallelMap(n => "${n} ${REQUEST.get() ?? "none"}").join(", ")) // expect: 1 everywhere, 2 everywhere
+  r.done()
+
+  // `Cancel.left`: none without a deadline, what's left with one, and zero once it's passed, whether or not it was cancelled first.
+  print(debug(Cancel.new().left())) // expect: None
+  let soon = Cancel.after(Duration.seconds(60))
+  let left = soon.left() ?? Duration.nanos(-1)
+  print("${left.compare(Duration.seconds(59)) > 0 && left.compare(Duration.seconds(60)) <= 0}") // expect: true
+  soon.cancel()
+  print("${soon.cancelled()} ${(soon.left() ?? Duration.nanos(-1)).compare(Duration.seconds(59)) > 0}") // expect: true true
+  let past = Cancel.after(Duration.millis(1))
+  sleep(Duration.millis(3))
+  print("${debug(past.left())} ${past.timedOut()}") // expect: Some(PT0S) true
+  print(debug(Cancel.after(Duration.seconds(-5)).left())) // expect: Some(PT0S)
+}

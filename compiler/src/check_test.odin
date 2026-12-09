@@ -3203,6 +3203,19 @@ fn main() { hold(Shared { n: 1 }) }
 `}})
 	code, output := sloppy_in(".", "emit-c", dir)
 	testing.expectf(t, code == 1 && strings.contains(output, "a `TaskLocal` can't hold `Shared`"), "exit %d:\n%s", code, output)
+	// And the same by `enter`, which holds it until `done`.
+	write_program(t, dir, {{"a.slop", `import std/tasks { TaskLocal }
+
+mutable type Shared = { var n: int }
+fn hold<T>(value: T) {
+  let key: TaskLocal<T> = TaskLocal { name: "key" }
+  let restore = key.enter(value)
+  defer restore.done()
+}
+fn main() { hold(Shared { n: 1 }) }
+`}})
+	code, output = sloppy_in(".", "emit-c", dir)
+	testing.expectf(t, code == 1 && strings.contains(output, "a `TaskLocal` can't hold `Shared`"), "by enter, exit %d:\n%s", code, output)
 	_ = os.remove_all(dir)
 }
 

@@ -1772,6 +1772,7 @@ IMPORTED_NAMES :: [][2]string {
 	{"Atom", "tasks"},
 	{"Counter", "tasks"},
 	{"TaskLocal", "tasks"},
+	{"Restore", "tasks"},
 	{"Weak", "tasks"},
 	{"Cancel", "tasks"},
 	{"Cancelled", "tasks"},
