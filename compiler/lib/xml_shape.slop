@@ -501,12 +501,13 @@ pub fn Shape.$names(self): List<(string, string, $Wire)> {
 // A value doesn't fit its shape, and where. `path` is the element in the document, as `/ListBucketResult/Contents[2]/Size`, with an attribute as `/@id` on
 // the end, and `field` is the field it's for, from the shape's own named, as `contents.size`. `line` and `column` are where that element starts, counted as
 // `Invalid`'s are, when the text was there to count in, which it is for `decode` and isn't for `fromElement`. `why` is what's wrong, which names only what
-// the document has or should, never a field or a type of the program's, as `path` and `why` are what an XML route tells its client.
+// the document has or should, never a field or a type of the program's. Its text is those and where, as an XML route tells its client, so `field` is there
+// for the program to look at, and isn't said.
 pub opaque type Mismatch = { pub path: string, pub field: string, pub line: int?, pub column: int?, pub why: string, ordinal: int }
 
-pub fn Mismatch.toString(self): string { // as "line 13, column 5: /ListBucketResult/Contents[2]/Size, for `contents.size`: this has to be a whole number"
+pub fn Mismatch.toString(self): string { // as "line 13, column 5: /ListBucketResult/Contents[2]/Size: this has to be a whole number"
   let where = if let line = self.line { "line ${line}, column ${self.column ?? 1}: " } else { "" }
-  return "${where}${self.path}${if self.field.isEmpty() { "" } else { ", for `${self.field}`" }}: ${self.why}"
+  return "${where}${self.path}: ${self.why}"
 }
 
 pub alias Failure = Invalid | TooLarge | Mismatch // why there's no value: it isn't XML, it's past a limit, or it isn't what the shape says

@@ -137,7 +137,7 @@ test "a name in two namespaces is two fields" {
   assert titles.decode(text) == Ok(Titles { title: "ours", other: "theirs" })
   // With no namespace said, a name is matched in any, so these are two of one name.
   let loose = xml.shape<Titles>(root: "entry", at: [xml.field(@.other, "{http://purl.org/dc/elements/1.1/}title")])
-  assert why(loose.decode(text)) == "line 1, column 115: /entry/title, for `title`: this is the second of 2 here, and there can only be one"
+  assert why(loose.decode(text)) == "line 1, column 115: /entry/title: this is the second of 2 here, and there can only be one"
   // And `{}` is no namespace at all.
   let none = xml.shape<Titles>(root: "entry", namespace: Some(ATOM), at: [xml.field(@.other, "{}title")])
   assert none.decode("<a:entry xmlns:a=\"${ATOM}\"><title>plain</title><a:title>atom</a:title></a:entry>") == Ok(Titles { title: "atom", other: "plain" })
@@ -282,26 +282,26 @@ test "an invoice line, whose amounts have a currency beside them" {
 }
 
 test "an amount that's wrong says which, and where" {
-  assert why(line.decode(UBL_LINE.replace(">125.00<", ">12,5<"))) == "line 9, column 5: /cac:InvoiceLine/cac:Price/cbc:PriceAmount, for `price.amount`: this value isn't valid"
-  assert why(line.decode(UBL_LINE.replace("currencyID=\"NOK\">250", "currencyID=\"KRONER\">250"))) == "line 4, column 3: /cac:InvoiceLine/cbc:LineExtensionAmount/@currencyID, for `total.currency`: a currency is three letters"
-  assert why(line.decode(UBL_LINE.replace(" currencyID=\"NOK\">250", ">250"))) == "line 4, column 3: /cac:InvoiceLine/cbc:LineExtensionAmount, for `total.currency`: there's no `currencyID` attribute here, and there has to be one"
-  assert why(line.decode(UBL_LINE.replace(" unitCode=\"EA\"", ""))) == "line 3, column 3: /cac:InvoiceLine/cbc:InvoicedQuantity, for `unit`: there's no `unitCode` attribute here, and there has to be one"
+  assert why(line.decode(UBL_LINE.replace(">125.00<", ">12,5<"))) == "line 9, column 5: /cac:InvoiceLine/cac:Price/cbc:PriceAmount: this value isn't valid"
+  assert why(line.decode(UBL_LINE.replace("currencyID=\"NOK\">250", "currencyID=\"KRONER\">250"))) == "line 4, column 3: /cac:InvoiceLine/cbc:LineExtensionAmount/@currencyID: a currency is three letters"
+  assert why(line.decode(UBL_LINE.replace(" currencyID=\"NOK\">250", ">250"))) == "line 4, column 3: /cac:InvoiceLine/cbc:LineExtensionAmount: there's no `currencyID` attribute here, and there has to be one"
+  assert why(line.decode(UBL_LINE.replace(" unitCode=\"EA\"", ""))) == "line 3, column 3: /cac:InvoiceLine/cbc:InvoicedQuantity: there's no `unitCode` attribute here, and there has to be one"
 }
 
 test "each way a listing can fail to fit" {
   cases {
     change                                 | put                                      | want
-    "<Size>88120</Size>"                   | "<Size>big</Size>"                       | "line 20, column 5: /ListBucketResult/Contents[2]/Size, for `contents.size`: this has to be a whole number"
-    "<Size>88120</Size>"                   | ""                                       | "line 16, column 3: /ListBucketResult/Contents[2], for `contents.size`: there's no `Size` element here, and there has to be one"
-    "<Size>88120</Size>"                   | "<Size>1</Size><Size>2</Size>"           | "line 20, column 19: /ListBucketResult/Contents[2]/Size[2], for `contents.size`: this is the second of 2 here, and there can only be one"
-    "<Size>88120</Size>"                   | "<Size><b>1</b></Size>"                  | "line 20, column 5: /ListBucketResult/Contents[2]/Size, for `contents.size`: this has to be text, and it has elements in it"
-    "<Size>88120</Size>"                   | "<Size>99999999999999999999</Size>"      | "line 20, column 5: /ListBucketResult/Contents[2]/Size, for `contents.size`: this has to be from -9223372036854775808 to 9223372036854775807"
-    "<KeyCount>3</KeyCount>"               | "<KeyCount/>"                            | "line 5, column 3: /ListBucketResult/KeyCount, for `keyCount`: this has to be a whole number"
-    "<IsTruncated>false</IsTruncated>"     | "<IsTruncated>no</IsTruncated>"          | "line 8, column 3: /ListBucketResult/IsTruncated, for `isTruncated`: this has to be true or false"
-    "<StorageClass>GLACIER</StorageClass>" | "<StorageClass>COLD</StorageClass>"      | "line 32, column 5: /ListBucketResult/Contents[3]/StorageClass, for `contents.storageClass`: this has to be one of STANDARD, GLACIER"
-    "2026-02-11T17:50:30.000Z"             | "yesterday"                              | "line 18, column 5: /ListBucketResult/Contents[2]/LastModified, for `contents.lastModified`: this isn't a moment like 2026-11-02T13:05:00Z"
-    "<DisplayName>blåbær</DisplayName>"    | ""                                       | "line 22, column 5: /ListBucketResult/Contents[2]/Owner, for `contents.owner.displayName`: there's no `DisplayName` element here, and there has to be one"
-    "<Name>example-bucket</Name>"          | "<Name xmlns=\"\">example-bucket</Name>" | "line 2, column 1: /ListBucketResult, for `name`: there's no `Name` element here, and there has to be one"
+    "<Size>88120</Size>"                   | "<Size>big</Size>"                       | "line 20, column 5: /ListBucketResult/Contents[2]/Size: this has to be a whole number"
+    "<Size>88120</Size>"                   | ""                                       | "line 16, column 3: /ListBucketResult/Contents[2]: there's no `Size` element here, and there has to be one"
+    "<Size>88120</Size>"                   | "<Size>1</Size><Size>2</Size>"           | "line 20, column 19: /ListBucketResult/Contents[2]/Size[2]: this is the second of 2 here, and there can only be one"
+    "<Size>88120</Size>"                   | "<Size><b>1</b></Size>"                  | "line 20, column 5: /ListBucketResult/Contents[2]/Size: this has to be text, and it has elements in it"
+    "<Size>88120</Size>"                   | "<Size>99999999999999999999</Size>"      | "line 20, column 5: /ListBucketResult/Contents[2]/Size: this has to be from -9223372036854775808 to 9223372036854775807"
+    "<KeyCount>3</KeyCount>"               | "<KeyCount/>"                            | "line 5, column 3: /ListBucketResult/KeyCount: this has to be a whole number"
+    "<IsTruncated>false</IsTruncated>"     | "<IsTruncated>no</IsTruncated>"          | "line 8, column 3: /ListBucketResult/IsTruncated: this has to be true or false"
+    "<StorageClass>GLACIER</StorageClass>" | "<StorageClass>COLD</StorageClass>"      | "line 32, column 5: /ListBucketResult/Contents[3]/StorageClass: this has to be one of STANDARD, GLACIER"
+    "2026-02-11T17:50:30.000Z"             | "yesterday"                              | "line 18, column 5: /ListBucketResult/Contents[2]/LastModified: this isn't a moment like 2026-11-02T13:05:00Z"
+    "<DisplayName>blåbær</DisplayName>"    | ""                                       | "line 22, column 5: /ListBucketResult/Contents[2]/Owner: there's no `DisplayName` element here, and there has to be one"
+    "<Name>example-bucket</Name>"          | "<Name xmlns=\"\">example-bucket</Name>" | "line 2, column 1: /ListBucketResult: there's no `Name` element here, and there has to be one"
     "ListBucketResult"                     | "ListBucket"                             | "line 2, column 1: /ListBucket: this has to be a `<ListBucketResult>` in the namespace ${S3}"
     "<KeyCount>3</KeyCount>"               | "<KeyCount>3</KeyCount"                  | "line 6, column 3: a closing tag is `</`, a name and `>`"
   }
@@ -338,6 +338,24 @@ test "what's said of a document that doesn't fit names nothing of the program's,
   let said = told(stay.decode(STAY.replace(change, put)))
   assert said == want
   for name in ["guestName", "nights", "roomNumber", "addOns", "Stay", "breakfast", "twelve"] { assert !said.contains(name) }
+}
+
+fn fieldOf<T>(result: Result<T, xml.Failure>): string {
+  let failure = result.err() else { return "read" }
+  return match failure {
+    apart: xml.Mismatch => apart.field
+    _ => "not a mismatch"
+  }
+}
+
+// `"${mismatch}"` is what's logged, and says what a route tells its client, with where: the program's own field is there to ask for, and isn't said.
+test "a `Mismatch` as text is where it is and what's wrong, and its `field` is the program's to ask for" {
+  let result = stay.decode(STAY.replace("<No>12</No>", "<No>twelve</No>"))
+  assert why(result) == "line 1, column 57: /stay/Room/No: this has to be a whole number"
+  assert fieldOf(result) == "roomNumber"
+  let attribute = stay.decode(STAY.replace("stay-length=\"2\"", "stay-length=\"two\""))
+  assert why(attribute) == "line 1, column 1: /stay/@stay-length: this has to be a whole number"
+  assert fieldOf(attribute) == "nights"
 }
 
 test "a stay that fits is read" {
@@ -444,9 +462,9 @@ test "a bool is true, false, 1 or 0, as a schema's is" {
   let read = flags.decode("<Flags on=\"1\"><off> 0 </off><many>true</many><many>false</many><many>1</many><many>0</many></Flags>")
   assert read == Ok(Flags { on: true, off: false, maybe: None, many: [true, false, true, false] })
   assert flags.encode(Flags { on: true, off: false, maybe: Some(true), many: [false] }, declaration: false) == Ok("<Flags on=\"true\"><off>false</off><maybe>true</maybe><many>false</many></Flags>")
-  assert why(flags.decode("<Flags on=\"2\"><off>0</off></Flags>")) == "line 1, column 1: /Flags/@on, for `on`: this has to be true or false"
-  assert why(flags.decode("<Flags on=\"TRUE\"><off>0</off></Flags>")) == "line 1, column 1: /Flags/@on, for `on`: this has to be true or false"
-  assert why(flags.decode("<Flags on=\"1\"><off>yes</off></Flags>")) == "line 1, column 15: /Flags/off, for `off`: this has to be true or false"
+  assert why(flags.decode("<Flags on=\"2\"><off>0</off></Flags>")) == "line 1, column 1: /Flags/@on: this has to be true or false"
+  assert why(flags.decode("<Flags on=\"TRUE\"><off>0</off></Flags>")) == "line 1, column 1: /Flags/@on: this has to be true or false"
+  assert why(flags.decode("<Flags on=\"1\"><off>yes</off></Flags>")) == "line 1, column 15: /Flags/off: this has to be true or false"
   // Only a `bool` reads them so: a number is still a number, and text is text.
   assert xml.shape<Named>(root: "item").decode("<item><name>1</name></item>") == Ok(Named { name: "1" })
 }
@@ -455,11 +473,11 @@ test "a rule that's broken says what its `else` says, at the value or at the rec
   let written = scalars.encode(someScalars(), declaration: false).expect("text")
   assert json.decode<Shade>("140").err()?.problems.map(p => p.message) == Some(["a shade is from 0 to 100"])
   assert json.decode<Decimal>("\"12,5\"").err()?.problems.map(p => p.message) == Some(["this value isn't valid"])
-  assert why(scalars.decode(written.replace("<shade>40", "<shade>140"))) == "line 1, column 256: /Scalars/shade, for `shade`: a shade is from 0 to 100"
-  assert why(scalars.decode(written.replace("<to>2026-01-31", "<to>2025-01-31"))) == "line 1, column 312: /Scalars/period, for `period`: a period ends on or after the day it starts"
-  assert why(scalars.decode(written.replace("<small>255", "<small>256"))) == "line 1, column 63: /Scalars/small, for `small`: this has to be from 0 to 255"
-  assert why(scalars.decode(written.replace("<letter>å", "<letter>åå"))) == "line 1, column 114: /Scalars/letter, for `letter`: this has to be one character"
-  assert why(scalars.decode(written.replace("<many>-0.25", "<many>a quarter"))) == "line 1, column 387: /Scalars/many[2], for `many`: this has to be a number"
+  assert why(scalars.decode(written.replace("<shade>40", "<shade>140"))) == "line 1, column 256: /Scalars/shade: a shade is from 0 to 100"
+  assert why(scalars.decode(written.replace("<to>2026-01-31", "<to>2025-01-31"))) == "line 1, column 312: /Scalars/period: a period ends on or after the day it starts"
+  assert why(scalars.decode(written.replace("<small>255", "<small>256"))) == "line 1, column 63: /Scalars/small: this has to be from 0 to 255"
+  assert why(scalars.decode(written.replace("<letter>å", "<letter>åå"))) == "line 1, column 114: /Scalars/letter: this has to be one character"
+  assert why(scalars.decode(written.replace("<many>-0.25", "<many>a quarter"))) == "line 1, column 387: /Scalars/many[2]: this has to be a number"
 }
 
 type Config = { name: string, retries: int = 3, tags: List<string> = ["none"], labels: Map<string, string>, limits: Map<string, int>, meta: Map<string, string> }
@@ -475,8 +493,8 @@ test "defaults, and maps by element and by attribute" {
   assert read.meta == Map.empty<string, string>().put("a", "1").put("b", "two")
   assert config.encode(read, declaration: false) == Ok("<Config a=\"1\" b=\"two\"><name>n</name><retries>3</retries><tags>none</tags><labels><env>prod</env><team>core</team></labels><Limits><cpu>4</cpu><memory>512</memory></Limits></Config>")
   assert config.decode(text.replace("<name>n</name>", "<name>n</name><retries>9</retries><tags>a</tags><tags>b</tags>")).expect("a config").tags == ["a", "b"]
-  assert why(config.decode(text.replace("<cpu>4</cpu>", "<cpu>four</cpu>"))) == "line 1, column 86: /Config/Limits, for `limits`: this has to be a whole number"
-  assert why(config.decode(text.replace("<cpu>4</cpu>", "<cpu>4</cpu><cpu>5</cpu>"))) == "line 1, column 86: /Config/Limits, for `limits`: two elements here have the same name, and a name is a key, which is there once"
+  assert why(config.decode(text.replace("<cpu>4</cpu>", "<cpu>four</cpu>"))) == "line 1, column 86: /Config/Limits: this has to be a whole number"
+  assert why(config.decode(text.replace("<cpu>4</cpu>", "<cpu>4</cpu><cpu>5</cpu>"))) == "line 1, column 86: /Config/Limits: two elements here have the same name, and a name is a key, which is there once"
   // A key that isn't a name can't be written.
   assert config.encode(read with { labels: Map.empty<string, string>().put("two words", "x") }).err()?.message() == Some("`two words` isn't a name an element can have")
 }
@@ -497,8 +515,8 @@ test "a path with repeats in the middle is every match, in order" {
   assert lines.encode(read, declaration: false) == Ok("<Sale id=\"7\"><Orders><Order><Line sku=\"a\" quantity=\"1\"/><Line sku=\"b\" quantity=\"2\"/><Line sku=\"c\" quantity=\"3\"/></Order></Orders></Sale>")
   assert lines.decode(lines.encode(read).expect("text")) == Ok(read)
   // Where one is wanted, the same path with three there says so, at the second.
-  assert why(sale.decode(text)) == "line 1, column 57: /Sale/Orders/Order[1]/Line[2], for `first`: this is the second of 3 here, and there can only be one"
-  assert why(lines.decode(text.replace("quantity=\"3\"", "quantity=\"x\""))) == "line 1, column 108: /Sale/Orders/Order[3]/Line/@quantity, for `lines.quantity`: this has to be a whole number"
+  assert why(sale.decode(text)) == "line 1, column 57: /Sale/Orders/Order[1]/Line[2]: this is the second of 3 here, and there can only be one"
+  assert why(lines.decode(text.replace("quantity=\"3\"", "quantity=\"x\""))) == "line 1, column 108: /Sale/Orders/Order[3]/Line/@quantity: this has to be a whole number"
 }
 
 type Shape =
@@ -520,9 +538,9 @@ test "a union is whichever of its variants' elements is there" {
   // Fields come in their order, so the list that's at `.` is written before `main`.
   assert canvas.encode(read, declaration: false) == Ok(text)
   assert canvas.decode(text.replace("</canvas>", "<spare><dot/></spare></canvas>")).expect("a canvas").spare == Some(Shape.Dot)
-  assert why(canvas.decode(text.replace("<main><label>m</label></main>", "<main/>"))) == "line 1, column 135: /canvas/main, for `main`: there's none of `<circle>`, `<label>`, `<group>`, `<dot>` here, and there has to be one"
-  assert why(canvas.decode(text.replace("<main><label>m</label></main>", "<main><dot/><dot/></main>"))) == "line 1, column 147: /canvas/main/dot[2], for `main`: this is the second of 2 here, and there can only be one"
-  assert why(canvas.decode(text.replace("<radius>1.5</radius>", ""))) == "line 1, column 23: /canvas/circle, for `shapes.radius`: there's no `radius` element here, and there has to be one"
+  assert why(canvas.decode(text.replace("<main><label>m</label></main>", "<main/>"))) == "line 1, column 135: /canvas/main: there's none of `<circle>`, `<label>`, `<group>`, `<dot>` here, and there has to be one"
+  assert why(canvas.decode(text.replace("<main><label>m</label></main>", "<main><dot/><dot/></main>"))) == "line 1, column 147: /canvas/main/dot[2]: this is the second of 2 here, and there can only be one"
+  assert why(canvas.decode(text.replace("<radius>1.5</radius>", ""))) == "line 1, column 23: /canvas/circle: there's no `radius` element here, and there has to be one"
   // A union's own shape reads the element that's one of its variants.
   assert oneShape.decode("<circle><radius>2</radius></circle>") == Ok(Shape.Circle { radius: 2.0 })
   assert oneShape.encode(Shape.Label("x"), declaration: false) == Ok("<label>x</label>")
@@ -537,7 +555,7 @@ test "a type that holds itself" {
   let value = Tree { value: 1, children: [Tree { value: 2, children: [Tree { value: 3, children: [] }] }, Tree { value: 4, children: [] }] }
   assert tree.encode(value, declaration: false) == Ok("<Tree value=\"1\"><Tree value=\"2\"><Tree value=\"3\"/></Tree><Tree value=\"4\"/></Tree>")
   assert tree.decode(tree.encode(value).expect("text")) == Ok(value)
-  assert why(tree.decode("<Tree value=\"1\"><Tree value=\"2\"><Tree value=\"x\"/></Tree></Tree>")) == "line 1, column 33: /Tree/Tree/Tree/@value, for `children.children.value`: this has to be a whole number"
+  assert why(tree.decode("<Tree value=\"1\"><Tree value=\"2\"><Tree value=\"x\"/></Tree></Tree>")) == "line 1, column 33: /Tree/Tree/Tree/@value: this has to be a whole number"
 }
 
 type Nested = { inner: Owner }
@@ -622,13 +640,13 @@ test "records a piece at a time are the records the tree gives" {
 
 test "a record that doesn't fit says which one, and a document that isn't one says where" {
   let text = file("s3.xml")
-  assert why(pieces(object.decoder("ListBucketResult/Contents"), text.replace("<Size>88120</Size>", "<Size>big</Size>"), 50)) == "/ListBucketResult/Contents[2]/Size, for `size`: this has to be a whole number"
-  assert why(pieces(object.decoder("ListBucketResult/Contents"), text.replace("<Size>0</Size>", ""), 50)) == "/ListBucketResult/Contents[3], for `size`: there's no `Size` element here, and there has to be one"
+  assert why(pieces(object.decoder("ListBucketResult/Contents"), text.replace("<Size>88120</Size>", "<Size>big</Size>"), 50)) == "/ListBucketResult/Contents[2]/Size: this has to be a whole number"
+  assert why(pieces(object.decoder("ListBucketResult/Contents"), text.replace("<Size>0</Size>", ""), 50)) == "/ListBucketResult/Contents[3]: there's no `Size` element here, and there has to be one"
   assert why(pieces(object.decoder("ListBucketResult/Contents"), text.replace("</Contents>\n  <CommonPrefixes>", "</Content>"), 50)) == "line 33, column 3: this closing tag doesn't match the element that's open"
   // After an `Err`, the same `Err`.
   let decoder = object.decoder("ListBucketResult/Contents")
   let first = decoder.add(text.replace("<Size>434234</Size>", "<Size/>").toBytes())
-  assert why(first) == "/ListBucketResult/Contents[1]/Size, for `size`: this has to be a whole number"
+  assert why(first) == "/ListBucketResult/Contents[1]/Size: this has to be a whole number"
   assert decoder.add(Bytes("<more/>")) == first
   assert decoder.finish() == first
 }
@@ -662,11 +680,11 @@ test "where it is, past what isn't an element" {
       <name>one</name> <name>two</name>
     </item>
     """
-  assert why(xml.shape<Named>(root: "item").decode(text)) == "line 9, column 20: /item/name[2], for `name`: this is the second of 2 here, and there can only be one"
-  assert why(xml.shape<Named>(root: "item").decode("\u{FEFF}<item>\n <name>1</name><name>2</name></item>")) == "line 2, column 16: /item/name[2], for `name`: this is the second of 2 here, and there can only be one"
+  assert why(xml.shape<Named>(root: "item").decode(text)) == "line 9, column 20: /item/name[2]: this is the second of 2 here, and there can only be one"
+  assert why(xml.shape<Named>(root: "item").decode("\u{FEFF}<item>\n <name>1</name><name>2</name></item>")) == "line 2, column 16: /item/name[2]: this is the second of 2 here, and there can only be one"
   // From bytes too, in UTF-8. In another encoding there's no line to give.
-  assert why(xml.shape<Named>(root: "item").decodeBytes(Bytes("<item>\n <name>1</name><name>2</name></item>"))) == "line 2, column 16: /item/name[2], for `name`: this is the second of 2 here, and there can only be one"
-  assert why(xml.shape<Named>(root: "item").decodeBytes(Bytes.new([0xFF, 0xFE, 0x3C, 0, 0x69, 0, 0x74, 0, 0x65, 0, 0x6D, 0, 0x2F, 0, 0x3E, 0]))) == "/item, for `name`: there's no `name` element here, and there has to be one"
+  assert why(xml.shape<Named>(root: "item").decodeBytes(Bytes("<item>\n <name>1</name><name>2</name></item>"))) == "line 2, column 16: /item/name[2]: this is the second of 2 here, and there can only be one"
+  assert why(xml.shape<Named>(root: "item").decodeBytes(Bytes.new([0xFF, 0xFE, 0x3C, 0, 0x69, 0, 0x74, 0, 0x65, 0, 0x6D, 0, 0x2F, 0, 0x3E, 0]))) == "/item: there's no `name` element here, and there has to be one"
 }
 
 test "a list's items each get an element, and what shares a path shares its elements" {
@@ -826,25 +844,25 @@ test "an optional date in a format may be missing, and a list's are each in it" 
 test "text that doesn't fit a format says what was wanted, with an example, and where" {
   let good = "<Invoice issued=\"24.11.2026\">\n  <Number>17</Number>\n  <DueDate>8 Dec 2026</DueDate>\n  <Payment at=\"2026-11-24 13:05Z\"/>\n  <Payment at=\"2026-12-01 08:30Z\"/>\n</Invoice>"
   assert invoice.decode(good).isOk()
-  assert why(invoice.decode(good.replace("24.11.2026", "32.11.2026"))) == "line 1, column 1: /Invoice/@issued, for `issued`: this isn't a date written as `dd.MM.yyyy`, such as `24.11.2026`: there's no such date"
-  assert why(invoice.decode(good.replace("24.11.2026", "24.11.26"))) == "line 1, column 1: /Invoice/@issued, for `issued`: this isn't a date written as `dd.MM.yyyy`, such as `24.11.2026`: the year goes at byte 6, and isn't there"
-  assert why(invoice.decode(good.replace("24.11.2026", "2026-11-24"))) == "line 1, column 1: /Invoice/@issued, for `issued`: this isn't a date written as `dd.MM.yyyy`, such as `24.11.2026`: `.` goes at byte 2, and isn't there"
-  assert why(invoice.decode(good.replace("8 Dec 2026", "8 dec 2026"))) == "line 3, column 3: /Invoice/DueDate, for `due`: this isn't a date written as `d MMM yyyy`, such as `24 Nov 2026`: the month goes at byte 2, and isn't there"
-  assert why(invoice.decode(good.replace("8 Dec 2026", "8 Dec 2026 or so"))) == "line 3, column 3: /Invoice/DueDate, for `due`: this isn't a date written as `d MMM yyyy`, such as `24 Nov 2026`: there's more from byte 10, after all the pattern has"
-  assert why(invoice.decode(good.replace("8 Dec 2026", "8 Dec"))) == "line 3, column 3: /Invoice/DueDate, for `due`: this isn't a date written as `d MMM yyyy`, such as `24 Nov 2026`: it ends where ` ` goes"
-  assert why(invoice.decode(good.replace("2026-12-01 08:30Z", "2026-12-01 08:30"))) == "line 5, column 3: /Invoice/Payment[2]/@at, for `paid`: this isn't a moment written as `yyyy-MM-dd HH:mmXXX`, such as `2026-11-24 14:05Z`: it ends where the offset goes"
-  assert why(invoice.decode(good.replace("2026-12-01 08:30Z", "2026-12-01 24:30Z"))) == "line 5, column 3: /Invoice/Payment[2]/@at, for `paid`: this isn't a moment written as `yyyy-MM-dd HH:mmXXX`, such as `2026-11-24 14:05Z`: there's no such moment"
-  assert why(invoice.decode(good.replace("2026-12-01 08:30Z", "2026-12-01 08:30+25:00"))) == "line 5, column 3: /Invoice/Payment[2]/@at, for `paid`: this isn't a moment written as `yyyy-MM-dd HH:mmXXX`, such as `2026-11-24 14:05Z`: the offset is more than 23 hours"
+  assert why(invoice.decode(good.replace("24.11.2026", "32.11.2026"))) == "line 1, column 1: /Invoice/@issued: this isn't a date written as `dd.MM.yyyy`, such as `24.11.2026`: there's no such date"
+  assert why(invoice.decode(good.replace("24.11.2026", "24.11.26"))) == "line 1, column 1: /Invoice/@issued: this isn't a date written as `dd.MM.yyyy`, such as `24.11.2026`: the year goes at byte 6, and isn't there"
+  assert why(invoice.decode(good.replace("24.11.2026", "2026-11-24"))) == "line 1, column 1: /Invoice/@issued: this isn't a date written as `dd.MM.yyyy`, such as `24.11.2026`: `.` goes at byte 2, and isn't there"
+  assert why(invoice.decode(good.replace("8 Dec 2026", "8 dec 2026"))) == "line 3, column 3: /Invoice/DueDate: this isn't a date written as `d MMM yyyy`, such as `24 Nov 2026`: the month goes at byte 2, and isn't there"
+  assert why(invoice.decode(good.replace("8 Dec 2026", "8 Dec 2026 or so"))) == "line 3, column 3: /Invoice/DueDate: this isn't a date written as `d MMM yyyy`, such as `24 Nov 2026`: there's more from byte 10, after all the pattern has"
+  assert why(invoice.decode(good.replace("8 Dec 2026", "8 Dec"))) == "line 3, column 3: /Invoice/DueDate: this isn't a date written as `d MMM yyyy`, such as `24 Nov 2026`: it ends where ` ` goes"
+  assert why(invoice.decode(good.replace("2026-12-01 08:30Z", "2026-12-01 08:30"))) == "line 5, column 3: /Invoice/Payment[2]/@at: this isn't a moment written as `yyyy-MM-dd HH:mmXXX`, such as `2026-11-24 14:05Z`: it ends where the offset goes"
+  assert why(invoice.decode(good.replace("2026-12-01 08:30Z", "2026-12-01 24:30Z"))) == "line 5, column 3: /Invoice/Payment[2]/@at: this isn't a moment written as `yyyy-MM-dd HH:mmXXX`, such as `2026-11-24 14:05Z`: there's no such moment"
+  assert why(invoice.decode(good.replace("2026-12-01 08:30Z", "2026-12-01 08:30+25:00"))) == "line 5, column 3: /Invoice/Payment[2]/@at: this isn't a moment written as `yyyy-MM-dd HH:mmXXX`, such as `2026-11-24 14:05Z`: the offset is more than 23 hours"
   // A day of the week has to be the date's.
   let at = xml.shape<Own<Instant>>(root: "v", at: [xml.field(@.value, ".", format: "EEE, d MMM yyyy HH:mm O")])
-  assert why(at.decode("<v>Mon, 24 Nov 2026 13:05 GMT</v>")) == "line 1, column 1: /v, for `value`: this isn't a moment written as `EEE, d MMM yyyy HH:mm O`, such as `Tue, 24 Nov 2026 14:05 GMT`: there's no such moment"
+  assert why(at.decode("<v>Mon, 24 Nov 2026 13:05 GMT</v>")) == "line 1, column 1: /v: this isn't a moment written as `EEE, d MMM yyyy HH:mm O`, such as `Tue, 24 Nov 2026 14:05 GMT`: there's no such moment"
   // However long the text, what's said is short, as the text isn't in it.
   let long = why(invoice.decode(good.replace("8 Dec 2026", "8 Dec 2026 ${"å".repeat(100000)}")))
   assert long.length < 300
   assert long.contains("this isn't a date written as `d MMM yyyy`, such as `24 Nov 2026`: there's more from byte 10, after all the pattern has")
   assert !long.contains("å")
   // A record read a piece at a time says the same, with which record it is.
-  assert why(pieces(invoice.decoder("Invoices/Invoice"), "<Invoices>${good}${good.replace("8 Dec", "8 Foo")}</Invoices>", 7)) == "/Invoices/Invoice[2]/DueDate, for `due`: this isn't a date written as `d MMM yyyy`, such as `24 Nov 2026`: the month goes at byte 2, and isn't there"
+  assert why(pieces(invoice.decoder("Invoices/Invoice"), "<Invoices>${good}${good.replace("8 Dec", "8 Foo")}</Invoices>", 7)) == "/Invoices/Invoice[2]/DueDate: this isn't a date written as `d MMM yyyy`, such as `24 Nov 2026`: the month goes at byte 2, and isn't there"
 }
 
 type Moments = { at: Instant, zoned: ZonedDateTime }
@@ -855,9 +873,9 @@ test "a pattern's offset and zone: a moment is read at its offset, a zone has to
   // An `Instant` is written in UTC, and one read in a zone with no offset is that zone's clock.
   assert both.encode(value, declaration: false) == Ok("<Moments><at>2026-11-24 13:05:09 UTC</at><zoned>2026-11-24 14:05:09 +01:00 Europe/Oslo</zoned></Moments>")
   assert both.decode("<Moments><at>2026-11-24 14:05:09 Europe/Oslo</at><zoned>2026-11-24 14:05:09 +01:00 Europe/Oslo</zoned></Moments>") == Ok(value)
-  assert why(both.decode("<Moments><at>2026-11-24 14:05:09 Europe/Oslo</at><zoned>2026-11-24 14:05:09 +02:00 Europe/Oslo</zoned></Moments>")) == "line 1, column 50: /Moments/zoned, for `zoned`: this isn't a moment in a zone written as `yyyy-MM-dd HH:mm:ss XXX VV`, such as `2026-11-24 14:05:09 Z UTC`: there's no such moment in a zone"
-  assert why(both.decode("<Moments><at>2026-11-24 14:05:09 Mars/Olympus</at><zoned>2026-11-24 14:05:09 +01:00 Europe/Oslo</zoned></Moments>")) == "line 1, column 10: /Moments/at, for `at`: this isn't a moment written as `yyyy-MM-dd HH:mm:ss VV`, such as `2026-11-24 14:05:09 UTC`: there's no such moment"
-  assert why(both.decode("<Moments><at>2026-11-24 14:05:09 ../../etc/passwd</at><zoned>2026-11-24 14:05:09 +01:00 Europe/Oslo</zoned></Moments>")) == "line 1, column 10: /Moments/at, for `at`: this isn't a moment written as `yyyy-MM-dd HH:mm:ss VV`, such as `2026-11-24 14:05:09 UTC`: the zone goes at byte 20, and isn't there"
+  assert why(both.decode("<Moments><at>2026-11-24 14:05:09 Europe/Oslo</at><zoned>2026-11-24 14:05:09 +02:00 Europe/Oslo</zoned></Moments>")) == "line 1, column 50: /Moments/zoned: this isn't a moment in a zone written as `yyyy-MM-dd HH:mm:ss XXX VV`, such as `2026-11-24 14:05:09 Z UTC`: there's no such moment in a zone"
+  assert why(both.decode("<Moments><at>2026-11-24 14:05:09 Mars/Olympus</at><zoned>2026-11-24 14:05:09 +01:00 Europe/Oslo</zoned></Moments>")) == "line 1, column 10: /Moments/at: this isn't a moment written as `yyyy-MM-dd HH:mm:ss VV`, such as `2026-11-24 14:05:09 UTC`: there's no such moment"
+  assert why(both.decode("<Moments><at>2026-11-24 14:05:09 ../../etc/passwd</at><zoned>2026-11-24 14:05:09 +01:00 Europe/Oslo</zoned></Moments>")) == "line 1, column 10: /Moments/at: this isn't a moment written as `yyyy-MM-dd HH:mm:ss VV`, such as `2026-11-24 14:05:09 UTC`: the zone goes at byte 20, and isn't there"
   // With no offset, a clock in a zone is that zone's at that moment: in summer, Oslo is two hours ahead.
   let clock = xml.shape<Own<ZonedDateTime>>(root: "v", at: [xml.field(@.value, ".", format: "yyyy-MM-dd HH:mm VV")])
   let summer = clock.decode("<v>2026-07-01 12:00 Europe/Oslo</v>").expect("a moment").value
@@ -878,7 +896,7 @@ test "a shape in `using` keeps its formats, and one type can have a format of it
   assert ledger.encode(value, declaration: false) == Ok(text)
   assert ledger.decode(text) == Ok(value)
   assert pieces(booking.decoder("Ledger/Entry"), text, 5) == Ok(value.entries)
-  assert why(ledger.decode(text.replace("25.11.2026", "20261125"))) == "line 1, column 59: /Ledger/Entry[2]/@at, for `entries.at`: this isn't a date written as `dd.MM.yyyy`, such as `24.11.2026`: `.` goes at byte 2, and isn't there"
+  assert why(ledger.decode(text.replace("25.11.2026", "20261125"))) == "line 1, column 59: /Ledger/Entry[2]/@at: this isn't a date written as `dd.MM.yyyy`, such as `24.11.2026`: `.` goes at byte 2, and isn't there"
 }
 
 test "text in a format cut anywhere, or with any byte changed, is read or said to be wrong, every time" {
