@@ -534,7 +534,8 @@ fn $poolHere<C>(pool: Pool<C>, state: $PoolState): Result<Channel<int>, DbError>
     state.timedOut = 0
     state.ticket = 0
     pool.threads.update(n => n + 1)
-    pool.keepers.send(Task.core())
+    // There's room for every core, so this is never dropped for want of it.
+    let _ = pool.keepers.trySend(Task.core())
     // Its scope can have ended since the check above, and then what was sent was dropped and nothing's been opened here, nor will be.
     if pool.shut.get() {
       $poolLetGo(pool, state)
@@ -544,67 +545,43 @@ fn $poolHere<C>(pool: Pool<C>, state: $PoolState): Result<Channel<int>, DbError>
   return Ok(state.tokens.expect("it was set up above"))
 }
 
-// The pool's own task, on the scope it was made in, until that scope ends, which keeps what this thread has once it's used the pool. The other cores' keepers are
-// tasks of a scope of its own, one on each core whose thread uses the pool, as a connection waits on the reactor of the thread that opened it and only that
-// thread can close it. The end of the pool's scope closes `keepers`, and this cancels them, wherever they're waiting, and waits for them to let go of what they
-// have. A core that asked before then gets its keeper even if this is cancelled first, as when the scope is left early, and that keeper closes what the core
-// has as soon as it starts.
+// The pool's own task, on the scope it was made in, until that scope ends. It starts a keeper on each core whose thread uses the pool, as that core asks, this one
+// included, as a connection waits on the reactor of the thread that opened it and only that thread can close it. They're tasks of a scope of its own. The end of the
+// pool's scope closes `keepers`, and this cancels them, wherever they're waiting, and waits for them to let go of what they have. A core that asked before then gets
+// its keeper even if this is cancelled first, as when the scope is left early, and that keeper closes what the core has as soon as it starts: a cancelled task
+// takes nothing from a channel, but a `defer` puts the cancel aside.
 fn $poolHome<C>(pool: Pool<C>) {
   let here = Task.core()
-  var tending = false
-  var elsewhere = false
   scope keeping {
-    defer {
-      while let core = $poolAsked(pool) { if $poolKeeper(keeping, pool, core, here) { tending = true } }
-      if tending { $poolLetGo(pool, $poolState(pool)) }
-    }
-    while true {
-      match pool.keepers.recvWithin(Duration.millis($poolEvery(pool, elsewhere))) {
-        .Item(core) => {
-          if $poolKeeper(keeping, pool, core, here) { tending = true } else { elsewhere = true }
-        }
-        .Closed => break
-        .TimedOut => {
-          if tending {
-            let state = $poolState(pool)
-            // Closed by `close`, before the scope ends.
-            if pool.shut.get() {
-              tending = false
-              $poolLetGo(pool, state)
-            } else if state.pid == sl_db_pid() {
-              $poolTend(pool, state)
-            }
-          }
-        }
-      }
-    }
+    defer { let _ = $poolKeepers(keeping, pool, here, 0) }
+    while !$poolKeepers(keeping, pool, here, 3600000) {}
     keeping.cancel()
   }
 }
 
-// A core that's asked for a keeper and hasn't had one, without waiting.
-fn $poolAsked<C>(pool: Pool<C>): int? {
-  return match pool.keepers.recvWithin(Duration.nanos(0)) {
-    .Item(core) => Some(core)
-    _ => None
+// Starts a keeper for each core that asks, waiting up to `ms` for each: true once the pool's scope has ended and every ask has been heard, and false if none came in time.
+fn $poolKeepers<C>(keeping: Scope, pool: Pool<C>, here: int, ms: int): bool {
+  while true {
+    match pool.keepers.recvWithin(Duration.millis(ms)) {
+      .Item(core) => {
+        let away = core != here
+        keeping.spawnOn(core, () => $poolKeep(pool, away))
+      }
+      .Closed => return true
+      .TimedOut => return false
+    }
   }
-}
-
-// Starts a keeper on `core`, unless it's this one, whose keeper is the pool's own task: true then.
-fn $poolKeeper<C>(s: Scope, pool: Pool<C>, core: int, here: int): bool {
-  if core == here { return true }
-  let _ = s.parallel(() => $poolKeep(pool), core: core)
   return false
 }
 
-// The keeper on a core, started there the first time its thread uses the pool.
-fn $poolKeep<C>(pool: Pool<C>) {
+// A core's keeper, from the first time its thread uses the pool. `away` is that it's on another core than the pool's own task.
+fn $poolKeep<C>(pool: Pool<C>, away: bool) {
   let state = $poolState(pool)
   let pid = state.pid
   defer { $poolLetGo(pool, state) }
   while !pool.shut.get() && state.pid == pid {
     $poolTend(pool, state)
-    sleep(Duration.millis($poolEvery(pool, true)))
+    sleep(Duration.millis($poolEvery(pool, away)))
   }
 }
 
@@ -619,12 +596,12 @@ fn $poolLetGo<C>(pool: Pool<C>, state: $PoolState) {
 }
 
 // How often a keeper looks: every quarter of the shorter of the two times, so nothing's kept much longer than it should be, at least once a second, and
-// every 50 ms once it's used on another core than the one it was made on, as that's how a thread learns what the others need, and how a keeper there learns
-// of `close`.
-fn $poolEvery<C>(pool: Pool<C>, elsewhere: bool): int {
+// every 50 ms on another core than the pool's own task, or once more than one thread uses it, as that's how a thread learns what the others need, and how a
+// keeper there learns of `close`.
+fn $poolEvery<C>(pool: Pool<C>, away: bool): int {
   let shorter = if pool.idleMs < pool.lifetimeMs { pool.idleMs } else { pool.lifetimeMs }
   let every = if shorter / 4 < 10 { 10 } else if shorter / 4 > 1000 { 1000 } else { shorter / 4 }
-  return if elsewhere && every > 50 { 50 } else { every }
+  return if (away || pool.threads.get() > 1) && every > 50 { 50 } else { every }
 }
 
 // What a keeper does each time it looks: closes what's too old or idle too long, opens what `min` asks for, and lets go of what another thread should have.
