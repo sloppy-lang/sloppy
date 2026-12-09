@@ -1,0 +1,24 @@
+// A type of one value can name what it holds, and an `opaque` one can mark that name `pub`, so other packages read it, as an `Error`'s `message`.
+type Plain(pub text: string) // error: `pub` on what a type holds only means something in an `opaque type`
+opaque type Unnamed(pub List<int>) // error: Name it, as in `opaque type Unnamed(pub text: List<int>)`, so `.text` reads it.
+opaque type Named(pub text: string)
+fn Named.text(self): string { return "x" } // error: `Named` already calls what it holds `text`
+type Shown2(toString: string): Shown // error: `Shown2` reads what it holds with `.toString`, so it can't have `Shown`'s `toString`
+type UserId(int)
+
+fn main() {
+  let e = Error("boom")
+  let maybe: Error? = Some(e)
+  print(e.message() ?? "") // error: Write `e.message`. `sloppy fix` takes them off every one.
+  print(maybe?.message() ?? "none") // error: Write `maybe?.message`.
+  print("${e.message}, ${maybe?.message ?? "none"}, ${Named("n").text}")
+  let read = [e].map(Error.message) // error: `Error.message` isn't a function, as `.message` reads what one holds: write `x => x.message`
+  let id = UserId(1).id // error: `UserId` reads what it holds with `.value`.
+  let made = Named(text: "n") // error: `Named(...)` takes what it holds without a name
+  print("${read} ${id} ${made}")
+}
+
+fn misses(id: UserId, named: Named) {
+  print("${id.valeu}") // error: Did you mean `value`?
+  print("${named.txt} ${named.size}") // error: Did you mean `text`? // error: `Named` reads what it holds with `.text`.
+}

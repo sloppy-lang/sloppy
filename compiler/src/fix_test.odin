@@ -442,3 +442,29 @@ sloppy_fix_declares_what_a_rule_refuses :: proc(t: ^testing.T) {
 	data, _ = os.read_entire_file(fmt.aprintf("%s/slugs/slugs.slop", project), context.allocator)
 	testing.expect_value(t, string(data), strings.concatenate({"pub ", head, "pub fn slug(raw: string): Result<Slug> { return Slug(raw) }\npub fn sure(raw: string): Result<Slug, Refusal> { return Slug(raw) }\n"}))
 }
+
+// An `Error`'s `message` is a field, so `e.message()` is told to lose its parentheses, and `sloppy fix --only field-call` takes them off, found
+// by the receiver's type: in text, after a call, through `?.` and in a closure, and never another type's `message()`, which is a method. Run again,
+// it finds nothing.
+@(test)
+sloppy_fix_reads_an_errors_message_as_a_field :: proc(t: ^testing.T) {
+	dir := "build/fix_error_message"
+	_ = os.remove_all(dir)
+	defer os.remove_all(dir)
+	testing.expect(t, os.make_directory_all(dir) == nil)
+	path := fmt.aprintf("%s/a.slop", dir)
+	head := "type Note = { text: string }\nfn Note.message(self): string { return self.text }\nfn failing(): Result<int> { return Err(Error(\"boom\")) }\nfn first(es: List<Error>): Error? { return es.first() }\n"
+	wrong := strings.concatenate({head, "fn main() {\n  let e = Error(\"bang\")\n  let n = Note { text: \"kept\" }\n  let said = failing().err()?.message() ?? \"none\"\n  print(\"${e.message()} ${first([e])?.message() ?? \"none\"} ${said} ${n.message()} ${[e].map(x => x.message())}\")\n  let length = Error(\"four\").message().length\n  print(\"${length}\")\n}\n"})
+	right := strings.concatenate({head, "fn main() {\n  let e = Error(\"bang\")\n  let n = Note { text: \"kept\" }\n  let said = failing().err()?.message ?? \"none\"\n  print(\"${e.message} ${first([e])?.message ?? \"none\"} ${said} ${n.message()} ${[e].map(x => x.message)}\")\n  let length = Error(\"four\").message.length\n  print(\"${length}\")\n}\n"})
+	testing.expect(t, os.write_entire_file(path, wrong) == nil)
+	code, output := sloppy_in(dir, "check", "--machine", "a.slop")
+	testing.expectf(t, code == 1 && strings.count(output, "\tfield-call\t") == 5 && strings.contains(output, "`sloppy fix` takes them off every one."), "exit %d:\n%s", code, output)
+	code, output = sloppy_in(dir, "fix", "--only", "field-call", "a.slop")
+	testing.expectf(t, code == 0 && strings.contains(output, "fixed 5 errors"), "exit %d:\n%s", code, output)
+	data, _ := os.read_entire_file(path, context.allocator)
+	testing.expect_value(t, string(data), right)
+	code, output = sloppy_in(dir, "fix", "--only", "field-call", "a.slop")
+	testing.expectf(t, code == 0 && strings.contains(output, "nothing to fix"), "exit %d:\n%s", code, output)
+	code, output = sloppy_in(dir, "run", "a.slop")
+	testing.expectf(t, code == 0 && output == "bang bang boom kept [\"bang\"]\n4\n", "exit %d:\n%s", code, output)
+}

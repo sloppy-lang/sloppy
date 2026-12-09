@@ -10564,8 +10564,10 @@ check_method_call :: proc(e: ^Expr, v: Call, callee: Field_Expr, expected: ^Type
 			return t_poison
 		} else if _, is_field := find_field(receiver, callee.name); is_field {
 			// `s.length()`
-			d := error(callee.name_pos, callee.name_end, fmt.tprintf("`%s` is a field, so it has no parentheses", callee.name), fmt.tprintf("Write `%s.%s`.", written(callee.base, "value"), callee.name))
-			if len(v.args) == 0 && v.trailing == nil do fixed(d, callee.name_end, e.end, "")
+			// Found by its type, so `sloppy fix` moves a program onto a method that became a field, as `Error.message`, and leaves another type's be.
+			bare := len(v.args) == 0 && v.trailing == nil
+			d := error(callee.name_pos, callee.name_end, fmt.tprintf("`%s` is a field, so it has no parentheses", callee.name), fmt.tprintf("Write `%s%s%s`.%s", written(callee.base, "value"), callee.optional ? "?." : ".", callee.name, bare ? " `sloppy fix` takes them off every one." : ""))
+			if bare do fixed(d, callee.name_end, e.end, "")
 			check_args_alone(v)
 			return t_poison
 		} else if optional && !callee.optional && (callee.name == "isSome" || callee.name == "isNone") && len(v.args) == 0 && v.trailing == nil {
