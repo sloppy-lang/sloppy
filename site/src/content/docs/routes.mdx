@@ -27,6 +27,7 @@ Any type can be decoded from a request and encoded in a response, if everything 
 | `Ok(answer)`, where `answer`'s type conforms to `http.Answer` | the answer's own `status` and `headers`, with what it's sent as |
 | `Ok()` | 204, with no body |
 | `Err(e)`, where `e`'s type conforms to `http.HttpError` | the error's own `status` and `headers`, with its `code` and its fields as a problem |
+| `Err(e)`, where `e`'s type conforms to `format.SaysWhere`, as a `format.FoundIn` does | 400, with its problems, as for a request that doesn't fit |
 | any other `Err` | 500, with nothing of the error in it |
 
 `http.created` is made of what any program has. A type that says `http.Answer`, beside what it's sent as, gives its own status and headers:
@@ -64,6 +65,17 @@ A request that doesn't fit never reaches the handler. `/books/first` isn't a num
 A [type with rules](/docs/rules) is held to them the same way, so a handler never sees a value that violates one.
 
 A problem says where it is and what kind it is, and never the value that was sent, a type's name or a rule's source. A rule's `else` gives its code and message. A value a type's own `unmarshal` refused has the code and message of the `Refusal` it returned, as a date's `not_a_date`, "this isn't a date like 2026-11-02", and is `invalid`, "this value isn't valid", for any other error, as [a custom encoding](/docs/wire#a-custom-encoding) explains. A refused request isn't written to the server's log.
+
+A problem only the data can show, such as a product that doesn't exist, is the handler's to find. It returns a `format.FoundIn<NewOrder>`, made with `format.ProblemsIn` and a path such as `@NewOrder.lines[2].productId`, which is checked where it's written. The client gets a 400 with those problems written as decoding's are, in the server's `pathForm` and its format's `casing`. A route asks only that the error is a `format.SaysWhere`, the interface `FoundIn` and `ProblemIn` say they are. So a type of your own that says it is sent as its `problems` method gives them, and what that tells a client is that type's to keep. A package of your own can answer one the same way, in its own form:
+
+```ts
+fn statusOf<E>(why: E): rpc.Status {
+  return match why {
+    found: format.SaysWhere => rpc.invalidArgument(found.problems(pathForm: .Pointer, casing: .SnakeCase, unionTag: "kind"))
+    _ => rpc.internal()
+  }
+}
+```
 
 ## Guards and groups
 

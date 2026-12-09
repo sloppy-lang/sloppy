@@ -56,7 +56,7 @@ A table under a line fills the step's last parameter:
 - An empty cell leaves its field out, so the field needs a default, as `year` has.
 - A cell can hold Sloppy in `${...}`, as `${None}`.
 
-When a step that takes a table returns an error that says which fields were wrong, as `applyTo`'s does, each is reported at the table's cell that set it. The scenario's test calls the step through `gherkin.placed`, which does that.
+When a step that takes a table returns an error that says which fields were wrong, a `format.SaysWhere` as what `applyTo` returns is, each is reported at the table's cell that set it. The scenario's test calls the step through `gherkin.placed`, which does that.
 
 A table can fill a [change](/docs/views#a-change). A value sets its field, and an empty cell keeps it. A header such as `home.city` changes a field inside a record, and a `List` is set whole, from `items[0].sku` and the rest. A header the change doesn't list is an error that says what it can set.
 

@@ -1,7 +1,7 @@
 // What the formats share: `Casing`, which `json`, `xml`, `yaml` and `toml` take as `casing:`, `PathForm` and `DecimalForm`, the `Problems` that decoding reports,
 // the `ProblemsIn` a check fills in, and `Invalid` and `TooLarge` for text that isn't a document. It also names `Redacted`, the `FieldPath` and `Located` that
 // `@.field` makes, and the `FieldChange` and `NestedChange` in a `changes` type. Passing a variant needs no import, as in `pathForm: .Pointer`, and nor does
-// `@.field` or `changes`: only naming a type does.
+// `@.field` or `changes`: only naming a type does. `SaysWhere` is what a route, or a package of a program's own, asks of a check's problems to write them out.
 
 // How the name of a field, or in XML of a variant too, is spelled in a document, as in `json.format(casing: .SnakeCase)`, `xml.shape<T>(casing: .PascalCase)`,
 // `yaml.decode<T>(text, casing: .KebabCase)` and `toml.decode<T>(text, casing: .KebabCase)`. Passing one needs no import: only naming the type does. A `Map`'s
@@ -78,7 +78,7 @@ pub fn ProblemIn.render(self, pathForm: PathForm = PathForm.Accessor, casing: Ca
   return Problem { fields: self.$at.filter(steps => !steps.isEmpty()).map(steps => $placeOf(steps, pathForm is .Pointer, casing: number, tag: unionTag)), code: self.code, message: self.message }
 }
 pub fn ProblemIn.toString(self): string { return Problems { problems: [self.render()] }.toString() } // where it is and what's wrong, as one line, as `FoundIn` says
-pub fn ProblemIn.problems(self, pathForm: PathForm, casing: Casing, unionTag: string): Problems { return Problems { problems: [self.render(pathForm: pathForm, casing: casing, unionTag: unionTag)] } } // as `SaysWhere` asks, this one
+pub fn ProblemIn.problems(self, pathForm: PathForm, casing: Casing, unionTag: string): Problems { return Problems { problems: [self.render(pathForm: pathForm, casing: casing, unionTag: unionTag)] } } // this one as `Problems`, which is what `SaysWhere` asks for
 
 // Where a check for what a type's rules can't express puts each problem it finds in a `Root`, so it can go on past the first. It changes in place, like a `MutList`,
 // and `orOk` or `freeze` produces the `FoundIn` to return:
@@ -104,7 +104,7 @@ pub fn ProblemsIn.orOk<V>(self, value: V): Result<V, FoundIn<Root>> { // `value`
 
 // What a check found in a `Root`, as a value: what `ProblemsIn.freeze` and `orOk` return, and what a check returns, since an error can go to another task and a
 // `mutable type` can't. Returned as an error from an `http.api` route, alone or with others, it's a 400 listing them the same way as decoding problems, in that server's
-// format.
+// format, as it's a `SaysWhere`.
 pub type FoundIn<Root>: SaysWhere = { found: List<ProblemIn<Root>> }
 
 // These problems, moved into something that holds their `Root` at `outer`. This is how one check of an `Address` serves both `shipping` and `billing`:
@@ -115,7 +115,7 @@ pub fn FoundIn.isEmpty(self): bool { return self.found.isEmpty() } // whether no
 pub fn FoundIn.render(self, pathForm: PathForm = PathForm.Accessor, casing: Casing = Casing.AsWritten, unionTag: string = "type"): Problems {
   return Problems { problems: self.found.map(p => p.render(pathForm: pathForm, casing: casing, unionTag: unionTag)) }
 }
-pub fn FoundIn.problems(self, pathForm: PathForm, casing: Casing, unionTag: string): Problems { return self.render(pathForm: pathForm, casing: casing, unionTag: unionTag) } // as `SaysWhere` asks, as `render` does
+pub fn FoundIn.problems(self, pathForm: PathForm, casing: Casing, unionTag: string): Problems { return self.render(pathForm: pathForm, casing: casing, unionTag: unionTag) } // the same as `render`, which is what `SaysWhere` asks for
 pub fn FoundIn.toString(self): string { return self.render().toString() } // every problem, as one line
 
 // What a change's `applyTo` reports when its result breaks the rule of what it changed: the fields it set that the rule reads, since that's where the sender went wrong.
