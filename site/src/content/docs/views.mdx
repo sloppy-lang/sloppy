@@ -36,7 +36,7 @@ type OrderOut = view Order { id, items: ProductCard, gift: ProductCard }
 
 `ProductOut` lists every field of a `Product`, so it can be decoded as well. What's decoded is converted into a `Product`, which is checked against its rule. `label` came from a method, so what a client sends for it is ignored, and an [OpenAPI](/docs/openapi) document marks it `readOnly`.
 
-A view that leaves a field out can only be encoded:
+A view that leaves a field out can only be encoded, unless its list ends with `..`, [below](#a-view-a-client-sends):
 
 ```slop fails "can't be decoded"
 import std/format
@@ -51,6 +51,74 @@ fn main(): Result<void, format.Problems> {
   return Ok()
 }
 ```
+
+## A view a client sends
+
+A view whose list ends with `..` is read as itself: a record of the fields it lists, which a client sends to create one.
+
+<Sample file="views_into.slop" locked="it needs a server" />
+
+`view User { givenName, familyName, email, .. }` is what a client chooses when it creates a `User`. `..` says the rest of `User` isn't part of it. It's decoded like any other record, each field's own rule is checked, and an [OpenAPI](/docs/openapi) document shows an object with those three fields. It lists no methods, as a client can't send what a method works out.
+
+Without `..`, a view is read as before: into what it's of, which needs every field. So adding a field to `User` doesn't change how a view is read.
+
+## `into`
+
+`req.body into User { id: 7, email: ..., .. }` makes a `User` from the body. It's this literal, written out for you:
+
+```slop fragment
+type User = { id: int, givenName: string, familyName: string, email: string, locale: string = "en" }
+type NewUser = view User { givenName, familyName, email, .. }
+
+fn create(body: NewUser): User {
+  return User { givenName: body.givenName, familyName: body.familyName, id: 7, email: body.email.trim().lower() }
+}
+```
+
+It's checked as that literal is and compiles to the same code. Where `User` has a rule, it gives a `Result`, as the literal does.
+
+A field of the body is copied into the field of `User` with its name, unless the braces give that field. A field the braces give is theirs, as `email` is above, made from what was sent.
+
+Every field of the body is either copied or read in the braces, so nothing a client sent is dropped without the code saying so. Here `id` is given in the braces, so the body's `id` has to be read there, or it's an error:
+
+```slop fails "is neither copied nor read"
+type User = { id: int, name: string }
+type Sent = { id: string, name: string }
+
+fn create(body: Sent): User {
+  return body into User { id: 7 }
+}
+```
+
+A read is `body.id`, anywhere in the braces: in a call, a closure or a string. The body passed whole, as `check(body)`, reads no field in particular, and nor does another name for it made before `into`. A closure's parameter or a `let` in the braces with the same name is another value, and reading it isn't reading the body.
+
+A field is copied only as the type it is. A `string` isn't copied into an `Email`, nor into a `string?`. Write that field in the braces, made from the body's.
+
+A field with a default that nothing gives takes it only where the braces end with `..`, as `locale` does above. Without `..`, that's an error naming the field, and `..` that gives no field its default is an error too. So a default is never taken without the code saying so.
+
+What's before `into` is a name or a field of one, and it's read first: what's copied is read before anything in the braces runs. Then the braces run in the order they're written, as a literal's fields do.
+
+A transform in the braces can't fail. Nothing in them leaves the function: no `try`, no `return`, no `let ... else` that returns, and no `break` or `continue` out of a loop around the `into`. A closure written in the braces is a function of its own, so `try` and `return` in it leave only the closure, and a loop written in them can be left.
+
+```slop fails "`try` can't go in `into`'s braces"
+type Email(string) where self.contains("@") else "an email has an @"
+type User = { id: int, email: Email }
+type Sent = { email: string }
+
+fn create(body: Sent): Result<User> {
+  return Ok(body into User { id: 7, email: try Email(body.email.trim()) })
+}
+```
+
+A field a client sends that has to be checked is given the type that checks it, as `email: Email` in the body's type or its view. Decoding then checks it, and tells the client which field is wrong. A value whose failure is the server's own is made first, as `let id = try newId()`, and `id` is written in the braces. Reporting a transform that fails to the client, at the field it came from, is to come.
+
+A `try` in front of the whole `into` is outside the braces: where `User` has a rule, `try body into User { ... }` is how its `Result` is opened.
+
+From a view back into what it's of, the view says where each field goes: from `view R { x = a, b }`, `x` goes into `a`. That's followed through a view of a view too. A method a view lists was worked out from the record, so it's left out.
+
+`into` makes a new record. Changing one that's stored isn't this: `..` would put each field the client didn't send back to its default. A change, below, keeps what the client didn't send.
+
+`into` is a word only between a value and a type, on one line, so a variable, a field or a method can still be called `into`.
 
 ## A change
 

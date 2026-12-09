@@ -1,0 +1,39 @@
+import std/http
+
+type Locale =
+  | En
+  | Nb
+
+type User: Marshal = {
+  id: int,
+  givenName: string,
+  familyName: string,
+  email: string,
+  locale: Locale = .En,
+}
+
+type NewUser = view User { givenName, familyName, email, .. }
+
+fn routes() {
+  return http.api()
+    .post<Body = NewUser>("/users", req => {
+      let user = req.body into User {
+        id: 7,
+        email: req.body.email.trim().lower(),
+        ..
+      }
+      return Ok(http.created(user).at("/users/7"))
+    })
+}
+
+fn main() {
+  let api = routes()
+  let sent = [
+    `{"givenName": "Ada", "familyName": "Lovelace", "email": " Ada@Example.com "}`,
+    `{"givenName": "Ada", "email": "ada@example.com"}`,
+  ]
+  for body in sent {
+    let answer = api.app.handle(http.request("POST", "/users", body: body))
+    print("${answer.status} ${answer.body}\n")
+  }
+}
