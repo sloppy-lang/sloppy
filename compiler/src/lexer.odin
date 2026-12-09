@@ -195,6 +195,9 @@ Token :: struct {
 	kind:           Token_Kind,
 	// The parser decides what a line break means, since `.map(...)` continues a statement but a match arm's `.Draft` doesn't.
 	newline_before: bool,
+	// Nothing between it and the token before it, as the `<` of `@Page<Job>.total` and not of `a < b`. Text the compiler writes keeps this when
+	// each of its tokens is moved to where its declaration is, where their positions no longer say.
+	joined:         bool,
 	// Set by the parser for `sloppy fmt` only, which can't work these out from the tokens alone.
 	starts_item:    bool, // a statement, match arm, field or declaration, rather than more of the one before
 	in_type:        bool, // the `<` and `>` of `List<int>`
@@ -235,7 +238,8 @@ tokenize :: proc(file: ^Source_File, text: string, start: Pos = {0, 1, 1}, comme
 	}
 
 	push :: proc(tokens: ^[dynamic]Token, kind: Token_Kind, text: string, from, to: int, base: Pos, line, col: i32, newline: ^bool) {
-		append(tokens, Token{kind = kind, text = text[from:to], pos = {base.offset + from, line, col}, end = base.offset + to, newline_before = newline^})
+		joined := len(tokens) > 0 && tokens[len(tokens) - 1].end == base.offset + from
+		append(tokens, Token{kind = kind, text = text[from:to], pos = {base.offset + from, line, col}, end = base.offset + to, newline_before = newline^, joined = joined})
 		newline^ = false
 	}
 

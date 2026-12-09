@@ -5554,7 +5554,9 @@ parse_path :: proc(p: ^Parser) -> ^Expr {
 		fail(p, sign, "`@` starts a path, and there's nothing after it", help)
 		return new_expr(sign.pos, sign.end, Ident{"<error>"})
 	}
-	if after.pos.offset != sign.end {
+	// Each check of what touches what asks the token, which knows it wherever it's been moved: text the compiler writes has every token where its
+	// declaration is, and `@Own.home` written there is as one word as it is in a program.
+	if !after.joined {
 		if after.newline_before || (after.kind != .Ident && after.kind != .Dot) {
 			fail(p, sign, "`@` starts a path, and there's nothing after it", help)
 			return new_expr(sign.pos, sign.end, Ident{"<error>"})
@@ -5569,12 +5571,12 @@ parse_path :: proc(p: ^Parser) -> ^Expr {
 		parts := make([dynamic]string)
 		append(&parts, first.text)
 		// `places.Page<Job>`: a package's generic type, with what it's given.
-		if at(p, .Dot) && kind_at(p, 1) == .Ident && kind_at(p, 2) == .Lt && token_at(p, 2).pos.offset == token_at(p, 1).end {
+		if at(p, .Dot) && kind_at(p, 1) == .Ident && kind_at(p, 2) == .Lt && token_at(p, 2).joined {
 			next(p)
 			append(&parts, next(p).text)
 		}
 		args := make([dynamic]^Type_Expr)
-		if at(p, .Lt) && token_at(p).pos.offset == previous_end(p) {
+		if at(p, .Lt) && token_at(p).joined {
 			mark_in_type(p)
 			next(p)
 			for !at(p, .Gt) && !at(p, .EOF) {
