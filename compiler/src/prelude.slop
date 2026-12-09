@@ -2755,8 +2755,6 @@ fn Cancel.left(self): Duration? {
   return match $cancelDue(self.state) { -1 => None, nanos => Some(Duration.nanos(nanos)) }
 }
 fn $cancelDue(c: $Erased): int // in nanoseconds, or -1 with no deadline
-// A task owned by the program, cancelled and waited for when the program ends, for what a library keeps running by itself, such as a pool's connections.
-fn $background(task: fn())
 // The parts of a whole-run fixture, which the compiler writes in `parse_fixture`.
 fn $fixtureUse(key: string): Result<string, Error>
 fn $fixtureHostGive(json: string): Result<void, Error>

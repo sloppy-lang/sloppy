@@ -11219,9 +11219,6 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 	case ".$fixtureHostSkip":
 		g.needs_tasks = true
 		return aprintf("  sl_host_skipped = true;\n  sl_host_say(\"skip\", sl_a0->bytes, (size_t)sl_a0->len);\n  %s r = {{.tag = 1}};\n  r.as.v_f_Err.sl_p0 = sl_a0;\n  return r;\n", ret_ct.name), true
-	case ".$background":
-		g.needs_tasks = true
-		return "  sl_background_spawn(sl_a0);\n  return 0;\n", true
 	case ".catchPanic":
 		g.needs_tasks = true
 		value := ctype(inst.ret.args[0])
