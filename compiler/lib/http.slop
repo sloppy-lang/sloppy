@@ -2391,7 +2391,7 @@ pub mutable opaque type Rows<Item> = {
 pub fn Rows.send(self, item: Item) {
   if !self.stream.open.get() { panic("this array's handler has finished, so its client has gone") }
   // A download's piece as it is, which has no text to go through, and anything else as the route's own text.
-  let piece = if $isType<Item, Bytes>() { $asSame<Item, Bytes>(item) } else { Bytes(self.stream.encode(item)) }
+  let piece = match type Item { Bytes => item, _ => Bytes(self.stream.encode(item)) }
   self.pending.push(Bytes(if self.any { self.framing.between } else { self.framing.open }))
   self.pending.push(piece)
   self.any = true

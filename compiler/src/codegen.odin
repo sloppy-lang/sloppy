@@ -9843,7 +9843,7 @@ Why it's safe:
 builtin_lends :: proc(f: ^Fn_Info) -> (mask: u8, leaf: bool) {
 	if f.decl.body != nil || f.decl.is_extern do return 0, false
 	switch tprintf("%s.%s", f.owner != nil ? f.owner.name : "", f.name) {
-	case "string.byteAt", "string.charAt", "string.checkOffset", "string.peek", "string.toInt", "string.toFloat", "string.words", "string.lines", "string.slice", "Bytes.at", "Bytes.slice", "Bytes.toMut":
+	case "string.byteAt", "string.charAt", "string.checkOffset", "string.peek", "string.toInt", "string.toFloat", "string.words", "string.lines", "string.slice", "Bytes.at", "Bytes.slice", "Bytes.toMut", "Bytes.join":
 		return 1, true
 	case "string.$asciiTrim", "string.$asciiTrimStart", "string.$asciiTrimEnd", "string.$unicodeTrim", "string.$unicodeTrimStart", "string.$unicodeTrimEnd", "string.$normalize":
 		return 1, true
@@ -11046,6 +11046,8 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 		return aprintf("  if ((uint64_t)sl_a1 < (uint64_t)sl_a0->len) return (unsigned char)sl_a0->bytes[sl_a1];\n  sl_bytes_index_unfit(sl_where, sl_a1, sl_a0->len);%s\n  return 0;\n", never_back()), true
 	case "Bytes.toMut":
 		return "  return sl_mutbytes_of(sl_a0->bytes, sl_a0->len);\n", true
+	case "Bytes.join": // each part's bytes, one after another, as `List<string>.join("")` does a string's
+		return "  SlBuilder b;\n  sl_b_init(&b);\n  for (int64_t i = 0; i < sl_a0->f_length; i++) sl_b_string(&b, sl_a0->items[i]);\n  return sl_b_finish(&b);\n", true
 	// A `MutBytes` is a string's object with how much room its bytes have in the word after it: see sl_mutbytes_of.
 	case "MutBytes.empty":
 		return "  return sl_mutbytes_of(NULL, 0);\n", true

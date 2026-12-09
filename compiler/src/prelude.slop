@@ -3281,7 +3281,7 @@ fn Chars.filter(self, keep: mutable fn(Char): bool): List<Char> { // a list of t
 fn MutMap.clear(self) // removes every entry
 fn fs.append(path: string, text: string): Result<void, Error> // adds to the end of the file, creating it if needed, so a large file can be written in pieces
 fn fs.appendBytes(path: string, data: Bytes): Result<void, Error> { return fs.append(path, data.value) } // the same, for bytes
-fn Bytes.join(parts: List<Bytes>): Bytes { return Bytes($as<List<Bytes>, List<string>>(parts).join("")) } // concatenated, for building up what isn't text
+fn Bytes.join(parts: List<Bytes>): Bytes // concatenated, for building up what isn't text
 fn float.bits(self): int // its IEEE 754 binary64 bits, for a file format that stores a double
 fn float.bits32(self): int // the bits of the nearest binary32, from 0 to 2^32 - 1, for a file format that stores a float
 fn float.fromBits(bits: int): float // the float with these IEEE 754 binary64 bits, for reading a file format that stores a double: the reverse of `bits`
