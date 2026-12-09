@@ -4636,17 +4636,57 @@ written_for :: proc(at: ^Expr, want: ^Type, label: string) -> bool {
 
 // What's passed for a `comptime` parameter is written out where it's passed, or is a `comptime` parameter of the function that's passing it on.
 @(private = "file")
-has_to_be_written_out :: proc(slot: ^Expr, param, label: string) -> bool {
+has_to_be_written_out :: proc(slot: ^Expr, param, label: string, f: ^Fn_Info, type: ^Type) -> bool {
 	if name, is_name := slot.v.(Ident); is_name {
 		if b := lookup(name.name); b != nil && b.written_out do return true
 	}
 	scratch := strings.builder_make(context.temp_allocator)
 	if written_as_json(&scratch, slot) do return true
 	help := "Write the value out. If it comes from outside, look for the function that takes it as it is and returns a `Result`."
-	// Text with something worked out in it, as `"at least ${n}"`, which a `Refusal`'s message can't have.
-	if text, is_text := slot.v.(String_Lit); is_text && len(text.parts) > 0 do help = "Write the text out without `${...}`, which is only known when the program runs. A `comptime` parameter of this function can pass on text its caller wrote out."
+	text, is_text := slot.v.(String_Lit)
+	worked_out := is_text && len(text.parts) > 0 // as `"at least ${n}"`
+	if worked_out do help = "Write the text out without `${...}`, which is only known when the program runs. A `comptime` parameter of this function can pass on text its caller wrote out."
+	// Text, which a function takes written out so that it can't hold a value, as a `Refusal`'s message can't. What depends on data is then
+	// said by choosing between texts, or by a type of the program's own that answers as what the function makes does, through an interface it says.
+	if prune(type) == t_string {
+		first := worked_out ? "Write the text out without `${...}`, which is only known when the program runs." : "Write the text out here, as `\"...\"`."
+		help = fmt.tprintf("%s If what to say depends on the data, write out one for each case. A `comptime` parameter of this function can pass on text its caller wrote out.", first)
+		if said := said_by_whats_made(f); said != "" do help = fmt.tprintf("%s To tell a client something worked out, make a type of your own that says `: %s`, as `%s` does, and return that.", help, said, made_saying)
+	}
 	error(slot.pos, slot.end, fmt.tprintf("`%s` of `%s` has to be written out, as it's read when the program is built", param, label), help)
 	return false
+}
+
+// What `said_by_whats_made` found the interface on.
+@(private = "file")
+made_saying: string
+
+// An interface another package's type says, of the type a function makes or the one it's a method of, or one either holds, as `format.SaysWhere`
+// for `format.ProblemIn`: how a type of the program's own can be answered in its place. Nothing for the prelude's, whose interfaces aren't that.
+@(private = "file")
+said_by_whats_made :: proc(f: ^Fn_Info) -> string {
+	if f == nil do return ""
+	seen := make(map[^Named_Info]bool, context.temp_allocator)
+	walk :: proc(t: ^Type, depth: int, seen: ^map[^Named_Info]bool) -> string {
+		t := prune(t)
+		if t == nil || depth > 2 || (t.kind != .Named && t.kind != .Variant) || t.info == nil || t.info in seen do return ""
+		seen[t.info] = true
+		info := t.info
+		if !info.is_prelude && info.pkg != c.pkg {
+			for i in info.conforms {
+				iface := prune(i)
+				if iface.kind != .Named || iface.info == nil || iface.info.is_prelude || !iface.info.is_pub do continue
+				made_saying = qualified_name(info)
+				return qualified_name(iface.info)
+			}
+		}
+		for a in t.args do if said := walk(a, depth + 1, seen); said != "" do return said
+		if !info.is_prelude do for field in info.fields do if said := walk(field.type, depth + 1, seen); said != "" do return said
+		return ""
+	}
+	if f.ret != nil do if said := walk(f.ret, 0, &seen); said != "" do return said
+	if f.owner != nil do return walk(named_type(f.owner, f.owner.params), 0, &seen)
+	return ""
 }
 
 // Turns `at` into `Some(at)` as if it had been written that way, so everything after the checker sees nothing new.
@@ -8382,7 +8422,30 @@ check_may_create :: proc(info: ^Named_Info, pos: Pos, end: int) {
 		return
 	}
 	if !info.is_opaque || info.is_prelude || info.pkg == c.pkg do return
-	error(pos, end, fmt.tprintf("`%s` is opaque, so only `%s` can make one", qualified_name(info), info.pkg.path), "Look for something in that package that gives you one.")
+	error(pos, end, fmt.tprintf("`%s` is opaque, so only `%s` can make one", qualified_name(info), info.pkg.path), makers_help(info, "Look for something in that package that gives you one."))
+}
+
+// What another package gives to make one of its `opaque` types, said as help: its public functions and methods without `self` that return one,
+// as `format.problemAt(...)` for a `format.ProblemIn`, in the order they're declared. `otherwise` if there are none.
+@(private = "file")
+makers_help :: proc(info: ^Named_Info, otherwise: string) -> string {
+	if info.pkg == nil do return otherwise
+	makers := make([dynamic]^Fn_Info, context.temp_allocator)
+	gives :: proc(f: ^Fn_Info, info: ^Named_Info) -> bool {
+		if f == nil || f.decl == nil || !f.decl.is_pub || f.has_self || f.ret == nil do return false
+		ret := prune(f.ret)
+		return (ret.kind == .Named || ret.kind == .Variant) && ret.info == info
+	}
+	for _, f in info.pkg.fns do if gives(f, info) do append(&makers, f)
+	for _, f in info.methods do if gives(f, info) do append(&makers, f)
+	if len(makers) == 0 do return otherwise
+	slice.sort_by(makers[:], proc(a, b: ^Fn_Info) -> bool {return a.decl.pos.offset < b.decl.pos.offset})
+	type_name := qualified_name(info)
+	qualifier := strings.trim_suffix(type_name, info.name)
+	names := make([dynamic]string, context.temp_allocator)
+	for f in makers[:min(len(makers), 3)] do append(&names, fmt.tprintf("`%s%s(...)`", f.owner != nil ? fmt.tprintf("%s.", type_name) : qualifier, f.name))
+	listed := len(names) == 1 ? names[0] : fmt.tprintf("%s or %s", strings.join(names[:len(names) - 1], ", ", context.temp_allocator), names[len(names) - 1])
+	return fmt.tprintf("Make one with %s. `sloppy doc %s` shows what else there is for it.", listed, type_name)
 }
 
 check_field :: proc(e: ^Expr, v: Field_Expr, expected: ^Type) -> ^Type {
@@ -9021,7 +9084,7 @@ bind_arguments :: proc(e: ^Expr, v: Call, params: []Param_Info, label: string, f
 			if params[i].comptime && written_for(slot, params[i].type, fmt.tprintf("the argument `%s`", params[i].name)) do continue
 			t := check_expr(slot, params[i].type)
 			// One thing to say about a value that isn't written out: making it the right type wouldn't make it one that can be passed.
-			if params[i].comptime && !has_to_be_written_out(slot, params[i].name, label) do continue
+			if params[i].comptime && !has_to_be_written_out(slot, params[i].name, label, f, params[i].type) do continue
 			// A query's parameters have names only the generated code knows.
 			// What the function is made for is what it's given, and then that's held to what the column takes.
 			if strings.has_prefix(label, "$sql_") && f != nil && i < len(f.params) && is_query_items(f.params[i].type) && items_stub(f) != nil {
@@ -10879,13 +10942,18 @@ check_with :: proc(e: ^Expr, v: With_Expr, expected: ^Type) -> ^Type {
 		variant = -1,
 		name    = type_name(base),
 	}
-	if base.kind == .Named || base.kind == .Variant do check_may_create(base.info, v.base.pos, v.base.end)
-	// Anywhere may have a prelude type, made by what the prelude gives for it, which keeps what it promises, as `Refusal.of` keeps a `Refusal`'s
-	// text literal. `with` would make one of anything, so outside the prelude it can't make an `opaque` one.
-	if (base.kind == .Named || base.kind == .Variant) && base.info.is_opaque && base.info.is_prelude && !c.in_prelude {
-		name := base.info.name
-		help := "of" in base.info.methods ? fmt.tprintf("Make another with `%s.of(...)`. `sloppy doc %s` shows what else there is for it.", name, name) : fmt.tprintf("`sloppy doc %s` shows how one is made.", name)
-		error(v.base.pos, v.base.end, fmt.tprintf("`%s` is opaque, so only the prelude can make one, which `with` would do", name), help)
+	// An `opaque` type is made by what its package gives for it, which keeps what it promises, as `Refusal.of` keeps a `Refusal`'s text literal
+	// and `format.problemAt` a `ProblemIn`'s. `with` would make one of anything, so outside its package it can't make one.
+	if (base.kind == .Named || base.kind == .Variant) && base.info.is_opaque && (base.info.is_prelude ? !c.in_prelude : base.info.pkg != c.pkg) {
+		info := base.info
+		name := qualified_name(info)
+		help: string
+		if info.is_prelude {
+			help = "of" in info.methods ? fmt.tprintf("Make another with `%s.of(...)`. `sloppy doc %s` shows what else there is for it.", name, name) : fmt.tprintf("`sloppy doc %s` shows how one is made.", name)
+		} else {
+			help = makers_help(info, "Look for something in that package that gives you one.")
+		}
+		error(v.base.pos, v.base.end, fmt.tprintf("`%s` is opaque, so only %s can make one, which `with` would do", name, info.is_prelude ? "the prelude" : fmt.tprintf("`%s`", info.pkg.path)), help)
 		for f in v.fields do check_expr(f.value, nil)
 		return t_poison
 	}
@@ -12753,7 +12821,9 @@ check_ctor_pattern :: proc(p: ^Pattern, v: Pat_Ctor, subject: ^Type) {
 				field_type = t_poison
 				refused = true
 			} else if shape.info != nil && field_is_hidden(shape.info, f.name) {
-				error(f.pos, f.end, fmt.tprintf("the field `%s` of `%s` is private to `%s`", f.name, qualified_name(shape.info), shape.info.pkg.path), "An `opaque` type only shows the fields marked `pub`.")
+				// A pattern reads what `.` would, so a method of the same name is how to have it, as `p.code()` for a `format.ProblemIn`.
+				help := f.name in shape.info.methods ? fmt.tprintf("A pattern can't read it, as `.%s` can't. Name the whole value, as `p => ...`, and call `p.%s()`, which `%s` has for it.", f.name, f.name, qualified_name(shape.info)) : "An `opaque` type only shows the fields marked `pub`."
+				error(f.pos, f.end, fmt.tprintf("the field `%s` of `%s` is private to `%s`", f.name, qualified_name(shape.info), shape.info.pkg.path), help)
 				field_type = t_poison
 				refused = true
 			}
