@@ -2780,10 +2780,17 @@ fn program.StopSignal.number(self): int { return if self is .Int { 2 } else { 15
 // sleeps, or uses a channel or anything else that waits, that panics, and so does changing this same `Atom` inside it. `trySend` doesn't wait, so it and `close` are fine, as are
 // database calls, which block everything instead. A panic in it leaves the old value. `workers` are threads, so they all see the same one.
 // An `Atom` on a cycle, as one holding a function that uses it, is never collected once it has gone to another core.
-opaque type Atom<T> = { cell: $Erased }
+opaque type Atom<T> = { cell: $Erased, leaf: bool }
 mutable type $AtomCell<T> = { var value: T, var changes: int }
 
-fn Atom.new(value: T): Atom<T> { return Atom { cell: $as<$AtomCell<T>, $Erased>($AtomCell { value, changes: 0 }) } } // holding `value`, which must be immutable
+fn Atom.new(value: T): Atom<T> { return Atom { cell: $as<$AtomCell<T>, $Erased>($AtomCell { value, changes: 0 }), leaf: false } } // holding `value`, which must be immutable
+
+// An `Atom` that can be changed from inside any other's `update`, for a library's own bookkeeping, as a cache's place in its eviction line or a span's state,
+// which code the library runs inside a caller's `update` may need to change. Once it has gone to another core, its `update`, `modify` and `set` take a lock that's
+// always taken last. So what's given to its `update` or `modify` can't change another `Atom` or a `SharedMap` that has gone to another core, leaf or not, which
+// panics, as changing this same one inside does, and as waiting inside any `update` does. Reading one is fine, and so is adding to a `Counter`. Apart from
+// that it's an `Atom` like any other, at the same cost.
+fn Atom.leaf(value: T): Atom<T> { return Atom { cell: $as<$AtomCell<T>, $Erased>($AtomCell { value, changes: 0 }), leaf: true } }
 fn Atom.get(self): T { // what it holds now
   let cell = $as<$Erased, $AtomCell<T>>(self.cell)
   $atomRead(self.cell)
@@ -2795,12 +2802,12 @@ fn Atom.set(self, value: T) { // replaces what it holds
   let cell = $as<$Erased, $AtomCell<T>>(self.cell)
   if $isShared(self.cell) {
     $markShared(() => { let _ = value })
-    $atomWriteBegin(self.cell)
+    if self.leaf { $atomAloneBegin(self.cell) } else { $atomWriteBegin(self.cell) }
     $atomRead(self.cell)
     cell.value = value
     cell.changes += 1
     $atomReadDone(self.cell)
-    $atomWriteEnd(self.cell)
+    if self.leaf { $atomAloneEnd(self.cell) } else { $atomWriteEnd(self.cell) }
     return
   }
   cell.value = value
@@ -2808,12 +2815,7 @@ fn Atom.set(self, value: T) { // replaces what it holds
 }
 fn Atom.update(self, f: mutable fn(T): T) { let _ = self.modify(value => (f(value), true)) } // replaces what it holds with what `f` makes of it; `f` can't give way: see `Atom`
 // `update` that also returns something, as in `let id = next.modify(n => (n + 1, n))`.
-fn Atom.modify<R>(self, f: mutable fn(T): (T, R)): R { return self.$modifyBy(f, false) }
-// For a library's own state, such as a counter, which may be touched from inside another `Atom`'s `update`. Its locks are taken after any other, never before one,
-// so `f` can't change or wait on anything else, and every write to this `Atom` must come through here.
-fn Atom.$modifyAlone<R>(self, f: mutable fn(T): (T, R)): R { return self.$modifyBy(f, true) }
-fn Atom.$updateAlone(self, f: mutable fn(T): T) { let _ = self.$modifyAlone(value => (f(value), true)) }
-fn Atom.$setAlone(self, value: T) { let _ = self.$modifyAlone(_ => (value, true)) }
+fn Atom.modify<R>(self, f: mutable fn(T): (T, R)): R { return self.$modifyBy(f, self.leaf) }
 fn Atom.$modifyBy<R>(self, f: mutable fn(T): (T, R), alone: bool): R {
   let cell = $as<$Erased, $AtomCell<T>>(self.cell)
   let shared = $isShared(self.cell)
@@ -2843,16 +2845,39 @@ fn Atom.$modifyBy<R>(self, f: mutable fn(T): (T, R), alone: bool): R {
   })
   return out.expect("it panics if it didn't finish")
 }
-// Adds to a library's own counter, on any core and from inside any `update`, for the price of a `get`: the one lock a reader takes, with no function to call. It
-// wraps around, as nothing may panic there, and every write to this `Atom` must come through here.
-fn $countUp(counter: Atom<int>, by: int) {
-  let cell = $as<$Erased, $AtomCell<int>>(counter.cell)
-  $atomRead(counter.cell)
+
+// A number that every task and core can add to at once, as a count of hits or a total of bytes: `let hits = Counter.new()`, then `hits.add(1)` from anywhere,
+// and `hits.get()`. An add costs what a `get` costs, the one lock a reader takes and no function to call, and nothing at all while the counter hasn't gone to
+// another core. So it can be called from inside any `update`, of an `Atom`, an `Atom.leaf` or a `SharedMap`. It wraps around past the largest `int` and the
+// smallest, and never panics, as counting shouldn't stop a program. Like an `Atom`, it's made once and captured or passed, and can't be a top-level `let`.
+opaque type Counter = { cell: $Erased }
+
+fn Counter.new(value: int = 0): Counter { return Counter { cell: $as<$AtomCell<int>, $Erased>($AtomCell { value, changes: 0 }) } } // starting at `value`
+fn Counter.add(self, by: int) { // adds `by`, which can be negative, wrapping around
+  let cell = $as<$Erased, $AtomCell<int>>(self.cell)
+  $atomRead(self.cell)
   cell.value = cell.value +% by
-  $atomReadDone(counter.cell)
+  $atomReadDone(self.cell)
+}
+fn Counter.set(self, value: int) { // replaces the count, as for a gauge or a reset
+  let cell = $as<$Erased, $AtomCell<int>>(self.cell)
+  $atomRead(self.cell)
+  cell.value = value
+  $atomReadDone(self.cell)
+}
+fn Counter.get(self): int { // the count now, which another core may change at once
+  let cell = $as<$Erased, $AtomCell<int>>(self.cell)
+  $atomRead(self.cell)
+  let value = cell.value
+  $atomReadDone(self.cell)
+  return value
 }
 fn $holdStill(f: mutable fn())
-fn $hashOf<X>(value: X): int
+// A number from 0 up for `value`, the one a `Map` or a `SharedMap` places it by, for spreading values over parts of something, as a counter kept in several
+// places so cores don't wait for each other, or a key's shard: `parts[hashOf(key) % parts.length]`. Equal values have the same number, and `-0.0` and `0.0`
+// are equal. It's the same in every run of a program, but not across versions of the compiler, so it isn't for storing, and it's no defence against keys
+// chosen to collide.
+fn hashOf<T>(value: T): int
 
 // A map that any core can use and change in place at once, for a cache of any size that's written to: a `Map` in an `Atom` is copied whole on every write, since
 // what `update` is given must survive a panic or stay readable by another core. It's split into parts, with locks inside, so cores mostly leave each other alone. Keys and values must be immutable, as with an `Atom`.
@@ -2869,7 +2894,7 @@ fn SharedMap.empty(): SharedMap<K, V> { // a new one with nothing in it
   return SharedMap { shards: shards.freeze() }
 }
 
-fn SharedMap.$shard(self, key: K): $Erased { return self.shards[$hashOf(key) % $SHARED_MAP_SHARDS] }
+fn SharedMap.$shard(self, key: K): $Erased { return self.shards[hashOf(key) % $SHARED_MAP_SHARDS] }
 
 fn SharedMap.get(self, key: K): V? { // `None` if `key` isn't there
   let shard = self.$shard(key)
@@ -2948,9 +2973,10 @@ fn SharedMap.update(self, key: K, f: mutable fn(V?): V) {
   })
 }
 
-// `update` that can also take the key out, by returning `None`, for a library that has to look at an entry and remove it in one step, as `import std/cache` does to evict
-// only what nothing has used since it looked. The same goes for `f` as in `update`.
-fn SharedMap.$change(self, key: K, f: mutable fn(V?): V?) {
+// `update` that can also take the key out, by returning `None`, or leave it out, for what has to look at an entry and then keep, change or remove it in one step,
+// as a cache evicts only what nothing has used since it looked: `entries.change(key, was => if let e = was, e.stale { None } else { was })`. The same goes for
+// `f` as in `update`.
+fn SharedMap.change(self, key: K, f: mutable fn(V?): V?) {
   let shard = self.$shard(key)
   let cell = $as<$Erased, $AtomCell<MutMap<K, V>>>(shard)
   let shared = $isShared(shard)

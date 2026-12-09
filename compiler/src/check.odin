@@ -4450,7 +4450,7 @@ Sharing :: enum {
 reaches_state :: proc(info: ^Named_Info) -> bool {
 	if info.is_prelude {
 		switch info.name {
-		case "Atom", "Channel", "Cancel", "SharedMap":
+		case "Atom", "Channel", "Cancel", "SharedMap", "Counter":
 			return true
 		}
 		return false
@@ -9448,7 +9448,8 @@ check_fn_call :: proc(e: ^Expr, v: Call, f: ^Fn_Info, owner_args: []^Type, expec
 	// For a method called on a value, its type's bounds were asked where the value was made.
 	if f.owner != nil && !f.has_self do ask_type_bounds(e, f.owner, owner_args)
 	if f.owner != nil && f.owner.is_prelude && f.name == "empty" && slice.contains([]string{"Map", "MutMap", "Set", "MutSet", "SharedMap"}, f.owner.name) do append(&c.key_uses, e)
-	if f.owner != nil && f.owner.is_prelude && ((f.owner.name == "Channel" && f.name == "bounded") || ((f.owner.name == "Atom" || f.owner.name == "Weak") && f.name == "new")) do append(&c.channel_uses, e)
+	if f.owner == nil && f.pkg == c.prelude && f.name == "hashOf" do append(&c.key_uses, e)
+	if f.owner != nil && f.owner.is_prelude && ((f.owner.name == "Channel" && f.name == "bounded") || ((f.owner.name == "Atom" || f.owner.name == "Weak") && f.name == "new") || (f.owner.name == "Atom" && f.name == "leaf")) do append(&c.channel_uses, e)
 	if f.owner != nil && f.owner.name == "Pool" && f.name == "new" && is_sql_pkg(f.owner.pkg) do append(&c.channel_uses, e)
 	if goes_to_another_core(f) do append(&c.channel_uses, e)
 	if f.owner != nil && f.owner.is_prelude && f.owner.name == "SharedMap" && f.name == "empty" do append(&c.channel_uses, e)
@@ -13811,18 +13812,19 @@ check_key :: proc(e: ^Expr) {
 	key := res.to[0]
 	seen := make(map[^Named_Info]bool, context.temp_allocator)
 	whole_seen := make(map[^Named_Info]bool, context.temp_allocator)
+	// `hashOf(value)` hashes what a map would, so it's refused what a map's keys are.
+	whose := res.f.owner == nil ? "`hashOf`'s value" : fmt.tprintf("a `%s`'s %s", res.f.owner.name, "keys" if res.f.owner.name != "Set" && res.f.owner.name != "MutSet" else "items")
 	if whole := keeps_c_whole(key, &whole_seen); whole != nil {
-		what := "keys" if res.f.owner.name != "Set" && res.f.owner.name != "MutSet" else "items"
 		holds := types_equal(whole, prune(key)) ? "it" : fmt.tprintf("it holds `%s`, which", type_name(whole))
-		error(e.pos, e.end, fmt.tprintf("a `%s`'s %s can't be `%s`, as %s keeps the rest of C's struct, which has no equality to hash", res.f.owner.name, what, type_name(key), holds), "Key it by the fields it names, or by something of the program's own.")
+		error(e.pos, e.end, fmt.tprintf("%s can't be `%s`, as %s keeps the rest of C's struct, which has no equality to hash", whose, type_name(key), holds), "Key it by the fields it names, or by something of the program's own.")
 		return
 	}
 	if inside := holds_fn(key, &seen); inside != nil {
-		what := "keys" if res.f.owner.name != "Set" && res.f.owner.name != "MutSet" else "items"
+		help := res.f.owner == nil ? "Hash something that names the function, as a string or a union." : "Key it by something that names the function, as a string or a union."
 		if types_equal(inside, key) {
-			error(e.pos, e.end, fmt.tprintf("a `%s`'s %s can't be `%s`, as a function has no equality to hash", res.f.owner.name, what, type_name(key)), "Key it by something that names the function, as a string or a union.")
+			error(e.pos, e.end, fmt.tprintf("%s can't be `%s`, as a function has no equality to hash", whose, type_name(key)), help)
 		} else {
-			error(e.pos, e.end, fmt.tprintf("a `%s`'s %s can't be `%s`, as it holds `%s`, and a function has no equality to hash", res.f.owner.name, what, type_name(key), type_name(inside)), "Key it by something that names the function, as a string or a union.")
+			error(e.pos, e.end, fmt.tprintf("%s can't be `%s`, as it holds `%s`, and a function has no equality to hash", whose, type_name(key), type_name(inside)), help)
 		}
 		return
 	}

@@ -1,0 +1,33 @@
+import std/tasks { Atom, Counter }
+import std/collections { MutMap, hashOf }
+
+// A `Counter` is made to be changed from anywhere, as an `Atom` is, an `Atom.leaf` holds what an `Atom` can, and `hashOf` takes what a map's keys can be.
+let HITS = Counter.new() // error: `HITS` would be shared by the whole program, and `Counter` can change
+
+fn aLeafHoldsWhatAnAtomDoes() {
+  let a = Atom.leaf(MutMap.empty<string, int>()) // error: an `Atom` can't hold `MutMap<string, int>`, because it can change
+  let _ = a.get()
+}
+
+fn writtenOut() {
+  let c: Counter = Counter { cell: 1 } // error: a `Counter` can't be written out directly
+  let _ = c.get()
+}
+
+fn whatsInItIsPrivate(c: Counter) {
+  let _ = c.cell // error: the field `cell` of `Counter` is private to `prelude`
+}
+
+fn addSaysHowMuch(c: Counter) {
+  c.add() // error: `add` needs a value for `by`
+}
+
+fn functionsHaveNoHash() {
+  let _ = hashOf((n: int) => n) // error: `hashOf`'s value can't be `fn(int): int`, as a function has no equality to hash
+}
+
+type Holder = { name: string, run: fn(): int }
+
+fn norWhatHoldsOne(h: Holder) {
+  let _ = hashOf(h) // error: `hashOf`'s value can't be `Holder`, as it holds `fn(): int`, and a function has no equality to hash
+}

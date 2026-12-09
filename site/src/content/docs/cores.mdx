@@ -50,6 +50,27 @@ Inside the `update` of an `Atom` that has gone to another core, changing another
 
 Once a value has crossed, it's copied when it's changed, and its reference counts are atomic. A big `Map` in an `Atom` that several cores write is copied on every write.
 
+## Counts and bookkeeping
+
+A `Counter`, from `import std/tasks`, is a number every core can add to at once. `hits.add(1)` costs what a `get` costs, and it can be called from inside any `update`, which changing an `Atom` can't. It wraps around rather than panicking:
+
+```slop
+import std/tasks { Counter }
+
+fn main() {
+  let checked = Counter.new()
+  let found = [3, 8, 15, 22].parallelMap(n => {
+    checked.add(1)
+    return n % 2 == 0
+  })
+  print("${checked.get()} checked, ${found.filter(even => even).length} even")
+}
+```
+
+`Atom.leaf(value)` is an `Atom` for a library's own bookkeeping, such as a cache's place in its eviction line, which has to change from inside another `Atom`'s `update`. Its lock is taken last, so in return its own `update` can't change another `Atom` or `SharedMap` that has gone to another core, which is a panic. Reading one, and adding to a `Counter`, are fine.
+
+A [`SharedMap`](/library/collections#SharedMap)'s `change` is an `update` that can also take the key out, by returning `None`, to look at an entry and remove it in one step. `hashOf(value)`, from `import std/collections`, is the number a map places a key by, for spreading something over parts as a `SharedMap` does: `counters[hashOf(key) % counters.length]`.
+
 ## A server
 
 `.listen(host, port, workers: http.cores())` serves from one thread per core, where `workers:` is how many threads serve. [Serving](/docs/routes#serving) has the rest of `.listen`. Each connection stays on the thread that accepted it, and every worker sees the same `Atom`. A crash in one takes the rest with it, as they're one process.

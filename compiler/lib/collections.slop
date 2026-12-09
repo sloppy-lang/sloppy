@@ -1,6 +1,6 @@
-// Maps and sets: `Map` and `Set`, which never change, `MutMap` and `MutSet`, which change in place, `MapEntry`, a key and its value, and `SharedMap`, which
-// every core can change at once. Only a file that writes one of these names imports it: a map that a function returns, its methods and a loop over its
-// `entries()` need nothing.
+// Maps and sets: `Map` and `Set`, which never change, `MutMap` and `MutSet`, which change in place, `MapEntry`, a key and its value, `SharedMap`, which
+// every core can change at once, and `hashOf`, the number a map places a key by. Only a file that writes one of these names imports it: a map that a
+// function returns, its methods and a loop over its `entries()` need nothing.
 //
 // ```slop
 // import std/collections { Map }

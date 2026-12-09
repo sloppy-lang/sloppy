@@ -189,7 +189,7 @@ void sl_atom_value_lock(void *cell);
 void sl_atom_value_unlock(void *cell);
 void sl_atom_write_begin(void *cell); /* an `update` or `set` on a shared `Atom`. It can start a panic, and then there's nothing to end */
 void sl_atom_write_end(void *cell);
-void sl_atom_alone_begin(void *cell); /* the same, for an `Atom` that a library has to itself: see `__modifyAlone` */
+void sl_atom_alone_begin(void *cell); /* the same, for an `Atom.leaf`, whose lock is taken last: nothing else can be changed while it is held */
 void sl_atom_alone_end(void *cell);
 
 void sl_cycles_use(const SlCycleType *types, int count);

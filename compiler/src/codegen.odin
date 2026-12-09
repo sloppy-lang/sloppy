@@ -6695,7 +6695,7 @@ gen_fn_call :: proc(e: ^Expr, v: Call, res: Res_Call) -> string {
 	callee, _ := v.callee.v.(Field_Expr)
 	if goes_to_another_core(f) do check_crossing(e, to, f.name)
 	// As in gen_lambda: a `Channel<T>` looks fine to the checker until it's known what `T` is.
-	if f.owner != nil && f.owner.is_prelude && (f.owner.name == "Channel" && f.name == "bounded" || f.owner.name == "SharedMap" && f.name == "empty" || f.owner.name == "Atom" && f.name == "new") {
+	if f.owner != nil && f.owner.is_prelude && (f.owner.name == "Channel" && f.name == "bounded" || f.owner.name == "SharedMap" && f.name == "empty" || f.owner.name == "Atom" && (f.name == "new" || f.name == "leaf")) {
 		for t in to {
 			if !holds_connection(t) do continue
 			text, help := connection_problem(f.owner.name, t)
@@ -6713,7 +6713,7 @@ gen_fn_call :: proc(e: ^Expr, v: Call, res: Res_Call) -> string {
 			if !is_shareable(t) do report_crossing_here({e.pos, e.end, tprintf("a `SharedMap` can't hold `%s`, because it can change", type_name(t)), "Hold the immutable kind, as `Map` for `MutMap`, or `.freeze()` it. Its keys and values are shared, so they can't change.", nil})
 		}
 	}
-	if f.owner != nil && f.owner.is_prelude && f.owner.name == "Atom" && f.name == "new" {
+	if f.owner != nil && f.owner.is_prelude && f.owner.name == "Atom" && (f.name == "new" || f.name == "leaf") {
 		for t in to {
 			if !is_shareable(t) do report_crossing_here({e.pos, e.end, tprintf("an `Atom` can't hold `%s`, because it can change", type_name(t)), "Hold the immutable kind, as `Map` for `MutMap`, or `.freeze()` it. What it holds is shared and replaced whole, so it can't change.", nil})
 		}
@@ -11133,7 +11133,7 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 	case ".$holdStill":
 		g.needs_tasks = true
 		return "  sl_hold_still(sl_a0);\n  sl_release(sl_a0);\n  return 0;\n", true
-	case ".$hashOf":
+	case ".hashOf":
 		key_ct := ctype(inst.params[0])
 		need_hash(key_ct)
 		return aprintf("  int64_t h = (int64_t)(hash_%d(sl_a0) & 0x7fffffffffffffffULL);\n  %s\n  return h;\n", key_ct.id, release_of(key_ct, "sl_a0")), true

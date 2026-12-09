@@ -122,7 +122,7 @@ pub fn exporter(
     items: Atom.new(Channel.bounded(queue)),
     instance: Atom.new(newId(8)),
     started: Atom.new(nowNanos()),
-    instruments: Atom.new([requests, calls, jobs, deaths, waiting, oldest, sent, queries, refused, poolWait, poolTimeouts, poolOpen]),
+    instruments: Atom.leaf([requests, calls, jobs, deaths, waiting, oldest, sent, queries, refused, poolWait, poolTimeouts, poolOpen]),
     requests,
     calls,
     jobs,
@@ -136,7 +136,7 @@ pub fn exporter(
     poolTimeouts,
     poolOpen,
     refusals: Atom.new(None),
-    counts: Atom.new(NOTHING_YET),
+    counts: Atom.leaf(NOTHING_YET),
     complained: Atom.new(0),
     unreached: Atom.new(0),
   }
@@ -156,7 +156,7 @@ pub fn Telemetry.check(self): Result<void, Error> {
 let NOTHING_YET = Stats { exported: 0, dropped: 0, failures: 0, lastFailure: None }
 
 fn Telemetry.lost(self, count: int) {
-  self.counts.$updateAlone(counts => counts with { dropped: counts.dropped + count })
+  self.counts.update(counts => counts with { dropped: counts.dropped + count })
 }
 
 // Runs `f` with all of this on, and returns what it returns. Everything is sent before this returns, however `f` ended, with a second or two at most for a collector
@@ -226,26 +226,26 @@ fn Telemetry.newSpan(self, name: string, kind: SpanKind, parent: SpanContext?, a
   } else {
     SpanContext { traceId: newId(16), spanId: newId(8), sampled: true }
   }
-  return Span { telemetry: self, context, parent: parent?.spanId ?? "", name, kind, links, start: nowNanos(), state: Atom.new(SpanState { attributes, failure: None, ended: false, done: None }) }
+  return Span { telemetry: self, context, parent: parent?.spanId ?? "", name, kind, links, start: nowNanos(), state: Atom.leaf(SpanState { attributes, failure: None, ended: false, done: None }) }
 }
 
 fn Span.note(self, attribute: Attribute) {
-  self.state.$updateAlone(state => state with { attributes: state.attributes.add(attribute) })
+  self.state.update(state => state with { attributes: state.attributes.add(attribute) })
 }
 
-fn Span.fail(self, why: string) { self.state.$updateAlone(state => state with { failure: Some(why) }) }
+fn Span.fail(self, why: string) { self.state.update(state => state with { failure: Some(why) }) }
 
 // Marks it failed for an `Err` it returned, unless something already said why, which says it better.
 fn Span.failOn<R>(self, outcome: R) {
   match type R {
-    Result => if let Err(e) = outcome { self.state.$updateAlone(state => if state.failure is Some { state } else { state with { failure: Some("${e}") } }) }
+    Result => if let Err(e) = outcome { self.state.update(state => if state.failure is Some { state } else { state with { failure: Some("${e}") } }) }
     _ => {}
   }
 }
 
 fn Span.end(self) {
   // Whoever gets here first ends it, with the state it had then.
-  let (state, first) = self.state.$modifyAlone(state => (state with { ended: true, done: None }, (state, !state.ended)))
+  let (state, first) = self.state.modify(state => (state with { ended: true, done: None }, (state, !state.ended)))
   if !first { return }
   if !self.context.sampled { return }
   self.telemetry.send(.Span(FinishedSpan { context: self.context, parent: self.parent, name: self.name, kind: self.kind, links: self.links, start: self.start, end: nowNanos(), attributes: state.attributes, failure: state.failure }))
@@ -386,7 +386,7 @@ pub fn $serving<R>(method: string, route: string, path: string, scheme: string, 
     $accessLog(shown, path, status, took)
     span.end()
   }
-  span.state.$updateAlone(state => state with { done: Some(done) })
+  span.state.update(state => state with { done: Some(done) })
   return CURRENT.holding(Context { telemetry: Some(telemetry), span: Some(span) }, () => $inLogContext("requestId", id, () => {
     // Only a panic or a cancel comes this way, and a panic is a 500.
     var status = 500
@@ -457,7 +457,7 @@ pub fn $sending<R>(destination: string, work: mutable fn(): R): R {
 
 pub fn $enqueued(destination: string) {
   let telemetry = currentTelemetry() else { return }
-  add(telemetry.sent.keyed(destination, () => jobAttributesFor(destination, "send")).count, 1)
+  telemetry.sent.keyed(destination, () => jobAttributesFor(destination, "send")).count.add(1)
 }
 
 // What a queue does for a job. A payload is JSON, and an object can carry one extra key that its reader ignores, which is how a job knows who asked for it.
@@ -505,7 +505,7 @@ fn jobAttributesFor(kind: string, operation: string): List<Attribute> {
 pub fn $jobDied(kind: string) {
   let telemetry = currentTelemetry() else { return }
   let series = telemetry.deaths.keyed(kind, () => jobAttributes(kind))
-  add(series.count, 1)
+  series.count.add(1)
 }
 
 // What a worker found in its queue. Every worker reports the same queue, so the largest value is the meaningful one, not the total.
@@ -514,8 +514,8 @@ pub fn $queueWaiting(queue: string, waiting: int, oldest: float) {
   let attributes = () => [$part("messaging.system", "sloppy.queue"), $part("sloppy.queue.name", queue)]
   for (instrument, value) in [(telemetry.waiting, float(waiting)), (telemetry.oldest, oldest)] {
     let series = instrument.keyed(queue, attributes)
-    series.sum.$setAlone(value)
-    add(series.count, 1)
+    series.sum.set(value)
+    series.count.add(1)
   }
 }
 
@@ -569,13 +569,13 @@ pub fn $poolLent(pool: int, waited: float, open: int) {
   telemetry.poolWait.keyed(name, () => [$part("db.client.connection.pool.name", name)]).observe(waited, QUERY_SECONDS)
   let series = telemetry.poolOpen.keyed(name, () => [$part("db.client.connection.pool.name", name)])
   series.sum.set(float(open))
-  add(series.count, 1)
+  series.count.add(1)
 }
 
 pub fn $poolTimedOut(pool: int) {
   let telemetry = currentTelemetry() else { return }
   let name = "${pool}"
-  add(telemetry.poolTimeouts.keyed(name, () => [$part("db.client.connection.pool.name", name)]).count, 1)
+  telemetry.poolTimeouts.keyed(name, () => [$part("db.client.connection.pool.name", name)]).count.add(1)
 }
 
 // What `http` rejected before a program's code saw it has no span, since there's no route or trace to give it one. C counts these however it's built, since that's off
@@ -609,40 +609,31 @@ type InstrumentKind =
   | Distribution
   | Latest
 
-type Series = { attributes: List<Attribute>, count: Atom<int>, sum: Atom<float>, buckets: List<Atom<int>> }
+type Series = { attributes: List<Attribute>, count: tasks.Counter, sum: Atom<float>, buckets: List<tasks.Counter> }
 
 fn Series.reset(self) {
-  self.count.$setAlone(0)
-  self.sum.$setAlone(0.0)
-  for bucket in self.buckets { bucket.$setAlone(0) }
-}
-
-// A count only this thread uses needs nothing from `update`, and tasks take turns, so nothing can come between a `get` and a `set`. Once it's shared, something can.
-fn add(count: Atom<int>, by: int) {
-  if $isShared(count) { count.$updateAlone(n => n +% by) } else { count.set(count.get() +% by) }
-}
-
-fn addFloat(sum: Atom<float>, by: float) {
-  if $isShared(sum) { sum.$updateAlone(n => n + by) } else { sum.set(sum.get() + by) }
+  self.count.set(0)
+  self.sum.set(0.0)
+  for bucket in self.buckets { bucket.set(0) }
 }
 
 fn Series.observe(self, value: float, bounds: List<float>) {
-  add(self.count, 1)
-  addFloat(self.sum, value)
+  self.count.add(1)
+  self.sum.update(n => n + value)
   var at = 0
   while at < bounds.length && value > bounds[at] { at += 1 }
   let bucket = self.buckets[at]
-  add(bucket, 1)
+  bucket.add(1)
 }
 
 type Instrument = { name: string, unit: string, description: string, kind: InstrumentKind, bounds: List<float>, limit: int, series: Atom<Map<string, Series>> }
 
 fn Instrument.newSeries(self, attributes: List<Attribute>): Series {
-  let buckets = MutList.empty<Atom<int>>()
+  let buckets = MutList.empty<tasks.Counter>()
   if self.kind is .Distribution {
-    for _ in 0..self.bounds.length + 1 { buckets.push(Atom.new(0)) }
+    for _ in 0..self.bounds.length + 1 { buckets.push(tasks.Counter.new()) }
   }
-  return Series { attributes, count: Atom.new(0), sum: Atom.new(0.0), buckets: buckets.freeze() }
+  return Series { attributes, count: tasks.Counter.new(), sum: Atom.leaf(0.0), buckets: buckets.freeze() }
 }
 
 fn keyOf(attributes: List<Attribute>): string {
@@ -657,7 +648,7 @@ let OVERFLOW = "otel.metric.overflow"
 fn Instrument.keyed(self, key: string, attributes: mutable fn(): List<Attribute>): Series {
   if let found = self.series.get().get(key) { return found }
   // Checked again inside, since another core could have made it in between.
-  return self.series.$modifyAlone(all => {
+  return self.series.modify(all => {
     if let found = all.get(key) { return (all, found) }
     if all.length < self.limit {
       let made = self.newSeries(attributes())
@@ -670,12 +661,12 @@ fn Instrument.keyed(self, key: string, attributes: mutable fn(): List<Attribute>
 }
 
 fn newInstrument(name: string, unit: string, description: string, kind: InstrumentKind, bounds: List<float>, limit: int): Instrument {
-  return Instrument { name, unit, description, kind, bounds, limit, series: Atom.new(Map.empty()) }
+  return Instrument { name, unit, description, kind, bounds, limit, series: Atom.leaf(Map.empty()) }
 }
 
 fn Telemetry.instrument(self, name: string, unit: string, description: string, kind: InstrumentKind, bounds: List<float>): Instrument {
   let made = newInstrument(name, unit, description, kind, bounds, self.maxSeries)
-  self.instruments.$updateAlone(all => all.add(made))
+  self.instruments.update(all => all.add(made))
   return made
 }
 
@@ -685,7 +676,7 @@ fn Telemetry.named(self, name: string, unit: string, description: string, kind: 
     if made.name == name { return made }
   }
   // Checked again inside, since another core could have made it in between.
-  return self.instruments.$modifyAlone(all => {
+  return self.instruments.modify(all => {
     for made in all {
       if made.name == name { return (all, made) }
     }
@@ -703,7 +694,7 @@ pub fn $named(name: string, unit: string, description: string): $Named? {
 }
 
 pub fn $Named.count(self, key: string, attributes: mutable fn(): List<Attribute>, by: int) {
-  if by > 0 { add(self.instrument.keyed(key, attributes).count, by) }
+  if by > 0 { self.instrument.keyed(key, attributes).count.add(by) }
 }
 
 // For what's counted now and then, which can find its total each time.
@@ -715,8 +706,8 @@ pub fn $count(name: string, unit: string, description: string, key: string, attr
 pub fn $latest(name: string, unit: string, description: string, value: float) {
   let telemetry = currentTelemetry() else { return }
   let series = telemetry.named(name, unit, description, .Latest).keyed("", () => [])
-  series.sum.$setAlone(value)
-  add(series.count, 1)
+  series.sum.set(value)
+  series.count.add(1)
 }
 
 // A total that only goes up.
@@ -732,7 +723,7 @@ pub fn Counter.bound(self, attrs: List<Attribute>): Counter { return self with {
 pub fn Counter.add(self, amount: int = 1, attrs: List<Attribute> = []) { // amounts below 1 can't be meant, and are ignored
   if amount <= 0 { return }
   let series = if attrs.isEmpty() { self.series } else { self.instrument.seriesOf(attrs) }
-  add(series.count, amount)
+  series.count.add(amount)
 }
 
 // Values in ranges, with how many fell in each. `bounds` are where each range ends and the next starts; the default goes from 0 to 10,000, which suits milliseconds.
@@ -766,8 +757,8 @@ pub fn Gauge.bound(self, attrs: List<Attribute>): Gauge { return self with { ser
 pub fn Gauge.set(self, value: float, attrs: List<Attribute> = []) { // NaN and infinity are ignored, since JSON can't express them
   if !value.isFinite() { return } // and the latest is the latest one that can be sent
   let series = if attrs.isEmpty() { self.series } else { self.instrument.seriesOf(attrs) }
-  series.sum.$setAlone(value)
-  add(series.count, 1)
+  series.sum.set(value)
+  series.count.add(1)
 }
 
 // Sending. Spans and log records wait in a channel, since a task must never wait for a collector. Nothing is assembled until it's sent, here, which holds up other
@@ -855,7 +846,7 @@ fn Telemetry.sendBatch(self, path: string, count: int, client: fetch.Client, rea
   }
   let posted = self.post(path, body, client)
   if posted is .Accepted {
-    self.counts.$updateAlone(counts => counts with { exported: counts.exported + count })
+    self.counts.update(counts => counts with { exported: counts.exported + count })
   } else {
     self.lost(count)
   }
@@ -894,7 +885,7 @@ fn Telemetry.post(self, path: string, body: string, client: fetch.Client): Poste
 
 // A collector that's down shouldn't fill a log: one line a minute says it's still down, and how much that has cost.
 fn Telemetry.failure(self, why: string) {
-  self.counts.$updateAlone(counts => counts with { failures: counts.failures + 1, lastFailure: Some(why) })
+  self.counts.update(counts => counts with { failures: counts.failures + 1, lastFailure: Some(why) })
   let now = nowNanos() / 1000000
   if now - self.complained.get() < 60000 { return }
   self.complained.set(now)

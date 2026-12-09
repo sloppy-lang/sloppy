@@ -345,7 +345,16 @@ void sl_atom_value_unlock(void *cell) { pthread_mutex_unlock(&sl_atom_values[sl_
 
 static void sl_check_failed(const char *where, const char *why);
 
+/* Whether this thread holds a lock of the third set below, inside which nothing else may be changed. */
+static _Thread_local bool sl_atom_leaf_writing;
+
+static const char SL_INSIDE_LEAF[] = "this changes an `Atom` or a `SharedMap` that's shared with another core from inside the `update` of an `Atom.leaf` that is too, and a leaf's lock is taken last so that it can never wait for another: change it after, or count with a `Counter`, which any `update` can";
+
 void sl_atom_write_begin(void *cell) {
+    if (sl_atom_leaf_writing) {
+        sl_check_failed(sl_where, SL_INSIDE_LEAF);
+        return;
+    }
     if (sl_atom_writing) {
         sl_check_failed(sl_where, "this changes an `Atom` or a `SharedMap` that's shared with another core from inside an `update`, and if two cores did that the other way round they would wait for each other for good: work out the new value first, or keep what has to change together in one `Atom`");
         return;
@@ -359,12 +368,24 @@ void sl_atom_write_end(void *cell) {
     pthread_mutex_unlock(&sl_atom_writers[sl_atom_lock_of(cell)]);
 }
 
-/* A third set, always taken last and held by nothing that takes another, so this can come from inside the `update` of anything, and two of these can't wait for each other. */
+/* A third set, for an `Atom.leaf`: always taken last and held by nothing that takes another, which `sl_atom_leaf_writing` holds to, so this can come from inside the
+ * `update` of anything, and two of these can't wait for each other. Only the first set, a value's, can be taken inside it. */
 enum { SL_ATOM_ALONE_LOCKS = 64 };
 static pthread_mutex_t sl_atom_alone[SL_ATOM_ALONE_LOCKS] = {[0 ... SL_ATOM_ALONE_LOCKS - 1] = PTHREAD_MUTEX_INITIALIZER};
 
-void sl_atom_alone_begin(void *cell) { pthread_mutex_lock(&sl_atom_alone[sl_atom_lock_of(cell) % SL_ATOM_ALONE_LOCKS]); }
-void sl_atom_alone_end(void *cell) { pthread_mutex_unlock(&sl_atom_alone[sl_atom_lock_of(cell) % SL_ATOM_ALONE_LOCKS]); }
+void sl_atom_alone_begin(void *cell) {
+    if (sl_atom_leaf_writing) {
+        sl_check_failed(sl_where, SL_INSIDE_LEAF);
+        return;
+    }
+    pthread_mutex_lock(&sl_atom_alone[sl_atom_lock_of(cell) % SL_ATOM_ALONE_LOCKS]);
+    sl_atom_leaf_writing = true;
+}
+
+void sl_atom_alone_end(void *cell) {
+    sl_atom_leaf_writing = false;
+    pthread_mutex_unlock(&sl_atom_alone[sl_atom_lock_of(cell) % SL_ATOM_ALONE_LOCKS]);
+}
 
 /* What the other threads that hold objects have counted. They stay until the program ends, so this only grows, and there's one of each at most for each thread. */
 enum { SL_MAX_COUNTED = 512 };

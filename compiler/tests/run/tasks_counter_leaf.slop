@@ -1,0 +1,121 @@
+// `tasks.Counter`, a number any core can add to from inside any `update`, and `Atom.leaf`, an `Atom` that can be changed from inside any other's
+// `update`, in return for changing nothing shared inside its own.
+import std/tasks { Atom, Counter, catchPanic }
+import std/collections { SharedMap }
+
+fn numbers(n: int): List<int> {
+  let out: MutList<int> = MutList.empty()
+  for i in 0..n { out.push(i) }
+  return out.freeze()
+}
+
+fn why<T>(result: Result<T, Error>): string {
+  return match result {
+    Ok(_) => "no panic"
+    Err(e) => e.message()
+  }
+}
+
+fn main() {
+  // On one thread.
+  let hits = Counter.new()
+  hits.add(1)
+  hits.add(2)
+  print("${hits.get()}") // expect: 3
+  hits.add(-5)
+  print("${hits.get()}") // expect: -2
+  hits.set(40)
+  print("${hits.get()} ${Counter.new(value: 7).get()}") // expect: 40 7
+
+  // It wraps around at both ends, and never panics.
+  let big = Counter.new(value: 9223372036854775807)
+  big.add(1)
+  print("${big.get()}") // expect: -9223372036854775808
+  big.add(-1)
+  print("${big.get()}") // expect: 9223372036854775807
+  big.add(9223372036854775807)
+  print("${big.get()}") // expect: -2
+
+  // Nothing's lost however many cores add at once, and an add is fine inside any `update`, shared or not.
+  let total = Counter.new()
+  let tally = Atom.new(0)
+  let map: SharedMap<int, int> = SharedMap.empty()
+  let _ = numbers(20000).parallelMap(n => {
+    total.add(1)
+    if n % 10 == 0 { tally.update(t => {
+      total.add(1000000)
+      t + 1
+    }) }
+    if n % 100 == 0 { map.update(n % 7, was => {
+      total.add(1000000000)
+      (was ?? 0) + 1
+    }) }
+    return n
+  })
+  print("${total.get()} ${tally.get()} ${map.toMap().values().fold(0, (a, b) => a + b)}") // expect: 202000020000 2000 200
+
+  // A leaf is an `Atom`.
+  let place = Atom.leaf(0)
+  place.update(p => p + 1)
+  let was = place.modify(p => (p + 10, p))
+  place.set(place.get() * 2)
+  print("${was} ${place.get()}") // expect: 1 22
+
+  // Changing it inside its own `update` panics and is undone, as for any `Atom`.
+  print(why(catchPanic(() => place.update(p => {
+    place.set(0)
+    p + 1
+  })))) // expect: this `Atom` changed while its `update` was running, which would have lost that change
+  print("${place.get()}") // expect: 22
+
+  // Across cores, every change of a leaf is kept, even from inside an ordinary `Atom`'s `update`, which can't change an ordinary one.
+  let line = Atom.leaf(0)
+  let ordinary = Atom.new(0)
+  let outer = Atom.new(0)
+  let _ = numbers(4000).parallelMap(n => {
+    if n % 2 == 0 {
+      outer.update(o => {
+        line.update(l => l + 1)
+        o + 1
+      })
+    } else {
+      let _ = line.modify(l => (l + 1, l))
+    }
+    return n + ordinary.get()
+  })
+  print("${line.get()} ${outer.get()}") // expect: 4000 2000
+  print(why(catchPanic(() => outer.update(o => {
+    ordinary.set(1)
+    o
+  })))) // expect: this changes an `Atom` or a `SharedMap` that's shared with another core from inside an `update`, and if two cores did that the other way round they would wait for each other for good: work out the new value first, or keep what has to change together in one `Atom`
+
+  // Inside a shared leaf's `update`, changing what else is shared panics, leaf or not, ordinary or a `SharedMap`, and the leaf is let go of after.
+  let other = Atom.leaf(0)
+  let shards: SharedMap<int, int> = SharedMap.empty()
+  let _ = [1].parallelMap(n => n + line.get() + other.get() + (shards.get(0) ?? 0))
+  print(why(catchPanic(() => line.update(l => {
+    other.set(1)
+    l
+  })))) // expect: this changes an `Atom` or a `SharedMap` that's shared with another core from inside the `update` of an `Atom.leaf` that is too, and a leaf's lock is taken last so that it can never wait for another: change it after, or count with a `Counter`, which any `update` can
+  print(why(catchPanic(() => line.update(l => {
+    ordinary.update(o => o + 1)
+    l
+  })))) // expect: this changes an `Atom` or a `SharedMap` that's shared with another core from inside the `update` of an `Atom.leaf` that is too, and a leaf's lock is taken last so that it can never wait for another: change it after, or count with a `Counter`, which any `update` can
+  print(why(catchPanic(() => line.update(l => {
+    shards.put(0, 1)
+    l
+  })))) // expect: this changes an `Atom` or a `SharedMap` that's shared with another core from inside the `update` of an `Atom.leaf` that is too, and a leaf's lock is taken last so that it can never wait for another: change it after, or count with a `Counter`, which any `update` can
+  print("${line.get()} ${other.get()} ${ordinary.get()} ${shards.has(0)}") // expect: 4000 0 0 false
+
+  // Nor can it wait. Reading another and counting are fine.
+  print(why(catchPanic(() => line.update(l => {
+    sleep(Duration.millis(1))
+    l
+  })))) // expect: what's given to `update` can't give way: it slept, or used a channel or something else that waits, and another task would have changed this `Atom` and had that lost
+  line.update(l => {
+    total.add(1)
+    l + other.get() + ordinary.get() + 1
+  })
+  other.set(5)
+  print("${line.get()} ${other.get()} ${total.get()}") // expect: 4001 5 202000020001
+}

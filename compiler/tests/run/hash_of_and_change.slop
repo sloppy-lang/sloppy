@@ -1,0 +1,69 @@
+// `hashOf`, the number a map places a key by, and `SharedMap.change`, an `update` that can take the key out.
+import std/collections { SharedMap, hashOf }
+import std/tasks { catchPanic }
+
+type Point = { x: int, y: int }
+type Shape =
+  | Dot(Point)
+  | Line(Point, Point)
+
+fn numbers(n: int): List<int> {
+  let out: MutList<int> = MutList.empty()
+  for i in 0..n { out.push(i) }
+  return out.freeze()
+}
+
+// A key's part, as a library would keep counts apart by key.
+fn part<K>(key: K, parts: int): int { return hashOf(key) % parts }
+
+fn main() {
+  let ad = "ad"
+  // Equal values have equal numbers, of any type a map's keys can be, and none is negative.
+  print("${hashOf("ada") == hashOf("${ad}a")} ${hashOf(Point { x: 1, y: 2 }) == hashOf(Point { x: 1, y: 2 })} ${hashOf(Shape.Line(Point { x: 1, y: 2 }, Point { x: 3, y: 4 })) == hashOf(Shape.Line(Point { x: 1, y: 2 }, Point { x: 3, y: 4 }))}") // expect: true true true
+  print("${hashOf(0.0) == hashOf(-0.0)} ${hashOf([1, 2]) == hashOf([1, 2])} ${hashOf((1, "a")) == hashOf((1, "a"))} ${hashOf(Some(3)) == hashOf(Some(3))}") // expect: true true true true
+  let samples = [hashOf(0), hashOf(-1), hashOf(9223372036854775807), hashOf(-9223372036854775807 - 1), hashOf(""), hashOf("x"), hashOf(1.5), hashOf(true), hashOf(Point { x: -1, y: -2 })]
+  print("${samples.all(h => h >= 0)}") // expect: true
+  // Different values are mostly far apart: 1000 numbers over 16 parts leave none empty.
+  let parts = numbers(1000).map(n => part(n, 16))
+  print("${numbers(16).all(p => parts.contains(p))} ${parts.all(p => p >= 0 && p < 16)}") // expect: true true
+
+  // `change` puts, replaces, takes out, or leaves out, in one step.
+  let m: SharedMap<string, int> = SharedMap.empty()
+  m.change("a", was => Some((was ?? 0) + 1))
+  m.change("a", was => Some((was ?? 0) + 1))
+  m.change("b", was => was)
+  print("${m.get("a") ?? -1} ${m.has("b")} ${m.count()}") // expect: 2 false 1
+  m.change("a", was => None)
+  print("${m.has("a")} ${m.count()}") // expect: false 0
+  m.put("c", 3)
+  m.change("c", was => if let n = was, n > 2 { None } else { was })
+  m.change("d", was => if was == None { None } else { Some(1) })
+  print("${m.has("c")} ${m.has("d")} ${m.count()}") // expect: false false 0
+
+  // On every core at once, with the key going and coming back, nothing's lost: each key is left holding the number of times it was added to, less those
+  // taken out by the add that found it at 3.
+  let shared: SharedMap<int, int> = SharedMap.empty()
+  let removed = numbers(10000).parallelMap(n => {
+    var took = 0
+    shared.change(n % 10, was => {
+      let now = (was ?? 0) + 1
+      took = if now == 4 { 1 } else { 0 }
+      return if now == 4 { None } else { Some(now) }
+    })
+    return took
+  })
+  print("${removed.fold(0, (a, b) => a + b)} ${shared.toMap().values().fold(0, (a, b) => a + b)}") // expect: 2500 0
+
+  // Changing the key being changed from inside panics and puts back what was there, as `update` does. Another key is fine.
+  let same: SharedMap<string, int> = SharedMap.empty()
+  same.put("k", 1)
+  let lost = catchPanic(() => same.change("k", was => {
+    same.put("k", 1000)
+    return None
+  }))
+  same.change("k", was => {
+    same.put("other", 2)
+    return was
+  })
+  print("${lost.isErr()} ${same.get("k") ?? -1} ${same.get("other") ?? -1}") // expect: true 1 2
+}
