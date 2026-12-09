@@ -132,6 +132,7 @@ if [ "$(uname)" = Linux ] && command -v script >/dev/null; then
     if [ "$got" -eq 1 ] && says "encrypted-key.pem" "$said"; then pass "not even with a terminal to ask on"; else fail "an encrypted key with a terminal to ask on (exit $got: $said)"; fi
 fi
 if said=$(build/sloppy run tests/tls/nul.slop 2>&1) && says "can't have a NUL" "$said"; then pass "a path with a NUL in it isn't cut short"; else fail "a path with a NUL in it isn't cut short: $said"; fi
+if said=$(build/sloppy run tests/tls/long_path.slop 2>&1) && [ "$said" = "true true" ]; then pass "a long path cut short in a character is still text in what's wrong"; else fail "a long path cut short in a character is still text in what's wrong: $said"; fi
 
 # Where the kernel's tls module isn't loaded, count.c plays a kernel that can take new keys, so this server offers it the keys, OpenSSL hands them to the BIO, and
 # it's refused, as without the module. Refusing them once lost a request: see the key updates below.

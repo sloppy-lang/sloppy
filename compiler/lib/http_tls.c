@@ -287,7 +287,7 @@ static void say_why(const char *what, const SlString *path) {
     ERR_clear_error();
 }
 
-SlString *sl_http_tls_error(void) { return sl_string_copy(why, (int64_t)strlen(why)); }
+SlString *sl_http_tls_error(void) { return sl_string_copy_valid(why, (int64_t)strlen(why)); } /* `%.256s` can cut a character in the path in two */
 
 /* An encrypted key would otherwise have OpenSSL ask for its password on the terminal. */
 static int no_password(char *buffer, int size, int writing, void *unused) {

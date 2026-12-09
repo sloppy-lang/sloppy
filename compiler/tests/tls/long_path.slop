@@ -1,0 +1,10 @@
+// The path a TLS error names is cut to fit, here in the middle of a character, and what's wrong is still text, and so is it as JSON.
+import std/http
+import std/json
+
+fn main() {
+  match http.bind("127.0.0.1", 0, tls: http.tlsFiles("/nonexistent/${"é".repeat(150)}.pem", "/nonexistent/key.pem")) {
+    Ok(_) => print("it bound")
+    Err(e) => print("${e.toString().toBytes().toText().isSome()} ${json.encode(e.toString()).toBytes().toText().isSome()}")
+  }
+}
