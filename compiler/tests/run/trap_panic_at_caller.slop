@@ -1,0 +1,12 @@
+// A check of what a function was given names the line that called it, as a built-in function's does.
+fn expectPositive(n: int) {
+  if n <= 0 { panicAtCaller("${n} isn't positive") }
+}
+
+fn main() {
+  expectPositive(1)
+  print("before") // expect: before
+  expectPositive(-1) // expect-stderr: trap_panic_at_caller.slop:9: panic: -1 isn't positive
+  print("after")
+}
+// expect-exit: 101

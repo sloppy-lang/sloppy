@@ -5774,6 +5774,32 @@ fn main(args: List<string>) {
 	}
 }
 
+// In a test, `callerName()` is the test's name, and a `test fn` helper that calls `panicAtCaller` names the test's line, which is what an
+// assertion helper of a user's own wants: `tests/run/callers_package` has one in a package.
+@(test)
+a_tests_helpers_name_the_tests_line :: proc(t: ^testing.T) {
+	dir := "build/caller_in_test_test"
+	write_program(t, dir, {{"a.slop", `fn named(name: string = callerName()): string { return name }
+test fn expectSmall(n: int) {
+  if n > 9 { panicAtCaller("${n} isn't small") }
+}
+
+test "names the test it's in" {
+  assert named() == "names the test it's in"
+  let f = () => named()
+  assert f() == "names the test it's in"
+  expectSmall(1)
+}
+
+test "a helper names the test's line" {
+  expectSmall(10)
+}
+`}})
+	defer os.remove_all(dir)
+	code, output := sloppy_in(".", "test", "--sanitize", dir)
+	testing.expectf(t, code == 1 && strings.contains(output, "ok      names the test it's in") && strings.contains(output, "a.slop:14: panic: 10 isn't small") && strings.contains(output, "1 passed, 1 failed"), "exit %d:\n%s", code, output)
+}
+
 // A query's function is generated from text nobody sees, so a panic in one names its query, in whichever file of a directory that's in.
 @(test)
 a_panic_for_a_query_names_the_query :: proc(t: ^testing.T) {

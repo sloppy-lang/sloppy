@@ -1,0 +1,19 @@
+// `panicAtCaller` and `callerPlace` only go where a call to the function they're in says where it is.
+fn early(at: string = callerPlace()): string { return at } // error: a default is worked out where the call is, so `callerPlace()` in one would be about the caller's caller
+fn later(): fn(): string {
+  return () => callerPlace() // error: a closure isn't run where it's written, so `callerPlace()` in one has no caller to name
+}
+let top = callerPlace() // error: `callerPlace()` names where the function it's in was called, and this isn't in a function
+
+fn main() {
+  print(early())
+  print(later()())
+  print(top)
+  let f = callerPlace // error: `callerPlace` is about the call to the function it's in, so it can only be called, not passed
+  print(f())
+  panicAtCaller("no") // error: `main` isn't called by the program, so `panicAtCaller()` in it has no caller to name
+}
+
+test "a test" {
+  panicAtCaller("no") // error: a test isn't called by the program, so `panicAtCaller()` in one has no caller to name
+}

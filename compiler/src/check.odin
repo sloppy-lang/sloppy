@@ -7796,8 +7796,11 @@ fn_value :: proc(f: ^Fn_Info, at: ^Expr) -> ^Type {
 			error(at.pos, at.end, fmt.tprintf("`%s` is what drops a `%s`, so it can only be called", f.name, p.info.name), fmt.tprintf("Write `(x) => %s(x)`.", f.name))
 		}
 	}
-	// What it says is about the call it's in, and a function value isn't one.
-	if f.pkg == c.prelude && f.owner == nil && f.decl.body == nil && f.name == "callerName" do caller_name_misplaced(at.pos, at.end)
+	// What these say is about the call they're in, and a function value isn't one.
+	if f.pkg == c.prelude && f.owner == nil && f.decl.body == nil && (f.name == "callerName" || f.name == "panicAtCaller" || f.name == "callerPlace") {
+		if f.name == "callerName" do caller_name_misplaced(at.pos, at.end)
+		else do error(at.pos, at.end, fmt.tprintf("`%s` is about the call to the function it's in, so it can only be called, not passed", f.name), fmt.tprintf("Write `%s(...)` where it's needed.", f.name))
+	}
 	t := new(Type)
 	t.kind = .Fn
 	fresh := fresh_vars(len(f.tparams))
@@ -9462,7 +9465,7 @@ check_fn_call :: proc(e: ^Expr, v: Call, f: ^Fn_Info, owner_args: []^Type, expec
 	if f.decl.is_component && !c.in_component && c.lambda_depth == 0 {
 		error(at, end, fmt.tprintf("`%s` is a component, so it can only be called from another component or a closure", label), "Make this a `component`, or pass a closure to something like `gooey.run`. A plain function runs outside any frame.")
 	}
-	if f.pkg == c.prelude && f.owner == nil && f.decl.body == nil && f.name == "callerName" && c.default_expr != e do caller_name_misplaced(at, end)
+	if f.pkg == c.prelude && f.owner == nil && f.decl.body == nil && (f.name == "callerName" || f.name == "panicAtCaller" || f.name == "callerPlace") do check_about_caller(e, f.name, at, end)
 	// Explicit type arguments belong to the function, or else to its type, as in `MutMap.empty<string, int>()`.
 	fresh := fresh_vars(len(f.tparams))
 	owner_args := owner_args
@@ -9591,6 +9594,31 @@ check_fn_call :: proc(e: ^Expr, v: Call, f: ^Fn_Info, owner_args: []^Type, expec
 @(private = "file")
 caller_name_misplaced :: proc(at: Pos, end: int) {
 	error(at, end, "`callerName()` is only a parameter's default, where it's the name of the function the call is in", "Write `name: string = callerName()`: a call that leaves `name` out gives the name of the function it's written in.")
+}
+
+// `panicAtCaller` and `callerPlace` mark the function they're written in as about its caller: each call to it says where it is first, as for a
+// built-in function that can panic (see `builtin_panics` in codegen.odin). Where nothing calls that function, or where what runs isn't the
+// function itself, there's no caller to name.
+@(private = "file")
+check_about_caller :: proc(e: ^Expr, name: string, at: Pos, end: int) {
+	if name == "callerName" {
+		if c.default_expr != e do caller_name_misplaced(at, end)
+		return
+	}
+	switch {
+	case c.defaults_of != nil:
+		error(at, end, fmt.tprintf("a default is worked out where the call is, so `%s()` in one would be about the caller's caller", name), fmt.tprintf("Call `%s()` in the body of `%s`.", name, c.defaults_of.name))
+	case c.lambda_depth > 0:
+		error(at, end, fmt.tprintf("a closure isn't run where it's written, so `%s()` in one has no caller to name", name), "Write `let at = callerPlace()` outside the closure, and `panic(why, at: at)` in it.")
+	case c.body != nil && c.body.in_test:
+		error(at, end, fmt.tprintf("a test isn't called by the program, so `%s()` in one has no caller to name", name), "Use `panic`, which names the line it's on, or call a function that calls this.")
+	case c.in_fn == nil:
+		error(at, end, fmt.tprintf("`%s()` names where the function it's in was called, and this isn't in a function", name), "Use `panic`, which names the line it's on.")
+	case c.in_fn.owner == nil && c.in_fn.name == "main" && c.in_fn.pkg == c.root:
+		error(at, end, fmt.tprintf("`main` isn't called by the program, so `%s()` in it has no caller to name", name), "Use `panic`, which names the line it's on.")
+	case:
+		c.in_fn.about_caller = true
+	}
 }
 
 // A call whose `comptime` arguments are all written out, to a function with a loop a build can work out from them.

@@ -281,6 +281,8 @@ Fn_Info :: struct {
 	// which is what's generated for it, and `taken_as` the interface as the type says it. See `take_defaults`.
 	taken:    ^Fn_Info,
 	taken_as: ^Type,
+	// Its body calls `panicAtCaller` or `callerPlace`, so each call to it says where it is first, and its panics name that place: see `check_about_caller`.
+	about_caller: bool,
 }
 
 // What a default's body gives its `self`'s type to that asks more of it than the interface does, as `json.Value.of(self)` asks that it's

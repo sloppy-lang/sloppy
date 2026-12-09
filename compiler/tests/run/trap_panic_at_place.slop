@@ -1,0 +1,10 @@
+// `panic(why, at:)` names the place it's given, which can be a line of a file the program read.
+fn main() {
+  let lines = ["port = 80", "port = x"]
+  for i, line in lines {
+    print(line) // expect: port = 80
+    if line.endsWith("x") { panic("`x` isn't a port", at: "settings.toml:${i + 1}") } // expect-stderr: settings.toml:2: panic: `x` isn't a port
+  }
+}
+// expect: port = x
+// expect-exit: 101

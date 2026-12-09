@@ -103,7 +103,7 @@ Fn_Ctx :: struct {
 	failed:  string, // in a test with an assert in a `for`, the local that says one failed, so the test can go on to the next item
 	in_range: [dynamic]In_Range, // positions the `for`s around what's being written go through, which `xs[i]` needs no check for: see `loop_in_range`
 	read_once: [dynamic]Read_Once, // lists whose length and items a `for` around what's being written read before it: see `read_lists_once`
-	callers_place: bool, // a prelude function whose panics name the line that called it, which it keeps in `sl_at`: see `names_callers_place`
+	callers_place: bool, // a function whose panics name the line that called it, which it keeps in `sl_at`: see `keeps_callers_place`
 	returning: string, // C: while a `return`'s `defer`s run, what releases the value it's returning, should one of them unwind instead: see `emit_return`
 	shown:   string, // in a build for `--since`, what its report calls this function, as `fn Order.cancel`, if someone wrote it: see test_since.odin
 	since_part: bool, // and whether it's made for a function someone wrote, as a query's is, so it's part of what that function is
@@ -4149,6 +4149,9 @@ find_instance :: proc(f: ^Fn_Info, from, to: []^Type) -> ^Instance {
 	for _, i in inst.params {
 		if param_borrowed(f, i) do inst.lent_name = strings.concatenate({inst.name, "_lent"})
 	}
+	// A call written out says where it is and calls this one. What calls through a pointer or a table, or what the language calls by itself,
+	// calls the other, which says the function's own declaration: see `emit_owned_entry`.
+	if about_caller(f) && inst.lent_name == "" do inst.lent_name = strings.concatenate({inst.name, "_lent"})
 
 	sbprintf(&g.protos, "%s;\n", instance_signature(inst, inst.name))
 	if inst.lent_name != "" do sbprintf(&g.protos, "%s;\n", instance_signature(inst, inst.lent_name))
@@ -4407,6 +4410,8 @@ emit_owned_entry :: proc(inst: ^Instance) {
 	append(&g.cuts, Cut{reached = {g.reached_from, len(g.reached)}, end = strings.builder_len(g.funcs), name = tprintf("before_%s", inst.name)})
 	// In a build for a debugger this is at the function's first line too, so stepping into a call through a pointer passes through here into it.
 	body := tprintf("  %s out = %s(%s);\n%s  return out;\n", ret, inst.lent_name, strings.to_string(args), strings.to_string(releases))
+	// A function about its caller, reached where no call says where it is, names its own declaration.
+	if about_caller(inst.f) do body = tprintf("  sl_where = %s;\n%s", c_string(tprintf("%s:%d", path_at(inst.f.pkg.file, inst.f.decl.pos.offset), inst.f.decl.pos.line)), body)
 	if is_user_fn(inst.f) {
 		body, _ = strings.replace_all(body, "\n", " ", context.temp_allocator)
 		sbprintf(&g.funcs, "%s%s {{%s}}\n%s\n", line_directive(inst.f.decl.pos), signature, body, LINE_RESET)
@@ -4467,7 +4472,7 @@ emit_instance :: proc(inst: ^Instance) {
 	g.fc = &ctx
 	defer g.fc = saved
 	push_frame()
-	if names_callers_place(f) {
+	if keeps_callers_place(f) {
 		// Kept before anything here can change it, as what it calls sets it and its task can park.
 		w("const char *sl_at = sl_where;")
 		ctx.callers_place = true
@@ -6625,6 +6630,23 @@ report_crossing_here :: proc(problem: Crossing_Problem) {
 	}
 }
 
+// The place `panic(why, at:)` names: C text, which `at`'s bytes are copied into, up to a length a place has, or where the panic is written
+// when `at` is `None`.
+@(private = "file")
+place_given :: proc(at: ^Expr, t: ^Type, here: string) -> string {
+	ct := ctype(t)
+	value := value_as(at, t)
+	take(value)
+	given, text := local_name("place"), local_name("place")
+	w("%s %s = %s;", ct.name, given, value)
+	w("char %s[1024] = \"\";", text)
+	w("if (%s.tag == 0) {{ size_t n = (size_t)%s.as.v_f_Some.sl_p0->len; if (n >= sizeof %s) n = sizeof %s - 1; memcpy(%s, %s.as.v_f_Some.sl_p0->bytes, n); %s[n] = 0; }}", given, given, text, text, text, given, text)
+	at := local_name("place")
+	w("const char *%s = %s.tag == 0 ? %s : %s;", at, given, text, here)
+	if r := release_of(ct, given); r != "" do w("%s", r)
+	return at
+}
+
 @(private = "file")
 gen_fn_call :: proc(e: ^Expr, v: Call, res: Res_Call) -> string {
 	res := res
@@ -6666,9 +6688,23 @@ gen_fn_call :: proc(e: ^Expr, v: Call, res: Res_Call) -> string {
 		case "panic":
 			value := value_as(res.slots[0], t_string)
 			take(value)
-			w("sl_panic_string(%s, %s);", where_text(e.pos), value)
+			at := where_text(e.pos)
+			if len(res.slots) > 1 && res.slots[1] != nil do at = place_given(res.slots[1], canon(f.params[1].type), at)
+			w("sl_panic_string(%s, %s);", at, value)
 			emit_unwind_check()
 			return "0"
+		case "panicAtCaller":
+			if f.pkg != c.prelude do break
+			value := value_as(res.slots[0], t_string)
+			take(value)
+			// The checker let it be called only where the function is marked, which keeps its caller's place from the start.
+			w("sl_panic_string(%s, %s);", g.fc.callers_place ? "sl_at" : where_text(e.pos), value)
+			emit_unwind_check()
+			return "0"
+		case "callerPlace":
+			if f.pkg != c.prelude do break
+			at := g.fc.callers_place ? "sl_at" : where_text(e.pos)
+			return new_temp(ctype(t_string), tprintf("sl_string_copy(%s, (int64_t)strlen(%s))", at, at))
 		case "$embed":
 			// Only ever written by the compiler, with both written out: see embedded.odin.
 			path, _ := res.slots[0].v.(String_Lit)
@@ -8061,10 +8097,11 @@ refines_only :: proc(f: ^Fn_Info, args: []^Type, own_too := false) -> bool {
 // The ones written in C that can panic, so the message can name the line that called them.
 @(private = "file")
 builtin_panics :: proc(f: ^Fn_Info) -> bool {
+	if about_caller(f) do return true
 	if f.owner == nil do return names_callers_place(f)
 	name := tprintf("%s.%s", f.owner.name, f.name)
-	// It's written in Sloppy, but all it can panic about is what it was called with.
-	if name == "string.chars" || name == "string.graphemes" || name == "List.parallelMap" || name == "Scope.parallel" || name == "Task.wait" || name == "int.toString" do return true
+	// It's written in Sloppy, but all it can panic about is what it was called with, and it calls C that reads where it was called.
+	if name == "string.chars" || name == "string.graphemes" || name == "Scope.parallel" || name == "int.toString" do return true
 	// And where a task was started is what the watchdog says, if it holds its thread. `onEnd` on a scope that's ended names its line.
 	if name == "Scope.spawn" || name == "Scope.spawnOn" || name == "Scope.onEnd" do return true
 	// These too, but only when the program calls them: inside the prelude, as when `update` calls `modify`, the call isn't the line to name.
@@ -8083,14 +8120,27 @@ builtin_panics :: proc(f: ^Fn_Info) -> bool {
 	return false
 }
 
-// Prelude functions written in Sloppy that can only panic about what they were given, so their panics, of any kind, name the line that called
-// them: where it's `<prelude>:N`, a user can't find the call. Each call says where it is in `sl_where`, as for one written in C, and the function
-// keeps that in `sl_at` and says it for its own checks and for what it calls.
+// A function whose panics, of any kind, name the line that called it: one whose body calls `panicAtCaller` or `callerPlace`, or one of the
+// prelude's below. Each call says where it is in `sl_where`, as for one written in C, and the function keeps that in `sl_at` and says it for
+// its own checks and for what it calls.
+@(private = "file")
+keeps_callers_place :: proc(f: ^Fn_Info) -> bool {
+	return about_caller(f) || names_callers_place(f)
+}
+
+// Whether its body calls `panicAtCaller` or `callerPlace`, or the interface's default it took does.
+@(private = "file")
+about_caller :: proc(f: ^Fn_Info) -> bool {
+	return f.about_caller || f.taken != nil && f.taken.about_caller
+}
+
+// Prelude functions written in Sloppy that can only panic about what they were given, where it's `<prelude>:N`, a user can't find the call. Their
+// checks are an `int`'s overflow, an index, or what `any`'s helpers pass on to each other, so no `panicAtCaller` in their bodies marks them.
 @(private = "file")
 names_callers_place :: proc(f: ^Fn_Info) -> bool {
 	if f.library != "prelude" || f.decl.body == nil do return false
-	// What `any` panics about, as a rule it couldn't keep, is said at the test's line that asked for the value.
-	if f.owner == nil do return f.name == "any" || strings.has_prefix(f.name, "$any")
+	// What `any` panics about, as a rule it couldn't keep, is said at the test's line that asked for the value: `any` calls `panicAtCaller`.
+	if f.owner == nil do return strings.has_prefix(f.name, "$any")
 	if f.owner.name == "Choices" do return true
 	switch tprintf("%s.%s", f.owner.name, f.name) {
 	case "List.$item", "MutList.$item", "Duration.millis", "Duration.seconds", "Duration.minutes", "Duration.hours":
@@ -11165,15 +11215,8 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 	case ".$parallelWait":
 		g.needs_tasks = true
 		return "  sl_parallel_wait(sl_a0);\n  sl_release(sl_a0);\n  return 0;\n", true
-	case ".$panicAtCaller":
-		g.needs_tasks = true
-		return "  sl_panic_string_soft(sl_where, sl_a0);\n  return 0;\n", true
 	case ".$askedInABuild":
 		return g.asked_in_a_build ? "  return true;\n" : "  return false;\n", true
-	case ".$where":
-		return "  return (int64_t)(intptr_t)sl_where;\n", true
-	case ".$panicAt":
-		return "  sl_panic_string((const char *)(intptr_t)sl_a0, sl_a1);\n  return 0;\n", true
 	case ".$notOnOtherCore":
 		g.needs_tasks = true
 		return "  if (sl_worker_thread) sl_panic_string_soft(sl_where, sl_a0);\n  else sl_release(sl_a0);\n  return 0;\n", true

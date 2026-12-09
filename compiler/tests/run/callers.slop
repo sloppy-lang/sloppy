@@ -1,0 +1,71 @@
+// A function that calls `callerPlace()` or `panicAtCaller` is about its caller: a call written out keeps where it is first, and that's what the
+// function names.
+
+import std/tasks { catchPanic }
+
+fn short(at: string): string { return at.split("/").last() ?? at }
+fn place(): string { return short(callerPlace()) }
+
+type Box = { n: int }
+fn Box.place(self): string { return short(callerPlace()) }
+fn generic<T>(x: T): string { return short(callerPlace()) }
+
+// Not about its caller itself, so what `place` is given is this line.
+fn plain(): string { return place() }
+// About its caller, as it can panic about it, so what it gives `place` is where it was called.
+fn careful(n: int): string {
+  if n < 0 { panicAtCaller("${n} is negative") }
+  return place()
+}
+
+interface Placed { fn where(self): string }
+type Here: Placed = {}
+fn Here.where(self): string { return short(callerPlace()) }
+
+// A default of an interface's, which a type takes as its own method.
+interface Measured {
+  fn size(self): int
+  fn placed(self): string { return short(callerPlace()) }
+}
+type Rod: Measured = { length: int }
+fn Rod.size(self): int { return self.length }
+
+type Label = { n: int }
+fn Label.toString(self): string { return "shown at ${short(callerPlace())}" }
+
+// The place kept for later, as a check made in a closure needs.
+fn checkLater(n: int): fn(): string {
+  let at = short(callerPlace())
+  return () => if n < 0 { "${n} is negative, said at ${at}" } else { "fine" }
+}
+
+fn main() {
+  print(generic(1)) // expect: callers.slop:43
+  print(generic("a")) // expect: callers.slop:44
+
+  print(place()) // expect: callers.slop:46
+  print(Box { n: 1 }.place()) // expect: callers.slop:47
+  print(plain()) // expect: callers.slop:14
+  print(careful(1)) // expect: callers.slop:49
+  let inClosure = () => place()
+  print(inClosure()) // expect: callers.slop:50
+
+  // Through a function value or an interface, or showing a value inside another, no call says where it is, and it's the function's own declaration.
+  let value = place
+  print(value()) // expect: callers.slop:7
+  let held: Placed = Here {}
+  print(held.where()) // expect: callers.slop:23
+  print(Rod { length: 1 }.placed()) // expect: callers.slop:58
+  let measured: Measured = Rod { length: 1 }
+  print(measured.placed()) // expect: callers.slop:28
+  print("${[Label { n: 1 }]}") // expect: [shown at callers.slop:34]
+  // `${}` of the value itself is a call, written on its line.
+  print("${Label { n: 1 }}") // expect: shown at callers.slop:63
+
+  print(checkLater(-1)()) // expect: -1 is negative, said at callers.slop:65
+  print(checkLater(1)()) // expect: fine
+  let caught = catchPanic(() => careful(-2)) // expect-stderr: callers.slop:67: panic: -2 is negative
+  print("${caught.isErr()}") // expect: true
+  let fromFile = catchPanic(() => panic("`x` isn't a port", at: "settings.toml:${1 + 1}"))
+  print("${fromFile.isErr()}") // expect: true
+}

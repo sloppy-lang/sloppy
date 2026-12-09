@@ -355,7 +355,7 @@ fn List.map<U>(self, f: mutable fn(T): U): List<U> { // a new list of what `f` r
 // For waiting on sockets at once, `s.spawn` is cheaper: a core only earns its keep on work that uses it.
 fn List.parallelMap<U>(self, f: fn(T): U, limit: int? = None): List<U> {
   if let most = limit {
-    if most < 1 { $panicAtCaller("the `limit` of `parallelMap` has to be at least 1") }
+    if most < 1 { panicAtCaller("the `limit` of `parallelMap` has to be at least 1") }
   }
   let out: MutList<U?> = MutList.empty()
   for _ in self { out.push(None) }
@@ -446,7 +446,7 @@ fn Set.has(self, item: T): bool // whether it's in the set
 fn Set.add(self, item: T): Set<T> // a new set with `item`
 
 fn print(text: string) // writes the text and a line break to stdout
-fn panic(why: string): never // unwinds and exits with code 101, unless `catchPanic` stops it
+fn panic(why: string, at: string? = None): never // unwinds and exits with code 101, unless `catchPanic` stops it, naming its own line or `at`, as `callerPlace()` gives
 fn $embed(path: string, hash: string): Bytes // a file's bytes, kept in the program by C's `#embed`, which `build.files` becomes: see embedded.odin
 
 // What `scope s { ... }` names. `spawn` takes a plain `fn`, which keeps mutable state out of other tasks.
@@ -493,8 +493,7 @@ fn Task.wait(self): T {
   for held in $as<$Erased, List<T?>>(self.slot) {
     if let value = held { return value }
   }
-  $panicAtCaller("this task was cancelled, so it has nothing to give")
-  return $as<$Erased, List<T?>>(self.slot)[0].expect("it's panicked already")
+  panicAtCaller("this task was cancelled, so it has nothing to give")
 }
 
 // Runs all of `work` at once and returns the answers in order, or the first `Err` to come back, which cancels the rest:
@@ -539,14 +538,15 @@ fn Task.allSettled(work: List<fn(): T>): List<T> {
 
 fn $parallelStart(scope: Scope, body: fn(), core: int): $Erased
 fn $parallelWait(running: $Erased)
-fn $panicAtCaller(why: string) // for checks here that only fail when called wrongly, so the line it names is the caller's
-// The same for a library function that calls other code before it knows: it saves its caller's line first, with `$where()`, and names it with `$panicAt`.
-// The function called must be listed in `builtin_panics` in codegen.odin.
-fn $where(): int
+// `panic`, naming the line that called the function it's in, for a check of what that function was given. A function that calls it or `callerPlace` is about its
+// caller, as with Rust's `#[track_caller]`: a call to it keeps where it is first, and every panic in it names that, as do those like it that it calls. Through a
+// function value or an interface, or called by the language, as `toString` is for an item of a list in `${}`, it's its own declaration. Not in `main`, a test or a closure.
+fn panicAtCaller(why: string): never
+// The place `panicAtCaller` names, as `orders.slop:12`, for `panic(why, at:)` in a closure or after the check, or for a message. It's new text each time.
+fn callerPlace(): string
 // Whether this is the program a build asks rules of, and not the program itself: for a rule about what's there as the program is built, such as a
 // file's contents, which a program that's running reads for itself and answers for with a `Result`.
 fn $askedInABuild(): bool
-fn $panicAt(at: int, why: string): never
 
 // A bounded queue between tasks. `send` on a closed channel drops the item, and `recv` is `None` once it's closed and empty.
 type Channel<T> = {}
@@ -3903,7 +3903,7 @@ fn env.$name(i: int): Bytes? // the name of the `i`th variable as the system has
 test fn any<T>(): T {
   let label = $anyLabel()
   let wrong = $anyRefused()
-  if !wrong.isEmpty() { panic(wrong) }
+  if !wrong.isEmpty() { panicAtCaller(wrong) }
   let made = $anyOf<T>(Choices { size: $anySize(), depth: 0 })
   if $anyTelling() { $anyTell(label, debug(made)) }
   return made

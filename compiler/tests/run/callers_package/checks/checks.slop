@@ -1,0 +1,27 @@
+// A package of a user's own, with what any package has: an assertion helper that says the line it was called from, as a test library's
+// does, and a span helper named after the function it's called in, as `otel.span` is.
+
+// Whether `got` is `want`. If it isn't, it says so with the line that asked, and goes on.
+pub fn expect(got: int, want: int): bool {
+  if got == want { return true }
+  print("${short(callerPlace())}: got ${got}, wanted ${want}")
+  return false
+}
+
+// The same, and it stops there, naming that line.
+pub fn require(got: int, want: int) {
+  if got != want { panicAtCaller("got ${got}, wanted ${want}") }
+}
+
+// Runs `f` between two lines that name it, by the function it's called in unless it's given a name.
+pub fn span<R>(name: string = callerName(), f: fn(): R): R {
+  print("> ${name}")
+  let out = f()
+  print("< ${name}")
+  return out
+}
+
+// A span of the package's own, which names it with the package's name.
+pub fn counted(): int { return span(f: () => 1) }
+
+fn short(at: string): string { return at.split("/").last() ?? at }
