@@ -2091,7 +2091,7 @@ samples_tests_pass :: proc(t: ^testing.T) {
 	env := make([dynamic]string)
 	append(&env, ..environ)
 	append(&env, "SLOPPY_CHECK_LEAKS=1")
-	for path in ([]string{TESTS_DIR + "/ok/orders.slop", TESTS_DIR + "/ok/errors.slop", TESTS_DIR + "/ok/calendar.slop", TESTS_DIR + "/ok/tasks.slop", TESTS_DIR + "/ok/program_stop_each_test.slop", TESTS_DIR + "/ok/top_level_tests.slop", TESTS_DIR + "/ok/tables.slop", TESTS_DIR + "/ok/cases.slop", TESTS_DIR + "/ok/resilience.slop", TESTS_DIR + "/ok/generated_inputs.slop", TESTS_DIR + "/ok/split_shop", TESTS_DIR + "/ok/calc.slop"}) {
+	for path in ([]string{TESTS_DIR + "/ok/orders.slop", TESTS_DIR + "/ok/errors.slop", TESTS_DIR + "/ok/calendar.slop", TESTS_DIR + "/ok/tasks.slop", TESTS_DIR + "/ok/program_stop_each_test.slop", TESTS_DIR + "/ok/top_level_tests.slop", TESTS_DIR + "/ok/tables.slop", TESTS_DIR + "/ok/cases.slop", TESTS_DIR + "/ok/resilience.slop", TESTS_DIR + "/ok/generated_inputs.slop", TESTS_DIR + "/ok/split_shop", TESTS_DIR + "/ok/calc.slop", TESTS_DIR + "/ok/time_steady.slop", TESTS_DIR + "/ok/resilience_package"}) {
 		state, stdout, stderr, _ := exec_through_signals(os.Process_Desc{command = {"build/sloppy", "test", "--sanitize", path}, env = env[:]})
 		testing.expectf(t, state.exit_code == 0, "%s's tests failed:\n%s\n%s", path, string(stdout), string(stderr))
 	}

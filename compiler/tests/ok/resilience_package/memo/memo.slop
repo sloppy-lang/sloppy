@@ -1,0 +1,100 @@
+// A cache of a user's own, from public names only, as a package outside std would write one: entries that expire, a limit on how many are kept, the
+// oldest put going first, and counts any core can read. A `Counter` counts, a `SharedMap` holds the entries, and `change` looks at one and takes it out
+// in one step. The line of keys in the order they were put is an `Atom.leaf`, as it changes from inside an entry's `change`, and `hashOf` spreads the
+// loads over parts. `time.steady()` is the clock, so a test's `TestClock` moves it.
+import std/collections { SharedMap, hashOf }
+import std/tasks { Atom, Counter }
+import std/time
+
+// What's kept, and its place in the line, so a key that's gone and been put again isn't evicted for where it was before.
+type Entry<V> = { value: V, expires: Duration, put: int }
+
+// Every key in the order it was put, each with its place, which may have been put again since or be gone.
+type Line<K> = { next: int, keys: List<(K, int)> }
+
+pub type MemoStats = { hits: int, misses: int, expired: int, evicted: int, size: int }
+
+pub opaque type Memo<K, V> = {
+  entries: SharedMap<K, Entry<V>>,
+  line: Atom<Line<K>>,
+  ttl: Duration,
+  max: int,
+  size: Counter,
+  hits: Counter,
+  misses: Counter,
+  expired: Counter,
+  evicted: Counter,
+  parts: List<Counter>,
+}
+
+let PARTS = 4
+
+// One that keeps each value for `ttl`, and at most `max` of them.
+pub fn Memo.new(ttl: Duration, max: int): Memo<K, V> {
+  var parts: List<Counter> = []
+  for _ in 0..PARTS { parts = parts.add(Counter.new()) }
+  return Memo {
+    entries: SharedMap.empty(), line: Atom.leaf(Line { next: 0, keys: [] }), ttl, max, size: Counter.new(), hits: Counter.new(), misses: Counter.new(),
+    expired: Counter.new(), evicted: Counter.new(), parts,
+  }
+}
+
+// What's kept for `key`, or what `load` makes of it, which is then kept. Two tasks that miss at once both load, and the last one's value is kept.
+pub fn Memo.get(self, key: K, load: fn(K): V): V {
+  let now = time.steady()
+  var found: V? = None
+  self.entries.change(key, was => {
+    let entry = was else { return None }
+    if entry.expires.compare(now) > 0 {
+      found = Some(entry.value)
+      return was
+    }
+    self.expired.add(1)
+    self.size.add(-1)
+    return None
+  })
+  if let value = found {
+    self.hits.add(1)
+    return value
+  }
+  self.misses.add(1)
+  self.parts[hashOf(key) % PARTS].add(1)
+  let value = load(key)
+  self.entries.change(key, was => {
+    if was == None { self.size.add(1) }
+    let put = self.line.modify(line => (Line { next: line.next + 1, keys: line.keys.add((key, line.next)) }, line.next))
+    return Some(Entry { value, expires: now.add(self.ttl), put })
+  })
+  while self.size.get() > self.max {
+    let (oldest, put) = self.line.modify(line => (line with { keys: line.keys.slice(1) }, line.keys.first())) else { break }
+    self.entries.change(oldest, was => {
+      let entry = was else { return None }
+      if entry.put != put { return was }
+      self.evicted.add(1)
+      self.size.add(-1)
+      return None
+    })
+  }
+  return value
+}
+
+// Takes `key` out, saying whether it was there.
+pub fn Memo.forget(self, key: K): bool {
+  var there = false
+  self.entries.change(key, was => {
+    there = was != None
+    return None
+  })
+  if there { self.size.add(-1) }
+  return there
+}
+
+pub fn Memo.stats(self): MemoStats {
+  return MemoStats { hits: self.hits.get(), misses: self.misses.get(), expired: self.expired.get(), evicted: self.evicted.get(), size: self.size.get() }
+}
+
+// How many loads each part had, a key always going to the same part.
+pub fn Memo.loadsByPart(self): List<int> { return self.parts.map(c => c.get()) }
+
+// Which part `key` goes to.
+pub fn Memo.partOf(self, key: K): int { return hashOf(key) % PARTS }

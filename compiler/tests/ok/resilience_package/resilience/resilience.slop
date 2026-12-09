@@ -1,0 +1,542 @@
+// `std/resilience` as a package of a user's own, from nothing but public names: what a program could write if std had none of it. It's
+// lib/resilience.slop with two changes, as std's own private `$draw` and `$inWords` aren't there to call: a retry's jitter draws from
+// `random.fraction()`, and a timeout says its limit with `Duration.toString()`. What std adds to it in a program that imports `log` or `otel`
+// isn't here. ../main.slop runs tests/ok/resilience.slop's tests against it.
+//
+// Keeps a program working when what it calls doesn't: retries, a circuit breaker, a bulkhead and rate limiters. `retry` tries again after a wait, a
+// `Breaker` stops calling what keeps failing, a `Bulkhead` caps how many calls are out at once, and a `Limiter` caps how many start in a while.
+//
+// (std's sample, which imports what it uses, is left out: a sample in a comment of a user's package can't have an `import`.)
+//
+// Each guard is made once and shared by every task and core that calls through it. They stack by nesting, retry outermost, so each try counts against the
+// breaker and an open breaker ends the retries. A time limit is `Cancel.after(d).run(...)` innermost, whose `Cancelled` joins the other errors, or `withTimeout` around work that isn't a `Result`, and a
+// fallback is `??` or `else` on the result. The guards read the monotonic clock, which a `time.TestClock` or a `sim test` moves instead while it holds `Now`.
+// `stats()` on each is for metrics. With `import std/log`, a breaker that opens or closes logs it, and with `import std/otel`, a rejected call is noted on its span.
+import std/random
+import std/time
+import std/tasks { Atom }
+import std/collections { SharedMap }
+
+fn steadyNanos(): int { return time.steady().totalNanos() }
+
+pub type TimedOut = { limit: Duration } // what `withTimeout` returns when `f` ran out of time, with the limit it had
+pub fn TimedOut.toString(self): string { return "it took longer than ${self.limit.toString()}" } // what happened, in words
+
+// Runs `f` in its own task. If it hasn't finished within `limit`, cancels it, waits for it to unwind, and returns `Err`. Code that holds the thread
+// can't be cancelled, so this only works as well as `f` reaches places where it can stop. A panic in it comes out here.
+pub fn withTimeout<T>(limit: Duration, f: fn(): T): Result<T, TimedOut> {
+  let done = Channel.bounded(1)
+  scope s {
+    s.spawn(() => done.send(f()))
+    return match done.recvWithin(limit) {
+      .Item(value) => Ok(value)
+      _ => Err(TimedOut { limit })
+    }
+  }
+}
+
+// How long to wait before each retry, and how many retries there are: `retries: 5` is six tries at most. Created by `backoff`, `retryEvery` or `noRetries`.
+pub opaque type RetryPolicy = { first: Duration, doubling: bool, retries: int, max: Duration?, jitter: Jitter }
+
+// How much of each wait is random: `Exact` none, `Full` from 0 to the whole wait, `Half` from half to the whole wait.
+pub type Jitter =
+  | Exact
+  | Full
+  | Half
+
+// Waits that double from `first`, capped at `max` if given. Jitter defaults to `Full`, which spreads retries out best.
+pub fn backoff(first: Duration, retries: int, max: Duration? = None, jitter: Jitter = .Full): RetryPolicy {
+  return RetryPolicy { first, doubling: true, retries, max, jitter }
+}
+
+// The same wait each time. Jitter defaults to `Exact` (none).
+pub fn retryEvery(delay: Duration, retries: int, jitter: Jitter = .Exact): RetryPolicy {
+  return RetryPolicy { first: delay, doubling: false, retries, max: None, jitter }
+}
+
+// No retries: the first failure is the last.
+pub fn noRetries(): RetryPolicy { return RetryPolicy { first: Duration.nanos(0), doubling: false, retries: 0, max: None, jitter: .Exact } }
+
+// How many retries there are.
+pub fn RetryPolicy.retries(self): int { return self.retries }
+
+// The wait after `failures` failures, or `None` when no retries are left. `draw` (0 to 1) feeds the jitter, so the same draw gives the same wait. It's random
+// by default; pass one to make it repeatable, as queue jobs do.
+pub fn RetryPolicy.wait(self, failures: int, draw: float = random.fraction()): Duration? {
+  if failures < 1 || failures > self.retries { return None }
+  let limit = match self.max {
+    Some(max) => max.totalNanos()
+    None => 1 << 62
+  }
+  var nanos = self.first.totalNanos()
+  if self.doubling {
+    for _ in 1..failures {
+      if nanos >= limit / 2 {
+        nanos = limit
+        break
+      }
+      nanos *= 2
+    }
+  }
+  if nanos > limit { nanos = limit }
+  let chance = if draw < 0.0 { 0.0 } else if draw >= 1.0 { 0.9999999999999999 } else { draw }
+  return Duration.nanos(match self.jitter {
+    .Exact => nanos
+    .Full => int(float(nanos) * chance)
+    .Half => nanos / 2 + int(float(nanos - nanos / 2) * chance)
+  })
+}
+
+// Runs `work` until it returns `Ok`, `when` rejects its error, or `policy` has no retries left, waiting between tries as `policy` specifies. Returns the last try's
+// result. The waits park this task, so a scope or a `Cancel` around it can stop it.
+pub fn retry<T, E>(policy: RetryPolicy, work: mutable fn(): Result<T, E>, when: fn(E): bool = _ => true): Result<T, E> {
+  var failures = 0
+  while true {
+    let value = work() else e {
+      failures += 1
+      if !when(e) { return Err(e) }
+      let wait = policy.wait(failures) else { return Err(e) }
+      sleep(wait)
+      continue
+    }
+    return Ok(value)
+  }
+  panic("a loop with no way out ended")
+}
+
+// A breaker's state. `Closed` lets calls through and counts how they end, `Open` rejects them, and `HalfOpen` lets a few through to see whether the other
+// side is back.
+pub type BreakerState =
+  | Closed
+  | Open
+  | HalfOpen
+
+// When a closed breaker opens, over the calls in its window: at this many failures, or at this share of them failing, from 0 to 1.
+pub type Threshold =
+  | Failures(int)
+  | Rate(float)
+
+// What a breaker's `run` returns instead of calling, while it's open or while its trial calls are out. `retryAfter` is how long until it lets a trial
+// through, which is zero while the trials are deciding.
+pub type BreakerOpen = { name: string, retryAfter: Duration }
+
+// What happened, in words.
+pub fn BreakerOpen.toString(self): string {
+  if self.retryAfter.totalNanos() <= 0 { return "${self.name} is half-open, and its trial calls are out" }
+  return "${self.name} is open for another ${shortly(self.retryAfter)}"
+}
+
+// `retryAfter` in whole seconds, rounded up, as a `Retry-After` header takes it.
+pub fn BreakerOpen.retryAfterSeconds(self): int { return wholeSecondsUp(self.retryAfter) }
+
+// Stops calling something that keeps failing, so it gets time to recover and callers fail at once instead of waiting on it. Created by `breaker`. Every task
+// and core that has it shares its state.
+pub opaque type Breaker = { name: string, opensAt: Threshold, window: int, minCalls: int, openFor: Duration, trials: int, circuit: Atom<Circuit> }
+
+// What a breaker has seen. `calls` and `failures` are in its window now, and the rest are totals since it was made: calls that ran and succeeded or
+// failed, calls it rejected, and how many times it opened.
+pub type BreakerStats = { state: BreakerState, calls: int, failures: int, succeeded: int, failed: int, refused: int, opened: int }
+
+// A breaker's state, in one value so it changes all at once. `outcomes` holds the window's results as bits, newest lowest, with 1 for a failure. `round` goes
+// up each time the state changes, so a call that started in an earlier state doesn't count in this one. `until` is when an open breaker lets a trial through,
+// and `out` and `passed` count trials while it's half-open.
+type Circuit = {
+  state: BreakerState,
+  round: int,
+  outcomes: int,
+  calls: int,
+  failures: int,
+  until: int,
+  out: int,
+  passed: int,
+  succeeded: int,
+  failed: int,
+  refused: int,
+  opened: int,
+}
+
+// Whether a call may go ahead, in which round, or how long until one may.
+type Permit =
+  | Go(int)
+  | Refused(int)
+
+// A breaker called `name`, for its errors and checks. It opens when `opensAt` is reached over the last `window` calls, up to 62, but not before `minCalls`
+// of them. It stays open for `openFor`, then lets `trials` calls through: if all succeed it closes, and if any fails it opens again.
+pub fn breaker(
+  name: string,
+  opensAt: Threshold = .Rate(0.5),
+  window: int = 20,
+  minCalls: int = 10,
+  openFor: Duration = Duration.seconds(30),
+  trials: int = 3,
+): Breaker {
+  if window < 1 || window > 62 { panic("a breaker's window is from 1 to 62 calls, not ${window}") }
+  if trials < 1 { panic("a breaker needs at least one trial call, not ${trials}") }
+  let fresh = Circuit { state: .Closed, round: 0, outcomes: 0, calls: 0, failures: 0, until: 0, out: 0, passed: 0, succeeded: 0, failed: 0, refused: 0, opened: 0 }
+  return Breaker { name, opensAt, window, minCalls, openFor, trials, circuit: Atom.new(fresh) }
+}
+
+// Runs `work` unless the breaker is open, and counts how it ends. An error counts as a failure if `when` returns true, and otherwise as a success, since
+// the other side responded. Work that's cancelled or panics doesn't count, so put a time limit inside, where its error is seen.
+pub fn Breaker.run<T, E>(self, work: mutable fn(): Result<T, E>, when: fn(E): bool = _ => true): Result<T, E | BreakerOpen> {
+  let now = steadyNanos()
+  let trials = self.trials
+  let round = match self.circuit.modify(c => permit(c, now, trials)) {
+    .Go(round) => round
+    .Refused(wait) => {
+      refusedCall("breaker", self.name)
+      return Err(BreakerOpen { name: self.name, retryAfter: Duration.nanos(wait) })
+    }
+  }
+  var counted = false
+  defer {
+    if !counted { self.circuit.update(c => abandoned(c, round)) }
+  }
+  let result = work()
+  counted = true
+  let failed = match result {
+    Ok(_) => false
+    Err(e) => when(e)
+  }
+  let at = steadyNanos()
+  let (before, after) = self.circuit.modify(c => {
+    let next = self.counted(c, round, failed, at)
+    return (next, (c.state, next))
+  })
+  if after.state != before { self.moved(after) }
+  return match result {
+    Ok(value) => Ok(value)
+    Err(e) => Err(e)
+  }
+}
+
+// Its state now. An open breaker whose wait is over reports `HalfOpen`, as the next call would find it.
+pub fn Breaker.state(self): BreakerState {
+  let c = self.circuit.get()
+  if c.state == .Open && steadyNanos() >= c.until { return .HalfOpen }
+  return c.state
+}
+
+// What it's seen so far, for a program to report as metrics.
+pub fn Breaker.stats(self): BreakerStats {
+  let c = self.circuit.get()
+  return BreakerStats { state: self.state(), calls: c.calls, failures: c.failures, succeeded: c.succeeded, failed: c.failed, refused: c.refused, opened: c.opened }
+}
+
+// An `Err` while it's open, for a health route: `http.check("payments", () => payments.check())`. Half-open passes, as calls are getting through.
+pub fn Breaker.check(self): Result<void, BreakerOpen> {
+  let c = self.circuit.get()
+  let now = steadyNanos()
+  if c.state == .Open && now < c.until { return Err(BreakerOpen { name: self.name, retryAfter: Duration.nanos(c.until - now) }) }
+  return Ok()
+}
+
+fn permit(c: Circuit, now: int, trials: int): (Circuit, Permit) {
+  return match c.state {
+    .Closed => (c, .Go(c.round))
+    .Open => if now >= c.until {
+      (c with { state: .HalfOpen, round: c.round + 1, out: 1, passed: 0 }, .Go(c.round + 1))
+    } else {
+      (c with { refused: c.refused + 1 }, .Refused(c.until - now))
+    }
+    .HalfOpen => if c.out < trials { (c with { out: c.out + 1 }, .Go(c.round)) } else { (c with { refused: c.refused + 1 }, .Refused(0)) }
+  }
+}
+
+fn Breaker.counted(self, c: Circuit, round: int, failed: bool, now: int): Circuit {
+  let total = if failed { c with { failed: c.failed + 1 } } else { c with { succeeded: c.succeeded + 1 } }
+  if round != c.round { return total }
+  return match c.state {
+    .Closed => {
+      let bit = if failed { 1 } else { 0 }
+      let full = c.calls == self.window
+      let oldest = if full { (c.outcomes >> (self.window - 1)) & 1 } else { 0 }
+      let next = total with {
+        outcomes: ((c.outcomes << 1) | bit) & ((1 << self.window) - 1),
+        calls: if full { c.calls } else { c.calls + 1 },
+        failures: c.failures + bit - oldest,
+      }
+      if failed && next.calls >= self.minCalls && self.tripped(next) { self.opening(next, now) } else { next }
+    }
+    .HalfOpen => if failed {
+      self.opening(total, now)
+    } else if c.passed + 1 >= self.trials {
+      total with { state: .Closed, round: c.round + 1, outcomes: 0, calls: 0, failures: 0, out: 0, passed: 0 }
+    } else {
+      total with { passed: c.passed + 1 }
+    }
+    .Open => total
+  }
+}
+
+fn Breaker.tripped(self, c: Circuit): bool {
+  return match self.opensAt {
+    .Failures(count) => c.failures >= count
+    .Rate(share) => float(c.failures) >= share * float(c.calls)
+  }
+}
+
+fn Breaker.opening(self, c: Circuit, now: int): Circuit {
+  return c with { state: .Open, round: c.round + 1, until: now + self.openFor.totalNanos(), outcomes: 0, calls: 0, failures: 0, out: 0, passed: 0, opened: c.opened + 1 }
+}
+
+// A breaker opening or closing, which `resilience_log.slop` logs in a program that imports `log`. Here it's nothing, so a program without `log` pays
+// nothing for it.
+fn Breaker.moved(self, c: Circuit) {}
+
+// A call a guard refused, which `resilience_otel.slop` notes on the current span in a program that imports `otel`.
+fn refusedCall(guard: string, name: string) {}
+
+// A trial that never finished gives its place back, so another call can have it.
+fn abandoned(c: Circuit, round: int): Circuit {
+  if round == c.round && c.state == .HalfOpen && c.out > 0 { return c with { out: c.out - 1 } }
+  return c
+}
+
+// What a bulkhead's `run` returns instead of calling, when all its slots stayed taken for as long as it waits.
+pub type BulkheadFull = { name: string, max: int }
+
+// What happened, in words.
+pub fn BulkheadFull.toString(self): string { return "${self.name} already has ${self.max} calls out" }
+
+// Caps how many calls are out at once, so one slow dependency can't take every task the program has. Created by `bulkhead`, and shared by every task and core
+// that has it.
+pub opaque type Bulkhead = { name: string, max: int, wait: Duration, slots: Channel<bool>, counts: Atom<BulkheadStats> }
+
+// How many calls are out now, and how many it has rejected since it was created.
+pub type BulkheadStats = { active: int, refused: int }
+
+// A bulkhead called `name` that lets `max` calls out at once. A call that finds them all taken waits up to `wait` for one, yielding to other tasks,
+// and the default is not to wait.
+pub fn bulkhead(name: string, max: int, wait: Duration = Duration.nanos(0)): Bulkhead {
+  if max < 1 { panic("a bulkhead needs room for at least one call, not ${max}") }
+  let slots: Channel<bool> = Channel.bounded(max)
+  for _ in 0..max { slots.send(true) }
+  return Bulkhead { name, max, wait, slots, counts: Atom.new(BulkheadStats { active: 0, refused: 0 }) }
+}
+
+// Runs `work` in a free slot, or returns `BulkheadFull` if none came free within the bulkhead's `wait`.
+pub fn Bulkhead.run<T, E>(self, work: mutable fn(): Result<T, E>): Result<T, E | BulkheadFull> {
+  if !(self.slots.recvWithin(self.wait) is .Item(_)) {
+    self.counts.update(s => s with { refused: s.refused + 1 })
+    refusedCall("bulkhead", self.name)
+    return Err(BulkheadFull { name: self.name, max: self.max })
+  }
+  self.counts.update(s => s with { active: s.active + 1 })
+  defer {
+    self.counts.update(s => s with { active: s.active - 1 })
+    let _ = self.slots.trySend(true)
+  }
+  return match work() {
+    Ok(value) => Ok(value)
+    Err(e) => Err(e)
+  }
+}
+
+// How many calls are out now, and how many it has rejected.
+pub fn Bulkhead.stats(self): BulkheadStats { return self.counts.get() }
+
+// What a limiter's `tryAcquire` returns when a call would have to wait longer than it allows. `retryAfter` is how long until one could go.
+pub type RateLimited = { name: string, retryAfter: Duration }
+
+// What happened, in words.
+pub fn RateLimited.toString(self): string { return "${self.name} is over its rate limit: the next call can go in ${shortly(self.retryAfter)}" }
+
+// `retryAfter` in whole seconds, rounded up, as a `Retry-After` header takes it.
+pub fn RateLimited.retryAfterSeconds(self): int { return wholeSecondsUp(self.retryAfter) }
+
+// A token bucket: calls at a steady rate, and up to a burst at once after a quiet spell. Created by `limiter`, and shared by every task and core that has it.
+// It keeps one number, the time its next call would be on schedule, as GCRA does, so it's one change of an `Atom` a call.
+pub opaque type Limiter = { name: string, spacing: int, slack: int, next: Atom<LimiterState> }
+
+type LimiterState = { at: int, allowed: int, refused: int }
+
+// How many calls a limiter has let through and rejected since it was created.
+pub type LimiterStats = { allowed: int, refused: int }
+
+// A limiter called `name` that lets `rate` calls through each `per`, and up to `burst` at once, which is `rate` unless given.
+pub fn limiter(name: string, rate: int, per: Duration, burst: int? = None): Limiter {
+  let (spacing, slack) = bucket(rate, per, burst)
+  return Limiter { name, spacing, slack, next: Atom.new(LimiterState { at: 0, allowed: 0, refused: 0 }) }
+}
+
+// Takes a token if one is there now, or will be within `within`, and then waits for it. Otherwise it takes nothing, and returns how long until one is.
+pub fn Limiter.tryAcquire(self, within: Duration = Duration.nanos(0)): Result<void, RateLimited> {
+  let now = steadyNanos()
+  let limit = within.totalNanos()
+  let wait = self.next.modify(s => {
+    let (at, wait) = take(s.at, now, self.spacing, self.slack)
+    return if wait > limit { (s with { refused: s.refused + 1 }, -wait) } else { (s with { at, allowed: s.allowed + 1 }, wait) }
+  })
+  if wait < 0 {
+    refusedCall("limiter", self.name)
+    return Err(RateLimited { name: self.name, retryAfter: Duration.nanos(-wait) })
+  }
+  if wait > 0 { sleep(Duration.nanos(wait)) }
+  return Ok()
+}
+
+// Takes a token, waiting for one as long as it takes, while other tasks run.
+pub fn Limiter.acquire(self) {
+  let now = steadyNanos()
+  let wait = self.next.modify(s => {
+    let (at, wait) = take(s.at, now, self.spacing, self.slack)
+    return (s with { at, allowed: s.allowed + 1 }, wait)
+  })
+  if wait > 0 { sleep(Duration.nanos(wait)) }
+}
+
+// How many calls it has let through and rejected.
+pub fn Limiter.stats(self): LimiterStats {
+  let s = self.next.get()
+  return LimiterStats { allowed: s.allowed, refused: s.refused }
+}
+
+// A limiter for each key, such as a user's id or a client's address, each as `limiter` makes it. It holds at most `maxKeys` at once. A key whose bucket
+// has filled up again is the same as one never seen, so it's forgotten, and while it's full of busy keys a new key is rejected for a second.
+pub opaque type KeyedLimiter = { name: string, spacing: int, slack: int, maxKeys: int, keys: SharedMap<string, int>, swept: Atom<int>, refused: Atom<int> }
+
+// Limiters called `name` of `rate` calls each `per`, and up to `burst` at once, one for each key, holding at most about `maxKeys` keys.
+pub fn keyedLimiter(name: string, rate: int, per: Duration, burst: int? = None, maxKeys: int = 100000): KeyedLimiter {
+  if maxKeys < 1 { panic("a keyed limiter needs room for at least one key, not ${maxKeys}") }
+  let (spacing, slack) = bucket(rate, per, burst)
+  return KeyedLimiter { name, spacing, slack, maxKeys, keys: SharedMap.empty(), swept: Atom.new(steadyNanos()), refused: Atom.new(0) }
+}
+
+// `Limiter.tryAcquire`, for `key`'s own bucket.
+pub fn KeyedLimiter.tryAcquire(self, key: string, within: Duration = Duration.nanos(0)): Result<void, RateLimited> {
+  let now = steadyNanos()
+  if let full = self.makeRoom(key, now) { return Err(full) }
+  let limit = within.totalNanos()
+  var wait = 0
+  self.keys.update(key, was => {
+    let (at, needed) = take(was ?? 0, now, self.spacing, self.slack)
+    if needed > limit {
+      wait = -needed
+      return was ?? 0
+    }
+    wait = needed
+    return at
+  })
+  if wait < 0 {
+    self.refused.update(n => n + 1)
+    refusedCall("limiter", self.name)
+    return Err(RateLimited { name: self.name, retryAfter: Duration.nanos(-wait) })
+  }
+  if wait > 0 { sleep(Duration.nanos(wait)) }
+  return Ok()
+}
+
+// `Limiter.acquire`, for `key`'s own bucket. While the limiter is full of busy keys, a new key waits for room.
+pub fn KeyedLimiter.acquire(self, key: string) {
+  while true {
+    let now = steadyNanos()
+    if let full = self.makeRoom(key, now) {
+      sleep(full.retryAfter)
+      continue
+    }
+    var wait = 0
+    self.keys.update(key, was => {
+      let (at, needed) = take(was ?? 0, now, self.spacing, self.slack)
+      wait = needed
+      return at
+    })
+    if wait > 0 { sleep(Duration.nanos(wait)) }
+    return
+  }
+}
+
+// How many keys a keyed limiter holds now, and how many calls it has rejected since it was created, over all keys.
+pub type KeyedLimiterStats = { keys: int, refused: int }
+
+// How many keys it holds, and how many calls it has rejected.
+pub fn KeyedLimiter.stats(self): KeyedLimiterStats { return KeyedLimiterStats { keys: self.keys.count(), refused: self.refused.get() } }
+
+// Forgets keys whose buckets are full again: every so often, and when a new key finds no room, at most once a second. A key used while it's being forgotten
+// can get one call free, which is the price of not locking every key for it. `RateLimited` if there's still no room for `key`.
+fn KeyedLimiter.makeRoom(self, key: string, now: int): RateLimited? {
+  let crowded = self.keys.count() >= self.maxKeys && !self.keys.has(key)
+  let every = if crowded { SECOND } else { (self.spacing + self.slack).max(10 * SECOND) }
+  let last = self.swept.modify(s => if now - s >= every { (now, s) } else { (s, now) })
+  if last != now {
+    for entry in self.keys.toMap().entries() {
+      if entry.value <= now { let _ = self.keys.remove(entry.key) }
+    }
+  }
+  if crowded && self.keys.count() >= self.maxKeys {
+    self.refused.update(n => n + 1)
+    refusedCall("limiter", self.name)
+    return Some(RateLimited { name: self.name, retryAfter: Duration.nanos(SECOND) })
+  }
+  return None
+}
+
+let SECOND = 1000000000
+
+// The spacing between calls at `rate` each `per`, and how far ahead of schedule a burst can run, both in nanoseconds.
+fn bucket(rate: int, per: Duration, burst: int?): (int, int) {
+  if rate < 1 { panic("a limiter's rate is at least one call, not ${rate}") }
+  if per.totalNanos() < 1 { panic("a limiter's rate is over a time longer than zero, not ${per}") }
+  let size = burst ?? rate
+  if size < 1 { panic("a limiter's burst is at least one call, not ${size}") }
+  let spacing = (per.totalNanos() / rate).max(1)
+  return (spacing, spacing * (size - 1))
+}
+
+// A call at `now` against a bucket whose next call is on schedule at `at`: when the one after it would be, and how long this one must wait first.
+fn take(at: int, now: int, spacing: int, slack: int): (int, int) {
+  let start = at.max(now)
+  let wait = start - now - slack
+  return (start + spacing, if wait > 0 { wait } else { 0 })
+}
+
+fn wholeSecondsUp(d: Duration): int {
+  let nanos = d.totalNanos()
+  return if nanos <= 0 { 0 } else { (nanos + SECOND - 1) / SECOND }
+}
+
+fn shortly(d: Duration): string { return d.round(Duration.millis(1)).toShortString() }
+
+test "backoff doubles up to its max, and stops after its retries" {
+  let policy = backoff(Duration.seconds(1), retries: 4, max: Duration.seconds(5), jitter: .Exact)
+  assert [1, 2, 3, 4, 5].map(n => policy.wait(n)?.wholeMillis() ?? -1) == [1000, 2000, 4000, 5000, -1]
+}
+
+test "jitter takes its share of the wait from the draw" {
+  let full = backoff(Duration.seconds(10), retries: 3)
+  assert full.wait(1, draw: 0.25) == Some(Duration.millis(2500))
+  assert full.wait(2, draw: 0.5) == Some(Duration.seconds(10))
+  let half = backoff(Duration.seconds(10), retries: 3, jitter: .Half)
+  assert half.wait(1, draw: 0.0) == Some(Duration.seconds(5))
+  assert (half.wait(1) ?? Duration.nanos(0)) >= Duration.seconds(5)
+  assert retryEvery(Duration.seconds(3), retries: 2).wait(2) == Some(Duration.seconds(3))
+  assert noRetries().wait(1) == None
+}
+
+test "retry tries again until it works, and not when told not to" {
+  var tries = 0
+  let done: Result<int, string> = retry(retryEvery(Duration.millis(1), retries: 3), () => {
+    tries += 1
+    return if tries < 3 { Err("not yet") } else { Ok(tries) }
+  })
+  assert done == Ok(3)
+  var asked = 0
+  let refused: Result<int, string> = retry(retryEvery(Duration.millis(1), retries: 3), () => {
+    asked += 1
+    return Err("no")
+  }, when: e => e != "no")
+  assert refused == Err("no") && asked == 1
+}
+
+test "a token bucket lets a burst through, then one call per spacing" {
+  let (spacing, slack) = bucket(10, Duration.seconds(1), Some(3))
+  assert spacing == 100000000 && slack == 200000000
+  var at = 0
+  let waits = MutList.empty<int>()
+  for _ in 0..5 {
+    let (next, wait) = take(at, 1000, spacing, slack)
+    at = next
+    waits.push(wait)
+  }
+  assert waits.freeze() == [0, 0, 0, 100000000, 200000000]
+}
