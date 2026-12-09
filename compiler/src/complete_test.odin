@@ -162,9 +162,9 @@ completion_of_an_import_is_what_can_be_imported :: proc(t: ^testing.T) {
 	}
 	testing.expectf(t, has(names, "std/http") && has(names, "std/json") && !has(names, "http") && !has(names, "Basket"), "the libraries, under `std/`:\n%s", output)
 	names, output = completions_at("import js@@\n")
-	testing.expectf(t, len(names) == 1 && names[0] == "std/json", "by how its name starts:\n%s", output)
-	names, output = completions_at("import std/js@@\n")
-	testing.expectf(t, len(names) == 1 && names[0] == "std/json", "by how its path starts:\n%s", output)
+	testing.expectf(t, len(names) == 2 && names[0] == "std/json" && names[1] == "std/jsonschema", "by how its name starts:\n%s", output)
+	names, output = completions_at("import std/jsonsc@@\n")
+	testing.expectf(t, len(names) == 1 && names[0] == "std/jsonschema", "by how its path starts:\n%s", output)
 	names, output = completions_at("import ht@@\n")
 	testing.expectf(t, len(names) == 2 && names[0] == "std/html" && names[1] == "std/http", "each that starts so:\n%s", output)
 	// A project's own packages, by their paths, and never the one that's asking.
