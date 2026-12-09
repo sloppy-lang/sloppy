@@ -18,7 +18,7 @@ fn load(db: Db, id: int): Result<Money> {
   let row = try db.sql { select amount, currency from m_prices where id = ${id} }.context("reading price ${id}")
   let found = row else { return Err(Error("there's no price ${id}")) }
   let currency = try Currency.parse(found.currency)
-  return Money { amount: found.amount, currency: currency }
+  return Money { amount: found.amount, currency: currency }.context("reading price ${id}")
 }
 
 fn said(result: Result<void, DbError | UniqueViolation>): string {

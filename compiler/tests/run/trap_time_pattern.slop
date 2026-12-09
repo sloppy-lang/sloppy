@@ -9,7 +9,7 @@ fn main() {
   let time = " HH:mm"
   print(debug(day.formatWith("yyyy-MM-dd${time}"))) // expect: Err("`HH` in `yyyy-MM-dd HH:mm` is an hour, which a `PlainDate` doesn't have")
   print(debug(day.formatWith("d MMM${time.slice(0, to: 0)}"))) // expect: Ok("2 Nov")
-  let made: Result<Pattern<PlainDate>, Error> = Pattern("yyyy-MM-dd${time}")
+  let made: Result<Pattern<PlainDate>, Refusal> = Pattern("yyyy-MM-dd${time}")
   print(made.expect("a pattern").value) // expect-stderr: this isn't a valid `Pattern`, which has to satisfy `patternProblemFor<T>(self)`
 }
 // expect-exit: 101

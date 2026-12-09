@@ -34,7 +34,7 @@ fn made(body: NewUser): User {
 // A record with a rule is made as its literal is, so what's made is a `Result`, and a `try` in front of the whole `into` is outside the braces.
 type Adult = { name: string, age: int } where self.age >= 18 else "has to be 18"
 type Person = { name: string, age: int }
-fn adult(p: Person): Result<Adult> { return Ok(try p into Adult {}) }
+fn adult(p: Person): Result<Adult, Refusal> { return Ok(try p into Adult {}) }
 
 // A view of the target says which field each of its own is of, and so does a view of that view.
 type R = { a: int, b: int, c: int = 9 }

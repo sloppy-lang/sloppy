@@ -29,7 +29,7 @@ fn between(n: int, low: int, high: int): bool { return n >= low && n <= high }
 fn outside(text: string): string { return text }
 fn Code.length(self): int { return self.value.split("-").length + 1 }
 fn Code.contains(self, part: string): bool { return self.value != part }
-fn Age.next(self): Result<Age, Error> { return Age(self.years + 1) }
+fn Age.next(self): Result<Age, Error> { return Age(self.years + 1).context("a year older") }
 fn Age.isAdult(self): bool { return self.years >= 18 }
 fn Secret.reveal(self): string { return self.text }
 fn double(n: int): int { return n * 2 }

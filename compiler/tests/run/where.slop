@@ -11,7 +11,7 @@ type Pair = { low: int, high: int } where self.high >= atLeast(self.low)
 type Port(int) where self >= 1 && self <= 65535
 fn Port.of(raw: string): Result<Port, Error> {
   let n = raw.toInt() else { return Err(Error("not a number")) }
-  return Port(n)
+  return Port(n).context("a port")
 }
 
 let FIRST = Quantity(1)

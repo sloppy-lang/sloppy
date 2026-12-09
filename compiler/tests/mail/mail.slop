@@ -18,7 +18,7 @@ fn sample(): mail.Message {
   }
 }
 
-fn address(text: string): Result<mail.Address> { return mail.Address(text) }
+fn address(text: string): Result<mail.Address, Refusal> { return mail.Address(text) }
 
 fn rendered(message: mail.Message): string { return message.render().expect("it renders") }
 

@@ -18,7 +18,7 @@ fn shape(v: json.Value): string {
   }
 }
 
-fn numeral(text: string): Result<json.Numeral> { return json.Numeral(text) }
+fn numeral(text: string): Result<json.Numeral, Refusal> { return json.Numeral(text) }
 
 fn why(text: string): string { return if let Err(e) = json.parse(text) { "${e}" } else { "it's JSON" } }
 

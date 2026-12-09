@@ -18,7 +18,7 @@ fn load(db: Db): Result<List<Money>> {
   let out: MutList<Money> = MutList.empty()
   for row in rows {
     let currency = try Currency.parse(row.currency)
-    out.push(try Money { amount: row.amount, currency: currency })
+    out.push(try Money { amount: row.amount, currency: currency }.context("reading a price"))
   }
   return Ok(out.freeze())
 }

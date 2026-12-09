@@ -24,8 +24,8 @@ fn main(args: List<string>) {
   print(heat("300")) // expect: 300 degrees
   print(share("50")) // expect: 50%
   let given = "${args.length + 400}"
-  let percent: Result<Reading<Percent>, Error> = Reading(given)
-  let celsius: Result<Reading<Celsius>, Error> = Reading(given)
+  let percent: Result<Reading<Percent>, Refusal> = Reading(given)
+  let celsius: Result<Reading<Celsius>, Refusal> = Reading(given)
   print("${percent.isErr()} ${celsius.isErr()}") // expect: true false
   let pair = Pair { low: "a", high: "b" }
   print(pair.high) // expect: b
