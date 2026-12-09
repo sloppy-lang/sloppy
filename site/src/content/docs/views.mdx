@@ -255,7 +255,7 @@ fn rename(db: Db, id: int, patch: UpdateUser, now: int) {
 
 `set ${patch}` takes anything whose type is a change: a parameter, a `let`, a field as in `set ${req.body}`, or what a call returns.
 
-Nothing creates the record on this path, so nothing checks its rule. A change that can set a field the record's rule reads is an error:
+Nothing loads the record on this path, so nothing checks its rule. A change that can set a field the record's rule reads is an error:
 
 ```slop fails "straight from a change never asks that rule"
 import std/sql { Db }
@@ -280,7 +280,33 @@ Load the record, `applyTo` it and write the result, or make the rule a `check` i
 
 `column users.home: Home` declares that the `home` column holds a `Home` as JSON. The database merges a change of the record inside into that column: the first `update` sets the city, and the street is still there. Each field it sets is replaced whole, as `applyTo` replaces it, whether it's a list, a map, a union or a record: only a record the change itself goes into, as `home { ... }`, is merged into. A field set to nothing is stored as `null`, as an `insert` stores it. `.Clear` writes NULL. `set ${patch.home}` is that part of the change alone. A change of a record inside another can't yet be written to columns of its own in the same table: it goes to one JSON column.
 
-Nothing loads the row first. A `.Merge` into a missing home writes one with only what it set, and reading it later fails if a field is missing.
+Nothing loads the row first, so a `.Merge` into a missing home makes one of only what the change sets. Where that can only spoil it, the `update` is an error:
+
+- a change that can't make the record, as `home { city }` where a home also needs a street;
+- a record with a rule, which nothing would ask of one that's made;
+- a record that's always there, as `work: Work`, in a column that can be NULL. Make the column `not null`, or the field a `Work?`.
+
+```slop fails "from nothing, and an"
+import std/sql { Db }
+
+schema sqlite {
+  create table users (id integer primary key, name text not null, home text);
+}
+
+type Home: Marshal = { street: string, city: string }
+type User = { id: int, name: string, home: Home? }
+type Move = changes User { name, home { city } }
+
+column users.home: Home
+
+fn move(db: Db, id: int, patch: Move) {
+  return db.sql { update users set ${patch} where id = ${id} }
+}
+```
+
+The first two are let through where the statement says the record is there: `where id = ${id} and home is not null`. A row without a home is then left as it is, its other columns too, and isn't counted, so no row back is a row or a home that isn't there. With a rule, a change that sets nothing the rule reads can't break it in a home that's there. The `where` has to say it outright: `home is not null` on one side of an `or` doesn't. It only works for the record that is the column. One inside it, as `work.address`, is refused whatever the `where` says, so load the row and `applyTo` it.
+
+A change that lists everything a home needs can make one, so it goes through without a `where`. Sent without some of it, the home it makes is written, and reading it fails. With a `returning`, the `update` reads it back at once and fails, but what it wrote stays, unless it's in a `db.transaction` that the failure leaves with `try`, which undoes it.
 
 There's no type for a version. `${patch}` can sit beside other assignments, so a version is an ordinary column: `version = version + 1` in the `set`, and the version that was read in the `where`. The second `update` was made against an old copy and returns no row. So does a row that's gone. Where it matters, a `select` distinguishes the two.
 

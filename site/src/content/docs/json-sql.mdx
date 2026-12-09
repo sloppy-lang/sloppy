@@ -30,6 +30,6 @@ A program that only passes the JSON along doesn't need it decoded. A cast keeps 
 
 What's stored is decoded as JSON is anywhere else, so a field with a default can be missing. Beowulf's document has no tags, and it's decoded with `[]`.
 
-Nothing checks what's already in the table. A row that doesn't fit fails the query that reads it, listing every problem, and the rows that did fit aren't returned either. The last query above shows this, after an `update` wrote a document by hand. To keep such rows out, add a `check` to the schema or write only through the type.
+Nothing checks what's already in the table. A row that doesn't fit fails the query that reads it, listing every problem, and the rows that did fit aren't returned either. The last query above shows this, after an `update` wrote a document by hand. To keep such rows out, add a `check` to the schema or write only through the type. A value of the type always fits. A [change](/docs/views#a-record-in-a-column-and-a-version) written with `set ${patch}` is refused where it could only make a record that doesn't, but one that lists all a record needs can still make one where the client left some of it out.
 
 The database merges a [change](/docs/views#a-record-in-a-column-and-a-version) to a record in such a column, field by field, and what each field is set to replaces what was there.
