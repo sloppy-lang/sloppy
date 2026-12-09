@@ -12,7 +12,7 @@ The `Api` is made with `http.api(collect: openapi.collector())`. That [collector
 
 The path and its parameter come from the pattern and `Path`. The 200 is what the handler returns, the 404 is its error, and the 400 is there because the route decodes something.
 
-A comment on a type or a field is its `description`. `year` is an `int?`, so it isn't `required`.
+A comment on a type or a field is its `description`. `year` is an `int?`, so it isn't `required`. Each schema is what [`std/jsonschema`](/docs/jsonschema) writes, under `#/components/schemas/`, with what only OpenAPI says added: a union's `discriminator`, a rule's code as `x-problem-code`, and a file in a form.
 
 `.about` adds what the types can't express, such as a summary, to the route added before it. After a group, that's the group's last route. A document leaves some routes out (see below), and `.about` or `.example` after one of those panics when the routes are made, naming it, rather than going to a route nearby.
 

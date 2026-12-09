@@ -4,7 +4,7 @@ group: Libraries
 order: 9
 ---
 
-`import std/shape` turns a type into a value a program can walk. A program that writes something about its own types, such as declarations for another language, a schema or a form, starts here. `std/openapi` is built on it.
+`import std/shape` turns a type into a value a program can walk. A program that writes something about its own types, such as declarations for another language, a schema or a form, starts here. [`std/jsonschema`](/docs/jsonschema) and `std/openapi` are built on it.
 
 <Sample file="shapes.slop" />
 
@@ -50,7 +50,7 @@ Each `Named` in `types` has more than its shape:
 - `doc`, the comment above its declaration;
 - `args`, what a generic type was given, as `Book` in `Page<Book>`;
 - `rule`, what its `where` rule can be read as: limits such as `Minimum("1")` and `MaxLength(64)`, and the rule's message. A type that says `Marshal<string>` has only the rule's code and message, since its limits are about what it holds, and not about the `string` that's sent;
-- `interfaces`, what its declaration says it implements;
+- `interfaces`, what its declaration says it implements. One is `shape.TextFormat`, which a type sent as text says to name its kind, as `date` or `email`, for a schema's `format`;
 - `literals`, what each of its methods that takes only `self` returns, where that's a literal. Each is a `Constant` of its kind, so `Number("404")` and `Text("404")` are told apart: `Text`, `Number`, `Flag`, `Char` or `Variant`, as `Variant("NotFound")` for `return .NotFound`.
 
 A field has `doc` too. When its default is written as a value, `default` is that value as it's sent, a `json.Value`, and otherwise it's `None`. A value is a number, which can be negative, text with nothing worked out in it, `true` or `false`, a `Char`, a variant by its name, as `.Small` or `Size.Small`, or a list, a tuple or a `Some` of those. `None` isn't one, as there's nothing to send. `hasDefault` says whether there's a default at all, as for `Age(3)` or `2 + 2`.

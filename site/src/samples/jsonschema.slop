@@ -1,0 +1,20 @@
+import std/json
+import std/jsonschema
+
+// The ticket a model files from a support email.
+type Ticket = {
+  title: Title,
+  severity: Severity, // how bad it is for the customer
+  product: string?,
+}
+
+type Title(string) where self.length <= 80 else "at most 80 bytes"
+
+type Severity =
+  | Low
+  | High
+  | Outage
+
+fn main() {
+  print(json.write(jsonschema.of<Ticket>(), indent: 2))
+}

@@ -1,0 +1,88 @@
+---
+title: JSON Schema
+group: Libraries
+order: 9.5
+---
+
+`import std/jsonschema` writes the JSON Schema of a type: what a value of it is on the wire, as `json.encode` writes it. The dialect is JSON Schema 2020-12, which OpenAPI 3.1 and MCP use. A model provider takes one for a tool's input or for the answer a model gives, and a form or a validator elsewhere can read one too.
+
+<Sample file="jsonschema.slop" />
+
+`jsonschema.of<Ticket>()` is a `json.Value`. Its root is `Ticket`'s own schema, after `"$schema"`, and `"$defs"` has each named type it reaches, by a key made of its name: `Title`, `Page<User>` as `PageUser`, and `time.Instant` as `Instant`. Where two would have the same key, as two packages' `User`s, each is qualified by where it's from. A type that holds itself refers to the root as `{"$ref": "#"}`.
+
+It's written from what [`std/shape`](/docs/shapes) says of the type, so anything a package of a program's own writes about types, it could write too.
+
+## What's written
+
+- A record is an object. Each field's comment is its `description`, a default written as a value is its `default`, and a field that's neither optional nor defaulted is `required`. An object is open, with no `additionalProperties`, as decoding skips a key it doesn't know.
+- A union of names is a `string` with an `enum`.
+- A union whose variants hold something is a `oneOf`, with a schema of its own for each variant, as `Delivery.Courier` for `Delivery`'s. Each has the variant's name as a `const` under the union's tag.
+- `A | B` is a `oneOf` of each.
+- `T?` is a `oneOf` of `T` and `null`. A `json.Value?` is the `json.Value`, as that's any JSON, `null` included.
+- A `where` rule's limits are their keywords, as `maxLength` and `pattern`, and its `else` is in `description`, after the type's comment. The limits can be looser than the rule and never tighter, so what the rule takes, the schema takes. A limit said twice, as two `pattern`s, goes under `allOf`, and `a || b` is an `anyOf`.
+- A number has OpenAPI's `format`, as `int64` or `double`, which 2020-12 reads as a note, and the small ints have their range. A `Decimal` is text in `format: decimal`, or a `number` with `decimalForm: .Number`. `Bytes` are base64 text, and a `Redacted` is what it holds, `writeOnly`.
+- A `time.PlainDate` has `format: date`, and a `time.Instant` has `format: date-time`.
+- A function, `void` and anything else `json.encode` can't take is `{}`.
+
+## The program's format
+
+`format:` is the program's `json.Format`, as its casing, its union's tag and its `decimalForm` are what's on the wire:
+
+```slop
+import std/json
+import std/jsonschema
+
+type Order = { orderId: int, giftWrapped: bool = false }
+
+fn main() {
+  let schema = jsonschema.of<Order>(format: Some(json.format(casing: .SnakeCase)))
+  assert schema.get("required") == Some(json.Value.Items([.Text("order_id")]))
+}
+```
+
+## A format of a type's own
+
+A type that's sent as text says what kind of text with `shape.TextFormat`, and its `textFormat` method returns the format's name, from the registry JSON Schema and OpenAPI share, as `email`, `uri` or `date`:
+
+```slop
+import std/json
+import std/jsonschema
+import std/shape
+
+type Email(string): Marshal<string>, shape.TextFormat where self.contains("@")
+
+fn Email.marshal(self): string { return self.value }
+fn Email.unmarshal(raw: string): Result<Email, Error> { return Email(raw) }
+pub fn Email.textFormat(self): string { return "email" }
+
+type Contact = { email: Email }
+
+fn main() {
+  let defs = jsonschema.of<Contact>().get("$defs")
+  assert defs?.get("Email")?.get("format") == Some(json.Value.Text("email"))
+}
+```
+
+The method is read from the declaration, with `shape.literalsOf`, and never called, so it has to return a literal. It's what `time.PlainDate` and `time.Instant` do. A type is a `TextFormat` only if its declaration says so: having the method isn't enough.
+
+## Many types
+
+A `jsonschema.Writer` writes the schemas of many types into one set of definitions, as an API document's are. Each type is described into a `shape.Types` first, as the writer's keys depend on all of them:
+
+- `jsonschema.writer(types, format:, refs:, reserved:, hooks:)` makes one. `refs` goes before a key in a `$ref`, `#/$defs/` unless it's given, and `reserved` are keys the caller's own schemas use.
+- `w.schema(shape)` is one shape's schema, with a named type as a `$ref`.
+- `w.define(key, schema)` puts a schema of the caller's beside the types'. One that's different under a key that's taken panics.
+- `w.key(name)` is the key a named type has.
+- `w.defs()` is every schema referred to or defined, by key, in order.
+
+Its `Hooks` change what's written: `named` gives a whole schema in place of a named type's, `fieldShape` changes a field's shape before it's written, and `field` its schema after. Each is given what `shape` says, and the record's name. [`std/openapi`](/docs/openapi) is written with one: it adds a union's `discriminator`, a rule's code as `x-problem-code`, a file in a form, and what a field is called in XML.
+
+## For a model provider
+
+Each provider takes a subset of JSON Schema, and a different one. One wants every object closed and every property required, another refuses `oneOf`, and another a type that holds itself. So `jsonschema` writes the whole schema, and a library for a provider walks the `json.Value` and changes what its provider wants changed. It can then check what a model sends against the type itself, with `json.decode`, which says every problem with where it is.
+
+A tool's input and a model's answer are records, as a provider wants an object at the root. A union at the root is a `oneOf`, which a library can put in a record of one field.
+
+## What it costs
+
+A program that doesn't import `std/jsonschema` has none of it. `of<T>()` describes `T` with `shape.of` each time it's called, and builds the `json.Value` then, so a program that sends one schema many times makes it once and keeps it.
