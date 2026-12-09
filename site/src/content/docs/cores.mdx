@@ -28,7 +28,9 @@ It's for items that each take a while. For quick ones it's slower than a `map`, 
 
 `Task.core()` is the number of the core a task is on: 0 for the program's first thread, where `main` starts, and from 1 for the others. `s.parallel(task, core: n)` starts the task on that one rather than the least busy. A number that's no core is a panic.
 
-`s.spawnOn(n, task)` starts a task with nothing to give back on a core the program is already running on: this one, where it's a `spawn`, or one whose `Task.core()` it was given. It's for something each core keeps of its own, as a [`Pool`](/docs/connections#a-pool) keeps each core's connections, and learns of each core as it's used there. It can't start a core, so it doesn't link what that takes: a program that never leaves its first core is no bigger for a library that calls it. A core that isn't running is a panic.
+`s.spawn(task, on: n)` starts a task with nothing to give back on a core the program is already running on: this one, where it's a plain `spawn`, or one whose `Task.core()` it was given. The closure can go in a block after the parentheses, as `s.spawn(on: n) { ... }`. It's for something each core keeps of its own, as a [`Pool`](/docs/connections#a-pool) keeps each core's connections, and learns of each core as it's used there. It can't start a core, so it doesn't link what that takes: a program that never leaves its first core is no bigger for a library that calls it. A core that isn't running is a panic.
+
+A `spawn` that writes `on:` is checked as `s.parallel` is (below), whatever it names, so its task can't capture what belongs to this thread. That holds for `on: None` too, and for an `int?` that turns out to be `None`, though both start the task on this core. A `spawn` without `on:` is checked and built as it always was, so it can still capture those, and it costs nothing more for there being an `on:`.
 
 ## What can cross between cores
 
