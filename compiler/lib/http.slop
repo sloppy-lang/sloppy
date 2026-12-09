@@ -607,7 +607,7 @@ fn App.acceptOnThreads(self, id: int, port: int) {
         sl_http_adopt(id, slot)
         defer sl_http_close_listener(id)
         self.accept(Server { id, port })
-      }, slot)
+      }, slot + 1) // the worker, by its core's number
     }
     // Otherwise a handler stuck in something that can't be cancelled would keep the server from ever stopping.
     serving.spawn(() => {
@@ -767,7 +767,7 @@ fn Http2.acceptOnThreads(self, id: int, port: int) {
         sl_http_adopt(id, slot)
         defer sl_http_close_listener(id)
         self.accept(Server { id, port })
-      }, slot)
+      }, slot + 1) // the worker, by its core's number
     }
     serving.spawn(() => {
       while !sl_http_is_stopping(id) { sleep(Duration.millis(100)) }

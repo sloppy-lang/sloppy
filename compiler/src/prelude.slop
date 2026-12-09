@@ -463,13 +463,22 @@ opaque type Task<T> = { slot: $Erased, running: $Erased }
 
 // Starts `task` on another core. The scope waits for it before ending, and cancels it if left early. Only immutable values and things made to be shared go there and come
 // back. A panic in it comes out of the scope, as any task's does. Use it for work that keeps a core busy; `s.spawn` is cheaper for waiting on things at once.
-fn Scope.parallel<T>(self, task: fn(): T): Task<T> {
+// `core` puts it on that one, as `Task.core()` numbers them, for something each core keeps of its own, rather than on whichever is least busy.
+fn Scope.parallel<T>(self, task: fn(): T, core: int? = None): Task<T> {
   let out: MutList<T?> = MutList.empty()
   out.push(None)
   // Erased as in `parallelMap`. The worker lets go of what's in the slot before saying it's done, and then nothing else holds it.
   let slot = $as<List<T?>, $Erased>(out.freeze())
-  let running = $parallelStart(self, () => $as<$Erased, MutList<T?>>(slot).set(0, Some(task())), -1)
+  let running = $parallelStart(self, () => $as<$Erased, MutList<T?>>(slot).set(0, Some(task())), core ?? -1)
   return Task { slot, running }
+}
+
+// The number of the core this task is on: 0 for the program's first thread, where `main` starts, and from 1 to `system.cpus()` for the others that `s.parallel` and
+// `parallelMap` use. A task stays on the core it started on.
+fn Task.core(): int { return sl_task_core() }
+
+extern "sloppy.h" checked {
+  fn sl_task_core(): int
 }
 
 // Waits for the task's result. Waiting again gives the same answer. Panics if the task was cancelled.
@@ -522,7 +531,7 @@ fn Task.allSettled(work: List<fn(): T>): List<T> {
   return out.freeze().map(slot => slot.expect("each task gave one"))
 }
 
-fn $parallelStart(scope: Scope, body: fn(), worker: int): $Erased
+fn $parallelStart(scope: Scope, body: fn(), core: int): $Erased
 fn $parallelWait(running: $Erased)
 fn $panicAtCaller(why: string) // for checks here that only fail when called wrongly, so the line it names is the caller's
 // The same for a library function that calls other code before it knows: it saves its caller's line first, with `$where()`, and names it with `$panicAt`.

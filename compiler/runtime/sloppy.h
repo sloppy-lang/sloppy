@@ -178,6 +178,7 @@ bool sl_snapshot(SlString *name, SlString *text); /* whether `text` is what the 
 void sl_threads_began(void); /* the first time a second thread is going to hold objects, so freed blocks start going where other threads can have them */
 bool sl_threads_many(void); /* whether that's happened, for what can do without a lock until it has */
 extern _Thread_local bool sl_worker_thread; /* one of the threads that work sent to another core runs on */
+int64_t sl_task_core(void); /* `Task.core()`: 0 on the first thread, and from 1 on the workers */
 extern _Thread_local bool sl_worker_printed; /* that worker has something in stdout's buffer to write out once it's idle */
 /* For a library holding Sloppy objects that a task on another core could ask for. `sl_before_crossing` is called each time anything's about to go there, and
  * `sl_share_quietly` says whether `root` can too, marking it if so. They're pointers so a program that sends nothing anywhere doesn't link what they call. */

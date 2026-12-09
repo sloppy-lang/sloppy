@@ -551,7 +551,7 @@ fn $poolHome<C>(pool: Pool<C>) {
     keeping.spawn(() => $poolKeepHere(pool))
     while let thread = pool.keepers.recv() {
       let worker = $poolWorker(keeping, thread, workers)
-      if worker >= 0 { let _ = $parallelStart(keeping, () => $poolKeep(pool), worker) }
+      if worker >= 0 { let _ = $parallelStart(keeping, () => $poolKeep(pool), worker + 1) }
     }
     keeping.cancel()
   }
@@ -567,7 +567,7 @@ fn $poolWorker(s: Scope, thread: int, workers: MutList<int>): int {
   }
   while workers.length < sl_usable_cpus() {
     let said: Channel<int> = Channel.bounded(1)
-    let _ = $parallelStart(s, () => said.send(sl_db_thread()), workers.length)
+    let _ = $parallelStart(s, () => said.send(sl_db_thread()), workers.length + 1)
     let it = said.recv() ?? 0
     workers.push(it)
     if it == thread { return workers.length - 1 }

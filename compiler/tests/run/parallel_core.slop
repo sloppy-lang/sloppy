@@ -1,0 +1,25 @@
+// `Task.core()` numbers the cores a program runs on: 0 for the first thread, where `main` starts, and from 1 for the others. `s.parallel(task, core:)` puts a
+// task on one of them, the first thread included, for something each core keeps of its own. A number that's no core is a panic.
+
+fn onFirst(): int {
+  scope back {
+    return back.parallel(() => Task.core(), core: 0).wait()
+  }
+}
+
+fn main() {
+  print("${Task.core()}") // expect: 0
+  scope s {
+    let there = s.parallel(() => Task.core()).wait()
+    print("${there >= 1}") // expect: true
+    print("${s.parallel(() => Task.core(), core: there).wait() == there}") // expect: true
+    // From that core, back to this one, which carries on with its own tasks meanwhile.
+    let ticks: Channel<int> = Channel.bounded(1)
+    s.spawn(() => ticks.send(Task.core()))
+    print("${s.parallel(() => onFirst(), core: there).wait()} ${ticks.recv() ?? -1}") // expect: 0 0
+    print("${s.parallel(() => Task.core(), core: 0).wait()}") // expect: 0
+    // A panic there comes out here, as from any core.
+    let _ = s.parallel(() => Task.core(), core: 100000)
+  }
+} // expect-stderr: panic: there's no core 100000: 0 is the program's first thread, and the others are 1 to
+// expect-exit: 101

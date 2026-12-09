@@ -251,7 +251,7 @@ SlFdWait sl_blocking_until(void (*run)(void *), void (*drop)(void *), void *arg,
  * have finished. What it reaches is marked shared on the way. A panic in one stops those not yet started, and comes out here. */
 void sl_parallel_for(SlClosure *body, int64_t count, int64_t limit);
 /* Starts `body`, which it takes, in `s` on another core. Returns what `sl_parallel_wait` waits on, which stays on this thread, or NULL after starting a panic. */
-void *sl_parallel_start(SlScope *s, SlClosure *body, int64_t slot); /* `slot` is which worker, or -1 for the least busy */
+void *sl_parallel_start(SlScope *s, SlClosure *body, int64_t core); /* `core` is which, as `sl_task_core` numbers them, or -1 for the least busy worker */
 int64_t sl_usable_cpus(void);
 void sl_parallel_wait(void *running); /* until it's finished, or this task is stopped */
 /* Set by a program that holds a `TaskLocal`: `frames` without each whose value `crosses` says can't go to another core, held for the caller. */

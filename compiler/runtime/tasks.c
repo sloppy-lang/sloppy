@@ -3300,10 +3300,15 @@ static inline __attribute__((always_inline)) bool locals_for_core(SlObj **out) {
 static Worker workers[MAX_WORKERS];
 static int worker_count; /* under the pool's lock */
 static _Atomic int workers_started;
+/* The program's first thread, which is core 0 to `s.parallel(task, core:)` and takes what's given it as a worker does, though nothing's given it unless it's named. Its
+ * `sched` is set under the pool's lock by the first thing it sends to another core, which comes before anything there can name it. */
+static Worker first_core;
+static _Thread_local int64_t this_core; /* what `Task.core()` says: 0 on the first thread, and a worker's place in `workers` plus 1 */
 
 /* In a forked child, which has only the thread that forked: none of the parent's workers are there. */
 static void workers_forget(void) {
     memset(workers, 0, sizeof workers);
+    memset(&first_core, 0, sizeof first_core);
     worker_count = 0;
     atomic_store(&workers_started, 0);
     pthread_cond_init(&pool.worker_ready, NULL);
@@ -3315,6 +3320,7 @@ static void *worker_thread(void *arg) {
     SlTask own = {0};
     current_task = thread_task = &own;
     sl_worker_thread = true;
+    this_core = w - workers + 1;
     sched.worker_scope.h.rc = 1;
     sched.worker_scope.h.flags = SL_IMMORTAL;
     sched.worker_scope.owner = &own;
@@ -3538,10 +3544,22 @@ static Worker *least_busy(int cpus) {
     return &workers[best];
 }
 
-void *sl_parallel_start(SlScope *s, SlClosure *body, int64_t slot) {
+/* What `s.parallel(task, core:)` says of a number that's no core. */
+__attribute__((cold, noinline)) static void no_such_core(int64_t core) {
+    char why[160];
+    snprintf(why, sizeof why, "there's no core %lld: 0 is the program's first thread, and the others are 1 to %lld", (long long)core, (long long)sl_usable_cpus());
+    sl_panic_soft(sl_where, why);
+}
+
+void *sl_parallel_start(SlScope *s, SlClosure *body, int64_t core) {
     if (s->ended) {
         sl_release(body);
         sl_panic_soft(sl_where, "this scope has already ended");
+        return NULL;
+    }
+    if (core < -1 || core > sl_usable_cpus()) {
+        sl_release(body);
+        no_such_core(core);
         return NULL;
     }
     signals_init();
@@ -3573,8 +3591,8 @@ void *sl_parallel_start(SlScope *s, SlClosure *body, int64_t slot) {
 
     const int cpus = (int)sl_usable_cpus();
     pthread_mutex_lock(&pool.mutex);
-    if (slot >= 0) workers_ensure((int)slot + 1);
-    Worker *w = slot >= 0 ? &workers[slot] : least_busy(cpus);
+    if (core > 0) workers_ensure((int)core);
+    Worker *w = core > 0 ? &workers[core - 1] : core == 0 && first_core.sched ? &first_core : least_busy(cpus);
     r->worker = w;
     atomic_fetch_add_explicit(&w->load, 1, memory_order_relaxed);
     inbox_add(w->sched, (Message){.kind = START_REMOTE, .remote = r});
@@ -3589,8 +3607,19 @@ void sl_parallel_wait(void *handle) {
     cancel_due(); /* it can have finished by panicking, which stops this task too */
 }
 
+/* The first thread can be given work from here on, in a scope of its own as a worker's is. */
+static void first_core_here(void) {
+    sched.worker_scope.h.rc = 1;
+    sched.worker_scope.h.flags = SL_IMMORTAL;
+    sched.worker_scope.owner = thread_task;
+    pthread_mutex_lock(&pool.mutex);
+    first_core.sched = &sched;
+    pthread_mutex_unlock(&pool.mutex);
+}
+
 /* Something's about to go to another core. */
 static void crossing_began(void) {
+    if (!sl_worker_thread && !first_core.sched) first_core_here();
     sl_threads_began();
     __atomic_store_n(&sl_share_quietly, share_quietly, __ATOMIC_RELAXED);
     __atomic_store_n(&sl_share_loudly, share_loudly, __ATOMIC_RELAXED);
@@ -3963,3 +3992,5 @@ static void sl_blocking_extern_told(void (*fn)(void *), void *arg) {
     if (call.said) cancel_due();
 }
 #endif
+
+int64_t sl_task_core(void) { return this_core; }
