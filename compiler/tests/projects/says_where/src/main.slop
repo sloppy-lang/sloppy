@@ -1,0 +1,69 @@
+// What `std/format` finds wrong in a request, answered by a package of the program's own as `http` answers it, through `format.SaysWhere`:
+// a `FoundIn`, one `ProblemIn`, and a type of the program's own that says it's one. A typed route answers that type as a 400 with its own problems.
+import std/format
+import std/http
+import rpc
+
+type Address: Marshal = { streetName: string, cityName: string }
+type Delivery: Marshal =
+  | Home { address: Address }
+  | Pickup { pointId: string }
+type NewOrder: Marshal = { productIds: List<string>, delivery: Delivery, giftNote: string? }
+
+fn check(order: NewOrder): Result<NewOrder, format.FoundIn<NewOrder>> {
+  let problems = format.ProblemsIn.none<NewOrder>()
+  for i, id in order.productIds {
+    if id == "unicorn" { problems.add(@NewOrder.productIds[i], "unknown_product", "there's no such product") }
+  }
+  match order.delivery {
+    Delivery.Home { address } => if address.cityName == "Atlantis" { problems.add(@NewOrder.delivery.address.cityName, "unknown_city", "there's no such city") }
+    Delivery.Pickup { pointId } => if pointId.isEmpty() { problems.add(@NewOrder.delivery.type, "no_point", "a pickup needs a point") }
+  }
+  return problems.orOk(order)
+}
+
+// The program's own, saying where as it chooses: a note that can't go with a pickup is about both, and its problems are spelled the way
+// whoever asks says.
+type NoteOnPickup: format.SaysWhere = { point: string }
+fn NoteOnPickup.problems(self, pathForm: format.PathForm, casing: format.Casing, unionTag: string): format.Problems {
+  let at = (names: List<string>) => if pathForm is .Pointer { "/${names.map(n => casing.spell(n)).join("/")}" } else { names.map(n => casing.spell(n)).join(".") }
+  return format.Problems { problems: [format.Problem { fields: [at(["giftNote"]), at(["delivery", unionTag])], code: "note_on_pickup", message: "a pickup has no note" }] }
+}
+
+type Closed = { reason: string }
+
+fn place(order: NewOrder): Result<string, format.FoundIn<NewOrder> | NoteOnPickup | Closed> {
+  let checked = try check(order)
+  if let Delivery.Pickup { pointId } = checked.delivery {
+    if checked.giftNote != None { return Err(NoteOnPickup { point: pointId }) }
+    if pointId == "shut" { return Err(Closed { reason: "the point is shut" }) }
+  }
+  return Ok("placed")
+}
+
+fn shown<T, E>(result: Result<T, E>): string {
+  return match result {
+    Ok(_) => "OK"
+    Err(why) => rpc.statusOf(why).toString()
+  }
+}
+
+let home = Delivery.Home { address: Address { streetName: "Main", cityName: "Atlantis" } }
+
+fn main() {
+  print(shown(place(NewOrder { productIds: ["pen"], delivery: home with { address: Address { streetName: "Main", cityName: "Oslo" } }, giftNote: None })))
+  print(shown(place(NewOrder { productIds: ["pen", "unicorn"], delivery: home, giftNote: None })))
+  print(shown(place(NewOrder { productIds: ["pen"], delivery: .Pickup { pointId: "p1" }, giftNote: "hi" })))
+  print(shown(place(NewOrder { productIds: ["pen"], delivery: .Pickup { pointId: "shut" }, giftNote: None })))
+  print(shown(place(NewOrder { productIds: ["unicorn"], delivery: .Pickup { pointId: "" }, giftNote: None })))
+  // One problem alone says where too, and an error that isn't one is told nothing of.
+  print(shown(Err<int, format.ProblemIn<NewOrder>>(format.problemAt(@NewOrder, "closed", "we're closed today"))))
+  print(shown(Err<int, Error>(Error("the database is down"))))
+
+  // A typed route answers the program's own type as it answers a `FoundIn`: a 400, in the server's own form, which here is `http`'s default.
+  let app = http.api().post<Body = NewOrder>("/orders", req => place(req.body)).app
+  for body in [`{"productIds":["unicorn"],"delivery":{"type":"Pickup","pointId":""}}`, `{"productIds":["pen"],"delivery":{"type":"Pickup","pointId":"p1"},"giftNote":"hi"}`] {
+    let r = app.handle(http.request("POST", "/orders", body: body))
+    print("${r.status} ${r.body}")
+  }
+}

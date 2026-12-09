@@ -62,7 +62,7 @@ pub fn Problems.toString(self): string { return self.problems.map(p => if p.fiel
 // One thing wrong that only the data can show, such as a lookup that found nothing, at a place in a `Root` that a path names:
 // `format.problemAt(@NewOrder.lines[2].productId, "unknown_product", "there's no such product")`. The path is checked where it's written, like any other code.
 // It isn't encoded until `render` sets how, by the same code that encodes where decoding found problems.
-pub type ProblemIn<Root> = { $at: List<List<$Step>>, code: string, message: string }
+pub type ProblemIn<Root>: SaysWhere = { $at: List<List<$Step>>, code: string, message: string }
 
 pub fn problemAt<Root, T>(at: Located<Root, T>, code: string, message: string): ProblemIn<Root> { return ProblemIn { $at: [at.$path().$steps], code, message } } // `@NewOrder` itself is the whole request, which has no fields
 pub fn ProblemIn.also<T>(self, at: Located<Root, T>): ProblemIn<Root> { return self with { $at: self.$at.add(at.$path().$steps) } } // one more place this is about, for a problem that spans several
@@ -78,7 +78,7 @@ pub fn ProblemIn.render(self, pathForm: PathForm = PathForm.Accessor, casing: Ca
   return Problem { fields: self.$at.filter(steps => !steps.isEmpty()).map(steps => $placeOf(steps, pathForm is .Pointer, casing: number, tag: unionTag)), code: self.code, message: self.message }
 }
 pub fn ProblemIn.toString(self): string { return Problems { problems: [self.render()] }.toString() } // where it is and what's wrong, as one line, as `FoundIn` says
-pub fn ProblemIn.$rendered(self, pathForm: PathForm, casing: Casing, unionTag: string): Problems { return Problems { problems: [self.render(pathForm: pathForm, casing: casing, unionTag: unionTag)] } }
+pub fn ProblemIn.problems(self, pathForm: PathForm, casing: Casing, unionTag: string): Problems { return Problems { problems: [self.render(pathForm: pathForm, casing: casing, unionTag: unionTag)] } } // as `SaysWhere` asks, this one
 
 // Where a check for what a type's rules can't express puts each problem it finds in a `Root`, so it can go on past the first. It changes in place, like a `MutList`,
 // and `orOk` or `freeze` produces the `FoundIn` to return:
@@ -105,7 +105,7 @@ pub fn ProblemsIn.orOk<V>(self, value: V): Result<V, FoundIn<Root>> { // `value`
 // What a check found in a `Root`, as a value: what `ProblemsIn.freeze` and `orOk` return, and what a check returns, since an error can go to another task and a
 // `mutable type` can't. Returned as an error from an `http.api` route, alone or with others, it's a 400 listing them the same way as decoding problems, in that server's
 // format.
-pub type FoundIn<Root> = { found: List<ProblemIn<Root>> }
+pub type FoundIn<Root>: SaysWhere = { found: List<ProblemIn<Root>> }
 
 // These problems, moved into something that holds their `Root` at `outer`. This is how one check of an `Address` serves both `shipping` and `billing`:
 // `checkAddress(order.shipping).under(@NewOrder.shipping)`.
@@ -115,7 +115,7 @@ pub fn FoundIn.isEmpty(self): bool { return self.found.isEmpty() } // whether no
 pub fn FoundIn.render(self, pathForm: PathForm = PathForm.Accessor, casing: Casing = Casing.AsWritten, unionTag: string = "type"): Problems {
   return Problems { problems: self.found.map(p => p.render(pathForm: pathForm, casing: casing, unionTag: unionTag)) }
 }
-pub fn FoundIn.$rendered(self, pathForm: PathForm, casing: Casing, unionTag: string): Problems { return self.render(pathForm: pathForm, casing: casing, unionTag: unionTag) }
+pub fn FoundIn.problems(self, pathForm: PathForm, casing: Casing, unionTag: string): Problems { return self.render(pathForm: pathForm, casing: casing, unionTag: unionTag) } // as `SaysWhere` asks, as `render` does
 pub fn FoundIn.toString(self): string { return self.render().toString() } // every problem, as one line
 
 // What a change's `applyTo` reports when its result breaks the rule of what it changed: the fields it set that the rule reads, since that's where the sender went wrong.
@@ -158,4 +158,12 @@ pub fn TooLarge.$said(self): string {
     _ => "the text is longer than ${self.max} bytes"
   }
   return "${what}, which is the `${self.limit}` it was given"
+}
+
+// What can say where in what was sent each thing wrong with it is, written out for whatever is to read it: `FoundIn` and `ProblemIn` are. An `http.api`
+// route answers an error that's one as a 400 that lists its problems as it lists decoding's, in that server's form, and a package of a program's own can
+// do the same for what it serves: `match why { found: format.SaysWhere => found.problems(pathForm: .Pointer, casing: .SnakeCase, unionTag: "kind") }`.
+// A type that says it's one, beside `FoundIn`, is answered with what its `problems` gives, so what that says to a client is that type's to keep.
+pub interface SaysWhere {
+  fn problems(self, pathForm: PathForm, casing: Casing, unionTag: string): Problems // each with its `fields` as `pathForm` writes a place, a field's name as `casing` spells it, and `unionTag` as the key that names a variant
 }

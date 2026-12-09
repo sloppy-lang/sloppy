@@ -27,7 +27,7 @@
 
 import std/build
 import std/time
-import std/format { Casing, FoundIn, Invalid, PathForm, Problem, ProblemIn, Problems, TooLarge }
+import std/format { Casing, Invalid, PathForm, Problem, Problems, SaysWhere, TooLarge }
 import std/json as jsonText
 import std/gzip as gzipFormat
 import std/httpstatus
@@ -1191,12 +1191,12 @@ fn success<R: Marshal>(value: R, style: Style): Response {
   }
 }
 
-// What a handler found by looking something up, as `format.FoundIn`, written out the way this server's other problems are.
-interface SaysWhere for FoundIn, ProblemIn { fn $rendered(self, pathForm: PathForm, casing: Casing, unionTag: string): Problems }
+// What a handler's error is sent as: a `format.SaysWhere`, as what a lookup found in a `format.FoundIn` is, as a 400 with its problems written out the
+// way this server's other problems are, an `HttpError` as itself, and anything else as a 500 that says nothing of it, with what it was on standard error.
 
 fn errorResponse<E>(why: E, style: Style): Response {
   return match why {
-    found: SaysWhere => problemsResponse(found.$rendered(style.pathForm, style.format?.casing ?? Casing.AsWritten, style.format?.unionTag ?? "type").problems.map(p => Placed { problem: p, place: None }))
+    found: SaysWhere => problemsResponse(found.problems(style.pathForm, style.format?.casing ?? Casing.AsWritten, style.format?.unionTag ?? "type").problems.map(p => Placed { problem: p, place: None }))
     known: HttpError => withHeaders(errorProblem(known, style.format), known.headers())
     _ => {
       sl_http_failed(whatFailed(why))

@@ -11,11 +11,11 @@
 // A parameter named after a fixture gets it, and a last parameter that's a record, a `List` of records or a `string` takes the line's table
 // or doc string. `sloppy doc` and the site's "Scenarios in Gherkin" page cover the rest.
 
-import std/format { Casing, FoundIn, PathForm, ProblemIn, Problems }
+import std/format { Casing, PathForm, Problems, SaysWhere }
 import std/io { stderr }
 
-// What says where in a value each thing wrong with it is, as `format.FoundIn` does.
-interface SaysWhere for FoundIn, ProblemIn { fn $rendered(self, pathForm: PathForm, casing: Casing, unionTag: string): Problems }
+// What a step returns is told at the table's cells when it's a `format.SaysWhere`, as what `applyTo` returns is, with each field as the program
+// writes it: so a type of the program's own that says it's one is told there too.
 
 // What a step that takes a table returned, unchanged. When it's an error that says which fields were wrong, as `applyTo`'s does, each is reported
 // first at the table's cells: the one that set it, or those under it, or those under the nearest record around it that the table set,
@@ -25,7 +25,7 @@ interface SaysWhere for FoundIn, ProblemIn { fn $rendered(self, pathForm: PathFo
 pub fn placed<T, E>(result: Result<T, E>, places: string): Result<T, E> {
   if let Err(why) = result {
     match why {
-      found: SaysWhere => sayPlaces(found.$rendered(PathForm.Accessor, Casing.AsWritten, "type"), readPlaces(places))
+      found: SaysWhere => sayPlaces(found.problems(PathForm.Accessor, Casing.AsWritten, "type"), readPlaces(places))
       problems: Problems => sayPlaces(problems, readPlaces(places))
       _ => {}
     }

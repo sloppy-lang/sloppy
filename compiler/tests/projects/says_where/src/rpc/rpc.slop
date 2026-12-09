@@ -1,0 +1,23 @@
+// A package of a program's own that answers an error in its own wire's shape, as a gRPC library would, with what `std/format` makes public and
+// nothing else: an error that says where in a request each thing wrong with it is gets `INVALID_ARGUMENT`, with a violation for each field in
+// JSON Pointer and snake_case and a union's variant named by `kind`, and any other error gets `INTERNAL`, which says nothing of it.
+import std/format
+
+pub type Violation = { field: string, reason: string, description: string }
+pub type Status = { code: string, violations: List<Violation> }
+
+pub fn statusOf<E>(why: E): Status {
+  return match why {
+    found: format.SaysWhere => Status { code: "INVALID_ARGUMENT", violations: violationsOf(found.problems(pathForm: .Pointer, casing: .SnakeCase, unionTag: "kind")) }
+    _ => Status { code: "INTERNAL", violations: [] }
+  }
+}
+
+// One for each field a problem is about, and one with no field for a problem about the whole request.
+fn violationsOf(said: format.Problems): List<Violation> {
+  return said.problems.flatMap(p => if p.fields.isEmpty() { [Violation { field: "", reason: p.code, description: p.message }] } else { p.fields.map(f => Violation { field: f, reason: p.code, description: p.message }) })
+}
+
+pub fn Status.toString(self): string {
+  return "${self.code}${self.violations.map(v => " [${v.field} ${v.reason}: ${v.description}]").join("")}"
+}

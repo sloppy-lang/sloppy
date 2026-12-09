@@ -2128,6 +2128,25 @@ inner.value, maybe.value, maybe.note
 	testing.expectf(t, code == 0 && output == want, "exit %d:\n%s", code, output)
 }
 
+// A package of the program's own answers what `std/format` found wrong in its own wire's shape, as `http` does, through `format.SaysWhere` and
+// nothing else: with its own path form, casing and union tag, for a `FoundIn`, a `ProblemIn` and the program's own type that says it's one, and
+// with nothing of any other error. A typed route answers that type as a 400 with its problems, in the server's form.
+@(test)
+a_users_package_answers_what_format_says_is_wrong :: proc(t: ^testing.T) {
+	code, output := sloppy_in(".", "run", TESTS_DIR + "/projects/says_where")
+	want := `OK
+INVALID_ARGUMENT [/product_ids/1 unknown_product: there's no such product] [/delivery/address/city_name unknown_city: there's no such city]
+INVALID_ARGUMENT [/gift_note note_on_pickup: a pickup has no note] [/delivery/kind note_on_pickup: a pickup has no note]
+INTERNAL
+INVALID_ARGUMENT [/product_ids/0 unknown_product: there's no such product] [/delivery/kind no_point: a pickup needs a point]
+INVALID_ARGUMENT [ closed: we're closed today]
+INTERNAL
+400 {"type":"about:blank","title":"Bad Request","status":400,"code":"invalid_request","problems":[{"fields":["productIds[0]"],"code":"unknown_product","message":"there's no such product"},{"fields":["delivery.type"],"code":"no_point","message":"a pickup needs a point"}]}
+400 {"type":"about:blank","title":"Bad Request","status":400,"code":"invalid_request","problems":[{"fields":["giftNote","delivery.type"],"code":"note_on_pickup","message":"a pickup has no note"}]}
+`
+	testing.expectf(t, code == 0 && output == want, "exit %d:\n%s", code, output)
+}
+
 // What `into` refuses says what to do next. `tests/err/into.slop` and `into_rest.slop` hold each message to its line, and this holds the help
 // beside it, as a line's comment can only ask for one of the two of each mistake.
 @(test)

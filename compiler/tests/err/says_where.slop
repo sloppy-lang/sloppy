@@ -1,0 +1,21 @@
+// What a type does to be answered as a `format.FoundIn` is, by a route or by a package of a program's own: say `format.SaysWhere` and have its
+// one method, `problems`, which gives `format.Problems`. The interface is `std/format`'s, and `http` has none of its own.
+import std/format
+import std/http
+
+type Lacks: format.SaysWhere = { n: int } // error: Write `fn Lacks.problems(self, pathForm: format.PathForm, casing: format.Casing, unionTag: string): format.Problems`, which `SaysWhere` asks for.
+
+// One problem is still `Problems`, as `ProblemIn.problems` gives it.
+type One: format.SaysWhere = { n: int } // error: `One` conforms to `format.SaysWhere`, but its `problems` returns `format.Problem` where the interface says `format.Problems`
+fn One.problems(self, pathForm: format.PathForm, casing: format.Casing, unionTag: string): format.Problem { return format.Problem { fields: [], code: "c", message: "m" } }
+
+fn status<E>(why: E): int {
+  return match why {
+    found: http.SaysWhere => 400 // error: `format` has one: `format.SaysWhere`, with `import std/format`.
+    _ => 500
+  }
+}
+
+fn main() {
+  print("${status(Lacks { n: 1 })} ${One { n: 1 }.n}")
+}
