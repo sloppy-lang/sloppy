@@ -636,17 +636,27 @@ publish :: proc(unfinished, path: string) {
 // The pieces are written one after another, so text that only needs something put in front of it isn't copied to do it.
 write_atomic :: proc(path: string, pieces: ..string) {
 	unfinished := private_name(path)
-	write :: proc(path: string, pieces: []string) -> os.Error {
-		file := os.open(path, {.Write, .Create, .Trunc}, os.Permissions_Read_All + {.Write_User}) or_return
-		_, err := os.write_strings(file, ..pieces)
-		if closed := os.close(file); err == nil do err = closed
-		return err
-	}
-	if err := write(unfinished, pieces); err != nil {
+	if err := write_pieces(unfinished, pieces); err != nil {
 		fmt.eprintfln("sloppy: can't write %s: %s", unfinished, os.error_string(err))
 		os.exit(1)
 	}
 	publish(unfinished, path)
+}
+
+// As `write_atomic`, for a file that's no loss if it can't be written, as one for another compiler to read: says whether it was.
+try_write_atomic :: proc(path: string, pieces: ..string) -> bool {
+	unfinished := private_name(path)
+	if write_pieces(unfinished, pieces) == nil && os.rename(unfinished, path) == nil do return true
+	_ = os.remove(unfinished)
+	return false
+}
+
+@(private = "file")
+write_pieces :: proc(path: string, pieces: []string) -> os.Error {
+	file := os.open(path, {.Write, .Create, .Trunc}, os.Permissions_Read_All + {.Write_User}) or_return
+	_, err := os.write_strings(file, ..pieces)
+	if closed := os.close(file); err == nil do err = closed
+	return err
 }
 
 write_once :: proc(path, text: string) {

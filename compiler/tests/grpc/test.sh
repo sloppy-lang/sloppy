@@ -14,7 +14,8 @@
 # connect-go's gRPC-Web client calls real.slop's service and fails against grpc-go's, which doesn't speak it, and reflection and grpcurl
 # are asked about the service; without it those are skipped, and say so. All under ASan and UBSan with leak checks, and again in
 # --release, whose free lists ASan bypasses. Then the mappers' failure modes, each said with the file and line, a package made with an
-# empty cache, the decoders fuzzed in memory and the service fuzzed over sockets, and what each half costs a program that doesn't use it.
+# empty cache, and by builds at once with one held while it compiles, the decoders fuzzed in memory and the service fuzzed over sockets, and
+# what each half costs a program that doesn't use it.
 # SLOPPY_GRPC_FUZZ says how many rounds of the first fuzzer. The builds go at once and so do the parts, each with servers and files of its
 # own, so the step is as long as its longest part; a part counts its failures into a file of its name and they're folded in at the end, as
 # tests/h2 does.
@@ -507,6 +508,42 @@ part_empty_cache() {
     fi
 }
 
+# Builds of the program grpc.client runs, at once in a cache of their own. The first check is held as it starts compiling that program's C (see
+# tests/held_cc.sh), and a second makes the same package meanwhile. A build of that program after the second then has the list of headers the
+# second kept, which the first read before there was one, so the files it keeps aren't those the first is compiling. Nothing may take those from
+# under the first: the third removed them, and the first's C compiler found no file. Each succeeds, whether it waits for another or not.
+part_at_once() {
+    local dir=$work/at-once cc="bash $PWD/tests/held_cc.sh" first second made code first_code second_code
+    mkdir -p "$dir/cache"
+    XDG_CACHE_HOME=$dir/cache SLOPPY_CC=$cc SLOPPY_HELD_UNTIL=$dir/go timeout 120 build/sloppy check tests/grpc/small-client.slop >"$dir/first.out" 2>&1 &
+    first=$!
+    echo "$first" >>"$work/started"
+    for _ in $(seq 1 600); do
+        [ -e "$dir/go.waiting" ] || ! kill -0 "$first" 2>/dev/null && break
+        sleep 0.1
+    done
+    XDG_CACHE_HOME=$dir/cache SLOPPY_CC=$cc timeout 120 build/sloppy check tests/grpc/small-client.slop >"$dir/second.out" 2>&1 &
+    second=$!
+    echo "$second" >>"$work/started"
+    # A second that waits for the first goes on once the first is let go, which the C compiler does by itself after ten seconds.
+    while kill -0 "$second" 2>/dev/null && kill -0 "$first" 2>/dev/null; do sleep 0.1; done
+    made=$(ls "$dir"/cache/sloppy/mapper/*/make.slop 2>/dev/null | head -1)
+    XDG_CACHE_HOME=$dir/cache SLOPPY_CC=$cc timeout 120 build/sloppy build -o "$dir/made" "${made:-$dir/nothing-made.slop}" >"$dir/third.out" 2>&1
+    code=$?
+    : >"$dir/go"
+    said() { [ "$1" -eq 0 ] || cut -c1-400 "$2" | sed 's/^/  | /' | head -10; }
+    wait "$first"
+    first_code=$?
+    wait "$second"
+    second_code=$?
+    is "a check held while it builds what makes a package, as others build it, still makes it" 0 "$first_code"
+    said "$first_code" "$dir/first.out"
+    is "and so does one that makes the same package meanwhile" 0 "$second_code"
+    said "$second_code" "$dir/second.out"
+    is "and so does a build of what makes it, after that one" 0 "$code"
+    said "$code" "$dir/third.out"
+}
+
 # The decoders, fuzzed in memory under the sanitizers with a time limit.
 part_fuzz() {
     local seed=$RANDOM$RANDOM
@@ -575,6 +612,7 @@ run_part descriptors part_descriptors
 run_part interop part_interop
 run_part mapper part_mapper
 run_part empty-cache part_empty_cache
+run_part at-once part_at_once
 run_part fuzz part_fuzz
 run_part fuzz-server part_fuzz_server
 run_part costs part_costs

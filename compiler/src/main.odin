@@ -908,6 +908,8 @@ compile :: proc(path, c_source: string, options: Options) -> string {
 		fmt.eprintfln("sloppy: can't create %s: %s", program_dir, os.error_string(err))
 		os.exit(1)
 	}
+	// Another build of this program, as another check making the same package, waits until this one's binary is in place: see `hold_program_dir`.
+	building := hold_program_dir(program_dir)
 	generated := fmt.aprintf("%s/%s%s.c", program_dir, name, options.release ? "-release" : "")
 	c_program_dir, c_program_name = program_dir, name
 	// Stripping loses nothing a panic says: it names its file and line from `sl_where`, in the program's own text.
@@ -1147,6 +1149,7 @@ compile :: proc(path, c_source: string, options: Options) -> string {
 	forget_linked(program_dir)
 	if wasm && !wasm_finish(unfinished, options, strip) do os.exit(1)
 	publish(unfinished, binary)
+	let_go(building)
 	return binary
 }
 

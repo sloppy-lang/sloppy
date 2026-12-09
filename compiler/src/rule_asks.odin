@@ -336,7 +336,7 @@ rules_answered :: proc(path, c_source: string, requests: []string) -> (answers: 
 		if dir != "" {
 			b := strings.builder_make(context.temp_allocator)
 			for answer in answers do fmt.sbprintf(&b, "%s%s\n", answer.answered ? "=" : "x", answer.answered ? answer.text : machine_text(answer.text))
-			_ = os.write_entire_file(fmt.tprintf("%s/%x.answers", dir, key), transmute([]u8)strings.to_string(b))
+			try_write_atomic(fmt.tprintf("%s/%x.answers", dir, key), strings.to_string(b))
 		}
 		return
 	}
@@ -353,8 +353,8 @@ rules_answered :: proc(path, c_source: string, requests: []string) -> (answers: 
 			return answers, true, false
 		}
 	}
-	_ = os.write_entire_file(fmt.tprintf("%s/%x.c", dir, key), transmute([]u8)c_source)
-	_ = os.write_entire_file(fmt.tprintf("%s/%x.asks", dir, key), transmute([]u8)asks)
+	try_write_atomic(fmt.tprintf("%s/%x.c", dir, key), c_source)
+	try_write_atomic(fmt.tprintf("%s/%x.asks", dir, key), asks)
 	return nil, false, !CAN_START_PROGRAMS
 }
 

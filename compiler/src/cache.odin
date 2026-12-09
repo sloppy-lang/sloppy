@@ -27,6 +27,8 @@ PRUNE_COMMAND :: "__prune"
 @(private = "file")
 CACHE_LOCK :: ".lock"
 @(private = "file")
+BUILD_LOCK :: ".build"
+@(private = "file")
 PRUNED_STAMP :: "pruned" // its time is when the cache was last pruned
 
 when ODIN_OS == .Darwin {
@@ -45,10 +47,25 @@ LOCK_EX :: 2
 @(private = "file")
 LOCK_NB :: 4
 
-// Holds `path`, made if it isn't there, for this process alone until it ends, waiting for whoever has it now.
-hold_exclusively :: proc(path: string) {
+// Holds `path`, made if it isn't there, for this process alone, waiting for whoever has it now, until the process ends or `let_go` is given what this returns.
+hold_exclusively :: proc(path: string) -> posix.FD {
 	fd := posix.open(strings.clone_to_cstring(path, context.temp_allocator), {.CREAT, .RDWR, .CLOEXEC}, {.IRUSR, .IWUSR})
 	if fd >= 0 do for flock(fd, LOCK_EX) != 0 && posix.errno() == .EINTR {}
+	return fd
+}
+
+let_go :: proc(held: posix.FD) {
+	if held >= 0 do posix.close(held)
+}
+
+// A program's directory, held by one build of it at a time, from before it writes anything there until its binary is in place. A build keeps its C
+// and objects there under names that hash what they were made from, the list of headers the last build read among it, and removes what earlier builds
+// kept that it doesn't use. So a build that starts once another has written that list removes the C of one that started before, which it may still be
+// compiling: as when checks that each build the program a `grpc.client` runs to make the same package start at once. Instead the later one waits, and
+// then has nothing to compile. The lock goes with the process, so a build that was killed holds nothing, and what it was writing has a name of its own
+// that no other build reads.
+hold_program_dir :: proc(dir: string) -> posix.FD {
+	return hold_exclusively(fmt.tprintf("%s/%s", dir, BUILD_LOCK))
 }
 
 // Makes `dir` if it isn't there and holds a shared lock on it until this process ends, so pruning leaves it alone, and makes its time now. A pruner can move it
@@ -138,16 +155,24 @@ prune_cache :: proc(base: string, unused_for: time.Duration) -> (freed: i64, hel
 				if remove_unheld(e, &freed) do continue
 				held += 1
 			}
+			freed += remove_unfinished(e.fullpath)
 			programs, _ := read_directory(fmt.tprintf("%s/programs", e.fullpath), context.temp_allocator)
 			for p in programs {
 				if strings.has_suffix(p.name, ".gone") do freed += remove_tree(p.fullpath)
-				else if p.type == .Directory && unused(p, cutoff) && !remove_unheld(p, &freed) do held += 1
+				else if p.type != .Directory do continue
+				else if !unused(p, cutoff) do freed += remove_unfinished(p.fullpath)
+				else if !remove_unheld(p, &freed) do held += 1
 			}
 		case e.name == "rule-runner" || e.name == "mapper":
 			inside, _ := read_directory(e.fullpath, context.temp_allocator)
-			for f in inside do if unused(f, cutoff) do freed += remove_tree(f.fullpath)
+			for f in inside {
+				if unused(f, cutoff) do freed += remove_tree(f.fullpath)
+				else if f.type == .Directory do freed += remove_unfinished(f.fullpath)
+			}
+			freed += remove_unfinished(e.fullpath)
 		case strings.has_prefix(e.name, "source-") || strings.has_prefix(e.name, "loops-"):
 			if unused(e, cutoff) do freed += remove_tree(e.fullpath)
+			else do freed += remove_unfinished(e.fullpath)
 		case e.name == "since":
 			// `sloppy test --since`: a program at a commit, each touched when it's used, and in `records`, each package's records and what a run that was
 			// stopped left behind, each by when it was last written. See test_since.odin.
@@ -165,6 +190,26 @@ prune_cache :: proc(base: string, unused_for: time.Duration) -> (freed: i64, hel
 		}
 	}
 	return
+}
+
+// What a process that was killed while it wrote left in `dir`: a file under the name `private_name` gives, or the C compiler's list of what it read beside
+// one, which nothing reads by that name, as what's finished is renamed or linked to the name it's kept by. A build writes one for seconds, so it goes once
+// it's a day old, whichever process's it was.
+@(private = "file")
+remove_unfinished :: proc(dir: string) -> (freed: i64) {
+	entries, _ := read_directory(dir, context.temp_allocator)
+	for f in entries do if is_private_name(f.name) && time.since(f.modification_time) > 24 * time.Hour do freed += remove_tree(f.fullpath)
+	return
+}
+
+// Whether `name` is one `private_name` gave, `NAME.PID.tmp`, or that with `.d` after it.
+is_private_name :: proc(name: string) -> bool {
+	rest := strings.trim_suffix(name, ".d")
+	if !strings.has_suffix(rest, ".tmp") do return false
+	rest = rest[:len(rest) - len(".tmp")]
+	digits := 0
+	for digits < len(rest) && rest[len(rest) - 1 - digits] >= '0' && rest[len(rest) - 1 - digits] <= '9' do digits += 1
+	return digits > 0 && digits + 1 < len(rest) && rest[len(rest) - 1 - digits] == '.'
 }
 
 // A compiler's directory is named for a hash, and for the target after a `-` if it's for another.

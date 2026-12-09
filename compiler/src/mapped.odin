@@ -154,9 +154,9 @@ mapped_space :: proc(pkg: ^Package, d: ^Const_Decl) -> (space: ^Package, is_spac
 			there := fmt.tprintf("%s/%x", shared, shared_key)
 			if path_exists(fmt.tprintf("%s/%s/%s.slop", there, d.name, d.name)) do return mapped_load(pkg, d, strings.clone(there))
 			if why, err := os.read_entire_file(fmt.tprintf("%s.failed", there), context.temp_allocator); err == nil do return failed(pkg, d, strings.clone(string(why)), said_by)
-			_ = os.write_entire_file(fmt.tprintf("%s.make.slop", there), transmute([]u8)program)
-			_ = os.write_entire_file(fmt.tprintf("%s.make.from", there), transmute([]u8)here)
-			_ = os.write_entire_file(fmt.tprintf("%s.make.name", there), transmute([]u8)d.name)
+			try_write_atomic(fmt.tprintf("%s.make.slop", there), program)
+			try_write_atomic(fmt.tprintf("%s.make.from", there), here)
+			try_write_atomic(fmt.tprintf("%s.make.name", there), d.name)
 		}
 		return failed(pkg, d, "this compiler can't run the function that makes it", "A package made when a program is built needs a compiler that can run a program, or whatever runs this one to make it.")
 	}
@@ -178,7 +178,8 @@ mapped_space :: proc(pkg: ^Package, d: ^Const_Decl) -> (space: ^Package, is_spac
 		was_root := os.get_env(MAPPER_ROOT_VARIABLE, context.temp_allocator)
 		was_reads := os.get_env(MAPPER_READS_VARIABLE, context.temp_allocator)
 		was_here, _ := os.get_working_directory(context.temp_allocator)
-		told := fmt.tprintf("%s/reads.told", dir)
+		// Its own, as another build making the same package at once would remove this one's or add to it.
+		told := private_name(fmt.tprintf("%s/reads.told", dir))
 		_ = os.remove(told)
 		os.set_env(MAPPER_ROOT_VARIABLE, root)
 		os.set_env(MAPPER_READS_VARIABLE, told)
@@ -198,7 +199,8 @@ mapped_space :: proc(pkg: ^Package, d: ^Const_Decl) -> (space: ^Package, is_spac
 				said = fmt.tprintf("`%s.%s` ended with %d and said nothing", qualifier.name, callee.name, run.code)
 				help = ""
 			}
-			if shared != "" do _ = os.write_entire_file(fmt.tprintf("%s/%x.failed", shared, shared_key), transmute([]u8)said)
+			_ = os.remove(told)
+			if shared != "" do try_write_atomic(fmt.tprintf("%s/%x.failed", shared, shared_key), said)
 			return failed(pkg, d, said, help)
 		}
 		// What it made first, so that one without its list is made again.
@@ -210,7 +212,7 @@ mapped_space :: proc(pkg: ^Package, d: ^Const_Decl) -> (space: ^Package, is_spac
 	if shared != "" {
 		copy := fmt.tprintf("%s/%x/%s", shared, shared_key, d.name)
 		if (remade || !path_exists(fmt.tprintf("%s/%s.slop", copy, d.name))) && make_directories(copy) == nil {
-			if text, err := os.read_entire_file(made, context.temp_allocator); err == nil do _ = os.write_entire_file(fmt.tprintf("%s/%s.slop", copy, d.name), text)
+			if text, err := os.read_entire_file(made, context.temp_allocator); err == nil do try_write_atomic(fmt.tprintf("%s/%s.slop", copy, d.name), string(text))
 		}
 		// Read from there too, as the other compiler does: a place in the package is then the same file to both, in an error and in
 		// what a panic says of where it was.

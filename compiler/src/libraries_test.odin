@@ -106,8 +106,19 @@ the_cache_keeps_what_is_used :: proc(t: ^testing.T) {
 	_ = os.change_times(base + "/4567/programs/held-2", month_ago, month_ago)
 	made(base + "/4567/programs/used-3", time.now())
 	made(base + "/4567/programs/used-3/.lock", time.now(), false) // which no build holds now
+	// What a build that was killed was writing, under a name of its own, goes once it's a day old, from what's used and kept too; what's finished stays.
+	made(base + "/4567/programs/used-3/used-0123456789abcdef.o", month_ago, false)
+	made(base + "/4567/programs/used-3/used-0123456789abcdef.o.4242.tmp", month_ago, false)
+	made(base + "/4567/programs/used-3/used-0123456789abcdef.o.4242.tmp.d", month_ago, false)
+	made(base + "/4567/programs/used-3/used-fedcba9876543210.o.4243.tmp", time.now(), false) // a build's now
 	_ = os.change_times(base + "/4567/programs/used-3", time.now(), time.now())
+	made(base + "/4567/sloppy.o.4242.tmp", time.time_add(time.now(), -25 * time.Hour), false)
+	made(base + "/4567/sloppy.o.4243.tmp", time.now(), false)
 	_ = os.change_times(base + "/4567", month_ago, month_ago)
+	made(base + "/mapper/fedc", time.now())
+	made(base + "/mapper/fedc/reads.told.4242.tmp", month_ago, false)
+	made(base + "/mapper/fedc/reads", month_ago, false)
+	_ = os.change_times(base + "/mapper/fedc", time.now(), time.now())
 	made(base + "/89ab", time.now()) // from before there were locks, used today
 	made(base + "/rule-runner", time.now())
 	made(base + "/rule-runner/aaaa", month_ago, false)
@@ -118,6 +129,13 @@ the_cache_keeps_what_is_used :: proc(t: ^testing.T) {
 	testing.expectf(t, code == 0 && output == "", "exit %d:\n%s", code, output)
 	for gone in ([]string{"0123abcd", "4567/programs/gone-1", "rule-runner/aaaa", "source-1"}) do testing.expectf(t, !path_exists(fmt.tprintf("%s/%s", base, gone)), "%s wasn't pruned", gone)
 	for kept in ([]string{"4567", "4567/programs/held-2", "4567/programs/used-3", "89ab", "rule-runner/bbbb", "notes.txt"}) do testing.expectf(t, path_exists(fmt.tprintf("%s/%s", base, kept)), "%s was pruned", kept)
+	for gone in ([]string{"4567/programs/used-3/used-0123456789abcdef.o.4242.tmp", "4567/programs/used-3/used-0123456789abcdef.o.4242.tmp.d", "4567/sloppy.o.4242.tmp", "mapper/fedc/reads.told.4242.tmp"}) {
+		testing.expectf(t, !path_exists(fmt.tprintf("%s/%s", base, gone)), "%s, left by a build that was killed, wasn't pruned", gone)
+	}
+	for kept in ([]string{"4567/programs/used-3/used-0123456789abcdef.o", "4567/programs/used-3/used-fedcba9876543210.o.4243.tmp", "4567/sloppy.o.4243.tmp", "mapper/fedc/reads"}) {
+		testing.expectf(t, path_exists(fmt.tprintf("%s/%s", base, kept)), "%s was pruned", kept)
+	}
+	for name in ([]string{"x.c", "x.tmp", ".1.tmp", "x.1a.tmp", "x.c.tmp"}) do testing.expectf(t, !is_private_name(name), "%s was taken for a private name", name)
 
 	// `clean` takes what nothing holds, however new, but not a directory with no lock from the last hour, which a compiler from before there were locks could be using.
 	here, _ := os.get_working_directory(context.allocator)
