@@ -57,7 +57,7 @@ pub fn PlainDate.of(year: int, month: int, day: int): Result<PlainDate, Error> {
   if day < 1 || day > daysIn(year, month) {
     return Err(Error("${yearText(year)}-${pad2(month)} has no day ${day}"))
   }
-  return PlainDate { year, month, day }
+  return Ok(PlainDate { year, month, day }.expect("checked above"))
 }
 
 // Exactly `2026-11-02`. Years outside 0 to 9999 have a sign and six digits, as ISO 8601 does: `-000001-01-01`.
@@ -310,7 +310,7 @@ pub fn PlainTime.of(hour: int, minute: int, second: int = 0, nanosecond: int = 0
   if minute < 0 || minute > 59 { return Err(Error("the minute ${minute} isn't from 0 to 59")) }
   if second < 0 || second > 59 { return Err(Error("the second ${second} isn't from 0 to 59")) }
   if nanosecond < 0 || nanosecond > 999999999 { return Err(Error("the nanosecond ${nanosecond} isn't from 0 to 999999999")) }
-  return PlainTime { hour, minute, second, nanosecond }
+  return Ok(PlainTime { hour, minute, second, nanosecond }.expect("checked above"))
 }
 
 // `14:05`, `14:05:30` or `14:05:30.25`, with up to nine digits after the point. A leap second, `23:59:60`, is parsed as `23:59:59`.
