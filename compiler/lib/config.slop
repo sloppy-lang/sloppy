@@ -364,12 +364,9 @@ fn Reader.fields(self, pointer: string, closer: int?, depth: int, opened: int): 
     let keyAt = self.at
     let keyPlace = self.here()
     let key = try self.key()
-    if out.has(key) {
-      self.at = keyAt
-      return Err(self.fail("`${key}` is set twice"))
-    }
+    if out.has(key) { return Err(self.failAt(keyAt, "this key is set twice")) }
     self.skipSpace()
-    if self.byte() != Some(0x3A) { return Err(self.fail("`${key}` needs a `:` and its value after it")) }
+    if self.byte() != Some(0x3A) { return Err(self.fail("a `:` should be here, after the key, and then its value")) }
     self.at += 1
     self.skipLines()
     self.lines.put("#${pointer}/${escaped(key)}", keyPlace)
@@ -388,7 +385,7 @@ fn Reader.afterItem(self, closer: int?): Result<void, string> {
     self.at += 1
     return Ok()
   }
-  if b != 0x0A && Some(b) != closer { return Err(self.fail("`${self.text.slice(self.at, to: self.at + 1)}` after a value, where a new line or a `,` should be")) }
+  if b != 0x0A && Some(b) != closer { return Err(self.fail("a new line or a `,` should be here, after the value")) }
   return Ok()
 }
 
@@ -430,7 +427,7 @@ fn Reader.value(self, pointer: string, depth: int): Result<json.Value, string> {
   if word == "None" { return Ok(json.Value.Null) }
   self.at = start
   if word.isEmpty() { return Err(self.fail("a value should be here: anything but a number, `true`, `false` or `None` goes in quotes")) }
-  return Err(self.fail("`${word}` has to be in quotes, as \"${word}\""))
+  return Err(self.fail("this has to be in quotes, as anything but a number, `true`, `false` or `None` does"))
 }
 
 fn Reader.list(self, pointer: string, depth: int): Result<json.Value, string> {
@@ -468,7 +465,7 @@ fn Reader.variant(self, pointer: string, depth: int): Result<json.Value, string>
     self.skipLines()
     let value = try self.value("${pointer}/value", depth + 1)
     self.skipLines()
-    if self.byte() != Some(0x29) { return Err(self.fail("this should be the `)` of `.${name}(`")) }
+    if self.byte() != Some(0x29) { return Err(self.fail("a `)` should be here, to close the variant's `(`")) }
     self.at += 1
     return Ok(json.Value.Fields(Map.empty<string, json.Value>().put("type", json.Value.Text(name)).put("value", value)))
   }
@@ -487,7 +484,7 @@ fn Reader.number(self): Result<json.Value, string> {
   let digits = written.replace("_", "")
   if $isNumber(digits) { return Ok($numbered(digits)) }
   self.at = start
-  return Err(self.fail("`${written}` isn't a number, so it has to be in quotes, as \"${written}\""))
+  return Err(self.fail("this isn't a number, so it has to be in quotes"))
 }
 
 // Whether the next three bytes are all this one, which is how a multi-line string opens and closes.

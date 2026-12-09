@@ -123,26 +123,34 @@ fn main() {
   print(failure(config.loadFrom<App>(base, env: "SHOP", environment: name => wrong.get(name), profiles: []))) // expect: the configuration has 1 problem:
   // expect:   SHOP_DATABASE_POOL_MAX: database.pool.max: this has to be a whole number, and it's text
 
-  for text in ["wait: 2s", "a: 127.0.0.1", "a: prod", "a: \"${"$"}{HOME}\"", "a: \"open", "a: {", "a: [1", "a 1", "a: 1 b: 2", "a: 1\na: 2", "a: /var/log", "a: \"\\q\"", "a: \"\"\"x\"\"\"", "a: \"\"\"\n  x\n  y\"\"\"", "a: \"\"\"\n    x\n  y\n    \"\"\"", "a: ```\nx\n"] {
+  for text in ["wait: 2s", "a: 127.0.0.1", "a: prod", "a: \"${"$"}{HOME}\"", "a: \"open", "a: {", "a: [1", "a 1", "a: 1 b: 2", "a: 1\na: 2", "a: /var/log", "a: \"\\q\"", "a: \"\"\"x\"\"\"", "a: \"\"\"\n  x\n  y\"\"\"", "a: \"\"\"\n    x\n  y\n    \"\"\"", "a: ```\nx\n", "password: hunter2", "hunter2: 1\nhunter2: 2", "a: {\n  hunter2: 1\n  hunter2: 2\n}", "pin: 31337hunter2", "hunter2 1", "a: 1 hunter2: 2", "a: .Hunter2(1 2)"] {
     write("${d}/syntax.scoop", text)
     print(failure(config.loadFrom<App>("${d}/syntax.scoop", environment: none, profiles: [])).replace(d, "D").replace("the configuration has 1 problem:\n  D/syntax.scoop:", ""))
   }
-  // expect: 1:7: `2s` isn't a number, so it has to be in quotes, as "2s"
-  // expect: 1:4: `127.0.0.1` isn't a number, so it has to be in quotes, as "127.0.0.1"
-  // expect: 1:4: `prod` has to be in quotes, as "prod"
+  // expect: 1:7: this isn't a number, so it has to be in quotes
+  // expect: 1:4: this isn't a number, so it has to be in quotes
+  // expect: 1:4: this has to be in quotes, as anything but a number, `true`, `false` or `None` does
   // expect: 1:5: a file can't use `${...}`: write `\$`, or use a raw string in backticks
   // expect: 1:9: this string is never closed
   // expect: 1:4: this `{` is never closed
   // expect: 1:4: this `[` is never closed
-  // expect: 1:3: `a` needs a `:` and its value after it
-  // expect: 1:6: `b` after a value, where a new line or a `,` should be
-  // expect: 2:1: `a` is set twice
+  // expect: 1:3: a `:` should be here, after the key, and then its value
+  // expect: 1:6: a new line or a `,` should be here, after the value
+  // expect: 2:1: this key is set twice
   // expect: 1:4: a value should be here: anything but a number, `true`, `false` or `None` goes in quotes
   // expect: 1:7: this escape isn't one a string has
   // expect: 1:4: the text of a multi-line string starts on the line after `"""`
   // expect: 1:4: the closing `"""` of a multi-line string goes on its own line
   // expect: 3:1: this line of a multi-line string is indented less than its closing `"""`
   // expect: 1:4: this string is never closed
+  // A settings file can hold a secret, and what's wrong with it ends up in a log, so what's said quotes nothing of it: where says which.
+  // expect: 1:11: this has to be in quotes, as anything but a number, `true`, `false` or `None` does
+  // expect: 2:1: this key is set twice
+  // expect: 3:3: this key is set twice
+  // expect: 1:6: this isn't a number, so it has to be in quotes
+  // expect: 1:9: a `:` should be here, after the key, and then its value
+  // expect: 1:6: a new line or a `,` should be here, after the value
+  // expect: 1:15: a `)` should be here, to close the variant's `(`
 
   // A multi-line string is read as a program's is: what's before its closing quotes comes off each line, a blank line can have less, and escapes are read in
   // `"""` and not in backticks. What comes after it is still on the line it's on.

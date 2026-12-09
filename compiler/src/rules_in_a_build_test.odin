@@ -1046,10 +1046,10 @@ fn main(args: List<string>): Result<void> {
 	code, output = said(t, env[:], "check", "--machine", source)
 	testing.expectf(t, code == 1 && strings.contains(output, "config/app.prod.scoop\t1\t7\t1\tthis `{` is never closed"), "exit %d:\n%s", code, output)
 
-	// What's wrong in a file can be that it can't be read as one.
+	// What's wrong in a file can be that it can't be read as one, which is said where, and not with what the file has there.
 	write_program(t, dir, {{"a.slop", program}, {"config/app.scoop", "port 9090\n"}})
 	code, output = said(t, env[:], "check", source)
-	testing.expectf(t, code == 1 && strings.contains(output, "config/app.scoop:1:"), "exit %d:\n%s", code, output)
+	testing.expectf(t, code == 1 && strings.contains(output, "config/app.scoop:1:6: error: a `:` should be here, after the key, and then its value"), "exit %d:\n%s", code, output)
 
 	// With the file right, a setting nothing gives is said by the program, as an `Err`, and a path that's only known then is read then.
 	write_program(t, dir, {{"a.slop", program}, {"config/app.scoop", "port: 9090\npool: { max: 40 }\n"}, {"config/app.prod.scoop", "url: \"there\"\n"}, {"wrong.scoop", "prot: 1\n"}})
