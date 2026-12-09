@@ -9,7 +9,7 @@ type UserId(int)
 fn main() {
   let e = Error("boom")
   let maybe: Error? = Some(e)
-  print(e.message() ?? "") // error: Write `e.message`. `sloppy fix` takes them off every one.
+  print(e.message().trim()) // error: Write `e.message`. `sloppy fix` takes them off every one.
   print(maybe?.message() ?? "none") // error: Write `maybe?.message`.
   print("${e.message}, ${maybe?.message ?? "none"}, ${Named("n").text}")
   let read = [e].map(Error.message) // error: `Error.message` isn't a function, as `.message` reads what one holds: write `x => x.message`

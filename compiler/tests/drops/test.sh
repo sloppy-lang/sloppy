@@ -111,7 +111,7 @@ many=$work/many.slop
     echo "import std/tasks { Weak, catchPanic }"
     echo "type Target = { n: int }"
     echo "fn across(f: fn(): string): string {"
-    echo "  let answer = catchPanic(() => { scope s { return s.parallel(f).wait() } }) else e { return e.message() }"
+    echo "  let answer = catchPanic(() => { scope s { return s.parallel(f).wait() } }) else e { return e.message }"
     echo "  return answer"
     echo "}"
     for i in $(seq 1 $n); do

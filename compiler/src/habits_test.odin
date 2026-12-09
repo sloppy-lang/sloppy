@@ -8,8 +8,8 @@ import "core:testing"
 
 // What someone from TypeScript, Rust or Kotlin writes first: each file in `tests/habits` is one such program. These count how many get a next
 // step on their first error. They only go up: lowering one means a message got worse.
-HABITS_REJECTED_AT_LEAST :: 70
-HABITS_HELPED_AT_LEAST :: 69 // 70 until `pair.0` lost its own error, on 2026-11-19, as old spellings did
+HABITS_REJECTED_AT_LEAST :: 69 // 70 until `e.message` became how an `Error`'s message is read, on 2026-12-10, which p60 writes
+HABITS_HELPED_AT_LEAST :: 68 // 70 until `pair.0` lost its own error, on 2026-11-19, as old spellings did, and 69 until p60 compiled
 
 // The same for every mistake in `tests/err`, as a share of all of them.
 MISTAKES_HELPED_PERCENT_AT_LEAST :: 69

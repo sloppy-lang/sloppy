@@ -33,7 +33,7 @@ fn read(raw: string): Result<Slug> {
 fn readsIt(raw: string): string {
   return match read(raw) { // related `read(raw)`: read here
     Ok(s) => s.value
-    Err(e) => e.value
+    Err(e) => e.message
   }
 }
 

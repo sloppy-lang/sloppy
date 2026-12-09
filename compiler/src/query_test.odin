@@ -514,7 +514,7 @@ renames_that_work_leave_a_program_that_checks :: proc(t: ^testing.T) {
 		{"a_map_in_sql", "store/store.slop", "person =>", 0, 0, "someone", 3, 1, {"store/store.slop", "${people.map(someone => (someone.id, someone.name))}"}},
 		{"type_in_a_query", "store/store.slop", "Person = {", 0, 0, "Human", 4, 1, {"store/store.slop", "db.sql<Human> {", "store/store.slop", "Result<List<Human>, DbError>"}},
 		{"while_let", "main.slop", "last = names", 0, 0, "latest", 2, 1, {"main.slop", "while let latest = names.get(seen)", "main.slop", "latest.isEmpty()"}},
-		{"else_binding", "main.slop", "problem {", 0, 0, "why", 2, 1, {"main.slop", "else why {", "main.slop", "print(why.message())"}},
+		{"else_binding", "main.slop", "problem {", 0, 0, "why", 2, 1, {"main.slop", "else why {", "main.slop", "print(why.message)"}},
 		{"for_index", "main.slop", "seen += at", 0, 8, "index", 2, 1, {"main.slop", "for index, name in names", "main.slop", "seen += index"}},
 		{"method_a_has_arm_asks_for", "main.slop", "shown(self", 0, 0, "seen", 3, 1, {"main.slop", "fn Badge.seen(self", "main.slop", "has seen => value.seen()"}},
 	}
