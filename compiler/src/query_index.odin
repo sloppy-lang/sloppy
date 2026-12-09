@@ -1723,6 +1723,8 @@ walk_query :: proc(w: ^Walker, q: ^Sql_Query) {
 			first_of_number[ph.number] = ph
 			continue
 		}
+		// One `${...}` that the SQL reads more than once, as `set ${patch}` into a column of JSON does, is in one place, whose uses are there.
+		if ph.source == first.source do continue
 		// The same text, trimmed the same, somewhere else.
 		first_inner := skip_spaces(text, first.source + 2)
 		this_inner := skip_spaces(text, ph.source + 2)
