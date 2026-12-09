@@ -3085,7 +3085,7 @@ building_without_saying_where_writes_it_here :: proc(t: ^testing.T) {
 @(test)
 marshalling_crosses_packages :: proc(t: ^testing.T) {
 	code, output := sloppy_in(".", "run", PROJECTS + "/marshal")
-	want := "{\"type\":\"Full\",\"item\":3}\nSome(Boxed(2))\n[\"id invalid\", \"when.on invalid\", \"when.count invalid\"]\ntrue\n"
+	want := "{\"type\":\"Full\",\"item\":3}\nSome(Boxed(2))\n[\"id invalid\", \"when.on not_a_date\", \"when.count invalid\"]\ntrue\n"
 	testing.expectf(t, code == 0 && output == want, "exit %d:\n%s", code, output)
 }
 
@@ -3219,6 +3219,8 @@ programs_without_log :: proc() -> []string {
 		if strings.contains(source, "import std/fetch") do continue
 		// So does PostgreSQL's `Db.connect`, for its `oauthToken`.
 		if strings.contains(source, "Db.connect(") do continue
+		// And `mail`, for a server's password.
+		if strings.contains(source, "import std/mail") do continue
 		// These reach what comes after the cut part, whose names are numbered after it: an unnamed union on the wire, and the prelude's newest conveniences.
 		if strings.has_suffix(path, "marshal_union.slop") || strings.has_suffix(path, "conveniences_more.slop") || strings.has_suffix(path, "http_page.slop") || strings.has_suffix(path, "http_cookies.slop") do continue
 		if strings.contains(source, "import std/log") || strings.contains(source, "StringTemplate") || strings.contains(source, "Redacted") || strings.contains(source, "TaskLocal") do continue

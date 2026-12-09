@@ -72,7 +72,7 @@ test "where a request goes" {
 }
 
 // A request the store refused, and why.
-type Refusal = { status: int, code: string, message: string }
+type Denial = { status: int, code: string, message: string }
 
 type Stored = { bytes: Bytes, contentType: string, metadata: List<(string, string)>, etag: string, modified: Instant }
 type Pending = { key: string, contentType: string, metadata: List<(string, string)>, parts: Map<int, Stored> }
@@ -147,11 +147,11 @@ fn reply(status: http.Status, contentType: string, body: Bytes): http.Response {
   return http.status(status, "") with { headers: http.file("unused", contentType: contentType).headers, bytes: Some(body) }
 }
 
-fn refused(why: Refusal): http.Response {
+fn refused(why: Denial): http.Response {
   return errorReply(http.Status.fromCode(why.status) ?? .Forbidden, why.code, why.message)
 }
 
-fn deny(code: string, message: string, status: int = 403): Result<void, Refusal> { return Err(Refusal { status, code, message }) }
+fn deny(code: string, message: string, status: int = 403): Result<void, Denial> { return Err(Denial { status, code, message }) }
 
 // The query's names and values, decoded.
 fn pairsOf(query: string): List<(string, string)> {
@@ -187,15 +187,15 @@ fn expected(req: http.Request, query: List<(string, string)>, names: List<string
   return crypto.hmacSha256(key, toSign).toHex()
 }
 
-fn Store.checkScope(self, credential: string, stamp: string): Result<string, Refusal> {
-  let (access, scope) = credential.splitOnce("/") else { return Err(Refusal { status: 400, code: "AuthorizationHeaderMalformed", message: "no scope" }) }
-  if access != ACCESS { return Err(Refusal { status: 403, code: "InvalidAccessKeyId", message: "The AWS Access Key Id you provided does not exist in our records." }) }
-  if scope != "${stamp.slice(0, to: 8)}/us-east-1/s3/aws4_request" { return Err(Refusal { status: 400, code: "AuthorizationHeaderMalformed", message: "wrong scope ${scope}" }) }
+fn Store.checkScope(self, credential: string, stamp: string): Result<string, Denial> {
+  let (access, scope) = credential.splitOnce("/") else { return Err(Denial { status: 400, code: "AuthorizationHeaderMalformed", message: "no scope" }) }
+  if access != ACCESS { return Err(Denial { status: 403, code: "InvalidAccessKeyId", message: "The AWS Access Key Id you provided does not exist in our records." }) }
+  if scope != "${stamp.slice(0, to: 8)}/us-east-1/s3/aws4_request" { return Err(Denial { status: 400, code: "AuthorizationHeaderMalformed", message: "wrong scope ${scope}" }) }
   return Ok(scope)
 }
 
 // Whether a request is signed as S3 wants, in its headers or, for a link, its query.
-fn Store.check(self, req: http.Request): Result<void, Refusal> {
+fn Store.check(self, req: http.Request): Result<void, Denial> {
   let pairs = pairsOf(req.query)
   let named = (name: string) => valueOf(pairs, name)
   if let signature = named("X-Amz-Signature") {

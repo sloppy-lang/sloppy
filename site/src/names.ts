@@ -25,7 +25,7 @@ export type Part = { title: string; id: string; entries: Entry[] };
 // prelude that's in none of these stops the build.
 const prelude = [
   { title: "Text and numbers", types: ["string", "Char", "Chars", "Graphemes", "NormalForm", "Bytes", "MutBytes", "bool", "int", "float", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32"] },
-  { title: "Optionals and errors", types: ["Option", "Result", "Error"] },
+  { title: "Optionals and errors", types: ["Option", "Result", "Error", "Refusal"] },
   { title: "Collections", types: ["List", "MutList", "Range"] },
   { title: "Tasks", types: ["Scope", "Task", "Channel", "Recv"] },
   { title: "Time", types: ["Duration", "RoundingMode"] },
