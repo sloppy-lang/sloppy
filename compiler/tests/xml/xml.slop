@@ -24,6 +24,13 @@ fn wrong(text: string): string {
   }
 }
 
+fn wrongBytes(text: string): string {
+  return match xml.parseBytes(text.toBytes()) {
+    Ok(_) => "read"
+    Err(e) => "${e}"
+  }
+}
+
 fn written(doc: xml.Document): string { return xml.write(doc, declaration: false).expect("a document that can be written") }
 
 fn unwritable(root: xml.Element): string {
@@ -228,7 +235,7 @@ test "bytes in each encoding" {
   let windows = Bytes.join(["<?xml version='1.0' encoding='Windows-1252'?><a>bl".toBytes(), Bytes.new([0xE5]), "b".toBytes(), Bytes.new([0xE6]), "r ".toBytes(), Bytes.new([0x80, 0x20, 0x93, 0x94, 0x81]), "</a>".toBytes()])
   assert xml.parseBytes(windows).expect("Windows-1252").root.text() == "blåbær € “”\u{81}"
   let other = xml.parseBytes("<?xml version=\"1.0\" encoding=\"KOI8-R\"?><a/>".toBytes())
-  assert other == Err(format.Invalid { line: 1, column: 20, why: "this says it's in `KOI8-R`, which isn't an encoding this reads: those are UTF-8, UTF-16, ISO-8859-1 and Windows-1252" })
+  assert other == Err(format.Invalid { line: 1, column: 20, why: "this says it's in an encoding this doesn't read: those are UTF-8, UTF-16, ISO-8859-1 and Windows-1252" })
   let bad = xml.parseBytes(Bytes.join(["<a>\n  <b>".toBytes(), Bytes.new([0xE6]), "</b></a>".toBytes()]))
   assert bad == Err(format.Invalid { line: 2, column: 6, why: "there are bytes here that aren't UTF-8" })
 }
@@ -236,33 +243,73 @@ test "bytes in each encoding" {
 test "where it's wrong, and what was expected" {
   cases {
     text                            | says
-    "<a>\n  <b>\n    <c></b>\n</a>" | "line 3, column 8: `</b>` is where `</c>` should be, as `<c>` is the element that's open"
-    "<a>\n<b>"                      | "line 2, column 4: the document ends inside `<b>`, which is never closed"
-    "<a k=v/>"                      | "line 1, column 6: the value of `k` has to be in quotes"
+    "<a>\n  <b>\n    <c></b>\n</a>" | "line 3, column 8: this closing tag doesn't match the element that's open"
+    "<a>\n<b>"                      | "line 2, column 4: the document ends inside an element that's never closed"
+    "<a k=v/>"                      | "line 1, column 6: an attribute's value has to be in quotes"
     "<a>\n\n fish & chips</a>"      | "line 3, column 7: this `&` doesn't start a reference, and one that's only a character is written `&amp;`"
-    "<a>&nbsp;</a>"                 | "line 1, column 4: `&nbsp;` isn't an entity XML has, which are `&lt;`, `&gt;`, `&amp;`, `&quot;` and `&apos;`, and what a DOCTYPE declares isn't read"
+    "<a>&nbsp;</a>"                 | "line 1, column 4: this isn't an entity XML has, which are `&lt;`, `&gt;`, `&amp;`, `&quot;` and `&apos;`, and what a DOCTYPE declares isn't read"
     "<a>blåbær\n  æ<</a>"           | "line 2, column 5: this `<` doesn't start a tag, and one that's only a character is written `&lt;`"
-    "<x:a/>"                        | "line 1, column 2: the prefix `x` isn't declared, as `xmlns:x=\"...\"` on this element or one around it would"
-    "<a k='1' k='2'/>"              | "line 1, column 10: the attribute `k` is here twice"
+    "<x:a/>"                        | "line 1, column 2: this name's prefix isn't declared, as an `xmlns:` with the prefix on this element or one around it would"
+    "<a k='1' k='2'/>"              | "line 1, column 10: this attribute is here twice"
     "<a k='x"                       | "line 1, column 1: the document ends inside a tag, in a value whose quote is never closed"
     ""                              | "line 1, column 1: there's no root element, which a document has to have"
-    "<a/><b/>"                      | "line 1, column 5: `<b>` is a second root element, and a document has one"
+    "<a/><b/>"                      | "line 1, column 5: this is a second root element, and a document has one"
   }
   assert wrong(text) == says
+}
+
+let NOT_AN_ENTITY = "this isn't an entity XML has, which are `&lt;`, `&gt;`, `&amp;`, `&quot;` and `&apos;`, and what a DOCTYPE declares isn't read"
+
+// A document can come from anyone, as a request's body does, and what's said of it goes back to them. So it says what's wrong and where, and quotes nothing
+// that was written: no name, entity, value, character or encoding of the document's.
+test "what's wrong with a document's syntax never quotes it" {
+  cases {
+    text                                                 | says
+    "<a>&secret;</a>"                                    | "line 1, column 4: ${NOT_AN_ENTITY}"
+    "<a k='&secret;'/>"                                  | "line 1, column 7: ${NOT_AN_ENTITY}"
+    "<a>&#xFFFE;</a>"                                    | "line 1, column 4: this character reference is to a character a document can't have"
+    "<a>\u{1}</a>"                                       | "line 1, column 4: this is a control character, U+FFFE or U+FFFF, which a document can't have"
+    "<secret:a/>"                                        | "line 1, column 2: this name's prefix isn't declared, as an `xmlns:` with the prefix on this element or one around it would"
+    "<a secret:k='1'/>"                                  | "line 1, column 4: this name's prefix isn't declared, as an `xmlns:` with the prefix on this element or one around it would"
+    "<a:secret:b/>"                                      | "line 1, column 2: this isn't a name: a `:` goes between a prefix and a name, once"
+    "<secret></elsewhere>"                               | "line 1, column 9: this closing tag doesn't match the element that's open"
+    "</secret>"                                          | "line 1, column 1: this closing tag is for an element that was never opened"
+    "<a/><secret/>"                                      | "line 1, column 5: this is a second root element, and a document has one"
+    "<secret>"                                           | "line 1, column 9: the document ends inside an element that's never closed"
+    "<a secret/>"                                        | "line 1, column 10: an attribute's name is followed by `=` and a value in quotes"
+    "<a secret=v/>"                                      | "line 1, column 11: an attribute's value has to be in quotes"
+    "<a secret='1' secret='2'/>"                         | "line 1, column 15: this attribute is here twice"
+    "<a xmlns:secret='urn:a' xmlns:secret='urn:b'/>"     | "line 1, column 25: this namespace declaration is here twice"
+    "<a xmlns:secret=''/>"                               | "line 1, column 4: a prefix can't be given an empty namespace: only the default one can be taken away"
+    "<a xmlns:1secret='urn:x'/>"                         | "line 1, column 4: a prefix has to be a name, and this one isn't"
+    "<?xml version='9.secret'?><a/>"                     | "line 1, column 6: this says it's a version of XML other than `1.0`, which is the only one read"
+    "<?xml version='1.0' encoding='1secret'?><a/>"       | "line 1, column 20: this isn't the name of an encoding"
+    "<a><?XmL secret?></a>"                              | "line 1, column 6: `xml`, in any case, is a `<?` name kept for XML itself"
+  }
+  let said = wrong(text)
+  assert said == says
+  for quoted in ["secret", "elsewhere", "FFFE;", "U+0001", "9.", "XmL"] { assert !said.contains(quoted) }
+}
+
+test "an encoding a document says it's in is named only as this reads it, if it does" {
+  assert wrongBytes("<?xml version=\"1.0\" encoding=\"secret-8\"?><a/>") == "line 1, column 20: this says it's in an encoding this doesn't read: those are UTF-8, UTF-16, ISO-8859-1 and Windows-1252"
+  assert wrongBytes("<?xml version=\"1.0\" encoding=\"utf-16\"?><a/>") == "line 1, column 20: this says it's in UTF-16 and has no byte order mark, which UTF-16 has to start with"
+  let latin = xml.parseBytes(Bytes.join([Bytes.new([0xEF, 0xBB, 0xBF]), "<?xml version=\"1.0\" encoding=\"latin1\"?><a/>".toBytes()]))
+  assert latin.mapErr(e => "${e}") == Err("line 1, column 20: this says it's in ISO-8859-1, and its first bytes say it's UTF-8")
 }
 
 test "many attributes, one of them twice" {
   let many = each(0, 40, i => "k${i}='${i}'").join(" ")
   assert read("<a ${many}/>").root.attributes.length == 40
-  assert wrong("<a ${many} k7='again'/>") == "line 1, column ${4 + many.length + 1}: the attribute `k7` is here twice"
-  assert wrong("<a xmlns:p='urn:p' xmlns:q='urn:p' ${many} p:z='1' q:z='2'/>").endsWith("the attribute `q:z` is here twice")
+  assert wrong("<a ${many} k7='again'/>") == "line 1, column ${4 + many.length + 1}: this attribute is here twice"
+  assert wrong("<a xmlns:p='urn:p' xmlns:q='urn:p' ${many} p:z='1' q:z='2'/>").endsWith("this attribute is here twice")
 }
 
 test "a billion laughs is refused, and nothing grows" {
   let levels = each(1, 10, i => "<!ENTITY lol${i} \"${"&lol${if i == 1 { "" } else { "${i - 1}" }};".repeat(10)}\">").join("\n")
   let attack = "<?xml version=\"1.0\"?>\n<!DOCTYPE lolz [\n<!ENTITY lol \"lol\">\n${levels}\n]>\n<lolz>&lol9;</lolz>"
   let said = wrong(attack)
-  assert said == "line 14, column 7: `&lol9;` isn't an entity XML has, which are `&lt;`, `&gt;`, `&amp;`, `&quot;` and `&apos;`, and what a DOCTYPE declares isn't read"
+  assert said == "line 14, column 7: this isn't an entity XML has, which are `&lt;`, `&gt;`, `&amp;`, `&quot;` and `&apos;`, and what a DOCTYPE declares isn't read"
   assert xml.parse(attack, doctype: .Refuse) == Err(format.Invalid { line: 2, column: 1, why: "there's a `<!DOCTYPE` here, which is refused, as `doctype: .Refuse` says" })
   // With the entity left out, what's read is what's written and no more.
   let harmless = read(attack.replace("&lol9;</lolz>", "</lolz>"))
@@ -276,15 +323,15 @@ test "an external entity is refused, and names nothing to read" {
   for system in ["file://${path}", path, "http://127.0.0.1:1/secret", "expect://id"] {
     let attack = "<?xml version=\"1.0\"?>\n<!DOCTYPE foo [ <!ENTITY xxe SYSTEM \"${system}\"> ]>\n<foo>&xxe;</foo>"
     let said = wrong(attack)
-    assert said.startsWith("line 3, column 6: `&xxe;` isn't an entity XML has")
+    assert said.startsWith("line 3, column 6: this isn't an entity XML has")
     assert !said.contains("the secret")
     let inValue = wrong("<!DOCTYPE foo [ <!ENTITY xxe SYSTEM \"${system}\"> ]><foo bar=\"&xxe;\"/>")
-    assert inValue.contains("`&xxe;` isn't an entity XML has")
+    assert inValue.contains("this isn't an entity XML has")
     // A DOCTYPE that only names a file is read past, and the file isn't.
     let named = read("<!DOCTYPE foo SYSTEM \"${system}\"><foo>plain</foo>")
     assert named.root.text() == "plain"
     let parameter = wrong("<!DOCTYPE foo [ <!ENTITY % dtd SYSTEM \"${system}\"> %dtd; ]><foo>&exfiltrate;</foo>")
-    assert parameter.contains("`&exfiltrate;` isn't an entity XML has")
+    assert parameter.contains("this isn't an entity XML has")
   }
 }
 
@@ -408,7 +455,7 @@ test "after an Err, the same Err" {
   assert reader.finish() == first
   let unfinished = xml.reader()
   assert unfinished.add("<a><b>".toBytes()).isOk()
-  assert unfinished.finish().mapErr(e => "${e}") == Err("line 1, column 7: the document ends inside `<b>`, which is never closed")
+  assert unfinished.finish().mapErr(e => "${e}") == Err("line 1, column 7: the document ends inside an element that's never closed")
 }
 
 test "a tag a byte at a time is looked at once" (timeout: "60s") {

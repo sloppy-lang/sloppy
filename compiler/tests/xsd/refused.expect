@@ -81,7 +81,7 @@ no-namespace-not-imported: refused: no-namespace-not-imported.xsd, line 6, colum
 not-imported-namespace: refused: not-imported-namespace.xsd, line 3, column 3: `o:Code` is in the namespace `urn:example:other`, which this schema document doesn't `import`
 not-namespace: refused: not-namespace.xsd, line 6, column 9: `notNamespace` on `xs:any` is from XML Schema 1.1, and this checks against 1.0
 not-qname: refused: not-qname.xsd, line 6, column 9: `notQName` on `xs:any` is from XML Schema 1.1, and this checks against 1.0
-not-well-formed: refused: not-well-formed.xsd, line 3, column 1: this isn't well-formed XML: `</xs:schema>` is where `</xs:element>` should be, as `<xs:element>` is the element that's open
+not-well-formed: refused: not-well-formed.xsd, line 3, column 1: this isn't well-formed XML: this closing tag doesn't match the element that's open
 notation: refused: notation.xsd, line 6, column 5: `xs:NOTATION` needs what a DTD declares, and a DTD is never read, so it isn't supported
 occurs-on-global-element: refused: occurs-on-global-element.xsd, line 3, column 3: `maxOccurs` isn't an attribute `xs:element` has
 open-content: refused: open-content.xsd, line 5, column 7: `xs:openContent` is from XML Schema 1.1, and this checks against 1.0

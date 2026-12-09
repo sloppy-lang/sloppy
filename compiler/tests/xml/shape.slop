@@ -590,7 +590,7 @@ test "a record that doesn't fit says which one, and a document that isn't one sa
   let text = file("s3.xml")
   assert why(pieces(object.decoder("ListBucketResult/Contents"), text.replace("<Size>88120</Size>", "<Size>big</Size>"), 50)) == "/ListBucketResult/Contents[2]/Size, for `size`: this has to be a whole number"
   assert why(pieces(object.decoder("ListBucketResult/Contents"), text.replace("<Size>0</Size>", ""), 50)) == "/ListBucketResult/Contents[3], for `size`: there's no `Size` element here, and `size` needs one"
-  assert why(pieces(object.decoder("ListBucketResult/Contents"), text.replace("</Contents>\n  <CommonPrefixes>", "</Content>"), 50)) == "line 33, column 3: `</Content>` is where `</Contents>` should be, as `<Contents>` is the element that's open"
+  assert why(pieces(object.decoder("ListBucketResult/Contents"), text.replace("</Contents>\n  <CommonPrefixes>", "</Content>"), 50)) == "line 33, column 3: this closing tag doesn't match the element that's open"
   // After an `Err`, the same `Err`.
   let decoder = object.decoder("ListBucketResult/Contents")
   let first = decoder.add(text.replace("<Size>434234</Size>", "<Size/>").toBytes())

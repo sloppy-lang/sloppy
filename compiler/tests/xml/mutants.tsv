@@ -1,5 +1,5 @@
 # Bugs for tests/mutate.sh to put into `import std/xml` one at a time, each of which tests/xml/test.sh has to notice. See the top of that script for the command.
-unknown_entity_is_nothing	compiler/lib/xml.slop	return Err(self.wrong(at, "`&${name};` isn't an entity XML has, which are `&lt;`, `&gt;`, `&amp;`, `&quot;` and `&apos;`, and what a DOCTYPE declares isn't read"))	return Ok("")
+unknown_entity_is_nothing	compiler/lib/xml.slop	return Err(self.wrong(at, "this isn't an entity XML has, which are `&lt;`, `&gt;`, `&amp;`, `&quot;` and `&apos;`, and what a DOCTYPE declares isn't read"))	return Ok("")
 doctype_never_refused	compiler/lib/xml.slop	if self.refuse { return Err(	if self.refuse && false { return Err(
 second_doctype_allowed	compiler/lib/xml.slop	if self.doctyped { return Err(	if self.doctyped && false { return Err(
 forbidden_reference_allowed	compiler/lib/xml.slop	if !legal(code) { return Err(	if !legal(code) && code > 0x10FFFF { return Err(
@@ -15,8 +15,8 @@ size_off_by_one	compiler/lib/xml.slop	else { end + 1 }) > self.maxBytes {	else {
 text_past_the_size	compiler/lib/xml.slop	let n = whole.min(self.maxBytes - self.used)	let n = whole
 markup_held_without_limit	compiler/lib/xml.slop	    if self.used + self.held > self.maxBytes {	    if self.used + self.held > self.maxBytes && false {
 end_tag_not_matched	compiler/lib/xml.slop	if top.qname != qname {	if top.qname != qname && false {
-second_root_allowed	compiler/lib/xml.slop	if self.state == 3 { return Err(self.wrong(at, "`<${qname}>` is a second root element	if self.state == 4 { return Err(self.wrong(at, "`<${qname}>` is a second root element
-undeclared_prefix_allowed	compiler/lib/xml.slop	let namespace = self.uriOf(prefix) else { return Err(self.wrong(at, "the prefix `${prefix}` isn't declared, as `xmlns:${prefix}=\"...\"` on this element or one around it would")) }	let namespace = self.uriOf(prefix) ?? ""
+second_root_allowed	compiler/lib/xml.slop	if self.state == 3 { return Err(self.wrong(at, "this is a second root element	if self.state == 4 { return Err(self.wrong(at, "this is a second root element
+undeclared_prefix_allowed	compiler/lib/xml.slop	let namespace = self.uriOf(prefix) else { return Err(self.wrong(at, "this name's prefix isn't declared, as an `xmlns:` with the prefix on this element or one around it would")) }	let namespace = self.uriOf(prefix) ?? ""
 name_outlives_a_declaration	compiler/lib/xml.slop	if declared.length == 1 { self.forget() }	if declared.length == 0 { self.forget() }
 name_outlives_its_scope	compiler/lib/xml.slop	if self.shadowed.length > scope { self.forget() }	if self.shadowed.length > scope && false { self.forget() }
 declaration_outlives_its_element	compiler/lib/xml.slop	      self.bound.put(last.prefix, was)	      self.bound.put(last.prefix, self.bound.get(last.prefix) ?? was)

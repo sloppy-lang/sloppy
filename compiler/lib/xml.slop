@@ -457,7 +457,7 @@ fn Reader.tokens(self, text: string, out: MutList<Event>, last: bool): Result<vo
   try self.run(out, last)
   self.buf = ""
   if !last { return Ok() }
-  if let still = self.open.last() { return Err(self.wrong(self.mark, "the document ends inside `<${still.qname}>`, which is never closed")) }
+  if !self.open.isEmpty() { return Err(self.wrong(self.mark, "the document ends inside an element that's never closed")) }
   if self.state != 3 { return Err(self.wrong(self.mark, "there's no root element, which a document has to have")) }
   return Ok()
 }
@@ -692,9 +692,7 @@ fn hex(code: int): string { return code.toString(radix: 16).upper(ascii: true).p
 
 // What's wrong with the byte at `at`, if it starts a character no document can hold: a control character, U+FFFE or U+FFFF.
 fn Reader.forbidden(self, at: int): Invalid | TooLarge {
-  let b = self.buf.byteAt(at)
-  let code = if b < 0x20 { b } else { self.buf.charAt(at).code() }
-  return self.wrong(at, "the character U+${hex(code)} can't be in a document")
+  return self.wrong(at, "this is a control character, U+FFFE or U+FFFF, which a document can't have")
 }
 
 // Whether the three bytes at `at` are U+FFFE or U+FFFF, given the first is 0xEF.
@@ -727,7 +725,7 @@ fn Reader.reference(self, at: int, end: int): Result<string, Invalid | TooLarge>
   }
   if !name.startsWith("#") {
     if nameEnd(name, 0, name.length) != name.length { return Err(self.wrong(at, "this `&` doesn't start a reference, and one that's only a character is written `&amp;`")) }
-    return Err(self.wrong(at, "`&${name};` isn't an entity XML has, which are `&lt;`, `&gt;`, `&amp;`, `&quot;` and `&apos;`, and what a DOCTYPE declares isn't read"))
+    return Err(self.wrong(at, "this isn't an entity XML has, which are `&lt;`, `&gt;`, `&amp;`, `&quot;` and `&apos;`, and what a DOCTYPE declares isn't read"))
   }
   let sixteen = name.startsWith("#x")
   let digits = name.slice(if sixteen { 2 } else { 1 })
@@ -739,8 +737,9 @@ fn Reader.reference(self, at: int, end: int): Result<string, Invalid | TooLarge>
     code = (code * (if sixteen { 16 } else { 10 }) + digit).min(0x110000)
   }
   if digits.isEmpty() { return Err(self.wrong(at, "a character reference is `&#` and digits, or `&#x` and hex digits, then `;`")) }
-  if !legal(code) { return Err(self.wrong(at, "`&${name};` is a character that can't be in a document")) }
-  let c = Char.fromCode(code) else { return Err(self.wrong(at, "`&${name};` is a character that can't be in a document")) }
+  let illegal = "this character reference is to a character a document can't have"
+  if !legal(code) { return Err(self.wrong(at, illegal)) }
+  let c = Char.fromCode(code) else { return Err(self.wrong(at, illegal)) }
   return Ok("${c}")
 }
 
@@ -885,7 +884,7 @@ fn Reader.instruction(self, at: int, end: int, out: MutList<Event>): Result<void
     if self.used + at != self.start { return Err(self.wrong(at, "`<?xml` can only be the very first thing in a document")) }
     return self.declaration(named, stop)
   }
-  if target.lower(ascii: true) == "xml" { return Err(self.wrong(at + 2, "`<?${target}` is a name kept for XML itself")) }
+  if target.lower(ascii: true) == "xml" { return Err(self.wrong(at + 2, "`xml`, in any case, is a `<?` name kept for XML itself")) }
   if target.contains(":") { return Err(self.wrong(at + 2, "a `<?` name can't have a `:` in it")) }
   if named < stop && !isSpace(text.byteAt(named)) { return Err(self.wrong(named, "a `<?` name is followed by a space or `?>`")) }
   var p = named
@@ -918,7 +917,7 @@ fn Reader.pseudo(self, name: string, stop: int): Result<string?, Invalid | TooLa
 fn Reader.declaration(self, from: int, stop: int): Result<void, Invalid | TooLarge> {
   self.cur = from
   let version = try self.pseudo("version", stop) else { return Err(self.wrong(from, "`<?xml` is followed by a space and `version=\"1.0\"`")) }
-  if version != "1.0" { return Err(self.wrong(from, "this says it's XML `${version}`, and only `1.0` is read")) }
+  if version != "1.0" { return Err(self.wrong(from, "this says it's a version of XML other than `1.0`, which is the only one read")) }
   let at = self.cur
   if let name = try self.pseudo("encoding", stop) {
     let b = if name.isEmpty() { 0 } else { name.byteAt(0) }
@@ -927,13 +926,14 @@ fn Reader.declaration(self, from: int, stop: int): Result<void, Invalid | TooLar
       let c = name.byteAt(i)
       if !((c >= 0x61 && c <= 0x7A) || (c >= 0x41 && c <= 0x5A) || (c >= 0x30 && c <= 0x39) || c == 0x2E || c == 0x5F || c == 0x2D) { fine = false }
     }
-    if !fine { return Err(self.wrong(at, "`${name}` isn't the name of an encoding")) }
+    if !fine { return Err(self.wrong(at, "this isn't the name of an encoding")) }
     let said = encodingOf(name)
     let have = if self.encoding == 3 { 2 } else { self.encoding }
     if !self.fromText && said != have {
-      if said == 0 { return Err(self.wrong(at, "this says it's in `${name}`, which isn't an encoding this reads: those are UTF-8, UTF-16, ISO-8859-1 and Windows-1252")) }
-      if said == 2 { return Err(self.wrong(at, "this says it's in `${name}` and has no byte order mark, which UTF-16 has to start with")) }
-      return Err(self.wrong(at, "this says it's in `${name}`, and its first bytes say it's ${if have == 2 { "UTF-16" } else { "UTF-8" }}"))
+      if said == 0 { return Err(self.wrong(at, "this says it's in an encoding this doesn't read: those are UTF-8, UTF-16, ISO-8859-1 and Windows-1252")) }
+      if said == 2 { return Err(self.wrong(at, "this says it's in UTF-16 and has no byte order mark, which UTF-16 has to start with")) }
+      // Named as this reads it, and not as it's written.
+      return Err(self.wrong(at, "this says it's in ${if said == 1 { "UTF-8" } else if said == 4 { "ISO-8859-1" } else { "Windows-1252" }}, and its first bytes say it's ${if have == 2 { "UTF-16" } else { "UTF-8" }}"))
     }
   }
   let after = self.cur
@@ -963,8 +963,8 @@ fn badBinding(prefix: string, uri: string): string? {
   if prefix == "xml" && uri != XML_NS { return Some("the prefix `xml` always stands for ${XML_NS}") }
   if prefix != "xml" && uri == XML_NS { return Some("only the prefix `xml` stands for ${XML_NS}") }
   if uri == XMLNS_NS { return Some("no prefix can stand for ${XMLNS_NS}") }
-  if !prefix.isEmpty() && uri.isEmpty() { return Some("the prefix `${prefix}` is given an empty namespace, and only the default one can be taken away") }
-  if !prefix.isEmpty() && !isName(prefix) { return Some("`${prefix}` isn't a name a prefix can have") }
+  if !prefix.isEmpty() && uri.isEmpty() { return Some("a prefix can't be given an empty namespace: only the default one can be taken away") }
+  if !prefix.isEmpty() && !isName(prefix) { return Some("a prefix has to be a name, and this one isn't") }
   return None
 }
 
@@ -1009,9 +1009,9 @@ fn Reader.named(self, qname: string, at: int, attribute: bool): Result<Name, Inv
   }
   let prefix = qname.slice(0, to: colon)
   let local = qname.slice(colon + 1)
-  if !isName(prefix) || !isName(local) { return Err(self.wrong(at, "`${qname}` isn't a name: a `:` goes between a prefix and a name, once")) }
+  if !isName(prefix) || !isName(local) { return Err(self.wrong(at, "this isn't a name: a `:` goes between a prefix and a name, once")) }
   if prefix == "xmlns" { return Err(self.wrong(at, "`xmlns:` declares a prefix, and can't be one itself")) }
-  let namespace = self.uriOf(prefix) else { return Err(self.wrong(at, "the prefix `${prefix}` isn't declared, as `xmlns:${prefix}=\"...\"` on this element or one around it would")) }
+  let namespace = self.uriOf(prefix) else { return Err(self.wrong(at, "this name's prefix isn't declared, as an `xmlns:` with the prefix on this element or one around it would")) }
   return Ok(Name { prefix, local, namespace })
 }
 
@@ -1067,7 +1067,7 @@ fn Reader.startTag(self, at: int, end: int, out: MutList<Event>): Result<void, I
   if p == at + 1 { return Err(self.wrong(at, "this `<` doesn't start a tag, and one that's only a character is written `&lt;`")) }
   if p - at - 1 > self.maxName { return Err(self.over(at + 1, "maxName", self.maxName)) }
   let qname = text.slice(at + 1, to: p)
-  if self.state == 3 { return Err(self.wrong(at, "`<${qname}>` is a second root element, and a document has one")) }
+  if self.state == 3 { return Err(self.wrong(at, "this is a second root element, and a document has one")) }
   if self.open.length >= self.maxDepth { return Err(self.over(at, "maxDepth", self.maxDepth)) }
   var raw: MutList<RawAttribute>? = None
   var empty = false
@@ -1088,11 +1088,11 @@ fn Reader.startTag(self, at: int, end: int, out: MutList<Event>): Result<void, I
     let nameAt = p
     p = named
     while p < end && isSpace(text.byteAt(p)) { p += 1 }
-    if p >= end || text.byteAt(p) != 0x3D { return Err(self.wrong(p, "the attribute `${name}` is followed by `=` and a value in quotes")) }
+    if p >= end || text.byteAt(p) != 0x3D { return Err(self.wrong(p, "an attribute's name is followed by `=` and a value in quotes")) }
     p += 1
     while p < end && isSpace(text.byteAt(p)) { p += 1 }
     let quote = if p < end { text.byteAt(p) } else { 0 }
-    if quote != 0x22 && quote != 0x27 { return Err(self.wrong(p, "the value of `${name}` has to be in quotes")) }
+    if quote != 0x22 && quote != 0x27 { return Err(self.wrong(p, "an attribute's value has to be in quotes")) }
     let value = try self.value(p + 1, end, quote)
     p = self.cur
     let made = raw ?? MutList.empty<RawAttribute>()
@@ -1110,7 +1110,7 @@ fn Reader.startTag(self, at: int, end: int, out: MutList<Event>): Result<void, I
       let binding = Namespace { prefix: if a.qname.length > 6 { a.qname.slice(6) } else { "" }, uri: a.value }
       if a.qname == "xmlns:" { return Err(self.wrong(a.at, "`xmlns:` is followed by the prefix it declares")) }
       if let why = badBinding(binding.prefix, binding.uri) { return Err(self.wrong(a.at, why)) }
-      if declared.any(d => d.prefix == binding.prefix) { return Err(self.wrong(a.at, "`${a.qname}` is here twice")) }
+      if declared.any(d => d.prefix == binding.prefix) { return Err(self.wrong(a.at, "this namespace declaration is here twice")) }
       declared.push(binding)
       if declared.length == 1 { self.forget() }
       self.shadowed.push(Shadowed { prefix: binding.prefix, was: self.bound.get(binding.prefix) })
@@ -1126,14 +1126,14 @@ fn Reader.startTag(self, at: int, end: int, out: MutList<Event>): Result<void, I
       let seen = MutSet.empty<string>()
       for i, a in found {
         let key = "${a.name.namespace}\u{0}${a.name.local}"
-        if seen.has(key) { return Err(self.wrong(self.attributeAt(written, i), "the attribute `${a.name}` is here twice")) }
+        if seen.has(key) { return Err(self.wrong(self.attributeAt(written, i), "this attribute is here twice")) }
         seen.add(key)
       }
     } else {
       for i in 1..found.length {
         for j in 0..i {
           if found[i].name.local == found[j].name.local && found[i].name.namespace == found[j].name.namespace {
-            return Err(self.wrong(self.attributeAt(written, i), "the attribute `${found[i].name}` is here twice"))
+            return Err(self.wrong(self.attributeAt(written, i), "this attribute is here twice"))
           }
         }
       }
@@ -1176,8 +1176,8 @@ fn Reader.endTag(self, at: int, end: int, out: MutList<Event>): Result<void, Inv
   let qname = text.slice(at + 2, to: p)
   while p < end && isSpace(text.byteAt(p)) { p += 1 }
   if p != end { return Err(self.wrong(p, "a closing tag is `</`, a name and `>`")) }
-  let top = self.open.pop() else { return Err(self.wrong(at, "`</${qname}>` closes an element that was never opened")) }
-  if top.qname != qname { return Err(self.wrong(at, "`</${qname}>` is where `</${top.qname}>` should be, as `<${top.qname}>` is the element that's open")) }
+  let top = self.open.pop() else { return Err(self.wrong(at, "this closing tag is for an element that was never opened")) }
+  if top.qname != qname { return Err(self.wrong(at, "this closing tag doesn't match the element that's open")) }
   self.unbind(top.bindings)
   out.push(Event.End { name: top.name })
   if self.open.isEmpty() { self.state = 3 }
@@ -1237,7 +1237,8 @@ fn build(r: Reader, data: Bytes): Result<Document, Invalid | TooLarge> {
 }
 
 // A document from text, with the options and limits `reader` describes. What its declaration says its encoding is isn't looked at, as text is UTF-8 already.
-// The `Err` gives the position and what was expected, as "line 3, column 8: `</b>` is where `</c>` should be, as `<c>` is the element that's open".
+// The `Err` gives the position and what was expected, as "line 3, column 8: this closing tag doesn't match the element that's open". It never quotes the
+// document, as one can come from anyone and what's wrong with it can go back to them.
 pub fn parse(
   text: string,
   comments: bool = false,
