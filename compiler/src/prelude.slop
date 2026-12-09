@@ -568,7 +568,7 @@ opaque type Duration(int): Marshal<string>
 fn $marshalDuration(value: Duration): $Wire { return $Wire.Text(value.toString().replace("PT", "").lower(ascii: true)) } // as `1h1m5.5s`, which `parse` reads
 fn $unmarshalDuration(wire: $Wire, d: $Decoding): Duration? {
   let raw = $unmarshal<string>(wire, d) else { return None }
-  return $passedSaying(Duration.parse(raw), d, "this isn't a duration, which is written like `5s`, `200ms` or `1h30m`")
+  return $passed(match Duration.parse(raw) { Ok(made) => Ok(made), Err(_) => Err(Refusal.of("not_a_duration", "this isn't a duration, which is written like `5s`, `200ms` or `1h30m`")) }, d)
 }
 // `shape.of<Duration>()` is text, as that's how one is on the wire.
 
@@ -1545,8 +1545,8 @@ type $Step =
   | Tag // what says which variant a union is
 
 // Where decoding has got to (only made into text if something's wrong there) and the problems so far. `casing` and `tag` are how a `json.Format` spells what's on the wire.
-// `wild` is for a tree whose numbers can be TOML's `inf` and `nan`: see `$tamed`. `operator` is for problems that whoever runs the program reads, as `cli`'s are, and not a client: see `$passed`.
-mutable type $Decoding = { steps: MutList<$Step>, problems: MutList<$Problem>, fromText: bool, pointers: bool, casing: int = 0, tag: string = "type", var wild: bool = false, var operator: bool = false }
+// `wild` is for a tree whose numbers can be TOML's `inf` and `nan`: see `$tamed`.
+mutable type $Decoding = { steps: MutList<$Step>, problems: MutList<$Problem>, fromText: bool, pointers: bool, casing: int = 0, tag: string = "type", var wild: bool = false }
 
 fn $decoding(pointers: bool = false, casing: int = 0, tag: string = "type", fromText: bool = false): $Decoding { return $Decoding { steps: MutList.empty(), problems: MutList.empty(), fromText, pointers, casing, tag } }
 
@@ -1807,11 +1807,11 @@ fn $field<T: Marshal>(fields: Map<string, $Wire>, name: string, d: $Decoding): T
 // Whether a field with a default was given, in which case it's read.
 fn $has(fields: Map<string, $Wire>, name: string, d: $Decoding): bool { return fields.has(d.key(name)) }
 
-// What a `check` or an `unmarshal` said, as a problem: what a broken rule with no `else` says, as its text can hold the value or a type's name and rule, which only whoever runs the program, as `cli`'s reader, is told. Only a program with `cli`'s `$mark` has that branch.
+// What a `check` or an `unmarshal` said, as a problem: a `Refusal`'s code and message, which are literal, and for any other error what a broken rule with no `else` says, as its text can hold the value or a type's name and rule. Which it is is known from `E`, so a program whose types never refuse has no code for a `Refusal`.
 fn $passed<T, E>(result: Result<T, E>, d: $Decoding): T? {
   match result {
     Ok(value) => { return Some(value) }
-    Err(why) => { if $marked<$Decoding, $Decoding>() { d.problem("invalid", if d.operator { "${why}" } else { "this value isn't valid" }) } else { d.problem("invalid", "this value isn't valid") } }
+    Err(why) => { match type E { Refusal => d.problem(why.code, why.message), _ => d.problem("invalid", "this value isn't valid") } }
   }
   return None
 }
@@ -3568,7 +3568,7 @@ fn Uuid.version(self): int { return "0123456789abcdef".indexOf(self.value.slice(
 fn $marshalUuid(value: Uuid): $Wire { return $Wire.Text(value.value) }
 fn $unmarshalUuid(wire: $Wire, d: $Decoding): Uuid? {
   let raw = $unmarshal<string>(wire, d) else { return None }
-  return $passedSaying(Uuid.parse(raw), d, "a UUID is 32 hex digits with hyphens, as in `0193a7b2-c4d5-7e6f-8a1b-2c3d4e5f6071`")
+  return $passed(match Uuid.parse(raw) { Ok(made) => Ok(made), Err(_) => Err(Refusal.of("not_a_uuid", "this isn't a UUID, which is 32 hex digits with hyphens, as in `0193a7b2-c4d5-7e6f-8a1b-2c3d4e5f6071`")) }, d)
 }
 fn $writeJsonUuid(value: Uuid, out: $JsonOut) { sl_json_text(out, value.value) }
 fn $readJsonUuid(r: $JsonIn): Uuid? {
@@ -4236,11 +4236,19 @@ test fn $floatAfter(x: float): float {
   return float.fromBits(if x > 0.0 { bits + 1 } else { bits - 1 })
 }
 
-// `$passed`, for a prelude type whose words are known without the value: `said`, to anyone but whoever runs the program. It's last, so other programs' C keeps its line numbers.
-fn $passedSaying<T>(result: Result<T, Error>, d: $Decoding, said: string): T? {
-  match result {
-    Ok(value) => { return Some(value) }
-    Err(why) => { if $marked<$Decoding, $Decoding>() { d.problem("invalid", if d.operator { why.message() } else { said }) } else { d.problem("invalid", said) } }
-  }
-  return None
-}
+// A failure whose words are literal: a `code` for a client to act on, as `too_small`, and a `message` to show, as "has to be at least 1", both
+// written in a program's source where it's made and never worked out, so neither can hold a value or anything else the program knows. It's what a
+// type's `unmarshal` returns to say why it refused what it was given, and a decoder passes it on as it is, to an API's client, to whoever runs a
+// `cli` tool and to whoever wrote a settings file alike. Any other error is said as `invalid`, "this value isn't valid", as its text can hold the
+// value. `Refusal.of` makes one, and `with` can't change one, as that would let its text be worked out. It's last, so other programs' C keeps its
+// line numbers.
+opaque type Refusal = { code: string, message: string }
+
+// One whose code and message are written where it's called, as `Refusal.of("not_a_date", "this isn't a date like 2026-11-02")`: text with nothing
+// worked out in it, or a `comptime` parameter that's given such text. A code is lower_snake_case, about the kind of mistake. A message says what's
+// wrong without the value, which whoever reads it sent or typed, and what's wanted instead.
+fn Refusal.of(comptime code: string, comptime message: string): Refusal { return Refusal { code, message } }
+fn Refusal.code(self): string { return self.code } // what a client acts on, as `not_a_date`
+fn Refusal.message(self): string { return self.message } // what a client is shown, as "this isn't a date like 2026-11-02"
+fn Refusal.toString(self): string { return self.message } // its message, so `.context("doing what")` makes an `Error` of it
+fn Refusal.debug(self): string { return $source(self.message) } // its message as a literal, as an `Error` is shown inside `Err(...)`

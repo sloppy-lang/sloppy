@@ -372,8 +372,6 @@ fn said(spec: Spec, p: $Problem): string {
 
 fn decoded<T: Marshal>(wire: $Wire, spec: Spec): Result<T, Stop> {
   let d = $decodingText()
-  d.operator = true // whoever runs the program reads these, and is told what a type's `unmarshal` said, as "`24.11.2026` isn't a date like 2026-11-02"
-  $mark<$Decoding, $Decoding>() // so the prelude's `$passed` can say it, which a program without `cli` has no code for
   if let value = $unmarshal<T>(wire, d) { return Ok(value) }
   let problems = d.problems.freeze().map(p => "${spec.title}: ${said(spec, p)}").join("\n")
   return Err(Stop.Usage("${problems}\n${usageLine(spec)}\nSee `${spec.title} --help` for more."))

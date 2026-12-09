@@ -58,8 +58,8 @@ fn $unmarshalDecimal(wire: $Wire, d: $Decoding): Decimal? {
   }
   return match Decimal.$parse(text) {
     Ok(value) => Some(value)
-    Err(why) => { // `why` is "isn't a decimal number" or the limits it's past; the text is said only to whoever runs the program, as in the prelude's `$passed`
-      if $marked<$Decoding, $Decoding>() { d.problem("invalid", if d.operator { "`${text}` ${why}" } else { "this ${why}" }) } else { d.problem("invalid", "this ${why}") }
+    Err(why) => { // `why` is "isn't a decimal number" or the limits it's past, said as a `Refusal` is, in words written here and without the text
+      if why.startsWith("is past") { d.problem("out_of_range", "this is past the limits of a `Decimal`: 131072 digits before the point and 16383 after") } else { d.problem("not_a_decimal", "this isn't a decimal number") }
       None
     }
   }

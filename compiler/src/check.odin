@@ -4642,7 +4642,10 @@ has_to_be_written_out :: proc(slot: ^Expr, param, label: string) -> bool {
 	}
 	scratch := strings.builder_make(context.temp_allocator)
 	if written_as_json(&scratch, slot) do return true
-	error(slot.pos, slot.end, fmt.tprintf("`%s` of `%s` has to be written out, as it's read when the program is built", param, label), "Write the value out. If it comes from outside, look for the function that takes it as it is and returns a `Result`.")
+	help := "Write the value out. If it comes from outside, look for the function that takes it as it is and returns a `Result`."
+	// Text with something worked out in it, as `"at least ${n}"`, which a `Refusal`'s message can't have.
+	if text, is_text := slot.v.(String_Lit); is_text && len(text.parts) > 0 do help = "Write the text out without `${...}`, which is only known when the program runs. A `comptime` parameter of this function can pass on text its caller wrote out."
+	error(slot.pos, slot.end, fmt.tprintf("`%s` of `%s` has to be written out, as it's read when the program is built", param, label), help)
 	return false
 }
 
@@ -7962,7 +7965,9 @@ check_field_is_visible :: proc(t: ^Type, name: string, pos: Pos, end: int) {
 	#partial switch t.kind {
 	case .Named, .Variant:
 		if !field_is_hidden(t.info, name) do return
-		error(pos, end, fmt.tprintf("the field `%s` of `%s` is private to `%s`", name, qualified_name(t.info), t.info.pkg.path), "An `opaque` type only shows the fields marked `pub`.")
+		// A method of the same name is how the type shows it, as `Refusal.code()` does.
+		help := name in t.info.methods ? fmt.tprintf("Call `.%s()`, which `%s` has for it.", name, qualified_name(t.info)) : "An `opaque` type only shows the fields marked `pub`."
+		error(pos, end, fmt.tprintf("the field `%s` of `%s` is private to `%s`", name, qualified_name(t.info), t.info.pkg.path), help)
 	case .Set:
 		for m in t.members {
 			if prune(m).kind != .Named && prune(m).kind != .Variant do continue
@@ -10651,6 +10656,7 @@ plain_record_target :: proc(target: ^Expr, info: ^Named_Info, written: string, o
 		case info.name == "Range": help = "Write `from..to`, which stops before `to`, or `from..=to`, as in `1..=3`."
 		case info.name == "List": help = "Write a list literal, as `[1, 2]`, or `List.empty()`."
 		case "empty" in info.methods: help = fmt.tprintf("Use `%s.empty()`.", written)
+		case "of" in info.methods: help = fmt.tprintf("Use `%s.of(...)`. `sloppy doc %s` shows what it takes.", written, info.name)
 		case: help = fmt.tprintf("`sloppy doc %s` shows how one is made.", info.name)
 		}
 		error(target.pos, target.end, fmt.tprintf("%s `%s` can't be written out directly", info.name == "Atom" ? "an" : "a", written), help)
@@ -10874,6 +10880,15 @@ check_with :: proc(e: ^Expr, v: With_Expr, expected: ^Type) -> ^Type {
 		name    = type_name(base),
 	}
 	if base.kind == .Named || base.kind == .Variant do check_may_create(base.info, v.base.pos, v.base.end)
+	// Anywhere may have a prelude type, made by what the prelude gives for it, which keeps what it promises, as `Refusal.of` keeps a `Refusal`'s
+	// text literal. `with` would make one of anything, so outside the prelude it can't make an `opaque` one.
+	if (base.kind == .Named || base.kind == .Variant) && base.info.is_opaque && base.info.is_prelude && !c.in_prelude {
+		name := base.info.name
+		help := "of" in base.info.methods ? fmt.tprintf("Make another with `%s.of(...)`. `sloppy doc %s` shows what else there is for it.", name, name) : fmt.tprintf("`sloppy doc %s` shows how one is made.", name)
+		error(v.base.pos, v.base.end, fmt.tprintf("`%s` is opaque, so only the prelude can make one, which `with` would do", name), help)
+		for f in v.fields do check_expr(f.value, nil)
+		return t_poison
+	}
 	can_change: []bool
 	#partial switch base.kind {
 	case .Named:

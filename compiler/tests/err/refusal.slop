@@ -1,0 +1,48 @@
+// A `Refusal`'s code and message are text written where it's made, so neither can hold a value or anything else a program works out. What
+// isn't written out is refused where it's passed, and a literal of one, or `with` on one, where it's written.
+fn computed(n: int): Refusal {
+  return Refusal.of("too_small", "has to be at least ${n}") // error: `message` of `Refusal.of` has to be written out
+}
+
+fn passedOn(words: string): Refusal {
+  return Refusal.of("too_small", words) // error: `message` of `Refusal.of` has to be written out
+}
+
+fn coded(code: string): Refusal {
+  return Refusal.of(code, "has to be at least 1") // error: `code` of `Refusal.of` has to be written out
+}
+
+let WORKED = "has to be at least ${1 + 1}"
+let SAID = "has to be at least 1"
+
+fn constants(): List<Refusal> {
+  return [Refusal.of("too_small", SAID), Refusal.of("too_small", WORKED)] // error `WORKED`: `message` of `Refusal.of` has to be written out
+}
+
+// A `comptime` parameter of its own passes on what its caller wrote out.
+fn mine(comptime message: string): Refusal { return Refusal.of("mine", message) }
+
+fn callers(words: string): List<Refusal> {
+  return [mine("written out"), mine(words)] // error `words`: `message` of `mine` has to be written out
+}
+
+fn changed(r: Refusal, n: int): Refusal {
+  return r with { message: "has to be at least ${n}" } // error: `Refusal` is opaque, so only the prelude can make one, which `with` would do
+}
+
+fn written(n: int): Refusal {
+  return Refusal { code: "too_small", message: "has to be at least ${n}" } // error: a `Refusal` can't be written out directly
+}
+
+fn read(r: Refusal): string {
+  return r.code // error: the field `code` of `Refusal` is private to `prelude`
+}
+
+// Any other `opaque` record of the prelude's is the same, as `with` would make one that what makes it never would.
+fn skipped(): Chars {
+  return "abc".chars() with { from: 1 } // error: `Chars` is opaque, so only the prelude can make one, which `with` would do
+}
+
+fn main() {
+  print("${read(Refusal.of("too_small", "has to be at least 1"))}")
+}

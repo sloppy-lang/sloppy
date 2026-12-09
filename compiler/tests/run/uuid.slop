@@ -56,7 +56,7 @@ fn main() {
   print("${json.decode<Order>(`{"id":"919108F7-52D1-4320-9BAC-F847DB4148A8","note":"x"}`).ok()?.id == Some(four)}") // expect: true
   match json.decode<Order>(`{"id":"919108f7","note":"x"}`) {
     Ok(_) => print("read")
-    Err(problems) => print("${problems}") // expect: id: a UUID is 32 hex digits with hyphens, as in `0193a7b2-c4d5-7e6f-8a1b-2c3d4e5f6071`
+    Err(problems) => print("${problems}") // expect: id: this isn't a UUID, which is 32 hex digits with hyphens, as in `0193a7b2-c4d5-7e6f-8a1b-2c3d4e5f6071`
   }
   print("${json.decode<List<Uuid>>(json.encode(sevens)).ok() == Some(sevens)}") // expect: true
 }
