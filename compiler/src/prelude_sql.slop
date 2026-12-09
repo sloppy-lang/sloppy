@@ -54,8 +54,7 @@ extern "sloppy_db.h" checked {
   fn sl_db_pool_here(id: int): $PoolHeld?
   fn sl_db_pool_keep(id: int, state: $PoolHeld)
   fn sl_db_pool_forget(id: int)
-  fn sl_db_thread(): int
-  fn sl_usable_cpus(): int
+  fn sl_cpus(): int
 }
 
 // Any failure talking to the database, apart from the constraint errors a statement declares it can hit.
@@ -134,9 +133,8 @@ pub opaque type Pool<C> = {
   // With more threads than `max`, the threads that have none and a task waiting, in the order they began to, each by a number from `tickets`. Room goes to the first.
   queue: Atom<List<int>>,
   tickets: Atom<int>,
-  // The thread the scope it was made in is on, as `sl_db_thread` says, whose keeper starts one on each other thread that asks here.
-  home: int,
-  keepers: Channel<int>, // closed when that scope ends
+  // Each core that's begun to use it, by `Task.core()`, for the pool's own task to start a keeper on. Closed when the pool's scope ends.
+  keepers: Channel<int>,
 }
 
 // What one thread of one process of the program has. `opened` and `closed` count from the start, and `timedOut` is how many `use`s gave up waiting.
@@ -172,7 +170,7 @@ let $POOL_CHECK_AFTER_MS = 1000
 // The pool's own tasks do the closing, and open more when there are fewer than `min`, so a quiet pool doesn't keep what it doesn't need, and
 // one that's busy again doesn't wait for a handshake. `min` is kept by the first thread to use it.
 //
-// Those tasks are `s`'s, one on its thread and one on each other core that uses the pool, and when the body of `s` is left the pool is closed, as `close`
+// Those tasks are `s`'s, one on each core that uses the pool, and when the body of `s` is left the pool is closed, as `close`
 // does, and `s` waits for them to close what they have. So a pool is made where the scope of what uses it starts:
 //
 //   scope s {
@@ -211,11 +209,12 @@ pub fn Pool.new(
     owner: Atom.new(0),
     queue: Atom.new(List.empty()),
     tickets: Atom.new(0),
-    home: sl_db_thread(),
-    keepers: Channel.bounded(64),
+    // Room for every core at once, so asking never waits.
+    keepers: Channel.bounded(sl_cpus() + 1),
   }
+  // Each keeper closes what its core has as it ends, this thread's included, so this only says to.
   s.onEnd(() => {
-    pool.close()
+    pool.shut.set(true)
     pool.keepers.close()
   })
   s.spawn(() => $poolHome(pool))
@@ -445,7 +444,8 @@ fn $poolAsk<C>(pool: Pool<C>, state: $PoolState, until: int, ms: int): Result<vo
 
 // Closes what's idle on this thread, what's idle on other cores as their keepers notice (within about 50 ms), and what's lent out as it comes back. Anything waiting, and anything that asks later, gets an `SLP01` error.
 pub fn Pool.close(self) {
-  if self.shut.modify(was => (true, was)) { return }
+  // Closing it again finds nothing more to close.
+  self.shut.set(true)
   if let held = sl_db_pool_here(self.id) {
     let state = $as<$PoolHeld, $PoolState>(held)
     if let tokens = state.tokens { tokens.close() }
@@ -534,69 +534,77 @@ fn $poolHere<C>(pool: Pool<C>, state: $PoolState): Result<Channel<int>, DbError>
     state.timedOut = 0
     state.ticket = 0
     pool.threads.update(n => n + 1)
-    // The thread that made it has its keeper already. Another asks that one for one of its own.
-    let here = sl_db_thread()
-    if here != pool.home && here != 0 { pool.keepers.send(here) }
+    pool.keepers.send(Task.core())
+    // Its scope can have ended since the check above, and then what was sent was dropped and nothing's been opened here, nor will be.
+    if pool.shut.get() {
+      $poolLetGo(pool, state)
+      return Err($poolShut())
+    }
   }
   return Ok(state.tokens.expect("it was set up above"))
 }
 
-// The pool's own task on the thread that made it, on the scope it was made in, until that scope ends. Its keepers are tasks of a scope of its own: one for this
-// thread, and one on each other core whose thread uses the pool, as a connection waits on the reactor of the thread that opened it and only that thread can
-// close it. The end of the pool's scope closes `keepers`, and this cancels them, wherever they're waiting, and waits for them to let go of what they have.
+// The pool's own task, on the scope it was made in, until that scope ends, which keeps what this thread has once it's used the pool. The other cores' keepers are
+// tasks of a scope of its own, one on each core whose thread uses the pool, as a connection waits on the reactor of the thread that opened it and only that
+// thread can close it. The end of the pool's scope closes `keepers`, and this cancels them, wherever they're waiting, and waits for them to let go of what they
+// have. A core that asked before then gets its keeper even if this is cancelled first, as when the scope is left early, and that keeper closes what the core
+// has as soon as it starts.
 fn $poolHome<C>(pool: Pool<C>) {
-  // Which thread each worker is, by its number, as far as they've been asked.
-  let workers: MutList<int> = MutList.empty()
+  let here = Task.core()
+  var tending = false
+  var elsewhere = false
   scope keeping {
-    keeping.spawn(() => $poolKeepHere(pool))
-    while let thread = pool.keepers.recv() {
-      let worker = $poolWorker(keeping, thread, workers)
-      if worker >= 0 { let _ = $parallelStart(keeping, () => $poolKeep(pool), worker + 1) }
+    defer {
+      while let core = $poolAsked(pool) { if $poolKeeper(keeping, pool, core, here) { tending = true } }
+      if tending { $poolLetGo(pool, $poolState(pool)) }
+    }
+    while true {
+      match pool.keepers.recvWithin(Duration.millis($poolEvery(pool, elsewhere))) {
+        .Item(core) => {
+          if $poolKeeper(keeping, pool, core, here) { tending = true } else { elsewhere = true }
+        }
+        .Closed => break
+        .TimedOut => {
+          if tending {
+            let state = $poolState(pool)
+            // Closed by `close`, before the scope ends.
+            if pool.shut.get() {
+              tending = false
+              $poolLetGo(pool, state)
+            } else if state.pid == sl_db_pid() {
+              $poolTend(pool, state)
+            }
+          }
+        }
+      }
     }
     keeping.cancel()
   }
 }
 
-// Which worker `thread` is: each that hasn't been is asked in turn, with a task on it, until one says it's that thread. Workers are started in order and
-// `thread` is one of them, so asking starts none. Each is asked once for the pool, however many threads use it. -1 is none of them.
-fn $poolWorker(s: Scope, thread: int, workers: MutList<int>): int {
-  var i = 0
-  while i < workers.length {
-    if workers.get(i) == Some(thread) { return i }
-    i += 1
-  }
-  while workers.length < sl_usable_cpus() {
-    let said: Channel<int> = Channel.bounded(1)
-    let _ = $parallelStart(s, () => said.send(sl_db_thread()), workers.length + 1)
-    let it = said.recv() ?? 0
-    workers.push(it)
-    if it == thread { return workers.length - 1 }
-  }
-  return -1
-}
-
-// The keeper on the pool's own thread, which tends what this thread has once it's used the pool.
-fn $poolKeepHere<C>(pool: Pool<C>) {
-  defer {
-    if let held = sl_db_pool_here(pool.id) { $poolLetGo(pool, $as<$PoolHeld, $PoolState>(held)) }
-  }
-  while !pool.shut.get() {
-    if let held = sl_db_pool_here(pool.id) {
-      let state = $as<$PoolHeld, $PoolState>(held)
-      if state.pid == sl_db_pid() { $poolTend(pool, state) }
-    }
-    sleep(Duration.millis($poolEvery(pool)))
+// A core that's asked for a keeper and hasn't had one, without waiting.
+fn $poolAsked<C>(pool: Pool<C>): int? {
+  return match pool.keepers.recvWithin(Duration.nanos(0)) {
+    .Item(core) => Some(core)
+    _ => None
   }
 }
 
-// The keeper on another thread, started there the first time that thread uses the pool.
+// Starts a keeper on `core`, unless it's this one, whose keeper is the pool's own task: true then.
+fn $poolKeeper<C>(s: Scope, pool: Pool<C>, core: int, here: int): bool {
+  if core == here { return true }
+  let _ = s.parallel(() => $poolKeep(pool), core: core)
+  return false
+}
+
+// The keeper on a core, started there the first time its thread uses the pool.
 fn $poolKeep<C>(pool: Pool<C>) {
   let state = $poolState(pool)
   let pid = state.pid
   defer { $poolLetGo(pool, state) }
   while !pool.shut.get() && state.pid == pid {
     $poolTend(pool, state)
-    sleep(Duration.millis($poolEvery(pool)))
+    sleep(Duration.millis($poolEvery(pool, true)))
   }
 }
 
@@ -611,11 +619,12 @@ fn $poolLetGo<C>(pool: Pool<C>, state: $PoolState) {
 }
 
 // How often a keeper looks: every quarter of the shorter of the two times, so nothing's kept much longer than it should be, at least once a second, and
-// every 50 ms once the pool has gone to another core, as that's how a thread learns what the others need.
-fn $poolEvery<C>(pool: Pool<C>): int {
+// every 50 ms once it's used on another core than the one it was made on, as that's how a thread learns what the others need, and how a keeper there learns
+// of `close`.
+fn $poolEvery<C>(pool: Pool<C>, elsewhere: bool): int {
   let shorter = if pool.idleMs < pool.lifetimeMs { pool.idleMs } else { pool.lifetimeMs }
   let every = if shorter / 4 < 10 { 10 } else if shorter / 4 > 1000 { 1000 } else { shorter / 4 }
-  return if $isShared(pool.wanted) && every > 50 { 50 } else { every }
+  return if elsewhere && every > 50 { 50 } else { every }
 }
 
 // What a keeper does each time it looks: closes what's too old or idle too long, opens what `min` asks for, and lets go of what another thread should have.

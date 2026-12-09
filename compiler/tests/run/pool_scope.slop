@@ -2,7 +2,7 @@ import std/sql { Pool, Db, DbError }
 import std/tasks { Atom }
 import std/time { Now }
 
-// A pool's own tasks are the tasks of the scope it's made in: on this thread, and on each other core that uses it. Leaving the body of that scope closes the
+// A pool's own tasks are the tasks of the scope it's made in, one on each core that uses it. Leaving the body of that scope closes the
 // pool, stops them wherever they're waiting, and waits for them to close what they have, so nothing of the pool's outlives the scope, however it's left.
 schema sqlite {
   create table hits (id integer primary key) strict;
@@ -94,5 +94,69 @@ fn main(): Result<void, DbError> {
   try onAnotherCore()
   let opened = Atom.new(0)
   print("${leftEarly(opened).err()?.message ?? "no error"} ${opened.get()}") // expect: left early 1
+  let there = Atom.new(0)
+  print("${leftBeforeTheAsk(there).err()?.message ?? "no error"} ${there.get()}") // expect: left before the ask 1
+  try madeOnAnotherCore()
+  try closedElsewhere()
+  return Ok()
+}
+
+// Left early before this thread has given the pool's own task a turn, so another core's ask for a keeper hasn't been heard: that core still gets one, which
+// closes what it has. A connection left open there would be a leak.
+fn leftBeforeTheAsk(opened: Atom<int>): Result<void, DbError> {
+  let used = Atom.new(false)
+  scope s {
+    let pool = Pool.new(s, opening(opened), max: 2)
+    let _ = s.parallel(() => {
+      let _ = pool.use(count)
+      used.set(true)
+    })
+    while !used.get() {}
+    return Err(DbError { state: "XX000", message: "left before the ask" })
+  }
+}
+
+// Made on another core and used on the first thread, which gets a keeper as any core does: it closes what's idle here when that core's scope ends, and keeps
+// `min` here, as this is the first thread to use it.
+fn madeOnAnotherCore(): Result<void, DbError> {
+  let opened = Atom.new(0)
+  let given: Channel<Pool<Db>> = Channel.bounded(1)
+  let done: Channel<bool> = Channel.bounded(1)
+  scope s {
+    let t = s.parallel(() => {
+      scope there {
+        given.send(Pool.new(there, opening(opened), max: 3, min: 2))
+        let _ = done.recv()
+      }
+    })
+    let pool = given.recv().expect("it was sent")
+    print("${try pool.use(count)}") // expect: 0
+    var waited = 0
+    while pool.stats().open < 2 && waited < 2000 {
+      sleep(Duration.millis(1))
+      waited += 1
+    }
+    print("kept here: ${pool.stats().open}") // expect: kept here: 2
+    done.send(true)
+    t.wait()
+    print("${pool.use(count).err()?.state ?? "worked"} ${pool.stats().open} ${opened.get()}") // expect: SLP01 0 2
+  }
+  return Ok()
+}
+
+// Closed from another core before its scope ends: what's idle on this thread is closed as this thread's keeper next looks, and not only when the scope ends.
+fn closedElsewhere(): Result<void, DbError> {
+  let opened = Atom.new(0)
+  scope s {
+    let pool = Pool.new(s, opening(opened), max: 2)
+    let _ = try pool.use(count)
+    s.parallel(() => pool.close()).wait()
+    var waited = 0
+    while pool.stats().open > 0 && waited < 5000 {
+      sleep(Duration.millis(1))
+      waited += 1
+    }
+    print("closed here before the scope ends: ${pool.stats().open == 0}") // expect: closed here before the scope ends: true
+  }
   return Ok()
 }
