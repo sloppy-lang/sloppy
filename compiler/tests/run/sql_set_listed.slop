@@ -1,0 +1,49 @@
+import std/sql { Db, DbError, UniqueViolation }
+
+// A change that lists everything a `Home` needs can make one where there's none, so `set ${patch}` takes it with no `where` to say a
+// home is there. Sent without some of it, the home it makes is written, and found wanting when it's read back: `returning` reads it back
+// at once and fails, and inside a transaction left by `try` that undoes the write.
+schema sqlite {
+  create table users (id integer primary key, name text not null, home text);
+}
+
+type Home: Marshal = { street: string, zip: string, city: string, floor: int? }
+type User = { id: int, name: string, home: Home? }
+type Listed = changes User { name, home { street, zip, city } }
+
+column users.home: Home
+
+fn update(db: Db, id: int, patch: Listed) {
+  return db.sql { update users set ${patch} where id = ${id} }
+}
+
+fn updateReturning(db: Db, id: int, patch: Listed) {
+  return db.sql { update users set ${patch} where id = ${id} returning name, home }
+}
+
+fn raw(db: Db): Result<string, DbError> {
+  return Ok(debug(try db.sql { select id, name, cast(home as text) as home from users order by id }))
+}
+
+fn main(): Result<void, UniqueViolation | DbError> {
+  let db = try Db.open(":memory:")
+  try db.migrate()
+  try db.sql { insert into users (id, name) values (1, 'Ada'), (2, 'Bo'), (3, 'Cy') }
+  let whole = Listed { home: .Merge(ListedHome { street: .Set("Main"), zip: .Set("0150"), city: .Set("Oslo") }) }
+  let part = Listed { name: .Set("changed"), home: .Merge(ListedHome { city: .Set("Bergen") }) }
+
+  print(debug(try updateReturning(db, 1, whole))) // expect: Some({ name: "Ada", home: Some(Home { street: "Main", zip: "0150", city: "Oslo", floor: None }) })
+  print("${try update(db, 2, part)}") // expect: 1
+  print(debug(db.sql { select home from users where id = 2 })) // expect: Err(SL002: column `home`: street: this has to be there, as text; zip: this has to be there, as text)
+  print(debug(updateReturning(db, 3, part))) // expect: Err(SL002: column `home`: street: this has to be there, as text; zip: this has to be there, as text)
+  print(try raw(db)) // expect: [{ id: 1, name: "Ada", home: Some("{\"street\":\"Main\",\"zip\":\"0150\",\"city\":\"Oslo\"}") }, { id: 2, name: "changed", home: Some("{\"city\":\"Bergen\"}") }, { id: 3, name: "changed", home: Some("{\"city\":\"Bergen\"}") }]
+
+  try db.sql { update users set name = 'Bo', home = null where id = 2 }
+  let inside = db.transaction(() => {
+    let row = try updateReturning(db, 2, part)
+    return Ok(row)
+  })
+  print(debug(inside)) // expect: Err(SL002: column `home`: street: this has to be there, as text; zip: this has to be there, as text)
+  print(debug(try db.sql { select name, cast(home as text) as home from users where id = 2 })) // expect: Some({ name: "Bo", home: None })
+  return Ok()
+}

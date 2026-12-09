@@ -107,6 +107,9 @@ Analysis :: struct {
 	edits:       []Edit, // by `at`: what SQLite needs changed before it's sent, for a `Decimal`
 	decimal_refused: bool, // an error is what SQLite would get wrong about a `Decimal`
 	lints:       []Lint, // what `sloppy lint` says of it
+	// An `update`'s: the columns of its table that its own `where` says aren't NULL in any row it changes, as `home is not null` and
+	// `home = $1` do, which is what a `select` with that `where` reads as never NULL. One side of an `or` says nothing.
+	where_not_null: []string,
 }
 
 // A change lowering makes to a SQLite statement before it's sent, for a `Decimal`: `sum` made exact, `collate decimal` after what's ordered, a number
@@ -242,6 +245,7 @@ Analyzer :: struct {
 	money_stack: [dynamic]Money_Fact,
 	money_quiet: int,
 	lints:       [dynamic]Lint,
+	where_not_null: [dynamic]string, // see `Analysis`
 	// A query of the program's, whose use of the session's time zone time's rules check, as against a view in its schema, whose migration can't
 	// change once it's run. See time.odin.
 	own:         bool,
@@ -289,6 +293,7 @@ analyze_stmt :: proc(cat: ^Catalog, stmt: json.Value, text := "", pairs: []Money
 		clear(&a.violations)
 		clear(&a.edits)
 		clear(&a.lints)
+		clear(&a.where_not_null)
 		clear(&a.money_stack)
 		a.money_quiet = 0
 		a.decimal_refused = false
@@ -342,6 +347,7 @@ analyze_stmt :: proc(cat: ^Catalog, stmt: json.Value, text := "", pairs: []Money
 		edits = a.edits[:],
 		decimal_refused = a.decimal_refused,
 		lints = a.lints[:],
+		where_not_null = a.where_not_null[:],
 	}
 }
 
@@ -3409,6 +3415,10 @@ analyze_update :: proc(a: ^Analyzer, body: json.Value) -> Select_Out {
 	if has(body, "whereClause") {
 		where_clause := field(body, "whereClause")
 		collect_facts(a, where_clause, true)
+		// Read before the assignments, which say what `returning` sees, and only of the statement itself, not of one in a `with`.
+		if scope.parent == nil {
+			for c in rel.cols do if c.where_fact do append(&a.where_not_null, c.name)
+		}
 		collect_eqs(a, where_clause, nil)
 		if a.money_on do money_where(a, where_clause, nil)
 		time_where(a, where_clause)

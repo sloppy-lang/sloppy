@@ -2,7 +2,8 @@ import std/sql { Db }
 
 // An `update` straight from a change loads nothing, so where a record it merges into is missing, it would make one of only what the change
 // sets. Where that can only spoil the record, it's refused: a required record in a column that can be NULL, an optional one, at any depth,
-// whose change can't make it, and one with a rule, which nothing would ask.
+// whose change can't make it, and one with a rule, which nothing would ask. Where the record is the column, the statement's own `where`
+// can say it's there, and then it's written only where it is.
 schema sqlite {
   create table users (id integer primary key, name text not null, home text, work text not null, spot text, job text, flat text);
   create table events (id integer primary key, span text not null);
@@ -42,20 +43,26 @@ column users.flat: Flat
 column events.span: Span
 column boxes.wrap: Wrapping
 
-// A required record in a column that can be NULL, whatever the change lists.
+// A required record in a column that can be NULL, whatever the change lists, and whatever the `where` says.
 fn a(db: Db, patch: MoveJob) { return db.sql { update users set ${patch} where id = 1 } } // error: `MoveJob` can change what's in `job`, which a `User` always has, and `users.job` can be NULL, so an `update` straight from it would make a `Job` of only what it sets
+fn a2(db: Db, patch: MoveJob) { return db.sql { update users set ${patch} where id = 1 and job is not null } } // error: Make `users.job` `not null`, or `job` a `Job?`.
 
-// An optional record whose change can't make it: the column itself, a change of it alone, a named change declared after, and one whose
-// type is only known once it's checked.
+// An optional record whose change can't make it: the column itself, a change of it alone, a named change declared after, one whose type
+// is only known once it's checked, and the `where`s that don't say it's there.
 fn b(db: Db, patch: UpdateUser) { return db.sql { update users set ${patch} where id = 1 } } // error: `UpdateUser` can't make a `Home` from nothing, and an `update` straight from it would make one where `home` is missing, of only what it sets
-fn b2(db: Db, patch: UpdateUser) { return db.sql { update users set ${patch.home} where id = 1 } } // error: Load the `User`, `applyTo` it and write what that gives.
+fn b2(db: Db, patch: UpdateUser) { return db.sql { update users set ${patch.home} where id = 1 } } // error: Add `and home is not null` to its `where`, so a row without one is left as it is, or load the `User`, `applyTo` it and write what that gives.
 fn b3(db: Db, patch: MoveLater) { return db.sql { update users set ${patch} where id = 1 } } // error: `MoveLater` can't make a `Home` from nothing
 fn b4(db: Db, box: Box) { return db.sql { update users set ${box.patch} where id = 1 } } // error: `UpdateUser` can't make a `Home` from nothing
+fn b5(db: Db, patch: UpdateUser) { return db.sql { update users set ${patch} } } // error: Add `where home is not null`, so a row without one is left as it is
+fn b6(db: Db, patch: UpdateUser) { return db.sql { update users set ${patch} where id = 1 or home is not null } } // error: `UpdateUser` can't make a `Home` from nothing
+fn b7(db: Db, patch: UpdateUser) { return db.sql { update users set ${patch} where id = 1 and work is not null } } // error: `UpdateUser` can't make a `Home` from nothing
+fn b8(db: Db, patch: UpdateUser) { return db.sql { update users set ${patch} where id in (select id from users where home is not null) } } // error: `UpdateUser` can't make a `Home` from nothing
 
-// One below the column, one level and two down.
+// One below the column, one level and two down, whatever the `where` says: what's said of it there isn't read.
 fn c(db: Db, patch: Relocate) { return db.sql { update users set ${patch} where id = 1 } } // error: `Relocate` can't make an `Address` from nothing, and an `update` straight from it would make one where `work.address` is missing, of only what it sets
+fn c2(db: Db, patch: Relocate) { return db.sql { update users set ${patch} where id = 1 and json_type(work, '$.address') = 'object' } } // error: write `work`'s assignment out yourself, in an `update` whose `where` says `json_type(work, '$.address') = 'object'`
 fn c3(db: Db, patch: Deeper) { return db.sql { update users set ${patch} where id = 1 } } // error: `Deeper` can't make a `Geo` from nothing, and an `update` straight from it would make one where `work.address.geo` is missing
-fn c4(db: Db, patch: MoveHome) { return db.sql { update users set ${patch} where id = 1 } } // error: `MoveHome` can't make an `Address` from nothing, and an `update` straight from it would make one where `home.address` is missing
+fn c4(db: Db, patch: MoveHome) { return db.sql { update users set ${patch} where id = 1 and home is not null } } // error: `MoveHome` can't make an `Address` from nothing, and an `update` straight from it would make one where `home.address` is missing
 
 // An optional record with a rule, its own or one of a record that's always in it, which nothing asks of one that's made.
 fn d(db: Db, patch: MoveSpot) { return db.sql { update users set ${patch} where id = 1 } } // error: `MoveSpot` can make a `Spot` where `spot` is missing, and an `update` straight from a change never asks `Spot`'s rule of one it makes
@@ -68,4 +75,12 @@ fn e(db: Db, patch: MoveSpan) { return db.sql { update events set ${patch} where
 // taken to need it too, as `applyTo` takes it.
 fn g(db: Db, patch: MoveWrap) { return db.sql { update boxes set ${patch} where id = 1 } } // error: `MoveWrap` can't make a `Wrap<int?>` from nothing
 
+// Where the statement says the record is there, it's written only where it is.
+fn f(db: Db, patch: UpdateUser) { return db.sql { update users set ${patch} where id = 1 and home is not null } }
+fn f2(db: Db, patch: UpdateUser) { return db.sql { update users set ${patch.home} where home is not null and id = 1 returning id, home } }
+fn f3(db: Db, box: Box) { return db.sql { update users set ${box.patch}, name = 'x' where (id = 1 and home is not null) } }
+fn f4(db: Db, patch: MoveLater) { return db.sql { update users as u set ${patch} where u.id = 1 and u.home is not null } }
+fn f5(db: Db, patch: MoveSpot) { return db.sql { update users set ${patch} where id = 1 and spot is not null } }
+fn f6(db: Db, patch: MoveFlat) { return db.sql { update users set ${patch} where flat is not null } }
+fn f7(db: Db, patch: UpdateUser) { return db.sql { update users set ${patch} from events where events.id = users.id and users.home is not null } }
 fn main() {}

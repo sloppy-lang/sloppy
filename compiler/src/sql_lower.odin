@@ -2461,6 +2461,7 @@ lower_query :: proc(l: ^Lower, q: ^Sql_Query) -> (lowered: Lowered) {
 	if len(l.pairs) > 0 && q.batch == nil && len(q.set_slots) == 0 do spread_pairs(l, q)
 	result, analyzed := analyze_query(l, q)
 	if !analyzed do return
+	if !guards_hold(l, q, result) do return
 	for found in result.lints {
 		at, end := sql_error_place(l, q, found.offset)
 		keep := Sql_Lint{l.file, at, end, with_sources(l, q, found.message), with_sources(l, q, found.help), found.rule}
@@ -4673,9 +4674,10 @@ record_named :: proc(x: ^Set_Expansion, change: ^Type_Decl) -> string {
 
 // An `update` straight from a change loads nothing, so where a record it merges into is missing, it makes one of only what the change
 // sets: with nothing to say it has every field a record needs, and without asking its rule. A change that can't make the record, or of one
-// that has a rule, can only spoil a missing one, so it's refused, as is a required record in a column that can be NULL, which is the
-// program's type saying it's always there when it isn't. A change that lists all a record needs, sent without some of it, is let by, and
-// found wanting when the record is read back.
+// that has a rule, can only spoil a missing one, so it's refused there. Where the record is the column, the statement's own `where` can
+// say it's there, which is known once it's analyzed (`guards_hold`). A record below the column can't be said to be there in a way that's
+// read, and a required one in a column that can be NULL is the program's type saying it's always there when it isn't: those are refused
+// here. A change that lists all a record needs, sent without some of it, is let by, and found wanting when the record is read back.
 @(private = "file")
 made_where_missing :: proc(x: ^Set_Expansion, d: ^Type_Decl, f: Field_Decl, column: ^sql.Column, kind: Set_Kind, inner: ^Type_Decl) -> bool {
 	owner, shown := written_change(d, f.name)
@@ -4687,14 +4689,15 @@ made_where_missing :: proc(x: ^Set_Expansion, d: ^Type_Decl, f: Field_Decl, colu
 	}
 	if kind == .Maybe {
 		if why := unmade(x, inner, owner, shown); why != "" {
-			return refuse_set(x.l, x.q, x.at, why, fmt.tprintf("Load the `%s`, `applyTo` it and write what that gives.", row_named(x)))
+			help := fmt.aprintf("load the `%s`, `applyTo` it and write what that gives", row_named(x))
+			append(&x.q.set_guards, Sql_Set_Guard{column = column.name, at = x.at, why = why, help = help})
 		}
 	}
 	return made_inside(x, inner, column, nil)
 }
 
-// Each optional record inside a column's, at any depth: one a change can't make, or with a rule, is refused. `path` is the fields from
-// the column to here.
+// Each optional record inside a column's, at any depth: one a change can't make, or with a rule, is refused, as nothing a statement's
+// `where` says is read as saying it's there. `path` is the fields from the column to here.
 @(private = "file")
 made_inside :: proc(x: ^Set_Expansion, d: ^Type_Decl, column: ^sql.Column, path: []string) -> bool {
 	for g in d.fields {
@@ -4740,6 +4743,27 @@ unmade :: proc(x: ^Set_Expansion, change: ^Type_Decl, owner, shown: string) -> s
 		return fmt.aprintf("`%s` can make %s where `%s` is missing, and an `update` straight from a change never asks `%s`'s rule of one it makes", owner, a_named(record), shown, found.name)
 	}
 	return ""
+}
+
+// Each record that `set ${patch}` wrote into, that it mustn't make where it's missing, has to be said to be there by the statement's own
+// `where`, as the analysis reads it to type a `select`: `home is not null`, or `home = ...`, and not on one side of an `or`. See
+// `Sql_Set_Guard`.
+@(private = "file")
+guards_hold :: proc(l: ^Lower, q: ^Sql_Query, result: sql.Analysis) -> bool {
+	for guard in q.set_guards {
+		if slice.contains(result.where_not_null, guard.column) do continue
+		has_where := false
+		depth := 0
+		for at := 0; at < len(q.text); {
+			from, to := next_sql_word(q.text, at, &depth)
+			if from == to do break
+			has_where ||= strings.equal_fold(q.text[from:to], "where")
+			at = to
+		}
+		add := has_where ? fmt.tprintf("Add `and %s is not null` to its `where`", guard.column) : fmt.tprintf("Add `where %s is not null`", guard.column)
+		return refuse_set(l, q, guard.at, guard.why, fmt.tprintf("%s, so a row without one is left as it is, or %s.", add, guard.help))
+	}
+	return true
 }
 
 // The package that declares the record a change is of: where the change is, unless checking found it in another.
@@ -5098,6 +5122,8 @@ lower_deferred :: proc(l: ^Lower, q: ^Sql_Query) {
 		clone.placeholders = slice.clone(q.placeholders)
 		clone.set_slots = make([dynamic]int)
 		append(&clone.set_slots, ..q.set_slots[:])
+		clone.set_guards = make([dynamic]Sql_Set_Guard)
+		append(&clone.set_guards, ..q.set_guards[:])
 		clone.deferred, clone.set_expanded = 0, true
 		// Its statements are numbered after every other, and its functions named for that number.
 		c.sql_queries += 1

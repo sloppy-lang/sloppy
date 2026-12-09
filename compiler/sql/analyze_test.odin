@@ -110,6 +110,42 @@ row_counts :: proc(t: ^testing.T) {
 	}
 }
 
+// The columns of an `update`'s table that its own `where` says aren't NULL, as a `select` with that `where` reads them: what `set ${patch}`
+// asks to know a record it merges into is there.
+@(test)
+what_an_updates_where_says_is_there :: proc(t: ^testing.T) {
+	cat := catalog()
+	Case :: struct {
+		query: string,
+		want:  []string,
+	}
+	cases := []Case {
+		{"update users set name = $1", {}},
+		{"update users set name = $1 where nick is not null", {"nick"}},
+		{"update users set name = $1 where id = $2 and nick is not null and mood = 'good'", {"id", "mood", "nick"}},
+		{"update users set name = $1 where (id = $2 and nick is not null) returning nick", {"id", "nick"}},
+		// What's written isn't what the `where` says, even where `returning` sees it can't be NULL.
+		{"update users set nick = 'x' where id = $1", {"id"}},
+		// One side of an `or`, a `not`, and a subquery say nothing of the row.
+		{"update users set name = $1 where id = $2 or nick is not null", {}},
+		{"update users set name = $1 where not (nick is null)", {}},
+		{"update users set name = $1 where id in (select id from users where nick is not null)", {}},
+		// Of the table that's changed, and not of another it's joined to.
+		{"update users set name = $1 from orders where orders.user_id = users.id and users.nick is not null and orders.note is not null", {"id", "nick"}},
+		{"update users u set name = $1 where u.nick is not null", {"nick"}},
+		// A `select` says nothing, nor does an `update` in a `with`.
+		{"select * from users where nick is not null", {}},
+		{"with x as (update users set name = $1 where nick is not null returning id) select id from x", {}},
+	}
+	for c in cases {
+		got := analyze(cat, c.query)
+		testing.expectf(t, len(got.errors) == 0, "%s: %v", c.query, got.errors)
+		names := slice.clone(got.where_not_null)
+		slice.sort(names)
+		testing.expectf(t, slice.equal(names, c.want), "%s: expected %v, got %v", c.query, c.want, names)
+	}
+}
+
 @(test)
 what_a_statement_can_break :: proc(t: ^testing.T) {
 	cat := catalog()

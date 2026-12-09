@@ -1,12 +1,17 @@
 import people { People, Move, Listed }
 
-// A change declared in another package that can't make the record it merges into, refused here as one of this package's would be.
+// A change declared in another package that can't make the record it merges into, refused here as one of this package's would be, and
+// written where the statement's own `where` says the record is there.
 fn move(db: People, patch: Move) {
   return db.sql { update people set ${patch} where id = 1 } // error `${patch}`: `Move` can't make a `people.Home` from nothing, and an `update` straight from it would make one where `home` is missing, of only what it sets
 }
 
 fn part(db: People, patch: Move) {
-  return db.sql { update people set ${patch.home} where id = 2 } // error: Load the `people.Person`, `applyTo` it and write what that gives.
+  return db.sql { update people set ${patch.home} where id = 2 } // error: Add `and home is not null` to its `where`, so a row without one is left as it is, or load the `people.Person`, `applyTo` it and write what that gives.
+}
+
+fn guarded(db: People, patch: Move) {
+  return db.sql { update people set ${patch} where id = 1 and home is not null }
 }
 
 fn listed(db: People, patch: Listed) {

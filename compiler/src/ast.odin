@@ -429,6 +429,15 @@ Sql_Query :: struct {
 	set_expanded: bool, // `set ${patch}` has been expanded into an assignment per field of the change, or found not to be a change
 	set_slots:    [dynamic]int, // the parameters that expansion made; a change can leave out their assignments whatever their right side is
 	deferred:     int, // the parameter of a `set ${...}` whose change isn't written where it's declared, which checking settles; 0 if none
+	set_guards:   [dynamic]Sql_Set_Guard, // what expansion wrote into a record that only a row which has it can take
+}
+
+// A record `set ${patch}` writes into that it mustn't make where it's missing, as one the change can't make: refused unless the statement's
+// own `where` says `column` isn't NULL, which is only known once the statement is analyzed. What's said then is `why` and `help`, at `at`.
+Sql_Set_Guard :: struct {
+	column:    string,
+	at:        Sql_Placeholder,
+	why, help: string,
 }
 
 Sql_Schema :: struct {

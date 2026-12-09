@@ -1,0 +1,98 @@
+import std/sql { Db, DbError, UniqueViolation }
+
+// `set ${patch}` with a change that can't make the record it merges into: here a `Home` needs a `street` and a `zip`, which `UpdateUser`
+// doesn't list. Where the row has no home, the `update` would make one of only what the change sets, so it's refused unless the
+// statement's own `where` says the home is there, as `home is not null` does. Then a row without one isn't changed at all, its other
+// columns neither, and isn't counted: no row back is a row or a home that isn't there.
+schema sqlite {
+  create table users (id integer primary key, name text not null, home text, spot text);
+  create table picks (uid integer not null);
+}
+
+type Home: Marshal = { street: string, zip: string, city: string, floor: int? }
+// A record with a rule, which a change that sets none of what it reads can write into one that's there.
+type Spot: Marshal = { city: string, floor: int? } where self.floor != None
+type User = { id: int, name: string, home: Home?, spot: Spot? }
+type UpdateUser = changes User { name, home { city, floor } }
+type MoveSpot = changes User { spot { city } }
+type Box = { patch: UpdateUser }
+
+column users.home: Home
+column users.spot: Spot
+
+fn move(db: Db, id: int, patch: UpdateUser) {
+  return db.sql { update users set ${patch} where id = ${id} and home is not null }
+}
+
+fn moveReturning(db: Db, id: int, patch: UpdateUser) {
+  return db.sql { update users set ${patch} where home is not null and id = ${id} returning id, name, home }
+}
+
+fn moveAll(db: Db, patch: UpdateUser) {
+  return db.sql { update users set ${patch} where id > 0 and home is not null }
+}
+
+// The rows picked by another table, those with a home among them.
+fn moveFrom(db: Db, patch: UpdateUser) {
+  return db.sql { update users set ${patch} from picks where picks.uid = users.id and users.home is not null }
+}
+
+// The change is only known once it's checked.
+fn moveBoxed(db: Db, id: int, box: Box) {
+  return db.sql { update users set ${box.patch} where id = ${id} and home is not null }
+}
+
+fn moveSpot(db: Db, id: int, patch: MoveSpot) {
+  return db.sql { update users set ${patch} where id = ${id} and spot is not null returning spot }
+}
+
+fn raw(db: Db): Result<string, DbError> {
+  return Ok(debug(try db.sql { select id, name, cast(home as text) as home from users order by id }))
+}
+
+fn main(): Result<void, UniqueViolation | DbError> {
+  let db = try Db.open(":memory:")
+  try db.migrate()
+  try db.sql { insert into users (id, name, home, spot) values (1, 'Ada', '{"street":"Main","zip":"0150","city":"Oslo"}', '{"city":"Oslo","floor":2}'), (2, 'Bo', null, null), (3, 'Cy', '{"street":"Kai","zip":"5003","city":"Bergen","floor":1}', null) }
+  let paris = UpdateUser { name: .Set("Moved"), home: .Merge(UpdateUserHome { city: .Set("Paris") }) }
+
+  print("${try move(db, 1, paris)}") // expect: 1
+  print("${try move(db, 2, paris)}") // expect: 0
+  print("${try move(db, 9, paris)}") // expect: 0
+  print(try raw(db)) // expect: [{ id: 1, name: "Moved", home: Some("{\"street\":\"Main\",\"zip\":\"0150\",\"city\":\"Paris\"}") }, { id: 2, name: "Bo", home: None }, { id: 3, name: "Cy", home: Some("{\"street\":\"Kai\",\"zip\":\"5003\",\"city\":\"Bergen\",\"floor\":1}") }]
+
+  let floor = UpdateUser { name: .Set("Again"), home: .Merge(UpdateUserHome { floor: .Set(Some(4)) }) }
+  print(debug(try moveReturning(db, 1, floor))) // expect: Some({ id: 1, name: "Again", home: Some(Home { street: "Main", zip: "0150", city: "Paris", floor: Some(4) }) })
+  print(debug(try moveReturning(db, 2, floor))) // expect: None
+  print(debug(try moveReturning(db, 9, floor))) // expect: None
+  // Nothing set sends no `update`, and what's given back is the `select` with the same `where`.
+  print(debug(try moveReturning(db, 2, UpdateUser {}))) // expect: None
+  print(debug(try moveReturning(db, 3, UpdateUser {}))) // expect: Some({ id: 3, name: "Cy", home: Some(Home { street: "Kai", zip: "5003", city: "Bergen", floor: Some(1) }) })
+
+  // Several rows at once: each with a home is changed, and the one without isn't.
+  print("${try moveAll(db, UpdateUser { name: .Set("All"), home: .Merge(UpdateUserHome { city: .Set("Rome"), floor: .Set(None) }) })}") // expect: 2
+  print(try raw(db)) // expect: [{ id: 1, name: "All", home: Some("{\"street\":\"Main\",\"zip\":\"0150\",\"city\":\"Rome\",\"floor\":null}") }, { id: 2, name: "Bo", home: None }, { id: 3, name: "All", home: Some("{\"street\":\"Kai\",\"zip\":\"5003\",\"city\":\"Rome\",\"floor\":null}") }]
+  print(debug(try db.sql { select id, name, home from users order by id })) // expect: [{ id: 1, name: "All", home: Some(Home { street: "Main", zip: "0150", city: "Rome", floor: None }) }, { id: 2, name: "Bo", home: None }, { id: 3, name: "All", home: Some(Home { street: "Kai", zip: "5003", city: "Rome", floor: None }) }]
+
+  try db.sql { insert into picks (uid) values (2), (3) }
+  print("${try moveFrom(db, UpdateUser { name: .Set("Picked") })}") // expect: 1
+  print(debug(try db.sql { select id, name from users order by id })) // expect: [{ id: 1, name: "All" }, { id: 2, name: "Bo" }, { id: 3, name: "Picked" }]
+
+  print("${try moveBoxed(db, 2, Box { patch: paris })}") // expect: 0
+  print("${try moveBoxed(db, 3, Box { patch: paris })}") // expect: 1
+
+  // Inside a transaction, the same.
+  let inside = db.transaction(() => {
+    let none = try move(db, 2, paris)
+    let some = try moveReturning(db, 1, floor)
+    return Ok("${none} ${debug(some)}")
+  })
+  print(debug(inside)) // expect: Ok("0 Some({ id: 1, name: \"Again\", home: Some(Home { street: \"Main\", zip: \"0150\", city: \"Rome\", floor: Some(4) }) })")
+  print(try raw(db)) // expect: [{ id: 1, name: "Again", home: Some("{\"street\":\"Main\",\"zip\":\"0150\",\"city\":\"Rome\",\"floor\":4}") }, { id: 2, name: "Bo", home: None }, { id: 3, name: "Moved", home: Some("{\"street\":\"Kai\",\"zip\":\"5003\",\"city\":\"Paris\",\"floor\":null}") }]
+
+  // A record with a rule, into one that's there: what the rule reads is kept.
+  print(debug(try moveSpot(db, 1, MoveSpot { spot: .Merge(MoveSpotSpot { city: .Set("Paris") }) }))) // expect: Some(Some(Spot { city: "Paris", floor: Some(2) }))
+  print(debug(try moveSpot(db, 2, MoveSpot { spot: .Merge(MoveSpotSpot { city: .Set("Paris") }) }))) // expect: None
+  print(debug(try db.sql { select cast(spot as text) as spot from users where id = 2 })) // expect: Some(None)
+  return Ok()
+}
