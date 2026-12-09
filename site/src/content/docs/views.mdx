@@ -100,7 +100,7 @@ What's before `into` is a name or a field of one, and it's read first: what's co
 
 A transform in the braces can't fail. Nothing in them leaves the function: no `try`, no `return`, no `let ... else` that returns, and no `break` or `continue` out of a loop around the `into`. A closure written in the braces is a function of its own, so `try` and `return` in it leave only the closure, and a loop written in them can be left.
 
-```slop fails "`try` can't go in `into`'s braces"
+~~~slop fails "`try` can't go in `into`'s braces"
 type Email(string) where self.contains("@") else "an email has an @"
 type User = { id: int, email: Email }
 type Sent = { email: string }
@@ -108,7 +108,7 @@ type Sent = { email: string }
 fn create(body: Sent): Result<User> {
   return Ok(body into User { id: 7, email: try Email(body.email.trim()) })
 }
-```
+~~~
 
 A field a client sends that has to be checked is given the type that checks it, as `email: Email` in the body's type or its view. Decoding then checks it, and tells the client which field is wrong. A value whose failure is the server's own is made first, as `let id = try newId()`, and `id` is written in the braces. Reporting a transform that fails to the client, at the field it came from, is to come.
 
