@@ -6637,11 +6637,11 @@ place_given :: proc(at: ^Expr, t: ^Type, here: string) -> string {
 	ct := ctype(t)
 	value := value_as(at, t)
 	take(value)
-	given, text := local_name("place"), local_name("place")
+	given, text := local_name("p"), local_name("p")
 	w("%s %s = %s;", ct.name, given, value)
 	w("char %s[1024] = \"\";", text)
 	w("if (%s.tag == 0) {{ size_t n = (size_t)%s.as.v_f_Some.sl_p0->len; if (n >= sizeof %s) n = sizeof %s - 1; memcpy(%s, %s.as.v_f_Some.sl_p0->bytes, n); %s[n] = 0; }}", given, given, text, text, text, given, text)
-	at := local_name("place")
+	at := local_name("p")
 	w("const char *%s = %s.tag == 0 ? %s : %s;", at, given, text, here)
 	if r := release_of(ct, given); r != "" do w("%s", r)
 	return at
