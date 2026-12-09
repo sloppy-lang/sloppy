@@ -3,16 +3,18 @@
 // ```slop
 // import std/dbus
 //
-// let bus = try dbus.session()
-// let reply = try bus.call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "ListNames")
-// for name in try reply.arg<List<string>>(0) { print(name) }
+// scope s {
+//   let bus = try dbus.session(s)
+//   let reply = try bus.call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "ListNames")
+//   for name in try reply.arg<List<string>>(0) { print(name) }
 //
-// let changes = try bus.subscribe(dbus.Match { interface: Some("org.freedesktop.DBus"), member: Some("NameOwnerChanged") })
-// while let signal = changes.next() { print(try signal.arg<string>(0)) }
+//   let changes = try bus.subscribe(dbus.Match { interface: Some("org.freedesktop.DBus"), member: Some("NameOwnerChanged") })
+//   while let signal = changes.next() { print(try signal.arg<string>(0)) }
+// }
 // ```
 //
 // A `Bus` can be captured and shared like a `Channel`, so any task on any core can call through it, and a call parks only its own task. The library runs one
-// task that reads the socket and one that writes it, on the thread that connected. They're what wakes a Gooey frame: incoming messages go into a `Channel` that a
+// task that reads the socket and one that writes it, on the scope given to `connect`, which closes the connection when it ends. They're what wakes a Gooey frame: incoming messages go into a `Channel` that a
 // frame takes from with `arrived()`, and an idle connection costs no wakeups. A service declares what it serves with `serve`, and `Introspect`, `Peer` and
 // `Properties` are answered for it. Values are `Value`s; `value(x)`, `as<T>()` and `arg<T>(i)` convert between them and Sloppy's own types.
 //
@@ -1048,7 +1050,7 @@ type Link = {
 }
 
 // A connection to a bus. It's shared like a `Channel`: any task on any core can call through it. Incoming messages are dispatched by its own task on the
-// thread that connected, until `close` or the program ends.
+// thread that connected, until `close` or the end of the scope it was connected in.
 pub opaque type Bus = { link: Link, pub name: string } // `name` is this connection's unique name, as `:1.42`
 
 // A method call for an object this serves. Reply to it once, with `reply` or `fail`; a call with no reply times out for the caller.
@@ -1150,6 +1152,11 @@ fn Link.ended(self) {
   self.watching.set([])
   sl_dbus_shutdown(self.wire)
   sl_dbus_release(self.wire)
+}
+
+fn Link.close(self) {
+  self.open.set(false)
+  sl_dbus_shutdown(self.wire)
 }
 
 fn Link.receive(self): Next {
@@ -1421,12 +1428,16 @@ fn unescape(text: string): Result<string, Error> {
 // of those separated by `;`, tried in order. It authenticates with SASL `EXTERNAL` (this process's user), then sends `Hello`, which gives the connection its
 // unique name. `maxMessage` is the largest message it reads, in bytes; a larger one is read past and dropped, and if it was a call, the caller is told why.
 // `timeout` is how long the bus has to reply at each step.
-pub fn connect(address: string, maxMessage: int = 33554432, timeout: Duration = Duration.seconds(25)): Result<Bus, Error> {
+//
+// The connection's two tasks, one reading and one writing, run on `s`, and when the body of `s` is left the connection is closed, as `close` does, and `s`
+// waits for them. A `Bus` kept past its scope is closed: calls give `Disconnected`. One that's dropped before its scope ends stays connected until then, as its
+// tasks still hold it, and an object it serves can still be called.
+pub fn connect(s: Scope, address: string, maxMessage: int = 33554432, timeout: Duration = Duration.seconds(25)): Result<Bus, Error> {
   var why = "`${address}` has no address in it"
   for part in address.split(";") {
     if part.isEmpty() { continue }
     match socketOf(part) {
-      Ok((path, abstract)) => match opened(path, abstract, maxMessage, timeout) {
+      Ok((path, abstract)) => match opened(s, path, abstract, maxMessage, timeout) {
         Ok(bus) => return Ok(bus)
         Err(e) => why = e.message()
       }
@@ -1452,17 +1463,17 @@ pub fn systemAddress(): string {
 }
 
 // The user's session bus, home to notifications, the portal and other desktop services. `connect` describes the parameters.
-pub fn session(maxMessage: int = 33554432, timeout: Duration = Duration.seconds(25)): Result<Bus, Error> {
+pub fn session(s: Scope, maxMessage: int = 33554432, timeout: Duration = Duration.seconds(25)): Result<Bus, Error> {
   let address = sessionAddress() else { return Err(Error("there's no session bus: `DBUS_SESSION_BUS_ADDRESS` isn't set, and there's no `bus` in `XDG_RUNTIME_DIR`")) }
-  return connect(address, maxMessage: maxMessage, timeout: timeout)
+  return connect(s, address, maxMessage: maxMessage, timeout: timeout)
 }
 
 // The system bus, home to NetworkManager, BlueZ, UDisks and logind.
-pub fn system(maxMessage: int = 33554432, timeout: Duration = Duration.seconds(25)): Result<Bus, Error> {
-  return connect(systemAddress(), maxMessage: maxMessage, timeout: timeout)
+pub fn system(s: Scope, maxMessage: int = 33554432, timeout: Duration = Duration.seconds(25)): Result<Bus, Error> {
+  return connect(s, systemAddress(), maxMessage: maxMessage, timeout: timeout)
 }
 
-fn opened(path: string, abstract: bool, maxMessage: int, timeout: Duration): Result<Bus, Error> {
+fn opened(s: Scope, path: string, abstract: bool, maxMessage: int, timeout: Duration): Result<Bus, Error> {
   let wire = sl_dbus_open(path, abstract)
   if let why = sl_dbus_failure(wire) {
     sl_dbus_release(wire)
@@ -1485,8 +1496,9 @@ fn opened(path: string, abstract: bool, maxMessage: int, timeout: Duration): Res
     owners: Atom.new(Map.empty()),
   }
   sl_dbus_retain(wire)
-  $background(() => link.readAll())
-  $background(() => link.writeAll())
+  s.onEnd(() => link.close())
+  s.spawn(() => link.readAll())
+  s.spawn(() => link.writeAll())
   let hello = link.call(BUS, BUS_PATH, BUS, "Hello", [], timeout) else e {
     sl_dbus_shutdown(wire)
     return Err(Error("the bus didn't answer `Hello`: ${e}"))
@@ -1603,11 +1615,8 @@ pub fn Bus.owns(self, name: string): bool { return self.link.owned.get().has(nam
 // Whether the connection is still there.
 pub fn Bus.isOpen(self): bool { return self.link.open.get() }
 
-// Closes the connection, now rather than when the program ends. Calls waiting for a reply get `Disconnected`, and every channel a program reads from closes.
-pub fn Bus.close(self) {
-  self.link.open.set(false)
-  sl_dbus_shutdown(self.link.wire)
-}
+// Closes the connection, now rather than when its scope ends. Calls waiting for a reply get `Disconnected`, and every channel a program reads from closes.
+pub fn Bus.close(self) { self.link.close() }
 
 // Serves an object at `path` with these interfaces. Calls arrive on the object's `calls`, a channel with `room` for that many waiting. `Introspect`, `Ping`,
 // `GetMachineId` and the `Properties` interface are answered for it, from the interfaces and what `set` has given each property. Panics on an invalid path,

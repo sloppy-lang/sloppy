@@ -65,10 +65,12 @@ component Popups(d: Daemon) {
 }
 
 fn main(): Result<void, Error | dbus.Failure> {
-  let bus = try dbus.session()
-  let d = Daemon { served: bus.serve("/org/freedesktop/Notifications", [SPEC]), notes: [], next: 1 }
-  let owned = try bus.requestName(NOTIFICATIONS, replace: true)
-  if owned != dbus.NameReply.Owner { return Err(Error("another notification daemon has the name, and won't let it go")) }
-  runSurfaces(() => Popups(d))
-  return Ok()
+  scope s {
+    let bus = try dbus.session(s)
+    let d = Daemon { served: bus.serve("/org/freedesktop/Notifications", [SPEC]), notes: [], next: 1 }
+    let owned = try bus.requestName(NOTIFICATIONS, replace: true)
+    if owned != dbus.NameReply.Owner { return Err(Error("another notification daemon has the name, and won't let it go")) }
+    runSurfaces(() => Popups(d))
+    return Ok()
+  }
 }

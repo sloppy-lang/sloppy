@@ -256,103 +256,109 @@ fn answerEcho(echo: dbus.Object) {
 }
 
 test "a call and its answer, from the bus itself" {
-  let address = try use(privateBus)
-  let bus = try dbus.connect(address)
-  assert bus.name.startsWith(":")
-  let names = try (try bus.call(BUS, BUS_PATH, BUS, "ListNames")).arg<List<string>>(0)
-  assert names.contains(BUS) && names.contains(bus.name)
-  let missing = bus.call(BUS, BUS_PATH, BUS, "GetNameOwner", args: [dbus.value("org.nobody.Here")])
-  assert missing.err()?.name == Some("org.freedesktop.DBus.Error.NameHasNoOwner")
-  let unknown = bus.call("org.nobody.Here", "/", "org.nobody.Here", "Hi")
-  assert unknown.err()?.name == Some("org.freedesktop.DBus.Error.ServiceUnknown")
-  assert bus.call(BUS, "not a path", BUS, "ListNames").err()?.name == Some("org.freedesktop.DBus.Error.InvalidArgs")
-  bus.close()
-  assert bus.call(BUS, BUS_PATH, BUS, "ListNames").err()?.name == Some("org.freedesktop.DBus.Error.Disconnected")
-  assert !bus.isOpen()
+  scope b {
+    let address = try use(privateBus)
+    let bus = try dbus.connect(b, address)
+    assert bus.name.startsWith(":")
+    let names = try (try bus.call(BUS, BUS_PATH, BUS, "ListNames")).arg<List<string>>(0)
+    assert names.contains(BUS) && names.contains(bus.name)
+    let missing = bus.call(BUS, BUS_PATH, BUS, "GetNameOwner", args: [dbus.value("org.nobody.Here")])
+    assert missing.err()?.name == Some("org.freedesktop.DBus.Error.NameHasNoOwner")
+    let unknown = bus.call("org.nobody.Here", "/", "org.nobody.Here", "Hi")
+    assert unknown.err()?.name == Some("org.freedesktop.DBus.Error.ServiceUnknown")
+    assert bus.call(BUS, "not a path", BUS, "ListNames").err()?.name == Some("org.freedesktop.DBus.Error.InvalidArgs")
+    bus.close()
+    assert bus.call(BUS, BUS_PATH, BUS, "ListNames").err()?.name == Some("org.freedesktop.DBus.Error.Disconnected")
+    assert !bus.isOpen()
+  }
 }
 
 test "a service and a client: values both ways, errors, introspection and properties" {
-  let address = try use(privateBus)
-  let service = try dbus.connect(address)
-  let client = try dbus.connect(address)
-  let echo = service.serve("/org/sloppy/Echo", [ECHO])
-  echo.set("org.sloppy.Echo", "Count", dbus.value(u32(3)))
-  assert try service.requestName("org.sloppy.Echo") == dbus.NameReply.Owner
-  scope s {
-    s.spawn(() => answerEcho(echo))
-    let at = "/org/sloppy/Echo"
-    let ask = (member: string, args: List<dbus.Value>) => client.call("org.sloppy.Echo", at, "org.sloppy.Echo", member, args: args)
-    let values = [dbus.value(u64(18446744073709551615)), dbus.value(-5), dbus.value(i16(-300)), dbus.value(2.5), dbus.value(false), dbus.value(dbus.ObjectPath("/x/y")), dbus.value([Labelled { id: u32(1), label: "é" }]), dbus.value(Map.empty<string, List<int>>().put("a", [1, 2]))]
-    for v in values {
-      let back = try ask("Echo", [dbus.value(v)])
-      assert back.args == [dbus.value(v)]
+  scope b {
+    let address = try use(privateBus)
+    let service = try dbus.connect(b, address)
+    let client = try dbus.connect(b, address)
+    let echo = service.serve("/org/sloppy/Echo", [ECHO])
+    echo.set("org.sloppy.Echo", "Count", dbus.value(u32(3)))
+    assert try service.requestName("org.sloppy.Echo") == dbus.NameReply.Owner
+    scope s {
+      s.spawn(() => answerEcho(echo))
+      let at = "/org/sloppy/Echo"
+      let ask = (member: string, args: List<dbus.Value>) => client.call("org.sloppy.Echo", at, "org.sloppy.Echo", member, args: args)
+      let values = [dbus.value(u64(18446744073709551615)), dbus.value(-5), dbus.value(i16(-300)), dbus.value(2.5), dbus.value(false), dbus.value(dbus.ObjectPath("/x/y")), dbus.value([Labelled { id: u32(1), label: "é" }]), dbus.value(Map.empty<string, List<int>>().put("a", [1, 2]))]
+      for v in values {
+        let back = try ask("Echo", [dbus.value(v)])
+        assert back.args == [dbus.value(v)]
+      }
+      let big = MutList.empty<int>()
+      for i in 0..(2 * 1048576) { big.push(i % 256) }
+      let picture = Bytes.new(big.freeze())
+      let hints = Map.empty<string, dbus.Value>().put("image-data", dbus.Value.Struct([dbus.value(i32(1024)), dbus.value(i32(512)), dbus.value(i32(4096)), dbus.value(true), dbus.value(i32(8)), dbus.value(i32(4)), dbus.value(picture)]))
+      let hinted = try ask("EchoHints", [dbus.value(hints)])
+      let image = (try hinted.arg<Map<string, dbus.Value>>(0)).get("image-data")?.as<List<dbus.Value>>() ?? []
+      assert image.get(6)?.as<Bytes>() == Some(picture)
+      assert try (try ask("Sum", [dbus.value([1, 2, 3])])).arg<int>(0) == 6
+      assert ask("Sum", [dbus.value("x")]).err()?.name == Some("org.freedesktop.DBus.Error.InvalidArgs")
+      assert ask("Nope", []).err()?.name == Some("org.freedesktop.DBus.Error.UnknownMethod")
+      assert ask("Fail", []).err() == Some(dbus.Failure { name: "org.sloppy.Error.Asked", message: "as it was asked to" })
+      assert client.call("org.sloppy.Echo", "/nowhere", "org.sloppy.Echo", "Echo", args: [dbus.value(dbus.value(1))]).err()?.name == Some("org.freedesktop.DBus.Error.UnknownObject")
+      assert client.call("org.sloppy.Echo", at, "org.sloppy.Other", "Echo", args: [dbus.value(dbus.value(1))]).err()?.name == Some("org.freedesktop.DBus.Error.UnknownInterface")
+      let never = client.call("org.sloppy.Echo", at, "org.sloppy.Echo", "Never", timeout: Duration.millis(100))
+      assert never.err()?.name == Some("org.freedesktop.DBus.Error.NoReply")
+      // Without an interface, the method's found by its name.
+      assert try (try client.call("org.sloppy.Echo", at, "", "Sum", args: [dbus.value([4])])).arg<int>(0) == 4
+      let _ = try client.call("org.sloppy.Echo", at, "org.freedesktop.DBus.Peer", "Ping")
+      let xml = try (try client.call("org.sloppy.Echo", at, "org.freedesktop.DBus.Introspectable", "Introspect")).arg<string>(0)
+      assert xml.contains("<method name=\"Sum\"><arg name=\"numbers\" type=\"ax\" direction=\"in\"/><arg name=\"total\" type=\"x\" direction=\"out\"/></method>")
+      assert xml.contains("<property name=\"Label\" type=\"s\" access=\"readwrite\"/>")
+      let root = try (try client.call("org.sloppy.Echo", "/", "org.freedesktop.DBus.Introspectable", "Introspect")).arg<string>(0)
+      assert root.contains("<node name=\"org\"/>")
+      let props = "org.freedesktop.DBus.Properties"
+      assert try (try client.call("org.sloppy.Echo", at, props, "Get", args: [dbus.value("org.sloppy.Echo"), dbus.value("Count")])).arg<u32>(0) == u32(3)
+      let all = try (try client.call("org.sloppy.Echo", at, props, "GetAll", args: [dbus.value("org.sloppy.Echo")])).arg<Map<string, dbus.Value>>(0)
+      assert all.get("Count")?.as<u32>() == Some(u32(3)) && !all.has("Label")
+      assert client.call("org.sloppy.Echo", at, props, "Set", args: [dbus.value("org.sloppy.Echo"), dbus.value("Count"), dbus.value(dbus.value(u32(1)))]).err()?.name == Some("org.freedesktop.DBus.Error.PropertyReadOnly")
+      assert client.call("org.sloppy.Echo", at, props, "Set", args: [dbus.value("org.sloppy.Echo"), dbus.value("Label"), dbus.value(dbus.value(u32(1)))]).err()?.name == Some("org.freedesktop.DBus.Error.InvalidArgs")
+      let _ = try client.call("org.sloppy.Echo", at, props, "Set", args: [dbus.value("org.sloppy.Echo"), dbus.value("Label"), dbus.value(dbus.value("new"))])
+      assert try (try client.call("org.sloppy.Echo", at, props, "Get", args: [dbus.value("org.sloppy.Echo"), dbus.value("Label")])).arg<string>(0) == "new"
+      echo.close()
     }
-    let big = MutList.empty<int>()
-    for i in 0..(2 * 1048576) { big.push(i % 256) }
-    let picture = Bytes.new(big.freeze())
-    let hints = Map.empty<string, dbus.Value>().put("image-data", dbus.Value.Struct([dbus.value(i32(1024)), dbus.value(i32(512)), dbus.value(i32(4096)), dbus.value(true), dbus.value(i32(8)), dbus.value(i32(4)), dbus.value(picture)]))
-    let hinted = try ask("EchoHints", [dbus.value(hints)])
-    let image = (try hinted.arg<Map<string, dbus.Value>>(0)).get("image-data")?.as<List<dbus.Value>>() ?? []
-    assert image.get(6)?.as<Bytes>() == Some(picture)
-    assert try (try ask("Sum", [dbus.value([1, 2, 3])])).arg<int>(0) == 6
-    assert ask("Sum", [dbus.value("x")]).err()?.name == Some("org.freedesktop.DBus.Error.InvalidArgs")
-    assert ask("Nope", []).err()?.name == Some("org.freedesktop.DBus.Error.UnknownMethod")
-    assert ask("Fail", []).err() == Some(dbus.Failure { name: "org.sloppy.Error.Asked", message: "as it was asked to" })
-    assert client.call("org.sloppy.Echo", "/nowhere", "org.sloppy.Echo", "Echo", args: [dbus.value(dbus.value(1))]).err()?.name == Some("org.freedesktop.DBus.Error.UnknownObject")
-    assert client.call("org.sloppy.Echo", at, "org.sloppy.Other", "Echo", args: [dbus.value(dbus.value(1))]).err()?.name == Some("org.freedesktop.DBus.Error.UnknownInterface")
-    let never = client.call("org.sloppy.Echo", at, "org.sloppy.Echo", "Never", timeout: Duration.millis(100))
-    assert never.err()?.name == Some("org.freedesktop.DBus.Error.NoReply")
-    // Without an interface, the method's found by its name.
-    assert try (try client.call("org.sloppy.Echo", at, "", "Sum", args: [dbus.value([4])])).arg<int>(0) == 4
-    let _ = try client.call("org.sloppy.Echo", at, "org.freedesktop.DBus.Peer", "Ping")
-    let xml = try (try client.call("org.sloppy.Echo", at, "org.freedesktop.DBus.Introspectable", "Introspect")).arg<string>(0)
-    assert xml.contains("<method name=\"Sum\"><arg name=\"numbers\" type=\"ax\" direction=\"in\"/><arg name=\"total\" type=\"x\" direction=\"out\"/></method>")
-    assert xml.contains("<property name=\"Label\" type=\"s\" access=\"readwrite\"/>")
-    let root = try (try client.call("org.sloppy.Echo", "/", "org.freedesktop.DBus.Introspectable", "Introspect")).arg<string>(0)
-    assert root.contains("<node name=\"org\"/>")
-    let props = "org.freedesktop.DBus.Properties"
-    assert try (try client.call("org.sloppy.Echo", at, props, "Get", args: [dbus.value("org.sloppy.Echo"), dbus.value("Count")])).arg<u32>(0) == u32(3)
-    let all = try (try client.call("org.sloppy.Echo", at, props, "GetAll", args: [dbus.value("org.sloppy.Echo")])).arg<Map<string, dbus.Value>>(0)
-    assert all.get("Count")?.as<u32>() == Some(u32(3)) && !all.has("Label")
-    assert client.call("org.sloppy.Echo", at, props, "Set", args: [dbus.value("org.sloppy.Echo"), dbus.value("Count"), dbus.value(dbus.value(u32(1)))]).err()?.name == Some("org.freedesktop.DBus.Error.PropertyReadOnly")
-    assert client.call("org.sloppy.Echo", at, props, "Set", args: [dbus.value("org.sloppy.Echo"), dbus.value("Label"), dbus.value(dbus.value(u32(1)))]).err()?.name == Some("org.freedesktop.DBus.Error.InvalidArgs")
-    let _ = try client.call("org.sloppy.Echo", at, props, "Set", args: [dbus.value("org.sloppy.Echo"), dbus.value("Label"), dbus.value(dbus.value("new"))])
-    assert try (try client.call("org.sloppy.Echo", at, props, "Get", args: [dbus.value("org.sloppy.Echo"), dbus.value("Label")])).arg<string>(0) == "new"
-    echo.close()
+    assert client.call("org.sloppy.Echo", "/org/sloppy/Echo", "org.sloppy.Echo", "Sum", args: [dbus.value([1])]).err()?.name == Some("org.freedesktop.DBus.Error.UnknownObject")
   }
-  assert client.call("org.sloppy.Echo", "/org/sloppy/Echo", "org.sloppy.Echo", "Sum", args: [dbus.value([1])]).err()?.name == Some("org.freedesktop.DBus.Error.UnknownObject")
 }
 
 test "signals: by rule, by a sender's well-known name, and PropertiesChanged" {
-  let address = try use(privateBus)
-  let service = try dbus.connect(address)
-  let client = try dbus.connect(address)
-  let echo = service.serve("/org/sloppy/Echo", [ECHO])
-  let _ = try service.requestName("org.sloppy.Echo")
-  let said = try client.subscribe(dbus.Match { interface: Some("org.sloppy.Echo"), member: Some("Said") })
-  let fromEcho = try client.subscribe(dbus.Match { sender: Some("org.sloppy.Echo"), path: Some("/org/sloppy/Echo") })
-  let other = try client.subscribe(dbus.Match { sender: Some("org.sloppy.Other") })
-  echo.emit("org.sloppy.Echo", "Said", [dbus.value("hello")])
-  let heard = said.signals.recvWithin(Duration.seconds(5))
-  assert match heard { .Item(s) => s.arg<string>(0) == Ok("hello") && s.sender == service.name && s.path == "/org/sloppy/Echo", _ => false }
-  assert match fromEcho.signals.recvWithin(Duration.seconds(5)) { .Item(s) => s.member == "Said", _ => false }
-  echo.set("org.sloppy.Echo", "Count", dbus.value(u32(9)))
-  let changed = fromEcho.signals.recvWithin(Duration.seconds(5))
-  assert match changed {
-    .Item(s) => s.member == "PropertiesChanged" && s.arg<string>(0) == Ok("org.sloppy.Echo") && (s.arg<Map<string, dbus.Value>>(1).ok()?.get("Count")?.as<u32>() == Some(u32(9)))
-    _ => false
+  scope b {
+    let address = try use(privateBus)
+    let service = try dbus.connect(b, address)
+    let client = try dbus.connect(b, address)
+    let echo = service.serve("/org/sloppy/Echo", [ECHO])
+    let _ = try service.requestName("org.sloppy.Echo")
+    let said = try client.subscribe(dbus.Match { interface: Some("org.sloppy.Echo"), member: Some("Said") })
+    let fromEcho = try client.subscribe(dbus.Match { sender: Some("org.sloppy.Echo"), path: Some("/org/sloppy/Echo") })
+    let other = try client.subscribe(dbus.Match { sender: Some("org.sloppy.Other") })
+    echo.emit("org.sloppy.Echo", "Said", [dbus.value("hello")])
+    let heard = said.signals.recvWithin(Duration.seconds(5))
+    assert match heard { .Item(s) => s.arg<string>(0) == Ok("hello") && s.sender == service.name && s.path == "/org/sloppy/Echo", _ => false }
+    assert match fromEcho.signals.recvWithin(Duration.seconds(5)) { .Item(s) => s.member == "Said", _ => false }
+    echo.set("org.sloppy.Echo", "Count", dbus.value(u32(9)))
+    let changed = fromEcho.signals.recvWithin(Duration.seconds(5))
+    assert match changed {
+      .Item(s) => s.member == "PropertiesChanged" && s.arg<string>(0) == Ok("org.sloppy.Echo") && (s.arg<Map<string, dbus.Value>>(1).ok()?.get("Count")?.as<u32>() == Some(u32(9)))
+      _ => false
+    }
+    echo.set("org.sloppy.Echo", "Count", dbus.value(u32(9))) // the same again sends nothing
+    echo.emit("org.sloppy.Echo", "Said", [dbus.value("second")])
+    assert match fromEcho.signals.recvWithin(Duration.seconds(5)) { .Item(s) => s.member == "Said", _ => false }
+    assert other.arrived().isEmpty()
+    said.close()
+    echo.emit("org.sloppy.Echo", "Said", [dbus.value("after")])
+    assert match fromEcho.signals.recvWithin(Duration.seconds(5)) { .Item(s) => s.arg<string>(0) == Ok("after"), _ => false }
+    // What had arrived before it was closed can still be taken, and nothing after.
+    assert said.arrived().map(s => s.arg<string>(0) ?? "") == ["second"]
+    assert said.next() == None
+    assert said.dropped() == 0
   }
-  echo.set("org.sloppy.Echo", "Count", dbus.value(u32(9))) // the same again sends nothing
-  echo.emit("org.sloppy.Echo", "Said", [dbus.value("second")])
-  assert match fromEcho.signals.recvWithin(Duration.seconds(5)) { .Item(s) => s.member == "Said", _ => false }
-  assert other.arrived().isEmpty()
-  said.close()
-  echo.emit("org.sloppy.Echo", "Said", [dbus.value("after")])
-  assert match fromEcho.signals.recvWithin(Duration.seconds(5)) { .Item(s) => s.arg<string>(0) == Ok("after"), _ => false }
-  // What had arrived before it was closed can still be taken, and nothing after.
-  assert said.arrived().map(s => s.arg<string>(0) ?? "") == ["second"]
-  assert said.next() == None
-  assert said.dropped() == 0
 }
 
 // Waits for what a signal from the bus will change, as it comes on its own time.
@@ -365,51 +371,85 @@ fn eventually(check: mutable fn(): bool): bool {
 }
 
 test "names: owning one, someone else wanting it, a queue, and losing it" {
-  let address = try use(privateBus)
-  let first = try dbus.connect(address)
-  let second = try dbus.connect(address)
-  let third = try dbus.connect(address)
-  assert try first.requestName("org.sloppy.Name", allowReplacement: true) == dbus.NameReply.Owner
-  // Asking again says so, and sets the flags again, so it has to allow replacement again too.
-  assert try first.requestName("org.sloppy.Name", allowReplacement: true) == dbus.NameReply.AlreadyOwner
-  assert try second.requestName("org.sloppy.Name") == dbus.NameReply.Exists
-  assert try third.requestName("org.sloppy.Name", queue: true) == dbus.NameReply.Queued
-  assert first.owns("org.sloppy.Name") && !second.owns("org.sloppy.Name")
-  let lost = try first.subscribe(dbus.Match { sender: Some(BUS), member: Some("NameLost") })
-  assert try second.requestName("org.sloppy.Name", replace: true) == dbus.NameReply.Owner
-  assert eventually(() => !first.owns("org.sloppy.Name"))
-  assert match lost.signals.recvWithin(Duration.seconds(5)) { .Item(s) => s.arg<string>(0) == Ok("org.sloppy.Name"), _ => false }
-  assert try second.releaseName("org.sloppy.Name")
-  assert eventually(() => third.owns("org.sloppy.Name"))
-  assert first.requestName("not a name").isErr()
+  scope b {
+    let address = try use(privateBus)
+    let first = try dbus.connect(b, address)
+    let second = try dbus.connect(b, address)
+    let third = try dbus.connect(b, address)
+    assert try first.requestName("org.sloppy.Name", allowReplacement: true) == dbus.NameReply.Owner
+    // Asking again says so, and sets the flags again, so it has to allow replacement again too.
+    assert try first.requestName("org.sloppy.Name", allowReplacement: true) == dbus.NameReply.AlreadyOwner
+    assert try second.requestName("org.sloppy.Name") == dbus.NameReply.Exists
+    assert try third.requestName("org.sloppy.Name", queue: true) == dbus.NameReply.Queued
+    assert first.owns("org.sloppy.Name") && !second.owns("org.sloppy.Name")
+    let lost = try first.subscribe(dbus.Match { sender: Some(BUS), member: Some("NameLost") })
+    assert try second.requestName("org.sloppy.Name", replace: true) == dbus.NameReply.Owner
+    assert eventually(() => !first.owns("org.sloppy.Name"))
+    assert match lost.signals.recvWithin(Duration.seconds(5)) { .Item(s) => s.arg<string>(0) == Ok("org.sloppy.Name"), _ => false }
+    assert try second.releaseName("org.sloppy.Name")
+    assert eventually(() => third.owns("org.sloppy.Name"))
+    assert first.requestName("not a name").isErr()
+  }
 }
 
 test "the bus going away ends everything that was waiting" {
-  let started = startBus() else e { skip "there's no dbus-daemon to start here: ${e}" }
-  defer started.stop()
-  let bus = try dbus.connect(started.address)
-  let echo = bus.serve("/org/sloppy/Echo", [ECHO])
-  let sub = try bus.subscribe(dbus.Match { interface: Some("org.sloppy.Echo") })
-  started.daemon.kill()
-  let _ = started.daemon.wait()
-  assert echo.next() == None
-  assert sub.next() == None
-  assert !bus.isOpen()
-  assert bus.call(BUS, BUS_PATH, BUS, "ListNames").err()?.name == Some("org.freedesktop.DBus.Error.Disconnected")
+  scope b {
+    let started = startBus() else e { skip "there's no dbus-daemon to start here: ${e}" }
+    defer started.stop()
+    let bus = try dbus.connect(b, started.address)
+    let echo = bus.serve("/org/sloppy/Echo", [ECHO])
+    let sub = try bus.subscribe(dbus.Match { interface: Some("org.sloppy.Echo") })
+    started.daemon.kill()
+    let _ = started.daemon.wait()
+    assert echo.next() == None
+    assert sub.next() == None
+    assert !bus.isOpen()
+    assert bus.call(BUS, BUS_PATH, BUS, "ListNames").err()?.name == Some("org.freedesktop.DBus.Error.Disconnected")
+  }
+}
+
+test "a connection ends with the scope it was made in, and not before, though nothing holds it" {
+  let address = try use(privateBus)
+  scope b {
+    let client = try dbus.connect(b, address)
+    var kept: dbus.Bus? = None
+    var name = ""
+    var sub: dbus.Subscription? = None
+    scope inner {
+      let bus = try dbus.connect(inner, address)
+      name = bus.name
+      let mine = try bus.subscribe(dbus.Match { interface: Some("org.sloppy.Gone") })
+      sub = Some(mine)
+      kept = Some(bus)
+      // One that's dropped at once is still connected while its scope lasts.
+      let dropped = try dbus.connect(inner, address)
+      let droppedName = dropped.name
+      assert try (try client.call(BUS, BUS_PATH, BUS, "NameHasOwner", args: [dbus.value(droppedName)])).arg<bool>(0)
+    }
+    // Its scope has ended, which closed it and waited for its tasks: everything waiting on it has been told.
+    let bus = kept ?? panic("it was kept")
+    assert !bus.isOpen()
+    assert bus.call(BUS, BUS_PATH, BUS, "ListNames").err()?.name == Some("org.freedesktop.DBus.Error.Disconnected")
+    assert sub?.next() == None
+    assert eventually(() => client.call(BUS, BUS_PATH, BUS, "NameHasOwner", args: [dbus.value(name)]).ok()?.arg<bool>(0) == Some(Ok(false)))
+    assert client.isOpen()
+  }
 }
 
 test "addresses: an abstract socket, several to try, and what isn't spoken here" {
-  let started = startBus(abstract: true) else e { skip "there's no dbus-daemon to start here: ${e}" }
-  defer started.stop()
-  let address = started.address
-  assert address.startsWith("unix:abstract=")
-  let bus = try dbus.connect("unix:path=/nonexistent/sloppy/bus;tcp:host=localhost,port=1;${address}")
-  assert bus.name.startsWith(":")
-  assert problem(dbus.connect("tcp:host=localhost,port=1")).contains("aren't spoken here")
-  assert problem(dbus.connect("unix:path=/nonexistent/sloppy/bus")).contains("can't connect")
-  assert problem(dbus.connect("unix:guid=00")).contains("neither")
-  assert problem(dbus.connect("")).contains("no address")
-  assert problem(dbus.connect("unix:path=/a%zz")).contains("two hex digits")
+  scope b {
+    let started = startBus(abstract: true) else e { skip "there's no dbus-daemon to start here: ${e}" }
+    defer started.stop()
+    let address = started.address
+    assert address.startsWith("unix:abstract=")
+    let bus = try dbus.connect(b, "unix:path=/nonexistent/sloppy/bus;tcp:host=localhost,port=1;${address}")
+    assert bus.name.startsWith(":")
+    assert problem(dbus.connect(b, "tcp:host=localhost,port=1")).contains("aren't spoken here")
+    assert problem(dbus.connect(b, "unix:path=/nonexistent/sloppy/bus")).contains("can't connect")
+    assert problem(dbus.connect(b, "unix:guid=00")).contains("neither")
+    assert problem(dbus.connect(b, "")).contains("no address")
+    assert problem(dbus.connect(b, "unix:path=/a%zz")).contains("two hex digits")
+  }
 }
 
 // What `net.connectUnix` reaches, with the bus as what's listening: it answers the start of SASL with a line.
@@ -465,74 +505,78 @@ fn answerNotifications(served: dbus.Object, seen: Channel<string>) {
 }
 
 test "the desktop's own tools: notify-send, gdbus and busctl" {
-  for name in ["notify-send", "gdbus", "busctl"] {
-    if !tool(name) { skip "${name} isn't installed" }
-  }
-  let address = try use(privateBus)
-  let bus = try dbus.connect(address)
-  let served = bus.serve("/org/freedesktop/Notifications", [NOTIFICATIONS])
-  assert try bus.requestName("org.freedesktop.Notifications") == dbus.NameReply.Owner
-  let only = Map.empty<string, string>().put("DBUS_SESSION_BUS_ADDRESS", address)
-  let seen: Channel<string> = Channel.bounded(8)
-  scope s {
-    s.spawn(() => answerNotifications(served, seen))
-    let sent = try process.run(["notify-send", "-p", "-u", "critical", "Hello", "from notify-send"], env: only)
-    assert sent.code == 0 && sent.stdout.trim() == "1"
-    assert seen.recv() == Some("Hello|from notify-send|2")
-    let info = try process.run(["gdbus", "call", "--session", "--dest", "org.freedesktop.Notifications", "--object-path", "/org/freedesktop/Notifications", "--method", "org.freedesktop.Notifications.GetServerInformation"], env: only)
-    assert info.stdout.trim() == "('sloppy', 'Sloppy', '1', '1.2')"
-    let introspected = try process.run(["gdbus", "introspect", "--session", "--dest", "org.freedesktop.Notifications", "--object-path", "/org/freedesktop/Notifications"], env: only)
-    assert introspected.code == 0 && introspected.stdout.contains("GetServerInformation(out s arg_0,")
-    let wrong = try process.run(["busctl", "--address=${address}", "call", "org.freedesktop.Notifications", "/org/freedesktop/Notifications", "org.freedesktop.Notifications", "CloseNotification", "s", "x"])
-    assert wrong.code != 0 && wrong.stderr.contains("takes `u`, and was given `s`")
-    let tree = try process.run(["busctl", "--address=${address}", "tree", "org.freedesktop.Notifications"])
-    assert tree.code == 0 && tree.stdout.contains("/org/freedesktop/Notifications")
-    served.close()
+  scope b {
+    for name in ["notify-send", "gdbus", "busctl"] {
+      if !tool(name) { skip "${name} isn't installed" }
+    }
+    let address = try use(privateBus)
+    let bus = try dbus.connect(b, address)
+    let served = bus.serve("/org/freedesktop/Notifications", [NOTIFICATIONS])
+    assert try bus.requestName("org.freedesktop.Notifications") == dbus.NameReply.Owner
+    let only = Map.empty<string, string>().put("DBUS_SESSION_BUS_ADDRESS", address)
+    let seen: Channel<string> = Channel.bounded(8)
+    scope s {
+      s.spawn(() => answerNotifications(served, seen))
+      let sent = try process.run(["notify-send", "-p", "-u", "critical", "Hello", "from notify-send"], env: only)
+      assert sent.code == 0 && sent.stdout.trim() == "1"
+      assert seen.recv() == Some("Hello|from notify-send|2")
+      let info = try process.run(["gdbus", "call", "--session", "--dest", "org.freedesktop.Notifications", "--object-path", "/org/freedesktop/Notifications", "--method", "org.freedesktop.Notifications.GetServerInformation"], env: only)
+      assert info.stdout.trim() == "('sloppy', 'Sloppy', '1', '1.2')"
+      let introspected = try process.run(["gdbus", "introspect", "--session", "--dest", "org.freedesktop.Notifications", "--object-path", "/org/freedesktop/Notifications"], env: only)
+      assert introspected.code == 0 && introspected.stdout.contains("GetServerInformation(out s arg_0,")
+      let wrong = try process.run(["busctl", "--address=${address}", "call", "org.freedesktop.Notifications", "/org/freedesktop/Notifications", "org.freedesktop.Notifications", "CloseNotification", "s", "x"])
+      assert wrong.code != 0 && wrong.stderr.contains("takes `u`, and was given `s`")
+      let tree = try process.run(["busctl", "--address=${address}", "tree", "org.freedesktop.Notifications"])
+      assert tree.code == 0 && tree.stdout.contains("/org/freedesktop/Notifications")
+      served.close()
+    }
   }
 }
 
 test "junk from a bus that isn't one: a broken body, a message too big, junk between, and then a stream that can't be followed" {
-  let junkBus = env.get("DBUS_JUNK_BUS") else { skip "this needs tests/dbus/test.sh, which builds the fake bus" }
-  // In /tmp, as a socket's path has to fit in 108 bytes.
-  let dir = "/tmp/sloppy-dbus-junk-${crypto.randomBytes(6).toHex()}"
-  try fs.mkdir(dir)
-  defer {
-    for name in fs.list(dir) ?? [] { let _ = fs.remove("${dir}/${name}") }
-    let _ = fs.remove(dir)
+  scope b {
+    let junkBus = env.get("DBUS_JUNK_BUS") else { skip "this needs tests/dbus/test.sh, which builds the fake bus" }
+    // In /tmp, as a socket's path has to fit in 108 bytes.
+    let dir = "/tmp/sloppy-dbus-junk-${crypto.randomBytes(6).toHex()}"
+    try fs.mkdir(dir)
+    defer {
+      for name in fs.list(dir) ?? [] { let _ = fs.remove("${dir}/${name}") }
+      let _ = fs.remove(dir)
+    }
+    let socket = "${dir}/bus"
+    let broken = dbus.wireReply(2, 2, [dbus.value("abc")])
+    let at = broken.indexOf("abc".toBytes()) ?? panic("it's there")
+    let reply2 = Bytes.join([broken.slice(0, to: at), Bytes.new([0xFF, 0xFE, 0xFD]), broken.slice(at + 3)])
+    let big = MutList.empty<int>()
+    for _ in 0..8192 { big.push(7) }
+    let reply3 = dbus.wireReply(3, 3, [dbus.value(Bytes.new(big.freeze()))])
+    let junk = MutList.empty<Bytes>()
+    junk.push(dbus.wireSignal(4, "/a", "org.sloppy.Junk", "Fine", [dbus.value("ok")]))
+    let signal = dbus.wireSignal(5, "/a", "org.sloppy.Junk", "Wrong", [dbus.value(true)])
+    junk.push(Bytes.join([signal.slice(0, to: signal.length - 4), Bytes.new([2, 0, 0, 0])])) // a boolean that's 2
+    junk.push(Bytes.join([Bytes.new([0x6C, 9, 0, 1]), Bytes.new([0, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0])])) // a type that doesn't exist, which is ignored
+    junk.push(dbus.wireReply(7, 4, [dbus.value("made it")]))
+    let reply5 = Bytes.new([0x58, 1, 0, 1, 0, 0, 0, 0, 9, 0, 0, 0, 0, 0, 0, 0]) // `X` isn't an order, so nothing after it can be trusted
+    let files = [dbus.wireReply(1, 1, [dbus.value(":1.7")]), reply2, reply3, Bytes.join(junk.freeze()), reply5]
+    let paths = MutList.empty<string>()
+    for i, f in files {
+      let path = "${dir}/${i}"
+      try fs.writeBytes(path, f)
+      paths.push(path)
+    }
+    let server = try process.start([junkBus, socket].concat(paths.freeze()))
+    assert server.readLine() == Some("listening")
+    let bus = try dbus.connect(b, "unix:path=${socket}", maxMessage: 4096)
+    assert bus.name == ":1.7"
+    let second = bus.call("org.sloppy.Junk", "/a", "org.sloppy.Junk", "Second")
+    assert second.err()?.name == Some("org.freedesktop.DBus.Error.InconsistentMessage")
+    let third = bus.call("org.sloppy.Junk", "/a", "org.sloppy.Junk", "Third")
+    assert third.err()?.name == Some("org.freedesktop.DBus.Error.InconsistentMessage") && (third.err()?.message ?? "").contains("the most this takes is 4096")
+    let fourth = bus.call("org.sloppy.Junk", "/a", "org.sloppy.Junk", "Fourth")
+    assert fourth.ok()?.arg<string>(0) == Some(Ok("made it"))
+    let fifth = bus.call("org.sloppy.Junk", "/a", "org.sloppy.Junk", "Fifth")
+    assert fifth.err()?.name == Some("org.freedesktop.DBus.Error.Disconnected")
+    assert !bus.isOpen()
+    assert server.wait() == 0
   }
-  let socket = "${dir}/bus"
-  let broken = dbus.wireReply(2, 2, [dbus.value("abc")])
-  let at = broken.indexOf("abc".toBytes()) ?? panic("it's there")
-  let reply2 = Bytes.join([broken.slice(0, to: at), Bytes.new([0xFF, 0xFE, 0xFD]), broken.slice(at + 3)])
-  let big = MutList.empty<int>()
-  for _ in 0..8192 { big.push(7) }
-  let reply3 = dbus.wireReply(3, 3, [dbus.value(Bytes.new(big.freeze()))])
-  let junk = MutList.empty<Bytes>()
-  junk.push(dbus.wireSignal(4, "/a", "org.sloppy.Junk", "Fine", [dbus.value("ok")]))
-  let signal = dbus.wireSignal(5, "/a", "org.sloppy.Junk", "Wrong", [dbus.value(true)])
-  junk.push(Bytes.join([signal.slice(0, to: signal.length - 4), Bytes.new([2, 0, 0, 0])])) // a boolean that's 2
-  junk.push(Bytes.join([Bytes.new([0x6C, 9, 0, 1]), Bytes.new([0, 0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0])])) // a type that doesn't exist, which is ignored
-  junk.push(dbus.wireReply(7, 4, [dbus.value("made it")]))
-  let reply5 = Bytes.new([0x58, 1, 0, 1, 0, 0, 0, 0, 9, 0, 0, 0, 0, 0, 0, 0]) // `X` isn't an order, so nothing after it can be trusted
-  let files = [dbus.wireReply(1, 1, [dbus.value(":1.7")]), reply2, reply3, Bytes.join(junk.freeze()), reply5]
-  let paths = MutList.empty<string>()
-  for i, f in files {
-    let path = "${dir}/${i}"
-    try fs.writeBytes(path, f)
-    paths.push(path)
-  }
-  let server = try process.start([junkBus, socket].concat(paths.freeze()))
-  assert server.readLine() == Some("listening")
-  let bus = try dbus.connect("unix:path=${socket}", maxMessage: 4096)
-  assert bus.name == ":1.7"
-  let second = bus.call("org.sloppy.Junk", "/a", "org.sloppy.Junk", "Second")
-  assert second.err()?.name == Some("org.freedesktop.DBus.Error.InconsistentMessage")
-  let third = bus.call("org.sloppy.Junk", "/a", "org.sloppy.Junk", "Third")
-  assert third.err()?.name == Some("org.freedesktop.DBus.Error.InconsistentMessage") && (third.err()?.message ?? "").contains("the most this takes is 4096")
-  let fourth = bus.call("org.sloppy.Junk", "/a", "org.sloppy.Junk", "Fourth")
-  assert fourth.ok()?.arg<string>(0) == Some(Ok("made it"))
-  let fifth = bus.call("org.sloppy.Junk", "/a", "org.sloppy.Junk", "Fifth")
-  assert fifth.err()?.name == Some("org.freedesktop.DBus.Error.Disconnected")
-  assert !bus.isOpen()
-  assert server.wait() == 0
 }
