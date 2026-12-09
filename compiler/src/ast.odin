@@ -711,7 +711,8 @@ Expr_Variant :: union {
 }
 
 // `@Order.lines[i].quantity`, or `@.lines[i].quantity` where what's expected says where it starts: a `FieldPath` written out, checked
-// against the types it goes through. Checking makes it the `FieldPath` literal it means, and keeps this in that literal's `path` for the editor.
+// against the types it goes through. Checking makes it the `FieldPath` literal it means, marked `constant`, and keeps this in that literal's
+// `path` for the editor.
 // See paths.odin.
 Path_Expr :: struct {
 	root:  ^Type_Expr, // nil for `@.`, which takes its root from what's expected
@@ -863,6 +864,7 @@ Record_Lit :: struct {
 	undotted: bool, // `{ a: 1 }`, which is refused, and read as `.{ a: 1 }` so that what's said about it can depend on whether its type is known
 	asks:     bool, // `Span { from: a, to: b }` with what the rule reads not known in a build: the rule is asked when it runs, and gives a `Result`
 	path:     ^Path_Expr, // the `@` path this `FieldPath` was written as, which the editor reads its steps from
+	constant: bool, // made by the checker for a value that's a constant wherever it's written, as an `@` path is: when every part of it is known when the program is built, it's laid out once, as a top-level `let`'s is (see `gen_record`)
 	rest:     bool, // the braces end with `..`, which only `into`'s may: the fields nothing gives take their defaults
 	rest_pos: Pos,
 	from:     ^Expr, // made from `x into T { ... }`: the `x`, as it's written, which the editor reads, as nothing else in the literal is where it's written

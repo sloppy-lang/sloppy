@@ -10,7 +10,8 @@ import "core:strings"
 // `StayOnWire`'s fields, a view has its keys, and a union has `type` and every field any of its variants has. `@.lines[2]` takes where it
 // starts from what's expected, as `.Draft` does. Nothing is made for a type ahead of time, so a program that writes no path pays nothing for
 // them. Checking makes it the `FieldPath` literal it means, `FieldPath { $steps: [$Step.Field("lines"), $Step.Index(2), ...] }`, and keeps
-// what was written in that literal's `path`, for the editor.
+// what was written in that literal's `path`, for the editor. A path is a constant, as a top-level `let` is, so the literal is marked `constant`:
+// one with no step worked out when the program runs is laid out once, and making it allocates nothing (see `gen_record`).
 
 // What a path can do once it's got to a type.
 @(private = "file")
@@ -276,7 +277,7 @@ check_path :: proc(e: ^Expr, v: Path_Expr, expected: ^Type) -> ^Type {
 	types[0], types[1] = root, held
 	want := named_type(path_info, types)
 	append(&c.rewrites, Rewrite{e, e^})
-	e.v, e.res = Record_Lit{target = path_node(e.pos, e.pos.offset + 1, Ident{"FieldPath"}), fields = fields, known = path_info, path = kept}, nil
+	e.v, e.res = Record_Lit{target = path_node(e.pos, e.pos.offset + 1, Ident{"FieldPath"}), fields = fields, known = path_info, path = kept, constant = true}, nil
 	said := len(c.file.diagnostics)
 	check_expr(e, want)
 	// A list's position is what `$Step.Index` is given, which nobody wrote, so what's said about it is said of the position.

@@ -265,6 +265,9 @@ Gen :: struct {
 	ids_taken: map[int]Taken_Id, // by `stable_id`, what each number was given to
 	contents:  map[u64]bool, // by `content_id`, hashes of what's been named
 	laid_out:  map[^Fn_Info]string, // what a function returns as constant data, as `returned_data` lays it out once
+	constants_laid_out: map[string]string, // each literal the checker made as a constant, as an `@` path, laid out once, by its type and contents: see `gen_record`
+	sharing_data: bool, // laying one out, whose objects are shared with any the same: see `constant_data`
+	data_shared: map[string]string, // those objects, by their C
 	interfaces_laid_out: map[string]string, // `interfacesOf`'s lists, by the names in them
 	// For a debugger, in a build that's for one: what each C type and function is in the source, as entries of the Python dicts `sloppy_load` takes,
 	// and the typedefs that give a type of one value a name of its own in C, by the type's key. See `write_debug_script`.
@@ -6221,9 +6224,15 @@ constant_data :: proc(e: ^Expr, want: ^Type) -> string {
 	if t.kind == .Variant do t = parent_of(t)
 	ct := ctype(t)
 	object :: proc(ct: ^C_Type, body: string) -> string {
-		id := content_id("const", tprintf("%s {%s", ct.name, body))
+		identity := tprintf("%s {%s", ct.name, body)
+		if g.sharing_data {
+			if name, ok := g.data_shared[identity]; ok do return name
+		}
+		id := content_id("const", identity)
 		sbprintf(&g.protos, "static %s const_%d = {{%s%s}};\n", strings.trim_suffix(ct.name, " *"), id, IMMORTAL_HEADER, body)
-		return aprintf("(&const_%d)", id)
+		name := aprintf("(&const_%d)", id)
+		if g.sharing_data do g.data_shared[strings.clone(identity)] = name
+		return name
 	}
 	variant_of :: proc(t: ^Type, ct: ^C_Type, index: int, inside: string) -> string {
 		name := t.info.variants[index].name
@@ -6236,12 +6245,29 @@ constant_data :: proc(e: ^Expr, want: ^Type) -> string {
 		b := strings.builder_make(context.temp_allocator)
 		for value in v.items do sbprintf(&b, "%s, ", constant_data(value, item))
 		// Never a null pointer, even when empty, because copying it passes this to `memcpy`.
-		id := content_id("items", tprintf("%s[%d]%s", ctype(item).name, len(v.items), strings.to_string(b)))
+		identity := tprintf("%s[%d]%s", ctype(item).name, len(v.items), strings.to_string(b))
+		if g.sharing_data {
+			if name, ok := g.data_shared[identity]; ok do return object(ct, tprintf(", .f_length = %d, .cap = %d, .items = %s", len(v.items), len(v.items), name))
+		}
+		id := content_id("items", identity)
+		if g.sharing_data do g.data_shared[strings.clone(identity)] = aprintf("items_%d", id)
 		initial := len(v.items) > 0 ? tprintf(" = {{%s}}", strings.to_string(b)) : ""
 		sbprintf(&g.protos, "static %s items_%d[%d]%s;\n", ctype(item).name, id, max(len(v.items), 1), initial)
 		return object(ct, tprintf(", .f_length = %d, .cap = %d, .items = items_%d", len(v.items), len(v.items), id))
 	case Record_Lit:
 		res := e.res.(Res_Record)
+		// One the checker made as a constant, as an `@` path, is one object wherever it's written, and what's in it is shared with any the same,
+		// since none of it can change: see `gen_record`.
+		key := ""
+		saved_sharing := g.sharing_data
+		if v.constant && resolved_data(e) {
+			b := strings.builder_make(context.temp_allocator)
+			strings.write_string(&b, type_key(t))
+			literal_key(&b, e)
+			key = strings.to_string(b)
+			if name, ok := g.constants_laid_out[key]; ok do return name
+			g.sharing_data = true
+		}
 		declared := res.variant >= 0 ? res.info.variants[res.variant].fields : res.info.fields
 		b := strings.builder_make(context.temp_allocator)
 		for field in v.fields {
@@ -6250,8 +6276,10 @@ constant_data :: proc(e: ^Expr, want: ^Type) -> string {
 				sbprintf(&b, ".%s = %s, ", c_field(f.name), constant_data(field.value, subst(f.type, t.info.params, t.args)))
 			}
 		}
-		if res.variant >= 0 do return variant_of(t, ct, res.variant, strings.to_string(b))
-		return object(ct, tprintf(", %s", strings.to_string(b)))
+		name := res.variant >= 0 ? variant_of(t, ct, res.variant, strings.to_string(b)) : object(ct, tprintf(", %s", strings.to_string(b)))
+		g.sharing_data = saved_sharing
+		if key != "" do g.constants_laid_out[strings.clone(key)] = name
+		return name
 	case Call:
 		#partial switch res in e.res {
 		case Res_Variant_Call:
@@ -8400,6 +8428,10 @@ gen_record :: proc(e: ^Expr, v: Record_Lit) -> string {
 	t.kind, t.info = .Named, res.info
 	t.args = concrete_all(res.args)
 	ct := ctype(t)
+
+	// What the checker made as a constant, as an `@` path, with nothing in it that's only known when the program runs (`@Order.lines[2]`, but
+	// not `@Order.lines[i]`), is laid out once, as a top-level `let`'s value is, so making one never allocates or counts.
+	if v.constant && resolved_data(e) do return constant_data(e, t)
 
 	if res.variant >= 0 && is_enum(res.info) do return unit_object(ct, res.variant)
 	declared: []Field = res.info.fields
@@ -10731,6 +10763,36 @@ resolved_data :: proc(e: ^Expr) -> bool {
 		return is_unit
 	}
 	return false
+}
+
+// What literal data that `resolved_data` allows is, as text that two are the same by when they're the same value of the same type.
+@(private = "file")
+literal_key :: proc(b: ^strings.Builder, e: ^Expr) {
+	#partial switch v in e.v {
+	case Int_Lit: sbprintf(b, "i%s;", v.text)
+	case Float_Lit: sbprintf(b, "f%s;", v.text)
+	case Bool_Lit: sbprintf(b, "b%v;", v.value)
+	case Char_Lit: sbprintf(b, "c:%d;", v.value)
+	case String_Lit: sbprintf(b, "s:%d:%s;", len(v.segments[0]), v.segments[0])
+	case List_Lit:
+		strings.write_byte(b, '[')
+		for item in v.items do literal_key(b, item)
+		strings.write_byte(b, ']')
+	case Record_Lit:
+		sbprintf(b, "{{%d", e.res.(Res_Record).variant)
+		for field in v.fields {
+			sbprintf(b, "%s=", field.name)
+			literal_key(b, field.value)
+		}
+		strings.write_byte(b, '}')
+	case Call:
+		res := e.res.(Res_Variant_Call)
+		sbprintf(b, "(%d", res.index)
+		for slot in res.slots do literal_key(b, slot)
+		strings.write_byte(b, ')')
+	case Ident, Field_Expr, Dot_Name:
+		sbprintf(b, "u:%d;", e.res.(Res_Unit).index)
+	}
 }
 
 // A declared type's own comment, as `sloppy doc` reads it, or nothing for a type nobody declared, as `int` or `A | B`. A variant is its union, as in `nameOf`.
