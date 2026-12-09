@@ -1,0 +1,77 @@
+// A path written out with every step known when the program is built is a constant, as a top-level `let` is: it's made once, so wherever it's
+// written and however often that runs, it's the same value, and held as a `Located`, whose values compare by identity, it's equal to itself.
+// One with a step worked out when the program runs, as `[i]` or a map's key, is made each time it's reached. What builds on a path leaves it
+// as it was, and one can go to another core and back.
+import std/format { Located, FieldPath }
+import std/collections { Map }
+
+type Line: Marshal = { quantity: int, notes: List<string> }
+type Address: Marshal = { street: string, city: string }
+type Customer: Marshal = { name: string, home: Address }
+type Payment: Marshal =
+  | Card { number: string }
+  | Cash
+type Page<T>: Marshal = { items: List<T>, total: int }
+type Event = { userId: int, kind: string }
+type EventIn: Marshal = view Event { "user-id" = userId, kind }
+type Order: Marshal = { total: int, lines: List<Line>, customer: Customer, payment: Payment, pair: (int, Address), byName: Map<string, Line> }
+
+let TOTAL = @Order.total
+
+fn total(): Located<Order, int> { return @Order.total }
+fn quantity(i: int): Located<Order, int> { return @Order.lines[i].quantity }
+fn named(key: string): Located<Order, int> { return @Order.byName[key].quantity }
+fn pageTotal<T>(): FieldPath<Page<T>, int> { return @Page<T>.total }
+fn same<Root, T>(a: Located<Root, T>, b: Located<Root, T>): bool { return a == b }
+fn where<Root, T>(at: Located<Root, T>): string { return format.problemAt(at, "x", "y").render().fields.join(" ") }
+
+fn main() {
+  // Written twice, reached twice, or a top-level `let` of the same path: one value.
+  let a: Located<Order, int> = @Order.total
+  let b: Located<Order, int> = @Order.total
+  print("${a == b} ${total() == total()} ${same(TOTAL, @Order.total)} ${same(a, TOTAL)}") // expect: true true true true
+  let held: List<Located<Order, int>> = [a]
+  print("${held.contains(b)} ${held.contains(total())}") // expect: true true
+  print("${same(@Order.lines[2].quantity, @Order.lines[2].quantity)} ${where(@Order.lines[2].quantity)}") // expect: true lines[2].quantity
+  var reached: List<Located<Order, int>> = []
+  for _ in 0..3 { reached = reached.add(@Order.lines[1].quantity) }
+  print("${same(reached[0], reached[2])}") // expect: true
+
+  // One with a step worked out when it runs is made each time: equal as a path, and not the same value.
+  print("${quantity(1) == quantity(1)} ${where(quantity(1))}") // expect: false lines[1].quantity
+  print("${named("a") == named("a")} ${where(named("a"))}") // expect: false byName.a.quantity
+  let i = "ab".length
+  print("${@Order.lines[i].quantity == @Order.lines[2].quantity}") // expect: true
+
+  // Through a generic root, a view's key, a union's variant and its tag, a tuple's part, three deep, and an index inside an index.
+  print("${same(@Page<Line>.items[0].quantity, @Page<Line>.items[0].quantity)} ${where(@Page<Line>.items[0].quantity)}") // expect: true items[0].quantity
+  print("${same(@EventIn.userId, @EventIn.userId)} ${where(@EventIn.userId)}") // expect: true ["user-id"]
+  print("${same(@Order.payment.number, @Order.payment.number)} ${where(@Order.payment.number)} ${where(@Order.payment.type)}") // expect: true payment.number payment.type
+  print("${same(@Order.pair[1].city, @Order.pair[1].city)} ${where(@Order.pair[1].city)}") // expect: true pair[1].city
+  print("${same(@Order.customer.home.city, @Order.customer.home.city)} ${where(@Order.customer.home.city)}") // expect: true customer.home.city
+  print("${same(@Order.lines[3].notes[0], @Order.lines[3].notes[0])} ${where(@Order.lines[3].notes[0])}") // expect: true lines[3].notes[0]
+
+  // In a generic function, each type it's given has its own, which is the same each time.
+  print("${pageTotal<int>()} ${pageTotal<string>()} ${same(pageTotal<int>(), pageTotal<int>())}") // expect: @Page<int>.total @Page<string>.total true
+
+  // What builds on a path makes something new and leaves the path as it was.
+  let city = @Address.city
+  let moved = city.under(@Order.customer.home)
+  print("${moved} ${city} ${moved == @Order.customer.home.city} ${same(moved, @Order.customer.home.city)}") // expect: @Order.customer.home.city @Address.city true false
+  let problem = format.problemAt(@Order.total, "x", "y").also(@Order.lines[0].quantity).also(@Order.total)
+  print(problem.render().fields.join(" ")) // expect: total lines[0].quantity total
+  print(format.problemAt(@Address.city, "x", "y").under(@Order.customer.home).render().fields.join(" ")) // expect: customer.home.city
+  let problems = format.ProblemsIn.none<Order>()
+  for _ in 0..3 { problems.add(@Order.lines[0].quantity, "x", "y") }
+  print(problems.freeze().render().problems.map(p => p.fields.join(" ")).join(", ")) // expect: lines[0].quantity, lines[0].quantity, lines[0].quantity
+  print("${@Order.total} ${@Order.lines[0].quantity} ${@Address.city} ${where(TOTAL)}") // expect: @Order.total @Order.lines[0].quantity @Address.city total
+
+  // To another core and back, by a closure and by what it returns.
+  let home = @Order.customer.home.city
+  scope s {
+    let there = s.parallel(() => where(home)).wait()
+    let back = s.parallel(() => @Order.customer.home.city).wait()
+    let built = s.parallel(() => quantity(4)).wait()
+    print("${there} ${same(back, home)} ${where(back)} ${where(built)}") // expect: customer.home.city true customer.home.city lines[4].quantity
+  }
+}

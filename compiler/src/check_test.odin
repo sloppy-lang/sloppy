@@ -6039,6 +6039,59 @@ fn main() {
 	_ = os.remove_all(dir)
 }
 
+// A path written out with every step known when the program is built is laid out once, as a constant is, so making one, however often,
+// allocates nothing. The same path written twice is one, a generic function's has one for each type it's given, sharing their steps, and one
+// with a step worked out when the program runs is built where it's reached.
+@(test)
+a_path_written_out_is_laid_out_once :: proc(t: ^testing.T) {
+	dir := "build/constant_paths"
+	write_program(t, dir, {{"a.slop", `import std/format { Located }
+type Line = { quantity: int }
+type Order = { total: int, lines: List<Line> }
+type Box<T> = { inner: T, n: int }
+fn inBox<T>(): string { return "${@Box<T>.n}" }
+fn at(i: int): string { return "${@Order.lines[i].quantity}" }
+fn main() {
+  for _ in 0..3 {
+    let a: Located<Order, int> = @Order.lines[2].quantity
+    let b: Located<Order, int> = @Order.lines[2].quantity
+    print("${a == b} ${@Order.total} ${@Order.lines[2].quantity}")
+  }
+  print("${at(1)} ${inBox<int>()} ${inBox<string>()}")
+}
+`}})
+	code, output := sloppy_in(".", "emit-c", dir)
+	testing.expectf(t, code == 0, "exit %d:\n%s", code, output)
+	body :: proc(c, signature: string, from := 0) -> (string, int) {
+		at := strings.index(c[from:], signature)
+		if at < 0 do return "", -1
+		at += from
+		end := strings.index(c[at:], "\n}\n")
+		return c[at:at + end], at + end
+	}
+	builds :: proc(text: string) -> bool {return strings.contains(text, "sl_alloc(sizeof(sl_T") || strings.contains(text, "list_new_")}
+	main, found := body(output, "_f_main(void) {")
+	testing.expectf(t, found >= 0 && !builds(main), "making a path shouldn't build anything:\n%s", main)
+	first, after := body(output, "_f_inBox(void) {")
+	second, _ := body(output, "_f_inBox(void) {", max(after, 0))
+	testing.expectf(t, first != "" && second != "" && !builds(first) && !builds(second), "nor in a generic function:\n%s\n%s", first, second)
+	at, _ := body(output, "_f_at(int64_t sl_a0) {")
+	testing.expectf(t, strings.contains(at, "list_new_"), "a path with a step worked out when it runs is built there:\n%s", at)
+	// One for each path, with the two of `inBox` sharing their list of steps.
+	paths := 0
+	lists := make(map[string]bool, context.temp_allocator)
+	for line in strings.split_lines(output, context.temp_allocator) {
+		if !strings.has_prefix(line, "static ") do continue
+		steps := strings.index(line, ".f___steps = (&")
+		if steps < 0 do continue
+		paths += 1
+		rest := line[steps + len(".f___steps = (&"):]
+		lists[rest[:max(strings.index_byte(rest, ')'), 0)]] = true
+	}
+	testing.expectf(t, paths == 4 && len(lists) == 3, "%d paths and %d lists of steps, wanted 4 and 3:\n%s", paths, len(lists), output)
+	_ = os.remove_all(dir)
+}
+
 // A function made from a query that's a template, as one with a `set ${...}` that takes a change is, is checked again for each change, in the
 // text it was made in. Its positions are in that text, so read in the program's they could land anywhere: here on a `<`, which was taken for type
 // arguments written in front of a `.`.
