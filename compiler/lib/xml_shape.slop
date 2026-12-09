@@ -500,7 +500,8 @@ pub fn Shape.$names(self): List<(string, string, $Wire)> {
 
 // A value doesn't fit its shape, and where. `path` is the element in the document, as `/ListBucketResult/Contents[2]/Size`, with an attribute as `/@id` on
 // the end, and `field` is the field it's for, from the shape's own named, as `contents.size`. `line` and `column` are where that element starts, counted as
-// `Invalid`'s are, when the text was there to count in, which it is for `decode` and isn't for `fromElement`.
+// `Invalid`'s are, when the text was there to count in, which it is for `decode` and isn't for `fromElement`. `why` is what's wrong, which names only what
+// the document has or should, never a field or a type of the program's, as `path` and `why` are what an XML route tells its client.
 pub opaque type Mismatch = { pub path: string, pub field: string, pub line: int?, pub column: int?, pub why: string, ordinal: int }
 
 pub fn Mismatch.toString(self): string { // as "line 13, column 5: /ListBucketResult/Contents[2]/Size, for `contents.size`: this has to be a whole number"
@@ -637,10 +638,17 @@ fn Reading.drop(self, to: int) {
   while self.found.length > to { let _ = self.found.pop() }
 }
 
-fn Target.what(self): string {
-  if self.choice { return "none of its elements" }
-  return if let last = self.steps.last() { "no `${last.local}` element" } else { "nothing" }
+// What isn't there of `target`, an `X`, by the names the document would have: its element, or for a union each of its variants' elements, which only a
+// program that reads a union makes a list of.
+fn missing<X>(target: Target, r: Reading): string {
+  match type X {
+    union => if target.choice { return "none of ${r.plans[target.part].elements()}" }
+    _ => {}
+  }
+  return if let last = target.steps.last() { "no `${last.local}` element" } else { "nothing" }
 }
+
+fn Plan.elements(self): string { return self.variants.map(v => "`<${v.step.local}>`").join(", ") } // a union's variants' elements, as a document has them
 
 // An element's own text, or `None` if it has elements in it.
 fn ownText(element: Element): string? {
@@ -695,9 +703,9 @@ fn oneFrom<X: Marshal>(element: Element, target: Target, r: Reading): X? {
     r.drop(start)
     if count == 0 {
       // A union's own element may be there with none of its variants in it, and that's where to say so.
-      r.fail(element, target with { choice: false }, if target.choice && !target.steps.isEmpty() { 0 } else { -1 }, "there's ${target.what()} here, and `${target.field}` needs one")
+      r.fail(element, target with { choice: false }, if target.choice && !target.steps.isEmpty() { 0 } else { -1 }, "there's ${missing<X>(target, r)} here, and there has to be one")
     } else {
-      r.fail(element, target, 1, "this is the second of ${count} here, and `${target.field}` takes one")
+      r.fail(element, target, 1, "this is the second of ${count} here, and there can only be one")
     }
     return None
   }
@@ -714,7 +722,7 @@ fn maybeFrom<X: Marshal>(element: Element, target: Target, r: Reading): Option<X
   let holder = r.found[start]
   r.drop(start)
   if count > 1 {
-    r.fail(element, target, 1, "this is the second of ${count} here, and `${target.field}` takes one")
+    r.fail(element, target, 1, "this is the second of ${count} here, and there can only be one")
     return None
   }
   if target.kind == AT_ATTRIBUTE {
@@ -769,7 +777,7 @@ fn entriesFrom<V: Marshal>(element: Element, target: Target, r: Reading): Map<st
     for node in holder.children {
       let Node.Element(child) = node else { continue }
       if out.has(child.name.local) {
-        r.fail(element, target, k, "there are two `${child.name.local}` elements here, and a key of `${target.field}` is there once")
+        r.fail(element, target, k, "two elements here have the same name, and a name is a key, which is there once")
         r.drop(start)
         return None
       }
@@ -813,13 +821,13 @@ fn valueFrom<X: Marshal>(holder: Element, target: Target, nth: int, parent: Elem
 fn scalarFrom<X: Marshal>(holder: Element, target: Target, nth: int, parent: Element, r: Reading, outer: Target?): X? {
   if target.kind == AT_ATTRIBUTE {
     let value = holder.attribute(target.attribute.local, namespace: target.attribute.namespace) else {
-      r.fail(parent, target, nth, "there's no `${target.attribute.local}` attribute here, and `${target.field}` needs one")
+      r.fail(parent, target, nth, "there's no `${target.attribute.local}` attribute here, and there has to be one")
       return None
     }
     return textAs<X>(value, holder, target, nth, parent, r, attribute: target.attribute.local)
   }
   let text = ownText(holder) else {
-    r.fail(parent, outer ?? target, nth, "this has elements in it, and `${target.field}` is read from text")
+    r.fail(parent, outer ?? target, nth, "this has to be text, and it has elements in it")
     return None
   }
   return textAs<X>(text, holder, outer ?? target, nth, parent, r)
@@ -845,7 +853,7 @@ fn textAs<X: Marshal>(text: string, holder: Element, target: Target, nth: int, p
   }
   let value = $unmarshal<X>($Wire.Text(given), r.d)
   if value.isNone() || !r.d.problems.isEmpty() {
-    let said = r.d.problems.get(0)?.message ?? "this isn't a value `${target.field}` can have"
+    let said = r.d.problems.get(0)?.message ?? "this value isn't valid"
     r.d.problems.clear()
     r.fail(parent, target, nth, said.stripSuffix(", and it's text") ?? said, attribute: attribute)
     return None
@@ -895,7 +903,7 @@ fn variantFrom<U>(element: Element, plan: Plan, r: Reading): U? {
     }
     k += 1
   }
-  r.fail(element, None, -1, "`<${element.name}>` isn't one of ${plan.variants.map(v => "`<${v.step.local}>`").join(", ")}")
+  r.fail(element, None, -1, "this has to be one of ${plan.elements()}")
   return None
 }
 
@@ -999,7 +1007,7 @@ fn Mismatch.locatedIn(self, text: string): Mismatch {
 fn Shape.fromDocument(self, doc: Document, text: string?): Result<T, Failure> {
   let plan = self.plans[0]
   if plan.variants.isEmpty() && !plan.root.fits(doc.root.name) {
-    let problem = Mismatch { path: "/${doc.root.name}", field: "", line: None, column: None, why: "the root element is `<${doc.root.name}>`, and this is read from a `<${plan.root.local}>`${if let wanted = plan.root.namespace { if wanted.isEmpty() { " in no namespace" } else { " in the namespace ${wanted}" } } else { "" }}", ordinal: 1 }
+    let problem = Mismatch { path: "/${doc.root.name}", field: "", line: None, column: None, why: "this has to be a `<${plan.root.local}>`${if let wanted = plan.root.namespace { if wanted.isEmpty() { " in no namespace" } else { " in the namespace ${wanted}" } } else { "" }}", ordinal: 1 }
     return Err(if let source = text { problem.locatedIn(source) } else { problem })
   }
   return match self.fromElement(doc.root) {

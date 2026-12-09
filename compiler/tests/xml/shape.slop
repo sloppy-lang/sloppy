@@ -137,7 +137,7 @@ test "a name in two namespaces is two fields" {
   assert titles.decode(text) == Ok(Titles { title: "ours", other: "theirs" })
   // With no namespace said, a name is matched in any, so these are two of one name.
   let loose = xml.shape<Titles>(root: "entry", at: [xml.field(@.other, "{http://purl.org/dc/elements/1.1/}title")])
-  assert why(loose.decode(text)) == "line 1, column 115: /entry/title, for `title`: this is the second of 2 here, and `title` takes one"
+  assert why(loose.decode(text)) == "line 1, column 115: /entry/title, for `title`: this is the second of 2 here, and there can only be one"
   // And `{}` is no namespace at all.
   let none = xml.shape<Titles>(root: "entry", namespace: Some(ATOM), at: [xml.field(@.other, "{}title")])
   assert none.decode("<a:entry xmlns:a=\"${ATOM}\"><title>plain</title><a:title>atom</a:title></a:entry>") == Ok(Titles { title: "atom", other: "plain" })
@@ -284,30 +284,64 @@ test "an invoice line, whose amounts have a currency beside them" {
 test "an amount that's wrong says which, and where" {
   assert why(line.decode(UBL_LINE.replace(">125.00<", ">12,5<"))) == "line 9, column 5: /cac:InvoiceLine/cac:Price/cbc:PriceAmount, for `price.amount`: this value isn't valid"
   assert why(line.decode(UBL_LINE.replace("currencyID=\"NOK\">250", "currencyID=\"KRONER\">250"))) == "line 4, column 3: /cac:InvoiceLine/cbc:LineExtensionAmount/@currencyID, for `total.currency`: a currency is three letters"
-  assert why(line.decode(UBL_LINE.replace(" currencyID=\"NOK\">250", ">250"))) == "line 4, column 3: /cac:InvoiceLine/cbc:LineExtensionAmount, for `total.currency`: there's no `currencyID` attribute here, and `currency` needs one"
-  assert why(line.decode(UBL_LINE.replace(" unitCode=\"EA\"", ""))) == "line 3, column 3: /cac:InvoiceLine/cbc:InvoicedQuantity, for `unit`: there's no `unitCode` attribute here, and `unit` needs one"
+  assert why(line.decode(UBL_LINE.replace(" currencyID=\"NOK\">250", ">250"))) == "line 4, column 3: /cac:InvoiceLine/cbc:LineExtensionAmount, for `total.currency`: there's no `currencyID` attribute here, and there has to be one"
+  assert why(line.decode(UBL_LINE.replace(" unitCode=\"EA\"", ""))) == "line 3, column 3: /cac:InvoiceLine/cbc:InvoicedQuantity, for `unit`: there's no `unitCode` attribute here, and there has to be one"
 }
 
 test "each way a listing can fail to fit" {
   cases {
     change                                 | put                                      | want
     "<Size>88120</Size>"                   | "<Size>big</Size>"                       | "line 20, column 5: /ListBucketResult/Contents[2]/Size, for `contents.size`: this has to be a whole number"
-    "<Size>88120</Size>"                   | ""                                       | "line 16, column 3: /ListBucketResult/Contents[2], for `contents.size`: there's no `Size` element here, and `size` needs one"
-    "<Size>88120</Size>"                   | "<Size>1</Size><Size>2</Size>"           | "line 20, column 19: /ListBucketResult/Contents[2]/Size[2], for `contents.size`: this is the second of 2 here, and `size` takes one"
-    "<Size>88120</Size>"                   | "<Size><b>1</b></Size>"                  | "line 20, column 5: /ListBucketResult/Contents[2]/Size, for `contents.size`: this has elements in it, and `size` is read from text"
+    "<Size>88120</Size>"                   | ""                                       | "line 16, column 3: /ListBucketResult/Contents[2], for `contents.size`: there's no `Size` element here, and there has to be one"
+    "<Size>88120</Size>"                   | "<Size>1</Size><Size>2</Size>"           | "line 20, column 19: /ListBucketResult/Contents[2]/Size[2], for `contents.size`: this is the second of 2 here, and there can only be one"
+    "<Size>88120</Size>"                   | "<Size><b>1</b></Size>"                  | "line 20, column 5: /ListBucketResult/Contents[2]/Size, for `contents.size`: this has to be text, and it has elements in it"
     "<Size>88120</Size>"                   | "<Size>99999999999999999999</Size>"      | "line 20, column 5: /ListBucketResult/Contents[2]/Size, for `contents.size`: this has to be from -9223372036854775808 to 9223372036854775807"
     "<KeyCount>3</KeyCount>"               | "<KeyCount/>"                            | "line 5, column 3: /ListBucketResult/KeyCount, for `keyCount`: this has to be a whole number"
     "<IsTruncated>false</IsTruncated>"     | "<IsTruncated>no</IsTruncated>"          | "line 8, column 3: /ListBucketResult/IsTruncated, for `isTruncated`: this has to be true or false"
     "<StorageClass>GLACIER</StorageClass>" | "<StorageClass>COLD</StorageClass>"      | "line 32, column 5: /ListBucketResult/Contents[3]/StorageClass, for `contents.storageClass`: this has to be one of STANDARD, GLACIER"
     "2026-02-11T17:50:30.000Z"             | "yesterday"                              | "line 18, column 5: /ListBucketResult/Contents[2]/LastModified, for `contents.lastModified`: this value isn't valid"
-    "<DisplayName>blåbær</DisplayName>"    | ""                                       | "line 22, column 5: /ListBucketResult/Contents[2]/Owner, for `contents.owner.displayName`: there's no `DisplayName` element here, and `displayName` needs one"
-    "<Name>example-bucket</Name>"          | "<Name xmlns=\"\">example-bucket</Name>" | "line 2, column 1: /ListBucketResult, for `name`: there's no `Name` element here, and `name` needs one"
-    "ListBucketResult"                     | "ListBucket"                             | "line 2, column 1: /ListBucket: the root element is `<ListBucket>`, and this is read from a `<ListBucketResult>` in the namespace ${S3}"
+    "<DisplayName>blåbær</DisplayName>"    | ""                                       | "line 22, column 5: /ListBucketResult/Contents[2]/Owner, for `contents.owner.displayName`: there's no `DisplayName` element here, and there has to be one"
+    "<Name>example-bucket</Name>"          | "<Name xmlns=\"\">example-bucket</Name>" | "line 2, column 1: /ListBucketResult, for `name`: there's no `Name` element here, and there has to be one"
+    "ListBucketResult"                     | "ListBucket"                             | "line 2, column 1: /ListBucket: this has to be a `<ListBucketResult>` in the namespace ${S3}"
     "<KeyCount>3</KeyCount>"               | "<KeyCount>3</KeyCount"                  | "line 6, column 3: a closing tag is `</`, a name and `>`"
   }
   let good = file("s3.xml")
   assert good.contains(change)
   assert why(listing.decode(good.replace(change, put))) == want
+}
+
+type Stay = { guestName: string, nights: int, roomNumber: int, addOns: Map<string, int> }
+
+let stay = xml.shape<Stay>(root: "stay", casing: .KebabCase, at: [xml.field(@.nights, "@stay-length"), xml.field(@.roomNumber, "Room/No")])
+let STAY = "<stay stay-length=\"2\"><guest-name>Ada</guest-name><Room><No>12</No></Room><add-ons><breakfast>2</breakfast></add-ons></stay>"
+
+// Where a `Mismatch` is and what it says, which is what an XML route sends a client: its `field` is the program's, and stays with the program.
+fn told<T>(result: Result<T, xml.Failure>): string {
+  let failure = result.err() else { return "read" }
+  return match failure {
+    apart: xml.Mismatch => "${apart.path}: ${apart.why}"
+    _ => "${failure}"
+  }
+}
+
+test "what's said of a document that doesn't fit names nothing of the program's, and where is as the document spells it" {
+  cases {
+    change                         | put                                                       | want
+    "<guest-name>Ada</guest-name>" | ""                                                        | "/stay: there's no `guest-name` element here, and there has to be one"
+    " stay-length=\"2\""           | ""                                                        | "/stay: there's no `stay-length` attribute here, and there has to be one"
+    "<guest-name>Ada</guest-name>" | "<guest-name>Ada</guest-name><guest-name>Bo</guest-name>" | "/stay/guest-name[2]: this is the second of 2 here, and there can only be one"
+    "<No>12</No>"                  | "<No><n>12</n></No>"                                      | "/stay/Room/No: this has to be text, and it has elements in it"
+    "<No>12</No>"                  | "<No>twelve</No>"                                         | "/stay/Room/No: this has to be a whole number"
+    "<breakfast>2</breakfast>"     | "<breakfast>2</breakfast><breakfast>3</breakfast>"        | "/stay/add-ons: two elements here have the same name, and a name is a key, which is there once"
+  }
+  assert STAY.contains(change)
+  let said = told(stay.decode(STAY.replace(change, put)))
+  assert said == want
+  for name in ["guestName", "nights", "roomNumber", "addOns", "Stay", "breakfast", "twelve"] { assert !said.contains(name) }
+}
+
+test "a stay that fits is read" {
+  assert stay.decode(STAY) == Ok(Stay { guestName: "Ada", nights: 2, roomNumber: 12, addOns: Map.empty<string, int>().put("breakfast", 2) })
 }
 
 type Spelled = { lastModified: string, userID: string, x2: int }
@@ -442,7 +476,7 @@ test "defaults, and maps by element and by attribute" {
   assert config.encode(read, declaration: false) == Ok("<Config a=\"1\" b=\"two\"><name>n</name><retries>3</retries><tags>none</tags><labels><env>prod</env><team>core</team></labels><Limits><cpu>4</cpu><memory>512</memory></Limits></Config>")
   assert config.decode(text.replace("<name>n</name>", "<name>n</name><retries>9</retries><tags>a</tags><tags>b</tags>")).expect("a config").tags == ["a", "b"]
   assert why(config.decode(text.replace("<cpu>4</cpu>", "<cpu>four</cpu>"))) == "line 1, column 86: /Config/Limits, for `limits`: this has to be a whole number"
-  assert why(config.decode(text.replace("<cpu>4</cpu>", "<cpu>4</cpu><cpu>5</cpu>"))) == "line 1, column 86: /Config/Limits, for `limits`: there are two `cpu` elements here, and a key of `limits` is there once"
+  assert why(config.decode(text.replace("<cpu>4</cpu>", "<cpu>4</cpu><cpu>5</cpu>"))) == "line 1, column 86: /Config/Limits, for `limits`: two elements here have the same name, and a name is a key, which is there once"
   // A key that isn't a name can't be written.
   assert config.encode(read with { labels: Map.empty<string, string>().put("two words", "x") }).err()?.message() == Some("`two words` isn't a name an element can have")
 }
@@ -463,7 +497,7 @@ test "a path with repeats in the middle is every match, in order" {
   assert lines.encode(read, declaration: false) == Ok("<Sale id=\"7\"><Orders><Order><Line sku=\"a\" quantity=\"1\"/><Line sku=\"b\" quantity=\"2\"/><Line sku=\"c\" quantity=\"3\"/></Order></Orders></Sale>")
   assert lines.decode(lines.encode(read).expect("text")) == Ok(read)
   // Where one is wanted, the same path with three there says so, at the second.
-  assert why(sale.decode(text)) == "line 1, column 57: /Sale/Orders/Order[1]/Line[2], for `first`: this is the second of 3 here, and `first` takes one"
+  assert why(sale.decode(text)) == "line 1, column 57: /Sale/Orders/Order[1]/Line[2], for `first`: this is the second of 3 here, and there can only be one"
   assert why(lines.decode(text.replace("quantity=\"3\"", "quantity=\"x\""))) == "line 1, column 108: /Sale/Orders/Order[3]/Line/@quantity, for `lines.quantity`: this has to be a whole number"
 }
 
@@ -486,14 +520,14 @@ test "a union is whichever of its variants' elements is there" {
   // Fields come in their order, so the list that's at `.` is written before `main`.
   assert canvas.encode(read, declaration: false) == Ok(text)
   assert canvas.decode(text.replace("</canvas>", "<spare><dot/></spare></canvas>")).expect("a canvas").spare == Some(Shape.Dot)
-  assert why(canvas.decode(text.replace("<main><label>m</label></main>", "<main/>"))) == "line 1, column 135: /canvas/main, for `main`: there's none of its elements here, and `main` needs one"
-  assert why(canvas.decode(text.replace("<main><label>m</label></main>", "<main><dot/><dot/></main>"))) == "line 1, column 147: /canvas/main/dot[2], for `main`: this is the second of 2 here, and `main` takes one"
-  assert why(canvas.decode(text.replace("<radius>1.5</radius>", ""))) == "line 1, column 23: /canvas/circle, for `shapes.radius`: there's no `radius` element here, and `radius` needs one"
+  assert why(canvas.decode(text.replace("<main><label>m</label></main>", "<main/>"))) == "line 1, column 135: /canvas/main, for `main`: there's none of `<circle>`, `<label>`, `<group>`, `<dot>` here, and there has to be one"
+  assert why(canvas.decode(text.replace("<main><label>m</label></main>", "<main><dot/><dot/></main>"))) == "line 1, column 147: /canvas/main/dot[2], for `main`: this is the second of 2 here, and there can only be one"
+  assert why(canvas.decode(text.replace("<radius>1.5</radius>", ""))) == "line 1, column 23: /canvas/circle, for `shapes.radius`: there's no `radius` element here, and there has to be one"
   // A union's own shape reads the element that's one of its variants.
   assert oneShape.decode("<circle><radius>2</radius></circle>") == Ok(Shape.Circle { radius: 2.0 })
   assert oneShape.encode(Shape.Label("x"), declaration: false) == Ok("<label>x</label>")
   assert oneShape.encode(Shape.Dot, declaration: false) == Ok("<dot/>")
-  assert why(oneShape.decode("<square/>")) == "line 1, column 1: /square: `<square>` isn't one of `<circle>`, `<label>`, `<group>`, `<dot>`"
+  assert why(oneShape.decode("<square/>")) == "line 1, column 1: /square: this has to be one of `<circle>`, `<label>`, `<group>`, `<dot>`"
 }
 
 type Tree = { value: int, children: List<Tree> }
@@ -589,7 +623,7 @@ test "records a piece at a time are the records the tree gives" {
 test "a record that doesn't fit says which one, and a document that isn't one says where" {
   let text = file("s3.xml")
   assert why(pieces(object.decoder("ListBucketResult/Contents"), text.replace("<Size>88120</Size>", "<Size>big</Size>"), 50)) == "/ListBucketResult/Contents[2]/Size, for `size`: this has to be a whole number"
-  assert why(pieces(object.decoder("ListBucketResult/Contents"), text.replace("<Size>0</Size>", ""), 50)) == "/ListBucketResult/Contents[3], for `size`: there's no `Size` element here, and `size` needs one"
+  assert why(pieces(object.decoder("ListBucketResult/Contents"), text.replace("<Size>0</Size>", ""), 50)) == "/ListBucketResult/Contents[3], for `size`: there's no `Size` element here, and there has to be one"
   assert why(pieces(object.decoder("ListBucketResult/Contents"), text.replace("</Contents>\n  <CommonPrefixes>", "</Content>"), 50)) == "line 33, column 3: this closing tag doesn't match the element that's open"
   // After an `Err`, the same `Err`.
   let decoder = object.decoder("ListBucketResult/Contents")
@@ -628,11 +662,11 @@ test "where it is, past what isn't an element" {
       <name>one</name> <name>two</name>
     </item>
     """
-  assert why(xml.shape<Named>(root: "item").decode(text)) == "line 9, column 20: /item/name[2], for `name`: this is the second of 2 here, and `name` takes one"
-  assert why(xml.shape<Named>(root: "item").decode("\u{FEFF}<item>\n <name>1</name><name>2</name></item>")) == "line 2, column 16: /item/name[2], for `name`: this is the second of 2 here, and `name` takes one"
+  assert why(xml.shape<Named>(root: "item").decode(text)) == "line 9, column 20: /item/name[2], for `name`: this is the second of 2 here, and there can only be one"
+  assert why(xml.shape<Named>(root: "item").decode("\u{FEFF}<item>\n <name>1</name><name>2</name></item>")) == "line 2, column 16: /item/name[2], for `name`: this is the second of 2 here, and there can only be one"
   // From bytes too, in UTF-8. In another encoding there's no line to give.
-  assert why(xml.shape<Named>(root: "item").decodeBytes(Bytes("<item>\n <name>1</name><name>2</name></item>"))) == "line 2, column 16: /item/name[2], for `name`: this is the second of 2 here, and `name` takes one"
-  assert why(xml.shape<Named>(root: "item").decodeBytes(Bytes.new([0xFF, 0xFE, 0x3C, 0, 0x69, 0, 0x74, 0, 0x65, 0, 0x6D, 0, 0x2F, 0, 0x3E, 0]))) == "/item, for `name`: there's no `name` element here, and `name` needs one"
+  assert why(xml.shape<Named>(root: "item").decodeBytes(Bytes("<item>\n <name>1</name><name>2</name></item>"))) == "line 2, column 16: /item/name[2], for `name`: this is the second of 2 here, and there can only be one"
+  assert why(xml.shape<Named>(root: "item").decodeBytes(Bytes.new([0xFF, 0xFE, 0x3C, 0, 0x69, 0, 0x74, 0, 0x65, 0, 0x6D, 0, 0x2F, 0, 0x3E, 0]))) == "/item, for `name`: there's no `name` element here, and there has to be one"
 }
 
 test "a list's items each get an element, and what shares a path shares its elements" {
