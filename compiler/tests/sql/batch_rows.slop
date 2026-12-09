@@ -216,23 +216,25 @@ fn run(db: Db): Result<void, UniqueViolation | NotNullViolation | CheckViolation
 
   // On a pool's connection, as on any other.
   let url = env.get("DATABASE_URL") ?? ""
-  let pool = Pool.new(() => Db.connect(url), max: 2)
-  print("${(try pool.use(own => addItems(own, items(800000, 800150)))).length} ${try counts(db)}") // expect: 150 210253 200
+  scope s {
+    let pool = Pool.new(s, () => Db.connect(url), max: 2)
+    print("${(try pool.use(own => addItems(own, items(800000, 800150)))).length} ${try counts(db)}") // expect: 150 210253 200
 
-  // Values the same in every row, sent once.
-  let noted = try addLoggedAs(db, Some("same"), items(900000, 900050))
-  print("${noted.length} ${noted.all(n => n == Some("same"))} ${try counts(db)}") // expect: 50 true 210303 250
-  let unnoted = try addLoggedAs(db, None, items(900100, 900110))
-  print("${unnoted.length} ${unnoted.all(n => n == None)} ${(try addLoggedAs(db, Some("x"), [])).length}") // expect: 10 true 0
-  print("${try addSame(db, "same", rows)}") // expect: 12
-  let same = try sameRows(db)
-  let fixed = same.all(r => r.tag == "same" && r.f == -2.5 && r.yes && r.words == None && r.pos == 7 && r.mood == BrowsMood.Happy && r.small == rows[0].small)
-  print("${same.map(r => r.k) == rows.map(r => r.k)} ${fixed}") // expect: true true
+    // Values the same in every row, sent once.
+    let noted = try addLoggedAs(db, Some("same"), items(900000, 900050))
+    print("${noted.length} ${noted.all(n => n == Some("same"))} ${try counts(db)}") // expect: 50 true 210303 250
+    let unnoted = try addLoggedAs(db, None, items(900100, 900110))
+    print("${unnoted.length} ${unnoted.all(n => n == None)} ${(try addLoggedAs(db, Some("x"), [])).length}") // expect: 10 true 0
+    print("${try addSame(db, "same", rows)}") // expect: 12
+    let same = try sameRows(db)
+    let fixed = same.all(r => r.tag == "same" && r.f == -2.5 && r.yes && r.words == None && r.pos == 7 && r.mood == BrowsMood.Happy && r.small == rows[0].small)
+    print("${same.map(r => r.k) == rows.map(r => r.k)} ${fixed}") // expect: true true
 
-  // As a table.
-  print("${try setQty(db, [("s1", -1001), ("s2", -1002), ("nope", 0)])} ${try countQty(db, [-1001, -1002])}") // expect: ["s1", "s2"] 2
-  print("${try logQty(db, ["s1", "s2", "nope"])} ${try dropSkus(db, ["s1", "s2", "nope"])} ${try countIn(db, ["s1", "s2"])}") // expect: 2 2 0
-  return Ok()
+    // As a table.
+    print("${try setQty(db, [("s1", -1001), ("s2", -1002), ("nope", 0)])} ${try countQty(db, [-1001, -1002])}") // expect: ["s1", "s2"] 2
+    print("${try logQty(db, ["s1", "s2", "nope"])} ${try dropSkus(db, ["s1", "s2", "nope"])} ${try countIn(db, ["s1", "s2"])}") // expect: 2 2 0
+    return Ok()
+  }
 }
 
 fn main() {

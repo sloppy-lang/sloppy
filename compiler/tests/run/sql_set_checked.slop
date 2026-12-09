@@ -107,13 +107,15 @@ fn main(): Result<void, UniqueViolation | DbError> {
   print(debug(try db.sql { update users set ${UpdateUser { displayName: .Set(None) }} where id = 1 returning display_name })) // expect: Some(None)
   print("[${try writes(db)}]") // expect: [name,name,name,name]
 
-  let api = routes(Pool.new(() => open(), max: 1))
-  for body in ["{\"name\": \"Grace\"}", "{}", "{\"email\": 7}"] {
-    let answer = api.app.handle(http.request("PATCH", "/users/1", body: body))
-    print("${answer.status} ${answer.body}")
+  scope s {
+    let api = routes(Pool.new(s, () => open(), max: 1))
+    for body in ["{\"name\": \"Grace\"}", "{}", "{\"email\": 7}"] {
+      let answer = api.app.handle(http.request("PATCH", "/users/1", body: body))
+      print("${answer.status} ${answer.body}")
+    }
+    // expect: 200 {"name":"Grace","email":"ada@example.com"}
+    // expect: 200 {"name":"Grace","email":"ada@example.com"}
+    // expect: 400 {"type":"about:blank","title":"Bad Request","status":400,"code":"invalid_request","problems":[{"fields":["email"],"code":"wrong_type","message":"this has to be text, and it's a number","in":"body"}]}
+    return Ok()
   }
-  // expect: 200 {"name":"Grace","email":"ada@example.com"}
-  // expect: 200 {"name":"Grace","email":"ada@example.com"}
-  // expect: 400 {"type":"about:blank","title":"Bad Request","status":400,"code":"invalid_request","problems":[{"fields":["email"],"code":"wrong_type","message":"this has to be text, and it's a number","in":"body"}]}
-  return Ok()
 }

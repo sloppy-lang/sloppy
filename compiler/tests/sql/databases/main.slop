@@ -82,10 +82,12 @@ fn run(): Result<void, DbError> {
   for k in try kinds(books) {
     print("${k.kind} ${k.total}") // expect: Credit 9
   } // expect: Debit 2
-  let pool = Pool.new(() => Orders.connect(url), max: 2)
-  defer pool.close()
-  print("${(try pool.use(db => totals(db))).length}") // expect: 2
-  return Ok()
+  scope s {
+    let pool = Pool.new(s, () => Orders.connect(url), max: 2)
+    defer pool.close()
+    print("${(try pool.use(db => totals(db))).length}") // expect: 2
+    return Ok()
+  }
 }
 
 fn main() {

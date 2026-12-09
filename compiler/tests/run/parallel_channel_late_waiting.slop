@@ -10,21 +10,23 @@ schema sqlite {
 fn main() {
   let ch: Channel<int> = Channel.bounded(1)
   let opened = Atom.new(0)
-  let pool = Pool.new(() => {
-    if opened.modify(n => (n + 1, n + 1)) == 2 {
-      sleep(Duration.millis(100))
-      let _ = ch.trySend(2)
+  scope pools {
+    let pool = Pool.new(pools, () => {
+      if opened.modify(n => (n + 1, n + 1)) == 2 {
+        sleep(Duration.millis(100))
+        let _ = ch.trySend(2)
+      }
+      return Db.open(":memory:")
+    }, max: 4, min: 2)
+    scope s {
+      s.spawn(() => print("got ${ch.recv() ?? -1}"))
+      // It's waiting before the channel goes anywhere.
+      yield()
+      let t = s.parallel(() => { let _ = pool.use(db => db.sql { select count(*) as n from hits }) })
+      t.wait()
+      print("used") // expect: used
     }
-    return Db.open(":memory:")
-  }, max: 4, min: 2)
-  scope s {
-    s.spawn(() => print("got ${ch.recv() ?? -1}"))
-    // It's waiting before the channel goes anywhere.
-    yield()
-    let t = s.parallel(() => { let _ = pool.use(db => db.sql { select count(*) as n from hits }) })
-    t.wait()
-    print("used") // expect: used
+    // expect: got 2
+    print("done") // expect: done
   }
-  // expect: got 2
-  print("done") // expect: done
 }

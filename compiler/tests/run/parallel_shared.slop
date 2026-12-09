@@ -156,32 +156,34 @@ fn main(): Result<void, DbError> {
   let got = [1].parallelMap(n => queued.recv() ?? "nothing")
   print("${got}")
 
-  // One limit, on however many cores, and what each core keeps is used again.
-  let pool = Pool.new(() => {
-    let db = try Db.open(":memory:")
-    try db.migrate()
-    return Ok(db)
-  }, max: 3)
-  let using = Atom.new(0)
-  let most = Atom.new(0)
-  let sums = numbers(200).parallelMap(n => {
-    return pool.use(db => {
-      let now = using.modify(u => (u + 1, u + 1))
-      most.update(m => m.max(now))
-      try db.sql { insert into counts (n) values (${n}) }
-      let found = try db.sql { select n from counts where n = ${n} }
-      sleep(Duration.millis(1))
-      using.update(u => u - 1)
-      return Ok(found.first() ?? -1)
+  scope pools {
+    // One limit, on however many cores, and what each core keeps is used again.
+    let pool = Pool.new(pools, () => {
+      let db = try Db.open(":memory:")
+      try db.migrate()
+      return Ok(db)
+    }, max: 3)
+    let using = Atom.new(0)
+    let most = Atom.new(0)
+    let sums = numbers(200).parallelMap(n => {
+      return pool.use(db => {
+        let now = using.modify(u => (u + 1, u + 1))
+        most.update(m => m.max(now))
+        try db.sql { insert into counts (n) values (${n}) }
+        let found = try db.sql { select n from counts where n = ${n} }
+        sleep(Duration.millis(1))
+        using.update(u => u - 1)
+        return Ok(found.first() ?? -1)
+      })
     })
-  })
-  print("${sums.filter(r => r.isOk()).length} no more than the limit: ${most.get() <= 3}")
+    print("${sums.filter(r => r.isOk()).length} no more than the limit: ${most.get() <= 3}")
 
-  // And closing it from here reaches what's on other cores.
-  pool.close()
-  let closed = numbers(4).parallelMap(n => pool.use(db => Ok(n)).isErr())
-  print("${closed}")
-  return Ok()
+    // And closing it from here reaches what's on other cores.
+    pool.close()
+    let closed = numbers(4).parallelMap(n => pool.use(db => Ok(n)).isErr())
+    print("${closed}")
+    return Ok()
+  }
 }
 
 // expect: 10000

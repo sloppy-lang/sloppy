@@ -35,11 +35,13 @@ fn run(): Result<void, DbError> {
   print((try names(pg)).join(",")) // expect: ada,grace,linus
   print((try local.names(lite)).join(",")) // expect: ada,grace,linus
   let url = env.get("DATABASE_URL") ?? ""
-  let pool = Pool.new(() => Db.connect(url), max: 2)
-  defer pool.close()
-  print("${(try pool.use(db => names(db))).length}") // expect: 3
-  print("${try local.pooled()}") // expect: 1
-  return Ok()
+  scope s {
+    let pool = Pool.new(s, () => Db.connect(url), max: 2)
+    defer pool.close()
+    print("${(try pool.use(db => names(db))).length}") // expect: 3
+    print("${try local.pooled()}") // expect: 1
+    return Ok()
+  }
 }
 
 fn main() {

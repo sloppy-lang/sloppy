@@ -51,7 +51,9 @@ A `Channel` can't carry one, and an `Atom` can't hold one. Tasks share a databas
 
 <Sample file="pool.slop" />
 
-`Pool.new` takes how to open a connection and how many there can be. Nothing opens until it's needed, hence the `0 open`.
+`Pool.new` takes the scope it's for, how to open a connection and how many there can be. Nothing opens until it's needed, hence the `0 open`.
+
+The pool's own tasks, which close connections that are too old or idle too long and open what `min` asks for, run in that scope, `s` here. When the body of `s` is left the pool is closed and `s` waits for those tasks to close what they have, so nothing of the pool's outlives it. A pool kept past its scope is closed, and `use` fails with an `SLP01` error; one that's dropped before its scope ends stays open until it does.
 
 `pool.use` lends a connection to its function and takes it back however that ends. With three tasks and `max: 2`, two connections open and the third task waits for one to be returned. A task can capture a pool.
 
@@ -67,7 +69,7 @@ SL003: this stream was ended before it was read to the end, as when the pool it'
 
 <Figure id="pool-transaction-stream" />
 
-On PostgreSQL, a pool wraps `Db.connect` the same way. An HTTP handler can't capture a `Db` either, so a server creates its pool before it starts:
+On PostgreSQL, a pool wraps `Db.connect` the same way. An HTTP handler can't capture a `Db` either, so a server creates its pool in the scope it runs in, before it starts:
 
 ```slop fragment
 import std/sql { Pool, Db }
@@ -76,8 +78,8 @@ schema {
   create table hits (id bigserial primary key, page text not null);
 }
 
-fn pool(url: string): Pool<Db> {
-  return Pool.new(() => Db.connect(url), max: 20)
+fn pool(s: Scope, url: string): Pool<Db> {
+  return Pool.new(s, () => Db.connect(url), max: 20)
 }
 
 fn count(pool: Pool<Db>) {

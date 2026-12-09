@@ -53,10 +53,10 @@ fn roles(provider: oidc.Provider, audience: string, accessToken: Redacted<string
   return Ok(claims.realmAccess?.roles ?? [])
 }
 
-// What the settings say, with what the issuer said about itself. A pool connects only once it's used. A session holds the user's name and roles, and a refresh
+// What the settings say, with what the issuer said about itself. A pool connects only once it's used, and is closed when `s` ends. A session holds the user's name and roles, and a refresh
 // reads the roles again, so Keycloak still says what someone may do.
-fn Auth.new(settings: Settings, provider: oidc.Provider): Auth {
-  let pool = Pool.new(() => Db.connect(settings.database.reveal()), max: 10)
+fn Auth.new(s: Scope, settings: Settings, provider: oidc.Provider): Auth {
+  let pool = Pool.new(s, () => Db.connect(settings.database.reveal()), max: 10)
   let client = oidc.client(provider, settings.clientId, "${settings.base}/auth/callback", clientSecret: Some(settings.clientSecret))
   let audience = settings.audience
   let logins = oidc.logins<IdClaims, User>(

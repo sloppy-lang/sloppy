@@ -21,7 +21,9 @@ pub fn open(): Result<Db, DbError> {
 
 // A pool of SQLite's, beside one of PostgreSQL's.
 pub fn pooled(): Result<int, DbError> {
-  let pool = Pool.new(() => open(), max: 2)
-  defer pool.close()
-  return pool.use(db => see(db, "pooled"))
+  scope s {
+    let pool = Pool.new(s, () => open(), max: 2)
+    defer pool.close()
+    return pool.use(db => see(db, "pooled"))
+  }
 }

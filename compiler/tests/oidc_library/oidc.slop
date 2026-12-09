@@ -690,7 +690,7 @@ test "requests at once refresh once" {
   }
   scope s {
     let at = Issuer.start(s)
-    let store = if where == "memory" { session.memory() } else { inDatabase() }
+    let store = if where == "memory" { session.memory() } else { inDatabase(s) }
     {
       let clock = TestClock.freeze()
       let it = site(at, store: store)
@@ -830,10 +830,10 @@ schema sqlite {
   create table notes (id integer primary key, body text not null) strict;
 }
 
-fn inDatabase(): session.Store {
+fn inDatabase(s: Scope): session.Store {
   let path = env.get("OIDC_DB") ?? "build/oidc-test.db"
   for suffix in ["", "-wal", "-shm"] { let _ = fs.remove("${path}${suffix}") }
-  let pool = Pool.new(() => Db.open(path), max: 8)
+  let pool = Pool.new(s, () => Db.open(path), max: 8)
   pool.use(db => session.install(db)).expect("installing")
   return session.database(pool)
 }

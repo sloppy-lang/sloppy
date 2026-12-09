@@ -9,17 +9,19 @@ schema sqlite {
 type User = { name: string }
 
 fn main(): Result<void> {
-  let pool = Pool.new(() => Db.open("shop.db"), max: 10)
-  try pool.use(db => session.install(db)).context("the sessions' table")
-  let sessions = session.sessions<User>(session.database(pool), idle: Duration.minutes(30), absolute: Duration.hours(8))
-  return http.api()
-    // Whoever this is has been checked by now, by a password or a login elsewhere.
-    .plain("POST", "/login", req => sessions.start(req, http.redirect("/"), User { name: "ada" }, user: "ada") ?? http.status(.ServiceUnavailable, ""))
-    .plain("POST", "/logout", req => {
-      let _ = sessions.end(req)
-      sessions.cleared(http.redirect("/", status: .SeeOther))
-    })
-    .guard(req => sessions.require(req))
-    .get("/me", req => Ok(req.ctx))
-    .listen("127.0.0.1", 8080)
+  scope s {
+    let pool = Pool.new(s, () => Db.open("shop.db"), max: 10)
+    try pool.use(db => session.install(db)).context("the sessions' table")
+    let sessions = session.sessions<User>(session.database(pool), idle: Duration.minutes(30), absolute: Duration.hours(8))
+    return http.api()
+      // Whoever this is has been checked by now, by a password or a login elsewhere.
+      .plain("POST", "/login", req => sessions.start(req, http.redirect("/"), User { name: "ada" }, user: "ada") ?? http.status(.ServiceUnavailable, ""))
+      .plain("POST", "/logout", req => {
+        let _ = sessions.end(req)
+        sessions.cleared(http.redirect("/", status: .SeeOther))
+      })
+      .guard(req => sessions.require(req))
+      .get("/me", req => Ok(req.ctx))
+      .listen("127.0.0.1", 8080)
+  }
 }

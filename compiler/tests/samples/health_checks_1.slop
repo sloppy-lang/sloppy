@@ -6,10 +6,12 @@ schema sqlite {
 }
 
 fn main(): Result<void> {
-  let pool = Pool.new(() => Db.open("notes.db"), max: 4)
-  return http.api()
-    .health("/livez")
-    .health("/readyz", checks: [http.check("db", () => pool.check())])
-    .get("/notes/count", _ => pool.use(db => db.sql { select count(*) as n from notes }))
-    .listen("127.0.0.1", 8080)
+  scope s {
+    let pool = Pool.new(s, () => Db.open("notes.db"), max: 4)
+    return http.api()
+      .health("/livez")
+      .health("/readyz", checks: [http.check("db", () => pool.check())])
+      .get("/notes/count", _ => pool.use(db => db.sql { select count(*) as n from notes }))
+      .listen("127.0.0.1", 8080)
+  }
 }

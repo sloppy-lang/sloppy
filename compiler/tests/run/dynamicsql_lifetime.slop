@@ -86,30 +86,32 @@ fn dropped(path: string): Result<void, DbError> {
 // A pool closed by another task while a query is open on a connection it has lent. The connection's still lent, so the query goes on, and when it goes back the
 // pool ends the query and closes the connection.
 fn poolClosed(path: string): Result<void, DbError> {
-  let pool = Pool.new(() => Db.open(path, wal: false), max: 2)
-  let opened: Channel<bool> = Channel.bounded(1)
-  let closed: Channel<bool> = Channel.bounded(1)
-  scope s {
-    s.spawn(() => {
-      let used = pool.use(db => {
-        let q = dynamicsql.unchecked(db, LONG)
-        let _ = q.next()
-        opened.send(true)
-        let _ = closed.recv()
-        print("lent while the pool closed: ${said(q.next(rows: 5))}")
-        return Ok(q)
+  scope pools {
+    let pool = Pool.new(pools, () => Db.open(path, wal: false), max: 2)
+    let opened: Channel<bool> = Channel.bounded(1)
+    let closed: Channel<bool> = Channel.bounded(1)
+    scope s {
+      s.spawn(() => {
+        let used = pool.use(db => {
+          let q = dynamicsql.unchecked(db, LONG)
+          let _ = q.next()
+          opened.send(true)
+          let _ = closed.recv()
+          print("lent while the pool closed: ${said(q.next(rows: 5))}")
+          return Ok(q)
+        })
+        if let Ok(q) = used {
+          print("after it went back: ${said(q.next(rows: 5))}")
+          q.close()
+        }
       })
-      if let Ok(q) = used {
-        print("after it went back: ${said(q.next(rows: 5))}")
-        q.close()
-      }
-    })
-    let _ = opened.recv()
-    pool.close()
-    closed.send(true)
+      let _ = opened.recv()
+      pool.close()
+      closed.send(true)
+    }
+    print("pool: ${pool.stats().open} open, ${pool.stats().closed} closed, file free: ${try freeToWrite(path)}")
+    return Ok()
   }
-  print("pool: ${pool.stats().open} open, ${pool.stats().closed} closed, file free: ${try freeToWrite(path)}")
-  return Ok()
 }
 
 // A transaction undone under an open query takes the connection back and ends the query. Closing the connection later says nothing more to it.

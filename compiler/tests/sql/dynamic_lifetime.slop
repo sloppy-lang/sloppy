@@ -115,31 +115,33 @@ fn dropped(url: string, watch: Db) {
 // A query dropped in `use` is ended as its connection goes back, which is then as good as new. A pool closed by another task while a query is open on a
 // connection it has lent doesn't touch that connection until it goes back, and then the pool ends the query and closes the connection.
 fn poolClosed(url: string, watch: Db) {
-  let pool = Pool.new(() => Db.connect(url, applicationName: "life_pool"), max: 2)
-  let leftOver = got(pool.use(db => Ok(readSome(db))))
-  print("dropped in use: ${leftOver}, running ${running(watch, "life_pool")}, then ${got(pool.use(db => Ok(one(db, "select 'next use'"))))}, ${pool.stats().idle} idle, ${pool.stats().closed} closed")
-  let opened: Channel<bool> = Channel.bounded(1)
-  let closed: Channel<bool> = Channel.bounded(1)
-  scope s {
-    s.spawn(() => {
-      let used = pool.use(db => {
-        let q = dynamicsql.unchecked(db, LONG)
-        let _ = q.next()
-        opened.send(true)
-        let _ = closed.recv()
-        print("lent while the pool closed: ${said(q.next(rows: 5))}")
-        return Ok(q)
+  scope pools {
+    let pool = Pool.new(pools, () => Db.connect(url, applicationName: "life_pool"), max: 2)
+    let leftOver = got(pool.use(db => Ok(readSome(db))))
+    print("dropped in use: ${leftOver}, running ${running(watch, "life_pool")}, then ${got(pool.use(db => Ok(one(db, "select 'next use'"))))}, ${pool.stats().idle} idle, ${pool.stats().closed} closed")
+    let opened: Channel<bool> = Channel.bounded(1)
+    let closed: Channel<bool> = Channel.bounded(1)
+    scope s {
+      s.spawn(() => {
+        let used = pool.use(db => {
+          let q = dynamicsql.unchecked(db, LONG)
+          let _ = q.next()
+          opened.send(true)
+          let _ = closed.recv()
+          print("lent while the pool closed: ${said(q.next(rows: 5))}")
+          return Ok(q)
+        })
+        if let Ok(q) = used {
+          print("after it went back: ${said(q.next(rows: 5))}")
+          q.close()
+        }
       })
-      if let Ok(q) = used {
-        print("after it went back: ${said(q.next(rows: 5))}")
-        q.close()
-      }
-    })
-    let _ = opened.recv()
-    pool.close()
-    closed.send(true)
+      let _ = opened.recv()
+      pool.close()
+      closed.send(true)
+    }
+    print("pool: ${pool.stats().open} open, ${pool.stats().closed} closed")
   }
-  print("pool: ${pool.stats().open} open, ${pool.stats().closed} closed")
 }
 
 // A transaction undone under an open query takes the connection back, cancelling the query, and the rollback goes through.

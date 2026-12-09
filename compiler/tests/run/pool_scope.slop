@@ -1,0 +1,98 @@
+import std/sql { Pool, Db, DbError }
+import std/tasks { Atom }
+import std/time { Now }
+
+// A pool's own tasks are the tasks of the scope it's made in: on this thread, and on each other core that uses it. Leaving the body of that scope closes the
+// pool, stops them wherever they're waiting, and waits for them to close what they have, so nothing of the pool's outlives the scope, however it's left.
+schema sqlite {
+  create table hits (id integer primary key) strict;
+}
+
+fn opening(opened: Atom<int>): fn(): Result<Db, DbError> {
+  return () => {
+    opened.update(n => n + 1)
+    let db = try Db.open(":memory:")
+    try db.migrate()
+    return Ok(db)
+  }
+}
+
+fn count(db: Db): Result<int, DbError> { return db.sql { select count(*) as n from hits } }
+
+// Kept past its scope: closed, with nothing left open on this thread, and quickly, as a keeper that's sleeping between its looks is woken.
+fn keptPast(): Result<void, DbError> {
+  let opened = Atom.new(0)
+  var kept: Pool<Db>? = None
+  let started = Now.instant()
+  scope s {
+    let pool = Pool.new(s, opening(opened), max: 2, min: 1)
+    print("${try pool.use(count)}") // expect: 0
+    kept = Some(pool)
+  }
+  let took = Now.instant().since(started)
+  let pool = kept.expect("it was kept")
+  print("${pool.use(count).err()?.state ?? "worked"} ${pool.stats().open} ${opened.get()}") // expect: SLP01 0 1
+  print("${took < Duration.millis(500)}") // expect: true
+  return Ok()
+}
+
+// Dropped before its scope ends: its tasks still hold it, so it's still kept, as `min` says, until the scope ends, and then nothing more is opened.
+fn droppedFirst(): Result<void, DbError> {
+  let opened = Atom.new(0)
+  scope s {
+    {
+      let pool = Pool.new(s, opening(opened), max: 3, min: 2)
+      print("${try pool.use(count)}") // expect: 0
+    }
+    var waited = 0
+    while opened.get() < 2 && waited < 2000 {
+      sleep(Duration.millis(1))
+      waited += 1
+    }
+    print("kept after it was dropped: ${opened.get()}") // expect: kept after it was dropped: 2
+  }
+  let after = opened.get()
+  sleep(Duration.millis(50))
+  print("${opened.get() == after}") // expect: true
+  return Ok()
+}
+
+// Used on another core, where it has a keeper of its own: that one is the scope's too, and ends with it, waking from its sleep.
+fn onAnotherCore(): Result<void, DbError> {
+  let opened = Atom.new(0)
+  var kept: Pool<Db>? = None
+  let started = Now.instant()
+  scope s {
+    let pool = Pool.new(s, opening(opened), max: 2)
+    scope work {
+      let t = work.parallel(() => pool.use(count))
+      print("${try t.wait()}") // expect: 0
+    }
+    kept = Some(pool)
+  }
+  print("${Now.instant().since(started) < Duration.millis(500)}") // expect: true
+  let pool = kept.expect("it was kept")
+  scope again {
+    let t = again.parallel(() => pool.use(count).err()?.state ?? "worked")
+    print(t.wait()) // expect: SLP01
+  }
+  return Ok()
+}
+
+// Left early, by an error: the same.
+fn leftEarly(opened: Atom<int>): Result<void, DbError> {
+  scope s {
+    let pool = Pool.new(s, opening(opened), max: 2, min: 1)
+    let _ = try pool.use(count)
+    return Err(DbError { state: "XX000", message: "left early" })
+  }
+}
+
+fn main(): Result<void, DbError> {
+  try keptPast()
+  try droppedFirst()
+  try onAnotherCore()
+  let opened = Atom.new(0)
+  print("${leftEarly(opened).err()?.message ?? "no error"} ${opened.get()}") // expect: left early 1
+  return Ok()
+}

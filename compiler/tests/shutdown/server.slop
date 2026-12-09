@@ -51,65 +51,67 @@ fn main(args: List<string>): Result<void> {
 // With `started`, the server is started on the scope, whose body waits for the stop, as a program that does more than serve would.
 fn serve(dir: string, workers: int, stopDelay: Duration, started: bool): Result<void> {
   let file = "${dir}/app.db"
-  let pool = Pool.new(() => Db.open(file), max: 4)
-  defer {
-    pool.close()
-    said("defer pool closed")
-  }
-  try pool.use(db => {
-    try db.migrate()
-    try queue.install(db)
-    let _ = try queue.enqueue(db, NAP, Nap { name: "short", millis: 1500 })
-    let _ = try queue.enqueue(db, NAP, Nap { name: "long", millis: 60000 })
-    try queue.schedule(db, "ticker", TICK, Tick { n: 1 }, every: .Rate(Duration.seconds(1)), overlap: .Enqueue)
-    return Ok()
-  }).context("setting up")
-  let worker = queue.worker(() => Db.open(file), concurrency: 2, poll: Duration.millis(100))
-    .handle(NAP, nap, transaction: false) // so a 60 s job doesn't hold SQLite's one writer for a minute
-    .handle(TICK, tick)
-  let limits = http.defaultLimits() with { drainTimeout: Duration.seconds(3), stopDelay }
-  let app = http.app()
-    .withLimits(limits)
-    .health("/livez")
-    .health("/readyz", checks: [http.check("db", () => pool.check())])
-    .get("/", _ => {
-      logger.info("hello")
-      return "hello"
-    })
-    .get("/slow", req => {
-      sleep(Duration.millis(req.queryParam("ms")?.toInt() ?? 1500))
-      let _ = pool.use(db => db.sql { select count(*) as n from hits })
-      return "slow done"
-    })
-    .eventStream("/events", (req, stream) => {
-      defer said("events handler ended")
-      var n = 0
-      while true {
-        n += 1
-        stream.send("event ${n}")
-        sleep(Duration.millis(200))
-      }
-    })
-    .webSocket("/ws", (req, socket) => {
-      while let text = socket.recv() { socket.send(text) }
-      let how = socket.closing() else { return }
-      said("ws handler saw close ${how.code}")
-    })
-  scope s {
-    s.spawn(() => {
-      if let Err(e) = worker.run(drain: Duration.seconds(2)) { said("worker failed ${e}") }
-      said("worker returned")
-    })
-    if started {
-      let server = try app.start(s, "127.0.0.1", 0, workers: workers)
-      said("port ${server.port}")
-      let _ = program.waitForStop()
-    } else {
-      try app.listen("127.0.0.1", 0, workers: workers, ready: server => said("port ${server.port}"))
-      said("listen returned")
+  scope pools {
+    let pool = Pool.new(pools, () => Db.open(file), max: 4)
+    defer {
+      pool.close()
+      said("defer pool closed")
     }
+    try pool.use(db => {
+      try db.migrate()
+      try queue.install(db)
+      let _ = try queue.enqueue(db, NAP, Nap { name: "short", millis: 1500 })
+      let _ = try queue.enqueue(db, NAP, Nap { name: "long", millis: 60000 })
+      try queue.schedule(db, "ticker", TICK, Tick { n: 1 }, every: .Rate(Duration.seconds(1)), overlap: .Enqueue)
+      return Ok()
+    }).context("setting up")
+    let worker = queue.worker(() => Db.open(file), concurrency: 2, poll: Duration.millis(100))
+      .handle(NAP, nap, transaction: false) // so a 60 s job doesn't hold SQLite's one writer for a minute
+      .handle(TICK, tick)
+    let limits = http.defaultLimits() with { drainTimeout: Duration.seconds(3), stopDelay }
+    let app = http.app()
+      .withLimits(limits)
+      .health("/livez")
+      .health("/readyz", checks: [http.check("db", () => pool.check())])
+      .get("/", _ => {
+        logger.info("hello")
+        return "hello"
+      })
+      .get("/slow", req => {
+        sleep(Duration.millis(req.queryParam("ms")?.toInt() ?? 1500))
+        let _ = pool.use(db => db.sql { select count(*) as n from hits })
+        return "slow done"
+      })
+      .eventStream("/events", (req, stream) => {
+        defer said("events handler ended")
+        var n = 0
+        while true {
+          n += 1
+          stream.send("event ${n}")
+          sleep(Duration.millis(200))
+        }
+      })
+      .webSocket("/ws", (req, socket) => {
+        while let text = socket.recv() { socket.send(text) }
+        let how = socket.closing() else { return }
+        said("ws handler saw close ${how.code}")
+      })
+    scope s {
+      s.spawn(() => {
+        if let Err(e) = worker.run(drain: Duration.seconds(2)) { said("worker failed ${e}") }
+        said("worker returned")
+      })
+      if started {
+        let server = try app.start(s, "127.0.0.1", 0, workers: workers)
+        said("port ${server.port}")
+        let _ = program.waitForStop()
+      } else {
+        try app.listen("127.0.0.1", 0, workers: workers, ready: server => said("port ${server.port}"))
+        said("listen returned")
+      }
+    }
+    if started { said("listen returned") }
+    logger.info("stopped")
+    return Ok()
   }
-  if started { said("listen returned") }
-  logger.info("stopped")
-  return Ok()
 }

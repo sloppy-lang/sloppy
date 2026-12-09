@@ -7,18 +7,20 @@ schema sqlite {
 }
 
 fn main(): Result<void> {
-  let pool = Pool.new(() => {
-    sleep(Duration.millis(50))
-    let db = try Db.open(":memory:")
-    try db.migrate()
-    return Ok(db)
-  }, max: 2, waitTimeout: Duration.millis(500))
-  for _ in 0..4 {
-    let cancelled = withTimeout(Duration.millis(5), () => pool.use(db => Ok(1)))
-    print("${cancelled.isOk()}")
+  scope s {
+    let pool = Pool.new(s, () => {
+      sleep(Duration.millis(50))
+      let db = try Db.open(":memory:")
+      try db.migrate()
+      return Ok(db)
+    }, max: 2, waitTimeout: Duration.millis(500))
+    for _ in 0..4 {
+      let cancelled = withTimeout(Duration.millis(5), () => pool.use(db => Ok(1)))
+      print("${cancelled.isOk()}")
+    }
+    print("${pool.use(db => Ok(1)).isOk()}")
+    return Ok()
   }
-  print("${pool.use(db => Ok(1)).isOk()}")
-  return Ok()
 }
 
 // expect: false

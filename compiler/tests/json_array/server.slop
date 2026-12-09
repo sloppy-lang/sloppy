@@ -40,36 +40,38 @@ fn main(args: List<string>): Result<void> {
   let _ = try setup.sql { insert into items (id, name) values ${filled} }.context("filling")
   setup.close()
 
-  let pool = Pool.new(() => Db.open(path), max: 2)
-  let gzip = [http.gzip()]
-  let app = http.api()
-    .jsonArray<Item = Public, Query = Count>("/rows", (req, out) => sendRows(pool, req.query.n, out), encodings: gzip)
-    .jsonArray<Item = Public, Query = Count>("/plain", (req, out) => sendRows(pool, req.query.n, out))
-    .jsonArray<Item = Public, Query = Count>("/choice", (req, out) => sendRows(pool, req.query.n, out), encodings: [http.gzip(), marks()])
-    .jsonArray<Item = int, E = Refused>("/nothing", (req, out) => Ok(), encodings: gzip)
-    .jsonArray<Item = string, E = Refused>("/text", (req, out) => {
-      out.send("a \"quoted\" line\nand another")
-      return Ok()
-    })
-    .jsonArray<Item = int, E = Refused>("/refused", (req, out) => {
-      out.send(1)
-      return Err(Refused { why: "not today" })
-    })
-    .jsonArray<Item = string, E = Refused>("/fails-late", (req, out) => {
-      for i in 0..200000 { out.send("row ${i}") }
-      return Err(Refused { why: "too late" })
-    }, encodings: gzip)
-    .jsonArray<Item = int, E = Refused>("/slow", (req, out) => {
-      out.send(1)
-      sleep(Duration.millis(1100))
-      out.send(2)
-      sleep(Duration.millis(1500))
-      out.send(3)
-      return Ok()
-    })
-  let server = try http.bind("127.0.0.1", 0).context("binding")
-  print("port ${server.port}")
-  stdout.flush()
-  app.serve(server)
-  return Ok()
+  scope s {
+    let pool = Pool.new(s, () => Db.open(path), max: 2)
+    let gzip = [http.gzip()]
+    let app = http.api()
+      .jsonArray<Item = Public, Query = Count>("/rows", (req, out) => sendRows(pool, req.query.n, out), encodings: gzip)
+      .jsonArray<Item = Public, Query = Count>("/plain", (req, out) => sendRows(pool, req.query.n, out))
+      .jsonArray<Item = Public, Query = Count>("/choice", (req, out) => sendRows(pool, req.query.n, out), encodings: [http.gzip(), marks()])
+      .jsonArray<Item = int, E = Refused>("/nothing", (req, out) => Ok(), encodings: gzip)
+      .jsonArray<Item = string, E = Refused>("/text", (req, out) => {
+        out.send("a \"quoted\" line\nand another")
+        return Ok()
+      })
+      .jsonArray<Item = int, E = Refused>("/refused", (req, out) => {
+        out.send(1)
+        return Err(Refused { why: "not today" })
+      })
+      .jsonArray<Item = string, E = Refused>("/fails-late", (req, out) => {
+        for i in 0..200000 { out.send("row ${i}") }
+        return Err(Refused { why: "too late" })
+      }, encodings: gzip)
+      .jsonArray<Item = int, E = Refused>("/slow", (req, out) => {
+        out.send(1)
+        sleep(Duration.millis(1100))
+        out.send(2)
+        sleep(Duration.millis(1500))
+        out.send(3)
+        return Ok()
+      })
+    let server = try http.bind("127.0.0.1", 0).context("binding")
+    print("port ${server.port}")
+    stdout.flush()
+    app.serve(server)
+    return Ok()
+  }
 }

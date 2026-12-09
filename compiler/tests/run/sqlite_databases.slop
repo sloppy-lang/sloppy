@@ -36,14 +36,16 @@ fn run(): Result<void, DbError> {
   let _ = try bump(stats, "notes")
   print("${try bump(stats, "notes")}") // expect: 2
   print("${try finish(notes)}") // expect: 1
-  let pool = Pool.new(() => Stats.open(":memory:"), max: 1)
-  let made = try pool.use(db => {
-    try db.migrate()
-    return bump(db, "pooled")
-  })
-  print("${made}") // expect: 1
-  notes.close()
-  return Ok()
+  scope s {
+    let pool = Pool.new(s, () => Stats.open(":memory:"), max: 1)
+    let made = try pool.use(db => {
+      try db.migrate()
+      return bump(db, "pooled")
+    })
+    print("${made}") // expect: 1
+    notes.close()
+    return Ok()
+  }
 }
 
 fn main() {

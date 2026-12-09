@@ -24,21 +24,23 @@ fn main(): Result<void, DbError> {
   try first.migrate()
   first.close()
 
-  let pool = Pool.new(() => Db.open(path), max: 2)
-  print("${pool.stats().open} open")
-
   scope s {
-    for page in ["/", "/docs", "/playground"] {
-      s.spawn(() => {
-        let _ = pool.use(db => {
-          sleep(Duration.millis(5))
-          return hit(db, page)
-        })
-      })
-    }
-  }
+    let pool = Pool.new(s, () => Db.open(path), max: 2)
+    print("${pool.stats().open} open")
 
-  print("${pool.stats().open} open, ${try pool.use(db => count(db))} hits")
-  pool.close()
-  return Ok()
+    scope tasks {
+      for page in ["/", "/docs", "/playground"] {
+        tasks.spawn(() => {
+          let _ = pool.use(db => {
+            sleep(Duration.millis(5))
+            return hit(db, page)
+          })
+        })
+      }
+    }
+
+    print("${pool.stats().open} open, ${try pool.use(db => count(db))} hits")
+    pool.close()
+    return Ok()
+  }
 }

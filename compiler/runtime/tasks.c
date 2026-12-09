@@ -4081,3 +4081,12 @@ static void sl_blocking_extern_told(void (*fn)(void *), void *arg) {
     if (call.said) cancel_due();
 }
 #endif
+
+/* Which of the workers this thread is, as `sl_parallel_start` numbers them, or -1 for any other thread, such as the first. */
+int64_t sl_task_worker(void) {
+    const int count = atomic_load(&workers_started);
+    for (int i = 0; i < count; i++) {
+        if (workers[i].sched == &sched) return i;
+    }
+    return -1;
+}

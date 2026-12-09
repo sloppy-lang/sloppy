@@ -5,12 +5,13 @@ schema sqlite {
   create table notes (id integer primary key, body text not null) strict;
 }
 
-fn notAConnection() {
-  let pool = Pool.new(() => Ok(5)) // error: a `Pool` lends a database's connections, so its `open` has to make a `Db`, and this one makes `int`
+fn notAConnection(s: Scope) {
+  let pool = Pool.new(s, () => Ok(5)) // error: a `Pool` lends a database's connections, so its `open` has to make a `Db`, and this one makes `int`
   let _ = pool
 }
 
-fn aConnection(path: string) {
-  let pool = Pool.new(() => Db.open(path))
+fn aConnection(s: Scope, path: string) {
+  let pool = Pool.new(s, () => Db.open(path))
   let _ = pool
 }
+

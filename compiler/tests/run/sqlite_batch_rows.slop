@@ -125,24 +125,26 @@ fn run(db: Db, path: string): Result<void, UniqueViolation | DbError> {
   // A lot of rows, outside a transaction and in one.
   print("${try bigList(path, items(100000, 200000), inTransaction: false)} ${try bigList(path, items(200000, 300000), inTransaction: true)}") // expect: 100000 100000
 
-  // On a pool's connection, as on any other.
-  let pool = Pool.new(() => Db.open(path), max: 2)
-  print("${try pool.use(own => addPlain(own, items(700000, 700150)))}") // expect: 150
+  scope s {
+    // On a pool's connection, as on any other.
+    let pool = Pool.new(s, () => Db.open(path), max: 2)
+    print("${try pool.use(own => addPlain(own, items(700000, 700150)))}") // expect: 150
 
-  // Stopped partway by its own timeout, outside a transaction, and by being cancelled, inside one: nothing's left, and the connection still works.
-  let more = items(400000, 600000)
-  match addSoon(db, more) {
-    Ok(_) => print("not stopped")
-    Err(e: DbError) => print("stopped: ${e.state}") // expect: stopped: 57014
-    Err(_) => panic("the wrong error")
+    // Stopped partway by its own timeout, outside a transaction, and by being cancelled, inside one: nothing's left, and the connection still works.
+    let more = items(400000, 600000)
+    match addSoon(db, more) {
+      Ok(_) => print("not stopped")
+      Err(e: DbError) => print("stopped: ${e.state}") // expect: stopped: 57014
+      Err(_) => panic("the wrong error")
+    }
+    let cancelled = withTimeout(Duration.millis(2), () => bigList(path, more, inTransaction: true))
+    print("${cancelled.isErr()} ${try counts(db)}") // expect: true 200770 242
+
+    // As a table.
+    print("${try setQty(db, [("s1", 1001), ("s2", 1002), ("nope", 0)])} ${debug((try row(db, "s2"))?.qty)}") // expect: ["s1", "s2"] Some(1002)
+    print("${try logQty(db, ["s1", "s2", "nope"])} ${try dropSkus(db, ["s1", "s2", "nope"])} ${try counts(db)}") // expect: 2 2 200768 244
+    return Ok()
   }
-  let cancelled = withTimeout(Duration.millis(2), () => bigList(path, more, inTransaction: true))
-  print("${cancelled.isErr()} ${try counts(db)}") // expect: true 200770 242
-
-  // As a table.
-  print("${try setQty(db, [("s1", 1001), ("s2", 1002), ("nope", 0)])} ${debug((try row(db, "s2"))?.qty)}") // expect: ["s1", "s2"] Some(1002)
-  print("${try logQty(db, ["s1", "s2", "nope"])} ${try dropSkus(db, ["s1", "s2", "nope"])} ${try counts(db)}") // expect: 2 2 200768 244
-  return Ok()
 }
 
 fn main(): Result<void, Error> {

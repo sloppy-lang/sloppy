@@ -298,26 +298,28 @@ fn straightAfter(db: Db, url: string): Result<void, DbError> {
 // Many tasks subscribing at once, each to names of its own, while the hub is busy with the others' `LISTEN`s. A request that came while it was asking the
 // server is still seen before it waits again.
 fn atOnce(url: string): Result<void, DbError> {
-  let pool = Pool.new(() => Db.connect(url), max: 4)
-  defer pool.close()
-  let heard = Atom.new(0)
-  scope s {
-    let hub = try notify.connect(s, open(url))
-    scope tasks {
-      for task in 0..8 {
-        tasks.spawn(() => {
-          for round in 0..25 {
-            let topic = (notify.Topic<Posted> { name: "nt_task_${task}_${round % 5}" }).expect("it's a name")
-            let sub = hub.subscribe(topic)
-            if pool.use(db => send(db, topic, task, round)).isOk() && next(sub) == "heard ${task}/${round}" { heard.update(n => n + 1) }
-            sub.stop()
-          }
-        })
+  scope pools {
+    let pool = Pool.new(pools, () => Db.connect(url), max: 4)
+    defer pool.close()
+    let heard = Atom.new(0)
+    scope s {
+      let hub = try notify.connect(s, open(url))
+      scope tasks {
+        for task in 0..8 {
+          tasks.spawn(() => {
+            for round in 0..25 {
+              let topic = (notify.Topic<Posted> { name: "nt_task_${task}_${round % 5}" }).expect("it's a name")
+              let sub = hub.subscribe(topic)
+              if pool.use(db => send(db, topic, task, round)).isOk() && next(sub) == "heard ${task}/${round}" { heard.update(n => n + 1) }
+              sub.stop()
+            }
+          })
+        }
       }
     }
+    print("at once: ${heard.get()} of 200")
+    return Ok()
   }
-  print("at once: ${heard.get()} of 200")
-  return Ok()
 }
 
 // Subscribers on other threads, which share the one connection, and senders on other threads, each of whose notes come in the order it committed them.

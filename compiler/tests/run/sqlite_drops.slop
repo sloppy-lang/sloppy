@@ -106,16 +106,18 @@ fn main(): Result<void, DbError | Error> {
   // What was left in a transaction was rolled back, and only the probes that got in are there.
   print("${try count(setup)} notes") // expect: 9 notes
 
-  // The keeper closes what's idle, and closing the pool closes the rest: each once, with the release after it nothing.
-  let pool = Pool.new(() => Db.open(path, wal: false), max: 2, idleTimeout: Duration.millis(30))
-  let _ = try pool.use(db => count(db))
-  sleep(Duration.millis(100))
-  let _ = try pool.use(db => count(db))
-  pool.close()
-  print("${pool.stats().opened} opened, ${pool.stats().closed} closed") // expect: 2 opened, 2 closed
-  // One that's never closed: its connection goes with the rest at the end.
-  let left = Pool.new(() => Db.open(path, wal: false), max: 1)
-  let _ = try left.use(db => count(db))
-  print("done") // expect: done
-  return Ok()
+  scope s {
+    // The keeper closes what's idle, and closing the pool closes the rest: each once, with the release after it nothing.
+    let pool = Pool.new(s, () => Db.open(path, wal: false), max: 2, idleTimeout: Duration.millis(30))
+    let _ = try pool.use(db => count(db))
+    sleep(Duration.millis(100))
+    let _ = try pool.use(db => count(db))
+    pool.close()
+    print("${pool.stats().opened} opened, ${pool.stats().closed} closed") // expect: 2 opened, 2 closed
+    // One that's never closed: its connection goes with the rest at the end.
+    let left = Pool.new(s, () => Db.open(path, wal: false), max: 1)
+    let _ = try left.use(db => count(db))
+    print("done") // expect: done
+    return Ok()
+  }
 }

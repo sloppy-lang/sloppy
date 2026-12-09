@@ -169,71 +169,73 @@ fn main(args: List<string>) {
   // and that don't, a stream, a query given up on by `withTimeout` and one by its scope being cancelled. A connection is lent to one task at a time, and each statement gives way.
   let shared = "${path}.shared"
   open(shared).migrate().expect("migrates")
-  let pool = Pool.new(() => Db.open(shared), max: 2)
-  kept("ten tasks sharing two connections", () => {
-    scope s {
-      for writer in 0..3 {
-        s.spawn(() => {
-          for i in 0..20 {
-            if pool.use(db => add(db, "writer ${writer}, ${i}")).isErr() { let _ = right.trySend("a write failed") }
-          }
-        })
-      }
-      for _ in 0..2 {
-        s.spawn(() => {
-          let got = pool.use(db => count(db, size / 8))
-          if got != Ok(size / 8) { let _ = right.trySend("a slow read counted ${debug(got)}") }
-        })
-      }
-      s.spawn(() => {
-        let done = pool.use(db => db.transaction(() => {
-          for i in 0..5 {
-            try add(db, "kept ${i}")
-            sleep(Duration.millis(2))
-          }
-          return Ok()
-        }))
-        if done.isErr() { let _ = right.trySend("a transaction failed: ${debug(done)}") }
-      })
-      s.spawn(() => {
-        let undone = pool.use(db => db.transaction(() => {
-          for i in 0..5 { try add(db, "undone ${i}") }
-          let _ = try count(db, size / 8)
-          return Err(DbError { state: "TEST", message: "on purpose" })
-        }))
-        if undone.isOk() { let _ = right.trySend("a transaction that failed said it hadn't") }
-      })
-      s.spawn(() => {
-        let read = pool.use(db => {
-          let rows = try db.sql { select body from notes order by id }.stream(fetch: 3)
-          var seen = 0
-          while let _ = try rows.next() {
-            seen += 1
-            if seen % 10 == 0 { sleep(Duration.millis(1)) }
-          }
-          return Ok(seen)
-        })
-        if read.isErr() { let _ = right.trySend("a stream failed: ${debug(read)}") }
-      })
-      s.spawn(() => {
-        let began = nowMs()
-        let _ = withTimeout(Duration.millis(50), () => { let _ = pool.use(db => count(db, size * 4)) })
-        if nowMs() - began > 1500 { let _ = right.trySend("a query given up on took ${nowMs() - began} ms") }
-      })
-      s.spawn(() => {
-        scope inner {
-          inner.spawn(() => { let _ = pool.use(db => count(db, size * 4)) })
-          sleep(Duration.millis(50))
-          inner.cancel()
+  scope pools {
+    let pool = Pool.new(pools, () => Db.open(shared), max: 2)
+    kept("ten tasks sharing two connections", () => {
+      scope s {
+        for writer in 0..3 {
+          s.spawn(() => {
+            for i in 0..20 {
+              if pool.use(db => add(db, "writer ${writer}, ${i}")).isErr() { let _ = right.trySend("a write failed") }
+            }
+          })
         }
-      })
-    }
-  })
-  let stats = pool.stats()
-  say("and every connection came back", stats.leased == 0 && stats.open <= 2, debug(stats))
-  let kept65 = pool.use(db => bodies(db))
-  pool.close()
-  let written = (kept65 ?? []).filter(b => b.startsWith("writer ")).length
-  let inOne = (kept65 ?? []).filter(b => b.startsWith("kept ")).length
-  say("with all that was written, and nothing that was undone", kept65.isOk() && (kept65 ?? []).length == 65 && written == 60 && inOne == 5, "${(kept65 ?? []).length} rows, ${written} written, ${inOne} in the transaction")
+        for _ in 0..2 {
+          s.spawn(() => {
+            let got = pool.use(db => count(db, size / 8))
+            if got != Ok(size / 8) { let _ = right.trySend("a slow read counted ${debug(got)}") }
+          })
+        }
+        s.spawn(() => {
+          let done = pool.use(db => db.transaction(() => {
+            for i in 0..5 {
+              try add(db, "kept ${i}")
+              sleep(Duration.millis(2))
+            }
+            return Ok()
+          }))
+          if done.isErr() { let _ = right.trySend("a transaction failed: ${debug(done)}") }
+        })
+        s.spawn(() => {
+          let undone = pool.use(db => db.transaction(() => {
+            for i in 0..5 { try add(db, "undone ${i}") }
+            let _ = try count(db, size / 8)
+            return Err(DbError { state: "TEST", message: "on purpose" })
+          }))
+          if undone.isOk() { let _ = right.trySend("a transaction that failed said it hadn't") }
+        })
+        s.spawn(() => {
+          let read = pool.use(db => {
+            let rows = try db.sql { select body from notes order by id }.stream(fetch: 3)
+            var seen = 0
+            while let _ = try rows.next() {
+              seen += 1
+              if seen % 10 == 0 { sleep(Duration.millis(1)) }
+            }
+            return Ok(seen)
+          })
+          if read.isErr() { let _ = right.trySend("a stream failed: ${debug(read)}") }
+        })
+        s.spawn(() => {
+          let began = nowMs()
+          let _ = withTimeout(Duration.millis(50), () => { let _ = pool.use(db => count(db, size * 4)) })
+          if nowMs() - began > 1500 { let _ = right.trySend("a query given up on took ${nowMs() - began} ms") }
+        })
+        s.spawn(() => {
+          scope inner {
+            inner.spawn(() => { let _ = pool.use(db => count(db, size * 4)) })
+            sleep(Duration.millis(50))
+            inner.cancel()
+          }
+        })
+      }
+    })
+    let stats = pool.stats()
+    say("and every connection came back", stats.leased == 0 && stats.open <= 2, debug(stats))
+    let kept65 = pool.use(db => bodies(db))
+    pool.close()
+    let written = (kept65 ?? []).filter(b => b.startsWith("writer ")).length
+    let inOne = (kept65 ?? []).filter(b => b.startsWith("kept ")).length
+    say("with all that was written, and nothing that was undone", kept65.isOk() && (kept65 ?? []).length == 65 && written == 60 && inOne == 5, "${(kept65 ?? []).length} rows, ${written} written, ${inOne} in the transaction")
+  }
 }

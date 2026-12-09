@@ -98,51 +98,55 @@ fn said(gone: Result<bool, DbError>): string {
 
 // What the keeper closes, and what closing the pool does, is closed once: the release that comes after is nothing.
 fn pooled(url: string, other: Db): Result<void, DbError> {
-  let pool = Pool.new(() => connect(url), max: 2, idleTimeout: Duration.millis(30))
-  let first = try pool.use(db => backend(db)) ?? 0
-  print("pool, idle: ${said(gone(other, first))}")
-  let second = try pool.use(db => backend(db)) ?? 0
-  pool.close()
-  print("pool, closed: ${said(gone(other, second))}, ${pool.stats().closed} closed")
-  return Ok()
+  scope s {
+    let pool = Pool.new(s, () => connect(url), max: 2, idleTimeout: Duration.millis(30))
+    let first = try pool.use(db => backend(db)) ?? 0
+    print("pool, idle: ${said(gone(other, first))}")
+    let second = try pool.use(db => backend(db)) ?? 0
+    pool.close()
+    print("pool, closed: ${said(gone(other, second))}, ${pool.stats().closed} closed")
+    return Ok()
+  }
 }
 
 // This thread used the pool before it served, so it has an idle connection of its own, which the workers can't use as it waits on this thread's reactor, and which they mustn't end.
 fn served(url: string, other: Db): Result<void, DbError | Error> {
-  // Room for what this thread keeps as well as what the workers open, so that nothing has to go to make room.
-  let pool = Pool.new(() => connect(url), max: 3)
-  defer pool.close()
-  let first = try pool.use(db => backend(db)) ?? 0
-  sleep(Duration.millis(100))
-  let server = try http.bind("127.0.0.1", 0, workers: 2)
-  let app = http.app().get("/", req => {
-    let got = pool.use(db => {
-      let mine = try backend(db) ?? 0
-      return Ok("${mine != first} ${try alive(db, first)}")
+  scope pools {
+    // Room for what this thread keeps as well as what the workers open, so that nothing has to go to make room.
+    let pool = Pool.new(pools, () => connect(url), max: 3)
+    defer pool.close()
+    let first = try pool.use(db => backend(db)) ?? 0
+    sleep(Duration.millis(100))
+    let server = try http.bind("127.0.0.1", 0, workers: 2)
+    let app = http.app().get("/", req => {
+      let got = pool.use(db => {
+        let mine = try backend(db) ?? 0
+        return Ok("${mine != first} ${try alive(db, first)}")
+      })
+      return got ?? "failed"
     })
-    return got ?? "failed"
-  })
-  let answers = Atom.new(Set.empty<string>())
-  scope s {
-    s.spawn(() => {
-      let client = fetch.client()
-      scope c {
-        for _ in 0..4 {
-          c.spawn(() => {
-            let text = (client.get("http://127.0.0.1:${server.port}/") ?? panic("the server answers")).text()
-            answers.update(set => set.add(text))
-          })
+    let answers = Atom.new(Set.empty<string>())
+    scope s {
+      s.spawn(() => {
+        let client = fetch.client()
+        scope c {
+          for _ in 0..4 {
+            c.spawn(() => {
+              let text = (client.get("http://127.0.0.1:${server.port}/") ?? panic("the server answers")).text()
+              answers.update(set => set.add(text))
+            })
+          }
         }
-      }
-      server.stop()
-    })
-    app.serve(server)
+        server.stop()
+      })
+      app.serve(server)
+    }
+    // Each said the same, that it had a connection of its own and this thread's was still there.
+    print("workers: ${answers.get().length} answer, ${answers.get().has("true true")}")
+    pool.close()
+    print("this thread's, after: ${said(gone(other, first))}")
+    return Ok()
   }
-  // Each said the same, that it had a connection of its own and this thread's was still there.
-  print("workers: ${answers.get().length} answer, ${answers.get().has("true true")}")
-  pool.close()
-  print("this thread's, after: ${said(gone(other, first))}")
-  return Ok()
 }
 
 fn main(): Result<void, DbError | UniqueViolation | Error> {

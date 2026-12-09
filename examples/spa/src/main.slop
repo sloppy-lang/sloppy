@@ -35,24 +35,26 @@ fn main(args: List<string>): Result<void> {
   let settings = try config.load<Settings>("config/app.scoop", env: "SPA")
   let client = fetch.client(timeout: Duration.seconds(10), tls: fetch.systemCerts())
   let provider = try oidc.discover(client, settings.issuer).context("discovery")
-  let auth = Auth.new(settings, provider)
-  // The sessions' table is the library's own, and the cards' is this program's.
-  try auth.pool.use(db => session.install(db)).context("making the sessions' table")
-  try auth.pool.use(db => db.migrate()).context("migrating")
-  let api = routes(() => auth)
-  let document = openapi.document(api, title: "Board", version: "1.0.0")
-  if let path = settings.openapiFile { try fs.writeText(path, document) }
-  let built = page.text("index.html") ?? "<!doctype html><title>Board</title><p>The page isn't built: see README.md.</p><!--first-page-->"
-  return api
-    .plain("GET", "/api/openapi.json", _ => http.rawJson(document))
-    // Vite's `index.html` is one of its files, so the page that's filled in goes first.
-    .plain("GET", "/", req => auth.page(built, req))
-    // Hashed assets are kept a year. The files from `web/public`, such as the icon, keep their names, so a browser asks about them each time. A path with no
-    // file goes on to the page.
-    .static("/", page, immutable: ["/assets"])
-    .plain("GET", "/*", req => if req.path.startsWith("/api/") || req.path.startsWith("/assets/") { http.Unhandled {} } else { auth.page(built, req) })
-    .plainCookies(plain: !settings.base.startsWith("https://"))
-    .listen(settings.host, settings.port, ready: server => stderr.print("listening on http://${settings.host}:${server.port}"))
+  scope s {
+    let auth = Auth.new(s, settings, provider)
+    // The sessions' table is the library's own, and the cards' is this program's.
+    try auth.pool.use(db => session.install(db)).context("making the sessions' table")
+    try auth.pool.use(db => db.migrate()).context("migrating")
+    let api = routes(() => auth)
+    let document = openapi.document(api, title: "Board", version: "1.0.0")
+    if let path = settings.openapiFile { try fs.writeText(path, document) }
+    let built = page.text("index.html") ?? "<!doctype html><title>Board</title><p>The page isn't built: see README.md.</p><!--first-page-->"
+    return api
+      .plain("GET", "/api/openapi.json", _ => http.rawJson(document))
+      // Vite's `index.html` is one of its files, so the page that's filled in goes first.
+      .plain("GET", "/", req => auth.page(built, req))
+      // Hashed assets are kept a year. The files from `web/public`, such as the icon, keep their names, so a browser asks about them each time. A path with no
+      // file goes on to the page.
+      .static("/", page, immutable: ["/assets"])
+      .plain("GET", "/*", req => if req.path.startsWith("/api/") || req.path.startsWith("/assets/") { http.Unhandled {} } else { auth.page(built, req) })
+      .plainCookies(plain: !settings.base.startsWith("https://"))
+      .listen(settings.host, settings.port, ready: server => stderr.print("listening on http://${settings.host}:${server.port}"))
+  }
 }
 
 // The routes get `auth` as a function that only handlers and guards call, so `openapi.describe` can make them with no `Auth` at all.

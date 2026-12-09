@@ -97,36 +97,38 @@ fn main(): Result<void, DbError> {
   print(fake_pg_last_written()) // expect: {"a","NULL",NULL,"","b c","x\"y","back\\slash"}
   if let Err(e) = db.sql { select grid_array from t } { print(e.message) } // expect: column `grid_array`: this isn't an array of one dimension, which is what a list holds. `grid_array::text` reads it as text, and `array(select unnest(grid_array))` as one list
 
-  let pool = Pool.new(() => Db.connect(url), max: 1)
-  let rows = try pool.use(db => Ok(db.sql { select id from t }.stream(fetch: 1)))
-  let kept = try rows
-  print(match kept.next() {
-    Ok(Some(_)) => "a row"
-    Ok(None) => "none"
-    Err(e) => e.state
-  }) // expect: SL003
+  scope s {
+    let pool = Pool.new(s, () => Db.connect(url), max: 1)
+    let rows = try pool.use(db => Ok(db.sql { select id from t }.stream(fetch: 1)))
+    let kept = try rows
+    print(match kept.next() {
+      Ok(Some(_)) => "a row"
+      Ok(None) => "none"
+      Err(e) => e.state
+    }) // expect: SL003
 
-  let cancels = fake_pg_cancelled()
-  let undone = db.transaction(() => {
-    let left = try db.sql { select id from t }.stream(fetch: 1)
-    let _ = try left.next()
-    return Err<void, DbError>(DbError { state: "XX000", message: "undone on purpose" })
-  })
-  print("${undone.isErr()} ${fake_pg_cancelled() - cancels}") // expect: true 1
-  print(said(planned(db))) // expect: 2
+    let cancels = fake_pg_cancelled()
+    let undone = db.transaction(() => {
+      let left = try db.sql { select id from t }.stream(fetch: 1)
+      let _ = try left.next()
+      return Err<void, DbError>(DbError { state: "XX000", message: "undone on purpose" })
+    })
+    print("${undone.isErr()} ${fake_pg_cancelled() - cancels}") // expect: true 1
+    print(said(planned(db))) // expect: 2
 
-  let _ = Cancel.after(Duration.millis(50)).run(() => slow(db))
-  print("${fake_pg_slow_ran()}") // expect: 0
-  print(said(slow(db))) // expect: 2
-  print("${fake_pg_slow_ran()}") // expect: 1
+    let _ = Cancel.after(Duration.millis(50)).run(() => slow(db))
+    print("${fake_pg_slow_ran()}") // expect: 0
+    print(said(slow(db))) // expect: 2
+    print("${fake_pg_slow_ran()}") // expect: 1
 
-  // A connection that's been back for over a second is checked before it's lent, and one that doesn't answer in 2 s is closed, and another opened.
-  print(said(pool.use(db => planned(db)))) // expect: 2
-  sleep(Duration.millis(1100))
-  fake_pg_stop_answering()
-  let asked = Now.instant()
-  let again = pool.use(db => planned(db))
-  print("${said(again)} ${Now.instant().since(asked) < Duration.seconds(5)}") // expect: 2 true
-  pool.close()
-  return Ok()
+    // A connection that's been back for over a second is checked before it's lent, and one that doesn't answer in 2 s is closed, and another opened.
+    print(said(pool.use(db => planned(db)))) // expect: 2
+    sleep(Duration.millis(1100))
+    fake_pg_stop_answering()
+    let asked = Now.instant()
+    let again = pool.use(db => planned(db))
+    print("${said(again)} ${Now.instant().since(asked) < Duration.seconds(5)}") // expect: 2 true
+    pool.close()
+    return Ok()
+  }
 }

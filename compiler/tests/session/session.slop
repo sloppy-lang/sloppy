@@ -18,16 +18,16 @@ type Other = { colour: int }
 
 fn databasePath(): string { return env.get("SESSION_DB") ?? "build/session-test.db" }
 
-// A database of its own for each store asked for, as each test starts with none.
-fn inDatabase(name: string): Result<session.Store> {
+// A database of its own for each store asked for, as each test starts with none. Its pool is closed when `s` ends.
+fn inDatabase(s: Scope, name: string): Result<session.Store> {
   let path = "${databasePath()}.${name}"
   for suffix in ["", "-wal", "-shm"] { let _ = fs.remove("${path}${suffix}") }
-  let pool = Pool.new(() => Db.open(path), max: 4)
+  let pool = Pool.new(s, () => Db.open(path), max: 4)
   try pool.use(db => session.install(db)).context("installing")
   return Ok(session.database(pool))
 }
 
-fn stores(name: string): List<(string, session.Store)> { return [("memory", session.memory()), ("sqlite", inDatabase(name).expect("a database"))] }
+fn stores(s: Scope, name: string): List<(string, session.Store)> { return [("memory", session.memory()), ("sqlite", inDatabase(s, name).expect("a database"))] }
 
 fn setCookie(res: Response): string {
   for line in res.headers.value.split("\r\n") {
@@ -51,18 +51,20 @@ fn begin(sessions: session.Sessions<User>, user: string = "ada", external: strin
 fn name(sessions: session.Sessions<User>, id: string): string { return sessions.find(having(id)).expect("the store")?.data.name ?? "nobody" }
 
 test "the cookie is a random id, and the store has only its hash" {
-  for (which, store) in stores("cookie") {
-    let sessions = session.sessions<User>(store)
-    let res = sessions.start(none(), http.redirect("/"), ada(), user: "ada").expect("a session")
-    let id = idIn(res)
-    assert id.length == 43
-    assert setCookie(res) == "session=${id}; Path=/; HttpOnly; SameSite=Lax; Secure"
-    assert store.find(id).expect(which) == None
-    let row = store.find(crypto.sha256(id).toBase64(url: true, padding: false)).expect(which).expect("its row")
-    assert row.user == Some("ada")
-    assert !row.data.contains(id)
-    assert begin(sessions) != id
-    assert name(sessions, id) == "ada"
+  scope s {
+    for (which, store) in stores(s, "cookie") {
+      let sessions = session.sessions<User>(store)
+      let res = sessions.start(none(), http.redirect("/"), ada(), user: "ada").expect("a session")
+      let id = idIn(res)
+      assert id.length == 43
+      assert setCookie(res) == "session=${id}; Path=/; HttpOnly; SameSite=Lax; Secure"
+      assert store.find(id).expect(which) == None
+      let row = store.find(crypto.sha256(id).toBase64(url: true, padding: false)).expect(which).expect("its row")
+      assert row.user == Some("ada")
+      assert !row.data.contains(id)
+      assert begin(sessions) != id
+      assert name(sessions, id) == "ada"
+    }
   }
 }
 
@@ -75,15 +77,17 @@ test "a cookie that outlives the browser, under another name" {
 }
 
 test "what isn't a session's cookie names none" {
-  for (which, store) in stores("forged") {
-    let sessions = session.sessions<User>(store)
-    let id = begin(sessions)
-    assert name(sessions, id) == "ada"
-    for forged in ["", "A".repeat(43), id.slice(0, to: 42), "${id}A", "${id.slice(0, to: 42)}!", "${"é".repeat(21)}A", crypto.sha256(id).toBase64(url: true, padding: false)] {
-      assert name(sessions, forged) == "nobody"
+  scope s {
+    for (which, store) in stores(s, "forged") {
+      let sessions = session.sessions<User>(store)
+      let id = begin(sessions)
+      assert name(sessions, id) == "ada"
+      for forged in ["", "A".repeat(43), id.slice(0, to: 42), "${id}A", "${id.slice(0, to: 42)}!", "${"é".repeat(21)}A", crypto.sha256(id).toBase64(url: true, padding: false)] {
+        assert name(sessions, forged) == "nobody"
+      }
+      assert sessions.find(none()).expect(which) == None
+      assert sessions.find(http.request("GET", "/", headers: [http.Header { name: "Cookie", value: "session" }])).expect(which) == None
     }
-    assert sessions.find(none()).expect(which) == None
-    assert sessions.find(http.request("GET", "/", headers: [http.Header { name: "Cookie", value: "session" }])).expect(which) == None
   }
 }
 
@@ -107,198 +111,222 @@ test "junk in the cookie is never a session, and never a panic" {
 }
 
 test "a session ends when it's been idle" {
-  for (which, store) in stores("idle") {
-    let clock = TestClock.freeze()
-    let sessions = session.sessions<User>(store, idle: Duration.minutes(30), absolute: Duration.hours(8))
-    let id = begin(sessions)
-    clock.advance(Duration.minutes(29))
-    assert name(sessions, id) == "ada"
-    // That use moved it on.
-    clock.advance(Duration.minutes(29))
-    assert name(sessions, id) == "ada"
-    clock.advance(Duration.minutes(30))
-    assert name(sessions, id) == "nobody"
-    // And it's gone from the store, so setting the clock back doesn't bring it back.
-    clock.advance(Duration.hours(-1))
-    assert name(sessions, id) == "nobody"
-    assert store.find(crypto.sha256(id).toBase64(url: true, padding: false)).expect(which) == None
+  scope s {
+    for (which, store) in stores(s, "idle") {
+      let clock = TestClock.freeze()
+      let sessions = session.sessions<User>(store, idle: Duration.minutes(30), absolute: Duration.hours(8))
+      let id = begin(sessions)
+      clock.advance(Duration.minutes(29))
+      assert name(sessions, id) == "ada"
+      // That use moved it on.
+      clock.advance(Duration.minutes(29))
+      assert name(sessions, id) == "ada"
+      clock.advance(Duration.minutes(30))
+      assert name(sessions, id) == "nobody"
+      // And it's gone from the store, so setting the clock back doesn't bring it back.
+      clock.advance(Duration.hours(-1))
+      assert name(sessions, id) == "nobody"
+      assert store.find(crypto.sha256(id).toBase64(url: true, padding: false)).expect(which) == None
+    }
   }
 }
 
 test "a session ends at its absolute limit, however busy" {
-  for (_, store) in stores("absolute") {
-    let clock = TestClock.freeze()
-    let sessions = session.sessions<User>(store, idle: Duration.minutes(30), absolute: Duration.hours(2))
-    let id = begin(sessions)
-    for _ in 0..11 {
-      clock.advance(Duration.minutes(10))
+  scope s {
+    for (_, store) in stores(s, "absolute") {
+      let clock = TestClock.freeze()
+      let sessions = session.sessions<User>(store, idle: Duration.minutes(30), absolute: Duration.hours(2))
+      let id = begin(sessions)
+      for _ in 0..11 {
+        clock.advance(Duration.minutes(10))
+        assert name(sessions, id) == "ada"
+      }
+      clock.advance(Duration.minutes(9))
       assert name(sessions, id) == "ada"
+      clock.advance(Duration.minutes(1))
+      assert name(sessions, id) == "nobody"
     }
-    clock.advance(Duration.minutes(9))
-    assert name(sessions, id) == "ada"
-    clock.advance(Duration.minutes(1))
-    assert name(sessions, id) == "nobody"
   }
 }
 
 test "a busy session is written once in a tenth of its idle time" {
-  for (which, store) in stores("writes") {
-    let clock = TestClock.freeze()
-    let sessions = session.sessions<User>(store, idle: Duration.minutes(30))
-    let id = begin(sessions)
-    let key = crypto.sha256(id).toBase64(url: true, padding: false)
-    let first = store.find(key).expect(which).expect("its row").idleExpires
-    clock.advance(Duration.seconds(179))
-    assert name(sessions, id) == "ada"
-    assert store.find(key).expect(which).expect("its row").idleExpires == first
-    clock.advance(Duration.seconds(2))
-    assert name(sessions, id) == "ada"
-    assert store.find(key).expect(which).expect("its row").idleExpires == first.add(Duration.seconds(181))
+  scope s {
+    for (which, store) in stores(s, "writes") {
+      let clock = TestClock.freeze()
+      let sessions = session.sessions<User>(store, idle: Duration.minutes(30))
+      let id = begin(sessions)
+      let key = crypto.sha256(id).toBase64(url: true, padding: false)
+      let first = store.find(key).expect(which).expect("its row").idleExpires
+      clock.advance(Duration.seconds(179))
+      assert name(sessions, id) == "ada"
+      assert store.find(key).expect(which).expect("its row").idleExpires == first
+      clock.advance(Duration.seconds(2))
+      assert name(sessions, id) == "ada"
+      assert store.find(key).expect(which).expect("its row").idleExpires == first.add(Duration.seconds(181))
+    }
   }
 }
 
 test "starting again gives a new id, and ends the one the browser had" {
-  for (_, store) in stores("rotation") {
-    let sessions = session.sessions<User>(store)
-    let planted = begin(sessions, user: "mallory")
-    let id = begin(sessions, from: having(planted))
-    assert id != planted
-    assert name(sessions, id) == "ada"
-    assert name(sessions, planted) == "nobody"
+  scope s {
+    for (_, store) in stores(s, "rotation") {
+      let sessions = session.sessions<User>(store)
+      let planted = begin(sessions, user: "mallory")
+      let id = begin(sessions, from: having(planted))
+      assert id != planted
+      assert name(sessions, id) == "ada"
+      assert name(sessions, planted) == "nobody"
+    }
   }
 }
 
 test "ending one, a user's, and by an external key" {
-  for (which, store) in stores("ending") {
-    let sessions = session.sessions<User>(store)
-    let (one, two, three) = (begin(sessions, external: "sid-1"), begin(sessions, external: "sid-2"), begin(sessions, user: "grace", external: "sid-3"))
-    assert sessions.end(having(one)).expect(which)?.data.name == Some("ada")
-    assert name(sessions, one) == "nobody"
-    assert sessions.end(having(one)).expect(which) == None
-    assert sessions.end(none()).expect(which) == None
-    assert name(sessions, two) == "ada"
-    assert sessions.endExternal("sid-3").expect(which) == 1
-    assert sessions.endExternal("sid-3").expect(which) == 0
-    assert name(sessions, three) == "nobody"
-    let four = begin(sessions)
-    assert sessions.endUser("grace").expect(which) == 0
-    assert sessions.endUser("ada").expect(which) == 2
-    assert name(sessions, two) == "nobody"
-    assert name(sessions, four) == "nobody"
-    // A user's name isn't an external key, and the other way round.
-    let five = begin(sessions, user: "sid-9", external: "ada")
-    assert sessions.endUser("ada").expect(which) == 0
-    assert sessions.endExternal("sid-9").expect(which) == 0
-    assert name(sessions, five) == "sid-9"
+  scope s {
+    for (which, store) in stores(s, "ending") {
+      let sessions = session.sessions<User>(store)
+      let (one, two, three) = (begin(sessions, external: "sid-1"), begin(sessions, external: "sid-2"), begin(sessions, user: "grace", external: "sid-3"))
+      assert sessions.end(having(one)).expect(which)?.data.name == Some("ada")
+      assert name(sessions, one) == "nobody"
+      assert sessions.end(having(one)).expect(which) == None
+      assert sessions.end(none()).expect(which) == None
+      assert name(sessions, two) == "ada"
+      assert sessions.endExternal("sid-3").expect(which) == 1
+      assert sessions.endExternal("sid-3").expect(which) == 0
+      assert name(sessions, three) == "nobody"
+      let four = begin(sessions)
+      assert sessions.endUser("grace").expect(which) == 0
+      assert sessions.endUser("ada").expect(which) == 2
+      assert name(sessions, two) == "nobody"
+      assert name(sessions, four) == "nobody"
+      // A user's name isn't an external key, and the other way round.
+      let five = begin(sessions, user: "sid-9", external: "ada")
+      assert sessions.endUser("ada").expect(which) == 0
+      assert sessions.endExternal("sid-9").expect(which) == 0
+      assert name(sessions, five) == "sid-9"
+    }
   }
 }
 
 test "what a session holds can be replaced" {
-  for (which, store) in stores("update") {
-    let sessions = session.sessions<User>(store)
-    let id = begin(sessions)
-    assert sessions.update(having(id), User { name: "ada", visits: 3 }).expect(which)
-    assert sessions.find(having(id)).expect(which)?.data.visits == Some(3)
-    assert !sessions.update(none(), ada()).expect(which)
-    assert sessions.change(having(id), held => Some(held.data with { visits: held.data.visits + 1 })).expect(which)?.data.visits == Some(4)
-    assert sessions.change(having(id), _ => None).expect(which) == None
-    assert name(sessions, id) == "nobody"
+  scope s {
+    for (which, store) in stores(s, "update") {
+      let sessions = session.sessions<User>(store)
+      let id = begin(sessions)
+      assert sessions.update(having(id), User { name: "ada", visits: 3 }).expect(which)
+      assert sessions.find(having(id)).expect(which)?.data.visits == Some(3)
+      assert !sessions.update(none(), ada()).expect(which)
+      assert sessions.change(having(id), held => Some(held.data with { visits: held.data.visits + 1 })).expect(which)?.data.visits == Some(4)
+      assert sessions.change(having(id), _ => None).expect(which) == None
+      assert name(sessions, id) == "nobody"
+    }
   }
 }
 
 test "two tasks changing one session take turns" {
-  for (which, store) in stores("turns") {
-    let sessions = session.sessions<User>(store)
-    let id = begin(sessions)
-    let inside = Atom.new(0)
-    let most = Atom.new(0)
-    scope s {
-      for _ in 0..6 {
-        s.spawn(() => {
-          let _ = sessions.change(having(id), held => {
-            inside.update(n => n + 1)
-            most.update(n => if inside.get() > n { inside.get() } else { n })
-            sleep(Duration.millis(20))
-            inside.update(n => n - 1)
-            return Some(held.data with { visits: held.data.visits + 1 })
+  scope pools {
+    for (which, store) in stores(pools, "turns") {
+      let sessions = session.sessions<User>(store)
+      let id = begin(sessions)
+      let inside = Atom.new(0)
+      let most = Atom.new(0)
+      scope s {
+        for _ in 0..6 {
+          s.spawn(() => {
+            let _ = sessions.change(having(id), held => {
+              inside.update(n => n + 1)
+              most.update(n => if inside.get() > n { inside.get() } else { n })
+              sleep(Duration.millis(20))
+              inside.update(n => n - 1)
+              return Some(held.data with { visits: held.data.visits + 1 })
+            })
           })
-        })
+        }
       }
+      assert most.get() == 1
+      assert sessions.find(having(id)).expect(which)?.data.visits == Some(6)
     }
-    assert most.get() == 1
-    assert sessions.find(having(id)).expect(which)?.data.visits == Some(6)
   }
 }
 
 test "a session ended while it's being changed stays ended" {
-  for (which, store) in stores("ended") {
-    let sessions = session.sessions<User>(store)
-    let id = begin(sessions)
-    scope s {
-      s.spawn(() => {
-        let _ = sessions.change(having(id), held => {
-          sleep(Duration.millis(100))
-          return Some(held.data)
+  scope pools {
+    for (which, store) in stores(pools, "ended") {
+      let sessions = session.sessions<User>(store)
+      let id = begin(sessions)
+      scope s {
+        s.spawn(() => {
+          let _ = sessions.change(having(id), held => {
+            sleep(Duration.millis(100))
+            return Some(held.data)
+          })
         })
-      })
-      sleep(Duration.millis(30))
-      let _ = sessions.end(having(id))
+        sleep(Duration.millis(30))
+        let _ = sessions.end(having(id))
+      }
+      assert name(sessions, id) == "nobody"
+      assert store.find(crypto.sha256(id).toBase64(url: true, padding: false)).expect(which) == None
     }
-    assert name(sessions, id) == "nobody"
-    assert store.find(crypto.sha256(id).toBase64(url: true, padding: false)).expect(which) == None
   }
 }
 
 test "ended sessions are removed from the store" {
-  for (which, store) in stores("sweep") {
-    let clock = TestClock.freeze()
-    let sessions = session.sessions<User>(store, idle: Duration.minutes(30), sweepEvery: Duration.minutes(10))
-    let old = [begin(sessions), begin(sessions), begin(sessions)]
-    clock.advance(Duration.minutes(20))
-    let kept = begin(sessions)
-    clock.advance(Duration.minutes(11))
-    // Nobody asks for the three again, and the next start takes them out.
-    let next = begin(sessions, user: "grace")
-    for id in old { assert store.find(crypto.sha256(id).toBase64(url: true, padding: false)).expect(which) == None }
-    assert name(sessions, kept) == "ada"
-    assert name(sessions, next) == "grace"
-    clock.advance(Duration.minutes(31))
-    assert sessions.sweep().expect(which) == 2
-    assert sessions.sweep().expect(which) == 0
+  scope s {
+    for (which, store) in stores(s, "sweep") {
+      let clock = TestClock.freeze()
+      let sessions = session.sessions<User>(store, idle: Duration.minutes(30), sweepEvery: Duration.minutes(10))
+      let old = [begin(sessions), begin(sessions), begin(sessions)]
+      clock.advance(Duration.minutes(20))
+      let kept = begin(sessions)
+      clock.advance(Duration.minutes(11))
+      // Nobody asks for the three again, and the next start takes them out.
+      let next = begin(sessions, user: "grace")
+      for id in old { assert store.find(crypto.sha256(id).toBase64(url: true, padding: false)).expect(which) == None }
+      assert name(sessions, kept) == "ada"
+      assert name(sessions, next) == "grace"
+      clock.advance(Duration.minutes(31))
+      assert sessions.sweep().expect(which) == 2
+      assert sessions.sweep().expect(which) == 0
+    }
   }
 }
 
 test "a session that no longer reads as its type is none" {
-  for (which, store) in stores("types") {
-    let id = begin(session.sessions<User>(store))
-    let others = session.sessions<Other>(store)
-    assert others.find(having(id)).expect(which) == None
-    assert store.find(crypto.sha256(id).toBase64(url: true, padding: false)).expect(which) == None
+  scope s {
+    for (which, store) in stores(s, "types") {
+      let id = begin(session.sessions<User>(store))
+      let others = session.sessions<Other>(store)
+      assert others.find(having(id)).expect(which) == None
+      assert store.find(crypto.sha256(id).toBase64(url: true, padding: false)).expect(which) == None
+    }
   }
 }
 
 test "an idle time longer than the limit is the limit" {
-  for (_, store) in stores("capped") {
-    let clock = TestClock.freeze()
-    let sessions = session.sessions<User>(store, idle: Duration.hours(3), absolute: Duration.hours(1))
-    let id = begin(sessions)
-    clock.advance(Duration.minutes(59))
-    assert name(sessions, id) == "ada"
-    clock.advance(Duration.minutes(1))
-    assert name(sessions, id) == "nobody"
+  scope s {
+    for (_, store) in stores(s, "capped") {
+      let clock = TestClock.freeze()
+      let sessions = session.sessions<User>(store, idle: Duration.hours(3), absolute: Duration.hours(1))
+      let id = begin(sessions)
+      clock.advance(Duration.minutes(59))
+      assert name(sessions, id) == "ada"
+      clock.advance(Duration.minutes(1))
+      assert name(sessions, id) == "nobody"
+    }
   }
 }
 
 test "a session that has run out can't be changed back to life" {
-  for (which, store) in stores("late") {
-    let clock = TestClock.freeze()
-    let sessions = session.sessions<User>(store, idle: Duration.minutes(30))
-    let id = begin(sessions)
-    clock.advance(Duration.minutes(31))
-    assert sessions.change(having(id), held => Some(held.data)).expect(which) == None
-    assert !sessions.update(having(id), ada()).expect(which)
-    clock.advance(Duration.minutes(-31))
-    assert name(sessions, id) == "nobody"
+  scope s {
+    for (which, store) in stores(s, "late") {
+      let clock = TestClock.freeze()
+      let sessions = session.sessions<User>(store, idle: Duration.minutes(30))
+      let id = begin(sessions)
+      clock.advance(Duration.minutes(31))
+      assert sessions.change(having(id), held => Some(held.data)).expect(which) == None
+      assert !sessions.update(having(id), ada()).expect(which)
+      clock.advance(Duration.minutes(-31))
+      assert name(sessions, id) == "nobody"
+    }
   }
 }
 
@@ -407,15 +435,17 @@ test "a write from another site's page doesn't reach a route, cookie or not" {
 test "sessions in the database outlive what made them" {
   let path = "${databasePath()}.kept"
   for suffix in ["", "-wal", "-shm"] { let _ = fs.remove("${path}${suffix}") }
-  let first = Pool.new(() => Db.open(path), max: 2)
-  first.use(db => session.install(db)).expect("installing")
-  // Twice is fine.
-  first.use(db => session.install(db)).expect("installing again")
-  let id = begin(session.sessions<User>(session.database(first)))
-  first.close()
-  let second = Pool.new(() => Db.open(path), max: 2)
-  assert name(session.sessions<User>(session.database(second)), id) == "ada"
-  // The program's own tables are beside it, under its own migrations.
-  second.use(db => db.migrate()).expect("migrating")
-  assert second.use(db => db.sql { select count(*) from notes }).expect("notes") == 0
+  scope s {
+    let first = Pool.new(s, () => Db.open(path), max: 2)
+    first.use(db => session.install(db)).expect("installing")
+    // Twice is fine.
+    first.use(db => session.install(db)).expect("installing again")
+    let id = begin(session.sessions<User>(session.database(first)))
+    first.close()
+    let second = Pool.new(s, () => Db.open(path), max: 2)
+    assert name(session.sessions<User>(session.database(second)), id) == "ada"
+    // The program's own tables are beside it, under its own migrations.
+    second.use(db => db.migrate()).expect("migrating")
+    assert second.use(db => db.sql { select count(*) from notes }).expect("notes") == 0
+  }
 }

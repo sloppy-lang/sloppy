@@ -194,24 +194,26 @@ fn tasks(path: string): Result<void, dynamicsql.Failure | DbError> {
 
 // From a pool, beside the program's own queries on the same connection.
 fn pooled(path: string): Result<void, dynamicsql.Failure | DbError> {
-  let pool = Pool.new(() => Db.open(path), max: 2)
-  let found = try pool.use(db => {
-    let before = try typed(db)
-    let added = try dynamicsql.collect(db, "insert into notes (id, body) values ($1, $2) returning id, body", params: ["10", "pooled"])
-    print("${added.tag}: ${added.batches[0].text(0, 1) ?? ""}, ${before} then ${try typed(db)}")
-    return Ok(added)
-  })
-  print("${found.rows()} row, ${pool.stats().idle} idle")
-  // One left open is stopped when its connection goes back, which is then as good as new.
-  let left = try pool.use(db => {
-    let q = dynamicsql.unchecked(db, "select body from notes order by id")
-    let _ = try q.next(rows: 1)
-    return Ok(q)
-  })
-  print("after it went back: ${said(left.next())}, then ${said(left.next())}, ${pool.stats().closed} closed, ${pool.stats().idle} idle")
-  left.close()
-  print("${try pool.use(db => typed(db))} notes")
-  return Ok()
+  scope s {
+    let pool = Pool.new(s, () => Db.open(path), max: 2)
+    let found = try pool.use(db => {
+      let before = try typed(db)
+      let added = try dynamicsql.collect(db, "insert into notes (id, body) values ($1, $2) returning id, body", params: ["10", "pooled"])
+      print("${added.tag}: ${added.batches[0].text(0, 1) ?? ""}, ${before} then ${try typed(db)}")
+      return Ok(added)
+    })
+    print("${found.rows()} row, ${pool.stats().idle} idle")
+    // One left open is stopped when its connection goes back, which is then as good as new.
+    let left = try pool.use(db => {
+      let q = dynamicsql.unchecked(db, "select body from notes order by id")
+      let _ = try q.next(rows: 1)
+      return Ok(q)
+    })
+    print("after it went back: ${said(left.next())}, then ${said(left.next())}, ${pool.stats().closed} closed, ${pool.stats().idle} idle")
+    left.close()
+    print("${try pool.use(db => typed(db))} notes")
+    return Ok()
+  }
 }
 
 // A transaction kept across statements, as a client keeps one, and `db.transaction` around them, which takes a query left open back.

@@ -61,34 +61,36 @@ fn main(): Result<void, DbError> {
   try filled(path, wal: true) // expect: true true
   // Once the last connection closes, SQLite takes what was in them into the file, and they're gone.
   print(sides(path)) // expect: false false
-  let pool = Pool.new(() => Db.open(path, lockTimeout: Duration.millis(200)), max: 2)
-  print(readWhileWriting(pool)) // expect: wrote
-  pool.close()
+  scope s {
+    let pool = Pool.new(s, () => Db.open(path, lockTimeout: Duration.millis(200)), max: 2)
+    print(readWhileWriting(pool)) // expect: wrote
+    pool.close()
 
-  try filled(path, wal: false) // expect: false false
-  let plain = Pool.new(() => Db.open(path, lockTimeout: Duration.millis(200), wal: false), max: 2)
-  print(readWhileWriting(plain)) // expect: SQ5
-  plain.close()
+    try filled(path, wal: false) // expect: false false
+    let plain = Pool.new(s, () => Db.open(path, lockTimeout: Duration.millis(200), wal: false), max: 2)
+    print(readWhileWriting(plain)) // expect: SQ5
+    plain.close()
 
-  // One that opens while another writes can't change the mode, and stays as the file is, saying why when it has to wait.
-  let writer = try Db.open(path, wal: false)
-  let late = try writer.transaction(() => {
-    try writer.sql { insert into t (v) values ('w') }
-    let other = try Db.open(path, lockTimeout: Duration.millis(50))
-    let said = match other.sql { insert into t (v) values ('z') } {
-      Ok(_) => "wrote"
-      Err(e) => "${e.state} ${e.message.contains("isn't in WAL mode")} ${e.message.contains("locked")}"
-    }
-    other.close()
-    return Ok<string, DbError>(said)
-  })
-  print(late) // expect: SQ5 true true
-  writer.close()
+    // One that opens while another writes can't change the mode, and stays as the file is, saying why when it has to wait.
+    let writer = try Db.open(path, wal: false)
+    let late = try writer.transaction(() => {
+      try writer.sql { insert into t (v) values ('w') }
+      let other = try Db.open(path, lockTimeout: Duration.millis(50))
+      let said = match other.sql { insert into t (v) values ('z') } {
+        Ok(_) => "wrote"
+        Err(e) => "${e.state} ${e.message.contains("isn't in WAL mode")} ${e.message.contains("locked")}"
+      }
+      other.close()
+      return Ok<string, DbError>(said)
+    })
+    print(late) // expect: SQ5 true true
+    writer.close()
 
-  // Nor does it touch memory.
-  let memory = try Db.open(":memory:")
-  try memory.migrate()
-  print("${try memory.sql { select count(*) as n from t }}") // expect: 0
-  clear(path)
-  return Ok()
+    // Nor does it touch memory.
+    let memory = try Db.open(":memory:")
+    try memory.migrate()
+    print("${try memory.sql { select count(*) as n from t }}") // expect: 0
+    clear(path)
+    return Ok()
+  }
 }

@@ -117,27 +117,29 @@ fn main(): Result<void, DbError> {
       if done.isErr() || took < 400 { wrong.send("the write that waited was over in ${took} ms") }
     }
   })
-  // expect: a wait for a row another transaction has: other tasks kept going
-  kept("a pool with one connection and three wanting it", () => {
-    let pool = Pool.new(() => Db.connect(url), max: 1)
-    scope s {
-      for _ in 0..3 {
-        s.spawn(() => {
-          if pool.use(mine => nap(mine, 0.2)).isErr() { wrong.send("one failed") }
-        })
+  scope pools {
+    // expect: a wait for a row another transaction has: other tasks kept going
+    kept("a pool with one connection and three wanting it", () => {
+      let pool = Pool.new(pools, () => Db.connect(url), max: 1)
+      scope s {
+        for _ in 0..3 {
+          s.spawn(() => {
+            if pool.use(mine => nap(mine, 0.2)).isErr() { wrong.send("one failed") }
+          })
+        }
       }
-    }
-    pool.close()
-  })
-  // expect: a pool with one connection and three wanting it: other tasks kept going
-  kept("a query that's given up on", () => {
-    let began = nowMs()
-    let _ = withTimeout(Duration.millis(100), () => { let _ = nap(open(url), 5.0) })
-    let took = nowMs() - began
-    if took > 1000 { wrong.send("`withTimeout` of 100 ms came back after ${took} ms") }
-  })
-  // expect: a query that's given up on: other tasks kept going
-  print("and what was written is ${try body(db, 1) ?? "missing"} and ${try body(db, 2) ?? "missing"}") // expect: and what was written is one and waited
-  try db.sql { drop table stall_notes }
-  return Ok()
+      pool.close()
+    })
+    // expect: a pool with one connection and three wanting it: other tasks kept going
+    kept("a query that's given up on", () => {
+      let began = nowMs()
+      let _ = withTimeout(Duration.millis(100), () => { let _ = nap(open(url), 5.0) })
+      let took = nowMs() - began
+      if took > 1000 { wrong.send("`withTimeout` of 100 ms came back after ${took} ms") }
+    })
+    // expect: a query that's given up on: other tasks kept going
+    print("and what was written is ${try body(db, 1) ?? "missing"} and ${try body(db, 2) ?? "missing"}") // expect: and what was written is one and waited
+    try db.sql { drop table stall_notes }
+    return Ok()
+  }
 }

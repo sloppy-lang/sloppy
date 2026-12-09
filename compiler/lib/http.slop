@@ -550,12 +550,13 @@ pub fn App.listen(
 // streams end, and WebSockets are closed with 1001, for going away. A queue's worker handles the same stop itself. What has to go after them goes in a `defer`:
 //
 //   fn main(): Result<void> {
-//     let pool = Pool.new(() => Db.open("shop.db"), max: 8)
-//     defer pool.close() // last, once the server and the worker have stopped
 //     let limits = http.defaultLimits() with { stopDelay: Duration.seconds(5) }
-//     scope s {
-//       s.spawn(() => { let _ = queue.worker(() => Db.open("shop.db")).handle(SHIP, ship).run() })
-//       try http.app().withLimits(limits).get("/", _ => "hello").listen("0.0.0.0", 8080)
+//     scope app {
+//       let pool = Pool.new(app, () => Db.open("shop.db"), max: 8) // closed last, once the server and the worker have stopped
+//       scope s {
+//         s.spawn(() => { let _ = queue.worker(() => Db.open("shop.db")).handle(SHIP, ship).run() })
+//         try http.app().withLimits(limits).get("/", _ => pool.use(db => count(db))).listen("0.0.0.0", 8080)
+//       }
 //     }
 //     return Ok()
 //   }

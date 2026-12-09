@@ -94,50 +94,52 @@ fn main(): Result<void, DbError | Error> {
   let other = try Db.connect(url)
   print("a connection: ${said(other.check())}")
 
-  // With its one connection lent out, it waits for its timeout and opens nothing.
-  let pool = Pool.new(() => Db.connect(url), max: 1)
-  print("first: ${said(pool.check())}, ${stats(pool)}")
-  scope s {
-    s.spawn(() => { let _ = pool.use(db => nap(db)) })
-    sleep(Duration.millis(100))
-    print("nothing to lend: ${timed(() => pool.check(timeout: Duration.millis(300)))}, ${stats(pool)}")
+  scope pools {
+    // With its one connection lent out, it waits for its timeout and opens nothing.
+    let pool = Pool.new(pools, () => Db.connect(url), max: 1)
+    print("first: ${said(pool.check())}, ${stats(pool)}")
+    scope s {
+      s.spawn(() => { let _ = pool.use(db => nap(db)) })
+      sleep(Duration.millis(100))
+      print("nothing to lend: ${timed(() => pool.check(timeout: Duration.millis(300)))}, ${stats(pool)}")
+    }
+
+    // One the server dropped while it sat there is passed over for a new one.
+    let first = try pool.use(db => backend(db)) ?? 0
+    try end(other, first)
+    sleep(Duration.millis(200))
+    print("dropped: ${said(pool.check())}, ${stats(pool)}")
+    pool.close()
+
+    // Nothing listening is an error straight away, each time, and leaves nothing open.
+    let (host, port) = serverOf(url)
+    let free = try net.listen("127.0.0.1", 0)
+    let nowhere = url.replace("@${host}:${port}/", "@127.0.0.1:${free.port}/")
+    free.close()
+    let refused = Pool.new(pools, () => Db.connect(nowhere), max: 1)
+    print("nobody there: ${said(refused.check())} ${said(refused.check())}, ${stats(refused)}")
+    refused.close()
+
+    // A server that's stopped answering costs a check its timeout and no more, whether it's asked on a connection it had or has to open one, and the connection that didn't answer isn't kept.
+    let mode = Atom.new(PASSING)
+    let listening: Channel<int> = Channel.bounded(1)
+    scope s {
+      s.spawn(() => proxy(host, port, mode, listening))
+      let through = url.replace("@${host}:${port}/", "@127.0.0.1:${listening.recv() ?? 0}/")
+      let quiet = Pool.new(s, () => Db.connect(through), max: 2)
+      print("through a proxy: ${said(quiet.check())}, ${stats(quiet)}")
+      mode.set(FROZEN)
+      print("no answer: ${timed(() => quiet.check(timeout: Duration.millis(300)))}, ${stats(quiet)}")
+      print("no answer to a new one: ${timed(() => quiet.check(timeout: Duration.millis(300)))}, ${stats(quiet)}")
+      mode.set(PASSING)
+      print("answering again: ${said(quiet.check())}, ${quiet.stats().open} open")
+      let own = try quiet.use(db => backend(db)) ?? 0
+      print("and usable: ${own != 0}")
+      quiet.close()
+      mode.set(OVER)
+    }
+    return Ok()
   }
-
-  // One the server dropped while it sat there is passed over for a new one.
-  let first = try pool.use(db => backend(db)) ?? 0
-  try end(other, first)
-  sleep(Duration.millis(200))
-  print("dropped: ${said(pool.check())}, ${stats(pool)}")
-  pool.close()
-
-  // Nothing listening is an error straight away, each time, and leaves nothing open.
-  let (host, port) = serverOf(url)
-  let free = try net.listen("127.0.0.1", 0)
-  let nowhere = url.replace("@${host}:${port}/", "@127.0.0.1:${free.port}/")
-  free.close()
-  let refused = Pool.new(() => Db.connect(nowhere), max: 1)
-  print("nobody there: ${said(refused.check())} ${said(refused.check())}, ${stats(refused)}")
-  refused.close()
-
-  // A server that's stopped answering costs a check its timeout and no more, whether it's asked on a connection it had or has to open one, and the connection that didn't answer isn't kept.
-  let mode = Atom.new(PASSING)
-  let listening: Channel<int> = Channel.bounded(1)
-  scope s {
-    s.spawn(() => proxy(host, port, mode, listening))
-    let through = url.replace("@${host}:${port}/", "@127.0.0.1:${listening.recv() ?? 0}/")
-    let quiet = Pool.new(() => Db.connect(through), max: 2)
-    print("through a proxy: ${said(quiet.check())}, ${stats(quiet)}")
-    mode.set(FROZEN)
-    print("no answer: ${timed(() => quiet.check(timeout: Duration.millis(300)))}, ${stats(quiet)}")
-    print("no answer to a new one: ${timed(() => quiet.check(timeout: Duration.millis(300)))}, ${stats(quiet)}")
-    mode.set(PASSING)
-    print("answering again: ${said(quiet.check())}, ${quiet.stats().open} open")
-    let own = try quiet.use(db => backend(db)) ?? 0
-    print("and usable: ${own != 0}")
-    quiet.close()
-    mode.set(OVER)
-  }
-  return Ok()
 }
 // expect: a connection: ok
 // expect: first: ok, open 1, idle 1, leased 0, opened 1, closed 0, timed out 0

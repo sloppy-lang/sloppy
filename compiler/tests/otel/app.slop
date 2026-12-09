@@ -395,28 +395,30 @@ fn queries(path: string) {
   let telemetry = exporter("queries")
   let db = Db.open(path).expect("it opens")
   let _ = db.sql { create table notes (id integer primary key, name text not null unique) }.expect("it makes it")
-  telemetry.run(() => {
-    let _ = db.sql { select count(*) as total from notes where id > ${-1} }.expect("it counts")
-    otel.span(name: "asking") {
-      let _ = db.sql { insert into notes (name) values (${"first"}) }.expect("it goes in")
-      let twice = db.sql { insert into notes (name) values (${"first"}) }
-      print("twice ${twice.isErr()}")
-      let found = db.sql { select id, name from notes where name = ${"first"} }.expect("it reads")
-      print("found ${found?.name ?? "nothing"}")
-      let rows = db.sql { select name from notes }.stream().expect("it starts")
-      while let row = rows.next().expect("it reads") { print("row ${row}") }
-      let kept = db.transaction(() => db.sql { update notes set name = ${"second"} where id = ${1} })
-      print("kept ${kept.isOk()}")
-      let pool = Pool.new(() => Db.open(path), max: 1, waitTimeout: Duration.millis(20))
-      let held = pool.use(conn => {
-        let inside = pool.use(other => Ok(0))
-        print("waited ${inside.isErr()}")
-        return conn.sql { delete from notes where id = ${2} }
-      })
-      print("held ${held.isOk()}")
-    }
-  })
-  print(debug(telemetry.stats()))
+  scope s {
+    telemetry.run(() => {
+      let _ = db.sql { select count(*) as total from notes where id > ${-1} }.expect("it counts")
+      otel.span(name: "asking") {
+        let _ = db.sql { insert into notes (name) values (${"first"}) }.expect("it goes in")
+        let twice = db.sql { insert into notes (name) values (${"first"}) }
+        print("twice ${twice.isErr()}")
+        let found = db.sql { select id, name from notes where name = ${"first"} }.expect("it reads")
+        print("found ${found?.name ?? "nothing"}")
+        let rows = db.sql { select name from notes }.stream().expect("it starts")
+        while let row = rows.next().expect("it reads") { print("row ${row}") }
+        let kept = db.transaction(() => db.sql { update notes set name = ${"second"} where id = ${1} })
+        print("kept ${kept.isOk()}")
+        let pool = Pool.new(s, () => Db.open(path), max: 1, waitTimeout: Duration.millis(20))
+        let held = pool.use(conn => {
+          let inside = pool.use(other => Ok(0))
+          print("waited ${inside.isErr()}")
+          return conn.sql { delete from notes where id = ${2} }
+        })
+        print("held ${held.isOk()}")
+      }
+    })
+    print(debug(telemetry.stats()))
+  }
 }
 
 // A server with TLS, which says so.

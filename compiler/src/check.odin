@@ -9617,7 +9617,7 @@ check_channel_message :: proc(e: ^Expr) {
 		// A pool lends only what `sloppy_db.h` can close and check. A `T` is left until it's known.
 		t := prune(res.to[0])
 		if t.kind == .Named && (t.info.name == "Db" && is_sql_pkg(t.info.pkg) || t.info.database != nil) || t.kind == .Param || t.kind == .Poison do return
-		error(at, end, fmt.tprintf("a `Pool` lends a database's connections, so its `open` has to make a `Db`, and this one makes `%s`", type_name(t)), "Give it what connects, as in `Pool.new(() => Db.connect(url))`, or `Db.open(path)` for SQLite.")
+		error(at, end, fmt.tprintf("a `Pool` lends a database's connections, so its `open` has to make a `Db`, and this one makes `%s`", type_name(t)), "Give it what connects, as in `Pool.new(s, () => Db.connect(url))`, or `Db.open(path)` for SQLite.")
 		return
 	}
 	for t in res.to {

@@ -78,6 +78,10 @@ SL_ONE_FOR_ALL _Thread_local int64_t sl_db_here_count;
 
 static int64_t sl_db_pool_id(void) { return atomic_fetch_add(&sl_db_next_pool, 1); }
 
+/* Which worker this thread is, as a scope's work on another core is started on one, or -1 for the first thread: where a pool's keeper for this thread goes.
+ * It's tasks.c's. */
+int64_t sl_task_worker(void);
+
 /* What this thread has of pool `id`, or NULL if it hasn't any yet. */
 static void *sl_db_pool_here(int64_t id) {
     if (id >= sl_db_here_count || !sl_db_here[id]) return NULL;

@@ -21,24 +21,23 @@ fn main(): Result<void> {
   try db.sql { insert into orders (total) values (900), (1200), (450) }.context("filling")
   db.close()
 
-  let pool = Pool.new(() => Db.open(path), max: 2)
-  let server = try http.bind("127.0.0.1", 0)
-  let api = http.api()
-    .jsonArray<Item = Order>("/orders", (_, out) => pool.use(db => {
-      let rows = try db.sql<Stored> { select id, total from orders order by id }.stream(fetch: 2)
-      defer rows.close()
-      let orders = rows.map(row => Order { orderId: row.id, totalCents: row.total })
-      while let order = try orders.next() { out.send(order) }
-      return Ok()
-    }))
-
   scope s {
+    let pool = Pool.new(s, () => Db.open(path), max: 2)
+    let server = try http.bind("127.0.0.1", 0)
+    let api = http.api()
+      .jsonArray<Item = Order>("/orders", (_, out) => pool.use(db => {
+        let rows = try db.sql<Stored> { select id, total from orders order by id }.stream(fetch: 2)
+        defer rows.close()
+        let orders = rows.map(row => Order { orderId: row.id, totalCents: row.total })
+        while let order = try orders.next() { out.send(order) }
+        return Ok()
+      }))
+
     s.spawn(() => api.serve(server))
     let answer = try fetch.client().get("http://127.0.0.1:${server.port}/orders").context("asking")
     print("${answer.status} ${answer.header("Content-Type") ?? ""}")
     print(answer.text())
     server.stop()
   }
-  pool.close()
   return Ok()
 }

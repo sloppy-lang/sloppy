@@ -38,84 +38,90 @@ fn open(url: string): fn(): Result<Db, DbError> {
 
 // Each query waits on the reactor, so five tasks sleeping in the database need five connections at the same time.
 fn atOnce(url: string): Result<void, DbError> {
-  let pool = Pool.new(open(url), max: 5)
-  defer pool.close()
-  let seen = Atom.new(Set.empty<int>())
-  scope s {
-    for _ in 0..5 {
-      s.spawn(() => {
-        if let Ok(pid) = pool.use(db => napThenBackend(db)) { seen.update(set => set.add(pid)) }
-      })
+  scope pools {
+    let pool = Pool.new(pools, open(url), max: 5)
+    defer pool.close()
+    let seen = Atom.new(Set.empty<int>())
+    scope s {
+      for _ in 0..5 {
+        s.spawn(() => {
+          if let Ok(pid) = pool.use(db => napThenBackend(db)) { seen.update(set => set.add(pid)) }
+        })
+      }
     }
+    print("${seen.get().length} backends, ${stats(pool)}")
+    return Ok()
   }
-  print("${seen.get().length} backends, ${stats(pool)}")
-  return Ok()
 }
 
 // The server ending a connection is noticed when it's next lent after sitting idle, and it's replaced.
 fn replaced(url: string, other: Db): Result<void, DbError> {
-  let pool = Pool.new(open(url), max: 1)
-  defer pool.close()
-  let first = try pool.use(db => backend(db)) ?? 0
-  try end(other, first)
-  sleep(Duration.millis(1100))
-  let second = try pool.use(db => backend(db)) ?? 0
-  print("replaced: ${first != second}, ${stats(pool)}")
-  return Ok()
+  scope s {
+    let pool = Pool.new(s, open(url), max: 1)
+    defer pool.close()
+    let first = try pool.use(db => backend(db)) ?? 0
+    try end(other, first)
+    sleep(Duration.millis(1100))
+    let second = try pool.use(db => backend(db)) ?? 0
+    print("replaced: ${first != second}, ${stats(pool)}")
+    return Ok()
+  }
 }
 
 fn served(url: string, other: Db): Result<void, DbError | Error> {
-  let pool = Pool.new(open(url), max: 3, min: 3)
-  defer pool.close()
-  // Used before the server starts, as migrations would, so this thread has some of its own, until the workers need the room.
-  let _ = try pool.use(db => backend(db))
-  sleep(Duration.millis(100))
-  print("before serving: ${try ours(other)}")
-  let server = try http.bind("127.0.0.1", 0, workers: 2)
-  let app = http.app().get("/backend", req => {
-    let got = pool.use(db => {
-      let pid = try napThenBackend(db)
-      return Ok("${pid} ${try ours(db)}")
+  scope pools {
+    let pool = Pool.new(pools, open(url), max: 3, min: 3)
+    defer pool.close()
+    // Used before the server starts, as migrations would, so this thread has some of its own, until the workers need the room.
+    let _ = try pool.use(db => backend(db))
+    sleep(Duration.millis(100))
+    print("before serving: ${try ours(other)}")
+    let server = try http.bind("127.0.0.1", 0, workers: 2)
+    let app = http.app().get("/backend", req => {
+      let got = pool.use(db => {
+        let pid = try napThenBackend(db)
+        return Ok("${pid} ${try ours(db)}")
+      })
+      return got ?? "failed"
     })
-    return got ?? "failed"
-  })
-  let backends = Atom.new(Set.empty<int>())
-  let most = Atom.new(0)
-  let failures = Atom.new(0)
-  scope s {
-    s.spawn(() => {
-      // The workers open nothing until they're asked, so what's open is still what this thread kept.
-      sleep(Duration.millis(1500))
-      let probe = Db.connect(url) ?? panic("the database answers")
-      print("serving, before any request: ${ours(probe) ?? -1}")
-      probe.close()
-      let client = fetch.client()
-      scope c {
-        for _ in 0..8 {
-          c.spawn(() => {
-            for _ in 0..6 {
-              let said = (client.get("http://127.0.0.1:${server.port}/backend") ?? panic("the server answers")).text().split(" ")
-              let pid = said[0].toInt() else {
-                failures.update(n => n + 1)
-                continue
+    let backends = Atom.new(Set.empty<int>())
+    let most = Atom.new(0)
+    let failures = Atom.new(0)
+    scope s {
+      s.spawn(() => {
+        // The workers open nothing until they're asked, so what's open is still what this thread kept.
+        sleep(Duration.millis(1500))
+        let probe = Db.connect(url) ?? panic("the database answers")
+        print("serving, before any request: ${ours(probe) ?? -1}")
+        probe.close()
+        let client = fetch.client()
+        scope c {
+          for _ in 0..8 {
+            c.spawn(() => {
+              for _ in 0..6 {
+                let said = (client.get("http://127.0.0.1:${server.port}/backend") ?? panic("the server answers")).text().split(" ")
+                let pid = said[0].toInt() else {
+                  failures.update(n => n + 1)
+                  continue
+                }
+                backends.update(set => set.add(pid))
+                let now = said[1].toInt() ?? 0
+                most.update(n => if now > n { now } else { n })
               }
-              backends.update(set => set.add(pid))
-              let now = said[1].toInt() ?? 0
-              most.update(n => if now > n { now } else { n })
-            }
-          })
+            })
+          }
         }
-      }
-      server.stop()
-    })
-    app.serve(server)
+        server.stop()
+      })
+      app.serve(server)
+    }
+    print("${failures.get()} failed, more than one backend: ${backends.get().length > 1}, at most 3 at once: ${most.get() <= 3}")
+    pool.close()
+    // What the workers had goes when each of their keepers next looks.
+    sleep(Duration.millis(300))
+    print("left open: ${try ours(other)}")
+    return Ok()
   }
-  print("${failures.get()} failed, more than one backend: ${backends.get().length > 1}, at most 3 at once: ${most.get() <= 3}")
-  pool.close()
-  // What the workers had goes when each of their keepers next looks.
-  sleep(Duration.millis(300))
-  print("left open: ${try ours(other)}")
-  return Ok()
 }
 
 fn main(): Result<void, DbError | Error> {
