@@ -2920,7 +2920,7 @@ static const char MP_NO_NAME[] = "a part has no `Content-Disposition` with a `na
 static const char MP_BAD_BOUNDARY[] = "its `Content-Type` has no `boundary` of 1 to 70 characters";
 static const char MP_TAKEN[] = "this request's body is already being read";
 static const char MP_IN_HEADERS[] = "the body ends inside a part's headers";
-static const char MP_BAD_DIR[] = "the directory for uploads has a path that's too long, or has a NUL in it";
+static const char MP_BAD_DIR[] = "the directory for uploads has a path that's too long, has a NUL in it, or isn't UTF-8";
 static const char MP_NO_DIR[] = "can't make a directory for uploads";
 static const char MP_NO_FILE[] = "can't make a file for an upload";
 static const char MP_NO_WRITE[] = "can't write an upload";
@@ -3487,7 +3487,8 @@ SlString *sl_http_mp_save(HttpMultipart *m, int64_t limit) {
     if (!m->own_dir) {
         const char *under = m->dir->len ? m->dir->bytes : getenv(MP_TMPDIR);
         if (!under || !*under) under = MP_TMP;
-        if (snprintf(path, sizeof path, MP_DIR_NAME, under) >= (int)sizeof path - 24 || (size_t)m->dir->len != strlen(m->dir->bytes)) {
+        /* `TMPDIR` can be any bytes, and the path this returns is text, so one that isn't UTF-8 can't be where they go. */
+        if (snprintf(path, sizeof path, MP_DIR_NAME, under) >= (int)sizeof path - 24 || (size_t)m->dir->len != strlen(m->dir->bytes) || !sl_utf8_valid(path, (int64_t)strlen(path))) {
             mp_fail(m, MP_NOT_SAVED, 0, 0, MP_BAD_DIR);
             return &EMPTY;
         }

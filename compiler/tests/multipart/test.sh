@@ -21,6 +21,7 @@ build/sloppy build --release -o "$work/client-release" tests/multipart/client.sl
 build/sloppy build --sanitize -o "$work/h2client" tests/multipart/h2client.slop || exit 1
 build/sloppy build --release -o "$work/h2client-release" tests/multipart/h2client.slop || exit 1
 build/sloppy build --sanitize -o "$work/http_upload" tests/run/http_upload.slop || exit 1
+build/sloppy build --sanitize -o "$work/tmpdir" tests/multipart/tmpdir.slop || exit 1
 export SLOPPY_CHECK_LEAKS=1
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout "$work/key.pem" -out "$work/cert.pem" -days 2 -subj /CN=localhost -addext subjectAltName=DNS:localhost 2>/dev/null || exit 1
 
@@ -519,6 +520,11 @@ h2_windows() { # which build these are of, and the client
     is "and nothing was sent past the connection's window" "5 streams, lowest window 0 or more, 0 frames past it" "$(grep streams "$work/h2.out" | sed 's/, [0-9]* bytes of DATA//')"
 }
 
+# A part's path is text, so a `TMPDIR` that isn't UTF-8 isn't where it's saved.
+mkdir -p "$work/fine-tmp" "$work/bad-tmp"$'\377'
+is "with a TMPDIR that isn't UTF-8, a part isn't saved there" "not saved: upload_not_saved" "$(TMPDIR="$work/bad-tmp"$'\377' "$work/tmpdir" 2>"$work/tmpdir.err")"
+check "and standard error says why" grep -q "isn't UTF-8" "$work/tmpdir.err"
+is "and with one that is, it's saved, at a path that's text, as JSON too" "saved true true" "$(TMPDIR="$work/fine-tmp" "$work/tmpdir" 2>/dev/null)"
 is "with no connection: routes that would hide an upload route are refused, and 20,000 mangled bodies are answered" "$(sed -n 's|.*// expect: ||p' tests/run/http_upload.slop)" "$("$work/http_upload" 2>/dev/null)"
 h2_windows sanitized "$work/h2client"
 [ -n "${SLOPPY_MULTIPART_ONE_RUN:-}" ] || h2_windows release "$work/h2client-release"

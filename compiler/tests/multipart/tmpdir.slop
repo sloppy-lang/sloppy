@@ -1,0 +1,23 @@
+// A part saved with no `dir`, which is under `TMPDIR`. test.sh runs this with a `TMPDIR` that isn't UTF-8, and the part isn't saved there, as its path would
+// be bytes that aren't text, and with one that is, where it is.
+import std/http { Request }
+import std/tasks { Cancel }
+import std/json
+
+let FORM = "--x-x\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.txt\"\r\n\r\nfirst\r\n--x-x--\r\n"
+
+fn main() {
+  let app = http.app().upload("/save", (req, form) => {
+    let part = match form.next() {
+      Ok(Some(part)) => part
+      Ok(None) => { return "no part" }
+      Err(why) => { return why.response() }
+    }
+    return match part.save() {
+      Ok(file) => "saved ${file.path.toBytes().toText().isSome()} ${json.encode(file.path).toBytes().toText().isSome()}"
+      Err(why) => "not saved: ${why.code()}"
+    }
+  })
+  let answer = app.handle(Request { method: "POST", path: "/save", query: "", headerBlock: "Content-Type: multipart/form-data; boundary=x-x\r\n", bytes: FORM.toBytes(), pattern: "", gone: Cancel.new() })
+  print(answer.body)
+}
