@@ -1572,11 +1572,6 @@ pub fn Instant.unmarshal(raw: string): Result<Instant, Error> { return Instant.p
 pub fn ZonedDateTime.marshal(self): string { return self.toString() } // what `toString` writes
 pub fn ZonedDateTime.unmarshal(raw: string): Result<ZonedDateTime, Error> { return ZonedDateTime.parse(raw) } // what `parse` reads
 
-// The two that are JSON Schema's formats, for a schema to say, as `std/jsonschema` and `std/openapi` do. A `ZonedDateTime` has a zone after its offset,
-// and the others have no offset, so they're none of them.
-pub fn PlainDate.textFormat(self): string { return "date" } // `2026-11-02`
-pub fn Instant.textFormat(self): string { return "date-time" } // `2026-11-02T13:05:00Z`
-
 // What `any<PlainDate>()` generates in a `sim test`: each part in its range, leaning towards its ends and the year 0, so the simplest is 0000-01-01.
 // The others below are generated the same way.
 test pub fn PlainDate.any(c: Choices): PlainDate {
@@ -1596,3 +1591,8 @@ test pub fn PlainMonthDay.any(c: Choices): PlainMonthDay { // a day the month ha
   return PlainMonthDay { month, day: c.number(1..=daysIn(2000, month)) }.expect("a day the month has in a leap year")
 }
 test pub fn Instant.any(c: Choices): Instant { return Instant { epochNanos: c.any<int>() } } // any `int` of nanoseconds, as one can hold
+
+// The two that are JSON Schema's formats, for a schema to say, as `std/jsonschema` and `std/openapi` do. A `ZonedDateTime` has a zone after its offset,
+// and the others have no offset, so they're none of them.
+pub fn PlainDate.textFormat(self): string { return "date" } // `2026-11-02`
+pub fn Instant.textFormat(self): string { return "date-time" } // `2026-11-02T13:05:00Z`
