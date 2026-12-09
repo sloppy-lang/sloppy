@@ -1482,24 +1482,25 @@ type Numeral(text: string) where isNumeral(self) else "this has to be a number a
 
 fn isNumeral(text: string): bool { return $isNumber(text) || text == ".inf" || text == "-.inf" || text == ".nan" }
 
-// Text that's known to be a number as JSON writes one, as a number's own text is, without asking again.
-fn $numeral(text: string): Numeral { return $as<string, Numeral>(text) }
-fn $numbered(text: string): $Wire { return $Wire.Number($numeral(text)) }
+// Text that's known to be a number as JSON writes one, as a number's own text is, without asking again: what the formats make of a number they've read.
+fn $numbered(text: string): $Wire { return $Wire.Number($as<string, Numeral>(text)) }
 
 // On the wire it's its text, as a type of one string is, and what's read has to be a number.
 fn $marshalNumeral(value: Numeral): $Wire { return $Wire.Text(value.text) }
 fn $unmarshalNumeral(wire: $Wire, d: $Decoding): Numeral? {
   let raw = $unmarshal<string>(wire, d) else { return None }
-  if !isNumeral(raw) {
-    d.problem("invalid", "this has to be a number as JSON writes one, such as `-12.5e3`")
-    return None
+  return match Numeral(raw) {
+    Ok(numeral) => Some(numeral)
+    Err(_) => {
+      d.problem("invalid", "this has to be a number as JSON writes one, such as `-12.5e3`")
+      None
+    }
   }
-  return Some($numeral(raw))
 }
 fn $writeJsonNumeral(value: Numeral, out: $JsonOut) { sl_json_text(out, value.text) }
 fn $readJsonNumeral(r: $JsonIn): Numeral? {
   let text = sl_json_in_text(r) else { return None }
-  return if isNumeral(text) { Some($numeral(text)) } else { None }
+  return match Numeral(text) { Ok(numeral) => Some(numeral), Err(_) => None }
 }
 
 // The tree by the name every format's code has for it: what a type's `$marshal` makes and its `$unmarshal` reads is a `json.Value`, so
@@ -2422,7 +2423,7 @@ fn $readJsonValue(r: $JsonIn): Value? {
   }
   if next == 0x6E { return if sl_json_in_null(r) { .Null } else { None } }
   let number = sl_json_in_number_or_text(r) else { return None }
-  return if isNumeral(number) { .Number($numeral(number)) } else { None }
+  return match Numeral(number) { Ok(numeral) => .Number(numeral), Err(_) => None }
 }
 
 // What a new type is made of, which is the same in memory. A new type of a list has no other way back to the list.

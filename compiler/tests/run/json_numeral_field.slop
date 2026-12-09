@@ -1,0 +1,31 @@
+// A `json.Numeral` field, read straight from JSON text and from a `json.Value`. On the wire it's its text, as a type of one string is, and text
+// that isn't a number is refused.
+import std/json
+
+type Price: Marshal = { amount: json.Numeral }
+
+fn direct(text: string): string {
+  return match json.decode<Price>(text) {
+    Ok(p) => p.amount.text
+    Err(e) => "${e}"
+  }
+}
+
+fn fromValue(text: string): string {
+  let value = json.parse(text).expect("it's JSON")
+  return match value.decode<Price>() {
+    Ok(p) => p.amount.text
+    Err(e) => "${e}"
+  }
+}
+
+fn main() {
+  print(direct("{\"amount\": \"12.50\"}")) // expect: 12.50
+  print(direct("{\"amount\": 12.50}")) // expect: amount: this has to be text, and it's a number
+  print(direct("{\"amount\": \"-1e3\"}")) // expect: -1e3
+  print(direct("{\"amount\": \"twelve\"}")) // expect: amount: this has to be a number as JSON writes one, such as `-12.5e3`
+  print(fromValue("{\"amount\": \"1e400\"}")) // expect: 1e400
+  print(fromValue("{\"amount\": \"-0.0\"}")) // expect: -0.0
+  print(fromValue("{\"amount\": \"12,5\"}")) // expect: amount: this has to be a number as JSON writes one, such as `-12.5e3`
+  print(fromValue("{\"amount\": true}")) // expect: amount: this has to be text, and it's true or false
+}

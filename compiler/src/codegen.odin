@@ -7916,7 +7916,7 @@ never_unwinds :: proc(f: ^Fn_Info) -> bool {
 		switch f.name {
 		case "docOf", "interfacesOf", "ruleOf", "literalsOf", "nameOfValue", "$noRule", "$noLiterals": return true
 		// The tree's number made from text that's known to be one, which is a cast and a variant, and the field that isn't there.
-		case "$as", "$numeral", "$numbered", "$absent", "$isAbsent": return true
+		case "$as", "$numbered", "$absent", "$isAbsent": return true
 		}
 	}
 	if f.owner == nil || f.library != "prelude" && !is_decimal_pkg(f.pkg) do return false
