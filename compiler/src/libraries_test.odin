@@ -3,6 +3,7 @@ package sloppy
 
 import "core:fmt"
 import "core:hash"
+import "core:log"
 import "core:os"
 import "core:slice"
 import "core:strings"
@@ -28,7 +29,7 @@ everything_in_the_cache_is_in_its_name :: proc(t: ^testing.T) {
 written_to_the_cache :: proc() -> (written: [dynamic]string) {
 	append(&written, RUNTIME_C, RUNTIME_H, RUNTIME_PG_H, RUNTIME_SQLITE_H, RUNTIME_DB_H, RUNTIME_VECTOR_H, TASKS_LIB.c, TASKS_LIB.h, UNICODE_LIB.c, UNICODE_LIB.h)
 	for lib in LIBRARIES do append(&written, lib.c, lib.h, lib.sqlite_c, lib.postgres_c)
-	append(&written, TLS_LIB.c, FETCH_TLS_LIB.c, NET_TLS_LIB.c, CRYPTO_OPENSSL_LIB.c, TLS_CLIENT_H, KTLS_H, FETCH_H2_C, HTTP_H2_LIB.c, H2_C, H2_H, HPACK_C, HPACK_H)
+	append(&written, TLS_LIB.c, FETCH_TLS_LIB.c, NET_TLS_LIB.c, CRYPTO_OPENSSL_LIB.c, CRYPTO_ARGON2_LIB.c, TLS_CLIENT_H, KTLS_H, FETCH_H2_C, HTTP_H2_LIB.c, H2_C, H2_H, HPACK_C, HPACK_H)
 	append(&written, WEBSOCKET_H, SHA1_H, CRC32_H, DIAL_H, CLAY_H, NANOSVG_H, NANOSVGRAST_H, LAYER_SHELL_XML)
 	for font in GOOEY_FONTS do append(&written, font[1])
 	append(&written, ZSTD_ENC_LIB.c, SQLITE_DECIMAL_C)
@@ -250,4 +251,42 @@ libraries_written_as_a_users_package :: proc(t: ^testing.T) {
 		}
 		testing.expectf(t, found, "there's no library called %s", name)
 	}
+}
+
+// OpenSSL has Argon2id only from 3.2, and Ubuntu 24.04's is 3.0, where any program that signed or sealed didn't build, as Argon2id was in the same file. It's in
+// a file of its own now, built only for a program that hashes or checks a password, which says what it needs. Each file is compiled here as with 3.0's headers:
+// this OpenSSL's, with the names 3.2 added for Argon2id taken out after they're read, which their include guard then keeps out.
+@(test)
+only_argon2id_needs_openssl_3_2 :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	found, cflags, _, err := exec_through_signals(os.Process_Desc{command = {"pkg-config", "--cflags", "libcrypto"}})
+	if err != nil || found.exit_code != 0 {
+		testing.expectf(t, os.get_env("GITHUB_ACTIONS", context.temp_allocator) != "true", "pkg-config finds no libcrypto: %v", err)
+		log.warnf("skipped: pkg-config finds no libcrypto, so OpenSSL's C can't be compiled here")
+		return
+	}
+	cc := os.get_env("SLOPPY_CC", context.temp_allocator)
+	if cc == "" do cc = "clang"
+	dir := "build/argon2_headers"
+	_ = os.make_directory_all(dir)
+	compiles :: proc(cc, cflags, dir, file: string, older: bool) -> (bool, string) {
+		wrapper := fmt.tprintf("%s/%s-%s", dir, older ? "older" : "this", file)
+		taken_out := older ? "#include <openssl/core_names.h>\n#undef OSSL_KDF_PARAM_ARGON2_MEMCOST\n#undef OSSL_KDF_PARAM_ARGON2_LANES\n#undef OSSL_KDF_PARAM_ARGON2_VERSION\n#undef OSSL_KDF_PARAM_THREADS\n" : ""
+		_ = os.write_entire_file(wrapper, fmt.tprintf("%s#include \"%s\"\n", taken_out, file))
+		command := make([dynamic]string)
+		append(&command, ..strings.fields(cc))
+		append(&command, ..strings.fields(cflags))
+		append(&command, "-fsyntax-only", "-std=gnu11", "-D_GNU_SOURCE", "-Iruntime", "-Ilib", wrapper)
+		state, _, stderr, _ := exec_through_signals(os.Process_Desc{command = command[:]})
+		return state.exit_code == 0, string(stderr)
+	}
+	for file in ([]string{"sl_crypto_openssl.c", "sl_crypto_argon2.c"}) {
+		ok, said := compiles(cc, string(cflags), dir, file, false)
+		testing.expectf(t, ok, "%s doesn't compile with this OpenSSL:\n%s", file, said)
+	}
+	ok, said := compiles(cc, string(cflags), dir, "sl_crypto_openssl.c", true)
+	testing.expectf(t, ok, "signatures and AES-GCM don't compile with OpenSSL 3.0's headers:\n%s", said)
+	ok, said = compiles(cc, string(cflags), dir, "sl_crypto_argon2.c", true)
+	testing.expectf(t, !ok && strings.contains(said, "are Argon2id, which OpenSSL has from 3.2"), "Argon2id with OpenSSL 3.0's headers should say what it needs:\n%s", said)
+	_ = os.remove_all(dir)
 }

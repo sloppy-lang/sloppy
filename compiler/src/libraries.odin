@@ -428,6 +428,17 @@ CRYPTO_OPENSSL_LIB := Library {
 }
 CRYPTO_OPENSSL_PREFIX :: "sl_openssl_"
 
+// Argon2id, for `crypto`'s passwords, which OpenSSL has only from 3.2: built and linked only in a program that reaches a `crypto` extern whose C name starts with
+// `CRYPTO_ARGON2_PREFIX`. So a program that signs or seals, and doesn't hash a password, builds with OpenSSL 3.0, and one that does says it needs 3.2.
+CRYPTO_ARGON2_LIB := Library {
+	name = "crypto",
+	c_name = "sl_crypto_argon2",
+	c = #load("../lib/sl_crypto_argon2.c", string),
+	pkgs = {"libcrypto"},
+	on_tasks = true,
+}
+CRYPTO_ARGON2_PREFIX :: "sl_openssl_argon2"
+
 // A task's stack is small with a guard page below it, so a large frame that doesn't touch every page could step over the guard.
 ON_TASKS_FLAGS := []string{"-fwrapv", "-fstack-clash-protection", "-DSLOPPY_USES_TASKS"}
 
@@ -598,6 +609,7 @@ BUILT_IN_HASHES :: [?]u64 {
 	#load_hash("../lib/hpack.c", "fnv64a"),
 	#load_hash("../lib/hpack.h", "fnv64a"),
 	#load_hash("../lib/sl_crypto_openssl.c", "fnv64a"),
+	#load_hash("../lib/sl_crypto_argon2.c", "fnv64a"),
 	#load_hash("../lib/websocket.h", "fnv64a"),
 	#load_hash("../lib/sl_dial.h", "fnv64a"),
 	#load_hash("../lib/sl_sha1.h", "fnv64a"),

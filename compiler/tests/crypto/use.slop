@@ -1,11 +1,10 @@
 // What `import std/crypto` does with OpenSSL, as a program uses it: keys read from PEM and JWK, made, written and read back, signatures each way and of each kind,
-// sealing and opening, and passwords, with what's refused along the way. The keys are tests/jwt's. test.sh checks the signatures this prints with the `openssl`
+// sealing and opening, with what's refused along the way. The keys are tests/jwt's. test.sh checks the signatures this prints with the `openssl`
 // tool, and runs the test below with `sloppy test`.
 import std/crypto
 import std/time { Instant, TestClock }
 import std/fs
 import std/format { Redacted }
-import std/tasks { Atom }
 import std/uuid { Uuid }
 
 let KEYS = "tests/jwt/keys"
@@ -117,50 +116,6 @@ fn main(args: List<string>) {
   let again = crypto.aesKey(Redacted.new(key.reveal())).expect("it's 32 bytes")
   print("${again.open(box, associated: "user 1").isOk()} ${said(crypto.generateAesKey().open(box, associated: "user 1"))}") // expect: true this can't be opened: it was changed, cut short, or sealed with another key or other associated data
   print("${said(crypto.aesKey(crypto.randomBytes(16)))} | ${said(crypto.aesKey(crypto.randomBytes(33)))}") // expect: this isn't a key that can be used: an AES-256 key is 32 bytes, and this is 16 | this isn't a key that can be used: an AES-256 key is 32 bytes, and this is 33
-
-  // Passwords: OWASP's settings, a new salt each time, and stored hashes that can't be read, with what could take a server down among them.
-  let stored = crypto.hashPassword(Redacted.new("hunter2"))
-  print("${stored.startsWith("$argon2id$v=19$m=19456,t=2,p=1$")} ${stored.length} ${crypto.hashPassword("hunter2") != stored} ${crypto.needsRehash(stored)}") // expect: true 97 true false
-  print("${crypto.verifyPassword("hunter2", stored) == Ok(true)} ${crypto.verifyPassword("hunter3", stored) == Ok(false)} ${crypto.verifyPassword("", stored) == Ok(false)}") // expect: true true true
-  let salt = "c29tZXNhbHRzb21lc2FsdA"
-  let hash = "iwYEG+mmUZ1om/HZ4aJudXdowLuotmECmQ4aBJGZ1/U"
-  for bad in ["", "hunter2", "$argon2i$v=19$m=19456,t=2,p=1$${salt}$${hash}", "$argon2id$v=16$m=19456,t=2,p=1$${salt}$${hash}", "$argon2id$m=19456,t=2,p=1$${salt}$${hash}", "$argon2id$v=19$m=19456,t=2$${salt}$${hash}", "$argon2id$v=19$t=2,m=19456,p=1$${salt}$${hash}", "$argon2id$v=19$m=019456,t=2,p=1$${salt}$${hash}", "$argon2id$v=19$m=+19456,t=2,p=1$${salt}$${hash}", "$argon2id$v=19$m=4194304,t=2,p=1$${salt}$${hash}", "$argon2id$v=19$m=19456,t=1000,p=1$${salt}$${hash}", "$argon2id$v=19$m=19456,t=0,p=1$${salt}$${hash}", "$argon2id$v=19$m=16,t=2,p=4$${salt}$${hash}", "$argon2id$v=19$m=19456,t=2,p=1$${salt}=$${hash}", "$argon2id$v=19$m=19456,t=2,p=1$c29tZQ$${hash}", "$argon2id$v=19$m=19456,t=2,p=1$${salt}$c29tZQ", "$argon2id$v=19$m=19456,t=2,p=1$${salt}$${hash.replace("+", "-")}", "$argon2id$v=19$m=19456,t=2,p=1$${salt}$${hash}$"] {
-    print("${said(crypto.verifyPassword("x", bad))} ${crypto.needsRehash(bad)}")
-  }
-  // expect: this password hash can't be read: it isn't Argon2id's PHC string, `$argon2id$v=19$m=...,t=...,p=...$salt$hash` true
-  // expect: this password hash can't be read: it isn't Argon2id's PHC string, `$argon2id$v=19$m=...,t=...,p=...$salt$hash` true
-  // expect: this password hash can't be read: it isn't Argon2id's PHC string, `$argon2id$v=19$m=...,t=...,p=...$salt$hash` true
-  // expect: this password hash can't be read: only version 19 of Argon2 is read, as `v=19` true
-  // expect: this password hash can't be read: it isn't Argon2id's PHC string, `$argon2id$v=19$m=...,t=...,p=...$salt$hash` true
-  // expect: this password hash can't be read: its settings aren't `m=...,t=...,p=...` with at most 1 GiB, 64 passes and 64 lanes true
-  // expect: this password hash can't be read: its settings aren't `m=...,t=...,p=...` with at most 1 GiB, 64 passes and 64 lanes true
-  // expect: this password hash can't be read: its settings aren't `m=...,t=...,p=...` with at most 1 GiB, 64 passes and 64 lanes true
-  // expect: this password hash can't be read: its settings aren't `m=...,t=...,p=...` with at most 1 GiB, 64 passes and 64 lanes true
-  // expect: this password hash can't be read: its settings aren't `m=...,t=...,p=...` with at most 1 GiB, 64 passes and 64 lanes true
-  // expect: this password hash can't be read: its settings aren't `m=...,t=...,p=...` with at most 1 GiB, 64 passes and 64 lanes true
-  // expect: this password hash can't be read: its settings aren't `m=...,t=...,p=...` with at most 1 GiB, 64 passes and 64 lanes true
-  // expect: this password hash can't be read: its settings aren't `m=...,t=...,p=...` with at most 1 GiB, 64 passes and 64 lanes true
-  // expect: this password hash can't be read: its salt isn't base64 true
-  // expect: this password hash can't be read: its salt is 4 bytes, and it has to be from 8 to 64 true
-  // expect: this password hash can't be read: its hash is 4 bytes, and it has to be from 16 to 128 true
-  // expect: this password hash can't be read: its hash isn't base64 true
-  // expect: this password hash can't be read: it isn't Argon2id's PHC string, `$argon2id$v=19$m=...,t=...,p=...$salt$hash` true
-
-  // Hashing waits on the blocking pool, so another task gets to run meanwhile. Here it ticks, and it couldn't if the hash held its thread.
-  let ticks = Atom.new(0)
-  scope s {
-    s.spawn(() => {
-      for _ in 0..1000 {
-        sleep(Duration.millis(1))
-        ticks.update(n => n + 1)
-      }
-    })
-    yield()
-    let before = ticks.get()
-    let _ = crypto.hashPassword("hunter2")
-    print("${ticks.get() > before}") // expect: true
-    s.cancel()
-  }
 }
 
 test "a version 7 UUID says the time the clock says" {

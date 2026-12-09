@@ -1,6 +1,5 @@
 // What `import std/crypto` does with OpenSSL, against what's published: RFC 8032's Ed25519 examples, RFC 6979's P-256 ones, the AES-256 cases of the GCM
-// specification (McGrew and Viega, test cases 13 to 16), and Argon2id hashes from the reference implementation's own `argon2` tool. RFC 9106's Argon2id example
-// needs a secret and associated data, which `verifyPassword` has no way to take.
+// specification (McGrew and Viega, test cases 13 to 16). Argon2id's are in passwords.slop, as it needs OpenSSL 3.2.
 import std/crypto
 import std/format { Redacted }
 
@@ -61,13 +60,4 @@ fn main() {
   print(key.open(case16, associated: associated).expect("case 16").toHex()) // expect: d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39
   // Each with a bit changed, in the nonce, the ciphertext, the tag and the associated data, cut short, or with nothing but the nonce, or with the other key.
   print([said(key.open(flipped(case16, 0), associated: associated)), said(key.open(flipped(case16, 20), associated: associated)), said(key.open(flipped(case16, case16.length - 1), associated: associated)), said(key.open(case16, associated: flipped(associated, 5))), said(key.open(case16)), said(key.open(case16.slice(0, to: case16.length - 1), associated: associated)), said(key.open(case16.slice(0, to: 12), associated: associated)), said(key.open(Bytes.new([]))), said(zeros.open(case15))].join(" | ")) // expect: this can't be opened: it was changed, cut short, or sealed with another key or other associated data | this can't be opened: it was changed, cut short, or sealed with another key or other associated data | this can't be opened: it was changed, cut short, or sealed with another key or other associated data | this can't be opened: it was changed, cut short, or sealed with another key or other associated data | this can't be opened: it was changed, cut short, or sealed with another key or other associated data | this can't be opened: it was changed, cut short, or sealed with another key or other associated data | this can't be opened: it was changed, cut short, or sealed with another key or other associated data | this can't be opened: it was changed, cut short, or sealed with another key or other associated data | this can't be opened: it was changed, cut short, or sealed with another key or other associated data
-
-  // From the reference implementation's `argon2` tool: its own test's example, four lanes, and OWASP's settings with a password that isn't ASCII.
-  let reference = "$argon2id$v=19$m=65536,t=2,p=1$c29tZXNhbHQ$CTFhFdXPJO1aFaMaO6Mm5c8y7cJHAph8ArZWb2GRPPc"
-  let lanes = "$argon2id$v=19$m=64,t=3,p=4$c2FsdHNhbHRzYWx0c2FsdA$J6rOp0uRPYZ0wNbYYDsezB06q/di10m/0dw24OZUhC0"
-  let owasp = "$argon2id$v=19$m=19456,t=2,p=1$c29tZXNhbHRzb21lc2FsdA$iwYEG+mmUZ1om/HZ4aJudXdowLuotmECmQ4aBJGZ1/U"
-  print("${crypto.verifyPassword("password", reference) == Ok(true)} ${crypto.verifyPassword("correct horse", lanes) == Ok(true)} ${crypto.verifyPassword(Redacted.new("pässwörd"), owasp) == Ok(true)}") // expect: true true true
-  print("${crypto.verifyPassword("Password", reference) == Ok(false)} ${crypto.verifyPassword("correct horse ", lanes) == Ok(false)} ${crypto.verifyPassword("passwörd", owasp) == Ok(false)}") // expect: true true true
-  // The first two are below OWASP's settings: the first's salt is 8 bytes, and the second has too little memory.
-  print("${crypto.needsRehash(reference)} ${crypto.needsRehash(lanes)} ${crypto.needsRehash(owasp)}") // expect: true true false
 }

@@ -1054,6 +1054,9 @@ compile :: proc(path, c_source: string, options: Options) -> string {
 	if program_uses_fetch_tls() do append(&link_args, ..build_library(Loaded_Library{lib = &FETCH_TLS_LIB}, cc_info))
 	if program_uses_net_tls() do append(&link_args, ..build_library(Loaded_Library{lib = &NET_TLS_LIB}, cc_info))
 	if program_uses_openssl_crypto() do append(&link_args, ..build_library(Loaded_Library{lib = &CRYPTO_OPENSSL_LIB}, cc_info))
+	if program_uses_argon2() {
+		for arg in build_library(Loaded_Library{lib = &CRYPTO_ARGON2_LIB}, cc_info) do if !slice.contains(link_args[:], arg) do append(&link_args, arg)
+	}
 	// The client's and the server's halves share frames and header blocks, and an object linked twice would be every symbol twice.
 	if program_uses_fetch_h2() {
 		for arg in build_library(Loaded_Library{lib = &FETCH_H2_LIB}, cc_info) do if !slice.contains(link_args[:], arg) do append(&link_args, arg)

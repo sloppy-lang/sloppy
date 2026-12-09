@@ -234,6 +234,7 @@ Gen :: struct {
 	needs_http_h2: bool, // something reached serves HTTP/2
 	needs_fetch_h2: bool, // something reached speaks HTTP/2 without TLS, for `import std/fetch`
 	needs_openssl_crypto: bool, // something reached is in `import std/crypto`'s part that needs OpenSSL
+	needs_argon2: bool, // something reached is `crypto`'s Argon2id, which needs OpenSSL 3.2
 	needs_atomic_or_temp: bool, // `fs.writeText` or a temporary file was reached, whose C a release build otherwise leaves out of the runtime
 	needs_unicode: bool, // Unicode's case, `trim`, normalization, graphemes or `Char` questions were reached, which are in sl_unicode.c
 	needs_zstd_encoder: bool, // something reached compresses zstd
@@ -6892,7 +6893,8 @@ note_extern :: proc(f: ^Fn_Info) -> ^Library {
 	if f.name == NET_TLS_ENTRY do g.needs_net_tls = true
 	if f.name == HTTP_H2_ENTRY || f.name == HTTP_H2_TRAIL do g.needs_http_h2 = true
 	if f.name == FETCH_H2_ENTRY do g.needs_fetch_h2 = true
-	if f.library == CRYPTO_OPENSSL_LIB.name && strings.has_prefix(c_fn_name(f), CRYPTO_OPENSSL_PREFIX) do g.needs_openssl_crypto = true
+	if f.library == CRYPTO_ARGON2_LIB.name && strings.has_prefix(c_fn_name(f), CRYPTO_ARGON2_PREFIX) do g.needs_argon2 = true
+	else if f.library == CRYPTO_OPENSSL_LIB.name && strings.has_prefix(c_fn_name(f), CRYPTO_OPENSSL_PREFIX) do g.needs_openssl_crypto = true
 	if f.library == ZSTD_ENC_LIB.name && strings.has_prefix(c_fn_name(f), ZSTD_ENC_PREFIX) do g.needs_zstd_encoder = true
 	return lib
 }
@@ -11802,6 +11804,7 @@ program_uses_net_tls :: proc() -> bool {return g.needs_net_tls}
 program_uses_http_h2 :: proc() -> bool {return g.needs_http_h2}
 program_uses_fetch_h2 :: proc() -> bool {return g.needs_fetch_h2 || g.needs_fetch_tls} // TLS brings it, as ALPN can choose it
 program_uses_openssl_crypto :: proc() -> bool {return g.needs_openssl_crypto}
+program_uses_argon2 :: proc() -> bool {return g.needs_argon2}
 program_uses_atomic_or_temp :: proc() -> bool {return g.needs_atomic_or_temp}
 program_uses_unicode :: proc() -> bool {return g.needs_unicode}
 

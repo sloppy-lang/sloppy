@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # `import std/crypto`'s OpenSSL part: what's published, in known.slop, and what a program does with it, in use.slop, each under ASan and UBSan with leak checks and again
-# in `--release`, as ASan bypasses the free lists. The `openssl` tool checks the signatures use.slop makes, and what a program pays is checked by what it links.
+# in `--release`, as ASan bypasses the free lists. Passwords are Argon2id, which OpenSSL has from 3.2, so passwords.slop is run only with that, and with an older
+# one it's checked that it doesn't build, and says why, while everything else here does. The `openssl` tool checks the signatures use.slop makes, and what a
+# program pays is checked by what it links.
 # The part that needs no OpenSSL has its known answers in tests/run/crypto*.slop, which run here in both ways too, and cross.slop is that part against the system's
 # own tools: `sha1sum` and the like, `openssl` and `base32`, with each hash taken by a file's path too. mutants.tsv is the list for tests/mutate.sh.
 set -u
@@ -36,7 +38,16 @@ openssl genpkey -algorithm rsa -pkeyopt rsa_keygen_bits:1024 -out "$work/rsa1024
 openssl genpkey -algorithm ec -pkeyopt ec_paramgen_curve:P-384 -out "$work/p384.pem" 2>/dev/null
 refused=("$work/encrypted.pem" "$work/rsa1024.pem" "$work/p384.pem")
 
+# Ubuntu 24.04's is 3.0.
+openssl_is=$(pkg-config --modversion libcrypto)
+if pkg-config --atleast-version=3.2 libcrypto; then argon2=true; else argon2=false; fi
+
 for flavour in sanitize release; do
+    if $argon2; then
+        build/sloppy build "--$flavour" -o "$work/passwords-$flavour" tests/crypto/passwords.slop || exit 1
+        timeout -k 5 300 "$work/passwords-$flavour" >"$work/passwords.out" 2>&1
+        expected passwords "$work/passwords.out" $?
+    fi
     for program in known use; do
         build/sloppy build "--$flavour" -o "$work/$program-$flavour" "tests/crypto/$program.slop" || exit 1
     done
@@ -172,6 +183,19 @@ check "openssl signs the same RS256 signature" bash -c "openssl dgst -sha256 -si
 check "openssl checks the PS256 signature" openssl dgst -sha256 -sigopt rsa_padding_mode:pss -sigopt rsa_pss_saltlen:32 -verify tests/jwt/keys/rsa_public.pem -signature "$work/ps256" "$work/message"
 check "openssl checks the Ed25519 signature" openssl pkeyutl -verify -rawin -pubin -inkey "$work/ed_public.pem" -in "$work/message" -sigfile "$work/ed25519"
 
+# A program with passwords, with an OpenSSL older than 3.2, doesn't build, and says what it needs.
+if ! $argon2; then
+    skip "passwords.slop: OpenSSL $openssl_is has no Argon2id, which it has from 3.2"
+    if build/sloppy build -o "$work/passwords" tests/crypto/passwords.slop >"$work/passwords.err" 2>&1; then
+        fail "passwords.slop builds with OpenSSL $openssl_is, which has no Argon2id"
+    elif grep -qF "are Argon2id, which OpenSSL has from 3.2" "$work/passwords.err"; then
+        pass "passwords.slop doesn't build with OpenSSL $openssl_is, and says it needs 3.2"
+    else
+        fail "passwords.slop doesn't build with OpenSSL $openssl_is, and should say it needs 3.2:"
+        tail -20 "$work/passwords.err"
+    fi
+fi
+
 # What a program pays. One that hashes, derives and makes UUIDs needs no OpenSSL, and one that signs needs libcrypto and not libssl.
 linked() { ldd "$1" | grep -qE "lib$2\."; }
 XDG_CACHE_HOME=$work/cache-plain build/sloppy build --release -o "$work/plain" tests/crypto/plain.slop || exit 1
@@ -180,6 +204,13 @@ if find "$work/cache-plain" -name 'sl_crypto_openssl.o' | grep -q .; then fail "
 if build/sloppy emit-c tests/crypto/plain.slop | grep -q sl_openssl_; then fail "plain.slop's C mentions it"; else pass "plain.slop's C doesn't mention it"; fi
 is "plain.slop works there" "$(sed -n 's|.*// expect: ||p' tests/crypto/plain.slop)" "$("$work/plain")"
 if linked "$work/use-release" crypto && ! linked "$work/use-release" ssl; then pass "use.slop links libcrypto and not libssl"; else fail "use.slop should link libcrypto and not libssl"; fi
+# Nor does one that signs and seals pay for passwords, which is what lets it build with OpenSSL 3.0, and one with passwords alone has none of the rest.
+XDG_CACHE_HOME=$work/cache-use build/sloppy build -o "$work/use-alone" tests/crypto/use.slop || exit 1
+if find "$work/cache-use" -name 'sl_crypto_argon2.o' | grep -q .; then fail "use.slop builds sl_crypto_argon2.c"; else pass "use.slop doesn't build sl_crypto_argon2.c"; fi
+if $argon2; then
+    XDG_CACHE_HOME=$work/cache-passwords build/sloppy build -o "$work/passwords-alone" tests/crypto/passwords.slop || exit 1
+    if find "$work/cache-passwords" -name 'sl_crypto_openssl.o' | grep -q .; then fail "passwords.slop builds sl_crypto_openssl.c"; else pass "passwords.slop doesn't build sl_crypto_openssl.c"; fi
+fi
 # Nor does a program pay for a hash it doesn't take. plain.slop has SHA-256 alone, so it has neither SHA-512's first round constant in it nor the five words SHA-1
 # starts from, which a program with every hash has both of.
 has_bytes() { LC_ALL=C grep -qaF "$(printf "$2")" "$1"; }

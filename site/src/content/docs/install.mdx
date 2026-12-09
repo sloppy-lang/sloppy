@@ -55,7 +55,7 @@ A few parts link a library of the system's. The compiler finds it with `pkg-conf
 | Alpine | `sqlite-dev` | `libpq-dev` | `openssl-dev` | `sdl3-dev sdl3_ttf-dev wayland-dev wayland-protocols` |
 | Homebrew | in the SDK | `libpq` | `openssl@3` | `sdl3 sdl3_ttf` |
 
-Gooey needs SDL 3.4 or newer, and a distribution's package may be older, so check what `pkg-config --modversion sdl3` says. Gooey on Linux also runs `wayland-scanner` as it builds, and embeds its fonts with C23's `#embed`, so it needs clang 19 or GCC 15, or newer. On a Mac, Homebrew keeps `libpq` and `openssl@3` out of the usual place. Their `lib/pkgconfig` directories go on `PKG_CONFIG_PATH`, as in `export PKG_CONFIG_PATH="$(brew --prefix openssl@3)/lib/pkgconfig:$PKG_CONFIG_PATH"`. macOS's own OpenSSL is LibreSSL, which isn't found. `crypto.hashPassword` and the rest of Argon2id need OpenSSL 3.2 or newer.
+Gooey needs SDL 3.4 or newer, and a distribution's package may be older, so check what `pkg-config --modversion sdl3` says. Gooey on Linux also runs `wayland-scanner` as it builds, and embeds its fonts with C23's `#embed`, so it needs clang 19 or GCC 15, or newer. On a Mac, Homebrew keeps `libpq` and `openssl@3` out of the usual place. Their `lib/pkgconfig` directories go on `PKG_CONFIG_PATH`, as in `export PKG_CONFIG_PATH="$(brew --prefix openssl@3)/lib/pkgconfig:$PKG_CONFIG_PATH"`. macOS's own OpenSSL is LibreSSL, which isn't found. TLS and signing need OpenSSL 3.0 or newer. `crypto.hashPassword` and the rest of Argon2id need OpenSSL 3.2 or newer: with an older one, as Ubuntu 24.04's 3.0, a program that hashes or checks a password doesn't build, and says so, and the rest works.
 
 ## One file with everything in it
 

@@ -1,7 +1,7 @@
 /*
- * The part of `import std/crypto` that's OpenSSL's: public-key signatures, AES-256-GCM and Argon2id. Only a program that reaches one of these functions builds this
- * and links libcrypto; `import std/jwt` checks its signatures here too. A key is held by the program as DER, SPKI for a public one and PKCS#8 for a private one, and is
- * made again for each use, so there's nothing to free or keep in step between threads. "JWT" in compiler/docs/internals.md says what that costs.
+ * The part of `import std/crypto` that's OpenSSL's: public-key signatures and AES-256-GCM, and Argon2id in sl_crypto_argon2.c, which OpenSSL has only from 3.2. Only
+ * a program that reaches one of these functions builds this and links libcrypto; `import std/jwt` checks its signatures here too. A key is held by the program as DER,
+ * SPKI for a public one and PKCS#8 for a private one, and is made again for each use, so there's nothing to free or keep in step between threads. "JWT" in compiler/docs/internals.md says what that costs.
  *
  * OpenSSL's error queue is per thread and fetch_tls.c reads it, so whatever fails here clears it before returning.
  */
@@ -13,7 +13,6 @@
 #include <openssl/ec.h>
 #include <openssl/err.h>
 #include <openssl/evp.h>
-#include <openssl/kdf.h>
 #include <openssl/param_build.h>
 #include <openssl/pem.h>
 #include <openssl/rand.h>
@@ -335,54 +334,4 @@ SlString *sl_openssl_open(const SlString *key, const SlString *sealed, const SlS
     }
     out[size] = 0;
     return sl_string_take((char *)out, size);
-}
-
-/* Where an Argon2id hash is made: on the blocking pool in a program with tasks, which mustn't touch the program's objects, so it writes here and the task reads it
- * after. */
-typedef struct {
-    unsigned char *hash;
-    size_t size;
-} Argon2;
-
-void *sl_openssl_argon2_new(int64_t size) {
-    Argon2 *job = calloc(1, sizeof *job);
-    if (!job || !(job->hash = calloc(1, (size_t)size))) abort();
-    job->size = (size_t)size;
-    return job;
-}
-
-void sl_openssl_argon2_free(void *handle) {
-    Argon2 *job = handle;
-    OPENSSL_cleanse(job->hash, job->size);
-    free(job->hash);
-    free(job);
-}
-
-/* RFC 9106's Argon2id, version 0x13, with `memory` in KiB. One thread, whatever `lanes` says, as the pool has others to run. False if OpenSSL won't, which is
- * only for parameters the caller has already refused, or no memory. */
-bool sl_openssl_argon2(void *handle, const SlString *password, const SlString *salt, int64_t memory, int64_t passes, int64_t lanes) {
-    Argon2 *job = handle;
-    EVP_KDF *kdf = EVP_KDF_fetch(NULL, "ARGON2ID", NULL);
-    EVP_KDF_CTX *ctx = kdf ? EVP_KDF_CTX_new(kdf) : NULL;
-    uint32_t m = (uint32_t)memory, t = (uint32_t)passes, p = (uint32_t)lanes, threads = 1, version = 0x13;
-    OSSL_PARAM params[] = {
-        OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_PASSWORD, (void *)password->bytes, (size_t)password->len),
-        OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_SALT, (void *)salt->bytes, (size_t)salt->len),
-        OSSL_PARAM_construct_uint32(OSSL_KDF_PARAM_ITER, &t),
-        OSSL_PARAM_construct_uint32(OSSL_KDF_PARAM_ARGON2_MEMCOST, &m),
-        OSSL_PARAM_construct_uint32(OSSL_KDF_PARAM_ARGON2_LANES, &p),
-        OSSL_PARAM_construct_uint32(OSSL_KDF_PARAM_THREADS, &threads),
-        OSSL_PARAM_construct_uint32(OSSL_KDF_PARAM_ARGON2_VERSION, &version),
-        OSSL_PARAM_construct_end(),
-    };
-    bool done = ctx && EVP_KDF_derive(ctx, job->hash, job->size, params) == 1;
-    EVP_KDF_CTX_free(ctx);
-    EVP_KDF_free(kdf);
-    ERR_clear_error();
-    return done;
-}
-
-SlString *sl_openssl_argon2_hash(void *handle) {
-    Argon2 *job = handle;
-    return sl_string_copy((const char *)job->hash, (int64_t)job->size);
 }
