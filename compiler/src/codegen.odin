@@ -10967,6 +10967,8 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 		return "  sl_stderr_write(sl_a0, true);\n  return 0;\n", true
 	case "stdin.readLine":
 		return aprintf("  SlString *line = sl_stdin_line(%s);\n  %s r = {{.tag = line ? 0 : 1}};\n  if (line) r.as.v_f_Some.sl_p0 = line;\n  return r;\n", g.tasks ? "sl_stdin_read" : "NULL", r), true
+	case "stdin.readFromC":
+		return g.tasks ? "  sl_stdin_wait_hook = sl_stdin_wait;\n  sl_stdin_read_hook = sl_stdin_read;\n  return 0;\n" : "  return 0;\n", true
 	case "stdin.readAll", "stdin.readBytes":
 		return aprintf("  SlFileResult x = sl_stdin_all(%s, %s);\n  %s r = {{.tag = x.text ? 0 : 1}};\n  if (x.text) r.as.v_f_Ok.sl_p0 = x.text;\n  else r.as.v_f_Err.sl_p0 = x.error;\n  return r;\n", f.name == "readAll" ? "true" : "false", g.tasks ? "sl_stdin_read" : "NULL", r), true
 	case "fs.rename", "fs.remove", "fs.mkdir":
@@ -11116,8 +11118,6 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 	case ".$clockNanos":
 		g.needs_tasks = true
 		return "  return (int64_t)sl_now_ns();\n", true
-	case ".$stdinOnTasks":
-		return g.tasks ? "  sl_stdin_wait_hook = sl_stdin_wait;\n  sl_stdin_read_hook = sl_stdin_read;\n  return 0;\n" : "  return 0;\n", true
 	case "program.stopping":
 		g.needs_tasks = true
 		return "  return sl_program_stopping();\n", true

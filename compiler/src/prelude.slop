@@ -1436,6 +1436,10 @@ fn MutBytes.toString(self): string { return "<${self.length} bytes>" } // only t
 fn fs.readBytes(path: string): Result<Bytes, Error> // whatever the file holds
 fn fs.writeBytes(path: string, data: Bytes, atomic: bool = false): Result<void, Error> { return fs.writeText(path, data.value, atomic: atomic) } // `fs.writeText` for bytes
 fn stdin.readBytes(): Result<Bytes, Error> // the rest of the input
+// For a package whose C reads stdin itself, with `sl_stdin_byte` from `sloppy.h`, as `term.readKey` does: from here, in a program with tasks, that waits
+// as `readLine` does, parking only the task that's waiting and letting the others run, where it would otherwise hold up its whole thread. What's read
+// either way is shared with `readLine`. It costs a program that never calls it nothing, and one without tasks nothing either.
+fn stdin.readFromC()
 
 // As a developer wants to see it: `Some("bob")`, not text to show users. It's `${value}`, except that a type with a `fn T.debug(self): string` of its own
 // shows as that, here and inside anything that holds one, so a value whose `toString` has a secret in it, as a URL's password, can leave it out, and
@@ -2703,7 +2707,6 @@ fn $unit(seed: int): float {
 }
 
 fn $clockNanos(): int // the monotonic clock, for uses that only need it to change
-fn $stdinOnTasks() // has `sl_stdin_byte` park only its task, in a program with tasks: `term` reads keys with it
 
 // Work that can be stopped from anywhere else, like an `AbortController`: `let stop = Cancel.new()`, then `stop.run(() => work())` where the work is, and
 // `stop.cancel()` from any task. The work stops at the next place it waits, as a cancelled task would, with its `defer`s run, and `run` returns `Err(Cancelled)`

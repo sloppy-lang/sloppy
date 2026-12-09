@@ -188,7 +188,7 @@ let NAMED: List<Key> = [.Enter, .Tab, .BackTab, .Backspace, .Escape, .Up, .Down,
 // distinguished from the start of a longer key by waiting 50 ms for the rest. Unrecognized keys are skipped.
 pub fn readKey(): Key? {
   stdout.flush()
-  $stdinOnTasks()
+  stdin.readFromC()
   let code = sl_term_read_key()
   if code < 0 { return None }
   let n = code & 0xFFFFFF

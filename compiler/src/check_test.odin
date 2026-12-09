@@ -1523,6 +1523,47 @@ fn main(args: List<string>): Result<void, Error> {
 	_ = os.remove_all(dir)
 }
 
+// A package whose C reads stdin a byte at a time, as `term`'s does, calls `stdin.readFromC()` first, and in a program with tasks its wait then parks only its
+// task: the other one here runs while it waits for what comes late. What waits so is only in a program that calls it and has tasks.
+@(test)
+c_that_reads_stdin_waits_as_a_task :: proc(t: ^testing.T) {
+	dir := "build/stdin_from_c"
+	write_program(t, dir, {{"a.slop", `import std/io { stdin }
+
+extern "bytes.h" {
+  fn count_bytes(): int
+}
+
+fn main() {
+  scope s {
+    s.spawn(() => {
+      stdin.readFromC()
+      print("read ${count_bytes()}")
+    })
+    s.spawn(() => print("the other ran"))
+  }
+  stdin.readFromC()
+  print(debug(stdin.readLine()))
+}
+`}, {"bytes.h", "#include \"sloppy.h\"\nstatic inline int64_t count_bytes(void) {\n  int64_t n = 0;\n  while (sl_stdin_byte(-1) >= 0) n++;\n  return n;\n}\n"}})
+	code, built := sloppy_in(".", "build", "--sanitize", "-o", fmt.tprintf("%s/bin", dir), dir)
+	testing.expectf(t, code == 0, "didn't build:\n%s", built)
+	run := fmt.tprintf("cd %s && (sleep 0.3; printf 'abc') | ./bin", dir)
+	state, stdout, stderr, _ := exec_through_signals(os.Process_Desc{command = {"bash", "-c", run}})
+	testing.expectf(t, state.exit_code == 0 && string(stdout) == "the other ran\nread 3\nNone\n", "exit %d: %q %s", state.exit_code, string(stdout), string(stderr))
+
+	c: string
+	code, c = sloppy_in(".", "emit-c", dir)
+	testing.expectf(t, code == 0 && strings.contains(c, "sl_stdin_wait_hook = sl_stdin_wait"), "with tasks it's set: exit %d", code)
+	write_program(t, dir, {{"a.slop", "import std/io { stdin }\nfn main() {\n  stdin.readFromC()\n  print(debug(stdin.readLine()))\n}\n"}})
+	code, c = sloppy_in(".", "emit-c", dir)
+	testing.expectf(t, code == 0 && !strings.contains(c, "sl_stdin_wait"), "without tasks there's nothing to set: exit %d", code)
+	write_program(t, dir, {{"a.slop", "fn main() {\n  scope s { s.spawn(() => print(\"x\")) }\n}\n"}})
+	code, c = sloppy_in(".", "emit-c", dir)
+	testing.expectf(t, code == 0 && !strings.contains(c, "sl_stdin_wait"), "and a program that never calls it has none of it: exit %d", code)
+	_ = os.remove_all(dir)
+}
+
 // ASan needs far more address space than this limits it to, so this one runs without it.
 @(test)
 the_server_survives_running_out_of_address_space :: proc(t: ^testing.T) {

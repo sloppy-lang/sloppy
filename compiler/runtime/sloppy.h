@@ -505,10 +505,10 @@ void sl_stderr_write(SlString *text, bool newline);
 typedef int64_t (*SlStdinRead)(char *into, size_t room);
 SlString *sl_stdin_line(SlStdinRead on); /* NULL at the end of the input */
 SlFileResult sl_stdin_all(bool text, SlStdinRead on);
-/* One byte of stdin, for `import std/term`, from what's been read already and then from stdin, so it and `stdin.readLine` share what each reads. Waits at most `wait_ns`, or
+/* One byte of stdin, for C of a library's own, as `term`'s, from what's been read already and then from stdin, so it and `stdin.readLine` share what each reads. Waits at most `wait_ns`, or
  * with no limit if it's negative. Gives the byte, -1 at the end of the input or if the task was stopped, or -2 if the time ran out. */
 int64_t sl_stdin_byte(int64_t wait_ns);
-/* What it waits and reads with: NULL, or in a program with tasks, tasks.c's, which park only the task, set where the program reads keys. `wait` waits up to `ns`
+/* What it waits and reads with: NULL, or in a program with tasks, tasks.c's, which park only the task, once `stdin.readFromC()` is called. `wait` waits up to `ns`
  * for something to read, and says 0 if there may be, 1 if the time ran out, or -2 if the task was stopped. Set only there, so other programs don't link them. */
 extern int (*sl_stdin_wait_hook)(int64_t ns);
 extern SlStdinRead sl_stdin_read_hook;
