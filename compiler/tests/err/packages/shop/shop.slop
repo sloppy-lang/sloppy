@@ -14,6 +14,8 @@ pub opaque type Id(string)
 pub opaque type Sealed = { n: int, pub shown: int, call: fn(): int }
 pub mutable opaque type Tally = { var count: int, pub var seen: int }
 pub opaque type Other = { n: int, pub also: int }
+pub opaque type Ticket = { code: string, pub seat: int }
+pub fn Ticket.code(self): string { return self.code } // how the code is read, where `ticket.code` can't be
 pub opaque type Choice =
   | Yes
   | No(int)

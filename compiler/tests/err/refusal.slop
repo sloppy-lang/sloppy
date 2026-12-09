@@ -34,15 +34,11 @@ fn written(n: int): Refusal {
   return Refusal { code: "too_small", message: "has to be at least ${n}" } // error: a `Refusal` can't be written out directly
 }
 
+// Its code and message are data, `pub` fields read anywhere, and a pattern reads them too. What a rule with no `else` keeps for the developer isn't.
 fn read(r: Refusal): string {
-  return r.code // error: the field `code` of `Refusal` is private to `prelude`
-}
-
-// The help names the method that reads it, and a pattern can't read what `.` can't.
-fn readAgain(r: Refusal): string {
-  let message = r.message // error: Call `.message()`, which `Refusal` has for it
+  let rule = r.rule // error: the field `rule` of `Refusal` is private to `prelude`
   return match r {
-    Refusal { code, .. } => "${code} ${message}" // error `code`: A pattern can't read it, as `.code` can't
+    Refusal { code, message, .. } => "${code} ${message} ${r.code} ${r.message} ${debug(rule)}"
   }
 }
 

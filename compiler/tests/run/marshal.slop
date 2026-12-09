@@ -165,8 +165,8 @@ fn main() {
 
   // A rule can say what it means, with a code to match on if it wants one, and that's all that changes.
   print(json.encode(json.decode<Tickets>(`{"adults":0,"children":0,"seat":"","range":{"from":2,"to":1}}`).err().expect("it's wrong"))) // expect: {"problems":[{"fields":["adults"],"code":"invalid","message":"has to be at least 1"},{"fields":["children"],"code":"too_small","message":"has to be at least 1 \"child\""},{"fields":["seat"],"code":"invalid","message":"this value isn't valid"},{"fields":["range.to","range.from"],"code":"backwards","message":"has to end after it starts"}]}
-  print(debug(Adults(text.length - text.length).err().map(e => e.message()))) // expect: Some("has to be at least 1")
-  print(debug(Seat(text.slice(0, to: 0)).err().map(e => e.message()))) // expect: Some("this value isn't valid")
+  print(debug(Adults(text.length - text.length).err().map(e => e.message))) // expect: Some("has to be at least 1")
+  print(debug(Seat(text.slice(0, to: 0)).err().map(e => e.message))) // expect: Some("this value isn't valid")
   print(debug(Seat(text.slice(0, to: 0)).err().map(e => "${e}"))) // expect: Some("this isn't a valid `Seat`, which has to satisfy `self != \"\"`")
 
   // Keys that are only the same once they've been read, either way.

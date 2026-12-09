@@ -37,7 +37,7 @@ fn internal(user: NewUser): Result<string> { return both(user).context("signing 
 fn shown<T>(made: Result<T, Refusal>): string {
   return match made {
     Ok(_) => "made"
-    Err(why) => "${why.code()} | ${why.message()} | ${why} | ${debug(why)}"
+    Err(why) => "${why.code} | ${why.message} | ${why} | ${debug(why)}"
   }
 }
 
@@ -50,10 +50,10 @@ fn main(args: List<string>) {
   print(shown(Nick(given.slice(0, to: n + 1)))) // expect: invalid | this value isn't valid | this isn't a valid `Nick`, which has to satisfy `self.length >= 2` | "this isn't a valid `Nick`, which has to satisfy `self.length >= 2`"
   print(shown(Short("${given}${given}"))) // expect: invalid | has to be at most 8 letters | has to be at most 8 letters | "has to be at most 8 letters"
   let written = Refusal.of("not_a_nick", "has to be at least 2 letters")
-  print("${written.code()} | ${written.message()} | ${written} | ${debug(written)}") // expect: not_a_nick | has to be at least 2 letters | has to be at least 2 letters | "has to be at least 2 letters"
+  print("${written.code} | ${written.message} | ${written} | ${debug(written)}") // expect: not_a_nick | has to be at least 2 letters | has to be at least 2 letters | "has to be at least 2 letters"
   print(debug(Nick(given.slice(0, to: n + 1)))) // expect: Err("this isn't a valid `Nick`, which has to satisfy `self.length >= 2`")
   print(debug(Pair { low: "b${n}", high: "a" })) // expect: Err("this isn't a valid `Pair`, which has to satisfy `\"\${self.low}\" <= \"\${self.high}\"`")
-  print(debug(Pair { low: n + 2, high: 1 }.err().map(why => why.message()))) // expect: Some("this value isn't valid")
+  print(debug(Pair { low: n + 2, high: 1 }.err().map(why => why.message))) // expect: Some("this value isn't valid")
   print(debug(Nick(given.slice(0, to: n + 1)).context("naming"))) // expect: Err("naming: this isn't a valid `Nick`, which has to satisfy `self.length >= 2`")
   print("${Email("ada@example.com${given.slice(0, to: n)}").expect("written out").value}") // expect: ada@example.com
 

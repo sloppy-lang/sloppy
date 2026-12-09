@@ -38,7 +38,7 @@ test "made from values, it's a Result" {
   }
   let made = Money { amount: d(amount), currency: currency }
   assert made.isOk() == ok
-  if let Err(e) = made { assert e.message() == "the amount has more places than its currency has" }
+  if let Err(e) = made { assert e.message == "the amount has more places than its currency has" }
 }
 
 test "new rounds by the mode it's given, and zero is nothing in a currency" {

@@ -4244,16 +4244,16 @@ test fn $floatAfter(x: float): float {
 // `Refusal.of` makes one, and `with` can't change one, as that would let its text be worked out. It's last, so other programs' C keeps its
 // line numbers.
 //
+// `code` is what a client acts on, as `not_a_date`, and `message` what it's shown, as "this isn't a date like 2026-11-02": data, read as fields.
 // `rule` is for a developer, and only the compiler sets it: for a rule with no `else`, which has no words of its own for a client, it's the type
 // and the rule as written, as "this isn't a valid `Slug`, which has to satisfy `self.length > 3`". It's what `toString` and `debug` say, so a
 // panic, a log line and `.context(...)` name what broke; `message` stays "this value isn't valid", as a type's name and rule are the program's own.
-opaque type Refusal = { code: string, message: string, rule: string? }
+// It isn't `pub`: `"${e}"` is the way to it, so a program can't tell a `Refusal` with a rule from one without, and `match` on it.
+opaque type Refusal = { pub code: string, pub message: string, rule: string? }
 
 // One whose code and message are written where it's called, as `Refusal.of("not_a_date", "this isn't a date like 2026-11-02")`: text with nothing
 // worked out in it, or a `comptime` parameter that's given such text. A code is lower_snake_case, about the kind of mistake. A message says what's
 // wrong without the value, which whoever reads it sent or typed, and what's wanted instead.
 fn Refusal.of(comptime code: string, comptime message: string): Refusal { return Refusal { code, message, rule: None } }
-fn Refusal.code(self): string { return self.code } // what a client acts on, as `not_a_date`
-fn Refusal.message(self): string { return self.message } // what a client is shown, as "this isn't a date like 2026-11-02"
 fn Refusal.toString(self): string { return self.rule ?? self.message } // for a developer: a rule with no `else` as written, or the message, so `.context("doing what")` makes an `Error` of it
 fn Refusal.debug(self): string { return $source(self.rule ?? self.message) } // what `toString` says as a literal, as an `Error` is shown inside `Err(...)`

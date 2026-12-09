@@ -8043,7 +8043,7 @@ check_field_is_visible :: proc(t: ^Type, name: string, pos: Pos, end: int) {
 	#partial switch t.kind {
 	case .Named, .Variant:
 		if !field_is_hidden(t.info, name) do return
-		// A method of the same name is how the type shows it, as `Refusal.code()` does.
+		// A method of the same name is how the type shows it, as `Ticket.code()` does in tests/err/packages.
 		help := name in t.info.methods ? fmt.tprintf("Call `.%s()`, which `%s` has for it.", name, qualified_name(t.info)) : "An `opaque` type only shows the fields marked `pub`."
 		error(pos, end, fmt.tprintf("the field `%s` of `%s` is private to `%s`", name, qualified_name(t.info), t.info.pkg.path), help)
 	case .Set:

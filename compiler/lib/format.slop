@@ -164,4 +164,4 @@ pub fn TooLarge.$said(self): string {
 
 // A value the client sent, refused, at the place in `Root` it came from: `format.located(@Booking.from, why)` for a `PlainDate.unmarshal(text)` that failed with
 // one. A `Refusal` says a value broke a rule, not whose value it was; this says it was the client's. Its code and message are the `Refusal`'s, written out where it was made.
-pub fn located<Root, T>(at: Located<Root, T>, why: Refusal): ProblemIn<Root> { return ProblemIn { $at: [at.$path().$steps], code: why.code(), message: why.message() } }
+pub fn located<Root, T>(at: Located<Root, T>, why: Refusal): ProblemIn<Root> { return ProblemIn { $at: [at.$path().$steps], code: why.code, message: why.message } }

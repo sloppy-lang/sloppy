@@ -11,7 +11,7 @@ fn fromMap<T>(values: Map<string, string>): Result<T, List<string>> {
     if parts[i] is None { missing.push(f.name) }
   }
   if missing.length > 0 { return Err(missing.freeze()) }
-  return T { inline for i, f in fieldsOf<T>() { f: parts[i].expect(f.name) } }.mapErr(e => [e.message()])
+  return T { inline for i, f in fieldsOf<T>() { f: parts[i].expect(f.name) } }.mapErr(e => [e.message])
 }
 
 fn read<F>(text: string?): F? {

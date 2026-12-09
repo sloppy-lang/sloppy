@@ -61,7 +61,7 @@ fn main() {
   print(json.write(json.parse("[1e400, -0.0, 123456789012345678901234567890]").expect("it's JSON"))) // expect: [1e400,-0.0,123456789012345678901234567890]
   let refused = ["1}, \"x\": {", "", "01", "1.", ".5", "+1", "0x1F", "NaN", "1e"].filter(text => numeral(text).isErr())
   print("${refused.length}") // expect: 9
-  if let Err(why) = numeral("") { print(why.message()) } // expect: this has to be a number as JSON writes one, such as `-12.5e3`
+  if let Err(why) = numeral("") { print(why.message) } // expect: this has to be a number as JSON writes one, such as `-12.5e3`
   // YAML's `.inf` can be in a `Value`, and JSON can't have it.
   print("${catchPanic(() => json.write(json.Value.Number(json.Numeral(".inf")))).isErr()}") // expect: true
   // What isn't JSON says where.

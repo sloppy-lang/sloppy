@@ -72,6 +72,14 @@ fn hiddenFields(sealed: shop.Sealed, tally: shop.Tally, maybe: shop.Sealed?, eit
   print("${a} ${debug(b)} ${c} ${d} ${e} ${f} ${g}")
 }
 
+// The help names the method that reads a hidden field, and a pattern can't read what `.` can't.
+fn hiddenButRead(ticket: shop.Ticket): string {
+  let code = ticket.code // error: Call `.code()`, which `shop.Ticket` has for it
+  return match ticket {
+    shop.Ticket { code, seat } => "${code} ${seat}" // error `code`: A pattern can't read it, as `.code` can't. Name the whole value, as `p => ...`, and call `p.code()`, which `shop.Ticket` has for it.
+  }
+}
+
 // Two imports with the same name are fine, until it's used.
 fn clashes() {
   let a = shared() // error: `shared` could be from `one` or from `two`
