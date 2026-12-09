@@ -1,0 +1,57 @@
+// A create handler: the body is a view of the record that ends with `..`, so it's read as a record of its own, and `into` makes the record
+// from it with what the server sets. The document says what the body is: its fields, all required, and nothing of what it's part of.
+import std/http
+import std/json
+import std/openapi
+
+type Locale =
+  | En
+  | Nb
+type User: Marshal = { id: int, givenName: string, familyName: string, email: string, locale: Locale = .En }
+type NewUser = view User { givenName, familyName, email, .. }
+// Without `..`, a view that leaves fields out is read into what it's of, so it can only be written.
+type UserCard: Marshal = view User { id, givenName }
+
+fn routes() {
+  return http.api(collect: openapi.collector())
+    .post<Body = NewUser>("/users", req => {
+      let user = req.body into User { id: 7, email: req.body.email.lower(), .. }
+      return Ok(user)
+    })
+    .get("/card", _ => Ok(UserCard.from(User { id: 1, givenName: "Ada", familyName: "Lovelace", email: "ada@example.com" })))
+}
+
+fn main() {
+  let api = routes()
+  for body in ["{\"givenName\": \"Ada\", \"familyName\": \"Lovelace\", \"email\": \"Ada@Example.com\"}", "{\"givenName\": \"Ada\"}"] {
+    let answer = api.app.handle(http.request("POST", "/users", body: body))
+    print("${answer.status} ${answer.body}")
+  }
+  // expect: 200 {"id":7,"givenName":"Ada","familyName":"Lovelace","email":"ada@example.com","locale":"En"}
+  // expect: 400 {"type":"about:blank","title":"Bad Request","status":400,"code":"invalid_request","problems":[{"fields":["familyName"],"code":"missing","message":"this has to be there, as text","in":"body"},{"fields":["email"],"code":"missing","message":"this has to be there, as text","in":"body"}]}
+  print(debug(json.decode<NewUser>("{\"givenName\": \"A\", \"familyName\": \"B\", \"email\": \"c\"}"))) // expect: Ok(NewUser { givenName: "A", familyName: "B", email: "c" })
+  print(json.encode(json.decode<NewUser>("{\"givenName\": \"A\", \"familyName\": \"B\", \"email\": \"c\"}") ?? NewUser.from(User { id: 0, givenName: "", familyName: "", email: "" }))) // expect: {"givenName":"A","familyName":"B","email":"c"}
+
+  let document = openapi.document(api, title: "Users", version: "1")
+  let at = document.indexOf("\"NewUser\": {") ?? 0
+  print(document.slice(at, to: document.indexOf("\"ProblemDetails\"") ?? at).trim())
+  // expect: "NewUser": {
+  // expect:         "type": "object",
+  // expect:         "properties": {
+  // expect:           "givenName": {
+  // expect:             "type": "string"
+  // expect:           },
+  // expect:           "familyName": {
+  // expect:             "type": "string"
+  // expect:           },
+  // expect:           "email": {
+  // expect:             "type": "string"
+  // expect:           }
+  // expect:         },
+  // expect:         "required": [
+  // expect:           "givenName",
+  // expect:           "familyName",
+  // expect:           "email"
+  // expect:         ]
+  // expect:       },
+}

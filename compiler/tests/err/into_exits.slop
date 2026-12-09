@@ -1,0 +1,72 @@
+// Nothing in `into`'s braces leaves the function it's in, so what's made is made whole or not started. A closure written in the braces
+// is a function of its own, and a loop written in them can be left: `tests/run/into.slop` has both.
+type User = { id: int, name: string, age: int }
+type NewUser = { name: string, age: int }
+
+fn newId(): Result<int> {
+  return Ok(7)
+}
+
+fn adult(age: int): int? {
+  return if age >= 18 { age } else { None }
+}
+
+fn tried(body: NewUser): Result<User> {
+  return Ok(body into User { id: try newId() }) // error `try`: `try` can't go in `into`'s braces, where it would leave the function partway through making a `User`
+}
+
+fn returned(body: NewUser): User? {
+  return body into User {
+    id: 7,
+    age: if body.age < 0 { return None } else { body.age }, // error `return`: `return` can't go in `into`'s braces, where it would leave the function partway through making a `User`
+  }
+}
+
+fn letElse(body: NewUser): User? {
+  return body into User {
+    id: 7,
+    age: {
+      let age = adult(body.age) else { return None } // error `return`: a `let`'s `else` can't `return` in `into`'s braces
+      age
+    },
+  }
+}
+
+fn broken(bodies: List<NewUser>): List<User> {
+  var made: List<User> = []
+  for body in bodies {
+    made = made.add(body into User { id: 7, age: if body.age < 0 { break } else { body.age } }) // error `break`: `break` can't go in `into`'s braces to leave the loop around it, partway through making a `User`
+  }
+  return made
+}
+
+fn skipped(bodies: List<NewUser>): List<User> {
+  var made: List<User> = []
+  for body in bodies {
+    made = made.add(body into User {
+      id: 7,
+      age: {
+        let age = adult(body.age) else { continue } // error `continue`: a `let`'s `else` can't `continue` in `into`'s braces
+        age
+      },
+    })
+  }
+  return made
+}
+
+fn continued(bodies: List<NewUser>): List<User> {
+  var made: List<User> = []
+  for body in bodies {
+    made = made.add(body into User { id: 7, age: if body.age < 0 { continue } else { body.age } }) // error `continue`: `continue` can't go in `into`'s braces to leave the loop around it
+  }
+  return made
+}
+
+fn main() {
+  let _ = tried(NewUser { name: "a", age: 1 })
+  let _ = returned(NewUser { name: "a", age: 1 })
+  let _ = letElse(NewUser { name: "a", age: 1 })
+  let _ = broken([])
+  let _ = continued([])
+  let _ = skipped([])
+}

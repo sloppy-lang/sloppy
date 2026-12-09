@@ -1,0 +1,115 @@
+// `value into Type { ... }`: the literal of `Type` with the braces' fields and each of the value's, matched by name. Every field of the value is
+// copied or read in the braces, a default is taken only where they end with `..`, and what's copied is read before anything in them runs.
+type Email(string) where self.contains("@") else "an email has an @ in it"
+type User = { id: int, name: string, email: Email, tags: List<string>, locale: string = "en" }
+type NewUser = { id: string, name: string, email: Email, tags: string }
+
+fn parsed(text: string): Result<int> {
+  return if text.length > 0 { Ok(text.length) } else { Err(Error("empty")) }
+}
+fn orZero(f: fn(): Result<int>): int { return f() ?? 0 }
+
+// A field the braces give can read the source's, anywhere: in an argument, a closure or a string's `${}`. Nothing in the braces leaves the
+// function, but a closure written there is a function of its own, with its own `try` and `return`, and a loop written there can be left.
+fn made(body: NewUser): User {
+  return body into User {
+    id: orZero(() => Ok(try parsed(body.id))),
+    tags: ["a", "b", "c"].map(t => {
+      if t == "c" { return "${t}?" }
+      return "${t}${body.tags}"
+    }),
+    name: {
+      var n = ""
+      for w in ["", body.name, "stop", "never"] {
+        if w == "" { continue }
+        if w == "stop" { break }
+        n = "${n}${w}"
+      }
+      n
+    },
+    ..
+  }
+}
+
+// A record with a rule is made as its literal is, so what's made is a `Result`, and a `try` in front of the whole `into` is outside the braces.
+type Adult = { name: string, age: int } where self.age >= 18 else "has to be 18"
+type Person = { name: string, age: int }
+fn adult(p: Person): Result<Adult> { return Ok(try p into Adult {}) }
+
+// A view of the target says which field each of its own is of, and so does a view of that view.
+type R = { a: int, b: int, c: int = 9 }
+type W = view R { x = a, b }
+type W2 = view W { y = x, b }
+
+// A variant, a generic record, and a field of what's made.
+type Shape =
+  | Circle { r: int, name: string }
+  | Dot
+type Page<T> = { items: List<T>, next: int }
+type Half<T> = { items: List<T> }
+type Body = { name: string }
+type Account = { id: int, name: string, locale: string = "en" }
+type Request = { body: Body }
+
+// An opaque record's fields are its package's own, and this is its package.
+opaque type Secret = { name: string }
+fn Secret.of(name: string): Secret { return Secret { name } }
+
+// What it is, inside a generic function, is what its type parameter is made.
+fn page<T>(h: Half<T>, next: int): Page<T> { return h into Page { next } }
+
+type Pipe = { into: string }
+type Funnel = {}
+fn Funnel.into(self, n: int): int { return n * 2 }
+
+fn tick(log: MutList<string>, what: string): int {
+  log.push(what)
+  return log.length
+}
+
+fn main() {
+  let ada = Email("ada@example.com")
+  print(debug(made(NewUser { id: "abc", name: "Ada", email: ada, tags: "!" }))) // expect: User { id: 3, name: "Ada", email: "ada@example.com", tags: ["a!", "b!", "c?"], locale: "en" }
+  print("${made(NewUser { id: "", name: "Ada", email: ada, tags: "!" }).id}") // expect: 0
+  print(debug(adult(Person { name: "Bo", age: 20 }))) // expect: Ok(Adult { name: "Bo", age: 20 })
+  print(debug(adult(Person { name: "Cy", age: 3 }))) // expect: Err("has to be 18")
+
+  let w = W.from(R { a: 1, b: 2, c: 3 })
+  print(debug(w into R { c: 3 })) // expect: R { a: 1, b: 2, c: 3 }
+  let w2 = W2.from(w)
+  print(debug(w2 into R { .. })) // expect: R { a: 1, b: 2, c: 9 }
+
+  let n = Body { name: "n" }
+  print(debug(n into Shape.Circle { r: 1 })) // expect: Circle { r: 1, name: "n" }
+  let h = Half { items: [1, 2] }
+  print(debug(h into Page<int> { next: 3 })) // expect: Page { items: [1, 2], next: 3 }
+  print(debug(page(Half { items: ["x"] }, 4))) // expect: Page { items: ["x"], next: 4 }
+  let b = Body { name: "ann" }
+  print(b into Account { id: 1, .. }.name) // expect: ann
+  print(debug(b into Account { id: 1, .. } with { id: 2 })) // expect: Account { id: 2, name: "ann", locale: "en" }
+  let req = Request { body: Body { name: "from a field" } }
+  print(debug(req.body into Account { id: 5, locale: "nb" })) // expect: Account { id: 5, name: "from a field", locale: "nb" }
+  let s = Secret.of("hidden")
+  print(debug(s into Body {})) // expect: Body { name: "hidden" }
+  print("${s into Body {}.name.length}") // expect: 6
+
+  // The source is read once, first: what's copied is what it was before the braces ran, and the braces then run in the order they're written.
+  var m = Body { name: "first" }
+  let log = MutList.empty<string>()
+  let u = m into Account {
+    locale: "${tick(log, "locale")} ${m.name}",
+    id: {
+      m = Body { name: "second" }
+      tick(log, "id")
+    },
+  }
+  print("${u.name} ${u.locale} ${u.id} ${m.name}") // expect: first 1 first 2 second
+  print(log.join(", ")) // expect: locale, id
+
+  // `into` is a word only between a value and a type's literal, so a name can still be `into`.
+  let into = 3
+  print("${into}") // expect: 3
+  let pipe = Pipe { into: "a field" }
+  print(pipe.into) // expect: a field
+  print("${Funnel {}.into(2)}") // expect: 4
+}

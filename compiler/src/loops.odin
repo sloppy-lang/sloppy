@@ -423,6 +423,9 @@ walk_expr :: proc(w: ^Walker, e: ^Expr) {
 	case With_Expr:
 		walk_expr(w, v.base)
 		for field in v.fields do walk_expr(w, field.value)
+	case Into_Expr:
+		walk_expr(w, v.base)
+		walk_expr(w, v.literal)
 	case Lambda:
 		// A closure's loops are its own, and a `return` in it doesn't leave the loop around it.
 		outer := w.open

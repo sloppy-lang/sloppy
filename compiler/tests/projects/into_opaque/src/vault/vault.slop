@@ -1,0 +1,6 @@
+// An opaque record: its fields are this package's own, so another package can't copy them with `into`.
+pub opaque type Secret = { name: string, pub shown: string }
+pub fn Secret.of(name: string): Secret { return Secret { name, shown: "x" } }
+// Here, in its own package, `into` reads its fields as anything here can.
+pub type Named = { name: string, shown: string }
+pub fn Secret.named(self): Named { return self into Named {} }

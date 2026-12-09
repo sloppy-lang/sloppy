@@ -121,11 +121,12 @@ The compiler reports these too, where they're written.
 
 ## Views and changes
 
-- What a client may change of a record, and what it sees: `type UpdateUser = changes User { name, nickname }` has a `FieldChange<T>` for each field, `Keep` unless a literal sets `.Set(x)`.
-- `patch.applyTo(user)` returns the changed `User` or what's wrong with it, and never panics.
+- What a client may change: `type UpdateUser = changes User { name, nickname }` has a `FieldChange<T>` per field, `Keep` unless set as `.Set(x)`.
+- `patch.applyTo(user)` gives the changed `User` or what's wrong, never panicking.
 - A change is encoded as JSON Merge Patch, and `update users set ${patch} where ...` sends only what it sets.
-- `type UserCard = view User { id, shown = label }` lists fields and methods that take only `self`, and `UserCard.from(user)` creates one.
-- A view or change of a generic record declares its type parameters: `type BoxOut<T> = view Box<T> { value }`.
+- `type UserCard = view User { id, shown = label }` lists fields and methods taking only `self`; `UserCard.from(user)` makes one.
+- One of a generic record declares its parameters: `type BoxOut<T> = view Box<T> { value }`.
+- `body into User { id: 7, .. }` is `User`'s literal with `body`'s fields copied: each is copied or read; `..` takes defaults.
 
 ## Servers and clients
 
@@ -183,7 +184,7 @@ The compiler reports these too, where they're written.
 
 - A type can be encoded without declaring anything: `json.encode(order)` and `json.decode<Order>(text)` work for any record, union or type of one value whose fields can be.
 - One holding a function, an `Atom`, a channel, a `mutable type` or an interface's value is an error where it's encoded or decoded, naming the path to the field. A value held as an `interface Sent: Marshal`, whose types must say `Marshal`, is encoded as what it holds, and can't be decoded.
-- Encoding and decoding are checked separately: a view listing every field of its source can be decoded into it, and one leaving a field out only encoded.
+- A view listing all its source's fields is decoded into it, one ending with `..` as itself, any other only encoded.
 - An `opaque type`, or one with its own `marshal`, declares its encoded form, as in `Marshal<string>`.
 
 ## Reading types at compile time

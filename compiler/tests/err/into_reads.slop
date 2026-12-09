@@ -1,0 +1,45 @@
+// What counts as reading a field of `into`'s source: `body.nickname`, where `body` is the source itself. Another `body` the braces declare
+// isn't it, nor is the source passed whole or under another name.
+type Name(string) where self.length > 0
+type User = { id: int, givenName: Name }
+type Extra = { givenName: Name, nickname: string }
+
+fn read(body: Extra): User {
+  return body into User { id: body.nickname.length }
+}
+fn readInAClosure(body: Extra, names: List<string>): User {
+  return body into User { id: names.map(n => "${n}${body.nickname}").length }
+}
+fn readInAMatch(body: Extra): User {
+  return body into User {
+    id: match body.nickname.length {
+      0 => 0
+      n => n + 1
+    },
+  }
+}
+
+fn shadowedByAClosure(body: Extra, others: List<Extra>): User {
+  return body into User { id: others.map(body => body.nickname.length).length } // error `body`: `Extra.nickname` has no place in `User`, and nothing in the braces reads it
+}
+
+fn shadowedByALet(body: Extra, other: Extra): User {
+  return body into User { // error `body`: `Extra.nickname` has no place in `User`, and nothing in the braces reads it
+    id: {
+      let body = other
+      body.nickname.length
+    },
+  }
+}
+
+fn count(e: Extra): int { return e.nickname.length }
+fn passedWhole(body: Extra): User {
+  return body into User { id: count(body) } // error `body`: `Extra.nickname` has no place in `User`, and nothing in the braces reads it
+}
+
+fn anAlias(body: Extra): User {
+  let same = body
+  return body into User { id: same.nickname.length } // error `body`: `Extra.nickname` has no place in `User`, and nothing in the braces reads it
+}
+
+fn main() {}

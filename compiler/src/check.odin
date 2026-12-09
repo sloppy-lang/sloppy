@@ -124,6 +124,7 @@ Loop_Target :: struct {
 	stmt:    ^Stmt,
 	no_loop: string,
 	inline:  bool, // the nearest is an `inline for`, which isn't a loop once it's been unrolled
+	into:    string, // in `into`'s braces, with the nearest loop around the `into`: what it makes
 }
 
 // What's being checked: a function, a test or a lambda. `return` and `try` refer to this.
@@ -147,6 +148,8 @@ Body :: struct {
 	first_try: ^Expr,
 	in_template: bool, // what's written for a `StringTemplate` parameter, which might never run
 	bare_call: string, // a trailing block with no `=>`, where `return` and `try` can't go: what to write instead
+	into: string, // `into`'s braces, which nothing can leave the function from: what it makes. A closure in them is a body of its own
+	in_else: bool, // a `let`'s `else`, which is said to be what leaves
 	last_stmt: ^Stmt, // a function's last statement, where a value is a missing `return`
 	last_is_value: bool,
 	started_let: string, // the value of a top-level `let` that's worked out at start, which has nowhere for `try` or `return` to go
@@ -222,6 +225,7 @@ Checker :: struct {
 	lambda_depth: int,
 	// The bindings a lambda has captured, per lambda being checked.
 	lets:         [dynamic]^Binding,
+	into_reading: [dynamic]^Into_Reading, // each `into` whose braces are being checked, innermost last: see `check_into`
 	open_paths:   [dynamic]^Expr, // each `@Page.total` in what's being checked, whose `T` has to be worked out by its end, and each `@.total` waiting to learn what it starts from. See paths.odin
 	path_roots:   map[^Expr]^Type, // what each `@.` that had to wait turned out to start from, for the body's next pass
 	can_pass_again: bool, // whether what's being checked is checked again when a pass finds more, as a function's body is
@@ -5927,6 +5931,9 @@ test_walk_expr :: proc(w: ^Test_Walk, e: ^Expr) {
 	case With_Expr:
 		test_walk_expr(w, v.base)
 		for field in v.fields do test_walk_expr(w, field.value)
+	case Into_Expr:
+		test_walk_expr(w, v.base)
+		test_walk_expr(w, v.literal)
 	case Lambda:
 		test_walk_expr(w, v.body)
 	case Binary:
@@ -6277,7 +6284,13 @@ check_stmt :: proc(s: ^Stmt) {
 	case Return_Stmt:
 		check_return(s, v)
 	case Jump_Stmt:
-		if c.body.loop.inline {
+		if c.body.loop.into != "" && c.body.in_else {
+			word := v.is_continue ? "continue" : "break"
+			error(s.pos, s.end, fmt.tprintf("a `let`'s `else` can't `%s` in `into`'s braces, which would leave the loop around it partway through making a `%s`", word, c.body.loop.into), "If it's for a field the client sent, give that field the type that checks it, as `email: Email` in the body's type or its view, and decoding it says which field is wrong. If it's the server's own, write the `let ... else` before the `into`, and the name it gives in the braces.")
+		} else if c.body.loop.into != "" {
+			word := v.is_continue ? "continue" : "break"
+			error(s.pos, s.end, fmt.tprintf("`%s` can't go in `into`'s braces to leave the loop around it, partway through making a `%s`", word, c.body.loop.into), fmt.tprintf("Decide before the `into`, and `%s` from there. A loop written in the braces can be left with `%s`.", word, word))
+		} else if c.body.loop.inline {
 			word := v.is_continue ? "continue" : "break"
 			keep_said(error(s.pos, s.end, fmt.tprintf("`%s` can't leave an `inline for`", word), "Use a plain `for` inside it for a loop to leave. An `inline for` is its body copied once for each field, so there's no loop."))
 		} else if c.body.loop.stmt == nil {
@@ -6437,7 +6450,10 @@ check_let_pattern :: proc(s: ^Stmt, v: Let_Stmt) {
 	if v.otherwise != nil {
 		look_inside_optional(v.pattern, value)
 		push_scope()
+		saved_else := c.body.in_else
+		c.body.in_else = true
 		check_block(v.otherwise, nil, false)
+		c.body.in_else = saved_else
 		pop_scope()
 		if !block_diverges(v.otherwise) {
 			at, end := else_at(v)
@@ -6503,7 +6519,10 @@ check_let :: proc(s: ^Stmt, v: Let_Stmt) {
 		}
 		push_scope()
 		if v.err_name != "" do c.bindings[rawptr(uintptr(s) + 1)] = declare(v.err_name, err, false, v.err_pos, v.err_pos.offset + len(v.err_name))
+		saved_else := c.body.in_else
+		c.body.in_else = true
 		check_block(v.otherwise, nil, false)
+		c.body.in_else = saved_else
 		pop_scope()
 		if !block_diverges(v.otherwise) {
 			at, end := else_at(v)
@@ -6720,6 +6739,16 @@ check_return :: proc(s: ^Stmt, v: Return_Stmt) {
 	}
 	if body.bare_call != "" {
 		error(s.pos, s.pos.offset + len("return"), "a block after a call is a closure, so `return` here would leave only the block, and not the function it's in", bare_block_help("return", body.bare_call))
+		if v.value != nil do check_expr(v.value, nil)
+		return
+	}
+	if body.into != "" && body.in_else {
+		error(s.pos, s.pos.offset + len("return"), fmt.tprintf("a `let`'s `else` can't `return` in `into`'s braces, where it would leave the function partway through making a `%s`", body.into), "If it's for a field the client sent, give that field the type that checks it, as `email: Email` in the body's type or its view, and decoding it says which field is wrong. If it's the server's own, write the `let ... else` before the `into`, and the name it gives in the braces.")
+		if v.value != nil do check_expr(v.value, nil)
+		return
+	}
+	if body.into != "" {
+		error(s.pos, s.pos.offset + len("return"), fmt.tprintf("`return` can't go in `into`'s braces, where it would leave the function partway through making a `%s`", body.into), "If it's for a field the client sent, give that field the type that checks it, as `email: Email` in the body's type or its view, and decoding it says which field is wrong. If it's the server's own, decide before the `into`, as `let id = newId() else { return ... }`, and write `id` in the braces. A closure in the braces can `return`, as that leaves only the closure.")
 		if v.value != nil do check_expr(v.value, nil)
 		return
 	}
@@ -7280,6 +7309,8 @@ check_expr_inner :: proc(e: ^Expr, expected: ^Type) -> ^Type {
 		return check_path(e, v, expected)
 	case With_Expr:
 		return check_with(e, v, expected)
+	case Into_Expr:
+		return check_into(e, v, expected)
 	case Lambda:
 		return check_lambda(e, v, expected)
 	case Binary:
@@ -8430,6 +8461,7 @@ check_field :: proc(e: ^Expr, v: Field_Expr, expected: ^Type) -> ^Type {
 	}
 	check_field_is_visible(unwrapped, v.name, v.name_pos, v.name_end)
 	if reads_held(unwrapped, v.name) do check_may_read(unwrapped.info, v.name_pos, v.name_end)
+	for reading in c.into_reading do if into_source_is(v.base, reading.source) && !slice.contains(reading.read[:], v.name) do append(&reading.read, v.name)
 	if optional {
 		inner := prune(f.type)
 		if inner.kind == .Named && inner.info == option_info do return inner
@@ -10715,6 +10747,8 @@ check_record_fields :: proc(e: ^Expr, fields: []Record_Field, target: Record_Tar
 @(private = "file")
 check_record :: proc(e: ^Expr, v: Record_Lit, expected: ^Type) -> ^Type {
 	if each := each_of(e); each != nil do return check_each(e, v, each)
+	// A literal leaves out a field with a default without saying so, so it has no rest to say.
+	if v.rest do error(v.rest_pos, v.rest_pos.offset + 2, "`..` is for `into`'s braces, where it gives the fields nothing gives their defaults", "A literal leaves out a field that has a default without saying so. Take the `..` out.")
 	target: Record_Target
 	ok := true
 	if v.undotted {
@@ -10878,6 +10912,249 @@ check_with :: proc(e: ^Expr, v: With_Expr, expected: ^Type) -> ^Type {
 		return asked(made)
 	}
 	return made
+}
+
+// An `into` whose braces are being checked: what's before it, checked, and the fields of it that the braces read. A read is `body.email`, as
+// in `body.email.trim()` or `f(body.email)`, wherever it is in them, where `body` is the name `into` was given, and not another `body` the
+// braces declared. See `check_field`, which notes each.
+Into_Reading :: struct {
+	source: ^Expr,
+	read:   [dynamic]string,
+}
+
+// Whether `e`, checked, is `source`: the same name, meaning the same thing, or the same field of it.
+into_source_is :: proc(e, source: ^Expr) -> bool {
+	if e == nil || source == nil do return false
+	#partial switch x in e.v {
+	case Ident:
+		s, ok := source.v.(Ident)
+		if !ok || s.name != x.name do return false
+		#partial switch r in e.res {
+		case Res_Local:
+			o, same := source.res.(Res_Local)
+			return same && o.binding == r.binding
+		case Res_Const:
+			o, same := source.res.(Res_Const)
+			return same && o.binding == r.binding
+		}
+	case Field_Expr:
+		s, ok := source.v.(Field_Expr)
+		return ok && s.name == x.name && !x.optional && into_source_is(x.base, s.base)
+	}
+	return false
+}
+
+// Where a field of `into`'s source goes in what's made: the field of the same name, or, where the source is a view of what's made (or a view of
+// one), the field the view says it's of, so `x = a` goes into `a`. A method the view lists was worked out from what it's of, so it's left out,
+// as reading the view back leaves it out.
+@(private = "file")
+into_field_of :: proc(from: ^Type_Decl, name: string, made: ^Type_Decl) -> (to: string, method: bool) {
+	at, d, called := name, from, false
+	for d != nil && d.derived != nil && !d.derived.changes && d != made {
+		if view_calls(d, at) do called = true
+		found := false
+		for item in d.derived.items do if item.name == at {
+			at, found = item.from != "" ? item.from : item.name, true
+			break
+		}
+		if !found do break
+		d = d.derived.target
+	}
+	if made != nil && d == made && d != from do return at, called
+	return name, false
+}
+
+// `body into User { id: newId() }`: the literal `User { givenName: body.givenName, ..., id: newId() }`, which it becomes before it's checked, so it
+// types as that literal does, a `Result` where `User` has a rule, and its C is the literal's.
+//
+// - Every field of `body` is either copied, into the field of `User` it goes to, or read in the braces, as `email: Email.lower(body.email)`, so
+//   nothing is dropped. A field the braces give is the braces', so with `id` in them, `body.id` has to be read there.
+// - A field is copied only as the type it is.
+// - A field of `User` that neither gives is an error, unless it has a default and the braces end with `..`, so nothing takes a default
+//   unless it's asked for. `..` that takes none is an error too.
+// - What's before `into` is a name or a field of one, so it's the same value each time it's read. What's copied is read first, before anything in
+//   the braces runs, and the braces' fields then run as a literal's do.
+@(private = "file")
+check_into :: proc(e: ^Expr, v: Into_Expr, expected: ^Type) -> ^Type {
+	lit, is_lit := v.literal.v.(Record_Lit)
+	base := prune(check_expr(v.base, nil))
+	from := written(v.base, "this")
+	// Nothing in the braces leaves the function: a `try` there will have a job of its own, and a field's failure isn't for one to say alone.
+	// A closure written in them is a body of its own, and a loop written in them can be left.
+	body := c.body
+	saved_into: string
+	saved_loop: Loop_Target
+	saved_else: bool
+	if body != nil && is_lit {
+		saved_into, saved_loop, saved_else = body.into, body.loop, body.in_else
+		body.into, body.in_else = written(lit.target, "Type"), false
+		if body.loop.stmt != nil || body.loop.inline do body.loop = {into = body.into}
+	}
+	defer if body != nil && is_lit do body.into, body.loop, body.in_else = saved_into, saved_loop, saved_else
+	// When it can't be made, what the braces give is still checked, against what each field is where that's known.
+	target: Record_Target
+	known := false
+	give_up :: proc(lit: Record_Lit, is_lit: bool, target: Record_Target, known: bool, reading: ^Into_Reading = nil) -> ^Type {
+		if !is_lit do return t_poison
+		if reading != nil do append(&c.into_reading, reading)
+		for f in lit.fields do if f.value != nil {
+			declared: ^Type
+			if known do for tf in target.fields do if tf.name == f.name do declared = subst(tf.type, target.info.params, target.args)
+			check_expr(f.value, declared)
+		}
+		if reading != nil do pop(&c.into_reading)
+		return t_poison
+	}
+	if !is_lit || base.kind == .Poison do return give_up(lit, is_lit, target, known)
+	if !((base.kind == .Named && base.info.kind == .Record) || (base.kind == .Variant && len(base.info.variants[base.variant].fields) > 0)) {
+		made := written(lit.target, "Type")
+		help := fmt.tprintf("Write `%s {{ ... }}` out by hand.", made)
+		if base.kind == .Named && base.info.kind == .Union {
+			help = fmt.tprintf("`%s` could be any of its variants. Find out which with `match`, as `match %s {{ v: %s.Variant => v into %s {{ ... }} }}`, where `v` is known to be that variant.", type_name(base), from, base.info.name, made)
+		}
+		error(v.base.pos, v.base.end, fmt.tprintf("`into` copies the fields of a record, and `%s` isn't one", type_name(base)), help)
+		return give_up(lit, is_lit, target, known)
+	}
+	if base.info.is_opaque && base.info.pkg != c.pkg {
+		owner := base.info.is_prelude ? "the prelude's" : fmt.tprintf("`%s`'s", base.info.pkg.path)
+		error(v.base.pos, v.base.end, fmt.tprintf("`%s` is `opaque`, so its fields are %s own", type_name(base), owner), fmt.tprintf("`into` copies fields that only `%s` can read. Use its methods or the fields it marks `pub`, and write `%s {{ ... }}` out by hand.", base.info.is_prelude ? "the prelude" : base.info.pkg.path, written(lit.target, "Type")))
+		return give_up(lit, is_lit, target, known)
+	}
+	// A name or a field of one, so each field read from it is from the same value, and nothing's run twice or run that the literal wouldn't run.
+	plain :: proc(e: ^Expr) -> bool {
+		#partial switch x in e.v {
+		case Ident: return true
+		case Field_Expr: return !x.optional && x.row == nil && plain(x.base)
+		}
+		return false
+	}
+	if !plain(v.base) {
+		error(v.base.pos, v.base.end, "`into` reads each field from what's before it, so that has to be a name, or a field of one", fmt.tprintf("Give it a name first: `let body = %s`, then `body into ...`.", written(v.base, "...")))
+		return give_up(lit, is_lit, target, known)
+	}
+	target, known = record_target(v.literal, lit.target, expected)
+	if !known do return give_up(lit, is_lit, target, known)
+	// `Page<int> { ... }`, and what it's given to, say what a generic target's parameters are, as they do for the literal.
+	if len(lit.type_args) > 0 && len(lit.type_args) == len(target.args) {
+		for arg, i in lit.type_args do unify(target.args[i], resolve_type(arg, type_params_in_scope()))
+	}
+	if expected != nil {
+		x := prune(expected)
+		if (x.kind == .Named || x.kind == .Variant) && x.info == target.info do unify_args(target.args, x.args)
+	}
+	base_fields := base.kind == .Named ? base.info.fields : base.info.variants[base.variant].fields
+	from_type := type_name(base)
+	said := len(c.file.diagnostics)
+
+	// Each field of the source and the field of the target it goes to, if there's one.
+	Source :: struct {
+		name, to: string,
+		type:     ^Type,
+	}
+	made_decl := target.variant < 0 ? target.info.type_decl : nil
+	sources := make([dynamic]Source, context.temp_allocator)
+	for f in base_fields {
+		if library_own_field(base.info, f.name) do continue
+		to, method := into_field_of(base.kind == .Named ? base.info.type_decl : nil, f.name, made_decl)
+		if method do continue
+		append(&sources, Source{name = f.name, to = to, type = subst(f.type, base.info.params, base.args)})
+	}
+	declared_of :: proc(target: Record_Target, name: string) -> ^Type {
+		for tf in target.fields do if tf.name == name do return subst(tf.type, target.info.params, target.args)
+		return nil
+	}
+	given := make(map[string]int, context.temp_allocator)
+	for f, i in lit.fields do given[f.name] = i
+	copied := make(map[string]string, context.temp_allocator) // the target's field, and the source's it's copied from
+	mistyped := false // a field said to be the wrong type, which a `..` may have been meant to give its default instead
+	for s in sources {
+		declared := declared_of(target, s.to)
+		if declared == nil || s.to in given do continue
+		copied[s.to] = s.name
+		// Exactly the type it is: `string` isn't copied into a `string?`, nor `Email` into `string`. A generic target's parameter is what the
+		// first field holding it says, as in the literal.
+		if !unifiable(s.type, declared) {
+			mistyped = true
+			error(v.base.pos, v.base.end, fmt.tprintf("`%s.%s` is `%s`, and `%s.%s` is `%s`", from_type, s.name, type_name(s.type), target.name, s.to, type_name(declared)), fmt.tprintf("`into` copies a field only as the type it is. Give `%s: ...` in the braces, made from `%s.%s`, or make the two the same type.", s.to, from, s.name))
+		} else {
+			unify(s.type, declared)
+		}
+	}
+	missing := make([dynamic]string, context.temp_allocator)
+	defaulted := make([dynamic]string, context.temp_allocator)
+	for tf in target.fields {
+		if tf.name in given || tf.name in copied do continue
+		if library_own_field(target.info, tf.name) do continue
+		if tf.default == nil do append(&missing, tf.name)
+		else do append(&defaulted, tf.name)
+	}
+	if len(missing) > 0 {
+		list := strings.join(missing[:], "`, `", context.temp_allocator)
+		error(v.literal.pos, v.literal.end, fmt.tprintf("`%s` is missing `%s`, which `%s` doesn't have", target.name, list, from_type), fmt.tprintf("Give %s in the braces, as `%s into %s {{ %s: ... }}`.", len(missing) == 1 ? "it" : "them", from, written(lit.target, target.name), missing[0]))
+	} else if len(defaulted) > 0 && !lit.rest {
+		named := make([dynamic]string, context.temp_allocator)
+		for name in defaulted do append(&named, fmt.tprintf("`%s.%s`", target.name, name))
+		list := strings.join(named[:len(named) - 1], ", ", context.temp_allocator)
+		list = len(named) == 1 ? named[0] : fmt.tprintf("%s or %s", list, named[len(named) - 1])
+		error(v.literal.pos, v.literal.end, fmt.tprintf("nothing here gives %s, which %s", list, len(defaulted) == 1 ? "has a default" : "have defaults"), fmt.tprintf("Give `%s: ...` in the braces, or end them with `..`, which gives each field nothing gives its default, as a new `%s` wants. Changing a stored `%s` isn't this: `..` would put %s back to %s, where a `changes` type's `applyTo` keeps what the client didn't send.", defaulted[0], target.name, target.name, len(defaulted) == 1 ? fmt.tprintf("`%s`", defaulted[0]) : "them", len(defaulted) == 1 ? "its default" : "their defaults"))
+	} else if len(defaulted) == 0 && lit.rest && !mistyped {
+		error(lit.rest_pos, lit.rest_pos.offset + 2, "nothing here takes a default, so this `..` does nothing", fmt.tprintf("Every field of `%s` is given in the braces or copied from `%s`. Take the `..` out.", target.name, from))
+	}
+
+	// What the braces read of the source is known once they're checked, as a name in them can be another `body` they declared.
+	reading := new(Into_Reading, context.temp_allocator)
+	reading.source = v.base
+	reading.read = make([dynamic]string, context.temp_allocator)
+	unread :: proc(v: Into_Expr, lit: Record_Lit, target: Record_Target, sources: []Source, copied: map[string]string, given: map[string]int, read: []string, from, from_type: string) {
+		for s in sources {
+			if copied[s.to] == s.name || slice.contains(read, s.name) do continue
+			if at, is_given := given[s.to]; is_given && declared_of(target, s.to) != nil {
+				field := lit.fields[at]
+				error(field.pos, field.pos.offset + len(field.name), fmt.tprintf("`%s.%s` is neither copied nor read", from, s.name), fmt.tprintf("The braces give `%s`, so `%s.%s` isn't copied into it, and nothing in them reads it. Read it there, as `%s: f(%s.%s)`, or take `%s` out of `%s`.", s.to, from, s.name, s.to, from, s.name, s.name, from_type))
+			} else {
+				error(v.base.pos, v.base.end, fmt.tprintf("`%s.%s` has no place in `%s`, and nothing in the braces reads it", from_type, s.name, target.name), fmt.tprintf("`into` copies or reads every field of `%s`, so nothing is dropped. Read it in the braces, as `x: f(%s.%s)`, or take it out of `%s`.", from_type, from, s.name, from_type))
+			}
+		}
+	}
+	if len(c.file.diagnostics) > said {
+		before := len(c.file.diagnostics)
+		give_up(lit, is_lit, target, known, reading)
+		if len(c.file.diagnostics) == before do unread(v, lit, target, sources[:], copied, given, reading.read[:], from, from_type)
+		return t_poison
+	}
+
+	// The literal: what's copied first, in the target's order, read before anything in the braces runs, then the braces' fields as written.
+	fresh :: proc(e: ^Expr) -> ^Expr {
+		out := new(Expr)
+		out.pos, out.end = e.pos, e.end
+		#partial switch x in e.v {
+		case Ident: out.v = Ident{x.name}
+		case Field_Expr: out.v = Field_Expr{base = fresh(x.base), name = x.name, name_pos = x.name_pos, name_end = x.name_end}
+		}
+		return out
+	}
+	fields := make([dynamic]Record_Field, 0, len(lit.fields) + len(copied))
+	for tf in target.fields {
+		name, is_copied := copied[tf.name]
+		if !is_copied do continue
+		read := new(Expr)
+		read.pos, read.end = v.base.pos, v.base.end
+		read.v = Field_Expr{base = fresh(v.base), name = name, name_pos = v.base.pos, name_end = v.base.end}
+		append(&fields, Record_Field{name = tf.name, pos = v.word, end = v.word.offset + len("into"), value = read, copied = true})
+	}
+	append(&fields, ..lit.fields)
+	append(&c.rewrites, Rewrite{e, e^})
+	lowered := lit
+	lowered.fields = fields[:]
+	lowered.rest = false
+	lowered.from = v.base
+	e.v = lowered
+	before := len(c.file.diagnostics)
+	append(&c.into_reading, reading)
+	t := check_expr(e, expected)
+	pop(&c.into_reading)
+	if len(c.file.diagnostics) == before do unread(v, lit, target, sources[:], copied, given, reading.read[:], from, from_type)
+	return t
 }
 
 @(private = "file")
@@ -11586,6 +11863,10 @@ check_try :: proc(e: ^Expr, v: Try_Expr, expected: ^Type) -> ^Type {
 	body := c.body
 	if body.bare_call != "" {
 		error(e.pos, e.pos.offset + len("try"), "a block after a call is a closure, so `try` here would leave only the block, and not the function it's in", bare_block_help("try", body.bare_call))
+		return prune(t.args[0])
+	}
+	if body.into != "" {
+		error(e.pos, e.pos.offset + len("try"), fmt.tprintf("`try` can't go in `into`'s braces, where it would leave the function partway through making a `%s`", body.into), "If it's a field the client sent, give it the type that checks it, as `email: Email` in the body's type or its view, and decoding it says which field is wrong. If the failure is the server's own, make the value first, as `let id = try newId()`, and write `id` in the braces.")
 		return prune(t.args[0])
 	}
 	if body.in_template {

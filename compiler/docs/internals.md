@@ -6,6 +6,16 @@ How the compiler works, part by part. [CONTRIBUTING.md](../../CONTRIBUTING.md) i
 
 The parser reads a `cases` table as the `for` it could be written as: over a list with a tuple for each row, with the rest of the test as the loop's body (`For_Stmt.table` in `ast.odin`). Nothing after the parser knows it was a table.
 
+## `into`
+
+`body into User { id: 7, .. }` is an `Into_Expr` (`ast.odin`), which `check_into` in `check.odin` makes the literal `User { givenName: body.givenName, ..., id: 7 }` before checking it, so it types, and compiles, as that literal does: nothing after the checker sees an `Into_Expr`. The copied fields come first, in `User`'s order, then the braces' as written, so what's copied is read before anything in the braces runs. A copied field is a `Record_Field` with `copied` set and its `pos` at the word `into`, and the literal keeps what was before `into` as `from`, for the editor. `an_into_is_the_literals_c` holds the C to the literal written out.
+
+What's copied, and what's an error, is decided before the literal's check: a field of the source goes to the field of its name, or, for a view of `User` or a view of one, to what the view says it's of (`into_field_of`). A field of the source that's neither copied nor read is decided after it, since what reads it is `body.x` where `body` is the binding `into` was given: `check_field` notes each such read in `c.into_reading`, and a `body` the braces declare again is another binding. `..` is the parser's `Record_Lit.rest`, which only `into`'s braces may have. In a view's list it's `Derived_Decl.rest`, and `view_reads_as_itself` (`derived_lower.odin`) is a view that has it and lists no methods: `reads_as_fields` in `codegen.odin` gives it the plain record readers, and `view_read` in `marshal_lower.odin` doesn't read it back into what it's of.
+
+Nothing in the braces leaves the function, as a `try` at the head of a field is to have a job of its own there: `check_into` sets `Body.into` while it checks them, and `check_try` and `check_return` refuse what would leave, with `Body.in_else` saying it's a `let`'s `else`. A closure is a `Body` of its own, so it starts without it. A loop around the `into` is `Loop_Target.into` inside them, which a `break` or `continue` is refused against, and a loop written in them replaces it.
+
+`into` is a name to the lexer, and a word only after a value and before a name on the same line (`parse_postfix`). The editor lists each copied field as used at the word `into`, as `Shorthand.Into_Copy`, which a rename never edits: one that leaves a field with no place is refused by the rename's own check.
+
 ## An editor other than ours
 
 `sloppy lsp` only holds the open files and passes messages along. Each check and each question is a `fork` of it, which has those files as `source_overrides`, calls the same procedures as the commands, writes the reply to a pipe and exits. So none of the checker's state carries over, and its memory goes back. Stopping a check partway, or surviving a crash in one, is a SIGKILL of the fork. A fork allocates from a bump allocator, as a batch command does.

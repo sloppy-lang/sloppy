@@ -915,6 +915,14 @@ one_mistake_gets_one_error :: proc(t: ^testing.T) {
 		// One character that doesn't belong inside a name: the rest of the name is read as if it weren't there.
 		"fn ma​in() {}\n",
 		"fn ma\xFFin() {}\n",
+		// A mistake in `into`'s braces is that mistake alone: what the braces would have read isn't said to be unread as well.
+		"type U = { id: int, name: string }\ntype B = { id: string, name: string }\nfn f(b: B): U {\n  return b into U { id: b.idd.length }\n}\n",
+		"type U = { id: int, name: string }\ntype B = { id: string, name: string }\nfn f(b: B): U {\n  return b into U { id: b.id.length, nam: \"x\" }\n}\n",
+		"type U = { id: int, name: string }\ntype B = { id: string, name: string }\nfn f(b: B): U {\n  return b into U { id: b.id }\n}\n",
+		// A field of the wrong type isn't also a `..` that does nothing: the `..` may have been meant for it.
+		"type U = { id: int, locale: string = \"en\" }\ntype B = { locale: string? }\nfn f(b: B): U {\n  return b into U { id: 1, .. }\n}\n",
+		// What leaves the function from the braces is said once, and not again as the `let`'s `else` that doesn't leave.
+		"type U = { id: int }\ntype B = { n: int? }\nfn f(b: B): U? {\n  return b into U { id: { let n = b.n else { return None }\n n } }\n}\n",
 	}
 	for source in sources {
 		file := new(Source_File)
@@ -2002,6 +2010,60 @@ a_records_readers_are_made_where_its_read :: proc(t: ^testing.T) {
 	_ = os.remove_all(dir)
 }
 
+// `into` is the literal written out, with the copied fields first: its C is the literal's, but for the function's name, the rule asked and all.
+@(test)
+an_into_is_the_literals_c :: proc(t: ^testing.T) {
+	dir := "build/into_c"
+	write_program(t, dir, {{"a.slop", `type Locale =
+  | En
+  | Nb
+type User = { id: int, givenName: string, familyName: string, email: string, locale: Locale = .En } where self.givenName != self.familyName
+type NewUser = view User { givenName, familyName, email, .. }
+
+fn newId(): int { return 7 }
+
+fn withInto(body: NewUser): Result<User> {
+  return body into User { id: newId(), email: body.email.lower(), .. }
+}
+
+fn byHand(body: NewUser): Result<User> {
+  return User { givenName: body.givenName, familyName: body.familyName, id: newId(), email: body.email.lower() }
+}
+
+fn main() {
+  let body = NewUser.from(User { id: 1, givenName: "a", familyName: "b", email: "E" })
+  print(debug(withInto(body)))
+  print(debug(byHand(body)))
+}
+`}})
+	defer os.remove_all(dir)
+	code, c := sloppy_in(".", "emit-c", dir)
+	testing.expectf(t, code == 0, "didn't compile:\n%s", c)
+	// Each function's two entries, the one that's lent its argument and the one that's given it, with its own name taken out.
+	body :: proc(c, name: string) -> string {
+		out := strings.builder_make(context.temp_allocator)
+		inside := false
+		for line in strings.split_lines(c) {
+			if !inside {
+				inside = strings.has_prefix(line, "static ") && strings.contains(line, fmt.tprintf("_f_%s", name)) && strings.has_suffix(line, "{")
+				if !inside do continue
+			}
+			if line == "}" do inside = false
+			cut, _ := strings.replace_all(line, fmt.tprintf("_f_%s", name), "_f_F", context.temp_allocator)
+			if at := strings.index(cut, "fn_"); at >= 0 && strings.contains(cut, "_f_F") {
+				// The function's own number is made from its name, so it differs too.
+				end := strings.index(cut[at:], "_f_F")
+				cut = fmt.tprintf("%sfn_N%s", cut[:at], cut[at + end:])
+			}
+			strings.write_string(&out, cut)
+			strings.write_byte(&out, '\n')
+		}
+		return strings.to_string(out)
+	}
+	made, written := body(c, "withInto"), body(c, "byHand")
+	testing.expectf(t, strings.count(made, "{\n") >= 2 && strings.contains(made, "___where_uUser_lent(") && made == written, "`into` should be the literal:\n%s\nand:\n%s", made, written)
+}
+
 // A `match type`'s instance is its one arm: the generated code is that arm written out by hand for the type, with nothing of the other
 // arms and nothing asked when it runs.
 @(test)
@@ -2064,6 +2126,59 @@ inner.value, maybe.value, maybe.note
 {"inner":{"value":5,"note":"a"},"maybe":{"value":7,"note":"m"},"n":2}
 `
 	testing.expectf(t, code == 0 && output == want, "exit %d:\n%s", code, output)
+}
+
+// What `into` refuses says what to do next. `tests/err/into.slop` and `into_rest.slop` hold each message to its line, and this holds the help
+// beside it, as a line's comment can only ask for one of the two of each mistake.
+@(test)
+into_says_what_to_do :: proc(t: ^testing.T) {
+	Help :: struct {
+		file:  string,
+		says:  []string,
+	}
+	helps := []Help {
+		{"into.slop", {
+			"Give it in the braces, as `body into User { email: ... }`.",
+			"The braces give `id`, so `body.id` isn't copied into it, and nothing in them reads it. Read it there, as `id: f(body.id)`, or take `id` out of `WithId`.",
+			"`into` copies or reads every field of `Extra`, so nothing is dropped. Read it in the braces, as `x: f(body.nickname)`, or take it out of `Extra`.",
+			"`into` copies a field only as the type it is. Give `email: ...` in the braces, made from `body.email`, or make the two the same type.",
+			"Give it a name first: `let body = body()`, then `body into ...`.",
+			"Write `User { ... }` out by hand.",
+			"`Shape` could be any of its variants. Find out which with `match`, as `match s { v: Shape.Variant => v into Round { ... } }`, where `v` is known to be that variant.",
+			"`into` copies fields that only `time` can read. Use its methods or the fields it marks `pub`, and write `Stamp { ... }` out by hand.",
+			"Break the line inside the braces instead: `body into User {`, then a field on each line. Inside `( )` a line can break anywhere.",
+		}},
+		{"into_exits.slop", {
+			// The client's field gets the type that checks it, and a field moved into a `let` before the `into` would be neither copied nor read.
+			"If it's a field the client sent, give it the type that checks it, as `email: Email` in the body's type or its view, and decoding it says which field is wrong. If the failure is the server's own, make the value first, as `let id = try newId()`, and write `id` in the braces.",
+			"If it's for a field the client sent, give that field the type that checks it, as `email: Email` in the body's type or its view, and decoding it says which field is wrong. If it's the server's own, decide before the `into`, as `let id = newId() else { return ... }`, and write `id` in the braces. A closure in the braces can `return`, as that leaves only the closure.",
+			"If it's for a field the client sent, give that field the type that checks it, as `email: Email` in the body's type or its view, and decoding it says which field is wrong. If it's the server's own, write the `let ... else` before the `into`, and the name it gives in the braces.",
+			"Decide before the `into`, and `break` from there. A loop written in the braces can be left with `break`.",
+			"Decide before the `into`, and `continue` from there. A loop written in the braces can be left with `continue`.",
+		}},
+		{"into_rest.slop", {
+			// A PUT that means to keep what's stored isn't told that `..` is what it wants.
+			"Give `locale: ...` in the braces, or end them with `..`, which gives each field nothing gives its default, as a new `User` wants. Changing a stored `User` isn't this: `..` would put them back to their defaults, where a `changes` type's `applyTo` keeps what the client didn't send.",
+			"Give `locale: ...` in the braces, or end them with `..`, which gives each field nothing gives its default, as a new `User` wants. Changing a stored `User` isn't this: `..` would put `locale` back to its default, where a `changes` type's `applyTo` keeps what the client didn't send.",
+			"Every field of `User` is given in the braces or copied from `body`. Take the `..` out.",
+			"Move it to the end of the braces, after the fields they give.",
+			"A literal leaves out a field that has a default without saying so. Take the `..` out.",
+			"A `with` keeps every field it doesn't give, so it has no rest to say. Take the `..` out.",
+		}},
+	}
+	for h in helps {
+		_, output := sloppy_in(".", "check", fmt.tprintf("%s/err/%s", TESTS_DIR, h.file))
+		for help in h.says do testing.expectf(t, strings.contains(output, fmt.tprintf("help: %s", help)), "%s should say:\n%s\nIt said:\n%s", h.file, help, output)
+	}
+}
+
+// Another package's opaque record keeps its fields to itself, so `into` can't copy them from it, where that package's own `into` can.
+@(test)
+into_doesnt_copy_another_packages_opaque_record :: proc(t: ^testing.T) {
+	project :: TESTS_DIR + "/projects/into_opaque"
+	code, output := sloppy_in(".", "check", project)
+	testing.expectf(t, code == 1 && strings.has_prefix(output, project + "/src/main.slop:8:15: error: `vault.Secret` is `opaque`, so its fields are `vault`'s own") && strings.count(output, "error:") == 1, "only the program's own `into` is refused. exit %d:\n%s", code, output)
+	testing.expectf(t, strings.contains(output, "help: `into` copies fields that only `vault` can read. Use its methods or the fields it marks `pub`, and write `Named { ... }` out by hand."), "it says what to do. exit %d:\n%s", code, output)
 }
 
 // ASan keeps what's freed for a while, so this one runs without it too.

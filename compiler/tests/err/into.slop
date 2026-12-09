@@ -1,0 +1,105 @@
+// What `value into Type { ... }` refuses. Every field of the value is copied or read in the braces, so nothing is dropped, and a field is
+// copied only as the type it is.
+import std/time
+
+type UserId(int)
+type Name(string) where self.length > 0 else "a name can't be empty"
+type Email(string) where self.contains("@") else "an email has an @"
+type User = { id: UserId, givenName: Name, email: Email }
+
+type NoEmail = { givenName: Name }
+fn missing(body: NoEmail): User {
+  return body into User { id: UserId(1) } // error `User { id: UserId(1) }`: `User` is missing `email`, which `NoEmail` doesn't have
+}
+
+type WithId = { id: UserId, givenName: Name, email: Email }
+fn twice(body: WithId): User {
+  return body into User { id: UserId(1) } // error `id`: `body.id` is neither copied nor read
+}
+fn readThere(body: WithId): User {
+  return body into User { id: UserId(body.id.value + 1) }
+}
+
+type Extra = { givenName: Name, email: Email, nickname: string }
+fn noPlace(body: Extra): User {
+  return body into User { id: UserId(1) } // error `body`: `Extra.nickname` has no place in `User`, and nothing in the braces reads it
+}
+
+type PlainEmail = { givenName: Name, email: string }
+fn mismatch(body: PlainEmail): User {
+  return body into User { id: UserId(1) } // error `body`: `PlainEmail.email` is `string`, and `User.email` is `Email`
+}
+fn madeThere(body: PlainEmail): User {
+  return body into User { id: UserId(1), email: Email(body.email) ?? Email("unknown@example.com") }
+}
+
+// Not even into an optional of the same type: that's written in the braces too.
+type Card = { givenName: Name, nickname: string }
+type Display = { givenName: Name, nickname: string? }
+fn widened(card: Card): Display {
+  return card into Display {} // error: `Card.nickname` is `string`, and `Display.nickname` is `string?`
+}
+
+type Body = { givenName: Name, email: Email }
+fn body(): Body { return Body { givenName: Name("A"), email: Email("a@b") } }
+fn notAName(): User {
+  return body() into User { id: UserId(1) } // error `body()`: `into` reads each field from what's before it, so that has to be a name, or a field of one
+}
+type Request = { body: Body }
+fn aField(req: Request): User {
+  return req.body into User { id: UserId(1) }
+}
+
+fn notARecord(n: int): User {
+  return n into User { id: UserId(1) } // error `n`: `into` copies the fields of a record, and `int` isn't one
+}
+
+type Shape =
+  | Circle { r: int }
+  | Square { side: int }
+type Round = { r: int }
+fn aUnion(s: Shape): Round {
+  return s into Round {} // error `s`: `into` copies the fields of a record, and `Shape` isn't one
+}
+fn aVariant(s: Shape): Round {
+  return match s {
+    c: Shape.Circle => c into Round {}
+    q: Shape.Square => Round { r: q.side }
+  }
+}
+
+// Another package's opaque record keeps its fields to itself. `tests/projects/into_opaque` has one of a program's own packages.
+type Stamp = { at: int }
+fn opaqueElsewhere(i: time.Instant): Stamp {
+  return i into Stamp { at: 1 } // error `i`: `time.Instant` is `opaque`, so its fields are `time`'s own
+}
+
+// A generic target's parameters are what the literal makes them.
+type Page<T> = { items: List<T>, next: int }
+type Half = { items: List<string> }
+fn generic(h: Half): Page<int> {
+  return h into Page<int> { next: 1 } // error `h`: `Half.items` is `List<string>`, and `Page.items` is `List<int>`
+}
+fn inferred(h: Half): Page<string> {
+  return h into Page { next: 1 }
+}
+
+fn noBraces(b: Body): User {
+  return b into User // error: `into` is followed by a record's literal
+}
+
+// A line break on either side of `into` would end the statement, so it's said once, and inside `( )` a line can break anywhere.
+fn brokenBefore(b: Body): User {
+  return b
+    into User { id: UserId(1) } // error `into`: `into` goes on one line with the value before it and the type after it
+}
+fn brokenAfter(b: Body): User {
+  return b into // error `into`: `into` goes on one line with the value before it and the type after it
+    User { id: UserId(1) }
+}
+fn inBrackets(b: Body): User {
+  return (b
+    into User { id: UserId(1) })
+}
+
+fn main() {}

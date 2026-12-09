@@ -5657,6 +5657,9 @@ gen_expr_value :: proc(e: ^Expr) -> string {
 	case Path_Expr:
 		// Checking made it a `FieldPath` literal, and code is only generated for what checked.
 		return "0"
+	case Into_Expr:
+		// Checking made it a literal, as for a path.
+		return "0"
 	case Int_Lit:
 		t := canon(mono(e.type))
 		return checked_literal(e, int_literal(v.text, t, false), t)
@@ -9747,7 +9750,7 @@ analyze_exprs_reversed :: proc(exprs: []^Expr, live: ^Live) {
 analyze_expr :: proc(e: ^Expr, live: ^Live) {
 	if e == nil do return
 	switch v in e.v {
-	case Int_Lit, Char_Lit, Float_Lit, Bool_Lit, Dot_Name, Path_Expr: // a path is a `FieldPath` literal by now
+	case Int_Lit, Char_Lit, Float_Lit, Bool_Lit, Dot_Name, Path_Expr, Into_Expr: // a path is a `FieldPath` literal by now, and `into` a literal
 	case String_Lit:
 		for i := len(v.parts) - 1; i >= 0; i -= 1 do analyze_expr(v.parts[i], live)
 	case List_Lit:
@@ -10080,7 +10083,7 @@ walk_stmt :: proc(walk: ^Read_Walk, s: ^Stmt) {
 walk_expr :: proc(walk: ^Read_Walk, e: ^Expr, keeps: bool) {
 	if e == nil do return
 	switch v in e.v {
-	case Int_Lit, Char_Lit, Float_Lit, Bool_Lit, Dot_Name, Path_Expr: // a path is a `FieldPath` literal by now
+	case Int_Lit, Char_Lit, Float_Lit, Bool_Lit, Dot_Name, Path_Expr, Into_Expr: // a path is a `FieldPath` literal by now, and `into` a literal
 	case Lambda:
 		// It copies what it captures, which is a read like any other from here.
 	case Ident:

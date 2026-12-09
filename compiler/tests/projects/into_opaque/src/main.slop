@@ -1,0 +1,9 @@
+import vault
+
+type Named = { name: string, shown: string }
+
+fn main() {
+  let secret = vault.Secret.of("hidden")
+  print(debug(secret.named()))
+  print(debug(secret into Named {}))
+}

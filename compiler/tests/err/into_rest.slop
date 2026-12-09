@@ -1,0 +1,34 @@
+// A field that has a default takes it only where `into`'s braces end with `..`, and `..` that takes none is a mistake, so `..` always means
+// something. Nowhere else has `..` in its braces.
+type Locale =
+  | En
+  | Nb
+type User = { id: int, name: string, locale: Locale = .En, admin: bool = false }
+type NewUser = { name: string }
+
+fn noDefaults(body: NewUser): User {
+  return body into User { id: 1 } // error `User { id: 1 }`: nothing here gives `User.locale` or `User.admin`, which have defaults
+}
+fn oneDefault(body: NewUser): User {
+  return body into User { id: 1, admin: true } // error: nothing here gives `User.locale`, which has a default
+}
+fn defaults(body: NewUser): User {
+  return body into User { id: 1, .. }
+}
+fn alone(body: User): User {
+  return body into User { .. } // error `..`: nothing here takes a default, so this `..` does nothing
+}
+fn pointless(body: NewUser): User {
+  return body into User { id: 1, locale: .Nb, admin: true, .. } // error `..`: nothing here takes a default, so this `..` does nothing
+}
+fn notLast(body: NewUser): User {
+  return body into User { .., id: 1 } // error `..`: `..` is the rest of the fields, so it goes last
+}
+fn inALiteral(body: NewUser): User {
+  return User { id: 1, name: body.name, .. } // error `..`: `..` is for `into`'s braces, where it gives the fields nothing gives their defaults
+}
+fn inAWith(u: User): User {
+  return u with { id: 2, .. } // error `..`: `..` is for `into`'s braces, where it gives the fields nothing gives their defaults
+}
+
+fn main() {}

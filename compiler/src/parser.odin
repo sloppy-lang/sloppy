@@ -1324,7 +1324,7 @@ untyped_braces :: proc(p: ^Parser) -> ^Expr {
 	t := peek(p)
 	if p.data {
 		fields := parse_record_fields(p)
-		return new_expr(t.pos, previous_end(p), Record_Lit{fields = fields})
+		return new_expr(t.pos, previous_end(p), Record_Lit{fields = fields, rest = p.saw_rest, rest_pos = p.rest_at.pos})
 	}
 	if kind_at(p, 1) == .String || kind_at(p, 1) == .Raw_String {
 		key := source_of(p, token_at(p, 1).pos, token_at(p, 1).end)
@@ -1332,7 +1332,7 @@ untyped_braces :: proc(p: ^Parser) -> ^Expr {
 	} else {
 		// What it would be with a dot in front, for the checker to refuse: it knows whether the type is known here, which is what says whether a dot is all that's missing.
 		fields := parse_record_fields(p)
-		return new_expr(t.pos, previous_end(p), Record_Lit{target = new_expr(t.pos, t.pos.offset, Dot_Name{name = ""}), fields = fields, undotted = true})
+		return new_expr(t.pos, previous_end(p), Record_Lit{target = new_expr(t.pos, t.pos.offset, Dot_Name{name = ""}), fields = fields, undotted = true, rest = p.saw_rest, rest_pos = p.rest_at.pos})
 	}
 	skip_braces(p)
 	return new_expr(t.pos, previous_end(p), Ident{"<error>"})
@@ -3064,7 +3064,7 @@ parse_test_body :: proc(p: ^Parser) -> ^Block {
 		pattern := new_pattern(first.pos, last.end, Pat_Ctor{parts = slice.clone([]string{tuple_name(size)}), has_fields = true, fields = names})
 		for row, i in table.rows {
 			fields := make([]Record_Field, size)
-			for cell, at in row do fields[at] = Record_Field{fmt.aprintf("%d", at), cell.pos, cell.end, cell, false, nil}
+			for cell, at in row do fields[at] = Record_Field{fmt.aprintf("%d", at), cell.pos, cell.end, cell, false, nil, false}
 			items[i] = new_expr(row[0].pos, row[size - 1].end, Record_Lit{target = new_expr(row[0].pos, row[0].pos.offset, Ident{tuple_name(size)}), fields = fields})
 		}
 		stmts := make([dynamic]^Stmt)
@@ -3740,7 +3740,7 @@ parse_stmt :: proc(p: ^Parser) -> ^Stmt {
 	switch _ in value.v {
 	case If_Expr, Match_Expr, Match_Type, Block_Expr:
 		if !at(p, .Semicolon) do return s
-	case Int_Lit, Char_Lit, Float_Lit, String_Lit, Bool_Lit, List_Lit, Ident, Field_Expr, Dot_Name, Call, Record_Lit, With_Expr, Lambda, Binary, Unary, Try_Expr, Is_Expr, Range_Expr, Index_Expr, Path_Expr:
+	case Int_Lit, Char_Lit, Float_Lit, String_Lit, Bool_Lit, List_Lit, Ident, Field_Expr, Dot_Name, Call, Record_Lit, With_Expr, Into_Expr, Lambda, Binary, Unary, Try_Expr, Is_Expr, Range_Expr, Index_Expr, Path_Expr:
 	}
 	end_statement(p)
 	return s
@@ -4185,6 +4185,11 @@ parse_record_fields :: proc(p: ^Parser) -> []Record_Field {
 	defer p.no_record, p.arm_body, p.in_brackets = saved, saved_arm, saved_brackets
 
 	fields := make([dynamic]Record_Field)
+	saved_into := p.into_literal
+	p.into_literal = false
+	defer p.into_literal = saved_into
+	rest, rest_at := false, Token{}
+	defer p.saw_rest, p.rest_at = rest, rest_at
 	// `T { inline for f in fieldsOf<T>() { f: value } }`: every field, each from the same expression.
 	if at_inline_for(p) {
 		append(&fields, parse_each(p, false))
@@ -4194,6 +4199,14 @@ parse_record_fields :: proc(p: ^Parser) -> []Record_Field {
 	for !at(p, .RBrace) && !at(p, .EOF) {
 		mark_item(p)
 		before := p.i
+		// `..`, last: the rest of the fields take their defaults, which only `into`'s braces say. Whoever reads these braces refuses it elsewhere.
+		if at(p, .DotDot) {
+			rest_at = next(p)
+			rest = true
+			accept_comma(p)
+			if !at(p, .RBrace) do fail(p, rest_at, "`..` is the rest of the fields, so it goes last", "Move it to the end of the braces, after the fields they give.")
+			continue
+		}
 		t := peek(p)
 		field := Record_Field {
 			pos = t.pos,
@@ -4405,7 +4418,7 @@ parse_postfix :: proc(p: ^Parser, start: ^Expr) -> ^Expr {
 			// Only a name or method can take type arguments.
 			switch _ in e.v {
 			case Ident, Field_Expr:
-			case Int_Lit, Char_Lit, Float_Lit, String_Lit, Bool_Lit, List_Lit, Dot_Name, Call, Record_Lit, With_Expr, Lambda, Binary, Unary, Try_Expr, If_Expr, Match_Expr, Match_Type, Is_Expr, Block_Expr, Range_Expr, Index_Expr, Path_Expr:
+			case Int_Lit, Char_Lit, Float_Lit, String_Lit, Bool_Lit, List_Lit, Dot_Name, Call, Record_Lit, With_Expr, Into_Expr, Lambda, Binary, Unary, Try_Expr, If_Expr, Match_Expr, Match_Type, Is_Expr, Block_Expr, Range_Expr, Index_Expr, Path_Expr:
 				return e
 			}
 			before_args := p.i
@@ -4522,13 +4535,32 @@ parse_postfix :: proc(p: ^Parser, start: ^Expr) -> ^Expr {
 				continue
 			}
 			fields := parse_record_fields(p)
-			e = new_expr(e.pos, previous_end(p), Record_Lit{target = e, fields = fields, type_args = literal_args})
+			e = new_expr(e.pos, previous_end(p), Record_Lit{target = e, fields = fields, type_args = literal_args, rest = p.saw_rest, rest_pos = p.rest_at.pos})
 			literal_args = nil
+			if p.into_literal do return e
 		case .With:
 			if breaks_line(p, t) do return e
 			next(p)
 			fields := parse_record_fields(p)
+			if p.saw_rest do fail(p, p.rest_at, "`..` is for `into`'s braces, where it gives the fields nothing gives their defaults", "A `with` keeps every field it doesn't give, so it has no rest to say. Take the `..` out.")
 			e = new_expr(e.pos, previous_end(p), With_Expr{base = e, fields = fields})
+		case .Ident:
+			// `dto into User { ... }`: `into` is a word only between a value and a type's literal, so a method or a variable called `into` is
+			// still one. A name after a value is a mistake anywhere else, so `into` with a line break on either side, which ends a statement
+			// outside brackets, is said once here and read as the `into` it was meant to be.
+			if t.text != "into" || kind_at(p, 1) != .Ident do return e
+			if breaks_line(p, t) || breaks_line(p, token_at(p, 1)^) {
+				fail(p, t, "`into` goes on one line with the value before it and the type after it", "Break the line inside the braces instead: `body into User {`, then a field on each line. Inside `( )` a line can break anywhere.")
+			}
+			next(p)
+			saved_into := p.into_literal
+			p.into_literal = true
+			literal := parse_postfix(p, parse_primary(p))
+			p.into_literal = saved_into
+			if _, is_literal := literal.v.(Record_Lit); !is_literal {
+				fail(p, Token{pos = literal.pos, end = literal.end}, "`into` is followed by a record's literal", "Write `value into Type { field: ... }`, with what the value doesn't have in the braces, or `{}` if it has every field. In a condition, put it in parentheses.")
+			}
+			e = new_expr(e.pos, previous_end(p), Into_Expr{base = e, literal = literal, word = t.pos})
 		case .LBracket:
 			if t.newline_before do return e
 			next(p)
@@ -4600,6 +4632,7 @@ names_a_type :: proc(e: ^Expr) -> bool {
 looks_like_fields :: proc(p: ^Parser) -> bool {
 	first, second := peek(p, 1), peek(p, 2)
 	if first.kind == .RBrace do return true
+	if first.kind == .DotDot && (second.kind == .RBrace || second.kind == .Comma) do return true // `body into User { .. }`
 	if first.kind == .Ident && first.text == "inline" && second.kind == .For do return true
 	if keyword_at(p, 1) do return second.kind == .Colon
 	if first.kind != .Ident do return false
@@ -5435,7 +5468,7 @@ parse_primary :: proc(p: ^Parser) -> ^Expr {
 			if p.no_record {
 				in_condition(p, peek(p), "a record's literal", ".")
 				fields := parse_record_fields(p)
-				return new_expr(t.pos, previous_end(p), Record_Lit{target = new_expr(t.pos, t.end, Dot_Name{name = ""}), fields = fields})
+				return new_expr(t.pos, previous_end(p), Record_Lit{target = new_expr(t.pos, t.end, Dot_Name{name = ""}), fields = fields, rest = p.saw_rest, rest_pos = p.rest_at.pos})
 			}
 			return new_expr(t.pos, t.end, Dot_Name{name = ""}) // parse_postfix reads the fields
 		}
@@ -5670,7 +5703,7 @@ tuple_fits :: proc(p: ^Parser, at: Token, size: int) -> bool {
 tuple_literal :: proc(p: ^Parser, open: Token, items: []^Expr) -> ^Expr {
 	if !tuple_fits(p, open, len(items)) do return new_expr(open.pos, previous_end(p), Ident{"<error>"})
 	fields := make([]Record_Field, len(items))
-	for item, i in items do fields[i] = Record_Field{fmt.aprintf("%d", i), item.pos, item.end, item, false, nil}
+	for item, i in items do fields[i] = Record_Field{fmt.aprintf("%d", i), item.pos, item.end, item, false, nil, false}
 	target := new_expr(open.pos, open.end, Ident{tuple_name(len(items))})
 	return new_expr(open.pos, previous_end(p), Record_Lit{target = target, fields = fields})
 }

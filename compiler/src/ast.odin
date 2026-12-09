@@ -692,6 +692,7 @@ Expr_Variant :: union {
 	Call,
 	Record_Lit,
 	With_Expr,
+	Into_Expr,
 	Lambda,
 	Binary,
 	Unary,
@@ -832,6 +833,7 @@ Record_Field :: struct {
 	value: ^Expr,
 	from_default: bool, // left out of the literal: `value` is the field's default, already checked at the type, and shared by every literal that leaves it out
 	each:  ^Each, // `inline for f in fieldsOf<T>() { f: value }`, which is this field for every field of `T`, and the only thing in its literal
+	copied: bool, // copied by `into` from its source's field, so nothing names it where it's written: `pos` is the `into`
 }
 
 // An `inline for` where values go, which gives one for each field. In a record's literal that's its fields, as
@@ -858,12 +860,23 @@ Record_Lit :: struct {
 	undotted: bool, // `{ a: 1 }`, which is refused, and read as `.{ a: 1 }` so that what's said about it can depend on whether its type is known
 	asks:     bool, // `Span { from: a, to: b }` with what the rule reads not known in a build: the rule is asked when it runs, and gives a `Result`
 	path:     ^Path_Expr, // the `@` path this `FieldPath` was written as, which the editor reads its steps from
+	rest:     bool, // the braces end with `..`, which only `into`'s may: the fields nothing gives take their defaults
+	rest_pos: Pos,
+	from:     ^Expr, // made from `x into T { ... }`: the `x`, as it's written, which the editor reads, as nothing else in the literal is where it's written
 }
 
 With_Expr :: struct {
 	base:   ^Expr,
 	fields: []Record_Field,
 	asks:   bool, // it changes what the record's rule reads, so the rule is asked, and it gives a `Result`
+}
+
+// `dto into User { id: newId() }`: a literal of `User` with the braces' fields and each of `dto`'s, matched by name. The checker makes it that
+// literal before checking it, so nothing after the checker sees this. `into` is a word only here, as `inline` is before `for`.
+Into_Expr :: struct {
+	base:    ^Expr,
+	literal: ^Expr, // the `User { ... }` after `into`, a Record_Lit when it's written right
+	word:    Pos, // where `into` is
 }
 
 Lambda_Param :: struct {

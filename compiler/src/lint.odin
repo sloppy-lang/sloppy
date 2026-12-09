@@ -285,6 +285,9 @@ lint_expr :: proc(l: ^Lint, e: ^Expr) {
 	case With_Expr:
 		lint_expr(l, v.base)
 		for field in v.fields do lint_expr(l, field.value)
+	case Into_Expr:
+		lint_expr(l, v.base)
+		lint_expr(l, v.literal)
 	case Lambda:
 		lint_expr(l, v.body)
 	case Binary:

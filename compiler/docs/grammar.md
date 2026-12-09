@@ -86,7 +86,7 @@ fixture    = 'pub'? 'fixture' NAME '(' ('lifetime' ':' '.' NAME)? ')' ':' type b
 type_decl  = 'pub'? 'mutable'? 'opaque'? 'type' NAME type_params? ('(' (NAME ':')? type ')')? (':' type,+)? ('=' type_body)? rule?
            | 'pub'? 'type' NAME '(' (NAME ':' type),+ ')' (':' type,+)? '=' valued+   // a union of names, each with these values
 type_body  = '{' field* '}'                                        // a record
-           | ('view' | 'changes') type '{' derived* '}'            // a record made from another, with no rule of its own
+           | ('view' | 'changes') type '{' derived* '..'? '}'      // a record made from another, with no rule of its own. `..`, last and only in `view`: read as itself
            | variant+                                              // a union
 derived    = NAME (':' type)? ('=' NAME)?                          // a field or a method taking only `self`, by another name after `=`
            | NAME '{' derived* '}'                                 // only in `changes`: a change of a record inside it
@@ -141,6 +141,7 @@ alias Owner = UserId // another name: the same type as `UserId`
 opaque type Email(string) // only this package can make one
 type Port(int) where self >= 1 && self <= 65535 else "has to be a port"
 type User: Named = { id: UserId, name: string, nickname: string? }
+type NewUser = view User { name, nickname, .. } // read as itself, as `..` says
 
 type Ask =
   | Schemas // nothing in it
@@ -328,6 +329,7 @@ suffix    = ('.' | '?.') (NAME | keyword)             // a field or a method
           | type_args? '(' args ')' trailing?        // see Calls
           | '{' record_field* '}'                    // a literal, only after UPPER, `x.UPPER` or `.`
           | 'with' '{' record_field* '}'
+          | 'into' type '{' record_field* '..'? '}'   // `body into User { id: 7, .. }`: `into` and the type on the line of what's before it. `..` last
           | '?.'? '[' expr ']'                       // `xs[i]`, and `pair[0]` or `pair?.[0]` with the number written there. After a `?.`, `a?.xs[i]` is `None` for an empty `a`
           | '.sql' ('<' NAME '>')? SQL_BLOCK ('.stream' '(' ('fetch' ':' expr)? ')' | '.timeout' '(' expr ')')*   // SQL
 primary   = INT | FLOAT | CHAR | STRING | RAW | 'true' | 'false' | NAME
@@ -382,11 +384,13 @@ In a program:
 ```slop
 type Point = { x: int, y: int }
 type Shape = | Dot | Circle(float) | Box { w: int, h: int }
+type Pin = { x: int, y: int, label: string = "" }
 
 fn main() {
   let p = Point { x: 1, y: 2 }
   let x = 5
   let moved = p with { x: 3 } // a copy, with one field changed
+  let pin = p into Pin { y: p.y + 1, .. } // a `Pin` with `p`'s `x`, and `label`'s default
   let short = Point { x, y: p.y } // `x` alone is `x: x`
   let paths = Point { p.x, moved.y } // `p.x` alone fills `x`
   let nick: string? = None
@@ -408,7 +412,7 @@ fn main() {
   let flags = (x & 1) | (x << 2)
   let fallback = nick?.length ?? 0 == 0 // `(nick?.length ?? 0) == 0`
   if let n = nick, n.length > 3 { print(n) } // clauses, separated by commas
-  print("${moved.x} ${short.x} ${paths.y} ${shown} ${size} ${round} ${area} ${doubled} ${wrapped} ${flags} ${fallback}")
+  print("${moved.x} ${pin.y} ${short.x} ${paths.y} ${shown} ${size} ${round} ${area} ${doubled} ${wrapped} ${flags} ${fallback}")
 }
 ```
 
@@ -645,6 +649,7 @@ These are ordinary names everywhere except here.
 | `frees` | After what a function in an `extern` block returns, or an `out` parameter's type, followed by a C function's name |
 | `cint`, `cuint`, `clong`, `culong`, `csize` and the other C number types | As a whole type in an `extern` block |
 | `view`, `changes` | After a type's `=`, followed by a type's name on the same line |
+| `into` | After a value, followed by a type's name on the same line |
 | `comptime` | Before a parameter's name |
 | `scope` | As a statement, followed by a name and `{` |
 | `cases` | First in a test's block, followed by `{` on its line |
