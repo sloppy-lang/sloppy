@@ -46,6 +46,7 @@ int64_t sl_process_kill(int64_t pid, int64_t signal);
  * cancelled. `unlisten` gives the slot back, on the thread that waited. */
 int64_t sl_process_listen(int64_t signal);
 bool sl_process_signal_wait(int64_t slot);
+void sl_process_signal_end(int64_t slot);
 void sl_process_unlisten(int64_t slot);
 
 #endif

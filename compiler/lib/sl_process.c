@@ -726,6 +726,7 @@ typedef struct {
     _Atomic int sig; /* 0 while the slot is free, or being taken or given back */
     int read, write;
     bool used, registered; /* taken, and its pipe is known to the reactor of the thread its task waits on */
+    _Atomic bool ending; /* its scope has ended, so its task stops waiting, after the handler if one's running */
 } Listener;
 static Listener listeners[LISTENERS];
 static _Atomic int handling; /* C handlers running now, which a slot that changes waits out, so none writes to a pipe that's closed */
@@ -775,6 +776,7 @@ int64_t sl_process_listen(int64_t code) {
         Listener *l = &listeners[slot];
         l->used = true;
         l->registered = false;
+        atomic_store(&l->ending, false);
         l->read = fds[0];
         l->write = fds[1];
         atomic_store(&l->sig, sig);
@@ -807,7 +809,7 @@ bool sl_process_signal_wait(int64_t slot) {
         const ssize_t got = read(l->read, drained, sizeof drained);
         if (got > 0) {
             while (read(l->read, drained, sizeof drained) > 0) {}
-            return true;
+            return !atomic_load(&l->ending);
         }
         if (got < 0 && errno == EINTR) continue;
         if (got < 0 && errno == EAGAIN) {
@@ -816,6 +818,14 @@ bool sl_process_signal_wait(int64_t slot) {
         }
         return false;
     }
+}
+
+/* Its scope has ended: the task waiting on the slot stops, or stops once its handler has run. From the slot's own thread, before that task gives the slot back. */
+void sl_process_signal_end(int64_t slot) {
+    Listener *l = &listeners[slot];
+    atomic_store(&l->ending, true);
+    const char one = 1;
+    (void)!write(l->write, &one, 1);
 }
 
 void sl_process_unlisten(int64_t slot) {

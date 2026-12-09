@@ -14,7 +14,7 @@
 // run `["sh", "-c", text]`, and never build that text from user input. A child still running when its last reference is dropped, or when its task is cancelled, is
 // killed. On Linux it also dies when this program does, however that happens.
 import std/collections { Map }
-import std/tasks { Atom, Cancel }
+import std/tasks { Atom }
 import std/io { stdout }
 
 extern "sl_process.h" checked {
@@ -256,6 +256,7 @@ extern "sl_process.h" checked {
   fn sl_process_kill(pid: int, signal: int): int
   fn sl_process_listen(signal: int): int
   fn sl_process_signal_wait(slot: int): bool
+  fn sl_process_signal_end(slot: int)
   fn sl_process_unlisten(slot: int)
 }
 
@@ -331,13 +332,12 @@ let ESRCH = 3 // the same on Linux and macOS
 pub fn onSignal(s: Scope, signal: Signal, handler: fn()) {
   if signal is .Term || signal is .Int { panic("`onSignal` can't take SIGTERM or SIGINT: they're `program`'s, which `program.waitForStop()` hears") }
   if signal is .Kill || signal is .Stop || signal is .Cont { panic("`onSignal` takes `.Hup`, `.Usr1` and `.Usr2`: SIGKILL and SIGSTOP can't be caught, and SIGCONT needs no handler") }
-  // Only the wait is stopped, so a handler that's running when the scope ends finishes first.
-  let stop = Cancel.new()
-  s.onEnd(() => stop.cancel())
   let slot = sl_process_listen(signal.code())
   if slot < 0 { panic("`onSignal` has 64 handlers already, which is as many as it keeps") }
+  // Only the wait is ended, so a handler that's running when the scope ends finishes first.
+  s.onEnd(() => sl_process_signal_end(slot))
   s.spawn(() => {
     defer sl_process_unlisten(slot)
-    while stop.run(() => Ok(sl_process_signal_wait(slot))) == Ok(true) { handler() }
+    while sl_process_signal_wait(slot) { handler() }
   })
 }
