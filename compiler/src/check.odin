@@ -2557,6 +2557,11 @@ is_literal_data :: proc(e: ^Expr) -> bool {
 	return false
 }
 
+// Whether literal data can be laid out in memory before the program starts as a `want`: see `literal_data_problem`.
+can_be_laid_out :: proc(e: ^Expr, want: ^Type) -> bool {
+	return literal_data_problem(e, want) == nil
+}
+
 // The part of a constant that can't be laid out in memory before the program starts, or nil: the checks left once types are known. `want` is the type
 // it's laid out as. A value that would need converting to be one, such as a record where an interface is expected, can't be laid out either.
 @(private = "file")
