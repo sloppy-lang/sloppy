@@ -27,7 +27,8 @@ jobs:
         run: |
           if [ "${{ github.event_name }}" != schedule ]; then echo run=true >>"$GITHUB_OUTPUT"; exit 0; fi
           last=$(gh run list -R "$GITHUB_REPOSITORY" -w nightly.yml -b master -s success -L 1 --json headSha -q '.[0].headSha')
-          if [ "$last" = "$GITHUB_SHA" ]; then echo "nothing new since $last"; echo run=false; else echo run=true; fi >>"$GITHUB_OUTPUT"
+          # The sentence goes to the log and the run's summary: `$GITHUB_OUTPUT` only takes `name=value` lines.
+          if [ "$last" = "$GITHUB_SHA" ]; then echo "nothing new since $last" | tee -a "$GITHUB_STEP_SUMMARY"; echo run=false >>"$GITHUB_OUTPUT"; else echo run=true >>"$GITHUB_OUTPUT"; fi
 
   full:
     needs: changed
