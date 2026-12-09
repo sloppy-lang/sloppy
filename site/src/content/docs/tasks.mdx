@@ -126,7 +126,7 @@ fn main() {
 }
 ```
 
-`enter` is `holding` in two halves, for what starts in one place and ends in another, as a span does. What it returns is a `Restore`, whose `done()` puts back what every `TaskLocal` held at `enter`. The `defer` is what makes it right: an early `return`, a `try` and a panic all run it.
+`enter` is `holding` in two halves, for what starts in one place and ends in another, as a span does. What it returns is a `Restore`, whose `done()` puts back what every `TaskLocal` held at `enter`. The `defer` is what makes it right: an early `return`, a `try` and a panic all run it. Two `enter`s are done the last first, as `defer` does them. A `done` does nothing when another `enter` after it is still there, when it's been done already, and inside a `holding`, which puts back what was there when it ends.
 
 Tasks take turns on one thread. For other cores there's `s.parallel` and `xs.parallelMap`, on [Parallelism](/docs/cores).
 

@@ -57,13 +57,34 @@ fn main() {
     return "${seen}, then ${current()}"
   })
   print(inside) // expect: inner 2, then outer 1
-  let both = DEPTH.enter(3)
-  let _ = REQUEST.enter("named") // never done itself: `both` puts back what was there before it too
+  // Done out of order, the first does nothing while the second is there, as it would undo that one too. In order, each puts back its own.
+  let depth = DEPTH.enter(3)
+  let named = REQUEST.enter("named")
   print(current()) // expect: named 3
-  both.done()
+  depth.done()
+  print(current()) // expect: named 3
+  named.done()
+  print(current()) // expect: outer 3
+  depth.done()
   print(current()) // expect: outer 0
-  // Twice is the same as once.
-  both.done()
+  // Twice is the same as once, and a second `done` after another `enter` leaves that one alone.
+  depth.done()
+  print(current()) // expect: outer 0
+  let first = REQUEST.enter("first")
+  first.done()
+  let later = DEPTH.enter(2)
+  first.done()
+  print(current()) // expect: outer 2
+  later.done()
+  print(current()) // expect: outer 0
+  // Inside a `holding`, which puts back what was there when it ends, `done` does nothing, rather than be undone when it ends.
+  let around = REQUEST.enter("around")
+  let within = DEPTH.holding(4, () => {
+    around.done()
+    return current()
+  })
+  print("${within}, then ${current()}") // expect: around 4, then around 0
+  around.done()
   print(current()) // expect: outer 0
 
   // What's spawned in between sees it, and keeps it after `done`, as the task it was spawned with.

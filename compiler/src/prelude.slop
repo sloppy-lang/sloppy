@@ -3237,13 +3237,20 @@ fn $noLiterals(): List<Literal> { return [] }
 // it right: an early return, a `try` and a panic run it, as they run any `defer`. A `done` that never comes leaves `value` there for the rest of the task.
 fn TaskLocal.enter(self, value: T): Restore {
   let outer = $locals()
-  $setLocals(Some($as<$LocalFrame, $Erased>($LocalFrame { key: $as<TaskLocal<T>, $Erased>(self), value: $as<$Holding<T>, $Erased>($Holding { value }), rest: outer })))
-  return Restore { outer }
+  let frame = $as<$LocalFrame, $Erased>($LocalFrame { key: $as<TaskLocal<T>, $Erased>(self), value: $as<$Holding<T>, $Erased>($Holding { value }), rest: outer })
+  $setLocals(Some(frame))
+  return Restore { outer, frame }
 }
 
 // What `TaskLocal.enter` returns, which puts back what every `TaskLocal` held before it.
-opaque type Restore = { outer: $Erased? }
-fn Restore.done(self) { $setLocals(self.outer) } // puts back what every `TaskLocal` of this task held when `enter` was called; calling it again does it again
+opaque type Restore = { outer: $Erased?, frame: $Erased }
+// Puts back what every `TaskLocal` of this task held when `enter` was called, if what `enter` set is what's there now. Otherwise it does nothing: when it's been
+// done already, when another `enter` came after it and isn't done, and inside a `holding`, which puts back what was there when it ends. So they're done in the
+// order a `defer` does them, the last first, and a second `done` is harmless.
+fn Restore.done(self) {
+  let now = $locals() else { return }
+  if $same(now, self.frame) { $setLocals(self.outer) }
+}
 
 // A `StringTemplate` where each `${...}` is escaped for HTML, which makes the safe way the short way in `html.fragment` and `http.page`. It isn't a string, so a string passed as one is one part
 // like any other. A function that takes one, as a component taking what goes inside it, passes it on to another as it is: `let inside = html.fragment(body)`.
