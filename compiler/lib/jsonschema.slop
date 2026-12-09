@@ -1,0 +1,400 @@
+// A JSON Schema of a type: what a value of it is on the wire, as `json.encode` writes it, in JSON Schema 2020-12, the dialect OpenAPI 3.1 and MCP use.
+// `jsonschema.of<T>()` is one type's whole schema, as a tool's input or a model's output is described (tests/run/jsonschema_of.slop is this):
+//
+//   import std/json
+//   import std/jsonschema
+//
+//   // The ticket a model files from a support email.
+//   type Ticket = {
+//     title: Title,
+//     severity: Severity, // how bad it is for the customer
+//     product: string?,
+//   }
+//   type Title(string) where self.length <= 80 else "at most 80 bytes"
+//   type Severity = | Low | High | Outage
+//
+//   fn main() {
+//     let schema = jsonschema.of<Ticket>()
+//     assert schema.get("type") == Some(json.Value.Text("object"))
+//     assert schema.get("required") == Some(json.Value.Items([.Text("title"), .Text("severity")]))
+//     assert schema.get("$defs")?.get("Title")?.get("maxLength") == Some(json.Value.number(80))
+//     print(json.write(schema, indent: 2))
+//   }
+//
+// The root is `T`'s own schema, with `"$schema"` first, and `"$defs"` has each named type it reaches, under a key made of its name: `Page<User>` is
+// `PageUser`, and `time.Instant` is `Instant`, unless two would have the same key, when each is qualified by where it's from. A type that holds itself
+// refers to the root as `{"$ref": "#"}`. `format:` is the program's `json.Format`, as its casing, union tag and `decimalForm` are what's on the wire.
+//
+// What it writes:
+//
+// - A record is an object, with its fields' comments as `description`, a default written as a value as `default`, and `required` for each field that's
+//   neither optional nor defaulted. It's open, with no `additionalProperties`, as decoding skips a key it doesn't know.
+// - A union of names is `type: string` and an `enum`. A union whose variants hold something is a `oneOf` of a schema for each, `Delivery.Courier` for
+//   `Delivery`'s, with the variant's name as a `const` under the format's tag. `A | B` is a `oneOf` of each.
+// - `T?` is a `oneOf` of `T` and `null`, as the two are apart. A `json.Value?` is the `json.Value`, as that's any JSON and `null` already.
+// - A `where` rule's limits, which are never tighter than the rule, are its keywords, and its `else` is in `description` after the type's comment. A
+//   repeat, as two `pattern`s, goes under `allOf`, and `a || b` is an `anyOf` beside the rest.
+// - A type that says `shape.TextFormat` has its `format`: `date` for a `time.PlainDate`, `date-time` for a `time.Instant`, and whatever a program's own says.
+// - Numbers have OpenAPI's formats, as `int64` and `double`, which 2020-12 reads as notes. A `Decimal` is text in `format: decimal`, or a `number` with
+//   `decimalForm: .Number`. `Bytes` are base64 text. A `Redacted` is what it holds, `writeOnly`.
+// - What `shape` can't describe, as a function, and `void` and `never`, are `{}`.
+//
+// A model provider takes a subset of this, and each a different one, so a library for one walks the `json.Value` and changes what its provider wants
+// changed, as closing every object.
+//
+// A `Writer` is for many types that share one `"$defs"`, as an API document's do. Its hooks change how a named type or a field is written, so a document
+// can say what's its own beside JSON Schema's words. `std/openapi` is written with one. It's all made of what any package can use: `std/shape`.
+
+import std/collections { Map, MutMap, MutSet }
+import std/format { Casing }
+import std/json { Value }
+import std/shape { Field, Named, Shape, Types, Variant }
+
+// The schema of `T`, whole: `"$schema"`, `T`'s own schema, and `"$defs"` for the named types it reaches, if it reaches any.
+pub fn of<T>(format: json.Format? = None): Value {
+  let types = shape.types()
+  let whole = shape.of<T>(types)
+  let w = writer(types, format: format)
+  let root = match whole {
+    Shape.Ref(id) => w.rooted(id)
+    other => w.schema(other)
+  }
+  let defs = w.defs()
+  let out = MutList.empty<(string, Value)>()
+  out.push(("$schema", text("https://json-schema.org/draft/2020-12/schema")))
+  if let .Fields(own) = root {
+    for entry in own.entries() { out.push((entry.key, entry.value)) }
+  }
+  if let .Fields(all) = defs, !all.isEmpty() { out.push(("$defs", defs)) }
+  return Value.object(out.freeze())
+}
+
+// Schemas of many types, sharing one set of definitions, which `defs` gives once everything has been written. A named type is a `$ref` to its key, and
+// it's written into the definitions only if something refers to it.
+pub mutable opaque type Writer = {
+  types: Types,
+  keys: Map<string, string>,
+  refs: string,
+  hooks: Hooks,
+  casing: Casing,
+  tag: string,
+  numbers: bool,
+  schemas: MutMap<string, Value>,
+  waiting: MutList<string>,
+  var root: string, // the named type `of` writes in place, which a `$ref` of `#` is
+}
+
+// What a caller changes as a `Writer` writes. Each is given what `shape` says of it.
+pub type Hooks = {
+  // A whole schema in place of a named type's, or `None` for the one it has. What the type holds isn't written for it, so it adds nothing to `defs`.
+  named: Option<fn(Named): Value?> = None,
+  // A field's shape before it's written, with the name of its record, or "" for a variant's field or one of a record with no name. What it no longer
+  // refers to isn't written.
+  fieldShape: Option<fn(string, Field): Shape> = None,
+  // A field's schema once it's written, its comment, default and `readOnly` included, with its record's name as `fieldShape` has it.
+  field: Option<fn(string, Field, Value): Value> = None,
+}
+
+// A writer for the types described in `types`, every one of which has to be described before this is made, as each one's key depends on the others'.
+// `refs` is what goes before a key in a `$ref`, as `#/components/schemas/` in an OpenAPI document. `reserved` are keys the caller's own schemas use, so a type
+// whose key would be one of them is qualified by where it's from instead.
+pub fn writer(types: Types, format: json.Format? = None, refs: string = "#/$defs/", reserved: List<string> = [], hooks: Hooks = Hooks {}): Writer {
+  let f = format ?? json.format()
+  return Writer {
+    types,
+    keys: keysOf(types, reserved),
+    refs,
+    hooks,
+    casing: f.casing,
+    tag: f.unionTag,
+    numbers: f.decimalForm is .Number,
+    schemas: MutMap.empty(),
+    waiting: MutList.empty(),
+    root: "",
+  }
+}
+
+// The key a named type is defined under, by its name as `shape` has it. Panics for one described after the writer was made.
+pub fn Writer.key(self, name: string): string {
+  return self.keys.get(name) ?? panic("`${name}` was described after its `jsonschema.Writer` was made, so it has no key: describe every type before making one")
+}
+
+// The caller's own schema, under a key beside the types'. One defined again has to be the same: a different one under a key that's taken panics.
+pub fn Writer.define(self, key: string, schema: Value) {
+  if let existing = self.schemas.get(key) {
+    if existing != schema { panic("two things would be called `${key}` among the definitions, so one of them needs another name") }
+    return
+  }
+  self.schemas.put(key, schema)
+}
+
+// Every schema referred to or defined so far, by key, sorted by it.
+pub fn Writer.defs(self): Value {
+  self.finish()
+  return Value.object(self.schemas.keys().sortedBy(k => k).map(k => (k, self.schemas.get(k).expect("it's one of its keys"))))
+}
+
+// The schema of one shape, where a named type is a `$ref`.
+pub fn Writer.schema(self, shape: Shape): Value {
+  return match shape {
+    Shape.Nothing | Shape.Any | Shape.Unknown(_) => Value.object([])
+    Shape.OneOf(members) => Value.object([("oneOf", Value.Items(members.map(member => self.schema(member))))]) // `Marshal` ensures they can be told apart
+    Shape.Scalar(name) => if name == "Decimal" && self.numbers { Value.object([("type", text("number"))]) } else { scalar(name) }
+    // `null` is any JSON too, so a `oneOf` of the two would refuse it.
+    Shape.Optional(inner) => if self.isAny(inner) { self.schema(inner) } else { Value.object([("oneOf", Value.Items([self.schema(inner), Value.object([("type", text("null"))])]))]) }
+    Shape.List(inner) => Value.object([("type", text("array")), ("items", self.schema(inner))])
+    Shape.Set(inner) => plus(self.schema(Shape.List(inner)), [("uniqueItems", Value.Flag(true))])
+    Shape.Tuple(items) => {
+      let size = Value.number(items.length)
+      Value.object([("type", text("array")), ("prefixItems", Value.Items(items.map(item => self.schema(item)))), ("items", Value.Flag(false)), ("minItems", size), ("maxItems", size)])
+    }
+    Shape.Map { values, .. } => Value.object([("type", text("object")), ("additionalProperties", self.schema(values))])
+    Shape.Secret(inner) => plus(self.schema(inner), [("writeOnly", Value.Flag(true)), ("description", text("Read as sent, and written as `***`."))])
+    Shape.Ref(id) => self.ref(id)
+    Shape.Record(fields) => self.objectSchema(fields, [])
+    Shape.Enum(names) => Value.object([("type", text("string")), ("enum", Value.Items(names.map(text)))])
+    Shape.Union(variants) => Value.object([("oneOf", Value.Items(variants.map(v => described(self.objectSchema(v.fields, [(self.tag, Value.object([("const", text(v.name))]))]), v.doc))))])
+  }
+}
+
+fn Writer.named(self, id: string): Named { return self.types.get(id) ?? panic("`${id}` hasn't been described") }
+
+// Whether a shape is any JSON at all, as a `json.Value` is, unless a hook writes it as something else.
+fn Writer.isAny(self, shape: Shape): bool {
+  return match shape {
+    Shape.Any => true
+    Shape.Ref(id) => {
+      let named = self.named(id)
+      if let hook = self.hooks.named {
+        if hook(named) is Some(_) { return false }
+      }
+      self.isAny(named.shape)
+    }
+    _ => false
+  }
+}
+
+fn Writer.ref(self, id: string): Value {
+  if id == self.root { return Value.object([("$ref", text("#"))]) }
+  self.waiting.push(id)
+  return self.refTo(self.key(id))
+}
+
+fn Writer.refTo(self, key: string): Value { return Value.object([("$ref", text("${self.refs}${key}"))]) }
+
+// The type `of` was asked for, written in place, so what refers to it refers to the root.
+fn Writer.rooted(self, id: string): Value {
+  self.root = id
+  return self.namedSchema(self.key(id), self.named(id))
+}
+
+// Each named type that's been referred to, and what that refers to in turn.
+fn Writer.finish(self) {
+  let written = MutSet.empty<string>()
+  while let id = self.waiting.pop() {
+    if !written.has(id) {
+      written.add(id)
+      let key = self.key(id)
+      self.define(key, self.namedSchema(key, self.named(id)))
+    }
+  }
+}
+
+// A named type's own schema: what it is, then its comment and its rule's `else` as `description`, its `format`, and its rule's limits.
+fn Writer.namedSchema(self, key: string, named: Named): Value {
+  if let hook = self.hooks.named {
+    if let own = hook(named) { return own }
+  }
+  let more = MutList.empty<(string, Value)>()
+  let said = [named.doc, named.rule.message].filter(part => !part.isEmpty()).join("\n\n")
+  if !said.isEmpty() { more.push(("description", text(said))) }
+  if let format = textFormat(named) { more.push(("format", text(format))) }
+  for (word, value) in limitWords(named.rule.limits) { more.push((word, value)) }
+  let schema = match named.shape {
+    Shape.Union(variants) => self.unionSchema(key, variants)
+    Shape.Record(fields) => self.objectSchema(fields, [], of: named.name)
+    _ => self.schema(named.shape)
+  }
+  return plus(schema, more.freeze())
+}
+
+// A union whose variants hold something: a `oneOf` of a schema of its own for each variant, `Delivery.Courier` for `Delivery`'s, so a reader that names
+// schemas has a name for each.
+fn Writer.unionSchema(self, key: string, variants: List<Variant>): Value {
+  let refs = MutList.empty<Value>()
+  for v in variants {
+    let own = "${key}.${v.name}"
+    self.define(own, described(self.objectSchema(v.fields, [(self.tag, Value.object([("const", text(v.name))]))]), v.doc))
+    refs.push(self.refTo(own))
+  }
+  return Value.object([("oneOf", Value.Items(refs.freeze()))])
+}
+
+// `first` goes ahead of the fields, required, as a variant's tag does. `of` is the record's name, for the hooks.
+fn Writer.objectSchema(self, fields: List<Field>, first: List<(string, Value)>, of: string = ""): Value {
+  let required = fields.filter(f => !isOptional(f.shape) && !f.hasDefault).map(f => text(self.casing.spell(f.name)))
+  let properties = MutList.empty<(string, Value)>()
+  for entry in first { properties.push(entry) }
+  for f in fields {
+    let shape = if let hook = self.hooks.fieldShape { hook(of, f) } else { f.shape }
+    let schema = defaulted(described(self.schema(shape), f.doc), f.default)
+    // A view method's value is read-only, so a client's generated type has it in responses and not in requests.
+    let marked = if f.readOnly { plus(schema, [("readOnly", Value.Flag(true))]) } else { schema }
+    properties.push((self.casing.spell(f.name), if let hook = self.hooks.field { hook(of, f, marked) } else { marked }))
+  }
+  let allRequired = first.map(entry => text(entry[0])).concat(required)
+  let out = MutList.empty<(string, Value)>()
+  out.push(("type", text("object")))
+  out.push(("properties", Value.object(properties.freeze())))
+  if !allRequired.isEmpty() { out.push(("required", Value.Items(allRequired))) }
+  return Value.object(out.freeze())
+}
+
+// The `format` a type says it's sent in, if its declaration says `shape.TextFormat`.
+fn textFormat(named: Named): string? {
+  if !named.interfaces.contains(shape.nameOf<shape.TextFormat>()) { return None }
+  for said in named.literals {
+    if said.method == "textFormat" && said.variant.isEmpty() {
+      if let .Text(format) = said.value ?? .Flag(false) { return Some(format) }
+    }
+  }
+  return None
+}
+
+// A field that can be left out: an optional one, or one whose value can be `null`.
+fn isOptional(shape: Shape): bool {
+  return match shape {
+    Shape.Optional(_) => true
+    Shape.Secret(inner) => isOptional(inner)
+    Shape.OneOf(members) => members.any(isOptional)
+    _ => false
+  }
+}
+
+fn scalar(name: string): Value {
+  let whole = (format: string, least: int, most: int) => Value.object([("type", text("integer")), ("format", text(format)), ("minimum", Value.number(least)), ("maximum", Value.number(most))])
+  return match name {
+    "int" | "i64" => Value.object([("type", text("integer")), ("format", text("int64"))])
+    "i8" => whole("int32", -128, 127)
+    "i16" => whole("int32", -32768, 32767)
+    "i32" => Value.object([("type", text("integer")), ("format", text("int32"))])
+    "u8" => whole("int32", 0, 255)
+    "u16" => whole("int32", 0, 65535)
+    "u32" => whole("int64", 0, 4294967295)
+    "u64" => Value.object([("type", text("integer")), ("minimum", Value.number(0)), ("maximum", Value.Number(json.Numeral("18446744073709551615")))])
+    "float" => Value.object([("type", text("number")), ("format", text("double"))])
+    "f32" => Value.object([("type", text("number")), ("format", text("float"))])
+    "bool" => Value.object([("type", text("boolean"))])
+    "Char" => Value.object([("type", text("string")), ("minLength", Value.number(1)), ("maxLength", Value.number(1))])
+    // Generators read `format: byte` as bytes, and `contentEncoding` says the same in 2020-12, so tools of either kind get it.
+    "Bytes" => Value.object([("type", text("string")), ("format", text("byte")), ("contentEncoding", text("base64"))])
+    "Uuid" => Value.object([("type", text("string")), ("format", text("uuid"))])
+    "Decimal" => Value.object([("type", text("string")), ("format", text("decimal"))]) // the format registry's name: `"12.50"`, with its places
+    _ => Value.object([("type", text("string"))])
+  }
+}
+
+// A rule's limits in JSON Schema's words, in the rule's order. A word can only appear once in an object, so a repeat, as a prefix and a suffix are both a
+// `pattern`, goes in an `allOf` after the rest.
+fn limitWords(limits: List<shape.Limit>): List<(string, Value)> {
+  let out = MutList.empty<(string, Value)>()
+  let again = MutList.empty<Value>()
+  for limit in limits {
+    let (word, value) = limitWord(limit)
+    if out.any(said => said[0] == word) {
+      again.push(Value.object([(word, value)]))
+    } else {
+      out.push((word, value))
+    }
+  }
+  if !again.isEmpty() { out.push(("allOf", Value.Items(again.freeze()))) }
+  return out.freeze()
+}
+
+fn limitWord(limit: shape.Limit): (string, Value) {
+  return match limit {
+    .Minimum(n) => ("minimum", numeral(n))
+    .ExclusiveMinimum(n) => ("exclusiveMinimum", numeral(n))
+    .Maximum(n) => ("maximum", numeral(n))
+    .ExclusiveMaximum(n) => ("exclusiveMaximum", numeral(n))
+    .MultipleOf(n) => ("multipleOf", Value.number(n))
+    .MinLength(n) => ("minLength", Value.number(n))
+    .MaxLength(n) => ("maxLength", Value.number(n))
+    .Pattern(p) => ("pattern", Value.Text(p))
+    .AnyOf(sides) => ("anyOf", Value.Items(sides.map(side => Value.object(limitWords(side)))))
+  }
+}
+
+// A component's key can only have letters, digits and `._-`. `Page<shop.User>` is `PageUser` while nothing else wants that name; then both are qualified by
+// where they're from, so a key doesn't depend on which was described first.
+fn keysOf(types: Types, reserved: List<string>): Map<string, string> {
+  let all = types.all()
+  let shortest = MutMap.empty<string, int>()
+  for key in reserved { shortest.put(key, 1) }
+  for named in all { shortest.update(keyOf(named.name, qualified: false), n => (n ?? 0) + 1) }
+  var keys = Map.empty<string, string>()
+  for named in all {
+    let short = keyOf(named.name, qualified: false)
+    keys = keys.put(named.name, if (shortest.get(short) ?? 0) > 1 { keyOf(named.name, qualified: true) } else { short })
+  }
+  return keys
+}
+
+fn keyOf(id: string, qualified: bool): string {
+  let out = MutList.empty<string>()
+  var word = ""
+  for c in id.chars() {
+    let piece = "${c}"
+    // `a/thing.Thing`, where two packages are both called `thing`, is `a.thing.Thing`.
+    if piece == "." || piece == "/" {
+      if qualified { out.push("${word}.") }
+      word = ""
+    } else if piece == "<" || piece == ">" || piece == "," || piece == " " || piece == "?" {
+      out.push(capitalized(word))
+      if piece == "?" { out.push("Optional") }
+      word = ""
+    } else {
+      word = "${word}${piece}"
+    }
+  }
+  out.push(capitalized(word))
+  return out.freeze().join("")
+}
+
+// Each word capitalized, with only letters and digits.
+fn capitalized(word: string): string {
+  return word.split("-").flatMap(w => w.split("_")).map(w => {
+    if w.isEmpty() { return w }
+    // A word can start with a character of several bytes, as `øl` does.
+    let first = w.charAt(0)
+    return "${first.upper()}${w.slice(first.byteLength())}"
+  }).join("")
+}
+
+fn described(schema: Value, doc: string): Value {
+  if doc.isEmpty() { return schema }
+  return plus(schema, [("description", text(doc))])
+}
+
+// What a field is when it's left out, where its default is written as a value.
+fn defaulted(schema: Value, default: Value?): Value {
+  let given = default else { return schema }
+  return plus(schema, [("default", given)])
+}
+
+// A schema with more keys, after its own. One it has already keeps its place and takes the new value.
+fn plus(schema: Value, more: List<(string, Value)>): Value {
+  return match schema {
+    Value.Fields(fields) => {
+      var out = fields
+      for (key, value) in more { out = out.put(key, value) }
+      Value.Fields(out)
+    }
+    _ => panic("a schema is an object")
+  }
+}
+
+fn text(value: string): Value { return Value.Text(value) }
+
+// A rule's number, which is as JSON writes it.
+fn numeral(n: string): Value { return Value.Number(json.Numeral(n).expect("a rule's limit is a number as JSON writes one")) }

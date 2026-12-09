@@ -1,0 +1,63 @@
+// The schema of one type, as `jsonschema`'s own comment shows it: the root is the type's own, and `$defs` has what it reaches.
+import std/json
+import std/jsonschema
+
+// The ticket a model files from a support email.
+type Ticket = {
+  title: Title,
+  severity: Severity, // how bad it is for the customer
+  product: string?,
+}
+type Title(string) where self.length <= 80 else "at most 80 bytes"
+type Severity = | Low | High | Outage
+
+fn main() {
+  let schema = jsonschema.of<Ticket>()
+  assert schema.get("type") == Some(json.Value.Text("object"))
+  assert schema.get("required") == Some(json.Value.Items([.Text("title"), .Text("severity")]))
+  assert schema.get("$defs")?.get("Title")?.get("maxLength") == Some(json.Value.number(80))
+  print(json.write(schema, indent: 2))
+  // expect: {
+  // expect:   "$schema": "https://json-schema.org/draft/2020-12/schema",
+  // expect:   "type": "object",
+  // expect:   "properties": {
+  // expect:     "title": {
+  // expect:       "$ref": "#/$defs/Title"
+  // expect:     },
+  // expect:     "severity": {
+  // expect:       "$ref": "#/$defs/Severity",
+  // expect:       "description": "how bad it is for the customer"
+  // expect:     },
+  // expect:     "product": {
+  // expect:       "oneOf": [
+  // expect:         {
+  // expect:           "type": "string"
+  // expect:         },
+  // expect:         {
+  // expect:           "type": "null"
+  // expect:         }
+  // expect:       ]
+  // expect:     }
+  // expect:   },
+  // expect:   "required": [
+  // expect:     "title",
+  // expect:     "severity"
+  // expect:   ],
+  // expect:   "description": "The ticket a model files from a support email.",
+  // expect:   "$defs": {
+  // expect:     "Severity": {
+  // expect:       "type": "string",
+  // expect:       "enum": [
+  // expect:         "Low",
+  // expect:         "High",
+  // expect:         "Outage"
+  // expect:       ]
+  // expect:     },
+  // expect:     "Title": {
+  // expect:       "type": "string",
+  // expect:       "description": "at most 80 bytes",
+  // expect:       "maxLength": 80
+  // expect:     }
+  // expect:   }
+  // expect: }
+}

@@ -1,0 +1,235 @@
+// `jsonschema`: what's encoded is what the schema of its type says, in each format, and a value that breaks a rule's limit is refused by the schema and by
+// decoding at the same place. `validate.slop` is the validator, of only the keywords the writer writes.
+import std/collections { Map, Set }
+import std/decimal { Decimal }
+import std/format { Redacted }
+import std/json { Value }
+import std/jsonschema
+import std/money { Money }
+import std/shape
+import std/tasks { catchPanic }
+import std/test { any, Choices }
+import std/time
+import std/uuid { Uuid }
+
+// An order as it's placed.
+type Order = {
+  id: int,
+  note: string = "", // what the buyer wrote
+  size: Size = .Small,
+  tags: List<string> = [],
+  delivery: Delivery,
+}
+type Size = | Small | Large
+// How it gets there.
+type Delivery =
+  | Courier { eta: Minutes, contact: string } // to the door
+  | Pickup { shop: string }
+  | Post
+type Minutes(int) where self >= 0 && self <= 600 else "0 to 600"
+type Ratio(float) where self >= 0 && self <= 1
+
+type Mixed = {
+  maybe: string?,
+  set: Set<int>,
+  map: Map<string, int>,
+  pair: (int, string),
+  amount: Decimal,
+  price: Money,
+  day: time.PlainDate,
+  at: time.Instant,
+  seen: time.PlainDate?,
+  bytes: Bytes,
+  id: Uuid,
+  small: u8,
+  big: u64,
+  tiny: i8,
+  letter: Char,
+  ratio: Ratio,
+}
+
+// `any` makes no `A | B`, so these are written by hand.
+type Members = { either: int | string }
+type Loose = { anything: json.Value?, value: json.Value, secret: Redacted<string> }
+
+type Tree = { value: int, children: List<Tree> }
+type User = { name: string }
+type Page<T> = { items: List<T>, next: string? }
+type Listing = { page: Page<User>, owner: User }
+
+type AtLeast(int) where self >= 1
+type Above(int) where self > 0
+type AtMost(int) where self <= 10
+type Below(int) where self < 10
+type Fives(int) where self % 5 == 0
+type Pin(string) where self.isDigits() && self.length >= 4 && self.length <= 6
+// Retrying can't find these often enough.
+test pub fn Pin.any(c: Choices): Pin { return Pin("${c.number(1000..1000000)}").expect("4 to 6 digits") }
+type Short(string) where self.length <= 8
+type Sku(string) where self.startsWith("SKU-") && self.endsWith("!")
+test pub fn Sku.any(c: Choices): Sku { return Sku("SKU-${c.number(0..1000)}!").expect("SKU-, then !") }
+test pub fn Hashed.any(c: Choices): Hashed { return Hashed("#${c.number(0..1000)}").expect("a #") }
+type Hashed(string) where self.contains("#")
+type Outside(int) where self < 0 || self > 100
+type Rules = { atLeast: AtLeast, above: Above, atMost: AtMost, below: Below, fives: Fives, pin: Pin, short: Short, sku: Sku, hashed: Hashed, outside: Outside }
+
+// A program's own type that says its format, as std's do.
+type Email(string): Marshal<string>, shape.TextFormat where self.contains("@")
+fn Email.marshal(self): string { return self.value }
+fn Email.unmarshal(raw: string): Result<Email, Error> { return Email(raw) }
+pub fn Email.textFormat(self): string { return "email" }
+type Contact = { email: Email, born: time.PlainDate }
+
+let FORMATS = [json.format(), json.format(casing: .SnakeCase), json.format(unionTag: "kind"), json.format(decimalForm: .Number)]
+
+// Where the schema of `T` in this format refuses what the format encodes `value` as.
+fn refused<T: Marshal>(f: json.Format, value: T): List<string> {
+  return refusals(jsonschema.of<T>(format: Some(f)), json.parse(f.encode(value)).expect("what's encoded is JSON"))
+}
+
+sim test "each value encoded is what its type's schema says, in every format" {
+  for f in FORMATS {
+    assert refused(f, any<Order>()) == []
+    assert refused(f, any<Mixed>()) == []
+    assert refused(f, any<Tree>()) == []
+    assert refused(f, any<Listing>()) == []
+    assert refused(f, any<Rules>()) == []
+    assert refused(f, any<Delivery>()) == []
+    assert refused(f, any<List<Order>>()) == []
+  }
+}
+
+test "A | B is a oneOf of each, and what's encoded is one" {
+  for f in FORMATS {
+    assert refused(f, Members { either: 7 }) == []
+    assert refused(f, Members { either: "seven" }) == []
+  }
+  let either = jsonschema.of<Members>().get("properties")?.get("either") ?? Value.Null
+  assert either == Value.object([("oneOf", .Items([Value.object([("type", .Text("integer")), ("format", .Text("int64"))]), Value.object([("type", .Text("string"))])]))])
+}
+
+// A good `Rules`, with one field replaced by what breaks its type's limit.
+fn breaking(field: string, bad: Value): string {
+  let good = Rules {
+    atLeast: AtLeast(1), above: Above(1), atMost: AtMost(10), below: Below(9), fives: Fives(5),
+    pin: Pin("1234"), short: Short("short"), sku: Sku("SKU-1!"), hashed: Hashed("#1"), outside: Outside(-1),
+  }
+  let .Fields(fields) = json.parse(json.encode(good)).expect("") else { panic("a record") }
+  return json.write(Value.Fields(fields.put(field, bad)))
+}
+
+// The schema refuses it there, and so does decoding.
+fn agree(field: string, bad: Value) {
+  let text = breaking(field, bad)
+  assert refusals(jsonschema.of<Rules>(), json.parse(text).expect("")) == ["/${field}"]
+  let Err(problems) = json.decode<Rules>(text, pathForm: .Pointer) else { panic("`${text}` decoded") }
+  assert problems.problems.flatMap(p => p.fields) == ["/${field}"]
+}
+
+test "a value that breaks a limit is refused where decoding refuses it" {
+  assert refusals(jsonschema.of<Rules>(), json.parse(breaking("pin", .Text("1234"))).expect("")) == []
+  agree("atLeast", Value.number(0))
+  agree("above", Value.number(0))
+  agree("atMost", Value.number(11))
+  agree("below", Value.number(10))
+  agree("fives", Value.number(7))
+  agree("pin", .Text("12a4"))
+  agree("pin", .Text("123"))
+  agree("pin", .Text("1234567"))
+  agree("short", .Text("123456789"))
+  agree("sku", .Text("SKU-1"))
+  agree("sku", .Text("1!"))
+  agree("hashed", .Text("none"))
+  agree("outside", Value.number(50))
+}
+
+test "a rule's limits are its keywords, a repeat under allOf and an `||` as anyOf" {
+  let defs = jsonschema.of<Rules>().get("$defs") ?? Value.Null
+  assert json.write(defs.get("Sku") ?? .Null) == "{\"type\":\"string\",\"pattern\":\"^SKU-\",\"allOf\":[{\"pattern\":\"!$\"}]}"
+  assert json.write(defs.get("Outside") ?? .Null) == "{\"type\":\"integer\",\"format\":\"int64\",\"anyOf\":[{\"exclusiveMaximum\":0},{\"exclusiveMinimum\":100}]}"
+  assert (defs.get("Minutes") ?? .Null) == Value.Null // not reached from `Rules`
+  assert jsonschema.of<Order>().get("$defs")?.get("Minutes")?.get("description") == Some(.Text("0 to 600"))
+}
+
+test "the root is the type's own schema, and one that holds itself refers to it as #" {
+  let tree = jsonschema.of<Tree>()
+  assert tree.get("$schema") == Some(.Text("https://json-schema.org/draft/2020-12/schema"))
+  assert tree.get("type") == Some(.Text("object"))
+  assert tree.get("properties")?.get("children")?.get("items") == Some(Value.object([("$ref", .Text("#"))]))
+  assert tree.get("$defs") == None
+  let listing = jsonschema.of<Listing>()
+  assert listing.get("properties")?.get("page") == Some(Value.object([("$ref", .Text("#/$defs/PageUser"))]))
+  assert (listing.get("$defs")?.fields())?.keys() == ["PageUser", "User"]
+}
+
+test "a union of names, a tagged union, and the format's casing and tag" {
+  let order = jsonschema.of<Order>(format: Some(json.format(casing: .SnakeCase, unionTag: "kind")))
+  let defs = order.get("$defs") ?? Value.Null
+  assert defs.get("Size") == Some(Value.object([("type", .Text("string")), ("enum", .Items([.Text("Small"), .Text("Large")]))]))
+  assert defs.get("Delivery")?.get("oneOf") == Some(.Items(["Courier", "Pickup", "Post"].map(v => Value.object([("$ref", .Text("#/$defs/Delivery.${v}"))]))))
+  assert defs.get("Delivery")?.get("description") == Some(.Text("How it gets there."))
+  let courier = defs.get("Delivery.Courier") ?? Value.Null
+  assert courier.get("properties")?.get("kind") == Some(Value.object([("const", .Text("Courier"))]))
+  assert courier.get("required") == Some(.Items([.Text("kind"), .Text("eta"), .Text("contact")]))
+  assert courier.get("description") == Some(.Text("to the door"))
+  // A defaulted field isn't required, and its default is said.
+  assert order.get("required") == Some(.Items([.Text("id"), .Text("delivery")]))
+  assert order.get("properties")?.get("size")?.get("default") == Some(.Text("Small"))
+  assert order.get("properties")?.get("note")?.get("description") == Some(.Text("what the buyer wrote"))
+}
+
+test "an optional json.Value is the json.Value, as null is any JSON already, and any other optional is a oneOf with null" {
+  let loose = jsonschema.of<Loose>()
+  assert loose.get("properties")?.get("secret") == Some(Value.object([("type", .Text("string")), ("writeOnly", .Flag(true)), ("description", .Text("Read as sent, and written as `***`."))]))
+  assert loose.get("properties")?.get("anything") == Some(Value.object([("$ref", .Text("#/$defs/Value"))]))
+  for anything in [Some(Value.Null), None, Some(Value.number(1)), Some(Value.object([("a", .Items([]))]))] {
+    for f in FORMATS { assert refused(f, Loose { anything, value: .Text("x"), secret: Redacted.new("hunter2") }) == [] }
+  }
+  let mixed = jsonschema.of<Mixed>()
+  assert mixed.get("properties")?.get("maybe") == Some(Value.object([("oneOf", .Items([Value.object([("type", .Text("string"))]), Value.object([("type", .Text("null"))])]))]))
+  assert refusals(mixed, Value.Null) != []
+}
+
+test "a Decimal is text, or a number with decimalForm: .Number" {
+  assert jsonschema.of<Decimal>() == Value.object([("$schema", .Text("https://json-schema.org/draft/2020-12/schema")), ("type", .Text("string")), ("format", .Text("decimal"))])
+  assert jsonschema.of<Decimal>(format: Some(json.format(decimalForm: .Number))).get("type") == Some(.Text("number"))
+}
+
+test "a program's own type gets its format as std's do, by saying shape.TextFormat" {
+  let defs = jsonschema.of<Contact>().get("$defs") ?? Value.Null
+  assert defs.get("Email")?.get("format") == Some(.Text("email"))
+  assert defs.get("PlainDate")?.get("format") == Some(.Text("date"))
+  assert jsonschema.of<time.Instant>().get("format") == Some(.Text("date-time"))
+  // Having the method isn't enough: a type is one only if it says so.
+  assert jsonschema.of<Unsaid>().get("format") == None
+}
+
+type Unsaid(string): Marshal<string>
+fn Unsaid.marshal(self): string { return self.value }
+fn Unsaid.unmarshal(raw: string): Result<Unsaid, Error> { return Ok(Unsaid(raw)) }
+pub fn Unsaid.textFormat(self): string { return "email" }
+
+test "a writer shares its definitions, keeps the caller's keys apart, and takes hooks" {
+  let types = shape.types()
+  let listing = shape.of<Listing>(types)
+  let user = shape.of<User>(types)
+  let hooks = jsonschema.Hooks {
+    named: Some(named => if named.name == "User" { Some(Value.object([("type", .Text("string"))])) } else { None }),
+    fieldShape: Some((of, f) => if of == "Page<User>" && f.name == "next" { shape.Shape.Scalar("int") } else { f.shape }),
+    field: Some((of, f, schema) => if of == "Listing" { Value.object([("title", .Text(f.name)), ("of", schema)]) } else { schema }),
+  }
+  let w = jsonschema.writer(types, refs: "#/components/", reserved: ["User"], hooks: hooks)
+  assert w.key("User") == "User" // reserved, so qualified by its package, which a program's own type has none of
+  assert w.key("Page<User>") == "PageUser"
+  assert w.schema(user) == Value.object([("$ref", .Text("#/components/User"))])
+  assert w.schema(listing) == Value.object([("$ref", .Text("#/components/Listing"))])
+  w.define("Mine", Value.object([("type", .Text("null"))]))
+  w.define("Mine", Value.object([("type", .Text("null"))]))
+  assert catchPanic(() => w.define("Mine", Value.object([]))) is Err(_)
+  let defs = w.defs()
+  assert defs.fields().keys() == ["Listing", "Mine", "PageUser", "User"]
+  assert defs.get("User") == Some(Value.object([("type", .Text("string"))]))
+  assert defs.get("PageUser")?.get("properties")?.get("next") == Some(Value.object([("type", .Text("integer")), ("format", .Text("int64"))]))
+  assert defs.get("PageUser")?.get("required") == Some(.Items([.Text("items")])) // what's required is by the field's own shape
+  assert defs.get("Listing")?.get("properties")?.get("owner") == Some(Value.object([("title", .Text("owner")), ("of", Value.object([("$ref", .Text("#/components/User"))]))]))
+}

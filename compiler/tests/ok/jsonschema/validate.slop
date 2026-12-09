@@ -1,0 +1,141 @@
+// A JSON Schema 2020-12 validator of only the keywords `jsonschema` writes, so a test can check that what's encoded is what the schema says. A keyword it
+// doesn't know is a panic, so a writer that starts saying something new is noticed here first.
+import std/collections { Map }
+import std/json { Value }
+import std/regex
+
+type Checker = { root: Value, defs: Map<string, Value>, out: MutList<string> }
+
+// Words that say something of a value without limiting it.
+let NOTES = ["$schema", "$defs", "description", "default", "format", "writeOnly", "readOnly", "contentEncoding"]
+
+// Each place in `value` that `schema` refuses, as a JSON Pointer, once each, in the order they were found.
+fn refusals(schema: Value, value: Value): List<string> {
+  let c = Checker { root: schema, defs: schema.get("$defs")?.fields() ?? Map.empty(), out: MutList.empty() }
+  c.check(schema, value, "")
+  let seen = MutList.empty<string>()
+  for at in c.out.freeze() {
+    if !seen.freeze().contains(at) { seen.push(at) }
+  }
+  return seen.freeze()
+}
+
+fn Checker.passes(self, schema: Value, value: Value, at: string): bool {
+  let inner = Checker { root: self.root, defs: self.defs, out: MutList.empty() }
+  inner.check(schema, value, at)
+  return inner.out.isEmpty()
+}
+
+fn Checker.check(self, schema: Value, value: Value, at: string) {
+  let .Fields(s) = schema else {
+    if schema == Value.Flag(false) { self.out.push(at) }
+    return
+  }
+  for entry in s.entries() {
+    let word = entry.key
+    let said = entry.value
+    if NOTES.contains(word) { continue }
+    match word {
+      "$ref" => self.check(self.target(said.asString() ?? ""), value, at)
+      "type" => if !isType(said.asString() ?? "", value) { self.out.push(at) }
+      "enum" => if !said.items().contains(value) { self.out.push(at) }
+      "const" => if said != value { self.out.push(at) }
+      "properties" => {
+        if let .Fields(have) = value {
+          for p in said.fields().entries() {
+            if let v = have.get(p.key) { self.check(p.value, v, "${at}/${escaped(p.key)}") }
+          }
+        }
+      }
+      "required" => {
+        if let .Fields(have) = value {
+          for name in said.items() {
+            if !have.has(name.asString() ?? "") { self.out.push(at) }
+          }
+        }
+      }
+      "additionalProperties" => {
+        if let .Fields(have) = value {
+          let known = s.get("properties")?.fields() ?? Map.empty()
+          for v in have.entries() {
+            if !known.has(v.key) { self.check(said, v.value, "${at}/${escaped(v.key)}") }
+          }
+        }
+      }
+      "prefixItems" => {
+        if let .Items(have) = value {
+          let schemas = said.items()
+          for i in 0..have.length.min(schemas.length) { self.check(schemas[i], have[i], "${at}/${i}") }
+        }
+      }
+      "items" => {
+        if let .Items(have) = value {
+          let from = (s.get("prefixItems")?.items() ?? []).length
+          for i in from..have.length { self.check(said, have[i], "${at}/${i}") }
+        }
+      }
+      "minItems" => if let .Items(have) = value, have.length < (said.asInt() ?? 0) { self.out.push(at) }
+      "maxItems" => if let .Items(have) = value, have.length > (said.asInt() ?? 0) { self.out.push(at) }
+      "uniqueItems" => {
+        if let .Items(have) = value {
+          for i in 0..have.length {
+            for j in (i + 1)..have.length {
+              if have[i] == have[j] { self.out.push(at) }
+            }
+          }
+        }
+      }
+      "oneOf" => if said.items().filter(each => self.passes(each, value, at)).length != 1 { self.out.push(at) }
+      "anyOf" => if !said.items().any(each => self.passes(each, value, at)) { self.out.push(at) }
+      "allOf" => {
+        for each in said.items() { self.check(each, value, at) }
+      }
+      "minimum" => if let .Number(n) = value, number(n.text) < (said.asFloat() ?? 0.0) { self.out.push(at) }
+      "maximum" => if let .Number(n) = value, number(n.text) > (said.asFloat() ?? 0.0) { self.out.push(at) }
+      "exclusiveMinimum" => if let .Number(n) = value, number(n.text) <= (said.asFloat() ?? 0.0) { self.out.push(at) }
+      "exclusiveMaximum" => if let .Number(n) = value, number(n.text) >= (said.asFloat() ?? 0.0) { self.out.push(at) }
+      "multipleOf" => if let .Number(n) = value, (n.text.toInt() ?? 1) % (said.asInt() ?? 1) != 0 { self.out.push(at) }
+      "minLength" => if let .Text(t) = value, characters(t) < (said.asInt() ?? 0) { self.out.push(at) }
+      "maxLength" => if let .Text(t) = value, characters(t) > (said.asInt() ?? 0) { self.out.push(at) }
+      "pattern" => if let .Text(t) = value, !regex.compile(said.asString() ?? "").expect("a pattern the writer wrote").isMatch(t) { self.out.push(at) }
+      _ => panic("the validator doesn't know `${word}`, which a schema says")
+    }
+  }
+}
+
+// `#` is the root, and `#/$defs/KEY` one of its definitions.
+fn Checker.target(self, ref: string): Value {
+  if ref == "#" { return self.root }
+  let key = ref.slice("#/$defs/".length)
+  return self.defs.get(key) ?? panic("`${ref}` refers to nothing")
+}
+
+fn isType(name: string, value: Value): bool {
+  return match name {
+    "object" => value is .Fields(_)
+    "array" => value is .Items(_)
+    "string" => value is .Text(_)
+    "boolean" => value is .Flag(_)
+    "null" => value is .Null
+    "number" => value is .Number(_)
+    "integer" => if let .Number(n) = value { isWhole(n.text) } else { false }
+    _ => panic("the validator doesn't know the type `${name}`")
+  }
+}
+
+// Text as JSON writes a number with no fraction, as an encoder writes an integer.
+fn isWhole(text: string): bool {
+  let digits = if text.startsWith("-") { text.slice(1) } else { text }
+  return !digits.isEmpty() && digits.isDigits()
+}
+
+fn number(text: string): float { return text.toFloat() ?? panic("`${text}` is a number") }
+
+// JSON Schema's lengths are in characters.
+fn characters(text: string): int {
+  var n = 0
+  for _ in text.chars() { n += 1 }
+  return n
+}
+
+fn escaped(key: string): string { return key.replace("~", "~0").replace("/", "~1") }

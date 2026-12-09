@@ -181,10 +181,10 @@ the_cache_keeps_what_is_used :: proc(t: ^testing.T) {
 
 // Libraries written only with what a package of a program's own can write, so a user's package can do what they do: no `$` name from the prelude or
 // another library, which a program's file can't spell. Each one's text is read as a program's file would be, where such a name is an error.
-// tests/openapi/test.sh also builds a server with `openapi` copied into a project as a package of its own, and gets the same document.
+// tests/openapi/test.sh also builds a server with `openapi` and `jsonschema` copied into a project as packages of its own, and gets the same document.
 @(test)
 libraries_written_as_a_users_package :: proc(t: ^testing.T) {
-	AS_A_USER_WOULD :: []string{"openapi"}
+	AS_A_USER_WOULD :: []string{"openapi", "jsonschema"}
 	context.allocator = context.temp_allocator
 	defer free_all(context.temp_allocator)
 	for name in AS_A_USER_WOULD {
