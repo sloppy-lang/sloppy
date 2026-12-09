@@ -153,3 +153,16 @@ fn choices() {
     print(v.name)
   }
 }
+
+// What an opaque type of one value holds is read by another package only where it's marked `pub`, by its name, as an opaque record's
+// field is. Where it's hidden, the error says what the type has for it instead.
+fn heldValues(badge: shop.Badge, crate: shop.Crate, shelf: shop.Shelf) {
+  let a = badge.label
+  let b = badge.value // error: `shop.Badge` calls what it holds `label`, and that's what reads it
+  let c = crate.stock // error: `shop.Crate` is opaque, so only `shop` can see what it holds
+  let d = shelf.value // error: Look for something in that package that gives you what you need from it.
+  let e = badge.lable // error: Did you mean `label`?
+  let f = fieldsOf<shop.Badge>().length // error: `shop.Badge` is `opaque`, so `fieldsOf` doesn't look inside it
+  let g = crate.stock.length // error: Call `.counted()`, which `shop.Crate` has for it.
+  print("${a} ${b} ${c} ${d} ${e} ${f} ${g} ${crate.counted()}")
+}

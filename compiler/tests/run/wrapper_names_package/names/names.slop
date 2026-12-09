@@ -1,0 +1,26 @@
+// Types of one value whose package marks what they hold `pub`, so another package reads it by its name, and can't make one.
+pub opaque type Slug(pub text: string)
+pub opaque type Tags(pub items: List<string>)
+pub opaque type Bounded<T>(pub inner: T)
+pub opaque type Port(pub number: int) where self >= 1 && self <= 65535
+pub opaque type Email(pub address: string): Marshal<string>
+pub opaque type Handle(pub slug: Slug)
+pub mutable opaque type Tally(pub count: int)
+// What isn't `pub` stays this package's, as an opaque record's field does, and a method shows it.
+pub opaque type Secret(words: List<string>)
+
+pub fn slug(text: string): Slug { return Slug(text.lower()) }
+pub fn tags(): Tags { return Tags(["a", "b"]) }
+pub fn bounded<T>(inner: T): Bounded<T> { return Bounded(inner) }
+pub fn port(): Port { return Port(8080) }
+pub fn email(): Email { return Email("ada@example.com") }
+pub fn handle(): Handle { return Handle(Slug("ada")) }
+pub fn tally(): Tally { return Tally(2) }
+pub fn secret(): Secret { return Secret(["x", "y"]) }
+pub fn Secret.size(self): int { return self.words.length }
+
+pub fn Email.marshal(self): string { return self.address }
+pub fn Email.unmarshal(text: string): Result<Email, Refusal> {
+  if !text.contains("@") { return Err(Refusal.of("no_at", "needs an @")) }
+  return Ok(Email(text))
+}

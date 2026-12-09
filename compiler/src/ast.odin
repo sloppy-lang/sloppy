@@ -128,6 +128,7 @@ Type_Decl :: struct {
 	held_name:  string, // `years` in `type Age(years: int)`, the name what it holds is read by, or "" for `value`. See held_name
 	held_pos:   Pos,
 	held_end:   int,
+	held_pub:   bool, // `opaque type Error(pub message: string)`: other packages read it, as an `opaque` record's `pub` field. See `held_hidden`
 	rule:       ^Expr, // `where ...`
 	rule_text:  string, // as written, for the failure message
 	rule_code:  string, // `else Invalid("too_small", "...")`, for a client to match on

@@ -1955,6 +1955,13 @@ parse_type_decl :: proc(p: ^Parser, is_pub, is_mutable, is_opaque: bool) -> ^Typ
 	one_value := !with_values && accept(p, .LParen)
 	if one_value {
 		d.kind = .Distinct
+		// `opaque type Error(pub message: string)`: other packages read what it holds by its name, as an `opaque` record's `pub` field.
+		pub_token: Token
+		if at(p, .Pub) && kind_at(p, 1) != .Colon {
+			pub_token = next(p)
+			if !is_opaque do fail(p, pub_token, "`pub` on what a type holds only means something in an `opaque type`", "Write `opaque type` to keep making one in this package, or leave `pub` out. What any other type holds can be read wherever the type can.")
+			d.held_pub = is_opaque
+		}
 		// `type Age(years: int)`: what it holds has a name, so only `age.years` reads it.
 		if kind_at(p, 1) == .Colon {
 			held := expect_declared_field_name(p)
@@ -1962,6 +1969,11 @@ parse_type_decl :: proc(p: ^Parser, is_pub, is_mutable, is_opaque: bool) -> ^Typ
 			expect(p, .Colon)
 		}
 		d.target = parse_type(p)
+		// `value` is every unnamed one's, so there's nothing of this type's own for `pub` to mark.
+		if d.held_pub && d.held_name == "" {
+			fail(p, pub_token, "`pub` marks what a type holds by the name it's read with, and this gives it none", fmt.tprintf("Name it, as in `opaque type %s(pub text: %s)`, so `.text` reads it.", d.name, source_of(p, d.target.pos, d.target.end)))
+			d.held_pub = false
+		}
 		if at(p, .Comma) {
 			fail(p, peek(p), "a type of one value holds exactly one", fmt.tprintf("Use a record, as in `type %s = {{ a: int, b: int }}`, so that each has a name.", d.name))
 			for !at(p, .RParen) && !at(p, .EOF) && !token_at(p).newline_before do next(p)

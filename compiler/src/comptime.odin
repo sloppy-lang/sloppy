@@ -159,6 +159,8 @@ comptime_problem :: proc(t: ^Type, over: Comptime_Over) -> (message, help: strin
 		if t.info.kind == .Union do return fmt.tprintf("`%s` is a union, so it has variants, not fields", type_name(t)), fmt.tprintf("Its variants are `variantsOf<%s>()`, and one variant's fields are `fieldsOf<%s.%s>()`.", type_name(t), type_name(t), len(t.info.variants) > 0 ? t.info.variants[0].name : "Variant")
 		// A type of one value has the one field it's read by, as `age.years` or `id.value`.
 		if t.info.kind == .Distinct && t.info.base != nil {
+			// One that marks what it holds `pub` is still not looped over, as an opaque record with `pub` fields isn't.
+			if t.info.is_opaque && t.info.pkg != c.pkg && !held_hidden(t.info) do return fmt.tprintf("`%s` is `opaque`, so `fieldsOf` doesn't look inside it", type_name(t)), fmt.tprintf("Read `.%s`, which it marks `pub`, or use its methods.", held_name(t.info.type_decl))
 			if t.info.is_opaque && t.info.pkg != c.pkg do return fmt.tprintf("`%s` is `opaque`, so what it holds is %s own", type_name(t), t.info.is_prelude ? "the prelude's" : fmt.tprintf("`%s`'s", t.info.pkg.path)), "Use its methods instead, which are what it shows other packages."
 			return "", ""
 		}

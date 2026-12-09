@@ -19,3 +19,9 @@ pub fn Ticket.code(self): string { return self.code } // how the code is read, w
 pub opaque type Choice =
   | Yes
   | No(int)
+
+// What a type of one value holds: marked `pub`, other packages read it by its name, and otherwise only this one can, and a method shows it.
+pub opaque type Badge(pub label: string)
+pub opaque type Crate(stock: List<int>)
+pub fn Crate.counted(self): List<int> { return self.stock }
+pub opaque type Shelf(List<int>)

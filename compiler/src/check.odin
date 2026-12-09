@@ -687,8 +687,8 @@ check_public_signatures :: proc(ast: ^File_AST) {
 			check_type(param.default, who, d.params)
 			for b in param.bounds do check_type(b, who, d.params)
 		}
-		// What an opaque type of one value holds is its package's own to read, as an opaque record's fields are.
-		if !(d.kind == .Distinct && d.is_opaque) do check_type(d.target, who, d.params, d.kind == .Alias)
+		// What an opaque type of one value holds is its package's own to read, as an opaque record's fields are, unless it's `pub`.
+		if !(d.kind == .Distinct && d.is_opaque && !d.held_pub) do check_type(d.target, who, d.params, d.kind == .Alias)
 		for f in d.fields {
 			// What an opaque type keeps to itself can be private too.
 			if f.is_pub || !d.is_opaque do check_type(f.type, who, d.params)
@@ -5312,7 +5312,7 @@ coerce :: proc(got, want: ^Type, at: ^Expr, what: string = "", may_lift := true)
 			fixed(d, at.pos.offset, at.end, fmt.tprintf("Error(%s)", text))
 		case makes_one(w, g):
 			fixed(d, at.pos.offset, at.end, fmt.tprintf("%s(%s)", type_written_at(w.info, at.pos.offset), text))
-		case g.kind == .Named && g.info.kind == .Distinct && g.info.base != nil && types_equal(g.info.base, w) && !(g.info.is_opaque && g.info.pkg != c.pkg):
+		case g.kind == .Named && g.info.kind == .Distinct && g.info.base != nil && types_equal(g.info.base, w) && !held_hidden(g.info):
 			fixed(d, at.pos.offset, at.end, held_text(at, g.info))
 		}
 	} else if text != "" && makes_one(w, g) && (what == "this default" || strings.has_prefix(what, "the field")) {
@@ -8066,7 +8066,7 @@ field_names :: proc(t: ^Type) -> []string {
 		}
 		if t.kind == .Named && t.info.is_prelude && (t.info.name == "Bytes" || t.info.name == "MutBytes" || t.info.name == "Range") do append(&names, "length")
 		// The name a type of one value gives what it holds, where that can be read.
-		if is_one_value(t) && t.info.type_decl != nil && t.info.type_decl.held_name != "" && !(t.info.is_opaque && t.info.pkg != c.pkg) do append(&names, t.info.type_decl.held_name)
+		if is_one_value(t) && t.info.type_decl != nil && t.info.type_decl.held_name != "" && !held_hidden(t.info) do append(&names, t.info.type_decl.held_name)
 		for m in t.info.methods do append(&names, m)
 	case .Variant:
 		for f in t.info.variants[t.variant].fields do append(&names, f.name)
@@ -8208,6 +8208,8 @@ missing_field :: proc(e: ^Expr, t: ^Type, name: string, pos: Pos, end: int) {
 		}
 		append(&on_value, other)
 	}
+	// `id.valeu`: what a type of one value holds is on it too, by `value` where it gives no name.
+	if is_one_value(t) && t.info.type_decl != nil && t.info.type_decl.held_name == "" && !held_hidden(t.info) do append(&on_value, "value")
 	names := on_value[:]
 	if name == "isEmpty" && slice.contains(names, "length") {
 		error(pos, end, nothing, "Write `.length == 0`.")
@@ -8244,6 +8246,8 @@ missing_field :: proc(e: ^Expr, t: ^Type, name: string, pos: Pos, end: int) {
 		return
 	} else if close := closest_name(name, names); close != "" {
 		help = fmt.tprintf("Did you mean `%s`?", close)
+	} else if is_one_value(t) && !held_hidden(t.info) {
+		help = fmt.tprintf("`%s` reads what it holds with `.%s`.", qualified_name(t.info), held_name(t.info.type_decl))
 	} else if t.kind == .Prim || t.kind == .Named || t.kind == .Variant {
 		help = what_is_there(qualified_name(t.info), names)
 	}
@@ -8293,6 +8297,8 @@ no_static_help :: proc(info: ^Named_Info, name: string) -> string {
 	}
 	if (name == "parse" || name == "from" || name == "of") && (info.name == "int" || info.name == "float") do return fmt.tprintf("Write `text.%s()`, which gives a `%s?`.", info.name == "int" ? "toInt" : "toFloat", info.name)
 	if other := same_meaning(name, statics[:]); other != "" do return fmt.tprintf("Write `%s.%s(...)`.", info.name, other)
+	// `Error.message` for a function that reads what each holds: that's read from a value, as `e.message`.
+	if info.kind == .Distinct && info.type_decl != nil && is_held_name(info.type_decl, name) && !held_hidden(info) do return fmt.tprintf("`%s.%s` isn't a function, as `.%s` reads what one holds: write `x => x.%s` for a function that reads it.", info.name, name, name, name)
 	if close := closest_name(name, names[:]); close != "" do return fmt.tprintf("Did you mean `%s`?", close)
 	return what_is_there(info.name, statics[:])
 }
@@ -8430,11 +8436,11 @@ reached_through :: proc(f: ^Fn_Info, on: ^Named_Info) -> bool {
 	return false
 }
 
-// Only its package may read what an opaque type of one value holds, unless that's a primitive, which `string(email)` could always read anywhere.
-// `Bytes` might not be text, so it doesn't count as one.
+// Only its package may read what an opaque type of one value holds, as only its package may read an opaque record's fields, unless it's marked `pub`:
+// see `held_hidden`. `Bytes` might not be text, so it's never read as a `string`.
 @(private = "file")
 check_may_read :: proc(info: ^Named_Info, pos: Pos, end: int) {
-	if !info.is_opaque || info.pkg == c.pkg || c.in_prelude do return
+	if !held_hidden(info) || c.in_prelude do return
 	if info == bytes_info {
 		error(pos, end, "`Bytes` might not be text, so they can't just become a `string`", "Use `.toText()`, which says whether they are, or `.toTextLossy()`, which replaces what isn't.")
 		return
@@ -8444,12 +8450,34 @@ check_may_read :: proc(info: ^Named_Info, pos: Pos, end: int) {
 		error(pos, end, "`MutBytes` is opaque, so what it holds is only the prelude's to see", "`.freeze()` gives `Bytes` of it, and `.toText()` of those is text.")
 		return
 	}
+	// OPEN, and the one place it is: a primitive an `opaque` type holds is still read anywhere, `pub` or not, as `d.value` of a `Duration`
+	// always was. Taking this line out closes it, which breaks what reads `http.HeaderLines` from outside `http`, so it waits for a decision.
 	if info.base != nil && prune(info.base).kind == .Prim do return
 	if info.is_prelude {
-		error(pos, end, fmt.tprintf("`%s` is opaque, so what it holds is only the prelude's to see", info.name), fmt.tprintf("`sloppy doc %s` shows what there is for it.", info.name))
+		error(pos, end, fmt.tprintf("`%s` is opaque, so what it holds is only the prelude's to see", info.name), held_help(info, fmt.tprintf("`sloppy doc %s` shows what there is for it.", info.name)))
 		return
 	}
-	error(pos, end, fmt.tprintf("`%s` is opaque, so only `%s` can see what it holds", qualified_name(info), info.pkg.path), "Look for something in that package that gives you what you need from it.")
+	error(pos, end, fmt.tprintf("`%s` is opaque, so only `%s` can see what it holds", qualified_name(info), info.pkg.path), held_help(info, "Look for something in that package that gives you what you need from it."))
+}
+
+// Whether what a type of one value holds is hidden here: it's `opaque`, another package's, and doesn't mark what it holds `pub`.
+held_hidden :: proc(info: ^Named_Info) -> bool {
+	return info.is_opaque && info.pkg != c.pkg && !(info.type_decl != nil && info.type_decl.held_pub)
+}
+
+// What an `opaque` type that hides what it holds offers instead: its methods that give what it holds, as an opaque record's private field is
+// shown by a method of the same name, or else `otherwise`.
+@(private = "file")
+held_help :: proc(info: ^Named_Info, otherwise: string) -> string {
+	names := make([dynamic]string, context.temp_allocator)
+	for name, m in info.methods {
+		if !m.has_self || len(m.params) > 0 || m.ret == nil || m.decl == nil || !(m.decl.is_pub || info.is_prelude) || names_internal(name) do continue
+		if info.base != nil && types_equal(m.ret, info.base) do append(&names, fmt.tprintf("`.%s()`", name))
+	}
+	if len(names) == 0 do return otherwise
+	slice.sort(names[:])
+	listed := len(names) == 1 ? names[0] : fmt.tprintf("%s or %s", strings.join(names[:len(names) - 1], ", ", context.temp_allocator), names[len(names) - 1])
+	return fmt.tprintf("Call %s, which `%s` has for it.", listed, qualified_name(info))
 }
 
 // Only an `opaque` type's own package can make one, so whatever it promises about them stays true.
@@ -8591,7 +8619,7 @@ named_what_it_holds :: proc(v: Field_Expr, t: ^Type) -> bool {
 	if info == nil && is_one_value(t) do info = t.info
 	if info == nil || info.type_decl == nil || info.type_decl.held_name == "" do return false
 	name := info.type_decl.held_name
-	d := error(v.name_pos, v.name_end, fmt.tprintf("`%s` calls what it holds `%s`, and that's what reads it", info.name, name), fmt.tprintf("Write `%s.%s`.", written(v.base), name))
+	d := error(v.name_pos, v.name_end, fmt.tprintf("`%s` calls what it holds `%s`, and that's what reads it", qualified_name(info), name), fmt.tprintf("Write `%s.%s`.", written(v.base), name))
 	fixed(d, v.name_pos.offset, v.name_end, name)
 	return true
 }

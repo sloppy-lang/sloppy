@@ -149,8 +149,8 @@ complete_members :: proc(t: ^Type, after := 0) {
 				if shared, is_shared := find_field(t, f.name); is_shared do offer({kind = .Field, name = f.name, rank = after, type = shared.type})
 			}
 		}
-		// What a type of one value holds, by its declared name, or `value` if it has none.
-		if is_one_value(t) do offer({kind = .Field, name = held_name(t.info.type_decl), rank = after, type = t.info.base})
+		// What a type of one value holds, by its declared name, or `value` if it has none, where it can be read.
+		if is_one_value(t) && !held_hidden(t.info) do offer({kind = .Field, name = held_name(t.info.type_decl), rank = after, type = t.info.base})
 	}
 	for name in field_names(t) {
 		if m, is_method := t.info.methods[name]; is_method {

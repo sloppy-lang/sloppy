@@ -38,6 +38,8 @@ fmt_writes_the_one_style :: proc(t: ^testing.T) {
 		{"fn a(){\n  x\n  -y\n}\n", "fn a() {\n  x\n  -y\n}\n"},
 		// What a type of one value holds, with a name or without, and its rule.
 		{"type Age( years :int )where self>=0&&self.years<150\ntype Id (int)\npub opaque type Key<T>( item:T ):Marshal\n", "type Age(years: int) where self >= 0 && self.years < 150\ntype Id(int)\npub opaque type Key<T>(item: T): Marshal\n"},
+		// Marked `pub`, for another package to read.
+		{"opaque type Error( pub  message :string )// a message\npub opaque type C<T>(pub   items:List<T>)where self.length<3\nmutable opaque type M( pub n:int )\n", "opaque type Error(pub message: string) // a message\npub opaque type C<T>(pub items: List<T>) where self.length < 3\nmutable opaque type M(pub n: int)\n"},
 		// `inline for` stays as it's written, and `inline` alone is a name.
 		{"fn a<T>(){\n  inline   for  i ,f in fieldsOf<T>(){\nprint(f.name)}\n  let inline=1\n}\n", "fn a<T>() {\n  inline for i, f in fieldsOf<T>() {\n    print(f.name) }\n  let inline = 1\n}\n"},
 		// A method can be called what a keyword is.

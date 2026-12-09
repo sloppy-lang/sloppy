@@ -1,0 +1,25 @@
+// What a type of one value holds, marked `pub` by its package, is read from another by its name, as an opaque record's `pub` field is: in a
+// field read, a pattern, a chain and through `?.`. It's still made only by its package, shows as what it holds, and goes on the wire as that.
+import std/json
+import names { Slug, Tags, Handle }
+
+type Contact: Marshal = { email: names.Email }
+
+fn main() {
+  let s = names.slug("Ada")
+  let t = names.tags()
+  print("${s.text} ${s.text.length} ${t.items} ${names.bounded(3).inner} ${names.bounded("in").inner}") // expect: ada 3 ["a", "b"] 3 in
+  print("${names.port().number} ${names.handle().slug.text} ${names.tally().count} ${names.secret().size()}") // expect: 8080 ada 2 2
+  let Slug(text) = s
+  let first = match t {
+    Tags(items) => items[0]
+  }
+  let Handle(inner) = names.handle()
+  print("${text} ${first} ${inner.text}") // expect: ada a ada
+  let maybe: Slug? = Some(s)
+  let none: Slug? = None
+  print("${maybe?.text ?? "none"} ${none?.text ?? "none"}") // expect: ada none
+  print("${s} ${debug(s)} ${debug(t)} ${debug(names.port())}") // expect: ada ada ["a", "b"] 8080
+  print(json.encode(Contact { email: names.email() })) // expect: {"email":"ada@example.com"}
+  print(debug(json.decode<Contact>(`{"email":"bob@example.com"}`).map(c => c.email.address))) // expect: Ok("bob@example.com")
+}

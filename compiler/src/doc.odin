@@ -566,7 +566,8 @@ item_signature :: proc(item: Doc_Item) -> string {
 		case .Alias:
 			return fmt.tprintf("alias %s%s = %s", item_name(item), type_params_text(d.params), type_text(d.target))
 		case .Distinct:
-			if d.is_opaque do return fmt.tprintf("%s%s%s", head, said, rule)
+			// An opaque one shows what it holds only where it marks it `pub`, as an opaque record shows only its `pub` fields.
+			if d.is_opaque && !d.held_pub do return fmt.tprintf("%s%s%s", head, said, rule)
 			named := d.held_name != "" ? fmt.tprintf("%s: ", d.held_name) : ""
 			return fmt.tprintf("%s(%s%s)%s%s", head, named, type_text(d.target), said, rule)
 		case .Foreign:
@@ -1099,8 +1100,8 @@ find_part :: proc(sources: []^Doc_Source, query: string) -> (signature, comment:
 		for f in d.fields {
 			if f.name == query[at + 1:] && (!d.is_opaque || f.is_pub) && !field_is_internal(f) do return fmt.tprintf("field %s.%s: %s", item_name(item), f.name, type_text(f.type)), part_comment(text, f.pos, int(item.pos.line), lines[:]), true
 		}
-		// What a one-value type holds, by the name it gave it. An opaque one keeps what it holds hidden.
-		if d.kind == .Distinct && d.held_name != "" && d.held_name == query[at + 1:] && !d.is_opaque {
+		// What a one-value type holds, by the name it gave it. An opaque one keeps what it holds hidden, unless it's `pub`.
+		if d.kind == .Distinct && d.held_name != "" && d.held_name == query[at + 1:] && (!d.is_opaque || d.held_pub) {
 			return fmt.tprintf("field %s.%s: %s", item_name(item), d.held_name, type_text(d.target)), fmt.tprintf("What `%s` holds.", item_name(item)), true
 		}
 		for v in d.variants {
@@ -1395,7 +1396,7 @@ nothing_there :: proc(sources: []^Doc_Source, query: string) -> string {
 			if owner != "" && (item.owner == owner || (source.name == owner && item.owner == "")) do append(&in_owner, item.name)
 			if owner != "" && item.kind == .Type && item.name == owner {
 				for f in item.type.fields do if !field_is_internal(f) do append(&in_owner, f.name)
-				if item.type.held_name != "" && !item.type.is_opaque do append(&in_owner, item.type.held_name)
+				if item.type.held_name != "" && (!item.type.is_opaque || item.type.held_pub) do append(&in_owner, item.type.held_name)
 			}
 		}
 	}
