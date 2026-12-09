@@ -71,6 +71,8 @@ Only what's safe to send twice should be retried. `fetch` doesn't know which req
 
 `client.stream` returns the head at once and the body as it arrives. `next()` returns the next piece, as much as has arrived, or `None` at the end. A body read whole can be up to `maxBody` (16 MiB by default), and past that it's a `TooLarge`.
 
+`client.duplex(s, method, url, body: fetch.fromPieces(make))` is `stream` with a body that's made as it's sent, read while the answer comes back, as `http`'s `.duplex` route reads and answers at once. Over HTTP/2 `make` runs on a task of the scope `s`, so put the call inside `scope s { ... }` with the reading. It's stopped when the answer ends or is dropped, or the scope's body is left early, and the scope waits for it.
+
 A client is a plain record, so it can be shared between tasks and captured by a handler. It keeps connections open for the next request, and over TLS it uses HTTP/2 with a server that supports it.
 
 - Name lookups run on the 4-thread blocking pool, which `fs` shares. A hung DNS resolver can hold up file operations, and a lookup can't be interrupted.

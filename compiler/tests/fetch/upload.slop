@@ -301,14 +301,17 @@ fn made(t: Tally, base: string, client: fetch.Client, how: string) {
   t.same("${how}: not a piece of it", "${never.get()}", "0")
 
   // A response read as it comes, to a body sent as it's made.
-  let both = client.stream("PUT", "${base}/count", body: pieces(texts(["one", "two"])))
   var heard = ""
-  if let Ok(res) = both {
-    while let Ok(Some(piece)) = res.next() { heard = "${heard}${piece.toTextLossy()}" }
+  scope s {
+    if let Ok(res) = client.duplex(s, "PUT", "${base}/count", body: pieces(texts(["one", "two"]))) {
+      while let Ok(Some(piece)) = res.next() { heard = "${heard}${piece.toTextLossy()}" }
+    }
   }
   t.same("${how}: pieces up and a stream down", heard, "6 ${sumOf("onetwo")} chunked 2")
-  let filed = client.stream("PUT", "${base}/count", body: fetch.fromFile("/proc/self/exe", length: Some(0)))
-  t.check("${how}: a file up and a stream down", filed.isOk())
+  scope s {
+    let filed = client.duplex(s, "PUT", "${base}/count", body: fetch.fromFile("/proc/self/exe", length: Some(0)))
+    t.check("${how}: a file up and a stream down", filed.isOk())
+  }
 }
 
 // A server that answers before it has all of a body, stops reading, or goes.
@@ -645,10 +648,11 @@ fn overH2(t: Tally, base: string, wide: string, ca: fetch.Trust, at: Files) {
   t.same("${how}: all still on the one connection", whereOf(client, base), after)
 
   let following = fetch.client(tls: Some(ca), redirects: Some(fetch.follow(3)))
-  let bothWays = following.stream("PUT", "${base}/echo-hash", body: pieces(texts(["one", "two"])))
   var heard = ""
-  if let Ok(res) = bothWays {
-    while let Ok(Some(piece)) = res.next() { heard = "${heard}${piece.toTextLossy()}" }
+  scope s {
+    if let Ok(res) = following.duplex(s, "PUT", "${base}/echo-hash", body: pieces(texts(["one", "two"]))) {
+      while let Ok(Some(piece)) = res.next() { heard = "${heard}${piece.toTextLossy()}" }
+    }
   }
   t.same("${how}: pieces up and a stream down", heard, "6 ${sumOf("onetwo")} no length")
   fetch.closeIdle()

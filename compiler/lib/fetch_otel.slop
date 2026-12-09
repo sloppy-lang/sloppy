@@ -51,11 +51,11 @@ fn sl_fetch_run(call: FetchCall, tls: int, body: Bytes, connectMs: int, totalMs:
 }
 
 // A body made a piece at a time: its span covers the pieces being made and sent, as it would a body being sent from memory.
-fn sl_fetch_pieces(call: FetchCall, tls: int, make: fn(Pieces): Result<void, string>, length: int, connectMs: int, totalMs: int, maxHead: int, maxBody: int, maxIdle: int, idleMs: int) {
-  let around = $AROUND.get() else { return previous(call, tls, make, length, connectMs, totalMs, maxHead, maxBody, maxIdle, idleMs) }
+fn sl_fetch_pieces(call: FetchCall, tls: int, make: fn(Pieces): Result<void, string>, length: int, connectMs: int, totalMs: int, maxHead: int, maxBody: int, maxIdle: int, idleMs: int, within: Scope?) {
+  let around = $AROUND.get() else { return previous(call, tls, make, length, connectMs, totalMs, maxHead, maxBody, maxIdle, idleMs, within) }
   around(sl_fetch_method(call), sl_fetch_shown_url(call), sl_fetch_host(call), sl_fetch_port(call), traceparent => {
     carrying(call, traceparent)
-    previous(call, tls, make, length, connectMs, totalMs, maxHead, maxBody, maxIdle, idleMs)
+    previous(call, tls, make, length, connectMs, totalMs, maxHead, maxBody, maxIdle, idleMs, within)
     return sentOf(call)
   })
 }

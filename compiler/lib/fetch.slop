@@ -283,7 +283,8 @@ pub alias Body = string | Bytes | Streamed
 // A request's body that isn't in memory: a file that's read as it's sent, from `fromFile`, or pieces made as they're sent, from `fromPieces`. It's a plain value,
 // which can be kept, shared between tasks and sent more than once: the file is opened, or the pieces are made, each time.
 pub opaque type Streamed = {
-  send: fn(Client, FetchCall, string, Headers): Result<FetchCall, Failure>,
+  // The scope is `duplex`'s, where a body made in pieces goes on a task of its own, and `None` for a body that's all sent before the answer's read.
+  send: fn(Client, FetchCall, string, Headers, Scope?): Result<FetchCall, Failure>,
   again: bool, // whether a redirect that keeps its body can have it sent again
 }
 
@@ -294,7 +295,7 @@ pub opaque type Streamed = {
 // under 300 before it has all of it, and then stops reading until its response has been read, waits out `timeout`, as `fromPieces` says.
 pub fn fromFile(path: string, offset: int = 0, length: int? = None): Streamed {
   return Streamed {
-    send: (client, call, method, headers) => {
+    send: (client, call, method, headers, _) => {
       sl_fetch_add_file(call, 0, path, offset, if let most = length { if most < 0 { -2 } else { most } } else { -1 })
       return client.run(call, method, Bytes(""), headers)
     },
@@ -338,16 +339,17 @@ pub fn Pieces.send(self, piece: string | Bytes) {
 //
 // A server that responds 300 or over before it has all of the body is detected, and `make` is ended at its next `send`. One that responds under 300 can read on.
 // With `send`, and over HTTP/1.1, one that then stops reading until its response has been read waits out `timeout`, as nothing reads that response while its
-// request is still going. With `stream` over HTTP/2, `make` runs on a task of its own and the response is read as the body goes, as `Client.stream` says.
+// request is still going. With `duplex` over HTTP/2, `make` runs on a task of the scope it's given and the response is read as the body goes, as `Client.duplex`
+// says.
 //
 // `make` runs once each time the body is sent, from the start, so it makes what it needs inside itself. `fetch` never sends it a second time by itself, as it
 // can't know that it would come out the same: a redirect that keeps its body is returned as the 3xx it was, and a kept connection that had closed, or a server
 // that rejects the request unread, is a `Closed` that says why, where a body in memory or a file would have been sent again.
 pub fn fromPieces<E>(make: fn(Pieces): Result<void, E>, length: int? = None): Streamed {
   return Streamed {
-    send: (client, call, method, headers) => {
+    send: (client, call, method, headers, within) => {
       if (length ?? 0) < 0 { return Err(BadRequest { why: "a body's `length` can't be negative" }) }
-      return client.runPieces(call, method, headers, out => make(out).mapErr(wrong => "${wrong}"), length ?? -1)
+      return client.runPieces(call, method, headers, out => make(out).mapErr(wrong => "${wrong}"), length ?? -1, within)
     },
     again: false,
   }
@@ -367,7 +369,7 @@ fn addHeader(call: FetchCall, name: string, value: HeaderValue, ifAbsent: bool) 
 
 fn Client.exchange(self, method: string, url: string, body: Body, headers: Headers, contentType: string): Result<Response, Failure> {
   if let redirects = self.redirects { return redirects.run(self, method, url, body, headers, contentType) }
-  let call = try self.start(method, url, body, headers, contentType, stream: false)
+  let call = try self.start(method, url, body, headers, contentType, stream: false, within: None)
   return self.received(call, url)
 }
 
@@ -381,7 +383,7 @@ fn Client.exchangeFollowing(self, limit: int, method: string, url: string, body:
   var spent = Duration.millis(0)
   var left = limit
   while true {
-    let call = try hop.start(verb, at, sending, own, kind, stream: false)
+    let call = try hop.start(verb, at, sending, own, kind, stream: false, within: None)
     let response = try self.received(call, at)
     if left <= 0 || !isRedirect(response.status) { return Ok(response) }
     let location = response.header("Location") else { return Ok(response) }
@@ -459,13 +461,13 @@ fn following(base: string, location: string): string? {
   return to.withFragment(None).toString()
 }
 
-// Sends the request and reads the head, and the body too unless `stream`.
-fn Client.start(self, method: string, url: string, body: Body, headers: Headers, contentType: string, stream: bool): Result<FetchCall, Failure> {
+// Sends the request and reads the head, and the body too unless `stream`. A body made in pieces goes alongside the answer on a task of `within`, if there's one.
+fn Client.start(self, method: string, url: string, body: Body, headers: Headers, contentType: string, stream: bool, within: Scope?): Result<FetchCall, Failure> {
   let call = self.prepared(method, url, headers, contentType, stream)
   match body {
     text: string => { return self.run(call, method, text.toBytes(), headers) }
     raw: Bytes => { return self.run(call, method, raw, headers) }
-    streamed: Streamed => { return streamed.send(self, call, method, headers) }
+    streamed: Streamed => { return streamed.send(self, call, method, headers, within) }
   }
 }
 
@@ -493,9 +495,9 @@ fn Client.ran(self, call: FetchCall, method: string, headers: Headers): Result<F
   return Ok(call)
 }
 
-fn Client.runPieces(self, call: FetchCall, method: string, headers: Headers, make: fn(Pieces): Result<void, string>, length: int): Result<FetchCall, Failure> {
+fn Client.runPieces(self, call: FetchCall, method: string, headers: Headers, make: fn(Pieces): Result<void, string>, length: int, within: Scope?): Result<FetchCall, Failure> {
   let tls = if let trust = self.tls { trust.config() } else { 0 }
-  sl_fetch_pieces(call, tls, make, length, self.connectTimeout.toMillis(rounding: .Ceil), self.timeout.toMillis(rounding: .Ceil), self.maxHead, self.maxBody, self.maxIdlePerHost, self.idleTimeout.toMillis(rounding: .Ceil))
+  sl_fetch_pieces(call, tls, make, length, self.connectTimeout.$millisUp(), self.timeout.$millisUp(), self.maxHead, self.maxBody, self.maxIdlePerHost, self.idleTimeout.$millisUp(), within)
   // `Streaming.$answered` says how it went, once the head is in.
   if sl_fetch_unanswered(call) { return Ok(call) }
   return self.ran(call, method, headers)
@@ -506,11 +508,12 @@ fn Client.runPieces(self, call: FetchCall, method: string, headers: Headers, mak
 // rest. If the head couldn't go, it isn't called at all. It's also stopped when the request's time is up, wherever it's waiting, as C only looks at the time when
 // a piece is sent, and `make` can wait as long as it likes between pieces, or forever.
 //
-// Over HTTP/2, with an answer that's read as it comes, `make` runs on a task of its own, so the answer can be read while the body is still going, and this
-// returns once the answer's head is in. C stops `make` when the answer ends or is let go of, and when the request's time is up the answer's side finds out.
-fn sl_fetch_pieces(call: FetchCall, tls: int, make: fn(Pieces): Result<void, string>, length: int, connectMs: int, totalMs: int, maxHead: int, maxBody: int, maxIdle: int, idleMs: int) {
+// Over HTTP/2, with an answer that's read as it comes and a scope to run it on, `make` runs on a task of that scope, so the answer can be read while the body
+// is still going, and this returns once the answer's head is in. C stops `make` when the answer ends or is let go of, and when the request's time is up the
+// answer's side finds out. Leaving the scope early stops it too, and the scope waits for it.
+fn sl_fetch_pieces(call: FetchCall, tls: int, make: fn(Pieces): Result<void, string>, length: int, connectMs: int, totalMs: int, maxHead: int, maxBody: int, maxIdle: int, idleMs: int, within: Scope?) {
   sl_fetch_begin(call, tls, length, connectMs, totalMs, maxHead, maxBody, maxIdle, idleMs)
-  if sl_fetch_alongside(call) {
+  if let s = within, sl_fetch_alongside(call) {
     let sending = sl_fetch_sender(call)
     let stop = Cancel.new()
     sl_fetch_stop_sending_with(call, stop.$held())
@@ -519,7 +522,7 @@ fn sl_fetch_pieces(call: FetchCall, tls: int, make: fn(Pieces): Result<void, str
     defer {
       if !started { sl_fetch_sending_free(sending) }
     }
-    $background(() => sendAlongside(sending, make, stop))
+    s.spawn(() => sendAlongside(sending, make, stop))
     started = true
     if !sl_fetch_unanswered(call) { sl_fetch_answer(call) }
     return
@@ -535,7 +538,7 @@ fn sl_fetch_pieces(call: FetchCall, tls: int, make: fn(Pieces): Result<void, str
 }
 
 // The body of a request whose answer is read meanwhile, from a task of its own. A panic in `make` is the caller's, said again where it next reads the answer,
-// as it would be had `make` run on its task, and not the thread's, whose background tasks would all be stopped by it.
+// as it would be had `make` run on its task, and not the scope's, whose other tasks would all be stopped by it.
 fn sendAlongside(sending: int, make: fn(Pieces): Result<void, string>, stop: Cancel) {
   defer sl_fetch_sending_free(sending)
   if sl_fetch_wants(sending) {
@@ -579,24 +582,41 @@ pub fn Streaming.next(self): Result<Bytes?, Failure> {
   return if piece.isEmpty() { Ok(None) } else { Ok(Some(piece)) }
 }
 
-// Any method, as with `send`, with the body read as it arrives. `onFinish` is called once the head has arrived.
-//
-// Over HTTP/2 a body from `fromPieces` is made on a task of its own, and this returns once the head has arrived, which can be before the body has all gone,
-// so the response can be read as the body is still being made: each piece back, say, before the next goes. Reading nothing for a while holds the server
-// back, which then holds `make` back, by the windows each side gives the other. When the response ends, or the last reference to the `Streaming` is dropped,
-// `make` is stopped wherever it is. Over HTTP/1.1, all of the body goes before the head is read, as a server there reads a request whole before it responds.
-pub fn Client.stream(self, method: string, url: string, body: Body = "", headers: Headers = []): Result<Streaming, Failure> {
-  let call = try self.start(method, url, body, headers, "", stream: true)
+// Any method, as with `send`, with the body read as it arrives. `onFinish` is called once the head has arrived. A body that isn't in memory, from `fromFile` or
+// `fromPieces`, goes with `duplex`, which is what can read the answer while that body is still going.
+pub fn Client.stream(self, method: string, url: string, body: string | Bytes = "", headers: Headers = []): Result<Streaming, Failure> {
+  let call = try self.start(method, url, body, headers, "", stream: true, within: None)
   return Ok(Streaming { status: sl_fetch_status(call), protocol: protocolOf(call) ?? "", headerLines: Redacted.new(sl_fetch_head(call)), call, client: self })
 }
 
-// For a library whose request and response both stream and can go on for ever, as gRPC's calls both ways do: as `stream`, but with a body from `fromPieces`
+// As `stream`, with a body from `fromFile` or `fromPieces`, sent while the answer is read, both at once: the client's end of `http`'s `.duplex`.
+//
+//   scope s {
+//     let res = try client.duplex(s, "POST", url, body: fetch.fromPieces(out => {
+//       for line in lines { out.send(line) }
+//       return Ok()
+//     }))
+//     while let piece = try res.next() { print(piece.toText() ?? "") }
+//   }
+//
+// Over HTTP/2 a body from `fromPieces` is made on a task of `s`, and this returns once the head has arrived, which can be before the body has all gone, so
+// the response can be read as the body is still being made: each piece back, say, before the next goes. Reading nothing for a while holds the server back,
+// which then holds `make` back, by the windows each side gives the other. When the response ends, or the last reference to the `Streaming` is dropped,
+// `make` is stopped wherever it is, and leaving the body of `s` early stops it too. `s` waits for it, so a `Streaming` kept past its scope's end holds
+// that end up until it's dropped or its response ends. Over HTTP/1.1, and with a body from `fromFile`, all of the body goes before the head is read, as a
+// server there reads a request whole before it responds, and `s` isn't used.
+pub fn Client.duplex(self, s: Scope, method: string, url: string, body: Streamed, headers: Headers = []): Result<Streaming, Failure> {
+  let call = try self.start(method, url, body, headers, "", stream: true, within: Some(s))
+  return Ok(Streaming { status: sl_fetch_status(call), protocol: protocolOf(call) ?? "", headerLines: Redacted.new(sl_fetch_head(call)), call, client: self })
+}
+
+// For a library whose request and response both stream and can go on for ever, as gRPC's calls both ways do: as `duplex`, but with a body from `fromPieces`
 // over HTTP/2 it returns as soon as the request has started, with no head yet, as a server can wait for some of the body before it responds.
 // `$answered` waits for the head. `timeout` covers it until the head is in, and after that nothing does.
-pub fn Client.$streamLater(self, method: string, url: string, body: Streamed, headers: Headers = []): Result<Streaming, Failure> {
+pub fn Client.$streamLater(self, s: Scope, method: string, url: string, body: Streamed, headers: Headers = []): Result<Streaming, Failure> {
   let call = self.prepared(method, url, headers, "", stream: true)
   sl_fetch_open_ended(call)
-  let _ = try body.send(self, call, method, headers)
+  let _ = try body.send(self, call, method, headers, Some(s))
   let asked = if sl_fetch_unanswered(call) { Some((method, headers)) } else { None }
   return Ok(Streaming { status: sl_fetch_status(call), protocol: protocolOf(call) ?? "", headerLines: Redacted.new(sl_fetch_head(call)), call, client: self, asked })
 }
@@ -753,7 +773,7 @@ fn EventStream.connect(self): Result<void, EventFailure> {
     let last: HeaderValue = self.reader.lastId
     own = own.add(("Last-Event-ID", last))
   }
-  let call = match self.client.start("GET", self.url, "", own, "", stream: true) {
+  let call = match self.client.start("GET", self.url, "", own, "", stream: true, within: None) {
     Ok(call) => call
     Err(wrong) => {
       if worthRetrying(wrong) { return Ok() }

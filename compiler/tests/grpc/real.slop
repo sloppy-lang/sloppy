@@ -280,58 +280,62 @@ fn streamedRequest(api: interop.BillingServiceClient): Result<void, Problem> {
 }
 
 fn bothWays(api: interop.BillingServiceClient): Result<void, Problem> {
-  let next: Channel<string> = Channel.bounded(1)
-  let rounds = try api.chat(out => {
-    while let text = next.recv() { out.send(interop.Note { text }) }
-    return Ok()
-  })
-  for n in 0..200 {
-    next.send("round ${n}")
-    assert (try rounds.next())?.text == Some("echo round ${n}")
-  }
-  next.close()
-  assert (try rounds.next()) == None
-  // The server ending the call while the writing would go on, with a failure and without one: the call ends as the server said, and the
-  // writing is stopped.
-  for (word, status) in [("stop", Some(grpc.Status.Aborted)), ("end", None)] {
-    let made = Atom.new(0)
-    let replies = try api.chat(out => {
-      out.send(interop.Note { text: "one" })
-      out.send(interop.Note { text: word })
-      for n in 0..100000 {
-        made.update(k => k + 1)
-        out.send(interop.Note { text: "more ${n}" })
-      }
+  scope d {
+    let next: Channel<string> = Channel.bounded(1)
+    let rounds = try api.chat(d, out => {
+      while let text = next.recv() { out.send(interop.Note { text }) }
       return Ok()
     })
-    assert (try replies.next())?.text == Some("echo one")
-    match replies.next() {
-      Ok(Some(note)) => panic("a reply after `${word}`: ${note.text}")
-      Ok(None) => { assert status == None }
-      Err(why) => { assert Some(why.status) == status }
+    for n in 0..200 {
+      next.send("round ${n}")
+      assert (try rounds.next())?.text == Some("echo round ${n}")
     }
-    assert made.get() < 100000 && stays(made)
+    next.close()
+    assert (try rounds.next()) == None
+    // The server ending the call while the writing would go on, with a failure and without one: the call ends as the server said, and the
+    // writing is stopped.
+    for (word, status) in [("stop", Some(grpc.Status.Aborted)), ("end", None)] {
+      let made = Atom.new(0)
+      let replies = try api.chat(d, out => {
+        out.send(interop.Note { text: "one" })
+        out.send(interop.Note { text: word })
+        for n in 0..100000 {
+          made.update(k => k + 1)
+          out.send(interop.Note { text: "more ${n}" })
+        }
+        return Ok()
+      })
+      assert (try replies.next())?.text == Some("echo one")
+      match replies.next() {
+        Ok(Some(note)) => panic("a reply after `${word}`: ${note.text}")
+        Ok(None) => { assert status == None }
+        Err(why) => { assert Some(why.status) == status }
+      }
+      assert made.get() < 100000 && stays(made)
+    }
+    return Ok()
   }
-  return Ok()
 }
 
 fn sizes(api: interop.BillingServiceClient): Result<void, Problem> {
-  // A FailRequest of `where: "fine"` is 6 bytes and its message field 5 more than the text, so these are 4 MiB and one byte over.
-  let _ = try api.fail(interop.FailRequest { where: "fine", message: "m".repeat(4194293) })
-  assert failed(api.fail(interop.FailRequest { where: "fine", message: "m".repeat(4194294) })).status == .ResourceExhausted
-  // A reply of the connection's maxMessage, and one over it.
-  for (size, fits) in [(4194299, true), (4194300, false)] {
-    let replies = try api.chat(out => {
-      out.send(interop.Note { text: "size ${size}" })
-      return Ok()
-    })
-    match replies.next() {
-      Ok(Some(note)) => { assert fits && note.text.length == size }
-      Ok(None) => panic("no reply")
-      Err(why) => { assert !fits && why.status == .ResourceExhausted }
+  scope d {
+    // A FailRequest of `where: "fine"` is 6 bytes and its message field 5 more than the text, so these are 4 MiB and one byte over.
+    let _ = try api.fail(interop.FailRequest { where: "fine", message: "m".repeat(4194293) })
+    assert failed(api.fail(interop.FailRequest { where: "fine", message: "m".repeat(4194294) })).status == .ResourceExhausted
+    // A reply of the connection's maxMessage, and one over it.
+    for (size, fits) in [(4194299, true), (4194300, false)] {
+      let replies = try api.chat(d, out => {
+        out.send(interop.Note { text: "size ${size}" })
+        return Ok()
+      })
+      match replies.next() {
+        Ok(Some(note)) => { assert fits && note.text.length == size }
+        Ok(None) => panic("no reply")
+        Err(why) => { assert !fits && why.status == .ResourceExhausted }
+      }
     }
+    return Ok()
   }
-  return Ok()
 }
 
 fn accepted(api: interop.BillingServiceClient): string { return (api.getInvoice(interop.GetInvoiceRequest { id: 9998 }) ?? interop.Invoice {}).who }

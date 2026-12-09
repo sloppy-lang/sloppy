@@ -28,22 +28,24 @@
 // - unary: `api.getInvoice(request)` returns `Result<Invoice, grpc.Failed>`;
 // - the reply streams: `api.watch(request)` returns a `grpc.Replies` to read with `while let reply = try replies.next() { ... }`;
 // - the request streams: `api.collect(out => { out.send(chunk); return Ok() })` returns the one reply once the function has returned;
-// - both: `api.chat(out => { ... })` returns the `Replies` as soon as the call has started
+// - both: `api.chat(s, out => { ... })` returns the `Replies` as soon as the call has started
 //
-// Over HTTP/2 the function of a call both ways runs on a task of its own while the replies are read, so a message can wait for the reply to
+// Over HTTP/2 the function of a call both ways runs on a task of the scope `s` while the replies are read, so a message can wait for the reply to
 // the last, passed to the function through a `Channel`:
 //
 //   let turns: Channel<billing.Note> = Channel.bounded(1)
-//   let replies = try api.chat(out => {
-//     while let note = turns.recv() { out.send(note) }
-//     return Ok()
-//   })
-//   turns.send(billing.Note { text: "hello" })
-//   print((try replies.next())?.text ?? "the call ended")
-//   turns.close()
+//   scope s {
+//     let replies = try api.chat(s, out => {
+//       while let note = turns.recv() { out.send(note) }
+//       return Ok()
+//     })
+//     turns.send(billing.Note { text: "hello" })
+//     print((try replies.next())?.text ?? "the call ended")
+//     turns.close()
+//   }
 //
-// It's stopped at its next wait when the call ends, early or not, or is cancelled, or the last reference to the `Replies` is dropped. Over HTTP/1.1 it writes
-// every message before the call returns.
+// It's stopped at its next wait when the call ends, early or not, or is cancelled, or the last reference to the `Replies` is dropped, or the body of `s`
+// is left early, and `s` waits for it. Over HTTP/1.1 it writes every message before the call returns.
 //
 // The function that writes can fail with an error of its own, which the call returns unchanged: from the call that streams its
 // request, and from `next` for one both ways. What the server sends back as metadata is on the `Failed`, or on the `Replies`. A call with
@@ -405,9 +407,14 @@ fn endedWith(head: Metadata, trailers: Metadata, http: int): Failed? {
 }
 
 // A call whose reply streams, as far as its head: an HTTP status that isn't 2xx, a content-type that isn't gRPC, or a status in the head
-// ends it there.
-fn opened(conn: Connection, path: string, body: fetch.Body, metadata: Metadata, ask: Cancel): Result<fetch.Streaming, Failed> {
-  let call = match conn.client.stream("POST", url(conn, path), body: body, headers: asking(metadata, ask.left())) {
+// ends it there. A request that streams goes alongside the reply, made on a task of `within`.
+fn opened(conn: Connection, path: string, body: Bytes | fetch.Streamed, metadata: Metadata, ask: Cancel, within: Scope? = None): Result<fetch.Streaming, Failed> {
+  let headers = asking(metadata, ask.$due())
+  let started = match body {
+    whole: Bytes => conn.client.stream("POST", url(conn, path), body: whole, headers: headers)
+    streamed: fetch.Streamed => conn.client.duplex(within.expect("a request that streams is given a scope"), "POST", url(conn, path), body: streamed, headers: headers)
+  }
+  let call = match started {
     Ok(call) => call
     Err(failure) => return Err(transport(failure))
   }
@@ -572,9 +579,9 @@ fn sending<Req, E>(encode: fn(Req): Bytes, write: fn(Writer<Req>): Result<void, 
 }
 
 // A call whose request streams: the call as far as the head of its reply, or the error the writing stopped with.
-fn written<Req, E>(conn: Connection, path: string, encode: fn(Req): Bytes, write: fn(Writer<Req>): Result<void, E>, metadata: Metadata, ask: Cancel): Result<fetch.Streaming, E | Failed> {
+fn written<Req, E>(s: Scope, conn: Connection, path: string, encode: fn(Req): Bytes, write: fn(Writer<Req>): Result<void, E>, metadata: Metadata, ask: Cancel): Result<fetch.Streaming, E | Failed> {
   let stopped = Atom.new<E?>(None)
-  let call = ask.run(() => opened(conn, path, sending(encode, write, stopped), metadata, ask))
+  let call = ask.run(() => opened(conn, path, sending(encode, write, stopped), metadata, ask, within: Some(s)))
   if let why = stopped.get() { return Err(why) }
   return match call {
     Ok(call) => Ok(call)
@@ -586,22 +593,26 @@ fn written<Req, E>(conn: Connection, path: string, encode: fn(Req): Bytes, write
 // A call whose request streams and that has one reply, and what came with it in `received`, if that's passed.
 pub fn collected<Req, Rep, E>(conn: Connection, path: string, encode: fn(Req): Bytes, read: fn(Bytes): Result<Rep, BadMessage>, write: fn(Writer<Req>): Result<void, E>, metadata: Metadata = [], cancel: Cancel? = None, received: Received? = None): Result<Rep, E | Failed> {
   let ask = cancel ?? Cancel.new()
-  let call = try written(conn, path, encode, write, metadata, ask)
-  return match answered(replies(call, read, ask, conn.maxMessage), received) {
-    Ok(answer) => Ok(answer)
-    Err(failed) => Err(failed)
+  // What writes the request is done with by the time this returns, so it runs on a scope of the call's own.
+  scope s {
+    let call = try written(s, conn, path, encode, write, metadata, ask)
+    return match answered(replies(call, read, ask, conn.maxMessage), received) {
+      Ok(answer) => Ok(answer)
+      Err(failed) => Err(failed)
+    }
   }
 }
 
-// A call whose request and reply both stream. Over HTTP/2, `write` runs on a task of its own from when the call starts, and this returns
+// A call whose request and reply both stream. Over HTTP/2, `write` runs on a task of `s` from when the call starts, and this returns
 // then, without waiting for the head of the reply, as a server can wait for the first message before it responds. So the replies
 // are read as the messages are written, and a `send` can wait for the reply to the last. `write` is stopped at its next wait when the call
-// ends, or its `Cancel` stops it, or the last reference to the `Replies` is dropped. Over HTTP/1.1, `write` writes every message before this returns.
-pub fn duplex<Req, Rep, E>(conn: Connection, path: string, encode: fn(Req): Bytes, read: fn(Bytes): Result<Rep, BadMessage>, write: fn(Writer<Req>): Result<void, E>, metadata: Metadata = [], cancel: Cancel? = None): Result<Replies<Rep, E>, Failed> {
+// ends, or its `Cancel` stops it, or the last reference to the `Replies` is dropped, or the body of `s` is left early, and `s` waits for it.
+// Over HTTP/1.1, `write` writes every message before this returns.
+pub fn duplex<Req, Rep, E>(s: Scope, conn: Connection, path: string, encode: fn(Req): Bytes, read: fn(Bytes): Result<Rep, BadMessage>, write: fn(Writer<Req>): Result<void, E>, metadata: Metadata = [], cancel: Cancel? = None): Result<Replies<Rep, E>, Failed> {
   let ask = cancel ?? Cancel.new()
   let stopped = Atom.new<E?>(None)
   let body = alongside(encode, write, stopped, ask)
-  let begun = ask.run(() => match conn.client.$streamLater("POST", url(conn, path), body, headers: asking(metadata, ask.left())) {
+  let begun = ask.run(() => match conn.client.$streamLater(s, "POST", url(conn, path), body, headers: asking(metadata, ask.$due())) {
     Ok(call) => Ok(call)
     Err(failure) => Err(transport(failure))
   })
@@ -1989,7 +2000,7 @@ fn Making.client(self, file: string, s: proto.Service, name: string, out: MutLis
     let head = "${said(r.comment)}pub fn ${name}.${method}"
     let coding = "(value: ${asks}) => value.encode(), ${gives}.decode, write, metadata: self.metadata, cancel: cancel"
     if r.clientStreams && r.serverStreams {
-      out.push("${head}<E = Error>(self, write: fn(grpc.Writer<${asks}>): Result<void, E>, cancel: Cancel? = None): Result<grpc.Replies<${gives}, E>, grpc.Failed> {\n  return grpc.duplex<${asks}, ${gives}, E>(self.conn, ${path}, ${coding})\n}")
+      out.push("${head}<E = Error>(self, s: Scope, write: fn(grpc.Writer<${asks}>): Result<void, E>, cancel: Cancel? = None): Result<grpc.Replies<${gives}, E>, grpc.Failed> {\n  return grpc.duplex<${asks}, ${gives}, E>(s, self.conn, ${path}, ${coding})\n}")
     } else if r.clientStreams {
       out.push("${head}<E = Error>(self, write: fn(grpc.Writer<${asks}>): Result<void, E>, cancel: Cancel? = None, received: grpc.Received? = None): Result<${gives}, E | grpc.Failed> {\n  return grpc.collected<${asks}, ${gives}, E>(self.conn, ${path}, ${coding}, received: received)\n}")
     } else if r.serverStreams {
