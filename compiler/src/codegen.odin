@@ -107,7 +107,8 @@ Fn_Ctx :: struct {
 	returning: string, // C: while a `return`'s `defer`s run, what releases the value it's returning, should one of them unwind instead: see `emit_return`
 	shown:   string, // in a build for `--since`, what its report calls this function, as `fn Order.cancel`, if someone wrote it: see test_since.odin
 	since_part: bool, // and whether it's made for a function someone wrote, as a query's is, so it's part of what that function is
-	fn_info: ^Fn_Info, // the function this is, for `$callerName`; a closure has its `parent`'s
+	fn_info: ^Fn_Info, // the function this is, for `callerName`; a closure has its `parent`'s
+	test_name: string, // or the test this is, as it's written, which is what `callerName` is in it
 }
 
 // A loop's counter that only goes through positions of a `List`, as in `for i in 0..xs.length` or `for i, x in xs`.
@@ -6519,7 +6520,7 @@ gen_call :: proc(e: ^Expr, v: Call) -> string {
 	switch res in e.res {
 	case Res_Call:
 		if made, ok := gen_expected(res); ok do return made
-		if res.f.pkg == c.prelude && res.f.name == "$callerName" && res.f.decl.body == nil do return string_literal(callers_name())
+		if res.f.pkg == c.prelude && res.f.owner == nil && res.f.name == "callerName" && res.f.decl.body == nil do return string_literal(callers_name())
 		return gen_fn_call(e, v, res)
 	case Res_Variant_Call:
 		return gen_variant_call(e, res)
@@ -6533,10 +6534,11 @@ gen_call :: proc(e: ^Expr, v: Call) -> string {
 	return "0"
 }
 
-// What `$callerName()` says where it's written: the named function around the C being written, as a person calls it.
+// What `callerName()` says where it's written: the named function around the C being written, as a person calls it, or the test.
 @(private = "file")
 callers_name :: proc() -> string {
 	for fc := g.fc; fc != nil; fc = fc.parent {
+		if fc.test_name != "" do return fc.test_name
 		f := fc.fn_info
 		if f == nil do continue
 		name := f.owner != nil ? tprintf("%s.%s", f.owner.name, f.name) : f.name
@@ -10742,9 +10744,6 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 		return aprintf("  SlBuilder b;\n  sl_b_init(&b);\n  %s\n%s  return sl_b_finish(&b);\n", interpolate_call(inst.to[0], "&b", "sl_a0", inside = true), release != "" ? tprintf("  %s\n", release) : ""), true
 	case ".$isVoid":
 		return aprintf("  return %d;\n", inst.to[0].kind == .Void ? 1 : 0), true
-	case ".$callerName":
-		// Only reached as a value, where no call says whose it is.
-		return aprintf("  return %s;\n", string_literal("")), true
 	case ".$isType":
 		return aprintf("  return %d;\n", types_equal(canon(inst.to[0]), canon(inst.to[1])) ? 1 : 0), true
 	case ".$asSame":
@@ -13126,6 +13125,7 @@ emit_test :: proc(d: ^Test_Decl, name: string) {
 		in_test = true,
 		name    = name,
 		debug   = debug_lines,
+		test_name = d.name,
 	}
 	ctx.b = strings.builder_make()
 	saved := g.fc

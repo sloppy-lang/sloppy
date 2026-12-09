@@ -51,6 +51,8 @@ fn lendAll(books: List<int>) {
 
 `otel.span` runs its block in a span, under the current one, and the span fails if the block returns an `Err`. `otel.enter` is for a function that would rather not wrap its body in a closure. Without `name:`, a span is named after its function, so the first is `lend`. The log line is sent with the span's ids.
 
+That name is `callerName()`, the default of `name`. As a parameter's default it's the name of the function the call is in, so a library of your own can name what it does the same way, as `fn timed<R>(name: string = callerName(), f: fn(): R): R` would. It's `Order.cancel` in a method, `orders.place` from another package than the program's own, the function a closure is in, and in a test the test's name. It can't be anything but a parameter's whole default.
+
 ## Metrics
 
 ```slop fragment

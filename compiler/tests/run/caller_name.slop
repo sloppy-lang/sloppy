@@ -1,0 +1,29 @@
+// `callerName()`, as a parameter's default, is the name of the function the call is in, as Swift's `#function` is. It's worked out where the
+// call is, so it costs a string literal there and nothing in the function.
+
+fn named(name: string = callerName()): string { return name }
+
+type Box = { n: int }
+fn Box.who(self): string { return named() }
+fn generic<T>(x: T): string { return named() }
+
+interface Named { fn name(self): string }
+type Held: Named = {}
+fn Held.name(self): string { return named() }
+
+fn main() {
+  print(named()) // expect: main
+  print(Box { n: 1 }.who()) // expect: Box.who
+  // A generic function's name has no types in it.
+  print(generic(1)) // expect: generic
+  print(generic("a")) // expect: generic
+  // A closure's is the function it's written in, however deep.
+  let f = () => named()
+  print(f()) // expect: main
+  let g = (x: int) => [x].map(y => named())[0]
+  print(g(1)) // expect: main
+  // Through an interface, the method that runs is the caller.
+  let h: Named = Held {}
+  print(h.name()) // expect: Held.name
+  print(named(name: "given")) // expect: given
+}

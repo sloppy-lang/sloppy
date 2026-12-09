@@ -2453,9 +2453,9 @@ fn $mark<Tag, T>()
 // never asks nothing at all. A program that has a mark is generated a second time, knowing it.
 fn $marked<Tag, T>(): bool
 fn $asSame<T, U>(value: T): U // `value` where `$isType<T, U>()` is true, and a panic anywhere else, so the code compiles for both
-// The name of the function a call to this is written in, as `place` or `Order.cancel`, after its package's name outside the program's own: `orders.place`.
-// As a parameter's default it's the caller's, since a default is made where the call is. A closure's is the function it's written in.
-fn $callerName(): string
+// The name of the function a call is in, as `place` or `Order.cancel`, after its package's name outside the program's own: `orders.place`. It's only a parameter's
+// default, worked out where the call is, so `name: string = callerName()` is the caller's. In a closure it's the function it's in, in a test the test's name.
+fn callerName(): string
 
 fn $number<N>(value: N): $Wire {
   let text = "${value}"

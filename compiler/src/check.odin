@@ -267,6 +267,7 @@ Checker :: struct {
 	share_met_unknown: bool, // the walk under way came to a type that isn't known yet, so what it says could change
 	spelling_errors:  int, // how many errors so far were about how a pattern is written, which doesn't stop it meaning what it means
 	defaults_of:  ^Fn_Info, // the function whose parameters' defaults are being checked
+	default_expr: ^Expr, // and the default being checked, as a whole, which is the one place `callerName()` can be
 	field_defaults: map[^Expr]bool, // the fields' defaults that have been reached, and true once they've been checked
 	signature_of: ^Fn_Decl, // the function whose parameters and return type are being resolved, for a `T` it didn't declare
 	template_read: ^Expr, // the one `StringTemplate` parameter about to be used in an allowed way
@@ -5608,7 +5609,9 @@ check_fn_once :: proc(f: ^Fn_Info, inferring: bool) {
 	for p, i in f.params {
 		if d := f.decl.args[i].default; d != nil {
 			if p.comptime && written_for(d, p.type, "this default") do continue
+			c.default_expr = d
 			t := check_expr(d, p.type)
+			c.default_expr = nil
 			coerce(t, p.type, d, "this default")
 		}
 	}
@@ -7793,6 +7796,8 @@ fn_value :: proc(f: ^Fn_Info, at: ^Expr) -> ^Type {
 			error(at.pos, at.end, fmt.tprintf("`%s` is what drops a `%s`, so it can only be called", f.name, p.info.name), fmt.tprintf("Write `(x) => %s(x)`.", f.name))
 		}
 	}
+	// What it says is about the call it's in, and a function value isn't one.
+	if f.pkg == c.prelude && f.owner == nil && f.decl.body == nil && f.name == "callerName" do caller_name_misplaced(at.pos, at.end)
 	t := new(Type)
 	t.kind = .Fn
 	fresh := fresh_vars(len(f.tparams))
@@ -9457,6 +9462,7 @@ check_fn_call :: proc(e: ^Expr, v: Call, f: ^Fn_Info, owner_args: []^Type, expec
 	if f.decl.is_component && !c.in_component && c.lambda_depth == 0 {
 		error(at, end, fmt.tprintf("`%s` is a component, so it can only be called from another component or a closure", label), "Make this a `component`, or pass a closure to something like `gooey.run`. A plain function runs outside any frame.")
 	}
+	if f.pkg == c.prelude && f.owner == nil && f.decl.body == nil && f.name == "callerName" && c.default_expr != e do caller_name_misplaced(at, end)
 	// Explicit type arguments belong to the function, or else to its type, as in `MutMap.empty<string, int>()`.
 	fresh := fresh_vars(len(f.tparams))
 	owner_args := owner_args
@@ -9579,6 +9585,12 @@ check_fn_call :: proc(e: ^Expr, v: Call, f: ^Fn_Info, owner_args: []^Type, expec
 	if f.pkg == c.prelude && f.name == "any" && (f.owner == nil || f.owner.name == "Choices") do check_any_call(e, f, fresh)
 	note_comptime_use(e, f, slots)
 	return ret
+}
+
+// `callerName()` is the caller's name only as a parameter's whole default, which is made where the call is.
+@(private = "file")
+caller_name_misplaced :: proc(at: Pos, end: int) {
+	error(at, end, "`callerName()` is only a parameter's default, where it's the name of the function the call is in", "Write `name: string = callerName()`: a call that leaves `name` out gives the name of the function it's written in.")
 }
 
 // A call whose `comptime` arguments are all written out, to a function with a loop a build can work out from them.

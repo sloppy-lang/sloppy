@@ -260,7 +260,7 @@ fn currentSpan(): Span? { return CURRENT.get()?.span }
 
 // Runs `f` in a new span, under the current one, and returns what it returns. The span is failed if `f` returns an `Err`, and a panic passes through as usual and
 // fails it too. Without a name it's named after the function it's written in, as `orders.place`. With no `run` around it, this only runs `f`.
-pub fn span<R>(name: string = $callerName(), kind: SpanKind = .Internal, attrs: List<Attribute> = [], f: mutable fn(): R): R {
+pub fn span<R>(name: string = callerName(), kind: SpanKind = .Internal, attrs: List<Attribute> = [], f: mutable fn(): R): R {
   let context = CURRENT.get() else { return f() }
   let telemetry = context.telemetry else { return f() }
   let span = telemetry.newSpan(name, kind, context.span?.context, attrs)
@@ -288,7 +288,7 @@ fn Span.around<R>(self, f: mutable fn(): R): R {
 // with `otel.span`.
 pub opaque type Entered = { restore: Restore?, span: Span? }
 
-pub fn enter(name: string = $callerName(), kind: SpanKind = .Internal, attrs: List<Attribute> = []): Entered { // starts the span under the current one. With no `run` around it, it starts nothing, and `end` is still fine to call
+pub fn enter(name: string = callerName(), kind: SpanKind = .Internal, attrs: List<Attribute> = []): Entered { // starts the span under the current one. With no `run` around it, it starts nothing, and `end` is still fine to call
   let context = CURRENT.get() else { return Entered { restore: None, span: None } }
   let telemetry = context.telemetry else { return Entered { restore: None, span: None } }
   let span = telemetry.newSpan(name, kind, context.span?.context, attrs)

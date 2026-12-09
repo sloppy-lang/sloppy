@@ -1,0 +1,14 @@
+// `callerName()` is only a parameter's whole default, where it's worked out at the call.
+fn named(name: string = callerName()): string { return name }
+fn joined(name: string = "${callerName()}!"): string { return name } // error: `callerName()` is only a parameter's default
+fn inBody(): string { return callerName() } // error: `callerName()` is only a parameter's default
+type Traced = { name: string = callerName() } // error: `callerName()` is only a parameter's default
+
+fn main() {
+  print(named())
+  print(joined())
+  print(inBody())
+  print(Traced {}.name)
+  let f = callerName // error: `callerName()` is only a parameter's default
+  print(f())
+}
