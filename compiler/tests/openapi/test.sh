@@ -34,15 +34,17 @@ for mode in debug release; do
 done
 [ "$failed" -eq 0 ] && echo "ok: the document is shop.json, in debug and release"
 
-# `openapi` as a package of a project's own, as a user's would be: it builds there, and makes the same document. See libraries_written_as_a_users_package.
-mkdir -p "$out/own/openapi"
-cp "$compiler/lib/openapi.slop" "$out/own/openapi/openapi.slop"
+# `openapi` and the `jsonschema` it's written with as packages of a project's own, as a user's would be: they build there, and make the same document. See
+# libraries_written_as_a_users_package.
+mkdir -p "$out/own/openapi" "$out/own/jsonschema"
+sed 's|^import std/jsonschema$|import jsonschema|' "$compiler/lib/openapi.slop" >"$out/own/openapi/openapi.slop"
+cp "$compiler/lib/jsonschema.slop" "$out/own/jsonschema/jsonschema.slop"
 echo 'source: "."' >"$out/own/sloppy.scoop"
 sed 's|^import std/openapi$|import openapi|' shop.slop >"$out/own/shop.slop"
 if "$sloppy" build -o "$out/own/shop" "$out/own/shop.slop" && timeout -k 5 60 "$out/own/shop" "$out/own/shop.json" && diff -u shop.json "$out/own/shop.json"; then
-	echo "ok: openapi as a project's own package made shop.json"
+	echo "ok: openapi and jsonschema as a project's own packages made shop.json"
 else
-	echo "FAILED: openapi as a project's own package didn't make shop.json"
+	echo "FAILED: openapi and jsonschema as a project's own packages didn't make shop.json"
 	failed=1
 fi
 

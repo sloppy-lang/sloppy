@@ -40,7 +40,8 @@ import std/http
 import std/json { Value }
 import std/collections { MutMap, MutSet, Map }
 import std/fs
-import std/shape { Field, Named, Shape, Types, Variant }
+import std/jsonschema
+import std/shape { Field, Named, Shape, Types }
 
 pub fn bearer(): http.Scheme { return http.Scheme { name: "bearer", how: [("type", "http"), ("scheme", "bearer")] } } // `Authorization: Bearer ...`
 pub fn header(header: string): http.Scheme { return http.Scheme { name: header, how: [("type", "apiKey"), ("in", "header"), ("name", header)] } } // a key in this header
@@ -65,7 +66,9 @@ pub fn document<Ctx>(api: http.Api<Ctx>, title: string, version: string, descrip
       }
     }
   }
-  let w = Writer { types, keys: schemaKeys(types), schemas: MutMap.empty(), schemes: MutMap.empty(), waiting: MutList.empty(), casing: format.casing, tag: format.unionTag, numbers: format.decimalForm is .Number, xml: names.freeze() }
+  let xml = names.freeze()
+  let schemas = jsonschema.writer(types, format: Some(format), refs: REFS, reserved: [PROBLEM], hooks: hooksFor(xml))
+  let w = Writer { types, schemas, schemes: MutMap.empty(), casing: format.casing, tag: format.unionTag, xml }
   let paths = MutMap.empty<string, Value>()
   let ids = MutSet.empty<string>()
   for (op, shapes, refusals) in described {
@@ -88,9 +91,8 @@ pub fn document<Ctx>(api: http.Api<Ctx>, title: string, version: string, descrip
   top.push(("info", Value.object(info.freeze())))
   if !notes.tags.isEmpty() { top.push(("tags", Value.Items(notes.tags.map(tagOf)))) }
   top.push(("paths", Value.Fields(paths.freeze())))
-  w.finish()
   let components = MutList.empty<(string, Value)>()
-  components.push(("schemas", sorted(w.schemas)))
+  components.push(("schemas", w.components()))
   if w.schemes.length > 0 { components.push(("securitySchemes", sorted(w.schemes))) }
   top.push(("components", Value.object(components.freeze())))
   return "${json.write(Value.object(top.freeze()), indent: 2)}\n"
@@ -381,45 +383,11 @@ fn defaulted(schema: Value, default: json.Value?): Value {
   return plus(schema, [("default", given)])
 }
 
-// A rule's limits in JSON Schema's words, in the rule's order. A word can only appear once in an object, so a repeat, as a prefix and a suffix are both a
-// `pattern`, goes in an `allOf` after the rest.
-fn limitWords(limits: List<shape.Limit>): List<(string, Value)> {
-  let out = MutList.empty<(string, Value)>()
-  let again = MutList.empty<Value>()
-  for limit in limits {
-    let (word, value) = limitWord(limit)
-    if out.any(said => said[0] == word) {
-      again.push(Value.object([(word, value)]))
-    } else {
-      out.push((word, value))
-    }
-  }
-  if !again.isEmpty() { out.push(("allOf", Value.Items(again.freeze()))) }
-  return out.freeze()
-}
-
-fn limitWord(limit: shape.Limit): (string, Value) {
-  return match limit {
-    .Minimum(n) => ("minimum", numeral(n))
-    .ExclusiveMinimum(n) => ("exclusiveMinimum", numeral(n))
-    .Maximum(n) => ("maximum", numeral(n))
-    .ExclusiveMaximum(n) => ("exclusiveMaximum", numeral(n))
-    .MultipleOf(n) => ("multipleOf", Value.number(n))
-    .MinLength(n) => ("minLength", Value.number(n))
-    .MaxLength(n) => ("maxLength", Value.number(n))
-    .Pattern(p) => ("pattern", Value.Text(p))
-    .AnyOf(sides) => ("anyOf", Value.Items(sides.map(side => Value.object(limitWords(side)))))
-  }
-}
-
 fn sorted(entries: MutMap<string, Value>): Value {
   return Value.object(entries.keys().sortedBy(k => k).map(k => (k, entries.get(k).expect("it's one of its keys"))))
 }
 
 fn text(value: string): Value { return Value.Text(value) }
-
-// A rule's number, which is as JSON writes it.
-fn numeral(n: string): Value { return Value.Number(json.Numeral(n).expect("a rule's limit is a number as JSON writes one")) }
 
 // `:id` becomes `{id}`, and a `*` becomes `{rest}`, which only clashes if the pattern also has a `:rest`.
 fn openApiPath(pattern: string): string {
@@ -456,42 +424,8 @@ fn capitalized(word: string): string {
   }).join("")
 }
 
-// A component's key can only have letters, digits and `._-`. `Page<shop.User>` is `PageUser` while nothing else wants that name; then both are qualified by where
-// they're from, so a key doesn't depend on which was added first.
-fn schemaKeys(types: Types): Map<string, string> {
-  let shortest = MutMap.empty<string, int>()
-  shortest.put(PROBLEM, 1)
-  for id in types.named.keys() { shortest.update(keyOf(id, qualified: false), n => (n ?? 0) + 1) }
-  var keys = Map.empty<string, string>()
-  for id in types.named.keys() {
-    let short = keyOf(id, qualified: false)
-    keys = keys.put(id, if (shortest.get(short) ?? 0) > 1 { keyOf(id, qualified: true) } else { short })
-  }
-  return keys
-}
-
-fn keyOf(id: string, qualified: bool): string {
-  let out = MutList.empty<string>()
-  var word = ""
-  for c in id.chars() {
-    let piece = "${c}"
-    // `a/thing.Thing`, where two packages are both called `thing`, is `a.thing.Thing`.
-    if piece == "." || piece == "/" {
-      if qualified { out.push("${word}.") }
-      word = ""
-    } else if piece == "<" || piece == ">" || piece == "," || piece == " " || piece == "?" {
-      out.push(capitalized(word))
-      if piece == "?" { out.push("Optional") }
-      word = ""
-    } else {
-      word = "${word}${piece}"
-    }
-  }
-  out.push(capitalized(word))
-  return out.freeze().join("")
-}
-
 let PROBLEM = "ProblemDetails"
+let REFS = "#/components/schemas/"
 
 // What a 400 of `http`'s own lists: each a `format.Problem`, with `in` for where it was found, which `http` adds as it writes one. There's no type to
 // describe for that, so it's described here, as `RequestProblem`.
@@ -506,15 +440,14 @@ fn requestProblems(types: Types): Shape {
   return Shape.Record([outer[0] with { shape: Shape.List(Shape.Ref("http.RequestProblem")) }])
 }
 
+// A document's schemas are `jsonschema`'s, with what only OpenAPI says beside them: a union's `discriminator`, a rule's code as `x-problem-code`, a file
+// in a form, and a field's XML.
 mutable type Writer = {
   types: Types,
-  keys: Map<string, string>,
-  schemas: MutMap<string, Value>,
+  schemas: jsonschema.Writer,
   schemes: MutMap<string, Value>,
-  waiting: MutList<string>,
   casing: Casing, // from the server's format, for property names
   tag: string, // and the key that names a union's variant
-  numbers: bool, // and whether a `Decimal` is a number rather than text
   xml: Map<string, Value>, // what a route's shapes call a record's element, as `Order `, a field's, as `Order size`, and a list's items', as `Order tags[]`
 }
 
@@ -528,24 +461,10 @@ fn Writer.resolved(self, shape: Shape): Shape {
 
 fn Writer.named(self, id: string): Named { return self.types.named.get(id).expect("everything has been described by now") }
 
-fn Writer.ref(self, id: string): Value {
-  self.waiting.push(id)
-  return ref(self.keys.get(id).expect("everything has been described by now"))
-}
+// A shape's schema, as `jsonschema` writes it. An error's is never asked for: `failures` says what a client is sent for one.
+fn Writer.schema(self, shape: Shape): Value { return self.schemas.schema(shape) }
 
-fn ref(key: string): Value { return Value.object([("$ref", text("#/components/schemas/${key}"))]) }
-
-// Only what's been referred to, since an error's contents are described but appear in a document only as part of a problem.
-fn Writer.finish(self) {
-  let written = MutSet.empty<string>()
-  while let id = self.waiting.pop() {
-    if !written.has(id) {
-      written.add(id)
-      let key = self.keys.get(id).expect("everything has been described by now")
-      self.defineOnce(key, self.namedSchema(key, self.named(id)))
-    }
-  }
-}
+fn ref(key: string): Value { return Value.object([("$ref", text("${REFS}${key}"))]) }
 
 fn plus(schema: Value, more: List<(string, Value)>): Value {
   return match schema {
@@ -558,84 +477,56 @@ fn plus(schema: Value, more: List<(string, Value)>): Value {
   }
 }
 
-// A union whose variants hold something is a `oneOf` with a `discriminator`, which is what a client's generator needs to make a union it can tell apart by its
-// tag. A discriminator's `mapping` is to schemas with names, so each variant is a schema of its own, `Delivery.Courier` for `Delivery`'s, as the program writes it.
-fn Writer.unionSchema(self, key: string, variants: List<Variant>): Value {
-  let refs = MutList.empty<Value>()
-  let mapping = MutList.empty<(string, Value)>()
-  for v in variants {
-    let own = "${key}.${v.name}"
-    self.defineOnce(own, described(self.objectSchema(v.fields, [(self.tag, Value.object([("const", text(v.name))]))]), v.doc))
-    refs.push(ref(own))
-    mapping.push((v.name, text("#/components/schemas/${own}")))
+// What a document writes in place of a type's own schema.
+fn hooksFor(xml: Map<string, Value>): jsonschema.Hooks {
+  if xml.isEmpty() { return jsonschema.Hooks { named: Some(ownSchema) } }
+  return jsonschema.Hooks {
+    named: Some(ownSchema),
+    fieldShape: Some((of, f) => if formatted(xml, of, f.name) { asText(f.shape) } else { f.shape }),
+    field: Some((of, f, schema) => inXml(xml, of, f.name, schema)),
   }
-  return Value.object([("oneOf", Value.Items(refs.freeze())), ("discriminator", Value.object([("propertyName", text(self.tag)), ("mapping", Value.object(mapping.freeze()))]))])
 }
 
-fn Writer.namedSchema(self, key: string, named: Named): Value {
+fn ownSchema(named: Named): Value? {
   // A file in a form, which is the part's content and nothing a client writes as an object.
-  if named.name == "http.Upload" { return Value.object([("type", text("string")), ("format", text("binary")), ("description", text("A file, as a part of the form"))]) }
-  if named.name == "json.Number" { return Value.object([("type", text("number"))]) }
-  let more = MutList.empty<(string, Value)>()
-  let said = [named.doc, named.rule.message].filter(part => !part.isEmpty()).join("\n\n")
-  if !said.isEmpty() { more.push(("description", text(said))) }
-  if !named.rule.code.isEmpty() { more.push(("x-problem-code", text(named.rule.code))) }
-  // The two `time` types that match JSON Schema formats. A `ZonedDateTime` has a zone after its offset, and the others have no offset.
-  if named.name == "time.PlainDate" { more.push(("format", text("date"))) }
-  if named.name == "time.Instant" { more.push(("format", text("date-time"))) }
-  for (word, value) in limitWords(named.rule.limits) { more.push((word, value)) }
-  let schema = match named.shape {
-    Shape.Union(variants) => self.unionSchema(key, variants)
-    Shape.Record(fields) => self.objectSchema(fields, [], of: named.name)
-    _ => self.schema(named.shape)
-  }
-  if let object = self.xml.get("${named.name} ") { more.push(("xml", object)) }
-  return plus(schema, more.freeze())
+  if named.name == shape.nameOf<http.Upload>() { return Some(Value.object([("type", text("string")), ("format", text("binary")), ("description", text("A file, as a part of the form"))])) }
+  if named.name == shape.nameOf<json.Number>() { return Some(Value.object([("type", text("number"))])) }
+  return None
 }
 
-fn Writer.schema(self, shape: Shape): Value {
-  return match shape {
-    Shape.Nothing | Shape.Any | Shape.Unknown(_) => Value.object([]) // the last is only ever an error, which goes in `failures` below
-    Shape.OneOf(members) => Value.object([("oneOf", Value.Items(members.map(member => self.schema(member))))]) // an error's members go in `failures` too, and the rest can be told apart, as `Marshal` ensures
-    Shape.Scalar(name) => if name == "Decimal" && self.numbers { Value.object([("type", text("number"))]) } else { primSchema(name) }
-    Shape.Optional(inner) => Value.object([("oneOf", Value.Items([self.schema(inner), Value.object([("type", text("null"))])]))])
-    Shape.List(inner) => Value.object([("type", text("array")), ("items", self.schema(inner))])
-    Shape.Set(inner) => plus(self.schema(Shape.List(inner)), [("uniqueItems", Value.Flag(true))])
-    Shape.Tuple(items) => {
-      let size = Value.number(items.length)
-      Value.object([("type", text("array")), ("prefixItems", Value.Items(items.map(item => self.schema(item)))), ("items", Value.Flag(false)), ("minItems", size), ("maxItems", size)])
-    }
-    Shape.Map { values, .. } => Value.object([("type", text("object")), ("additionalProperties", self.schema(values))])
-    Shape.Secret(inner) => plus(self.schema(inner), [("writeOnly", Value.Flag(true)), ("description", text("Read as sent, and written as `***`."))])
-    Shape.Ref(id) => self.ref(id)
-    Shape.Record(fields) => self.objectSchema(fields, [])
-    Shape.Enum(names) => Value.object([("type", text("string")), ("enum", Value.Items(names.map(text)))])
-    Shape.Union(variants) => Value.object([("oneOf", Value.Items(variants.map(v => described(self.objectSchema(v.fields, [(self.tag, Value.object([("const", text(v.name))]))]), v.doc))))])
+// The schemas, each named type's with what only OpenAPI says of it, where it says it: a union's `discriminator` after its `oneOf`, a rule's code after
+// its `description`, and the type's `xml` last.
+fn Writer.components(self): Value {
+  let Value.Fields(defs) = self.schemas.defs() else { panic("a document's schemas are an object") }
+  var out = defs
+  for named in self.types.all() {
+    if ownSchema(named) is Some(_) { continue }
+    let key = self.schemas.key(named.name)
+    let written = defs.get(key) else { continue }
+    out = out.put(key, self.withOwn(key, named, written))
   }
+  return Value.Fields(out)
 }
 
-fn primSchema(name: string): Value {
-  let whole = (format: string, least: int, most: int) => Value.object([("type", text("integer")), ("format", text(format)), ("minimum", Value.number(least)), ("maximum", Value.number(most))])
-  return match name {
-    "int" | "i64" => Value.object([("type", text("integer")), ("format", text("int64"))])
-    "i8" => whole("int32", -128, 127)
-    "i16" => whole("int32", -32768, 32767)
-    "i32" => Value.object([("type", text("integer")), ("format", text("int32"))])
-    "u8" => whole("int32", 0, 255)
-    "u16" => whole("int32", 0, 65535)
-    "u32" => whole("int64", 0, 4294967295)
-    "u64" => Value.object([("type", text("integer")), ("minimum", Value.number(0)), ("maximum", Value.Number(json.Numeral("18446744073709551615")))])
-    "float" => Value.object([("type", text("number")), ("format", text("double"))])
-    "f32" => Value.object([("type", text("number")), ("format", text("float"))])
-    "bool" => Value.object([("type", text("boolean"))])
-    "Char" => Value.object([("type", text("string")), ("minLength", Value.number(1)), ("maxLength", Value.number(1))])
-    // Generators read `format: byte` as bytes, and `contentEncoding` says the same in JSON Schema 2020-12, which 3.1 uses, so tools of either kind get it.
-    "Bytes" => Value.object([("type", text("string")), ("format", text("byte")), ("contentEncoding", text("base64"))])
-    "Uuid" => Value.object([("type", text("string")), ("format", text("uuid"))])
-    "Decimal" => Value.object([("type", text("string")), ("format", text("decimal"))]) // the format registry's name: `"12.50"`, with its places
-    _ => Value.object([("type", text("string"))])
+// A discriminator's `mapping` is to schemas with names, which is why `jsonschema` gives each variant a schema of its own, `Delivery.Courier` for
+// `Delivery`'s: a client's generator then makes a union it can tell apart by its tag.
+fn Writer.withOwn(self, key: string, named: Named, written: Value): Value {
+  let Value.Fields(fields) = written else { return written }
+  var entries = fields.entries().map(entry => (entry.key, entry.value))
+  if let .Union(variants) = named.shape {
+    let mapping = variants.map(v => (v.name, text("${REFS}${key}.${v.name}")))
+    entries = inserted(entries, 1, ("discriminator", Value.object([("propertyName", text(self.tag)), ("mapping", Value.object(mapping))])))
   }
+  // A rule's code comes with its message, which is in `description`.
+  if !named.rule.code.isEmpty() {
+    let at = (entries.map(entry => entry[0]).indexOf("description") ?? entries.length - 1) + 1
+    entries = inserted(entries, at, ("x-problem-code", text(named.rule.code)))
+  }
+  if let object = self.xml.get("${named.name} ") { entries = entries.add(("xml", object)) }
+  return Value.object(entries)
 }
+
+fn inserted(entries: List<(string, Value)>, at: int, entry: (string, Value)): List<(string, Value)> { return entries.take(at).add(entry).concat(entries.drop(at)) }
 
 fn isOptional(shape: Shape): bool {
   return match shape {
@@ -647,19 +538,19 @@ fn isOptional(shape: Shape): bool {
 }
 
 // A property's schema with what a shape calls it in XML, and its items', if a route's shape says.
-fn Writer.inXml(self, of: string, field: string, schema: Value): Value {
-  if of.isEmpty() || self.xml.isEmpty() { return schema }
+fn inXml(xml: Map<string, Value>, of: string, field: string, schema: Value): Value {
+  if of.isEmpty() { return schema }
   var out = schema
-  if let item = self.xml.get("${of} ${field}[]") {
+  if let item = xml.get("${of} ${field}[]") {
     out = itemsInXml(out, item)
   }
-  return if let object = self.xml.get("${of} ${field}") { plus(out, [("xml", object)]) } else { out }
+  return if let object = xml.get("${of} ${field}") { plus(out, [("xml", object)]) } else { out }
 }
 
 // Whether a shape writes a field in a format of its own, as a date in a pattern, which isn't what its type's schema says it is.
-fn Writer.formatted(self, of: string, field: string): bool {
-  if of.isEmpty() || self.xml.isEmpty() { return false }
-  let Value.Fields(said) = self.xml.get("${of} ${field}") ?? Value.Null else { return false }
+fn formatted(xml: Map<string, Value>, of: string, field: string): bool {
+  if of.isEmpty() { return false }
+  let Value.Fields(said) = xml.get("${of} ${field}") ?? Value.Null else { return false }
   return said.has("x-format")
 }
 
@@ -686,22 +577,14 @@ fn itemsInXml(schema: Value, item: Value): Value {
   return schema
 }
 
-// `first` goes ahead of the fields, as `type` does in a variant. `of` is the record they're of, for what a shape calls them in XML.
-fn Writer.objectSchema(self, fields: List<Field>, first: List<(string, Value)>, of: string = ""): Value {
-  let required = fields.filter(f => !isOptional(f.shape) && !f.hasDefault).map(f => text(self.casing.spell(f.name)))
-  let properties = MutList.empty<(string, Value)>()
-  for entry in first { properties.push(entry) }
-  // A view method's value is read-only, so a client's generated type has it in responses and not in requests.
-  for f in fields {
-    let schema = defaulted(described(self.schema(if self.formatted(of, f.name) { asText(f.shape) } else { f.shape }), f.doc), f.default)
-    properties.push((self.casing.spell(f.name), self.inXml(of, f.name, if f.readOnly { plus(schema, [("readOnly", Value.Flag(true))]) } else { schema })))
-  }
-  let allRequired = first.map(entry => text(entry[0])).concat(required)
-  let out = MutList.empty<(string, Value)>()
-  out.push(("type", text("object")))
-  out.push(("properties", Value.object(properties.freeze())))
-  if !allRequired.isEmpty() { out.push(("required", Value.Items(allRequired))) }
-  return Value.object(out.freeze())
+// An object of these fields, with `first` ahead of them and required, as a problem's `status` and `code` are.
+fn Writer.objectWith(self, fields: List<Field>, first: List<(string, Value)>): Value {
+  let written = self.schema(Shape.Record(fields))
+  if first.isEmpty() { return written }
+  let Value.Fields(parts) = written else { return written }
+  let properties = first.concat((parts.get("properties")?.fields() ?? Map.empty()).entries().map(entry => (entry.key, entry.value)))
+  let required = first.map(entry => text(entry[0])).concat(parts.get("required")?.items() ?? [])
+  return Value.object([("type", text("object")), ("properties", Value.object(properties)), ("required", Value.Items(required))])
 }
 
 fn Writer.operation(self, op: Op, shapes: Shapes, refusals: List<Shape>, id: string, problems: Shape, version: Value?): Value {
@@ -958,7 +841,7 @@ fn holdsAny(shape: Shape): bool {
 // `held` is whether the route also answers with a problem of any kind under `default`. An error here with neither a literal status nor a literal `code`
 // would be there beside it with nothing sent that says which of the two it is, so it's left to that one, and no schema is made for it.
 fn Writer.httpErrors(self, id: string, named: Named, into: MutList<Answer>, held: bool) {
-  let key = self.keys.get(id).expect("everything has been described by now")
+  let key = self.schemas.key(id)
   let add = (name: string, variant: string, fields: List<Field>, tagged: bool) => {
     let status = statusSaid(named, variant)
     let code = textSaid(named, "code", variant)
@@ -983,7 +866,7 @@ fn Writer.httpErrors(self, id: string, named: Named, into: MutList<Answer>, held
 // What a route answers with for an error whose type isn't known to a document: a problem, with whatever status and code it has, and fields of its own
 // that aren't said.
 fn Writer.anyError(self): Answer {
-  self.defineOnce(PROBLEM, problemEnvelope())
+  self.schemas.define(PROBLEM, problemEnvelope())
   return Answer { status: "default", doc: "An error", kind: "application/problem+json", schema: Some(ref(PROBLEM)) }
 }
 
@@ -996,7 +879,7 @@ let ENVELOPE = ["type", "title", "status", "code"]
 // The envelope every problem has, with what's specific to this one beside it. What `http` won't let an error replace isn't listed here either: a union's tag when
 // it's `type`.
 fn Writer.problem(self, key: string, doc: string, status: string?, code: string?, fields: List<Field>, tagged: string? = None): Value {
-  self.defineOnce(PROBLEM, problemEnvelope())
+  self.schemas.define(PROBLEM, problemEnvelope())
   let own = MutList.empty<(string, Value)>()
   if let s = status {
     if let n = s.toInt() { own.push(("status", Value.object([("const", Value.number(n))]))) }
@@ -1004,7 +887,7 @@ fn Writer.problem(self, key: string, doc: string, status: string?, code: string?
   if let c = code { own.push(("code", Value.object([("const", text(c))]))) }
   if let variant = tagged, !ENVELOPE.contains(self.tag) { own.push((self.tag, Value.object([("const", text(variant))]))) }
   let kept = fields.filter(f => !ENVELOPE.contains(self.casing.spell(f.name)))
-  self.defineOnce(key, described(Value.object([("allOf", Value.Items([ref(PROBLEM), self.objectSchema(kept, own.freeze())]))]), doc))
+  self.schemas.define(key, described(Value.object([("allOf", Value.Items([ref(PROBLEM), self.objectWith(kept, own.freeze())]))]), doc))
   return ref(key)
 }
 
@@ -1016,15 +899,6 @@ fn problemEnvelope(): Value {
     ("properties", Value.object([("type", string), ("title", string), ("status", Value.object([("type", text("integer"))])), ("code", string)])),
     ("required", Value.Items([text("type"), text("title"), text("status"), text("code")])),
   ])
-}
-
-// A component made here can only have one meaning, from whichever route needs it first.
-fn Writer.defineOnce(self, key: string, schema: Value) {
-  if let existing = self.schemas.get(key) {
-    if existing != schema { panic("two things in this API would be called `${key}` in its document, so one of them needs another name") }
-    return
-  }
-  self.schemas.put(key, schema)
 }
 
 // A client for an API that has an OpenAPI document, as a package generated at compile time:
