@@ -54,7 +54,7 @@ A `Redacted` field, with `import std/format { Redacted }`, shows as `***` wherev
 
 <Sample file="settings_wrong.slop" exit={1} />
 
-Every problem is reported at once, each with its file and line, or its variable. A key the type doesn't have counts as one.
+Every problem is reported at once, each with its file and line, or its variable. A key the type doesn't have counts as one. A value a type refuses is said in the words a client would be told, as "this isn't a duration", and never the value itself, which in a settings file can be a secret, as [a custom encoding](/docs/wire#a-custom-encoding) explains.
 
 `load` returns a `Result`, so this is `main` returning its error.
 

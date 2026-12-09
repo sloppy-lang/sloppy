@@ -12,7 +12,7 @@ A card has no command line, so this one passes lists of its own to `cli.parse`. 
 
 ## The type is the options
 
-Each field is an option, so `dryRun` is `--dry-run`. A `bool` is a switch, false unless it's given. A `List` can be given any number of times. A field with a default, or a `T?`, can be left out, and any other field must be given. A union of names, like `Unit`, takes one of them. A [type's rule](/docs/rules) is checked as it is for any other input.
+Each field is an option, so `dryRun` is `--dry-run`. A `bool` is a switch, false unless it's given. A `List` can be given any number of times. A field with a default, or a `T?`, can be left out, and any other field must be given. A union of names, like `Unit`, takes one of them. A [type's rule](/docs/rules) is checked as it is for any other input. A value a type refuses is said as a client would be told it, as `` `--day`: this isn't a date like 2026-11-02 ``, and not said back, as [a custom encoding](/docs/wire#a-custom-encoding) explains.
 
 `positional` and `short` name fields, and are checked at compile time:
 

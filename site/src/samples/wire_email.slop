@@ -8,7 +8,7 @@ fn Email.parse(text: string): Result<Email> {
 }
 
 fn Email.marshal(self) { return self.value }
-fn Email.unmarshal(raw) { return Email.parse(raw) }
+fn Email.unmarshal(raw: string): Result<Email, Refusal> { return Email.parse(raw).mapErr(_ => Refusal.of("no_at", "this has no @")) }
 
 type Signup = { name: string, email: Email }
 

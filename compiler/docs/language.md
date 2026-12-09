@@ -185,7 +185,7 @@ The compiler reports these too, where they're written.
 - A type can be encoded without declaring anything: `json.encode(order)` and `json.decode<Order>(text)` work for any record, union or type of one value whose fields can be.
 - One holding a function, an `Atom`, a channel, a `mutable type` or an interface's value is an error where it's encoded or decoded, naming the path to the field. A value held as an `interface Sent: Marshal`, whose types must say `Marshal`, is encoded as what it holds, and can't be decoded.
 - A view listing all its source's fields is decoded into it, one ending with `..` as itself, any other only encoded.
-- An `opaque type`, or one with its own `marshal`, declares its encoded form, as in `Marshal<string>`.
+- An `opaque type`, or one with its own `marshal`, declares its encoded form, as in `Marshal<string>`. Its `unmarshal` refuses with `Refusal.of("not_a_sku", "this isn't a SKU")`, whose code and message are written out, to have a client, a `cli` user and a settings file's writer told why; any other error is told as "this value isn't valid".
 
 ## Reading types at compile time
 
