@@ -14,7 +14,7 @@
 // run `["sh", "-c", text]`, and never build that text from user input. A child still running when its last reference is dropped, or when its task is cancelled, is
 // killed. On Linux it also dies when this program does, however that happens.
 import std/collections { Map }
-import std/tasks { Atom }
+import std/tasks { Atom, Cancel }
 import std/io { stdout }
 
 extern "sl_process.h" checked {
@@ -313,24 +313,31 @@ pub fn kill(pid: int, signal: Signal): Result<void, KillError> {
 
 let ESRCH = 3 // the same on Linux and macOS
 
-// Runs `handler` each time this program gets `signal`, which is `.Hup`, `.Usr1` or `.Usr2`. It runs as ordinary code on a task of its own, never inside the
-// signal handler, so it can log, read files or send on a channel:
+// Runs `handler` each time this program gets `signal`, which is `.Hup`, `.Usr1` or `.Usr2`, until `s` ends. It runs as ordinary code on a task of `s`, never
+// inside the signal handler, so it can log, read files or send on a channel:
 //
-//   process.onSignal(.Hup, () => reload(settings))
+//   scope s {
+//     process.onSignal(s, .Hup, () => reload(settings))
+//     serve()
+//   }
 //
 // - Signals that come while it runs make it run once more after, not once each.
 // - A handler passed twice, or two for one signal, all run, each on its own task.
-// - Its task ends with the program, or with the `test` that started it. With no handler left, a signal does what it would without one.
+// - When the body of `s` is left, the handler is taken away, after it finishes if it's running, and `s` waits for that. With no handler left, a signal does
+//   what it would without one: SIGHUP and the others end the program.
 //
 // SIGTERM and SIGINT are `program`'s, which `program.waitForStop()` handles. SIGKILL and SIGSTOP can't be caught. Inside `term.raw`, the terminal is put back while
 // a SIGHUP is passed on here.
-pub fn onSignal(signal: Signal, handler: fn()) {
+pub fn onSignal(s: Scope, signal: Signal, handler: fn()) {
   if signal is .Term || signal is .Int { panic("`onSignal` can't take SIGTERM or SIGINT: they're `program`'s, which `program.waitForStop()` hears") }
   if signal is .Kill || signal is .Stop || signal is .Cont { panic("`onSignal` takes `.Hup`, `.Usr1` and `.Usr2`: SIGKILL and SIGSTOP can't be caught, and SIGCONT needs no handler") }
+  // Only the wait is stopped, so a handler that's running when the scope ends finishes first.
+  let stop = Cancel.new()
+  s.onEnd(() => stop.cancel())
   let slot = sl_process_listen(signal.code())
   if slot < 0 { panic("`onSignal` has 64 handlers already, which is as many as it keeps") }
-  $background(() => {
+  s.spawn(() => {
     defer sl_process_unlisten(slot)
-    while sl_process_signal_wait(slot) { handler() }
+    while stop.run(() => Ok(sl_process_signal_wait(slot))) == Ok(true) { handler() }
   })
 }

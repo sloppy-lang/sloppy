@@ -1,18 +1,20 @@
-// For tests/term/test.sh: `process.onSignal(.Hup, ...)` with raw mode on, given before it starts or while it's on. The terminal is put back while SIGHUP is passed
+// For tests/term/test.sh: `process.onSignal(s, .Hup, ...)` with raw mode on, given before it starts or while it's on. The terminal is put back while SIGHUP is passed
 // to the handler, and is raw again after, and the program goes on.
 import std/process
 import std/term
 
 fn main(args: List<string>) {
   let heard: Channel<int> = Channel.bounded(4)
-  let listen = () => process.onSignal(.Hup, () => { let _ = heard.trySend(1) })
-  if args.first() != Some("inside") { listen() }
-  term.raw(() => {
-    if args.first() == Some("inside") { listen() }
-    print("ready")
-    let _ = heard.recv()
-    print("heard")
-    let _ = term.readKey()
-    print("done")
-  })
+  scope s {
+    let listen = () => process.onSignal(s, .Hup, () => { let _ = heard.trySend(1) })
+    if args.first() != Some("inside") { listen() }
+    term.raw(() => {
+      if args.first() == Some("inside") { listen() }
+      print("ready")
+      let _ = heard.recv()
+      print("heard")
+      let _ = term.readKey()
+      print("done")
+    })
+  }
 }

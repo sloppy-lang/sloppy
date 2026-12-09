@@ -1,7 +1,7 @@
 // `import std/process`'s signals: `kill` to a child this program started, by the pid it printed, and `onSignal` hearing what a child sends this program with
-// `kill -USR1 $PPID`. Nothing is sent to any other process.
+// `kill -USR1 $PPID`, until the scope it was given ends. Nothing is sent to any other process.
 import std/process
-import std/tasks { catchPanic }
+import std/tasks { Atom, catchPanic }
 
 fn sh(script: string): List<string> { return ["sh", "-c", script] }
 
@@ -42,20 +42,54 @@ fn main(): Result<void> {
   if let Err(e) = process.kill(1099511627776, .Term) { print("${e}") } // expect: there's no process 1099511627776
 
   let heard: Channel<int> = Channel.bounded(16)
-  process.onSignal(.Usr1, () => { let _ = heard.trySend(1) })
-  print("usr1 heard: ${send("USR1", heard, 1)}") // expect: usr1 heard: [1]
-  print("and again: ${send("USR1", heard, 1)}") // expect: and again: [1]
+  scope s {
+    process.onSignal(s, .Usr1, () => { let _ = heard.trySend(1) })
+    print("usr1 heard: ${send("USR1", heard, 1)}") // expect: usr1 heard: [1]
+    print("and again: ${send("USR1", heard, 1)}") // expect: and again: [1]
 
-  // Two for one signal both run.
-  process.onSignal(.Usr2, () => { let _ = heard.trySend(2) })
-  process.onSignal(.Usr2, () => { let _ = heard.trySend(3) })
-  print("usr2 heard: ${send("USR2", heard, 2)}") // expect: usr2 heard: [2, 3]
+    // Two for one signal both run.
+    process.onSignal(s, .Usr2, () => { let _ = heard.trySend(2) })
+    process.onSignal(s, .Usr2, () => { let _ = heard.trySend(3) })
+    print("usr2 heard: ${send("USR2", heard, 2)}") // expect: usr2 heard: [2, 3]
 
-  process.onSignal(.Hup, () => { let _ = heard.trySend(4) })
-  print("hup heard: ${send("HUP", heard, 1)}") // expect: hup heard: [4]
-  print("nothing else: ${heard.recvWithin(Duration.millis(50)) is .TimedOut}") // expect: nothing else: true
+    process.onSignal(s, .Hup, () => { let _ = heard.trySend(4) })
+    print("hup heard: ${send("HUP", heard, 1)}") // expect: hup heard: [4]
+    print("nothing else: ${heard.recvWithin(Duration.millis(50)) is .TimedOut}") // expect: nothing else: true
 
-  let refused = catchPanic(() => process.onSignal(.Term, () => {}))
-  if let Err(why) = refused { print(why.message()) } // expect: `onSignal` can't take SIGTERM or SIGINT: they're `program`'s, which `program.waitForStop()` hears
+    let refused = catchPanic(() => process.onSignal(s, .Term, () => {}))
+    if let Err(why) = refused { print(why.message()) } // expect: `onSignal` can't take SIGTERM or SIGINT: they're `program`'s, which `program.waitForStop()` hears
+  }
+
+  // The scope's end took those handlers away: one given in a new scope is the only one that runs.
+  scope s {
+    process.onSignal(s, .Usr1, () => { let _ = heard.trySend(5) })
+    print("only the new one: ${send("USR1", heard, 1)}") // expect: only the new one: [5]
+    print("and nothing else: ${heard.recvWithin(Duration.millis(50)) is .TimedOut}") // expect: and nothing else: true
+  }
+
+  // And their places: as many as it keeps, twice over, since each scope gives back what it took.
+  for round in 0..2 {
+    scope s {
+      for _ in 0..64 { process.onSignal(s, .Usr2, () => {}) }
+      let more = catchPanic(() => process.onSignal(s, .Usr2, () => {}))
+      if let Err(why) = more { print("${round}: ${why.message()}") }
+    }
+  }
+  // expect: 0: `onSignal` has 64 handlers already, which is as many as it keeps
+  // expect: 1: `onSignal` has 64 handlers already, which is as many as it keeps
+
+  // A handler that's running when its scope ends finishes before the scope does.
+  let finished = Atom.new(false)
+  let began: Channel<int> = Channel.bounded(1)
+  scope s {
+    process.onSignal(s, .Usr1, () => {
+      let _ = began.trySend(1)
+      sleep(Duration.millis(200))
+      finished.set(true)
+    })
+    let _ = process.run(sh("kill -USR1 $PPID")).expect("sh runs")
+    let _ = began.recvWithin(Duration.seconds(10))
+  }
+  print("finished first: ${finished.get()}") // expect: finished first: true
   return Ok()
 }
