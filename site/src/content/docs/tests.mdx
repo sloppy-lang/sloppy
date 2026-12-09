@@ -22,6 +22,12 @@ Two of these fail on purpose. A failed `assert` shows both sides and each piece 
 
 An `assert` in a function a test calls fails that test, where it is, and the rest of the test doesn't run. The tests after it still do. The same goes for a panic, and for a failure in a closure or a fixture's setup.
 
+## A helper that names the test's line
+
+<Sample file="caller_test.slop" exit={1} />
+
+`panicAtCaller` fails the test as a panic does, and names the line that called the function it's in, so a check written once says which of its calls failed: here, line 10. A helper of a helper names the test's line too if it calls `panicAtCaller` itself, and its own line if it doesn't. [A panic about the caller](/docs/optionals#a-panic-about-the-caller) has the rest.
+
 ## A table of cases
 
 <Sample file="cases_test.slop" exit={1} />

@@ -1,0 +1,12 @@
+// A check that tests call: when it fails, it names the test's line, as `xs[9]` names the line that asked.
+fn expectSorted(xs: List<int>) {
+  for i in 1..xs.length {
+    if xs[i - 1] > xs[i] { panicAtCaller("${xs[i - 1]} comes before ${xs[i]}") }
+  }
+}
+
+test "sorted" {
+  expectSorted([1, 2, 3])
+  expectSorted([3, 1, 2])
+  print("not reached")
+}

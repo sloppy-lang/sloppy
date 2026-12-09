@@ -1,0 +1,9 @@
+fn percent(part: int, whole: int): int {
+  if whole == 0 { panicAtCaller("a percentage of nothing") }
+  return part * 100 / whole
+}
+
+fn main() {
+  print("${percent(1, 4)}")
+  print("${percent(1, 0)}")
+}

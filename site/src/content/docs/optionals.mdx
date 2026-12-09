@@ -65,3 +65,27 @@ The errors here are ordinary records, so they carry what the message needs.
 `main` can return a `Result`. An `Err` returned from `main` is printed, and the exit code is 1. `.context("...")` puts what was being done in front of the message. An `Error` or a string is printed as its text. Any other error is its type's name and then what `debug` shows of it, as a server logs one, so `error: NotFound { id: 7 }`, and a `url.Url` hides its password: `error: url.Url: https://bob:***@example.com/x`.
 
 `main` takes nothing, or `args: List<string>` for the program's arguments. It returns nothing, `never`, or a `Result<void, E>` with any error type. Any other exit code comes from `exit(n)`.
+
+## A panic about the caller
+
+<Sample file="percent.slop" exit={101} />
+
+A check of what a function was given is about the line that called it, as `xs[9]` and `slice` are. `panicAtCaller` panics as `panic` does, naming that line, so the second call says `percent.slop:8: panic: a percentage of nothing`.
+
+A function that calls `panicAtCaller`, or `callerPlace`, is about its caller, as Rust's `#[track_caller]` makes one:
+
+- Each call to it that's written out keeps where it is first. That's one store, and only before a call to such a function.
+- Every panic in it names that place: its own, such as the overflow of `part * 100`, and those of the functions like it that it calls, so a chain of them names the line outside them all. A function that calls one and isn't one itself has its own line named.
+- Through a function value or an interface, or called by the language, as `toString` is for a value shown inside another, no call says where it is, and it's the function's own declaration.
+- `main`, a test and a closure have no caller of their own, so it isn't allowed in them.
+
+For a check made later, in a closure or in another function, `callerPlace()` gives the place as text, as `orders.slop:12`, and `panic(why, at: place)` names it:
+
+```slop fragment
+fn allPositive(xs: List<int>): List<int> {
+  let at = callerPlace()
+  return xs.map(n => if n > 0 { n } else { panic("${n} isn't positive", at: at) })
+}
+```
+
+`at:` can name any place, such as a line of a file the program read: `panic("`x` isn't a port", at: "settings.toml:4")`.
