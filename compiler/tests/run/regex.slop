@@ -1,5 +1,6 @@
 // `import std/regex`: what matches, what's captured, and that no pattern can take longer than the text does.
 import std/regex
+import std/json
 import std/tasks { Atom }
 
 fn re(pattern: string): regex.Regex { return regex.compile(pattern).expect("a good pattern") }
@@ -113,6 +114,9 @@ fn main() {
   bad(`(?<a>)(?<a>)`)
   bad(`(?<>a)`)
   bad(`\`)
+  // A flag that isn't ASCII is named whole, so what's wrong is still text, and so is it as JSON.
+  let flag = regex.patternProblem("a(?ü)") ?? ""
+  print("${flag} ${flag.toBytes().toText().isSome()} ${json.encode(flag).toBytes().toText().isSome()}")
   print("too deep: ${regex.compile("(".repeat(200)).err()?.message().contains("nested too deeply") ?? false}")
 
   // A NUL is an ordinary character, and doesn't end anything.
@@ -224,6 +228,7 @@ fn main() {
 // expect: `(?<a>)(?<a>)`: at byte 6: there are two groups called `a`
 // expect: `(?<>a)`: the name at byte 0 needs something in it and a `>`
 // expect: `\`: there's nothing after the `\` at the end
+// expect: `a(?ü)`: at byte 3: `ü` isn't a flag here, which can be i, m or s true true
 // expect: too deep: true
 // expect: NUL: true false true
 // expect: nested: false

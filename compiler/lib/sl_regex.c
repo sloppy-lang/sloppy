@@ -360,7 +360,9 @@ static void parse_flags(Parser *p, int *flags) {
         } else if (c == 's') {
             flag = FLAG_DOT_ALL;
         } else {
-            refuse(p, "at byte %lld: `%c` isn't a flag here, which can be i, m or s", (long long)p->at, c);
+            int size = 1; /* the whole character, which may be more than this byte, so the message is still text */
+            while (p->at + size < p->length && ((unsigned char)p->text[p->at + size] & 0xC0) == 0x80) size++;
+            refuse(p, "at byte %lld: `%.*s` isn't a flag here, which can be i, m or s", (long long)p->at, size, p->text + p->at);
         }
         if (on) *flags |= flag;
         else *flags &= ~flag;
@@ -774,7 +776,7 @@ SlString *sl_regex_compile(const SlString *pattern) {
     return program;
 }
 
-SlString *sl_regex_error(void) { return sl_string_copy(error_text, (int64_t)strlen(error_text)); }
+SlString *sl_regex_error(void) { return sl_string_copy_valid(error_text, (int64_t)strlen(error_text)); } /* valid even where the buffer cut a character */
 
 static Header header_of(const SlString *program) {
     Header h;
