@@ -66,6 +66,8 @@ fmt_writes_the_one_style :: proc(t: ^testing.T) {
 		{"mutable type T<A=int>:B,C={a:A,var b:int}\n", "mutable type T<A = int>: B, C = { a: A, var b: int }\n"},
 		// Braces, calls and indexes.
 		{"let a=U{x:1,y}\nlet b=U{}\nlet c=a with{x:2}\nlet d=.{x:1}\nlet e=.A{x:1}\n", "let a = U { x: 1, y }\nlet b = U {}\nlet c = a with { x: 2 }\nlet d = .{ x: 1 }\nlet e = .A { x: 1 }\n"},
+		// `into` and `..`, in its braces and in a view's list, and a long one broken inside its braces.
+		{"let a=b  into  U{x:1,..}\nlet c=b into U{..}\nlet d=b into U{}.e\ntype V=view U{x,..}\nlet f=req.body into U {\nx:1,\n..\n}\nlet g=b into U{} with{x:2}\nlet h=into\nlet i=(b\ninto U{})\n", "let a = b into U { x: 1, .. }\nlet c = b into U { .. }\nlet d = b into U {}.e\ntype V = view U { x, .. }\nlet f = req.body into U {\n  x: 1,\n  ..\n}\nlet g = b into U {} with { x: 2 }\nlet h = into\nlet i = (b\n  into U {})\n"},
 		{"let a=f ( x ) [ 1 ] . g\nlet b=[ 1 , 2 ]\nlet c=( 1 , 2 )\nfn g(){for x in [1]{}}\nlet d=(a)=>a\nlet e=x=>x\n", "let a = f(x)[1].g\nlet b = [1, 2]\nlet c = (1, 2)\nfn g() { for x in [1] {} }\nlet d = (a) => a\nlet e = x => x\n"},
 		{"fn a(){Box(gap:8){Text(\"x\")}\nf(){x=>x}\nif(a){b}else if c{d}else{e}}\n", "fn a() { Box(gap: 8) { Text(\"x\") }\n  f() { x => x }\n  if (a) { b } else if c { d } else { e } }\n"},
 		{"let a=x.type\nlet b=x.match(y)\nlet c=U{type:1}\nlet d=x?.if(y)\n", "let a = x.type\nlet b = x.match(y)\nlet c = U { type: 1 }\nlet d = x?.if(y)\n"},

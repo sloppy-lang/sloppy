@@ -58,6 +58,7 @@ Shorthand :: enum {
 	View_Item, // what a view's `{ name }` is of: the record's field or method; `insert_at` is where ` = other` is inserted
 	View_Field, // the view's own field there, which keeps its name; `insert_at` is after its `: Through`, or -1
 	Change_Item, // what a change's `{ name }` is of, which is also the change's field, since a change can't rename one
+	Into_Copy, // a field `into` copies, of its source or of what it makes, which nothing names where it's written: the use is the word `into`, which is listed and never edited
 }
 
 // Whether this is what a view or a change lists, rather than what it declares by listing it. That's what to answer about a name in the list.
@@ -847,10 +848,34 @@ walk_stmt :: proc(w: ^Walker, s: ^Stmt) {
 }
 
 // A shorthand `T { x }` is both the field and a value, which is a name or `a.x`.
+// A field `into` copied: the field of what's made, and the source's it's copied from, both at the word `into`. What the source is was walked
+// where it's written, as the literal's `from`.
+@(private = "file")
+copied_by_into :: proc(w: ^Walker, f: Record_Field, info: ^Named_Info, variant: int) {
+	add :: proc(w: ^Walker, offset: int, s: Symbol) {
+		append(&w.index.uses, Use{symbol = s, file = w.file, path = path_key(w.file, offset), at = offset - part_start(w.file, offset), offset = offset, length = len("into"), shorthand = .Into_Copy})
+	}
+	if info != nil {
+		if s, ok := symbol_of_field(info, variant, f.name); ok do add(w, f.pos.offset, s)
+	}
+	read, is_read := f.value.v.(Field_Expr)
+	if !is_read || read.base.type == nil do return
+	#partial switch from := prune(read.base.type); from.kind {
+	case .Named:
+		if s, ok := symbol_of_field(from.info, -1, read.name); ok do add(w, f.pos.offset, s)
+	case .Variant:
+		if s, ok := symbol_of_field(from.info, from.variant, read.name); ok do add(w, f.pos.offset, s)
+	}
+}
+
 @(private = "file")
 walk_record_fields :: proc(w: ^Walker, fields: []Record_Field, info: ^Named_Info, variant: int) {
 	for f in fields {
 		if f.from_default do continue
+		if f.copied {
+			copied_by_into(w, f, info, variant)
+			continue
+		}
 		saved_at, saved_role, saved_from := w.value_at, w.value_role, w.value_from
 		name_at := f.pos.offset
 		role := Shorthand.None
@@ -1115,12 +1140,17 @@ walk_expr :: proc(w: ^Walker, e: ^Expr) {
 			walk_path(w, v.path)
 			return
 		}
+		walk_expr(w, v.from)
 		info, variant := walk_record_target(w, e, v)
 		walk_record_fields(w, v.fields, info, variant)
 	case Path_Expr:
 		// One that checking never reached, as after an error before it.
 		unchecked := v
 		walk_path(w, &unchecked)
+	case Into_Expr:
+		// One that checking never reached; one it did is a literal by now.
+		walk_expr(w, v.base)
+		walk_expr(w, v.literal)
 	case With_Expr:
 		walk_expr(w, v.base)
 		info: ^Named_Info

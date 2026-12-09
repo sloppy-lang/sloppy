@@ -17,7 +17,7 @@ QUERY_PROJECT :: PROJECTS + "/query"
 @(private = "file")
 is_contextual_word :: proc(word: string) -> bool {
 	switch word {
-	case "component", "alias", "test", "sim", "step", "skip", "timeout", "fixture", "provide", "use", "lifetime", "Test", "Run", "link", "defines", "drops", "blocking", "schema", "sqlite", "column", "as", "where", "view", "changes", "Invalid", "sql", "_", "self", "scope", "void", "never", "toString", "inline", "comptime", "fieldsOf", "variantsOf", "typeArgsOf", "unionOf", "has", "record", "union", "tuple", "checked", "const", "out", "inout", "pointer", "lengthOf", "frees", "struct":
+	case "component", "alias", "test", "sim", "step", "skip", "timeout", "fixture", "provide", "use", "lifetime", "Test", "Run", "link", "defines", "drops", "blocking", "schema", "sqlite", "column", "as", "where", "view", "changes", "Invalid", "sql", "_", "self", "scope", "void", "never", "toString", "inline", "comptime", "into", "fieldsOf", "variantsOf", "typeArgsOf", "unionOf", "has", "record", "union", "tuple", "checked", "const", "out", "inout", "pointer", "lengthOf", "frees", "struct":
 		return true
 	}
 	// C's own number types, which are types only in an `extern` block.
@@ -951,6 +951,47 @@ a_step_of_a_path_is_its_field :: proc(t: ^testing.T) {
 	testing.expectf(t, strings.contains(output, "NewOrder.lines: FieldPath<NewOrder, List<NewLine>>"), "and what it is at each step:\n%s", output)
 	_, output = sloppy_in(dir, "rename", "--machine", "a.slop:3:27", "sku")
 	testing.expectf(t, strings.contains(output, "refused") && strings.contains(output, "is part of what `NewLine: Marshal` reads and writes"), "a field on the wire isn't renamed from here:\n%s", output)
+}
+
+// `into` copies fields that nothing names where it's written, so a field's references list the `into` that copies it, at the word `into`, of
+// what's made and of the source. A rename never edits it: a record copied from by name has a field that no longer matches, which the check
+// refuses, and a view says what each of its fields is of, so a rename through it keeps working. Hover on `into` says what it makes.
+@(test)
+an_into_is_where_the_fields_it_copies_are_used :: proc(t: ^testing.T) {
+	dir := "build/query_into"
+	_ = os.remove_all(dir)
+	testing.expect(t, os.make_directory_all(dir) == nil)
+	defer os.remove_all(dir)
+	text := "type User = { id: int, name: string, locale: string = \"en\" }\ntype NewUser = { name: string, locale: string }\ntype Part = view User { name, locale, .. }\n\nfn make(body: NewUser): User {\n  return body into User { id: 1 }\n}\n\nfn part(body: Part): User {\n  return body into User { id: 2 }\n}\n\nfn main() {\n  let u = make(NewUser { name: \"a\", locale: \"nb\" })\n  print(part(Part.from(u)).locale)\n}\n"
+	testing.expect(t, os.write_entire_file(fmt.aprintf("%s/a.slop", dir), text) == nil)
+	_, output := sloppy_in(dir, "references", "--machine", "a.slop:1:38")
+	testing.expectf(t, strings.contains(output, "\t6\t15\t4\tuse") && strings.contains(output, "\t10\t15\t4\tuse"), "a field's uses include each `into` that copies it:\n%s", output)
+	_, output = sloppy_in(dir, "references", "--machine", "a.slop:2:32")
+	testing.expectf(t, strings.contains(output, "\t6\t15\t4\tuse") && !strings.contains(output, "\t10\t15"), "and the source's field's, of the `into` that copies from it:\n%s", output)
+	_, output = sloppy_in(dir, "references", "--machine", "a.slop:5:9")
+	testing.expectf(t, strings.contains(output, "\t6\t10\t4\tuse"), "the source is a use where it's written:\n%s", output)
+	_, output = sloppy_in(dir, "hover", "--machine", "a.slop:6:15")
+	testing.expectf(t, strings.contains(output, "hover\texpression\t\tUser"), "hover on `into` says what it makes:\n%s", output)
+	_, output = sloppy_in(dir, "definition", "--machine", "a.slop:6:15")
+	testing.expectf(t, strings.has_prefix(output, "none"), "`into` stands for no field in particular:\n%s", output)
+	// `NewUser` is matched by name, and its `locale` would then have no place.
+	_, output = sloppy_in(dir, "rename", "--machine", "a.slop:1:38", "lang")
+	testing.expectf(t, strings.has_prefix(output, "refused") && strings.contains(output, "`User.lang`"), "a rename that breaks an `into` is refused:\n%s", output)
+	_, output = sloppy_in(dir, "rename", "--machine", "a.slop:2:32", "lang")
+	testing.expectf(t, strings.has_prefix(output, "refused") && strings.contains(output, "this would cause an error"), "from either side:\n%s", output)
+	// Renaming the source is renaming a name, where it's written.
+	_, output = sloppy_in(dir, "rename", "--machine", "a.slop:5:9", "dto")
+	testing.expectf(t, strings.contains(output, "rename\tbody\tdto\t2\t1"), "the source is renamed where it's written:\n%s", output)
+	// With only the view copying it, a rename goes through, the view says what its field is of, and the program means what it did.
+	text, _ = strings.replace(text, "  return body into User { id: 1 }", "  return User { id: 1, name: body.name, locale: body.locale }", 1)
+	testing.expect(t, os.write_entire_file(fmt.aprintf("%s/a.slop", dir), text) == nil)
+	_, output = sloppy_in(dir, "rename", "--machine", "a.slop:1:38", "lang")
+	testing.expectf(t, strings.contains(output, "rename\tlocale\tlang\t"), "through a view it's renamed:\n%s", output)
+	apply_edits(output)
+	data, _ := os.read_entire_file(fmt.aprintf("%s/a.slop", dir), context.allocator)
+	testing.expectf(t, strings.contains(string(data), "view User { name, locale = lang, .. }") && strings.contains(string(data), "return body into User { id: 2 }"), "the view keeps its name, and `into` is as it was:\n%s", string(data))
+	code, ran := sloppy_in(dir, "run", "a.slop")
+	testing.expectf(t, code == 0 && ran == "nb\n", "and it does what it did. exit %d:\n%s", code, ran)
 }
 
 // A path that starts at a generic type goes on into what it holds: a step there is that type's field, and hover says what the path is into.

@@ -39,3 +39,10 @@ component Thing(a: int) {
   for i in 0..=a { n %= i }
   let r = match a { 1..=9 => 'a', _ => 'b' }
 }
+
+type Note = { id: int, text: string, done: bool = false }
+type NewNote = view Note { text, .. }
+fn made(body: NewNote, into: int): Note {
+  let note = body into Note { id: into, .. }
+  return note into Note { text: note.text.trim() } with { id: into }
+}

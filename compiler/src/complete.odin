@@ -59,7 +59,7 @@ offer :: proc(item: Completion) {
 }
 
 @(private = "file")
-KEYWORDS := []string{"let", "var", "return", "if", "else", "match", "for", "while", "in", "is", "try", "defer", "assert", "break", "continue", "scope", "with", "true", "false", "self"}
+KEYWORDS := []string{"let", "var", "return", "if", "else", "match", "for", "while", "in", "is", "try", "defer", "assert", "break", "continue", "scope", "with", "into", "true", "false", "self"}
 
 // A value's name: what the enclosing blocks declare, nearest first, then functions, constants and types, the packages this file imports, and the keywords.
 complete_names :: proc(pos: Pos) {

@@ -338,7 +338,8 @@ use_at :: proc(index: ^Index, cursor: Cursor, pick: Pick) -> ^Use {
 	best: ^Use
 	touching: ^Use
 	for &use in index.uses {
-		if use.file != cursor.file do continue
+		// `into` copies many fields, and stands for none of them in particular.
+		if use.file != cursor.file || use.shorthand == .Into_Copy do continue
 		if cursor.offset >= use.offset && cursor.offset < use.offset + use.length {
 			if best == nil || prefers(&use, best, pick) do best = &use
 		} else if cursor.offset == use.offset + use.length && touching == nil {
@@ -1463,6 +1464,8 @@ edits_for :: proc(uses: []^Use, old, new_name: string, made: []Made_Name = nil) 
 		case .Record_Path:
 			if !is_both do add_edit(&edits, use, use.insert_at, 0, fmt.aprintf("%s: ", old), -1)
 			add_edit(&edits, use, use.offset, use.length, new_name, 0)
+		case .Into_Copy:
+			// Matched by name, with nothing written to change: what's renamed on one side and not the other is an error the check finds.
 		}
 	}
 	slice.sort_by(edits[:], proc(a, b: Edit) -> bool {
@@ -1841,6 +1844,7 @@ check_rename :: proc(index: ^Index, targets: []Target, edits: []Edit, s: Symbol,
 		if e.name_in_text >= 0 do placed[Sym_Key{e.path, result_of(edits, e)}] = true
 	}
 	for &use in after.uses {
+		if use.shorthand == .Into_Copy do continue
 		if use.symbol.key in new_keys && (Sym_Key{use.path, use.at}) not_in placed {
 			line, column := line_and_column(use.file, use.offset)
 			return fmt.tprintf("`%s` at line %d, column %d would then mean this, and it doesn't now", use.symbol.name, line, column), nil, 0, ""

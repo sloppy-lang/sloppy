@@ -260,6 +260,11 @@
           "captures": { "1": { "name": "keyword.control.sloppy" } }
         },
         {
+          "comment": "`body into User { ... }`: a word only between a value and the type of a record's literal, on one line.",
+          "match": "(?<=[\\w)\\]}][ \\t])(into)(?=[ \\t]+[A-Za-z_][A-Za-z0-9_.]*(?:<[^{}]*>)?[ \\t]*\\{)",
+          "captures": { "1": { "name": "keyword.control.sloppy" } }
+        },
+        {
           "comment": "`comptime port: Port`: a word only before a parameter's name.",
           "match": "(?<![A-Za-z0-9_.[\\p{L}\\p{Nd}\\p{Mn}\\p{Mc}]])(comptime)(?=[ \\t]+[a-z_][A-Za-z0-9_]*[ \\t]*:)",
           "captures": { "1": { "name": "storage.modifier.sloppy" } }

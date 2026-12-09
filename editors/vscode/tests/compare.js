@@ -25,7 +25,7 @@ const isName = (s) => has(s, "entity.name") || has(s, "variable.") || has(s, "su
 const isKeyword = (s) => has(s, "keyword.") && !has(s, "keyword.operator");
 
 // Words that are only keywords to the parser, and only in one place.
-const CONTEXTUAL = new Set(["component", "alias", "link", "defines", "test", "schema", "as", "where", "sqlite", "fixture", "step", "provide", "skip", "scope", "cases", "view", "changes", "inline", "comptime"]);
+const CONTEXTUAL = new Set(["component", "alias", "link", "defines", "test", "schema", "as", "where", "sqlite", "fixture", "step", "provide", "skip", "scope", "cases", "view", "changes", "inline", "comptime", "into"]);
 
 const AGREES = {
   K: (s) => isKeyword(s) || has(s, "storage.") || has(s, "constant.language") || isName(s), // `event.type` and `E { type: 1 }` are fields, and `event.match()` a method
