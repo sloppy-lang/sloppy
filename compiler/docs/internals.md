@@ -16,6 +16,10 @@ Nothing in the braces leaves the function, as a `try` at the head of a field is 
 
 `into` is a name to the lexer, and a word only after a value and before a name on the same line (`parse_postfix`). The editor lists each copied field as used at the word `into`, as `Shorthand.Into_Copy`, which a rename never edits: one that leaves a field with no place is refused by the rename's own check.
 
+## A change made from nothing
+
+`lower_changes` in `derived_lower.odin` writes a change's `applyTo` and what it makes a record from nothing with, `$build`, which a change into a record that isn't there calls. Whether a change can make one is known as it's lowered (`Derived_Decl.cannot_make`): not if a required field with no default isn't listed, as a client can't send it, nor if a record that's always there goes through a change that can't, which for a change named by the field, as `geo: GeoLat`, is read from its declaration, in this package or another (`change_named`). One that can't has a `$build` of one line, a `not_creatable` problem at none of its fields (`format.FoundIn.whole`), which the change around it says at the field, so the client is told once, at the record, and never to send a field it can't. One that can says `required` at each field it lists that wasn't set. `tests/run/changes_not_creatable.slop` and `changes_not_creatable_packages` have both, a level down and in a route. `refuse_own_form` refuses a change with its own `marshal` or `unmarshal`, or that says `Marshal<W>`, as a change is read field by field.
+
 ## An editor other than ours
 
 `sloppy lsp` only holds the open files and passes messages along. Each check and each question is a `fork` of it, which has those files as `source_overrides`, calls the same procedures as the commands, writes the reply to a pipe and exits. So none of the checker's state carries over, and its memory goes back. Stopping a check partway, or surviving a crash in one, is a SIGKILL of the fork. A fork allocates from a bump allocator, as a batch command does.

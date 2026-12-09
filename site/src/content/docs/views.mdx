@@ -146,6 +146,17 @@ A change is decoded as JSON Merge Patch. A field that's left out is kept, a valu
 
 `email` isn't in the list. Sending it is rejected, not ignored.
 
+That's why a change has no `marshal` or `unmarshal` of its own, and can't be `Marshal<W>`: it's written and read field by field, so a problem is said at the field it's in. A field whose type has a form of its own is set whole.
+
+```slop fails "written and read field by field"
+import std/json
+
+type User = { id: int, name: string }
+type UpdateUser: Marshal = changes User { name }
+
+fn UpdateUser.marshal(self): json.Value { return json.Value.Null }
+```
+
 ## A record inside one
 
 ```slop fragment
@@ -190,7 +201,9 @@ fn examples() {
 }
 ```
 
-`null` from a client is `.Clear`. Into a missing home, `.Merge` creates one, so it must set the street too. Any field it doesn't set is rejected as `required`.
+`null` from a client is `.Clear`. Into a missing home, `.Merge` creates one, so it must set the street too. Any field it doesn't set is rejected as `required`, at that field.
+
+A change that doesn't list every field a home needs, as `home { city }` where a home needs a street, can't create one whatever's sent. Into a missing home it's rejected once, at `home`, as `not_creatable`, so a client is never told to send a field it can't. It's still a change: into a home that's there, it changes the city. The same goes for a record inside that one that the change can't make.
 
 ## In a route
 
