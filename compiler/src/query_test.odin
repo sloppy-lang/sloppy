@@ -1113,9 +1113,11 @@ a_held_values_name_is_a_field :: proc(t: ^testing.T) {
 	code, output = sloppy_in(dir, "rename", place_in(dir, "a.slop", "age.years", 0, 4), "age")
 	testing.expectf(t, code == 0, "exit %d:\n%s", code, output)
 	_, output = sloppy_in(dir, "rename", "--machine", place_in(dir, "a.slop", "age.years", 0, 4), "age")
-	testing.expectf(t, strings.count(output, "\nedit\t") + (strings.has_prefix(output, "edit\t") ? 1 : 0) == 3 && !strings.contains(output, "refused"), "three edits, and it isn't on the wire to be refused:\n%s", output)
+	// A refusal is a line of its own, and the word alone could be in the checkout's path.
+	refused :: proc(output: string) -> bool { return strings.has_prefix(output, "refused\t") || strings.contains(output, "\nrefused\t") }
+	testing.expectf(t, strings.count(output, "\nedit\t") + (strings.has_prefix(output, "edit\t") ? 1 : 0) == 3 && !refused(output), "three edits, and it isn't on the wire to be refused:\n%s", output)
 	_, output = sloppy_in(dir, "rename", "--machine", place_in(dir, "a.slop", "age.years", 0, 4), "isOld")
-	testing.expectf(t, !strings.contains(output, "refused"), "a free name is fine:\n%s", output)
+	testing.expectf(t, !refused(output), "a free name is fine:\n%s", output)
 }
 
 // Only an opaque type's own package can read its held value by name, unless that value is a primitive, which any package can read.
