@@ -78,12 +78,6 @@ SL_ONE_FOR_ALL _Thread_local int64_t sl_db_here_count;
 
 static int64_t sl_db_pool_id(void) { return atomic_fetch_add(&sl_db_next_pool, 1); }
 
-/* This thread as a number, if it's one of the workers that work on another core runs on, or 0 for any other, such as the first: a pool's keeper for a worker
- * goes on that worker. It's the name tasks.c gives a thread. */
-void *sl_fd_thread(void);
-int64_t sl_usable_cpus(void);
-static int64_t sl_db_thread(void) { return sl_worker_thread ? (int64_t)(intptr_t)sl_fd_thread() : 0; }
-
 /* What this thread has of pool `id`, or NULL if it hasn't any yet. */
 static void *sl_db_pool_here(int64_t id) {
     if (id >= sl_db_here_count || !sl_db_here[id]) return NULL;

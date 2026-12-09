@@ -358,4 +358,18 @@ a_scope_left_out_is_the_one_around_it :: proc(t: ^testing.T) {
 	testing.expect(t, os.write_entire_file(path, "fn started(s: Scope, n: int) {\n  s.spawn(() => print(\"${n}\"))\n}\n\nfn main() {\n  scope s {\n    started(s)\n  }\n}\n") == nil)
 	code, output = sloppy_in(dir, "check", "a.slop")
 	testing.expectf(t, code == 1 && strings.contains(output, "error: `started` needs a value for `n`\n") && strings.contains(output, "1 error"), "exit %d:\n%s", code, output)
+
+	// A function given by its name isn't a scope either, and a closure that stays on this thread, as `s.spawn`'s does, can take `s`.
+	testing.expect(t, os.write_entire_file(path, "fn watch(s: Scope, then: fn()) {\n  s.spawn(() => then())\n}\n\nfn hello() {\n  print(\"hello\")\n}\n\nfn main() {\n  scope s {\n    s.spawn(() => watch(hello))\n  }\n}\n") == nil)
+	code, output = sloppy_in(dir, "fix", "a.slop")
+	data, _ = os.read_entire_file(path, context.allocator)
+	testing.expectf(t, code == 0 && string(data) == "fn watch(s: Scope, then: fn()) {\n  s.spawn(() => then())\n}\n\nfn hello() {\n  print(\"hello\")\n}\n\nfn main() {\n  scope s {\n    s.spawn(() => watch(s, hello))\n  }\n}\n", "exit %d:\n%s\n%s", code, output, string(data))
+
+	// One that goes to another core can't, and the help says so, and what to write instead. Passing `s` there only brings another error, so it stays as it was.
+	parallel := "fn started(s: Scope) {\n  s.spawn(() => print(\"started\"))\n}\n\nfn main() {\n  scope s {\n    let t = s.parallel(() => {\n      started()\n      return 1\n    })\n    print(\"${t.wait()}\")\n  }\n}\n"
+	testing.expect(t, os.write_entire_file(path, parallel) == nil)
+	code, output = sloppy_in(dir, "fix", "a.slop")
+	testing.expectf(t, code == 1 && strings.contains(output, "help: Pass `s`, the scope this is in, and what it starts ends when that scope does. If the closure it's in goes to another core, as `s.parallel`'s does, `s` can't go with it, as a `Scope` stays on its thread: start `scope inner { ... }` inside the closure and pass `inner`.") && strings.contains(output, "1 error left"), "exit %d:\n%s", code, output)
+	data, _ = os.read_entire_file(path, context.allocator)
+	testing.expect_value(t, string(data), parallel)
 }

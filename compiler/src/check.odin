@@ -8668,10 +8668,16 @@ left_out_scope :: proc(v: Call, params: []Param_Info, block_at: int) -> int {
 // can't.
 @(private = "file")
 can_be_scope :: proc(e: ^Expr) -> bool {
+	fn_named :: proc(name: string, e: ^Expr) -> bool {
+		_, found := fn_in_scope(name, e.pos, e.end, quiet = true)
+		return found
+	}
 	#partial switch x in e.v {
 	case Ident:
 		b := lookup(x.name)
-		return b == nil || b.type == nil || is_scope(b.type)
+		// A function by its name isn't one.
+		if b == nil do return !fn_named(x.name, e)
+		return b.type == nil || is_scope(b.type)
 	case Call:
 		// A call of a function whose return type is written, which says what it is.
 		name, is_name := x.callee.v.(Ident)
@@ -8686,25 +8692,28 @@ can_be_scope :: proc(e: ^Expr) -> bool {
 
 // The innermost scope in view where a call is: a `scope s { ... }` around it, or a parameter that's a `Scope`.
 @(private = "file")
-scope_in_view :: proc() -> string {
+scope_in_view :: proc() -> (name: string, binding: ^Binding) {
 	for s := c.scope; s != nil; s = s.parent {
 		#reverse for named in s.bindings {
-			if named.binding != nil && is_scope(named.binding.type) do return named.name
+			if named.binding != nil && is_scope(named.binding.type) do return named.name, named.binding
 		}
 	}
-	return ""
+	return "", nil
 }
 
 // What's said of a call that leaves out its `Scope`: where to get one, and, inside `scope s { ... }`, the fix that passes `s`.
 @(private = "file")
 scope_missing :: proc(e: ^Expr, v: Call, params: []Param_Info, at: int, label: string) {
 	message := fmt.tprintf("`%s` needs a value for `%s`, the scope that what it starts runs in", label, params[at].name)
-	held := scope_in_view()
+	held, binding := scope_in_view()
 	if held == "" {
 		error(e.pos, e.end, message, fmt.tprintf("Call it inside `scope s {{ ... }}` and pass `s`, and what it starts ends when that scope does, or pass a `Scope` the caller gives. %s", params_help(label, params)))
 		return
 	}
-	d := error(e.pos, e.end, message, fmt.tprintf("Pass `%s`, the scope this is in, and what it starts ends when that scope does. %s", held, params_help(label, params)))
+	// Whether the closure this is in goes to another core isn't known yet, and if it does, the error that comes of passing the scope says it can't go.
+	across := ""
+	if binding.lambda_depth < c.lambda_depth do across = fmt.tprintf(" If the closure it's in goes to another core, as `s.parallel`'s does, `%s` can't go with it, as a `Scope` stays on its thread: start `scope inner {{ ... }}` inside the closure and pass `inner`.", held)
+	d := error(e.pos, e.end, message, fmt.tprintf("Pass `%s`, the scope this is in, and what it starts ends when that scope does.%s %s", held, across, params_help(label, params)))
 	// Where it goes: before what's given after its place, or after what's given before it, or alone in the brackets.
 	text := checked_text()
 	position := 0
