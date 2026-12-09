@@ -1466,9 +1466,19 @@ holds_document :: proc(l: ^Lower, column_type: string, decl: ^Type_Decl) -> bool
 @(private = "file")
 is_document :: proc(l: ^Lower, pg_type, origin: string) -> (bound: string, ok: bool) {
 	bound = l.bindings[origin] or_return
-	decl := find_type_decl(l.types_ast, bound[len(l.db.qualifier):])
+	decl: ^Type_Decl
+	decl, ok = document_decl(l, pg_type, origin)
 	if decl == nil do return "", false
-	return bound, holds_document(l, base_sloppy_type(l, pg_type), decl) && !only_names(l, base_sloppy_type(l, pg_type), decl)
+	return
+}
+
+// The declaration of the type a column of JSON is bound to, which is in the package with the schema, or nil if it isn't one.
+@(private = "file")
+document_decl :: proc(l: ^Lower, pg_type, origin: string) -> (decl: ^Type_Decl, ok: bool) {
+	bound := l.bindings[origin] or_return
+	decl = find_type_decl(l.types_ast, bound[len(l.db.qualifier):])
+	if decl == nil do return nil, false
+	return decl, holds_document(l, base_sloppy_type(l, pg_type), decl) && !only_names(l, base_sloppy_type(l, pg_type), decl)
 }
 
 // A union of names in SQLite's `text` is kept as the name alone, `Green`, as a PostgreSQL enum holds it and as SQL itself would write it. Its JSON
@@ -4533,15 +4543,35 @@ written_out :: proc(x: ^Set_Expansion, kind: Set_Kind, inner: ^Type_Decl, value:
 @(private = "file")
 expand_document :: proc(x: ^Set_Expansion, d: ^Type_Decl, f: Field_Decl, column: ^sql.Column, kind: Set_Kind, inner: ^Type_Decl, value: string, reach: Set_Reach) -> bool {
 	l := x.l
+	target := inner.derived.target
+	if target == nil do return false // what it's of wasn't found, which is said where it's declared
+	// The record the change is of, as this file would name it, and the package it's declared in.
+	of_pkg := target_package(x, inner)
 	of, _ := type_expr_text(inner.derived.of)
-	bound, document := is_document(l, column.type, origin_of(x, column))
-	last :: proc(name: string) -> string {
-		dot := strings.last_index_byte(name, '.')
-		return dot < 0 ? name : name[dot + 1:]
+	if strings.has_prefix(of, "$") do of = target.name
+	of = named_here(of_pkg, of)
+	bound, document := document_decl(l, column.type, origin_of(x, column))
+	owner, shown := written_change(d, f.name)
+	// The column has to hold that record itself: another package's `Home` is another type, whatever it's called.
+	if document && bound != target {
+		bound_pkg := l.db.from != nil ? l.db.from : c.pkg
+		held := named_here(bound_pkg, bound.name)
+		why := fmt.tprintf("`%s` can change what's in `%s`, which is a `%s`, and `%s.%s` holds a `%s`, which is another type", owner, shown, of, x.relation, column.name, held)
+		help := fmt.tprintf("Make the change of a record whose `%s` is the `%s` the column holds, or %s.", f.name, held, written_out(x, kind, inner, value))
+		said := report(l.file, pos_at(l.file, x.at.source), x.at.source_end, why, help)
+		relate(said, bound.pos, bound.end, fmt.tprintf("the column's `%s` is declared here", held), bound_pkg.file)
+		relate(said, target.pos, target.end, fmt.tprintf("the change's `%s` is declared here", of), of_pkg.file)
+		return false
 	}
-	if !document || last(bound) != last(of) {
-		owner, shown := written_change(d, f.name)
-		return refuse_set(l, x.q, x.at, fmt.tprintf("`%s` can change what's in `%s`, and `%s.%s` isn't a column of JSON bound to `%s`", owner, shown, x.relation, column.name, of), fmt.tprintf("Bind it, as `column %s.%s: %s`, or %s.", x.relation, column.name, of, written_out(x, kind, inner, value)))
+	if !document || len(target.params) > 0 {
+		why := fmt.tprintf("`%s` can change what's in `%s`, and `%s.%s` isn't a column of JSON bound to `%s`", owner, shown, x.relation, column.name, of)
+		// A column is bound to a type declared with its schema, and never to a generic one.
+		bound_pkg := l.db.from != nil ? l.db.from : c.pkg
+		if len(target.params) > 0 || of_pkg != bound_pkg {
+			reason := len(target.params) > 0 ? "A column can't be bound to a generic record" : fmt.tprintf("A column is bound to a type declared with its schema, and `%s` isn't", of)
+			return refuse_set(l, x.q, x.at, why, fmt.tprintf("%s, so %s.", reason, written_out(x, kind, inner, value)))
+		}
+		return refuse_set(l, x.q, x.at, why, fmt.tprintf("Bind it, as `column %s.%s: %s`, or %s.", x.relation, column.name, of, written_out(x, kind, inner, value)))
 	}
 	if l.engine == .Postgres && sql.base_of(l.cat, column.type) != "jsonb" {
 		return refuse_set(l, x.q, x.at, fmt.tprintf("`%s.%s` is `%s`, and only `jsonb` can have one key written by itself", x.relation, column.name, column.type), "Make the column `jsonb`.")
@@ -4561,6 +4591,20 @@ expand_document :: proc(x: ^Set_Expansion, d: ^Type_Decl, f: Field_Decl, column:
 	if kind == .Maybe do made = fmt.aprintf("$sqlMerged(%s, (%s) => %s)", value, access, patch)
 	append(&x.items, Set_Item{before = fmt.aprintf("%s = json_patch(coalesce(%s, '{{}}'), ", column.name, column.name), after = ")", value = strings.concatenate({reach.prefix, made, reach.suffix})})
 	return true
+}
+
+// The package that declares the record a change is of: where the change is, unless checking found it in another.
+@(private = "file")
+target_package :: proc(x: ^Set_Expansion, change: ^Type_Decl) -> ^Package {
+	if info := change.derived.target_info; info != nil && info.pkg != nil do return info.pkg
+	return x.from != nil ? x.from : c.pkg
+}
+
+// A type's name as this package writes it: another package's is qualified by that package's name.
+@(private = "file")
+named_here :: proc(pkg: ^Package, name: string) -> string {
+	if pkg == nil || pkg == c.pkg do return name
+	return fmt.aprintf("%s.%s", pkg.name, name)
 }
 
 // PostgreSQL's: an assignment for each key a change can set, `home['address']['city'] = $1`, where `$1` is the key's JSON, and for an

@@ -1,0 +1,17 @@
+// `set ${patch}` with a change declared in another package, into a column of JSON of that package's database: the column holds the record
+// the change is of, so it's written, even though nothing here names that record.
+import people
+import people { People, Move, MoveHome }
+import std/sql { DbError, UniqueViolation }
+
+fn move(db: People, id: int, patch: Move) {
+  return db.sql { update people set ${patch} where id = ${id} returning name, home }
+}
+
+fn main(): Result<void, DbError | UniqueViolation> {
+  let db = try people.open()
+  try db.sql { insert into people (id, name, home) values (1, 'Ada', '{"city":"Oslo","floor":2}') }
+  print(debug(try move(db, 1, Move { home: .Merge(MoveHome { city: .Set("Bergen") }) }))) // expect: Some({ name: "Ada", home: Some(Home { city: "Bergen", floor: Some(2) }) })
+  print(debug(try db.sql { select cast(home as text) as raw from people })) // expect: [Some("{\"city\":\"Bergen\",\"floor\":2}")]
+  return Ok()
+}

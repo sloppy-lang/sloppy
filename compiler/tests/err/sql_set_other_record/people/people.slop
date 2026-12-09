@@ -1,0 +1,6 @@
+// A record and changes of it, declared in a package other than the one with the queries. This `Home` isn't the one the column there is
+// bound to, whatever it's called: its `floor` is text. The error there points here too, as where the change's `people.Home` is declared.
+pub type Home: Marshal = { street: string, city: string, floor: string? }
+pub type Person: Marshal = { id: int, name: string, home: Home?, work: Home? }
+pub type Move: Marshal = changes Person { name, home { city, floor } }
+pub type Commute: Marshal = changes Person { work { city } }

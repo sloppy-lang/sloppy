@@ -1,0 +1,19 @@
+// A database in public, the record its column of JSON holds, and a change of a record with one: all of it here, so a package that imports
+// this one can write the change with `set ${patch}`, the column being bound to the very `Home` the change is of.
+import std/sql { DbError }
+
+pub schema People sqlite {
+  create table people (id integer primary key, name text not null, home text);
+}
+
+pub type Home: Marshal = { city: string, floor: int? }
+pub type Person = { id: int, name: string, home: Home? }
+pub type Move: Marshal = changes Person { name, home { city, floor } }
+
+column people.home in People: Home
+
+pub fn open(): Result<People, DbError> {
+  let db = try People.open(":memory:")
+  try db.migrate()
+  return Ok(db)
+}

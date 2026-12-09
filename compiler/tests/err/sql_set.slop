@@ -4,6 +4,7 @@ import std/sql { Db }
 schema sqlite {
   create table users (id integer primary key, name text not null, plan text not null, days integer, street text, city text);
   create table places (id integer primary key, address text, spot text, home text not null);
+  create table boxes (id integer primary key, wrap text);
 }
 type Address: Marshal = { street: string, city: string }
 type User = { id: int, name: string, plan: string, days: int?, shoe: int, address: Address } where self.plan != "trial" || self.days != None
@@ -19,6 +20,9 @@ type MoveSpot = changes Place { spot { zip } }
 type MoveHome = changes Place { home { city, address { city } } }
 type Named<T> = { id: int, name: T }
 type Rename<T> = changes Named<T> { name }
+type Wrap<T>: Marshal = { city: string, value: T? }
+type Boxed = { id: int, wrap: Wrap<int>? }
+type MoveWrap = changes Boxed { wrap { city } }
 column places.spot: Spot
 column places.home: Home
 fn a(db: Db, patch: UpdatePlan) { return db.sql { update users set ${patch} where id = 1 } } // error: `UpdatePlan` can set `plan`, which `User`'s rule reads, and an `update` straight from a change never asks that rule
@@ -43,4 +47,5 @@ fn p(db: Db, patch: UpdateShoe) {
     update users set ${patch} where id = 1 -- // error `${patch}`: `UpdateShoe` can set `shoe`, and `users` has no column for it
   }
 }
+fn q(db: Db, patch: MoveWrap) { return db.sql { update boxes set ${patch} where id = 1 } } // error: A column can't be bound to a generic record, so write the columns out
 fn main() {}

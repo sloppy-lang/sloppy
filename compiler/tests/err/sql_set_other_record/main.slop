@@ -1,0 +1,22 @@
+import people
+import std/sql { Db }
+
+// A change writes into a column of JSON bound to the record it's of, and not to another with its name. One from another package can't be
+// bound here at all, as a column's type is declared with its schema.
+schema sqlite {
+  create table people (id integer primary key, name text not null, home text, work text);
+}
+
+type Home: Marshal = { city: string, floor: int? } // related `Home`: the column's `Home` is declared here
+
+column people.home: Home
+
+fn move(db: Db, patch: people.Move) {
+  return db.sql { update people set ${patch} where id = 1 } // error `${patch}`: `Move` can change what's in `home`, which is a `people.Home`, and `people.home` holds a `Home`, which is another type
+}
+
+fn commute(db: Db, patch: people.Commute) {
+  return db.sql { update people set ${patch} where id = 1 } // error `${patch}`: A column is bound to a type declared with its schema, and `people.Home` isn't, so write the columns out
+}
+
+fn main() {}
