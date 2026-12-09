@@ -24,6 +24,8 @@ fn main() {
 
 Another name for the same type is `alias Owner = UserId`.
 
+An `opaque type` can be made only by its own package. Marking the name of what it holds `pub` lets other packages read it, as an `opaque` record's `pub` field: the prelude's `opaque type Error(pub message: string)` is why `e.message` is an error's text, read at what reading a field costs.
+
 ## A rule
 
 <Sample file="rules.slop" />

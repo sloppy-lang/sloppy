@@ -94,7 +94,7 @@ fn main() {
   match stop.run(() => shelve(["Emma", "Dune", "Beowulf", "Ulysses"])) {
     Ok(n) => print("${n} shelved")
     Err(_: Cancelled) => print("stopped")
-    Err(e: Error) => print(e.message())
+    Err(e: Error) => print(e.message)
   }
   print("and the task goes on")
 }

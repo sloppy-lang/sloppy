@@ -29,7 +29,7 @@ fn main() {
 
 <Sample file="errors.slop" />
 
-`Result<int>` is short for `Result<int, Error>`, where an `Error` is a message. `text.toInt()` is an `int?`, so the same `let ... else` turns nothing into an `Err`.
+`Result<int>` is short for `Result<int, Error>`, where an `Error` is a message, read as `e.message`. `text.toInt()` is an `int?`, so the same `let ... else` turns nothing into an `Err`.
 
 Ignoring a `Result` is an error too:
 

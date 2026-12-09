@@ -285,7 +285,7 @@ fn total(args: List<string>): Result<int> {
   var sum = 0
   let (first, rest) = (args.first() ?? "0", args.length - 1)
   let base = parseAge(first) else e {
-    return Err(Error("the first one: ${e.message()}"))
+    return Err(Error("the first one: ${e.message}"))
   }
   sum += base + rest
   for i, arg in args {

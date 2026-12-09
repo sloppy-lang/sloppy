@@ -145,7 +145,7 @@ The compiler reports these too, where they're written.
 - **`return` is explicit.** `fn f(): int { 1 }` is an error. A closure and a `match` arm return their last value. `return` leaves the nearest `fn` or `=>`, so it can't go straight in `Box(gap: 8) { ... }`: write `Box(gap: 8, children: () => { ... })`. A trailing block is passed as the last parameter that's a function.
 - **An unused value or name is an error.** Write `let _ = f()` to drop a value on purpose, and `_` for a name that's never read: `_x` is a name like any other. `xs.add(1)` alone is an error: it returns a new list. An unused import, function or type checks; `lint` reports it.
 - **`T` and `T?` are different types.** A `T` is wrapped where a `T?` is expected, but a `T?` must be opened with `??`, `?.`, `if let`, `let ... else` or `match`. `"${optional}"` is an error too. `debug(x)` is anything as text, as in `Some("bob")`. `return 1` and `return None` make an `int?`, and so do two such branches. A `var`'s type covers everything assigned to it: `var s = Shape.Dot` and a later `s = .Circle(1.0)` make it a `Shape`.
-- **`Result<T>` is `Result<T, Error>`.** `Error("why")` creates one and `e.message()` reads it. `Ok()` holds nothing. `main` can return a `Result`: an `Err` prints the error and exits with 1.
+- **`Result<T>` is `Result<T, Error>`.** `Error("why")` creates one and `e.message` reads it. `Ok()` holds nothing. `main` can return a `Result`: an `Err` prints the error and exits with 1.
 - **No implicit conversions.** `float(n)` and `int(x)` convert only numbers, and panic if it doesn't fit. A whole number written where a float goes is that float: `x * 2`. `text.toInt()` is an `int?`; it and `n.toString()` take `radix:`.
 - **Strings are bytes.** `.length`, `.slice` and `.indexOf` count bytes, and `.chars()` gets characters. A `Char` is `'a'`, and a `string` is always valid UTF-8. One in backquotes is raw, and keeps `\d` and `${` as written. `s[0]` is an error. Compared with a byte, `'+'` is a byte: `b == '+'`.
 - **`match` is exhaustive** and an expression. `_ =>` is the rest, and an arm can be a bare `return`, `break` or `continue`.
@@ -159,6 +159,7 @@ The compiler reports these too, where they're written.
 - **Overflow panics,** and so do dividing by zero and `xs[i]` out of range. `x = x +% 1` wraps, and `xs.get(i)` is a `T?`.
 - **A plain `fn` can't capture anything mutable,** and `s.spawn` and HTTP handlers take a plain `fn`. Copy what it needs into a `let` of immutable data, pass values through a `Channel`, or share a value in an `Atom`: `let seen = tasks.Atom.new(0)`, `seen.update(n => n + 1)`, `seen.get()`. The function passed to `update` can't wait, and a process's threads and workers share one `Atom`. `mutable` on a `type`, `fn` or `interface` means it can hold changing state, so it stays on its task.
 - **Everything is private to its package** unless it's declared `pub`. A `pub` function that returns a value declares its return type; anything else may omit it.
+  - `opaque type Error(pub message: string)`: `pub` lets other packages read what it holds, as it does an `opaque` record's field.
 - **`import` names the package,** and what's in it is qualified, as in `time.Instant`, unless the import lists it: `import std/time { Instant }`, or `import std/time.*` for all of it. Without `std/`, it's the project's package or a dependency's.
 - **A type conforms to an interface only if it declares it:** `type Square: Shape = { side: float }`. Only having the methods is an error where it's used as one, but `compare` makes a type `Ord`, and `toString` `Shown`. A `pub` type's methods for public interfaces are `pub`.
   - A type that can't, as `int` or a library's, is listed by the interface's package: `interface Priced for int, string { ... }`.
@@ -200,18 +201,18 @@ The compiler reports these too, where they're written.
 ## Tests
 
 - `test` declarations are left out of a program: `test pub fn`, `test type` and `test let` are only for tests and other `test` declarations, in that package or one that imports it.
-- A failed `assert` shows the value of each part. One in a `for` says which item failed and goes on to the next.
-- `cases { ... }`, first in a test, is that loop as a table: the first row names the columns, each row under it is one case with `|` between cells, and the rest of the test runs once per case. A column's type comes from its cells, as a list's does (`41` and `None` make an `int?`), or from its header, as in `want: int?`.
-- `test "slow" (timeout: "30s") { ... }`, or `timeout: Duration.seconds(30)`, fails if it takes longer, and the tests after it still run.
-- `skip "why"` ends a test as neither a pass nor a failure.
+- A failed `assert` shows each part's value. One in a `for` says which item failed and goes on to the next.
+- `cases { ... }`, first in a test, is that loop as a table: the first row names the columns, each row under it is a case, cells split by `|`, and the rest of the test runs once per case. A column's type comes from its cells, as a list's does (`41` and `None` make an `int?`), or from its header, as in `want: int?`.
+- `test "slow" (timeout: "30s") { ... }`, or `timeout: Duration.seconds(30)`, fails if it takes longer; later tests still run.
+- `skip "why"` ends a test as neither passed nor failed.
 - A ` ```slop ` fence in a comment is a test of that file, named after what the comment is on, and a mistake in it is reported at its line. An indented sample isn't read.
-- After `import std/test`, `test.snapshot("name", text)` compares `text` with the file `snapshots/SOURCE/name.txt` beside the test. `sloppy test --update` rewrites the ones that differ.
+- After `import std/test`, `test.snapshot("name", text)` compares `text` with `snapshots/SOURCE/name.txt` beside the test. `sloppy test --update` rewrites the ones that differ.
 - With `import std/gherkin`, `step "I add {n} of {sku}" (cart: Cart, n: int, sku: string) { ... }` is what a line of a `.feature` file beside it runs. Each line is bound to one step when the file is checked, and each scenario is a test.
 - `sloppy test --bench` times `bench() { work }`.
 - `fixture db(): Db { let it = try open(); defer it.close(); provide it }` is what a test gets with `let db = try use(db)`: one per test that asks, ended after it.
-- `fixture db(lifetime: .Run): Db` makes it one for the whole run, in its own process, so what it provides has to be `Marshal`.
+- `fixture db(lifetime: .Run): Db` is one for the whole run, in its own process, so what it provides must be `Marshal`.
 - `sim test "name" { }` runs on 100 seeds, on a clock that moves only when no task can run, tasks ordered by the seed. Waits are free, failures give the seed, and `http`, `fetch` and `net` use the test's own network.
-- In one, `test.any<T>()` is a value the seed picks, which a failure shrinks to the smallest that still fails. `test pub fn T.any(c: test.Choices): T` defines how a `T` is generated.
+- In one, `test.any<T>()` is a value the seed picks, which a failure shrinks to the smallest still failing. `test pub fn T.any(c: test.Choices): T` defines how a `T` is generated.
 
 ## Tasks
 
@@ -234,10 +235,10 @@ fn main() {
 - A scope waits for its tasks at its end, and leaving it early cancels them. `s.onEnd(f)` runs `f` before that wait, however the body is left, so `fn connect(s: Scope): Client` can close what it started.
 - A task yields when it waits on a channel, a socket, `sleep`, `stdin`, a database, or `fs` and C functions declared `blocking fn`, which run on a thread pool. So only a loop that never waits holds up the rest, and after a second stderr says which task (`SLOPPY_WATCHDOG_MS`).
 - `ch.recvWithin(Duration.millis(50))` and `resilience.withTimeout(Duration.seconds(5), f)` time out: everything that waits takes a `Duration`.
-- `Task.all([() => a(), () => b()])` runs a list of functions concurrently and returns every result, or the first `Err`, which cancels the rest.
+- `Task.all([() => a(), () => b()])` runs functions concurrently, returning every result, or the first `Err`, which cancels the rest.
 - `tasks.Cancel.new()` stops one piece of work from anywhere with `c.run(() => ...)` and `c.cancel()`, without ending its task.
-- `program.waitForStop()` is how a program handles SIGTERM and gets to run its `defer`s. A server handles it itself: it waits its `stopDelay`, lets requests in progress finish, and returns from `listen`.
-- `xs.parallelMap(x => work(x))` computes each item on other cores in parallel, for work that keeps a core busy. `let t = s.parallel(() => work())` starts one there, and `t.wait()` returns its result. Only immutable values and what's made to be shared, such as an `Atom` or a `Channel`, can go there. Another core can come in between a `get` and a `set`, so use `update`.
+- `program.waitForStop()` lets a program handle SIGTERM and run its `defer`s. A server handles it itself: it waits its `stopDelay`, lets requests in progress finish, and returns from `listen`.
+- `xs.parallelMap(x => work(x))` computes each item on other cores, for work that keeps a core busy. `let t = s.parallel(() => work())` starts one there, and `t.wait()` returns its result. Only immutable values and what's made to be shared, as an `Atom` or a `Channel`, can go there. Another core can come in between a `get` and a `set`, so use `update`.
 
 ## SQL
 
