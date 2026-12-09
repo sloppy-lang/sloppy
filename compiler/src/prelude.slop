@@ -4256,4 +4256,5 @@ opaque type Refusal = { pub code: string, pub message: string, rule: string? }
 // wrong without the value, which whoever reads it sent or typed, and what's wanted instead.
 fn Refusal.of(comptime code: string, comptime message: string): Refusal { return Refusal { code, message, rule: None } }
 fn Refusal.toString(self): string { return self.rule ?? self.message } // for a developer: a rule with no `else` as written, or the message, so `.context("doing what")` makes an `Error` of it
-fn Refusal.debug(self): string { return $source(self.rule ?? self.message) } // what `toString` says as a literal, as an `Error` is shown inside `Err(...)`
+fn Refusal.debug(self): string { return sl_string_quoted(self.rule ?? self.message) } // what `toString` says as a literal, as an `Error` is shown inside `Err(...)`
+extern "sloppy.h" checked { fn sl_string_quoted(text: string): string }

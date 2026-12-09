@@ -644,6 +644,14 @@ static inline SlString *sl_bytes_base64(const SlString *data, bool url, bool pad
     return sl_string_take(out, (int64_t)size);
 }
 
+/* Text as a literal writes it, in quotes, as `debug` shows a string inside another value. */
+static inline SlString *sl_string_quoted(const SlString *s) {
+    SlBuilder b;
+    sl_b_init(&b);
+    sl_b_quoted(&b, s);
+    return sl_b_finish(&b);
+}
+
 /* A digit is worked out rather than looked up, so this is 16 or more bytes at a time. */
 static inline SlString *sl_bytes_hex(const SlString *data) {
     const int64_t n = data->len;
