@@ -240,7 +240,7 @@ SlString *sl_pgparse_tree(const SlString *sql) {
     return out;
 }
 
-SlString *sl_pgparse_error_message(void) { return sl_string_copy(last_message, (int64_t)strlen(last_message)); }
+SlString *sl_pgparse_error_message(void) { return sl_string_copy_valid(last_message, (int64_t)strlen(last_message)); } /* the buffer can cut a character in two */
 int64_t sl_pgparse_error_offset(void) { return last_offset; }
 
 /* The parser keeps its memory for the next time, until the program ends. */

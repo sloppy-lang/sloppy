@@ -1,5 +1,6 @@
 // `import std/pgparse`, which is PostgreSQL's own parser: what goes through a cursor, as dbui's classify decides it, and what doesn't.
 import std/pgparse
+import std/json
 
 fn says(sql: string): string {
   return if pgparse.isReadOnlySelect(sql) { "reads" } else { "no" }
@@ -39,4 +40,6 @@ fn main() {
   let tree = pgparse.tree("delete from t").expect("parses")
   print("${tree.contains("DeleteStmt")} ${tree.contains("relname")}") // expect: true true
   if let Err(e) = pgparse.tree("select 'é' frm t") { print("${e.offset} ${e.message}") } // expect: 16 syntax error at or near "t"
+  // What the parser said is cut to fit, and still text where that's in the middle of a character, and so is it as JSON.
+  if let Err(e) = pgparse.tree("a${"é".repeat(150)}") { print("${e.message.toBytes().toText().isSome()} ${json.encode(e.message).toBytes().toText().isSome()}") } // expect: true true
 }
