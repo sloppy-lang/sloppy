@@ -60,6 +60,14 @@ function Playground(props: { groups: Group[]; others: Sample[] }) {
     return chosen !== undefined && chosen.of === sample.answer() ? chosen.tab : problems() > 0 ? "problems" : "output";
   };
 
+  // Run by its keys from anywhere on the page. In the editor they're the editor's own: see its keymap.
+  document.addEventListener("keydown", event => {
+    if (event.key !== "Enter" || !(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
+    if (event.target instanceof Element && event.target.closest(".cm-editor, input, textarea")) return;
+    event.preventDefault();
+    sample.runNow();
+  });
+
   const open = (next: Sample) => {
     history.replaceState(null, "", "#" + name(next));
     sample.load(next);

@@ -342,6 +342,9 @@ export function Play() {
   );
 }
 
+// The keys that run a program, as the reader's keyboard has them: see the editor's keymap, whose `Mod` is the same choice.
+const chord = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘ ↵" : "Ctrl ↵";
+
 // Run, which is Stop while a program is running. A file of tests has Test, where there's something to run them.
 export function RunButton(props: { sample: ReturnType<typeof editing> }) {
   const file = () => props.sample.base().file;
@@ -353,6 +356,7 @@ export function RunButton(props: { sample: ReturnType<typeof editing> }) {
           <button class="run" disabled={props.sample.busy()} onClick={props.sample.runNow}>
             <Play />
             {isTest(file()) ? "Test" : "Run"}
+            <kbd>{chord}</kbd>
           </button>
         }
       >

@@ -1,0 +1,86 @@
+---
+// What the language, its compiler and this site are made with and took from: a ledger, a part to each, with a line for every thing
+// that says what it gave.
+import Base from "../layouts/Base.astro";
+
+type Credit = { name: string; href: string; by?: string; gave: string };
+
+const parts: { title: string; says: string; credits: Credit[] }[] = [
+  {
+    title: "Built on",
+    says: "What the compiler and what it makes are made of.",
+    credits: [
+      { name: "Odin", href: "https://odin-lang.org", gave: "The compiler is written in it." },
+      { name: "clang", href: "https://clang.llvm.org", gave: "Compiles the C the compiler writes." },
+      { name: "SQLite", href: "https://sqlite.org", gave: "Checks the queries, and runs them." },
+      { name: "libpg_query", href: "https://github.com/pganalyze/libpg_query", by: "pganalyze", gave: "PostgreSQL's parser." },
+      { name: "PostgreSQL", href: "https://www.postgresql.org", gave: "Its catalog and its rules for types." },
+      { name: "Clay", href: "https://github.com/nicbarker/clay", by: "Nic Barker", gave: "Layout in Gooey." },
+      { name: "SDL3", href: "https://libsdl.org", gave: "Windows, input and text in Gooey." },
+      { name: "NanoSVG", href: "https://github.com/memononen/nanosvg", by: "Mikko Mononen", gave: "SVG in Gooey." },
+      { name: "OpenSSL", href: "https://www.openssl.org", gave: "TLS and signatures." },
+    ],
+  },
+  {
+    title: "Borrowed from",
+    says: "Where the ideas were before they were here.",
+    credits: [
+      { name: "TypeScript", href: "https://www.typescriptlang.org", gave: "The syntax." },
+      { name: "Kotlin", href: "https://kotlinlang.org", gave: "Sealed types and null handling." },
+      { name: "Java", href: "https://dev.java", gave: "Records and virtual threads." },
+      { name: "Go", href: "https://go.dev", gave: "Concurrency and build speed." },
+      { name: "Zig", href: "https://ziglang.org", gave: "The toolchain, error sets and inline for." },
+      { name: "Odin", href: "https://odin-lang.org", gave: "General sanity." },
+      { name: "Swift", href: "https://www.swift.org", gave: "With Kotlin, UI as calls with trailing blocks." },
+      { name: "Temporal", href: "https://tc39.es/proposal-temporal/docs/", gave: "Dates and times." },
+      { name: "Spock", href: "https://spockframework.org", gave: "How tests read." },
+      { name: "Elysia", href: "https://elysiajs.com", gave: "The HTTP API." },
+      { name: "Solid", href: "https://www.solidjs.com", gave: "With TSRX, async UI and statement-based UI code." },
+    ],
+  },
+  {
+    title: "This site",
+    says: "What these pages are made with.",
+    credits: [
+      { name: "Astro", href: "https://astro.build", gave: "Builds the pages." },
+      { name: "Solid", href: "https://www.solidjs.com", gave: "The playground and what moves in a card." },
+      { name: "CodeMirror", href: "https://codemirror.net", gave: "The editor." },
+      { name: "Shiki", href: "https://shiki.style", gave: "The colours of code that isn't being edited." },
+      { name: "Fredoka", href: "https://fonts.google.com/specimen/Fredoka", gave: "The headings, and the name in the bar." },
+      { name: "Geist", href: "https://vercel.com/font", gave: "Everything that's read." },
+      { name: "JetBrains Mono", href: "https://www.jetbrains.com/lp/mono/", gave: "Everything that's code." },
+    ],
+  },
+];
+---
+
+<Base title="Credits">
+  <div class="credits">
+    <header>
+      <h1>Credits</h1>
+      <p>None of it is from nothing. {parts.reduce((sum, part) => sum + part.credits.length, 0)} things it's made with or took from, and what each gave.</p>
+    </header>
+    {
+      parts.map(part => (
+        <section>
+          <div class="part">
+            <h2>{part.title}</h2>
+            <p>{part.says}</p>
+          </div>
+          <ul>
+            {part.credits.map(credit => (
+              <li>
+                <a href={credit.href}>
+                  <b>{credit.name}</b>
+                  {credit.by && <i>{credit.by}</i>}
+                  <span>{credit.gave}</span>
+                  <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M4 10 10 4M5 4h5v5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></svg>
+                </a>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ))
+    }
+  </div>
+</Base>

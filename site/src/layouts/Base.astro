@@ -56,17 +56,66 @@ const places = [
       <span class="spacer" />
       <Search />
       <button data-theme-toggle aria-label="Theme">
-        <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+        <span class="knob"><svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">
           <mask id="bite"><rect width="24" height="24" fill="#fff"></rect><circle class="bite" cx="31" cy="7" r="8" fill="#000"></circle></mask>
           <g mask="url(#bite)"><circle class="core" cx="12" cy="12" r="5" fill="currentColor"></circle></g>
           <path class="rays" d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"></path>
-        </svg>
+        </svg></span>
       </button>
     </div>
-    <svg class="drips" height={hanging.reach} aria-hidden="true">
-      <path d={hanging.edge} />
-      <path d={hanging.drips} />
-      <path d={hanging.fallen} />
+    <!-- A page come to from another part of the site says so before it's first drawn, and which part: the names in the bar change
+         colour as the pill goes between them, and not all at once. See the pill in site.css. A script that's a module runs too late
+         for a page that's new, and is what does this for one that's come back to: see below. -->
+    <script is:inline>
+      (() => {
+        const from = window.navigation?.activation?.from?.url;
+        if (!from || !document.startViewTransition || navigation.activation.navigationType === "reload") return;
+        const part = url => new URL(url, location.href).pathname.split("/")[1];
+        if (part(from) === part(location.href)) return;
+        const root = document.documentElement;
+        const left = [...document.querySelectorAll(".places > a")].find(place => part(place.href) === part(from));
+        // They're held as they were until the pill starts, which can be a while after the page is there, and `going` is the start.
+        root.classList.add("arriving");
+        if (left) left.dataset.left = "";
+        const over = () => {
+          root.classList.remove("arriving", "going");
+          if (left) delete left.dataset.left;
+        };
+        addEventListener(
+          "pagereveal",
+          event => {
+            if (!event.viewTransition) return over();
+            event.viewTransition.ready.then(() => root.classList.add("going"), over);
+            event.viewTransition.finished.finally(over);
+          },
+          { once: true },
+        );
+        setTimeout(over, 4000);
+      })();
+    </script>
+    <!-- The slime is drawn twice: once with a line around it, and over that again without, which leaves the line only where its edge
+         is, and not where one part of it lies over another. Then what the light does to it. -->
+    <svg class="drips" width={hanging.width} height={hanging.reach + 2} aria-hidden="true">
+      <defs>
+        <linearGradient id="goo" x1="0" y1="0" x2="0" y2={hanging.reach} gradientUnits="userSpaceOnUse">
+          <stop offset="0" stop-color="#98c82d"></stop>
+          <stop offset="0.35" stop-color="#a9d93d"></stop>
+          <stop offset="1" stop-color="#86b622"></stop>
+        </linearGradient>
+        <radialGradient id="bead" cx="0.36" cy="0.3" r="0.75">
+          <stop offset="0" stop-color="#eafcb0" stop-opacity="0.95"></stop>
+          <stop offset="0.45" stop-color="#b4e048" stop-opacity="0.15"></stop>
+          <stop offset="1" stop-color="#4e760a" stop-opacity="0.55"></stop>
+        </radialGradient>
+        <path id="goo-edge" d={hanging.edge}></path>
+        <path id="goo-drips" d={hanging.drips}></path>
+        <path id="goo-fallen" d={hanging.fallen}></path>
+      </defs>
+      <g class="rim"><use href="#goo-edge"></use><use href="#goo-drips"></use><use href="#goo-fallen"></use></g>
+      <g class="body"><use href="#goo-edge"></use><use href="#goo-drips"></use><use href="#goo-fallen"></use></g>
+      {hanging.shade.map(line => <path class="shade" d={line.d} stroke-width={line.w.toFixed(1)} />)}
+      {hanging.lit.map(line => <path class="lit" d={line.d} stroke-width={line.w.toFixed(1)} />)}
+      {hanging.beads.map(bead => <circle class="bead" cx={bead.x} cy={bead.y} r={bead.r} />)}
       {hanging.glints.map(glint => <ellipse class="glint" cx={glint.x} cy={glint.y} rx={glint.r * 0.7} ry={glint.r * 1.3} transform={`rotate(25 ${glint.x} ${glint.y})`} />)}
     </svg>
     {
@@ -94,6 +143,17 @@ const places = [
       addEventListener("pagereveal", event => {
         const moving = (event as Event & { viewTransition?: { skipTransition(): void; finished: Promise<void> } }).viewTransition;
         if (!moving) return;
+        // The part that was open, whose name keeps its colours until the pill has left it: see the pill in site.css.
+        const from = (navigation as unknown as { activation?: { from?: { url?: string } } }).activation?.from?.url;
+        const left = from ? [...document.querySelectorAll<HTMLElement>(".places > a")].find(place => part(place.href) === part(from)) : undefined;
+        if (!document.documentElement.classList.contains("arriving")) {
+          if (left) left.dataset.left = "";
+          document.documentElement.classList.add("arriving", "going");
+          moving.finished.finally(() => {
+            document.documentElement.classList.remove("arriving", "going");
+            if (left) delete left.dataset.left;
+          });
+        }
         let over = false;
         const press = (down: PointerEvent) => {
           if (over || down.button !== 0) return;
@@ -116,7 +176,8 @@ const places = [
 
       // Any button that says it's the theme's, wherever it is and whenever it was made: the playground makes its own later.
       document.addEventListener("click", event => {
-        if (!(event.target instanceof Element) || !event.target.closest("[data-theme-toggle]")) return;
+        const toggle = event.target instanceof Element ? event.target.closest<HTMLElement>("[data-theme-toggle]") : null;
+        if (!toggle) return;
         const root = document.documentElement;
         const dark = root.dataset.theme ? root.dataset.theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
         const change = () => {
@@ -125,6 +186,10 @@ const places = [
             localStorage.setItem("theme", root.dataset.theme);
           } catch {}
         };
+        // Which way its bubble runs, said anew each time so that it runs each time.
+        delete toggle.dataset.going;
+        void toggle.offsetWidth;
+        toggle.dataset.going = dark ? "light" : "dark";
         theming(change);
       });
     </script>

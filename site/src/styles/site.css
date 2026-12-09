@@ -10,7 +10,13 @@
   --edge: max(var(--gutter), calc((100vw - 1240px) / 2));
   /* Where a page starts: under the bar and the lowest of its slime, which is what `--reach` is, with room to spare. What stays in place
      as a page scrolls stays there. */
-  --top: calc(64px + var(--reach, 32px) + 20px);
+  --top: calc(var(--bar-end) + var(--reach, 32px) + 20px);
+  /* The bar is a blob of slime that floats a little down from the window's top, and reaches a little further out than what's in it:
+     how far down, how tall, where it ends, and how far out. */
+  --bar-top: 16px;
+  --bar-tall: 56px;
+  --bar-end: calc(var(--bar-top) + var(--bar-tall));
+  --bar-out: 24px;
   /* 0 in the light theme and 1 in the dark, for what's drawn differently in each. */
   --dark: 0;
 
@@ -44,27 +50,39 @@
   --scroll-thumb: #c3cca8;
   --here-text: #1d2410;
   --here-bar: #5f9a14;
+  /* What's pressed right through the slime shows the page behind it, and what's pressed into it is slime in its own shade. */
+  --hole: inset 0 2px 4px rgb(45 70 0 / 0.4), 0 1px 0 rgb(255 255 255 / 0.6);
+  --dent: linear-gradient(#7cab1d, #90c027 55%, #a0d034);
+  --dent-edge: inset 0 3px 6px rgb(35 60 0 / 0.6), inset 0 0 0 1px rgb(60 90 0 / 0.25), 0 1px 0 rgb(255 255 255 / 0.65);
+  --bubble: linear-gradient(#f0fdc4, #cdf06a 40%, #aedd42);
+  --bubble-edge: inset 0 1px 0 rgb(255 255 255 / 0.9), inset 0 -3px 6px rgb(70 100 0 / 0.35), 0 3px 8px rgb(40 60 0 / 0.45);
+  /* The shadows of the bar, of the slime under it, and of what's lifted off the page: a card, and a smaller thing in a page. */
+  --bar-shadow: 0 18px 36px -16px rgb(45 70 0 / 0.45), 0 2px 6px rgb(45 70 0 / 0.12);
+  --goo-shadow: 0 8px 10px rgb(45 70 0 / 0.28);
+  --lift: 0 40px 80px -28px rgb(29 36 16 / 0.35), 0 4px 12px -4px rgb(29 36 16 / 0.08);
+  --lift-low: 0 16px 40px -18px rgb(29 36 16 / 0.28);
+  --raised: #ffffff;
   color-scheme: light;
 }
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --ground: #11130d;
-    --ground-docs: #11130d;
-    --card: #171a12;
-    --bar: #1c2017;
-    --well: #1b1f14;
+    --ground: #0c0e09;
+    --ground-docs: #0c0e09;
+    --card: #13160e;
+    --bar: #0f120b;
+    --well: #191d12;
     --slime-text: #c9f06b;
     --inferred: #b9e35a;
     --link: #c9f06b;
     --ok: #a6d63a;
-    --border: #34402a;
-    --divider: #2b3322;
-    --text: #b3baa3;
-    --muted: #9c9c9c;
-    --faint: #6e6e6e;
+    --border: #262b1e;
+    --divider: #20241a;
+    --text: #a9b19a;
+    --muted: #8f977f;
+    --faint: #727a63;
     --contact: #7c8570;
-    --strong: #efefef;
+    --strong: #f2f4ea;
     --code: #d4d4d4;
     --line-number: #4e4e4e;
     --hint: #4f9c92;
@@ -72,29 +90,35 @@
     --progress: #a6d63a;
     --scroll-thumb: #3a4a2c;
     --here-text: #c9f06b;
-    --here-bar: #a6d63a;
+--here-bar: #a6d63a;
+    --hole: inset 0 2px 5px rgb(0 0 0 / 0.9), 0 1px 0 rgb(255 255 255 / 0.55), 0 -1px 0 rgb(60 90 0 / 0.35);
+    --bar-shadow: 0 18px 40px -14px rgb(0 0 0 / 0.8), 0 0 60px -12px rgb(166 214 58 / 0.3);
+    --goo-shadow: 0 10px 12px rgb(0 0 0 / 0.65);
+    --lift: 0 40px 80px -20px rgb(0 0 0 / 0.8);
+    --lift-low: 0 16px 40px -16px rgb(0 0 0 / 0.7);
+    --raised: #1d2116;
     --dark: 1;
     color-scheme: dark;
   }
 }
 
 :root[data-theme="dark"] {
-  --ground: #11130d;
-  --ground-docs: #11130d;
-  --card: #171a12;
-  --bar: #1c2017;
-  --well: #1b1f14;
+  --ground: #0c0e09;
+  --ground-docs: #0c0e09;
+  --card: #13160e;
+  --bar: #0f120b;
+  --well: #191d12;
   --slime-text: #c9f06b;
   --inferred: #b9e35a;
   --link: #c9f06b;
   --ok: #a6d63a;
-  --border: #34402a;
-  --divider: #2b3322;
-  --text: #b3baa3;
-  --muted: #9c9c9c;
-  --faint: #6e6e6e;
+  --border: #262b1e;
+  --divider: #20241a;
+  --text: #a9b19a;
+  --muted: #8f977f;
+  --faint: #727a63;
   --contact: #7c8570;
-  --strong: #efefef;
+  --strong: #f2f4ea;
   --code: #d4d4d4;
   --line-number: #4e4e4e;
   --hint: #4f9c92;
@@ -102,7 +126,13 @@
   --progress: #a6d63a;
   --scroll-thumb: #3a4a2c;
   --here-text: #c9f06b;
-  --here-bar: #a6d63a;
+--here-bar: #a6d63a;
+  --hole: inset 0 2px 5px rgb(0 0 0 / 0.9), 0 1px 0 rgb(255 255 255 / 0.55), 0 -1px 0 rgb(60 90 0 / 0.35);
+  --bar-shadow: 0 18px 40px -14px rgb(0 0 0 / 0.8), 0 0 60px -12px rgb(166 214 58 / 0.3);
+  --goo-shadow: 0 10px 12px rgb(0 0 0 / 0.65);
+  --lift: 0 40px 80px -20px rgb(0 0 0 / 0.8);
+  --lift-low: 0 16px 40px -16px rgb(0 0 0 / 0.7);
+  --raised: #1d2116;
   --dark: 1;
   color-scheme: dark;
 }
@@ -169,18 +199,48 @@ pre {
   color: var(--shiki-dark);
 }
 
+/* The bar: one blob of slime, floating a little down from the window's top and a little in from its sides, wet where the light is on
+   it. What's in it starts where a page does. */
 .nav {
   position: sticky;
-  top: 0;
+  top: var(--bar-top);
   z-index: 2;
-  background: var(--slime);
-  color: var(--on-slime);
   display: flex;
   align-items: center;
-  gap: 28px;
-  height: 64px;
+  gap: 6px;
+  height: var(--bar-tall);
   flex-shrink: 0;
-  padding-inline: var(--edge);
+  margin: var(--bar-top) calc(var(--edge) - var(--bar-out)) 0;
+  padding: 0 11px 0 max(16px, var(--bar-out));
+  border-radius: 26px;
+  background: linear-gradient(#cdf06a, #b0de43 28%, #a2d236 75%, #98c82d);
+  box-shadow:
+    inset 0 1px 0 #f0fdc4,
+    inset 0 0 0 1px rgb(108 154 22 / 0.5),
+    var(--bar-shadow);
+  color: var(--on-slime);
+}
+
+/* Where the light lies along the top of it. */
+.nav::before {
+  content: "";
+  position: absolute;
+  inset: 5px 30px auto;
+  height: 4px;
+  border-radius: 999px;
+  background: linear-gradient(to right, rgb(255 255 255 / 0), rgb(255 255 255 / 0.65) 10%, rgb(255 255 255 / 0.15) 45%, rgb(255 255 255 / 0.45) 80%, rgb(255 255 255 / 0));
+  pointer-events: none;
+}
+
+/* A page that scrolls goes up behind the bar, and is gone by the top of the window: nothing of it shows over the bar. */
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0 0 auto;
+  z-index: 1;
+  height: calc(var(--bar-end) + 6px);
+  background: linear-gradient(var(--ground) 35%, transparent);
+  pointer-events: none;
 }
 
 .nav > a,
@@ -194,33 +254,104 @@ pre {
 .places {
   display: flex;
   align-items: center;
-  gap: 28px;
+  gap: 6px;
 }
 
-/* The page that's open, or the part of the site it's in. */
 .places > a {
-  padding: 6px 12px;
-  margin-inline: -12px 0;
+  position: relative;
+  isolation: isolate;
+  padding: 8px 14px;
   border-radius: 999px;
 }
 
-/* Hover only where a pointer hovers: on a phone, a tap leaves `:hover` on until the next tap somewhere else. */
+/* The dent a place is pressed into the slime with, which is there all along, flat. */
+.places > a::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background: var(--dent);
+  box-shadow: var(--dent-edge);
+  opacity: 0;
+  scale: 0.72 0.5;
+  transition:
+    opacity 180ms ease-out,
+    scale 220ms ease-in;
+}
+
+.places > a .label {
+  transition: translate 200ms cubic-bezier(0.34, 1.6, 0.5, 1);
+}
+
+/* Pointed at, a place is pressed into the slime. Hover only where a pointer hovers: on a phone, a tap leaves `:hover` on until the next
+   tap somewhere else. */
 @media (hover: hover) {
+  /* It sinks in a little too far and comes back, as a thumb in something soft does, and its name goes down with it. */
   .places > a:hover {
-    background: var(--slime-deep);
+    color: var(--on-slime-strong);
+  }
+
+  .places > a:not([aria-current="page"]):hover::before {
+    opacity: 1;
+    scale: 1;
+    transition:
+      opacity 90ms ease-out,
+      scale 320ms cubic-bezier(0.34, 1.7, 0.5, 1);
+  }
+
+  .places > a:not([aria-current="page"]):hover .label {
+    translate: 0 1px;
+  }
+
+  .places > a:not([aria-current="page"]):active::before {
+    scale: 0.94 0.9;
+    transition-duration: 80ms;
+  }
+
+  /* The name wobbles, as what it's made of would, and the theme's bubble swells a little in its groove. */
+  .nav .wordmark:hover {
+    animation: wobbles 520ms cubic-bezier(0.3, 0.7, 0.4, 1);
+  }
+
+  .nav > button:hover .knob {
+    scale: 1.08;
   }
 }
 
-/* The part that's open is dark on the slime, in its colour, in either theme. */
+@keyframes wobbles {
+  25% {
+    scale: 1.08 0.9;
+  }
+  50% {
+    scale: 0.95 1.06;
+  }
+  75% {
+    scale: 1.03 0.98;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .places > a::before,
+  .places > a .label {
+    transition: none;
+  }
+
+  .nav .wordmark:hover {
+    animation: none;
+  }
+}
+
+/* The part that's open is pressed right through it: the page behind shows, in the theme's own colours. */
 .places > a[aria-current="page"] {
   position: relative;
-  color: var(--slime);
+  color: var(--here-text);
   font-weight: 600;
 }
 
 @media (hover: hover) {
   .places > a[aria-current="page"]:hover {
-    background: none;
+    color: var(--here-text);
   }
 }
 
@@ -242,7 +373,8 @@ pre {
   inset: 0;
   z-index: -1;
   border-radius: 999px;
-  background: var(--on-slime-strong);
+  background: var(--ground);
+  box-shadow: var(--hole);
 }
 
 .nav .spacer {
@@ -263,14 +395,107 @@ pre {
   cursor: pointer;
 }
 
-@media (hover: hover) {
-  .nav button:hover {
-    background: var(--slime-deep);
+/* The theme's: a groove pressed into the slime, and a bubble of it that slides from one end to the other. In the bubble is a sun in the
+   light theme, and in the dark one a moon, which the sun turns into. Its rays draw in, it swells, and a bite is taken out of it. */
+.nav > button {
+  justify-content: flex-start;
+  width: 58px;
+  height: 32px;
+  margin-left: 14px;
+  padding: 3px;
+  background: var(--dent);
+  box-shadow: var(--dent-edge);
+}
+
+.nav .knob {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 999px;
+  background: var(--bubble);
+  box-shadow: var(--bubble-edge);
+  translate: calc(var(--dark) * 26px) 0;
+  transition:
+    translate 460ms cubic-bezier(0.34, 1.45, 0.5, 1),
+    scale 160ms ease-out;
+}
+
+/* Pressed, the bubble is squashed into its groove, and let go it runs to the other end, stretched by the run, with a drop of itself
+   left behind that it pulls after it. `data-going` is set by the press, so none of this happens as a page opens. */
+.nav > button:active .knob {
+  scale: 1.12 0.86;
+}
+
+.nav > button {
+  position: relative;
+}
+
+.nav > button::after {
+  content: "";
+  position: absolute;
+  top: 11px;
+  left: calc(11px + (1 - var(--dark)) * 26px);
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+  background: var(--bubble);
+  scale: 0;
+  pointer-events: none;
+}
+
+[data-going] .knob {
+  animation: knob-runs 460ms cubic-bezier(0.3, 0.7, 0.4, 1);
+}
+
+[data-going]::after {
+  animation: knob-leaves 520ms cubic-bezier(0.3, 0.7, 0.4, 1);
+}
+
+[data-going="dark"]::after {
+  --pull: 22px;
+}
+
+[data-going="light"]::after {
+  --pull: -22px;
+}
+
+@keyframes knob-runs {
+  30% {
+    scale: 1.42 0.78;
+  }
+  68% {
+    scale: 0.9 1.08;
+  }
+  86% {
+    scale: 1.04 0.97;
   }
 }
 
-/* The theme's: a sun in the light one, and in the dark one a moon, which the sun turns into. Its rays draw in, it swells, and a bite is
-   taken out of it. */
+@keyframes knob-leaves {
+  0% {
+    scale: 1.6;
+    translate: 0 0;
+  }
+  35% {
+    scale: 1.9 0.7;
+    translate: calc(var(--pull) * 0.3) 0;
+  }
+  to {
+    scale: 0.4;
+    translate: var(--pull) 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nav .knob,
+  [data-going] .knob,
+  [data-going]::after {
+    transition: none;
+    animation: none;
+  }
+}
+
 [data-theme-toggle] svg * {
   transform-box: fill-box;
   transform-origin: center;
@@ -299,19 +524,54 @@ pre {
   font: 650 23px/28px "Fredoka Variable", sans-serif;
   letter-spacing: -0.02em;
   color: var(--on-slime-strong);
-  margin-right: 12px;
+  margin-right: 10px;
+  transform-origin: 50% 80%;
 }
 
-/* Over what's under the nav, and never in the way of a click. It starts two pixels up, on the nav's own colour, so there's no seam. It
-   hangs from the bar wherever the page is scrolled to, and the page goes up under it. */
+/* What hangs from the bar: over what's under it, and never in the way of a click. It starts two pixels up, on the bar's own colour, so
+   there's no seam, at the bar's left end, and thins away to nothing at its right, wherever that is in this window. It hangs there
+   wherever the page is scrolled to, and the page goes up under it. */
 .drips {
   position: fixed;
-  top: 62px;
-  left: 0;
-  width: 100%;
-  fill: var(--slime);
+  top: calc(var(--bar-end) - 2px);
+  left: calc(var(--edge) - var(--bar-out));
+  max-width: calc(100% - 2 * (var(--edge) - var(--bar-out)));
   pointer-events: none;
   z-index: 1;
+  filter: drop-shadow(var(--goo-shadow));
+  mask-image: linear-gradient(to left, transparent 18px, #000 72px);
+}
+
+.drips .rim {
+  fill: none;
+  stroke: rgb(108 154 22 / 0.7);
+  stroke-width: 2;
+}
+
+.drips .body {
+  fill: url(#goo);
+}
+
+/* What the light does to a strand and to the drop at its end. */
+.drips :is(.lit, .shade) {
+  fill: none;
+  stroke-linecap: round;
+}
+
+.drips .lit {
+  stroke: rgb(244 255 208 / 0.9);
+}
+
+.drips .shade {
+  stroke: rgb(82 122 12 / 0.5);
+}
+
+.drips .bead {
+  fill: url(#bead);
+}
+
+.drips .glint {
+  fill: rgb(255 255 255 / 0.95);
 }
 
 /* Going to another part of the site, the pill behind the part that's open slides to the next one, squashed by the run, the slime pulls
@@ -378,8 +638,11 @@ pre {
   mix-blend-mode: normal;
 }
 
+/* The bar and what hangs from it are where they were, on every page, and would go together if they weren't. */
+::view-transition-group(bar),
 ::view-transition-group(slime) {
-  animation: none;
+  animation-duration: 400ms;
+  animation-timing-function: cubic-bezier(0.3, 0.9, 0.4, 1);
 }
 
 ::view-transition-old(slime) {
@@ -392,9 +655,64 @@ pre {
   animation: slime-runs 520ms cubic-bezier(0.25, 0.8, 0.3, 1) 120ms both;
 }
 
+/* The pill goes at the pace of the names it goes between, so it's under the one it's going to all the way there, even when the bar
+   is a different width where it's going and the names move too. */
 ::view-transition-group(pill) {
   animation-duration: 400ms;
-  animation-timing-function: cubic-bezier(0.34, 1.36, 0.5, 1);
+  animation-timing-function: cubic-bezier(0.3, 0.9, 0.4, 1);
+}
+
+/* A name is in the open part's colours only while the pill is under it: the one it left goes back to the bar's as the pill leaves,
+   and the one it's going to waits for it. `arriving` and `data-left` are set as the page is shown: see Base.astro. */
+.arriving .places > a[aria-current="page"] .label {
+  animation: label-arrives 400ms both;
+}
+
+.arriving .places > a[data-left] .label {
+  animation: label-leaves 400ms both;
+}
+
+.arriving:not(.going) .places > a .label {
+  animation-play-state: paused;
+}
+
+/* The pill is most of the way there in the first third of its run, so that's when the names change. */
+@keyframes label-arrives {
+  from,
+  26% {
+    color: var(--on-slime);
+  }
+  44% {
+    color: var(--here-text);
+  }
+}
+
+@keyframes label-leaves {
+  from,
+  6% {
+    color: var(--here-text);
+  }
+  20% {
+    color: var(--on-slime);
+  }
+}
+
+.arriving:not(.going) .places > a .label {
+  animation-play-state: paused;
+}
+
+@keyframes label-arrives {
+  from,
+  50% {
+    color: var(--on-slime);
+  }
+}
+
+@keyframes label-leaves {
+  from,
+  25% {
+    color: var(--here-text);
+  }
 }
 
 ::view-transition-image-pair(pill) {
@@ -474,9 +792,9 @@ pre {
   }
 }
 
-/* The other theme is run down the page by slime: see src/theming.ts, which makes up the slime's shape and how it moves each time.
-   Behind the two pictures of the page is slime. The bar is by itself, over them, so nothing runs across its name, and nothing in it
-   is by itself as it is between pages. */
+/* The other theme is poured down the page out of the bar: see src/theming.ts, which makes up the slime's shape and how it moves each
+   time, and draws it. The bar is by itself, over it, so nothing runs across its name, and nothing in it is by itself as it is between
+   pages. It's the bar as it is now, so what moves in it moves: the theme's bubble, and the bar, which swells as the slime leaves it. */
 :root.theming * {
   view-transition-name: none !important;
 }
@@ -485,17 +803,29 @@ pre {
   view-transition-name: bar !important;
 }
 
-:root.theming::view-transition {
-  background: var(--slime);
-}
-
 :root.theming::view-transition-old(bar) {
   display: none;
 }
 
-:root.theming::view-transition-new(bar),
 :root.theming::view-transition-group(bar) {
   animation: none;
+}
+
+:root.theming::view-transition-new(bar) {
+  transform-origin: 50% 30%;
+  animation: bar-pours 620ms cubic-bezier(0.3, 0.7, 0.3, 1) both;
+}
+
+@keyframes bar-pours {
+  22% {
+    transform: scale(1.006, 1.09);
+  }
+  55% {
+    transform: scale(0.999, 0.97);
+  }
+  to {
+    transform: none;
+  }
 }
 
 :root.theming::view-transition-old(root),
@@ -510,18 +840,12 @@ pre {
   }
 }
 
-/* Where the light catches a drop. */
-.drips .glint {
-  fill: #e6f7b0;
-  opacity: 0.85;
-}
-
 main {
   flex: 1;
   display: flex;
   flex-direction: column;
   width: 100%;
-  padding: calc(var(--top) - 64px) var(--edge) 28px;
+  padding: calc(var(--top) - var(--bar-end)) var(--edge) 28px;
 }
 
 .card {
@@ -529,20 +853,20 @@ main {
   display: flex;
   flex-direction: column;
   min-width: 0;
-  border: 1.5px solid var(--border);
-  border-radius: 24px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
   overflow: clip;
   background: var(--card);
+  box-shadow: var(--lift);
 }
 
 .card header {
   display: flex;
   align-items: center;
   gap: 16px;
-  height: 46px;
+  height: 48px;
   flex-shrink: 0;
-  padding: 0 12px 0 20px;
-  background: var(--bar);
+  padding: 0 10px 0 20px;
   border-bottom: 1px solid var(--divider);
   font: 13px/16px "Geist Variable", sans-serif;
   color: var(--muted);
@@ -601,7 +925,7 @@ main {
   white-space: nowrap;
   height: 30px;
   padding-inline: 12px;
-  border: 1.5px dashed var(--border);
+  border: 1px dashed var(--border);
   border-radius: 15px;
   background: none;
   color: var(--muted);
@@ -616,21 +940,24 @@ main {
   }
 }
 
+/* Run, in a card that's in a page: a button of the page's own, with only its arrow in the slime's colour. The slime is kept for the one
+   thing a screen is for, and in the playground that's this: see `#playground .tools .run`. */
 .card .run {
   display: flex;
   flex-shrink: 0;
   align-items: center;
   gap: 8px;
   height: 30px;
-  padding: 0 12px 0 10px;
+  padding: 0 14px 0 12px;
   border-radius: 999px;
-  background: var(--slime);
-  color: var(--on-slime-strong);
+  background: var(--raised);
+  box-shadow: inset 0 0 0 1px var(--border);
+  color: var(--strong);
   font-weight: 500;
 }
 
 .card .run svg {
-  fill: currentColor;
+  fill: var(--here-bar);
 }
 
 .card .run:disabled {
@@ -740,16 +1067,16 @@ main {
   width: fit-content;
   max-width: 100%;
   overflow-x: auto;
-  gap: 2px;
+  gap: 4px;
+  /* Room for the shadow of the one that's open, which what scrolls would cut off. */
   padding: 3px;
+  margin: -3px -3px 11px;
   border-radius: 999px;
-  background: var(--well);
-  margin-bottom: 14px;
 }
 
 .switcher button {
-  height: 28px;
-  padding-inline: 12px;
+  height: 32px;
+  padding-inline: 14px;
   border: 0;
   border-radius: 999px;
   background: none;
@@ -759,9 +1086,13 @@ main {
   cursor: pointer;
 }
 
+/* The one that's open is lifted off the page, as the card under it is. */
 .switcher button[aria-selected="true"] {
-  background: var(--slime);
-  color: var(--on-slime-strong);
+  background: var(--raised);
+  box-shadow:
+    inset 0 0 0 1px var(--border),
+    0 2px 6px -2px rgb(0 0 0 / 0.25);
+  color: var(--strong);
   font-weight: 500;
 }
 
@@ -872,15 +1203,16 @@ main {
   margin-bottom: 2px;
 }
 
-/* A page in the menu is a row, and the open one a pill of slime, as an example in the playground's list is. Its name starts where the
-   group's does: the pill reaches ten pixels further out. */
+/* A page in the menu is a row, and the open one is set into the page, with a mark of slime at its start, as an example in the
+   playground's list is. Its name starts where the group's does: the row reaches ten pixels further out. */
 .reading > nav a {
+  position: relative;
   display: flex;
   align-items: center;
   min-height: 30px;
   margin-inline: -10px;
   padding: 0 10px;
-  border-radius: 999px;
+  border-radius: 8px;
   text-decoration: none;
   color: var(--text);
 }
@@ -891,16 +1223,22 @@ main {
   }
 }
 
-@media (hover: hover) {
-  .reading > nav a[aria-current="page"]:hover {
-    color: var(--on-slime-strong);
-  }
+.reading > nav a[aria-current="page"] {
+  background: var(--well);
+  color: var(--strong);
+  font-weight: 500;
 }
 
-.reading > nav a[aria-current="page"] {
-  background: var(--slime);
-  color: var(--on-slime-strong);
-  font-weight: 500;
+.reading > nav a[aria-current="page"]::before,
+#playground .examples button[aria-current]::before {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: calc(50% - 7px);
+  width: 3px;
+  height: 14px;
+  border-radius: 999px;
+  background: var(--here-bar);
 }
 
 .library > nav div {
@@ -1045,10 +1383,17 @@ main {
 /* A page of reading is set alike whichever it is, the docs, the library or a page by itself: its title, its headings, its code,
    pictures and tables. What's a kind's own, as the docs' way to the next page, is under `.docs` or `.library`. */
 .reading h1 {
-  font: 620 40px/44px "Fredoka Variable", sans-serif;
+  font: 620 46px/50px "Fredoka Variable", sans-serif;
   letter-spacing: -0.015em;
-  color: var(--slime-text);
+  color: var(--strong);
   margin: 0 0 16px;
+}
+
+/* What's said over a page's title: the group it's in. */
+.reading .over {
+  margin: 0 0 6px;
+  font: 500 13px/18px "Geist Variable", sans-serif;
+  color: var(--slime-text);
 }
 
 .reading h2 {
@@ -1057,10 +1402,11 @@ main {
 }
 
 .reading article > pre {
-  border: 1.5px solid var(--border);
-  border-radius: 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
   padding: 18px 20px;
   margin: 16px 0;
+  box-shadow: var(--lift-low);
 }
 
 /* Code in a line of text is set into it. */
@@ -1077,6 +1423,7 @@ main {
 @media (max-width: 900px) {
   :root {
     --gutter: 16px;
+    --bar-out: 8px;
   }
 
   main {
@@ -1194,12 +1541,12 @@ body.app {
   /* What's on screen now, so the panel at the bottom isn't under a phone's address bar. */
   height: 100vh;
   height: 100dvh;
-  background: var(--card);
 }
 
-/* A tool has the whole window, and its bar starts where its own things do. */
-body.app .nav {
-  padding-inline: var(--gutter);
+/* A tool has the whole window. Its bar is the one every page has, where every page has it, so going to a tool and back moves
+   nothing in the bar but the pill. */
+body.app::before {
+  content: none;
 }
 
 #playground {
@@ -1260,15 +1607,41 @@ body.app .nav {
   align-items: center;
   gap: 8px;
   margin-left: 6px;
-  padding: 0 12px 0 10px;
+  padding: 0 14px 0 12px;
   border-radius: 999px;
-  background: var(--slime);
+  background: linear-gradient(#bde653, #a2d235);
+  box-shadow:
+    inset 0 1px 0 #e2f9a0,
+    inset 0 0 0 1px rgb(108 154 22 / 0.45);
   color: var(--on-slime-strong);
   font-weight: 500;
 }
 
 #playground .tools .run svg {
   fill: currentColor;
+}
+
+/* The keys that run it, said in the button, where there's a keyboard to say it to. */
+.run kbd {
+  display: none;
+}
+
+@media (hover: hover) and (min-width: 901px) {
+  #playground .tools .run {
+    padding-right: 6px;
+  }
+
+  #playground .tools .run kbd {
+    display: block;
+    margin-left: 2px;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: rgb(40 60 0 / 0.16);
+    box-shadow: inset 0 1px 1px rgb(35 60 0 / 0.25);
+    font: 500 11.5px/16px "Geist Variable", sans-serif;
+    color: var(--on-slime);
+    white-space: nowrap;
+  }
 }
 
 #playground .tools .run:disabled {
@@ -1288,8 +1661,9 @@ body.app .nav {
   flex: 1;
   display: flex;
   min-height: 0;
-  /* Under the lowest of the bar's sagging edge. */
-  padding-top: var(--reach);
+  /* Under the lowest of the bar's sagging edge, with a little room, and what's at its sides starts a little lower than the program
+     does: the program is a card between them, lifted off the page. */
+  padding-top: calc(var(--reach) + 10px);
   background: var(--ground);
 }
 
@@ -1300,9 +1674,8 @@ body.app .nav {
   width: 228px;
   flex-shrink: 0;
   /* A name in the list starts at the gutter: the pill around it reaches ten pixels further out. */
-  padding: 16px 10px 16px calc(var(--gutter) - 10px);
+  padding: 14px 14px 16px calc(var(--gutter) - 10px);
   background: var(--ground);
-  border-right: 1px solid var(--divider);
   overflow-y: auto;
 }
 
@@ -1320,9 +1693,10 @@ body.app .nav {
 }
 
 #playground .examples button {
+  position: relative;
   height: 30px;
   padding-inline: 10px;
-  border-radius: 999px;
+  border-radius: 8px;
   text-align: left;
   font: 13px/16px "Geist Variable", sans-serif;
   color: var(--text);
@@ -1330,8 +1704,8 @@ body.app .nav {
 }
 
 #playground .examples button[aria-current] {
-  background: var(--slime);
-  color: var(--on-slime-strong);
+  background: var(--well);
+  color: var(--strong);
   font-weight: 500;
 }
 
@@ -1341,17 +1715,21 @@ body.app .nav {
   display: flex;
   flex-direction: column;
   min-width: 0;
+  border: 1px solid var(--border);
+  border-bottom: 0;
+  border-radius: 14px 14px 0 0;
+  overflow: clip;
+  box-shadow: var(--lift-low);
 }
 
 /* The row the program's name is in: the name is a tab, set in from the row's edges and with room over it, so that it's a tab of the
    editor under it and nothing of the bar's. */
 #playground .files {
   display: flex;
-  align-items: end;
-  height: 46px;
+  align-items: center;
+  height: 48px;
   flex-shrink: 0;
-  padding-left: 12px;
-  background: var(--ground);
+  padding-left: 8px;
   border-bottom: 1px solid var(--divider);
 }
 
@@ -1359,22 +1737,21 @@ body.app .nav {
   display: flex;
   align-items: center;
   gap: 8px;
-  height: 36px;
-  padding-inline: 16px;
-  background: var(--card);
-  border: 1px solid var(--divider);
-  border-bottom: 0;
-  border-radius: 10px 10px 0 0;
-  box-shadow: var(--card) 0 1px 0;
+  height: 30px;
+  padding-inline: 12px;
+  border-radius: 8px;
   font: 13px/16px "JetBrains Mono Variable", monospace;
   color: var(--strong);
+}
+
+/* With more than one file, the one that's shown is set into the row. */
+#playground .files .file:not(:only-of-type) {
+  background: var(--well);
 }
 
 /* A file that isn't the one shown: its name alone, which is pressed to show it. */
 #playground .files .file.other {
   background: none;
-  border-color: transparent;
-  box-shadow: none;
   color: var(--muted);
   cursor: pointer;
 }
@@ -1522,17 +1899,14 @@ body.app .nav {
   width: 340px;
   flex-shrink: 0;
   background: var(--ground);
-  border-left: 1px solid var(--divider);
   overflow-y: auto;
 }
 
 #playground .inspector .title {
   display: flex;
   align-items: center;
-  height: 46px;
   flex-shrink: 0;
-  padding-inline: 16px;
-  border-bottom: 1px solid var(--divider);
+  padding: 16px 16px 2px;
   font: 500 12.5px/16px "Geist Variable", sans-serif;
   color: var(--strong);
 }
@@ -1856,8 +2230,8 @@ pre,
 /* Under the landing page's first screen: a few more things, each a way into the playground or the docs. */
 .landing {
   flex: none;
-  min-height: calc(100vh - 64px - var(--reach, 32px) - 110px);
-  min-height: calc(100svh - 64px - var(--reach, 32px) - 110px);
+  min-height: calc(100vh - var(--bar-end) - var(--reach, 32px) - 110px);
+  min-height: calc(100svh - var(--bar-end) - var(--reach, 32px) - 110px);
 }
 
 .more {
@@ -1866,8 +2240,8 @@ pre,
 
 .more h2 {
   margin: 0 0 16px;
-  font: 600 22px/28px "Fredoka Variable", sans-serif;
-  color: var(--slime-text);
+  font: 600 24px/30px "Fredoka Variable", sans-serif;
+  color: var(--strong);
 }
 
 .more a {
@@ -1875,10 +2249,11 @@ pre,
   flex-direction: column;
   min-width: 0;
   text-decoration: none;
-  border: 1.5px solid var(--border);
-  border-radius: 18px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
   overflow: clip;
   background: var(--card);
+  box-shadow: var(--lift-low);
 }
 
 @media (hover: hover) {
@@ -2029,34 +2404,99 @@ main > .more:last-of-type {
   text-wrap: balance;
 }
 
-/* What it is, said quietly: the example under it is what the page is for. */
+/* What it is, said large at the left, and what to do about it at the right. The example is under both, as wide as the site. */
 .landing {
-  gap: 28px;
-  padding-top: 4px;
+  align-items: stretch;
+  gap: 48px;
+  padding-top: 36px;
 }
 
 .landing .intro {
-  gap: 10px;
+  flex-direction: row;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 48px;
+  width: 100%;
+  max-width: none;
+  text-align: left;
 }
 
 .landing h1 {
-  font-size: 34px;
-  line-height: 40px;
+  font-size: clamp(40px, 5.6vw, 80px);
+  line-height: 1.03;
+  letter-spacing: -0.025em;
+  color: var(--strong);
+  text-wrap: balance;
+}
+
+/* The half of it that's the point, on a line of its own, in the slime's colour. */
+.landing h1 em {
+  display: block;
+  font-style: normal;
+  color: var(--slime-text);
+}
+
+.landing .pitch {
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  width: 340px;
+  flex-shrink: 0;
+  padding-bottom: 10px;
+  font-size: 17px;
+  line-height: 26px;
 }
 
 .landing .ways {
-  padding-top: 8px;
+  justify-content: flex-start;
+  gap: 22px;
+  padding-top: 0;
+}
+
+/* The one thing on the page that's slime, but for the bar. */
+.landing .ways a:first-child {
+  height: 40px;
+  padding-inline: 20px;
+  background: linear-gradient(#bde653, #a2d235);
+  box-shadow:
+    inset 0 1px 0 #e2f9a0,
+    inset 0 0 0 1px rgb(108 154 22 / 0.45),
+    0 10px 22px -8px rgb(90 140 0 / 0.55);
+  font-weight: 600;
+}
+
+.landing .ways a:last-child {
+  color: var(--strong);
+}
+
+.landing .switcher {
+  margin-inline: -3px;
+}
+
+@media (max-width: 1000px) {
+  .landing .intro {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 20px;
+  }
+
+  .landing .pitch {
+    width: auto;
+    max-width: 520px;
+    padding-bottom: 0;
+  }
 }
 
 @media (max-width: 900px) {
-  .landing h1 {
-    font-size: 28px;
-    line-height: 34px;
+  .landing {
+    gap: 28px;
+    padding-top: 8px;
   }
 }
 
 /* A sample in a page of docs is as wide as the text, so what the compiler says of it goes under its code. */
 .reading article > .card {
+  box-shadow: var(--lift-low);
   margin: 20px 0;
 }
 
@@ -2325,14 +2765,34 @@ html {
 .search input {
   width: 240px;
   height: 34px;
-  padding: 0 14px 0 36px;
-  border: 1.5px solid var(--slime-deep);
+  padding: 0 36px 0 36px;
+  border: 0;
   border-radius: 999px;
   background: var(--ground);
   color: var(--strong);
   font: 14px/20px "Geist Variable", sans-serif;
-  box-shadow: inset 0 1px 2px rgb(0 0 0 / 0.12);
+  box-shadow: var(--hole);
   transition: width 200ms ease;
+}
+
+/* The key that goes to it, said at its end until it's gone to. */
+.search kbd {
+  position: absolute;
+  right: 9px;
+  top: 50%;
+  translate: 0 -50%;
+  min-width: 20px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--well);
+  color: var(--muted);
+  font: 500 12px/16px "Geist Variable", sans-serif;
+  text-align: center;
+  pointer-events: none;
+}
+
+.search:focus-within kbd {
+  display: none;
 }
 
 .search .glass {
@@ -2355,7 +2815,9 @@ html {
 .search input:focus {
   outline: none;
   width: 320px;
-  border-color: var(--on-slime-strong);
+  box-shadow:
+    var(--hole),
+    0 0 0 2px var(--on-slime-strong);
 }
 
 .search .found {
@@ -2367,9 +2829,9 @@ html {
   overflow-y: auto;
   padding: 6px;
   background: var(--card);
-  border: 1.5px solid var(--border);
+  border: 1px solid var(--border);
   border-radius: 14px;
-  box-shadow: 0 14px 36px rgb(0 0 0 / 0.16);
+  box-shadow: var(--lift);
   color: var(--text);
 }
 
@@ -2438,7 +2900,7 @@ html {
     height: 34px;
     background: var(--ground);
     color: var(--strong);
-    box-shadow: inset 0 0 0 1.5px var(--slime-deep);
+    box-shadow: var(--hole);
   }
 
   @media (hover: hover) {
@@ -2448,7 +2910,8 @@ html {
   }
 
   .search input,
-  .search .glass {
+  .search .glass,
+  .search kbd {
     display: none;
   }
 
@@ -2460,10 +2923,12 @@ html {
     position: absolute;
     /* Over the bar's places and the theme, whose `view-transition-name` makes each a layer of its own that would show through. */
     z-index: 1;
-    inset: 0 var(--gutter);
+    inset: 0;
     display: flex;
     align-items: center;
-    background: var(--slime);
+    padding-inline: 11px;
+    border-radius: inherit;
+    background: inherit;
   }
 
   .search.open button {
@@ -2487,6 +2952,7 @@ html {
 @media (max-width: 600px) {
   .nav {
     gap: 2px;
+    padding: 0 8px 0 12px;
   }
 
   .nav .wordmark,
@@ -2508,12 +2974,12 @@ html {
     flex-shrink: 0;
     padding-inline: 4px;
     margin-inline: 0;
-    font-size: 13.5px;
+    font-size: 13px;
   }
 
   .nav .wordmark {
-    margin-right: 2px;
-    font-size: 20px;
+    margin-right: 0;
+    font-size: 19px;
   }
 
   .nav .spacer {
@@ -2529,8 +2995,14 @@ html {
     height: 30px;
   }
 
+  /* The theme's is its bubble alone, in a groove no bigger than it. */
   .nav > button {
-    width: 28px;
+    width: 32px;
+    margin-left: 2px;
+  }
+
+  .nav .knob {
+    translate: none;
   }
 }
 
@@ -2645,4 +3117,262 @@ pre span.strong {
   text-decoration-thickness: 1.5px;
   text-underline-offset: 3px;
   text-decoration-skip-ink: none;
+}
+
+/* The credits: a ledger. A part's name stays at the left while its lines go by, and a line is a thing's name, whose it is, and what it
+   gave, with a rule under it. The whole line is the link. */
+.credits {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 1000px;
+  margin-inline: auto;
+}
+
+.credits > header {
+  padding-bottom: 28px;
+}
+
+.credits h1 {
+  margin: 0 0 14px;
+  font: 620 clamp(40px, 5.6vw, 72px) / 1.03 "Fredoka Variable", sans-serif;
+  letter-spacing: -0.025em;
+  color: var(--strong);
+}
+
+.credits > header p {
+  margin: 0;
+  max-width: 460px;
+  font-size: 17px;
+  line-height: 26px;
+}
+
+.credits section {
+  display: grid;
+  grid-template-columns: 240px minmax(0, 1fr);
+  gap: 40px;
+  align-items: start;
+  padding: 36px 0 28px;
+  border-top: 1px solid var(--divider);
+}
+
+.credits .part {
+  position: sticky;
+  top: var(--top);
+}
+
+.credits h2 {
+  margin: 0 0 6px;
+  font: 600 24px/30px "Fredoka Variable", sans-serif;
+  color: var(--strong);
+}
+
+.credits .part p {
+  margin: 0;
+  font-size: 14px;
+  line-height: 21px;
+  color: var(--muted);
+}
+
+.credits ul {
+  margin: -12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.credits li + li {
+  border-top: 1px solid var(--divider);
+}
+
+.credits a {
+  display: grid;
+  grid-template-columns: 200px minmax(0, 1fr) 14px;
+  align-items: baseline;
+  gap: 2px 20px;
+  margin-inline: -12px;
+  padding: 13px 12px;
+  border-radius: 10px;
+  color: var(--text);
+  text-decoration: none;
+}
+
+.credits a b {
+  font: 550 16px/22px "Geist Variable", sans-serif;
+  color: var(--strong);
+}
+
+/* Whose it is, under its name. */
+.credits a i {
+  grid-column: 1;
+  grid-row: 2;
+  font: 13px/18px "Geist Variable", sans-serif;
+  color: var(--faint);
+}
+
+.credits a span {
+  grid-column: 2;
+  grid-row: 1;
+}
+
+.credits a svg {
+  grid-column: 3;
+  grid-row: 1;
+  align-self: center;
+  color: var(--slime-text);
+  opacity: 0;
+  translate: -4px 4px;
+  transition:
+    opacity 160ms,
+    translate 200ms cubic-bezier(0.3, 0.9, 0.4, 1);
+}
+
+@media (hover: hover) {
+  .credits a:hover {
+    background: var(--well);
+  }
+
+  .credits a:hover svg {
+    opacity: 1;
+    translate: none;
+  }
+}
+
+@media (max-width: 760px) {
+  .credits section {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 20px;
+    padding: 28px 0 16px;
+  }
+
+  .credits .part {
+    position: static;
+  }
+
+  .credits a {
+    grid-template-columns: 120px minmax(0, 1fr);
+  }
+
+  .credits a svg {
+    display: none;
+  }
+}
+
+/* What's pointed at and what's pressed, said the same way all over the site. A thing of slime swells a little and is brighter, and
+   pressed it's squashed. A thing of the page's own is set into the page, and pressed it gives a little. A row in a list is set in
+   faintly, and a card lifts. Hover only where a pointer hovers. */
+.landing .ways a:first-child,
+#playground .tools .run {
+  transition:
+    scale 220ms cubic-bezier(0.34, 1.6, 0.5, 1),
+    filter 160ms ease-out,
+    box-shadow 200ms ease-out;
+}
+
+.card .run,
+.card .quiet,
+.switcher button,
+.landing .ways a:last-child,
+#playground .tools button:not(.run),
+#playground .examples button,
+.reading > nav a,
+.docs .turn a {
+  transition:
+    background-color 140ms ease-out,
+    color 140ms ease-out,
+    box-shadow 160ms ease-out,
+    scale 160ms ease-out;
+}
+
+.card .quiet,
+#playground .tools button:not(.run),
+.landing .ways a:last-child {
+  border-radius: 999px;
+}
+
+.landing .ways a:last-child {
+  display: flex;
+  align-items: center;
+  height: 40px;
+  margin-inline: -14px;
+  padding-inline: 14px;
+}
+
+.more a {
+  transition:
+    translate 220ms cubic-bezier(0.3, 0.9, 0.4, 1),
+    border-color 160ms ease-out,
+    box-shadow 220ms ease-out;
+}
+
+@media (hover: hover) {
+  .landing .ways a:first-child:hover,
+  #playground .tools .run:not(:disabled):hover {
+    scale: 1.04;
+    filter: brightness(1.06) saturate(1.05);
+  }
+
+  .landing .ways a:first-child:hover {
+    box-shadow:
+      inset 0 1px 0 #e2f9a0,
+      inset 0 0 0 1px rgb(108 154 22 / 0.45),
+      0 14px 28px -8px rgb(90 140 0 / 0.7);
+  }
+
+  #playground .tools .run:not(:disabled):hover {
+    box-shadow:
+      inset 0 1px 0 #e2f9a0,
+      inset 0 0 0 1px rgb(108 154 22 / 0.45),
+      0 8px 18px -8px rgb(90 140 0 / 0.7);
+  }
+
+  .card .run:not(:disabled):hover {
+    background: var(--well);
+    box-shadow: inset 0 0 0 1px var(--here-bar);
+  }
+
+  .card .quiet:hover,
+  #playground .tools button:not(.run):hover,
+  .landing .ways a:last-child:hover,
+  .switcher button:not([aria-selected="true"]):hover {
+    background: var(--well);
+    color: var(--strong);
+  }
+
+  #playground .examples button:not([aria-current]):hover,
+  .reading > nav a:not([aria-current="page"]):hover {
+    background: color-mix(in srgb, var(--well) 60%, transparent);
+    color: var(--strong);
+  }
+
+  .docs .turn a:hover {
+    color: var(--strong);
+  }
+
+  .more a:hover {
+    translate: 0 -2px;
+    border-color: var(--here-bar);
+    box-shadow: var(--lift);
+  }
+}
+
+.landing .ways a:first-child:active,
+#playground .tools .run:not(:disabled):active {
+  scale: 0.97 0.94;
+  filter: brightness(0.97);
+  transition-duration: 70ms;
+}
+
+:is(.card .run, .card .quiet, .switcher button, #playground .tools button:not(.run), .landing .ways a:last-child):not(:disabled):active {
+  scale: 0.96;
+  transition-duration: 70ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .landing .ways a,
+  .more a,
+  .card .run,
+  .switcher button,
+  #playground .tools button {
+    transition: none;
+  }
 }

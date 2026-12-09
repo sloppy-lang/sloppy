@@ -12,6 +12,8 @@ const inOrder = groups.flatMap(group => group.pages);
 const here = inOrder.findIndex(page => page.href === at);
 const previous = inOrder[here - 1];
 const next = inOrder[here + 1];
+// The group the page is in, which is said over its title.
+const group = groups.find(group => group.pages.some(page => page.href === at));
 // Each `##`, with the `###`s under it.
 const toc: Part[] = [];
 for (const heading of headings) {
@@ -34,6 +36,7 @@ for (const heading of headings) {
       }
     </nav>
     <article>
+      {group && <p class="over">{group.name}</p>}
       <h1>{title}</h1>
       <slot />
       <div class="turn">
