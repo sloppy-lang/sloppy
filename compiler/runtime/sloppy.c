@@ -49,14 +49,9 @@ static _Thread_local _Atomic uint64_t sl_alloc_count, sl_free_count;
  *
  * Under ASan everything goes to malloc, so that it can still see a use after free.
  */
-#if defined(__SANITIZE_ADDRESS__)
+#ifdef SL_ASAN
 #define SL_SANITIZED 1
-#elif defined(__has_feature)
-#if __has_feature(address_sanitizer)
-#define SL_SANITIZED 1
-#endif
-#endif
-#ifndef SL_SANITIZED
+#else
 #define SL_SANITIZED 0
 #endif
 
@@ -2620,7 +2615,7 @@ void sl_print_trace(void) {}
 
 /* Dying of a signal would otherwise say nothing, and a program with no one watching has only what it wrote down. ASan has its own, which says more. */
 /* WebAssembly has no signals: a trap there ends the module, and the host says why. */
-#if !defined(__SANITIZE_ADDRESS__) && !(defined(__has_feature) && __has_feature(address_sanitizer)) && !defined(__wasi__)
+#if !defined(SL_ASAN) && !defined(__wasi__)
 #include <signal.h>
 #include <unistd.h>
 #ifdef __linux__

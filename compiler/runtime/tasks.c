@@ -76,24 +76,11 @@
 #define MAP_STACK 0 /* macOS has no such flag, and doesn't need one */
 #endif
 
-#if defined(__has_feature)
-#if __has_feature(address_sanitizer)
-#define SL_ASAN 1
-#endif
-#endif
-
+/* SL_ASAN and SL_TSAN are sloppy.h's. */
 #ifdef SL_ASAN
 void __sanitizer_start_switch_fiber(void **fake_stack_save, const void *bottom, size_t size);
 void __sanitizer_finish_switch_fiber(void *fake_stack_save, const void **bottom_old, size_t *size_old);
 void __asan_unpoison_memory_region(void const volatile *addr, size_t size);
-#endif
-
-#if defined(__SANITIZE_THREAD__)
-#define SL_TSAN 1
-#elif defined(__has_feature)
-#if __has_feature(thread_sanitizer)
-#define SL_TSAN 1
-#endif
 #endif
 
 #ifdef SL_TSAN

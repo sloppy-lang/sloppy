@@ -53,13 +53,29 @@ _Noreturn void sl_invariant_failed(const char *what) __attribute__((cold, noinli
 /* The text is its own array, not a literal: a literal stays in the program even when the function that used it is left out, and hello world would carry `Weak`'s texts. */
 #define SL_INVARIANT(condition) do { if (SL_UNLIKELY(!(condition))) { static const char sl_what[] __attribute__((aligned(1))) = __FILE_NAME__ ":" SL_TEXT_OF(__LINE__) ": " #condition; sl_invariant_failed(sl_what); } } while (0)
 
-/* The same, for checks that showed up in a timing and would otherwise have to go: only a `--sanitize` build, which the tests run under, checks these. */
-#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
-#define SL_INVARIANT_SLOW(condition) SL_INVARIANT(condition)
+/*
+ * SL_ASAN and SL_TSAN are defined in a build under AddressSanitizer or ThreadSanitizer, and everything else asks these. gcc says so with a macro, and clang with
+ * `__has_feature`, which gcc only has from 14. An `#if` is read whole even where `defined(__has_feature)` is false, so asking both on one line is an error in an
+ * older gcc: `__has_feature` is only ever asked in an `#if` of its own.
+ */
+#if defined(__SANITIZE_ADDRESS__)
+#define SL_ASAN 1
 #elif defined(__has_feature)
-#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
-#define SL_INVARIANT_SLOW(condition) SL_INVARIANT(condition)
+#if __has_feature(address_sanitizer)
+#define SL_ASAN 1
 #endif
+#endif
+#if defined(__SANITIZE_THREAD__)
+#define SL_TSAN 1
+#elif defined(__has_feature)
+#if __has_feature(thread_sanitizer)
+#define SL_TSAN 1
+#endif
+#endif
+
+/* The same, for checks that showed up in a timing and would otherwise have to go: only a `--sanitize` build, which the tests run under, checks these. */
+#if defined(SL_ASAN) || defined(SL_TSAN)
+#define SL_INVARIANT_SLOW(condition) SL_INVARIANT(condition)
 #endif
 #ifndef SL_INVARIANT_SLOW
 #define SL_INVARIANT_SLOW(condition) ((void)0)

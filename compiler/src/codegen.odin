@@ -12648,7 +12648,7 @@ emit_repeat_runtime :: proc(b: ^strings.Builder) {
 	strings.write_string(b, REPEAT_TESTS_END)
 }
 
-REPEAT_TESTS_START :: `#if defined(__SANITIZE_ADDRESS__) || (defined(__has_feature) && __has_feature(address_sanitizer))
+REPEAT_TESTS_START :: `#ifdef SL_ASAN
 int __lsan_do_recoverable_leak_check(void);
 #endif
 static int sl_repeats = 1;
@@ -12699,7 +12699,7 @@ REPEAT_TESTS_LEAKS :: `      if (getenv("SLOPPY_CHECK_LEAKS") && sl_live_objects
         sl_report_leaks();
         passed = false;
       }
-#if defined(__SANITIZE_ADDRESS__) || (defined(__has_feature) && __has_feature(address_sanitizer))
+#ifdef SL_ASAN
       if (__lsan_do_recoverable_leak_check()) passed = false;
 #endif
 `

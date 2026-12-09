@@ -12,8 +12,20 @@ import "core:time"
 // Every piece of C, and every file, that a build writes into the cache is hashed into the cache's name, so changing one can't reuse an object built from the old.
 @(test)
 everything_in_the_cache_is_in_its_name :: proc(t: ^testing.T) {
-	written: [dynamic]string
+	written := written_to_the_cache()
 	defer delete(written)
+	hashes := BUILT_IN_HASHES
+	zstd_hashes := ZSTD_HASHES
+	brotli_hashes := BROTLI_HASHES
+	for text in written {
+		if text == "" do continue
+		hashed := hash.fnv64a(transmute([]u8)text)
+		testing.expectf(t, slice.contains(hashes[:], hashed) || slice.contains(zstd_hashes[:], hashed) || slice.contains(brotli_hashes[:], hashed),"built in and written to the cache, but not in BUILT_IN_HASHES: %q", text[:min(len(text), 200)])
+	}
+}
+
+// Every piece of C, and every file, that a build writes into the cache.
+written_to_the_cache :: proc() -> (written: [dynamic]string) {
 	append(&written, RUNTIME_C, RUNTIME_H, RUNTIME_PG_H, RUNTIME_SQLITE_H, RUNTIME_DB_H, RUNTIME_VECTOR_H, TASKS_LIB.c, TASKS_LIB.h, UNICODE_LIB.c, UNICODE_LIB.h)
 	for lib in LIBRARIES do append(&written, lib.c, lib.h, lib.sqlite_c, lib.postgres_c)
 	append(&written, TLS_LIB.c, FETCH_TLS_LIB.c, NET_TLS_LIB.c, CRYPTO_OPENSSL_LIB.c, TLS_CLIENT_H, KTLS_H, FETCH_H2_C, HTTP_H2_LIB.c, H2_C, H2_H, HPACK_C, HPACK_H)
@@ -23,14 +35,52 @@ everything_in_the_cache_is_in_its_name :: proc(t: ^testing.T) {
 	for files in ([][][2]string{ZSTD_HEADERS, ZSTD_DECODER_C, ZSTD_ENCODER_C}) do for file in files do append(&written, file[1])
 	append(&written, BROTLI_DICTIONARY_GZ)
 	for files in ([][][2]string{BROTLI_HEADERS, BROTLI_DECODER_C}) do for file in files do append(&written, file[1])
-	hashes := BUILT_IN_HASHES
-	zstd_hashes := ZSTD_HASHES
-	brotli_hashes := BROTLI_HASHES
-	for text in written {
-		if text == "" do continue
-		hashed := hash.fnv64a(transmute([]u8)text)
-		testing.expectf(t, slice.contains(hashes[:], hashed) || slice.contains(zstd_hashes[:], hashed) || slice.contains(brotli_hashes[:], hashed),"built in and written to the cache, but not in BUILT_IN_HASHES: %q", text[:min(len(text), 200)])
+	return
+}
+
+// The `#if` and `#elif` lines of `c`, each with the lines a backslash continues it onto, that ask a feature-test macro such as `__has_feature(...)` and whether it's
+// defined in the same expression. A preprocessor reads the whole expression whatever `defined` says, so where the macro isn't defined, as `__has_feature` isn't in
+// gcc before 14, the call is a syntax error and the file doesn't compile. It's asked in an `#if` of its own instead.
+features_asked_unguarded :: proc(c: string, allocator := context.allocator) -> []string {
+	FEATURE_TESTS :: [?]string{"__has_feature", "__has_extension", "__has_builtin", "__has_attribute", "__has_c_attribute", "__has_cpp_attribute", "__has_include", "__has_include_next", "__has_warning"}
+	found := make([dynamic]string, allocator)
+	rest := c
+	for rest != "" {
+		line, _ := strings.split_lines_iterator(&rest)
+		whole := line
+		for strings.has_suffix(whole, "\\") && rest != "" {
+			next, _ := strings.split_lines_iterator(&rest)
+			whole = strings.concatenate({whole[:len(whole) - 1], " ", next}, context.temp_allocator)
+		}
+		directive := strings.trim_left_space(strings.trim_prefix(strings.trim_left_space(whole), "#"))
+		if !strings.has_prefix(directive, "if") && !strings.has_prefix(directive, "elif") do continue
+		squeezed, _ := strings.remove_all(directive, " ", context.temp_allocator)
+		for name in FEATURE_TESTS {
+			// `__has_include(` is in `__has_include_next(` too, and the other way around isn't, so each is looked for with what comes after it.
+			if !strings.contains(squeezed, strings.concatenate({name, "("}, context.temp_allocator)) do continue
+			if strings.contains(squeezed, strings.concatenate({"defined(", name, ")"}, context.temp_allocator)) || strings.contains(directive, strings.concatenate({"defined ", name}, context.temp_allocator)) {
+				append(&found, strings.clone(whole, allocator))
+				break
+			}
+		}
 	}
+	return found[:]
+}
+
+// What every build compiles, and the C the generator writes around a test that's run again and again, asks a feature-test macro in an `#if` of its own, so an older
+// gcc reads it. gcc 13 has no `__has_feature`, and `#if !(defined(__has_feature) && __has_feature(address_sanitizer))` in sloppy.c failed every build with it.
+// This reads the text, as no compiler here can be made to lack the macro: `-U` doesn't remove a built-in one.
+@(test)
+the_runtime_and_libraries_ask_a_feature_in_an_if_of_its_own :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	written := written_to_the_cache()
+	append(&written, REPEAT_TESTS_START, REPEAT_TESTS_LEAKS, REPEAT_TESTS_WAIT, REPEAT_TESTS_END)
+	for text in written {
+		for line in features_asked_unguarded(text) do testing.expectf(t, false, "a feature asked where it may not be defined, which an older gcc can't read: %s", line)
+	}
+	// And that it finds them, on one line and over two, and lets through one asked in an `#if` of its own, or behind `__clang__`.
+	found := features_asked_unguarded("#if !defined(__SANITIZE_ADDRESS__) && !(defined(__has_feature) && __has_feature(address_sanitizer))\n#endif\n#  elif defined __has_builtin && \\\n  __has_builtin(__builtin_expect)\n#if defined(__has_include)\n#if __has_include(<linux/tls.h>)\n#endif\n#endif\n#ifdef __clang__\n#if __has_warning(\"-Wreturn-mismatch\")\n#endif\n#endif\n")
+	testing.expectf(t, len(found) == 2 && strings.contains(found[0], "address_sanitizer") && strings.contains(found[1], "__builtin_expect"), "%v", found)
 }
 
 // The lines of `c` that call the system for a stream socket, where the runtime's `sl_io_` call of the same name, in tasks.h, is what's wanted: that one place is
