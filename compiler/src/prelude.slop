@@ -2881,25 +2881,33 @@ fn Atom.$changed(self, before: T, value: T, seen: int, shared: bool) {
 
 // A number that every task and core can add to at once, as a count of hits or a total of bytes: `let hits = Counter.new()`, then `hits.add(1)` from anywhere,
 // and `hits.get()`. An add costs what a `get` costs, the one lock a reader takes and no function to call, and nothing at all while the counter hasn't gone to
-// another core. So it can be called from inside any `update`, of an `Atom`, an `Atom.leaf` or a `SharedMap`. It wraps around past the largest `int` and the
-// smallest, and never panics, as counting shouldn't stop a program. Like an `Atom`, it's made once and captured or passed, and can't be a top-level `let`.
-opaque type Counter = { cell: $Erased }
+// another core. So it can be called from inside any `update`, of an `Atom`, an `Atom.leaf` or a `SharedMap`. Like an `Atom`, it's made once and captured or
+// passed, and can't be a top-level `let`. It's an `int`, which wraps around past the largest and the smallest and never panics, as counting shouldn't stop a
+// program, or a `float` for a total that isn't whole, as of seconds: `Counter.new(value: 0.0)`, or `Counter.new<float>()`, at the same cost. That doesn't wrap:
+// past the largest `float` it's infinity, and once it's NaN, as after adding NaN or both infinities, it stays NaN until it's `set`.
+opaque type Counter<T: Arithmetic = int> = { cell: $Erased }
 
-fn Counter.new(value: int = 0): Counter { return Counter { cell: $as<$AtomCell<int>, $Erased>($AtomCell { value, changes: 0 }) } } // starting at `value`
-fn Counter.add(self, by: int) { // adds `by`, which can be negative, wrapping around
-  let cell = $as<$Erased, $AtomCell<int>>(self.cell)
+fn Counter.new(value: T = 0): Counter<T> { // starting at `value`; `T` is `int` or `float`
+  match type T { int => {}, float => {} }
+  return Counter { cell: $as<$AtomCell<T>, $Erased>($AtomCell { value, changes: 0 }) }
+}
+fn Counter.add(self, by: T) { // adds `by`, which can be negative, wrapping around for an `int`
+  let cell = $as<$Erased, $AtomCell<T>>(self.cell)
   $atomRead(self.cell)
-  cell.value = cell.value +% by
+  cell.value = match type T {
+    int => cell.value +% by
+    float => cell.value + by
+  }
   $atomReadDone(self.cell)
 }
-fn Counter.set(self, value: int) { // replaces the count, as for a gauge or a reset
-  let cell = $as<$Erased, $AtomCell<int>>(self.cell)
+fn Counter.set(self, value: T) { // replaces the count, as for a gauge or a reset
+  let cell = $as<$Erased, $AtomCell<T>>(self.cell)
   $atomRead(self.cell)
   cell.value = value
   $atomReadDone(self.cell)
 }
-fn Counter.get(self): int { // the count now, which another core may change at once
-  let cell = $as<$Erased, $AtomCell<int>>(self.cell)
+fn Counter.get(self): T { // the count now, which another core may change at once
+  let cell = $as<$Erased, $AtomCell<T>>(self.cell)
   $atomRead(self.cell)
   let value = cell.value
   $atomReadDone(self.cell)

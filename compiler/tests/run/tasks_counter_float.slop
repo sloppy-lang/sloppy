@@ -1,0 +1,77 @@
+// A `Counter<float>`: a total that isn't whole, added to from any core and from inside any `update`, as an `int` one is. It doesn't wrap: it goes to
+// infinity, and NaN stays until it's set.
+import std/tasks { Atom, Counter }
+import std/collections { SharedMap }
+
+fn numbers(n: int): List<int> {
+  let out: MutList<int> = MutList.empty()
+  for i in 0..n { out.push(i) }
+  return out.freeze()
+}
+
+type Totals = { seconds: Counter<float>, hits: Counter }
+
+fn main() {
+  // On one thread, made each way there is.
+  let seconds = Counter.new(value: 0.0)
+  seconds.add(1.5)
+  seconds.add(2.25)
+  print("${seconds.get()}") // expect: 3.75
+  seconds.add(-4.0)
+  print("${seconds.get()}") // expect: -0.25
+  seconds.set(10.5)
+  let empty: Counter<float> = Counter.new()
+  print("${seconds.get()} ${Counter.new<float>().get()} ${empty.get()} ${Counter.new(value: 0.5).get()}") // expect: 10.5 0.0 0.0 0.5
+  let totals = Totals { seconds: Counter.new(), hits: Counter.new() }
+  totals.seconds.add(0.5)
+  totals.hits.add(2)
+  print("${totals.seconds.get()} ${totals.hits.get()}") // expect: 0.5 2
+
+  // Past the largest float it's infinity, and stays there. Infinity and its negative make NaN, which nothing added changes, and `set` replaces.
+  let big = Counter.new(value: 1.7976931348623157e308)
+  big.add(1.7976931348623157e308)
+  print("${big.get()} ${big.get().isFinite()}") // expect: inf false
+  big.add(-1.0)
+  print("${big.get()}") // expect: inf
+  big.add(-1.0 / 0.0)
+  print("${big.get().isNaN()}") // expect: true
+  big.add(1.0)
+  print("${big.get().isNaN()}") // expect: true
+  big.set(2.0)
+  big.add(0.0 / 0.0)
+  print("${big.get().isNaN()}") // expect: true
+  big.set(-0.0)
+  big.add(1.0)
+  print("${big.get()}") // expect: 1.0
+
+  // A million adds of 1.0 across every core, and nothing's lost: each total is a whole number well inside what a float holds exactly.
+  let total = Counter.new(value: 0.0)
+  let _ = numbers(100).parallelMap(n => {
+    for _ in 0..10000 { total.add(1.0) }
+    return n
+  })
+  print("${total.get()}") // expect: 1000000.0
+
+  // Halves and quarters too, which a float holds exactly, from inside any `update`, shared or not: an `Atom`'s, a leaf's and a `SharedMap`'s.
+  let sum = Counter.new(value: 0.0)
+  let tally = Atom.new(0)
+  let line = Atom.leaf(0)
+  let map: SharedMap<int, int> = SharedMap.empty()
+  let _ = numbers(20000).parallelMap(n => {
+    sum.add(0.5)
+    if n % 10 == 0 { tally.update(t => {
+      sum.add(0.25)
+      t + 1
+    }) }
+    if n % 100 == 0 { line.update(l => {
+      sum.add(1000.0)
+      l + 1
+    }) }
+    if n % 1000 == 0 { map.update(n % 7, was => {
+      sum.add(-2.0)
+      (was ?? 0) + 1
+    }) }
+    return n
+  })
+  print("${sum.get()} ${tally.get()} ${line.get()}") // expect: 210460.0 2000 200
+}

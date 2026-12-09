@@ -69,6 +69,8 @@ fn main() {
 }
 ```
 
+A `Counter<float>`, made with `Counter.new(value: 0.0)`, is a total that isn't whole, such as seconds, at the same cost. It doesn't wrap: past the largest `float` it's infinity, and once NaN is added it stays NaN until it's `set`.
+
 `Atom.leaf(value)` is an `Atom` for a library's own bookkeeping, such as a cache's place in its eviction line, which has to change from inside another `Atom`'s `update`. Its lock is taken last, so in return its own `update` can't change another `Atom` or `SharedMap` that has gone to another core, which is a panic. Reading one, and adding to a `Counter`, are fine.
 
 A [`SharedMap`](/library/collections#SharedMap)'s `change` is an `update` that can also take the key out, by returning `None`, to look at an entry and remove it in one step. `hashOf(value)`, from `import std/collections`, is the number a map places a key by, for spreading something over parts as a `SharedMap` does: `counters[hashOf(key) % counters.length]`.

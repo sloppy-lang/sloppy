@@ -2,7 +2,7 @@ import std/tasks { Atom, Counter }
 import std/collections { MutMap, hashOf }
 
 // A `Counter` is made to be changed from anywhere, as an `Atom` is, an `Atom.leaf` holds what an `Atom` can, and `hashOf` takes what a map's keys can be.
-let HITS = Counter.new() // error: `HITS` would be shared by the whole program, and `Counter` can change
+let HITS = Counter.new() // error: `HITS` would be shared by the whole program, and `Counter<int>` can change
 
 fn aLeafHoldsWhatAnAtomDoes() {
   let a = Atom.leaf(MutMap.empty<string, int>()) // error: an `Atom` can't hold `MutMap<string, int>`, because it can change

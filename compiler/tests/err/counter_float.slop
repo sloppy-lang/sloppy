@@ -1,0 +1,11 @@
+import std/tasks { Counter }
+
+// A `Counter` is an `int` or a `float`, and what isn't a number is refused where it's made. A `float` one gives a `float`, and isn't an `int` one.
+fn notText() {
+  let _ = Counter.new(value: "x") // error: `Counter` needs its `T` to be a number, and `string` isn't
+}
+
+fn notMixed(c: Counter<float>, n: Counter) {
+  let _: int = c.get() // error: expected `int`, but this is `float`
+  let _: Counter<float> = n // error: expected `Counter<float>`, but this is `Counter<int>`
+}

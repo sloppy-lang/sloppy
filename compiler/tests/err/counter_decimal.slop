@@ -1,0 +1,12 @@
+import std/tasks { Counter }
+import std/decimal { Decimal }
+
+// A number that's neither an `int` nor a `float` is refused where a `Counter` of it is asked for.
+fn notDecimal(d: Decimal) {
+  let c = Counter.new(value: d) // error: `Counter.new` doesn't take `Decimal`, as no arm of its `match type` does
+  let _ = c
+}
+
+fn main() {
+  notDecimal(Decimal.parse("1.5").expect("it's a number")) // related `notDecimal(Decimal.parse("1.5").expect("it's a number"))`: `notDecimal` is asked for here
+}
