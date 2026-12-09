@@ -993,7 +993,8 @@ fn textIn(compiled: string, i: int): (int, int) {
 
 // A value from text a pattern wrote, for a library that has checked `pattern` with `$readProblem` and parsed it with `$compile`. Each number is
 // as many digits as the pattern writes, a name as it writes it, or an offset in its letter's form, and nothing else may be there. An `Err` is in words
-// for whoever sent the text: what was expected, with an example, and what's wrong.
+// for whoever sent the text: what was expected, with an example, and where it went wrong. It never says the text, or a number read from it, as a
+// client is told it and the text may be something that shouldn't be said back.
 pub fn $read<T>(text: string, pattern: string, compiled: string): Result<T, string> {
   return match type T {
     PlainDate => readAs(text, pattern, compiled, "PlainDate", f => f.date())
@@ -1008,13 +1009,14 @@ pub fn $read<T>(text: string, pattern: string, compiled: string): Result<T, stri
 }
 
 fn readAs<V>(text: string, pattern: string, compiled: string, of: string, made: fn(Fields): Result<V, Error>): Result<V, string> {
-  let fields = readFields(text, compiled) else why { return Err(unread(text, pattern, of, why)) }
-  let value = made(fields) else e { return Err(unread(text, pattern, of, e.message())) }
+  let fields = readFields(text, compiled) else why { return Err(unread(pattern, of, why)) }
+  // What `made` says is about the numbers read, as "2026-11 has no day 32", so only that there's no such one is said.
+  let value = made(fields) else { return Err(unread(pattern, of, "")) }
   return Ok(value)
 }
 
-// What's said of text a pattern can't read: what it is, what was wanted, an example of that, and why.
-fn unread(text: string, pattern: string, of: string, why: string): string {
+// What's said of text a pattern can't read: what was wanted, an example of that, and why, or that there's no such one.
+fn unread(pattern: string, of: string, why: string): string {
   let what = match of {
     "PlainDate" => "a date"
     "PlainYearMonth" => "a month"
@@ -1026,15 +1028,7 @@ fn unread(text: string, pattern: string, of: string, why: string): string {
   }
   // A day past 12, so that which of its numbers is the day is plain.
   let example = formatAs(pattern, of, PlainDate { year: 2026, month: 11, day: 24 }, PlainTime { hour: 14, minute: 5, second: 9, nanosecond: 123456789 }, 0, "UTC")
-  return "`${shortened(text, 0, 40)}` isn't ${what} written as `${pattern}`, such as `${example}`: ${why}"
-}
-
-// Up to `most` bytes of `text` from `at`, cut where a character starts, with `…` if there's more.
-fn shortened(text: string, at: int, most: int): string {
-  if text.length - at <= most { return text.slice(at) }
-  var end = at + most
-  while end > at && text.byteAt(end) >= 0x80 && text.byteAt(end) < 0xC0 { end -= 1 }
-  return "${text.slice(at, to: end)}…"
+  return "this isn't ${what} written as `${pattern}`, such as `${example}`: ${if why.isEmpty() { "there's no such ${what.stripPrefix("a ") ?? what}" } else { why }}"
 }
 
 // Which of what a pattern can read a number goes in.
@@ -1141,10 +1135,10 @@ fn numberAt(compiled: string, i: int): bool {
   return b == 0x79 || b == 0x64 || b == 0x44 || b == 0x48 || b == 0x68 || b == 0x6D || b == 0x73 || b == 0x53 // y d D H h m s S
 }
 
-// What's at `at`, for saying where it went wrong.
+// Where it went wrong, and not what's there.
 fn seenAt(text: string, at: int, wanted: string): string {
   if at >= text.length { return "it ends where the ${wanted} goes" }
-  return "there's `${shortened(text, at, 12)}` at byte ${at}, where the ${wanted} goes"
+  return "the ${wanted} goes at byte ${at}, and isn't there"
 }
 
 fn readFields(text: string, compiled: string): Result<Fields, string> {
@@ -1157,7 +1151,7 @@ fn readFields(text: string, compiled: string): Result<Fields, string> {
       let length = to - from
       if !matchesAt(text, at, compiled, from, length) {
         let literal = compiled.slice(from, to: to)
-        return Err(if at >= text.length { "it ends where `${literal}` goes" } else { "there's `${shortened(text, at, 12)}` at byte ${at}, where `${literal}` goes" })
+        return Err(if at >= text.length { "it ends where `${literal}` goes" } else { "`${literal}` goes at byte ${at}, and isn't there" })
       }
       at += length
       i = to
@@ -1166,7 +1160,7 @@ fn readFields(text: string, compiled: string): Result<Fields, string> {
       i += 2
     }
   }
-  if at < text.length { return Err("there's `${shortened(text, at, 12)}` at byte ${at}, after all the pattern has") }
+  if at < text.length { return Err("there's more from byte ${at}, after all the pattern has") }
   return Ok(out)
 }
 
@@ -1305,13 +1299,13 @@ fn signedAt(text: string, at: int, hourDigits: int, colon: bool, minutes: bool, 
     if colon && !hasAt(text, end, ":") { break }
     let got = digitsAt(text, from, 2, 2, "offset") else { break }
     let (n, next) = got
-    if n > 59 { return Err("the offset ${text.slice(at, to: next)} has ${n} ${if parts == 1 { "minutes" } else { "seconds" }}") }
+    if n > 59 { return Err("the offset's ${if parts == 1 { "minutes" } else { "seconds" }} are past 59") }
     total += if parts == 1 { n * 60 } else { n }
     end = next
     parts += 1
   }
   if minutes && parts == 1 { return Err(seenAt(text, end, "offset's minutes")) }
-  if hours > 23 { return Err("the offset ${text.slice(at, to: end)} is more than 23 hours") }
+  if hours > 23 { return Err("the offset is more than 23 hours") }
   return Ok((if negative { -total } else { total }, end))
 }
 

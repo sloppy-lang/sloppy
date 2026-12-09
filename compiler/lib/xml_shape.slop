@@ -895,7 +895,7 @@ fn variantFrom<U>(element: Element, plan: Plan, r: Reading): U? {
     }
     k += 1
   }
-  r.fail(element, None, -1, "`<${element.name}>` isn't one of ${plan.variants.map(v => "`<${v.step.local}>`").join(", ")}, which is what a `${shortName(plan.named)}` is")
+  r.fail(element, None, -1, "`<${element.name}>` isn't one of ${plan.variants.map(v => "`<${v.step.local}>`").join(", ")}")
   return None
 }
 
