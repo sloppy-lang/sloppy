@@ -1004,7 +1004,7 @@ compile :: proc(path, c_source: string, options: Options) -> string {
 	// lld links a debug build in half the time GNU ld takes, so it's used when it's there. A release build keeps the system's linker, unless it's ThinLTO.
 	lld := thin
 	when ODIN_OS == .Linux {
-		if !options.release && !wasm && !strings.contains(cc, "zig") && on_path("ld.lld") do lld = true
+		if !options.release && !wasm && !strings.contains(cc, "zig") && finds_lld(cc_words) do lld = true
 	}
 	packed := packs_relocations(cc_info, options, lld)
 	// GNU ld looks through an archive once, for what's wanted by then, so two that each need the other fail whichever comes first. In a group it goes
@@ -1248,7 +1248,7 @@ links_thin :: proc(cc: string, options: Options) -> bool {
 	when ODIN_OS != .Linux do return false
 	if cross_target != "" || options.sanitize || options.tsan || options.static do return false
 	if os.get_env("SLOPPY_ONE_FILE", context.temp_allocator) != "" do return false
-	return filepath.base(strings.fields(cc)[0]) == "clang" && on_path("ld.lld")
+	return filepath.base(strings.fields(cc)[0]) == "clang" && finds_lld(strings.fields(cc, context.temp_allocator))
 }
 
 // Whether a release build's relative relocations are packed (`-z pack-relative-relocs`, DT_RELR). A position-independent program's pointers in
@@ -1331,6 +1331,19 @@ elf_section_size :: proc(elf: []byte, name: string) -> int {
 		if string(elf[start:start + len(name)]) == name && elf[start + len(name)] == 0 do return bytes
 	}
 	return -1
+}
+
+// Whether the C compiler can link with lld, as `-fuse-ld=lld`: `ld.lld` is on the `PATH`, or the C compiler finds it where it looks for its own tools. clang looks
+// beside itself, and Ubuntu's `lld-18` puts `ld.lld` beside `clang-18`, in /usr/lib/llvm-18/bin, with only `ld.lld-18` on the `PATH`. gcc names a tool it
+// didn't find as it was asked, and finds lld on the `PATH`. A build asks once, and only runs the C compiler to ask where `ld.lld` isn't on the `PATH`.
+finds_lld :: proc(cc_words: []string) -> bool {
+	if on_path("ld.lld") do return true
+	command := make([dynamic]string, context.temp_allocator)
+	append(&command, ..cc_words)
+	append(&command, "-print-prog-name=ld.lld")
+	said := run_child(command[:], capture = true, timeout_seconds = 10)
+	found := strings.trim_space(string(said.stdout))
+	return said.cant_start == "" && said.code == 0 && filepath.is_abs(found) && path_exists(found)
 }
 
 on_path :: proc(program: string) -> bool {

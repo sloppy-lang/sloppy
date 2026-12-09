@@ -3,6 +3,7 @@ package sloppy
 
 import "core:fmt"
 import "core:hash"
+import "core:log"
 import "core:mem/virtual"
 import "core:os"
 import "core:path/filepath"
@@ -4005,6 +4006,19 @@ a_program_cut_into_empty_files_builds :: proc(t: ^testing.T) {
 	_ = os.remove_all(cache)
 }
 
+// Whether a big release build is cut into files here, which takes clang and lld, as `links_thin` says. Where it isn't, a test of those files says so in the log
+// and checks nothing, except on GitHub's runners, where the setup action installs both, so not finding them is a failure.
+release_builds_split :: proc(t: ^testing.T) -> bool {
+	cc := os.get_env("SLOPPY_CC", context.temp_allocator)
+	if cc == "" do cc = "clang"
+	words := strings.fields(cc, context.temp_allocator)
+	if filepath.base(words[0]) == "clang" && finds_lld(words) do return true
+	why := fmt.tprintf("a release build is only cut into files by clang with lld, and here the C compiler is `%s`, %s lld", cc, filepath.base(words[0]) == "clang" ? "which finds no" : "with or without")
+	if os.get_env("GITHUB_ACTIONS", context.temp_allocator) == "true" do testing.expectf(t, false, "%s", why)
+	else do log.warnf("skipped: %s", why)
+	return false
+}
+
 // A release build cut into files for ThinLTO puts each function in the same file whatever it, its types, their fields, a variant, a union's
 // members or an interface's methods are called, so a rename doesn't change what's inlined, and the machine code is the same size. Not the same
 // bytes: ThinLTO orders some of what it makes by the files' names, which a hash of their C, names and all, gives them, so where some data goes
@@ -4012,6 +4026,7 @@ a_program_cut_into_empty_files_builds :: proc(t: ^testing.T) {
 // one shape, one generic function's instances for records of the same field types, aren't all in one file.
 @(test)
 a_rename_leaves_a_split_release_build_as_it_was :: proc(t: ^testing.T) {
+	if !release_builds_split(t) do return
 	program := `type Point = { x: int, y: int }
 type Shape =
   | Dot
@@ -4184,6 +4199,7 @@ fn main() {
 // isn't so of `environ`, and it didn't link.
 @(test)
 a_split_release_build_reads_every_variable :: proc(t: ^testing.T) {
+	if !release_builds_split(t) do return
 	env, cache := fresh_cache("release_environ")
 	split := make([dynamic]string)
 	append(&split, ..env)
@@ -4202,6 +4218,46 @@ fn main() {
 	testing.expectf(t, parts > 2, "it wasn't cut into files: %d", parts)
 	_, stdout, _, _ := exec_through_signals(os.Process_Desc{command = {out}, env = split[:]})
 	testing.expectf(t, string(stdout) == "true\n", "%q", string(stdout))
+	_ = os.remove_all(cache)
+}
+
+// Ubuntu's `lld-18` puts `ld.lld` beside `clang-18`, in /usr/lib/llvm-18/bin, and only `ld.lld-18` on the `PATH`, and clang finds it there. A release build there is
+// still cut into files and linked as ThinLTO, and a debug build by lld. A `PATH` with nothing on it but clang stands for that here.
+@(test)
+lld_that_only_clang_finds_still_links :: proc(t: ^testing.T) {
+	if !release_builds_split(t) do return
+	cc := os.get_env("SLOPPY_CC", context.temp_allocator)
+	if cc == "" do cc = "clang"
+	_, beside, _, _ := exec_through_signals(os.Process_Desc{command = slice.concatenate([][]string{strings.fields(cc), {"-print-prog-name=ld.lld"}})})
+	if !filepath.is_abs(strings.trim_space(string(beside))) {
+		log.warnf("skipped: `%s` doesn't find lld where it looks for its own tools, only on the PATH", cc)
+		return
+	}
+	env, cache := fresh_cache("lld_off_the_path")
+	only_clang := fmt.aprintf("%s/bin", cache)
+	_ = os.make_directory_all(only_clang)
+	clang := ""
+	for dir in strings.split(os.get_env("PATH", context.temp_allocator), ":", context.temp_allocator) do if clang == "" && dir != "" && path_exists(fmt.tprintf("%s/%s", dir, strings.fields(cc)[0])) do clang = fmt.aprintf("%s/%s", dir, strings.fields(cc)[0])
+	testing.expectf(t, os.symlink(clang, fmt.tprintf("%s/%s", only_clang, filepath.base(clang))) == nil, "can't put %s in %s", clang, only_clang)
+	cwd, _ := os.get_working_directory(context.allocator)
+	off := make([dynamic]string)
+	for entry in env do if !strings.has_prefix(entry, "PATH=") do append(&off, entry)
+	append(&off, fmt.aprintf("PATH=%s/%s", cwd, only_clang), "SLOPPY_SPLIT_BYTES=2000")
+	path, out := fmt.aprintf("%s/main.slop", cache), fmt.aprintf("%s/out", cache)
+	_ = os.write_entire_file(path, "fn main() {\n  print(\"${[1, 2, 3].map(n => n * 2)}\")\n}\n")
+	for flags in ([][]string{{"--release"}, {}}) {
+		command := slice.concatenate([][]string{{"build/sloppy", "build"}, flags, {"-o", out, path}})
+		state, _, stderr, _ := exec_through_signals(os.Process_Desc{command = command, env = off[:]})
+		testing.expectf(t, state.exit_code == 0, "%v didn't build:\n%s", flags, string(stderr))
+		_, stdout, _, _ := exec_through_signals(os.Process_Desc{command = {out}})
+		testing.expectf(t, string(stdout) == "[2, 4, 6]\n", "%v: %q", flags, string(stdout))
+		binary, _ := os.read_entire_file(out, context.allocator)
+		// lld says so in what it links, in `.comment`, and GNU ld doesn't.
+		testing.expectf(t, strings.contains(string(binary), "Linker: LLD"), "%v wasn't linked by lld", flags)
+	}
+	thin := 0
+	for file in cache_entries(cache) do if strings.contains(file.name, "-thin-") && strings.has_suffix(file.name, ".c") do thin += 1
+	testing.expectf(t, thin > 2, "the release build wasn't cut into files: %d", thin)
 	_ = os.remove_all(cache)
 }
 
@@ -4544,7 +4600,7 @@ a_release_build_packs_its_relocations :: proc(t: ^testing.T) {
 		packed, _ = built(t, env, cache, source, "--release", "-g")
 		testing.expect(t, !packed, "a build for a debugger is packed")
 		// Cut into files, which lld links.
-		if filepath.base(strings.fields(cc)[0]) == "clang" && on_path("ld.lld") {
+		if release_builds_split(t) {
 			split := slice.concatenate([][]string{env, {"SLOPPY_SPLIT_BYTES=2000"}})
 			packed, needs = built(t, split, cache, source, "--release")
 			thin := false
@@ -4719,7 +4775,8 @@ what_c_refuses_by_default_stays_an_error :: proc(t: ^testing.T) {
 
 // A header that defines something, included by an `extern` block, defines it in every file of a split build, and in a linked file that includes it
 // too. The link fails, and the compiler says why first, for what the header can be seen to define, and the linker's lines follow. lld links a
-// debug build, and the system's GNU ld a release build. Something two linked files define, which a header only declares, gets nothing more.
+// debug build where the C compiler finds it, and the system's GNU ld a release build. Something two linked files define, which a header only declares, gets
+// nothing more.
 @(test)
 a_header_that_defines_is_explained_when_the_link_fails :: proc(t: ^testing.T) {
 	dir := "build/header_defines_test"
@@ -4734,10 +4791,14 @@ a_header_that_defines_is_explained_when_the_link_fails :: proc(t: ^testing.T) {
 		testing.expectf(t, at >= 0 && at < strings.index(output, linker_says), "%s: what the compiler says of them comes first:\n%s", how, output)
 		testing.expectf(t, strings.count(output, "A header should only declare.") == 1, "%s: what to do, once:\n%s", how, output)
 	}
+	cc := os.get_env("SLOPPY_CC", context.temp_allocator)
+	if cc == "" do cc = "clang"
+	lld := !strings.contains(cc, "zig") && finds_lld(strings.fields(cc, context.temp_allocator))
+	twice := lld ? "duplicate symbol" : "multiple definition of"
 	write_program(t, dir, {{"main.slop", main}, {"api.h", api}, {"lib.h", lib}})
 	code, output := sloppy_with_env(dir, {"SLOPPY_SPLIT_BYTES=100"}, "build", "main.slop")
 	testing.expectf(t, code == 1, "split into files: exit %d:\n%s", code, output)
-	explained(t, "split into files", output, "duplicate symbol: lib_twice")
+	explained(t, "split into files", output, lld ? "duplicate symbol: lib_twice" : "multiple definition of `lib_twice'")
 	// As one file, with a linked file that defines the same, which is how the plan's codec first failed.
 	with_link := strings.concatenate({"link \"impl.c\"\n", main})
 	with_link, _ = strings.replace_all(with_link, "main.slop:2:", "main.slop:3:")
@@ -4757,7 +4818,7 @@ a_header_that_defines_is_explained_when_the_link_fails :: proc(t: ^testing.T) {
 	// Two linked files that define the same: the header only declares it, so there's nothing to say.
 	write_program(t, dir, {{"main.slop", strings.concatenate({"link \"again.c\"\n", fixed_main})}, {"lib.h", lib}, {"impl.c", impl}, {"again.c", impl}})
 	code, output = sloppy_with_env(dir, {"SLOPPY_SPLIT_BYTES=100"}, "build", "main.slop")
-	testing.expectf(t, code == 1 && strings.contains(output, "duplicate symbol") && !strings.contains(output, "is defined in"), "two linked files: exit %d:\n%s", code, output)
+	testing.expectf(t, code == 1 && strings.contains(output, twice) && !strings.contains(output, "is defined in"), "two linked files: exit %d:\n%s", code, output)
 
 	// What each linker says, as macOS's can't be run here.
 	for said in ([]string{"ld.lld: error: duplicate symbol: lib_twice\n>>> defined at lib.h:5", "/usr/bin/ld: a.o: in function `lib_twice':\nimpl.c:(.text+0x0): multiple definition of `lib_twice'; b.o: first defined here", "ld: multiple definition of ‘lib_twice’; b.o: first defined here", "duplicate symbol '_lib_twice' in:\n    a.o\n    b.o\nld: 1 duplicate symbols"}) {
