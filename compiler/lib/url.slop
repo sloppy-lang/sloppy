@@ -601,8 +601,8 @@ pub fn Url.redacted(self): string {
 pub fn Url.debug(self): string { return self.redacted() } // what `debug()` shows, alone or inside another value: `redacted()`
 
 pub fn Url.marshal(self): string { return self.toString() } // encoded as its text, in a settings file too
-pub fn Url.unmarshal(raw: string): Result<Url, Error> { // what `parse` accepts
-  let read = parse(raw) else e { return Err(Error("${e}")) }
+pub fn Url.unmarshal(raw: string): Result<Url, Refusal> { // what `parse` accepts, or why not, in words that don't say the text
+  let read = parse(raw) else { return Err(urlRefused(raw)) }
   return Ok(read)
 }
 
@@ -686,4 +686,13 @@ pub fn Url.isHttp(self): bool { return self.scheme == "http" || self.scheme == "
 pub fn Url.resolveWithin(self, target: string): Url? {
   let to = self.resolve(target) else { return None }
   return if self.sameOrigin(to) { Some(to) } else { None }
+}
+
+// What `unmarshal` fails with: why, in words written here, as a decoder says them to whoever sent the text and to anyone who reads what they were
+// told, and never the text itself.
+fn urlRefused(text: string): Refusal {
+  if text.contains(" ") { return Refusal.of("not_a_url", "this isn't a URL: it can't have a space in it, which is written `%20`") }
+  let colon = text.indexOf(":") ?? 0
+  if colon == 0 || schemeOf(text.slice(0, to: colon)).isErr() { return Refusal.of("not_a_url", "this isn't a URL: it starts with a scheme and a `:`, as in `https://example.com/`") }
+  return Refusal.of("not_a_url", "this isn't a URL like `https://example.com/path?query`")
 }

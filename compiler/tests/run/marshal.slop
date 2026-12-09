@@ -190,10 +190,10 @@ fn main() {
   }
   print(json.encode(json.decode<Host>(`{"port":80,"year":1,"tags":["a"]}`).ok().expect("it's valid"))) // expect: {"port":80,"year":1,"tags":["a"]}
 
-  // Dates are text, and text that isn't one is refused for the reason any other would be.
+  // Dates are text, and text that isn't one is refused with why, in words that don't say the text.
   let booking = `{"on":"2026-11-03","at":"09:30:00","day":"Tuesday"}`
   print(json.encode(json.decode<Booking>(booking).ok().expect("it's valid"))) // expect: {"on":"2026-11-03","at":"09:30:00","day":"Tuesday"}
-  print(problems(json.decode<Booking>(`{"on":"2026-02-30","at":"25:00:00","day":"Someday"}`))) // expect: on invalid; at invalid; day unknown_variant
+  print(problems(json.decode<Booking>(`{"on":"2026-02-30","at":"25:00:00","day":"Someday"}`))) // expect: on out_of_range; at out_of_range; day unknown_variant
 
   // A problem is something to send.
   print(json.encode(json.decode<Port>("true").err().expect("it's wrong"))) // expect: {"problems":[{"fields":[],"code":"wrong_type","message":"this has to be a whole number, and it's true or false"}]}

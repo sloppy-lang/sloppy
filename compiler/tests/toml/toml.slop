@@ -392,7 +392,7 @@ test "the spec's example into a program's own type" {
   }
   assert said == [
     "title: line 1, column 9: this has to be text, and it's a number",
-    "owner.dob: line 2, column 29: this value isn't valid",
+    "owner.dob: line 2, column 29: this isn't a moment like 2026-11-02T13:05:00Z",
     "database.ports[1]: line 4, column 13: this has to be a whole number, and it's text",
     "database.enabled: line 5, column 11: this has to be true or false, and it's text",
   ]

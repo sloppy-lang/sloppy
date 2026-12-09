@@ -68,7 +68,7 @@ extern "sl_mail.h" checked {
 // An address, as `ada@example.com`, or with a name, as `Ada Lovelace <ada@example.com>` or `"Lovelace, Ada" <ada@example.com>`. One that's written out is
 // checked at compile time. One that isn't is a `Result`: `try mail.Address(text)`. A name can be any text, and goes out encoded if it isn't ASCII,
 // while an address that isn't ASCII needs a server that offers SMTPUTF8. Line breaks and other control characters are rejected.
-pub type Address(string) where addressProblem(self)
+pub type Address(string) where addressProblem(self) else Invalid("not_an_address", "this isn't an email address, such as `ada@example.com` or `Ada Lovelace <ada@example.com>`")
 
 // What's wrong with an address, or `None` if it's one.
 pub fn addressProblem(text: string): string? {

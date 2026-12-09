@@ -1020,7 +1020,7 @@ fn readAs<V>(text: string, pattern: string, compiled: string, of: string, made: 
 // a secret sent in the wrong field, and a problem is often written down: in a client's log, or in a proxy's. So where it went wrong is said by
 // its byte, which says nothing of what's there, and what's wrong by what was wanted, with an example that's always the same. What a time's
 // own `parse` says, which a program asks for itself and can show where it chooses, does say the text, so a mistake there is easier to see.
-// A decoder that reads one with `parse`, as JSON's does, says only that the value isn't valid: see the prelude's `$passed`.
+// A decoder that reads one with `unmarshal`, as JSON's does, says what its `Refusal` says, in words written here, as `dateRefused` has them.
 //
 fn unread(pattern: string, of: string, why: string): string {
   let what = match of {
@@ -1556,21 +1556,21 @@ fn fractionText(nanos: int): string {
   return ".${digits.toString().padStart(width, "0")}"
 }
 
-// They're encoded as what `toString` returns and decoded by `parse`, so an incoming value passes the same checks as any other.
+// They're encoded as what `toString` returns and decoded by `parse`, so an incoming value passes the same checks as any other. See `dateRefused`.
 pub fn PlainDate.marshal(self): string { return self.toString() }
-pub fn PlainDate.unmarshal(raw: string): Result<PlainDate, Error> { return PlainDate.parse(raw) } // what `parse` reads
+pub fn PlainDate.unmarshal(raw: string): Result<PlainDate, Refusal> { return match PlainDate.parse(raw) { Ok(read) => Ok(read), Err(_) => Err(dateRefused(raw)) } } // what `parse` reads, or why not
 pub fn PlainYearMonth.marshal(self): string { return self.toString() } // what `toString` writes
-pub fn PlainYearMonth.unmarshal(raw: string): Result<PlainYearMonth, Error> { return PlainYearMonth.parse(raw) } // what `parse` reads
+pub fn PlainYearMonth.unmarshal(raw: string): Result<PlainYearMonth, Refusal> { return match PlainYearMonth.parse(raw) { Ok(read) => Ok(read), Err(_) => Err(monthRefused(raw)) } } // what `parse` reads, or why not
 pub fn PlainMonthDay.marshal(self): string { return self.toString() } // what `toString` writes
-pub fn PlainMonthDay.unmarshal(raw: string): Result<PlainMonthDay, Error> { return PlainMonthDay.parse(raw) } // what `parse` reads
+pub fn PlainMonthDay.unmarshal(raw: string): Result<PlainMonthDay, Refusal> { return match PlainMonthDay.parse(raw) { Ok(read) => Ok(read), Err(_) => Err(monthDayRefused(raw)) } } // what `parse` reads, or why not
 pub fn PlainTime.marshal(self): string { return self.toString() } // what `toString` writes
-pub fn PlainTime.unmarshal(raw: string): Result<PlainTime, Error> { return PlainTime.parse(raw) } // what `parse` reads
+pub fn PlainTime.unmarshal(raw: string): Result<PlainTime, Refusal> { return match PlainTime.parse(raw) { Ok(read) => Ok(read), Err(_) => Err(timeRefused(raw)) } } // what `parse` reads, or why not
 pub fn PlainDateTime.marshal(self): string { return self.toString() } // what `toString` writes
-pub fn PlainDateTime.unmarshal(raw: string): Result<PlainDateTime, Error> { return PlainDateTime.parse(raw) } // what `parse` reads
+pub fn PlainDateTime.unmarshal(raw: string): Result<PlainDateTime, Refusal> { return match PlainDateTime.parse(raw) { Ok(read) => Ok(read), Err(_) => Err(dateTimeRefused(raw)) } } // what `parse` reads, or why not
 pub fn Instant.marshal(self): string { return self.toString() } // what `toString` writes
-pub fn Instant.unmarshal(raw: string): Result<Instant, Error> { return Instant.parse(raw) } // what `parse` reads
+pub fn Instant.unmarshal(raw: string): Result<Instant, Refusal> { return match Instant.parse(raw) { Ok(read) => Ok(read), Err(_) => Err(instantRefused(raw)) } } // what `parse` reads, or why not
 pub fn ZonedDateTime.marshal(self): string { return self.toString() } // what `toString` writes
-pub fn ZonedDateTime.unmarshal(raw: string): Result<ZonedDateTime, Error> { return ZonedDateTime.parse(raw) } // what `parse` reads
+pub fn ZonedDateTime.unmarshal(raw: string): Result<ZonedDateTime, Refusal> { return match ZonedDateTime.parse(raw) { Ok(read) => Ok(read), Err(_) => Err(zonedRefused(raw)) } } // what `parse` reads, or why not
 
 // What `any<PlainDate>()` generates in a `sim test`: each part in its range, leaning towards its ends and the year 0, so the simplest is 0000-01-01.
 // The others below are generated the same way.
@@ -1596,3 +1596,74 @@ test pub fn Instant.any(c: Choices): Instant { return Instant { epochNanos: c.an
 // and the others have no offset, so they're none of them.
 pub fn PlainDate.textFormat(self): string { return "date" } // `2026-11-02`
 pub fn Instant.textFormat(self): string { return "date-time" } // `2026-11-02T13:05:00Z`
+
+// What `unmarshal` fails with, where `parse` would say the text: why, in words written here, so they can be said to whoever sent it, and to
+// anyone who reads what they were told, as a decoder does with a `Refusal`. A client, a tool's user and whoever wrote a settings file are told
+// the same, and never the text or a number read from it, which can be a secret sent in the wrong field, while what `parse` says of the text is
+// still the program's. Which mistake it is comes from reading the text again with each digit a `1`: if that reads, the text was written as one
+// is, and a number in it is past where it can go.
+fn dateRefused(text: string): Refusal {
+  if PlainDate.parse(ones(text)).isErr() { return Refusal.of("not_a_date", "this isn't a date like 2026-11-02") }
+  return Refusal.of("out_of_range", "there's no such date: its month is from 01 to 12, and its day one that month has")
+}
+
+fn monthRefused(text: string): Refusal {
+  if PlainYearMonth.parse(ones(text)).isErr() { return Refusal.of("not_a_month", "this isn't a month like 2026-11") }
+  return Refusal.of("out_of_range", "there's no such month: it's from 01 to 12")
+}
+
+fn monthDayRefused(text: string): Refusal {
+  if PlainMonthDay.parse(ones(text)).isErr() { return Refusal.of("not_a_month_day", "this isn't a day of the year like 11-02") }
+  return Refusal.of("out_of_range", "there's no such day: its month is from 01 to 12, and its day one that month has in a leap year")
+}
+
+fn timeRefused(text: string): Refusal {
+  if PlainTime.parse(ones(text)).isErr() { return Refusal.of("not_a_time", "this isn't a time like 14:05, 14:05:30 or 14:05:30.25") }
+  return Refusal.of("out_of_range", "there's no such time: its hour is from 00 to 23, and its minute and second from 00 to 59")
+}
+
+fn dateTimeRefused(text: string): Refusal {
+  if PlainDateTime.parse(ones(text)).isErr() { return Refusal.of("not_a_date_time", "this isn't a date and time like 2026-11-02T14:05") }
+  return Refusal.of("out_of_range", "there's no such date and time: its month is from 01 to 12, its day one that month has, its hour from 00 to 23, and its minute and second from 00 to 59")
+}
+
+fn instantRefused(text: string): Refusal {
+  if readMoment(ones(text), like: "").isErr() { return Refusal.of("not_a_moment", "this isn't a moment like 2026-11-02T13:05:00Z") }
+  return momentRefused(text)
+}
+
+fn zonedRefused(text: string): Refusal {
+  let open = text.indexOf("[") ?? text.length
+  if !text.endsWith("]") || readMoment(ones(text.slice(0, to: open)), like: "").isErr() {
+    return Refusal.of("not_a_zoned_moment", "this isn't a moment in a zone like 2026-11-02T14:05:00+01:00[Europe/Oslo]")
+  }
+  let zone = TimeZone.of(text.slice(open + 1, to: text.length - 1)) else {
+    return Refusal.of("unknown_time_zone", "there's no time zone of that name in the system's database, which names one as `Europe/Oslo`")
+  }
+  let read = readMoment(text.slice(0, to: open), like: "") else { return momentRefused(text.slice(0, to: open)) }
+  let (local, written) = read
+  let offset = written else { return tooFar() }
+  let made = local.atOffset(offset) else { return tooFar() }
+  if made.toZonedDateTime(zone).offsetSeconds != offset { return Refusal.of("wrong_offset", "this has an offset the zone doesn't have at that moment") }
+  return tooFar()
+}
+
+// Why a moment written as one is, with each digit a `1`, isn't one.
+fn momentRefused(text: string): Refusal {
+  let read = readMoment(text, like: "") else {
+    return Refusal.of("out_of_range", "there's no such moment: its month is from 01 to 12, its day one that month has, its hour from 00 to 23, its minute and second from 00 to 59, and its offset's hours up to 23")
+  }
+  let (_, written) = read
+  let offset = written else { return Refusal.of("no_offset", "this has no offset: end it with `Z` for UTC, or one such as `+01:00`") }
+  if offset % 60 != 0 { return Refusal.of("not_a_moment", "this has seconds in its offset, which RFC 3339 doesn't") }
+  return tooFar()
+}
+
+fn tooFar(): Refusal { return Refusal.of("out_of_range", "this is too far from 1970 to be an exact moment, which is from 1677 to 2262") }
+
+// `text` with each digit a `1`, which every part of a date or a time can be.
+fn ones(text: string): string {
+  var out = text
+  for digit in ["0", "2", "3", "4", "5", "6", "7", "8", "9"] { out = out.replace(digit, "1") }
+  return out
+}

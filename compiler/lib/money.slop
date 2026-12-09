@@ -154,8 +154,8 @@ pub fn Money.allocate(self, ratios: List<int>): List<Money> {
 
 pub fn Money.marshal(self): MoneyOnWire { return MoneyOnWire { amount: self.amount.round(self.currency.places, .Trunc), currency: self.currency } } // with the currency's places
 
-pub fn Money.unmarshal(raw: MoneyOnWire): Result<Money, Error> { // the amount can't have more places than the currency has
-  if let why = placesProblem(raw.amount, raw.currency) { return Err(Error(why)) }
+pub fn Money.unmarshal(raw: MoneyOnWire): Result<Money, Refusal> { // the amount can't have more places than the currency has
+  if placesProblem(raw.amount, raw.currency).isSome() { return Err(Refusal.of("too_many_places", "the amount has more places than its currency has")) }
   return Ok(made(raw.amount, raw.currency))
 }
 

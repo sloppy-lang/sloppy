@@ -60,7 +60,7 @@ pub fn Version.toString(self): string { // as `parse` reads it, such as `1.4.2-b
 }
 
 pub fn Version.marshal(self): string { return self.toString() } // what `toString` writes
-pub fn Version.unmarshal(raw: string): Result<Version, Error> { return Version.parse(raw) } // what `parse` reads
+pub fn Version.unmarshal(raw: string): Result<Version, Refusal> { return match Version.parse(raw) { Ok(read) => Ok(read), Err(_) => Err(versionRefused(raw)) } } // what `parse` reads, or why not
 
 // A range as Cargo or npm writes one.
 //
@@ -105,7 +105,7 @@ pub fn VersionRange.best(self, versions: List<Version>): Version? {
 
 pub fn VersionRange.toString(self): string { return self.text } // as written, without spaces around it
 pub fn VersionRange.marshal(self): string { return self.text } // as written
-pub fn VersionRange.unmarshal(raw: string): Result<VersionRange, Error> { return VersionRange.parse(raw) } // what `parse` reads
+pub fn VersionRange.unmarshal(raw: string): Result<VersionRange, Refusal> { return match VersionRange.parse(raw) { Ok(read) => Ok(read), Err(_) => Err(Refusal.of("not_a_version_range", "this isn't a version range, such as `^1.2`, `~1.2.3`, `>=1.0, <2.0` or `*`")) } } // what `parse` reads, or why not
 
 fn takes(bounds: List<Bound>, version: Version): bool {
   for bound in bounds {
@@ -323,4 +323,12 @@ test fn anyParts(c: Choices, numbers: bool): string {
     }
   }
   return parts.join(".")
+}
+
+// What `unmarshal` fails with, where `parse` would say the text: why, in words written here, as a decoder says them to whoever sent the text and
+// to anyone who reads what they were told, and never the text itself.
+fn versionRefused(text: string): Refusal {
+  if text.startsWith("v") || text.startsWith("V") { return Refusal.of("not_a_version", "this isn't a version: drop the `v` in front, as in `1.2.3`") }
+  if text != "" && readPartial(text, partial: true).isOk() { return Refusal.of("not_a_version", "this isn't a version: it needs all three numbers, as in `1.2.0`") }
+  return Refusal.of("not_a_version", "this isn't a version like 1.4.2 or 1.4.2-beta.1, with three numbers that don't start with a 0")
 }

@@ -89,7 +89,7 @@ test "json.Number through a view writes one field as a number" {
   assert json.encode([out]) == "[{\"sku\":\"a\",\"price\":12.50}]"
   assert json.decode<json.Number>("\"3.10\"").expect("reads").value == Decimal.parse("3.10").expect("parses")
   assert json.decode<json.Number>("3.10").expect("reads").value.scale == 2
-  assert problems(json.decode<json.Number>("[]")) == "this value isn't valid"
+  assert problems(json.decode<json.Number>("[]")) == "this has to be a decimal number, as text or a number"
 }
 
 test "a map's keys can be decimals, as they're text" {

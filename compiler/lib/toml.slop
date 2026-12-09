@@ -84,11 +84,11 @@ pub fn Value.decode<T: Marshal>(self, pathForm: PathForm = PathForm.Accessor): R
 
 pub fn Value.marshal(self): $Any { return $Any(wireOfValue(self)) } // dates as text, and `inf` and `nan` as text too
 
-pub fn Value.unmarshal(raw: $Any): Result<Value, Error> { return fromWire(raw.tree) }
+pub fn Value.unmarshal(raw: $Any): Result<Value, Refusal> { return fromWire(raw.tree) } // why not, in words that don't say the value
 
-fn fromWire(raw: json.Value): Result<Value, Error> { // a number is an `Int` if it's whole and fits, and a `Float` otherwise
+fn fromWire(raw: json.Value): Result<Value, Refusal> { // a number is an `Int` if it's whole and fits, and a `Float` otherwise
   return match raw {
-    json.Value.Null => Err(Error("TOML has no null"))
+    json.Value.Null => Err(Refusal.of("wrong_type", "this can't be null, as TOML has no null"))
     json.Value.Flag(b) => Ok(.Flag(b))
     json.Value.Number(numeral) => {
       let n = numeral.text
@@ -96,7 +96,7 @@ fn fromWire(raw: json.Value): Result<Value, Error> { // a number is an `Int` if 
       // What `wireOf` gives for TOML's own `inf` and `nan`.
       let zero = 0.0
       if n == "inf" || n == "-inf" || n == "nan" { return Ok(.Float(if n == "nan" { zero / zero } else if n == "inf" { 1.0 / zero } else { -1.0 / zero })) }
-      let f = n.toFloat() else { return Err(Error("`${n}` is too big for a float")) }
+      let f = n.toFloat() else { return Err(Refusal.of("out_of_range", "this number is too big for a float")) }
       Ok(.Float(f))
     }
     json.Value.Text(s) => Ok(.Text(s))

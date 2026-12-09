@@ -230,13 +230,13 @@ pub type Format: Marshal = {
 // `type OrderOut = view Order { id, total = totalNumber }` with `fn Order.totalNumber(self): json.Number { return json.Number(self.total) }`.
 pub type Number(Decimal): Marshal<$Any>
 pub fn Number.marshal(self): $Any { return $Any($numbered("${self.value}")) } // `12.50`, with all its places
-pub fn Number.unmarshal(raw: $Any): Result<Number, Error> { // a number or text, as a `Decimal` is decoded
+pub fn Number.unmarshal(raw: $Any): Result<Number, Refusal> { // a number or text, as a `Decimal` is decoded, and refused in the words it would be
   let text = match raw.tree {
     Value.Number(n) => n.text
     Value.Text(n) => n
-    _ => return Err(Error("this has to be a decimal number"))
+    _ => return Err(Refusal.of("wrong_type", "this has to be a decimal number, as text or a number"))
   }
-  return Ok(Number(try Decimal.parse(text)))
+  return match Decimal.parse(text) { Ok(value) => Ok(Number(value)), Err(e) => Err(if e.message().endsWith("16383 after") { Refusal.of("out_of_range", "this is past the limits of a `Decimal`: 131072 digits before the point and 16383 after") } else { Refusal.of("not_a_decimal", "this isn't a decimal number") }) }
 }
 
 // A `Format`, as `json.format(casing: .SnakeCase)`; panics for an empty `unionTag`.

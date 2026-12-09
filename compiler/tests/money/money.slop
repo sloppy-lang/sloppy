@@ -335,7 +335,7 @@ test "JSON reads back what it writes" {
 test "JSON that isn't an amount of money says where and why, briefly" {
   cases {
     text                                          | why
-    "{\"amount\":\"1.005\",\"currency\":\"NOK\"}" | "this value isn't valid"
+    "{\"amount\":\"1.005\",\"currency\":\"NOK\"}" | "the amount has more places than its currency has"
     "{\"amount\":\"1\",\"currency\":\"XAU\"}"     | "currency: this has to be one of 165 names, from AED to ZWG"
     "{\"amount\":\"x\",\"currency\":\"NOK\"}"     | "amount: this isn't a decimal number"
     "{\"amount\":\"1\"}"                          | "currency: this has to be there, as text"
@@ -343,7 +343,7 @@ test "JSON that isn't an amount of money says where and why, briefly" {
   let read = json.decode<Money>(text)
   assert read.isErr()
   if let Err(e) = read { assert "${e}" == why }
-  if let Err(e) = json.decode<Order>("{\"id\":1,\"total\":{\"amount\":\"0.5\",\"currency\":\"JPY\"}}") { assert "${e}" == "total: this value isn't valid" }
+  if let Err(e) = json.decode<Order>("{\"id\":1,\"total\":{\"amount\":\"0.5\",\"currency\":\"JPY\"}}") { assert "${e}" == "total: the amount has more places than its currency has" }
 }
 
 test "YAML and TOML through the same shape" {
