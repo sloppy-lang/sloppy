@@ -5,7 +5,7 @@ fn got(result: Result<Bytes?, Error>): string {
   return match result {
     Ok(Some(data)) => data.toTextLossy()
     Ok(None) => "<end>"
-    Err(e) => "<${e.message()}>"
+    Err(e) => "<${e.message}>"
   }
 }
 
@@ -13,7 +13,7 @@ fn line(result: Result<string?, Error>): string {
   return match result {
     Ok(Some(text)) => "[${text}]"
     Ok(None) => "<end>"
-    Err(e) => "<${e.message()}>"
+    Err(e) => "<${e.message}>"
   }
 }
 
@@ -69,16 +69,16 @@ fn main(): Result<void> {
     print("${(try lengths.readExactly(0)).length} ${(try lengths.readExactly(3)).toTextLossy()} ${got(lengths.read())}")
     match lengths.readExactly(1) {
       Ok(_) => print("read past the end")
-      Err(e) => print(e.message())
+      Err(e) => print(e.message)
     }
     // A length the other end chose, over what `readExactly` takes unless it's told to, is refused before a byte of it is read.
     match lengths.readExactly(16777217) {
       Ok(_) => print("read 16 MiB and a byte")
-      Err(e) => print(e.message())
+      Err(e) => print(e.message)
     }
     match lengths.readExactly(5, max: 4) {
       Ok(_) => print("read past its own max")
-      Err(e) => print(e.message())
+      Err(e) => print(e.message)
     }
 
     let long =try net.connect("127.0.0.1", port)
@@ -108,14 +108,14 @@ fn main(): Result<void> {
   gone.close()
   match net.connect("127.0.0.1", free) {
     Ok(_) => print("connected to nothing")
-    Err(e) => print(e.message().replace("${free}", "PORT").split(": ")[0]) // what comes after that is the C library's, and they differ
+    Err(e) => print(e.message.replace("${free}", "PORT").split(": ")[0]) // what comes after that is the C library's, and they differ
   }
   say("accepting after closing", gone.accept())
 
   let held = try net.listen("127.0.0.1", 0)
   match net.listen("127.0.0.1", held.port) {
     Ok(_) => print("listened twice")
-    Err(e) => print(e.message().replace("${held.port}", "PORT").split(": ")[0])
+    Err(e) => print(e.message.replace("${held.port}", "PORT").split(": ")[0])
   }
   say("no such port", net.connect("127.0.0.1", 70000))
   say("a name that isn't", net.connect("sloppy-no-such-host.invalid", 80))
@@ -142,7 +142,7 @@ fn main(): Result<void> {
   patient.setTimeout(Duration.millis(10))
   match patient.accept() {
     Ok(_) => print("accepted nothing")
-    Err(e) => print("accepting: ${e.message()}")
+    Err(e) => print("accepting: ${e.message}")
   }
 
   let a = try net.udp(host: "127.0.0.1")
@@ -156,7 +156,7 @@ fn main(): Result<void> {
   b.setTimeout(Duration.millis(10))
   match b.receive() {
     Ok(_) => print("received nothing")
-    Err(e) => print("receiving: ${e.message()}")
+    Err(e) => print("receiving: ${e.message}")
   }
   b.close()
   say("receiving after closing", b.receive())

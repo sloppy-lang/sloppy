@@ -1218,7 +1218,7 @@ extern "http.h" checked { fn sl_http_named(name: string, text: string): string }
 fn whatFailed<E>(why: E): string {
   return match type E {
     never => "never"
-    Error => "Error: ${debug(why.message(), total: 1000)}"
+    Error => "Error: ${debug(why.message, total: 1000)}"
     union => {
       var said = nameOf<E>()
       inline for v in variantsOf<E>() {
@@ -1241,7 +1241,7 @@ fn cutShort<T>(value: T): string { return debug(value, depth: 3, items: 10, char
 // interface's name.
 fn checkFailed<E>(why: E): string {
   return match why {
-    plain: Error => plain.message()
+    plain: Error => plain.message
     _ => ownText(why)
   }
 }
@@ -2604,7 +2604,7 @@ fn Check.outcome(self): CheckResult {
     Ok(None) => CheckResult { status: "ok", ms, error: None }
     Ok(Some(why)) => CheckResult { status: "failed", ms, error: Some(why) }
     Err(_: Cancelled) => CheckResult { status: "timed_out", ms, error: Some("it took longer than ${self.timeout.toShortString()}") }
-    Err(panic: Error) => CheckResult { status: "panicked", ms, error: Some(panic.message()) }
+    Err(panic: Error) => CheckResult { status: "panicked", ms, error: Some(panic.message) }
   }
 }
 

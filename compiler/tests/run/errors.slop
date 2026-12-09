@@ -104,7 +104,7 @@ fn letElse(a: string?): string {
 }
 
 fn letElseError(a: Result<string, Error>): string {
-  let value = a else e { return "error: ${e.message()}" }
+  let value = a else e { return "error: ${e.message}" }
   return "value: ${value}"
 }
 

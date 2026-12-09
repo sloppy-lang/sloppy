@@ -18,7 +18,7 @@ fn across(f: fn(): string): string {
     scope s {
       return s.parallel(f).wait()
     }
-  }) else e { return e.message() }
+  }) else e { return e.message }
   return answer
 }
 

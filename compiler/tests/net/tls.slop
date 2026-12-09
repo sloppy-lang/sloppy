@@ -130,7 +130,7 @@ test fn ending(reader: net.ReadHalf): string {
     match reader.readLine() {
       Ok(Some(_)) => {}
       Ok(None) => { return "the end" }
-      Err(e) => { return e.message() }
+      Err(e) => { return e.message }
     }
   }
   return "nothing"

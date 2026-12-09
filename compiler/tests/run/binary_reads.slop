@@ -15,7 +15,7 @@ fn hex(data: Bytes): string {
 fn said<T>(read: Result<T>): string {
   return match read {
     Ok(value) => "${value}"
-    Err(why) => why.message()
+    Err(why) => why.message
   }
 }
 
@@ -171,7 +171,7 @@ fn floats() {
   for bits in [-1, 4294967296] {
     match catchPanic(() => { let _ = float.fromBits32(bits) }) {
       Ok(_) => print("fromBits32(${bits}): fine")
-      Err(why) => print("fromBits32(${bits}): ${why.message()}")
+      Err(why) => print("fromBits32(${bits}): ${why.message}")
     }
   }
 }

@@ -27,7 +27,7 @@ fn name(sessions: session.Sessions<User>, id: string): string {
   return match sessions.find(having(id)) {
     Ok(Some(found)) => found.data.name
     Ok(None) => "nobody"
-    Err(e) => "failed: ${e.message()}"
+    Err(e) => "failed: ${e.message}"
   }
 }
 

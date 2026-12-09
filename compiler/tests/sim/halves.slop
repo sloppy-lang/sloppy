@@ -47,7 +47,7 @@ sim test "one task reads a split connection while two write, in whatever order t
     s.spawn(() => {
       match client(port) {
         Ok(said) => print("heard ${said}")
-        Err(e) => print("client: ${e.message()}")
+        Err(e) => print("client: ${e.message}")
       }
     })
     try serve(listener)
@@ -63,7 +63,7 @@ sim test "closing both halves from one task stops a read on another, whichever g
     s.spawn(() => {
       match reader.readLine() {
         Ok(_) => print("read what was never sent")
-        Err(e) => print(e.message())
+        Err(e) => print(e.message)
       }
     })
     s.spawn(() => writer.closeBoth())
@@ -95,7 +95,7 @@ sim test "a read on a half runs out of time, without waiting, and a later one ge
 fn told<T>(result: Result<T, Error>): string {
   return match result {
     Ok(_) => "done"
-    Err(e) => e.message()
+    Err(e) => e.message
   }
 }
 

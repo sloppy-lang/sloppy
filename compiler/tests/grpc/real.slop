@@ -518,7 +518,7 @@ fn call(ports: Map<string, int>, cert: string?): int {
         let line = match catchPanic(() => run()) {
           Ok(Ok(_)) => "ok ${name}"
           Ok(Err(why)) => "FAIL ${name}: ${why}"
-          Err(panicked) => "FAIL ${name}: ${panicked.message()}"
+          Err(panicked) => "FAIL ${name}: ${panicked.message}"
         }
         said.send(line)
       })

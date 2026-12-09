@@ -40,7 +40,7 @@ fn hostile(): Result<void> {
       let r = try redis.connect("127.0.0.1", port)
       match r.call(["GET", "k"]) {
         Ok(reply) => print("accepted: ${reply}")
-        Err(e) => print(e.message())
+        Err(e) => print(e.message)
       }
     }
   }
@@ -99,11 +99,11 @@ fn against(port: int): Result<void> {
 
   match r.call(["NOSUCHCOMMAND"]) {
     Ok(reply) => print("accepted: ${reply}")
-    Err(e) => print("refused: ${e.message().contains("unknown command")}")
+    Err(e) => print("refused: ${e.message.contains("unknown command")}")
   }
   match r.rpush("hash", "wrong type") {
     Ok(_) => print("pushed onto a hash")
-    Err(e) => print("refused: ${e.message().startsWith("WRONGTYPE")}")
+    Err(e) => print("refused: ${e.message.startsWith("WRONGTYPE")}")
   }
   try r.ping() // and it can still be used after being told no
 

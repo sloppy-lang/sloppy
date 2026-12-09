@@ -12,7 +12,7 @@ extern "support/stress.h" {
 fn said(got: Result<int>): string {
   return match got {
     Ok(n) => "Ok(${n})"
-    Err(e) => e.message()
+    Err(e) => e.message
   }
 }
 

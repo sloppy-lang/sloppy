@@ -70,7 +70,7 @@ fn main(): Result<void, DbError> {
   })
   let why = match waited {
     Ok(_) => "nothing"
-    Err(e) => if e.message().contains("give way") { "giving way" } else { e.message() }
+    Err(e) => if e.message.contains("give way") { "giving way" } else { e.message }
   }
   print("waiting in a defer: ${why}, still ${held.get()} ${besides.get()}")
 

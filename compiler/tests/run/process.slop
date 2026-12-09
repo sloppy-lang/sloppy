@@ -9,7 +9,7 @@ fn sh(script: string): List<string> { return ["sh", "-c", script] }
 fn showErr<T>(what: string, result: Result<T, Error>) {
   match result {
     Ok(_) => print("${what}: fine")
-    Err(e) => print("${what}: ${e.message()}")
+    Err(e) => print("${what}: ${e.message}")
   }
 }
 

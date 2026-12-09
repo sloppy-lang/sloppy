@@ -994,7 +994,7 @@ fn Loader.file(self, path: string, from: (string, Import)?): Result<void, Proble
   }
   let text = bundled(path) ?? match self.read(path) {
     Ok(text) => text
-    Err(e) => return Err(at with { why: "can't read `${path}`: ${e.message()}" })
+    Err(e) => return Err(at with { why: "can't read `${path}`: ${e.message}" })
   }
   let file = try parseFile(text, path)
   self.reading.push(path)

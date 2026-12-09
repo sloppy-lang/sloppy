@@ -170,7 +170,7 @@ fn main() {
   print("${total(Pair { first: "1", second: "41" }) ?? -1}") // expect: 42
   match total(Pair { first: "1", second: "x" }) {
     Ok(n) => print("${n}")
-    Err(e) => print(e.message()) // expect: second: `x` isn't a number
+    Err(e) => print(e.message) // expect: second: `x` isn't a number
   }
   print(shownLater(a).join("; ")) // expect: street is Main; city is Oslo
   deferred(Pair { first: 1, second: true })

@@ -173,7 +173,7 @@ test "config reads a file and the environment from text" {
   assert "${fromEnv.rate}" == "0.075"
   let bad = config.loadFrom<Settings>(path, env: "SHOP", environment: name => if name == "SHOP_RATE" { Some("cheap") } else { None }, profiles: [])
   assert bad.isErr()
-  assert (if let Err(e) = bad { e.message().contains("SHOP_RATE") && e.message().contains("this isn't a decimal number") && !e.message().contains("cheap") } else { false })
+  assert (if let Err(e) = bad { e.message.contains("SHOP_RATE") && e.message.contains("this isn't a decimal number") && !e.message.contains("cheap") } else { false })
 }
 
 test "OpenAPI says text with a format, or a number" {

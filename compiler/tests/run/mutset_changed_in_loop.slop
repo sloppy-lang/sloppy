@@ -11,7 +11,7 @@ fn upTo(n: int): MutSet<int> {
 fn tried(f: mutable fn()): string {
   return match catchPanic(f) {
     Ok(_) => "fine"
-    Err(why) => why.message()
+    Err(why) => why.message
   }
 }
 

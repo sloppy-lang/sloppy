@@ -8,7 +8,7 @@ fn main() {
   for text in ["41", "x", "-3"] {
     match parseAge(text) {
       Ok(age) => print("${age}")
-      Err(e) => print(e.message())
+      Err(e) => print(e.message)
     }
   }
 }

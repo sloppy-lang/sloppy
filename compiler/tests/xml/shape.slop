@@ -496,7 +496,7 @@ test "defaults, and maps by element and by attribute" {
   assert why(config.decode(text.replace("<cpu>4</cpu>", "<cpu>four</cpu>"))) == "line 1, column 86: /Config/Limits: this has to be a whole number"
   assert why(config.decode(text.replace("<cpu>4</cpu>", "<cpu>4</cpu><cpu>5</cpu>"))) == "line 1, column 86: /Config/Limits: two elements here have the same name, and a name is a key, which is there once"
   // A key that isn't a name can't be written.
-  assert config.encode(read with { labels: Map.empty<string, string>().put("two words", "x") }).err()?.message() == Some("`two words` isn't a name an element can have")
+  assert config.encode(read with { labels: Map.empty<string, string>().put("two words", "x") }).err()?.message == Some("`two words` isn't a name an element can have")
 }
 
 type Sale = { id: int, lines: List<SaleLine>, first: SaleLine? }
@@ -563,7 +563,7 @@ type Nested = { inner: Owner }
 fn refused(make: mutable fn()): string {
   return match catchPanic(make) {
     Ok(_) => "made"
-    Err(e) => e.message()
+    Err(e) => e.message
   }
 }
 

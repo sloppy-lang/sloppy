@@ -46,7 +46,7 @@ fn main() {
   print("${debug(PlainTime.parse("23:59:60.5").map(t => t.toString()))} ${debug(PlainDateTime.parse("2016-12-31T23:59:60").map(t => t.toString()))} ${PlainTime.parse("23:59:61").isErr()}") // expect: Ok("23:59:59.5") Ok("2016-12-31T23:59:59") true
   // RFC 3339 lets a space stand for the `T`, and `ZonedDateTime` takes it too.
   print("${debug(Instant.parse("2026-11-02 14:05:00.5+01:00").map(i => i.toString()))} ${debug(ZonedDateTime.parse("2026-11-02 14:05:00+01:00[Europe/Oslo]").map(z => z.toString()))}") // expect: Ok("2026-11-02T13:05:00.5Z") Ok("2026-11-02T14:05:00+01:00[Europe/Oslo]")
-  print(debug(Instant.parse("2026-11-02T13:05:00").mapErr(e => e.message()))) // expect: Err("`2026-11-02T13:05:00` has no offset: end it with `Z` for UTC, or one such as `+01:00`")
+  print(debug(Instant.parse("2026-11-02T13:05:00").mapErr(e => e.message))) // expect: Err("`2026-11-02T13:05:00` has no offset: end it with `Z` for UTC, or one such as `+01:00`")
   // With no offset, a zoned text is a clock time put in its zone as Temporal's "compatible" does: a skipped time moves forward, and one that
   // happens twice is the first.
   print(debug(ZonedDateTime.parse("2026-11-02T14:05:00[Europe/Oslo]").map(z => z.toString()))) // expect: Ok("2026-11-02T14:05:00+01:00[Europe/Oslo]")

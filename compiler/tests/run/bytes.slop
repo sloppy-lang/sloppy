@@ -53,7 +53,7 @@ fn main(args: List<string>): Result<void, Error> {
   print("${fs.size("${dir}/none").isErr()} ${fs.readAt(bad, -1, 2).isErr()} ${fs.sync("${dir}/none").isErr()}") // expect: true true true
   match fs.readText(bad) {
     Ok(_) => print("read it")
-    Err(e) => print("${e.message().contains("isn't valid UTF-8 text")} ${e.message().contains("fs.readBytes")} ${e.message().contains("bad.bin")}") // expect: true true true
+    Err(e) => print("${e.message.contains("isn't valid UTF-8 text")} ${e.message.contains("fs.readBytes")} ${e.message.contains("bad.bin")}") // expect: true true true
   }
 
   // The rest get what's there, with U+FFFD for what isn't text.

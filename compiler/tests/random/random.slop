@@ -26,7 +26,7 @@ fn upTo(n: int): List<int> {
 
 fn panicked<T>(f: mutable fn(): T): string {
   return match catchPanic(f) {
-    Err(e) => e.message()
+    Err(e) => e.message
     Ok(_) => "no panic"
   }
 }

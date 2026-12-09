@@ -15,7 +15,7 @@ fn hex(data: Bytes): string {
 fn panics(what: string, f: fn()) {
   match catchPanic(() => f()) {
     Ok(_) => print("${what}: fine")
-    Err(why) => print("${what}: ${why.message()}")
+    Err(why) => print("${what}: ${why.message}")
   }
 }
 

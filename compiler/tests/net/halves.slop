@@ -170,7 +170,7 @@ test fn waitingRead(s: Scope, reader: net.ReadHalf, core: bool, close: fn()): st
     said.send(match reader.readLine() {
       Ok(Some(text)) => "[${text}]"
       Ok(None) => "end"
-      Err(e) => e.message()
+      Err(e) => e.message
     })
   }
   if core {
@@ -312,7 +312,7 @@ test "the other end hangs up: the reader sees the end, and the writer is told wh
     var failed = "nothing"
     for _ in 0..50 {
       if let Err(e) = writer.write("x".repeat(100000)) {
-        failed = e.message()
+        failed = e.message
         break
       }
       sleep(Duration.millis(5))
@@ -339,7 +339,7 @@ test "the other end resets while a write is waiting, and both halves say the con
     go.send(true)
     let wrote = writing.wait()
     assert wrote.isErr()
-    if let Err(e) = wrote { assert e.message().startsWith("the connection broke: ") }
+    if let Err(e) = wrote { assert e.message.startsWith("the connection broke: ") }
     let read = reading.wait()
     assert read.isErr() || read == Ok(None)
     assert writer.write("x").isErr()
@@ -465,7 +465,7 @@ test fn stuckWrite(s: Scope, writer: net.WriteHalf, began: Channel<bool>, core: 
   let write = () => {
     said.send(match writer.write("x".repeat(16000000)) {
       Ok(_) => "written"
-      Err(e) => e.message()
+      Err(e) => e.message
     })
   }
   if core {
@@ -602,7 +602,7 @@ test "reading is handed on by stopping the reader, on another core or this one, 
       // At once, while the reader that was stopped may not have run since.
       reader.setTimeout(Duration.nanos(1))
       match catchPanic(() => reader.read()) {
-        Ok(Err(e)) => { if e.message() != "timed out" { wrong += 1 } }
+        Ok(Err(e)) => { if e.message != "timed out" { wrong += 1 } }
         _ => { wrong += 1 }
       }
       reader.setTimeout(None)

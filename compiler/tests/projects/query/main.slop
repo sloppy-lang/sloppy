@@ -94,7 +94,7 @@ fn fallible(text: string): Result<int, Error> {
 
 fn caught(text: string): int {
   let value = fallible(text) else problem {
-    print(problem.message())
+    print(problem.message)
     return 0
   }
   return value

@@ -143,7 +143,7 @@ fn main(): Result<void, Error> {
     """)
   match config.loadFrom<Settings>(path, environment: name => None, profiles: []) {
     Ok(_) => print("it loaded")
-    Err(e) => print(e.message().replace(path, "PATH"))
+    Err(e) => print(e.message.replace(path, "PATH"))
   }
   // expect: the configuration has 2 problems:
   // expect:   PATH:1:16: hosts.1: this appears twice, and a set has each item once

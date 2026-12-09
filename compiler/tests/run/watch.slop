@@ -105,7 +105,7 @@ fn main(): Result<void> {
 
   match watch.open("${root}/nothing") {
     Ok(_) => print("opened nothing")
-    Err(e) => print(e.message().replace(root, "root"))
+    Err(e) => print(e.message.replace(root, "root"))
   }
   let _ = try process.run(["rm", "-rf", root])
   print("done")

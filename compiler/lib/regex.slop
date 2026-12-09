@@ -67,14 +67,14 @@ pub type Pattern(string) where patternProblem(self)
 pub fn patternProblem(pattern: string): string? {
   return match compile(pattern) {
     Ok(_) => None
-    Err(e) => Some(e.message())
+    Err(e) => Some(e.message)
   }
 }
 
 // A pattern that's written out, as `regex.of("[a-z]+")`: a wrong one doesn't compile, so there's no `Result` to look in. `compile` is for a
 // pattern that's only known at runtime.
 pub fn of(comptime pattern: Pattern): Regex {
-  let made = compile(pattern.value) else e { panic(e.message()) }
+  let made = compile(pattern.value) else e { panic(e.message) }
   return made
 }
 
@@ -115,7 +115,7 @@ pub opaque type Capturing<T> = { regex: Regex }
 // parsed from the text, and a group that can take no part is a field that's optional or has a default, which is what it gets when the group
 // took no part. A field with a default needs no group. A pattern and a record that don't agree don't compile.
 pub fn capturing<T: Marshal>(comptime pattern: Captures<T>): Capturing<T> {
-  let made = compile(pattern.value) else e { panic(e.message()) }
+  let made = compile(pattern.value) else e { panic(e.message) }
   return Capturing { regex: made }
 }
 
@@ -239,10 +239,10 @@ fn digitsAt(text: string, from: int): int? { // where the digits at `from` end, 
 pub type Rewrite = { pattern: string, to: string } where rewriteProblem(self.pattern, self.to)
 
 fn rewriteProblem(pattern: string, template: string): string? {
-  let re = compile(pattern) else e { return Some(e.message()) }
+  let re = compile(pattern) else e { return Some(e.message) }
   return match re.replacement(template) {
     Ok(_) => None
-    Err(e) => Some(e.message())
+    Err(e) => Some(e.message)
   }
 }
 
@@ -250,8 +250,8 @@ fn rewriteProblem(pattern: string, template: string): string? {
 // compile, with the error `compile` or `replacement` would return, so there's no `Result` to look in. Like `of`, it compiles the pattern each time
 // it's called, so make it once, as in a top-level `let`. `Regex.replacement` is for a template that's only known at runtime.
 pub fn rewrite(comptime pair: Rewrite): Replacement {
-  let re = compile(pair.pattern) else e { panic(e.message()) }
-  let made = re.replacement(pair.to) else e { panic(e.message()) }
+  let re = compile(pair.pattern) else e { panic(e.message) }
+  let made = re.replacement(pair.to) else e { panic(e.message) }
   return made
 }
 

@@ -28,7 +28,7 @@ fn mode(name: string): RoundingMode {
 fn panicked<T>(f: mutable fn(): T): string {
   return match catchPanic(f) {
     Ok(_) => "no panic"
-    Err(why) => why.message()
+    Err(why) => why.message
   }
 }
 

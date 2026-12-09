@@ -37,15 +37,15 @@ fn main() {
   let long = "a".repeat(5000)
   match fs.readText(long) {
     Ok(_) => print("read it")
-    Err(e) => print("${beforeWhy(e.message())}") // expect: 1035
+    Err(e) => print("${beforeWhy(e.message)}") // expect: 1035
   }
   match fs.writeText(long, "x") {
     Ok(_) => print("wrote it")
-    Err(e) => print("${beforeWhy(e.message())}") // expect: 1036
+    Err(e) => print("${beforeWhy(e.message)}") // expect: 1036
   }
   match fs.list(long) {
     Ok(_) => print("listed it")
-    Err(e) => print("${beforeWhy(e.message())}") // expect: 1035
+    Err(e) => print("${beforeWhy(e.message)}") // expect: 1035
   }
 
   // C would stop at the NUL, so these would be reading `/proc/stat` and looking at `tests`.

@@ -24,7 +24,7 @@ fn filled(byte: int, count: int): Bytes {
 
 // Where an error says the text went wrong, as it ends `, at byte 3`, or -1 if it doesn't say.
 fn place(why: Error): int {
-  let said = why.message()
+  let said = why.message
   let at = said.lastIndexOf(", at byte ") else { return -1 }
   return said.slice(at + 10).toInt() ?? -1
 }

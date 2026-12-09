@@ -48,8 +48,8 @@ pub fn Money.zero(currency: Currency): Money { return made(Decimal(0), currency)
 // `Decimal.parse` parses one, and can't have more places than the currency has.
 pub fn Money.parse(text: string): Result<Money> {
   let (written, code) = text.splitOnce(" ") else { return Err(Error("`${text}` isn't an amount of money: write it as an amount, a space and a currency's code, as `12.50 NOK`")) }
-  let currency = Currency.parse(code) else why { return Err(Error("`${text}` isn't an amount of money: ${why.message()}")) }
-  let amount = Decimal.parse(written) else why { return Err(Error("`${text}` isn't an amount of money: ${why.message()}")) }
+  let currency = Currency.parse(code) else why { return Err(Error("`${text}` isn't an amount of money: ${why.message}")) }
+  let amount = Decimal.parse(written) else why { return Err(Error("`${text}` isn't an amount of money: ${why.message}")) }
   if let why = placesProblem(amount, currency) { return Err(Error("`${text}` isn't an amount of money: ${why}")) }
   return Ok(made(amount, currency))
 }

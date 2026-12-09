@@ -38,7 +38,7 @@ fn main(): Result<void> {
   let long = catchPanic(() => { panic("x".repeat(10000)) })
   match long {
     Ok(_) => print("no panic")
-    Err(e) => print("${e.message().length}") // expect: 10000
+    Err(e) => print("${e.message.length}") // expect: 10000
   }
   return Ok()
 }

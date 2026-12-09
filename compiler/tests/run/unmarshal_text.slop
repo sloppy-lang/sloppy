@@ -166,7 +166,7 @@ fn main() {
   fs.writeText(path, "day: \"24.11.2026\"\nevery: \"hunter2\"\nsku: \"hunter2\"\ncode: \"hunter2\"\nhandle: \"a hunter2\"\n").expect("written")
   let loaded = match config.loadFrom<Args>(path, environment: _ => None, profiles: []) {
     Ok(_) => "it loaded"
-    Err(e) => e.message().replace(dir, "DIR")
+    Err(e) => e.message.replace(dir, "DIR")
   }
   print(loaded)
   // expect: the configuration has 5 problems:

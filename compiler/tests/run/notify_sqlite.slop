@@ -297,7 +297,7 @@ fn closed(): Result<void, DbError> {
   db.close()
   match catchPanic(() => notify.publish(db, POSTED, Posted { id: 1 })) {
     Ok(_) => print("on a closed connection: sent")
-    Err(e) => print("on a closed connection: ${e.message()}") // expect: on a closed connection: this `Db` was used after `close` closed it
+    Err(e) => print("on a closed connection: ${e.message}") // expect: on a closed connection: this `Db` was used after `close` closed it
   }
   return Ok()
 }

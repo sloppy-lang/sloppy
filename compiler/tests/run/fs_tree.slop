@@ -11,7 +11,7 @@ fn sh(command: string): Result<void> {
 
 // What's in a directory, by name, with `/` after a directory and `@` after a link, and what's in each directory under it, so a copy can be compared with what it copied.
 fn shape(path: string): string {
-  let entries = fs.listInfo(path) else e { return e.message() }
+  let entries = fs.listInfo(path) else e { return e.message }
   return entries.map(e => match e.kind {
     fs.Kind.Dir => "${e.name}/(${shape("${path}/${e.name}")})"
     .Link => "${e.name}@${e.target ?? "?"}"
@@ -54,16 +54,16 @@ fn main(): Result<void> {
   print("${a.name} ${a.kind} ${a.size} ${a.mode == 0x180} ${a.mtime} ${debug(a.target)}") // expect: a.txt File 5 true 981173106000000000 None
   print("${(try fs.info("${root}/tree/fifo")).kind} ${(try fs.info("${root}/tree/sub")).mode == 0x1E8}") // expect: Other true
   print("${(try fs.info("/")).name} ${(try fs.info("${root}/tree/sub/")).name}") // expect: / sub
-  print(shown(fs.info("${root}/nothing").err()?.message() ?? "")) // expect: can't look at ROOT/nothing: No such file or directory
-  print(shown(fs.listInfo("${root}/tree/a.txt").err()?.message() ?? "")) // expect: can't list ROOT/tree/a.txt: Not a directory
-  print("${shown(fs.info("${root}\0x").err()?.message() ?? "")} ${fs.listInfo("a\0b").isErr()}") // expect: can't look at ROOT: Invalid argument true
+  print(shown(fs.info("${root}/nothing").err()?.message ?? "")) // expect: can't look at ROOT/nothing: No such file or directory
+  print(shown(fs.listInfo("${root}/tree/a.txt").err()?.message ?? "")) // expect: can't list ROOT/tree/a.txt: Not a directory
+  print("${shown(fs.info("${root}\0x").err()?.message ?? "")} ${fs.listInfo("a\0b").isErr()}") // expect: can't look at ROOT: Invalid argument true
   print("${(try fs.listInfo("${root}/tree/sub/deeper")).length} ${(try fs.listInfo("${root}/tree/sub/deeper/")).map(e => e.name).join(",")}") // expect: 1 c.txt
 
   // A file system's size.
   let space = try fs.space(root)
   print("${space.total > 0 && space.free > 0 && space.free <= space.total}") // expect: true
   print("${space.used >= 0 && space.used + space.free <= space.total}") // expect: true
-  print(shown(fs.space("${root}/nothing").err()?.message() ?? "")) // expect: can't look at ROOT/nothing: No such file or directory
+  print(shown(fs.space("${root}/nothing").err()?.message ?? "")) // expect: can't look at ROOT/nothing: No such file or directory
 
   // A mode.
   try fs.writeText("${root}/moded", "")
@@ -71,8 +71,8 @@ fn main(): Result<void> {
   print("${(try fs.info("${root}/moded")).mode == 0x1ED}") // expect: true
   try fs.setMode("${root}/moded", 0x100)
   print("${(try fs.info("${root}/moded")).mode == 0x100}") // expect: true
-  print(shown(fs.setMode("${root}/moded", 0x10000).err()?.message() ?? "")) // expect: can't change the mode of ROOT/moded: Invalid argument
-  print(shown(fs.setMode("${root}/nothing", 0x1A4).err()?.message() ?? "")) // expect: can't change the mode of ROOT/nothing: No such file or directory
+  print(shown(fs.setMode("${root}/moded", 0x10000).err()?.message ?? "")) // expect: can't change the mode of ROOT/moded: Invalid argument
+  print(shown(fs.setMode("${root}/nothing", 0x1A4).err()?.message ?? "")) // expect: can't change the mode of ROOT/nothing: No such file or directory
 
   // A copy of the tree is the same tree, with links copied as links and the FIFO made anew, and modes and times kept.
   var heard: List<fs.Progress> = []
@@ -88,14 +88,14 @@ fn main(): Result<void> {
   print("${same("${root}/tree/a.txt", "${root}/a-copy")} ${(try fs.info("${root}/link-copy")).target ?? "-"}") // expect: true a.txt
 
   // What a copy refuses, with nothing made.
-  print(shown(fs.copy("${root}/nothing", "${root}/x").err()?.message() ?? "")) // expect: can't copy ROOT/nothing: No such file or directory
-  print(shown(fs.copy("${root}/tree", "${root}/copy").err()?.message() ?? "")) // expect: can't copy to ROOT/copy: File exists
-  print(shown(fs.copy("${root}/tree/a.txt", "${root}/a-copy").err()?.message() ?? "")) // expect: can't copy to ROOT/a-copy: File exists
-  print(shown(fs.copy("${root}/tree", "${root}/tree/sub/inside").err()?.message() ?? "")) // expect: can't copy ROOT/tree: a directory can't go inside itself
-  print(shown(fs.copy("${root}/tree", "${root}/tree").err()?.message() ?? "")) // expect: can't copy ROOT/tree: it's the same file as where it's going
-  print(shown(fs.copy("${root}/tree", "${root}/no/such/place").err()?.message() ?? "")) // expect: can't copy to ROOT/no/such/place: No such file or directory
-  print(shown(fs.copy("${root}/tree", "").err()?.message() ?? "")) // expect: can't copy to : No such file or directory
-  print(shown(fs.copy("${root}/tree\0x", "${root}/x").err()?.message() ?? "")) // expect: can't copy ROOT/tree: Invalid argument
+  print(shown(fs.copy("${root}/nothing", "${root}/x").err()?.message ?? "")) // expect: can't copy ROOT/nothing: No such file or directory
+  print(shown(fs.copy("${root}/tree", "${root}/copy").err()?.message ?? "")) // expect: can't copy to ROOT/copy: File exists
+  print(shown(fs.copy("${root}/tree/a.txt", "${root}/a-copy").err()?.message ?? "")) // expect: can't copy to ROOT/a-copy: File exists
+  print(shown(fs.copy("${root}/tree", "${root}/tree/sub/inside").err()?.message ?? "")) // expect: can't copy ROOT/tree: a directory can't go inside itself
+  print(shown(fs.copy("${root}/tree", "${root}/tree").err()?.message ?? "")) // expect: can't copy ROOT/tree: it's the same file as where it's going
+  print(shown(fs.copy("${root}/tree", "${root}/no/such/place").err()?.message ?? "")) // expect: can't copy to ROOT/no/such/place: No such file or directory
+  print(shown(fs.copy("${root}/tree", "").err()?.message ?? "")) // expect: can't copy to : No such file or directory
+  print(shown(fs.copy("${root}/tree\0x", "${root}/x").err()?.message ?? "")) // expect: can't copy ROOT/tree: Invalid argument
   print("${fs.exists("${root}/x")} ${fs.exists("${root}/tree/sub/inside")}") // expect: false false
 
   // Replacing: a file in one step, and a directory by a directory once the copy's whole, with what was there gone.
@@ -112,19 +112,19 @@ fn main(): Result<void> {
   try fs.writeText("${root}/tree/sub/locked/secret", "x")
   try fs.setMode("${root}/tree/sub/locked", 0)
   let refused = fs.copy("${root}/tree", "${root}/unreadable")
-  print("${root_user || shown(refused.err()?.message() ?? "") == "can't copy ROOT/tree/sub/locked: Permission denied"}") // expect: true
-  print("${root_user || shown(fs.listInfo("${root}/tree/sub/locked").err()?.message() ?? "") == "can't list ROOT/tree/sub/locked: Permission denied"}") // expect: true
+  print("${root_user || shown(refused.err()?.message ?? "") == "can't copy ROOT/tree/sub/locked: Permission denied"}") // expect: true
+  print("${root_user || shown(fs.listInfo("${root}/tree/sub/locked").err()?.message ?? "") == "can't list ROOT/tree/sub/locked: Permission denied"}") // expect: true
   let _ = fs.removeTree("${root}/unreadable") // it's only there as root
   // Nor can anything be made where it can't be written.
   try fs.mkdir("${root}/readonly")
   try fs.setMode("${root}/readonly", 0x16D)
   let unwritable = fs.copy("${root}/tree/sub/b.txt", "${root}/readonly/b.txt")
-  print("${root_user || shown(unwritable.err()?.message() ?? "") == "can't copy to ROOT/readonly/b.txt: Permission denied"}") // expect: true
+  print("${root_user || shown(unwritable.err()?.message ?? "") == "can't copy to ROOT/readonly/b.txt: Permission denied"}") // expect: true
   let _ = fs.removeTree("${root}/readonly")
   // Nor can it be removed, which says what's still there and goes on with the rest.
   try fs.copy("${root}/tree/a.txt", "${root}/tree/sub/also.txt")
   let kept = fs.removeTree("${root}/tree/sub")
-  print("${root_user || shown(kept.err()?.message() ?? "") == "can't remove all of ROOT/tree/sub: ROOT/tree/sub/locked: Permission denied"}") // expect: true
+  print("${root_user || shown(kept.err()?.message ?? "") == "can't remove all of ROOT/tree/sub: ROOT/tree/sub/locked: Permission denied"}") // expect: true
   print("${root_user || shape("${root}/tree/sub") == "locked/(can't list ROOT/tree/sub/locked: Permission denied)".replace("ROOT", root)}") // expect: true
   try fs.setMode("${root}/tree/sub/locked", 0x1C0)
 
@@ -132,9 +132,9 @@ fn main(): Result<void> {
   var renamed = 0
   try fs.move("${root}/tree", "${root}/moved") { _ => renamed += 1 }
   print("${fs.exists("${root}/tree")} ${renamed} ${shape("${root}/moved")}") // expect: false 0 a.txt:5 dangling@nowhere fifo| link@a.txt loop@loop sub/(locked/(secret:1)) up@..
-  print(shown(fs.move("${root}/moved", "${root}/copy").err()?.message() ?? "")) // expect: can't move to ROOT/copy: File exists
-  print(shown(fs.move("${root}/nothing", "${root}/x").err()?.message() ?? "")) // expect: can't move ROOT/nothing: No such file or directory
-  print(shown(fs.move("${root}/moved", "${root}/moved/sub/x").err()?.message() ?? "")) // expect: can't move ROOT/moved: a directory can't go inside itself
+  print(shown(fs.move("${root}/moved", "${root}/copy").err()?.message ?? "")) // expect: can't move to ROOT/copy: File exists
+  print(shown(fs.move("${root}/nothing", "${root}/x").err()?.message ?? "")) // expect: can't move ROOT/nothing: No such file or directory
+  print(shown(fs.move("${root}/moved", "${root}/moved/sub/x").err()?.message ?? "")) // expect: can't move ROOT/moved: a directory can't go inside itself
   try fs.copy("${root}/moved", "${root}/second")
   try fs.move("${root}/second", "${root}/copy", replace: true)
   print("${fs.exists("${root}/second")} ${shape("${root}/copy") == shape("${root}/moved")}") // expect: false true
@@ -184,11 +184,11 @@ fn main(): Result<void> {
 
   // What `removeTree` refuses. A link to `/` is only a link, but the path it's given is refused for where it ends.
   try sh("ln -s / ${root}/slash")
-  print(shown(fs.removeTree("${root}/slash").err()?.message() ?? "")) // expect: can't remove ROOT/slash: that's the whole file system
-  print(shown(fs.removeTree("${root}/copy/.").err()?.message() ?? "")) // expect: can't remove ROOT/copy/.: a path that ends in `.` or `..` isn't removed
-  print(shown(fs.removeTree("${root}/copy/sub/..").err()?.message() ?? "")) // expect: can't remove ROOT/copy/sub/..: a path that ends in `.` or `..` isn't removed
-  print(shown(fs.removeTree("").err()?.message() ?? "")) // expect: can't remove an empty path
-  print(shown(fs.removeTree("${root}/nothing").err()?.message() ?? "")) // expect: can't remove ROOT/nothing: No such file or directory
+  print(shown(fs.removeTree("${root}/slash").err()?.message ?? "")) // expect: can't remove ROOT/slash: that's the whole file system
+  print(shown(fs.removeTree("${root}/copy/.").err()?.message ?? "")) // expect: can't remove ROOT/copy/.: a path that ends in `.` or `..` isn't removed
+  print(shown(fs.removeTree("${root}/copy/sub/..").err()?.message ?? "")) // expect: can't remove ROOT/copy/sub/..: a path that ends in `.` or `..` isn't removed
+  print(shown(fs.removeTree("").err()?.message ?? "")) // expect: can't remove an empty path
+  print(shown(fs.removeTree("${root}/nothing").err()?.message ?? "")) // expect: can't remove ROOT/nothing: No such file or directory
   print("${fs.exists("${root}/slash")} ${fs.exists("${root}/copy/sub")}") // expect: true true
   // A link in a tree is removed and not followed.
   try sh("ln -s ${root}/heavy ${root}/copy/elsewhere")

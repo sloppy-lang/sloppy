@@ -60,7 +60,7 @@ fn saved(form: http.Multipart, into: string?, then: fn()): http.Reply {
     }
     lines.push("${file.path} ${file.size} ${http.jsonString(file.filename)}")
     if let dir = into {
-      if let Err(why) = file.moveTo("${dir}/${at}") { return http.status(.InternalServerError, why.message()) }
+      if let Err(why) = file.moveTo("${dir}/${at}") { return http.status(.InternalServerError, why.message) }
     }
     at += 1
   }

@@ -848,7 +848,7 @@ fn endingFor<E>(why: E, method: string): Failed {
 fn whatFailed<E>(why: E): string {
   return match type E {
     never => "never"
-    Error => "Error: ${debug(why.message(), total: 1000)}"
+    Error => "Error: ${debug(why.message, total: 1000)}"
     union => {
       var said = shapes.nameOf<E>()
       inline for v in variantsOf<E>() {
@@ -1261,7 +1261,7 @@ pub fn fields(bytes: Bytes): Fields { return Fields { reader: binary.reader(byte
 fn trying<T>(read: Result<T>): Result<T, BadMessage> {
   return match read {
     Ok(value) => Ok(value)
-    Err(wrong) => Err(BadMessage { why: wrong.message() })
+    Err(wrong) => Err(BadMessage { why: wrong.message })
   }
 }
 

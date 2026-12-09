@@ -41,7 +41,7 @@ test "a write to a Unix socket nobody reads is stopped when its half is closed, 
     let write = () => {
       said.send(match writer.write("x".repeat(16000000)) {
         Ok(_) => "written"
-        Err(e) => e.message()
+        Err(e) => e.message
       })
     }
     if core {

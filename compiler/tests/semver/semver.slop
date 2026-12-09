@@ -103,7 +103,7 @@ test "what a wrong version says" {
     "1.2.3+a_b"                | "`1.2.3+a_b` isn't a version: the build `a_b` can only have letters, digits, `-` and `.`"
     "99999999999999999999.0.0" | "`99999999999999999999.0.0` isn't a version: the major number `99999999999999999999` is too big"
   }
-  assert Version.parse(text).map(x => "${x}").mapErr(e => e.message()) == Err(says)
+  assert Version.parse(text).map(x => "${x}").mapErr(e => e.message) == Err(says)
 }
 
 test "precedence, as SemVer 2.0.0 lists it" {
@@ -422,7 +422,7 @@ test "ranges that aren't read" {
     "~>1.2"                | "`~>1.2` isn't a version range: `>1.2`: the major number `>1` isn't a whole number"
     "^9223372036854775807" | "`^9223372036854775807` isn't a version range: `9223372036854775807`: the major number is too big"
   }
-  assert VersionRange.parse(range).map(x => "${x}").mapErr(e => e.message()) == Err(says)
+  assert VersionRange.parse(range).map(x => "${x}").mapErr(e => e.message) == Err(says)
 }
 
 test "a range shows as written" {

@@ -1180,7 +1180,7 @@ fn Link.receive(self): Next {
   let (m, input) = header
   return match readBody(m, input, fixed) {
     Ok(whole) => Next.Got(whole)
-    Err(e) => Next.Unreadable { message: m, why: e.message() }
+    Err(e) => Next.Unreadable { message: m, why: e.message }
   }
 }
 
@@ -1439,9 +1439,9 @@ pub fn connect(s: Scope, address: string, maxMessage: int = 33554432, timeout: D
     match socketOf(part) {
       Ok((path, abstract)) => match opened(s, path, abstract, maxMessage, timeout) {
         Ok(bus) => return Ok(bus)
-        Err(e) => why = e.message()
+        Err(e) => why = e.message
       }
-      Err(e) => why = e.message()
+      Err(e) => why = e.message
     }
   }
   return Err(Error(why))

@@ -432,7 +432,7 @@ fn resolverSettings(): Result<Settings, LookupError> {
   let text = match fs.readText(named ?? "/etc/resolv.conf") {
     Ok(text) => text
     Err(e) => {
-      if let path = named { return Err(.Failed { why: "can't read ${path}, which `SLOPPY_RESOLV_CONF` names: ${e.message()}" }) }
+      if let path = named { return Err(.Failed { why: "can't read ${path}, which `SLOPPY_RESOLV_CONF` names: ${e.message}" }) }
       ""
     }
   }

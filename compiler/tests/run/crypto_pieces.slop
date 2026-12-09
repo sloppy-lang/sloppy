@@ -149,18 +149,18 @@ fn main(): Result<void> {
   print("files by path, ${wrong} wrong") // expect: files by path, 0 wrong
   try fs.writeText("${dir}/abc", "abc")
   print((try crypto.hashFile(.Sha256, "${dir}/abc")).toHex()) // expect: ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
-  print(debug(crypto.hashFile(.Sha256, "${dir}/abc", offset: 1, length: Some(5)).mapErr(e => e.message().replace(dir, "DIR")))) // expect: Err("`DIR/abc` is 3 bytes long, so it hasn't 5 bytes from byte 1")
-  print(debug(crypto.hashFile(.Sha256, "${dir}/abc", offset: 1, length: Some(3)).mapErr(e => e.message().replace(dir, "DIR")))) // expect: Err("`DIR/abc` is 3 bytes long, so it hasn't 3 bytes from byte 1")
-  print(debug(crypto.hashFile(.Sha256, "${dir}/abc", offset: -1).mapErr(e => e.message()))) // expect: Err("a file's `offset` and `length` can't be negative")
-  print(debug(crypto.hashFile(.Sha256, "${dir}/abc", length: Some(-1)).mapErr(e => e.message()))) // expect: Err("a file's `offset` and `length` can't be negative")
+  print(debug(crypto.hashFile(.Sha256, "${dir}/abc", offset: 1, length: Some(5)).mapErr(e => e.message.replace(dir, "DIR")))) // expect: Err("`DIR/abc` is 3 bytes long, so it hasn't 5 bytes from byte 1")
+  print(debug(crypto.hashFile(.Sha256, "${dir}/abc", offset: 1, length: Some(3)).mapErr(e => e.message.replace(dir, "DIR")))) // expect: Err("`DIR/abc` is 3 bytes long, so it hasn't 3 bytes from byte 1")
+  print(debug(crypto.hashFile(.Sha256, "${dir}/abc", offset: -1).mapErr(e => e.message))) // expect: Err("a file's `offset` and `length` can't be negative")
+  print(debug(crypto.hashFile(.Sha256, "${dir}/abc", length: Some(-1)).mapErr(e => e.message))) // expect: Err("a file's `offset` and `length` can't be negative")
   // Past its end is a mistake, as it is for `fetch.fromFile`, with a `length` of nothing too. At its very end it's the hash of nothing.
-  print(debug(crypto.hashFile(.Sha256, "${dir}/abc", offset: 4).mapErr(e => e.message().replace(dir, "DIR")))) // expect: Err("`DIR/abc` is 3 bytes long, so byte 4 is past its end")
-  print(debug(crypto.hashFile(.Sha256, "${dir}/abc", offset: 4, length: Some(0)).mapErr(e => e.message().replace(dir, "DIR")))) // expect: Err("`DIR/abc` is 3 bytes long, so byte 4 is past its end")
+  print(debug(crypto.hashFile(.Sha256, "${dir}/abc", offset: 4).mapErr(e => e.message.replace(dir, "DIR")))) // expect: Err("`DIR/abc` is 3 bytes long, so byte 4 is past its end")
+  print(debug(crypto.hashFile(.Sha256, "${dir}/abc", offset: 4, length: Some(0)).mapErr(e => e.message.replace(dir, "DIR")))) // expect: Err("`DIR/abc` is 3 bytes long, so byte 4 is past its end")
   print((try crypto.hashFile(.Sha256, "${dir}/abc", offset: 3, length: Some(0))).toHex()) // expect: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
-  print(debug(crypto.hashFile(.Sha256, "${dir}/not-there").mapErr(e => e.message().replace(dir, "DIR")))) // expect: Err("`DIR/not-there` can't be read: No such file or directory")
-  print(debug(crypto.hashFile(.Sha256, dir).mapErr(e => e.message().replace(dir, "DIR")))) // expect: Err("`DIR` can't be read: what's there isn't a file")
+  print(debug(crypto.hashFile(.Sha256, "${dir}/not-there").mapErr(e => e.message.replace(dir, "DIR")))) // expect: Err("`DIR/not-there` can't be read: No such file or directory")
+  print(debug(crypto.hashFile(.Sha256, dir).mapErr(e => e.message.replace(dir, "DIR")))) // expect: Err("`DIR` can't be read: what's there isn't a file")
   // A FIFO with nobody writing to it would never open if it were waited for.
   let _ = try process.text(["mkfifo", "${dir}/fifo"])
-  print(debug(crypto.hashFile(.Sha256, "${dir}/fifo").mapErr(e => e.message().replace(dir, "DIR")))) // expect: Err("`DIR/fifo` can't be read: what's there isn't a file")
+  print(debug(crypto.hashFile(.Sha256, "${dir}/fifo").mapErr(e => e.message.replace(dir, "DIR")))) // expect: Err("`DIR/fifo` can't be read: what's there isn't a file")
   return Ok()
 }

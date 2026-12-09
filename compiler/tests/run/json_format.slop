@@ -125,7 +125,7 @@ fn main() {
   print("another tag: ${kebab.encode(Kinds.Sorted { kind: "a" })}")
   match catchPanic(() => github.encode(Kinds.Sorted { kind: "a" })) {
     Ok(_) => print("wrote a tag twice")
-    Err(why) => print(why.message())
+    Err(why) => print(why.message)
   }
   print("tag read: ${catchPanic(() => github.decode<Kinds>("{\"kind\":\"Sorted\",\"kind2\":\"a\"}")).isErr()}")
 

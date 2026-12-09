@@ -36,7 +36,7 @@ fn written(doc: xml.Document): string { return xml.write(doc, declaration: false
 fn unwritable(root: xml.Element): string {
   return match xml.write(xml.document(root), declaration: false) {
     Ok(text) => "wrote ${text}"
-    Err(e) => e.message()
+    Err(e) => e.message
   }
 }
 
@@ -521,7 +521,7 @@ test "what can't be written" {
   assert unwritable(xml.element("a", children: [xml.Node.Instruction { target: "p q", data: "" }])) == "`p q` isn't a name a `<?` can have"
   assert unwritable(xml.element("a", children: [xml.Node.Instruction { target: "p", data: "a ?> b" }])) == "what's in a `<?` can't have `?>` in it"
   let outside = xml.Document { root: xml.element("a"), before: [xml.Node.Text("x")], after: [] }
-  assert xml.write(outside).mapErr(e => e.message()) == Err("only comments and `<?`s go outside the root element")
+  assert xml.write(outside).mapErr(e => e.message) == Err("only comments and `<?`s go outside the root element")
   // What can be: every other character, and names in any script.
   assert unwritable(xml.element("blåbær", attributes: [xml.attribute("æ", "\u{7F}\u{85}\u{FFFD}😀")], text: "\t\n\u{FFFD}")) == "wrote <blåbær æ=\"\u{7F}\u{85}\u{FFFD}😀\">&#9;\n\u{FFFD}</blåbær>".replace("&#9;", "\t")
 }
@@ -619,17 +619,17 @@ test "a writer that streams" {
 }
 
 test "a writer says when it's used wrongly" {
-  assert xml.writer().end().mapErr(e => e.message()) == Err("there's no element open to end")
-  assert xml.writer().text("x").mapErr(e => e.message()) == Err("text goes inside an element, and none is open")
-  assert xml.writer().finish().mapErr(e => e.message()) == Err("a document needs a root element")
+  assert xml.writer().end().mapErr(e => e.message) == Err("there's no element open to end")
+  assert xml.writer().text("x").mapErr(e => e.message) == Err("text goes inside an element, and none is open")
+  assert xml.writer().finish().mapErr(e => e.message) == Err("a document needs a root element")
   let open = xml.writer(declaration: false)
   assert open.start("a") == Ok("<a")
   assert open.start("b") == Ok("><b")
-  assert open.finish().mapErr(e => e.message()) == Err("`<b>` is still open")
+  assert open.finish().mapErr(e => e.message) == Err("`<b>` is still open")
   let two = xml.writer(declaration: false)
   assert two.start("a") == Ok("<a")
   assert two.end() == Ok("/>")
-  assert two.start("b").mapErr(e => e.message()) == Err("the root element has ended, and a document has one")
+  assert two.start("b").mapErr(e => e.message) == Err("the root element has ended, and a document has one")
   assert two.finish() == Ok("")
   let prefixed = xml.writer(declaration: false)
   assert prefixed.start("soap:Envelope", namespaces: [xml.Namespace { prefix: "soap", uri: SOAP }, xml.Namespace { prefix: "x", uri: "urn:x" }], namespace: SOAP) == Ok("<soap:Envelope xmlns:soap=\"${SOAP}\" xmlns:x=\"urn:x\"")

@@ -9,6 +9,6 @@ fn main() {
   let grown = catchPanic(() => {
     while true { b.pushAll(chunk) }
   })
-  print(grown.err()?.message() ?? "it never ran out") // expect: there's no memory for that many bytes
+  print(grown.err()?.message ?? "it never ran out") // expect: there's no memory for that many bytes
   print("${b.length > 1000000} ${b.length % (1 << 20)} ${b.at(b.length - 1)}") // expect: true 0 255
 }

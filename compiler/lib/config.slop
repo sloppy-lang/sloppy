@@ -137,7 +137,7 @@ fn profilePath(path: string, profile: string): string {
 
 fn read(path: string, onto: json.Value, shape: Shape, types: Types, at: MutMap<string, string>, problems: MutList<string>): json.Value {
   let text = fs.readText(path) else e {
-    problems.push("${path}: ${e.message()}")
+    problems.push("${path}: ${e.message}")
     return onto
   }
   let lines = MutMap.empty<string, string>()

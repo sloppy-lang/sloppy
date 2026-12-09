@@ -91,7 +91,7 @@ pub fn OverLimit.toString(self): string { // what's wrong, in words
   }
 }
 
-pub fn Failed.toString(self): string { return "${named(self.entry)}${self.error.message()}" } // what's wrong, in words
+pub fn Failed.toString(self): string { return "${named(self.entry)}${self.error.message}" } // what's wrong, in words
 
 // What to do with a symbolic or hard link when unpacking: reject the archive, leave the link out, or create it.
 pub type Links = | Refuse | Skip | Create

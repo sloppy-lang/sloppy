@@ -5,7 +5,7 @@ import std/tasks { catchPanic }
 fn said<T>(f: mutable fn(): T): string {
   return match catchPanic(f) {
     Ok(_) => "no panic"
-    Err(e) => e.message()
+    Err(e) => e.message
   }
 }
 

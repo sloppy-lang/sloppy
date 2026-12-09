@@ -236,7 +236,7 @@ pub fn Number.unmarshal(raw: $Any): Result<Number, Refusal> { // a number or tex
     Value.Text(n) => n
     _ => return Err(Refusal.of("wrong_type", "this has to be a decimal number, as text or a number"))
   }
-  return match Decimal.parse(text) { Ok(value) => Ok(Number(value)), Err(e) => Err(if e.message().endsWith("16383 after") { Refusal.of("out_of_range", "this is past the limits of a `Decimal`: 131072 digits before the point and 16383 after") } else { Refusal.of("not_a_decimal", "this isn't a decimal number") }) }
+  return match Decimal.parse(text) { Ok(value) => Ok(Number(value)), Err(e) => Err(if e.message.endsWith("16383 after") { Refusal.of("out_of_range", "this is past the limits of a `Decimal`: 131072 digits before the point and 16383 after") } else { Refusal.of("not_a_decimal", "this isn't a decimal number") }) }
 }
 
 // A `Format`, as `json.format(casing: .SnakeCase)`; panics for an empty `unionTag`.

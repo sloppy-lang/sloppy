@@ -5,6 +5,6 @@ fn main() {
   print(TimeZone.system().id)
   match TimeZone.of("Europe/Oslo") {
     Ok(oslo) => print("Oslo is at ${oslo.offsetSecondsAtEpoch(1782864000)}")
-    Err(e) => print(e.message())
+    Err(e) => print(e.message)
   }
 }

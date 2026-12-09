@@ -7,7 +7,7 @@ import std/tasks { catchPanic }
 fn said(make: mutable fn(): http.App): string {
   return match catchPanic(make) {
     Ok(_) => "added"
-    Err(e) => e.message()
+    Err(e) => e.message
   }
 }
 

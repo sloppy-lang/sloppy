@@ -798,7 +798,7 @@ fn directory(): string {
 fn loaded(path: string, profiles: List<string>, set: Map<string, string> = Map.empty()): string {
   return match config.loadFrom<Settings>(path, env: "SHOP", profiles: profiles, environment: name => set.get(name)) {
     Ok(settings) => "${debug(settings)} ${settings.url.reveal()}"
-    Err(e) => e.message().replace(path.slice(0, to: (path.lastIndexOf("/") ?? 0) + 1), "")
+    Err(e) => e.message.replace(path.slice(0, to: (path.lastIndexOf("/") ?? 0) + 1), "")
   }
 }
 

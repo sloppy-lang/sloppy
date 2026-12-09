@@ -28,11 +28,11 @@ fn main(): Result<void> {
   let long = "a".repeat(5000)
   match fs.readText(long) {
     Ok(_) => print("read it")
-    Err(e) => print("${beforeWhy(e.message())}") // expect: 1035
+    Err(e) => print("${beforeWhy(e.message)}") // expect: 1035
   }
   match fs.writeText(long, "x") {
     Ok(_) => print("wrote it")
-    Err(e) => print("${beforeWhy(e.message())}") // expect: 1036
+    Err(e) => print("${beforeWhy(e.message)}") // expect: 1036
   }
 
   // C would stop at the NUL.
@@ -80,7 +80,7 @@ fn main(): Result<void> {
   print(order.recv() ?? "") // expect: listed: true
   print("${fs.isDir("tests")} ${fs.isFile(fifo)} ${fs.exists(fifo)} ${fs.isDir("tests\0x")} ${(try fs.mtime("tests")) > 0}") // expect: true false true false true
   print("${debug(fs.list("tests\0x"))}") // expect: Err("can't list tests: Invalid argument")
-  print("${beforeWhy(fs.list(long).err()?.message() ?? "")} ${beforeWhy(fs.mtime(long).err()?.message() ?? "")}") // expect: 1035 1038
+  print("${beforeWhy(fs.list(long).err()?.message ?? "")} ${beforeWhy(fs.mtime(long).err()?.message ?? "")}") // expect: 1035 1038
   print("${debug(fs.mkdir("build/tasks_fs_dir/deeper"))} ${debug(fs.rename("build/tasks_fs_dir/deeper", "build/tasks_fs_dir/moved"))}") // expect: Ok() Ok()
   print("${debug(fs.realPath("build/tasks_fs_dir/moved").isOk())} ${debug(fs.remove("build/tasks_fs_dir/moved"))} ${debug(fs.remove("build/tasks_fs_dir"))}") // expect: true Ok() Ok()
   print("${debug(fs.realPath("build/tasks_fs_dir"))}") // expect: Err("can't find build/tasks_fs_dir: No such file or directory")

@@ -31,7 +31,7 @@ sim test "lines come back in capitals, however they were cut up on the way" {
     s.spawn(() => {
       match ask(port) {
         Ok(_) => print("asked")
-        Err(e) => print("client: ${e.message()}")
+        Err(e) => print("client: ${e.message}")
       }
     })
     try serve(listener)
@@ -42,7 +42,7 @@ sim test "lines come back in capitals, however they were cut up on the way" {
 sim test "nobody listening is a refusal" {
   match net.connect("127.0.0.1", 9) {
     Ok(_) => { assert false }
-    Err(e) => print(e.message())
+    Err(e) => print(e.message)
   }
 }
 
@@ -52,7 +52,7 @@ sim test "a read that nothing answers runs out of time, without waiting" {
   conn.setTimeout(Duration.seconds(30))
   match conn.readLine() {
     Ok(_) => { assert false }
-    Err(e) => print(e.message())
+    Err(e) => print(e.message)
   }
   conn.close()
   listener.close()

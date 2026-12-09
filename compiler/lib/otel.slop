@@ -822,7 +822,7 @@ fn Telemetry.sendAll(self, spans: MutList<FinishedSpan>, logs: MutList<LogRecord
     Ok(document) => {
       if let text = document { let _ = self.post("/v1/metrics", text, client) }
     }
-    Err(why) => self.failure("can't put together the metrics: ${why.message()}")
+    Err(why) => self.failure("can't put together the metrics: ${why.message}")
   }
 }
 
@@ -838,7 +838,7 @@ fn Telemetry.sendBatch(self, path: string, count: int, client: fetch.Client, rea
     Ok(body) => body
     Err(why) => {
       self.lost(count)
-      self.failure("can't put together what's for ${path}: ${why.message()}")
+      self.failure("can't put together what's for ${path}: ${why.message}")
       return true
     }
   }

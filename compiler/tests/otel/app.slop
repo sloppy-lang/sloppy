@@ -192,7 +192,7 @@ fn steady(service: string, ms: int) {
   print("late by ${worst.get()} ms at worst")
   print("ending took ${nowMs() - ended} ms")
   print(debug(telemetry.stats()))
-  if let Err(why) = telemetry.check() { print("check: ${why.message()}") } else { print("check: ok") }
+  if let Err(why) = telemetry.check() { print("check: ${why.message}") } else { print("check: ok") }
 }
 
 // As many as it can without giving way, so that they can't go anywhere until it's over.

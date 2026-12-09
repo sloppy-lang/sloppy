@@ -41,14 +41,14 @@ fn main() {
       panic("left early")
     }
   })
-  print("${early.err()?.message() ?? "no panic"} ${Now.instant().since(started) < Duration.seconds(10)}") // expect: left early true
+  print("${early.err()?.message ?? "no panic"} ${Now.instant().since(started) < Duration.seconds(10)}") // expect: left early true
   // A panic there comes out of the scope.
   let failed = catchPanic(() => {
     scope s {
       s.spawn(() => panic("failed there"), on: there)
     }
   })
-  print(failed.err()?.message() ?? "no panic") // expect: failed there
+  print(failed.err()?.message ?? "no panic") // expect: failed there
   scope s {
     s.spawn(() => print("never"), on: 100000)
   }

@@ -556,7 +556,7 @@ test "a program's own type is written with its fields in order, and reads back" 
   assert toml.encode(Map.empty<string, int>().put("a", 1)) == "a = 1\n"
   // What TOML can't hold panics, as a NaN does in `json.encode`. A list that can hold a `None` doesn't compile: tests/err/toml_no_null.slop.
   assert catchPanic(() => toml.encode([1, 2])).isErr()
-  assert catchPanic(() => toml.encode(Map.empty<string, u64>().put("a", u64(18446744073709551615)))).mapErr(e => e.message()) == Err("18446744073709551615 is too big for TOML, whose integers are 64 bits")
+  assert catchPanic(() => toml.encode(Map.empty<string, u64>().put("a", u64(18446744073709551615)))).mapErr(e => e.message) == Err("18446744073709551615 is too big for TOML, whose integers are 64 bits")
 }
 
 type Pool: Marshal = { max: int = 10, wait: Duration = Duration.seconds(5) }
@@ -572,7 +572,7 @@ fn directory(): string {
 fn loaded(path: string, profiles: List<string>, set: Map<string, string> = Map.empty()): string {
   return match config.loadFrom<Settings>(path, env: "SHOP", profiles: profiles, environment: name => set.get(name)) {
     Ok(settings) => "${debug(settings)} ${settings.url.reveal()}"
-    Err(e) => e.message().replace(path.slice(0, to: (path.lastIndexOf("/") ?? 0) + 1), "")
+    Err(e) => e.message.replace(path.slice(0, to: (path.lastIndexOf("/") ?? 0) + 1), "")
   }
 }
 

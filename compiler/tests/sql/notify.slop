@@ -474,7 +474,7 @@ fn passOn(from: net.Connection, to: net.Connection, mode: Atom<int>): bool {
   return match from.read() {
     Ok(Some(data)) => mode.get() == FROZEN || to.write(data).isOk()
     Ok(None) => false
-    Err(e) => e.message().contains("timed out")
+    Err(e) => e.message.contains("timed out")
   }
 }
 

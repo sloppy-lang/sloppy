@@ -331,8 +331,8 @@ pub fn client(
 type Smtp = { conn: net.Connection, host: string, tls: bool, extensions: Map<string, string> }
 
 fn ioFailed(host: string, e: Error, during: string): Failure {
-  if e.message() == "timed out" { return TimedOut { host, during } }
-  return Broken { host, why: e.message() }
+  if e.message == "timed out" { return TimedOut { host, during } }
+  return Broken { host, why: e.message }
 }
 
 type Reply = { code: int, lines: List<string> }
@@ -408,8 +408,8 @@ fn hello(s: Smtp, name: string): Result<Smtp, Failure> {
 }
 
 fn tlsFailed(host: string, e: Error, during: string): Failure {
-  if e.message() == "timed out" { return TimedOut { host, during } }
-  return TlsFailed { host, why: e.message().stripPrefix("TLS with ${host} failed: ") ?? e.message() }
+  if e.message == "timed out" { return TimedOut { host, during } }
+  return TlsFailed { host, why: e.message.stripPrefix("TLS with ${host} failed: ") ?? e.message }
 }
 
 fn Client.open(self, login: bool): Result<Smtp, Failure> {
@@ -417,8 +417,8 @@ fn Client.open(self, login: bool): Result<Smtp, Failure> {
     return Err(Invalid { why: "`${self.helo}` can't be the name in EHLO" })
   }
   let conn = net.connect(self.host, self.port, timeout: self.connectTimeout) else e {
-    if e.message().contains("timed out") { return Err(TimedOut { host: self.host, during: "while connecting" }) }
-    return Err(Unreachable { host: self.host, why: e.message() })
+    if e.message.contains("timed out") { return Err(TimedOut { host: self.host, during: "while connecting" }) }
+    return Err(Unreachable { host: self.host, why: e.message })
   }
   conn.setTimeout(self.timeout)
   var s = Smtp { conn, host: self.host, tls: false, extensions: Map.empty() }

@@ -242,7 +242,7 @@ fn bothWays(api: billing.BillingServiceClient): Result<void, Error | grpc.Failed
           Ok(Some(_)) => continue
           Ok(None) => break
           Err(why: Error) => {
-            said = why.message()
+            said = why.message
             break
           }
           Err(why: grpc.Failed) => {
@@ -288,7 +288,7 @@ fn bothWays(api: billing.BillingServiceClient): Result<void, Error | grpc.Failed
     })
     assert (match caught {
       Ok(said) => "no panic: ${said}"
-      Err(why) => why.message()
+      Err(why) => why.message
     }) == "the writer gave up"
     let afterPanic = try api.chat(d, out => {
       out.send(billing.Note { text: "after a panic" })
@@ -314,7 +314,7 @@ fn errorIn<T>(result: Result<T?, Error | grpc.Failed>): string {
   return match result {
     Ok(Some(_)) => "a reply"
     Ok(None) => "the end"
-    Err(why: Error) => why.message()
+    Err(why: Error) => why.message
     Err(why: grpc.Failed) => "${why}"
   }
 }

@@ -61,7 +61,7 @@ fn main(): Result<void, DbError | UniqueViolation> {
 
   // A row whose amount has more places than its currency isn't a `Money`, and neither is one whose code isn't a currency's.
   try db.sql { insert into m_prices (id, amount, currency) values (10, 1.005, 'NOK'), (11, 1, 'XAU'), (12, 1, 'no') }
-  for id in 10..13 { print(if let Err(e) = load(db, id) { e.message() } else { "read" }) }
+  for id in 10..13 { print(if let Err(e) = load(db, id) { e.message } else { "read" }) }
   // expect: reading price 10: the amount has more places than its currency has
   // expect: `XAU` is in ISO 4217, but has no minor unit, so it isn't a currency here
   // expect: `no ` isn't the code of a currency in ISO 4217

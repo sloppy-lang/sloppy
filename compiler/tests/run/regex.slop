@@ -13,7 +13,7 @@ fn show(pattern: string, text: string) {
 fn bad(pattern: string) {
   match regex.compile(pattern) {
     Ok(_) => print("compiled: ${pattern}")
-    Err(e) => print(e.message())
+    Err(e) => print(e.message)
   }
 }
 
@@ -86,7 +86,7 @@ fn main() {
   for template in ["$2", "$<day>", "x $<year", "$99999999999999999999", "$<>", "$-1 $1"] {
     match re(`(?<year>\d+)`).replacement(template) {
       Ok(made) => print("${template}: ${made.replace("1")}")
-      Err(e) => print(e.message())
+      Err(e) => print(e.message)
     }
   }
 
@@ -117,7 +117,7 @@ fn main() {
   // A flag that isn't ASCII is named whole, so what's wrong is still text, and so is it as JSON.
   let flag = regex.patternProblem("a(?ü)") ?? ""
   print("${flag} ${flag.toBytes().toText().isSome()} ${json.encode(flag).toBytes().toText().isSome()}")
-  print("too deep: ${regex.compile("(".repeat(200)).err()?.message().contains("nested too deeply") ?? false}")
+  print("too deep: ${regex.compile("(".repeat(200)).err()?.message.contains("nested too deeply") ?? false}")
 
   // A NUL is an ordinary character, and doesn't end anything.
   print("NUL: ${re("a\0b").isMatch("a\0b")} ${re("a\0b").isMatch("a")} ${re("[\0]").isMatch("\0")}")

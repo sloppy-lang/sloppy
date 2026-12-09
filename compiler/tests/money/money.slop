@@ -75,7 +75,7 @@ fn withShipping(price: Money, shipping: Money): Result<Money> {
 test "a mismatch becomes an Error with what was being done" {
   let total = withShipping(m("10.00 NOK"), m("1 JPY"))
   assert total.isErr()
-  if let Err(e) = total { assert e.message() == "adding shipping: NOK and JPY are different currencies" }
+  if let Err(e) = total { assert e.message == "adding shipping: NOK and JPY are different currencies" }
 }
 
 test "times is exact, and multiply rounds" {
@@ -220,7 +220,7 @@ test "text that isn't an amount of money says why" {
   }
   let read = Money.parse(text)
   assert read.isErr()
-  if let Err(e) = read { assert e.message() == why }
+  if let Err(e) = read { assert e.message == why }
 }
 
 // How many currencies there are, and how many don't read back from their code or don't write it.
@@ -307,8 +307,8 @@ test "a currency by its number" {
   assert Currency.ofNumber(578) == Ok(Currency.NOK)
   assert Currency.ofNumber(8) == Ok(Currency.ALL)
   assert Currency.NOK.number == 578
-  if let Err(e) = Currency.ofNumber(959) { assert e.message() == "`959` is ISO 4217's number for XAU, which has no minor unit, so it isn't a currency here" }
-  if let Err(e) = Currency.ofNumber(1000) { assert e.message() == "`1000` isn't the number of a currency in ISO 4217" }
+  if let Err(e) = Currency.ofNumber(959) { assert e.message == "`959` is ISO 4217's number for XAU, which has no minor unit, so it isn't a currency here" }
+  if let Err(e) = Currency.ofNumber(1000) { assert e.message == "`1000` isn't the number of a currency in ISO 4217" }
   assert Currency.ofNumber(959).isErr()
   assert Currency.ofNumber(1000).isErr()
 }

@@ -384,7 +384,7 @@ test "an entry that expands too far" {
 fn panics(f: mutable fn(): Bytes): string {
   return match catchPanic(f) {
     Ok(_) => "no panic"
-    Err(e) => e.message()
+    Err(e) => e.message
   }
 }
 

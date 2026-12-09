@@ -14,7 +14,7 @@ pub fn xml(document: xmlText.Document | xmlText.Element, indent: int = 0): Respo
     doc: xmlText.Document => doc
     root: xmlText.Element => xmlText.document(root)
   }
-  let body = xmlText.write(whole, indent: indent) else e { panic("this can't be written as XML: ${e.message()}") }
+  let body = xmlText.write(whole, indent: indent) else e { panic("this can't be written as XML: ${e.message}") }
   return Response { status: .Ok, headers: HeaderLines("Content-Type: ${XML_TYPE}\r\n"), body, bytes: None }
 }
 
@@ -228,7 +228,7 @@ fn xmlAnswered<Ctx, Body: Marshal, Path: Marshal, Query: Marshal, Sent: Marshal,
   if kind == AS_JSON || $isVoid<R>() { return success(value, style) }
   let shape = answer else { return success(value, style) }
   let written = shape.encode(sentOf<R, Sent>(value)) else e {
-    stderr.print("a request failed, and it got a 500 because its answer can't be written as XML: ${e.message()}")
+    stderr.print("a request failed, and it got a 500 because its answer can't be written as XML: ${e.message}")
     return problem(.InternalServerError, "internal", jsonText.Value.Null)
   }
   return match value {

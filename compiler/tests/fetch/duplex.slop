@@ -519,7 +519,7 @@ fn panicking(t: Tally, client: fetch.Client, base: string, how: string) {
     })
     t.same("${how}: a panic in what makes the body is the caller's", match caught {
       Ok(said) => "no panic, and ${said}"
-      Err(e) => e.message()
+      Err(e) => e.message
     }, "the body gave up")
     let next = match client.duplex(d, "POST", "${base}/echo", body: flood(2, 3, Atom.new(0))) {
       Ok(res) => "${rest(res).replace("data: ", "").replace("\n", "").length}"

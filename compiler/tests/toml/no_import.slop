@@ -6,6 +6,6 @@ type App: Marshal = { port: int = 8080 }
 fn main(args: List<string>) {
   match config.loadFrom<App>(args.get(0) ?? "", profiles: []) {
     Ok(app) => print("port ${app.port}")
-    Err(e) => print(e.message())
+    Err(e) => print(e.message)
   }
 }

@@ -545,7 +545,7 @@ fn sendAlongside(sending: int, make: fn(Pieces): Result<void, string>, stop: Can
     let out = Pieces { call: sending, stop }
     match catchPanic(() => stop.run(() => Ok(make(out)))) {
       Ok(Ok(Err(why))) => sl_fetch_fail(sending, why)
-      Err(panicked) => sl_fetch_panicked(sending, panicked.message())
+      Err(panicked) => sl_fetch_panicked(sending, panicked.message)
       _ => {}
     }
   }

@@ -77,7 +77,7 @@ pub fn logins<C: Marshal, U: Marshal>(
     sessions: session.sessions<Kept<U>>(store, cookie: cookie, idle: idle, absolute: absolute, persist: persist),
     begin: req => {
       let login = try client.finish<C>(req, format: format)
-      let made = makeUser(login) else why { return Err(Failure.Refused { why: why.message() }) }
+      let made = makeUser(login) else why { return Err(Failure.Refused { why: why.message }) }
       return Ok(Login { claims: made, subject: login.subject, sid: login.sid, idToken: login.idToken, tokens: login.tokens, returnTo: login.returnTo })
     },
     refreshed,
@@ -115,7 +115,7 @@ pub fn Logins.callback(self, req: Request): Response {
     retryAfter: None,
   }
   let started = self.sessions.start(req, http.redirect(login.returnTo), kept, user: Some(login.subject), external: login.sid) else why {
-    warned("login refused: keeping the session: ${why.message()}")
+    warned("login refused: keeping the session: ${why.message}")
     return self.client.cleared(http.status(.ServiceUnavailable, "Logging in isn't working right now.\n"))
   }
   return self.client.cleared(started)
@@ -149,7 +149,7 @@ fn Logins.refresh(self, kept: Kept<U>): Kept<U>? {
     return None
   }
   let user = self.refreshed(kept.user, tokens) else why {
-    warned("refresh refused, so the session ends: ${why.message()}")
+    warned("refresh refused, so the session ends: ${why.message}")
     return None
   }
   noted("refreshed a session's tokens")
@@ -167,14 +167,14 @@ fn Logins.refresh(self, kept: Kept<U>): Kept<U>? {
 // Who's asking, with an access token that isn't about to run out, or why not. See `logins` for when it refreshes.
 pub fn Logins.current(self, req: Request): Result<Current<U>, session.Refused> {
   let found = self.sessions.find(req) else why {
-    warned("session refused: ${why.message()}")
+    warned("session refused: ${why.message}")
     return Err(.Unavailable)
   }
   let held = found else { return Err(.NoSession) }
   var kept = held.data
   if self.due(kept, Now.instant()) {
     let after = self.sessions.change(req, session => self.refresh(session.data)) else why {
-      warned("session refused: ${why.message()}")
+      warned("session refused: ${why.message}")
       return Err(.Unavailable)
     }
     let still = after else { return Err(.NoSession) }
@@ -190,7 +190,7 @@ pub fn Logins.user(self, req: Request): Result<U, session.Refused> { return Ok((
 // with no end-session endpoint, it goes straight to `afterLogout`.
 pub fn Logins.logout(self, req: Request): Response {
   let ended = self.sessions.end(req) else why {
-    warned("logging out: ${why.message()}")
+    warned("logging out: ${why.message}")
     return http.status(.ServiceUnavailable, "Logging out isn't working right now.\n")
   }
   let to = if let session = ended { self.client.logoutUrl(idToken: Some(session.data.idToken), returnTo: Some(self.afterLogout)) ?? self.afterLogout } else { self.afterLogout }
@@ -206,7 +206,7 @@ pub fn Logins.backchannelLogout(self, req: Request): Response {
   }
   let ended = if let sid = out.sid { self.sessions.endExternal(sid) } else { self.sessions.endUser(out.subject ?? "") }
   let count = ended else why {
-    warned("back-channel logout refused: ${why.message()}")
+    warned("back-channel logout refused: ${why.message}")
     return http.status(.ServiceUnavailable, "").header("Cache-Control", "no-store")
   }
   noted("back-channel logout ended ${count} sessions")

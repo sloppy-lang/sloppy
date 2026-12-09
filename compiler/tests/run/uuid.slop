@@ -36,7 +36,7 @@ fn main() {
   // Only the one form: no braces, no `urn:uuid:`, no missing hyphens, nothing short or long, and nothing but hex.
   let wrong = ["", "919108f752d143209bacf847db4148a8", "{919108f7-52d1-4320-9bac-f847db4148a8}", "urn:uuid:919108f7-52d1-4320-9bac-f847db4148a8", "919108f7-52d1-4320-9bac-f847db4148a", "919108f7-52d1-4320-9bac-f847db4148a8 ", "919108f7_52d1-4320-9bac-f847db4148a8", "919108g7-52d1-4320-9bac-f847db4148a8", "919108f-752d1-4320-9bac-f847db4148a8"]
   print(wrong.map(text => "${Uuid.parse(text).isErr()}").join(" ")) // expect: true true true true true true true true true
-  if let Err(why) = Uuid.parse("x") { print(why.message()) } // expect: a UUID is 32 hex digits with hyphens, as in `0193a7b2-c4d5-7e6f-8a1b-2c3d4e5f6071`
+  if let Err(why) = Uuid.parse("x") { print(why.message) } // expect: a UUID is 32 hex digits with hyphens, as in `0193a7b2-c4d5-7e6f-8a1b-2c3d4e5f6071`
 
   // New ones have their version, RFC 9562's variant, and the rest isn't the same twice.
   let made = many(Uuid.v4)

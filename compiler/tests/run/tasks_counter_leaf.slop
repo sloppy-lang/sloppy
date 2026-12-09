@@ -12,7 +12,7 @@ fn numbers(n: int): List<int> {
 fn why<T>(result: Result<T, Error>): string {
   return match result {
     Ok(_) => "no panic"
-    Err(e) => e.message()
+    Err(e) => e.message
   }
 }
 

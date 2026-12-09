@@ -953,7 +953,7 @@ fn compilePattern(pattern: string, sets: MutMap<string, Ranges>): Result<regex.R
   if !rx.done() { return Err("at byte ${rx.at}: this `)` closes nothing") }
   rx.out.push(")$")
   return regex.compile(rx.out.join("")).mapErr(e => {
-    let said = e.message()
+    let said = e.message
     // What `regex` says is about the pattern as it was rewritten for it, so only its reason is kept.
     let reason = if let at = said.lastIndexOf("`: ") { said.slice(at + 3) } else { said }
     return "it's more than `regex` takes: ${if let colon = reason.indexOf(": "), reason.startsWith("at byte") { reason.slice(colon + 2) } else { reason }}"
@@ -3546,27 +3546,27 @@ pub fn load(text: string, name: string = "schema.xsd", others: List<Source> = []
 // directory unless given, and none through a link that leads out of it. `also` are more schema files to load with it, as paths, for a namespace that the
 // schema imports by a URL, or with no location at all. The limits are `load`'s.
 pub fn loadFile(path: string, within: string? = None, also: List<string> = [], maxBytes: int = 16777216, maxFiles: int = 256, maxSize: int = 2000000): Result<Schema, Refused> {
-  let asked = fs.realPath(path) else e { return Err(Refused { file: path, line: 0, column: 0, why: "it can't be read: ${e.message()}" }) }
+  let asked = fs.realPath(path) else e { return Err(Refused { file: path, line: 0, column: 0, why: "it can't be read: ${e.message}" }) }
   let directory = within ?? asked.slice(0, to: asked.lastIndexOf("/") ?? 0)
-  let top = fs.realPath(if directory.isEmpty() { "/" } else { directory }) else e { return Err(Refused { file: directory, line: 0, column: 0, why: "it can't be read: ${e.message()}" }) }
+  let top = fs.realPath(if directory.isEmpty() { "/" } else { directory }) else e { return Err(Refused { file: directory, line: 0, column: 0, why: "it can't be read: ${e.message}" }) }
   let root = if top.endsWith("/") { top } else { "${top}/" }
   let name = asked.stripPrefix(root) else { return Err(Refused { file: path, line: 0, column: 0, why: "it isn't inside the directory this schema is loaded from" }) }
   let read = (found: string): Result<string?, string> => {
     if isUrl(found) { return Ok(None) }
     if !fs.exists("${root}${found}") { return Ok(None) }
     // A link can lead anywhere, so what counts is where the file really is.
-    let real = fs.realPath("${root}${found}") else e { return Err(e.message()) }
+    let real = fs.realPath("${root}${found}") else e { return Err(e.message) }
     if !real.startsWith(root) { return Err("it leads outside the directory this schema is loaded from") }
     if !fs.isFile(real) { return Err("it isn't a file") }
     if (fs.size(real) ?? 0) > maxBytes { return Err("the schema document is longer than ${maxBytes} bytes, which is the `maxBytes` it was given") }
-    let text = fs.readText(real) else e { return Err(e.message()) }
+    let text = fs.readText(real) else e { return Err(e.message) }
     return Ok(Some(text))
   }
   let text = read(name) else why { return Err(Refused { file: path, line: 0, column: 0, why }) }
   let body = text else { return Err(Refused { file: path, line: 0, column: 0, why: "there's no such file" }) }
   let extra = MutList.empty<string>()
   for other in also {
-    let real = fs.realPath(other) else e { return Err(Refused { file: other, line: 0, column: 0, why: "it can't be read: ${e.message()}" }) }
+    let real = fs.realPath(other) else e { return Err(Refused { file: other, line: 0, column: 0, why: "it can't be read: ${e.message}" }) }
     let inside = real.stripPrefix(root) else { return Err(Refused { file: other, line: 0, column: 0, why: "it isn't inside the directory this schema is loaded from" }) }
     extra.push(inside)
   }

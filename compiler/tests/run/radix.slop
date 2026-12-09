@@ -44,11 +44,11 @@ fn main() {
   for radix in [1, 37, 0, -1] {
     match catchPanic(() => { let _ = "1".toInt(radix: radix) }) {
       Ok(_) => print("toInt with ${radix}: fine")
-      Err(why) => print("toInt with ${radix}: ${why.message()}")
+      Err(why) => print("toInt with ${radix}: ${why.message}")
     }
     match catchPanic(() => { let _ = 1.toString(radix: radix) }) {
       Ok(_) => print("toString with ${radix}: fine")
-      Err(why) => print("toString with ${radix}: ${why.message()}")
+      Err(why) => print("toString with ${radix}: ${why.message}")
     }
   }
 }

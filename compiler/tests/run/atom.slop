@@ -25,7 +25,7 @@ fn gaveWay(what: string, f: fn(int): int): string {
   let caught = catchPanic(() => value.update(n => f(n)))
   return match caught {
     Ok(_) => "${what}: finished with ${value.get()}"
-    Err(why) => "${what}: panicked${if why.message().contains("give way") { " for giving way" } else { "" }}, still ${value.get()}"
+    Err(why) => "${what}: panicked${if why.message.contains("give way") { " for giving way" } else { "" }}, still ${value.get()}"
   }
 }
 
@@ -122,7 +122,7 @@ fn main() {
   })
   let lostWhy = match losing {
     Ok(_) => "finished"
-    Err(why) => if why.message().contains("give way") { "panicked for giving way" } else { "panicked" }
+    Err(why) => if why.message.contains("give way") { "panicked for giving way" } else { "panicked" }
   }
   print("giving way in its own defer: ${lostWhy}, now ${shielded.get()}, and the other ran: ${shieldedAgain.get()}")
 

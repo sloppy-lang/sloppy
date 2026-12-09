@@ -92,12 +92,12 @@ fn cases(dir: string, skipped: string): Result<void> {
     let text = fs.readText("${dir}/${name}") else e {
       // A string is always UTF-8, so text that isn't never reaches `parse`.
       if valid { wrong += 1 }
-      print("${name}: ${if valid { "WRONG: " } else { "" }}not UTF-8, so not a string: ${e.message()}")
+      print("${name}: ${if valid { "WRONG: " } else { "" }}not UTF-8, so not a string: ${e.message}")
       continue
     }
     let said = verdict(text) else e {
       wrong += 1
-      print("${name}: WRONG: ${e.message()}")
+      print("${name}: WRONG: ${e.message}")
       continue
     }
     if valid && said == "ok" {
@@ -163,7 +163,7 @@ fn fuzz(count: int, seed: int, dir: string): Result<void> {
     let data = mutated(from, dice)
     let Some(t) = data.toText() else { continue }
     text += 1
-    let said = verdict(t) else e { return Err(Error("input ${i} of seed ${seed}, ${data.length} bytes: ${e.message()}")) }
+    let said = verdict(t) else e { return Err(Error("input ${i} of seed ${seed}, ${data.length} bytes: ${e.message}")) }
     if said == "ok" { read += 1 }
   }
   print("${count} texts, ${text} of them UTF-8 and ${read} of those read, each the same written and read back")

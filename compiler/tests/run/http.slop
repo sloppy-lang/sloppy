@@ -69,7 +69,7 @@ fn summary(text: string): string {
 fn readPicture(name: string): string {
   return match fs.readText("${name}.png") {
     Ok(text) => "read ${text.length}"
-    Err(e) => e.message()
+    Err(e) => e.message
   }
 }
 

@@ -28,7 +28,7 @@ fn names<U>(): string {
 fn said<E>(why: E): string {
   return match type E {
     Shown => why.toString()
-    Error => why.message()
+    Error => why.message
     union => {
       var out = "?"
       inline for v in variantsOf<E>() {

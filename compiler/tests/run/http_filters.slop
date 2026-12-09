@@ -199,7 +199,7 @@ fn main() {
     }) { a => a.get("/boom", _ => panic("broken")).get("/fine", _ => "fine") }
     .filter((req, next) => match catchPanic(() => next(req)) {
       Ok(r) => r
-      Err(e) => http.status(.ServiceUnavailable, "caught: ${e.message()}")
+      Err(e) => http.status(.ServiceUnavailable, "caught: ${e.message}")
     }) { a => a.get("/caught", _ => panic("broken too")) }
   print(ask(panicky, "GET", "/boom")) // expect: 500 | own 500
   print(ask(panicky, "GET", "/fine", headers: [("X-Before", "1")])) // expect: 500 | own 500

@@ -176,7 +176,7 @@ fn usedAfter(): string {
   let c = kept.expect("set")
   return match c.send("late") {
     Ok(_) => "sent"
-    Err(e) => e.message()
+    Err(e) => e.message
   }
 }
 

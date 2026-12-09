@@ -41,7 +41,7 @@ fn saved(form: http.Multipart, into: string): http.Reply {
       Ok(file) => file
       Err(why) => { return why.response() }
     }
-    if let Err(why) = file.moveTo("${into}/${at}") { return http.status(.InternalServerError, why.message()) }
+    if let Err(why) = file.moveTo("${into}/${at}") { return http.status(.InternalServerError, why.message) }
     lines.push("${part.name} ${file.size}")
     at += 1
   }

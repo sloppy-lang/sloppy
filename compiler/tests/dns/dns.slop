@@ -166,7 +166,7 @@ test "what went wrong is said" {
     assert net.lookup("refused.test", net.A) is Err(.ServerFailed { .. })
     let text = net.lookup("nobody.missing.test", net.A).context("finding it")
     assert text.isErr()
-    if let Err(e) = text { assert e.message() == "finding it: `nobody.missing.test` doesn't exist" }
+    if let Err(e) = text { assert e.message == "finding it: `nobody.missing.test` doesn't exist" }
   })
 }
 

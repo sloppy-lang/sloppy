@@ -57,7 +57,7 @@ fn main(): Result<void> {
     print("nothing else: ${heard.recvWithin(Duration.millis(50)) is .TimedOut}") // expect: nothing else: true
 
     let refused = catchPanic(() => process.onSignal(s, .Term, () => {}))
-    if let Err(why) = refused { print(why.message()) } // expect: `onSignal` can't take SIGTERM or SIGINT: they're `program`'s, which `program.waitForStop()` hears
+    if let Err(why) = refused { print(why.message) } // expect: `onSignal` can't take SIGTERM or SIGINT: they're `program`'s, which `program.waitForStop()` hears
   }
 
   // The scope's end took those handlers away: one given in a new scope is the only one that runs.
@@ -72,7 +72,7 @@ fn main(): Result<void> {
     scope s {
       for _ in 0..64 { process.onSignal(s, .Usr2, () => {}) }
       let more = catchPanic(() => process.onSignal(s, .Usr2, () => {}))
-      if let Err(why) = more { print("${round}: ${why.message()}") }
+      if let Err(why) = more { print("${round}: ${why.message}") }
     }
   }
   // expect: 0: `onSignal` has 64 handlers already, which is as many as it keeps

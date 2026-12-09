@@ -100,7 +100,7 @@ fn through<T>(shape: xml.Shape<T>, data: Bytes): Result<int> {
     if "${problem}".isEmpty() { return Err(Error("a refusal that says nothing")) }
     return Ok(0)
   }
-  let written = shape.encode(value) else e { return Err(Error("what was read can't be written: ${e.message()}")) }
+  let written = shape.encode(value) else e { return Err(Error("what was read can't be written: ${e.message}")) }
   let again = shape.decode(written) else e { return Err(Error("what was written can't be read: ${e}\n${written}")) }
   if again != value { return Err(Error("what was written reads as something else:\n${written}")) }
   return Ok(1)

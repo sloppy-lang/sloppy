@@ -19,7 +19,7 @@ fn bytes(text: string): Bytes { return Bytes.fromHex(text) ?? panic("`${text}` i
 fn problem<T>(result: Result<T, Error>): string {
   return match result {
     Ok(_) => "no problem"
-    Err(e) => e.message()
+    Err(e) => e.message
   }
 }
 

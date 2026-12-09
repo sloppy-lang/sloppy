@@ -243,7 +243,7 @@ fn decoded(part: string, what: string): Result<Bytes, Failure> {
   let padded = part.indexOf("=")
   let why = match Bytes.fromBase64(part.slice(0, to: padded ?? part.length), url: true) {
     Ok(bytes) => if padded.isNone() { return Ok(bytes) } else { None }
-    Err(e) => if padded.isNone() || e.message().startsWith("a character") { Some(e.message()) } else { None }
+    Err(e) => if padded.isNone() || e.message.startsWith("a character") { Some(e.message) } else { None }
   }
   return Err(malformed("its ${what} isn't base64url: ${why ?? "a character that isn't in base64url's alphabet, at byte ${padded ?? 0}"}"))
 }

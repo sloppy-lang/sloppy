@@ -37,7 +37,7 @@ fn write(path: string, text: string) { fs.writeText(path, text).expect("written"
 fn failure(result: Result<App, Error>): string {
   return match result {
     Ok(_) => "it loaded"
-    Err(e) => e.message()
+    Err(e) => e.message
   }
 }
 
