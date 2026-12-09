@@ -15,7 +15,7 @@ import "core:time"
 USAGE :: `usage: sloppy check [--time] [--machine] [--stdin-as FILE] PATH
        sloppy run [--watch] [--release] [--sanitize] [--tsan] [--time] PATH [ARGS...]
        sloppy test [--only TEXT] [--layer NAME]... [--tag NAME]... [--watch] [--timeout SECONDS] [--jobs N] [--report WHERE]... [FLAGS] [PATH]
-       sloppy build [--release] [--static] [-g] [--sanitize] [--time] [--target TRIPLE] [-o OUT] PATH
+       sloppy build [--release] [--static] [--no-packed-relocs] [-g] [--sanitize] [--time] [--target TRIPLE] [-o OUT] PATH
        sloppy debug PATH [ARGS...] | --pid PID | --remote HOST:PORT FILE
        sloppy emit-c [--tests] PATH
        sloppy loops [--std] [--machine] PATH
@@ -47,6 +47,7 @@ Options :: struct {
 	sanitize:  bool,
 	tsan:      bool, // ThreadSanitizer: a build of its own, since it can't be combined with the others
 	static:    bool,
+	unpacked:  bool, // `--no-packed-relocs`: a release build's relative relocations as they were before glibc 2.36, for a machine with an older one
 	symbols:   bool, // full debug information, for a debugger. A debug build has line tables anyway, and a stripped release build nothing
 	show_time: bool,
 	output:    string,
@@ -124,6 +125,10 @@ main :: proc() {
 		case "--sanitize": options.sanitize = true
 		case "--tsan": options.tsan = true
 		case "--static": options.static = true
+		case "--no-packed-relocs":
+			// Only a binary that's copied elsewhere can meet an older glibc than the one it was linked with.
+			if command != "build" do no_such_flag(command, arg)
+			options.unpacked = true
 		case "--target":
 			if i >= len(args) do command_needs(command, fmt.tprintf("`%s` needs a value after it", arg))
 			cross_target = args[i]
@@ -1001,6 +1006,7 @@ compile :: proc(path, c_source: string, options: Options) -> string {
 	when ODIN_OS == .Linux {
 		if !options.release && !wasm && !strings.contains(cc, "zig") && on_path("ld.lld") do lld = true
 	}
+	packed := packs_relocations(cc_info, options, lld)
 	// GNU ld looks through an archive once, for what's wanted by then, so two that each need the other fail whichever comes first. In a group it goes
 	// round them until nothing more is wanted. A shared library in one is still left out if nothing calls it. lld and zig's linker go round anyway,
 	// and macOS's doesn't know the flags.
@@ -1094,6 +1100,7 @@ compile :: proc(path, c_source: string, options: Options) -> string {
 	}
 	// Not plain `-static`, which would lose the addresses that change with each run to save 480 bytes on a plain server, and 14% with OpenSSL in it.
 	if options.static do append(&command, "-static-pie")
+	if packed do append(&command, "-Wl,-z,pack-relative-relocs")
 	append(&command, ..sanitize_flags)
 	// A task's stack is small and has a guard below it, so a frame too big to touch every page could step over the guard.
 	if program_uses_tasks() && !wasm do append(&command, "-fstack-clash-protection")
@@ -1242,6 +1249,88 @@ links_thin :: proc(cc: string, options: Options) -> bool {
 	if cross_target != "" || options.sanitize || options.tsan || options.static do return false
 	if os.get_env("SLOPPY_ONE_FILE", context.temp_allocator) != "" do return false
 	return filepath.base(strings.fields(cc)[0]) == "clang" && on_path("ld.lld")
+}
+
+// Whether a release build's relative relocations are packed (`-z pack-relative-relocs`, DT_RELR). A position-independent program's pointers in
+// constant data, as literal lists and records and every field path written out have, are each set as it starts, from 24 bytes saying where; packed,
+// a run of up to 63 of them is 8. A program linked with glibc that way needs the version `GLIBC_ABI_DT_RELR`, which glibc has from 2.36, so an older
+// one refuses to start it, saying that version wasn't found, rather than run it with those pointers wrong. One built with glibc 2.34 or newer needs
+// 2.34 anyway, and most built with 2.38 or newer need 2.38, for `strtol`. A debug build, one for a debugger and a sanitized one are left as they
+// were, as they're for this machine and it changes nothing they show. A cross build has none to pack: zig's linker doesn't take the flag, and a musl target is a static file that isn't
+// position-independent. Neither does macOS's linker nor wasm-ld. `--no-packed-relocs` turns it off.
+@(private = "file")
+packs_relocations :: proc(cc: C_Compiler, options: Options, lld: bool) -> bool {
+	when ODIN_OS != .Linux do return false
+	if !options.release || options.symbols || options.sanitize || options.tsan || options.unpacked do return false
+	if wasm_target() || cross_target != "" do return false
+	return relocations_pack(cc, options.static, lld)
+}
+
+// A program whose constant data holds pointers, that prints `packed` through them.
+@(private = "file")
+RELOCATIONS_PROBE_C :: `#include <stdio.h>
+static const char *const words[] = {"plain", "packed", "a", "run", "of", "pointers", "in", "constant", "data", "each", "set", "as", "it", "starts"};
+const char *const *volatile sl_probe_words = words;
+int main(void) { return puts(sl_probe_words[1]) == EOF; }
+`
+
+// Whether what links this build packs relocations so that the program starts, found once for each C compiler, linker and kind of build by linking
+// a small program that way and running it, and kept in the cache. Neither GNU ld nor lld asks whether the libc being linked has `GLIBC_ABI_DT_RELR`:
+// each makes the program need it all the same, so with a glibc older than 2.36 it wouldn't start even here, and one that starts shows the libc has
+// it. Its file has to say it needs it too: without that, as with any libc but glibc, a loader older than the format would run it with its pointers
+// unset. A static program sets its own as it starts, with its own libc's code, so it needs nothing, and runs anywhere it ran here. A linker that
+// doesn't know the flag only warns, and its program has no `.relr.dyn`.
+@(private = "file")
+relocations_pack :: proc(cc: C_Compiler, static, lld: bool) -> bool {
+	how := static ? "static" : lld ? "lld" : "ld"
+	probe := hash.fnv64a(transmute([]u8)string(RELOCATIONS_PROBE_C))
+	answer := fmt.aprintf("%s/packs-relocs-%s-%x", cc.cache, how, probe)
+	if said, err := os.read_entire_file(answer, context.temp_allocator); err == nil do return string(said) == "packed"
+	source := fmt.aprintf("%s/packs-relocs-%x.c", cc.cache, probe)
+	write_once(source, RELOCATIONS_PROBE_C)
+	binary := private_name(fmt.aprintf("%s/packs-relocs-%s", cc.cache, how))
+	command := make([dynamic]string, context.temp_allocator)
+	append(&command, ..cc.words)
+	append(&command, "-O2", source, "-Wl,-z,pack-relative-relocs", "-o", binary)
+	if static do append(&command, "-static-pie")
+	if lld do append(&command, "-fuse-ld=lld")
+	packs := false
+	if linked := run_child(command[:], capture = true); linked.cant_start == "" && linked.code == 0 {
+		ran := run_child({binary}, capture = true, timeout_seconds = 10)
+		file, _ := os.read_entire_file(binary, context.temp_allocator)
+		packs = ran.cant_start == "" && ran.code == 0 && string(ran.stdout) == "packed\n" && elf_section_size(file, ".relr.dyn") > 0
+		packs = packs && (static || strings.contains(string(file), "GLIBC_ABI_DT_RELR\x00"))
+	}
+	exit_if_told_to_stop()
+	os.remove(binary)
+	try_write_atomic(answer, packs ? "packed" : "plain")
+	return packs
+}
+
+// The size of the section of a 64-bit little-endian ELF file called `name`, from its section headers, or -1 if it has none.
+elf_section_size :: proc(elf: []byte, name: string) -> int {
+	read :: proc(b: []byte, at, size: int) -> (int, bool) {
+		if at < 0 || at + size > len(b) do return 0, false
+		n := 0
+		for i := size - 1; i >= 0; i -= 1 do n = n << 8 | int(b[at + i])
+		return n, true
+	}
+	if len(elf) < 64 || string(elf[:4]) != "\x7fELF" || elf[4] != 2 || elf[5] != 1 do return -1
+	headers, _ := read(elf, 0x28, 8)
+	size, _ := read(elf, 0x3A, 2)
+	count, _ := read(elf, 0x3C, 2)
+	names_index, _ := read(elf, 0x3E, 2)
+	names, names_ok := read(elf, headers + names_index * size + 0x18, 8)
+	if !names_ok || size < 0x28 do return -1
+	for i in 0 ..< count {
+		at := headers + i * size
+		offset, offset_ok := read(elf, at, 4)
+		bytes, bytes_ok := read(elf, at + 0x20, 8)
+		start := names + offset
+		if !offset_ok || !bytes_ok || start < 0 || start + len(name) + 1 > len(elf) do continue
+		if string(elf[start:start + len(name)]) == name && elf[start + len(name)] == 0 do return bytes
+	}
+	return -1
 }
 
 on_path :: proc(program: string) -> bool {

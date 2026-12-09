@@ -65,11 +65,12 @@ COMMANDS := []Command_Help {
 	},
 	{
 		{"build"},
-		"build [--release] [--static] [-g] [--sanitize] [--target TRIPLE] [--time] [-o OUT] PATH",
+		"build [--release] [--static] [--no-packed-relocs] [-g] [--sanitize] [--target TRIPLE] [--time] [-o OUT] PATH",
 		"Builds a program into one file, named after PATH and put here unless -o says otherwise.",
 		{
-			{"--release", "optimized, with no debug checks"},
-			{"--static", "with everything in the one file, libc too, for a container; Linux only"},
+			{"--release", "optimized, with no debug checks; built with glibc 2.36 or newer, it needs 2.36 or newer to start, as its relocations are packed"},
+			{"--static", "with everything in the one file, libc too, so it needs nothing of the machine's but Linux itself, as in an empty container; Linux only"},
+			{"--no-packed-relocs", "a release build that doesn't need glibc 2.36, for an older one, which refuses it with \"version `GLIBC_ABI_DT_RELR' not found\"; it's a little bigger"},
 			{"-g", "with full debug information, for a debugger"},
 			{"--sanitize", "with AddressSanitizer and UndefinedBehaviorSanitizer"},
 			{"--target TRIPLE", "for another platform, built with `zig cc`: aarch64-macos, aarch64-linux-musl or x86_64-linux-musl"},

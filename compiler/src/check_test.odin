@@ -4503,6 +4503,69 @@ hello_world_stays_small :: proc(t: ^testing.T) {
 	}
 }
 
+// A release build's pointers in constant data are packed (`.relr.dyn`) where the libc it's linked with sets them that way, and the program then needs
+// glibc's version for it, so an older glibc refuses to start it rather than run it with them unset. glibc says it can by having that version, which
+// is looked for here in the libc the C compiler links with: the compiler finds out by linking a program that way and running it. One-file and split
+// builds are linked by different linkers. `--no-packed-relocs` leaves them as they were, in a cache that has a packed build already, and a debug
+// build has them as it always did. A static build sets its own, with its own libc's code, so it's packed wherever that libc can, with nothing to need.
+@(test)
+a_release_build_packs_its_relocations :: proc(t: ^testing.T) {
+	when ODIN_OS == .Linux {
+		cc := os.get_env("SLOPPY_CC", context.allocator)
+		if cc == "" do cc = "clang"
+		libc_has :: proc(cc, name: string) -> bool {
+			_, found, _, _ := exec_through_signals(os.Process_Desc{command = slice.concatenate([][]string{strings.fields(cc), {fmt.tprintf("-print-file-name=%s", name)}})})
+			libc, _ := os.read_entire_file(strings.trim_space(string(found)), context.allocator)
+			return strings.contains(string(libc), name == "libc.a" ? "_dl_relocate_static_pie" : "GLIBC_ABI_DT_RELR\x00")
+		}
+		packs := libc_has(cc, "libc.so.6")
+		program := "type Named = { name: string, tags: List<string> }\nfn main() {\n  let all = [Named { name: \"one\", tags: [\"a\", \"b\"] }, Named { name: \"two\", tags: [\"c\"] }]\n  print(all.map(n => \"${n.name}:${n.tags.join(\"+\")}\").join(\" \"))\n}\n"
+		env, cache := fresh_cache("packed_relocs")
+		source := fmt.aprintf("%s/a.slop", cache)
+		_ = os.write_entire_file(source, program)
+		built :: proc(t: ^testing.T, env: []string, cache, source: string, flags: ..string) -> (packed, needs: bool) {
+			binary := fmt.aprintf("%s/out", cache)
+			_ = os.remove(binary)
+			command := slice.concatenate([][]string{{"build/sloppy", "build"}, flags, {"-o", binary, source}})
+			state, _, stderr, _ := exec_through_signals(os.Process_Desc{command = command, env = env})
+			if !testing.expectf(t, state.exit_code == 0, "%v didn't build:\n%s", flags, string(stderr)) do return
+			ran, stdout, _, _ := exec_through_signals(os.Process_Desc{command = {binary}})
+			testing.expectf(t, ran.exit_code == 0 && string(stdout) == "one:a+b two:c\n", "%v: exit %d: %s", flags, ran.exit_code, string(stdout))
+			file, _ := os.read_entire_file(binary, context.allocator)
+			return elf_section_size(file, ".relr.dyn") > 0, strings.contains(string(file), "GLIBC_ABI_DT_RELR\x00")
+		}
+		packed, needs := built(t, env, cache, source, "--release")
+		testing.expectf(t, packed == packs && needs == packs, "a release build is packed: %v, and needs GLIBC_ABI_DT_RELR: %v, where the libc has it: %v", packed, needs, packs)
+		packed, needs = built(t, env, cache, source, "--release", "--no-packed-relocs")
+		testing.expectf(t, !packed && !needs, "--no-packed-relocs is packed: %v, and needs GLIBC_ABI_DT_RELR: %v", packed, needs)
+		packed, _ = built(t, env, cache, source)
+		testing.expect(t, !packed, "a debug build is packed")
+		packed, _ = built(t, env, cache, source, "--release", "-g")
+		testing.expect(t, !packed, "a build for a debugger is packed")
+		// Cut into files, which lld links.
+		if filepath.base(strings.fields(cc)[0]) == "clang" && on_path("ld.lld") {
+			split := slice.concatenate([][]string{env, {"SLOPPY_SPLIT_BYTES=2000"}})
+			packed, needs = built(t, split, cache, source, "--release")
+			thin := false
+			for file in cache_entries(cache) do thin = thin || strings.contains(file.name, "-thin-")
+			testing.expect(t, thin, "the release build wasn't cut into files")
+			testing.expectf(t, packed == packs && needs == packs, "a split release build is packed: %v, and needs GLIBC_ABI_DT_RELR: %v, where the libc has it: %v", packed, needs, packs)
+		}
+		// A static build needs the C library's archive, which this machine may not have. glibc's sets its pointers with `_dl_relocate_static_pie`.
+		if libc_has(cc, "libc.a") {
+			// Its libc's loader code names the version, to look for it in a library that's opened, so the name in the file says nothing here.
+			packed, _ = built(t, env, cache, source, "--release", "--static")
+			testing.expectf(t, packed == packs, "a static release build is packed: %v, where the libc has it: %v", packed, packs)
+			packed, _ = built(t, env, cache, source, "--release", "--static", "--no-packed-relocs")
+			testing.expect(t, !packed, "a static build with --no-packed-relocs is packed")
+		}
+		// It's for a file to copy elsewhere, and a program `run` builds runs here.
+		code, output := sloppy_in(".", "run", "--release", "--no-packed-relocs", source)
+		testing.expectf(t, code != 0 && strings.contains(output, "`run` has no flag `--no-packed-relocs`"), "exit %d: %s", code, output)
+		_ = os.remove_all(cache)
+	}
+}
+
 // Compilers racing to fill an empty cache, under a C compiler slow enough that some look while another is mid-write: each must see only
 // complete files and leave nothing half-made.
 @(test)
