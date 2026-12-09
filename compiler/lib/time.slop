@@ -993,8 +993,7 @@ fn textIn(compiled: string, i: int): (int, int) {
 
 // A value from text a pattern wrote, for a library that has checked `pattern` with `$readProblem` and parsed it with `$compile`. Each number is
 // as many digits as the pattern writes, a name as it writes it, or an offset in its letter's form, and nothing else may be there. An `Err` is in words
-// for whoever sent the text: what was expected, with an example, and where it went wrong. It never says the text, or a number read from it, as a
-// client is told it and the text may be something that shouldn't be said back.
+// for whoever sent the text: what was expected, with an example, and where it went wrong, never the text or a number read from it (see `unread`).
 pub fn $read<T>(text: string, pattern: string, compiled: string): Result<T, string> {
   return match type T {
     PlainDate => readAs(text, pattern, compiled, "PlainDate", f => f.date())
@@ -1010,12 +1009,19 @@ pub fn $read<T>(text: string, pattern: string, compiled: string): Result<T, stri
 
 fn readAs<V>(text: string, pattern: string, compiled: string, of: string, made: fn(Fields): Result<V, Error>): Result<V, string> {
   let fields = readFields(text, compiled) else why { return Err(unread(pattern, of, why)) }
-  // What `made` says is about the numbers read, as "2026-11 has no day 32", so only that there's no such one is said.
-  let value = made(fields) else { return Err(unread(pattern, of, "")) }
+  let value = made(fields) else { return Err(unread(pattern, of, "")) } // what `made` says has the numbers read in it, as "2026-11 has no day 32"
   return Ok(value)
 }
 
 // What's said of text a pattern can't read: what was wanted, an example of that, and why, or that there's no such one.
+//
+// It never says the text, or a part of it, or a number read from it. An XML route sends it to its client, and a decoder's problems may go
+// anywhere a client's do, so what's said has to be safe to say to whoever sent it, and to anyone who reads what it was told. The text can be
+// a secret sent in the wrong field, and a problem is often written down: in a client's log, or in a proxy's. So where it went wrong is said by
+// its byte, which says nothing of what's there, and what's wrong by what was wanted, with an example that's always the same. What a time's
+// own `parse` says, which a program asks for itself and can show where it chooses, does say the text, so a mistake there is easier to see.
+// A decoder that reads one with `parse`, as JSON's does, says only that the value isn't valid: see the prelude's `$passed`.
+//
 fn unread(pattern: string, of: string, why: string): string {
   let what = match of {
     "PlainDate" => "a date"

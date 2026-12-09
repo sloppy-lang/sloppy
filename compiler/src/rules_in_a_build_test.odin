@@ -1025,7 +1025,7 @@ fn main(args: List<string>): Result<void> {
 		"config/app.scoop:1:1: error: prot: there's no such setting, and what there is here is port, url, pool",
 		"a.slop:12:34: read as a `config.File<App>` here",
 		"config/app.scoop:2:14: error: pool.max: this has to be a whole number, and it's text",
-		"config/app.prod.scoop:1:15: error: pool.wait: `soon` isn't a duration",
+		"config/app.prod.scoop:1:15: error: pool.wait: this isn't a duration",
 	}) {
 		testing.expectf(t, strings.contains(output, want), "it should say\n  %s\nand says\n%s", want, output)
 	}
@@ -1036,7 +1036,7 @@ fn main(args: List<string>): Result<void> {
 		"config/app.scoop\t1\t1\t4\tprot: there's no such setting",
 		"a.slop\t12\t34\t18\tread as a `config.File<App>` here",
 		"config/app.scoop\t2\t14\t6\tpool.max: this has to be a whole number",
-		"config/app.prod.scoop\t1\t15\t6\tpool.wait: `soon` isn't a duration",
+		"config/app.prod.scoop\t1\t15\t6\tpool.wait: this isn't a duration",
 	}) {
 		testing.expectf(t, strings.contains(output, want), "it should say\n  %s\nand says\n%s", want, output)
 	}

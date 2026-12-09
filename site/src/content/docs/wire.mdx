@@ -52,7 +52,7 @@ An `opaque type` can only be created by its own package, so decoding one field b
 
 `Marshal<string>` declares that an `Email` is encoded as text. `marshal` returns the text. `unmarshal` takes text and returns a `Result`, so what's decoded goes through `parse` like any other input.
 
-When `unmarshal` returns an `Err`, the problem at that field is `invalid`, "this value isn't valid", as for a [rule](/docs/rules) with no `else`. The error's own text isn't in it, as the sample's last line shows. That text often holds the value, as `` `nobody` has no @ `` does, or a type's name, and what's decoded may be a client's request, which shouldn't be told either. The text stays the program's: `Email.parse` still returns it to code that calls it, and a server doesn't log it. Only `cli` and `config` say it, since whoever reads their problems is running the program and typed the value.
+When `unmarshal` returns an `Err`, the problem at that field is `invalid`, "this value isn't valid", as for a [rule](/docs/rules) with no `else`. The error's own text isn't in it, as the sample's last line shows. That text often holds the value, as `` `nobody` has no @ `` does, or a type's name, and what's decoded may be a client's request, which shouldn't be told either. The text stays the program's: `Email.parse` still returns it to code that calls it, and a server doesn't log it. Only `cli` says it, since whoever reads what it says of an argument is running the program and typed the value. `config` doesn't, as a settings file is where secrets are kept, and what it says is usually written to a log.
 
 Any type can do this. `Marshal<W>` also takes another record, when the encoded shape differs from the program's, or a view, which needs neither function.
 

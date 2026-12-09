@@ -83,7 +83,7 @@ printf 'prot = 9090\n[pool]\nmax = "many"\n' >"$work/built/config/app.toml"
 printf '[pool]\nwait = "soon"\n' >"$work/built/config/app.prod.toml"
 build/sloppy check "$work/built/a.slop" >"$work/checked" 2>&1
 code=$?
-if [ "$code" -eq 1 ] && grep -q "config/app.toml:1:1: error: prot: there's no such setting" "$work/checked" && grep -q "config/app.toml:3:7: error: pool.max: this has to be a whole number, and it's text" "$work/checked" && grep -q "config/app.prod.toml:2:8: error: pool.wait: \`soon\` isn't a duration" "$work/checked" && [ "$(grep -c ' error: ' "$work/checked")" = 3 ]; then
+if [ "$code" -eq 1 ] && grep -q "config/app.toml:1:1: error: prot: there's no such setting" "$work/checked" && grep -q "config/app.toml:3:7: error: pool.max: this has to be a whole number, and it's text" "$work/checked" && grep -q "config/app.prod.toml:2:8: error: pool.wait: this isn't a duration" "$work/checked" && [ "$(grep -c ' error: ' "$work/checked")" = 3 ]; then
     pass "a settings file in TOML that's wrong doesn't compile, and each mistake is said in its file"
 else
     fail "a wrong settings file in TOML, with exit code $code"

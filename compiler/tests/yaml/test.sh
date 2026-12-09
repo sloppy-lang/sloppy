@@ -92,7 +92,7 @@ printf 'prot: 9090\npool:\n  max: many\nversion: 1.10\n' >"$work/built/config/ap
 printf 'pool:\n  wait: soon\n' >"$work/built/config/app.prod.yaml"
 build/sloppy check "$work/built/a.slop" >"$work/checked" 2>&1
 code=$?
-if [ "$code" -eq 1 ] && grep -q "config/app.yaml:1:1: error: prot: there's no such setting" "$work/checked" && grep -q "config/app.yaml:3:8: error: pool.max: this has to be a whole number, and it's text" "$work/checked" && grep -q "config/app.prod.yaml:2:9: error: pool.wait: \`soon\` isn't a duration" "$work/checked" && [ "$(grep -c ' error: ' "$work/checked")" = 3 ]; then
+if [ "$code" -eq 1 ] && grep -q "config/app.yaml:1:1: error: prot: there's no such setting" "$work/checked" && grep -q "config/app.yaml:3:8: error: pool.max: this has to be a whole number, and it's text" "$work/checked" && grep -q "config/app.prod.yaml:2:9: error: pool.wait: this isn't a duration" "$work/checked" && [ "$(grep -c ' error: ' "$work/checked")" = 3 ]; then
     pass "a settings file in YAML that's wrong doesn't compile, and each mistake is said in its file"
 else
     fail "a wrong settings file in YAML, with exit code $code"

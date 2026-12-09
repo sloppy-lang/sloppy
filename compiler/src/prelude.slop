@@ -566,14 +566,9 @@ fn Channel.close(self) // no more sends; what's queued can still be received
 opaque type Duration(int): Marshal<string>
 
 fn $marshalDuration(value: Duration): $Wire { return $Wire.Text(value.toString().replace("PT", "").lower(ascii: true)) } // as `1h1m5.5s`, which `parse` reads
-// What's wrong is said without the text, which `parse` puts in its error, to anyone but whoever runs the program: see `$passed`.
 fn $unmarshalDuration(wire: $Wire, d: $Decoding): Duration? {
   let raw = $unmarshal<string>(wire, d) else { return None }
-  let read = Duration.parse(raw) else why {
-    d.problem("invalid", if d.operator { why.message() } else { "this isn't a duration, which is written like `5s`, `200ms` or `1h30m`" })
-    return None
-  }
-  return Some(read)
+  return $passedSaying(Duration.parse(raw), d, "this isn't a duration, which is written like `5s`, `200ms` or `1h30m`")
 }
 // `shape.of<Duration>()` is text, as that's how one is on the wire.
 
@@ -1550,8 +1545,7 @@ type $Step =
   | Tag // what says which variant a union is
 
 // Where decoding has got to (only made into text if something's wrong there) and the problems so far. `casing` and `tag` are how a `json.Format` spells what's on the wire.
-// `wild` is for a tree whose numbers can be TOML's `inf` and `nan`: see `$tamed`. `operator` is for problems that whoever runs the program reads, as `cli`'s and
-// `config`'s are, and not an API's client: see `$passed`.
+// `wild` is for a tree whose numbers can be TOML's `inf` and `nan`: see `$tamed`. `operator` is for problems that whoever runs the program reads, as `cli`'s are, and not a client: see `$passed`.
 mutable type $Decoding = { steps: MutList<$Step>, problems: MutList<$Problem>, fromText: bool, pointers: bool, casing: int = 0, tag: string = "type", var wild: bool = false, var operator: bool = false }
 
 fn $decoding(pointers: bool = false, casing: int = 0, tag: string = "type", fromText: bool = false): $Decoding { return $Decoding { steps: MutList.empty(), problems: MutList.empty(), fromText, pointers, casing, tag } }
@@ -1813,13 +1807,11 @@ fn $field<T: Marshal>(fields: Map<string, $Wire>, name: string, d: $Decoding): T
 // Whether a field with a default was given, in which case it's read.
 fn $has(fields: Map<string, $Wire>, name: string, d: $Decoding): bool { return fields.has(d.key(name)) }
 
-// What a `check` or an `unmarshal` said, as a problem. Its text is the program's own, and can hold the value, as `PlainDate.parse`'s does, or a
-// type's name and its rule's source, as a ruled make with no `else` does. So a client, and anyone else who reads a decoder's problems, is told
-// what a broken rule with no `else` tells it, and only whoever runs the program, as `cli`'s and `config`'s readers do, is told the text.
+// What a `check` or an `unmarshal` said, as a problem: what a broken rule with no `else` says, as its text can hold the value or a type's name and rule, which only whoever runs the program, as `cli`'s reader, is told. Only a program with `cli`'s `$mark` has that branch.
 fn $passed<T, E>(result: Result<T, E>, d: $Decoding): T? {
   match result {
     Ok(value) => { return Some(value) }
-    Err(why) => { d.problem("invalid", if d.operator { "${why}" } else { "this value isn't valid" }) }
+    Err(why) => { if $marked<$Decoding, $Decoding>() { d.problem("invalid", if d.operator { "${why}" } else { "this value isn't valid" }) } else { d.problem("invalid", "this value isn't valid") } }
   }
   return None
 }
@@ -3574,14 +3566,9 @@ fn Uuid.$toColumn(self): string { return self.value }
 fn Uuid.version(self): int { return "0123456789abcdef".indexOf(self.value.slice(14, to: 15)) ?? 0 } // 4 or 7 for those made here, from the digit that says it
 
 fn $marshalUuid(value: Uuid): $Wire { return $Wire.Text(value.value) }
-// What `parse` says of one that isn't, which never has the text in it.
 fn $unmarshalUuid(wire: $Wire, d: $Decoding): Uuid? {
   let raw = $unmarshal<string>(wire, d) else { return None }
-  let read = Uuid.parse(raw) else {
-    d.problem("invalid", "a UUID is 32 hex digits with hyphens, as in `0193a7b2-c4d5-7e6f-8a1b-2c3d4e5f6071`")
-    return None
-  }
-  return Some(read)
+  return $passedSaying(Uuid.parse(raw), d, "a UUID is 32 hex digits with hyphens, as in `0193a7b2-c4d5-7e6f-8a1b-2c3d4e5f6071`")
 }
 fn $writeJsonUuid(value: Uuid, out: $JsonOut) { sl_json_text(out, value.value) }
 fn $readJsonUuid(r: $JsonIn): Uuid? {
@@ -4247,4 +4234,13 @@ test fn $floatAfter(x: float): float {
   if x == 0.0 { return float.fromBits(1) }
   let bits = x.bits()
   return float.fromBits(if x > 0.0 { bits + 1 } else { bits - 1 })
+}
+
+// `$passed`, for a prelude type whose words are known without the value: `said`, to anyone but whoever runs the program. It's last, so other programs' C keeps its line numbers.
+fn $passedSaying<T>(result: Result<T, Error>, d: $Decoding, said: string): T? {
+  match result {
+    Ok(value) => { return Some(value) }
+    Err(why) => { if $marked<$Decoding, $Decoding>() { d.problem("invalid", if d.operator { why.message() } else { said }) } else { d.problem("invalid", said) } }
+  }
+  return None
 }
