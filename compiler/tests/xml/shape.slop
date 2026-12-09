@@ -299,7 +299,7 @@ test "each way a listing can fail to fit" {
     "<KeyCount>3</KeyCount>"               | "<KeyCount/>"                            | "line 5, column 3: /ListBucketResult/KeyCount, for `keyCount`: this has to be a whole number"
     "<IsTruncated>false</IsTruncated>"     | "<IsTruncated>no</IsTruncated>"          | "line 8, column 3: /ListBucketResult/IsTruncated, for `isTruncated`: this has to be true or false"
     "<StorageClass>GLACIER</StorageClass>" | "<StorageClass>COLD</StorageClass>"      | "line 32, column 5: /ListBucketResult/Contents[3]/StorageClass, for `contents.storageClass`: this has to be one of STANDARD, GLACIER"
-    "2026-02-11T17:50:30.000Z"             | "yesterday"                              | "line 18, column 5: /ListBucketResult/Contents[2]/LastModified, for `contents.lastModified`: this value isn't valid"
+    "2026-02-11T17:50:30.000Z"             | "yesterday"                              | "line 18, column 5: /ListBucketResult/Contents[2]/LastModified, for `contents.lastModified`: this isn't a moment like 2026-11-02T13:05:00Z"
     "<DisplayName>blåbær</DisplayName>"    | ""                                       | "line 22, column 5: /ListBucketResult/Contents[2]/Owner, for `contents.owner.displayName`: there's no `DisplayName` element here, and there has to be one"
     "<Name>example-bucket</Name>"          | "<Name xmlns=\"\">example-bucket</Name>" | "line 2, column 1: /ListBucketResult, for `name`: there's no `Name` element here, and there has to be one"
     "ListBucketResult"                     | "ListBucket"                             | "line 2, column 1: /ListBucket: this has to be a `<ListBucketResult>` in the namespace ${S3}"
