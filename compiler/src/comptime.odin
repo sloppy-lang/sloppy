@@ -94,7 +94,7 @@ Comptime_Over :: enum {
 	Variants,
 	Args, // `typeArgsOf<T>()`: what a generic type was given, as `int` in `List<int>`
 	Given, // `typeArgsOf<T, I>()`: what `T`'s declaration gives the interface `I`, as `string` in `type Stamp: Marshal<string>`
-	Union, // `unionOf<T>()`: a variant's union, as `Refusal` for `Refusal.Banned`, and nothing for any other type
+	Union, // `unionOf<T>()`: a variant's union, as `Denial` for `Denial.Banned`, and nothing for any other type
 }
 
 // If `e` is `fieldsOf<T>()` or `variantsOf<T>()`: its `T`, and which of the two.

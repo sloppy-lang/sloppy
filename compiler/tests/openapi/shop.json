@@ -755,7 +755,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/RefusalBannedProblem"
+                  "$ref": "#/components/schemas/DenialBannedProblem"
                 }
               }
             }
@@ -765,7 +765,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/RefusalClosedProblem"
+                  "$ref": "#/components/schemas/DenialClosedProblem"
                 }
               }
             }
@@ -811,7 +811,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/RefusalBannedProblem"
+                  "$ref": "#/components/schemas/DenialBannedProblem"
                 }
               }
             }
@@ -821,7 +821,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/RefusalClosedProblem"
+                  "$ref": "#/components/schemas/DenialClosedProblem"
                 }
               }
             }
@@ -867,7 +867,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/RefusalBannedProblem"
+                  "$ref": "#/components/schemas/DenialBannedProblem"
                 }
               }
             }
@@ -877,7 +877,7 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/RefusalClosedProblem"
+                  "$ref": "#/components/schemas/DenialClosedProblem"
                 }
               }
             }
@@ -1206,6 +1206,54 @@
           "type"
         ],
         "description": "from the shop"
+      },
+      "DenialBannedProblem": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ProblemDetails"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "const": 403
+              },
+              "code": {
+                "const": "banned"
+              },
+              "until": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "status",
+              "code",
+              "until"
+            ]
+          }
+        ]
+      },
+      "DenialClosedProblem": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ProblemDetails"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "const": 423
+              },
+              "code": {
+                "const": "closed"
+              }
+            },
+            "required": [
+              "status",
+              "code"
+            ]
+          }
+        ]
       },
       "Email": {
         "type": "string"
@@ -1709,54 +1757,6 @@
         "description": "has to be at least 1",
         "x-problem-code": "too_small",
         "exclusiveMinimum": 0
-      },
-      "RefusalBannedProblem": {
-        "allOf": [
-          {
-            "$ref": "#/components/schemas/ProblemDetails"
-          },
-          {
-            "type": "object",
-            "properties": {
-              "status": {
-                "const": 403
-              },
-              "code": {
-                "const": "banned"
-              },
-              "until": {
-                "type": "string"
-              }
-            },
-            "required": [
-              "status",
-              "code",
-              "until"
-            ]
-          }
-        ]
-      },
-      "RefusalClosedProblem": {
-        "allOf": [
-          {
-            "$ref": "#/components/schemas/ProblemDetails"
-          },
-          {
-            "type": "object",
-            "properties": {
-              "status": {
-                "const": 423
-              },
-              "code": {
-                "const": "closed"
-              }
-            },
-            "required": [
-              "status",
-              "code"
-            ]
-          }
-        ]
       },
       "RequestProblem": {
         "type": "object",

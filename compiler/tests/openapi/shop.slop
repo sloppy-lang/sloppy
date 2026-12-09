@@ -105,7 +105,7 @@ type Unauthorized: Marshal, HttpError = {}
 type NotFound: Marshal, HttpError = { what: string }
 type Taken: Marshal, HttpError = { name: string, status: string }
 type Moody: Marshal, HttpError = { reason: string }
-type Refusal: Marshal, HttpError =
+type Denial: Marshal, HttpError =
   | Banned { until: string }
   | Closed
 
@@ -127,9 +127,9 @@ fn Taken.status(self): http.Status { return .Conflict }
 fn Taken.code(self) { return "name_taken" }
 fn Moody.status(self): http.Status { return if self.reason.isEmpty() { .InternalServerError } else { .ServiceUnavailable } }
 fn Moody.code(self) { return "moody" }
-fn Refusal.status(self): http.Status {
+fn Denial.status(self): http.Status {
   return match self {
-    Refusal.Closed => .Locked
+    Denial.Closed => .Locked
     _ => .Forbidden
   }
 }
@@ -147,7 +147,7 @@ fn Odd.code(self) {
     .Other => "other"
   }
 }
-fn Refusal.code(self) {
+fn Denial.code(self) {
   return match self {
     .Banned { until: _ } => "banned"
     .Closed => "closed"
@@ -159,8 +159,8 @@ fn auth(request: Request): Result<Session, Unauthorized> {
   return Err(Unauthorized {})
 }
 
-fn staffOnly(request: Request): Result<Session, Refusal> {
-  if request.header("X-Staff") == None { return Err(Refusal.Closed) }
+fn staffOnly(request: Request): Result<Session, Denial> {
+  if request.header("X-Staff") == None { return Err(Denial.Closed) }
   return Ok(Session { user: "staff" })
 }
 
