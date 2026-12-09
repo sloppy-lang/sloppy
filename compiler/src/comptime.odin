@@ -537,7 +537,8 @@ comptime_ident :: proc(e: ^Expr, b: ^Binding, expected: ^Type) -> ^Type {
 	return field_path(e, b)
 }
 
-// A field as a value is its path, one step into what it's a field of, as `Address.at.city` is: `FieldPath { $steps: [$Step.Field("city")] }`.
+// A field as a value is its path, one step into what it's a field of, as `Address.at.city` is: `FieldPath { $steps: [$Step.Field("city")] }`, a constant
+// as one written with `@` is, so it's laid out once (see `Record_Lit.constant`).
 @(private = "file")
 field_path :: proc(e: ^Expr, b: ^Binding) -> ^Type {
 	append(&c.rewrites, Rewrite{e, e^})
@@ -551,7 +552,7 @@ field_path :: proc(e: ^Expr, b: ^Binding) -> ^Type {
 	fields := make([]Record_Field, 1)
 	fields[0] = Record_Field{name = "$steps", pos = e.pos, end = e.end, value = comptime_node(e, List_Lit{items = items})}
 	info := c.prelude.types["FieldPath"]
-	e.v, e.res = Record_Lit{target = comptime_node(e, Ident{"FieldPath"}), fields = fields, known = info}, nil
+	e.v, e.res = Record_Lit{target = comptime_node(e, Ident{"FieldPath"}), fields = fields, known = info, constant = true}, nil
 	types := make([]^Type, 2)
 	types[0], types[1] = b.comptime.owner, b.comptime.field.type
 	want := named_type(info, types)

@@ -1,0 +1,25 @@
+// In an `inline for`, a field on its own is its path, and that path is a constant, as one written with `@` is: laid out once when the
+// program is built, so the same field's path is the same object each time it's made, and making it allocates nothing.
+import std/format { Located }
+
+type Address = { street: string, city: string }
+
+// The path of the field called `name`, made each time this is called.
+fn placeOf(name: string): Located<Address, string>? {
+  inline for f in fieldsOf<Address>() {
+    if f.name == name { return Some(f) }
+  }
+  return None
+}
+
+fn same(a: Located<Address, string>?, b: Located<Address, string>?): bool {
+  if let Some(x) = a { if let Some(y) = b { return x == y } }
+  return false
+}
+
+fn main() {
+  print("one field, two calls: ${same(placeOf("city"), placeOf("city"))}") // expect: one field, two calls: true
+  print("and the path written out: ${same(placeOf("city"), Some(@Address.city))}") // expect: and the path written out: true
+  print("two fields: ${same(placeOf("city"), placeOf("street"))}") // expect: two fields: false
+  if let Some(at) = placeOf("street") { print(format.problemAt(at, "c", "m").render().fields.join(",")) } // expect: street
+}
