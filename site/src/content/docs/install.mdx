@@ -9,7 +9,7 @@ There are no prebuilt binaries yet, so Sloppy is built from source. It runs on L
 ## What building it needs
 
 - [Odin](https://odin-lang.org) `dev-2026-10` or newer. `install.sh` checks.
-- A C compiler: `clang`, or `gcc` with `SLOPPY_CC=gcc`. The compiler builds every program with it, and `cc` should name one too. `SLOPPY_CC` can be a command with arguments, as in `SLOPPY_CC="zig 0.15.2 cc"`.
+- A C compiler: `clang` 18 or newer, or `gcc` 13 or newer with `SLOPPY_CC=gcc`, which is what Ubuntu 24.04 has and what the tests run on. The compiler builds every program with it, and `cc` should name one too. With lld there too, which clang finds beside itself or as `ld.lld` on the `PATH`, a debug build links faster and a big release build is compiled on every core. `SLOPPY_CC` can be a command with arguments, as in `SLOPPY_CC="zig 0.15.2 cc"`.
 - `bash`, `git`, `curl`, `tar`, `unzip`, `make`, `ar` and `strip`, and `openssl` or `python3` to check what's fetched.
 - The network, the first time. SQLite and PostgreSQL's parser are fetched at pinned versions and built into the compiler, which checks queries with them. That takes a few minutes, and only happens again when a pinned version changes.
 

@@ -24,7 +24,7 @@ build/sloppy check file.slop                 # the compiler you built, not the o
 ./test.sh
 ```
 
-It needs Odin `dev-2026-10` or newer. `sql/deps.sh` needs `curl`, `unzip` and `openssl`.
+It needs Odin `dev-2026-10` or newer. `sql/deps.sh` needs `curl`, `unzip` and `openssl`. The tests take clang 18 with lld, gcc 13 and OpenSSL 3.0 as the oldest, which is what GitHub's Ubuntu 24.04 runner has (`.github/actions/setup`). `tests/crypto/passwords.slop` needs OpenSSL 3.2, and is skipped with an older one.
 
 There are two ways to build it:
 
