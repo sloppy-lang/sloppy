@@ -8282,7 +8282,8 @@ gen_conversion :: proc(e: ^Expr, v: Call, res: Res_Conversion) -> string {
 @(private = "file")
 gen_rule_check :: proc(e: ^Expr, info: ^Named_Info, value: string, ct: ^C_Type, of: ^Type = nil) {
 	if e.rule_proved do return
-	ok := asks_rule(e, info, value, ct, of)
+	// `.expect("why")` on a make lends the value to its rule, as the `Result` it stands for would: the panic is what's different.
+	ok := asks_rule(e, info, value, ct, of, lend = e == g.expected)
 	if ok == "" do return
 	why := tprintf("this isn't a valid `%s`, which has to satisfy `%s`", info.name, info.type_decl.rule_text)
 	if e == g.expected {
