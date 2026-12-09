@@ -110,12 +110,12 @@ The compiler reports these too, where they're written.
 
 `type Age(years: int) where self >= 0` is a type with a rule.
 
-- `Age(3)` is written out, so the rule is checked at compile time, an invalid one doesn't compile, and it's an `Age`.
-- `Age(n)` is checked at runtime, and is a `Result<Age>`: `try Age(n)`, or `Age(n).expect("why")`.
-- `Span { from: 1, to: n }` is the same, and only what the rule reads has to be written out.
-- A `with` checks the rule again if it changes a field the rule reads.
+- `Age(3)` is written out, so it's checked at compile time, an invalid one doesn't compile, and it's an `Age`.
+- `Age(n)` is checked at runtime, and is a `Result<Age, Refusal>`: `try Age(n)`, `Age(n).context("doing what")` for an `Error`, or `Age(n).expect("why")`.
+- `Span { from: 1, to: n }` is the same; only what the rule reads has to be written out.
+- A `with` checks again if it changes a field the rule reads.
 - In the rule, `self` is the value it holds (`age.years` elsewhere), so a string's rule is `where self.contains("@")`. A record's is `where self.to >= self.from`.
-- `where self >= 1 else "at least one seat"` gives a rule its error text, which `json`, `cli`, `config` and a server's responses show too. A rule can call a function, which can return a `string?`.
+- `where self >= 1 else "at least one seat"` is the `Refusal`'s message, which `json`, `cli`, `config` and servers show; without it, "this value isn't valid". A rule can call a function returning `string?`.
 - `fn listen(comptime port: Port)` takes only what's written out, as `listen("8080")`, where the literal is a `Port`.
 - `regex.of("[a-z]+")` is one, where `regex.compile(text)` returns a `Result`.
 

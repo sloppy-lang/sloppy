@@ -33,7 +33,7 @@ Another name for the same type is `alias Owner = UserId`.
 When the rule is checked depends on where the value comes from:
 
 - `Age(41)` is written out, so it's checked at compile time, and is an `Age`.
-- `Age(n)` is only known at runtime, so it's checked then, and is a `Result<Age>`. `try Age(n)` passes the error on, and `Age(n).expect("why")` panics if it's invalid.
+- `Age(n)` is only known at runtime, so it's checked then, and is a `Result<Age, Refusal>`. `try Age(n)` passes the `Refusal` on, and `Age(n).expect("why")` panics if it's invalid.
 
 <Figure id="rule-build-or-run" />
 
@@ -59,14 +59,16 @@ fn main() {
 - In its rule, `self` falls through to the value it holds. `Email` has no `contains`, so `self.contains("@")` calls the `string`'s method.
 - In a method, `self` is the `Email`, and the string is `self.address`.
 
-`else "needs an @"` is the error's message when the rule fails. Without it, as with `Seats`, the message is the rule.
+A rule fails with a `Refusal`: a code and a message, for whoever gave the value. `else "needs an @"` is the message, with the code `invalid`, and `else Invalid("no_at", "needs an @")` gives a code of its own. Without an `else`, as with `Seats`, it's `invalid` and "this value isn't valid", as what a client is told never says the rule. `"${e}"` and `debug(e)` say the rule, for whoever reads the program's log.
+
+`book` fails only with what its rules refuse, so it declares `Result<string, Refusal>`. A function that fails in other ways too makes an `Error` of it with `try Email(address).context("reading the address")`. A function written `Result<T>` that only passes a rule's `Refusal` on is told so, and `sloppy fix` declares `Refusal` for it.
 
 ## Records
 
 ```slop
 type Span = { from: int, to: int } where self.to >= self.from
 
-fn stretch(span: Span, to: int): Result<Span> {
+fn stretch(span: Span, to: int): Result<Span, Refusal> {
   return span with { to: to }
 }
 
@@ -99,7 +101,7 @@ fn main() {
   for text in ["BK0002", "XX0003"] {
     match Sku(text) {
       Ok(sku) => print("${sku.value} is one")
-      Err(e) => print(e.message())
+      Err(e) => print("${e}")
     }
   }
 }

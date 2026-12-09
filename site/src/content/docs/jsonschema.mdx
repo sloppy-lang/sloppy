@@ -52,7 +52,7 @@ import std/shape
 type Email(string): Marshal<string>, shape.TextFormat where self.contains("@")
 
 fn Email.marshal(self): string { return self.value }
-fn Email.unmarshal(raw: string): Result<Email, Error> { return Email(raw) }
+fn Email.unmarshal(raw: string): Result<Email, Refusal> { return Email(raw) }
 pub fn Email.textFormat(self): string { return "email" }
 
 type Contact = { email: Email }

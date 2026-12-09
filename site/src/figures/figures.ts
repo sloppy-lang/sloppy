@@ -9,7 +9,7 @@ export const figures: Record<string, Figure> = {
     height: 214,
     title: "When a rule is asked",
     says:
-      "Two lanes. As the program is built, the compiler asks the rule of Age(41), which holds, so it's an Age, and of Age(200), which breaks it, so the program doesn't compile. As it runs, the program asks the rule of Age(n) and gets a Result<Age>: Ok with an Age, or an Err that names the rule.",
+      "Two lanes. As the program is built, the compiler asks the rule of Age(41), which holds, so it's an Age, and of Age(200), which breaks it, so the program doesn't compile. As it runs, the program asks the rule of Age(n) and gets a Result<Age, Refusal>: Ok with an Age, or an Err with the Refusal that says why not.",
     caption: "A rule is asked when the program is built if the value is written out, and when it runs if it isn't.",
   },
   "scope-and-cancel": {
