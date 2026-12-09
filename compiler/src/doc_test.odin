@@ -228,9 +228,13 @@ doc_covers_the_prelude_the_libraries_and_your_own :: proc(t: ^testing.T) {
 	doc_says(t, "", "  resilience: Keeps a program working when what it calls doesn't: retries, a circuit breaker, a bulkhead and rate limiters.\n")
 	doc_says(t, "fs.copy", "for a directory.\n\n  It's made under a hidden name", "\n\n    let stop = Cancel.new()\n    let done = stop.run(")
 	doc_says(t, "time.PlainDateTime.toZonedDateTime", "is the one at +02:00.\n  - A time that's skipped")
-	// What's behind an opaque type stays there.
+	// What's behind an opaque type stays there, unless it's `pub`, as an `Error`'s `message` is: a field, with no method for it.
 	code, hidden := sloppy_in(".", "doc", "Error")
-	testing.expectf(t, code == 0 && strings.contains(hidden, "opaque type Error") && !strings.contains(hidden, "= string"), "exit %d:\n%s", code, hidden)
+	testing.expectf(t, code == 0 && strings.contains(hidden, "opaque type Error(message: string)\n") && !strings.contains(hidden, "fn Error.message"), "exit %d:\n%s", code, hidden)
+	code, hidden = sloppy_in(".", "doc", "Error.message")
+	testing.expectf(t, code == 0 && strings.contains(hidden, "field Error.message: string"), "exit %d:\n%s", code, hidden)
+	code, hidden = sloppy_in(".", "doc", "Duration")
+	testing.expectf(t, code == 0 && strings.contains(hidden, "opaque type Duration\n"), "exit %d:\n%s", code, hidden)
 	code, hidden = sloppy_in(".", "doc", "http.Tls")
 	testing.expectf(t, code == 0 && !strings.contains(hidden, "= {"), "exit %d:\n%s", code, hidden)
 
@@ -240,7 +244,7 @@ doc_covers_the_prelude_the_libraries_and_your_own :: proc(t: ^testing.T) {
 	testing.expect(t, os.make_directory_all(fmt.aprintf("%s/shapes", dir)) == nil)
 	testing.expect(t, os.write_entire_file(fmt.aprintf("%s/sloppy.scoop", dir), "source: \".\"\n") == nil)
 	testing.expect(t, os.write_entire_file(fmt.aprintf("%s/main.slop", dir), "fn main() {}\n") == nil)
-	testing.expect(t, os.write_entire_file(fmt.aprintf("%s/shapes/shapes.slop", dir), "// Things with corners.\n\n// A corner count.\npub type Square = { side: int }\ntype Tucked = { side: int }\nfn hidden(): int { return 1 }\npub fn Square.area(self): int { return self.side * self.side } // how much it covers\n") == nil)
+	testing.expect(t, os.write_entire_file(fmt.aprintf("%s/shapes/shapes.slop", dir), "// Things with corners.\n\n// A corner count.\npub type Square = { side: int }\ntype Tucked = { side: int }\nfn hidden(): int { return 1 }\npub fn Square.area(self): int { return self.side * self.side } // how much it covers\npub opaque type Tag(pub label: string)\npub opaque type Key(code: string)\n") == nil)
 	own: string
 	code, own = sloppy_in(dir, "doc")
 	testing.expectf(t, code == 0 && strings.contains(own, "Packages in this project") && strings.contains(own, "shapes: Things with corners."), "exit %d:\n%s", code, own)
@@ -248,6 +252,10 @@ doc_covers_the_prelude_the_libraries_and_your_own :: proc(t: ^testing.T) {
 	testing.expectf(t, code == 0 && strings.contains(own, "A corner count.") && strings.contains(own, "fn shapes.Square.area(self): int  // how much it covers") && strings.contains(own, "shapes/shapes.slop:4"), "exit %d:\n%s", code, own)
 	code, own = sloppy_in(dir, "doc", "shapes")
 	testing.expectf(t, code == 0 && !strings.contains(own, "hidden") && !strings.contains(own, "Tucked"), "what's private isn't on the page. exit %d:\n%s", code, own)
+	// An opaque type of one value shows what it holds where that's `pub`, by its name, and only then.
+	testing.expectf(t, strings.contains(own, "opaque type shapes.Tag(label: string)\n") && strings.contains(own, "opaque type shapes.Key\n") && !strings.contains(own, "code: string"), "exit %d:\n%s", code, own)
+	code, own = sloppy_in(dir, "doc", "shapes.Tag.label")
+	testing.expectf(t, code == 0 && strings.contains(own, "field shapes.Tag.label: string"), "exit %d:\n%s", code, own)
 	code, own = sloppy_in(dir, "doc", "shapes.hidden")
 	testing.expectf(t, code == 0 && strings.contains(own, "private to its package"), "exit %d:\n%s", code, own)
 	// A package's own `__` names are its own, and on its page as any other: only a standard library's are its business.

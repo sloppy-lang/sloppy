@@ -9,8 +9,8 @@ type Result<T, E = Error> = // an answer or an error; `try` returns the `Err` fr
   | Ok(T)
   | Err(E)
 
-opaque type Error(string) // a message; `Error(text)` makes one
-fn Error.message(self): string { return self.value } // the text it was made with
+opaque type Error(pub message: string) // a message; `Error(text)` makes one, and `e.message` reads it
+// What it says is data, so it's a field and not a method: reading it costs what reading a field does. This line keeps the lines below where they were.
 
 fn Option.showInside(self): string? { // what `a?.toString()` calls
   if let value = self {

@@ -1691,8 +1691,8 @@ decode_expr :: proc(l: ^Lower, pg_type, origin, text, column: string, items_opti
 	if bound, names := is_names(l, pg_type, origin); names do return decode_document(l, bound, fmt.aprintf("$sjNamed(%s)", text), column)
 	base := sql.base_of(l.cat, pg_type)
 	if bound, number, is_form := column_form(l, pg_type, origin); is_form {
-		if number do return fmt.aprintf("try (%s.$fromColumnInt(try $dbInt(%s, %s)).mapErr((e) => $dbDecodeError(%s, e.message())))", bound, text, quoted(column), quoted(column))
-		return fmt.aprintf("try (%s.$fromColumn(%s).mapErr((e) => $dbDecodeError(%s, e.message())))", bound, text, quoted(column))
+		if number do return fmt.aprintf("try (%s.$fromColumnInt(try $dbInt(%s, %s)).mapErr((e) => $dbDecodeError(%s, e.message)))", bound, text, quoted(column), quoted(column))
+		return fmt.aprintf("try (%s.$fromColumn(%s).mapErr((e) => $dbDecodeError(%s, e.message)))", bound, text, quoted(column))
 	}
 	value := ""
 	if element, is_array := sql.element_of(l.cat, base); is_array {
@@ -1708,7 +1708,7 @@ decode_expr :: proc(l: ^Lower, pg_type, origin, text, column: string, items_opti
 	} else if info := l.cat.types[base]; info != nil && info.kind == 'e' {
 		value = fmt.aprintf("try $dec_%s%s(%s, %s)", l.db.enum_tag, pascal_case(base), text, quoted(column))
 	} else if kind := base_sloppy_type(l, base); strings.has_prefix(kind, "$sqltime.") {
-		value = fmt.aprintf("try (%s.$fromPostgres(%s).mapErr((e) => $dbDecodeError(%s, e.message())))", kind, text, quoted(column))
+		value = fmt.aprintf("try (%s.$fromPostgres(%s).mapErr((e) => $dbDecodeError(%s, e.message)))", kind, text, quoted(column))
 	} else {
 		switch held_type(l, base, origin) {
 		case "i16", "i32":
@@ -1725,10 +1725,10 @@ decode_expr :: proc(l: ^Lower, pg_type, origin, text, column: string, items_opti
 			value = fmt.aprintf("$dbBlob(%s)", text)
 		case "Uuid":
 			// PostgreSQL only writes the one form, and a SQLite column can hold any text, which fails the row as anything else that doesn't fit does.
-			value = fmt.aprintf("try (Uuid.parse(%s).mapErr((e) => $dbDecodeError(%s, e.message())))", text, quoted(column))
+			value = fmt.aprintf("try (Uuid.parse(%s).mapErr((e) => $dbDecodeError(%s, e.message)))", text, quoted(column))
 		case "$sqldecimal.Decimal":
 			// NaN and the infinities fail the row, saying what was read. A SQLite column holds text, which fails it if it isn't a number.
-			value = fmt.aprintf("try ($sqldecimal.Decimal.%s(%s).mapErr((e) => $dbDecodeError(%s, e.message())))", l.engine == .SQLite ? "parse" : "$fromPostgres", text, quoted(column))
+			value = fmt.aprintf("try ($sqldecimal.Decimal.%s(%s).mapErr((e) => $dbDecodeError(%s, e.message)))", l.engine == .SQLite ? "parse" : "$fromPostgres", text, quoted(column))
 		case:
 			value = fmt.aprintf("%s(%s)", base_sloppy_type(l, base), text)
 		}
@@ -2759,7 +2759,7 @@ pair_expr :: proc(l: ^Lower, f: Field, cells: string) -> string {
 			value := decode_expr(l, part.pg_type, part.origin, texts[k], part.column)
 			append(&values, pair.by_columns ? value : fmt.tprintf("%s: %s", pair.parts[k].name, value))
 		}
-		if pair.by_columns do return fmt.aprintf("try (%s.$fromColumns(%s).mapErr((e) => $dbDecodeError(%s, e.message())))", pair.type, strings.join(values[:], ", "), quoted(f.column))
+		if pair.by_columns do return fmt.aprintf("try (%s.$fromColumns(%s).mapErr((e) => $dbDecodeError(%s, e.message)))", pair.type, strings.join(values[:], ", "), quoted(f.column))
 		record := fmt.aprintf("%s {{ %s }}", pair.type, strings.join(values[:], ", "))
 		if pair.ruled do return fmt.aprintf("try (%s.mapErr((e) => $dbDecodeError(%s, \"${{e}}\")))", record, quoted(f.column))
 		return record

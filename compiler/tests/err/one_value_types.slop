@@ -50,12 +50,14 @@ fn main() {
   print("${Tags(["a"]).value.length} ${Port(1).value} ${Email("a@b").value} ${Pair(1).value} ${Twice(1).value} ${Count(1).value} ${Boxed(1).twice()}") // error: `int` has no field or method called `value`
 }
 
-// What an opaque type holds is its package's to see, apart from a primitive, which `.value` reads anywhere.
+// What an opaque type holds is its package's to see unless it's marked `pub`, as an `Error`'s `message` is. A primitive is still read anywhere,
+// `pub` or not, until that's decided: see `check_may_read`.
 mutable type Node = { var n: int }
 fn opaque_ones(bytes: Bytes) {
   let a = bytes.value // error: `Bytes` might not be text
   let w = Weak.new(Node { n: 1 }).value // error: `Weak` is opaque, so what it holds is only the prelude's to see
-  print("${a} ${Error("e").value} ${Token("t").value}")
+  print("${a} ${Error("e").message} ${Token("t").value} ${Duration.seconds(1).value}")
+  print(Error("e").value) // error: `Error` calls what it holds `message`, and that's what reads it
 }
 
 // One that says it's `Arithmetic` gets the arithmetic of what it holds, with another of itself or what it holds, and nothing else does.

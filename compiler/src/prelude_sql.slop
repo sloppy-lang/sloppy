@@ -890,7 +890,7 @@ fn $dbPlace(mark: string, index: int, cast: string): string { return "${mark}${i
 fn $dbColumnInt(given: Result<int, Error>, column: string): Result<string, DbError> {
   return match given {
     Ok(n) => Ok("${n}")
-    Err(e) => Err(DbError { state: "22023", message: "column `${column}`: ${e.message()}" })
+    Err(e) => Err(DbError { state: "22023", message: "column `${column}`: ${e.message}" })
   }
 }
 

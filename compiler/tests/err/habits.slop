@@ -122,7 +122,7 @@ fn synonyms(s: string, xs: List<int>, m: MutList<int>, set: Set<int>, b: Bytes, 
   print("${s.len()}") // error: Write `.length`, a field.
   print("${xs.size()}") // error: Write `.length`, a field.
   print("${s.length()}") // error: Write `s.length`.
-  print(e.message) // error: Write `e.message()`.
+  print(e.message()) // error: Write `e.message`.
   xs.push(1) // error: Write `.add(...)`, which returns a new `List`, or use `MutList`
   m.append(1) // error: Write `.push(...)`.
   print(s.toUpperCase()) // error: Write `.upper()`.

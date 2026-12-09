@@ -1,0 +1,41 @@
+// A type of one value names what it holds in every form one takes: generic, with a rule, mutable, `Marshal`, and holding another. The name
+// is only for reading: one is made from the value alone, and shows and goes on the wire as that. An `Error`'s is `message`, a field.
+import std/json
+
+type Bounded<T>(items: List<T>) where self.length <= 3
+mutable type Tally(count: int)
+type Cents(amount: int): Marshal
+type Price(cents: Cents) where self.amount >= 0
+type Order: Marshal = { price: Cents, code: Code }
+type Code(text: string): Marshal
+
+fn failing(n: int): Result<int> {
+  if n < 0 { return Err(Error("negative: ${n}")) }
+  return Ok(n)
+}
+
+fn first(es: List<Error>): Error? { return es.first() }
+
+fn main(args: List<string>) {
+  let zero = args.length
+  let b = Bounded(["a", "b"])
+  print("${b.items} ${Bounded([zero, 1, 2, 3]).isErr()} ${Bounded([zero]).isOk()}") // expect: ["a", "b"] true true
+  let t = Tally(1)
+  print("${t.count} ${debug(t)}") // expect: 1 1
+  let p = Price(Cents(250))
+  let Price(inner) = p
+  print("${p.cents.amount} ${inner.amount} ${Price(Cents(zero - 1)).isErr()}") // expect: 250 250 true
+  print(json.encode(Order { price: Cents(5), code: Code("k") })) // expect: {"price":5,"code":"k"}
+  print(debug(json.decode<Order>(`{"price":7,"code":"q"}`).map(o => "${o.price.amount} ${o.code.text}"))) // expect: Ok("7 q")
+
+  // An `Error`'s message is read as a field: in text, after a call, through `?.` and in a closure, and `"${e}"` and `debug` say what they did.
+  let e = Error("boom")
+  let none: List<Error> = []
+  print("${e.message} ${e} ${debug(e)} ${e.message.length}") // expect: boom boom boom 4
+  print("${first([e])?.message ?? "none"} ${first(none)?.message ?? "none"} ${[e, Error("bang")].map(x => x.message)}") // expect: boom none ["boom", "bang"]
+  match failing(zero - 2) {
+    Ok(n) => print("${n}")
+    Err(why) => print(why.message) // expect: negative: -2
+  }
+  print(debug(failing(zero - 1).mapErr(why => Error("${why.message}!")))) // expect: Err("negative: -1!")
+}
