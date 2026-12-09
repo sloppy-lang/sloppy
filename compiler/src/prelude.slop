@@ -477,6 +477,12 @@ fn Scope.parallel<T>(self, task: fn(): T, core: int? = None): Task<T> {
 // `parallelMap` use. A task stays on the core it started on.
 fn Task.core(): int { return sl_task_core() }
 
+// Starts `task` in the scope on `core`, which has to be one the program is already running on: this one, where it's `spawn`, or one that `Task.core()` gave on
+// another. It's for a library that keeps something on each core it's used on, and learns of each that way. As with `parallel`, the scope waits for it, cancels it
+// if left early, and only what can go to another core goes there. It doesn't link what starts a core, so a program that never leaves its first one isn't the
+// bigger for a library that would start a task on another.
+fn Scope.spawnOn(self, core: int, task: fn())
+
 extern "sloppy.h" checked {
   fn sl_task_core(): int
 }

@@ -4386,7 +4386,7 @@ report_crossing :: proc(file: ^Source_File, problem: Crossing_Problem) {
 
 goes_to_another_core :: proc(f: ^Fn_Info) -> bool {
 	if f.owner == nil || !f.owner.is_prelude do return false
-	return f.owner.name == "List" && f.name == "parallelMap" || f.owner.name == "Scope" && f.name == "parallel"
+	return f.owner.name == "List" && f.name == "parallelMap" || f.owner.name == "Scope" && (f.name == "parallel" || f.name == "spawnOn")
 }
 
 // What's wrong with a call that sends something to another core, given its type arguments. What a closure given as a value holds can't be seen from here; the walk that
@@ -4397,8 +4397,12 @@ crossing_problems :: proc(e: ^Expr, types: []^Type, name: string, captured_type:
 		if !can_cross_threads(t) do append(&found, Crossing_Problem{e.pos, e.end, fmt.tprintf("`%s` can't use `%s`, because it can change or is only safe on the thread that made it", name, type_name(t)), "Pass a value that can't change, such as `.freeze()` of a mutable collection. What goes to another core or comes back has to be immutable.", nil})
 	}
 	v := e.v.(Call)
+	// What goes is the closure, whichever argument it is: `spawnOn` takes the core first.
 	closure := v.trailing
-	if closure == nil && len(v.args) > 0 do closure = v.args[0].value
+	for arg in v.args {
+		if closure != nil do break
+		if _, is_lambda := arg.value.res.(Res_Lambda); is_lambda do closure = arg.value
+	}
 	if closure == nil do return found[:]
 	lambda, is_lambda := closure.res.(Res_Lambda)
 	if !is_lambda do return found[:]

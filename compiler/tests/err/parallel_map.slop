@@ -23,6 +23,14 @@ fn parallelToo() {
   }
 }
 
+// `spawnOn` takes the core first, and what it's given is checked as `parallel`'s is.
+fn spawnedOn() {
+  scope s {
+    let u = s.parallel(() => 3)
+    s.spawnOn(1, () => print("${u.wait()}")) // error `u`: this closure captures `u` // related `() => print("${u.wait()}")`: the closure
+  }
+}
+
 fn theScope() {
   scope s {
     let _ = [1].parallelMap(n => { // related `n =>`: the closure
@@ -67,6 +75,7 @@ fn cantGoThere() {
 fn main() {
   captures()
   parallelToo()
+  spawnedOn()
   theScope()
   aConnection(panic("not reached"))
   aConnectionKept()

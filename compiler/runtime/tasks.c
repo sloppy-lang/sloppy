@@ -3275,14 +3275,14 @@ SlObj *(*sl_frames_for_core)(SlObj *frames, bool (*crosses)(SlObj *));
 
 /* What work going to another core inherits, held for it: this task's `TaskLocal` frames, marked as they cross, or where one holds what can't, as a `Weak`, the
  * same without it. Only a program that holds one has `sl_frames_for_core`. False after starting a panic. */
-static inline __attribute__((always_inline)) bool locals_for_core(SlObj **out) {
+static inline __attribute__((always_inline)) bool locals_for_core(SlObj **out, bool (*share)(SlObj *, bool), bool (*quietly)(SlObj *)) {
     SlObj *locals = current_task->locals;
     *out = NULL;
     if (!locals) return true;
-    if (!share_all(locals, !!sl_frames_for_core)) {
+    if (!share(locals, !!sl_frames_for_core)) {
         if (!sl_frames_for_core) return false;
-        locals = sl_frames_for_core(locals, share_quietly);
-        if (locals && !share_all(locals, false)) {
+        locals = sl_frames_for_core(locals, quietly);
+        if (locals && !share(locals, false)) {
             sl_release(locals);
             return false;
         }
@@ -3551,28 +3551,18 @@ __attribute__((cold, noinline)) static void no_such_core(int64_t core) {
     sl_panic_soft(sl_where, why);
 }
 
-void *sl_parallel_start(SlScope *s, SlClosure *body, int64_t core) {
-    if (s->ended) {
-        sl_release(body);
-        sl_panic_soft(sl_where, "this scope has already ended");
-        return NULL;
-    }
-    if (core < -1 || core > sl_usable_cpus()) {
-        sl_release(body);
-        no_such_core(core);
-        return NULL;
-    }
-    signals_init();
-    wake_listen();
-    SlObj *locals;
-    if (!share_all(&body->h, false) || !locals_for_core(&locals)) {
-        sl_release(body);
-        return NULL;
-    }
+/* What sending `body` to another core does first: marks it shared, with all it reaches, holds this task's `TaskLocal` frames for it, and says something has
+ * crossed. False after starting a panic, and `body` is still the caller's. */
+static inline __attribute__((always_inline)) bool cross(SlClosure *body, SlObj **locals) {
+    if (!share_all(&body->h, false) || !locals_for_core(locals, share_all, share_quietly)) return false;
     crossing_began();
+    return true;
+}
 
+/* `body`, which it takes, as a task of `s` that's about to go to another core. Its `running` has a hold for the caller. */
+static inline __attribute__((always_inline)) Remote *remote_new(SlScope *s, SlClosure *body, SlObj *locals) {
     SlRunning *running = sl_alloc(sizeof(SlRunning), running_drop);
-    sl_retain(running); /* the one below, which is let go of when it's finished. The other is what's given back */
+    sl_retain(running); /* the one below, which is let go of when it's finished. The other is the caller's */
     Remote *r = calloc(1, sizeof *r);
     if (!r) abort();
     r->body = body;
@@ -3588,17 +3578,98 @@ void *sl_parallel_start(SlScope *s, SlClosure *body, int64_t core) {
     s->remotes = r;
     s->active++;
     sched.pool_pending++;
+    return r;
+}
 
-    const int cpus = (int)sl_usable_cpus();
-    pthread_mutex_lock(&pool.mutex);
-    if (core > 0) workers_ensure((int)core);
-    Worker *w = core > 0 ? &workers[core - 1] : core == 0 && first_core.sched ? &first_core : least_busy(cpus);
+/* Under the pool's lock. */
+static void remote_give(Remote *r, Worker *w) {
     r->worker = w;
     atomic_fetch_add_explicit(&w->load, 1, memory_order_relaxed);
     inbox_add(w->sched, (Message){.kind = START_REMOTE, .remote = r});
     sched_wake(w->sched);
+}
+
+void *sl_parallel_start(SlScope *s, SlClosure *body, int64_t core) {
+    if (s->ended) {
+        sl_release(body);
+        sl_panic_soft(sl_where, "this scope has already ended");
+        return NULL;
+    }
+    if (core < -1 || core > sl_usable_cpus()) {
+        sl_release(body);
+        no_such_core(core);
+        return NULL;
+    }
+    signals_init();
+    wake_listen();
+    SlObj *locals;
+    if (!cross(body, &locals)) {
+        sl_release(body);
+        return NULL;
+    }
+    Remote *r = remote_new(s, body, locals);
+    SlRunning *running = r->running;
+
+    const int cpus = (int)sl_usable_cpus();
+    pthread_mutex_lock(&pool.mutex);
+    if (core > 0) workers_ensure((int)core);
+    remote_give(r, core > 0 ? &workers[core - 1] : core == 0 && first_core.sched ? &first_core : least_busy(cpus));
     pthread_mutex_unlock(&pool.mutex);
     return running;
+}
+
+/* `share_all` for `sl_spawn_on`, through the pointers that something crossing sets. Only then can a core other than this one be running, so a program that
+ * never sends anything to another core doesn't link the walk. A refused walk unmarks what it marked, `root` included. */
+static bool share_crossing(SlObj *root, bool quiet) {
+    if (quiet) return __atomic_load_n(&sl_share_quietly, __ATOMIC_RELAXED)(root);
+    __atomic_load_n(&sl_share_loudly, __ATOMIC_RELAXED)(root);
+    return (root->flags & (SL_SHARED | SL_IMMORTAL)) != 0;
+}
+
+/* What `s.spawnOn(core, task)` says of a core that isn't running. */
+__attribute__((cold, noinline)) static void not_running(int64_t core) {
+    /* Not a literal, which would be kept with the rest of the file's strings in a program that never calls this. */
+    static const char WHY[] = "core %lld isn't running anything of this program's, so `spawnOn` can't start a task there. `s.parallel(task, core: %lld)` starts it";
+    char why[240];
+    snprintf(why, sizeof why, WHY, (long long)core, (long long)core);
+    sl_panic_soft(sl_where, why);
+}
+
+void sl_spawn_on(SlScope *s, SlClosure *body, int64_t core) {
+    if (core == this_core) {
+        sl_scope_spawn(s, body);
+        return;
+    }
+    if (s->ended) {
+        sl_release(body);
+        sl_panic_soft(sl_where, "this scope has already ended");
+        return;
+    }
+    Worker *w = NULL;
+    if (__atomic_load_n(&sl_share_loudly, __ATOMIC_RELAXED) && core >= 0) {
+        pthread_mutex_lock(&pool.mutex);
+        w = core == 0 ? &first_core : core <= worker_count ? &workers[core - 1] : NULL;
+        if (w && !w->sched) w = NULL;
+        pthread_mutex_unlock(&pool.mutex);
+    }
+    if (!w) {
+        sl_release(body);
+        not_running(core);
+        return;
+    }
+    wake_listen();
+    SlObj *locals;
+    if (!share_crossing(&body->h, false) || !locals_for_core(&locals, share_crossing, __atomic_load_n(&sl_share_quietly, __ATOMIC_RELAXED))) {
+        sl_release(body);
+        return;
+    }
+    void (*const before)(void) = __atomic_load_n(&sl_before_crossing, __ATOMIC_RELAXED);
+    if (before) before();
+    Remote *r = remote_new(s, body, locals);
+    sl_release(r->running); /* nothing waits on it here */
+    pthread_mutex_lock(&pool.mutex);
+    remote_give(r, w);
+    pthread_mutex_unlock(&pool.mutex);
 }
 
 void sl_parallel_wait(void *handle) {
@@ -3631,11 +3702,9 @@ void sl_parallel_for(SlClosure *body, int64_t count, int64_t limit) {
     if (count <= 0 || cancel_due()) return;
     signals_init();
     wake_listen();
-    if (!share_all(&body->h, false)) return;
     SlTask *self = current_task;
     SlObj *locals;
-    if (!locals_for_core(&locals)) return;
-    crossing_began();
+    if (!cross(body, &locals)) return;
 
     int wanted = (int)sl_usable_cpus();
     if (limit > 0 && limit < wanted) wanted = (int)limit;

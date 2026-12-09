@@ -26,7 +26,9 @@ It's for items that each take a while. For quick ones it's slower than a `map`, 
 
 `s.parallel` starts one piece of work on another core, in a scope, and returns a `Task`. It takes a plain `fn`. `wait()` returns its result, and only the task that calls it waits. The scope waits for it like any other task, and cancels it if the scope is left early.
 
-`Task.core()` is the number of the core a task is on: 0 for the program's first thread, where `main` starts, and from 1 for the others. `s.parallel(task, core: n)` starts the task on that one rather than the least busy, for something each core keeps of its own, as a [`Pool`](/docs/connections#a-pool) keeps each core's connections. A number that's no core is a panic.
+`Task.core()` is the number of the core a task is on: 0 for the program's first thread, where `main` starts, and from 1 for the others. `s.parallel(task, core: n)` starts the task on that one rather than the least busy. A number that's no core is a panic.
+
+`s.spawnOn(n, task)` starts a task with nothing to give back on a core the program is already running on: this one, where it's a `spawn`, or one whose `Task.core()` it was given. It's for something each core keeps of its own, as a [`Pool`](/docs/connections#a-pool) keeps each core's connections, and learns of each core as it's used there. It can't start a core, so it doesn't link what that takes: a program that never leaves its first core is no bigger for a library that calls it. A core that isn't running is a panic.
 
 ## What can cross between cores
 

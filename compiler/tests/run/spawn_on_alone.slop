@@ -1,0 +1,10 @@
+// A program that has sent nothing to another core is running only on its first, so `spawnOn` can't name another: it doesn't start one.
+fn main() {
+  scope s {
+    s.spawnOn(0, () => print("here")) // expect: here
+  }
+  scope s {
+    s.spawnOn(1, () => print("never"))
+  }
+} // expect-stderr: panic: core 1 isn't running anything of this program's, so `spawnOn` can't start a task there. `s.parallel(task, core: 1)` starts it
+// expect-exit: 101

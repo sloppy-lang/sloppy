@@ -252,6 +252,9 @@ SlFdWait sl_blocking_until(void (*run)(void *), void (*drop)(void *), void *arg,
 void sl_parallel_for(SlClosure *body, int64_t count, int64_t limit);
 /* Starts `body`, which it takes, in `s` on another core. Returns what `sl_parallel_wait` waits on, which stays on this thread, or NULL after starting a panic. */
 void *sl_parallel_start(SlScope *s, SlClosure *body, int64_t core); /* `core` is which, as `sl_task_core` numbers them, or -1 for the least busy worker */
+/* `s.spawnOn(core, task)`: starts `body`, which it takes, in `s` on `core`, which has to be this one or one that's running, as something has been sent to it or from
+ * it. That's `sl_parallel_start` without what starts a core, so a program that never sends anything anywhere doesn't link it. On this core it's `sl_scope_spawn`. */
+void sl_spawn_on(SlScope *s, SlClosure *body, int64_t core);
 int64_t sl_usable_cpus(void);
 void sl_parallel_wait(void *running); /* until it's finished, or this task is stopped */
 /* Set by a program that holds a `TaskLocal`: `frames` without each whose value `crosses` says can't go to another core, held for the caller. */

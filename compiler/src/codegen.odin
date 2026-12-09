@@ -8064,7 +8064,7 @@ builtin_panics :: proc(f: ^Fn_Info) -> bool {
 	// It's written in Sloppy, but all it can panic about is what it was called with.
 	if name == "string.chars" || name == "string.graphemes" || name == "List.parallelMap" || name == "Scope.parallel" || name == "Task.wait" || name == "int.toString" do return true
 	// And where a task was started is what the watchdog says, if it holds its thread. `onEnd` on a scope that's ended names its line.
-	if name == "Scope.spawn" || name == "Scope.onEnd" do return true
+	if name == "Scope.spawn" || name == "Scope.spawnOn" || name == "Scope.onEnd" do return true
 	// These too, but only when the program calls them: inside the prelude, as when `update` calls `modify`, the call isn't the line to name.
 	if f.owner.is_prelude && f.owner.name == "Atom" && (f.name == "update" || f.name == "modify" || f.name == "set") do return g.file != c.prelude.file
 	// A send that puts what can't go to another core into a channel that has gone to one.
@@ -11258,6 +11258,8 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 	switch key {
 	case "Scope.spawn":
 		return "  sl_scope_spawn(sl_a0, sl_a1);\n  sl_release(sl_a0);\n  return 0;\n", true
+	case "Scope.spawnOn":
+		return "  sl_spawn_on(sl_a0, sl_a2, sl_a1);\n  sl_release(sl_a0);\n  return 0;\n", true
 	case "Scope.cancel":
 		return "  sl_scope_cancel(sl_a0);\n  sl_release(sl_a0);\n  return 0;\n", true
 	case "Scope.onEnd":
