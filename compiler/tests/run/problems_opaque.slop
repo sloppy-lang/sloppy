@@ -27,18 +27,18 @@ fn check(booking: Booking): Result<PlainDate, format.FoundIn<Booking>> {
 fn main() {
   // Every way a program reads one.
   let p = format.problemAt(@Booking.nights, "too_few", "has to be at least one night").also(@Booking.from)
-  print("${p.code()} | ${p.message()} | ${p.render().fields.join(" ")} | ${p}") // expect: too_few | has to be at least one night | nights from | nights, from: has to be at least one night
+  print("${p.code} | ${p.message} | ${p.render().fields.join(" ")} | ${p}") // expect: too_few | has to be at least one night | nights from | nights, from: has to be at least one night
   let found = format.FoundIn.of(p)
-  print("${found.found().length} ${found.found()[0].code()} ${found.isEmpty()}") // expect: 1 too_few false
+  print("${found.found.length} ${found.found[0].code} ${found.isEmpty()}") // expect: 1 too_few false
   print(found.render(pathForm: .Pointer).problems[0].fields.join(" ")) // expect: /nights /from
   print(found.problems(pathForm: .Accessor, casing: .SnakeCase, unionTag: "type").toString()) // expect: nights, from: has to be at least one night
-  print("${format.FoundIn.whole<Booking>("closed", "we're closed").found()[0].render().fields.length}") // expect: 0
-  print(tooLong(@Booking.name, "is too long").message()) // expect: is too long
+  print("${format.FoundIn.whole<Booking>("closed", "we're closed").found[0].render().fields.length}") // expect: 0
+  print(tooLong(@Booking.name, "is too long").message) // expect: is too long
 
   // A `Refusal` at a place: its code and message are the `Refusal`'s.
   let why = Refusal.of("not_a_date", "this isn't a date like 2026-11-02")
   let at = format.located(@Booking.from, why)
-  print("${at.code()} ${at.render().fields.join(" ")}: ${at.message()}") // expect: not_a_date from: this isn't a date like 2026-11-02
+  print("${at.code} ${at.render().fields.join(" ")}: ${at.message}") // expect: not_a_date from: this isn't a date like 2026-11-02
   match check(Booking { name: "Ann", from: "2026-11-02", nights: 2 }) {
     Ok(day) => print("${day}") // expect: 2026-11-02
     Err(problems) => print("${problems}")

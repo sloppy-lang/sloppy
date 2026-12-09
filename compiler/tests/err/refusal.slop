@@ -38,6 +38,14 @@ fn read(r: Refusal): string {
   return r.code // error: the field `code` of `Refusal` is private to `prelude`
 }
 
+// The help names the method that reads it, and a pattern can't read what `.` can't.
+fn readAgain(r: Refusal): string {
+  let message = r.message // error: Call `.message()`, which `Refusal` has for it
+  return match r {
+    Refusal { code, .. } => "${code} ${message}" // error `code`: A pattern can't read it, as `.code` can't
+  }
+}
+
 // Any other `opaque` record of the prelude's is the same, as `with` would make one that what makes it never would.
 fn skipped(): Chars {
   return "abc".chars() with { from: 1 } // error: `Chars` is opaque, so only the prelude can make one, which `with` would do

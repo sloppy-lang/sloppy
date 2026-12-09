@@ -33,11 +33,11 @@ fn moved() {
 
 fn fields(p: format.ProblemIn<Point>) {
   print("${p.__at.length}") // error: `format.ProblemIn<Point>` has no field or method called `__at`
-  print(p.code())
+  print(p.code)
 }
 
 // Nor listed in a view or a change, which would read or set it, nor matched. A problem is `opaque`, so a view or a change of one is refused before
-// its fields are looked at, and a pattern that names none of them needs no `..`.
+// its fields are looked at. A pattern reads its public fields, and `..` leaves the rest.
 type Patch = changes format.ProblemIn<Point> { __at } // error: `format.ProblemIn<Point>` is opaque, so its fields are its own package's
 type Peek = view format.ProblemIn<Point> { code, __at } // error: `format.ProblemIn<Point>` is opaque, so its fields are its own package's
 
@@ -49,7 +49,7 @@ fn patterned(p: format.ProblemIn<Point>): bool {
 
 fn whole(p: format.ProblemIn<Point>): string {
   return match p {
-    format.ProblemIn {} => "${p.code()} ${p.message()}"
+    format.ProblemIn { code, message, .. } => "${code} ${message}"
   }
 }
 

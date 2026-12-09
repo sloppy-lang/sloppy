@@ -61,8 +61,8 @@ pub fn Problems.toString(self): string { return self.problems.map(p => if p.fiel
 
 // One thing wrong that only the data can show, such as a lookup that found nothing, at a place in a `Root` that a path names:
 // `format.problemAt(@NewOrder.lines[2].productId, "unknown_product", "there's no such product")`. The path is checked where it's written, like any other code, and isn't encoded until `render` sets how, by the same code that encodes where decoding found problems.
-// It's `opaque`, made only by `problemAt` and `located`, so its `code()` and `message()` are text written out where it was made, or a `Refusal`'s, and never a value.
-pub opaque type ProblemIn<Root>: SaysWhere = { $at: List<List<$Step>>, code: string, message: string }
+// It's `opaque`, made only by `problemAt` and `located`, so its `code` and `message` are text written out where it was made, or a `Refusal`'s, and never a value.
+pub opaque type ProblemIn<Root>: SaysWhere = { $at: List<List<$Step>>, pub code: string, pub message: string }
 
 pub fn problemAt<Root, T>(at: Located<Root, T>, comptime code: string, comptime message: string): ProblemIn<Root> { return ProblemIn { $at: [at.$path().$steps], code, message } } // `@NewOrder` itself is the whole request, which has no fields
 pub fn ProblemIn.also<T>(self, at: Located<Root, T>): ProblemIn<Root> { return self with { $at: self.$at.add(at.$path().$steps) } } // one more place this is about, for a problem that spans several
@@ -104,8 +104,8 @@ pub fn ProblemsIn.orOk<V>(self, value: V): Result<V, FoundIn<Root>> { // `value`
 
 // What a check found in a `Root`, as a value: what `ProblemsIn.freeze` and `orOk` return, and what a check returns, since an error can go to another task and a
 // `mutable type` can't. Returned as an error from an `http.api` route, alone or with others, it's a 400 listing them the same way as decoding problems, in that server's
-// format, as it's a `SaysWhere`. It's `opaque`, and holds only `ProblemIn`s, so nothing in it is text a program worked out: `found()` lists them.
-pub opaque type FoundIn<Root>: SaysWhere = { found: List<ProblemIn<Root>> }
+// format, as it's a `SaysWhere`. It's `opaque`, and holds only `ProblemIn`s, so nothing in it is text a program worked out: `found` lists them.
+pub opaque type FoundIn<Root>: SaysWhere = { pub found: List<ProblemIn<Root>> }
 
 // These problems, moved into something that holds their `Root` at `outer`. This is how one check of an `Address` serves both `shipping` and `billing`:
 // `checkAddress(order.shipping).under(@NewOrder.shipping)`.
@@ -160,12 +160,7 @@ pub fn TooLarge.$said(self): string {
   return "${what}, which is the `${self.limit}` it was given"
 }
 
-// What a `ProblemIn` and a `FoundIn` show another package, and `located`. They're last, so the lines above stay where they were, which a program's C
-// names in its panics.
-
-pub fn ProblemIn.code(self): string { return self.code } // what a client acts on, as `unknown_product`
-pub fn ProblemIn.message(self): string { return self.message } // what a client is shown, as "there's no such product"
-pub fn FoundIn.found(self): List<ProblemIn<Root>> { return self.found } // each problem, in the order it was found
+// `located` is last, so the lines above stay where they were, which a program's C names in its panics.
 
 // A value the client sent, refused, at the place in `Root` it came from: `format.located(@Booking.from, why)` for a `PlainDate.unmarshal(text)` that failed with
 // one. A `Refusal` says a value broke a rule, not whose value it was; this says it was the client's. Its code and message are the `Refusal`'s, written out where it was made.

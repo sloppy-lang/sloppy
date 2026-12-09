@@ -1,6 +1,6 @@
 // What a located problem tells a client is text written out where it was made, so neither its code nor its message can hold a value or anything
 // else a program works out. `format.ProblemIn` and `format.FoundIn` are `opaque`: made only by `format`'s functions, which take their text written
-// out, and read through `code()`, `message()`, `found()` and `render`.
+// out. Their `code`, `message` and `found` are public fields, so they're read like any other, and nothing else of them is.
 import std/format
 
 type A: Marshal = { b: string }
@@ -38,13 +38,11 @@ fn helped(words: string): List<format.ProblemIn<A>> {
   return [tooLong(@A.b, "is too long"), tooLong(@A.b, words)] // error `words`: `message` of `tooLong` has to be written out
 }
 
-// Its fields are `format`'s, so they're read through its methods, and a pattern can't read them either.
+// What it says is read as a field or in a pattern. Where it is stays `format`'s.
 fn read(p: format.ProblemIn<A>, f: format.FoundIn<A>): string {
-  let fine = "${p.code()} ${p.message()} ${f.found().length}"
-  let code = p.code // error: the field `code` of `format.ProblemIn` is private to `format`
-  let found = f.found // error: Call `.found()`, which `format.FoundIn` has for it
+  let fine = "${p.code} ${p.message} ${f.found.length}"
   return match p {
-    format.ProblemIn { code, message } => "${fine} ${code} ${message}" // error `code`: A pattern can't read it, as `.code` can't // error `message`: A pattern can't read it, as `.message` can't
+    format.ProblemIn { code, message, .. } => "${fine} ${code} ${message}"
   }
 }
 
