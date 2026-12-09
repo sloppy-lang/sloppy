@@ -765,8 +765,32 @@ change_named :: proc(file: ^Source_File, ast: ^File_AST, te: ^Type_Expr) -> ^Typ
 	return nil
 }
 
+// A change is written and read field by field, as JSON Merge Patch, which is what lets a problem be said at the field it's in. One with a form of
+// its own on the wire would be one value, with no field inside it to say a problem at, so it's refused, and a field's type has the form instead.
+@(private = "file")
+refuse_own_form :: proc(file: ^Source_File, ast: ^File_AST, d: ^Type_Decl) {
+	for f in ast.fns {
+		if f.owner != d.name || f.is_generated || (f.name != "marshal" && f.name != "unmarshal") do continue
+		report(file, f.pos, f.end, fmt.tprintf("a change has no `%s` of its own, as it's written and read field by field", f.name), "Take it out, so a client is told each problem at the field it's in. A field's type can have a form of its own, with its `marshal` and `unmarshal`, and a change sets that field whole.")
+	}
+	// It's said once, and then it's as if it said `Marshal`, so nothing more is asked of it, nor of a change written inside this one, which says
+	// what this one says.
+	if says := says_marshal(d); says != nil && len(says.v.(Type_Name).args) > 0 {
+		report(file, says.pos, says.end, fmt.tprintf("a change can't be `%s`, as it's written and read field by field", type_text(file, says)), fmt.tprintf("Write `Marshal`, so a client is told each problem at the field it's in. A field's type can be `%s`, and a change sets that field whole.", type_text(file, says)))
+		plain := new(Type_Expr)
+		plain^ = says^
+		name := says.v.(Type_Name)
+		name.args = nil
+		plain.v = name
+		kept := make([dynamic]^Type_Expr)
+		for target in d.conforms do append(&kept, target == says ? plain : target)
+		d.conforms = kept[:]
+	}
+}
+
 @(private = "file")
 lower_changes :: proc(file: ^Source_File, ast: ^File_AST, d: ^Type_Decl, target: Derived_Target) {
+	refuse_own_form(file, ast, d)
 	fields := make([dynamic]Field_Decl)
 	listed := make([dynamic]Change_Field, context.temp_allocator)
 	for item in d.derived.items {

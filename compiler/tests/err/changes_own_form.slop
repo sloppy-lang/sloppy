@@ -1,0 +1,24 @@
+// A change is written and read field by field, so a problem is said at the field it's in: one with a form of its own on the wire is refused,
+// as a whole change or one written inside another, and a field's type has the form instead.
+import std/json
+
+type Home: Marshal = { street: string, city: string }
+type Stamp: Marshal<string> = { at: string }
+fn Stamp.marshal(self): string { return self.at }
+fn Stamp.unmarshal(raw: string): Result<Stamp, Error> { return Ok(Stamp { at: raw }) }
+type User: Marshal = { id: int, plan: int, days: int, home: Home, stamp: Stamp }
+type W: Marshal = { p: int }
+
+type Written: Marshal = changes User { plan, days }
+fn Written.marshal(self): json.Value { return json.Value.Null } // error: a change has no `marshal` of its own, as it's written and read field by field
+type Read: Marshal = changes User { plan }
+fn Read.unmarshal(value: json.Value): Result<Read, Error> { return Ok(Read {}) } // error: a change has no `unmarshal` of its own, as it's written and read field by field
+type Wired: Marshal<W> = changes User { plan, days } // error: a change can't be `Marshal<W>`, as it's written and read field by field
+type Move: Marshal = changes User { home { city } }
+fn MoveHome.marshal(self): json.Value { return json.Value.Null } // error: a change has no `marshal` of its own, as it's written and read field by field
+fn MoveHome.unmarshal(value: json.Value): Result<MoveHome, Error> { return Ok(MoveHome {}) } // error: a change has no `unmarshal` of its own, as it's written and read field by field
+type Nested: Marshal<W> = changes User { home { street } } // error: a change can't be `Marshal<W>`, as it's written and read field by field
+// A field whose type has a form of its own is in a change as it is, and set whole.
+type Restamp: Marshal = changes User { stamp }
+
+fn main() {}
