@@ -203,6 +203,8 @@ fn main() {
 
 `Email` gets `toString` from the string, and `Cents` writes its own. Only the named interface's methods come along, so an `Email` isn't a `string`. `Shown` is the prelude's interface of a `toString`, which `Cents` would be without saying so, and `Email` is because it says so. A type that gets its `toString` this way gets its `debug` with it, when what it holds has its own or is a value of an interface, as if it wrote `fn Link.debug(self) { return debug(self.value) }`. So `type Link(url.Url): Shown` hides a password in `debug` as a `url.Url` does. One that writes its own `toString` and no `debug` shows as its `toString` says.
 
+A type of one value that holds a value of an interface is still itself when it's held as that interface: `let s: Shown = Tagged(shown)` calls `Tagged`'s own `toString` and `debug`, and `shape.nameOfValue(s)` is `Tagged`.
+
 ## Generics
 
 <Sample file="generics.slop" />

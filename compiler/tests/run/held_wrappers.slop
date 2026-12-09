@@ -1,0 +1,87 @@
+// A type of one value that holds a value of an interface is itself when it's held as that interface: it's boxed with its own table, as one
+// that holds an `int` is, so its own methods and its name win over what it holds', and `debug` shows it as it would by itself, hiding what it
+// hides. That's so for one that holds another such type, a generic one, one that writes none of the interface's methods and gets them all
+// from what it holds, and one held through an optional, a `Result`, a list and a record.
+import std/shape
+
+interface Faulty {
+  fn fault(self): int
+  fn kind(self): string { return kindOf(self) }
+}
+type Inner: Faulty = { n: int }
+fn Inner.toString(self): string { return "inner ${self.n}" }
+fn Inner.fault(self): int { return self.n }
+// Its own `toString`.
+type Other(Shown): Shown
+fn Other.toString(self): string { return "other(${self.value})" }
+// One that holds one, with its own `toString` or with what it holds'.
+type Again(Other): Shown
+fn Again.toString(self): string { return "again(${self.value})" }
+type Passed(Other): Shown
+// A generic one.
+type Tagged<T>(T): Shown
+fn Tagged.toString(self): string { return "tagged(${self.value})" }
+// Its own `fault`, and a method that asks which type it is.
+type Louder(Faulty): Faulty
+fn Louder.fault(self): int { return 100 + self.value.fault() }
+fn Louder.kind(self): string { return kindOf(self) }
+// Every method from what it holds.
+type Through(Faulty): Faulty
+// What it holds says a secret in its `toString`, and its own `debug` hides it.
+type Secret = { password: string }
+fn Secret.toString(self): string { return "password ${self.password}" }
+type Guarded(Shown): Shown
+fn Guarded.debug(self): string { return "guarded ***" }
+type Holds = { at: Shown, maybe: Shown? }
+
+fn kindOf<T>(value: T): string {
+  return match type T {
+    Louder => "louder"
+    Inner => "inner"
+    _ => "something else"
+  }
+}
+
+fn fails(other: Other): Result<int, Shown> {
+  let failed: Result<int, Other> = Err(other)
+  return failed
+}
+
+fn widened(other: Other): Shown? { return Some(other) }
+
+fn main() {
+  let inner: Shown = Inner { n: 1 }
+  let other: Shown = Other(inner)
+  print("${other} | ${other.toString()} | ${debug(other)} | ${shape.nameOfValue(other)}") // expect: other(inner 1) | other(inner 1) | other(inner 1) | Other
+  print("${debug([other, inner])} | ${debug(Holds { at: other, maybe: Some(other) })}") // expect: [other(inner 1), inner 1] | Holds { at: other(inner 1), maybe: Some(other(inner 1)) }
+  print("${debug(other, total: 100)} | ${debug([other], depth: 1)}") // expect: other(inner 1) | [other(inner 1)]
+  // One that holds one.
+  let again: Shown = Again(Other(inner))
+  let passed: Shown = Passed(Other(inner))
+  print("${again} | ${debug(again)} | ${shape.nameOfValue(again)}") // expect: again(other(inner 1)) | again(other(inner 1)) | Again
+  print("${passed} | ${debug(passed)} | ${shape.nameOfValue(passed)}") // expect: other(inner 1) | other(inner 1) | Passed
+  // A generic one.
+  let tagged: Shown = Tagged(inner)
+  let tagged_int: Shown = Tagged(5)
+  print("${tagged} | ${debug(tagged)} | ${shape.nameOfValue(tagged)} | ${tagged_int} | ${shape.nameOfValue(tagged_int)}") // expect: tagged(inner 1) | tagged(inner 1) | Tagged<Shown> | tagged(5) | Tagged<int>
+  // Its own method through the interface's table, and `match type` on what it is in a method of its own.
+  let faulty: Faulty = Inner { n: 2 }
+  let louder: Faulty = Louder(faulty)
+  let through: Faulty = Through(faulty)
+  print("${louder.fault()} | ${shape.nameOfValue(louder)} | ${through.fault()} | ${shape.nameOfValue(through)}") // expect: 102 | Louder | 2 | Through
+  print("${louder.kind()} | ${through.kind()} | ${faulty.kind()} | ${debug(louder)} | ${debug(through)}") // expect: louder | inner | inner | inner 2 | inner 2
+  // A secret what it holds says stays hidden where it's held.
+  let secret: Shown = Secret { password: "hunter2" }
+  let guarded: Shown = Guarded(secret)
+  print("${debug(Guarded(secret))} | ${debug(guarded)} | ${debug([guarded])} | ${debug(guarded, total: 100)} | ${debug(Holds { at: guarded, maybe: None }, depth: 2)}") // expect: guarded *** | guarded *** | [guarded ***] | guarded *** | Holds { at: guarded ***, maybe: None }
+  print("${guarded} | ${shape.nameOfValue(guarded)}") // expect: password hunter2 | Guarded
+  // Held through an optional, a `Result` and a list, each made one from the type itself.
+  let failed = fails(Other(inner))
+  match failed {
+    Ok(_) => print("ok")
+    Err(e) => print("${e} | ${shape.nameOfValue(e)}") // expect: other(inner 1) | Other
+  }
+  if let Some(w) = widened(Other(inner)) { print("${w} | ${shape.nameOfValue(w)}") } // expect: other(inner 1) | Other
+  let all: List<Shown> = [Other(inner), Again(Other(inner)), inner]
+  print(all.map(s => shape.nameOfValue(s)).join(", ")) // expect: Other, Again, Inner
+}

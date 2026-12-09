@@ -3237,7 +3237,9 @@ conversion :: proc(from, to: ^Type) -> string {
 	// Every function value is a `SlClosure *`, but what its C function takes and gives is its type's.
 	if from.kind == .Fn && to.kind == .Fn do return fn_adapter(from, to)
 	from_ct, to_ct := ctype(from), ctype(to)
-	if from_ct == to_ct do return ""
+	// The same in memory is no conversion, but for a type of one value that holds the interface, or holds one that does: as the interface's
+	// value it's itself, boxed with its own table, as one holding an `int` is. Only the type itself, `from == to`, is held as it is.
+	if from_ct == to_ct && !(to.kind == .Named && to.info.kind == .Interface && is_one_value(from)) do return ""
 
 	key := tprintf("%s>%s", from_ct.key, to_ct.key)
 	from_id := from_ct.id
