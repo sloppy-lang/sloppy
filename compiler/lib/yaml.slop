@@ -12,7 +12,7 @@
 // It reads block and flow maps and lists, plain and quoted scalars over one line or several, `|` and `>` blocks with their `+`, `-` and indentation
 // indicators, comments, several documents split by `---` and `...`, keys written with `?`, anchors and aliases, and `<<` to merge maps. A map's key is text:
 // a scalar key is its text as written, and a list or a map as a key is rejected. Of tags it takes `!!str`, `!!int`, `!!float`, `!!bool`, `!!null`,
-// `!!seq` and `!!map`, and rejects the rest by name, so no tag ever makes anything but data.
+// `!!seq` and `!!map`, and rejects the rest, so no tag ever makes anything but data.
 //
 // A plain scalar is what the core schema says: `null`, `Null`, `NULL`, `~` and nothing at all are null, `true`, `True`, `TRUE` and the three of `false`
 // are flags, `12`, `0o14` and `0xC` are whole numbers, `1.5`, `.5`, `1e3`, `.inf`, `-.inf` and `.nan` are numbers, and everything else is text. So `yes`,
@@ -22,6 +22,8 @@
 //
 // Reading is safe on anything. An alias is the node it names, so a document of a few lines can stand for one of gigabytes: `maxAliasNodes` limits how
 // many nodes aliases may stand for. Depth, a key's length and the text's size are limited too, and a key that's in a map twice is an `Invalid`.
+// An `Invalid` says what's wrong and where, as "line 3, column 1: this key is here twice", and never quotes the document: no key, anchor, tag or value
+// of its own, as a settings file can hold a secret and what's wrong with it ends up in a log.
 //
 // Encoding is block style: a string is quoted only where it would otherwise read as something else, in YAML 1.1 as well, or isn't safe plain, one over
 // several lines is a `|` block, and keys stay in their order. What's encoded decodes back to the same value.
@@ -196,7 +198,7 @@ fn Reader.property(self, props: Props): Result<bool, Failure> {
     return Ok(true)
   }
   let tag = self.word()
-  if !TAGS.contains(tag) { return bad(at, "the tag `${tag}` isn't read here: only `!!str`, `!!int`, `!!float`, `!!bool`, `!!null`, `!!seq` and `!!map` are") }
+  if !TAGS.contains(tag) { return bad(at, "this tag isn't read here: only `!!str`, `!!int`, `!!float`, `!!bool`, `!!null`, `!!seq` and `!!map` are") }
   props.tag = tag
   return Ok(true)
 }
@@ -206,16 +208,16 @@ fn Reader.finish(self, node: Node, props: Props): Result<Node, Failure> {
   var out = node
   let tag = props.tag
   if tag == "!!seq" || tag == "!!map" {
-    if !(if tag == "!!seq" { node is .Items } else { node is .Fields }) { return bad(props.at, "`${tag}` is on something that isn't one") }
+    if !(if tag == "!!seq" { node is .Items } else { node is .Fields }) { return bad(props.at, "what this tag is on isn't what the tag says it is") }
   } else if !tag.isEmpty() {
-    let text = node.text() else { return bad(props.at, "`${tag}` is on a list or a map") }
+    let text = node.text() else { return bad(props.at, "what this tag is on isn't what the tag says it is") }
     let kind = kindOf(text)
     if tag == "!" || tag == "!!str" {
       out = Node.Text { text, at: node.at() }
     } else if kind == tag || (tag == "!!float" && kind == "!!int") {
       out = Node.Plain { text, at: node.at() }
     } else {
-      return bad(props.at, "`${text}` isn't what `${tag}` says it is")
+      return bad(props.at, "what this tag is on isn't what the tag says it is")
     }
   }
   if let name = props.anchor { self.anchors.put(name, out) }
@@ -228,7 +230,7 @@ fn Reader.alias(self, props: Props): Result<Node, Failure> {
   if props.anchor != None || !props.tag.isEmpty() { return bad(at, "an alias can't have an anchor or a tag of its own") }
   self.at += 1
   let name = self.word()
-  let node = self.anchors.get(name) else { return bad(at, "there's no `&${name}` above this `*${name}`: text that starts with `*` needs quotes") }
+  let node = self.anchors.get(name) else { return bad(at, "this alias names no anchor above it: text that starts with `*` needs quotes") }
   self.aliased += node.size()
   if self.aliased > self.maxAliasNodes { return past(at, "maxAliasNodes", self.maxAliasNodes) }
   return Ok(node)
@@ -354,7 +356,7 @@ fn Reader.entry(self, key: string, plain: bool, at: int, value: Node, fields: Mu
     merges.push(Merge { from: value, at })
     return Ok()
   }
-  if fields.has(key) { return bad(at, "`${key}` is here twice") }
+  if fields.has(key) { return bad(at, "this key is here twice") }
   fields.put(key, value)
   keys.push(at)
   return Ok()
@@ -537,7 +539,7 @@ fn Reader.plain(self, parent: int, flow: bool, to: int = -1): Result<Node, Failu
   let first = self.b(start)
   let nextIsText = !isSpaceOrEnd(self.b(start + 1)) && !(flow && isFlowMark(self.b(start + 1)))
   if isFlowMark(first) || isReserved(first) || ((first == 0x2D || first == 0x3F || first == 0x3A) && !nextIsText) {
-    return bad(start, "a value can't start with ${self.text.charAt(start)} here: quote the text if that's what it is")
+    return bad(start, "a value can't start with this character here: quote the text if that's what it is")
   }
   if to >= 0 { return Ok(Node.Plain { text: self.text.slice(start, to: to).trimEnd(ascii: true), at: start }) }
   var parts: MutList<string>? = None
@@ -607,7 +609,7 @@ fn Reader.escape(self, at: int): Result<(string, int), Failure> {
   let e = self.b(at + 1)
   let width = if e == 0x78 { 2 } else if e == 0x75 { 4 } else if e == 0x55 { 8 } else { 0 }
   if width > 0 {
-    let first = self.hex(at + 2, width) else { return bad(at, "`\\${self.text.slice(at + 1, to: at + 2)}` needs ${width} hex digits after it") }
+    let first = self.hex(at + 2, width) else { return bad(at, "this escape needs ${width} hex digits after its letter") }
     var code = first
     var used = 2 + width
     // Two `\u` halves make one character, as JSON writes those past U+FFFF.
@@ -858,7 +860,7 @@ fn resolved(text: string, at: int): Result<Value, Failure> {
   if $isNumber(text) { return Ok($numbered(text)) }
   if text.startsWith("0x") || text.startsWith("0o") {
     // `kindOf` found only digits of the base after the prefix, so this is `None` only for one too big.
-    let n = text.slice(2).toInt(radix: if text.byteAt(1) == 0x78 { 16 } else { 8 }) else { return bad(at, "`${text}` is too big a whole number to read: quote it if it's text") }
+    let n = text.slice(2).toInt(radix: if text.byteAt(1) == 0x78 { 16 } else { 8 }) else { return bad(at, "this is too big a whole number to read: quote it if it's text") }
     return Ok($numbered("${n}"))
   }
   let lower = text.lower(ascii: true)

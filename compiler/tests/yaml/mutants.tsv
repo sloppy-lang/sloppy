@@ -26,7 +26,7 @@ a_record_field_reads_by_the_schema	compiler/lib/yaml.slop	if let field = known.f
 a_list_of_strings_reads_by_the_schema	compiler/lib/yaml.slop	Shape.List(each) => each	Shape.List(_) => Shape.Any
 a_map_of_strings_reads_by_the_schema	compiler/lib/yaml.slop	Shape.Map(_, inner) => return inner	Shape.Map(_, _) => return Shape.Any
 a_secret_reads_by_the_schema	compiler/lib/yaml.slop	Shape.Secret(inner) => at = inner	Shape.Secret(_) => at = Shape.Any
-a_key_twice_is_the_last	compiler/lib/yaml.slop	if fields.has(key) { return bad(at, "`${key}` is here twice") }	if false && fields.has(key) { return bad(at, "`${key}` is here twice") }
+a_key_twice_is_the_last	compiler/lib/yaml.slop	if fields.has(key) { return bad(at, "this key is here twice") }	if false && fields.has(key) { return bad(at, "this key is here twice") }
 a_merge_replaces_what_is_there	compiler/lib/yaml.slop	        if !fields.has(key) {	        if true {
 a_second_merge_is_taken	compiler/lib/yaml.slop	if !merges.isEmpty() { return bad(	if false && !merges.isEmpty() { return bad(
 a_quoted_merge_merges	compiler/lib/yaml.slop	if key == "<<" && plain {	if key == "<<" {

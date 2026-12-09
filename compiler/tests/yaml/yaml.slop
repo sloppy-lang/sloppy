@@ -155,8 +155,8 @@ test "what a plain scalar is, by the core schema" {
 }
 
 test "a whole number in another base that doesn't fit is refused, and is text to a field that takes text" {
-  assert wrong("a: 0x8000000000000000") == "line 1, column 4: `0x8000000000000000` is too big a whole number to read: quote it if it's text"
-  assert wrong("a: 0o1000000000000000000000") == "line 1, column 4: `0o1000000000000000000000` is too big a whole number to read: quote it if it's text"
+  assert wrong("a: 0x8000000000000000") == "line 1, column 4: this is too big a whole number to read: quote it if it's text"
+  assert wrong("a: 0o1000000000000000000000") == "line 1, column 4: this is too big a whole number to read: quote it if it's text"
   assert yaml.decode<Map<string, string>>("a: 0x8000000000000000") == Ok(Map.empty<string, string>().put("a", "0x8000000000000000"))
 }
 
@@ -278,7 +278,7 @@ test "what doesn't fit says its path, as json does, and its line and column" {
   assert pointed.take(3) == ["/version wrong_type", "/port wrong_type", "/small out_of_range"]
   assert pointed.contains("/inner/tags/0 wrong_type") && pointed.contains("/secret missing")
   // What isn't YAML is said as `parse` says it, and nothing of the type is.
-  assert yaml.decode<Typed>("a: 1\na: 2").mapErr(e => "${e}") == Err("line 2, column 1: `a` is here twice")
+  assert yaml.decode<Typed>("a: 1\na: 2").mapErr(e => "${e}") == Err("line 2, column 1: this key is here twice")
   // The numbers JSON has none for are read, and no `float` takes them.
   assert yaml.decode<float>("1.5") == Ok(1.5)
   assert yaml.decode<float>(".inf").mapErr(e => "${e}") == Err("line 1, column 1: this is infinite, which a `float` here can't be")
@@ -305,14 +305,14 @@ test "several documents" {
   // What's wrong in a later document is said by its line in the whole text.
   assert yaml.decodeAll<Inner>("name: a\n---\nname: [1]\n").mapErr(e => "${e}") == Err("name: line 3, column 7: this has to be text, and it's a list")
   // An anchor is its document's.
-  assert yaml.parseAll("a: &x 1\n---\nb: *x\n").mapErr(e => "${e}") == Err("line 3, column 4: there's no `&x` above this `*x`: text that starts with `*` needs quotes")
+  assert yaml.parseAll("a: &x 1\n---\nb: *x\n").mapErr(e => "${e}") == Err("line 3, column 4: this alias names no anchor above it: text that starts with `*` needs quotes")
 }
 
 test "what's refused, as a value to match on" {
-  assert yaml.parse("a: 1\nb: 2\na: 3\n") == Err(format.Invalid { line: 3, column: 1, why: "`a` is here twice" })
+  assert yaml.parse("a: 1\nb: 2\na: 3\n") == Err(format.Invalid { line: 3, column: 1, why: "this key is here twice" })
   assert yaml.parse("a:\n\tb: 1\n") == Err(format.Invalid { line: 2, column: 1, why: "a tab can't indent YAML: use spaces" })
-  assert yaml.parse("a: !thing 1\n") == Err(format.Invalid { line: 1, column: 4, why: "the tag `!thing` isn't read here: only `!!str`, `!!int`, `!!float`, `!!bool`, `!!null`, `!!seq` and `!!map` are" })
-  assert "${format.Invalid { line: 3, column: 7, why: "`port` is here twice" }}" == "line 3, column 7: `port` is here twice"
+  assert yaml.parse("a: !thing 1\n") == Err(format.Invalid { line: 1, column: 4, why: "this tag isn't read here: only `!!str`, `!!int`, `!!float`, `!!bool`, `!!null`, `!!seq` and `!!map` are" })
+  assert "${format.Invalid { line: 3, column: 7, why: "this key is here twice" }}" == "line 3, column 7: this key is here twice"
   // A column counts bytes, and a line is one however it ends.
   assert wrong("æ: 1\r\nø: [\r\n") == "line 2, column 5: this `[` is never closed"
   assert wrong("\u{FEFF}a: [") == "line 1, column 4: this `[` is never closed"
@@ -333,7 +333,30 @@ test "a key twice in one map is refused, however each is written" {
     "1: a\n\"1\": b"                             | "line 2, column 1"
     "a: 1\n'': 2\n\"\": 3"                       | "line 3, column 1"
   }
-  assert wrong(written) == "${where}: `${if written.contains("''") { "" } else if written.startsWith("1") { "1" } else { "a" }}` is here twice"
+  assert wrong(written) == "${where}: this key is here twice"
+}
+
+// A settings file can hold a secret, and what's said of one that isn't YAML ends up in a log. So it says what's wrong and where, and quotes nothing that
+// was written: no key, anchor, tag, value, character or escape of the document's.
+test "what's wrong with a document's syntax never quotes it" {
+  cases {
+    text                                        | says
+    "hunter2: 1\nhunter2: 2"                    | "line 2, column 1: this key is here twice"
+    "{hunter2: 1, hunter2: 2}"                  | "line 1, column 14: this key is here twice"
+    "a: 1\n? hunter2\n: 2\n? hunter2\n: 3"      | "line 4, column 1: this key is here twice"
+    "password: *hunter2"                        | "line 1, column 11: this alias names no anchor above it: text that starts with `*` needs quotes"
+    "a: &hunter2 1\n---\nb: *hunter2"           | "line 3, column 4: this alias names no anchor above it: text that starts with `*` needs quotes"
+    "password: !hunter2 x"                      | "line 1, column 11: this tag isn't read here: only `!!str`, `!!int`, `!!float`, `!!bool`, `!!null`, `!!seq` and `!!map` are"
+    "password: !!int hunter2"                   | "line 1, column 11: what this tag is on isn't what the tag says it is"
+    "password: !!seq hunter2"                   | "line 1, column 11: what this tag is on isn't what the tag says it is"
+    "password: !!str [hunter2]"                 | "line 1, column 11: what this tag is on isn't what the tag says it is"
+    "password: @hunter2"                        | "line 1, column 11: a value can't start with this character here: quote the text if that's what it is"
+    "password: \"hunter2\\x7\""                 | "line 1, column 19: this escape needs 2 hex digits after its letter"
+    "pin: 0x31337313373133731337"               | "line 1, column 6: this is too big a whole number to read: quote it if it's text"
+  }
+  let said = wrong(text)
+  assert said == says
+  for quoted in ["hunter2", "password", "@", "x7", "31337"] { assert !said.contains(quoted) }
 }
 
 test "a key in two maps, or brought in by `<<` under one that's there, is fine" {
@@ -807,6 +830,10 @@ test "settings from a `.yaml` file, as from a `.scoop` one" {
   // What isn't YAML is one problem, where it is, and so is a file that's a list or several documents.
   fs.writeText("${dir}/app.broken.yaml", "port: 1\npool:\n  max: 1\n wait: 3s\n").expect("written")
   assert loaded(path, ["broken"]) == "the configuration has 1 problem:\n  app.broken.yaml:4:2: this is indented further than the keys above it, and lines up with none of them"
+  fs.writeText("${dir}/app.leaked.yaml", "url: postgres://admin:hunter2@db\npool:\n  max: 1\nurl: postgres://admin:hunter2@db\n").expect("written")
+  let leaked = loaded(path, ["leaked"])
+  assert leaked == "the configuration has 1 problem:\n  app.leaked.yaml:4:1: this key is here twice"
+  assert !leaked.contains("hunter2") && !leaked.contains("url")
   fs.writeText("${dir}/app.list.yaml", "- port: 1\n").expect("written")
   assert loaded(path, ["list"]) == "the configuration has 1 problem:\n  app.list.yaml:1:1: settings are one document, with a map of them at its top"
   fs.writeText("${dir}/app.two.yaml", "port: 1\n---\nport: 2\n").expect("written")
