@@ -78,6 +78,13 @@ pub type Named: Marshal = {
   literals: List<Literal>, // what its methods that take only `self` return, where that's a literal
 }
 
+// A type sent as text of a kind with a name, as JSON Schema's `format` says it, from that word's registry: `date`, `date-time`, `email`, `uri`. A type
+// says it is one in its declaration, as `type Email(string): Marshal<string>, shape.TextFormat`, and its method returns the word as a literal, which a
+// program that writes a schema reads with `literalsOf` and never calls. Having the method isn't enough.
+pub interface TextFormat {
+  fn textFormat(self): string // the format's name, as a literal: `return "email"`
+}
+
 // The named types described so far, each once, in the order they were first reached.
 pub mutable type Types = { named: MutMap<string, Named> }
 

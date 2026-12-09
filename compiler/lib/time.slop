@@ -3,7 +3,7 @@
 // Only the ISO calendar. A date's year is from -271821 to 275760, as far as Temporal goes in whole years. Constructing or parsing outside
 // that is an `Err`; arithmetic that leaves it is a panic. Calendar arithmetic is Howard Hinnant's days-from-civil.
 import std/collections { MutSet }
-import std/shape { nameOf }
+import std/shape { nameOf, TextFormat }
 import std/test { Choices }
 
 extern "sl_time.h" checked {
@@ -39,7 +39,7 @@ pub fn Weekday.number(self): int {
   }
 }
 
-pub opaque type PlainDate: Marshal<string> = { pub year: int, pub month: int, pub day: int } where // a calendar date with no zone, from year -271821 to 275760
+pub opaque type PlainDate: Marshal<string>, TextFormat = { pub year: int, pub month: int, pub day: int } where // a calendar date with no zone, from year -271821 to 275760
   self.year >= PlainDate.MIN_YEAR && self.year <= PlainDate.MAX_YEAR &&
   self.month >= 1 && self.month <= 12 &&
   self.day >= 1 && self.day <= daysIn(self.year, self.month)
@@ -453,7 +453,7 @@ pub alias Duration = Duration
 
 // An exact moment, as nanoseconds since 1970-01-01T00:00:00Z. An `int` of those covers the years 1677 to 2262. Arithmetic beyond that
 // panics, like any integer overflow.
-pub opaque type Instant: Marshal<string> = { pub epochNanos: int }
+pub opaque type Instant: Marshal<string>, TextFormat = { pub epochNanos: int }
 
 pub fn Instant.fromEpochNanos(nanos: int): Instant { return Instant { epochNanos: nanos } } // `nanos` since 1970-01-01T00:00:00Z
 pub fn Instant.fromEpochMillis(millis: int): Instant { // `millis` since 1970-01-01T00:00:00Z; panics beyond the years 1677 to 2262
@@ -1571,6 +1571,11 @@ pub fn Instant.marshal(self): string { return self.toString() } // what `toStrin
 pub fn Instant.unmarshal(raw: string): Result<Instant, Error> { return Instant.parse(raw) } // what `parse` reads
 pub fn ZonedDateTime.marshal(self): string { return self.toString() } // what `toString` writes
 pub fn ZonedDateTime.unmarshal(raw: string): Result<ZonedDateTime, Error> { return ZonedDateTime.parse(raw) } // what `parse` reads
+
+// The two that are JSON Schema's formats, for a schema to say, as `std/jsonschema` and `std/openapi` do. A `ZonedDateTime` has a zone after its offset,
+// and the others have no offset, so they're none of them.
+pub fn PlainDate.textFormat(self): string { return "date" } // `2026-11-02`
+pub fn Instant.textFormat(self): string { return "date-time" } // `2026-11-02T13:05:00Z`
 
 // What `any<PlainDate>()` generates in a `sim test`: each part in its range, leaning towards its ends and the year 0, so the simplest is 0000-01-01.
 // The others below are generated the same way.
