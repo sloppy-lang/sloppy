@@ -607,7 +607,7 @@ type InstrumentKind =
   | Distribution
   | Latest
 
-type Series = { attributes: List<Attribute>, count: tasks.Counter, sum: Atom<float>, buckets: List<tasks.Counter> }
+type Series = { attributes: List<Attribute>, count: tasks.Counter, sum: tasks.Counter<float>, buckets: List<tasks.Counter> }
 
 fn Series.reset(self) {
   self.count.set(0)
@@ -617,7 +617,7 @@ fn Series.reset(self) {
 
 fn Series.observe(self, value: float, bounds: List<float>) {
   self.count.add(1)
-  self.sum.update(n => n + value)
+  self.sum.add(value)
   var at = 0
   while at < bounds.length && value > bounds[at] { at += 1 }
   let bucket = self.buckets[at]
@@ -631,7 +631,7 @@ fn Instrument.newSeries(self, attributes: List<Attribute>): Series {
   if self.kind is .Distribution {
     for _ in 0..self.bounds.length + 1 { buckets.push(tasks.Counter.new()) }
   }
-  return Series { attributes, count: tasks.Counter.new(), sum: Atom.leaf(0.0), buckets: buckets.freeze() }
+  return Series { attributes, count: tasks.Counter.new(), sum: tasks.Counter.new(value: 0.0), buckets: buckets.freeze() }
 }
 
 fn keyOf(attributes: List<Attribute>): string {
