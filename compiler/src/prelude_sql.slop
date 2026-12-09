@@ -136,9 +136,7 @@ pub opaque type Pool<C> = {
   tickets: Atom<int>,
   // The thread the scope it was made in is on, as `sl_db_thread` says, whose keeper starts one on each other thread that asks here.
   home: int,
-  keepers: Channel<int>,
-  // Cancelled when that scope ends, which stops every keeper wherever it's waiting.
-  ending: Cancel,
+  keepers: Channel<int>, // closed when that scope ends
 }
 
 // What one thread of one process of the program has. `opened` and `closed` count from the start, and `timedOut` is how many `use`s gave up waiting.
@@ -215,13 +213,12 @@ pub fn Pool.new(
     tickets: Atom.new(0),
     home: sl_db_thread(),
     keepers: Channel.bounded(64),
-    ending: Cancel.new(),
   }
   s.onEnd(() => {
     pool.close()
-    pool.ending.cancel()
+    pool.keepers.close()
   })
-  s.spawn(() => $poolHome(s, pool))
+  s.spawn(() => $poolHome(pool))
   return pool
 }
 
@@ -544,91 +541,73 @@ fn $poolHere<C>(pool: Pool<C>, state: $PoolState): Result<Channel<int>, DbError>
   return Ok(state.tokens.expect("it was set up above"))
 }
 
-// The pool's own task on the thread that made it, on the scope it was made in, until it's closed or the scope ends. It keeps this thread's connections, once
-// this thread has used the pool, and starts a keeper on each other thread that does, as one of the scope's tasks on that core, since a connection waits on the
-// reactor of the thread that opened it and only that thread can close it.
-fn $poolHome<C>(s: Scope, pool: Pool<C>) {
-  // Which thread each worker is, by its number, as far as it's been asked, and the threads whose keeper the end of the scope kept from being started.
+// The pool's own task on the thread that made it, on the scope it was made in, until that scope ends. Its keepers are tasks of a scope of its own: one for this
+// thread, and one on each other core whose thread uses the pool, as a connection waits on the reactor of the thread that opened it and only that thread can
+// close it. The end of the pool's scope closes `keepers`, and this cancels them, wherever they're waiting, and waits for them to let go of what they have.
+fn $poolHome<C>(pool: Pool<C>) {
+  // Which thread each worker is, by its number, as far as they've been asked.
   let workers: MutList<int> = MutList.empty()
-  let later: MutList<int> = MutList.empty()
-  // However this ends, nothing more can ask for a keeper, and this thread's state goes, as a keeper's does on another thread.
-  defer {
-    pool.keepers.close()
-    $poolForget(pool)
-  }
-  let _ = pool.ending.run(() => {
-    while !pool.shut.get() {
-      if let held = sl_db_pool_here(pool.id) {
-        let state = $as<$PoolHeld, $PoolState>(held)
-        if state.pid == sl_db_pid() { $poolTend(pool, state) }
-      }
-      match pool.keepers.recvWithin(Duration.millis($poolEvery(pool))) {
-        .Item(thread) => {
-          // Kept until it's started, as the end of the scope can stop this anywhere in between.
-          later.push(thread)
-          if $poolStartKeeper(s, pool, thread, workers) { let _ = later.pop() }
-        }
-        _ => {}
-      }
+  scope keeping {
+    keeping.spawn(() => $poolKeepHere(pool))
+    while let thread = pool.keepers.recv() {
+      let worker = $poolWorker(keeping, thread, workers)
+      if worker >= 0 { let _ = $parallelStart(keeping, () => $poolKeep(pool), worker) }
     }
-    return Ok()
-  })
-  // What asked before it was closed still gets a keeper, which finds it closed and lets go of what that thread has.
-  pool.keepers.close()
-  for thread in later.freeze() { let _ = $poolStartKeeper(s, pool, thread, workers) }
-  while let thread = pool.keepers.recv() { let _ = $poolStartKeeper(s, pool, thread, workers) }
-  let held = sl_db_pool_here(pool.id) else { return }
-  let state = $as<$PoolHeld, $PoolState>(held)
+    keeping.cancel()
+  }
+}
+
+// Which worker `thread` is: each that hasn't been is asked in turn, with a task on it, until one says it's that thread. Workers are started in order and
+// `thread` is one of them, so asking starts none. Each is asked once for the pool, however many threads use it. -1 is none of them.
+fn $poolWorker(s: Scope, thread: int, workers: MutList<int>): int {
+  var i = 0
+  while i < workers.length {
+    if workers.get(i) == Some(thread) { return i }
+    i += 1
+  }
+  while workers.length < sl_usable_cpus() {
+    let said: Channel<int> = Channel.bounded(1)
+    let _ = $parallelStart(s, () => said.send(sl_db_thread()), workers.length)
+    let it = said.recv() ?? 0
+    workers.push(it)
+    if it == thread { return workers.length - 1 }
+  }
+  return -1
+}
+
+// The keeper on the pool's own thread, which tends what this thread has once it's used the pool.
+fn $poolKeepHere<C>(pool: Pool<C>) {
+  defer {
+    if let held = sl_db_pool_here(pool.id) { $poolLetGo(pool, $as<$PoolHeld, $PoolState>(held)) }
+  }
+  while !pool.shut.get() {
+    if let held = sl_db_pool_here(pool.id) {
+      let state = $as<$PoolHeld, $PoolState>(held)
+      if state.pid == sl_db_pid() { $poolTend(pool, state) }
+    }
+    sleep(Duration.millis($poolEvery(pool)))
+  }
+}
+
+// The keeper on another thread, started there the first time that thread uses the pool.
+fn $poolKeep<C>(pool: Pool<C>) {
+  let state = $poolState(pool)
+  let pid = state.pid
+  defer { $poolLetGo(pool, state) }
+  while !pool.shut.get() && state.pid == pid {
+    $poolTend(pool, state)
+    sleep(Duration.millis($poolEvery(pool)))
+  }
+}
+
+// However a keeper ends, this thread's state goes with it, and a later use on this thread starts again. If the pool's closed, this is where this thread's
+// waiting tasks and idle connections get noticed.
+fn $poolLetGo<C>(pool: Pool<C>, state: $PoolState) {
   if pool.shut.get() && state.pid == sl_db_pid() {
     if let tokens = state.tokens { tokens.close() }
     $poolDrain(pool, state)
   }
-}
-
-// Whether it was started, or can't be as `thread` isn't a worker. It's not when the end of the scope stopped the asking first.
-fn $poolStartKeeper<C>(s: Scope, pool: Pool<C>, thread: int, workers: MutList<int>): bool {
-  let worker = $poolWorker(s, thread, workers) else { return false }
-  if worker >= 0 { let _ = $parallelStart(s, () => $poolKeep(pool), worker) }
-  return true
-}
-
-// Which worker `thread` is: each that hasn't been is asked in turn, with a task of the scope's on it, until one says it's that thread. Workers are started in
-// order and `thread` is one of them, so asking starts none. Each is asked once for the pool, however many threads use it. -1 is none of them, and `None` that
-// the wait for an answer was stopped.
-fn $poolWorker(s: Scope, thread: int, workers: MutList<int>): int? {
-  var i = 0
-  while i < workers.length {
-    if workers.get(i) == Some(thread) { return Some(i) }
-    i += 1
-  }
-  while workers.length < sl_usable_cpus() {
-    let said = Atom.new(0)
-    let asked = $parallelStart(s, () => said.set(sl_db_thread()), workers.length)
-    $parallelWait(asked)
-    if said.get() == 0 { return None }
-    workers.push(said.get())
-    if said.get() == thread { return Some(workers.length - 1) }
-  }
-  return Some(-1)
-}
-
-// The pool's own task on another thread, started there by `$poolHome` the first time that thread uses the pool, until it's closed or its scope ends.
-fn $poolKeep<C>(pool: Pool<C>) {
-  let state = $poolState(pool)
-  let pid = state.pid
-  // However this ends, this thread's state goes with it, and a later use on this thread starts again.
-  defer { $poolForget(pool) }
-  let _ = pool.ending.run(() => {
-    while !pool.shut.get() && state.pid == pid {
-      $poolTend(pool, state)
-      sleep(Duration.millis($poolEvery(pool)))
-    }
-    return Ok()
-  })
-  if pool.shut.get() {
-    if let tokens = state.tokens { tokens.close() }
-    $poolDrain(pool, state)
-  }
+  $poolForget(pool)
 }
 
 // How often a keeper looks: every quarter of the shorter of the two times, so nothing's kept much longer than it should be, at least once a second, and
