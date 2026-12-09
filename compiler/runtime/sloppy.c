@@ -345,14 +345,13 @@ void sl_atom_value_unlock(void *cell) { pthread_mutex_unlock(&sl_atom_values[sl_
 
 static void sl_check_failed(const char *where, const char *why);
 
-/* Whether this thread holds a lock of the third set below, inside which nothing else may be changed. */
-static _Thread_local bool sl_atom_leaf_writing;
-
-static const char SL_INSIDE_LEAF[] = "this changes an `Atom` or a `SharedMap` that's shared with another core from inside the `update` of an `Atom.leaf` that is too, and a leaf's lock is taken last so that it can never wait for another: change it after, or count with a `Counter`, which any `update` can";
+/* What an `Atom.leaf`'s cell is changed under, which `sl_atom_make_leaf` sets, so that a program that never makes one links none of it. */
+static void (*sl_atom_leaf_begin)(void *cell);
+static void (*sl_atom_leaf_end)(void *cell);
 
 void sl_atom_write_begin(void *cell) {
-    if (sl_atom_leaf_writing) {
-        sl_check_failed(sl_where, SL_INSIDE_LEAF);
+    if (SL_UNLIKELY(((SlObj *)cell)->flags & SL_LEAF)) {
+        __atomic_load_n(&sl_atom_leaf_begin, __ATOMIC_RELAXED)(cell);
         return;
     }
     if (sl_atom_writing) {
@@ -364,35 +363,44 @@ void sl_atom_write_begin(void *cell) {
 }
 
 void sl_atom_write_end(void *cell) {
+    if (SL_UNLIKELY(((SlObj *)cell)->flags & SL_LEAF)) {
+        __atomic_load_n(&sl_atom_leaf_end, __ATOMIC_RELAXED)(cell);
+        return;
+    }
     sl_atom_writing = false;
     pthread_mutex_unlock(&sl_atom_writers[sl_atom_lock_of(cell)]);
 }
 
-/* A third set, for an `Atom.leaf`: always taken last and held by nothing that takes another, which `sl_atom_leaf_writing` holds to, so this can come from inside the
- * `update` of anything, and two of these can't wait for each other. Only the first set, a value's, can be taken inside it. */
+/* A third set, for an `Atom.leaf`: taken from inside the `update` of anything, and held by nothing that takes another, so two of these can't wait for each
+ * other. While one is held, `sl_atom_writing` says so too, so that changing any other `Atom` or `SharedMap` that's shared is refused as it is inside an `update`,
+ * and `sl_atom_leaf_writing` refuses another leaf. Only the first set, a value's, can be taken inside it. */
 enum { SL_ATOM_ALONE_LOCKS = 64 };
 static pthread_mutex_t sl_atom_alone[SL_ATOM_ALONE_LOCKS] = {[0 ... SL_ATOM_ALONE_LOCKS - 1] = PTHREAD_MUTEX_INITIALIZER};
+static _Thread_local bool sl_atom_leaf_writing, sl_atom_leaf_outer;
 
-void sl_atom_change_begin(void *cell, bool leaf) {
-    if (!leaf) {
-        sl_atom_write_begin(cell);
-        return;
-    }
+static void sl_atom_alone_begin(void *cell) {
+    /* As an array, the text is left out of a program that never makes a leaf; a literal would stay with the rest. */
+    static const char INSIDE[] = "this changes an `Atom.leaf` that's shared with another core from inside the `update` of one that is too, and a leaf's lock is taken last so that it can never wait for another: change it after, or count with a `Counter`, which any `update` can";
     if (sl_atom_leaf_writing) {
-        sl_check_failed(sl_where, SL_INSIDE_LEAF);
+        sl_check_failed(sl_where, INSIDE);
         return;
     }
     pthread_mutex_lock(&sl_atom_alone[sl_atom_lock_of(cell) % SL_ATOM_ALONE_LOCKS]);
     sl_atom_leaf_writing = true;
+    sl_atom_leaf_outer = sl_atom_writing;
+    sl_atom_writing = true;
 }
 
-void sl_atom_change_end(void *cell, bool leaf) {
-    if (!leaf) {
-        sl_atom_write_end(cell);
-        return;
-    }
+static void sl_atom_alone_end(void *cell) {
+    sl_atom_writing = sl_atom_leaf_outer;
     sl_atom_leaf_writing = false;
     pthread_mutex_unlock(&sl_atom_alone[sl_atom_lock_of(cell) % SL_ATOM_ALONE_LOCKS]);
+}
+
+void sl_atom_make_leaf(void *cell) {
+    ((SlObj *)cell)->flags |= SL_LEAF;
+    __atomic_store_n(&sl_atom_leaf_begin, sl_atom_alone_begin, __ATOMIC_RELAXED);
+    __atomic_store_n(&sl_atom_leaf_end, sl_atom_alone_end, __ATOMIC_RELAXED);
 }
 
 /* What the other threads that hold objects have counted. They stay until the program ends, so this only grows, and there's one of each at most for each thread. */

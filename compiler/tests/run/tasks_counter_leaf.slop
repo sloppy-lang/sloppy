@@ -89,22 +89,22 @@ fn main() {
     o
   })))) // expect: this changes an `Atom` or a `SharedMap` that's shared with another core from inside an `update`, and if two cores did that the other way round they would wait for each other for good: work out the new value first, or keep what has to change together in one `Atom`
 
-  // Inside a shared leaf's `update`, changing what else is shared panics, leaf or not, ordinary or a `SharedMap`, and the leaf is let go of after.
+  // Inside a shared leaf's `update`, changing another shared leaf panics, and so does changing an ordinary `Atom` or a `SharedMap`, as inside any `update`. The leaf is let go of after.
   let other = Atom.leaf(0)
   let shards: SharedMap<int, int> = SharedMap.empty()
   let _ = [1].parallelMap(n => n + line.get() + other.get() + (shards.get(0) ?? 0))
   print(why(catchPanic(() => line.update(l => {
     other.set(1)
     l
-  })))) // expect: this changes an `Atom` or a `SharedMap` that's shared with another core from inside the `update` of an `Atom.leaf` that is too, and a leaf's lock is taken last so that it can never wait for another: change it after, or count with a `Counter`, which any `update` can
+  })))) // expect: this changes an `Atom.leaf` that's shared with another core from inside the `update` of one that is too, and a leaf's lock is taken last so that it can never wait for another: change it after, or count with a `Counter`, which any `update` can
   print(why(catchPanic(() => line.update(l => {
     ordinary.update(o => o + 1)
     l
-  })))) // expect: this changes an `Atom` or a `SharedMap` that's shared with another core from inside the `update` of an `Atom.leaf` that is too, and a leaf's lock is taken last so that it can never wait for another: change it after, or count with a `Counter`, which any `update` can
+  })))) // expect: this changes an `Atom` or a `SharedMap` that's shared with another core from inside an `update`, and if two cores did that the other way round they would wait for each other for good: work out the new value first, or keep what has to change together in one `Atom`
   print(why(catchPanic(() => line.update(l => {
     shards.put(0, 1)
     l
-  })))) // expect: this changes an `Atom` or a `SharedMap` that's shared with another core from inside the `update` of an `Atom.leaf` that is too, and a leaf's lock is taken last so that it can never wait for another: change it after, or count with a `Counter`, which any `update` can
+  })))) // expect: this changes an `Atom` or a `SharedMap` that's shared with another core from inside an `update`, and if two cores did that the other way round they would wait for each other for good: work out the new value first, or keep what has to change together in one `Atom`
   print("${line.get()} ${other.get()} ${ordinary.get()} ${shards.has(0)}") // expect: 4000 0 0 false
 
   // Nor can it wait. Reading another and counting are fine.

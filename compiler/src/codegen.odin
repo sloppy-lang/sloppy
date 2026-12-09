@@ -7834,6 +7834,10 @@ finish_call :: proc(e: ^Expr, res: Res_Call, f: ^Fn_Info, to: []^Type, receiver,
 	for slot, i in slots {
 		if slot != nil || i >= 64 do inst.given |= i >= 64 ? max(u64) : 1 << uint(i)
 		if lends_in_place(lends, lending, i + offset) do continue
+		// A closure written in the call to a built-in that's only lent it can't outlive the call, so it goes on the stack, with nothing to allocate or free.
+		if slot != nil && f.decl.body == nil && !f.decl.is_extern && param_borrowed(f, i + offset) {
+			if lambda, is_lambda := &slot.v.(Lambda); is_lambda do lambda.on_stack = true
+		}
 		switch {
 		case slot != nil:
 			args[i] = value_as(slot, params[i])
@@ -9867,6 +9871,8 @@ builtin_lends :: proc(f: ^Fn_Info) -> (mask: u8, leaf: bool) {
 		return 1, true
 	case ".$isAbsent": // only its address is looked at
 		return 1, true
+	case ".$holdStill": // the runtime calls what it's given and keeps none of it, so a closure written in the call goes on the stack: see `gen_call`
+		return 1, false
 	case ".debug": // with limits, which runtime/cut.c is lent; without, it's the one `debug_alone` makes, and its C is as it was
 		if len(f.params) > 1 do return 1, false
 	}
@@ -11132,7 +11138,7 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 		return "  sl_program_stop();\n  return 0;\n", true
 	case ".$holdStill":
 		g.needs_tasks = true
-		return "  sl_hold_still(sl_a0);\n  sl_release(sl_a0);\n  return 0;\n", true
+		return "  sl_hold_still(sl_a0);\n  return 0;\n", true
 	case ".hashOf":
 		key_ct := ctype(inst.params[0])
 		need_hash(key_ct)
@@ -11151,10 +11157,8 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 		return "  sl_atom_write_begin(sl_a0);\n  sl_release(sl_a0);\n  return 0;\n", true
 	case ".$atomWriteEnd":
 		return "  sl_atom_write_end(sl_a0);\n  sl_release(sl_a0);\n  return 0;\n", true
-	case ".$atomChangeBegin":
-		return "  sl_atom_change_begin(sl_a0, sl_a1);\n  sl_release(sl_a0);\n  return 0;\n", true
-	case ".$atomChangeEnd":
-		return "  sl_atom_change_end(sl_a0, sl_a1);\n  sl_release(sl_a0);\n  return 0;\n", true
+	case ".$atomMakeLeaf":
+		return "  sl_atom_make_leaf(sl_a0);\n  sl_release(sl_a0);\n  return 0;\n", true
 	case ".$parallelStart":
 		g.needs_tasks = true
 		g.needs_shares = true

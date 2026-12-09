@@ -70,6 +70,7 @@ enum {
     SL_IMMORTAL = 2, /* a literal or a singleton: never counted, never freed */
     SL_WEAK = 16,    /* a `Weak` refers to it. 4 and 8 are the cycle collector's, while it runs */
     SL_WAITED_ON = 32, /* a channel no other thread has, with tasks waiting on it, which tasks.c counts if it goes to another core */
+    SL_LEAF = 64,      /* an `Atom.leaf`'s cell: see `sl_atom_make_leaf` */
 };
 
 typedef struct SlObj {
@@ -189,10 +190,9 @@ void sl_atom_value_lock(void *cell);
 void sl_atom_value_unlock(void *cell);
 void sl_atom_write_begin(void *cell); /* an `update` or `set` on a shared `Atom`. It can start a panic, and then there's nothing to end */
 void sl_atom_write_end(void *cell);
-/* An `Atom`'s: `sl_atom_write_begin`'s, or for an `Atom.leaf` the lock that's taken last, while which nothing else can be changed. It's the runtime that chooses,
- * so that an `Atom` costs a program the same whether or not it has a leaf. */
-void sl_atom_change_begin(void *cell, bool leaf);
-void sl_atom_change_end(void *cell, bool leaf);
+/* Makes this cell an `Atom.leaf`'s, whose lock `sl_atom_write_begin` takes from a set of its own, always last: nothing else shared can be changed while it's held.
+ * Only a program that makes one links that set. */
+void sl_atom_make_leaf(void *cell);
 
 void sl_cycles_use(const SlCycleType *types, int count);
 void sl_weak_slot_drop(SlObj *o);
