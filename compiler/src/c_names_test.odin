@@ -1,3 +1,4 @@
+#+build !wasi
 package sloppy
 
 import "core:strings"

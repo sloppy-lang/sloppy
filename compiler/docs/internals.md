@@ -95,6 +95,8 @@ tests/wasm/test.sh                                   # compares the two over eve
 
 The first build runs `sql/deps.sh wasm`, which fetches [wasi-sdk](https://github.com/WebAssembly/wasi-sdk) 34, pinned by its hash, into `build/wasi-sdk`, and compiles SQLite and libpg_query with it into `sql/lib/wasm`. It needs Odin, `curl` and `unzip`, and Node 22 or later to run what it builds.
 
+A file that calls what WASI hasn't got says `#+build !wasi`, and `wasi_stubs.odin` stands in for what the rest still calls. Whether the whole compiler still compiles for it needs only Odin, so `tests/wasm/test.sh` asks `odin check src -target:wasi_wasm32` first, wherever it runs, and the rest of that script is skipped where there's no wasi-sdk.
+
 - **What's there:** `check`, `emit-c`, `emit-c --tests`, `fmt`, `lint` of a path, `fix`, `doc`, `reference`, and what an editor asks: `definition`, `references`, `rename`, `hover`, `complete`, `symbols` and `library-files`.
 - **What isn't:** anything that starts another program (`build`, `run`, `test`, `debug`, `install`, `sql pull` and `lint` of a whole project), and what waits to be asked again (`lsp` and `--watch`). Asking for one is a usage error. The C it writes still has to be compiled somewhere.
 - **Tests in a page:** `emit-c --tests` writes the program `sloppy test` builds, and that program compiles for WASI, where there's no fork, signal or socket. Under `__wasi__` it asks its host through four imports from `sloppy`:

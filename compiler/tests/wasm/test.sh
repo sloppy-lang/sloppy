@@ -10,6 +10,16 @@ guard_seconds=300
 cd "$(dirname "$0")/../.."
 test_area="wasm"
 
+# Whether it compiles for WebAssembly at all needs only Odin, so that's checked wherever this runs. A file that calls what WASI hasn't got, and doesn't say
+# `#+build !wasi`, fails here, and not first where the site is built.
+mkdir -p build
+if odin check src -target:wasi_wasm32 >build/wasm-check.log 2>&1; then
+    pass "the compiler compiles for WebAssembly"
+else
+    fail "the compiler doesn't compile for WebAssembly: $(grep -m 8 'Error' build/wasm-check.log)"
+    finish_tests
+fi
+
 command -v node >/dev/null || skip_all "tests/wasm: there's no node to run WebAssembly with"
 node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 22 ? 0 : 1)' || skip_all "tests/wasm: this needs Node 22 or later, and this is $(node --version)"
 if [ ! -x build/wasi-sdk/bin/wasm-ld ] || [ ! -f sql/lib/wasm/sqlite3.o ] || [ ! -f sql/lib/wasm/pg_query.o ]; then
