@@ -633,7 +633,7 @@ fn alongside<Req, E>(encode: fn(Req): Bytes, write: fn(Writer<Req>): Result<void
 // What a handler of `grpc.service` is passed beside its messages. `metadata` is what the caller sent, its names in lower case and
 // without gRPC's own, and `cancel` is the caller's deadline from `grpc-timeout`, to pass on as `cancel: call.cancel` to a call this one
 // makes, so it gets what time is left. The handler is stopped at its next wait when that runs out or the caller goes, as `Cancel.run`
-// stops work. `header` and `trailer` add metadata to the reply.
+// stops work. `header` and `trailer` add metadata to the reply. `Call.new` makes one, as a test of a handler does.
 pub opaque type Call = {
   pub metadata: Metadata,
   pub cancel: Cancel,
@@ -643,8 +643,10 @@ pub opaque type Call = {
   maxMessage: int,
 }
 
-// A call for a server's transport to pass to a method: what `grpc-timeout` said, or no deadline.
-pub fn $call(metadata: Metadata, left: Duration?, maxMessage: int): Call {
+// A call for a server's transport to pass to a method, as `http`'s `.grpc` makes one for each request: `metadata` as the caller sent it, what its
+// `grpc-timeout` said is `left`, or `None` for no deadline, and `maxMessage` is the most one message of the request can be, in bytes. A handler
+// can't tell it from one `http` made.
+pub fn Call.new(metadata: Metadata, left: Duration? = None, maxMessage: int = 4194304): Call {
   let cancel = if let time = left { Cancel.after(time) } else { Cancel.new() }
   return Call { metadata, cancel, headers: Atom.new([]), trailers: Atom.new([]), headed: Atom.new(false), maxMessage }
 }

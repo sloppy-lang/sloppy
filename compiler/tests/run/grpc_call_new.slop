@@ -1,0 +1,20 @@
+// `grpc.Call.new`, the call a transport gives a method, and so what a test gives a handler: its metadata, its deadline, and what it adds.
+import std/grpc
+
+// A handler's own logic, which reads what the caller sent and passes on what time is left.
+fn greet(call: grpc.Call): string {
+  call.header("x-served-by", "test")
+  let user = call.value("X-User") ?? "nobody"
+  let left = if let d = call.left() { if d.compare(Duration.seconds(1)) > 0 { "time" } else { "little time" } } else { "no deadline" }
+  return "${user}, ${left}, ${call.cancel.cancelled()}"
+}
+
+fn main() {
+  print(greet(grpc.Call.new([]))) // expect: nobody, no deadline, false
+  let call = grpc.Call.new([("x-user", "ada"), ("x-user", "second")], left: Some(Duration.seconds(30)), maxMessage: 1024)
+  print(greet(call)) // expect: ada, time, false
+  print(debug(call.metadata)) // expect: [("x-user", "ada"), ("x-user", "second")]
+  // A deadline that's already passed has the call's `Cancel` over.
+  let late = grpc.Call.new([], left: Some(Duration.millis(0)))
+  print("${greet(late)} ${late.cancel.timedOut()}") // expect: nobody, little time, true true
+}

@@ -91,7 +91,7 @@ fn App.grpcMethod(self, path: string, method: grpcWire.Method, maxMessage: int):
   let taking: Handler = request => {
     if let refused = grpcRefusal(request) { return refused }
     let left = if let raw = request.header("grpc-timeout") { grpcWire.$timeout(raw.trim(ascii: true)) } else { None }
-    let call = grpcWire.$call(grpcMetadata(request), left, maxMessage)
+    let call = grpcWire.Call.new(grpcMetadata(request), left: left, maxMessage: maxMessage)
     let streams = sl_http_answering_h2(request.connection)
     // Over HTTP/1.1, where a client sends all of its body before it reads, the body is read to its end first, as for `duplex`.
     let whole = if streams { request.bytes } else {
@@ -216,7 +216,7 @@ fn App.grpcWebMethod(self, path: string, method: grpcWire.Method, maxMessage: in
     if let refused = grpcWebRefusal(request, kind) { return refused }
     let text = kind.startsWith("application/grpc-web-text")
     let left = if let raw = request.header("grpc-timeout") { grpcWire.$timeout(raw.trim(ascii: true)) } else { None }
-    let call = grpcWire.$call(grpcMetadata(request).filter(line => line[0] != "x-grpc-web"), left, maxMessage)
+    let call = grpcWire.Call.new(grpcMetadata(request).filter(line => line[0] != "x-grpc-web"), left: left, maxMessage: maxMessage)
     let streams = sl_http_answering_h2(request.connection)
     // Over HTTP/1.1 the body is read to its end first, as for `grpc`, and out of base64 as it comes.
     let whole = if streams { request.bytes } else {
