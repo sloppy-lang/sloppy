@@ -33,12 +33,13 @@ fn moved() {
 
 fn fields(p: format.ProblemIn<Point>) {
   print("${p.__at.length}") // error: `format.ProblemIn<Point>` has no field or method called `__at`
-  print(p.code)
+  print(p.code())
 }
 
-// Nor listed in a view or a change, which would read or set it, nor matched. A pattern that names all the rest needs no `..` for it.
-type Patch = changes format.ProblemIn<Point> { __at } // error: has no field called `__at`
-type Peek = view format.ProblemIn<Point> { code, __at } // error: has no field or method called `__at`
+// Nor listed in a view or a change, which would read or set it, nor matched. A problem is `opaque`, so a view or a change of one is refused before
+// its fields are looked at, and a pattern that names none of them needs no `..`.
+type Patch = changes format.ProblemIn<Point> { __at } // error: `format.ProblemIn<Point>` is opaque, so its fields are its own package's
+type Peek = view format.ProblemIn<Point> { code, __at } // error: `format.ProblemIn<Point>` is opaque, so its fields are its own package's
 
 fn patterned(p: format.ProblemIn<Point>): bool {
   return match p {
@@ -48,14 +49,14 @@ fn patterned(p: format.ProblemIn<Point>): bool {
 
 fn whole(p: format.ProblemIn<Point>): string {
   return match p {
-    format.ProblemIn { code, message } => "${code} ${message}"
+    format.ProblemIn {} => "${p.code()} ${p.message()}"
   }
 }
 
 // Nor set: where a problem is is what `problemAt` says, and nothing else.
 fn setting(p: format.ProblemIn<Point>): format.ProblemIn<Point> {
-  let made = format.ProblemIn<Point> { code: "x", message: "y", __at: [] } // error: has no field called `__at`
-  return made with { __at: [] } // error: has no field called `__at`
+  let made = format.ProblemIn<Point> { code: "x", message: "y", __at: [] } // error: is opaque, so only `format` can make one // error: has no field called `__at`
+  return p with { __at: [] } // error: `format.ProblemIn` is opaque, so only `format` can make one, which `with` would do
 }
 
 // A response's file is an ordinary field, which a pattern names with the rest.

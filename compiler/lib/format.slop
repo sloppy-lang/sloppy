@@ -60,11 +60,11 @@ pub type Problems: Marshal = { problems: List<Problem> }
 pub fn Problems.toString(self): string { return self.problems.map(p => if p.fields.isEmpty() { p.message } else { "${p.fields.join(", ")}: ${p.message}" }).join("; ") } // every problem, as one line
 
 // One thing wrong that only the data can show, such as a lookup that found nothing, at a place in a `Root` that a path names:
-// `format.problemAt(@NewOrder.lines[2].productId, "unknown_product", "there's no such product")`. The path is checked where it's written, like any other code.
-// It isn't encoded until `render` sets how, by the same code that encodes where decoding found problems.
-pub type ProblemIn<Root>: SaysWhere = { $at: List<List<$Step>>, code: string, message: string }
+// `format.problemAt(@NewOrder.lines[2].productId, "unknown_product", "there's no such product")`. The path is checked where it's written, like any other code, and isn't encoded until `render` sets how, by the same code that encodes where decoding found problems.
+// It's `opaque`, made only by `problemAt` and `located`, so its `code()` and `message()` are text written out where it was made, or a `Refusal`'s, and never a value.
+pub opaque type ProblemIn<Root>: SaysWhere = { $at: List<List<$Step>>, code: string, message: string }
 
-pub fn problemAt<Root, T>(at: Located<Root, T>, code: string, message: string): ProblemIn<Root> { return ProblemIn { $at: [at.$path().$steps], code, message } } // `@NewOrder` itself is the whole request, which has no fields
+pub fn problemAt<Root, T>(at: Located<Root, T>, comptime code: string, comptime message: string): ProblemIn<Root> { return ProblemIn { $at: [at.$path().$steps], code, message } } // `@NewOrder` itself is the whole request, which has no fields
 pub fn ProblemIn.also<T>(self, at: Located<Root, T>): ProblemIn<Root> { return self with { $at: self.$at.add(at.$path().$steps) } } // one more place this is about, for a problem that spans several
 // This problem, moved into something that holds its `Root` at `outer`: `city` in an `Address` becomes `shipping.city` under `@NewOrder.shipping`.
 pub fn ProblemIn.under<Outer>(self, outer: Located<Outer, Root>): ProblemIn<Outer> {
@@ -92,7 +92,7 @@ pub fn ProblemIn.problems(self, pathForm: PathForm, casing: Casing, unionTag: st
 pub mutable type ProblemsIn<Root> = { found: MutList<ProblemIn<Root>> }
 
 pub fn ProblemsIn.none(): ProblemsIn<Root> { return ProblemsIn { found: MutList.empty() } } // nothing wrong yet
-pub fn ProblemsIn.add<T>(self, at: Located<Root, T>, code: string, message: string) { self.found.push(problemAt(at, code, message)) } // one more, at a path into `Root`
+pub fn ProblemsIn.add<T>(self, at: Located<Root, T>, comptime code: string, comptime message: string) { self.found.push(problemAt(at, code, message)) } // one more, at a path into `Root`
 pub fn ProblemsIn.addProblem(self, problem: ProblemIn<Root>) { self.found.push(problem) } // one already made
 pub fn ProblemsIn.concat(self, more: FoundIn<Root>) { for problem in more.found { self.found.push(problem) } } // all of these too, as from another check's `FoundIn`
 pub fn ProblemsIn.isEmpty(self): bool { return self.found.isEmpty() } // whether nothing has been found
@@ -104,8 +104,8 @@ pub fn ProblemsIn.orOk<V>(self, value: V): Result<V, FoundIn<Root>> { // `value`
 
 // What a check found in a `Root`, as a value: what `ProblemsIn.freeze` and `orOk` return, and what a check returns, since an error can go to another task and a
 // `mutable type` can't. Returned as an error from an `http.api` route, alone or with others, it's a 400 listing them the same way as decoding problems, in that server's
-// format, as it's a `SaysWhere`.
-pub type FoundIn<Root>: SaysWhere = { found: List<ProblemIn<Root>> }
+// format, as it's a `SaysWhere`. It's `opaque`, and holds only `ProblemIn`s, so nothing in it is text a program worked out: `found()` lists them.
+pub opaque type FoundIn<Root>: SaysWhere = { found: List<ProblemIn<Root>> }
 
 // These problems, moved into something that holds their `Root` at `outer`. This is how one check of an `Address` serves both `shipping` and `billing`:
 // `checkAddress(order.shipping).under(@NewOrder.shipping)`.
@@ -125,12 +125,12 @@ pub fn FoundIn.of(problem: ProblemIn<Root>): FoundIn<Root> { return FoundIn { fo
 
 // One problem with all of a `Root` and none of its fields, as `problemAt(@NewOrder, code, message)` is without a path. A change's `applyTo` finds
 // `FoundIn.whole<UpdateUserHome>("not_creatable", "this isn't there, and can't be made here")` of a home it can't make, and says it at `home`.
-pub fn FoundIn.whole(code: string, message: string): FoundIn<Root> { return FoundIn { found: [ProblemIn { $at: [[]], code, message }] } }
+pub fn FoundIn.whole(comptime code: string, comptime message: string): FoundIn<Root> { return FoundIn { found: [ProblemIn { $at: [[]], code, message }] } }
 
 // What can say where in what was sent each thing wrong with it is, written out for whatever is to read it: `FoundIn` and `ProblemIn` are. An `http.api`
 // route answers an error that's one as a 400 that lists its problems as it lists decoding's, in that server's form, and a package of a program's own can
 // do the same for what it serves: `match why { found: format.SaysWhere => found.problems(pathForm: .Pointer, casing: .SnakeCase, unionTag: "kind") }`.
-// A type that says it's one, beside `FoundIn`, is answered with what its `problems` gives, so what that says to a client is that type's to keep.
+// What a `FoundIn` or a `ProblemIn` says is text written out where it was made, a rule's `else`, a `Refusal`'s or this library's own, and never a value. A type of a program's own that says it's one is answered with what its `problems` gives, which is that type's to keep: it's how to tell a client something worked out, said where the type is declared. `Problems` and `Problem` are plain records, so such a type can build them.
 pub interface SaysWhere {
   fn problems(self, pathForm: PathForm, casing: Casing, unionTag: string): Problems // each with its `fields` as `pathForm` writes a place, a field's name as `casing` spells it, and `unionTag` as the key that names a variant
 }
@@ -159,3 +159,14 @@ pub fn TooLarge.$said(self): string {
   }
   return "${what}, which is the `${self.limit}` it was given"
 }
+
+// What a `ProblemIn` and a `FoundIn` show another package, and `located`. They're last, so the lines above stay where they were, which a program's C
+// names in its panics.
+
+pub fn ProblemIn.code(self): string { return self.code } // what a client acts on, as `unknown_product`
+pub fn ProblemIn.message(self): string { return self.message } // what a client is shown, as "there's no such product"
+pub fn FoundIn.found(self): List<ProblemIn<Root>> { return self.found } // each problem, in the order it was found
+
+// A value the client sent, refused, at the place in `Root` it came from: `format.located(@Booking.from, why)` for a `PlainDate.unmarshal(text)` that failed with
+// one. A `Refusal` says a value broke a rule, not whose value it was; this says it was the client's. Its code and message are the `Refusal`'s, written out where it was made.
+pub fn located<Root, T>(at: Located<Root, T>, why: Refusal): ProblemIn<Root> { return ProblemIn { $at: [at.$path().$steps], code: why.code(), message: why.message() } }

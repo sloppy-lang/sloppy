@@ -420,7 +420,8 @@ the_library_surface_says_what_it_does :: proc(t: ^testing.T) {
 
 @(test)
 doc_keeps_what_is_the_compilers_own_to_itself :: proc(t: ^testing.T) {
-	doc_says(t, "format.ProblemIn", "type format.ProblemIn<Root>: SaysWhere = { code: string, message: string }")
+	// An `opaque` record shows none of its fields, and `code()` and `message()` read what a client is told.
+	doc_says(t, "format.ProblemIn", "opaque type format.ProblemIn<Root>: SaysWhere\n", "fn format.ProblemIn.code(self): string", "made by: format.problemAt, format.located")
 	doc_says(t, "FieldPath", "type format.FieldPath<Root, T>: Located<Root, T>\n")
 	doc_says(t, "http.HttpError", "interface http.HttpError: Marshal { status(self): Status; code(self): string; headers(self): List<(string, string)> { return [] } }")
 	doc_says(t, "resilience.RetryPolicy.wait", "draw: float = ...)")

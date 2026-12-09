@@ -1,0 +1,53 @@
+// A located problem is `opaque`: made by `format`'s functions from text written out, or from a `Refusal`, and read through its methods.
+// tests/err/problems_opaque.slop has what's refused.
+import std/format
+import std/http
+import std/time { PlainDate }
+
+type Booking: Marshal = { name: string, from: string, nights: int }
+
+// A program's own helper, whose `comptime` message is what its caller wrote out.
+fn tooLong<R>(at: format.Located<R, string>, comptime message: string): format.ProblemIn<R> { return format.problemAt(at, "too_long", message) }
+
+// The client's text, read as a date: a `Refusal` from `unmarshal` is the client's doing, said at the field it came from.
+fn check(booking: Booking): Result<PlainDate, format.FoundIn<Booking>> {
+  let problems = format.ProblemsIn.none<Booking>()
+  if booking.name.length > 10 { problems.addProblem(tooLong(@Booking.name, "can be at most 10 letters")) }
+  if booking.nights < 1 { problems.add(@Booking.nights, "too_few", "has to be at least one night") }
+  let from = match PlainDate.unmarshal(booking.from) {
+    Ok(day) => day
+    Err(why) => {
+      problems.addProblem(format.located(@Booking.from, why))
+      return Err(problems.freeze())
+    }
+  }
+  return problems.orOk(from)
+}
+
+fn main() {
+  // Every way a program reads one.
+  let p = format.problemAt(@Booking.nights, "too_few", "has to be at least one night").also(@Booking.from)
+  print("${p.code()} | ${p.message()} | ${p.render().fields.join(" ")} | ${p}") // expect: too_few | has to be at least one night | nights from | nights, from: has to be at least one night
+  let found = format.FoundIn.of(p)
+  print("${found.found().length} ${found.found()[0].code()} ${found.isEmpty()}") // expect: 1 too_few false
+  print(found.render(pathForm: .Pointer).problems[0].fields.join(" ")) // expect: /nights /from
+  print(found.problems(pathForm: .Accessor, casing: .SnakeCase, unionTag: "type").toString()) // expect: nights, from: has to be at least one night
+  print("${format.FoundIn.whole<Booking>("closed", "we're closed").found()[0].render().fields.length}") // expect: 0
+  print(tooLong(@Booking.name, "is too long").message()) // expect: is too long
+
+  // A `Refusal` at a place: its code and message are the `Refusal`'s.
+  let why = Refusal.of("not_a_date", "this isn't a date like 2026-11-02")
+  let at = format.located(@Booking.from, why)
+  print("${at.code()} ${at.render().fields.join(" ")}: ${at.message()}") // expect: not_a_date from: this isn't a date like 2026-11-02
+  match check(Booking { name: "Ann", from: "2026-11-02", nights: 2 }) {
+    Ok(day) => print("${day}") // expect: 2026-11-02
+    Err(problems) => print("${problems}")
+  }
+
+  // Through a typed route: a 400, in the server's form, that sends the `Refusal`'s words and not the client's text.
+  let app = http.api().post<Body = Booking>("/bookings", req => check(req.body).map(day => "${day}")).app
+  print(app.handle(http.request("POST", "/bookings", body: `{"name":"Ann","from":"2026-11-02","nights":2}`)).body) // expect: "2026-11-02"
+  let r = app.handle(http.request("POST", "/bookings", body: `{"name":"Bartholomew Jones","from":"secret-2026","nights":0}`))
+  print("${r.status.code} ${r.body}") // expect: 400 {"type":"about:blank","title":"Bad Request","status":400,"code":"invalid_request","problems":[{"fields":["name"],"code":"too_long","message":"can be at most 10 letters"},{"fields":["nights"],"code":"too_few","message":"has to be at least one night"},{"fields":["from"],"code":"not_a_date","message":"this isn't a date like 2026-11-02"}]}
+  print(r.body.contains("secret").toString()) // expect: false
+}

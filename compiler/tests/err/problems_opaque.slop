@@ -1,0 +1,57 @@
+// What a located problem tells a client is text written out where it was made, so neither its code nor its message can hold a value or anything
+// else a program works out. `format.ProblemIn` and `format.FoundIn` are `opaque`: made only by `format`'s functions, which take their text written
+// out, and read through `code()`, `message()`, `found()` and `render`.
+import std/format
+
+type A: Marshal = { b: string }
+
+// The leak this closes: a problem changed by `with`, and a `FoundIn` written out with it, sent the secret to the client.
+fn leaked(args: List<string>): string {
+  let secret = "pw-${args.length}"
+  let p = format.problemAt(@A.b, "c", "m") with { message: "leaked ${secret}" } // error: `format.ProblemIn` is opaque, so only `format` can make one, which `with` would do
+  let f = format.FoundIn<A> { found: [format.problemAt(@A.b, "c", "m")] } // error: `format.FoundIn` is opaque, so only `format` can make one
+  return "${p} ${f}"
+}
+
+// What's passed is refused where it's passed, as for `Refusal.of`, and the help says what to do when what to say depends on the data.
+fn computed(n: int, words: string): List<format.ProblemIn<A>> {
+  return [
+    format.problemAt(@A.b, "too_long", "is longer than ${n}"), // error: write out one for each case. A `comptime` parameter of this function can pass on text its caller wrote out. To tell a client something worked out, make a type of your own that says `: format.SaysWhere`, as `format.ProblemIn` does
+    format.problemAt(@A.b, words, "is too long"), // error: `code` of `format.problemAt` has to be written out
+  ]
+}
+
+fn added(words: string) {
+  let problems = format.ProblemsIn.none<A>()
+  problems.add(@A.b, "too_long", words) // error `words`: `message` of `add` has to be written out
+  problems.add(@A.b, "too_long", "is too long")
+}
+
+fn whole(n: int): format.FoundIn<A> {
+  return format.FoundIn.whole<A>("not_creatable", "needs ${n}") // error: `message` of `FoundIn.whole` has to be written out
+}
+
+// A `comptime` parameter of a program's own passes on what its caller wrote out, and only that.
+fn tooLong<R>(at: format.Located<R, string>, comptime message: string): format.ProblemIn<R> { return format.problemAt(at, "too_long", message) }
+
+fn helped(words: string): List<format.ProblemIn<A>> {
+  return [tooLong(@A.b, "is too long"), tooLong(@A.b, words)] // error `words`: `message` of `tooLong` has to be written out
+}
+
+// Its fields are `format`'s, so they're read through its methods, and a pattern can't read them either.
+fn read(p: format.ProblemIn<A>, f: format.FoundIn<A>): string {
+  let fine = "${p.code()} ${p.message()} ${f.found().length}"
+  let code = p.code // error: the field `code` of `format.ProblemIn` is private to `format`
+  let found = f.found // error: Call `.found()`, which `format.FoundIn` has for it
+  return match p {
+    format.ProblemIn { code, message } => "${fine} ${code} ${message}" // error `code`: A pattern can't read it, as `.code` can't // error `message`: A pattern can't read it, as `.message` can't
+  }
+}
+
+fn moved(f: format.FoundIn<A>): format.FoundIn<A> {
+  return f with { found: [] } // error: `format.FoundIn` is opaque, so only `format` can make one, which `with` would do
+}
+
+fn main(args: List<string>) {
+  print(leaked(args))
+}
