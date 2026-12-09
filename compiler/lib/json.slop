@@ -200,10 +200,12 @@ pub fn $decodingFor(format: Format?, pointers: bool, fromText: bool = false): $D
   return $decoding(pointers: pointers, casing: format?.casing.$number() ?? 0, tag: format?.unionTag ?? "type", fromText: fromText)
 }
 
-// `wild` is for a tree read from TOML, where `inf` and `nan` are numbers: see the prelude's `$tamed`.
-pub fn $from<T: Marshal>(wire: Value, pathForm: PathForm = PathForm.Accessor, format: Format? = None, wild: bool = false): Result<T, Problems> {
+// `wild` is for a tree read from TOML, where `inf` and `nan` are numbers: see the prelude's `$tamed`. `operator` is for problems only whoever runs the
+// program reads, as a configuration's are, which say what a type's `unmarshal` said: see the prelude's `$passed`.
+pub fn $from<T: Marshal>(wire: Value, pathForm: PathForm = PathForm.Accessor, format: Format? = None, wild: bool = false, operator: bool = false): Result<T, Problems> {
   let d = $decodingFor(format, pointers: pathForm is .Pointer)
   d.wild = wild
+  d.operator = operator
   if let value = $unmarshal<T>(wire, d) { return Ok(value) }
   let problems = MutList.empty<Problem>()
   for p in d.problems { problems.push(Problem { fields: p.fields, code: p.code, message: p.message }) }

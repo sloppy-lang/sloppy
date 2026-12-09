@@ -566,9 +566,14 @@ fn Channel.close(self) // no more sends; what's queued can still be received
 opaque type Duration(int): Marshal<string>
 
 fn $marshalDuration(value: Duration): $Wire { return $Wire.Text(value.toString().replace("PT", "").lower(ascii: true)) } // as `1h1m5.5s`, which `parse` reads
+// What's wrong is said without the text, which `parse` puts in its error, to anyone but whoever runs the program: see `$passed`.
 fn $unmarshalDuration(wire: $Wire, d: $Decoding): Duration? {
   let raw = $unmarshal<string>(wire, d) else { return None }
-  return $passed(Duration.parse(raw), d)
+  let read = Duration.parse(raw) else why {
+    d.problem("invalid", if d.operator { why.message() } else { "this isn't a duration, which is written like `5s`, `200ms` or `1h30m`" })
+    return None
+  }
+  return Some(read)
 }
 // `shape.of<Duration>()` is text, as that's how one is on the wire.
 
@@ -1545,8 +1550,9 @@ type $Step =
   | Tag // what says which variant a union is
 
 // Where decoding has got to (only made into text if something's wrong there) and the problems so far. `casing` and `tag` are how a `json.Format` spells what's on the wire.
-// `wild` is for a tree whose numbers can be TOML's `inf` and `nan`: see `$tamed`.
-mutable type $Decoding = { steps: MutList<$Step>, problems: MutList<$Problem>, fromText: bool, pointers: bool, casing: int = 0, tag: string = "type", var wild: bool = false }
+// `wild` is for a tree whose numbers can be TOML's `inf` and `nan`: see `$tamed`. `operator` is for problems that whoever runs the program reads, as `cli`'s and
+// `config`'s are, and not an API's client: see `$passed`.
+mutable type $Decoding = { steps: MutList<$Step>, problems: MutList<$Problem>, fromText: bool, pointers: bool, casing: int = 0, tag: string = "type", var wild: bool = false, var operator: bool = false }
 
 fn $decoding(pointers: bool = false, casing: int = 0, tag: string = "type", fromText: bool = false): $Decoding { return $Decoding { steps: MutList.empty(), problems: MutList.empty(), fromText, pointers, casing, tag } }
 
@@ -1807,11 +1813,13 @@ fn $field<T: Marshal>(fields: Map<string, $Wire>, name: string, d: $Decoding): T
 // Whether a field with a default was given, in which case it's read.
 fn $has(fields: Map<string, $Wire>, name: string, d: $Decoding): bool { return fields.has(d.key(name)) }
 
-// What a `check` or an `unmarshal` said, as a problem.
+// What a `check` or an `unmarshal` said, as a problem. Its text is the program's own, and can hold the value, as `PlainDate.parse`'s does, or a
+// type's name and its rule's source, as a ruled make with no `else` does. So a client, and anyone else who reads a decoder's problems, is told
+// what a broken rule with no `else` tells it, and only whoever runs the program, as `cli`'s and `config`'s readers do, is told the text.
 fn $passed<T, E>(result: Result<T, E>, d: $Decoding): T? {
   match result {
     Ok(value) => { return Some(value) }
-    Err(why) => { d.problem("invalid", "${why}") }
+    Err(why) => { d.problem("invalid", if d.operator { "${why}" } else { "this value isn't valid" }) }
   }
   return None
 }
@@ -2509,8 +2517,8 @@ fn $whole(wire: $Wire, d: $Decoding, low: int, high: int): int? {
       if let n = text.toInt() {
         if n >= low && n <= high { return Some(n) }
       } else if text.contains(".") || text.contains("e") || text.contains("E") {
-        // A fraction is said as it was written, as "and it's a number" would read as if it were one.
-        if text.contains("e") || text.contains("E") { d.wrong(wire, "a whole number") } else { d.problem("wrong_type", "this has to be a whole number, and it's ${text}") }
+        // A fraction is said to be one, as "and it's a number" would read as if it were a whole one, and the value itself isn't said.
+        if text.contains("e") || text.contains("E") { d.wrong(wire, "a whole number") } else { d.problem("wrong_type", "this has to be a whole number, and it has a fraction") }
         return None
       }
       d.problem("out_of_range", "this has to be from ${low} to ${high}")
@@ -2556,7 +2564,7 @@ fn $unmarshal_u64(wire: $Wire, d: $Decoding): u64? {
     $Wire.Number(numeral) => {
       let text = numeral.text
       if text.contains(".") || text.contains("e") || text.contains("E") {
-        if text.contains("e") || text.contains("E") { d.wrong(wire, "a whole number") } else { d.problem("wrong_type", "this has to be a whole number, and it's ${text}") }
+        if text.contains("e") || text.contains("E") { d.wrong(wire, "a whole number") } else { d.problem("wrong_type", "this has to be a whole number, and it has a fraction") }
         return None
       }
       let fits = !text.startsWith("-") && (text.length < 20 || text.length == 20 && text <= "18446744073709551615")
@@ -3566,9 +3574,14 @@ fn Uuid.$toColumn(self): string { return self.value }
 fn Uuid.version(self): int { return "0123456789abcdef".indexOf(self.value.slice(14, to: 15)) ?? 0 } // 4 or 7 for those made here, from the digit that says it
 
 fn $marshalUuid(value: Uuid): $Wire { return $Wire.Text(value.value) }
+// What `parse` says of one that isn't, which never has the text in it.
 fn $unmarshalUuid(wire: $Wire, d: $Decoding): Uuid? {
   let raw = $unmarshal<string>(wire, d) else { return None }
-  return $passed(Uuid.parse(raw), d)
+  let read = Uuid.parse(raw) else {
+    d.problem("invalid", "a UUID is 32 hex digits with hyphens, as in `0193a7b2-c4d5-7e6f-8a1b-2c3d4e5f6071`")
+    return None
+  }
+  return Some(read)
 }
 fn $writeJsonUuid(value: Uuid, out: $JsonOut) { sl_json_text(out, value.value) }
 fn $readJsonUuid(r: $JsonIn): Uuid? {

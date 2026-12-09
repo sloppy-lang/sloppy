@@ -1,0 +1,60 @@
+// What a client is told of a value a type's `unmarshal` refused: `invalid` and "this value isn't valid", at the field, as for a broken rule with no
+// `else`. Never the `unmarshal`'s own text, which can hold the value, as std's parsers' does, or the type's name and its rule's source, as a ruled
+// make's does. The same goes for anything else that reads a decoder's problems, in any format. Only whoever runs the program, reading what `cli`
+// says of an argument, is told the text.
+import std/http { App }
+import std/json
+import std/yaml
+import std/format
+import std/cli
+import std/time { PlainDate, Instant }
+import std/semver
+import std/decimal { Decimal }
+
+opaque type Slug(string): Marshal<string> where self.length > 3 && !self.contains(" ")
+fn Slug.marshal(self) { return self.value }
+fn Slug.unmarshal(raw: string) { return Slug(raw) }
+
+type Event: Marshal = { slug: Slug, day: PlainDate, at: Instant, v: semver.Version, price: Decimal, count: int, every: Duration }
+type DayPath: Marshal = { day: PlainDate }
+type Since: Marshal = { since: Instant? }
+type Args: Marshal = { day: PlainDate, price: Decimal? }
+
+fn app(): App {
+  return http.api()
+    .post<Body = Event>("/events", _ => Ok("fine"))
+    .get<Path = DayPath, Query = Since>("/days/:day", req => Ok("${req.path.day}"))
+    .app
+}
+
+fn show(r: http.Response): string { return "${r.status.code} ${r.body}" }
+
+fn said<T>(read: Result<T, format.Invalid | format.TooLarge | format.Problems>): string {
+  return match read {
+    Ok(_) => "read"
+    Err(e) => match e {
+      p: format.Problems => p.toString()
+      _ => "not a problem"
+    }
+  }
+}
+
+fn main() {
+  let secret = `{"slug": "a b", "day": "hunter2-secret", "at": "hunter2-secret", "v": "hunter2.secret", "price": "hunter2", "count": 1.5, "every": "hunter2"}`
+  // A JSON body. A decoder that knows its type's words without the value, as a `Duration`'s and a `Decimal`'s, says those.
+  print(show(app().handle(http.request("POST", "/events", body: secret)))) // expect: 400 {"type":"about:blank","title":"Bad Request","status":400,"code":"invalid_request","problems":[{"fields":["slug"],"code":"invalid","message":"this value isn't valid","in":"body"},{"fields":["day"],"code":"invalid","message":"this value isn't valid","in":"body"},{"fields":["at"],"code":"invalid","message":"this value isn't valid","in":"body"},{"fields":["v"],"code":"invalid","message":"this value isn't valid","in":"body"},{"fields":["price"],"code":"invalid","message":"this isn't a decimal number","in":"body"},{"fields":["count"],"code":"wrong_type","message":"this has to be a whole number, and it has a fraction","in":"body"},{"fields":["every"],"code":"invalid","message":"this isn't a duration, which is written like `5s`, `200ms` or `1h30m`","in":"body"}]}
+  // A path and a query, which are text.
+  print(show(app().handle(http.request("GET", "/days/hunter2-secret?since=hunter2-secret")))) // expect: 400 {"type":"about:blank","title":"Bad Request","status":400,"code":"invalid_request","problems":[{"fields":["day"],"code":"invalid","message":"this value isn't valid","in":"path"},{"fields":["since"],"code":"invalid","message":"this value isn't valid","in":"query"}]}
+  print(show(app().handle(http.request("GET", "/days/2026-11-24")))) // expect: 200 "2026-11-24"
+
+  // `json.decode` and `yaml.decode` say the same, as what reads their problems may be a client.
+  print(json.decode<Event>(secret).err().map(p => p.toString()) ?? "read") // expect: slug: this value isn't valid; day: this value isn't valid; at: this value isn't valid; v: this value isn't valid; price: this isn't a decimal number; count: this has to be a whole number, and it has a fraction; every: this isn't a duration, which is written like `5s`, `200ms` or `1h30m`
+  print(said(yaml.decode<Event>("slug: a b\nday: hunter2-secret\nat: hunter2-secret\nv: hunter2.secret\nprice: hunter2\ncount: 1.5\nevery: hunter2\n"))) // expect: slug: line 1, column 7: this value isn't valid; day: line 2, column 6: this value isn't valid; at: line 3, column 5: this value isn't valid; v: line 4, column 4: this value isn't valid; price: line 5, column 8: this isn't a decimal number; count: line 6, column 8: this has to be a whole number, and it has a fraction; every: line 7, column 8: this isn't a duration, which is written like `5s`, `200ms` or `1h30m`
+
+  // Arguments are read for whoever runs the program, who is told what the type's `unmarshal` said, as they typed the value.
+  let told = match cli.parse<Args>(["--day", "24.11.2026", "--price", "1,5"], name: "tool") {
+    Err(cli.Stop.Usage(text)) => text
+    _ => "read"
+  }
+  print(told.split("\n").filter(line => line.startsWith("tool:")).join(" | ")) // expect: tool: `--day`: `24.11.2026` isn't a date like 2026-11-02 | tool: `--price`: `1,5` isn't a decimal number
+}

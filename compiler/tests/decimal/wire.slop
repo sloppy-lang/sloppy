@@ -61,14 +61,14 @@ test "a number is read from its text, never through a float" {
 }
 
 test "bad input says where" {
-  assert problems(json.decode<Line>("{\"sku\":\"a\",\"price\":\"12,50\",\"qty\":1}")) == "price: `12,50` isn't a decimal number"
+  assert problems(json.decode<Line>("{\"sku\":\"a\",\"price\":\"12,50\",\"qty\":1}")) == "price: this isn't a decimal number"
   assert problems(json.decode<Order>("{\"lines\":[{\"sku\":\"a\",\"price\":true,\"qty\":1}],\"total\":\"1\"}")) == "lines[0].price: this has to be a decimal number, as text or a number, and it's true or false"
   assert problems(json.decode<Order>("{\"lines\":[]}")) == "total: this has to be there, as a decimal number, as text or a number"
-  assert problems(json.decode<Line>("{\"sku\":\"a\",\"price\":\"NaN\",\"qty\":1}")) == "price: `NaN` isn't a decimal number"
-  assert problems(json.decode<Line>("{\"sku\":\"a\",\"price\":1e999999,\"qty\":1}")) == "price: `1e999999` is past the limits of a `Decimal`: 131072 digits before the point and 16383 after"
-  assert problems(json.decode<Line>("{\"sku\":\"a\",\"price\":\"\",\"qty\":1}")) == "price: `` isn't a decimal number"
+  assert problems(json.decode<Line>("{\"sku\":\"a\",\"price\":\"NaN\",\"qty\":1}")) == "price: this isn't a decimal number"
+  assert problems(json.decode<Line>("{\"sku\":\"a\",\"price\":1e999999,\"qty\":1}")) == "price: this is past the limits of a `Decimal`: 131072 digits before the point and 16383 after"
+  assert problems(json.decode<Line>("{\"sku\":\"a\",\"price\":\"\",\"qty\":1}")) == "price: this isn't a decimal number"
   let pointed = json.decode<Order>("{\"lines\":[{\"sku\":\"a\",\"price\":\"x\",\"qty\":1}],\"total\":\"1\"}", pathForm: .Pointer)
-  assert problems(pointed) == "/lines/0/price: `x` isn't a decimal number"
+  assert problems(pointed) == "/lines/0/price: this isn't a decimal number"
 }
 
 test "decimalForm: .Number writes numbers, and still reads text" {
@@ -89,7 +89,7 @@ test "json.Number through a view writes one field as a number" {
   assert json.encode([out]) == "[{\"sku\":\"a\",\"price\":12.50}]"
   assert json.decode<json.Number>("\"3.10\"").expect("reads").value == Decimal.parse("3.10").expect("parses")
   assert json.decode<json.Number>("3.10").expect("reads").value.scale == 2
-  assert problems(json.decode<json.Number>("[]")) == "this has to be a decimal number"
+  assert problems(json.decode<json.Number>("[]")) == "this value isn't valid"
 }
 
 test "a map's keys can be decimals, as they're text" {
@@ -126,7 +126,7 @@ test "TOML keeps a float's text, so decode reads it exactly" {
       _ => "not a problem"
     }
   }
-  assert bad == "limit: line 1, column 9: `inf` isn't a decimal number"
+  assert bad == "limit: line 1, column 9: this isn't a decimal number"
   let table = toml.parse("a = 12.50\nb = 3\nc = \"x\"\n").expect("parses")
   assert "${table.get("a")?.asDecimal() ?? 0} ${table.get("b")?.asDecimal() ?? 0}" == "12.5 3"
   assert table.get("c")?.asDecimal() == None
@@ -148,7 +148,7 @@ test "YAML reads a number or text, and writes text" {
       _ => "not a problem"
     }
   }
-  assert bad == "limit: line 1, column 8: `.nan` isn't a decimal number"
+  assert bad == "limit: line 1, column 8: this isn't a decimal number"
 }
 
 test "CSV reads text and writes it" {
@@ -159,7 +159,7 @@ test "CSV reads text and writes it" {
     Ok(_) => "read"
     Err(e) => e.toString()
   }
-  assert bad == "record 2, on line 2, column `price`: `1.2.3` isn't a decimal number"
+  assert bad == "record 2, on line 2, column `price`: this isn't a decimal number"
 }
 
 test "config reads a file and the environment from text" {

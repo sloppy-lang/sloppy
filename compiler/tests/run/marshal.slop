@@ -176,13 +176,13 @@ fn main() {
   print(json.encode([Plan.Internal2019, Plan.TrialV3 { daysLeft: 3 }])) // expect: [{"kind":"paid","days":null},{"kind":"trial","days":3}]
   print(debug(json.decode<Plan>(`{"kind":"trial","days":5}`).ok())) // expect: Some(TrialV3 { daysLeft: 5 })
   print(problems(json.decode<Plan>(`{"kind":"gold"}`))) // expect:  invalid
-  print(json.encode(json.decode<Plan>(`{"kind":"gold"}`).err().expect("it's wrong").problems[0].message)) // expect: "there's no such plan"
+  print(json.encode(json.decode<Plan>(`{"kind":"gold"}`).err().expect("it's wrong").problems[0].message)) // expect: "this value isn't valid"
 
   // New types.
   match json.decode<Host>(`{"port":70000,"year":0,"tags":[]}`) {
     Ok(_) => print("no problems")
     Err(found) => {
-      print(found.problems[0].message) // expect: ports go up to 65535
+      print(found.problems[0].message) // expect: this value isn't valid
       print(found.problems[1].fields[0]) // expect: year
       print(found.problems[1].message) // expect: this value isn't valid
       print(found.problems[2].fields[0]) // expect: tags
@@ -197,7 +197,7 @@ fn main() {
 
   // A problem is something to send.
   print(json.encode(json.decode<Port>("true").err().expect("it's wrong"))) // expect: {"problems":[{"fields":[],"code":"wrong_type","message":"this has to be a whole number, and it's true or false"}]}
-  print(json.encode(json.decode<Port>("3.5").err().expect("it's wrong"))) // expect: {"problems":[{"fields":[],"code":"wrong_type","message":"this has to be a whole number, and it's 3.5"}]}
+  print(json.encode(json.decode<Port>("3.5").err().expect("it's wrong"))) // expect: {"problems":[{"fields":[],"code":"wrong_type","message":"this has to be a whole number, and it has a fraction"}]}
 
   // Numbers stop where their types do.
   let most = `{"a":-128,"b":255,"c":-32768,"d":65535,"e":-2147483648,"f":4294967295,"g":-9223372036854775808,"h":18446744073709551615,"i":1e300,"j":1.5}`
