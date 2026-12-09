@@ -56,6 +56,8 @@ A `Redacted` field, with `import std/format { Redacted }`, shows as `***` wherev
 
 Every problem is reported at once, each with its file and line, or its variable. A key the type doesn't have counts as one. A value a type refuses is said in the words a client would be told, as "this isn't a duration", and never the value itself, which in a settings file can be a secret, as [a custom encoding](/docs/wire#a-custom-encoding) explains.
 
+A file that can't be read is one problem, at its line and column, which says what's wrong there and quotes nothing of the file, no key and no value, for the same reason: `shop.scoop:2:1: this key is set twice`. A YAML or TOML file's is said the same way, as `app.toml:4:1: this table is here twice`.
+
 `load` returns a `Result`, so this is `main` returning its error.
 
 ## At compile time
