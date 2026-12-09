@@ -17,5 +17,6 @@ fn main() {
   print(debug(ada))
   if let Ok(signup) = ada { print(json.encode(signup)) }
 
+  print(debug(Email.parse("nobody")))
   print(debug(json.decode<Signup>(`{"name": "Bo", "email": "nobody"}`)))
 }

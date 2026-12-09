@@ -63,6 +63,8 @@ A request that doesn't fit never reaches the handler. `/books/first` isn't a num
 
 A [type with rules](/docs/rules) is held to them the same way, so a handler never sees a value that violates one.
 
+A problem says where it is and what kind it is, and never the value that was sent, a type's name or a rule's source. A value a type's own `unmarshal` refused is `invalid`, "this value isn't valid", whatever that `unmarshal`'s error says, as [a custom encoding](/docs/wire#a-custom-encoding) explains. A refused request isn't written to the server's log.
+
 ## Guards and groups
 
 <Sample file="guards.slop" locked="it needs a server" />
