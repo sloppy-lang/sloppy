@@ -4505,7 +4505,8 @@ hello_world_stays_small :: proc(t: ^testing.T) {
 
 // A release build's pointers in constant data are packed (`.relr.dyn`) where the libc it's linked with sets them that way, and the program then needs
 // glibc's version for it, so an older glibc refuses to start it rather than run it with them unset. glibc says it can by having that version, which
-// is looked for here in the libc the C compiler links with: the compiler finds out by linking a program that way and running it. One-file and split
+// is looked for here in the libc the C compiler links with: the compiler finds out by linking a program that way and running it, and where that
+// fails, the build is as it was. One-file and split
 // builds are linked by different linkers. `--no-packed-relocs` leaves them as they were, in a cache that has a packed build already, and a debug
 // build has them as it always did. A static build sets its own, with its own libc's code, so it's packed wherever that libc can, with nothing to need.
 @(test)
@@ -4559,6 +4560,15 @@ a_release_build_packs_its_relocations :: proc(t: ^testing.T) {
 			packed, _ = built(t, env, cache, source, "--release", "--static", "--no-packed-relocs")
 			testing.expect(t, !packed, "a static build with --no-packed-relocs is packed")
 		}
+		// Where a program linked that way doesn't start, or doesn't link, as here, a release build is as it was.
+		cwd, _ := os.get_working_directory(context.allocator)
+		refusing := fmt.aprintf("%s/%s/refusing_cc.sh", cwd, cache)
+		_ = os.write_entire_file(refusing, fmt.tprintf("for a in \"$@\"; do [ \"$a\" = -Wl,-z,pack-relative-relocs ] && exit 1; done\nexec %s \"$@\"\n", cc))
+		refused := make([dynamic]string)
+		for entry in env do if !strings.has_prefix(entry, "SLOPPY_CC=") do append(&refused, entry)
+		append(&refused, fmt.tprintf("SLOPPY_CC=sh %s", refusing))
+		packed, needs = built(t, refused[:], cache, source, "--release")
+		testing.expectf(t, !packed && !needs, "a release build where packing fails is packed: %v, and needs GLIBC_ABI_DT_RELR: %v", packed, needs)
 		// It's for a file to copy elsewhere, and a program `run` builds runs here.
 		code, output := sloppy_in(".", "run", "--release", "--no-packed-relocs", source)
 		testing.expectf(t, code != 0 && strings.contains(output, "`run` has no flag `--no-packed-relocs`"), "exit %d: %s", code, output)
