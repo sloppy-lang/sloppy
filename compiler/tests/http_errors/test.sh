@@ -51,6 +51,7 @@ $said Boxed<int> { inner: 7 }
 $said Wrapped: https://bob:***@example.com/x
 $said Wraps: minded ***
 $said Carries { inner: minded ***, all: [] }
+$said Wraps: minded ***
 $said xml.Position { line: 3, column: 7 }"
 # Ten of the list's thousand items, a hundred of each string's characters, and a thousand bytes in all, each cut said with `…`.
 huge="$said Huge { items: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, …], text: \"$(printf 'x%.0s' $(seq 100))…\", more: [\"$(printf '1%.0s' $(seq 100))…\", "
@@ -64,7 +65,7 @@ for flavour in sanitize release; do
     fi
     timeout -k 5 60 "$work/errors-$flavour" >"$work/out-$flavour" 2>"$work/err-$flavour"
     code=$?
-    check "$flavour: every request got a 500, exit code $code" sh -c "[ $code -eq 0 ] && [ \$(grep -c ' 500\$' '$work/out-$flavour') -eq 33 ]"
+    check "$flavour: every request got a 500, exit code $code" sh -c "[ $code -eq 0 ] && [ \$(grep -c ' 500\$' '$work/out-$flavour') -eq 34 ]"
     is "$flavour: each was sent the same problem, which says nothing of the error" "$sent" "$(grep '^sent: ' "$work/out-$flavour")"
     is "$flavour: what each error says on standard error" "$expected" "$(grep -v 'AddressSanitizer\|LeakSanitizer\|runtime error\|leaked \|Huge {' "$work/err-$flavour")"
     long=$(grep -F 'Huge {' "$work/err-$flavour")
