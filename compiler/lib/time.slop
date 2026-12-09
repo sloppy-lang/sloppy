@@ -724,9 +724,16 @@ pub fn Now.plainDateTime(): PlainDateTime { return Now.zoned().toPlainDateTime()
 pub fn Now.plainDate(): PlainDate { return Now.plainDateTime().date } // in the system's zone
 pub fn Now.plainTime(): PlainTime { return Now.plainDateTime().time } // in the system's zone
 
-// Nanoseconds on a clock that only goes forward, for measuring time between two moments in this process, as `import std/resilience` does. It's `Now` while a
-// `TestClock` or a `sim test` holds the clock, so those move it too, and the monotonic clock otherwise, which a change to the system's time doesn't move.
-pub fn $steadyNanos(): int { return sl_time_steady_nanos() }
+// A clock that only goes forward, for measuring time between two moments in this process, as a cache's time to live or a circuit breaker's wait does:
+// `let began = time.steady()`, and later `time.steady().sub(began)`. Only the difference between two readings means anything. It's the system's monotonic
+// clock, which a change to the system's time doesn't move, except while a `TestClock` or a `sim test` holds the clock: then it's `Now` since 1970, so a test
+// moves it as it moves `Now`.
+pub fn steady(): Duration { return Duration.nanos(sl_time_steady_nanos()) }
+
+// The clock the scheduler waits on, for a deadline handed to C, as a socket's timeout is: the system's monotonic clock, which neither a change to the system's
+// time nor a `TestClock` moves, as a `sleep` doesn't follow a `TestClock` either. In a `sim test` it's the simulated clock, as every wait there is. Only the
+// difference between two readings means anything. For what a `TestClock` should move, use `steady`.
+pub fn monotonic(): Duration { return Duration.nanos($clockNanos()) }
 
 // A clock held still, for tests. From `freeze` until the test ends, `Now` returns its time in every task, and so does everything that uses `Now`,
 // such as `queue`. It moves only when told, so a 30-second backoff is `advance(Duration.seconds(30))` with no waiting. Sleeps, timers and

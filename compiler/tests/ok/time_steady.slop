@@ -1,0 +1,34 @@
+// `time.steady()` follows a `TestClock` and a `sim test`, for what a test should move. `time.monotonic()` is the scheduler's clock, which a `TestClock`
+// doesn't hold, as it doesn't hold a `sleep`, and a `sim test` does.
+import std/time { Instant, TestClock }
+
+test "both only go forward" {
+  let steady = time.steady()
+  let monotonic = time.monotonic()
+  sleep(Duration.millis(2))
+  assert time.steady().sub(steady).compare(Duration.millis(2)) >= 0
+  assert time.monotonic().sub(monotonic).compare(Duration.millis(2)) >= 0
+}
+
+test "a TestClock holds steady still and moves it, and leaves monotonic alone" {
+  let clock = TestClock.freeze(at: Instant.fromEpochSeconds(1000))
+  let held = time.steady()
+  assert held == Duration.seconds(1000)
+  let monotonic = time.monotonic()
+  sleep(Duration.millis(2))
+  assert time.steady() == held
+  assert time.monotonic().sub(monotonic).compare(Duration.millis(2)) >= 0
+  clock.advance(Duration.seconds(30))
+  assert time.steady().sub(held) == Duration.seconds(30)
+  // Set back, it goes back, as `Now` does: it's the test's clock then.
+  clock.set(Instant.fromEpochSeconds(10))
+  assert time.steady() == Duration.seconds(10)
+}
+
+sim test "in a sim test both are the simulated clock, which a sleep moves exactly" {
+  let steady = time.steady()
+  let monotonic = time.monotonic()
+  sleep(Duration.seconds(30))
+  assert time.steady().sub(steady) == Duration.seconds(30)
+  assert time.monotonic().sub(monotonic) == Duration.seconds(30)
+}

@@ -26,6 +26,7 @@
 // `drainTimeout`. Then `listen` returns, and `main`'s `defer`s run. What the server answers by itself, such as a 404 or a 413, is `application/problem+json`.
 
 import std/build
+import std/time
 import std/format { Casing, FoundIn, Invalid, PathForm, Problem, ProblemIn, Problems, TooLarge }
 import std/json as jsonText
 import std/gzip as gzipFormat
@@ -584,7 +585,7 @@ pub fn App.start(self, s: Scope, host: string, port: int, workers: int = 1, tls:
 fn App.serveBound(self, server: Server) {
   if !sl_http_claim(server.id, self.limits.maxBodiesHeld) { panic("this server is already being served, or has been closed") }
   defer sl_http_close_listener(server.id)
-  let delay = self.limits.stopDelay.$millisUp()
+  let delay = self.limits.stopDelay.toMillis(rounding: .Ceil)
   scope serving {
     let waiting = catchPanic(() => {
       serving.spawn(() => {
@@ -599,7 +600,7 @@ fn App.serveBound(self, server: Server) {
 
 // One thread per worker, each with its own socket, so a connection stays where it started and needs no lock.
 fn App.acceptOnThreads(self, id: int, port: int) {
-  let drain = self.limits.drainTimeout.$millisUp()
+  let drain = self.limits.drainTimeout.toMillis(rounding: .Ceil)
   scope serving {
     for slot in 0..sl_http_workers(id) {
       let _ = $parallelStart(serving, () => {
@@ -611,9 +612,9 @@ fn App.acceptOnThreads(self, id: int, port: int) {
     // Otherwise a handler stuck in something that can't be cancelled would keep the server from ever stopping.
     serving.spawn(() => {
       while !sl_http_is_stopping(id) { sleep(Duration.millis(100)) }
-      let given = $clockNanos() / 1000000 + drain + 1000
+      let given = time.monotonic().totalNanos() / 1000000 + drain + 1000
       while sl_http_running(id) > 0 {
-        if $clockNanos() / 1000000 > given { sl_http_give_up() }
+        if time.monotonic().totalNanos() / 1000000 > given { sl_http_give_up() }
         sleep(Duration.millis(10))
       }
     })
@@ -625,7 +626,7 @@ fn App.accept(self, server: Server) {
     while true {
       let fd = sl_http_accept(server.id, self.limits.maxConnections)
       if fd < 0 {
-        sl_http_drain(server.id, self.limits.drainTimeout.$millisUp())
+        sl_http_drain(server.id, self.limits.drainTimeout.toMillis(rounding: .Ceil))
         return
       }
       // A panic ending the connection shouldn't reach this scope, which would stop the server. Nor should running out of stacks.
@@ -641,7 +642,7 @@ fn App.accept(self, server: Server) {
 
 fn serveConnection(app: App, id: int, fd: int) {
   let limits = app.limits
-  let conn = sl_http_open(id, fd, limits.maxHead, limits.maxBody, limits.readTimeout.$millisUp(), limits.idleTimeout.$millisUp()) else { return }
+  let conn = sl_http_open(id, fd, limits.maxHead, limits.maxBody, limits.readTimeout.toMillis(rounding: .Ceil), limits.idleTimeout.toMillis(rounding: .Ceil)) else { return }
   defer sl_http_close(conn)
   while true {
     let next = sl_http_next(conn, app.large.value)
@@ -745,7 +746,7 @@ fn Http2.serveBound(self, server: Server) {
   sl_http_h2_offer(server.id)
   if !sl_http_claim(server.id, self.app.limits.maxBodiesHeld) { panic("this server is already being served, or has been closed") }
   defer sl_http_close_listener(server.id)
-  let delay = self.app.limits.stopDelay.$millisUp()
+  let delay = self.app.limits.stopDelay.toMillis(rounding: .Ceil)
   scope serving {
     let waiting = catchPanic(() => {
       serving.spawn(() => {
@@ -759,7 +760,7 @@ fn Http2.serveBound(self, server: Server) {
 }
 
 fn Http2.acceptOnThreads(self, id: int, port: int) {
-  let drain = self.app.limits.drainTimeout.$millisUp()
+  let drain = self.app.limits.drainTimeout.toMillis(rounding: .Ceil)
   scope serving {
     for slot in 0..sl_http_workers(id) {
       let _ = $parallelStart(serving, () => {
@@ -770,9 +771,9 @@ fn Http2.acceptOnThreads(self, id: int, port: int) {
     }
     serving.spawn(() => {
       while !sl_http_is_stopping(id) { sleep(Duration.millis(100)) }
-      let given = $clockNanos() / 1000000 + drain + 1000
+      let given = time.monotonic().totalNanos() / 1000000 + drain + 1000
       while sl_http_running(id) > 0 {
-        if $clockNanos() / 1000000 > given { sl_http_give_up() }
+        if time.monotonic().totalNanos() / 1000000 > given { sl_http_give_up() }
         sleep(Duration.millis(10))
       }
     })
@@ -784,7 +785,7 @@ fn Http2.accept(self, server: Server) {
     while true {
       let fd = sl_http_accept(server.id, self.app.limits.maxConnections)
       if fd < 0 {
-        sl_http_drain(server.id, self.app.limits.drainTimeout.$millisUp())
+        sl_http_drain(server.id, self.app.limits.drainTimeout.toMillis(rounding: .Ceil))
         return
       }
       let started = catchPanic(() => {
@@ -800,7 +801,7 @@ fn Http2.accept(self, server: Server) {
 fn serveConnectionH2(h2: Http2, id: int, fd: int) {
   let app = h2.app
   let limits = app.limits
-  let conn = sl_http_open(id, fd, limits.maxHead, limits.maxBody, limits.readTimeout.$millisUp(), limits.idleTimeout.$millisUp()) else { return }
+  let conn = sl_http_open(id, fd, limits.maxHead, limits.maxBody, limits.readTimeout.toMillis(rounding: .Ceil), limits.idleTimeout.toMillis(rounding: .Ceil)) else { return }
   defer sl_http_close(conn)
   sl_http_h2_allow(conn)
   while true {
@@ -2595,10 +2596,10 @@ pub type Health: Marshal = { status: string, checks: Map<string, CheckResult> }
 type HealthState = { failing: Set<string>, at: int, last: Response? }
 
 fn Check.outcome(self): CheckResult {
-  let began = $clockNanos()
+  let began = time.monotonic().totalNanos()
   let run = self.run
   let ended = Cancel.after(self.timeout).run(() => catchPanic(() => run()))
-  let ms = ($clockNanos() - began) / 1000000
+  let ms = (time.monotonic().totalNanos() - began) / 1000000
   return match ended {
     Ok(None) => CheckResult { status: "ok", ms, error: None }
     Ok(Some(why)) => CheckResult { status: "failed", ms, error: Some(why) }
@@ -2656,7 +2657,7 @@ fn healthHandler(pattern: string, checks: List<Check>, detail: bool, reuse: Dura
     if program.stopping() { return healthResponse("stopping", []) }
     let before = state.get()
     if let last = before.last {
-      if $clockNanos() - before.at < keep { return last }
+      if time.monotonic().totalNanos() - before.at < keep { return last }
     }
     let results = runChecks(checks)
     var failing = Set.empty<string>()
@@ -2669,7 +2670,7 @@ fn healthHandler(pattern: string, checks: List<Check>, detail: bool, reuse: Dura
       shown = shown.add((check.name, jsonText.Value.object(fields)))
     }
     let response = healthResponse(if failing.length == 0 { "ok" } else { "failed" }, shown)
-    let was = state.modify(s => (HealthState { failing, at: $clockNanos(), last: Some(response) }, s.failing))
+    let was = state.modify(s => (HealthState { failing, at: time.monotonic().totalNanos(), last: Some(response) }, s.failing))
     for i, check in checks {
       let bad = failing.has(check.name)
       if bad != was.has(check.name) { healthChanged(pattern, check.name, if bad { Some(results[i].error ?? results[i].status) } else { None }) }
@@ -3205,7 +3206,7 @@ pub type Upload: Marshal = { filename: string, contentType: string, path: string
 pub fn Upload.moveTo(self, to: string, replace: bool = false): Result<void, Error> { return fs.move(self.path, to, replace: replace) }
 
 fn multipartOf(request: Request, limits: UploadLimits): Result<Multipart, UploadError> {
-  let reader = sl_http_mp_open(request.connection, request.headerBlock, request.bytes, limits.maxTotal, limits.maxParts, limits.maxPartHead, limits.timeout.$millisUp(), limits.dir ?? "")
+  let reader = sl_http_mp_open(request.connection, request.headerBlock, request.bytes, limits.maxTotal, limits.maxParts, limits.maxPartHead, limits.timeout.toMillis(rounding: .Ceil), limits.dir ?? "")
   let form = Multipart { reader, limits, at: 0 }
   if let why = form.failure() { return Err(why) }
   return Ok(form)
@@ -3413,7 +3414,7 @@ pub fn ReceiveError.response(self): Response {
 pub mutable opaque type Incoming = { reader: HttpMultipart }
 
 fn incomingOf(stream: int, request: Request, limits: ReceiveLimits): Incoming {
-  let wait = if let w = limits.wait { if w.$millisUp() < 1 { 1 } else { w.$millisUp() } } else { 0 }
+  let wait = if let w = limits.wait { if w.toMillis(rounding: .Ceil) < 1 { 1 } else { w.toMillis(rounding: .Ceil) } } else { 0 }
   return Incoming { reader: sl_http_in_open(stream, request.connection, request.bytes, limits.maxTotal, wait) }
 }
 

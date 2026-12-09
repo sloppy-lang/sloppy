@@ -44,6 +44,7 @@
 // `import std/fetch` is for HTTP.
 import std/env
 import std/fs
+import std/time
 
 extern "sl_net.h" checked {
   type Socket = "SlNet *" drops sl_net_free
@@ -567,9 +568,9 @@ fn ask<T>(name: string, wire: Bytes, kind: RecordType<T>, servers: List<Server>,
     for server in servers {
       let asked = question(randomBits() & 65535, wire, kind.code)
       let window = conf.timeout * 1000000000
-      var heard = overUdp(server, asked, $clockNanos() + window)
+      var heard = overUdp(server, asked, time.monotonic().totalNanos() + window)
       if let message = heard.message(), (message.at(2) & 2) != 0 {
-        heard = overTcp(server, asked, $clockNanos() + window)
+        heard = overTcp(server, asked, time.monotonic().totalNanos() + window)
       }
       match heard {
         .Silent => {}
@@ -612,11 +613,11 @@ fn overUdp(server: Server, asked: Bytes, deadline: int): Heard {
   if let why = sl_net_failure(socket) { return .Broken { why } }
   if !sl_net_send_to(socket, asked, server.host, server.port) { return .Broken { why: sl_net_failure(socket) ?? "can't send" } }
   while true {
-    let left = deadline - $clockNanos()
+    let left = deadline - time.monotonic().totalNanos()
     if left <= 0 { return .Silent }
     sl_net_set_timeout(socket, left)
     let message = sl_net_receive(socket) else {
-      if $clockNanos() >= deadline { return .Silent }
+      if time.monotonic().totalNanos() >= deadline { return .Silent }
       return .Broken { why: sl_net_failure(socket) ?? "stopped receiving" }
     }
     if sl_net_from_port(socket) == server.port && answers(message, asked) {
@@ -627,15 +628,15 @@ fn overUdp(server: Server, asked: Bytes, deadline: int): Heard {
 }
 
 fn overTcp(server: Server, asked: Bytes, deadline: int): Heard {
-  let socket = sl_net_connect(server.host, server.port, (deadline - $clockNanos()).max(1))
+  let socket = sl_net_connect(server.host, server.port, (deadline - time.monotonic().totalNanos()).max(1))
   if let why = sl_net_failure(socket) {
-    if $clockNanos() >= deadline { return .Silent }
+    if time.monotonic().totalNanos() >= deadline { return .Silent }
     return .Broken { why }
   }
   let framed = MutBytes.empty()
   framed.pushAll(Bytes.new([asked.length >> 8, asked.length & 255]))
   framed.pushAll(asked)
-  let left = deadline - $clockNanos()
+  let left = deadline - time.monotonic().totalNanos()
   if left <= 0 { return .Silent }
   sl_net_set_timeout(socket, left)
   if sl_net_write(socket, framed.freeze()) {
@@ -646,7 +647,7 @@ fn overTcp(server: Server, asked: Bytes, deadline: int): Heard {
       }
     }
   }
-  if $clockNanos() >= deadline { return .Silent }
+  if time.monotonic().totalNanos() >= deadline { return .Silent }
   return .Broken { why: sl_net_failure(socket) ?? "it hung up over TCP" }
 }
 

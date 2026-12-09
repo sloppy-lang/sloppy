@@ -89,7 +89,7 @@ pub type Isolation = | ReadCommitted | RepeatableRead | Serializable
 
 // A timeout in whole milliseconds, rounded up, so less than a millisecond doesn't become no timeout.
 fn $dbMillis(timeout: Duration): int {
-  let ms = timeout.$millisUp()
+  let ms = timeout.toMillis(rounding: .Ceil)
   if ms < 1 { panic("a timeout has to be more than nothing") }
   return ms
 }

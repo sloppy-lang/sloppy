@@ -41,7 +41,7 @@ import std/time
 import std/tasks { Atom }
 import std/collections { SharedMap }
 
-fn steadyNanos(): int { return time.$steadyNanos() }
+fn steadyNanos(): int { return time.steady().totalNanos() }
 
 // A cache from `K` to `V`, whose loads fail with an `E`, which is `Error` unless declared. Created by `Cache.new`, and shared by every task and core that has it.
 pub opaque type Cache<K, V, E = Error> = {

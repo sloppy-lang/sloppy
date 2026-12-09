@@ -482,7 +482,7 @@ fn Client.prepared(self, method: string, url: string, headers: Headers, contentT
 
 fn Client.run(self, call: FetchCall, method: string, body: Bytes, headers: Headers): Result<FetchCall, Failure> {
   let tls = if let trust = self.tls { trust.config() } else { 0 }
-  sl_fetch_run(call, tls, body, self.connectTimeout.$millisUp(), self.timeout.$millisUp(), self.maxHead, self.maxBody, self.maxIdlePerHost, self.idleTimeout.$millisUp())
+  sl_fetch_run(call, tls, body, self.connectTimeout.toMillis(rounding: .Ceil), self.timeout.toMillis(rounding: .Ceil), self.maxHead, self.maxBody, self.maxIdlePerHost, self.idleTimeout.toMillis(rounding: .Ceil))
   return self.ran(call, method, headers)
 }
 
@@ -495,7 +495,7 @@ fn Client.ran(self, call: FetchCall, method: string, headers: Headers): Result<F
 
 fn Client.runPieces(self, call: FetchCall, method: string, headers: Headers, make: fn(Pieces): Result<void, string>, length: int): Result<FetchCall, Failure> {
   let tls = if let trust = self.tls { trust.config() } else { 0 }
-  sl_fetch_pieces(call, tls, make, length, self.connectTimeout.$millisUp(), self.timeout.$millisUp(), self.maxHead, self.maxBody, self.maxIdlePerHost, self.idleTimeout.$millisUp())
+  sl_fetch_pieces(call, tls, make, length, self.connectTimeout.toMillis(rounding: .Ceil), self.timeout.toMillis(rounding: .Ceil), self.maxHead, self.maxBody, self.maxIdlePerHost, self.idleTimeout.toMillis(rounding: .Ceil))
   // `Streaming.$answered` says how it went, once the head is in.
   if sl_fetch_unanswered(call) { return Ok(call) }
   return self.ran(call, method, headers)
@@ -1162,7 +1162,7 @@ pub fn Client.webSocket<In: Marshal = string, Out: Marshal = string, R>(self, ur
   for (name, value) in headers { addHeader(call, name, value, ifAbsent: false) }
   for (name, value) in self.headers { addHeader(call, name, value, ifAbsent: true) }
   let tls = if let trust = self.tls { trust.config() } else { 0 }
-  sl_fetch_ws_open(call, tls, protocols.join(", "), self.connectTimeout.$millisUp(), self.timeout.$millisUp(), self.maxHead, self.maxBody)
+  sl_fetch_ws_open(call, tls, protocols.join(", "), self.connectTimeout.toMillis(rounding: .Ceil), self.timeout.toMillis(rounding: .Ceil), self.maxHead, self.maxBody)
   let declined = sl_fetch_kind(call) == 12
   let failure = if declined { None } else { self.failureOf(call) }
   if let hook = self.onFinish { hook(self.finished(call, "GET", headers, failure)) }

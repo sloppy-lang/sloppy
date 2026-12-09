@@ -1,0 +1,38 @@
+// `Duration.toMillis(rounding:)`: whole milliseconds, rounded each of `round`'s ways, for every duration there is.
+
+let MODES: List<RoundingMode> = [.Floor, .Ceil, .Trunc, .Expand, .HalfExpand, .HalfCeil, .HalfFloor, .HalfTrunc, .HalfEven]
+
+fn each(d: Duration): string { return MODES.map(m => "${d.toMillis(rounding: m)}").join(" ") }
+
+fn main() {
+  // In the order of `MODES`.
+  print(each(Duration.nanos(1500000))) // expect: 1 2 1 2 2 2 1 1 2
+  print(each(Duration.nanos(-1500000))) // expect: -2 -1 -1 -2 -2 -1 -2 -1 -2
+  print(each(Duration.nanos(2500000))) // expect: 2 3 2 3 3 3 2 2 2
+  print(each(Duration.nanos(-2500000))) // expect: -3 -2 -2 -3 -3 -2 -3 -2 -2
+  print(each(Duration.nanos(1400000))) // expect: 1 2 1 2 1 1 1 1 1
+  print(each(Duration.nanos(1600000))) // expect: 1 2 1 2 2 2 2 2 2
+  print(each(Duration.nanos(1))) // expect: 0 1 0 1 0 0 0 0 0
+  print(each(Duration.nanos(-1))) // expect: -1 0 0 -1 0 0 0 0 0
+  print(each(Duration.millis(3))) // expect: 3 3 3 3 3 3 3 3 3
+  print(each(Duration.millis(-3))) // expect: -3 -3 -3 -3 -3 -3 -3 -3 -3
+  print(each(Duration.nanos(0))) // expect: 0 0 0 0 0 0 0 0 0
+
+  // The longest durations there are don't overflow, as rounding them in nanoseconds would.
+  print(each(Duration.nanos(9223372036854775807))) // expect: 9223372036854 9223372036855 9223372036854 9223372036855 9223372036855 9223372036855 9223372036855 9223372036855 9223372036855
+  print(each(Duration.nanos(-9223372036854775807 - 1))) // expect: -9223372036855 -9223372036854 -9223372036854 -9223372036855 -9223372036855 -9223372036855 -9223372036855 -9223372036855 -9223372036855
+
+  // To the nearest, half away from zero, unless it says otherwise, as `round` does.
+  print("${Duration.nanos(1500000).toMillis()} ${Duration.nanos(-1500000).toMillis()} ${Duration.nanos(1499999).toMillis()}") // expect: 2 -2 1
+
+  // The same as `round` to a millisecond, wherever both can go.
+  var same = true
+  for n in -3000001..3000002 {
+    if n % 997 != 0 && n % 500000 != 0 && n % 1000000 != 1 { continue }
+    let d = Duration.nanos(n)
+    for m in MODES {
+      if d.toMillis(rounding: m) != d.round(Duration.millis(1), rounding: m).totalNanos() / 1000000 { same = false }
+    }
+  }
+  print("${same}") // expect: true
+}

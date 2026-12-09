@@ -58,3 +58,12 @@ Only the ISO calendar is here.
 ## Now
 
 `Now.instant()` is the system clock, and `Now.plainDate()` is today where this computer is. A test can freeze the clock with a [`TestClock`](/docs/more-tests#a-frozen-clock), so code that uses `Now` can be tested without passing a clock in.
+
+## Measuring time
+
+`time.steady()` is a `Duration` on a clock that only goes forward, for how long something took or how long ago it was, as a cache's time to live or a circuit breaker's wait. Only the difference between two readings means anything: `time.steady().sub(began)`. A change to the system's time doesn't move it. While a `TestClock` holds the clock it's `Now` since 1970, so `clock.advance(...)` moves it, and so does the simulated clock of a `sim test`.
+
+`time.monotonic()` is the clock the scheduler waits on, which a `TestClock` doesn't hold, as it doesn't hold a `sleep`. It's for a deadline that C keeps, as a socket's timeout is. In a `sim test` it's the simulated clock too.
+
+What C takes in milliseconds is `d.toMillis(rounding: .Ceil)`, so a wait of less than a millisecond isn't no wait at all. `rounding` takes `round`'s names, and is to the nearest unless given.
+

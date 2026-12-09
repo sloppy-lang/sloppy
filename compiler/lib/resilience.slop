@@ -27,7 +27,7 @@ import std/time
 import std/tasks { Atom }
 import std/collections { SharedMap }
 
-fn steadyNanos(): int { return time.$steadyNanos() }
+fn steadyNanos(): int { return time.steady().totalNanos() }
 
 pub type TimedOut = { limit: Duration } // what `withTimeout` returns when `f` ran out of time, with the limit it had
 pub fn TimedOut.toString(self): string { return "it took longer than ${self.limit.$inWords()}" } // what happened, in words
