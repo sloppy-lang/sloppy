@@ -278,7 +278,7 @@ fn main(): Result<void, DbError> {
 - A `Db` closes once the last reference to it is dropped, which rolls back any transaction it left open, so `db.close()` only closes it sooner.
 - `db.transaction(() => { ... })` commits on `Ok`, rolls back on `Err` or a panic, and is a savepoint inside another.
 - `db.sql { ... }.stream(fetch: 500)` reads many rows as they come, with `while let row = try rows.next()`, and `.timeout(d)` cancels a slow query.
-- A server takes connections from `Pool.new(s, () => Db.connect(url), max: 20)`, a `Pool<Db>` whose own tasks run in the scope `s` and end with it, with `pool.use(db => ...)`. It reports whether it can serve with `.health("/readyz", checks: [http.check("db", () => pool.check())])`, or only whether it's up with `.health("/livez")`.
+- A server takes connections from `Pool.new(s, () => Db.connect(url), max: 20)`, a `Pool<Db>`, with `pool.use(db => ...)`. It reports whether it can serve with `.health("/readyz", checks: [http.check("db", () => pool.check())])`, or only whether it's up with `.health("/livez")`.
 - `import std/queue` is background jobs in the same database.
 
 {{GENERATED}}
