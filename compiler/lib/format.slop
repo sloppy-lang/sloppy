@@ -118,21 +118,21 @@ pub fn FoundIn.render(self, pathForm: PathForm = PathForm.Accessor, casing: Casi
 pub fn FoundIn.problems(self, pathForm: PathForm, casing: Casing, unionTag: string): Problems { return self.render(pathForm: pathForm, casing: casing, unionTag: unionTag) } // the same as `render`, which is what `SaysWhere` asks for
 pub fn FoundIn.toString(self): string { return self.render().toString() } // every problem, as one line
 
-// What a change's `applyTo` reports when its result breaks the rule of what it changed: the fields it set that the rule reads, since that's where the sender went wrong.
-// `fields` is each of those and whether it was set.
-pub fn $broke<Root>(fields: List<(string, bool)>, code: string, message: string): FoundIn<Root> {
-  let at = fields.filter(each => each[1]).map(each => [$Step.Field(each[0])])
-  return FoundIn { found: [ProblemIn { $at: if at.isEmpty() { [[]] } else { at }, code, message }] }
-}
+// One problem, as what a check found, for a check that stops at the first, or one problem at several places, as two fields that disagree:
+// `return Err(format.FoundIn.of(format.problemAt(@Stay.to, "too_early", "this is before the stay starts").also(@Stay.from)))`. A change's
+// `applyTo` returns a broken rule this way, at the fields a client sent that the rule reads, or at the whole change if it sent none of them.
+pub fn FoundIn.of(problem: ProblemIn<Root>): FoundIn<Root> { return FoundIn { found: [problem] } }
 
-// Problems found by a change inside another, as the outer one reports them: under the field it changes.
-pub fn $inField<Outer, Inner>(found: FoundIn<Inner>, name: string): FoundIn<Outer> {
-  return FoundIn { found: found.found.map(p => ProblemIn { $at: p.$at.map(steps => [$Step.Field(name)].concat(steps)), code: p.code, message: p.message }) }
-}
+// One problem with all of a `Root` and none of its fields, as `problemAt(@NewOrder, code, message)` is without a path. A change's `applyTo` finds
+// `FoundIn.whole<UpdateUserHome>("not_creatable", "this isn't there, and can't be made here")` of a home it can't make, and says it at `home`.
+pub fn FoundIn.whole(code: string, message: string): FoundIn<Root> { return FoundIn { found: [ProblemIn { $at: [[]], code, message }] } }
 
-// What a change reports when it would create a record that didn't exist without setting every required field: each missing one, as `required`.
-pub fn $missing<Root>(names: List<string>): FoundIn<Root> {
-  return FoundIn { found: names.map(name => ProblemIn { $at: [[$Step.Field(name)]], code: "required", message: "this has to be set, as there's nothing there to keep" }) }
+// What can say where in what was sent each thing wrong with it is, written out for whatever is to read it: `FoundIn` and `ProblemIn` are. An `http.api`
+// route answers an error that's one as a 400 that lists its problems as it lists decoding's, in that server's form, and a package of a program's own can
+// do the same for what it serves: `match why { found: format.SaysWhere => found.problems(pathForm: .Pointer, casing: .SnakeCase, unionTag: "kind") }`.
+// A type that says it's one, beside `FoundIn`, is answered with what its `problems` gives, so what that says to a client is that type's to keep.
+pub interface SaysWhere {
+  fn problems(self, pathForm: PathForm, casing: Casing, unionTag: string): Problems // each with its `fields` as `pathForm` writes a place, a field's name as `casing` spells it, and `unionTag` as the key that names a variant
 }
 
 // The text isn't a document of the format that parsed it, and where: what `json.parse`, `yaml.parse`, `toml.parse` and `xml.parse` return. `column` counts bytes,
@@ -159,15 +159,3 @@ pub fn TooLarge.$said(self): string {
   }
   return "${what}, which is the `${self.limit}` it was given"
 }
-
-// What can say where in what was sent each thing wrong with it is, written out for whatever is to read it: `FoundIn` and `ProblemIn` are. An `http.api`
-// route answers an error that's one as a 400 that lists its problems as it lists decoding's, in that server's form, and a package of a program's own can
-// do the same for what it serves: `match why { found: format.SaysWhere => found.problems(pathForm: .Pointer, casing: .SnakeCase, unionTag: "kind") }`.
-// A type that says it's one, beside `FoundIn`, is answered with what its `problems` gives, so what that says to a client is that type's to keep.
-pub interface SaysWhere {
-  fn problems(self, pathForm: PathForm, casing: Casing, unionTag: string): Problems // each with its `fields` as `pathForm` writes a place, a field's name as `casing` spells it, and `unionTag` as the key that names a variant
-}
-
-// One problem with all of a `Root` and none of its fields, as `problemAt(@NewOrder, code, message)` is without a path. A change's `applyTo` finds
-// `FoundIn.whole<UpdateUserHome>("not_creatable", "this isn't there, and can't be made here")` of a home it can't make, and says it at `home`.
-pub fn FoundIn.whole(code: string, message: string): FoundIn<Root> { return FoundIn { found: [ProblemIn { $at: [[]], code, message }] } }

@@ -874,28 +874,39 @@ lower_changes :: proc(file: ^Source_File, ast: ^File_AST, d: ^Type_Decl, target:
 	b := strings.builder_make(context.temp_allocator)
 	visible := d.is_pub ? "pub " : ""
 	own := target.own
+	// What a change inside this one found, under the field it changes, as `$e.under(@UpdateUser.home)`.
 	under :: proc(own: string, l: Change_Field) -> string {
-		return fmt.tprintf("$format.$inField<%s, %s>($e, %s)", own, l.through, quoted(l.name))
+		return fmt.tprintf("$e.under(@%s.%s)", own, l.name)
 	}
 	// Checks the rule on what was made, where a literal or a `with` would have checked it and panicked. The sender is blamed for the fields it
-	// set that the rule reads, or for any it set, if the rule asks about the whole value.
+	// set that the rule reads, or for any it set, if the rule asks about the whole value: the first of those set is where the problem is, and
+	// each later one set is `also` where it is. With none set, it's the whole change, which a change around this one says at its field.
 	ask_rule :: proc(b: ^strings.Builder, target: Derived_Target, listed: []Change_Field) {
 		rule := target.decl.rule
 		if rule == nil do return
 		reads, simple := rule_reads(target.decl)
-		code := target.decl.rule_code != "" ? target.decl.rule_code : "invalid"
-		message := target.decl.rule_message != "" ? target.decl.rule_message : "this value isn't valid"
-		fmt.sbprintf(b, "if !$made.$holds() {{\nreturn Err($format.$broke<%s>([", target.own)
-		count := 0
+		code := quoted(target.decl.rule_code != "" ? target.decl.rule_code : "invalid")
+		message := quoted(target.decl.rule_message != "" ? target.decl.rule_message : "this value isn't valid")
+		own := target.own
+		read := make([dynamic]Change_Field, context.temp_allocator)
 		for l in listed {
-			read := !simple || len(reads) == 0
-			for name in reads do read = read || name == l.name
-			if !read do continue
-			set := l.kind == .Nested ? fmt.tprintf("!self.%s.$setFields().isEmpty()", l.name) : fmt.tprintf("self.%s.isSet()", l.name)
-			fmt.sbprintf(b, "%s(%s, %s)", count > 0 ? ", " : "", quoted(l.name), set)
-			count += 1
+			is_read := !simple || len(reads) == 0
+			for name in reads do is_read = is_read || name == l.name
+			if is_read do append(&read, l)
 		}
-		fmt.sbprintf(b, "], %s, %s))\n}}\n", quoted(code), quoted(message))
+		if len(read) == 0 {
+			fmt.sbprintf(b, "if !$made.$holds() {{\nreturn Err($format.FoundIn.whole<%s>(%s, %s))\n}}\n", own, code, message)
+			return
+		}
+		fmt.sbprintf(b, "if !$made.$holds() {{\nvar $p = $format.problemAt(@%s, %s, %s)\n", own, code, message)
+		if len(read) > 1 do strings.write_string(b, "var $s = false\n")
+		for l, i in read {
+			set := l.kind == .Nested ? fmt.tprintf("!self.%s.$setFields().isEmpty()", l.name) : fmt.tprintf("self.%s.isSet()", l.name)
+			first := fmt.tprintf("$format.problemAt(@%s.%s, %s, %s)", own, l.name, code, message)
+			placed := i == 0 ? first : fmt.tprintf("if $s {{ $p.also(@%s.%s) }} else {{ %s }}", own, l.name, first)
+			fmt.sbprintf(b, "if %s {{\n$p = %s\n%s}}\n", set, placed, i < len(read) - 1 ? "$s = true\n" : "")
+		}
+		strings.write_string(b, "return Err($format.FoundIn.of($p))\n}\n")
 	}
 
 	// What it makes is `$applyTo`, `$setFields` and `$then`, which other generated code calls, and the names a program calls go to those unless the
@@ -951,13 +962,15 @@ lower_changes :: proc(file: ^Source_File, ast: ^File_AST, d: ^Type_Decl, target:
 	if d.derived.cannot_make {
 		fmt.sbprintf(&b, "return Err($format.FoundIn.whole<%s>(\"not_creatable\", \"this isn't there, and can't be made here\"))\n}}\n", own)
 	} else {
-		strings.write_string(&b, "let $missing = MutList.empty<string>()\n")
+		required := 0
 		for f in of {
 			l, _ := kind_of(listed[:], f.name)
 			if f.optional || f.has_default || l.kind == .Nested do continue
-			fmt.sbprintf(&b, "if !self.%s.isSet() {{ $missing.push(%s) }}\n", f.name, quoted(f.name))
+			if required == 0 do fmt.sbprintf(&b, "let $missing = $format.ProblemsIn.none<%s>()\n", own)
+			fmt.sbprintf(&b, "if !self.%s.isSet() {{ $missing.addProblem($format.problemAt(@%s.%s, \"required\", \"this has to be set, as there's nothing there to keep\")) }}\n", f.name, own, f.name)
+			required += 1
 		}
-		fmt.sbprintf(&b, "if !$missing.isEmpty() {{ return Err($format.$missing<%s>($missing.freeze())) }}\n", own)
+		if required > 0 do strings.write_string(&b, "if !$missing.isEmpty() { return Err($missing.freeze()) }\n")
 		for l, i in listed {
 			switch l.kind {
 			case .Plain:

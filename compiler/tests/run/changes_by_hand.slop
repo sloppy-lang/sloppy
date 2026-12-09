@@ -1,0 +1,50 @@
+// What a change's generated `applyTo` does, written by hand with `format`'s public names alone, gives the same problems: a problem starts at the
+// whole change, the first field set that the rule reads is where it is instead, each later one set is `also` where it is, and what a change inside
+// it found is `under` its field. Only `with` stands in for what the generated one asks of the rule.
+import std/format
+import std/json
+
+type Address: Marshal = { street: string, city: string } where self.city != "" else Invalid("no_city", "an address needs a city")
+type User: Marshal = { id: int, plan: int, days: int, address: Address } where self.plan == 0 || self.days > 0 else Invalid("needs_days", "a plan needs days")
+type UpdateUser: Marshal = changes User { plan, days, address { city } }
+
+fn applyByHand(change: UpdateUser, user: User): Result<User, format.FoundIn<UpdateUser>> {
+  let address = match change.address.applyTo(user.address) {
+    Ok(made) => made
+    Err(found) => { return Err(found.under(@UpdateUser.address)) }
+  }
+  let made = user with { plan: change.plan.or(user.plan), days: change.days.or(user.days), address }
+  if let Ok(user) = made { return Ok(user) }
+  var problem = format.problemAt(@UpdateUser, "needs_days", "a plan needs days")
+  var placed = false
+  if change.plan.isSet() {
+    problem = format.problemAt(@UpdateUser.plan, "needs_days", "a plan needs days")
+    placed = true
+  }
+  if change.days.isSet() {
+    problem = if placed { problem.also(@UpdateUser.days) } else { format.problemAt(@UpdateUser.days, "needs_days", "a plan needs days") }
+  }
+  return Err(format.FoundIn.of(problem))
+}
+
+fn said(result: Result<User, format.FoundIn<UpdateUser>>): string {
+  return match result {
+    Ok(user) => json.encode(user)
+    Err(found) => json.encode(found.render())
+  }
+}
+
+fn main(): Result<void, format.Problems> {
+  let user = User { id: 1, plan: 0, days: 0, address: Address { street: "Main", city: "Oslo" } }
+  for text in [`{"plan":1}`, `{"days":0,"plan":2}`, `{"plan":1,"days":3}`, `{"address":{"city":""}}`, `{}`] {
+    let change = try json.decode<UpdateUser>(text)
+    let generated = said(change.applyTo(user))
+    print("${generated == said(applyByHand(change, user))} ${generated}")
+  }
+  // expect: true {"problems":[{"fields":["plan"],"code":"needs_days","message":"a plan needs days"}]}
+  // expect: true {"problems":[{"fields":["plan","days"],"code":"needs_days","message":"a plan needs days"}]}
+  // expect: true {"id":1,"plan":1,"days":3,"address":{"street":"Main","city":"Oslo"}}
+  // expect: true {"problems":[{"fields":["address.city"],"code":"no_city","message":"an address needs a city"}]}
+  // expect: true {"id":1,"plan":0,"days":0,"address":{"street":"Main","city":"Oslo"}}
+  return Ok()
+}

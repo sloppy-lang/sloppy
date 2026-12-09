@@ -1,0 +1,32 @@
+// A rule broken two changes deep by what the client didn't send is said at the change it's in, once: a record made from nothing whose defaults
+// break its rule is the whole of that change, as `wing.room.span`, and not that and a field besides. Where the client set a field the rule reads,
+// it's that field alone, as `wing.room.span.from`.
+import std/format
+import std/json
+
+type Span: Marshal = { from: int = 5, to: int = 0, label: string = "" } where self.from <= self.to else Invalid("backwards", "has to start before it ends")
+type Room: Marshal = { name: string, span: Span? }
+type Wing: Marshal = { title: string, room: Room }
+type Building: Marshal = { id: int, wing: Wing }
+
+type UpdateBuilding: Marshal = changes Building { wing { room { span { from, to, label } } } }
+type UpdateLabel: Marshal = changes Building { wing { room { span { label } } } }
+
+fn show<C>(result: Result<Building, format.FoundIn<C>>) {
+  match result {
+    Ok(b) => print(json.encode(b))
+    Err(found) => print(json.encode(found.render()))
+  }
+}
+
+fn main(): Result<void, format.Problems> {
+  let b = Building { id: 1, wing: Wing { title: "East", room: Room { name: "A", span: None } } }
+  show((try json.decode<UpdateBuilding>(`{"wing":{"room":{"span":{}}}}`)).applyTo(b)) // expect: {"problems":[{"fields":["wing.room.span"],"code":"backwards","message":"has to start before it ends"}]}
+  show((try json.decode<UpdateBuilding>(`{"wing":{"room":{"span":{"label":"x"}}}}`)).applyTo(b)) // expect: {"problems":[{"fields":["wing.room.span"],"code":"backwards","message":"has to start before it ends"}]}
+  show((try json.decode<UpdateBuilding>(`{"wing":{"room":{"span":{"from":9}}}}`)).applyTo(b)) // expect: {"problems":[{"fields":["wing.room.span.from"],"code":"backwards","message":"has to start before it ends"}]}
+  show((try json.decode<UpdateBuilding>(`{"wing":{"room":{"span":{"to":-1}}}}`)).applyTo(b)) // expect: {"problems":[{"fields":["wing.room.span.to"],"code":"backwards","message":"has to start before it ends"}]}
+  show((try json.decode<UpdateBuilding>(`{"wing":{"room":{"span":{"to":9}}}}`)).applyTo(b)) // expect: {"id":1,"wing":{"title":"East","room":{"name":"A","span":{"from":5,"to":9,"label":""}}}}
+  // A change that sets none of the fields the rule reads can only break it as a whole.
+  show((try json.decode<UpdateLabel>(`{"wing":{"room":{"span":{"label":"x"}}}}`)).applyTo(b)) // expect: {"problems":[{"fields":["wing.room.span"],"code":"backwards","message":"has to start before it ends"}]}
+  return Ok()
+}
