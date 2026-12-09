@@ -497,7 +497,7 @@ fn Client.ran(self, call: FetchCall, method: string, headers: Headers): Result<F
 
 fn Client.runPieces(self, call: FetchCall, method: string, headers: Headers, make: fn(Pieces): Result<void, string>, length: int, within: Scope?): Result<FetchCall, Failure> {
   let tls = if let trust = self.tls { trust.config() } else { 0 }
-  sl_fetch_pieces(call, tls, make, length, self.connectTimeout.$millisUp(), self.timeout.$millisUp(), self.maxHead, self.maxBody, self.maxIdlePerHost, self.idleTimeout.$millisUp(), within)
+  sl_fetch_pieces(call, tls, make, length, self.connectTimeout.toMillis(rounding: .Ceil), self.timeout.toMillis(rounding: .Ceil), self.maxHead, self.maxBody, self.maxIdlePerHost, self.idleTimeout.toMillis(rounding: .Ceil), within)
   // `Streaming.$answered` says how it went, once the head is in.
   if sl_fetch_unanswered(call) { return Ok(call) }
   return self.ran(call, method, headers)

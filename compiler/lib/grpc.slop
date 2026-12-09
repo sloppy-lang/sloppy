@@ -409,7 +409,7 @@ fn endedWith(head: Metadata, trailers: Metadata, http: int): Failed? {
 // A call whose reply streams, as far as its head: an HTTP status that isn't 2xx, a content-type that isn't gRPC, or a status in the head
 // ends it there. A request that streams goes alongside the reply, made on a task of `within`.
 fn opened(conn: Connection, path: string, body: Bytes | fetch.Streamed, metadata: Metadata, ask: Cancel, within: Scope? = None): Result<fetch.Streaming, Failed> {
-  let headers = asking(metadata, ask.$due())
+  let headers = asking(metadata, ask.left())
   let started = match body {
     whole: Bytes => conn.client.stream("POST", url(conn, path), body: whole, headers: headers)
     streamed: fetch.Streamed => conn.client.duplex(within.expect("a request that streams is given a scope"), "POST", url(conn, path), body: streamed, headers: headers)
@@ -612,7 +612,7 @@ pub fn duplex<Req, Rep, E>(s: Scope, conn: Connection, path: string, encode: fn(
   let ask = cancel ?? Cancel.new()
   let stopped = Atom.new<E?>(None)
   let body = alongside(encode, write, stopped, ask)
-  let begun = ask.run(() => match conn.client.$streamLater(s, "POST", url(conn, path), body, headers: asking(metadata, ask.$due())) {
+  let begun = ask.run(() => match conn.client.$streamLater(s, "POST", url(conn, path), body, headers: asking(metadata, ask.left())) {
     Ok(call) => Ok(call)
     Err(failure) => Err(transport(failure))
   })
