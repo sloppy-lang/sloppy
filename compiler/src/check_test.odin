@@ -2022,11 +2022,11 @@ type NewUser = view User { givenName, familyName, email, .. }
 
 fn newId(): int { return 7 }
 
-fn withInto(body: NewUser): Result<User> {
+fn withInto(body: NewUser): Result<User, Refusal> {
   return body into User { id: newId(), email: body.email.lower(), .. }
 }
 
-fn byHand(body: NewUser): Result<User> {
+fn byHand(body: NewUser): Result<User, Refusal> {
   return User { givenName: body.givenName, familyName: body.familyName, id: newId(), email: body.email.lower() }
 }
 
