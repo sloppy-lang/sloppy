@@ -1,0 +1,35 @@
+// Where a change's `applyTo` says each problem is: a rule reading two fields of which one is set, a change two deep, and a required field
+// missing from a record a change makes from nothing, at the top and inside another.
+import std/format
+import std/json
+
+type Span: Marshal = { from: int, to: int, label: string } where self.from <= self.to else Invalid("backwards", "has to start before it ends")
+type Room: Marshal = { name: string, span: Span, floor: int = 0 } where self.floor >= 0 else Invalid("below", "no basements")
+type Wing: Marshal = { title: string, room: Room, spare: Room? }
+type Building: Marshal = { id: int, wing: Wing } where self.wing.title != "" else Invalid("untitled", "a wing needs a title")
+
+type UpdateBuilding: Marshal = changes Building { wing { title, room { name, floor, span { from, to } }, spare { name, floor, span { from, to, label } } } }
+
+fn show(result: Result<Building, format.FoundIn<UpdateBuilding>>) {
+  match result {
+    Ok(b) => print(json.encode(b))
+    Err(found) => print(json.encode(found.render(pathForm: .Pointer)))
+  }
+}
+
+fn main(): Result<void, format.Problems> {
+  let b = Building { id: 1, wing: Wing { title: "East", room: Room { name: "A", span: Span { from: 1, to: 5, label: "x" }, floor: 1 }, spare: None } }
+  // A rule that reads two fields, of which the client set one, and then both, two changes deep.
+  show((try json.decode<UpdateBuilding>(`{"wing":{"room":{"span":{"from":9}}}}`)).applyTo(b)) // expect: {"problems":[{"fields":["/wing/room/span/from"],"code":"backwards","message":"has to start before it ends"}]}
+  show((try json.decode<UpdateBuilding>(`{"wing":{"room":{"span":{"from":9,"to":2}}}}`)).applyTo(b)) // expect: {"problems":[{"fields":["/wing/room/span/from","/wing/room/span/to"],"code":"backwards","message":"has to start before it ends"}]}
+  show((try json.decode<UpdateBuilding>(`{"wing":{"room":{"span":{"to":0}}}}`)).applyTo(b)) // expect: {"problems":[{"fields":["/wing/room/span/to"],"code":"backwards","message":"has to start before it ends"}]}
+  show((try json.decode<UpdateBuilding>(`{"wing":{"room":{"floor":-1}}}`)).applyTo(b)) // expect: {"problems":[{"fields":["/wing/room/floor"],"code":"below","message":"no basements"}]}
+  // A rule that reads into a nested record blames the nested change, as a whole.
+  show((try json.decode<UpdateBuilding>(`{"wing":{"title":""}}`)).applyTo(b)) // expect: {"problems":[{"fields":["/wing"],"code":"untitled","message":"a wing needs a title"}]}
+  // Into a record that isn't there: each required field missing, inside a record that's made too, and then what's made is asked its rules.
+  show((try json.decode<UpdateBuilding>(`{"wing":{"spare":{"name":"B"}}}`)).applyTo(b)) // expect: {"problems":[{"fields":["/wing/spare/span/from"],"code":"required","message":"this has to be set, as there's nothing there to keep"},{"fields":["/wing/spare/span/to"],"code":"required","message":"this has to be set, as there's nothing there to keep"},{"fields":["/wing/spare/span/label"],"code":"required","message":"this has to be set, as there's nothing there to keep"}]}
+  show((try json.decode<UpdateBuilding>(`{"wing":{"spare":{"name":"B","span":{"from":3}}}}`)).applyTo(b)) // expect: {"problems":[{"fields":["/wing/spare/span/to"],"code":"required","message":"this has to be set, as there's nothing there to keep"},{"fields":["/wing/spare/span/label"],"code":"required","message":"this has to be set, as there's nothing there to keep"}]}
+  show((try json.decode<UpdateBuilding>(`{"wing":{"spare":{"name":"B","span":{"from":3,"to":1,"label":"y"}}}}`)).applyTo(b)) // expect: {"problems":[{"fields":["/wing/spare/span/from","/wing/spare/span/to"],"code":"backwards","message":"has to start before it ends"}]}
+  show((try json.decode<UpdateBuilding>(`{"wing":{"spare":{"name":"B","floor":-2,"span":{"from":3,"to":4,"label":"y"}}}}`)).applyTo(b)) // expect: {"problems":[{"fields":["/wing/spare/floor"],"code":"below","message":"no basements"}]}
+  return Ok()
+}
