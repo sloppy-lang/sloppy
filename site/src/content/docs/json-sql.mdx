@@ -32,4 +32,4 @@ What's stored is decoded as JSON is anywhere else, so a field with a default can
 
 Nothing checks what's already in the table. A row that doesn't fit fails the query that reads it, listing every problem, and the rows that did fit aren't returned either. The last query above shows this, after an `update` wrote a document by hand. To keep such rows out, add a `check` to the schema or write only through the type.
 
-The database merges a [change](/docs/views#a-record-in-a-column-and-a-version) to a record in such a column.
+The database merges a [change](/docs/views#a-record-in-a-column-and-a-version) to a record in such a column, field by field, and what each field is set to replaces what was there.

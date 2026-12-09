@@ -52,7 +52,7 @@ Lower_Shared :: struct {
 	bound:     map[int]bool, // a `column` that found its table in a database, by where it's written
 	json_used: bool, // `import std/json` and the helpers for reading it, which only a query that reads JSON needs
 	set_helpers: bool, // what `set ${patch}` calls, which only such a query needs
-	json_set_helpers: bool, // and for a change of a record inside it, into a column of JSON
+	json_set_helpers: [sql.Dialect]bool, // and for a change of a record inside it, into a column of JSON, on each engine
 	clears:    map[string]string, // a type to the function that turns a `NestedChange`'s `Clear` into a change that sets it to `None`
 	made_for:  map[string]^Sql_Query, // what's made for a `set ${...}` that checking settles, by the name of each function, to the query it's for
 }
@@ -3883,18 +3883,19 @@ set_shape :: proc(l: ^Lower, q: ^Sql_Query, result: sql.Analysis) -> (shape: Set
 		}
 		at = to
 	}
-	// What `set ${patch}` wrote out can be left out whatever its right side is, as `home = json_patch(home, $2)`, since that has only
-	// one parameter.
+	// What `set ${patch}` wrote out can be left out whatever its right side is, as `home = json_set(home, $2 ->> '$[0]', $2 -> '$[1]')`,
+	// since that has only one parameter, however often it reads it.
 	for &part in parts {
 		if part.param >= 0 do continue
-		inside := 0
-		for ph in q.placeholders do if ph.sql_offset >= part.from && ph.sql_offset < part.to {
-			inside += 1
-			if slice.contains(q.set_slots[:], ph.number) do part.param = ph.number - 1
+		number, numbers := -1, 0
+		for ph in q.placeholders do if ph.sql_offset >= part.from && ph.sql_offset < part.to && ph.number != number {
+			number = ph.number
+			numbers += 1
 		}
-		if inside != 1 do part.param = -1
+		if numbers == 1 && slice.contains(q.set_slots[:], number) do part.param = number - 1
 	}
-	// A parameter written twice is in the text twice, and can't be left out of only one place.
+	// A parameter written twice is in the text twice, and can't be left out of only one place. One that `set ${patch}` wrote is left out
+	// everywhere it is, if that's all in this one.
 	for &part in parts {
 		if part.param < 0 || part.param >= len(result.params) {
 			part.param = -1
@@ -3902,6 +3903,10 @@ set_shape :: proc(l: ^Lower, q: ^Sql_Query, result: sql.Analysis) -> (shape: Set
 		}
 		uses := 0
 		for ph in q.placeholders do if ph.number == part.param + 1 do uses += 1
+		if slice.contains(q.set_slots[:], part.param + 1) {
+			for ph in q.placeholders do if ph.number == part.param + 1 && ph.sql_offset >= part.from && ph.sql_offset < part.to do uses -= 1
+			uses += 1
+		}
 		param := result.params[part.param]
 		if uses != 1 || param.type == "" || sloppy_type(l, param.type, param.origin) == "Bytes" do part.param = -1
 		if part.param >= 0 do shape.slots += 1
@@ -4045,12 +4050,29 @@ write_set_variants :: proc(l: ^Lower, q: ^Sql_Query, result: sql.Analysis, shape
 	// since what's sent has only the parameters of the pieces in it.
 	piece :: proc(out: ^strings.Builder, l: ^Lower, q: ^Sql_Query, result: sql.Analysis, is_slot: []bool, from, to: int, indent: string) {
 		copied := from
-		for ph in q.placeholders {
+		reached := make([dynamic]int, context.temp_allocator)
+		for j := 0; j < len(q.placeholders); j += 1 {
+			ph := q.placeholders[j]
 			if ph.sql_offset < from || ph.sql_offset >= to do continue
-			if ph.sql_offset > copied do fmt.sbprintf(out, "%s$t.push(%s)\n", indent, quoted(q.text[copied:ph.sql_offset]))
-			copied = ph.sql_offset + ph.length
 			i := ph.number - 1
 			param := result.params[i]
+			// One that `set ${patch}` reads more than once is given its number where it's first reached here. Where it's read again, each
+			// time after the last with only text between, it's the text with its place after each.
+			if slice.contains(reached[:], ph.number) {
+				texts := strings.builder_make(context.temp_allocator)
+				for ; j < len(q.placeholders); j += 1 {
+					again := q.placeholders[j]
+					if again.number != ph.number || again.sql_offset >= to do break
+					fmt.sbprintf(&texts, "%s, ", quoted(q.text[copied:again.sql_offset]))
+					copied = again.sql_offset + again.length
+				}
+				j -= 1
+				fmt.sbprintf(out, "%s$t.push([%s\"\"].join($dbPlace(%s, $i%d, %s)))\n", indent, strings.to_string(texts), quoted(l.engine == .SQLite ? "?" : "$"), i + 1, quoted(l.engine == .SQLite || param.type == "" ? "" : fmt.tprintf("::%s", param.type)))
+				continue
+			}
+			if ph.sql_offset > copied do fmt.sbprintf(out, "%s$t.push(%s)\n", indent, quoted(q.text[copied:ph.sql_offset]))
+			copied = ph.sql_offset + ph.length
+			append(&reached, ph.number)
 			value := is_slot[i] ? fmt.aprintf("c%d.$set()", i + 1) : fmt.aprintf("p%d", i + 1)
 			fmt.sbprintf(out, "%sif $i%d < 0 {{\n%s  $i%d = $n\n%s  $n += 1\n", indent, i + 1, indent, i + 1, indent)
 			text :: proc(l: ^Lower, param: sql.Param, i: int, slot: bool, value: string) -> string {
@@ -4305,6 +4327,11 @@ set_items :: proc(l: ^Lower, q: ^Sql_Query, table: string, from, to, number: int
 		written := fmt.aprintf("$%d", param)
 		append(&placeholders, Sql_Placeholder{strings.builder_len(b), len(written), param, at.source, at.source_end})
 		strings.write_string(&b, written)
+		for text in item.between {
+			strings.write_string(&b, text)
+			append(&placeholders, Sql_Placeholder{strings.builder_len(b), len(written), param, at.source, at.source_end})
+			strings.write_string(&b, written)
+		}
 		strings.write_string(&b, item.after)
 		append(&q.set_slots, param)
 	}
@@ -4374,10 +4401,11 @@ written_value :: proc(l: ^Lower, text: string, whole: ^Expr, index: int, reached
 }
 
 // One assignment that `set ${patch}` writes out: its SQL, with its parameter between `before` and `after`, and the parameter's value
-// as Sloppy: a change of what it writes.
+// as Sloppy: a change of what it writes. One that reads its parameter more than once has it again after each of `between`.
 @(private = "file")
 Set_Item :: struct {
 	before, after: string,
+	between:       []string,
 	value:         string,
 }
 
@@ -4536,10 +4564,11 @@ written_out :: proc(x: ^Set_Expansion, kind: Set_Kind, inner: ^Type_Decl, value:
 	return "write the columns out"
 }
 
-// A change of a record into the JSON column that holds it, which is how a row reads one. On SQLite, `json_patch`, which is JSON Merge
-// Patch itself, with what the change sets as its parameter. On PostgreSQL, an assignment for each key it can set, as `home['city']`,
-// since `||` doesn't merge below the top level. Each is a statement of its own, as for any column. An optional record is NULL when
-// cleared, and made from nothing when it's merged into while absent.
+// A change of a record into the JSON column that holds it, which is how a row reads one. Either way each field it sets is replaced
+// whole, as `applyTo` replaces it, and never merged into, as JSON Merge Patch would merge into an object and drop a `null`. On SQLite,
+// one `json_set` of each path it sets, with what it sets as its parameter. On PostgreSQL, an assignment for each key it can set, as
+// `home['city']`, since `||` doesn't merge below the top level. Each is a statement of its own, as for any column. An optional record
+// is NULL when cleared, and made from nothing when it's merged into while absent.
 @(private = "file")
 expand_document :: proc(x: ^Set_Expansion, d: ^Type_Decl, f: Field_Decl, column: ^sql.Column, kind: Set_Kind, inner: ^Type_Decl, value: string, reach: Set_Reach) -> bool {
 	l := x.l
@@ -4586,10 +4615,27 @@ expand_document :: proc(x: ^Set_Expansion, d: ^Type_Decl, f: Field_Decl, column:
 		inside.suffix = strings.concatenate({")", reach.suffix})
 	}
 	if l.engine == .Postgres do return json_leaves(x, column.name, inner, access, inside)
-	patch := json_object(x, inner, access)
-	made := fmt.aprintf("$sqlChanged(%s)", patch)
-	if kind == .Maybe do made = fmt.aprintf("$sqlMerged(%s, (%s) => %s)", value, access, patch)
-	append(&x.items, Set_Item{before = fmt.aprintf("%s = json_patch(coalesce(%s, '{{}}'), ", column.name, column.name), after = ")", value = strings.concatenate({reach.prefix, made, reach.suffix})})
+	// One `json_set`, which replaces what's at each path whole, whatever its JSON is, and stores a JSON `null` as a `null`, as `applyTo`
+	// and an `insert` do. A path that's NULL is passed over, so what's past the end of what's sent changes nothing. Each record that's
+	// merged into is first made an empty object where the row's isn't an object, as a missing one or a `null`, and it creates whatever's
+	// missing on the way to a path. The parameter is read where `$` is.
+	edits, levels := 0, 0
+	made := json_edits(x, inner, access, "$", &edits, &levels)
+	if edits == 0 && levels == 0 do edits = 1
+	made = kind == .Maybe ? fmt.aprintf("$sqlMerged(%s, (%s) => %s, %v)", value, access, made, levels > 0) : fmt.aprintf("$sqlChanged(%s, %v)", made, levels > 0)
+	b := strings.builder_make()
+	fmt.sbprintf(&b, "json_set(coalesce(%s, '{{}}')", column.name)
+	for k in 0 ..< levels {
+		fmt.sbprintf(&b, ", case when json_type(%s, \x00 ->> '$[0][%d]') = 'object' then null else \x00 ->> '$[0][%d]' end, json_object()", column.name, k, k)
+	}
+	first := levels > 0 ? 1 : 0
+	for k in 0 ..< edits do fmt.sbprintf(&b, ", \x00 ->> '$[%d]', \x00 -> '$[%d]'", first + 2 * k, first + 2 * k + 1)
+	strings.write_string(&b, ")")
+	sql := strings.to_string(b)
+	// `json_set` gives NULL only for a NULL document, which this never is, but it isn't strict, so a column that can't be NULL is told so.
+	if column.not_null do sql = fmt.aprintf("coalesce(%s, %s)", sql, column.name)
+	texts := strings.split(fmt.aprintf("%s = %s", column.name, sql), "\x00")
+	append(&x.items, Set_Item{before = texts[0], between = texts[1:len(texts) - 1], after = texts[len(texts) - 1], value = strings.concatenate({reach.prefix, made, reach.suffix})})
 	return true
 }
 
@@ -4633,26 +4679,39 @@ json_leaves :: proc(x: ^Set_Expansion, target: string, d: ^Type_Decl, access: st
 	return true
 }
 
-// SQLite's: what a change sets, as the JSON Merge Patch `json_patch` takes, built at run time, or `None` if it sets nothing.
+// SQLite's: what a change sets, built at run time, as `[levels, path, value, path, value, ...]`, or `None` if it sets nothing. Each path
+// is one `json_set` takes, as `"$.address.city"`, and its value is the JSON that goes there whole, which for a record that's cleared is
+// `null`. `levels` is the path of each record it merges into, outermost first, each after a comma, as `,"$.address"`. Its fields' are
+// put together a pair at a time, `$sqlAnd(a, b)`. `edits` counts the pairs it can have, and `levels` the records it can merge into.
 @(private = "file")
-json_object :: proc(x: ^Set_Expansion, d: ^Type_Decl, access: string) -> string {
+json_edits :: proc(x: ^Set_Expansion, d: ^Type_Decl, access, path: string, edits, levels: ^int) -> string {
 	b := strings.builder_make()
-	strings.write_string(&b, "$sqlObject([")
 	for g, i in d.fields {
-		if i > 0 do strings.write_string(&b, ", ")
 		kind, inner := change_kind(x, g)
 		value := strings.concatenate({access, ".", g.name})
+		at := fmt.aprintf("%s.%s", path, g.name)
+		member: string
 		switch {
 		case kind == .Plain || inner == nil:
-			fmt.sbprintf(&b, "$sqlMember(%s, %s)", quoted(g.name), value)
+			edits^ += 1
+			member = fmt.aprintf("$sqlSet(%s, %s)", quoted(fmt.tprintf("\"%s\"", at)), value)
 		case kind == .Nested:
-			fmt.sbprintf(&b, "$sqlNested(%s, %s)", quoted(g.name), json_object(x, inner, value))
+			levels^ += 1
+			member = fmt.aprintf("$sqlLevel(%s, %s)", quoted(fmt.tprintf("\"%s\"", at)), json_edits(x, inner, value, at, edits, levels))
 		case:
+			levels^ += 1
+			edits^ += 1
 			n := next_name(x)
-			fmt.sbprintf(&b, "$sqlMaybe(%s, %s, (%s) => %s)", quoted(g.name), value, n, json_object(x, inner, n))
+			member = fmt.aprintf("$sqlMaybe(%s, %s, (%s) => %s)", quoted(fmt.tprintf("\"%s\"", at)), value, n, json_edits(x, inner, n, at, edits, levels))
+		}
+		if i == 0 {
+			strings.write_string(&b, member)
+		} else {
+			before := strings.clone(strings.to_string(b))
+			strings.builder_reset(&b)
+			fmt.sbprintf(&b, "$sqlAnd(%s, %s)", before, member)
 		}
 	}
-	strings.write_string(&b, "])")
 	return strings.to_string(b)
 }
 
@@ -4717,13 +4776,18 @@ fn $sqlSome<T>(change: FieldChange<T>): FieldChange<T?> {
 `)
 }
 
-// And for a change of a record into a JSON column, where a key's value is its JSON, since a JSON column holds what `json.encode` writes.
+// And for a change of a record into a JSON column, where a key's value is its JSON, since a JSON column holds what `json.encode` writes:
+// PostgreSQL's, and SQLite's.
 @(private = "file")
 json_set_helpers :: proc(l: ^Lower) {
 	set_helpers(l)
-	if l.shared.json_set_helpers do return
-	l.shared.json_set_helpers = true
+	if l.shared.json_set_helpers[l.engine] do return
+	l.shared.json_set_helpers[l.engine] = true
 	use_json(l)
+	if l.engine == .SQLite {
+		strings.write_string(&l.shared.types, SQLITE_JSON_SET_HELPERS)
+		return
+	}
 	strings.write_string(&l.shared.types, `fn $sqlJson<T: Marshal>(change: FieldChange<T>): FieldChange<JsonText?> {
   return match change {
     FieldChange.Set(value) => FieldChange.Set(Some(JsonText($sqljson.encode(value))))
@@ -4738,53 +4802,79 @@ fn $sqlClearJson<C>(change: NestedChange<C>): FieldChange<JsonText?> {
   }
 }
 
-fn $sqlChanged(patch: string?): FieldChange<string> {
-  return match patch {
-    Some(text) => FieldChange.Set(text)
+`)
+}
+
+@(private = "file")
+SQLITE_JSON_SET_HELPERS :: `fn $sqlChanged(edits: List<string>?, levels: bool): FieldChange<string> {
+  return match edits {
+    Some(each) => FieldChange.Set($sqlSent(each, levels))
     None => FieldChange.Keep
   }
 }
 
-fn $sqlMerged<C>(change: NestedChange<C>, inside: fn(C): string?): FieldChange<string> {
+fn $sqlMerged<C>(change: NestedChange<C>, inside: fn(C): List<string>?, levels: bool): FieldChange<string> {
   return match change {
-    NestedChange.Merge(inner) => $sqlChanged(inside(inner))
+    NestedChange.Merge(inner) => $sqlChanged(inside(inner), levels)
     _ => FieldChange.Keep
   }
 }
 
-fn $sqlMember<T: Marshal>(key: string, change: FieldChange<T>): string? {
+fn $sqlSent(edits: List<string>, levels: bool): string {
+  let sent = MutList.empty<string>()
+  if levels { sent.push("[${edits[0].stripPrefix(",") ?? ""}]") }
+  for i, each in edits {
+    if i > 0 { sent.push(each) }
+  }
+  return "[${sent.freeze().join(",")}]"
+}
+
+fn $sqlSet<T: Marshal>(path: string, change: FieldChange<T>): List<string>? {
   return match change {
-    FieldChange.Set(value) => Some("\"${key}\":${$sqljson.encode(value)}")
+    FieldChange.Set(value) => Some(["", path, $sqljson.encode(value)])
     FieldChange.Keep => None
   }
 }
 
-fn $sqlNested(key: string, patch: string?): string? {
-  return match patch {
-    Some(text) => Some("\"${key}\":${text}")
+fn $sqlMaybe<C>(path: string, change: NestedChange<C>, inside: fn(C): List<string>?): List<string>? {
+  return match change {
+    NestedChange.Keep => None
+    NestedChange.Clear => Some(["", path, "null"])
+    NestedChange.Merge(inner) => $sqlLevel(path, inside(inner))
+  }
+}
+
+fn $sqlLevel(path: string, edits: List<string>?): List<string>? {
+  return match edits {
+    Some(each) => Some($sqlPairs(",${path}${each[0]}", each, []))
     None => None
   }
 }
 
-fn $sqlMaybe<C>(key: string, change: NestedChange<C>, inside: fn(C): string?): string? {
-  return match change {
-    NestedChange.Keep => None
-    NestedChange.Clear => Some("\"${key}\":null")
-    NestedChange.Merge(inner) => $sqlNested(key, inside(inner))
+fn $sqlAnd(first: List<string>?, then: List<string>?): List<string>? {
+  return match first {
+    Some(each) => match then {
+      Some(more) => Some($sqlPairs("${each[0]}${more[0]}", each, more))
+      None => first
+    }
+    None => then
   }
 }
 
-fn $sqlObject(members: List<string?>): string? {
-  let set = MutList.empty<string>()
-  for member in members {
-    if let text = member { set.push(text) }
+// The levels given, then the pairs of each.
+fn $sqlPairs(levels: string, first: List<string>, then: List<string>): List<string> {
+  let pairs = MutList.empty<string>()
+  pairs.push(levels)
+  for i, each in first {
+    if i > 0 { pairs.push(each) }
   }
-  if set.isEmpty() { return None }
-  return Some("{${set.freeze().join(",")}}")
+  for i, each in then {
+    if i > 0 { pairs.push(each) }
+  }
+  return pairs.freeze()
 }
 
-`)
-}
+`
 
 // The change type of a name, if the function this query is in declares it: `patch: UpdateUser`, on a parameter or a `let`, the nearest
 // one before the query. It's read from the text, since nothing's been checked yet. The package is where the change is declared, if not

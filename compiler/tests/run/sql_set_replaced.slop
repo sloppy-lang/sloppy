@@ -1,0 +1,89 @@
+import std/sql { Db, DbError, UniqueViolation }
+import std/collections { Map }
+import std/json
+
+// `set ${patch}` into a record held as JSON writes what `applyTo` makes of the row: what a change sets is replaced whole, whatever its JSON
+// is, a map, a list, a union, a `json.Value` or a record held by a type of one value, and nothing of the old one is left in it. What's set to nothing,
+// or a record that's cleared, is stored as a JSON `null`, as an `insert` of the record stores it, so a field with a default reads as
+// nothing and not as the default. The same holds a record further in, and a record stored as `null` is made again when it's merged into.
+// Each line is the column as it's stored after the change, and whether reading it gives what `applyTo` gave for the row before it.
+schema sqlite {
+  create table users (id integer primary key, home text);
+}
+
+type Room: Marshal = { size: int, note: string? }
+type Shape: Marshal = | Dot | Circle { r: int } | Rect { w: int, h: int }
+type Geo: Marshal = { lat: int, label: string? = Some("unnamed") }
+type Spot(Geo): Marshal
+type Inside: Marshal = { labels: Map<string, string>, scores: Map<string, int?>, rooms: Map<string, Room>, tags: List<string>, shape: Shape, extra: json.Value, note: string? = Some("no note yet"), spot: Spot }
+type Home: Marshal = { city: string, labels: Map<string, string>, scores: Map<string, int?>, rooms: Map<string, Room>, tags: List<string>, shape: Shape, extra: json.Value, note: string? = Some("no note yet"), spot: Spot, inside: Inside? }
+type User = { id: int, home: Home? }
+type Edit = changes User { home { city, labels, scores, rooms, tags, shape, extra, note, spot, inside { labels, scores, rooms, tags, shape, extra, note, spot } } }
+
+column users.home: Home
+
+fn edit(db: Db, patch: Edit) {
+  return db.sql { update users set ${patch} where id = 1 }
+}
+
+fn value(text: string): json.Value {
+  return json.decode<json.Value>(text).expect("JSON")
+}
+
+// The column as it's stored, and whether it reads as what `applyTo` makes of the row it was.
+fn check(db: Db, patch: Edit): Result<string, DbError> {
+  let before = (try db.sql<User> { select id, home from users where id = 1 }).expect("the row")
+  let applied = patch.applyTo(before)
+  let _ = try edit(db, patch)
+  let after = (try db.sql<User> { select id, home from users where id = 1 }).expect("the row")
+  let stored = match try db.sql { select cast(home as text) as raw from users where id = 1 } {
+    Some(Some(text)) => text
+    _ => "NULL"
+  }
+  let same = match applied {
+    Ok(made) => if made == after { "as applyTo" } else { "not as applyTo, which made ${debug(made)}" }
+    Err(found) => "applyTo refused it: ${json.encode(found.render())}"
+  }
+  return Ok("${stored} ${same}")
+}
+
+fn main(): Result<void, DbError | UniqueViolation> {
+  let db = try Db.open(":memory:")
+  try db.migrate()
+  let labels = Map.empty<string, string>().put("a", "1").put("b", "2")
+  let scores = Map.empty<string, int?>().put("x", Some(1)).put("y", Some(2))
+  let rooms = Map.empty<string, Room>().put("k", Room { size: 1, note: Some("n") }).put("b", Room { size: 2, note: None })
+  let inside = Inside { labels: labels, scores: scores, rooms: rooms, tags: ["a", "b", "c"], shape: Shape.Rect { w: 2, h: 3 }, extra: value(`{"a":1,"b":{"c":2}}`), note: Some("ring"), spot: Spot(Geo { lat: 1, label: Some("here") }) }
+  let home = Home { city: "Oslo", labels: labels, scores: scores, rooms: rooms, tags: ["a", "b", "c"], shape: Shape.Rect { w: 2, h: 3 }, extra: value(`{"a":1,"b":{"c":2}}`), note: Some("ring"), spot: Spot(Geo { lat: 1, label: Some("here") }), inside: Some(inside) }
+  try db.sql { insert into users (id, home) values (1, ${home}) }
+
+  // One record in: a map, its nulls, a map of records, a list, a union's variant, a `json.Value`'s object, a default, a record held whole.
+  let newLabels = Map.empty<string, string>().put("c", "3")
+  let newScores = Map.empty<string, int?>().put("x", None).put("z", Some(9))
+  let newRooms = Map.empty<string, Room>().put("k", Room { size: 5, note: None })
+  let outer = EditHome { labels: .Set(newLabels), scores: .Set(newScores), rooms: .Set(newRooms), tags: .Set(["d"]), shape: .Set(Shape.Circle { r: 5 }), extra: .Set(value(`{"b":{"d":4},"a":null}`)), note: .Set(None), spot: .Set(Spot(Geo { lat: 2, label: None })) }
+  print(try check(db, Edit { home: .Merge(outer) })) // expect: {"city":"Oslo","labels":{"c":"3"},"scores":{"x":null,"z":9},"rooms":{"k":{"size":5,"note":null}},"tags":["d"],"shape":{"type":"Circle","r":5},"extra":{"b":{"d":4},"a":null},"note":null,"spot":{"lat":2,"label":null},"inside":{"labels":{"a":"1","b":"2"},"scores":{"x":1,"y":2},"rooms":{"k":{"size":1,"note":"n"},"b":{"size":2,"note":null}},"tags":["a","b","c"],"shape":{"type":"Rect","w":2,"h":3},"extra":{"a":1,"b":{"c":2}},"note":"ring","spot":{"lat":1,"label":"here"}}} as applyTo
+
+  // Two in, the same, with the record around it left as it is.
+  let deeper = EditHomeInside { labels: .Set(newLabels), scores: .Set(newScores), rooms: .Set(newRooms), tags: .Set(["d"]), shape: .Set(Shape.Dot), extra: .Set(value(`{"b":{"d":4},"a":null}`)), note: .Set(None), spot: .Set(Spot(Geo { lat: 2, label: None })) }
+  print(try check(db, Edit { home: .Merge(EditHome { city: .Set("Bergen"), inside: .Merge(deeper) }) })) // expect: {"city":"Bergen","labels":{"c":"3"},"scores":{"x":null,"z":9},"rooms":{"k":{"size":5,"note":null}},"tags":["d"],"shape":{"type":"Circle","r":5},"extra":{"b":{"d":4},"a":null},"note":null,"spot":{"lat":2,"label":null},"inside":{"labels":{"c":"3"},"scores":{"x":null,"z":9},"rooms":{"k":{"size":5,"note":null}},"tags":["d"],"shape":{"type":"Dot"},"extra":{"b":{"d":4},"a":null},"note":null,"spot":{"lat":2,"label":null}}} as applyTo
+
+  // A `json.Value` that's `null`, one record in, and one that holds a `null` further in, two in.
+  print(try check(db, Edit { home: .Merge(EditHome { extra: .Set(value("null")), inside: .Merge(EditHomeInside { extra: .Set(value(`{"a":{"b":null}}`)) }) }) })) // expect: {"city":"Bergen","labels":{"c":"3"},"scores":{"x":null,"z":9},"rooms":{"k":{"size":5,"note":null}},"tags":["d"],"shape":{"type":"Circle","r":5},"extra":null,"note":null,"spot":{"lat":2,"label":null},"inside":{"labels":{"c":"3"},"scores":{"x":null,"z":9},"rooms":{"k":{"size":5,"note":null}},"tags":["d"],"shape":{"type":"Dot"},"extra":{"a":{"b":null}},"note":null,"spot":{"lat":2,"label":null}}} as applyTo
+
+  // A record inside that's cleared is a `null`, and merging into it makes it again from what's set.
+  print(try check(db, Edit { home: .Merge(EditHome { inside: .Clear }) })) // expect: {"city":"Bergen","labels":{"c":"3"},"scores":{"x":null,"z":9},"rooms":{"k":{"size":5,"note":null}},"tags":["d"],"shape":{"type":"Circle","r":5},"extra":null,"note":null,"spot":{"lat":2,"label":null},"inside":null} as applyTo
+  let again = EditHomeInside { labels: .Set(labels), scores: .Set(scores), rooms: .Set(rooms), tags: .Set(["e"]), shape: .Set(Shape.Circle { r: 1 }), extra: .Set(value("[1,null]")), note: .Set(Some("back")), spot: .Set(Spot(Geo { lat: 3 })) }
+  print(try check(db, Edit { home: .Merge(EditHome { inside: .Merge(again) }) })) // expect: {"city":"Bergen","labels":{"c":"3"},"scores":{"x":null,"z":9},"rooms":{"k":{"size":5,"note":null}},"tags":["d"],"shape":{"type":"Circle","r":5},"extra":null,"note":null,"spot":{"lat":2,"label":null},"inside":{"labels":{"a":"1","b":"2"},"scores":{"x":1,"y":2},"rooms":{"k":{"size":1,"note":"n"},"b":{"size":2,"note":null}},"tags":["e"],"shape":{"type":"Circle","r":1},"extra":[1,null],"note":"back","spot":{"lat":3,"label":"unnamed"}}} as applyTo
+
+  // What isn't set is left as it's stored, even a key that isn't there.
+  try db.sql { update users set home = json_remove(home, '$.note') where id = 1 }
+  print(try check(db, Edit { home: .Merge(EditHome { city: .Set("Oslo") }) })) // expect: {"city":"Oslo","labels":{"c":"3"},"scores":{"x":null,"z":9},"rooms":{"k":{"size":5,"note":null}},"tags":["d"],"shape":{"type":"Circle","r":5},"extra":null,"spot":{"lat":2,"label":null},"inside":{"labels":{"a":"1","b":"2"},"scores":{"x":1,"y":2},"rooms":{"k":{"size":1,"note":"n"},"b":{"size":2,"note":null}},"tags":["e"],"shape":{"type":"Circle","r":1},"extra":[1,null],"note":"back","spot":{"lat":3,"label":"unnamed"}}} as applyTo
+
+  // A record that isn't there is made from what's set, as before, though `applyTo` couldn't make it and it won't read back; what's set
+  // to nothing is a `null` in it too.
+  try db.sql { update users set home = null where id = 1 }
+  let _ = try edit(db, Edit { home: .Merge(EditHome { city: .Set("Oslo"), note: .Set(None) }) })
+  print(debug(try db.sql { select cast(home as text) as raw from users where id = 1 })) // expect: Some(Some("{\"city\":\"Oslo\",\"note\":null}"))
+  return Ok()
+}

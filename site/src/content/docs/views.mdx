@@ -278,7 +278,7 @@ Load the record, `applyTo` it and write the result, or make the rule a `check` i
 
 <Sample file="patch_home.slop" />
 
-`column users.home: Home` declares that the `home` column holds a `Home` as JSON. The database merges a change of the record inside into that column: the first `update` sets the city, and the street is still there. `.Clear` writes NULL. `set ${patch.home}` is that part of the change alone. A change of a record inside another can't yet be written to columns of its own in the same table: it goes to one JSON column.
+`column users.home: Home` declares that the `home` column holds a `Home` as JSON. The database merges a change of the record inside into that column: the first `update` sets the city, and the street is still there. Each field it sets is replaced whole, as `applyTo` replaces it, whether it's a list, a map, a union or a record: only a record the change itself goes into, as `home { ... }`, is merged into. A field set to nothing is stored as `null`, as an `insert` stores it. `.Clear` writes NULL. `set ${patch.home}` is that part of the change alone. A change of a record inside another can't yet be written to columns of its own in the same table: it goes to one JSON column.
 
 Nothing loads the row first. A `.Merge` into a missing home writes one with only what it set, and reading it later fails if a field is missing.
 

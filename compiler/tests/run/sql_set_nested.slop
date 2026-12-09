@@ -1,8 +1,8 @@
 import std/sql { Db, DbError, UniqueViolation }
 
 // `set ${patch}` with a change of a record inside it, which goes into the column of JSON that holds that record: on SQLite, what the
-// change sets is a JSON Merge Patch for `json_patch`. A record that can be missing is NULL when it's cleared, and is made when it's
-// merged into and isn't there. Only what's set is sent, so a trigger on a column that isn't set doesn't fire, and nothing set is no
+// change sets is each path and its value for one `json_set`. A record that can be missing is NULL when it's cleared, and is made when
+// it's merged into and isn't there. Only what's set is sent, so a trigger on a column that isn't set doesn't fire, and nothing set is no
 // `update`. `${patch.home}` is the part of that which is `home`, or, where a table has a column for each of its fields, those.
 schema sqlite {
   create table users (id integer primary key, name text not null, home text, work text not null);
