@@ -722,6 +722,21 @@ compile_queued :: proc(also: [][]string, made: []string = nil) -> []Child_Run {
 	return runs[done:]
 }
 
+// Writes into the cache each library's header that the program's C includes, before any of it is compiled. A library's own is written as it's
+// built, but another's extern block can name it, as `grpc`'s names `http.h`, and `grpc` has no C of its own, so it's included wherever it's
+// imported, where `http` is only built in a program with tasks. A program without them, as one `grpc.client` runs to make a package, included
+// a header nothing had written, unless another program had built `http` in the same cache.
+write_included_headers :: proc(cache: string) {
+	for loaded in c.libraries {
+		if !program_reaches_library(loaded.lib) do continue
+		for header in loaded.ast.includes {
+			for &lib in LIBRARIES {
+				if lib.h != "" && header == fmt.tprintf("%s.h", lib.c_name) do write_once(fmt.aprintf("%s/%s", cache, header), lib.h)
+			}
+		}
+	}
+}
+
 // Builds what an imported library needs, and returns what to link.
 build_library :: proc(lib: Loaded_Library, cc: C_Compiler) -> []string {
 	info := lib.lib

@@ -882,6 +882,7 @@ compile :: proc(path, c_source: string, options: Options) -> string {
 	write_once(fmt.aprintf("%s/sl_decimal.h", cache), RUNTIME_DECIMAL_H) // only a program with a `Decimal` includes it
 	// The runtime's and `http`'s, and nothing a program includes.
 	write_once(fmt.aprintf("%s/sloppy_vector.h", cache), RUNTIME_VECTOR_H)
+	write_included_headers(cache)
 	runtime_src := fmt.aprintf("%s/sloppy.c", cache)
 	write_once(runtime_src, RUNTIME_C)
 	runtime_obj := fmt.aprintf("%s/sloppy.o", cache)

@@ -13,10 +13,11 @@
 # grpc-go's client calls real.slop's service, real.slop's client calls grpc-go's server, grpc-go calls itself to show each check is right,
 # connect-go's gRPC-Web client calls real.slop's service and fails against grpc-go's, which doesn't speak it, and reflection and grpcurl
 # are asked about the service; without it those are skipped, and say so. All under ASan and UBSan with leak checks, and again in
-# --release, whose free lists ASan bypasses. Then the mappers' failure modes, each said with the file and line, the decoders fuzzed in
-# memory and the service fuzzed over sockets, and what each half costs a program that doesn't use it. SLOPPY_GRPC_FUZZ says how many
-# rounds of the first fuzzer. The builds go at once and so do the parts, each with servers and files of its own, so the step is as long
-# as its longest part; a part counts its failures into a file of its name and they're folded in at the end, as tests/h2 does.
+# --release, whose free lists ASan bypasses. Then the mappers' failure modes, each said with the file and line, a package made with an
+# empty cache, the decoders fuzzed in memory and the service fuzzed over sockets, and what each half costs a program that doesn't use it.
+# SLOPPY_GRPC_FUZZ says how many rounds of the first fuzzer. The builds go at once and so do the parts, each with servers and files of its
+# own, so the step is as long as its longest part; a part counts its failures into a file of its name and they're folded in at the end, as
+# tests/h2 does.
 set -u
 guard_seconds=600
 . "$(dirname "$0")/../guard.sh"
@@ -492,6 +493,20 @@ CASES
     if grep -q 'shopClient' "$work/clash-service"; then fail "grpc.client of the same file has no clash"; else pass "grpc.client of the same file has no clash"; fi
 }
 
+# A package grpc.client makes, made with a cache of its own that starts empty. The program that makes it has no tasks, so it doesn't build
+# `http`, and includes `http.h` all the same, through grpc's extern block, which only an earlier build had written.
+part_empty_cache() {
+    mkdir -p "$work/empty-cache"
+    XDG_CACHE_HOME=$work/empty-cache build/sloppy check tests/grpc/small-client.slop >"$work/empty-cache.out" 2>&1
+    local code=$?
+    if [ "$code" -eq 0 ]; then
+        pass "grpc.client makes its package with an empty cache"
+    else
+        fail "grpc.client makes its package with an empty cache: exit code $code"
+        cut -c1-400 "$work/empty-cache.out" | sed 's/^/  | /' | head -10
+    fi
+}
+
 # The decoders, fuzzed in memory under the sanitizers with a time limit.
 part_fuzz() {
     local seed=$RANDOM$RANDOM
@@ -559,6 +574,7 @@ $browser && run_part browser part_browser
 run_part descriptors part_descriptors
 run_part interop part_interop
 run_part mapper part_mapper
+run_part empty-cache part_empty_cache
 run_part fuzz part_fuzz
 run_part fuzz-server part_fuzz_server
 run_part costs part_costs
