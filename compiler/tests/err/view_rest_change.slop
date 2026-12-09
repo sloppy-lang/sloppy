@@ -1,0 +1,4 @@
+// A change keeps what it doesn't list, so it has no rest to say.
+type Thing = { id: int, name: string }
+type ThingChange = changes Thing { id, .. } // error: a change has no `..`
+fn main() {}

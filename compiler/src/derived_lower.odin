@@ -677,6 +677,13 @@ view_left_out :: proc(d: ^Type_Decl) -> string {
 	return ""
 }
 
+// Whether a view is read as itself, as a record of its own: one whose list ends with `..`, saying it's part of what it's of, and that lists only
+// fields and no methods, so nothing a client sends stands in for what a method works out. It's written, not worked out from whether the list happens
+// to be complete, so adding a field to what it's of doesn't change how it's read. What it's of, and that record's rule, is made from it elsewhere, by a literal, `into` or a conversion.
+view_reads_as_itself :: proc(d: ^Type_Decl) -> bool {
+	return d != nil && d.derived != nil && !d.derived.changes && d.derived.target != nil && d.derived.rest && len(d.derived.called) == 0
+}
+
 // Whether a view's item is one of its methods, which is written but not read.
 view_calls :: proc(d: ^Type_Decl, name: string) -> bool {
 	for item in d.derived.called do if item.name == name do return true

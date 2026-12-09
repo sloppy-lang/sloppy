@@ -14407,9 +14407,30 @@ wire_fields_of :: proc(info: ^Named_Info, ways: Wire_Ways, seen: ^map[^Named_Inf
 	// A view is read back into what it's a view of, so one that leaves out a field of that can only be written. What its methods gave is ignored.
 	view := d.derived != nil && !d.derived.changes
 	if .Read in ways && view {
-		if left := view_left_out(d); left != "" {
-			of := d.derived.target != nil ? d.derived.target.name : "what it's of"
-			return Wire_Problem{alone = fmt.tprintf("`%s` leaves out `%s.%s`, so it can't be decoded", info.name, of, left), at = fmt.tprintf("is `%s`, which leaves out `%s.%s` and can't be decoded", info.name, of, left), reading = true, help = fmt.tprintf("A view can be decoded when it lists every field of `%s`, and otherwise it can only be encoded.", of)}
+		of := d.derived.target != nil ? d.derived.target.name : "what it's of"
+		// One that ends with `..` is read as itself, so a client can't send what a method works out.
+		if d.derived.rest && len(d.derived.called) > 0 {
+			method := d.derived.called[0].name
+			return Wire_Problem{alone = fmt.tprintf("`%s` ends with `..` and lists `%s`, a method, so it can't be decoded", info.name, method), at = fmt.tprintf("is `%s`, which ends with `..` and lists a method, and can't be decoded", info.name), reading = true, help = fmt.tprintf("A view that ends with `..` is read as itself, and a client can't send what a method works out. Take `%s` out of it, or declare another view to write.", method)}
+		}
+		if left := view_left_out(d); left != "" && !view_reads_as_itself(d) {
+			return Wire_Problem{alone = fmt.tprintf("`%s` leaves out `%s.%s`, so it can't be decoded", info.name, of, left), at = fmt.tprintf("is `%s`, which leaves out `%s.%s` and can't be decoded", info.name, of, left), reading = true, help = fmt.tprintf("A view is decoded into `%s`, so it has to list every field of it. Or end its list with `..` to read it as a record of its own, with only fields and no methods, and make `%s` from it with `into`.", of, of)}
+		}
+		// Read into what it's of, it reads each field through its own view into what that's of, which one read as itself can't make.
+		if !view_reads_as_itself(d) && d.derived.target != nil {
+			itself :: proc(t: ^Type) -> ^Named_Info {
+				p := prune(t)
+				if p == nil || p.kind != .Named do return nil
+				if view_reads_as_itself(p.info.type_decl) do return p.info
+				for a in p.args do if found := itself(a); found != nil do return found
+				return nil
+			}
+			for f in info.fields {
+				if view_calls(d, f.name) do continue
+				inner := itself(f.type)
+				if inner == nil do continue
+				return Wire_Problem{alone = fmt.tprintf("`%s.%s` goes through `%s`, which is read as itself and can't make what `%s` is of", info.name, f.name, inner.name, inner.name), at = fmt.tprintf("is `%s`, whose `%s` is read as itself and can't make what `%s` is of", info.name, f.name, info.name), reading = true, help = fmt.tprintf("`%s` ends with `..`, so it can't make what it's of. End `%s`'s list with `..` too, to read it as itself, or decode it through views that list every field.", inner.name, info.name)}
+			}
 		}
 	}
 	#partial switch info.kind {
@@ -14662,7 +14683,13 @@ check_custom_marshal :: proc(failed: ^bool, info: ^Named_Info, wire: ^Type) {
 	if reason := marshal_reason(wire, &seen, {.Write}); reason != "" {
 		complain(failed, info, fmt.tprintf("`%s` declares how it's encoded, but that type can't be encoded: %s", info.name, reason))
 	}
-	if is_own_view(info, wire) do return
+	if is_own_view(info, wire) {
+		// Read as itself, it isn't made into what it's of, so it can't be how that's read.
+		if view := prune(wire).info.type_decl; view_reads_as_itself(view) {
+			complain(failed, info, fmt.tprintf("`%s` is encoded as `%s`, which ends with `..`, so it's read as itself and can't make a `%s`", info.name, view.name, info.name), fmt.tprintf("Take the `..` out of `%s` and list every field of `%s`, or encode `%s` as itself, and decode `%s` where one is sent, making `%s` from it with `into`.", view.name, info.name, info.name, view.name, info.name))
+		}
+		return
+	}
 	name := type_name(wire)
 	out, has_out := info.methods["marshal"]
 	switch {

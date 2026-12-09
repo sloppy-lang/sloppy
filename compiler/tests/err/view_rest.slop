@@ -1,0 +1,21 @@
+// Which way a view is read is written, with `..`, and not worked out from whether its list happens to be complete.
+import std/json
+
+type User: Marshal = { id: int, name: string, locale: string = "en" }
+type AllButOne = view User { id, name }
+type Part = view User { name, .. }
+type PartWithMethod = view User { name, shout, .. }
+fn User.shout(self): string { return self.name.upper() }
+
+type Order: Marshal = { id: int, customer: User }
+type OrderOut = view Order { id, customer: Part }
+
+type Through: Marshal<ThroughPart> = { id: int, name: string } // error: `Through` is encoded as `ThroughPart`, which ends with `..`, so it's read as itself and can't make a `Through`
+type ThroughPart = view Through { name, .. }
+
+fn main() {
+  print(debug(json.decode<AllButOne>("{}"))) // error: json.decode<AllButOne>: `AllButOne` leaves out `User.locale`, so it can't be decoded
+  print(debug(json.decode<Part>("{\"name\": \"n\"}")))
+  print(debug(json.decode<PartWithMethod>("{}"))) // error: json.decode<PartWithMethod>: `PartWithMethod` ends with `..` and lists `shout`, a method, so it can't be decoded
+  print(debug(json.decode<OrderOut>("{}"))) // error: json.decode<OrderOut>: `OrderOut.customer` goes through `Part`, which is read as itself and can't make what `Part` is of, so `OrderOut` can be encoded but not decoded
+}

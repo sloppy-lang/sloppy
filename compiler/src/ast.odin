@@ -64,6 +64,8 @@ Derived_Decl :: struct {
 	// The source type, once found: its declaration, and for another package's type, what checking found.
 	target:       ^Type_Decl,
 	target_info:  ^Named_Info,
+	rest:         bool, // a view's list ends with `..`: it's part of what it's of, and is read as a record of its own, with what it's of made from it elsewhere
+	rest_pos:     Pos,
 }
 
 Derived_Item :: struct {

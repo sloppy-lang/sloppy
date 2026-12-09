@@ -21,6 +21,11 @@ Parser :: struct {
 	in_guard:         bool,
 	// Inside `( )` or `[ ]`, where a line break doesn't end an expression. A `{` puts statement rules back. See `breaks_line`.
 	in_brackets:      bool,
+	// The braces just read ended with `..`, which only `into`'s may, and where. See `parse_record_fields`.
+	saw_rest:         bool,
+	rest_at:          Token,
+	// Reading the literal after `into`, which ends with its braces, so `x into User { ... }.name` reads `.name` of what `into` made.
+	into_literal:     bool,
 	conditions:       int, // how many conditions this is inside, with no `{` between: `if let n = match x { ... } {` is two
 	split_from:       int, // where a `>>=` or `>=` that closes type arguments, and has been said, now starts. See `close_type_args`
 	// While trying out a reading of the code, mistakes mean "it's not that" and aren't reported.
@@ -1994,6 +1999,7 @@ parse_type_decl :: proc(p: ^Parser, is_pub, is_mutable, is_opaque: bool) -> ^Typ
 		d.derived.changes, d.derived.word = word.text == "changes", word.pos
 		d.derived.of = parse_type(p)
 		d.derived.items = parse_derived_items(p, d.derived.changes)
+		d.derived.rest, d.derived.rest_pos = p.saw_rest, p.rest_at.pos
 		// It has no rule of its own: a view is made from a value that passed its own rule, and a change's `applyTo` checks the rule of what it makes.
 		if at(p, .Ident) && token_at(p).text == "where" {
 			fail(p, peek(p), fmt.tprintf("a %s has no rule of its own", d.derived.changes ? "change" : "view"), d.derived.changes ? "Take the `where` out. `applyTo` checks the rule of what it makes." : "Take the `where` out. A view is made from a value that has passed its own rule.")
@@ -2111,9 +2117,20 @@ unmarked_union_ahead :: proc(p: ^Parser) -> bool {
 parse_derived_items :: proc(p: ^Parser, changes: bool) -> []Derived_Item {
 	expect(p, .LBrace)
 	items := make([dynamic]Derived_Item)
+	rest, rest_at := false, Token{}
+	defer p.saw_rest, p.rest_at = rest, rest_at
 	for !at(p, .RBrace) && !at(p, .EOF) {
 		mark_item(p)
 		before := p.i
+		// `view User { givenName, .. }`: the rest of what it's of is left out, so it's read as itself. Last, as in a pattern.
+		if at(p, .DotDot) {
+			rest_at = next(p)
+			rest = true
+			accept_comma(p)
+			if !at(p, .RBrace) do fail(p, rest_at, "`..` is the rest of the fields, so it goes last", "Move it to the end of the list.")
+			if changes do fail(p, rest_at, "a change has no `..`", "A change lists the fields a client can set, and keeps the rest of what it changes as it is.")
+			continue
+		}
 		if keyword_at(p) && kind_at(p, 1) != .Colon && kind_at(p, 1) != .Comma && kind_at(p, 1) != .RBrace do break
 		if at(p, .String) || at(p, .Raw_String) {
 			if item, ok := parse_keyed_item(p, changes); ok do append(&items, item)

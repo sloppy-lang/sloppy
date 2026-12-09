@@ -10,7 +10,7 @@ interface Read {
   fn text(self): string
   fn back(self): string { return dec(self) } // related: the default asks it here // related: the default asks it here
 }
-type Card: Read = view User { id, name } // error `Card`: A view can be decoded when it lists every field of `User`, and otherwise it can only be encoded.
+type Card: Read = view User { id, name } // error `Card`: A view is decoded into `User`, so it has to list every field of it. Or end its list with `..` to read it as a record of its own, with only fields and no methods, and make `User` from it with `into`.
 fn Card.text(self) { return "c" }
 type Hook: Read = { f: fn(): int } // error `Hook`: The default gives it to `dec`. Change the type to hold data in its place.
 fn Hook.text(self) { return "h" }

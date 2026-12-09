@@ -10518,7 +10518,7 @@ decimal_wire :: proc(name: string) -> ^Instance {
 // `$marshal` is there to say so, and which isn't a view or a change.
 @(private = "file")
 reads_as_fields :: proc(info: ^Named_Info) -> bool {
-	if info.kind != .Record && info.kind != .Union || info.type_decl == nil || info.type_decl.derived != nil do return false
+	if info.kind != .Record && info.kind != .Union || info.type_decl == nil || (info.type_decl.derived != nil && !view_reads_as_itself(info.type_decl)) do return false
 	m, ok := info.methods["$marshal"]
 	return ok && m.decl.is_generated && m.decl.body != nil
 }

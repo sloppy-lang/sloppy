@@ -946,7 +946,7 @@ View_Read :: struct {
 
 @(private = "file")
 view_read :: proc(file: ^Source_File, d: ^Type_Decl) -> (out: View_Read, ok: bool) {
-	if d.derived == nil || d.derived.changes || d.derived.target == nil || view_left_out(d) != "" do return
+	if d.derived == nil || d.derived.changes || d.derived.target == nil || d.derived.rest || view_left_out(d) != "" do return
 	read := make([dynamic]Field_Decl, context.temp_allocator)
 	at := make(map[string]int, context.temp_allocator)
 	for f in d.fields {
