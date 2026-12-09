@@ -93,6 +93,9 @@ pub type Hooks = {
   fieldShape: Option<fn(string, Field): Shape> = None,
   // A field's schema once it's written, its comment, default and `readOnly` included, with its record's name as `fieldShape` has it.
   field: Option<fn(string, Field, Value): Value> = None,
+  // Words of another vocabulary for a named type's schema, given its key, as OpenAPI's `discriminator`, `xml` and `x-` extensions. Each goes where a
+  // reader looks for it: a `discriminator` just after what the type is, as its `oneOf`, an `x-` extension after its `description`, and the rest last.
+  words: Option<fn(Named, string): List<(string, Value)>> = None,
 }
 
 // A writer for the types described in `types`, every one of which has to be described before this is made, as each one's key depends on the others'.
@@ -116,7 +119,7 @@ pub fn writer(types: Types, format: json.Format? = None, refs: string = "#/$defs
 
 // The key a named type is defined under, by its name as `shape` has it. Panics for one described after the writer was made.
 pub fn Writer.key(self, name: string): string {
-  return self.keys.get(name) ?? panic("`${name}` was described after its `jsonschema.Writer` was made, so it has no key: describe every type before making one")
+  return self.keys.get(name).expect("a type described after its `jsonschema.Writer` was made has no key: describe every type before making one")
 }
 
 // The caller's own schema, under a key beside the types'. One defined again has to be the same: a different one under a key that's taken panics.
@@ -151,13 +154,13 @@ pub fn Writer.schema(self, shape: Shape): Value {
     Shape.Map { values, .. } => Value.object([("type", text("object")), ("additionalProperties", self.schema(values))])
     Shape.Secret(inner) => plus(self.schema(inner), [("writeOnly", Value.Flag(true)), ("description", text("Read as sent, and written as `***`."))])
     Shape.Ref(id) => self.ref(id)
-    Shape.Record(fields) => self.objectSchema(fields, [])
+    Shape.Record(fields) => self.object(fields)
     Shape.Enum(names) => Value.object([("type", text("string")), ("enum", Value.Items(names.map(text)))])
-    Shape.Union(variants) => Value.object([("oneOf", Value.Items(variants.map(v => described(self.objectSchema(v.fields, [(self.tag, Value.object([("const", text(v.name))]))]), v.doc))))])
+    Shape.Union(variants) => Value.object([("oneOf", Value.Items(variants.map(v => described(self.object(v.fields, first: [(self.tag, Value.object([("const", text(v.name))]))]), v.doc))))])
   }
 }
 
-fn Writer.named(self, id: string): Named { return self.types.get(id) ?? panic("`${id}` hasn't been described") }
+fn Writer.named(self, id: string): Named { return self.types.get(id).expect("a shape's named types are described in its `Types`") }
 
 // Whether a shape is any JSON at all, as a `json.Value` is, unless a hook writes it as something else.
 fn Writer.isAny(self, shape: Shape): bool {
@@ -200,20 +203,28 @@ fn Writer.finish(self) {
   }
 }
 
-// A named type's own schema: what it is, then its comment and its rule's `else` as `description`, its `format`, and its rule's limits.
+// A named type's own schema: what it is, then its comment and its rule's `else` as `description`, its `format`, and its rule's limits, with the hook's
+// words among them.
 fn Writer.namedSchema(self, key: string, named: Named): Value {
   if let hook = self.hooks.named {
     if let own = hook(named) { return own }
   }
+  var schema = match named.shape {
+    Shape.Union(variants) => self.unionSchema(key, variants)
+    Shape.Record(fields) => self.object(fields, of: named.name)
+    _ => self.schema(named.shape)
+  }
+  let words: List<(string, Value)> = if let hook = self.hooks.words { hook(named, key) } else { [] }
   let more = MutList.empty<(string, Value)>()
   let said = [named.doc, named.rule.message].filter(part => !part.isEmpty()).join("\n\n")
   if !said.isEmpty() { more.push(("description", text(said))) }
+  for (word, value) in words {
+    if word == "discriminator" { schema = plus(schema, [(word, value)]) } else if word.startsWith("x-") { more.push((word, value)) }
+  }
   if let format = textFormat(named) { more.push(("format", text(format))) }
   for (word, value) in limitWords(named.rule.limits) { more.push((word, value)) }
-  let schema = match named.shape {
-    Shape.Union(variants) => self.unionSchema(key, variants)
-    Shape.Record(fields) => self.objectSchema(fields, [], of: named.name)
-    _ => self.schema(named.shape)
+  for (word, value) in words {
+    if word != "discriminator" && !word.startsWith("x-") { more.push((word, value)) }
   }
   return plus(schema, more.freeze())
 }
@@ -224,14 +235,15 @@ fn Writer.unionSchema(self, key: string, variants: List<Variant>): Value {
   let refs = MutList.empty<Value>()
   for v in variants {
     let own = "${key}.${v.name}"
-    self.define(own, described(self.objectSchema(v.fields, [(self.tag, Value.object([("const", text(v.name))]))]), v.doc))
+    self.define(own, described(self.object(v.fields, first: [(self.tag, Value.object([("const", text(v.name))]))]), v.doc))
     refs.push(self.refTo(own))
   }
   return Value.object([("oneOf", Value.Items(refs.freeze()))])
 }
 
-// `first` goes ahead of the fields, required, as a variant's tag does. `of` is the record's name, for the hooks.
-fn Writer.objectSchema(self, fields: List<Field>, first: List<(string, Value)>, of: string = ""): Value {
+// An object of these fields, as a record is written. `first` are properties of the caller's that go ahead of them, required, as a variant's tag does, and
+// `of` is the record's name, for the hooks.
+pub fn Writer.object(self, fields: List<Field>, first: List<(string, Value)> = [], of: string = ""): Value {
   let required = fields.filter(f => !isOptional(f.shape) && !f.hasDefault).map(f => text(self.casing.spell(f.name)))
   let properties = MutList.empty<(string, Value)>()
   for entry in first { properties.push(entry) }
@@ -340,38 +352,43 @@ fn keysOf(types: Types, reserved: List<string>): Map<string, string> {
   return keys
 }
 
+// Each word of a name capitalized, without the `-` and `_` between them, and `?` as `Optional`.
 fn keyOf(id: string, qualified: bool): string {
   let out = MutList.empty<string>()
-  var word = ""
+  var word = "" // as it's written, for where it's from
+  var key = "" // capitalized
+  var start = true
   for c in id.chars() {
     let piece = "${c}"
     // `a/thing.Thing`, where two packages are both called `thing`, is `a.thing.Thing`.
     if piece == "." || piece == "/" {
       if qualified { out.push("${word}.") }
       word = ""
+      key = ""
+      start = true
     } else if piece == "<" || piece == ">" || piece == "," || piece == " " || piece == "?" {
-      out.push(capitalized(word))
+      out.push(key)
       if piece == "?" { out.push("Optional") }
       word = ""
+      key = ""
+      start = true
     } else {
       word = "${word}${piece}"
+      if piece == "-" || piece == "_" {
+        start = true
+      } else {
+        // A word can start with a character of several bytes, as `øl` does.
+        key = if start { "${key}${c.upper()}" } else { "${key}${piece}" }
+        start = false
+      }
     }
   }
-  out.push(capitalized(word))
+  out.push(key)
   return out.freeze().join("")
 }
 
-// Each word capitalized, with only letters and digits.
-fn capitalized(word: string): string {
-  return word.split("-").flatMap(w => w.split("_")).map(w => {
-    if w.isEmpty() { return w }
-    // A word can start with a character of several bytes, as `øl` does.
-    let first = w.charAt(0)
-    return "${first.upper()}${w.slice(first.byteLength())}"
-  }).join("")
-}
-
-fn described(schema: Value, doc: string): Value {
+// A schema with its `description`, unless `doc` is empty.
+pub fn described(schema: Value, doc: string): Value {
   if doc.isEmpty() { return schema }
   return plus(schema, [("description", text(doc))])
 }
@@ -382,8 +399,8 @@ fn defaulted(schema: Value, default: Value?): Value {
   return plus(schema, [("default", given)])
 }
 
-// A schema with more keys, after its own. One it has already keeps its place and takes the new value.
-fn plus(schema: Value, more: List<(string, Value)>): Value {
+// A schema with more keys, after its own. One it has already keeps its place and takes the new value. Panics for one that isn't an object.
+pub fn plus(schema: Value, more: List<(string, Value)>): Value {
   return match schema {
     Value.Fields(fields) => {
       var out = fields

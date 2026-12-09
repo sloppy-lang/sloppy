@@ -72,10 +72,18 @@ A `jsonschema.Writer` writes the schemas of many types into one set of definitio
 - `jsonschema.writer(types, format:, refs:, reserved:, hooks:)` makes one. `refs` goes before a key in a `$ref`, `#/$defs/` unless it's given, and `reserved` are keys the caller's own schemas use.
 - `w.schema(shape)` is one shape's schema, with a named type as a `$ref`.
 - `w.define(key, schema)` puts a schema of the caller's beside the types'. One that's different under a key that's taken panics.
+- `w.object(fields, first:)` is an object of those fields, as a record's is, with the caller's own properties first.
 - `w.key(name)` is the key a named type has.
 - `w.defs()` is every schema referred to or defined, by key, in order.
 
-Its `Hooks` change what's written: `named` gives a whole schema in place of a named type's, `fieldShape` changes a field's shape before it's written, and `field` its schema after. Each is given what `shape` says, and the record's name. [`std/openapi`](/docs/openapi) is written with one: it adds a union's `discriminator`, a rule's code as `x-problem-code`, a file in a form, and what a field is called in XML.
+`jsonschema.plus(schema, more)` adds keys to a schema, and `jsonschema.described(schema, doc)` its `description`.
+
+Its `Hooks` change what's written:
+- `named` gives a whole schema in place of a named type's;
+- `fieldShape` changes a field's shape before it's written, and `field` its schema after, each with the record's name;
+- `words` adds words of another vocabulary to a named type's schema. Each goes where a reader looks for it: a `discriminator` just after the type's `oneOf`, an `x-` extension after its `description`, and the rest last.
+
+[`std/openapi`](/docs/openapi) is written with one: it adds a union's `discriminator`, a rule's code as `x-problem-code`, a file in a form, and what a field is called in XML.
 
 ## For a model provider
 

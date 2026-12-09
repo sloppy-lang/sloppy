@@ -40,7 +40,7 @@ import std/http
 import std/json { Value }
 import std/collections { MutMap, MutSet, Map }
 import std/fs
-import std/jsonschema
+import std/jsonschema { described, plus }
 import std/shape { Field, Named, Shape, Types }
 
 pub fn bearer(): http.Scheme { return http.Scheme { name: "bearer", how: [("type", "http"), ("scheme", "bearer")] } } // `Authorization: Bearer ...`
@@ -66,9 +66,10 @@ pub fn document<Ctx>(api: http.Api<Ctx>, title: string, version: string, descrip
       }
     }
   }
+  // What a route's shapes call a record's element, as `Order `, a field's, as `Order size`, and a list's items', as `Order tags[]`.
   let xml = names.freeze()
-  let schemas = jsonschema.writer(types, format: Some(format), refs: REFS, reserved: [PROBLEM], hooks: hooksFor(xml))
-  let w = Writer { types, schemas, schemes: MutMap.empty(), casing: format.casing, tag: format.unionTag, xml }
+  let schemas = jsonschema.writer(types, format: Some(format), refs: REFS, reserved: [PROBLEM], hooks: hooksFor(xml, format.unionTag))
+  let w = Writer { types, schemas, schemes: MutMap.empty(), casing: format.casing, tag: format.unionTag }
   let paths = MutMap.empty<string, Value>()
   let ids = MutSet.empty<string>()
   for (op, shapes, refusals) in described {
@@ -92,7 +93,7 @@ pub fn document<Ctx>(api: http.Api<Ctx>, title: string, version: string, descrip
   if !notes.tags.isEmpty() { top.push(("tags", Value.Items(notes.tags.map(tagOf)))) }
   top.push(("paths", Value.Fields(paths.freeze())))
   let components = MutList.empty<(string, Value)>()
-  components.push(("schemas", w.components()))
+  components.push(("schemas", w.schemas.defs()))
   if w.schemes.length > 0 { components.push(("securitySchemes", sorted(w.schemes))) }
   top.push(("components", Value.object(components.freeze())))
   return "${json.write(Value.object(top.freeze()), indent: 2)}\n"
@@ -372,11 +373,6 @@ fn kindWord(kind: http.RouteKind): string {
 
 fn tagOf(g: Tag): Value { return described(Value.object([("name", text(g.name))]), g.description) }
 
-fn described(schema: Value, doc: string): Value {
-  if doc.isEmpty() { return schema }
-  return plus(schema, [("description", text(doc))])
-}
-
 // What a field is when it's left out, where its default is written as a value.
 fn defaulted(schema: Value, default: json.Value?): Value {
   let given = default else { return schema }
@@ -440,15 +436,13 @@ fn requestProblems(types: Types): Shape {
   return Shape.Record([outer[0] with { shape: Shape.List(Shape.Ref("http.RequestProblem")) }])
 }
 
-// A document's schemas are `jsonschema`'s, with what only OpenAPI says beside them: a union's `discriminator`, a rule's code as `x-problem-code`, a file
-// in a form, and a field's XML.
+// A document's schemas are `jsonschema`'s, with what only OpenAPI says beside them, through `hooksFor`.
 mutable type Writer = {
   types: Types,
   schemas: jsonschema.Writer,
   schemes: MutMap<string, Value>,
   casing: Casing, // from the server's format, for property names
   tag: string, // and the key that names a union's variant
-  xml: Map<string, Value>, // what a route's shapes call a record's element, as `Order `, a field's, as `Order size`, and a list's items', as `Order tags[]`
 }
 
 // Follows what `id` is made of, which for `Marshal<Wire>` or a new type is its wire form.
@@ -466,68 +460,38 @@ fn Writer.schema(self, shape: Shape): Value { return self.schemas.schema(shape) 
 
 fn ref(key: string): Value { return Value.object([("$ref", text("${REFS}${key}"))]) }
 
-fn plus(schema: Value, more: List<(string, Value)>): Value {
-  return match schema {
-    Value.Fields(fields) => {
-      var out = fields
-      for (key, value) in more { out = out.put(key, value) }
-      Value.Fields(out)
-    }
-    _ => panic("a schema is an object")
-  }
-}
-
-// What a document writes in place of a type's own schema.
-fn hooksFor(xml: Map<string, Value>): jsonschema.Hooks {
-  if xml.isEmpty() { return jsonschema.Hooks { named: Some(ownSchema) } }
+// What only OpenAPI says of a type: a file in a form and a `json.Number` in place of their own schemas, a union's `discriminator`, a rule's code as
+// `x-problem-code`, and what a shape calls a type and its fields in XML.
+fn hooksFor(xml: Map<string, Value>, tag: string): jsonschema.Hooks {
+  let words: fn(Named, string): List<(string, Value)> = (named, key) => ownWords(named, key, tag, xml)
+  if xml.isEmpty() { return jsonschema.Hooks { named: Some(ownSchema), words: Some(words) } }
   return jsonschema.Hooks {
     named: Some(ownSchema),
     fieldShape: Some((of, f) => if formatted(xml, of, f.name) { asText(f.shape) } else { f.shape }),
     field: Some((of, f, schema) => inXml(xml, of, f.name, schema)),
+    words: Some(words),
   }
 }
 
 fn ownSchema(named: Named): Value? {
-  if !isOwn(named) { return None }
   // A file in a form, which is the part's content and nothing a client writes as an object.
   if named.name == shape.nameOf<http.Upload>() { return Some(Value.object([("type", text("string")), ("format", text("binary")), ("description", text("A file, as a part of the form"))])) }
-  return Some(Value.object([("type", text("number"))]))
-}
-
-fn isOwn(named: Named): bool { return named.name == shape.nameOf<http.Upload>() || named.name == shape.nameOf<json.Number>() }
-
-// The schemas, each named type's with what only OpenAPI says of it, where it says it: a union's `discriminator` after its `oneOf`, a rule's code after
-// its `description`, and the type's `xml` last.
-fn Writer.components(self): Value {
-  let Value.Fields(defs) = self.schemas.defs() else { panic("a document's schemas are an object") }
-  var out = defs
-  for named in self.types.all() {
-    if isOwn(named) { continue }
-    let key = self.schemas.key(named.name)
-    let written = defs.get(key) else { continue }
-    out = out.put(key, self.withOwn(key, named, written))
-  }
-  return Value.Fields(out)
+  if named.name == shape.nameOf<json.Number>() { return Some(Value.object([("type", text("number"))])) }
+  return None
 }
 
 // A discriminator's `mapping` is to schemas with names, which is why `jsonschema` gives each variant a schema of its own, `Delivery.Courier` for
 // `Delivery`'s: a client's generator then makes a union it can tell apart by its tag.
-fn Writer.withOwn(self, key: string, named: Named, written: Value): Value {
-  let Value.Fields(fields) = written else { return written }
-  let out = MutMap.empty<string, Value>()
-  for entry in fields.entries() {
-    out.put(entry.key, entry.value)
-    if let .Union(variants) = named.shape, entry.key == "oneOf" {
-      let mapping = MutMap.empty<string, Value>()
-      for v in variants { mapping.put(v.name, text("${REFS}${key}.${v.name}")) }
-      out.put("discriminator", Value.object([("propertyName", text(self.tag)), ("mapping", Value.Fields(mapping.freeze()))]))
-    }
-    // A rule's code comes with its message, which is in `description`.
-    if entry.key == "description" && !named.rule.code.isEmpty() { out.put("x-problem-code", text(named.rule.code)) }
+fn ownWords(named: Named, key: string, tag: string, xml: Map<string, Value>): List<(string, Value)> {
+  let out = MutList.empty<(string, Value)>()
+  if let .Union(variants) = named.shape {
+    let mapping = MutMap.empty<string, Value>()
+    for v in variants { mapping.put(v.name, text("${REFS}${key}.${v.name}")) }
+    out.push(("discriminator", Value.object([("propertyName", text(tag)), ("mapping", Value.Fields(mapping.freeze()))])))
   }
-  if !named.rule.code.isEmpty() && !out.has("x-problem-code") { out.put("x-problem-code", text(named.rule.code)) }
-  if let object = self.xml.get("${named.name} ") { out.put("xml", object) }
-  return Value.Fields(out.freeze())
+  if !named.rule.code.isEmpty() { out.push(("x-problem-code", text(named.rule.code))) }
+  if let object = xml.get("${named.name} ") { out.push(("xml", object)) }
+  return out.freeze()
 }
 
 fn isOptional(shape: Shape): bool {
@@ -577,21 +541,6 @@ fn itemsInXml(schema: Value, item: Value): Value {
   }
   if let Value.Items(members) = fields.get("oneOf") ?? Value.Null { return Value.Fields(fields.put("oneOf", Value.Items(members.map(member => itemsInXml(member, item))))) }
   return schema
-}
-
-// An object of these fields, with `first` ahead of them and required, as a problem's `status` and `code` are.
-fn Writer.objectWith(self, fields: List<Field>, first: List<(string, Value)>): Value {
-  let written = self.schema(Shape.Record(fields))
-  if first.isEmpty() { return written }
-  let properties = MutMap.empty<string, Value>()
-  let required = MutList.empty<Value>()
-  for (name, schema) in first {
-    properties.put(name, schema)
-    required.push(text(name))
-  }
-  for entry in (written.get("properties")?.fields() ?? Map.empty()).entries() { properties.put(entry.key, entry.value) }
-  for name in written.get("required")?.items() ?? [] { required.push(name) }
-  return Value.object([("type", text("object")), ("properties", Value.Fields(properties.freeze())), ("required", Value.Items(required.freeze()))])
 }
 
 fn Writer.operation(self, op: Op, shapes: Shapes, refusals: List<Shape>, id: string, problems: Shape, version: Value?): Value {
@@ -894,7 +843,7 @@ fn Writer.problem(self, key: string, doc: string, status: string?, code: string?
   if let c = code { own.push(("code", Value.object([("const", text(c))]))) }
   if let variant = tagged, !ENVELOPE.contains(self.tag) { own.push((self.tag, Value.object([("const", text(variant))]))) }
   let kept = fields.filter(f => !ENVELOPE.contains(self.casing.spell(f.name)))
-  self.schemas.define(key, described(Value.object([("allOf", Value.Items([ref(PROBLEM), self.objectWith(kept, own.freeze())]))]), doc))
+  self.schemas.define(key, described(Value.object([("allOf", Value.Items([ref(PROBLEM), self.schemas.object(kept, first: own.freeze())]))]), doc))
   return ref(key)
 }
 
