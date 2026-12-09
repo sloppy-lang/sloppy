@@ -474,7 +474,7 @@ typedef struct SlRunning {
 } SlRunning;
 
 /* What another thread gives this one. Tasks don't move, so this is how anything gets onto a thread. They're taken in the order they were sent. */
-typedef enum MessageKind { START_RUN, START_REMOTE, CANCEL_REMOTE, REMOTE_DONE, FIRE_CANCEL, WAKE_TASK, FINISH_BACKGROUND, WAKE_FD, BACKGROUND_PANIC } MessageKind;
+typedef enum MessageKind { START_RUN, START_REMOTE, CANCEL_REMOTE, REMOTE_DONE, FIRE_CANCEL, WAKE_TASK, WAKE_FD } MessageKind;
 
 typedef struct Message {
     MessageKind kind;
@@ -483,10 +483,7 @@ typedef struct Message {
     uint64_t epoch;
     Run *run;
     Remote *remote;
-    union {
-        SlCancel *cancel;
-        SlString *panic; /* for BACKGROUND_PANIC, which moves it, as nothing else holds it. Sharing a place keeps every message as small as it was */
-    };
+    SlCancel *cancel;
     SlTask *task;
     Worker *worker;
     struct Message *next;
@@ -550,7 +547,6 @@ typedef struct Sched {
     int jobs; /* on a worker, what it was given that hasn't finished, so that having nothing to do can be told from being stuck */
     int shared_waiters; /* tasks here waiting on a channel that another thread can wake */
     SlScope worker_scope;
-    SlScope *background; /* on a worker, its own tasks that are the program's, as with `background` */
 
     /* What the watchdog reads from its own thread: how many times this one has come back to choose what runs next, whether it's waiting with nothing
      * to run, and where the task it's running was started. Only this thread writes them, so a relaxed store is a plain one. */
@@ -1548,77 +1544,11 @@ __attribute__((noinline)) void sl_defer_end(SlDefer saved) {
     if (sl_unwinding != SL_UNWIND_PANIC && (t->held == 0 || saved.unwinding != SL_UNWIND_NONE)) sl_unwinding = saved.unwinding;
 }
 
-/* Tasks that belong to the program rather than to a scope, such as what keeps a pool's connections. They're started on first use, and cancelled and waited for when
- * the program or a test ends. Their scope is the main task's, wherever they're started from, so a panic in one comes out there, as from any scope it owned. */
-static SlScope *background;
-
-static _Atomic int workers_with_background;
-
-/* The first thread's, where a panic in a worker's own background task is sent, as that scope's owner on the worker never runs again. Set before the first worker starts. */
-static Sched *main_sched;
-
 /* Takes `message`, which goes after whatever `to` has been sent already. */
 static void post(Sched *to, Message message);
 
-static void scope_took_panic(SlScope *s, SlString *panic);
-
-/* A panic in a worker's own background task: on the worker, it's sent to the first thread, where it comes out as one in that thread's would. Set by a worker's first
- * background task, so that a program with none doesn't have this. Not static, or the compiler would see the one thing ever put in it and call that directly. */
-void (*sl_background_panicked)(SlString *panic);
-
-/* Once the program or a test is ending, a panic from a worker's needn't stop anything here, and only has to make the ending a panic. Its message has been said. */
-static bool tasks_finishing, worker_panicked;
-
-static void background_panicked(SlString *panic) {
-    if (sl_worker_thread) {
-        post(main_sched, (Message){.kind = BACKGROUND_PANIC, .panic = panic});
-        return;
-    }
-    if (tasks_finishing) {
-        worker_panicked = true;
-        sl_release(panic);
-        return;
-    }
-    if (!background) {
-        background = sl_scope_new();
-        background->owner = thread_task;
-    }
-    scope_took_panic(background, panic);
-}
-
-void sl_background_spawn(SlClosure *task) {
-    SlScope **own = sl_worker_thread ? &sched.background : &background;
-    if (!*own) {
-        *own = sl_scope_new();
-        (*own)->owner = thread_task;
-        if (sl_worker_thread) {
-            __atomic_store_n(&sl_background_panicked, background_panicked, __ATOMIC_RELAXED); /* by any worker, each the same */
-            atomic_fetch_add(&workers_with_background, 1);
-        }
-    }
-    sl_scope_spawn(*own, task);
-}
-
-static void workers_finish_background(void);
-
 bool sl_tasks_finish(void) {
-    tasks_finishing = true;
-    if (background) {
-        SlScope *s = background;
-        background = NULL;
-        SlDefer cleanup = sl_defer_begin();
-        sl_scope_end(s, true);
-        sl_defer_end(cleanup);
-        sl_release(s);
-    }
-    if (atomic_load(&workers_with_background) > 0) {
-        SlDefer cleanup = sl_defer_begin();
-        workers_finish_background();
-        sl_defer_end(cleanup);
-    }
-    tasks_finishing = false;
-    bool panicked = sl_unwinding == SL_UNWIND_PANIC || worker_panicked;
-    worker_panicked = false;
+    bool panicked = sl_unwinding == SL_UNWIND_PANIC;
     sl_release(main_task.panic);
     main_task.panic = NULL;
     sl_unwinding = SL_UNWIND_NONE;
@@ -1856,11 +1786,6 @@ void sl_scope_spawn(SlScope *s, SlClosure *task) {
 /* Takes `panic`. Its siblings can't succeed without it, and whoever owns the scope is told when it ends. */
 static void scope_took_panic(SlScope *s, SlString *panic) {
     scope_cancel(s);
-    if (s == sched.background) {
-        /* A worker's own, whose owner there never runs again: it's the program's, so it ends the program as one on the first thread does. */
-        __atomic_load_n(&sl_background_panicked, __ATOMIC_RELAXED)(panic);
-        return;
-    }
     if (s->panic) {
         sl_release(panic);
     } else {
@@ -2731,7 +2656,6 @@ void sl_tasks_after_fork(void) {
     }
     sched.run_head = sched.run_tail = NULL;
     sched.finished = NULL;
-    background = NULL; /* its tasks were the parent's */
     sched.timer_count = sched.cancelled_timers = sched.sleepers = 0;
     sched.fd_waiters = 0;
     sched.deadlines = NULL;
@@ -3418,7 +3342,6 @@ static void workers_ensure(int wanted) {
         sigdelset(&blocked, SIGFPE);
         sigdelset(&blocked, SIGILL);
         pthread_sigmask(SIG_SETMASK, &blocked, &previous);
-        if (worker_count == 0) main_sched = &sched; /* the first is started by the first thread, as nothing else can have crossed yet */
         while (worker_count < wanted) {
             Worker *w = &workers[worker_count++];
             pthread_t thread;
@@ -3485,43 +3408,6 @@ static void run_left(Run *r) {
     sched.jobs--;
     if (atomic_fetch_sub_explicit(&r->active, 1, memory_order_acq_rel) != 1) return;
     done_push(r->done.home, &r->done);
-}
-
-/* The program or a test is ending: this worker's own tasks go as the first thread's do. */
-static void finish_background(void *arg) {
-    Message *m = arg;
-    Run *r = m->run;
-    free(m);
-    if (sched.background) {
-        SlScope *s = sched.background;
-        s->owner = current_task; /* it's who's waiting for it */
-        SlDefer cleanup = sl_defer_begin();
-        /* Still this worker's own while it ends, so a panic as one's cancelled goes to the first thread, which is waiting for this and hears of it first. */
-        sl_scope_end(s, true);
-        sl_defer_end(cleanup);
-        sched.background = NULL;
-        sl_release(s);
-        sl_unwinding = SL_UNWIND_NONE;
-        atomic_fetch_sub(&workers_with_background, 1);
-    }
-    run_left(r);
-}
-
-static void workers_finish_background(void) {
-    const int count = atomic_load(&workers_started);
-    SlTask *self = current_task;
-    Run run = {.count = count, .done = {.task = self, .home = &sched}};
-    atomic_init(&run.active, count);
-    wake_listen();
-    self->wait = WAIT_BLOCKING;
-    sched.pool_pending++;
-    pthread_mutex_lock(&pool.mutex);
-    for (int i = 0; i < count; i++) {
-        inbox_add(workers[i].sched, (Message){.kind = FINISH_BACKGROUND, .run = &run});
-        sched_wake(workers[i].sched);
-    }
-    pthread_mutex_unlock(&pool.mutex);
-    schedule(false);
 }
 
 /* For `to`, which hears of it once it's woken. */
@@ -3596,7 +3482,6 @@ static void start_given(Message *given) {
         given = m->next;
         switch (m->kind) {
         case START_RUN:
-        case FINISH_BACKGROUND:
         case START_REMOTE: {
             SlTask *t = task_new(&sched.worker_scope);
             if (!t) die("can't map a stack for a task on another core");
@@ -3605,7 +3490,7 @@ static void start_given(Message *given) {
             t->locals = NULL;
             sched.jobs++;
             if (m->kind != START_REMOTE) {
-                t->c_fn = m->kind == START_RUN ? run_items : finish_background;
+                t->c_fn = run_items;
                 t->c_arg = m;
                 if (m->kind == START_RUN) t->where = m->run->where;
                 continue; /* it's kept, and freed when that's over */
@@ -3634,9 +3519,6 @@ static void start_given(Message *given) {
             break;
         case WAKE_FD:
             fd_wake_parked(m->fd, m->write, m->epoch);
-            break;
-        case BACKGROUND_PANIC:
-            __atomic_load_n(&sl_background_panicked, __ATOMIC_RELAXED)(m->panic);
             break;
         }
         free(m);

@@ -260,10 +260,7 @@ extern SlObj *(*sl_frames_for_core)(SlObj *frames, bool (*crosses)(SlObj *));
 /* In a new process after fork, which has to end with `_exit`: all that's left is the task that called it. */
 void sl_tasks_after_fork(void);
 
-/* Starts `task`, which it takes, as one of the program's own: it's cancelled and waited for at the end of the program, or of a test. */
-void sl_background_spawn(SlClosure *task);
-
-/* At the end of a program or test: ends the program's own tasks, frees what the main task holds, and says whether it's panicking. */
+/* At the end of a program or test: frees what the main task holds, and says whether it's panicking. */
 bool sl_tasks_finish(void);
 
 /* What tells a `blocking` C function that asks `sl_cancelled` that its task is cancelled. It's only in tasks.c as it's compiled with SL_BLOCKING_C, for a
