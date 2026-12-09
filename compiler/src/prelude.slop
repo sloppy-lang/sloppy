@@ -2785,17 +2785,18 @@ fn program.StopSignal.number(self): int { return if self is .Int { 2 } else { 15
 // sleeps, or uses a channel or anything else that waits, that panics, and so does changing this same `Atom` inside it. `trySend` doesn't wait, so it and `close` are fine, as are
 // database calls, which block everything instead. A panic in it leaves the old value. `workers` are threads, so they all see the same one.
 // An `Atom` on a cycle, as one holding a function that uses it, is never collected once it has gone to another core.
-opaque type Atom<T> = { cell: $Erased, leaf: bool }
-mutable type $AtomCell<T> = { var value: T, var changes: int }
+opaque type Atom<T> = { cell: $Erased }
+// `leaf` is whether it's an `Atom.leaf`, which is in the cell so that an `Atom` is no bigger than a pointer.
+mutable type $AtomCell<T> = { var value: T, var changes: int, leaf: bool = false }
 
-fn Atom.new(value: T): Atom<T> { return Atom { cell: $as<$AtomCell<T>, $Erased>($AtomCell { value, changes: 0 }), leaf: false } } // holding `value`, which must be immutable
+fn Atom.new(value: T): Atom<T> { return Atom { cell: $as<$AtomCell<T>, $Erased>($AtomCell { value, changes: 0 }) } } // holding `value`, which must be immutable
 
 // An `Atom` that can be changed from inside any other's `update`, for a library's own bookkeeping, as a cache's place in its eviction line or a span's state,
 // which code the library runs inside a caller's `update` may need to change. Once it has gone to another core, its `update`, `modify` and `set` take a lock that's
 // always taken last. So what's given to its `update` or `modify` can't change another `Atom` or a `SharedMap` that has gone to another core, leaf or not, which
 // panics, as changing this same one inside does, and as waiting inside any `update` does. Reading one is fine, and so is adding to a `Counter`. Apart from
 // that it's an `Atom` like any other, at the same cost.
-fn Atom.leaf(value: T): Atom<T> { return Atom { cell: $as<$AtomCell<T>, $Erased>($AtomCell { value, changes: 0 }), leaf: true } }
+fn Atom.leaf(value: T): Atom<T> { return Atom { cell: $as<$AtomCell<T>, $Erased>($AtomCell { value, changes: 0, leaf: true }) } }
 fn Atom.get(self): T { // what it holds now
   let cell = $as<$Erased, $AtomCell<T>>(self.cell)
   $atomRead(self.cell)
@@ -2807,12 +2808,12 @@ fn Atom.set(self, value: T) { // replaces what it holds
   let cell = $as<$Erased, $AtomCell<T>>(self.cell)
   if $isShared(self.cell) {
     $markShared(() => { let _ = value })
-    if self.leaf { $atomAloneBegin(self.cell) } else { $atomWriteBegin(self.cell) }
+    if cell.leaf { $atomAloneBegin(self.cell) } else { $atomWriteBegin(self.cell) }
     $atomRead(self.cell)
     cell.value = value
     cell.changes += 1
     $atomReadDone(self.cell)
-    if self.leaf { $atomAloneEnd(self.cell) } else { $atomWriteEnd(self.cell) }
+    if cell.leaf { $atomAloneEnd(self.cell) } else { $atomWriteEnd(self.cell) }
     return
   }
   cell.value = value
@@ -2820,13 +2821,12 @@ fn Atom.set(self, value: T) { // replaces what it holds
 }
 fn Atom.update(self, f: mutable fn(T): T) { let _ = self.modify(value => (f(value), true)) } // replaces what it holds with what `f` makes of it; `f` can't give way: see `Atom`
 // `update` that also returns something, as in `let id = next.modify(n => (n + 1, n))`.
-fn Atom.modify<R>(self, f: mutable fn(T): (T, R)): R { return self.$modifyBy(f, self.leaf) }
-fn Atom.$modifyBy<R>(self, f: mutable fn(T): (T, R), alone: bool): R {
+fn Atom.modify<R>(self, f: mutable fn(T): (T, R)): R {
   let cell = $as<$Erased, $AtomCell<T>>(self.cell)
   let shared = $isShared(self.cell)
-  if shared { if alone { $atomAloneBegin(self.cell) } else { $atomWriteBegin(self.cell) } }
+  if shared { if cell.leaf { $atomAloneBegin(self.cell) } else { $atomWriteBegin(self.cell) } }
   defer {
-    if shared { if alone { $atomAloneEnd(self.cell) } else { $atomWriteEnd(self.cell) } }
+    if shared { if cell.leaf { $atomAloneEnd(self.cell) } else { $atomWriteEnd(self.cell) } }
   }
   let seen = cell.changes
   var out: R? = None

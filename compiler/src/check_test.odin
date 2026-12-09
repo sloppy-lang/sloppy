@@ -3139,7 +3139,7 @@ pays_nothing_for_logging :: proc(t: ^testing.T, paths: []string) -> int {
 	from, to := strings.index(full, CUT_FROM), strings.index(full, CUT_TO)
 	testing.expect(t, from > 0 && to > from, "the prelude should say where to cut")
 	// New things go at the end of it, and this is one more of them.
-	also := to + strings.index(full[to:], "// `TaskLocal.holding` in two halves")
+	also := to + strings.index(full[to:], "// `holding` in two halves")
 	also_to := also + strings.index(full[also:], "\n}\n") + 3
 	testing.expect(t, also > to && also_to > also, "the prelude should say where to cut")
 	shorter := strings.concatenate({full[:from], full[to:also], full[also_to:]})
