@@ -1504,18 +1504,18 @@ fn $numbered(text: string): $Wire { return $Wire.Number($as<string, Numeral>(tex
 fn $marshalNumeral(value: Numeral): $Wire { return $Wire.Text(value.text) }
 fn $unmarshalNumeral(wire: $Wire, d: $Decoding): Numeral? {
   let raw = $unmarshal<string>(wire, d) else { return None }
-  return match Numeral(raw) {
-    Ok(numeral) => Some(numeral)
-    Err(_) => {
-      d.problem("invalid", "this has to be a number as JSON writes one, such as `-12.5e3`")
-      None
-    }
+  // Its rule, asked here, as `Numeral(raw)` would make a `Refusal` that's only thrown away: a reader says what it says itself.
+  if isNumeral(raw) {
+    return Some($as<string, Numeral>(raw))
   }
+  d.problem("invalid", "this has to be a number as JSON writes one, such as `-12.5e3`")
+  return None
+  // and a `Numeral` is only its text, so it's made as `$numbered` makes one
 }
 fn $writeJsonNumeral(value: Numeral, out: $JsonOut) { sl_json_text(out, value.text) }
 fn $readJsonNumeral(r: $JsonIn): Numeral? {
   let text = sl_json_in_text(r) else { return None }
-  return match Numeral(text) { Ok(numeral) => Some(numeral), Err(_) => None }
+  return if isNumeral(text) { Some($as<string, Numeral>(text)) } else { None } // its rule, asked as `$unmarshalNumeral` asks it
 }
 
 // The tree by the name every format's code has for it: what a type's `$marshal` makes and its `$unmarshal` reads is a `json.Value`, so
@@ -2438,7 +2438,7 @@ fn $readJsonValue(r: $JsonIn): Value? {
   }
   if next == 0x6E { return if sl_json_in_null(r) { .Null } else { None } }
   let number = sl_json_in_number_or_text(r) else { return None }
-  return match Numeral(number) { Ok(numeral) => .Number(numeral), Err(_) => None }
+  return if isNumeral(number) { .Number($as<string, Numeral>(number)) } else { None } // its rule, asked as `$readJsonNumeral` asks it
 }
 
 // What a new type is made of, which is the same in memory. A new type of a list has no other way back to the list.
