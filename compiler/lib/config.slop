@@ -26,6 +26,7 @@
 // profiles are `app.prod.yaml`, a variant is its name or a map with `type`, as in JSON, and the rest is the same. With `import std/toml`, a file whose name
 // ends in `.toml` is read the same way.
 import std/json
+import std/build
 import std/collections { MutMap, Map }
 import std/env
 import std/fs
@@ -54,7 +55,7 @@ pub type File<T: Marshal>(string) where fileProblem<T>(self)
 // What's wrong in the file and in each profile's over it, as `load` would say it. A setting that isn't given isn't wrong here, as another layer or the
 // environment may give it.
 fn fileProblem<T: Marshal>(path: string): string? {
-  if !$askedInABuild() { return None }
+  if !build.inABuild() { return None }
   let types = shape.types()
   let shape = shape.outline<T>(types)
   let problems = MutList.empty<string>()

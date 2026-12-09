@@ -1,0 +1,14 @@
+import std/build
+
+// `build.inABuild()` is `true` in what a build runs to check a rule, and nowhere else.
+fn onlyInABuild(text: string): string? {
+  if build.inABuild() { return "refused in a build: ${text}" }
+  return None
+}
+
+type Checked(string) where onlyInABuild(self)
+
+fn main(args: List<string>) {
+  print(Checked("x").value) // error: this isn't a valid `Checked`: refused in a build: x
+  print("${Checked(args.length.toString()).isOk()}")
+}

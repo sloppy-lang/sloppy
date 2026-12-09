@@ -1,0 +1,14 @@
+// `build.Files.of`, the files a program makes by hand, as the compiler makes `build.files`, and `build.inABuild`, which is `false` in the program itself.
+import std/build
+
+fn file(name: string, text: string): build.File { return build.File { name, bytes: text.toBytes(), tag: "\"${name}\"" } }
+
+fn main() {
+  let none = build.Files.of([])
+  print("${none.names()} ${debug(none.text("index.html"))}") // expect: [] None
+  let page = build.Files.of([file("index.html", "<p>hi</p>"), file("assets/app.js", "go()"), file("index.html", "<p>again</p>")])
+  // The last of two with the same name is the one there.
+  print("${page.names().length} ${page.text("index.html") ?? ""} ${page.file("assets/app.js")?.tag ?? ""}") // expect: 2 <p>again</p> "assets/app.js"
+  print("${page.under("assets").names()} ${page.under("assets/").text("app.js") ?? ""} ${debug(page.get("app.js"))}") // expect: ["app.js"] go() None
+  print("${build.inABuild()}") // expect: false
+}

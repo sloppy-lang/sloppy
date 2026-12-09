@@ -1174,7 +1174,7 @@ Binder :: struct {
 	names:      map[string]Scenario_Name,
 	runs:       [dynamic]Scenario_Run, // each test's, in the order they're written
 	// What the step being called is written in a table as: each path its cells set, and where that cell is, as `line:column`, with ""
-	// for the table itself. See `gherkin.$placed`.
+	// for the table itself. See `gherkin.placed`.
 	places:     [dynamic][2]string,
 	gherkin:    string, // what this package calls `std/gherkin`, which is `gherkin` unless an import says another name
 	lines:      [dynamic]Step_Line, // see `Step_Line`
@@ -1442,10 +1442,10 @@ call_step :: proc(b: ^Binder, line: ^G_Step, values: map[string]^G_Cell) {
 
 	// Each argument is placed where the line says it: a hole's value in the hole, and the rest on the line.
 	if found.gives != nil do put(b, named != "" ? fmt.tprintf("let $named_%s = ", named) : "let _ = ", line.at, line.end)
-	// A step that takes a table is called through `gherkin.$placed`, which says at the table's cells where a failure's fields are.
+	// A step that takes a table is called through `gherkin.placed`, which says at the table's cells where a failure's fields are.
 	placed := found.result && found.takes == .Table && b.gherkin != ""
 	clear(&b.places)
-	put(b, fmt.tprintf("%s%s%s(", found.result ? "try " : "", placed ? fmt.tprintf("%s.$placed(", b.gherkin) : "", found.fn.name), line.at, line.end)
+	put(b, fmt.tprintf("%s%s%s(", found.result ? "try " : "", placed ? fmt.tprintf("%s.placed(", b.gherkin) : "", found.fn.name), line.at, line.end)
 	for p, i in found.params {
 		if i > 0 do put(b, ", ", line.at, line.end)
 		switch p.input {
@@ -1489,7 +1489,7 @@ call_step :: proc(b: ^Binder, line: ^G_Step, values: map[string]^G_Cell) {
 			put(b, fmt.tprintf("$named_%s", word), at, end)
 		}
 	}
-	// One string, written out, so a call that passes costs a pointer more: see `gherkin.$placed`.
+	// One string, written out, so a call that passes costs a pointer more: see `gherkin.placed`.
 	if placed {
 		whole := strings.builder_make(context.temp_allocator)
 		strings.write_string(&whole, path_at(c.file, b.src.base))

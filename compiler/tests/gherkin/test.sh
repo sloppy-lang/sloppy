@@ -210,10 +210,10 @@ said "$work/out" "placed.feature:13:9: count: that is too long" && pass "a field
 check "an error with no fields is said as it was" sh -c "grep -q 'placed.feature:18: test failed with an error: .no lines' '$work/out' && ! grep -q '^[^ ]*placed.feature:19:[0-9]*: ' '$work/out'"
 check "and a step with no table is called as it was" sh -c "grep -q 'placed.feature:21: test failed with an error: anything: not placed' '$work/out' && ! grep -q 'placed.feature:2[01]:[0-9]*: anything' '$work/out'"
 "$sloppy" emit-c --tests "$placed" >"$work/placed.c" 2>"$work/err"
-check "a step that takes a table is called through what places its failure" grep -q '__placed' "$work/placed.c"
+check "a step that takes a table is called through what places its failure" grep -q '_f_placed' "$work/placed.c"
 printf '%s\n' 'Feature: Plain' '  Scenario: No table' '    When a step with no table fails' >"$placed/placed.feature"
 "$sloppy" emit-c --tests "$placed" >"$work/placed.c" 2>"$work/err"
-check "and a program whose scenarios use no table has none of it" sh -c "[ -s '$work/placed.c' ] && ! grep -q '__placed' '$work/placed.c'"
+check "and a program whose scenarios use no table has none of it" sh -c "[ -s '$work/placed.c' ] && ! grep -q '_f_placed' '$work/placed.c'"
 
 # A field a problem names is looked for under itself before around it: the cells of `home`, of the item `lines[1]`, and of the row `[1]`.
 fields=$work/fields

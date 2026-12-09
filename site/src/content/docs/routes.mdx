@@ -204,6 +204,7 @@ What a client sees of a record, and what it may change, are [views and changes](
 - A TLS private key protected by a password isn't supported. `bind` returns an error naming the file, and never asks on the terminal.
 - A server has one certificate. A client that asks for another name by SNI still gets that one, and checking it is up to the client.
 - `.static` doesn't answer `Range` requests. It never serves `.well-known`, as it skips every path part that starts with `.`.
+- `.static` serves a directory from disk, or the files of [`build.files`](/library/build), embedded in the program. `build.Files.of([build.File { ... }])` makes such a set by hand, as for a test of what serves it.
 - `.receive` and `.duplex` are only on an `App` so far, not on an `Api` or a `Group`. An `Api` route can't go through an upload's parts itself, and a client made by `openapi.client` can't send a form yet.
 - There's no way yet to say a route is gone from a later API version.
 

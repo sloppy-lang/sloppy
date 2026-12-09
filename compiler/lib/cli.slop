@@ -21,6 +21,7 @@
 // a field doesn't compile.
 //
 // If the type is a union, each variant is a subcommand: `Build(BuildOptions)` or `Test { only: string? }` is `tool build ...` or `tool test ...`.
+import std/build
 import std/collections { Map, MutMap }
 import std/io { stderr }
 import std/shape { Field, Shape, Types }
@@ -441,7 +442,7 @@ fn specMistakes(top: Shape, positional: List<string>, short: List<(string, strin
 
 // What's wrong with the fields `positional` names, as the build that reads a written-out list says it: see `Positionals`.
 fn positionalProblem<T: Marshal>(names: List<string>): string? {
-  if !$askedInABuild() { return None }
+  if !build.inABuild() { return None }
   let types = shape.types()
   let mistakes = specMistakes(resolved(shape.outline<T>(types), types), names, [], types)
   return if mistakes.isEmpty() { None } else { Some(mistakes.join("\n")) }
@@ -449,7 +450,7 @@ fn positionalProblem<T: Marshal>(names: List<string>): string? {
 
 // The same for `short`: see `Shorts`.
 fn shortsProblem<T: Marshal>(pairs: List<(string, string)>): string? {
-  if !$askedInABuild() { return None }
+  if !build.inABuild() { return None }
   let types = shape.types()
   let mistakes = specMistakes(resolved(shape.outline<T>(types), types), [], pairs, types)
   return if mistakes.isEmpty() { None } else { Some(mistakes.join("\n")) }

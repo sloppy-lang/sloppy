@@ -120,7 +120,7 @@ fn main() {
 }
 ```
 
-At runtime, the `Err` names the rule, `skuProblem(self)`, and not the text. A function run at compile time can read files, but can't change them or reach a network.
+At runtime, the `Err` names the rule, `skuProblem(self)`, and not the text. A function run at compile time can read files, but can't change them or reach a network. `build.inABuild()`, from `import std/build`, is `true` only there, for a rule about a file that the running program reads for itself and answers for with a `Result`.
 
 `SLOPPY_RULES_IN_A_BUILD=0` makes every rule that calls a function wait until the program runs. So does a machine with no C compiler, or one where the sandbox (Landlock and seccomp on Linux) isn't available.
 

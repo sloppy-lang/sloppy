@@ -10,7 +10,7 @@ import "core:strings"
 
 // `let page = build.files("web/dist")`: every file under a directory, in the program itself. The directory is read here, before the package
 // is checked, and the call is given what it's made of, as `Call.made`: a list of the files, each `$embed("/the/whole/path", "<hash>")`, as
-// `build.$files([build.File { name: "index.html", bytes: $embed(...), tag: "\"<hash>\"" }, ...])`, written where the call is. The checker
+// `build.Files.of([build.File { name: "index.html", bytes: $embed(...), tag: "\"<hash>\"" }, ...])`, written where the call is. The checker
 // checks that, and the code generator makes it in place of the call, which stays as it's written for the editor to find its names in.
 //
 // The code generator makes each `$embed` an immortal `Bytes` defined in a C file of its own, whose bytes are C23's `#embed` of the file (see
@@ -116,7 +116,7 @@ embedded_files :: proc(pkg: ^Package, d: ^Const_Decl) -> bool {
 	slice.sort_by(found[:], proc(a, b: os.File_Info) -> bool {return a.fullpath < b.fullpath})
 
 	b := strings.builder_make(context.temp_allocator)
-	fmt.sbprintf(&b, "%s.$files([", qualifier.name)
+	fmt.sbprintf(&b, "%s.Files.of([", qualifier.name)
 	total: i64
 	for f, i in found {
 		if !strings.has_prefix(f.fullpath, root) || len(f.fullpath) <= len(root) + 1 do continue
@@ -148,7 +148,7 @@ embedded_files :: proc(pkg: ^Package, d: ^Const_Decl) -> bool {
 @(private = "file")
 failed_quietly :: proc(pkg: ^Package, d: ^Const_Decl, qualifier: string) -> bool {
 	call := &d.value.v.(Call)
-	call.made = parse_generated_expr(pkg.file, fmt.tprintf("%s.$files([])", qualifier), d.value.pos, d.value.end, new(File_AST))
+	call.made = parse_generated_expr(pkg.file, fmt.tprintf("%s.Files.of([])", qualifier), d.value.pos, d.value.end, new(File_AST))
 	return true
 }
 

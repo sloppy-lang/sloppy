@@ -18,7 +18,7 @@
 //
 // A rule checked at compile time, a `where` that calls a function, runs the same way: it can't reach a network or change a file, and it can
 // read one. The clock, randomness and environment variables can change between checks, so a rule that reads one can return different results
-// from one check to the next. Its results aren't kept, so each check runs it again.
+// from one check to the next. Its results aren't kept, so each check runs it again. `inABuild` tells it whether it's running there.
 //
 // `let page = build.files("web/dist")` is every file under a directory, in the program itself: see `files`.
 import std/collections { Map, MutMap }
@@ -28,6 +28,11 @@ import std/collections { Map, MutMap }
 pub type PackageSource = { source: string }
 
 pub fn PackageSource.of(source: string): PackageSource { return PackageSource { source } } // the package this source is
+
+// Whether this is the program a build runs to check `where` rules, and not the program itself. It's for a rule about what's there when the program is
+// built, as a file's contents are, which the running program reads for itself and answers for with a `Result`: `if !build.inABuild() { return None }`
+// passes everything once the program runs, as `config.File` does. In the program itself it's always `false`.
+pub fn inABuild(): bool { return $askedInABuild() }
 
 // Every file under `dir`, read at compile time and embedded in the program, so it needs nothing beside it at runtime. It's all of a top-level `let`:
 //
@@ -57,7 +62,9 @@ pub type File = { name: string, bytes: Bytes, tag: string }
 // The files that `files` embedded, by name. `http`'s `.static` sends them, and `get` and `text` read one.
 pub opaque type Files = { byName: Map<string, File> }
 
-pub fn $files(all: List<File>): Files { // what the compiler makes of a call of `files`
+// The files of `all`, by name, the last of any two with the same name. A call of `files` is made into one of these by the compiler, with each file
+// read at compile time, and a program can make one too, as for a test of what serves them.
+pub fn Files.of(all: List<File>): Files {
   let byName = MutMap.empty<string, File>()
   for file in all { byName.put(file.name, file) }
   return Files { byName: byName.freeze() }

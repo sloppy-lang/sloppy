@@ -16,7 +16,7 @@ a_hit_isnt_marked	compiler/lib/cache.slop	Some(e with { used: true })	Some(e wit
 passed_over_for_good	compiler/lib/cache.slop	        return Some(e with { place: next, used: false })	        return Some(e with { place: next, used: true })
 stale_but_used_is_passed_over	compiler/lib/cache.slop	    let next = if seen.used && !late {	    let next = if seen.used {
 no_room_made_before_it_comes_in	compiler/lib/cache.slop	    self.makeRoom(weight)	    self.makeRoom(0)
-eviction_keeps_the_weight	compiler/lib/cache.slop	      __countUp(self.weight, -entry.weight)	      __countUp(self.weight, entry.weight - entry.weight)
+eviction_keeps_the_weight	compiler/lib/cache.slop	      self.weight.add(-entry.weight)	      self.weight.add(entry.weight - entry.weight)
 too_heavy_is_tried_anyway	compiler/lib/cache.slop	  if weight > self.max {	  if weight > self.max && weight < 0 {
 a_place_passed_before_its_entry	compiler/lib/cache.slop	    if placed && self.head.get() > place && self.take(key, place)	    if placed && !self.line.has(place) && self.take(key, place)
 a_moved_entrys_place_passed	compiler/lib/cache.slop	    if moved && self.head.get() > next && self.take(key, next)	    if moved && !self.line.has(next) && self.take(key, next)

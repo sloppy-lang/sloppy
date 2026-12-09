@@ -22,7 +22,7 @@ interface SaysWhere for FoundIn, ProblemIn { fn $rendered(self, pathForm: PathFo
 // or the table. A scenario's test calls a step through this only when the step takes a table. `places` is one string written out in the
 // program, so a step that passes costs nothing more: the `.feature` file's path on its first line, then a line for each cell, its path, as
 // `home.city`, a tab and `line:column`, with the table itself as the path "".
-pub fn $placed<T, E>(result: Result<T, E>, places: string): Result<T, E> {
+pub fn placed<T, E>(result: Result<T, E>, places: string): Result<T, E> {
   if let Err(why) = result {
     match why {
       found: SaysWhere => sayPlaces(found.$rendered(PathForm.Accessor, Casing.AsWritten, "type"), readPlaces(places))
