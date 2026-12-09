@@ -1,0 +1,11 @@
+// A database, the record its column of JSON holds, and changes of a record with one, all public, for a package that imports this one.
+pub schema People sqlite {
+  create table people (id integer primary key, name text not null, home text);
+}
+
+pub type Home: Marshal = { street: string, city: string, floor: int? }
+pub type Person = { id: int, name: string, home: Home? }
+pub type Move: Marshal = changes Person { name, home { city, floor } }
+pub type Listed: Marshal = changes Person { name, home { street, city } }
+
+column people.home in People: Home

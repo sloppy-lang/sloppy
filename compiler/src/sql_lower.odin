@@ -4271,7 +4271,7 @@ set_items :: proc(l: ^Lower, q: ^Sql_Query, table: string, from, to, number: int
 		q.set_expanded = false
 		return nil, nil, true
 	}
-	x := Set_Expansion{l = l, q = q, at = at, rel = rel, relation = relation, from = home}
+	x := Set_Expansion{l = l, q = q, at = at, rel = rel, relation = relation, from = home, row = d}
 
 	// Down to what's taken whole: a change of a required record is its fields, and the last can be of an optional one, whose `Clear`
 	// then writes NULL to each column it would have set.
@@ -4307,6 +4307,7 @@ set_items :: proc(l: ^Lower, q: ^Sql_Query, table: string, from, to, number: int
 			set_helpers(l)
 		}
 		reached = inner
+		x.row = inner
 	}
 	if reached != nil && (!rules_hold(&x, reached) || !expand_change(&x, reached, access, reach)) do return nil, nil, false
 	if len(x.items) == 0 do return nil, nil, refuse_set(l, q, at, fmt.tprintf("`%s` sets nothing", d.name), "")
@@ -4425,6 +4426,7 @@ Set_Expansion :: struct {
 	rel:      ^sql.Relation,
 	relation: string, // as written
 	from:     ^Package, // where the change is declared, if it isn't here
+	row:      ^Type_Decl, // the change whose fields are the table's columns, of the record a row is read as
 	items:    [dynamic]Set_Item,
 	names:    int, // closures' parameters so far
 }
@@ -4494,7 +4496,14 @@ rule_allows :: proc(x: ^Set_Expansion, d: ^Type_Decl, field: string) -> bool {
 	for r in reads do read = read || r == field
 	if !read do return true
 	owner, shown := written_change(d, field)
-	return refuse_set(x.l, x.q, x.at, fmt.tprintf("`%s` can set `%s`, which `%s`'s rule reads, and an `update` straight from a change never asks that rule", owner, shown, target.name), fmt.tprintf("Load the `%s`, `applyTo` it and write what that gives, or make the rule a `check` in the schema.", target.name))
+	return refuse_set(x.l, x.q, x.at, fmt.tprintf("`%s` can set `%s`, which `%s`'s rule reads, and an `update` straight from a change never asks that rule", owner, shown, target.name), fmt.tprintf("Load the `%s`, `applyTo` it and write what that gives, or make the rule a `check` in the schema.", row_named(x)))
+}
+
+// The record a row is read as, which is what's loaded to `applyTo` a change of it: `Event`, where the rule may be one of a `Span` inside it.
+@(private = "file")
+row_named :: proc(x: ^Set_Expansion) -> string {
+	if x.row.derived != nil && x.row.derived.target != nil do return named_here(target_package(x, x.row), x.row.derived.target.name)
+	return x.row.name
 }
 
 // A change inside another has a name nobody wrote, as `MoveSpotSpot` for `spot { zip }` in `MoveSpot`, so a message names the change that
@@ -4574,11 +4583,8 @@ expand_document :: proc(x: ^Set_Expansion, d: ^Type_Decl, f: Field_Decl, column:
 	l := x.l
 	target := inner.derived.target
 	if target == nil do return false // what it's of wasn't found, which is said where it's declared
-	// The record the change is of, as this file would name it, and the package it's declared in.
 	of_pkg := target_package(x, inner)
-	of, _ := type_expr_text(inner.derived.of)
-	if strings.has_prefix(of, "$") do of = target.name
-	of = named_here(of_pkg, of)
+	of := record_named(x, inner)
 	bound, document := document_decl(l, column.type, origin_of(x, column))
 	owner, shown := written_change(d, f.name)
 	// The column has to hold that record itself: another package's `Home` is another type, whatever it's called.
@@ -4614,11 +4620,20 @@ expand_document :: proc(x: ^Set_Expansion, d: ^Type_Decl, f: Field_Decl, column:
 		inside.prefix = fmt.aprintf("%s$sqlIn(%s, (%s) => ", reach.prefix, value, access)
 		inside.suffix = strings.concatenate({")", reach.suffix})
 	}
-	if l.engine == .Postgres do return json_leaves(x, column.name, inner, access, inside)
-	// One `json_set`, which replaces what's at each path whole, whatever its JSON is, and stores a JSON `null` as a `null`, as `applyTo`
-	// and an `insert` do. A path that's NULL is passed over, so what's past the end of what's sent changes nothing. Each record that's
-	// merged into is first made an empty object where the row's isn't an object, as a missing one or a `null`, and it creates whatever's
-	// missing on the way to a path. The parameter is read where `$` is.
+	if l.engine == .Postgres {
+		if !json_leaves(x, column.name, inner, access, inside) do return false
+	} else {
+		json_set_item(x, column, kind, value, access, reach, inner)
+	}
+	return made_where_missing(x, d, f, column, kind, inner)
+}
+
+// SQLite's: one `json_set`, which replaces what's at each path whole, whatever its JSON is, and stores a JSON `null` as a `null`, as
+// `applyTo` and an `insert` do. A path that's NULL is passed over, so what's past the end of what's sent changes nothing. Each record that's
+// merged into is first made an empty object where the row's isn't an object, as a missing one or a `null`, and it creates whatever's
+// missing on the way to a path. The parameter is read where `$` is.
+@(private = "file")
+json_set_item :: proc(x: ^Set_Expansion, column: ^sql.Column, kind: Set_Kind, value, access: string, reach: Set_Reach, inner: ^Type_Decl) {
 	edits, levels := 0, 0
 	made := json_edits(x, inner, access, "$", &edits, &levels)
 	if edits == 0 && levels == 0 do edits = 1
@@ -4636,7 +4651,95 @@ expand_document :: proc(x: ^Set_Expansion, d: ^Type_Decl, f: Field_Decl, column:
 	if column.not_null do sql = fmt.aprintf("coalesce(%s, %s)", sql, column.name)
 	texts := strings.split(fmt.aprintf("%s = %s", column.name, sql), "\x00")
 	append(&x.items, Set_Item{before = texts[0], between = texts[1:len(texts) - 1], after = texts[len(texts) - 1], value = strings.concatenate({reach.prefix, made, reach.suffix})})
+}
+
+// "an `Address`" or "a `Home`", for a message, by how a name usually sounds: "a `User`", and "an `Update`".
+@(private = "file")
+a_named :: proc(name: string) -> string {
+	an := len(name) > 0 && strings.index_byte("aeioAEIO", name[0]) >= 0
+	an ||= len(name) > 1 && (name[0] == 'U' || name[0] == 'u') && strings.index_byte("aeiousy", name[1]) < 0 && !strings.has_prefix(name[1:], "ni")
+	return fmt.tprintf("%s `%s`", an ? "an" : "a", name)
+}
+
+// The record a change is of, as this file would name it.
+@(private = "file")
+record_named :: proc(x: ^Set_Expansion, change: ^Type_Decl) -> string {
+	target := change.derived.target
+	if target == nil do return change.name
+	of, _ := type_expr_text(change.derived.of)
+	if strings.has_prefix(of, "$") do of = target.name
+	return named_here(target_package(x, change), of)
+}
+
+// An `update` straight from a change loads nothing, so where a record it merges into is missing, it makes one of only what the change
+// sets: with nothing to say it has every field a record needs, and without asking its rule. A change that can't make the record, or of one
+// that has a rule, can only spoil a missing one, so it's refused, as is a required record in a column that can be NULL, which is the
+// program's type saying it's always there when it isn't. A change that lists all a record needs, sent without some of it, is let by, and
+// found wanting when the record is read back.
+@(private = "file")
+made_where_missing :: proc(x: ^Set_Expansion, d: ^Type_Decl, f: Field_Decl, column: ^sql.Column, kind: Set_Kind, inner: ^Type_Decl) -> bool {
+	owner, shown := written_change(d, f.name)
+	if kind == .Nested && !column.not_null {
+		record := record_named(x, inner)
+		holder := d.derived != nil && d.derived.target != nil ? named_here(target_package(x, d), d.derived.target.name) : d.name
+		why := fmt.tprintf("`%s` can change what's in `%s`, which %s always has, and `%s.%s` can be NULL, so an `update` straight from it would make %s of only what it sets", owner, shown, a_named(holder), x.relation, column.name, a_named(record))
+		return refuse_set(x.l, x.q, x.at, why, fmt.tprintf("Make `%s.%s` `not null`, or `%s` %s.", x.relation, column.name, f.name, a_named(fmt.tprintf("%s?", record))))
+	}
+	if kind == .Maybe {
+		if why := unmade(x, inner, owner, shown); why != "" {
+			return refuse_set(x.l, x.q, x.at, why, fmt.tprintf("Load the `%s`, `applyTo` it and write what that gives.", row_named(x)))
+		}
+	}
+	return made_inside(x, inner, column, nil)
+}
+
+// Each optional record inside a column's, at any depth: one a change can't make, or with a rule, is refused. `path` is the fields from
+// the column to here.
+@(private = "file")
+made_inside :: proc(x: ^Set_Expansion, d: ^Type_Decl, column: ^sql.Column, path: []string) -> bool {
+	for g in d.fields {
+		kind, inner := change_kind(x, g)
+		if kind == .Plain || inner == nil do continue
+		at := slice.concatenate([][]string{path, {g.name}})
+		if kind == .Maybe {
+			owner, shown := written_change(d, g.name)
+			if why := unmade(x, inner, owner, shown); why != "" {
+				test: string
+				if x.l.engine == .Postgres {
+					test = fmt.tprintf("jsonb_typeof(%s #> '{{%s}}') = 'object'", column.name, strings.join(at, ","))
+				} else {
+					test = fmt.tprintf("json_type(%s, '$.%s') = 'object'", column.name, strings.join(at, "."))
+				}
+				help := fmt.tprintf("Load the `%s`, `applyTo` it and write what that gives, or write `%s`'s assignment out yourself, in an `update` whose `where` says `%s`, so a row without one is left as it is.", row_named(x), column.name, test)
+				return refuse_set(x.l, x.q, x.at, why, help)
+			}
+		}
+		if !made_inside(x, inner, column, at) do return false
+	}
 	return true
+}
+
+// Why a change of an optional record can't be written where the record is missing, as `shown` in what `owner` changes: it can't make one,
+// or what it would make has a rule, its own or one of a record that's always in it, that nothing asks. "" if it can be.
+@(private = "file")
+unmade :: proc(x: ^Set_Expansion, change: ^Type_Decl, owner, shown: string) -> string {
+	record := record_named(x, change)
+	if change.derived.cannot_make {
+		return fmt.aprintf("`%s` can't make %s from nothing, and an `update` straight from it would make one where `%s` is missing, of only what it sets", owner, a_named(record), shown)
+	}
+	ruled :: proc(x: ^Set_Expansion, change: ^Type_Decl) -> ^Type_Decl {
+		if target := change.derived.target; target != nil && target.rule != nil do return target
+		for g in change.fields {
+			if kind, inner := change_kind(x, g); kind == .Nested && inner != nil {
+				if found := ruled(x, inner); found != nil do return found
+			}
+		}
+		return nil
+	}
+	if found := ruled(x, change); found != nil {
+		return fmt.aprintf("`%s` can make %s where `%s` is missing, and an `update` straight from a change never asks `%s`'s rule of one it makes", owner, a_named(record), shown, found.name)
+	}
+	return ""
 }
 
 // The package that declares the record a change is of: where the change is, unless checking found it in another.

@@ -1,0 +1,71 @@
+import std/sql { Db }
+
+// An `update` straight from a change loads nothing, so where a record it merges into is missing, it would make one of only what the change
+// sets. Where that can only spoil the record, it's refused: a required record in a column that can be NULL, an optional one, at any depth,
+// whose change can't make it, and one with a rule, which nothing would ask.
+schema sqlite {
+  create table users (id integer primary key, name text not null, home text, work text not null, spot text, job text, flat text);
+  create table events (id integer primary key, span text not null);
+  create table boxes (id integer primary key, wrap text not null);
+}
+type Geo: Marshal = { lat: int, lon: int }
+type Address: Marshal = { line: string, city: string, geo: Geo? }
+type Home: Marshal = { street: string, city: string, floor: int?, address: Address? }
+type Work: Marshal = { company: string, address: Address? }
+type Spot: Marshal = { city: string, floor: int? } where self.floor != None
+type Job: Marshal = { title: string, floor: int? }
+type Room: Marshal = { size: int?, name: string } where self.size != None
+type Flat: Marshal = { street: string, room: Room }
+type User = { id: int, name: string, home: Home?, work: Work, spot: Spot?, job: Job, flat: Flat? }
+type UpdateUser = changes User { name, home { city, floor } }
+type MoveJob = changes User { job { title, floor } }
+type Relocate = changes User { work { address { city } } }
+type Deeper = changes User { work { address { line, city, geo { lat } } } }
+type MoveHome = changes User { home { street, city, address { line } } }
+type MoveLater = changes User { home: LaterHome }
+type LaterHome = changes Home { city }
+type MoveSpot = changes User { spot { city } }
+type MoveFlat = changes User { flat { street, room { name } } }
+type Box = { patch: UpdateUser }
+type Span: Marshal = { starts: int, ends: int } where self.starts <= self.ends
+type Event = { id: int, span: Span }
+type MoveSpan = changes Event { span { starts } }
+type Wrap<T>: Marshal = { city: string, value: T }
+type Wrapping: Marshal = { label: string?, inner: Wrap<int?>? }
+type Boxed = { id: int, wrap: Wrapping }
+type MoveWrap = changes Boxed { wrap { inner { city } } }
+column users.home: Home
+column users.work: Work
+column users.spot: Spot
+column users.job: Job
+column users.flat: Flat
+column events.span: Span
+column boxes.wrap: Wrapping
+
+// A required record in a column that can be NULL, whatever the change lists.
+fn a(db: Db, patch: MoveJob) { return db.sql { update users set ${patch} where id = 1 } } // error: `MoveJob` can change what's in `job`, which a `User` always has, and `users.job` can be NULL, so an `update` straight from it would make a `Job` of only what it sets
+
+// An optional record whose change can't make it: the column itself, a change of it alone, a named change declared after, and one whose
+// type is only known once it's checked.
+fn b(db: Db, patch: UpdateUser) { return db.sql { update users set ${patch} where id = 1 } } // error: `UpdateUser` can't make a `Home` from nothing, and an `update` straight from it would make one where `home` is missing, of only what it sets
+fn b2(db: Db, patch: UpdateUser) { return db.sql { update users set ${patch.home} where id = 1 } } // error: Load the `User`, `applyTo` it and write what that gives.
+fn b3(db: Db, patch: MoveLater) { return db.sql { update users set ${patch} where id = 1 } } // error: `MoveLater` can't make a `Home` from nothing
+fn b4(db: Db, box: Box) { return db.sql { update users set ${box.patch} where id = 1 } } // error: `UpdateUser` can't make a `Home` from nothing
+
+// One below the column, one level and two down.
+fn c(db: Db, patch: Relocate) { return db.sql { update users set ${patch} where id = 1 } } // error: `Relocate` can't make an `Address` from nothing, and an `update` straight from it would make one where `work.address` is missing, of only what it sets
+fn c3(db: Db, patch: Deeper) { return db.sql { update users set ${patch} where id = 1 } } // error: `Deeper` can't make a `Geo` from nothing, and an `update` straight from it would make one where `work.address.geo` is missing
+fn c4(db: Db, patch: MoveHome) { return db.sql { update users set ${patch} where id = 1 } } // error: `MoveHome` can't make an `Address` from nothing, and an `update` straight from it would make one where `home.address` is missing
+
+// An optional record with a rule, its own or one of a record that's always in it, which nothing asks of one that's made.
+fn d(db: Db, patch: MoveSpot) { return db.sql { update users set ${patch} where id = 1 } } // error: `MoveSpot` can make a `Spot` where `spot` is missing, and an `update` straight from a change never asks `Spot`'s rule of one it makes
+fn d2(db: Db, patch: MoveFlat) { return db.sql { update users set ${patch} where id = 1 } } // error: `MoveFlat` can make a `Flat` where `flat` is missing, and an `update` straight from a change never asks `Room`'s rule of one it makes
+
+// The record to load is the row's, where the rule is of one inside it.
+fn e(db: Db, patch: MoveSpan) { return db.sql { update events set ${patch} where id = 1 } } // error: Load the `Event`, `applyTo` it and write what that gives, or make the rule a `check` in the schema.
+
+// What a change can make is worked out from the record's declaration, where `value` is a `T` and has to be there, so a `Wrap<int?>` is
+// taken to need it too, as `applyTo` takes it.
+fn g(db: Db, patch: MoveWrap) { return db.sql { update boxes set ${patch} where id = 1 } } // error: `MoveWrap` can't make a `Wrap<int?>` from nothing
+
+fn main() {}
