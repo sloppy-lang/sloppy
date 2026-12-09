@@ -175,7 +175,7 @@ Gen :: struct {
 	sees_of:   map[^Fn_Info]Seen_Of, // what `sees` found
 	shows_apart: map[string]string, // the functions that show a type holding a variant its methods are made for, by its key: see `need_show`
 	cut_shows: map[string]string, // the functions `debug` with limits shows each type with, by its key: see `need_cut`
-	debug_alone: ^Fn_Info, // `debug` without its limits: see `debug_alone`
+	as_it_was: map[^Fn_Info]^Fn_Info, // `debug` without its limits: see `as_it_was`
 	cut_used:  bool, // `debug` was given a limit, so the program has runtime/cut.c
 	sees_cycle: bool, // `sees` met a function it's still working out, so what it found may not be all yet
 	embeds:    map[string]string, // what `$embed`s reached define, by their C names, from the paths of their files: see embedded.odin
@@ -2354,28 +2354,35 @@ is_debug :: proc(f: ^Fn_Info) -> bool {
 	return f != nil && f.owner == nil && f.library == "prelude" && f.name == "debug"
 }
 
-// Whether a call of `debug` gives it any limit, as `debug(x, depth: 2)` does.
+// A prelude built-in that has taken parameters since it was first written: how many it had then, after `self`, and what tells the instance given the
+// new ones apart. `debug` took limits. It's 0 for any other.
 @(private = "file")
-gives_a_limit :: proc(slots: []^Expr) -> bool {
-	for slot, i in slots do if i > 0 && slot != nil do return true
+grew_params :: proc(f: ^Fn_Info) -> (had: int, apart: string) {
+	if is_debug(f) do return 1, " with limits"
+	return 0, ""
+}
+
+// Whether a call gives anything past the first `had` parameters, as `debug(x, depth: 2)` does.
+@(private = "file")
+gives_past :: proc(slots: []^Expr, had: int) -> bool {
+	for slot, i in slots do if i >= had && slot != nil do return true
 	return false
 }
 
-// `debug` as it was before it took limits, of only the value: what a call that gives none calls, so its C is what it was. One with limits is
-// another instance, shown by `need_cut`'s functions.
+// A built-in as it was before it took more parameters, of only those it had (`grew_params`): what a call that gives none of the new ones calls, so
+// its C is what it was. One that gives any is another instance: `debug`'s is shown by `need_cut`'s functions.
 @(private = "file")
-debug_alone :: proc(f: ^Fn_Info) -> ^Fn_Info {
-	if g.debug_alone == nil {
-		decl := new(Fn_Decl)
-		decl^ = f.decl^
-		decl.args = f.decl.args[:1]
-		alone := new(Fn_Info)
-		alone^ = f^
-		alone.decl, alone.params = decl, f.params[:1]
-		alone.borrow_state, alone.borrows = .Unchecked, nil
-		g.debug_alone = alone
-	}
-	return g.debug_alone
+as_it_was :: proc(f: ^Fn_Info, had: int) -> ^Fn_Info {
+	if kept, ok := g.as_it_was[f]; ok do return kept
+	decl := new(Fn_Decl)
+	decl^ = f.decl^
+	decl.args = f.decl.args[:had]
+	kept := new(Fn_Info)
+	kept^ = f^
+	kept.decl, kept.params = decl, f.params[:had]
+	kept.borrow_state, kept.borrows = .Unchecked, nil
+	g.as_it_was[f] = kept
+	return kept
 }
 
 // The body of `debug` given limits: what it shows of the value, as `interpolate_call` with `inside`, cut short as it's written. A limit
@@ -4124,7 +4131,7 @@ find_instance :: proc(f: ^Fn_Info, from, to: []^Type) -> ^Instance {
 	identity := strings.builder_make(context.temp_allocator)
 	sbprintf(&identity, "fn %s:%s.%s", f.library == "prelude" ? f.library : (f.library != "" ? tprintf("std/%s", f.library) : (f.pkg != nil ? since_package_id(f.pkg) : "")), f.owner != nil ? f.owner.name : f.default_of != nil ? f.default_of.name : "", f.name)
 	for t, i in concrete do sbprintf(&identity, ",%s%s", type_key(t), parts[i])
-	if is_debug(f) && len(f.params) > 1 do strings.write_string(&identity, " with limits") // apart from `debug_alone`'s, which has the name it had
+	if had, apart := grew_params(f); had > 0 && len(f.params) > had do strings.write_string(&identity, apart) // apart from `as_it_was`'s, which has the name it had
 	inst.name = aprintf("fn_%d_%s", content_id("fn", strings.to_string(identity)), c_field(f.name)) // two generated in one place, such as an engine's queries, go in order
 	params := make([dynamic]^Type)
 	if f.has_self {
@@ -7862,7 +7869,7 @@ finish_call :: proc(e: ^Expr, res: Res_Call, f: ^Fn_Info, to: []^Type, receiver,
 
 	g.at = e // what asked for it, if it's new
 	slots := res.slots
-	if is_debug(f) && !gives_a_limit(slots) do f, slots = debug_alone(f), slots[:min(1, len(slots))]
+	if had, _ := grew_params(f); had > 0 && !gives_past(slots, had) do f, slots = as_it_was(f, had), slots[:min(had, len(slots))]
 	inst := instance_called(f, res.from, to)
 	offset := f.has_self ? 1 : 0
 	params := inst.params[offset:]
@@ -9925,7 +9932,7 @@ builtin_lends :: proc(f: ^Fn_Info) -> (mask: u8, leaf: bool) {
 		return 1, true
 	case ".$holdStill": // the runtime calls what it's given and keeps none of it, so a closure written in the call goes on the stack: see `gen_call`
 		return 1, false
-	case ".debug": // with limits, which runtime/cut.c is lent; without, it's the one `debug_alone` makes, and its C is as it was
+	case ".debug": // with limits, which runtime/cut.c is lent; without, it's the one `as_it_was` makes, and its C is as it was
 		if len(f.params) > 1 do return 1, false
 	}
 	return 0, false
@@ -10357,8 +10364,8 @@ lends_in_place :: proc(v: Call, res: Res_Call, index: int) -> bool {
 @(private = "file")
 lends_param :: proc(res: Res_Call, index: int) -> bool {
 	if is_bound_call(res) do return true
-	// `debug` with no limit given is `debug_alone`'s, which isn't lent anything.
-	if is_debug(res.f) && !gives_a_limit(res.slots) do return false
+	// `debug` with no limit given is `as_it_was`'s, which isn't lent anything.
+	if is_debug(res.f) && !gives_past(res.slots, 1) do return false
 	return param_borrowed(res.f, index)
 }
 
