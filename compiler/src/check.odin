@@ -8628,6 +8628,107 @@ variant_or_named :: proc(info: ^Named_Info, args: []^Type, index: int) -> ^Type 
 	return variant_type(info, args, index)
 }
 
+@(private = "file")
+is_scope :: proc(t: ^Type) -> bool {
+	t := prune(t)
+	return t != nil && t.kind == .Named && t.info == c.prelude.types["Scope"]
+}
+
+// The parameter that's a `Scope` with no default, if the argument at its place can't be one, and what's given fits the parameters after it. That's a
+// call from before the function took a scope, which works out the same with the scope put in.
+@(private = "file")
+left_out_scope :: proc(v: Call, params: []Param_Info, block_at: int) -> int {
+	at := -1
+	for p, i in params {
+		if is_scope(p.type) && !p.has_default {
+			at = i
+			break
+		}
+	}
+	if at < 0 do return -1
+	given := 0
+	for arg in v.args {
+		if arg.name == params[at].name do return -1
+		if arg.name == "" do given += 1
+	}
+	room := len(params) - 1 - (block_at >= 0 ? 1 : 0)
+	if given > room do return -1
+	// The argument that would go there, by position.
+	position := 0
+	for arg in v.args {
+		if arg.name != "" do break
+		if position == block_at do position += 1
+		if position == at do return can_be_scope(arg.value) ? -1 : at
+		position += 1
+	}
+	return -1
+}
+
+// Whether what's written could be a `Scope`, before it's checked: a name of one, or anything whose type can't be told yet. A function, a literal or a variant
+// can't.
+@(private = "file")
+can_be_scope :: proc(e: ^Expr) -> bool {
+	#partial switch x in e.v {
+	case Ident:
+		b := lookup(x.name)
+		return b == nil || b.type == nil || is_scope(b.type)
+	case Call:
+		// A call of a function whose return type is written, which says what it is.
+		name, is_name := x.callee.v.(Ident)
+		if !is_name || lookup(name.name) != nil do return true
+		f, found := fn_in_scope(name.name, x.callee.pos, x.callee.end, quiet = true)
+		return !found || f.ret == nil || is_scope(f.ret) || prune(f.ret).kind == .Var
+	case Lambda, Int_Lit, Char_Lit, Float_Lit, String_Lit, Bool_Lit, List_Lit, Record_Lit, Dot_Name, Range_Expr:
+		return false
+	}
+	return true
+}
+
+// The innermost scope in view where a call is: a `scope s { ... }` around it, or a parameter that's a `Scope`.
+@(private = "file")
+scope_in_view :: proc() -> string {
+	for s := c.scope; s != nil; s = s.parent {
+		#reverse for named in s.bindings {
+			if named.binding != nil && is_scope(named.binding.type) do return named.name
+		}
+	}
+	return ""
+}
+
+// What's said of a call that leaves out its `Scope`: where to get one, and, inside `scope s { ... }`, the fix that passes `s`.
+@(private = "file")
+scope_missing :: proc(e: ^Expr, v: Call, params: []Param_Info, at: int, label: string) {
+	message := fmt.tprintf("`%s` needs a value for `%s`, the scope that what it starts runs in", label, params[at].name)
+	held := scope_in_view()
+	if held == "" {
+		error(e.pos, e.end, message, fmt.tprintf("Call it inside `scope s {{ ... }}` and pass `s`, and what it starts ends when that scope does, or pass a `Scope` the caller gives. %s", params_help(label, params)))
+		return
+	}
+	d := error(e.pos, e.end, message, fmt.tprintf("Pass `%s`, the scope this is in, and what it starts ends when that scope does. %s", held, params_help(label, params)))
+	// Where it goes: before what's given after its place, or after what's given before it, or alone in the brackets.
+	text := checked_text()
+	position := 0
+	for arg in v.args {
+		if arg.name != "" || position >= at {
+			start := arg.name != "" ? arg.pos.offset : arg.value.pos.offset
+			fixed(d, start, start, fmt.tprintf("%s, ", held))
+			return
+		}
+		position += 1
+	}
+	if len(v.args) > 0 {
+		last := v.args[len(v.args) - 1]
+		end := last.end > 0 ? last.end : last.value.end
+		fixed(d, end, end, fmt.tprintf(", %s", held))
+		return
+	}
+	// No arguments: just inside the brackets, which are the first after the function's name and any type arguments.
+	open := strings.index_byte(text[v.callee.end:min(len(text), e.end)], '(')
+	if open < 0 do return
+	if close := strings.index_byte(text[v.callee.end + open:min(len(text), e.end)], ')'); close < 0 || strings.trim_space(text[v.callee.end + open + 1:v.callee.end + open + close]) != "" do return
+	fixed(d, v.callee.end + open + 1, v.callee.end + open + 1, held)
+}
+
 // The same call with its positional arguments first.
 @(private = "file")
 reordered_call :: proc(v: Call, label: string, params: []Param_Info) -> string {
@@ -8765,6 +8866,8 @@ bind_arguments :: proc(e: ^Expr, v: Call, params: []Param_Info, label: string, f
 	}
 	positional := 0
 	seen_named, misplaced, overflow := false, false, false
+	// A `Scope` left out, as in a call written before the function took one: what's given goes to the parameters after it, so the one error is that it's missing.
+	scope_left := left_out_scope(v, params, block_at)
 	// Which argument went to which parameter by position, to check what has to be passed by name.
 	placed := make([dynamic][2]int, context.temp_allocator)
 	for arg, at in v.args {
@@ -8775,6 +8878,8 @@ bind_arguments :: proc(e: ^Expr, v: Call, params: []Param_Info, label: string, f
 				continue
 			}
 			// The trailing block already holds its parameter, so positions go past it.
+			if positional == block_at do positional += 1
+			if positional == scope_left do positional += 1
 			if positional == block_at do positional += 1
 			if positional >= len(params) {
 				given := v.trailing != nil ? len(v.args) + 1 : len(v.args)
@@ -8832,6 +8937,10 @@ bind_arguments :: proc(e: ^Expr, v: Call, params: []Param_Info, label: string, f
 	}
 	for p, i in params {
 		if slots[i] == nil && !p.has_default && !misplaced && !went_nowhere {
+			if is_scope(p.type) {
+				scope_missing(e, v, params, i, label)
+				continue
+			}
 			error(e.pos, e.end, fmt.tprintf("`%s` needs a value for `%s`", label, p.name), params_help(label, params))
 		}
 	}

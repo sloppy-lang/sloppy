@@ -70,6 +70,10 @@ A task that never waits can't be stopped. A long loop can call `yield()` now and
 
 <Figure id="scope-and-cancel" />
 
+## What a library starts in a scope
+
+What runs on its own after a call returns, as a pool's keepers do, runs in a scope the caller passes: `Pool.new(s, ...)`, `process.onSignal(s, ...)`, `dbus.session(s)`, `client.duplex(s, ...)` and `notify.connect(s, ...)`, and a function of a program's own that takes a `Scope`. What it started is stopped when the body of `s` is left, and `s` waits for it, so none of it outlives the scope. A call that leaves the scope out is an error, and inside `scope s { ... }` its help says to pass `s`, which `sloppy fix` writes.
+
 ## Stopping one piece of work
 
 A `Cancel`, from `import std/tasks`, stops work without ending the task that runs it. `c.run(work)` runs the work on this task, and `c.cancel()`, from any task, stops it at its next wait. `Cancel.after(d)` cancels itself once `d` has passed:

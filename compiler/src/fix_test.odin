@@ -290,3 +290,42 @@ sloppy_fix_makes_what_fulfils_an_interface_pub :: proc(t: ^testing.T) {
 	code, output = sloppy_in(dir, "run", ".")
 	testing.expectf(t, code == 0 && output == "B 900 true row 3\n", "exit %d:\n%s", code, output)
 }
+
+// A call that leaves out a `Scope`, as one written before the function took it, gets the one around it, whether the function's std's or the program's
+// own. Outside any scope there's nothing to pass, so it says where to get one and changes nothing.
+@(test)
+a_scope_left_out_is_the_one_around_it :: proc(t: ^testing.T) {
+	dir := "build/fix_scope"
+	_ = os.remove_all(dir)
+	defer os.remove_all(dir)
+	testing.expect(t, os.make_directory_all(dir) == nil)
+	path := fmt.aprintf("%s/a.slop", dir)
+	wrong := "import std/process\n\nfn watch(s: Scope, every: int, then: fn()) {\n  s.spawn(() => {\n    sleep(Duration.millis(every))\n    then()\n  })\n}\n\nfn started(s: Scope) {\n  s.spawn(() => print(\"started\"))\n}\n\nfn kept(within: Scope) {\n  watch(5, () => print(\"kept\"))\n}\n\nfn main() {\n  scope s {\n    process.onSignal(.Usr1, () => print(\"usr1\"))\n    started()\n    scope inner {\n      watch(every: 1, then: () => print(\"inner\"))\n    }\n    kept(s)\n  }\n}\n"
+	right := "import std/process\n\nfn watch(s: Scope, every: int, then: fn()) {\n  s.spawn(() => {\n    sleep(Duration.millis(every))\n    then()\n  })\n}\n\nfn started(s: Scope) {\n  s.spawn(() => print(\"started\"))\n}\n\nfn kept(within: Scope) {\n  watch(within, 5, () => print(\"kept\"))\n}\n\nfn main() {\n  scope s {\n    process.onSignal(s, .Usr1, () => print(\"usr1\"))\n    started(s)\n    scope inner {\n      watch(inner, every: 1, then: () => print(\"inner\"))\n    }\n    kept(s)\n  }\n}\n"
+	testing.expect(t, os.write_entire_file(path, wrong) == nil)
+	code, output := sloppy_in(dir, "check", "a.slop")
+	testing.expectf(t, code == 1 && strings.contains(output, "a.slop:20:5: error: `process.onSignal` needs a value for `s`, the scope that what it starts runs in") && strings.contains(output, "help: Pass `s`, the scope this is in, and what it starts ends when that scope does.") && strings.contains(output, "Pass `inner`") && strings.contains(output, "Pass `within`") && strings.contains(output, "4 errors"), "one error a call, with nothing after. exit %d:\n%s", code, output)
+	code, output = sloppy_in(dir, "fix", "a.slop")
+	testing.expectf(t, code == 0 && strings.contains(output, "fixed 4 errors"), "exit %d:\n%s", code, output)
+	data, _ := os.read_entire_file(path, context.allocator)
+	testing.expect_value(t, string(data), right)
+	code, output = sloppy_in(dir, "run", "a.slop")
+	testing.expectf(t, code == 0 && strings.contains(output, "started\n") && strings.contains(output, "inner\n") && strings.contains(output, "kept\n"), "exit %d:\n%s", code, output)
+
+	// With no scope around it, there's no fix: the help says where one comes from, and the file stays as it was.
+	outside := "fn started(s: Scope) {\n  s.spawn(() => print(\"started\"))\n}\n\nfn main() {\n  started()\n}\n"
+	testing.expect(t, os.write_entire_file(path, outside) == nil)
+	code, output = sloppy_in(dir, "fix", "a.slop")
+	testing.expectf(t, code == 1 && strings.contains(output, "a.slop:6:3: error: `started` needs a value for `s`, the scope that what it starts runs in") && strings.contains(output, "help: Call it inside `scope s { ... }` and pass `s`, and what it starts ends when that scope does, or pass a `Scope` the caller gives.") && strings.contains(output, "1 error left"), "exit %d:\n%s", code, output)
+	data, _ = os.read_entire_file(path, context.allocator)
+	testing.expect_value(t, string(data), outside)
+
+	// An argument whose type says it isn't a scope moves along, and one that is stays where it is, so the error is about what's left out after it.
+	testing.expect(t, os.write_entire_file(path, "fn started(s: Scope, n: int) {\n  s.spawn(() => print(\"${n}\"))\n}\n\nfn main() {\n  scope s {\n    let n = 5\n    started(n)\n  }\n}\n") == nil)
+	code, output = sloppy_in(dir, "fix", "a.slop")
+	data, _ = os.read_entire_file(path, context.allocator)
+	testing.expectf(t, code == 0 && string(data) == "fn started(s: Scope, n: int) {\n  s.spawn(() => print(\"${n}\"))\n}\n\nfn main() {\n  scope s {\n    let n = 5\n    started(s, n)\n  }\n}\n", "exit %d:\n%s\n%s", code, output, string(data))
+	testing.expect(t, os.write_entire_file(path, "fn started(s: Scope, n: int) {\n  s.spawn(() => print(\"${n}\"))\n}\n\nfn main() {\n  scope s {\n    started(s)\n  }\n}\n") == nil)
+	code, output = sloppy_in(dir, "check", "a.slop")
+	testing.expectf(t, code == 1 && strings.contains(output, "error: `started` needs a value for `n`\n") && strings.contains(output, "1 error"), "exit %d:\n%s", code, output)
+}

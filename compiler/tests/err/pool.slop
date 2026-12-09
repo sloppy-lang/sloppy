@@ -15,3 +15,15 @@ fn aConnection(s: Scope, path: string) {
   let _ = pool
 }
 
+// Its tasks are a scope's, which a call from before it took one leaves out.
+fn inAScope(path: string) {
+  scope s {
+    let pool = Pool.new(s, () => Db.open(path)) // error: `Pool.new` needs a value for `s`, the scope that what it starts runs in
+    let _ = pool
+  }
+}
+
+fn outsideAny(path: string) {
+  let pool = Pool.new(() => Db.open(path), max: 2) // error: `Pool.new` needs a value for `s`, the scope that what it starts runs in
+  let _ = pool
+}
