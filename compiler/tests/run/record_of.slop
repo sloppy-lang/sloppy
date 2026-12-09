@@ -75,7 +75,8 @@ fn main(args: List<string>) {
   print("${named<Shape>("Circle")} ${named<Shape>("Moved")} ${named<Shape>("Dot")}") // expect: Ok(Circle { radius: 7 }) Ok(Moved(7, "seven")) Ok(Dot)
 
   let span = Span { from: 4, to: n } else e {
-    print(e.message()) // expect: this isn't a valid `Span`, which has to satisfy `self.to >= self.from`
+    print("${e.code}: ${e.message}") // expect: invalid: this value isn't valid
+    print("${e}") // expect: this isn't a valid `Span`, which has to satisfy `self.to >= self.from`
     return
   }
   print(debug(span))

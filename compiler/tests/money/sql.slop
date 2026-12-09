@@ -39,7 +39,7 @@ test "a row whose amount has more places than its currency is an error" {
   let _ = db.sql { insert into prices (amount, currency) values (1.005, 'NOK') }.expect("insert")
   let back = load(db)
   assert back.isErr()
-  if let Err(e) = back { assert e.message() == "the amount has more places than its currency has" }
+  if let Err(e) = back { assert e.message() == "reading a price: the amount has more places than its currency has" }
 }
 
 test "a row whose code isn't a currency is an error" {
