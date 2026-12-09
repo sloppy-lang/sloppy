@@ -121,12 +121,20 @@ run_fix :: proc(args: []string) -> int {
 		fix_only = args[1]
 		args = args[2:]
 	}
-	if len(args) == 0 do return fix_project()
+	// What `fix_project` gives each package, which is that package alone even when it's the project's root.
+	part := len(args) >= 1 && args[0] == "--part"
+	if part do args = args[1:]
+	if len(args) == 0 do return fix_project(".")
 	if len(args) != 1 || strings.has_prefix(args[0], "-") {
 		fmt.eprintln("usage: sloppy fix [--only CODE] [PATH]")
 		return 2
 	}
 	path := args[0]
+	// The project's own directory is the whole project, as no path is, and not only the package of the files beside its `sloppy.scoop`.
+	if !part && path_is_dir(path) {
+		whole, err := absolute_path(path, context.temp_allocator)
+		if err == nil && find_project_root(path) == whole do return fix_project(path)
+	}
 	applied := 0
 	for _ in 0 ..< 32 {
 		file := load_file(path)
@@ -173,8 +181,8 @@ run_fix :: proc(args: []string) -> int {
 // Each package in its own process, as `sloppy lint` does; only packages with something to report are named. A package's tests are only
 // checked with it, so this moves a whole project, tests and all, where fixing from its entry point wouldn't.
 @(private = "file")
-fix_project :: proc() -> int {
-	root := find_project_root(".")
+fix_project :: proc(from: string) -> int {
+	root := find_project_root(from)
 	if root == "" {
 		fmt.eprintln("sloppy: there's no `sloppy.scoop` here or above, so say what to fix: `sloppy fix FILE`, or a directory that's a package.")
 		return 2
@@ -183,7 +191,7 @@ fix_project :: proc() -> int {
 	said := false
 	for target in project_package_paths(root) {
 		exit_if_told_to_stop()
-		command := fix_only != "" ? []string{os.args[0], "fix", "--only", fix_only, shown_path(target)} : []string{os.args[0], "fix", shown_path(target)}
+		command := fix_only != "" ? []string{os.args[0], "fix", "--only", fix_only, "--part", shown_path(target)} : []string{os.args[0], "fix", "--part", shown_path(target)}
 		runs := run_children({command}, capture = true)
 		run := runs[0]
 		if run.cant_start != "" {

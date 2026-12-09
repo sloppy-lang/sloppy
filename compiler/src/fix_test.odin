@@ -254,6 +254,36 @@ sloppy_fix_only_fixes_what_it_is_told_to :: proc(t: ^testing.T) {
 	testing.expectf(t, code == 1 && string(data) == "fn main() {\n  let a = 1\n  let b: string = 2\n  print(\"${a} ${b}\")\n}\n" && strings.contains(output, "1 error left"), "exit %d:\n%s\n%s", code, output, string(data))
 }
 
+// The project's own directory is the whole project, as no path is, though it's a package too: `sloppy fix .` at the root fixes `src` and the files beside
+// `sloppy.scoop`, and `sloppy fix src` only `src`.
+@(test)
+sloppy_fix_at_the_root_fixes_the_project :: proc(t: ^testing.T) {
+	dir := "build/fix_root"
+	_ = os.remove_all(dir)
+	defer os.remove_all(dir)
+	testing.expect(t, os.make_directory_all(fmt.aprintf("%s/src", dir)) == nil)
+	wrong := "import json\n\nfn main() {\n  print(json.encode(1))\n}\n"
+	right := "import std/json\n\nfn main() {\n  print(json.encode(1))\n}\n"
+	main := fmt.aprintf("%s/src/main.slop", dir)
+	beside := fmt.aprintf("%s/service.slop", dir)
+	testing.expect(t, os.write_entire_file(fmt.aprintf("%s/sloppy.scoop", dir), "// the root\n") == nil)
+	testing.expect(t, os.write_entire_file(main, wrong) == nil)
+	testing.expect(t, os.write_entire_file(beside, wrong) == nil)
+	code, output := sloppy_in(dir, "fix", ".")
+	testing.expectf(t, code == 0 && strings.contains(output, "src:\nfixed 1 error") && strings.contains(output, ".:\nfixed 1 error"), "exit %d:\n%s", code, output)
+	data, _ := os.read_entire_file(main, context.allocator)
+	testing.expect_value(t, string(data), right)
+	data, _ = os.read_entire_file(beside, context.allocator)
+	testing.expect_value(t, string(data), right)
+
+	testing.expect(t, os.write_entire_file(main, wrong) == nil)
+	testing.expect(t, os.write_entire_file(beside, wrong) == nil)
+	code, output = sloppy_in(dir, "fix", "src")
+	testing.expectf(t, code == 0 && output == "fixed 1 error\n", "exit %d:\n%s", code, output)
+	data, _ = os.read_entire_file(beside, context.allocator)
+	testing.expect_value(t, string(data), wrong)
+}
+
 // `--only` takes a code an error can have, and says which those are when it's given another.
 @(test)
 fix_only_takes_a_code_errors_have :: proc(t: ^testing.T) {
