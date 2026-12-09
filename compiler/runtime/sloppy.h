@@ -189,8 +189,10 @@ void sl_atom_value_lock(void *cell);
 void sl_atom_value_unlock(void *cell);
 void sl_atom_write_begin(void *cell); /* an `update` or `set` on a shared `Atom`. It can start a panic, and then there's nothing to end */
 void sl_atom_write_end(void *cell);
-void sl_atom_alone_begin(void *cell); /* the same, for an `Atom.leaf`, whose lock is taken last: nothing else can be changed while it is held */
-void sl_atom_alone_end(void *cell);
+/* An `Atom`'s: `sl_atom_write_begin`'s, or for an `Atom.leaf` the lock that's taken last, while which nothing else can be changed. It's the runtime that chooses,
+ * so that an `Atom` costs a program the same whether or not it has a leaf. */
+void sl_atom_change_begin(void *cell, bool leaf);
+void sl_atom_change_end(void *cell, bool leaf);
 
 void sl_cycles_use(const SlCycleType *types, int count);
 void sl_weak_slot_drop(SlObj *o);

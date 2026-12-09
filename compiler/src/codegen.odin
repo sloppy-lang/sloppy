@@ -11151,10 +11151,10 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 		return "  sl_atom_write_begin(sl_a0);\n  sl_release(sl_a0);\n  return 0;\n", true
 	case ".$atomWriteEnd":
 		return "  sl_atom_write_end(sl_a0);\n  sl_release(sl_a0);\n  return 0;\n", true
-	case ".$atomAloneBegin":
-		return "  sl_atom_alone_begin(sl_a0);\n  sl_release(sl_a0);\n  return 0;\n", true
-	case ".$atomAloneEnd":
-		return "  sl_atom_alone_end(sl_a0);\n  sl_release(sl_a0);\n  return 0;\n", true
+	case ".$atomChangeBegin":
+		return "  sl_atom_change_begin(sl_a0, sl_a1);\n  sl_release(sl_a0);\n  return 0;\n", true
+	case ".$atomChangeEnd":
+		return "  sl_atom_change_end(sl_a0, sl_a1);\n  sl_release(sl_a0);\n  return 0;\n", true
 	case ".$parallelStart":
 		g.needs_tasks = true
 		g.needs_shares = true

@@ -373,7 +373,11 @@ void sl_atom_write_end(void *cell) {
 enum { SL_ATOM_ALONE_LOCKS = 64 };
 static pthread_mutex_t sl_atom_alone[SL_ATOM_ALONE_LOCKS] = {[0 ... SL_ATOM_ALONE_LOCKS - 1] = PTHREAD_MUTEX_INITIALIZER};
 
-void sl_atom_alone_begin(void *cell) {
+void sl_atom_change_begin(void *cell, bool leaf) {
+    if (!leaf) {
+        sl_atom_write_begin(cell);
+        return;
+    }
     if (sl_atom_leaf_writing) {
         sl_check_failed(sl_where, SL_INSIDE_LEAF);
         return;
@@ -382,7 +386,11 @@ void sl_atom_alone_begin(void *cell) {
     sl_atom_leaf_writing = true;
 }
 
-void sl_atom_alone_end(void *cell) {
+void sl_atom_change_end(void *cell, bool leaf) {
+    if (!leaf) {
+        sl_atom_write_end(cell);
+        return;
+    }
     sl_atom_leaf_writing = false;
     pthread_mutex_unlock(&sl_atom_alone[sl_atom_lock_of(cell) % SL_ATOM_ALONE_LOCKS]);
 }

@@ -2808,12 +2808,12 @@ fn Atom.set(self, value: T) { // replaces what it holds
   let cell = $as<$Erased, $AtomCell<T>>(self.cell)
   if $isShared(self.cell) {
     $markShared(() => { let _ = value })
-    if cell.leaf { $atomAloneBegin(self.cell) } else { $atomWriteBegin(self.cell) }
+    $atomChangeBegin(self.cell, cell.leaf)
     $atomRead(self.cell)
     cell.value = value
     cell.changes += 1
     $atomReadDone(self.cell)
-    if cell.leaf { $atomAloneEnd(self.cell) } else { $atomWriteEnd(self.cell) }
+    $atomChangeEnd(self.cell, cell.leaf)
     return
   }
   cell.value = value
@@ -2824,9 +2824,9 @@ fn Atom.update(self, f: mutable fn(T): T) { let _ = self.modify(value => (f(valu
 fn Atom.modify<R>(self, f: mutable fn(T): (T, R)): R {
   let cell = $as<$Erased, $AtomCell<T>>(self.cell)
   let shared = $isShared(self.cell)
-  if shared { if cell.leaf { $atomAloneBegin(self.cell) } else { $atomWriteBegin(self.cell) } }
+  if shared { $atomChangeBegin(self.cell, cell.leaf) }
   defer {
-    if shared { if cell.leaf { $atomAloneEnd(self.cell) } else { $atomWriteEnd(self.cell) } }
+    if shared { $atomChangeEnd(self.cell, cell.leaf) }
   }
   let seen = cell.changes
   var out: R? = None
@@ -3043,8 +3043,8 @@ fn $atomRead(cell: $Erased)
 fn $atomReadDone(cell: $Erased)
 fn $atomWriteBegin(cell: $Erased)
 fn $atomWriteEnd(cell: $Erased)
-fn $atomAloneBegin(cell: $Erased)
-fn $atomAloneEnd(cell: $Erased)
+fn $atomChangeBegin(cell: $Erased, leaf: bool) // `$atomWriteBegin`, or for an `Atom.leaf` its lock that's taken last
+fn $atomChangeEnd(cell: $Erased, leaf: bool)
 
 // Any value, which only the code that made it can get back with `$as`.
 type $Erased = {}
