@@ -79,6 +79,18 @@ In the image the program runs in:
 
 `sloppy build --release --target T` cross-compiles with `zig cc`, for `aarch64-macos`, `aarch64-linux-musl` or `x86_64-linux-musl`. A musl target gives one static file, and a Mac program comes out signed. `--target` refuses a program that links a library through pkg-config: Gooey, TLS and the databases. Build those on the machine they're for. There's no Windows target.
 
+## On an older Linux
+
+A program built without `--static` uses the libc of the machine it runs on, which has to be as new as what the program was built to ask of it. Built with glibc, that's glibc 2.34 at least, and for most programs built with glibc 2.38 or newer it's 2.38, whose `strtol` its headers ask for. `readelf -V app` lists what a program needs, as `GLIBC_2.38` and the like.
+
+A release build built with glibc 2.36 or newer also needs 2.36. Its relocations are packed: the pointers in its constant data, which are set as it starts, take a small part of the room, and a server is 2 to 3% smaller. glibc sets them that way from 2.36, and an older glibc refuses to start the program, saying
+
+```
+./app: /lib/x86_64-linux-gnu/libc.so.6: version `GLIBC_ABI_DT_RELR' not found (required by ./app)
+```
+
+`sloppy build --release --no-packed-relocs` builds it without them. That's for a glibc older than 2.36 that has everything else the program needs. A machine you don't control is what `--static` is for: a static program sets its own pointers, with the libc it has in it, so it needs nothing of the machine's glibc, and its relocations are packed too. A build is only packed where the compiler has seen such a program start, so a machine whose glibc is older than 2.36 builds programs that aren't.
+
 ## Upgrade
 
 In the checkout:

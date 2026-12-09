@@ -53,7 +53,7 @@ sloppy build books.slop
 sloppy build --release -o shelf books.slop
 ```
 
-`build` only compiles, to `./books` here, or to `-o` if given. `--release` is `-O2`, stripped, with unreachable code left out. Without it a build is `-O0`, like `run`. `--release -g` keeps symbols and full debug information.
+`build` only compiles, to `./books` here, or to `-o` if given. `--release` is `-O2`, stripped, with unreachable code left out. Built with glibc 2.36 or newer, its relocations are packed, so it needs 2.36 to start, and `--no-packed-relocs` leaves them as they were, for an older glibc: [On an older Linux](/docs/install#on-an-older-linux) says more. Without `--release` a build is `-O0`, like `run`. `--release -g` keeps symbols and full debug information.
 
 `--sanitize` on `build`, `run` and `test` builds with AddressSanitizer and UBSan, and doesn't work on musl. `sloppy run --tsan` builds with ThreadSanitizer, for code on several cores. `sloppy emit-c FILE` prints the generated C, and `sloppy emit-c --tests FILE` the C of the test program.
 
