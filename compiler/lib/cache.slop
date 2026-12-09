@@ -194,7 +194,7 @@ fn Cache.through(self, key: K, load: mutable fn(): Result<V, E>, ttl: Duration?,
     if !waited { self.misses.add(1) }
     waited = true
     if computing {
-      flight.computing.update(n => n + 1)
+      let _ = flight.computing.modify(n => (n + 1, n)) // as `stopCounting` and `handOn` change it, so the three share one `modify`
       counting = Some(flight)
     }
     let _ = flight.done.recv()
