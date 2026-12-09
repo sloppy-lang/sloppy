@@ -1,7 +1,7 @@
 invalid/array/double-comma-01.toml: line 1, column 22: there's nothing before this `,`
 invalid/array/double-comma-02.toml: line 1, column 24: there's nothing before this `,`
-invalid/array/extend-defined-aot.toml: line 3, column 1: `arr` is an array of tables, and a dotted key can't add to it
-invalid/array/extending-table.toml: line 5, column 2: `a` is a value already, so nothing can go under it
+invalid/array/extend-defined-aot.toml: line 3, column 1: this is an array of tables, and a dotted key can't add to it
+invalid/array/extending-table.toml: line 5, column 2: this is a value already, so nothing can go under it
 invalid/array/missing-separator-01.toml: line 1, column 14: a `,` or the `]` should be here
 invalid/array/missing-separator-02.toml: line 1, column 13: a `,` or the `]` should be here
 invalid/array/no-close-01.toml: line 1, column 15: this `[` is never closed
@@ -19,26 +19,26 @@ invalid/array/no-comma-02.toml: line 1, column 19: a `,` or the `]` should be he
 invalid/array/no-comma-03.toml: line 1, column 15: this `[` is never closed
 invalid/array/only-comma-01.toml: line 1, column 18: there's nothing before this `,`
 invalid/array/only-comma-02.toml: line 1, column 18: there's nothing before this `,`
-invalid/array/tables-01.toml: line 4, column 3: `fruit` is an array written with `=`, so `[[fruit]]` can't add to it
-invalid/array/tables-02.toml: line 9, column 3: `fruit.variety` is an array of tables, so its header is `[[fruit.variety]]`
-invalid/array/text-after-array-entries.toml: line 2, column 46: `No` isn't a value: text goes in quotes
+invalid/array/tables-01.toml: line 4, column 3: this is an array written with `=`, so a `[[` header can't add to it
+invalid/array/tables-02.toml: line 9, column 3: this is an array of tables, so its header is in `[[` and `]]`
+invalid/array/text-after-array-entries.toml: line 2, column 46: this isn't a value: text goes in quotes
 invalid/array/text-before-array-separator.toml: line 2, column 46: a `,` or the `]` should be here
-invalid/array/text-in-array.toml: line 3, column 3: `I` isn't a value: text goes in quotes
-invalid/bool/almost-false.toml: line 1, column 27: `fals` isn't a value: text goes in quotes
-invalid/bool/almost-false-with-extra.toml: line 1, column 27: `falsify` isn't a value: text goes in quotes
-invalid/bool/almost-true.toml: line 1, column 27: `tru` isn't a value: text goes in quotes
-invalid/bool/almost-true-with-extra.toml: line 1, column 27: `truthy` isn't a value: text goes in quotes
-invalid/bool/capitalized-false.toml: line 1, column 28: `False` isn't a value: text goes in quotes
-invalid/bool/capitalized-true.toml: line 1, column 28: `True` isn't a value: text goes in quotes
-invalid/bool/just-f.toml: line 1, column 27: `f` isn't a value: text goes in quotes
-invalid/bool/just-t.toml: line 1, column 27: `t` isn't a value: text goes in quotes
-invalid/bool/mixed-case.toml: line 1, column 27: `valid` isn't a value: text goes in quotes
-invalid/bool/mixed-case-false.toml: line 1, column 27: `falsE` isn't a value: text goes in quotes
-invalid/bool/mixed-case-true.toml: line 1, column 27: `trUe` isn't a value: text goes in quotes
-invalid/bool/starting-same-false.toml: line 1, column 27: `falsey` isn't a value: text goes in quotes
-invalid/bool/starting-same-true.toml: line 1, column 27: `truer` isn't a value: text goes in quotes
-invalid/bool/wrong-case-false.toml: line 1, column 27: `FALSE` isn't a value: text goes in quotes
-invalid/bool/wrong-case-true.toml: line 1, column 27: `TRUE` isn't a value: text goes in quotes
+invalid/array/text-in-array.toml: line 3, column 3: this isn't a value: text goes in quotes
+invalid/bool/almost-false.toml: line 1, column 27: this isn't a value: text goes in quotes
+invalid/bool/almost-false-with-extra.toml: line 1, column 27: this isn't a value: text goes in quotes
+invalid/bool/almost-true.toml: line 1, column 27: this isn't a value: text goes in quotes
+invalid/bool/almost-true-with-extra.toml: line 1, column 27: this isn't a value: text goes in quotes
+invalid/bool/capitalized-false.toml: line 1, column 28: this isn't a value: text goes in quotes
+invalid/bool/capitalized-true.toml: line 1, column 28: this isn't a value: text goes in quotes
+invalid/bool/just-f.toml: line 1, column 27: this isn't a value: text goes in quotes
+invalid/bool/just-t.toml: line 1, column 27: this isn't a value: text goes in quotes
+invalid/bool/mixed-case.toml: line 1, column 27: this isn't a value: text goes in quotes
+invalid/bool/mixed-case-false.toml: line 1, column 27: this isn't a value: text goes in quotes
+invalid/bool/mixed-case-true.toml: line 1, column 27: this isn't a value: text goes in quotes
+invalid/bool/starting-same-false.toml: line 1, column 27: this isn't a value: text goes in quotes
+invalid/bool/starting-same-true.toml: line 1, column 27: this isn't a value: text goes in quotes
+invalid/bool/wrong-case-false.toml: line 1, column 27: this isn't a value: text goes in quotes
+invalid/bool/wrong-case-true.toml: line 1, column 27: this isn't a value: text goes in quotes
 invalid/control/bare-cr.toml: line 2, column 1: a bare key is ASCII letters, digits, `_` and `-`: put any other key in quotes
 invalid/control/bare-formfeed.toml: line 1, column 21: a value should be here
 invalid/control/bare-null.toml: line 1, column 34: there's more on this line after its value: each key and value goes on a line of its own
@@ -71,15 +71,15 @@ invalid/control/string-del.toml: line 1, column 20: a control character can't be
 invalid/control/string-lf.toml: line 1, column 20: a control character can't be here: in double quotes, write it as an escape, such as `\u001B`
 invalid/control/string-null.toml: line 1, column 20: a control character can't be here: in double quotes, write it as an escape, such as `\u001B`
 invalid/control/string-us.toml: line 1, column 20: a control character can't be here: in double quotes, write it as an escape, such as `\u001B`
-invalid/datetime/day-zero.toml: line 1, column 7: `1997-09-00` isn't a day the calendar has
-invalid/datetime/feb-29.toml: line 1, column 21: `2100-02-29` isn't a day the calendar has
-invalid/datetime/feb-30.toml: line 1, column 36: `1988-02-30` isn't a day the calendar has
-invalid/datetime/hour-over.toml: line 2, column 16: `24:00:00` isn't a time of day: hours go to 23, and minutes and seconds to 59
-invalid/datetime/mday-over.toml: line 3, column 5: `2006-01-32` isn't a day the calendar has
-invalid/datetime/mday-under.toml: line 3, column 5: `2006-01-00` isn't a day the calendar has
-invalid/datetime/minute-over.toml: line 2, column 16: `00:60:00` isn't a time of day: hours go to 23, and minutes and seconds to 59
-invalid/datetime/month-over.toml: line 2, column 5: `2006-13-01` isn't a day the calendar has
-invalid/datetime/month-under.toml: line 2, column 5: `2007-00-01` isn't a day the calendar has
+invalid/datetime/day-zero.toml: line 1, column 7: this isn't a day the calendar has
+invalid/datetime/feb-29.toml: line 1, column 21: this isn't a day the calendar has
+invalid/datetime/feb-30.toml: line 1, column 36: this isn't a day the calendar has
+invalid/datetime/hour-over.toml: line 2, column 16: this isn't a time of day: hours go to 23, and minutes and seconds to 59
+invalid/datetime/mday-over.toml: line 3, column 5: this isn't a day the calendar has
+invalid/datetime/mday-under.toml: line 3, column 5: this isn't a day the calendar has
+invalid/datetime/minute-over.toml: line 2, column 16: this isn't a time of day: hours go to 23, and minutes and seconds to 59
+invalid/datetime/month-over.toml: line 2, column 5: this isn't a day the calendar has
+invalid/datetime/month-under.toml: line 2, column 5: this isn't a day the calendar has
 invalid/datetime/no-date-time-sep.toml: line 1, column 17: a date and a time go together with a `T` or a space between them
 invalid/datetime/no-leads.toml: line 2, column 16: a digit should be here
 invalid/datetime/no-leads-month.toml: line 2, column 16: a digit should be here
@@ -97,10 +97,10 @@ invalid/datetime/offset-plus-minute-1digit.toml: line 1, column 29: an offset is
 invalid/datetime/offset-plus-no-hour-minute.toml: line 1, column 29: an offset is `Z`, or a sign, hours and minutes, as `+01:00`
 invalid/datetime/offset-plus-no-hour-minute-sep.toml: line 1, column 29: an offset is `Z`, or a sign, hours and minutes, as `+01:00`
 invalid/datetime/offset-plus-no-minute.toml: line 1, column 29: an offset is `Z`, or a sign, hours and minutes, as `+01:00`
-invalid/datetime/only-T.toml: line 1, column 7: `T` isn't a value: text goes in quotes
-invalid/datetime/only-TZ.toml: line 1, column 7: `TZ` isn't a value: text goes in quotes
-invalid/datetime/only-Tdot.toml: line 1, column 7: `T.` isn't a value: text goes in quotes
-invalid/datetime/second-over.toml: line 3, column 16: `00:00:61` isn't a time of day: hours go to 23, and minutes and seconds to 59
+invalid/datetime/only-T.toml: line 1, column 7: this isn't a value: text goes in quotes
+invalid/datetime/only-TZ.toml: line 1, column 7: this isn't a value: text goes in quotes
+invalid/datetime/only-Tdot.toml: line 1, column 7: this isn't a value: text goes in quotes
+invalid/datetime/second-over.toml: line 3, column 16: this isn't a time of day: hours go to 23, and minutes and seconds to 59
 invalid/datetime/second-trailing-dot.toml: line 1, column 27: a digit should be here, after the `.`
 invalid/datetime/second-trailing-dotz.toml: line 1, column 27: a digit should be here, after the `.`
 invalid/datetime/time-no-leads.toml: line 2, column 16: a time is hours, minutes and seconds, as `07:32:00`
@@ -132,11 +132,11 @@ invalid/float/exp-leading-us.toml: line 1, column 20: an `_` in a number goes be
 invalid/float/exp-trailing-us.toml: line 1, column 23: an `_` in a number goes between two digits
 invalid/float/exp-trailing-us-01.toml: line 1, column 23: an `_` in a number goes between two digits
 invalid/float/exp-trailing-us-02.toml: line 1, column 25: an `_` in a number goes between two digits
-invalid/float/inf-capital.toml: line 1, column 5: `Inf` isn't a value: text goes in quotes
-invalid/float/inf-incomplete-01.toml: line 1, column 21: `in` isn't a value: text goes in quotes
+invalid/float/inf-capital.toml: line 1, column 5: this isn't a value: text goes in quotes
+invalid/float/inf-incomplete-01.toml: line 1, column 21: this isn't a value: text goes in quotes
 invalid/float/inf-incomplete-02.toml: line 1, column 22: a digit should be here
 invalid/float/inf-incomplete-03.toml: line 1, column 22: a digit should be here
-invalid/float/inf_underscore.toml: line 1, column 18: `in_f` isn't a value: text goes in quotes
+invalid/float/inf_underscore.toml: line 1, column 18: this isn't a value: text goes in quotes
 invalid/float/leading-dot.toml: line 1, column 15: a number starts with a digit, or a sign and a digit
 invalid/float/leading-dot-neg.toml: line 1, column 20: a digit should be here
 invalid/float/leading-dot-plus.toml: line 1, column 21: a digit should be here
@@ -144,11 +144,11 @@ invalid/float/leading-us.toml: line 1, column 14: a number starts with a digit, 
 invalid/float/leading-zero.toml: line 1, column 16: a number can't start with a 0, unless it's 0 or starts `0x`, `0o` or `0b`
 invalid/float/leading-zero-neg.toml: line 1, column 21: a number can't start with a 0, unless it's 0 or starts `0x`, `0o` or `0b`
 invalid/float/leading-zero-plus.toml: line 1, column 22: a number can't start with a 0, unless it's 0 or starts `0x`, `0o` or `0b`
-invalid/float/nan-capital.toml: line 1, column 5: `NaN` isn't a value: text goes in quotes
-invalid/float/nan-incomplete-01.toml: line 1, column 21: `na` isn't a value: text goes in quotes
+invalid/float/nan-capital.toml: line 1, column 5: this isn't a value: text goes in quotes
+invalid/float/nan-incomplete-01.toml: line 1, column 21: this isn't a value: text goes in quotes
 invalid/float/nan-incomplete-02.toml: line 1, column 22: a digit should be here
 invalid/float/nan-incomplete-03.toml: line 1, column 22: a digit should be here
-invalid/float/nan_underscore.toml: line 1, column 18: `na_n` isn't a value: text goes in quotes
+invalid/float/nan_underscore.toml: line 1, column 18: this isn't a value: text goes in quotes
 invalid/float/trailing-dot.toml: line 1, column 18: a digit should be here
 invalid/float/trailing-dot-01.toml: line 1, column 20: a digit should be here
 invalid/float/trailing-dot-02.toml: line 1, column 7: a digit should be here
@@ -165,10 +165,10 @@ invalid/float/us-after-dot.toml: line 1, column 18: an `_` in a number goes betw
 invalid/float/us-before-dot.toml: line 1, column 18: an `_` in a number goes between two digits
 invalid/inline-table/bad-key-syntax.toml: line 1, column 16: a bare key is ASCII letters, digits, `_` and `-`: put any other key in quotes
 invalid/inline-table/double-comma.toml: line 1, column 10: a key should be here
-invalid/inline-table/duplicate-key-01.toml: line 2, column 9: `b` is here twice
-invalid/inline-table/duplicate-key-02.toml: line 1, column 36: `table2.dupe` is here twice
-invalid/inline-table/duplicate-key-03.toml: line 1, column 42: `fruit` is an inline table, which can't be added to after its `}`
-invalid/inline-table/duplicate-key-04.toml: line 1, column 24: `a.b` is a value already, so nothing can go under it
+invalid/inline-table/duplicate-key-01.toml: line 2, column 9: this key is here twice
+invalid/inline-table/duplicate-key-02.toml: line 1, column 36: this key is here twice
+invalid/inline-table/duplicate-key-03.toml: line 1, column 42: this is an inline table, which can't be added to after its `}`
+invalid/inline-table/duplicate-key-04.toml: line 1, column 24: this is a value already, so nothing can go under it
 invalid/inline-table/empty-01.toml: line 1, column 6: a key should be here
 invalid/inline-table/empty-02.toml: line 1, column 6: a key should be here
 invalid/inline-table/empty-03.toml: line 1, column 6: a key should be here
@@ -180,16 +180,16 @@ invalid/inline-table/no-close-01.toml: line 1, column 4: a key should be here
 invalid/inline-table/no-close-02.toml: line 1, column 3: this `{` isn't closed on its line: an inline table goes on one line
 invalid/inline-table/no-comma-01.toml: line 1, column 12: a `,` or the `}` should be here
 invalid/inline-table/no-comma-02.toml: line 1, column 31: a `,` or the `}` should be here
-invalid/inline-table/overwrite-01.toml: line 3, column 1: `a` is here twice
-invalid/inline-table/overwrite-02.toml: line 3, column 2: `a` is an inline table, which can't be added to after its `}`
-invalid/inline-table/overwrite-03.toml: line 2, column 1: `a` is an inline table, which can't be added to after its `}`
-invalid/inline-table/overwrite-04.toml: line 3, column 3: `inline-t` is an inline table, which can't be added to after its `}`
-invalid/inline-table/overwrite-05.toml: line 3, column 2: `inline-t` is an inline table, which can't be added to after its `}`
-invalid/inline-table/overwrite-06.toml: line 1, column 14: `b` is a value already, so nothing can go under it
-invalid/inline-table/overwrite-07.toml: line 1, column 35: `inner.table` is a value already, so nothing can go under it
-invalid/inline-table/overwrite-08.toml: line 1, column 35: `inner` is an inline table, which can't be added to after its `}`
-invalid/inline-table/overwrite-09.toml: line 5, column 1: `nested` is a table a header made, and a dotted key can't add to it: write the rest under its header
-invalid/inline-table/overwrite-10.toml: line 4, column 15: `b` is here twice
+invalid/inline-table/overwrite-01.toml: line 3, column 1: this key is here twice
+invalid/inline-table/overwrite-02.toml: line 3, column 2: this is an inline table, which can't be added to after its `}`
+invalid/inline-table/overwrite-03.toml: line 2, column 1: this is an inline table, which can't be added to after its `}`
+invalid/inline-table/overwrite-04.toml: line 3, column 3: this is an inline table, which can't be added to after its `}`
+invalid/inline-table/overwrite-05.toml: line 3, column 2: this is an inline table, which can't be added to after its `}`
+invalid/inline-table/overwrite-06.toml: line 1, column 14: this is a value already, so nothing can go under it
+invalid/inline-table/overwrite-07.toml: line 1, column 35: this is a value already, so nothing can go under it
+invalid/inline-table/overwrite-08.toml: line 1, column 35: this is an inline table, which can't be added to after its `}`
+invalid/inline-table/overwrite-09.toml: line 5, column 1: this is a table a header made, and a dotted key can't add to it: write the rest under its header
+invalid/inline-table/overwrite-10.toml: line 4, column 15: this key is here twice
 invalid/inline-table/trailing-comma.toml: line 3, column 20: an inline table can't end with a `,`
 invalid/integer/capital-bin.toml: line 1, column 16: a digit should be here
 invalid/integer/capital-hex.toml: line 1, column 16: a digit should be here
@@ -236,17 +236,17 @@ invalid/key/bare-invalid-character-01.toml: line 1, column 1: a bare key is ASCI
 invalid/key/bare-invalid-character-02.toml: line 1, column 5: a `=` should be here, after the key
 invalid/key/dot.toml: line 1, column 1: a key's part is missing before this `.`
 invalid/key/dotdot.toml: line 1, column 1: a key's part is missing before this `.`
-invalid/key/dotted-redefine-table-01.toml: line 2, column 1: `a` is a value already, so nothing can go under it
-invalid/key/dotted-redefine-table-02.toml: line 4, column 3: `a.b` is a value already, so nothing can go under it
-invalid/key/duplicate-keys-01.toml: line 2, column 1: `name` is here twice
-invalid/key/duplicate-keys-02.toml: line 2, column 1: `dupe` is here twice
-invalid/key/duplicate-keys-03.toml: line 2, column 1: `spelling` is here twice
-invalid/key/duplicate-keys-04.toml: line 2, column 1: `spelling` is here twice
-invalid/key/duplicate-keys-05.toml: line 2, column 1: `a` is here twice
-invalid/key/duplicate-keys-06.toml: line 2, column 1: `"a'b"` is here twice
-invalid/key/duplicate-keys-07.toml: line 2, column 1: `""` is here twice
-invalid/key/duplicate-keys-08.toml: line 2, column 1: `arr` is here twice
-invalid/key/duplicate-keys-09.toml: line 2, column 1: `tbl` is here twice
+invalid/key/dotted-redefine-table-01.toml: line 2, column 1: this is a value already, so nothing can go under it
+invalid/key/dotted-redefine-table-02.toml: line 4, column 3: this is a value already, so nothing can go under it
+invalid/key/duplicate-keys-01.toml: line 2, column 1: this key is here twice
+invalid/key/duplicate-keys-02.toml: line 2, column 1: this key is here twice
+invalid/key/duplicate-keys-03.toml: line 2, column 1: this key is here twice
+invalid/key/duplicate-keys-04.toml: line 2, column 1: this key is here twice
+invalid/key/duplicate-keys-05.toml: line 2, column 1: this key is here twice
+invalid/key/duplicate-keys-06.toml: line 2, column 1: this key is here twice
+invalid/key/duplicate-keys-07.toml: line 2, column 1: this key is here twice
+invalid/key/duplicate-keys-08.toml: line 2, column 1: this key is here twice
+invalid/key/duplicate-keys-09.toml: line 2, column 1: this key is here twice
 invalid/key/empty.toml: line 1, column 2: a key is missing before this `=`
 invalid/key/end-in-escape.toml: line 1, column 28: this `\` doesn't start an escape TOML has: a backslash is `\\`
 invalid/key/escape.toml: line 1, column 1: a bare key is ASCII letters, digits, `_` and `-`: put any other key in quotes
@@ -282,7 +282,7 @@ invalid/key/start-bracket.toml: line 2, column 6: a `]` should be here, to close
 invalid/key/start-dot.toml: line 1, column 1: a key's part is missing before this `.`
 invalid/key/two-equals-01.toml: line 1, column 6: a value should be here
 invalid/key/two-equals-02.toml: line 1, column 3: a value should be here
-invalid/key/two-equals-03.toml: line 1, column 3: `b` isn't a value: text goes in quotes
+invalid/key/two-equals-03.toml: line 1, column 3: this isn't a value: text goes in quotes
 invalid/key/without-value-01.toml: line 1, column 4: a `=` and a value should follow this key
 invalid/key/without-value-02.toml: line 1, column 7: a value should be here
 invalid/key/without-value-03.toml: line 1, column 6: a `=` and a value should follow this key
@@ -291,48 +291,48 @@ invalid/key/without-value-05.toml: line 1, column 6: a `=` should be here, after
 invalid/key/without-value-06.toml: line 1, column 8: a value should be here
 invalid/key/without-value-07.toml: line 1, column 4: a key should be here
 invalid/local-date/day-1digit.toml: line 1, column 11: a digit should be here
-invalid/local-date/feb-29.toml: line 1, column 21: `2100-02-29` isn't a day the calendar has
-invalid/local-date/feb-30.toml: line 1, column 36: `1988-02-30` isn't a day the calendar has
-invalid/local-date/mday-over.toml: line 3, column 5: `2006-01-32` isn't a day the calendar has
-invalid/local-date/mday-under.toml: line 3, column 5: `2006-01-00` isn't a day the calendar has
-invalid/local-date/month-over.toml: line 2, column 5: `2006-13-01` isn't a day the calendar has
-invalid/local-date/month-under.toml: line 2, column 5: `2007-00-01` isn't a day the calendar has
+invalid/local-date/feb-29.toml: line 1, column 21: this isn't a day the calendar has
+invalid/local-date/feb-30.toml: line 1, column 36: this isn't a day the calendar has
+invalid/local-date/mday-over.toml: line 3, column 5: this isn't a day the calendar has
+invalid/local-date/mday-under.toml: line 3, column 5: this isn't a day the calendar has
+invalid/local-date/month-over.toml: line 2, column 5: this isn't a day the calendar has
+invalid/local-date/month-under.toml: line 2, column 5: this isn't a day the calendar has
 invalid/local-date/no-leads.toml: line 2, column 16: a digit should be here
 invalid/local-date/no-leads-with-milli.toml: line 2, column 18: a digit should be here
 invalid/local-date/trailing-t.toml: line 2, column 16: a time is hours, minutes and seconds, as `07:32:00`
 invalid/local-date/y10k.toml: line 2, column 10: a digit should be here
 invalid/local-date/year-3digits.toml: line 1, column 10: a digit should be here
-invalid/local-datetime/feb-29.toml: line 1, column 21: `2100-02-29` isn't a day the calendar has
-invalid/local-datetime/feb-30.toml: line 1, column 36: `1988-02-30` isn't a day the calendar has
-invalid/local-datetime/hour-over.toml: line 2, column 16: `24:00:00` isn't a time of day: hours go to 23, and minutes and seconds to 59
-invalid/local-datetime/mday-over.toml: line 3, column 5: `2006-01-32` isn't a day the calendar has
-invalid/local-datetime/mday-under.toml: line 3, column 5: `2006-01-00` isn't a day the calendar has
-invalid/local-datetime/minute-over.toml: line 2, column 16: `00:60:00` isn't a time of day: hours go to 23, and minutes and seconds to 59
-invalid/local-datetime/month-over.toml: line 2, column 5: `2006-13-01` isn't a day the calendar has
-invalid/local-datetime/month-under.toml: line 2, column 5: `2007-00-01` isn't a day the calendar has
+invalid/local-datetime/feb-29.toml: line 1, column 21: this isn't a day the calendar has
+invalid/local-datetime/feb-30.toml: line 1, column 36: this isn't a day the calendar has
+invalid/local-datetime/hour-over.toml: line 2, column 16: this isn't a time of day: hours go to 23, and minutes and seconds to 59
+invalid/local-datetime/mday-over.toml: line 3, column 5: this isn't a day the calendar has
+invalid/local-datetime/mday-under.toml: line 3, column 5: this isn't a day the calendar has
+invalid/local-datetime/minute-over.toml: line 2, column 16: this isn't a time of day: hours go to 23, and minutes and seconds to 59
+invalid/local-datetime/month-over.toml: line 2, column 5: this isn't a day the calendar has
+invalid/local-datetime/month-under.toml: line 2, column 5: this isn't a day the calendar has
 invalid/local-datetime/no-leads.toml: line 2, column 16: a digit should be here
 invalid/local-datetime/no-leads-with-milli.toml: line 2, column 18: a digit should be here
 invalid/local-datetime/no-secs.toml: line 2, column 22: a time is hours, minutes and seconds, as `07:32:00`
 invalid/local-datetime/no-t.toml: line 2, column 18: a date and a time go together with a `T` or a space between them
-invalid/local-datetime/second-over.toml: line 3, column 16: `00:00:61` isn't a time of day: hours go to 23, and minutes and seconds to 59
+invalid/local-datetime/second-over.toml: line 3, column 16: this isn't a time of day: hours go to 23, and minutes and seconds to 59
 invalid/local-datetime/time-no-leads.toml: line 2, column 16: a time is hours, minutes and seconds, as `07:32:00`
 invalid/local-datetime/y10k.toml: line 2, column 10: a digit should be here
-invalid/local-time/hour-over.toml: line 2, column 5: `24:00:00` isn't a time of day: hours go to 23, and minutes and seconds to 59
-invalid/local-time/minute-over.toml: line 2, column 5: `00:60:00` isn't a time of day: hours go to 23, and minutes and seconds to 59
+invalid/local-time/hour-over.toml: line 2, column 5: this isn't a time of day: hours go to 23, and minutes and seconds to 59
+invalid/local-time/minute-over.toml: line 2, column 5: this isn't a time of day: hours go to 23, and minutes and seconds to 59
 invalid/local-time/no-secs.toml: line 2, column 11: a time is hours, minutes and seconds, as `07:32:00`
-invalid/local-time/second-over.toml: line 3, column 5: `00:00:61` isn't a time of day: hours go to 23, and minutes and seconds to 59
+invalid/local-time/second-over.toml: line 3, column 5: this isn't a time of day: hours go to 23, and minutes and seconds to 59
 invalid/local-time/time-no-leads-01.toml: line 2, column 6: a digit should be here
 invalid/local-time/time-no-leads-02.toml: line 2, column 5: a time is hours, minutes and seconds, as `07:32:00`
 invalid/local-time/trailing-dot.toml: line 1, column 14: a digit should be here, after the `.`
 invalid/local-time/trailing-dotdot.toml: line 1, column 14: a digit should be here, after the `.`
-invalid/spec-1.0.0/inline-table-2-0.toml: line 3, column 1: `type` is an inline table, which can't be added to after its `}`
-invalid/spec-1.0.0/inline-table-3-0.toml: line 3, column 1: `type` is here twice
+invalid/spec-1.0.0/inline-table-2-0.toml: line 3, column 1: this is an inline table, which can't be added to after its `}`
+invalid/spec-1.0.0/inline-table-3-0.toml: line 3, column 1: this key is here twice
 invalid/spec-1.0.0/key-value-pair-1.toml: line 1, column 7: a value should be here
 invalid/spec-1.0.0/keys-2.toml: line 1, column 1: a key is missing before this `=`
 invalid/spec-1.0.0/string-4-0.toml: line 2, column 46: there's more on this line after its value: each key and value goes on a line of its own
 invalid/spec-1.0.0/string-7-0.toml: line 3, column 43: three quotes in a row end the text: escape one, or use the other kind of quotes
-invalid/spec-1.0.0/table-9-0.toml: line 5, column 1: `fruit.apple` is a table a dotted key made, so it can't have a `[fruit.apple]` header too
-invalid/spec-1.0.0/table-9-1.toml: line 6, column 1: `fruit.apple.taste` is a table a dotted key made, so it can't have a `[fruit.apple.taste]` header too
+invalid/spec-1.0.0/table-9-0.toml: line 5, column 1: this is a table a dotted key made, so it can't have a header too
+invalid/spec-1.0.0/table-9-1.toml: line 6, column 1: this is a table a dotted key made, so it can't have a header too
 invalid/string/bad-byte-escape.toml: line 1, column 12: this `\` doesn't start an escape TOML has: a backslash is `\\`
 invalid/string/bad-concat.toml: line 1, column 21: there's more on this line after its value: each key and value goes on a line of its own
 invalid/string/bad-escape-01.toml: line 1, column 41: this `\` doesn't start an escape TOML has: a backslash is `\\`
@@ -347,20 +347,20 @@ invalid/string/bad-hex-esc-04.toml: line 1, column 19: this `\` doesn't start an
 invalid/string/bad-hex-esc-05.toml: line 1, column 18: this `\` doesn't start an escape TOML has: a backslash is `\\`
 invalid/string/bad-multiline.toml: line 1, column 9: this `"` is never closed on its line: text over several lines goes in `"""`
 invalid/string/bad-slash-escape.toml: line 1, column 41: this `\` doesn't start an escape TOML has: a backslash is `\\`
-invalid/string/bad-uni-esc-01.toml: line 1, column 22: `\u` needs 4 hex digits after it
-invalid/string/bad-uni-esc-02.toml: line 1, column 22: `\U` needs 8 hex digits after it
-invalid/string/bad-uni-esc-03.toml: line 1, column 22: `\U` needs 8 hex digits after it
-invalid/string/bad-uni-esc-04.toml: line 1, column 22: `\U` needs 8 hex digits after it
-invalid/string/bad-uni-esc-05.toml: line 1, column 22: `\U` needs 8 hex digits after it
+invalid/string/bad-uni-esc-01.toml: line 1, column 22: this escape needs 4 hex digits after its letter
+invalid/string/bad-uni-esc-02.toml: line 1, column 22: this escape needs 8 hex digits after its letter
+invalid/string/bad-uni-esc-03.toml: line 1, column 22: this escape needs 8 hex digits after its letter
+invalid/string/bad-uni-esc-04.toml: line 1, column 22: this escape needs 8 hex digits after its letter
+invalid/string/bad-uni-esc-05.toml: line 1, column 22: this escape needs 8 hex digits after its letter
 invalid/string/bad-uni-esc-06.toml: line 1, column 71: this escape is half of a UTF-16 pair, which isn't a character
-invalid/string/bad-uni-esc-07.toml: line 1, column 19: `\u` needs 4 hex digits after it
-invalid/string/bad-uni-esc-ml-01.toml: line 1, column 27: `\u` needs 4 hex digits after it
-invalid/string/bad-uni-esc-ml-02.toml: line 1, column 27: `\U` needs 8 hex digits after it
-invalid/string/bad-uni-esc-ml-03.toml: line 1, column 27: `\U` needs 8 hex digits after it
-invalid/string/bad-uni-esc-ml-04.toml: line 1, column 27: `\U` needs 8 hex digits after it
-invalid/string/bad-uni-esc-ml-05.toml: line 1, column 27: `\U` needs 8 hex digits after it
+invalid/string/bad-uni-esc-07.toml: line 1, column 19: this escape needs 4 hex digits after its letter
+invalid/string/bad-uni-esc-ml-01.toml: line 1, column 27: this escape needs 4 hex digits after its letter
+invalid/string/bad-uni-esc-ml-02.toml: line 1, column 27: this escape needs 8 hex digits after its letter
+invalid/string/bad-uni-esc-ml-03.toml: line 1, column 27: this escape needs 8 hex digits after its letter
+invalid/string/bad-uni-esc-ml-04.toml: line 1, column 27: this escape needs 8 hex digits after its letter
+invalid/string/bad-uni-esc-ml-05.toml: line 1, column 27: this escape needs 8 hex digits after its letter
 invalid/string/bad-uni-esc-ml-06.toml: line 1, column 76: this escape is half of a UTF-16 pair, which isn't a character
-invalid/string/bad-uni-esc-ml-07.toml: line 1, column 24: `\u` needs 4 hex digits after it
+invalid/string/bad-uni-esc-ml-07.toml: line 1, column 24: this escape needs 4 hex digits after its letter
 invalid/string/basic-byte-escapes.toml: line 1, column 11: this `\` doesn't start an escape TOML has: a backslash is `\\`
 invalid/string/basic-multiline-out-of-range-unicode-escape-01.toml: line 1, column 8: this escape isn't a character: they go up to `\U0010FFFF`
 invalid/string/basic-multiline-out-of-range-unicode-escape-02.toml: line 1, column 8: this escape isn't a character: they go up to `\U0010FFFF`
@@ -371,9 +371,9 @@ invalid/string/basic-out-of-range-unicode-escape-02.toml: line 1, column 6: this
 invalid/string/basic-unknown-escape.toml: line 1, column 6: this `\` doesn't start an escape TOML has: a backslash is `\\`
 invalid/string/literal-multiline-quotes-01.toml: line 1, column 23: three quotes in a row end the text: escape one, or use the other kind of quotes
 invalid/string/literal-multiline-quotes-02.toml: line 1, column 24: three quotes in a row end the text: escape one, or use the other kind of quotes
-invalid/string/missing-quotes.toml: line 1, column 8: `value` isn't a value: text goes in quotes
-invalid/string/missing-quotes-array.toml: line 1, column 9: `value` isn't a value: text goes in quotes
-invalid/string/missing-quotes-inline-table.toml: line 1, column 16: `value` isn't a value: text goes in quotes
+invalid/string/missing-quotes.toml: line 1, column 8: this isn't a value: text goes in quotes
+invalid/string/missing-quotes-array.toml: line 1, column 9: this isn't a value: text goes in quotes
+invalid/string/missing-quotes-inline-table.toml: line 1, column 16: this isn't a value: text goes in quotes
 invalid/string/multiline-bad-escape-01.toml: line 1, column 9: this `\` doesn't start an escape TOML has: a backslash is `\\`
 invalid/string/multiline-bad-escape-02.toml: line 2, column 9: this `\` doesn't start an escape TOML has: a backslash is `\\`
 invalid/string/multiline-bad-escape-03.toml: line 2, column 9: this `\` doesn't start an escape TOML has: a backslash is `\\`
@@ -400,26 +400,26 @@ invalid/string/no-close-07.toml: line 2, column 19: this `'` is never closed on 
 invalid/string/no-close-08.toml: line 2, column 22: this `'` is never closed on its line: text over several lines goes in `'''`
 invalid/string/no-close-09.toml: line 2, column 5: this `"` is never closed on its line: text over several lines goes in `"""`
 invalid/string/no-close-10.toml: line 2, column 5: this `'` is never closed on its line: text over several lines goes in `'''`
-invalid/string/no-open-01.toml: line 1, column 5: `a` isn't a value: text goes in quotes
-invalid/string/no-open-02.toml: line 1, column 6: `a` isn't a value: text goes in quotes
-invalid/string/no-open-03.toml: line 1, column 5: `a` isn't a value: text goes in quotes
-invalid/string/no-open-04.toml: line 1, column 6: `a` isn't a value: text goes in quotes
-invalid/string/no-open-05.toml: line 1, column 5: `a` isn't a value: text goes in quotes
-invalid/string/no-open-06.toml: line 1, column 6: `a` isn't a value: text goes in quotes
-invalid/string/no-open-07.toml: line 1, column 5: `a` isn't a value: text goes in quotes
-invalid/string/no-open-08.toml: line 1, column 6: `a` isn't a value: text goes in quotes
+invalid/string/no-open-01.toml: line 1, column 5: this isn't a value: text goes in quotes
+invalid/string/no-open-02.toml: line 1, column 6: this isn't a value: text goes in quotes
+invalid/string/no-open-03.toml: line 1, column 5: this isn't a value: text goes in quotes
+invalid/string/no-open-04.toml: line 1, column 6: this isn't a value: text goes in quotes
+invalid/string/no-open-05.toml: line 1, column 5: this isn't a value: text goes in quotes
+invalid/string/no-open-06.toml: line 1, column 6: this isn't a value: text goes in quotes
+invalid/string/no-open-07.toml: line 1, column 5: this isn't a value: text goes in quotes
+invalid/string/no-open-08.toml: line 1, column 6: this isn't a value: text goes in quotes
 invalid/string/text-after-string.toml: line 1, column 41: there's more on this line after its value: each key and value goes on a line of its own
 invalid/string/wrong-close.toml: line 1, column 20: this `"` is never closed on its line: text over several lines goes in `"""`
-invalid/table/append-with-dotted-keys-01.toml: line 17, column 3: `b` is a table a header made, and a dotted key can't add to it: write the rest under its header
-invalid/table/append-with-dotted-keys-02.toml: line 8, column 3: `b` is a table a header made, and a dotted key can't add to it: write the rest under its header
-invalid/table/append-with-dotted-keys-03.toml: line 4, column 1: `b` is an array of tables, and a dotted key can't add to it
-invalid/table/append-with-dotted-keys-04.toml: line 7, column 1: the table `[dependencies]` is here twice
-invalid/table/append-with-dotted-keys-05.toml: line 2, column 3: `a.b` is here twice
-invalid/table/append-with-dotted-keys-06.toml: line 2, column 1: `a` is a value already, so nothing can go under it
-invalid/table/append-with-dotted-keys-07.toml: line 1, column 14: `k1` is a value already, so nothing can go under it
-invalid/table/append-with-dotted-keys-08.toml: line 8, column 1: `b` is a table a header made, and a dotted key can't add to it: write the rest under its header
+invalid/table/append-with-dotted-keys-01.toml: line 17, column 3: this is a table a header made, and a dotted key can't add to it: write the rest under its header
+invalid/table/append-with-dotted-keys-02.toml: line 8, column 3: this is a table a header made, and a dotted key can't add to it: write the rest under its header
+invalid/table/append-with-dotted-keys-03.toml: line 4, column 1: this is an array of tables, and a dotted key can't add to it
+invalid/table/append-with-dotted-keys-04.toml: line 7, column 1: this table is here twice
+invalid/table/append-with-dotted-keys-05.toml: line 2, column 3: this key is here twice
+invalid/table/append-with-dotted-keys-06.toml: line 2, column 1: this is a value already, so nothing can go under it
+invalid/table/append-with-dotted-keys-07.toml: line 1, column 14: this is a value already, so nothing can go under it
+invalid/table/append-with-dotted-keys-08.toml: line 8, column 1: this is a table a header made, and a dotted key can't add to it: write the rest under its header
 invalid/table/array-empty.toml: line 1, column 1: a table's name goes between its brackets
-invalid/table/array-implicit.toml: line 13, column 3: `albums` is a table already, so `[[albums]]` can't make it an array of tables
+invalid/table/array-implicit.toml: line 13, column 3: this is a table already, so a `[[` header can't make it an array of tables
 invalid/table/array-no-close-01.toml: line 1, column 9: a `]]` should be here, to close the `[[`
 invalid/table/array-no-close-02.toml: line 1, column 26: a `]]` should be here, to close the `[[`
 invalid/table/array-no-close-03.toml: line 1, column 4: a `]]` should be here, to close the `[[`
@@ -428,16 +428,16 @@ invalid/table/bare-invalid-character-01.toml: line 1, column 2: a bare key is AS
 invalid/table/bare-invalid-character-02.toml: line 1, column 6: a `]` should be here, to close the `[`
 invalid/table/dot.toml: line 1, column 2: a key's part is missing before this `.`
 invalid/table/dotdot.toml: line 1, column 2: a key's part is missing before this `.`
-invalid/table/duplicate-key-01.toml: line 4, column 1: the table `[a]` is here twice
-invalid/table/duplicate-key-02.toml: line 4, column 8: `fruit.type` is a value already, so nothing can go under it
-invalid/table/duplicate-key-03.toml: line 4, column 9: `fruit.apple` is a table already, so `[[fruit.apple]]` can't make it an array of tables
-invalid/table/duplicate-key-04.toml: line 4, column 1: `fruit.apple` is a table a dotted key made, so it can't have a `[fruit.apple]` header too
-invalid/table/duplicate-key-05.toml: line 4, column 1: `fruit.apple.taste` is a table a dotted key made, so it can't have a `[fruit.apple.taste]` header too
-invalid/table/duplicate-key-06.toml: line 2, column 3: `tbl` is a table already, so `[[tbl]]` can't make it an array of tables
-invalid/table/duplicate-key-07.toml: line 2, column 1: `tbl` is an array of tables, so its header is `[[tbl]]`
-invalid/table/duplicate-key-08.toml: line 3, column 4: `a.b` is an inline table, which can't be added to after its `}`
-invalid/table/duplicate-key-09.toml: line 5, column 1: the table `[a]` is here twice
-invalid/table/duplicate-key-10.toml: line 2, column 3: `a` is a value already, so nothing can go under it
+invalid/table/duplicate-key-01.toml: line 4, column 1: this table is here twice
+invalid/table/duplicate-key-02.toml: line 4, column 8: this is a value already, so nothing can go under it
+invalid/table/duplicate-key-03.toml: line 4, column 9: this is a table already, so a `[[` header can't make it an array of tables
+invalid/table/duplicate-key-04.toml: line 4, column 1: this is a table a dotted key made, so it can't have a header too
+invalid/table/duplicate-key-05.toml: line 4, column 1: this is a table a dotted key made, so it can't have a header too
+invalid/table/duplicate-key-06.toml: line 2, column 3: this is a table already, so a `[[` header can't make it an array of tables
+invalid/table/duplicate-key-07.toml: line 2, column 1: this is an array of tables, so its header is in `[[` and `]]`
+invalid/table/duplicate-key-08.toml: line 3, column 4: this is an inline table, which can't be added to after its `}`
+invalid/table/duplicate-key-09.toml: line 5, column 1: this table is here twice
+invalid/table/duplicate-key-10.toml: line 2, column 3: this is a value already, so nothing can go under it
 invalid/table/empty.toml: line 1, column 1: a table's name goes between its brackets
 invalid/table/empty-implicit-table.toml: line 1, column 10: a key's part is missing before this `.`
 invalid/table/equals-sign.toml: line 1, column 6: a `]` should be here, to close the `[`
@@ -460,14 +460,14 @@ invalid/table/no-close-06.toml: line 1, column 3: a `]` should be here, to close
 invalid/table/no-close-07.toml: line 1, column 2: this `'` is never closed on its line: text over several lines goes in `'''`
 invalid/table/no-close-08.toml: line 1, column 2: a key can't be a multi-line string
 invalid/table/no-close-09.toml: line 1, column 21: a `]` should be here, to close the `[`
-invalid/table/overwrite-array-in-parent.toml: line 4, column 1: `arr` is here twice
-invalid/table/overwrite-bool-with-array.toml: line 2, column 3: `a` is a value already, so nothing can go under it
-invalid/table/overwrite-with-deep-table.toml: line 2, column 2: `a` is a value already, so nothing can go under it
-invalid/table/redefine-01.toml: line 5, column 4: `a.b` is a value already, so nothing can go under it
-invalid/table/redefine-02.toml: line 3, column 1: `t1.t2` is a table a dotted key made, so it can't have a `[t1.t2]` header too
-invalid/table/redefine-03.toml: line 3, column 1: `t1.t2.t3` is a table a dotted key made, so it can't have a `[t1.t2.t3]` header too
+invalid/table/overwrite-array-in-parent.toml: line 4, column 1: this key is here twice
+invalid/table/overwrite-bool-with-array.toml: line 2, column 3: this is a value already, so nothing can go under it
+invalid/table/overwrite-with-deep-table.toml: line 2, column 2: this is a value already, so nothing can go under it
+invalid/table/redefine-01.toml: line 5, column 4: this is a value already, so nothing can go under it
+invalid/table/redefine-02.toml: line 3, column 1: this is a table a dotted key made, so it can't have a header too
+invalid/table/redefine-03.toml: line 3, column 1: this is a table a dotted key made, so it can't have a header too
 invalid/table/rrbrace.toml: line 1, column 8: a `]]` should be here, to close the `[[`
-invalid/table/super-twice.toml: line 3, column 1: the table `[a]` is here twice
+invalid/table/super-twice.toml: line 3, column 1: this table is here twice
 invalid/table/text-after-table.toml: line 1, column 9: there's more on this line after the header: each key and value goes on a line of its own
 invalid/table/trailing-dot.toml: line 1, column 4: a key should be here
 invalid/table/whitespace.toml: line 1, column 10: a `]` should be here, to close the `[`

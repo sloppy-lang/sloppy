@@ -14,6 +14,9 @@
 // - A local date-time is a `time.PlainDateTime`, a local date a `time.PlainDate` and a local time a `time.PlainTime`.
 // - Digits past nanoseconds are dropped. An `Instant` holds the years 1677 to 2262, so an offset date-time outside them is an `Invalid`.
 //
+// An `Invalid` says what's wrong and where, as "line 3, column 1: this key is here twice", and never quotes the document: no key, table name or value of
+// its own, as a settings file can hold a secret and what's wrong with it ends up in a log.
+//
 // `inf` and `nan` are parsed, and no `float` field accepts them, as in every other format.
 //
 // With `import std/config` too, `config` reads a settings file whose name ends in `.toml`.
@@ -344,13 +347,10 @@ fn Reader.keyValue(self, table: int): Result<void, Failure> {
   return self.put(table, path, value)
 }
 
-// The key as it's written up to its part `upTo`, to say which table is meant.
-fn shown(path: List<Part>, upTo: int): string { return path.slice(0, to: upTo + 1).map(p => keyText(p.name)).join(".") }
-
-fn valueAlready(path: List<Part>, upTo: int, node: Node): string {
-  let name = shown(path, upTo)
-  if node is .Fields { return "`${name}` is an inline table, which can't be added to after its `}`" }
-  return "`${name}` is a value already, so nothing can go under it"
+// Why nothing can go under `node`, said at the part of the key that names it.
+fn valueAlready(node: Node): string {
+  if node is .Fields { return "this is an inline table, which can't be added to after its `}`" }
+  return "this is a value already, so nothing can go under it"
 }
 
 // A new table under the one at `parent`, at `part`.
@@ -376,15 +376,15 @@ fn Reader.put(self, table: int, path: List<Part>, value: Node): Result<void, Fai
     match self.tables[t].slots.get(part.name) {
       None => t = try self.add(t, part, Kind.Dotted)
       Some(Slot.Table(id)) => {
-        if !(self.tables[id].kind is .Dotted) { return bad(part.at, "`${shown(path, i)}` is a table a header made, and a dotted key can't add to it: write the rest under its header") }
+        if !(self.tables[id].kind is .Dotted) { return bad(part.at, "this is a table a header made, and a dotted key can't add to it: write the rest under its header") }
         t = id
       }
-      Some(Slot.Tables(_)) => return bad(part.at, "`${shown(path, i)}` is an array of tables, and a dotted key can't add to it")
-      Some(Slot.Done(node)) => return bad(part.at, valueAlready(path, i, node))
+      Some(Slot.Tables(_)) => return bad(part.at, "this is an array of tables, and a dotted key can't add to it")
+      Some(Slot.Done(node)) => return bad(part.at, valueAlready(node))
     }
   }
   let last = path[path.length - 1]
-  if self.tables[t].slots.has(last.name) { return bad(last.at, "`${shown(path, path.length - 1)}` is here twice") }
+  if self.tables[t].slots.has(last.name) { return bad(last.at, "this key is here twice") }
   self.tables[t].slots.put(last.name, Slot.Done(value))
   self.tables[t].keys.push(last.at)
   return Ok()
@@ -412,29 +412,28 @@ fn Reader.header(self): Result<int, Failure> {
       None => t = try self.add(t, part, Kind.Implicit)
       Some(Slot.Table(id)) => t = id
       Some(Slot.Tables(list)) => t = self.arrays[list][self.arrays[list].length - 1]
-      Some(Slot.Done(node)) => return bad(part.at, valueAlready(path, i, node))
+      Some(Slot.Done(node)) => return bad(part.at, valueAlready(node))
     }
   }
   let last = path[path.length - 1]
-  let name = shown(path, path.length - 1)
   let existing = self.tables[t].slots.get(last.name)
-  if many { return self.nextOf(t, last, name, existing) }
+  if many { return self.nextOf(t, last, existing) }
   match existing {
     None => return self.add(t, last, Kind.Header)
     Some(Slot.Table(id)) => {
       let table = self.tables[id]
-      if table.kind is .Header { return bad(start, "the table `[${name}]` is here twice") }
-      if table.kind is .Dotted { return bad(start, "`${name}` is a table a dotted key made, so it can't have a `[${name}]` header too") }
+      if table.kind is .Header { return bad(start, "this table is here twice") }
+      if table.kind is .Dotted { return bad(start, "this is a table a dotted key made, so it can't have a header too") }
       table.kind = Kind.Header
       return Ok(id)
     }
-    Some(Slot.Tables(_)) => return bad(start, "`${name}` is an array of tables, so its header is `[[${name}]]`")
-    Some(Slot.Done(node)) => return bad(last.at, valueAlready(path, path.length - 1, node))
+    Some(Slot.Tables(_)) => return bad(start, "this is an array of tables, so its header is in `[[` and `]]`")
+    Some(Slot.Done(node)) => return bad(last.at, valueAlready(node))
   }
 }
 
 // The next table of the array of tables at `last`, under the table at `parent`.
-fn Reader.nextOf(self, parent: int, last: Part, name: string, existing: Slot?): Result<int, Failure> {
+fn Reader.nextOf(self, parent: int, last: Part, existing: Slot?): Result<int, Failure> {
   let id = try self.table(Kind.Header, last.at, self.tables[parent].depth + 1)
   match existing {
     None => {
@@ -445,10 +444,10 @@ fn Reader.nextOf(self, parent: int, last: Part, name: string, existing: Slot?): 
       self.tables[parent].keys.push(last.at)
     }
     Some(Slot.Tables(list)) => self.arrays[list].push(id)
-    Some(Slot.Table(_)) => return bad(last.at, "`${name}` is a table already, so `[[${name}]]` can't make it an array of tables")
+    Some(Slot.Table(_)) => return bad(last.at, "this is a table already, so a `[[` header can't make it an array of tables")
     Some(Slot.Done(node)) => {
-      if node is .Items { return bad(last.at, "`${name}` is an array written with `=`, so `[[${name}]]` can't add to it") }
-      return bad(last.at, "`${name}` is a value already, so nothing can go under it")
+      if node is .Items { return bad(last.at, "this is an array written with `=`, so a `[[` header can't add to it") }
+      return bad(last.at, "this is a value already, so nothing can go under it")
     }
   }
   return Ok(id)
@@ -512,7 +511,7 @@ fn scalar(token: string, at: int): Result<Value, Failure> {
     return Ok(.Time(clock))
   }
   if first == 0x2E || first == 0x5F { return bad(at, "a number starts with a digit, or a sign and a digit") }
-  if !isDigit(first) && !signed { return bad(at, "`${token}` isn't a value: text goes in quotes") }
+  if !isDigit(first) && !signed { return bad(at, "this isn't a value: text goes in quotes") }
   return number(token, at)
 }
 
@@ -546,7 +545,7 @@ fn number(token: string, at: int): Result<Value, Failure> {
   if radix != 10 {
     if sign == 1 { return bad(at, "a hex, octal or binary number can't have a sign") }
     let digits = try digitsOf(body.slice(2), at + 2, radix)
-    let n = digits.toInt(radix: radix) else { return bad(at, "`${token}` is too big for an integer, which goes up to 9223372036854775807") }
+    let n = digits.toInt(radix: radix) else { return bad(at, "this is too big for an integer, which goes up to 9223372036854775807") }
     return Ok(.Int(n))
   }
   var end = 0
@@ -555,7 +554,7 @@ fn number(token: string, at: int): Result<Value, Failure> {
   if whole.length > 1 && whole.startsWith("0") { return bad(at + sign, "a number can't start with a 0, unless it's 0 or starts `0x`, `0o` or `0b`") }
   let signText = if first == 0x2D { "-" } else { "" }
   if end == body.length {
-    let n = "${signText}${whole}".toInt() else { return bad(at, "`${token}` is too big for an integer, which goes from -9223372036854775808 to 9223372036854775807") }
+    let n = "${signText}${whole}".toInt() else { return bad(at, "this is too big for an integer, which goes from -9223372036854775808 to 9223372036854775807") }
     return Ok(.Int(n))
   }
   var fraction = ""
@@ -573,7 +572,7 @@ fn number(token: string, at: int): Result<Value, Failure> {
     let digitsAt = if marked { end + 2 } else { end + 1 }
     exponent = "e${if marked { body.slice(end + 1, to: end + 2) } else { "" }}${try digitsOf(body.slice(digitsAt), at + sign + digitsAt, 10)}"
   }
-  let f = "${signText}${whole}${fraction}${exponent}".toFloat() else { return bad(at, "`${token}` is too big for a float") }
+  let f = "${signText}${whole}${fraction}${exponent}".toFloat() else { return bad(at, "this is too big for a float") }
   return Ok(.Float(f))
 }
 
@@ -589,7 +588,7 @@ fn isDate(text: string): bool {
 fn twoDigits(text: string, at: int): int { return (text.byteAt(at) - 0x30) * 10 + text.byteAt(at + 1) - 0x30 }
 
 fn dateValue(token: string, at: int): Result<Value, Failure> {
-  let date = time.PlainDate.of(token.slice(0, to: 4).toInt() ?? 0, twoDigits(token, 5), twoDigits(token, 8)) else { return bad(at, "`${token.slice(0, to: 10)}` isn't a day the calendar has") }
+  let date = time.PlainDate.of(token.slice(0, to: 4).toInt() ?? 0, twoDigits(token, 5), twoDigits(token, 8)) else { return bad(at, "this isn't a day the calendar has") }
   if token.length == 10 { return Ok(.Date(date)) }
   let between = token.byteAt(10)
   if between != 0x54 && between != 0x74 && between != 0x20 { return bad(at + 10, "a date and a time go together with a `T` or a space between them") }
@@ -622,7 +621,7 @@ fn timeOf(text: string, at: int): Result<(time.PlainTime, int), Failure> {
     nanos = text.slice(9, to: used.min(18)).padEnd(9, "0").toInt() ?? 0
   }
   let clock = time.PlainTime.of(twoDigits(text, 0), twoDigits(text, 3), second: twoDigits(text, 6), nanosecond: nanos) else {
-    return bad(at, "`${text.slice(0, to: 8)}` isn't a time of day: hours go to 23, and minutes and seconds to 59")
+    return bad(at, "this isn't a time of day: hours go to 23, and minutes and seconds to 59")
   }
   return Ok((clock, used))
 }
@@ -714,7 +713,7 @@ fn Reader.escape(self, at: int): Result<(string, int), Failure> {
     var code = 0
     for i in 0..width {
       let d = digit(self.b(at + 2 + i))
-      if d < 0 { return bad(at, "`\\${if width == 4 { "u" } else { "U" }}` needs ${width} hex digits after it") }
+      if d < 0 { return bad(at, "this escape needs ${width} hex digits after its letter") }
       code = code * 16 + d
     }
     if code >= 0xD800 && code <= 0xDFFF { return bad(at, "this escape is half of a UTF-16 pair, which isn't a character") }

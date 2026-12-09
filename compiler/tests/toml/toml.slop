@@ -66,9 +66,9 @@ test "integers: bases, underscores, signs, leading zeros and 64 bits" {
     "9223372036854775807"  | "Int(9223372036854775807)"
     "-9223372036854775808" | "Int(-9223372036854775808)"
     "0x7FFFFFFFFFFFFFFF"   | "Int(9223372036854775807)"
-    "9223372036854775808"  | "line 1, column 5: `9223372036854775808` is too big for an integer, which goes from -9223372036854775808 to 9223372036854775807"
-    "-9223372036854775809" | "line 1, column 5: `-9223372036854775809` is too big for an integer, which goes from -9223372036854775808 to 9223372036854775807"
-    "0x8000000000000000"   | "line 1, column 5: `0x8000000000000000` is too big for an integer, which goes up to 9223372036854775807"
+    "9223372036854775808"  | "line 1, column 5: this is too big for an integer, which goes from -9223372036854775808 to 9223372036854775807"
+    "-9223372036854775809" | "line 1, column 5: this is too big for an integer, which goes from -9223372036854775808 to 9223372036854775807"
+    "0x8000000000000000"   | "line 1, column 5: this is too big for an integer, which goes up to 9223372036854775807"
     "01"                   | "line 1, column 5: a number can't start with a 0, unless it's 0 or starts `0x`, `0o` or `0b`"
     "-01"                  | "line 1, column 6: a number can't start with a 0, unless it's 0 or starts `0x`, `0o` or `0b`"
     "1__0"                 | "line 1, column 6: an `_` in a number goes between two digits"
@@ -120,10 +120,10 @@ test "what isn't a float" {
     "1_.5"     | "line 1, column 6: an `_` in a number goes between two digits"
     "01.5"     | "line 1, column 5: a number can't start with a 0, unless it's 0 or starts `0x`, `0o` or `0b`"
     "1.5.5"    | "line 1, column 8: a digit should be here"
-    "1e400"    | "line 1, column 5: `1e400` is too big for a float"
-    "Inf"      | "line 1, column 5: `Inf` isn't a value: text goes in quotes"
-    "NaN"      | "line 1, column 5: `NaN` isn't a value: text goes in quotes"
-    "infinity" | "line 1, column 5: `infinity` isn't a value: text goes in quotes"
+    "1e400"    | "line 1, column 5: this is too big for a float"
+    "Inf"      | "line 1, column 5: this isn't a value: text goes in quotes"
+    "NaN"      | "line 1, column 5: this isn't a value: text goes in quotes"
+    "infinity" | "line 1, column 5: this isn't a value: text goes in quotes"
   }
   assert wrong("v = ${written}") == why
 }
@@ -154,7 +154,7 @@ test "what isn't a string" {
     "'a\nb'"              | "line 1, column 5: this `'` is never closed on its line: text over several lines goes in `'''`"
     `"\x41"`              | "line 1, column 6: this `\\` doesn't start an escape TOML has: a backslash is `\\\\`"
     `"\e"`                | "line 1, column 6: this `\\` doesn't start an escape TOML has: a backslash is `\\\\`"
-    `"\u12"`              | "line 1, column 6: `\\u` needs 4 hex digits after it"
+    `"\u12"`              | "line 1, column 6: this escape needs 4 hex digits after its letter"
     `"\uD800"`            | "line 1, column 6: this escape is half of a UTF-16 pair, which isn't a character"
     `"\U00110000"`        | "line 1, column 6: this escape isn't a character: they go up to `\\U0010FFFF`"
     "\"a\u{7}\""          | "line 1, column 7: a control character can't be here: in double quotes, write it as an escape, such as `\\u001B`"
@@ -185,8 +185,8 @@ test "what isn't a date or a time" {
     written                     | why
     "1979-05-27 07:32"          | "line 1, column 16: a time is hours, minutes and seconds, as `07:32:00`"
     "07:32"                     | "line 1, column 5: a time is hours, minutes and seconds, as `07:32:00`"
-    "2001-02-29"                | "line 1, column 5: `2001-02-29` isn't a day the calendar has"
-    "1979-05-27T24:00:00"       | "line 1, column 16: `24:00:00` isn't a time of day: hours go to 23, and minutes and seconds to 59"
+    "2001-02-29"                | "line 1, column 5: this isn't a day the calendar has"
+    "1979-05-27T24:00:00"       | "line 1, column 16: this isn't a time of day: hours go to 23, and minutes and seconds to 59"
     "1979-05-27T07:32:00+24:00" | "line 1, column 24: an offset is `Z`, or a sign, hours and minutes, as `+01:00`"
     "1979-05-27T07:32:00+0100"  | "line 1, column 24: an offset is `Z`, or a sign, hours and minutes, as `+01:00`"
     "07:32:00Z"                 | "line 1, column 13: a time on its own ends after its seconds: only a date-time has an offset"
@@ -199,9 +199,9 @@ test "what isn't a date or a time" {
 
 test "`true`, `false`, and what isn't a value" {
   assert one("true") == Value.Flag(true) && one("false") == Value.Flag(false)
-  assert wrong("v = True") == "line 1, column 5: `True` isn't a value: text goes in quotes"
-  assert wrong("v = truely") == "line 1, column 5: `truely` isn't a value: text goes in quotes"
-  assert wrong("v = hello") == "line 1, column 5: `hello` isn't a value: text goes in quotes"
+  assert wrong("v = True") == "line 1, column 5: this isn't a value: text goes in quotes"
+  assert wrong("v = truely") == "line 1, column 5: this isn't a value: text goes in quotes"
+  assert wrong("v = hello") == "line 1, column 5: this isn't a value: text goes in quotes"
   assert wrong("v =") == "line 1, column 4: a value should be here"
   assert wrong("v = 1 2") == "line 1, column 7: there's more on this line after its value: each key and value goes on a line of its own"
   assert wrong("v = 1 # fine\nw = 2 x") == "line 2, column 7: there's more on this line after its value: each key and value goes on a line of its own"
@@ -223,10 +223,10 @@ test "keys: bare, quoted and dotted" {
   assert doc.get("site")?.get("google.com") == Some(Value.Int(6))
   assert read("3.14 = 1").get("3")?.get("14") == Some(Value.Int(1))
   // A key is the same key however it's written.
-  assert wrong("a = 1\n\"a\" = 2") == "line 2, column 1: `a` is here twice"
-  assert wrong("a = 1\n'a' = 2") == "line 2, column 1: `a` is here twice"
-  assert wrong("\"a b\" = 1\n'a b' = 2") == "line 2, column 1: `\"a b\"` is here twice"
-  assert wrong("a.b = 1\na . b = 2") == "line 2, column 5: `a.b` is here twice"
+  assert wrong("a = 1\n\"a\" = 2") == "line 2, column 1: this key is here twice"
+  assert wrong("a = 1\n'a' = 2") == "line 2, column 1: this key is here twice"
+  assert wrong("\"a b\" = 1\n'a b' = 2") == "line 2, column 1: this key is here twice"
+  assert wrong("a.b = 1\na . b = 2") == "line 2, column 5: this key is here twice"
   assert wrong("é = 1") == "line 1, column 1: a bare key is ASCII letters, digits, `_` and `-`: put any other key in quotes"
   assert wrong("= 1") == "line 1, column 1: a key is missing before this `=`"
   assert wrong("a. = 1") == "line 1, column 4: a key is missing before this `=`"
@@ -238,27 +238,60 @@ test "keys: bare, quoted and dotted" {
 test "tables, and what can define one twice" {
   // A table named on the way to another can be defined later, once.
   assert read("[a.b]\nx = 1\n[a]\ny = 2").get("a") == Some(Value.Fields(Map.empty<string, Value>().put("b", Value.Fields(Map.empty<string, Value>().put("x", Value.Int(1)))).put("y", Value.Int(2))))
-  assert wrong("[a.b]\n[a]\n[a]") == "line 3, column 1: the table `[a]` is here twice"
-  assert wrong("[a]\n[a]") == "line 2, column 1: the table `[a]` is here twice"
+  assert wrong("[a.b]\n[a]\n[a]") == "line 3, column 1: this table is here twice"
+  assert wrong("[a]\n[a]") == "line 2, column 1: this table is here twice"
   // Dotted keys make tables too, which only more dotted keys in the same table add to. A header can add a table under one.
   let fruit = read("[fruit]\napple.color = \"red\"\napple.taste.sweet = true\n[fruit.apple.texture]\nsmooth = true")
   assert fruit.get("fruit")?.get("apple")?.get("texture")?.get("smooth") == Some(Value.Flag(true))
-  assert wrong("[fruit]\napple.color = \"red\"\n[fruit.apple]") == "line 3, column 1: `fruit.apple` is a table a dotted key made, so it can't have a `[fruit.apple]` header too"
-  assert wrong("[a.b.c]\nz = 9\n[a]\nb.c.t = 1") == "line 4, column 1: `b` is a table a header made, and a dotted key can't add to it: write the rest under its header"
-  assert wrong("a.b = 1\na.b.c = 2") == "line 2, column 3: `a.b` is a value already, so nothing can go under it"
-  assert wrong("a = 1\n[a.b]") == "line 2, column 2: `a` is a value already, so nothing can go under it"
-  assert wrong("[a]\nb = 1\n[a.b]") == "line 3, column 4: `a.b` is a value already, so nothing can go under it"
+  assert wrong("[fruit]\napple.color = \"red\"\n[fruit.apple]") == "line 3, column 1: this is a table a dotted key made, so it can't have a header too"
+  assert wrong("[a.b.c]\nz = 9\n[a]\nb.c.t = 1") == "line 4, column 1: this is a table a header made, and a dotted key can't add to it: write the rest under its header"
+  assert wrong("a.b = 1\na.b.c = 2") == "line 2, column 3: this is a value already, so nothing can go under it"
+  assert wrong("a = 1\n[a.b]") == "line 2, column 2: this is a value already, so nothing can go under it"
+  assert wrong("[a]\nb = 1\n[a.b]") == "line 3, column 4: this is a value already, so nothing can go under it"
   // An inline table is whole once its `}` is there.
   assert read("a = { b.c = 1, b.d = 2 }").get("a")?.get("b")?.get("d") == Some(Value.Int(2))
-  assert wrong("a = { b = 1 }\na.c = 2") == "line 2, column 1: `a` is an inline table, which can't be added to after its `}`"
-  assert wrong("a = { b = 1 }\n[a]") == "line 2, column 2: `a` is an inline table, which can't be added to after its `}`"
-  assert wrong("a = { b = { c = 1 }, b.d = 2 }") == "line 1, column 22: `b` is an inline table, which can't be added to after its `}`"
+  assert wrong("a = { b = 1 }\na.c = 2") == "line 2, column 1: this is an inline table, which can't be added to after its `}`"
+  assert wrong("a = { b = 1 }\n[a]") == "line 2, column 2: this is an inline table, which can't be added to after its `}`"
+  assert wrong("a = { b = { c = 1 }, b.d = 2 }") == "line 1, column 22: this is an inline table, which can't be added to after its `}`"
   assert wrong("a = { b = 1, }") == "line 1, column 14: an inline table can't end with a `,`"
   assert wrong("a = { b = 1\n}") == "line 1, column 5: this `{` isn't closed on its line: an inline table goes on one line"
   assert wrong("a = { b = 1 c = 2 }") == "line 1, column 13: a `,` or the `}` should be here"
   assert wrong("[]") == "line 1, column 1: a table's name goes between its brackets"
   assert wrong("[a") == "line 1, column 3: a `]` should be here, to close the `[`"
   assert wrong("[a] b = 1") == "line 1, column 5: there's more on this line after the header: each key and value goes on a line of its own"
+}
+
+// A settings file can hold a secret, and what's said of one that isn't TOML ends up in a log. So it says what's wrong and where, and quotes nothing that
+// was written: no key, table name, value, date or time of the document's. Where it's said is the part of the key or the header that's meant.
+test "what's wrong with a document's syntax never quotes it" {
+  cases {
+    text                                      | says
+    "password = hunter2"                      | "line 1, column 12: this isn't a value: text goes in quotes"
+    "hunter2 = 1\nhunter2 = 2"                | "line 2, column 1: this key is here twice"
+    "db.hunter2 = 1\ndb . hunter2 = 2"         | "line 2, column 6: this key is here twice"
+    "creds = { hunter2 = 1, hunter2 = 2 }"    | "line 1, column 24: this key is here twice"
+    "[hunter2]\n[hunter2]"                    | "line 2, column 1: this table is here twice"
+    "[hunter2]\nx.y = 1\n[hunter2.x]"         | "line 3, column 1: this is a table a dotted key made, so it can't have a header too"
+    "[hunter2.x.y]\n[hunter2]\nx.z = 1"       | "line 3, column 1: this is a table a header made, and a dotted key can't add to it: write the rest under its header"
+    "[[hunter2]]\n[hunter2]"                  | "line 2, column 1: this is an array of tables, so its header is in `[[` and `]]`"
+    "[[hunter2.x]]\n[hunter2]\nx.y = 1"       | "line 3, column 1: this is an array of tables, and a dotted key can't add to it"
+    "[hunter2]\n[[hunter2]]"                  | "line 2, column 3: this is a table already, so a `[[` header can't make it an array of tables"
+    "hunter2 = [1]\n[[hunter2]]"              | "line 2, column 3: this is an array written with `=`, so a `[[` header can't add to it"
+    "hunter2 = 1\n[[hunter2]]"                | "line 2, column 3: this is a value already, so nothing can go under it"
+    "hunter2 = 1\nhunter2.x = 2"              | "line 2, column 1: this is a value already, so nothing can go under it"
+    "hunter2 = 1\n[x]\n[hunter2.y]"           | "line 3, column 2: this is a value already, so nothing can go under it"
+    "hunter2 = { a = 1 }\n[hunter2]"          | "line 2, column 2: this is an inline table, which can't be added to after its `}`"
+    "hunter2 = { a = 1 }\nhunter2.b = 2"      | "line 2, column 1: this is an inline table, which can't be added to after its `}`"
+    "pin = 0xDEADBEEFDEADBEEFDEAD"            | "line 1, column 7: this is too big for an integer, which goes up to 9223372036854775807"
+    "pin = 31337313373133731337313373"        | "line 1, column 7: this is too big for an integer, which goes from -9223372036854775808 to 9223372036854775807"
+    "pin = 31337e31337"                       | "line 1, column 7: this is too big for a float"
+    "born = 1999-02-31"                       | "line 1, column 8: this isn't a day the calendar has"
+    "at = 1999-01-01T25:13:37"                | "line 1, column 17: this isn't a time of day: hours go to 23, and minutes and seconds to 59"
+    "pin = \"s3cr3t\\u12\""                   | "line 1, column 14: this escape needs 4 hex digits after its letter"
+  }
+  let said = wrong(text)
+  assert said == says
+  for quoted in ["hunter2", "password", "DEADBEEF", "31337", "1999", "25:13", "s3cr3t", "u12"] { assert !said.contains(quoted) }
 }
 
 test "arrays of tables, and arrays written with `=`" {
@@ -278,10 +311,10 @@ test "arrays of tables, and arrays written with `=`" {
   assert fruits.length == 2 && fruits[0].get("physical")?.get("color") == Some(Value.Text("red"))
   assert (fruits[0].get("varieties")?.items() ?? []).map(v => v.get("name")?.asString() ?? "") == ["red delicious", "granny smith"]
   assert fruits[1].get("name") == Some(Value.Text("banana")) && fruits[1].get("varieties") == None
-  assert wrong("fruits = []\n[[fruits]]") == "line 2, column 3: `fruits` is an array written with `=`, so `[[fruits]]` can't add to it"
-  assert wrong("[[a]]\n[a]") == "line 2, column 1: `a` is an array of tables, so its header is `[[a]]`"
-  assert wrong("[a]\n[[a]]") == "line 2, column 3: `a` is a table already, so `[[a]]` can't make it an array of tables"
-  assert wrong("[[a.b]]\n[a]\nb.c = 1") == "line 3, column 1: `b` is an array of tables, and a dotted key can't add to it"
+  assert wrong("fruits = []\n[[fruits]]") == "line 2, column 3: this is an array written with `=`, so a `[[` header can't add to it"
+  assert wrong("[[a]]\n[a]") == "line 2, column 1: this is an array of tables, so its header is in `[[` and `]]`"
+  assert wrong("[a]\n[[a]]") == "line 2, column 3: this is a table already, so a `[[` header can't make it an array of tables"
+  assert wrong("[[a.b]]\n[a]\nb.c = 1") == "line 3, column 1: this is an array of tables, and a dotted key can't add to it"
   assert wrong("[[a]\n") == "line 1, column 4: a `]]` should be here, to close the `[[`"
   // Arrays go over lines, with comments and a `,` at the end.
   assert read("a = [\n  1, # one\n  2,\n]").get("a") == Some(Value.Items([Value.Int(1), Value.Int(2)]))
@@ -397,7 +430,7 @@ test "the spec's example into a program's own type" {
     "database.enabled: line 5, column 11: this has to be true or false, and it's text",
   ]
   // What isn't TOML is said as `parse` says it.
-  assert toml.decode<Example>("a = 1\na = 2").mapErr(e => "${e}") == Err("line 2, column 1: `a` is here twice")
+  assert toml.decode<Example>("a = 1\na = 2").mapErr(e => "${e}") == Err("line 2, column 1: this key is here twice")
   assert toml.decode<Map<string, float>>("a = inf").mapErr(e => "${e}") == Err("a: line 1, column 5: this is infinite, which a `float` here can't be")
   assert toml.decode<Map<string, float>>("a = -nan").mapErr(e => "${e}") == Err("a: line 1, column 5: this is NaN, which a `float` here can't be")
   assert toml.parse("a = inf").expect("a table").get("a")?.decode<float>().mapErr(e => "${e}") == Some(Err("this is infinite, which a `float` here can't be"))
@@ -563,7 +596,11 @@ test "settings from a `.toml` file, as from a `.scoop` one" {
   ]
   // What isn't TOML is one problem, where it is.
   fs.writeText("${dir}/app.broken.toml", "port = 1\nport = 2\n").expect("written")
-  assert loaded(path, ["broken"]) == "the configuration has 1 problem:\n  app.broken.toml:2:1: `port` is here twice"
+  assert loaded(path, ["broken"]) == "the configuration has 1 problem:\n  app.broken.toml:2:1: this key is here twice"
+  fs.writeText("${dir}/app.leaked.toml", "url = \"postgres://admin:hunter2@db\"\n[pool]\nmax = 1\n[pool]\nurl = 0xDEADBEEFDEADBEEFDEAD\n").expect("written")
+  let leaked = loaded(path, ["leaked"])
+  assert leaked == "the configuration has 1 problem:\n  app.leaked.toml:4:1: this table is here twice"
+  assert !leaked.contains("hunter2") && !leaked.contains("pool")
   // A `.scoop` file beside it is still read as one.
   fs.writeText("${dir}/app.scoop", "port: 1234\nurl: \"y\"\n").expect("written")
   assert loaded("${dir}/app.scoop", []).startsWith("Settings { port: 1234,")
