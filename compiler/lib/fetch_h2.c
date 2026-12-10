@@ -1138,7 +1138,7 @@ static void pass_reading(H2Conn *h) {
         }
     }
     /* Nobody here: one waiting on another connection to the same place reads it, one that's parked if there is one, or else one reading something else,
-     * which looks again. */
+     * which looks again, and from then on looks at this every `LOOK_AROUND` if there's more than it can read. */
     if (!busy.waiting || !unheard(h)) return;
     FetchCall *reading = NULL;
     for (H2Conn *o = busy.first; o; o = o->next) {
@@ -1317,12 +1317,33 @@ static uint64_t unread_until(const H2Conn *h, uint64_t now, uint64_t until) {
     return until;
 }
 
-/* A connection to the same place as `h` that a place can come free on with nobody to hear it. */
-static H2Conn *unheard_beside(const H2Conn *h) {
+/* A connection to the same place as `h`, and not `also`, that a place can come free on with nobody to hear it. */
+static H2Conn *unheard_besides(const H2Conn *h, const H2Conn *also) {
     for (H2Conn *o = busy.first; o; o = o->next) {
-        if (o != h && unheard(o) && same_conn_place(o, h)) return o;
+        if (o != h && o != also && unheard(o) && same_conn_place(o, h)) return o;
     }
     return NULL;
+}
+
+static H2Conn *unheard_beside(const H2Conn *h) { return unheard_besides(h, NULL); }
+
+/* How long one waiting for a stream goes between looks at the connections to its place that nobody reads, when there are more of them than the one it
+ * reads. */
+#define LOOK_AROUND (100 * 1000000ull)
+
+/* What's been said on each connection to `h`'s place that nobody reads, other than `reads`, without waiting for more, and a streamed body there that nobody
+ * reads given up once its time is up, as `h2_find` does. */
+static void look_around(H2Conn *h, const H2Conn *reads, const FetchCall *c) {
+    for (H2Conn *o = busy.first, *next; o; o = next) {
+        next = o->next;
+        if (o == h || o == reads || !unheard(o) || !same_conn_place(o, h)) continue;
+        o->refs++;
+        expire_unread(o);
+        catch_up(o);
+        if (!o->flusher && !o->dead && o->out_len > o->out_pos) (void)write_out(o);
+        settle(o, c);
+        unref(o);
+    }
 }
 
 /* Done reading `o`, another connection than the one `c` waits on: whoever's waiting can read it now, and with nothing left on it, it's put away. */
@@ -1340,9 +1361,11 @@ static void leave_beside(H2Conn *o, const FetchCall *c) {
  *
  * A place can come free on another connection to the same place too, which `hand_out` keeps for whoever has waited longest, wherever that waits. Nobody
  * reads a connection whose streams' tasks aren't waiting on them, such as one with only event streams that nobody's reading, so if this connection has a
- * reader already, this reads such a one instead, while it waits. A task reads one socket at a time, so it's one each: with fewer waiting than connections
- * nobody reads, their own come first, and the rest are heard when someone next looks for a place there. Whoever leaves the line offers what nobody reads to
- * whoever's still in it, as it may have been woken to read that and be leaving before it did.
+ * reader already, this reads such a one instead, while it waits. A task reads one socket at a time, so it's one each: with more connections nobody reads
+ * than are waiting, each waiting one reads one, and looks at the others once `LOOK_AROUND` has gone by since it last did, whatever arrives on the one it
+ * reads meanwhile. So a place there is heard within about `LOOK_AROUND` of coming free, as long as this thread gets to run it, and a body there that
+ * nobody reads gives up its stream within about that of its time being up. Whoever leaves the line offers what nobody reads to whoever's still in it, as
+ * it may have been woken to read that and be leaving before it did.
  */
 static bool wait_for_stream(FetchCall *c, H2Conn *h) {
     h->refs++;
@@ -1370,6 +1393,9 @@ static bool wait_for_stream(FetchCall *c, H2Conn *h) {
     /* The other connection this is reading, which it holds a reference to until it stops. */
     H2Conn *beside = NULL;
     Moved moved = MOVED_DATA;
+    /* When it next looks at the connections it doesn't read, or 0 while there are none. Kept from one turn to the next, as whatever arrives on the one it
+     * reads ends a turn, and would otherwise put the look off for as long as it went on arriving. */
+    uint64_t look_at = 0;
     while (moved == MOVED_DATA && c->queued_on == h && !c->handed) {
         /* Reading a dead connection returns at once, so this leaves it, whether or not anything has said to. */
         if (h->dead) {
@@ -1389,6 +1415,18 @@ static bool wait_for_stream(FetchCall *c, H2Conn *h) {
         const uint64_t now = sl_now_ns();
         uint64_t until = unread_until(h, now, c->finish_by);
         if (beside) until = unread_until(beside, now, until);
+        /* More connections nobody reads than this can: it reads one, and looks at the rest every so often. */
+        if (!reads || !unheard_besides(h, reads)) {
+            look_at = 0;
+        } else {
+            if (!look_at) look_at = now + LOOK_AROUND;
+            if (now >= look_at) {
+                look_around(h, reads, c);
+                look_at = now + LOOK_AROUND;
+                if (c->handed || c->queued_on != h) continue;
+            }
+            if (until > look_at) until = look_at;
+        }
         c->waiter.changed = false;
         if (reads) {
             reads->reader = &c->waiter;

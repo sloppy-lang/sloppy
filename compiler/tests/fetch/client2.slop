@@ -805,6 +805,14 @@ fn waiting(t: Tally, at: Places) {
   fetch.closeIdle()
   openedUnread(t, at)
   fetch.closeIdle()
+  ownHasAReader(t, at)
+  fetch.closeIdle()
+  fewerThanUnread(t, at)
+  fetch.closeIdle()
+  lookStarved(t, at)
+  fetch.closeIdle()
+  lookExpire(t, at)
+  fetch.closeIdle()
   partlyTakenBack(t, at)
   fetch.closeIdle()
   refusedKeepsItsPlace(t, at)
@@ -1259,6 +1267,125 @@ fn openedUnread(t: Tally, at: Places) {
   }
   t.same("and the event stream beside them was read all along", read.recv() ?? "", "read until it was cancelled")
   let _ = client.get("${at.good}/few-limit/2")
+}
+
+// A streamed body whose head is in, said on `ready`, and read once `go` says: whether its first piece came.
+fn readWhenTold(client: fetch.Client, url: string, ready: Channel<bool>, go: Channel<bool>): string {
+  let mine = held(client, url)
+  ready.send(true)
+  let _ = go.recvWithin(Duration.seconds(4))
+  return if let Ok(res) = mine { if let Err(e) = res.next() { kindOfFailure(e) } else { "it read" } } else { "no stream" }
+}
+
+// One connection with two event streams nobody reads, one of which ends at the gate, and another with two streamed bodies that end once the one
+// waiting has come to the server. The one waiting finds nobody reading its own connection and reads it; then a task comes to read one of the bodies, and
+// parks behind it, so the one waiting reads for that task, and has to look at the other connection now and then, where its place comes free.
+fn ownHasAReader(t: Tally, at: Places) {
+  let patient = fetch.client(tls: at.ca, timeout: Duration.seconds(5))
+  let first = endless(patient, "${at.few}/events")
+  let ending = endless(patient, "${at.few}/events-end/g0")
+  let ready: Channel<bool> = Channel.bounded(1)
+  let go: Channel<bool> = Channel.bounded(1)
+  let done: Channel<Late> = Channel.bounded(1)
+  let read: Channel<string> = Channel.bounded(1)
+  var opened = 0
+  var other = "none"
+  scope s {
+    s.spawn(() => read.send(readWhenTold(patient, "${at.few}/head-then-end/a2", ready, go)))
+    let _ = ready.recv()
+    let two = held(patient, "${at.few}/head-then-end/a1")
+    s.spawn(() => done.send(timedAt(() => kindOf(patient.get("${at.few}/slow/0")))))
+    sleep(Duration.millis(0))
+    go.send(true)
+    sleep(Duration.millis(0))
+    opened = openGate(at)
+    let waited = done.recv() ?? Late { got: "nothing", took: 0 }
+    t.check("one waiting whose own connection has a body's task to read it hears the place on the other", waited.got.startsWith("200 conn=") && waited.took - opened < 1500, shown: "${waited.got} ${waited.took - opened} ms after the gate")
+    other = if two.isOk() { "held" } else { "failed" }
+  }
+  t.same("and the body's task reads its body", "${read.recv() ?? ""}, the other ${other}", "it read, the other held")
+  let _ = debug(first)
+  let _ = debug(ending)
+}
+
+// More connections nobody reads than are waiting: two, and one waiting, which reads one of them, and the place comes free on the other. It looks at the
+// others every so often, and hears it.
+fn fewerThanUnread(t: Tally, at: Places) {
+  let patient = fetch.client(tls: at.ca, timeout: Duration.seconds(5))
+  let first = endless(patient, "${at.few}/events")
+  let ending = endless(patient, "${at.few}/events-end/g0")
+  let third = endless(patient, "${at.few}/events")
+  let fourth = endless(patient, "${at.few}/events")
+  let went = together(t, at, [
+    Ask { client: patient, url: "${at.few}/slow/a2" },
+    Ask { client: patient, url: "${at.few}/slow/a1" },
+    Ask { client: patient, url: "${at.few}/slow/0", queued: true },
+  ])
+  t.check("one waiting with two connections nobody reads hears a place on the one it isn't reading", went[2].got.startsWith("200 conn=") && went[2].took - went[2].gate < 1500, shown: tooks(went))
+  let _ = debug(first)
+  let _ = debug(ending)
+  let _ = debug(third)
+  let _ = debug(fourth)
+}
+
+// As `fewerThanUnread`, but with something arriving every 20 ms on the connection the one waiting reads, from two event streams nobody reads, which
+// mustn't put off its look at the other, where the place comes free.
+fn lookStarved(t: Tally, at: Places) {
+  let patient = fetch.client(tls: at.ca, timeout: Duration.seconds(5))
+  let first = endless(patient, "${at.few}/events")
+  let ending = endless(patient, "${at.few}/events-end/g0")
+  let third = endless(patient, "${at.few}/events-drip")
+  let fourth = endless(patient, "${at.few}/events-drip")
+  let went = together(t, at, [
+    Ask { client: patient, url: "${at.few}/slow/a2" },
+    Ask { client: patient, url: "${at.few}/slow/a1" },
+    Ask { client: patient, url: "${at.few}/slow/0", queued: true },
+  ])
+  t.check("one waiting that reads a connection where something arrives every 20 ms still hears a place on the one it only looks at", went[2].got.startsWith("200 conn=") && went[2].took - went[2].gate < 1500, shown: tooks(went))
+  let _ = debug(first)
+  let _ = debug(ending)
+  let _ = debug(third)
+  let _ = debug(fourth)
+}
+
+// A streamed body nobody reads, whose request has 1.2 s, on a connection the one waiting only looks at: one task holds it, opens two event streams on a
+// second connection, and asks a long request on a third, which allows one stream. The one waiting behind that reads the second and looks at the first, and
+// the body's place is its once the body's time is up.
+fn lookExpire(t: Tally, at: Places) {
+  let patient = fetch.client(tls: at.ca, timeout: Duration.seconds(5))
+  let brief = fetch.client(tls: at.ca, timeout: Duration.millis(1200))
+  let first = endless(patient, "${at.few}/events")
+  let ready: Channel<int> = Channel.bounded(1)
+  let go: Channel<bool> = Channel.bounded(1)
+  let done: Channel<bool> = Channel.bounded(1)
+  let last: Channel<Late> = Channel.bounded(1)
+  var began = 0
+  scope s {
+    s.spawn(() => {
+      let from = nowMs()
+      let unread = held(brief, "${at.few}/hold-after-head")
+      let third = endless(patient, "${at.few}/events")
+      let fourth = endless(patient, "${at.few}/events")
+      ready.send(from)
+      let _ = go.recv()
+      let _ = patient.get("${at.few}/slow/a1")
+      let _ = done.recvWithin(Duration.seconds(6))
+      let _ = unread.isOk()
+      let _ = debug(third)
+      let _ = debug(fourth)
+    })
+    began = ready.recv() ?? 0
+    let _ = patient.get("${at.good}/few-limit/1")
+    let asked = seen(at, "asked")
+    go.send(true)
+    if seen(at, "asked", atLeast: asked + 1) < 0 { t.check("a long request on a connection that allows one came", good: false) }
+    s.spawn(() => last.send(timedAt(() => kindOf(patient.get("${at.few}/slow/0")))))
+    let waited = last.recv() ?? Late { got: "nothing", took: 0 }
+    t.check("a body nobody reads on a connection that's only looked at gives up its place when its time is up", waited.got.startsWith("200 conn=") && waited.took - began < 2700, shown: "${waited.got} ${waited.took - began} ms after the body was asked for, which had 1200")
+    done.send(true)
+  }
+  let _ = patient.get("${at.good}/few-limit/2")
+  let _ = debug(first)
 }
 
 // The limit raised to four and brought back to three in one read, with two waiting: one of the two places kept for them is taken back, and the one that
