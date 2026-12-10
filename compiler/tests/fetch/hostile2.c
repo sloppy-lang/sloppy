@@ -87,6 +87,7 @@ typedef struct Conn {
     pthread_cond_t changed;
     _Atomic int refs;
     _Atomic bool gone;
+    _Atomic bool mute; /* streams that come from now on are taken and counted, and never answered, as it's about to close */
     int64_t window, first_window;
     Slot slots[SLOTS];
     int open, pings_acked, asked_deaf;
@@ -132,11 +133,12 @@ static void pause_ms(int ms) {
 /*
  * What a test can wait for rather than for time to pass, each counted from the start and never set back, unlike `/counts`: requests that have come and
  * been taken (`asked`), SETTINGS that changed a limit and have been acknowledged (`acked`), GOAWAYs sent (`goaway`), handshakes finished (`shaken`), how
- * often the gate has been opened (`gate`), and event streams `/events-end` has ended (`ended`). The `control` port answers `/seen/NAME/N` once NAME has
- * come to N, or with `never` and what it is after 10 s, and `/open` opens the gate. A path can wait for those too, where it says how long to wait (`when`).
+ * often the gate has been opened (`gate`), event streams `/events-end` has ended (`ended`), and PINGs the client has acknowledged (`heard`). Each counts
+ * across every port and connection. The `control` port answers `/seen/NAME/N` once NAME has come to N, or with `never` and what it is after 10 s, and
+ * `/open` opens the gate. A path can wait for those too, where it says how long to wait (`when`).
  */
-enum { EV_ASKED, EV_ACKED, EV_GOAWAY, EV_SHAKEN, EV_GATE, EV_ENDED, EVENTS };
-static const char *const EVENT_NAMES[EVENTS] = {"asked", "acked", "goaway", "shaken", "gate", "ended"};
+enum { EV_ASKED, EV_ACKED, EV_GOAWAY, EV_SHAKEN, EV_GATE, EV_ENDED, EV_HEARD, EVENTS };
+static const char *const EVENT_NAMES[EVENTS] = {"asked", "acked", "goaway", "shaken", "gate", "ended", "heard"};
 static int64_t events[EVENTS];
 static pthread_mutex_t events_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t events_changed = PTHREAD_COND_INITIALIZER;
@@ -555,9 +557,9 @@ static void answer(Conn *c, uint32_t stream, const char *method, const char *pat
         corked(c);
         head_only(c, stream, since, came, true);
         closing(c);
-    } else if (sscanf(path, "/raise-lower/%15[^/]/%d/%d", when, &limit, &then) == 3 || sscanf(path, "/raise-lower/%15[^/]/%d", when, &limit) == 2) {
-        /* SETTINGS raising the limit to `limit` and then SETTINGS putting it at `then`, 2 unless it's said, in one write, and the answer 400 ms after. */
-        const bool came = wait_as(when, since);
+    } else if (sscanf(path, "/raise-lower/%15[^/]/%d/%d/%15[^/]", when, &limit, &then, later) >= 3 || sscanf(path, "/raise-lower/%15[^/]/%d", when, &limit) == 2) {
+        /* SETTINGS raising the limit to `limit` and then SETTINGS putting it at `then`, 2 unless it's said, in one write, and the answer 400 ms after, or as `later` says. */
+        bool came = wait_as(when, since);
         limit_coming(c, limit);
         limit_coming(c, then);
         uint8_t both[30];
@@ -566,7 +568,7 @@ static void answer(Conn *c, uint32_t stream, const char *method, const char *pat
         h2_write_head(both + 15, 6, H2_SETTINGS, 0, 0);
         h2_write_setting(both + 15 + H2_FRAME_HEAD, H2_SET_MAX_STREAMS, (uint32_t)then);
         put(c, both, sizeof both);
-        pause_ms(400);
+        came = wait_as(later[0] ? later : "400", since) && came;
         uncount(c, stream);
         say_conn(c, stream, since, came);
     } else if (sscanf(path, "/head-end-lower/%15[^/]/%d", when, &limit) == 2) {
@@ -906,8 +908,9 @@ static void answer(Conn *c, uint32_t stream, const char *method, const char *pat
     } else if (sscanf(path, "/few-refuse/%d", &limit) == 1) {
         atomic_store(&few_refusals, limit);
         say(c, stream, "%d", limit);
-    } else if (sscanf(path, "/head-then-close/%15[^/]", when) == 1) {
-        /* The head at once, and later the end of this stream and the connection closed, which come together. */
+    } else if (sscanf(path, "/head-then-close/%15[^/]/%15[^/]", when, later) >= 1) {
+        /* The head at once, and later the end of this stream and the connection closed, which come together. With `later`, the end comes alone, the
+         * connection answers nothing that comes after it, and it closes once `later` has come. */
         field(b, ":status", "200");
         if (headers(c, stream, b, false)) {
             wait_as(when, since);
@@ -915,8 +918,13 @@ static void answer(Conn *c, uint32_t stream, const char *method, const char *pat
             uint8_t wire[H2_FRAME_HEAD + 4];
             h2_write_head(wire, 4, H2_DATA, H2_END_STREAM, stream);
             memcpy(wire + H2_FRAME_HEAD, "done", 4);
-            corked(c);
+            if (later[0]) {
+                c->mute = true;
+            } else {
+                corked(c);
+            }
             put(c, wire, sizeof wire);
+            if (later[0]) wait_as(later, since);
             closing(c);
         }
     } else if (strcmp(path, "/goaway-few") == 0) {
@@ -930,6 +938,18 @@ static void answer(Conn *c, uint32_t stream, const char *method, const char *pat
             const uint32_t last = other->last_stream;
             pthread_mutex_unlock(&other->state);
             goaway(other, last, H2_NO_ERROR);
+            told++;
+        }
+        pthread_mutex_unlock(&counts);
+        say(c, stream, "told %d", told);
+    } else if (strcmp(path, "/ping-few") == 0) {
+        /* A PING to each `few` connection there is now, which only a client reading that connection acknowledges, in `heard`. */
+        int told = 0;
+        pthread_mutex_lock(&counts);
+        for (int i = 0; i < few_count; i++) {
+            Conn *other = few_conns[i];
+            if (other->gone) continue;
+            frame(other, 8, H2_PING, 0, 0, "inline?!", 8);
             told++;
         }
         pthread_mutex_unlock(&counts);
@@ -1095,6 +1115,11 @@ static void answer(Conn *c, uint32_t stream, const char *method, const char *pat
         hold(c);
     } else if (strcmp(path, "/hold-after-head") == 0) {
         head_only(c, stream, since, true, false);
+        hold(c);
+    } else if (strcmp(path, "/hold-after-head-ping") == 0) {
+        /* And a PING after the head, whose acknowledgement, counted in `heard`, says the client has read the head, as it reads in order. */
+        head_only(c, stream, since, true, false);
+        frame(c, 8, H2_PING, 0, 0, "headping", 8);
         hold(c);
     } else if (strcmp(path, "/drip") == 0) {
         field(b, ":status", "200");
@@ -1263,7 +1288,7 @@ static void *answering(void *arg) {
 }
 
 static void start_answer(Conn *c, Slot *s) {
-    if (s->answering) return;
+    if (s->answering || c->mute) return;
     s->answering = true;
     Asked *asked = calloc(1, sizeof *asked);
     asked->c = c;
@@ -1432,6 +1457,7 @@ static void *serve(void *arg) {
                     pthread_mutex_lock(&c->state);
                     c->pings_acked++;
                     pthread_mutex_unlock(&c->state);
+                    happened(EV_HEARD);
                 } else {
                     frame(c, 8, H2_PING, H2_ACK, 0, payload, 8);
                 }

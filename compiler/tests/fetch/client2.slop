@@ -82,8 +82,9 @@ fn connOf(client: fetch.Client, base: string): string {
 
 // What the server has seen, each counted from its start, from its `control` port, which is plain HTTP/1.1 and counted nowhere, and with no connection kept, so
 // that asking leaves nothing open: requests it has taken (`asked`), limits it has had acknowledged (`acked`), GOAWAYs (`goaway`), handshakes (`shaken`),
-// how often the gate has been opened (`gate`), and event streams `/events-end` has ended (`ended`). With `atLeast`, it's once there are that many, and -1
-// if there never are, in 10 s. This is how one end waits for the other to have done something, rather than for time to pass.
+// how often the gate has been opened (`gate`), event streams `/events-end` has ended (`ended`), and PINGs the client has acknowledged (`heard`), each across
+// every port and connection. With `atLeast`, it's once there are that many, and -1 if there never are, in 10 s. This is how one end waits for the other to
+// have done something, rather than for time to pass.
 fn seen(at: Places, what: string, atLeast: int = 0): int {
   return body(fetch.client(maxIdlePerHost: 0).get("${at.control}/seen/${what}/${atLeast}")).toInt() ?? -1
 }
@@ -372,8 +373,8 @@ fn timeouts(t: Tally, at: Places) {
   fetch.closeIdle()
 }
 
-// Leaves a scope with a request going on a task of its own, once the server has seen `what` of it: its handshake (`shaken`), or the request (`asked`).
-// It's when it began to leave, as `nowMs()`.
+// Leaves a scope with a request going on a task of its own, once the server has seen `what` of it: its handshake (`shaken`), the request (`asked`), or
+// that it has read the head (`heard`, for a path that sends a PING after it). It's when it began to leave, as `nowMs()`.
 fn leaveEarly(at: Places, client: fetch.Client, method: string, url: string, sent: string, what: string): int {
   let before = seen(at, what)
   scope s {
@@ -389,7 +390,7 @@ fn cancelling(t: Tally, at: Places) {
   let stages: List<(string, string, string)> = [
     ("the server's SETTINGS", "GET", "${at.silent}/ok"),
     ("waiting for a response", "GET", "${at.good}/hold"),
-    ("partway through a body", "GET", "${at.good}/hold-after-head"),
+    ("partway through a body", "GET", "${at.good}/hold-after-head-ping"),
     ("sending a request", "POST", "${at.good}/no-read"),
   ]
   for (name, method, url) in stages {
@@ -398,9 +399,11 @@ fn cancelling(t: Tally, at: Places) {
     let conn = connOf(client, at.good)
     let before = openFds()
     let sent = if method == "POST" { big } else { "" }
-    // Leaving first, as it waits for the server to have seen the request, or its handshake, and one that `withTimeout` gave up on can still finish its
-    // handshake at the server after that, on a busy machine, which would be taken for this one's.
-    let left = leaveEarly(at, client, method, url, sent, if url.startsWith(at.silent) { "shaken" } else { "asked" })
+    // Leaving first, as it waits for the server to have seen the request, its handshake, or its head read, and one that `withTimeout` gave up on can
+    // still finish its handshake at the server after that, on a busy machine, which would be taken for this one's. Partway through a body is once the
+    // client has read the head, or it would be the stage before it again.
+    let what = if url.startsWith(at.silent) { "shaken" } else if url.endsWith("-ping") { "heard" } else { "asked" }
+    let left = leaveEarly(at, client, method, url, sent, what)
     t.check("${name}: leaving a scope doesn't wait", nowMs() - left < 1000, shown: "${nowMs() - left} ms")
     t.same("${name}: leaving a scope leaves nothing open", "${openFds()}", "${before}")
     let started = nowMs()
@@ -509,7 +512,8 @@ fn sharing(t: Tally, at: Places) {
 }
 
 // A request for `together`. One that's `queued` waits in the client's line for a stream, which the server can't see: it's let run as far as that, and the
-// next is asked. Any other is at the server before the next is asked. With `afterAcked`, it's asked once the client has acknowledged that many more limits
+// next is asked. That rests on two things nothing promises: that a task spawned and then let run with a zero-length sleep runs to its first wait before
+// the one that spawned it goes on, and that nothing in fetch waits between a request being asked and its place in line. `behindEnding` checks both. Any other is at the server before the next is asked. With `afterAcked`, it's asked once the client has acknowledged that many more limits
 // since `together` began, as the server says; with `afterEnd`, once that one before it has ended; with `afterGate`, once the gate is open; with
 // `afterEnded`, once the server has ended an event stream since `together` began; and with `cancelAfter`, it's cancelled that many milliseconds after it's
 // asked.
@@ -855,22 +859,26 @@ fn keptWhileReading(t: Tally, at: Places) {
   t.same("waits for that one's turn on the same connection", went[1].got, went[0].got)
 }
 
-// Two streams nobody reads, the first ending once two wait and the second once one more request has come, and two waiting: the first reads the first end and
-// takes that place for a stream it doesn't read either, and holds it until the second is done. The second has to read the connection after it, as nobody else
-// does, to hear the second end.
+// Two streams nobody reads, the first ending once two wait and the second once two more requests have come, and two waiting: the first reads the first end and
+// takes that place for a stream it doesn't read either, and holds it until the second is done. Its task makes the second of those requests, to another
+// server, once it has its head, so it has stopped reading this connection by the time the second end comes. The second has to read the connection after
+// it, as nobody else does, to hear the second end.
 fn endingInTurn(t: Tally, at: Places) {
   let quiet = fetch.client(tls: at.ca, timeout: Duration.seconds(5))
-  let ending = [held(quiet, "${at.few}/head-then-end/g0"), held(quiet, "${at.few}/head-then-end/a1")]
+  let ending = [held(quiet, "${at.few}/head-then-end/g0"), held(quiet, "${at.few}/head-then-end/a2")]
   let firstCame: Channel<int> = Channel.bounded(1)
   let secondDone: Channel<bool> = Channel.bounded(1)
-  let letGo: Channel<int> = Channel.bounded(1)
+  let told: Channel<bool> = Channel.bounded(1)
   let second: Channel<Late> = Channel.bounded(1)
   scope s {
     s.spawn(() => {
       let mine = held(quiet, "${at.few}/hold-after-head")
       firstCame.send(if let Ok(res) = mine { (res.header("x-asked") ?? "").toInt() ?? 0 } else { 0 })
-      let _ = secondDone.recvWithin(Duration.seconds(4))
-      letGo.send(nowMs())
+      let _ = quiet.get("${at.good}/ok")
+      told.send(match secondDone.recvWithin(Duration.seconds(4)) {
+        .Item(_) => true
+        _ => false
+      })
       let _ = mine.isOk()
     })
     sleep(Duration.millis(0))
@@ -885,20 +893,31 @@ fn endingInTurn(t: Tally, at: Places) {
   }
   let late = second.recv() ?? Late { got: "nothing", took: 0 }
   let first = firstCame.recv() ?? 0
-  let gone = letGo.recv() ?? 0
+  let toldFirst = told.recv() ?? false
   t.check("one waiting behind streams that end in turn while nobody reads them", late.got.startsWith("200 conn=") && ending.length == 2, shown: late.got)
-  t.check("hears the second end, without the first end's place or the first one letting go of it", first > 0 && late.arrived > first && late.took <= gone, shown: "#${late.arrived} at the server, after #${first}; done at ${late.took}, let go at ${gone}")
+  t.check("hears the second end, without the first end's place or the first one letting go of it", first > 0 && late.arrived > first && toldFirst, shown: "#${late.arrived} at the server, after #${first}, ${if toldFirst { "before" } else { "only after" }} the first gave up waiting for it")
 }
 
-// Streams nobody reads whose ends come while a request waits: the one waiting reads them, as nobody else does, and has its place.
+// Streams nobody reads whose ends come while a request waits: the one waiting reads them, as nobody else does, and has its place. It's asked as a `queued`
+// one is, which every scenario takes to be in line by the time the zero-length sleep is over (see `Ask`), and here that's checked: its task has started
+// by then, which it says without waiting, and as the only one that can read the connection, it's the only one that can acknowledge a PING there, which it
+// does before the gate opens.
 fn behindEnding(t: Tally, at: Places) {
   let quiet = fetch.client(tls: at.ca, timeout: Duration.seconds(5))
   let ending = [held(quiet, "${at.few}/head-then-end/g0"), held(quiet, "${at.few}/head-then-end/g0")]
   let done: Channel<Late> = Channel.bounded(1)
+  let ran: Channel<bool> = Channel.bounded(1)
   var opened = 0
   scope s {
-    s.spawn(() => done.send(timedAt(() => kindOf(quiet.get("${at.few}/slow/0")))))
+    s.spawn(() => {
+      let _ = ran.trySend(true)
+      done.send(timedAt(() => kindOf(quiet.get("${at.few}/slow/0"))))
+    })
     sleep(Duration.millis(0))
+    t.check("a task spawned and let run with a zero-length sleep has run by the time it's over", !ran.trySend(true))
+    let heard = seen(at, "heard")
+    let pinged = body(quiet.get("${at.good}/ping-few"))
+    t.check("one asked as a queued one is, is in line, reading the connection, before the gate opens", pinged == "told 1" && seen(at, "heard", atLeast: heard + 1) > 0, shown: pinged)
     opened = openGate(at)
   }
   let reading = done.recv() ?? Late { got: "nothing", took: 0 }
@@ -955,13 +974,13 @@ fn partlyTakenBack(t: Tally, at: Places) {
   let client = fetch.client(tls: at.ca, timeout: Duration.seconds(5))
   let _ = counts(client, at)
   let went = together(t, at, [
-    Ask { client, url: "${at.few}/raise-lower/g0/4/3" },
-    Ask { client, url: "${at.few}/slow/g450" },
+    Ask { client, url: "${at.few}/raise-lower/g0/4/3/a2" },
+    Ask { client, url: "${at.few}/slow/a1" },
     Ask { client, url: "${at.few}/slow/100", queued: true },
     Ask { client, url: "${at.few}/slow/100", queued: true },
   ])
   t.check("a lower limit that takes back one of two kept places", went.all(w => w.got.startsWith("200")), shown: tooks(went))
-  t.check("leaves the first waiting first", went[3].arrived > went[2].arrived, shown: tooks(went))
+  t.check("leaves the first waiting first", went[3].arrived > went[2].arrived && !went[0].got.endsWith("never") && !went[1].got.endsWith("never"), shown: tooks(went))
   t.same("and the other waiting", counted(client, at, "over"), "0")
 }
 
@@ -1030,15 +1049,24 @@ fn dialsStayFew(t: Tally, at: Places) {
   while let what = wrong.recv() { t.check("forty at once with two GOAWAYs", good: false, shown: what) }
   let made = counted(client, at, "conns").toInt() ?? 0
   print("seen: forty at once with two GOAWAYs made ${made} connections")
-  t.check("connect once each time", made >= 2 && made <= 6, shown: "${made} connections")
+  // The first, and one after each GOAWAY, as most of the forty are still waiting at the second.
+  t.same("connect once each time", "${made}", "3")
 }
 
 // Servers whose connections allow one stream each. A connection holding this task's own unread body, which ends a while after the gate opens, and one
-// waiting there from another task; then a connection whose only stream, also this task's, ends with the connection closing in the same write once the gate
-// opens, and two waiting there, one reading it and one parked. The end keeps its place for the one on the other connection, who waited longest, and the
-// close sends whoever's left elsewhere. The reader waits on the socket between the end and the close, so the one the place was kept for has its stream by then.
+// waiting there from another task; then a connection whose only stream, also this task's, ends once the gate opens, and two waiting there, one reading it
+// and one parked. The end keeps its place for the one on the other connection, who waited longest, and the connection closing sends whoever's left
+// elsewhere. Run twice: with the close arriving with the end, so the one the place was kept for finds the connection dead when it comes to take it, and
+// with the close only once it has, so its stream is on the connection when it closes, never answered, and is sent again elsewhere.
 fn deadAfterKeeping(t: Tally, at: Places) {
+  closedAfterKeeping(t, at, "${at.few}/head-then-close/g0", "with the end")
+  closedAfterKeeping(t, at, "${at.few}/head-then-close/g0/a1", "once it has its stream there")
+}
+
+fn closedAfterKeeping(t: Tally, at: Places, closing: string, when: string) {
   let client = fetch.client(tls: at.ca, timeout: Duration.seconds(3))
+  // Nothing kept from before, where those waiting could go instead.
+  fetch.closeIdle()
   let _ = client.get("${at.good}/few-limit/1")
   let mine = held(client, "${at.few}/head-then-end/g400")
   let done: Channel<Late> = Channel.bounded(3)
@@ -1046,7 +1074,7 @@ fn deadAfterKeeping(t: Tally, at: Places) {
   scope s {
     s.spawn(() => done.send(timedAt(() => kindOf(client.get("${at.few}/slow/0")))))
     sleep(Duration.millis(0))
-    let closing = held(client, "${at.few}/head-then-close/g0")
+    let closed = held(client, closing)
     scope two {
       for _ in 0..2 {
         two.spawn(() => done.send(timedAt(() => kindOf(client.get("${at.few}/slow/0")))))
@@ -1054,16 +1082,16 @@ fn deadAfterKeeping(t: Tally, at: Places) {
       }
       opened = openGate(at)
     }
-    let _ = debug(closing)
+    let _ = debug(closed)
   }
   let _ = client.get("${at.good}/few-limit/2")
   done.close()
   var answered = 0
   while let one = done.recv() {
     answered += 1
-    t.check("three waiting when a connection closes just after its last stream's place is kept", one.got.startsWith("200 conn=") && one.took - opened < 2000, shown: "${one.got} ${one.took - opened} ms after it closed")
+    t.check("three waiting when a connection closes just after its last stream's place is kept, ${when}", one.got.startsWith("200 conn=") && one.took - opened < 2000, shown: "${one.got} ${one.took - opened} ms after it closed")
   }
-  t.same("all answered", "${answered}", "3")
+  t.same("all answered, ${when}", "${answered}", "3")
   let _ = debug(mine)
 }
 
@@ -1100,17 +1128,12 @@ fn takenBackForOne(t: Tally, at: Places) {
   let _ = client.get("${at.good}/few-limit/1")
   let second: Channel<Late> = Channel.bounded(1)
   let secondDone: Channel<bool> = Channel.bounded(1)
-  let letGo: Channel<int> = Channel.bounded(1)
+  let told: Channel<bool> = Channel.bounded(1)
   let asked = seen(at, "asked")
   scope s {
     s.spawn(() => { let _ = client.get("${at.few}/end-then-lower/g0/1") })
     if seen(at, "asked", atLeast: asked + 1) < 0 { t.check("a stream that's to end is going", good: false) }
-    s.spawn(() => {
-      let events = endless(client, "${at.few}/events")
-      let _ = secondDone.recvWithin(Duration.seconds(4))
-      letGo.send(nowMs())
-      let _ = debug(events)
-    })
+    s.spawn(() => holdEventsUntil(client, "${at.few}/events", secondDone, told))
     sleep(Duration.millis(0))
     s.spawn(() => {
       let late = timedAt(() => kindOf(client.get("${at.few}/slow/0")))
@@ -1122,9 +1145,9 @@ fn takenBackForOne(t: Tally, at: Places) {
   }
   let _ = client.get("${at.good}/few-limit/2")
   let left = second.recv() ?? Late { got: "nothing", took: 0 }
-  let gone = letGo.recv() ?? 0
+  let toldFirst = told.recv() ?? false
   t.check("one left behind a stream with no end when a lower limit takes back the place kept for the one before it", left.got.startsWith("200 conn="), shown: left.got)
-  t.check("goes elsewhere then", left.took <= gone, shown: "done at ${left.took}, the event stream let go at ${gone}")
+  t.check("goes elsewhere then", toldFirst, shown: "done only after the event stream gave up waiting for it")
   let _ = debug(first)
 }
 
@@ -1160,7 +1183,8 @@ fn goneWithOnlyWaiters(t: Tally, at: Places) {
   let client = fetch.client(tls: at.ca, timeout: Duration.seconds(5))
   let went = together(t, at, [
     Ask { client, url: "${at.few}/streams-then-goaway/0/0" },
-    Ask { client, url: "${at.few}/slow/0" },
+    // Once the client has the limit of none, so it goes on another connection every time.
+    Ask { client, url: "${at.few}/slow/0", afterAcked: 1 },
   ])
   t.check("a GOAWAY on a connection with only what waits on it", went[0].got.startsWith("200 conn=") && went[1].got.startsWith("200 conn="), shown: tooks(went))
   fetch.closeIdle()
@@ -1255,11 +1279,15 @@ fn endless(client: fetch.Client, url: string): fetch.EventStream {
   return events
 }
 
-// Holds an event stream once its first event is in, until `done` says or 4 s have gone by, and says when it let go.
-fn holdEventsUntil(client: fetch.Client, url: string, done: Channel<bool>, letGo: Channel<int>) {
+// Holds an event stream once its first event is in, until `done` says or 4 s have gone by, and says in `told` which: true if `done` said first. A request
+// that only goes on once this lets go finishes a round trip after it, often in the same millisecond, so it's that this was told, not when, that shows
+// the request didn't wait for it.
+fn holdEventsUntil(client: fetch.Client, url: string, done: Channel<bool>, told: Channel<bool>) {
   let events = endless(client, url)
-  let _ = done.recvWithin(Duration.seconds(4))
-  letGo.send(nowMs())
+  told.send(match done.recvWithin(Duration.seconds(4)) {
+    .Item(_) => true
+    _ => false
+  })
   let _ = debug(events)
 }
 
@@ -1269,11 +1297,11 @@ fn lastLimitGoes(t: Tally, at: Places, patient: fetch.Client) {
   let first = endless(patient, "${at.few}/events")
   let behind: Channel<Late> = Channel.bounded(1)
   let behindDone: Channel<bool> = Channel.bounded(1)
-  let letGo: Channel<int> = Channel.bounded(1)
+  let told: Channel<bool> = Channel.bounded(1)
   let asked = seen(at, "asked")
   var opened = 0
   scope s {
-    s.spawn(() => holdEventsUntil(patient, "${at.few}/events-later/g0", behindDone, letGo))
+    s.spawn(() => holdEventsUntil(patient, "${at.few}/events-later/g0", behindDone, told))
     if seen(at, "asked", atLeast: asked + 1) < 0 { t.check("a stream whose head is still to come is going", good: false) }
     s.spawn(() => {
       let late = timedAt(() => kindOf(patient.get("${at.few}/slow/0")))
@@ -1284,9 +1312,9 @@ fn lastLimitGoes(t: Tally, at: Places, patient: fetch.Client) {
     opened = openGate(at)
   }
   let late = behind.recv() ?? Late { got: "nothing", took: 0 }
-  let gone = letGo.recv() ?? 0
+  let toldFirst = told.recv() ?? false
   t.check("one waiting when the last stream with a limit loses it", late.got.startsWith("200 conn="), shown: late.got)
-  t.check("goes on another connection then", late.took >= opened && late.took <= gone, shown: "done ${late.took - opened} ms after the head could come, and the event stream let go ${gone - opened} ms after")
+  t.check("goes on another connection then", late.took >= opened && toldFirst, shown: "done ${late.took - opened} ms after the head could come, ${if toldFirst { "before" } else { "only after" }} the event stream gave up waiting for it")
   let _ = debug(first)
 }
 
@@ -1296,12 +1324,12 @@ fn takenAndEndless(t: Tally, at: Places, patient: fetch.Client) {
   let first = endless(patient, "${at.few}/events")
   let second: Channel<Late> = Channel.bounded(1)
   let secondDone: Channel<bool> = Channel.bounded(1)
-  let letGo: Channel<int> = Channel.bounded(1)
+  let told: Channel<bool> = Channel.bounded(1)
   let asked = seen(at, "asked")
   scope s {
     s.spawn(() => { let _ = patient.get("${at.few}/slow/g0") })
     if seen(at, "asked", atLeast: asked + 1) < 0 { t.check("a stream that's to end is going", good: false) }
-    s.spawn(() => holdEventsUntil(patient, "${at.few}/events", secondDone, letGo))
+    s.spawn(() => holdEventsUntil(patient, "${at.few}/events", secondDone, told))
     sleep(Duration.millis(0))
     s.spawn(() => {
       let late = timedAt(() => kindOf(patient.get("${at.few}/slow/0")))
@@ -1312,9 +1340,9 @@ fn takenAndEndless(t: Tally, at: Places, patient: fetch.Client) {
     let _ = openGate(at)
   }
   let last = second.recv() ?? Late { got: "nothing", took: 0 }
-  let gone = letGo.recv() ?? 0
+  let toldFirst = told.recv() ?? false
   t.check("one behind another that takes a place and has no end", last.got.startsWith("200 conn="), shown: last.got)
-  t.check("goes on another connection once it has", last.took <= gone, shown: "done at ${last.took}, the event stream let go at ${gone}")
+  t.check("goes on another connection once it has", toldFirst, shown: "done only after the event stream gave up waiting for it")
   let _ = debug(first)
 }
 
