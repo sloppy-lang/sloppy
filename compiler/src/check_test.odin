@@ -4175,12 +4175,17 @@ fn main() {
 		}
 		return -1
 	}
+	// The functions that are defined, in the C of the forty records below, as `..._f_make12(void) {`, `..._f_show(sl_T... * sl_a0) {` and
+	// `..._f_debug(sl_T... * sl_a0) {`: the forty `makeN`s, `show`'s instances and `debug`'s, forty of each, each forty of one shape.
+	ALIKE :: [3]string{"_f_make", "_f_show(", "_f_debug("}
 	// A build, in a cache of its own, of `text`: its `.text`'s size, what it printed, and how many lines each file it was cut into has, smallest
-	// first, which no name changes.
+	// first, which no name changes. And of each of `ALIKE`, how many are defined in all, and in the file that has the most.
 	Built :: struct {
-		text:  int,
-		said:  string,
-		files: []int,
+		text:       int,
+		said:       string,
+		files:      []int,
+		alike:      [len(ALIKE)]int,
+		most_alike: [len(ALIKE)]int,
 	}
 	build :: proc(t: ^testing.T, name, text: string, flags: ..string) -> Built {
 		env, cache := fresh_cache(name)
@@ -4197,6 +4202,7 @@ fn main() {
 		testing.expectf(t, state.exit_code == 0, "%s didn't build:\n%s", name, string(stderr))
 		_, stdout, _, _ := exec_through_signals(os.Process_Desc{command = {out}})
 		binary, _ := os.read_entire_file(out, context.allocator)
+		built := Built{text = text_size(binary), said = string(stdout)}
 		files := make([dynamic]int)
 		seen := make(map[string]bool) // what's in the files, each once, as the same file can be there under two names
 		for file in cache_entries(cache) do if strings.contains(file.name, "-thin-") && strings.has_suffix(file.name, ".c") {
@@ -4204,10 +4210,21 @@ fn main() {
 			if seen[string(c)] do continue
 			seen[string(c)] = true
 			append(&files, strings.count(string(c), "\n"))
+			here: [len(ALIKE)]int
+			rest := string(c)
+			for line in strings.split_lines_iterator(&rest) {
+				if line == "" || line[0] == ' ' || !strings.has_suffix(line, ") {") do continue
+				for kind, k in ALIKE do if strings.contains(line, kind) do here[k] += 1
+			}
+			for k in 0 ..< len(ALIKE) {
+				built.alike[k] += here[k]
+				built.most_alike[k] = max(built.most_alike[k], here[k])
+			}
 		}
 		slice.sort(files[:])
+		built.files = files[:]
 		_ = os.remove_all(cache)
-		return {text_size(binary), string(stdout), files[:]}
+		return built
 	}
 
 	before := build(t, "release_rename_0", program)
@@ -4236,12 +4253,19 @@ fn main() {
 	strings.write_string(&same, "}\")\n}\n")
 	shapes := build(t, "release_rename_s", strings.to_string(same))
 	testing.expectf(t, shapes.said == "2240\n", "%q", shapes.said)
-	most, all := 0, 0
-	for n in shapes.files {
-		most = max(most, n)
-		all += n
+	for kind, k in ALIKE do testing.expectf(t, shapes.alike[k] == 40, "the forty records' C defines %d `%s` functions, not 40", shapes.alike[k], kind)
+	// How many files there are is capped at two per core (`c_file_count`), so it's the machine's, and so is the share of the lines the biggest
+	// has: of eight, with GitHub's four cores, the one with `main` and the runtime's helpers had a fifth of them with nothing wrong. All of
+	// one shape in one file is what went wrong, and that's the same on any machine: those forty were then thirty-nine or forty in one file of
+	// four or more, and are otherwise no more than eighteen, which they are with two cores. With one, there are two files, and only one has
+	// functions.
+	if len(shapes.files) < 4 {
+		why := fmt.tprintf("with %d cores, the forty records' release build is cut into %d files, too few to see that functions of one shape are spread among them", os.get_processor_core_count(), len(shapes.files))
+		if os.get_env("GITHUB_ACTIONS", context.temp_allocator) == "true" do testing.expectf(t, false, "%s", why)
+		else do log.warnf("not checked: %s", why)
+		return
 	}
-	testing.expectf(t, len(shapes.files) > 10 && most * 5 <= all, "one file has %d of %d lines: %v", most, all, shapes.files)
+	for kind, k in ALIKE do testing.expectf(t, shapes.most_alike[k] * 2 <= shapes.alike[k], "one file has %d of the %d `%s` functions, which are of one shape, of files of %v lines", shapes.most_alike[k], shapes.alike[k], kind, shapes.files)
 }
 
 // `env.all()` declares the C library's `environ` where it reads it. A release build cut into files says what they declare is hidden, which
