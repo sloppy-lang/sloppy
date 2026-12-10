@@ -18,6 +18,8 @@ import std/money { Money }
 import std/url { Url }
 import std/uuid { Uuid }
 import std/mail
+import std/csv
+import std/xml
 
 // A ruled make with no `else`, which fails with a `Refusal` of the generic words: its `toString` names the type and its rule, for a developer,
 // and nothing that reaches a client uses it.
@@ -70,6 +72,9 @@ type Event: Marshal = {
   to: mail.Address,
 }
 type DayPath: Marshal = { day: PlainDate }
+type BookPath: Marshal = { id: u64 }
+type Find: Marshal = { limit: u64 = 10 }
+type Count: Marshal = { n: u64 }
 type Since: Marshal = { since: Instant? }
 type Args: Marshal = {
   day: PlainDate?,
@@ -93,6 +98,7 @@ fn app(): App {
   return http.api()
     .post<Body = Event>("/events", _ => Ok("fine"))
     .get<Path = DayPath, Query = Since>("/days/:day", req => Ok("${req.path.day}"))
+    .get<Path = BookPath, Query = Find>("/books/:id", req => Ok("${req.path.id} ${req.query.limit}"))
     .app
 }
 
@@ -125,6 +131,20 @@ fn main() {
   // A path and a query, which are text.
   print(show(app().handle(http.request("GET", "/days/hunter2?since=hunter2")))) // expect: 400 {"type":"about:blank","title":"Bad Request","status":400,"code":"invalid_request","problems":[{"fields":["day"],"code":"not_a_date","message":"this isn't a date like 2026-11-02","in":"path"},{"fields":["since"],"code":"not_a_moment","message":"this isn't a moment like 2026-11-02T13:05:00Z","in":"query"}]}
   print(show(app().handle(http.request("GET", "/days/2026-11-24")))) // expect: 200 "2026-11-24"
+
+  // A `u64` as text, in a path, a query, a CSV cell and an XML element, is read as any other whole number is.
+  for raw in ["7", "18446744073709551615", "-0", "-1", "18446744073709551616", "1.5"] {
+    let r = app().handle(http.request("GET", "/books/${raw}?limit=${raw}"))
+    let cell = match csv.decode<Count>("n\n${raw}\n") { Ok(rows) => "${rows[0].n}", Err(e) => e.why }
+    let element = match xml.shape<Count>(root: "r").decode("<r><n>${raw}</n></r>") { Ok(v) => "${v.n}", Err(e) => "${e}" }
+    print("${raw}: ${show(r)} | ${cell} | ${element}")
+  }
+  // expect: 7: 200 "7 7" | 7 | 7
+  // expect: 18446744073709551615: 200 "18446744073709551615 18446744073709551615" | 18446744073709551615 | 18446744073709551615
+  // expect: -0: 200 "0 0" | 0 | 0
+  // expect: -1: 400 {"type":"about:blank","title":"Bad Request","status":400,"code":"invalid_request","problems":[{"fields":["id"],"code":"out_of_range","message":"this has to be from 0 to 18446744073709551615","in":"path"},{"fields":["limit"],"code":"out_of_range","message":"this has to be from 0 to 18446744073709551615","in":"query"}]} | this has to be from 0 to 18446744073709551615 | line 1, column 4: /r/n: this has to be from 0 to 18446744073709551615
+  // expect: 18446744073709551616: 400 {"type":"about:blank","title":"Bad Request","status":400,"code":"invalid_request","problems":[{"fields":["id"],"code":"out_of_range","message":"this has to be from 0 to 18446744073709551615","in":"path"},{"fields":["limit"],"code":"out_of_range","message":"this has to be from 0 to 18446744073709551615","in":"query"}]} | this has to be from 0 to 18446744073709551615 | line 1, column 4: /r/n: this has to be from 0 to 18446744073709551615
+  // expect: 1.5: 400 {"type":"about:blank","title":"Bad Request","status":400,"code":"invalid_request","problems":[{"fields":["id"],"code":"wrong_type","message":"this has to be a whole number, and it has a fraction","in":"path"},{"fields":["limit"],"code":"wrong_type","message":"this has to be a whole number, and it has a fraction","in":"query"}]} | this has to be a whole number, and it has a fraction | line 1, column 4: /r/n: this has to be a whole number, and it has a fraction
 
   // Written as one is, and still not one: said by what's past where it can go.
   let wrongly = `{"day": "2026-02-30", "time": "25:00", "at": "2026-11-02T13:05:00", "zoned": "2026-11-02T14:05:00+05:00[Europe/Oslo]", "v": "v1.2.3", "link": "https://a b"}`

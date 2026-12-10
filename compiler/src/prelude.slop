@@ -2552,7 +2552,7 @@ fn $unmarshal_u32(wire: $Wire, d: $Decoding): u32? {
 
 // An `int` can't hold the top half of these, so it's put together from a part that fits.
 fn $unmarshal_u64(wire: $Wire, d: $Decoding): u64? {
-  match wire {
+  match d.spelled(wire) {
     $Wire.Number(numeral) => {
       let text = numeral.text
       if text.contains(".") || text.contains("e") || text.contains("E") {
