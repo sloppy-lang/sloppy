@@ -1120,7 +1120,7 @@ a_held_values_name_is_a_field :: proc(t: ^testing.T) {
 	testing.expectf(t, !refused(output), "a free name is fine:\n%s", output)
 }
 
-// Only an opaque type's own package can read its held value by name, unless that value is a primitive, which any package can read.
+// Only an opaque type's own package can read its held value by name, a primitive as much as anything else.
 @(test)
 an_opaque_types_held_value_is_refused_by_name :: proc(t: ^testing.T) {
 	dir := "build/query_held_opaque"
@@ -1131,7 +1131,8 @@ an_opaque_types_held_value_is_refused_by_name :: proc(t: ^testing.T) {
 	})
 	code, output := sloppy_in(dir, "check", ".")
 	said := "`thing.Kept` is opaque, so only `thing` can see what it holds"
-	testing.expectf(t, code == 1 && strings.contains(output, fmt.tprintf("a.slop:6:17: error: %s", said)) && strings.contains(output, "also at a.slop:7:17") && strings.count(output, "error:") == 1, "each read by name, and nothing else. exit %d:\n%s", code, output)
+	primitive := "a.slop:5:46: error: `thing.Token` is opaque, so only `thing` can see what it holds"
+	testing.expectf(t, code == 1 && strings.contains(output, fmt.tprintf("a.slop:6:17: error: %s", said)) && strings.contains(output, "also at a.slop:7:17") && strings.contains(output, primitive) && strings.count(output, "error:") == 2, "each read by name, and nothing else. exit %d:\n%s", code, output)
 	// `sloppy doc` lists the name as a field of a type that shows what it holds, but not of one that doesn't.
 	code, output = sloppy_in(dir, "doc", "thing.Age.years")
 	testing.expectf(t, code == 0 && strings.contains(output, "field thing.Age.years: int"), "exit %d:\n%s", code, output)

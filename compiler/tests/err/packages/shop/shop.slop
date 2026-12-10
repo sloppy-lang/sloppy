@@ -25,3 +25,17 @@ pub opaque type Badge(pub label: string)
 pub opaque type Crate(stock: List<int>)
 pub fn Crate.counted(self): List<int> { return self.stock }
 pub opaque type Shelf(List<int>)
+
+// A primitive is held as anything else is: `Id`'s string and `Pin`'s number are this package's to read, and `Score` shows its points. The
+// help for `Pin` names `.digits()`, which gives what it holds, and not `.width()`, which is an `int` too.
+pub opaque type Pin(int)
+pub fn Pin.digits(self): int { return self.value }
+pub fn Pin.width(self): int { return self.value.toString().length }
+pub opaque type Score(pub points: int)
+pub fn sameId(a: Id, b: Id): bool { return a.value == b.value }
+pub fn idText(id: Id): string {
+  return match id {
+    Id(text) => text
+  }
+}
+pub fn pinned(pin: Pin): int { return pin.value + 1 }

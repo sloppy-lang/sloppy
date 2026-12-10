@@ -56,7 +56,7 @@ mutable type Node = { var n: int }
 fn opaque_ones(bytes: Bytes) {
   let a = bytes.value // error: `Bytes` might not be text
   let w = Weak.new(Node { n: 1 }).value // error: `Weak` is opaque, so what it holds is only the prelude's to see
-  print("${a} ${Error("e").message} ${Token("t").value} ${Duration.seconds(1).value}")
+  print("${a} ${Error("e").message} ${Token("t").value} ${Duration.seconds(1).totalNanos()}")
   print(Error("e").value) // error: `Error` calls what it holds `message`, and that's what reads it
 }
 

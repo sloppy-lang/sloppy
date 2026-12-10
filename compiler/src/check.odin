@@ -8437,7 +8437,8 @@ reached_through :: proc(f: ^Fn_Info, on: ^Named_Info) -> bool {
 }
 
 // Only its package may read what an opaque type of one value holds, as only its package may read an opaque record's fields, unless it's marked `pub`:
-// see `held_hidden`. `Bytes` might not be text, so it's never read as a `string`.
+// see `held_hidden`. That's the one rule, whatever it holds, a primitive too. `Bytes` and `MutBytes` are refused by it as any other is; their
+// branches below only choose what's said, as what they hold might not be text, or changes in place.
 @(private = "file")
 check_may_read :: proc(info: ^Named_Info, pos: Pos, end: int) {
 	if !held_hidden(info) || c.in_prelude do return
@@ -8450,9 +8451,6 @@ check_may_read :: proc(info: ^Named_Info, pos: Pos, end: int) {
 		error(pos, end, "`MutBytes` is opaque, so what it holds is only the prelude's to see", "`.freeze()` gives `Bytes` of it, and `.toText()` of those is text.")
 		return
 	}
-	// OPEN, and the one place it is: a primitive an `opaque` type holds is still read anywhere, `pub` or not, as `d.value` of a `Duration`
-	// always was. Taking this line out closes it, which breaks what reads `http.HeaderLines` from outside `http`, so it waits for a decision.
-	if info.base != nil && prune(info.base).kind == .Prim do return
 	if info.is_prelude {
 		error(pos, end, fmt.tprintf("`%s` is opaque, so what it holds is only the prelude's to see", info.name), held_help(info, fmt.tprintf("`sloppy doc %s` shows what there is for it.", info.name)))
 		return
