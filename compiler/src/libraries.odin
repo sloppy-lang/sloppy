@@ -1,6 +1,5 @@
 package sloppy
 
-import "base:runtime"
 import "core:fmt"
 import "core:hash"
 import "core:os"
@@ -947,10 +946,10 @@ pkg_config :: proc(names: []string, complaint: string) -> []string {
 		fmt.eprintfln("sloppy: %s:\n%s", complaint, string(run.stderr))
 		os.exit(1)
 	}
-	if pkg_config_answers == nil do pkg_config_answers = make(map[string][]string, runtime.heap_allocator())
-	answer := strings.fields(string(run.stdout), runtime.heap_allocator())
-	for &field in answer do field = strings.clone(field, runtime.heap_allocator())
-	pkg_config_answers[strings.clone(asked, runtime.heap_allocator())] = answer
+	if pkg_config_answers == nil do pkg_config_answers = make(map[string][]string, lasting_allocator())
+	answer := strings.fields(string(run.stdout), lasting_allocator())
+	for &field in answer do field = strings.clone(field, lasting_allocator())
+	pkg_config_answers[strings.clone(asked, lasting_allocator())] = answer
 	return answer
 }
 

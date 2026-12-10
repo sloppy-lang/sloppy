@@ -43,13 +43,24 @@ GENERATED_FAMILIES :: []string{
 	"sl_step_", "sl_timed_",
 }
 
+// Where a table that's worked out once and read for as long as the compiler runs is kept. The server and the watcher free what each request
+// made, so there it's the heap, which they don't. As WebAssembly there's no heap to ask, and a run frees nothing, so it's the run's own
+// memory: asking the heap there stops the compiler where it stands, which is what a page's Run met for any program with C behind it.
+lasting_allocator :: proc() -> runtime.Allocator {
+	when ODIN_OS == .WASI {
+		return context.allocator
+	} else {
+		return runtime.heap_allocator()
+	}
+}
+
 // What the runtime's C files that the generator writes into a program's own C declare, as a test build's snapshots and `test.any`: they're no
 // header a block could name, so each of their names is as much the generator's as `out` is.
 pasted_c_names :: proc() -> map[string]bool {
 	@(static) names: map[string]bool
 	@(static) made: bool
 	if made do return names
-	names = make(map[string]bool, allocator = runtime.heap_allocator())
+	names = make(map[string]bool, allocator = lasting_allocator())
 	for text in ([]string{COUNTERS_C, SNAPSHOT_C, ANY_C, CUT_C}) do declared_in_c(text, &names)
 	for name in runtime_c_names() do delete_key(&names, name)
 	made = true
@@ -86,7 +97,7 @@ runtime_c_names :: proc() -> map[string]bool {
 	@(static) names: map[string]bool
 	@(static) made: bool
 	if made do return names
-	names = make(map[string]bool, allocator = runtime.heap_allocator())
+	names = make(map[string]bool, allocator = lasting_allocator())
 	for header in ([]string{RUNTIME_H, TASKS_LIB.h, UNICODE_LIB.h, RUNTIME_DECIMAL_H, RUNTIME_DB_H, RUNTIME_PG_H, RUNTIME_SQLITE_H, RUNTIME_VECTOR_H, COUNTERS_H}) {
 		declared_in_c(header, &names)
 	}
