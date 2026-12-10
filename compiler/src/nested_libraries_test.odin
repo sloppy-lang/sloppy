@@ -233,6 +233,29 @@ two_packages_by_one_name_have_two_names_in_a_document :: proc(t: ^testing.T) {
 	for name in ([]string{"\"std/nest/http.Filter\"", "\"ops/http.Filter\"", "\"nest/http.Filter\""}) do testing.expectf(t, strings.contains(c_source, name), "no %s in the C", name)
 }
 
+// A program is named for its file, so `http.slop` with `import std/http` has two packages called `http`. Only one of them is ever written with that name,
+// so the library's types are still `http.HttpConn` in the C, as they are for a `main.slop`, and nothing a program built before changes.
+@(test)
+a_program_named_like_a_library_it_imports_names_it_as_before :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	testing.expect(t, virtual.arena_init_growing(&arena) == nil)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	context.temp_allocator = context.allocator
+	dir :: "build/named_like_a_library"
+	defer os.remove_all(dir)
+	program :: "import std/http\n\nfn main(): Result<void> {\n  let server = try http.bind(\"127.0.0.1\", 0)\n  http.api().serve(server)\n  return Ok()\n}\n"
+	for name in ([]string{"main.slop", "http.slop"}) {
+		write_program(t, dir, {{name, program}})
+		file := load_file(fmt.aprintf("%s/%s", dir, name))
+		check_program(file)
+		for source in files_with_errors(file) do testing.expectf(t, false, "%s", format_diagnostics(source))
+		c_source := generate_c(file, .Program)
+		testing.expectf(t, strings.contains(c_source, "\"`http.HttpConn`\"") && !strings.contains(c_source, "std/http."), "%s: the C names http's types `std/http.` or not at all", name)
+		_ = os.remove_all(dir)
+	}
+}
+
 // `sloppy doc`, `library-files` and an editor's questions, of a nested library: shown as a program writes it, `http.filter`, and written out under its
 // parent's name, `nest/http.slop`.
 @(test)

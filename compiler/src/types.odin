@@ -472,7 +472,8 @@ qualified_name :: proc(info: ^Named_Info) -> string {
 
 // What a message calls a package a type is from: what the package being checked imports it as, as `jobs` for `import std/queue/http as jobs`, and otherwise
 // the last part of its path. Where that would read as another package, it's the whole path, as `std/queue/http`: in a package that calls another by
-// that name, or, while C is generated for the whole program, where another package in it ends in that name too.
+// that name, or, while C is generated for the whole program, where another package in it ends in that name too. Not the program's own: it's named
+// for its file, as `csv` for `csv.slop`, which nothing writes, so `import std/csv` there is still `csv.Reader`, as it was before.
 package_called :: proc(pkg: ^Package) -> string {
 	pkg := pkg
 	// `httpstatus.Status` is `http.Status`.
@@ -496,7 +497,7 @@ package_called :: proc(pkg: ^Package) -> string {
 		}
 		return pkg.name
 	}
-	for other in c.packages do if other != pkg && other.name == pkg.name && !(other.lib != nil && other.lib.shown_as != "") do return import_path(pkg)
+	for other in c.packages do if other != pkg && other != c.root && other.name == pkg.name && !(other.lib != nil && other.lib.shown_as != "") do return import_path(pkg)
 	return pkg.name
 }
 
