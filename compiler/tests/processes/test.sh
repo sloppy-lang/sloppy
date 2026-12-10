@@ -263,13 +263,22 @@ for pid in $(marked "$case_mark"); do
 done
 check "test: its guard is a process of its own, and not a copy of the compiler" test "$guards" -ge 1 -a -z "$copies"
 kill -KILL "$started"
-# Only the test itself is known to go, since what it started in its group had only the guard.
-sleep 0.5
-stayed=
-for pid in $(marked "$case_mark"); do
-    [ "$(cat "/proc/$pid/comm" 2>/dev/null)" = sleep ] || stayed="$stayed $pid"
-done
-check "test, sloppy and its guard both killed: the test still goes, by the parent-death signal" test -z "$stayed"
+# Only the test itself is known to go, since what it started in its group had only the guard. The signal is sent as sloppy dies, and a loaded machine can
+# take a while to end the test and reap it.
+only_sleep_left() {
+    local pid
+    for pid in $(marked "$case_mark"); do
+        [ "$(cat "/proc/$pid/comm" 2>/dev/null)" = sleep ] || return 1
+    done
+}
+only_sleep_left_within() { # seconds
+    local until_ms=$(($(date +%s%3N) + $1 * 1000))
+    until only_sleep_left; do
+        [ "$(date +%s%3N)" -lt "$until_ms" ] || return 1
+        sleep 0.02
+    done
+}
+check "test, sloppy and its guard both killed: the test still goes, by the parent-death signal" only_sleep_left_within 5
 kill_marked "$case_mark"
 
 timed 120 bash "$work/in_project.sh" --timeout 1
