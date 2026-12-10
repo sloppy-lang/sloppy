@@ -81,9 +81,9 @@ fn misfits<T: Marshal>(files: List<string>, shape: Shape, types: Types, problems
   for file in files { wire = read(file, wire, shape, types, at, found) }
   if found.length == 0 {
     refuseUnknown(wire, shape, "", types, at, found)
-    if let Err(wrong) = json.$from<T>(wire, pathForm: .Pointer, wild: true) {
-      for p in wrong.problems {
-        if p.code != "missing" { found.push(said(p.fields.first() ?? "", p.message, at)) }
+    if let Err(wrong) = json.$fromAt<T>(wire, pathForm: .Pointer, format: None, wild: true) {
+      for p in wrong {
+        if p.code != "missing" { found.push(said(whole(p), p.message, at)) }
       }
     }
   }
@@ -112,10 +112,10 @@ pub fn loadFrom<T: Marshal>(path: string, env: string? = None, profiles: List<st
   if problems.length > 0 { return Err(all(problems)) }
   if let prefix = env { wire = fromEnvironment(wire, shape, prefix, environment, types, at, problems) }
   refuseUnknown(wire, shape, "", types, at, problems)
-  match json.$from<T>(wire, pathForm: .Pointer, wild: true) {
+  match json.$fromAt<T>(wire, pathForm: .Pointer, format: None, wild: true) {
     Ok(value) => { if problems.length == 0 { return Ok(value) } }
     Err(found) => {
-      for p in found.problems { problems.push(said(p.fields.first() ?? "", p.message, at)) }
+      for p in found { problems.push(said(whole(p), p.message, at)) }
     }
   }
   return Err(all(problems))
@@ -290,6 +290,10 @@ fn refuseKeys(wire: json.Value, known: List<Field>, also: List<string>, pointer:
 
 // A problem with where it is, as `config/app.scoop:3:9: pool.max: ...`: at the value, at its key for one that's no setting, or at the nearest
 // object around it that's in a file, for one that isn't there at all.
+// A problem's pointer with every key whole, as the file has it, which is what finds its line: what a client is told can cut a long key short, and an operator's
+// own file has nothing to hide from them.
+fn whole(p: $Problem): string { return $placeOf(p.at, true) }
+
 fn said(pointer: string, message: string, at: MutMap<string, string>, onKey: bool = false): string {
   let name = pointer.split("/").filter(p => !p.isEmpty()).map(p => p.replace("~1", "/").replace("~0", "~")).join(".")
   let what = if name.isEmpty() { message } else { "${name}: ${message}" }

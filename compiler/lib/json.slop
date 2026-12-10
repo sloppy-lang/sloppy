@@ -210,6 +210,15 @@ pub fn $from<T: Marshal>(wire: Value, pathForm: PathForm = PathForm.Accessor, fo
   return Err(Problems { problems: problems.freeze() })
 }
 
+// `$from`, with each problem's steps to the first of its `fields`, for a reader that says where in its own text each one is: it walks the steps, which keep each key whole,
+// where a place a client is told can be cut short.
+pub fn $fromAt<T: Marshal>(wire: Value, pathForm: PathForm, format: Format?, wild: bool = false): Result<T, List<$Problem>> {
+  let d = $decodingFor(format, pointers: pathForm is .Pointer)
+  d.wild = wild
+  if let value = $unmarshal<T>(wire, d) { return Ok(value) }
+  return Err(d.problems.freeze())
+}
+
 // For JSON built by hand, such as an envelope around something else.
 pub fn $encode(wire: Value): string { return $encodeWire(wire) }
 

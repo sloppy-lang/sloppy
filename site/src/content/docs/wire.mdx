@@ -18,7 +18,7 @@ A record, a union or a type of one value can be encoded as JSON and decoded from
 - A `T?` is encoded as `null`, and can be left out when decoding, as can a field with a default.
 - An unnamed union such as `string | List<string>` is encoded as whichever it holds. One whose members could look the same when encoded, such as `int | float` or two records, is refused.
 
-Decoding continues past an invalid field, so the sample's wrong order gets all four of its problems at once. They're returned as a `format.Problems`, whose `fields` say where each one is as JavaScript would access it, as `lines[0].quantity`. With `pathForm: .Pointer`, `json.decode` reports `/lines/0/quantity` instead.
+Decoding continues past an invalid field, so the sample's wrong order gets all four of its problems at once. They're returned as a `format.Problems`, whose `fields` say where each one is as JavaScript would access it, as `lines[0].quantity`. With `pathForm: .Pointer`, `json.decode` reports `/lines/0/quantity` instead. There are at most 100 of them, and a place doesn't grow with what was sent: a `Map`'s key past 64 bytes is its start and a mark, and a place past 512 bytes is cut short, as [invalid requests](/docs/routes#invalid-requests) explains.
 
 A `Redacted` is encoded as `***` and decoded as what was sent. So a password can be received, but never sent back by accident.
 

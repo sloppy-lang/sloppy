@@ -5,6 +5,11 @@ import std/json
 import std/time { PlainDate }
 import std/collections { Map }
 import std/fs
+import std/env
+import std/yaml
+import std/toml
+import std/config
+import std/time { Now }
 
 type DateRange: Marshal = { from: PlainDate, to: PlainDate } where self.from <= self.to else Invalid("backwards", "has to start before it ends")
 fn DateRange.days(self): int { return self.from.until(self.to) }
@@ -24,8 +29,33 @@ type Prices: Marshal = { prices: Map<string, Map<string, int>> }
 type Node: Marshal = { kids: Map<string, Node>, n: int }
 type Booking: Marshal = { lines: List<Line>, stay: DateRange, longer: Stay, spelled: Spelled, prices: Map<string, int> }
 
-// How far the process's peak memory has ever got, in KB.
-fn peak(): int { return (fs.readText("/proc/self/status") ?? "").lines().find(line => line.startsWith("VmHWM:"))?.words().get(1)?.toInt() ?? 0 }
+type Tree: Marshal = { children: List<Tree> = [], value: int = 0 }
+type Levels: Marshal = { name: string = "x", levels: Map<string, int> = Map.empty() }
+
+// What `work` gives, and how much the process's peak memory grew while it ran, in KB. The peak is set back to what's in use first, so nothing before it can
+// hide what it takes; `None` if /proc can't say, which the line that prints it says.
+fn growth<T>(work: fn(): T): (T, int?) {
+  let reset = fs.writeText("/proc/self/clear_refs", "5").isOk()
+  let before = peak()
+  let value = work()
+  let after = peak()
+  if !reset { return (value, None) }
+  if let b = before, let a = after { return (value, Some(a - b)) }
+  return (value, None)
+}
+fn peak(): int? { return (fs.readText("/proc/self/status") ?? "").lines().find(line => line.startsWith("VmHWM:"))?.words().get(1)?.toInt() }
+fn under(kb: int?, most: int): string { return if let k = kb { "${k < most}" } else { "the peak couldn't be read" } }
+
+// What a reader that knows its own text says of each problem.
+fn said<T>(read: Result<T, format.Invalid | format.TooLarge | format.Problems>): string {
+  return match read {
+    Ok(_) => "read"
+    Err(e) => match e {
+      p: format.Problems => p.problems.map(q => q.message).join("; ")
+      _ => "not a problem"
+    }
+  }
+}
 
 fn fieldsOf<T: Marshal>(text: string, pathForm: format.PathForm = format.PathForm.Accessor): string {
   return match json.decode<T>(text, pathForm: pathForm) {
@@ -59,25 +89,28 @@ fn main() {
   // outside the quotes, or as a `~` that isn't `~0` or `~1`.
   let long = "{\"prices\":{\"${"a".repeat(64)}\":{\"x\":\"y\"},\"${"b".repeat(63)}å${"c".repeat(9)}\":{\"x\":\"y\"}}}"
   print(fieldsOf<Prices>(long)) // expect: wrong_type prices.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.x; wrong_type prices["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"…].x
-  // A key of 70 `"`: 64 of them, each escaped, and the mark after the closing quote.
-  let quotes = fieldsOf<Prices>("{\"prices\":{\"${"\\\"".repeat(70)}\":{\"x\":\"y\"}}}")
-  print((quotes == "wrong_type prices[\"${"\\\"".repeat(64)}\"…].x").toString()) // expect: true
+  // A key of 70 `\`: 64 of them, each escaped after the cut, and the mark after the closing quote.
+  let backslashes = fieldsOf<Prices>("{\"prices\":{\"${"\\\\".repeat(70)}\":{\"x\":\"y\"}}}")
+  print((backslashes == "wrong_type prices[\"${"\\\\".repeat(64)}\"…].x").toString()) // expect: true
   print(fieldsOf<Prices>("{\"prices\":{\"~/${"c".repeat(70)}\":{\"x\":\"y\"}}}", pathForm: .Pointer)) // expect: wrong_type /prices/~0~1cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc~…/x
   // A character of four bytes across the 64th is left out whole.
   print(fieldsOf<Prices>("{\"prices\":{\"${"d".repeat(62)}😀${"e".repeat(5)}\":{\"x\":\"y\"}}}", pathForm: .Pointer)) // expect: wrong_type /prices/dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd~…/x
-  // A path a program writes is its own, and comes out whole however long its key.
-  print((@Prices.prices["k".repeat(100)].toString() == "@Prices.prices.${"k".repeat(100)}").toString()) // expect: true
+  // A key that is a mark, or has one in it, is whole, and written as any key is.
+  print(fieldsOf<Prices>("{\"prices\":{\"…\":{\"x\":\"y\"},\"a~…\":{\"x\":\"y\"}}}")) // expect: wrong_type prices["…"].x; wrong_type prices["a~…"].x
+  print(fieldsOf<Prices>("{\"prices\":{\"…\":{\"x\":\"y\"},\"a~…\":{\"x\":\"y\"}}}", pathForm: .Pointer)) // expect: wrong_type /prices/…/x; wrong_type /prices/a~0…/x
+  // A place of one step.
+  print(fieldsOf<Map<string, int>>("{\"abc\":\"y\",\"${"a".repeat(65)}\":\"y\"}")) // expect: wrong_type abc; wrong_type ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"…]
+  print(fieldsOf<Map<string, int>>("{\"abc\":\"y\",\"${"a".repeat(65)}\":\"y\"}", pathForm: .Pointer)) // expect: wrong_type /abc; wrong_type /aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa~…
+  // A place is bounded as JSON or XML writes it: 64 `"` are 384 bytes there, and `\"` in brackets more than 512, so the place stops before the key.
+  print(fieldsOf<Prices>("{\"prices\":{\"${"\\\"".repeat(70)}\":{\"x\":\"y\"}}}")) // expect: wrong_type prices…
 
   // One key of 200,000 bytes and 200 wrong values under it: a hundred problems, none of which repeats the key, and nothing held that grows with it.
   // The peak grew by 39 MB when each place held the key (72 MB under ASan, which doesn't reuse what's freed soon), and grows by 0.1 MB now (3.5 MB).
   let wrong = MutList.empty<string>()
   for i in 0..200 { wrong.push("\"k${i}\":\"x\"") }
   let body = "{\"prices\":{\"${"K".repeat(200000)}\":{${wrong.join(",")}}}}"
-  let before = peak()
-  if let Err(found) = json.decode<Prices>(body) {
-    let answer = json.encode(found)
-    print("${found.problems.length} problems, ${answer.length < 20000}, ${peak() - before < 10000}") // expect: 100 problems, true, true
-  }
+  let ((count, length), grew) = growth(() => json.decode<Prices>(body).err().map(found => (found.problems.length, json.encode(found).length)) ?? (0, 0))
+  print("${count} problems, ${length < 20000}, ${under(grew, 10000)}") // expect: 100 problems, true, true
 
   // However deep it is, a place is at most 512 bytes, and then a mark that says there was more: 62 entries with long keys, each a `Node`, and 200 wrong
   // values at the bottom.
@@ -93,4 +126,58 @@ fn main() {
   }
   // expect: 100 problems, true, true
   // expect: 100 problems, true, true
+
+  // A handler's own problem, at a key it worked out from what was sent, is written for the client as decoding writes one: the key cut short, the place bounded,
+  // and the first 100 of them.
+  let dear = MutList.empty<string>()
+  for i in 0..200 { dear.push("\"k${i}\":500") }
+  let checked = http.api().post<Body = Prices>("/check", req => {
+    let problems = format.ProblemsIn.none<Prices>()
+    for (name, inner) in req.body.prices.entries() {
+      for (k, price) in inner.entries() {
+        if price > 100 { problems.add(@.prices[name][k], "too_dear", "this costs too much") }
+      }
+    }
+    return problems.orOk("fine")
+  }).app
+  let answer = checked.handle(http.request("POST", "/check", body: "{\"prices\":{\"${"K".repeat(200000)}\":{${dear.join(",")}}}}")).body
+  print("${answer.split("\"too_dear\"").length - 1} problems, ${answer.length < 20000}, ${answer.contains("\"prices[\\\"${"K".repeat(64)}\\\"…].k0\"")}") // expect: 100 problems, true, true
+  // The program's own paths keep every key whole, a key written out and one worked out alike, and so does a problem as the program writes it out.
+  let name = "k".repeat(100)
+  print((@Prices.prices["k".repeat(100)].toString() == "@Prices.prices.${name}").toString()) // expect: true
+  print((format.FoundIn.of(format.problemAt(@Prices.prices[name], "too_dear", "this costs too much")).toString() == "prices.${name}: this costs too much").toString()) // expect: true
+
+  // A reader of its own text finds each problem's line by its steps, so a long key, a key named as a cut one is written, and a place cut short all lead to
+  // the line that's wrong.
+  let k70 = "a".repeat(70)
+  let deepYaml = MutList.empty<string>()
+  deepYaml.push("children:")
+  for i in 0..54 { deepYaml.push("${"  ".repeat(i)}- children:") }
+  deepYaml.push("${"  ".repeat(54)}- value: wrong")
+  print(said(yaml.decode<Levels>("name: x\nlevels:\n  ok: 1\n  fine: 2\n  ${k70}: wrong\n"))) // expect: line 5, column 75: this has to be a whole number, and it's text
+  print(said(yaml.decode<Levels>("name: x\nlevels:\n  \"${"a".repeat(64)}~…\": 1\n  fine: 2\n  ${k70}: wrong\n"))) // expect: line 5, column 75: this has to be a whole number, and it's text
+  print(said(yaml.decode<Tree>(deepYaml.join("\n")))) // expect: line 56, column 118: this has to be a whole number, and it's text
+  let deepToml = MutList.empty<string>()
+  var header = "children"
+  for _ in 0..55 {
+    deepToml.push("[[${header}]]")
+    header = "${header}.children"
+  }
+  deepToml.push("value = \"wrong\"")
+  print(said(toml.decode<Levels>("name = \"x\"\n[levels]\nok = 1\nfine = 2\n${k70} = \"wrong\"\n"))) // expect: line 5, column 74: this has to be a whole number, and it's text
+  print(said(toml.decode<Levels>("name = \"x\"\n[levels]\n\"${"a".repeat(64)}~…\" = 1\nfine = 2\n${k70} = \"wrong\"\n"))) // expect: line 5, column 74: this has to be a whole number, and it's text
+  print(said(toml.decode<Tree>(deepToml.join("\n")))) // expect: line 56, column 9: this has to be a whole number, and it's text
+  let dir = "${env.get("TMPDIR") ?? "/tmp"}/sloppy-problem-paths-${Now.instant().epochNanos}"
+  fs.mkdir(dir).expect("a directory")
+  let settings = "${dir}/long.scoop"
+  fs.writeText(settings, "name: \"n\"\nlevels: {\n  ok: 1\n  \"${"a".repeat(64)}~…\": 2\n  ${k70}: \"wrong\"\n}\n").expect("written")
+  let loaded = match config.loadFrom<Levels>(settings, environment: _ => None, profiles: []) {
+    Ok(_) => "it loaded"
+    Err(e) => e.message.replace(dir, "DIR")
+  }
+  print(loaded)
+  // expect: the configuration has 1 problem:
+  // expect:   DIR/long.scoop:5:75: levels.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa: this has to be a whole number, and it's text
+  fs.remove(settings).expect("removed")
+  fs.remove(dir).expect("removed")
 }

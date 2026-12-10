@@ -1536,14 +1536,18 @@ fn $unmarshal$Any(wire: $Wire, d: $Decoding): $Any? {
 }
 fn $writeJson$Any(value: $Any, out: $JsonOut) { $writeJsonWire(value.tree, out) }
 
-type $Problem = { fields: List<string>, code: string, message: string }
+// `at` is the steps to the first of `fields`, or none, for a reader that finds a problem in its own text: see `json.$fromAt`.
+type $Problem = { fields: List<string>, code: string, message: string, at: List<$Step> }
 
 type $Step =
   | Key(string) // as it is on the wire
   | Index(int)
   | Field(string) // a field as the program names it, as in a path made from a type; the format respells it when written out
   | Tag // what says which variant a union is
-  | Sent(string) // a map's key as the document being decoded has it, which isn't the program's own: a place in a problem has only its start, as `$sentStep` writes it
+  | Sent(string) // a map's key that isn't written out in the program: one a document gave, or one a path worked out as it ran, as `@.prices[name]`. A place a client is told has only its start: see `$placeOf`
+
+// What `$mark` and `$marked` know a `Sent` by: whatever makes one marks it, so a program that never does has nothing of cutting one short.
+type $SentKey = {}
 
 // Where decoding has got to (only made into text if something's wrong there) and the problems so far. `casing` and `tag` are how a `json.Format` spells what's on the wire.
 // `wild` is for a tree whose numbers can be TOML's `inf` and `nan`: see `$tamed`.
@@ -1634,16 +1638,6 @@ fn $Decoding.spelled(self, wire: $Wire): $Wire {
   return wire
 }
 
-// A step in JSON Pointer, where `~` and `/` in a key are written `~0` and `~1`.
-fn $pointerStep(step: $Step, casing: int, tag: string): string {
-  return match step {
-    $Step.Index(index) => "/${index}"
-    $Step.Sent(key) => if let start = $sentStart(key) { "/${$pointed(start)}~…" } else { "/${$pointed(key)}" }
-    _ => "/${$pointed($keyOf(step, casing, tag))}"
-  }
-}
-fn $pointed(key: string): string { return key.replace("~", "~0").replace("/", "~1") }
-
 // A step that's a key, as it's spelled on the wire.
 fn $keyOf(step: $Step, casing: int, tag: string): string {
   return match step {
@@ -1655,11 +1649,6 @@ fn $keyOf(step: $Step, casing: int, tag: string): string {
   }
 }
 
-// The start of a key a document gave that's too long to be said whole in a problem's place, or `None` if it's short enough: so a client that sends one long key,
-// or the same one under a hundred wrong values, isn't sent it back a hundred times. What's kept is 64 bytes at most, ending where a character does, and a place
-// marks it as cut where no whole key can put that mark: as `prices["KKK"…]`, outside the quotes, or as `/prices/KKK~…`, where a whole key's `~` is `~0`.
-fn $sentStart(key: string): string? { return if key.length > 64 { Some(key.cut(64)) } else { None } }
-
 fn $isName(key: string): bool {
   if key.isEmpty() { return false }
   for i in 0..key.length {
@@ -1670,41 +1659,70 @@ fn $isName(key: string): bool {
   return true
 }
 
-// Where some steps lead, as JavaScript would write it: `stay.from` and `lines[2].quantity`, with a key that isn't a name as `prices["a.b"]`. Or a pointer, if asked for.
-// It's the one place that writes these, for decoding problems and `FieldPath`s alike, so the two can't disagree. `most` is how many bytes it can take, or -1
-// for no limit: a step that would go past it isn't written, and nor is any after it, and a `…` (`/~…` as a pointer) at the end says so, which no whole step ends in.
-fn $placeOf(steps: List<$Step>, pointers: bool, casing: int = 0, tag: string = "type", most: int = -1): string {
+// Where some steps lead, as JavaScript would write it: `stay.from` and `lines[2].quantity`, with a key that isn't a name as `prices["a.b"]`. Or a pointer, if asked for,
+// where `~` and `/` in a key are written `~0` and `~1`. It's the one place that writes these, for decoding problems and `FieldPath`s alike, so the two can't disagree.
+// Every key is whole, as a program's own `FieldPath.toString` has it, unless it's `toClient`: a place a client is told, which can't grow with what it sent. Then a
+// `Sent` key has at most its first 64 bytes, ending where a character does, and the place takes at most 512 bytes as JSON or XML writes it (`$written`): a step
+// that would go past that isn't written, nor any after it. Each is marked where nothing whole can be, so neither is a key or a place a client could look up: a cut
+// key as `prices["KKK"…]`, outside the quotes, or `/prices/KKK~…`, as a whole key's `~` is `~0`, and a cut place by a `…`, or `/~…`, at its end, on top of the
+// 512, as no step ends in one: a key that isn't a name is in brackets.
+fn $placeOf(steps: List<$Step>, pointers: bool, casing: int = 0, tag: string = "type", toClient: bool = false): string {
   let out = MutList.empty<string>()
-  var length = 0
+  var written = 0
   for step in steps {
-    let piece = if pointers { $pointerStep(step, casing, tag) } else { $accessorStep(step, casing, tag, first: length == 0) }
-    if most >= 0 && length + piece.length > most {
-      out.push(if pointers { "/~…" } else { "…" })
-      break
+    let piece = $pieceOf(step, pointers, casing, tag, first: out.length == 0, toClient: toClient)
+    if toClient {
+      // Only a key a client sent can have what JSON or XML escapes, as a program's own names are as it wrote them, so only a program that has one counts it.
+      var cost = piece.length
+      if $marked<$SentKey, $SentKey>() { cost = $written(piece) }
+      if written + cost > 512 {
+        out.push(if pointers { "/~…" } else { "…" })
+        break
+      }
+      written += cost
     }
     out.push(piece)
-    length += piece.length
   }
   return out.join("")
 }
 
-// A step as JavaScript would write it, `first` or not: `stay`, `.from`, `[2]`, `["a.b"]`, and `["KKK"…]` for the start of a long key a document gave.
-fn $accessorStep(step: $Step, casing: int, tag: string, first: bool): string {
+// One step as `$placeOf` writes it, `first` or not: `stay`, `.from`, `[2]`, `["a.b"]`, or `/from` as a pointer.
+fn $pieceOf(step: $Step, pointers: bool, casing: int, tag: string, first: bool, toClient: bool): string {
+  var key = ""
   match step {
-    $Step.Index(index) => { return "[${index}]" }
-    $Step.Sent(key) => {
-      if let start = $sentStart(key) { return "[\"${$quoted(start)}\"…]" }
+    $Step.Index(index) => { return if pointers { "/${index}" } else { "[${index}]" } }
+    $Step.Sent(sent) => {
+      if $marked<$SentKey, $SentKey>() {
+        if toClient && sent.length > 64 { return $cutPiece(sent.cut(64), pointers) }
+      }
+      key = sent
     }
-    _ => {}
+    _ => { key = $keyOf(step, casing, tag) }
   }
-  let key = $keyOf(step, casing, tag)
-  if !$isName(key) { return "[\"${$quoted(key)}\"]" }
+  if pointers { return "/${key.replace("~", "~0").replace("/", "~1")}" }
+  if !$isName(key) { return "[\"${key.replace("\\", "\\\\").replace("\"", "\\\"")}\"]" }
   return if first { key } else { ".${key}" }
 }
-fn $quoted(key: string): string { return key.replace("\\", "\\\\").replace("\"", "\\\"") }
 
-// Where decoding is, for a problem. However deep it is, it's at most 512 bytes and a mark, so 100 problems are at most about 52 KB of places.
-fn $Decoding.place(self): string { return $placeOf(self.steps.freeze(), self.pointers, most: 512) }
+// The start of a key, marked as cut.
+fn $cutPiece(start: string, pointers: bool): string {
+  if pointers { return "/${start.replace("~", "~0").replace("/", "~1")}~…" }
+  return "[\"${start.replace("\\", "\\\\").replace("\"", "\\\"")}\"…]"
+}
+
+// How many bytes `text` can take where a client reads it: JSON writes a control character as six, as `\u0001`, and `"` and `\` as two, and XML writes `&` as
+// five, `<` and `>` as four, and `"` in an attribute as six.
+fn $written(text: string): int {
+  var n = text.length
+  for i in 0..text.length {
+    let b = text.byteAt(i)
+    if b < 0x20 || b == 0x22 { n += 5 } else if b == 0x26 { n += 4 } else if b == 0x3C || b == 0x3E { n += 3 } else if b == 0x5C { n += 1 }
+  }
+  return n
+}
+
+// Where decoding is, at `steps`, for a problem a client is told.
+fn $Decoding.place(self, steps: List<$Step>): string { return $placeOf(steps, self.pointers, toClient: true) }
 
 // A place in a `Root`, as it is on the wire, that holds a `T`. One is written with `@`, as `@NewOrder.lines[2].productId`, or `@.lines[2].productId` where what it goes to says
 // where it starts: a step is a field, or a list's item, a tuple's part (its position written out) or a map's key in brackets, and an optional's contents are reached as if present. Each step is checked against the type
@@ -1723,33 +1741,41 @@ fn FieldPath.under<Outer>(self, outer: Located<Outer, Root>): FieldPath<Outer, T
 // Anything that says where in a `Root` a `T` is, which a `FieldPath` does, so `@NewOrder.lines[2]` is the whole line.
 interface Located<Root, T> { fn $path(self): FieldPath<Root, T> }
 
-// A map's key as it is on the wire, as a step in a path through the map.
+// A map's key as it is on the wire, as a step in a path through the map, worked out when the program runs: a key written out in a path is a `Key`.
 fn $keyStep<K: Marshal>(key: K): $Step {
+  $mark<$SentKey, $SentKey>()
   return match $marshal(key) {
-    $Wire.Text(text) => $Step.Key(text)
+    $Wire.Text(text) => $Step.Sent(text)
     _ => panic("a map's key has to be text on the wire")
   }
 }
 
-// A request can repeat a mistake any number of times, and the problems sent back shouldn't grow with it.
+// A request can repeat a mistake any number of times, and the problems sent back shouldn't grow with it: there are at most 100, and each place is as `$placeOf`
+// writes one for a client, so 100 are at most about 52 KB of places as JSON or XML writes them, for each field a problem names.
 fn $Decoding.problem(self, code: string, message: string) {
-  if self.problems.length < 100 {
-    // The whole document has no pointer, which is how a client sees a request-level problem.
-    let fields = if self.steps.length == 0 { List.empty<string>() } else { [self.place()] }
-    self.problems.push($Problem { fields, code, message })
+  if self.problems.length >= 100 { return }
+  // The whole document has no pointer, which is how a client sees a request-level problem.
+  if self.steps.length == 0 {
+    self.problems.push($Problem { fields: [], code, message, at: [] })
+    return
   }
+  let steps = self.steps.freeze()
+  self.problems.push($Problem { fields: [self.place(steps)], code, message, at: steps })
 }
 
 // A rule's problem, reported at each of these fields of the current value, since those are what have to change.
 fn $Decoding.problemAt(self, names: List<string>, code: string, message: string) {
   if self.problems.length >= 100 { return }
   let fields = MutList.empty<string>()
+  var at = List.empty<$Step>()
   for name in names {
     self.steps.push($Step.Key(self.key(name)))
-    fields.push(self.place())
+    let steps = self.steps.freeze()
+    fields.push(self.place(steps))
+    if fields.length == 1 { at = steps }
     self.leave()
   }
-  self.problems.push($Problem { fields: fields.freeze(), code, message })
+  self.problems.push($Problem { fields: fields.freeze(), code, message, at })
 }
 
 fn Value.$describe(self): string {
@@ -2676,6 +2702,7 @@ fn $unmarshalList<U: Marshal>(wire: $Wire, d: $Decoding): List<U>? {
 }
 
 fn $unmarshalMap<K: Marshal, V: Marshal>(wire: $Wire, d: $Decoding): Map<K, V>? {
+  $mark<$SentKey, $SentKey>()
   let fields = d.fields(wire) else { return None }
   let out = MutMap.empty<K, V>()
   var ok = true
