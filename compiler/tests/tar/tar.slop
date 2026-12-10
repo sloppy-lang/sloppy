@@ -209,8 +209,16 @@ test "each way of being wrong" {
     Wrong { what: "a pax time whose fraction has a sign", data: Bytes.join([typed(0x78, "14 mtime=1.+5\n"), after]), says: "Invalid: `real.txt`: its extended header has a time that isn't a number" },
     Wrong { what: "an extended header with no end", data: summed(text(typed(0x78, "10 path=b\n"), 124, "00000007777"), 0), says: "Invalid: `x`: it's cut short" },
     Wrong { what: "an extended header of 8 GiB", data: summed(text(typed(0x4C, "name"), 124, "77777777777"), 0), says: "Invalid: `x`: header 1 is an extended header of 8589934591 bytes, and one over 1048576 isn't read" },
+    // Numbers near the top of an int, which would overflow as they're rounded to a block or made nanoseconds.
+    Wrong { what: "a pax size of 2^63 - 1", data: Bytes.join([typed(0x78, "28 size=9223372036854775807\n"), after]), says: "Invalid: `real.txt`: its extended header has a size larger than any file" },
+    Wrong { what: "a pax size of 2^62, which is read", data: Bytes.join([typed(0x78, "28 size=4611686018427387904\n"), after]), says: "OverLimit: `real.txt`: it comes to more than 67108864 bytes" },
+    Wrong { what: "a time of twelve octal digits", data: summed(text(good, 136, "777777777777"), 0), says: "Invalid: `a.txt`: header 1 has a time after the year 2262, which nanoseconds since 1970 don't reach" },
+    Wrong { what: "a time as a binary number", data: summed(changed(good, 136, [0x80, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0]), 0), says: "Invalid: `a.txt`: header 1 has a time after the year 2262, which nanoseconds since 1970 don't reach" },
   ]
   for c in cases { assert all(c.data).startsWith(c.says) }
+  // The latest time there is, as a binary number, is read.
+  let latest = summed(changed(good, 136, [0x80, 0, 0, 0, 0, 0, 0, 2, 0x25, 0xC1, 0x7D, 0x04]), 0)
+  assert (tar.read(latest).next().expect("an entry")).expect("the first").modified == 9223372036000000000
   for cut in 0..good.length { assert all(good.slice(0, to: cut)).startsWith("Invalid: ") }
   for at in 0..512 {
     // No byte of a header can change without its checksum saying so.

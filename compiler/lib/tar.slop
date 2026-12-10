@@ -32,6 +32,8 @@ import std/fs
 let BLOCK = 512
 let ZEROS = Bytes("\0".repeat(512))
 let MOST_EXTENDED = 1 << 20 // the longest pax or long-name record that's read, which a name is far under
+let MOST_SIZE = 1 << 62 // the largest size read, which is as much as a header's binary number holds, and leaves room to round up to a block
+let MOST_SECONDS = 9223372036 // the latest time read, in seconds since 1970, which is the latest an int of nanoseconds holds
 
 // A tar being read, an entry at a time. After an `Err` it's done.
 pub mutable opaque type Reader = {
@@ -323,12 +325,17 @@ pub fn Reader.next(self): Result<EntryInfo?, Failure> {
     if let text = pax.get("size") {
       let given = (text.toText() ?? "").toInt() else { return Err(self.wrong("its extended header has a size that isn't a number")) }
       if given < 0 { return Err(self.wrong("its extended header has a size that isn't a number")) }
+      if given > MOST_SIZE { return Err(self.wrong("its extended header has a size larger than any file")) }
       content = given
     }
-    var modified = (number(block, 136, 12) ?? 0) * 1000000000
+    var modified = 0
     if let text = pax.get("mtime") {
       let given = paxTime(text.toText() ?? "") else { return Err(self.wrong("its extended header has a time that isn't a number")) }
       modified = given
+    } else {
+      let seconds = number(block, 136, 12) ?? 0
+      if seconds > MOST_SECONDS { return Err(self.wrong("header ${header} has a time after the year 2262, which nanoseconds since 1970 don't reach")) }
+      modified = seconds * 1000000000
     }
     let mode = (number(block, 100, 8) ?? 0) & 0xFFF
     let kind = match flag {

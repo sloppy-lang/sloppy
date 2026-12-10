@@ -2,6 +2,8 @@
 #
 #   file, links (refuse, skip or create), setup (none, link or file), limits (maxBytes maxEntries maxRatio, or -), what unpacking has to say first, what it is
 #
+# and for some, a line in OUT/listed.tsv: file, what listing it has to say first, what it is.
+#
 # ABSOLUTE is a path the absolute names point into, which has to stay empty. `setup` is what's in the directory before: `link` is a link named `pre` to a
 # directory outside, which has a file named `canary` in it, and `file` is a file named `kept.txt`.
 import gzip
@@ -35,12 +37,29 @@ def resummed(block):
     return block[:148] + b"%06o\0 " % total + block[156:]
 
 
-def case(file, content, says, what, links="refuse", setup="none", limits="-"):
+def case(file, content, says, what, links="refuse", setup="none", limits="-", lists=None):
     if isinstance(content, list):
         content = build(content)
     with open(f"{out}/{file}", "wb") as f:
         f.write(content)
     manifest.append(f"{file}\t{links}\t{setup}\t{limits}\t{says}\t{what}\n")
+    if lists:
+        listed.append(f"{file}\t{lists}\t{what}\n")
+
+
+listed = []
+
+
+def header(name, size=0, flag=b"0", mtime=b"00000000000\0"):
+    """A ustar header written byte by byte, for numbers `tarfile` won't write."""
+    block = bytearray(512)
+    block[0 : len(name)] = name
+    block[100:108] = b"0000644\0"
+    block[124:136] = b"%011o\0" % size
+    block[136:148] = mtime
+    block[156:157] = flag
+    block[257:265] = b"ustar\x0000"
+    return resummed(bytes(block))
 
 
 SYM, HARD, DIR = tarfile.SYMTYPE, tarfile.LNKTYPE, tarfile.DIRTYPE
@@ -88,6 +107,12 @@ case("bomb.tar.gz", gzip.compress(build([member("zeros", bytes(50 << 20))])), "O
 case("many-bytes.tar", [member(f"{n}.txt", b"0123456789" * 100) for n in range(100)], "OverLimit: `10.txt`: it comes to more than 10000 bytes", "more bytes than allowed, all told", limits="10000 100000 200")
 case("many-entries.tar", [member(f"{n}.txt", b"x") for n in range(100)], "OverLimit: `50.txt`: it has more than 50 entries", "more entries than allowed", limits="1000000 50 200")
 
+# Numbers near the top of an int, which would overflow as they're rounded to a block or made nanoseconds.
+size_record = b"28 size=9223372036854775807\n"
+case("pax-size.tar", header(b"PaxHeaders/a", len(size_record), b"x") + size_record + bytes(512 - len(size_record)) + header(b"a.txt") + bytes(1024), "Invalid: `a.txt`: its extended header has a size larger than any file", "a pax size of 2^63 - 1", lists="Invalid: `a.txt`: its extended header has a size larger than any file")
+case("mtime-12.tar", header(b"a.txt", mtime=b"777777777777") + bytes(1024), "Invalid: `a.txt`: header 1 has a time after the year 2262", "a time of twelve octal digits", lists="Invalid: `a.txt`: header 1 has a time after the year 2262")
+case("mtime-binary.tar", header(b"a.txt", mtime=b"\x80" + (1 << 56).to_bytes(11, "big")) + bytes(1024), "Invalid: `a.txt`: header 1 has a time after the year 2262", "a time of 2^56 seconds as a binary number", lists="Invalid: `a.txt`: header 1 has a time after the year 2262")
+
 good = build(plain)
 case("checksum.tar", good[:1024] + b"g" + good[1025:], "Invalid: the checksum of header 2 is wrong", "a second header with a changed name and the old checksum")
 case("no-end.tar", good[:2048], "Invalid: it ends without the two empty blocks a tar ends with", "one with its end cut off")
@@ -100,3 +125,5 @@ case("cut.tar.gz", gzip.compress(good)[:-5], "Invalid: its gzip is wrong: it end
 
 with open(f"{out}/manifest.tsv", "w") as f:
     f.writelines(manifest)
+with open(f"{out}/listed.tsv", "w") as f:
+    f.writelines(listed)

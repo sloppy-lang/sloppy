@@ -196,6 +196,7 @@ test "limits on reading" {
   let good = small()
   assert problem(zip.read(good, maxEntries: 1)) == "OverLimit: it has more than 1 entries, which is the `maxEntries` it was given"
   assert zip.read(good, maxEntries: 2).isOk()
+  assert zip.read(good, maxEntries: 9223372036854775807).isOk() // no limit, which the size of the directory is measured against without overflowing
   let a = zip.read(good).expect("a zip")
   assert problem(a.bytes(a.entries()[0], maxBytes: ALPHA.length - 1)) == "OverLimit: `a.txt`: it comes to more than ${ALPHA.length - 1} bytes, which is the `maxBytes` it was given"
   assert a.bytes(a.entries()[0], maxBytes: ALPHA.length).isOk()

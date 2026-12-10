@@ -17,11 +17,12 @@ def deflate(data):
     return c.compress(data) + c.flush()
 
 
-def entry(name, data=b"", mode=0o100644, method=8, flags=0, size=None, made_by=3 << 8 | 20):
+def entry(name, data=b"", mode=0o100644, method=8, flags=0, size=None, made_by=3 << 8 | 20, zip64=None):
+    """`zip64` is what the directory says in a Zip64 field instead of the entry's own: any of `size`, `packed` and `place`."""
     if isinstance(name, str):
         name, flags = name.encode(), flags | 0x800
     packed = deflate(data) if method == 8 else data
-    return dict(name=name, packed=packed, crc=zlib.crc32(data), size=len(data) if size is None else size, mode=mode, method=method, flags=flags, made_by=made_by)
+    return dict(name=name, packed=packed, crc=zlib.crc32(data), size=len(data) if size is None else size, mode=mode, method=method, flags=flags, made_by=made_by, zip64=zip64 or {})
 
 
 def build(entries, shared=False):
@@ -32,7 +33,11 @@ def build(entries, shared=False):
         head = struct.pack("<IHHHHHIIIHH", 0x04034B50, 20, e["flags"], e["method"], 0, 0x21, e["crc"], len(e["packed"]), e["size"], len(e["name"]), 0)
         if not shared or i == 0:
             body += head + e["name"] + e["packed"]
-        central += struct.pack("<IHHHHHHIIIHHHHHII", 0x02014B50, e["made_by"], 20, e["flags"], e["method"], 0, 0x21, e["crc"], len(e["packed"]), e["size"], len(e["name"]), 0, 0, 0, 0, e["mode"] << 16, at) + e["name"]
+        wide = e["zip64"]
+        extra = b"".join(struct.pack("<Q", wide[key]) for key in ("size", "packed", "place") if key in wide)
+        extra = struct.pack("<HH", 1, len(extra)) + extra if extra else b""
+        sizes = [0xFFFFFFFF if key in wide else value for key, value in (("size", e["size"]), ("packed", len(e["packed"])), ("place", at))]
+        central += struct.pack("<IHHHHHHIIIHHHHHII", 0x02014B50, e["made_by"], 45 if wide else 20, e["flags"], e["method"], 0, 0x21, e["crc"], sizes[1], sizes[0], len(e["name"]), len(extra), 0, 0, 0, e["mode"] << 16, sizes[2]) + e["name"] + extra
     return body + central + struct.pack("<IHHHHIIH", 0x06054B50, 0, 0, len(entries), len(entries), len(central), len(body), 0)
 
 
@@ -80,6 +85,11 @@ case("overlap", [entry(f"copy{n}", bytes(1 << 20)) for n in range(50)], "Invalid
 case("size-lies-small", [entry("big", bytes(8 << 20), size=1000, flags=8)], "Invalid: `big`: it holds more than its size says", "an entry that says 1000 bytes and holds 8 MiB")
 case("size-lies-big", [entry("small", b"tiny", size=1 << 30, flags=8, method=8)], "OverLimit: `small`: it expands to more than 200 times its size", "an entry that says 1 GiB and holds four bytes")
 case("encrypted", [entry("secret", b"x", flags=1)], "Unsupported: `secret` uses encryption, which isn't read", "an encrypted entry")
+# Numbers near the top of an int, from a Zip64 field.
+TOP = (1 << 63) - 1
+case("place-max", [entry("a", b"x", method=0, zip64={"place": TOP})], "Invalid: `a`: its content would run into the directory", "an entry whose place is 2^63 - 1")
+case("packed-max", [entry("a", b"x", method=0, zip64={"packed": TOP})], "Invalid: `a`: its content would run into the directory", "an entry whose compressed size is 2^63 - 1")
+case("sizes-past", [entry("a", b"x" * 10), entry("b", b"x", method=0, zip64={"size": TOP})], f"OverLimit: `b`: it comes to more than {1 << 30} bytes", "two entries whose sizes add up past an int, with no limit on the ratio", limits=f"{1 << 30} {TOP} 100000")
 case("lzma", [entry("packed", b"x", method=14)], "Unsupported: `packed` uses compression method 14, LZMA, which isn't read", "an entry compressed with LZMA")
 
 with open(f"{out}/manifest.tsv", "w") as f:

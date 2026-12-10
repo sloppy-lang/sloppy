@@ -152,6 +152,14 @@ for flavour in ${SLOPPY_TAR_FLAVOURS:-sanitize release}; do
     is "$flavour: nothing unpacked is setuid, setgid or sticky" "" "$(find "$hostile/jail" -perm /7000)"
     is "$flavour: or writable by anyone else" "" "$(find "$hostile/jail" ! -type l -perm /022)"
     is "$flavour: and no link was made that leads out of its target" "" "$(leading_out "$hostile/jail")"
+    # What listing some of them says, where `list` hands back names and links that unpacking would look at only after.
+    while IFS=$'\t' read -r file says what; do
+        said=$("$tool" list "$hostile/archives/$file" 2>"$work/err" | head -c 300 | tr -d '\0')
+        case $said in
+        "$says"*) quiet "$work/err" && pass "$flavour: listed, $what: ${says:0:60}" || fail "$flavour: listed, $what upset a sanitizer: $(head -3 "$work/err")" ;;
+        *) fail "$flavour: listed, $what: it said \`${said:0:120}\`, not \`$says\`" ;;
+        esac
+    done <"$hostile/archives/listed.tsv"
 
     # Cut and changed. Nothing may panic, and nothing may be written outside `inner`.
     fuzzing=$work/fuzz-$flavour

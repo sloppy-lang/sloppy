@@ -168,7 +168,8 @@ fn load(source: Source, size: int, maxEntries: int): Result<Archive, Failure> {
   }
   if count > maxEntries { return Err(OverLimit { entry: None, limit: .Entries, max: maxEntries }) }
   if directoryAt > endAt || directorySize > endAt - directoryAt || directorySize / 46 < count { return Err(wrong("its directory isn't where it says, or is too small for the entries it counts")) }
-  if directorySize > 65536 + maxEntries * 512 { return Err(OverLimit { entry: None, limit: .Entries, max: maxEntries }) }
+  // More than 512 bytes for each entry it may have, and 64 KiB besides, is a directory too large for the limit. By division, as `maxEntries` may be as large as an int.
+  if directorySize > 65536 && (directorySize - 65537) / 512 >= maxEntries { return Err(OverLimit { entry: None, limit: .Entries, max: maxEntries }) }
   let directory = try source.exactly(directoryAt, directorySize, None)
   let entries = MutList.empty<EntryInfo>()
   let places = MutList.empty<Place>()
@@ -238,8 +239,10 @@ fn load(source: Source, size: int, maxEntries: int): Result<Archive, Failure> {
     let p = frozen[index]
     let name = entries[index].name
     if p.at < end { return Err(Invalid { entry: Some(name), why: "it overlaps `${before}`, as the entries of a zip made to expand do" }) }
+    // Each is a number from the archive and may be as large as an int, so they're taken from what's before the directory rather than added.
+    let room = directoryAt - 30 - p.rawName.length
+    if p.at > room || p.packed > room - p.at { return Err(Invalid { entry: Some(name), why: "its content would run into the directory" }) }
     end = p.at + 30 + p.rawName.length + p.packed
-    if end > directoryAt || end < p.at { return Err(Invalid { entry: Some(name), why: "its content would run into the directory" }) }
     before = name
   }
   return Ok(Archive { source, entries: entries.freeze(), places: frozen, directoryAt })
@@ -280,7 +283,7 @@ pub fn Archive.pieces(self, entry: EntryInfo): Result<Pieces, Failure> {
     return Err(Invalid { entry: name, why: "its own header disagrees with the directory on its size" })
   }
   let at = place.at + 30 + rawName.length + le16(head, 28)
-  if at + place.packed > self.directoryAt { return Err(Invalid { entry: name, why: "its content would run into the directory" }) }
+  if place.packed > self.directoryAt - at { return Err(Invalid { entry: name, why: "its content would run into the directory" }) }
   if place.method == 0 && place.packed != entry.size { return Err(Invalid { entry: name, why: "it's stored as it is, and its two sizes differ" }) }
   let z = if place.method == 8 { Some(gzip.inflater()) } else { None }
   if let inflating = z, place.packed == 0 { inflating.end() }
@@ -349,8 +352,8 @@ pub fn Archive.extract(self, to: string, links: Links = .Refuse, maxEntries: int
   for entry in self.entries {
     if !(entry.kind is .File) { continue }
     if entry.size > (1 << 20) && entry.size / maxRatio > self.places[entry.index].packed { return Err(OverLimit { entry: Some(entry.name), limit: .Ratio, max: maxRatio }) }
+    if entry.size > maxBytes - total { return Err(OverLimit { entry: Some(entry.name), limit: .Bytes, max: maxBytes }) }
     total += entry.size
-    if total > maxBytes { return Err(OverLimit { entry: Some(entry.name), limit: .Bytes, max: maxBytes }) }
   }
   let out = try archive.unpacker(to, links: links, maxEntries: maxEntries, maxBytes: maxBytes, maxNameLength: maxNameLength)
   for entry in self.entries {
