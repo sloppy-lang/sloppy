@@ -184,6 +184,86 @@ test "each way of being wrong" {
   }
 }
 
+// `packed`, gzip, given `step` bytes at a time to a `decompressor`.
+fn gunzipped(packed: Bytes, step: int): Result<Bytes, gzip.Failure> {
+  let d = gzip.decompressor()
+  let parts = MutList.empty<Bytes>()
+  var at = 0
+  while at < packed.length {
+    let to = if at + step < packed.length { at + step } else { packed.length }
+    d.add(packed.slice(at, to: to))
+    at = to
+    while let out = try d.next() { parts.push(out) }
+  }
+  d.end()
+  while let out = try d.next() { parts.push(out) }
+  return Ok(Bytes.join(parts.freeze()))
+}
+
+fn gzipped(deflate: Bytes, plain: Bytes): Bytes {
+  let crc = binary.crc32(plain)
+  let n = plain.length
+  return Bytes.join([Bytes.new([0x1F, 0x8B, 8, 0, 0, 0, 0, 0, 0, 0xFF]), deflate, Bytes.new([crc % 256, crc / 256 % 256, crc / 65536 % 256, crc / 16777216, n % 256, n / 256 % 256, 0, 0])])
+}
+
+// A dynamic block whose codes are `a`, the end and a length of 3, with one distance code of length 0, so none: `aaa` and the end. Every encoder writes that
+// for what has no repeats.
+let NO_DISTANCES = Bytes.new([0x0D, 0xC0, 0x01, 0x09, 0x00, 0x00, 0x00, 0x80, 0xA0, 0xAD, 0xFD, 0x3F, 0x91, 0x54, 0x03])
+
+// What zlib refuses: what a block declares, and not what was declared before it, nor whatever was in memory, says what a code means; and a gzip member's matches
+// stay in that member.
+test "streams that use what isn't theirs" {
+  // With no distance codes and no match, it's read.
+  assert gzip.inflate(NO_DISTANCES, maxBytes: 100) == Ok(Bytes("aaa"))
+  assert gzip.decompress(gzipped(NO_DISTANCES, Bytes("aaa")), maxBytes: 100) == Ok(Bytes("aaa"))
+  for step in [1, 5, 100] { assert inPieces(NO_DISTANCES, step, zlib: false) == Ok((Bytes("aaa"), 0)) }
+  // The same with a match in it: there's no code for its distance, all at once, where the table is on the stack (zlib: invalid distance code).
+  let matched = Bytes.new([0x0D, 0xC0, 0x01, 0x09, 0x00, 0x00, 0x00, 0x80, 0xA0, 0xAD, 0xFD, 0x3F, 0x91, 0x54, 0xC0])
+  assert said(gzip.decompress(gzipped(matched, Bytes("aaaaaa")), maxBytes: 100)) == "a code in it means nothing"
+  assert said(gzip.inflate(matched, maxBytes: 100)) == "a code in it means nothing"
+  // After a block with the fixed codes, `abcdefgh`, whose distance codes were kept to be used again (zlib: invalid distance code).
+  let afterFixed = Bytes.new([0x4A, 0x4C, 0x4A, 0x4E, 0x49, 0x4D, 0x4B, 0xCF, 0x00, 0x34, 0x00, 0x07, 0x24, 0x00, 0x00, 0x00, 0x00, 0x82, 0xB6, 0xF6, 0xFF, 0x44, 0x52, 0x01, 0x03])
+  assert said(gzip.inflate(afterFixed, maxBytes: 100)) == "a code in it means nothing"
+  for step in [1, 7, 100] { assert inPieces(afterFixed, step, zlib: false) == Err(gzip.Invalid { why: "a code in it means nothing" }) }
+  assert said(gzip.decompress(gzipped(afterFixed, Bytes("abcdefghaaaaaa")), maxBytes: 100)) == "a code in it means nothing"
+  // A code for the code lengths with no codes in it, so not even the lengths can be read (zlib: invalid code -- missing end-of-block).
+  let noCodes = Bytes.join([Bytes.new([5]), Bytes("\0".repeat(60))])
+  assert said(gzip.inflate(noCodes, maxBytes: 100)) == "its table of codes is wrong"
+  assert said(gzip.decompress(gzipped(noCodes, Bytes("")), maxBytes: 100)) == "its table of codes is wrong"
+  assert said(gunzipped(gzipped(noCodes, Bytes("")), 3)) == "its table of codes is wrong"
+
+  // Two gzip members, the second with a match into the first, though its checksum and length are those of what it would make (zlib: invalid distance too far
+  // back), and the same with a match that reaches only as far as the second's own start, which is read. Each is a few bytes into the second, `abcdefghij`, and
+  // then 1,000 bytes in, after a stored block, so that the window has moved on more than once since the member started when it's given a few bytes at a time.
+  let early = (distance: int) => Bytes.join([Bytes.new([0x4B, 0x4C, 0x4A, 0x4E, 0x49, 0x4D, 0x4B, 0xCF, 0xC8, 0xCC, 0x02]), if distance == 10 { Bytes.new([0xB2, 0x00]) } else { Bytes.new([0x8A, 0x01, 0x00]) }])
+  let late = (distance: int) => Bytes.join([Bytes.new([0, 0xE8, 0x03, 0x17, 0xFC]), Bytes("x".repeat(1000)), if distance == 1000 { Bytes.new([0x03, 0xE6, 0x73, 0x00]) } else { Bytes.new([0x03, 0x66, 0x76, 0x00]) }])
+  for before in [Bytes("01234567890123456789"), noise(40000, 9)] {
+    let first = gzip.compress(before)
+    for (second, inside, reaching, made) in [
+      (early, 10, 20, Bytes("abcdefghij")),
+      (late, 1000, 1005, Bytes("x".repeat(1000))),
+    ] {
+      let copied = before.slice(before.length - (reaching - made.length), to: before.length - (reaching - made.length) + 3)
+      let reached = Bytes.join([first, gzipped(second(reaching), Bytes.join([made, copied]))])
+      let ownStart = made.slice(made.length - inside, to: made.length - inside + 3)
+      let owned = Bytes.join([first, gzipped(second(inside), Bytes.join([made, ownStart]))])
+      let both = Bytes.join([before, made, ownStart])
+      assert said(gzip.decompress(reached, maxBytes: 100000)) == "it refers to before its start"
+      assert gzip.decompress(owned, maxBytes: 100000) == Ok(both)
+      for step in [1, 7, 1000, 100000] {
+        if step == 1 && before.length > 100 { continue }
+        assert said(gunzipped(reached, step)) == "it refers to before its start"
+        assert gunzipped(owned, step) == Ok(both)
+      }
+    }
+  }
+  // Members that match all through themselves, as long as the window, are read back however they're cut.
+  let data = sample()
+  let twice = Bytes.join([gzip.compress(data), gzip.compress(data)])
+  assert gzip.decompress(twice, maxBytes: 2 * data.length) == Ok(Bytes.join([data, data]))
+  for step in [777, 65536] { assert gunzipped(twice, step) == Ok(Bytes.join([data, data])) }
+}
+
 test "the limit" {
   let zeros = Bytes("\0".repeat(8 << 20))
   for zlib in [false, true] {

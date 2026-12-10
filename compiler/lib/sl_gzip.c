@@ -23,6 +23,7 @@ typedef struct Inflate {
     int held_count;
     unsigned char *out;
     size_t out_size, out_capacity, limit;
+    size_t start; /* where in `out` this gzip member's output starts: a match can't reach before it, into another member's */
     const char *error;
     bool too_large;
     bool last; /* a piece at a time: no more input is coming */
@@ -31,6 +32,7 @@ typedef struct Inflate {
 
 typedef struct Huffman {
     short count[MAX_BITS + 1], symbol[MAX_LENGTHS];
+    bool empty; /* no codes at all, as a block with no matches may have for its distances */
     uint16_t fast[1 << FAST_BITS]; /* by the next bits: a symbol shifted up four plus its code's length, or 0 for a code too long for this table */
 } Huffman;
 
@@ -67,6 +69,7 @@ static inline uint32_t next_bits(Inflate *s, int need) {
 }
 
 __attribute__((noinline)) static int slow_symbol(Inflate *s, const Huffman *h) {
+    if (h->empty) give_up(s, "a code in it means nothing");
     int code = 0, first = 0, index = 0;
     for (int length = 1; length <= MAX_BITS; length++) {
         code |= (int)next_bits(s, 1);
@@ -91,12 +94,15 @@ static inline int next_symbol(Inflate *s, const Huffman *h) {
     return slow_symbol(s, h);
 }
 
-/* What's left of the code space: below 0 if too many codes were claimed, and 0 if it's all used. */
+/* What's left of the code space: below 0 if too many codes were claimed, and 0 if it's all used, or if there are no codes at all. With none, any symbol read
+ * is refused: `fast` is cleared first, so what a table on the stack held, or what the last block's table was, is never read as this one. */
 static int build(Huffman *h, const short *lengths, int n) {
     short offsets[MAX_BITS + 1];
     memset(h->count, 0, sizeof h->count);
     for (int i = 0; i < n; i++) h->count[lengths[i]]++;
-    if (h->count[0] == n) return 0;
+    memset(h->fast, 0, sizeof h->fast);
+    h->empty = h->count[0] == n;
+    if (h->empty) return 0;
     int left = 1;
     for (int length = 1; length <= MAX_BITS; length++) {
         left <<= 1;
@@ -111,7 +117,6 @@ static int build(Huffman *h, const short *lengths, int n) {
     int next[MAX_BITS + 2];
     next[1] = 0;
     for (int length = 1; length <= MAX_BITS; length++) next[length + 1] = (next[length] + h->count[length]) << 1;
-    memset(h->fast, 0, sizeof h->fast);
     for (int i = 0; i < n; i++) {
         const int length = lengths[i];
         if (length == 0) continue;
@@ -176,7 +181,7 @@ static inline __attribute__((always_inline)) bool coded(Inflate *s, const Huffma
         const int code = next_symbol(s, distances);
         if (code >= MAX_DISTANCES) give_up(s, "a distance in it means nothing");
         const size_t distance = (size_t)distance_base[code] + next_bits(s, distance_extra[code]);
-        if (distance > s->out_size) give_up(s, "it refers to before its start");
+        if (distance > s->out_size - s->start) give_up(s, "it refers to before its start");
         if (s->out_capacity - s->out_size < length + 8) reserve(s, length);
         unsigned char *to = s->out + s->out_size;
         const unsigned char *from = to - distance;
@@ -219,7 +224,7 @@ static void dynamic_tables(Inflate *s, Huffman *lengths, Huffman *distances) {
     if (literal_count > 286 || distance_count > MAX_DISTANCES) give_up(s, "it has too many codes");
     short sizes[MAX_LENGTHS + MAX_DISTANCES] = {0};
     for (int i = 0; i < code_count; i++) sizes[order[i]] = (short)next_bits(s, 3);
-    if (build(lengths, sizes, 19) != 0) give_up(s, "its table of codes is wrong");
+    if (build(lengths, sizes, 19) != 0 || lengths->empty) give_up(s, "its table of codes is wrong"); /* with no codes, no length could be read */
     int at = 0;
     while (at < literal_count + distance_count) {
         const int symbol = next_symbol(s, lengths);
@@ -294,7 +299,7 @@ static void read_member(Inflate *s) {
         if (s->in_size - s->in_at < 2) give_up(s, "it ends too soon");
         s->in_at += 2;
     }
-    const size_t started = s->out_size;
+    const size_t started = s->start = s->out_size;
     inflate_stream(s);
     if (s->in_size - s->in_at < 8) give_up(s, "it ends too soon");
     const unsigned char *t = s->in + s->in_at;
@@ -476,6 +481,7 @@ static void stream_run(SlInflater *z) {
                 return;
             }
             s->in_at += head;
+            s->start = s->out_size;
             z->stage = AT_BLOCK;
         } else if (z->stage == AT_BLOCK) {
             if (!s->last && have < BLOCK_HEAD_MOST) break;
@@ -553,7 +559,9 @@ SlString *sl_inflate_next(SlInflater *z, bool last) {
     Inflate *s = &z->s;
     if (!z->failed) {
         if (s->out_size > STREAM_WINDOW) {
-            memmove(z->out, z->out + s->out_size - STREAM_WINDOW, STREAM_WINDOW);
+            const size_t dropped = s->out_size - STREAM_WINDOW;
+            memmove(z->out, z->out + dropped, STREAM_WINDOW);
+            s->start = s->start > dropped ? s->start - dropped : 0;
             s->out_size = z->emitted = z->summed = STREAM_WINDOW;
         }
         s->out_capacity = s->out_size + STREAM_PIECE + PAUSE_ROOM + 8; /* so a piece is never much over `STREAM_PIECE`, the first one included */
