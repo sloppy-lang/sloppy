@@ -37,7 +37,17 @@ wait_for() { # what, seconds, then a command to keep trying
     if within "$seconds" "$@"; then pass "$what"; else
         fail "$what"
         sed 's/^/  | /' "$out" | tail -15
+        describe_marked
     fi
+}
+# What this case has running, each with its parent, its state and which signals it blocks, ignores and catches, for a failure to show what didn't go.
+describe_marked() {
+    local pid
+    [ -n "$case_mark" ] || return 0
+    for pid in $(marked "$case_mark"); do
+        echo "  running: $pid, ppid $(awk '/^PPid/ { print $2 }' "/proc/$pid/status" 2>/dev/null), $(tr '\0\n' '  ' <"/proc/$pid/cmdline" 2>/dev/null | cut -c1-100)"
+        echo "    $(awk '/^(State|SigBlk|SigIgn|SigCgt):/ { printf "%s %s  ", $1, $2 }' "/proc/$pid/status" 2>/dev/null)"
+    done
 }
 
 cases=0
