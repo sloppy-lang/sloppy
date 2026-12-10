@@ -1,0 +1,120 @@
+// A parameter whose default is `[]` or `""` is that constant to the C compiler, as an immortal object it can read, when no call gives it
+// anything else (`emit_unasked`), and so is one that every call passes a parameter like that on to. So every way one can be given has to count,
+// and one never given has to behave as the list or text left out would: kept, added to, handed back, captured, passed on, in a closure, a
+// task, a method and a generic. Each says what it was given.
+
+type Bag = { items: List<int>, label: string }
+
+fn sum(items: List<int> = []): string {
+  if items.isEmpty() { return "none" }
+  var total = 0
+  for item in items { total += item }
+  return "${items.length} adding to ${total}"
+}
+
+fn neverGiven(items: List<string> = [], prefix: string = ""): string {
+  let shown = if items.isEmpty() { "empty" } else { items.join("+") }
+  return if prefix.isEmpty() { shown } else { "${prefix}${shown}" }
+}
+
+// Every call passes one on, so it's given only where what's passed on is.
+fn counted(items: List<int>): string { return if items.length == 0 { "zero" } else { "${items.length}" } }
+fn passesOn(items: List<int> = []): string { return counted(items) }
+fn alsoCounted(items: List<int>): string { return if items.length == 0 { "zero" } else { "${items.length}" } }
+fn passesOnGiven(items: List<int> = []): string { return alsoCounted(items) }
+
+// Kept in what it returns, which owns it, and added to, which copies what isn't only this one's.
+fn bag(items: List<int> = [], label: string = ""): Bag {
+  if items.isEmpty() && label.isEmpty() { return Bag { items, label: "plain" } }
+  return Bag { items, label }
+}
+fn kept(items: List<int> = []): Bag { return if items.isEmpty() { Bag { items, label: "kept empty" } } else { Bag { items, label: "kept" } } }
+fn grown(items: List<int> = []): List<int> { return if items.isEmpty() { items.add(1) } else { items.add(items.length + 1) } }
+fn grownAlone(items: List<int> = []): List<int> { return if items.isEmpty() { items.add(1).add(2) } else { items } }
+
+fn later(items: List<int> = []): fn(): string { return () => if items.isEmpty() { "later: none" } else { "later: ${items.length}" } }
+fn laterAlone(items: List<int> = []): fn(): string { return () => if items.isEmpty() { "alone: none" } else { "alone: ${items.length}" } }
+fn viaValue(items: List<int> = []): string { return if items.isEmpty() { "value: none" } else { "value: ${items.length}" } }
+fn inTask(items: List<int> = []): string { return if items.isEmpty() { "task: none" } else { "task: ${items.length}" } }
+fn inTaskAlone(items: List<int> = []): string { return if items.isEmpty() { "task alone: none" } else { "task alone: ${items.length}" } }
+fn generic<T>(items: List<T> = [], fallback: T): string { return if items.isEmpty() { "${fallback}" } else { "${items.length} of them" } }
+
+// Each passes the other what it was given, as it is: given in one call, and in none.
+fn ping(n: int, items: List<int> = []): string { return if n == 0 { if items.isEmpty() { "ping: none" } else { "ping: ${items.length}" } } else { pong(n - 1, items) } }
+fn pong(n: int, items: List<int>): string { return ping(n, items: items) }
+fn tick(n: int, items: List<int> = []): string { return if n == 0 { if items.isEmpty() { "tick: none" } else { "tick: ${items.length}" } } else { tock(n - 1, items) } }
+fn tock(n: int, items: List<int>): string { return tick(n, items: items) }
+
+type Shelf = { name: string }
+fn Shelf.show(self, items: List<string> = []): string { return if items.isEmpty() { "${self.name}: bare" } else { "${self.name}: ${items.join(",")}" } }
+fn Shelf.bare(self, items: List<string> = []): string { return if items.isEmpty() { "${self.name}: still bare" } else { "${self.name}: ${items.join(",")}" } }
+
+fn main() {
+  print(sum())
+  print(sum(items: [1, 2, 3]))
+  print(neverGiven())
+  print(passesOn())
+  print(passesOnGiven())
+  print(passesOnGiven(items: [4, 5]))
+  let plain = bag()
+  print("${plain.label} ${plain.items.length}")
+  let given = bag(items: [7], label: "seven")
+  print("${given.label} ${given.items.length}")
+  let k = kept()
+  print("${k.label} ${k.items.length} ${debug(k.items.add(3))}")
+  print(debug(grown()))
+  print(debug(grown(items: [1, 2])))
+  print(debug(grownAlone()))
+  print(debug(grownAlone().add(9)))
+  print(later()())
+  print(later(items: [1])())
+  print(laterAlone()())
+  let f: fn(List<int>): string = viaValue
+  print(f([1, 2]))
+  print(viaValue())
+  scope s {
+    s.spawn(() => print(inTask(items: [3])))
+  }
+  print(inTask())
+  scope s {
+    s.spawn(() => print(inTaskAlone()))
+  }
+  print(generic(fallback: "nothing"))
+  print(generic(items: [1, 2], fallback: 0))
+  print(ping(3))
+  print(ping(2, items: [8]))
+  print(tick(3))
+  let shelf = Shelf { name: "top" }
+  print(shelf.show())
+  print(shelf.show(items: ["a", "b"]))
+  print(shelf.bare())
+  // expect: none
+  // expect: 3 adding to 6
+  // expect: empty
+  // expect: zero
+  // expect: zero
+  // expect: 2
+  // expect: plain 0
+  // expect: seven 1
+  // expect: kept empty 0 [3]
+  // expect: [1]
+  // expect: [1, 2, 3]
+  // expect: [1, 2]
+  // expect: [1, 2, 9]
+  // expect: later: none
+  // expect: later: 1
+  // expect: alone: none
+  // expect: value: 2
+  // expect: value: none
+  // expect: task: 1
+  // expect: task: none
+  // expect: task alone: none
+  // expect: nothing
+  // expect: 2 of them
+  // expect: ping: none
+  // expect: ping: 1
+  // expect: tick: none
+  // expect: top: bare
+  // expect: top: a,b
+  // expect: top: still bare
+}

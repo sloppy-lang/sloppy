@@ -1944,6 +1944,55 @@ a_records_json_writer_is_its_fields_written_out :: proc(t: ^testing.T) {
 	testing.expectf(t, strings.count(empty, "___jsonRaw_lent(") == 1 && !strings.contains(empty, "if ("), "a record with no fields should write `{}` at once:\n%s", empty)
 }
 
+// A `[]` or `""` that no call gives anything else is, to the C compiler, an immortal `static const` object as the function's first line, under a
+// constant that says no call gives it, so what the function asks of it is a constant too, whatever's inlined. One that every call passes on from such a
+// parameter is the same, and so is one a closure captures. One that a call gives, or that's only passed on, or that a function's value is, has none of it.
+@(test)
+an_empty_default_no_call_gives_is_a_constant_object_in_the_c :: proc(t: ^testing.T) {
+	code, c := sloppy_in(".", "emit-c", TESTS_DIR + "/run/empty_defaults.slop")
+	testing.expectf(t, code == 0, "empty_defaults.slop didn't compile:\n%s", c)
+	// The C of the function of this name that has its body, which is its `_lent` one if it has one.
+	function :: proc(c, name: string) -> string {
+		plain := ""
+		for chunk in strings.split(c, "\n\n") {
+			first, _, _ := strings.partition(chunk, "\n")
+			if !strings.has_prefix(first, "static ") || !strings.has_suffix(first, "{") do continue
+			if strings.contains(first, fmt.tprintf("_f_%s_lent(", name)) do return chunk
+			if strings.contains(first, fmt.tprintf("_f_%s(", name)) do plain = chunk
+		}
+		return plain
+	}
+	// What the empty list or text is set to, laid out once, which nothing counts or frees.
+	object :: proc(c, line: string) -> string {
+		_, _, rest := strings.partition(line, "&unasked_")
+		number, _, _ := strings.partition(rest, ")")
+		for l in strings.split_lines(c) do if strings.has_prefix(l, "static const ") && strings.contains(l, fmt.tprintf(" unasked_%s = ", number)) do return l
+		return ""
+	}
+	// Never given; never given and text; passed on, as it is, from one never given; and passed back and forth with another, from one never given.
+	for case_ in ([][2]string{{"neverGiven", "sl_a0"}, {"neverGiven", "sl_a1"}, {"counted", "sl_a0"}, {"tick", "sl_a1"}}) {
+		text := function(c, case_[0])
+		first := ""
+		for line in strings.split_lines(text) do if strings.has_prefix(line, "if (!") && strings.contains(line, fmt.tprintf("%s = ((", case_[1])) do first = line
+		testing.expectf(t, first != "" && strings.contains(first, "&unasked_"), "`%s`'s %s should be set to the constant when nothing gives it:\n%s", case_[0], case_[1], text)
+		given, _, _ := strings.partition(strings.trim_prefix(first, "if (!"), ")")
+		testing.expectf(t, strings.contains(c, fmt.tprintf("enum {{ %s = 0 }};", given)), "`%s` should say no call gives it", given)
+		immortal := object(c, first)
+		testing.expectf(t, strings.contains(immortal, "SL_IMMORTAL") || strings.contains(immortal, "SL_LITERAL(\"\")"), "what `%s` is set to should be an immortal constant: %q", case_[0], immortal)
+	}
+	// A closure that asks of what it captured is told too, though the function that made it only captures it.
+	alone := function(c, "laterAlone")
+	testing.expectf(t, alone != "" && !strings.contains(alone, "_given"), "`laterAlone` only captures its list, so it isn't set there:\n%s", alone)
+	closure := ""
+	for chunk in strings.split(c, "\n\n") do if strings.has_prefix(chunk, "static ") && strings.contains(chunk, "_f_laterAlone_given0) sl_v") && strings.contains(chunk, "= env->sl_c0;") do closure = chunk
+	testing.expectf(t, closure != "", "the closure `laterAlone` makes should be told that what it captured is the constant")
+	// Given by a call, passed on from one that is, only passed on, reached through a function's value, or given by itself: nothing.
+	for name in ([]string{"sum", "alsoCounted", "passesOn", "viaValue", "grown", "ping"}) {
+		text := function(c, name)
+		testing.expectf(t, text != "" && !strings.contains(text, "_given"), "`%s` has a call that gives it, or only passes it on, so it shouldn't be set:\n%s", name, text)
+	}
+}
+
 // A `Marshal` union's JSON writer is the prelude's `$writeJsonUnion`, which asks which variant the value is and hands it to
 // `$writeJsonVariant`, made for that variant. What that makes for `Kind.Box` is what the compiler used to write in that arm of its
 // `match`, as `boxJson` does by hand. The union's own writer is a tag test for each variant, with nothing made to hold the answer and no
@@ -4261,15 +4310,12 @@ lld_that_only_clang_finds_still_links :: proc(t: ^testing.T) {
 	_ = os.remove_all(cache)
 }
 
-// A health route with no checks has none of the code that runs them, documented or not: its handler is made before the collector's branch, so the empty
-// list it's given reaches the test of it. The code that runs checks is some 45 KB, and the rest of the route is under 20. That's as one file: linked as
-// ThinLTO, the empty list doesn't reach the test across files, with a collector or without, so the code is there.
+// A health route with no checks has none of the code that runs them, documented or not. The code that runs checks is some 45 KB, and the rest of the
+// route is under 20. `checks` is `[]` in every call there is, passed on to `healthHandler`, so that function is told so as its first line, which the C
+// compiler sees without inlining anything (`emit_unasked`): before, clang 20 and later found it by inlining the handler into `main`, and gcc and clang 18
+// didn't, so it's built with gcc too where there's one, as one file, and cut into files and linked as ThinLTO.
 @(test)
 a_health_route_with_no_checks_has_none_of_what_runs_them :: proc(t: ^testing.T) {
-	env, cache := fresh_cache("health_cost")
-	one := make([dynamic]string)
-	append(&one, ..env)
-	append(&one, "SLOPPY_ONE_FILE=1")
 	program :: proc(health: string) -> string {
 		return strings.concatenate({"import std/http\nimport std/openapi\n\nfn main(): Result<void> {\n  let api = http.api(collect: openapi.collector()).get(\"/x\", _ => Ok(1))", health, "\n  print(openapi.document(api, title: \"T\", version: \"1\"))\n  return api.listen(\"127.0.0.1\", 0)\n}\n"})
 	}
@@ -4281,10 +4327,23 @@ a_health_route_with_no_checks_has_none_of_what_runs_them :: proc(t: ^testing.T) 
 		data, _ := os.read_entire_file(binary, context.allocator)
 		return len(data)
 	}
-	without := size_of(t, one[:], cache, "without", program(""))
-	with := size_of(t, one[:], cache, "with", program(".health(\"/health\")"))
-	testing.expectf(t, with - without < 32 * 1024, "a health route with no checks adds %d bytes to a documented server", with - without)
-	_ = os.remove_all(cache)
+	Variant :: struct {
+		cc, files: string,
+	}
+	for v in ([]Variant{{"", "SLOPPY_ONE_FILE=1"}, {"", "SLOPPY_ONE_FILE="}, {"gcc", "SLOPPY_ONE_FILE=1"}}) {
+		if v.cc != "" {
+			if state, _, _, err := os.process_exec(os.Process_Desc{command = {v.cc, "--version"}}, context.allocator); err != nil || state.exit_code != 0 do continue
+		}
+		env, cache := fresh_cache(fmt.tprintf("health_cost_%s%s", v.cc, v.files == "SLOPPY_ONE_FILE=1" ? "_one" : "_split"))
+		built := make([dynamic]string)
+		append(&built, ..env)
+		append(&built, v.files)
+		if v.cc != "" do append(&built, fmt.tprintf("SLOPPY_CC=%s", v.cc))
+		without := size_of(t, built[:], cache, "without", program(""))
+		with := size_of(t, built[:], cache, "with", program(".health(\"/health\")"))
+		testing.expectf(t, with - without < 32 * 1024, "with %s, %s, a health route with no checks adds %d bytes to a documented server", v.cc == "" ? "the C compiler programs are built with" : v.cc, v.files == "SLOPPY_ONE_FILE=1" ? "as one file" : "cut into files", with - without)
+		_ = os.remove_all(cache)
+	}
 }
 
 // A server with no streams or `Atom` has none of what's behind them in its C, and `Stream` isn't there to be found if nothing's asked for one.
