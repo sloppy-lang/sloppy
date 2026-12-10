@@ -147,6 +147,9 @@ fn main(): Result<void> {
 
   let a = try net.udp(host: "127.0.0.1")
   let b = try net.udp(host: "127.0.0.1")
+  // A port in use isn't given to another socket, asked for by number or as a free one. With SO_REUSEADDR, which a TCP listener has so it can start again
+  // at once, UDP gave it, and a lookup's socket could have a fake name server's port in another program and hear its answers.
+  say("a UDP port in use", net.udp(host: "127.0.0.1", port: b.port))
   try a.sendTo("hello", "127.0.0.1", b.port)
   try a.sendTo(Bytes.new([255, 0, 1]), "127.0.0.1", b.port)
   let first = try b.receive()
@@ -184,6 +187,7 @@ fn main(): Result<void> {
 // expect: a NUL: an error
 // expect: cancelled: unwound
 // expect: accepting: timed out
+// expect: a UDP port in use: an error
 // expect: hello from 127.0.0.1, the right port: true
 // expect: 3 bytes
 // expect: too big: an error

@@ -236,8 +236,11 @@ static SlNet *bound(const SlString *host, int64_t port, int type) {
             continue;
         }
         make_ready(fd);
+        /* A listener can start again on its port while the last one's connections wait out TIME_WAIT. For UDP, SO_REUSEADDR lets two sockets share a port,
+         * and Linux then gives one asked to bind port 0 a port another such socket has: a lookup's socket got a fake name server's port in another
+         * program, which heard the answers meant for it. */
         int on = 1;
-        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
+        if (type == SOCK_STREAM) setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
         if (sl_io_bind(fd, a->ai_addr, a->ai_addrlen) != 0 || (type == SOCK_STREAM && sl_io_listen(fd, 128) != 0)) {
             error = errno;
             sl_io_close(fd);
