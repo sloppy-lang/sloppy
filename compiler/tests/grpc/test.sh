@@ -9,8 +9,8 @@
 # panics, deadlines and callers going reaching the handler, metadata both ways, maxMessage, and by hand what a client can't send.
 # web.slop asks a service mounted with grpcWeb by hand, over HTTP/1.1 and HTTP/2: bytes and base64, base64 cut or padded anywhere and base64
 # that isn't, frames a browser doesn't send, maxMessage, replies that are only a head, streams and CORS. bounds.slop sends what one request
-# could once make a server hold, wait for or say: 64 MiB to a unary rpc, a head with no body after it, 20,000 starts of a group, and a marker
-# everywhere a caller chooses something, which must come back in no grpc-message.
+# could once make a server hold, wait for or say: 64 MiB to a unary rpc, a head with no body after it, a stream that goes quiet or trickles,
+# 20,000 starts of a group, and a marker everywhere a caller chooses something, which must come back in no grpc-message.
 # interop.go calls the same service from Go's own HTTP/2, if Go is here. With build/grpc-go, which tests/grpc/real/deps.sh fetches once,
 # grpc-go's client calls real.slop's service, real.slop's client calls grpc-go's server, grpc-go calls itself to show each check is right,
 # connect-go's gRPC-Web client calls real.slop's service and fails against grpc-go's, which doesn't speak it, and reflection and grpcurl
@@ -248,10 +248,10 @@ part_errors() {
 # What one request can make a server hold, wait for or say: each part of bounds.slop.
 part_bounds() {
     local flavour=$1
-    timeout -k 5 120 "$work/bounds-$flavour" >"$work/bounds-$flavour.out" 2>"$work/bounds-$flavour.err"
+    timeout -k 5 240 "$work/bounds-$flavour" >"$work/bounds-$flavour.out" 2>"$work/bounds-$flavour.err"
     local code=$?
     if [ "$code" -eq 0 ] && grep -q '^grpc: every bound held' "$work/bounds-$flavour.out"; then
-        pass "$flavour: a unary request is held to one message and readTimeout, deep messages are refused, and nothing a caller sent is said back"
+        pass "$flavour: a unary request is held to one message and readTimeout, a streamed one waited for a message at a time, deep messages are refused, and nothing a caller sent is said back"
     else
         fail "$flavour: the bounds, exit code $code"
         cut -c1-400 "$work/bounds-$flavour.out" "$work/bounds-$flavour.err" | sed 's/^/  | /' | head -40

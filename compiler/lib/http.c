@@ -3611,6 +3611,12 @@ bool sl_http_answering_h2(int64_t serial) {
     return c && c->h2s;
 }
 
+/* The server's `readTimeout` for the connection answering this request, in milliseconds, or 0 if it's gone. */
+int64_t sl_http_read_timeout_ms(int64_t serial) {
+    HttpConn *c = answering(serial);
+    return c ? c->read_timeout_ms : 0;
+}
+
 static void json_string(SlBuilder *b, const SlString *text);
 
 /* An `UploadError` as the problem a typed route would send for it, written here so a server whose upload routes aren't typed carries no JSON writer for it:
