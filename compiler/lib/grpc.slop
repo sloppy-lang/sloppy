@@ -1282,11 +1282,12 @@ pub fn $speaks(kind: string?): bool { return speaksGrpc(kind) }
 
 // A message's bytes, read a field at a time, as the code `grpc.client` generates decodes them. Each read is of one value of a field whose key
 // `key` has read: `bytes` is a length and that many bytes, `int32` is the varint's low 32 bits, and so on. A message inside another is read
-// with `nested`, which is one deeper, and a message, a map's entry and a group more than `MAX_DEPTH` deep is refused, as the decoders call
-// themselves once for each level and a task's stack would run out first.
+// with `nested`, which is one deeper, and a message, a map's entry and a group more than 100 deep is refused, as the decoders call themselves
+// once for each level and a task's stack would run out first.
 pub mutable opaque type Fields = { reader: binary.Reader, depth: int }
 
-// How deep messages and groups can be inside a message, as other implementations of protobuf have it.
+// How deep messages and groups can be inside a message. Protobuf's specification sets no limit and leaves one to the reader; 100 is far deeper
+// than a schema nests, and a level of a generated decoder is small enough that 100 fit a task's stack in every build.
 let MAX_DEPTH = 100
 
 pub fn fields(bytes: Bytes): Fields { return Fields { reader: binary.reader(bytes), depth: 0 } } // one at the start of a message's bytes
@@ -1408,7 +1409,7 @@ pub fn Fields.wrapped<T>(self, zero: T, wire: int, read: fn(Fields): Result<T, B
 }
 
 // A field skipped, whatever its wire type says it holds. A group is skipped to its end in a loop that counts the groups still open in it,
-// which count towards `MAX_DEPTH` as messages do.
+// which count towards the 100 levels as messages do.
 pub fn Fields.skip(self, wire: int): Result<void, BadMessage> {
   if wire != 3 { return self.skipOne(wire) }
   var open = 1
