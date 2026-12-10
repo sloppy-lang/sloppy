@@ -1,5 +1,7 @@
 # What's too slow for each push: the whole of test.sh, sweeps and all, and the Alpine image's checks with the compiler's tests on musl.
 # Once a night, and only when master moved since the last run that passed. Run it by hand from the Actions tab for a branch.
+# test.sh is shared out over four runners by its lanes, as on one runner's four cores it was still going at its own limit of 50 minutes,
+# with a share of its time spent waiting for a core. Together they're `./test.sh`, which runs every lane.
 name: Nightly
 
 on:
@@ -33,21 +35,36 @@ jobs:
   full:
     needs: changed
     if: needs.changed.outputs.run == 'true'
+    name: test.sh --lanes ${{ matrix.lanes }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      # Every lane in test.sh's LANES but the apps', which a plain ./test.sh leaves out too. The compiler's tests and the sweeps each take
+      # a runner's cores, and the libraries' lanes are split by how long they took when they all ran on one.
+      matrix:
+        include:
+          - part: compiler
+            lanes: compiler
+          - part: sweeps
+            lanes: sweeps
+          - part: formats
+            lanes: formats,archives,fetch,watching
+          - part: sockets
+            lanes: sockets,network,services,waiting
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup
 
       - name: test.sh
         working-directory: compiler
-        run: ./test.sh
+        run: ./test.sh --lanes ${{ matrix.lanes }}
 
       - name: What it said
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: full-test-results
+          name: full-test-results-${{ matrix.part }}
           path: |
             compiler/build/test-results/
             compiler/build/steps/

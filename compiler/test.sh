@@ -6,6 +6,7 @@
 #   ./test.sh --changed [BASE]   the steps what changed since BASE touches, committed or not, the apps among them: see CHANGED below. BASE is where this branch left master unless given
 #   ./test.sh --quick       about forty seconds, for while changing something: no broken-code sweeps, servers or apps, and no timed programs
 #   ./test.sh --only a,b    just those compiler tests, by name
+#   ./test.sh --lanes a,b   just those lanes, of those in LANES below without `_lane`, and `sweeps`: the Nightly runs a few on each of its machines
 #   ./test.sh --which PATH...    nothing run: each path and a step it would run, a line each, or `all`; with no paths, each step and its directory
 #
 # All but the last two write build/test-results/junit.xml, with a suite for each step and a test for each check. A script that can't run here exits with 77, which shows as SKIP.
@@ -34,6 +35,7 @@ if ! $which; then
 fi
 quick=false
 only=""
+lanes_chosen=""
 all=false
 changed=false
 base=""
@@ -45,6 +47,10 @@ while [ $# -gt 0 ]; do
 	--all) all=true ;;
 	--only)
 		only=$2
+		shift
+		;;
+	--lanes)
+		lanes_chosen=$2
 		shift
 		;;
 	--changed)
@@ -297,6 +303,13 @@ apps_lane() {
 	step "window" ../examples/window/test.sh
 }
 LANES=(compiler_lane formats_lane archives_lane sockets_lane fetch_lane network_lane services_lane waiting_lane watching_lane apps_lane)
+# Whether a lane, by its name without `_lane`, or `sweeps`, is one --lanes chose, which with no --lanes they all are.
+lane_on() {
+	[ -z "$lanes_chosen" ] || [[ ",$lanes_chosen," == *",$1,"* ]]
+}
+for name in ${lanes_chosen//,/ }; do
+	[ "$name" = sweeps ] || [[ " ${LANES[*]} " == *" ${name}_lane "* ]] || { echo "test.sh: --lanes names \`$name\`, which isn't sweeps or one of: ${LANES[*]//_lane/}" >&2; exit 2; }
+done
 
 # What `--changed` runs for a file that changed, by its path from the repo's root: the first line here whose pattern matches it, as `case`
 # matches, where `*` crosses directories. `all` is every step, `none` is none, and `uses NAME` is every step whose programs import NAME or
@@ -556,7 +569,7 @@ mkdir -p build/steps
 rm -f build/steps/* build/tests.log build/sweep_* build/sweeps.built
 : >build/steps/report
 sweeping=false
-if ! $quick && chose sweeps; then
+if ! $quick && chose sweeps && lane_on sweeps; then
 	sweeping=true
 	build_sweeps &
 	for s in "${!SWEEPS[@]}"; do
@@ -565,14 +578,12 @@ if ! $quick && chose sweeps; then
 	done
 fi
 lane_pids=()
-compiler_lane &
-lane_pids+=($!)
-if ! $quick; then
-	for lane in "${LANES[@]:1}"; do
-		"$lane" &
-		lane_pids+=($!)
-	done
-fi
+for lane in "${LANES[@]}"; do
+	# A quick run is the compiler's lane alone.
+	{ [ "$lane" = compiler_lane ] || ! $quick; } && lane_on "${lane%_lane}" || continue
+	"$lane" &
+	lane_pids+=($!)
+done
 for pid in "${lane_pids[@]}"; do wait "$pid"; done
 sweep_codes=()
 if $sweeping; then

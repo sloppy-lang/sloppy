@@ -100,6 +100,7 @@ No test runs on a Mac by itself. On Linux, `test.sh` builds for macOS in `tests/
 
 - `./test.sh --quick` leaves out the sweeps through broken code, the servers, the apps and the programs that wait on purpose. Use it while changing something.
 - `./test.sh --only a,b` runs only those compiler tests.
+- `./test.sh --lanes a,b` runs only those lanes of `LANES` in `test.sh`, or `sweeps`. The Nightly runs a few lanes on each runner.
 - `./test.sh --changed` runs the steps that your changes touch since this branch left master, or since `--changed BASE`. It prints which steps it chose and why. The map from paths to steps is `CHANGED` in `test.sh`. `./test.sh --which PATH...` shows what it would choose.
 - `./test.sh --all` runs the apps' tests too.
 - `SLOPPY_TEST_JOBS=1` runs the programs in `tests/run` one at a time.
@@ -131,7 +132,7 @@ The workflows are in `.github/workflows`, and `.github/actions/setup` sets up a 
 | Workflow | When | What |
 |---|---|---|
 | `test.yml` | Each pull request and push to master | `./test.sh --quick` |
-| `nightly.yml` | Each night master has moved, or by hand | `./test.sh` and `./test_alpine.sh --suite` |
+| `nightly.yml` | Each night master has moved, or by hand | `./test.sh`, its lanes shared out over four runners with `--lanes`, and `./test_alpine.sh --suite` |
 | `image.yml` | A push to master or a `v*` tag that changes what's in the image | The Dockerfile's `build` stage, as `ghcr.io/sloppy-lang/sloppy`, for x86-64 and ARM64 |
 | `site.yml` | A push to master, and a pull request, that changes the site or the compiler | The site, built and checked. From master, it's deployed to Cloudflare, as a Worker with only static assets |
 | `release.yml` | A `v*` tag, each night master has moved, or by hand | `release.sh`, each binary run on a machine of its kind, then a draft release for the tag or the `nightly` prerelease |
