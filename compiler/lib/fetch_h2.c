@@ -1336,7 +1336,8 @@ static void leave_beside(H2Conn *o, const FetchCall *c) {
  * A place can come free on another connection to the same place too, which `hand_out` keeps for whoever has waited longest, wherever that waits. Nobody
  * reads a connection whose streams' tasks aren't waiting on them, such as one with only event streams that nobody's reading, so if this connection has a
  * reader already, this reads such a one instead, while it waits. A task reads one socket at a time, so it's one each: with fewer waiting than connections
- * nobody reads, their own come first, and the rest are heard when someone next looks for a place there.
+ * nobody reads, their own come first, and the rest are heard when someone next looks for a place there. Whoever leaves the line offers what nobody reads to
+ * whoever's still in it, as it may have been woken to read that and be leaving before it did.
  */
 static bool wait_for_stream(FetchCall *c, H2Conn *h) {
     h->refs++;
@@ -1405,6 +1406,11 @@ static bool wait_for_stream(FetchCall *c, H2Conn *h) {
     busy.waiting--;
     if (beside) leave_beside(beside, c);
     if (!h->reader) pass_reading(h);
+    /* This may have been woken to read a connection nobody reads, and be leaving before it did: whoever's still waiting is offered it. */
+    if (busy.waiting) {
+        H2Conn *left = unheard_beside(h);
+        if (left) pass_reading(left);
+    }
     if (moved == MOVED_DATA) {
         /* A stream kept for it here keeps this reference too, for `h2_find`; one kept on another connection has a reference of its own. Sent elsewhere, or
          * kept elsewhere, it can be the last on this connection, which then has to be put away. */

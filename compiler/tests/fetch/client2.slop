@@ -799,6 +799,8 @@ fn waiting(t: Tally, at: Places) {
   fetch.closeIdle()
   comesBackToItsOwn(t, at)
   fetch.closeIdle()
+  bothLeaving(t, at)
+  fetch.closeIdle()
   partlyTakenBack(t, at)
   fetch.closeIdle()
   refusedKeepsItsPlace(t, at)
@@ -1076,6 +1078,59 @@ fn comesBackToItsOwn(t: Tally, at: Places) {
   }
   let _ = debug(first)
   let _ = debug(second)
+}
+
+fn askedWhenTold(client: fetch.Client, url: string, go: Channel<bool>): string {
+  let _ = go.recv()
+  return kindOf(client.get(url))
+}
+
+// As `acrossAfterLeaving`, with three waiting, and the first two cancelled by one `Cancel`, the one that reads the other connection first: it wakes
+// the second to read in its place, which is leaving too. The third has to read then, and has the place as soon as it's free.
+fn bothLeaving(t: Tally, at: Places) {
+  let patient = fetch.client(tls: at.ca, timeout: Duration.seconds(5))
+  let first = endless(patient, "${at.few}/events")
+  let ending = endless(patient, "${at.few}/events-end/g0")
+  let stop = Cancel.new()
+  let go: Channel<bool> = Channel.bounded(1)
+  let reader: Channel<string> = Channel.bounded(1)
+  let parked: Channel<string> = Channel.bounded(1)
+  let last: Channel<Late> = Channel.bounded(1)
+  let asked = seen(at, "asked")
+  var opened = 0
+  scope s {
+    s.spawn(() => { let _ = patient.get("${at.few}/slow/a2") })
+    if seen(at, "asked", atLeast: asked + 1) < 0 { t.check("the first long request came", good: false) }
+    s.spawn(() => { let _ = patient.get("${at.few}/slow/a1") })
+    if seen(at, "asked", atLeast: asked + 2) < 0 { t.check("the second long request came", good: false) }
+    // The one that will be parked begins its run under `stop` first, and asks second: a `Cancel` interrupts its latest run first.
+    s.spawn(() => {
+      parked.send(match stop.run(() => Ok(askedWhenTold(patient, "${at.few}/slow/0", go))) {
+        Ok(got) => got
+        Err(_) => "cancelled"
+      })
+    })
+    sleep(Duration.millis(0))
+    s.spawn(() => {
+      reader.send(match stop.run(() => Ok(kindOf(patient.get("${at.few}/slow/0")))) {
+        Ok(got) => got
+        Err(_) => "cancelled"
+      })
+    })
+    sleep(Duration.millis(0))
+    go.send(true)
+    sleep(Duration.millis(0))
+    s.spawn(() => last.send(timedAt(() => kindOf(patient.get("${at.few}/slow/0")))))
+    sleep(Duration.millis(0))
+    stop.cancel()
+    sleep(Duration.millis(0))
+    opened = openGate(at)
+  }
+  let third = last.recv() ?? Late { got: "nothing", took: 0 }
+  t.same("the two cancelled", "${reader.recv() ?? ""}, ${parked.recv() ?? ""}", "cancelled, cancelled")
+  t.check("leave the other connection to the third, which has the place as soon as it's free", third.got.startsWith("200 conn=") && third.took - opened < 1500, shown: "${third.got} ${third.took - opened} ms after the gate")
+  let _ = debug(first)
+  let _ = debug(ending)
 }
 
 // The limit raised to four and brought back to three in one read, with two waiting: one of the two places kept for them is taken back, and the one that
