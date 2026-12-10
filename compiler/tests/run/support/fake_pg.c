@@ -63,6 +63,15 @@ const char *fake_pg_last_written(void) {
     return copy;
 }
 
+/* What a `select` from `pg_constraint` gives, a row a line. */
+static char fake_pg_constraints[4096];
+static pthread_mutex_t fake_pg_constraints_lock = PTHREAD_MUTEX_INITIALIZER;
+void fake_pg_set_constraints(const char *rows) {
+    pthread_mutex_lock(&fake_pg_constraints_lock);
+    snprintf(fake_pg_constraints, sizeof fake_pg_constraints, "%s", rows);
+    pthread_mutex_unlock(&fake_pg_constraints_lock);
+}
+
 int64_t fake_pg_slow_ran(void) { return atomic_load(&fake_pg_slow_runs); }
 int64_t fake_pg_cancelled(void) { return atomic_load(&fake_pg_cancels); }
 void fake_pg_stop_answering(void) { atomic_store(&fake_pg_quiet, true); }
@@ -146,10 +155,22 @@ static void fake_pg_row(int fd, const char *value) {
 
 /* What a `select` gives: `{1,...,50000}` for `big_array`, and to 200000 for `huge_array`, `{1,NULL,3}` for `null_array` and `stated_array`, text with a NULL, the word `NULL`, an empty
    string, a space, a quote and a backslash for `text_array`, `{}` for `empty_array`, one that starts at 0 for `shifted_array`, two of two dimensions
-   for `grid_array`, nothing from `sloppy_migrations`, and otherwise the rows 1 and 2. */
+   for `grid_array`, nothing from `sloppy_migrations`, what fake_pg_set_constraints said from `pg_constraint`, and otherwise the rows 1 and 2. */
 static void fake_pg_rows(int fd, const char *text) {
     if (fake_pg_says(text, "sloppy_migrations")) {
         fake_pg_text(fd, 'C', "SELECT 0");
+    } else if (fake_pg_says(text, "pg_constraint")) {
+        char rows[sizeof fake_pg_constraints], *at = rows, *line;
+        pthread_mutex_lock(&fake_pg_constraints_lock);
+        memcpy(rows, fake_pg_constraints, sizeof rows);
+        pthread_mutex_unlock(&fake_pg_constraints_lock);
+        int count = 0;
+        while ((line = strsep(&at, "\n"))) {
+            if (*line) fake_pg_row(fd, line), count++;
+        }
+        char done[32];
+        snprintf(done, sizeof done, "SELECT %d", count);
+        fake_pg_text(fd, 'C', done);
     } else if (fake_pg_says(text, "big_array") || fake_pg_says(text, "huge_array")) {
         const int n = fake_pg_says(text, "huge_array") ? 200000 : 50000;
         char *array = malloc((size_t)n * 8 + 3), *at = array;

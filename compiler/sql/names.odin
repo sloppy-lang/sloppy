@@ -252,6 +252,7 @@ Named_Constraint :: struct {
 	checked:    int, // a key: when its uniqueness is checked, a row at a time, lowest first; on SQLite the row's id before any index, at -1
 	covered_by: string, // a key a row breaks first whenever it breaks this one, whose violation comes instead, by its text
 	nulls_not_distinct: bool, // PostgreSQL: a key that two rows with NULL in the same columns break
+	columns_exact: bool, // PostgreSQL: `columns` is what its catalog lists for it, which `db.migrate()` compares
 }
 
 // A row is checked against a table's keys one at a time, and the first it breaks is the violation. So of two keys on columns one of which has
@@ -344,7 +345,7 @@ pg_constraints :: proc(cat: ^Catalog, r: ^Relation) -> []Named_Constraint {
 	for key in r.unique_keys {
 		// Checked in the order the indexes were made, those `deferrable` once the statement's done, and those `initially deferred` at commit.
 		checked := key.made.order + (key.deferred ? 2 * cat.made : key.deferrable ? cat.made : 0)
-		c := Named_Constraint{kind = key.primary ? .Primary_Key : .Unique, name = key.name, declared = key.named, columns = key.columns, text = key.name, index_only = key.index_only, made = key.made, checked = checked, nulls_not_distinct = key.nulls_not_distinct}
+		c := Named_Constraint{kind = key.primary ? .Primary_Key : .Unique, name = key.name, declared = key.named, columns = key.columns, text = key.name, index_only = key.index_only, made = key.made, checked = checked, nulls_not_distinct = key.nulls_not_distinct, columns_exact = true}
 		if key.doubt != "" do c.doubt, c.help = key.doubt, rename_help(table, key.name, key.index_only)
 		if key.deferred do c.doubt, c.help = DEFERRED, "Answer it where the transaction commits, or make the key not deferrable: in a migration, drop it and add it again without `deferrable`."
 		whole(r, &c)
@@ -357,12 +358,13 @@ pg_constraints :: proc(cat: ^Catalog, r: ^Relation) -> []Named_Constraint {
 			c.columns = partial.columns
 		}
 		if !c.partial do c.expression = true
+		c.columns_exact = c.partial
 		if key.doubt != "" do c.doubt, c.help = key.doubt, rename_help(table, key.name, true)
 		whole(r, &c)
 		append(&out, c)
 	}
 	for fk in r.foreign_keys {
-		c := Named_Constraint{kind = .Foreign_Key, name = fk.name, declared = fk.named, columns = fk.columns, text = fk.name, made = fk.made}
+		c := Named_Constraint{kind = .Foreign_Key, name = fk.name, declared = fk.named, columns = fk.columns, text = fk.name, made = fk.made, columns_exact = true}
 		if fk.doubt != "" do c.doubt, c.help = fk.doubt, rename_help(table, fk.name, false)
 		if fk.deferred do c.doubt, c.help = DEFERRED, fmt.aprintf("Answer it where the transaction commits, or make it checked by the statement: `alter table %s alter constraint %s not deferrable` in a migration.", table, pg_ident(fk.name))
 		if target := cat.relations[fk.target]; target != nil && target.partitioned {
@@ -372,7 +374,7 @@ pg_constraints :: proc(cat: ^Catalog, r: ^Relation) -> []Named_Constraint {
 		append(&out, c)
 	}
 	for check in r.checks {
-		c := Named_Constraint{kind = .Check, name = check.name, declared = check.named, columns = check.reads, text = check.name, made = check.made}
+		c := Named_Constraint{kind = .Check, name = check.name, declared = check.named, columns = check.reads, text = check.name, made = check.made, columns_exact = check.reads_only}
 		if check.doubt != "" do c.doubt, c.help = check.doubt, rename_help(table, check.name, false)
 		whole(r, &c)
 		append(&out, c)

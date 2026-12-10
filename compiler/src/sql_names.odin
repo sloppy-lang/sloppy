@@ -53,15 +53,22 @@ receiver_database :: proc(file: ^Source_File, n: ^Sql_Name, databases: []^Databa
 	return
 }
 
-// Each name in `ast` whose receiver means this package's database `db`, resolved against its catalog, or its SQLite.
-resolve_names :: proc(file: ^Source_File, ast: ^File_AST, databases: []^Database, db: ^Database, engine: sql.Dialect, cat: ^sql.Catalog, sqlite: ^sql.Sqlite, scripts: []Name_Script) {
+// Each name in `ast` whose receiver means this package's database `db`, resolved against its catalog, or its SQLite. On PostgreSQL, what
+// `db.verifyConstraints()` compares with the database comes back, a name once.
+resolve_names :: proc(file: ^Source_File, ast: ^File_AST, databases: []^Database, db: ^Database, engine: sql.Dialect, cat: ^sql.Catalog, sqlite: ^sql.Sqlite, scripts: []Name_Script) -> []^Sql_Name {
+	checked := make([dynamic]^Sql_Name)
 	for n in ast.sql.names {
 		if n.resolved do continue
 		from, name, ok := receiver_database(file, n, databases)
 		if !ok || from != nil || name != db.name do continue
 		n.from, n.database = nil, name
 		resolve_one(file, n, engine, cat, sqlite, scripts)
+		if n.failed || engine != .Postgres do continue
+		seen := false
+		for each in checked do seen = seen || each.table_found == n.table_found && each.text == n.text
+		if !seen do append(&checked, n)
 	}
+	return checked[:]
 }
 
 // Those whose receiver means another package's `pub schema`: resolved against that package's catalog, as its own would be.
@@ -422,7 +429,9 @@ resolve_name :: proc(file: ^Source_File, n: ^Sql_Name, engine: sql.Dialect, cat:
 	n.text = c.text
 	n.shown = form_for(raw, shown_table, all, index, engine, n.engine)
 	if n.shown == "" do n.shown = fmt.aprintf("%s %s", kind_word(c.kind), shown_table)
-	n.columns_found = c.columns
+	sorted := slice.clone(c.columns)
+	slice.sort(sorted)
+	n.columns_found, n.columns_compared = sorted, c.columns_exact
 	n.value.v = String_Lit{segments = slice.clone([]string{c.text}), name = n}
 	made_at(n, c, raw, scripts)
 	return true

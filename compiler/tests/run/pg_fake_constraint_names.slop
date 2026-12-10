@@ -1,0 +1,67 @@
+// What `db.migrate()` does last on PostgreSQL in a program that names constraints, before it commits: it asks the database what it has by
+// each name on each table, and fails with `SL006` for each that isn't there, or is of another kind, or on other columns. `verifyConstraints`
+// does that on its own. Against support/fake_pg.c, whose catalog answers what the test says, a row for each name: its number, its kind
+// there or `-` for none or `!` for no such table, and its columns, each after the unit separator.
+import std/sql { Db, DbError, UniqueViolation }
+
+link "support/fake_pg.c"
+
+extern "support/fake_pg.h" {
+  fn fake_pg_serve(): int
+  fn fake_pg_set_constraints(rows: string)
+}
+
+schema {
+  create table teams (id bigint primary key);
+  create table users (id bigint primary key, email text not null unique, team bigint references teams, check (id > 0));
+  create unique index users_lower_email on users (lower(email));
+}
+
+fn taken(r: Result<void, UniqueViolation | DbError>): string {
+  return match r {
+    Err(v: UniqueViolation) if v.constraint == Db.sql { unique users (email) } => "email"
+    _ => "something else"
+  }
+}
+
+fn said(r: Result<void, DbError>): string {
+  return match r {
+    Ok(_) => "Ok"
+    Err(e) => "${e}"
+  }
+}
+
+fn main() {
+  let port = fake_pg_serve()
+  let db = Db.connect("postgresql://u@127.0.0.1:${port}/d?sslmode=disable") else e {
+    print("${e}")
+    return
+  }
+  print(Db.sql { unique users (email) }) // expect: users_email_key
+  print(Db.sql { foreign key users (team) }) // expect: users_team_fkey
+  print(Db.sql { check users (id) }) // expect: users_id_check
+  print(Db.sql { unique users users_lower_email }) // expect: users_lower_email
+  print(taken(Err(UniqueViolation { constraint: "users_email_key", message: "" }))) // expect: email
+  let u = "\u{1f}"
+  // All there, the index as an index, whose expression isn't compared.
+  fake_pg_set_constraints("1${u}u${u}email\n2${u}f${u}team\n3${u}c${u}id\n4${u}i")
+  print(said(db.migrate())) // expect: Ok
+  print(said(db.verifyConstraints())) // expect: Ok
+  // A unique key that's a constraint in the database and an index here is still a unique key.
+  fake_pg_set_constraints("1${u}i${u}email\n2${u}f${u}team\n3${u}c${u}id\n4${u}u")
+  print(said(db.verifyConstraints())) // expect: Ok
+  // Missing: numbered, as when another object had the name first.
+  fake_pg_set_constraints("1${u}u${u}email\n2${u}-\n3${u}c${u}id\n4${u}i")
+  print(said(db.migrate()))
+  // expect: SL006: this program was built to answer violations by the names of constraints this database doesn't match: `foreign key users (team)` is `users_team_fkey` on `users`, which this database doesn't have. A migration run by hand, outside `migrate`, can do that, as can a name the compiler worked out wrong, which is a bug to report. Make the database what its migrations make, or give the constraint a name of its own in a new migration and name it by that in the program.
+  // Of another kind, and on other columns.
+  fake_pg_set_constraints("1${u}c${u}email\n2${u}f${u}id${u}team\n3${u}c${u}id\n4${u}i")
+  print(said(db.verifyConstraints()))
+  // expect: SL006: this program was built to answer violations by the names of constraints this database doesn't match: `unique users (email)` is `users_email_key` on `users`, which this database has as a check, not a unique key; `foreign key users (team)` is `users_team_fkey` on `users`, which this database has on (id, team), not (team). A migration run by hand, outside `migrate`, can do that, as can a name the compiler worked out wrong, which is a bug to report. Make the database what its migrations make, or give the constraint a name of its own in a new migration and name it by that in the program.
+  // No table by that name as the connection finds it, as with another `search_path`.
+  fake_pg_set_constraints("1${u}!\n2${u}!\n3${u}!\n4${u}!")
+  print("${said(db.migrate()).contains("this database has no table `users` as this connection finds it")}") // expect: true
+  // No answer at all.
+  fake_pg_set_constraints("")
+  print("${db.migrate().isErr()}") // expect: true
+}

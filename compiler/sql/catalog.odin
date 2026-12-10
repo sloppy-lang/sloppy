@@ -131,6 +131,7 @@ Check :: struct {
 	named:   bool,
 	made:    Made,
 	doubt:   string,
+	reads_only: bool, // `reads` is every column PostgreSQL has it read: it reads no whole row, nor anything that isn't a column
 }
 
 // A function a check calls with a column, as `sloppy_currency_places(total_currency)`, which says what the check guards.

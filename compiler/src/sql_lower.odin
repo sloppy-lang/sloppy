@@ -23,6 +23,8 @@ PRELUDE_SQL_OTEL := #load("prelude_sql_otel.slop", string)
 PRELUDE_ENGINE_OTEL := #load("prelude_engine_otel.slop", string)
 // Added to SQLite's, in the same way, only in a program that imports `notify`: its `Db.transaction` hands over what was published once it has committed.
 PRELUDE_SQLITE_NOTIFY := #load("prelude_sqlite_notify.slop", string)
+// Added to PostgreSQL's, last, only in a program that names a constraint: what `db.verifyConstraints()` compares with the database.
+PRELUDE_PG_CONSTRAINTS := #load("prelude_pg_constraints.slop", string)
 
 // How many parameters a query can send, as a connection has room for that many: `SL_PG_MAX_PARAMS` and `SL_SQLITE_MAX_PARAMS` in the runtime.
 SQL_MAX_PARAMS :: 256
@@ -103,6 +105,7 @@ Lower :: struct {
 	bound_through: map[string]string,
 	scripts: map[int]Schema_Script,
 	name_scripts: [dynamic]Name_Script, // the migrations, for where a constraint a program names was made
+	name_checks:  []^Sql_Name, // and on PostgreSQL those `db.verifyConstraints()` compares with the database, which `db.migrate()` calls
 }
 
 @(private = "file")
@@ -162,6 +165,7 @@ scan_for_sql :: proc(root: ^Source_File) {
 	Scan :: struct {
 		seen: map[string]bool,
 		used: bool,
+		named: bool, // a constraint, as `Db.sql { unique users (email) }`
 		engines: map[string]bool,
 	}
 	visit :: proc(scan: ^Scan, file: ^Source_File, project: ^Project) -> ^File_AST {
@@ -169,6 +173,7 @@ scan_for_sql :: proc(root: ^Source_File) {
 		check_source_is_text(file)
 		ast := parse_file(file)
 		if len(ast.sql.schemas) > 0 || len(ast.sql.queries) > 0 do scan.used = true
+		if len(ast.sql.names) > 0 do scan.named = true
 		if len(ast.sql.schemas) > 0 {
 			if c.sql_engine == "" do c.sql_engine = engine_of(ast)
 			scan.engines[engine_of(ast)] = true
@@ -220,7 +225,7 @@ scan_for_sql :: proc(root: ^Source_File) {
 		text, _ = strings.replace_all(text, "ENGINE_DB", sqlite ? "SlSqliteDb" : "SlPgDb", context.temp_allocator)
 		text, _ = strings.replace_all(text, "ENGINE_ROWS", sqlite ? "SlSqliteRows" : "SlPgRows", context.temp_allocator)
 		// Each engine's C has its own names, so a program can have both.
-		text, _ = strings.replace_all(strings.concatenate({text, sqlite ? PRELUDE_SQLITE : PRELUDE_PG, traced ? PRELUDE_ENGINE_OTEL : "", sqlite && notified ? PRELUDE_SQLITE_NOTIFY : ""}, context.temp_allocator), "sl_db_", engine_c_prefix(engine))
+		text, _ = strings.replace_all(strings.concatenate({text, sqlite ? PRELUDE_SQLITE : PRELUDE_PG, traced ? PRELUDE_ENGINE_OTEL : "", sqlite && notified ? PRELUDE_SQLITE_NOTIFY : "", !sqlite && scan.named ? PRELUDE_PG_CONSTRAINTS : ""}, context.temp_allocator), "sl_db_", engine_c_prefix(engine))
 		text, _ = strings.replace_all(text, "ENGINE_SYSTEM", sqlite ? "sqlite" : "postgresql")
 		text, _ = strings.replace_all(text, "$DBX_", engine_helper_prefix(engine))
 		engine_source := new(Source_File)
@@ -413,7 +418,7 @@ lower_sql :: proc(file: ^Source_File, ast: ^File_AST) {
 		if engine == .SQLite && sql.has_decimal_column(db.from != nil ? db.from.sql_catalogs[db.name] : l.cat) do c.sqlite_decimal = true
 		// `Db.sql { unique users (email) }`, against the schema as it is after every migration.
 		if db.from == nil && len(ast.sql.names) > 0 && len(db.schemas) > 0 {
-			if schemas_ok do resolve_names(file, ast, databases[:], db, engine, l.cat, l.sqlite, l.name_scripts[:])
+			if schemas_ok do l.name_checks = resolve_names(file, ast, databases[:], db, engine, l.cat, l.sqlite, l.name_scripts[:])
 			else do for n in ast.sql.names {
 				// The schema's errors are said; a name on it is left unchecked rather than said wrong.
 				from, name, ok := receiver_database(file, n, databases[:])
@@ -596,12 +601,14 @@ generate_migrate :: proc(l: ^Lower) {
 	key := c.pkg == c.root ? "" : package_key(c.pkg)
 	adopt := c.pkg == c.root && l.engine == .SQLite
 	fmt.sbprintf(&l.decls, "pub fn %s.migrate(self): Result<void, DbError> {{\n", l.db.name)
+	// The constraints the program names are compared with the database's once the migrations are in, before they're committed.
+	checked := len(l.name_checks) > 0
 	// What libraries make that the schema names goes first, in the same transaction, as the schema's migrations can name it.
-	if len(l.library_scripts) > 0 {
+	if len(l.library_scripts) > 0 || checked {
 		strings.write_string(&l.decls, "  return self.transaction(() => {\n")
 		for each in l.library_scripts do fmt.sbprintf(&l.decls, "    try $DBX_Library(self, %s, %s, %s, \"%s\")\n", quoted(strings.concatenate({STD, each.library}, context.temp_allocator)), quoted(l.db.name), quoted(each.script), each.checksum)
 	}
-	fmt.sbprintf(&l.decls, "  return $DBX_Migrate(self, %s, %s, [", quoted(key), quoted(l.db.name))
+	fmt.sbprintf(&l.decls, "  %s$DBX_Migrate(self, %s, %s, [", checked ? "  try " : "return ", quoted(key), quoted(l.db.name))
 	for script, i in l.migrations {
 		if i > 0 do strings.write_string(&l.decls, ", ")
 		strings.write_string(&l.decls, quoted(script))
@@ -612,8 +619,43 @@ generate_migrate :: proc(l: ^Lower) {
 		fmt.sbprintf(&l.decls, "\"%s\"", migration_checksum(script))
 	}
 	fmt.sbprintf(&l.decls, "], %s)\n", adopt ? "true" : "false")
-	if len(l.library_scripts) > 0 do strings.write_string(&l.decls, "  })\n")
+	if checked do strings.write_string(&l.decls, "    return self.verifyConstraints()\n")
+	if len(l.library_scripts) > 0 || checked do strings.write_string(&l.decls, "  })\n")
 	strings.write_string(&l.decls, "}\n\n")
+	if !checked do return
+	// And on their own, as on a database that was migrated by another program.
+	c.sql_queries += 1
+	list :: proc(b: ^strings.Builder, names: []^Sql_Name, each: proc(n: ^Sql_Name) -> string) {
+		strings.write_string(b, "[")
+		for n, i in names do fmt.sbprintf(b, "%s%s", i > 0 ? ", " : "", each(n))
+		strings.write_string(b, "]")
+	}
+	fmt.sbprintf(&l.decls, "pub fn %s.verifyConstraints(self): Result<void, DbError> {{\n  return $DBX_Constraints(self, %d, ", l.db.name, c.sql_queries)
+	list(&l.decls, l.name_checks, proc(n: ^Sql_Name) -> string {return quoted(n.table_found)})
+	strings.write_string(&l.decls, ", ")
+	list(&l.decls, l.name_checks, proc(n: ^Sql_Name) -> string {return quoted(n.text)})
+	strings.write_string(&l.decls, ", ")
+	list(&l.decls, l.name_checks, proc(n: ^Sql_Name) -> string {
+		switch n.kind {
+		case .Primary_Key: return `"p"`
+		case .Unique: return `"u"`
+		case .Foreign_Key: return `"f"`
+		case .Check: return `"c"`
+		}
+		return `""`
+	})
+	strings.write_string(&l.decls, ", ")
+	list(&l.decls, l.name_checks, proc(n: ^Sql_Name) -> string {
+		if !n.columns_compared do return "None"
+		b := strings.builder_make()
+		strings.write_string(&b, "Some([")
+		for column, i in n.columns_found do fmt.sbprintf(&b, "%s%s", i > 0 ? ", " : "", quoted(column))
+		strings.write_string(&b, "])")
+		return strings.to_string(b)
+	})
+	strings.write_string(&l.decls, ", ")
+	list(&l.decls, l.name_checks, proc(n: ^Sql_Name) -> string {return quoted(n.shown)})
+	strings.write_string(&l.decls, ")\n}\n\n")
 }
 
 // A checksum that tells whether a migration changed since a database ran it. Line endings don't count, so a Windows checkout doesn't look like a change.

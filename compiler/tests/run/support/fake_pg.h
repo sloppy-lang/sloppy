@@ -23,6 +23,8 @@ int64_t fake_pg_slow_ran(void);
 int64_t fake_pg_cancelled(void);
 /* The parameters of the last statement run that writes `text_array`, each one's text or (null), with ` | ` between. */
 const char *fake_pg_last_written(void);
+/* What a `select` from `pg_constraint` gives from now on: each line of `rows` a row of one column. "" gives none. */
+void fake_pg_set_constraints(const char *rows);
 /* From now on a query sent on its own, not prepared, gets no answer, as a `select 1` that checks a connection. */
 void fake_pg_stop_answering(void);
 #endif
