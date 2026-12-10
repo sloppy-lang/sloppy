@@ -4,6 +4,11 @@ import std/format
 import std/xml
 import std/xsd
 
+// This thread's time on a CPU, which a busy machine doesn't add to, as the clock's time it does.
+extern "../run/support/queued.h" {
+  fn running_ms(): int
+}
+
 fn schema(body: string, attributes: string = ""): string { return "<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\" ${attributes}>${body}</xs:schema>" }
 
 fn said(loaded: Result<xsd.Schema, xsd.Refused>): string {
@@ -219,7 +224,10 @@ test "an element stands in for another only in its own namespace" {
   assert first(loaded, "<r xmlns='urn:t'><member xmlns=''>b</member></r>") == "/r/member: `<member>` isn't something `<r>` can hold here: what can come here is `head`"
 }
 
-test "counts of 100000 inside counts of 100000 cost nothing" (timeout: "60s") {
+// What this and the next test cost is their time on a CPU: under ASan, 12 to 22 s and under a second, on a fast core and on a slow one. The clock's
+// limit is for one that never ends.
+test "counts of 100000 inside counts of 100000 cost nothing" (timeout: "600s") {
+  let began = running_ms()
   let loaded = xsd.load(schema("<xs:element name='r'><xs:complexType><xs:sequence maxOccurs='100000'><xs:sequence minOccurs='0' maxOccurs='100000'><xs:element name='a' maxOccurs='100000'/><xs:element name='b' minOccurs='0' maxOccurs='100000'/></xs:sequence></xs:sequence></xs:complexType></xs:element>")).expect("it loads")
   assert first(loaded, "<r>${repeated("a", 150000)}${repeated("b", 100000)}${"<a/><b/>".repeat(60000)}</r>") == "valid"
   assert first(loaded, "<r>${repeated("a", 5)}<c/></r>") == "/r/c: `<c>` isn't something `<r>` can hold here: what can come here is `a` or `b`"
@@ -235,9 +243,11 @@ test "counts of 100000 inside counts of 100000 cost nothing" (timeout: "60s") {
   // A count too large for a number is as good as unbounded, and one that's wrong is refused.
   assert said(xsd.load(schema("<xs:element name='r'><xs:complexType><xs:sequence><xs:element name='a' maxOccurs='99999999999999999999999'/></xs:sequence></xs:complexType></xs:element>"))) == "loads"
   assert said(xsd.load(schema("<xs:element name='r'><xs:complexType><xs:sequence><xs:element name='a' minOccurs='99999999999999999999999' maxOccurs='unbounded'/></xs:sequence></xs:complexType></xs:element>"))).endsWith("this `minOccurs` is more than any document could hold")
+  assert running_ms() - began < 60000
 }
 
-test "a pattern can't be made slow, and one that's too big is refused" (timeout: "60s") {
+test "a pattern can't be made slow, and one that's too big is refused" (timeout: "600s") {
+  let began = running_ms()
   let slow = xsd.load(schema("<xs:element name='v'><xs:simpleType><xs:restriction base='xs:string'><xs:pattern value='(a*)*b|(a|aa)*c|(x+x+)+y'/></xs:restriction></xs:simpleType></xs:element>")).expect("it loads")
   assert first(slow, "<v>${"a".repeat(60000)}</v>").startsWith("/v: `aaaaaaaa")
   assert first(slow, "<v>${"x".repeat(60000)}</v>").startsWith("/v: `xxxxxxxx")
@@ -248,6 +258,7 @@ test "a pattern can't be made slow, and one that's too big is refused" (timeout:
   assert wide("((a{1000}){1000}){1000}").contains("can't be used: it's more than `regex` takes")
   assert wide("${"(".repeat(60)}a${")".repeat(60)}") == "schema.xsd, line 1, column 126: the pattern `${"(".repeat(60)}a${")".repeat(60)}` can't be used: at byte 50: it's nested too deeply"
   assert wide("\\p{IsNoSuchBlock}").contains("isn't a Unicode category")
+  assert running_ms() - began < 60000
 }
 
 fn chain(count: int): string { // types that each extend the one before with one more element
