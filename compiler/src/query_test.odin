@@ -1171,3 +1171,37 @@ a_line_of_a_feature_goes_to_its_step :: proc(t: ^testing.T) {
 		testing.expectf(t, strings.has_prefix(refused, "refused\ta step has a sentence, not a name"), "renaming from %s:\n%s", place, refused)
 	}
 }
+
+// `Db.sql { unique users (email) }`: hover says the text on its database's engine, definition goes to what made the constraint, into a
+// migration, or to its table's `create table` under the name it had before a rename, references to a database's type find its use before
+// `.sql`, and completion in it offers what the schema has there.
+@(test)
+a_constraints_name_is_known_to_the_editor :: proc(t: ^testing.T) {
+	dir := "build/constraint_names_query"
+	_ = os.remove_all(dir)
+	write_program(t, dir, {
+		{"main.slop", "import std/sql { Db }\n\nschema sqlite {\n  create table users (id integer primary key, email text not null unique, age int constraint adult check (age >= 18));\n}\n\nschema sqlite {\n  alter table users rename to people;\n}\n\nschema Notes \"notes\"\n\nfn main() {\n  print(Db.sql { check people adult })\n  print(Notes.sql { unique notes (body) })\n  print(Db.sql { unique people (email) })\n}\n"},
+		{"notes/1.sql", "create table notes (id int primary key, body text);\nalter table notes add constraint notes_body unique (body);\n"},
+	})
+	_, output := sloppy_in(dir, "hover", "--machine", place_in(dir, "main.slop", "check people adult"))
+	testing.expectf(t, strings.contains(output, "Db.sql { check people adult }: string") && strings.contains(output, "On SQLite, what a violation's `constraint` says: `adult`."), "hover on SQLite:\n%s", output)
+	_, output = sloppy_in(dir, "hover", "--machine", place_in(dir, "main.slop", "unique notes"))
+	testing.expectf(t, strings.contains(output, "On PostgreSQL, its name, which a violation's `constraint` is: `notes_body`."), "hover on PostgreSQL:\n%s", output)
+	// On the receiver, it's the type.
+	_, output = sloppy_in(dir, "hover", "--machine", place_in(dir, "main.slop", "Notes.sql"))
+	testing.expectf(t, !strings.contains(output, "notes_body"), "hover on the type:\n%s", output)
+	where_it_is: string
+	where_it_is, _, output = landed(dir, place_in(dir, "main.slop", "unique notes"))
+	testing.expectf(t, where_it_is == "1.sql:2", "a migration's constraint: %s\n%s", where_it_is, output)
+	where_it_is, _, output = landed(dir, place_in(dir, "main.slop", "unique people"))
+	testing.expectf(t, where_it_is == "main.slop:4", "a renamed SQLite table's: %s\n%s", where_it_is, output)
+	_, output = sloppy_in(dir, "references", "--machine", place_in(dir, "main.slop", "Notes \"notes\"", into = 1))
+	testing.expectf(t, slice.contains(reference_places(output), "main.slop:15:9:use"), "a database's type before `.sql`:\n%s", output)
+	Completing :: struct {
+		written, at, wanted: string,
+	}
+	for each in ([]Completing{{"check people adult", "check peo", "people"}, {"unique people (email)", "unique people (em", "email"}, {"check people adult", "check people ad", "adult"}}) {
+		_, output = sloppy_in(dir, "complete", "--machine", place_in(dir, "main.slop", each.written, into = len(each.at)))
+		testing.expectf(t, strings.contains(output, fmt.tprintf("complete\tsql\t%s\t", each.wanted)), "completing `%s`:\n%s", each.at, output)
+	}
+}

@@ -508,7 +508,8 @@ Sql_Name :: struct {
 	table_found: string, // PostgreSQL: the table as `db.migrate()` looks for it
 	columns_found: []string, // and its columns, as PostgreSQL has them, in byte order
 	columns_compared: bool, // whether those are all of them, which they aren't for a key on an expression or a check on a whole row
-	made_path:   string, // the migration that made it, or "" for one in the program's own file
+	made_path:   string, // the migration that made it, or "" for one in a `schema`
+	made_file:   ^Source_File, // and that `schema`'s file, when it's another package's
 	made_offset: int, // -1 if it isn't known
 }
 

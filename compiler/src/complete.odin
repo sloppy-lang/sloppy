@@ -20,6 +20,7 @@ Completion_Kind :: enum {
 	Type_Parameter,
 	Package,
 	Keyword,
+	Sql, // in `Db.sql { unique users (email) }`: a table, a column or a constraint's name, as `detail` says
 }
 
 Completion :: struct {
@@ -31,6 +32,7 @@ Completion :: struct {
 	info:    ^Named_Info, // a type, or the type a variant belongs to
 	variant: int,
 	pkg:     ^Package,
+	detail:  string, // a `.Sql`'s
 }
 
 Completing :: struct {
@@ -224,4 +226,9 @@ complete_patterns :: proc(subject: ^Type) {
 // The fields a pattern such as `Paid { cents }` can bind.
 complete_pattern_fields :: proc(names: []string, types: []^Type) {
 	for name, i in names do offer({kind = .Field, name = name, type = types[i]})
+}
+
+// In `Db.sql { unique users (email) }`, what the schema has where the name being typed is: a table, a column, or a constraint's name.
+complete_sql :: proc(names: []string, detail: string) {
+	for name in names do offer(Completion{kind = .Sql, name = name, rank = 0, detail = detail})
 }

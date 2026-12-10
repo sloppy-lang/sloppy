@@ -98,6 +98,7 @@ resolve_imported_names :: proc(file: ^Source_File, ast: ^File_AST, databases: []
 			for script in from.sql_migrations[name] do sql.sqlite_apply(db, script)
 		}
 		resolve_one(file, n, engine, cat, db, from.sql_name_scripts[name])
+		if n.made_path == "" do n.made_file = from.file
 		if db != nil do sql.sqlite_close(db)
 	}
 }
@@ -388,6 +389,7 @@ resolve_name :: proc(file: ^Source_File, n: ^Sql_Name, engine: sql.Dialect, cat:
 	all: []sql.Named_Constraint
 	found := false
 	database := n.from != nil ? fmt.tprintf("%s.%s", n.from.name, n.database) : n.database
+	if completing.on && completing_name(n, engine, cat, sqlite, schema, table) do return false
 	if engine == .SQLite {
 		if schema != "" && !sql.ascii_equal_fold(schema, "main") {
 			name_report(file, n, n.table_at, len(n.table), fmt.tprintf("SQLite's schemas are the files a connection attaches, and `%s` isn't one this program's schema makes", schema), "Leave it out, as `unique users (email)`.")
@@ -458,13 +460,114 @@ made_at :: proc(n: ^Sql_Name, c: sql.Named_Constraint, table: string, scripts: [
 			return
 		}
 	}
-	// Rewritten: the `create table` that made it, at least.
-	want := strings.to_lower(fmt.tprintf("create table %s", table), context.temp_allocator)
+	// Rewritten, as SQLite rewrites the statement when its table or a column is renamed: the `create table` that made it, at least, under
+	// the name it had then.
+	name := strings.to_lower(table, context.temp_allocator)
 	#reverse for s in scripts {
-		if at := strings.index(strings.to_lower(s.text, context.temp_allocator), want); at >= 0 {
-			n.made_path = s.path
-			n.made_offset = s.offset + at
-			return
+		lower := strings.to_lower(s.text, context.temp_allocator)
+		for _ in 0 ..< 16 {
+			if at := create_table_of(lower, name); at >= 0 {
+				n.made_path = s.path
+				n.made_offset = s.offset + at
+				return
+			}
+			before := renamed_from(lower, name)
+			if before == "" || before == name do break
+			name = before
 		}
 	}
+}
+
+// Where `create table <name>` is in a script in lower case, with or without `if not exists` and quotes, or -1.
+@(private = "file")
+create_table_of :: proc(text, name: string) -> int {
+	for from := 0; from < len(text); {
+		at := strings.index(text[from:], "create table ")
+		if at < 0 do return -1
+		at += from
+		rest := strings.trim_left_space(text[at + len("create table "):])
+		if strings.has_prefix(rest, "if not exists ") do rest = strings.trim_left_space(rest[len("if not exists "):])
+		if word, _ := sql_word(rest); word == name do return at
+		from = at + 1
+	}
+	return -1
+}
+
+// The name a table had before `alter table <it> rename to <name>` in a script in lower case, or "".
+@(private = "file")
+renamed_from :: proc(text, name: string) -> string {
+	found := ""
+	for from := 0; from < len(text); {
+		at := strings.index(text[from:], "alter table ")
+		if at < 0 do break
+		at += from
+		from = at + 1
+		rest := strings.trim_left_space(text[at + len("alter table "):])
+		if strings.has_prefix(rest, "if exists ") do rest = strings.trim_left_space(rest[len("if exists "):])
+		before, after := sql_word(rest)
+		after = strings.trim_left_space(after)
+		if !strings.has_prefix(after, "rename to ") do continue
+		if word, _ := sql_word(strings.trim_left_space(after[len("rename to "):])); word == name do found = before
+	}
+	return found
+}
+
+// The name at the start of `text`, unquoted, and what's after it.
+@(private = "file")
+sql_word :: proc(text: string) -> (string, string) {
+	if strings.has_prefix(text, "\"") {
+		end := strings.index_byte(text[1:], '"')
+		if end < 0 do return "", ""
+		return text[1:end + 1], text[end + 2:]
+	}
+	i := 0
+	for i < len(text) && (text[i] == '_' || text[i] >= 'a' && text[i] <= 'z' || text[i] >= '0' && text[i] <= '9' || text[i] >= 0x80) do i += 1
+	return text[:i], text[i:]
+}
+
+// `sloppy complete` in a name: what the schema has where the word being typed is, the tables, a table's columns, or the names of its
+// constraints of the kind written that a guard can name by them. False if no word in it is being typed.
+@(private = "file")
+completing_name :: proc(n: ^Sql_Name, engine: sql.Dialect, cat: ^sql.Catalog, sqlite: ^sql.Sqlite, schema, table: string) -> bool {
+	typed := strings.has_suffix(n.table, COMPLETING) || strings.has_suffix(n.named, COMPLETING)
+	for column in n.columns do typed = typed || strings.has_suffix(column, COMPLETING)
+	if !typed || !is_completing(COMPLETING) do return typed
+	tables := make([dynamic]string, context.temp_allocator)
+	columns := make([dynamic]string, context.temp_allocator)
+	all: []sql.Named_Constraint
+	raw := table
+	if engine == .SQLite {
+		rows, _ := sql.sqlite_texts(sqlite, "select name from sqlite_schema where type = 'table' and name not like 'sqlite_%' and name != 'sloppy_migrations' order by name")
+		for row in rows do append(&tables, sql.sqlite_ident(row[0]))
+		found := false
+		raw, all, found = sql.sqlite_constraints(sqlite, table)
+		if found {
+			escaped, _ := strings.replace_all(raw, "'", "''", context.temp_allocator)
+			info, _ := sql.sqlite_texts(sqlite, fmt.tprintf("select name from pragma_table_info('%s') order by cid", escaped))
+			for row in info do append(&columns, sql.sqlite_ident(row[0]))
+		}
+	} else {
+		for _, r in cat.relations do if r.kind == 'r' && r.schema != "pg_catalog" && r.schema != "information_schema" && (schema == "" || r.schema == schema) do append(&tables, sql.pg_ident(r.name))
+		slice.sort(tables[:])
+		if r := sql.find_relation(cat, schema, table); r != nil {
+			raw, all = r.name, sql.pg_constraints(cat, r)
+			for column in r.columns do append(&columns, sql.pg_ident(column.name))
+		}
+	}
+	switch {
+	case strings.has_suffix(n.table, COMPLETING):
+		complete_sql(tables[:], "table")
+	case strings.has_suffix(n.named, COMPLETING):
+		names := make([dynamic]string, context.temp_allocator)
+		shown := written_name(raw, engine)
+		for c, i in all {
+			if c.kind != sql.Constraint_Kind(n.kind) || c.name == "" do continue
+			asked := Asked{kind = c.kind, named = written_name(c.name, engine)}
+			if found, _ := find_constraint(raw, shown, asked, all, engine, n.engine, true); found == i do append(&names, asked.named)
+		}
+		complete_sql(names[:], kind_word(sql.Constraint_Kind(n.kind)))
+	case:
+		complete_sql(columns[:], fmt.tprintf("column of %s", written_name(raw, engine)))
+	}
+	return true
 }

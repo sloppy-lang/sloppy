@@ -19,6 +19,10 @@ Lint :: struct {
 	index: ^Index,
 	rule:  ^Type_Decl, // the type whose `where` is being looked at
 	asked: ^Expr, // the owner of the member being looked at, as `self.value` is in `self.value.length`
+	// In a match arm's guard: the name its pattern binds a violation's `constraint` to, as `Err(UniqueViolation { constraint, .. })` does,
+	// and that violation's type.
+	constraint_name: string,
+	violation:       ^Named_Info,
 }
 
 // Set before checking a program that `lint_program` will look at, so what only a lint reads is kept as it's checked: see `writes_fit_rules`.
@@ -347,7 +351,9 @@ lint_expr :: proc(l: ^Lint, e: ^Expr) {
 	case Match_Expr:
 		lint_expr(l, v.subject)
 		for arm in v.arms {
+			l.constraint_name, l.violation = constraint_bound(arm.pattern)
 			lint_expr(l, arm.guard)
+			l.constraint_name, l.violation = "", nil
 			lint_expr(l, arm.body)
 		}
 	case Is_Expr:
@@ -396,6 +402,7 @@ lint_held :: proc(l: ^Lint, e: ^Expr, v: Field_Expr) {
 lint_binary :: proc(l: ^Lint, e: ^Expr, v: Binary) {
 	op := op_text(v.op)
 	if op == "" do return
+	if v.op == .Eq || v.op == .Ne do lint_constraint_kind(l, e, v)
 	// `ok == true` on a `bool`. On a `bool?` it means something, as `None` is neither.
 	if v.op == .Eq || v.op == .Ne {
 		for side, i in ([2]^Expr{v.left, v.right}) {
@@ -884,4 +891,69 @@ run_lint :: proc(args: []string) -> int {
 lint_usage :: proc() -> int {
 	fmt.eprintln("usage: sloppy lint [--machine] [PATH]")
 	return 2
+}
+
+// The SQL package's violation type `t` is, or nil.
+@(private = "file")
+violation_type :: proc(t: ^Type) -> ^Named_Info {
+	if c.sql_pkg == nil || t == nil do return nil
+	held := prune(t)
+	if held.kind != .Named do return nil
+	for kind in ([]string{"UniqueViolation", "ForeignKeyViolation", "CheckViolation"}) {
+		if info, ok := c.sql_pkg.types[kind]; ok && held.info == info do return info
+	}
+	return nil
+}
+
+// What a pattern binds a violation's `constraint` to, as `Err(UniqueViolation { constraint, .. })` or `{ constraint: said }` does, and the
+// violation's type.
+@(private = "file")
+constraint_bound :: proc(p: ^Pattern) -> (string, ^Named_Info) {
+	if p == nil || c.sql_pkg == nil do return "", nil
+	#partial switch v in p.v {
+	case Pat_Ctor:
+		if v.info != nil && v.has_fields {
+			for kind in ([]string{"UniqueViolation", "ForeignKeyViolation", "CheckViolation"}) {
+				if info, ok := c.sql_pkg.types[kind]; !ok || info != v.info do continue
+				for f in v.fields {
+					if f.name != "constraint" do continue
+					if f.pattern == nil do return "constraint", v.info
+					if bind, is_bind := f.pattern.v.(Pat_Bind); is_bind do return bind.name, v.info
+				}
+			}
+		}
+		for arg in v.args {
+			if name, info := constraint_bound(arg); info != nil do return name, info
+		}
+	}
+	return "", nil
+}
+
+// `v.constraint == Db.sql { check users adult }` with `v` a `UniqueViolation`: a violation of one kind never has the name of a constraint of
+// another, so the comparison is always false, and the arm it guards never runs. The same for a `constraint` a pattern binds.
+@(private = "file")
+lint_constraint_kind :: proc(l: ^Lint, e: ^Expr, v: Binary) {
+	if c.sql_pkg == nil do return
+	for side, i in ([2]^Expr{v.left, v.right}) {
+		lit, is_lit := side.v.(String_Lit)
+		if !is_lit || lit.name == nil || lit.name.failed || lit.name.text == "" do continue
+		named := lit.name
+		other := i == 0 ? v.right : v.left
+		held: ^Named_Info
+		#partial switch o in other.v {
+		case Field_Expr:
+			if o.name == "constraint" do held = violation_type(o.base.type)
+		case Ident:
+			if l.constraint_name != "" && o.name == l.constraint_name do held = l.violation
+		}
+		if held == nil do return
+		want := "UniqueViolation"
+		#partial switch named.kind {
+		case .Foreign_Key: want = "ForeignKeyViolation"
+		case .Check: want = "CheckViolation"
+		}
+		if info, ok := c.sql_pkg.types[want]; ok && held == info do return
+		found(l, "constraint-kind", e.pos, e.end, fmt.aprintf("`%s` is the name of a %s's constraint, which a `%s` never has, so this is always %s", named.shown, want, held.name, v.op == .Eq ? "false" : "true"), fmt.aprintf("Compare it with a `%s`'s `constraint`.", want))
+		return
+	}
 }

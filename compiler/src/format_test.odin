@@ -118,6 +118,8 @@ fmt_writes_the_one_style :: proc(t: ^testing.T) {
 		{"fn a() {\r\n  // b \r\n  c()\r\n\r\n\r\n  /* d\r\n e */\r\n}\r\n", "fn a() {\n  // b\n  c()\n\n  /* d\n e */\n}\n"},
 		{"let høyde=\"blåbær ${æ}\" // grønn ☃\nlet 名前='字'\n", "let høyde = \"blåbær ${æ}\" // grønn ☃\nlet 名前 = '字'\n"},
 		{"let a=\"\"\"\r\n    b  \r\n\r\n    c\r\n    \"\"\"\r\nlet d=```\r\n  e\r\n  ```\r\n", "let a = \"\"\"\n    b  \n\n    c\n    \"\"\"\nlet d = ```\n  e\n  ```\n"},
+		// A constraint's name is left as it's written, as a query is.
+		{"let a=Db.sql{unique   users(email)}\nlet b=Db.sql {  /* x */ PRIMARY  KEY users }\nlet c = Db.sql { check \"Odd\"\"Name\" n }\n", "let a = Db.sql {unique   users(email)}\nlet b = Db.sql {  /* x */ PRIMARY  KEY users }\nlet c = Db.sql { check \"Odd\"\"Name\" n }\n"},
 		{"schema {\r\n  create table a(b int)\r\n}\r\nfn c(db:Db){\r\ntry db.sql {\r\n  select 1\r\n}\r\n}\r\n", "schema {\n  create table a(b int)\n}\nfn c(db: Db) {\n  try db.sql {\n  select 1\n}\n}\n"},
 		// `where` and `provide` aren't called, though a `(` comes after them.
 		{"type A(n:int) where (self.n<10)&&(self.n>0)\nfixture b():(int,int){\nprovide (1,2)\n}\nfn where(n:int):int{return where(n)}\n", "type A(n: int) where (self.n < 10) && (self.n > 0)\nfixture b(): (int, int) {\n  provide (1, 2)\n}\nfn where(n: int): int { return where(n) }\n"},

@@ -406,6 +406,7 @@ query_definition :: proc(place: Place) -> Answer {
 		say_definition(&answer, use.symbol)
 		return answer
 	}
+	if constraint_definition(&answer, cursor) do return answer
 	if in_sql_definition(&answer, cursor) do return answer
 	if guessed_definition(&answer, &index, cursor) do return answer
 	say(&answer, "none", "there's nothing to go to from here")
@@ -493,6 +494,38 @@ word_around :: proc(text: string, offset: int) -> (from: int, word: string) {
 	to := at
 	for to < len(text) && is_word_char(text[to]) do to += 1
 	return from, text[from:to]
+}
+
+// `Db.sql { unique users (email) }`, at the words in the schema that made the constraint, or the `create table` that made its table.
+@(private = "file")
+constraint_definition :: proc(answer: ^Answer, cursor: Cursor) -> bool {
+	n := constraint_at(cursor)
+	if n == nil || n.made_offset < 0 do return false
+	if n.made_path == "" {
+		file := n.made_file != nil ? n.made_file : cursor.file
+		path, line, column := place_fields(file, n.made_offset)
+		say(answer, "definition", path, line, column, "1", "sql", n.text, "")
+		return true
+	}
+	contents, err := os.read_entire_file(n.made_path, context.temp_allocator)
+	if err != nil || n.made_offset > len(contents) do return false
+	file := new(Source_File, context.temp_allocator)
+	file.text = string(contents)
+	line, column := line_and_column(file, n.made_offset)
+	say(answer, "definition", n.made_path, fmt.tprintf("%d", line), fmt.tprintf("%d", column), "1", "sql", n.text, "")
+	return true
+}
+
+// The constraint named around the cursor, past its receiver, which is the database's type, or nil.
+@(private = "file")
+constraint_at :: proc(cursor: Cursor) -> ^Sql_Name {
+	if cursor.pkg == nil || cursor.pkg.ast == nil do return nil
+	for n in cursor.pkg.ast.sql.names {
+		if n.failed || n.text == "" do continue
+		if cursor.offset < n.pos.offset || cursor.offset >= n.end || cursor.offset < n.receiver.end do continue
+		return n
+	}
+	return nil
 }
 
 // The word `sql` itself, or a word in a block of SQL, goes to what the schema says about it, or to the schema if it doesn't mention it.
@@ -916,6 +949,13 @@ query_hover :: proc(place: Place) -> Answer {
 		say(&answer, "none", "that isn't in this program, or it's past the end of the file")
 		return answer
 	}
+	// `Db.sql { unique users (email) }`: the text, on the database's engine.
+	if n := constraint_at(cursor); n != nil {
+		database := n.from != nil ? fmt.tprintf("%s.%s", n.from.name, n.database) : n.database
+		said := n.engine == "SQLite" ? "what a violation's `constraint` says" : "its name, which a violation's `constraint` is"
+		say(&answer, "hover", "sql", "", fmt.tprintf("%s.sql {{ %s }}: string", database, n.shown), fmt.tprintf("On %s, %s: `%s`.", n.engine, said, n.text))
+		return answer
+	}
 	use := use_at(&index, cursor, .Name)
 	if use == nil {
 		// Not a name, so it's a value or a block of SQL, and the smallest one around here says what it is.
@@ -1132,6 +1172,9 @@ query_complete :: proc(place: Place) -> Answer {
 			if item.pkg != nil do row.detail = fmt.aprintf("package %s", import_path(item.pkg))
 		case .Keyword:
 			row.kind = "keyword"
+		case .Sql:
+			row.kind = "sql"
+			row.detail = item.detail
 		}
 		append(&rows, row)
 	}
