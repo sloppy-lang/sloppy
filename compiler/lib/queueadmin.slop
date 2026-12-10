@@ -55,7 +55,9 @@ pub type Counts: Marshal = { waiting: List<Waiting>, running: List<Count>, dead:
 pub type Page: Marshal = { jobs: List<JobView>, next: int?, lookedTo: int? }
 
 // Which jobs a page has: those with an id below `before`, at most `limit`, and only in `state`, in `queue` and of `kind` where each is given.
-pub type JobsQuery: Marshal = { state: queue.State?, queue: string?, kind: string?, before: int?, limit: Limit = Limit(50) }
+pub type JobsQuery: Marshal = { state: queue.State?, queue: Name?, kind: Name?, before: int?, limit: Limit = Limit(50) }
+// A queue's or a kind's name as a page is asked for it. A NUL can't be in one, as text with a NUL can't be given to the database.
+pub type Name(string) where !self.contains("\u{0}") else "a name can't have a NUL in it"
 pub type Limit(int) where self >= 1 && self <= 100 else "from 1 to 100" // how many jobs a page has at most
 
 // A recurring job, as `queue.scheduled` has it.
@@ -205,7 +207,7 @@ fn Showing.view(self, db: Db, job: queue.Listed): Result<JobView, DbError> {
 }
 
 fn paged(db: Db, query: JobsQuery, showing: Showing): Result<Page, DbError> {
-  let listing = try queue.jobs(db, state: query.state, queue: query.queue, kind: query.kind, before: query.before, limit: query.limit.value)
+  let listing = try queue.jobs(db, state: query.state, queue: query.queue?.value, kind: query.kind?.value, before: query.before, limit: query.limit.value)
   let jobs: MutList<JobView> = MutList.empty()
   for job in listing.jobs { jobs.push(try showing.view(db, job)) }
   return Ok(Page { jobs: jobs.freeze(), next: listing.next, lookedTo: listing.lookedTo })

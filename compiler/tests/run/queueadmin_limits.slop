@@ -60,11 +60,13 @@ fn main(): Result<void, DbError> {
     print(ask(app, "/jobs/jobs?before=0&state=Dead")) // expect: 200 {"jobs":[],"next":null,"looked_to":null}
     print(ask(app, "/jobs/jobs?before=${long}")) // expect: 400 {"type":"about:blank","title":"Bad Request","status":400,"code":"invalid_request","problems":[{"fields":["before"],"code":"wrong_type","message":"this has to be a whole number, and it's text","in":"query"}]}
 
-    // A state there isn't, and a queue or kind there's no job of, however long.
+    // A state there isn't, a queue or kind there's no job of, however long, and one with a NUL in it, which the database can't be given.
     print(ask(app, "/jobs/jobs?state=${long}")) // expect: 400 {"type":"about:blank","title":"Bad Request","status":400,"code":"invalid_request","problems":[{"fields":["state"],"code":"unknown_variant","message":"this has to be one of Pending, Running, Done, Dead, Cancelled","in":"query"}]}
     print(ask(app, "/jobs/jobs?kind=${long}&state=Dead")) // expect: 200 {"jobs":[],"next":null,"looked_to":null}
     print(ask(app, "/jobs/jobs?queue=${long}&kind=${long}")) // expect: 200 {"jobs":[],"next":null,"looked_to":null}
     print(ask(app, "/jobs/jobs?kind=charge%27%20or%201%3D1--")) // expect: 200 {"jobs":[],"next":null,"looked_to":null}
+    print(ask(app, "/jobs/jobs?kind=a%00b")) // expect: 400 {"type":"about:blank","title":"Bad Request","status":400,"code":"invalid_request","problems":[{"fields":["kind"],"code":"invalid","message":"a name can't have a NUL in it","in":"query"}]}
+    print(ask(app, "/jobs/jobs?queue=%00&state=Dead")) // expect: 400 {"type":"about:blank","title":"Bad Request","status":400,"code":"invalid_request","problems":[{"fields":["queue"],"code":"invalid","message":"a name can't have a NUL in it","in":"query"}]}
 
     // A job's id that isn't one, is past any, or is far too long.
     print(ask(app, "/jobs/jobs/-1")) // expect: 404 {"type":"about:blank","title":"Not Found","status":404,"code":"unknown_job"}
