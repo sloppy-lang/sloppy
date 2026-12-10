@@ -96,6 +96,6 @@ These are for a person or a dashboard to look at, so each costs about the same h
 
 A job's id is when it was enqueued. A dead job enqueued on Monday that ran out of retries on Wednesday is listed below one enqueued on Tuesday, and `finishedAt` is when it died.
 
-The dead jobs have an index of their own. It costs about 24 bytes for each dead job, more with long names of queues and kinds, and nothing for the others. On the first `queue.install` after upgrading it's built from the whole table, once: 90 ms on 2,000,000 jobs with 50 dead, 2.3 s on 7,000,000 with 6,000,000 dead. On PostgreSQL, writes to the queue wait while it's built.
+The dead jobs have an index of their own. It costs about 24 bytes for each dead job, more with long names of queues and kinds, and nothing for the others. On the first `queue.install` after upgrading it's built from the whole table, once: 90 ms on 2,000,000 jobs with 50 dead, 2.3 s on 7,000,000 with 6,000,000 dead. On PostgreSQL, writes to the queue wait while it's built, and a big table can have it built first: see [a big table on PostgreSQL](/docs/queue-admin#a-big-table-on-postgresql).
 
-All of this is the same on PostgreSQL. [`queueadmin`](/docs/queue-admin) serves it as routes a program can add to its own. [`queue`](/library/queue) has the rest: priorities, steps and checkpoints for long jobs, and a health check for a worker.
+These reads are written for PostgreSQL too, and checked against it, but have only been run on SQLite. [`queueadmin`](/docs/queue-admin) serves them as routes a program can add to its own. [`queue`](/library/queue) has the rest: priorities, steps and checkpoints for long jobs, and a health check for a worker.

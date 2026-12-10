@@ -21,23 +21,31 @@ Each is a `GET`, after the group's prefix:
 
 A job has its id, queue, kind, state, priority, `attempt` (how many times it has failed), `runAt` (when it's due, or was last due), `finishedAt` (when it was done, died or was cancelled) and `payloadBytes`, the size of its payload as stored. An id is when the job was enqueued, so a page of dead jobs is in the order they were enqueued, not the order they died. `finishedAt` is when they died.
 
-What each costs doesn't grow with the table, as [looking at the queue](/docs/jobs#looking-at-the-queue) describes. Where something would grow, it's capped, and the answer says so:
+A request reads a bounded part of the table, as [looking at the queue](/docs/jobs#looking-at-the-queue) describes, so a table of millions of jobs answers about as fast as a small one. Where something would grow, it's capped, and the answer says so:
 
-- `deadMore` says there are dead jobs older than the newest 100,000, which are all `/counts` counts.
+- `deadMore` says there are dead jobs older than the newest 100,000, which are all `/counts` counts. The counts by queue and kind are of those 100,000, so a kind whose dead jobs are all older isn't listed.
 - A queue's `more` says over 100,000 wait in it.
 - A page's `lookedTo` says it stopped because it had looked as far as a page may. Such a page can be short or empty, and isn't the end: `next` goes on from there.
+
+What still grows:
+
+- `/counts` reads up to 100,000 waiting jobs for each queue, twice, so it grows with the number of queues that have a backlog: 21 ms with 3 queues of waiting jobs, 217 ms with 30 and 310 ms with 300. Running jobs aren't capped, as they're as many as the workers hold: 100,000 of them took 108 ms.
+- Following `next` to the end can take many requests. A page of done or cancelled jobs, or of a queue or kind among a lot of others, looks at 10,000 jobs, or 100,000 dead ones, and finding the 3 cancelled jobs among 7,000,000 took 701 requests, 698 of them empty, about 2 seconds in all. Each answer's `next` says where to go on, and `lookedTo` says the page is short because it stopped looking, not because there's no more.
 
 On SQLite, with release builds:
 
 | Jobs in the table | `/counts` | Slowest page |
 |---|---|---|
-| 2,000,000 of 8 bytes | 0.2 ms | 0.6 ms |
-| 200,000 of 6 KB | 0.1 ms | 22 ms, cancelled jobs when there are none |
-| 2,000,000, half of them dead | 42 ms | 13 ms, dead jobs of a kind there's none of |
-| 7,000,000, 6,000,000 of them dead | 39 ms | 9 ms, the same |
-| 5,500,000, 5,000,000 of them waiting | 25 ms | 2.6 ms, waiting jobs |
+| 2,000,000 of 8 bytes | 0.1 ms | 0.5 ms |
+| 200,000 of 6 KB | 0.0 ms | 23 ms, cancelled jobs when there are none |
+| 2,000,000, half of them dead | 40 ms | 12 ms, dead jobs of a kind there's none of |
+| 7,000,000, 6,000,000 of them dead | 40 ms | 13 ms, the same |
+| 5,500,000, 5,000,000 of them waiting | 22 ms | 2.7 ms, waiting jobs |
+| 7,000,000, 1,000,000 of them dead and older than the rest, after `ANALYZE` | 43 ms | 17 ms, the same as above; 0.4 ms for every dead job |
 
-The response's field names follow the `format` the program's own routes have, so `payloadBytes` is `payload_bytes` in a program whose API is in snake case.
+The response's field names follow the `format` the program's own routes have, so `payloadBytes` is `payload_bytes` in a program whose API is in snake case, and so do the fields of a payload or progress that a view shows.
+
+These reads have only been run on SQLite. They're written for PostgreSQL too, and the compiler checks them against it, but none has run there yet.
 
 ## What isn't shown
 
@@ -47,7 +55,9 @@ A kind's payload is shown if the program names the kind, through a view it write
 
 Why a job last failed is shown only with `detail: true`. It's then `lastError`: the first 1,000 characters of what the job's error said when it last failed, as the queue keeps it, with anything `Redacted` as `***`. That's the program's own text, so it has the names of its types and tables, and any values its messages carry. With `detail: false`, the default, `lastError` is always `null`.
 
-An error's answer never has a value the client sent, or a name from the program. It's the status and a code: `unknown_job`, `invalid_request` with the fields that were wrong, and the three below.
+An error's answer never has a value the client sent, or a name from the program. It's the status and a code: `unknown_job`, `invalid_request` with the fields that were wrong, the three below, and 500 `internal` when the database fails otherwise, as when it has no queue in it. What went wrong then is in the program's log, and not in the answer.
+
+Queue, kind and schedule names are shown to whoever the guard lets in. A program that names queues after its customers shows those names.
 
 ## Who can see them
 
@@ -57,17 +67,19 @@ A guard counts whatever it decides: one that lets everyone in counts, and a filt
 
 ## How much they take
 
-Each request is one read-only transaction, and has 2 seconds in all, from waiting for a connection to its last statement. `within:` changes that.
+Each request is one read-only transaction, and has 2 seconds in all, from waiting for its turn to its last statement. `within:` changes that. A request can go on for up to about 20 ms past it, finishing a step that can't be stopped, such as sorting what it counted.
 
-The routes use at most one of the pool's connections at a time, or `connections:`. A request beyond that is answered at once, so looking can't take the connections the program's own routes need. With a pool of 4, eight `/counts` at once on 2,000,000 jobs, half of them dead, got one answer in 45 ms and seven `busy` in under 4 ms, and meanwhile the program's own route, which takes a connection from the same pool, answered in 18 µs at the median, against 23 µs alone. With `connections: 4`, the program's own route waited up to 98 ms for a connection.
+The routes use at most one of the pool's connections at a time, or `connections:`, so looking can't take the connections the program's own routes need. A request beyond that waits its turn, holding no connection. A page that asks for its four parts at once gets them one after another: 25 such pages got all 100 answers, the slowest in 68 ms. With a pool of 4, eight `/counts` at once on 2,000,000 jobs, half of them dead, were answered one after another, the last after about 500 ms, while the program's own route, which takes a connection from the same pool, answered in a median of 21 to 23 µs, as it does alone, and at most 65 ms. With `connections: 4`, the program's own route waited up to 134 ms for a connection.
 
 | Status | Code | When | `Retry-After` |
 |---|---|---|---|
-| 503 | `busy` | the routes already have `connections` reads going | 1 |
+| 503 | `busy` | the request waited for the routes' other reads and then ran out of time | 1 |
 | 503 | `no_connection` | the pool had nothing free within the time a request has | 1 |
-| 503 | `too_slow` | the read took longer than that | none: asking again soon will take as long |
+| 503 | `too_slow` | the read itself took longer than that | none: asking again soon will take as long |
 
 The count of reads going is this process's, and this call's. Three processes each take up to `connections`, and so do two groups that each call `reads`.
+
+Ask now and then, as a dashboard that refreshes every few seconds does, rather than without pause. On SQLite, a reader that's always there keeps the database's log from being reset, and each write then costs more: with one client asking for a page without pause, workers that enqueue, claim and finish jobs did 182 rounds in 10 seconds where they did 435 with nobody reading. A page of four routes asked once a second left them at 385, about what a client asking the program's own trivial route without pause did (380).
 
 ## A queue in a database of its own
 
@@ -106,4 +118,14 @@ The routes then never take a connection from the program's own pool. On PostgreS
 
 A program that doesn't import the package has none of it.
 
-A route that has types to read and write, and a statement behind it, is about 20 KB of a release build's code, from the HTTP layer's work for its types, their JSON, and its statements. These four are 285 KB, about 71 KB each, as most of that is had once whatever the number of routes: times in JSON, `json.Value` for the views, the bound on a request's time, and fourteen statements, as each state's page reads differently so that it costs the same however many jobs there are.
+A route that has types to read and write, and a statement behind it, is about 20 KB of a release build's code, from the HTTP layer's work for its types, their JSON, and its statements. These four are 297 KB, about 74 KB each, as most of that is had once whatever the number of routes: times in JSON, `json.Value` for the views, the bound on a request's time, and fourteen statements, as each state's page reads differently so that it costs the same however many jobs there are. A view of a payload or progress adds 19 KB, 11 KB of it for writing what it shows in the program's format.
+
+## A big table on PostgreSQL
+
+The first `queue.install` after upgrading builds an index of the dead jobs, and on PostgreSQL every write to the queue waits while it's built, as a migration runs in a transaction. On a big table, build it first, without holding up writes, under the same name and definition:
+
+```sql
+create index concurrently if not exists queue_dead on queue_job (id, queue, kind) where state = 'dead';
+```
+
+Then deploy. The migration finds the index there and goes on.
