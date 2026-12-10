@@ -6,7 +6,7 @@ import std/binary
 import std/grpc
 import std/time
 import std/collections { Map }
-import std/tasks { Cancel, catchPanic }
+import std/tasks { Atom, Cancel, catchPanic }
 
 // This thread's time on a CPU, which a busy machine doesn't add to, as the clock's time it does.
 extern "../run/support/queued.h" {
@@ -16,6 +16,7 @@ extern "../run/support/queued.h" {
 pub let billing = grpc.client("cases/billing.proto")
 pub let words = grpc.client("cases/keywords.proto")
 pub let shapes = grpc.client("cases/shapes.proto")
+pub let deep = grpc.client("cases/deep.proto")
 
 fn listOf(bytes: Bytes): List<int> {
   let out = MutList.empty<int>()
@@ -402,6 +403,42 @@ fn groups(count: int): Bytes {
   for _ in 0..count { w.u8(11) }
   for _ in 0..count { w.u8(12) }
   return w.finish()
+}
+
+// `deep.Wide`s at least `depth` levels deep, each in the last through its `field`: 1 itself, 2 a list of them, 3 a map's value, where an
+// entry is a level and the Wide in it another, and 4 a oneof's member.
+fn widesAround(depth: int, field: int): Bytes {
+  var out = Bytes("")
+  var levels = 0
+  while levels < depth {
+    if field == 3 {
+      let entry = binary.writer()
+      entry.uvarint(18)
+      grpc.putBytes(entry, out)
+      out = entry.finish()
+      levels += 1
+    }
+    let w = binary.writer()
+    w.uvarint(field * 8 + 2)
+    grpc.putBytes(w, out)
+    out = w.finish()
+    levels += 1
+  }
+  return out
+}
+
+// A message of 130 fields that holds itself every way it can, 100 deep, decoded on a task, whose stack is a MiB, as a handler's request
+// is. A level of the decoder takes its own few locals, not some for each field, so it fits in a build that doesn't optimize as in one that
+// does: where each level took a place for every field's, 65 levels ran a task's stack out without --release, in 236 bytes.
+test "a wide message nested in itself 100 deep is read on a task, and 101 deep is refused" {
+  for field in [1, 2, 3, 4] {
+    for (depth, read) in [(100, true), (101, false)] {
+      let bytes = widesAround(depth, field)
+      let came: Atom<bool?> = Atom.new(None)
+      scope s { s.spawn(() => came.set(Some(deep.Wide.decode(bytes).isOk()))) }
+      assert came.get() == Some(read)
+    }
+  }
 }
 
 test "messages, map entries and groups more than 100 deep are an error, and 100 deep aren't" {

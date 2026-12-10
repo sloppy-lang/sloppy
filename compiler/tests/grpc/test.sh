@@ -180,7 +180,12 @@ stops() { # a name: SIGTERM ends its server cleanly
 # The wire, with no server: the client's test blocks.
 part_blocks() {
     local flavour=$1
-    build/sloppy test "--$flavour" tests/grpc/client.slop >"$work/blocks-$flavour" 2>&1
+    # Without --release or --sanitize, as a program is built while it's written: a level of a decoder takes more stack so.
+    if [ "$flavour" = debug ]; then
+        build/sloppy test tests/grpc/client.slop >"$work/blocks-$flavour" 2>&1
+    else
+        build/sloppy test "--$flavour" tests/grpc/client.slop >"$work/blocks-$flavour" 2>&1
+    fi
     local code=$?
     if [ "$code" -eq 0 ] && grep -q ', 0 failed' "$work/blocks-$flavour" && ! grep -q 'AddressSanitizer\|LeakSanitizer\|runtime error\|leaked ' "$work/blocks-$flavour"; then
         pass "$flavour: $(tail -1 "$work/blocks-$flavour")"
@@ -625,6 +630,7 @@ if $real; then
     run_part reflection-sanitize part_reflection sanitize
     run_part reflection-release part_reflection release
 fi
+run_part blocks-debug part_blocks debug
 $browser && run_part browser part_browser
 run_part descriptors part_descriptors
 run_part interop part_interop

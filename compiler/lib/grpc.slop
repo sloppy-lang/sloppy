@@ -1813,24 +1813,29 @@ fn Value.write(self, value: string, into: string, field: string): string {
   }
 }
 
-// The code written for one message: its record's fields, and the lines of its encoder, of its decoder's locals, of the arms of its
-// decoder's `match` on a field's number, and of what it makes at the end.
-type Parts = { record: MutList<string>, encode: MutList<string>, locals: MutList<string>, arms: MutList<string>, made: MutList<string> }
+// The code written for one message: its record's fields, the lines of its encoder, its decoder's state, each as its field and what it
+// starts as, how the decoder reads each field, and what it makes at the end.
+type Parts = { record: MutList<string>, encode: MutList<string>, state: MutList<(string, string)>, arms: MutList<Arm>, made: MutList<string> }
+
+// How the decoder reads the field of this `number`, once its key is read: `body`, with `wire` its wire type, `f` the fields it's in and
+// `self` the decoder's state. `nests` if it can hold a message, so reading it can come back to a `decodeFrom`.
+type Arm = { number: int, body: string, nests: bool }
 
 fn parts(): Parts {
-  return Parts { record: MutList.empty(), encode: MutList.empty(), locals: MutList.empty(), arms: MutList.empty(), made: MutList.empty() }
+  return Parts { record: MutList.empty(), encode: MutList.empty(), state: MutList.empty(), arms: MutList.empty(), made: MutList.empty() }
 }
 
-// The arm of the decoder for a field of number `number` whose value is of wire type `wire`: `body`, or the field passed over.
-fn arm(number: int, wire: int, body: string): string {
-  return "      ${number} => { if wire == ${wire} { ${body} } else { try f.skip(wire) } }"
+// The body of an arm for a field whose value is of wire type `wire`: `body`, or the field passed over.
+fn arm(wire: int, body: string): string {
+  return "if wire == ${wire} { ${body} } else { try f.skip(wire) }"
 }
 
-// One field, as its record's line and what writes and reads it. Its local in the decoder has `_` after its name, which no field's name
-// can have, so it can't be any other name the decoder uses.
+// One field, as its record's line and what writes and reads it. Its place in the decoder's state has `_` after its name, which no field's
+// name can have, so it can't be any other name the decoder uses.
 fn Making.field(self, at: string, owner: string, f: proto.Field, name: string, target: Parts): Result<void, Error> {
   let field = "`${owner}.${name}`"
-  let local = "${name}_"
+  let slot = "${name}_"
+  let local = "self.${slot}"
   let key = f.number * 8
   if f.kind is .Map {
     let (k, v) = match f.kind {
@@ -1842,7 +1847,7 @@ fn Making.field(self, at: string, owner: string, f: proto.Field, name: string, t
     self.maps = true
     let shape = "Map<${keyValue.typeName()}, ${value.typeName()}>"
     target.record.push("  ${name}: ${shape} = Map.empty()")
-    target.locals.push("  let ${local} = MutMap.empty<${keyValue.typeName()}, ${value.typeName()}>()")
+    target.state.push(("${slot}: MutMap<${keyValue.typeName()}, ${value.typeName()}>", "${slot}: MutMap.empty<${keyValue.typeName()}, ${value.typeName()}>()"))
     target.made.push("${name}: ${local}.freeze()")
     target.encode.push("  for (key, value) in self.${name}.entries() {")
     target.encode.push("    let entry = binary.writer()")
@@ -1853,26 +1858,27 @@ fn Making.field(self, at: string, owner: string, f: proto.Field, name: string, t
     target.encode.push("    w.uvarint(${key + 2})")
     target.encode.push("    grpc.putBytes(w, entry.finish())")
     target.encode.push("  }")
-    target.arms.push("      ${f.number} => {")
-    target.arms.push("        if wire == 2 {")
-    target.arms.push("          let entry = try f.nested()")
-    target.arms.push("          var key: ${keyValue.typeName()} = ${keyValue.zero()}")
-    target.arms.push("          var value: ${value.typeName()} = ${value.zero()}")
-    target.arms.push("          while !entry.done() {")
-    target.arms.push("            let (n, w) = try entry.key()")
-    target.arms.push("            if n == 1 && w == ${keyValue.wire()} {")
-    target.arms.push("              key = ${keyValue.read("entry")}")
-    target.arms.push("            } else if n == 2 && w == ${value.wire()} {")
-    target.arms.push("              value = ${value.read("entry")}")
-    target.arms.push("            } else {")
-    target.arms.push("              try entry.skip(w)")
-    target.arms.push("            }")
-    target.arms.push("          }")
-    target.arms.push("          ${local}.put(key, value)")
-    target.arms.push("        } else {")
-    target.arms.push("          try f.skip(wire)")
-    target.arms.push("        }")
-    target.arms.push("      }")
+    let lines = [
+      "if wire == 2 {",
+      "    let entry = try f.nested()",
+      "    var key: ${keyValue.typeName()} = ${keyValue.zero()}",
+      "    var value: ${value.typeName()} = ${value.zero()}",
+      "    while !entry.done() {",
+      "      let (n, w) = try entry.key()",
+      "      if n == 1 && w == ${keyValue.wire()} {",
+      "        key = ${keyValue.read("entry")}",
+      "      } else if n == 2 && w == ${value.wire()} {",
+      "        value = ${value.read("entry")}",
+      "      } else {",
+      "        try entry.skip(w)",
+      "      }",
+      "    }",
+      "    ${local}.put(key, value)",
+      "  } else {",
+      "    try f.skip(wire)",
+      "  }",
+    ]
+    target.arms.push(Arm { number: f.number, body: lines.join("\n"), nests: value is .Message(_) })
     return Ok()
   }
   let value = self.valueOf(f.kind) else why { return Err(Error("${at}: the field `${f.name}` is ${why}, which has no mapping here")) }
@@ -1880,7 +1886,7 @@ fn Making.field(self, at: string, owner: string, f: proto.Field, name: string, t
   if f.label is .Repeated {
     let unpacked = f.options.any(o => o.name == "packed" && o.value == .Name("false"))
     target.record.push("  ${name}: List<${valueType}> = []")
-    target.locals.push("  let ${local} = MutList.empty<${valueType}>()")
+    target.state.push(("${slot}: MutList<${valueType}>", "${slot}: MutList.empty<${valueType}>()"))
     target.made.push("${name}: ${local}.freeze()")
     if value.packs() {
       if unpacked {
@@ -1893,28 +1899,29 @@ fn Making.field(self, at: string, owner: string, f: proto.Field, name: string, t
         target.encode.push("    grpc.putBytes(w, packed.finish())")
         target.encode.push("  }")
       }
-      target.arms.push("      ${f.number} => {")
-      target.arms.push("        if wire == 2 {")
-      target.arms.push("          let packed = try f.packed()")
-      target.arms.push("          while !packed.done() { ${local}.push(${value.read("packed")}) }")
-      target.arms.push("        } else if wire == ${value.wire()} {")
-      target.arms.push("          ${local}.push(${value.read("f")})")
-      target.arms.push("        } else {")
-      target.arms.push("          try f.skip(wire)")
-      target.arms.push("        }")
-      target.arms.push("      }")
+      let lines = [
+        "if wire == 2 {",
+        "    let packed = try f.packed()",
+        "    while !packed.done() { ${local}.push(${value.read("packed")}) }",
+        "  } else if wire == ${value.wire()} {",
+        "    ${local}.push(${value.read("f")})",
+        "  } else {",
+        "    try f.skip(wire)",
+        "  }",
+      ]
+      target.arms.push(Arm { number: f.number, body: lines.join("\n"), nests: false })
     } else {
       target.encode.push("  for value in self.${name} { w.uvarint(${key + 2}); ${value.write("value", "w", field)} }")
-      target.arms.push(arm(f.number, 2, "${local}.push(${value.read("f")})"))
+      target.arms.push(Arm { number: f.number, body: arm(2, "${local}.push(${value.read("f")})"), nests: value is .Message(_) })
     }
     return Ok()
   }
   target.made.push("${name}: ${local}")
-  target.arms.push(arm(f.number, value.wire(), "${local} = ${value.read("f")}"))
+  target.arms.push(Arm { number: f.number, body: arm(value.wire(), "${local} = ${value.read("f")}"), nests: value is .Message(_) })
   let presence = f.label is .Optional || !(value is .Scalar || value is .Enum)
   if presence {
     target.record.push("  ${name}: ${valueType}? = None")
-    target.locals.push("  var ${local}: ${valueType}? = None")
+    target.state.push(("var ${slot}: ${valueType}?", "${slot}: None"))
     target.encode.push("  if let value = self.${name} { w.uvarint(${key + value.wire()}); ${value.write("value", "w", field)} }")
   } else {
     let written = match value {
@@ -1922,7 +1929,7 @@ fn Making.field(self, at: string, owner: string, f: proto.Field, name: string, t
       _ => "self.${name}.number() != 0"
     }
     target.record.push("  ${name}: ${valueType} = ${value.zero()}")
-    target.locals.push("  var ${local}: ${valueType} = ${value.zero()}")
+    target.state.push(("var ${slot}: ${valueType}", "${slot}: ${value.zero()}"))
     target.encode.push("  if ${written} { w.uvarint(${key + value.wire()}); ${value.write("self.${name}", "w", field)} }")
   }
   return Ok()
@@ -1930,7 +1937,8 @@ fn Making.field(self, at: string, owner: string, f: proto.Field, name: string, t
 
 // One `oneof`, as the union it becomes, named `union`, and its message's field of it, named `name`, with what writes and reads each member.
 fn Making.oneof(self, file: string, owner: string, o: proto.Oneof, name: string, union: string, target: Parts, types: MutList<string>): Result<void, Error> {
-  let local = "${name}_"
+  let slot = "${name}_"
+  let local = "self.${slot}"
   let variants = MutList.empty<string>()
   let taken = MutSet.empty<string>()
   target.encode.push("  match self.${name} {")
@@ -1944,19 +1952,19 @@ fn Making.oneof(self, file: string, owner: string, o: proto.Oneof, name: string,
     let value = self.valueOf(member.kind) else why { return Err(Error("${at}: the field `${member.name}` of the oneof `${o.name}` is ${why}, which has no mapping here")) }
     variants.push("  | ${variant}(${value.typeName()})")
     target.encode.push("    Some(.${variant}(value)) => { w.uvarint(${member.number * 8 + value.wire()}); ${value.write("value", "w", "`${owner}.${name}`'s `${variant}`")} }")
-    target.arms.push(arm(member.number, value.wire(), "${local} = Some(.${variant}(${value.read("f")}))"))
+    target.arms.push(Arm { number: member.number, body: arm(value.wire(), "${local} = Some(.${variant}(${value.read("f")}))"), nests: value is .Message(_) })
   }
   target.encode.push("    None => {}")
   target.encode.push("  }")
   types.push("${said(o.comment)}pub type ${union} =\n${variants.join("\n")}")
   target.record.push("  ${name}: ${union}? = None")
-  target.locals.push("  var ${local}: ${union}? = None")
+  target.state.push(("var ${slot}: ${union}?", "${slot}: None"))
   target.made.push("${name}: ${local}")
   return Ok()
 }
 
 // One message: its record, its oneofs' unions, and its `encode` and `decode`.
-fn Making.message(self, file: string, m: proto.Message, name: string, unions: Map<string, string>, types: MutList<string>, fns: MutList<string>): Result<void, Error> {
+fn Making.message(self, file: string, m: proto.Message, name: string, state: string, unions: Map<string, string>, types: MutList<string>, fns: MutList<string>): Result<void, Error> {
   let at = "${file}:${m.at.line}:${m.at.column}"
   let written = MutList.empty<string>()
   for f in m.fields {
@@ -1983,21 +1991,72 @@ fn Making.message(self, file: string, m: proto.Message, name: string, unions: Ma
   types.push("${said(m.comment)}pub type ${name} = ${record}")
   let encodeLines = target.encode.freeze()
   fns.push("pub fn ${name}.encode(self): Bytes {\n  let w = binary.writer()\n${encodeLines.map(line => "${line}\n").join("")}  return w.finish()\n}")
-  let made = if target.made.isEmpty() { "${name} {}" } else { "${name} { ${target.made.join(", ")} }" }
   let decode = MutList.empty<string>()
   // `decode` reads from the start of the bytes, and `decodeFrom` from fields a message it's in read it from, so a message nested in itself is
   // as deep as it is, which `grpc.Fields` holds to its limit.
   decode.push("pub fn ${name}.decode(bytes: Bytes): Result<${name}, grpc.BadMessage> { return ${name}.decodeFrom(grpc.fields(bytes)) }\n")
   decode.push("fn ${name}.decodeFrom(f: grpc.Fields): Result<${name}, grpc.BadMessage> {")
-  for line in target.locals.freeze() { decode.push(line) }
+  if target.state.isEmpty() {
+    decode.push("  while !f.done() {")
+    decode.push("    let (_, wire) = try f.key()")
+    decode.push("    try f.skip(wire)")
+    decode.push("  }")
+    decode.push("  return Ok(${name} {})")
+    decode.push("}")
+    fns.push(decode.join("\n"))
+    return Ok()
+  }
+  // What's read so far is in a record of the decoder's own, and each field is read by a function of it, so a level of a message nested in
+  // itself takes only `decodeFrom`'s few locals and the function it's read through, however many fields the message has, in a build that
+  // doesn't optimize as in one that does. Each field that can hold a message is read by a function of its own, which `nesting` looks up
+  // before it's called, so the lookup's arms aren't on the stack while the message in it is read; the rest, which can't come back here, by
+  // one function for them all.
+  let arms = target.arms.freeze()
+  let nesting = arms.any(a => a.nests)
+  let reader = "fn(${state}, int, grpc.Fields): Result<void, grpc.BadMessage>"
+  decode.push("  let d = ${state}.new()")
   decode.push("  while !f.done() {")
   decode.push("    let (number, wire) = try f.key()")
-  decode.push("    match number {")
-  for line in target.arms.freeze() { decode.push(line) }
-  decode.push("      _ => { try f.skip(wire) }")
-  decode.push("    }")
+  if nesting {
+    decode.push("    if let read = ${state}.nesting(number) { try read(d, wire, f) } else { try d.field(number, wire, f) }")
+  } else {
+    decode.push("    try d.field(number, wire, f)")
+  }
   decode.push("  }")
-  decode.push("  return Ok(${made})")
+  decode.push("  return Ok(d.made())")
+  decode.push("}")
+  decode.push("")
+  decode.push("mutable type ${state} = {\n${target.state.freeze().map(pair => "  ${pair[0]},\n").join("")}}")
+  decode.push("")
+  decode.push("fn ${state}.new(): ${state} { return ${state} { ${target.state.freeze().map(pair => pair[1]).join(", ")} } }")
+  decode.push("")
+  decode.push("fn ${state}.made(self): ${name} { return ${name} { ${target.made.join(", ")} } }")
+  decode.push("")
+  if nesting {
+    decode.push("fn ${state}.nesting(number: int): Option<${reader}> {")
+    decode.push("  return match number {")
+    for a in arms {
+      if a.nests { decode.push("    ${a.number} => Some(${state}.field${a.number})") }
+    }
+    decode.push("    _ => None")
+    decode.push("  }")
+    decode.push("}")
+    decode.push("")
+  }
+  for a in arms {
+    if a.nests {
+      // A function of the type rather than a method, so `nesting` can give it; its state is `d` where an arm's is `self`.
+      decode.push("fn ${state}.field${a.number}(d: ${state}, wire: int, f: grpc.Fields): Result<void, grpc.BadMessage> {\n  ${a.body.replace("self.", "d.")}\n  return Ok()\n}\n")
+    }
+  }
+  decode.push("fn ${state}.field(self, number: int, wire: int, f: grpc.Fields): Result<void, grpc.BadMessage> {")
+  decode.push("  match number {")
+  for a in arms {
+    if !a.nests { decode.push("    ${a.number} => {\n      ${a.body}\n    }") }
+  }
+  decode.push("    _ => { try f.skip(wire) }")
+  decode.push("  }")
+  decode.push("  return Ok()")
   decode.push("}")
   fns.push(decode.join("\n"))
   return Ok()
@@ -2453,6 +2512,13 @@ fn made(path: string, serving: bool): Result<build.PackageSource, Error> {
       unions.put("${m.fullName}.${o.name}", try nameOf(union, "${m.fullName}.${o.name}", at, "oneof", taken))
     }
   }
+  // Each message's decoder keeps what it has read in a record of its own, named after the message with `_` after it.
+  let states = MutMap.empty<string, string>()
+  for (file, m) in messages.freeze() {
+    if mappedAway(m.fullName, file) { continue }
+    let at = "${file}:${m.at.line}:${m.at.column}"
+    states.put(m.fullName, try nameOf("${names.get(m.fullName) ?? m.name}_", m.fullName, at, "decoder of the message", taken))
+  }
   let making = Making { schema, names: names.freeze(), time: false }
   let unionNames = unions.freeze()
   let types = MutList.empty<string>()
@@ -2460,7 +2526,7 @@ fn made(path: string, serving: bool): Result<build.PackageSource, Error> {
   let services = MutList.empty<string>()
   for (file, m) in messages.freeze() {
     if mappedAway(m.fullName, file) { continue }
-    try making.message(file, m, making.names.get(m.fullName) ?? m.name, unionNames, types, fns)
+    try making.message(file, m, making.names.get(m.fullName) ?? m.name, states.get(m.fullName) ?? "${m.name}_", unionNames, types, fns)
   }
   for (file, e) in enums.freeze() {
     if mappedAway(e.fullName, file) { continue }
