@@ -1,0 +1,109 @@
+---
+title: Looking at the queue
+group: Libraries
+order: 4.2
+---
+
+`import std/queueadmin` is a set of routes for looking at a program's [job queue](/docs/jobs) while it runs: how many jobs wait, run and have died, the jobs themselves a page at a time, one job, and what's scheduled. The program adds them to a group of its own, under a prefix it picks and behind a guard it writes. Nothing is served until it does, and nothing here changes a job.
+
+<Sample file="queueadmin.slop" />
+
+`queueadmin.reads(group, pool)` adds the routes and gives the group back. `pool` is called when a request comes rather than when the routes are made, so the routes can be described by [`openapi.describe`](/docs/openapi) without a database. The package uses only what `http` and `queue` give any package, so a library of a program's own can come with routes the same way.
+
+## The routes
+
+Each is a `GET`, after the group's prefix:
+
+- `/counts`: for each queue, how many jobs wait in it and how many of those are due rather than waiting for their time; and how many are running and how many have died, by queue and kind. Done and cancelled jobs aren't counted, as that would mean reading every one of them.
+- `/jobs`: jobs newest first, a page at a time, as `/jobs?state=Dead&limit=20`. `state` is one of `Pending`, `Running`, `Done`, `Dead` and `Cancelled`, and `queue` and `kind` narrow it further. `limit` is from 1 to 100, and 50 if it's left out. The next page is `&before=` the last one's `next`, which is `null` at the end.
+- `/jobs/:id`: one job, or a 404 whose code is `unknown_job`.
+- `/scheduled`: every recurring job, with when it's next due.
+
+A job has its id, queue, kind, state, priority, `attempt` (how many times it has failed), `runAt` (when it's due, or was last due), `finishedAt` (when it was done, died or was cancelled) and `payloadBytes`, the size of its payload as stored. An id is when the job was enqueued, so a page of dead jobs is in the order they were enqueued, not the order they died. `finishedAt` is when they died.
+
+What each costs doesn't grow with the table, as [looking at the queue](/docs/jobs#looking-at-the-queue) describes. Where something would grow, it's capped, and the answer says so:
+
+- `deadMore` says there are dead jobs older than the newest 100,000, which are all `/counts` counts.
+- A queue's `more` says over 100,000 wait in it.
+- A page's `lookedTo` says it stopped because it had looked as far as a page may. Such a page can be short or empty, and isn't the end: `next` goes on from there.
+
+On SQLite, with release builds:
+
+| Jobs in the table | `/counts` | Slowest page |
+|---|---|---|
+| 2,000,000 of 8 bytes | 0.2 ms | 0.6 ms |
+| 200,000 of 6 KB | 0.1 ms | 22 ms, cancelled jobs when there are none |
+| 2,000,000, half of them dead | 42 ms | 13 ms, dead jobs of a kind there's none of |
+| 7,000,000, 6,000,000 of them dead | 39 ms | 9 ms, the same |
+| 5,500,000, 5,000,000 of them waiting | 25 ms | 2.6 ms, waiting jobs |
+
+The response's field names follow the `format` the program's own routes have, so `payloadBytes` is `payload_bytes` in a program whose API is in snake case.
+
+## What isn't shown
+
+A job's payload, and the progress its handler reports with `job.progress`, aren't shown. They're whatever the program put in them, such as a customer's address or a token, and nothing marks which parts are private. A `Redacted` value can't be in a payload, as it couldn't be read back.
+
+A kind's payload is shown if the program names the kind, through a view it writes. `queueadmin.payload(RECEIPT, r => ReceiptShown.from(r))` shows what `ReceiptShown` keeps of each receipt: the sample shows `orderId` and not `email`. `queueadmin.progress(SEND, (p: Sending) => p.sent)` does the same for progress. A payload is read only for a kind with something to show, so a page reads at most `limit` of them, and `/jobs/:id` reads none for another kind. A payload that no longer decodes as its type isn't shown.
+
+Why a job last failed is shown only with `detail: true`. It's then `lastError`: the first 1,000 characters of what the job's error said when it last failed, as the queue keeps it, with anything `Redacted` as `***`. That's the program's own text, so it has the names of its types and tables, and any values its messages carry. With `detail: false`, the default, `lastError` is always `null`.
+
+An error's answer never has a value the client sent, or a name from the program. It's the status and a code: `unknown_job`, `invalid_request` with the fields that were wrong, and the three below.
+
+## Who can see them
+
+`reads` panics when the routes are made if the group has no guard before them, as in `queueadmin.reads(g, pool).guard(staff)`, where the guard comes after the routes and doesn't apply to them. The message says to put `.guard(...)` on the group first, or to pass `unguarded: true`. That's for routes nobody else can reach, such as a listener only operators can connect to, or a group whose filter refuses everyone else.
+
+A guard counts whatever it decides: one that lets everyone in counts, and a filter that refuses doesn't. `group.hasGuard()` is what `reads` asks, and a package of a program's own can ask it too.
+
+## How much they take
+
+Each request is one read-only transaction, and has 2 seconds in all, from waiting for a connection to its last statement. `within:` changes that.
+
+The routes use at most one of the pool's connections at a time, or `connections:`. A request beyond that is answered at once, so looking can't take the connections the program's own routes need. With a pool of 4, eight `/counts` at once on 2,000,000 jobs, half of them dead, got one answer in 45 ms and seven `busy` in under 4 ms, and meanwhile the program's own route, which takes a connection from the same pool, answered in 18 µs at the median, against 23 µs alone. With `connections: 4`, the program's own route waited up to 98 ms for a connection.
+
+| Status | Code | When | `Retry-After` |
+|---|---|---|---|
+| 503 | `busy` | the routes already have `connections` reads going | 1 |
+| 503 | `no_connection` | the pool had nothing free within the time a request has | 1 |
+| 503 | `too_slow` | the read took longer than that | none: asking again soon will take as long |
+
+The count of reads going is this process's, and this call's. Three processes each take up to `connections`, and so do two groups that each call `reads`.
+
+## A queue in a database of its own
+
+`reads` takes a `Pool<Db>`, and a `Pool<Jobs>` isn't one. A program whose queue is in a database with a name of its own gives the routes a pool of their own, opened on the same database as a plain `Db`:
+
+```slop fragment
+import std/http
+import std/queueadmin
+import std/sql { Db, Pool }
+
+schema Jobs sqlite {
+  create table reports (id integer primary key, done integer not null) strict;
+}
+
+type Unauthorized: Marshal, http.HttpError = {}
+fn Unauthorized.status(self): http.Status { return .Unauthorized }
+fn Unauthorized.code(self) { return "unauthorized" }
+
+fn staff(request: http.Request): Result<void, Unauthorized> {
+  if request.header("Authorization") != Some("Bearer operator") { return Err(Unauthorized {}) }
+  return Ok()
+}
+
+fn routes(s: Scope, path: string): http.Api<void> {
+  let jobs = Pool.new(s, () => Jobs.open(path), max: 8) // the program's own, for its work and its workers
+  let looking = Pool.new(s, () => Db.open(path), max: 1) // the same database, as a plain `Db`, for the routes alone
+  return http.api()
+    .get("/reports", _ => jobs.use(db => db.sql { select count(*) from reports }))
+    .group("Queue", prefix: "/admin/queue") { g => queueadmin.reads(g.guard(staff), () => looking) }
+}
+```
+
+The routes then never take a connection from the program's own pool. On PostgreSQL that's one more connection to the server for each process.
+
+## What they cost a program
+
+A program that doesn't import the package has none of it.
+
+A route that has types to read and write, and a statement behind it, is about 20 KB of a release build's code, from the HTTP layer's work for its types, their JSON, and its statements. These four are 285 KB, about 71 KB each, as most of that is had once whatever the number of routes: times in JSON, `json.Value` for the views, the bound on a request's time, and fourteen statements, as each state's page reads differently so that it costs the same however many jobs there are.

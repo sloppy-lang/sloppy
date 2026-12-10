@@ -1,0 +1,51 @@
+import std/http { HttpError, Request }
+import std/queue
+import std/queueadmin
+import std/sql { Db, DbError, Pool }
+
+schema sqlite {
+  create table orders (id integer primary key, title text not null);
+}
+
+type SendReceipt: Marshal = { orderId: int, email: string }
+type ReceiptShown = view SendReceipt { orderId }
+let RECEIPT: queue.Kind<SendReceipt> = queue.Kind { name: "receipt" }
+
+type Unauthorized: Marshal, HttpError = {}
+fn Unauthorized.status(self): http.Status { return .Unauthorized }
+fn Unauthorized.code(self) { return "unauthorized" }
+
+fn staff(request: Request): Result<void, Unauthorized> {
+  if request.header("Authorization") != Some("Bearer operator") { return Err(Unauthorized {}) }
+  return Ok()
+}
+
+fn routes(pool: fn(): Pool<Db>): http.Api<void> {
+  return http.api()
+    .get("/orders", _ => pool().use(db => db.sql { select count(*) from orders }))
+    .group("Queue", prefix: "/admin/queue") { g =>
+      queueadmin.reads(g.guard(staff), pool, shown: [queueadmin.payload(RECEIPT, r => ReceiptShown.from(r))])
+    }
+}
+
+fn ask(api: http.Api<void>, path: string) {
+  let answer = api.app.handle(http.request("GET", path, headers: [http.Header { name: "Authorization", value: "Bearer operator" }]))
+  print("${path}: ${answer.status.code} ${answer.body}")
+}
+
+fn main(): Result<void, DbError> {
+  scope s {
+    let pool = Pool.new(s, () => Db.open(":memory:"), max: 1)
+    try pool.use(db => {
+      try queue.install(db)
+      for n in 1..=3 { let _ = try queue.enqueue(db, RECEIPT, SendReceipt { orderId: n, email: "ada@example.com" }) }
+      return Ok()
+    })
+    let api = routes(() => pool)
+    ask(api, "/admin/queue/counts")
+    ask(api, "/admin/queue/jobs?state=Pending&limit=2")
+    ask(api, "/admin/queue/jobs/99")
+    print("without the token: ${api.app.handle(http.request("GET", "/admin/queue/counts")).status.code}")
+  }
+  return Ok()
+}
