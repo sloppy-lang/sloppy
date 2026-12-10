@@ -809,43 +809,14 @@ body::before {
 }
 
 /* The other theme is poured down the page out of the bar: see src/theming.ts, which makes up the slime's shape and how it moves each
-   time, and draws it. The bar is by itself, over it, so nothing runs across its name, and nothing in it is by itself as it is between
-   pages. It's the bar as it is now, so what moves in it moves: the theme's bubble, and the bar, which swells as the slime leaves it. */
-/* Only the bar's own things and the slime have names of their own, between pages. Each is said here by its class, and not as every
-   element of the page or of the bar: a rule that ends in any element at all has the whole page worked out again when the change starts
-   and when it ends, which on a long page is a wait before anything moves. Anything else that's given a name has to be said here too, or
-   it shows through the slime. */
-:root.theming :is(.drips, .pill, .wordmark, .search, .label, .nav > button) {
+   time, and draws it. Nothing is by itself then as it is between pages, the bar neither: it's in the page's picture, the one of the
+   page as it is now, so what moves in it moves, as the theme's bubble does. The slime has a hole where the bar is, and the bar keeps
+   still in it: smaller for a moment, as it was when it swelled and sprang back, it would show the page through the gap. Each thing with a name of its own between pages is said here by its class, and not as every element of the
+   page or of the bar: a rule that ends in any element at all has the whole page worked out again when the change starts and when it
+   ends, which on a long page is a wait before anything moves. Anything else that's given a name has to be said here too, or it shows
+   through the slime. */
+:root.theming :is(.drips, .nav, .pill, .wordmark, .search, .label, .nav > button) {
   view-transition-name: none !important;
-}
-
-:root.theming .nav {
-  view-transition-name: bar !important;
-}
-
-:root.theming::view-transition-old(bar) {
-  display: none;
-}
-
-:root.theming::view-transition-group(bar) {
-  animation: none;
-}
-
-:root.theming::view-transition-new(bar) {
-  transform-origin: 50% 30%;
-  animation: bar-pours 620ms cubic-bezier(0.3, 0.7, 0.3, 1) both;
-}
-
-@keyframes bar-pours {
-  22% {
-    transform: scale(1.006, 1.09);
-  }
-  55% {
-    transform: scale(0.999, 0.97);
-  }
-  to {
-    transform: none;
-  }
 }
 
 :root.theming::view-transition-old(root),

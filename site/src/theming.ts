@@ -6,7 +6,10 @@
 // placed by a length with an animation of its own, and all of it is made up again each time, so no two go alike.
 //
 // The layers, from the bottom: the two pictures of the page, `wet`, which is the wet on the new one, `goo`, the slime, in two parts,
-// one cut round at its corners while it swells and one for what hangs under it, `shine`, the light on it, and the bar.
+// one cut round at its corners while it swells and one for what hangs under it, and `shine`, the light on it. The bar isn't a layer:
+// it's in the page's pictures, and every layer over them has a hole of the bar's shape where it is, so it's over the slime to look at.
+// A picture of the bar alone, over the slime, is what this was, and WebKit drew it wrong: cut short at the right by as much as its
+// shadow reached past the window's left, and not at all once the page had been scrolled by more than the bar is tall.
 
 const TOTAL = 1150;
 const DRIPS = 16;
@@ -59,6 +62,16 @@ function styles(): string {
   const left = bar.left;
   const right = innerWidth - bar.right;
   const tall = innerHeight;
+  // The bar's shape, from its left top corner: what the page behind shows of itself from the start, and where no slime is drawn.
+  const nav = document.querySelector(".nav");
+  const corner = Math.min(nav ? parseFloat(getComputedStyle(nav).borderTopLeftRadius) || 0 : 0, bar.width / 2, bar.height / 2);
+  const n = (length: number) => length.toFixed(2);
+  const shape = (x: number, y: number) =>
+    `M${n(x + corner)} ${n(y)}H${n(x + bar.width - corner)}A${n(corner)} ${n(corner)} 0 0 1 ${n(x + bar.width)} ${n(y + corner)}V${n(y + bar.height - corner)}` +
+    `A${n(corner)} ${n(corner)} 0 0 1 ${n(x + bar.width - corner)} ${n(y + bar.height)}H${n(x + corner)}A${n(corner)} ${n(corner)} 0 0 1 ${n(x)} ${n(y + bar.height - corner)}` +
+    `V${n(y + corner)}A${n(corner)} ${n(corner)} 0 0 1 ${n(x + corner)} ${n(y)}Z`;
+  const around = `clip-path: path(evenodd, "M-30000 -30000H30000V30000H-30000Z${shape(bar.left, bar.top)}");`;
+  const inBar: Layer = { image: picture(`0 0 ${n(bar.width)} ${n(bar.height)}`, shape(0, 0)), size: `${n(bar.width)}px ${n(bar.height)}px`, at: `${n(bar.left)}px ${n(bar.top)}px`, repeat: "no-repeat" };
 
   // One to a stretch of the window, anywhere in it, so a wide window has more of them and none are in step. Most are thin and short,
   // a few are fat, and a fat one usually runs further, though not always.
@@ -125,11 +138,10 @@ function styles(): string {
   return `${frames.join("\n")}
 @keyframes goo-hold { from { opacity: 1; } to { opacity: 1; } }
 :root.theming::view-transition { animation: ${runs.join(", ")}; }
-:root.theming::view-transition-new(root) { ${mask([behind(2)])} }
-:root.theming::view-transition-group(wet) { z-index: 1; animation: none; }
-:root.theming::view-transition-group(goo) { z-index: 2; animation: goo-hold ${ms(1.16)} both; filter: drop-shadow(0 12px 14px rgb(12 20 0 / 0.5)); }
-:root.theming::view-transition-group(shine) { z-index: 3; animation: none; }
-:root.theming::view-transition-group(bar) { z-index: 4; }
+:root.theming::view-transition-new(root) { ${mask([behind(2), inBar])} }
+:root.theming::view-transition-group(wet) { z-index: 1; animation: none; ${around} }
+:root.theming::view-transition-group(goo) { z-index: 2; animation: goo-hold ${ms(1.16)} both; filter: drop-shadow(0 12px 14px rgb(12 20 0 / 0.5)); ${around} }
+:root.theming::view-transition-group(shine) { z-index: 3; animation: none; ${around} }
 :root.theming::view-transition-new(wet) { display: none; }
 :root.theming::view-transition-old(wet) { ${whole} background: linear-gradient(rgb(190 235 90 / 0), rgb(190 235 90 / 0.16)) 0 calc(var(--goo-behind) - 130px) / 100% 160px no-repeat; }
 :root.theming::view-transition-old(goo) { ${whole} ${body} ${mask([behind(0), front])} mask-composite: exclude, add; clip-path: inset(${top} ${side(right)} calc(${tall}px - var(--goo-front) - 26px) ${side(left)} round ${round}); }
