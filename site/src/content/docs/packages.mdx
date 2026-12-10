@@ -169,7 +169,7 @@ src/main.slop:2:8: error: this file has two imports called `http`: `std/http` an
   help: A package is called by the last part of its path unless `as` names it. Give one of them a name of its own with `as`, as in `import ops/http as opshttp`.
 ```
 
-An import that lists names in braces still names its package, so `import ops/http { hello }` is the same error. With `as`, the file calls each by the name it gives, and so do its error messages: with `import ops/http as ops`, a type of it is `ops.Hello` there.
+An import that lists names in braces, or takes all of them with `.*`, still names its package, as messages and the editor call the package by that name, so `import ops/http { hello }` or `import ops/http.*` beside `import std/http` is the same error, even if the file never writes `http.`. With `as`, the file calls each by the name it gives, and so do its error messages: with `import ops/http as ops`, a type of it is `ops.Hello` there.
 
 Packages can't import each other in a circle.
 
