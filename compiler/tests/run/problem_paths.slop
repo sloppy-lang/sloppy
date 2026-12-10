@@ -4,6 +4,7 @@ import std/http
 import std/json
 import std/time { PlainDate }
 import std/collections { Map }
+import std/fs
 
 type DateRange: Marshal = { from: PlainDate, to: PlainDate } where self.from <= self.to else Invalid("backwards", "has to start before it ends")
 fn DateRange.days(self): int { return self.from.until(self.to) }
@@ -19,7 +20,12 @@ fn sum(w: Whole): int { return w.a + w.b }
 fn sum2(a: int, b: int): int { return a + b }
 
 type Line: Marshal = { quantity: int }
+type Prices: Marshal = { prices: Map<string, Map<string, int>> }
+type Node: Marshal = { kids: Map<string, Node>, n: int }
 type Booking: Marshal = { lines: List<Line>, stay: DateRange, longer: Stay, spelled: Spelled, prices: Map<string, int> }
+
+// How far the process's peak memory has ever got, in KB.
+fn peak(): int { return (fs.readText("/proc/self/status") ?? "").lines().find(line => line.startsWith("VmHWM:"))?.words().get(1)?.toInt() ?? 0 }
 
 fn fieldsOf<T: Marshal>(text: string, pathForm: format.PathForm = format.PathForm.Accessor): string {
   return match json.decode<T>(text, pathForm: pathForm) {
@@ -48,4 +54,43 @@ fn main() {
   }
   print(tell(.Accessor).contains(`"fields":["from","to"]`).toString()) // expect: true
   print(tell(.Pointer).contains(`"fields":["/from","/to"]`).toString()) // expect: true
+
+  // A map's key a client sent is said whole up to 64 bytes. Past that it's its start, cut where a character starts, and marked where no whole key can be:
+  // outside the quotes, or as a `~` that isn't `~0` or `~1`.
+  let long = "{\"prices\":{\"${"a".repeat(64)}\":{\"x\":\"y\"},\"${"b".repeat(63)}å${"c".repeat(9)}\":{\"x\":\"y\"}}}"
+  print(fieldsOf<Prices>(long)) // expect: wrong_type prices.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.x; wrong_type prices["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"…].x
+  // A key of 70 `"`: 64 of them, each escaped, and the mark after the closing quote.
+  let quotes = fieldsOf<Prices>("{\"prices\":{\"${"\\\"".repeat(70)}\":{\"x\":\"y\"}}}")
+  print((quotes == "wrong_type prices[\"${"\\\"".repeat(64)}\"…].x").toString()) // expect: true
+  print(fieldsOf<Prices>("{\"prices\":{\"~/${"c".repeat(70)}\":{\"x\":\"y\"}}}", pathForm: .Pointer)) // expect: wrong_type /prices/~0~1cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc~…/x
+  // A character of four bytes across the 64th is left out whole.
+  print(fieldsOf<Prices>("{\"prices\":{\"${"d".repeat(62)}😀${"e".repeat(5)}\":{\"x\":\"y\"}}}", pathForm: .Pointer)) // expect: wrong_type /prices/dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd~…/x
+  // A path a program writes is its own, and comes out whole however long its key.
+  print((@Prices.prices["k".repeat(100)].toString() == "@Prices.prices.${"k".repeat(100)}").toString()) // expect: true
+
+  // One key of 200,000 bytes and 200 wrong values under it: a hundred problems, none of which repeats the key, and nothing held that grows with it.
+  // The peak grew by 39 MB when each place held the key (72 MB under ASan, which doesn't reuse what's freed soon), and grows by 0.1 MB now (3.5 MB).
+  let wrong = MutList.empty<string>()
+  for i in 0..200 { wrong.push("\"k${i}\":\"x\"") }
+  let body = "{\"prices\":{\"${"K".repeat(200000)}\":{${wrong.join(",")}}}}"
+  let before = peak()
+  if let Err(found) = json.decode<Prices>(body) {
+    let answer = json.encode(found)
+    print("${found.problems.length} problems, ${answer.length < 20000}, ${peak() - before < 10000}") // expect: 100 problems, true, true
+  }
+
+  // However deep it is, a place is at most 512 bytes, and then a mark that says there was more: 62 entries with long keys, each a `Node`, and 200 wrong
+  // values at the bottom.
+  let bottom = MutList.empty<string>()
+  for i in 0..200 { bottom.push("\"w${i}\":{\"kids\":{},\"n\":\"x\"}") }
+  var deep = "{\"kids\":{${bottom.join(",")}},\"n\":1}"
+  for i in 0..62 { deep = "{\"kids\":{\"${"k".repeat(70)}${i}\":${deep}},\"n\":1}" }
+  for pathForm in [format.PathForm.Accessor, format.PathForm.Pointer] {
+    if let Err(found) = json.decode<Node>(deep, pathForm: pathForm) {
+      let marked = found.problems.all(p => p.fields[0].length <= 517 && p.fields[0].endsWith(if pathForm is .Pointer { "/~…" } else { "…" }))
+      print("${found.problems.length} problems, ${marked}, ${json.encode(found).length < 60000}")
+    }
+  }
+  // expect: 100 problems, true, true
+  // expect: 100 problems, true, true
 }

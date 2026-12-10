@@ -174,6 +174,7 @@ pub fn field<Root, F: Marshal>(field: Located<Root, F>, comptime path: Path, com
   let names = field.$path().$steps.map(step => match step {
     $Step.Field(name) => name
     $Step.Key(key) => key
+    $Step.Sent(key) => key // only decoding makes one, and a path written in a program never has one
     $Step.Index(index) => "[${index}]"
     $Step.Tag => "type"
   })

@@ -1543,6 +1543,7 @@ type $Step =
   | Index(int)
   | Field(string) // a field as the program names it, as in a path made from a type; the format respells it when written out
   | Tag // what says which variant a union is
+  | Sent(string) // a map's key as the document being decoded has it, which isn't the program's own: a place in a problem has only its start, as `$sentStep` writes it
 
 // Where decoding has got to (only made into text if something's wrong there) and the problems so far. `casing` and `tag` are how a `json.Format` spells what's on the wire.
 // `wild` is for a tree whose numbers can be TOML's `inf` and `nan`: see `$tamed`.
@@ -1633,27 +1634,31 @@ fn $Decoding.spelled(self, wire: $Wire): $Wire {
   return wire
 }
 
-// JSON Pointer, where `~` and `/` in a key are written `~0` and `~1`.
-fn $pointerOf(steps: List<$Step>, casing: int, tag: string): string {
-  var out = ""
-  for step in steps {
-    match step {
-      $Step.Index(index) => { out = "${out}/${index}" }
-      _ => { out = "${out}/${$keyOf(step, casing, tag).replace("~", "~0").replace("/", "~1")}" }
-    }
+// A step in JSON Pointer, where `~` and `/` in a key are written `~0` and `~1`.
+fn $pointerStep(step: $Step, casing: int, tag: string): string {
+  return match step {
+    $Step.Index(index) => "/${index}"
+    $Step.Sent(key) => if let start = $sentStart(key) { "/${$pointed(start)}~…" } else { "/${$pointed(key)}" }
+    _ => "/${$pointed($keyOf(step, casing, tag))}"
   }
-  return out
 }
+fn $pointed(key: string): string { return key.replace("~", "~0").replace("/", "~1") }
 
 // A step that's a key, as it's spelled on the wire.
 fn $keyOf(step: $Step, casing: int, tag: string): string {
   return match step {
     $Step.Key(key) => key
+    $Step.Sent(key) => key
     $Step.Field(name) => $spell(name, casing)
     $Step.Tag => tag
     $Step.Index(index) => "${index}"
   }
 }
+
+// The start of a key a document gave that's too long to be said whole in a problem's place, or `None` if it's short enough: so a client that sends one long key,
+// or the same one under a hundred wrong values, isn't sent it back a hundred times. What's kept is 64 bytes at most, ending where a character does, and a place
+// marks it as cut where no whole key can put that mark: as `prices["KKK"…]`, outside the quotes, or as `/prices/KKK~…`, where a whole key's `~` is `~0`.
+fn $sentStart(key: string): string? { return if key.length > 64 { Some(key.cut(64)) } else { None } }
 
 fn $isName(key: string): bool {
   if key.isEmpty() { return false }
@@ -1666,29 +1671,40 @@ fn $isName(key: string): bool {
 }
 
 // Where some steps lead, as JavaScript would write it: `stay.from` and `lines[2].quantity`, with a key that isn't a name as `prices["a.b"]`. Or a pointer, if asked for.
-// It's the one place that writes these, for decoding problems and `FieldPath`s alike, so the two can't disagree.
-fn $placeOf(steps: List<$Step>, pointers: bool, casing: int = 0, tag: string = "type"): string {
-  if pointers { return $pointerOf(steps, casing, tag) }
-  var out = ""
+// It's the one place that writes these, for decoding problems and `FieldPath`s alike, so the two can't disagree. `most` is how many bytes it can take, or -1
+// for no limit: a step that would go past it isn't written, and nor is any after it, and a `…` (`/~…` as a pointer) at the end says so, which no whole step ends in.
+fn $placeOf(steps: List<$Step>, pointers: bool, casing: int = 0, tag: string = "type", most: int = -1): string {
+  let out = MutList.empty<string>()
+  var length = 0
   for step in steps {
-    match step {
-      $Step.Index(index) => { out = "${out}[${index}]" }
-      _ => {
-        let key = $keyOf(step, casing, tag)
-        if !$isName(key) {
-          out = "${out}[\"${key.replace("\\", "\\\\").replace("\"", "\\\"")}\"]"
-        } else if out.isEmpty() {
-          out = key
-        } else {
-          out = "${out}.${key}"
-        }
-      }
+    let piece = if pointers { $pointerStep(step, casing, tag) } else { $accessorStep(step, casing, tag, first: length == 0) }
+    if most >= 0 && length + piece.length > most {
+      out.push(if pointers { "/~…" } else { "…" })
+      break
     }
+    out.push(piece)
+    length += piece.length
   }
-  return out
+  return out.join("")
 }
 
-fn $Decoding.place(self): string { return $placeOf(self.steps.freeze(), self.pointers) }
+// A step as JavaScript would write it, `first` or not: `stay`, `.from`, `[2]`, `["a.b"]`, and `["KKK"…]` for the start of a long key a document gave.
+fn $accessorStep(step: $Step, casing: int, tag: string, first: bool): string {
+  match step {
+    $Step.Index(index) => { return "[${index}]" }
+    $Step.Sent(key) => {
+      if let start = $sentStart(key) { return "[\"${$quoted(start)}\"…]" }
+    }
+    _ => {}
+  }
+  let key = $keyOf(step, casing, tag)
+  if !$isName(key) { return "[\"${$quoted(key)}\"]" }
+  return if first { key } else { ".${key}" }
+}
+fn $quoted(key: string): string { return key.replace("\\", "\\\\").replace("\"", "\\\"") }
+
+// Where decoding is, for a problem. However deep it is, it's at most 512 bytes and a mark, so 100 problems are at most about 52 KB of places.
+fn $Decoding.place(self): string { return $placeOf(self.steps.freeze(), self.pointers, most: 512) }
 
 // A place in a `Root`, as it is on the wire, that holds a `T`. One is written with `@`, as `@NewOrder.lines[2].productId`, or `@.lines[2].productId` where what it goes to says
 // where it starts: a step is a field, or a list's item, a tuple's part (its position written out) or a map's key in brackets, and an optional's contents are reached as if present. Each step is checked against the type
@@ -2664,14 +2680,14 @@ fn $unmarshalMap<K: Marshal, V: Marshal>(wire: $Wire, d: $Decoding): Map<K, V>? 
   let out = MutMap.empty<K, V>()
   var ok = true
   for (name, item) in fields.entries() {
-    d.steps.push($Step.Key(name))
+    d.steps.push($Step.Sent(name))
     let key = $unmarshal<K>($Wire.Text(name), d)
     let value = $unmarshal<V>(item, d)
     d.leave()
     if let k = key {
       // Keys that differ on the wire but are equal once read; otherwise one would be lost silently.
       if out.has(k) {
-        d.steps.push($Step.Key(name))
+        d.steps.push($Step.Sent(name))
         d.problem("duplicate_key", "this key is here twice")
         d.leave()
         ok = false
