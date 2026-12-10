@@ -1156,7 +1156,7 @@ fn reflected(request: Bytes, files: Map<string, FileDescriptor>, symbols: Map<st
         sendFile(answer, file, files, sent, asked: true)
         putKeyed(w, 4, answer.finish())
       } else {
-        notFound(w, if what == 3 { "there's no file `${name}` here" } else { "there's no symbol `${name}` here" })
+        notFound(w, if what == 3 { "there's no file by that name here" } else { "there's no symbol by that name here" })
       }
     }
     6 => {
@@ -1165,7 +1165,7 @@ fn reflected(request: Bytes, files: Map<string, FileDescriptor>, symbols: Map<st
         putNamed(answer, 1, name)
         putKeyed(w, 5, answer.finish())
       } else {
-        notFound(w, "there's no message `${name}` here")
+        notFound(w, "there's no message by that name here")
       }
     }
     7 => {

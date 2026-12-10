@@ -375,6 +375,30 @@ fn deepRefused(base: string): Result<void, Error | grpc.Failed | fetch.Failure> 
   return Ok()
 }
 
+// The `error_message` of each error in reflection's reply, as gRPC frames its messages.
+fn reflectionErrors(bytes: Bytes): Result<List<string>, grpc.BadMessage> {
+  let said = MutList.empty<string>()
+  var at = 0
+  while at + 5 <= bytes.length {
+    let size = (bytes.at(at + 1) << 24) + (bytes.at(at + 2) << 16) + (bytes.at(at + 3) << 8) + bytes.at(at + 4)
+    let f = grpc.fields(bytes.slice(at + 5, to: at + 5 + size))
+    while !f.done() {
+      let (number, wire) = try f.key()
+      if number != 7 {
+        try f.skip(wire)
+        continue
+      }
+      let error = grpc.fields(try f.bytes())
+      while !error.done() {
+        let (inner, kind) = try error.key()
+        if inner == 2 { said.push(try error.text()) } else { try error.skip(kind) }
+      }
+    }
+    at += 5 + size
+  }
+  return Ok(said.freeze())
+}
+
 // The marker, sent everywhere a caller chooses something the server reads before a handler runs, and numbers from a message the server can't
 // read: none of it in any `grpc-message`.
 fn markerUnsaid(base: string): Result<void, Error | fetch.Failure> {
@@ -396,7 +420,15 @@ fn markerUnsaid(base: string): Result<void, Error | fetch.Failure> {
       }
     }
   }
-  print("nothing a caller sent is in a grpc-message, over HTTP/2 and HTTP/1.1, as gRPC and gRPC-Web")
+  // Reflection's errors, which are messages of its reply: a file, a symbol and a message's extensions that aren't there.
+  let h2 = fetch.client(plain: fetch.http2(), timeout: Duration.seconds(20))
+  let marker = Bytes(MARKER)
+  let asked = Bytes.join([3, 4, 6].map(field => frame(Bytes.join([bytesOf([(field << 3) | 2, marker.length]), marker]))))
+  let reply = try h2.send("POST", "${base}/grpc.reflection.v1.ServerReflection/ServerReflectionInfo", body: asked, headers: [("content-type", "application/grpc"), ("te", "trailers")])
+  let said = reflectionErrors(reply.bytes) else { return Err(Error("a reflection reply that can't be read")) }
+  print("reflection, asked for a file, a symbol and a message's extensions that aren't there: ${said.map(m => "`${m}`").join(", ")}")
+  if said.length != 3 || said.any(m => m.contains(MARKER)) { return Err(Error("reflection said what the caller sent")) }
+  print("nothing a caller sent is in a grpc-message, over HTTP/2 and HTTP/1.1, as gRPC and gRPC-Web, or in reflection's errors")
   return Ok()
 }
 
@@ -408,6 +440,7 @@ fn main(args: List<string>): Result<void, Error | grpc.Failed | fetch.Failure> {
     .withLimits(http.defaultLimits() with { readTimeout: Duration.seconds(1) })
     .grpcWeb(grpc.health())
     .grpcWeb(billing.serveBillingService(Billing {}))
+    .grpc(grpc.reflection([grpc.healthDescriptors()]))
   let patient = http.app()
     .withLimits(http.defaultLimits() with { readTimeout: Duration.seconds(1) })
     .grpcWeb(billing.serveBillingService(Billing {}), messageWait: Duration.seconds(6), streamTime: Duration.seconds(2), streamBytes: 1048576)
