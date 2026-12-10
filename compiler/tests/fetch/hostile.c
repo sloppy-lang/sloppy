@@ -464,7 +464,15 @@ static bool answer(Conn *c, const char *method, const char *path, const char *he
     }
     if (sscanf(path, "/no-length-n/%lld", &n) == 1) {
         if (!outs(c, OK_HEAD "\r\n")) return false;
-        while (n-- > 0 && out(c, "x", 1)) {}
+        /* In blocks, as a byte at a time was a million writes, and a million TLS records, for the biggest: a second against curl, and past the client's
+         * 30 s under ASan on a busy machine. */
+        static char block[16384];
+        memset(block, 'x', sizeof block);
+        while (n > 0) {
+            const size_t now = n < (long long)sizeof block ? (size_t)n : sizeof block;
+            if (!out(c, block, now)) break;
+            n -= (long long)now;
+        }
         if (c->ssl) SSL_shutdown(c->ssl);
         return false;
     }
