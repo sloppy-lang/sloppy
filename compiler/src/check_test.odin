@@ -4146,8 +4146,11 @@ fn main() {
 		from: []string,
 		to:   []string,
 	}
+	// The type's new name is as long as the old one, as it's text the program writes, and how a constant is copied changes with its length: with clang 22,
+	// "SomewhereOnAPlane { x: " is loaded from where the constants are, and "Point { x: " is written out in the instructions, which made the code
+	// 16 bytes longer with four cores, though every file was the same but for names.
 	renames := []Rename {
-		{"functions and a type, whose name `debug` prints", {"Point", "area", "grow"}, {"SomewhereOnAPlane", "surfaceOf", "g"}},
+		{"functions and a type, whose name `debug` prints", {"Point", "area", "grow"}, {"Plane", "surfaceOf", "g"}},
 		{"a variant", {"Circle"}, {"Ring"}},
 		{"fields", {"radius", "lives", "w:", "self.w"}, {"span", "souls", "width:", "self.width"}},
 		{"a union's member, which puts it last", {"Cat"}, {"Zcat"}},
@@ -4227,9 +4230,16 @@ fn main() {
 		return built
 	}
 
+	// Files are capped at two per core, and the positions have one of their own, so with one core there's one file of functions, and nothing to move.
+	if os.get_processor_core_count() < 2 {
+		why := "with one core, a release build has one file of functions, so a rename can't move anything from one to another"
+		if os.get_env("GITHUB_ACTIONS", context.temp_allocator) == "true" do testing.expectf(t, false, "%s", why)
+		else do log.warnf("not checked: %s", why)
+		return
+	}
 	before := build(t, "release_rename_0", program)
 	testing.expectf(t, before.said == said, "%q", before.said)
-	testing.expectf(t, len(before.files) > 4, "it wasn't cut into files: %v", before.files)
+	testing.expectf(t, len(before.files) > 3, "it wasn't cut into files: %v", before.files)
 	testing.expect(t, before.text > 0)
 	for each, i in renames {
 		after := build(t, fmt.aprintf("release_rename_%d", i + 1), renamed(program, each.from, each.to))
