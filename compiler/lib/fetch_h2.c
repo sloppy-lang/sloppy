@@ -172,6 +172,30 @@ static void wake_drop(SlObj *o) {
     while (sl_chan_pop((SlChan *)o, &token)) {}
 }
 
+/*
+ * Who reads a connection. Its socket has one reader at a time, `reader`, the one task that may wait on it; everyone else waits on a channel of its own,
+ * and whoever reads wakes them. Each place that makes a task the reader has found there's none, with nothing in between that can wait, so there are never
+ * two. `catch_up` only takes what's already arrived, and never waits, so it needs no turn.
+ *
+ * Who may be the reader: a stream's task in `await`, waiting for its own stream; one waiting for a stream in this connection's line, in `wait_for_stream`;
+ * one waiting in another line to the same place, which holds a reference to this connection while it reads it; and whoever is making the connection,
+ * before anyone else can find it.
+ *
+ * When the reader stops, `pass_reading` wakes the next: a stream's task waiting on this connection, or else one waiting in its line, or else one in its line
+ * that reads another connection, which comes back; and only if someone is waiting and a place can come free here, one parked in another line to the same
+ * place, or else one there that's reading something else. Every way a connection comes to have no reader goes through it, and so does a stream opened for
+ * a body made a piece at a time, whose task goes back to making the body.
+ *
+ * One waiting for a stream works out each time round what it reads: its own connection if nobody does, or else one nobody reads. All it keeps from one
+ * time round to the next is the one it reads beside its own and when it's next to look at the rest. It waits on its channel only when its own connection
+ * has a reader and no connection to the place is unread; otherwise it's on a socket, and `rouse` reaches it there too. When it leaves the line it passes
+ * its own connection on if nobody reads it, then offers whatever nobody reads to whoever's still in line, as it may have been the one woken to read that.
+ *
+ * What keeps a connection alive while it's read: a waiter holds a reference to its own from joining the line, to the one it reads beside from taking it to
+ * `leave_beside`, and to each it looks at for the length of the look. `c->reads` is set only for one `pump`. An idle connection has no streams, so it's
+ * never one nobody reads, and only `settle` makes one idle, which it doesn't while someone reads it.
+ */
+
 /* Parks until `wake`, the deadline, or being cancelled. Being woken says nothing about why, so whoever parks looks again. */
 static Moved park(FetchWaiter *w, uint64_t deadline) {
     if (sl_unwinding) return MOVED_CANCELLED;
