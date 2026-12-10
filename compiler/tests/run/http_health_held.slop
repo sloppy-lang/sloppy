@@ -23,6 +23,14 @@ fn main() {
     .app
   let res = app.handle(http.request("GET", "/readyz"))
   let checks = res.body.slice(res.body.indexOf("\"checks\"") ?? 0)
-  print("${res.status.code} ${checks.replace("\"ms\":0,", "")}")
+  // Without how long each took, which is 0 ms only on a machine with nothing else to do.
+  let parts = checks.split("\"ms\":")
+  var said = parts[0]
+  for part in parts.drop(1) {
+    var digits = 0
+    while digits < part.length && part.byteAt(digits) >= 0x30 && part.byteAt(digits) <= 0x39 { digits += 1 }
+    said = "${said}${part.slice(digits + 1)}"
+  }
+  print("${res.status.code} ${said}")
   // expect: 503 "checks":{"a":{"status":"failed","error":"Faulty"},"b":{"status":"failed","error":"Faulty"},"c":{"status":"failed","error":"Quiet"}}}
 }

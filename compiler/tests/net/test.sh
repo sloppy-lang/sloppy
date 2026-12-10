@@ -82,14 +82,25 @@ start_rev() {
 # Types four lines to the client once it's there, a line at a time as each has to be read by itself, with a change of keys between them: one that asks the client
 # to change its own too, one that doesn't, and two at once. The client is there once tls.slop is built and has got to that test, which on a busy machine can be
 # minutes, so this waits until it's there or tls.slop has finished without it.
+records_sent() { grep -a -c '^>>> TLS 1.2, RecordHeader' "$work/keys.out"; }
 type_lines() {
     until grep -q '^ready$' "$work/keys.out"; do
         [ -e "$work/keys_done" ] && return 1
         sleep 0.05
     done
+    # The server has read a line by itself once it has sent the record that came of it, a line's or a change of keys'. One typed before that can be read
+    # together with a `K`, which is then all the server makes of them: on a busy machine a fifth of a second between them wasn't enough, and `two` was lost.
+    local line before waited
     for line in one K two k three K K four; do
+        before=$(records_sent)
         printf '%s\n' "$line" >&7
-        sleep 0.2
+        waited=0
+        until [ "$(records_sent)" -gt "$before" ]; do
+            [ -e "$work/keys_done" ] && return 1
+            waited=$((waited + 1))
+            [ "$waited" -lt 600 ] || return 1
+            sleep 0.05
+        done
     done
 }
 start_keys() {

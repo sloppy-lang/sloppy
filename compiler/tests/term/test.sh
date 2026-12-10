@@ -159,6 +159,8 @@ build/sloppy build --sanitize -o "$work/background" tests/term/background.slop |
 ${CC:-cc} -O1 -o "$work/prompt" tests/term/prompt.c || exit 1
 on_pty background "wait done" "$work/background" "$work/prompt"
 check "a child in a group of its own that reads the terminal gets an error and ends" wrote background "read gave 1, settings read, and it exited with 0"
+# What it did write, as on Alpine, where `sh` is BusyBox's, this failed and nothing said how.
+wrote background "read gave 1, settings read, and it exited with 0" || sed 's/^/  wrote: /' "$work/background.out"
 check "and one that changes the terminal's settings is stopped, and they stay" wrote background "changing the terminal stopped it: true, and the settings are as they were: true"
 check "and it isn't stopped once it has been killed and waited for" wrote background "and once it's killed and waited for, it's stopped: false"
 check "a password prompt, which turns the echo off, is stopped until it's killed, and the echo stays on" wrote background "a password prompt is stopped: true, ended: false, said something: false, killed: 137, stopped: false, settings as they were: true"
