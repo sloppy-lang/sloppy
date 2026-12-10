@@ -1059,9 +1059,13 @@ type_keys '\003'
 expect_clean "that: Ctrl-C with nothing running ends it"
 done_with_terminal
 
-gooey_project=$work/gooey
-mkdir -p "$gooey_project"
-cat >"$gooey_project/gooey.slop" <<'EOF'
+# Gooey needs SDL3, which GitHub's runners don't have, as Ubuntu 24.04 has no package of it.
+if ! pkg-config --exists sdl3 sdl3-ttf wayland-client; then
+    skip "a Gooey app under --watch: Gooey needs sdl3, sdl3-ttf and wayland-client, and pkg-config doesn't find them all here"
+else
+    gooey_project=$work/gooey
+    mkdir -p "$gooey_project"
+    cat >"$gooey_project/gooey.slop" <<'EOF'
 import std/gooey.*
 import std/io { stdout }
 
@@ -1082,18 +1086,19 @@ fn main() {
   })
 }
 EOF
-cp "$fixtures/support.c" "$fixtures/support.h" "$gooey_project/"
-rm -f "$work/ready"
-watch_in "$gooey_project" SDL_VIDEODRIVER=dummy GOOEY_INERT=1 WAYLAND_DISPLAY= DISPLAY= PROC_READY="$work/ready" -- run --watch gooey.slop
-wait_for "a Gooey app, with no window: it runs" 300 is_ready
-wait_for "a Gooey app: it's running" 10 has_program
-before=$(program_pid)
-rm -f "$work/ready"
-sed -i 's/version one/version two/' "$gooey_project/gooey.slop"
-wait_for "a Gooey app: an edit restarts it" "$limit" says "version two"
-wait_for "a Gooey app: what it replaced has gone" 10 is_gone "$before"
-wait_for "a Gooey app: and what replaced it is running" 10 has_program
-stop_watcher "a Gooey app: nothing's left"
+    cp "$fixtures/support.c" "$fixtures/support.h" "$gooey_project/"
+    rm -f "$work/ready"
+    watch_in "$gooey_project" SDL_VIDEODRIVER=dummy GOOEY_INERT=1 WAYLAND_DISPLAY= DISPLAY= PROC_READY="$work/ready" -- run --watch gooey.slop
+    wait_for "a Gooey app, with no window: it runs" 300 is_ready
+    wait_for "a Gooey app: it's running" 10 has_program
+    before=$(program_pid)
+    rm -f "$work/ready"
+    sed -i 's/version one/version two/' "$gooey_project/gooey.slop"
+    wait_for "a Gooey app: an edit restarts it" "$limit" says "version two"
+    wait_for "a Gooey app: what it replaced has gone" 10 is_gone "$before"
+    wait_for "a Gooey app: and what replaced it is running" 10 has_program
+    stop_watcher "a Gooey app: nothing's left"
+fi
 
 # The default, and looking on a timer, which is what there is on macOS, or when the system won't watch that many.
 for how in "" "looking on a timer"; do

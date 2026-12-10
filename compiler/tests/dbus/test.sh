@@ -34,7 +34,12 @@ ran() { # what to call it, then the file and `sloppy test`'s flags
 }
 ran "--sanitize" tests/dbus/dbus.slop --sanitize
 ran "--release" tests/dbus/dbus.slop --release
-GOOEY_HEADLESS=1 ran "a Gooey daemon under UiTest, --sanitize" tests/dbus/ui.slop --sanitize
+# Gooey needs SDL3, which GitHub's runners don't have, as Ubuntu 24.04 has no package of it.
+if pkg-config --exists sdl3 sdl3-ttf wayland-client; then
+    GOOEY_HEADLESS=1 ran "a Gooey daemon under UiTest, --sanitize" tests/dbus/ui.slop --sanitize
+else
+    skip "a Gooey daemon under UiTest: Gooey needs sdl3, sdl3-ttf and wayland-client, and pkg-config doesn't find them all here"
+fi
 
 build/sloppy emit-c tests/image/plain.slop >"$work/plain.c" 2>"$work/err"
 check "a program that doesn't import it has none of it" [ -s "$work/plain.c" ] && check "not even a name" sh -c "! grep -qi 'dbus' '$work/plain.c'"
@@ -56,6 +61,8 @@ within() { # seconds, then a command to keep trying
 }
 if [ "$(uname)" != Linux ] || ! pkg-config --exists wayland-server xkbcommon wayland-protocols; then
     skip "the real frame loop: the fake compositor needs Linux, libwayland-server, xkbcommon and wayland-protocols"
+elif ! pkg-config --exists sdl3 sdl3-ttf wayland-client; then
+    skip "the real frame loop: Gooey needs sdl3, sdl3-ttf and wayland-client, and pkg-config doesn't find them all here"
 elif ! command -v notify-send >/dev/null; then
     skip "the real frame loop: notify-send isn't installed"
 else
