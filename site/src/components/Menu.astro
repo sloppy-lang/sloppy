@@ -2,6 +2,7 @@
 // The menu of a part of the site, on the left of a page to read: its groups, each with its pages, and the open one marked. At a phone's
 // width there's no left: the page starts with a button that says where it is, the group and the page, and the menu opens from it over the
 // page. It's a popover, so the browser opens and shuts it, at a press outside it or Escape, and the button says which to what reads it out.
+// It covers most of a phone, so it has a button of its own that shuts it, which stays at its top as it scrolls.
 // A browser with no popovers shows the menu above the page.
 export type Group = { name: string; pages: { href: string; title: string }[] };
 
@@ -16,6 +17,12 @@ const here = group?.pages.find(page => page.href === at);
   <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"></path></svg>
 </button>
 <nav id="menu" popover aria-label={label}>
+  <header>
+    <span>{label}</span>
+    <button type="button" popovertarget="menu" popovertargetaction="hide" aria-label="Close">
+      <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8m0-8-8 8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"></path></svg>
+    </button>
+  </header>
   {
     groups.map(group => (
       <div>

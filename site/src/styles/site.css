@@ -1199,8 +1199,9 @@ main {
   font-size: 14px;
 }
 
-/* The button that opens it, which only a phone has. */
-.reading > .menu {
+/* The button that opens it, and the menu's own top with the button that shuts it, which only a phone has. */
+.reading > .menu,
+.reading > nav > header {
   display: none;
 }
 
@@ -1451,7 +1452,8 @@ main {
     max-height: calc(100dvh - var(--bar-end) - 10px - var(--gutter));
     overflow-y: auto;
     overscroll-behavior: contain;
-    padding: 14px 16px 12px;
+    /* None at its top, which is its header's: what stays in place as it scrolls stays inside its padding, and would start lower. */
+    padding: 0 16px 12px;
     border: 1px solid var(--border);
     border-radius: 18px;
     background: var(--card);
@@ -1473,6 +1475,41 @@ main {
     .reading > nav:popover-open {
       transition: none;
     }
+  }
+
+  /* Its top stays where it is as the menu scrolls under it: what part of the site it's the menu of, and the button that shuts it. */
+  .reading > nav:popover-open > header {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin: 0 -16px -6px;
+    padding: 10px 10px 8px 16px;
+    border-radius: 18px 18px 0 0;
+    background: linear-gradient(var(--card) 80%, transparent);
+    color: var(--strong);
+    font: 600 15px/20px "Geist Variable", sans-serif;
+  }
+
+  .reading > nav > header button {
+    display: grid;
+    place-items: center;
+    width: 36px;
+    height: 36px;
+    padding: 0;
+    border: 0;
+    border-radius: 999px;
+    background: var(--well);
+    color: var(--strong);
+    cursor: pointer;
+    transition: scale 160ms ease-out;
+  }
+
+  .reading > nav > header button:active {
+    scale: 0.92;
+    transition-duration: 70ms;
   }
 
   /* The page under it is further off while it's open. */
@@ -3147,6 +3184,28 @@ html {
 
   .nav .knob {
     translate: none;
+  }
+
+  /* The bubble has nowhere to run, so pressed it only swells, and leaves no drop behind: the drop would be outside its groove and past
+     the window's edge, and with it there the theme's change, which starts from a picture of the bar, was cut short or drawn wrong. */
+  .nav > button::after {
+    display: none;
+  }
+
+  [data-going] .knob {
+    animation-name: knob-swells;
+  }
+}
+
+@keyframes knob-swells {
+  30% {
+    scale: 1.16;
+  }
+  68% {
+    scale: 0.94;
+  }
+  86% {
+    scale: 1.02;
   }
 }
 
