@@ -1412,6 +1412,8 @@ static void *serve(void *arg) {
         }
         if (c->mode == MODE_NONE) n += h2_write_setting(settings + n, H2_SET_MAX_STREAMS, 0);
         if (c->mode == MODE_WIDE) n += h2_write_setting(settings + n, H2_SET_WINDOW, H2_MAX_WINDOW);
+        /* As many streams at once as there are slots for, where the mode says nothing else. */
+        if (c->mode != MODE_FEW && c->mode != MODE_NONE) n += h2_write_setting(settings + n, H2_SET_MAX_STREAMS, SLOTS);
         frame(c, (uint32_t)n, H2_SETTINGS, 0, 0, settings, n);
         /* Windows that are never the reason a client stops sending, so that what stops it is the socket. */
         if (c->mode == MODE_WIDE) frame_u32(c, H2_WINDOW_UPDATE, 0, H2_MAX_WINDOW - H2_DEFAULT_WINDOW);
