@@ -6,7 +6,7 @@ import std/binary
 import std/grpc
 import std/time
 import std/collections { Map }
-import std/tasks { Cancel }
+import std/tasks { Cancel, catchPanic }
 
 // This thread's time on a CPU, which a busy machine doesn't add to, as the clock's time it does.
 extern "../run/support/queued.h" {
@@ -93,6 +93,44 @@ test "every scalar keeps its value, at the ends of its range" {
     shapes.Scalars { aBool: true, aString: "blåbær ✓", aBytes: Bytes.of([0, 255, 10]).expect("bytes"), colour: shapes.Colour.Unrecognized(-5) }
   }
   assert shapes.Scalars.decode(a.encode()) == Ok(a)
+}
+
+// What writing `encode` panicked with, or `None` if it didn't.
+fn panicOf(encode: fn(): Bytes): string? {
+  return match catchPanic(encode) {
+    Ok(_) => None
+    Err(panicked) => Some(panicked.message)
+  }
+}
+
+test "a number that doesn't fit its field is a panic that names the field, when it's written" {
+  let writes: List<(fn(): Bytes, string)> = [
+    (() => shapes.Scalars { aInt32: 5000000000 }.encode(), "`Scalars.aInt32` is an int32"),
+    (() => shapes.Scalars { aInt32: -2147483649 }.encode(), "`Scalars.aInt32` is an int32"),
+    (() => shapes.Scalars { aSint32: 2147483648 }.encode(), "`Scalars.aSint32` is a sint32"),
+    (() => shapes.Scalars { aSfixed32: 3000000000 }.encode(), "`Scalars.aSfixed32` is an sfixed32"),
+    (() => shapes.Scalars { aUint32: -1 }.encode(), "`Scalars.aUint32` is a uint32"),
+    (() => shapes.Scalars { aFixed32: 4294967296 }.encode(), "`Scalars.aFixed32` is a fixed32"),
+    (() => shapes.Scalars { aUint64: -1 }.encode(), "`Scalars.aUint64` is a uint64"),
+    (() => shapes.Scalars { aFixed64: -1 }.encode(), "`Scalars.aFixed64` is a fixed64"),
+    (() => shapes.Scalars { colour: shapes.Colour.Unrecognized(5000000000) }.encode(), "`Scalars.colour` is an enum's number"),
+    (() => shapes.Optionals { aInt32: Some(5000000000) }.encode(), "`Optionals.aInt32` is an int32"),
+    (() => shapes.Repeateds { aInt32: [1, 5000000000] }.encode(), "`Repeateds.aInt32` is an int32"),
+    (() => shapes.Repeateds { unpacked: [5000000000] }.encode(), "`Repeateds.unpacked` is an int32"),
+    (() => shapes.Maps { weights: Map.empty<int, float>().put(5000000000, 1.0) }.encode(), "a key of `Maps.weights` is an int32"),
+    (() => shapes.Maps { mixed: Map.empty<int, int>().put(1, -1) }.encode(), "a value of `Maps.mixed` is a fixed32"),
+    (() => shapes.WellKnown { aInt32: Some(5000000000) }.encode(), "`WellKnown.aInt32` is an int32"),
+    (() => shapes.Pick { choice: Some(shapes.PickChoice.ASint32(5000000000)) }.encode(), "`Pick.choice`'s `ASint32` is a sint32"),
+  ]
+  for (write, said) in writes {
+    let message = panicOf(write) ?? "no panic"
+    assert message.startsWith(said) && message.endsWith("was set to a number that doesn't fit one")
+  }
+}
+
+test "the ends of each narrow field's range are written, and a negative int32 is ten bytes" {
+  assert panicOf(() => shapes.Scalars { aInt32: -2147483648, aUint32: 4294967295, aFixed32: 4294967295, aSfixed32: -2147483648, aUint64: 9223372036854775807 }.encode()) == None
+  assert shapes.Scalars { aInt32: -1 }.encode().length == 11
 }
 
 test "a negative zero is written, as protobuf compares a float's bits" {

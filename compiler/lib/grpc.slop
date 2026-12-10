@@ -20,8 +20,9 @@
 // keeps a number the file doesn't name, so a value from a newer server survives being decoded and encoded again. A nested message or enum is
 // named after the one it's in, as `Invoice.Line` is `InvoiceLine`. Each message has `encode` and `decode`, its protobuf bytes; decoding
 // skips fields a `.proto` written later added, and refuses a `string` that isn't UTF-8 and messages, map entries and groups more than 100
-// deep. `google.protobuf.Timestamp` is a `time.Instant`, `Duration` a `Duration` and the wrappers `T?`; `Any`, `Struct` and `Value` are an
-// error at compile time, with the file, line and column.
+// deep. Encoding a number that doesn't fit its field, as 5,000,000,000 in an `int32` or -1 in a `uint64`, panics, naming the field, as every
+// reader would take it for another number or refuse it. `google.protobuf.Timestamp` is a `time.Instant`, `Duration` a `Duration` and the
+// wrappers `T?`; `Any`, `Struct` and `Value` are an error at compile time, with the file, line and column.
 //
 // Each `service` is a record with `conn`, a `grpc.Connection` made by `grpc.connect`, and `metadata` sent on every call, and a method for
 // each `rpc`, named in `camelCase`. Every call takes `cancel:`, a `Cancel` that stops it; one with a deadline, as `Cancel.after` makes, also
@@ -1464,6 +1465,13 @@ pub fn putSpan(w: binary.Writer, span: Duration) { // a google.protobuf.Duration
   putSecondsAndNanos(w, nanos / 1000000000, nanos % 1000000000)
 }
 
+// `value`, written to a field it has to fit between `low` and `high`, as an `int32` does. One that doesn't is the program's mistake, which
+// every reader would read as another number, or refuse: a panic, naming the field, as `field` says it, and what `kind` of number it is.
+pub fn fitted(value: int, low: int, high: int, kind: string, field: string): int {
+  if value < low || value > high { panic("${field} is ${kind}, and was set to a number that doesn't fit one") }
+  return value
+}
+
 pub fn wrapper(write: fn(binary.Writer)): Bytes { // a wrapper type's bytes, of what `write` writes
   let inner = binary.writer()
   write(inner)
@@ -1743,30 +1751,49 @@ fn Value.read(self, from: string): string {
   }
 }
 
-// What writes `value` to the `binary.Writer` named `into`, as a statement, once its key is written. A fixed32's 32 bits are its low ones.
-fn scalarWrite(s: proto.Scalar, value: string, into: string): string {
+// `value` as it's written to a field of a kind narrower than an `int`, checked by `grpc.fitted` to fit it, or as it is for one an `int` always
+// fits. `field` says which field, for the panic.
+fn fitting(s: proto.Scalar, value: string, field: string): string {
+  let (low, high, kind) = match s {
+    .Int32 => ("-2147483648", "2147483647", "an int32")
+    .Sint32 => ("-2147483648", "2147483647", "a sint32")
+    .Sfixed32 => ("-2147483648", "2147483647", "an sfixed32")
+    .Uint32 => ("0", "4294967295", "a uint32")
+    .Fixed32 => ("0", "4294967295", "a fixed32")
+    .Uint64 => ("0", "9223372036854775807", "a uint64")
+    .Fixed64 => ("0", "9223372036854775807", "a fixed64")
+    _ => return value
+  }
+  return "grpc.fitted(${value}, ${low}, ${high}, \"${kind}\", \"${field}\")"
+}
+
+// What writes `value` to the `binary.Writer` named `into`, as a statement, once its key is written. A number that doesn't fit its field is a
+// panic that names `field`: an sfixed32's 32 bits are its low ones, and a negative int32 is ten bytes, as protobuf has them.
+fn scalarWrite(s: proto.Scalar, value: string, into: string, field: string): string {
+  let fitted = fitting(s, value, field)
   return match s {
     .Double => "${into}.f64le(${value})"
     .Float => "${into}.f32le(${value})"
-    .Sint32 | .Sint64 => "${into}.varint(${value})"
-    .Fixed32 | .Sfixed32 => "${into}.u32le(${value} & 4294967295)"
-    .Fixed64 | .Sfixed64 => "${into}.i64le(${value})"
+    .Sint32 | .Sint64 => "${into}.varint(${fitted})"
+    .Fixed32 => "${into}.u32le(${fitted})"
+    .Sfixed32 => "${into}.u32le(${fitted} & 4294967295)"
+    .Fixed64 | .Sfixed64 => "${into}.i64le(${fitted})"
     .Bool => "${into}.uvarint(if ${value} { 1 } else { 0 })"
     .String => "grpc.putText(${into}, ${value})"
     .Bytes => "grpc.putBytes(${into}, ${value})"
-    _ => "${into}.uvarint(${value})"
+    _ => "${into}.uvarint(${fitted})"
   }
 }
 
-fn Value.write(self, value: string, into: string): string {
+fn Value.write(self, value: string, into: string, field: string): string {
   return match self {
-    .Scalar(s) => scalarWrite(s, value, into)
-    .Enum { .. } => "${into}.uvarint(${value}.number())"
+    .Scalar(s) => scalarWrite(s, value, into, field)
+    .Enum { .. } => "${into}.uvarint(grpc.fitted(${value}.number(), -2147483648, 2147483647, \"an enum's number\", \"${field}\"))"
     .Message(_) => "grpc.putBytes(${into}, ${value}.encode())"
     .Instant => "grpc.putInstant(${into}, ${value})"
     .Span => "grpc.putSpan(${into}, ${value})"
     // A wrapper's `value` is an implicit field, so its zero isn't written, as protoc's code leaves it out.
-    .Wrapped(s) => "grpc.putBytes(${into}, grpc.wrapper(inner => { if ${scalarWritten(s, value)} { inner.uvarint(${8 + wireOf(s)}); ${scalarWrite(s, value, "inner")} } }))"
+    .Wrapped(s) => "grpc.putBytes(${into}, grpc.wrapper(inner => { if ${scalarWritten(s, value)} { inner.uvarint(${8 + wireOf(s)}); ${scalarWrite(s, value, "inner", field)} } }))"
   }
 }
 
@@ -1785,7 +1812,8 @@ fn arm(number: int, wire: int, body: string): string {
 
 // One field, as its record's line and what writes and reads it. Its local in the decoder has `_` after its name, which no field's name
 // can have, so it can't be any other name the decoder uses.
-fn Making.field(self, at: string, f: proto.Field, name: string, target: Parts): Result<void, Error> {
+fn Making.field(self, at: string, owner: string, f: proto.Field, name: string, target: Parts): Result<void, Error> {
+  let field = "`${owner}.${name}`"
   let local = "${name}_"
   let key = f.number * 8
   if f.kind is .Map {
@@ -1803,9 +1831,9 @@ fn Making.field(self, at: string, f: proto.Field, name: string, target: Parts): 
     target.encode.push("  for (key, value) in self.${name}.entries() {")
     target.encode.push("    let entry = binary.writer()")
     target.encode.push("    entry.uvarint(${8 + keyValue.wire()})")
-    target.encode.push("    ${keyValue.write("key", "entry")}")
+    target.encode.push("    ${keyValue.write("key", "entry", "a key of ${field}")}")
     target.encode.push("    entry.uvarint(${16 + value.wire()})")
-    target.encode.push("    ${value.write("value", "entry")}")
+    target.encode.push("    ${value.write("value", "entry", "a value of ${field}")}")
     target.encode.push("    w.uvarint(${key + 2})")
     target.encode.push("    grpc.putBytes(w, entry.finish())")
     target.encode.push("  }")
@@ -1840,11 +1868,11 @@ fn Making.field(self, at: string, f: proto.Field, name: string, target: Parts): 
     target.made.push("${name}: ${local}.freeze()")
     if value.packs() {
       if unpacked {
-        target.encode.push("  for value in self.${name} { w.uvarint(${key + value.wire()}); ${value.write("value", "w")} }")
+        target.encode.push("  for value in self.${name} { w.uvarint(${key + value.wire()}); ${value.write("value", "w", field)} }")
       } else {
         target.encode.push("  if !self.${name}.isEmpty() {")
         target.encode.push("    let packed = binary.writer()")
-        target.encode.push("    for value in self.${name} { ${value.write("value", "packed")} }")
+        target.encode.push("    for value in self.${name} { ${value.write("value", "packed", field)} }")
         target.encode.push("    w.uvarint(${key + 2})")
         target.encode.push("    grpc.putBytes(w, packed.finish())")
         target.encode.push("  }")
@@ -1860,7 +1888,7 @@ fn Making.field(self, at: string, f: proto.Field, name: string, target: Parts): 
       target.arms.push("        }")
       target.arms.push("      }")
     } else {
-      target.encode.push("  for value in self.${name} { w.uvarint(${key + 2}); ${value.write("value", "w")} }")
+      target.encode.push("  for value in self.${name} { w.uvarint(${key + 2}); ${value.write("value", "w", field)} }")
       target.arms.push(arm(f.number, 2, "${local}.push(${value.read("f")})"))
     }
     return Ok()
@@ -1871,7 +1899,7 @@ fn Making.field(self, at: string, f: proto.Field, name: string, target: Parts): 
   if presence {
     target.record.push("  ${name}: ${valueType}? = None")
     target.locals.push("  var ${local}: ${valueType}? = None")
-    target.encode.push("  if let value = self.${name} { w.uvarint(${key + value.wire()}); ${value.write("value", "w")} }")
+    target.encode.push("  if let value = self.${name} { w.uvarint(${key + value.wire()}); ${value.write("value", "w", field)} }")
   } else {
     let written = match value {
       .Scalar(s) => scalarWritten(s, "self.${name}")
@@ -1879,13 +1907,13 @@ fn Making.field(self, at: string, f: proto.Field, name: string, target: Parts): 
     }
     target.record.push("  ${name}: ${valueType} = ${value.zero()}")
     target.locals.push("  var ${local}: ${valueType} = ${value.zero()}")
-    target.encode.push("  if ${written} { w.uvarint(${key + value.wire()}); ${value.write("self.${name}", "w")} }")
+    target.encode.push("  if ${written} { w.uvarint(${key + value.wire()}); ${value.write("self.${name}", "w", field)} }")
   }
   return Ok()
 }
 
 // One `oneof`, as the union it becomes, named `union`, and its message's field of it, named `name`, with what writes and reads each member.
-fn Making.oneof(self, file: string, o: proto.Oneof, name: string, union: string, target: Parts, types: MutList<string>): Result<void, Error> {
+fn Making.oneof(self, file: string, owner: string, o: proto.Oneof, name: string, union: string, target: Parts, types: MutList<string>): Result<void, Error> {
   let local = "${name}_"
   let variants = MutList.empty<string>()
   let taken = MutSet.empty<string>()
@@ -1899,7 +1927,7 @@ fn Making.oneof(self, file: string, o: proto.Oneof, name: string, union: string,
     taken.add(variant)
     let value = self.valueOf(member.kind) else why { return Err(Error("${at}: the field `${member.name}` of the oneof `${o.name}` is ${why}, which has no mapping here")) }
     variants.push("  | ${variant}(${value.typeName()})")
-    target.encode.push("    Some(.${variant}(value)) => { w.uvarint(${member.number * 8 + value.wire()}); ${value.write("value", "w")} }")
+    target.encode.push("    Some(.${variant}(value)) => { w.uvarint(${member.number * 8 + value.wire()}); ${value.write("value", "w", "`${owner}.${name}`'s `${variant}`")} }")
     target.arms.push(arm(member.number, value.wire(), "${local} = Some(.${variant}(${value.read("f")}))"))
   }
   target.encode.push("    None => {}")
@@ -1930,10 +1958,10 @@ fn Making.message(self, file: string, m: proto.Message, name: string, unions: Ma
       if oneofsDone.has(oneof) { continue }
       oneofsDone.add(oneof)
       let o = m.oneofs.find(candidate => candidate.name == oneof) else { return Err(Error("${at}: the oneof `${oneof}` isn't in the message")) }
-      try self.oneof(file, o, names.get(oneof) ?? oneof, unions.get("${m.fullName}.${oneof}") ?? oneof, target, types)
+      try self.oneof(file, name, o, names.get(oneof) ?? oneof, unions.get("${m.fullName}.${oneof}") ?? oneof, target, types)
       continue
     }
-    try self.field("${file}:${f.at.line}:${f.at.column}", f, names.get(f.name) ?? f.name, target)
+    try self.field("${file}:${f.at.line}:${f.at.column}", name, f, names.get(f.name) ?? f.name, target)
   }
   let record = if target.record.isEmpty() { "{}" } else { "{\n${target.record.join(",\n")},\n}" }
   types.push("${said(m.comment)}pub type ${name} = ${record}")
