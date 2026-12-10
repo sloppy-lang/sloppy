@@ -59,11 +59,15 @@ for sample in "$site"/src/samples/*.slop; do
     (cd "$dir" && "$sloppy" "${args[@]}" >"$work/$name.native.c" 2>"$work/$name.native.err")
     native=$?
     mkdir "$dir/.rules"
-    (cd "$dir" && SLOPPY_WASM=$wasm node "$work/page.mjs" "${args[@]}" >"$work/$name.wasm.c" 2>"$work/$name.wasm.err")
+    # On one thread: Node 22.23 crashes with a segmentation fault, nearly every time, when V8 compiles this module's functions again on
+    # another thread while they run, which 22.20 and 26 don't do. It's Node that falls over there, and not the compiler.
+    (cd "$dir" && SLOPPY_WASM=$wasm node --single-threaded "$work/page.mjs" "${args[@]}" >"$work/$name.wasm.c" 2>"$work/$name.wasm.err")
     page=$?
     if [ "$native" = 0 ] && [ "$page" != 0 ] && ls "$dir"/.rules/*.make.slop >/dev/null 2>&1; then
         # A package that a top-level `let` names is made by a program, which the page builds and runs: the compiler left it that program.
         asked=$((asked + 1))
+    elif [ "$page" -ge 128 ]; then
+        fail "src/samples/$name.slop: Node itself was stopped by signal $((page - 128)) running the compiler in the page, which says nothing of the compiler: $(node --version)"
     elif [ "$native" != "$page" ]; then
         fail "src/samples/$name.slop: the native compiler ended with $native and the one in the page with $page: $(grep -m 1 . "$work/$name.wasm.err" | cut -c1-300)"
     elif [ "$native" = 0 ] && [ ! -s "$work/$name.wasm.c" ]; then
