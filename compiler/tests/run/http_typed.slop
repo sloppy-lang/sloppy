@@ -115,6 +115,16 @@ fn queryTakes(app: App, n: int): int {
   return best
 }
 
+// Whether eight times the pairs take under twenty-four times as long, in any of five tries: on a machine with more to
+// run than cores the longer reading is the one that gets interrupted, which one try took for looking each name up from
+// the start. That takes sixty-four times as long every time, so no try passes it.
+fn readInOnePass(app: App): bool {
+  for _ in 0..5 {
+    if queryTakes(app, 16000) < queryTakes(app, 2000) * 24 { return true }
+  }
+  return false
+}
+
 fn show(r: http.Response): string {
   return "${r.status.code} ${r.headers.lines.replace("Content-Type: ", "").replace("\r\n", " ")}${r.body}"
 }
@@ -139,7 +149,7 @@ fn main() {
   print(asNobody(app, "GET", "/words?a%62=1&ab=2")) // expect: 200 application/json "None Some(\"1\")"
   print(asNobody(app, "GET", "/words?&&=0&a=b=c&")) // expect: 200 application/json "Some(\"b=c\") None"
   // Reading a query is one pass, so eight times the pairs take about eight times as long, where looking up each name from the start took sixty-four.
-  print(debug(queryTakes(app, 16000) < queryTakes(app, 2000) * 24)) // expect: true
+  print(debug(readInOnePass(app))) // expect: true
   // Only the first `?` starts the query, so the rest can hold another.
   print(asNobody(app, "GET", "/words?a=/x?ab=1")) // expect: 200 application/json "Some(\"/x?ab=1\") None"
   print(asNobody(app, "GET", "/words?a=%FF&ab=%41%4")) // expect: 200 application/json "Some(\"�\") Some(\"A%4\")"
