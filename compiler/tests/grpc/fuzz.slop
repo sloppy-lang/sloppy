@@ -1,10 +1,13 @@
 // Fuzzes the decoders `grpc.client` writes: messages with a field of every shape are taken apart a byte at a time — bytes changed,
 // dropped, added, or the message started part way — and each mess is decoded by every decoder, which must give an answer or an error,
-// never a panic or a hang, under the sanitizers. The first argument says how many rounds, and the seed comes after it.
+// never a panic or a hang, under the sanitizers. Before that, on a task, as a server's handler decodes, the messes that would run its stack
+// out if a decoder called itself for each level: 20,000 starts of a group, and a `Tree` 10,000 deep in its own `parent`. The first argument
+// says how many rounds, and the seed comes after it.
+import std/binary
 import std/grpc
 import std/time
 import std/collections { Map }
-import std/tasks { catchPanic }
+import std/tasks { Atom, catchPanic }
 
 pub let billing = grpc.client("cases/billing.proto")
 pub let words = grpc.client("cases/keywords.proto")
@@ -47,7 +50,67 @@ fn attempt<T>(read: fn(Bytes): Result<T, grpc.BadMessage>, mess: Bytes): int {
   }
 }
 
+fn varintSize(n: int): int {
+  var size = 1
+  var left = n
+  while left >= 128 {
+    left = left >> 7
+    size += 1
+  }
+  return size
+}
+
+// A `Tree` nested `depth` deep in its own `parent`, field 2, written from the outside in, so it's made in one pass however deep it is.
+fn deepTree(depth: int): Bytes {
+  let lengths = MutList.empty<int>() // of the message `k` levels out from the innermost, which is empty
+  lengths.push(0)
+  for k in 0..depth { lengths.push(1 + varintSize(lengths[k]) + lengths[k]) }
+  let w = binary.writer()
+  var k = depth
+  while k > 0 {
+    w.u8(18)
+    w.uvarint(lengths[k - 1])
+    k -= 1
+  }
+  return w.finish()
+}
+
+// What every decoder gave for one mess, as `attempt` says it.
+fn byEvery(mess: Bytes): List<int> {
+  return [
+    attempt(billing.Invoice.decode, mess),
+    attempt(words.Everything.decode, mess),
+    attempt(shapes.Scalars.decode, mess),
+    attempt(shapes.Optionals.decode, mess),
+    attempt(shapes.Repeateds.decode, mess),
+    attempt(shapes.WellKnown.decode, mess),
+    attempt(shapes.Maps.decode, mess),
+    attempt(shapes.Pick.decode, mess),
+    attempt(shapes.Tree.decode, mess),
+  ]
+}
+
+// The messes deep enough to have run a task's stack out, decoded on a task as a handler would: each an error in every decoder. Then a `Tree`
+// 50 deep, and a group that's well formed, which are read.
+fn deepOnATask() {
+  let gave: Atom<List<string>> = Atom.new([])
+  scope s {
+    s.spawn(() => {
+      let groups = MutBytes.empty()
+      for _ in 0..20000 { groups.push(11) }
+      let starts = byEvery(groups.freeze())
+      let tree = attempt(shapes.Tree.decode, deepTree(10000))
+      let shallow = attempt(shapes.Tree.decode, deepTree(50))
+      let unknown = attempt(billing.GetInvoiceRequest.decode, Bytes.of([8, 7, 11, 16, 1, 19, 20, 12]).expect("bytes"))
+      gave.set(["${starts}", "${tree} ${shallow} ${unknown}"])
+    })
+  }
+  print("20,000 starts of a group, by each decoder: ${gave.get()[0]}; a Tree 10,000 deep, 50 deep, and a group skipped: ${gave.get()[1]}")
+  assert gave.get() == ["[1, 1, 1, 1, 1, 1, 1, 1, 1]", "1 0 0"]
+}
+
 fn main(args: List<string>): Result<void> {
+  deepOnATask()
   let rounds = args.get(0)?.toInt() ?? 1000
   var seed = args.get(1)?.toInt() ?? 1
   let when = time.Instant.fromEpochSeconds(1700000000).add(Duration.nanos(5))
@@ -77,17 +140,7 @@ fn main(args: List<string>): Result<void> {
   for _ in 0..rounds {
     seed = draw(seed)
     let mess = mutate(samples[((seed >> 20) & 2147483647) % samples.length], seed)
-    for gave in [
-      attempt(billing.Invoice.decode, mess),
-      attempt(words.Everything.decode, mess),
-      attempt(shapes.Scalars.decode, mess),
-      attempt(shapes.Optionals.decode, mess),
-      attempt(shapes.Repeateds.decode, mess),
-      attempt(shapes.WellKnown.decode, mess),
-      attempt(shapes.Maps.decode, mess),
-      attempt(shapes.Pick.decode, mess),
-      attempt(shapes.Tree.decode, mess),
-    ] {
+    for gave in byEvery(mess) {
       match gave {
         0 => read += 1
         1 => refused += 1

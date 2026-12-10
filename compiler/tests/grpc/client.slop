@@ -339,6 +339,75 @@ test "a timestamp or duration past what an int of nanoseconds holds is an error"
   assert shapes.WellKnown.decode(Bytes.of(raw).expect("bytes")).isErr()
 }
 
+// `inner` nested `depth` deep in `Tree`s: in each one's `parent`, field 2, in its `children`, 3, or as a value of its `named`, 4, whose entry
+// is a message too.
+fn treesAround(inner: Bytes, depth: int, field: int): Bytes {
+  var out = inner
+  for _ in 0..depth {
+    if field == 4 {
+      let entry = binary.writer()
+      entry.uvarint(18)
+      grpc.putBytes(entry, out)
+      out = entry.finish()
+    }
+    let w = binary.writer()
+    w.uvarint(field * 8 + 2)
+    grpc.putBytes(w, out)
+    out = w.finish()
+  }
+  return out
+}
+
+// `count` starts of a group, field 1, and then their ends.
+fn groups(count: int): Bytes {
+  let w = binary.writer()
+  for _ in 0..count { w.u8(11) }
+  for _ in 0..count { w.u8(12) }
+  return w.finish()
+}
+
+test "messages, map entries and groups more than 100 deep are an error, and 100 deep aren't" {
+  let none = Bytes("")
+  for field in [2, 3] {
+    assert shapes.Tree.decode(treesAround(none, 100, field)).isOk()
+    assert shapes.Tree.decode(treesAround(none, 101, field)).isErr()
+  }
+  // A map's entry is a level, and its value another.
+  assert shapes.Tree.decode(treesAround(none, 50, 4)).isOk()
+  assert shapes.Tree.decode(treesAround(none, 51, 4)).isErr()
+  // A group skipped counts as a message does, and inside one too.
+  assert billing.GetInvoiceRequest.decode(groups(100)).isOk()
+  assert billing.GetInvoiceRequest.decode(groups(101)).isErr()
+  assert shapes.Tree.decode(treesAround(groups(40), 60, 2)).isOk()
+  assert shapes.Tree.decode(treesAround(groups(41), 60, 2)).isErr()
+  match shapes.Tree.decode(treesAround(none, 101, 2)) {
+    Ok(_) => panic("101 deep was read")
+    Err(wrong) => { assert wrong.why.contains("more than 100 deep") }
+  }
+}
+
+test "a string that isn't UTF-8 is an error wherever it is, and the same bytes in a bytes field aren't" {
+  cases {
+    raw: List<int>
+    [114, 2, 255, 254]
+    [114, 3, 237, 160, 128]
+    [114, 1, 192]
+  }
+  assert shapes.Scalars.decode(Bytes.of(raw).expect("bytes")).isErr()
+  let wrong = Bytes.of([255, 254]).expect("bytes")
+  let bytes = shapes.Scalars.decode(Bytes.of([122, 2, 255, 254]).expect("bytes")) else { panic("bytes needn't be text") }
+  assert bytes.aBytes == wrong
+  let text = shapes.Scalars.decode(Bytes.of([114, 2, 195, 169]).expect("bytes")) else { panic("é is UTF-8") }
+  assert text.aString == "é"
+  assert shapes.Repeateds.decode(Bytes.of([114, 2, 255, 254]).expect("bytes")).isErr()
+  assert shapes.Optionals.decode(Bytes.of([114, 2, 255, 254]).expect("bytes")).isErr()
+  assert shapes.Pick.decode(Bytes.of([26, 2, 255, 254]).expect("bytes")).isErr()
+  assert shapes.WellKnown.decode(Bytes.of([82, 4, 10, 2, 255, 254]).expect("bytes")).isErr()
+  // A map's key and its value, so two keys that aren't UTF-8 can't become one.
+  assert shapes.Maps.decode(Bytes.of([10, 6, 10, 2, 255, 254, 18, 0]).expect("bytes")).isErr()
+  assert shapes.Maps.decode(Bytes.of([10, 6, 10, 0, 18, 2, 255, 254]).expect("bytes")).isErr()
+}
+
 test "a broken message is an error, not a panic" {
   assert billing.Invoice.decode(Bytes("garbage that isn't protobuf at all")).isErr()
   let w = binary.writer()

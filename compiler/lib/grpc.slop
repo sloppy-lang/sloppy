@@ -19,8 +19,9 @@
 // `oneof`, named after its message and itself as `InvoicePayment`, and an enum for each `enum` with one more variant, `Unrecognized`, that
 // keeps a number the file doesn't name, so a value from a newer server survives being decoded and encoded again. A nested message or enum is
 // named after the one it's in, as `Invoice.Line` is `InvoiceLine`. Each message has `encode` and `decode`, its protobuf bytes; decoding
-// skips fields a `.proto` written later added. `google.protobuf.Timestamp` is a `time.Instant`, `Duration` a `Duration` and the wrappers
-// `T?`; `Any`, `Struct` and `Value` are an error at compile time, with the file, line and column.
+// skips fields a `.proto` written later added, and refuses a `string` that isn't UTF-8 and messages, map entries and groups more than 100
+// deep. `google.protobuf.Timestamp` is a `time.Instant`, `Duration` a `Duration` and the wrappers `T?`; `Any`, `Struct` and `Value` are an
+// error at compile time, with the file, line and column.
 //
 // Each `service` is a record with `conn`, a `grpc.Connection` made by `grpc.connect`, and `metadata` sent on every call, and a method for
 // each `rpc`, named in `camelCase`. Every call takes `cancel:`, a `Cancel` that stops it; one with a deadline, as `Cancel.after` makes, also
@@ -1253,10 +1254,15 @@ fn bytesAll(text: string, test: fn(int): bool): bool { // whether every byte of 
 pub fn $speaks(kind: string?): bool { return speaksGrpc(kind) }
 
 // A message's bytes, read a field at a time, as the code `grpc.client` generates decodes them. Each read is of one value of a field whose key
-// `key` has read: `bytes` is a length and that many bytes, `int32` is the varint's low 32 bits, and so on.
-pub mutable opaque type Fields = { reader: binary.Reader }
+// `key` has read: `bytes` is a length and that many bytes, `int32` is the varint's low 32 bits, and so on. A message inside another is read
+// with `nested`, which is one deeper, and a message, a map's entry and a group more than `MAX_DEPTH` deep is refused, as the decoders call
+// themselves once for each level and a task's stack would run out first.
+pub mutable opaque type Fields = { reader: binary.Reader, depth: int }
 
-pub fn fields(bytes: Bytes): Fields { return Fields { reader: binary.reader(bytes) } } // one at the start of a message's bytes
+// How deep messages and groups can be inside a message, as other implementations of protobuf have it.
+let MAX_DEPTH = 100
+
+pub fn fields(bytes: Bytes): Fields { return Fields { reader: binary.reader(bytes), depth: 0 } } // one at the start of a message's bytes
 
 fn trying<T>(read: Result<T>): Result<T, BadMessage> {
   return match read {
@@ -1318,11 +1324,25 @@ pub fn Fields.bytes(self): Result<Bytes, BadMessage> { // a length and that many
   return trying(self.reader.take(length))
 }
 
-pub fn Fields.text(self): Result<string, BadMessage> { return Ok((try self.bytes()).toTextLossy()) } // a string, U+FFFD for what isn't UTF-8
+// A string, which is an error if it isn't UTF-8, as protobuf says a reader refuses one.
+pub fn Fields.text(self): Result<string, BadMessage> {
+  let at = self.reader.position()
+  let text = (try self.bytes()).toText() else { return Err(BadMessage { why: "a string that isn't UTF-8, at byte ${at}" }) }
+  return Ok(text)
+}
+
+// A message inside this one, a map's entry, or a well-known type's: a length and that many bytes, read as fields one deeper than these.
+pub fn Fields.nested(self): Result<Fields, BadMessage> {
+  if self.depth >= MAX_DEPTH { return Err(self.wrong("a message more than ${MAX_DEPTH} deep")) }
+  return Ok(Fields { reader: binary.reader(try self.bytes()), depth: self.depth + 1 })
+}
+
+// A packed repeated field's values: a length and that many bytes, read one value after another with no keys, as deep as these.
+pub fn Fields.packed(self): Result<Fields, BadMessage> { return Ok(Fields { reader: binary.reader(try self.bytes()), depth: self.depth }) }
 
 // Seconds and nanoseconds, as a Timestamp and a Duration both hold them, as nanoseconds in all, or an error past what an `int` holds.
 fn Fields.secondsAndNanos(self, what: string): Result<int, BadMessage> {
-  let inner = fields(try self.bytes())
+  let inner = try self.nested()
   var seconds = 0
   var nanos = 0
   while !inner.done() {
@@ -1351,7 +1371,7 @@ pub fn Fields.span(self): Result<Duration, BadMessage> { // a google.protobuf.Du
 
 // One of the wrapper types, as `google.protobuf.Int32Value`: its field 1 read by `read` if it's of the wire type `wire`, or `zero`.
 pub fn Fields.wrapped<T>(self, zero: T, wire: int, read: fn(Fields): Result<T, BadMessage>): Result<T, BadMessage> {
-  let inner = fields(try self.bytes())
+  let inner = try self.nested()
   var value = zero
   while !inner.done() {
     let (number, kind) = try inner.key()
@@ -1360,20 +1380,32 @@ pub fn Fields.wrapped<T>(self, zero: T, wire: int, read: fn(Fields): Result<T, B
   return Ok(value)
 }
 
-// A field skipped, whatever its wire type says it holds.
+// A field skipped, whatever its wire type says it holds. A group is skipped to its end in a loop that counts the groups still open in it,
+// which count towards `MAX_DEPTH` as messages do.
 pub fn Fields.skip(self, wire: int): Result<void, BadMessage> {
+  if wire != 3 { return self.skipOne(wire) }
+  var open = 1
+  while open > 0 {
+    if self.depth + open > MAX_DEPTH { return Err(self.wrong("a group more than ${MAX_DEPTH} deep")) }
+    let (_, next) = try self.key()
+    if next == 3 {
+      open += 1
+    } else if next == 4 {
+      open -= 1
+    } else {
+      try self.skipOne(next)
+    }
+  }
+  return Ok()
+}
+
+// A field that isn't a group's start skipped.
+fn Fields.skipOne(self, wire: int): Result<void, BadMessage> {
   match wire {
     0 => { let _ = try self.varint() }
     1 => { let _ = try trying(self.reader.take(8)) }
     2 => { let _ = try self.bytes() }
     5 => { let _ = try trying(self.reader.take(4)) }
-    3 => {
-      while true {
-        let (_, next) = try self.key()
-        if next == 4 { return Ok() }
-        try self.skip(next)
-      }
-    }
     4 => return Err(self.wrong("a group's end without its start"))
     _ => return Err(self.wrong("wire type ${wire}, which protobuf doesn't have"))
   }
@@ -1688,7 +1720,7 @@ fn Value.read(self, from: string): string {
   return match self {
     .Scalar(s) => scalarRead(s, from)
     .Enum { name, .. } => "${name}.of(try ${from}.int32())"
-    .Message(name) => "try ${name}.decode(try ${from}.bytes())"
+    .Message(name) => "try ${name}.decodeFrom(try ${from}.nested())"
     .Instant => "try ${from}.instant()"
     .Span => "try ${from}.span()"
     .Wrapped(s) => "try ${from}.wrapped(${scalarZero(s)}, ${wireOf(s)}, inner => Ok(${scalarRead(s, "inner")}))"
@@ -1763,7 +1795,7 @@ fn Making.field(self, at: string, f: proto.Field, name: string, target: Parts): 
     target.encode.push("  }")
     target.arms.push("      ${f.number} => {")
     target.arms.push("        if wire == 2 {")
-    target.arms.push("          let entry = grpc.fields(try f.bytes())")
+    target.arms.push("          let entry = try f.nested()")
     target.arms.push("          var key: ${keyValue.typeName()} = ${keyValue.zero()}")
     target.arms.push("          var value: ${value.typeName()} = ${value.zero()}")
     target.arms.push("          while !entry.done() {")
@@ -1803,7 +1835,7 @@ fn Making.field(self, at: string, f: proto.Field, name: string, target: Parts): 
       }
       target.arms.push("      ${f.number} => {")
       target.arms.push("        if wire == 2 {")
-      target.arms.push("          let packed = grpc.fields(try f.bytes())")
+      target.arms.push("          let packed = try f.packed()")
       target.arms.push("          while !packed.done() { ${local}.push(${value.read("packed")}) }")
       target.arms.push("        } else if wire == ${value.wire()} {")
       target.arms.push("          ${local}.push(${value.read("f")})")
@@ -1893,8 +1925,10 @@ fn Making.message(self, file: string, m: proto.Message, name: string, unions: Ma
   fns.push("pub fn ${name}.encode(self): Bytes {\n  let w = binary.writer()\n${encodeLines.map(line => "${line}\n").join("")}  return w.finish()\n}")
   let made = if target.made.isEmpty() { "${name} {}" } else { "${name} { ${target.made.join(", ")} }" }
   let decode = MutList.empty<string>()
-  decode.push("pub fn ${name}.decode(bytes: Bytes): Result<${name}, grpc.BadMessage> {")
-  decode.push("  let f = grpc.fields(bytes)")
+  // `decode` reads from the start of the bytes, and `decodeFrom` from fields a message it's in read it from, so a message nested in itself is
+  // as deep as it is, which `grpc.Fields` holds to its limit.
+  decode.push("pub fn ${name}.decode(bytes: Bytes): Result<${name}, grpc.BadMessage> { return ${name}.decodeFrom(grpc.fields(bytes)) }\n")
+  decode.push("fn ${name}.decodeFrom(f: grpc.Fields): Result<${name}, grpc.BadMessage> {")
   for line in target.locals.freeze() { decode.push(line) }
   decode.push("  while !f.done() {")
   decode.push("    let (number, wire) = try f.key()")
