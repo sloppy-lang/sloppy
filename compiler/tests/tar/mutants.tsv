@@ -21,3 +21,11 @@ gzip_no_length	compiler/lib/sl_gzip.c	if ((uint32_t)z->member_size != ((uint32_t
 gzip_cut_short_is_its_end	compiler/lib/sl_gzip.c	if (s->last) give_up(s, have ? "it ends too soon" : "it isn't gzip");	
 gzip_cut_in_a_stored_block	compiler/lib/sl_gzip.c	if (s->last && !have) give_up(s, "it ends too soon");	
 gzip_no_limit	compiler/lib/gzip.slop	if let max = self.maxBytes, self.made > max {	if let max = self.maxBytes, self.made > max + (1 << 50) {
+size_past_what_rounds	compiler/lib/tar.slop	if given > MOST_SIZE {	if given < -1 {
+header_time_past_nanoseconds	compiler/lib/tar.slop	} else if let seconds = number(block, 136, 12), seconds <= MOST_SECONDS {	} else if let seconds = number(block, 136, 12) {
+pax_time_past_nanoseconds	compiler/lib/tar.slop	if seconds < -MOST_SECONDS || seconds > MOST_SECONDS || fraction < 0 {	if seconds < -(1 << 62) || seconds > (1 << 62) || fraction < 0 {
+name_measured_as_text_only	compiler/lib/tar.slop	if wholeName.length > self.maxNameLength ||	if wholeName.length < 0 ||
+link_target_unmeasured	compiler/lib/tar.slop	|| wholeTarget.length > self.maxNameLength {	|| wholeTarget.length < 0 {
+name_as_text_unmeasured	compiler/lib/tar.slop	if name.length > self.maxNameLength { return Err(self.tooLong()) }	
+link_as_text_unmeasured	compiler/lib/tar.slop	if text.length > self.maxNameLength { return Err(self.tooLong()) }	
+no_ratio_below_one	compiler/lib/tar.slop	if maxRatio < 1 { panic(	if maxRatio < -100 { panic(

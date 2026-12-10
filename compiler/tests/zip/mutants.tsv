@@ -12,10 +12,13 @@ the_directory_itself_refused	compiler/lib/archive.slop	if entry.kind is .Dir { r
 link_targets_unchecked	compiler/lib/archive.slop	if let Err(why) = safeTarget(parts, target) { return Err(Escapes { entry: name, why }) }	
 link_one_level_out	compiler/lib/archive.slop	if depth < 0 {	if depth < -1 {
 link_to_an_absolute_path	compiler/lib/archive.slop	if target.startsWith("/") { return Err("it's a link to an absolute path") }	
-case_doesnt_clash	compiler/lib/archive.slop	let key = path.lower()	let key = path
+case_doesnt_clash	compiler/lib/archive.slop	let key = (place << 31) | self.word(part.lower(ascii: true))	let key = (place << 31) | self.word(part)
+clash_of_spelling_left_in	compiler/lib/archive.slop	if self.words[self.written[before - 1] - 1] != part {	if false {
+clash_worded_as_case	compiler/lib/archive.slop	if i == parts.length - 1 && !(entry.kind is .Dir) { return Err(Clash { entry: name, other: name }) }	if i == parts.length - 1 && !(entry.kind is .Dir) { return Err(Clash { entry: name, other: self.pathOf(before) }) }
 links_made_unasked	compiler/lib/archive.slop	.Refuse => return Err(NotAllowed { entry: name, kind: entry.kind })	.Refuse => {}
 devices_become_files	compiler/lib/archive.slop	.Other => return Err(NotAllowed { entry: name, kind: entry.kind })	.Other => {}
-no_limit_on_entries	compiler/lib/archive.slop	if self.count > self.maxEntries {	if self.count < 0 {
+no_limit_on_entries	compiler/lib/archive.slop	self.count += 1	self.count += 0
+directories_on_the_way_not_counted	compiler/lib/archive.slop	self.implied += 1	self.implied += 0
 no_limit_on_bytes	compiler/lib/archive.slop	if self.bytes > self.maxBytes {	if self.bytes < 0 {
 no_limit_on_a_name	compiler/lib/archive.slop	if name.length > self.maxNameLength {	if name.length < 0 {
 more_than_its_size_is_written	compiler/lib/archive.slop	if self.left < 0 {	if self.left < -(1 << 40) {
@@ -30,13 +33,17 @@ more_than_its_size_is_read	compiler/lib/zip.slop	if self.made > self.size { retu
 less_than_its_size_is_read	compiler/lib/zip.slop	if self.made != self.size { return Err(self.wrong("it holds less than its size says")) }	
 compressed_content_left_over	compiler/lib/zip.slop	if piece.isEmpty() && (self.packedLeft > 0 || z.unused() > 0) {	if piece.isEmpty() && self.packedLeft < 0 {
 entries_overlap	compiler/lib/zip.slop	if p.at < end { return Err(Invalid { entry: Some(name), why: "it overlaps	if p.at < 0 { return Err(Invalid { entry: Some(name), why: "it overlaps
-content_into_the_directory	compiler/lib/zip.slop	if end > directoryAt || end < p.at {	if end < p.at {
+content_into_the_directory	compiler/lib/zip.slop	if p.at > room || p.packed > room - p.at {	if p.at > room {
+header_into_the_directory	compiler/lib/zip.slop	if p.at > room || p.packed > room - p.at {	if p.packed > room - p.at {
 another_name_in_its_own_header	compiler/lib/zip.slop	if rawName != place.rawName { return Err(Invalid { entry: name, why: "its own header has another name than the directory" }) }	
 sizes_differ_between_headers	compiler/lib/zip.slop	if (le16(head, 6) & 8) == 0 && ((le32(head, 18) != MAX32	if (le16(head, 6) & 8) == 99 && ((le32(head, 18) != MAX32
 stored_sizes_differ	compiler/lib/zip.slop	if place.method == 0 && place.packed != entry.size {	if place.method == 99 && place.packed != entry.size {
 encrypted_is_read	compiler/lib/zip.slop	if (place.flags & 0x41) != 0 { return Err(Unsupported { entry: entry.name, what: "encryption" }) }	
 no_ratio_limit	compiler/lib/zip.slop	if entry.size > (1 << 20) && entry.size / maxRatio	if entry.size > (1 << 62) && entry.size / maxRatio
-no_limit_on_bytes_ahead	compiler/lib/zip.slop	if total > maxBytes {	if total < 0 {
+no_limit_on_bytes_ahead	compiler/lib/zip.slop	if entry.size > maxBytes - total {	if entry.size < 0 {
+sizes_added_up_past_an_int	compiler/lib/zip.slop	if entry.size > maxBytes - total {	if total + entry.size > maxBytes {
+directory_limit_multiplied	compiler/lib/zip.slop	if directorySize > 65536 && (directorySize - 65537) / 512 >= maxEntries {	if directorySize > 65536 + maxEntries * 512 {
+no_ratio_below_one	compiler/lib/zip.slop	if maxRatio < 1 { panic("`maxRatio` is how many times its compressed size	if maxRatio < -100 { panic("`maxRatio` is how many times its compressed size
 more_entries_than_room	compiler/lib/zip.slop	 || directorySize / 46 < count {	 {
 more_in_the_directory_than_counted	compiler/lib/zip.slop	if at != directory.length { return Err(wrong("its directory holds more than the ${count} entries it counts")) }	
 marked_utf8_and_not	compiler/lib/zip.slop	let marked = rawName.toText() else { return Err(wrong("the name of entry ${index + 1} is marked as UTF-8 and isn't")) }	let marked = rawName.toTextLossy()

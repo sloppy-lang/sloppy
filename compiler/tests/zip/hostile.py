@@ -88,6 +88,7 @@ case("encrypted", [entry("secret", b"x", flags=1)], "Unsupported: `secret` uses 
 # Numbers near the top of an int, from a Zip64 field.
 TOP = (1 << 63) - 1
 case("place-max", [entry("a", b"x", method=0, zip64={"place": TOP})], "Invalid: `a`: its content would run into the directory", "an entry whose place is 2^63 - 1")
+case("place-max-long-name", [entry("a", b"x", method=0), entry("b" * 100, b"x", method=0, zip64={"place": TOP})], "Invalid: `bbbb", "an entry whose place is 2^63 - 1, with a name longer than all before the directory", shared=True)
 case("packed-max", [entry("a", b"x", method=0, zip64={"packed": TOP})], "Invalid: `a`: its content would run into the directory", "an entry whose compressed size is 2^63 - 1")
 case("sizes-past", [entry("a", b"x" * 10), entry("b", b"x", method=0, zip64={"size": TOP})], f"OverLimit: `b`: it comes to more than {1 << 30} bytes", "two entries whose sizes add up past an int, with no limit on the ratio", limits=f"{1 << 30} {TOP} 100000")
 # A name of 2045 parts: 2044 directories, which count as entries.
