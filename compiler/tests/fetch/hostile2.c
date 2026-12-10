@@ -13,6 +13,8 @@
  *     none        allows no streams at all
  *     stallfirst  never shakes hands with the first to connect since `/counts` was last asked, and serves the rest
  *     both        has HTTP/1.1 too, for a client that offers nothing else, which answers anything with `over 1.1`
+ *   and before those, `control`, plain HTTP/1.1, which says what the server has seen and opens its gate (see `events`). That's how a test waits for this
+ *   end to have done something, and how a path here waits for a test to have everything in place, rather than either guessing how long that takes.
  *
  * It reads requests with lib/hpack.c and writes its own frames and header blocks by hand, as most of what it sends is nothing a library would agree to write. A path that isn't
  * listed is a 404, so a mistake in a test can't pass for what it was looking for.
@@ -49,6 +51,12 @@ static const char *const MODE_NAMES[MODES] = {"port", "few", "noack", "nosetting
 
 static SSL_CTX *tls;
 
+/* What had happened when a request came, for what it waits for (see `wait_as`): how often the gate had been opened, its own place among requests, and how many
+ * limits had been acknowledged. */
+typedef struct Since {
+    int64_t gate, asked, acked;
+} Since;
+
 /* What's come of a body that `/echo-live` hasn't sent back yet, which only grows as far as the windows given back allow, as they're given back as it's sent.
  * Once its answer is over, `over` says so: what's left of it and what comes after is thrown away, and given back to the connection's window at once, as any
  * server must, or each answer that ends with some of its body still to come leaves the connection's window smaller, until nothing can be sent on it. */
@@ -66,6 +74,7 @@ typedef struct Slot {
     size_t received, head_size;
     bool answering, no_updates, went_away;
     bool counted; /* as one of what's open, which it stops being just before its answer ends, as that's when a client will think so */
+    Since since;
     char method[16], path[256];
     char head[2048]; /* what was asked with, a field to a line */
     SHA256_CTX hash; /* of the body so far, for `/echo-hash` */
@@ -110,6 +119,62 @@ static int64_t now_ms(void) {
 static void pause_ms(int ms) {
     const struct timespec wait = {ms / 1000, (long)(ms % 1000) * 1000000};
     nanosleep(&wait, NULL);
+}
+
+/*
+ * What a test can wait for rather than for time to pass, each counted from the start and never set back, unlike `/counts`: requests that have come and
+ * been taken (`asked`), SETTINGS that changed a limit and have been acknowledged (`acked`), GOAWAYs sent (`goaway`), handshakes finished (`shaken`), and how
+ * often the gate has been opened (`gate`). The `control` port answers `/seen/NAME/N` once NAME has come to N, or with `never` and what it is after 10 s, and
+ * `/open` opens the gate. A path can wait for those too, where it says how long to wait (`when`).
+ */
+enum { EV_ASKED, EV_ACKED, EV_GOAWAY, EV_SHAKEN, EV_GATE, EVENTS };
+static const char *const EVENT_NAMES[EVENTS] = {"asked", "acked", "goaway", "shaken", "gate"};
+static int64_t events[EVENTS];
+static pthread_mutex_t events_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t events_changed = PTHREAD_COND_INITIALIZER;
+#define EVENT_WAIT_MS 10000
+
+static int64_t happened(int event) {
+    pthread_mutex_lock(&events_lock);
+    const int64_t now = ++events[event];
+    pthread_cond_broadcast(&events_changed);
+    pthread_mutex_unlock(&events_lock);
+    return now;
+}
+
+/* Until `event` has come to `n`, for EVENT_WAIT_MS at most: whether it did, and where it is in `*now`. */
+static bool await_event(int event, int64_t n, int64_t *now) {
+    struct timespec until;
+    clock_gettime(CLOCK_REALTIME, &until);
+    until.tv_sec += EVENT_WAIT_MS / 1000;
+    pthread_mutex_lock(&events_lock);
+    int waited = 0;
+    while (events[event] < n && waited != ETIMEDOUT) waited = pthread_cond_timedwait(&events_changed, &events_lock, &until);
+    const bool came = events[event] >= n;
+    if (now) *now = events[event];
+    pthread_mutex_unlock(&events_lock);
+    return came;
+}
+
+/*
+ * How long a path waits before what it does, as it says: a number is that many milliseconds from when it starts. `gN` is N milliseconds after the gate is
+ * next opened, which a test does once whatever this is to happen behind is in place, `aN` is until N more requests have come since this one, and `kN` until N
+ * more limits have been acknowledged. False if what it waited for never came, which its answer says.
+ */
+static bool wait_as(const char *how, const Since *since) {
+    const long long n = atoll(how + (how[0] >= '0' && how[0] <= '9' ? 0 : 1));
+    bool came = true;
+    if (how[0] == 'g') {
+        came = await_event(EV_GATE, since->gate + 1, NULL);
+    } else if (how[0] == 'a') {
+        came = await_event(EV_ASKED, since->asked + n, NULL);
+        return came;
+    } else if (how[0] == 'k') {
+        came = await_event(EV_ACKED, since->acked + n, NULL);
+        return came;
+    }
+    if (n > 0) pause_ms((int)n);
+    return came;
 }
 
 static void release(Conn *c) {
@@ -274,6 +339,35 @@ static bool say(Conn *c, uint32_t stream, const char *format, ...) {
 static void goaway(Conn *c, uint32_t last, uint32_t code) {
     const uint8_t payload[8] = {(uint8_t)(last >> 24), (uint8_t)(last >> 16), (uint8_t)(last >> 8), (uint8_t)last, 0, 0, (uint8_t)(code >> 8), (uint8_t)code};
     frame(c, 8, H2_GOAWAY, 0, 0, payload, 8);
+    happened(EV_GOAWAY);
+}
+
+/* `conn=N`, which connection it came on, with where it came among all requests in `x-asked`, and ` never` after it if what it waited for never came. */
+static bool say_conn(Conn *c, uint32_t stream, const Since *since, bool came) {
+    Block *b = calloc(1, sizeof *b);
+    char text[64], digits[24], asked[24];
+    const int n = snprintf(text, sizeof text, "conn=%d%s", c->number, came ? "" : " never");
+    snprintf(digits, sizeof digits, "%d", n);
+    snprintf(asked, sizeof asked, "%lld", (long long)since->asked);
+    field(b, ":status", "200");
+    field(b, "content-length", digits);
+    field(b, "x-asked", asked);
+    const bool sent = headers(c, stream, b, false);
+    free(b);
+    return sent && data(c, stream, text, (size_t)n, true);
+}
+
+/* A head that's all there is to an answer for now, with where its request came in `x-asked`, and a status of 504 if what it waited for never came. */
+static bool head_only(Conn *c, uint32_t stream, const Since *since, bool came, bool end) {
+    Block *b = calloc(1, sizeof *b);
+    char asked[24];
+    snprintf(asked, sizeof asked, "%lld", (long long)since->asked);
+    field(b, ":status", came ? "200" : "504");
+    if (end) field(b, "content-length", "0");
+    field(b, "x-asked", asked);
+    const bool sent = headers(c, stream, b, end);
+    free(b);
+    return sent;
 }
 
 /* Until the client has gone, for what never answers. */
@@ -293,6 +387,7 @@ typedef struct Asked {
     size_t received, head_size;
     char method[16], path[256], head[2048];
     char hash[65]; /* the SHA-256 of the body as it stood when this began, in hex */
+    Since since;
 } Asked;
 
 /* Mutated responses, the same bytes for the same number, as a failure wants repeating. */
@@ -362,10 +457,11 @@ static void uncount(Conn *c, uint32_t stream) {
     pthread_mutex_unlock(&c->state);
 }
 
-static void answer(Conn *c, uint32_t stream, const char *method, const char *path, const char *head, size_t head_size, size_t received, const char *hash) {
+static void answer(Conn *c, uint32_t stream, const char *method, const char *path, const char *head, size_t head_size, size_t received, const char *hash, const Since *since) {
     Block *b = calloc(1, sizeof *b);
     long long n = 0;
     int limit = 0, then = 2;
+    char when[16] = "", later[16] = ""; /* how long it waits, as `wait_as` reads it */
     char text[512];
     static char block[1 << 16];
     if (strncmp(path, "/count/", 7) == 0) counted(method);
@@ -393,37 +489,37 @@ static void answer(Conn *c, uint32_t stream, const char *method, const char *pat
         stalled_one = false;
         pthread_mutex_unlock(&counts);
         respond(c, stream, "200", text, (size_t)len);
-    } else if (sscanf(path, "/slow/%lld", &n) == 1) {
-        pause_ms((int)n);
+    } else if (sscanf(path, "/slow/%15[^/]", when) == 1) {
+        const bool came = wait_as(when, since);
         uncount(c, stream);
-        say(c, stream, "conn=%d", c->number);
-    } else if (sscanf(path, "/close-after/%lld", &n) == 1) {
-        pause_ms((int)n);
+        say_conn(c, stream, since, came);
+    } else if (sscanf(path, "/close-after/%15[^/]", when) == 1) {
+        wait_as(when, since);
         closing(c);
-    } else if (sscanf(path, "/goaway-after/%lld", &n) == 1) {
-        /* A GOAWAY that lets every stream the client has opened finish, and this one does, a while later. */
-        pause_ms((int)n);
+    } else if (sscanf(path, "/goaway-after/%15[^/]/%15[^/]", when, later) >= 1) {
+        /* A GOAWAY that lets every stream the client has opened finish, and this one does, 400 ms later unless it says otherwise. */
+        bool came = wait_as(when, since);
         pthread_mutex_lock(&c->state);
         const uint32_t last = c->last_stream;
         pthread_mutex_unlock(&c->state);
         goaway(c, last, H2_NO_ERROR);
-        pause_ms(400);
+        came = wait_as(later[0] ? later : "400", since) && came;
         uncount(c, stream);
-        say(c, stream, "conn=%d", c->number);
-    } else if (sscanf(path, "/streams-later/%lld/%d", &n, &limit) == 2 || sscanf(path, "/streams-then-close/%lld/%d", &n, &limit) == 2 ||
-               sscanf(path, "/streams-then-goaway/%lld/%d", &n, &limit) == 2) {
-        /* SETTINGS with another limit on streams, which holds once the client has acknowledged it, and then the answer, a while later. The second
-         * closes the connection 300 ms after that, and the third says GOAWAY then and leaves it open. */
-        pause_ms((int)n);
+        say_conn(c, stream, since, came);
+    } else if (sscanf(path, "/streams-later/%15[^/]/%d/%15[^/]", when, &limit, later) >= 2 || sscanf(path, "/streams-then-close/%15[^/]/%d", when, &limit) == 2 ||
+               sscanf(path, "/streams-then-goaway/%15[^/]/%d", when, &limit) == 2) {
+        /* SETTINGS with another limit on streams, which holds once the client has acknowledged it, and then the answer, 400 ms later unless it says
+         * otherwise. The second closes the connection 300 ms after that, and the third says GOAWAY then and leaves it open. */
+        bool came = wait_as(when, since);
         pthread_mutex_lock(&c->state);
         c->next_limit = limit;
         pthread_mutex_unlock(&c->state);
         uint8_t setting[6];
         h2_write_setting(setting, H2_SET_MAX_STREAMS, (uint32_t)limit);
         frame(c, 6, H2_SETTINGS, 0, 0, setting, 6);
-        pause_ms(400);
+        came = wait_as(later[0] ? later : "400", since) && came;
         uncount(c, stream);
-        say(c, stream, "conn=%d", c->number);
+        say_conn(c, stream, since, came);
         if (strncmp(path, "/streams-then-close/", 20) == 0) {
             pause_ms(300);
             closing(c);
@@ -435,24 +531,21 @@ static void answer(Conn *c, uint32_t stream, const char *method, const char *pat
             pthread_mutex_unlock(&c->state);
             goaway(c, last, H2_NO_ERROR);
         }
-    } else if (sscanf(path, "/lower-end-close/%lld/%d", &n, &limit) == 2) {
-        /* A limit of `limit` at once, and `n` ms later the end of this stream and the connection closed, in one write. */
+    } else if (sscanf(path, "/lower-end-close/%15[^/]/%d", when, &limit) == 2) {
+        /* A limit of `limit` at once, and then the end of this stream and the connection closed. */
         pthread_mutex_lock(&c->state);
         c->next_limit = limit;
         pthread_mutex_unlock(&c->state);
         uint8_t setting[6];
         h2_write_setting(setting, H2_SET_MAX_STREAMS, (uint32_t)limit);
         frame(c, 6, H2_SETTINGS, 0, 0, setting, 6);
-        pause_ms((int)n);
+        const bool came = wait_as(when, since);
         uncount(c, stream);
-        field(b, ":status", "200");
-        field(b, "content-length", "0");
-        headers(c, stream, b, true);
+        head_only(c, stream, since, came, true);
         closing(c);
-    } else if (sscanf(path, "/raise-lower/%lld/%d/%d", &n, &limit, &then) == 3 || sscanf(path, "/raise-lower/%lld/%d", &n, &limit) == 2) {
-        /* SETTINGS raising the limit to `limit` and then SETTINGS putting it at `then`, 2 unless it's said, in one write, `n` ms in, and the answer 400 ms
-         * after. */
-        pause_ms((int)n);
+    } else if (sscanf(path, "/raise-lower/%15[^/]/%d/%d", when, &limit, &then) == 3 || sscanf(path, "/raise-lower/%15[^/]/%d", when, &limit) == 2) {
+        /* SETTINGS raising the limit to `limit` and then SETTINGS putting it at `then`, 2 unless it's said, in one write, and the answer 400 ms after. */
+        const bool came = wait_as(when, since);
         pthread_mutex_lock(&c->state);
         c->next_limit = then;
         pthread_mutex_unlock(&c->state);
@@ -464,52 +557,53 @@ static void answer(Conn *c, uint32_t stream, const char *method, const char *pat
         put(c, both, sizeof both);
         pause_ms(400);
         uncount(c, stream);
-        say(c, stream, "conn=%d", c->number);
-    } else if (sscanf(path, "/head-end-lower/%lld/%d", &n, &limit) == 2) {
-        /* The head at once, and `n` ms later the end and SETTINGS with a limit of `limit`, in one write. */
-        field(b, ":status", "200");
-        if (headers(c, stream, b, false)) {
-            pause_ms((int)n);
+        say_conn(c, stream, since, came);
+    } else if (sscanf(path, "/head-end-lower/%15[^/]/%d", when, &limit) == 2) {
+        /* The head at once, and then the end and SETTINGS with a limit of `limit`, in one write. Its body is `done`, or `late` if what it waited for never
+         * came. */
+        if (head_only(c, stream, since, true, false)) {
+            const bool came = wait_as(when, since);
             uncount(c, stream);
             pthread_mutex_lock(&c->state);
             c->next_limit = limit;
             pthread_mutex_unlock(&c->state);
             uint8_t wire[64];
             h2_write_head(wire, 4, H2_DATA, H2_END_STREAM, stream);
-            memcpy(wire + H2_FRAME_HEAD, "done", 4);
+            memcpy(wire + H2_FRAME_HEAD, came ? "done" : "late", 4);
             h2_write_head(wire + 13, 6, H2_SETTINGS, 0, 0);
             h2_write_setting(wire + 13 + H2_FRAME_HEAD, H2_SET_MAX_STREAMS, (uint32_t)limit);
             put(c, wire, 28);
         }
-    } else if (sscanf(path, "/head-then-end/%lld", &n) == 1) {
-        /* The head at once, and the end `n` ms later. */
-        field(b, ":status", "200");
-        if (headers(c, stream, b, false)) {
-            pause_ms((int)n);
+    } else if (sscanf(path, "/head-then-end/%15[^/]", when) == 1) {
+        /* The head at once, and the end later, `done`, or `late` if what it waited for never came. */
+        if (head_only(c, stream, since, true, false)) {
+            const bool came = wait_as(when, since);
             uncount(c, stream);
-            data(c, stream, "done", 4, true);
+            data(c, stream, came ? "done" : "late", 4, true);
         }
-    } else if (strcmp(path, "/events") == 0 || sscanf(path, "/events-later/%lld", &n) == 1) {
-        /* An event stream that never ends, as long as the client stays, its head and first event `n` ms in. */
-        pause_ms((int)n);
+    } else if (strcmp(path, "/events") == 0 || sscanf(path, "/events-later/%15[^/]", when) == 1) {
+        /* An event stream that never ends, as long as the client stays, its head and first event at once or once `when` says. */
+        if (when[0]) wait_as(when, since);
         field(b, ":status", "200");
         field(b, "content-type", "text/event-stream");
         if (headers(c, stream, b, false) && data(c, stream, "data: hi\n\n", 10, false)) {
             while (!c->gone && slot_of(c, stream)) pause_ms(10);
         }
-    } else if (sscanf(path, "/events-end/%lld", &n) == 1) {
-        /* An event stream with one event, which ends `n` ms later. */
+    } else if (sscanf(path, "/events-end/%15[^/]", when) == 1) {
+        /* An event stream with one event, which ends later. */
         field(b, ":status", "200");
         field(b, "content-type", "text/event-stream");
         if (headers(c, stream, b, false) && data(c, stream, "data: hi\n\n", 10, false)) {
-            pause_ms((int)n);
+            wait_as(when, since);
             uncount(c, stream);
             data(c, stream, "", 0, true);
         }
-    } else if (sscanf(path, "/zero-then/%lld/%d", &n, &limit) == 2) {
-        /* A limit of none after a while, and after as long again, `limit`, each holding once the client has acknowledged it; then the answer. */
+    } else if (sscanf(path, "/zero-then/%15[^/]/%d/%15[^/]", when, &limit, later) >= 2) {
+        /* A limit of none after a while, and after as long again, or as `later` says, `limit`, each holding once the client has acknowledged it; then
+         * the answer. */
+        bool came = true;
         for (int step = 0; step < 2; step++) {
-            pause_ms((int)n);
+            came = wait_as(step == 0 || !later[0] ? when : later, since) && came;
             const int now = step == 0 ? 0 : limit;
             pthread_mutex_lock(&c->state);
             c->next_limit = now;
@@ -520,15 +614,16 @@ static void answer(Conn *c, uint32_t stream, const char *method, const char *pat
         }
         pause_ms(100);
         uncount(c, stream);
-        say(c, stream, "conn=%d", c->number);
-    } else if (sscanf(path, "/end-then-lower/%lld/%d", &n, &limit) == 2) {
-        /* The end of this stream and SETTINGS with another limit, in one write, so the client reads both at once. */
-        pause_ms((int)n);
+        say_conn(c, stream, since, came);
+    } else if (sscanf(path, "/end-then-lower/%15[^/]/%d", when, &limit) == 2) {
+        /* The end of this stream and SETTINGS with another limit, in one write, so the client reads both at once. A status of 504 says what it waited for
+         * never came. */
+        const bool came = wait_as(when, since);
         uncount(c, stream);
         pthread_mutex_lock(&c->state);
         c->next_limit = limit;
         pthread_mutex_unlock(&c->state);
-        field(b, ":status", "200");
+        field(b, ":status", came ? "200" : "504");
         field(b, "content-length", "0");
         uint8_t wire[256];
         h2_write_head(wire, (uint32_t)b->len, H2_HEADERS, H2_END_HEADERS | H2_END_STREAM, stream);
@@ -785,17 +880,17 @@ static void answer(Conn *c, uint32_t stream, const char *method, const char *pat
             pause_ms(50);
             closing(c);
         }
-    } else if (sscanf(path, "/refused-once-after/%lld", &n) == 1) {
-        /* The first since `/counts`, after `n` ms, is turned away as never looked at, and the rest are answered 100 ms in. */
+    } else if (sscanf(path, "/refused-once-after/%15[^/]", when) == 1) {
+        /* The first since `/counts` is turned away as never looked at, once `when` says, and the rest are answered 100 ms in. */
         pthread_mutex_lock(&counts);
         const int seen = count_once++;
         pthread_mutex_unlock(&counts);
         if (seen > 0) {
             pause_ms(100);
             uncount(c, stream);
-            say(c, stream, "conn=%d", c->number);
+            say_conn(c, stream, since, true);
         } else {
-            pause_ms((int)n);
+            wait_as(when, since);
             uncount(c, stream);
             frame_u32(c, H2_RST_STREAM, stream, H2_REFUSED_STREAM);
         }
@@ -806,11 +901,11 @@ static void answer(Conn *c, uint32_t stream, const char *method, const char *pat
     } else if (sscanf(path, "/few-refuse/%d", &limit) == 1) {
         atomic_store(&few_refusals, limit);
         say(c, stream, "%d", limit);
-    } else if (sscanf(path, "/head-then-close/%lld", &n) == 1) {
-        /* The head at once, and `n` ms later the end of this stream and the connection closed, in one write. */
+    } else if (sscanf(path, "/head-then-close/%15[^/]", when) == 1) {
+        /* The head at once, and later the end of this stream and the connection closed, in one write. */
         field(b, ":status", "200");
         if (headers(c, stream, b, false)) {
-            pause_ms((int)n);
+            wait_as(when, since);
             uncount(c, stream);
             uint8_t wire[H2_FRAME_HEAD + 4];
             h2_write_head(wire, 4, H2_DATA, H2_END_STREAM, stream);
@@ -993,8 +1088,7 @@ static void answer(Conn *c, uint32_t stream, const char *method, const char *pat
     } else if (strcmp(path, "/hold") == 0 || strcmp(path, "/no-read") == 0) {
         hold(c);
     } else if (strcmp(path, "/hold-after-head") == 0) {
-        field(b, ":status", "200");
-        headers(c, stream, b, false);
+        head_only(c, stream, since, true, false);
         hold(c);
     } else if (strcmp(path, "/drip") == 0) {
         field(b, ":status", "200");
@@ -1144,7 +1238,7 @@ static void *answering(void *arg) {
     if (asked->live) {
         echo_live(asked->c, asked->stream, asked->path + 10, asked->live);
     } else {
-        answer(asked->c, asked->stream, asked->method, asked->path, asked->head, asked->head_size, asked->received, asked->hash);
+        answer(asked->c, asked->stream, asked->method, asked->path, asked->head, asked->head_size, asked->received, asked->hash, &asked->since);
     }
     pthread_mutex_lock(&asked->c->state);
     Slot *s = slot_of(asked->c, asked->stream);
@@ -1171,6 +1265,7 @@ static void start_answer(Conn *c, Slot *s) {
     asked->stream = s->id;
     asked->received = s->received;
     asked->head_size = s->head_size;
+    asked->since = s->since;
     SHA256_CTX so_far = s->hash;
     unsigned char digest[SHA256_DIGEST_LENGTH];
     SHA256_Final(digest, &so_far);
@@ -1251,6 +1346,7 @@ static void *serve(void *arg) {
         if (SSL_write(c->ssl, ANSWER, sizeof ANSWER - 1) <= 0) break;
     }
     usable = usable && chosen_len == 2;
+    if (usable) happened(EV_SHAKEN);
     fcntl(c->fd, F_SETFL, fcntl(c->fd, F_GETFL) | O_NONBLOCK);
     if (usable && c->mode == MODE_NOSETTINGS) frame(c, 8, H2_PING, 0, 0, "12345678", 8);
     if (usable && c->mode != MODE_SILENT && c->mode != MODE_NOSETTINGS) {
@@ -1307,9 +1403,11 @@ static void *serve(void *arg) {
             at += (size_t)size;
             if (f.type == H2_SETTINGS && (f.flags & H2_ACK)) {
                 pthread_mutex_lock(&c->state);
-                if (c->next_limit >= 0) c->limit = c->next_limit;
+                const bool changed = c->next_limit >= 0;
+                if (changed) c->limit = c->next_limit;
                 c->next_limit = -1;
                 pthread_mutex_unlock(&c->state);
+                if (changed) happened(EV_ACKED);
             } else if (f.type == H2_SETTINGS) {
                 H2Settings theirs;
                 h2_settings_default(&theirs);
@@ -1389,6 +1487,10 @@ static void *serve(void *arg) {
                     frame_u32(c, H2_RST_STREAM, refused, H2_REFUSED_STREAM);
                     continue;
                 }
+                pthread_mutex_lock(&events_lock);
+                s->since = (Since){events[EV_GATE], ++events[EV_ASKED], events[EV_ACKED]};
+                pthread_cond_broadcast(&events_changed);
+                pthread_mutex_unlock(&events_lock);
                 if (strncmp(s->path, "/echo-live", 10) == 0) s->live = calloc(1, sizeof *s->live);
                 s->no_updates = strcmp(s->path, "/no-read") == 0 || c->mode == MODE_WIDE || s->live;
                 int pause = 0;
@@ -1473,6 +1575,48 @@ static int choose_h2(SSL *ssl, const unsigned char **out, unsigned char *out_len
     return SSL_TLSEXT_ERR_ALERT_FATAL;
 }
 
+/* The `control` port, which is plain HTTP/1.1 and counted nowhere, so that asking it changes nothing a test counts: `/seen/NAME/N` and `/open`, as above.
+ * Each connection is one request. */
+static void *control(void *arg) {
+    const int fd = (int)(intptr_t)arg;
+    char asked[1024], name[32], text[64];
+    size_t len = 0;
+    asked[0] = 0;
+    while (len < sizeof asked - 1 && !strstr(asked, "\r\n\r\n")) {
+        const ssize_t got = read(fd, asked + len, sizeof asked - 1 - len);
+        if (got <= 0) break;
+        len += (size_t)got;
+        asked[len] = 0;
+    }
+    long long n = 0;
+    int64_t now = 0;
+    const char *status = "200 OK";
+    int size = 0;
+    if (sscanf(asked, "GET /seen/%31[a-z]/%lld ", name, &n) == 2) {
+        int event = 0;
+        while (event < EVENTS && strcmp(EVENT_NAMES[event], name) != 0) event++;
+        if (event < EVENTS) {
+            const bool came = await_event(event, n, &now);
+            size = snprintf(text, sizeof text, came ? "%lld" : "never %lld", (long long)now);
+        } else {
+            status = "404 Not Found";
+        }
+    } else if (strncmp(asked, "GET /open ", 10) == 0) {
+        size = snprintf(text, sizeof text, "%lld", (long long)happened(EV_GATE));
+    } else {
+        status = "404 Not Found";
+    }
+    char whole[256];
+    const int all = snprintf(whole, sizeof whole, "HTTP/1.1 %s\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%.*s", status, size, size, text);
+    for (int at = 0; at < all;) {
+        const ssize_t sent = write(fd, whole + at, (size_t)(all - at));
+        if (sent <= 0) break;
+        at += (int)sent;
+    }
+    close(fd);
+    return NULL;
+}
+
 static int listening(void) {
     const int fd = socket(AF_INET, SOCK_STREAM, 0);
     struct sockaddr_in address = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
@@ -1504,7 +1648,10 @@ int main(int argc, char **argv) {
         return 1;
     }
     SSL_CTX_set_alpn_select_cb(tls, choose_h2, NULL);
-    struct pollfd listeners[MODES];
+    /* The control port first, as `both` is the last thing said once everything's listening. */
+    struct pollfd listeners[MODES + 1];
+    listeners[MODES] = (struct pollfd){listening(), POLLIN, 0};
+    printf("control %d\n", port_of(listeners[MODES].fd));
     for (int mode = 0; mode < MODES; mode++) {
         listeners[mode] = (struct pollfd){listening(), POLLIN, 0};
         printf("%s %d\n", MODE_NAMES[mode], port_of(listeners[mode].fd));
@@ -1512,7 +1659,16 @@ int main(int argc, char **argv) {
     fflush(stdout);
     int number = 0;
     for (;;) {
-        if (poll(listeners, MODES, -1) <= 0) continue;
+        if (poll(listeners, MODES + 1, -1) <= 0) continue;
+        if (listeners[MODES].revents & POLLIN) {
+            const int fd = accept(listeners[MODES].fd, NULL, NULL);
+            pthread_t thread;
+            pthread_attr_t attr;
+            pthread_attr_init(&attr);
+            pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+            if (fd >= 0 && pthread_create(&thread, &attr, control, (void *)(intptr_t)fd) != 0) close(fd);
+            pthread_attr_destroy(&attr);
+        }
         for (int mode = 0; mode < MODES; mode++) {
             if (!(listeners[mode].revents & POLLIN)) continue;
             const int fd = accept(listeners[mode].fd, NULL, NULL);

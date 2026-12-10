@@ -311,6 +311,7 @@ h2() { # the build, what to call it, how to run it, and which part
         "$(port_in "$here/hostile2.out" none)"
         "$(port_in "$here/hostile2.out" stallfirst)"
         "$(port_in "$here/hostile2.out" both)"
+        "$(port_in "$here/hostile2.out" control)"
         "$here"
     )
     CLIENT2_PART=$4 "$3" "$2" "$1"
