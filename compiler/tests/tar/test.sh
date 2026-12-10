@@ -160,6 +160,15 @@ for flavour in ${SLOPPY_TAR_FLAVOURS:-sanitize release}; do
         *) fail "$flavour: listed, $what: it said \`${said:0:120}\`, not \`$says\`" ;;
         esac
     done <"$hostile/archives/listed.tsv"
+    # And what it costs: the most memory held grows by little more than one name, however many names there are or however long. Only in `--release`, as the
+    # sanitizers hold on to what's freed.
+    if [ "$flavour" = release ]; then
+        grew() { [ "$(echo "$1" | sed -n 's/.*, grew \([0-9]*\) kB$/\1/p')" -lt 8192 ]; }
+        said=$("$tool" memory "$hostile/archives/deep-allowed.tar" "$hostile/jail/memory/target")
+        check "$flavour: 16,360 directories that names go through, unpacked in little memory: $said" grew "$said"
+        said=$("$tool" memory "$hostile/archives/longnames.tar.gz" | sed 's/aaaa*/a…/')
+        check "$flavour: 32 names of a megabyte, listed in little memory: $said" grew "$said"
+    fi
 
     # Cut and changed. Nothing may panic, and nothing may be written outside `inner`.
     fuzzing=$work/fuzz-$flavour

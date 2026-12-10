@@ -90,6 +90,8 @@ TOP = (1 << 63) - 1
 case("place-max", [entry("a", b"x", method=0, zip64={"place": TOP})], "Invalid: `a`: its content would run into the directory", "an entry whose place is 2^63 - 1")
 case("packed-max", [entry("a", b"x", method=0, zip64={"packed": TOP})], "Invalid: `a`: its content would run into the directory", "an entry whose compressed size is 2^63 - 1")
 case("sizes-past", [entry("a", b"x" * 10), entry("b", b"x", method=0, zip64={"size": TOP})], f"OverLimit: `b`: it comes to more than {1 << 30} bytes", "two entries whose sizes add up past an int, with no limit on the ratio", limits=f"{1 << 30} {TOP} 100000")
+# A name of 2045 parts: 2044 directories, which count as entries.
+case("deep", [entry("a/" * 2044 + "f", b"x")], "OverLimit: `a/a/a/", "a name that goes through 2044 directories, where 1000 entries are allowed", limits=f"{1 << 30} 200 1000")
 case("lzma", [entry("packed", b"x", method=14)], "Unsupported: `packed` uses compression method 14, LZMA, which isn't read", "an entry compressed with LZMA")
 
 with open(f"{out}/manifest.tsv", "w") as f:

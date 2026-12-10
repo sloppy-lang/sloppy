@@ -22,7 +22,8 @@
 //   directory before are the caller's own, and a new link can point through one. Devices, FIFOs and sockets are always a `NotAllowed`.
 // - A file gets its permission bits without setuid, setgid and sticky, and less what the process's umask takes. A directory gets `755` less the umask. Owners are
 //   never set.
-// - There are limits, each with a default: how many entries, how many bytes in all, how long a name, and for what's compressed, how far it expands.
+// - There are limits, each with a default: how many entries, where a directory a name goes through counts as one, how many bytes in all, how long a name, and for
+//   what's compressed, how far it expands.
 //
 // What was unpacked before an error stays where it is, so unpack into a directory made for it, and remove that if it fails.
 import std/collections { MutMap }
@@ -160,21 +161,49 @@ pub mutable opaque type Unpacker = {
   maxEntries: int,
   maxBytes: int,
   maxNameLength: int,
-  seen: MutMap<string, string>, // each path made so far and each directory on the way, by its lower case
+  // Each path made so far and each directory on the way, as a tree, so that what's held grows with the paths and not with their lengths. A path is a place from
+  // 1, and 0 is the directory itself. `within` has the place of the directory each is in, and `written` its last part as it was written, as a word: each part
+  // is held once, in `words`, and `wordOf` finds its number there, from 1. `places` finds a path by the place it's in and its last part in lower case, as
+  // `place << 31 | word`: neither reaches 2^31 before memory runs out.
+  places: MutMap<int, int>,
+  within: MutList<int>,
+  written: MutList<int>,
+  words: MutList<string>,
+  wordOf: MutMap<string, int>,
   var count: int,
+  var implied: int, // the directories a name went through that nothing before it had made, which count toward `maxEntries` as entries do
   var bytes: int,
   var open: EntryInfo?,
   var left: int,
 }
 
 // One that unpacks under `to`, which is created if it doesn't exist. At most `maxEntries` entries and `maxBytes` bytes of content in all are unpacked, and a name can be
-// at most `maxNameLength` bytes.
+// at most `maxNameLength` bytes. A directory a name goes through, such as `a` for `a/b.txt`, counts as an entry unless an entry before it made it.
 pub fn unpacker(to: string, links: Links = .Refuse, maxEntries: int = 100000, maxBytes: int = 1 << 30, maxNameLength: int = 4096): Result<Unpacker, Failure> {
   if let Err(error) = fs.mkdir(to) { return Err(Failed { entry: None, error }) }
   let dir = sl_archive_dir(to)
   let why = sl_archive_error(dir)
   if !why.isEmpty() { return Err(Failed { entry: None, error: Error("${to}: ${why}") }) }
-  return Ok(Unpacker { dir, links, maxEntries, maxBytes, maxNameLength, seen: MutMap.empty(), count: 0, bytes: 0, open: None, left: 0 })
+  return Ok(Unpacker { dir, links, maxEntries, maxBytes, maxNameLength, places: MutMap.empty(), within: MutList.empty(), written: MutList.empty(), words: MutList.empty(), wordOf: MutMap.empty(), count: 0, implied: 0, bytes: 0, open: None, left: 0 })
+}
+
+// The number of `part` in `words`, which it's added to if it isn't there.
+fn Unpacker.word(self, part: string): int {
+  if let known = self.wordOf.get(part) { return known }
+  self.words.push(part)
+  self.wordOf.put(part, self.words.length)
+  return self.words.length
+}
+
+// The path at `place`, as it was written.
+fn Unpacker.pathOf(self, place: int): string {
+  let parts = MutList.empty<string>()
+  var at = place
+  while at > 0 {
+    parts.push(self.words[self.written[at - 1] - 1])
+    at = self.within[at - 1]
+  }
+  return parts.freeze().reverse().join("/")
 }
 
 pub fn Unpacker.count(self): int { return self.count } // how many entries it has been given, with any it left out
@@ -184,7 +213,7 @@ pub fn Unpacker.count(self): int { return self.count } // how many entries it ha
 pub fn Unpacker.start(self, entry: EntryInfo): Result<bool, Failure> {
   let name = entry.name
   self.count += 1
-  if self.count > self.maxEntries { return Err(OverLimit { entry: Some(name), limit: .Entries, max: self.maxEntries }) }
+  if self.count + self.implied > self.maxEntries { return Err(OverLimit { entry: Some(name), limit: .Entries, max: self.maxEntries }) }
   if name.length > self.maxNameLength { return Err(OverLimit { entry: Some(name), limit: .NameLength, max: self.maxNameLength }) }
   let parts = $safePath(name) else why { return Err(Escapes { entry: name, why }) }
   if parts.isEmpty() {
@@ -200,16 +229,25 @@ pub fn Unpacker.start(self, entry: EntryInfo): Result<bool, Failure> {
     }
     _ => {}
   }
-  var path = ""
+  var place = 0
   for i, part in parts {
-    path = if i == 0 { part } else { "${path}/${part}" }
-    let key = path.lower(ascii: true)
-    if let before = self.seen.get(key) {
-      if before != path || (i == parts.length - 1 && !(entry.kind is .Dir)) { return Err(Clash { entry: name, other: before }) }
+    let key = (place << 31) | self.word(part.lower(ascii: true))
+    if let before = self.places.get(key) {
+      // What's on the way to it was written the same, or it would have been refused there, so only this part is compared.
+      if self.words[self.written[before - 1] - 1] != part || (i == parts.length - 1 && !(entry.kind is .Dir)) { return Err(Clash { entry: name, other: self.pathOf(before) }) }
+      place = before
     } else {
-      self.seen.put(key, path)
+      if i < parts.length - 1 {
+        self.implied += 1
+        if self.count + self.implied > self.maxEntries { return Err(OverLimit { entry: Some(name), limit: .Entries, max: self.maxEntries }) }
+      }
+      self.within.push(place)
+      self.written.push(self.word(part))
+      place = self.within.length
+      self.places.put(key, place)
     }
   }
+  let path = parts.join("/")
   var target = ""
   var kind = 0
   match entry.kind {

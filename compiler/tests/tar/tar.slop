@@ -352,10 +352,57 @@ test "a whole archive unpacked" {
   assert fs.size("${dir}/sizes/513") == Ok(513)
   assert fs.isDir("${dir}/nothing/in/here")
   assert problem(tar.read(data).extract(dir, links: .Create)) == "Clash: `a.txt` isn't unpacked: it's there already, and nothing is replaced"
-  assert problem(tar.read(data).extract(work("few"), links: .Create, maxEntries: 3)) == "OverLimit: `sizes/511`: it has more than 3 entries, which is the `maxEntries` it was given"
+  // `sizes` is made on the way to `sizes/1`, which makes it the fourth.
+  assert problem(tar.read(data).extract(work("few"), links: .Create, maxEntries: 3)) == "OverLimit: `sizes/1`: it has more than 3 entries, which is the `maxEntries` it was given"
   let small = work("small")
   assert problem(tar.read(data).extract(small, links: .Create, maxBytes: 600)) == "OverLimit: `sizes/512`: it comes to more than 600 bytes, which is the `maxBytes` it was given"
   assert fs.exists("${small}/sizes/511") // a tar says nothing ahead, so what came before the limit is there
+}
+
+test "the directories a name goes through count as entries" {
+  let w = tar.writer()
+  let end = tar.writer().finish()
+  let deep = Bytes.join([w.add("a/b/c/d.txt", Bytes("d")), w.add("a/b/e.txt", Bytes("e")), end])
+  assert problem(tar.read(deep).extract(work("deep"), maxEntries: 3)) == "OverLimit: `a/b/c/d.txt`: it has more than 3 entries, which is the `maxEntries` it was given"
+  assert problem(tar.read(deep).extract(work("deep"), maxEntries: 4)) == "OverLimit: `a/b/e.txt`: it has more than 4 entries, which is the `maxEntries` it was given"
+  assert tar.read(deep).extract(work("deep"), maxEntries: 5) == Ok(2)
+  // A directory that's an entry before what's in it is counted once.
+  let made = Bytes.join([w.addDir("a"), w.addDir("a/b"), w.add("a/b/c.txt", Bytes("c")), end])
+  assert tar.read(made).extract(work("made"), maxEntries: 3) == Ok(3)
+  // 2045 parts to a name, four times over, which is 8,180 directories, and over the limit it's given before any is made.
+  let parts = MutList.empty<Bytes>()
+  for n in 0..4 { parts.push(w.add("${n}/${"a/".repeat(2044)}f", Bytes(""))) }
+  parts.push(end)
+  let deeper = work("deeper")
+  assert problem(tar.read(Bytes.join(parts.freeze())).extract(deeper, maxEntries: 1000)).startsWith("OverLimit: `0/a/a/a/")
+  assert fs.list(deeper) == Ok([])
+}
+
+test "a name, or what a link points to, held to a length" {
+  let w = tar.writer()
+  let end = w.finish()
+  let real = typed(0x30, "real", name: "real.txt")
+  let said = "its name is longer than 4096 bytes, which is the `maxNameLength` it was given"
+  for long in [typed(0x4C, "${"a".repeat(4097)}\0"), typed(0x78, paxRecord("path", "a".repeat(4097)))] {
+    let data = Bytes.join([long, real, end])
+    assert problem(tar.read(data).list()) == "OverLimit: `${"a".repeat(4097)}`: ${said}"
+    assert problem(tar.read(data).extract(work("long"), maxNameLength: 8192)) == "OverLimit: `${"a".repeat(4097)}`: ${said}"
+    assert tar.read(data, maxNameLength: 4097).list().map(entries => entries[0].name.length) == Ok(4097)
+  }
+  assert tar.read(Bytes.join([typed(0x4C, "${"a".repeat(4096)}\0"), real, end])).list().isOk()
+  let link = summed(changed(real, 156, [0x32]), 0).slice(0, to: 512)
+  assert problem(tar.read(Bytes.join([typed(0x4B, "${"a".repeat(4097)}\0"), link, end])).list()) == "OverLimit: `real.txt`: ${said}"
+  assert tar.read(Bytes.join([typed(0x4B, "${"a".repeat(4096)}\0"), link, end])).list().isOk()
+  // A long `linkpath` on what isn't a link isn't kept, so it's no matter.
+  assert tar.read(Bytes.join([typed(0x78, paxRecord("linkpath", "a".repeat(5000))), real, end])).list().isOk()
+  assert problem(tar.read(Bytes.join([real, end]), maxNameLength: 7).list()) == "OverLimit: `real.txt`: its name is longer than 7 bytes, which is the `maxNameLength` it was given"
+}
+
+fn paxRecord(key: string, value: string): string {
+  let body = " ${key}=${value}\n"
+  var length = body.length + 1
+  while "${length}".length + body.length != length { length = "${length}".length + body.length }
+  return "${length}${body}"
 }
 
 test "a gzip that expands too far" {

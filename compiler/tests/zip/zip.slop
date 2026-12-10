@@ -277,6 +277,9 @@ test "what unpacking makes and refuses" {
   assert started(out, entry("a/b/file/under", .File)) == "Clash: `a/b/file/under` isn't unpacked: it's there already, and nothing is replaced"
   assert started(out, entry("a/b", .File)) == "Clash: `a/b` isn't unpacked: it's there already, and nothing is replaced"
   assert started(out, entry("a/b/", .Dir)) == "nothing was wrong"
+  assert started(out, entry("a/b/c/D/e", .File)) == "a file"
+  assert started(out, entry("a/b/c/d/f", .File)) == "Clash: `a/b/c/d/f` isn't unpacked: it would be the same file as `a/b/c/D` where the case of letters doesn't count"
+  assert started(out, entry("a/b/C/D/f", .File)) == "Clash: `a/b/C/D/f` isn't unpacked: it would be the same file as `a/b/c` where the case of letters doesn't count"
   assert started(out, entry("./", .Dir)) == "nothing was wrong"
   assert started(out, entry(".", .File)) == "Escapes: `.` isn't unpacked: its name is the directory itself"
   assert started(out, entry("../up", .File)) == "Escapes: `../up` isn't unpacked: its name has a `..` in it"
@@ -309,6 +312,18 @@ test "what unpacking makes and refuses" {
   assert started(strict, entry("hard", .HardLink, target: Some("x"))) == "NotAllowed: `hard` isn't unpacked: it's a hard link, and `links: .Skip` leaves those out or `links: .Create` makes them"
   assert started(strict, entry("12345678901", .File)) == "OverLimit: `12345678901`: its name is longer than 10 bytes, which is the `maxNameLength` it was given"
   assert started(strict, entry("fourth", .File)) == "OverLimit: `fourth`: it has more than 3 entries, which is the `maxEntries` it was given"
+  // A directory a name goes through counts as an entry, unless it was made before.
+  let implied = archive.unpacker(work("implied"), maxEntries: 3).expect("a place to unpack")
+  assert started(implied, entry("a/b/c", .File)) == "a file"
+  assert started(implied, entry("a/b/d", .File)) == "OverLimit: `a/b/d`: it has more than 3 entries, which is the `maxEntries` it was given"
+  let made = archive.unpacker(work("made"), maxEntries: 3).expect("a place to unpack")
+  assert started(made, entry("a", .Dir)) == "nothing was wrong"
+  assert started(made, entry("a/b", .File)) == "a file"
+  assert started(made, entry("a/c", .File)) == "a file"
+  assert started(made, entry("a/d", .File)) == "OverLimit: `a/d`: it has more than 3 entries, which is the `maxEntries` it was given"
+  let deep = archive.unpacker(work("deep"), maxEntries: 100).expect("a place to unpack")
+  assert started(deep, entry("${"a/".repeat(100)}f", .File)) == "OverLimit: `${"a/".repeat(100)}f`: it has more than 100 entries, which is the `maxEntries` it was given"
+  assert fs.list("${env.get("ZIP_WORK") ?? "build/zip/unit"}/deep") == Ok([]) // refused before anything was made
   let skipping = archive.unpacker(work("skipping"), links: .Skip).expect("a place to unpack")
   assert started(skipping, entry("link", .Link, target: Some("/etc"))) == "nothing was wrong"
   assert started(skipping, entry("hard", .HardLink, target: Some("/etc/passwd"))) == "nothing was wrong"

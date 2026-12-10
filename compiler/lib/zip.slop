@@ -345,7 +345,8 @@ pub fn Archive.bytes(self, entry: EntryInfo, maxBytes: int = 64 << 20): Result<B
 
 // Unpacks every entry under `to`, which is created if it doesn't exist, and returns how many there were. It's strict about names, links and what's already
 // there, as `sloppy doc archive` says, and each rejection is one of `archive.Failure`. The limits are checked against what the directory says before anything is written: an
-// entry over 1 MiB that's more than `maxRatio` times its compressed size is an `archive.OverLimit`, and so is more than `maxBytes` in all.
+// entry over 1 MiB that's more than `maxRatio` times its compressed size is an `archive.OverLimit`, and so is more than `maxBytes` in all. A directory a name goes
+// through counts toward `maxEntries` as an entry does, and that's met as it's reached.
 pub fn Archive.extract(self, to: string, links: Links = .Refuse, maxEntries: int = 100000, maxBytes: int = 1 << 30, maxRatio: int = 200, maxNameLength: int = 4096): Result<int, Failure> {
   var total = 0
   if self.entries.length > maxEntries { return Err(OverLimit { entry: None, limit: .Entries, max: maxEntries }) }

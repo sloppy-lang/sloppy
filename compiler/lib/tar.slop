@@ -40,6 +40,7 @@ pub mutable opaque type Reader = {
   source: mutable fn(): Result<Bytes?, Error>,
   maxRatio: int,
   window: int,
+  maxNameLength: int,
   var unzip: Unpacker?,
   var started: bool,
   var ended: bool, // the source has given its last
@@ -56,30 +57,31 @@ pub mutable opaque type Reader = {
 
 // The tar made up of the pieces `next` returns, where `None` is the end: for one that's arriving, such as a download. If it starts as gzip or zstd does, it's
 // decompressed as it's read, and once it has produced more than `maxRatio` times what went in, and over 1 MiB, that's an `archive.OverLimit`. `window` is the most
-// zstd may hold of it, in bytes, as `zstd.decompressor` takes it: Arch's packages need 32 MiB.
-pub fn from(next: mutable fn(): Result<Bytes?, Error>, maxRatio: int = 200, window: int = 8 << 20): Reader {
-  return Reader { source: next, maxRatio, window, unzip: None, started: false, ended: false, done: false, buffer: Bytes(""), at: 0, name: "", left: 0, padding: 0, index: 0, packed: 0, unpacked: 0 }
+// zstd may hold of it, in bytes, as `zstd.decompressor` takes it: Arch's packages need 32 MiB. An entry whose name, or what it links to, is over `maxNameLength`
+// bytes is an `archive.OverLimit` when `next` reaches it, which `list` and `extract` call, whatever limit `extract` is given.
+pub fn from(next: mutable fn(): Result<Bytes?, Error>, maxRatio: int = 200, window: int = 8 << 20, maxNameLength: int = 4096): Reader {
+  return Reader { source: next, maxRatio, window, maxNameLength, unzip: None, started: false, ended: false, done: false, buffer: Bytes(""), at: 0, name: "", left: 0, padding: 0, index: 0, packed: 0, unpacked: 0 }
 }
 
 // The tar in the file at `path`, read 256 KiB at a time, as `from` reads one.
-pub fn open(path: string, maxRatio: int = 200, window: int = 8 << 20): Result<Reader, Failure> {
+pub fn open(path: string, maxRatio: int = 200, window: int = 8 << 20, maxNameLength: int = 4096): Result<Reader, Failure> {
   if let Err(error) = fs.size(path) { return Err(Failed { entry: None, error }) }
   var at = 0
   return Ok(from(() => {
     let piece = try fs.readAt(path, at, 262144)
     at += piece.length
     return Ok(if piece.isEmpty() { None } else { Some(piece) })
-  }, maxRatio: maxRatio, window: window))
+  }, maxRatio: maxRatio, window: window, maxNameLength: maxNameLength))
 }
 
 // The tar that `data` is, as `from` reads one.
-pub fn read(data: Bytes, maxRatio: int = 200, window: int = 8 << 20): Reader {
+pub fn read(data: Bytes, maxRatio: int = 200, window: int = 8 << 20, maxNameLength: int = 4096): Reader {
   var given = false
   return from(() => {
     if given { return Ok(None) }
     given = true
     return Ok(Some(data))
-  }, maxRatio: maxRatio, window: window)
+  }, maxRatio: maxRatio, window: window, maxNameLength: maxNameLength)
 }
 
 // What a compressed tar is read through, a piece at a time.
@@ -97,6 +99,12 @@ fn zstdUnpacker(first: Bytes, window: int): Unpacker? { return None }
 fn Reader.wrong(self, why: string): Failure {
   self.done = true
   return Invalid { entry: if self.name.isEmpty() { None } else { Some(self.name) }, why }
+}
+
+// The entry `next` is at has a name, or links to one, over `maxNameLength`.
+fn Reader.tooLong(self): Failure {
+  self.done = true
+  return OverLimit { entry: Some(self.name), limit: .NameLength, max: self.maxNameLength }
 }
 
 fn Reader.unsupported(self, what: string): Failure {
@@ -316,6 +324,7 @@ pub fn Reader.next(self): Result<EntryInfo?, Failure> {
     }
     let name = archive.$entryName(pax.get("GNU.sparse.name") ?? pax.get("path") ?? longName ?? rawName)
     self.name = name
+    if name.length > self.maxNameLength { return Err(self.tooLong()) }
     if pax.has("GNU.sparse") || pax.has("GNU.sparse.name") {
       self.done = true
       return Err(Unsupported { entry: name, what: "a sparse file" })
@@ -348,6 +357,7 @@ pub fn Reader.next(self): Result<EntryInfo?, Failure> {
       0x4D => return Err(self.unsupported("an archive in several volumes"))
       _ => return Err(self.unsupported("an entry of type ${flag}"))
     }
+    if (kind is .Link || kind is .HardLink) && target.length > self.maxNameLength { return Err(self.tooLong()) }
     if !(kind is .File) { content = 0 }
     self.left = content
     self.padding = padded(content) - content

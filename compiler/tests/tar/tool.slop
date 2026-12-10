@@ -7,6 +7,8 @@
 //   tool fuzz SEED COUNT WORK FILE...           cuts and changed bytes of each FILE, read and unpacked under WORK/jail/inner
 //   tool big-to GIGABYTES COMMAND...            one entry of that size and a small one, made as they go, into the command's input: prints what it said
 //   tool big-from COMMAND...                    the tar the command writes, read as it arrives: each entry's size, and the most memory this ever held
+//   tool memory FILE [DIR]                      lists FILE, or unpacks it in DIR, with the limits given by default: what that said, and how much it grew the most
+//                                               memory this ever held, in kB
 import std/archive
 import std/gzip
 import std/process
@@ -170,6 +172,23 @@ fn peak(): string {
   return line.split(" ").filter(word => !word.isEmpty())[1].trim()
 }
 
+fn kilobytes(): int { return peak().toInt() ?? 0 }
+
+fn held(args: List<string>): Result<string, archive.Failure> {
+  let from = try tar.open(args[1])
+  if let dir = args.get(2) { return Ok("unpacked ${try from.extract(dir)}") }
+  return Ok("listed ${(try from.list()).length}")
+}
+
+fn memory(args: List<string>) {
+  let before = kilobytes()
+  let said = match held(args) {
+    Ok(said) => said
+    Err(problem) => "${kindOf(problem)}: ${problem}"
+  }
+  print("${said.slice(0, to: if said.length < 200 { said.length } else { 200 })}, grew ${kilobytes() - before} kB")
+}
+
 fn bigTo(gigabytes: int, command: List<string>): Result<void> {
   let child = try process.start(command)
   let w = tar.writer()
@@ -210,6 +229,7 @@ fn main(args: List<string>): Result<void> {
     "list" => list(args[1])
     "extract" => extract(args)
     "big-from" => bigFrom(args.slice(1))
+    "memory" => return Ok(memory(args))
     "make" => return make(args[1], args[2])
     "fuzz" => return fuzz(args)
     "big-to" => return bigTo(args[1].toInt() ?? 1, args.slice(2))
