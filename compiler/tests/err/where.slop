@@ -11,6 +11,7 @@ type Day = { month: int, day: int } where self.month >= 1 && self.month <= 12 &&
 type Password(string) where self.length >= 8
 type Short(string) where self.length <= 3
 type Measured = { length: int } where self.length > 0
+type NotLong(string) where !(self.length > 3)
 
 let BAD = Month(13) // error: this isn't a valid `Month`, which has to satisfy `self >= 1 && self <= 12`
 let TOO_SHORT = Password("abc") // error `Password("abc")`: this isn't a valid `Password`, which has to satisfy `self.length >= 8`
@@ -19,6 +20,7 @@ let TWO_BYTES = Short("é") // `.length` counts bytes, and this is 2
 let EMPTY = Measured { length: 0 } // error: this isn't a valid `Measured`, which has to satisfy `self.length > 0`
 let NEEDS_A_FUNCTION = Day { month: 1, day: 2 } // error: a top-level `Day` has to be known to satisfy
 let FINE = Month(12)
+let LONG = NotLong("abcd") // error: this isn't a valid `NotLong`, which has to satisfy `!(self.length > 3)`
 
 fn written(): int {
   let a = Month(0) // error: this isn't a valid `Month`

@@ -2250,7 +2250,9 @@ parse_type_rule :: proc(p: ^Parser, d: ^Type_Decl) {
 		rule_starts, said_before := p.i, len(p.file.diagnostics)
 		d.rule = parse_expr(p)
 		rule_ends := p.i
-		d.rule_text = strings.join(strings.fields(p.file.text[d.rule.pos.offset:d.rule.end]), " ")
+		// To its last token, which a `)` can be that the expression's own end leaves out, as in `!(self.length > 12)`.
+		rule_text_end := max(d.rule.end, rule_ends > rule_starts ? p.tokens[rule_ends - 1].end : 0)
+		d.rule_text = strings.join(strings.fields(p.file.text[d.rule.pos.offset:rule_text_end]), " ")
 		target_is_name := true
 		if d.target != nil do _, target_is_name = d.target.v.(Type_Name)
 		switch {
