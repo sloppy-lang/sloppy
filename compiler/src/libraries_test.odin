@@ -261,6 +261,29 @@ libraries_written_as_a_users_package :: proc(t: ^testing.T) {
 	}
 }
 
+// Every standard library checks where a program imports it, on either engine and with the libraries its add-ons go with, by the rules a user's package is
+// held to: one with a type named as one of the prelude's fails here, and not only in a program that happens to import it.
+@(test)
+every_library_checks_as_a_users_package_would :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	defer free_all(context.temp_allocator)
+	root :: "build/every_library"
+	_ = os.remove_all(root)
+	_ = os.make_directory_all(root)
+	imports: strings.Builder
+	for lib in LIBRARIES do if importable(lib) do fmt.sbprintf(&imports, "import std/%s\n", lib.name)
+	here, _ := os.get_working_directory(context.allocator)
+	sloppy := fmt.tprintf("%s/build/sloppy", here)
+	for engine in ([]string{"sqlite", "postgres"}) {
+		path := fmt.tprintf("%s/every_%s.slop", root, engine)
+		schema := engine == "sqlite" ? "schema sqlite {\n  create table t (id integer primary key) strict;\n}" : "schema {\n  create table t (id bigint primary key);\n}"
+		_ = os.write_entire_file(path, fmt.tprintf("%s\n%s\n\nfn main() {{}}\n", strings.to_string(imports), schema))
+		state, stdout, stderr, _ := exec_through_signals(os.Process_Desc{command = {sloppy, "check", path}})
+		testing.expectf(t, state.exit_code == 0, "%s: exit %d:\n%s%s", path, state.exit_code, stdout, stderr)
+	}
+	_ = os.remove_all(root)
+}
+
 // OpenSSL has Argon2id only from 3.2, and Ubuntu 24.04's is 3.0, where any program that signed or sealed didn't build, as Argon2id was in the same file. It's in
 // a file of its own now, built only for a program that hashes or checks a password, which says what it needs. Each crypto file is compiled here with this OpenSSL's
 // headers, and as with 3.0's: this OpenSSL's, with the names 3.2 added for Argon2id taken out after they're read, which their include guard then keeps out. Every

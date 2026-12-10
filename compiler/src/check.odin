@@ -977,8 +977,8 @@ declare_all :: proc(ast: ^File_AST) {
 			continue
 		}
 		if !d.is_generated do taken_by_import(d.name, d.pos, d.end)
-		// A standard library can have a type of the same name, which its files mean by that name.
-		if info, taken := c.prelude.types[d.name]; taken && !needs_import(info) && !c.in_prelude && c.pkg.lib == nil {
+		// A package can say the prelude's type is its own too, as `std/time` does with `pub alias Duration = Duration`, but not make another of that name.
+		if info, taken := c.prelude.types[d.name]; taken && !needs_import(info) && !c.in_prelude && prelude_alias(d) == nil {
 			error(d.pos, d.end, fmt.tprintf("`%s` is part of the prelude, so that name is taken", d.name))
 			continue
 		}

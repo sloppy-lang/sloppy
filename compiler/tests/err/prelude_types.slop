@@ -1,0 +1,10 @@
+// A type of a program's own can't take the name of one in the prelude, in a program's file, a package of its own or a standard library alike. An alias that
+// says the prelude's type is this file's too is the same type, so it isn't another of that name: `std/time` has `pub alias Duration = Duration`.
+pub alias Duration = Duration
+
+type Shown = { kind: string } // error: `Shown` is part of the prelude, so that name is taken
+
+fn main() {
+  let d: Duration = Duration.seconds(1)
+  print("${d.toMillis()}")
+}
