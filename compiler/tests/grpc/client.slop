@@ -122,6 +122,11 @@ test "a number that doesn't fit its field is a panic that names the field, when 
     (() => shapes.Maps { mixed: Map.empty<int, int>().put(1, -1) }.encode(), "a value of `Maps.mixed` is a fixed32"),
     (() => shapes.WellKnown { aInt32: Some(5000000000) }.encode(), "`WellKnown.aInt32` is an int32"),
     (() => shapes.Pick { choice: Some(shapes.PickChoice.ASint32(5000000000)) }.encode(), "`Pick.choice`'s `ASint32` is a sint32"),
+    (() => shapes.Scalars { aFloat: 1e39 }.encode(), "`Scalars.aFloat` is a float"),
+    (() => shapes.Scalars { aFloat: -1e300 }.encode(), "`Scalars.aFloat` is a float"),
+    (() => shapes.Optionals { aFloat: Some(1e39) }.encode(), "`Optionals.aFloat` is a float"),
+    (() => shapes.Repeateds { aFloat: [1.0, 1e39] }.encode(), "`Repeateds.aFloat` is a float"),
+    (() => shapes.WellKnown { aFloat: Some(1e39) }.encode(), "`WellKnown.aFloat` is a float"),
   ]
   for (write, said) in writes {
     let message = panicOf(write) ?? "no panic"
@@ -131,6 +136,11 @@ test "a number that doesn't fit its field is a panic that names the field, when 
 
 test "the ends of each narrow field's range are written, and a negative int32 is ten bytes" {
   assert panicOf(() => shapes.Scalars { aInt32: -2147483648, aUint32: 4294967295, aFixed32: 4294967295, aSfixed32: -2147483648, aUint64: 9223372036854775807 }.encode()) == None
+  // A float's largest, and a number past it that rounds to it, an infinity and a NaN are each written, and read back as themselves.
+  for value in [3.4028234663852886e38, -3.4028235e38, 1.0 / 0.0, -1.0 / 0.0, 0.0 / 0.0] {
+    let back = shapes.Scalars.decode(shapes.Scalars { aFloat: value }.encode()) else e { panic("${e}") }
+    assert back.aFloat.bits32() == value.bits32()
+  }
   assert shapes.Scalars { aInt32: -1 }.encode().length == 11
 }
 

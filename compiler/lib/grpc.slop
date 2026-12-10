@@ -1483,6 +1483,13 @@ pub fn fitted(value: int, low: int, high: int, kind: string, field: string): int
   return value
 }
 
+// `value`, written to a `float` field, which holds binary32: a finite number too large for one, which every reader would read as an infinity,
+// is the program's mistake, a panic as `fitted` has. An infinity or a NaN given as one is written as it is.
+pub fn fittedFloat(value: float, field: string): float {
+  if value.isFinite() && (value.bits32() & 0x7FFFFFFF) == 0x7F800000 { panic("${field} is a float, and was set to a number that doesn't fit one") }
+  return value
+}
+
 pub fn wrapper(write: fn(binary.Writer)): Bytes { // a wrapper type's bytes, of what `write` writes
   let inner = binary.writer()
   write(inner)
@@ -1773,6 +1780,7 @@ fn fitting(s: proto.Scalar, value: string, field: string): string {
     .Fixed32 => ("0", "4294967295", "a fixed32")
     .Uint64 => ("0", "9223372036854775807", "a uint64")
     .Fixed64 => ("0", "9223372036854775807", "a fixed64")
+    .Float => return "grpc.fittedFloat(${value}, \"${field}\")"
     _ => return value
   }
   return "grpc.fitted(${value}, ${low}, ${high}, \"${kind}\", \"${field}\")"
@@ -1784,7 +1792,7 @@ fn scalarWrite(s: proto.Scalar, value: string, into: string, field: string): str
   let fitted = fitting(s, value, field)
   return match s {
     .Double => "${into}.f64le(${value})"
-    .Float => "${into}.f32le(${value})"
+    .Float => "${into}.f32le(${fitted})"
     .Sint32 | .Sint64 => "${into}.varint(${fitted})"
     .Fixed32 => "${into}.u32le(${fitted})"
     .Sfixed32 => "${into}.u32le(${fitted} & 4294967295)"
