@@ -6,6 +6,7 @@ import "core:hash"
 import "core:log"
 import "core:os"
 import "core:slice"
+import "core:strconv"
 import "core:strings"
 import "core:testing"
 import "core:time"
@@ -254,8 +255,10 @@ libraries_written_as_a_users_package :: proc(t: ^testing.T) {
 }
 
 // OpenSSL has Argon2id only from 3.2, and Ubuntu 24.04's is 3.0, where any program that signed or sealed didn't build, as Argon2id was in the same file. It's in
-// a file of its own now, built only for a program that hashes or checks a password, which says what it needs. Each file is compiled here as with 3.0's headers:
-// this OpenSSL's, with the names 3.2 added for Argon2id taken out after they're read, which their include guard then keeps out.
+// a file of its own now, built only for a program that hashes or checks a password, which says what it needs. Each crypto file is compiled here with this OpenSSL's
+// headers, and as with 3.0's: this OpenSSL's, with the names 3.2 added for Argon2id taken out after they're read, which their include guard then keeps out. Every
+// one but Argon2id's compiles with both. Argon2id's stops with the older ones, and with this OpenSSL's it compiles where it's 3.2 or newer, as pkg-config says,
+// and stops where it's older, as on Ubuntu 24.04, which the log says.
 @(test)
 only_argon2id_needs_openssl_3_2 :: proc(t: ^testing.T) {
 	context.allocator = context.temp_allocator
@@ -265,6 +268,21 @@ only_argon2id_needs_openssl_3_2 :: proc(t: ^testing.T) {
 		log.warnf("skipped: pkg-config finds no libcrypto, so OpenSSL's C can't be compiled here")
 		return
 	}
+	_, said_version, _, _ := exec_through_signals(os.Process_Desc{command = {"pkg-config", "--modversion", "libcrypto"}})
+	version := strings.trim_space(string(said_version))
+	numbers := strings.split(version, ".")
+	major, major_ok := strconv.parse_int(numbers[0])
+	minor, minor_ok := strconv.parse_int(len(numbers) > 1 ? numbers[1] : "")
+	if !major_ok || !minor_ok {
+		testing.expectf(t, false, "pkg-config says libcrypto's version is %q", version)
+		return
+	}
+	has_argon2id := major > 3 || major == 3 && minor >= 2
+	others := make([dynamic]string)
+	files, _ := os.read_all_directory_by_path("lib", context.allocator)
+	for file in files do if strings.has_prefix(file.name, "sl_crypto") && strings.has_suffix(file.name, ".c") && file.name != "sl_crypto_argon2.c" do append(&others, file.name)
+	slice.sort(others[:])
+	testing.expectf(t, slice.contains(others[:], "sl_crypto_openssl.c"), "lib has no sl_crypto_openssl.c, only %v", others)
 	cc := os.get_env("SLOPPY_CC", context.temp_allocator)
 	if cc == "" do cc = "clang"
 	dir := "build/argon2_headers"
@@ -280,13 +298,21 @@ only_argon2id_needs_openssl_3_2 :: proc(t: ^testing.T) {
 		state, _, stderr, _ := exec_through_signals(os.Process_Desc{command = command[:]})
 		return state.exit_code == 0, string(stderr)
 	}
-	for file in ([]string{"sl_crypto_openssl.c", "sl_crypto_argon2.c"}) {
+	NEEDS :: "are Argon2id, which OpenSSL has from 3.2"
+	for file in others {
 		ok, said := compiles(cc, string(cflags), dir, file, false)
-		testing.expectf(t, ok, "%s doesn't compile with this OpenSSL:\n%s", file, said)
+		testing.expectf(t, ok, "%s doesn't compile with OpenSSL %s:\n%s", file, version, said)
+		ok, said = compiles(cc, string(cflags), dir, file, true)
+		testing.expectf(t, ok, "%s doesn't compile with OpenSSL 3.0's headers:\n%s", file, said)
 	}
-	ok, said := compiles(cc, string(cflags), dir, "sl_crypto_openssl.c", true)
-	testing.expectf(t, ok, "signatures and AES-GCM don't compile with OpenSSL 3.0's headers:\n%s", said)
+	ok, said := compiles(cc, string(cflags), dir, "sl_crypto_argon2.c", false)
+	if has_argon2id {
+		testing.expectf(t, ok, "sl_crypto_argon2.c doesn't compile with OpenSSL %s:\n%s", version, said)
+	} else {
+		testing.expectf(t, !ok && strings.contains(said, NEEDS), "sl_crypto_argon2.c with OpenSSL %s, older than 3.2, should stop and say what it needs:\n%s", version, said)
+		log.warnf("not checked: that sl_crypto_argon2.c compiles with OpenSSL 3.2 or newer, as this one is %s, and it stops there, saying it needs 3.2, as it should", version)
+	}
 	ok, said = compiles(cc, string(cflags), dir, "sl_crypto_argon2.c", true)
-	testing.expectf(t, !ok && strings.contains(said, "are Argon2id, which OpenSSL has from 3.2"), "Argon2id with OpenSSL 3.0's headers should say what it needs:\n%s", said)
+	testing.expectf(t, !ok && strings.contains(said, NEEDS), "Argon2id with OpenSSL 3.0's headers should say what it needs:\n%s", said)
 	_ = os.remove_all(dir)
 }
