@@ -1179,16 +1179,29 @@ main {
   overflow-y: auto;
 }
 
+/* The menu is a popover, for a phone: see below. Here it's never opened and always there, so what a browser gives a popover is taken back:
+   hidden until it's open, in the window's middle, as wide and tall as what's in it, with a border and a ground and colour of its own. */
 .reading > nav {
   grid-column: 1;
   grid-row: 1;
   display: flex;
   flex-direction: column;
   gap: 22px;
+  inset: var(--top) auto auto;
+  width: auto;
+  height: auto;
   /* It scrolls on its own, which would cut off the ten pixels a page's pill reaches out: its box reaches out as far, and no further. */
-  margin-inline: -10px;
+  margin: 0 -10px;
   padding: 0 10px 8px;
+  border: 0;
+  background: none;
+  color: inherit;
   font-size: 14px;
+}
+
+/* The button that opens it, which only a phone has. */
+.reading > .menu {
+  display: none;
 }
 
 .reading > nav div {
@@ -1344,30 +1357,152 @@ main {
   }
 }
 
-/* On a phone the menu is above the page, a line for each group, its name and then its pages side by side. */
+/* On a phone the page starts with a button that says where it is, its group and its name, and the menu opens from it: a card under the
+   bar, over the page, as what the search finds is, which scrolls on its own. A press outside it shuts it. */
 @media (max-width: 900px) {
   .reading {
     grid-template-columns: minmax(0, 1fr);
-    gap: 24px;
+    gap: 20px;
+  }
+
+  .reading > .menu {
+    grid-column: 1;
+    grid-row: 1;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    height: 44px;
+    padding: 0 12px 0 14px;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--card);
+    color: var(--strong);
+    font: 500 15px/20px "Geist Variable", sans-serif;
+    text-align: left;
+    cursor: pointer;
+    transition:
+      background-color 140ms ease-out,
+      scale 160ms ease-out;
+  }
+
+  .reading > .menu:active {
+    scale: 0.985;
+    transition-duration: 70ms;
+  }
+
+  .reading > .menu span {
+    flex-shrink: 0;
+    color: var(--faint);
+    font-weight: 400;
+  }
+
+  .reading > .menu b {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 500;
+  }
+
+  .library > .menu b {
+    font: 500 14px/20px "JetBrains Mono Variable", monospace;
+  }
+
+  .reading > .menu svg {
+    flex-shrink: 0;
+    color: var(--muted);
+    transition: rotate 200ms cubic-bezier(0.3, 0.9, 0.4, 1);
+  }
+
+  .reading:has(> nav:popover-open) > .menu svg {
+    rotate: 180deg;
+  }
+
+  /* A browser with no popovers knows nothing of `:popover-open`, drops this, and has the menu above the page, a row for each page, and no
+     button that would open nothing. */
+  .reading > nav:not(:popover-open) {
+    display: none;
+  }
+
+  @supports not selector(:popover-open) {
+    .reading > .menu {
+      display: none;
+    }
   }
 
   .reading > nav {
     position: static;
     max-height: none;
     overflow: visible;
-    gap: 6px;
-  }
-
-  .reading > nav div {
-    flex-direction: row;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: 2px 14px;
-  }
-
-  .reading > nav b {
-    width: 84px;
+    gap: 14px;
     margin: 0;
+    padding: 0;
+    font-size: 15px;
+  }
+
+  .reading > nav:popover-open {
+    position: fixed;
+    inset: calc(var(--bar-end) + 10px) calc(var(--edge) - var(--bar-out)) auto;
+    /* On a tablet it's no wider than a list of names needs, at the page's left. */
+    max-width: 480px;
+    max-height: calc(100vh - var(--bar-end) - 10px - var(--gutter));
+    max-height: calc(100dvh - var(--bar-end) - 10px - var(--gutter));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 14px 16px 12px;
+    border: 1px solid var(--border);
+    border-radius: 18px;
+    background: var(--card);
+    box-shadow: var(--lift);
+    /* It comes down a little from the bar as it opens, and is just gone when it's shut. */
+    transition:
+      opacity 160ms ease-out,
+      translate 200ms cubic-bezier(0.3, 0.9, 0.4, 1);
+
+    @starting-style {
+      opacity: 0;
+      translate: 0 -8px;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .reading > .menu,
+    .reading > .menu svg,
+    .reading > nav:popover-open {
+      transition: none;
+    }
+  }
+
+  /* The page under it is further off while it's open. */
+  .reading > nav::backdrop {
+    background: color-mix(in srgb, var(--ground) 55%, transparent);
+  }
+
+  .reading > nav a {
+    min-height: 40px;
+  }
+
+  /* A package's name is short, so they're side by side, as many as fit. */
+  .library > nav div {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(92px, 1fr));
+    gap: 2px 16px;
+  }
+
+  .library > nav b {
+    grid-column: 1 / -1;
+  }
+
+  .library > nav a {
+    min-height: 38px;
+    font-size: 14px;
+  }
+
+  /* The button says the page's group, so the page doesn't say it again over its title. */
+  .docs .over {
+    display: none;
   }
 
   .reading > article {
@@ -2944,6 +3079,15 @@ html {
   .search .found {
     top: calc(100% - 6px);
     width: 100%;
+  }
+}
+
+/* Where a finger is what points, a browser may zoom in on a field it's typing into when the field's text is under 16px, and stay
+   zoomed: Safari on a phone does. The search's is 16px there. Code that's edited stays the size of code that isn't: see the
+   viewport in Base.astro. */
+@media (pointer: coarse) {
+  .search input {
+    font-size: 16px;
   }
 }
 

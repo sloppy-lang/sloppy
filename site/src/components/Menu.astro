@@ -1,0 +1,39 @@
+---
+// The menu of a part of the site, on the left of a page to read: its groups, each with its pages, and the open one marked. At a phone's
+// width there's no left: the page starts with a button that says where it is, the group and the page, and the menu opens from it over the
+// page. It's a popover, so the browser opens and shuts it, at a press outside it or Escape, and the button says which to what reads it out.
+// A browser with no popovers shows the menu above the page.
+export type Group = { name: string; pages: { href: string; title: string }[] };
+
+const { groups, at, label } = Astro.props as { groups: Group[]; at: string; label: string };
+const group = groups.find(group => group.pages.some(page => page.href === at));
+const here = group?.pages.find(page => page.href === at);
+---
+
+<button class="menu" type="button" popovertarget="menu" aria-label={`${label}: ${here?.title ?? ""}`}>
+  {group && <span>{group.name}</span>}
+  <b>{here?.title ?? label}</b>
+  <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"></path></svg>
+</button>
+<nav id="menu" popover aria-label={label}>
+  {
+    groups.map(group => (
+      <div>
+        <b>{group.name}</b>
+        {group.pages.map(page => <a href={page.href} aria-current={page.href === at ? "page" : undefined}>{page.title}</a>)}
+      </div>
+    ))
+  }
+</nav>
+
+<script>
+  const menu = document.querySelector<HTMLElement>("#menu[popover]");
+  // Opened, it starts at the page that's open, which can be a long way down it.
+  menu?.addEventListener("toggle", event => {
+    if ((event as ToggleEvent).newState === "open") menu.querySelector('[aria-current="page"]')?.scrollIntoView({ block: "center" });
+  });
+  const shut = () => menu?.matches(":popover-open") && menu.hidePopover();
+  // A window made wide has the menu on its left again, and a page come back to is as it was before the menu was opened.
+  matchMedia("(max-width: 900px)").addEventListener("change", shut);
+  addEventListener("pagehide", shut);
+</script>

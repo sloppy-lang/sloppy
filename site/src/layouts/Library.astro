@@ -2,6 +2,7 @@
 // A package of the library: every package by its shelf on the left, the page, and on the right what the page has in it, with what's on
 // screen marked. It's the shape of a page of docs, with packages for the docs' menu.
 import Base from "./Base.astro";
+import Menu from "../components/Menu.astro";
 import Toc from "../components/Toc.astro";
 import { pageOf, parts, shortName } from "../names";
 import { shelves } from "../shelves";
@@ -13,24 +14,13 @@ const toc = parts(pkg).map(part => ({
   text: part.title,
   items: part.id === "values" ? [] : part.entries.map(entry => ({ href: `#${shortName(pkg, entry)}`, text: shortName(pkg, entry) })),
 }));
+// Every package by its shelf, which is the menu's groups.
+const groups = shelves().map(shelf => ({ name: shelf.name, pages: shelf.packages.map(each => ({ href: pageOf(each.name), title: each.name })) }));
 ---
 
 <Base title={pkg}>
   <div class="reading library">
-    <nav>
-      {
-        shelves().map(shelf => (
-          <div>
-            <b>{shelf.name}</b>
-            {shelf.packages.map(each => (
-              <a href={pageOf(each.name)} aria-current={each.name === pkg ? "page" : undefined}>
-                {each.name}
-              </a>
-            ))}
-          </div>
-        ))
-      }
-    </nav>
+    <Menu groups={groups} at={pageOf(pkg)} label="Library" />
     <article>
       <slot />
     </article>

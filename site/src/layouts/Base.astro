@@ -38,6 +38,11 @@ const places = [
         const theme = localStorage.getItem("theme");
         if (theme) document.documentElement.dataset.theme = theme;
       } catch {}
+      // Safari on a phone or a tablet zooms in on what's typed into when its text is under 16px, which code is, and stays zoomed. It
+      // doesn't when the page says it's never bigger than it is, and there that stops no one pinching it bigger, which it would in
+      // another browser: so it's said only to Safari there. A tablet's says it's a Mac, with more than one finger.
+      if (/iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1))
+        document.querySelector("meta[name=viewport]").content += ", maximum-scale=1";
     </script>
   </head>
   <body class:list={[{ app }]}>

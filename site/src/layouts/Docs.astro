@@ -1,8 +1,9 @@
 ---
-// A page of docs: the menu, by group, with the open page marked, the page and the pages before and after it in the menu, and on the right
+// A page of docs: the menu, by group, with the open page marked (see Menu.astro), the page and the pages before and after it in the menu, and on the right
 // its headings, with what's on screen marked. `at` is the page's place in the menu, and `headings` are the page's, as Astro found them.
 import type { MarkdownHeading } from "astro";
 import Base from "./Base.astro";
+import Menu from "../components/Menu.astro";
 import Toc, { type Part } from "../components/Toc.astro";
 import { menu } from "../menu";
 
@@ -25,16 +26,7 @@ for (const heading of headings) {
 
 <Base title={title}>
   <div class="reading docs">
-    <nav>
-      {
-        groups.map(group => (
-          <div>
-            <b>{group.name}</b>
-            {group.pages.map(page => <a href={page.href} aria-current={page.href === at ? "page" : undefined}>{page.title}</a>)}
-          </div>
-        ))
-      }
-    </nav>
+    <Menu groups={groups} at={at} label="Docs" />
     <article>
       {group && <p class="over">{group.name}</p>}
       <h1>{title}</h1>
