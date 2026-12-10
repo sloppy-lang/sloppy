@@ -90,14 +90,22 @@ typedef struct Conn {
     int64_t window, first_window;
     Slot slots[SLOTS];
     int open, pings_acked, asked_deaf;
-    /* How many streams it allows at once, and what that becomes once the client acknowledges the SETTINGS that said so, or -1. */
-    int limit, next_limit;
+    /* How many streams it allows at once, and the limits SETTINGS have said since that the client hasn't acknowledged, oldest first: each holds once it's
+     * acknowledged, and ACKs come in the order of what they acknowledge, so a second can be said before the first is acknowledged. */
+    int limit, coming[8], coming_count;
     uint32_t last_stream; /* the highest the client has opened, for a GOAWAY that lets all of those finish */
     uint32_t reset_ids[16]; /* the streams the client has reset on this connection, for `/flood-closed` */
     int reset_count;
     _Atomic int64_t deaf_until; /* nothing's read off the socket before then, on a clock of milliseconds */
     HpackDecoder decoder;
 } Conn;
+
+/* A limit on streams that the SETTINGS about to be sent say, which holds once the client acknowledges them. */
+static void limit_coming(Conn *c, int limit) {
+    pthread_mutex_lock(&c->state);
+    if (c->coming_count < (int)(sizeof c->coming / sizeof c->coming[0])) c->coming[c->coming_count++] = limit;
+    pthread_mutex_unlock(&c->state);
+}
 
 static pthread_mutex_t counts = PTHREAD_MUTEX_INITIALIZER;
 static int count_get, count_post, count_put, count_conns, count_resets, count_peak, count_over, count_once;
@@ -123,12 +131,12 @@ static void pause_ms(int ms) {
 
 /*
  * What a test can wait for rather than for time to pass, each counted from the start and never set back, unlike `/counts`: requests that have come and
- * been taken (`asked`), SETTINGS that changed a limit and have been acknowledged (`acked`), GOAWAYs sent (`goaway`), handshakes finished (`shaken`), and how
- * often the gate has been opened (`gate`). The `control` port answers `/seen/NAME/N` once NAME has come to N, or with `never` and what it is after 10 s, and
- * `/open` opens the gate. A path can wait for those too, where it says how long to wait (`when`).
+ * been taken (`asked`), SETTINGS that changed a limit and have been acknowledged (`acked`), GOAWAYs sent (`goaway`), handshakes finished (`shaken`), how
+ * often the gate has been opened (`gate`), and event streams `/events-end` has ended (`ended`). The `control` port answers `/seen/NAME/N` once NAME has
+ * come to N, or with `never` and what it is after 10 s, and `/open` opens the gate. A path can wait for those too, where it says how long to wait (`when`).
  */
-enum { EV_ASKED, EV_ACKED, EV_GOAWAY, EV_SHAKEN, EV_GATE, EVENTS };
-static const char *const EVENT_NAMES[EVENTS] = {"asked", "acked", "goaway", "shaken", "gate"};
+enum { EV_ASKED, EV_ACKED, EV_GOAWAY, EV_SHAKEN, EV_GATE, EV_ENDED, EVENTS };
+static const char *const EVENT_NAMES[EVENTS] = {"asked", "acked", "goaway", "shaken", "gate", "ended"};
 static int64_t events[EVENTS];
 static pthread_mutex_t events_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t events_changed = PTHREAD_COND_INITIALIZER;
@@ -380,6 +388,13 @@ static void closing(Conn *c) {
     shutdown(c->fd, SHUT_RDWR);
 }
 
+/* Holds back what's written next until `closing`, which sends it with the close, so that the client reads both at once, however long this thread is kept from
+ * running in between. The kernel lets it go after 200 ms if the close hasn't come. */
+static void corked(Conn *c) {
+    const int on = 1;
+    setsockopt(c->fd, IPPROTO_TCP, TCP_CORK, &on, sizeof on);
+}
+
 typedef struct Asked {
     Conn *c;
     Live *live;
@@ -461,7 +476,7 @@ static void answer(Conn *c, uint32_t stream, const char *method, const char *pat
     Block *b = calloc(1, sizeof *b);
     long long n = 0;
     int limit = 0, then = 2;
-    char when[16] = "", later[16] = ""; /* how long it waits, as `wait_as` reads it */
+    char when[16] = "", later[16] = "", last[16] = ""; /* how long it waits, as `wait_as` reads it */
     char text[512];
     static char block[1 << 16];
     if (strncmp(path, "/count/", 7) == 0) counted(method);
@@ -511,9 +526,7 @@ static void answer(Conn *c, uint32_t stream, const char *method, const char *pat
         /* SETTINGS with another limit on streams, which holds once the client has acknowledged it, and then the answer, 400 ms later unless it says
          * otherwise. The second closes the connection 300 ms after that, and the third says GOAWAY then and leaves it open. */
         bool came = wait_as(when, since);
-        pthread_mutex_lock(&c->state);
-        c->next_limit = limit;
-        pthread_mutex_unlock(&c->state);
+        limit_coming(c, limit);
         uint8_t setting[6];
         h2_write_setting(setting, H2_SET_MAX_STREAMS, (uint32_t)limit);
         frame(c, 6, H2_SETTINGS, 0, 0, setting, 6);
@@ -532,23 +545,21 @@ static void answer(Conn *c, uint32_t stream, const char *method, const char *pat
             goaway(c, last, H2_NO_ERROR);
         }
     } else if (sscanf(path, "/lower-end-close/%15[^/]/%d", when, &limit) == 2) {
-        /* A limit of `limit` at once, and then the end of this stream and the connection closed. */
-        pthread_mutex_lock(&c->state);
-        c->next_limit = limit;
-        pthread_mutex_unlock(&c->state);
+        /* A limit of `limit` at once, and then the end of this stream and the connection closed, which come together. */
+        limit_coming(c, limit);
         uint8_t setting[6];
         h2_write_setting(setting, H2_SET_MAX_STREAMS, (uint32_t)limit);
         frame(c, 6, H2_SETTINGS, 0, 0, setting, 6);
         const bool came = wait_as(when, since);
         uncount(c, stream);
+        corked(c);
         head_only(c, stream, since, came, true);
         closing(c);
     } else if (sscanf(path, "/raise-lower/%15[^/]/%d/%d", when, &limit, &then) == 3 || sscanf(path, "/raise-lower/%15[^/]/%d", when, &limit) == 2) {
         /* SETTINGS raising the limit to `limit` and then SETTINGS putting it at `then`, 2 unless it's said, in one write, and the answer 400 ms after. */
         const bool came = wait_as(when, since);
-        pthread_mutex_lock(&c->state);
-        c->next_limit = then;
-        pthread_mutex_unlock(&c->state);
+        limit_coming(c, limit);
+        limit_coming(c, then);
         uint8_t both[30];
         h2_write_head(both, 6, H2_SETTINGS, 0, 0);
         h2_write_setting(both + H2_FRAME_HEAD, H2_SET_MAX_STREAMS, (uint32_t)limit);
@@ -564,9 +575,7 @@ static void answer(Conn *c, uint32_t stream, const char *method, const char *pat
         if (head_only(c, stream, since, true, false)) {
             const bool came = wait_as(when, since);
             uncount(c, stream);
-            pthread_mutex_lock(&c->state);
-            c->next_limit = limit;
-            pthread_mutex_unlock(&c->state);
+            limit_coming(c, limit);
             uint8_t wire[64];
             h2_write_head(wire, 4, H2_DATA, H2_END_STREAM, stream);
             memcpy(wire + H2_FRAME_HEAD, came ? "done" : "late", 4);
@@ -596,23 +605,21 @@ static void answer(Conn *c, uint32_t stream, const char *method, const char *pat
         if (headers(c, stream, b, false) && data(c, stream, "data: hi\n\n", 10, false)) {
             wait_as(when, since);
             uncount(c, stream);
-            data(c, stream, "", 0, true);
+            if (data(c, stream, "", 0, true)) happened(EV_ENDED);
         }
-    } else if (sscanf(path, "/zero-then/%15[^/]/%d/%15[^/]", when, &limit, later) >= 2) {
+    } else if (sscanf(path, "/zero-then/%15[^/]/%d/%15[^/]/%15[^/]", when, &limit, later, last) >= 2) {
         /* A limit of none after a while, and after as long again, or as `later` says, `limit`, each holding once the client has acknowledged it; then
-         * the answer. */
+         * the answer, 100 ms later unless `last` says otherwise. */
         bool came = true;
         for (int step = 0; step < 2; step++) {
             came = wait_as(step == 0 || !later[0] ? when : later, since) && came;
             const int now = step == 0 ? 0 : limit;
-            pthread_mutex_lock(&c->state);
-            c->next_limit = now;
-            pthread_mutex_unlock(&c->state);
+            limit_coming(c, now);
             uint8_t setting[6];
             h2_write_setting(setting, H2_SET_MAX_STREAMS, (uint32_t)now);
             frame(c, 6, H2_SETTINGS, 0, 0, setting, 6);
         }
-        pause_ms(100);
+        came = wait_as(last[0] ? last : "100", since) && came;
         uncount(c, stream);
         say_conn(c, stream, since, came);
     } else if (sscanf(path, "/end-then-lower/%15[^/]/%d", when, &limit) == 2) {
@@ -620,9 +627,7 @@ static void answer(Conn *c, uint32_t stream, const char *method, const char *pat
          * never came. */
         const bool came = wait_as(when, since);
         uncount(c, stream);
-        pthread_mutex_lock(&c->state);
-        c->next_limit = limit;
-        pthread_mutex_unlock(&c->state);
+        limit_coming(c, limit);
         field(b, ":status", came ? "200" : "504");
         field(b, "content-length", "0");
         uint8_t wire[256];
@@ -902,7 +907,7 @@ static void answer(Conn *c, uint32_t stream, const char *method, const char *pat
         atomic_store(&few_refusals, limit);
         say(c, stream, "%d", limit);
     } else if (sscanf(path, "/head-then-close/%15[^/]", when) == 1) {
-        /* The head at once, and later the end of this stream and the connection closed, in one write. */
+        /* The head at once, and later the end of this stream and the connection closed, which come together. */
         field(b, ":status", "200");
         if (headers(c, stream, b, false)) {
             wait_as(when, since);
@@ -910,6 +915,7 @@ static void answer(Conn *c, uint32_t stream, const char *method, const char *pat
             uint8_t wire[H2_FRAME_HEAD + 4];
             h2_write_head(wire, 4, H2_DATA, H2_END_STREAM, stream);
             memcpy(wire + H2_FRAME_HEAD, "done", 4);
+            corked(c);
             put(c, wire, sizeof wire);
             closing(c);
         }
@@ -1403,9 +1409,11 @@ static void *serve(void *arg) {
             at += (size_t)size;
             if (f.type == H2_SETTINGS && (f.flags & H2_ACK)) {
                 pthread_mutex_lock(&c->state);
-                const bool changed = c->next_limit >= 0;
-                if (changed) c->limit = c->next_limit;
-                c->next_limit = -1;
+                const bool changed = c->coming_count > 0;
+                if (changed) {
+                    c->limit = c->coming[0];
+                    memmove(c->coming, c->coming + 1, (size_t)--c->coming_count * sizeof c->coming[0]);
+                }
                 pthread_mutex_unlock(&c->state);
                 if (changed) happened(EV_ACKED);
             } else if (f.type == H2_SETTINGS) {
@@ -1682,7 +1690,7 @@ int main(int argc, char **argv) {
             c->refs = 1;
             c->window = c->first_window = H2_DEFAULT_WINDOW;
             c->limit = mode == MODE_FEW ? atomic_load(&few_limit) : mode == MODE_NONE ? 0 : 1 << 30;
-            c->next_limit = -1;
+            c->coming_count = 0;
             pthread_mutex_init(&c->ssl_lock, NULL);
             pthread_mutex_init(&c->write_turn, NULL);
             pthread_mutex_init(&c->state, NULL);
