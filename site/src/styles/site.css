@@ -3083,7 +3083,7 @@ html {
 }
 
 /* Where a finger is what points, a browser may zoom in on a field it's typing into when the field's text is under 16px, and stay
-   zoomed: Safari on a phone does. The search's is 16px there. Code that's edited stays the size of code that isn't: see the
+   zoomed: every browser on an iPhone does. The search's is 16px there. Code that's edited stays the size of code that isn't: see the
    viewport in Base.astro. */
 @media (pointer: coarse) {
   .search input {
