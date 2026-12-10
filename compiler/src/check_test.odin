@@ -4301,8 +4301,14 @@ lld_that_only_clang_finds_still_links :: proc(t: ^testing.T) {
 		_, stdout, _, _ := exec_through_signals(os.Process_Desc{command = {out}})
 		testing.expectf(t, string(stdout) == "[2, 4, 6]\n", "%v: %q", flags, string(stdout))
 		binary, _ := os.read_entire_file(out, context.allocator)
-		// lld says so in what it links, in `.comment`, and GNU ld doesn't.
-		testing.expectf(t, strings.contains(string(binary), "Linker: LLD"), "%v wasn't linked by lld", flags)
+		// lld says so in what it links, in `.comment`, and GNU ld doesn't: "Linker: LLD 22.1.8", or with the vendor first where it's set, as
+		// Ubuntu's lld-18 has "Linker: Ubuntu LLD 18.1.3".
+		linker := ""
+		if at := strings.index(string(binary), "Linker: "); at >= 0 {
+			linker = string(binary[at:])
+			if end := strings.index_byte(linker, 0); end >= 0 do linker = linker[:end]
+		}
+		testing.expectf(t, strings.contains(linker, "LLD "), "%v wasn't linked by lld: its .comment says %q", flags, linker)
 	}
 	thin := 0
 	for file in cache_entries(cache) do if strings.contains(file.name, "-thin-") && strings.has_suffix(file.name, ".c") do thin += 1
