@@ -82,11 +82,12 @@ for flavour in --sanitize "" --release; do
     check "MutBytes${flavour:+ with $flavour}: pushed, read back, set, sliced, frozen with and without a copy, looped over, and what panics" as_expected tests/run/mut_bytes.slop
 done
 
-# Out of memory, with the address space limited, which ASan can't run in.
+# Out of memory, with the address space limited, which ASan can't run in, and the stack's limit at 8 MiB, as a larger one that isn't unlimited is set
+# aside for each thread.
 for flavour in "" --release; do
     built "$flavour" tests/bytes/no_memory.slop
     [ "$code" = 0 ] && {
-        (ulimit -v 600000 && exec "$work/program") >"$work/out" 2>"$work/err"
+        (ulimit -s 8192 && ulimit -v 600000 && exec "$work/program") >"$work/out" 2>"$work/err"
         code=$?
     }
     check "a MutBytes that can't get memory panics, and it's caught${flavour:+, with $flavour}" as_expected tests/bytes/no_memory.slop
