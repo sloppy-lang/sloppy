@@ -994,6 +994,8 @@ let LOOKED_AT = 10000
 let DEAD_LOOKED_AT = 100000
 let PENDING_INDEXED = 100000
 
+// tests/run/queue_plans.slop has the plan of each statement here, with statistics and without, and fails when one changes here and not there.
+
 // Jobs newest first, by id, a page at a time: those with an id below `before`, at most `limit`, in `state`, in `queue` and of `kind` where each is given.
 // A page costs the same however many jobs there are:
 //
@@ -1031,7 +1033,10 @@ fn runningPage(db: Db, queue: string?, kind: string?, below: int, limit: int): R
 // Counting at most one more than may wait reads that many entries of the index workers claim from, and only those. While no more wait, the page sorts
 // their ids, which the index has, and reads only the rows it lists: a row's last error is stored after its payload.
 fn pendingPage(db: Db, queue: string?, kind: string?, below: int, limit: int): Result<Listing, DbError> {
-  let waiting = try db.sql { select count(*) from (select 1 from queue_job where state = 'pending' limit ${PENDING_INDEXED + 1}) as w }
+  // In the index's order, so the count reads the index on either engine rather than whatever a planner expects to stop early in.
+  let waiting = try db.sql {
+    select count(*) from (select 1 from queue_job where state = 'pending' order by queue, priority desc, run_at, id limit ${PENDING_INDEXED + 1}) as w
+  }
   if waiting > PENDING_INDEXED { return windowPage(db, "pending", queue, kind, below, limit) }
   let stored = try db.sql<ListedStored> {
     select id, queue, kind, state, priority, attempt, run_at, finished_at, substr(last_error, 1, 1000) as last_error, octet_length(payload) as payload_bytes
@@ -1069,11 +1074,20 @@ fn deadPage(db: Db, queue: string?, kind: string?, below: int, limit: int): Resu
       ) as looked
     }
   }
+  // The ids come from the index of dead jobs, below `below` only, and `+id` keeps `reach.lowest` from being a second bound on it: with both, a database
+  // that has statistics, as after `ANALYZE`, is read by its primary key instead, through every newer job that isn't dead. If dead jobs are deleted
+  // between the two statements, the ids go on past `reach.lowest` to the next 100,000, which takes longer and isn't wrong.
   let stored = try db.sql<ListedStored> {
     select id, queue, kind, state, priority, attempt, run_at, finished_at, substr(last_error, 1, 1000) as last_error, octet_length(payload) as payload_bytes
     from queue_job
-    where state = 'dead' and id >= ${reach.lowest} and id < ${below} and (${queue} is null or queue = ${queue}) and (${kind} is null or kind = ${kind})
-    order by id desc limit ${asked}
+    where id in (
+      select id from (
+        select id, queue, kind from queue_job where state = 'dead' and id < ${below} and +id >= ${reach.lowest} order by id desc limit ${DEAD_LOOKED_AT}
+      ) as looked
+      where (${queue} is null or queue = ${queue}) and (${kind} is null or kind = ${kind})
+      order by id desc limit ${asked}
+    )
+    order by id desc
   }
   return Ok(paged(stored, limit, lookedTo: reach.stop(DEAD_LOOKED_AT)))
 }
@@ -1136,7 +1150,7 @@ pub fn counts(db: Db, upTo: int = 100000): Result<Counts, DbError> {
 }
 
 // How many jobs wait in a queue, and how many of those are due, by `now`, rather than waiting for their time. `more` says more than `upTo` wait in it: then
-// `pending` is `upTo`, and `due` is of the first `upTo` that workers would claim.
+// `pending` is `upTo`, and `due` is of the first `upTo` in the order workers take them.
 pub type Waiting = { queue: string, pending: int, due: int, more: bool }
 type WaitingStored = { queue: string, pending: int, due: int }
 
@@ -1146,7 +1160,8 @@ pub fn waiting(db: Db, now: Instant = Now.instant(), upTo: int = 100000): Result
   if upTo < 1 { panic("`upTo` is how many waiting jobs of a queue are counted, so it has to be at least 1, not ${upTo}") }
   let at = now.epochMillis()
   let most = upTo + 1
-  // Each queue's name is found from the last one's through the index, so finding them reads one entry per queue.
+  // Each queue's name is found from the last one's through the index, so finding them reads one entry per queue. Each count is of the queue's first
+  // `most` in the index's order, which is the order workers take them in, so it reads the index on either engine.
   let stored = try db.sql<WaitingStored> {
     with recursive queues (name) as (
       select min(queue) from queue_job where state = 'pending'
@@ -1154,8 +1169,12 @@ pub fn waiting(db: Db, now: Instant = Now.instant(), upTo: int = 100000): Result
       select (select min(queue) from queue_job where state = 'pending' and queue > queues.name) from queues where queues.name is not null
     )
     select name as queue,
-      (select count(*) from (select 1 from queue_job where state = 'pending' and queue = queues.name limit ${most}) as w) as pending,
-      (select count(*) from (select run_at from queue_job where state = 'pending' and queue = queues.name limit ${most}) as w where run_at <= ${at}) as due
+      (select count(*) from (
+        select 1 from queue_job where state = 'pending' and queue = queues.name order by priority desc, run_at, id limit ${most}
+      ) as w) as pending,
+      (select count(*) from (
+        select run_at from queue_job where state = 'pending' and queue = queues.name order by priority desc, run_at, id limit ${most}
+      ) as w where run_at <= ${at}) as due
     from queues where name is not null order by name
   }
   return Ok(stored.map(w => Waiting { queue: w.queue, pending: w.pending.min(upTo), due: w.due.min(upTo), more: w.pending > upTo }))
