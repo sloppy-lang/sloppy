@@ -72,7 +72,7 @@ schema sqlite {
 // Migration 5: dead jobs newest first, with their queue and kind, so listing and counting them reads only the dead, from the newest down. A job is in it
 // only while it's dead, so a job that never dies doesn't change it. It's in id order, not queue and kind, so a page of every dead job stays one walk of it.
 schema sqlite {
-  create index queue_dead on queue_job (id, queue, kind) where state = 'dead';
+  create index if not exists queue_dead on queue_job (id, queue, kind) where state = 'dead';
 }
 
 // One statement takes the write lock, so there's nothing to skip, and nothing else can start a job with the same exclusive key meanwhile. It's only taken

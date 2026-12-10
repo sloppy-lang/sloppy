@@ -72,9 +72,10 @@ schema {
 // Migration 5: dead jobs newest first, with their queue and kind, so listing and counting them reads only the dead, from the newest down. A job is in it
 // only while it's dead, so a job that never dies doesn't change it. It's in id order, not queue and kind, so a page of every dead job stays one walk of it.
 // Building it holds off writes to `queue_job` until it's done, once, on the first `install` after upgrading: a migration runs in a transaction, where an
-// index can't be built concurrently.
+// index can't be built concurrently. So it's `if not exists`, and an operator with a big table can build it first, as `create index concurrently` with
+// this name and definition, and the migration then finds it there.
 schema {
-  create index queue_dead on queue_job (id, queue, kind) where state = 'dead';
+  create index if not exists queue_dead on queue_job (id, queue, kind) where state = 'dead';
 }
 
 // Workers skip rows another has locked, so they don't queue up behind each other. Two can still each pick a job with the same exclusive key at

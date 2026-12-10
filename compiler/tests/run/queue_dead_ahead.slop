@@ -1,0 +1,22 @@
+// Migration 5's index of dead jobs can be built before the migration runs, as an operator does on a big PostgreSQL table with `create index
+// concurrently`: the migration then finds it there. Here the migration's record is taken away after it ran, so the next `install` runs it again over
+// the index it made.
+import std/dynamicsql
+import std/queue
+import std/sql { Db }
+
+schema sqlite {
+  create table notes (id integer primary key) strict;
+}
+
+fn main(): Result<void, Error> {
+  let db = Db.open(":memory:") else { panic("can't open a database") }
+  try queue.install(db).context("installing")
+  let _ = try dynamicsql.collect(db, "delete from sloppy_migrations where package = 'std/queue' and number = 5").context("forgetting migration 5")
+  try queue.install(db).context("installing again")
+  let found = try dynamicsql.collect(db, "select count(*) from sloppy_migrations where package = 'std/queue' and number = 5").context("reading")
+  let indexes = try dynamicsql.collect(db, "select count(*) from sqlite_schema where type = 'index' and name = 'queue_dead'").context("reading")
+  print("migration 5 recorded: ${found.batches[0].text(0, 0) ?? ""}, indexes called queue_dead: ${indexes.batches[0].text(0, 0) ?? ""}")
+  // expect: migration 5 recorded: 1, indexes called queue_dead: 1
+  return Ok()
+}
