@@ -264,6 +264,29 @@ test "streams that use what isn't theirs" {
   for step in [777, 65536] { assert gunzipped(twice, step) == Ok(Bytes.join([data, data])) }
 }
 
+// A code with one symbol in it is incomplete, and RFC 1951 allows it only as one distance code of one bit, which zlib also allows for the literals. One symbol of
+// more bits is refused, as zlib refuses it (invalid distances set, invalid literal/lengths set), rather than read as that many zero bits. Dynamic blocks of `aaa`
+// and two matches of 3, with one distance code, and of the end alone, of 1, 2 and 15 bits.
+test "a code of one symbol has one bit" {
+  let distance = (tail: string) => Bytes.fromHex("0de0db922449922ccb02${"00".repeat(48)}01${"00".repeat(78)}${tail}").expect("hex")
+  let end = (tail: string) => Bytes.fromHex("05e0db922449922ccb02${"00".repeat(127)}${tail}").expect("hex")
+  for (packed, plain) in [(distance("106230"), Bytes("aaaaaaa")), (end("2000"), Bytes(""))] {
+    assert gzip.inflate(packed, maxBytes: 100) == Ok(plain)
+    assert gzip.decompress(gzipped(packed, plain), maxBytes: 100) == Ok(plain)
+    for step in [1, 7, 1000] { assert inPieces(packed, step, zlib: false) == Ok((plain, 0)) }
+  }
+  for (packed, why) in [
+    (distance("1052050c"), "its distance codes are wrong"),
+    (distance("109e0a00000060"), "its distance codes are wrong"),
+    (end("1000"), "its literal codes are wrong"),
+    (end("1c000000"), "its literal codes are wrong"),
+  ] {
+    assert said(gzip.inflate(packed, maxBytes: 100)) == why
+    assert said(gzip.decompress(gzipped(packed, Bytes("")), maxBytes: 100)) == why
+    for step in [1, 7, 1000] { assert inPieces(packed, step, zlib: false) == Err(gzip.Invalid { why: why }) }
+  }
+}
+
 test "the limit" {
   let zeros = Bytes("\0".repeat(8 << 20))
   for zlib in [false, true] {

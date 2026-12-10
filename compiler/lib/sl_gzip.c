@@ -248,9 +248,9 @@ static void dynamic_tables(Inflate *s, Huffman *lengths, Huffman *distances) {
     }
     if (sizes[256] == 0) give_up(s, "it has no end of block");
     int left = build(lengths, sizes, literal_count);
-    if (left != 0 && (left < 0 || literal_count - lengths->count[0] != 1)) give_up(s, "its literal codes are wrong");
+    if (left != 0 && (left < 0 || literal_count - lengths->count[0] != 1 || lengths->count[1] != 1)) give_up(s, "its literal codes are wrong");
     left = build(distances, sizes + literal_count, distance_count);
-    if (left != 0 && (left < 0 || distance_count - distances->count[0] != 1)) give_up(s, "its distance codes are wrong");
+    if (left != 0 && (left < 0 || distance_count - distances->count[0] != 1 || distances->count[1] != 1)) give_up(s, "its distance codes are wrong");
 }
 
 static void dynamic_block(Inflate *s) {
