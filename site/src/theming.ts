@@ -138,17 +138,17 @@ function styles(): string {
 :root.theming::view-transition-new(shine) { ${whole} background: rgb(255 255 255 / 0.85); ${lit.length ? mask(lit) : "display: none;"} clip-path: inset(calc(var(--goo-front) + 10px) ${side(right, round)} -1200px ${side(left, round)}); }`;
 }
 
-let registered = false;
+// The lengths are said to be lengths as the page opens, and not at the first press: a property that's inherited, once it's said what it
+// is, has every element of the page worked out again, which a long page takes a while over, and at the press that's a wait before
+// anything moves. As the page opens it's worked out for the first time anyway.
+const registered = typeof CSS !== "undefined" && "registerProperty" in CSS;
+if (registered) for (const name of lengths) CSS.registerProperty({ name: `--goo-${name}`, syntax: "<length>", inherits: true, initialValue: "0px" });
 
 // Changes the theme with `change`, behind slime where the browser can show two pictures of a page at once, and at once where it can't
 // or where the reader has asked for less to move.
 export function theming(change: () => void) {
   const root = document.documentElement;
-  if (!document.startViewTransition || !("registerProperty" in CSS) || matchMedia("(prefers-reduced-motion: reduce)").matches) return change();
-  if (!registered) {
-    for (const name of lengths) CSS.registerProperty({ name: `--goo-${name}`, syntax: "<length>", inherits: true, initialValue: "0px" });
-    registered = true;
-  }
+  if (!document.startViewTransition || !registered || matchMedia("(prefers-reduced-motion: reduce)").matches) return change();
   const made = document.head.appendChild(document.createElement("style"));
   made.textContent = styles();
   // Three sheets with nothing on them, each over the whole window: a layer of the slime is what's drawn in the place of one's picture.
