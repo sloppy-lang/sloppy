@@ -1,0 +1,32 @@
+import std/sql { Db, DbError, UniqueViolation, CheckViolation }
+
+schema sqlite {
+  create table users (
+    id integer primary key,
+    email text not null unique,
+    handle text not null,
+    age int not null constraint adult check (age >= 18),
+    unique (handle)
+  );
+}
+
+fn join(db: Db, email: string, handle: string, age: int): string {
+  return match db.sql { insert into users (email, handle, age) values (${email}, ${handle}, ${age}) } {
+    Ok(_) => "welcome"
+    Err(v: UniqueViolation) if v.constraint == Db.sql { unique users (email) } => "that email has an account"
+    Err(v: UniqueViolation) if v.constraint == Db.sql { unique users (handle) } => "that handle is taken"
+    Err(v: CheckViolation) if v.constraint == Db.sql { check users adult } => "come back at 18"
+    Err(_) => "something else went wrong"
+  }
+}
+
+fn main(): Result<void, DbError> {
+  let db = try Db.open(":memory:")
+  try db.migrate()
+  print(join(db, "ada@example.com", "ada", 36))
+  print(join(db, "ada@example.com", "countess", 36))
+  print(join(db, "byron@example.com", "ada", 36))
+  print(join(db, "kid@example.com", "kid", 12))
+  print(Db.sql { unique users (email) })
+  return Ok()
+}

@@ -1,0 +1,103 @@
+---
+title: Constraints by name
+group: SQL
+order: 9
+---
+
+A statement that can break a constraint has the violation in its type, and the violation's `constraint` says which constraint it was, in the database's own words. `Db.sql { unique users (email) }` is those words for one constraint, as a `string`, worked out from the schema when the program is built. A guard compares the two:
+
+<Sample file="constraint_names.slop" />
+
+The last line prints what SQLite says of that key. A constraint that isn't in the schema, or isn't of the kind written, is an error when the program is built, and so is one whose words can't be known then. A name that compiles is what the violation says.
+
+## The forms
+
+What's before `.sql` is the database's type: `Db`, a named schema's, or one [another package](#another-packages-schema) has in public. Inside the braces:
+
+- `unique users (email)` and `unique users users_email_key`: a unique key, by its columns, in any order, or by its name.
+- `primary key users`: the table's primary key. A table has one, so it takes no columns.
+- `foreign key users (team)` and `foreign key users users_team_fkey`: on PostgreSQL only, as SQLite's message doesn't say which foreign key it was.
+- `check users adult`: a check, by its name. On PostgreSQL, `check users (age)` names one by the columns it reads, if it reads those and no others.
+
+A table or a name can be in quotes, as SQL has them, and a PostgreSQL table can have its schema, as in `unique billing.invoices (number)`. SQL's comments can go between the words. Formatting leaves it as written.
+
+## On PostgreSQL
+
+A violation says the constraint's name: the one a migration gives with `constraint`, or the one PostgreSQL chooses for it, such as `users_email_key`. The compiler chooses it by PostgreSQL's rules, from the migrations in order:
+
+```slop fragment
+import std/sql { Db }
+
+schema {
+  create table teams (id bigint primary key generated always as identity);
+  create table users (
+    id bigint primary key generated always as identity,
+    email text not null unique,
+    team bigint not null references teams,
+    age int not null check (age >= 18)
+  );
+}
+
+let email = Db.sql { unique users (email) }
+let team = Db.sql { foreign key users (team) }
+let adult = Db.sql { check users (age) }
+let key = Db.sql { primary key users }
+```
+
+These are `users_email_key`, `users_team_fkey`, `users_age_check` and `users_pkey`.
+
+A database can still differ from what its migrations make: a migration someone ran by hand, outside `migrate`, can rename or replace a constraint. So in a program that names one, `db.migrate()` looks at each name in the database before it commits, in the same transaction as the migrations. It finds the table as the connection finds it, by its `search_path`, and compares the name, the kind and the columns. If any differ, `migrate` fails and the migrations are rolled back. The [`DbError`](/library/sql#DbError) has the `state` `SL006`, and says what differs for each:
+
+```text
+SL006: this program was built to answer violations by the names of constraints this database doesn't match: `foreign key users (team)` is `users_team_fkey` on `users`, which this database doesn't have. A migration run by hand, outside `migrate`, can do that, as can a name the compiler worked out wrong, which is a bug to report. Make the database what its migrations make, or give the constraint a name of its own in a new migration and name it by that in the program.
+```
+
+It runs on every `migrate`, with nothing new to apply too. `db.verifyConstraints()` does the same on its own, for a database another program migrates. On a pool it's `pool.use(db => db.verifyConstraints())`. A program that names no constraint has neither.
+
+## On SQLite
+
+A violation of a key says its table and columns, as `users.email`, and a violation of a check says the check's name, as `adult`. So a check is named by its name, and one without a name can't be named at all:
+
+```slop fails "on SQLite a check is named by its name"
+import std/sql { Db, CheckViolation }
+
+schema sqlite {
+  create table users (id integer primary key, age int not null check (age >= 18));
+}
+
+fn adult(v: CheckViolation): bool {
+  return v.constraint == Db.sql { check users (age) }
+}
+
+fn main() {}
+```
+
+SQLite gives a check the name written before it in its column, even after another check there, and a check at the start of the table's own constraints takes the name written last in the column before it. Two checks of a table with the same name are an error, as a guard couldn't tell them apart. A key's name is never in a violation, so two keys on the same columns say the same.
+
+A table without a schema is whichever the connection finds by that name. An attached database's tables can't be named.
+
+Nothing is checked when the program runs. The words come from the migrations, so a database whose tables, columns or checks were renamed or replaced some other way, as one adopted from another program can be, says other words, and the guard doesn't match. The violation's `message` says what SQLite said.
+
+## What's refused
+
+Wherever the compiler can't be sure of the words, naming the constraint is an error, and its help says what to do, usually to give the constraint a name of its own with `constraint` in a new migration and name it by that. Among them:
+
+- Two constraints a guard couldn't tell apart, such as two checks with the same name.
+- A key that's never the one reported, because a row that breaks it always breaks another that's checked first.
+- On PostgreSQL, a name it numbers, as `users_age_check1`, because something had the plain one: a database can have more than its migrations make, so the number isn't certain. The same goes for a name that depends on something else the schema doesn't say, as a partitioned table's keys and a table made with `like ... including` do.
+- On PostgreSQL, an `initially deferred` key, whose violation comes at the commit, not from the statement.
+- On PostgreSQL, a name that isn't all ASCII and isn't in quotes: how it's folded depends on the server's encoding.
+- A foreign key on SQLite.
+
+## Another package's schema
+
+A package that imports one with a `pub schema` can name that schema's constraints wherever it can run statements on it, by the type as its file has it: `shop.Shop.sql { unique orders (customer) }`, or `Shop.sql { ... }` with `import shop { Shop }`. On PostgreSQL the names an importing package uses aren't among those `migrate` checks, as `migrate` is the other package's.
+
+## What it doesn't do
+
+- A guard that compares a `UniqueViolation`'s `constraint` with a check's name compiles, and its arm never runs. `sloppy lint` reports it, as `constraint-kind`.
+- It says which constraint, not which part of a request. What a client is told about it, and where in what it sent, is the handler's to say.
+- A violation says a name, not where it came from. One from a trigger's statement or a cascade, of a constraint called the same, is answered the same as the statement's own. On PostgreSQL that can be another table's constraint with the same name.
+- An upsert's `on conflict ... do update` can break another key with a value the statement made, not one anybody sent. The guard for that key answers it as if they had.
+
+In an editor, hover on one says its words on its database's engine, and go to definition goes to where the schema made the constraint.
