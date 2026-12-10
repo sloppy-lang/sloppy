@@ -3551,11 +3551,19 @@ vtable :: proc(concrete, iface: ^Type) -> string {
 	defer g.node = saved_node
 	names := sorted_methods(iface.info)
 	sbprintf(&g.protos, "static void *const %s[%d];\n", name, max(len(names), 1))
+	// The table is in the order of the methods' names, which is how a call finds its place. The thunks, and what they ask to be made, are in the
+	// order the interface declares them, and then any it doesn't declare, by name. A split release build counts what's made of one shape in the
+	// order it was made (see `release_files`), so in the order of the names a method's rename moved its type's methods from file to file.
+	thunks := make(map[string]string, context.temp_allocator)
+	if decl := iface.info.iface_decl; decl != nil {
+		for m in decl.methods do if m.name in iface.info.methods && m.name not_in thunks do thunks[m.name] = method_thunk(concrete, iface, m.name)
+	}
+	for method_name in names do if method_name not_in thunks do thunks[method_name] = method_thunk(concrete, iface, method_name)
 	b := strings.builder_make()
 	sbprintf(&b, "static void *const %s[%d] = {{", name, max(len(names), 1))
 	for method_name, i in names {
 		if i > 0 do strings.write_string(&b, ", ")
-		strings.write_string(&b, method_thunk(concrete, iface, method_name))
+		strings.write_string(&b, thunks[method_name])
 	}
 	if len(names) == 0 do strings.write_string(&b, "0")
 	strings.write_string(&b, "};\n\n")

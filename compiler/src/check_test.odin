@@ -4268,6 +4268,38 @@ fn main() {
 	for kind, k in ALIKE do testing.expectf(t, shapes.most_alike[k] * 2 <= shapes.alike[k], "one file has %d of the %d `%s` functions, which are of one shape, of files of %v lines", shapes.most_alike[k], shapes.alike[k], kind, shapes.files)
 }
 
+// A type's methods, as a value of an interface holds them, are made in the order the interface declares them, and not in the order of their names,
+// which is the order of the table. A split release build counts what's of one shape in the order it was made (see `release_files`), so in the order of
+// the names, a method renamed to come last moved its type's methods from file to file: `a_rename_leaves_a_split_release_build_as_it_was` saw it with
+// two cores, as one file of 394 lines that had 395.
+@(test)
+an_interfaces_methods_are_made_in_the_order_it_declares_them :: proc(t: ^testing.T) {
+	dir := "build/methods_in_order"
+	// The line that defines `name`'s instance, for `Box`.
+	defined :: proc(c, name: string) -> int {
+		rest := c
+		at := 0
+		for line in strings.split_lines_iterator(&rest) {
+			if strings.contains(line, fmt.tprintf("_f_%s_lent(", name)) && strings.has_suffix(line, ") {") do return at
+			at += 1
+		}
+		return -1
+	}
+	// Whether the method declared first is made before `beta`, for each name it has. That's whichever order they're made in, but the same for both.
+	before: [2]bool
+	for first, i in ([]string{"alpha", "zeta"}) {
+		program := fmt.tprintf("interface Sized {{\n  fn %s(self): int\n  fn beta(self): int\n}}\ntype Box: Sized = {{ w: int }}\nfn Box.%s(self): int {{ return self.w }}\nfn Box.beta(self): int {{ return self.w * 2 }}\nfn measure(s: Sized): int {{ return s.%s() + s.beta() }}\nfn main() {{\n  print(\"${{measure(Box {{ w: 5 }})}}\")\n}}\n", first, first, first)
+		write_program(t, dir, {{"a.slop", program}})
+		code, c := sloppy_in(".", "emit-c", dir)
+		if !testing.expectf(t, code == 0, "didn't compile:\n%s", c) do continue
+		declared, second := defined(c, first), defined(c, "beta")
+		testing.expectf(t, declared >= 0 && second >= 0, "`%s` is made at line %d, and `beta` at line %d", first, declared, second)
+		before[i] = declared < second
+	}
+	testing.expectf(t, before[0] == before[1], "declared first, `alpha` is made %s `beta`, and `zeta` %s it", before[0] ? "before" : "after", before[1] ? "before" : "after")
+	_ = os.remove_all(dir)
+}
+
 // `env.all()` declares the C library's `environ` where it reads it. A release build cut into files says what they declare is hidden, which
 // isn't so of `environ`, and it didn't link.
 @(test)
