@@ -149,10 +149,39 @@ Instance :: struct {
 	asked_at:  Pos,
 	asked_end: int,
 	asked_by:  ^Instance, // the instance whose body asked, if it was one
-	// Which of its parameters something may give a value: every one, unless all that asks for it is calls that leave one out. `folds` is
-	// those whose default is `None`, which the function's first lines put back when `given` says nothing gave it: see `emit_unasked`.
+	// Which of its parameters something may give a value: every one, unless all that asks for it is calls that leave one out, or that pass on a
+	// parameter of their own that's a constant (`passed`). `folds` is those whose default is a constant, or that every call passes on so, which
+	// the function's first lines set to that constant (`is`) when `given` says nothing gave it anything else: see `emit_unasked`.
 	given:     u64,
 	folds:     u64,
+	sets:      u64, // those of `folds` its first lines set
+	says:      u64, // those of `folds` whose `NAME_givenN` the C reads, which is all that's declared
+	is:        [dynamic]Unasked,
+	passed:    [dynamic]Passed_On,
+}
+
+// What a parameter `emit_unasked` folds is when nothing gives it anything else: a C constant, as `false`, `((sl_T5){.tag = 1})` for `None`,
+// or the address of a `static const` immortal object for text or an empty `List`, whose fields the C compiler reads through. A call that
+// leaves out a `List`'s `[]` made a list of its own, which `fresh` says the function releases if it owns it.
+Unasked :: struct {
+	index: int,
+	kind:  Unasked_Kind,
+	text:  string, // `None`'s C
+	ct:    ^C_Type,
+}
+
+Unasked_Kind :: enum u8 {
+	None,
+	Text, // `""`
+	Empty, // `[]`
+}
+
+// A call that gives parameter `index` the parameter `from_index` of the function it's in, which that folds, as it is: given only if that is.
+Passed_On :: struct {
+	index:      int,
+	from:       ^Instance,
+	from_index: int,
+	value:      Unasked,
 }
 
 Gen :: struct {
@@ -193,6 +222,8 @@ Gen :: struct {
 	traces_made: map[string]bool,
 	closures_made: map[string]bool, // each closure's struct written, and its function when they're merged, by name: see "Closures"
 	units:     map[string]string,
+	unasked_objects: map[string]string, // the `static const` objects `emit_unasked` sets a parameter to, by what they hold
+	asked_of:  map[^Fn_Info]u64, // what `asked_params` found
 	next_id:   int,
 	fc:        ^Fn_Ctx,
 	errors:    [dynamic]Gen_Error,
@@ -3945,25 +3976,304 @@ instance_called :: proc(f: ^Fn_Info, from, to: []^Type) -> ^Instance {
 	return inst
 }
 
-// A parameter that's `None` unless it's given, as `format: Format? = None`, is `None` to the C compiler too when no call in the program gives
-// it, so what the function does with one isn't in the program: `json.Value.of(order)` has no writer for a format's spelling, and nothing to
-// read it back. A call passes the default itself, so this is the same value, said where the C compiler can see that it never varies: a
-// constant that's only known once every call has been generated, which is why it's declared after them and before any function.
-// It's only for a function with type parameters, as `Value.of<T>`, whose instance is the one place a `T`'s code for it is reached from. In a
-// function of no type parameters it saves nothing that's per type, and what it does to clang's inlining went either way: `log.console()`
-// grew a program that logs by 112 bytes.
+// A parameter whose default is a constant, as `format: Format? = None` or `checks: List<Check> = []`, is that constant to the C compiler too
+// when no call in the program gives it anything else, so what the function does with another value isn't in the program: `json.Value.of(order)`
+// has no writer for a format's spelling, and a health route with no checks has nothing that runs them. A call passes the default itself, so
+// this is the same value, said where the C compiler can see that it never varies, without having to inline the function into each call: a
+// constant, `NAME_givenN`, that's only known once every call has been generated, which is why it's declared after them and before any function.
+// A call that passes on a parameter of its own that's folded, as it is, gives this one only if that one is given (`passed_on`), so it holds
+// through a function that hands its parameter to another, and a closure that captures one sees the constant too (`unasked_captures`).
+// What's folded is what `unasked_default` says is a constant the C compiler can read through.
 @(private = "file")
 emit_unasked :: proc(inst: ^Instance) {
 	f := inst.f
-	if len(inst.from) == 0 do return
 	offset := f.has_self ? 1 : 0
+	asked := asked_params(f)
 	for arg, i in f.decl.args {
-		if i >= 64 || arg.default == nil || i + offset >= len(inst.params) do continue
-		name, is_name := arg.default.v.(Ident)
-		if !is_name || name.name != "None" do continue
+		if i >= 64 || i + offset >= len(inst.params) do continue
+		t := inst.params[i + offset]
+		value, is_constant := Unasked{}, false
+		if arg.default != nil {
+			value, is_constant = unasked_default(arg.default, t)
+		} else {
+			// With no default, every call gives it, and it's folded if the first to be generated passes one on. Any other call is
+			// checked against that at the end (`settle_unasked`).
+			for p in inst.passed do if p.index == i {
+				value, is_constant = p.value, true
+				break
+			}
+		}
+		if !is_constant do continue
+		// A generic function's `None` is set whatever it does with it, as it always was: what it passes on reaches code that's made for its
+		// types, and is only reached from here. The rest is set only where the function asks something of it, as only there can anything
+		// go: elsewhere, knowing the value only lets the C compiler make more of what uses it, which moved its inlining both ways, and one
+		// that passes it on whole has the function it's passed to set it (`passed_on`).
+		generic_none := value.kind == .None && len(inst.from) > 0 && arg.default != nil
+		// One a call has already given something isn't, which is most of them, so their C has nothing for it.
+		if !generic_none && inst.given & (1 << uint(i)) != 0 do continue
+		value.index = i
 		if inst.folds == 0 do append(&g.folded, inst)
 		inst.folds |= 1 << uint(i)
-		w("if (!%s_given%d) sl_a%d = %s;", inst.name, i, i + offset, value_as(arg.default, inst.params[i + offset]))
+		append(&inst.is, value)
+		if !generic_none && (value.kind == .None || asked & (1 << uint(i)) == 0) do continue
+		inst.sets |= 1 << uint(i)
+		inst.says |= 1 << uint(i)
+		release := value.kind == .Empty && !param_borrowed(f, i + offset) ? release_of(ctype(t), tprintf("sl_a%d", i + offset)) : ""
+		if release != "" {
+			w("if (!%s_given%d) {{ %s sl_a%d = %s; }}", inst.name, i, release, i + offset, unasked_c(value))
+		} else {
+			w("if (!%s_given%d) sl_a%d = %s;", inst.name, i, i + offset, unasked_c(value))
+		}
+	}
+}
+
+// Which of the bindings a walk is given something asks about: what decides an `if`, a `while`, a `match` or its guard, a `let ... else`,
+// `??`, `?.`, `?`, `is` or the list a `for` goes over, at any depth, as in `if checks.isEmpty()` or `for check in checks`. A closure's own
+// body is its own walk (`unasked_captures`), as what it asks is decided where it runs.
+@(private = "file")
+Asks_Walk :: struct {
+	of:    []^Binding,
+	asked: u64,
+}
+
+// The parameters of `f`, by their place among those written, that its body asks something of: see `Asks_Walk`.
+@(private = "file")
+asked_params :: proc(f: ^Fn_Info) -> u64 {
+	if asked, ok := g.asked_of[f]; ok do return asked
+	walk := Asks_Walk{of = f.bindings[:]}
+	if f.decl.body != nil do asks_block(&walk, f.decl.body)
+	g.asked_of[f] = walk.asked
+	return walk.asked
+}
+
+@(private = "file")
+asks_block :: proc(w: ^Asks_Walk, b: ^Block) {
+	if b == nil do return
+	for s in b.stmts do asks_stmt(w, s)
+}
+
+@(private = "file")
+asks_stmt :: proc(w: ^Asks_Walk, s: ^Stmt) {
+	if s == nil do return
+	switch v in s.v {
+	case Let_Stmt:
+		asks_expr(w, v.value, v.otherwise != nil)
+		asks_block(w, v.otherwise)
+	case Assign_Stmt:
+		asks_expr(w, v.target, false)
+		asks_expr(w, v.value, false)
+	case Expr_Stmt:
+		asks_expr(w, v.expr, false)
+	case Return_Stmt:
+		asks_expr(w, v.value, false)
+	case Jump_Stmt:
+	case While_Stmt:
+		asks_expr(w, v.cond, true)
+		asks_block(w, v.body)
+	case For_Stmt:
+		asks_expr(w, v.iterable, true)
+		asks_block(w, v.body)
+	case Defer_Stmt:
+		asks_expr(w, v.expr, false)
+	case Assert_Stmt:
+		asks_expr(w, v.cond, false)
+	case Scope_Stmt:
+		asks_block(w, v.body)
+	}
+}
+
+@(private = "file")
+asks_expr :: proc(w: ^Asks_Walk, e: ^Expr, asking: bool) {
+	if e == nil do return
+	#partial switch v in e.v {
+	case Ident:
+		if !asking do return
+		if res, is_local := e.res.(Res_Local); is_local {
+			for b, i in w.of do if b == res.binding && i < 64 do w.asked |= 1 << uint(i)
+		}
+	case String_Lit:
+		for part in v.parts do asks_expr(w, part, asking)
+	case List_Lit:
+		for item in v.items do asks_expr(w, item, asking)
+	case Field_Expr:
+		asks_expr(w, v.base, asking || v.optional)
+	case Call:
+		asks_expr(w, v.callee, asking)
+		for arg in v.args do asks_expr(w, arg.value, asking)
+		asks_expr(w, v.trailing, asking)
+	case Record_Lit:
+		for field in v.fields do asks_expr(w, field.value, asking)
+	case With_Expr:
+		asks_expr(w, v.base, asking)
+		for field in v.fields do asks_expr(w, field.value, asking)
+	case Into_Expr:
+		asks_expr(w, v.base, asking)
+		asks_expr(w, v.literal, asking)
+	case Binary:
+		asks_expr(w, v.left, asking || v.op == .Coalesce)
+		asks_expr(w, v.right, asking)
+	case Unary:
+		asks_expr(w, v.value, asking)
+	case Try_Expr:
+		asks_expr(w, v.value, true)
+	case If_Expr:
+		asks_expr(w, v.cond, true)
+		for clause in v.clauses do asks_expr(w, clause.value, true)
+		asks_block(w, v.then)
+		asks_expr(w, v.otherwise, asking)
+	case Match_Expr:
+		asks_expr(w, v.subject, true)
+		for arm in v.arms {
+			asks_expr(w, arm.guard, true)
+			asks_expr(w, arm.body, asking)
+		}
+	case Match_Type:
+		for arm in v.arms do asks_expr(w, arm.body, asking)
+	case Is_Expr:
+		asks_expr(w, v.value, true)
+	case Block_Expr:
+		asks_block(w, v.block)
+	case Range_Expr:
+		asks_expr(w, v.from, asking)
+		asks_expr(w, v.to, asking)
+	case Index_Expr:
+		asks_expr(w, v.base, asking || v.optional)
+		asks_expr(w, v.index, asking)
+	case Path_Expr:
+		for step in v.steps do asks_expr(w, step.index, asking)
+	}
+}
+
+// A default that's a constant the C compiler can read through, for a parameter of type `t`: `None`, and the two that are objects, whose
+// contents a call that leaves them out can't show it, as a `static const` immortal object: `""`, and `[]` for a `List`, with nothing in it and
+// nowhere to put anything, so `isEmpty()`, `.length` and a `for` over it are constants too. Nothing writes to an immortal object, or counts
+// it: the runtime's slow path for a retain or release, a share and the cycle collector each leave one as it is, and `add` copies what isn't
+// unique. `false` and a number are C constants at the call already, which the C compiler carries into a function it inlines, or that's in the
+// same file; saying them again inside moved clang's inlining both ways, as `None` did in a function of no type parameters. Text that isn't
+// empty is compared with `==`, which a constant doesn't fold. A variant of an enum isn't here, as its object (`unit_object`) isn't `const`;
+// nor is a call, as `Map.empty()`, nor a `MutList`, which can be pushed to.
+@(private = "file")
+unasked_default :: proc(e: ^Expr, t: ^Type) -> (Unasked, bool) {
+	held := canon(t)
+	#partial switch v in e.v {
+	case Ident:
+		if v.name == "None" && held.kind == .Named && held.info == option_info do return {kind = .None, text = value_as(e, t), ct = ctype(t)}, true
+	case String_Lit:
+		if len(v.parts) == 0 && v.segments[0] == "" && held.kind == .Prim && held.prim == .String do return {kind = .Text, ct = ctype(t)}, true
+	case List_Lit:
+		if len(v.items) == 0 && held.kind == .Named && held.info == list_info do return {kind = .Empty, ct = ctype(t)}, true
+	}
+	return {}, false
+}
+
+// What a parameter is set to, as C.
+@(private = "file")
+unasked_c :: proc(value: Unasked) -> string {
+	#partial switch value.kind {
+	case .Text:
+		return unasked_object(value.ct, true)
+	case .Empty:
+		return unasked_object(value.ct, false)
+	}
+	return value.text
+}
+
+// The `static const` object `unasked_default` gives: text, or an empty list of `ct`, once for each.
+@(private = "file")
+unasked_object :: proc(ct: ^C_Type, is_text: bool) -> string {
+	key := is_text ? "text" : tprintf("list %s", ct.name)
+	if name, ok := g.unasked_objects[key]; ok do return name
+	id := content_id("unasked", key)
+	struct_name := strings.trim_suffix(ct.name, " *")
+	if is_text {
+		sbprintf(&g.protos, "static const SlString unasked_%d = SL_LITERAL(\"\");\n", id)
+	} else {
+		// Its items are itself, as an address no list's items are at, and there's none to read.
+		sbprintf(&g.protos, "static const %s unasked_%d = {{%s, .items = (void *)&unasked_%d}};\n", struct_name, id, IMMORTAL_HEADER, id)
+	}
+	name := aprintf("((%s)&unasked_%d)", ct.name, id)
+	g.unasked_objects[strings.clone(key)] = name
+	return name
+}
+
+// The parameter of the function being generated that `value` is, as it is, if that's one it folds: its place, and what it is when not given.
+@(private = "file")
+folded_param :: proc(value: ^Expr) -> (index: int, is: Unasked, ok: bool) {
+	inst := g.emitting
+	if inst == nil || inst.folds == 0 || value == nil do return
+	if _, is_name := value.v.(Ident); !is_name do return
+	local, is_local := value.res.(Res_Local)
+	if !is_local do return
+	return folded_binding(local.binding)
+}
+
+@(private = "file")
+folded_binding :: proc(b: ^Binding) -> (index: int, is: Unasked, ok: bool) {
+	inst := g.emitting
+	if inst == nil || inst.folds == 0 || b == nil || b.is_var || b.assigned do return
+	for param, i in inst.f.bindings {
+		if param != b || i >= 64 || inst.folds & (1 << uint(i)) == 0 do continue
+		for known in inst.is do if known.index == i do return i, known, true
+	}
+	return
+}
+
+// A call's `slot` for `inst`'s parameter `index`, of type `t`: given, unless it's a parameter of the function the call is in that's folded and
+// has the same C type, which is then the constant whenever that one is (`settle_unasked`).
+@(private = "file")
+note_given :: proc(inst: ^Instance, index: int, slot: ^Expr, t: ^Type) {
+	if index >= 64 {
+		inst.given = max(u64)
+		return
+	}
+	if slot == nil do return
+	if from_index, value, ok := folded_param(slot); ok {
+		from := g.emitting
+		from_offset := from.f.has_self ? 1 : 0
+		if ctype(from.params[from_index + from_offset]) == ctype(t) {
+			append(&inst.passed, Passed_On{index = index, from = from, from_index = from_index, value = value})
+			return
+		}
+	}
+	inst.given |= 1 << uint(index)
+}
+
+// What's given, once every call is generated: a parameter passed on from one that's given is given too, as is one passed a constant other than
+// its own, or passed one after its first lines were written without folding it.
+@(private = "file")
+settle_unasked :: proc() {
+	for changed := true; changed; {
+		changed = false
+		for inst in g.folded {
+			for p in inst.passed {
+				bit := u64(1) << uint(p.index)
+				if inst.given & bit != 0 do continue
+				same := false
+				if inst.folds & bit != 0 do for known in inst.is do if known.index == p.index do same = known.kind == p.value.kind && known.text == p.value.text && known.ct == p.value.ct
+				if !same || p.from.given & (1 << uint(p.from_index)) != 0 {
+					inst.given |= bit
+					changed = true
+				}
+			}
+		}
+	}
+}
+
+// A closure's captures that are parameters of the function it's in that are folded, each as a local of its own that's the constant when the
+// parameter isn't given, so what the closure does with another value is gone too when it's made, as `emit_unasked` does for the function.
+@(private = "file")
+unasked_captures :: proc(ctx: ^Fn_Ctx, captures: []^Binding, body: ^Expr) {
+	if g.emitting == nil || g.emitting.folds == 0 do return
+	walk := Asks_Walk{of = captures}
+	asks_expr(&walk, body, false)
+	for b, i in captures {
+		if b.boxed || i >= 64 || walk.asked & (1 << uint(i)) == 0 do continue
+		index, value, ok := folded_binding(b)
+		if !ok || value.kind == .None do continue
+		g.emitting.says |= 1 << uint(index)
+		local := local_name("v")
+		sbprintf(&ctx.b, "%s %s = env->sl_c%d;\nif (!%s_given%d) %s = %s;\n", ctype(mono(b.type)).name, local, i, g.emitting.name, index, local, unasked_c(value))
+		ctx.names[b] = local
 	}
 }
 
@@ -3979,7 +4289,10 @@ unasked_guard :: proc(value: ^Expr) -> string {
 	local, is_local := value.res.(Res_Local)
 	if !is_local do return ""
 	for b, i in inst.f.bindings {
-		if b == local.binding && i < 64 && inst.folds & (1 << uint(i)) != 0 do return tprintf("!%s_given%d || ", inst.name, i)
+		if b == local.binding && i < 64 && inst.sets & (1 << uint(i)) != 0 {
+			inst.says |= 1 << uint(i)
+			return tprintf("!%s_given%d || ", inst.name, i)
+		}
 	}
 	return ""
 }
@@ -7912,7 +8225,7 @@ finish_call :: proc(e: ^Expr, res: Res_Call, f: ^Fn_Info, to: []^Type, receiver,
 	// What's lent in place is read at the call, after everything else here. `analyze_expr` has to walk them in this order too.
 	args := make([]string, len(slots))
 	for slot, i in slots {
-		if slot != nil || i >= 64 do inst.given |= i >= 64 ? max(u64) : 1 << uint(i)
+		note_given(inst, i, slot, params[i])
 		if lends_in_place(lends, lending, i + offset) do continue
 		// A closure written in the call to a built-in that's only lent it can't outlive the call, so it goes on the stack, with nothing to allocate or free.
 		if slot != nil && f.decl.body == nil && !f.decl.is_extern && param_borrowed(f, i + offset) {
@@ -8791,6 +9104,7 @@ gen_lambda :: proc(e: ^Expr, v: Lambda) -> string {
 	for b, i in res.captures {
 		ctx.names[b] = b.boxed ? aprintf("env->sl_c%d->v", i) : aprintf("env->sl_c%d", i)
 	}
+	unasked_captures(&ctx, res.captures, v.body)
 	for b, i in res.params do declare_owned(b, tprintf("sl_a%d", i))
 
 	if block, is_block := v.body.v.(Block_Expr); is_block {
@@ -12066,8 +12380,9 @@ generate_pass :: proc(file: ^Source_File, mode: Generate_Mode, tasks: bool) -> s
 	strings.write_string(&out, "\n")
 	layout.protos = strings.builder_len(out)
 	strings.write_string(&out, strings.to_string(g.protos))
+	settle_unasked()
 	for inst in g.folded {
-		for i in 0 ..< uint(64) do if inst.folds & (1 << i) != 0 do sbprintf(&out, "enum {{ %s_given%d = %d }};\n", inst.name, i, inst.given & (1 << i) != 0 ? 1 : 0)
+		for i in 0 ..< uint(64) do if inst.says & (1 << i) != 0 do sbprintf(&out, "enum {{ %s_given%d = %d }};\n", inst.name, i, inst.given & (1 << i) != 0 ? 1 : 0)
 	}
 	strings.write_string(&out, "\n")
 	layout.funcs = strings.builder_len(out)
