@@ -2744,7 +2744,7 @@ standard_libraries_are_under_std :: proc(t: ^testing.T) {
 	// Two by one name need one renamed.
 	testing.expect(t, os.write_entire_file(dir + "/main.slop", "import http\nimport std/http\n\nfn main() {\n  print(\"${http.get().name}\")\n}\n") == nil)
 	code, output = sloppy_in(dir, "check", ".")
-	testing.expectf(t, code == 1 && strings.contains(output, "error: `http` could be `http` or `std/http`, since this file imports both") && strings.contains(output, "Give one its own name: `import std/http as ...`."), "two called `http`. exit %d:\n%s", code, output)
+	testing.expectf(t, code == 1 && strings.contains(output, "main.slop:2:8: error: this file has two imports called `http`: `http` and `std/http`") && strings.contains(output, "Give one of them a name of its own with `as`, as in `import std/http as ...`.") && strings.count(output, "error:") == 1, "two called `http`. exit %d:\n%s", code, output)
 
 	// What isn't imported says where it is.
 	testing.expect(t, os.write_entire_file(dir + "/main.slop", "fn main() {\n  let logger = Logger(\"a\")\n  print(json.encode(1))\n}\n") == nil)

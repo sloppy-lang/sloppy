@@ -582,7 +582,7 @@ what_a_rename_refuses :: proc(t: ^testing.T) {
 		{"clashes_with_a_variant", "shapes/shapes.slop", "Dot\n", 0, 0, "Circle", "declared twice"},
 		{"clashes_with_a_parameter", "main.slop", "label: string): Tally", 0, 0, "shape", "already declared"},
 		{"takes_a_prelude_name", "main.slop", "twice(value", 0, 0, "print", "prelude"},
-		{"imports_both", "main.slop", "as geometry", 0, 3, "elsewhere", "could be"},
+		{"imports_both", "main.slop", "as geometry", 0, 3, "elsewhere", "two imports called `elsewhere`"},
 	}
 	for test_case in cases {
 		code, output := sloppy_in(dir, "rename", "--machine", place_in(dir, test_case.file, test_case.from, test_case.nth, test_case.into), test_case.new_name)

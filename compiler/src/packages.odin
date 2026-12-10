@@ -983,12 +983,21 @@ resolve_imports :: proc(pkg: ^Package) {
 			// One mistake, one error: it still answers to that name, but says nothing about what it has.
 			nothing := new_package(new(Source_File), d.path)
 			nothing.failed = true
-			append(&imports.qualified, Qualifier{name, nothing})
+			if earlier := named_in_file(imports, name); earlier != nil do earlier.pkg = nothing
+			else do append(&imports.qualified, Qualifier{name, nothing})
 			imports.failed_star = imports.failed_star || d.star
 			for n in d.names do append(&imports.failed_names, n.name)
 			continue
 		}
-		append(&imports.qualified, Qualifier{name, target})
+		if earlier := named_in_file(imports, name); earlier != nil && earlier.pkg != target {
+			// Two packages by one name: said once, here, and neither answers to it after, so no use of it is a second error.
+			if !earlier.pkg.failed do report_import_clash(pkg.file, d, name, earlier^, target)
+			nothing := new_package(new(Source_File), name)
+			nothing.failed = true
+			earlier.pkg = nothing
+		} else if earlier == nil {
+			append(&imports.qualified, Qualifier{name, target})
+		}
 		if d.star do append(&imports.stars, target)
 		for n in d.names {
 			// A name that's a package made at build time is that package here too.
@@ -1015,6 +1024,33 @@ resolve_imports :: proc(pkg: ^Package) {
 		}
 	}
 	mapped_spaces(pkg)
+}
+
+// The package a file already calls this, if it has one.
+@(private = "file")
+named_in_file :: proc(imports: ^File_Imports, name: string) -> ^Qualifier {
+	for &q in imports.qualified do if q.name == name do return &q
+	return nil
+}
+
+// `import std/http` and `import ops/http` in one file: each is called `http`, by the last part of its path, so one needs `as`.
+@(private = "file")
+report_import_clash :: proc(file: ^Source_File, d: Import_Decl, name: string, earlier: Qualifier, target: ^Package) {
+	written :: proc(pkg: ^Package, name: string) -> string {
+		return name == pkg.name ? import_path(pkg) : fmt.tprintf("%s as %s", import_path(pkg), name)
+	}
+	// A name made of the whole path, as `opshttp` for `ops/http`, for one whose path has more to it than the name.
+	whole :: proc(pkg: ^Package, name: string) -> string {
+		joined, _ := strings.remove_all(strings.trim_prefix(import_path(pkg), STD), "/", context.temp_allocator)
+		return joined != name && is_plain_name(joined) ? joined : ""
+	}
+	help := fmt.tprintf("Give one of them a name of its own with `as`, as in `import %s as ...`.", import_path(target))
+	if renamed := whole(target, name); renamed != "" {
+		help = fmt.tprintf("Give one of them a name of its own with `as`, as in `import %s as %s`.", import_path(target), renamed)
+	} else if renamed := whole(earlier.pkg, name); renamed != "" {
+		help = fmt.tprintf("Give one of them a name of its own with `as`, as in `import %s as %s`.", import_path(earlier.pkg), renamed)
+	}
+	report(file, d.pos, d.path_end, fmt.tprintf("this file has two imports called `%s`: `%s` and `%s`", name, written(earlier.pkg, earlier.name), written(target, name)), fmt.tprintf("A package is called by the last part of its path unless `as` names it. %s", help))
 }
 
 // Whether an import that's already been reported is why this name isn't here. One mistake, one error.

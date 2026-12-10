@@ -5,7 +5,7 @@ import shop { Crat } // error: `shop` has nothing public called `Crat`
 import one.*
 import two.*
 import three/same
-import four/same
+import four/same // error: this file has two imports called `same`: `three/same` and `four/same`
 import nowhere // error: there's no package called `nowhere`
 import nowhere/deep // error: there's no package called `nowhere/deep`
 import ../shop // error: an import's path can't be absolute or relative
@@ -80,12 +80,12 @@ fn hiddenButRead(ticket: shop.Ticket): string {
   }
 }
 
-// Two imports with the same name are fine, until it's used.
+// Two imports that bring in the same name are fine, until it's used. Two packages by one name are an error at the second import, above, and nothing here.
 fn clashes() {
   let a = shared() // error: `shared` could be from `one` or from `two`
   let b: Both = onlyOne() // error: `Both` could be from `one` or from `two`
   let c = LEVEL // error: `LEVEL` could be from `one` or from `two`
-  let d = same.thing() // error: `same` could be `three/same` or `four/same`
+  let d = same.thing()
   print("${a} ${b} ${c} ${d}")
 }
 
