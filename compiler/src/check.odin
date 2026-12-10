@@ -8466,18 +8466,36 @@ held_hidden :: proc(info: ^Named_Info) -> bool {
 }
 
 // What an `opaque` type that hides what it holds offers instead: its methods that give what it holds, as an opaque record's private field is
-// shown by a method of the same name, or else `otherwise`.
+// shown by a method of the same name, or else `otherwise`. One whose body is `return self.value` gives it, and when there's one, only those are
+// named. Failing that, one of no arguments that returns the type of what it holds might, though not for a primitive: a `Duration`'s
+// `.nanosOfSecond()` is an `int` too, and isn't what it holds.
 @(private = "file")
 held_help :: proc(info: ^Named_Info, otherwise: string) -> string {
-	names := make([dynamic]string, context.temp_allocator)
+	gives := make([dynamic]string, context.temp_allocator)
+	typed := make([dynamic]string, context.temp_allocator)
 	for name, m in info.methods {
 		if !m.has_self || len(m.params) > 0 || m.ret == nil || m.decl == nil || !(m.decl.is_pub || info.is_prelude) || names_internal(name) do continue
-		if info.base != nil && types_equal(m.ret, info.base) do append(&names, fmt.tprintf("`.%s()`", name))
+		if info.base == nil || !types_equal(m.ret, info.base) do continue
+		append(returns_held(m.decl, info.type_decl) ? &gives : &typed, fmt.tprintf("`.%s()`", name))
 	}
+	names := gives
+	if len(names) == 0 && info.base != nil && prune(info.base).kind != .Prim do names = typed
 	if len(names) == 0 do return otherwise
 	slice.sort(names[:])
 	listed := len(names) == 1 ? names[0] : fmt.tprintf("%s or %s", strings.join(names[:len(names) - 1], ", ", context.temp_allocator), names[len(names) - 1])
 	return fmt.tprintf("Call %s, which `%s` has for it.", listed, qualified_name(info))
+}
+
+// Whether a method's whole body is `return self.value`, or `self.` what it holds by its name: it gives what its type holds, as it is.
+@(private = "file")
+returns_held :: proc(f: ^Fn_Decl, d: ^Type_Decl) -> bool {
+	if f.body == nil || len(f.body.stmts) != 1 || d == nil do return false
+	ret, is_return := f.body.stmts[0].v.(Return_Stmt)
+	if !is_return || ret.value == nil || ret.is_skip || ret.is_provide do return false
+	read, is_field := ret.value.v.(Field_Expr)
+	if !is_field || !is_held_name(d, read.name) || read.base == nil do return false
+	self, is_name := read.base.v.(Ident)
+	return is_name && self.name == "self"
 }
 
 // Only an `opaque` type's own package can make one, so whatever it promises about them stays true.
