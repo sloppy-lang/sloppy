@@ -20,7 +20,7 @@ mkdir -p "$work"
 "$sloppy" doc >"$work/doc" || fail "\`sloppy doc\` ended with $?"
 {
     sed -n 's/^\S.* (`sloppy doc \([a-z]*\)`):$/\1/p' "$work/doc"
-    sed -n 's/^  \([A-Za-z0-9_]*\): .*/\1/p' "$work/doc" | grep -vxE 'types|functions|methods on'
+    sed -n 's/^  \([A-Za-z0-9_/]*\): .*/\1/p' "$work/doc" | grep -vxE 'types|functions|methods on'
 } | sort -u >"$work/packages"
 # As src/names.ts makes the prelude's parts: what's a type or an interface, and what has something under it, as `fs` and `string` do. A type
 # under `fs`, as `fs.Info`, and its methods are under `fs`.

@@ -372,25 +372,26 @@ list_steps() {
 
 # What the files under each path import, one name after another: a step's directory, a library's files, an example. `sql` stands for a
 # database, which is opened, as `import std/sql` only names its types. A step's scripts write programs in strings, so there any `import` counts, and elsewhere only one that
-# starts a line, and nothing in a comment.
+# starts a line, and nothing in a comment. A nested path counts as itself and as its first part, `queue/admin` and `queue`, as a library nested
+# under another's is one of its own and a project's nested package was counted by its first part.
 declare -A imports=()
 imports_in() { # how: `anywhere` or `lines`, then paths from the repo's root
 	local how=$1
 	shift
 	if [ "$how" = lines ]; then
-		(cd .. && grep -rhv '^[[:space:]]*//' "$@" 2>/dev/null) | grep -oE '^[[:space:]]*import (std/)?[a-z][a-z0-9_]*|Db\.(connect|open)\(|Pool\.new\('
+		(cd .. && grep -rhv '^[[:space:]]*//' "$@" 2>/dev/null) | grep -oE '^[[:space:]]*import (std/)?[a-z][a-z0-9_/]*|Db\.(connect|open)\(|Pool\.new\('
 	else
-		(cd .. && grep -rhoE '(^|[^A-Za-z0-9_])import (std/)?[a-z][a-z0-9_]*|Db\.(connect|open)\(|Pool\.new\(' "$@" 2>/dev/null)
-	fi | sed -E '/import std\/sql$/d; s|.*import (std/)?||; s/^(Db|Pool)\..*/sql/' | sort -u | tr '\n' ' '
+		(cd .. && grep -rhoE '(^|[^A-Za-z0-9_])import (std/)?[a-z][a-z0-9_/]*|Db\.(connect|open)\(|Pool\.new\(' "$@" 2>/dev/null)
+	fi | sed -E '/import std\/sql$/d; s|.*import (std/)?||; s|/$||; s/^(Db|Pool)\..*/sql/; s|^([^/]+)/.+$|&\n\1|' | sort -u | tr '\n' ' '
 }
 # Which library each of compiler/lib's files is part of, by what LIBRARIES in src/libraries.odin loads: `file library` a line, then `with`
 # for a file that's only there in a program that imports another library too, as cache_otel.slop is for otel. It's part of both, and what
 # it imports isn't what the first library imports.
 library_files() {
 	awk '/^LIBRARIES :=/ { on = 1 } on && /^}/ { exit } on {
-		if (match($0, /name = "[a-z_]+"/)) lib = substr($0, RSTART + 8, RLENGTH - 9)
+		if (match($0, /name = "[a-z0-9_\/]+"/)) lib = substr($0, RSTART + 8, RLENGTH - 9)
 		line = $0
-		while (match(line, /\{"[a-z_]+", #load\("\.\.\/lib\/[^"]+"/)) {
+		while (match(line, /\{"[a-z0-9_\/]+", #load\("\.\.\/lib\/[^"]+"/)) {
 			split(substr(line, RSTART, RLENGTH), parts, "\"")
 			file = substr(parts[4], 8)
 			print file, lib, "with"
