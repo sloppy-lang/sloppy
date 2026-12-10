@@ -1,0 +1,228 @@
+// Routes for looking at `import std/queue` while a program runs: how many jobs wait, run and have died, the jobs a page at a time, one job, and what's
+// scheduled. A program adds them to a group of its own, under its own prefix and behind its own guard, and nothing is served until it does:
+//
+//   import std/http
+//   import std/queueadmin
+//
+//   http.api()
+//     .group("Jobs", prefix: "/admin/queue") { g => queueadmin.reads(g.guard(staff), () => pool) }
+//
+// They only look: nothing here changes a job. They use only what `http` and `queue` give any package, so a library of a program's own can come with
+// routes the same way.
+//
+// What they show is the program's own, so they refuse a group with no guard before them, unless it says `unguarded: true`.
+//
+// A job's payload and progress aren't shown, as they can hold anything the program put in them, a customer's address or a token, and nothing in them is
+// marked: a `Redacted` value can't be in a payload, as it can't be read back. A route shows the payload's size, and for a kind the program names with
+// `payload` or `progress`, what its view of that gives. Why a job last failed is shown only with `detail: true`, as a health route's reasons are: it's what
+// the program's error said, with anything `Redacted` as `***`, but also its types' and tables' names and whatever values it put in its messages.
+import std/http
+import std/json
+import std/queue
+import std/sql { Db, DbError, Pool }
+import std/tasks { Atom, Cancel, Cancelled }
+import std/time { Instant }
+
+// A job as these routes show it. `state` is as `queue.State` writes it, as `"Dead"`, and field names follow the program's own `format`.
+pub type JobView: Marshal = {
+  id: int,
+  queue: string,
+  kind: string,
+  state: queue.State,
+  priority: int,
+  attempt: int, // how many times it has failed
+  runAt: Instant, // when it's due, or was last due
+  finishedAt: Instant?, // when it was done, died or was cancelled
+  lastError: string?, // the start of why it last failed, as the program's error said it, with `detail: true`
+  progress: json.Value?, // what `progress` makes of what its handler last said with `Job.progress`, for a kind that has one
+  payload: json.Value?, // what `payload` makes of it, for a kind that has one
+  payloadBytes: int, // how big it is, as stored
+}
+
+// How many jobs wait in a queue, and how many of those are due rather than waiting for their time. `more` says more than 100,000 wait in it: then
+// `pending` is 100,000, and `due` is of the first 100,000 that workers would claim.
+pub type Waiting: Marshal = { queue: string, pending: int, due: int, more: bool }
+
+// How many jobs of a kind in a queue are in a state.
+pub type Count: Marshal = { queue: string, kind: string, jobs: int }
+
+// What `GET /counts` answers. `dead` is of the newest 100,000 dead jobs, and `deadMore` says there are older ones it didn't count. Jobs that are done or
+// cancelled aren't counted, as that would mean reading all of them.
+pub type Counts: Marshal = { waiting: List<Waiting>, running: List<Count>, dead: List<Count>, deadMore: bool }
+
+// A page of jobs, newest first. `next` is the `before` for the next page, or `None` when there's no more to look at. `lookedTo` is set when the page
+// stopped because it had looked at as many jobs as a page may, so it can be short, or empty, and isn't the end: see `queue.jobs`.
+pub type Page: Marshal = { jobs: List<JobView>, next: int?, lookedTo: int? }
+
+// Which jobs a page has: those with an id below `before`, at most `limit`, and only in `state`, in `queue` and of `kind` where each is given.
+pub type JobsQuery: Marshal = { state: queue.State?, queue: string?, kind: string?, before: int?, limit: Limit = Limit(50) }
+pub type Limit(int) where self >= 1 && self <= 100 else "from 1 to 100" // how many jobs a page has at most
+
+// A recurring job, as `queue.scheduled` has it.
+pub type Schedule: Marshal = { name: string, queue: string, kind: string, schedule: string, enabled: bool, nextRunAt: Instant, lastScheduledAt: Instant? }
+pub type Schedules: Marshal = { scheduled: List<Schedule> } // what `GET /scheduled` answers, by name
+
+type JobPath: Marshal = { id: int }
+
+// There's no job with that id. The answer doesn't repeat it.
+pub type UnknownJob: Marshal, http.HttpError = {}
+pub fn UnknownJob.status(self): http.Status { return .NotFound }
+pub fn UnknownJob.code(self): string { return "unknown_job" }
+
+// The routes already have as many reads out as `connections` lets them. Each is over within `within`, 2 seconds by default, so trying again soon can work.
+pub type Busy: Marshal, http.HttpError = {}
+pub fn Busy.status(self): http.Status { return .ServiceUnavailable }
+pub fn Busy.code(self): string { return "busy" }
+pub fn Busy.headers(self): List<(string, string)> { return [("Retry-After", "1")] }
+
+// The pool had no connection free within the time a read has: the program's own work has them all. Trying again soon can work.
+pub type NoConnection: Marshal, http.HttpError = {}
+pub fn NoConnection.status(self): http.Status { return .ServiceUnavailable }
+pub fn NoConnection.code(self): string { return "no_connection" }
+pub fn NoConnection.headers(self): List<(string, string)> { return [("Retry-After", "1")] }
+
+// The read took longer than `within`. Asking the same again soon will likely take as long, so this says nothing about when to.
+pub type TooSlow: Marshal, http.HttpError = {}
+pub fn TooSlow.status(self): http.Status { return .ServiceUnavailable }
+pub fn TooSlow.code(self): string { return "too_slow" }
+
+// What's shown of a kind's jobs beyond what the queue keeps of every job: their payload or their progress, each through a view the program writes. Made
+// by `payload` and `progress`.
+pub opaque type JobPart = { kind: string, progress: bool, view: fn(string): json.Value? }
+
+// Shows a kind's payload through `view`, which picks what an operator may see, as a `view` type does: `queueadmin.payload(RECEIPT, r => ReceiptShown.from(r))`.
+// A payload that no longer decodes as `T` isn't shown.
+pub fn payload<T: Marshal, V: Marshal>(kind: queue.Kind<T>, view: fn(T): V): JobPart {
+  return JobPart { kind: kind.name, progress: false, view: text => if let value = json.decode<T>(text).ok() { Some(json.Value.of(view(value))) } else { None } }
+}
+
+// Shows what a kind's handler last said with `Job.progress`, as a `P`, through `view`: `queueadmin.progress(SEND, (p: Sending) => p.sent)`. Progress is
+// the program's as much as a payload is, so it's shown only for a kind named here. Progress that doesn't decode as `P` isn't shown.
+pub fn progress<T, P: Marshal, V: Marshal>(kind: queue.Kind<T>, view: fn(P): V): JobPart {
+  return JobPart { kind: kind.name, progress: true, view: text => if let value = json.decode<P>(text).ok() { Some(json.Value.of(view(value))) } else { None } }
+}
+
+// The routes that only look, after the group's prefix:
+//
+// - `GET /counts`: how many jobs wait in each queue and how many of those are due, and how many are running and dead, by queue and kind.
+// - `GET /jobs`: jobs newest first, a page at a time, as `?state=Dead&limit=20`, then `&before=` the last page's `next`.
+// - `GET /jobs/:id`: one job, or a 404 `unknown_job`.
+// - `GET /scheduled`: every recurring job.
+//
+// `pool` is called only when a request comes, so `openapi.describe` can make these routes with no database. `shown` are the kinds whose payload or
+// progress is shown, and `detail` puts why a job last failed in what's shown, for routes behind a guard that only lets in those who may read it.
+//
+// Each request is one read-only transaction, and has `within` in all, from waiting for a connection to its last statement. The routes take at most
+// `connections` of the pool's connections at once, all of them together, 1 by default; a request past that is a 503 `busy`, so looking can't take the
+// connections the program's own routes need. The count is this process's and this call's: two processes, or two calls, take two.
+//
+// Panics if the group has no guard before it, as when the guard comes after these routes, where it doesn't apply to them. `unguarded: true` says that's
+// meant, as for a listener only operators can reach, or one whose filter refuses those who may not look.
+pub fn reads<Ctx>(
+  g: http.Group<Ctx>,
+  pool: fn(): Pool<Db>,
+  shown: List<JobPart> = [],
+  detail: bool = false,
+  connections: int = 1,
+  within: Duration = Duration.seconds(2),
+  unguarded: bool = false,
+): http.Group<Ctx> {
+  if !unguarded && !g.hasGuard() {
+    panic("these routes show the program's jobs, and this group has no guard before them: put `.guard(...)` on the group before the routes, or pass `unguarded: true` if only those who may look can reach it")
+  }
+  if connections < 1 { panic("`connections` is how many of the pool's connections these routes take at most, so it has to be at least 1, not ${connections}") }
+  if within < Duration.millis(1) { panic("`within` is how long a request may take, so it has to be at least a millisecond") }
+  let reading = Reading { pool, out: Atom.new(0), most: connections, within }
+  let showing = Showing { parts: shown, detail }
+  return g
+    .get("/counts", _ => reading.read(db => counted(db)))
+    .about(summary: "How many jobs wait, run and have died, in each queue and of each kind")
+    .get<Query = JobsQuery>("/jobs", req => reading.read(db => paged(db, req.query, showing)))
+    .about(summary: "Jobs newest first, a page at a time")
+    .get<Path = JobPath>("/jobs/:id", req => found(reading.read(db => one(db, req.path.id, showing))))
+    .about(summary: "One job")
+    .get("/scheduled", _ => reading.read(db => schedules(db)))
+    .about(summary: "Every recurring job")
+}
+
+// Reads with at most `most` connections out at once, each in a transaction that can't write, all of it within `within`.
+type Reading = { pool: fn(): Pool<Db>, out: Atom<int>, most: int, within: Duration }
+
+fn Reading.read<T>(self, work: fn(Db): Result<T, DbError>): Result<T, Busy | NoConnection | TooSlow | DbError> {
+  let most = self.most
+  if !self.out.modify(n => if n < most { (n + 1, true) } else { (n, false) }) { return Err(Busy {}) }
+  defer self.out.update(n => n - 1)
+  var connected = false
+  let done = Cancel.after(self.within).run(() => self.pool().use(db => {
+    connected = true
+    return db.transaction(readOnly: true, statementTimeout: self.within) { work(db) }
+  }))
+  return match done {
+    Ok(value) => Ok(value)
+    Err(_: Cancelled) => if connected { Err(TooSlow {}) } else { Err(NoConnection {}) }
+    // `57014` is a statement that ran out of time, and `SLP02` a pool with nothing free for as long as it waits.
+    Err(e: DbError) => if e.state == "57014" { Err(TooSlow {}) } else if e.state == "SLP02" { Err(NoConnection {}) } else { Err(e) }
+  }
+}
+
+fn found(read: Result<JobView?, Busy | NoConnection | TooSlow | DbError>): Result<JobView, UnknownJob | Busy | NoConnection | TooSlow | DbError> {
+  let job = try read else { return Err(UnknownJob {}) }
+  return Ok(job)
+}
+
+fn counted(db: Db): Result<Counts, DbError> {
+  let waiting = try queue.waiting(db)
+  let counts = try queue.counts(db)
+  return Ok(Counts {
+    waiting: waiting.map(w => Waiting { queue: w.queue, pending: w.pending, due: w.due, more: w.more }),
+    running: counts.running.map(c => Count { queue: c.queue, kind: c.kind, jobs: c.jobs }),
+    dead: counts.dead.map(c => Count { queue: c.queue, kind: c.kind, jobs: c.jobs }),
+    deadMore: counts.deadMore,
+  })
+}
+
+// What a job's view shows beyond what the queue keeps of every job.
+type Showing = { parts: List<JobPart>, detail: bool }
+
+// Only a kind with something to show has its payload and progress read, one job at a time, so a page reads at most `limit` of them.
+fn Showing.view(self, db: Db, job: queue.Listed): Result<JobView, DbError> {
+  let parts = self.parts.filter(p => p.kind == job.kind)
+  let whole = if parts.isEmpty() { None } else { try queue.find(db, job.id) }
+  return Ok(JobView {
+    id: job.id,
+    queue: job.queue,
+    kind: job.kind,
+    state: job.state,
+    priority: job.priority,
+    attempt: job.attempt,
+    runAt: job.runAt,
+    finishedAt: job.finishedAt,
+    lastError: if self.detail { job.lastError } else { None },
+    progress: shownOf(parts, progress: true, text: whole?.progress),
+    payload: shownOf(parts, progress: false, text: if let w = whole { Some(w.payload) } else { None }),
+    payloadBytes: job.payloadBytes,
+  })
+}
+
+fn paged(db: Db, query: JobsQuery, showing: Showing): Result<Page, DbError> {
+  let listing = try queue.jobs(db, state: query.state, queue: query.queue, kind: query.kind, before: query.before, limit: query.limit.value)
+  let jobs: MutList<JobView> = MutList.empty()
+  for job in listing.jobs { jobs.push(try showing.view(db, job)) }
+  return Ok(Page { jobs: jobs.freeze(), next: listing.next, lookedTo: listing.lookedTo })
+}
+
+fn one(db: Db, id: int, showing: Showing): Result<JobView?, DbError> {
+  let job = try queue.listed(db, id) else { return Ok(None) }
+  return Ok(Some(try showing.view(db, job)))
+}
+
+fn shownOf(parts: List<JobPart>, progress: bool, text: string?): json.Value? {
+  let part = parts.find(p => p.progress == progress) else { return None }
+  let stored = text else { return None }
+  return part.view(stored)
+}
+
+fn schedules(db: Db): Result<Schedules, DbError> {
+  let all = try queue.scheduled(db)
+  return Ok(Schedules { scheduled: all.map(s => Schedule { name: s.name, queue: s.queue, kind: s.kind, schedule: s.schedule, enabled: s.enabled, nextRunAt: s.nextRunAt, lastScheduledAt: s.lastScheduledAt }) })
+}

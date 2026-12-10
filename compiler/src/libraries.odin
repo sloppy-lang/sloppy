@@ -156,6 +156,8 @@ LIBRARIES := []Library {
 		on_tasks = true,
 		extra = write_websocket_header,
 	},
+	// Routes for looking at a queue, which a program adds to a group of its own. Only what `http` and `queue` give any package, as a package of a program's own could.
+	{name = "queueadmin", slop = #load("../lib/queueadmin.slop", string)},
 	{
 		name = "fetch",
 		slop = #load("../lib/fetch.slop", string),
