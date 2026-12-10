@@ -185,6 +185,7 @@ mapped_space :: proc(pkg: ^Package, d: ^Const_Decl) -> (space: ^Package, is_spac
 		os.set_env(MAPPER_READS_VARIABLE, told)
 		os.set_working_directory(here)
 		run := run_child({self, "run", "--limited", fmt.tprintf("%s/make.slop", dir)}, capture = true)
+		exit_if_told_to_stop()
 		os.set_working_directory(was_here)
 		os.set_env(MAPPER_READS_VARIABLE, was_reads)
 		os.set_env(MAPPER_ROOT_VARIABLE, was_root)

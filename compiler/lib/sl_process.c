@@ -570,7 +570,7 @@ static void make_program_alive(void) { pipe_closed_on_exec(program_alive); }
 /* $1 is the group. `read` ends when the pipe does. The last `kill` ends the guard too. `sleep` is the only program it runs, found on this program's PATH and
  * then in /usr/bin and /bin: where there's none, SIGKILL follows SIGTERM at once. Each text is an array of its own, as a literal would share a section with
  * the others in this file and stay in a program that never starts a guard. */
-static char GUARD_SCRIPT[] = "read _; kill -s TERM -- -$1; sleep 1; kill -s KILL -- -$1";
+static char GUARD_SCRIPT[] = "trap '' TERM INT HUP QUIT USR1 USR2 PIPE ALRM TSTP TTIN TTOU; read _; kill -s TERM -- -$1; sleep 1; kill -s KILL -- -$1";
 static char GUARD_SH[] = "/bin/sh", GUARD_NAME[] = "sloppy-guard", GUARD_PATH[] = "PATH=%s:/usr/bin:/bin", GUARD_NULL[] = "/dev/null", GUARD_C[] = "-c";
 
 #if !(defined(__GLIBC__) && (__GLIBC__ > 2 || __GLIBC_MINOR__ >= 34)) && !defined(__APPLE__)
@@ -615,7 +615,8 @@ void sl_process_guard(SlProcess *p) {
     posix_spawnattr_setflags(&attr, flags);
     posix_spawnattr_setpgroup(&attr, p->pid);
     /* Every handler this program has goes back to the default, and what would stop the guard before its time is blocked, as `terminate` sends to the
-     * group. Only SIGKILL ends it early. */
+     * group. Only SIGKILL ends it early. The script ignores the same signals first thing, as the mask is the shell's to change: where `sh` is dash, as
+     * on Ubuntu, the guard died of its own SIGTERM while it waited for `sleep`, and a child ignoring SIGTERM was never killed. */
     sigset_t every, held;
     sigfillset(&every);
     posix_spawnattr_setsigdefault(&attr, &every);

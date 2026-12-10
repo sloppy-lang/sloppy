@@ -917,7 +917,9 @@ cross_target: string
 // A C compiler that can cross-compile with nothing but itself. Outside a project, `zig` may need its version given.
 zig_cc :: proc() -> string {
 	if run := run_child({"zig", "version"}, capture = true); run.cant_start == "" && run.code == 0 do return "zig cc"
+	exit_if_told_to_stop()
 	if run := run_child({"zig", "0.15.2", "version"}, capture = true); run.cant_start == "" && run.code == 0 do return "zig 0.15.2 cc"
+	exit_if_told_to_stop()
 	fmt.eprintln("sloppy: `--target` builds with `zig cc`, and there's no working `zig` on the PATH.")
 	os.exit(1)
 }

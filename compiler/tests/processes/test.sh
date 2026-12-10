@@ -263,7 +263,8 @@ done
 
 # The guard and the parent-death signal are each there for what the other can't do. A guard is found by being sloppy with the case's mark and not being the one that
 # was started. It goes first, or it would see sloppy go and stop the test itself.
-start PROC_CHILD="sleep 1000" -- "$sloppy" test "$fixtures/hang_test.slop"
+# `exec`, as a shell that doesn't become its last command, which dash doesn't, would be left beside the `sleep` that's looked for below.
+start PROC_CHILD="exec sleep 1000" -- "$sloppy" test "$fixtures/hang_test.slop"
 is_ready
 guards=0 copies=
 for pid in $(marked "$case_mark"); do
@@ -308,6 +309,13 @@ expect_clean "project --timeout, for an editor: nothing's left"
 
 for signal in KILL TERM INT; do
     killed_mid_run "the C compiler, SIG$signal to sloppy: it goes, and what it started" "$signal" SLOPPY_CC="sh $fixtures/hanging_cc.sh" XDG_CACHE_HOME="$work/cc_$signal" -- "$sloppy" build -o "$work/not_built" "$fixtures/hang.slop"
+done
+# With no `ld.lld` on the PATH, the C compiler is asked where it is before anything is compiled. A signal that ended that only made the answer no, and the
+# build went on to compile: an Ubuntu runner, where it's `ld.lld-18` that's on the PATH, showed it.
+mkdir -p "$work/few"
+ln -sf "$(command -v sh)" "$(command -v sleep)" "$work/few/"
+for signal in TERM INT; do
+    killed_mid_run "the C compiler asked where lld is, SIG$signal to sloppy: it goes, and what it started" "$signal" PATH="$work/few" SLOPPY_CC="sh $fixtures/hanging_cc.sh" XDG_CACHE_HOME="$work/lld_$signal" -- "$sloppy" build -o "$work/not_built" "$fixtures/hang.slop"
 done
 
 # What a program starts with `process.start(group: true)`, and what that starts, goes with the program, however the program goes. A guard in the group

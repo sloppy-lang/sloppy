@@ -884,7 +884,8 @@ check "test --watch --timeout: the watcher hasn't" is_running "$watcher"
 stop_watcher "test --watch --timeout: nothing's left"
 
 rm -f "$work/ready"
-watch_in "$hang_tests" PROC_READY="$work/ready" PROC_CHILD="sleep 1000" -- test --watch hang_test.slop
+# `exec`, as what's left is counted below, and a shell that doesn't become its last command, which dash doesn't, is one more.
+watch_in "$hang_tests" PROC_READY="$work/ready" PROC_CHILD="exec sleep 1000" -- test --watch hang_test.slop
 within "$limit" is_ready
 rm -f "$work/ready"
 echo >>"$hang_tests/hang_test.slop"

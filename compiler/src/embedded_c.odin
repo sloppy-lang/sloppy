@@ -57,6 +57,7 @@ embed_way :: proc(cc: C_Compiler) -> Embed_Way {
 		run := run_child(command[:], capture = true)
 		os.remove(source)
 		os.remove(object)
+		exit_if_told_to_stop()
 		if run.cant_start == "" && run.code == 0 {
 			tried = way
 			break

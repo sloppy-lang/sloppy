@@ -109,6 +109,7 @@ git :: proc(args: ..string) -> (out: string, ok: bool) {
 	append(&command, "git")
 	append(&command, ..args)
 	run := run_child(command[:], capture = true)
+	exit_if_told_to_stop()
 	if run.cant_start != "" {
 		fmt.eprintln("sloppy: `--since` asks git what changed, and there's no `git` on the PATH.")
 		os.exit(1)

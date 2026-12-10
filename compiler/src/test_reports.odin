@@ -457,6 +457,7 @@ run_report_command :: proc(report: Report) -> bool {
 		append(&command, "sh", "-c", fmt.aprintf("exec <\"$0\"\n%s", what), string(template))
 	}
 	run := run_child(command[:])
+	exit_if_told_to_stop()
 	if run.cant_start != "" {
 		fmt.eprintfln("sloppy: can't run the report command: %s", run.cant_start)
 		return false

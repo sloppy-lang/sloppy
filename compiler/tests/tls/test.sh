@@ -173,7 +173,9 @@ check "a request in the same packet as the end of the handshake" test "$(timeout
 # is answered.
 rekeyed=$(stat_of TlsTxRekeyOk)
 check "a client asking for new keys on the way" test "$(timeout 10 "$client" "$port" key-update)" = "1 answers"
-if [ -n "$rekeyed" ]; then
+if ! pkg-config --atleast-version=3.2 openssl; then
+    echo "[WARN] not checked: the kernel taking the new keys, as this is OpenSSL $(pkg-config --modversion openssl), and only 3.2 on offers it any: see lib/ktls.h"
+elif [ -n "$rekeyed" ]; then
     check "and the kernel took them" test "$(stat_of TlsTxRekeyOk)" -gt "$rekeyed"
 elif [ -n "$(stat_of TlsTxSw)" ]; then
     check "and the kernel, which can't take new keys, was never given any" test "$(stat_of TlsTxSw)" = "${kernel_sent:-0}"

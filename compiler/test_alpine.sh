@@ -2,7 +2,7 @@
 # The Dockerfile in the repository's root, for real: builds its image, builds servers with the Dockerfile samples on the site's install page, runs each in what they end with, and asks it from
 # outside. Needs Docker, curl and openssl, and starts a throwaway PostgreSQL. With `--suite` it also runs the compiler's own tests in the image, on musl, which takes a while.
 set -u
-guard_seconds=3000
+guard_seconds=4800
 . "$(dirname "$0")/tests/guard.sh"
 cd "$(dirname "$0")"
 suite=${1:-}

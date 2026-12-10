@@ -402,7 +402,8 @@ said "$work/out" "also at build/gherkin/single/rows.feature:6:7" && pass "under 
 check "and nothing else is said of those lines" grep -qx '1 error' "$work/out"
 
 # Tags: `--tag` runs the scenarios with any of those given, `--except-tag` leaves out those with one, and `@skip` skips one as `skip` does.
-ran_in() { grep -E '^(ok|FAILED|SKIP) ' "$1" | sed -E 's/^(ok|FAILED|SKIP) +//' | sort | tr '\n' '|'; }
+# Sorted by byte, capitals first, whatever the machine's language is: a runner's and a desk's differed.
+ran_in() { grep -E '^(ok|FAILED|SKIP) ' "$1" | sed -E 's/^(ok|FAILED|SKIP) +//' | LC_ALL=C sort | tr '\n' '|'; }
 tagged=$work/tagged
 mkdir -p "$tagged"
 printf '%s\n' 'import std/gherkin' '' 'step "it is {word}" (word: string) {' '  assert word == "here"' '}' '' 'test "by hand" {' '  assert true' '}' '' 'fn main() {}' >"$tagged/a.slop"
@@ -428,7 +429,7 @@ printf '%s\n' \
     '      | where |' \
     '      | there |' >"$tagged/a.feature"
 "$sloppy" test "$tagged/a.slop" >"$work/out" 2>&1
-is "with no --tag, every test, and @skip is a skip that says where it is" "by hand|Tags: Not yet: skipped by \`@skip\` at $tagged/a.feature:9|Tags: Quick|Tags: Rows (where: here)|Tags: Rows (where: there)|Tags: Slow and quick|" "$(ran_in "$work/out")"
+is "with no --tag, every test, and @skip is a skip that says where it is" "Tags: Not yet: skipped by \`@skip\` at $tagged/a.feature:9|Tags: Quick|Tags: Rows (where: here)|Tags: Rows (where: there)|Tags: Slow and quick|by hand|" "$(ran_in "$work/out")"
 said "$work/out" "1 failed" && pass "and an Examples row that doesn't hold fails, as it isn't left out"
 "$sloppy" test --tag smoke "$tagged/a.slop" >"$work/out" 2>&1
 is "--tag runs what has it, through its examples too, and no test written by hand" "Tags: Quick|Tags: Rows (where: here)|Tags: Slow and quick|" "$(ran_in "$work/out")"
@@ -459,7 +460,7 @@ mkdir -p "$inject"
 cp "$tagged/a.slop" "$inject/"
 printf '%s\n' '@a*/b' 'Feature: Inject' '  @x*/puts("INJECTED");/* @"q\\' '  Scenario: S' '    Then it is here' >"$inject/a.feature"
 "$sloppy" test "$inject/a.slop" >"$work/out" 2>&1
-is "a tag with \`*/\` and quotes in it builds, and runs nothing of it" "by hand|Inject: S|" "$(ran_in "$work/out")"
+is "a tag with \`*/\` and quotes in it builds, and runs nothing of it" "Inject: S|by hand|" "$(ran_in "$work/out")"
 check "nothing it says is run" sh -c "! grep -q INJECTED '$work/out'"
 "$sloppy" test --tag 'x*/puts("INJECTED");/*' "$inject/a.slop" >"$work/out" 2>&1
 is "and it chooses its scenario as any tag does" "Inject: S|" "$(ran_in "$work/out")"
@@ -537,7 +538,7 @@ runs_are() { [ "$(grep -c 'Waiting for a change' "$out")" -ge "$1" ]; }
 next_run() { # what's being waited for
     runs=$((runs + 1))
     within 120 runs_are "$runs" || { fail "$1: there was no run"; shown "$out"; }
-    ran=$(awk -v want="$runs" '/Waiting for a change/ { n++; next } n == want - 1 && /^(ok|FAILED|SKIP) / { sub(/^(ok|FAILED|SKIP) +/, ""); print }' "$out" | sort | tr '\n' '|')
+    ran=$(awk -v want="$runs" '/Waiting for a change/ { n++; next } n == want - 1 && /^(ok|FAILED|SKIP) / { sub(/^(ok|FAILED|SKIP) +/, ""); print }' "$out" | LC_ALL=C sort | tr '\n' '|')
     said=$(awk -v want="$runs" '/Waiting for a change/ { n++; next } n == want - 1' "$out")
 }
 # Each file is written beside and renamed into place, so a watcher never sees it half written, which would be a run of its own.

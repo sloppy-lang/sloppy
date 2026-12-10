@@ -1345,6 +1345,7 @@ finds_lld :: proc(cc_words: []string) -> bool {
 	append(&command, ..cc_words)
 	append(&command, "-print-prog-name=ld.lld")
 	said := run_child(command[:], capture = true, timeout_seconds = 10)
+	exit_if_told_to_stop() // or a signal that ended this would only make the answer no, and the build would go on
 	found := strings.trim_space(string(said.stdout))
 	return said.cant_start == "" && said.code == 0 && filepath.is_abs(found) && path_exists(found)
 }

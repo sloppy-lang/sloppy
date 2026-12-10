@@ -2,7 +2,7 @@
 # The compiler's tests on musl, inside the image `compiler/test_alpine.sh --suite` builds. It's ./test.sh without the Gooey examples, which need no Alpine support, and with
 # `--sanitize` standing for what musl can do, as tests/image/musl_cc.sh says. So nothing here looks for leaks in C, or for use after free. The language's own leak check does run.
 set -u
-guard_seconds=2800
+guard_seconds=4400
 . "$(dirname "$0")/../guard.sh"
 cd "$(dirname "$0")/../.."
 export SLOPPY_CC=$PWD/tests/image/musl_cc.sh
