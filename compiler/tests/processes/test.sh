@@ -88,6 +88,8 @@ describe_left() {
     local pid
     for pid in $(marked "$case_mark"); do
         echo "  left: $pid, ppid $(awk '/^PPid/ { print $2 }' "/proc/$pid/status" 2>/dev/null), $(tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null | cut -c1-100)"
+        # Which signals it blocks, ignores and catches, as one that never went may never have been told, or may have been told while it couldn't hear.
+        echo "    $(awk '/^(State|SigBlk|SigIgn|SigCgt):/ { printf "%s %s  ", $1, $2 }' "/proc/$pid/status" 2>/dev/null)"
     done
 }
 # It has to get as far as being stuck, which is what's being tested, before it's told anything.
