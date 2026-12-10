@@ -1155,7 +1155,11 @@ libraries_called :: proc(name: string) -> string {
 @(private = "file")
 libraries_under :: proc(parent: string) -> string {
 	found := make([dynamic]string, context.temp_allocator)
-	for lib in LIBRARIES do if importable(lib) && strings.has_prefix(lib.name, parent) && len(lib.name) > len(parent) && lib.name[len(parent)] == '/' do append(&found, fmt.tprintf("`std/%s`", lib.name))
+	for lib in LIBRARIES {
+		if importable(lib) && strings.has_prefix(lib.name, parent) && len(lib.name) > len(parent) && lib.name[len(parent)] == '/' && !strings.contains_rune(lib.name[len(parent) + 1:], '/') {
+			append(&found, fmt.tprintf("`std/%s`", lib.name))
+		}
+	}
 	return strings.join(found[:], " and ", context.temp_allocator)
 }
 

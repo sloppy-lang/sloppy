@@ -10,7 +10,8 @@ import "core:testing"
 
 // A standard library that belongs to another is under its name, as `std/queue/admin`, and is a package of its own, as a project's nested one is. No
 // library ships nested yet, so these are only in the registry while a test here runs: `nest`, and under it `nest/http`, whose last part is `std/http`'s
-// too, `nest/peek`, which reaches for what `nest` keeps to itself, and `nest/store`, which has a part for each database engine. Each has an add-on for
+// too, and `nest/http/deep` under that, `nest/peek`, which reaches for what `nest` keeps to itself, and `nest/store`, which has a part for each
+// database engine. Each has an add-on for
 // another library, by its whole name: `nest`'s with `nest/http`, and `nest/http`'s with `json`.
 @(private = "file")
 NESTED_FOR_TESTS := []Library {
@@ -24,6 +25,7 @@ NESTED_FOR_TESTS := []Library {
 		slop = "// Filters, only in the compiler's tests. It ends in the same word as `std/http`.\n\n// A word to look for.\npub type Filter = { word: string }\n\n// A filter for one word.\npub fn filter(word: string): Filter { return Filter { word } }\n\npub fn count(): int { return 1 }\n",
 		with = {{"json", "\n// Only with `import std/json` too.\npub fn withJson(): string { return \"nest/http with json\" }\n"}},
 	},
+	{name = "nest/http/deep", slop = "// Three levels down, only in the compiler's tests.\n\npub fn depth(): int { return 3 }\n"},
 	{name = "nest/peek", slop = "// Reaches for what `nest` keeps to itself, only in the compiler's tests.\nimport std/nest\n\npub fn peek(): int { return nest.secret() }\n"},
 	{
 		name = "nest/store",
@@ -110,6 +112,8 @@ a_nested_library_is_a_package_of_its_own :: proc(t: ^testing.T) {
 	testing.expectf(t, said == "", "with `as`, beside `std/http`:\n%s", said)
 	said = checked_project(t, dir, "import std/nest\nimport std/nest/http\nimport std/json\n\nfn main() {\n  print(\"${nest.box(1).n} ${http.count()} ${nest.withHttp()} ${http.withJson()}\")\n}\n")
 	testing.expectf(t, said == "", "both, and each one's add-on:\n%s", said)
+	said = checked_project(t, dir, "import std/nest/http/deep\n\nfn main() {\n  print(\"${deep.depth()}\")\n}\n")
+	testing.expectf(t, said == "", "three levels down:\n%s", said)
 
 	// Neither brings the other.
 	said = checked_project(t, dir, "import std/nest/http\n\nfn main() {\n  print(\"${nest.box(1).n}\")\n}\n")
@@ -133,7 +137,7 @@ a_nested_library_is_a_package_of_its_own :: proc(t: ^testing.T) {
 	said = checked_project(t, dir, "import std/peek\n\nfn main() {}\n")
 	testing.expectf(t, strings.contains(said, "Did you mean `std/nest/peek`?"), "only its last part:\n%s", said)
 	said = checked_project(t, dir, "import std/nope\n\nfn main() {}\n")
-	testing.expectf(t, strings.contains(said, "`nest`, `nest/http`, `nest/peek`, `nest/store`"), "the list:\n%s", said)
+	testing.expectf(t, strings.contains(said, "`nest`, `nest/http`, `nest/http/deep`, `nest/peek`, `nest/store`"), "the list:\n%s", said)
 	said = checked_project(t, dir, "import nest/http\n\nfn main() {}\n")
 	testing.expectf(t, strings.contains(said, "`nest/http` is a standard library, so write `import std/nest/http`."), "without `std/`:\n%s", said)
 
@@ -320,6 +324,8 @@ a_nested_library_in_doc_and_an_editor :: proc(t: ^testing.T) {
 	written := strings.split(lines[0], "\t")[1]
 	text, err := os.read_entire_file(fmt.aprintf("%s/nest/http.slop", written), context.allocator)
 	testing.expectf(t, err == nil && strings.has_prefix(string(text), "// Filters, only in the compiler's tests."), "nest/http.slop in %s: %v", written, err)
+	text, err = os.read_entire_file(fmt.aprintf("%s/nest/http/deep.slop", written), context.allocator)
+	testing.expectf(t, err == nil && strings.has_prefix(string(text), "// Three levels down"), "nest/http/deep.slop in %s: %v", written, err)
 
 	// Hover and going to it, from a program.
 	main := "import std/nest/http as filters\n\nfn main() {\n  let f = filters.filter(\"a\")\n  print(f.word)\n}\n"

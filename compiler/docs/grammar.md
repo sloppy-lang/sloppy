@@ -76,7 +76,7 @@ decl       = 'test'? (import | type_decl | alias | interface | fn_decl | compone
            | test | fixture | link | schema | column
 
 import     = 'import' path ('as' NAME)? ('.' '*' | '{' NAME,* '}')?
-path       = NAME ('/' NAME)*                                      // `std/NAME` or `std/NAME/NAME` is a standard library, and any other is from the project's source directory or a dependency
+path       = NAME ('/' NAME)*                                      // `std/NAME`, or `std/NAME/NAME` and deeper for one under another's, is a standard library, and any other is from the project's source directory or a dependency
 const      = 'pub'? 'let' NAME ('.' NAME)? (':' type)? '=' expr    // `let math.PI = ...` puts it on a name
 test       = 'sim'? 'test' STRING ('(' 'timeout' ':' (STRING | 'Duration' '.' lower '(' INT ')') ')')? block      // and in its block, `skip` STRING, and first in it, `cases`
 cases      = 'cases' '{' column ('|' column)* (NEWLINE expr ('|' expr)*)+ NEWLINE '}'   // a header, then a row for each case

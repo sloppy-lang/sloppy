@@ -175,9 +175,8 @@ prune_cache :: proc(base: string, unused_for: time.Duration) -> (freed: i64, hel
 				freed += remove_tree(e.fullpath)
 			} else {
 				freed += remove_unfinished(e.fullpath)
-				// A nested library's text is in a directory of its parent's name, as `queue/admin.slop`.
-				inside, _ := read_directory(e.fullpath, context.temp_allocator)
-				for f in inside do if f.type == .Directory do freed += remove_unfinished(f.fullpath)
+				// A nested library's text is in a directory for each part of its name before the last, as `queue/admin.slop`, as deep as names go.
+				if strings.has_prefix(e.name, "source-") do freed += remove_unfinished_below(e.fullpath)
 			}
 		case e.name == "since":
 			// `sloppy test --since`: a program at a commit, each touched when it's used, and in `records`, each package's records and what a run that was
@@ -205,6 +204,14 @@ prune_cache :: proc(base: string, unused_for: time.Duration) -> (freed: i64, hel
 remove_unfinished :: proc(dir: string) -> (freed: i64) {
 	entries, _ := read_directory(dir, context.temp_allocator)
 	for f in entries do if is_private_name(f.name) && time.since(f.modification_time) > 24 * time.Hour do freed += remove_tree(f.fullpath)
+	return
+}
+
+// `remove_unfinished` in each directory under this one, at any depth.
+@(private = "file")
+remove_unfinished_below :: proc(dir: string) -> (freed: i64) {
+	entries, _ := read_directory(dir, context.temp_allocator)
+	for f in entries do if f.type == .Directory && !is_private_name(f.name) do freed += remove_unfinished(f.fullpath) + remove_unfinished_below(f.fullpath)
 	return
 }
 

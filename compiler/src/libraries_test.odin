@@ -176,15 +176,20 @@ the_cache_keeps_what_is_used :: proc(t: ^testing.T) {
 	made(base + "/rule-runner/aaaa", month_ago, false)
 	made(base + "/rule-runner/bbbb", time.now(), false)
 	made(base + "/source-1", month_ago)
+	// A nested library's text, in a directory for each part of its name before the last, and what a killed write of it left there.
+	made(base + "/source-2/nest/http", time.now())
+	made(base + "/source-2/nest/http/deep.slop", month_ago, false)
+	made(base + "/source-2/nest/http/deep.slop.4242.tmp", month_ago, false)
+	_ = os.change_times(base + "/source-2", time.now(), time.now())
 	made(base + "/notes.txt", month_ago, false) // not the cache's
 	code, output := sloppy_in(".", "__prune", base, "14")
 	testing.expectf(t, code == 0 && output == "", "exit %d:\n%s", code, output)
 	for gone in ([]string{"0123abcd", "4567/programs/gone-1", "rule-runner/aaaa", "source-1"}) do testing.expectf(t, !path_exists(fmt.tprintf("%s/%s", base, gone)), "%s wasn't pruned", gone)
 	for kept in ([]string{"4567", "4567/programs/held-2", "4567/programs/used-3", "89ab", "rule-runner/bbbb", "notes.txt"}) do testing.expectf(t, path_exists(fmt.tprintf("%s/%s", base, kept)), "%s was pruned", kept)
-	for gone in ([]string{"4567/programs/used-3/used-0123456789abcdef.o.4242.tmp", "4567/programs/used-3/used-0123456789abcdef.o.4242.tmp.d", "4567/sloppy.o.4242.tmp", "mapper/fedc/reads.told.4242.tmp"}) {
+	for gone in ([]string{"4567/programs/used-3/used-0123456789abcdef.o.4242.tmp", "4567/programs/used-3/used-0123456789abcdef.o.4242.tmp.d", "4567/sloppy.o.4242.tmp", "mapper/fedc/reads.told.4242.tmp", "source-2/nest/http/deep.slop.4242.tmp"}) {
 		testing.expectf(t, !path_exists(fmt.tprintf("%s/%s", base, gone)), "%s, left by a build that was killed, wasn't pruned", gone)
 	}
-	for kept in ([]string{"4567/programs/used-3/used-0123456789abcdef.o", "4567/programs/used-3/used-fedcba9876543210.o.4243.tmp", "4567/sloppy.o.4243.tmp", "mapper/fedc/reads"}) {
+	for kept in ([]string{"4567/programs/used-3/used-0123456789abcdef.o", "4567/programs/used-3/used-fedcba9876543210.o.4243.tmp", "4567/sloppy.o.4243.tmp", "mapper/fedc/reads", "source-2/nest/http/deep.slop"}) {
 		testing.expectf(t, path_exists(fmt.tprintf("%s/%s", base, kept)), "%s was pruned", kept)
 	}
 	for name in ([]string{"x.c", "x.tmp", ".1.tmp", "x.1a.tmp", "x.c.tmp"}) do testing.expectf(t, !is_private_name(name), "%s was taken for a private name", name)
