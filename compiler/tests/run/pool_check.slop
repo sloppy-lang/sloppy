@@ -40,25 +40,40 @@ fn main(): Result<void, DbError | Error> {
     print("${said(check())}, ${stats(pool)}") // expect: ok, open 1, idle 1, leased 0, opened 1, closed 0, timed out 0
     print("${said(check())}, ${stats(pool)}") // expect: ok, open 1, idle 1, leased 0, opened 1, closed 0, timed out 0
 
-    // With one lent out it opens the second, and with both lent out it waits for its timeout and no longer, without opening a third.
+    // With one lent out it opens the second, and with both lent out it waits for its timeout and no longer, without opening a third. Each task says when
+    // it has its connection and keeps it until `done` is closed, so this doesn't hope a busy machine got the task there in time.
     scope s {
-      for _ in 0..2 {
+      let have: Channel<int> = Channel.bounded(2)
+      let done: Channel<int> = Channel.bounded(1)
+      for i in 0..2 {
         s.spawn(() => {
           let _ = pool.use(_ => {
-            sleep(Duration.millis(1000))
+            have.send(i)
+            let _ = done.recv()
             return Ok<void, DbError>()
           })
         })
-        sleep(Duration.millis(20))
-        if pool.stats().leased == 1 { print("${said(check())}, ${stats(pool)}") } // expect: ok, open 2, idle 1, leased 1, opened 2, closed 0, timed out 0
+        let _ = have.recvWithin(Duration.seconds(10))
+        if i == 0 { print("${said(check())}, ${stats(pool)}") } // expect: ok, open 2, idle 1, leased 1, opened 2, closed 0, timed out 0
       }
       let began = time.Now.instant()
       let full = pool.check(timeout: Duration.millis(50))
       let took = began.until(time.Now.instant())
       print("${said(full)}, ${took >= Duration.millis(50) && took < Duration.millis(700)}, ${stats(pool)}") // expect: SLP02, true, open 2, idle 0, leased 2, opened 2, closed 0, timed out 1
       if let Err(e) = full { print("${e.message.startsWith("no connection was free within 50 ms: all 2 of this process's are in use, and one has been for ")}") } // expect: true
+
+      // A thread that gets no turn until well after the check's time, as on a busy machine, still finds nothing to lend, and not a database that didn't
+      // answer: a task here holds the thread from soon after the check begins to wait until 200 ms have gone.
+      s.spawn(() => {
+        sleep(Duration.millis(10))
+        let from = time.Now.instant()
+        while from.until(time.Now.instant()) < Duration.millis(200) {}
+      })
+      let starved = pool.check(timeout: Duration.millis(50))
+      print("${said(starved)}, ${stats(pool)}") // expect: SLP02, open 2, idle 0, leased 2, opened 2, closed 0, timed out 2
+      done.close()
     }
-    print("${said(check())}, ${stats(pool)}") // expect: ok, open 2, idle 2, leased 0, opened 2, closed 0, timed out 1
+    print("${said(check())}, ${stats(pool)}") // expect: ok, open 2, idle 2, leased 0, opened 2, closed 0, timed out 2
 
     // One that can't open is the error, and gives its turn back each time.
     let broken = Pool.new(pools, () => Db.open("${path}.missing/x.db"), max: 1)

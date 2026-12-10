@@ -297,7 +297,7 @@ fn $poolState<C>(pool: Pool<C>): $PoolState {
 pub fn Pool.use<T, E>(self, work: mutable fn(C): Result<T, E>): Result<T, E | DbError> {
   if self.shut.get() { return Err($poolShut()) }
   let state = $poolState(self)
-  let slot = try $poolAcquire(self, state, self.waitMs, ". `Pool.new(s, open, max: ..., waitTimeout: ...)` has more of them, or waits longer")
+  let slot = try $poolAcquire(self, state, sl_db_clock_ms(), self.waitMs, ". `Pool.new(s, open, max: ..., waitTimeout: ...)` has more of them, or waits longer", true, self.open)
   // Nothing between getting it and this can be cancelled, so it's always given back.
   state.leased += 1
   let lease = $poolLease(state)
@@ -322,12 +322,12 @@ fn $poolLease(state: $PoolState): int {
   return state.leasedAt.length - 1
 }
 
-// A connection for a task on this thread: an idle one, a new one while there's room under `max`, or the next one given back here, in the order tasks asked. After
-// `waitMs` it's `SLP02`.
-fn $poolAcquire<C>(pool: Pool<C>, state: $PoolState, waitMs: int, hint: string): Result<$PoolSlot, DbError> {
+// A connection for a task on this thread: an idle one, a new one while there's room under `max`, or the next one given back here, in the order tasks asked. At
+// `waitMs` after `from`, when the caller began, it's `SLP02`, which says `waitMs` whenever it got here. `pingsIdle` and `open` are as `$poolReady` says.
+fn $poolAcquire<C>(pool: Pool<C>, state: $PoolState, from: int, waitMs: int, hint: string, pingsIdle: bool, open: fn(): Result<$DbAny, DbError>): Result<$PoolSlot, DbError> {
   let tokens = try $poolHere(pool, state)
   // The clock is in whole milliseconds, rounded down, so a millisecond more: without it, one started late in a millisecond gave up as much as that much early.
-  let giveUpAt = sl_db_clock_ms() + waitMs + if waitMs > 0 { 1 } else { 0 }
+  let giveUpAt = from + waitMs + if waitMs > 0 { 1 } else { 0 }
   var waited = false
   var got = false
   defer {
@@ -336,7 +336,7 @@ fn $poolAcquire<C>(pool: Pool<C>, state: $PoolState, waitMs: int, hint: string):
   while !pool.shut.get() {
     // Whoever's already waiting goes first, so a newcomer only looks when nobody is.
     if waited || state.waiting == 0 {
-      if let slot = try $poolReady(pool, state) {
+      if let slot = try $poolReady(pool, state, pingsIdle, open) {
         got = true
         return Ok(slot)
       }
@@ -392,25 +392,30 @@ fn $poolWait<C>(pool: Pool<C>, state: $PoolState, tokens: Channel<int>, left: in
 // never gets it, and one dropped while idle is skipped for the next, or a new one, as `use` does.
 pub fn Pool.check(self, timeout: Duration = Duration.seconds(2)): Result<void, DbError> {
   if self.shut.get() { return Err($poolShut()) }
-  let ms = $dbMillis(timeout)
-  let until = sl_db_clock_ms() + ms
-  let state = $poolState(self)
-  // Opening one can wait as long as the system takes to give up on a missing server, which this cuts short. It comes a moment after `timeout`, when waiting for a
-  // free one gives up by itself, so the two never fall due together. The check itself stops on its own.
-  let asked = Cancel.after(Duration.millis(ms + 20)).run(() => $poolAsk(self, state, until, ms))
-  return match asked {
-    Ok(_) => Ok()
-    Err(e: DbError) => Err(e)
-    Err(_: Cancelled) => Err($poolLate(ms))
-  }
+  return $poolAsk(self, $poolState(self), sl_db_clock_ms(), $dbMillis(timeout))
 }
 
 fn $poolLate(ms: int): DbError {
   return DbError { state: "57014", message: "the database didn't answer a check within ${ms} ms" }
 }
 
-// Asks a connection that's free, or a new one if none of those answered. Whatever doesn't answer is closed.
-fn $poolAsk<C>(pool: Pool<C>, state: $PoolState, until: int, ms: int): Result<void, DbError> {
+// Opening one can wait as long as the system takes to give up on a missing server, so a check cuts it short at `cutAt`, a moment after its time is up. Only
+// that is cut short. Waiting for a free one gives up by itself at the check's time, and a cut over the whole check could
+// fall due with it on a busy machine, where a thread can get no turn for longer than that moment: then the cut was heard first, and a pool with nothing to
+// lend said the database hadn't answered. Only a check's path reaches this, so a program that only `use`s a pool has none of it.
+fn $poolCut<T>(cutAt: int, ms: int, work: mutable fn(): Result<T, DbError>): Result<T, DbError> {
+  return match Cancel.after(Duration.millis(cutAt - sl_db_clock_ms())).run(work) {
+    Ok(value) => Ok(value)
+    Err(e: DbError) => Err(e)
+    Err(_: Cancelled) => Err($poolLate(ms))
+  }
+}
+
+// Asks a connection that's free, or a new one if none of those answered, all within `ms` from `from`. Whatever doesn't answer is closed. The check itself
+// stops on its own.
+fn $poolAsk<C>(pool: Pool<C>, state: $PoolState, from: int, ms: int): Result<void, DbError> {
+  let until = from + ms
+  let open = () => $poolCut(until + 20, ms, pool.open)
   // What's being asked when this is cancelled must still be counted out.
   var asking: $DbAny? = None
   defer {
@@ -420,7 +425,7 @@ fn $poolAsk<C>(pool: Pool<C>, state: $PoolState, until: int, ms: int): Result<vo
     }
   }
   while true {
-    let slot = try $poolAcquire(pool, state, (until - sl_db_clock_ms()).max(0), "")
+    let slot = try $poolAcquire(pool, state, from, ms, "", false, open)
     let db = slot.db
     state.leased += 1
     asking = Some(db)
@@ -651,8 +656,9 @@ fn $poolTend<C>(pool: Pool<C>, state: $PoolState) {
 }
 
 // One that's ready now, if there is one: the most recently used idle one, so the rest can go idle and be closed, after removing what's too old, or a new one if
-// there's room for it. `None` means waiting.
-fn $poolReady<C>(pool: Pool<C>, state: $PoolState): Result<$PoolSlot?, DbError> {
+// there's room for it. `None` means waiting. With `pingsIdle`, one idle for a while is asked if it's still there, which a check leaves out, as it asks
+// whatever it gets, within its time. A new one is opened with `open`, which for a check is cut short, as `$poolCut` says.
+fn $poolReady<C>(pool: Pool<C>, state: $PoolState, pingsIdle: bool, open: fn(): Result<$DbAny, DbError>): Result<$PoolSlot?, DbError> {
   let now = sl_db_clock_ms()
   $poolReap(pool, state, now)
   // What's being looked at when this is cancelled must still be counted out.
@@ -662,7 +668,7 @@ fn $poolReady<C>(pool: Pool<C>, state: $PoolState): Result<$PoolSlot?, DbError> 
   }
   while let slot = state.idle.pop() {
     looking = Some(slot.db)
-    let fine = sl_db_healthy(slot.db) && (now - slot.since < $POOL_CHECK_AFTER_MS || sl_db_ping(slot.db))
+    let fine = sl_db_healthy(slot.db) && (!pingsIdle || now - slot.since < $POOL_CHECK_AFTER_MS || sl_db_ping(slot.db))
     looking = None
     if !fine {
       $poolClose(pool, state, slot.db)
@@ -686,7 +692,7 @@ fn $poolReady<C>(pool: Pool<C>, state: $PoolState): Result<$PoolSlot?, DbError> 
       $poolNudge(state)
     }
   }
-  let db = try (pool.open)()
+  let db = try open()
   counted = true
   state.opened += 1
   return Ok(Some($PoolSlot { db, opened: sl_db_clock_ms(), since: 0 }))
