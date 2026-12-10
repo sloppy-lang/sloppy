@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# The compiler in a page is the one built as WebAssembly, and the site's build checks its samples with the native one. This asks both for the C
+# of every sample in src/samples, which is what Run asks the page's for, and they have to end the same way, but where the page's leaves the
+# page a package to make, which it can't itself. A sample the native one writes C
+# for and the other stops at is one whose Run is broken in the page, as when the compiler asked for the heap, which WASI hasn't got, for any
+# program with C behind it. The Site workflow runs it where it has just built both.
+#
+# The C itself isn't compared here. A rule that calls a function is asked while a program is built, which the native compiler does by running
+# the rules and the page's by handing them to the page, so without the page the two write different C for a program with such a rule in a
+# package it imports. compiler/tests/wasm/test.sh answers them and holds the C to the byte, where there's a wasi-sdk to build with.
+#
+#   tests/emits.sh                                    with compiler/build/sloppy and compiler/build/sloppy.wasm
+#   SLOPPY_WASM=/path/to/sloppy.wasm tests/emits.sh   with another, as one a workflow built
+#
+# It needs Node 22 for WASI. Where a workflow runs it, having no Node or no sloppy.wasm is a failure, and anywhere else it's skipped.
+set -u
+guard_seconds=900
+. "$(dirname "$0")/../../compiler/tests/guard.sh"
+site=$(cd "$(dirname "$0")/.." && pwd)
+sloppy=${SLOPPY:-$site/../compiler/build/sloppy}
+wasm=${SLOPPY_WASM:-$site/../compiler/build/sloppy.wasm}
+run=$site/../compiler/tests/wasm/run.mjs
+test_area="site emits"
+
+missing() { # what there isn't: a failure where a workflow runs this, as it's what the workflow is for
+    if [ "${GITHUB_ACTIONS:-}" = true ]; then
+        fail "$1"
+        finish_tests
+    fi
+    skip_all "$1"
+}
+[ -x "$sloppy" ] || missing "there's no compiler at $sloppy"
+[ -f "$wasm" ] || missing "there's no compiler as WebAssembly at $wasm: compiler/build_wasm.sh builds it"
+command -v node >/dev/null || missing "there's no node to run WebAssembly with"
+node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 22 ? 0 : 1)' || missing "this needs Node 22 or later, and this is $(node --version)"
+
+work=$site/.astro/tests/emits
+rm -rf "$work"
+mkdir -p "$work"
+# The page's compiler as the page runs it: told where to leave what it can't do itself, which the page then does. See src/worker.ts.
+cat >"$work/page.mjs" <<EOF
+import { loadCompiler, runCompiler } from "$run";
+import { resolve } from "node:path";
+process.exitCode = runCompiler(loadCompiler(), process.argv.slice(2), { env: { SLOPPY_RULES_DIR: resolve(".rules") } });
+EOF
+same=0
+asked=0
+for sample in "$site"/src/samples/*.slop; do
+    name=$(basename "$sample" .slop)
+    # A sample by itself in a directory, with the files it has beside it, as a page gives it to the compiler.
+    dir=$work/$name
+    mkdir -p "$dir"
+    cp "$sample" "$dir/"
+    [ -d "$site/src/samples/$name.files" ] && cp -r "$site/src/samples/$name.files"/. "$dir/"
+    case $name in
+    *_test) args=(emit-c --tests "$name.slop") ;;
+    *) args=(emit-c "$name.slop") ;;
+    esac
+    (cd "$dir" && "$sloppy" "${args[@]}" >"$work/$name.native.c" 2>"$work/$name.native.err")
+    native=$?
+    mkdir "$dir/.rules"
+    (cd "$dir" && SLOPPY_WASM=$wasm node "$work/page.mjs" "${args[@]}" >"$work/$name.wasm.c" 2>"$work/$name.wasm.err")
+    page=$?
+    if [ "$native" = 0 ] && [ "$page" != 0 ] && ls "$dir"/.rules/*.make.slop >/dev/null 2>&1; then
+        # A package that a top-level `let` names is made by a program, which the page builds and runs: the compiler left it that program.
+        asked=$((asked + 1))
+    elif [ "$native" != "$page" ]; then
+        fail "src/samples/$name.slop: the native compiler ended with $native and the one in the page with $page: $(grep -m 1 . "$work/$name.wasm.err" | cut -c1-300)"
+    elif [ "$native" = 0 ] && [ ! -s "$work/$name.wasm.c" ]; then
+        fail "src/samples/$name.slop: the compiler in the page ended with 0 and wrote no C"
+    else
+        same=$((same + 1))
+    fi
+done
+[ "$same" -gt 0 ] || fail "no sample was read from src/samples, so this no longer reads it"
+[ "$failures" -gt 0 ] || pass "the page's compiler and the native one end the same way for $same samples, and it left the page a package to make for $asked"
+finish_tests

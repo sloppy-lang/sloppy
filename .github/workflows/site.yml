@@ -46,6 +46,13 @@ jobs:
         working-directory: compiler
         run: ./build_wasm.sh
 
+      # The page's compiler is run nowhere else before it's deployed: the suite has no wasi-sdk to build it with.
+      - name: The compiler as WebAssembly writes the C of every sample
+        if: env.PLAYGROUND == 'true'
+        run: |
+          node --version
+          site/tests/emits.sh
+
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.0
