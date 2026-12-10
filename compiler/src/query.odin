@@ -169,7 +169,8 @@ shown_file :: proc(path: string) -> string {
 key_of_path :: proc(path: string) -> string {
 	whole, err := absolute_path(path, context.allocator)
 	if err != nil do whole = path
-	if at := strings.index(whole, "/sloppy/source-"); at >= 0 {
+	// The last, as the cache itself can be under a directory with that in its path.
+	if at := strings.last_index(whole, "/sloppy/source-"); at >= 0 {
 		// Its path in that directory, which for a nested library's is under its parent's name, as `queue/admin.slop`.
 		inside := strings.index_byte(whole[at + len("/sloppy/source-"):], '/')
 		if inside < 0 do return whole
