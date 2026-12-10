@@ -1,9 +1,10 @@
 // known.slop's loops that check, in a program with tasks, for tests/loops/test.sh. There a failed check returns, and the task's way out is in the
-// branch that failed, so a check that passes is followed by nothing, and these go as they do without tasks. `!CODE` is a reason it mustn't give.
+// branch that failed, so a check that passes is followed by nothing, and these go as they do without tasks. `!CODE` is a reason it mustn't give, and `@N`
+// is as in known.slop.
 
 fn checkedSum(xs: List<int>): int {
   var total = 0
-  // expect: not-vectorized overflow-check !task-check
+  // expect: not-vectorized overflow-check@22 !task-check
   for x in xs {
     total += x
   }
@@ -19,7 +20,7 @@ fn twoLists(a: MutList<int>, b: MutList<int>) {
 
 // After a call, it still looks at whether its task is being stopped.
 fn twoListsCalling(a: MutList<int>, b: MutList<int>, f: fn(int): int) {
-  // expect: not-vectorized bounds-check-known calls-closure task-check
+  // expect: not-vectorized bounds-check-known calls-closure task-check@20
   for i in 0..a.length {
     a[i] = f(b[i]) +% a[i]
   }

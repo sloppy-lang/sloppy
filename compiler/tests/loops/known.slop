@@ -1,5 +1,6 @@
 // Loops whose fate is known, for tests/loops/test.sh. The line before each says what `sloppy loops --machine` should say of it: how it went, then the
-// codes of the reasons and patterns it has to give, which come from the names of clang's remarks and not their wording.
+// codes of the reasons and patterns it has to give, which come from the names of clang's remarks and not their wording. `@N` after one is what clang N
+// and newer give, and an older one doesn't, as Ubuntu 24.04's clang 18 and zig's clang 20 were seen not to: with those it isn't checked.
 import std/collections { Map }
 
 type Item = { id: int, price: int, name: string, tags: List<string> }
@@ -15,7 +16,7 @@ fn wrappingSum(xs: List<int>): int {
 
 fn checkedSum(xs: List<int>): int {
   var total = 0
-  // expect: not-vectorized overflow-check
+  // expect: not-vectorized overflow-check@22
   for x in xs {
     total += x
   }
@@ -100,7 +101,7 @@ fn otherList(a: List<int>, b: List<int>): int {
 
 fn spaces(s: string): int {
   var count = 0
-  // expect: vectorized
+  // expect: vectorized@20
   for i in 0..s.length {
     if s.byteAt(i) == 32 { count = count +% 1 }
   }
@@ -136,7 +137,7 @@ fn rows(grid: List<List<int>>): int {
 }
 
 fn firstBig(xs: List<int>): int? {
-  // expect: not-vectorized leaves-early
+  // expect: not-vectorized leaves-early@20
   for x in xs {
     if x > 100 {
       return x
@@ -147,7 +148,7 @@ fn firstBig(xs: List<int>): int? {
 
 fn halve(xs: MutList<int>) {
   var i = 0
-  // expect: not-vectorized may-overlap
+  // expect: not-vectorized may-overlap@20
   while i < xs.length {
     xs[i] = xs[i] / 2
     i = i +% 1

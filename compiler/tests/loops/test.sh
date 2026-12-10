@@ -19,6 +19,8 @@ case "${SLOPPY_CC:-clang}" in
 esac
 command -v clang >/dev/null || skip_all "there's no clang here"
 echo "with $(clang --version | head -1)"
+clang_major=$(clang --version | sed -n 's/.*clang version \([0-9]*\).*/\1/p' | head -1)
+older_than() { [ -n "$clang_major" ] && [ "$clang_major" -lt "$1" ]; } # a version of clang: whether this one is older
 
 loops() { # what to give it; leaves what it said in $work/out and how it ended in $code
     build/sloppy loops "$@" >"$work/out" 2>"$work/err"
@@ -26,7 +28,8 @@ loops() { # what to give it; leaves what it said in $work/out and how it ended i
 }
 
 # Each `// expect:` is about the loop on the line after it: how it went, then codes of reasons, and of patterns as `pattern:CODE`, and `!CODE` for
-# a reason it mustn't give.
+# a reason it mustn't give. Any of them can end in `@N`, for what clang N and newer say and older ones don't, and with an older one it's said to be
+# not checked.
 expected() { # the file, and the name of its report in $work
     local file=$1 tsv=$work/$2.tsv
     loops --machine "tests/loops/$file"
@@ -35,17 +38,27 @@ expected() { # the file, and the name of its report in $work
     while IFS= read -r found; do
         line=$((${found%%:*} + 1))
         set -- ${found#*// expect: }
-        outcome=$1
+        outcome=$1 needs=""
         shift
+        case $outcome in *@*) needs=${outcome#*@} outcome=${outcome%@*} ;; esac
         got=$(awk -F'\t' -v l="$line" '$1 == "loop" && $3 == l { print $4 }' "$tsv")
-        is "$file line $line: $outcome" "$outcome" "$got"
+        if [ -n "$needs" ] && older_than "$needs"; then
+            skip "$file line $line: $outcome, as clang $needs says, and clang $clang_major says $got"
+        else
+            is "$file line $line: $outcome" "$outcome" "$got"
+        fi
         for want in "$@"; do
-            no=""
+            no="" needs=""
+            case $want in *@*) needs=${want#*@} want=${want%@*} ;; esac
             case $want in
             pattern:*) kind=pattern want=${want#pattern:} ;;
             !*) kind=reason want=${want#!} no="no " ;;
             *) kind=reason ;;
             esac
+            if [ -n "$needs" ] && older_than "$needs"; then
+                skip "$file line $line: $no$kind $want, which clang $needs gives and clang $clang_major doesn't"
+                continue
+            fi
             check "$file line $line: $no$kind $want" awk -F'\t' -v l="$line" -v k="$kind" -v w="$want" -v absent="${no:+1}" '$1 == k && $3 == l && $4 == w { found = 1 } END { exit absent ? found : !found }' "$tsv"
         done
     done < <(grep -n '// expect: ' "tests/loops/$file")
