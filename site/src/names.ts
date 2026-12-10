@@ -2,12 +2,13 @@
 // to what they name, for a package's page in parts, and for the search, which is sent all of it as one file.
 import type { ShikiTransformer } from "shiki";
 import type { Element, ElementContent } from "hast";
-import { library, packages, type Entry } from "./library";
+import { calledAs, library, packages, type Entry } from "./library";
 
 export const pageOf = (pkg: string) => `/library/${pkg}`;
 
-// What a thing is called on its package's page, and its anchor there: `time.Instant` is `Instant`, and `time.Instant.parse` is `Instant.parse`.
-export const shortName = (pkg: string, entry: Entry) => (entry.name.startsWith(pkg + ".") ? entry.name.slice(pkg.length + 1) : entry.name);
+// What a thing is called on its package's page, and its anchor there: `time.Instant` is `Instant`, and `time.Instant.parse` is `Instant.parse`. A package
+// under another's is written with the last part of its name, as `admin.reads` for `queue/admin`'s.
+export const shortName = (pkg: string, entry: Entry) => (entry.name.startsWith(calledAs(pkg) + ".") ? entry.name.slice(calledAs(pkg).length + 1) : entry.name);
 
 // A comment's first sentence, for a line in a list: up to the first full stop that ends one, or all of a first line that has none, less
 // a colon at its end that led to what's under it.
@@ -78,7 +79,9 @@ function all(): Map<string, string> {
     for (const entry of library(pkg).entries)
       for (const each of [entry, ...entry.members]) {
         // `collections`' and `sql`'s are written bare too, as `Map<K, V>` and `Db`, wherever a signature has one, and so is the rest of what's the prelude's.
-        for (const name of writtenBare(pkg, each) ? [each.name, shortName(pkg, each)] : [each.name]) {
+        // One of a package under another's is also by its whole path, as `queue/admin.Job`, as another package can end in the same word.
+        const whole = calledAs(pkg) === pkg ? [] : [`${pkg}.${shortName(pkg, each)}`];
+        for (const name of writtenBare(pkg, each) ? [each.name, shortName(pkg, each), ...whole] : [each.name, ...whole]) {
           if (!everything.has(name)) everything.set(name, `${pageOf(pkg)}#${shortName(pkg, each)}`);
           if (each.kind !== "fn" && each.kind !== "let") types.add(name);
         }
@@ -90,7 +93,9 @@ function all(): Map<string, string> {
 // Where what a comment in `pkg` writes as code is described, if it names something: `Instant` in time's page is `time.Instant`.
 export function hrefOf(code: string, pkg: string): string | undefined {
   if (!/^[\w.]+$/.test(code)) return undefined;
-  return all().get(`${pkg}.${code}`) ?? all().get(code);
+  // `admin.Job` in a comment of `queue/admin` is its own.
+  const own = code.startsWith(calledAs(pkg) + ".") ? all().get(`${pkg}.${code.slice(calledAs(pkg).length + 1)}`) : undefined;
+  return all().get(`${pkg}.${code}`) ?? own ?? all().get(code);
 }
 
 // A signature's names as links to what they name, past its head: `fn time.Instant.until(self, other: time.Instant)` links the second
@@ -113,9 +118,17 @@ export function linkNames(pkg: string): ShikiTransformer {
           return child;
         }
         if (!word) return child;
-        const isPackage = (name: string) => packages().some(each => each.name === name);
+        const isPackage = (name: string) => packages().some(each => calledAs(each.name) === name);
         // A type under one of the prelude's namespaces, as `fs.Info`, is written with it too.
-        const named = qualifier ? (isPackage(qualifier) || types.has(`${qualifier}.${word}`) ? `${qualifier}.${word}` : undefined) : [`${pkg}.${word}`, word].find(name => types.has(name));
+        // `admin.Job` in a signature of `queue/admin` is its own, though another package ends in `admin` too.
+        const own = `${pkg}.${word}`;
+        const named = qualifier
+          ? qualifier === calledAs(pkg) && types.has(own)
+            ? own
+            : isPackage(qualifier) || types.has(`${qualifier}.${word}`)
+              ? `${qualifier}.${word}`
+              : undefined
+          : [own, word].find(name => types.has(name));
         const href = named && types.has(named) ? all().get(named) : undefined;
         return href ? { type: "element", tagName: "a", properties: { href }, children: [child] } : child;
       });

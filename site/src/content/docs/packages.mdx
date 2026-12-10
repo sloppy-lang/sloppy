@@ -82,7 +82,7 @@ fn main() {
 }
 ```
 
-An import names a package, and what's in it is accessed as `catalog.find`. Names listed in braces can also be written bare, like `Book`. `as` gives a package another name in this file.
+An import names a package, and what's in it is accessed as `catalog.find`. A package is called by the last part of its path, so `shelving/shelf` would be `shelf`. Names listed in braces can also be written bare, like `Book`. `as` gives a package another name in this file, as `shelves` here.
 
 These need an import to be named:
 
@@ -111,7 +111,7 @@ At the top of a project, `.` in `sloppy run .`, `build .`, `check .` and `test .
 
 That depends on how its path starts:
 
-- `std/` is a standard library, as in `import std/time`.
+- `std/` is a standard library, as in `import std/time`. One that belongs to another library is under that one's name, as a project's packages nest by directory, and is called by its own last part, as any import is: `import std/a/b` gives `b`.
 - The name of a project in `deps`, as `shelving` above, is a package of that project. [Another project](#another-project) has how.
 - Anything else is a package of this project, found from its `src` directory. `source: "lib"` in `sloppy.scoop` names another directory, and `source: "."` means the top itself.
 
@@ -128,6 +128,8 @@ fn main() {
 ```
 
 A path can't contain `..`. With no `sloppy.scoop` anywhere above, only the standard libraries can be imported.
+
+A nested package, a standard library's or a project's, is a package of its own. It isn't part of the one above it: importing either imports nothing of the other, and neither can use what the other keeps private.
 
 A `sloppy.scoop` can also say `source`, `name`, `exports`, `deps`, `test`, and `run`, the programs `sloppy run NAME` runs from anywhere in the project, which [Tools](/docs/tools) has.
 
@@ -157,6 +159,17 @@ fn status(response: Response): int {
 
 fn main() {}
 ```
+
+A package is called by the last part of its path, so two imports can end in the same word, as `std/http` and a project's `ops/http` do. A file can't call two packages by one name, as nothing would say which one `http.hello()` meant, so that's an error at the second import:
+
+```text
+src/main.slop:2:8: error: this file has two imports called `http`: `std/http` and `ops/http`
+  import ops/http
+         ^^^^^^^^
+  help: A package is called by the last part of its path unless `as` names it. Give one of them a name of its own with `as`, as in `import ops/http as opshttp`.
+```
+
+An import that lists names in braces still names its package, so `import ops/http { hello }` is the same error. With `as`, the file calls each by the name it gives, and so do its error messages: with `import ops/http as ops`, a type of it is `ops.Hello` there.
 
 Packages can't import each other in a circle.
 

@@ -12,13 +12,14 @@ export type Package = { name: string; summary: string; first: string; intro: Blo
 
 let listed: { name: string; summary: string }[] | undefined;
 
-// `sloppy doc`: what's always there, as `Always there, with no import (`sloppy doc prelude`):`, and then a line for each library.
+// `sloppy doc`: what's always there, as `Always there, with no import (`sloppy doc prelude`):`, and then a line for each library, by its name after
+// `std/`, which for one under another's is a path, as `queue/admin`.
 export function packages(): { name: string; summary: string }[] {
   if (listed) return listed;
   const found: { name: string; summary: string }[] = [];
   for (const line of printed(["doc"]).split("\n")) {
     const always = /^(\S.*) \(`sloppy doc (\w+)`\):$/.exec(line);
-    const library = /^  (\w+): (.+)$/.exec(line);
+    const library = /^  (\w+(?:\/\w+)*): (.+)$/.exec(line);
     if (always) found.push({ name: always[2], summary: always[1] });
     else if (library && !/^(types|functions|methods on)$/.test(library[1])) found.push({ name: library[1], summary: library[2] });
   }
@@ -64,6 +65,9 @@ function sentences(comment: Block[]): Block[] {
 
 const made = new Map<string, Package>();
 
+// What a program calls a package, and what its things are named with: the last part of its name, as `admin` for `queue/admin`.
+export const calledAs = (pkg: string) => pkg.slice(pkg.lastIndexOf("/") + 1);
+
 export function library(name: string): Package {
   const had = made.get(name);
   if (had) return had;
@@ -84,7 +88,8 @@ export function library(name: string): Package {
     const entry: Entry = { kind, name: full, signature: plain(signature), comment: sentences(blocks(plain(comment).split("\n"))), members: [], parts: [] };
     named.set(full, entry);
     // `time.Instant.parse` is under `time.Instant`, and `string.slice` under `string`, whose own line comes before it.
-    const within = full.startsWith(name + ".") ? full.slice(name.length + 1) : full;
+    const called = calledAs(name) + ".";
+    const within = full.startsWith(called) ? full.slice(called.length) : full;
     const owner = within.includes(".") ? full.slice(0, full.lastIndexOf(".")) : undefined;
     if (owner === undefined) {
       entries.push(entry);
@@ -93,7 +98,7 @@ export function library(name: string): Package {
     }
     // A type the compiler has built in is on its line by its bare name, as `Decimal`, and its methods by the package's, as
     // `decimal.Decimal.parse`.
-    let under = owners.get(owner) ?? (owner.startsWith(name + ".") ? owners.get(owner.slice(name.length + 1)) : undefined);
+    let under = owners.get(owner) ?? (owner.startsWith(called) ? owners.get(owner.slice(called.length)) : undefined);
     if (under === undefined) {
       under = { kind: "builtin", name: owner, signature: "", comment: [], members: [], parts: [] };
       entries.push(under);
