@@ -26,6 +26,14 @@ within() { # seconds, then a command to keep trying
         sleep 0.01
     done
 }
+# Passes a program's stderr on, and writes when it said it gave up on what it couldn't write, in µs, to $work/stall_gave_up.
+when_it_gives_up() {
+    local line
+    while IFS= read -r line || [ -n "$line" ]; do
+        case $line in "log: gave up on"*) echo "${EPOCHREALTIME/./}" >"$work/stall_gave_up" ;; esac
+        printf '%s\n' "$line"
+    done
+}
 
 # Each way a program can end, with the line that's logged last still in the ring, because the writers have been told to hold on to what they get for a minute. So nothing but the
 # end of the program can be what writes it. The stdout it's given is a file, which is what puts stdout's line in a ring too.
@@ -195,29 +203,31 @@ for flavour in ${1:-sanitized release}; do
     check "$flavour, no such directory: said once" test "$(grep -c 'log: can.t open .*nowhere' "$work/err")" -eq 1
 
     # Nobody reading stdout: lines are lost rather than anything waiting, tasks keep running, it says so, and it doesn't wait for long at the end. Nothing reads until the
-    # program has ended, or a minute is up, so one that waited on its stdout at the end could only end after that minute. What's timed is from the end of main to the end of
-    # the process, which is what the log library's limit of 2 s at the end is about; the logging before it, and how long a busy machine takes over all of that, are left out.
-    rm -f "$work/stall_ended" "$work/stall_unread"
+    # program has ended, or a minute is up, so one that waited on its stdout at the end could only end after that minute. What's timed is from the end of main to when
+    # the log library says it gave up on stdout, which is what its limit of 2 s at the end is about, or to the end of the process if it never says so. The logging
+    # before it, and the leak check and the rest of a sanitized program's exit after it, which take seconds on a slow and busy machine, are left out.
+    rm -f "$work/stall_ended" "$work/stall_unread" "$work/stall_gave_up"
     (
-        "$program" stall 200000 2>"$work/stall_err"
-        echo "$?" >"$work/stall_code"
+        "$program" stall 200000 2>&1 >&3 3>&- | when_it_gives_up >"$work/stall_err"
+        echo "${PIPESTATUS[0]}" >"$work/stall_code"
         echo "${EPOCHREALTIME/./}" >"$work/stall_ended"
-    ) | {
+    ) 3>&1 | {
         within 60 test -s "$work/stall_ended" && echo yes >"$work/stall_unread"
         cat >/dev/null
     }
     main_ended=$(sed -n 's/^main ended at \([0-9]*\)$/\1/p' "$work/stall_err")
-    took=$(($(cat "$work/stall_ended") / 1000 - ${main_ended:-0}))
+    took=$(($(cat "$work/stall_gave_up" 2>/dev/null || cat "$work/stall_ended") / 1000 - ${main_ended:-0}))
     echo "  a full pipe: over in $took ms after main"
     check "$flavour, a full pipe: exits as usual" test "$(cat "$work/stall_code")" -eq 0
     check "$flavour, a full pipe: ends with nobody reading" test -s "$work/stall_unread"
     check "$flavour, a full pipe: only waits so long at the end" test "$took" -lt 4500
     check "$flavour, a full pipe: says what it gave up on" has "$work/stall_err" 'log: gave up on the last [0-9]* bytes, because stdout'
-    logged_ms=$(sed -n 's/^logged in \([0-9]*\) ms, and waited \([0-9]*\) ms for a CPU$/\1/p' "$work/stall_err")
-    queued_ms=$(sed -n 's/^logged in [0-9]* ms, and waited \([0-9]*\) ms for a CPU$/\1/p' "$work/stall_err")
+    said=$(sed -n 's/^logged in \([0-9]*\) ms, \([0-9]*\) of them on a CPU, and waited \([0-9]*\) ms for a CPU$/\1 \2 \3/p' "$work/stall_err")
+    read -r logged_ms ran_ms queued_ms <<<"$said"
     worst_ms=$(sed -n 's/^ticks [0-9]* worst \([0-9]*\) ms$/\1/p' "$work/stall_err")
-    echo "  a full pipe: logging took ${logged_ms:-?} ms besides ${queued_ms:-?} ms waiting for a CPU, and tasks waited ${worst_ms:-?} ms at worst"
-    check "$flavour, a full pipe: logging doesn't wait for it" test "${logged_ms:-99999}" -lt 3500
+    echo "  a full pipe: logging took ${logged_ms:-?} ms, ${ran_ms:-?} of them on a CPU, besides ${queued_ms:-?} ms waiting for a CPU, and tasks waited ${worst_ms:-?} ms at worst"
+    # Waiting is the time it was neither on a CPU nor waiting for one, as when a write blocks.
+    check "$flavour, a full pipe: logging doesn't wait for it" test "$((${logged_ms:-99999} - ${ran_ms:-0}))" -lt 3500
     check "$flavour, a full pipe: says it lost some" has "$work/stall_err" 'log: lost [0-9]* lines, because stdout'
     check "$flavour, a full pipe: no reports" no_reports "$work/stall_err"
 

@@ -10,6 +10,7 @@ link "queued.c"
 
 extern "queued.h" {
   fn queued_ms(): int
+  fn running_ms(): int
 }
 
 let orders = log.Logger("orders")
@@ -130,6 +131,7 @@ fn main(args: List<string>) {
       let beats: Channel<int> = Channel.bounded(1)
       let start = nowMs()
       let queuedAtStart = queued_ms()
+      let ranAtStart = running_ms()
       scope s {
         s.spawn(() => {
           var last = nowMs()
@@ -147,9 +149,11 @@ fn main(args: List<string>) {
           orders.info("a line that's long enough to fill a pipe up reasonably quickly, number ${i}")
           if i % 100 == 0 { yield() }
         }
-        // Without the time this thread was ready to run and waited for a CPU, which is how busy the machine is. A write that blocks still counts in full.
+        // Without the time this thread was ready to run and waited for a CPU, which is how busy the machine is. A write that blocks still counts in full,
+        // and the time on a CPU is said apart, as a sanitized build on a slow machine takes seconds of it to log all that.
         let queued = (queued_ms() - queuedAtStart).max(0)
-        stderr.print("logged in ${nowMs() - start - queued} ms, and waited ${queued} ms for a CPU")
+        let ran = (running_ms() - ranAtStart).max(0)
+        stderr.print("logged in ${nowMs() - start - queued} ms, ${ran} of them on a CPU, and waited ${queued} ms for a CPU")
         beats.close()
       }
       stderr.print("main ended at ${nowMs()}")
