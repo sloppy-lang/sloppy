@@ -25,7 +25,7 @@ started=
 new_case() {
     cases=$((cases + 1))
     case_mark="$$-$cases"
-    rm -f "$work/ready" "$work/child"
+    rm -f "$work/ready" "$work/child" "$work/ready.group"
 }
 marked() { # a case: the processes it has left, by exact number
     # One `grep` for all of them, as one each is a program for every process on the machine, each time this is asked.
@@ -105,7 +105,7 @@ killed_mid_run() { # what, the signal, the rest of the environment, `--` and the
     local what=$1 signal=$2
     shift 2
     start "$@"
-    if ! is_ready; then
+    if ! is_ready || { [ -n "${group_too:-}" ] && ! group_is_ready; }; then
         fail "$what: it never got as far as being stuck: $(tail -3 "$work/out")"
         kill_marked "$case_mark"
         return
@@ -113,6 +113,17 @@ killed_mid_run() { # what, the signal, the rest of the environment, `--` and the
     sleep 0.05
     kill "-$signal" "$started"
     expect_clean "$what"
+}
+# A child started with a group is ready, and has written $PROC_READY, before `process.start` has started the guard that's in the group with it, which
+# is what's tested. The program writes $PROC_READY.group once `start` has returned.
+group_is_ready() {
+    local waited=0
+    until [ -s "$work/ready.group" ]; do
+        kill -0 "$started" 2>/dev/null || return 1
+        waited=$((waited + 1))
+        [ "$waited" -lt 600 ] || return 1
+        sleep 0.05
+    done
 }
 
 # A negative control. What left the session and has nothing to do with sloppy any more has to be found, or nothing below means anything.
@@ -308,9 +319,9 @@ sleep 0.5
 check "negative control: process.start without a group, the program killed: the grandchild stays" test -n "$(marked "$case_mark")"
 kill_marked "$case_mark"
 for signal in KILL TERM INT SEGV; do
-    killed_mid_run "process.start with a group, SIG$signal to the program: the child goes, and what it started" "$signal" -- "$work/groups" group
+    group_too=1 killed_mid_run "process.start with a group, SIG$signal to the program: the child goes, and what it started" "$signal" -- "$work/groups" group
 done
-killed_mid_run "process.start with a group, ignoring SIGTERM, SIGKILL to the program: they're killed after the grace" KILL -- "$work/groups" stubborn
+group_too=1 killed_mid_run "process.start with a group, ignoring SIGTERM, SIGKILL to the program: they're killed after the grace" KILL -- "$work/groups" stubborn
 # Under ThreadSanitizer, which has handlers of its own, nothing the child or the guard does may run one of them, as a copy of the program would print
 # what it holds twice. ThreadSanitizer needs glibc, so a musl build has nothing to run this with.
 if "$sloppy" build --tsan -o "$work/groups_tsan" tests/run/process_groups.slop 2>"$work/build.err"; then
