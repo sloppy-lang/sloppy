@@ -20,7 +20,7 @@ import std/http
 import std/json
 import std/queue
 import std/sql { Db, DbError, Pool }
-import std/tasks { Atom, Cancel, Cancelled }
+import std/tasks { Cancel, Cancelled }
 import std/time { Instant }
 
 // A job as these routes show it. `state` is as `queue.State` writes it, as `"Dead"`, and field names follow the program's own `format`, those of what a view shows too.
@@ -71,7 +71,8 @@ pub type UnknownJob: Marshal, http.HttpError = {}
 pub fn UnknownJob.status(self): http.Status { return .NotFound }
 pub fn UnknownJob.code(self): string { return "unknown_job" }
 
-// The routes already have as many reads out as `connections` lets them. Each is over within `within`, 2 seconds by default, so trying again soon can work.
+// The routes had as many reads going as `connections` lets them, and this one waited for them and then ran out of `within`, the time a request has, 2
+// seconds by default. Each of those is over within that time too, so trying again soon can work.
 pub type Busy: Marshal, http.HttpError = {}
 pub fn Busy.status(self): http.Status { return .ServiceUnavailable }
 pub fn Busy.code(self): string { return "busy" }
@@ -83,7 +84,7 @@ pub fn NoConnection.status(self): http.Status { return .ServiceUnavailable }
 pub fn NoConnection.code(self): string { return "no_connection" }
 pub fn NoConnection.headers(self): List<(string, string)> { return [("Retry-After", "1")] }
 
-// The read took longer than `within`. Asking the same again soon will likely take as long, so this says nothing about when to.
+// The read took longer than `within`, with no other read ahead of it. Asking the same again soon will likely take as long, so this says nothing about when to.
 pub type TooSlow: Marshal, http.HttpError = {}
 pub fn TooSlow.status(self): http.Status { return .ServiceUnavailable }
 pub fn TooSlow.code(self): string { return "too_slow" }
@@ -115,8 +116,9 @@ pub fn progress<T, P: Marshal, V: Marshal>(kind: queue.Kind<T>, view: fn(P): V):
 // progress is shown, and `detail` puts why a job last failed in what's shown, for routes behind a guard that only lets in those who may read it.
 //
 // Each request is one read-only transaction, and has `within` in all, from waiting for a connection to its last statement. The routes take at most
-// `connections` of the pool's connections at once, all of them together, 1 by default; a request past that is a 503 `busy`, so looking can't take the
-// connections the program's own routes need. The count is this process's and this call's: two processes, or two calls, take two.
+// `connections` of the pool's connections at once, all of them together, 1 by default, so looking can't take the connections the program's own routes
+// need. A request past that waits its turn, holding no connection, and is a 503 `busy` if its time runs out, which counts the wait. The count is this
+// process's and this call's: two processes, or two calls, take two.
 //
 // Panics if the group has no guard before it, as when the guard comes after these routes, where it doesn't apply to them. `unguarded: true` says that's
 // meant, as for a listener only operators can reach, or one whose filter refuses those who may not look.
@@ -134,7 +136,9 @@ pub fn reads<Ctx>(
   }
   if connections < 1 { panic("`connections` is how many of the pool's connections these routes take at most, so it has to be at least 1, not ${connections}") }
   if within < Duration.millis(1) { panic("`within` is how long a request may take, so it has to be at least a millisecond") }
-  let reading = Reading { pool, out: Atom.new(0), most: connections, within }
+  let slots: Channel<bool> = Channel.bounded(connections)
+  for _ in 0..connections { let _ = slots.trySend(true) }
+  let reading = Reading { pool, slots, within }
   let showing = Showing { parts: shown, detail, format: g.jsonFormat() }
   return g
     .get("/counts", _ => reading.read(db => counted(db)))
@@ -147,23 +151,37 @@ pub fn reads<Ctx>(
     .about(summary: "Every recurring job")
 }
 
-// Reads with at most `most` connections out at once, each in a transaction that can't write, all of it within `within`.
-type Reading = { pool: fn(): Pool<Db>, out: Atom<int>, most: int, within: Duration }
+// Reads with at most as many connections out at once as `slots` holds, each in a transaction that can't write, all of it within `within`. A request
+// waits for a slot, holding no connection, so a page that asks for its parts at once gets them one after another.
+type Reading = { pool: fn(): Pool<Db>, slots: Channel<bool>, within: Duration }
 
 fn Reading.read<T>(self, work: fn(Db): Result<T, DbError>): Result<T, Busy | NoConnection | TooSlow | DbError> {
-  let most = self.most
-  if !self.out.modify(n => if n < most { (n + 1, true) } else { (n, false) }) { return Err(Busy {}) }
-  defer self.out.update(n => n - 1)
+  var slotted = false
+  var waited = false
   var connected = false
-  let done = Cancel.after(self.within).run(() => self.pool().use(db => {
-    connected = true
-    return db.transaction(readOnly: true, statementTimeout: self.within) { work(db) }
-  }))
+  defer {
+    if slotted { self.slots.send(true) }
+  }
+  let done = Cancel.after(self.within).run(() => {
+    match self.slots.recvWithin(Duration.millis(0)) {
+      .Item(_) => {}
+      _ => {
+        waited = true
+        let _ = self.slots.recv()
+      }
+    }
+    slotted = true
+    return self.pool().use(db => {
+      connected = true
+      return db.transaction(readOnly: true, statementTimeout: self.within) { work(db) }
+    })
+  })
   return match done {
     Ok(value) => Ok(value)
-    Err(_: Cancelled) => if connected { Err(TooSlow {}) } else { Err(NoConnection {}) }
+    // A request that waited for others' reads to end had less than `within` for its own, so running out of time is theirs, and it's `busy`.
+    Err(_: Cancelled) => if waited { Err(Busy {}) } else if connected { Err(TooSlow {}) } else { Err(NoConnection {}) }
     // `57014` is a statement that ran out of time, and `SLP02` a pool with nothing free for as long as it waits.
-    Err(e: DbError) => if e.state == "57014" { Err(TooSlow {}) } else if e.state == "SLP02" { Err(NoConnection {}) } else { Err(e) }
+    Err(e: DbError) => if e.state == "57014" { if waited { Err(Busy {}) } else { Err(TooSlow {}) } } else if e.state == "SLP02" { Err(NoConnection {}) } else { Err(e) }
   }
 }
 

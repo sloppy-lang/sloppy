@@ -1,5 +1,7 @@
-// What `import std/queueadmin` answers to what a client shouldn't send, in a program whose wire format is snake case, what a view shows there, and
-// when it has as many reads out as it may or the pool has nothing free. No answer has a value the client sent in it, or a name of the program's.
+// What `import std/queueadmin` answers to what a client shouldn't send, in a program whose wire format is snake case, what a view shows there, and each
+// way a read can run out of time: the pool has nothing free, the read itself is too slow, or it waited for another. No answer has a value the client
+// sent in it, or a name of the program's.
+import std/dynamicsql
 import std/http { HttpError, Request }
 import std/json
 import std/queue
@@ -46,21 +48,35 @@ fn send(db: Db, job: queue.Job, count: int): Result<void, DbError> {
 
 fn unused(): Result<Db, DbError> { return Err(DbError { state: "XX000", message: "runDue doesn't connect" }) }
 
+// A database whose `queue_job` never ends: any statement that reads it runs until it's stopped.
+fn endless(db: Db): Result<void, dynamicsql.Failure> {
+  let _ = try dynamicsql.collect(db, ```
+    create view queue_job (id, queue, kind, state, priority, run_at) as
+    with recursive n (v) as (select 1 union all select v + 1 from n)
+    select v, 'q', 'k', 'pending', 0, v from n
+    ```)
+  return Ok()
+}
+
 fn ask(app: http.App, path: string): string {
   let answer = app.handle(http.request("GET", path, headers: [http.Header { name: "Authorization", value: "Bearer look" }]))
   let retry = if let after = answer.headerValue("Retry-After") { " (Retry-After ${after})" } else { "" }
   return "${answer.status.code}${retry} ${answer.body}".trim(ascii: true)
 }
 
-fn main(): Result<void, DbError> {
+fn main(): Result<void, Error> {
   let long = "x".repeat(10000)
   scope s {
     let pool = Pool.new(s, () => Db.open(":memory:"), max: 1)
-    try pool.use(db => fill(db))
+    try pool.use(db => fill(db)).context("filling")
+    let slow = Pool.new(s, () => Db.open(":memory:"), max: 1)
+    try slow.use(db => endless(db)).context("making it endless")
     let shown = [queueadmin.payload(CHARGE, c => CardShown.from(c)), queueadmin.progress(SEND, (p: Sending) => SendingShown.from(p))]
     let app = http.api(format: json.format(casing: .SnakeCase))
-      .group("Jobs", prefix: "/jobs") { g => queueadmin.reads(g.guard(staff), () => pool, within: Duration.millis(300)) }
+      .group("Jobs", prefix: "/jobs") { g => queueadmin.reads(g.guard(staff), () => pool) }
       .group("Shown", prefix: "/shown") { g => queueadmin.reads(g.guard(staff), () => pool, shown: shown) }
+      .group("Held", prefix: "/held") { g => queueadmin.reads(g.guard(staff), () => pool, within: Duration.millis(300)) }
+      .group("Endless", prefix: "/endless") { g => queueadmin.reads(g.guard(staff), () => slow, within: Duration.millis(200)) }
       .app
 
     // Field names as the program's own routes have them, and in what a view shows too.
@@ -89,28 +105,30 @@ fn main(): Result<void, DbError> {
     print(ask(app, "/jobs/jobs/99999999999999999999")) // expect: 400 {"type":"about:blank","title":"Bad Request","status":400,"code":"invalid_request","problems":[{"fields":["id"],"code":"out_of_range","message":"this has to be from -9223372036854775808 to 9223372036854775807","in":"path"}]}
     print(ask(app, "/jobs/jobs/${long}")) // expect: 400 {"type":"about:blank","title":"Bad Request","status":400,"code":"invalid_request","problems":[{"fields":["id"],"code":"wrong_type","message":"this has to be a whole number, and it's text","in":"path"}]}
 
-    // With the pool's only connection taken, a read waits for one as long as it may, and gets none; while it waits, it's the one read these routes
-    // may have out, and another is turned away at once.
-    let answers: Atom<List<string>> = Atom.new([])
+    // With the pool's only connection taken, a read waits for one as long as it may, and gets none.
     try pool.use(db => {
       let _ = db
-      scope waiting {
-        waiting.spawn(() => {
-          let answer = ask(app, "/jobs/counts")
-          answers.update(all => all.add(answer))
-        })
-        sleep(Duration.millis(100))
-        let answer = ask(app, "/jobs/scheduled")
-        answers.update(all => all.add(answer))
-      }
+      print(ask(app, "/held/counts")) // expect: 503 (Retry-After 1) {"type":"about:blank","title":"Service Unavailable","status":503,"code":"no_connection"}
       return Ok()
-    })
-    for answer in answers.get() { print(answer) }
-    // expect: 503 (Retry-After 1) {"type":"about:blank","title":"Service Unavailable","status":503,"code":"busy"}
-    // expect: 503 (Retry-After 1) {"type":"about:blank","title":"Service Unavailable","status":503,"code":"no_connection"}
+    }).context("holding the connection")
+    // And with the connection back, it answers.
+    print(ask(app, "/held/scheduled")) // expect: 200 {"scheduled":[]}
 
-    // And with the connection back, they answer.
-    print(ask(app, "/jobs/scheduled")) // expect: 200 {"scheduled":[]}
+    // A read of a table that never ends runs out of time. A second, asked while the first runs, waits for it and then has too little time left.
+    print(ask(app, "/endless/counts")) // expect: 503 {"type":"about:blank","title":"Service Unavailable","status":503,"code":"too_slow"}
+    let answers: Atom<List<string>> = Atom.new([])
+    scope both {
+      both.spawn(() => {
+        let answer = ask(app, "/endless/counts")
+        answers.update(all => all.add("first: ${answer}"))
+      })
+      sleep(Duration.millis(50))
+      let answer = ask(app, "/endless/jobs?limit=1")
+      answers.update(all => all.add("second: ${answer}"))
+    }
+    for answer in answers.get() { print(answer) }
+    // expect: first: 503 {"type":"about:blank","title":"Service Unavailable","status":503,"code":"too_slow"}
+    // expect: second: 503 (Retry-After 1) {"type":"about:blank","title":"Service Unavailable","status":503,"code":"busy"}
   }
   return Ok()
 }
