@@ -125,6 +125,7 @@ static _Thread_local struct {
     Dial *dials;
     uint64_t dial_serial;
     uint64_t tickets; /* how many requests have begun to wait for a stream, which orders them */
+    int waiting; /* how many are waiting for one now, on any connection */
     Known known[KNOWN_PLACES];
     unsigned next_known;
     pid_t pid;
@@ -163,6 +164,7 @@ static void after_fork(void) {
     busy.pid = now;
     busy.first = NULL;
     busy.dials = NULL;
+    busy.waiting = 0;
 }
 
 static void wake_drop(SlObj *o) {
@@ -213,11 +215,13 @@ static int stream_limit(const H2Conn *h) { return h->peer.max_streams < MAX_STRE
 /* Whether it can have another stream at all, as many as are going. */
 static bool takes_streams(const H2Conn *h) { return !h->dead && !h->goaway && !h->draining && h->next_id < 0x7ffffff0; }
 
-/* Wakes a request waiting for a stream, which may be the one reading the connection, waiting on its socket. */
-static void rouse(H2Conn *h, FetchWaiter *w) {
-    w->changed = true;
-    wake(w);
-    if (h->reader == w && !h->reading && !h->forked) sl_fd_wake(sl_fd_thread(), h->base->fd, false, sl_fd_epoch(h->base->fd));
+/* Wakes a request waiting for a stream, which may be reading a connection for everyone, waiting on its socket: the one it waits on, or another to the same
+ * place (see `wait_for_stream`). */
+static void rouse(FetchCall *c) {
+    c->waiter.changed = true;
+    wake(&c->waiter);
+    const H2Conn *r = c->reads;
+    if (r && r->reader == &c->waiter && !r->reading && !r->forked) sl_fd_wake(sl_fd_thread(), r->base->fd, false, sl_fd_epoch(r->base->fd));
 }
 
 /* A stream that holds its place for as long as it goes: its head is in and it has no limit on its time, as an event stream's or a gRPC call's that streams. */
@@ -278,7 +282,7 @@ static void hand_out(H2Conn *h) {
             h->refs++;
             c->queued_on = h;
         }
-        rouse(on, &c->waiter);
+        rouse(c);
     }
     if (!h->queue || worth_waiting(h, NULL)) return;
     for (FetchCall *c = h->queue, *next; c; c = next) {
@@ -286,7 +290,7 @@ static void hand_out(H2Conn *h) {
         if (worth_waiting(h, c->task)) continue;
         unqueue(h, c);
         c->queued_on = NULL;
-        rouse(h, &c->waiter);
+        rouse(c);
     }
 }
 
@@ -1104,7 +1108,12 @@ static void catch_up(H2Conn *h) {
     }
 }
 
-/* Lets another task that's waiting for something to arrive do the reading: one on a stream, or one waiting for a stream. */
+/* Whether a place can come free on `h` with nobody to hear it: it has streams that can end, or a server that can say it allows more, and nobody's reading
+ * it. Those streams' own tasks aren't waiting on it, or one would be, so it's left to whoever waits for a stream to the same place: see `wait_for_stream`. */
+static bool unheard(const H2Conn *h) { return !h->reader && h->listed && h->live > 0 && takes_streams(h); }
+
+/* Lets another task that's waiting for something to arrive do the reading: one on a stream, or one waiting for a stream, here or, if a place can come free
+ * here and nobody's waiting on this connection at all, on another to the same place. */
 static void pass_reading(H2Conn *h) {
     for (H2Stream *s = h->streams; s; s = s->next) {
         FetchWaiter *both[2] = {&s->call->waiter, &s->call->sender};
@@ -1119,6 +1128,23 @@ static void pass_reading(H2Conn *h) {
         if (c->waiter.parked) {
             wake(&c->waiter);
             return;
+        }
+    }
+    /* One waiting here can be reading another connection, and comes back to this one, which is where it waits. */
+    for (FetchCall *c = h->queue; c; c = c->next_waiting) {
+        if (c->reads && c->reads != h) {
+            rouse(c);
+            return;
+        }
+    }
+    if (!busy.waiting || !unheard(h)) return;
+    for (H2Conn *o = busy.first; o; o = o->next) {
+        if (o == h || !o->queue || !same_conn_place(o, h)) continue;
+        for (FetchCall *c = o->queue; c; c = c->next_waiting) {
+            if (c->waiter.parked) {
+                wake(&c->waiter);
+                return;
+            }
         }
     }
 }
@@ -1278,11 +1304,39 @@ static FetchConn *h2_find(FetchCall *c, int64_t config) {
 #define DIAL_WAIT_PART 4
 #define DIAL_WAITS 2
 
+/* The soonest a streamed body on `h` that nobody reads runs out of time, if that's before `until`. */
+static uint64_t unread_until(const H2Conn *h, uint64_t now, uint64_t until) {
+    for (const H2Stream *s = h->streams; s; s = s->next) {
+        if (s->call->streaming && s->headed && s->call->finish_by > now && s->call->finish_by < until) until = s->call->finish_by;
+    }
+    return until;
+}
+
+/* A connection to the same place as `h` that a place can come free on with nobody to hear it. */
+static H2Conn *unheard_beside(const H2Conn *h) {
+    for (H2Conn *o = busy.first; o; o = o->next) {
+        if (o != h && unheard(o) && same_conn_place(o, h)) return o;
+    }
+    return NULL;
+}
+
+/* Done reading `o`, another connection than the one `c` waits on: whoever's waiting can read it now, and with nothing left on it, it's put away. */
+static void leave_beside(H2Conn *o, const FetchCall *c) {
+    if (!o->reader) pass_reading(o);
+    settle(o, c);
+    unref(o);
+}
+
 /*
  * Waits in line for a stream on `h`, which has as many going as it allows, or others waiting already. It ends with a stream kept for this, which `h2_find`
  * takes, with the connection no use any more, so that this looks elsewhere, as it was never sent, or with this out of time or cancelled. Whoever finds nobody
  * reading the connection does it meanwhile, as a stream can end, the connection close, or a GOAWAY or SETTINGS come with nobody else to hear it. A streamed
  * body nobody reads holds its stream until its request's time is up, and this looks then, as `h2_find` would.
+ *
+ * A place can come free on another connection to the same place too, which `hand_out` keeps for whoever has waited longest, wherever that waits. Nobody
+ * reads a connection whose streams' tasks aren't waiting on them, such as one with only event streams that nobody's reading, so if this connection has a
+ * reader already, this reads such a one instead, while it waits. A task reads one socket at a time, so it's one each: with fewer waiting than connections
+ * nobody reads, their own come first, and the rest are heard when someone next looks for a place there.
  */
 static bool wait_for_stream(FetchCall *c, H2Conn *h) {
     h->refs++;
@@ -1306,6 +1360,9 @@ static bool wait_for_stream(FetchCall *c, H2Conn *h) {
         c->next_waiting = *at;
         *at = c;
     }
+    busy.waiting++;
+    /* The other connection this is reading, which it holds a reference to until it stops. */
+    H2Conn *beside = NULL;
     Moved moved = MOVED_DATA;
     while (moved == MOVED_DATA && c->queued_on == h && !c->handed) {
         /* Reading a dead connection returns at once, so this leaves it, whether or not anything has said to. */
@@ -1314,25 +1371,39 @@ static bool wait_for_stream(FetchCall *c, H2Conn *h) {
             c->queued_on = NULL;
             break;
         }
-        const uint64_t now = sl_now_ns();
-        uint64_t until = c->finish_by;
-        for (H2Stream *s = h->streams; s; s = s->next) {
-            if (s->call->streaming && s->headed && s->call->finish_by > now && s->call->finish_by < until) until = s->call->finish_by;
+        H2Conn *reads = h->reader ? unheard_beside(h) : h;
+        if (beside && reads != beside) {
+            leave_beside(beside, c);
+            beside = NULL;
         }
+        if (reads && reads != h && !beside) {
+            beside = reads;
+            beside->refs++;
+        }
+        const uint64_t now = sl_now_ns();
+        uint64_t until = unread_until(h, now, c->finish_by);
+        if (beside) until = unread_until(beside, now, until);
         c->waiter.changed = false;
-        if (h->reader) {
-            moved = park(&c->waiter, until);
+        if (reads) {
+            reads->reader = &c->waiter;
+            c->reads = reads;
+            moved = pump(reads, until, true);
+            c->reads = NULL;
+            reads->reader = NULL;
         } else {
-            h->reader = &c->waiter;
-            moved = pump(h, until, true);
-            h->reader = NULL;
+            moved = park(&c->waiter, until);
         }
         if (moved == MOVED_TIMEOUT && sl_now_ns() < c->finish_by) {
-            expire_unread(h);
-            if (!h->flusher && !h->dead && h->out_len > h->out_pos) (void)write_out(h);
+            H2Conn *both[2] = {h, beside};
+            for (int i = 0; i < 2 && both[i]; i++) {
+                expire_unread(both[i]);
+                if (!both[i]->flusher && !both[i]->dead && both[i]->out_len > both[i]->out_pos) (void)write_out(both[i]);
+            }
             moved = MOVED_DATA;
         }
     }
+    busy.waiting--;
+    if (beside) leave_beside(beside, c);
     if (!h->reader) pass_reading(h);
     if (moved == MOVED_DATA) {
         /* A stream kept for it here keeps this reference too, for `h2_find`; one kept on another connection has a reference of its own. Sent elsewhere, or

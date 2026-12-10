@@ -787,6 +787,8 @@ fn waiting(t: Tally, at: Places) {
   fetch.closeIdle()
   acrossConnections(t, at)
   fetch.closeIdle()
+  acrossAfterLeaving(t, at)
+  fetch.closeIdle()
   partlyTakenBack(t, at)
   fetch.closeIdle()
   refusedKeepsItsPlace(t, at)
@@ -904,10 +906,10 @@ fn behindEnding(t: Tally, at: Places) {
 }
 
 // Two connections to one place: room that comes free on one goes to the one that has waited longest on the other, and a request that comes after it
-// doesn't go first. One connection has two event streams, one of which ends once the gate opens; the other has two long requests and two waiting. The long
-// ones end once those two have come to the server. The last is asked once the server has ended that stream, as it's what reads that: nobody reads a
-// connection whose only streams are event streams that nobody's reading, and what waits on another doesn't look at it, so without the last, those two
-// would wait for the long ones.
+// doesn't go first. One connection has two event streams, one of which ends once the gate opens, and nobody reads it; the other has two long requests and
+// two waiting. The long ones end once those two have come to the server, so the two have to hear of the place themselves, by reading the connection nobody
+// else reads, or they wait for the long ones, which wait for them. The last is asked once the first of the two has ended, when the place is kept for the
+// second.
 fn acrossConnections(t: Tally, at: Places) {
   let patient = fetch.client(tls: at.ca, timeout: Duration.seconds(5))
   let first = endless(patient, "${at.few}/events")
@@ -917,11 +919,32 @@ fn acrossConnections(t: Tally, at: Places) {
     Ask { client: patient, url: "${at.few}/slow/a2" },
     Ask { client: patient, url: "${at.few}/slow/0", queued: true },
     Ask { client: patient, url: "${at.few}/slow/0", queued: true },
-    Ask { client: patient, url: "${at.few}/slow/0", queued: true, afterGate: true, afterEnded: true },
+    Ask { client: patient, url: "${at.few}/slow/0", queued: true, afterGate: true, afterEnd: 2 },
   ])
   t.check("two waiting on one connection when a place comes free on another to the same place", went[2].got.startsWith("200 conn=") && went[3].got.startsWith("200 conn="), shown: tooks(went))
-  t.check("have it, before the long requests they waited behind end", went[0].got.startsWith("200 conn=") && !went[0].got.endsWith("never") && went[1].got.startsWith("200 conn=") && !went[1].got.endsWith("never"), shown: tooks(went))
+  t.check("have it as soon as it's free", went[2].took - went[2].gate < 1500, shown: tooks(went))
+  t.check("before the long requests they waited behind end", went[0].got.startsWith("200 conn=") && !went[0].got.endsWith("never") && went[1].got.startsWith("200 conn=") && !went[1].got.endsWith("never"), shown: tooks(went))
   t.check("and one that comes after them doesn't go first", went[4].arrived > went[3].arrived && went[3].arrived > went[2].arrived, shown: tooks(went))
+  let _ = debug(first)
+  let _ = debug(ending)
+}
+
+// As above, with the first of the two waiting cancelled before the place comes free, which it was reading the connection nobody else reads for: the
+// second, which waits behind it on the other connection, reads it from then on, and has the place as soon as it's free. The long requests end once that
+// one has come to the server, and the gate opens once the first has been cancelled.
+fn acrossAfterLeaving(t: Tally, at: Places) {
+  let patient = fetch.client(tls: at.ca, timeout: Duration.seconds(5))
+  let first = endless(patient, "${at.few}/events")
+  let ending = endless(patient, "${at.few}/events-end/g0")
+  let went = together(t, at, [
+    Ask { client: patient, url: "${at.few}/slow/a2" },
+    Ask { client: patient, url: "${at.few}/slow/a1" },
+    Ask { client: patient, url: "${at.few}/slow/0", cancelAfter: 200, queued: true },
+    Ask { client: patient, url: "${at.few}/slow/0", queued: true },
+  ], gateAfter: [2])
+  t.same("one waiting that's cancelled while it reads a connection nobody else does", went[2].got, "cancelled")
+  t.check("leaves it to the next waiting, which has the place as soon as it's free", went[3].got.startsWith("200 conn=") && went[3].took - went[3].gate < 1500 && went[2].rank < went[2].gateRank, shown: tooks(went))
+  t.check("and the long requests end", went[0].got.startsWith("200 conn=") && !went[0].got.endsWith("never") && went[1].got.startsWith("200 conn=") && !went[1].got.endsWith("never"), shown: tooks(went))
   let _ = debug(first)
   let _ = debug(ending)
 }

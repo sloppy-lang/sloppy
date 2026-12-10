@@ -265,6 +265,7 @@ struct FetchCall {
     void *queued_on;
     bool handed;
     uint64_t ticket;
+    void *reads; /* while it waits for a stream, the connection it's reading for everyone, which can be another to the same place */
     void *task; /* the task that asked, which is the one that reads a stream's answer */
 };
 
