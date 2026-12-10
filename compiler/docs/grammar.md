@@ -138,7 +138,7 @@ import std/time { PlainDate }
 
 type UserId(int) // a type of one value: `UserId(1)`, and `id.value` is the `int`
 alias Owner = UserId // another name: the same type as `UserId`
-opaque type Email(string) // only this package can make one
+opaque type Email(string) // only this package can make one, or read what it holds
 type Port(int) where self >= 1 && self <= 65535 else "has to be a port"
 type User: Named = { id: UserId, name: string, nickname: string? }
 type NewUser = view User { name, nickname, .. } // read as itself, as `..` says
