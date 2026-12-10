@@ -9,6 +9,7 @@
 //   tool big-from COMMAND...                    the tar the command writes, read as it arrives: each entry's size, and the most memory this ever held
 //   tool memory FILE [DIR]                      lists FILE, or unpacks it in DIR, with the limits given by default: what that said, and how much it grew the most
 //                                               memory this ever held, in kB
+//   tool memory-pieces STEP EMPTIES FILE        the same for listing FILE as it arrives STEP bytes at a time, with EMPTIES empty pieces before each
 import std/archive
 import std/gzip
 import std/process
@@ -180,9 +181,31 @@ fn held(args: List<string>): Result<string, archive.Failure> {
   return Ok("listed ${(try from.list()).length}")
 }
 
+// FILE as `tar.from` reads one that arrives in pieces of `step` bytes, with `empties` pieces of nothing before each, as a source may give while it waits.
+fn inPieces(args: List<string>): Result<string, archive.Failure> {
+  let step = args[1].toInt() ?? 1
+  let empties = args[2].toInt() ?? 0
+  let data = fs.readBytes(args[3]) else error { return Err(archive.Failed { entry: None, error }) }
+  var at = 0
+  var waited = 0
+  let from = tar.from(() => {
+    if at >= data.length { return Ok(None) }
+    if waited < empties {
+      waited += 1
+      return Ok(Some(Bytes("")))
+    }
+    waited = 0
+    let to = if at + step < data.length { at + step } else { data.length }
+    let piece = data.slice(at, to: to)
+    at = to
+    return Ok(Some(piece))
+  })
+  return Ok("listed ${(try from.list()).length}")
+}
+
 fn memory(args: List<string>) {
   let before = kilobytes()
-  let said = match held(args) {
+  let said = match if args[0] == "memory-pieces" { inPieces(args) } else { held(args) } {
     Ok(said) => said
     Err(problem) => "${kindOf(problem)}: ${problem}"
   }
@@ -229,7 +252,7 @@ fn main(args: List<string>): Result<void> {
     "list" => list(args[1])
     "extract" => extract(args)
     "big-from" => bigFrom(args.slice(1))
-    "memory" => return Ok(memory(args))
+    "memory" | "memory-pieces" => return Ok(memory(args))
     "make" => return make(args[1], args[2])
     "fuzz" => return fuzz(args)
     "big-to" => return bigTo(args[1].toInt() ?? 1, args.slice(2))

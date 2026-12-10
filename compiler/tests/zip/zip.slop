@@ -194,7 +194,7 @@ test "a name that isn't UTF-8 is code page 437" {
 
 test "limits on reading" {
   let good = small()
-  assert problem(zip.read(good, maxEntries: 1)) == "OverLimit: it has more than 1 entries, which is the `maxEntries` it was given"
+  assert problem(zip.read(good, maxEntries: 1)) == "OverLimit: it has more than 1 entries, which is the `maxEntries` it was given, and unpacking counts each directory a name goes through as one"
   assert zip.read(good, maxEntries: 2).isOk()
   assert zip.read(good, maxEntries: 9223372036854775807).isOk() // no limit, which the size of the directory is measured against without overflowing
   let a = zip.read(good).expect("a zip")
@@ -209,7 +209,7 @@ test "more entries than 16 bits count" {
   parts.push(w.finish())
   let data = Bytes.join(parts.freeze())
   assert problem(zip.read(data)) == "nothing was wrong"
-  assert problem(zip.read(data, maxEntries: 65999)) == "OverLimit: it has more than 65999 entries, which is the `maxEntries` it was given"
+  assert problem(zip.read(data, maxEntries: 65999)) == "OverLimit: it has more than 65999 entries, which is the `maxEntries` it was given, and unpacking counts each directory a name goes through as one"
   let a = zip.read(data).expect("a zip")
   assert a.entries().length == 66000
   assert a.bytes(a.entries()[65999]) == Ok(Bytes("65999"))
@@ -277,6 +277,9 @@ test "what unpacking makes and refuses" {
   assert started(out, entry("a/b/file/under", .File)) == "Clash: `a/b/file/under` isn't unpacked: it's there already, and nothing is replaced"
   assert started(out, entry("a/b", .File)) == "Clash: `a/b` isn't unpacked: it's there already, and nothing is replaced"
   assert started(out, entry("a/b/", .Dir)) == "nothing was wrong"
+  assert started(out, entry("a/b/", .File)) == "Clash: `a/b/` isn't unpacked: it's there already, and nothing is replaced"
+  assert started(out, entry("a//b/./x", .File)) == "a file"
+  assert started(out, entry("./a/b/./x", .File)) == "Clash: `./a/b/./x` isn't unpacked: it's there already, and nothing is replaced"
   assert started(out, entry("a/b/c/D/e", .File)) == "a file"
   assert started(out, entry("a/b/c/d/f", .File)) == "Clash: `a/b/c/d/f` isn't unpacked: it would be the same file as `a/b/c/D` where the case of letters doesn't count"
   assert started(out, entry("a/b/C/D/f", .File)) == "Clash: `a/b/C/D/f` isn't unpacked: it would be the same file as `a/b/c` where the case of letters doesn't count"
@@ -310,19 +313,19 @@ test "what unpacking makes and refuses" {
   let strict = archive.unpacker(work("strict"), maxEntries: 3, maxNameLength: 10).expect("a place to unpack")
   assert started(strict, entry("link", .Link, target: Some("x"))) == "NotAllowed: `link` isn't unpacked: it's a symbolic link, and `links: .Skip` leaves those out or `links: .Create` makes them"
   assert started(strict, entry("hard", .HardLink, target: Some("x"))) == "NotAllowed: `hard` isn't unpacked: it's a hard link, and `links: .Skip` leaves those out or `links: .Create` makes them"
-  assert started(strict, entry("12345678901", .File)) == "OverLimit: `12345678901`: its name is longer than 10 bytes, which is the `maxNameLength` it was given"
-  assert started(strict, entry("fourth", .File)) == "OverLimit: `fourth`: it has more than 3 entries, which is the `maxEntries` it was given"
+  assert started(strict, entry("12345678901", .File)) == "OverLimit: `12345678901`: its name, or what it links to, is longer than 10 bytes, which is the `maxNameLength` it was given"
+  assert started(strict, entry("fourth", .File)) == "OverLimit: `fourth`: it has more than 3 entries, which is the `maxEntries` it was given, and unpacking counts each directory a name goes through as one"
   // A directory a name goes through counts as an entry, unless it was made before.
   let implied = archive.unpacker(work("implied"), maxEntries: 3).expect("a place to unpack")
   assert started(implied, entry("a/b/c", .File)) == "a file"
-  assert started(implied, entry("a/b/d", .File)) == "OverLimit: `a/b/d`: it has more than 3 entries, which is the `maxEntries` it was given"
+  assert started(implied, entry("a/b/d", .File)) == "OverLimit: `a/b/d`: it has more than 3 entries, which is the `maxEntries` it was given, and unpacking counts each directory a name goes through as one"
   let made = archive.unpacker(work("made"), maxEntries: 3).expect("a place to unpack")
   assert started(made, entry("a", .Dir)) == "nothing was wrong"
   assert started(made, entry("a/b", .File)) == "a file"
   assert started(made, entry("a/c", .File)) == "a file"
-  assert started(made, entry("a/d", .File)) == "OverLimit: `a/d`: it has more than 3 entries, which is the `maxEntries` it was given"
+  assert started(made, entry("a/d", .File)) == "OverLimit: `a/d`: it has more than 3 entries, which is the `maxEntries` it was given, and unpacking counts each directory a name goes through as one"
   let deep = archive.unpacker(work("deep"), maxEntries: 100).expect("a place to unpack")
-  assert started(deep, entry("${"a/".repeat(100)}f", .File)) == "OverLimit: `${"a/".repeat(100)}f`: it has more than 100 entries, which is the `maxEntries` it was given"
+  assert started(deep, entry("${"a/".repeat(100)}f", .File)) == "OverLimit: `${"a/".repeat(100)}f`: it has more than 100 entries, which is the `maxEntries` it was given, and unpacking counts each directory a name goes through as one"
   assert fs.list("${env.get("ZIP_WORK") ?? "build/zip/unit"}/deep") == Ok([]) // refused before anything was made
   let skipping = archive.unpacker(work("skipping"), links: .Skip).expect("a place to unpack")
   assert started(skipping, entry("link", .Link, target: Some("/etc"))) == "nothing was wrong"
@@ -378,7 +381,7 @@ test "a whole archive unpacked" {
   assert (fs.info("${dir}/bin/also").expect("there")).target == Some("run")
   assert fs.isDir("${dir}/empty")
   assert problem(a.extract(dir, links: .Create)) == "Clash: `top.txt` isn't unpacked: it's there already, and nothing is replaced"
-  assert problem(a.extract(work("few"), links: .Create, maxEntries: 3)) == "OverLimit: it has more than 3 entries, which is the `maxEntries` it was given"
+  assert problem(a.extract(work("few"), links: .Create, maxEntries: 3)) == "OverLimit: it has more than 3 entries, which is the `maxEntries` it was given, and unpacking counts each directory a name goes through as one"
   let small = work("small")
   assert problem(a.extract(small, links: .Create, maxBytes: ALPHA.length + 9)) == "OverLimit: `bin/run`: it comes to more than ${ALPHA.length + 9} bytes, which is the `maxBytes` it was given"
   assert !fs.exists(small) // what the directory says is enough to know, so nothing was written
@@ -395,6 +398,13 @@ test "an entry that expands too far" {
   assert !fs.exists(dir)
   assert a.extract(dir, maxRatio: 2000) == Ok(1)
   assert fs.size("${dir}/zeros") == Ok(3 << 20)
+  // A ratio below 1 is the caller's mistake, and it's said when it's given, not when the first large entry comes.
+  for ratio in [0, -1] {
+    assert panics(() => {
+      let _ = a.extract(work("ratio-${ratio}"), maxRatio: ratio)
+      return Bytes("")
+    }).contains("`maxRatio` is how many times its compressed size an entry may expand to, so it has to be 1 or more, and it was given ${ratio}")
+  }
 }
 
 fn panics(f: mutable fn(): Bytes): string {

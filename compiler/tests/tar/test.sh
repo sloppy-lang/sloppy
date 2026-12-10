@@ -160,14 +160,24 @@ for flavour in ${SLOPPY_TAR_FLAVOURS:-sanitize release}; do
         *) fail "$flavour: listed, $what: it said \`${said:0:120}\`, not \`$says\`" ;;
         esac
     done <"$hostile/archives/listed.tsv"
-    # And what it costs: the most memory held grows by little more than one name, however many names there are or however long. Only in `--release`, as the
-    # sanitizers hold on to what's freed.
+    # And what it costs: the most memory held grows by little more than one name, however many names there are or however long, or however they're written. The
+    # sanitizers hold on to what's freed and add to each allocation, so under them the bound is four times as much, which a name made into text a byte at a time
+    # is still far over.
+    most=8192
+    [ "$flavour" = sanitize ] && most=32768
+    grew() { [ "$(echo "$1" | sed -n 's/.*, grew \([0-9]*\) kB$/\1/p')" -lt "$most" ]; }
+    said=$("$tool" memory "$hostile/archives/deep-allowed.tar" "$hostile/jail/memory/target")
+    check "$flavour: 16,360 directories that names go through, unpacked in under $most kB: $said" grew "$said"
+    said=$("$tool" memory "$hostile/archives/longnames.tar.gz" | sed 's/aaaa*/a…/')
+    check "$flavour: 32 names of a megabyte, listed in under $most kB: $said" grew "$said"
+    said=$("$tool" memory "$hostile/archives/latinnames.tar.gz")
+    check "$flavour: and 32 that aren't UTF-8: $said" grew "$said"
+    said=$("$tool" memory "$hostile/archives/latinlinks.tar.gz")
+    check "$flavour: and 32 files with a link target of a megabyte that isn't UTF-8: $said" grew "$said"
+    # Four million pieces, each allocated, are more than the sanitizers' bookkeeping fits in that, so this one is in `--release` only.
     if [ "$flavour" = release ]; then
-        grew() { [ "$(echo "$1" | sed -n 's/.*, grew \([0-9]*\) kB$/\1/p')" -lt 8192 ]; }
-        said=$("$tool" memory "$hostile/archives/deep-allowed.tar" "$hostile/jail/memory/target")
-        check "$flavour: 16,360 directories that names go through, unpacked in little memory: $said" grew "$said"
-        said=$("$tool" memory "$hostile/archives/longnames.tar.gz" | sed 's/aaaa*/a…/')
-        check "$flavour: 32 names of a megabyte, listed in little memory: $said" grew "$said"
+        said=$("$tool" memory-pieces 1 3 "$hostile/archives/onelong.tar")
+        check "$flavour: a name of a megabyte arriving a byte at a time, with three empty pieces before each: $said" grew "$said"
     fi
 
     # Cut and changed. Nothing may panic, and nothing may be written outside `inner`.

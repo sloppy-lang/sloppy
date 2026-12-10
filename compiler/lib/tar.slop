@@ -19,7 +19,9 @@
 //
 // It reads ustar, pax extended headers and GNU long names, and writes ustar with a pax header for what ustar can't express: a name over 100 bytes or not ASCII, or a
 // size from 8 GiB. Every header's checksum is checked, and an archive has to end with its two empty blocks, so one that's cut short is an `archive.Invalid`
-// wherever the cut is. One in gzip or zstd is read to its end, which checks its content against its checksum, as a tar has none for content. A sparse file, in either the GNU or the pax form, is an `archive.Unsupported`. A name that isn't UTF-8 is read as Latin-1.
+// wherever the cut is. One in gzip or zstd is read to its end, which checks its content against its checksum, as a tar has none for content. A sparse file, in
+// either the GNU or the pax form, is an `archive.Unsupported`. A name that isn't UTF-8 is read as Latin-1. A time that can't be read, or is before 1677 or after
+// 2262, which nanoseconds since 1970 don't reach, is 0.
 //
 // Owners are never written and never read: an entry unpacks as whoever runs the program.
 
@@ -33,7 +35,7 @@ let BLOCK = 512
 let ZEROS = Bytes("\0".repeat(512))
 let MOST_EXTENDED = 1 << 20 // the longest pax or long-name record that's read, which a name is far under
 let MOST_SIZE = 1 << 62 // the largest size read, which is as much as a header's binary number holds, and leaves room to round up to a block
-let MOST_SECONDS = 9223372036 // the latest time read, in seconds since 1970, which is the latest an int of nanoseconds holds
+let MOST_SECONDS = 9223372035 // the latest time read, in seconds since 1970, and the earliest less it: in 2262 and 1677, the last whole seconds an int of nanoseconds holds
 
 // A tar being read, an entry at a time. After an `Err` it's done.
 pub mutable opaque type Reader = {
@@ -56,10 +58,11 @@ pub mutable opaque type Reader = {
 }
 
 // The tar made up of the pieces `next` returns, where `None` is the end: for one that's arriving, such as a download. If it starts as gzip or zstd does, it's
-// decompressed as it's read, and once it has produced more than `maxRatio` times what went in, and over 1 MiB, that's an `archive.OverLimit`. `window` is the most
-// zstd may hold of it, in bytes, as `zstd.decompressor` takes it: Arch's packages need 32 MiB. An entry whose name, or what it links to, is over `maxNameLength`
-// bytes is an `archive.OverLimit` when `next` reaches it, which `list` and `extract` call, whatever limit `extract` is given.
+// decompressed as it's read, and once it has produced more than `maxRatio` times what went in, and over 1 MiB, that's an `archive.OverLimit`. A `maxRatio`
+// below 1 panics. `window` is the most zstd may hold of it, in bytes, as `zstd.decompressor` takes it: Arch's packages need 32 MiB. An entry whose name, or what
+// it links to, is over `maxNameLength` bytes is an `archive.OverLimit` when `next` reaches it, which `list` and `extract` call, whatever limit `extract` is given.
 pub fn from(next: mutable fn(): Result<Bytes?, Error>, maxRatio: int = 200, window: int = 8 << 20, maxNameLength: int = 4096): Reader {
+  if maxRatio < 1 { panic("`maxRatio` is how many times what came in a tar may expand to, so it has to be 1 or more, and it was given ${maxRatio}") }
   return Reader { source: next, maxRatio, window, maxNameLength, unzip: None, started: false, ended: false, done: false, buffer: Bytes(""), at: 0, name: "", left: 0, padding: 0, index: 0, packed: 0, unpacked: 0 }
 }
 
@@ -101,7 +104,8 @@ fn Reader.wrong(self, why: string): Failure {
   return Invalid { entry: if self.name.isEmpty() { None } else { Some(self.name) }, why }
 }
 
-// The entry `next` is at has a name, or links to one, over `maxNameLength`.
+// The entry `next` is at has a name, or links to one, over `maxNameLength`. It's named as its header names it, which is the start of a long name, so the error
+// holds at most 256 bytes of it.
 fn Reader.tooLong(self): Failure {
   self.done = true
   return OverLimit { entry: Some(self.name), limit: .NameLength, max: self.maxNameLength }
@@ -169,29 +173,32 @@ fn Reader.more(self): Result<Bytes?, Failure> {
   return Ok(None)
 }
 
-// Whether `count` unread bytes are in the buffer now, reading more if they aren't. False if the tar ends first. What's read is joined once, however small the
-// pieces it comes in.
+// Whether `count` unread bytes are in the buffer now, reading more if they aren't. False if the tar ends first. A piece that's enough on its own is kept as it is,
+// and otherwise what's read is copied once into one buffer, so neither the work nor what's held depends on how small the pieces it comes in are.
 fn Reader.need(self, count: int): Result<bool, Failure> {
   var have = self.buffer.length - self.at
   if have >= count { return Ok(true) }
-  let pieces = MutList.empty<Bytes>()
-  if have > 0 { pieces.push(self.buffer.slice(self.at)) }
+  let first = (try self.more()) else { return Ok(false) }
+  if have == 0 && first.length >= count {
+    self.buffer = first
+    self.at = 0
+    return Ok(true)
+  }
+  let joined = binary.writer()
+  if have > 0 { joined.bytes(self.buffer.slice(self.at)) }
+  joined.bytes(first)
+  have += first.length
   var ended = false
   while have < count && !ended {
     if let piece = try self.more() {
-      pieces.push(piece)
+      joined.bytes(piece)
       have += piece.length
     } else {
       ended = true
     }
   }
-  if pieces.length == 1 {
-    self.buffer = pieces[0]
-    self.at = 0
-  } else if pieces.length > 1 {
-    self.buffer = Bytes.join(pieces.freeze())
-    self.at = 0
-  }
+  self.buffer = joined.finish()
+  self.at = 0
   return Ok(!ended)
 }
 
@@ -267,7 +274,7 @@ fn paxTime(text: string): int? {
   if !parts[1].isEmpty() && !parts[1].isDigits() { return None }
   let digits = if parts[1].length > 9 { parts[1].slice(0, to: 9) } else { parts[1].padEnd(9, "0") }
   let fraction = digits.toInt() else { return None }
-  if seconds < -(1 << 32) || seconds > (1 << 32) || fraction < 0 { return None }
+  if seconds < -MOST_SECONDS || seconds > MOST_SECONDS || fraction < 0 { return None }
   return seconds * 1000000000 + (if text.startsWith("-") { -fraction } else { fraction })
 }
 
@@ -338,14 +345,17 @@ pub fn Reader.next(self): Result<EntryInfo?, Failure> {
       self.name = ""
       continue
     }
-    let name = archive.$entryName(pax.get("GNU.sparse.name") ?? pax.get("path") ?? longName ?? rawName)
-    self.name = name
+    let wholeName = pax.get("GNU.sparse.name") ?? pax.get("path") ?? longName ?? rawName
+    let wholeTarget = pax.get("linkpath") ?? longLink ?? field(block, 157, 100)
+    // Measured as bytes first, as text made of them is never shorter, and one that isn't UTF-8 is a string for each byte while it's made.
+    if wholeName.length > self.maxNameLength || wholeTarget.length > self.maxNameLength { return Err(self.tooLong()) }
+    let name = archive.$entryName(wholeName)
     if name.length > self.maxNameLength { return Err(self.tooLong()) }
+    self.name = name
     if pax.has("GNU.sparse") || pax.has("GNU.sparse.name") {
       self.done = true
       return Err(Unsupported { entry: name, what: "a sparse file" })
     }
-    let target = archive.$entryName(pax.get("linkpath") ?? longLink ?? field(block, 157, 100))
     var content = size
     if let text = pax.get("size") {
       let given = (text.toText() ?? "").toInt() else { return Err(self.wrong("its extended header has a size that isn't a number")) }
@@ -353,13 +363,11 @@ pub fn Reader.next(self): Result<EntryInfo?, Failure> {
       if given > MOST_SIZE { return Err(self.wrong("its extended header has a size larger than any file")) }
       content = given
     }
+    // A time that can't be read, or that nanoseconds since 1970 can't hold, is 0, whether it's the header's or pax's: nothing rests on it.
     var modified = 0
     if let text = pax.get("mtime") {
-      let given = paxTime(text.toText() ?? "") else { return Err(self.wrong("its extended header has a time that isn't a number")) }
-      modified = given
-    } else {
-      let seconds = number(block, 136, 12) ?? 0
-      if seconds > MOST_SECONDS { return Err(self.wrong("header ${header} has a time after the year 2262, which nanoseconds since 1970 don't reach")) }
+      modified = paxTime(text.toText() ?? "") ?? 0
+    } else if let seconds = number(block, 136, 12), seconds <= MOST_SECONDS {
       modified = seconds * 1000000000
     }
     let mode = (number(block, 100, 8) ?? 0) & 0xFFF
@@ -373,11 +381,16 @@ pub fn Reader.next(self): Result<EntryInfo?, Failure> {
       0x4D => return Err(self.unsupported("an archive in several volumes"))
       _ => return Err(self.unsupported("an entry of type ${flag}"))
     }
-    if (kind is .Link || kind is .HardLink) && target.length > self.maxNameLength { return Err(self.tooLong()) }
+    var target: string? = None
+    if kind is .Link || kind is .HardLink {
+      let text = archive.$entryName(wholeTarget)
+      if text.length > self.maxNameLength { return Err(self.tooLong()) }
+      target = Some(text)
+    }
     if !(kind is .File) { content = 0 }
     self.left = content
     self.padding = padded(content) - content
-    let entry = EntryInfo { name, kind, size: content, modified, mode, target: if kind is .Link || kind is .HardLink { Some(target) } else { None }, index: self.index }
+    let entry = EntryInfo { name, kind, size: content, modified, mode, target, index: self.index }
     self.index += 1
     return Ok(Some(entry))
   }
@@ -404,7 +417,8 @@ pub fn Reader.bytes(self, maxBytes: int = 64 << 20): Result<Bytes, Failure> {
   return Ok(Bytes.join(parts.freeze()))
 }
 
-// Every entry from here to the end, without its content. More than `maxEntries` is an `archive.OverLimit`.
+// Every entry from here to the end, without its content. More than `maxEntries` is an `archive.OverLimit`. It holds every entry's name and what a link points
+// to, each up to the reader's `maxNameLength`, so it can come to `maxEntries` times twice that: 800 MB with the defaults, from a tar of more. `next` holds one.
 pub fn Reader.list(self, maxEntries: int = 100000): Result<List<EntryInfo>, Failure> {
   let entries = MutList.empty<EntryInfo>()
   while let entry = try self.next() {
@@ -416,7 +430,8 @@ pub fn Reader.list(self, maxEntries: int = 100000): Result<List<EntryInfo>, Fail
 
 // Unpacks every entry from here to the end under `to`, which is created if it doesn't exist, and returns how many there were. It's strict about names, links
 // and what's already there, as `sloppy doc archive` says, and each rejection is one of `archive.Failure`. A tar says nothing ahead of its entries, so the limits are
-// met as they're reached, with what came before already unpacked.
+// met as they're reached, with what came before already unpacked. A directory a name goes through counts toward `maxEntries` unless an entry before it made it.
+// The reader's own `maxNameLength`, from `from`, `open` or `read`, is met first, as `next` reads each name, so a longer one here needs giving there too.
 pub fn Reader.extract(self, to: string, links: Links = .Refuse, maxEntries: int = 100000, maxBytes: int = 1 << 30, maxNameLength: int = 4096): Result<int, Failure> {
   let out = try archive.unpacker(to, links: links, maxEntries: maxEntries, maxBytes: maxBytes, maxNameLength: maxNameLength)
   while let entry = try self.next() {

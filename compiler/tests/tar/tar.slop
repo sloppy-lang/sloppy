@@ -105,7 +105,7 @@ test "what's written is read back, however it arrives" {
   assert told(tar.read(zipped)) == Ok(whole)
   for step in [1, 3, 600, 100000] { assert told(inPieces(zipped, step)) == Ok(whole) }
   assert tar.read(data).list().map(entries => entries.length) == Ok(13)
-  assert problem(tar.read(data).list(maxEntries: 12)) == "OverLimit: `pieces.txt`: it has more than 12 entries, which is the `maxEntries` it was given"
+  assert problem(tar.read(data).list(maxEntries: 12)) == "OverLimit: `pieces.txt`: it has more than 12 entries, which is the `maxEntries` it was given, and unpacking counts each directory a name goes through as one"
 }
 
 test "content a piece at a time, some of it, or none" {
@@ -204,21 +204,13 @@ test "each way of being wrong" {
     Wrong { what: "a pax size that isn't a number", data: Bytes.join([typed(0x78, "12 size=big\n"), after]), says: "Invalid: `real.txt`: its extended header has a size that isn't a number" },
     Wrong { what: "a pax size that's negative", data: Bytes.join([typed(0x78, "11 size=-4\n"), after]), says: "Invalid: `real.txt`: its extended header has a size that isn't a number" },
     Wrong { what: "a pax size that's past what's there", data: Bytes.join([typed(0x78, "14 size=99999\n"), after]), says: "Invalid: `real.txt`: its content is cut short" },
-    Wrong { what: "a pax time that isn't a number", data: Bytes.join([typed(0x78, "14 mtime=then\n"), after]), says: "Invalid: `real.txt`: its extended header has a time that isn't a number" },
-    Wrong { what: "a pax time whose fraction isn't digits", data: Bytes.join([typed(0x78, "22 mtime=1.ééééé\n"), after]), says: "Invalid: `real.txt`: its extended header has a time that isn't a number" },
-    Wrong { what: "a pax time whose fraction has a sign", data: Bytes.join([typed(0x78, "14 mtime=1.+5\n"), after]), says: "Invalid: `real.txt`: its extended header has a time that isn't a number" },
     Wrong { what: "an extended header with no end", data: summed(text(typed(0x78, "10 path=b\n"), 124, "00000007777"), 0), says: "Invalid: `x`: it's cut short" },
     Wrong { what: "an extended header of 8 GiB", data: summed(text(typed(0x4C, "name"), 124, "77777777777"), 0), says: "Invalid: `x`: header 1 is an extended header of 8589934591 bytes, and one over 1048576 isn't read" },
     // Numbers near the top of an int, which would overflow as they're rounded to a block or made nanoseconds.
     Wrong { what: "a pax size of 2^63 - 1", data: Bytes.join([typed(0x78, "28 size=9223372036854775807\n"), after]), says: "Invalid: `real.txt`: its extended header has a size larger than any file" },
     Wrong { what: "a pax size of 2^62, which is read", data: Bytes.join([typed(0x78, "28 size=4611686018427387904\n"), after]), says: "OverLimit: `real.txt`: it comes to more than 67108864 bytes" },
-    Wrong { what: "a time of twelve octal digits", data: summed(text(good, 136, "777777777777"), 0), says: "Invalid: `a.txt`: header 1 has a time after the year 2262, which nanoseconds since 1970 don't reach" },
-    Wrong { what: "a time as a binary number", data: summed(changed(good, 136, [0x80, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0]), 0), says: "Invalid: `a.txt`: header 1 has a time after the year 2262, which nanoseconds since 1970 don't reach" },
   ]
   for c in cases { assert all(c.data).startsWith(c.says) }
-  // The latest time there is, as a binary number, is read.
-  let latest = summed(changed(good, 136, [0x80, 0, 0, 0, 0, 0, 0, 2, 0x25, 0xC1, 0x7D, 0x04]), 0)
-  assert (tar.read(latest).next().expect("an entry")).expect("the first").modified == 9223372036000000000
   for cut in 0..good.length { assert all(good.slice(0, to: cut)).startsWith("Invalid: ") }
   for at in 0..512 {
     // No byte of a header can change without its checksum saying so.
@@ -333,6 +325,30 @@ test "gzip a piece at a time" {
   }
 }
 
+fn timeOf(data: Bytes): int { return ((tar.read(data).next().expect("an entry")).expect("the first")).modified }
+
+test "a time that can't be read, or doesn't fit in nanoseconds, is 0" {
+  let w = tar.writer()
+  let good = w.add("a.txt", Bytes(ALPHA), modified: WHEN)
+  let end = w.finish()
+  let real = Bytes.join([typed(0x30, "real", name: "real.txt"), end])
+  assert timeOf(Bytes.join([good, end])) == WHEN
+  // The header's: twelve octal digits, a binary 2^56, a negative binary number as GNU writes one before 1970, text.
+  assert timeOf(Bytes.join([summed(text(good, 136, "777777777777"), 0), end])) == 0
+  assert timeOf(Bytes.join([summed(changed(good, 136, [0x80, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0]), 0), end])) == 0
+  assert timeOf(Bytes.join([summed(changed(good, 136, [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]), 0), end])) == 0
+  assert timeOf(Bytes.join([summed(text(good, 136, "then"), 0), end])) == 0
+  // The last second there is, and the one after.
+  assert timeOf(Bytes.join([summed(changed(good, 136, [0x80, 0, 0, 0, 0, 0, 0, 2, 0x25, 0xC1, 0x7D, 0x03]), 0), end])) == 9223372035000000000
+  assert timeOf(Bytes.join([summed(changed(good, 136, [0x80, 0, 0, 0, 0, 0, 0, 2, 0x25, 0xC1, 0x7D, 0x04]), 0), end])) == 0
+  // pax's, by the same rule, and the header's isn't taken instead.
+  for given in ["then", "1.ééééé", "1.+5", "9223372036", "-9223372036", "${"9".repeat(400)}"] {
+    assert timeOf(Bytes.join([typed(0x78, paxRecord("mtime", given)), real])) == 0
+  }
+  assert timeOf(Bytes.join([typed(0x78, paxRecord("mtime", "9223372035.999999999")), real])) == 9223372035999999999
+  assert timeOf(Bytes.join([typed(0x78, paxRecord("mtime", "-9223372035.999999999")), real])) == -9223372035999999999
+}
+
 test "a whole archive unpacked" {
   let data = sample()
   assert problem(tar.read(data).extract(work("refused"))) == "NotAllowed: `link` isn't unpacked: it's a symbolic link, and `links: .Skip` leaves those out or `links: .Create` makes them"
@@ -353,7 +369,7 @@ test "a whole archive unpacked" {
   assert fs.isDir("${dir}/nothing/in/here")
   assert problem(tar.read(data).extract(dir, links: .Create)) == "Clash: `a.txt` isn't unpacked: it's there already, and nothing is replaced"
   // `sizes` is made on the way to `sizes/1`, which makes it the fourth.
-  assert problem(tar.read(data).extract(work("few"), links: .Create, maxEntries: 3)) == "OverLimit: `sizes/1`: it has more than 3 entries, which is the `maxEntries` it was given"
+  assert problem(tar.read(data).extract(work("few"), links: .Create, maxEntries: 3)) == "OverLimit: `sizes/1`: it has more than 3 entries, which is the `maxEntries` it was given, and unpacking counts each directory a name goes through as one"
   let small = work("small")
   assert problem(tar.read(data).extract(small, links: .Create, maxBytes: 600)) == "OverLimit: `sizes/512`: it comes to more than 600 bytes, which is the `maxBytes` it was given"
   assert fs.exists("${small}/sizes/511") // a tar says nothing ahead, so what came before the limit is there
@@ -363,8 +379,8 @@ test "the directories a name goes through count as entries" {
   let w = tar.writer()
   let end = tar.writer().finish()
   let deep = Bytes.join([w.add("a/b/c/d.txt", Bytes("d")), w.add("a/b/e.txt", Bytes("e")), end])
-  assert problem(tar.read(deep).extract(work("deep"), maxEntries: 3)) == "OverLimit: `a/b/c/d.txt`: it has more than 3 entries, which is the `maxEntries` it was given"
-  assert problem(tar.read(deep).extract(work("deep"), maxEntries: 4)) == "OverLimit: `a/b/e.txt`: it has more than 4 entries, which is the `maxEntries` it was given"
+  assert problem(tar.read(deep).extract(work("deep"), maxEntries: 3)) == "OverLimit: `a/b/c/d.txt`: it has more than 3 entries, which is the `maxEntries` it was given, and unpacking counts each directory a name goes through as one"
+  assert problem(tar.read(deep).extract(work("deep"), maxEntries: 4)) == "OverLimit: `a/b/e.txt`: it has more than 4 entries, which is the `maxEntries` it was given, and unpacking counts each directory a name goes through as one"
   assert tar.read(deep).extract(work("deep"), maxEntries: 5) == Ok(2)
   // A directory that's an entry before what's in it is counted once.
   let made = Bytes.join([w.addDir("a"), w.addDir("a/b"), w.add("a/b/c.txt", Bytes("c")), end])
@@ -378,24 +394,43 @@ test "the directories a name goes through count as entries" {
   assert fs.list(deeper) == Ok([])
 }
 
-test "a name, or what a link points to, held to a length" {
+// `count` bytes of 0xE9, which isn't UTF-8 alone, so it's read as Latin-1's `é`, two bytes of text.
+fn latin(count: int): Bytes {
+  let out = MutList.empty<int>()
+  for _ in 0..count { out.push(0xE9) }
+  return Bytes.new(out.freeze())
+}
+
+// An extended header of `flag` holding `content` as it is.
+fn extended(flag: int, content: Bytes): Bytes {
   let w = tar.writer()
-  let end = w.finish()
+  return summed(changed(w.add("x", content, modified: WHEN), 156, [flag]), 0)
+}
+
+test "a name, or what a link points to, held to a length" {
+  let end = tar.writer().finish()
   let real = typed(0x30, "real", name: "real.txt")
-  let said = "its name is longer than 4096 bytes, which is the `maxNameLength` it was given"
-  for long in [typed(0x4C, "${"a".repeat(4097)}\0"), typed(0x78, paxRecord("path", "a".repeat(4097)))] {
-    let data = Bytes.join([long, real, end])
-    assert problem(tar.read(data).list()) == "OverLimit: `${"a".repeat(4097)}`: ${said}"
-    assert problem(tar.read(data).extract(work("long"), maxNameLength: 8192)) == "OverLimit: `${"a".repeat(4097)}`: ${said}"
-    assert tar.read(data, maxNameLength: 4097).list().map(entries => entries[0].name.length) == Ok(4097)
+  let said = "its name, or what it links to, is longer than 4096 bytes, which is the `maxNameLength` it was given"
+  let long = "${"0123456789/".repeat(372)}abcdef" // 4098 bytes
+  // The entry is named by its own header, which holds 256 bytes at most, and not by all of the name that's too long.
+  for over in [extended(0x4C, Bytes("${long.slice(0, to: 4097)}\0")), typed(0x78, paxRecord("path", long.slice(0, to: 4097))), extended(0x4C, latin(4097)), extended(0x4C, latin(2049))] {
+    let data = Bytes.join([over, real, end])
+    assert problem(tar.read(data).list()) == "OverLimit: `real.txt`: ${said}"
+    assert problem(tar.read(data).extract(work("long"), maxNameLength: 8192)) == "OverLimit: `real.txt`: ${said}"
   }
-  assert tar.read(Bytes.join([typed(0x4C, "${"a".repeat(4096)}\0"), real, end])).list().isOk()
+  assert tar.read(Bytes.join([typed(0x78, paxRecord("path", long.slice(0, to: 4097))), real, end]), maxNameLength: 4097).list().map(entries => entries[0].name.length) == Ok(4097)
+  assert tar.read(Bytes.join([extended(0x4C, Bytes("${long.slice(0, to: 4096)}\0")), real, end])).list().isOk()
+  // 2048 bytes that aren't UTF-8 are 4096 of text.
+  assert tar.read(Bytes.join([extended(0x4C, latin(2048)), real, end])).list().map(entries => entries[0].name) == Ok("é".repeat(2048))
   let link = summed(changed(real, 156, [0x32]), 0).slice(0, to: 512)
-  assert problem(tar.read(Bytes.join([typed(0x4B, "${"a".repeat(4097)}\0"), link, end])).list()) == "OverLimit: `real.txt`: ${said}"
-  assert tar.read(Bytes.join([typed(0x4B, "${"a".repeat(4096)}\0"), link, end])).list().isOk()
-  // A long `linkpath` on what isn't a link isn't kept, so it's no matter.
-  assert tar.read(Bytes.join([typed(0x78, paxRecord("linkpath", "a".repeat(5000))), real, end])).list().isOk()
-  assert problem(tar.read(Bytes.join([real, end]), maxNameLength: 7).list()) == "OverLimit: `real.txt`: its name is longer than 7 bytes, which is the `maxNameLength` it was given"
+  for over in [extended(0x4B, Bytes("${long.slice(0, to: 4097)}\0")), extended(0x4B, latin(2049)), typed(0x78, paxRecord("linkpath", long))] {
+    assert problem(tar.read(Bytes.join([over, link, end])).list()) == "OverLimit: `real.txt`: ${said}"
+  }
+  assert tar.read(Bytes.join([extended(0x4B, Bytes("${long.slice(0, to: 4096)}\0")), link, end])).list().isOk()
+  // A `linkpath` on what isn't a link is held to it too, though it isn't kept, as it's read all the same.
+  assert problem(tar.read(Bytes.join([typed(0x78, paxRecord("linkpath", long)), real, end])).list()) == "OverLimit: `real.txt`: ${said}"
+  assert problem(tar.read(Bytes.join([extended(0x4B, latin(1 << 19)), real, end])).list()) == "OverLimit: `real.txt`: ${said}"
+  assert problem(tar.read(Bytes.join([real, end]), maxNameLength: 7).list()) == "OverLimit: `real.txt`: its name, or what it links to, is longer than 7 bytes, which is the `maxNameLength` it was given"
 }
 
 fn paxRecord(key: string, value: string): string {
@@ -417,13 +452,23 @@ test "a name of a megabyte that arrives in small pieces is joined once" {
   let data = Bytes.join([typed(0x4C, "${"a".repeat((1 << 20) - 1)}\0"), typed(0x30, "real", name: "real.txt"), w.finish()])
   // The name is over the limit, which is found once it's all read.
   let before = cpu()
-  assert problem(inPieces(data, 4096).list()).startsWith("OverLimit: `aaaa")
+  assert problem(inPieces(data, 4096).list()).startsWith("OverLimit: `real.txt`")
   let large = cpu() - before
   let start = cpu()
-  assert problem(inPieces(data, 16).list()).startsWith("OverLimit: `aaaa")
+  assert problem(inPieces(data, 16).list()).startsWith("OverLimit: `real.txt`")
   let small = cpu() - start
   // Joined again for each piece, that's 64 GiB copied, which was a second of CPU or more.
   assert small <= large * 10 + 20
+}
+
+test "a ratio below 1 is the caller's mistake, and said where it's given" {
+  for ratio in [0, -1] {
+    assert panics(() => {
+      let _ = tar.read(Bytes(""), maxRatio: ratio)
+      return Bytes("")
+    }).contains("`maxRatio` is how many times what came in a tar may expand to, so it has to be 1 or more, and it was given ${ratio}")
+  }
+  assert tar.read(Bytes(""), maxRatio: 1).list().isErr() // and 1 is a limit like any other
 }
 
 test "a gzip that expands too far" {

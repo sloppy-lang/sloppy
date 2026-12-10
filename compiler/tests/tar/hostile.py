@@ -111,8 +111,8 @@ case("many-entries.tar", [member(f"{n}.txt", b"x") for n in range(100)], "OverLi
 # Numbers near the top of an int, which would overflow as they're rounded to a block or made nanoseconds.
 size_record = b"28 size=9223372036854775807\n"
 case("pax-size.tar", header(b"PaxHeaders/a", len(size_record), b"x") + size_record + bytes(512 - len(size_record)) + header(b"a.txt") + bytes(1024), "Invalid: `a.txt`: its extended header has a size larger than any file", "a pax size of 2^63 - 1", lists="Invalid: `a.txt`: its extended header has a size larger than any file")
-case("mtime-12.tar", header(b"a.txt", mtime=b"777777777777") + bytes(1024), "Invalid: `a.txt`: header 1 has a time after the year 2262", "a time of twelve octal digits", lists="Invalid: `a.txt`: header 1 has a time after the year 2262")
-case("mtime-binary.tar", header(b"a.txt", mtime=b"\x80" + (1 << 56).to_bytes(11, "big")) + bytes(1024), "Invalid: `a.txt`: header 1 has a time after the year 2262", "a time of 2^56 seconds as a binary number", lists="Invalid: `a.txt`: header 1 has a time after the year 2262")
+case("mtime-12.tar", header(b"a.txt", mtime=b"777777777777") + bytes(1024), "unpacked 1", "a time of twelve octal digits, which is 0 as nanoseconds don't reach it", lists="f 0 0 420 a.txt")
+case("mtime-binary.tar", header(b"a.txt", mtime=b"\x80" + (1 << 56).to_bytes(11, "big")) + bytes(1024), "unpacked 1", "a time of 2^56 seconds as a binary number", lists="f 0 0 420 a.txt")
 # Names of 2045 parts, eight of them: 16,360 directories, which count as entries, and are held a part at a time.
 deep = [member(f"{n}/" + "a/" * 2044 + "f") for n in range(8)]
 case("deep.tar", deep, "OverLimit: `0/a/a/a/", "names that go through 2044 directories each, where 1000 entries are allowed", limits=f"{1 << 30} 1000 200")
@@ -121,7 +121,31 @@ case("deep-allowed.tar", deep, "unpacked 8", "the same, with the limits it's giv
 noise = random.Random(20261210).randbytes(1 << 18)
 longnames = [member("noise.bin", noise)] + [member("a" * ((1 << 20) - 4) + f"{n:03}", b"x") for n in range(32)]
 case("longnames.tar.gz", gzip.compress(build(longnames)), "OverLimit: `aaaa", "names of a megabyte, in gzip", lists="OverLimit: `aaaa")
-case("long-link.tar", [member("link", kind=SYM, link="a" * 5000)], "OverLimit: `link`: its name is longer than 4096 bytes", "a link to a name of 5000 bytes", lists="OverLimit: `link`: its name is longer than 4096 bytes")
+# The same, written byte by byte: a long name that isn't UTF-8, and a `linkpath` that isn't on what isn't a link, each a megabyte, 32 times. Text made from bytes
+# that aren't UTF-8 is a string for each byte while it's made, so they're measured as bytes first.
+def raw(name, content=b""):
+    return header(name, len(content)) + content + bytes(-len(content) % 512)
+
+
+def pax(key, value):
+    body = b" " + key + b"=" + value + b"\n"
+    length = len(body) + 1
+    while len(str(length)) + len(body) != length:
+        length = len(str(length)) + len(body)
+    return str(length).encode() + body
+
+
+def extended(flag, content):
+    return header(b"././@LongLink" if flag == b"L" else b"PaxHeaders/x", len(content), flag) + content + bytes(-len(content) % 512)
+
+
+start = raw(b"noise.bin", noise)
+latin = start + b"".join(extended(b"L", b"\xe9" * ((1 << 20) - 1) + b"\0") + raw(b"latin%02d" % n, b"x") for n in range(32)) + bytes(1024)
+case("latinnames.tar.gz", gzip.compress(latin), "OverLimit: `latin00`: its name, or what it links to, is longer than 4096 bytes", "names of a megabyte that aren't UTF-8, in gzip", lists="OverLimit: `latin00`: its name, or what it links to, is longer than 4096 bytes")
+links = start + b"".join(extended(b"x", pax(b"linkpath", b"\xe9" * ((1 << 20) - 64))) + raw(b"file%02d" % n, b"x") for n in range(32)) + bytes(1024)
+case("latinlinks.tar.gz", gzip.compress(links), "OverLimit: `file00`: its name, or what it links to, is longer than 4096 bytes", "a link target of a megabyte that isn't UTF-8 on each of 32 files, in gzip", lists="OverLimit: `file00`: its name, or what it links to, is longer than 4096 bytes")
+case("onelong.tar", extended(b"L", b"a" * ((1 << 20) - 1) + b"\0") + raw(b"onelong", b"x") + bytes(1024), "OverLimit: `onelong`: its name, or what it links to", "one name of a megabyte", lists="OverLimit: `onelong`: its name, or what it links to")
+case("long-link.tar", [member("link", kind=SYM, link="a" * 5000)], "OverLimit: `link`: its name, or what it links to, is longer than 4096 bytes", "a link to a name of 5000 bytes", lists="OverLimit: `link`: its name, or what it links to, is longer than 4096 bytes")
 
 good = build(plain)
 case("checksum.tar", good[:1024] + b"g" + good[1025:], "Invalid: the checksum of header 2 is wrong", "a second header with a changed name and the old checksum")

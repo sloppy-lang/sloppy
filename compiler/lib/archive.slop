@@ -85,10 +85,10 @@ pub fn NotAllowed.toString(self): string { // what's wrong, in words
 
 pub fn OverLimit.toString(self): string { // what's wrong, in words
   return match self.limit {
-    .Entries => "${named(self.entry)}it has more than ${self.max} entries, which is the `maxEntries` it was given"
+    .Entries => "${named(self.entry)}it has more than ${self.max} entries, which is the `maxEntries` it was given, and unpacking counts each directory a name goes through as one"
     .Bytes => "${named(self.entry)}it comes to more than ${self.max} bytes, which is the `maxBytes` it was given"
     .Ratio => "${named(self.entry)}it expands to more than ${self.max} times its size, which is the `maxRatio` it was given"
-    .NameLength => "${named(self.entry)}its name is longer than ${self.max} bytes, which is the `maxNameLength` it was given"
+    .NameLength => "${named(self.entry)}its name, or what it links to, is longer than ${self.max} bytes, which is the `maxNameLength` it was given"
   }
 }
 
@@ -233,8 +233,10 @@ pub fn Unpacker.start(self, entry: EntryInfo): Result<bool, Failure> {
   for i, part in parts {
     let key = (place << 31) | self.word(part.lower(ascii: true))
     if let before = self.places.get(key) {
-      // What's on the way to it was written the same, or it would have been refused there, so only this part is compared.
-      if self.words[self.written[before - 1] - 1] != part || (i == parts.length - 1 && !(entry.kind is .Dir)) { return Err(Clash { entry: name, other: self.pathOf(before) }) }
+      // What's on the way to it was written the same, or it would have been refused there, so only this part is compared. Written the same, it's the same
+      // path, however the name puts it, so `other` is the name too.
+      if self.words[self.written[before - 1] - 1] != part { return Err(Clash { entry: name, other: self.pathOf(before) }) }
+      if i == parts.length - 1 && !(entry.kind is .Dir) { return Err(Clash { entry: name, other: name }) }
       place = before
     } else {
       if i < parts.length - 1 {
