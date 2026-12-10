@@ -1,5 +1,5 @@
 # For tests/mutate.sh, with what tests/deflate/test.sh checks: zlib's header and checksum, what's after a stream, the three checksums, a block whose code has
-# nothing in it, a match that reaches into the gzip member before, and a code of one symbol longer than a bit. From compiler/:
+# nothing in it, a match that reaches into the gzip member before, a code of one symbol longer than a bit, and a member cut in its header. From compiler/:
 #   tests/mutate.sh --timeout 300 tests/deflate/mutants.tsv -- bash -c 'mkdir -p build && flock /tmp/sloppy-build.lock odin build src -out:build/sloppy -debug && SLOPPY_DEFLATE_FLAVOURS=sanitize tests/deflate/test.sh'
 # tests/tar/mutants.tsv has gzip's own checks and the limit, and tests/zip/mutants.tsv what `zip` makes of a deflate stream that's wrong.
 zlib_no_checksum	compiler/lib/sl_gzip.c	if (z->adler != ((uint32_t)t[0] << 24	if (0 && z->adler != ((uint32_t)t[0] << 24
@@ -25,3 +25,4 @@ member_start_streamed_not_kept	compiler/lib/sl_gzip.c	            s->start = s->
 member_start_lost_when_the_window_moves	compiler/lib/sl_gzip.c	s->start = s->start > dropped ? s->start - dropped : 0;	s->start = 0;
 literal_code_of_one_long_symbol	compiler/lib/sl_gzip.c	literal_count - lengths->count[0] != 1 || lengths->count[1] != 1))	literal_count - lengths->count[0] != 1))
 distance_code_of_one_long_symbol	compiler/lib/sl_gzip.c	distance_count - distances->count[0] != 1 || distances->count[1] != 1))	distance_count - distances->count[0] != 1))
+short_member_isnt_gzip	compiler/lib/sl_gzip.c	if (have < 10) give_up(s, "it ends too soon");	if (have < 10) give_up(s, "it isn't gzip");

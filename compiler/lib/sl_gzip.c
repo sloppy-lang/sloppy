@@ -281,7 +281,9 @@ static void skip_text(Inflate *s) { /* a name or a comment: up to a NUL */
 }
 
 static void read_member(Inflate *s) {
-    if (s->in_size - s->in_at < 18 || s->in[s->in_at] != 0x1F || s->in[s->in_at + 1] != 0x8B) give_up(s, "it isn't gzip");
+    const size_t have = s->in_size - s->in_at;
+    if (have == 0 || s->in[s->in_at] != 0x1F || (have >= 2 && s->in[s->in_at + 1] != 0x8B)) give_up(s, "it isn't gzip");
+    if (have < 10) give_up(s, "it ends too soon"); /* as `gzip_head` says it */
     if (s->in[s->in_at + 2] != 8) give_up(s, "it's compressed some way other than deflate");
     const unsigned char flags = s->in[s->in_at + 3];
     if (flags & 0xE0) give_up(s, "its header has flags that mean nothing");

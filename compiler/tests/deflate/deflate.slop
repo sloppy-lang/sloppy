@@ -287,6 +287,21 @@ test "a code of one symbol has one bit" {
   }
 }
 
+// What's too short to be a gzip member: `it ends too soon` if it starts as one does, all at once as a piece at a time, and `it isn't gzip` if it doesn't.
+test "a member cut in its header" {
+  let packed = gzip.compress(HELLO)
+  for cut in [1, 2, 9, 10, 17] {
+    assert said(gzip.decompress(packed.slice(0, to: cut), maxBytes: 100)) == "it ends too soon"
+    assert said(gunzipped(packed.slice(0, to: cut), 1)) == "it ends too soon"
+    assert said(gzip.decompress(Bytes.join([packed, packed.slice(0, to: cut)]), maxBytes: 100)) == "it ends too soon"
+    assert said(gunzipped(Bytes.join([packed, packed.slice(0, to: cut)]), 3)) == "it ends too soon"
+  }
+  for wrong in [Bytes(""), Bytes("x"), Bytes.new([0x1F, 0x8C])] {
+    assert said(gzip.decompress(wrong, maxBytes: 100)) == "it isn't gzip"
+    assert said(gunzipped(wrong, 1)) == "it isn't gzip"
+  }
+}
+
 test "the limit" {
   let zeros = Bytes("\0".repeat(8 << 20))
   for zlib in [false, true] {
