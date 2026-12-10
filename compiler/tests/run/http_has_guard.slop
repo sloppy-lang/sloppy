@@ -1,0 +1,67 @@
+// What `hasGuard` says in each place a package could be handed a group, and whether a request with no token gets in there: that a guard applies, which
+// isn't that the routes are protected. A guard that lets everyone in has one, and a filter that refuses doesn't.
+import std/http { HttpError, Request, Response }
+import std/tasks { Atom }
+
+type Unauthorized: Marshal, HttpError = {}
+fn Unauthorized.status(self): http.Status { return .Unauthorized }
+fn Unauthorized.code(self) { return "unauthorized" }
+
+fn staff(request: Request): Result<void, Unauthorized> {
+  if request.header("Authorization") != Some("Bearer staff") { return Err(Unauthorized {}) }
+  return Ok()
+}
+
+// A guard that lets everyone in.
+fn anyone(request: Request): Result<void, Unauthorized> {
+  let _ = request
+  return Ok()
+}
+
+// A filter that does what `staff` does.
+fn staffFilter(request: Request, next: fn(Request): Response): Response {
+  if request.header("Authorization") != Some("Bearer staff") { return http.text("no") with { status: http.Status.Unauthorized } }
+  return next(request)
+}
+
+// A package's routes: says what it was told, and adds one.
+fn mount<Ctx>(g: http.Group<Ctx>, where: string, seen: Atom<List<(string, bool)>>): http.Group<Ctx> {
+  seen.update(all => all.add((where, g.hasGuard())))
+  return g.get("/look", _ => Ok(1))
+}
+
+fn main() {
+  let seen: Atom<List<(string, bool)>> = Atom.new([])
+  let api = http.api()
+    .group("A", prefix: "/a") { g => mount(g.guard(staff), "a guard in the group, before", seen) }
+    .group("B", prefix: "/b") { g => mount(g, "a guard in the group, after", seen).guard(staff) }
+    .group("C", prefix: "/c") { g => mount(g, "no guard, after a group that had one", seen) }
+    .group("D", prefix: "/d") { g => g.guard(staff).group("Inner", prefix: "/in") { i => mount(i, "a guard on the group this one is in", seen) } }
+    .group("E", prefix: "/e") { g => g.group("Inner", prefix: "/in") { i => i.guard(staff) }.group("Next", prefix: "/next") { n => mount(n, "a guard in a group beside it, ended", seen) } }
+    .group("F", prefix: "/f") { g => mount(g.filter(staffFilter), "a filter that refuses, no guard", seen) }
+    .group("G", prefix: "/g") { g => g.filter(staffFilter) { b => b.guard(staff) }.group("Next", prefix: "/next") { n => mount(n, "a guard in a filter's block, ended", seen) } }
+    .group("H", prefix: "/h") { g => mount(g.guard(anyone), "a guard that lets everyone in", seen) }
+    .group("I", prefix: "/i") { g => {
+      let _ = g.guard(staff)
+      mount(g, "a guard whose result was dropped", seen)
+    } }
+    .guard(staff)
+    .group("J", prefix: "/j") { g => mount(g, "a guard on the Api, before the group", seen) }
+    .group("K", prefix: "/k") { g => mount(g.crossOrigin(.Allow), "the Api's guard, and crossOrigin(.Allow) in the group", seen) }
+  let paths = ["/a/look", "/b/look", "/c/look", "/d/in/look", "/e/next/look", "/f/look", "/g/next/look", "/h/look", "/i/look", "/j/look", "/k/look"]
+  for i, (where, guarded) in seen.get() {
+    let status = api.app.handle(http.request("GET", paths[i])).status.code
+    print("${where}: hasGuard ${guarded}, and with no token ${paths[i]} answers ${status}")
+  }
+}
+// expect: a guard in the group, before: hasGuard true, and with no token /a/look answers 401
+// expect: a guard in the group, after: hasGuard false, and with no token /b/look answers 200
+// expect: no guard, after a group that had one: hasGuard false, and with no token /c/look answers 200
+// expect: a guard on the group this one is in: hasGuard true, and with no token /d/in/look answers 401
+// expect: a guard in a group beside it, ended: hasGuard false, and with no token /e/next/look answers 200
+// expect: a filter that refuses, no guard: hasGuard false, and with no token /f/look answers 401
+// expect: a guard in a filter's block, ended: hasGuard false, and with no token /g/next/look answers 200
+// expect: a guard that lets everyone in: hasGuard true, and with no token /h/look answers 200
+// expect: a guard whose result was dropped: hasGuard false, and with no token /i/look answers 200
+// expect: a guard on the Api, before the group: hasGuard true, and with no token /j/look answers 401
+// expect: the Api's guard, and crossOrigin(.Allow) in the group: hasGuard true, and with no token /k/look answers 401

@@ -1030,7 +1030,8 @@ pub opaque type Api<Ctx> = {
   format: jsonText.Format?,
   collector: Collector?,
   // The group or filter's block this is in, by how many had been entered before it, and how many have been entered in all, so that what a group's `routes`
-  // gives back is known to be what it was given. 0 is outside any.
+  // gives back is known to be what it was given. 0 is outside any. They count in twos, and `inside` is one more while a guard applies, as leaving a block
+  // restores it, so knowing whether one does costs a program nothing until it asks.
   added: RouteInfo? = None, // the route added last, with a collector, which a note about the route just added names
   inside: int = 0,
   entered: int = 0,
@@ -1067,10 +1068,16 @@ pub fn Api.guard<S, E>(self, guard: fn(Request): Result<S, E>, scheme: Scheme? =
         Err(why) => Err(errorResponse(why, style))
       }
     },
+    inside: self.inside | 1,
   }
   let c = guarded.collector else { return guarded }
   return guarded with { collector: c.guard<S, E>(scheme) }
 }
+
+// Whether a guard applies to a route added now: one added before it, in this group or one it's in, or on the `Api` before those. That's all it says, and not
+// that the routes are protected: a guard that lets everyone in counts, as a guard is also how routes get a `req.ctx`, and a filter that refuses doesn't. A guard
+// added after the routes doesn't count, as it doesn't apply to them. A package whose routes only some should reach can refuse a group without one.
+pub fn Api.hasGuard(self): bool { return self.inside & 1 == 1 }
 
 // What `get` and the rest call. Any type argument left out is `void`, and a `void` body isn't read. Panics if `Path` needs a parameter `pattern` doesn't have.
 pub fn Api.route<Body: Marshal = void, Path: Marshal = void, Query: Marshal = void, R: Marshal, E>(self, method: string, pattern: string, handler: fn(Req<Ctx, Body, Path, Query>): Result<R, E>): Api<Ctx> {
@@ -1504,7 +1511,7 @@ pub fn Api.group<S>(self, name: string, prefix: string = "", defaultVersion: str
 // Panics if what a group's `routes` or a filter's block gave back isn't what it was given, with routes added, as when it gives back a group it closed over: the
 // routes added in it would be lost, and a collector would be told the group ended twice.
 fn Api.leftGroup<S>(self, inner: Api<S>): Api<Ctx> {
-  if inner.inside != self.entered + 1 { panic("a group's `routes`, or a filter's block, gives back what it was given, with its routes added, and this gave back another") }
+  if inner.inside & -2 != self.entered + 2 { panic("a group's `routes`, or a filter's block, gives back what it was given, with its routes added, and this gave back another") }
   let left = self with { app: inner.app with { policy: self.app.policy, filters: self.app.filters }, versioning: self.versioningAfter(inner), entered: inner.entered, added: inner.added }
   let c = inner.collector else { return left }
   return left with { collector: c.note(Left {}) }
@@ -1524,6 +1531,7 @@ pub fn Group.post<Body: Marshal = void, Path: Marshal = void, Query: Marshal = v
 pub fn Group.put<Body: Marshal = void, Path: Marshal = void, Query: Marshal = void, R: Marshal, E>(self, pattern: string, handler: fn(Req<Ctx, Body, Path, Query>): Result<R, E>): Group<Ctx> { return self.route<Body, Path, Query>("PUT", pattern, handler) } // `Api.put`
 pub fn Group.patch<Body: Marshal = void, Path: Marshal = void, Query: Marshal = void, R: Marshal, E>(self, pattern: string, handler: fn(Req<Ctx, Body, Path, Query>): Result<R, E>): Group<Ctx> { return self.route<Body, Path, Query>("PATCH", pattern, handler) } // `Api.patch`
 pub fn Group.guard<S, E>(self, guard: fn(Request): Result<S, E>, scheme: Scheme? = None): Group<S> { return self with { api: self.api.guard(guard, scheme: scheme) } } // `Api.guard`, until the end of this group
+pub fn Group.hasGuard(self): bool { return self.api.hasGuard() } // `Api.hasGuard`
 pub fn Group.plain(self, method: string, pattern: string, handler: Handler): Group<Ctx> { return self with { api: self.api.plain(method, "${self.prefix}${pattern}", handler) } } // `Api.plain`
 pub fn Group.static(self, prefix: string, from: string | build.Files, fallback: string? = None, except: List<string> = [], immutable: List<string> = []): Group<Ctx> { return self with { api: self.api.static("${self.prefix}${prefix}", from, fallback: fallback, except: except, immutable: immutable) } } // `Api.static`, whose `except` and `immutable` are whole paths
 
@@ -3808,7 +3816,10 @@ fn Api.inBlock(self, prefix: string): Api<Ctx> {
 }
 
 // Into a group or a filter's block, which `leftGroup` checks it's given back.
-fn Api.entering(self): Api<Ctx> { return self with { inside: self.entered + 1, entered: self.entered + 1 } }
+fn Api.entering(self): Api<Ctx> {
+  let next = self.entered + 2
+  return self with { inside: next | self.inside & 1, entered: next }
+}
 
 // A copy with this header in place of any the client sent of that name, ignoring case, for a filter to pass on. It's still the request the server got, so a
 // stream or an upload behind it works as it would. Panics as `Response.header` does.
