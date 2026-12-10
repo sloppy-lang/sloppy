@@ -4,6 +4,10 @@ import std/process
 import std/tasks { Atom, Cancel }
 import std/time { Now }
 
+extern "support/queued.h" {
+  fn queued_ms(): int
+}
+
 fn sh(script: string): List<string> { return ["sh", "-c", script] }
 
 fn alive(pid: int): bool {
@@ -90,8 +94,10 @@ fn main(): Result<void> {
   for group in groups { stayed += inGroup(group).length }
   print("guards in their groups at once: ${guarded} of 40, left after each was dropped: ${stayed}")
 
-  // A child that never stops writing doesn't keep the other tasks from running while it's read.
+  // A child that never stops writing doesn't keep the other tasks from running while it's read. The time is the thread's own, without what it spent waiting
+  // for a CPU, which on a busy machine was more than half a second.
   let ran = Atom.new(false)
+  let queuedBefore = queued_ms()
   let began = Now.instant()
   let flood = try process.start(["yes", "a line"])
   var read = 0
@@ -107,7 +113,7 @@ fn main(): Result<void> {
     }
   }
   flood.kill()
-  let took = Now.instant().since(began)
+  let took = Now.instant().since(began).sub(Duration.millis(queued_ms() - queuedBefore))
   print("another task ran while a child kept writing: ${ran.get()}, within half a second: ${took < Duration.millis(500)}")
 
   // `ended` says whether it has ended without waiting, even while something it started holds its output open.
