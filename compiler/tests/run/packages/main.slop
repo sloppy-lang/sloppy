@@ -121,9 +121,9 @@ fn main() {
   let held: geometry.Holder = geometry.held()
   print("${cells.length} ${held.value.n}") // expect: 1 2
 
-  // Opaque types can be held and read, and made only by asking.
+  // Opaque types can be held, and made only by asking. What one holds is read where it's `pub`, as this one's is.
   let email = geometry.Email.parse("a@b") ?? geometry.Email.fallback()
-  print(email.value) // expect: a@b
+  print(email.address) // expect: a@b
 
   // What one hides is out of reach, but it's still all there when the value is compared or shown, including private types.
   let sealed = geometry.Sealed.of(10, "ten")

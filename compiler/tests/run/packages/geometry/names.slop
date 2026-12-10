@@ -14,7 +14,8 @@ pub fn total(items: List<Sized>): int {
 }
 pub fn tripled(n: int): int { return geometry_double(n) + n }
 
-pub opaque type Email(string)
+// What it holds is `pub`, so another package reads it, by its name, and still can't make one.
+pub opaque type Email(pub address: string)
 pub fn Email.parse(text: string): Email? {
   if !text.contains("@") { return None }
   return Email(text)
