@@ -8,6 +8,11 @@ import std/time
 import std/collections { Map }
 import std/tasks { Cancel }
 
+// This thread's time on a CPU, which a busy machine doesn't add to, as the clock's time it does.
+extern "../run/support/queued.h" {
+  fn running_ns(): int
+}
+
 pub let billing = grpc.client("cases/billing.proto")
 pub let words = grpc.client("cases/keywords.proto")
 pub let shapes = grpc.client("cases/shapes.proto")
@@ -351,16 +356,16 @@ test "a failure says its status and what the server said" {
   assert grpc.Status.Unauthenticated.code() == 16
 }
 
-// The best of three, in nanoseconds, for a request of `n` empty messages that comes as one piece.
+// The best of three, in nanoseconds of the thread's time on a CPU, for a request of `n` empty messages that comes as one piece.
 test fn emptyMessages(n: int): int {
   let frames = MutList.empty<Bytes>()
   for _ in 0..n { frames.push(Bytes.new([0, 0, 0, 0, 0])) }
   let piece = Bytes.join(frames.freeze())
   var best = 0
   for i in 0..3 {
-    let started = time.Now.instant()
+    let started = running_ns()
     assert grpc.messagesIn([piece]) == Ok(n)
-    let took = time.Now.instant().since(started).totalNanos()
+    let took = running_ns() - started
     if i == 0 || took < best { best = took }
   }
   return best

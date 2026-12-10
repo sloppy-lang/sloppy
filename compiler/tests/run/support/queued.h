@@ -4,6 +4,7 @@
 #define QUEUED_H
 #include <stdint.h>
 #include <stdio.h>
+#include <time.h>
 
 static int64_t schedstat_ms(int which) {
     FILE *f = fopen("/proc/thread-self/schedstat", "r");
@@ -19,4 +20,11 @@ static int64_t queued_ms(void) { return schedstat_ms(1); }
 /* How long the calling thread has run on a CPU, in milliseconds, or 0 where that isn't known: for work that's all on this thread, what it cost, which a
  * loaded machine doesn't change much. */
 static int64_t running_ms(void) { return schedstat_ms(0); }
+
+/* The same in nanoseconds, up to this moment, for work of a few milliseconds: schedstat only adds a running thread's time now and then. */
+static int64_t running_ns(void) {
+    struct timespec now;
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &now) != 0) return 0;
+    return (int64_t)now.tv_sec * 1000000000 + now.tv_nsec;
+}
 #endif
