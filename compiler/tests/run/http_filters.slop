@@ -40,7 +40,7 @@ fn shown(route: RouteInfo?): string {
 
 // The status, then the headers this test is about, in the order sent, then the body.
 fn show(r: Response): string {
-  let kept = r.headers.value.split("\r\n").filter(line => line.startsWith("X-") || line.startsWith("Set-Cookie") || line.startsWith("Access-Control-Allow-Origin") || line.startsWith("Allow") || line.startsWith("Location") || line.startsWith("Vary"))
+  let kept = r.headers.lines.split("\r\n").filter(line => line.startsWith("X-") || line.startsWith("Set-Cookie") || line.startsWith("Access-Control-Allow-Origin") || line.startsWith("Allow") || line.startsWith("Location") || line.startsWith("Vary"))
   let all = ["${r.status.code}"].concat(kept)
   return (if r.body.isEmpty() { all } else { all.add(r.body) }).join(" | ")
 }

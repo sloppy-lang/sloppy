@@ -18,7 +18,7 @@ fn main(): Result<void> {
   let evil = "<script>alert('x' & \"y\")</script>"
   print(bodyOf(http.page("<p>${evil}</p>")))
   print(http.page("<p>${evil}</p>").header("X-Other", "1").status.toString())
-  print(http.page("").headers.value.trim())
+  print(http.page("").headers.lines.trim())
   // What's written around it is the program's, and stays as it is.
   print(bodyOf(http.page("<a href=\"/x?a=1&b=2\">it's fine</a>")))
   // A string that isn't written there is one part, whatever it holds.
@@ -57,21 +57,21 @@ fn main(): Result<void> {
 
   // Taking a cookie off, and taking `Secure` off what a site with no TLS sets.
   let set = http.text("").cookie("a", "1").clearCookie("b")
-  print(set.headers.value.trim().replace("\r\n", " | "))
+  print(set.headers.lines.trim().replace("\r\n", " | "))
   let site = http.app()
     .get("/set", _ => http.text("").cookie("a", "1", maxAge: Duration.seconds(5)).header("X-Note", "keep; Secure").clearCookie("b"))
     .get("/plain", _ => "plain")
     .get("/nothing", _ => http.Unhandled {})
   let plain = site.plainCookies()
-  print(plain.handle(http.request("GET", "/set")).headers.value.trim().replace("\r\n", " | "))
+  print(plain.handle(http.request("GET", "/set")).headers.lines.trim().replace("\r\n", " | "))
   print(plain.handle(http.request("GET", "/plain")).body)
   print("${plain.handle(http.request("GET", "/nothing")).status}")
-  print(site.plainCookies(plain: false).handle(http.request("GET", "/set")).headers.value.trim().replace("\r\n", " | "))
+  print(site.plainCookies(plain: false).handle(http.request("GET", "/set")).headers.lines.trim().replace("\r\n", " | "))
   // Only what came before it.
   let later = site.plainCookies().get("/after", _ => http.text("").cookie("c", "1"))
-  print(later.handle(http.request("GET", "/after")).headers.value.trim().replace("\r\n", " | "))
+  print(later.handle(http.request("GET", "/after")).headers.lines.trim().replace("\r\n", " | "))
   let typed = http.api().plain("GET", "/set", _ => http.text("").cookie("a", "1")).plainCookies()
-  print(typed.app.handle(http.request("GET", "/set")).headers.value.trim().replace("\r\n", " | "))
+  print(typed.app.handle(http.request("GET", "/set")).headers.lines.trim().replace("\r\n", " | "))
   return Ok()
 }
 // expect: <p>&lt;script&gt;alert(&#39;x&#39; &amp; &quot;y&quot;)&lt;/script&gt;</p>

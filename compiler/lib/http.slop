@@ -155,8 +155,8 @@ pub fn Request.clientAddress(self, proxies: int = 0): string? {
 }
 
 // `headers` is the header lines, ready to send, so the usual response builds nothing. It's a separate type so a string holding request text can't end up there
-// and bring its own line breaks: `.header` is the only way to add one, since no other package can make these.
-pub opaque type HeaderLines(string)
+// and bring its own line breaks: `.header` is the only way to add one, since no other package can make these. Any package reads them, as `.lines`.
+pub opaque type HeaderLines(pub lines: string)
 // A body is text, and `bytes`, if set, is sent instead, for content that can't be text. One from `http.file`, or from `static` for a directory, sends a file
 // instead, read as it's sent, when what it would send otherwise is empty. So one made from it `with` a `body` or `bytes` that isn't empty sends that, and a 204
 // or a 304 sends nothing and doesn't touch the file. `sent` returns whichever it is.
@@ -179,7 +179,7 @@ pub fn Response.sent(self): Bytes {
 
 pub fn Response.header(self, name: string, value: string): Response { // a new response with the header added; panics on line breaks or `Content-Length`
   if !sl_http_header_ok(name, value) { panic("a response header can't have line breaks or control characters in it, or be `Content-Length` or `Transfer-Encoding`") }
-  return self with { headers: HeaderLines("${self.headers.value}${name}: ${value}\r\n") }
+  return self with { headers: HeaderLines("${self.headers.lines}${name}: ${value}\r\n") }
 }
 
 // A new response with a trailer added: a header sent after the body, as gRPC sends its status. Over HTTP/1.1 the body then goes chunked, as one chunk. A `HEAD`, a 204,
@@ -679,8 +679,8 @@ fn serveConnection(app: App, id: int, fd: int) {
 // Sends a response with that status, and says whether the connection carries on.
 fn respond(conn: HttpConn, status: int, response: Response): bool {
   let body = response.bytes ?? Bytes(response.body)
-  if let file = response.file { return sl_http_respond_file(conn, status, response.headers.value, body, file.value) }
-  return sl_http_respond(conn, status, response.headers.value, body)
+  if let file = response.file { return sl_http_respond_file(conn, status, response.headers.lines, body, file.value) }
+  return sl_http_respond(conn, status, response.headers.lines, body)
 }
 
 extern "http.h" checked {
@@ -884,7 +884,7 @@ fn serveStream(app: App, stream: int) {
 }
 
 fn respondH2(stream: int, status: int, response: Response) {
-  sl_http_h2_respond(stream, status, response.headers.value, response.bytes ?? Bytes(response.body), response.file?.value ?? "")
+  sl_http_h2_respond(stream, status, response.headers.lines, response.bytes ?? Bytes(response.body), response.file?.value ?? "")
 }
 
 // What `sl_http_next` refuses with, by its number. Not `Status.fromCode`, which every server would then carry for this.
@@ -2220,7 +2220,7 @@ fn streamHead(): Response {
 // What `cors` adds to a response, for the head of a stream, which goes out before there's a response to add it to.
 fn corsLines(cors: Cors?, request: Request): string {
   let rules = cors else { return "" }
-  return rules.decorate(request, Response { status: .Ok, headers: HeaderLines(""), body: "", bytes: None }).headers.value
+  return rules.decorate(request, Response { status: .Ok, headers: HeaderLines(""), body: "", bytes: None }).headers.lines
 }
 
 // The connection's own task only waits for the client to leave. The handler gets a task of its own, so what it's waiting on can be cancelled, and when it ends it
@@ -2257,7 +2257,7 @@ pub fn App.eventStream(
 ): App {
   let cors = self.policy.cors
   return self.route(method, pattern, request => {
-    let _ = runStream<string, bool>(request, "${streamHead().headers.value}${corsLines(cors, request)}", text => text, stream => {
+    let _ = runStream<string, bool>(request, "${streamHead().headers.lines}${corsLines(cors, request)}", text => text, stream => {
       handler(request, stream)
       None
     })
@@ -2292,7 +2292,7 @@ pub fn Api.eventStream<Event: Marshal = string, Path: Marshal = void, Query: Mar
   let extra = if let v = self.versioning { varyLine(v.resolve) } else { "" }
   let cors = self.app.policy.cors
   let answer: fn(Req<Ctx, void, Path, Query>): Result<void, E> = req => {
-    let refused = runStream<Event, E>(req.request, "${streamHead().headers.value}${extra}${corsLines(cors, req.request)}", value => eventData(value, format: format), stream => match handler(req, stream) {
+    let refused = runStream<Event, E>(req.request, "${streamHead().headers.lines}${extra}${corsLines(cors, req.request)}", value => eventData(value, format: format), stream => match handler(req, stream) {
       Ok(_) => None
       Err(why) if sl_http_stream_unsent(stream.conn) => Some(why)
       Err(why) => {
@@ -2746,7 +2746,7 @@ fn withoutSecure(reply: Reply): Reply {
 }
 
 fn withoutSecureIn(r: Response): Response {
-  let lines = r.headers.value.split("\r\n").map(line => if line.startsWith("Set-Cookie:") { line.stripSuffix("; Secure") ?? line } else { line })
+  let lines = r.headers.lines.split("\r\n").map(line => if line.startsWith("Set-Cookie:") { line.stripSuffix("; Secure") ?? line } else { line })
   return r with { headers: HeaderLines(lines.join("\r\n")) }
 }
 
@@ -2916,7 +2916,7 @@ fn handshake(request: Request, origins: string, protocols: string, policy: Polic
       _ => "this is a WebSocket, which is a GET with `Upgrade: websocket`, `Connection: Upgrade` and `Sec-WebSocket-Version: 13`"
     }
     let problem = problemSaying(Status.fromCode(refused) ?? .BadRequest, Some(why))
-    return Err(problem with { headers: HeaderLines("${problem.headers.value}Upgrade: websocket\r\nSec-WebSocket-Version: 13\r\n") })
+    return Err(problem with { headers: HeaderLines("${problem.headers.lines}Upgrade: websocket\r\nSec-WebSocket-Version: 13\r\n") })
   }
   let chosen = sl_ws_chosen(request.headerBlock, protocols)
   return Ok((sl_ws_lines(request.headerBlock, chosen), if chosen.isEmpty() { None } else { Some(chosen) }))
@@ -2934,7 +2934,7 @@ fn oneToALine(what: string, items: List<string>): string {
 // `handle`, says it needs an upgrade.
 fn upgradeNeeded(): Response {
   let problem = problemSaying(.UpgradeRequired, Some("a WebSocket needs a connection of its own"))
-  return problem with { headers: HeaderLines("${problem.headers.value}Upgrade: websocket\r\n") }
+  return problem with { headers: HeaderLines("${problem.headers.lines}Upgrade: websocket\r\n") }
 }
 
 // The connection's own task, as for a stream. The handler has a task of its own, and once the socket is open, the connection's task reads, with a third task here
@@ -3482,7 +3482,7 @@ pub fn App.duplex(
         Err(why) => { return why.response() }
       }
     }
-    let refused = runStream<string, Response>(request, "${streamHead().headers.value}${corsLines(cors, request)}", text => text, stream => {
+    let refused = runStream<string, Response>(request, "${streamHead().headers.lines}${corsLines(cors, request)}", text => text, stream => {
       let body = incomingOf(if streams { stream.conn } else { 0 }, request with { bytes: whole }, limits)
       defer sl_http_in_end(body.reader)
       if let why = body.failure() { return Some(why.response()) }
@@ -3819,10 +3819,10 @@ pub fn Request.withHeader(self, name: string, value: string): Request {
 
 pub fn Request.withoutHeader(self, name: string): Request { return self with { headerBlock: withoutLines(self.headerBlock, name) } } // a copy without any header of that name, ignoring case
 
-pub fn Response.headerValue(self, name: string): string? { return sl_http_header(self.headers.value, name) } // the first header of that name, ignoring case, or `None`
+pub fn Response.headerValue(self, name: string): string? { return sl_http_header(self.headers.lines, name) } // the first header of that name, ignoring case, or `None`
 
 // A new response without any header of that name, ignoring case, as a filter that sends something else in its place needs.
-pub fn Response.withoutHeader(self, name: string): Response { return self with { headers: HeaderLines(withoutLines(self.headers.value, name)) } }
+pub fn Response.withoutHeader(self, name: string): Response { return self with { headers: HeaderLines(withoutLines(self.headers.lines, name)) } }
 
 // Header lines, each ending in CRLF, without those of that name.
 fn withoutLines(lines: string, name: string): string {

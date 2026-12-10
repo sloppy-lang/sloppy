@@ -49,7 +49,7 @@ fn show(r: http.Response): string {
     while digits < part.length && part.byteAt(digits) >= 0x30 && part.byteAt(digits) <= 0x39 { digits += 1 }
     body = "${body}\"ms\":N${part.slice(digits)}"
   }
-  return "${r.status} ${r.headers.value.replace("\r\n", "; ")}${body}"
+  return "${r.status} ${r.headers.lines.replace("\r\n", "; ")}${body}"
 }
 
 fn get(app: http.App, target: string): http.Response { return app.handle(http.request("GET", target)) }

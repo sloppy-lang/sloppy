@@ -19,7 +19,7 @@ fn having(id: string): Request { return http.request("GET", "/", headers: [http.
 
 fn begin(sessions: session.Sessions<User>, user: string, external: string? = None, from: Request = http.request("GET", "/")): Result<string> {
   let res = try sessions.start(from, http.redirect("/"), User { name: user, visits: 0 }, user: Some(user), external: external)
-  let cookie = res.headers.value.split("\r\n").filterMap(line => line.stripPrefix("Set-Cookie: session=")).first() ?? ""
+  let cookie = res.headers.lines.split("\r\n").filterMap(line => line.stripPrefix("Set-Cookie: session=")).first() ?? ""
   return Ok(cookie.split(";")[0])
 }
 

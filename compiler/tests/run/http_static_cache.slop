@@ -14,7 +14,7 @@ let NOTHING = build.files("../http_static/not-there", optional: true)
 let DIR = "tests/http_static/built"
 
 fn headerOf(r: Response, name: string): string {
-  for line in r.headers.value.split("\r\n") {
+  for line in r.headers.lines.split("\r\n") {
     if line.lower().startsWith("${name.lower()}: ") { return line.slice(name.length + 2) }
   }
   return "-"

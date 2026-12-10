@@ -79,10 +79,10 @@ fn problemNode(name: string, wire: jsonText.Value): xmlText.Element {
 // A response that's a problem in JSON, as the same problem in XML, for a client that asked for XML. Anything else is as it was.
 fn problemAsXml(response: Response): Response {
   let json = "Content-Type: application/problem+json\r\n"
-  if !response.headers.value.contains(json) { return response }
+  if !response.headers.lines.contains(json) { return response }
   let wire = jsonText.$read(response.body) else { return response }
   let body = xmlText.write(xmlText.document(problemNode("problem", wire))) else { return response }
-  return response with { headers: HeaderLines(response.headers.value.replace(json, "Content-Type: application/problem+xml; charset=utf-8\r\n")), body }
+  return response with { headers: HeaderLines(response.headers.lines.replace(json, "Content-Type: application/problem+xml; charset=utf-8\r\n")), body }
 }
 
 // What a shape found wrong with a body, as the problem a client is sent: where it is in the document, and its line and column in the words.
@@ -177,7 +177,7 @@ fn answerXml<Ctx, Body: Marshal, Path: Marshal, Query: Marshal, Sent: Marshal, R
   let kind = answerKind(request, json)
   let response = xmlAnswered(request, params, enter, handler, answer, body, json, kind, style)
   let sent = if kind == AS_XML { problemAsXml(response) } else { response }
-  return if vary.isEmpty() { sent } else { sent with { headers: HeaderLines("${sent.headers.value}${vary}") } }
+  return if vary.isEmpty() { sent } else { sent with { headers: HeaderLines("${sent.headers.lines}${vary}") } }
 }
 
 fn xmlAnswered<Ctx, Body: Marshal, Path: Marshal, Query: Marshal, Sent: Marshal, R: Marshal, E>(

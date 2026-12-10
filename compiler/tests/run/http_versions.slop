@@ -155,11 +155,11 @@ fn main() {
   print(get(guarded, "/users", version: Some("1"), method: "POST", body: `{"fullName":"Ada L"}`)) // expect: 200 "Ada L"
   print(get(guarded, "/users", version: Some("2"), method: "POST", body: `{"name":"Ada"}`)) // expect: 401 {"type":"about:blank","title":"Unauthorized","status":401,"code":"unauthorized"}
   print(get(guarded, "/users", version: Some("1"), method: "GET")) // expect: 405 {"type":"about:blank","title":"Method Not Allowed","status":405,"code":"method_not_allowed"}
-  print(debug(guarded.handle(http.request("GET", "/users")).headers.value.contains("Allow: POST"))) // expect: true
+  print(debug(guarded.handle(http.request("GET", "/users")).headers.lines.contains("Allow: POST"))) // expect: true
 
   // Anything in between has to be told apart by version, or a cache gives someone the wrong one.
-  print(debug(both.handle(http.request("GET", "/x")).headers.value.contains("Vary: API-Version\r\n"))) // expect: true
-  print(debug(paths.handle(http.request("GET", "/v2/added")).headers.value.contains("Vary"))) // expect: false
+  print(debug(both.handle(http.request("GET", "/x")).headers.lines.contains("Vary: API-Version\r\n"))) // expect: true
+  print(debug(paths.handle(http.request("GET", "/v2/added")).headers.lines.contains("Vary"))) // expect: false
 
   // What can't be meant.
   print(debug(panics(() => http.api().versions(["1"], resolve: HEADER).versions(["2"], resolve: HEADER)))) // expect: true

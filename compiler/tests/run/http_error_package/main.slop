@@ -17,7 +17,7 @@ fn Lookalike.status(self): http.Status { return .Conflict }
 fn Lookalike.code(self) { return "lookalike" }
 fn Lookalike.headers(self): List<(string, string)> { return [("X-Secret", self.secret)] }
 
-fn show(r: Response): string { return "${r.status.code} | ${r.headers.value.split("\r\n").filter(line => !line.isEmpty()).join(" | ")} | ${r.body}" }
+fn show(r: Response): string { return "${r.status.code} | ${r.headers.lines.split("\r\n").filter(line => !line.isEmpty()).join(" | ")} | ${r.body}" }
 
 fn known(request: Request): Result<string, faults.Unknown> {
   return if let who = request.header("X-Who") { Ok(who) } else { Err(faults.Unknown { realm: "shop" }) }
@@ -183,7 +183,7 @@ fn main() {
   print(show(app.handle(http.request("GET", "/cookies")))) // expect: 429 | Content-Type: application/problem+json | Retry-After: 30 | Set-Cookie: a=1 | Set-Cookie: b=2 | {"type":"about:blank","title":"Too Many Requests","status":429,"code":"slowed","retryAfter":30,"lines":[["Set-Cookie","a=1"],["Set-Cookie","b=2"]]}
   print(show(app.handle(http.request("GET", "/typed")))) // expect: 500 | Content-Type: application/problem+json | {"type":"about:blank","title":"Internal Server Error","status":500,"code":"internal"}
   print("${app.handle(http.request("GET", "/typed-quietly")).status.code}") // expect: 500
-  print("${app.handle(http.request("GET", "/nearly-typed")).headers.value.replace("\r\n", " | ")}") // expect: Content-Type: application/problem+json | Retry-After: 30 | Content-Typed: by hand | X-Content-Type: csv | 
+  print("${app.handle(http.request("GET", "/nearly-typed")).headers.lines.replace("\r\n", " | ")}") // expect: Content-Type: application/problem+json | Retry-After: 30 | Content-Typed: by hand | X-Content-Type: csv | 
   // A union's variants are one type, whose methods say which it is.
   print(show(app.handle(http.request("GET", "/refused/closed")))) // expect: 503 | Content-Type: application/problem+json | X-Open-At: 09:00 | {"type":"about:blank","title":"Service Unavailable","status":503,"code":"closed","until":"09:00"}
   print(show(app.handle(http.request("GET", "/refused/banned")))) // expect: 403 | Content-Type: application/problem+json | {"type":"about:blank","title":"Forbidden","status":403,"code":"banned"}
@@ -242,7 +242,7 @@ fn main() {
       for how in ["own", "held"] {
         let fromHttp = typed.app.handle(http.request("GET", "/${how}/${path}"))
         let fromTells = copied.handle(http.request("GET", "/${how}/${path}"))
-        if fromHttp.status != fromTells.status || fromHttp.headers.value != fromTells.headers.value || fromHttp.body != fromTells.body { print("differs: ${debug(format)} /${how}/${path}\n  ${show(fromHttp)}\n  ${show(fromTells)}") }
+        if fromHttp.status != fromTells.status || fromHttp.headers.lines != fromTells.headers.lines || fromHttp.body != fromTells.body { print("differs: ${debug(format)} /${how}/${path}\n  ${show(fromHttp)}\n  ${show(fromTells)}") }
         compared += 1
       }
     }

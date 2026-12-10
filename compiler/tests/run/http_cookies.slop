@@ -7,7 +7,7 @@ fn sent(cookies: string): http.Request {
   return http.request("GET", "/", headers: [http.Header { name: "Cookie", value: cookies }])
 }
 
-fn headers(r: http.Response): string { return r.headers.value.replace("\r\n", "|") }
+fn headers(r: http.Response): string { return r.headers.lines.replace("\r\n", "|") }
 
 fn refused(name: string, value: string): bool { return catchPanic(() => http.text("").cookie(name, value)).isErr() }
 
@@ -23,8 +23,8 @@ fn main() {
   print(debug(http.request("GET", "/", headers: [http.Header { name: "COOKIE", value: "a=1" }]).cookie("a"))) // expect: Some("1")
 
   print(headers(http.text("").cookie("id", "abc-_.~"))) // expect: Content-Type: text/plain; charset=utf-8|Set-Cookie: id=abc-_.~; Path=/; HttpOnly; SameSite=Lax; Secure|
-  print(http.redirect("/").cookie("a", "1", secure: false, maxAge: Duration.seconds(60)).headers.value.lines()[1]) // expect: Set-Cookie: a=1; Path=/; Max-Age=60; HttpOnly; SameSite=Lax
-  print(http.redirect("/").cookie("a", "", maxAge: Duration.seconds(0), secure: false).headers.value.lines()[1]) // expect: Set-Cookie: a=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax
+  print(http.redirect("/").cookie("a", "1", secure: false, maxAge: Duration.seconds(60)).headers.lines.lines()[1]) // expect: Set-Cookie: a=1; Path=/; Max-Age=60; HttpOnly; SameSite=Lax
+  print(http.redirect("/").cookie("a", "", maxAge: Duration.seconds(0), secure: false).headers.lines.lines()[1]) // expect: Set-Cookie: a=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax
   // Two of them, as each is a header of its own.
   print(headers(http.redirect("/").cookie("a", "1").cookie("b", "2", secure: false))) // expect: Location: /|Set-Cookie: a=1; Path=/; HttpOnly; SameSite=Lax; Secure|Set-Cookie: b=2; Path=/; HttpOnly; SameSite=Lax|
 

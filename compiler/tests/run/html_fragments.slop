@@ -109,13 +109,13 @@ fn main(): Result<void> {
   // A handler can return one, on a plain route and a typed one, and it's a page.
   let app = http.app().get("/orders/:id", req => row(orders[(req.param("id")?.toInt() ?? 1) - 1]))
   let plain = app.handle(http.request("GET", "/orders/1"))
-  print("${plain.status} ${plain.headers.value.trim()} ${plain.body}")
+  print("${plain.status} ${plain.headers.lines.trim()} ${plain.body}")
   let api = http.api(collect: openapi.collector()).get<Path = OrderPath>("/orders/:id/row", req => {
     let found = orders.find(o => o.id == req.path.id) else { return Err(Error("no such order")) }
     return Ok(row(found))
   })
   let typed = api.app.handle(http.request("GET", "/orders/2/row"))
-  print("${typed.status} ${typed.headers.value.trim()} ${typed.body}")
+  print("${typed.status} ${typed.headers.lines.trim()} ${typed.body}")
   // Which a document says is HTML, and a string, and not JSON.
   let doc = openapi.document(api.get("/after", _ => Ok("x")), title: "T", version: "1")
   let said = doc.slice(doc.indexOf(`"/orders/{id}/row"`) ?? 0, to: doc.indexOf(`"/after"`) ?? 0)

@@ -167,7 +167,7 @@ fn clientOf(at: Issuer): oidc.Client { return oidc.client(provider(at), CLIENT, 
 
 fn headerOf(res: Response, name: string): List<string> {
   let found = MutList.empty<string>()
-  for line in res.headers.value.split("\r\n") {
+  for line in res.headers.lines.split("\r\n") {
     if let rest = line.stripPrefix("${name}: ") { found.push(rest) }
   }
   return found.freeze()
@@ -574,7 +574,7 @@ test "logging in, a page's route, and logging out at both ends" {
     assert cookies.contains("session=${id}; Path=/; HttpOnly; SameSite=Lax; Secure")
     assert it.me(id) == "200 {\"name\":\"ada\",\"roles\":[\"reader\"]}"
     // The tokens are on the server, and nothing the browser was sent has one.
-    assert !done.headers.value.contains("eyJ") && !done.body.contains("eyJ")
+    assert !done.headers.lines.contains("eyJ") && !done.body.contains("eyJ")
     let current = it.logins.current(get("/me", cookies: "session=${id}")).expect("who's asking")
     assert current.subject == "user-1"
     assert "${current}".contains("***")

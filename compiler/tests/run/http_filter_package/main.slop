@@ -14,7 +14,7 @@ fn page(name: string): string {
 
 // The status, then the headers this test is about, in the order sent, then the body.
 fn show(r: Response): string {
-  let kept = r.headers.value.split("\r\n").filter(line => line.startsWith("X-") || line.startsWith("Set-Cookie") || line.startsWith("Location"))
+  let kept = r.headers.lines.split("\r\n").filter(line => line.startsWith("X-") || line.startsWith("Set-Cookie") || line.startsWith("Location"))
   let all = ["${r.status.code}"].concat(kept)
   return (if r.body.isEmpty() { all } else { all.add(r.body) }).join(" | ")
 }

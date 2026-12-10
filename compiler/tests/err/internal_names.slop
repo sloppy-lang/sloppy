@@ -62,6 +62,6 @@ fn setting(p: format.ProblemIn<Point>): format.ProblemIn<Point> {
 // A response's file is an ordinary field, which a pattern names with the rest.
 fn wholeResponse(r: http.Response): string {
   return match r {
-    http.Response { status, headers, body, bytes, file } => "${status.code} ${headers.value} ${body} ${bytes?.length ?? 0} ${file?.value ?? ""}"
+    http.Response { status, headers, body, bytes, file } => "${status.code} ${headers.lines} ${body} ${bytes?.length ?? 0} ${file?.value ?? ""}"
   }
 }

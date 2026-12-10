@@ -13,7 +13,7 @@ let FILES = "tests/http_static/public"
 // What caching says is left out, as a file's tag and time change with each checkout: http_static_cache.slop has those.
 fn show(app: App, method: string, target: string): string {
   let r = app.handle(http.request(method, target))
-  let kept = r.headers.value.split("\r\n").filter(line => !line.startsWith("ETag: ") && !line.startsWith("Last-Modified: ") && !line.startsWith("Cache-Control: "))
+  let kept = r.headers.lines.split("\r\n").filter(line => !line.startsWith("ETag: ") && !line.startsWith("Last-Modified: ") && !line.startsWith("Cache-Control: "))
   return "${r.status.code} ${kept.join("\r\n").replace("Content-Type: ", "").replace("X-Content-Type-Options: nosniff", "").replace("\r\n", " ").trim()} | ${r.sent().length} | ${r.sent().toTextLossy().trim()}"
 }
 
@@ -61,8 +61,8 @@ fn main() {
   // Exactly what's in the file, which needn't be text, whatever case its name is in.
   let logo = files.handle(http.request("GET", "/assets/logo.PNG"))
   print("${logo.status} ${logo.sent().length} ${logo.sent().at(0)} ${logo.sent().at(4)}") // expect: 200 5 255 137
-  print(debug(logo.headers.value.contains("Content-Type: image/png\r\n"))) // expect: true
-  print(debug(logo.headers.value.contains("X-Content-Type-Options: nosniff\r\n"))) // expect: true
+  print(debug(logo.headers.lines.contains("Content-Type: image/png\r\n"))) // expect: true
+  print(debug(logo.headers.lines.contains("X-Content-Type-Options: nosniff\r\n"))) // expect: true
 
   // What's never served, however it's asked for.
   for target in [

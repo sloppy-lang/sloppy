@@ -133,7 +133,7 @@ fn main() {
 
   // Files and versions of a route get the headers once, whichever version answers.
   let origin = [http.Header { name: "Origin", value: "https://app.example.com" }]
-  let allowed = (r: http.Response) => r.headers.value.split("\r\n").filter(line => line.startsWith("Access-Control-Allow-Origin")).length
+  let allowed = (r: http.Response) => r.headers.lines.split("\r\n").filter(line => line.startsWith("Access-Control-Allow-Origin")).length
   let files = http.api().cors(["https://app.example.com"]).static("/", "tests/http_static/public").app
   print("${allowed(files.handle(http.request("GET", "/", headers: origin)))}") // expect: 1
   let versioned = http.api()

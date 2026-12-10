@@ -61,7 +61,7 @@ fn heldByPackage(which: string): problems.Fails {
 }
 
 fn show(r: Response): string { return "${r.status.code} ${r.body}" }
-fn whole(r: Response): string { return "${r.status.code}\n${r.headers.value}\n${r.body}" }
+fn whole(r: Response): string { return "${r.status.code}\n${r.headers.lines}\n${r.body}" }
 
 // The same errors through `http` and through the package, in one format. It prints what `http` sent once, and whether every one was the same:
 // its status, its headers and its body.
@@ -132,5 +132,5 @@ fn main() {
   // expect: 403 {"type":"about:blank","title":"Forbidden","status":403,"code":"shut","kind":"Closed","opens_at":"09:00"}
   // expect: true true
   // The package's own answer has the error's headers, after what it's sent as.
-  print(problems.problem(refused()).headers.value.split("\r\n").filter(line => !line.isEmpty()).join(" | ")) // expect: Content-Type: application/problem+json | Retry-After: 30
+  print(problems.problem(refused()).headers.lines.split("\r\n").filter(line => !line.isEmpty()).join(" | ")) // expect: Content-Type: application/problem+json | Retry-After: 30
 }

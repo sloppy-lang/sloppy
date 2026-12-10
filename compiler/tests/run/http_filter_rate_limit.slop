@@ -11,7 +11,7 @@ fn limited(limiter: KeyedLimiter, key: fn(Request): string): Filter {
 }
 
 fn show(r: http.Response): string {
-  let kept = r.headers.value.split("\r\n").filter(line => line.startsWith("Retry-After") || line.startsWith("Access-Control-Allow-Origin") || line.startsWith("X-"))
+  let kept = r.headers.lines.split("\r\n").filter(line => line.startsWith("Retry-After") || line.startsWith("Access-Control-Allow-Origin") || line.startsWith("X-"))
   return ["${r.status.code}"].concat(kept).add(r.body).join(" | ")
 }
 

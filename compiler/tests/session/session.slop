@@ -30,7 +30,7 @@ fn inDatabase(s: Scope, name: string): Result<session.Store> {
 fn stores(s: Scope, name: string): List<(string, session.Store)> { return [("memory", session.memory()), ("sqlite", inDatabase(s, name).expect("a database"))] }
 
 fn setCookie(res: Response): string {
-  for line in res.headers.value.split("\r\n") {
+  for line in res.headers.lines.split("\r\n") {
     if let rest = line.stripPrefix("Set-Cookie: ") { return rest }
   }
   return ""

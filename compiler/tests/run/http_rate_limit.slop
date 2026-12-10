@@ -73,6 +73,6 @@ fn main() {
   let own = http.app().errors(status => http.status(status, "no: ${status.code}")).rateLimit(once).get("/x", req => req.clientAddress() ?? "none")
   print(own.handle(http.request("GET", "/x")).body) // expect: none
   let refused = own.handle(http.request("GET", "/x"))
-  print("${refused.status.code} ${refused.body} ${refused.headers.value.contains("Retry-After: 3600\r\n")}") // expect: 429 no: 429 true
+  print("${refused.status.code} ${refused.body} ${refused.headers.lines.contains("Retry-After: 3600\r\n")}") // expect: 429 no: 429 true
   print(debug(http.request("GET", "/", headers: [http.Header { name: "X-Forwarded-For", value: "a, b" }]).clientAddress(proxies: 3))) // expect: None
 }

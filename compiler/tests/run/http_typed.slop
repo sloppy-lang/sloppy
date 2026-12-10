@@ -116,7 +116,7 @@ fn queryTakes(app: App, n: int): int {
 }
 
 fn show(r: http.Response): string {
-  return "${r.status.code} ${r.headers.value.replace("Content-Type: ", "").replace("\r\n", " ")}${r.body}"
+  return "${r.status.code} ${r.headers.lines.replace("Content-Type: ", "").replace("\r\n", " ")}${r.body}"
 }
 
 fn main() {

@@ -15,7 +15,7 @@ fn Said.headers(self): List<(string, string)> { return self.lines }
 let book = xml.shape<Book>()
 let emma = Book { title: "Emma" }
 
-fn show(r: Response): string { return "${r.status.code} | ${r.headers.value.split("\r\n").filter(line => !line.isEmpty()).join(" | ")} | ${r.body.replace("\n", "")}" }
+fn show(r: Response): string { return "${r.status.code} | ${r.headers.lines.split("\r\n").filter(line => !line.isEmpty()).join(" | ")} | ${r.body.replace("\n", "")}" }
 
 fn main() {
   let app = http.api()

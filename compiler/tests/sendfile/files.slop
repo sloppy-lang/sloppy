@@ -400,7 +400,7 @@ fn main(args: List<string>) {
       t.same("${mode}: and `sent` says so", strict.handle(http.request("GET", "/replaced")).sent().toTextLossy(), "replaced")
       let old = fs.readBytes("${dir}/swap").expect("the file before")
       let renamed = fs.readBytes("${dir}/swap-new").expect("the file renamed over it")
-      let oldTag = statics.handle(http.request("GET", "/swap")).headers.value.split("\r\n").find(line => line.startsWith("ETag: ")) ?? "none"
+      let oldTag = statics.handle(http.request("GET", "/swap")).headers.lines.split("\r\n").find(line => line.startsWith("ETag: ")) ?? "none"
       let swapped = client.get("${strictBase}/swapped").expect("asking for one renamed over")
       let tag = swapped.header("ETag") ?? "none"
       t.same("${mode}: a file renamed over after the request was answered is sent as the new one", "${swapped.bytes.length} ${sumOf(swapped.bytes)} ${swapped.header("Content-Length") ?? ""}", "${renamed.length} ${sumOf(renamed)} ${renamed.length}")
@@ -416,15 +416,15 @@ fn main(args: List<string>) {
       t.same("${mode}: a zstd copy gone by the time it's sent gives way to the plain file", "${unzstd.status} ${unzstd.text()} ${unzstd.header("Content-Encoding") ?? "none"}", "200 ${plainAgain} none")
       let zstded = statics.handle(http.request("GET", "/zipped.txt", headers: [http.Header { name: "Accept-Encoding", value: "gzip, zstd" }]))
       let zstdCopy = fs.readText("${dir}/zipped.txt.zst") ?? ""
-      t.same("${mode}: a client taking gzip and zstd gets the zstd copy", "${zstded.sent().toTextLossy()} ${zstded.headers.value.contains("Content-Encoding: zstd")}", "${zstdCopy} true")
+      t.same("${mode}: a client taking gzip and zstd gets the zstd copy", "${zstded.sent().toTextLossy()} ${zstded.headers.lines.contains("Content-Encoding: zstd")}", "${zstdCopy} true")
       // All three copies beside a file, asked for by a client that only takes gzip, which gets the gzip one, with its own tag.
       let zipped = statics.handle(http.request("GET", "/zipped.txt", headers: [http.Header { name: "Accept-Encoding", value: "gzip" }]))
       let gzipped = fs.readText("${dir}/zipped.txt.gz") ?? ""
-      let zippedTag = zipped.headers.value.split("\r\n").find(line => line.startsWith("ETag: ")) ?? "none"
-      t.same("${mode}: a client taking gzip gets the gzip copy", "${zipped.sent().toTextLossy()} ${zipped.headers.value.contains("Content-Encoding: gzip")} ${zippedTag.endsWith("-${gzipped.length}\"")}", "${gzipped} true true")
+      let zippedTag = zipped.headers.lines.split("\r\n").find(line => line.startsWith("ETag: ")) ?? "none"
+      t.same("${mode}: a client taking gzip gets the gzip copy", "${zipped.sent().toTextLossy()} ${zipped.headers.lines.contains("Content-Encoding: gzip")} ${zippedTag.endsWith("-${gzipped.length}\"")}", "${gzipped} true true")
       let held = statics.handle(http.request("GET", "/packed2.txt", headers: [http.Header { name: "Accept-Encoding", value: "br" }]))
       fs.remove("${dir}/packed2.txt.br").expect("removing the compressed copy")
-      t.same("${mode}: `sent` of a compressed copy gone since is nothing, as the head it has is the copy's", "${held.sent().length} ${held.headers.value.contains("Content-Encoding: br")}", "0 true")
+      t.same("${mode}: `sent` of a compressed copy gone since is nothing, as the head it has is the copy's", "${held.sent().length} ${held.headers.lines.contains("Content-Encoding: br")}", "0 true")
       fetch.closeIdle()
 
       // A client reading a little at a time, steadily, which the socket's buffer hides from what's accepted: plain, over TLS from a file, and over TLS from memory.

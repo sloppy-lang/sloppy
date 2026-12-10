@@ -13,3 +13,9 @@ fn madeUp(): HeaderLines {
 fn app() {
   return http.app().get("/", req => handler(req))
 }
+
+// Any package reads them, by the name they're held under.
+fn read(r: Response): string {
+  let bare = r.headers.value // error: `http.HeaderLines` calls what it holds `lines`, and that's what reads it
+  return "${bare}${r.headers.lines}"
+}
