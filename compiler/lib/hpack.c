@@ -314,7 +314,8 @@ static bool lookup(const HpackTable *t, uint32_t index, const char **name, size_
 }
 
 const char *hpack_decode(HpackDecoder *d, const uint8_t *block, size_t len, HpackField field, void *arg) {
-    const uint8_t *at = block, *end = block + len;
+    /* A block of nothing can come as NULL, and NULL + 0 is undefined before C23, which clang 18's UBSan says. */
+    const uint8_t *at = block, *end = len ? block + len : block;
     bool any = false;
     while (at < end) {
         const uint8_t first = *at;
