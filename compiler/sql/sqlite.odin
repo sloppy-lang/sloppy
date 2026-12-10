@@ -953,3 +953,340 @@ is_insert :: proc(text: string) -> bool {
 	trimmed := strings.trim_left_space(text)
 	return len(trimmed) >= 6 && strings.equal_fold(trimmed[:6], "insert")
 }
+
+// A constraint as a SQLite table's `create` statement writes it, for what the `pragma`s don't say: a check's name, and where each is.
+Sqlite_Declared :: struct {
+	kind:    Constraint_Kind,
+	name:    string, // the name in force where it's written, as SQLite reads it, or ""
+	columns: []string, // a key's or a foreign key's columns as written, or the column it's written on
+	text:    string, // a check's expression as written, without the space around it
+	at:      int, // where it starts in the statement
+}
+
+@(private = "file")
+Sqlite_Token :: struct {
+	text: string,
+	at:   int,
+	word: bool, // a name or a keyword, quoted or not
+}
+
+// SQLite's own reading of a name: quotes taken off, a doubled quote made one.
+sqlite_unquoted :: proc(name: string) -> string {
+	if len(name) < 2 do return name
+	switch name[0] {
+	case '"', '`', '\'':
+		quote := name[:1]
+		inner, _ := strings.replace_all(name[1:len(name) - 1], strings.concatenate({quote, quote}, context.temp_allocator), quote)
+		return inner
+	case '[':
+		return name[1:len(name) - 1]
+	}
+	return name
+}
+
+@(private = "file")
+sqlite_tokens :: proc(text: string) -> []Sqlite_Token {
+	out := make([dynamic]Sqlite_Token, context.temp_allocator)
+	i := 0
+	for i < len(text) {
+		c := text[i]
+		switch {
+		case c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v':
+			i += 1
+		case strings.has_prefix(text[i:], "--"):
+			for i < len(text) && text[i] != '\n' do i += 1
+		case strings.has_prefix(text[i:], "/*"):
+			end := strings.index(text[i + 2:], "*/")
+			i = end < 0 ? len(text) : i + end + 4
+		case c == '\'' || c == '"' || c == '`':
+			from := i
+			i += 1
+			for i < len(text) {
+				if text[i] == c {
+					if i + 1 < len(text) && text[i + 1] == c {
+						i += 2
+						continue
+					}
+					break
+				}
+				i += 1
+			}
+			i = min(i + 1, len(text))
+			append(&out, Sqlite_Token{text[from:i], from, c != '\''})
+		case c == '[':
+			from := i
+			for i < len(text) && text[i] != ']' do i += 1
+			i = min(i + 1, len(text))
+			append(&out, Sqlite_Token{text[from:i], from, true})
+		case is_word(c) || c == '$' || c >= 0x80:
+			from := i
+			for i < len(text) && (is_word(text[i]) || text[i] == '$' || text[i] >= 0x80) do i += 1
+			append(&out, Sqlite_Token{text[from:i], from, true})
+		case:
+			append(&out, Sqlite_Token{text[i:i + 1], i, false})
+			i += 1
+		}
+	}
+	return out[:]
+}
+
+/*
+The constraints a `create table` statement writes, in the order it writes them, each with the name SQLite's parser has in force there.
+SQLite keeps one name, set by `constraint`, and gives it to each check that comes after until it's cleared: at the start of each column, and
+at a comma between two of the table's constraints, but not at the comma between the last column and the first of them. So in `b int
+constraint n check (b > 0) check (b < 10)` both checks are `n`, and in `b int constraint n unique, check (a < 10)` so is the check.
+*/
+sqlite_declared :: proc(statement: string) -> []Sqlite_Declared {
+	out := make([dynamic]Sqlite_Declared)
+	tokens := sqlite_tokens(statement)
+	is :: proc(t: Sqlite_Token, word: string) -> bool {return t.word && t.text[0] != '"' && t.text[0] != '`' && t.text[0] != '[' && strings.equal_fold(t.text, word)}
+	// The matching `)` of the `(` at `open`.
+	closing :: proc(tokens: []Sqlite_Token, open: int) -> int {
+		depth := 0
+		for i in open ..< len(tokens) {
+			if tokens[i].text == "(" do depth += 1
+			if tokens[i].text == ")" {
+				depth -= 1
+				if depth == 0 do return i
+			}
+		}
+		return len(tokens) - 1
+	}
+	// The first name of each item in brackets, as `(a collate nocase, b desc)` has `a` and `b`.
+	listed :: proc(tokens: []Sqlite_Token, open, close: int) -> []string {
+		names := make([dynamic]string)
+		first := true
+		depth := 0
+		for i in open + 1 ..< close {
+			t := tokens[i]
+			if t.text == "(" do depth += 1
+			if t.text == ")" do depth -= 1
+			if depth == 0 && t.text == "," {
+				first = true
+				continue
+			}
+			if first && t.word {
+				append(&names, sqlite_unquoted(t.text))
+				first = false
+			}
+		}
+		return names[:]
+	}
+	open := -1
+	for t, i in tokens do if t.text == "(" {
+		open = i
+		break
+	}
+	if open < 0 do return nil
+	end := closing(tokens, open)
+	name := ""
+	in_table := false // past the columns, among the table's own constraints
+	for i := open + 1; i < end; {
+		// One column, or the table's constraints up to a comma outside brackets.
+		item_end := i
+		for depth := 0; item_end < end; item_end += 1 {
+			if tokens[item_end].text == "(" do depth += 1
+			if tokens[item_end].text == ")" do depth -= 1
+			if depth == 0 && tokens[item_end].text == "," do break
+		}
+		first := tokens[i]
+		starts_table := is(first, "constraint") || is(first, "primary") || is(first, "unique") || is(first, "check") || is(first, "foreign")
+		column := ""
+		j := i
+		if in_table || starts_table {
+			// A comma between two of the table's constraints clears the name; the one before the first of them doesn't.
+			if in_table do name = ""
+			in_table = true
+		} else {
+			column = sqlite_unquoted(first.text)
+			name = ""
+			j = i + 1
+		}
+		for j < item_end {
+			t := tokens[j]
+			switch {
+			case is(t, "constraint") && j + 1 < item_end:
+				name = sqlite_unquoted(tokens[j + 1].text)
+				j += 2
+			case is(t, "primary") || is(t, "unique"):
+				d := Sqlite_Declared{kind = is(t, "primary") ? .Primary_Key : .Unique, name = name, at = t.at}
+				k := j + (is(t, "primary") ? 2 : 1)
+				if column == "" && k < item_end && tokens[k].text == "(" {
+					close := closing(tokens, k)
+					d.columns = listed(tokens, k, close)
+					k = close + 1
+				} else {
+					d.columns = slice.clone([]string{column})
+				}
+				append(&out, d)
+				j = k
+			case is(t, "check") && j + 1 < item_end && tokens[j + 1].text == "(":
+				close := closing(tokens, j + 1)
+				from, to := tokens[j + 1].at + 1, tokens[close].at
+				d := Sqlite_Declared{kind = .Check, name = name, text = strings.trim(statement[from:to], " \t\n\r\f\v"), at = t.at}
+				if column != "" do d.columns = slice.clone([]string{column})
+				append(&out, d)
+				j = close + 1
+			case is(t, "foreign") && column == "":
+				k := j + 2
+				d := Sqlite_Declared{kind = .Foreign_Key, name = name, at = t.at}
+				if k < item_end && tokens[k].text == "(" {
+					close := closing(tokens, k)
+					d.columns = listed(tokens, k, close)
+					k = close + 1
+				}
+				append(&out, d)
+				j = k
+			case is(t, "references") && column != "":
+				append(&out, Sqlite_Declared{kind = .Foreign_Key, name = name, columns = slice.clone([]string{column}), at = t.at})
+				j += 1
+			case t.text == "(":
+				j = closing(tokens, j) + 1
+			case:
+				j += 1
+			}
+		}
+		i = item_end + 1
+	}
+	return out[:]
+}
+
+// A name as a program writes it for SQLite: as it is, or in quotes when it has to be.
+sqlite_ident :: proc(name: string) -> string {
+	plain := len(name) > 0 && !(name[0] >= '0' && name[0] <= '9')
+	for ch in transmute([]u8)name {
+		if !(ch == '_' || ch >= '0' && ch <= '9' || ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z') do plain = false
+	}
+	if plain do return name
+	escaped, _ := strings.replace_all(name, `"`, `""`)
+	return fmt.aprintf(`"%s"`, escaped)
+}
+
+// Every constraint a SQLite table has, as a program can name it, with what a violation of each says, from the database the migrations ran
+// in: names as that database keeps them, in their case. `raw` is the table's name as SQLite has it.
+//
+// A key's violation says its table and columns, `Accounts.team, Accounts.handle`, whatever the key is called, and one on an expression
+// `index 'name'`; a check's says its name, which is all of it this offers, as SQLite says the text of one without a name as it reads it back,
+// which isn't always as it was written; a foreign key's says nothing of which.
+sqlite_constraints :: proc(s: ^Sqlite, table: string) -> (raw: string, out: []Named_Constraint, found: bool) {
+	statement := ""
+	rows := query_rows(s, fmt.tprintf("select name, sql from sqlite_schema where type = 'table' and name = %s collate nocase", sql_quoted(table)))
+	for next_row(rows) {
+		raw, statement = cell(rows, 0), cell(rows, 1)
+		found = true
+	}
+	if !found do return
+	list := make([dynamic]Named_Constraint)
+	declared := sqlite_declared(statement)
+	quoted := sql_quoted(raw)
+	same_columns :: proc(a, b: []string) -> bool {
+		if len(a) != len(b) do return false
+		for name in a {
+			hit := false
+			for other in b do hit = hit || strings.equal_fold(name, other)
+			if !hit do return false
+		}
+		return true
+	}
+	declared_as :: proc(declared: []Sqlite_Declared, kind: Constraint_Kind, columns: []string) -> (Sqlite_Declared, bool) {
+		// The one in the same order, if there's one, as `unique (a, b)` beside `unique (b, a)`.
+		for d in declared {
+			if d.kind != kind || len(d.columns) != len(columns) do continue
+			same := true
+			for column, i in columns do same = same && ascii_equal_fold(column, d.columns[i])
+			if same do return d, true
+		}
+		for d in declared do if d.kind == kind && same_columns(d.columns, columns) do return d, true
+		return {}, false
+	}
+	// What a key's violation says: its table and columns as SQLite keeps them, or an index on an expression's name.
+	key_text :: proc(raw: string, columns: []string, expression: bool, index: string) -> string {
+		if expression {
+			escaped, _ := strings.replace_all(index, "'", "''")
+			return fmt.aprintf("index '%s'", escaped)
+		}
+		b := strings.builder_make()
+		for column, i in columns {
+			if i > 0 do strings.write_string(&b, ", ")
+			fmt.sbprintf(&b, "%s.%s", raw, column)
+		}
+		return strings.to_string(b)
+	}
+	has_pk_index := false
+	// In the order SQLite checks them for each row it writes, which is `seq`'s.
+	indexes := query_rows(s, fmt.tprintf("select l.name, l.origin, l.partial, coalesce(m.sql, ''), l.seq from pragma_index_list(%s) as l left join sqlite_schema as m on m.type = 'index' and m.name = l.name where l.\"unique\" = 1 order by l.seq", quoted))
+	for next_row(indexes) {
+		index, origin, index_sql := cell(indexes, 0), cell(indexes, 1), cell(indexes, 3)
+		c := Named_Constraint{kind = origin == "pk" ? .Primary_Key : .Unique, name = index, partial = cell_int(indexes, 2) != 0, checked = cell_int(indexes, 4)}
+		if origin == "pk" do has_pk_index = true
+		parts := query_rows(s, fmt.tprintf("select cid, name from pragma_index_info(%s) order by seqno", sql_quoted(index)))
+		columns := make([dynamic]string)
+		for next_row(parts) {
+			if cell_int(parts, 0) == -2 do c.expression = true
+			else if cell_int(parts, 0) == -1 do append(&columns, "rowid")
+			else do append(&columns, cell(parts, 1))
+		}
+		if !c.expression do c.columns = columns[:]
+		c.text = key_text(raw, columns[:], c.expression, index)
+		if origin == "c" {
+			c.declared, c.statement = true, index_sql
+		} else {
+			c.statement = statement
+			if d, ok := declared_as(declared, c.kind, columns[:]); ok {
+				c.made.at = d.at
+				if d.name != "" do c.name, c.declared = d.name, true
+			}
+		}
+		append(&list, c)
+	}
+	// `integer primary key` is the row's id, with no index, checked before any index is: its violation names it as a key on it would.
+	if !has_pk_index {
+		pk := make([dynamic]string)
+		info := query_rows(s, fmt.tprintf("select name from pragma_table_info(%s) where pk > 0 order by pk", quoted))
+		for next_row(info) do append(&pk, cell(info, 0))
+		if len(pk) > 0 {
+			c := Named_Constraint{kind = .Primary_Key, columns = pk[:], text = key_text(raw, pk[:], false, ""), statement = statement, checked = -1}
+			if d, ok := declared_as(declared, .Primary_Key, pk[:]); ok {
+				c.made.at = d.at
+				if d.name != "" do c.name, c.declared = d.name, true
+			}
+			append(&list, c)
+		}
+	}
+	mark_covered(list[:], sqlite_ident(raw), "SQLite", false)
+	// A foreign key's violation says nothing about which: there's no text to compare.
+	keys := query_rows(s, fmt.tprintf("select id, \"from\" from pragma_foreign_key_list(%s) order by id, seq", quoted))
+	last := -1
+	for next_row(keys) {
+		id := cell_int(keys, 0)
+		if id != last {
+			append(&list, Named_Constraint{kind = .Foreign_Key, statement = statement, doubt = "SQLite's message for a broken foreign key doesn't say which it is", help = "Match `Err(_: ForeignKeyViolation)` without comparing its `constraint`, which is every foreign key the statement can break."})
+			last = id
+		}
+		fk := &list[len(list) - 1]
+		columns := make([dynamic]string)
+		append(&columns, ..fk.columns)
+		append(&columns, cell(keys, 1))
+		fk.columns = columns[:]
+	}
+	for &c in list[:] {
+		if c.kind != .Foreign_Key do continue
+		if d, ok := declared_as(declared, .Foreign_Key, c.columns); ok {
+			c.made.at = d.at
+			if d.name != "" do c.name, c.declared = d.name, true
+		}
+	}
+	// A check's violation says its name: the one in force where it's written, which can be one written before it (see `sqlite_declared`).
+	for d in declared {
+		if d.kind != .Check do continue
+		c := Named_Constraint{kind = .Check, name = d.name, declared = d.name != "", text = d.name, statement = statement, columns = d.columns}
+		c.made.at = d.at
+		if d.name == "" {
+			c.name, c.text = d.text, ""
+			c.doubt = "SQLite's message for a check with no name is its text as SQLite reads it back, which isn't always as it's written"
+			c.help = "Give it a name with `constraint` where it's made, as `constraint adult check (age >= 18)`, and name it by that here. SQLite can't name a check that's already made, so in a migration that's already run that means making the table again."
+		}
+		append(&list, c)
+	}
+	return raw, list[:], true
+}

@@ -88,6 +88,16 @@ Key :: struct {
 	deferrable: bool, // its violation can come at `commit`, and not from the statement
 	deferred: bool, // `initially deferred`
 	named: bool, // the schema gave it its name
+	made:  Made,
+	doubt: string, // why PostgreSQL's name for it can't be known when the program is built, or ""
+}
+
+// Where a schema made a constraint, for a program that names it: the script `apply_schema` was given, and the offset of the words that made
+// it there, or -1.
+Made :: struct {
+	script: string,
+	at:     int,
+	order:  int, // how many constraints and indexes the schema had made before it, for which PostgreSQL checks first
 }
 
 Violation_Kind :: enum {
@@ -105,6 +115,8 @@ Foreign_Key :: struct {
 	restricts: bool, // deleting from the target can fail because of this key
 	deferrable, deferred: bool,
 	named:    bool,
+	made:     Made,
+	doubt:    string,
 }
 
 Check :: struct {
@@ -117,6 +129,8 @@ Check :: struct {
 	// `columns` is what a statement must write to break it.
 	reads:   []string,
 	named:   bool,
+	made:    Made,
+	doubt:   string,
 }
 
 // A function a check calls with a column, as `sloppy_currency_places(total_currency)`, which says what the check guards.
@@ -142,6 +156,13 @@ Relation :: struct {
 	sequences:    [dynamic]string,
 	plain_indexes: [dynamic]Key,
 	exclusions:   [dynamic]string,
+	partitioned:  bool, // PostgreSQL: a partitioned table, or a partition, whose violations name a partition's constraint
+	// PostgreSQL: how it was made, when that gave it constraints this doesn't follow, or "": `like` with what it copies, or `inherited` for a
+	// table another inherits, whose keys this no longer has.
+	copied:       string,
+	// PostgreSQL: a column of a key had its type changed, which makes its indexes again, so the order they're checked in isn't the order
+	// they were made in.
+	keys_remade:  bool,
 }
 
 // Whether an index, or a key, starts with this column, so a query that asks for one value of it can be answered without reading every row.
@@ -162,6 +183,8 @@ Catalog :: struct {
 	opers:     map[string][dynamic]^Oper,
 	casts:     map[Cast_Key]u8,
 	relations: map[string]^Relation, // by "schema.name"
+	made:      int, // how many constraints and indexes the schema has made: see `Made`
+	unquoted_non_ascii: bool, // a name in the schema that isn't all ASCII isn't in quotes: see `has_unquoted_non_ascii`
 	schemas:   map[string]bool, // what `create schema` has made, beside the ones that are always there
 	// SQLite views whose query would get a `Decimal` wrong, as SQLite runs a view as it's written and a query is changed first: see `Edit`.
 	decimal_views: [dynamic]string,
@@ -178,6 +201,7 @@ Catalog :: struct {
 	// `pg_class` (tables, views, indexes, sequences, composite types) and every constraint's name, each counted, as a drop frees one. See names.odin.
 	relation_names:   map[string]int,
 	constraint_names: map[string]int,
+	script:           string, // the script `apply_schema` is reading, for `Made`
 }
 
 rel_key :: proc(schema, name: string) -> string {

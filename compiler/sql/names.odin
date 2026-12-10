@@ -82,6 +82,26 @@ choose_name :: proc(cat: ^Catalog, schema, name1, name2, label: string, relation
 	return
 }
 
+// `choose_name`, with why the name can't be relied on when a program is built, or "": a numbered one depends on what else the database has,
+// and where a name that isn't ASCII is cut on its encoding.
+chosen_name :: proc(cat: ^Catalog, schema, name1, name2, label: string, relations, constraints: bool) -> (name, doubt: string) {
+	numbered, cut: bool
+	name, numbered, cut = choose_name(cat, schema, name1, name2, label, relations, constraints)
+	if numbered {
+		first, _ := object_name(name1, name2, label)
+		doubt = fmt.aprintf("PostgreSQL names it `%s` because `%s` was taken already, and which number it gets depends on everything in the database with such a name, which the schema doesn't say", name, first)
+	} else if cut {
+		for i in 0 ..< len(name1) + len(name2) {
+			b := i < len(name1) ? name1[i] : name2[i - len(name1)]
+			if b >= 0x80 {
+				doubt = fmt.aprintf("its name is over 63 bytes, so PostgreSQL cuts it, and where it cuts one that isn't all ASCII depends on the database's encoding")
+				break
+			}
+		}
+	}
+	return
+}
+
 // PostgreSQL's `ChooseIndexNameAddition`: the columns' names joined with `_`, stopping once that's as long as a name can be.
 index_name_addition :: proc(columns: []string) -> string {
 	b := strings.builder_make()
@@ -206,4 +226,168 @@ check_reads :: proc(r: ^Relation, expression: json.Value) -> (reads: []string, w
 	}
 	walk(expression, &found)
 	return found.reads[:], found.whole_row, found.other
+}
+
+Constraint_Kind :: enum {
+	Primary_Key,
+	Unique,
+	Foreign_Key,
+	Check,
+}
+
+// A constraint as a program can name it, as `Db.sql { unique users (email) }`, on either engine.
+Named_Constraint :: struct {
+	kind:       Constraint_Kind,
+	name:       string, // what the schema or the engine calls it; on SQLite a key's is its index's, which no violation says
+	declared:   bool, // the schema gave it its name
+	columns:    []string, // a key's or a foreign key's columns, or the columns a check reads; none for a key on an expression
+	text:       string, // what a violation's `constraint` says when it's broken
+	partial:    bool,
+	expression: bool,
+	index_only: bool, // PostgreSQL: a unique index that isn't a constraint
+	doubt:      string, // why `text` can't be relied on, or ""
+	help:       string, // and what to do about it
+	made:       Made, // PostgreSQL: the script and offset that made it
+	statement:  string, // SQLite: the `create` statement it's in, as SQLite keeps it, and `made.at` is the offset in that
+	checked:    int, // a key: when its uniqueness is checked, a row at a time, lowest first; on SQLite the row's id before any index, at -1
+	covered_by: string, // a key a row breaks first whenever it breaks this one, whose violation comes instead, by its text
+	nulls_not_distinct: bool, // PostgreSQL: a key that two rows with NULL in the same columns break
+}
+
+// A row is checked against a table's keys one at a time, and the first it breaks is the violation. So of two keys on columns one of which has
+// all the other's, a row that breaks the one with more breaks the other too: if the one with fewer is checked first, the one with more is never
+// what a violation says, and if it's checked second, a row that breaks both is said to break the one with more. Each such key gets a doubt.
+// `engine` is the name for the text, and keys are in the order they're checked in.
+mark_covered :: proc(list: []Named_Constraint, table, engine: string, unsure_order: bool) {
+	within :: proc(some, all: []string) -> bool {
+		for name in some {
+			hit := false
+			for other in all do hit = hit || ascii_equal_fold(name, other)
+			if !hit do return false
+		}
+		return true
+	}
+	for &later in list {
+		if later.kind != .Unique && later.kind != .Primary_Key || later.expression do continue
+		for first in list {
+			if first.kind != .Unique && first.kind != .Primary_Key || first.expression || first.text == later.text do continue
+			if unsure_order {
+				if later.doubt != "" || first.partial && later.partial || !within(first.columns, later.columns) && !within(later.columns, first.columns) do continue
+				later.doubt = fmt.aprintf("a row can break it and the key on (%s) at once, and which of the two %s says then depends on the order it checks them in, which was changed when a column of theirs had its type changed", strings.join(first.columns, ", "), engine)
+				later.help = fmt.aprintf("Drop whichever of the two is redundant beside the other, in a migration, or match the violation without comparing its `constraint`.")
+				break
+			}
+			if first.checked >= later.checked do continue
+			// Never broken alone, which is said rather than any other doubt, as it's why a guard on it would never match. A key that NULLs
+			// don't break doesn't cover one they do.
+			if !first.partial && within(first.columns, later.columns) && (first.nulls_not_distinct || !later.nulls_not_distinct) {
+				later.doubt = fmt.aprintf("%s checks the key on (%s) before it, and a row that breaks this one breaks that one too, so its violation, `%s`, is the one that comes", engine, strings.join(first.columns, ", "), first.text)
+				later.help = "Match the violation without comparing its `constraint`, or give the key it's beside a name of its own and compare with that."
+				if first.doubt == "" {
+					later.help = fmt.aprintf("Name the key on (%s) instead, as `unique %s (%s)`: a violation of either is that one's.", strings.join(first.columns, ", "), table, strings.join(first.columns, ", "))
+					if first.kind == .Primary_Key do later.help = fmt.aprintf("Name the primary key instead, as `primary key %s`: a violation of either is that one's.", table)
+				}
+				later.covered_by = first.text
+				break
+			}
+			if later.doubt == "" && !later.partial && within(later.columns, first.columns) {
+				later.doubt = fmt.aprintf("%s checks the key on (%s) before it, and a row that breaks both is said to break that one, `%s`", engine, strings.join(first.columns, ", "), first.text)
+				later.help = fmt.aprintf("The key on (%s) is redundant beside this one: drop it in a migration, and every violation of either is this one's.", strings.join(first.columns, ", "))
+				break
+			}
+		}
+	}
+}
+
+ascii_equal_fold :: proc(a, b: string) -> bool {
+	if len(a) != len(b) do return false
+	for i in 0 ..< len(a) {
+		x, y := a[i], b[i]
+		if x >= 'A' && x <= 'Z' do x += 32
+		if y >= 'A' && y <= 'Z' do y += 32
+		if x != y do return false
+	}
+	return true
+}
+
+// A name as PostgreSQL's SQL writes it: as it is, or in quotes when it has to be.
+pg_ident :: proc(name: string) -> string {
+	plain := len(name) > 0 && !(name[0] >= '0' && name[0] <= '9')
+	for ch in transmute([]u8)name {
+		if !(ch == '_' || ch >= '0' && ch <= '9' || ch >= 'a' && ch <= 'z') do plain = false
+	}
+	if plain do return name
+	escaped, _ := strings.replace_all(name, `"`, `""`)
+	return fmt.aprintf(`"%s"`, escaped)
+}
+
+// Every constraint a PostgreSQL table has, as a program can name it, with why its name can't be relied on and what to do, for each that
+// can't.
+pg_constraints :: proc(cat: ^Catalog, r: ^Relation) -> []Named_Constraint {
+	out := make([dynamic]Named_Constraint)
+	table := pg_ident(r.name)
+	if r.schema != "public" do table = fmt.aprintf("%s.%s", pg_ident(r.schema), table)
+	// What a key or an index that has a name PostgreSQL chose, which can't be relied on, can be given instead.
+	rename_help :: proc(table, name: string, index_only: bool) -> string {
+		if index_only do return fmt.aprintf("Give the index a name of your own: in the `create unique index` that makes it, or, if that migration has already run, in a new one with `alter index %s rename to ...` (that's its name if nothing else had it first; `\\d %s` lists what it has). Then name it by that here.", pg_ident(name), table)
+		return fmt.aprintf("Give it a name of your own: with `constraint ...` where it's made, or, if that migration has already run, in a new one with `alter table %s rename constraint %s to ...` (that's its name if nothing else had it first; `\\d %s` lists what it has). Then name it by that here.", table, pg_ident(name), table)
+	}
+	DEFERRED :: "it's `initially deferred`, so it's checked when the transaction commits, and a statement's result never has its violation"
+	PARTITIONED :: "it's a partitioned table's, and a violation names the constraint PostgreSQL made for it in the partition the row is in, with a name of its own"
+	PARTITIONED_HELP :: "Match the violation without comparing its `constraint`."
+	COPIED :: "the table is made with `like ... including`, which copies keys and checks with names PostgreSQL chooses as it makes them, and those aren't followed here"
+	COPIED_HELP :: "Write the table's keys and checks in its `create table` rather than copying them with `including constraints`, `including indexes` or `including all`; or match the violation without comparing its `constraint`."
+	whole :: proc(r: ^Relation, c: ^Named_Constraint) {
+		if r.copied == "like" do c.doubt, c.help = COPIED, COPIED_HELP
+		if r.partitioned do c.doubt, c.help = PARTITIONED, PARTITIONED_HELP
+	}
+	for key in r.unique_keys {
+		// Checked in the order the indexes were made, those `deferrable` once the statement's done, and those `initially deferred` at commit.
+		checked := key.made.order + (key.deferred ? 2 * cat.made : key.deferrable ? cat.made : 0)
+		c := Named_Constraint{kind = key.primary ? .Primary_Key : .Unique, name = key.name, declared = key.named, columns = key.columns, text = key.name, index_only = key.index_only, made = key.made, checked = checked, nulls_not_distinct = key.nulls_not_distinct}
+		if key.doubt != "" do c.doubt, c.help = key.doubt, rename_help(table, key.name, key.index_only)
+		if key.deferred do c.doubt, c.help = DEFERRED, "Answer it where the transaction commits, or make the key not deferrable: in a migration, drop it and add it again without `deferrable`."
+		whole(r, &c)
+		append(&out, c)
+	}
+	for key in r.other_unique {
+		c := Named_Constraint{kind = .Unique, name = key.name, declared = key.named, text = key.name, index_only = true, made = key.made, checked = key.made.order}
+		for partial in r.partial_keys do if partial.name == key.name {
+			c.partial = true
+			c.columns = partial.columns
+		}
+		if !c.partial do c.expression = true
+		if key.doubt != "" do c.doubt, c.help = key.doubt, rename_help(table, key.name, true)
+		whole(r, &c)
+		append(&out, c)
+	}
+	for fk in r.foreign_keys {
+		c := Named_Constraint{kind = .Foreign_Key, name = fk.name, declared = fk.named, columns = fk.columns, text = fk.name, made = fk.made}
+		if fk.doubt != "" do c.doubt, c.help = fk.doubt, rename_help(table, fk.name, false)
+		if fk.deferred do c.doubt, c.help = DEFERRED, fmt.aprintf("Answer it where the transaction commits, or make it checked by the statement: `alter table %s alter constraint %s not deferrable` in a migration.", table, pg_ident(fk.name))
+		if target := cat.relations[fk.target]; target != nil && target.partitioned {
+			c.doubt, c.help = "it refers to a partitioned table, and a row deleted from one of its partitions breaks a constraint PostgreSQL made for that partition, with a name of its own", PARTITIONED_HELP
+		}
+		whole(r, &c)
+		append(&out, c)
+	}
+	for check in r.checks {
+		c := Named_Constraint{kind = .Check, name = check.name, declared = check.named, columns = check.reads, text = check.name, made = check.made}
+		if check.doubt != "" do c.doubt, c.help = check.doubt, rename_help(table, check.name, false)
+		whole(r, &c)
+		append(&out, c)
+	}
+	// A name PostgreSQL chose from names that aren't all ASCII and aren't in quotes is folded by the database's encoding.
+	if cat.unquoted_non_ascii {
+		for &c in out {
+			if c.doubt != "" do continue
+			for ch in transmute([]u8)c.text do if ch >= 0x80 {
+				c.doubt = "PostgreSQL chose its name from one that isn't all ASCII and isn't in quotes, which it folds to lower case as the database's encoding says"
+				c.help = fmt.aprintf("Give it a name of your own in a new migration, with `alter %s %s rename %sto ...` and the name `\\d %s` lists for it, and name it by that here.", c.index_only ? "index" : "table", c.index_only ? "..." : table, c.index_only ? "" : "constraint ... ", table)
+				break
+			}
+		}
+	}
+	mark_covered(out[:], table, "PostgreSQL", r.keys_remade)
+	return out[:]
 }

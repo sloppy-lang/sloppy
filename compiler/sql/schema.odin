@@ -10,6 +10,55 @@ import "core:slice"
 import "core:strings"
 
 // Applies a script of DDL statements to the catalog.
+// Whether a script has a name that isn't all ASCII outside quotes: PostgreSQL folds such a name to lower case by the database's encoding,
+// which in UTF-8 leaves all but ASCII as it is, and in an encoding of one byte a character doesn't.
+has_unquoted_non_ascii :: proc(text: string) -> bool {
+	for i := 0; i < len(text); {
+		switch {
+		case text[i] == '\'' || text[i] == '"':
+			quote := text[i]
+			i += 1
+			for i < len(text) {
+				if text[i] == quote {
+					if i + 1 < len(text) && text[i + 1] == quote {
+						i += 2
+						continue
+					}
+					break
+				}
+				i += 1
+			}
+			i += 1
+		case strings.has_prefix(text[i:], "--"):
+			for i < len(text) && text[i] != '\n' do i += 1
+		case strings.has_prefix(text[i:], "/*"):
+			end := strings.index(text[i + 2:], "*/")
+			i = end < 0 ? len(text) : i + 2 + end + 2
+		case text[i] == '$':
+			// `$$ ... $$` or `$tag$ ... $tag$`, a function's body.
+			close := strings.index_byte(text[i + 1:], '$')
+			if close < 0 {
+				i += 1
+				continue
+			}
+			tag := text[i:i + 1 + close + 1]
+			valid := true
+			for ch in transmute([]u8)tag[1:len(tag) - 1] do valid = valid && (ch == '_' || ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || ch >= 0x80)
+			if !valid {
+				i += 1
+				continue
+			}
+			end := strings.index(text[i + len(tag):], tag)
+			i = end < 0 ? len(text) : i + len(tag) + end + len(tag)
+		case text[i] >= 0x80:
+			return true
+		case:
+			i += 1
+		}
+	}
+	return false
+}
+
 apply_schema :: proc(cat: ^Catalog, text: string) -> []Error {
 	stmts, parse_err := parse(text)
 	if err, failed := parse_err.?; failed {
@@ -17,6 +66,8 @@ apply_schema :: proc(cat: ^Catalog, text: string) -> []Error {
 	}
 	errors := make([dynamic]Error)
 	cat.scripts += 1
+	cat.script = text
+	cat.unquoted_non_ascii = cat.unquoted_non_ascii || has_unquoted_non_ascii(text)
 	for stmt in stmts {
 		kind, body := node(stmt)
 		cat.statements += 1
@@ -167,6 +218,8 @@ create_table :: proc(cat: ^Catalog, body: json.Value, errors: ^[dynamic]Error) {
 	r.schema, r.name, r.kind = schema, name, 'r'
 	cat.relations[rel_key(schema, name)] = r
 	note_name(&cat.relation_names, schema, name)
+	// A partitioned table's constraints are its partitions', and a partition's are made from its parent's, with names of their own.
+	r.partitioned = has(body, "partspec") || has(body, "partbound")
 
 	// A parent's unique keys don't span its children, so they can't pin a row down any more.
 	for parent in as_list(field(body, "inhRelations")) {
@@ -175,6 +228,8 @@ create_table :: proc(cat: ^Catalog, body: json.Value, errors: ^[dynamic]Error) {
 			for column in inherited.columns do append(&r.columns, column)
 			clear(&inherited.unique_keys)
 			append(&inherited.children, r)
+			inherited.copied = "inherited"
+			if inherited.partitioned do r.partitioned = true
 		}
 	}
 
@@ -187,6 +242,10 @@ create_table :: proc(cat: ^Catalog, body: json.Value, errors: ^[dynamic]Error) {
 		case "Constraint":
 			append(&pending, Pending_Constraint{element, "", {}})
 		case "TableLikeClause":
+			// `including constraints` or `including indexes`, or `all`, copies keys and checks with names PostgreSQL chooses as it makes them.
+			LIKE_CONSTRAINTS :: 1 << 2
+			LIKE_INDEXES :: 1 << 6
+			if int_of(element, "options") & (LIKE_CONSTRAINTS | LIKE_INDEXES) != 0 do r.copied = "like"
 			_, source_range := node(field(element, "relation"))
 			if source_range == nil do source_range = field(element, "relation")
 			if source := find_relation(cat, text_of(source_range, "schemaname"), text_of(source_range, "relname")); source != nil {
@@ -262,7 +321,7 @@ merge_same_key :: proc(cat: ^Catalog, r: ^Relation, p: Pending_Constraint, first
 		given := text_of(p.constraint, "conname")
 		if !key.named && given != "" {
 			forget_key(cat, r, key)
-			key.name, key.named = given, true
+			key.name, key.named, key.doubt = given, true, ""
 			note_name(&cat.relation_names, r.schema, key.name)
 			note_name(&cat.constraint_names, r.schema, key.name)
 		}
@@ -319,15 +378,15 @@ add_column_def :: proc(cat: ^Catalog, r: ^Relation, element: json.Value, pending
 	}
 }
 
-// The name of a key, a check or a foreign key: the one the schema gives, or the one PostgreSQL chooses (see names.odin). A key's index is in
-// `pg_class` under its name too.
+// The name of a key, a check or a foreign key: the one the schema gives, or the one PostgreSQL chooses (see names.odin), with why that can't
+// be relied on, if it can't. A key's index is in `pg_class` under its name too.
 @(private = "file")
-constraint_name :: proc(cat: ^Catalog, r: ^Relation, given, name2, label: string, index: bool) -> string {
-	name := given
-	if name == "" do name, _, _ = choose_name(cat, r.schema, r.name, name2, label, index, true)
+constraint_name :: proc(cat: ^Catalog, r: ^Relation, given, name2, label: string, index: bool) -> (name, doubt: string) {
+	name = given
+	if name == "" do name, doubt = chosen_name(cat, r.schema, r.name, name2, label, index, true)
 	note_name(&cat.constraint_names, r.schema, name)
 	if index do note_name(&cat.relation_names, r.schema, name)
-	return name
+	return
 }
 
 @(private = "file")
@@ -338,6 +397,8 @@ add_constraint :: proc(cat: ^Catalog, r: ^Relation, constraint: json.Value, on_c
 	given := text_of(constraint, "conname")
 	deferrable := .Deferrable in after || flag_of(constraint, "deferrable")
 	deferred := .Deferred in after || flag_of(constraint, "initdeferred")
+	cat.made += 1
+	made := Made{cat.script, int(int_of(constraint, "location", -1)), cat.made}
 	switch text_of(constraint, "contype") {
 	case "CONSTR_NOTNULL":
 		if column != nil do column.not_null = true
@@ -359,8 +420,8 @@ add_constraint :: proc(cat: ^Catalog, r: ^Relation, constraint: json.Value, on_c
 			return
 		}
 		include := names_of(field(constraint, "including"))
-		name := constraint_name(cat, r, given, "", "pkey", true)
-		append(&r.unique_keys, Key{name = name, columns = slice.clone(key_columns), primary = true, include = include, deferrable = deferrable, deferred = deferred, named = given != ""})
+		name, doubt := constraint_name(cat, r, given, "", "pkey", true)
+		append(&r.unique_keys, Key{name = name, columns = slice.clone(key_columns), primary = true, include = include, deferrable = deferrable, deferred = deferred, named = given != "", made = made, doubt = doubt})
 	case "CONSTR_UNIQUE":
 		if index := text_of(constraint, "indexname"); index != "" {
 			using_index(cat, r, index, given, false)
@@ -370,8 +431,8 @@ add_constraint :: proc(cat: ^Catalog, r: ^Relation, constraint: json.Value, on_c
 		all := make([dynamic]string, context.temp_allocator)
 		append(&all, ..key_columns)
 		append(&all, ..include)
-		name := constraint_name(cat, r, given, index_name_addition(all[:]), "key", true)
-		append(&r.unique_keys, Key{name = name, columns = slice.clone(key_columns), include = include, nulls_not_distinct = flag_of(constraint, "nulls_not_distinct"), deferrable = deferrable, deferred = deferred, named = given != ""})
+		name, doubt := constraint_name(cat, r, given, index_name_addition(all[:]), "key", true)
+		append(&r.unique_keys, Key{name = name, columns = slice.clone(key_columns), include = include, nulls_not_distinct = flag_of(constraint, "nulls_not_distinct"), deferrable = deferrable, deferred = deferred, named = given != "", made = made, doubt = doubt})
 	case "CONSTR_EXCLUSION":
 		// Not a key a statement is typed by, but its name and its index's are taken.
 		columns := make([dynamic]string, context.temp_allocator)
@@ -382,14 +443,17 @@ add_constraint :: proc(cat: ^Catalog, r: ^Relation, constraint: json.Value, on_c
 				append(&columns, name)
 			}
 		}
-		append(&r.exclusions, constraint_name(cat, r, given, index_name_addition(columns[:]), "excl", true))
+		name, _ := constraint_name(cat, r, given, index_name_addition(columns[:]), "excl", true)
+		append(&r.exclusions, name)
 	case "CONSTR_CHECK":
 		calls := make([dynamic]Check_Call)
 		check_calls(field(constraint, "raw_expr"), &calls)
 		// Named after the one column it reads, wherever it's written, or after none.
-		reads, whole_row, _ := check_reads(r, field(constraint, "raw_expr"))
-		name := constraint_name(cat, r, given, len(reads) == 1 && !whole_row ? reads[0] : "", "check", false)
-		append(&r.checks, Check{name = name, columns = slice.clone(own), calls = calls[:], null_free = check_null_free(field(constraint, "raw_expr")), unvalidated = flag_of(constraint, "skip_validation"), reads = reads, named = given != ""})
+		reads, whole_row, other := check_reads(r, field(constraint, "raw_expr"))
+		name, doubt := constraint_name(cat, r, given, len(reads) == 1 && !whole_row ? reads[0] : "", "check", false)
+		// Named after the one thing it reads, a system column's name too, which this can't follow.
+		if given == "" && other && len(reads) + (whole_row ? 1 : 0) == 0 do doubt = "it reads something that isn't one of the table's columns, and PostgreSQL may name it after that"
+		append(&r.checks, Check{name = name, columns = slice.clone(own), calls = calls[:], null_free = check_null_free(field(constraint, "raw_expr")), unvalidated = flag_of(constraint, "skip_validation"), reads = reads, named = given != "", made = made, doubt = doubt})
 	case "CONSTR_FOREIGN":
 		fk_columns := names_of(field(constraint, "fk_attrs"))
 		if len(fk_columns) == 0 do fk_columns = own
@@ -408,8 +472,11 @@ add_constraint :: proc(cat: ^Catalog, r: ^Relation, constraint: json.Value, on_c
 			}
 		}
 		action := text_of(constraint, "fk_del_action")
+		name, doubt := constraint_name(cat, r, given, index_name_addition(fk_columns), "fkey", false)
 		append(&r.foreign_keys, Foreign_Key{
-			name      = constraint_name(cat, r, given, index_name_addition(fk_columns), "fkey", false),
+			name      = name,
+			made      = made,
+			doubt     = doubt,
 			columns   = slice.clone(fk_columns),
 			target    = target,
 			targets   = slice.clone(targets),
@@ -430,7 +497,7 @@ using_index :: proc(cat: ^Catalog, r: ^Relation, index, given: string, primary: 
 		key.index_only, key.primary = false, primary
 		if given != "" && given != index {
 			note_name(&cat.relation_names, r.schema, index, -1)
-			key.name, key.named = given, true
+			key.name, key.named, key.doubt = given, true, ""
 			note_name(&cat.relation_names, r.schema, given)
 		}
 		note_name(&cat.constraint_names, r.schema, key.name)
@@ -494,6 +561,7 @@ alter_table :: proc(cat: ^Catalog, body: json.Value, errors: ^[dynamic]Error) {
 				if at < 0 do at = int(int_of(range, "location", -1))
 				type_set(cat, column, at)
 				alter_children(r, column^, 0)
+				for key in r.unique_keys do r.keys_remade = r.keys_remade || slice.contains(key.columns, name) || slice.contains(key.include, name)
 			}
 		case "AT_AttachPartition", "AT_AddInherit":
 			// `attach partition piece` makes the named table a child, and `inherit parent` makes this one a child.
@@ -661,13 +729,17 @@ create_index :: proc(cat: ^Catalog, body: json.Value, errors: ^[dynamic]Error) {
 	// Its name, the one given or the one PostgreSQL chooses after its columns and `include` columns, is in `pg_class`.
 	index_name := text_of(body, "idxname")
 	if index_name != "" && flag_of(body, "if_not_exists") && cat.relation_names[name_key(r.schema, index_name)] > 0 do return
+	doubt := ""
 	if index_name == "" {
 		params := make([dynamic]json.Value, context.temp_allocator)
 		append(&params, ..as_list(field(body, "indexParams")))
 		append(&params, ..as_list(field(body, "indexIncludingParams")))
-		names, _ := index_column_names(params[:])
-		index_name, _, _ = choose_name(cat, r.schema, r.name, index_name_addition(names), "idx", true, false)
+		names, known := index_column_names(params[:])
+		index_name, doubt = chosen_name(cat, r.schema, r.name, index_name_addition(names), "idx", true, false)
+		if !known do doubt = "PostgreSQL names an index on an expression after what the expression is, and this one has a part whose name isn't known when the program is built"
 	}
+	cat.made += 1
+	made := Made{cat.script, int(int_of(field(body, "relation"), "location", -1)), cat.made}
 	note_name(&cat.relation_names, r.schema, index_name)
 	named := text_of(body, "idxname") != ""
 	include := names_of_elements(field(body, "indexIncludingParams"))
@@ -688,7 +760,7 @@ create_index :: proc(cat: ^Catalog, body: json.Value, errors: ^[dynamic]Error) {
 		if name == "" do on_columns = false
 		else do append(&columns, name)
 	}
-	key := Key{name = index_name, columns = columns[:], include = include, index_only = true, named = named, nulls_not_distinct = flag_of(body, "nulls_not_distinct")}
+	key := Key{name = index_name, columns = columns[:], include = include, index_only = true, named = named, nulls_not_distinct = flag_of(body, "nulls_not_distinct"), made = made, doubt = doubt}
 	if on_columns && !partial do append(&r.unique_keys, key)
 	else {
 		other := key
@@ -1071,20 +1143,20 @@ rename :: proc(cat: ^Catalog, body: json.Value, errors: ^[dynamic]Error) {
 		for &key in r.unique_keys {
 			if key.name != old_name || key.index_only do continue
 			forget_key(cat, r, key)
-			key.name, key.named = new_name, true
+			key.name, key.named, key.doubt = new_name, true, ""
 			note_name(&cat.relation_names, r.schema, new_name)
 			note_name(&cat.constraint_names, r.schema, new_name)
 		}
 		for &fk in r.foreign_keys {
 			if fk.name != old_name do continue
 			note_name(&cat.constraint_names, r.schema, old_name, -1)
-			fk.name, fk.named = new_name, true
+			fk.name, fk.named, fk.doubt = new_name, true, ""
 			note_name(&cat.constraint_names, r.schema, new_name)
 		}
 		for &check in r.checks {
 			if check.name != old_name do continue
 			note_name(&cat.constraint_names, r.schema, old_name, -1)
-			check.name, check.named = new_name, true
+			check.name, check.named, check.doubt = new_name, true, ""
 			note_name(&cat.constraint_names, r.schema, new_name)
 		}
 		for &excl in r.exclusions {
@@ -1111,7 +1183,7 @@ rename_index :: proc(cat: ^Catalog, schema, old_name, new_name: string) {
 		for keys in ([]^[dynamic]Key{&r.unique_keys, &r.other_unique, &r.partial_keys, &r.plain_indexes}) {
 			for &key in keys^ {
 				if key.name != old_name do continue
-				key.name, key.named, found = new_name, true, true
+				key.name, key.named, key.doubt, found = new_name, true, "", true
 				if keys != &r.partial_keys && keys != &r.plain_indexes && !key.index_only do constraint = true
 			}
 		}

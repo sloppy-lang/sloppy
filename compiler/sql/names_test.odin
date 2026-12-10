@@ -151,3 +151,150 @@ names_postgresql_chooses :: proc(t: ^testing.T) {
 	}
 	for c in cases do expect_breaks(t, c.schema, c.query, c.want)
 }
+
+// What a program that names a constraint can rely on, and what it's told it can't, with why. On PostgreSQL, from the rules in names.odin;
+// on SQLite, from the database the compiler runs the migrations in.
+
+@(private = "file")
+pg_named :: proc(t: ^testing.T, schema, table: string) -> map[string]Named_Constraint {
+	cat := load_builtin(.Postgres)
+	errors := apply_schema(cat, schema)
+	testing.expectf(t, len(errors) == 0, "%v", errors)
+	out := make(map[string]Named_Constraint)
+	r := find_relation(cat, "", table)
+	if r == nil do testing.fail_now(t, "no such table")
+	for c in pg_constraints(cat, r) do out[c.name] = c
+	return out
+}
+
+@(private = "file")
+expect_doubt :: proc(t: ^testing.T, names: map[string]Named_Constraint, name: string, doubted: bool, loc := #caller_location) {
+	c, ok := names[name]
+	if !testing.expectf(t, ok, "no `%s` in %v", name, names, loc = loc) do return
+	testing.expectf(t, (c.doubt != "") == doubted, "`%s`: doubt %q", name, c.doubt, loc = loc)
+	if doubted do testing.expectf(t, c.help != "", "`%s` has no help", name, loc = loc)
+}
+
+@(test)
+what_postgresql_names_can_be_relied_on :: proc(t: ^testing.T) {
+	// The first name is the one; a numbered one depends on what else the database has.
+	names := pg_named(t, "create table t (a int, b int, check (a > b), check (a < b + 10));", "t")
+	expect_doubt(t, names, "t_check", false)
+	expect_doubt(t, names, "t_check1", true)
+	// A key on the key and `include` columns of another: the second is numbered, so naming it, which once gave the first's name, is refused.
+	names = pg_named(t, "create table t (email text, name text, unique (email) include (name), unique (email, name));", "t")
+	expect_doubt(t, names, "t_email_name_key", false)
+	expect_doubt(t, names, "t_email_name_key1", true)
+	testing.expect(t, slice.equal(names["t_email_name_key"].columns, []string{"email"}))
+	// And beside `nulls not distinct` on the same columns, which is a key of its own.
+	names = pg_named(t, "create table t (email text, unique (email), unique nulls not distinct (email));", "t")
+	expect_doubt(t, names, "t_email_key1", true)
+	// An index on an expression with a part whose name isn't known, inside a cast too; one whose name is known is fine.
+	names = pg_named(t, "create table t (a int, b int); create unique index on t ((json_object('a' : a)::text)); create unique index on t ((greatest(a, b)::text));", "t")
+	expect_doubt(t, names, "t_idx", true)
+	expect_doubt(t, names, "t_greatest_idx", false)
+	// `initially deferred` is broken at `commit`; `deferrable` alone at the end of the statement.
+	names = pg_named(t, "create table d (id int primary key, email text unique deferrable initially deferred, nick text unique deferrable, team int references d deferrable initially deferred);", "d")
+	expect_doubt(t, names, "d_email_key", true)
+	expect_doubt(t, names, "d_nick_key", false)
+	expect_doubt(t, names, "d_team_fkey", true)
+	expect_doubt(t, names, "d_pkey", false)
+	// A name from one that isn't all ASCII and isn't in quotes is folded as the database's encoding says; in quotes, it's as written.
+	names = pg_named(t, "create table Été (x text unique);", "Été")
+	expect_doubt(t, names, "Été_x_key", true)
+	names = pg_named(t, "create table \"Été\" (x text unique, y text default 'å' unique);", "Été")
+	expect_doubt(t, names, "Été_x_key", false)
+	// Keys are checked in the order they were made: one on more columns after one on fewer is never broken alone, and one on fewer after
+	// one on more isn't what a row that breaks both is said to break. Once a type change has made them again, that order isn't known.
+	names = pg_named(t, "create table k (a int, b int, unique (a), unique (a, b));", "k")
+	expect_doubt(t, names, "k_a_key", false)
+	expect_doubt(t, names, "k_a_b_key", true)
+	testing.expect(t, names["k_a_b_key"].covered_by == "k_a_key")
+	names = pg_named(t, "create table k (a int, b int, unique (a, b)); create unique index k_a on k (a);", "k")
+	expect_doubt(t, names, "k_a", true)
+	expect_doubt(t, names, "k_a_b_key", false)
+	names = pg_named(t, "create table k (a int, b int, unique (a), unique (b, a));", "k")
+	expect_doubt(t, names, "k_b_a_key", true)
+	names = pg_named(t, "create table k (a int unique, b int unique); alter table k alter column a type bigint;", "k")
+	expect_doubt(t, names, "k_a_key", false)
+	names = pg_named(t, "create table k (a int, b int, unique (a), unique (a, b)); alter table k alter column b type bigint;", "k")
+	expect_doubt(t, names, "k_a_key", true)
+	expect_doubt(t, names, "k_a_b_key", true)
+	// A `deferrable` key is checked once the statement's done, after the others.
+	names = pg_named(t, "create table k (a int, b int, unique (a) deferrable, unique (a, b));", "k")
+	expect_doubt(t, names, "k_a_key", true)
+	expect_doubt(t, names, "k_a_b_key", false)
+	// A partitioned table's, and a foreign key to one, are broken under a partition's name.
+	names = pg_named(t, "create table p (id int, at date, unique (id, at)) partition by range (at);", "p")
+	expect_doubt(t, names, "p_id_at_key", true)
+	names = pg_named(t, "create table pt (id int primary key) partition by hash (id); create table ch (id int primary key, t int references pt);", "ch")
+	expect_doubt(t, names, "ch_t_fkey", true)
+	expect_doubt(t, names, "ch_pkey", false)
+	// `like` that copies keys or checks; one that copies only columns copies no names.
+	names = pg_named(t, "create table a (id int primary key); create table b (like a including all, x int unique);", "b")
+	expect_doubt(t, names, "b_x_key", true)
+	names = pg_named(t, "create table a (id int primary key); create table b (like a, x int unique);", "b")
+	expect_doubt(t, names, "b_x_key", false)
+	// A name over 63 bytes is cut where PostgreSQL cuts it when it's ASCII, and where depends on the database's encoding when it isn't.
+	names = pg_named(t, "create table a_table_with_a_rather_long_name_for_the_sake_of_it (an_equally_long_column_name_of_some_kind text unique);", "a_table_with_a_rather_long_name_for_the_sake_of_it")
+	expect_doubt(t, names, "a_table_with_a_rather_long_na_an_equally_long_column_name_o_key", false)
+	names = pg_named(t, "create table \"tabell_med_et_ganske_langt_navn_for_å_vise_det\" (\"kolonne_med_et_ganske_langt_navn_også\" text unique);", "tabell_med_et_ganske_langt_navn_for_å_vise_det")
+	for _, c in names do testing.expectf(t, c.doubt != "", "`%s` is cut where the encoding says", c.name)
+	// Named by the schema, any of these is certain.
+	names = pg_named(t, "create table d (email text constraint d_email unique deferrable); create table e (a int, b int, constraint e_ab check (a > b));", "d")
+	expect_doubt(t, names, "d_email", false)
+}
+
+@(private = "file")
+sqlite_named :: proc(t: ^testing.T, schema, table: string) -> (by_name: map[string]Named_Constraint, all: []Named_Constraint) {
+	s := sqlite_open()
+	if e, failed := sqlite_apply(s, schema).?; failed do testing.fail_now(t, e.message)
+	_, list, found := sqlite_constraints(s, table)
+	testing.expect(t, found)
+	by_name = make(map[string]Named_Constraint)
+	for c in list do by_name[c.name] = c
+	return by_name, list
+}
+
+@(test)
+what_sqlite_says_of_a_check :: proc(t: ^testing.T) {
+	// Only a named check: one without a name is its text as SQLite reads it back, which a quote or a rename makes differ from what's written.
+	names, _ := sqlite_named(t, `create table q (age int check ("age" >= 0), kind text check ('x' <> kind), n int constraint small check (n < 10));`, "q")
+	expect_doubt(t, names, "small", false)
+	testing.expect_value(t, names["small"].text, "small")
+	for _, c in names do if c.name != "small" do testing.expectf(t, c.doubt != "" && c.text == "", "`%s` has no name, and can't be named", c.name)
+	// The name in force carries from the last column into the first of the table's constraints, and within a column to each check after it.
+	names, _ = sqlite_named(t, `create table r (a int, c int check (c > 0) constraint m check (c < 5) check (c < 4), b int constraint n unique, check (a < 10), check (a > -5));`, "r")
+	count := map[string]int{}
+	_, list := sqlite_named(t, `create table r (a int, c int check (c > 0) constraint m check (c < 5) check (c < 4), b int constraint n unique, check (a < 10), check (a > -5));`, "r")
+	for c in list do if c.kind == .Check do count[c.text] += 1
+	testing.expect_value(t, count["m"], 2)
+	testing.expect_value(t, count["n"], 1)
+	testing.expect_value(t, count[""], 2)
+	// Quotes, brackets and backticks come off a name, as SQLite says it.
+	names, _ = sqlite_named(t, "create table k (a int constraint \"Q n\" check (a > 0), b int constraint [x] check (b > 0), c int constraint `y` check (c > 0));", "k")
+	for want in ([]string{"Q n", "x", "y"}) do testing.expectf(t, want in names && names[want].text == want, "`%s` is said as it is", want)
+}
+
+@(test)
+what_sqlite_says_of_a_key :: proc(t: ^testing.T) {
+	// A key that one checked before it covers is never what a violation says.
+	_, list := sqlite_named(t, "create table k3 (a int, b int, unique (a, b), unique (b, a));", "k3")
+	for c in list do if c.kind == .Unique do testing.expectf(t, (c.text == "k3.a, k3.b") == (c.doubt != ""), "%s: %q", c.text, c.doubt)
+	_, list = sqlite_named(t, "create table k5 (a int, b int, unique (a, b), unique (a));", "k5")
+	for c in list do if c.kind == .Unique do testing.expectf(t, (c.text == "k5.a, k5.b") == (c.doubt != ""), "%s: %q", c.text, c.doubt)
+	// And one checked after a key on more of its columns isn't what a row that breaks both is said to break.
+	_, list = sqlite_named(t, "create table k4 (a int, b int, unique (a), unique (a, b));", "k4")
+	for c in list do if c.kind == .Unique do testing.expectf(t, (c.text == "k4.a") == (c.doubt != ""), "%s: %q", c.text, c.doubt)
+	// The row's id is checked first; a key on it and more is never broken alone, and one on it alone says what the id's does.
+	_, list = sqlite_named(t, "create table k7 (id integer primary key, x int, unique (id, x), unique (id));", "k7")
+	for c in list {
+		switch c.text {
+		case "k7.id, k7.x": testing.expectf(t, c.doubt != "", "%s", c.text)
+		case "k7.id": testing.expectf(t, c.doubt == "", "%s: %q", c.text, c.doubt)
+		}
+	}
+	// A foreign key's message names none.
+	_, list = sqlite_named(t, "create table p (id integer primary key); create table c (id integer primary key, p int constraint to_p references p);", "c")
+	for c in list do if c.kind == .Foreign_Key do testing.expect(t, c.doubt != "")
+}
