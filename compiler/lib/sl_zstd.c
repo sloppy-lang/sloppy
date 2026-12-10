@@ -1,6 +1,7 @@
 /* `import std/zstd`'s decoder, around zstd's own in lib/zstd. See sl_zstd.h. */
 #include "sl_zstd.h"
 
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -44,7 +45,7 @@ static void explain(char *out, size_t room, size_t code, const unsigned char *fr
     case ZSTD_error_frameParameter_unsupported: snprintf(out, room, "its frame header has flags that mean nothing"); return;
     case ZSTD_error_frameParameter_windowTooLarge: {
         ZSTD_FrameHeader h;
-        if (frame && ZSTD_getFrameHeader(&h, frame, frame_size) == 0 && h.windowSize > window) {
+        if (frame && ZSTD_getFrameHeader(&h, frame, frame_size) == 0 && h.windowSize > window && h.windowSize <= (uint64_t)1 << ZSTD_WINDOWLOG_MAX) {
             snprintf(out, room, "a frame in it needs a window of %llu bytes, more than the %llu it's allowed: `window: %llu` takes it", h.windowSize, (unsigned long long)window, h.windowSize);
         } else {
             snprintf(out, room, "a frame in it needs a larger window than zstd allows");
@@ -105,47 +106,90 @@ static bool whole_known(Whole *w, ZSTD_DCtx *d) {
     return true;
 }
 
-/* Frames made a piece at a time don't say how much they hold, so they're streamed into a result that grows, up to `limit`. */
+/* At most what the frames from `at` on can make, by their block headers, or 0 if they're damaged or it's more than could be set aside. */
+static size_t rest_bound(const Whole *w, size_t at) {
+    const unsigned long long bound = ZSTD_decompressBound(w->in + at, w->in_size - at);
+    return bound == ZSTD_CONTENTSIZE_ERROR || bound > SIZE_MAX / 64 ? 0 : (size_t)bound;
+}
+
+/* Frames made a piece at a time don't say how much they hold. Each is decoded a block at a time straight into the result, which grows up to `limit`: zstd looks
+ * back into what the frame has made where it lies in the result, so the result is the frame's window and nothing else is set aside, whatever window the frame
+ * asks for. Ten bytes may ask for 2 GiB and make one. What's looked back into can't move, so a frame that runs out of room is decoded again from its start into
+ * a result at least twice as large: at worst three times the work for that frame. How large is guessed from the block headers, as zstd makes every block but
+ * a frame's last as large as it can, so the tool's frames are decoded once; but no more than 32 times the input to start with, or 8 times what a frame ran out
+ * of room in, as a frame of empty blocks says it could make 128 KiB with each 3 bytes. */
 static void whole_streamed(Whole *w, ZSTD_DCtx *d) {
-    ZSTD_DCtx_setParameter(d, ZSTD_d_windowLogMax, ZSTD_WINDOWLOG_MAX);
+    /* A block more than `limit`, so a block always has room once it's that large: one that doesn't fit then is damaged, and one that fits and goes past `limit`
+     * is too large, as when zstd had a window of its own and gave the result what it made a block at a time. */
+    const size_t most = w->limit + 1 + ZSTD_BLOCKSIZE_MAX;
     size_t capacity = w->in_size * 4 < 65536 ? 65536 : w->in_size * 4;
-    if (capacity > w->limit + 1) capacity = w->limit + 1;
+    const size_t bound = rest_bound(w, 0), far = w->in_size * 32 < capacity ? capacity : w->in_size * 32;
+    if (bound > capacity) capacity = bound < far ? bound : far;
+    if (capacity > most) capacity = most;
     free(w->out);
     w->out = malloc(capacity + 1);
     if (!w->out) abort();
     w->out_size = 0;
-    ZSTD_inBuffer in = {w->in, w->in_size, 0};
-    size_t frame_at = 0;
-    for (;;) {
-        if (w->out_size == capacity) {
-            if (capacity > w->limit) {
+    size_t at = 0;
+    while (at < w->in_size) {
+        ZSTD_FrameHeader h;
+        const size_t header = ZSTD_getFrameHeader(&h, w->in + at, w->in_size - at);
+        if (ZSTD_isError(header)) {
+            whole_fail(w, header, w->in + at, w->in_size - at);
+            return;
+        }
+        if (header > 0) break; /* cut short */
+        /* What a frame says it holds is as much room as it gets, as zstd's own buffer for it was that large, so one that holds more is damaged. */
+        const unsigned long long said = h.frameType == ZSTD_frame && h.frameContentSize != ZSTD_CONTENTSIZE_UNKNOWN ? h.frameContentSize : ULLONG_MAX;
+        /* A window larger than zstd allows is refused, as zstd refused it when it set one aside: but for a frame that says a size that fits, as one of those was
+         * decoded straight into the result. A dictionary is refused first. */
+        const bool fits = said <= w->limit - w->out_size;
+        if (!fits && h.frameType == ZSTD_frame && h.dictID == 0 && h.windowSize > (uint64_t)1 << ZSTD_WINDOWLOG_MAX) {
+            whole_fail(w, (size_t)-ZSTD_error_frameParameter_windowTooLarge, NULL, 0);
+            return;
+        }
+        const size_t frame_at = at, frame_out = w->out_size;
+        ZSTD_decompressBegin(d);
+        for (size_t need; (need = ZSTD_nextSrcSizeToDecompress(d)) > 0;) {
+            if (need > w->in_size - at) goto cut_short;
+            size_t room = capacity - w->out_size;
+            bool cramped = room < h.blockSizeMax && capacity < most;
+            if (said - (w->out_size - frame_out) < room) room = (size_t)(said - (w->out_size - frame_out)), cramped = false;
+            const size_t made = ZSTD_decompressContinue(d, w->out + w->out_size, room, w->in + at, need);
+            if (ZSTD_isError(made) && ZSTD_getErrorCode(made) == ZSTD_error_dstSize_tooSmall && cramped) {
+                const size_t rest = rest_bound(w, frame_at), far = capacity > most / 8 ? most : capacity * 8;
+                size_t grown = capacity > most / 2 ? most : capacity * 2;
+                if (frame_out + rest > grown) grown = frame_out + rest < far ? frame_out + rest : far;
+                capacity = grown < most ? grown : most;
+                unsigned char *moved = realloc(w->out, capacity + 1);
+                if (!moved) abort();
+                w->out = moved;
+                at = frame_at, w->out_size = frame_out;
+                ZSTD_decompressBegin(d);
+                continue;
+            }
+            if (ZSTD_isError(made)) {
+                whole_fail(w, made, w->in + frame_at, w->in_size - frame_at);
+                return;
+            }
+            at += need;
+            w->out_size += made;
+            if (w->out_size > w->limit) {
                 w->failed = w->too_large = true;
                 return;
             }
-            capacity = capacity > (w->limit + 1) / 2 ? w->limit + 1 : capacity * 2;
-            unsigned char *grown = realloc(w->out, capacity + 1);
-            if (!grown) abort();
-            w->out = grown;
-        }
-        ZSTD_outBuffer out = {w->out, capacity, w->out_size};
-        const size_t left = ZSTD_decompressStream(d, &out, &in);
-        w->out_size = out.pos;
-        if (ZSTD_isError(left)) {
-            whole_fail(w, left, w->in + frame_at, w->in_size - frame_at);
-            return;
-        }
-        if (w->out_size > w->limit) {
-            w->failed = w->too_large = true;
-            return;
-        }
-        if (left == 0) frame_at = in.pos;
-        if (left == 0 && in.pos == in.size) return;
-        if (in.pos == in.size && out.pos < out.size) {
-            w->failed = true;
-            snprintf(w->why, sizeof w->why, "it's cut short");
-            return;
+            /* Its size against what it said, once the blocks are over and before the checksum, as zstd doesn't when the last block is empty. */
+            const bool over = ZSTD_nextSrcSizeToDecompress(d) == 0 || ZSTD_nextInputType(d) == ZSTDnit_checksum;
+            if (over && said != ULLONG_MAX && w->out_size - frame_out != said) {
+                whole_fail(w, (size_t)-ZSTD_error_corruption_detected, NULL, 0);
+                return;
+            }
         }
     }
+    if (at == w->in_size) return;
+cut_short:
+    w->failed = true;
+    snprintf(w->why, sizeof w->why, "it's cut short");
 }
 
 static void decompress_job(void *arg) {

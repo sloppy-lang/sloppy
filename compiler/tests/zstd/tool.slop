@@ -1,13 +1,14 @@
 // What tests/zstd/test.sh runs against the `zstd` tool:
 //
-//   tool decompress IN OUT STEP WINDOW         IN decompressed into OUT, given STEP bytes at a time with a window of WINDOW, or all at once with a STEP of 0
+//   tool decompress IN OUT STEP WINDOW [MAX]   IN decompressed into OUT, given STEP bytes at a time with a window of WINDOW, or all at once with a STEP of 0, to at
+//                                              most MAX bytes, 1 GiB if it isn't given
 //   tool compress IN OUT LEVEL STEP WINDOW     IN compressed into OUT: all at once with a STEP of 0, or STEP bytes at a time, keeping WINDOW bytes if it isn't 0
 import std/zstd
 import std/fs
 
-fn decompress(data: Bytes, out: string, step: int, window: int): Result<void> {
+fn decompress(data: Bytes, out: string, step: int, window: int, max: int): Result<void> {
   if step == 0 {
-    let whole = zstd.decompress(data, maxBytes: 1 << 30) else e { return Err(Error("${e}")) }
+    let whole = zstd.decompress(data, maxBytes: max) else e { return Err(Error("${e}")) }
     return fs.writeBytes(out, whole)
   }
   let d = zstd.decompressor(window: window)
@@ -42,6 +43,6 @@ fn compress(data: Bytes, out: string, level: int, step: int, window: int): Resul
 
 fn main(args: List<string>): Result<void> {
   let data = try fs.readBytes(args[1])
-  if args[0] == "decompress" { return decompress(data, args[2], args[3].toInt() ?? 0, args[4].toInt() ?? (8 << 20)) }
+  if args[0] == "decompress" { return decompress(data, args[2], args[3].toInt() ?? 0, args[4].toInt() ?? (8 << 20), if args.length > 5 { args[5].toInt() ?? (1 << 30) } else { 1 << 30 }) }
   return compress(data, args[2], args[3].toInt() ?? 3, args[4].toInt() ?? 0, args[5].toInt() ?? 0)
 }

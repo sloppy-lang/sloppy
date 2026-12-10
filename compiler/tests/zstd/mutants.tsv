@@ -1,0 +1,12 @@
+# For tests/mutate.sh, with what tests/zstd/zstd.slop checks of `zstd.decompress` for frames that don't say their size: decoded a block at a time into the result,
+# which grows and has the frame decoded again from its start, up to `maxBytes` and a block; what a frame says it holds against what it does; and a window larger
+# than zstd allows. From compiler/:
+#   tests/mutate.sh --timeout 600 tests/zstd/mutants.tsv -- bash -c 'mkdir -p build && flock /tmp/sloppy-build.lock odin build src -out:build/sloppy -debug && build/sloppy test tests/zstd/zstd.slop'
+never_grows	compiler/lib/sl_zstd.c	== ZSTD_error_dstSize_tooSmall && cramped) {	== ZSTD_error_dstSize_tooSmall && false) {
+again_from_where_it_ran_out	compiler/lib/sl_zstd.c	                at = frame_at, w->out_size = frame_out;	                w->out_size = frame_out;
+again_after_what_it_made	compiler/lib/sl_zstd.c	                at = frame_at, w->out_size = frame_out;	                at = frame_at;
+no_block_past_the_limit	compiler/lib/sl_zstd.c	const size_t most = w->limit + 1 + ZSTD_BLOCKSIZE_MAX;	const size_t most = w->limit + 1;
+a_byte_past_the_limit	compiler/lib/sl_zstd.c	            if (w->out_size > w->limit) {	            if (w->out_size > w->limit + 1) {
+room_past_what_it_says	compiler/lib/sl_zstd.c	if (said - (w->out_size - frame_out) < room) room	if (0) room
+size_not_checked	compiler/lib/sl_zstd.c	if (over && said != ULLONG_MAX && w->out_size - frame_out != said) {	if (0) {
+any_window	compiler/lib/sl_zstd.c	if (!fits && h.frameType == ZSTD_frame && h.dictID == 0	if (0 && h.frameType == ZSTD_frame && h.dictID == 0

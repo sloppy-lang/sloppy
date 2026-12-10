@@ -30,7 +30,7 @@ fn levelChecked(level: int): int {
 }
 
 // `data` decompressed. `maxBytes` caps the result; past it, this returns `TooLarge`. It's required because a few kilobytes can decompress to gigabytes.
-// It runs on another thread, so a big one doesn't hold up other tasks. As all of it is held anyway, a frame may have a window up to `maxBytes`.
+// It runs on another thread, so a big one doesn't hold up other tasks. The result is the only window it needs, so a frame may ask for any and has none set aside.
 pub fn decompress(data: Bytes, maxBytes: int): Result<Bytes, Failure> {
   let out = sl_zstd_decompress(data, maxBytes) else {
     if sl_zstd_too_large() { return Err(TooLarge { max: maxBytes }) }

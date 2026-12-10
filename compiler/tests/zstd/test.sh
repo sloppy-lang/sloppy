@@ -139,6 +139,25 @@ zstd_flavour() { # sanitize or release: the tests in zstd.slop, then the tool's 
     check "$flavour: and read with that" cmp -s "$work/$flavour.back" "$work/in/mixed"
     "$tool" decompress "$work/$flavour.long" "$work/$flavour.back" 0 0 2>"$work/$flavour.err"
     check "$flavour: and all at once, as all of it is held anyway" cmp -s "$work/$flavour.back" "$work/in/mixed"
+
+    # All at once, in 400 MB of address space, which the sanitizers can't run in, and with the stack's limit at 8 MiB, as a larger one that isn't unlimited is
+    # set aside for each thread: frames that ask for windows of 2 GiB and 128 MiB are read with nothing set aside for them, ten bytes with `maxBytes: 100`, and
+    # what --long=27 and --ultra -22 --long=31 make from a pipe with `maxBytes` its size.
+    if [ "$flavour" = release ]; then
+        printf '\x28\xb5\x2f\xfd\x00\xa8\x09\x00\x00\x78' >"$work/$flavour.2g"
+        (ulimit -s 8192 && ulimit -v 400000 && "$tool" decompress "$work/$flavour.2g" "$work/$flavour.back" 0 0 100) >"$work/$flavour.err" 2>&1
+        is "$flavour: a frame that asks for a 2 GiB window is read in 400 MB" x "$(cat "$work/$flavour.back" "$work/$flavour.err" 2>&1)"
+        size=$(stat -c %s "$work/in/mixed")
+        zstd -q --ultra -22 --long=31 -c <"$work/in/mixed" >"$work/$flavour.long31"
+        for made in "long --long=27" "long31 --ultra -22 --long=31"; do
+            read -r long how <<<"$made"
+            rm -f "$work/$flavour.back"
+            (ulimit -s 8192 && ulimit -v 400000 && "$tool" decompress "$work/$flavour.$long" "$work/$flavour.back" 0 0 "$size") >"$work/$flavour.err" 2>&1
+            check "$flavour: what zstd $how makes from a pipe is read in 400 MB, with \`maxBytes\` its size" cmp -s "$work/$flavour.back" "$work/in/mixed"
+            "$tool" decompress "$work/$flavour.$long" "$work/$flavour.back" 0 0 "$((size - 1))" >"$work/$flavour.err" 2>&1
+            check "$flavour: and is too large for a byte less" grep -q 'it comes to more than' "$work/$flavour.err"
+        done
+    fi
 }
 
 part_tar() {

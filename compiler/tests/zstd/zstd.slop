@@ -169,6 +169,33 @@ test "a frame that needs more than its window" {
   assert said(inPieces(packed, 65536, window: (1 << 20) - 1)) == "a frame in it needs a window of 1048576 bytes, more than the 1048575 it's allowed: `window: 1048576` takes it"
   // All at once, it's held anyway, so the window doesn't count.
   assert zstd.decompress(packed, maxBytes: data.length) == Ok(data)
+  // The result is its window, so a frame may ask for any window zstd allows and nothing is set aside for it: ten bytes that ask for 2 GiB make their byte.
+  let asking = (window: int) => Bytes.new([0x28, 0xB5, 0x2F, 0xFD, 0x00, window, 0x09, 0x00, 0x00, 0x78]) // no size, the window, and one raw block of `x`
+  for window in [0x00, 0x68, 0x69, 0x80, 0xA8] { assert zstd.decompress(asking(window), maxBytes: 100) == Ok(Bytes("x")) } // 1 KiB, 8, 9 and 128 MiB, 2 GiB
+  assert said(zstd.decompress(asking(0xA9), maxBytes: 1 << 30)) == "a frame in it needs a larger window than zstd allows" // 2.25 GiB
+  assert said(zstd.decompress(asking(0xA8), maxBytes: 0)) == "too large"
+  let skipped = Bytes.new([0x50, 0x2A, 0x4D, 0x18, 0x03, 0x00, 0x00, 0x00, 1, 2, 3])
+  let row = Bytes.join([asking(0x00), skipped, asking(0xA8), asking(0xA8), zstd.compress(HELLO)]) // with a size and without, and one that says nothing
+  assert zstd.decompress(row, maxBytes: 8) == Ok(Bytes("xxxhello"))
+  assert said(zstd.decompress(row, maxBytes: 7)) == "too large"
+  // One that says a size and asks for more than zstd allows is read straight into the result, as it was before; what it says has to be what it holds.
+  let sized = Bytes.new([0x28, 0xB5, 0x2F, 0xFD, 0x80, 0xA9, 0x01, 0x00, 0x00, 0x00, 0x09, 0x00, 0x00, 0x78]) // a size of 1 in four bytes, and 2.25 GiB
+  assert zstd.decompress(Bytes.join([sized, asking(0x00)]), maxBytes: 2) == Ok(Bytes("xx"))
+  let saysTwo = Bytes.new([0x28, 0xB5, 0x2F, 0xFD, 0x20, 0x02, 0x09, 0x00, 0x00, 0x78])
+  let saysOneHoldsNone = Bytes.new([0x28, 0xB5, 0x2F, 0xFD, 0x20, 0x01, 0x01, 0x00, 0x00])
+  let saysOneHoldsMore = Bytes.new([0x28, 0xB5, 0x2F, 0xFD, 0x80, 0x00, 0x01, 0x00, 0x00, 0x00, 0x22, 0x03, 0x00, 0x78, 0x01, 0x00, 0x00]) // 100 of `x`, more than `maxBytes` too, then the end
+  for wrong in [saysTwo, saysOneHoldsNone, saysOneHoldsMore] { assert said(zstd.decompress(Bytes.join([wrong, asking(0x00)]), maxBytes: 50)) == "it's damaged" }
+  // A frame that makes more than there was room for is decoded again from its start, into a result that's larger. Its repeats are 50000 bytes back, across
+  // where the room ran out the first time.
+  let pieces = MutList.empty<Bytes>()
+  let piece = noise(50000, 3)
+  for _ in 0..40 { pieces.push(piece) }
+  let repeated = Bytes.join(pieces.freeze())
+  let once = made(zstd.compressor(level: 1, window: Some(1 << 20)), repeated, [])
+  assert once.length * 32 < repeated.length
+  assert zstd.decompress(once, maxBytes: repeated.length) == Ok(repeated)
+  assert said(zstd.decompress(once, maxBytes: repeated.length - 1)) == "too large"
+  assert zstd.decompress(Bytes.join([once, once]), maxBytes: 2 * repeated.length) == Ok(Bytes.join([repeated, repeated]))
   // The repeat is 300000 bytes back, so a 256 KiB window can't make this, and the compressor didn't try.
   let small = made(zstd.compressor(level: 1, window: Some(1 << 18)), data, [100000])
   assert small.length > packed.length + 200000
@@ -191,6 +218,10 @@ test "the limit" {
   // The same frame with no size, the slow way.
   let unsized = made(zstd.compressor(window: Some(1 << 20)), mib, [])
   assert said(zstd.decompress(unsized, maxBytes: (1 << 20) - 1)) == "too large"
+  for limit in [1000000, 1048000] { // where a block of it would go past the limit, and where it goes past it by little
+    assert said(zstd.decompress(unsized, maxBytes: limit)) == "too large"
+    assert said(zstd.decompress(bomb, maxBytes: limit)) == "too large"
+  }
   assert zstd.decompress(unsized, maxBytes: 1 << 20).map(d => d.length) == Ok(1 << 20)
   let d = zstd.decompressor(maxBytes: Some(100000))
   d.add(bomb)
