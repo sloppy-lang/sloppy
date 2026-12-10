@@ -74,6 +74,8 @@ typedef struct Slot {
     size_t received, head_size;
     bool answering, no_updates, went_away;
     bool counted; /* as one of what's open, which it stops being just before its answer ends, as that's when a client will think so */
+    /* A slot is free once its `id` is 0, which it is from just before its stream's end is written (see `ended`): a client can start another stream as soon as
+     * it has that end, and the slot is there for it. */
     Since since;
     char method[16], path[256];
     char head[2048]; /* what was asked with, a field to a line */
@@ -234,12 +236,12 @@ static bool frame(Conn *c, uint32_t length, int type, int flags, uint32_t stream
     return sent;
 }
 
-static void uncount(Conn *c, uint32_t stream);
+static void ended(Conn *c, uint32_t stream);
 
-/* A stream this resets is no longer one of what's open from just before the reset goes, as an answer's end is: see `headers`. */
+/* A stream this resets has ended from just before the reset goes, as an answer's end has: see `headers`. */
 static bool frame_u32(Conn *c, int type, uint32_t stream, uint32_t value) {
     const uint8_t payload[4] = {(uint8_t)(value >> 24), (uint8_t)(value >> 16), (uint8_t)(value >> 8), (uint8_t)value};
-    if (type == H2_RST_STREAM && stream) uncount(c, stream);
+    if (type == H2_RST_STREAM && stream) ended(c, stream);
     return frame(c, 4, type, 0, stream, payload, 4);
 }
 
@@ -276,9 +278,9 @@ static void field_n(Block *b, const char *name, const char *value, size_t value_
 
 static void field(Block *b, const char *name, const char *value) { field_n(b, name, value, strlen(value)); }
 
-/* An answer that ends here is no longer one of what's open from just before its end goes, as the client can start another as soon as it has it. */
+/* An answer that ends here has ended from just before its end goes, as the client can start another as soon as it has it: see `ended`. */
 static bool headers(Conn *c, uint32_t stream, const Block *b, bool end) {
-    if (end) uncount(c, stream);
+    if (end) ended(c, stream);
     return frame(c, (uint32_t)b->len, H2_HEADERS, H2_END_HEADERS | (end ? H2_END_STREAM : 0), stream, b->bytes, b->len);
 }
 
@@ -319,7 +321,7 @@ static bool data(Conn *c, uint32_t stream, const char *body, size_t len, bool en
         s->window -= room;
         pthread_mutex_unlock(&c->state);
         const bool last = sent + (size_t)room == len;
-        if (last && end) uncount(c, stream);
+        if (last && end) ended(c, stream);
         if (!frame(c, (uint32_t)room, H2_DATA, last && end ? H2_END_STREAM : 0, stream, body + sent, (size_t)room)) return false;
         sent += (size_t)room;
     } while (sent < len);
@@ -425,6 +427,7 @@ static void fuzz_answer(Conn *c, uint32_t stream, uint64_t n) {
         memcpy(wire + len + 9, "12345678", 8);
         len += 17;
     }
+    ended(c, stream);
     h2_write_head(wire + len, 5, H2_DATA, H2_END_STREAM, stream);
     memcpy(wire + len + 9, "hello", 5);
     len += 14;
@@ -470,6 +473,22 @@ static void uncount(Conn *c, uint32_t stream) {
     if (s && s->counted) {
         s->counted = false;
         c->open--;
+    }
+    pthread_mutex_unlock(&c->state);
+}
+
+/* A stream whose end, or reset, is about to be written: no longer one of what's open, and its slot free, so that a stream the client starts once it has the
+ * end finds one. Whatever goes on answering it has nothing more to send on it, and what the client still sends for it is taken as for a stream that's gone.
+ * Every write that ends a stream comes after this. */
+static void ended(Conn *c, uint32_t stream) {
+    pthread_mutex_lock(&c->state);
+    Slot *s = slot_of(c, stream);
+    if (s) {
+        if (s->counted) c->open--;
+        s->counted = false;
+        s->id = 0;
+        s->live = NULL; /* its answer's, which frees it */
+        pthread_cond_broadcast(&c->changed);
     }
     pthread_mutex_unlock(&c->state);
 }
@@ -576,7 +595,7 @@ static void answer(Conn *c, uint32_t stream, const char *method, const char *pat
          * came. */
         if (head_only(c, stream, since, true, false)) {
             const bool came = wait_as(when, since);
-            uncount(c, stream);
+            ended(c, stream);
             limit_coming(c, limit);
             uint8_t wire[64];
             h2_write_head(wire, 4, H2_DATA, H2_END_STREAM, stream);
@@ -628,7 +647,7 @@ static void answer(Conn *c, uint32_t stream, const char *method, const char *pat
         /* The end of this stream and SETTINGS with another limit, in one write, so the client reads both at once. A status of 504 says what it waited for
          * never came. */
         const bool came = wait_as(when, since);
-        uncount(c, stream);
+        ended(c, stream);
         limit_coming(c, limit);
         field(b, ":status", came ? "200" : "504");
         field(b, "content-length", "0");
@@ -680,6 +699,7 @@ static void answer(Conn *c, uint32_t stream, const char *method, const char *pat
         uint8_t body[64] = {40, 'd', 'a', 't', 'a'};
         frame(c, 45, H2_DATA, H2_PADDED, stream, body, 45);
         uint8_t only_padding[8] = {7};
+        ended(c, stream);
         frame(c, 8, H2_DATA, H2_PADDED | H2_END_STREAM, stream, only_padding, 8);
     } else if (strcmp(path, "/continued") == 0) {
         field(b, ":status", "200");
@@ -750,6 +770,7 @@ static void answer(Conn *c, uint32_t stream, const char *method, const char *pat
             len += 9 + piece;
             at += piece;
         }
+        ended(c, stream);
         put(c, all, len);
         free(all);
     } else if (strcmp(path, "/upper-header") == 0) {
@@ -914,7 +935,7 @@ static void answer(Conn *c, uint32_t stream, const char *method, const char *pat
         field(b, ":status", "200");
         if (headers(c, stream, b, false)) {
             wait_as(when, since);
-            uncount(c, stream);
+            ended(c, stream);
             uint8_t wire[H2_FRAME_HEAD + 4];
             h2_write_head(wire, 4, H2_DATA, H2_END_STREAM, stream);
             memcpy(wire + H2_FRAME_HEAD, "done", 4);
@@ -1174,6 +1195,7 @@ static void answer(Conn *c, uint32_t stream, const char *method, const char *pat
         /* The end of this stream and the first five bytes of a PING, in one record, and the rest of it a moment later. */
         uint8_t wire[64];
         field(b, ":status", "200");
+        ended(c, stream);
         h2_write_head(wire, (uint32_t)b->len, H2_HEADERS, H2_END_HEADERS | H2_END_STREAM, stream);
         memcpy(wire + 9, b->bytes, b->len);
         uint8_t ping[17];
@@ -1504,21 +1526,26 @@ static void *serve(void *arg) {
                 if (!over && c->open > count_peak) count_peak = c->open;
                 if (over) count_over++;
                 pthread_mutex_unlock(&counts);
+                /* Decoded even when it's turned away, as the table it changes is the connection's. */
                 Slot scratch = {0};
                 const bool broken = hpack_decode(&c->decoder, block.bytes, block.len, on_field, s ? s : &scratch) != NULL;
                 const bool ends = block.ends_stream;
+                const uint32_t id = block.stream;
                 h2_block_reset(&block);
-                if (broken || !s) {
+                if (broken) {
                     pthread_mutex_unlock(&c->state);
                     usable = false;
                     break;
                 }
-                if (over) {
-                    const uint32_t refused = s->id;
-                    s->id = 0;
-                    c->open--;
+                /* Past the limit, or with every slot held by a stream that hasn't ended: turned away as never looked at, which a client can send again,
+                 * and the rest of the connection goes on, as a server with no room for one more stream does. */
+                if (over || !s) {
+                    if (s) {
+                        s->id = 0;
+                        c->open--;
+                    }
                     pthread_mutex_unlock(&c->state);
-                    frame_u32(c, H2_RST_STREAM, refused, H2_REFUSED_STREAM);
+                    frame_u32(c, H2_RST_STREAM, id, H2_REFUSED_STREAM);
                     continue;
                 }
                 pthread_mutex_lock(&events_lock);
