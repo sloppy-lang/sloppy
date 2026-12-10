@@ -8466,13 +8466,13 @@ held_hidden :: proc(info: ^Named_Info) -> bool {
 // What an `opaque` type that hides what it holds offers instead: its methods that give what it holds, as an opaque record's private field is
 // shown by a method of the same name, or else `otherwise`. One whose body is `return self.value` gives it, and when there's one, only those are
 // named. Failing that, one of no arguments that returns the type of what it holds might, though not for a primitive: a `Duration`'s
-// `.nanosOfSecond()` is an `int` too, and isn't what it holds.
+// `.nanosOfSecond()` is an `int` too, and isn't what it holds. One named with a `$`, as a `Uuid`'s `$toColumn`, is the compiler's to call.
 @(private = "file")
 held_help :: proc(info: ^Named_Info, otherwise: string) -> string {
 	gives := make([dynamic]string, context.temp_allocator)
 	typed := make([dynamic]string, context.temp_allocator)
 	for name, m in info.methods {
-		if !m.has_self || len(m.params) > 0 || m.ret == nil || m.decl == nil || !(m.decl.is_pub || info.is_prelude) || names_internal(name) do continue
+		if !m.has_self || len(m.params) > 0 || m.ret == nil || m.decl == nil || !(m.decl.is_pub || info.is_prelude) || names_internal(name) || strings.has_prefix(name, "$") do continue
 		if info.base == nil || !types_equal(m.ret, info.base) do continue
 		append(returns_held(m.decl, info.type_decl) ? &gives : &typed, fmt.tprintf("`.%s()`", name))
 	}
