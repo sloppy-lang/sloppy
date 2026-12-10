@@ -80,16 +80,20 @@ start_rev() {
     NET_TLS_REV=$(port_of "$work/rev.out")
 }
 # Types four lines to the client once it's there, a line at a time as each has to be read by itself, with a change of keys between them: one that asks the client
-# to change its own too, one that doesn't, and two at once.
+# to change its own too, one that doesn't, and two at once. The client is there once tls.slop is built and has got to that test, which on a busy machine can be
+# minutes, so this waits until it's there or tls.slop has finished without it.
 type_lines() {
-    within 60 grep -q '^ready$' "$work/keys.out" || return 1
+    until grep -q '^ready$' "$work/keys.out"; do
+        [ -e "$work/keys_done" ] && return 1
+        sleep 0.05
+    done
     for line in one K two k three K K four; do
         printf '%s\n' "$line" >&7
         sleep 0.2
     done
 }
 start_keys() {
-    rm -f "$work/typed"
+    rm -f "$work/typed" "$work/keys_done"
     mkfifo "$work/typed"
     openssl s_server -accept 127.0.0.1:0 -cert "$work/cert.pem" -key "$work/key.pem" -msg <"$work/typed" >"$work/keys.out" 2>&1 &
     started+=($!)
@@ -156,6 +160,7 @@ for flavour in ${SLOPPY_NET_FLAVOURS:---sanitize --release}; do
     $tls || continue
     if start_keys; then
         run_tests "$flavour" tls.slop 10
+        : >"$work/keys_done"
         wait "$typing" 2>/dev/null
         exec 7>&-
         # Five connections a round, three rounds, to the server that reads late. Two of them closed without reading, which drops what the server sent unread rather
