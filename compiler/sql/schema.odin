@@ -166,6 +166,7 @@ create_table :: proc(cat: ^Catalog, body: json.Value, errors: ^[dynamic]Error) {
 	r := new(Relation)
 	r.schema, r.name, r.kind = schema, name, 'r'
 	cat.relations[rel_key(schema, name)] = r
+	note_name(&cat.relation_names, schema, name)
 
 	// A parent's unique keys don't span its children, so they can't pin a row down any more.
 	for parent in as_list(field(body, "inhRelations")) {
@@ -177,13 +178,14 @@ create_table :: proc(cat: ^Catalog, body: json.Value, errors: ^[dynamic]Error) {
 		}
 	}
 
+	pending := make([dynamic]Pending_Constraint, context.temp_allocator)
 	for item in as_list(field(body, "tableElts")) {
 		kind, element := node(item)
 		switch kind {
 		case "ColumnDef":
-			add_column_def(cat, r, element)
+			add_column_def(cat, r, element, &pending)
 		case "Constraint":
-			add_constraint(cat, r, element, "")
+			append(&pending, Pending_Constraint{element, "", {}})
 		case "TableLikeClause":
 			_, source_range := node(field(element, "relation"))
 			if source_range == nil do source_range = field(element, "relation")
@@ -198,13 +200,87 @@ create_table :: proc(cat: ^Catalog, body: json.Value, errors: ^[dynamic]Error) {
 			}
 		}
 	}
+	add_constraints(cat, r, pending[:])
 
 	t := declare_type(cat, name, 'C', 'c')
 	t.fields = r.columns[:]
 }
 
+// A constraint of a `create table` or an `alter table`, and the column it's written on, or "" for the table's own.
 @(private = "file")
-add_column_def :: proc(cat: ^Catalog, r: ^Relation, element: json.Value) {
+Pending_Constraint :: struct {
+	constraint: json.Value,
+	column:     string,
+	after:      Deferral,
+}
+
+// What a column's constraint says after it, as words of their own: `unique deferrable initially deferred`.
+@(private = "file")
+Deferral :: bit_set[enum {
+	Deferrable,
+	Deferred,
+}]
+
+// The order PostgreSQL makes them in, and so names them in: checks with the table, then the primary key, then unique keys and exclusion
+// constraints as written, then foreign keys, so a foreign key to the table's own key finds it wherever it's written. Two keys that make the
+// same index are one.
+@(private = "file")
+add_constraints :: proc(cat: ^Catalog, r: ^Relation, pending: []Pending_Constraint) {
+	first_key := len(r.unique_keys)
+	phase :: proc(contype: string) -> int {
+		switch contype {
+		case "CONSTR_PRIMARY": return 1
+		case "CONSTR_UNIQUE", "CONSTR_EXCLUSION": return 2
+		case "CONSTR_FOREIGN": return 3
+		}
+		return 0
+	}
+	for step in 0 ..= 3 {
+		for p in pending {
+			if phase(text_of(p.constraint, "contype")) != step do continue
+			if (step == 1 || step == 2) && merge_same_key(cat, r, p, first_key) do continue
+			add_constraint(cat, r, p.constraint, p.column, p.after)
+		}
+	}
+}
+
+// A key written in the same statement as one before it that makes the same index is that one, and takes its name if it has none of its own,
+// as `transformIndexConstraints` does: the same columns in the same order, the same `include`, `nulls not distinct` and deferral.
+@(private = "file")
+merge_same_key :: proc(cat: ^Catalog, r: ^Relation, p: Pending_Constraint, first_key: int) -> bool {
+	contype := text_of(p.constraint, "contype")
+	if contype == "CONSTR_EXCLUSION" || text_of(p.constraint, "indexname") != "" do return false
+	columns := key_columns_of(p.constraint, p.column)
+	include := names_of(field(p.constraint, "including"))
+	nulls := flag_of(p.constraint, "nulls_not_distinct")
+	deferrable := .Deferrable in p.after || flag_of(p.constraint, "deferrable")
+	deferred := .Deferred in p.after || flag_of(p.constraint, "initdeferred")
+	for &key in r.unique_keys[first_key:] {
+		if !slice.equal(key.columns, columns) || !slice.equal(key.include, include) || key.nulls_not_distinct != nulls || key.deferrable != deferrable || key.deferred != deferred do continue
+		// A primary key is made before the rest, so it's never the later one.
+		if contype == "CONSTR_PRIMARY" do return false
+		given := text_of(p.constraint, "conname")
+		if !key.named && given != "" {
+			forget_key(cat, r, key)
+			key.name, key.named = given, true
+			note_name(&cat.relation_names, r.schema, key.name)
+			note_name(&cat.constraint_names, r.schema, key.name)
+		}
+		return true
+	}
+	return false
+}
+
+// A key's columns: those it lists, or the one it's written on.
+@(private = "file")
+key_columns_of :: proc(constraint: json.Value, column: string) -> []string {
+	columns := names_of(field(constraint, "keys"))
+	if len(columns) == 0 && column != "" do return slice.clone([]string{column})
+	return columns
+}
+
+@(private = "file")
+add_column_def :: proc(cat: ^Catalog, r: ^Relation, element: json.Value, pending: ^[dynamic]Pending_Constraint) {
 	type, serial := type_name(field(element, "typeName"))
 	column := Column{name = text_of(element, "colname"), type = type}
 	column.precision, column.scale = numeric_mods(field(element, "typeName"), type)
@@ -217,28 +293,51 @@ add_column_def :: proc(cat: ^Catalog, r: ^Relation, element: json.Value) {
 	if t := cat.types[type]; t != nil && t.not_null do column.not_null = true
 	if flag_of(element, "is_not_null") do column.not_null = true
 	append(&r.columns, column)
+	sequence := serial
 	for item in as_list(field(element, "constraints")) {
 		_, constraint := node(item)
-		add_constraint(cat, r, constraint, column.name)
+		switch text_of(constraint, "contype") {
+		case "CONSTR_IDENTITY":
+			sequence = true
+		// Said of the constraint before it, as words of their own.
+		case "CONSTR_ATTR_DEFERRABLE":
+			if len(pending) > 0 do pending[len(pending) - 1].after += {.Deferrable}
+			continue
+		case "CONSTR_ATTR_DEFERRED":
+			if len(pending) > 0 do pending[len(pending) - 1].after += {.Deferred}
+			continue
+		case "CONSTR_ATTR_NOT_DEFERRABLE", "CONSTR_ATTR_IMMEDIATE":
+			continue
+		}
+		append(pending, Pending_Constraint{constraint, column.name, {}})
+	}
+	// A serial or identity column's sequence is `table_column_seq`, in `pg_class`, made before the table.
+	if sequence {
+		name, _, _ := choose_name(cat, r.schema, r.name, column.name, "seq", true, false)
+		note_name(&cat.relation_names, r.schema, name)
+		append(&r.sequences, name)
 	}
 }
 
-// PostgreSQL's choice of name when a constraint isn't given one.
+// The name of a key, a check or a foreign key: the one the schema gives, or the one PostgreSQL chooses (see names.odin). A key's index is in
+// `pg_class` under its name too.
 @(private = "file")
-constraint_name :: proc(r: ^Relation, given: string, columns: []string, suffix: string) -> string {
-	if given != "" do return given
-	// A table's own check names no column, as it can read several.
-	if suffix == "pkey" || len(columns) == 0 do return strings.concatenate({r.name, "_", suffix})
-	return strings.concatenate({r.name, "_", strings.join(columns, "_"), "_", suffix})
+constraint_name :: proc(cat: ^Catalog, r: ^Relation, given, name2, label: string, index: bool) -> string {
+	name := given
+	if name == "" do name, _, _ = choose_name(cat, r.schema, r.name, name2, label, index, true)
+	note_name(&cat.constraint_names, r.schema, name)
+	if index do note_name(&cat.relation_names, r.schema, name)
+	return name
 }
 
 @(private = "file")
-add_constraint :: proc(cat: ^Catalog, r: ^Relation, constraint: json.Value, on_column: string) {
+add_constraint :: proc(cat: ^Catalog, r: ^Relation, constraint: json.Value, on_column: string, after: Deferral) {
 	column := on_column != "" ? find_column(r, on_column) : nil
 	own := on_column != "" ? []string{on_column} : nil
-	key_columns := names_of(field(constraint, "keys"))
-	if len(key_columns) == 0 do key_columns = own
+	key_columns := key_columns_of(constraint, on_column)
 	given := text_of(constraint, "conname")
+	deferrable := .Deferrable in after || flag_of(constraint, "deferrable")
+	deferred := .Deferred in after || flag_of(constraint, "initdeferred")
 	switch text_of(constraint, "contype") {
 	case "CONSTR_NOTNULL":
 		if column != nil do column.not_null = true
@@ -255,13 +354,42 @@ add_constraint :: proc(cat: ^Catalog, r: ^Relation, constraint: json.Value, on_c
 		for name in key_columns {
 			if c := find_column(r, name); c != nil do c.not_null = true
 		}
-		append(&r.unique_keys, Key{constraint_name(r, given, nil, "pkey"), slice.clone(key_columns)})
+		if index := text_of(constraint, "indexname"); index != "" {
+			using_index(cat, r, index, given, true)
+			return
+		}
+		include := names_of(field(constraint, "including"))
+		name := constraint_name(cat, r, given, "", "pkey", true)
+		append(&r.unique_keys, Key{name = name, columns = slice.clone(key_columns), primary = true, include = include, deferrable = deferrable, deferred = deferred, named = given != ""})
 	case "CONSTR_UNIQUE":
-		append(&r.unique_keys, Key{constraint_name(r, given, key_columns, "key"), slice.clone(key_columns)})
+		if index := text_of(constraint, "indexname"); index != "" {
+			using_index(cat, r, index, given, false)
+			return
+		}
+		include := names_of(field(constraint, "including"))
+		all := make([dynamic]string, context.temp_allocator)
+		append(&all, ..key_columns)
+		append(&all, ..include)
+		name := constraint_name(cat, r, given, index_name_addition(all[:]), "key", true)
+		append(&r.unique_keys, Key{name = name, columns = slice.clone(key_columns), include = include, nulls_not_distinct = flag_of(constraint, "nulls_not_distinct"), deferrable = deferrable, deferred = deferred, named = given != ""})
+	case "CONSTR_EXCLUSION":
+		// Not a key a statement is typed by, but its name and its index's are taken.
+		columns := make([dynamic]string, context.temp_allocator)
+		for pair in as_list(field(constraint, "exclusions")) {
+			if parts := as_list(pair); len(parts) > 0 {
+				_, element := node(parts[0])
+				name, _ := index_column_name(element)
+				append(&columns, name)
+			}
+		}
+		append(&r.exclusions, constraint_name(cat, r, given, index_name_addition(columns[:]), "excl", true))
 	case "CONSTR_CHECK":
 		calls := make([dynamic]Check_Call)
 		check_calls(field(constraint, "raw_expr"), &calls)
-		append(&r.checks, Check{constraint_name(r, given, own != nil ? own : {}, "check"), slice.clone(own), calls[:], check_null_free(field(constraint, "raw_expr")), flag_of(constraint, "skip_validation")})
+		// Named after the one column it reads, wherever it's written, or after none.
+		reads, whole_row, _ := check_reads(r, field(constraint, "raw_expr"))
+		name := constraint_name(cat, r, given, len(reads) == 1 && !whole_row ? reads[0] : "", "check", false)
+		append(&r.checks, Check{name = name, columns = slice.clone(own), calls = calls[:], null_free = check_null_free(field(constraint, "raw_expr")), unvalidated = flag_of(constraint, "skip_validation"), reads = reads, named = given != ""})
 	case "CONSTR_FOREIGN":
 		fk_columns := names_of(field(constraint, "fk_attrs"))
 		if len(fk_columns) == 0 do fk_columns = own
@@ -272,7 +400,7 @@ add_constraint :: proc(cat: ^Catalog, r: ^Relation, constraint: json.Value, on_c
 		if len(targets) == 0 {
 			if pointed := cat.relations[target]; pointed != nil {
 				for key in pointed.unique_keys {
-					if strings.has_suffix(key.name, "_pkey") {
+					if key.primary {
 						targets = key.columns
 						break
 					}
@@ -281,12 +409,37 @@ add_constraint :: proc(cat: ^Catalog, r: ^Relation, constraint: json.Value, on_c
 		}
 		action := text_of(constraint, "fk_del_action")
 		append(&r.foreign_keys, Foreign_Key{
-			name      = constraint_name(r, given, fk_columns, "fkey"),
+			name      = constraint_name(cat, r, given, index_name_addition(fk_columns), "fkey", false),
 			columns   = slice.clone(fk_columns),
 			target    = target,
 			targets   = slice.clone(targets),
 			restricts = action == "" || action == "a" || action == "r",
+			deferrable = deferrable,
+			deferred  = deferred,
+			named     = given != "",
 		})
+	}
+}
+
+// `alter table ... add constraint name unique using index index`: the unique index becomes the key, and takes the constraint's name if it's
+// given one, as PostgreSQL renames the index to it.
+@(private = "file")
+using_index :: proc(cat: ^Catalog, r: ^Relation, index, given: string, primary: bool) {
+	for &key in r.unique_keys {
+		if key.name != index || !key.index_only do continue
+		key.index_only, key.primary = false, primary
+		if given != "" && given != index {
+			note_name(&cat.relation_names, r.schema, index, -1)
+			key.name, key.named = given, true
+			note_name(&cat.relation_names, r.schema, given)
+		}
+		note_name(&cat.constraint_names, r.schema, key.name)
+		if primary {
+			for name in key.columns {
+				if c := find_column(r, name); c != nil do c.not_null = true
+			}
+		}
+		return
 	}
 }
 
@@ -320,15 +473,17 @@ alter_table :: proc(cat: ^Catalog, body: json.Value, errors: ^[dynamic]Error) {
 	range := field(body, "relation")
 	r := find_relation(cat, text_of(range, "schemaname"), text_of(range, "relname"))
 	if r == nil do return // IF EXISTS, or a table this schema doesn't declare
+	// What it adds, which PostgreSQL makes after the rest, in the order `create table` would.
+	pending := make([dynamic]Pending_Constraint, context.temp_allocator)
 	for item in as_list(field(body, "cmds")) {
 		_, cmd := node(item)
 		name := text_of(cmd, "name")
 		definition := field(cmd, "def")
 		switch text_of(cmd, "subtype") {
 		case "AT_AddColumn":
-			if _, column_def := node(definition); column_def != nil do add_column_def(cat, r, column_def)
+			if _, column_def := node(definition); column_def != nil do add_column_def(cat, r, column_def, &pending)
 		case "AT_DropColumn":
-			remove_column(r, name)
+			remove_column(cat, r, name)
 		case "AT_AlterColumnType":
 			if column := find_column(r, name); column != nil {
 				_, column_def := node(definition)
@@ -374,15 +529,19 @@ alter_table :: proc(cat: ^Catalog, body: json.Value, errors: ^[dynamic]Error) {
 			if column := find_column(r, name); column != nil {
 				column.has_default = true
 				column.not_null = true
+				sequence, _, _ := choose_name(cat, r.schema, r.name, name, "seq", true, false)
+				note_name(&cat.relation_names, r.schema, sequence)
+				append(&r.sequences, sequence)
 			}
 		case "AT_AddConstraint":
-			if _, constraint := node(definition); constraint != nil do add_constraint(cat, r, constraint, "")
+			if _, constraint := node(definition); constraint != nil do append(&pending, Pending_Constraint{constraint, "", {}})
 		case "AT_DropConstraint":
-			remove_constraint(r, name)
+			remove_constraint(cat, r, name)
 		case "AT_ValidateConstraint":
 			for &check in r.checks do if check.name == name do check.unvalidated = false
 		}
 	}
+	add_constraints(cat, r, pending[:])
 	if t := cat.types[r.name]; t != nil do t.fields = r.columns[:]
 }
 
@@ -400,16 +559,39 @@ alter_children :: proc(r: ^Relation, altered: Column, depth: int) {
 }
 
 @(private = "file")
-remove_column :: proc(r: ^Relation, name: string) {
+remove_column :: proc(cat: ^Catalog, r: ^Relation, name: string) {
 	for column, i in r.columns {
 		if column.name == name {
 			ordered_remove(&r.columns, i)
 			break
 		}
 	}
-	// A dropped column takes its keys with it.
+	// A dropped column takes with it every index and constraint that reads it, a check of the table's whatever else it reads.
 	for i := len(r.unique_keys) - 1; i >= 0; i -= 1 {
-		if slice.contains(r.unique_keys[i].columns, name) do ordered_remove(&r.unique_keys, i)
+		key := r.unique_keys[i]
+		if slice.contains(key.columns, name) || slice.contains(key.include, name) {
+			forget_key(cat, r, key)
+			ordered_remove(&r.unique_keys, i)
+		}
+	}
+	// What a partial or expression index reads is in its `columns`, its `where` too, and a partial one is in `partial_keys` by the same name.
+	for i := len(r.other_unique) - 1; i >= 0; i -= 1 {
+		index := r.other_unique[i]
+		if !slice.contains(index.columns, name) do continue
+		forget_key(cat, r, index)
+		ordered_remove(&r.other_unique, i)
+		for j := len(r.partial_keys) - 1; j >= 0; j -= 1 do if r.partial_keys[j].name == index.name do ordered_remove(&r.partial_keys, j)
+	}
+	for i := len(r.plain_indexes) - 1; i >= 0; i -= 1 {
+		if !slice.contains(r.plain_indexes[i].columns, name) do continue
+		note_name(&cat.relation_names, r.schema, r.plain_indexes[i].name, -1)
+		ordered_remove(&r.plain_indexes, i)
+	}
+	for i := len(r.checks) - 1; i >= 0; i -= 1 {
+		if slice.contains(r.checks[i].reads, name) || slice.contains(r.checks[i].columns, name) {
+			note_name(&cat.constraint_names, r.schema, r.checks[i].name, -1)
+			ordered_remove(&r.checks, i)
+		}
 	}
 	for i := len(r.indexed) - 1; i >= 0; i -= 1 {
 		if r.indexed[i] == name do ordered_remove(&r.indexed, i)
@@ -418,27 +600,49 @@ remove_column :: proc(r: ^Relation, name: string) {
 		if r.expression_indexed[i] == name do ordered_remove(&r.expression_indexed, i)
 	}
 	for i := len(r.foreign_keys) - 1; i >= 0; i -= 1 {
-		if slice.contains(r.foreign_keys[i].columns, name) do ordered_remove(&r.foreign_keys, i)
+		if slice.contains(r.foreign_keys[i].columns, name) {
+			note_name(&cat.constraint_names, r.schema, r.foreign_keys[i].name, -1)
+			ordered_remove(&r.foreign_keys, i)
+		}
 	}
 }
 
+// A key's or a unique index's names, which are free again once it's gone.
 @(private = "file")
-remove_constraint :: proc(r: ^Relation, name: string) {
+forget_key :: proc(cat: ^Catalog, r: ^Relation, key: Key) {
+	note_name(&cat.relation_names, r.schema, key.name, -1)
+	if !key.index_only do note_name(&cat.constraint_names, r.schema, key.name, -1)
+}
+
+// `alter table ... drop constraint`. A unique index that isn't a constraint can't be dropped this way.
+@(private = "file")
+remove_constraint :: proc(cat: ^Catalog, r: ^Relation, name: string) {
 	for key, i in r.unique_keys {
-		if key.name == name {
+		if key.name == name && !key.index_only {
+			forget_key(cat, r, key)
 			ordered_remove(&r.unique_keys, i)
 			return
 		}
 	}
 	for fk, i in r.foreign_keys {
 		if fk.name == name {
+			note_name(&cat.constraint_names, r.schema, name, -1)
 			ordered_remove(&r.foreign_keys, i)
 			return
 		}
 	}
 	for check, i in r.checks {
 		if check.name == name {
+			note_name(&cat.constraint_names, r.schema, name, -1)
 			ordered_remove(&r.checks, i)
+			return
+		}
+	}
+	for excl, i in r.exclusions {
+		if excl == name {
+			note_name(&cat.constraint_names, r.schema, name, -1)
+			note_name(&cat.relation_names, r.schema, name, -1)
+			ordered_remove(&r.exclusions, i)
 			return
 		}
 	}
@@ -454,7 +658,26 @@ create_index :: proc(cat: ^Catalog, body: json.Value, errors: ^[dynamic]Error) {
 		if name := text_of(first, "name"); name != "" do append(&r.indexed, name)
 		else do columns_read(field(first, "expr"), &r.expression_indexed)
 	}
-	if !flag_of(body, "unique") do return
+	// Its name, the one given or the one PostgreSQL chooses after its columns and `include` columns, is in `pg_class`.
+	index_name := text_of(body, "idxname")
+	if index_name != "" && flag_of(body, "if_not_exists") && cat.relation_names[name_key(r.schema, index_name)] > 0 do return
+	if index_name == "" {
+		params := make([dynamic]json.Value, context.temp_allocator)
+		append(&params, ..as_list(field(body, "indexParams")))
+		append(&params, ..as_list(field(body, "indexIncludingParams")))
+		names, _ := index_column_names(params[:])
+		index_name, _, _ = choose_name(cat, r.schema, r.name, index_name_addition(names), "idx", true, false)
+	}
+	note_name(&cat.relation_names, r.schema, index_name)
+	named := text_of(body, "idxname") != ""
+	include := names_of_elements(field(body, "indexIncludingParams"))
+	if !flag_of(body, "unique") {
+		read := make([dynamic]string)
+		append(&read, ..columns_in_index(body))
+		append(&read, ..include)
+		append(&r.plain_indexes, Key{name = index_name, columns = read[:], named = named})
+		return
+	}
 	// A partial index only holds for some rows, and an expression isn't a column, so neither pins a row. A write can still break them.
 	partial := has(body, "whereClause")
 	on_columns := true
@@ -465,11 +688,25 @@ create_index :: proc(cat: ^Catalog, body: json.Value, errors: ^[dynamic]Error) {
 		if name == "" do on_columns = false
 		else do append(&columns, name)
 	}
-	index_name := text_of(body, "idxname")
-	if index_name == "" do index_name = fmt.aprintf("%s_%s_idx", r.name, strings.join(columns[:], "_"))
-	if on_columns && !partial do append(&r.unique_keys, Key{index_name, columns[:]})
-	else do append(&r.other_unique, Key{index_name, columns_in_index(body)})
-	if on_columns && partial do append(&r.partial_keys, Key{index_name, columns[:]})
+	key := Key{name = index_name, columns = columns[:], include = include, index_only = true, named = named, nulls_not_distinct = flag_of(body, "nulls_not_distinct")}
+	if on_columns && !partial do append(&r.unique_keys, key)
+	else {
+		other := key
+		other.columns = columns_in_index(body)
+		append(&r.other_unique, other)
+	}
+	if on_columns && partial do append(&r.partial_keys, key)
+}
+
+// The columns an index's `include` names.
+@(private = "file")
+names_of_elements :: proc(list: json.Value) -> []string {
+	out := make([dynamic]string)
+	for item in as_list(list) {
+		_, element := node(item)
+		if name := text_of(element, "name"); name != "" do append(&out, name)
+	}
+	return out[:]
 }
 
 // Every column an index reads, in its expressions and its `where` too.
@@ -522,20 +759,28 @@ alter_enum :: proc(cat: ^Catalog, body: json.Value) {
 
 @(private = "file")
 create_domain :: proc(cat: ^Catalog, body: json.Value) {
-	t := declare_type(cat, last_of(field(body, "domainname")), 'U', 'd')
+	schema, name := last_name(field(body, "domainname"))
+	t := declare_type(cat, name, 'U', 'd')
 	t.base, _ = type_name(field(body, "typeName"))
 	t.length = char_length(field(body, "typeName"), t.base)
 	t.category = category_of(cat, t.base)
 	for item in as_list(field(body, "constraints")) {
 		_, constraint := node(item)
 		if text_of(constraint, "contype") == "CONSTR_NOTNULL" do t.not_null = true
-		if text_of(constraint, "contype") == "CONSTR_CHECK" && slice.contains(check_null_free(field(constraint, "raw_expr")), "value") do t.null_free = true
+		if text_of(constraint, "contype") == "CONSTR_CHECK" {
+			if slice.contains(check_null_free(field(constraint, "raw_expr")), "value") do t.null_free = true
+			// A constraint of the schema's, whose name a table's check can't then take: `domain_check`.
+			given := text_of(constraint, "conname")
+			if given == "" do given, _, _ = choose_name(cat, schema, name, "", "check", false, true)
+			note_name(&cat.constraint_names, schema, given)
+		}
 	}
 }
 
 @(private = "file")
 create_composite :: proc(cat: ^Catalog, body: json.Value) {
 	name := text_of(field(body, "typevar"), "relname")
+	note_name(&cat.relation_names, text_of(field(body, "typevar"), "schemaname"), name)
 	t := declare_type(cat, name, 'C', 'c')
 	fields := make([dynamic]Column)
 	for item in as_list(field(body, "coldeflist")) {
@@ -580,6 +825,7 @@ add_derived :: proc(cat: ^Catalog, range: json.Value, result: Analysis, kind: u8
 		append(&r.columns, Column{name = i < len(names) ? names[i] : column.name, type = column.type, not_null = not_null, origin = column.origin, shape = shape, elements_not_null = kind != 'r' && column.elements_not_null})
 	}
 	cat.relations[rel_key(schema, r.name)] = r
+	note_name(&cat.relation_names, schema, r.name)
 }
 
 @(private = "file")
@@ -682,9 +928,44 @@ move_to_schema :: proc(cat: ^Catalog, body: json.Value) {
 	if range == nil do return // a type: they aren't tracked by schema
 	r := find_relation(cat, text_of(range, "schemaname"), text_of(range, "relname"))
 	if r == nil do return
-	delete_key(&cat.relations, rel_key(r.schema, r.name))
+	old_key := rel_key(r.schema, r.name)
+	delete_key(&cat.relations, old_key)
+	// Its indexes, sequences and constraints go with it.
+	hold_names(cat, r, -1)
 	r.schema = text_of(body, "newschema")
+	hold_names(cat, r, 1)
 	cat.relations[rel_key(r.schema, r.name)] = r
+	retarget(cat, old_key, rel_key(r.schema, r.name))
+}
+
+// Counts every name a table has as taken, or with -1 as freed: its own, its indexes' and sequences', and its constraints'.
+@(private = "file")
+hold_names :: proc(cat: ^Catalog, r: ^Relation, by: int) {
+	note_name(&cat.relation_names, r.schema, r.name, by)
+	for name in r.sequences do note_name(&cat.relation_names, r.schema, name, by)
+	for index in r.plain_indexes do note_name(&cat.relation_names, r.schema, index.name, by)
+	for name in r.exclusions {
+		note_name(&cat.relation_names, r.schema, name, by)
+		note_name(&cat.constraint_names, r.schema, name, by)
+	}
+	for keys in ([][dynamic]Key{r.unique_keys, r.other_unique}) {
+		for key in keys {
+			note_name(&cat.relation_names, r.schema, key.name, by)
+			if !key.index_only do note_name(&cat.constraint_names, r.schema, key.name, by)
+		}
+	}
+	for fk in r.foreign_keys do note_name(&cat.constraint_names, r.schema, fk.name, by)
+	for check in r.checks do note_name(&cat.constraint_names, r.schema, check.name, by)
+}
+
+// A foreign key to a table is to it wherever it goes, as the server keeps them by what they refer to.
+@(private = "file")
+retarget :: proc(cat: ^Catalog, old_key, new_key: string) {
+	for _, other in cat.relations {
+		for &fk in other.foreign_keys {
+			if fk.target == old_key do fk.target = new_key
+		}
+	}
 }
 
 // A sequence can be read like a one-row table.
@@ -696,6 +977,7 @@ create_sequence :: proc(cat: ^Catalog, body: json.Value) {
 	if r.schema == "" do r.schema = "public"
 	append(&r.columns, Column{name = "last_value", type = "int8", not_null = true}, Column{name = "log_cnt", type = "int8", not_null = true}, Column{name = "is_called", type = "bool", not_null = true})
 	cat.relations[rel_key(r.schema, r.name)] = r
+	note_name(&cat.relation_names, r.schema, r.name)
 }
 
 @(private = "file")
@@ -724,19 +1006,20 @@ rename :: proc(cat: ^Catalog, body: json.Value, errors: ^[dynamic]Error) {
 				if column.type == array_of(old_name) do column.type = array_of(new_name)
 			}
 		}
-	case "OBJECT_TABLE", "OBJECT_VIEW", "OBJECT_MATVIEW":
+	case "OBJECT_TABLE", "OBJECT_VIEW", "OBJECT_MATVIEW", "OBJECT_SEQUENCE", "OBJECT_INDEX":
 		r := find_relation(cat, schema, text_of(range, "relname"))
-		if r == nil do return
+		if r == nil || text_of(body, "renameType") == "OBJECT_INDEX" {
+			// `alter table` and `alter index` rename an index or a sequence too, and a key's constraint with its index.
+			rename_index(cat, schema, text_of(range, "relname"), new_name)
+			return
+		}
 		old_key := rel_key(r.schema, r.name)
 		delete_key(&cat.relations, old_key)
+		note_name(&cat.relation_names, r.schema, r.name, -1)
+		note_name(&cat.relation_names, r.schema, new_name)
 		r.name = new_name
 		cat.relations[rel_key(r.schema, r.name)] = r
-		// A foreign key to it is to it under its new name, as the server keeps them by what they refer to.
-		for _, other in cat.relations {
-			for &fk in other.foreign_keys {
-				if fk.target == old_key do fk.target = rel_key(r.schema, r.name)
-			}
-		}
+		retarget(cat, old_key, rel_key(r.schema, r.name))
 	case "OBJECT_COLUMN":
 		r := find_relation(cat, schema, text_of(range, "relname"))
 		if r == nil do return
@@ -744,19 +1027,17 @@ rename :: proc(cat: ^Catalog, body: json.Value, errors: ^[dynamic]Error) {
 		if column := find_column(r, old_name); column != nil do column.name = new_name
 		for &name in r.indexed do if name == old_name do name = new_name
 		for &name in r.expression_indexed do if name == old_name do name = new_name
-		for key in r.unique_keys {
-			for &name in key.columns {
-				if name == old_name do name = new_name
-			}
-		}
 		for fk in r.foreign_keys {
 			for &name in fk.columns {
 				if name == old_name do name = new_name
 			}
 		}
-		for keys in ([][dynamic]Key{r.other_unique, r.partial_keys}) {
+		for keys in ([][dynamic]Key{r.unique_keys, r.other_unique, r.partial_keys, r.plain_indexes}) {
 			for key in keys {
 				for &name in key.columns {
+					if name == old_name do name = new_name
+				}
+				for &name in key.include {
 					if name == old_name do name = new_name
 				}
 			}
@@ -766,6 +1047,9 @@ rename :: proc(cat: ^Catalog, body: json.Value, errors: ^[dynamic]Error) {
 				if name == old_name do name = new_name
 			}
 			for &name in check.null_free {
+				if name == old_name do name = new_name
+			}
+			for &name in check.reads {
 				if name == old_name do name = new_name
 			}
 		}
@@ -783,12 +1067,65 @@ rename :: proc(cat: ^Catalog, body: json.Value, errors: ^[dynamic]Error) {
 		r := find_relation(cat, schema, text_of(range, "relname"))
 		if r == nil do return
 		old_name := text_of(body, "subname")
+		// A key's index is renamed with it, so its name in `pg_class` is the new one too.
 		for &key in r.unique_keys {
-			if key.name == old_name do key.name = new_name
+			if key.name != old_name || key.index_only do continue
+			forget_key(cat, r, key)
+			key.name, key.named = new_name, true
+			note_name(&cat.relation_names, r.schema, new_name)
+			note_name(&cat.constraint_names, r.schema, new_name)
 		}
 		for &fk in r.foreign_keys {
-			if fk.name == old_name do fk.name = new_name
+			if fk.name != old_name do continue
+			note_name(&cat.constraint_names, r.schema, old_name, -1)
+			fk.name, fk.named = new_name, true
+			note_name(&cat.constraint_names, r.schema, new_name)
 		}
+		for &check in r.checks {
+			if check.name != old_name do continue
+			note_name(&cat.constraint_names, r.schema, old_name, -1)
+			check.name, check.named = new_name, true
+			note_name(&cat.constraint_names, r.schema, new_name)
+		}
+		for &excl in r.exclusions {
+			if excl != old_name do continue
+			note_name(&cat.constraint_names, r.schema, old_name, -1)
+			note_name(&cat.relation_names, r.schema, old_name, -1)
+			excl = new_name
+			note_name(&cat.constraint_names, r.schema, new_name)
+			note_name(&cat.relation_names, r.schema, new_name)
+		}
+	}
+}
+
+// An index or a sequence, renamed by `alter index`, `alter sequence` or `alter table`: a key's is its constraint's name too, which goes with it.
+@(private = "file")
+rename_index :: proc(cat: ^Catalog, schema, old_name, new_name: string) {
+	in_schema := schema == "" ? "public" : schema
+	for _, r in cat.relations {
+		if r.schema != in_schema do continue
+		found, constraint := false, false
+		for &name in r.sequences do if name == old_name {
+			name, found = new_name, true
+		}
+		for keys in ([]^[dynamic]Key{&r.unique_keys, &r.other_unique, &r.partial_keys, &r.plain_indexes}) {
+			for &key in keys^ {
+				if key.name != old_name do continue
+				key.name, key.named, found = new_name, true, true
+				if keys != &r.partial_keys && keys != &r.plain_indexes && !key.index_only do constraint = true
+			}
+		}
+		for &name in r.exclusions do if name == old_name {
+			name, found, constraint = new_name, true, true
+		}
+		if !found do continue
+		note_name(&cat.relation_names, in_schema, old_name, -1)
+		note_name(&cat.relation_names, in_schema, new_name)
+		if constraint {
+			note_name(&cat.constraint_names, in_schema, old_name, -1)
+			note_name(&cat.constraint_names, in_schema, new_name)
+		}
+		return
 	}
 }
 
@@ -799,8 +1136,54 @@ drop :: proc(cat: ^Catalog, body: json.Value) {
 		for item in as_list(field(body, "objects")) {
 			_, inner := node(item)
 			schema, name := last_name(field(inner, "items"))
-			if r := find_relation(cat, schema, name); r != nil {
-				delete_key(&cat.relations, rel_key(r.schema, r.name))
+			if r := find_relation(cat, schema, name); r != nil do drop_relation(cat, r)
+		}
+	case "OBJECT_INDEX":
+		// One that's a constraint's can't be dropped this way, and its name stays.
+		for item in as_list(field(body, "objects")) {
+			_, inner := node(item)
+			schema, name := last_name(field(inner, "items"))
+			drop_index(cat, schema == "" ? "public" : schema, name)
+		}
+	case "OBJECT_SCHEMA":
+		// With `cascade`, what's in it goes; without, only an empty one can be dropped.
+		for item in as_list(field(body, "objects")) {
+			kind, inner := node(item)
+			schema := kind == "String" ? text_of(inner, "sval") : ""
+			gone := make([dynamic]^Relation, context.temp_allocator)
+			for _, r in cat.relations do if r.schema == schema do append(&gone, r)
+			for r in gone do drop_relation(cat, r)
+			delete_key(&cat.schemas, schema)
+		}
+	}
+}
+
+// A table, view or sequence dropped: its names are free again, and a foreign key in another table that refers to it went with it, by
+// `cascade`, as a table another refers to can't be dropped without.
+@(private = "file")
+drop_relation :: proc(cat: ^Catalog, r: ^Relation) {
+	key := rel_key(r.schema, r.name)
+	delete_key(&cat.relations, key)
+	hold_names(cat, r, -1)
+	for _, other in cat.relations {
+		for i := len(other.foreign_keys) - 1; i >= 0; i -= 1 {
+			if other.foreign_keys[i].target != key do continue
+			note_name(&cat.constraint_names, other.schema, other.foreign_keys[i].name, -1)
+			ordered_remove(&other.foreign_keys, i)
+		}
+	}
+}
+
+@(private = "file")
+drop_index :: proc(cat: ^Catalog, schema, name: string) {
+	for _, r in cat.relations {
+		if r.schema != schema do continue
+		for keys in ([]^[dynamic]Key{&r.unique_keys, &r.other_unique, &r.partial_keys, &r.plain_indexes}) {
+			for i := len(keys) - 1; i >= 0; i -= 1 {
+				if keys[i].name != name do continue
+				if keys != &r.plain_indexes && !keys[i].index_only do return
+				if keys != &r.partial_keys do note_name(&cat.relation_names, schema, name, -1)
+				ordered_remove(keys, i)
 			}
 		}
 	}

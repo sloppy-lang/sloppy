@@ -725,7 +725,7 @@ sqlite_fill_catalog :: proc(s: ^Sqlite, cat: ^Catalog) {
 		if len(pk_names) > 0 && pk_count == 1 && !without_rowid[name] && len(r.columns) > 0 {
 			// The rowid has no index of its own to find below.
 			found := find_column(r, pk_names[0])
-			if found != nil && found.not_null && found.has_default do append(&r.unique_keys, Key{fmt.aprintf("%s_pkey", name), slice.clone(pk_names[:])})
+			if found != nil && found.not_null && found.has_default do append(&r.unique_keys, Key{name = fmt.aprintf("%s_pkey", name), columns = slice.clone(pk_names[:]), primary = true})
 		}
 
 		indexes := query_rows(s, fmt.tprintf("select name, partial from pragma_index_list(%s) where \"unique\" = 1", quoted))
@@ -746,13 +746,13 @@ sqlite_fill_catalog :: proc(s: ^Sqlite, cat: ^Catalog) {
 			return found[:], on_expression
 		}
 		for index in partial_names {
-			append(&r.other_unique, Key{index, index_columns(s, index)})
-			if key_columns, on_expression := key_columns_of(s, index); !on_expression do append(&r.partial_keys, Key{index, key_columns})
+			append(&r.other_unique, Key{name = index, columns = index_columns(s, index)})
+			if key_columns, on_expression := key_columns_of(s, index); !on_expression do append(&r.partial_keys, Key{name = index, columns = key_columns})
 		}
 		for index in index_names {
 			key_columns, on_expression := key_columns_of(s, index)
-			if on_expression do append(&r.other_unique, Key{index, index_columns(s, index)})
-			else do append(&r.unique_keys, Key{index, key_columns})
+			if on_expression do append(&r.other_unique, Key{name = index, columns = index_columns(s, index)})
+			else do append(&r.unique_keys, Key{name = index, columns = key_columns})
 		}
 		// And the first column of each index on every row that isn't unique, which a query by it alone can use.
 		plain := query_rows(s, fmt.tprintf("select (select name from pragma_index_info(l.name) where seqno = 0) from pragma_index_list(%s) as l where l.\"unique\" = 0 and l.partial = 0", quoted))

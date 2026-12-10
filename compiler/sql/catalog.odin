@@ -80,6 +80,14 @@ Column :: struct {
 Key :: struct {
 	name:    string,
 	columns: []string,
+	primary: bool, // the table's primary key
+	index_only: bool, // PostgreSQL: a unique index that isn't a constraint, made by `create unique index`
+	// PostgreSQL: what else makes two keys written in one statement two indexes and not one, as `transformIndexConstraints` compares them.
+	include: []string, // `include (...)`, whose columns are in the index's name too
+	nulls_not_distinct: bool,
+	deferrable: bool, // its violation can come at `commit`, and not from the statement
+	deferred: bool, // `initially deferred`
+	named: bool, // the schema gave it its name
 }
 
 Violation_Kind :: enum {
@@ -95,6 +103,8 @@ Foreign_Key :: struct {
 	target:   string, // key into Catalog.relations
 	targets:  []string,
 	restricts: bool, // deleting from the target can fail because of this key
+	deferrable, deferred: bool,
+	named:    bool,
 }
 
 Check :: struct {
@@ -103,6 +113,10 @@ Check :: struct {
 	calls:   []Check_Call,
 	null_free: []string, // array columns it says have no NULL element, as `array_position(tags, NULL) is null` does
 	unvalidated: bool, // added `not valid`, so the rows already there may not hold to it
+	// PostgreSQL: every column its expression reads, which a drop of any of them takes it with, and what it's named after when it reads one.
+	// `columns` is what a statement must write to break it.
+	reads:   []string,
+	named:   bool,
 }
 
 // A function a check calls with a column, as `sloppy_currency_places(total_currency)`, which says what the check guards.
@@ -123,6 +137,11 @@ Relation :: struct {
 	indexed:      [dynamic]string, // the first column of each index on every row, with or without `unique`, as an index can be used by it alone
 	expression_indexed: [dynamic]string, // the columns read by the first expression of an index, as `((due_at at time zone 'Europe/Oslo')::date)`
 	children:     [dynamic]^Relation, // the tables that inherit from it, and its partitions, which take an `alter column ... type` with it
+	// PostgreSQL: names it has in `pg_class` and among constraints besides its keys', which a drop of it frees: its sequences, its indexes that
+	// aren't unique, with the columns they read, and its exclusion constraints, which are a constraint's name and an index's.
+	sequences:    [dynamic]string,
+	plain_indexes: [dynamic]Key,
+	exclusions:   [dynamic]string,
 }
 
 // Whether an index, or a key, starts with this column, so a query that asks for one value of it can be answered without reading every row.
@@ -155,6 +174,10 @@ Catalog :: struct {
 	// Whether something declared runs on its own when rows change: a trigger, a rule, or a default, a check or a view that calls a function the
 	// schema declared, so any statement that writes rows can run what isn't followed. And an event trigger, which any statement can run.
 	runs_on_write, runs_on_any: bool,
+	// PostgreSQL: the names in each schema that a name it chooses mustn't take, by "schema.name", as it numbers one that would: what's in
+	// `pg_class` (tables, views, indexes, sequences, composite types) and every constraint's name, each counted, as a drop frees one. See names.odin.
+	relation_names:   map[string]int,
+	constraint_names: map[string]int,
 }
 
 rel_key :: proc(schema, name: string) -> string {
