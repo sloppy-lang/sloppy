@@ -80,7 +80,8 @@
 //
 // A `grpc.Failed` a method returns is the call's status and message. A `Cancelled` is `DeadlineExceeded` or `Cancelled`, and any other
 // error is `Unknown`, with nothing sent to the caller and the error on standard error, as an unmapped error on a typed route is a 500. A
-// panic is `Internal`. An rpc the service hasn't got is `Unimplemented`.
+// panic is `Internal`. An rpc the service hasn't got is `Unimplemented`. What the server says itself, of a request it can't read, an rpc
+// it hasn't got or compression it doesn't take, is in fixed words, with nothing the caller sent in them.
 //
 // gRPC's own health service and server reflection are services to mount the same way, each only where it's written:
 //
@@ -706,8 +707,6 @@ pub fn Call.$ending(self, failed: Failed?): Metadata {
   return status.concat(own)
 }
 
-pub fn $percented(text: string): string { return percented(text) } // for a server's transport to say a status's message with
-
 // The end of a gRPC-Web reply, which has no trailers of HTTP's own: the status and trailers' metadata as header lines, in one more message
 // marked 0x80.
 pub fn $webTrailers(lines: string): Bytes {
@@ -777,18 +776,16 @@ pub fn Requests.next(self): Result<T?, Failed> {
     let at = self.at
     let left = self.held.length - at
     if left >= 5 {
-      let flag = self.held.at(at)
-      if flag == 1 { return Err(Failed { status: .Internal, message: "a request's message is compressed, which this server doesn't take" }) }
-      if flag != 0 { return Err(Failed { status: .Internal, message: "a request's message starts with a flag gRPC hasn't got: only 0, or 1 for one that's compressed" }) }
+      if let wrong = $flagged(self.held.at(at)) { return Err(wrong) }
       let size = (self.held.at(at + 1) << 24) + (self.held.at(at + 2) << 16) + (self.held.at(at + 3) << 8) + self.held.at(at + 4)
-      if size > self.maxMessage { return Err($oversized(size, self.maxMessage)) }
+      if size > self.maxMessage { return Err($oversized(self.maxMessage)) }
       need = 5 + size
       if left >= need {
         let message = self.held.slice(at + 5, to: at + need)
         self.at = at + need
         return match self.read(message) {
           Ok(value) => Ok(Some(value))
-          Err(wrong) => Err(Failed { status: .Internal, message: "a request's message couldn't be read: ${wrong.why}" })
+          Err(_) => Err(Failed { status: .Internal, message: "a request's message couldn't be read" })
         }
       }
     }
@@ -811,15 +808,30 @@ pub fn Requests.next(self): Result<T?, Failed> {
   }
 }
 
-// A request's message over the server's `maxMessage`, as its prefix says, for a server's transport to reject before the rest of it comes.
-pub fn $oversized(size: int, maxMessage: int): Failed {
-  return Failed { status: .ResourceExhausted, message: "a request's message is ${size} bytes, more than ${maxMessage}, which is the server's `maxMessage`" }
+// What's wrong with a request's message by the flag its prefix starts with, or `None` for 0, which says it isn't compressed.
+pub fn $flagged(flag: int): Failed? {
+  if flag == 0 { return None }
+  if flag == 1 { return Some(Failed { status: .Internal, message: "a request's message is compressed, which this server doesn't take" }) }
+  return Some(Failed { status: .Internal, message: "a request's message starts with a flag gRPC hasn't got: only 0, or 1 for one that's compressed" })
 }
+
+// A request's message over the server's `maxMessage`, as its prefix says, for a server's transport to reject before the rest of it comes.
+pub fn $oversized(maxMessage: int): Failed {
+  return Failed { status: .ResourceExhausted, message: "a request's message is more than ${maxMessage} bytes, which is the server's `maxMessage`" }
+}
+
+// A request that doesn't stream and is longer than its one message can be, for a server's transport to reject before it's all come.
+pub fn $overlong(maxMessage: int): Failed {
+  return Failed { status: .ResourceExhausted, message: "a request that doesn't stream is one message of at most ${maxMessage} bytes, which is the server's `maxMessage`, and this is longer" }
+}
+
+// A request that doesn't stream with more after its message, for a server's transport to reject before the rest of it comes.
+pub fn $moreThanOne(): Failed { return Failed { status: .Internal, message: "the request had more than one message, where it should have one" } }
 
 // The one message a request that doesn't stream has: one, and then its end.
 fn only<T>(requests: Requests<T>): Result<T, Failed> {
   let first = (try requests.next()) else { return Err(Failed { status: .Internal, message: "the request had no message, where it should have one" }) }
-  if (try requests.next()) is Some(_) { return Err(Failed { status: .Internal, message: "the request had more than one message, where it should have one" }) }
+  if (try requests.next()) is Some(_) { return Err($moreThanOne()) }
   return Ok(first)
 }
 
@@ -827,8 +839,12 @@ fn only<T>(requests: Requests<T>): Result<T, Failed> {
 // a method for each rpc.
 pub type Service = { name: string, methods: List<Method> }
 
-// One rpc of a service, by its name in the `.proto`, as one of `serveUnary`, `serveStreamed`, `serveCollected` and `serveDuplex` makes it.
-pub opaque type Method = { pub name: string, run: fn(Call, mutable fn(): Result<Bytes?, Failed>, fn(Bytes)): Failed? }
+// One rpc of a service, by its name in the `.proto`, as one of `serveUnary`, `serveStreamed`, `serveCollected` and `serveDuplex` makes it, and
+// whether its request streams.
+pub opaque type Method = { pub name: string, streams: bool, run: fn(Call, mutable fn(): Result<Bytes?, Failed>, fn(Bytes)): Failed? }
+
+// Whether the rpc's request streams, so a server's transport can hold one that doesn't to its one message.
+pub fn Method.$streams(self): bool { return self.streams }
 
 // An error a handler gave back, as the status the call ends with: a `Failed` says its own, a `Cancelled` is the deadline or the caller,
 // and anything else is `Unknown`, with nothing said to the caller and what it was on standard error, as an unmapped error on a typed
@@ -881,7 +897,7 @@ pub fn Method.$serve(self, call: Call, take: mutable fn(): Result<Bytes?, Failed
 // What each method is created with, in the code `grpc.service` generates: the rpc's name, how its request is decoded and its reply
 // encoded, and the handler. A unary rpc's handler takes the request and returns the reply.
 pub fn serveUnary<Req, Rep, E>(name: string, read: fn(Bytes): Result<Req, BadMessage>, write: fn(Rep): Bytes, handle: fn(Req, Call): Result<Rep, E>): Method {
-  return Method { name, run: (call, take, put) => {
+  return Method { name, streams: false, run: (call, take, put) => {
     let request = match only(requests(take, read, call.maxMessage)) {
       Ok(request) => request
       Err(failed) => return Some(failed)
@@ -898,7 +914,7 @@ pub fn serveUnary<Req, Rep, E>(name: string, read: fn(Bytes): Result<Req, BadMes
 
 // An rpc whose reply streams: the handler takes the request and sends each reply to a `Writer`.
 pub fn serveStreamed<Req, Rep, E>(name: string, read: fn(Bytes): Result<Req, BadMessage>, write: fn(Rep): Bytes, handle: fn(Req, Writer<Rep>, Call): Result<void, E>): Method {
-  return Method { name, run: (call, take, put) => {
+  return Method { name, streams: false, run: (call, take, put) => {
     let request = match only(requests(take, read, call.maxMessage)) {
       Ok(request) => request
       Err(failed) => return Some(failed)
@@ -912,7 +928,7 @@ pub fn serveStreamed<Req, Rep, E>(name: string, read: fn(Bytes): Result<Req, Bad
 
 // An rpc whose request streams: the handler reads each message from a `Requests` and returns the one reply.
 pub fn serveCollected<Req, Rep, E>(name: string, read: fn(Bytes): Result<Req, BadMessage>, write: fn(Rep): Bytes, handle: fn(Requests<Req>, Call): Result<Rep, E>): Method {
-  return Method { name, run: (call, take, put) => match handle(requests(take, read, call.maxMessage), call) {
+  return Method { name, streams: true, run: (call, take, put) => match handle(requests(take, read, call.maxMessage), call) {
     Ok(reply) => {
       put(framed(write(reply)))
       None
@@ -923,7 +939,7 @@ pub fn serveCollected<Req, Rep, E>(name: string, read: fn(Bytes): Result<Req, Ba
 
 // An rpc that streams both ways: the handler reads from a `Requests` and sends to a `Writer`, in any order, both at once over HTTP/2.
 pub fn serveDuplex<Req, Rep, E>(name: string, read: fn(Bytes): Result<Req, BadMessage>, write: fn(Rep): Bytes, handle: fn(Requests<Req>, Writer<Rep>, Call): Result<void, E>): Method {
-  return Method { name, run: (call, take, put) => match handle(requests(take, read, call.maxMessage), Writer { put, encode: write }, call) {
+  return Method { name, streams: true, run: (call, take, put) => match handle(requests(take, read, call.maxMessage), Writer { put, encode: write }, call) {
     Ok(_) => None
     Err(why) => Some(endingFor(why, name))
   } }
@@ -971,7 +987,7 @@ pub fn health<C = HealthCheck>(checks: List<C> = [], services: List<(string, Lis
   let check = serveUnary<Bytes, Bytes, Failed>("Check", unread, unwritten, (request, call) => {
     let service = try healthAsked(request)
     let status = statusOf(service)
-    if status == SERVICE_UNKNOWN { return Err(Failed { status: .NotFound, message: "the health service knows of no service `${service}`" }) }
+    if status == SERVICE_UNKNOWN { return Err(Failed { status: .NotFound, message: "the health service knows of no such service" }) }
     return Ok(healthSaid(status))
   })
   let list = serveUnary<Bytes, Bytes, Failed>("List", unread, unwritten, (_, call) => {
@@ -1159,7 +1175,7 @@ fn reflected(request: Bytes, files: Map<string, FileDescriptor>, symbols: Map<st
 fn understood<T>(read: Result<T, BadMessage>): Result<T, Failed> {
   return match read {
     Ok(value) => Ok(value)
-    Err(wrong) => Err(Failed { status: .InvalidArgument, message: "the request couldn't be read: ${wrong.why}" })
+    Err(_) => Err(Failed { status: .InvalidArgument, message: "the request couldn't be read" })
   }
 }
 

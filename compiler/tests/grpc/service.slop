@@ -461,10 +461,11 @@ fn checks(run: int, base: string, tls: fetch.Trust?, seen: SharedMap<int, string
     assert (try wordsApi.matcher(words.Everything { kind: 5 })).matcher == 5
     assert (try wordsApi.allow(words.Everything { allow: 8 })).allow == 9
 
-    // What only a hand-made request can say. An rpc the service hasn't got, and a service the server hasn't got, which is HTTP's 404.
+    // What only a hand-made request can say. An rpc the service hasn't got, said without its name, and a service the server hasn't got, which
+    // is HTTP's 404.
     let (_, unknownMethod, said) = try raw(client, base, "/billing.BillingService/Refund", frame(Bytes("")))
     assert unknownMethod == "12"
-    assert said.contains("Refund")
+    assert said == "the server has no such method"
     let (httpStatus, _, _) = try raw(client, base, "/billing.Nothing/Here", frame(Bytes("")))
     assert httpStatus == 404
 
@@ -499,10 +500,11 @@ fn checks(run: int, base: string, tls: fetch.Trust?, seen: SharedMap<int, string
     assert deadline == "4"
     assert waitFor(seen, run + 4, "stopped")
 
-    // A message within the server's maxMessage and one over it, from the generated client.
+    // A message within the server's maxMessage and one over it, from the generated client: refused by its prefix, or for a unary rpc by its
+    // length when that's said first.
     let over = failed(wordsApi.allow(words.Everything { allow: 1, kind: 2, function: 3, assertion: 4, external: 5, ifTrue: 6 }))
     assert over.status == .ResourceExhausted
-    assert over.message.contains("more than 8, which is the server's `maxMessage`")
+    assert over.message.contains("8 bytes, which is the server's `maxMessage`")
     return Ok()
   }
 }

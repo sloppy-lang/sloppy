@@ -8,7 +8,9 @@
 # before it sends the next and every way one can end while it's still writing, statuses and messages from handlers,
 # panics, deadlines and callers going reaching the handler, metadata both ways, maxMessage, and by hand what a client can't send.
 # web.slop asks a service mounted with grpcWeb by hand, over HTTP/1.1 and HTTP/2: bytes and base64, base64 cut or padded anywhere and base64
-# that isn't, frames a browser doesn't send, maxMessage, replies that are only a head, streams and CORS.
+# that isn't, frames a browser doesn't send, maxMessage, replies that are only a head, streams and CORS. bounds.slop sends what one request
+# could once make a server hold, wait for or say: 64 MiB to a unary rpc, a head with no body after it, 20,000 starts of a group, and a marker
+# everywhere a caller chooses something, which must come back in no grpc-message.
 # interop.go calls the same service from Go's own HTTP/2, if Go is here. With build/grpc-go, which tests/grpc/real/deps.sh fetches once,
 # grpc-go's client calls real.slop's service, real.slop's client calls grpc-go's server, grpc-go calls itself to show each check is right,
 # connect-go's gRPC-Web client calls real.slop's service and fails against grpc-go's, which doesn't speak it, and reflection and grpcurl
@@ -59,6 +61,7 @@ for flavour in sanitize release; do
     build "real-$flavour" build/sloppy build "--$flavour" -o "$work/real-$flavour" tests/grpc/real.slop
     build "web-$flavour" build/sloppy build "--$flavour" -o "$work/web-$flavour" tests/grpc/web.slop
     build "errors-$flavour" build/sloppy build "--$flavour" -o "$work/errors-$flavour" tests/grpc/errors.slop
+    build "bounds-$flavour" build/sloppy build "--$flavour" -o "$work/bounds-$flavour" tests/grpc/bounds.slop
 done
 # grpc-go, its protoc plugins and grpcurl, which tests/grpc/real/deps.sh fetches once into build/grpc-go: without them, and protoc, the parts
 # that test against a real implementation are skipped, and say so.
@@ -240,6 +243,20 @@ part_errors() {
         "$(grep -v 'AddressSanitizer\|LeakSanitizer\|runtime error\|leaked ' "$work/errors-$flavour.err")"
     check "$flavour: nothing Redacted, nor what a type's own debug hides, is said" sh -c "! grep -q hunter2 '$work/errors-$flavour.err'"
     quiet "$flavour: the errors" "$work/errors-$flavour.out" "$work/errors-$flavour.err"
+}
+
+# What one request can make a server hold, wait for or say: each part of bounds.slop.
+part_bounds() {
+    local flavour=$1
+    timeout -k 5 120 "$work/bounds-$flavour" >"$work/bounds-$flavour.out" 2>"$work/bounds-$flavour.err"
+    local code=$?
+    if [ "$code" -eq 0 ] && grep -q '^grpc: every bound held' "$work/bounds-$flavour.out"; then
+        pass "$flavour: a unary request is held to one message and readTimeout, deep messages are refused, and nothing a caller sent is said back"
+    else
+        fail "$flavour: the bounds, exit code $code"
+        cut -c1-400 "$work/bounds-$flavour.out" "$work/bounds-$flavour.err" | sed 's/^/  | /' | head -40
+    fi
+    quiet "$flavour: the bounds" "$work/bounds-$flavour.out" "$work/bounds-$flavour.err"
 }
 
 # Go's own HTTP/2 calling the service, with nothing of Sloppy's in it. Go builds offline from its standard library alone, into a cache
@@ -594,6 +611,7 @@ for flavour in sanitize release; do
     run_part "hand-$flavour" part_hand "$flavour"
     run_part "service-$flavour" part_service "$flavour"
     run_part "errors-$flavour" part_errors "$flavour"
+    run_part "bounds-$flavour" part_bounds "$flavour"
     run_part "web-$flavour" part_web "$flavour"
     if $real; then
         run_part "go-client-$flavour" part_go_client "$flavour"

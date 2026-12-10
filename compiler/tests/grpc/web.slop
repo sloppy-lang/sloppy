@@ -203,7 +203,7 @@ fn checks(client: fetch.Client, base: string, protocol: string): Result<void, Er
       return Ok()
     })
     let over = try ask(client, base, "/keywords.Words/let", held, text: asText)
-    assert over.said("grpc-status") == Some("8") && (over.said("grpc-message") ?? "").contains("more than 8, which is the server's `maxMessage`")
+    assert over.said("grpc-status") == Some("8") && (over.said("grpc-message") ?? "").contains("more than 8 bytes, which is the server's `maxMessage`")
     assert Now.instant().epochMillis() - started < 2000
   }
 

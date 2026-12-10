@@ -1,0 +1,228 @@
+// What one request can make a gRPC server hold, wait for or say, asked by hand over HTTP/1.1 and HTTP/2, for `grpc` and `grpcWeb` both: a
+// request that doesn't stream is held to its one message and to `readTimeout`, a message nested past the limit or 20,000 starts of a group
+// are refused and the server answers the next call, and nothing a caller sent comes back in a `grpc-message`. test.sh runs it under the
+// sanitizers and in --release.
+import std/fetch
+import std/fs
+import std/grpc
+import std/http
+import std/net
+import std/time { Now }
+
+pub let billing = grpc.service("cases/billing.proto")
+
+type Billing: billing.BillingService = {}
+
+fn Billing.getInvoice(self, request: billing.GetInvoiceRequest, call: grpc.Call): Result<billing.Invoice, grpc.Failed | Error> {
+  return Ok(billing.Invoice { id: request.id })
+}
+
+fn Billing.fail(self, request: billing.FailRequest, call: grpc.Call): Result<billing.Invoice, grpc.Failed | Error> { return Ok(billing.Invoice {}) }
+
+fn Billing.slow(self, request: billing.SlowRequest, call: grpc.Call): Result<billing.Invoice, grpc.Failed | Error> { return Ok(billing.Invoice {}) }
+
+fn Billing.watch(self, request: billing.WatchRequest, out: grpc.Writer<billing.WatchReply>, call: grpc.Call): Result<void, grpc.Failed | Error> { return Ok() }
+
+fn Billing.collect(self, requests: grpc.Requests<billing.Chunk>, call: grpc.Call): Result<billing.Summary, grpc.Failed | Error> {
+  var count = 0
+  while let _ = try requests.next() { count += 1 }
+  return Ok(billing.Summary { count })
+}
+
+fn Billing.chat(self, requests: grpc.Requests<billing.Note>, out: grpc.Writer<billing.Note>, call: grpc.Call): Result<void, grpc.Failed | Error> { return Ok() }
+
+let MARKER = "SENT-BY-THE-CLIENT"
+
+// The process's peak resident memory, in kB.
+fn peak(): int {
+  for line in (fs.readText("/proc/self/status") ?? "").split("\n") {
+    if line.startsWith("VmHWM:") { return line.slice(6).trim().split(" ")[0].toInt() ?? 0 }
+  }
+  return 0
+}
+
+fn bytesOf(list: List<int>): Bytes { return Bytes.of(list).expect("bytes") }
+
+// One message, framed as gRPC sends it.
+fn frame(message: Bytes): Bytes {
+  let n = message.length
+  return Bytes.join([bytesOf([0, (n >> 24) & 255, (n >> 16) & 255, (n >> 8) & 255, n & 255]), message])
+}
+
+// A HealthCheckRequest asking about `service`.
+fn asking(service: Bytes): Bytes { return Bytes.join([bytesOf([10, service.length]), service]) }
+
+// A call's status and message, from its trailers, the head of a reply that is only one, or gRPC-Web's last frame.
+type Answer = { status: string, message: string }
+
+fn answerOf(response: fetch.Response): Answer {
+  var status = response.trailer("grpc-status") ?? response.header("grpc-status")
+  var message = response.trailer("grpc-message") ?? response.header("grpc-message")
+  let kind = response.header("content-type") ?? ""
+  if status == None && kind.startsWith("application/grpc-web") {
+    let raw = if kind.startsWith("application/grpc-web-text") { Bytes.fromBase64(response.text()) ?? Bytes("") } else { response.bytes }
+    var at = 0
+    while at + 5 <= raw.length {
+      let size = (raw.at(at + 1) << 24) + (raw.at(at + 2) << 16) + (raw.at(at + 3) << 8) + raw.at(at + 4)
+      if raw.at(at) == 128 {
+        for line in raw.slice(at + 5, to: at + 5 + size).toTextLossy().split("\r\n") {
+          if let (key, value) = line.splitOnce(": ") {
+            if key == "grpc-status" { status = Some(value) }
+            if key == "grpc-message" { message = Some(value) }
+          }
+        }
+      }
+      at += 5 + size
+    }
+  }
+  return Answer { status: status ?? "http ${response.status}", message: message ?? "" }
+}
+
+// A call sent by hand, as gRPC, or as gRPC-Web in bytes or base64.
+fn call(client: fetch.Client, base: string, path: string, body: fetch.Body, kind: string = "application/grpc", headers: fetch.Headers = []): Result<Answer, fetch.Failure> {
+  let sent: fetch.Headers = [("content-type", kind), ("te", "trailers")]
+  return Ok(answerOf(try client.send("POST", "${base}${path}", body: body, headers: sent.concat(headers))))
+}
+
+// The head of what a server answers to `head` sent on a socket of its own and nothing after it, or what went wrong, and how long it took.
+fn stalled(port: int, head: string): (string, int) {
+  let started = Now.instant().epochMillis()
+  let conn = net.connect("127.0.0.1", port) else e { return ("can't connect: ${e.message}", 0) }
+  defer conn.close()
+  conn.setTimeout(Some(Duration.seconds(6)))
+  if let Err(e) = conn.write(head) { return ("can't write: ${e.message}", 0) }
+  var said = ""
+  while !said.contains("\r\n\r\n") {
+    match conn.read() {
+      Ok(Some(bytes)) => said = "${said}${bytes.toTextLossy()}"
+      Ok(None) => break
+      Err(e) => return ("nothing came: ${e.message}", Now.instant().epochMillis() - started)
+    }
+  }
+  return (said, Now.instant().epochMillis() - started)
+}
+
+// Sixty-four messages of a MiB to a unary rpc, sent as they're made, so the client holds one: the server holds no more than its one message
+// either, where it held all 64 before it said there was more than one.
+fn heldToOne(base: string): Result<void, Error | fetch.Failure> {
+  let w = MutBytes.empty()
+  w.push(122) // field 15, which HealthCheckRequest hasn't got, of a MiB less its key and length
+  w.push(252)
+  w.push(255)
+  w.push(63)
+  for _ in 0..1048572 { w.push(0) }
+  let one = frame(w.freeze())
+  let based = one.toBase64()
+  let http1 = fetch.client(timeout: Duration.seconds(30))
+  for (kind, piece) in [("application/grpc", one), ("application/grpc-web+proto", one), ("application/grpc-web-text", Bytes(based))] {
+    let before = peak()
+    let body = fetch.fromPieces(out => {
+      for _ in 0..64 { out.send(piece) }
+      return Ok()
+    })
+    let answer = try call(http1, base, "/grpc.health.v1.Health/Check", body, kind: kind)
+    let grew = peak() - before
+    print("64 MiB to a unary rpc over HTTP/1.1, as ${kind}: ${answer.status} `${answer.message}`, and the peak grew by ${grew} kB")
+    assert answer.status == "13" && answer.message.contains("more than one message")
+    // Before, all 64 MiB was held. Now it's about a MiB in --release; under the sanitizers what's freed is held a while before it's used
+    // again, so each copy of a piece counts, and the bound is four times `maxMessage` rather than twice.
+    if grew >= 16384 { return Err(Error("${kind}: the peak grew by ${grew} kB, more than four times `maxMessage`")) }
+  }
+  return Ok()
+}
+
+// A request that doesn't stream and stops sending, over HTTP/1.1 and HTTP/2: the server answers once `readTimeout`, a second, has passed,
+// where it waited a year before. One whose length says it's longer than one message is refused before any of it is read.
+fn waitedForAsLong(base: string, port: int, s: Scope): Result<void, Error | fetch.Failure> {
+  for kind in ["application/grpc", "application/grpc-web+proto", "application/grpc-web-text"] {
+    for length in ["Content-Length: 2000000", "Transfer-Encoding: chunked"] {
+      let (head, took) = stalled(port, "POST /grpc.health.v1.Health/Check HTTP/1.1\r\nHost: x\r\nContent-Type: ${kind}\r\n${length}\r\n\r\n")
+      print("${kind} with ${length} and nothing after it: `${head.split("\r\n").first() ?? ""}` after ${if took < 4000 { "less than 4 s" } else { "${took} ms" }}")
+      assert head.startsWith("HTTP/1.1 200") && head.contains("grpc-status: 4") && took < 4000
+    }
+  }
+  let (head, _) = stalled(port, "POST /grpc.health.v1.Health/Check HTTP/1.1\r\nHost: x\r\nContent-Type: application/grpc\r\nContent-Length: 67109184\r\n\r\n")
+  print("a length of 64 MiB for a unary rpc: `${head.split("\r\n").filter(line => line.startsWith("grpc-")).join(", ")}`")
+  assert head.contains("grpc-status: 8")
+  let h2 = fetch.client(plain: fetch.http2(), timeout: Duration.seconds(10))
+  let started = Now.instant().epochMillis()
+  let quiet = fetch.fromPieces(out => {
+    sleep(Duration.seconds(6))
+    return Ok()
+  })
+  let stream = try h2.duplex(s, "POST", "${base}/grpc.health.v1.Health/Check", body: quiet, headers: [("content-type", "application/grpc"), ("te", "trailers")])
+  let took = Now.instant().epochMillis() - started
+  print("HTTP/2, a stream that sends nothing after its head: grpc-status ${stream.header("grpc-status") ?? "none"} after ${if took < 4000 { "less than 4 s" } else { "${took} ms" }}")
+  assert stream.header("grpc-status") == Some("4") && took < 4000
+  return Ok()
+}
+
+// 20,000 starts of a group, and a message whose groups are one more than the limit, to the health service and to the generated decoder:
+// each refused, and the server answers the next call.
+fn deepRefused(base: string): Result<void, Error | grpc.Failed | fetch.Failure> {
+  let h2 = fetch.client(plain: fetch.http2(), timeout: Duration.seconds(20))
+  let starts = MutBytes.empty()
+  for _ in 0..20000 { starts.push(11) }
+  let hostile = frame(starts.freeze())
+  for (path, refused) in [("/grpc.health.v1.Health/Check", "3"), ("/billing.BillingService/GetInvoice", "13")] {
+    let answer = try call(h2, base, path, hostile)
+    print("20,000 starts of a group to ${path}: ${answer.status} `${answer.message}`")
+    assert answer.status == refused
+  }
+  assert (try call(h2, base, "/grpc.health.v1.Health/Check", frame(Bytes("")))).status == "0"
+  let api = billing.BillingServiceClient { conn: grpc.connect(base) }
+  assert (try api.getInvoice(billing.GetInvoiceRequest { id: 7 })).id == 7
+  return Ok()
+}
+
+// The marker, sent everywhere a caller chooses something the server reads before a handler runs, and numbers from a message the server can't
+// read: none of it in any `grpc-message`.
+fn markerUnsaid(base: string): Result<void, Error | fetch.Failure> {
+  for (client, over) in [(fetch.client(plain: fetch.http2(), timeout: Duration.seconds(20)), "HTTP/2"), (fetch.client(timeout: Duration.seconds(20)), "HTTP/1.1")] {
+    for kind in ["application/grpc", "application/grpc-web+proto"] {
+      let asked = [
+        ("a method", try call(client, base, "/grpc.health.v1.Health/${MARKER}", frame(Bytes("")), kind: kind), "12", MARKER),
+        ("a service's name", try call(client, base, "/grpc.health.v1.Health/Check", frame(asking(Bytes(MARKER))), kind: kind), "5", MARKER),
+        ("grpc-encoding", try call(client, base, "/grpc.health.v1.Health/Check", frame(Bytes("")), kind: kind, headers: [("grpc-encoding", MARKER)]), "12", MARKER),
+        ("a length past the end", try call(client, base, "/grpc.health.v1.Health/Check", frame(bytesOf([10, 100, 65])), kind: kind), "3", "100"),
+        ("a name that isn't UTF-8", try call(client, base, "/grpc.health.v1.Health/Check", frame(asking(bytesOf([255, 254]))), kind: kind), "3", "%EF%BF%BD"),
+        ("a prefix of 4 GiB", try call(client, base, "/grpc.health.v1.Health/Check", bytesOf([0, 255, 255, 255, 255, 1]), kind: kind), "8", "4294967295"),
+        ("a field number past protobuf's", try call(client, base, "/billing.BillingService/GetInvoice", frame(bytesOf([248, 255, 255, 255, 127, 1])), kind: kind), "13", "4294967295"),
+      ]
+      for (what, answer, status, sent) in asked {
+        if answer.status != status || answer.message.contains(sent) {
+          return Err(Error("${over}, ${kind}, ${what}: ${answer.status} `${answer.message}`, where it should be ${status} without `${sent}`"))
+        }
+      }
+    }
+  }
+  print("nothing a caller sent is in a grpc-message, over HTTP/2 and HTTP/1.1, as gRPC and gRPC-Web")
+  return Ok()
+}
+
+// With an argument, only that part: `held`, `waited`, `deep` or `marker`.
+fn main(args: List<string>): Result<void, Error | grpc.Failed | fetch.Failure> {
+  let only = args.get(0)
+  let part = (name: string) => only == None || only == Some(name)
+  let app = http.app()
+    .withLimits(http.defaultLimits() with { readTimeout: Duration.seconds(1) })
+    .grpcWeb(grpc.health())
+    .grpcWeb(billing.serveBillingService(Billing {}))
+  scope s {
+    let server = try app.http2().start(s, "127.0.0.1", 0)
+    let base = "http://127.0.0.1:${server.port}"
+    if part("held") { try heldToOne(base) }
+    if part("waited") { try waitedForAsLong(base, server.port, s) }
+    if part("deep") { try deepRefused(base) }
+    if part("marker") { try markerUnsaid(base) }
+    // A request that streams, sent whole over HTTP/1.1 as many messages, is still read to its end.
+    let many = MutList.empty<Bytes>()
+    for n in 0..300 { many.push(frame(billing.Chunk { n }.encode())) }
+    let collected = try fetch.client(timeout: Duration.seconds(20)).send("POST", "${base}/billing.BillingService/Collect", body: Bytes.join(many.freeze()), headers: [("content-type", "application/grpc"), ("te", "trailers")])
+    let summary = billing.Summary.decode(collected.bytes.slice(5)) else { panic("a summary") }
+    assert summary.count == 300
+    server.stop()
+  }
+  print("grpc: every bound held")
+  return Ok()
+}
