@@ -167,12 +167,20 @@ two_imports_by_one_name_are_one_error :: proc(t: ^testing.T) {
 		{"import ops/http\nimport std/http\n", "this file has two imports called `http`: `ops/http` and `std/http`", "as in `import ops/http as opshttp`"},
 		{"import std/nest/http { Filter }\nimport std/http\n", "this file has two imports called `http`: `std/nest/http` and `std/http`", "as in `import std/nest/http as nesthttp`"},
 		{"import std/json as http\nimport ops/http\n", "this file has two imports called `http`: `std/json as http` and `ops/http`", "as in `import ops/http as opshttp`"},
+		{"import std/nest/http.*\nimport std/http\n", "this file has two imports called `http`: `std/nest/http` and `std/http`", "as in `import std/nest/http as nesthttp`"},
 	}
 	for each in cases {
 		said := checked_project(t, dir, fmt.aprintf("%s\nfn main() {{\n  print(http.hello())\n  print(http.hello())\n}}\n", each.main), ops, web)
 		testing.expectf(t, strings.count(said, "error:") == 1 && strings.contains(said, fmt.aprintf("main.slop:2:8: error: %s", each.says)) && strings.contains(said, each.help) && strings.contains(said, "A package is called by the last part of its path unless `as` names it."), "%swanted one error, at the second import:\n%s", each.main, said)
 	}
-	said := checked_project(t, dir, "import std/http\nimport ops/http as ops\nimport std/nest/http as filters { Filter }\n\nfn main() {\n  let f: Filter = filters.filter(ops.hello())\n  let _ = http.app()\n  print(f.word)\n}\n", ops)
+	// The name it suggests is one nothing else has: not a keyword, as `for` for `f/or`, nor one the file already uses, and if there's none, `...`.
+	said := checked_project(t, dir, "import std/json as opshttp\nimport web/http\nimport ops/http\n\nfn main() {\n  print(opshttp.encode(1))\n}\n", ops, web)
+	testing.expectf(t, strings.count(said, "error:") == 1 && strings.contains(said, "main.slop:3:8: error: this file has two imports called `http`") && strings.contains(said, "as in `import web/http as webhttp`."), "a name the file has:\n%s", said)
+	fOr := [2]string{"f/or/or.slop", "pub fn hello(): string { return \"f\" }\n"}
+	xOr := [2]string{"x/or/or.slop", "pub fn hello(): string { return \"x\" }\n"}
+	said = checked_project(t, dir, "import f/or\nimport x/or\n\nfn main() {\n  let xor = \"x\"\n  print(xor)\n}\n", fOr, xOr)
+	testing.expectf(t, strings.count(said, "error:") == 1 && strings.contains(said, "as in `import x/or as ...`."), "a keyword and a name the file has:\n%s", said)
+	said = checked_project(t, dir, "import std/http\nimport ops/http as ops\nimport std/nest/http as filters { Filter }\n\nfn main() {\n  let f: Filter = filters.filter(ops.hello())\n  let _ = http.app()\n  print(f.word)\n}\n", ops)
 	testing.expectf(t, said == "", "each with a name of its own:\n%s", said)
 	// The same package twice is one package.
 	said = checked_project(t, dir, "import std/nest/http\nimport std/nest/http { Filter }\n\nfn main() {\n  let f: Filter = http.filter(\"a\")\n  print(f.word)\n}\n")

@@ -1039,18 +1039,37 @@ report_import_clash :: proc(file: ^Source_File, d: Import_Decl, name: string, ea
 	written :: proc(pkg: ^Package, name: string) -> string {
 		return name == pkg.name ? import_path(pkg) : fmt.tprintf("%s as %s", import_path(pkg), name)
 	}
-	// A name made of the whole path, as `opshttp` for `ops/http`, for one whose path has more to it than the name.
-	whole :: proc(pkg: ^Package, name: string) -> string {
+	// A name made of the whole path, as `opshttp` for `ops/http`, for one whose path has more to it than the name, and only one nothing in the
+	// package has, so following the help doesn't make another mistake: not `if` for `i/f`, nor `opshttp` where the file imports `opshttp` too.
+	whole :: proc(file: ^Source_File, pkg: ^Package, name: string) -> string {
 		joined, _ := strings.remove_all(strings.trim_prefix(import_path(pkg), STD), "/", context.temp_allocator)
-		return joined != name && is_plain_name(joined) ? joined : ""
+		if joined == name || !is_plain_name(joined) || strings.contains_rune(joined, '.') || ('0' <= joined[0] && joined[0] <= '9') do return ""
+		if _, keyword := keyword_kind(joined); keyword do return ""
+		if c.prelude != nil && (joined in c.prelude.types || joined in c.prelude.fns || joined in c.prelude.consts) do return ""
+		if find_library(joined) != nil || written_in(file.text, joined) do return ""
+		return joined
 	}
 	help := fmt.tprintf("Give one of them a name of its own with `as`, as in `import %s as ...`.", import_path(target))
-	if renamed := whole(target, name); renamed != "" {
+	if renamed := whole(file, target, name); renamed != "" {
 		help = fmt.tprintf("Give one of them a name of its own with `as`, as in `import %s as %s`.", import_path(target), renamed)
-	} else if renamed := whole(earlier.pkg, name); renamed != "" {
+	} else if renamed := whole(file, earlier.pkg, name); renamed != "" {
 		help = fmt.tprintf("Give one of them a name of its own with `as`, as in `import %s as %s`.", import_path(earlier.pkg), renamed)
 	}
 	report(file, d.pos, d.path_end, fmt.tprintf("this file has two imports called `%s`: `%s` and `%s`", name, written(earlier.pkg, earlier.name), written(target, name)), fmt.tprintf("A package is called by the last part of its path unless `as` names it. %s", help))
+}
+
+// Whether this word is in the text as a word of its own, not part of a longer one.
+@(private = "file")
+written_in :: proc(text, word: string) -> bool {
+	is_word :: proc(b: u8) -> bool {return b == '_' || ('a' <= b && b <= 'z') || ('A' <= b && b <= 'Z') || ('0' <= b && b <= '9')}
+	for at := 0; at < len(text); {
+		found := strings.index(text[at:], word)
+		if found < 0 do return false
+		start, end := at + found, at + found + len(word)
+		if (start == 0 || !is_word(text[start - 1])) && (end == len(text) || !is_word(text[end])) do return true
+		at = start + 1
+	}
+	return false
 }
 
 // Whether an import that's already been reported is why this name isn't here. One mistake, one error.
