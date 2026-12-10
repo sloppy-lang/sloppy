@@ -233,7 +233,8 @@ SlString *sl_unzstd_next(SlUnzstd *z, bool last) {
     if (z->failed) return NULL;
     z->last = last;
     for (;;) {
-        const unsigned char *at = z->in + z->in_at;
+        /* Before anything's been fed, `in` is NULL, and NULL + 0 is undefined before C23, which clang 18's UBSan says. */
+        const unsigned char *at = z->in ? z->in + z->in_at : NULL;
         const size_t have = z->in_size - z->in_at;
         if (z->at_frame) {
             if (have == 0) {

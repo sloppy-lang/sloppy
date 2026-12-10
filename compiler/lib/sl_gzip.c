@@ -357,6 +357,7 @@ SlInflater *sl_inflate_new(int64_t wrap) {
     if (!z) abort();
     z->wrap = (int)wrap;
     z->adler = 1;
+    z->s.in = (const unsigned char *)""; /* until something's fed: the header's reader adds `in_at` to it, and NULL + 0 is undefined before C23 */
     z->s.out = z->out;
     z->s.out_capacity = z->s.limit = sizeof z->out;
     return z;
