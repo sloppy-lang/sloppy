@@ -169,14 +169,30 @@ fn Reader.more(self): Result<Bytes?, Failure> {
   return Ok(None)
 }
 
-// Whether `count` unread bytes are in the buffer now, reading more if they aren't. False if the tar ends first.
+// Whether `count` unread bytes are in the buffer now, reading more if they aren't. False if the tar ends first. What's read is joined once, however small the
+// pieces it comes in.
 fn Reader.need(self, count: int): Result<bool, Failure> {
-  while self.buffer.length - self.at < count {
-    let piece = (try self.more()) else { return Ok(false) }
-    self.buffer = if self.at == self.buffer.length { piece } else { Bytes.join([self.buffer.slice(self.at), piece]) }
+  var have = self.buffer.length - self.at
+  if have >= count { return Ok(true) }
+  let pieces = MutList.empty<Bytes>()
+  if have > 0 { pieces.push(self.buffer.slice(self.at)) }
+  var ended = false
+  while have < count && !ended {
+    if let piece = try self.more() {
+      pieces.push(piece)
+      have += piece.length
+    } else {
+      ended = true
+    }
+  }
+  if pieces.length == 1 {
+    self.buffer = pieces[0]
+    self.at = 0
+  } else if pieces.length > 1 {
+    self.buffer = Bytes.join(pieces.freeze())
     self.at = 0
   }
-  return Ok(true)
+  return Ok(!ended)
 }
 
 fn Reader.take(self, count: int): Result<Bytes, Failure> {
