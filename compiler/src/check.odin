@@ -8251,7 +8251,7 @@ missing_field :: proc(e: ^Expr, t: ^Type, name: string, pos: Pos, end: int) {
 	} else if is_one_value(t) && !held_hidden(t.info) {
 		help = fmt.tprintf("`%s` reads what it holds with `.%s`.", qualified_name(t.info), held_name(t.info.type_decl))
 	} else if t.kind == .Prim || t.kind == .Named || t.kind == .Variant {
-		help = what_is_there(qualified_name(t.info), names)
+		help = what_is_there(doc_name(t.info), names)
 	}
 	if t.kind == .Named && t.info.kind == .Union {
 		help = "Not every variant has it. Use `match` to find out which variant this is."
@@ -8529,7 +8529,7 @@ makers_help :: proc(info: ^Named_Info, otherwise: string) -> string {
 	names := make([dynamic]string, context.temp_allocator)
 	for f in makers[:min(len(makers), 3)] do append(&names, fmt.tprintf("`%s%s(...)`", f.owner != nil ? fmt.tprintf("%s.", type_name) : qualifier, f.name))
 	listed := len(names) == 1 ? names[0] : fmt.tprintf("%s or %s", strings.join(names[:len(names) - 1], ", ", context.temp_allocator), names[len(names) - 1])
-	return fmt.tprintf("Make one with %s. `sloppy doc %s` shows what else there is for it.", listed, type_name)
+	return fmt.tprintf("Make one with %s. `sloppy doc %s` shows what else there is for it.", listed, doc_name(info))
 }
 
 check_field :: proc(e: ^Expr, v: Field_Expr, expected: ^Type) -> ^Type {
@@ -11320,7 +11320,7 @@ check_with :: proc(e: ^Expr, v: With_Expr, expected: ^Type) -> ^Type {
 		name := qualified_name(info)
 		help: string
 		if info.is_prelude {
-			help = "of" in info.methods ? fmt.tprintf("Make another with `%s.of(...)`. `sloppy doc %s` shows what else there is for it.", name, name) : fmt.tprintf("`sloppy doc %s` shows how one is made.", name)
+			help = "of" in info.methods ? fmt.tprintf("Make another with `%s.of(...)`. `sloppy doc %s` shows what else there is for it.", name, doc_name(info)) : fmt.tprintf("`sloppy doc %s` shows how one is made.", doc_name(info))
 		} else {
 			help = makers_help(info, "Look for something in that package that gives you one.")
 		}

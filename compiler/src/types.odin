@@ -470,6 +470,15 @@ qualified_name :: proc(info: ^Named_Info) -> string {
 	return fmt.tprintf("%s.%s", package_called(info.pkg), info.name)
 }
 
+// A type as `sloppy doc` finds it, for a hint that says to run that: by its library's name, as `http.App` where the file says `web.App` and
+// `nest/http.Filter` for `std/nest/http`'s, and by its package's path for a project's, whatever the file calls them.
+doc_name :: proc(info: ^Named_Info) -> string {
+	if library := prelude_qualifier(info); library != "" do return fmt.tprintf("%s.%s", library, info.name)
+	if info.pkg == nil || info.pkg == c.pkg || info.pkg == c.root || is_sql_pkg(info.pkg) || info.is_prelude do return info.name
+	if info.pkg.lib != nil do return fmt.tprintf("%s.%s", info.pkg.lib.shown_as != "" ? info.pkg.lib.shown_as : info.pkg.lib.name, info.name)
+	return fmt.tprintf("%s.%s", info.pkg.path, info.name)
+}
+
 // What a message calls a package a type is from: what the package being checked imports it as, as `jobs` for `import std/queue/http as jobs`, and otherwise
 // the last part of its path. Where that would read as another package, it's the whole path, as `std/queue/http`: in a package that calls another by
 // that name, or, while C is generated for the whole program, where another package in it ends in that name too. Not the program's own: it's named

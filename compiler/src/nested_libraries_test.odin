@@ -214,6 +214,11 @@ messages_name_a_package_as_the_file_does :: proc(t: ^testing.T) {
 	// `http.app()` here may be `std/http`, not imported, or the `nest/http` this file calls `filters`.
 	said = checked_project(t, dir, "import std/nest/http as filters\n\nfn main() {\n  let _ = http.app()\n}\n")
 	testing.expectf(t, strings.contains(said, "This file imports `std/nest/http` as `filters`: if that's what's meant, write `filters` here. If it's the standard library `http`, write `import std/http` at the top."), "the hint for `as`:\n%s", said)
+	// A hint that says to run `sloppy doc` names the type as `sloppy doc` finds it, whatever the file calls its package.
+	said = checked_project(t, dir, "import std/http as web\n\nfn main() {\n  let _ = web.app().qqqqqqqq()\n}\n")
+	testing.expectf(t, strings.contains(said, "`sloppy doc http.App`") && !strings.contains(said, "sloppy doc web."), "`sloppy doc` with `as web`:\n%s", said)
+	said = checked_project(t, dir, "import std/nest/http as filters\n\nfn main() {\n  print(filters.filter(\"a\").qqqqqqqq())\n}\n")
+	testing.expectf(t, strings.contains(said, "`sloppy doc nest/http.Filter`"), "`sloppy doc` of a nested library's type:\n%s", said)
 }
 
 // `nameOf`, which a document's names come from, gives two packages that end in one word their paths, and a library and a project's package with one
