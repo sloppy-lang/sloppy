@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The Dockerfile in the repository's root, for real: builds its image, builds servers with the samples in README.md, runs each in what they end with, and asks it from
+# The Dockerfile in the repository's root, for real: builds its image, builds servers with the Dockerfile samples on the site's install page, runs each in what they end with, and asks it from
 # outside. Needs Docker, curl and openssl, and starts a throwaway PostgreSQL. With `--suite` it also runs the compiler's own tests in the image, on musl, which takes a while.
 set -u
 guard_seconds=3000
@@ -28,13 +28,16 @@ expect() { # what, what it should be, what it is
     if [ "$2" = "$3" ]; then pass "$1"; else fail "$1: wanted [$2], got [$3]"; fi
 }
 
+# The Dockerfiles below are the install page's samples, so it has to have them before anything is built.
+samples=../site/src/content/docs/install.mdx
+[ "$(grep -c '^```dockerfile$' "$samples")" -ge 2 ] || { echo "$samples should have two \`\`\`dockerfile samples, one FROM scratch and one FROM alpine" >&2; exit 1; }
 docker build --quiet --target build -t "$build_image" .. >/dev/null || exit 1
 images+=("$build_image")
 echo "build image: $(docker image inspect --format '{{.Size}}' "$build_image") bytes"
 
-# The samples are the ones in README.md, in order, so what it says is what's tested here.
+# The samples are the ones on the install page, in order, so what it says is what's tested here.
 sample() { # which one, counting from 1
-    awk -v want="$1" '/^```dockerfile$/ { n++; inside = n == want; next } /^```$/ { inside = 0 } inside { print }' README.md | sed "s|sloppy-build:0|$build_image|"
+    awk -v want="$1" '/^```dockerfile$/ { n++; inside = n == want; next } /^```$/ { inside = 0 } inside { print }' "$samples" | sed "s|sloppy-build:0|$build_image|"
 }
 SCRATCH=1
 ALPINE=2

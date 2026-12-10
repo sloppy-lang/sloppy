@@ -77,6 +77,32 @@ In the image the program runs in:
 - An empty image has no time zone files, so `TimeZone.system()` is UTC and `TimeZone.of` fails. Copy `/usr/share/zoneinfo` from the build image, or only the zones needed. `TZDIR` also works there.
 - The program is PID 1, where an unhandled signal is ignored. A server and a queue worker handle SIGTERM. Any other program has to call `program.waitForStop`, or `docker stop` waits its full 10 seconds.
 
+A `Dockerfile` beside `app.slop` that builds it in that image and runs it in an empty one:
+
+```dockerfile
+FROM sloppy-build:0 AS build
+COPY . .
+RUN sloppy build --release --static -o app app.slop
+
+FROM scratch
+COPY --from=build /src/app /app
+USER 65534:65534
+ENTRYPOINT ["/app"]
+```
+
+A line added at the end goes into the image the program runs in, as `COPY --from=build /etc/ssl/cert.pem /etc/ssl/cert.pem` does for the CA certificates. For a shell, and `apk` to add tools with, the program can run on Alpine instead, which has the CA certificates already:
+
+```dockerfile
+FROM sloppy-build:0 AS build
+COPY . .
+RUN sloppy build --release --static -o app app.slop
+
+FROM alpine:3.22
+COPY --from=build /src/app /app
+USER nobody
+ENTRYPOINT ["/app"]
+```
+
 `sloppy build --release --target T` cross-compiles with `zig cc`, for `aarch64-macos`, `aarch64-linux-musl` or `x86_64-linux-musl`. A musl target gives one static file, and a Mac program comes out signed. `--target` refuses a program that links a library through pkg-config: Gooey, TLS and the databases. Build those on the machine they're for. There's no Windows target.
 
 ## On an older Linux
