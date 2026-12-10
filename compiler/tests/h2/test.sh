@@ -176,8 +176,15 @@ part_curl() {
     check "a file, read a piece at a time" cmp -s "$work/file.bin" <("${CURL[@]}" --http2 "https://localhost:$tport/file")
     "${CURL[@]}" --http2 -v -o "$work/file-trailers.bin" "https://localhost:$tport/file-trailers" 2>"$work/file-trailers.err"
     check "a file with trailers" cmp -s "$work/file.bin" "$work/file-trailers.bin"
+    # The trailers are read by node where it's here, as what -v says of HTTP/2 has none from Ubuntu 24.04's curl 8.5, and does from 8.22.
+    if [ -n "$node" ]; then
+        "$node" tests/h2/trailers_of.mjs "https://localhost:$tport/file-trailers" "$work/cert.pem" >"$work/file-trailers.err" 2>&1
+    fi
     check "and the trailers after it" grep -q '^< x-done: yes' "$work/file-trailers.err"
     h2c -v "http://127.0.0.1:$port/trailers" >"$work/trailers.out" 2>"$work/trailers.err"
+    if [ -n "$node" ]; then
+        "$node" tests/h2/trailers_of.mjs "http://127.0.0.1:$port/trailers" >"$work/trailers.err" 2>&1
+    fi
     check "trailers over HTTP/2" grep -q '^< grpc-status: 0' "$work/trailers.err"
     check "after the body" grep -q '^with trailers$' "$work/trailers.out"
     is "trailers over HTTP/1.1, with a chunked body" "$(printf 'e\r\nwith trailers\n\r\n0\r\ngrpc-status: 0\r\ngrpc-message: all good\r\n\r\n')" "$("${CURL[@]}" --raw "http://127.0.0.1:$port/trailers")"
