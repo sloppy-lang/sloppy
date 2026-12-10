@@ -1544,7 +1544,7 @@ type $Step =
   | Index(int)
   | Field(string) // a field as the program names it, as in a path made from a type; the format respells it when written out
   | Tag // what says which variant a union is
-  | Sent(string) // a map's key that isn't written out in the program: one a document gave, or one a path worked out as it ran, as `@.prices[name]`. A place a client is told has only its start: see `$placeOf`
+  | Sent(string) // a map's key a document gave, or any map's key in a path, written out or worked out as it ran, as `@.prices[name]`. A place a client is told has at most its first 64 bytes: see `$placeOf`
 
 // What `$mark` and `$marked` know a `Sent` by: whatever makes one marks it, so a program that never does has nothing of cutting one short.
 type $SentKey = {}
@@ -1741,7 +1741,7 @@ fn FieldPath.under<Outer>(self, outer: Located<Outer, Root>): FieldPath<Outer, T
 // Anything that says where in a `Root` a `T` is, which a `FieldPath` does, so `@NewOrder.lines[2]` is the whole line.
 interface Located<Root, T> { fn $path(self): FieldPath<Root, T> }
 
-// A map's key as it is on the wire, as a step in a path through the map, worked out when the program runs: a key written out in a path is a `Key`.
+// A map's key as it is on the wire, as a step in a path through the map, a key written out in the path as much as one worked out as the program runs.
 fn $keyStep<K: Marshal>(key: K): $Step {
   $mark<$SentKey, $SentKey>()
   return match $marshal(key) {

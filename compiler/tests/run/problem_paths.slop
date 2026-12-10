@@ -105,7 +105,7 @@ fn main() {
   print(fieldsOf<Prices>("{\"prices\":{\"${"\\\"".repeat(70)}\":{\"x\":\"y\"}}}")) // expect: wrong_type prices…
 
   // One key of 200,000 bytes and 200 wrong values under it: a hundred problems, none of which repeats the key, and nothing held that grows with it.
-  // The peak grew by 39 MB when each place held the key (72 MB under ASan, which doesn't reuse what's freed soon), and grows by 0.1 MB now (3.5 MB).
+  // The peak grew by 39 MB when each place held the key (72 MB under ASan, which doesn't reuse what's freed soon), and grows by 0.3 MB now (2.7 MB).
   let wrong = MutList.empty<string>()
   for i in 0..200 { wrong.push("\"k${i}\":\"x\"") }
   let body = "{\"prices\":{\"${"K".repeat(200000)}\":{${wrong.join(",")}}}}"
@@ -142,6 +142,10 @@ fn main() {
   }).app
   let answer = checked.handle(http.request("POST", "/check", body: "{\"prices\":{\"${"K".repeat(200000)}\":{${dear.join(",")}}}}")).body
   print("${answer.split("\"too_dear\"").length - 1} problems, ${answer.length < 20000}, ${answer.contains("\"prices[\\\"${"K".repeat(64)}\\\"…].k0\"")}") // expect: 100 problems, true, true
+  // One problem at many places, as `also` in a loop makes, names the first 100 of them for a client, and all of them as the program writes it out.
+  var many = format.problemAt(@Prices.prices, "too_dear", "these cost too much")
+  for i in 0..300 { many = many.also(@Prices.prices["k${i}"]) }
+  print("${many.render().fields.length} ${format.FoundIn.of(many).render().problems[0].fields.length} ${many.toString().split(", ").length}") // expect: 100 100 301
   // The program's own paths keep every key whole, a key written out and one worked out alike, and so does a problem as the program writes it out.
   let name = "k".repeat(100)
   print((@Prices.prices["k".repeat(100)].toString() == "@Prices.prices.${name}").toString()) // expect: true
