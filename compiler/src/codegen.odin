@@ -7395,25 +7395,67 @@ extern_call :: proc(f: ^Fn_Info, values: []string, pos: Pos) -> string {
 // A `checked` function is compared through a call of it, as C has no way to ask for one parameter's type, and comparing a function's whole
 // type would need every way of writing every parameter at once. A call is also all that a macro or a function with `...` can be asked. See
 // `extern_check`.
+//
+// A call is held to more than the C compiler holds the rest of the program to, by `#pragma GCC diagnostic`, and what's asked of what it
+// gives is asked with less. So each check's call is in one function and the rest in others, and each kind of part is written with every
+// check's of its kind, under one setting for them all: see `Extern_Part`. Each part has its declaration's `#line`, so an error is where it
+// was, but the errors of declarations that are wrong come in that order: what each drop is, each drop's call, each function's call, and so on.
+// Each `error` or `ignored` has clang copy all it knows of every warning, about 56 KB, and a setting for each check was 19 of them:
+// `examples/chat`'s C had 1,368, and clang took 179 MB for it, where it took 112 MB without them.
 @(private = "file")
 extern_checks :: proc() -> string {
-	out := strings.builder_make(context.temp_allocator)
+	parts: Extern_Parts
+	for &part in parts do part = strings.builder_make(context.temp_allocator)
 	count := 0
 	for pkg in c.packages {
 		if pkg.ast == nil || is_compilers_own(pkg) do continue
 		for d in pkg.ast.types {
-			extern_number_check(&out, pkg, d, &count)
-			extern_struct_check(&out, pkg, d, &count)
-			extern_drop_check(&out, pkg, d, &count)
+			extern_number_check(&parts[.Plain], pkg, d, &count)
+			extern_struct_check(&parts[.Plain], pkg, d, &count)
+			extern_drop_check(&parts, pkg, d, &count)
 		}
-		for d in pkg.ast.fns do extern_check(&out, pkg, d, &count)
+		for d in pkg.ast.fns do extern_check(&parts, pkg, d, &count)
 	}
 	// A library's, the prelude's and SQL's are checked where a program calls them. Its header is there then, and a program doesn't
 	// pay for a comparison of what it doesn't use. The compiler's tests call them all between them.
-	for f in g.checks_reached do extern_check(&out, f.pkg, f.decl, &count)
+	for f in g.checks_reached do extern_check(&parts, f.pkg, f.decl, &count)
+	out := strings.builder_make(context.temp_allocator)
+	strings.write_string(&out, strings.to_string(parts[.Plain]))
+	has :: proc(parts: ^Extern_Parts, part: Extern_Part) -> bool { return strings.builder_len(parts[part]) > 0 }
+	if has(&parts, .Drop_Types) || has(&parts, .Calls) {
+		sbprintf(&out, "#pragma GCC diagnostic push\n%s", STRICT_CALL)
+		// What a drop is: asked of a call with nothing said of what it's passed, but for a name C doesn't have, which is said here first.
+		if has(&parts, .Drop_Types) do sbprintf(&out, "#pragma GCC diagnostic push\n%s#pragma GCC diagnostic error \"-Wimplicit-function-declaration\"\n%s#pragma GCC diagnostic pop\n", QUIET_CALL, strings.to_string(parts[.Drop_Types]))
+		// A drop's call, where a name C doesn't have was said already, by what's above. clang says it again in each function, gcc once.
+		if has(&parts, .Drop_Calls) do sbprintf(&out, "#pragma GCC diagnostic push\n#pragma GCC diagnostic ignored \"-Wimplicit-function-declaration\"\n%s#pragma GCC diagnostic pop\n", strings.to_string(parts[.Drop_Calls]))
+		if has(&parts, .Calls) {
+			// A function's call, where a string lent to an `unsigned char *` isn't an error.
+			sbprintf(&out, "#pragma GCC diagnostic ignored \"-Wpointer-sign\"\n%s", strings.to_string(parts[.Calls]))
+			// And again, with a number's `out` as itself and the rest as `0`, where a pointer to the other sign is an error. A name C doesn't
+			// have was said at the first call.
+			if has(&parts, .Signs) do sbprintf(&out, "#pragma GCC diagnostic ignored \"-Wimplicit-function-declaration\"\n#pragma GCC diagnostic error \"-Wpointer-sign\"\n%s", strings.to_string(parts[.Signs]))
+			sbprintf(&out, "%s%s", QUIET_CALL, strings.to_string(parts[.Returns]))
+		}
+		strings.write_string(&out, "#pragma GCC diagnostic pop\n")
+	}
 	if count > 0 do strings.write_string(&out, LINE_RESET)
 	return strings.clone(strings.to_string(out))
 }
+
+// The parts of the checks, each kind written together, in this order, under one setting of the C compiler's warnings for all of its kind:
+// see `extern_checks`, which writes the settings.
+@(private = "file")
+Extern_Part :: enum {
+	Plain, // what needs no setting of its own: numbers, structs and constants
+	Drop_Types, // what a drop is, under `QUIET_CALL`, but for a name C doesn't have
+	Drop_Calls, // a drop's call, under `STRICT_CALL`, but for a name C doesn't have, which `Drop_Types` said
+	Calls, // a function's call, under `STRICT_CALL`
+	Signs, // a function's call again, where `-Wpointer-sign` is an error too, and a name C doesn't have isn't, as `Calls` said it
+	Returns, // what a function's call gives, under `QUIET_CALL`
+}
+
+@(private = "file")
+Extern_Parts :: [Extern_Part]strings.Builder
 
 // Where a check's error is reported: the declaration's own line. Not `line_directive`, which keeps what it works out for the whole run of a
 // debug build, and a check is written in any build.
@@ -7449,10 +7491,11 @@ extern_number_check :: proc(out: ^strings.Builder, pkg: ^Package, d: ^Type_Decl,
 // `type Png = "wuffs_png__decoder *" drops free` in a `checked` block that doesn't declare `free`: that C has a function of that name which takes
 // one. Nothing else is known of it, so it's asked two ways. Its own type is compared with a function's that takes the type, a pointer to
 // `const` of it, or a pointer to `void`, whatever it returns, which is what says so in this compiler's words. Then a call of it with one,
-// under `STRICT_CALL`, has the C compiler say what it takes instead. A name C doesn't have is the C compiler's error at the first of these.
+// under `STRICT_CALL`, has the C compiler say what it takes instead. That's in a function of its own, which `extern_checks` writes after
+// every drop's first, so this compiler's words come before the C compiler's. A name C doesn't have is the C compiler's error at the first.
 // A macro has no type to compare, so one that drops is declared in the block, where a call is all that's asked of it.
 @(private = "file")
-extern_drop_check :: proc(out: ^strings.Builder, pkg: ^Package, d: ^Type_Decl, count: ^int) {
+extern_drop_check :: proc(parts: ^Extern_Parts, pkg: ^Package, d: ^Type_Decl, count: ^int) {
 	if d.kind != .Foreign || !d.c_checked || d.drops.text == "" do return
 	info := pkg.types[d.name]
 	if info == nil || info.type_decl != d || info.drops == nil || !info.drops.decl.drops_only do return
@@ -7468,15 +7511,18 @@ extern_drop_check :: proc(out: ^strings.Builder, pkg: ^Package, d: ^Type_Decl, c
 	compatible := strings.builder_make(context.temp_allocator)
 	for type, i in takes do sbprintf(&compatible, "%s__builtin_types_compatible_p(__typeof__(&%s), sl_extern_returned (*)(%s))", i > 0 ? " || " : "", name, type)
 	why := tprintf("`%s` can't drop a `%s`: in %s it isn't a function that takes one `%s` and nothing else. The next error says what it takes.", name, d.name, d.c_header, spelling)
-	sbprintf(out, "%s%sstatic inline void sl_extern_check_%d(%s sl_a0) {{\n", STRICT_CALL, line, id, spelling)
-	sbprintf(out, "#pragma GCC diagnostic push\n%s#pragma GCC diagnostic error \"-Wimplicit-function-declaration\"\n", QUIET_CALL)
+	out := &parts[.Drop_Types]
+	sbprintf(out, "%sstatic inline void sl_extern_check_%d(%s sl_a0) {{\n", line, id, spelling)
 	sbprintf(out, "%stypedef __typeof__(%s(sl_a0)) sl_extern_returned;\n", line, name)
 	sbprintf(out, "%s_Static_assert(%s, %s);\n", line, strings.to_string(compatible), c_string(why))
 	// And it returns nothing or a number, as a declared one has to: what it returns is thrown away, so a pointer would be lost.
 	why = tprintf("`%s` can't drop a `%s`: in %s it returns something that isn't a number, and what a drop returns is thrown away, so a pointer it returned would never be freed. Write a small C helper that calls it and returns nothing, and name that.", name, d.name, d.c_header)
 	sbprintf(out, "%s_Static_assert(_Generic((sl_extern_returned *)0, void *: 1, _Bool *: 1, char *: 1, signed char *: 1, unsigned char *: 1, short *: 1, unsigned short *: 1, int *: 1, unsigned *: 1, long *: 1, unsigned long *: 1, long long *: 1, unsigned long long *: 1, float *: 1, double *: 1, long double *: 1, default: 0), %s);\n", line, c_string(why))
-	sbprintf(out, "#pragma GCC diagnostic pop\n%s(void)%s(sl_a0);\n", line, name)
-	sbprintf(out, "%s}}\n#pragma GCC diagnostic pop\n", line)
+	sbprintf(out, "%s}}\n", line)
+	out = &parts[.Drop_Calls]
+	sbprintf(out, "%sstatic inline void sl_extern_call_%d(%s sl_a0) {{\n", line, id, spelling)
+	sbprintf(out, "%s(void)%s(sl_a0);\n", line, name)
+	sbprintf(out, "%s}}\n", line)
 }
 
 // A struct's checks. Whatever its block, what copying it a field at a time relies on: that an array has as many as the declaration says, that a
@@ -7605,8 +7651,7 @@ extern_lent_check :: proc(out: ^strings.Builder, pkg: ^Package, d: ^Type_Decl, i
 // What a call's check makes an error, where the C compiler would only warn, or say nothing: an argument that's converted and may not be the
 // same number after, a pointer to another type, and one that loses a `const`.
 @(private = "file")
-STRICT_CALL :: `#pragma GCC diagnostic push
-#pragma GCC diagnostic error "-Wconversion"
+STRICT_CALL :: `#pragma GCC diagnostic error "-Wconversion"
 #pragma GCC diagnostic error "-Wsign-conversion"
 #pragma GCC diagnostic error "-Wfloat-conversion"
 #pragma GCC diagnostic error "-Wincompatible-pointer-types"
@@ -7619,7 +7664,8 @@ STRICT_CALL :: `#pragma GCC diagnostic push
 #endif
 `
 
-// And what the same call says nothing of, where it's written again only to ask what type it gives.
+// And what the same call says nothing of, where it's written again only to ask what type it gives. A `__typeof__` is no different: only a
+// conversion that may change a number goes unsaid there, and the rest would be said twice.
 @(private = "file")
 QUIET_CALL :: `#pragma GCC diagnostic ignored "-Wconversion"
 #pragma GCC diagnostic ignored "-Wsign-conversion"
@@ -7674,11 +7720,11 @@ probe_type :: proc(sig: ^Extern_Sig, x: Extern_Param) -> (string, Probe) {
 }
 
 // A `checked` function's check: a function nothing calls, with a parameter for each one C takes, of the type a call here passes. In it,
-// a call of the C function with those, under `STRICT_CALL`, and a comparison of what the call gives with what the declaration says it
-// returns. So each parameter is held to taking what it's passed with nothing lost, and the result to being exactly the type declared.
-// A constant's is its value's type, compared exactly.
+// a call of the C function with those, under `STRICT_CALL`. In another with the same parameters, a comparison of what the call gives with
+// what the declaration says it returns. So each parameter is held to taking what it's passed with nothing lost, and the result to being
+// exactly the type declared. A constant's is its value's type, compared exactly.
 @(private = "file")
-extern_check :: proc(out: ^strings.Builder, pkg: ^Package, d: ^Fn_Decl, count: ^int) {
+extern_check :: proc(parts: ^Extern_Parts, pkg: ^Package, d: ^Fn_Decl, count: ^int) {
 	sig := d.c_sig
 	if sig == nil || !sig.checked || !d.is_extern do return
 	name := d.c_name != "" ? d.c_name : d.name
@@ -7691,6 +7737,7 @@ extern_check :: proc(out: ^strings.Builder, pkg: ^Package, d: ^Fn_Decl, count: ^
 		sbprintf(&generic, "_Generic((%s)", name)
 		for type in returns do sbprintf(&generic, ", %s: 1", type)
 		why := tprintf("`%s` isn't declared as %s has it. This `extern` makes it `%s`, and the next error says what the header has. Write C's own types where they differ, as `cuint` for an `unsigned`.", name, sig.header, returns[0])
+		out := &parts[.Plain]
 		strings.write_string(out, line)
 		sbprintf(out, "_Static_assert(%s, default: 0), %s); enum {{ sl_extern_check_%d = %s) }};\n", strings.to_string(generic), c_string(why), id, strings.to_string(generic))
 		return
@@ -7715,12 +7762,24 @@ extern_check :: proc(out: ^strings.Builder, pkg: ^Package, d: ^Fn_Decl, count: ^
 	}
 	append(&params, "void *sl_freed")
 	call := tprintf("%s(%s)", name, strings.join(passed[:], ", ", context.temp_allocator))
-	sbprintf(out, "%s%sstatic inline void sl_extern_check_%d(%s) {{\n", STRICT_CALL, line, id, strings.join(params[:], ", ", context.temp_allocator))
-	sbprintf(out, "#pragma GCC diagnostic ignored \"-Wpointer-sign\"\n%s(void)%s;\n", line, call)
-	if second do sbprintf(out, "#pragma GCC diagnostic error \"-Wpointer-sign\"\n%s(void)%s(%s);\n", line, name, strings.join(signed[:], ", ", context.temp_allocator))
+	takes := strings.join(params[:], ", ", context.temp_allocator)
+	// Each part is a function of its own, as `extern_checks` writes each kind together: see `Extern_Part`.
+	out := &parts[.Calls]
+	sbprintf(out, "%sstatic inline void sl_extern_check_%d(%s) {{\n", line, id, takes)
+	sbprintf(out, "%s(void)%s;\n", line, call)
+	// What frees takes a `void *`, so no sign matters to it.
 	for free in frees do sbprintf(out, "%s(void)%s(sl_freed);\n", line, free)
+	sbprintf(out, "%s}}\n", line)
+	if second {
+		out = &parts[.Signs]
+		sbprintf(out, "%sstatic inline void sl_extern_signs_%d(%s) {{\n", line, id, takes)
+		sbprintf(out, "%s(void)%s(%s);\n", line, name, strings.join(signed[:], ", ", context.temp_allocator))
+		sbprintf(out, "%s}}\n", line)
+	}
 	// The call again, for its type alone: gcc says nothing of a conversion in a `__typeof__`, so the one above is what's held to them.
-	sbprintf(out, "%s%stypedef __typeof__(%s) sl_extern_returned;\n", QUIET_CALL, line, call)
+	out = &parts[.Returns]
+	sbprintf(out, "%sstatic inline void sl_extern_returns_%d(%s) {{\n", line, id, takes)
+	sbprintf(out, "%stypedef __typeof__(%s) sl_extern_returned;\n", line, call)
 	// What it returns. `void` isn't a type a `_Generic` can name, so for that the C compiler is asked about a pointer to it.
 	nothing := returns[0] == "void"
 	compatible := strings.builder_make(context.temp_allocator)
@@ -7733,7 +7792,7 @@ extern_check :: proc(out: ^strings.Builder, pkg: ^Package, d: ^Fn_Decl, count: ^
 	makes := nothing ? "return nothing, and the next error says what the header has it return, as a pointer to one" : tprintf("return `%s`, and the next error says what the header has", returns[0])
 	why := tprintf("`%s` doesn't return what %s has it return. This `extern` makes it %s. Write C's own types where they differ, as `csize` for a `size_t`.", name, sig.header, makes)
 	sbprintf(out, "%s_Static_assert(%s, %s); enum {{ sl_extern_said = %s) }};\n", line, strings.to_string(compatible), c_string(why), strings.to_string(generic))
-	sbprintf(out, "%s}}\n#pragma GCC diagnostic pop\n", line)
+	sbprintf(out, "%s}}\n", line)
 }
 
 // How what an `extern` declaration returns, or a constant is, can be written in C. More than one where the header may say either, as it

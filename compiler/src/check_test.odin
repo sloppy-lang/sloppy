@@ -5026,6 +5026,60 @@ a_checked_extern_holds_each_parameter :: proc(t: ^testing.T) {
 	_ = os.remove_all(dir)
 }
 
+// The checks of a program's declarations are written a kind at a time, each kind under one `#pragma` of its own: see `extern_checks`. So
+// declarations that are wrong are said in that order, each at its own line: what a drop is in this compiler's words, then the C compiler's
+// at the drop's call, each function's call, each `out`'s sign, and then what each returns. And a check more is no `#pragma` more.
+@(test)
+the_checks_of_wrong_externs_are_said_a_kind_at_a_time :: proc(t: ^testing.T) {
+	dir := "build/checked_order_test"
+	header := "#include <stdlib.h>\ntypedef struct { int n; } thing_t;\nstatic inline thing_t *thing_new(void) { return calloc(1, sizeof(thing_t)); }\nstatic inline void takes_number(int n) { (void)n; }\nstatic inline long first(int n) { return n; }\nstatic inline unsigned second(unsigned *x) { *x = 1; return 2; }\n"
+	wrong := "extern \"two.h\" checked {\n  type Thing = \"thing_t *\" drops takes_number\n  fn first(n: clong): cint\n  fn thing_new(): Thing?\n  fn second(x: out cint): clong\n}\nfn main() {\n  let (a, b) = second()\n  print(\"${first(1)} ${a} ${b} ${thing_new().isSome()}\")\n}\n"
+	for cc in ([]string{"clang", "gcc"}) {
+		if state, _, _, err := os.process_exec(os.Process_Desc{command = {cc, "--version"}}, context.allocator); err != nil || state.exit_code != 0 do continue
+		env := []string{fmt.tprintf("SLOPPY_CC=%s", cc)}
+		write_program(t, dir, {{"main.slop", wrong}, {"two.h", header}})
+		code, output := sloppy_with_env(dir, env, "build", "main.slop")
+		testing.expectf(t, code == 1, "%s, not as the header has it: exit %d:\n%s", cc, code, output)
+		// What the C compiler says of the checks, in order. The program's own C, which says some of the same of its calls, comes before.
+		said := make([dynamic]string, context.temp_allocator)
+		for line in strings.split_lines(output, context.temp_allocator) do if strings.contains(line, "main.slop:") && strings.contains(line, "error") do append(&said, line)
+		at := 0
+		for wants in ([][]string {
+			{"main.slop:2:", "`takes_number` can"},
+			{"main.slop:2:", "to parameter of type 'int'", "makes integer from pointer"},
+			{"main.slop:3:", "loses integer precision: 'long' to 'int'", "from 'long int' to 'int' may change value", "from ‘long int’ to ‘int’ may change value"},
+			{"main.slop:5:", "different sign", "differ in signedness"},
+			{"main.slop:3:", "`first` doesn"},
+			{"main.slop:3:", "(aka 'long')", "selector of type 'long int'", "selector of type ‘long int’"},
+			{"main.slop:5:", "`second` doesn"},
+			{"main.slop:5:", "(aka 'unsigned int')", "selector of type 'unsigned int'", "selector of type ‘unsigned int’"},
+		}) {
+			found := -1
+			for line, i in said[at:] {
+				if !strings.contains(line, wants[0]) do continue
+				for want in wants[1:] do if strings.contains(line, want) do found = at + i
+				if found >= 0 do break
+			}
+			testing.expectf(t, found >= 0, "%s should say %q at %s after what's before it:\n%s", cc, wants[1], wants[0], output)
+			if found < 0 do break
+			at = found + 1
+		}
+		testing.expectf(t, at == len(said), "%s: nothing more of the checks after what each returns:\n%s", cc, output)
+	}
+	// Two more functions to check, of each kind there is, set no warning more.
+	settings :: proc(c_source: string) -> int {
+		return strings.count(c_source, "#pragma GCC diagnostic error") + strings.count(c_source, "#pragma GCC diagnostic ignored")
+	}
+	write_program(t, dir, {{"main.slop", wrong}, {"two.h", header}})
+	code, c_source := sloppy_in(dir, "emit-c", "main.slop")
+	more, _ := strings.replace_all(wrong, "  fn thing_new", "  fn first_again(n: clong): cint\n  fn second_again(x: out cint): clong\n  fn thing_new")
+	write_program(t, dir, {{"main.slop", more}, {"two.h", header}})
+	more_code, more_source := sloppy_in(dir, "emit-c", "main.slop")
+	testing.expectf(t, code == 0 && more_code == 0 && strings.count(more_source, "sl_extern_check_") == strings.count(c_source, "sl_extern_check_") + 2, "two more checks: exit %d and %d", code, more_code)
+	testing.expectf(t, settings(c_source) > 0 && settings(more_source) == settings(c_source), "as many settings with two more checks: %d, then %d", settings(c_source), settings(more_source))
+	_ = os.remove_all(dir)
+}
+
 // A struct's fields are held to the header too: each one's type, and that it's there. Whatever the block, a field is held to what copying it
 // relies on: its size and kind of number, how many an array has, and that C lets it be assigned.
 @(test)
