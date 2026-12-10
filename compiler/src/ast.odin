@@ -477,6 +477,45 @@ Sql_Decls :: struct {
 	queries:  [dynamic]^Sql_Query,
 	schemas:  [dynamic]Sql_Schema,
 	bindings: [dynamic]Sql_Binding,
+	names:    [dynamic]^Sql_Name,
+}
+
+// `Db.sql { unique users (email) }`: what a violation of that constraint says in its `constraint`, on the engine of the database whose type is
+// before `.sql`. It's a `string` constant, a `String_Lit` whose `name` is this. Lowering checks it against the schema as it is after every
+// migration and gives the literal that text (see `resolve_names` in sql_names.odin); checking makes sure `receiver` is that database's type
+// (see `check_constraint_name`). Nothing is left of it when the program runs but the string.
+Sql_Name :: struct {
+	pos:      Pos,
+	end:      int,
+	receiver: ^Expr, // `Db`, `Orders` or `shop.Orders`: resolved as a type when the program is checked, not matched as text
+	kind:     Sql_Name_Kind,
+	schema:   string, // as written, quotes and all, or ""
+	table:    string,
+	table_at: int, // offsets in the file, for errors
+	columns:  []string, // `(email)`, as written
+	named:    string, // or a constraint's or an index's name, as written
+	named_at: int,
+	value:    ^Expr, // the string it becomes
+	// What lowering found: the database its receiver names, as the package it's in (nil for this one's) and its type's name there.
+	from:     ^Package,
+	database: string,
+	resolved: bool, // tried, and an error said if it failed
+	failed:   bool,
+	// For the editor and `db.migrate()`.
+	engine:   string,
+	text:     string,
+	shown:    string, // the constraint as the program can write it, as `unique users (email)`
+	table_found: string, // PostgreSQL: the table as `db.migrate()` looks for it
+	columns_found: []string, // and its columns, as PostgreSQL has them, in the constraint's order
+	made_path:   string, // the migration that made it, or "" for one in the program's own file
+	made_offset: int, // -1 if it isn't known
+}
+
+Sql_Name_Kind :: enum {
+	Primary_Key,
+	Unique,
+	Foreign_Key,
+	Check,
 }
 
 Block :: struct {
@@ -759,6 +798,7 @@ Char_Lit :: struct {
 String_Lit :: struct {
 	segments: []string, // with escapes decoded, and a multi-line string's indentation removed
 	parts:    []^Expr,
+	name:     ^Sql_Name, // what `Db.sql { unique users (email) }` was written as, for one that's that
 }
 
 Bool_Lit :: struct {

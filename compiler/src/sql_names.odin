@@ -1,0 +1,461 @@
+package sloppy
+
+// `Db.sql { unique users (email) }`: the text a violation of that constraint has in its `constraint`, on the engine the database is for,
+// checked against the schema as it is after every migration. It becomes a string constant, so a guard compares it as it compares any string:
+//
+//   Err(v: UniqueViolation) if v.constraint == Db.sql { unique users (email) } => ...
+//
+// What each engine says, and when that can't be relied on, is in ../sql/names.odin. Whatever can't be relied on is an error that says why
+// and what to do, never a string a violation won't have: a guard that compiles and never matches is the worst way for this to fail.
+//
+// Lowering resolves each against the database its receiver names, by the receiver's words; checking then makes sure the receiver is that
+// database's type (`check_constraint_name` in check.odin), so `let Db = 5` before it isn't taken for the database.
+
+import "core:fmt"
+import "core:slice"
+import "core:strings"
+
+import sql "../sql"
+
+// A migration a constraint can have been made in, for going to it from its name.
+Name_Script :: struct {
+	path:   string, // a migration's file, or "" for one written in a `schema`
+	text:   string,
+	offset: int, // where one written in a `schema` starts in the program's file
+}
+
+// The database a name's receiver means, by its words: one of this package's, or a `pub schema` of a package this one imports. Checking
+// makes sure the receiver resolves to that type.
+receiver_database :: proc(file: ^Source_File, n: ^Sql_Name, databases: []^Database) -> (from: ^Package, name: string, ok: bool) {
+	part := 0
+	for each, i in file.parts do if each.start <= n.pos.offset do part = i
+	imports := part < len(c.pkg.imports) ? c.pkg.imports[part] : File_Imports{}
+	#partial switch r in n.receiver.v {
+	case Ident:
+		for db in databases do if db.name == r.name && len(db.schemas) > 0 do return nil, r.name, true
+		for q in imports.listed {
+			if q.name != r.name || q.pkg == nil || q.pkg == c.pkg do continue
+			if slice.contains(q.pkg.sql_public[:], r.name) do return q.pkg, r.name, true
+		}
+	case Field_Expr:
+		base, is_ident := r.base.v.(Ident)
+		if !is_ident do return
+		for q in imports.qualified {
+			if q.name != base.name || q.pkg == nil do continue
+			// `sql.Db`, with `import std/sql`: this package's own.
+			if is_sql_pkg(q.pkg) || q.pkg.lib != nil && q.pkg.lib.name == "sql" {
+				for db in databases do if db.name == r.name && r.name == "Db" && len(db.schemas) > 0 do return nil, r.name, true
+				return
+			}
+			if q.pkg != c.pkg && slice.contains(q.pkg.sql_public[:], r.name) do return q.pkg, r.name, true
+		}
+	}
+	return
+}
+
+// Each name in `ast` whose receiver means this package's database `db`, resolved against its catalog, or its SQLite.
+resolve_names :: proc(file: ^Source_File, ast: ^File_AST, databases: []^Database, db: ^Database, engine: sql.Dialect, cat: ^sql.Catalog, sqlite: ^sql.Sqlite, scripts: []Name_Script) {
+	for n in ast.sql.names {
+		if n.resolved do continue
+		from, name, ok := receiver_database(file, n, databases)
+		if !ok || from != nil || name != db.name do continue
+		n.from, n.database = nil, name
+		resolve_one(file, n, engine, cat, sqlite, scripts)
+	}
+}
+
+// Those whose receiver means another package's `pub schema`: resolved against that package's catalog, as its own would be.
+resolve_imported_names :: proc(file: ^Source_File, ast: ^File_AST, databases: []^Database) {
+	for n in ast.sql.names {
+		if n.resolved do continue
+		from, name, ok := receiver_database(file, n, databases)
+		if !ok || from == nil do continue
+		n.from, n.database = from, name
+		if c.pkg.lib != nil {
+			n.resolved, n.failed = true, true
+			n.value.v = Ident{"<error>"}
+			report(file, n.pos, n.end, fmt.tprintf("a library can't name a constraint of `%s.%s`, as it can't run a query on it", from.name, name), "Name it in the program, where a query on it can run.")
+			continue
+		}
+		cat := from.sql_catalogs[name]
+		if cat == nil {
+			// Its package's schema failed, which is said there.
+			n.resolved, n.failed = true, true
+			n.value.v = Ident{"<error>"}
+			continue
+		}
+		engine := cat.dialect
+		db: ^sql.Sqlite
+		if engine == .SQLite {
+			db = sql.sqlite_open()
+			for script in from.sql_migrations[name] do sql.sqlite_apply(db, script)
+		}
+		resolve_one(file, n, engine, cat, db, from.sql_name_scripts[name])
+		if db != nil do sql.sqlite_close(db)
+	}
+}
+
+// What's left: a receiver that's no database here with a schema. Said by checking, which knows what the receiver is.
+@(private = "file")
+resolve_one :: proc(file: ^Source_File, n: ^Sql_Name, engine: sql.Dialect, cat: ^sql.Catalog, sqlite: ^sql.Sqlite, scripts: []Name_Script) {
+	n.resolved = true
+	n.engine = engine == .SQLite ? "SQLite" : "PostgreSQL"
+	if !resolve_name(file, n, engine, cat, sqlite, scripts) {
+		n.failed = true
+		n.value.v = Ident{"<error>"}
+	}
+}
+
+// A name's place in the program's file.
+@(private = "file")
+name_report :: proc(file: ^Source_File, n: ^Sql_Name, at, length: int, message: string, help: string = "") {
+	if at < 0 {
+		report(file, n.pos, n.end, message, help)
+		return
+	}
+	report(file, pos_of_offset(file.text, at), at + max(length, 1), message, help)
+}
+
+// A name as the engine reads it: in quotes as it is, and otherwise in lower case on PostgreSQL, which folds only ASCII letters. SQLite keeps
+// the case and compares ASCII letters without it.
+@(private = "file")
+folded :: proc(written: string, engine: sql.Dialect) -> string {
+	if strings.has_prefix(written, "\"") && len(written) >= 2 {
+		inner, _ := strings.replace_all(written[1:len(written) - 1], `""`, `"`)
+		return inner
+	}
+	if engine == .SQLite do return written
+	b := transmute([]u8)strings.clone(written)
+	for &ch in b do if ch >= 'A' && ch <= 'Z' do ch += 32
+	return string(b)
+}
+
+@(private = "file")
+same_name :: proc(a, b: string, engine: sql.Dialect) -> bool {
+	return engine == .SQLite ? sql.ascii_equal_fold(a, b) : a == b
+}
+
+@(private = "file")
+same_columns :: proc(written, have: []string, engine: sql.Dialect) -> bool {
+	if len(written) != len(have) do return false
+	for name in written {
+		hit := false
+		for other in have do hit = hit || same_name(folded(name, engine), other, engine)
+		if !hit do return false
+	}
+	return true
+}
+
+// Whether two lists of columns as a catalog has them are the same columns, in any order.
+@(private = "file")
+same_set :: proc(a, b: []string, engine: sql.Dialect) -> bool {
+	if len(a) != len(b) do return false
+	for name in a {
+		hit := false
+		for other in b do hit = hit || same_name(name, other, engine)
+		if !hit do return false
+	}
+	return true
+}
+
+@(private = "file")
+kind_word :: proc(kind: sql.Constraint_Kind) -> string {
+	switch kind {
+	case .Primary_Key: return "primary key"
+	case .Unique: return "unique"
+	case .Foreign_Key: return "foreign key"
+	case .Check: return "check"
+	}
+	return ""
+}
+
+@(private = "file")
+kind_said :: proc(kind: sql.Constraint_Kind) -> string {
+	switch kind {
+	case .Primary_Key: return "its primary key"
+	case .Unique: return "a unique key"
+	case .Foreign_Key: return "a foreign key"
+	case .Check: return "a check"
+	}
+	return ""
+}
+
+@(private = "file")
+violation_of :: proc(kind: sql.Constraint_Kind) -> string {
+	switch kind {
+	case .Primary_Key, .Unique: return "UniqueViolation"
+	case .Foreign_Key: return "ForeignKeyViolation"
+	case .Check: return "CheckViolation"
+	}
+	return ""
+}
+
+// A name as the program would write it: as it is if it can be, and in quotes if it can't.
+@(private = "file")
+written_name :: proc(name: string, engine: sql.Dialect) -> string {
+	return engine == .SQLite ? sql.sqlite_ident(name) : sql.pg_ident(name)
+}
+
+// What a form asks for, as written: its kind and its columns, its name, or neither for a primary key.
+@(private = "file")
+Asked :: struct {
+	kind:    sql.Constraint_Kind,
+	columns: []string,
+	named:   string,
+}
+
+// Why a form names nothing a guard can rely on: the message and help an error gives, and whether it's about the name rather than the form.
+@(private = "file")
+Refusal :: struct {
+	message, help: string,
+	at_name:       bool,
+	at_whole:      bool,
+}
+
+// The constraint `asked` names among `all`, a table's, or why it names none that can be relied on. The same for the program's form and for
+// working out what to offer in an error's help, so what's offered is what compiles.
+@(private = "file")
+find_constraint :: proc(table, shown_table: string, asked: Asked, all: []sql.Named_Constraint, engine: sql.Dialect, said: string, listing := false) -> (found: int, refused: Refusal) {
+	found = -1
+	want := asked.kind
+	chosen := make([dynamic]int, context.temp_allocator)
+	switch {
+	case asked.named != "":
+		name := folded(asked.named, engine)
+		// On SQLite only a name the schema gave is a constraint's name: a key's index has one no violation says, and a check with none is
+		// said as its text.
+		for c, i in all do if same_name(c.name, name, engine) && (engine == .Postgres || c.declared) do append(&chosen, i)
+		if len(chosen) == 0 {
+			refused = {message = fmt.tprintf("`%s` has no constraint named `%s`", table, name), at_name = true}
+			return
+		}
+		if all[chosen[0]].kind != want {
+			c := all[chosen[0]]
+			refused = {message = fmt.tprintf("`%s` is %s of `%s`, not %s", name, kind_said(c.kind), table, kind_said(want)), at_name = true}
+			if !listing do if form := form_for(table, shown_table, all, chosen[0], engine, said); form != "" do refused.help = fmt.tprintf("Write `%s`, and compare it with a %s's `constraint`.", form, violation_of(c.kind))
+			return
+		}
+	case len(asked.columns) > 0:
+		if want == .Check && engine == .SQLite {
+			refused = {message = "on SQLite a check is named by its name, as its violation says only that"}
+			named := make([dynamic]string, context.temp_allocator)
+			for c in all do if c.kind == .Check && c.declared && same_columns(asked.columns, c.columns, engine) do append(&named, fmt.tprintf("`check %s %s`", shown_table, written_name(c.name, engine)))
+			refused.help = len(named) > 0 ? fmt.tprintf("Write %s.", strings.join(named[:], " or ")) : "Give it a name with `constraint` where it's made, as `constraint adult check (age >= 18)`, and name it by that, as `check users adult`. SQLite can't rename a check, so for one a migration has already made, that's making the table again."
+			return
+		}
+		for c, i in all do if c.kind == want && !c.expression && same_columns(asked.columns, c.columns, engine) do append(&chosen, i)
+		if len(chosen) == 0 {
+			columns := make([dynamic]string, context.temp_allocator)
+			for each in asked.columns do append(&columns, folded(each, engine))
+			if want == .Unique {
+				for c in all do if c.kind == .Primary_Key && same_columns(asked.columns, c.columns, engine) {
+					refused = {message = fmt.tprintf("`%s (%s)` is `%s`'s primary key", table, strings.join(columns[:], ", "), table), help = fmt.tprintf("Write `primary key %s`.", shown_table)}
+					return
+				}
+			}
+			what := want == .Check ? fmt.tprintf("no check that reads (%s), and only those", strings.join(columns[:], ", ")) : fmt.tprintf("no %s on (%s)", want == .Unique ? "unique key" : kind_word(want), strings.join(columns[:], ", "))
+			refused = {message = fmt.tprintf("`%s` has %s", table, what)}
+			return
+		}
+	case:
+		for c, i in all do if c.kind == .Primary_Key do append(&chosen, i)
+		if len(chosen) == 0 {
+			refused = {message = fmt.tprintf("`%s` has no primary key", table)}
+			return
+		}
+	}
+	// SQLite gives a check the name written before it, which can be another's: a name that's two checks' isn't the one the program means.
+	if asked.named != "" && len(chosen) > 1 && want == .Check {
+		refused = {message = fmt.tprintf("%d checks of `%s` are called `%s`, so a guard can't tell which broke", len(chosen), table, all[chosen[0]].name), at_name = true}
+		refused.help = "SQLite gives a check the name written before it in its column, or since the last comma between a table's constraints, so a check after another's `constraint n2` is called `n2` too. Give each its own `constraint` name where it's made."
+		return
+	}
+	// Keys on the same columns: a row that breaks one breaks all, and the one checked first is what a violation says.
+	if len(chosen) > 1 && (want == .Unique || want == .Primary_Key) {
+		kept := make([dynamic]int, context.temp_allocator)
+		for i in chosen {
+			covered := false
+			for j in chosen do covered = covered || all[i].covered_by != "" && all[i].covered_by == all[j].text
+			if !covered do append(&kept, i)
+		}
+		if len(kept) > 0 do chosen = kept
+	}
+	first := all[chosen[0]]
+	for i in chosen[1:] {
+		if all[i].text == first.text do continue
+		forms := make([dynamic]string, context.temp_allocator)
+		if !listing {
+			for each in chosen {
+				form := fmt.tprintf("%s %s %s", kind_word(all[each].kind), shown_table, written_name(all[each].name, engine))
+				if _, no := find_constraint(table, shown_table, {all[each].kind, nil, written_name(all[each].name, engine)}, all, engine, said, true); no.message == "" do append(&forms, fmt.tprintf("`%s`", form))
+			}
+		}
+		things := want == .Check ? "checks" : want == .Foreign_Key ? "foreign keys" : "unique keys"
+		refused = {message = fmt.tprintf("`%s` has %d %s on these columns, and a violation tells them apart by name", table, len(chosen), things)}
+		refused.help = len(forms) > 0 ? fmt.tprintf("Name one: %s.", strings.join(forms[:], " or ")) : "Give each a name of its own with `constraint` in a migration, and name one by that here."
+		return
+	}
+	if first.doubt != "" {
+		refused = {message = fmt.tprintf("a guard on this can't be relied on: %s", first.doubt), help = first.help, at_whole = true}
+		if refused.help == "" do refused.help = fmt.tprintf("Give it a name of your own in a migration, with `constraint` where it's made or `alter table %s rename constraint ... to ...` after, and name it by that here.", shown_table)
+		return
+	}
+	// Another constraint that says the same when it's broken would be answered as this one. Unless it's a key on the same columns, named by
+	// them: what's asked is then a row that has the same values in those, which either says.
+	for other, i in all {
+		if violation_of(other.kind) != violation_of(first.kind) || other.text != first.text || slice.contains(chosen[:], i) do continue
+		if asked.named == "" && (other.kind == .Unique || other.kind == .Primary_Key) && (first.kind == .Unique || first.kind == .Primary_Key) && same_set(other.columns, first.columns, engine) do continue
+		help := "Give each a name of its own with `constraint` in a migration, so their violations differ."
+		if first.kind == .Unique || first.kind == .Primary_Key {
+			written := make([dynamic]string, context.temp_allocator)
+			for column in first.columns do append(&written, written_name(column, engine))
+			if found, _ := find_constraint(table, shown_table, {first.kind, written[:], ""}, all, engine, said, true); found >= 0 && all[found].text == first.text {
+				help = fmt.tprintf("Name it by its columns, `%s %s (%s)`, which is a row that breaks either.", kind_word(first.kind), shown_table, strings.join(written[:], ", "))
+				if first.kind == .Primary_Key do help = fmt.tprintf("Write `primary key %s`, which is a row that breaks either.", shown_table)
+			}
+		}
+		if engine == .SQLite && first.kind == .Check do help = "Give each a name of its own with `constraint`, so their violations differ. SQLite gives a check the name written before it in its table, if there's one since the last comma between constraints, so a check after `constraint n` on the last column is called `n` too."
+		refused = {message = fmt.tprintf("on %s, this and another %s of `%s` both fail as `%s`, so a guard can't tell which broke", said, first.kind == .Check ? "check" : "constraint", table, first.text), help = help, at_whole = true}
+		return
+	}
+	return chosen[0], {}
+}
+
+// The form that names `all[index]` and compiles, or "": by its columns where that's this one, and by its name where it isn't or it has a name
+// of its own.
+@(private = "file")
+form_for :: proc(table, shown_table: string, all: []sql.Named_Constraint, index: int, engine: sql.Dialect, said: string) -> string {
+	c := all[index]
+	tries := make([dynamic]Asked, context.temp_allocator)
+	written := make([dynamic]string, context.temp_allocator)
+	for column in c.columns do append(&written, written_name(column, engine))
+	switch {
+	case c.kind == .Primary_Key:
+		append(&tries, Asked{kind = .Primary_Key})
+	case c.declared && (c.kind == .Check || c.partial):
+		append(&tries, Asked{kind = c.kind, named = written_name(c.name, engine)})
+		if len(c.columns) > 0 && !c.expression do append(&tries, Asked{kind = c.kind, columns = written[:]})
+	case:
+		if len(c.columns) > 0 && !c.expression do append(&tries, Asked{kind = c.kind, columns = written[:]})
+		append(&tries, Asked{kind = c.kind, named = written_name(c.name, engine)})
+	}
+	for asked in tries {
+		found, _ := find_constraint(table, shown_table, asked, all, engine, said, true)
+		if found < 0 || all[found].text != c.text do continue
+		if asked.kind == .Primary_Key do return fmt.aprintf("primary key %s", shown_table)
+		if asked.named != "" do return fmt.aprintf("%s %s %s", kind_word(asked.kind), shown_table, asked.named)
+		return fmt.aprintf("%s %s (%s)", kind_word(asked.kind), shown_table, strings.join(asked.columns, ", "))
+	}
+	return ""
+}
+
+// What the table has that a guard can name, as the program would write each, for an error's help.
+@(private = "file")
+has_list :: proc(table, shown_table: string, all: []sql.Named_Constraint, engine: sql.Dialect, said: string) -> string {
+	forms := make([dynamic]string, context.temp_allocator)
+	for _, i in all {
+		form := form_for(table, shown_table, all, i, engine, said)
+		if form != "" && !slice.contains(forms[:], form) do append(&forms, form)
+	}
+	b := strings.builder_make(context.temp_allocator)
+	if len(forms) == 0 do fmt.sbprintf(&b, "`%s` has no constraint a guard can name.", shown_table)
+	else {
+		fmt.sbprintf(&b, "What a guard can name of `%s`: ", shown_table)
+		for each, i in forms {
+			if i > 0 do strings.write_string(&b, i == len(forms) - 1 ? " and " : ", ")
+			fmt.sbprintf(&b, "`%s`", each)
+		}
+		strings.write_string(&b, ".")
+	}
+	unnamed := 0
+	for c in all do if engine == .SQLite && c.kind == .Check && !c.declared do unnamed += 1
+	if unnamed > 0 do fmt.sbprintf(&b, " A check without a name can't be named on SQLite: give it one with `constraint` where it's made.")
+	return strings.to_string(b)
+}
+
+@(private = "file")
+resolve_name :: proc(file: ^Source_File, n: ^Sql_Name, engine: sql.Dialect, cat: ^sql.Catalog, sqlite: ^sql.Sqlite, scripts: []Name_Script) -> bool {
+	table := folded(n.table, engine)
+	schema := n.schema != "" ? folded(n.schema, engine) : ""
+	raw := table
+	all: []sql.Named_Constraint
+	found := false
+	database := n.from != nil ? fmt.tprintf("%s.%s", n.from.name, n.database) : n.database
+	if engine == .SQLite {
+		if schema != "" && !sql.ascii_equal_fold(schema, "main") {
+			name_report(file, n, n.table_at, len(n.table), fmt.tprintf("SQLite's schemas are the files a connection attaches, and `%s` isn't one this program's schema makes", schema), "Leave it out, as `unique users (email)`.")
+			return false
+		}
+		raw, all, found = sql.sqlite_constraints(sqlite, table)
+	} else if r := sql.find_relation(cat, schema, table); r != nil && r.kind == 'r' && r.schema != "pg_catalog" {
+		raw, all, found = r.name, sql.pg_constraints(cat, r), true
+		n.table_found = schema != "" ? fmt.aprintf("%s.%s", sql.pg_ident(r.schema), sql.pg_ident(r.name)) : sql.pg_ident(r.name)
+	}
+	if !found {
+		tables := make([dynamic]string, context.temp_allocator)
+		if engine == .SQLite {
+			rows, _ := sql.sqlite_texts(sqlite, "select name from sqlite_schema where type = 'table' and name not like 'sqlite_%' and name != 'sloppy_migrations' order by name")
+			for row in rows do append(&tables, fmt.tprintf("`%s`", sql.sqlite_ident(row[0])))
+		} else {
+			for _, r in cat.relations do if r.kind == 'r' && r.schema != "pg_catalog" && r.schema != "information_schema" do append(&tables, fmt.tprintf("`%s`", r.schema == "public" ? sql.pg_ident(r.name) : fmt.tprintf("%s.%s", sql.pg_ident(r.schema), sql.pg_ident(r.name))))
+			slice.sort(tables[:])
+		}
+		help := len(tables) > 0 ? fmt.tprintf("It has %s.", strings.join(tables[:], ", ")) : "It has no tables."
+		name_report(file, n, n.table_at, len(n.table), fmt.tprintf("`%s`'s schema has no table `%s`", database, table), help)
+		return false
+	}
+	shown_table := written_name(raw, engine)
+	if schema != "" && engine == .Postgres do shown_table = fmt.aprintf("%s.%s", written_name(schema, engine), shown_table)
+	asked := Asked{kind = sql.Constraint_Kind(n.kind), columns = n.columns, named = n.named}
+	index, refused := find_constraint(raw, shown_table, asked, all, engine, n.engine)
+	if index < 0 {
+		help := refused.help
+		if help == "" do help = has_list(raw, shown_table, all, engine, n.engine)
+		switch {
+		case refused.at_whole: name_report(file, n, n.pos.offset, n.end - n.pos.offset, refused.message, help)
+		case refused.at_name && n.named_at >= 0: name_report(file, n, n.named_at, len(n.named), refused.message, help)
+		case: name_report(file, n, n.table_at, len(n.table), refused.message, help)
+		}
+		return false
+	}
+	c := all[index]
+	n.text = c.text
+	n.shown = form_for(raw, shown_table, all, index, engine, n.engine)
+	if n.shown == "" do n.shown = fmt.aprintf("%s %s", kind_word(c.kind), shown_table)
+	n.columns_found = c.columns
+	n.value.v = String_Lit{segments = slice.clone([]string{c.text}), name = n}
+	made_at(n, c, raw, scripts)
+	return true
+}
+
+// Where the migration that made it is, for going to it: PostgreSQL's parser says, and SQLite's is found by the statement it keeps, which is
+// the migration's text unless a later `alter table` rewrote it.
+@(private = "file")
+made_at :: proc(n: ^Sql_Name, c: sql.Named_Constraint, table: string, scripts: []Name_Script) {
+	n.made_offset = -1
+	if c.statement == "" {
+		for s in scripts {
+			if raw_data(s.text) != raw_data(c.made.script) || c.made.at < 0 do continue
+			n.made_path = s.path
+			n.made_offset = s.offset + c.made.at
+			return
+		}
+		return
+	}
+	#reverse for s in scripts {
+		if at := strings.index(s.text, c.statement); at >= 0 {
+			n.made_path = s.path
+			n.made_offset = s.offset + at + max(c.made.at, 0)
+			return
+		}
+	}
+	// Rewritten: the `create table` that made it, at least.
+	want := strings.to_lower(fmt.tprintf("create table %s", table), context.temp_allocator)
+	#reverse for s in scripts {
+		if at := strings.index(strings.to_lower(s.text, context.temp_allocator), want); at >= 0 {
+			n.made_path = s.path
+			n.made_offset = s.offset + at
+			return
+		}
+	}
+}

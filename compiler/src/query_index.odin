@@ -1060,6 +1060,8 @@ walk_expr :: proc(w: ^Walker, e: ^Expr) {
 	switch v in e.v {
 	case Int_Lit, Char_Lit, Float_Lit, Bool_Lit:
 	case String_Lit:
+		// `Db.sql { unique users (email) }` uses `Db`.
+		if v.name != nil do walk_qualifier(w, v.name.receiver)
 		for part in v.parts do walk_expr(w, part)
 	case List_Lit:
 		for item in v.items do walk_expr(w, item)

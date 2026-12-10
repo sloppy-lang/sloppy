@@ -1,0 +1,16 @@
+import std/sql { DbError, UniqueViolation, CheckViolation }
+
+// A database named in public: a package that imports this one can run its own statements on it, and name its constraints.
+pub schema Shop sqlite {
+  create table orders (id integer primary key, customer text not null unique, status text not null constraint status_ok check (status in ('draft', 'paid')));
+}
+
+pub fn open(): Result<Shop, DbError> {
+  let db = try Shop.open(":memory:")
+  try db.migrate()
+  return Ok(db)
+}
+
+pub fn order(db: Shop, customer: string): Result<int, DbError | UniqueViolation | CheckViolation> {
+  return db.sql { insert into orders (customer, status) values (${customer}, 'draft') returning id }
+}

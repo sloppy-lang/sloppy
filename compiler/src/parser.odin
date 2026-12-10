@@ -4386,6 +4386,16 @@ parse_postfix :: proc(p: ^Parser, start: ^Expr) -> ^Expr {
 					mark_in_type(p)
 					next(p)
 				}
+				if at(p, .Sql_Block) && names_constraint(token_at(p).text, 1) {
+					block := next(p)
+					if target != "" {
+						fail(p, block, "a constraint's name is a `string` already, so it has no type to give", fmt.tprintf("Take out `<%s>`.", target))
+						e = new_expr(e.pos, block.end, Ident{"<error>"})
+						continue
+					}
+					e = parse_sql_name(p, e, block)
+					continue
+				}
 				if at(p, .Sql_Block) {
 					e = parse_sql_query(p, e, next(p), target)
 					e = parse_sql_modifiers(p, e)
@@ -4528,7 +4538,16 @@ parse_postfix :: proc(p: ^Parser, start: ^Expr) -> ^Expr {
 				} else if name == "sql" {
 					// `db.sql { selec 1 }`: braces after `.sql` are a query only when what's in them starts as SQL does. They're read past.
 					first := peek(p, 1)
-					fail(p, first.kind == .RBrace ? t : first, "this isn't a query, as it doesn't start as SQL does", "A query starts with a word such as `select`, `insert`, `update`, `delete` or `with`.")
+					// Or a constraint's name not quite as it's written: `Db.sql { check (age >= 18) }`.
+					names := first.kind == .Ident
+					if names {
+						switch strings.to_lower(first.text, context.temp_allocator) {
+						case "unique", "check", "primary", "foreign", "constraint":
+						case: names = false
+						}
+					}
+					if names do fail(p, first, "this isn't a constraint's name, nor a query", "A constraint is named by its kind, its table, and its columns or its name, on one line as far as the table: `unique users (email)`, `unique users users_live_email`, `primary key users`, `foreign key members (team)`, `check users (age)` or `check users adult`.")
+					else do fail(p, first.kind == .RBrace ? t : first, "this isn't a query, as it doesn't start as SQL does", "A query starts with a word such as `select`, `insert`, `update`, `delete` or `with`.")
 					depth := 0
 					for !at(p, .EOF) {
 						k := next(p).kind
@@ -4717,6 +4736,138 @@ position_of :: proc(t: Token, offset: int) -> Pos {
 		}
 	}
 	return Pos{offset, line, col}
+}
+
+// `Db.sql { unique users (email) }`, `Db.sql { primary key users }`, `Db.sql { check users positive_age }`: a constraint, named by its kind, its
+// table, and its columns or its name. It's a string, which lowering fills in once the schema's read: see `resolve_names` in sql_names.odin.
+@(private = "file")
+parse_sql_name :: proc(p: ^Parser, receiver: ^Expr, block: Token) -> ^Expr {
+	n := new(Sql_Name)
+	n.pos, n.end = receiver.pos, block.end
+	n.receiver = receiver
+	n.named_at, n.table_at, n.made_offset = -1, -1, -1
+	value := new_expr(receiver.pos, block.end, String_Lit{segments = []string{""}, name = n})
+	n.value = value
+	body := block.text[1:max(len(block.text) - 1, 1)]
+	base := block.pos.offset + 1
+	// The words, quoted names and marks in it, each with where it starts. Comments are SQL's, as anywhere else in `.sql { }`.
+	Word :: struct {
+		text: string,
+		at:   int,
+	}
+	words := make([dynamic]Word, context.temp_allocator)
+	for i := 0; i < len(body); {
+		c := body[i]
+		switch {
+		case c == ' ' || c == '\t' || c == '\r' || c == '\n':
+			i += 1
+		case strings.has_prefix(body[i:], "/*"):
+			end := strings.index(body[i + 2:], "*/")
+			i = end < 0 ? len(body) : i + 2 + end + 2
+		case strings.has_prefix(body[i:], "--"):
+			for i < len(body) && body[i] != '\n' do i += 1
+		case c == '"':
+			from := i
+			i += 1
+			for i < len(body) {
+				if body[i] == '"' {
+					if i + 1 < len(body) && body[i + 1] == '"' {
+						i += 2
+						continue
+					}
+					break
+				}
+				i += 1
+			}
+			i = min(i + 1, len(body))
+			append(&words, Word{body[from:i], from})
+		case c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c >= 0x80:
+			from := i
+			for i < len(body) && (body[i] == '_' || body[i] == '$' || body[i] >= 'a' && body[i] <= 'z' || body[i] >= 'A' && body[i] <= 'Z' || body[i] >= '0' && body[i] <= '9' || body[i] >= 0x80) do i += 1
+			append(&words, Word{body[from:i], from})
+		case:
+			append(&words, Word{body[i:i + 1], i})
+			i += 1
+		}
+	}
+	FORMS :: "Write the kind, the table, and its columns or the constraint's name: `unique users (email)`, `unique users users_live_email`, `primary key users`, `foreign key members (team)`, `check users (age)` or `check users adult`."
+	wrong :: proc(p: ^Parser, block: Token, base, at, length: int, message: string, help := FORMS) {
+		offset := at < 0 ? block.pos.offset : base + at
+		report(p.file, position_of(block, offset), offset + max(length, 1), message, help)
+	}
+	is :: proc(w: Word, word: string) -> bool {return strings.equal_fold(w.text, word)}
+	is_name :: proc(w: Word) -> bool {return len(w.text) > 0 && (w.text[0] == '"' || w.text[0] == '_' || w.text[0] >= 0x80 || w.text[0] >= 'a' && w.text[0] <= 'z' || w.text[0] >= 'A' && w.text[0] <= 'Z')}
+	failed :: proc(value: ^Expr) -> ^Expr {
+		value.v = Ident{"<error>"}
+		return value
+	}
+	// An unterminated quote, which the scan above runs to the end with.
+	for w in words {
+		if w.text[0] == '"' && (len(w.text) < 2 || w.text[len(w.text) - 1] != '"') {
+			wrong(p, block, base, w.at, len(w.text), "this quoted name has no closing `\"`", "A name in quotes ends with `\"`, and a `\"` in it is written twice, as in SQL.")
+			return failed(value)
+		}
+	}
+	k := 0
+	switch {
+	case is(words[0], "unique"): n.kind, k = .Unique, 1
+	case is(words[0], "check"): n.kind, k = .Check, 1
+	case:
+		n.kind = is(words[0], "primary") ? .Primary_Key : .Foreign_Key
+		k = 2
+	}
+	if k >= len(words) || !is_name(words[k]) {
+		wrong(p, block, base, k < len(words) ? words[k].at : -1, k < len(words) ? len(words[k].text) : 0, "expected the table the constraint is on")
+		return failed(value)
+	}
+	n.table, n.table_at = words[k].text, base + words[k].at
+	k += 1
+	if k + 1 < len(words) && words[k].text == "." && is_name(words[k + 1]) {
+		n.schema, n.table, n.table_at = n.table, words[k + 1].text, base + words[k + 1].at
+		k += 2
+	}
+	if n.kind == .Primary_Key {
+		// A table has one, so its table is all that names it.
+		if k < len(words) {
+			shown := n.schema != "" ? fmt.tprintf("%s.%s", n.schema, n.table) : n.table
+			wrong(p, block, base, words[k].at, len(words[len(words) - 1].text) + words[len(words) - 1].at - words[k].at, "a table has one primary key, named by its table alone", fmt.tprintf("Write `primary key %s`.", shown))
+			return failed(value)
+		}
+		append(&p.ast.sql.names, n)
+		return value
+	}
+	if k < len(words) && words[k].text == "(" {
+		columns := make([dynamic]string)
+		k += 1
+		for k < len(words) && is_name(words[k]) {
+			append(&columns, words[k].text)
+			k += 1
+			if k < len(words) && words[k].text == "," do k += 1
+			else do break
+		}
+		if k < len(words) && words[k].text == ")" && len(columns) == 0 {
+			wrong(p, block, base, words[k - 1].at, 2, "there are no columns in these brackets")
+			return failed(value)
+		}
+		if k >= len(words) || words[k].text != ")" || len(columns) == 0 {
+			wrong(p, block, base, k < len(words) ? words[k].at : -1, 1, "expected the constraint's columns, as `(team, handle)`")
+			return failed(value)
+		}
+		n.columns = columns[:]
+		k += 1
+	} else if k < len(words) && is_name(words[k]) {
+		n.named, n.named_at = words[k].text, base + words[k].at
+		k += 1
+	} else {
+		wrong(p, block, base, k < len(words) ? words[k].at : -1, 1, "expected the constraint's columns in brackets, or its name")
+		return failed(value)
+	}
+	if k < len(words) {
+		wrong(p, block, base, words[k].at, len(words[k].text), "expected the end of the constraint's name here")
+		return failed(value)
+	}
+	append(&p.ast.sql.names, n)
+	return value
 }
 
 // `db.sql { ... }`: the text is left for the SQL parser, except `${...}`, which is Sloppy and becomes a parameter.
@@ -5322,7 +5473,7 @@ parse_string :: proc(p: ^Parser, t: Token) -> ^Expr {
 		i += 1
 	}
 	segment(&segments, &current, &building, body[start:i])
-	return new_expr(t.pos, t.end, String_Lit{segments[:], parts[:]})
+	return new_expr(t.pos, t.end, String_Lit{segments = segments[:], parts = parts[:]})
 }
 
 // What the escape at the start of `text` means, and its length. A `string` is always valid UTF-8, so `\\x` stops where a byte stops being a character by itself.

@@ -1,0 +1,34 @@
+// How a constraint is named: its kind, its table, and its columns or its name, on its database's type. What's before `.sql` is that type,
+// as the file names it, not a word that happens to be spelled the same.
+import std/sql { Db }
+
+schema sqlite {
+  create table users (id integer primary key, email text not null unique, age int constraint adult check (age >= 18));
+}
+
+schema Notes sqlite {
+  create table notes (id integer primary key, body text unique);
+}
+
+type NotDb(int)
+
+let typed = Db.sql<string> { unique users (email) } // error: a constraint's name is a `string` already
+let pkColumns = Db.sql { primary key users (id) } // error: a table has one primary key, named by its table alone
+let columns = Db.sql { unique users (email } // error: expected the constraint's columns
+let more = Db.sql { unique users (email) where x } // error: expected the end of the constraint's name here
+let dotted = Db.sql { unique users.email } // error: expected the constraint's columns in brackets, or its name
+let empty = Db.sql { unique users () } // error: there are no columns in these brackets
+let notType = NotDb.sql { unique users (email) } // error: `NotDb` isn't a database
+let nope = Nope.sql { unique users (email) } // error: `Nope` isn't a type here
+let otherDb = Notes.sql { unique users (email) } // error: `Notes`'s schema has no table `users`
+
+// Near misses that aren't a name at all.
+let checkExpression = Db.sql { check (age >= 18) } // error: this isn't a constraint's name, nor a query
+
+fn main() {
+  let db = Db.open(":memory:").expect("opens")
+  let onConnection = db.sql { unique users (email) } // error: `db` is a value, not a database's type
+  let Db = 5
+  let shadowed = Db.sql { unique users (email) } // error: `Db` here is a value, not a database's type
+  print("${typed}${pkColumns}${columns}${more}${dotted}${empty}${notType}${nope}${otherDb}${checkExpression}${onConnection}${shadowed}${Db}")
+}

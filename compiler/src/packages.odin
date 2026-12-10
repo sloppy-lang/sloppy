@@ -39,6 +39,7 @@ Package :: struct {
 	databases: [dynamic]string, // what this package's queries can be on: `Db`, if it has a schema without a name, then each named one
 	sql_catalogs: map[string]^sql.Catalog, // what each of those has, from its schema, for `sloppy sql verify` and for other packages' queries on it
 	sql_migrations: map[string][]string, // and the migrations that made it, which SQLite replays for a query in another package
+	sql_name_scripts: map[string][]Name_Script, // and where each is, for going to a constraint another package names
 	sql_bindings: map[string]map[string]string, // and its `column` bindings, by column, to the type's name here
 	sql_stated:   map[string]map[string]string, // and its array columns whose `column` line says no element is NULL, to that line
 	sql_library: map[string][]^Library_Part, // and what libraries make in it because its schema names them, as `money_currency`

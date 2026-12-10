@@ -1,0 +1,37 @@
+// On PostgreSQL a violation says the constraint's name, which the schema gives it or PostgreSQL chooses by rules of its own. Where the
+// name it chooses depends on what else the database has, or on what the schema doesn't say, naming the constraint is an error, which says
+// how to give it a name of its own.
+import std/sql { Db }
+
+schema {
+  create table t (a int, b int, check (a > b), check (a < b + 10));
+  create domain users_age as int check (value > 0);
+  create table users (age int check (age > 0), email text, nick text, unique (email), unique nulls not distinct (email));
+  create table x (a int, b int);
+  create unique index on x ((json_object('a' : a)::text));
+  create table k (a int, b int, unique (a), unique (a, b));
+  create table d (id int primary key, email text unique deferrable initially deferred);
+  create table p (id int, at date, unique (id, at)) partition by range (at);
+  create table base (id int primary key, code text unique);
+  create table copy (like base including all, extra text unique);
+  create table Été (x text unique);
+  create schema app;
+}
+
+let numbered = Db.sql { check t (a, b) } // error: `t` has 2 checks on these columns
+let secondCheck = Db.sql { check t t_check1 } // error: PostgreSQL names it `t_check1` because `t_check` was taken already
+let domain = Db.sql { check users (age) } // error: PostgreSQL names it `users_age_check1`
+let nullsNotDistinct = Db.sql { unique users (email) } // error: `users` has 2 unique keys on these columns
+let unknownExpression = Db.sql { unique x x_idx } // error: a part whose name isn't known when the program is built
+let covered = Db.sql { unique k (a, b) } // error: PostgreSQL checks the key on (a) before it
+let deferred = Db.sql { unique d (email) } // error: it's `initially deferred`
+let partitioned = Db.sql { unique p (id, at) } // error: it's a partitioned table's
+let copied = Db.sql { unique copy (extra) } // error: the table is made with `like ... including`
+let notAscii = Db.sql { unique Été (x) } // error: isn't all ASCII and isn't in quotes
+let noSchema = Db.sql { unique app.t (a) } // error: `Db`'s schema has no table `t`
+let wrongKind = Db.sql { check users users_email_key } // error: `users_email_key` is a unique key of `users`, not a check
+let pkByColumns = Db.sql { unique d (id) } // error: `d (id)` is `d`'s primary key
+
+fn main() {
+  print("${numbered}${secondCheck}${domain}${nullsNotDistinct}${unknownExpression}${covered}${deferred}${partitioned}${copied}${notAscii}${noSchema}${wrongKind}${pkByColumns}")
+}

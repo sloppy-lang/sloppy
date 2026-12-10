@@ -692,6 +692,7 @@ starts_sql :: proc(text: string, from: int) -> bool {
 	case '(', '$': return true
 	case '-': return strings.has_prefix(text[i:], "--")
 	}
+	if names_constraint(text, i) do return true
 	from := i
 	for i < len(text) && (text[i] >= 'a' && text[i] <= 'z' || text[i] >= 'A' && text[i] <= 'Z') do i += 1
 	if i == from || i - from > 10 do return false
@@ -712,6 +713,41 @@ starts_sql :: proc(text: string, from: int) -> bool {
 		return true
 	}
 	return false
+}
+
+// Whether a block's text from `from` names a constraint, as `Db.sql { unique users (email) }` does, rather than running a statement: `unique`
+// or `check` followed on its line by a name, or `primary key` or `foreign key`. A word followed by a name is never Sloppy, so a block such
+// as `if o.sql { unique = true }` stays a block. Spaces, line breaks, `/* */` and `--` before it don't count.
+names_constraint :: proc(text: string, from: int) -> bool {
+	i := from
+	for i < len(text) {
+		switch {
+		case text[i] == ' ' || text[i] == '\t' || text[i] == '\r' || text[i] == '\n':
+			i += 1
+			continue
+		case strings.has_prefix(text[i:], "/*"):
+			i = sql_skip_comment(text, i)
+			continue
+		case strings.has_prefix(text[i:], "--"):
+			for i < len(text) && text[i] != '\n' do i += 1
+			continue
+		}
+		break
+	}
+	word :: proc(text: string, i: ^int) -> string {
+		from := i^
+		for i^ < len(text) && (text[i^] >= 'a' && text[i^] <= 'z' || text[i^] >= 'A' && text[i^] <= 'Z') do i^ += 1
+		return text[from:i^]
+	}
+	kind := word(text, &i)
+	if len(kind) == 0 || i >= len(text) || text[i] != ' ' && text[i] != '\t' do return false
+	for i < len(text) && (text[i] == ' ' || text[i] == '\t') do i += 1
+	if strings.equal_fold(kind, "primary") || strings.equal_fold(kind, "foreign") {
+		key := word(text, &i)
+		return strings.equal_fold(key, "key") && (i >= len(text) || ident_part_width(text, i) == 0)
+	}
+	if !strings.equal_fold(kind, "unique") && !strings.equal_fold(kind, "check") do return false
+	return i < len(text) && (text[i] == '"' || text[i] == '_' || text[i] >= 'a' && text[i] <= 'z' || text[i] >= 'A' && text[i] <= 'Z' || text[i] >= 0x80)
 }
 
 // The same for `schema {` or `schema sqlite {`, either with a name first, as in `schema Orders {`.

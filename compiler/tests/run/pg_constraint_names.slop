@@ -1,0 +1,37 @@
+// What PostgreSQL calls a constraint, by its own rules where the schema doesn't name it, as `Db.sql { ... }` gives it. Nothing here connects:
+// tests/run/pg_fake_constraint_names.slop has `db.migrate()` compare them with the catalog.
+import std/sql { Db }
+
+schema {
+  create table users (id bigserial primary key, email text not null unique, age int check (age >= 0), team int, nick text);
+  create table teams (id int primary key);
+  alter table users add foreign key (team) references teams;
+  create unique index on users (lower(nick));
+  create table orders (id int primary key, total int, discount int, check (discount <= total), constraint "Ordered" unique (total, discount));
+  -- The index's name becomes the constraint's.
+  create table codes (code text);
+  create unique index codes_code_idx on codes (code);
+  alter table codes add unique using index codes_code_idx;
+  -- A check on the whole row is the table's.
+  create table pairs (a int, b int, check (pairs is not null));
+  -- Renaming a key's index renames the key.
+  create table tags (name text unique);
+  alter index tags_name_key rename to tags_name;
+  -- A long name is cut where PostgreSQL cuts it.
+  create table a23456789012345678901234567890123456789012345678901234567 (ab text unique);
+}
+
+fn main() {
+  print(Db.sql { primary key users }) // expect: users_pkey
+  print(Db.sql { unique users (email) }) // expect: users_email_key
+  print(Db.sql { check users (age) }) // expect: users_age_check
+  print(Db.sql { foreign key users (team) }) // expect: users_team_fkey
+  print(Db.sql { unique users users_lower_idx }) // expect: users_lower_idx
+  print(Db.sql { check orders (total, discount) }) // expect: orders_check
+  print(Db.sql { unique orders "Ordered" }) // expect: Ordered
+  print(Db.sql { unique codes (code) }) // expect: codes_code_idx
+  print(Db.sql { check pairs pairs_check }) // expect: pairs_check
+  print(Db.sql { unique tags (name) }) // expect: tags_name
+  print(Db.sql { unique a23456789012345678901234567890123456789012345678901234567 (ab) }) // expect: a2345678901234567890123456789012345678901234567890123456_ab_key
+  print(Db.sql { unique public.users (email) }) // expect: users_email_key
+}

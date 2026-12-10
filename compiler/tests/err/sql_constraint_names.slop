@@ -1,0 +1,50 @@
+// A constraint named as `Db.sql { unique users (email) }` is looked for in the schema after all its migrations, as SQLite's message names it.
+// What isn't there, isn't that kind, or isn't what a violation of it says every time is an error that says why, never a string that a guard
+// compares and never matches.
+import std/sql { Db }
+
+schema sqlite {
+  create table teams (id integer primary key, name text not null);
+  create table accounts (
+    id integer primary key,
+    email text not null unique,
+    team int references teams,
+    b int constraint n2 check (b > 0) check (b < 10),
+    age int check (age >= 0),
+    c1 int check (c1 > 0)
+  );
+  create unique index live_email on accounts (email) where team is not null;
+  create table k3 (a int, b int, unique (a, b), unique (b, a));
+  create table k4 (a int, b int, unique (a), unique (a, b));
+  create table k5 (a int, b int, unique (a, b), unique (a));
+  create table carry (x int constraint n check (x > 0), check (x < 10));
+}
+
+let noTable = Db.sql { unique acounts (email) } // error: `Db`'s schema has no table `acounts`
+let noKey = Db.sql { unique accounts (age) } // error: `accounts` has no unique key on (age)
+let primary = Db.sql { unique accounts (id) } // error: `accounts (id)` is `accounts`'s primary key
+let wrongKind = Db.sql { unique accounts n2 } // error: `n2` is a check of `accounts`, not a unique key
+let noName = Db.sql { check accounts nothing_called_this } // error: `accounts` has no constraint named `nothing_called_this`
+let aux = Db.sql { unique aux.accounts (email) } // error: SQLite's schemas are the files a connection attaches
+
+// A foreign key's message names none.
+let foreign = Db.sql { foreign key accounts (team) } // error: SQLite's message for a broken foreign key doesn't say which it is
+
+// A check is named by its name: one without says its text as SQLite reads it back, which isn't always as it was written.
+let checkByColumns = Db.sql { check accounts (age) } // error: on SQLite a check is named by its name
+let checkByText = Db.sql { check accounts "c1 > 0" } // error: `accounts` has no constraint named `c1 > 0`
+// And a name written before a check is that check's, and the next's in the same column, or after it in the table's list.
+let twoCalledN2 = Db.sql { check accounts n2 } // error: 2 checks of `accounts` are called `n2`
+let carried = Db.sql { check carry n } // error: 2 checks of `carry` are called `n`
+
+// A key's name is no violation's: two with the same columns say the same.
+let partialByName = Db.sql { unique accounts live_email } // error: this and another constraint of `accounts` both fail as `accounts.email`
+let autoindex = Db.sql { unique k3 sqlite_autoindex_k3_1 } // error: `k3` has no constraint named `sqlite_autoindex_k3_1`
+
+// SQLite checks a table's keys one at a time and says the first a row breaks.
+let k4a = Db.sql { unique k4 (a) } // error: SQLite checks the key on (a, b) before it, and a row that breaks both is said to break that one
+let k5ab = Db.sql { unique k5 (a, b) } // error: SQLite checks the key on (a) before it
+
+fn main() {
+  print("${noTable}${noKey}${primary}${wrongKind}${noName}${aux}${foreign}${checkByColumns}${checkByText}${twoCalledN2}${carried}${partialByName}${autoindex}${k4a}${k5ab}")
+}

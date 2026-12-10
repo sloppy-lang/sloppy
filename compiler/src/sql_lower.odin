@@ -28,7 +28,6 @@ PRELUDE_SQLITE_NOTIFY := #load("prelude_sqlite_notify.slop", string)
 SQL_MAX_PARAMS :: 256
 
 // One database a package's queries can run on: `Db`, from its unnamed schemas, or one named by its `schema`, which is its own type.
-@(private = "file")
 Database :: struct {
 	name:    string, // "Db", or `Orders`
 	engine:  string,
@@ -103,6 +102,7 @@ Lower :: struct {
 	bound_at: map[string]Pos_Range,
 	bound_through: map[string]string,
 	scripts: map[int]Schema_Script,
+	name_scripts: [dynamic]Name_Script, // the migrations, for where a constraint a program names was made
 }
 
 @(private = "file")
@@ -291,7 +291,11 @@ library_source :: proc(lib: ^Library) -> string {
 lower_sql :: proc(file: ^Source_File, ast: ^File_AST) {
 	before := enter_phase(.Lower)
 	defer enter_phase(before)
-	if len(ast.sql.queries) == 0 && len(ast.sql.schemas) == 0 do return
+	if len(ast.sql.queries) == 0 && len(ast.sql.schemas) == 0 {
+		// `Db.sql { unique ... }` with neither: it can only be on another package's `pub schema`, and nothing else is generated.
+		if len(ast.sql.names) > 0 do resolve_imported_names(file, ast, nil)
+		return
+	}
 	defer column_rule_done()
 	own := len(ast.sql.schemas) > 0 ? engine_of(ast) : c.sql_engine
 	c.pkg.engine = own
@@ -407,6 +411,17 @@ lower_sql :: proc(file: ^Source_File, ast: ^File_AST) {
 			}
 		}
 		if engine == .SQLite && sql.has_decimal_column(db.from != nil ? db.from.sql_catalogs[db.name] : l.cat) do c.sqlite_decimal = true
+		// `Db.sql { unique users (email) }`, against the schema as it is after every migration.
+		if db.from == nil && len(ast.sql.names) > 0 && len(db.schemas) > 0 {
+			if schemas_ok do resolve_names(file, ast, databases[:], db, engine, l.cat, l.sqlite, l.name_scripts[:])
+			else do for n in ast.sql.names {
+				// The schema's errors are said; a name on it is left unchecked rather than said wrong.
+				from, name, ok := receiver_database(file, n, databases[:])
+				if !ok || from != nil || name != db.name || n.resolved do continue
+				n.resolved, n.failed = true, true
+				n.value.v = Ident{"<error>"}
+			}
+		}
 		if db.from == nil do generate_migrate(&l)
 		if db.from != nil {
 			// Its schema is the other package's, as that package found it, and SQLite reruns that package's migrations.
@@ -432,6 +447,7 @@ lower_sql :: proc(file: ^Source_File, ast: ^File_AST) {
 		if len(db.schemas) > 0 {
 			c.pkg.sql_catalogs[db.name] = l.cat
 			c.pkg.sql_migrations[db.name] = l.migrations[:]
+			c.pkg.sql_name_scripts[db.name] = l.name_scripts[:]
 			if len(l.library_scripts) > 0 {
 				replayed := make([dynamic]string)
 				for each in l.library_scripts do append(&replayed, each.script)
@@ -481,6 +497,7 @@ lower_sql :: proc(file: ^Source_File, ast: ^File_AST) {
 		}
 		strings.write_string(&text, engine_names(strings.concatenate({strings.to_string(l.decls), strings.to_string(l.out)}), db.engine))
 	}
+	if len(ast.sql.names) > 0 do resolve_imported_names(file, ast, databases[:])
 	// Each query becomes a method, `db.$sql_1(...)`, so the receiver's type picks the database's function.
 	if methods {
 		for q in ast.sql.queries {
@@ -867,6 +884,7 @@ load_schemas :: proc(l: ^Lower) -> bool {
 	}
 	for s in scripts {
 		append(&l.migrations, s.text)
+		append(&l.name_scripts, Name_Script{path = s.path, text = s.text, offset = s.path == "" ? s.schema.body_offset : 0})
 		if s.refused do continue
 		if l.engine == .SQLite {
 			if e, failed := sql.sqlite_apply(l.sqlite, s.text).?; failed {

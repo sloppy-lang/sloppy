@@ -1,0 +1,16 @@
+// `.sql {` after a field called `sql` is a block of Sloppy unless it's a query or names a constraint, and naming one is a word followed by a
+// name, which Sloppy never is: these were Sloppy before constraints could be named, and stay so.
+type Options = { sql: bool }
+
+fn main() {
+  let o = Options { sql: true }
+  var unique = false
+  var check = 0
+  var primary = ""
+  if o.sql { unique = true }
+  if o.sql { check = 1 }
+  if o.sql { check += 1 }
+  if o.sql { primary = "key" }
+  if o.sql { check = check * 2 }
+  print("${o.sql} ${unique} ${check} ${primary}") // expect: true true 4 key
+}

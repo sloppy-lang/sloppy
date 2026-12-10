@@ -7347,6 +7347,7 @@ check_expr_inner :: proc(e: ^Expr, expected: ^Type) -> ^Type {
 	case Bool_Lit:
 		return t_bool
 	case String_Lit:
+		if v.name != nil do return check_constraint_name(v.name)
 		parts := v.parts
 		// `"${f.name}"` in an `inline for` is that field's name, spliced into the text around it.
 		if c.in_fn != nil && c.in_fn.specialization != nil do parts = splice_field_names(e, v).parts
@@ -8366,6 +8367,67 @@ type_named_by :: proc(e: ^Expr) -> (^Named_Info, bool) {
 		if info := namespaced_by(e); info != nil do return info, true
 	}
 	return nil, false
+}
+
+// `Db.sql { unique users (email) }`: a string, once its receiver is the type of the database lowering named it on. Lowering went by the
+// receiver's words, so this is where `let Db = 5` before it, or a `Db` that isn't the database's, is found out.
+@(private = "file")
+check_constraint_name :: proc(n: ^Sql_Name) -> ^Type {
+	r := n.receiver
+	written := ""
+	#partial switch v in r.v {
+	case Ident:
+		written = v.name
+	case Field_Expr:
+		if base, ok := v.base.v.(Ident); ok do written = fmt.tprintf("%s.%s", base.name, v.name)
+	}
+	// The databases this file can name a constraint of, as it would write each.
+	names := make([dynamic]string, context.temp_allocator)
+	for name in c.pkg.sql_catalogs do append(&names, fmt.tprintf("`%s.sql {{ ... }}`", name))
+	slice.sort(names[:])
+	part := 0
+	if c.pkg.file != nil do for each, i in c.pkg.file.parts do if each.start <= n.pos.offset do part = i
+	if part < len(c.pkg.imports) {
+		for q in c.pkg.imports[part].qualified do for name in q.pkg.sql_public do append(&names, fmt.tprintf("`%s.%s.sql {{ ... }}`", q.name, name))
+	}
+	FORM :: "A constraint is named on the type of the database whose `schema` makes it, as `Db.sql { unique users (email) }`."
+	form := len(names) > 0 ? fmt.tprintf("A constraint is named on the type of the database whose `schema` makes it: here, %s.", strings.join(names[:], " or ")) : FORM
+	info, is_type := type_named_by(r)
+	if !is_type {
+		if id, is_ident := r.v.(Ident); is_ident && lookup(id.name) != nil {
+			if _, shadowed := type_in_scope(id.name, r.pos, r.end, true); shadowed {
+				error(r.pos, r.end, fmt.tprintf("`%s` here is a value, not a database's type, so it has no constraints to name", id.name), fmt.tprintf("Give the value another name, so `%s` is the type again.", id.name))
+			} else {
+				error(r.pos, r.end, fmt.tprintf("`%s` is a value, not a database's type, so it has no constraints to name", id.name), form)
+			}
+		} else {
+			help := form
+			if id, is_ident := r.v.(Ident); is_ident do if hint := import_hint(id.name, r.pos.offset, true); hint != "" do help = hint
+			error(r.pos, r.end, written != "" ? fmt.tprintf("`%s` isn't a type here, so it has no constraints to name", written) : "what's before `.sql` here isn't a database's type", help)
+		}
+		return t_poison
+	}
+	info = through_alias(info)
+	is_db := info.name == "Db" && is_sql_pkg(info.pkg)
+	if !n.resolved {
+		switch {
+		case is_db || info.database != nil && info.pkg == c.pkg:
+			error(r.pos, r.end, fmt.tprintf("`%s` has no `schema` in this package, so it has no constraints to name here", written), "Name it in the package whose `schema` makes it. Another package's is named on the type of its `pub schema`, as `shop.Orders.sql { ... }`.")
+		case info.database != nil:
+			error(r.pos, r.end, fmt.tprintf("`%s` is another package's database, named here as no import of its package does", written), fmt.tprintf("Write it as the import names it: `%s.%s.sql {{ ... }}`, or list `%s` in the import.", info.pkg.name, info.name, info.name))
+		case:
+			error(r.pos, r.end, fmt.tprintf("`%s` isn't a database, so it has no constraints to name", written), form)
+		}
+		return t_poison
+	}
+	if n.failed do return t_poison
+	same := n.from == nil && n.database == "Db" ? is_db : info.name == n.database && info.pkg == (n.from != nil ? n.from : c.pkg)
+	if !same {
+		meant := n.from != nil ? fmt.tprintf("`%s.%s`", n.from.name, n.database) : fmt.tprintf("`%s`", n.database)
+		error(r.pos, r.end, fmt.tprintf("`%s` here is `%s`, not the database %s, whose constraint this was checked against", written, qualified_name(info), meant), "Write the database's type as this file names it.")
+		return t_poison
+	}
+	return t_string
 }
 
 // `time.now`: what a package shows, as a value.
@@ -10533,7 +10595,7 @@ check_method_call :: proc(e: ^Expr, v: Call, callee: Field_Expr, expected: ^Type
 		parts := make([]^Expr, 1)
 		parts[0] = callee.base
 		append(&c.rewrites, Rewrite{e, e^})
-		e.v = String_Lit{segments, parts}
+		e.v = String_Lit{segments = segments, parts = parts}
 		return t_string
 	}
 

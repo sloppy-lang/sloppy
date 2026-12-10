@@ -1059,7 +1059,7 @@ splice_field_names :: proc(e: ^Expr, v: String_Lit) -> String_Lit {
 		strings.write_string(&text, v.segments[i + 1])
 	}
 	append(&segments, strings.to_string(text))
-	out := String_Lit{segments[:], parts[:]}
+	out := String_Lit{segments = segments[:], parts = parts[:]}
 	append(&c.rewrites, Rewrite{e, e^})
 	e.v = out
 	return out

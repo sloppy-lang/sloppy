@@ -1,0 +1,24 @@
+// A constraint of another package's `pub schema`, named on its type as this file has it, by the package's name or as an import lists it,
+// and checked against that package's schema.
+import shop
+import shop { Shop }
+import std/sql { DbError, CheckViolation, UniqueViolation }
+
+fn lose(db: Shop, id: int): Result<int, DbError | CheckViolation> {
+  return db.sql { update orders set status = 'lost' where id = ${id} }
+}
+
+fn main() {
+  let db = shop.open().expect("opens")
+  let id = shop.order(db, "ada").expect("orders")
+  match shop.order(db, "ada") {
+    Ok(_) => print("ok")
+    Err(v: UniqueViolation) if v.constraint == shop.Shop.sql { unique orders (customer) } => print("taken") // expect: taken
+    Err(_) => print("other")
+  }
+  match lose(db, id) {
+    Ok(_) => print("ok")
+    Err(v: CheckViolation) if v.constraint == Shop.sql { check orders status_ok } => print("no such status") // expect: no such status
+    Err(_) => print("other")
+  }
+}

@@ -1,0 +1,97 @@
+// Every way a SQLite constraint a program can name comes to exist, broken for real: what the violation says, and what `Db.sql { ... }`
+// gives for it, which must be the same.
+import std/sql { Db, DbError, UniqueViolation, ForeignKeyViolation, CheckViolation }
+
+schema sqlite {
+  create table teams (id integer primary key, name text not null);
+  create table "Accounts" (
+    "Id" integer primary key,
+    "Email" text not null unique,
+    team int references teams,
+    handle text,
+    nick text,
+    age int constraint adult check (age >= 0),
+    constraint "Positive Age" check ("Id" > 0),
+    constraint team_handle unique (team, handle)
+  );
+  create unique index live_email on "Accounts" ("Email") where team is not null;
+  create unique index lower_nick on "Accounts" (lower(nick));
+  create table pair (a int not null, b int not null, c int not null, unique (a, b), primary key (c, a)) without rowid;
+  create table kv (k text primary key, v int);
+  -- A key on the row's id beside it, and two keys on the same columns: a row that breaks one breaks the other.
+  create table circ (id integer primary key, x text, unique (id));
+  create table k3 (a int, b int, unique (a, b), unique (b, a));
+  -- A name carried to the next check in its column, and one that a comma between a table's constraints ends.
+  create table carry (x int constraint small check (x < 10), y int, constraint big check (y > 0), check (y < 100));
+}
+
+// A later migration renames a table and a column, and makes a check with a name: the texts follow.
+schema sqlite {
+  alter table kv rename to settings;
+  alter table settings rename column k to key;
+  create table later (n int constraint tiny check (n < 10));
+}
+
+fn said(r: Result<int, UniqueViolation | ForeignKeyViolation | CheckViolation | DbError>): string {
+  return match r {
+    Ok(_) => "ok"
+    Err(v: UniqueViolation) => v.constraint
+    Err(v: ForeignKeyViolation) => "foreign key: '${v.constraint}'"
+    Err(v: CheckViolation) => v.constraint
+    Err(e: DbError) => "${e}"
+  }
+}
+
+fn same(what: string, got: string, named: string) {
+  print("${if got == named { "same" } else { "DIFFERENT" }}: ${what}: ${got}")
+}
+
+fn run(db: Db): Result<void, UniqueViolation | ForeignKeyViolation | CheckViolation | DbError> {
+  try db.sql { insert into teams (id, name) values (1, 't') }
+  try db.sql { insert into "Accounts" ("Id", "Email", team, handle, nick, age) values (1, 'a@x', 1, 'h', 'n', 10) }
+  same("rowid primary key", said(db.sql { insert into "Accounts" ("Id", "Email", age) values (1, 'b@x', 10) }), Db.sql { primary key "Accounts" })
+  same("column unique, any case", said(db.sql { insert into "Accounts" ("Id", "Email", age) values (2, 'a@x', 10) }), Db.sql { unique accounts (email) })
+  same("table unique, by its columns", said(db.sql { insert into "Accounts" ("Id", "Email", team, handle, age) values (3, 'c@x', 1, 'h', 10) }), Db.sql { unique accounts (handle, team) })
+  same("table unique, by its name", said(db.sql { insert into "Accounts" ("Id", "Email", team, handle, age) values (3, 'c@x', 1, 'h', 10) }), Db.sql { unique accounts team_handle })
+  same("expression index", said(db.sql { insert into "Accounts" ("Id", "Email", nick, age) values (4, 'd@x', 'N', 10) }), Db.sql { unique "Accounts" lower_nick })
+  same("partial unique, by columns, which is also the column's", said(db.sql { insert into "Accounts" ("Id", "Email", team, age) values (8, 'a@x', 1, 10) }), Db.sql { unique accounts (email) })
+  same("check, named on a column", said(db.sql { insert into "Accounts" ("Id", "Email", age) values (5, 'e@x', -1) }), Db.sql { check accounts adult })
+  same("check, named, quoted", said(db.sql { insert into "Accounts" ("Id", "Email", age) values (-6, 'f@x', 1) }), Db.sql { /* in quotes */ check accounts "Positive Age" })
+  try db.sql { insert into pair (a, b, c) values (1, 2, 3) }
+  same("table unique, two columns", said(db.sql { insert into pair (a, b, c) values (1, 2, 4) }), Db.sql { unique pair (b, a) })
+  same("without rowid primary key", said(db.sql { insert into pair (a, b, c) values (1, 5, 3) }), Db.sql { primary key pair })
+  try db.sql { insert into settings (key, v) values ('k', 1) }
+  same("renamed table and column", said(db.sql { insert into settings (key, v) values ('k', 2) }), Db.sql { primary key settings })
+  same("check named, added later", said(db.sql { insert into later (n) values (11) }), Db.sql { check later tiny })
+  try db.sql { insert into circ (id, x) values (1, 'a') }
+  same("a key on the row's id, beside it", said(db.sql { insert into circ (id, x) values (1, 'b') }), Db.sql { primary key circ })
+  same("and by its columns", said(db.sql { insert into circ (id, x) values (1, 'b') }), Db.sql { unique circ (id) })
+  try db.sql { insert into k3 (a, b) values (1, 2) }
+  same("two keys on the same columns", said(db.sql { insert into k3 (a, b) values (1, 2) }), Db.sql { unique k3 (a, b) })
+  same("check named in its column", said(db.sql { insert into carry (x, y) values (11, 1) }), Db.sql { check carry small })
+  same("check named in the table's list", said(db.sql { insert into carry (x, y) values (1, 0) }), Db.sql { check carry big })
+  return Ok()
+}
+
+fn main() {
+  let db = Db.open(":memory:").expect("opens")
+  db.migrate().expect("migrates")
+  if let Err(e) = run(db) { print("failed: ${e}") }
+  // expect: same: rowid primary key: Accounts.Id
+  // expect: same: column unique, any case: Accounts.Email
+  // expect: same: table unique, by its columns: Accounts.team, Accounts.handle
+  // expect: same: table unique, by its name: Accounts.team, Accounts.handle
+  // expect: same: expression index: index 'lower_nick'
+  // expect: same: partial unique, by columns, which is also the column's: Accounts.Email
+  // expect: same: check, named on a column: adult
+  // expect: same: check, named, quoted: Positive Age
+  // expect: same: table unique, two columns: pair.a, pair.b
+  // expect: same: without rowid primary key: pair.c, pair.a
+  // expect: same: renamed table and column: settings.key
+  // expect: same: check named, added later: tiny
+  // expect: same: a key on the row's id, beside it: circ.id
+  // expect: same: and by its columns: circ.id
+  // expect: same: two keys on the same columns: k3.b, k3.a
+  // expect: same: check named in its column: small
+  // expect: same: check named in the table's list: big
+}
