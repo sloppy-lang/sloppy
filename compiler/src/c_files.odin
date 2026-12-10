@@ -786,7 +786,8 @@ c_includes :: proc(path, text: string, dirs: []string, seen: ^map[string]bool, o
 }
 
 // What this process has read of each file, or found missing. A build walks the same headers for the watcher's inputs and again for its objects, and a
-// large header was read twice.
+// large header was read twice. It's kept in whatever `context.allocator` the first build had and for the rest of the process, so a test that builds
+// in process under an arena it frees does so under `runtime.heap_allocator()`, or the next build in that process reads freed memory.
 @(private = "file")
 c_files_read: map[string]C_Include
 

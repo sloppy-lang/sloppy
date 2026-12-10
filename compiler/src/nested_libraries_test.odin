@@ -1,6 +1,7 @@
 #+build !wasi
 package sloppy
 
+import "base:runtime"
 import "core:fmt"
 import "core:mem/virtual"
 import "core:os"
@@ -365,7 +366,13 @@ a_nested_library_is_what_a_users_nested_package_would_be :: proc(t: ^testing.T) 
 		check_program(file)
 		for source in files_with_errors(file) do testing.expectf(t, false, "%s:\n%s", path, format_diagnostics(source))
 		if program_has_errors(file) do return
-		binary := compile(dir, generate_c(file, .Program), Options{output = fmt.aprintf("%s/built", dir)})
+		c_source := generate_c(file, .Program)
+		binary: string
+		{
+			// `compile` keeps what it read of C headers for the rest of the process, past this test's arena: see `c_files_read`.
+			context.allocator = runtime.heap_allocator()
+			binary = compile(dir, c_source, Options{output = fmt.aprintf("%s/built", dir)})
+		}
 		state, stdout, stderr, err := exec_through_signals(os.Process_Desc{command = {binary}})
 		testing.expectf(t, err == nil && state.exit_code == 0, "%s ran: %v %d\n%s", path, err, state.exit_code, string(stderr))
 		outputs[i] = string(stdout)
