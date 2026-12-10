@@ -18,6 +18,7 @@ schema sqlite {
   create table k4 (a int, b int, unique (a), unique (a, b));
   create table k5 (a int, b int, unique (a, b), unique (a));
   create table carry (x int constraint n check (x > 0), check (x < 10));
+  create table grown (h text, age int constraint adult check (age >= 18), unique (h));
 }
 
 let noTable = Db.sql { unique acounts (email) } // error: `Db`'s schema has no table `acounts`
@@ -26,6 +27,8 @@ let primary = Db.sql { unique accounts (id) } // error: `accounts (id)` is `acco
 let wrongKind = Db.sql { unique accounts n2 } // error: `n2` is a check of `accounts`, not a unique key
 let noName = Db.sql { check accounts nothing_called_this } // error: `accounts` has no constraint named `nothing_called_this`
 let aux = Db.sql { unique aux.accounts (email) } // error: SQLite's schemas are the files a connection attaches
+// SQLite gives a check the name written before it in another column, and a key none, as it keeps no key's name.
+let notCarried = Db.sql { unique grown adult } // error: `adult` is a check of `grown`, not a unique key
 
 // A foreign key's message names none.
 let foreign = Db.sql { foreign key accounts (team) } // error: SQLite's message for a broken foreign key doesn't say which it is

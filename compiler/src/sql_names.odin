@@ -237,6 +237,10 @@ find_constraint :: proc(table, shown_table: string, asked: Asked, all: []sql.Nam
 			refused = {message = fmt.tprintf("`%s` has no constraint named `%s`", table, name), at_name = true}
 			return
 		}
+		// On SQLite a check and a key can have the same name; the one of the kind asked for is meant.
+		same_kind := make([dynamic]int, context.temp_allocator)
+		for i in chosen do if all[i].kind == want do append(&same_kind, i)
+		if len(same_kind) > 0 do chosen = same_kind
 		if all[chosen[0]].kind != want {
 			c := all[chosen[0]]
 			refused = {message = fmt.tprintf("`%s` is %s of `%s`, not %s", name, kind_said(c.kind), table, kind_said(want)), at_name = true}

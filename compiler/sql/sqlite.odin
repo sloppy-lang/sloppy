@@ -1034,7 +1034,9 @@ sqlite_tokens :: proc(text: string) -> []Sqlite_Token {
 The constraints a `create table` statement writes, in the order it writes them, each with the name SQLite's parser has in force there.
 SQLite keeps one name, set by `constraint`, and gives it to each check that comes after until it's cleared: at the start of each column, and
 at a comma between two of the table's constraints, but not at the comma between the last column and the first of them. So in `b int
-constraint n check (b > 0) check (b < 10)` both checks are `n`, and in `b int constraint n unique, check (a < 10)` so is the check.
+constraint n check (b > 0) check (b < 10)` both checks are `n`, and in `b int constraint n unique, check (a < 10)` so is the check. A key
+has a name only from a `constraint` in its own column or its own part of the list: SQLite keeps none for a key, so the one after `b int
+constraint n check (b > 0), unique (c)` isn't `n`.
 */
 sqlite_declared :: proc(statement: string) -> []Sqlite_Declared {
 	out := make([dynamic]Sqlite_Declared)
@@ -1080,6 +1082,7 @@ sqlite_declared :: proc(statement: string) -> []Sqlite_Declared {
 	if open < 0 do return nil
 	end := closing(tokens, open)
 	name := ""
+	named_here := false // whether `name` was set in this item: a key takes no other, as SQLite keeps no key's name and nothing says one
 	in_table := false // past the columns, among the table's own constraints
 	for i := open + 1; i < end; {
 		// One column, or the table's constraints up to a comma outside brackets.
@@ -1093,6 +1096,7 @@ sqlite_declared :: proc(statement: string) -> []Sqlite_Declared {
 		starts_table := is(first, "constraint") || is(first, "primary") || is(first, "unique") || is(first, "check") || is(first, "foreign")
 		column := ""
 		j := i
+		named_here = false
 		if in_table || starts_table {
 			// A comma between two of the table's constraints clears the name; the one before the first of them doesn't.
 			if in_table do name = ""
@@ -1107,9 +1111,10 @@ sqlite_declared :: proc(statement: string) -> []Sqlite_Declared {
 			switch {
 			case is(t, "constraint") && j + 1 < item_end:
 				name = sqlite_unquoted(tokens[j + 1].text)
+				named_here = true
 				j += 2
 			case is(t, "primary") || is(t, "unique"):
-				d := Sqlite_Declared{kind = is(t, "primary") ? .Primary_Key : .Unique, name = name, at = t.at}
+				d := Sqlite_Declared{kind = is(t, "primary") ? .Primary_Key : .Unique, name = named_here ? name : "", at = t.at}
 				k := j + (is(t, "primary") ? 2 : 1)
 				if column == "" && k < item_end && tokens[k].text == "(" {
 					close := closing(tokens, k)
