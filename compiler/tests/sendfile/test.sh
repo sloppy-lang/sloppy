@@ -37,7 +37,10 @@ openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyou
 printf 'TlsCurrTxSw 0\nTlsTxRekeyOk 0\n' >"$work/tls_stat-rekeys"
 printf 'TlsCurrTxSw 0\n' >"$work/tls_stat-old"
 old_kernel=(SENDFILE_TLS_STAT="$work/tls_stat-old")
-if [ -r /proc/net/tls_stat ] && grep -q '^TlsTxRekeyOk' /proc/net/tls_stat; then
+if ! pkg-config --atleast-version=3.2 openssl; then
+    ktls=()
+    echo "[WARN] not checked: the server offering the kernel the keys over TLS, as this is OpenSSL $(pkg-config --modversion openssl), and only 3.2 on offers them: see lib/ktls.h"
+elif [ -r /proc/net/tls_stat ] && grep -q '^TlsTxRekeyOk' /proc/net/tls_stat; then
     ktls=(SENDFILE_KTLS=1 SENDFILE_ASKS=1)
     echo "the kernel's tls module is loaded, and it can take new keys, so files go by sendfile over TLS too"
 elif [ -r /proc/net/tls_stat ]; then

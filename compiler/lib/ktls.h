@@ -18,8 +18,11 @@
 
 #include <stdbool.h>
 
-/* The codes below are OpenSSL 3's, so only an OpenSSL 3 is answered, when built and when run. */
-#if defined(__linux__) && !defined(SL_SIM) && !defined(OPENSSL_NO_KTLS) && defined(SSL_OP_ENABLE_KTLS) && defined(__has_include) && OPENSSL_VERSION_MAJOR == 3
+/* The codes below are OpenSSL 3's, and only 3.2 on is answered, when built and when run: 3.2 moved what hands over the keys into its record layer, and this is
+ * known to work with 3.5 and 3.6. Ubuntu 24.04's 3.0.13 never got as far as the kernel's tls layer with it, as the Nightly's tests/sendfile showed, so 3.0 and
+ * 3.1 encrypt for themselves, as they did, without being offered anything they'd only be refused. */
+#if defined(__linux__) && !defined(SL_SIM) && !defined(OPENSSL_NO_KTLS) && defined(SSL_OP_ENABLE_KTLS) && defined(__has_include) && OPENSSL_VERSION_MAJOR == 3 && \
+    OPENSSL_VERSION_MINOR >= 2
 #if __has_include(<linux/tls.h>)
 #define SL_KTLS 1
 #endif
@@ -69,7 +72,7 @@ static _Atomic int ktls_rekeys = -1; /* -1 not known yet, 0 no, 1 yes */
 static bool ktls_kernel_rekeys(void) {
     const int known = atomic_load_explicit(&ktls_rekeys, memory_order_relaxed);
     if (known >= 0) return known;
-    if (OPENSSL_version_major() != 3) { /* a library of another major version than the headers, whose codes may differ */
+    if (OPENSSL_version_major() != 3 || OPENSSL_version_minor() < 2) { /* a library older than the headers, or of another major version, as above */
         atomic_store_explicit(&ktls_rekeys, 0, memory_order_relaxed);
         return false;
     }
