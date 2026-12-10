@@ -9,6 +9,10 @@ import std/tasks { Cancel }
 
 link "support/fake_pg.c"
 
+extern "support/queued.h" {
+  fn running_ms(): int
+}
+
 extern "support/fake_pg.h" {
   fn fake_pg_serve(): int
   fn fake_pg_slow_ran(): int
@@ -53,14 +57,14 @@ fn main(): Result<void, DbError> {
   print(said(db.transaction(() => planned(db)))) // expect: 0A000
   print(said(planned(db))) // expect: 2
 
-  let began = Now.instant()
+  // Each element is read where the last ended, and the text isn't looked through again for each: the bigger took 2.5 s under ASan, and takes 0.16 s.
+  // What's timed is this thread's time on a CPU, about 85 ms of it, as on a busy machine the clock's was over a second a third of the time.
+  let began = running_ms()
   let arrays = try db.sql { select big_array from t }
-  let took = Now.instant().since(began)
-  print("${(arrays[0] ?? List.empty()).length} ${took < Duration.seconds(2)}") // expect: 50000 true
-  // Each element is read where the last ended, and the text isn't looked through again for each: that took 2.5 s under ASan, and takes 0.16 s.
-  let started = Now.instant()
+  print("${(arrays[0] ?? List.empty()).length} ${running_ms() - began < 2000}") // expect: 50000 true
+  let started = running_ms()
   let huge = try db.sql { select huge_array from t }
-  print("${(huge[0] ?? List.empty()).length} ${Now.instant().since(started) < Duration.seconds(1)}") // expect: 200000 true
+  print("${(huge[0] ?? List.empty()).length} ${running_ms() - started < 1000}") // expect: 200000 true
   print("${try db.sql { select null_array from t }}") // expect: [Some([Some(1), None, Some(3)])]
   if let Err(e) = db.sql { select stated_array from t } { print(e.message) } // expect: column `stated_array`: element 2 of this array is NULL, and `column t.stated_array: List<int>` says none is. `array_remove(stated_array, NULL)` in the query leaves them out, or without the line they're read as `None`
   for item in (try db.sql { select text_array from t })[0] { print(debug(item)) }

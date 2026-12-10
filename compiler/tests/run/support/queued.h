@@ -5,12 +5,18 @@
 #include <stdint.h>
 #include <stdio.h>
 
-static int64_t queued_ms(void) {
+static int64_t schedstat_ms(int which) {
     FILE *f = fopen("/proc/thread-self/schedstat", "r");
     if (!f) return 0;
-    unsigned long long running = 0, waiting = 0;
-    const int got = fscanf(f, "%llu %llu", &running, &waiting);
+    unsigned long long times[2] = {0, 0};
+    const int got = fscanf(f, "%llu %llu", &times[0], &times[1]);
     fclose(f);
-    return got == 2 ? (int64_t)(waiting / 1000000) : 0;
+    return got == 2 ? (int64_t)(times[which] / 1000000) : 0;
 }
+
+static int64_t queued_ms(void) { return schedstat_ms(1); }
+
+/* How long the calling thread has run on a CPU, in milliseconds, or 0 where that isn't known: for work that's all on this thread, what it cost, which a
+ * loaded machine doesn't change much. */
+static int64_t running_ms(void) { return schedstat_ms(0); }
 #endif
