@@ -803,7 +803,20 @@ fn waiting(t: Tally, at: Places) {
   fetch.closeIdle()
   failedDials(t, at)
   fetch.closeIdle()
+  dialOrder(t, at)
+  fetch.closeIdle()
   t.same("and nothing's left open", "${openFds()}", "${before}")
+}
+
+// Six asked one after another, each on a task of its own, while the first is still making the connection they're all for, which the rest wait for: they
+// go out in the order they were asked, two at once, as the server allows, and the rest as streams end.
+fn dialOrder(t: Tally, at: Places) {
+  let client = fetch.client(tls: at.ca)
+  let _ = counts(client, at)
+  let went = together(t, at, [0, 1, 2, 3, 4, 5].map(_ => Ask { client, url: "${at.few}/slow/50", queued: true }))
+  t.check("six asked while their connection is being made all go on it", went[0].got.startsWith("200 conn=") && went.all(w => w.got == went[0].got), shown: tooks(went))
+  t.check("in the order they were asked", cameInOrder(went), shown: tooks(went))
+  t.same("which is the one connection made", counted(client, at, "conns"), "1")
 }
 
 // When nothing on a connection but what waits is left to hear what happens to it.

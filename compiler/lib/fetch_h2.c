@@ -106,7 +106,9 @@ typedef struct Dial {
     int port;
     int64_t config;
     uint64_t serial;
-    FetchCall *waiters;
+    /* Who waits for it, in the order they came, and where the next to come goes. They're woken in that order, and a thread runs what it wakes in the order
+     * it woke them, so the first to come is the first to look for a stream on what's been made, and those that find none wait for one in that order too. */
+    FetchCall *waiters, **waiters_end;
     bool made; /* that it ended with a connection there */
 } Dial;
 
@@ -1374,8 +1376,9 @@ static bool h2_wait_for_dial(FetchCall *c, int64_t config) {
         c->dial_waits++;
         c->dial_seen = d->serial;
         c->dial = d;
-        c->next_waiting = d->waiters;
-        d->waiters = c;
+        c->next_waiting = NULL;
+        *d->waiters_end = c;
+        d->waiters_end = &c->next_waiting;
         uint64_t until = sl_deadline_ms(c->connect_ms / DIAL_WAIT_PART);
         if (c->connect_by < until) until = c->connect_by;
         (void)park(&c->waiter, until);
@@ -1384,6 +1387,7 @@ static bool h2_wait_for_dial(FetchCall *c, int64_t config) {
             for (FetchCall **at = &d->waiters; *at; at = &(*at)->next_waiting) {
                 if (*at != c) continue;
                 *at = c->next_waiting;
+                if (!*at) d->waiters_end = at;
                 break;
             }
             c->dial = NULL;
@@ -1402,6 +1406,7 @@ static void h2_dialing(FetchCall *c, int64_t config, bool begun) {
         d->port = c->parsed.port;
         d->config = config;
         d->serial = ++busy.dial_serial;
+        d->waiters_end = &d->waiters;
         d->next = busy.dials;
         busy.dials = d;
         c->dial = d;
