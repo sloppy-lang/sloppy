@@ -1,5 +1,5 @@
-// What `import std/queueadmin` answers to what a client shouldn't send, in a program whose wire format is snake case, and when it has as many reads out
-// as it may or the pool has nothing free. No answer has a value the client sent in it, or a name of the program's.
+// What `import std/queueadmin` answers to what a client shouldn't send, in a program whose wire format is snake case, what a view shows there, and
+// when it has as many reads out as it may or the pool has nothing free. No answer has a value the client sent in it, or a name of the program's.
 import std/http { HttpError, Request }
 import std/json
 import std/queue
@@ -13,8 +13,12 @@ schema sqlite {
 }
 
 type CardOnFile: Marshal = { orderId: int, cardNumber: string }
+type CardShown = view CardOnFile { orderId }
+type Sending: Marshal = { lastRecipient: string, sentSoFar: int }
+type SendingShown = view Sending { sentSoFar }
 
 let CHARGE: queue.Kind<CardOnFile> = queue.Kind { name: "charge" }
+let SEND: queue.Kind<int> = queue.Kind { name: "send" }
 
 type Unauthorized: Marshal, HttpError = {}
 fn Unauthorized.status(self): http.Status { return .Unauthorized }
@@ -30,8 +34,17 @@ fn fill(db: Db): Result<void, DbError> {
   try queue.install(db)
   let at = Instant.fromEpochMillis(1765000000000)
   for n in 1..=3 { let _ = try queue.enqueue(db, CHARGE, CardOnFile { orderId: n, cardNumber: "4111111111111111" }, queue: "billing", now: at) }
+  let _ = try queue.enqueue(db, SEND, 2, now: at)
+  let _ = try queue.worker(unused).handle(SEND, send).runDue(db, now: at)
   return Ok()
 }
+
+fn send(db: Db, job: queue.Job, count: int): Result<void, DbError> {
+  try job.progress(db, Sending { lastRecipient: "carol@example.com", sentSoFar: count })
+  return Ok()
+}
+
+fn unused(): Result<Db, DbError> { return Err(DbError { state: "XX000", message: "runDue doesn't connect" }) }
 
 fn ask(app: http.App, path: string): string {
   let answer = app.handle(http.request("GET", path, headers: [http.Header { name: "Authorization", value: "Bearer look" }]))
@@ -44,19 +57,22 @@ fn main(): Result<void, DbError> {
   scope s {
     let pool = Pool.new(s, () => Db.open(":memory:"), max: 1)
     try pool.use(db => fill(db))
+    let shown = [queueadmin.payload(CHARGE, c => CardShown.from(c)), queueadmin.progress(SEND, (p: Sending) => SendingShown.from(p))]
     let app = http.api(format: json.format(casing: .SnakeCase))
       .group("Jobs", prefix: "/jobs") { g => queueadmin.reads(g.guard(staff), () => pool, within: Duration.millis(300)) }
+      .group("Shown", prefix: "/shown") { g => queueadmin.reads(g.guard(staff), () => pool, shown: shown) }
       .app
 
-    // Field names as the program's own routes have them.
-    print(ask(app, "/jobs/jobs?limit=1")) // expect: 200 {"jobs":[{"id":3,"queue":"billing","kind":"charge","state":"Pending","priority":0,"attempt":0,"run_at":"2025-12-06T05:46:40Z","finished_at":null,"last_error":null,"progress":null,"payload":null,"payload_bytes":45}],"next":3,"looked_to":null}
+    // Field names as the program's own routes have them, and in what a view shows too.
+    print(ask(app, "/jobs/jobs?limit=1")) // expect: 200 {"jobs":[{"id":4,"queue":"default","kind":"send","state":"Done","priority":0,"attempt":0,"run_at":"2025-12-06T05:46:40Z","finished_at":"2025-12-06T05:46:40Z","last_error":null,"progress":null,"payload":null,"payload_bytes":1}],"next":4,"looked_to":null}
+    print(ask(app, "/shown/jobs?limit=2")) // expect: 200 {"jobs":[{"id":4,"queue":"default","kind":"send","state":"Done","priority":0,"attempt":0,"run_at":"2025-12-06T05:46:40Z","finished_at":"2025-12-06T05:46:40Z","last_error":null,"progress":{"sent_so_far":2},"payload":null,"payload_bytes":1},{"id":3,"queue":"billing","kind":"charge","state":"Pending","priority":0,"attempt":0,"run_at":"2025-12-06T05:46:40Z","finished_at":null,"last_error":null,"progress":null,"payload":{"order_id":3},"payload_bytes":45}],"next":3,"looked_to":null}
 
     // A limit out of range, and ids past any there are, below any, or not numbers.
     print(ask(app, "/jobs/jobs?limit=99999999999999999999")) // expect: 400 {"type":"about:blank","title":"Bad Request","status":400,"code":"invalid_request","problems":[{"fields":["limit"],"code":"out_of_range","message":"this has to be from -9223372036854775808 to 9223372036854775807","in":"query"}]}
     print(ask(app, "/jobs/jobs?limit=0")) // expect: 400 {"type":"about:blank","title":"Bad Request","status":400,"code":"invalid_request","problems":[{"fields":["limit"],"code":"invalid","message":"from 1 to 100","in":"query"}]}
     print(ask(app, "/jobs/jobs?limit=-5")) // expect: 400 {"type":"about:blank","title":"Bad Request","status":400,"code":"invalid_request","problems":[{"fields":["limit"],"code":"invalid","message":"from 1 to 100","in":"query"}]}
     print(ask(app, "/jobs/jobs?before=-9223372036854775808")) // expect: 200 {"jobs":[],"next":null,"looked_to":null}
-    print(ask(app, "/jobs/jobs?before=9223372036854775807&limit=1")) // expect: 200 {"jobs":[{"id":3,"queue":"billing","kind":"charge","state":"Pending","priority":0,"attempt":0,"run_at":"2025-12-06T05:46:40Z","finished_at":null,"last_error":null,"progress":null,"payload":null,"payload_bytes":45}],"next":3,"looked_to":null}
+    print(ask(app, "/jobs/jobs?before=9223372036854775807&limit=1")) // expect: 200 {"jobs":[{"id":4,"queue":"default","kind":"send","state":"Done","priority":0,"attempt":0,"run_at":"2025-12-06T05:46:40Z","finished_at":"2025-12-06T05:46:40Z","last_error":null,"progress":null,"payload":null,"payload_bytes":1}],"next":4,"looked_to":null}
     print(ask(app, "/jobs/jobs?before=0&state=Dead")) // expect: 200 {"jobs":[],"next":null,"looked_to":null}
     print(ask(app, "/jobs/jobs?before=${long}")) // expect: 400 {"type":"about:blank","title":"Bad Request","status":400,"code":"invalid_request","problems":[{"fields":["before"],"code":"wrong_type","message":"this has to be a whole number, and it's text","in":"query"}]}
 

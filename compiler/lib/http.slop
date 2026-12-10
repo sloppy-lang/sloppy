@@ -1079,6 +1079,10 @@ pub fn Api.guard<S, E>(self, guard: fn(Request): Result<S, E>, scheme: Scheme? =
 // added after the routes doesn't count, as it doesn't apply to them. A package whose routes only some should reach can refuse a group without one.
 pub fn Api.hasGuard(self): bool { return self.inside & 1 == 1 }
 
+// The format the typed routes' JSON is read and written in, as `http.api(format:)` set it, or `None` for JSON as `json.encode` writes it. A package that
+// adds routes can write a value it builds itself, as a `json.Value`, the same way: `json.Value.of(value, format: api.jsonFormat())`.
+pub fn Api.jsonFormat(self): jsonText.Format? { return self.format }
+
 // What `get` and the rest call. Any type argument left out is `void`, and a `void` body isn't read. Panics if `Path` needs a parameter `pattern` doesn't have.
 pub fn Api.route<Body: Marshal = void, Path: Marshal = void, Query: Marshal = void, R: Marshal, E>(self, method: string, pattern: string, handler: fn(Req<Ctx, Body, Path, Query>): Result<R, E>): Api<Ctx> {
   let params = checkPath<Path>(pattern)
@@ -1532,6 +1536,7 @@ pub fn Group.put<Body: Marshal = void, Path: Marshal = void, Query: Marshal = vo
 pub fn Group.patch<Body: Marshal = void, Path: Marshal = void, Query: Marshal = void, R: Marshal, E>(self, pattern: string, handler: fn(Req<Ctx, Body, Path, Query>): Result<R, E>): Group<Ctx> { return self.route<Body, Path, Query>("PATCH", pattern, handler) } // `Api.patch`
 pub fn Group.guard<S, E>(self, guard: fn(Request): Result<S, E>, scheme: Scheme? = None): Group<S> { return self with { api: self.api.guard(guard, scheme: scheme) } } // `Api.guard`, until the end of this group
 pub fn Group.hasGuard(self): bool { return self.api.hasGuard() } // `Api.hasGuard`
+pub fn Group.jsonFormat(self): jsonText.Format? { return self.api.jsonFormat() } // `Api.jsonFormat`
 pub fn Group.plain(self, method: string, pattern: string, handler: Handler): Group<Ctx> { return self with { api: self.api.plain(method, "${self.prefix}${pattern}", handler) } } // `Api.plain`
 pub fn Group.static(self, prefix: string, from: string | build.Files, fallback: string? = None, except: List<string> = [], immutable: List<string> = []): Group<Ctx> { return self with { api: self.api.static("${self.prefix}${prefix}", from, fallback: fallback, except: except, immutable: immutable) } } // `Api.static`, whose `except` and `immutable` are whole paths
 
