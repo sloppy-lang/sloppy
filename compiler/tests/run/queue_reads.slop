@@ -1,0 +1,100 @@
+// `queue.jobs`, `listed`, `counts` and `waiting` on SQLite, with time passed in, so nothing waits: each state's page, where a page stops when it has looked
+// at as many jobs as it may, and the counts that stop at `upTo`.
+import std/queue
+import std/resilience
+import std/sql { Db, DbError }
+import std/time { Instant }
+
+schema sqlite {
+  create table t (id integer primary key) strict;
+}
+
+type Failed = { why: string }
+
+let WORK: queue.Kind<int> = queue.Kind { name: "work" }
+let RARE: queue.Kind<string> = queue.Kind { name: "rare" }
+let FAILS: queue.Kind<int> = queue.Kind { name: "fails" }
+let T0 = 1765000000000
+
+fn fails(db: Db, job: queue.Job, n: int): Result<void, Failed> {
+  let _ = db
+  let _ = job
+  return Err(Failed { why: "number ${n}" })
+}
+
+fn done(db: Db, job: queue.Job, n: int): Result<void, DbError> {
+  let _ = db
+  let _ = job
+  let _ = n
+  return Ok()
+}
+
+fn unused(): Result<Db, DbError> { return Err(DbError { state: "XX000", message: "runDue doesn't connect" }) }
+
+fn shown(page: queue.Listing): string {
+  let jobs = page.jobs.map(j => "${j.id} ${j.kind} ${j.state}${if j.finishedAt != None { " finished" } else { "" }}${if let e = j.lastError { " (${e})" } else { "" }}").join(", ")
+  return "[${jobs}] next ${page.next ?? 0} lookedTo ${page.lookedTo ?? 0}"
+}
+
+fn main(): Result<void, DbError> {
+  let db = try Db.open(":memory:")
+  try db.migrate()
+  try queue.install(db)
+  let at = Instant.fromEpochMillis(T0)
+  // The first job waits under ten thousand newer ones, as one stuck behind a backlog of others does.
+  let _ = try queue.enqueue(db, RARE, "first", now: at)
+  var made = 1
+  while made < 10050 {
+    let batch: MutList<queue.NewJob> = MutList.empty()
+    for i in 0..1000 {
+      if made + i < 10050 { batch.push(WORK.job(made + i, queue: "bulk")) }
+    }
+    let _ = try queue.enqueueAll(db, batch.freeze(), now: at)
+    made += 1000
+  }
+  // Three that die, one that's done and one that's running, in a queue of their own.
+  for n in 0..3 { let _ = try queue.enqueue(db, FAILS, n, queue: "mail", now: at) }
+  let _ = try queue.worker(unused, queue: "mail").handle(FAILS, fails, retry: _ => resilience.noRetries()).runDue(db, now: at)
+  let _ = try queue.enqueue(db, WORK, 1, queue: "mail", now: at)
+  let _ = try queue.worker(unused, queue: "mail").handle(WORK, done).runDue(db, now: at)
+  let _ = try queue.enqueue(db, WORK, 2, queue: "mail", now: at)
+  let running = try queue.worker(unused, queue: "mail").handle(WORK, done).claim(db, now: at)
+  print("running ${running?.id ?? 0}") // expect: running 10055
+
+  // Dead and running jobs come from their own indexes, newest first.
+  print(shown(try queue.jobs(db, state: Some(.Dead), limit: 2))) // expect: [10053 fails Dead finished (Failed { why: "number 2" }), 10052 fails Dead finished (Failed { why: "number 1" })] next 10052 lookedTo 0
+  print(shown(try queue.jobs(db, state: Some(.Dead), before: Some(10052), limit: 2))) // expect: [10051 fails Dead finished (Failed { why: "number 0" })] next 0 lookedTo 0
+  print(shown(try queue.jobs(db, state: Some(.Dead), kind: Some("fails"), queue: Some("mail")))) // expect: [10053 fails Dead finished (Failed { why: "number 2" }), 10052 fails Dead finished (Failed { why: "number 1" }), 10051 fails Dead finished (Failed { why: "number 0" })] next 0 lookedTo 0
+  print(shown(try queue.jobs(db, state: Some(.Running)))) // expect: [10055 work Running] next 0 lookedTo 0
+  print(shown(try queue.jobs(db, state: Some(.Done), limit: 1))) // expect: [10054 work Done finished] next 56 lookedTo 56
+
+  // Waiting jobs come from the index workers claim from, so the first is found at once, under all the others.
+  print(shown(try queue.jobs(db, state: Some(.Pending), kind: Some("rare")))) // expect: [1 rare Pending] next 0 lookedTo 0
+  print(shown(try queue.jobs(db, state: Some(.Pending), limit: 2))) // expect: [10050 work Pending, 10049 work Pending] next 10049 lookedTo 0
+
+  // A page of cancelled jobs looks at the 10,000 below `before` and no further: it's empty and says how far it looked, and the next goes on from there.
+  print(shown(try queue.jobs(db, state: Some(.Cancelled)))) // expect: [] next 56 lookedTo 56
+  print("cancelled ${try queue.cancel(db, 7, now: at)}") // expect: cancelled true
+  print(shown(try queue.jobs(db, state: Some(.Cancelled), before: Some(56)))) // expect: [7 work Cancelled finished] next 0 lookedTo 0
+  print(shown(try queue.jobs(db, kind: Some("rare"), before: Some(56)))) // expect: [1 rare Pending] next 0 lookedTo 0
+  print(shown(try queue.jobs(db, limit: 3))) // expect: [10055 work Running, 10054 work Done finished, 10053 fails Dead finished (Failed { why: "number 2" })] next 10053 lookedTo 0
+  print(shown(try queue.jobs(db, before: Some(1)))) // expect: [] next 0 lookedTo 0
+
+  // One job, without its payload: its size is enough to say whether it's worth reading.
+  let one = try queue.listed(db, 10053)
+  print("${one?.kind ?? "none"} ${one?.state ?? .Pending} ${one?.payloadBytes ?? 0} bytes") // expect: fails Dead 1 bytes
+  print("${(try queue.listed(db, 99999))?.kind ?? "none"}") // expect: none
+
+  // Dead jobs are counted up to the newest `upTo`, and waiting ones up to `upTo` of each queue's.
+  let counts = try queue.counts(db)
+  print("running ${counts.running.map(c => "${c.queue}/${c.kind} ${c.jobs}").join(", ")}; dead ${counts.dead.map(c => "${c.queue}/${c.kind} ${c.jobs}").join(", ")}, more ${counts.deadMore}") // expect: running mail/work 1; dead mail/fails 3, more false
+  let few = try queue.counts(db, upTo: 2)
+  print("dead ${few.dead.map(c => "${c.queue}/${c.kind} ${c.jobs}").join(", ")}, more ${few.deadMore}") // expect: dead mail/fails 2, more true
+  let exactly = try queue.counts(db, upTo: 3)
+  print("more ${exactly.deadMore}") // expect: more false
+  let later = Instant.fromEpochMillis(T0 + 1)
+  print((try queue.waiting(db, now: later)).map(w => "${w.queue} ${w.pending} ${w.due} ${w.more}").join(", ")) // expect: bulk 10048 10048 false, default 1 1 false
+  print((try queue.waiting(db, now: later, upTo: 100)).map(w => "${w.queue} ${w.pending} ${w.due} ${w.more}").join(", ")) // expect: bulk 100 100 true, default 1 1 false
+  print((try queue.waiting(db, now: Instant.fromEpochMillis(T0 - 1))).map(w => "${w.queue} ${w.pending} ${w.due}").join(", ")) // expect: bulk 10048 0, default 1 0
+  return Ok()
+}

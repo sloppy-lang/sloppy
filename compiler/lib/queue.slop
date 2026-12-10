@@ -935,3 +935,228 @@ fn cronNext(spec: CronSpec, after: int): int? {
   }
   return None
 }
+
+// Where a job is in its life, as `jobs` lists it and is asked for it. The table and `JobRow` keep it in lowercase, as `dead`.
+pub type State: Marshal =
+  | Pending // waiting for its time or for a worker
+  | Running // a worker has it
+  | Done
+  | Dead // out of retries, or buried
+  | Cancelled
+
+fn State.stored(self): string {
+  return match self {
+    .Pending => "pending"
+    .Running => "running"
+    .Done => "done"
+    .Dead => "dead"
+    .Cancelled => "cancelled"
+  }
+}
+
+fn stateOf(stored: string): State {
+  return match stored {
+    "pending" => .Pending
+    "running" => .Running
+    "done" => .Done
+    "dead" => .Dead
+    _ => .Cancelled
+  }
+}
+
+// A job as a list has it, without its payload or progress, which can be large: `payloadBytes` is the payload's size as stored, and `find` has the rest.
+// `lastError` is the start of why it last failed, its first 1,000 characters. `finishedAt` is when it was done, died or was cancelled.
+pub type Listed = { id: int, queue: string, kind: string, state: State, priority: int, attempt: int, runAt: Instant, finishedAt: Instant?, lastError: string?, payloadBytes: int }
+type ListedStored = { id: int, queue: string, kind: string, state: string, priority: int, attempt: int, runAt: int, finishedAt: int?, lastError: string?, payloadBytes: int }
+fn ListedStored.listed(self): Listed {
+  return Listed {
+    id: self.id,
+    queue: self.queue,
+    kind: self.kind,
+    state: stateOf(self.state),
+    priority: self.priority,
+    attempt: self.attempt,
+    runAt: Instant.fromEpochMillis(self.runAt),
+    finishedAt: if let at = self.finishedAt { Some(Instant.fromEpochMillis(at)) } else { None },
+    lastError: self.lastError,
+    payloadBytes: self.payloadBytes,
+  }
+}
+
+// A page of jobs, newest first. `next` is the `before` for the page after it, or `None` when there's no more to look at. `lookedTo` is set when the page
+// stopped because it had looked at as many jobs as a page may, rather than because it had `limit` of them or had reached the last: it looked at every job
+// from `before` down to that id, and fewer than `limit` matched. Such a page can be short, or empty, and isn't the end: `next` goes on from there.
+pub type Listing = { jobs: List<Listed>, next: int?, lookedTo: int? }
+
+// How many jobs a page looks at when it has no index to go by, how many dead jobs one of a queue or kind looks at, and how many may wait in all for a page
+// of waiting jobs to come from the index workers claim from.
+let LOOKED_AT = 10000
+let DEAD_LOOKED_AT = 100000
+let PENDING_INDEXED = 100000
+
+// Jobs newest first, by id, a page at a time: those with an id below `before`, at most `limit`, in `state`, in `queue` and of `kind` where each is given.
+// A page costs the same however many jobs there are:
+//
+// - Running jobs come from the index of running jobs, so a page reads only those.
+// - Dead jobs come from the index of dead jobs. Of a queue or kind, a page looks at no more than the 100,000 newest dead jobs below `before`.
+// - Waiting jobs come from the index workers claim from while no more than 100,000 wait in all, and otherwise as the rest do.
+// - The rest, and jobs of any state, are looked for among the 10,000 jobs below `before`.
+//
+// Where a page looks at no more than so many, it can come back short, or empty, with `lookedTo` and `next` saying where it stopped. A job's id is when it
+// was enqueued, so a dead page is in the order jobs were enqueued, not the order they died: `finishedAt` is when. A job that comes into the state behind a
+// page already seen isn't on a later one. Where a page looks at no more than so many, how far down that goes is found first, and the page then looks at
+// exactly those, so a page outside a transaction, or in one at read committed, misses nothing that was there throughout. Panics if `limit` is below 1.
+pub fn jobs(db: Db, state: State? = None, queue: string? = None, kind: string? = None, before: int? = None, limit: int = 50): Result<Listing, DbError> {
+  if limit < 1 { panic("a page of jobs has at least one, so `limit` has to be at least 1, not ${limit}") }
+  let below = before ?? 9223372036854775807
+  return match state {
+    Some(.Dead) => deadPage(db, queue, kind, below, limit)
+    Some(.Running) => runningPage(db, queue, kind, below, limit)
+    Some(.Pending) => pendingPage(db, queue, kind, below, limit)
+    other => windowPage(db, other?.stored(), queue, kind, below, limit)
+  }
+}
+
+// `+id` keeps SQLite from walking the whole table in order of id to find the few that are running, as it would to save sorting them.
+fn runningPage(db: Db, queue: string?, kind: string?, below: int, limit: int): Result<Listing, DbError> {
+  let stored = try db.sql<ListedStored> {
+    select id, queue, kind, state, priority, attempt, run_at, finished_at, substr(last_error, 1, 1000) as last_error, octet_length(payload) as payload_bytes
+    from queue_job
+    where state = 'running' and +id < ${below} and (${queue} is null or queue = ${queue}) and (${kind} is null or kind = ${kind})
+    order by +id desc limit ${limit + 1}
+  }
+  return Ok(paged(stored, limit, lookedTo: None))
+}
+
+// Counting at most one more than may wait reads that many entries of the index workers claim from, and only those. While no more wait, the page sorts
+// their ids, which the index has, and reads only the rows it lists: a row's last error is stored after its payload.
+fn pendingPage(db: Db, queue: string?, kind: string?, below: int, limit: int): Result<Listing, DbError> {
+  let waiting = try db.sql { select count(*) from (select 1 from queue_job where state = 'pending' limit ${PENDING_INDEXED + 1}) as w }
+  if waiting > PENDING_INDEXED { return windowPage(db, "pending", queue, kind, below, limit) }
+  let stored = try db.sql<ListedStored> {
+    select id, queue, kind, state, priority, attempt, run_at, finished_at, substr(last_error, 1, 1000) as last_error, octet_length(payload) as payload_bytes
+    from queue_job
+    where id in (
+      select id from queue_job
+      where state = 'pending' and +id < ${below} and (${queue} is null or queue = ${queue}) and (${kind} is null or kind = ${kind})
+      order by +id desc limit ${limit + 1}
+    )
+    order by id desc
+  }
+  return Ok(paged(stored, limit, lookedTo: None))
+}
+
+// A page from the rows `stored`, which asked for one more than `limit`, as having it says there's another page.
+fn paged(stored: List<ListedStored>, limit: int, lookedTo: int?): Listing {
+  let listed = stored.take(limit).map(row => row.listed())
+  if stored.length > limit { return Listing { jobs: listed, next: listed.last()?.id, lookedTo: None } }
+  return Listing { jobs: listed, next: lookedTo, lookedTo }
+}
+
+// How far a page looks: as far down as `lowest`, having found `looked` ids to look at.
+type Reach = { looked: int, lowest: int }
+
+// What a page that looks at at most `most` ids stops at: `None` when that reached the last of them.
+fn Reach.stop(self, most: int): int? { return if self.looked >= most { Some(self.lowest) } else { None } }
+
+fn deadPage(db: Db, queue: string?, kind: string?, below: int, limit: int): Result<Listing, DbError> {
+  let asked = limit + 1
+  // A page of every dead job has as many as it asks for straight from the index. One of a queue or kind first finds how far down 100,000 of them go.
+  let reach = if queue == None && kind == None { Reach { looked: 0, lowest: 0 } } else {
+    try db.sql<Reach> {
+      select count(*) as looked, coalesce(min(id), 0) as lowest from (
+        select id from queue_job where state = 'dead' and id < ${below} order by id desc limit ${DEAD_LOOKED_AT}
+      ) as looked
+    }
+  }
+  let stored = try db.sql<ListedStored> {
+    select id, queue, kind, state, priority, attempt, run_at, finished_at, substr(last_error, 1, 1000) as last_error, octet_length(payload) as payload_bytes
+    from queue_job
+    where state = 'dead' and id >= ${reach.lowest} and id < ${below} and (${queue} is null or queue = ${queue}) and (${kind} is null or kind = ${kind})
+    order by id desc limit ${asked}
+  }
+  return Ok(paged(stored, limit, lookedTo: reach.stop(DEAD_LOOKED_AT)))
+}
+
+// The 10,000 jobs below `below`, and of those the ones in `state`, if given, and in `queue` and of `kind`. How far down they go is found first, so the
+// page looks at exactly those, whatever is deleted in between.
+fn windowPage(db: Db, state: string?, queue: string?, kind: string?, below: int, limit: int): Result<Listing, DbError> {
+  let asked = limit + 1
+  let reach = try db.sql<Reach> {
+    select count(*) as looked, coalesce(min(id), 0) as lowest from (select id from queue_job where id < ${below} order by id desc limit ${LOOKED_AT}) as looked
+  }
+  let stored = try db.sql<ListedStored> {
+    select id, queue, kind, state, priority, attempt, run_at, finished_at, substr(last_error, 1, 1000) as last_error, octet_length(payload) as payload_bytes
+    from queue_job
+    where id >= ${reach.lowest} and id < ${below} and (${state} is null or state = ${state}) and (${queue} is null or queue = ${queue}) and (${kind} is null or kind = ${kind})
+    order by id desc limit ${asked}
+  }
+  return Ok(paged(stored, limit, lookedTo: reach.stop(LOOKED_AT)))
+}
+
+// A job as `jobs` lists it, whatever state it's in, without reading its payload or progress.
+pub fn listed(db: Db, id: int): Result<Listed?, DbError> {
+  let stored: ListedStored? = try db.sql<ListedStored> {
+    select id, queue, kind, state, priority, attempt, run_at, finished_at, substr(last_error, 1, 1000) as last_error, octet_length(payload) as payload_bytes
+    from queue_job where id = ${id}
+  }
+  return Ok(if let row = stored { Some(row.listed()) } else { None })
+}
+
+// How many jobs of a kind in a queue there are, in a state.
+pub type Count = { queue: string, kind: string, jobs: int }
+
+// What `counts` found. `dead` is of the newest `upTo` dead jobs only, and `deadMore` says there are older ones it didn't count.
+pub type Counts = { running: List<Count>, dead: List<Count>, deadMore: bool }
+
+type DeadCount = { queue: string, kind: string, jobs: int, oldest: int }
+
+// How many jobs are running and dead, by queue and kind, each from the index of its state, so neither the jobs that are done nor any payload is read. Dead
+// jobs are counted up to the newest `upTo` of them, so counting costs the same however many have died, as in the outage it's wanted for. Finished jobs aren't
+// counted, as that would mean reading every one: they're most of the table until `purge` deletes them.
+pub fn counts(db: Db, upTo: int = 100000): Result<Counts, DbError> {
+  if upTo < 1 { panic("`upTo` is how many dead jobs are counted, so it has to be at least 1, not ${upTo}") }
+  let running = try db.sql<Count> {
+    select queue, kind, count(*) as jobs from queue_job where state = 'running' group by queue, kind order by queue, kind
+  }
+  let dead = try db.sql<DeadCount> {
+    select queue, kind, count(*) as jobs, min(id) as oldest from (
+      select id, queue, kind from queue_job where state = 'dead' order by id desc limit ${upTo}
+    ) as newest
+    group by queue, kind order by queue, kind
+  }
+  var counted = 0
+  var oldest = 9223372036854775807
+  for d in dead {
+    counted += d.jobs
+    if d.oldest < oldest { oldest = d.oldest }
+  }
+  let more = if counted < upTo { false } else { try db.sql { select exists (select 1 from queue_job where state = 'dead' and id < ${oldest}) as more } }
+  return Ok(Counts { running, dead: dead.map(d => Count { queue: d.queue, kind: d.kind, jobs: d.jobs }), deadMore: more })
+}
+
+// How many jobs wait in a queue, and how many of those are due, by `now`, rather than waiting for their time. `more` says more than `upTo` wait in it: then
+// `pending` is `upTo`, and `due` is of the first `upTo` that workers would claim.
+pub type Waiting = { queue: string, pending: int, due: int, more: bool }
+type WaitingStored = { queue: string, pending: int, due: int }
+
+// Every queue with jobs waiting, by name. It reads only the index workers claim from, which has every waiting job's queue and time and nothing else, and in it
+// at most `upTo` and one more of each queue's, so it costs the same however long a queue's backlog is.
+pub fn waiting(db: Db, now: Instant = Now.instant(), upTo: int = 100000): Result<List<Waiting>, DbError> {
+  if upTo < 1 { panic("`upTo` is how many waiting jobs of a queue are counted, so it has to be at least 1, not ${upTo}") }
+  let at = now.epochMillis()
+  let most = upTo + 1
+  // Each queue's name is found from the last one's through the index, so finding them reads one entry per queue.
+  let stored = try db.sql<WaitingStored> {
+    with recursive queues (name) as (
+      select min(queue) from queue_job where state = 'pending'
+      union all
+      select (select min(queue) from queue_job where state = 'pending' and queue > queues.name) from queues where queues.name is not null
+    )
+    select name as queue,
+      (select count(*) from (select 1 from queue_job where state = 'pending' and queue = queues.name limit ${most}) as w) as pending,
+      (select count(*) from (select run_at from queue_job where state = 'pending' and queue = queues.name limit ${most}) as w where run_at <= ${at}) as due
+    from queues where name is not null order by name
+  }
+  return Ok(stored.map(w => Waiting { queue: w.queue, pending: w.pending.min(upTo), due: w.due.min(upTo), more: w.pending > upTo }))
+}

@@ -84,4 +84,18 @@ Every function takes `now:`, so this sample gets through a minute without waitin
 
 A worker enqueues each one only once, however many processes are running.
 
+## Looking at the queue
+
+`queue.jobs(db, state: Some(.Dead), limit: 20)` lists jobs newest first, a page at a time: the next page is `before: page.next`, and `next` is `None` at the end. `queue.listed(db, id)` is one job as a page lists it. Neither reads a payload, which can be large; `payloadBytes` says how large, and `queue.find(db, id)` reads it. `queue.counts(db)` counts the running and dead jobs by queue and kind, and `queue.waiting(db)` the waiting ones by queue, with how many of those are due.
+
+These are for a person or a dashboard to look at, so each costs about the same however big the table is. Running jobs are as many as the workers hold, and each read of them goes through their index. The rest are bounded:
+
+- Dead jobs are counted up to the newest 100,000, or `upTo:`, and `deadMore` says there are more. A queue's waiting jobs are counted up to 100,000 each, and `more` says so. Counting every dead job of six million took 2.5 s, and the newest 100,000 took 40 ms.
+- A page of dead jobs of a queue or a kind looks at the newest 100,000 dead jobs below `before`, and a page of done or cancelled jobs, or of any state, at the 10,000 jobs below it. A page of waiting jobs comes from the index workers claim from while 100,000 or fewer wait in all, and otherwise looks as the others do.
+- A page that stopped because it had looked as far as it may has `lookedTo`, the id it looked down to. It can be short, or empty, and isn't the end: `next` goes on from there.
+
+A job's id is when it was enqueued. A dead job enqueued on Monday that ran out of retries on Wednesday is listed below one enqueued on Tuesday, and `finishedAt` is when it died.
+
+The dead jobs have an index of their own. It costs about 24 bytes for each dead job, more with long names of queues and kinds, and nothing for the others. On the first `queue.install` after upgrading it's built from the whole table, once: 90 ms on 2,000,000 jobs with 50 dead, 2.3 s on 7,000,000 with 6,000,000 dead. On PostgreSQL, writes to the queue wait while it's built.
+
 All of this is the same on PostgreSQL. [`queue`](/library/queue) has the rest: priorities, steps and checkpoints for long jobs, and a health check for a worker.
