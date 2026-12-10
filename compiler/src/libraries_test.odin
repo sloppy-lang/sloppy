@@ -233,7 +233,9 @@ the_cache_keeps_what_is_used :: proc(t: ^testing.T) {
 
 // Libraries written only with what a package of a program's own can write, so a user's package can do what they do: no `$` name from the prelude or
 // another library, which a program's file can't spell. Each one's text is read as a program's file would be, where such a name is an error.
-// tests/openapi/test.sh also builds a server with `openapi` and `jsonschema` copied into a project as packages of its own, and gets the same document.
+// tests/openapi/test.sh also builds a server with `openapi` and `jsonschema` copied into a project as packages of its own, and gets the same document. A
+// nested one's copy is in a directory for each part of its name, `queue/admin/admin.slop`, as a project's nested package's is: see
+// `a_nested_library_is_what_a_users_nested_package_would_be`.
 @(test)
 libraries_written_as_a_users_package :: proc(t: ^testing.T) {
 	AS_A_USER_WOULD :: []string{"openapi", "jsonschema"}
@@ -245,7 +247,7 @@ libraries_written_as_a_users_package :: proc(t: ^testing.T) {
 			if lib.name != name do continue
 			found = true
 			file := new(Source_File)
-			file.path = fmt.tprintf("%s/%s.slop", name, name)
+			file.path = fmt.tprintf("%s/%s.slop", name, last_segment(name))
 			file.text = lib.slop
 			_ = tokenize(file, lib.slop)
 			for d in file.diagnostics do testing.expectf(t, false, "%s.slop is to be written as a user's package would be, and line %d says: %s", name, d.pos.line, d.message)

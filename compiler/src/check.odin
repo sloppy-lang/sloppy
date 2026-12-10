@@ -202,6 +202,8 @@ Checker :: struct {
 	prelude:      ^Package,
 	root:         ^Package, // what the compiler was asked to build
 	packages:     [dynamic]^Package, // those that are done, each after what it imports
+	// While C is generated, which isn't about any one package's files: a message names a type's package by what it's called across the program. See `package_called`.
+	generating:   bool,
 	loading:      [dynamic]^Package, // those in the middle of loading what they import, to spot a circle
 	by_dir:       map[string]^Package,
 	project_root: string,

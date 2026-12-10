@@ -1124,6 +1124,27 @@ libraries_listed :: proc() -> string {
 	return fmt.tprintf("A standard library is `std/` and its name: `%s`.", strings.join(known[:], "`, `", context.temp_allocator))
 }
 
+// The standard libraries whose last part is this name, as `std/queue/admin` for `admin`, each written out and joined by "or". Empty if none is.
+@(private = "file")
+libraries_called :: proc(name: string) -> string {
+	found := make([dynamic]string, context.temp_allocator)
+	for lib in LIBRARIES do if importable(lib) && lib.name != name && last_segment(lib.name) == name do append(&found, fmt.tprintf("`std/%s`", lib.name))
+	return strings.join(found[:], " or ", context.temp_allocator)
+}
+
+// The standard libraries just under this one's name, as `std/queue/admin` under `queue`.
+@(private = "file")
+libraries_under :: proc(parent: string) -> string {
+	found := make([dynamic]string, context.temp_allocator)
+	for lib in LIBRARIES do if importable(lib) && strings.has_prefix(lib.name, parent) && len(lib.name) > len(parent) && lib.name[len(parent)] == '/' do append(&found, fmt.tprintf("`std/%s`", lib.name))
+	return strings.join(found[:], " and ", context.temp_allocator)
+}
+
+// What an import of this path is called where it has no `as`: its last part, as `admin` for `std/queue/admin`.
+last_segment :: proc(path: string) -> string {
+	return path[strings.last_index_byte(path, '/') + 1:]
+}
+
 @(private = "file")
 package_for_import :: proc(from: ^Package, d: Import_Decl) -> ^Package {
 	project := from.project
@@ -1147,6 +1168,12 @@ package_for_import :: proc(from: ^Package, d: Import_Decl) -> ^Package {
 				help = fmt.tprintf("`std` is where the standard libraries are, as in `import std/time`. %s", libraries_listed())
 			} else if close := closest_name(name, known[:]); close != "" {
 				help = fmt.tprintf("Did you mean `std/%s`?", close)
+			} else if called := libraries_called(name); called != "" {
+				// `std/admin` for `std/queue/admin`, which is called `admin` where it's imported.
+				help = fmt.tprintf("Did you mean %s?", called)
+			} else if slash := strings.last_index_byte(name, '/'); slash > 0 && find_library(name[:slash]) != nil {
+				help = fmt.tprintf("`std/%s` is a standard library, and none under it is called `%s`.", name[:slash], name[slash + 1:])
+				if under := libraries_under(name[:slash]); under != "" do help = fmt.tprintf("%s Under it there's %s.", help, under)
 			}
 			report(from.file, d.pos, d.path_end, name == "" ? "there's no package called `std`" : fmt.tprintf("there's no standard library called `%s`", name), help)
 			return nil
@@ -1325,7 +1352,7 @@ report_no_member :: proc(pkg: ^Package, name: string, pos: Pos, end: int) {
 	}
 	names := public_names(pkg)
 	if now := renamed_to(pkg, name); now != "" && slice.contains(names, now) {
-		d := report(c.file, pos, end, fmt.tprintf("`%s` has nothing public called `%s`", pkg.path, name), fmt.tprintf("It's `%s.%s` now.", pkg.path, now))
+		d := report(c.file, pos, end, fmt.tprintf("`%s` has nothing public called `%s`", pkg.path, name), fmt.tprintf("It's `%s.%s` now.", called_at(pkg, pos.offset), now))
 		fixed(d, end - len(name), end, now)
 		return
 	} else if now != "" {
@@ -1349,8 +1376,8 @@ report_no_member :: proc(pkg: ^Package, name: string, pos: Pos, end: int) {
 	} else if _, ok := c.prelude.types[name]; ok && !is_internal_name(name) {
 		help = fmt.tprintf("`%s` is always there, with no import, so it's just `%s`.", name, name)
 	} else if other := same_meaning(name, names); other != "" {
-		help = fmt.tprintf("Write `%s.%s`.", pkg.path, other)
-	} else if elsewhere := library_with(pkg, name); elsewhere != "" {
+		help = fmt.tprintf("Write `%s.%s`.", called_at(pkg, pos.offset), other)
+	} else if elsewhere := library_with(pkg, called_at(pkg, pos.offset), name); elsewhere != "" {
 		help = elsewhere
 	} else if close := closest_name(name, names); close != "" {
 		help = fmt.tprintf("Did you mean `%s`?", close)
@@ -1362,16 +1389,16 @@ report_no_member :: proc(pkg: ^Package, name: string, pos: Pos, end: int) {
 
 // What another standard library has by this name, for a library that doesn't: `http.raw` is in `html`.
 @(private = "file")
-library_with :: proc(pkg: ^Package, name: string) -> string {
+library_with :: proc(pkg: ^Package, called, name: string) -> string {
 	if pkg.lib == nil do return ""
 	// A name that starts with `__` is a library's own, which no program can reach in any of them.
 	if strings.has_prefix(name, "$") do return ""
 	// What it has only in a program that imports another library too, as `http.zstd` with `import std/zstd`.
 	for each in pkg.lib.with {
-		if library_shows(each.slop, name) do return fmt.tprintf("`%s.%s` comes with `import std/%s`.", pkg.path, name, each.library)
+		if library_shows(each.slop, name) do return fmt.tprintf("`%s.%s` comes with `import std/%s`.", called, name, each.library)
 	}
-	for lib in LIBRARIES {
-		if lib.name != pkg.path && importable(lib) && library_shows(lib.slop, name) do return fmt.tprintf("`%s` has one: `%s.%s`, with `import std/%s`.", lib.name, lib.name, name, lib.name)
+	for &lib in LIBRARIES {
+		if &lib != pkg.lib && importable(lib) && library_shows(lib.slop, name) do return fmt.tprintf("`%s` has one: `%s.%s`, with `import std/%s`.", lib.name, last_segment(lib.name), name, lib.name)
 	}
 	return ""
 }
@@ -1381,12 +1408,20 @@ imports_at :: proc(offset: int) -> ^File_Imports {
 	return &c.pkg.imports[part_index(c.pkg.file, offset)]
 }
 
+// What the file at this offset calls a package, for code written there: the name an import of it gives, or the last part of its path.
+called_at :: proc(pkg: ^Package, offset: int) -> string {
+	if imports := imports_at(offset); imports != nil {
+		for q in imports.qualified do if q.pkg == pkg do return q.name
+	}
+	return pkg.name
+}
+
 // What the file at this offset calls a type, for code written into it: `Color` where it's imported by name or with `.*`, and
 // `gooey.Color` where only its package is.
 type_written_at :: proc(info: ^Named_Info, offset: int) -> string {
 	// `collections.Map` or `sql.Db` where the file imports it without listing it.
 	if library := library_naming(info.name); library != "" && (needs_import(info) || is_sql_pkg(info.pkg)) {
-		if d := library_import(offset, library); d != nil && len(d.names) == 0 && !d.star do return fmt.tprintf("%s.%s", d.alias != "" ? d.alias : library, info.name)
+		if d := library_import(offset, library); d != nil && len(d.names) == 0 && !d.star do return fmt.tprintf("%s.%s", d.alias != "" ? d.alias : last_segment(library), info.name)
 	}
 	if info.pkg == nil || info.pkg == c.pkg || info.is_prelude do return info.name
 	if imports := imports_at(offset); imports != nil {
@@ -1687,11 +1722,20 @@ import_hint :: proc(name: string, offset: int, types_only := false) -> string {
 	imports := imports_at(offset)
 	// `time.Instant` after `import std/time as t`: the package is here, under the other name.
 	if imports != nil {
-		for q in imports.qualified do if q.name != name && !q.pkg.failed && (q.pkg.path == name || strings.has_suffix(q.pkg.path, strings.concatenate({"/", name}, context.temp_allocator))) {
+		for q in imports.qualified do if q.name != name && !q.pkg.failed && q.pkg.name == name {
+			// `http.api()` after `import std/queue/http as jobs`, which could as well be the standard library `http`, not imported.
+			if lib := find_library(name); lib != nil && importable(lib^) && q.pkg.lib != lib {
+				return fmt.tprintf("This file imports `%s` as `%s`: if that's what's meant, write `%s` here. If it's the standard library `%s`, write `import std/%s` at the top.", import_path(q.pkg), q.name, q.name, name, name)
+			}
 			return fmt.tprintf("This file imports `%s` as `%s`, so write `%s` here.", import_path(q.pkg), q.name, q.name)
 		}
 	}
-	if find_library(name) != nil do return fmt.tprintf("`%s` is a standard library, which this file doesn't import. Write `import std/%s` at the top.", name, name)
+	if find_library(name) != nil {
+		said := fmt.tprintf("`%s` is a standard library, which this file doesn't import. Write `import std/%s` at the top.", name, name)
+		if called := libraries_called(name); called != "" do said = fmt.tprintf("%s %s is called `%s` too.", said, called, name)
+		return said
+	}
+	if called := libraries_called(name); called != "" do return fmt.tprintf("There's %s, which this file doesn't import. Write its import at the top, and then it's `%s` here.", called, name)
 	// `store.save(x)`, where `src/store` is a package of this project's.
 	if project := c.pkg.project; project != nil && c.pkg.lib == nil && c.pkg.path != name {
 		if dir, err := filepath.join({project.source, name}, context.temp_allocator); err == nil && len(slop_files_in(dir)) > 0 {

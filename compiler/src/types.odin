@@ -462,10 +462,48 @@ type_name :: proc(t: ^Type) -> string {
 qualified_name :: proc(info: ^Named_Info) -> string {
 	// Each engine has a `Db`, so in a program with both, the name says which engine too.
 	if info.pkg != nil && info.pkg.engine != "" && is_sql_pkg(info.pkg) && len(c.sql_engines) > 1 do return fmt.tprintf("%s (%s)", info.name, info.pkg.engine == "sqlite" ? "SQLite" : "PostgreSQL")
-	if library := prelude_qualifier(info); library != "" && !(c.pkg != nil && c.pkg.lib != nil && c.pkg.lib.name == library) do return fmt.tprintf("%s.%s", library, info.name)
+	if library := prelude_qualifier(info); library != "" && !(c.pkg != nil && c.pkg.lib != nil && c.pkg.lib.name == library) {
+		if pkg := library_loaded(library); pkg != nil do return fmt.tprintf("%s.%s", package_called(pkg), info.name)
+		return fmt.tprintf("%s.%s", last_segment(library), info.name)
+	}
 	if info.pkg == nil || info.pkg == c.pkg || is_sql_pkg(info.pkg) || info.is_prelude do return info.name
-	if info.pkg.lib != nil && info.pkg.lib.shown_as != "" do return fmt.tprintf("%s.%s", info.pkg.lib.shown_as, info.name)
-	return fmt.tprintf("%s.%s", info.pkg.name, info.name)
+	return fmt.tprintf("%s.%s", package_called(info.pkg), info.name)
+}
+
+// What a message calls a package a type is from: what the package being checked imports it as, as `jobs` for `import std/queue/http as jobs`, and otherwise
+// the last part of its path. Where that would read as another package, it's the whole path, as `std/queue/http`: in a package that calls another by
+// that name, or, while C is generated for the whole program, where another package in it ends in that name too.
+package_called :: proc(pkg: ^Package) -> string {
+	pkg := pkg
+	// `httpstatus.Status` is `http.Status`.
+	if pkg.lib != nil && pkg.lib.shown_as != "" {
+		shown := library_loaded(pkg.lib.shown_as)
+		if shown == nil do return pkg.lib.shown_as
+		pkg = shown
+	}
+	if !c.generating && c.pkg != nil && c.pkg.lib == nil {
+		called := ""
+		for imports in c.pkg.imports {
+			for q in imports.qualified do if q.pkg == pkg {
+				// Its files call it two things, and the message isn't about either file.
+				if called != "" && called != q.name do return import_path(pkg)
+				called = q.name
+			}
+		}
+		if called != "" do return called
+		for imports in c.pkg.imports {
+			for q in imports.qualified do if q.name == pkg.name do return import_path(pkg)
+		}
+		return pkg.name
+	}
+	for other in c.packages do if other != pkg && other.name == pkg.name && !(other.lib != nil && other.lib.shown_as != "") do return import_path(pkg)
+	return pkg.name
+}
+
+// The package of a standard library the program has loaded, or nil.
+library_loaded :: proc(name: string) -> ^Package {
+	for pkg in c.packages do if pkg.lib != nil && pkg.lib.name == name do return pkg
+	return nil
 }
 
 // Whether a type is a query's row, named by the compiler from its columns.

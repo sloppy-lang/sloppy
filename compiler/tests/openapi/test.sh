@@ -35,7 +35,8 @@ done
 [ "$failed" -eq 0 ] && echo "ok: the document is shop.json, in debug and release"
 
 # `openapi` and the `jsonschema` it's written with as packages of a project's own, as a user's would be: they build there, and make the same document. See
-# libraries_written_as_a_users_package.
+# libraries_written_as_a_users_package. A nested library goes where a project's nested package is, a directory for each part of its name and the file
+# named for the last, as `own/queue/admin/admin.slop` for `std/queue/admin`, and is imported there as `queue/admin`.
 mkdir -p "$out/own/openapi" "$out/own/jsonschema"
 sed 's|^import std/jsonschema$|import jsonschema|' "$compiler/lib/openapi.slop" >"$out/own/openapi/openapi.slop"
 cp "$compiler/lib/jsonschema.slop" "$out/own/jsonschema/jsonschema.slop"

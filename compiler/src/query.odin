@@ -143,6 +143,10 @@ library_dir :: proc() -> string {
 	for f in files {
 		path := fmt.aprintf("%s/%s", dir, f.name)
 		if path_exists(path) do continue
+		// A nested library's, as `queue/admin.slop`, in a directory of its parent's name.
+		if strings.contains_rune(f.name, '/') {
+			if err := make_directories(filepath.dir(path)); err != nil && err != .Exist do return ""
+		}
 		unfinished := private_name(path)
 		if os.write_entire_file(unfinished, f.text) != nil do return ""
 		_ = os.chmod(unfinished, os.Permissions_Read_All)
@@ -165,9 +169,11 @@ shown_file :: proc(path: string) -> string {
 key_of_path :: proc(path: string) -> string {
 	whole, err := absolute_path(path, context.allocator)
 	if err != nil do whole = path
-	dir := filepath.dir(whole)
-	if strings.contains(dir, "/sloppy/source-") {
-		name := filepath.base(whole)
+	if at := strings.index(whole, "/sloppy/source-"); at >= 0 {
+		// Its path in that directory, which for a nested library's is under its parent's name, as `queue/admin.slop`.
+		inside := strings.index_byte(whole[at + len("/sloppy/source-"):], '/')
+		if inside < 0 do return whole
+		name := whole[at + len("/sloppy/source-") + inside + 1:]
 		for f in embedded_files() {
 			if f.name == name do return fmt.aprintf("<%s>", name)
 		}

@@ -11068,6 +11068,9 @@ described_qualifier :: proc(info: ^Named_Info) -> string {
 	}
 	if info.pkg == nil || info.pkg == c.root do return ""
 	if info.pkg.lib != nil && info.pkg.lib.shown_as != "" do return info.pkg.lib.shown_as
+	// A standard library and a package of the program's can have one path, as `std/queue/http` and a project's `queue/http` do, and then the library's is
+	// written whole.
+	for pkg in c.packages do if pkg != info.pkg && pkg != c.root && pkg.name == info.pkg.name && pkg.path == info.pkg.path do return import_path(info.pkg)
 	for pkg in c.packages do if pkg != info.pkg && pkg != c.root && pkg.name == info.pkg.name && pkg.path != info.pkg.path do return info.pkg.path
 	return info.pkg.name
 }
@@ -12315,6 +12318,8 @@ runtime_include_line :: proc(name: string) -> string {
 generate_pass :: proc(file: ^Source_File, mode: Generate_Mode, tasks: bool) -> string {
 	before := enter_phase(.Generate)
 	defer enter_phase(before)
+	c.generating = true
+	defer c.generating = false
 	g = Gen {
 		file = file,
 		tasks = tasks,

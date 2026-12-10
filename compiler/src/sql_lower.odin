@@ -1168,7 +1168,9 @@ library_name :: proc(info: ^Named_Info) -> string {
 		}
 		return fmt.aprintf("%s.%s", qualifier, info.name)
 	}
+	// A nested library's name has a `/`, which no name can: `$sqlqueue$admin` for `queue/admin`, as no library's name has a `$`.
 	qualifier := strings.concatenate({"$sql", info.pkg.lib.name})
+	if strings.contains_rune(info.pkg.lib.name, '/') do qualifier, _ = strings.replace_all(qualifier, "/", "$")
 	c.pkg.sql_qualifiers[qualifier] = info.pkg
 	return fmt.aprintf("%s.%s", qualifier, info.name)
 }

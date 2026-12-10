@@ -147,6 +147,8 @@ owner_is_test :: proc(ast: ^File_AST, owner: string) -> bool {
 // Everything `import` could name from here, and what needs no import.
 @(private = "file")
 doc_sources :: proc() -> []^Doc_Source {
+	// What the last call found, which a test that asks twice in one process may have freed.
+	import_aliases, bare_imports, star_imports, source_named, doc_imports = nil, nil, nil, nil, nil
 	sources := make([dynamic]^Doc_Source)
 	add_source(&sources, "prelude", false, {"prelude.slop"}, {PRELUDE})
 	for lib in LIBRARIES {
@@ -447,7 +449,8 @@ item_name :: proc(item: Doc_Item) -> string {
 	path := item.owner != "" ? fmt.tprintf("%s.%s", item.owner, item.name) : item.name
 	// `fs.readText`, as `import std/fs` gives the namespace by the library's name.
 	if is_namespace_library(item.source.name) do return path
-	return item.source.imported ? fmt.tprintf("%s.%s", item.source.name, path) : path
+	// A package is called by the last part of its path, as `admin.reads` for `std/queue/admin`.
+	return item.source.imported ? fmt.tprintf("%s.%s", last_segment(item.source.name), path) : path
 }
 
 @(private = "file")
@@ -581,7 +584,7 @@ item_signature :: proc(item: Doc_Item) -> string {
 		for m in d.methods {
 			if is_made_name(m.name) do continue
 			inner := Doc_Item{kind = .Fn, source = item.source, name = m.name, fn = m}
-			append(&parts, fmt.tprintf("%s%s", strings.trim_prefix(item_signature(inner), item.source.imported ? fmt.tprintf("fn %s.", item.source.name) : "fn "), default_text(m, text)))
+			append(&parts, fmt.tprintf("%s%s", strings.trim_prefix(item_signature(inner), item.source.imported ? fmt.tprintf("fn %s.", last_segment(item.source.name)) : "fn "), default_text(m, text)))
 		}
 		word := d.is_mutable ? "mutable interface" : "interface"
 		listed := ""
@@ -632,7 +635,14 @@ taken_defaults :: proc(item: Doc_Item, sources: []^Doc_Source, written: []Doc_It
 		found: ^Doc_Item
 		for source in sources {
 			if len(named.parts) == 1 && source != item.source && source.name != "prelude" do continue
-			if len(named.parts) == 2 && source.name != named.parts[0] do continue
+			if len(named.parts) == 2 {
+				// `admin.Sink` is the package its file imports as `admin`, as `std/queue/admin`.
+				if path, imported := doc_imports[item.source].packages[named.parts[0]]; imported {
+					if source.name != strings.trim_prefix(path, STD) || source.std != strings.has_prefix(path, STD) do continue
+				} else if source.name != named.parts[0] {
+					continue
+				}
+			}
 			for &other in source.items {
 				if other.kind != .Interface || other.owner != "" || other.name != named.parts[len(named.parts) - 1] do continue
 				// The type's own package first, and one of the project's before a standard library of the same name.
@@ -1061,6 +1071,18 @@ find_items :: proc(sources: []^Doc_Source, query: string) -> (found: [dynamic]Do
 			if source.name != parts[0] do continue
 			// A namespace library's type is under its name, as `fs.Info`, and so are its methods.
 			look_in(&found, source, is_namespace_library(source.name) ? fmt.tprintf("%s.%s", parts[0], parts[1]) : parts[1], parts[2])
+		}
+	}
+	// As a program writes it, by the last part of the package's path: `admin.reads` for `queue/admin.reads`, and `admin` for the package, when nothing
+	// has that name itself.
+	if len(found) == 0 && !strings.contains_rune(parts[0], '/') {
+		for source in sources {
+			if source.name == parts[0] || last_segment(source.name) != parts[0] do continue
+			switch len(parts) {
+			case 1: if built_in_comment(parts[0]) == "" do return found, source
+			case 2: look_in(&found, source, "", parts[1])
+			case 3: look_in(&found, source, parts[1], parts[2])
+			}
 		}
 	}
 	return found, nil

@@ -2946,7 +2946,7 @@ deps_are_what_else_imports_can_start_with :: proc(t: ^testing.T) {
 	code, output := sloppy_in(".", "run", PROJECTS + "/deps/app")
 	testing.expectf(t, code == 0 && strings.trim_space(output) == "hello", "through a dependency that has its own. exit %d:\n%s", code, output)
 	code, output = sloppy_in(PROJECTS + "/deps/app", "doc", "lib/words.greeting")
-	testing.expectf(t, code == 0 && strings.contains(output, "fn lib/words.greeting(): string"), "sloppy doc. exit %d:\n%s", code, output)
+	testing.expectf(t, code == 0 && strings.contains(output, "fn words.greeting(): string"), "sloppy doc. exit %d:\n%s", code, output)
 	code, output = sloppy_in(".", "check", PROJECTS + "/deps/lib/words")
 	testing.expectf(t, code == 0, "a package of a project that names the first one back. exit %d:\n%s", code, output)
 

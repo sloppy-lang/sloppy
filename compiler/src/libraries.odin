@@ -9,6 +9,9 @@ import sql "../sql"
 
 // What `import` can name. A library is a .slop file, plus optional C (compiled once at -O2) and pkg-config packages.
 Library :: struct {
+	// What `import std/NAME` writes. One that belongs to another library is under that one's name, as `queue/admin` would be the queue's admin routes, and
+	// its entry comes right after that one's. It isn't part of it: it's a package of its own, called `admin` where it's imported, as a project's
+	// `ops/admin` would be, and importing either brings nothing of the other. `library_names_are_paths` in nested_libraries_test.odin holds every name to this.
 	name:   string,
 	slop:   string,
 	// For a library with SQL: appended to `slop` for the engine the program uses. It runs on the program's `Db`.

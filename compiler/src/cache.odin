@@ -171,8 +171,14 @@ prune_cache :: proc(base: string, unused_for: time.Duration) -> (freed: i64, hel
 			}
 			freed += remove_unfinished(e.fullpath)
 		case strings.has_prefix(e.name, "source-") || strings.has_prefix(e.name, "loops-"):
-			if unused(e, cutoff) do freed += remove_tree(e.fullpath)
-			else do freed += remove_unfinished(e.fullpath)
+			if unused(e, cutoff) {
+				freed += remove_tree(e.fullpath)
+			} else {
+				freed += remove_unfinished(e.fullpath)
+				// A nested library's text is in a directory of its parent's name, as `queue/admin.slop`.
+				inside, _ := read_directory(e.fullpath, context.temp_allocator)
+				for f in inside do if f.type == .Directory do freed += remove_unfinished(f.fullpath)
+			}
 		case e.name == "since":
 			// `sloppy test --since`: a program at a commit, each touched when it's used, and in `records`, each package's records and what a run that was
 			// stopped left behind, each by when it was last written. See test_since.odin.
