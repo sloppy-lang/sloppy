@@ -331,15 +331,19 @@ fn streamed(client: fetch.Client, url: string): (string, int) {
 fn timeouts(t: Tally, at: Places) {
   let quick = fetch.client(tls: at.ca, timeout: Duration.millis(300), connectTimeout: Duration.millis(300))
   let patient = fetch.client(tls: at.ca)
-  // A connection made already, so that what's timed here is the exchange, however long a handshake takes on a busy machine.
+  // Each with a connection made already, so that what's timed is the exchange, however long a handshake takes on a busy machine. A connection that said
+  // nothing for as long as a request waited isn't given to the next, so it's made again after `/hold`.
   let _ = patient.get("${at.good}/ok")
   var started = nowMs()
   t.same("a server that never answers a stream", kindOf(quick.get("${at.good}/hold")), "Timeout exchanging")
   t.check("is given up on when the time's up", nowMs() - started >= 290 && nowMs() - started < 1500, shown: "${nowMs() - started} ms")
+  let _ = patient.get("${at.good}/ok")
   started = nowMs()
   t.same("a body that drips", kindOf(quick.get("${at.good}/drip")), "Timeout exchanging")
   t.check("gets no more time for making progress", nowMs() - started < 1500, shown: "${nowMs() - started} ms")
+  let _ = patient.get("${at.good}/ok")
   t.same("a body that's never read by the server", kindOf(quick.send("POST", "${at.good}/no-read", body: "x".repeat(400000))), "Timeout exchanging")
+  let _ = patient.get("${at.good}/ok")
   let (stalled, _) = streamed(quick, "${at.good}/hold-after-head")
   t.same("a streamed body that stops", stalled, "Timeout exchanging")
 
