@@ -21,7 +21,7 @@ GENERATED_GLOBALS :: []string{
 	"Env_", "env_", "fn_", "let_", "start_let_", "thunk_", "test_", "lambda_", "closure_", "closure_obj_", "rel_", "ret_", "lit_", "drop_", "match_",
 	"if_", "list_new_", "list_push_", "list_copy_", "show_", "shv_", "eq_", "hash_", "cmp_", "cmp_v", "conv_", "const_", "declit_", "items_", "unit_",
 	"share_", "trace_", "trv_", "clone_", "cut_", "cut_at_", "dyn_", "vt_", "record_", "blocking_", "table_find_", "table_put_", "table_new_", "table_index_",
-	"table_copy_", "table_take_", "sl_extern_check_", "sl_extern_field_", "sl_extern_whole_", "SlBlockingCall", "SlDecLit",
+	"table_copy_", "table_take_", "unasked_", "sl_extern_check_", "sl_extern_field_", "sl_extern_whole_", "SlBlockingCall", "SlDecLit",
 }
 
 // And the names it gives that have no number in them: its functions', variables' and macros', and the locals it gives a name of its own, as
