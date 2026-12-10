@@ -1,0 +1,29 @@
+// `queueadmin.reads` refuses a group with no guard before it, as when the guard is put after the routes, where it doesn't apply to them. That's when the
+// routes are made, before anything is served.
+import std/http { HttpError, Request }
+import std/queueadmin
+import std/sql { Db, Pool }
+
+schema sqlite {
+  create table t (id integer primary key) strict;
+}
+
+type Unauthorized: Marshal, HttpError = {}
+fn Unauthorized.status(self): http.Status { return .Unauthorized }
+fn Unauthorized.code(self) { return "unauthorized" }
+
+fn staff(request: Request): Result<void, Unauthorized> {
+  if request.header("Authorization") != Some("Bearer look") { return Err(Unauthorized {}) }
+  return Ok()
+}
+
+fn main() {
+  scope s {
+    let pool = Pool.new(s, () => Db.open(":memory:"), max: 1)
+    print("making the routes") // expect: making the routes
+    let api = http.api().group("Jobs", prefix: "/jobs") { g => queueadmin.reads(g, () => pool).guard(staff) }
+    print("served ${api.app.handle(http.request("GET", "/jobs/counts")).status.code}")
+  }
+}
+// expect-exit: 101
+// expect-stderr: this group has no guard before them: put `.guard(...)` on the group before the routes, or pass `unguarded: true`

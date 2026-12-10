@@ -1,0 +1,98 @@
+// What `import std/queueadmin` answers to what a client shouldn't send, in a program whose wire format is snake case, and when it has as many reads out
+// as it may or the pool has nothing free. No answer has a value the client sent in it, or a name of the program's.
+import std/http { HttpError, Request }
+import std/json
+import std/queue
+import std/queueadmin
+import std/sql { Db, DbError, Pool }
+import std/tasks { Atom }
+import std/time { Instant }
+
+schema sqlite {
+  create table secret_orders (id integer primary key) strict;
+}
+
+type CardOnFile: Marshal = { orderId: int, cardNumber: string }
+
+let CHARGE: queue.Kind<CardOnFile> = queue.Kind { name: "charge" }
+
+type Unauthorized: Marshal, HttpError = {}
+fn Unauthorized.status(self): http.Status { return .Unauthorized }
+fn Unauthorized.code(self) { return "unauthorized" }
+
+fn staff(request: Request): Result<void, Unauthorized> {
+  if request.header("Authorization") != Some("Bearer look") { return Err(Unauthorized {}) }
+  return Ok()
+}
+
+fn fill(db: Db): Result<void, DbError> {
+  try db.migrate()
+  try queue.install(db)
+  let at = Instant.fromEpochMillis(1765000000000)
+  for n in 1..=3 { let _ = try queue.enqueue(db, CHARGE, CardOnFile { orderId: n, cardNumber: "4111111111111111" }, queue: "billing", now: at) }
+  return Ok()
+}
+
+fn ask(app: http.App, path: string): string {
+  let answer = app.handle(http.request("GET", path, headers: [http.Header { name: "Authorization", value: "Bearer look" }]))
+  let retry = if let after = answer.headerValue("Retry-After") { " (Retry-After ${after})" } else { "" }
+  return "${answer.status.code}${retry} ${answer.body}".trim(ascii: true)
+}
+
+fn main(): Result<void, DbError> {
+  let long = "x".repeat(10000)
+  scope s {
+    let pool = Pool.new(s, () => Db.open(":memory:"), max: 1)
+    try pool.use(db => fill(db))
+    let app = http.api(format: json.format(casing: .SnakeCase))
+      .group("Jobs", prefix: "/jobs") { g => queueadmin.reads(g.guard(staff), () => pool, within: Duration.millis(300)) }
+      .app
+
+    // Field names as the program's own routes have them.
+    print(ask(app, "/jobs/jobs?limit=1")) // expect: 200 {"jobs":[{"id":3,"queue":"billing","kind":"charge","state":"Pending","priority":0,"attempt":0,"run_at":"2025-12-06T05:46:40Z","finished_at":null,"last_error":null,"progress":null,"payload":null,"payload_bytes":45}],"next":3,"looked_to":null}
+
+    // A limit out of range, and ids past any there are, below any, or not numbers.
+    print(ask(app, "/jobs/jobs?limit=99999999999999999999")) // expect: 400 {"type":"about:blank","title":"Bad Request","status":400,"code":"invalid_request","problems":[{"fields":["limit"],"code":"out_of_range","message":"this has to be from -9223372036854775808 to 9223372036854775807","in":"query"}]}
+    print(ask(app, "/jobs/jobs?limit=0")) // expect: 400 {"type":"about:blank","title":"Bad Request","status":400,"code":"invalid_request","problems":[{"fields":["limit"],"code":"invalid","message":"from 1 to 100","in":"query"}]}
+    print(ask(app, "/jobs/jobs?limit=-5")) // expect: 400 {"type":"about:blank","title":"Bad Request","status":400,"code":"invalid_request","problems":[{"fields":["limit"],"code":"invalid","message":"from 1 to 100","in":"query"}]}
+    print(ask(app, "/jobs/jobs?before=-9223372036854775808")) // expect: 200 {"jobs":[],"next":null,"looked_to":null}
+    print(ask(app, "/jobs/jobs?before=9223372036854775807&limit=1")) // expect: 200 {"jobs":[{"id":3,"queue":"billing","kind":"charge","state":"Pending","priority":0,"attempt":0,"run_at":"2025-12-06T05:46:40Z","finished_at":null,"last_error":null,"progress":null,"payload":null,"payload_bytes":45}],"next":3,"looked_to":null}
+    print(ask(app, "/jobs/jobs?before=0&state=Dead")) // expect: 200 {"jobs":[],"next":null,"looked_to":null}
+    print(ask(app, "/jobs/jobs?before=${long}")) // expect: 400 {"type":"about:blank","title":"Bad Request","status":400,"code":"invalid_request","problems":[{"fields":["before"],"code":"wrong_type","message":"this has to be a whole number, and it's text","in":"query"}]}
+
+    // A state there isn't, and a queue or kind there's no job of, however long.
+    print(ask(app, "/jobs/jobs?state=${long}")) // expect: 400 {"type":"about:blank","title":"Bad Request","status":400,"code":"invalid_request","problems":[{"fields":["state"],"code":"unknown_variant","message":"this has to be one of Pending, Running, Done, Dead, Cancelled","in":"query"}]}
+    print(ask(app, "/jobs/jobs?kind=${long}&state=Dead")) // expect: 200 {"jobs":[],"next":null,"looked_to":null}
+    print(ask(app, "/jobs/jobs?queue=${long}&kind=${long}")) // expect: 200 {"jobs":[],"next":null,"looked_to":null}
+    print(ask(app, "/jobs/jobs?kind=charge%27%20or%201%3D1--")) // expect: 200 {"jobs":[],"next":null,"looked_to":null}
+
+    // A job's id that isn't one, is past any, or is far too long.
+    print(ask(app, "/jobs/jobs/-1")) // expect: 404 {"type":"about:blank","title":"Not Found","status":404,"code":"unknown_job"}
+    print(ask(app, "/jobs/jobs/99999999999999999999")) // expect: 400 {"type":"about:blank","title":"Bad Request","status":400,"code":"invalid_request","problems":[{"fields":["id"],"code":"out_of_range","message":"this has to be from -9223372036854775808 to 9223372036854775807","in":"path"}]}
+    print(ask(app, "/jobs/jobs/${long}")) // expect: 400 {"type":"about:blank","title":"Bad Request","status":400,"code":"invalid_request","problems":[{"fields":["id"],"code":"wrong_type","message":"this has to be a whole number, and it's text","in":"path"}]}
+
+    // With the pool's only connection taken, a read waits for one as long as it may, and gets none; while it waits, it's the one read these routes
+    // may have out, and another is turned away at once.
+    let answers: Atom<List<string>> = Atom.new([])
+    try pool.use(db => {
+      let _ = db
+      scope waiting {
+        waiting.spawn(() => {
+          let answer = ask(app, "/jobs/counts")
+          answers.update(all => all.add(answer))
+        })
+        sleep(Duration.millis(100))
+        let answer = ask(app, "/jobs/scheduled")
+        answers.update(all => all.add(answer))
+      }
+      return Ok()
+    })
+    for answer in answers.get() { print(answer) }
+    // expect: 503 (Retry-After 1) {"type":"about:blank","title":"Service Unavailable","status":503,"code":"busy"}
+    // expect: 503 (Retry-After 1) {"type":"about:blank","title":"Service Unavailable","status":503,"code":"no_connection"}
+
+    // And with the connection back, they answer.
+    print(ask(app, "/jobs/scheduled")) // expect: 200 {"scheduled":[]}
+  }
+  return Ok()
+}

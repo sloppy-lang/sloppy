@@ -1,0 +1,112 @@
+// `import std/queueadmin` on SQLite, answered through `app.handle`, with time passed in, so nothing listens. The routes are mounted behind a guard with
+// `detail` and a view of two kinds, once more without either, and once with no guard, which takes `unguarded: true`. `tests/queueadmin/test.sh` builds
+// this with the package copied into a project of its own, and gets the same answers.
+import std/http { HttpError, Request }
+import std/queueadmin
+import std/queue
+import std/resilience
+import std/sql { Db, DbError, Pool }
+import std/time { Instant }
+
+schema sqlite {
+  create table sent (id integer primary key, order_id integer not null) strict;
+}
+
+type Receipt: Marshal = { orderId: int, email: string }
+type ReceiptShown = view Receipt { orderId }
+type Bounced = { why: string }
+type Sending: Marshal = { lastRecipient: string, sent: int }
+
+let RECEIPT: queue.Kind<Receipt> = queue.Kind { name: "receipt" }
+let EXPORT: queue.Kind<string> = queue.Kind { name: "export" }
+let NEWSLETTER: queue.Kind<int> = queue.Kind { name: "newsletter" }
+let T0 = 1765000000000
+
+type Unauthorized: Marshal, HttpError = {}
+fn Unauthorized.status(self): http.Status { return .Unauthorized }
+fn Unauthorized.code(self) { return "unauthorized" }
+
+fn staff(request: Request): Result<void, Unauthorized> {
+  if request.header("Authorization") != Some("Bearer look") { return Err(Unauthorized {}) }
+  return Ok()
+}
+
+fn receipt(db: Db, job: queue.Job, r: Receipt): Result<void, Bounced | DbError> {
+  let _ = job
+  if r.email.endsWith("@invalid") { return Err(Bounced { why: "refused ${r.email}" }) }
+  try db.sql { insert into sent (order_id) values (${r.orderId}) }
+  return Ok()
+}
+
+fn export(db: Db, job: queue.Job, what: string): Result<void, Bounced> {
+  let _ = db
+  let _ = job
+  return Err(Bounced { why: "no room for ${what}" })
+}
+
+fn newsletter(db: Db, job: queue.Job, issue: int): Result<void, DbError> {
+  try job.progress(db, Sending { lastRecipient: "carol@example.com", sent: issue })
+  return Ok()
+}
+
+fn unused(): Result<Db, DbError> { return Err(DbError { state: "XX000", message: "runDue doesn't connect" }) }
+
+fn fill(db: Db): Result<void, DbError> {
+  try db.migrate()
+  try queue.install(db)
+  let at = Instant.fromEpochMillis(T0)
+  let _ = try queue.enqueue(db, RECEIPT, Receipt { orderId: 1, email: "ada@example.com" }, now: at)
+  let _ = try queue.enqueue(db, RECEIPT, Receipt { orderId: 2, email: "bob@invalid" }, now: at)
+  let _ = try queue.enqueue(db, EXPORT, "march.csv", queue: "slow", now: at)
+  let _ = try queue.enqueue(db, NEWSLETTER, 3, now: at)
+  let _ = try queue.enqueue(db, RECEIPT, Receipt { orderId: 3, email: "cy@example.com" }, after: Duration.hours(87600), now: at)
+  try queue.schedule(db, "nightly", EXPORT, "all.csv", every: .Cron { expression: "0 3 * * *", zone: "UTC" }, queue: "slow", now: at)
+  let _ = try queue.worker(unused).handle(RECEIPT, receipt, retry: _ => resilience.noRetries()).handle(NEWSLETTER, newsletter).runDue(db, now: at)
+  let _ = try queue.worker(unused, queue: "slow").handle(EXPORT, export, retry: _ => resilience.noRetries()).runDue(db, now: at)
+  let _ = try queue.enqueue(db, RECEIPT, Receipt { orderId: 4, email: "di@example.com" }, now: at)
+  return Ok()
+}
+
+fn ask(app: http.App, path: string, token: string = "look") {
+  let answer = app.handle(http.request("GET", path, headers: [http.Header { name: "Authorization", value: "Bearer ${token}" }]))
+  print("${answer.status.code} ${answer.body}".trim(ascii: true))
+}
+
+fn main(): Result<void, DbError> {
+  scope s {
+    let pool = Pool.new(s, () => Db.open(":memory:"), max: 1)
+    try pool.use(db => fill(db))
+    let shown = [queueadmin.payload(RECEIPT, r => ReceiptShown.from(r)), queueadmin.progress(NEWSLETTER, (p: Sending) => p.sent)]
+    let app = http.api()
+      .group("Jobs", prefix: "/jobs") { g => queueadmin.reads(g.guard(staff), () => pool, shown: shown, detail: true) }
+      .group("Plain", prefix: "/plain") { g => queueadmin.reads(g.guard(staff), () => pool) }
+      .group("Open", prefix: "/open") { g => queueadmin.reads(g, () => pool, unguarded: true) }
+      .app
+
+    // The guard refuses before anything's read. Finished jobs aren't counted, and one of the two waiting isn't due for years.
+    ask(app, "/jobs/counts", token: "nobody") // expect: 401 {"type":"about:blank","title":"Unauthorized","status":401,"code":"unauthorized"}
+    ask(app, "/jobs/counts") // expect: 200 {"waiting":[{"queue":"default","pending":2,"due":1,"more":false}],"running":[],"dead":[{"queue":"default","kind":"receipt","jobs":1},{"queue":"slow","kind":"export","jobs":1}],"deadMore":false}
+
+    // Newest first, a page at a time: `next` is the `before` of the next page, given only when there's one.
+    ask(app, "/jobs/jobs?limit=2") // expect: 200 {"jobs":[{"id":6,"queue":"default","kind":"receipt","state":"Pending","priority":0,"attempt":0,"runAt":"2025-12-06T05:46:40Z","finishedAt":null,"lastError":null,"progress":null,"payload":{"orderId":4},"payloadBytes":38},{"id":5,"queue":"default","kind":"receipt","state":"Pending","priority":0,"attempt":0,"runAt":"2035-12-04T05:46:40Z","finishedAt":null,"lastError":null,"progress":null,"payload":{"orderId":3},"payloadBytes":38}],"next":5,"lookedTo":null}
+    ask(app, "/jobs/jobs?limit=2&before=5") // expect: 200 {"jobs":[{"id":4,"queue":"default","kind":"newsletter","state":"Done","priority":0,"attempt":0,"runAt":"2025-12-06T05:46:40Z","finishedAt":"2025-12-06T05:46:40Z","lastError":null,"progress":3,"payload":null,"payloadBytes":1},{"id":3,"queue":"slow","kind":"export","state":"Dead","priority":0,"attempt":1,"runAt":"2025-12-06T05:46:40Z","finishedAt":"2025-12-06T05:46:40Z","lastError":"Bounced { why: \"no room for march.csv\" }","progress":null,"payload":null,"payloadBytes":11}],"next":3,"lookedTo":null}
+    ask(app, "/jobs/jobs?limit=2&before=3") // expect: 200 {"jobs":[{"id":2,"queue":"default","kind":"receipt","state":"Dead","priority":0,"attempt":1,"runAt":"2025-12-06T05:46:40Z","finishedAt":"2025-12-06T05:46:40Z","lastError":"Bounced { why: \"refused bob@invalid\" }","progress":null,"payload":{"orderId":2},"payloadBytes":35},{"id":1,"queue":"default","kind":"receipt","state":"Done","priority":0,"attempt":0,"runAt":"2025-12-06T05:46:40Z","finishedAt":"2025-12-06T05:46:40Z","lastError":null,"progress":null,"payload":{"orderId":1},"payloadBytes":39}],"next":null,"lookedTo":null}
+
+    // Each state, and filters with any of them.
+    ask(app, "/jobs/jobs?state=Dead&queue=slow&limit=1") // expect: 200 {"jobs":[{"id":3,"queue":"slow","kind":"export","state":"Dead","priority":0,"attempt":1,"runAt":"2025-12-06T05:46:40Z","finishedAt":"2025-12-06T05:46:40Z","lastError":"Bounced { why: \"no room for march.csv\" }","progress":null,"payload":null,"payloadBytes":11}],"next":null,"lookedTo":null}
+    ask(app, "/jobs/jobs?state=Pending&kind=receipt&limit=1&before=6") // expect: 200 {"jobs":[{"id":5,"queue":"default","kind":"receipt","state":"Pending","priority":0,"attempt":0,"runAt":"2035-12-04T05:46:40Z","finishedAt":null,"lastError":null,"progress":null,"payload":{"orderId":3},"payloadBytes":38}],"next":null,"lookedTo":null}
+    ask(app, "/jobs/jobs?state=Running") // expect: 200 {"jobs":[],"next":null,"lookedTo":null}
+    ask(app, "/jobs/jobs?state=dead&limit=101") // expect: 400 {"type":"about:blank","title":"Bad Request","status":400,"code":"invalid_request","problems":[{"fields":["state"],"code":"unknown_variant","message":"this has to be one of Pending, Running, Done, Dead, Cancelled","in":"query"},{"fields":["limit"],"code":"invalid","message":"from 1 to 100","in":"query"}]}
+
+    // Without `detail` or a view: no error, no payload and no progress.
+    ask(app, "/plain/jobs/2") // expect: 200 {"id":2,"queue":"default","kind":"receipt","state":"Dead","priority":0,"attempt":1,"runAt":"2025-12-06T05:46:40Z","finishedAt":"2025-12-06T05:46:40Z","lastError":null,"progress":null,"payload":null,"payloadBytes":35}
+    ask(app, "/plain/jobs?state=Done&kind=newsletter") // expect: 200 {"jobs":[{"id":4,"queue":"default","kind":"newsletter","state":"Done","priority":0,"attempt":0,"runAt":"2025-12-06T05:46:40Z","finishedAt":"2025-12-06T05:46:40Z","lastError":null,"progress":null,"payload":null,"payloadBytes":1}],"next":null,"lookedTo":null}
+    ask(app, "/jobs/jobs/4") // expect: 200 {"id":4,"queue":"default","kind":"newsletter","state":"Done","priority":0,"attempt":0,"runAt":"2025-12-06T05:46:40Z","finishedAt":"2025-12-06T05:46:40Z","lastError":null,"progress":3,"payload":null,"payloadBytes":1}
+    ask(app, "/jobs/jobs/99") // expect: 404 {"type":"about:blank","title":"Not Found","status":404,"code":"unknown_job"}
+    ask(app, "/jobs/scheduled") // expect: 200 {"scheduled":[{"name":"nightly","queue":"slow","kind":"export","schedule":"cron UTC 0 3 * * *","enabled":true,"nextRunAt":"2025-12-07T03:00:00Z","lastScheduledAt":null}]}
+
+    // Mounted with `unguarded: true`, the routes answer anyone.
+    ask(app, "/open/jobs/1", token: "nobody") // expect: 200 {"id":1,"queue":"default","kind":"receipt","state":"Done","priority":0,"attempt":0,"runAt":"2025-12-06T05:46:40Z","finishedAt":"2025-12-06T05:46:40Z","lastError":null,"progress":null,"payload":null,"payloadBytes":39}
+  }
+  return Ok()
+}
