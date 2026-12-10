@@ -619,6 +619,20 @@ static void answer(Conn *c, uint32_t stream, const char *method, const char *pat
         if (headers(c, stream, b, false) && data(c, stream, "data: hi\n\n", 10, false)) {
             while (!c->gone && slot_of(c, stream)) pause_ms(10);
         }
+    } else if (sscanf(path, "/events-zero-close/%15[^/]", when) == 1) {
+        /* An event stream with one event, then a limit of no streams at all, and once `when` says, the connection closed, whether or not the stream is
+         * still there. */
+        field(b, ":status", "200");
+        field(b, "content-type", "text/event-stream");
+        if (headers(c, stream, b, false) && data(c, stream, "data: hi\n\n", 10, false)) {
+            limit_coming(c, 0);
+            uint8_t setting[6];
+            h2_write_setting(setting, H2_SET_MAX_STREAMS, 0);
+            frame(c, 6, H2_SETTINGS, 0, 0, setting, 6);
+            wait_as(when, since);
+            uncount(c, stream);
+            closing(c);
+        }
     } else if (sscanf(path, "/events-end/%15[^/]", when) == 1) {
         /* An event stream with one event, which ends later. */
         field(b, ":status", "200");

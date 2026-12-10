@@ -793,6 +793,12 @@ fn waiting(t: Tally, at: Places) {
   fetch.closeIdle()
   acrossAfterLeaving(t, at)
   fetch.closeIdle()
+  handedWhileBeside(t, at)
+  fetch.closeIdle()
+  besideClosesUnderIt(t, at)
+  fetch.closeIdle()
+  comesBackToItsOwn(t, at)
+  fetch.closeIdle()
   partlyTakenBack(t, at)
   fetch.closeIdle()
   refusedKeepsItsPlace(t, at)
@@ -966,6 +972,110 @@ fn acrossAfterLeaving(t: Tally, at: Places) {
   t.check("and the long requests end", went[0].got.startsWith("200 conn=") && !went[0].got.endsWith("never") && went[1].got.startsWith("200 conn=") && !went[1].got.endsWith("never"), shown: tooks(went))
   let _ = debug(first)
   let _ = debug(ending)
+}
+
+// Two event streams nobody reads on one connection, which never end, and two requests on another that end at the gate, with two waiting behind them:
+// the first of the two reads the connection of the event streams, and the place that comes free is on the one it waits on, heard by the task of the request
+// that ended, so it's woken where it reads.
+fn handedWhileBeside(t: Tally, at: Places) {
+  let patient = fetch.client(tls: at.ca, timeout: Duration.seconds(5))
+  let first = endless(patient, "${at.few}/events")
+  let second = endless(patient, "${at.few}/events")
+  let went = together(t, at, [
+    Ask { client: patient, url: "${at.few}/slow/g0" },
+    Ask { client: patient, url: "${at.few}/slow/g0" },
+    Ask { client: patient, url: "${at.few}/slow/0", queued: true },
+    Ask { client: patient, url: "${at.few}/slow/0", queued: true },
+  ])
+  t.check("one reading another connection when a place comes free on its own has it at once", went[2].got.startsWith("200 conn=") && went[2].took - went[2].gate < 1500, shown: tooks(went))
+  t.check("and so has the one behind it, in order", went[3].got.startsWith("200 conn=") && went[3].took - went[3].gate < 1500 && went[3].arrived > went[2].arrived, shown: tooks(went))
+  let _ = debug(first)
+  let _ = debug(second)
+}
+
+// An event stream held, said on `ready`, until `done` says or 4 s have gone by.
+fn holdEvents(client: fetch.Client, url: string, ready: Channel<bool>, done: Channel<bool>) {
+  let events = endless(client, url)
+  ready.send(true)
+  let _ = done.recvWithin(Duration.seconds(4))
+  let _ = debug(events)
+}
+
+// One waiting reads another connection, whose two event streams are let go of while it does, with a limit of no streams there, so no place comes of
+// that, and then the server closes it: the one waiting is all that holds the connection as it dies under it. It goes on waiting where it was, and has a
+// place when the requests there end, 300 ms after.
+fn besideClosesUnderIt(t: Tally, at: Places) {
+  let patient = fetch.client(tls: at.ca, timeout: Duration.seconds(5))
+  let ready: Channel<bool> = Channel.bounded(2)
+  let done: Channel<bool> = Channel.bounded(2)
+  let last: Channel<Late> = Channel.bounded(1)
+  var opened = 0
+  // Counted once a request has been made, as what the first one sets up stays.
+  let _ = patient.get("${at.good}/ok")
+  fetch.closeIdle()
+  let fds = openFds()
+  scope s {
+    s.spawn(() => holdEvents(patient, "${at.few}/events", ready, done))
+    let _ = ready.recv()
+    s.spawn(() => holdEvents(patient, "${at.few}/events-zero-close/g0", ready, done))
+    let _ = ready.recv()
+    let asked = seen(at, "asked")
+    s.spawn(() => { let _ = patient.get("${at.few}/slow/g300") })
+    if seen(at, "asked", atLeast: asked + 1) < 0 { t.check("the first long request came", good: false) }
+    s.spawn(() => { let _ = patient.get("${at.few}/slow/g300") })
+    if seen(at, "asked", atLeast: asked + 2) < 0 { t.check("the second long request came", good: false) }
+    s.spawn(() => last.send(timedAt(() => kindOf(patient.get("${at.few}/slow/0")))))
+    sleep(Duration.millis(0))
+    done.send(true)
+    done.send(true)
+    sleep(Duration.millis(0))
+    sleep(Duration.millis(20))
+    opened = openGate(at)
+  }
+  let waited = last.recv() ?? Late { got: "nothing", took: 0 }
+  t.check("one reading another connection as it's let go of and closed goes on waiting where it was", waited.got.startsWith("200 conn=") && waited.took - opened >= 250 && waited.took - opened < 1500, shown: "${waited.got} ${waited.took - opened} ms after the gate")
+  fetch.closeIdle()
+  t.same("and the connection that closed is let go of", "${openFds()}", "${fds}")
+}
+
+// A streamed answer whose head comes at the gate, held unread from then until `done` says or 4 s have gone by: its task reads the connection until the head.
+fn holdOnceHeaded(client: fetch.Client, url: string, headed: Channel<bool>, done: Channel<bool>) {
+  let mine = held(client, url)
+  headed.send(true)
+  let _ = done.recvWithin(Duration.seconds(4))
+  let _ = mine.isOk()
+}
+
+// What `pass_reading` does for one waiting that reads another connection when its own is left with nobody reading: one connection with two event
+// streams nobody reads, and another with a body nobody reads and a request whose task reads the connection until its head comes, at the gate, and holds it
+// unread from then. The one waiting reads the first connection meanwhile, and has to come back to its own when that task stops, as the body's end, which
+// comes once one more request has been asked, anywhere, is what frees its place.
+fn comesBackToItsOwn(t: Tally, at: Places) {
+  let patient = fetch.client(tls: at.ca, timeout: Duration.seconds(5))
+  let first = endless(patient, "${at.few}/events")
+  let second = endless(patient, "${at.few}/events")
+  let unread = held(patient, "${at.few}/head-then-end/a2")
+  let headed: Channel<bool> = Channel.bounded(1)
+  let done: Channel<bool> = Channel.bounded(1)
+  let last: Channel<Late> = Channel.bounded(1)
+  let asked = seen(at, "asked")
+  var freed = 0
+  scope s {
+    s.spawn(() => holdOnceHeaded(patient, "${at.few}/events-later/g0", headed, done))
+    if seen(at, "asked", atLeast: asked + 1) < 0 { t.check("the request whose head comes later came", good: false) }
+    s.spawn(() => last.send(timedAt(() => kindOf(patient.get("${at.few}/slow/0")))))
+    sleep(Duration.millis(0))
+    let _ = openGate(at)
+    let _ = headed.recv()
+    sleep(Duration.millis(0))
+    freed = nowMs()
+    let _ = counts(patient, at)
+    let waited = last.recv() ?? Late { got: "nothing", took: 0 }
+    t.check("one reading another connection comes back to its own when nobody's left reading it, and hears its place there", waited.got.startsWith("200 conn=") && waited.took - freed < 1500 && unread.isOk(), shown: "${waited.got} ${waited.took - freed} ms after the body ended")
+    done.send(true)
+  }
+  let _ = debug(first)
+  let _ = debug(second)
 }
 
 // The limit raised to four and brought back to three in one read, with two waiting: one of the two places kept for them is taken back, and the one that
