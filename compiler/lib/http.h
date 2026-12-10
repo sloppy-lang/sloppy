@@ -170,7 +170,7 @@ HttpMultipart *sl_http_in_open(int64_t stream, int64_t serial, SlString *body, i
 SlString *sl_http_in_read(HttpMultipart *m, int64_t most); /* what's arrived, up to `most`, or nothing at the end or on a failure. Parks */
 void sl_http_in_end(HttpMultipart *m);
 bool sl_http_answering_h2(int64_t serial);
-int64_t sl_http_read_timeout_ms(int64_t serial); /* the server's `readTimeout` for this request's connection, or 0 if it's gone */
+void sl_http_in_pace(HttpMultipart *m, int64_t size, bool once, int64_t gap_ms, int64_t other_ms); /* how long what's still to come of a gRPC request has */
 
 /* Text helpers that don't need the connection, so a `Request` can outlive it. */
 bool sl_http_match(SlString *pattern, SlString *path);

@@ -1,13 +1,14 @@
 // What one request can make a gRPC server hold, wait for or say, asked by hand over HTTP/1.1 and HTTP/2, for `grpc` and `grpcWeb` both: a
-// request that doesn't stream is held to its one message and to `readTimeout`, one that streams waits `readTimeout` at most for each message
-// and over HTTP/1.1 has `streamTime` for all of it unless its route raises them, a message nested past the limit or 20,000 starts of a group
-// are refused and the server answers the next call, and nothing a caller sent comes back in a `grpc-message`. test.sh runs it under the
-// sanitizers and in --release.
+// request that doesn't stream is held to its one message and has the time a body of its size has, one that streams waits `readTimeout` for
+// each message unless its route raises `messageWait`, and over HTTP/1.1 has `streamTime` and `streamBytes` for all of it, a message nested
+// past the limit or 20,000 starts of a group are refused and the server answers the next call, and nothing a caller sent comes back in a
+// `grpc-message`. test.sh runs it under the sanitizers and in --release.
 import std/fetch
 import std/fs
 import std/grpc
 import std/http
 import std/net
+import std/tasks { catchPanic }
 import std/time { Now }
 
 pub let billing = grpc.service("cases/billing.proto")
@@ -30,7 +31,17 @@ fn Billing.collect(self, requests: grpc.Requests<billing.Chunk>, call: grpc.Call
   return Ok(billing.Summary { count })
 }
 
-fn Billing.chat(self, requests: grpc.Requests<billing.Note>, out: grpc.Writer<billing.Note>, call: grpc.Call): Result<void, grpc.Failed | Error> { return Ok() }
+// Reads every note, and asks again after one that couldn't be read, as a handler might, returning what it's told the second time.
+fn Billing.chat(self, requests: grpc.Requests<billing.Note>, out: grpc.Writer<billing.Note>, call: grpc.Call): Result<void, grpc.Failed | Error> {
+  while true {
+    match requests.next() {
+      Ok(Some(_)) => {}
+      Ok(None) => return Ok()
+      Err(first) => return Err(if let Err(again) = requests.next() { again } else { first })
+    }
+  }
+  return Ok()
+}
 
 let MARKER = "SENT-BY-THE-CLIENT"
 
@@ -61,7 +72,7 @@ fn answerOf(response: fetch.Response): Answer {
   var message = response.trailer("grpc-message") ?? response.header("grpc-message")
   let kind = response.header("content-type") ?? ""
   if status == None && kind.startsWith("application/grpc-web") {
-    let raw = if kind.startsWith("application/grpc-web-text") { Bytes.fromBase64(response.text()) ?? Bytes("") } else { response.bytes }
+    let raw = if kind.startsWith("application/grpc-web-text") { unbased(response.text()) } else { response.bytes }
     var at = 0
     while at + 5 <= raw.length {
       let size = (raw.at(at + 1) << 24) + (raw.at(at + 2) << 16) + (raw.at(at + 3) << 8) + raw.at(at + 4)
@@ -77,6 +88,18 @@ fn answerOf(response: fetch.Response): Answer {
     }
   }
   return Answer { status: status ?? "http ${response.status}", message: message ?? "" }
+}
+
+// Base64 that may be several, each padded, as a server that writes each message in base64 of its own sends it: each group of four is read
+// by itself.
+fn unbased(text: string): Bytes {
+  let groups = MutList.empty<Bytes>()
+  var at = 0
+  while at + 4 <= text.length {
+    groups.push(Bytes.fromBase64(text.slice(at, to: at + 4)) ?? Bytes(""))
+    at += 4
+  }
+  return Bytes.join(groups.freeze())
 }
 
 // A call sent by hand, as gRPC, or as gRPC-Web in bytes or base64.
@@ -161,9 +184,9 @@ fn waitedForAsLong(base: string, port: int, s: Scope): Result<void, Error | fetc
 // A Chunk to Collect, framed.
 fn chunk(n: int): Bytes { return frame(billing.Chunk { n }.encode()) }
 
-// What came of a call to Collect over HTTP/2 whose request is `pieces`, each sent after its pause, in milliseconds, with the request ended
-// `hold` milliseconds after them: its status, from the head if the call ended before it sent anything, and how long it took.
-fn collecting(s: Scope, base: string, pieces: List<(int, Bytes)>, hold: int): Result<(string, int), Error | fetch.Failure> {
+// What came of a call over HTTP/2 to the rpc at `path` whose request is `pieces`, each sent after its pause, in milliseconds, with the
+// request ended `hold` milliseconds after them: its status, from the head if the call ended before it sent anything, and how long it took.
+fn calling(s: Scope, base: string, path: string, pieces: List<(int, Bytes)>, hold: int): Result<(string, int), Error | fetch.Failure> {
   let h2 = fetch.client(plain: fetch.http2(), timeout: Duration.seconds(20))
   let started = Now.instant().epochMillis()
   let body = fetch.fromPieces(out => {
@@ -174,7 +197,7 @@ fn collecting(s: Scope, base: string, pieces: List<(int, Bytes)>, hold: int): Re
     sleep(Duration.millis(hold))
     return Ok()
   })
-  let stream = try h2.duplex(s, "POST", "${base}/billing.BillingService/Collect", body: body, headers: [("content-type", "application/grpc"), ("te", "trailers")])
+  let stream = try h2.duplex(s, "POST", "${base}${path}", body: body, headers: [("content-type", "application/grpc"), ("te", "trailers")])
   let took = Now.instant().epochMillis() - started
   return Ok((stream.header("grpc-status") ?? "none", took))
 }
@@ -210,30 +233,127 @@ fn trickledChunks(port: int): (string, int) {
   return (said, Now.instant().epochMillis() - started)
 }
 
-// A request that streams: a message that doesn't come within `readTimeout` of the last, or comes a byte at a time, ends the call
-// `DeadlineExceeded`, where it was waited on for a year, and so does an end that doesn't come; a route that raises `messageWait` waits longer;
-// and over HTTP/1.1 a request that keeps sending, a message at a time, is cut off at its route's `streamTime`.
+// A GetInvoiceRequest of `size` bytes, framed: its id, 7, and a field it hasn't got, as many bytes as it takes.
+fn invoiceRequestOf(size: int): Bytes {
+  let w = MutBytes.empty()
+  w.push(8)
+  w.push(7)
+  let rest = size - 2 - 1 - 4
+  w.push(122) // field 15, bytes, with its length in four bytes
+  w.push((rest & 127) | 128)
+  w.push(((rest >> 7) & 127) | 128)
+  w.push(((rest >> 14) & 127) | 128)
+  w.push(rest >> 21)
+  for _ in 0..rest { w.push(0) }
+  return frame(w.freeze())
+}
+
+// `bytes` in `count` pieces, `pause` milliseconds apart.
+fn piecesOf(bytes: Bytes, count: int, pause: int): List<(int, Bytes)> {
+  let out = MutList.empty<(int, Bytes)>()
+  let each = (bytes.length + count - 1) / count
+  var at = 0
+  while at < bytes.length {
+    out.push((pause, bytes.slice(at, to: (at + each).min(bytes.length))))
+    at += each
+  }
+  return out.freeze()
+}
+
+// How long each part of a request is waited for, with `readTimeout` 1 s and `maxBody` 1 MiB, and on `raised` `messageWait` 6 s:
+//
+// - A request that streams: a message that doesn't start within `messageWait` of the last, or comes a byte at a time once it has, ends the
+//   call `DeadlineExceeded`, where it was waited on for a year, and so does an end that doesn't come. A route that raises `messageWait`
+//   waits that long between messages, and after `next` is told so, it's told so again.
+// - A request that doesn't stream has `readTimeout` for all of it, as a body of its size has, on a route that raised `messageWait` too, and
+//   one over `maxBody` has a piece's `readTimeout` and five minutes for all of it, as an upload has.
+// - Over HTTP/1.1 a request that keeps sending a message at a time is cut off at its route's `streamTime`.
 fn streamsWaitedFor(s: Scope, base: string, raised: string, raisedPort: int): Result<void, Error | fetch.Failure> {
-  // Each with the most milliseconds it can take, and for the call that's answered, the least, as its reply waits for the request's end.
+  let collect = "/billing.BillingService/Collect"
+  let unary = "/billing.BillingService/GetInvoice"
+  // Each with the least and the most milliseconds it can take: a call that's answered sends its reply once the request ends.
   let cases = [
-    ("one message, then nothing for 6 s", base, [(0, chunk(1))], 6000, "4", 0, 3000),
-    ("a message a byte every 400 ms", base, bytesEvery(chunk(300), 400), 6000, "4", 0, 3000),
-    ("two messages 2 s apart", base, [(0, chunk(1)), (2000, chunk(2))], 500, "4", 0, 3000),
-    ("two messages 2 s apart and its end 2 s later, to a route whose messageWait is 3 s", raised, [(0, chunk(1)), (2000, chunk(2))], 2000, "none", 4000, 6000),
-    ("two messages 2 s apart and nothing for 6 s, to a route whose messageWait is 3 s", raised, [(0, chunk(1)), (2000, chunk(2))], 6000, "4", 4000, 7000),
+    ("Collect, one message, then nothing for 6 s", base, collect, [(0, chunk(1))], 6000, "4", 0, 3000),
+    ("Collect, a message a byte every 400 ms", base, collect, bytesEvery(chunk(300), 400), 6000, "4", 0, 3000),
+    ("Collect, two messages 2 s apart", base, collect, [(0, chunk(1)), (2000, chunk(2))], 500, "4", 0, 3000),
+    ("Chat, a note, then nothing, and asked again once it's timed out", base, "/billing.BillingService/Chat", [(0, frame(billing.Note { text: "a" }.encode()))], 6000, "4", 0, 3000),
+    ("Collect, two messages 3 s apart and its end 3 s later, to a route whose messageWait is 6 s", raised, collect, [(0, chunk(1)), (3000, chunk(2))], 3000, "none", 6000, 9000),
+    ("Collect, a message and then nothing for 12 s, to a route whose messageWait is 6 s", raised, collect, [(0, chunk(1))], 12000, "4", 3000, 10000),
+    ("GetInvoice, nothing after its head, to a route whose messageWait is 6 s", raised, unary, [], 8000, "4", 0, 3000),
+    ("GetInvoice, 100 kB in four pieces 400 ms apart", base, unary, piecesOf(invoiceRequestOf(102400), 4, 400), 0, "4", 0, 3000),
+    ("GetInvoice, 1.5 MiB in six pieces 400 ms apart", base, unary, piecesOf(invoiceRequestOf(1572864), 6, 400), 0, "none", 2000, 8000),
   ]
-  for (what, to, pieces, hold, status, least, most) in cases {
-    let (said, took) = try collecting(s, to, pieces, hold)
-    print("Collect over HTTP/2, ${what}: grpc-status ${said} in the head, in ${if took >= least && took < most { "${least / 1000} to ${most / 1000} s" } else { "${took} ms" }}")
+  for (what, to, path, pieces, hold, status, least, most) in cases {
+    let (said, took) = try calling(s, to, path, pieces, hold)
+    print("over HTTP/2, ${what}: grpc-status ${said} in the head, in ${if took >= least && took < most { "${least / 1000} to ${most / 1000} s" } else { "${took} ms" }}")
     assert said == status && took >= least && took < most
   }
+  let (stalledHead, stalledFor) = stalled(raisedPort, "POST ${unary} HTTP/1.1\r\nHost: x\r\nContent-Type: application/grpc\r\nTransfer-Encoding: chunked\r\n\r\n")
+  print("GetInvoice over HTTP/1.1, nothing after its head, to a route whose messageWait is 6 s: `${stalledHead.split("\r\n").filter(line => line.startsWith("grpc-status")).join("")}` after ${if stalledFor < 4000 { "less than 4 s" } else { "${stalledFor} ms" }}")
+  assert stalledHead.contains("grpc-status: 4") && stalledFor < 4000
   let (head, took) = trickledChunks(raisedPort)
-  print("Collect over HTTP/1.1, a message every 500 ms, to a route whose streamTime is 2 s: `${head.split("\r\n").filter(line => line.startsWith("grpc-")).join(", ")}` after ${if took < 4000 { "less than 4 s" } else { "${took} ms" }}")
-  assert head.contains("grpc-status: 4") && took < 4000
+  print("Collect over HTTP/1.1, a message every 500 ms, to a route whose streamTime is 2 s: `${head.split("\r\n").filter(line => line.startsWith("grpc-")).join(", ")}` after ${if took < 5000 { "less than 5 s" } else { "${took} ms" }}")
+  assert head.contains("grpc-status: 4") && took < 5000
   let h2 = fetch.client(plain: fetch.http2(), timeout: Duration.seconds(10))
-  let oversized = try call(h2, base, "/billing.BillingService/Collect", Bytes.join([chunk(1), bytesOf([0, 255, 255, 255, 255, 1])]))
+  let oversized = try call(h2, base, collect, Bytes.join([chunk(1), bytesOf([0, 255, 255, 255, 255, 1])]))
   print("Collect over HTTP/2, a message, then a prefix of 4 GiB: ${oversized.status}")
   assert oversized.status == "8"
+  return Ok()
+}
+
+// What a request that streams over HTTP/1.1 can make the server hold: 64 MiB of messages of 256 KiB to a route whose `streamBytes` is a
+// MiB is refused once it's past that, and grows the peak by no more than a few times that, where all 64 MiB were held, and so with no end
+// to them; a length past it is refused before any of it is read. gRPC-Web's base64 is allowed what a message of `maxMessage` is with its
+// prefix and the message each padded. And each of `grpc`'s bounds has to be more than nothing.
+fn totalsHeld(base: string, raised: string, raisedPort: int): Result<void, Error | fetch.Failure> {
+  let w = MutBytes.empty()
+  w.push(18) // Chunk's field 2, bytes, of 256 KiB less its key and length
+  w.push(250)
+  w.push(255)
+  w.push(15)
+  for _ in 0..262140 { w.push(0) }
+  let one = frame(w.freeze())
+  let before = peak()
+  let body = fetch.fromPieces(out => {
+    for _ in 0..256 { out.send(one) }
+    return Ok()
+  })
+  let answer = try call(fetch.client(timeout: Duration.seconds(30)), raised, "/billing.BillingService/Collect", body)
+  let grew = peak() - before
+  print("64 MiB to Collect over HTTP/1.1, to a route whose streamBytes is a MiB: ${answer.status} `${answer.message}`, and the peak grew by ${grew} kB")
+  assert answer.status == "8" && answer.message.contains("`streamBytes`")
+  if grew >= 16384 { return Err(Error("the peak grew by ${grew} kB, more than 16 times `streamBytes`")) }
+  let (head, _) = stalled(raisedPort, "POST /billing.BillingService/Collect HTTP/1.1\r\nHost: x\r\nContent-Type: application/grpc\r\nContent-Length: 2000000\r\n\r\n")
+  print("a length of 2 MB for Collect over HTTP/1.1: `${head.split("\r\n").filter(line => line.startsWith("grpc-status")).join("")}`")
+  assert head.contains("grpc-status: 8")
+  // A HealthCheckRequest of exactly `maxMessage`, 4 MiB, with a field it hasn't got.
+  let m = MutBytes.empty()
+  let rest = 4194304 - 1 - 4
+  m.push(122)
+  m.push((rest & 127) | 128)
+  m.push(((rest >> 7) & 127) | 128)
+  m.push(((rest >> 14) & 127) | 128)
+  m.push(rest >> 21)
+  for _ in 0..rest { m.push(0) }
+  let message = m.freeze()
+  let prefix = bytesOf([0, 0, 64, 0, 0])
+  let padded = "${prefix.toBase64()}${message.toBase64()}"
+  let text = try call(fetch.client(timeout: Duration.seconds(30)), base, "/grpc.health.v1.Health/Check", Bytes(padded), kind: "application/grpc-web-text")
+  print("a message of maxMessage in base64, its prefix and itself each padded, ${padded.length} characters: ${text.status}")
+  assert text.status == "0"
+  let billed = billing.serveBillingService(Billing {})
+  for (what, mount) in [
+    ("messageWait: 0 s", () => http.app().grpc(billed, messageWait: Duration.seconds(0))),
+    ("streamTime: -1 s", () => http.app().grpc(billed, streamTime: Duration.seconds(-1))),
+    ("streamBytes: 0", () => http.app().grpcWeb(billed, streamBytes: 0)),
+  ] {
+    let said = match catchPanic(mount) {
+      Ok(_) => "no panic"
+      Err(panicked) => panicked.message
+    }
+    print("a route with ${what}: ${said}")
+    assert said.contains("has to be")
+  }
   return Ok()
 }
 
@@ -280,7 +400,7 @@ fn markerUnsaid(base: string): Result<void, Error | fetch.Failure> {
   return Ok()
 }
 
-// With an argument, only that part: `held`, `waited`, `streams`, `deep` or `marker`.
+// With an argument, only that part: `held`, `waited`, `streams`, `totals`, `deep` or `marker`.
 fn main(args: List<string>): Result<void, Error | grpc.Failed | fetch.Failure> {
   let only = args.get(0)
   let part = (name: string) => only == None || only == Some(name)
@@ -290,7 +410,7 @@ fn main(args: List<string>): Result<void, Error | grpc.Failed | fetch.Failure> {
     .grpcWeb(billing.serveBillingService(Billing {}))
   let patient = http.app()
     .withLimits(http.defaultLimits() with { readTimeout: Duration.seconds(1) })
-    .grpc(billing.serveBillingService(Billing {}), messageWait: Duration.seconds(3), streamTime: Duration.seconds(2))
+    .grpcWeb(billing.serveBillingService(Billing {}), messageWait: Duration.seconds(6), streamTime: Duration.seconds(2), streamBytes: 1048576)
   scope s {
     let server = try app.http2().start(s, "127.0.0.1", 0)
     let raised = try patient.http2().start(s, "127.0.0.1", 0)
@@ -298,6 +418,7 @@ fn main(args: List<string>): Result<void, Error | grpc.Failed | fetch.Failure> {
     if part("held") { try heldToOne(base) }
     if part("waited") { try waitedForAsLong(base, server.port, s) }
     if part("streams") { try streamsWaitedFor(s, base, "http://127.0.0.1:${raised.port}", raised.port) }
+    if part("totals") { try totalsHeld(base, "http://127.0.0.1:${raised.port}", raised.port) }
     if part("deep") { try deepRefused(base) }
     if part("marker") { try markerUnsaid(base) }
     // A request that streams, sent whole over HTTP/1.1 as many messages, is still read to its end.

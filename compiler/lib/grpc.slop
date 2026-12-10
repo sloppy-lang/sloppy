@@ -655,16 +655,14 @@ pub opaque type Call = {
   trailers: Atom<Metadata>,
   headed: Atom<bool>,
   maxMessage: int,
-  wait: Duration?,
 }
 
 // A call for a server's transport to pass to a method, as `http`'s `.grpc` makes one for each request: `metadata` as the caller sent it, what its
-// `grpc-timeout` said is `left`, or `None` for no deadline, `maxMessage` is the most one message of the request can be, in bytes, and `wait`
-// the longest each of its messages, and its end, is waited for, or `None` for as long as the deadline lets it. A handler can't tell it from one
-// `http` made.
-pub fn Call.new(metadata: Metadata, left: Duration? = None, maxMessage: int = 4194304, wait: Duration? = None): Call {
+// `grpc-timeout` said is `left`, or `None` for no deadline, and `maxMessage` is the most one message of the request can be, in bytes. A handler
+// can't tell it from one `http` made.
+pub fn Call.new(metadata: Metadata, left: Duration? = None, maxMessage: int = 4194304): Call {
   let cancel = if let time = left { Cancel.after(time) } else { Cancel.new() }
-  return Call { metadata, cancel, headers: Atom.new([]), trailers: Atom.new([]), headed: Atom.new(false), maxMessage, wait }
+  return Call { metadata, cancel, headers: Atom.new([]), trailers: Atom.new([]), headed: Atom.new(false), maxMessage }
 }
 
 pub fn Call.value(self, name: string): string? { return valueOf(self.metadata, name.lower(ascii: true)) } // the first value sent by that name
@@ -744,15 +742,17 @@ pub mutable opaque type Requests<T> = {
   take: mutable fn(): Result<Bytes?, Failed>,
   read: fn(Bytes): Result<T, BadMessage>,
   maxMessage: int,
-  wait: Duration?, // the longest each message, and the end, is waited for, from when `next` is called
+  // Told, each time this is about to wait, what for: -1 for a message to start, or the request to end, and a message's size once its prefix
+  // has come, so the transport can say how long that may take.
+  waiting: mutable fn(int),
   var held: Bytes,
   var at: int,
   pieces: MutList<Bytes>,
   var arrived: int,
 }
 
-fn requests<T>(take: mutable fn(): Result<Bytes?, Failed>, read: fn(Bytes): Result<T, BadMessage>, call: Call): Requests<T> {
-  return Requests { take, read, maxMessage: call.maxMessage, wait: call.wait, held: Bytes(""), at: 0, pieces: MutList.empty(), arrived: 0 }
+fn requests<T>(take: mutable fn(): Result<Bytes?, Failed>, read: fn(Bytes): Result<T, BadMessage>, call: Call, waiting: mutable fn(int)): Requests<T> {
+  return Requests { take, read, maxMessage: call.maxMessage, waiting, held: Bytes(""), at: 0, pieces: MutList.empty(), arrived: 0 }
 }
 
 // How many messages a request that streams has, when its body comes as `pieces`, or why it's wrong, as `Requests` reads it.
@@ -766,7 +766,7 @@ test pub fn messagesIn(pieces: List<Bytes>): Result<int, Failed> {
     return Ok(Some(pieces[i]))
   }
   let read: fn(Bytes): Result<int, BadMessage> = message => Ok(message.length)
-  let r = requests(take, read, Call.new([]))
+  let r = requests(take, read, Call.new([]), _ => {})
   var count = 0
   while let _ = try r.next() { count += 1 }
   return Ok(count)
@@ -776,7 +776,7 @@ test pub fn messagesIn(pieces: List<Bytes>): Result<int, Failed> {
 // that takes longer than the server waits for it, and a request cut short are the `Err`, with the status the call then ends with if the
 // handler returns it with `try`.
 pub fn Requests.next(self): Result<T?, Failed> {
-  var stop: Cancel? = None // made when this has to wait, and kept until the message has all come
+  var told = -2 // what `waiting` was last told on this call
   while true {
     var need = 5
     let at = self.at
@@ -805,23 +805,17 @@ pub fn Requests.next(self): Result<T?, Failed> {
       self.arrived = 0
       continue
     }
-    if stop == None, let w = self.wait { stop = Some(Cancel.after(w)) }
-    let piece = (try takenBy(self.take, stop)) else {
+    let waitingFor = if left >= 5 { need - 5 } else { -1 }
+    if waitingFor != told {
+      told = waitingFor
+      self.waiting(waitingFor)
+    }
+    let piece = (try self.take()) else {
       if left + self.arrived > 0 { return Err(Failed { status: .Internal, message: "the request ended part way through a message" }) }
       return Ok(None)
     }
     self.pieces.push(piece)
     self.arrived += piece.length
-  }
-}
-
-// The next piece of a request, by `stop` if there is one. Apart from `Requests`, so a program has one of it whatever its messages are.
-fn takenBy(take: mutable fn(): Result<Bytes?, Failed>, stop: Cancel?): Result<Bytes?, Failed> {
-  let deadline = stop else { return take() }
-  return match deadline.run(take) {
-    Ok(piece) => Ok(piece)
-    Err(Cancelled { .. }) => Err(Failed { status: .DeadlineExceeded, message: "the request's next message took too long" })
-    Err(failed: Failed) => Err(failed)
   }
 }
 
@@ -858,7 +852,7 @@ pub type Service = { name: string, methods: List<Method> }
 
 // One rpc of a service, by its name in the `.proto`, as one of `serveUnary`, `serveStreamed`, `serveCollected` and `serveDuplex` makes it, and
 // whether its request streams.
-pub opaque type Method = { pub name: string, streams: bool, run: fn(Call, mutable fn(): Result<Bytes?, Failed>, fn(Bytes)): Failed? }
+pub opaque type Method = { pub name: string, streams: bool, run: fn(Call, mutable fn(): Result<Bytes?, Failed>, fn(Bytes), mutable fn(int)): Failed? }
 
 // Whether the rpc's request streams, so a server's transport can hold one that doesn't to its one message.
 pub fn Method.$streams(self): bool { return self.streams }
@@ -901,9 +895,9 @@ fn whatFailed<E>(why: E): string {
 fn cutShort<T>(value: T): string { return debug(value, depth: 3, items: 10, chars: 100, total: 1000) }
 
 // How a method ends: `None` for OK, or the status of the handler's error, `Internal` after a panic, `Cancelled`, or `DeadlineExceeded`.
-pub fn Method.$serve(self, call: Call, take: mutable fn(): Result<Bytes?, Failed>, put: fn(Bytes)): Failed? {
+pub fn Method.$serve(self, call: Call, take: mutable fn(): Result<Bytes?, Failed>, put: fn(Bytes), waiting: mutable fn(int)): Failed? {
   let run = self.run
-  let ended = match catchPanic(() => call.cancel.run(() => Ok(run(call, take, put)))) {
+  let ended = match catchPanic(() => call.cancel.run(() => Ok(run(call, take, put, waiting)))) {
     Ok(Ok(failed)) => failed
     Ok(Err(Cancelled { timedOut })) => Some(stoppedBy(timedOut))
     Err(_) => Some(Failed { status: .Internal, message: "the handler panicked" })
@@ -914,8 +908,8 @@ pub fn Method.$serve(self, call: Call, take: mutable fn(): Result<Bytes?, Failed
 // What each method is created with, in the code `grpc.service` generates: the rpc's name, how its request is decoded and its reply
 // encoded, and the handler. A unary rpc's handler takes the request and returns the reply.
 pub fn serveUnary<Req, Rep, E>(name: string, read: fn(Bytes): Result<Req, BadMessage>, write: fn(Rep): Bytes, handle: fn(Req, Call): Result<Rep, E>): Method {
-  return Method { name, streams: false, run: (call, take, put) => {
-    let request = match only(requests(take, read, call)) {
+  return Method { name, streams: false, run: (call, take, put, waiting) => {
+    let request = match only(requests(take, read, call, waiting)) {
       Ok(request) => request
       Err(failed) => return Some(failed)
     }
@@ -931,8 +925,8 @@ pub fn serveUnary<Req, Rep, E>(name: string, read: fn(Bytes): Result<Req, BadMes
 
 // An rpc whose reply streams: the handler takes the request and sends each reply to a `Writer`.
 pub fn serveStreamed<Req, Rep, E>(name: string, read: fn(Bytes): Result<Req, BadMessage>, write: fn(Rep): Bytes, handle: fn(Req, Writer<Rep>, Call): Result<void, E>): Method {
-  return Method { name, streams: false, run: (call, take, put) => {
-    let request = match only(requests(take, read, call)) {
+  return Method { name, streams: false, run: (call, take, put, waiting) => {
+    let request = match only(requests(take, read, call, waiting)) {
       Ok(request) => request
       Err(failed) => return Some(failed)
     }
@@ -945,7 +939,7 @@ pub fn serveStreamed<Req, Rep, E>(name: string, read: fn(Bytes): Result<Req, Bad
 
 // An rpc whose request streams: the handler reads each message from a `Requests` and returns the one reply.
 pub fn serveCollected<Req, Rep, E>(name: string, read: fn(Bytes): Result<Req, BadMessage>, write: fn(Rep): Bytes, handle: fn(Requests<Req>, Call): Result<Rep, E>): Method {
-  return Method { name, streams: true, run: (call, take, put) => match handle(requests(take, read, call), call) {
+  return Method { name, streams: true, run: (call, take, put, waiting) => match handle(requests(take, read, call, waiting), call) {
     Ok(reply) => {
       put(framed(write(reply)))
       None
@@ -956,7 +950,7 @@ pub fn serveCollected<Req, Rep, E>(name: string, read: fn(Bytes): Result<Req, Ba
 
 // An rpc that streams both ways: the handler reads from a `Requests` and sends to a `Writer`, in any order, both at once over HTTP/2.
 pub fn serveDuplex<Req, Rep, E>(name: string, read: fn(Bytes): Result<Req, BadMessage>, write: fn(Rep): Bytes, handle: fn(Requests<Req>, Writer<Rep>, Call): Result<void, E>): Method {
-  return Method { name, streams: true, run: (call, take, put) => match handle(requests(take, read, call), Writer { put, encode: write }, call) {
+  return Method { name, streams: true, run: (call, take, put, waiting) => match handle(requests(take, read, call, waiting), Writer { put, encode: write }, call) {
     Ok(_) => None
     Err(why) => Some(endingFor(why, name))
   } }

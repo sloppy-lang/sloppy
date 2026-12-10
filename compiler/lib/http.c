@@ -2968,6 +2968,7 @@ struct HttpMultipart {
     /* A body read as it is, for `Incoming`, from any task of its handler's: http.slop ends it when the handler returns. How long a piece may take, or 0 for `readTimeout`. */
     bool raw;
     int64_t wait_ms;
+    bool paced, paced_long; /* for gRPC: what `sl_http_in_pace` has been told of a request that doesn't stream */
 };
 
 static int mp_fail(HttpMultipart *m, int kind, int limit, int64_t most, const char *why) {
@@ -3611,10 +3612,35 @@ bool sl_http_answering_h2(int64_t serial) {
     return c && c->h2s;
 }
 
-/* The server's `readTimeout` for the connection answering this request, in milliseconds, or 0 if it's gone. */
-int64_t sl_http_read_timeout_ms(int64_t serial) {
-    HttpConn *c = answering(serial);
-    return c ? c->read_timeout_ms : 0;
+/* How long what's still to come of a gRPC request has, from now, as its reader is about to wait for `size`: -1 for a message to start or the
+ * request to end, a message's size once its prefix has come, or -2 for all of a request that streams, read to its end at once, which has
+ * `other_ms`. A request that doesn't stream, `once`, has `readTimeout` for all of it, as any body has, or `other_ms`, an upload's time, once
+ * its message is seen to be longer than `maxBody`. One that streams has `gap_ms` between messages, or `readTimeout` if that's 0, and each
+ * message the time a body of its size has. Each piece has `readTimeout`, or the gap if that's longer while one is waited on. Once the time
+ * has passed, the reader has failed as timed out, and stays so. */
+void sl_http_in_pace(HttpMultipart *m, int64_t size, bool once, int64_t gap_ms, int64_t other_ms) {
+    HttpConn *c = m->c;
+    if (!c) return;
+    const int64_t read = c->read_timeout_ms;
+    const int64_t gap = gap_ms > 0 ? gap_ms : read;
+    const bool longer = size >= 0 && size > c->max_body - 5;
+    if (once) {
+        if (!m->paced) {
+            m->paced = true;
+            m->deadline = sl_deadline_ms(read);
+            m->wait_ms = read;
+        }
+        if (longer && !m->paced_long) {
+            m->paced_long = true;
+            m->deadline = sl_deadline_ms(other_ms);
+        }
+    } else if (size < 0) {
+        m->deadline = sl_deadline_ms(size == -2 ? other_ms : gap);
+        m->wait_ms = gap > read ? gap : read;
+    } else {
+        m->deadline = sl_deadline_ms(longer ? other_ms : read);
+        m->wait_ms = read;
+    }
 }
 
 static void json_string(SlBuilder *b, const SlString *text);

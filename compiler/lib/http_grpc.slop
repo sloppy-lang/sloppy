@@ -8,23 +8,29 @@ import std/tasks { Atom }
 //
 // gRPC needs HTTP/2, so the app is served with `.http2()`, with TLS or without. An rpc the service doesn't have returns `Unimplemented`.
 // `maxMessage` is the most one message of a request can be, in bytes, as gRPC's own 4 MiB is; a longer one ends the call `ResourceExhausted`.
-// A request that doesn't stream is its one message. `messageWait` is the longest each message of a request, and its end, is waited for, the
-// server's `readTimeout` if not given; one that takes longer ends the call `DeadlineExceeded`. Over HTTP/1.1 a request is read to its end
-// before its method runs, and one that streams has `streamTime` for all of it. A program whose callers keep a stream open, and send on it
-// now and then, raises these for the service whose rpcs stream:
+//
+// A message has as long to arrive as a body does: one of `maxBody` or less, with its five bytes of prefix, has the server's `readTimeout`
+// for all of it, as any route's body has, which at the defaults is a MiB in 10 s, about 105 KB a second; a longer one has `readTimeout` for
+// each piece of it and five minutes for all of it, as an `upload` has. A request that doesn't stream is its one message and its end, all of
+// it in that time. One that streams is waited on for `messageWait` between its messages, the server's `readTimeout` if not given, and
+// for its end; each message, once its prefix has come, has the time a body of its size has. One that takes longer ends the call
+// `DeadlineExceeded`. A program whose callers keep a stream open and quiet raises `messageWait` for the service whose rpcs stream, which
+// changes nothing for its rpcs that don't:
 //
 //   http.app().grpc(chat.serveChat(Chat {}), messageWait: Duration.hours(1))
 //
-// Neither is held to `maxBody`.
-pub fn App.grpc(self, service: grpcWire.Service, maxMessage: int = 4194304, messageWait: Duration? = None, streamTime: Duration = Duration.minutes(5)): App {
-  let waits = GrpcWaits { message: messageWait, stream: streamTime }
+// Over HTTP/1.1, where a client sends all of its request before it reads, a request that streams is read to its end before its method runs,
+// and has `streamTime` and `streamBytes` for all of it, four messages of `maxMessage` if not given; more ends the call `ResourceExhausted`.
+// Each of the three has to be more than nothing, or this panics.
+pub fn App.grpc(self, service: grpcWire.Service, maxMessage: int = 4194304, messageWait: Duration? = None, streamTime: Duration = Duration.minutes(5), streamBytes: int? = None): App {
+  let bounds = grpcBounds(maxMessage, messageWait, streamTime, streamBytes)
   var app = self
-  for method in service.methods { app = app.grpcMethod("/${service.name}/${method.name}", method, maxMessage, waits) }
+  for method in service.methods { app = app.grpcMethod("/${service.name}/${method.name}", method, bounds) }
   return app.route("POST", "/${service.name}/*", _ => grpcAnswer([("grpc-status", "12"), ("grpc-message", "the server has no such method")]))
 }
 
-pub fn Api.grpc(self, service: grpcWire.Service, maxMessage: int = 4194304, messageWait: Duration? = None, streamTime: Duration = Duration.minutes(5)): Api<Ctx> { // `App.grpc`
-  return self with { app: self.app.grpc(service, maxMessage: maxMessage, messageWait: messageWait, streamTime: streamTime) }
+pub fn Api.grpc(self, service: grpcWire.Service, maxMessage: int = 4194304, messageWait: Duration? = None, streamTime: Duration = Duration.minutes(5), streamBytes: int? = None): Api<Ctx> { // `App.grpc`
+  return self with { app: self.app.grpc(service, maxMessage: maxMessage, messageWait: messageWait, streamTime: streamTime, streamBytes: streamBytes) }
 }
 
 // The routes `grpc` adds, which answer gRPC-Web too, so a page in a browser can call the service with `fetch`, over HTTP/1.1 or HTTP/2:
@@ -36,8 +42,8 @@ pub fn Api.grpc(self, service: grpcWire.Service, maxMessage: int = 4194304, mess
 // A request whose `content-type` is `application/grpc-web` or `application/grpc-web+proto` has its messages as bytes. One whose
 // `content-type` is `application/grpc-web-text` or `application/grpc-web-text+proto` has them in base64. The reply is of the same kind, with
 // its status and the trailers' metadata in one more message after the others. A reply with no messages has them in its head instead.
-// Statuses, metadata, `maxMessage`, `messageWait` and `streamTime` are as `grpc` has them, and a request of any other `content-type` gets the
-// response `grpc` gives it.
+// Statuses, metadata, `maxMessage`, `messageWait`, `streamTime` and `streamBytes` are as `grpc` has them, and a request of any other
+// `content-type` gets the response `grpc` gives it.
 // Over HTTP/1.1 each call ends its connection.
 //
 // A page on another site needs a `cors` before this, as nothing is open by itself. Under one, a page can also send `x-grpc-web`,
@@ -46,12 +52,12 @@ pub fn Api.grpc(self, service: grpcWire.Service, maxMessage: int = 4194304, mess
 //
 // A browser can't stream a request, so a page can only call unary rpcs and those whose replies stream. Another client can call the rest by
 // sending every message at once, and over HTTP/2 one that streams its request can call one both ways.
-pub fn App.grpcWeb(self, service: grpcWire.Service, maxMessage: int = 4194304, messageWait: Duration? = None, streamTime: Duration = Duration.minutes(5)): App {
-  let waits = GrpcWaits { message: messageWait, stream: streamTime }
+pub fn App.grpcWeb(self, service: grpcWire.Service, maxMessage: int = 4194304, messageWait: Duration? = None, streamTime: Duration = Duration.minutes(5), streamBytes: int? = None): App {
+  let bounds = grpcBounds(maxMessage, messageWait, streamTime, streamBytes)
   let policy = self.policy
   let cors = if let rules = policy.cors { Some(rules.widened(["x-grpc-web", "x-user-agent", "grpc-timeout"], "grpc-status, grpc-message, grpc-status-details-bin")) } else { None }
   var app = self with { policy: policy with { cors } }
-  for method in service.methods { app = app.grpcWebMethod("/${service.name}/${method.name}", method, maxMessage, waits, cors) }
+  for method in service.methods { app = app.grpcWebMethod("/${service.name}/${method.name}", method, bounds, cors) }
   let missing: Handler = request => {
     let lines = [("grpc-status", "12"), ("grpc-message", "the server has no such method")]
     return if let kind = grpcWebKind(request.header("content-type")) { grpcWebHead(kind, lines) } else { grpcAnswer(lines) }
@@ -59,8 +65,8 @@ pub fn App.grpcWeb(self, service: grpcWire.Service, maxMessage: int = 4194304, m
   return app.route("POST", "/${service.name}/*", missing) with { policy }
 }
 
-pub fn Api.grpcWeb(self, service: grpcWire.Service, maxMessage: int = 4194304, messageWait: Duration? = None, streamTime: Duration = Duration.minutes(5)): Api<Ctx> { // `App.grpcWeb`
-  return self with { app: self.app.grpcWeb(service, maxMessage: maxMessage, messageWait: messageWait, streamTime: streamTime) }
+pub fn Api.grpcWeb(self, service: grpcWire.Service, maxMessage: int = 4194304, messageWait: Duration? = None, streamTime: Duration = Duration.minutes(5), streamBytes: int? = None): Api<Ctx> { // `App.grpcWeb`
+  return self with { app: self.app.grpcWeb(service, maxMessage: maxMessage, messageWait: messageWait, streamTime: streamTime, streamBytes: streamBytes) }
 }
 
 // What `grpc.health` needs from a check: its name, and why it failed, as a health route runs it.
@@ -99,26 +105,25 @@ fn grpcRefusal(request: Request): Response? {
   return None
 }
 
-fn App.grpcMethod(self, path: string, method: grpcWire.Method, maxMessage: int, waits: GrpcWaits): App {
+fn App.grpcMethod(self, path: string, method: grpcWire.Method, bounds: GrpcBounds): App {
   let once = !method.$streams()
   let taking: Handler = request => {
     if let refused = grpcRefusal(request) { return refused }
     let left = if let raw = request.header("grpc-timeout") { grpcWire.$timeout(raw.trim(ascii: true)) } else { None }
-    let wait = waits.message(request)
-    let call = grpcWire.Call.new(grpcMetadata(request), left: left, maxMessage: maxMessage, wait: Some(wait))
-    let limits = grpcLimits(once, 5 + grpcMost(maxMessage), wait)
+    let call = grpcWire.Call.new(grpcMetadata(request), left: left, maxMessage: bounds.maxMessage)
     let streams = sl_http_answering_h2(request.connection)
+    let limits = bounds.limits(once, streams, text: false)
     // Over HTTP/1.1, where a client sends all of its body before it reads, the body is read to its end first, as for `duplex`.
     let whole = if streams { request.bytes } else {
       let first = incomingOf(0, request, limits)
       defer sl_http_in_end(first.reader)
-      match waits.whole(once, wait, () => grpcWhole(first, maxMessage, once)) {
+      match grpcWhole(first, bounds, once) {
         Ok(all) => all
         Err(.Refused(failed)) => { return grpcAnswer(call.$ending(Some(failed))) }
         Err(.Unread(why)) => { return why.response() }
       }
     }
-    return runGrpc(request with { bytes: whole }, streams, call, method, limits, maxMessage) ?? grpcAnswer([])
+    return runGrpc(request with { bytes: whole }, streams, call, method, limits, bounds) ?? grpcAnswer([])
   }
   self.clearForUpload("POST", path, "grpc")
   return self.route("POST", path, taking).takingLarge("POST", path)
@@ -129,33 +134,45 @@ type GrpcUnread =
   | Refused(grpcWire.Failed)
   | Unread(ReceiveError)
 
-// What `grpc` and `grpcWeb` were given to wait for: each message, the server's `readTimeout` if `None`, and over HTTP/1.1, all of a request that
-// streams.
-type GrpcWaits = { message: Duration?, stream: Duration }
+// What `grpc` and `grpcWeb` were given, with the times in milliseconds: `maxMessage`, the wait between messages of a request that streams,
+// `gap`, or 0 for the server's `readTimeout`, and over HTTP/1.1, how long all of one can take, `whole`, and how many bytes it can be. `long`
+// is what a message over `maxBody` has for all of it, as an `upload` has.
+type GrpcBounds = { maxMessage: int, gap: int, whole: int, bytes: int, long: int }
 
-extern "http.h" checked { fn sl_http_read_timeout_ms(serial: int): int }
-
-// How long each message of this request is waited for.
-fn GrpcWaits.message(self, request: Request): Duration { return self.message ?? Duration.millis(sl_http_read_timeout_ms(request.connection)) }
-
-// A body over HTTP/1.1 read by `read`, which has `wait` for all of it if it's one message, `once`, and `stream` if it streams.
-fn GrpcWaits.whole(self, once: bool, wait: Duration, read: mutable fn(): Result<Bytes, GrpcUnread>): Result<Bytes, GrpcUnread> {
-  var out: Result<Bytes, GrpcUnread>? = None
-  // As `Requests.next` runs what it takes, so the program has one `run` for both.
-  let reading: mutable fn(): Result<Bytes?, grpcWire.Failed> = () => {
-    out = Some(read())
-    return Ok(None)
-  }
-  if let Err(_) = Cancel.after(if once { wait } else { self.stream }).run(reading) {
-    return Err(.Refused(grpcWire.Failed { status: .DeadlineExceeded, message: "the request took too long to arrive" }))
-  }
-  return out.expect("it was read")
+fn grpcBounds(maxMessage: int, messageWait: Duration?, streamTime: Duration, streamBytes: int?): GrpcBounds {
+  // A duration is more than nothing if it's at least a nanosecond, which is a millisecond rounded up.
+  let gap = if let w = messageWait { w.toMillis(rounding: .Ceil) } else { 0 }
+  if messageWait != None && gap < 1 { panic("`messageWait` has to be more than nothing") }
+  let whole = streamTime.toMillis(rounding: .Ceil)
+  if whole < 1 { panic("`streamTime` has to be more than nothing") }
+  let bytes = streamBytes ?? 4 * (5 + grpcMost(maxMessage))
+  if bytes < 1 { panic("`streamBytes` has to be at least 1") }
+  return GrpcBounds { maxMessage, gap, whole, bytes, long: UploadLimits {}.timeout.toMillis(rounding: .Ceil) }
 }
 
-// What a request's body is held to: each piece is waited for at most `wait`, and one that doesn't stream, `once`, is its one message, `most`
-// bytes with its prefix. One that streams is held to `maxMessage` one message at a time, rather than as one body.
-fn grpcLimits(once: bool, most: int, wait: Duration): ReceiveLimits {
-  return ReceiveLimits { maxTotal: if once { most } else { 9223372036854775807 }, wait: Some(wait) }
+extern "http.h" checked { fn sl_http_in_pace(reader: HttpMultipart, size: int, once: bool, gapMs: int, otherMs: int) }
+
+// What the body's reader is held to before it's told more: a request that doesn't stream, `once`, is one message with its prefix, which in
+// base64, `text`, is four characters for each three bytes of each, as the prefix and the message can each be padded. One that streams isn't
+// held as one body when it's read as its method asks, `streams`, over HTTP/2, as each message is; read to its end over HTTP/1.1, all of it
+// is, and in base64 its bytes are counted as they're read out of it.
+fn GrpcBounds.limits(self, once: bool, streams: bool, text: bool): ReceiveLimits {
+  let most = grpcMost(self.maxMessage)
+  let maxTotal = if once { if text { 8 + (most + 2) / 3 * 4 } else { 5 + most } } else if streams { 9223372036854775807 } else if text { 2 * self.bytes + 16 } else { self.bytes }
+  return ReceiveLimits { maxTotal, wait: None }
+}
+
+// What the reader of a request's body is told each time `Requests` is about to wait, as `sl_http_in_pace` takes it.
+fn GrpcBounds.telling(self, reader: HttpMultipart, once: bool): mutable fn(int) {
+  let gap = self.gap
+  let long = self.long
+  return size => sl_http_in_pace(reader, size, once, gap, long)
+}
+
+// The status a request that streams over HTTP/1.1 ends with when it's more than its route's `streamBytes`.
+let grpcOverstreamed = grpcWire.Failed {
+  status: .ResourceExhausted,
+  message: "a request that streams over HTTP/1.1 is read to its end before its rpc runs, and this is more than its route's `streamBytes`",
 }
 
 // The most a message can be, which is `maxMessage` up to what a prefix's four bytes can say.
@@ -173,11 +190,18 @@ fn grpcUnread(why: ReceiveError, maxMessage: int): grpcWire.Failed {
 
 // Why a body over HTTP/1.1 wasn't read: as a gRPC status, but for one cut short, which is HTTP's answer, as the client has gone or sent what
 // isn't HTTP.
-fn grpcNotWhole(why: ReceiveError, maxMessage: int): GrpcUnread {
+fn grpcNotWhole(why: ReceiveError, bounds: GrpcBounds, once: bool): GrpcUnread {
   return match why {
     .CutShort { .. } => .Unread(why)
-    _ => .Refused(grpcUnread(why, maxMessage))
+    .TooLarge { .. } => .Refused(if once { grpcWire.$overlong(bounds.maxMessage) } else { grpcOverstreamed })
+    .TimedOut => .Refused(grpcWire.Failed { status: .DeadlineExceeded, message: "the request took too long to arrive" })
   }
+}
+
+// The reader of a body read to its end over HTTP/1.1, told what it has for all of it: a request that doesn't stream as it would be for its
+// one message, here with -1 and then the message's size once its prefix is read, and one that streams `streamTime`, at once.
+fn GrpcBounds.whole(self, reader: HttpMultipart, once: bool, size: int) {
+  sl_http_in_pace(reader, if once { size } else { -2 }, once, self.gap, if once { self.long } else { self.whole })
 }
 
 // Where the next message's prefix starts in `all` once each prefix that has come from `next` on is looked at, so a message over `maxMessage`
@@ -195,26 +219,37 @@ fn grpcFramed(all: MutBytes, next: int, maxMessage: int, once: bool): Result<int
 }
 
 // A body read to its end, with each message's prefix looked at as it comes, so one over `maxMessage` is refused before the rest of it, and for
-// a request that doesn't stream, `once`, so is a second message.
-fn grpcWhole(body: Incoming, maxMessage: int, once: bool): Result<Bytes, GrpcUnread> {
+// a request that doesn't stream so is a second message, and the reader told how long it has once the message's size is known. One that
+// streams is refused once it's more than `streamBytes`.
+fn grpcWhole(body: Incoming, bounds: GrpcBounds, once: bool): Result<Bytes, GrpcUnread> {
+  bounds.whole(body.reader, once, -1)
   let all = MutBytes.empty()
   var next = 0 // where the next message's prefix starts
   while true {
     let piece = match body.read() {
       Ok(Some(piece)) => piece
       Ok(None) => break
-      Err(why) => return Err(grpcNotWhole(why, maxMessage))
+      Err(why) => return Err(grpcNotWhole(why, bounds, once))
     }
     all.pushAll(piece)
-    next = try grpcFramed(all, next, maxMessage, once)
+    try grpcSeen(all, next, bounds, once, body.reader)
+    next = try grpcFramed(all, next, bounds.maxMessage, once)
   }
   return Ok(all.freeze())
+}
+
+// What's to be done of `all` as it's read whole: the reader told the message's size the first time its prefix is all there, and a request
+// that streams refused once it's more than `streamBytes`.
+fn grpcSeen(all: MutBytes, next: int, bounds: GrpcBounds, once: bool, reader: HttpMultipart): Result<void, GrpcUnread> {
+  if once && next == 0 && all.length >= 5 { bounds.whole(reader, once: true, size: (all.at(1) << 24) + (all.at(2) << 16) + (all.at(3) << 8) + all.at(4)) }
+  if !once && all.length > bounds.bytes { return Err(.Refused(grpcOverstreamed)) }
+  return Ok()
 }
 
 // One call, as `runStream` runs an event stream: the method on a task of its own, which the caller going or resetting its stream
 // cancels, with its replies sent as they're made and its status in the trailers. A call that sent nothing is answered by the head the
 // returned response is, which has its status.
-fn runGrpc(request: Request, streams: bool, call: grpcWire.Call, method: grpcWire.Method, limits: ReceiveLimits, maxMessage: int): Response? {
+fn runGrpc(request: Request, streams: bool, call: grpcWire.Call, method: grpcWire.Method, limits: ReceiveLimits, bounds: GrpcBounds): Response? {
   let conn = sl_http_stream_open("Content-Type: application/grpc\r\n", request.connection)
   if conn == 0 { return Some(grpcAnswer([("grpc-status", "14"), ("grpc-message", "the request isn't on a connection")])) }
   let answer: Atom<Response?> = Atom.new(None)
@@ -226,7 +261,7 @@ fn runGrpc(request: Request, streams: bool, call: grpcWire.Call, method: grpcWir
       defer sl_http_in_end(body.reader)
       let take: mutable fn(): Result<Bytes?, grpcWire.Failed> = () => match body.read() {
         Ok(piece) => Ok(piece)
-        Err(why) => Err(grpcUnread(why, maxMessage))
+        Err(why) => Err(grpcUnread(why, bounds.maxMessage))
       }
       let put: fn(Bytes) = message => {
         if sl_http_stream_unsent(conn) {
@@ -235,7 +270,7 @@ fn runGrpc(request: Request, streams: bool, call: grpcWire.Call, method: grpcWir
         }
         sl_http_stream_write(conn, message)
       }
-      let ending = call.$ending(method.$serve(call, take, put))
+      let ending = call.$ending(method.$serve(call, take, put, bounds.telling(body.reader, !method.$streams())))
       if sl_http_stream_unsent(conn) {
         answer.set(Some(grpcAnswer(ending)))
       } else {
@@ -282,39 +317,37 @@ fn grpcWebRefusal(request: Request, kind: string): Response? {
 fn grpcWebSaid(request: Request): bool { return (request.header("content-type") ?? "").trim(ascii: true).lower(ascii: true).startsWith("application/grpc-web") }
 
 // A route for gRPC-Web's requests to the rpc, before the one `grpc` adds for the rest.
-fn App.grpcWebMethod(self, path: string, method: grpcWire.Method, maxMessage: int, waits: GrpcWaits, cors: Cors?): App {
+fn App.grpcWebMethod(self, path: string, method: grpcWire.Method, bounds: GrpcBounds, cors: Cors?): App {
   let once = !method.$streams()
-  let most = 5 + grpcMost(maxMessage)
   let taking: Handler = request => {
     let kind = grpcWebKind(request.header("content-type")) else {
       return status(.UnsupportedMediaType, "gRPC-Web is sent as protobuf, as application/grpc-web or application/grpc-web-text\n")
     }
     if let refused = grpcWebRefusal(request, kind) { return refused }
     let text = kind.startsWith("application/grpc-web-text")
-    let wait = waits.message(request)
-    // In base64, one message is four characters for each three bytes, with the last three padded.
-    let limits = grpcLimits(once, if text { (most + 2) / 3 * 4 } else { most }, wait)
-    let left = if let raw = request.header("grpc-timeout") { grpcWire.$timeout(raw.trim(ascii: true)) } else { None }
-    let call = grpcWire.Call.new(grpcMetadata(request).filter(line => line[0] != "x-grpc-web"), left: left, maxMessage: maxMessage, wait: Some(wait))
     let streams = sl_http_answering_h2(request.connection)
+    let limits = bounds.limits(once, streams, text)
+    let left = if let raw = request.header("grpc-timeout") { grpcWire.$timeout(raw.trim(ascii: true)) } else { None }
+    let call = grpcWire.Call.new(grpcMetadata(request).filter(line => line[0] != "x-grpc-web"), left: left, maxMessage: bounds.maxMessage)
     // Over HTTP/1.1 the body is read to its end first, as for `grpc`, and out of base64 as it comes.
     let whole = if streams { request.bytes } else {
       let first = incomingOf(0, request, limits)
       defer sl_http_in_end(first.reader)
-      match waits.whole(once, wait, () => grpcWebWhole(first, maxMessage, text, once)) {
+      match grpcWebWhole(first, bounds, once, text) {
         Ok(all) => all
         Err(.Refused(failed)) => { return grpcWebHead(kind, call.$ending(Some(failed))) }
         Err(.Unread(why)) => { return why.response() }
       }
     }
-    return runGrpcWeb(request with { bytes: whole }, kind, cors, streams, call, method, limits, maxMessage) ?? grpcWebHead(kind, [])
+    return runGrpcWeb(request with { bytes: whole }, kind, cors, streams, call, method, limits, bounds) ?? grpcWebHead(kind, [])
   }
   self.clearForUpload("POST", path, "grpc")
-  return self.route("POST", path, taking).lastTaking(Some(grpcWebSaid)).takingLarge("POST", path).grpcMethod(path, method, maxMessage, waits)
+  return self.route("POST", path, taking).lastTaking(Some(grpcWebSaid)).takingLarge("POST", path).grpcMethod(path, method, bounds)
 }
 
 // `grpcWhole` for gRPC-Web, whose body is in base64 when `text` says so.
-fn grpcWebWhole(body: Incoming, maxMessage: int, text: bool, once: bool): Result<Bytes, GrpcUnread> {
+fn grpcWebWhole(body: Incoming, bounds: GrpcBounds, once: bool, text: bool): Result<Bytes, GrpcUnread> {
+  bounds.whole(body.reader, once, -1)
   let all = MutBytes.empty()
   let unbased = Unbased { held: Bytes("") }
   var next = 0
@@ -322,7 +355,7 @@ fn grpcWebWhole(body: Incoming, maxMessage: int, text: bool, once: bool): Result
     let piece = match body.read() {
       Ok(Some(piece)) => piece
       Ok(None) => break
-      Err(why) => return Err(grpcNotWhole(why, maxMessage))
+      Err(why) => return Err(grpcNotWhole(why, bounds, once))
     }
     if !text {
       all.pushAll(piece)
@@ -332,7 +365,8 @@ fn grpcWebWhole(body: Incoming, maxMessage: int, text: bool, once: bool): Result
         Err(failed) => return Err(.Refused(failed))
       }
     }
-    next = try grpcFramed(all, next, maxMessage, once)
+    try grpcSeen(all, next, bounds, once, body.reader)
+    next = try grpcFramed(all, next, bounds.maxMessage, once)
   }
   match unbased.end() {
     Ok(bytes) => all.pushAll(bytes)
@@ -390,7 +424,7 @@ fn Unbased.end(self): Result<Bytes, grpcWire.Failed> {
 
 // `runGrpc` for gRPC-Web: each message goes in the body as it's made, in base64 for a request in base64, and the status and the trailers'
 // metadata go after them as one more message, marked 0x80, as gRPC-Web has no trailers of HTTP's own.
-fn runGrpcWeb(request: Request, kind: string, cors: Cors?, streams: bool, call: grpcWire.Call, method: grpcWire.Method, limits: ReceiveLimits, maxMessage: int): Response? {
+fn runGrpcWeb(request: Request, kind: string, cors: Cors?, streams: bool, call: grpcWire.Call, method: grpcWire.Method, limits: ReceiveLimits, bounds: GrpcBounds): Response? {
   let head = "Content-Type: ${kind}\r\n${corsLines(cors, request)}"
   let text = kind.startsWith("application/grpc-web-text")
   let conn = sl_http_stream_open(head, request.connection)
@@ -409,7 +443,7 @@ fn runGrpcWeb(request: Request, kind: string, cors: Cors?, streams: bool, call: 
         let piece = match body.read() {
           Ok(Some(piece)) => piece
           Ok(None) => return if unbase && !unbased.held.isEmpty() { Ok(Some(try unbased.end())) } else { Ok(None) }
-          Err(why) => return Err(grpcUnread(why, maxMessage))
+          Err(why) => return Err(grpcUnread(why, bounds.maxMessage))
         }
         return if unbase { Ok(Some(try unbased.take(piece))) } else { Ok(Some(piece)) }
       }
@@ -421,7 +455,7 @@ fn runGrpcWeb(request: Request, kind: string, cors: Cors?, streams: bool, call: 
         }
         send(message)
       }
-      let ending = call.$ending(method.$serve(call, take, put))
+      let ending = call.$ending(method.$serve(call, take, put, bounds.telling(body.reader, !method.$streams())))
       if sl_http_stream_unsent(conn) {
         answer.set(Some(grpcWebHead(kind, ending)))
       } else {
