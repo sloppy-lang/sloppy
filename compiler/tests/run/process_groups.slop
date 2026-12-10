@@ -24,7 +24,11 @@ fn goneSoon(pid: int): bool {
 fn leaves(): Result<int> {
   let parent = try process.start(sh("sleep 30 >/dev/null & echo $!"), group: true)
   let pid = (parent.readLine() ?? "").toInt() ?? 0
-  print("left behind: ${parent.wait()} ${alive(pid)}")
+  let code = parent.wait()
+  print("left behind: ${code} ${alive(pid)}")
+  // A value goes after its last use, and the `Child` takes its group with it, so it's used once more here. When `wait` was its last use, the grandchild was
+  // killed before it was asked about, and said it was there only until what adopts orphans had reaped it, which on a busy machine it sometimes had.
+  let _ = parent.pid()
   return Ok(pid)
 }
 
