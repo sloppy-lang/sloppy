@@ -803,6 +803,8 @@ fn waiting(t: Tally, at: Places) {
   fetch.closeIdle()
   toldOfAnother(t, at)
   fetch.closeIdle()
+  openedUnread(t, at)
+  fetch.closeIdle()
   partlyTakenBack(t, at)
   fetch.closeIdle()
   refusedKeepsItsPlace(t, at)
@@ -1188,6 +1190,75 @@ fn toldOfAnother(t: Tally, at: Places) {
   let _ = debug(first)
   let _ = debug(second)
   let _ = debug(ending)
+}
+
+// One connection with an event stream whose task reads it, and a streamed body held by another task, with one waiting behind them, which parks, as
+// there's nothing else to read. Then the task holding the body sends a body made a piece at a time, which goes on a new connection that allows one
+// stream, as all that's on the first is endless or its own, and makes its next piece only once the one waiting is done, or 3 s have gone by. Meanwhile
+// nobody reads that connection, and once the gate opens its server raises its limit: the one waiting has to have been told to read it when the stream
+// was opened.
+fn openedUnread(t: Tally, at: Places) {
+  let client = fetch.client(tls: at.ca, timeout: Duration.seconds(5))
+  let ready: Channel<bool> = Channel.bounded(1)
+  let go: Channel<bool> = Channel.bounded(1)
+  let sent: Channel<bool> = Channel.bounded(1)
+  let finished: Channel<bool> = Channel.bounded(1)
+  let told: Channel<bool> = Channel.bounded(1)
+  let made: Channel<string> = Channel.bounded(1)
+  let read: Channel<string> = Channel.bounded(1)
+  let waited: Channel<Late> = Channel.bounded(1)
+  let stop = Cancel.new()
+  var raised = 0
+  scope s {
+    s.spawn(() => {
+      // Reading the connection, for an event that never comes, until it's cancelled.
+      let got = stop.run(() => {
+        let events = client.eventStream("${at.few}/events")
+        let _ = events.next()
+        ready.send(true)
+        let _ = events.next()
+        return Ok("read on")
+      })
+      read.send(if got.isErr() { "read until it was cancelled" } else { "read on" })
+    })
+    let _ = ready.recv()
+    s.spawn(() => {
+      let mine = held(client, "${at.few}/hold-after-head")
+      ready.send(true)
+      let _ = go.recv()
+      let pieces = fetch.fromPieces(out => {
+        out.send("first")
+        sent.send(true)
+        told.send(match finished.recvWithin(Duration.seconds(3)) {
+          .Item(_) => true
+          _ => false
+        })
+        out.send("last")
+        return Ok()
+      })
+      made.send(kindOf(client.send("POST", "${at.few}/raise-at-gate/2", body: pieces)))
+      let _ = debug(mine)
+    })
+    let _ = ready.recv()
+    s.spawn(() => {
+      waited.send(timedAt(() => kindOf(client.get("${at.few}/slow/0"))))
+      finished.send(true)
+    })
+    sleep(Duration.millis(0))
+    let _ = client.get("${at.good}/few-limit/1")
+    let asked = seen(at, "asked")
+    go.send(true)
+    let _ = sent.recv()
+    if seen(at, "asked", atLeast: asked + 1) < 0 { t.check("the body made in pieces came", good: false) }
+    raised = openGate(at)
+    let w = waited.recv() ?? Late { got: "nothing", took: 0 }
+    let first = told.recv() ?? false
+    let u = made.recv() ?? "nothing"
+    t.check("one waiting while a body made in pieces goes on a connection nobody reads hears it take another stream, before the next piece", w.got.startsWith("200 conn=") && w.got == u && first && w.took - raised < 1500, shown: "${w.got} ${w.took - raised} ms after, the body's ${u}, ${if first { "before" } else { "only after" }} the next piece")
+    stop.cancel()
+  }
+  t.same("and the event stream beside them was read all along", read.recv() ?? "", "read until it was cancelled")
+  let _ = client.get("${at.good}/few-limit/2")
 }
 
 // The limit raised to four and brought back to three in one read, with two waiting: one of the two places kept for them is taken back, and the one that

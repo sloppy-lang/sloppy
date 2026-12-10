@@ -73,6 +73,7 @@ typedef struct Slot {
     int64_t window; /* what this may still send on it */
     size_t received, head_size;
     bool answering, no_updates, went_away;
+    bool ended; /* the client has sent all it's sending on it */
     bool counted; /* as one of what's open, which it stops being just before its answer ends, as that's when a client will think so */
     /* A slot is free once its `id` is 0, which it is from just before its stream's end is written (see `ended`): a client can start another stream as soon as
      * it has that end, and the slot is there for it. */
@@ -977,6 +978,23 @@ static void answer(Conn *c, uint32_t stream, const char *method, const char *pat
         }
         pthread_mutex_unlock(&counts);
         say(c, stream, "told %d", told);
+    } else if (sscanf(path, "/raise-at-gate/%d", &limit) == 1) {
+        /* Begun as soon as it's asked, as what it's sent is still coming: once the gate opens, SETTINGS with another limit on streams for this connection, and
+         * the answer once the client has sent all of it. */
+        const bool came = wait_as("g0", since);
+        limit_coming(c, limit);
+        uint8_t setting[6];
+        h2_write_setting(setting, H2_SET_MAX_STREAMS, (uint32_t)limit);
+        frame(c, 6, H2_SETTINGS, 0, 0, setting, 6);
+        for (int waited = 0; waited < 1000; waited++) {
+            pthread_mutex_lock(&c->state);
+            const Slot *s = slot_of(c, stream);
+            const bool all_in = !s || s->ended;
+            pthread_mutex_unlock(&c->state);
+            if (all_in || c->gone) break;
+            pause_ms(10);
+        }
+        say_conn(c, stream, since, came);
     } else if (strcmp(path, "/ping-few") == 0) {
         /* A PING to each `few` connection there is now, which only a client reading that connection acknowledges, in `heard`. */
         int told = 0;
@@ -1583,8 +1601,12 @@ static void *serve(void *arg) {
                 if (strcmp(s->path, "/deafen") == 0 || (strcmp(s->path, "/early-answer-deaf") == 0 && ++c->asked_deaf == 2)) c->deaf_until = INT64_MAX;
                 if (sscanf(s->path, "/pause-reading/%d", &pause) == 1) c->deaf_until = now_ms() + pause;
                 /* Something to say before a body's all in, or with no interest in one. */
+                s->ended = ends;
                 if (ends && s->live) s->live->ended = true;
-                if (ends || s->live || strncmp(s->path, "/early-answer", 13) == 0 || strcmp(s->path, "/no-read") == 0 || strcmp(s->path, "/deafen") == 0) start_answer(c, s);
+                if (ends || s->live || strncmp(s->path, "/early-answer", 13) == 0 || strcmp(s->path, "/no-read") == 0 || strcmp(s->path, "/deafen") == 0 ||
+                    strncmp(s->path, "/raise-at-gate/", 15) == 0) {
+                    start_answer(c, s);
+                }
                 pthread_mutex_unlock(&c->state);
                 /* What's already been read off the socket is still dealt with, which is as it would be. */
             } else if (f.type == H2_DATA) {
@@ -1605,6 +1627,7 @@ static void *serve(void *arg) {
                         pthread_mutex_unlock(&counts);
                     }
                     SHA256_Update(&s->hash, payload, f.length); /* nothing here pads its frames */
+                    if (f.flags & H2_END_STREAM) s->ended = true;
                     updates = !s->no_updates;
                     if (s->live) {
                         Live *live = s->live;

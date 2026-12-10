@@ -1701,6 +1701,9 @@ static void h2_open(FetchCall *c, FetchConn *base, int64_t length) {
     send_head(h, s, length);
     /* A new connection's other places, or one back from the idle list, for those waiting on the place's other connections. */
     if (s->id == 1 || was_idle) hand_out(h);
+    /* A body made a piece at a time goes back to the program that makes it, which doesn't read the connection meanwhile: if nobody does, it's offered to
+     * whoever's waiting, as a place can come free on it. */
+    if (c->pushing && busy.waiting && !h->reader) pass_reading(h);
 }
 
 /*
