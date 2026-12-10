@@ -801,6 +801,8 @@ fn waiting(t: Tally, at: Places) {
   fetch.closeIdle()
   bothLeaving(t, at)
   fetch.closeIdle()
+  toldOfAnother(t, at)
+  fetch.closeIdle()
   partlyTakenBack(t, at)
   fetch.closeIdle()
   refusedKeepsItsPlace(t, at)
@@ -1130,6 +1132,61 @@ fn bothLeaving(t: Tally, at: Places) {
   t.same("the two cancelled", "${reader.recv() ?? ""}, ${parked.recv() ?? ""}", "cancelled, cancelled")
   t.check("leave the other connection to the third, which has the place as soon as it's free", third.got.startsWith("200 conn=") && third.took - opened < 1500, shown: "${third.got} ${third.took - opened} ms after the gate")
   let _ = debug(first)
+  let _ = debug(ending)
+}
+
+// Three connections: one with two event streams nobody reads, one with an event stream nobody reads beside another whose task reads it event by event,
+// and one that allows one stream, with a request that never ends, whose task reads it. One waiting behind that request reads the first, as its own has a
+// reader. Then the task reading events stops, so nobody reads the second either, and the one waiting has to be told, though it's reading another: the
+// event stream there that nobody reads ends at the gate, and the place it leaves has to be heard.
+fn toldOfAnother(t: Tally, at: Places) {
+  let patient = fetch.client(tls: at.ca, timeout: Duration.seconds(5))
+  let first = endless(patient, "${at.few}/events")
+  let second = endless(patient, "${at.few}/events")
+  let ending = endless(patient, "${at.few}/events-end/g0")
+  let reading: Channel<bool> = Channel.bounded(1)
+  let stopReading: Channel<bool> = Channel.bounded(1)
+  let stopped: Channel<bool> = Channel.bounded(1)
+  let done: Channel<bool> = Channel.bounded(1)
+  let last: Channel<Late> = Channel.bounded(1)
+  let stop = Cancel.new()
+  var opened = 0
+  scope s {
+    s.spawn(() => {
+      let events = endless(patient, "${at.few}/events-drip")
+      reading.send(true)
+      var going = true
+      while going {
+        going = match stopReading.recvWithin(Duration.nanos(0)) {
+          .Item(_) => false
+          _ => true
+        }
+        if going { let _ = events.next() }
+      }
+      stopped.send(true)
+      let _ = done.recvWithin(Duration.seconds(4))
+      let _ = debug(events)
+    })
+    let _ = reading.recv()
+    // A connection that allows one stream, for the request that never ends.
+    let _ = patient.get("${at.good}/few-limit/1")
+    let asked = seen(at, "asked")
+    s.spawn(() => { let _ = stop.run(() => Ok(kindOf(patient.get("${at.few}/hold")))) })
+    if seen(at, "asked", atLeast: asked + 1) < 0 { t.check("a request that never ends came", good: false) }
+    s.spawn(() => last.send(timedAt(() => kindOf(patient.get("${at.few}/slow/0")))))
+    sleep(Duration.millis(0))
+    stopReading.send(true)
+    let _ = stopped.recv()
+    sleep(Duration.millis(0))
+    opened = openGate(at)
+    let waited = last.recv() ?? Late { got: "nothing", took: 0 }
+    t.check("one reading another connection is told of one that nobody reads any more, and hears its place there", waited.got.startsWith("200 conn=") && waited.took - opened < 1500, shown: "${waited.got} ${waited.took - opened} ms after the gate")
+    done.send(true)
+    stop.cancel()
+  }
+  let _ = patient.get("${at.good}/few-limit/2")
+  let _ = debug(first)
+  let _ = debug(second)
   let _ = debug(ending)
 }
 

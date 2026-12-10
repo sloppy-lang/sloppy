@@ -1137,7 +1137,10 @@ static void pass_reading(H2Conn *h) {
             return;
         }
     }
+    /* Nobody here: one waiting on another connection to the same place reads it, one that's parked if there is one, or else one reading something else,
+     * which looks again. */
     if (!busy.waiting || !unheard(h)) return;
+    FetchCall *reading = NULL;
     for (H2Conn *o = busy.first; o; o = o->next) {
         if (o == h || !o->queue || !same_conn_place(o, h)) continue;
         for (FetchCall *c = o->queue; c; c = c->next_waiting) {
@@ -1145,8 +1148,10 @@ static void pass_reading(H2Conn *h) {
                 wake(&c->waiter);
                 return;
             }
+            if (!reading && c->reads) reading = c;
         }
     }
+    if (reading) rouse(reading);
 }
 
 /* Until this stream has something the task waiting at `w` was waiting for. Whoever finds nobody reading does it, for everyone. */

@@ -1156,6 +1156,15 @@ static void answer(Conn *c, uint32_t stream, const char *method, const char *pat
         head_only(c, stream, since, true, false);
         frame(c, 8, H2_PING, 0, 0, "headping", 8);
         hold(c);
+    } else if (strcmp(path, "/events-drip") == 0) {
+        /* An event stream with an event every 20 ms, as long as the client stays. */
+        field(b, ":status", "200");
+        field(b, "content-type", "text/event-stream");
+        bool going = headers(c, stream, b, false);
+        while (going) {
+            going = data(c, stream, "data: x\n\n", 9, false);
+            pause_ms(20);
+        }
     } else if (strcmp(path, "/drip") == 0) {
         field(b, ":status", "200");
         headers(c, stream, b, false);
