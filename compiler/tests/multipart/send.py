@@ -8,6 +8,7 @@ only part of it. A response is printed as its status, then its body on the next 
                                      response they all gave, or the first cut that gave another
     send.py stop PORT FILE N         the first N bytes of the body, then hangs up. Says nothing
     send.py hold PORT FILE N         the first N bytes of the body, then waits for the response
+    send.py cut PORT FILE N          the head, the first N bytes of the body and the rest, with 0.3 s between, and the response
     send.py twice PORT FILE          the file, its response, and then the same again on that connection, or `closed` if the server ended it
     send.py pipelined PORT FILE      the file twice in one write, and both responses
     send.py flood PORT PATH BOUNDARY a file part that goes on for 2 GiB of zeros, sent as fast as it's taken until there's a response, which is printed
@@ -138,6 +139,9 @@ def main():
         c.send(head + body[:int(sys.argv[4])])
         print(c.response())
         c.close()
+    elif mode == "cut":
+        at = int(sys.argv[4])
+        print(ask(port, [head, body[:at], body[at:]], pause=0.3))
     elif mode == "twice":
         c = Connection(port)
         c.send(request)

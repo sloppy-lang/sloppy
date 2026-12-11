@@ -1,6 +1,6 @@
 // Upload routes for tests/multipart/test.sh. The first argument is a directory to move files into, and the second is where saved files are put before that.
 // It prints `port N` for the plain routes, `stream N` for the same routes on a server that reads no body itself, so every one is read from its connection as it
-// arrives, and `typed N` for the typed ones. With a certificate and its key as the third and fourth arguments, it prints `tls N` for the plain routes over TLS.
+// arrives, `held N` for them on a server whose maxBody of 64 MiB has it read a body whole before the route runs, and `typed N` for the typed ones. With a certificate and its key as the third and fourth arguments, it prints `tls N` for the plain routes over TLS.
 import std/http
 import std/openapi
 import std/tasks { Atom }
@@ -124,6 +124,11 @@ fn main(args: List<string>): Result<void> {
       return part.name
     }, limits: big)
     .upload("/slowly", (req, form) => counted(form), limits: big with { timeout: Duration.millis(300) })
+    // Reads nothing for half a second, so what's sent by then is there all at once when it starts.
+    .upload("/late", (req, form) => {
+      sleep(Duration.millis(500))
+      return counted(form)
+    }, limits: big)
     .upload("/put", (req, form) => listed(form), limits: http.UploadLimits { dir: Some(temporary) }, method: "PUT")
     .upload("/refuse", (req, form) => http.status(.Forbidden, "not you"), limits: big)
     .get("/waiting", _ => "${waiting.get()}")
@@ -161,6 +166,9 @@ fn main(args: List<string>): Result<void> {
     let limits = http.defaultLimits() with { maxBody: 65536, readTimeout: Duration.seconds(2), drainTimeout: Duration.millis(300) }
     serving.spawn(() => {
       let _ = app.withLimits(limits with { maxBody: 0 }).listen("127.0.0.1", 0, ready: Some(server => print("stream ${server.port}")))
+    })
+    serving.spawn(() => {
+      let _ = app.withLimits(limits with { maxBody: 67108864 }).listen("127.0.0.1", 0, ready: Some(server => print("held ${server.port}")))
     })
     if let cert = args.get(2), let key = args.get(3) {
       serving.spawn(() => {

@@ -3117,12 +3117,14 @@ static int mp_piece(HttpMultipart *m, const char **at, size_t *len, size_t most)
             }
         }
         if (kind == MP_IS_CONTENT) {
+            /* Only as far as a boundary that starts within `most` reaches: a part that's all here would otherwise be searched to its end for each run given out. */
+            const size_t looked = most > 0 && most < have && have - most >= n ? most + (n - 1) : have;
             size_t safe, from = 0;
             for (;;) {
-                const char *hit = mp_find(d + from, have - from, m->delim, n);
+                const char *hit = mp_find(d + from, looked - from, m->delim, n);
                 if (!hit) {
                     /* The last of it could be the start of a boundary, but not what's been looked at and found to be content. */
-                    const size_t sure = have >= n ? have - (n - 1) : 0;
+                    const size_t sure = looked >= n ? looked - (n - 1) : 0;
                     safe = from > sure ? from : sure;
                     break;
                 }

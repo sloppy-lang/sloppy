@@ -39,16 +39,17 @@ start_server() { # which build
     : >"$work/out"
     "$1" "$work/kept" "$work/tmp" "$work/cert.pem" "$work/key.pem" >"$work/out" 2>"$work/err" &
     pid=$!
-    port= stream= typed= tls=
+    port= stream= held= typed= tls=
     for _ in $(seq 1 1500); do
         port=$(sed -n 's/^port //p' "$work/out")
         stream=$(sed -n 's/^stream //p' "$work/out")
+        held=$(sed -n 's/^held //p' "$work/out")
         typed=$(sed -n 's/^typed //p' "$work/out")
         tls=$(sed -n 's/^tls //p' "$work/out")
-        [ -n "$port" ] && [ -n "$stream" ] && [ -n "$typed" ] && [ -n "$tls" ] && break
+        [ -n "$port" ] && [ -n "$stream" ] && [ -n "$held" ] && [ -n "$typed" ] && [ -n "$tls" ] && break
         sleep 0.01
     done
-    if [ -z "$port" ] || [ -z "$stream" ] || [ -z "$typed" ] || [ -z "$tls" ]; then
+    if [ -z "$port" ] || [ -z "$stream" ] || [ -z "$held" ] || [ -z "$typed" ] || [ -z "$tls" ]; then
         fail "the server didn't start"
         cat "$work/err"
         exit 1
@@ -199,6 +200,34 @@ checks() { # which build these are of
     fi
     check "and is what was sent" cmp -s "$work/like.content" "$work/kept/0"
     rm -f "$work"/kept/*
+    # The same lines, 32 MiB of them, to a server whose maxBody has it hold the whole body before the route reads it 64 KiB at a time: each run is searched as
+    # far as it goes, not to the part's end, which made this 4.6 s of a server built with --release.
+    {
+        printf -- '--%s\r\nContent-Disposition: form-data; name="f"; filename="like"\r\n\r\n' "$B"
+        python3 -I -c 'import sys; sys.stdout.buffer.write(b"\r\n--XyZq" * 4194304)'
+        printf -- '\r\n--%s--\r\n' "$B"
+    } >"$work/held"
+    request /count "$TYPE" "$work/held"
+    rm -f "$work/held"
+    if [ -r "/proc/$pid/stat" ]; then
+        spent=$(cpu)
+        is "32 MiB of them held in memory is read a run at a time" $'200\nf 33554432 pieces' "$(sent whole "$held")"
+        spent=$(($(cpu) - spent))
+        check "in time that grows with its size: $spent hundredths of a second of the server's" [ "$spent" -lt 150 ]
+    else
+        is "32 MiB of them held in memory is read a run at a time" $'200\nf 33554432 pieces' "$(sent whole "$held")"
+    fi
+    rm -f "$work/request"
+    # A run is searched only as far as what's there: here, read as it arrives, the route starts reading when 64 KiB and two bytes of the part have come in
+    # one go, the last four the start of the boundary, and the rest of it hasn't. 64 KiB can't go out, as the boundary starts inside it; what's sure goes,
+    # and the rest waits for more. A search that ran on past what's there would look at whatever the buffer held before, and give out the boundary's start.
+    {
+        printf -- '--%s\r\nContent-Disposition: form-data; name="f"; filename="f"\r\n\r\n' "$B"
+        head -c 65534 /dev/zero | tr '\0' x
+        printf -- '\r\n--%s--\r\n' "$B"
+    } >"$work/body"
+    request /late "$TYPE" "$work/body"
+    is "a boundary that starts inside the 64 KiB a read gives out, not all of it there yet" $'200\nf 65534 pieces' "$(sent cut "$stream" $((65 + 65534 + 4)))" # the part's head is 65 bytes
     is "a body that keeps coming as fast as it's read still has only its route's time" $'408\n{"type":"about:blank","title":"Request Timeout","status":408,"code":"upload_timed_out"}' "$(python3 -I tests/multipart/send.py flood "$port" /slowly "$B")"
     nothing_left "those"
 

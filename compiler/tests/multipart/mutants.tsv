@@ -13,7 +13,9 @@ saved_files_are_left	compiler/lib/http.c	for (int64_t i = 0; i < m->saved; i++) 
 any_route_is_left_a_long_body	compiler/lib/http.c	if (!found) return false;	if (false) return false;
 control_characters_in_a_part_header	compiler/lib/http.c	if ((ch < 0x20 && ch != '\t') || ch == 0x7f) wrong = MP_CONTROL;	if (false) wrong = MP_CONTROL;
 two_names_and_the_last_wins	compiler/lib/http.c	if (m->name) wrong = MP_TWO_NAMES;	if (false) wrong = MP_TWO_NAMES;
-a_boundary_split_between_reads_is_missed	compiler/lib/http.c	have >= n ? have - (n - 1) : 0	have
+a_boundary_split_between_reads_is_missed	compiler/lib/http.c	looked >= n ? looked - (n - 1) : 0	looked
+a_part_in_memory_is_searched_to_its_end_for_each_run	compiler/lib/http.c	? most + (n - 1) : have;	? have : have;
+a_search_runs_past_what_is_there_when_the_rest_is_short	compiler/lib/http.c	most < have && have - most >= n ? most + (n - 1) : have;	most < have ? most + (n - 1) : have;
 a_line_that_starts_like_a_boundary_is_refused	compiler/lib/http.c	if (q == p && d[p] != '\r' && d[p] != '-') return MP_IS_CONTENT;	if (q == p && d[p] != '\r' && d[p] != '-') return mp_fail(m, MP_MALFORMED, 0, 0, MP_AFTER_BOUNDARY);
 saved_files_anyone_can_read	compiler/lib/http.c	O_NOFOLLOW, 0600);	O_NOFOLLOW, 0644);
 fetch_writes_a_quote_in_a_name_as_it_is	compiler/lib/fetch.slop	fn quoted(text: string): string { return text.replace("\\", "\\\\").replace("\"", "\\\"") }	fn quoted(text: string): string { return text }
