@@ -1882,7 +1882,6 @@ fn versionChooser(v: Versioning, same: List<VersionedRoute>): Handler {
   }
 }
 
-
 fn sentResponse(reply: Reply): Response? {
   return match reply {
     r: Response => Some(r)
@@ -2362,7 +2361,6 @@ pub fn Api.eventStream<Event: Marshal = string, Path: Marshal = void, Query: Mar
   return self.placed("GET", pattern, streamed).collectingRoute(told, self.placing("GET", pattern))
 }
 
-
 pub fn Group.eventStream<Event: Marshal = string, Path: Marshal = void, Query: Marshal = void, E>(self, pattern: string, handler: fn(Req<Ctx, void, Path, Query>, Stream<Event>): Result<void, E>): Group<Ctx> { // `Api.eventStream`
   let full = if pattern == "/" && !self.prefix.isEmpty() { self.prefix } else { "${self.prefix}${pattern}" }
   return self with { api: self.api.eventStream<Event, Path, Query>(full, handler) }
@@ -2545,8 +2543,6 @@ fn Api.framed<Item, Path: Marshal, Query: Marshal, E>(self, pattern: string, han
     return answered
   })
 }
-
-
 
 pub fn Group.jsonArray<Item: Marshal, Path: Marshal = void, Query: Marshal = void, E>(self, pattern: string, handler: fn(Req<Ctx, void, Path, Query>, Rows<Item>): Result<void, E>, encodings: List<Encoding> = []): Group<Ctx> { // `Api.jsonArray`
   let full = if pattern == "/" && !self.prefix.isEmpty() { self.prefix } else { "${self.prefix}${pattern}" }
@@ -3157,7 +3153,6 @@ pub fn Api.webSocket<In: Marshal = string, Out: Marshal = string, Path: Marshal 
   return self.placed("GET", pattern, opened).collectingRoute(told, self.placing("GET", pattern))
 }
 
-
 pub fn Group.webSocket<In: Marshal = string, Out: Marshal = string, Path: Marshal = void, Query: Marshal = void, E>(self, pattern: string, handler: fn(Req<Ctx, void, Path, Query>, WebSocket<In, Out>): Result<void, E>, origins: List<string> = [], protocols: List<string> = []): Group<Ctx> { // `Api.webSocket`
   let full = if pattern == "/" && !self.prefix.isEmpty() { self.prefix } else { "${self.prefix}${pattern}" }
   return self with { api: self.api.webSocket<In, Out, Path, Query>(full, handler, origins: origins, protocols: protocols) }
@@ -3668,7 +3663,6 @@ fn Api.takingAll(self, method: string, patterns: List<string>): Api<Ctx> {
   for each in patterns { app = app.takingLarge(method, each) }
   return self with { app }
 }
-
 
 pub fn Group.upload<Body: Marshal, Path: Marshal = void, Query: Marshal = void, R: Marshal, E>(self, pattern: string, handler: fn(Req<Ctx, Body, Path, Query>): Result<R, E>, limits: UploadLimits = UploadLimits {}, method: string = "POST"): Group<Ctx> { // `Api.upload`
   let full = if pattern == "/" && !self.prefix.isEmpty() { self.prefix } else { "${self.prefix}${pattern}" }
