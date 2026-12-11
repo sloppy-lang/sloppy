@@ -3,8 +3,8 @@ import std/tasks { Atom, Cancel }
 import std/time
 
 // A health route's checks, asked by many callers at once in whichever order the seed runs them: they run once between them, and each caller gets that run's
-// answer. A caller that runs out of time while it waits leaves the rest theirs, and one that runs out while it's running them leaves one that waits to run them
-// again. A failure goes to every caller that waited, and like an answer that passed it's given again for `reuse`, a second unless told, from when its run began,
+// answer. A caller that runs out of time while it waits leaves the rest theirs, and one that runs out while it's running them finishes them first, so the answer
+// is kept for the rest and the next caller. A failure goes to every caller that waited, and like an answer that passed it's given again for `reuse`, a second unless told, from when its run began,
 // so callers that keep asking while it fails don't run it any more often than while it passes. With no `reuse` each caller that comes alone runs them.
 
 // A check of something that takes 300 ms to answer, counting how many times it's been asked, and failing while `well` says so.
@@ -63,7 +63,7 @@ sim test "a caller that runs out of time while it waits leaves the run to the re
   assert impatient.get() == "it ran out of time" && ok == 9 && runs.get() == 1
 }
 
-sim test "a caller that runs out of time while it runs the check leaves it to one that waits" {
+sim test "a caller that runs out of time while it runs the check finishes it for the rest" {
   let runs = Atom.new(0)
   let well = Atom.new(true)
   let app = http.app().health("/readyz", checks: [http.check("db", () => asking(runs, well))])
@@ -81,7 +81,27 @@ sim test "a caller that runs out of time while it runs the check leaves it to on
   var ok = 0
   while let code = said.recv() { if code == 200 { ok += 1 } }
   print("${impatient.get()}, ${ok} answered 200, ran ${runs.get()}")
-  assert impatient.get() == "it ran out of time" && ok == 9 && runs.get() == 2
+  // It finishes the run, and then it may be answered before its cancel takes effect, as nothing after the run waits.
+  assert (impatient.get() == "it ran out of time" || impatient.get() == "answered 200") && ok == 9 && runs.get() == 1
+}
+
+sim test "a caller whose time runs out before the check ends, asking again and again, runs it once a second" {
+  let runs = Atom.new(0)
+  let app = http.app().health("/readyz", checks: [http.check("db", () => {
+    runs.update(n => n + 1)
+    sleep(Duration.millis(5))
+    return Ok()
+  })])
+  let ends = time.monotonic().totalNanos() + Duration.seconds(3).totalNanos()
+  var calls = 0
+  var outOfTime = 0
+  while time.monotonic().totalNanos() < ends {
+    calls += 1
+    if let Err(_) = Cancel.after(Duration.millis(2)).run(() => Ok(statusOf(app, "/readyz"))) { outOfTime += 1 }
+    sleep(Duration.millis(1))
+  }
+  print("${calls} calls, ${outOfTime} out of time, ran ${runs.get()}")
+  assert runs.get() <= 3
 }
 
 sim test "a failure goes to every caller that waited, is given again for a second, and then the check runs again" {

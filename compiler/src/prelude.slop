@@ -2978,6 +2978,56 @@ fn Atom.$changed(self, before: T, value: T, seen: int, shared: bool) {
   $atomReadDone(self.cell)
 }
 
+// What `$share` keeps: what the last run that finished gave, when it began, and how many have finished; and while one is going, what's closed when it's over.
+// `std/http`'s health routes and `std/grpc`'s health service each have one for a set of checks.
+type $Shared<T> = { last: T?, began: int, finished: int, running: Channel<bool>? }
+
+fn $shared<T>(): Atom<$Shared<T>> { return Atom.new($Shared { last: None, began: 0, finished: 0, running: None }) }
+
+// What `run` gives, however many ask at once: the first runs it and the rest wait for its answer, and that answer is given again for `keep` nanoseconds from when
+// its run began. `run` is given the last run's answer, if one has finished. A caller that's cancelled while it waits just leaves. One cancelled while it runs it
+// finishes the run first, so its answer is kept for the rest and the next caller, as `run` is bounded by what it runs, where leaving it unfinished let a caller
+// with a deadline shorter than the run start one for every call. So `run` only ever runs once at a time.
+fn $share<T>(state: Atom<$Shared<T>>, keep: int, run: fn(T?): T): T {
+  while true {
+    let now = $clockNanos()
+    let seen = state.get()
+    if let last = seen.last, now - seen.began < keep { return last }
+    // The state as it was, and a run of this caller's own if there was neither an answer to reuse nor a run going: it's the only one that makes a channel.
+    let was = state.modify(s => {
+      if s.last is Some(_) && now - s.began < keep || s.running is Some(_) { return (s, s) }
+      let done: Channel<bool> = Channel.bounded(1)
+      return (s with { running: Some(done) }, s)
+    })
+    if let last = was.last, now - was.began < keep { return last }
+    let going = was.running else { return $leadShared(state, now, run) }
+    let _ = going.recv()
+    let after = state.get()
+    if after.finished > was.finished, let last = after.last { return last }
+  }
+  panic("a loop with no way out ended")
+}
+
+// However the run ends, whoever's waiting is told, and the next caller doesn't wait for it. Only this clears `running`, so no other run can start before it has.
+// The run is a function of its own, as a `defer` is written out at each place a function can leave, and here there's one.
+fn $leadShared<T>(state: Atom<$Shared<T>>, began: int, run: fn(T?): T): T {
+  defer {
+    let was = state.modify(s => (s with { running: None }, s))
+    if let done = was.running { done.close() }
+  }
+  $runShared(state, began, run)
+  let made = state.get().last else { panic("a run that finished left no answer") } // nothing else changes it while this one's `running`
+  return made
+}
+
+// The run, in a `defer`, where a cancel of its caller waits for it to end, so it finishes and is kept however soon its caller stops waiting for it.
+fn $runShared<T>(state: Atom<$Shared<T>>, began: int, run: fn(T?): T) {
+  defer {
+    let made = run(state.get().last) // only this run changes `last` while it's going
+    let _ = state.modify(s => (s with { last: Some(made), began, finished: s.finished + 1 }, s))
+  }
+}
+
 // A number that every task and core can add to at once, as a count of hits or a total of bytes: `let hits = Counter.new()`, then `hits.add(1)` from anywhere,
 // and `hits.get()`. An add costs what a `get` costs, the one lock a reader takes and no function to call, and nothing at all while the counter hasn't gone to
 // another core. So it can be called from inside any `update`, of an `Atom`, an `Atom.leaf` or a `SharedMap`. Like an `Atom`, it's made once and captured or

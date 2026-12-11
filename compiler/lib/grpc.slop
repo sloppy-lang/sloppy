@@ -1023,14 +1023,27 @@ let SERVICE_UNKNOWN = 3
 // `[("billing.BillingService", [...])]`, or none, as `[("live", [])]` for a probe of liveness beside one of readiness. A name that's in neither
 // is `NotFound` to `Check`, and SERVICE_UNKNOWN to `Watch`. Nothing is registered by itself: a service is only known here if it's named.
 //
-// `Check` runs the checks each time it's called, at once, each in a task of its own, and `List` does for every name. `Watch` sends the
-// status at once and again whenever it changes, which it finds by running the checks every `every`. A check that starts or stops failing is
-// reported on standard error once.
-pub fn health<C = HealthCheck>(checks: List<C> = [], services: List<(string, List<C>)> = [], every: Duration = Duration.seconds(5)): Service {
+// A name's checks run at once, each in a task of its own, for `Check`, for `List`, which asks for every name, and for `Watch`, which sends the
+// status at once and again whenever it changes, asking every `every`. However many ask at once, they run once between them and each gets that
+// status, which is given again for `reuse` from when they began, as an `http` health route's answer is: whether they passed or not, so while
+// something they check is down they still run at most once per `reuse`, and it's seen to be back up to `reuse` later. A caller whose deadline
+// passes while it runs them finishes them, within each check's own timeout, so their answer is kept for the next, and a deadline shorter than the
+// checks can't start a run for every call. Once the program is asked to stop, they stop, so the server still stops within its `drainTimeout`. So any number of watchers and callers run a name's checks at most once a second by default, however
+// soon they give up. Checks that take longer than `reuse` are never given again: they run one
+// after another for as long as anyone asks. `Duration.seconds(0)` runs them for each call that comes alone. Less than zero panics. A check that
+// starts or stops failing is reported on standard error once.
+pub fn health<C = HealthCheck>(
+  checks: List<C> = [],
+  services: List<(string, List<C>)> = [],
+  every: Duration = Duration.seconds(5),
+  reuse: Duration = Duration.seconds(1),
+): Service {
+  if reuse.totalNanos() < 0 { panic("the health service has a `reuse` of less than nothing") }
+  let keep = reuse.totalNanos()
   // A list rather than a map, as there are a few at most, and a program that has no map pays nothing for one.
-  let all = [("", checks)].concat(services.filter(named => named[0] != ""))
-  let failing: Atom<List<string>> = Atom.new([])
-  let statusOf = (service: string) => if let named = all.find(named => named[0] == service) { healthOf(service, named[1], failing) } else { SERVICE_UNKNOWN }
+  // Each name's checks have a run of their own to share, whose answer is their status and the names of those failing.
+  let all = [("", checks)].concat(services.filter(named => named[0] != "")).map(named => (named[0], named[1], $shared<(int, List<string>)>()))
+  let statusOf = (service: string) => if let named = all.find(named => named[0] == service) { healthShared(service, named[1], named[2], keep) } else { SERVICE_UNKNOWN }
   // Each takes and gives bytes, read and written here, so the methods share their code with each other and with reflection's.
   let check = serveUnary<Bytes, Bytes, Failed>("Check", unread, unwritten, (request, call) => {
     let service = try healthAsked(request)
@@ -1067,27 +1080,33 @@ fn healthListed(statuses: List<(string, int)>): Bytes {
   return w.finish()
 }
 
-// How a service is, by its checks, with each that starts or stops failing said once.
-fn healthOf<C>(service: string, checks: List<C>, failing: Atom<List<string>>): int {
+// How a service is, by its checks run once for whoever asks at once and given again for `keep` nanoseconds: see `$share`.
+fn healthShared<C>(service: string, checks: List<C>, shared: Atom<$Shared<(int, List<string>)>>, keep: int): int {
   if checks.isEmpty() { return SERVING }
   if program.stopping() { return NOT_SERVING }
+  return $share(shared, keep, last => healthOf(service, checks, last))[0]
+}
+
+// How a service is by its checks, and which of them are failing, with each that starts or stops failing since the `last` run said once. It's asked
+// again here whether the program is stopping, for a caller that waited for a run that never finished.
+fn healthOf<C>(service: string, checks: List<C>, last: (int, List<string>)?): (int, List<string>) {
+  let was = if let (_, failing) = last { failing } else { List.empty<string>() }
+  if program.stopping() { return (NOT_SERVING, was) }
   let done: Channel<(string, string?)> = Channel.bounded(checks.length)
   scope s {
     for check in checks { s.spawn(() => done.send(outcomeOf(check))) }
   }
-  var healthy = true
+  var failing = List.empty<string>()
   for _ in checks {
     let (name, why) = done.recv() ?? ("", Some("it gave no answer"))
-    let key = "${service}\u{0}${name}"
-    let was = failing.modify(all => (if why == None { all.filter(k => k != key) } else if all.contains(key) { all } else { all.add(key) }, all.contains(key)))
     if let reason = why {
-      healthy = false
-      if !was { stderr.print("grpc: the health check `${name}` of `${service}` is failing: ${reason}") }
-    } else if was {
+      failing = failing.add(name)
+      if !was.contains(name) { stderr.print("grpc: the health check `${name}` of `${service}` is failing: ${reason}") }
+    } else if was.contains(name) {
       stderr.print("grpc: the health check `${name}` of `${service}` is passing again")
     }
   }
-  return if healthy { SERVING } else { NOT_SERVING }
+  return (if failing.isEmpty() { SERVING } else { NOT_SERVING }, failing)
 }
 
 // A message as its bytes, for a service that reads and writes its own.

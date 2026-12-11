@@ -2643,19 +2643,27 @@ pub type CheckResult: Marshal = { status: string, ms: int, error: string? }
 // A health route's response: `status` is `ok`, `failed` if any check isn't `ok`, or `stopping`, which runs no checks.
 pub type Health: Marshal = { status: string, checks: Map<string, CheckResult> }
 
-// What a route keeps between requests: which checks were failing; the answer of the last run that finished, when that run began, and how many have
-// finished; and while a run is going, what's closed when it's over.
-type HealthState = { failing: Set<string>, last: Response?, began: int, finished: int, running: Channel<bool>? }
-
+// A check stops at its timeout, and once the program is asked to stop: a run whose caller has gone is finished for the next caller, where that caller's going
+// can't stop it, and that mustn't keep the program from stopping within its `drainTimeout`.
 fn Check.outcome(self): CheckResult {
   let began = time.monotonic().totalNanos()
   let run = self.run
-  let ended = Cancel.after(self.timeout).run(() => catchPanic(() => run()))
+  let limit = Cancel.after(self.timeout)
+  var ended: Result<string?, Error | Cancelled> = Ok(None)
+  scope watching {
+    watching.spawn(() => { if program.waitForStop() { limit.cancel() } })
+    ended = limit.run(() => catchPanic(() => run()))
+    watching.cancel()
+  }
   let ms = (time.monotonic().totalNanos() - began) / 1000000
   return match ended {
     Ok(None) => CheckResult { status: "ok", ms, error: None }
     Ok(Some(why)) => CheckResult { status: "failed", ms, error: Some(why) }
-    Err(_: Cancelled) => CheckResult { status: "timed_out", ms, error: Some("it took longer than ${self.timeout.toShortString()}") }
+    Err(stopped: Cancelled) => if stopped.timedOut {
+      CheckResult { status: "timed_out", ms, error: Some("it took longer than ${self.timeout.toShortString()}") }
+    } else {
+      CheckResult { status: "failed", ms, error: Some("the program is stopping") }
+    }
     Err(panic: Error) => CheckResult { status: "panicked", ms, error: Some(panic.message) }
   }
 }
@@ -2703,63 +2711,34 @@ fn healthHandler(pattern: string, checks: List<Check>, detail: bool, reuse: Dura
   }
   if checks.isEmpty() { return _ => healthResponse("ok", []) }
   if reuse.totalNanos() < 0 { panic("the health route ${pattern} has a `reuse` of less than nothing") }
-  let state = Atom.new(HealthState { failing: Set.empty(), last: None, began: 0, finished: 0, running: None })
+  let shared: Atom<$Shared<(Response, Set<string>)>> = $shared()
   let keep = reuse.totalNanos()
-  return _ => {
-    // However many ask at once, the checks run once between them: the first runs them and the rest wait for its answer. A caller that's cancelled while it waits
-    // just leaves. One cancelled while it runs them leaves the rest no answer, and one of them runs them in its place.
-    while true {
-      // No checks run once it's stopping, since what they check may be closing too, and the answer is the same whatever they'd say.
-      if program.stopping() { return healthResponse("stopping", []) }
-      let now = time.monotonic().totalNanos()
-      let seen = state.get()
-      if let last = seen.last, now - seen.began < keep { return last }
-      // The state as it was, and a run of this caller's own if there was neither an answer to reuse nor a run going: it's the only one that makes a channel.
-      let was = state.modify(s => {
-        if s.last is Some(_) && now - s.began < keep || s.running is Some(_) { return (s, s) }
-        let done: Channel<bool> = Channel.bounded(1)
-        return (s with { running: Some(done) }, s)
-      })
-      if let last = was.last, now - was.began < keep { return last }
-      let run = was.running else { return leadHealth(pattern, checks, detail, state, now) }
-      let _ = run.recv()
-      let after = state.get()
-      if after.finished > was.finished, let last = after.last { return last }
-    }
-    panic("a loop with no way out ended")
-  }
+  let run = (last: (Response, Set<string>)?) => runHealth(pattern, checks, detail, last)
+  // However many ask at once, the checks run once between them, and the answer is given again for `reuse`: see `$share`.
+  return _ => if program.stopping() { healthResponse("stopping", []) } else { $share(shared, keep, run)[0] }
 }
 
-// Runs a route's checks for everyone who asks while they run. However it ends, whoever's waiting is told, and the next caller doesn't wait for it. Only this
-// clears `running`, so no other run can start before it has. It's apart from `runHealth` as a `defer` is written out at each place a function can leave, and
-// here there's one.
-fn leadHealth(pattern: string, checks: List<Check>, detail: bool, state: Atom<HealthState>, began: int): Response {
-  defer {
-    let was = state.modify(s => (s with { running: None }, s))
-    if let done = was.running { done.close() }
-  }
-  return runHealth(pattern, checks, detail, state, began)
-}
-
-// Runs a route's checks and keeps how they went, to be given again for `reuse` from when the run `began`, whether they passed or not.
-fn runHealth(pattern: string, checks: List<Check>, detail: bool, state: Atom<HealthState>, began: int): Response {
+// Runs a route's checks, for its answer and which of them are failing, and says which start or stop failing since the `last` run. No checks run once it's
+// stopping, since what they check may be closing too, and the answer is the same whatever they'd say. That's asked again here for a caller that waited for a
+// run that never finished.
+fn runHealth(pattern: string, checks: List<Check>, detail: bool, last: (Response, Set<string>)?): (Response, Set<string>) {
+  let was = if let (_, failing) = last { failing } else { Set.empty<string>() }
+  if program.stopping() { return (healthResponse("stopping", []), was) }
   let results = runChecks(checks)
-  var failing = Set.empty<string>()
+  var now = Set.empty<string>()
   var shown = List.empty<(string, jsonText.Value)>()
   for i, check in checks {
     let result = results[i]
-    if result.status != "ok" { failing = failing.add(check.name) }
+    if result.status != "ok" { now = now.add(check.name) }
     var fields = [("status", jsonText.Value.Text(result.status)), ("ms", jsonText.Value.number(result.ms))]
     if let why = result.error, detail { fields = fields.add(("error", jsonText.Value.Text(why))) }
     shown = shown.add((check.name, jsonText.Value.object(fields)))
   }
-  let response = healthResponse(if failing.length == 0 { "ok" } else { "failed" }, shown)
-  let was = state.modify(s => (s with { failing, last: Some(response), began, finished: s.finished + 1 }, s))
   for i, check in checks {
-    let bad = failing.has(check.name)
-    if bad != was.failing.has(check.name) { healthChanged(pattern, check.name, if bad { Some(results[i].error ?? results[i].status) } else { None }) }
+    let bad = now.has(check.name)
+    if bad != was.has(check.name) { healthChanged(pattern, check.name, if bad { Some(results[i].error ?? results[i].status) } else { None }) }
   }
-  return response
+  return (healthResponse(if now.length == 0 { "ok" } else { "failed" }, shown), now)
 }
 
 // A route that reports whether this program is healthy, as JSON: `{"status":"ok","checks":{"db":{"status":"ok","ms":2}}}`. A `HEAD` gets the same status with no
@@ -2775,10 +2754,12 @@ pub fn App.health(
   detail: bool = false,
   // How long an answer is given again, counted from when its checks began, so none is older than this. However many ask at once, the checks run once between
   // them and each gets that answer. A failing answer is given again too, so while something they check is down they still run at most once per `reuse`, and
-  // it's seen to be back up to `reuse` later. A second by default, the shortest period Kubernetes gives a probe, so a probe's answer is no older than its own
-  // period, and any number of other callers run them at most once a second. As it's counted from when they began, checks that take longer than `reuse` are never
-  // given again: they run one after another for as long as anyone asks, and each caller waits for the next run. `Duration.seconds(0)` runs them for each
-  // request, as leaving `reuse` out used to, though those that ask at once still share a run. Less than zero panics when a route with checks is added.
+  // it's seen to be back up to `reuse` later. A request that ends while its checks run, as its client goes, finishes them first, within each check's own
+  // timeout, so their answer is kept for the next, unless the program is stopping, when they stop too, within its `drainTimeout`. A second by default, the shortest period Kubernetes gives a probe, so a probe's answer is no older than its
+  // own period, and any number of other callers run them at most once a second, however soon they give up. As it's counted from when they began, checks that
+  // take longer than `reuse` are never given again: they run one after another for as long as anyone asks, and each caller waits for the next run.
+  // `Duration.seconds(0)` runs them for each request, as leaving `reuse` out used to, though those that ask at once still share a run. Less than zero panics
+  // when a route with checks is added.
   reuse: Duration = Duration.seconds(1),
   traced: bool = false, // whether a program that imports `otel` gets a span, metric and access log for it
 ): App {

@@ -1,0 +1,153 @@
+import std/grpc
+import std/http
+import std/collections { MutMap }
+import std/tasks { Atom, catchPanic }
+import std/time
+
+// gRPC's health service, asked by many at once over a network of the test's own, in whichever order the seed runs them: a name's checks run once between
+// callers and watchers that ask at once, and their status is given again for `reuse`, whether they passed or not. A caller whose deadline passes while it runs
+// them finishes them, so their answer is kept for the rest and the next caller, and one whose deadline is shorter than the checks still runs them once a second.
+
+// A check of something that takes 300 ms to answer, counting how many times it's been asked, and failing while `well` says so.
+fn asking(runs: Atom<int>, well: Atom<bool>): Result<void, Error> {
+  runs.update(n => n + 1)
+  sleep(Duration.millis(300))
+  if !well.get() { return Err(Error("down")) }
+  return Ok()
+}
+
+fn unread(bytes: Bytes): Result<Bytes, grpc.BadMessage> { return Ok(bytes) }
+
+// A `Check` of the whole server: its status, 1 for SERVING and 2 for NOT_SERVING, or what went wrong.
+fn check(conn: grpc.Connection): string {
+  return match grpc.unary(conn, "/grpc.health.v1.Health/Check", Bytes.new([]), unread) {
+    Ok(said) => if said.length == 2 { "${said.at(1)}" } else { "said ${said.length} bytes" }
+    Err(why) => "${why.status}"
+  }
+}
+
+// `n` Checks at once, and how many got each answer, as `1 x100`.
+fn together(conn: grpc.Connection, n: int): string {
+  let said: Channel<string> = Channel.bounded(n)
+  scope s {
+    for _ in 0..n { s.spawn(() => said.send(check(conn))) }
+  }
+  said.close()
+  let counts = MutMap.empty<string, int>()
+  while let answer = said.recv() { counts.put(answer, (counts.get(answer) ?? 0) + 1) }
+  return counts.keys().sorted().map(k => "${k} x${counts.get(k) ?? 0}").join(", ")
+}
+
+fn served(s: Scope, runs: Atom<int>, well: Atom<bool>): Result<string> {
+  let app = http.app().grpc(grpc.health(checks: [http.check("db", () => asking(runs, well))])).http2()
+  let port = (try app.start(s, "127.0.0.1", 0)).port
+  return Ok("http://127.0.0.1:${port}")
+}
+
+sim test "a hundred Checks at once run the checks once" {
+  let runs = Atom.new(0)
+  let well = Atom.new(true)
+  scope s {
+    let conn = grpc.connect(try served(s, runs, well))
+    let said = together(conn, 100)
+    print("${said}, ran ${runs.get()}")
+    assert said == "1 x100" && runs.get() == 1
+    s.cancel()
+  }
+}
+
+sim test "a failure goes to every caller at once, is given again for a second, and then the checks run again" {
+  let runs = Atom.new(0)
+  let well = Atom.new(false)
+  scope s {
+    let conn = grpc.connect(try served(s, runs, well))
+    let failed = together(conn, 50)
+    let ranOnce = runs.get()
+    well.set(true)
+    let kept = check(conn)
+    sleep(Duration.seconds(1))
+    let next = check(conn)
+    print("${failed}, ran ${ranOnce}; then ${kept}, and a second later ${next}, ran ${runs.get()}")
+    assert failed == "2 x50" && ranOnce == 1 && kept == "2" && next == "1" && runs.get() == 2
+    s.cancel()
+  }
+}
+
+sim test "a caller whose deadline passes while it runs the checks finishes them for the rest" {
+  let runs = Atom.new(0)
+  let well = Atom.new(true)
+  scope s {
+    let base = try served(s, runs, well)
+    let conn = grpc.connect(base)
+    let hasty = grpc.connect(base, timeout: Duration.millis(100))
+    let impatient: Atom<string> = Atom.new("")
+    let said: Channel<string> = Channel.bounded(9)
+    scope asking {
+      asking.spawn(() => impatient.set(check(hasty)))
+      sleep(Duration.millis(10)) // so the run is the hasty caller's
+      for _ in 0..9 { asking.spawn(() => said.send(check(conn))) }
+    }
+    said.close()
+    var serving = 0
+    while let answer = said.recv() { if answer == "1" { serving += 1 } }
+    print("${impatient.get()}, ${serving} SERVING, ran ${runs.get()}")
+    assert impatient.get() == "deadline exceeded" && serving == 9 && runs.get() == 1
+    s.cancel()
+  }
+}
+
+// A caller whose deadline, 2 ms, is shorter than its 5 ms check, calling again 20 ms after it's told, for 2.5 s: the checks still run once a second, where each call
+// started a run of its own that its deadline then cut short, and none was ever kept.
+sim test "a caller whose deadline is shorter than the checks still runs them once a second" {
+  let runs = Atom.new(0)
+  scope s {
+    let app = http.app().grpc(grpc.health(checks: [http.check("db", () => {
+      runs.update(n => n + 1)
+      sleep(Duration.millis(5))
+      return Ok()
+    })])).http2()
+    let port = (try app.start(s, "127.0.0.1", 0)).port
+    let hasty = grpc.connect("http://127.0.0.1:${port}", timeout: Duration.millis(2))
+    let ends = time.monotonic().totalNanos() + Duration.millis(2500).totalNanos()
+    var calls = 0
+    while time.monotonic().totalNanos() < ends {
+      calls += 1
+      let _ = check(hasty)
+      sleep(Duration.millis(20))
+    }
+    print("${calls} calls, ran ${runs.get()}")
+    assert runs.get() <= 3
+    s.cancel()
+  }
+}
+
+// Twenty watchers that start a quarter of a second apart, each asking every 5 s, for 11 s: one run a second at most between them, where each asking for
+// itself ran them 60 times.
+sim test "watchers share the checks' runs, at most one a second" {
+  let runs = Atom.new(0)
+  let well = Atom.new(true)
+  let heard = Atom.new(0)
+  scope s {
+    let conn = grpc.connect(try served(s, runs, well), timeout: Duration.seconds(60))
+    scope watching {
+      for i in 0..20 {
+        watching.spawn(() => {
+          sleep(Duration.millis(250 * i))
+          if let replies = grpc.streamed(conn, "/grpc.health.v1.Health/Watch", Bytes.new([]), unread) {
+            while replies.next() is Ok(Some(_)) { heard.update(n => n + 1) }
+          }
+        })
+      }
+      sleep(Duration.seconds(11))
+      watching.cancel()
+    }
+    print("${heard.get()} heard, ran ${runs.get()}")
+    assert heard.get() == 20 && runs.get() >= 5 && runs.get() <= 11
+    s.cancel()
+  }
+}
+
+test "a reuse of less than nothing panics when the service is made" {
+  assert catchPanic(() => grpc.health(checks: [http.check("db", () => Ok())], reuse: Duration.millis(-1))).isErr()
+  assert catchPanic(() => grpc.health(checks: [http.check("db", () => Ok())], reuse: Duration.seconds(0))).isOk()
+}
