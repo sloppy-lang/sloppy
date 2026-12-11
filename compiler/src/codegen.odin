@@ -3539,6 +3539,42 @@ could_be_both :: proc(held, iface: ^Type) -> bool {
 	return said
 }
 
+// Whether `p` asks a value held as an interface for another that no type of the program says both of, so no value takes it: what's in the arm isn't
+// written, and what only it calls isn't in the program, as an `http` server's error whose type isn't an `HttpError` and says where too is never asked
+// for its status. It's the arm's `if (0)`, with nothing in it.
+@(private = "file")
+asks_for_no_type :: proc(p: ^Pattern, t: ^Type) -> bool {
+	if _, typed := p.v.(Pat_Typed); !typed do return false
+	t := canon(t)
+	target := canon(mono(c.pattern_types[p]))
+	if !asking_for_interface(target, t) do return false
+	if t.kind != .Set do return held_as_interface(t) && !implements_here(t, target) && !could_be_both(t, target)
+	held := false
+	for m in t.members {
+		if implements_here(m, target) || could_be_both(m, target) do return false
+		held = held || held_as_interface(canon(m))
+	}
+	return held
+}
+
+// A `match` of a name whose arms before a `_` no value can take (`asks_for_no_type`) is that arm, so `match found { known: http.HttpError => ...,
+// _ => ... }` is the C of what's after the `_`, as it was before there was anything to ask.
+@(private = "file")
+settled_arm :: proc(v: Match_Expr) -> ^Expr {
+	if _, named := v.subject.v.(Ident); !named do return nil
+	t := canon(mono(v.subject.type))
+	skipped := false
+	for arm in v.arms {
+		if arm.guard == nil && asks_for_no_type(arm.pattern, t) {
+			skipped = true
+			continue
+		}
+		if _, wild := arm.pattern.v.(Pat_Wild); wild && arm.guard == nil && skipped do return arm.body
+		return nil
+	}
+	return nil
+}
+
 // C that has `name` hold what the value of the interface `held` at `place` holds, as a value of `iface`, if its type says that too: the same object,
 // retained, with its table for `iface`. `name` stays empty if it doesn't. See `held_as`.
 @(private = "file")
@@ -5064,6 +5100,10 @@ emit_discarded :: proc(e: ^Expr) {
 		emit_if(e, v, "", nil)
 		return
 	case Match_Expr:
+		if arm := settled_arm(v); arm != nil {
+			emit_branch(arm, "", nil)
+			return
+		}
 		emit_match(e, v, "", nil)
 		return
 	case Block_Expr:
@@ -6109,10 +6149,18 @@ gen_expr_value :: proc(e: ^Expr) -> string {
 		pend(result, ct)
 		return result
 	case Match_Expr:
+		arm := settled_arm(v)
+		if arm != nil {
+			if _, is_block := arm.v.(Block_Expr); !is_block do return value_as(arm, mono(e.type))
+		}
 		ct := ctype(mono(e.type))
 		result := local_name("t")
 		w("%s %s = %s;", ct.name, result, ct.zero)
-		emit_match(e, v, result, mono(e.type))
+		if arm != nil {
+			emit_branch(arm, result, mono(e.type))
+		} else {
+			emit_match(e, v, result, mono(e.type))
+		}
 		pend(result, ct)
 		return result
 	case Match_Type:
@@ -9742,6 +9790,10 @@ emit_match :: proc(e: ^Expr, v: Match_Expr, result: string, type: ^Type) {
 	push_frame()
 	subject := borrow(v.subject)
 	for arm, i in v.arms {
+		if asks_for_no_type(arm.pattern, subject_type) {
+			w("if (0) {{}}")
+			continue
+		}
 		w("if (%s) {{", pattern_test(arm.pattern, subject, subject_type))
 		push_frame()
 		emit_pattern_bindings(arm.pattern, subject, subject_type)

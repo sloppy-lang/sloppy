@@ -757,10 +757,10 @@ fn Writer.failures(self, shape: Shape, into: MutList<Answer>, held: bool, proble
     }
     Shape.Ref(id) => {
       let named = self.named(id)
-      // One that says where is a 400 with its problems. Anything else is a 500 with nothing of it, an `http.Answer` too, as that's what `http` sends
-      // for an `Err` that's neither.
+      // One that says where is a 400 with its problems, or its own status with them if it's an `HttpError` too. Anything else is a 500 with nothing of
+      // it, an `http.Answer` too, as that's what `http` sends for an `Err` that's neither.
       if implementsHttpError(named) {
-        self.httpErrors(id, named, into, held)
+        self.httpErrors(id, named, into, held, if saysWhere(named) { self.fieldsOf(problems) } else { [] })
       } else if saysWhere(named) {
         into.push(self.invalidRequest(problems))
       } else {
@@ -828,7 +828,8 @@ fn holdsAny(shape: Shape): bool {
 
 // `held` is whether the route also answers with a problem of any kind under `default`. An error here with neither a literal status nor a literal `code`
 // would be there beside it with nothing sent that says which of the two it is, so it's left to that one, and no schema is made for it.
-fn Writer.httpErrors(self, id: string, named: Named, into: MutList<Answer>, held: bool) {
+// `listed` is the `problems` a type that says where has before its own fields, which can't replace it, as they can't in what `http` sends.
+fn Writer.httpErrors(self, id: string, named: Named, into: MutList<Answer>, held: bool, listed: List<Field>) {
   let key = self.schemas.key(id)
   let add = (name: string, variant: string, fields: List<Field>, tagged: bool) => {
     let status = statusSaid(named, variant)
@@ -837,7 +838,8 @@ fn Writer.httpErrors(self, id: string, named: Named, into: MutList<Answer>, held
       into.push(self.anyError())
       return
     }
-    let schema = self.problem("${key}${name}Problem", named.doc, status, code, fields, tagged: if tagged { Some(variant) } else { None })
+    let kept = if listed.isEmpty() { fields } else { listed.concat(fields.filter(f => self.casing.spell(f.name) != "problems")) }
+    let schema = self.problem("${key}${name}Problem", named.doc, status, code, kept, tagged: if tagged { Some(variant) } else { None })
     into.push(Answer { status: status ?? "default", doc: code ?? "An error", kind: "application/problem+json", schema: Some(schema) })
   }
   match self.resolved(Shape.Ref(id)) {

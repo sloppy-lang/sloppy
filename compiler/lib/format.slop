@@ -145,8 +145,8 @@ pub fn FoundIn.of(problem: ProblemIn<Root>): FoundIn<Root> { return FoundIn { fo
 pub fn FoundIn.whole(comptime code: string, comptime message: string): FoundIn<Root> { return FoundIn { found: [ProblemIn { $at: [[]], code, message }] } }
 
 // What can say where in what was sent each thing wrong with it is, written out for whatever is to read it: `FoundIn` and `ProblemIn` are. An `http.api`
-// route answers an error that's one as a 400 that lists its problems as it lists decoding's, in that server's form, and a package of a program's own can
-// do the same for what it serves: `match why { found: format.SaysWhere => found.problems(pathForm: .Pointer, casing: .SnakeCase, unionTag: "kind") }`.
+// route answers an error that's one as a 400 that lists its problems as it lists decoding's, in that server's form, or with its own status if it's an
+// `http.HttpError` too, as a 409 at `email` for an email that's taken. A package of a program's own can do the same for what it serves: `match why { found: format.SaysWhere => found.problems(pathForm: .Pointer, casing: .SnakeCase, unionTag: "kind") }`.
 // What a `FoundIn` or a `ProblemIn` says is text written out where it was made, a rule's `else`, a `Refusal`'s or this library's own, and never a value. A type of a program's own that says it's one is answered with what its `problems` gives, which is that type's to keep: it's how to tell a client something worked out, said where the type is declared. `Problems` and `Problem` are plain records, so such a type can build them.
 pub interface SaysWhere {
   fn problems(self, pathForm: PathForm, casing: Casing, unionTag: string): Problems // each with its `fields` as `pathForm` writes a place, a field's name as `casing` spells it, and `unionTag` as the key that names a variant

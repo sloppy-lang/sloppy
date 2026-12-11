@@ -1,0 +1,70 @@
+// An error that says where and has its own status, in a document and in the client made from it: the 409 is documented with its `problems`, listed as
+// a 400's are, and the route's body can still be a 400. The client, made from `openapi_client_located.json`, written with
+// `sloppy run tests/run/openapi_client_located.slop tests/run/openapi_client_located.json`, reads the 409 with its problems.
+import std/fetch
+import std/format
+import std/http
+import std/json
+import std/openapi
+import std/fs
+
+let api = openapi.client("openapi_client_located.json")
+
+type NewUser: Marshal = { email: string }
+
+type EmailTaken: Marshal, http.HttpError, format.SaysWhere = {}
+fn EmailTaken.status(self): http.Status { return .Conflict }
+fn EmailTaken.code(self) { return "email_taken" }
+fn EmailTaken.problems(self, pathForm: format.PathForm, casing: format.Casing, unionTag: string): format.Problems {
+  return format.problemAt(@NewUser.email, "taken", "this email is already taken").problems(pathForm, casing, unionTag)
+}
+
+// Fields of its own beside its problems, and one called `problems` that a client never sees.
+type Busy: Marshal, http.HttpError, format.SaysWhere = { retryAfter: int, problems: int }
+fn Busy.status(self): http.Status { return .TooManyRequests }
+fn Busy.code(self) { return "busy" }
+fn Busy.problems(self, pathForm: format.PathForm, casing: format.Casing, unionTag: string): format.Problems {
+  return format.problemAt(@NewUser.email, "busy", "try again").problems(pathForm, casing, unionTag)
+}
+
+type Gone: Marshal, http.HttpError = {}
+fn Gone.status(self): http.Status { return .Gone }
+fn Gone.code(self) { return "gone" }
+
+fn create(user: NewUser): Result<string, EmailTaken | Busy | Gone> {
+  if user.email == "taken" { return Err(EmailTaken {}) }
+  if user.email == "busy" { return Err(Busy { retryAfter: 3, problems: 9 }) }
+  if user.email == "gone" { return Err(Gone {}) }
+  return Ok(user.email)
+}
+
+fn routes(): http.Api<void> {
+  return http.api(collect: openapi.collector()).post<Body = NewUser>("/users", req => create(req.body)).about(id: "create")
+}
+
+fn main(args: List<string>): Result<void> {
+  let served = routes()
+  let written = openapi.document(served, title: "Located", version: "1.0.0")
+  if let path = args.first() { return fs.writeText(path, written) }
+  let doc = json.parse(written).expect("it's JSON")
+  let responses = doc.get("paths")?.get("/users")?.get("post")?.get("responses") ?? .Null
+  print(json.write(responses.get("409") ?? .Null)) // expect: {"description":"email_taken","content":{"application/problem+json":{"schema":{"$ref":"#/components/schemas/EmailTakenProblem"}}}}
+  print(json.write(doc.get("components")?.get("schemas")?.get("EmailTakenProblem") ?? .Null))
+  // expect: {"allOf":[{"$ref":"#/components/schemas/ProblemDetails"},{"type":"object","properties":{"status":{"const":409},"code":{"const":"email_taken"},"problems":{"type":"array","items":{"$ref":"#/components/schemas/RequestProblem"}}},"required":["status","code","problems"]}]}
+  print(json.write(doc.get("components")?.get("schemas")?.get("BusyProblem") ?? .Null))
+  // expect: {"allOf":[{"$ref":"#/components/schemas/ProblemDetails"},{"type":"object","properties":{"status":{"const":429},"code":{"const":"busy"},"problems":{"type":"array","items":{"$ref":"#/components/schemas/RequestProblem"}},"retryAfter":{"type":"integer","format":"int64"}},"required":["status","code","problems","retryAfter"]}],"description":"Fields of its own beside its problems, and one called `problems` that a client never sees."}
+  // The body can still be wrong, which is a 400.
+  print("${responses.get("400") != None}") // expect: true
+  let server = http.bind("127.0.0.1", 0).expect("binding")
+  scope s {
+    s.spawn(() => served.app.serve(server))
+    let shop = api.Api { client: fetch.client(timeout: Duration.seconds(5)), base: "http://127.0.0.1:${server.port}" }
+    for email in ["fine", "taken", "busy", "gone"] { print(debug(shop.create(api.NewUser { email }))) }
+    // expect: Ok("fine")
+    // expect: Err(EmailTakenProblem(EmailTakenProblem { title: "Conflict", status: 409, code: "email_taken", problems: [RequestProblem { fields: ["email"], code: "taken", message: "this email is already taken", in: None }] }))
+    // expect: Err(BusyProblem(BusyProblem { title: "Too Many Requests", status: 429, code: "busy", problems: [RequestProblem { fields: ["email"], code: "busy", message: "try again", in: None }], retryAfter: 3 }))
+    // expect: Err(GoneProblem(GoneProblem { title: "Gone", status: 410, code: "gone" }))
+    server.stop()
+  }
+  return Ok()
+}

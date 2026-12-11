@@ -1,0 +1,96 @@
+// An error that says where and has a status of its own: a 409 for an email that's taken, at `email`. It's sent with its status, code and headers, as an
+// `HttpError` is, and its problems listed as a 400 lists them, in the server's form and in XML from a route that answers XML. Its fields go beside them
+// and can't replace any of them. Plain validation and decoding are still a 400, and a union's member is sent as its own kind.
+import std/format
+import std/http { Response }
+import std/json
+import std/xml
+
+type NewUser: Marshal = { email: string, displayName: string }
+
+type EmailTaken: Marshal, http.HttpError, format.SaysWhere = {}
+fn EmailTaken.status(self): http.Status { return .Conflict }
+fn EmailTaken.code(self) { return "email_taken" }
+fn EmailTaken.problems(self, pathForm: format.PathForm, casing: format.Casing, unionTag: string): format.Problems {
+  return format.problemAt(@NewUser.email, "taken", "this email is already taken").problems(pathForm, casing, unionTag)
+}
+
+// With a header, and fields of its own, one of which is called what the document's own are and doesn't replace them.
+type Busy: Marshal, http.HttpError, format.SaysWhere = { retryAfter: int, status: string, problems: int }
+fn Busy.status(self): http.Status { return .TooManyRequests }
+fn Busy.code(self) { return "busy" }
+fn Busy.headers(self) { return [("Retry-After", "${self.retryAfter}")] }
+fn Busy.problems(self, pathForm: format.PathForm, casing: format.Casing, unionTag: string): format.Problems {
+  return format.FoundIn.of(format.problemAt(@NewUser.displayName, "busy", "names are being given out; try again")).problems(pathForm, casing, unionTag)
+}
+
+type Gone: Marshal, http.HttpError = {}
+fn Gone.status(self): http.Status { return .Gone }
+fn Gone.code(self) { return "gone" }
+
+fn create(user: NewUser): Result<string, EmailTaken | Gone | format.FoundIn<NewUser>> {
+  if user.email == "taken@example.com" { return Err(EmailTaken {}) }
+  if user.email == "gone@example.com" { return Err(Gone {}) }
+  if !user.email.contains("@") { return Err(format.FoundIn.of(format.problemAt(@NewUser.email, "not_an_email", "this isn't an email address"))) }
+  return Ok(user.email)
+}
+
+type Made: Marshal = { email: string }
+
+fn made(user: NewUser): Result<Made, EmailTaken | Gone | format.FoundIn<NewUser>> {
+  let email = try create(user)
+  return Ok(Made { email })
+}
+
+// Held as an `HttpError`, it's asked whether it says where too, and does.
+fn held(user: NewUser): Result<string, http.HttpError> {
+  if user.email == "taken@example.com" {
+    let taken: http.HttpError = EmailTaken {}
+    return Err(taken)
+  }
+  return Err(Gone {})
+}
+
+fn show(r: Response): string { return "${r.status.code} ${r.headers.lines.split("\r\n").filter(line => !line.isEmpty()).join(" | ")} ${r.body.replace("\n", "")}" }
+
+fn post(app: http.App, path: string, body: string, accept: string = "application/json"): string {
+  return show(app.handle(http.request("POST", path, body: body, headers: [http.Header { name: "Accept", value: accept }, http.Header { name: "Content-Type", value: "application/json" }])))
+}
+
+fn main() {
+  let app = http.api()
+    .post<Body = NewUser>("/users", req => create(req.body))
+    .post<Body = NewUser>("/busy", _ => if true { Err(Busy { retryAfter: 30, status: "mine", problems: 7 }) } else { Ok("") })
+    .post<Body = NewUser>("/held", req => held(req.body))
+    .xml<Body = NewUser>("POST", "/xml", req => made(req.body), answer: xml.shape<Made>(), body: xml.shape<NewUser>(), json: true)
+    .app
+  print(post(app, "/users", `{"email":"taken@example.com","displayName":"ann"}`))
+  // expect: 409 Content-Type: application/problem+json {"type":"about:blank","title":"Conflict","status":409,"code":"email_taken","problems":[{"fields":["email"],"code":"taken","message":"this email is already taken"}]}
+  print(post(app, "/users", `{"email":"gone@example.com","displayName":"ann"}`))
+  // expect: 410 Content-Type: application/problem+json {"type":"about:blank","title":"Gone","status":410,"code":"gone"}
+  print(post(app, "/users", `{"email":"ann","displayName":"ann"}`))
+  // expect: 400 Content-Type: application/problem+json {"type":"about:blank","title":"Bad Request","status":400,"code":"invalid_request","problems":[{"fields":["email"],"code":"not_an_email","message":"this isn't an email address"}]}
+  print(post(app, "/users", `{"email":1}`))
+  // expect: 400 Content-Type: application/problem+json {"type":"about:blank","title":"Bad Request","status":400,"code":"invalid_request","problems":[{"fields":["email"],"code":"wrong_type","message":"this has to be text, and it's a number","in":"body"},{"fields":["displayName"],"code":"missing","message":"this has to be there, as text","in":"body"}]}
+  print(post(app, "/users", `{"email":"ann@example.com","displayName":"ann"}`)) // expect: 200 Content-Type: application/json "ann@example.com"
+  print(post(app, "/busy", `{"email":"ann@example.com","displayName":"ann"}`))
+  // expect: 429 Content-Type: application/problem+json | Retry-After: 30 {"type":"about:blank","title":"Too Many Requests","status":429,"code":"busy","problems":[{"fields":["displayName"],"code":"busy","message":"names are being given out; try again"}],"retryAfter":30}
+  print(post(app, "/held", `{"email":"taken@example.com","displayName":"ann"}`))
+  // expect: 409 Content-Type: application/problem+json {"type":"about:blank","title":"Conflict","status":409,"code":"email_taken","problems":[{"fields":["email"],"code":"taken","message":"this email is already taken"}]}
+  print(post(app, "/held", `{"email":"gone@example.com","displayName":"ann"}`))
+  // expect: 410 Content-Type: application/problem+json {"type":"about:blank","title":"Gone","status":410,"code":"gone"}
+  print(post(app, "/xml", `{"email":"taken@example.com","displayName":"ann"}`, accept: "application/xml"))
+  // expect: 409 Content-Type: application/problem+xml; charset=utf-8 | Vary: Accept <?xml version="1.0" encoding="UTF-8"?><problem xmlns="urn:ietf:rfc:7807"><type>about:blank</type><title>Conflict</title><status>409</status><code>email_taken</code><problems><i><fields><i>email</i></fields><code>taken</code><message>this email is already taken</message></i></problems></problem>
+
+  // In a server's own form: snake case, and places as JSON Pointers.
+  let snake = http.api(pathForm: .Pointer, format: json.format(casing: .SnakeCase))
+    .post<Body = NewUser>("/users", req => create(req.body))
+    .post<Body = NewUser>("/busy", _ => if true { Err(Busy { retryAfter: 5, status: "mine", problems: 7 }) } else { Ok("") })
+    .app
+  print(post(snake, "/users", `{"email":"taken@example.com","display_name":"ann"}`))
+  // expect: 409 Content-Type: application/problem+json {"type":"about:blank","title":"Conflict","status":409,"code":"email_taken","problems":[{"fields":["/email"],"code":"taken","message":"this email is already taken"}]}
+  print(post(snake, "/busy", `{"email":"ann@example.com","display_name":"ann"}`))
+  // expect: 429 Content-Type: application/problem+json | Retry-After: 5 {"type":"about:blank","title":"Too Many Requests","status":429,"code":"busy","problems":[{"fields":["/display_name"],"code":"busy","message":"names are being given out; try again"}],"retry_after":5}
+  print(post(snake, "/users", `{"email":"ann","display_name":"ann"}`))
+  // expect: 400 Content-Type: application/problem+json {"type":"about:blank","title":"Bad Request","status":400,"code":"invalid_request","problems":[{"fields":["/email"],"code":"not_an_email","message":"this isn't an email address"}]}
+}

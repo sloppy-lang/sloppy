@@ -1005,7 +1005,7 @@ fn App.answerUnmatched(self, request: Request, status: Status, allowed: string):
 //   fn BadToken.headers(self) { return [("WWW-Authenticate", `Bearer error="invalid_token"`)] }
 //
 // A function that fails in several ways can say `Result<T, http.HttpError>`, and what it holds is sent as its own type would be: its status, code,
-// fields and headers.
+// fields and headers. One that's a `format.SaysWhere` too is sent with its status and its problems, listed as a 400's are, as a 409 at `email`.
 pub interface HttpError: Marshal {
   fn status(self): Status // the response's status
   fn code(self): string // what a client can act on; it stays the same when the wording changes
@@ -1203,11 +1203,11 @@ fn success<R: Marshal>(value: R, style: Style): Response {
 }
 
 // What a handler's error is sent as: a `format.SaysWhere`, as what a lookup found in a `format.FoundIn` is, as a 400 with its problems written out the
-// way this server's other problems are, an `HttpError` as itself, and anything else as a 500 that says nothing of it, with what it was on standard error.
-
+// way this server's other problems are, one that's an `HttpError` too with its own status and those problems (`placedProblem`), an `HttpError` as
+// itself, and anything else as a 500 that says nothing of it, with what it was on standard error. A union's member is sent as its own kind.
 fn errorResponse<E>(why: E, style: Style): Response {
   return match why {
-    found: SaysWhere => problemsResponse(found.problems(style.pathForm, style.format?.casing ?? Casing.AsWritten, style.format?.unionTag ?? "type").problems.map(p => Placed { problem: p, place: None }))
+    found: SaysWhere => match found { known: HttpError => placedProblem(known, found, style), _ => problemsResponse(found.problems(style.pathForm, style.format?.casing ?? Casing.AsWritten, style.format?.unionTag ?? "type").problems.map(p => Placed { problem: p, place: None })) }
     known: HttpError => withHeaders(errorProblem(known, style.format), known.headers())
     _ => {
       sl_http_failed(whatFailed(why))
@@ -1314,6 +1314,21 @@ fn errorProblem(known: HttpError, format: jsonText.Format?): Response {
   let out = if let f = format { f.$out() } else { $jsonSpelling(0, "type") }
   known.$writeJsonSpelled(out)
   return own with { body: sl_http_problem_beside(own.body, $jsonTake(out)) }
+}
+
+// An error that says where and has a status of its own, as a 409 for an email that's taken, at `email`: its status, code and headers, as an
+// `HttpError`'s are, with its problems listed as a 400's are, in this server's form, and its fields beside them, which can't replace any of those.
+fn placedProblem(known: HttpError, found: SaysWhere, style: Style): Response {
+  let own = MutMap.empty<string, jsonText.Value>()
+  own.put("problems", jsonText.Value.Items(found.problems(style.pathForm, style.format?.casing ?? Casing.AsWritten, style.format?.unionTag ?? "type").problems.map(p => $marshal(p))))
+  let out = if let f = style.format { f.$out() } else { $jsonSpelling(0, "type") }
+  known.$writeJsonSpelled(out)
+  if let Ok(.Fields(fields)) = jsonText.$read($jsonTake(out)) {
+    for (name, value) in fields.entries() {
+      if !own.has(name) { own.put(name, value) }
+    }
+  }
+  return withHeaders(problem(known.status(), known.code(), jsonText.Value.Fields(own.freeze())), known.headers())
 }
 
 // RFC 9457. The type is `about:blank` because the status says what happened and `code` says the rest. The error's fields go beside those and can't replace them.
