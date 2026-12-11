@@ -40,8 +40,9 @@ import std/http
 import std/json { Value }
 import std/collections { MutMap, MutSet, Map }
 import std/fs
+import std/html { Html }
 import std/jsonschema { described, plus }
-import std/shape { Field, Named, Shape, Types }
+import std/shape { Field, Named, Shape, Types, nameOf }
 
 pub fn bearer(): http.Scheme { return http.Scheme { name: "bearer", how: [("type", "http"), ("scheme", "bearer")] } } // `Authorization: Bearer ...`
 pub fn header(header: string): http.Scheme { return http.Scheme { name: header, how: [("type", "apiKey"), ("in", "header"), ("name", header)] } } // a key in this header
@@ -228,7 +229,7 @@ pub fn Notes.route<Body: Marshal, Path: Marshal, Query: Marshal, R: Marshal, E>(
   // errors are neither has only `shape.of`. Of a union, that's for a member, so it's a function of its own. An answer held as an interface is sent as
   // what it holds, with its own status if that's an `http.Answer`, which only the value says, so it's under `default` too.
   return match type E {
-    never => match type R { interface => self.heldAnswer(route, self.added(route, kind, shapes, markup: false)), _ => self.added(route, kind, shapes, markup: shape.nameOf<R>() == "Html") }
+    never => match type R { interface => self.heldAnswer(route, self.added(route, kind, shapes, markup: false)), _ => self.added(route, kind, shapes, markup: isHtml<R>()) }
     union => {
       inline for v in variantsOf<E>() {
         match type v.Type {
@@ -238,9 +239,17 @@ pub fn Notes.route<Body: Marshal, Path: Marshal, Query: Marshal, R: Marshal, E>(
           _ => {}
         }
       }
-      match type R { interface => self.heldAnswer(route, self.added(route, kind, shapes, markup: false)), _ => self.added(route, kind, shapes, markup: shape.nameOf<R>() == "Html") }
+      match type R { interface => self.heldAnswer(route, self.added(route, kind, shapes, markup: false)), _ => self.added(route, kind, shapes, markup: isHtml<R>()) }
     }
-    _ => match type R { interface => self.heldAnswer(route, self.added(route, kind, shapes, markup: false)), _ => self.added(route, kind, shapes, markup: shape.nameOf<R>() == "Html") }
+    _ => match type R { interface => self.heldAnswer(route, self.added(route, kind, shapes, markup: false)), _ => self.added(route, kind, shapes, markup: isHtml<R>()) }
+  }
+}
+
+// Whether a route gives an `Html`, by the type itself: a program's own type called `Html` is another, and the prelude's has another name beside it.
+fn isHtml<R>(): bool {
+  return match type R {
+    Html => true
+    _ => false
   }
 }
 
@@ -457,8 +466,10 @@ fn requestProblems(types: Types): Shape {
   let plain = types.named.get(id).expect("it's just been described")
   let Shape.Record(fields) = plain.shape else { panic("`format.Problem` is a record") }
   let place = fields[0] with { name: "in", doc: "Where it was found. One that a handler found has none.", shape: Shape.Enum(["path", "query", "body"]), hasDefault: true }
-  types.named.put("http.RequestProblem", plain with { name: "http.RequestProblem", shape: Shape.Record(fields.add(place)) })
-  return Shape.Record([outer[0] with { shape: Shape.List(Shape.Ref("http.RequestProblem")) }])
+  // It's named as one of `http`'s would be, `http.RequestProblem`, however `http` is named in the program: `std/http.RequestProblem` beside a package
+  // of the program's called `http`. Text of nothing but names is a literal, which a local holding it isn't.
+  types.named.put("${nameOf<http.Request>()}Problem", plain with { name: "${nameOf<http.Request>()}Problem", shape: Shape.Record(fields.add(place)) })
+  return Shape.Record([outer[0] with { shape: Shape.List(Shape.Ref("${nameOf<http.Request>()}Problem")) }])
 }
 
 // A document's schemas are `jsonschema`'s, with what only OpenAPI says beside them, through `hooksFor`.
@@ -726,7 +737,7 @@ fn Writer.sentApart(self, ok: Shape): List<Shape> {
 
 fn Writer.isAnswer(self, member: Shape): bool {
   let .Ref(id) = member else { return false }
-  return self.named(id).interfaces.contains("http.Answer")
+  return self.named(id).interfaces.contains(nameOf<http.Answer>())
 }
 
 fn Writer.success(self, ok: Shape): Answer {
@@ -736,7 +747,7 @@ fn Writer.success(self, ok: Shape): Answer {
     // having a `status` and a `headers` isn't enough, and a type with only those is sent as a 200.
     Shape.Ref(id) => {
       let named = self.named(id)
-      if named.interfaces.contains("http.Answer") {
+      if named.interfaces.contains(nameOf<http.Answer>()) {
         let status = statusSaid(named, "") ?? "2XX"
         // A 204, a 205 and a 304 have no body, whatever the type would be sent as.
         if status == "204" || status == "205" || status == "304" { return Answer { status, doc: textSaid(named, "doc", "") ?? "Nothing to send back", kind: "", schema: None } }
@@ -765,14 +776,14 @@ fn Writer.failures(self, shape: Shape, into: MutList<Answer>, held: bool) {
       if implementsHttpError(named) { self.httpErrors(id, named, into, held) } else { into.push(self.internal()) }
     }
     // An error that's `http.HttpError` itself is whichever type the handler holds, sent with that type's own status, so it's a problem under `default`.
-    Shape.Unknown(name) => into.push(if name == "http.HttpError" { self.anyError() } else { self.internal() })
+    Shape.Unknown(name) => into.push(if name == nameOf<http.HttpError>() { self.anyError() } else { self.internal() })
     _ => into.push(self.internal())
   }
 }
 
 // `http` decides by whether a type's declaration names `http.HttpError`, which is how an error's contents are allowed to reach a client; having a `status` and a
 // `code` isn't enough.
-fn implementsHttpError(named: Named): bool { return named.interfaces.contains("http.HttpError") }
+fn implementsHttpError(named: Named): bool { return named.interfaces.contains(nameOf<http.HttpError>()) }
 
 // A method's literal, preferring the variant's own if it has one.
 // What a type's `status` says, as its number: `return .NotFound` is `404`.
@@ -814,7 +825,7 @@ fn saidBy(named: Named, method: string, variant: string): shape.Constant? {
 fn holdsAny(shape: Shape): bool {
   return match shape {
     Shape.OneOf(members) => members.any(m => holdsAny(m))
-    Shape.Unknown(name) => name == "http.HttpError"
+    Shape.Unknown(name) => name == nameOf<http.HttpError>()
     _ => false
   }
 }
@@ -1435,7 +1446,7 @@ fn unionFailing<E>(t: Types): Shape {
 // A route whose error is a union with a member that says where, or is held as an interface.
 fn Notes.located<Body: Marshal, Path: Marshal, Query: Marshal, R: Marshal, E>(self, route: http.RouteInfo, kind: http.RouteKind): http.Collector {
   let shapes: fn(Types): Shapes = t => Shapes { body: shape.of<Body>(t), path: shape.of<Path>(t), query: shape.of<Query>(t), ok: shape.of<R>(t), failed: failedOf<E>(t) }
-  let added = self.added(route, kind, shapes, markup: shape.nameOf<R>() == "Html")
+  let added = self.added(route, kind, shapes, markup: isHtml<R>())
   return match type R {
     never => added
     interface => self.heldAnswer(route, added)
@@ -1457,12 +1468,12 @@ fn Notes.heldAnswer(self, route: http.RouteInfo, added: Notes): Notes {
 fn failedOf<E>(t: Types): Shape {
   return match type E {
     format.SaysWhere => match type E {
-      interface => Shape.OneOf([invalidRequest(t), Shape.Unknown("http.HttpError")])
+      interface => Shape.OneOf([invalidRequest(t), Shape.Unknown(nameOf<http.HttpError>())])
       http.HttpError => placed(t, shape.of<E>(t))
       _ => invalidRequest(t)
     }
     http.HttpError => shape.of<E>(t)
-    interface => Shape.OneOf([Shape.Unknown("http.HttpError"), shape.of<E>(t)])
+    interface => Shape.OneOf([Shape.Unknown(nameOf<http.HttpError>()), shape.of<E>(t)])
     union => membersFailing<E>(t)
     _ => shape.of<E>(t)
   }
@@ -1482,9 +1493,14 @@ fn invalidRequest(t: Types): Shape {
   let listed = requestProblems(t)
   let status = shape.Literal { method: "status", variant: "", value: Some(shape.Constant.Number("400")) }
   let code = shape.Literal { method: "code", variant: "", value: Some(shape.Constant.Text("invalid_request")) }
-  t.put(Named { name: "http.InvalidRequest", doc: "Every problem found with the request, all at once.", shape: listed, args: [], rule: shape.noRule(), interfaces: ["http.HttpError"], literals: [status, code] })
-  return Shape.Ref("http.InvalidRequest")
+  let named = invalidRequestNamed()
+  t.put(Named { name: named, doc: "Every problem found with the request, all at once.", shape: listed, args: [], rule: shape.noRule(), interfaces: [nameOf<http.HttpError>()], literals: [status, code] })
+  return Shape.Ref(named)
 }
+
+// It's named as one of `http`'s would be, `http.InvalidRequest`, however `http` is named in the program, as `requestProblems` names its own: no
+// name of `http`'s package has `Request` in it.
+fn invalidRequestNamed(): string { return nameOf<http.Request>().replace("Request", "InvalidRequest") }
 
 // A type that's an `HttpError` and says where, whose `problems` are sent first, as a 400's are, and whose own fields can't replace them. It's described
 // so wherever it's used, which for an error is where it's sent. One sent as a type of one value or with a form of its own is sent as its problems alone.

@@ -3250,7 +3250,7 @@ fn ruleOf<T>(): Rule
 // Every such method is listed, with `None` where what it returns isn't a literal, so a type that has a method can be told from one that doesn't.
 fn literalsOf<T>(): List<Literal>
 
-// The interfaces `T`'s declaration says it implements, named as `nameOf` names them, as `["Marshal", "http.HttpError"]`. Having their methods isn't enough.
+// The interfaces `T`'s declaration says it implements, as `nameOf` names them: look for one with `nameOf<http.HttpError>()`. Having their methods isn't enough.
 fn interfacesOf<T>(): List<string>
 
 // What a rule says, as far as it can be read: `limits` from each comparison with a number, `length`, `%`, `startsWith`, `endsWith`, `contains` and `isDigits`,

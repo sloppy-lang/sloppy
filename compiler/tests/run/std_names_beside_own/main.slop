@@ -1,0 +1,56 @@
+// A program with packages of its own called `http` and `time`, so `std/http`'s and `std/time`'s types are named by their paths. `openapi` still finds
+// an `http.HttpError` and an `http.Answer` among what a type implements, and `toml` still knows a `time.Instant`: each compares with `shape.nameOf`
+// of the type it means, not with the name spelled. And the problem a 400 of `http`'s own lists is `http`'s, so the program's `billing.RequestProblem`
+// keeps its name in a document beside it. A route that gives an `Html` is markup by the type, not its name, so the program's own `Html` is JSON.
+import std/html as markup
+import std/http
+import std/json
+import std/openapi
+import std/shape
+import std/time
+import std/toml
+import billing
+import http as web
+import time as mine
+
+type Gone: Marshal, http.HttpError = { name: string }
+fn Gone.status(self): http.Status { return .Gone }
+fn Gone.code(self) { return "sold_out" }
+type Made: Marshal, http.Answer = { id: int }
+fn Made.status(self): http.Status { return .Created }
+fn Made.headers(self): List<(string, string)> { return [] }
+
+type Html: Marshal = { page: string }
+
+type Settings: Marshal = { at: time.Instant, day: time.PlainDate, moment: time.PlainDateTime, clock: time.PlainTime }
+
+fn keys(doc: json.Value?): string { return (doc?.fields().keys() ?? []).join(" ") }
+
+fn main() {
+  print("${shape.nameOf<web.Thing>()} ${shape.nameOf<mine.Stamp>()} ${shape.interfacesOf<Gone>().length}") // expect: http.Thing time.Stamp 2
+  let api = http.api(collect: openapi.collector())
+    .get<R = web.Thing, E = Gone>("/a", _ => Err(Gone { name: "tea" }))
+    .post("/b", _ => Ok(Made { id: 1 }))
+    .get<Query = billing.Q>("/c", _ => Ok(billing.RequestProblem { ours: 1 }))
+    .get<R = mine.Stamp, E = http.HttpError>("/d", _ => Ok(mine.Stamp { x: 1 }))
+    .get("/page", _ => Ok(markup.raw("<p>hi</p>")))
+    .get("/own", _ => Ok(Html { page: "hi" }))
+  let doc = json.parse(openapi.document(api, title: "T", version: "1")).expect("a document")
+  let paths = doc.get("paths")
+  print(keys(doc.get("components")?.get("schemas"))) // expect: GoneProblem Html InvalidRequestProblem ProblemDetails RequestProblem Stamp Thing std.http.RequestProblem
+  print("GET /a: ${keys(paths?.get("/a")?.get("get")?.get("responses"))}") // expect: GET /a: 200 410
+  print("POST /b: ${keys(paths?.get("/b")?.get("post")?.get("responses"))}") // expect: POST /b: 201
+  print("GET /d: ${keys(paths?.get("/d")?.get("get")?.get("responses"))}") // expect: GET /d: 200 default
+  print("GET /page: ${keys(paths?.get("/page")?.get("get")?.get("responses")?.get("200")?.get("content"))}") // expect: GET /page: text/html
+  print("GET /own: ${keys(paths?.get("/own")?.get("get")?.get("responses")?.get("200")?.get("content"))}") // expect: GET /own: application/json
+  print("served: ${api.app.handle(http.request("GET", "/a")).status.code}") // expect: served: 410
+
+  let written = toml.encode(Settings {
+    at: time.Instant.fromEpochSeconds(0),
+    day: time.PlainDate.parse("2026-01-02").expect("a date"),
+    moment: time.PlainDateTime.parse("2026-01-02T03:04:05").expect("a date and time"),
+    clock: time.PlainTime.parse("03:04:05").expect("a time"),
+  })
+  print(written.trim().split("\n").join(", ")) // expect: at = 1970-01-01T00:00:00Z, day = 2026-01-02, moment = 2026-01-02T03:04:05, clock = 03:04:05
+  print("read back: ${toml.decode<Settings>(written) is Ok(_)}") // expect: read back: true
+}

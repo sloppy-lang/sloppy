@@ -33,7 +33,7 @@ import std/format { Casing, Invalid, PathForm, Problem, Problems, TooLarge }
 import std/json
 import std/time
 import std/collections { Map, MutMap }
-import std/shape { Shape, Types }
+import std/shape { Shape, Types, nameOf }
 
 fn sourced(source: string, problem: Invalid | TooLarge): string { // as `config` says where: "app.toml:3:7: why"
   return match problem {
@@ -960,12 +960,13 @@ pub fn write(table: Map<string, Value>): string {
   return out.join("")
 }
 
-// The `time` type a shape is, if it's one: "time.Instant", "time.PlainDateTime", "time.PlainDate" or "time.PlainTime".
+// The `time` type a shape is, if it's one, by its name. What a type is called depends on the program's own packages, as `std/time.Instant` beside a
+// package of the program's called `time`, so each is asked for, never spelled.
 fn timeName(shape: Shape, types: Types): string? {
   return match shape {
     Shape.Ref(id) => {
       let found = types.named.get(id) else { return None }
-      if ["time.Instant", "time.PlainDateTime", "time.PlainDate", "time.PlainTime"].contains(found.name) { return Some(found.name) }
+      if [nameOf<time.Instant>(), nameOf<time.PlainDateTime>(), nameOf<time.PlainDate>(), nameOf<time.PlainTime>()].contains(found.name) { return Some(found.name) }
       timeName(found.shape, types)
     }
     Shape.Optional(inner) => timeName(inner, types)
@@ -995,6 +996,15 @@ fn shapeAt(shape: Shape, types: Types, key: string, i: int, wire: Map<string, js
   return Shape.Any
 }
 
+// Text read as the `time` type called `named`, if it is one.
+fn timeValue(named: string, s: string): Value? {
+  if named == nameOf<time.Instant>() { return if let i = time.Instant.parse(s) { Some(Value.Instant(i)) } else { None } }
+  if named == nameOf<time.PlainDateTime>() { return if let d = time.PlainDateTime.parse(s) { Some(Value.DateTime(d)) } else { None } }
+  if named == nameOf<time.PlainDate>() { return if let d = time.PlainDate.parse(s) { Some(Value.Date(d)) } else { None } }
+  if named == nameOf<time.PlainTime>() { return if let t = time.PlainTime.parse(s) { Some(Value.Time(t)) } else { None } }
+  return None
+}
+
 // What a value marshals to, as TOML has it: `time` types as dates and times, and `None` for a null, which TOML leaves out.
 fn typed(wire: json.Value, shape: Shape, types: Types, casing: Casing): Value? {
   match wire {
@@ -1009,14 +1019,8 @@ fn typed(wire: json.Value, shape: Shape, types: Types, casing: Casing): Value? {
       return Value.Float(n.toFloat() ?? 0.0)
     }
     json.Value.Text(s) => {
-      let found = match timeName(shape, types) {
-        Some("time.Instant") => if let i = time.Instant.parse(s) { Some(Value.Instant(i)) } else { None }
-        Some("time.PlainDateTime") => if let d = time.PlainDateTime.parse(s) { Some(Value.DateTime(d)) } else { None }
-        Some("time.PlainDate") => if let d = time.PlainDate.parse(s) { Some(Value.Date(d)) } else { None }
-        Some("time.PlainTime") => if let t = time.PlainTime.parse(s) { Some(Value.Time(t)) } else { None }
-        _ => None
-      }
-      return found ?? Value.Text(s)
+      let named = timeName(shape, types) else { return Value.Text(s) }
+      return timeValue(named, s) ?? Value.Text(s)
     }
     json.Value.Items(items) => {
       let out = MutList.empty<Value>()

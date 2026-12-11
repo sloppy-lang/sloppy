@@ -1,0 +1,2 @@
+pub type RequestProblem: Marshal = { ours: int }
+pub type Q: Marshal = { q: string }

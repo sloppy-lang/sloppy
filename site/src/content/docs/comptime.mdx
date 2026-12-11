@@ -92,8 +92,10 @@ A default is written as a value when it's a number, which can be negative, text 
 - `shape.docOf<T>()` is the comment above its declaration;
 - `shape.ruleOf<T>()` is what its [rule](/docs/rules) can be read as: limits such as `Minimum("0")`, and its message;
 - `shape.literalsOf<T>()` is what each of its methods that takes only `self` returns, where that's a literal, with its kind: `Number("404")`, `Text("404")`, `Flag(true)`, `Char('x')` or `Variant("NotFound")`;
-- `shape.interfacesOf<T>()` is the interfaces its declaration names;
+- `shape.interfacesOf<T>()` is the interfaces its declaration names, as `nameOf` names them;
 - `shape.ownPackages()` is what `nameOf` writes before the names of the program's own types, `""` for the main package's, so a program can tell its own types from a library's, as `std/jsonschema` does.
+
+What a type is called depends on the program's own packages: beside a package of the program's called `http`, `std/http`'s `HttpError` is `"std/http.HttpError"`. So a name is compared with `nameOf` of the type meant, as `shape.interfacesOf<T>().contains(shape.nameOf<http.HttpError>())`, never with the name spelled, which matches in one program and not in another. A `nameOf` costs what its text written out would.
 
 Each but `nameOfValue` is worked out when the program is compiled, and that one only goes through what the program made values of. `shape.of<T>(types)` puts them all together, as [describing types](/docs/shapes) shows. They're `std/shape`'s, so a package that calls one imports it, as the standard library's own packages do. `fieldsOf`, `variantsOf`, `typeArgsOf`, `unionOf` and what `f.` and `v.` say are the language's, and need nothing.
 
