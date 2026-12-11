@@ -158,7 +158,18 @@ pub fn reads<Ctx>(
 // one after another.
 type Reading = { pool: fn(): Pool<Db>, slots: Channel<bool>, within: Duration }
 
+// What `work` found, read as `run` reads, which is made once for every route rather than once for each type a route reads.
 fn Reading.read<T>(self, gone: Cancel, work: fn(Db): Result<T, DbError>): Result<T, Busy | NoConnection | TooSlow | DbError> {
+  var found: T? = None
+  try self.run(gone, db => {
+    found = Some(try work(db))
+    return Ok()
+  })
+  return Ok(found.expect("the read ran to its end"))
+}
+
+// The part of a read that's the same whatever it reads: waiting its turn, the connection, the transaction and the time.
+fn Reading.run(self, gone: Cancel, work: mutable fn(Db): Result<void, DbError>): Result<void, Busy | NoConnection | TooSlow | DbError> {
   let asked = time.monotonic()
   var slotted: Duration? = None // how long after `asked` it had its slot
   var connected = false
@@ -180,7 +191,7 @@ fn Reading.read<T>(self, gone: Cancel, work: fn(Db): Result<T, DbError>): Result
   // `busy`. One whose client has gone gets whichever, as nobody reads it.
   let busy = (slotted ?? self.within) >= Duration.nanos(self.within.totalNanos() / 2)
   return match done {
-    Ok(value) => Ok(value)
+    Ok(_) => Ok()
     Err(_: Cancelled) => if busy { Err(Busy {}) } else if connected { Err(TooSlow {}) } else { Err(NoConnection {}) }
     // `57014` is a statement that ran out of time, and `SLP02` a pool with nothing free for as long as it waits.
     Err(e: DbError) => if e.state == "57014" { if busy { Err(Busy {}) } else { Err(TooSlow {}) } } else if e.state == "SLP02" { Err(NoConnection {}) } else { Err(e) }

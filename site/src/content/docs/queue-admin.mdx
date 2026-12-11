@@ -135,7 +135,7 @@ The routes then never take a connection from the program's own pool. On PostgreS
 
 A program that doesn't import the package has none of it.
 
-A route that has types to read and write, and a statement behind it, is about 20 KB of a release build's code, from the HTTP layer's work for its types, their JSON, and its statements. These four are 297 KB, about 74 KB each, as most of that is had once whatever the number of routes: times in JSON, `json.Value` for the views, the bound on a request's time, and fourteen statements, as each state's page reads differently so that it costs the same however many jobs there are. A view of a payload or progress adds 19 KB, 11 KB of it for writing what it shows in the program's format.
+A route that has types to read and write, and a statement behind it, is about 20 KB of a release build's code, from the HTTP layer's work for its types, their JSON, and its statements. These four are 276 KB, about 69 KB each, as most of that is had once whatever the number of routes: times in JSON, `json.Value` for the views, waiting a turn and the bound on a request's time, and fourteen statements, as each state's page reads differently so that it costs the same however many jobs there are. A view of a payload or progress adds 16 KB, 11 KB of it for writing what it shows in the program's format.
 
 ## A big table on PostgreSQL
 
