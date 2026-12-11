@@ -1,6 +1,6 @@
 import std/http { HttpError, Request }
 import std/queue
-import std/queueadmin
+import std/queue/admin
 import std/sql { Db, DbError, Pool }
 
 schema sqlite {
@@ -24,7 +24,7 @@ fn routes(pool: fn(): Pool<Db>): http.Api<void> {
   return http.api()
     .get("/orders", _ => pool().use(db => db.sql { select count(*) from orders }))
     .group("Queue", prefix: "/admin/queue") { g =>
-      queueadmin.reads(g.guard(staff), pool, shown: [queueadmin.payload(RECEIPT, r => ReceiptShown.from(r))])
+      admin.reads(g.guard(staff), pool, shown: [admin.payload(RECEIPT, r => ReceiptShown.from(r))])
     }
 }
 

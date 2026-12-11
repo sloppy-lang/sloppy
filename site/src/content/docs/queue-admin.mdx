@@ -4,11 +4,24 @@ group: Libraries
 order: 4.2
 ---
 
-`import std/queueadmin` is a set of routes for looking at a program's [job queue](/docs/jobs) while it runs: how many jobs wait, run and have died, the jobs themselves a page at a time, one job, and what's scheduled. The program adds them to a group of its own, under a prefix it picks and behind a guard it writes. Nothing is served until it does, and nothing here changes a job.
+`import std/queue/admin` is a set of routes for looking at a program's [job queue](/docs/jobs) while it runs: how many jobs wait, run and have died, the jobs themselves a page at a time, one job, and what's scheduled. The program adds them to a group of its own, under a prefix it picks and behind a guard it writes. Nothing is served until it does, and nothing here changes a job.
 
-<Sample file="queueadmin.slop" />
+<Sample file="queue_admin.slop" />
 
-`queueadmin.reads(group, pool)` adds the routes and gives the group back. `pool` is called when a request comes rather than when the routes are made, so the routes can be described by [`openapi.describe`](/docs/openapi) without a database. The package uses only what `http` and `queue` give any package, so a library of a program's own can come with routes the same way.
+`admin.reads(group, pool)` adds the routes and gives the group back. `pool` is called when a request comes rather than when the routes are made, so the routes can be described by [`openapi.describe`](/docs/openapi) without a database. The package uses only what `http` and `queue` give any package, so a library of a program's own can come with routes the same way.
+
+The package is called `admin`, the last part of its path, as [any import](/docs/packages#one-name-one-thing) is. A program with a package of its own called `admin` names this one with `as`, and calls it by that name:
+
+```slop from ops/main.slop
+import std/http
+import std/queue/admin as queueadmin
+import std/sql { Db, Pool }
+import admin
+```
+
+Then it's `queueadmin.reads(g.guard(admin.staff), pool)`, with the guard from the program's own `admin`.
+
+In the [OpenAPI document](/docs/openapi), a type is under its own name unless two types the routes use have that name. Then each from a package is named with its package's name. This package's types are `Page`, `Count`, `Counts`, `Waiting`, `JobView`, `Schedule`, `Schedules`, `Name` and `Limit`, and its errors' are `BusyProblem` and the like. So a program whose package `shop` has a `Page` gets `shop.Page` once it adds these routes, where it had `Page`, beside this package's `admin.Page`. A program whose own package is called `admin` gets `admin.Page`, and this one's is then `queue.admin.Page`. A type of the program's main package keeps its name, and so does one no other type shares a name with.
 
 ## The routes
 
@@ -53,7 +66,7 @@ These reads have only been run on SQLite. They're written for PostgreSQL too, an
 
 A job's payload, and the progress its handler reports with `job.progress`, aren't shown. They're whatever the program put in them, such as a customer's address or a token, and nothing marks which parts are private. A `Redacted` value can't be in a payload, as it couldn't be read back.
 
-A kind's payload is shown if the program names the kind, through a view it writes. `queueadmin.payload(RECEIPT, r => ReceiptShown.from(r))` shows what `ReceiptShown` keeps of each receipt: the sample shows `orderId` and not `email`. `queueadmin.progress(SEND, (p: Sending) => p.sent)` does the same for progress. A payload is read only for a kind with something to show, so a page reads at most `limit` of them, and `/jobs/:id` reads none for another kind. A payload that no longer decodes as its type isn't shown.
+A kind's payload is shown if the program names the kind, through a view it writes. `admin.payload(RECEIPT, r => ReceiptShown.from(r))` shows what `ReceiptShown` keeps of each receipt: the sample shows `orderId` and not `email`. `admin.progress(SEND, (p: Sending) => p.sent)` does the same for progress. A payload is read only for a kind with something to show, so a page reads at most `limit` of them, and `/jobs/:id` reads none for another kind. A payload that no longer decodes as its type isn't shown.
 
 Why a job last failed is shown only with `detail: true`. It's then `lastError`: the first 1,000 characters of what the job's error said when it last failed, as the queue keeps it, with anything `Redacted` as `***`. That's the program's own text, so it has the names of its types and tables, and any values its messages carry. With `detail: false`, the default, `lastError` is always `null`.
 
@@ -63,7 +76,7 @@ Queue, kind and schedule names are shown to whoever the guard lets in. A program
 
 ## Who can see them
 
-`reads` panics when the routes are made if the group has no guard before them, as in `queueadmin.reads(g, pool).guard(staff)`, where the guard comes after the routes and doesn't apply to them. The message says to put `.guard(...)` on the group first, or to pass `unguarded: true`. That's for routes nobody else can reach, such as a listener only operators can connect to, or a group whose filter refuses everyone else.
+`reads` panics when the routes are made if the group has no guard before them, as in `admin.reads(g, pool).guard(staff)`, where the guard comes after the routes and doesn't apply to them. The message says to put `.guard(...)` on the group first, or to pass `unguarded: true`. That's for routes nobody else can reach, such as a listener only operators can connect to, or a group whose filter refuses everyone else.
 
 A guard counts whatever it decides: one that lets everyone in counts, and a filter that refuses doesn't. `group.hasGuard()` is what `reads` asks, and a package of a program's own can ask it too.
 
@@ -91,7 +104,7 @@ Ask now and then, as a dashboard that refreshes every few seconds does, rather t
 
 ```slop fragment
 import std/http
-import std/queueadmin
+import std/queue/admin
 import std/sql { Db, Pool }
 
 schema Jobs sqlite {
@@ -112,7 +125,7 @@ fn routes(s: Scope, path: string): http.Api<void> {
   let looking = Pool.new(s, () => Db.open(path), max: 1) // the same database, as a plain `Db`, for the routes alone
   return http.api()
     .get("/reports", _ => jobs.use(db => db.sql { select count(*) from reports }))
-    .group("Queue", prefix: "/admin/queue") { g => queueadmin.reads(g.guard(staff), () => looking) }
+    .group("Queue", prefix: "/admin/queue") { g => admin.reads(g.guard(staff), () => looking) }
 }
 ```
 

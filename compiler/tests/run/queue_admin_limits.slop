@@ -1,4 +1,4 @@
-// What `import std/queueadmin` answers to what a client shouldn't send, in a program whose wire format is snake case, what a view shows there, each
+// What `import std/queue/admin` answers to what a client shouldn't send, in a program whose wire format is snake case, what a view shows there, each
 // way a read can run out of time: the pool has nothing free, the read itself is too slow, or it waited for another, and a client that hangs up while it
 // waits. No answer has a value the client sent in it, or a name of the program's. Nothing here depends on how long a sleep or a stall is, short of
 // half of `within`.
@@ -6,7 +6,7 @@ import std/dynamicsql
 import std/http { HttpError, Request }
 import std/json
 import std/queue
-import std/queueadmin
+import std/queue/admin
 import std/sql { Db, DbError, Pool }
 import std/tasks { Atom }
 import std/time { Instant }
@@ -79,12 +79,12 @@ fn main(): Result<void, Error> {
     try pool.use(db => fill(db)).context("filling")
     let slow = Pool.new(s, () => Db.open(":memory:"), max: 1)
     try slow.use(db => endless(db)).context("making it endless")
-    let shown = [queueadmin.payload(CHARGE, c => CardShown.from(c)), queueadmin.progress(SEND, (p: Sending) => SendingShown.from(p))]
+    let shown = [admin.payload(CHARGE, c => CardShown.from(c)), admin.progress(SEND, (p: Sending) => SendingShown.from(p))]
     let app = http.api(format: json.format(casing: .SnakeCase))
-      .group("Jobs", prefix: "/jobs") { g => queueadmin.reads(g.guard(staff), () => pool) }
-      .group("Shown", prefix: "/shown") { g => queueadmin.reads(g.guard(staff), () => pool, shown: shown) }
-      .group("Held", prefix: "/held") { g => queueadmin.reads(g.guard(staff), () => pool, within: Duration.millis(300)) }
-      .group("Endless", prefix: "/endless") { g => queueadmin.reads(g.guard(staff), () => slow, within: Duration.seconds(1)) }
+      .group("Jobs", prefix: "/jobs") { g => admin.reads(g.guard(staff), () => pool) }
+      .group("Shown", prefix: "/shown") { g => admin.reads(g.guard(staff), () => pool, shown: shown) }
+      .group("Held", prefix: "/held") { g => admin.reads(g.guard(staff), () => pool, within: Duration.millis(300)) }
+      .group("Endless", prefix: "/endless") { g => admin.reads(g.guard(staff), () => slow, within: Duration.seconds(1)) }
       .app
 
     // Field names as the program's own routes have them, and in what a view shows too.

@@ -12,7 +12,7 @@ Read these first:
 2. `src/check.odin`: the checker. It decides what's allowed and what each type is inferred to be, and it reports most of the errors `sloppy check` prints.
 3. `src/codegen.odin`: the code generator, which turns the checked tree into C, with liveness and ownership.
 4. `runtime/sloppy.h`: what every generated program links against: objects, strings and the checks the language promises. `sloppy.c` is the rest of it, and `tasks.h` the scheduler.
-5. `src/libraries.odin`: the table of what `import std/NAME` brings in, with each library's C and the packages it asks `pkg-config` for. The library itself is `lib/NAME.slop`, beside its C.
+5. `src/libraries.odin`: the table of what `import std/NAME` brings in, with each library's C and the packages it asks `pkg-config` for. The library itself is `lib/NAME.slop`, beside its C, and one nested under another's, as `queue/admin`, is `lib/queue_admin.slop`.
 
 ## Building the compiler
 

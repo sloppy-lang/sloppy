@@ -126,6 +126,8 @@ LIBRARIES := []Library {
 	{name = "httpstatus", slop = #load("../lib/httpstatus.slop", string), shown_as = "http"},
 	{name = "config", slop = #load("../lib/config.slop", string), with = {{"yaml", #load("../lib/config_yaml.slop", string)}, {"toml", #load("../lib/config_toml.slop", string)}}},
 	{name = "queue", slop = #load("../lib/queue.slop", string), sqlite = #load("../lib/queue_sqlite.slop", string), postgres = #load("../lib/queue_postgres.slop", string), with = {{"otel", #load("../lib/queue_otel.slop", string)}}},
+	// Routes for looking at a queue, which a program adds to a group of its own. Only what `http` and `queue` give any package, as a package of a program's own could.
+	{name = "queue/admin", slop = #load("../lib/queue_admin.slop", string)},
 	{name = "notify", slop = #load("../lib/notify.slop", string), sqlite = #load("../lib/notify_sqlite.slop", string), postgres = #load("../lib/notify_postgres.slop", string), with = {{"otel", #load("../lib/notify_otel.slop", string)}, {"log", #load("../lib/notify_log.slop", string)}}},
 	{
 		name = "time",
@@ -156,8 +158,6 @@ LIBRARIES := []Library {
 		on_tasks = true,
 		extra = write_websocket_header,
 	},
-	// Routes for looking at a queue, which a program adds to a group of its own. Only what `http` and `queue` give any package, as a package of a program's own could.
-	{name = "queueadmin", slop = #load("../lib/queueadmin.slop", string)},
 	{
 		name = "fetch",
 		slop = #load("../lib/fetch.slop", string),

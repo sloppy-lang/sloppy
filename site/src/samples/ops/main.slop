@@ -1,0 +1,18 @@
+import std/http
+import std/queue/admin as queueadmin
+import std/sql { Db, Pool }
+import admin
+
+schema sqlite {
+  create table orders (id integer primary key) strict;
+}
+
+fn routes(pool: fn(): Pool<Db>): http.Api<void> {
+  return http.api()
+    .group("Queue", prefix: "/admin/queue") { g => queueadmin.reads(g.guard(admin.staff), pool) }
+}
+
+fn main() {
+  let api = routes(() => panic("no requests come here"))
+  print("without the token: ${api.app.handle(http.request("GET", "/admin/queue/counts")).status.code}")
+}

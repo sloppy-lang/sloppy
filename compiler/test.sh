@@ -258,7 +258,7 @@ sockets_lane() {
 fetch_lane() {
 	step "fetch" tests/fetch/test.sh
 	step "OpenAPI" tests/openapi/test.sh
-	step "queueadmin as a user's package" tests/queueadmin/test.sh
+	step "queue/admin as a user's package" tests/queue_admin/test.sh
 	step "DNS" tests/dns/test.sh
 }
 network_lane() {
@@ -328,7 +328,7 @@ CHANGED=(
 	"compiler/src/watch* = compiler, watch"
 	"compiler/src/install* compiler/src/vendor* = compiler, install"
 	"compiler/src/format* compiler/src/fix* compiler/src/lint* compiler/src/habits* compiler/src/doc* compiler/src/help* = compiler, LSP"
-	"compiler/tests/run/queueadmin* compiler/lib/queueadmin.slop = compiler, sweeps, site lists, queueadmin as a user's package"
+	"compiler/tests/run/queue_admin* compiler/tests/queue_admin/* compiler/lib/queue_admin.slop = compiler, sweeps, site lists, queue/admin as a user's package"
 	"compiler/src/*_test.odin compiler/tests/ok/* compiler/tests/err/* compiler/tests/run/* compiler/tests/projects/* compiler/tests/habits/* = compiler, sweeps"
 	"compiler/sql/* compiler/src/sql_* compiler/src/prelude_sql* compiler/src/prelude_pg* compiler/src/prelude_sqlite* = SQL analyzer, compiler, sql pull, uses sql"
 	"compiler/src/* = all"

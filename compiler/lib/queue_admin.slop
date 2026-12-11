@@ -2,10 +2,10 @@
 // scheduled. A program adds them to a group of its own, under its own prefix and behind its own guard, and nothing is served until it does:
 //
 //   import std/http
-//   import std/queueadmin
+//   import std/queue/admin
 //
 //   http.api()
-//     .group("Jobs", prefix: "/admin/queue") { g => queueadmin.reads(g.guard(staff), () => pool) }
+//     .group("Jobs", prefix: "/admin/queue") { g => admin.reads(g.guard(staff), () => pool) }
 //
 // They only look: nothing here changes a job. They use only what `http` and `queue` give any package, so a library of a program's own can come with
 // routes the same way.
@@ -94,13 +94,13 @@ pub fn TooSlow.code(self): string { return "too_slow" }
 // by `payload` and `progress`.
 pub opaque type JobPart = { kind: string, progress: bool, view: fn(string, json.Format?): json.Value? }
 
-// Shows a kind's payload through `view`, which picks what an operator may see, as a `view` type does: `queueadmin.payload(RECEIPT, r => ReceiptShown.from(r))`.
+// Shows a kind's payload through `view`, which picks what an operator may see, as a `view` type does: `admin.payload(RECEIPT, r => ReceiptShown.from(r))`.
 // A payload that no longer decodes as `T` isn't shown.
 pub fn payload<T: Marshal, V: Marshal>(kind: queue.Kind<T>, view: fn(T): V): JobPart {
   return JobPart { kind: kind.name, progress: false, view: (text, format) => if let value = json.decode<T>(text).ok() { Some(json.Value.of(view(value), format: format)) } else { None } }
 }
 
-// Shows what a kind's handler last said with `Job.progress`, as a `P`, through `view`: `queueadmin.progress(SEND, (p: Sending) => p.sent)`. Progress is
+// Shows what a kind's handler last said with `Job.progress`, as a `P`, through `view`: `admin.progress(SEND, (p: Sending) => p.sent)`. Progress is
 // the program's as much as a payload is, so it's shown only for a kind named here. Progress that doesn't decode as `P` isn't shown.
 pub fn progress<T, P: Marshal, V: Marshal>(kind: queue.Kind<T>, view: fn(P): V): JobPart {
   return JobPart { kind: kind.name, progress: true, view: (text, format) => if let value = json.decode<P>(text).ok() { Some(json.Value.of(view(value), format: format)) } else { None } }

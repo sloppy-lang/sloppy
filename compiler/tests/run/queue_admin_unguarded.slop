@@ -1,7 +1,7 @@
-// `queueadmin.reads` refuses a group with no guard before it, as when the guard is put after the routes, where it doesn't apply to them. That's when the
+// `admin.reads` refuses a group with no guard before it, as when the guard is put after the routes, where it doesn't apply to them. That's when the
 // routes are made, before anything is served.
 import std/http { HttpError, Request }
-import std/queueadmin
+import std/queue/admin
 import std/sql { Db, Pool }
 
 schema sqlite {
@@ -21,7 +21,7 @@ fn main() {
   scope s {
     let pool = Pool.new(s, () => Db.open(":memory:"), max: 1)
     print("making the routes") // expect: making the routes
-    let api = http.api().group("Jobs", prefix: "/jobs") { g => queueadmin.reads(g, () => pool).guard(staff) }
+    let api = http.api().group("Jobs", prefix: "/jobs") { g => admin.reads(g, () => pool).guard(staff) }
     print("served ${api.app.handle(http.request("GET", "/jobs/counts")).status.code}")
   }
 }

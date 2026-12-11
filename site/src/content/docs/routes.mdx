@@ -87,7 +87,7 @@ A guard is a function that runs before a route's path, query and body are decode
 
 A group's routes come after its prefix, and its `/` is the prefix itself.
 
-A package that adds routes to a group of the program's, as [`queueadmin`](/docs/queue-admin) does, can ask the group what the program chose. `group.hasGuard()` says whether a guard applies to a route added now. `group.jsonFormat()` is the [format](/docs/wire#field-name-casing) given to `http.api(format: ...)`, or `None` for JSON as `json.encode` writes it. A typed route's types follow that format without asking, so it's for JSON the package builds itself, as a `json.Value`: `json.Value.of(value, format: g.jsonFormat())` spells it as the program's other routes are. An `Api` has both too.
+A package that adds routes to a group of the program's, as [`queue/admin`](/docs/queue-admin) does, can ask the group what the program chose. `group.hasGuard()` says whether a guard applies to a route added now. `group.jsonFormat()` is the [format](/docs/wire#field-name-casing) given to `http.api(format: ...)`, or `None` for JSON as `json.encode` writes it. A typed route's types follow that format without asking, so it's for JSON the package builds itself, as a `json.Value`: `json.Value.of(value, format: g.jsonFormat())` spells it as the program's other routes are. An `Api` has both too.
 
 <Figure id="request-path" />
 

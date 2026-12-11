@@ -1,8 +1,8 @@
-// `import std/queueadmin` on SQLite, answered through `app.handle`, with time passed in, so nothing listens. The routes are mounted behind a guard with
-// `detail` and a view of two kinds, once more without either, and once with no guard, which takes `unguarded: true`. `tests/queueadmin/test.sh` builds
+// `import std/queue/admin` on SQLite, answered through `app.handle`, with time passed in, so nothing listens. The routes are mounted behind a guard with
+// `detail` and a view of two kinds, once more without either, and once with no guard, which takes `unguarded: true`. `tests/queue_admin/test.sh` builds
 // this with the package copied into a project of its own, and gets the same answers.
 import std/http { HttpError, Request }
-import std/queueadmin
+import std/queue/admin
 import std/queue
 import std/resilience
 import std/sql { Db, DbError, Pool }
@@ -76,11 +76,11 @@ fn main(): Result<void, DbError> {
   scope s {
     let pool = Pool.new(s, () => Db.open(":memory:"), max: 1)
     try pool.use(db => fill(db))
-    let shown = [queueadmin.payload(RECEIPT, r => ReceiptShown.from(r)), queueadmin.progress(NEWSLETTER, (p: Sending) => p.sent)]
+    let shown = [admin.payload(RECEIPT, r => ReceiptShown.from(r)), admin.progress(NEWSLETTER, (p: Sending) => p.sent)]
     let app = http.api()
-      .group("Jobs", prefix: "/jobs") { g => queueadmin.reads(g.guard(staff), () => pool, shown: shown, detail: true) }
-      .group("Plain", prefix: "/plain") { g => queueadmin.reads(g.guard(staff), () => pool) }
-      .group("Open", prefix: "/open") { g => queueadmin.reads(g, () => pool, unguarded: true) }
+      .group("Jobs", prefix: "/jobs") { g => admin.reads(g.guard(staff), () => pool, shown: shown, detail: true) }
+      .group("Plain", prefix: "/plain") { g => admin.reads(g.guard(staff), () => pool) }
+      .group("Open", prefix: "/open") { g => admin.reads(g, () => pool, unguarded: true) }
       .app
 
     // The guard refuses before anything's read. Finished jobs aren't counted, and one of the two waiting isn't due for years.

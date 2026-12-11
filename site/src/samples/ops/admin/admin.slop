@@ -1,0 +1,12 @@
+// The program's own routes for operators, and who may use them.
+import std/http
+
+pub type Unauthorized: Marshal, http.HttpError = {}
+pub fn Unauthorized.status(self): http.Status { return .Unauthorized }
+pub fn Unauthorized.code(self) { return "unauthorized" }
+
+// Lets in only those with the operators' token.
+pub fn staff(request: http.Request): Result<void, Unauthorized> {
+  if request.header("Authorization") != Some("Bearer operator") { return Err(Unauthorized {}) }
+  return Ok()
+}
