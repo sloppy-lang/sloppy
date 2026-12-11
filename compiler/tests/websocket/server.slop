@@ -1,7 +1,9 @@
-// What tests/websocket/test.sh talks to. It's told how many workers, and optionally a certificate and key, and it says its port.
+// What tests/websocket/test.sh talks to. It's told how many workers, and optionally a certificate and key, and it says its port. `MAX_BODY` in its environment
+// raises its `maxBody` from 64 KiB.
 import std/http
 import std/tasks { Atom }
 import std/env
+import std/fs
 import std/io { stdout }
 
 type Note: Marshal = { text: string }
@@ -20,13 +22,21 @@ fn roomFor(name: string): Result<string, Refused> {
   return Ok(name)
 }
 
+// What the process has in memory, from the kernel.
+fn residentBytes(): int {
+  for line in (fs.readText("/proc/self/status") ?? "").lines() {
+    if let rest = line.stripPrefix("VmRSS:") { return (rest.trim().stripSuffix(" kB")?.toInt() ?? 0) * 1024 }
+  }
+  return 0
+}
+
 fn main(args: List<string>): Result<void> {
   let workers = args.get(0)?.toInt() ?? 1
   let tls = if let cert = args.get(1), let key = args.get(2) { Some(http.tlsFiles(cert, key)) } else { None }
   let handlers = Atom.new(0)
   let finished = Atom.new(0)
   let limits = http.defaultLimits()
-  let quick = limits with { readTimeout: Duration.millis(env.get("READ_TIMEOUT_MS")?.toInt() ?? limits.readTimeout.wholeMillis()), maxBody: 65536 }
+  let quick = limits with { readTimeout: Duration.millis(env.get("READ_TIMEOUT_MS")?.toInt() ?? limits.readTimeout.wholeMillis()), maxBody: env.get("MAX_BODY")?.toInt() ?? 65536 }
   let server = try http.bind("127.0.0.1", 0, workers: workers, tls: tls)
   print("port ${server.port}")
   stdout.flush()
@@ -36,6 +46,7 @@ fn main(args: List<string>): Result<void> {
   let app = http.api()
     .withLimits(quick)
     .get("/count", _ => Ok("${handlers.get()} ${finished.get()}"))
+    .get("/resident", _ => Ok("${residentBytes()}"))
     .webSocket("/echo", (req, socket) => {
       handlers.update(n => n + 1)
       defer finished.update(n => n + 1)

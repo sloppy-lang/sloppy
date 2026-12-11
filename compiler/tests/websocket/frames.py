@@ -42,7 +42,8 @@ def frame(opcode, payload=b"", fin=True, mask=True, rsv=0, length=None):
     if not mask:
         return head + payload
     key = os.urandom(4)
-    return head + key + bytes(b ^ key[i % 4] for i, b in enumerate(payload))
+    whole = (key * (len(payload) // 4 + 1))[: len(payload)]
+    return head + key + (int.from_bytes(payload, "big") ^ int.from_bytes(whole, "big")).to_bytes(len(payload), "big")
 
 
 def read_frame(s):
@@ -143,6 +144,36 @@ elif scenario == "fragments":
     s.sendall(frame(1, b"one ", fin=False) + frame(9, b"are you there") + frame(0, b"two ", fin=False) + frame(0, b"three"))
     print(read_frame(s)[:2])
     print(read_frame(s)[:2])
+    s.sendall(frame(8, struct.pack("!H", 1000)))
+    hear(s)
+elif scenario == "large-messages":
+    # Messages of 64 KiB, the most the server takes, each of which goes with its own buffer, and what comes after each: a message already behind it in the
+    # same read, a ping between fragments, a buffer that grew more than its message needed, and a small message. Each comes back whole.
+    def heard():
+        opcode, payload, _ = read_frame(s)
+        if opcode == 10:
+            print("pong", payload.decode())
+        else:
+            print("text", len(payload), "whole" if payload == expected.pop(0) else "changed")
+
+    whole, half, rest = b"a" * 65536, b"b" * 30000, b"c" * 35526
+    expected = [whole, b"after"]
+    s.sendall(frame(1, whole) + frame(1, b"after"))
+    heard()
+    heard()
+    expected = [b"0123456789" + half + rest]
+    s.sendall(frame(1, b"0123456789", fin=False) + frame(0, half, fin=False) + frame(9, b"between") + frame(0, rest))
+    heard()
+    heard()
+    expected = [whole, b"last"]
+    s.sendall(frame(1, whole, fin=False) + frame(0, b"") + frame(1, b"last"))
+    heard()
+    heard()
+    # Messages in fragments straight after one that took its buffer, which start as large as that was: a small one, and one just that size.
+    expected = [whole, b"small", whole, half + rest + b"d" * 10]
+    s.sendall(frame(1, whole) + frame(1, b"sm", fin=False) + frame(0, b"all") + frame(1, whole) + frame(1, half, fin=False) + frame(0, rest + b"d" * 10))
+    for _ in expected[:]:
+        heard()
     s.sendall(frame(8, struct.pack("!H", 1000)))
     hear(s)
 elif scenario == "continuation-first":

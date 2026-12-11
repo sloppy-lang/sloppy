@@ -20,6 +20,8 @@ server=$work/server
 build/sloppy build --sanitize -o "$server" tests/websocket/server.slop || exit 1
 client=$work/client
 build/sloppy build --sanitize -o "$client" tests/websocket/client.slop || exit 1
+build/sloppy build --release -o "$work/server-release" tests/websocket/server.slop || exit 1
+build/sloppy build --release -o "$work/client-release" tests/websocket/client.slop || exit 1
 export SLOPPY_CHECK_LEAKS=1
 export READ_TIMEOUT_MS=1500
 . tests/idle.sh
@@ -185,7 +187,7 @@ switching() { # kind, scenario, and the certificate and key for TLS, if it's ove
     echo "$(sed 1d "$port_file" | tr '\n' '|')$said"
 }
 is "fetch: a frame bigger than there's memory for is closed with 1009, and nothing more" "close 1009|true" "$(switching huge-frame huge)"
-is "fetch: a message of 4 MiB doesn't leave the connection's buffer that big" "4194304 true" "$(switching big-message big-message)"
+is "fetch: a message of 4 MiB leaves nothing that big behind, and a message in fragments after it comes whole" "4194304 140000 300000 true after true" "$(switching big-message big-message)"
 is "fetch: 8 MiB to a server that takes its time, taking some all along, all goes" "got 8388608|sent" "$(switching slow-reader slow-send)"
 is "fetch: and over TLS, a piece at a time" "got 8388608|sent" "$(switching slow-reader slow-send "$work/good-cert.pem" "$work/good-key.pem")"
 is "fetch: a server that floods it with PINGs doesn't keep other tasks from their turns" "gave way|flooded" "$(switching ping-flood ping-flood)"
@@ -209,6 +211,8 @@ is "with handle, and no connection, it says it needs one" "handled 426" "$(curl 
 is "a client's frames have to be masked" "close 1002 |ended EOFError" "$(frames unmasked)"
 is "nothing can set a reserved bit" "close 1002 |ended EOFError" "$(frames rsv)"
 is "fragments are put back together, with a ping between them answered first" "(10, b'are you there')|(1, b'one two three')|close 1000 |ended EOFError" "$(frames fragments)"
+is "large messages, each with the buffer it was read into, and what comes after one" \
+    "text 65536 whole|text 5 whole|pong between|text 65536 whole|text 65536 whole|text 4 whole|text 65536 whole|text 5 whole|text 65536 whole|text 65536 whole|close 1000 |ended EOFError" "$(frames large-messages)"
 is "a continuation with nothing to carry on" "close 1002 |ended EOFError" "$(frames continuation-first)"
 is "a new message before the last is over" "close 1002 |ended EOFError" "$(frames interrupted)"
 is "text that isn't UTF-8 is 1007" "close 1007 |ended EOFError" "$(frames bad-utf8)"
@@ -255,6 +259,19 @@ check "workers: held open" within 10 says "$work/held" '["open",""]'
 stops_at_once "workers, with a socket open"
 wait "$held"
 is "workers: the client heard 1001" '["open",""]|["close",1001,"",true]' "$(tr '\n' '|' <"$work/held" | sed 's/|$//')"
+
+# What idle sockets hold once each has had a message of 4 MiB each way: a message's buffer goes with it, on both ends, so about 33 KB a socket on each, where
+# each kept 4.2 MB before. In `--release` builds, as ASan's allocator keeps what's freed.
+sanitized=$server
+server=$work/server-release
+MAX_BODY=8388608 start
+said=$(timeout 120 "$work/client-release" "ws://127.0.0.1:$port" idle-many 2>&1)
+on_server=$(echo "$said" | sed -n 's/^server \([0-9-]*\) client [0-9-]*$/\1/p')
+on_client=$(echo "$said" | sed -n 's/^server [0-9-]* client \([0-9-]*\)$/\1/p')
+if [ -n "$on_server" ] && [ "$on_server" -lt 1000000 ]; then pass "an idle socket that had a message of 4 MiB holds $on_server bytes on the server"; else fail "an idle socket that had a message of 4 MiB, on the server: $said"; fi
+if [ -n "$on_client" ] && [ "$on_client" -lt 1000000 ]; then pass "and $on_client bytes on the client"; else fail "an idle socket that had a message of 4 MiB, on the client: $said"; fi
+stops_at_once "stopped with 200 sockets that had large messages"
+server=$sanitized
 
 # TLS, where a socket's reader and writers take turns at one session.
 if pkg-config --exists openssl; then

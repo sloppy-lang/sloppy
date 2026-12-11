@@ -2572,7 +2572,7 @@ static WsFilled ws_client_fill(FetchSocket *s, uint64_t deadline) {
 static void ws_client_fail(FetchSocket *s, int code, size_t used, size_t need) {
     ws_client_close(s, code, "", 0);
     s->reader.kind = 0;
-    s->reader.message_len = 0;
+    ws_drop_message(&s->reader);
     if (code == WS_TOO_BIG && used == 0) {
         s->skip = need;
     } else if (used == 0) {
@@ -2618,7 +2618,7 @@ int64_t sl_fetch_ws_read(int64_t sock) {
             case WS_MESSAGE:
                 conn->pos += used;
                 if (s->close_sent) {
-                    s->reader.message_len = 0;
+                    ws_drop_message(&s->reader);
                     continue;
                 }
                 return kind;
@@ -2691,10 +2691,7 @@ int64_t sl_fetch_ws_read(int64_t sock) {
 }
 
 SlString *sl_fetch_ws_message(int64_t sock) {
-    FetchSocket *s = (FetchSocket *)(intptr_t)sock;
-    SlString *out = sl_string_copy((const char *)s->reader.message, (int64_t)s->reader.message_len);
-    s->reader.message_len = 0;
-    return out;
+    return ws_take_message(&((FetchSocket *)(intptr_t)sock)->reader);
 }
 
 int64_t sl_fetch_ws_peer_code(int64_t sock) { return ((FetchSocket *)(intptr_t)sock)->peer_code; }

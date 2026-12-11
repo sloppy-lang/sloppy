@@ -58,7 +58,7 @@ The `101` goes out at the handler's first `send`, `recv`, `recvWithin`, `ping` o
 
 A page from another site is rejected unless its origin is in the route's `origins: [...]`.
 
-There's no `select`. A handler that sends and receives at once uses two tasks in a `scope`, and leaving the scope cancels whichever is still running. A socket takes text or binary, not both, and there's no compression. A message can be at most the server's `maxBody`, 1 MiB by default, and a larger one closes the socket with 1009.
+There's no `select`. A handler that sends and receives at once uses two tasks in a `scope`, and leaving the scope cancels whichever is still running. A socket takes text or binary, not both, and there's no compression. A message can be at most the server's `maxBody`, 1 MiB by default, and a larger one closes the socket with 1009. Between messages a socket keeps at most 64 KiB to read the next one into: a larger message's memory is the message's own and goes when it does. So a quiet socket on the server holds about 33 KB after messages of 4 MiB, where one that only had small messages holds 25 KB, and a socket in `fetch` 35 KB against 27.
 
 WebSockets don't work over HTTP/2. A socket's route answers an HTTP/2 request with a 426, and browsers then use HTTP/1.1. The server's HTTP/2 has no server push, and ignores priorities.
 

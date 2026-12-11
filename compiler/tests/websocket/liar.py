@@ -3,7 +3,8 @@ its port, then answers one connection, over TLS if it's given a certificate.
 
 Or one that switches as it should, and then:
   huge-frame    sends the head of a frame that says it's 4 EiB, and prints the code of the close it gets back
-  big-message   waits for a message, sends one of 4 MiB, and waits for the close
+  big-message   waits for a message, sends one of 4 MiB, one of 140,000 bytes in two fragments with a PING between them, one of 300,000 in two, and a small
+                one, and waits for the close
   slow-reader   reads a message 64 KiB every 20 ms, from a socket with a small buffer, and prints how much of it came
   ping-flood    sends 200,000 empty PINGs as fast as the client takes them, then closes, and prints whether the client's other task had a turn at least
                 every 5,000 PONGs, as it says by sending a message each time
@@ -84,6 +85,12 @@ else:
         elif kind == "big-message":
             frame()
             conn.sendall(b"\x81\x7f" + (4 << 20).to_bytes(8, "big") + b"m" * (4 << 20))
+            # Then a message of 140,000 bytes in two fragments with a PING between them, one of 300,000 in two, larger than the one before it, and a small one in
+            # the same write behind them.
+            piece = (70000).to_bytes(8, "big")
+            larger = (150000).to_bytes(8, "big")
+            conn.sendall(b"\x01\x7f" + piece + b"x" * 70000 + b"\x89\x02hi" + b"\x80\x7f" + piece + b"y" * 70000
+                         + b"\x01\x7f" + larger + b"z" * 150000 + b"\x80\x7f" + larger + b"w" * 150000 + b"\x81\x05after")
             while frame()[0] != 8:
                 pass
             conn.sendall(b"\x88\x02\x03\xe8")

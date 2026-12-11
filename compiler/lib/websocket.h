@@ -205,6 +205,7 @@ typedef struct WsReader {
     int kind; /* WS_TEXT or WS_BINARY while a message has more to come, and 0 between them */
     uint8_t *message;
     size_t message_len, message_cap;
+    size_t last_taken; /* the size, with its NUL, of the last message that took its buffer with it, to start the next one in fragments at */
 } WsReader;
 
 typedef enum WsStep {
@@ -219,8 +220,46 @@ typedef enum WsStep {
 static void ws_reader_free(WsReader *r) {
     free(r->message);
     r->message = NULL;
-    r->message_len = r->message_cap = 0;
+    r->message_len = r->message_cap = r->last_taken = 0;
     r->kind = 0;
+}
+
+/* What a reader keeps of its message buffer from one message to the next. Up to this, the buffer stays, so a stream of small messages needs no allocation for
+ * each. Past it, the buffer goes with the message (`ws_take_message`) or is freed, so a socket that once had a large message doesn't hold that much for as long as it
+ * stays open: 200 idle sockets that had 4 MiB each held 4.2 MB apiece. A stream of large messages costs no more than it did, as each was copied out into a
+ * block of its own anyway, and that copy is what's saved. One in fragments starts as large as the last one that went (`last_taken`): doubling its way up from
+ * nothing instead made 100 KB in four fragments cost 80% more than with a buffer kept. */
+#define WS_KEPT 65536
+
+/* A message that was read and won't be handed over, as this side has closed or the message broke a rule. */
+static void ws_drop_message(WsReader *r) {
+    r->message_len = 0;
+    if (r->message_cap > WS_KEPT) {
+        free(r->message);
+        r->message = NULL;
+        r->message_cap = 0;
+    }
+}
+
+/* The message that was read, as a string. A large one is the buffer itself, cut to its length, and the next message starts with none. */
+static SlString *ws_take_message(WsReader *r) {
+    if (r->message_cap <= WS_KEPT) {
+        SlString *out = sl_string_copy((const char *)r->message, (int64_t)r->message_len);
+        r->message_len = 0;
+        r->last_taken = 0;
+        return out;
+    }
+    uint8_t *bytes = r->message;
+    if (r->message_cap > r->message_len + 1) {
+        uint8_t *smaller = realloc(bytes, r->message_len + 1);
+        if (smaller) bytes = smaller;
+    }
+    bytes[r->message_len] = 0; /* there's always room: see where it grows */
+    SlString *out = sl_string_take((char *)bytes, (int64_t)r->message_len);
+    r->last_taken = r->message_len + 1;
+    r->message = NULL;
+    r->message_len = r->message_cap = 0;
+    return out;
 }
 
 /* Reads one frame if all of it is there; `*used` is how much of `d` it took. A data frame's payload is unmasked where it is and added to the message, so `d` changes. A
@@ -299,9 +338,15 @@ static WsStep ws_read_frame(WsReader *r, uint8_t *d, size_t have, size_t *used, 
         return WS_GOT_CLOSE;
     }
     if (opcode != WS_CONTINUATION) r->kind = opcode;
-    if (r->message_len + len > r->message_cap) {
+    /* With a byte more for a NUL, so a large message can become a string as it is. */
+    const size_t needed = r->message_len + (size_t)len + 1;
+    if (needed > r->message_cap) {
         size_t cap = r->message_cap ? r->message_cap : 256;
-        while (cap < r->message_len + len) cap *= 2;
+        while (cap < needed) cap *= 2;
+        /* A message in fragments after a large one starts as large as that was, as the next is often much the same, rather than doubling its way there. */
+        if (!fin && cap < r->last_taken) cap = r->last_taken;
+        /* A message's last frame is all there is to come, and a large message takes its buffer with it, so that's all it gets. */
+        if (fin && needed > WS_KEPT) cap = needed;
         uint8_t *grown = realloc(r->message, cap);
         if (!grown) {
             *code = WS_TOO_BIG;

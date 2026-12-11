@@ -2701,7 +2701,7 @@ static void ws_fail(HttpConn *c, int code, size_t used, size_t need) {
     HttpSocket *w = c->ws;
     ws_send_close(c, code, "", 0);
     w->reader.kind = 0;
-    w->reader.message_len = 0;
+    ws_drop_message(&w->reader);
     if (code == WS_TOO_BIG && used == 0) {
         w->skip = need;
     } else if (used == 0) {
@@ -2740,7 +2740,7 @@ int64_t sl_ws_read(int64_t sock) {
             case WS_MESSAGE:
                 c->pos += used;
                 if (w->close_sent) {
-                    w->reader.message_len = 0;
+                    ws_drop_message(&w->reader);
                     continue;
                 }
                 return kind;
@@ -2806,10 +2806,7 @@ int64_t sl_ws_read(int64_t sock) {
 
 /* The message `sl_ws_read` announced, once, as bytes. A text message has already been checked to be UTF-8. */
 SlString *sl_ws_message(int64_t sock) {
-    HttpSocket *w = ((HttpConn *)(intptr_t)sock)->ws;
-    SlString *out = sl_string_copy((const char *)w->reader.message, (int64_t)w->reader.message_len);
-    w->reader.message_len = 0;
-    return out;
+    return ws_take_message(&((HttpConn *)(intptr_t)sock)->ws->reader);
 }
 
 int64_t sl_ws_peer_code(int64_t sock) { return ((HttpConn *)(intptr_t)sock)->ws->peer_code; }

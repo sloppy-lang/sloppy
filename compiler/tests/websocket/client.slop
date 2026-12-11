@@ -1,5 +1,6 @@
 // `fetch`'s end of a WebSocket, against tests/websocket/server.slop: `client BASE SCENARIO [CA]`, printing what it hears for test.sh to compare.
 import std/fetch
+import std/fs
 import std/time { Now }
 
 link "heap.c"
@@ -9,6 +10,14 @@ extern "heap.h" {
 }
 
 type Note: Marshal = { text: string }
+
+// What the process has in memory, from the kernel.
+fn residentBytes(): int {
+  for line in (fs.readText("/proc/self/status") ?? "").lines() {
+    if let rest = line.stripPrefix("VmRSS:") { return (rest.trim().stripSuffix(" kB")?.toInt() ?? 0) * 1024 }
+  }
+  return 0
+}
 
 fn shown<T>(result: Result<T, fetch.SocketFailure>): string {
   return match result {
@@ -134,17 +143,51 @@ fn main(args: List<string>): Result<void> {
       let heard = roomy.webSocket("${base}/") { socket => "${socket.recv() is None}" }
       print(heard ?? "failed: ${shown(heard)}")
     }
-    // What a message of 4 MiB leaves behind once it's been taken. The reader's own buffer for a message keeps its size, as the server's does, and the
-    // connection's goes back to what it was.
+    // What a message of 4 MiB leaves behind once it's been taken: nothing, as its buffer went with it, and the connection's went back to what it was. The
+    // next is in fragments with a PING between them, so its buffer starts as large as the last and has to last past the PING; the one after it is larger than
+    // that, in fragments too; and then a small one.
     "big-message" => {
       let heard = client.webSocket("${base}/") { socket =>
         let before = heap_in_use()
         socket.send("go")
         let length = (socket.recv() ?? "").length
+        let fragmented = socket.recv() ?? ""
+        let larger = socket.recv() ?? ""
+        let small = socket.recv() ?? ""
         sleep(Duration.millis(200))
-        "${length} ${heap_in_use() - before < 6000000}"
+        let whole = fragmented == "${"x".repeat(70000)}${"y".repeat(70000)}" && larger == "${"z".repeat(150000)}${"w".repeat(150000)}"
+        "${length} ${fragmented.length} ${larger.length} ${whole} ${small} ${heap_in_use() - before < 1000000}"
       }
       print(heard ?? "failed: ${shown(heard)}")
+    }
+    // 200 sockets one after another, each sending a message of 4 MiB to the echo route and taking it back, and then all of them idle at once: what a socket
+    // holds on each end, more than before, once each end has had nothing to do for a moment. With `--release` builds, as ASan's allocator keeps what's freed.
+    "idle-many" => {
+      let roomy = fetch.client(timeout: Duration.seconds(30), maxBody: 8388608)
+      let resident = "${base.replace("ws://", "http://")}/resident"
+      let serverBefore = (try roomy.get(resident).context("asking the server")).text().replace("\"", "").toInt() ?? 0
+      let before = residentBytes()
+      let n = 200
+      let done: Channel<int> = Channel.bounded(n)
+      let release: Channel<int> = Channel.bounded(1)
+      scope s {
+        for _ in 0..n {
+          s.spawn(() => {
+            let heard = roomy.webSocket("${base}/echo") { socket =>
+              socket.send("m".repeat(4194304))
+              done.send((socket.recv() ?? "").length)
+              let _ = release.recv()
+            }
+            if heard is Err { done.send(-1) }
+          })
+          let length = done.recv() ?? -1
+          if length != 4194304 { print("a socket heard ${length}") }
+        }
+        sleep(Duration.seconds(2))
+        let server = (try roomy.get(resident).context("asking the server")).text().replace("\"", "").toInt() ?? 0
+        print("server ${(server - serverBefore) / n} client ${(residentBytes() - before) / n}")
+        release.close()
+      }
     }
     // 8 MiB to a server that reads it slowly, taking much longer than `timeout` in all, but always taking some.
     "slow-send" => {
