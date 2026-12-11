@@ -1,4 +1,4 @@
-// An HTTP/1.1 and HTTP/2 server, in the style of Elysia: chained routes, and handlers that return what to send.
+// An HTTP/1.1 and HTTP/2 server: chained routes, and handlers that return what to send.
 //
 //   import std/http
 //
