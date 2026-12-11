@@ -1,6 +1,7 @@
 // `.sql {` after a field called `sql` is a block of Sloppy unless it's a query or names a constraint, and naming one is a word followed by a
-// name, which Sloppy never is but for the words that follow a value: `is` and `with`. These were Sloppy before constraints could be
-// named, and stay so: `check` and `unique` start a block in each way a name could, and `primary` and `foreign` too.
+// name, which Sloppy never is but for the words that follow a value, `is` and `with`, and a binding's guard, `if`. These were Sloppy
+// before constraints could be named, and stay so: `check` and `unique` start a block in each way a name could, and `primary` and
+// `foreign` too.
 type Options = { sql: bool }
 
 type Tally = { n: int }
@@ -27,6 +28,7 @@ fn main() {
   print(reads(o, Tally { n: 1 }, [5, 6], (k: int) => k * 10)) // expect: 3 6 20 1
   print(operators(o, 6, unique: true)) // expect: 7 5 12 3 0 false true false false true true false true 2 7 5 24 1
   print(optional(o, None)) // expect: 9
+  print(guards(Options { sql: true }, 4)) // expect: 1 0
 }
 
 // `is` and `with`.
@@ -62,4 +64,17 @@ fn operators(o: Options, check: int, unique: bool): string {
 
 fn optional(o: Options, check: int?): string {
   return "${if o.sql { check ?? 9 } else { 0 }}"
+}
+
+// A binding's guard, first in a `match`.
+type Count = { sql: int }
+
+fn guards(o: Options, n: int): string {
+  let c = Count { sql: n }
+  let a = match c.sql { check if check > 3 => 1, _ => 0 }
+  let b = match c.sql {
+    unique if unique > 9 => 1
+    _ => 0
+  }
+  return "${a} ${b}"
 }

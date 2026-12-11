@@ -766,10 +766,10 @@ names_constraint :: proc(text: string, from: int) -> bool {
 	}
 	if !strings.equal_fold(kind, "unique") && !strings.equal_fold(kind, "check") do return false
 	if i >= len(text) || !(text[i] == '"' || text[i] == '_' || text[i] >= 'a' && text[i] <= 'z' || text[i] >= 'A' && text[i] <= 'Z' || text[i] >= 0x80) do return false
-	// A word that follows a value in Sloppy, or that Sloppy says it has no such thing as there, is Sloppy's: `if o.sql { check is Ok(_) }`.
-	// SQL reserves each, so no table is called that without quotes.
+	// A word that follows a value in Sloppy, or that Sloppy says it has no such thing as there, is Sloppy's: `if o.sql { check is Ok(_) }`,
+	// and `if` after a binding in a `match`: `match o.sql { check if check > 3 => 1, _ => 0 }`. A table called one of them is named in quotes.
 	switch word(text, &i) {
-	case "is", "with", "in", "as", "and", "or", "not":
+	case "is", "with", "in", "as", "and", "or", "not", "if":
 		return i < len(text) && ident_part_width(text, i) > 0
 	}
 	return true
