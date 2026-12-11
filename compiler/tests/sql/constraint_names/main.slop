@@ -258,7 +258,7 @@ fn changed(db: Cases) {
   }
   what = "a check on other columns, and a key made a check"
   if ready(what, [by_hand(db, "alter table cn_users rename constraint cn_users_email_by_hand to cn_users_email_key"), by_hand(db, "alter table cn_users drop constraint cn_users_check, add constraint cn_users_check check (lo < age)"), by_hand(db, "alter table cn_users drop constraint cn_nick_unique, add constraint cn_nick_unique check (nick <> '')")]) {
-    report(what, "${HEAD}`check cn_users (hi, lo)` is `cn_users_check` on `cn_users`, a check on (hi, lo), where this database has a check on (age, lo); `unique cn_users (nick)` is `cn_nick_unique` on `cn_users`, a unique key on (nick), where this database has a check on (nick)${TAIL}", checked(db.verifyConstraints()))
+    report(what, "${HEAD}`check cn_users (lo, hi)` is `cn_users_check` on `cn_users`, a check on (hi, lo), where this database has a check on (age, lo); `unique cn_users (nick)` is `cn_nick_unique` on `cn_users`, a unique key on (nick), where this database has a check on (nick)${TAIL}", checked(db.verifyConstraints()))
   }
   what = "put back"
   if ready(what, [by_hand(db, "alter table cn_users drop constraint cn_users_check, add constraint cn_users_check check (lo < hi)"), by_hand(db, "alter table cn_users drop constraint cn_nick_unique, add constraint cn_nick_unique unique (nick)")]) {
