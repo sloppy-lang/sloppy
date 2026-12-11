@@ -4546,7 +4546,10 @@ parse_postfix :: proc(p: ^Parser, start: ^Expr) -> ^Expr {
 						case: names = false
 						}
 					}
-					if names do fail(p, first, "this isn't a constraint's name, nor a query", "A constraint is named by its kind, its table, and its columns or its name, on one line as far as the table: `unique users (email)`, `unique users users_live_email`, `primary key users`, `foreign key members (team)`, `check users (age)` or `check users adult`.")
+					// `//` is Sloppy's comment, not SQL's, so what's after it is the line SQL would read on.
+					slashes := first.kind != .EOF && t.end <= first.pos.offset && strings.contains(p.file.text[t.end:first.pos.offset], "//")
+					if slashes do fail(p, first, "`//` isn't a comment inside SQL's braces, so what's in them isn't a constraint's name", "Write SQL's `--` or `/* */`.")
+					else if names do fail(p, first, "this isn't a constraint's name, nor a query", "A constraint is named by its kind, its table, and its columns or its name, on one line as far as the table: `unique users (email)`, `unique users users_live_email`, `primary key users`, `foreign key members (team)`, `check users (age)` or `check users adult`.")
 					else do fail(p, first.kind == .RBrace ? t : first, "this isn't a query, as it doesn't start as SQL does", "A query starts with a word such as `select`, `insert`, `update`, `delete` or `with`.")
 					depth := 0
 					for !at(p, .EOF) {
@@ -4861,6 +4864,10 @@ parse_sql_name :: proc(p: ^Parser, receiver: ^Expr, block: Token) -> ^Expr {
 		k += 1
 	} else {
 		wrong(p, block, base, k < len(words) ? words[k].at : -1, 1, "expected the constraint's columns in brackets, or its name")
+		return failed(value)
+	}
+	if k + 1 < len(words) && words[k].text == "/" && words[k + 1].text == "/" && words[k + 1].at == words[k].at + 1 {
+		wrong(p, block, base, words[k].at, 2, "`//` isn't a comment inside SQL's braces", "Write SQL's `--` or `/* */`.")
 		return failed(value)
 	}
 	if k < len(words) {
@@ -5972,6 +5979,14 @@ parse_match :: proc(p: ^Parser) -> ^Expr {
 		// `case 1:` and `default:`, from a `switch`. The `:` after them is read as the `=>` it would be.
 		habit := switch_habit(p)
 		arm.pattern = habit != nil ? habit : parse_pattern(p)
+		// `Db.sql { unique users (email) } => ...`: a pattern is a shape, and a constraint's name is a value, which a guard compares.
+		if at(p, .Sql_Block) {
+			block := next(p)
+			written := source_of(p, arm.pattern.pos, block.end)
+			fail(p, Token{pos = arm.pattern.pos, end = block.end}, "a constraint's name isn't a pattern, as a pattern is a shape and this is a value", fmt.tprintf("Compare it in a guard: `s if s == %s => ...`.", written))
+			arm.pattern.end = block.end
+			arm.pattern.v = Pat_Wild{failed = true}
+		}
 		if accept(p, .If) {
 			p.arm_body = false
 			p.in_guard = true

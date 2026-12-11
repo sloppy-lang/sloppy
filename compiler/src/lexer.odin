@@ -740,9 +740,26 @@ names_constraint :: proc(text: string, from: int) -> bool {
 		for i^ < len(text) && (text[i^] >= 'a' && text[i^] <= 'z' || text[i^] >= 'A' && text[i^] <= 'Z') do i^ += 1
 		return text[from:i^]
 	}
+	// Spaces, and `/* */` that doesn't end the line, as far as the table.
+	gap :: proc(text: string, i: ^int) -> bool {
+		from := i^
+		for i^ < len(text) {
+			switch {
+			case text[i^] == ' ' || text[i^] == '\t':
+				i^ += 1
+				continue
+			case strings.has_prefix(text[i^:], "/*"):
+				end := strings.index(text[i^ + 2:], "*/")
+				if end < 0 || strings.contains(text[i^:i^ + 2 + end], "\n") do return false
+				i^ += 2 + end + 2
+				continue
+			}
+			break
+		}
+		return i^ > from
+	}
 	kind := word(text, &i)
-	if len(kind) == 0 || i >= len(text) || text[i] != ' ' && text[i] != '\t' do return false
-	for i < len(text) && (text[i] == ' ' || text[i] == '\t') do i += 1
+	if len(kind) == 0 || !gap(text, &i) do return false
 	if strings.equal_fold(kind, "primary") || strings.equal_fold(kind, "foreign") {
 		key := word(text, &i)
 		return strings.equal_fold(key, "key") && (i >= len(text) || ident_part_width(text, i) == 0)

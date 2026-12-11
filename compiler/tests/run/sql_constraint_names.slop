@@ -89,6 +89,9 @@ fn run(db: Db): Result<void, UniqueViolation | ForeignKeyViolation | CheckViolat
 fn main() {
   let db = Db.open(":memory:").expect("opens")
   db.migrate().expect("migrates")
+  // SQL's comments go between the words, on one line as far as the table and anywhere after it.
+  print(Db.sql { unique /* which */ Accounts -- the table
+    (Email /* the column */) }) // expect: Accounts.Email
   // SQLite's names are checked against the schema when the program's built, so there's nothing for it to compare.
   print("${db.verifyConstraints().isOk()}") // expect: true
   if let Err(e) = run(db) { print("failed: ${e}") }

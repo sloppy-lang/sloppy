@@ -24,11 +24,24 @@ let otherDb = Notes.sql { unique users (email) } // error: `Notes`'s schema has 
 
 // Near misses that aren't a name at all.
 let checkExpression = Db.sql { check (age >= 18) } // error: this isn't a constraint's name, nor a query
+// `//` is Sloppy's comment; SQL's are `--` and `/* */`.
+let slashesAfter = Db.sql { unique users (email) /* fine */ // error: a comment inside SQL
+}
+let slashesBefore = Db.sql { // why
+  unique users (email) } // error: so what's in them isn't a constraint's name
+
+// A pattern is a shape: a constraint's name is compared in a guard.
+fn which(said: string): string {
+  return match said {
+    Db.sql { unique users (email) } => "email" // error: a constraint's name isn't a pattern
+    _ => "other"
+  }
+}
 
 fn main() {
   let db = Db.open(":memory:").expect("opens")
   let onConnection = db.sql { unique users (email) } // error: `db` is a value, not a database's type
   let Db = 5
   let shadowed = Db.sql { unique users (email) } // error: `Db` here is a value, not a database's type
-  print("${typed}${pkColumns}${columns}${more}${dotted}${empty}${notType}${nope}${otherDb}${checkExpression}${onConnection}${shadowed}${Db}")
+  print("${typed}${pkColumns}${columns}${more}${dotted}${empty}${notType}${nope}${otherDb}${checkExpression}${slashesAfter}${slashesBefore}${which("")}${onConnection}${shadowed}${Db}")
 }
