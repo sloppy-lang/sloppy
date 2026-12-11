@@ -496,7 +496,8 @@ pg_constraints :: proc(cat: ^Catalog, r: ^Relation) -> []Named_Constraint {
 		c := Named_Constraint{kind = .Foreign_Key, name = fk.name, declared = fk.named, columns = fk.columns, text = fk.name, made = fk.made, columns_exact = true}
 		if fk.doubt != "" do c.doubt, c.help = fk.doubt, rename_help(table, fk.name, false)
 		if fk.deferred do c.doubt, c.help = DEFERRED, "Answer it where the transaction commits, or make it checked by the statement: in a migration, drop it and add it again without `initially deferred`."
-		if target := cat.relations[fk.target]; target != nil && target.partitioned {
+		// One to a partition that isn't partitioned itself is broken under its own name.
+		if target := cat.relations[fk.target]; target != nil && target.partitioned && target.partition_by {
 			c.doubt, c.help = "it refers to a partitioned table, and a row deleted from or updated in one of its partitions breaks a constraint PostgreSQL made for that partition, with a name it numbers, and numbers another way from version 18 on", PARTITIONED_HELP
 		}
 		whole(r, &c)

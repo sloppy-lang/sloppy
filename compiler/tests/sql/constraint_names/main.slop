@@ -1,6 +1,6 @@
 import shop as s
 import std/dynamicsql
-import std/sql { Db, DbError, UniqueViolation, ForeignKeyViolation, CheckViolation }
+import std/sql { Db, DbError, UniqueViolation, ForeignKeyViolation, CheckViolation, NotNullViolation }
 import std/env
 
 // What a real PostgreSQL server says when each constraint a program can name is broken, next to what `Plain.sql { ... }` gives for it:
@@ -34,12 +34,13 @@ schema Cases "schema"
 let MARK = "made by tests/sql/constraint_names in the Sloppy repository, which drops it"
 
 // What a statement's result says: the kind of violation and its constraint, or the SQLSTATE of another error.
-fn said(r: Result<int, UniqueViolation | ForeignKeyViolation | CheckViolation | DbError>): string {
+fn said(r: Result<int, UniqueViolation | ForeignKeyViolation | CheckViolation | NotNullViolation | DbError>): string {
   return match r {
     Ok(_) => "ok"
     Err(v: UniqueViolation) => "unique ${v.constraint}"
     Err(v: ForeignKeyViolation) => "foreign key ${v.constraint}"
     Err(v: CheckViolation) => "check ${v.constraint}"
+    Err(_: NotNullViolation) => "not null"
     Err(e: DbError) => "error ${e.state}"
   }
 }
@@ -253,6 +254,61 @@ fn violations(db: Plain) {
   }
 }
 
+// What a table below the one written has, which the server holds the row to: a partition's, met through the partitioned table, and a
+// child's, met by an update or a delete of its parent. A partition that's detached keeps what it had from the partitioned table. A cascade
+// changes the rows that refer to what's deleted or updated, which can break what those are held to.
+fn below(db: Plain) {
+  var what = "a partition's own check, by an insert through the partitioned table"
+  if ready(what, [said(db.sql { insert into cn_pdt (id) values (5) })]) {
+    report(what, "check ${Cases.sql { check cn_pd1 (v) }}", said(db.sql { insert into cn_pd (id, v, w) values (1, 0, 5) }))
+  }
+  what = "a partition's own unique index, by an insert through the partitioned table"
+  if ready(what, [said(db.sql { insert into cn_pd (id, v, w) values (1, 1, 5) })]) {
+    report(what, "unique cn_pd1_w", said(db.sql { insert into cn_pd (id, v, w) values (2, 1, 5) }))
+  }
+  report("a partition's own foreign key, by an insert through the partitioned table", "foreign key cn_pd1_fk", said(db.sql { insert into cn_pd (id, v, w) values (3, 1, 99) }))
+  what = "a foreign key to a partition, by a delete through the partitioned table"
+  if ready(what, [said(db.sql { insert into cn_pdref (r) values (5) })]) {
+    report(what, "foreign key ${Cases.sql { foreign key cn_pdref (r) }}", said(db.sql { delete from cn_pd where id = 1 }))
+  }
+  what = "a child's own check, by an update of its parent"
+  if ready(what, [said(db.sql { insert into cn_ict (k) values ('a') }), said(db.sql { insert into cn_ic (x, k) values (1, 'a') }), said(db.sql { insert into cn_ic (x, k) values (2, null) })]) {
+    report(what, "check ${Cases.sql { check cn_ic (x) }}", said(db.sql { update cn_ip set x = 500 where k = 'a' }))
+    report("and its unique key", "unique ${Cases.sql { unique cn_ic (k) }}", said(db.sql { update cn_ip set k = 'a' where k is null }))
+    report("and its foreign key", "foreign key ${Cases.sql { foreign key cn_ic (k) }}", said(db.sql { update cn_ip set k = 'zz' where k = 'a' }))
+    report("and `only` its parent, which doesn't reach it", "ok", said(db.sql { update only cn_ip set x = 500 }))
+  }
+  what = "a foreign key to a child, by a delete from its parent"
+  if ready(what, [said(db.sql { insert into cn_icref (r) values ('a') })]) {
+    report(what, "foreign key ${Cases.sql { foreign key cn_icref (r) }}", said(db.sql { delete from cn_ip where k = 'a' }))
+  }
+  what = "a detached partition's primary key"
+  if ready(what, [said(db.sql { insert into cn_dx1 (id, v) values (1, 1) })]) {
+    report(what, "unique ${Cases.sql { primary key cn_dx1 }}", said(db.sql { insert into cn_dx1 (id, v) values (1, 1) }))
+  }
+  report("and its check, by the partitioned table's name", "check ${Cases.sql { check cn_dx1 (v) }}", said(db.sql { insert into cn_dx1 (id, v) values (2, 0) }))
+  report("and its foreign key, by the partitioned table's name", "foreign key ${Cases.sql { foreign key cn_dx1 (t) }}", said(db.sql { insert into cn_dx1 (id, t, v) values (3, 99, 1) }))
+  // PostgreSQL 18 and 19 answer a cascade into a foreign key that restricts with 23001, a `ForeignKeyViolation` too; 15 and 17 with 23503.
+  what = "a delete that cascades into a foreign key that restricts"
+  if ready(what, [said(db.sql { insert into cn_cs1 (id) values (1), (2) }), said(db.sql { insert into cn_cs2 (r) values (1) }), said(db.sql { insert into cn_cs3 (d) values (1) })]) {
+    report(what, "foreign key ${Cases.sql { foreign key cn_cs3 (d) }}", said(db.sql { delete from cn_cs1 where id = 1 }))
+    report("an update that cascades into a foreign key", "foreign key ${Cases.sql { foreign key cn_cs3 (d) }}", said(db.sql { update cn_cs1 set id = 10 where id = 1 }))
+  }
+  what = "a delete that sets a column that can't be NULL to NULL"
+  if ready(what, [said(db.sql { insert into cn_cs4 (d) values (2) })]) { report(what, "not null", said(db.sql { delete from cn_cs1 where id = 2 })) }
+  what = "an update of a key whose foreign key cascades only on delete"
+  if ready(what, [said(db.sql { insert into cn_un1 (id) values (1) }), said(db.sql { insert into cn_un2 (r) values (1) })]) {
+    report(what, "foreign key ${Cases.sql { foreign key cn_un2 (r) }}", said(db.sql { update cn_un1 set id = 2 }))
+  }
+  // A partition's own name for its index for the partitioned table's key is one `on conflict on constraint` takes.
+  what = "`on conflict on constraint`, by a partition's name for its key"
+  if ready(what, [said(db.sql { insert into cn_oq1 (id, at, v) values (1, '2024-01-01', 1) })]) {
+    report(what, "ok", said(db.sql { insert into cn_oq1 (id, at, v) values (1, '2024-01-01', 2) on conflict on constraint cn_oq1_pkey do nothing }))
+    report("and its other index, which that doesn't cover", "unique cn_oq1_v", said(db.sql { insert into cn_oq1 (id, at, v) values (2, '2024-01-01', 1) on conflict on constraint cn_oq1_pkey do nothing }))
+    report("and a partition's own index, which `on conflict` on the partitioned table's key doesn't cover", "unique cn_oq1_v", said(db.sql { insert into cn_oq (id, at, v) values (3, '2024-01-01', 1) on conflict (id, at) do nothing }))
+  }
+}
+
 let HEAD = "SL006: this program was built to answer violations by the names of constraints this database doesn't match: "
 let TAIL = ". A migration run by hand, outside `migrate`, can do that, as can a name the compiler worked out wrong, which is a bug to report. Make the database what its migrations make, or give the constraint a name of its own in a new migration and name it by that in the program."
 
@@ -335,6 +391,7 @@ fn run(admin: Db, url: string) {
   shapes(plain)
   order(plain)
   violations(plain)
+  below(plain)
   let cases = Cases.connect(at(url, "cn_test")) else e {
     print("DIFFERS: changed by hand: expected to connect got ${e.state}")
     return
@@ -443,6 +500,25 @@ fn main() {
   // expect: ok: a domain's check, which no form names, and which a statement's type has no `CheckViolation` for
   // expect: ok: a name over 63 bytes with a character of two bytes at the cut
   // expect: ok: `on delete restrict`, broken by a delete
+  // expect: ok: a partition's own check, by an insert through the partitioned table
+  // expect: ok: a partition's own unique index, by an insert through the partitioned table
+  // expect: ok: a partition's own foreign key, by an insert through the partitioned table
+  // expect: ok: a foreign key to a partition, by a delete through the partitioned table
+  // expect: ok: a child's own check, by an update of its parent
+  // expect: ok: and its unique key
+  // expect: ok: and its foreign key
+  // expect: ok: and `only` its parent, which doesn't reach it
+  // expect: ok: a foreign key to a child, by a delete from its parent
+  // expect: ok: a detached partition's primary key
+  // expect: ok: and its check, by the partitioned table's name
+  // expect: ok: and its foreign key, by the partitioned table's name
+  // expect: ok: a delete that cascades into a foreign key that restricts
+  // expect: ok: an update that cascades into a foreign key
+  // expect: ok: a delete that sets a column that can't be NULL to NULL
+  // expect: ok: an update of a key whose foreign key cascades only on delete
+  // expect: ok: `on conflict on constraint`, by a partition's name for its key
+  // expect: ok: and its other index, which that doesn't cover
+  // expect: ok: and a partition's own index, which `on conflict` on the partitioned table's key doesn't cover
   // expect: ok: a constraint renamed by hand
   // expect: ok: a check on other columns, and a key made a check
   // expect: ok: put back

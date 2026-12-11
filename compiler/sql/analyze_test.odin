@@ -176,7 +176,8 @@ what_a_statement_can_break :: proc(t: ^testing.T) {
 		{"update orders set user_id = $1", {"Foreign_Key:orders_user_id_fkey"}},
 		// Something else's restricting key can stop a delete, or a change to what it points at.
 		{"delete from users where id = $1", {"Foreign_Key:orders_user_id_fkey"}},
-		{"update users set id = $1", {"Unique:users_pkey", "Foreign_Key:orders_user_id_fkey"}},
+		// `on delete cascade` says nothing of an update, which `buyer` then restricts.
+		{"update users set id = $1", {"Unique:users_pkey", "Foreign_Key:orders_user_id_fkey", "Foreign_Key:orders_buyer_fkey"}},
 		// A cascade can't.
 		{"delete from orders", {}},
 		{"delete from lines", {}},
@@ -957,6 +958,92 @@ what_a_statement_can_break_in_a_table_that_inherits :: proc(t: ^testing.T) {
 		want := slice.clone(c.want, context.temp_allocator)
 		slice.sort(want)
 		testing.expectf(t, slice.equal(names[:], want), "%s: expected %v, got %v", c.query, want, names[:])
+	}
+}
+
+// What only a table below the one written has: a partition's own check, index and foreign key, for a row inserted through the partitioned
+// table, and a child's, for an `update` or a `delete` of its parent without `only`; a partition that's detached keeps its partitioned
+// table's constraints; and a cascade into a table whose foreign key restricts, or whose column it sets to NULL can't be. As PostgreSQL 15 to
+// 19 answer: tests/sql/constraint_names has each.
+@(test)
+what_a_statement_can_break_below_and_by_cascade :: proc(t: ^testing.T) {
+	cat := load_builtin(.Postgres)
+	errors := apply_schema(cat, `
+		create table d_t (id int primary key);
+		create table d (id int, v int, w int) partition by range (id);
+		create table d_1 partition of d (constraint d_1_v check (v > 0)) for values from (0) to (100);
+		create unique index d_1_w on d_1 (w);
+		alter table d_1 add constraint d_1_fk foreign key (w) references d_t;
+		create table d_ref (r int references d_1 (w));
+		create table ip (x int, k text);
+		create table ic (y int) inherits (ip);
+		alter table ic add constraint ic_x check (x < 100);
+		alter table ic add constraint ic_k unique (k);
+		create table ic_t (k text primary key);
+		alter table ic add constraint ic_fk foreign key (k) references ic_t;
+		create table ic_ref (r text references ic (k));
+		create table dt (id int primary key, t int references d_t, v int check (v > 0)) partition by range (id);
+		create table dt_1 partition of dt for values from (0) to (100);
+		alter table dt detach partition dt_1;
+		create table oc (id int, at date, v int, primary key (id, at)) partition by range (at);
+		create table oc_1 partition of oc for values from ('2020-01-01') to ('2030-01-01');
+		create unique index oc_1_v on oc_1 (v);
+		create table c1 (id int primary key);
+		create table c2 (r int primary key references c1 on delete cascade on update cascade);
+		create table c3 (d int references c2 on delete restrict);
+		create table c4 (d int not null references c1 on delete set null);
+		create table u1 (id int primary key);
+		create table u2 (r int references u1 on delete cascade);
+		create table ni (x int check (x > 0));
+		create table nc () inherits (ni);
+		alter table nc no inherit ni;
+	`)
+	testing.expectf(t, len(errors) == 0, "%v", errors)
+	for c in ([]struct {
+		query: string,
+		want:  []string,
+	}{
+		{"insert into d (id, v, w) values ($1, $2, $3)", {"Check:d_1_v", "Unique:d_1_w", "Foreign_Key:d_1_fk"}},
+		{"delete from d where id = $1", {"Foreign_Key:d_ref_r_fkey"}},
+		{"delete from only d where id = $1", {}},
+		{"update ip set x = $1", {"Check:ic_x"}},
+		{"update only ip set x = $1", {}},
+		// `ic_x` is written apart from a column, so any write can break it.
+		{"update ip set k = $1", {"Check:ic_x", "Unique:ic_k", "Foreign_Key:ic_fk", "Foreign_Key:ic_ref_r_fkey"}},
+		{"insert into ip (x, k) values ($1, $2)", {}},
+		{"delete from ip", {"Foreign_Key:ic_ref_r_fkey"}},
+		{"delete from only ip", {}},
+		{"insert into dt_1 (id, t, v) values ($1, $2, $3)", {"Unique:dt_1_pkey", "Foreign_Key:dt_t_fkey", "Check:dt_v_check"}},
+		{"insert into oc (id, at, v) values ($1, $2, $3) on conflict (id, at) do nothing", {"Unique:oc_1_v"}},
+		{"insert into oc (id, at, v) values ($1, $2, $3) on conflict do nothing", {}},
+		{"insert into oc_1 (id, at, v) values ($1, $2, $3) on conflict on constraint oc_1_pkey do nothing", {"Unique:oc_1_v"}},
+		{"insert into oc_1 (id, at) values ($1, $2) on conflict on constraint oc_1_pkey do nothing", {}},
+		{"delete from c1 where id = $1", {"Foreign_Key:c3_d_fkey", "Not_Null:d"}},
+		{"update c1 set id = $1", {"Unique:c1_pkey", "Unique:c2_pkey", "Foreign_Key:c3_d_fkey", "Foreign_Key:c4_d_fkey"}},
+		{"update u1 set id = $1", {"Unique:u1_pkey", "Foreign_Key:u2_r_fkey"}},
+		{"delete from u1", {}},
+		{"insert into nc (x) values ($1)", {"Check:ni_x_check"}},
+	}) {
+		got := analyze(cat, c.query)
+		testing.expectf(t, len(got.errors) == 0, "%s: %v", c.query, got.errors)
+		names := make([dynamic]string, context.temp_allocator)
+		for v in got.violations do append(&names, fmt.aprintf("%v:%s", v.kind, v.name))
+		slice.sort(names[:])
+		want := slice.clone(c.want, context.temp_allocator)
+		slice.sort(want)
+		testing.expectf(t, slice.equal(names[:], want), "%s: expected %v, got %v", c.query, want, names[:])
+	}
+	// A name the table has no constraint by, which the server refuses every time.
+	for c in ([]struct {
+		query, error: string,
+	}{
+		{"insert into oc_1 (id, at) values ($1, $2) on conflict on constraint oc_pkey do nothing", "`oc_1` has no unique key or exclusion constraint named `oc_pkey`"},
+		{"insert into c1 (id) values ($1) on conflict on constraint nope do nothing", "`c1` has no unique key or exclusion constraint named `nope`"},
+		{"insert into ni (x) values ($1) on conflict on constraint ni_x_check do nothing", "`ni_x_check` is a check"},
+		{"insert into d (id, w) values ($1, $2) on conflict on constraint d_1_w do nothing", "`d` has no unique key"},
+	}) {
+		got := analyze(cat, c.query)
+		testing.expectf(t, len(got.errors) == 1 && strings.contains(got.errors[0].message, c.error), "%s: %v", c.query, got.errors)
 	}
 }
 

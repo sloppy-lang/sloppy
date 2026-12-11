@@ -152,3 +152,8 @@ fn timeouts(db: Db) {
   let c = db.sql { select name from users }.timeout() // error: `.timeout` takes how long the query has
   let d = db.sql { select name from users }.timeout(Duration.seconds(1)).timeout(Duration.seconds(2)) // error: already says `.timeout`
 }
+
+// A constraint `on conflict on constraint` names is one the table has, as the server refuses any other every time.
+fn conflictOn(db: Db) {
+  let _ = db.sql { insert into users (name, email) values ('a', 'b') on conflict on constraint users_mail_key do nothing } // error: `users` has no unique key or exclusion constraint named `users_mail_key`
+}

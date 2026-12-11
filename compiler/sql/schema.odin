@@ -220,6 +220,8 @@ create_table :: proc(cat: ^Catalog, body: json.Value, errors: ^[dynamic]Error) {
 	note_name(&cat.relation_names, schema, name)
 	// A partitioned table's constraints are its partitions', and a partition's are made from its parent's, with names of their own.
 	r.partitioned = has(body, "partspec") || has(body, "partbound")
+	r.partition_by = has(body, "partspec")
+	partition_of: ^Relation
 
 	// A parent's unique keys don't span its children, so they can't pin a row down any more.
 	for parent in as_list(field(body, "inhRelations")) {
@@ -230,8 +232,10 @@ create_table :: proc(cat: ^Catalog, body: json.Value, errors: ^[dynamic]Error) {
 			append(&inherited.uninherited_keys, ..inherited.unique_keys[:])
 			clear(&inherited.unique_keys)
 			append(&inherited.children, r)
+			append(&r.parents, inherited)
 			inherited.copied = "inherited"
 			if inherited.partitioned do r.partitioned = true
+			if inherited.partitioned && has(body, "partbound") do partition_of = inherited
 			if !r.partitioned do r.copied = "inherits"
 		}
 	}
@@ -264,6 +268,7 @@ create_table :: proc(cat: ^Catalog, body: json.Value, errors: ^[dynamic]Error) {
 		}
 	}
 	add_constraints(cat, r, pending[:])
+	if partition_of != nil do copy_keys_to_partition(cat, partition_of, r, partition_keys_of(partition_of), false)
 
 	t := declare_type(cat, name, 'C', 'c')
 	t.fields = r.columns[:]
@@ -431,6 +436,7 @@ add_constraint :: proc(cat: ^Catalog, r: ^Relation, constraint: json.Value, on_c
 		include := names_of(field(constraint, "including"))
 		name, doubt := constraint_name(cat, r, given, "", "pkey", true)
 		append(&r.unique_keys, Key{name = name, columns = slice.clone(key_columns), primary = true, include = include, deferrable = deferrable, deferred = deferred, named = given != "", made = made, doubt = doubt})
+		to_partitions(cat, r, r.unique_keys[len(r.unique_keys) - 1])
 	case "CONSTR_UNIQUE":
 		if index := text_of(constraint, "indexname"); index != "" {
 			using_index(cat, r, index, given, false)
@@ -442,6 +448,7 @@ add_constraint :: proc(cat: ^Catalog, r: ^Relation, constraint: json.Value, on_c
 		append(&all, ..include)
 		name, doubt := constraint_name(cat, r, given, index_name_addition(all[:]), "key", true)
 		append(&r.unique_keys, Key{name = name, columns = slice.clone(key_columns), include = include, nulls_not_distinct = flag_of(constraint, "nulls_not_distinct"), deferrable = deferrable, deferred = deferred, named = given != "", made = made, doubt = doubt})
+		to_partitions(cat, r, r.unique_keys[len(r.unique_keys) - 1])
 	case "CONSTR_EXCLUSION":
 		// Not a key a statement is typed by, but its name and its index's are taken.
 		columns := make([dynamic]string, context.temp_allocator)
@@ -478,6 +485,7 @@ add_constraint :: proc(cat: ^Catalog, r: ^Relation, constraint: json.Value, on_c
 			}
 		}
 		action := text_of(constraint, "fk_del_action")
+		on_update := text_of(constraint, "fk_upd_action")
 		name, doubt := constraint_name(cat, r, given, index_name_addition(fk_columns), "fkey", false)
 		append(&r.foreign_keys, Foreign_Key{
 			name      = name,
@@ -486,7 +494,8 @@ add_constraint :: proc(cat: ^Catalog, r: ^Relation, constraint: json.Value, on_c
 			columns   = slice.clone(fk_columns),
 			target    = target,
 			targets   = slice.clone(targets),
-			restricts = action == "" || action == "a" || action == "r",
+			on_delete = action == "" ? 'a' : action[0],
+			on_update = on_update == "" ? 'a' : on_update[0],
 			deferrable = deferrable,
 			deferred  = deferred,
 			named     = given != "",
@@ -584,8 +593,11 @@ alter_table :: proc(cat: ^Catalog, body: json.Value, errors: ^[dynamic]Error) {
 			if other == nil || other == r do break
 			if text_of(cmd, "subtype") == "AT_AttachPartition" {
 				append(&r.children, other)
+				append(&other.parents, r)
+				if r.partitioned do copy_keys_to_partition(cat, r, other, partition_keys_of(r), true)
 			} else {
 				append(&other.children, r)
+				append(&r.parents, other)
 			}
 		case "AT_DetachPartition", "AT_DropInherit":
 			_, inner := node(definition)
@@ -594,11 +606,17 @@ alter_table :: proc(cat: ^Catalog, body: json.Value, errors: ^[dynamic]Error) {
 			other := find_relation(cat, text_of(named, "schemaname"), text_of(named, "relname"))
 			parent, child := r, other
 			if text_of(cmd, "subtype") == "AT_DropInherit" do parent, child = other, r
-			if parent == nil do break
+			if parent == nil || child == nil do break
+			before := slice.clone(ancestors(cat, child), context.temp_allocator)
 			for each, i in parent.children do if each == child {
 				ordered_remove(&parent.children, i)
 				break
 			}
+			for each, i in child.parents do if each == parent {
+				ordered_remove(&child.parents, i)
+				break
+			}
+			keep_what_was_inherited(cat, child, before)
 		case "AT_SetNotNull":
 			if column := find_column(r, name); column != nil do column.not_null = true
 		case "AT_DropNotNull":
@@ -773,8 +791,10 @@ create_index :: proc(cat: ^Catalog, body: json.Value, errors: ^[dynamic]Error) {
 		else do append(&columns, name)
 	}
 	key := Key{name = index_name, columns = columns[:], include = include, index_only = true, named = named, nulls_not_distinct = flag_of(body, "nulls_not_distinct"), made = made, doubt = doubt}
-	if on_columns && !partial do append(&r.unique_keys, key)
-	else {
+	if on_columns && !partial {
+		append(&r.unique_keys, key)
+		to_partitions(cat, r, key)
+	} else {
 		other := key
 		other.columns = columns_in_index(body)
 		other.null_free = true
@@ -1111,7 +1131,7 @@ hold_names :: proc(cat: ^Catalog, r: ^Relation, by: int) {
 		note_name(&cat.relation_names, r.schema, name, by)
 		note_name(&cat.constraint_names, r.schema, name, by)
 	}
-	for keys in ([][dynamic]Key{r.unique_keys, r.other_unique}) {
+	for keys in ([][dynamic]Key{r.unique_keys, r.other_unique, r.uninherited_keys, r.partition_keys}) {
 		for key in keys {
 			note_name(&cat.relation_names, r.schema, key.name, by)
 			if !key.index_only do note_name(&cat.constraint_names, r.schema, key.name, by)
@@ -1235,6 +1255,7 @@ rename :: proc(cat: ^Catalog, body: json.Value, errors: ^[dynamic]Error) {
 		// A key's index is renamed with it, so its name in `pg_class` is the new one too.
 		for &key in r.unique_keys {
 			if key.name != old_name || key.index_only do continue
+			for child in r.children do for &copy in child.partition_keys do if copy.copy_of == old_name do copy.copy_of = new_name
 			forget_key(cat, r, key)
 			key.name, key.named, key.doubt = new_name, true, ""
 			note_name(&cat.relation_names, r.schema, new_name)
@@ -1273,9 +1294,11 @@ rename_index :: proc(cat: ^Catalog, schema, old_name, new_name: string) {
 		for &name in r.sequences do if name == old_name {
 			name, found = new_name, true
 		}
-		for keys in ([]^[dynamic]Key{&r.unique_keys, &r.other_unique, &r.partial_keys, &r.plain_indexes}) {
+		for keys in ([]^[dynamic]Key{&r.unique_keys, &r.other_unique, &r.partial_keys, &r.plain_indexes, &r.uninherited_keys, &r.partition_keys}) {
 			for &key in keys^ {
 				if key.name != old_name do continue
+				// The partitions' indexes for it are for it by its new name.
+				for child in r.children do for &copy in child.partition_keys do if copy.copy_of == old_name do copy.copy_of = new_name
 				key.name, key.named, key.doubt, found = new_name, true, "", true
 				if keys != &r.partial_keys && keys != &r.plain_indexes && !key.index_only do constraint = true
 			}
@@ -1330,6 +1353,11 @@ drop_relation :: proc(cat: ^Catalog, r: ^Relation) {
 	key := rel_key(r.schema, r.name)
 	delete_key(&cat.relations, key)
 	hold_names(cat, r, -1)
+	// A partition or a table that inherits goes from what it's in.
+	for _, other in cat.relations {
+		for i := len(other.children) - 1; i >= 0; i -= 1 do if other.children[i] == r do ordered_remove(&other.children, i)
+		for i := len(other.parents) - 1; i >= 0; i -= 1 do if other.parents[i] == r do ordered_remove(&other.parents, i)
+	}
 	for _, other in cat.relations {
 		for i := len(other.foreign_keys) - 1; i >= 0; i -= 1 {
 			if other.foreign_keys[i].target != key do continue
@@ -1355,3 +1383,93 @@ drop_index :: proc(cat: ^Catalog, schema, name: string) {
 }
 
 UNKNOWN_EXPRESSION :: "PostgreSQL names an index on an expression after what the expression is, and this one has a part whose name isn't known when the program is built"
+
+// The keys of a partitioned table a partition has an index for: its own, and, if it's a partition too, its indexes for the keys of the table
+// it's in.
+@(private = "file")
+partition_keys_of :: proc(r: ^Relation) -> []Key {
+	all := make([dynamic]Key, context.temp_allocator)
+	append(&all, ..own_keys(r))
+	append(&all, ..r.partition_keys[:])
+	return all[:]
+}
+
+// A key made on a partitioned table that has partitions already, which each gets an index for, and theirs.
+@(private = "file")
+to_partitions :: proc(cat: ^Catalog, r: ^Relation, key: Key) {
+	if !r.partitioned || !r.partition_by do return
+	for child in r.children do copy_keys_to_partition(cat, r, child, {key}, true)
+}
+
+// What PostgreSQL makes in partition `p` for each of these keys of `parent`, the partitioned table it's in, and in `p`'s partitions in turn:
+// an index named as it names one after the partition and the key's columns, `p_pkey`, `p_a_b_key`, or `p_a_b_idx` for a unique index that
+// isn't a constraint, numbered while that's taken. When a table is attached, or a key is added to a table with partitions, a key the
+// partition has already on the same columns is taken instead, and keeps its name.
+@(private = "file")
+copy_keys_to_partition :: proc(cat: ^Catalog, parent, p: ^Relation, keys: []Key, take_own: bool, depth := 0) {
+	if depth > 32 do return
+	made := make([dynamic]Key, context.temp_allocator)
+	for key in keys {
+		taken := false
+		if take_own {
+			for &own in p.unique_keys {
+				if own.copy_of != "" || own.primary != key.primary || !slice.equal(own.columns, key.columns) || !slice.equal(own.include, key.include) do continue
+				own.copy_of, taken = key.name, true
+				append(&made, own)
+				break
+			}
+		}
+		if taken do continue
+		copy := key
+		copy.copy_of, copy.named, copy.made.at = key.name, false, -1
+		all := make([dynamic]string, context.temp_allocator)
+		append(&all, ..key.columns)
+		append(&all, ..key.include)
+		label := key.primary ? "pkey" : key.index_only ? "idx" : "key"
+		copy.name, copy.doubt = chosen_name(cat, p.schema, p.name, key.primary ? "" : index_name_addition(all[:]), label, true, !key.index_only)
+		note_name(&cat.relation_names, p.schema, copy.name)
+		if !key.index_only do note_name(&cat.constraint_names, p.schema, copy.name)
+		append(&p.partition_keys, copy)
+		append(&made, copy)
+	}
+	if p.partitioned && p.partition_by do for child in p.children do copy_keys_to_partition(cat, p, child, made[:], take_own, depth + 1)
+}
+
+// A table that stops being a partition or inheriting keeps what it had from the tables it no longer inherits, as its own: their checks by
+// their names, and from a partitioned table, its foreign keys by their names and its indexes for that table's keys by the names they have.
+@(private = "file")
+keep_what_was_inherited :: proc(cat: ^Catalog, child: ^Relation, before: []^Relation) {
+	after := ancestors(cat, child)
+	for gone in before {
+		still := false
+		for each in after do still = still || each == gone
+		if still do continue
+		for check in gone.checks {
+			if check.no_inherit do continue
+			have := false
+			for each in child.checks do have = have || each.name == check.name
+			if have do continue
+			append(&child.checks, check)
+			note_name(&cat.constraint_names, child.schema, check.name)
+		}
+		if !gone.partitioned do continue
+		for fk in gone.foreign_keys {
+			have := false
+			for each in child.foreign_keys do have = have || each.name == fk.name
+			if have do continue
+			append(&child.foreign_keys, fk)
+			note_name(&cat.constraint_names, child.schema, fk.name)
+		}
+	}
+	// Its indexes for the keys of what it's no longer in are its own keys.
+	if len(after) == 0 || !after[0].partitioned {
+		for key in child.partition_keys {
+			own := key
+			own.copy_of = ""
+			append(&child.unique_keys, own)
+		}
+		clear(&child.partition_keys)
+		for &key in child.unique_keys do key.copy_of = ""
+		child.partitioned = child.partition_by
+	}
+}

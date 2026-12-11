@@ -1,6 +1,6 @@
 // What PostgreSQL calls a constraint, by its own rules where the schema doesn't name it, as `Db.sql { ... }` gives it. Nothing here connects:
 // tests/run/pg_fake_constraint_names.slop has `db.migrate()` compare them with the catalog.
-import std/sql { Db }
+import std/sql { Db, DbError }
 
 schema {
   create table users (id bigserial primary key, email text not null unique, age int check (age >= 0), team int, nick text);
@@ -22,6 +22,14 @@ schema {
   -- A partitioned table's check is each partition's too, by the same name.
   create table readings (at date, celsius int check (celsius > -274)) partition by range (at);
   create table readings_2026 partition of readings for values from ('2026-01-01') to ('2027-01-01');
+  -- A partition's own name for its index for the partitioned table's key, which `on conflict on constraint` takes.
+  create table visits (id int, at date, primary key (id, at)) partition by range (at);
+  create table visits_2026 partition of visits for values from ('2026-01-01') to ('2027-01-01');
+}
+
+// What it can break is answered by that name, so nothing is left to break.
+fn visit(db: Db): Result<int, DbError> {
+  return db.sql { insert into visits_2026 (id, at) values (1, '2026-03-01') on conflict on constraint visits_2026_pkey do nothing }
 }
 
 fn main() {

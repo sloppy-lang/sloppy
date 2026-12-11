@@ -95,6 +95,7 @@ Key :: struct {
 	made:  Made,
 	doubt: string, // why PostgreSQL's name for it can't be known when the program is built, or ""
 	null_free: bool, // PostgreSQL: a unique index on expressions, each never NULL where none of the columns it reads is
+	copy_of: string, // PostgreSQL: in a partition, the name of the partitioned table's key this is the partition's index for
 }
 
 // Where a schema made a constraint, for a program that names it: the script `apply_schema` was given, and the offset of the words that made
@@ -117,7 +118,9 @@ Foreign_Key :: struct {
 	columns:  []string,
 	target:   string, // key into Catalog.relations
 	targets:  []string,
-	restricts: bool, // deleting from the target can fail because of this key
+	// What deleting a row it refers to does, and updating that row's key: `a` no action, `r` restrict, `c` cascade, `n` set null, `d` set
+	// default.
+	on_delete, on_update: u8,
 	deferrable, deferred: bool,
 	named:    bool,
 	made:     Made,
@@ -158,6 +161,7 @@ Relation :: struct {
 	indexed:      [dynamic]string, // the first column of each index on every row, with or without `unique`, as an index can be used by it alone
 	expression_indexed: [dynamic]string, // the columns read by the first expression of an index, as `((due_at at time zone 'Europe/Oslo')::date)`
 	children:     [dynamic]^Relation, // the tables that inherit from it, and its partitions, which take an `alter column ... type` with it
+	parents:      [dynamic]^Relation, // the tables it inherits, or the partitioned table it's a partition of
 	// PostgreSQL: names it has in `pg_class` and among constraints besides its keys', which a drop of it frees: its sequences, its indexes that
 	// aren't unique, with the columns they read, and its exclusion constraints, which are a constraint's name and an index's.
 	sequences:    [dynamic]string,
@@ -170,6 +174,50 @@ Relation :: struct {
 	// PostgreSQL: the keys it had when another table first inherited it, which `unique_keys` no longer has, as they don't hold for the rows
 	// of the table that inherits it. Still its constraints, for a program that names one.
 	uninherited_keys: [dynamic]Key,
+	// PostgreSQL: a partition's index for each key of the partitioned table it's in, by the name the partition gives it, with `copy_of` the
+	// key's, as far as they're followed: those made with `partition of`, by `attach partition`, and added to the partitioned table later.
+	partition_keys: [dynamic]Key,
+	partition_by: bool, // PostgreSQL: it's partitioned itself, by `partition by`, which a partition that's detached still is
+}
+
+// A table's keys, those another table that inherits it doesn't share too: they hold for a row written to the table itself, though they can't
+// pin down a row read from it, which can be one of the other's.
+own_keys :: proc(r: ^Relation) -> []Key {
+	if len(r.uninherited_keys) == 0 do return r.unique_keys[:]
+	all := make([dynamic]Key, context.temp_allocator)
+	append(&all, ..r.uninherited_keys[:])
+	append(&all, ..r.unique_keys[:])
+	return all[:]
+}
+
+// The tables `r` inherits or is a partition of, and theirs, each once: their checks hold for its rows, and if it's a partition, their keys
+// and foreign keys do too, as PostgreSQL makes each of those for every partition.
+ancestors :: proc(cat: ^Catalog, r: ^Relation) -> []^Relation {
+	if len(r.parents) == 0 do return nil
+	found := make([dynamic]^Relation, context.temp_allocator)
+	for i := -1; i < len(found); i += 1 {
+		child := i < 0 ? r : found[i]
+		for parent in child.parents do if parent != r && !slice_has(found[:], parent) do append(&found, parent)
+	}
+	return found[:]
+}
+
+// The tables that inherit `r` or are its partitions, and theirs, each once: a row written through a partitioned table is in one of its
+// partitions, and an `update` or a `delete` of a table without `only` reaches the rows of every table that inherits it.
+descendants :: proc(r: ^Relation) -> []^Relation {
+	if len(r.children) == 0 do return nil
+	found := make([dynamic]^Relation, context.temp_allocator)
+	for i := -1; i < len(found); i += 1 {
+		parent := i < 0 ? r : found[i]
+		for child in parent.children do if child != r && !slice_has(found[:], child) do append(&found, child)
+	}
+	return found[:]
+}
+
+@(private = "file")
+slice_has :: proc(list: []^Relation, r: ^Relation) -> bool {
+	for each in list do if each == r do return true
+	return false
 }
 
 // Whether an index, or a key, starts with this column, so a query that asks for one value of it can be answered without reading every row.

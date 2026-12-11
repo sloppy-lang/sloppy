@@ -3421,18 +3421,24 @@ analyze_insert :: proc(a: ^Analyzer, body: json.Value) -> Select_Out {
 			}
 		}
 		named := text_of(infer, "conname")
-		matched := false
-		// A partition has its partitioned table's keys too, by their columns: `on constraint` names one by the partition's own name for it.
-		keys := make([dynamic]Key, context.temp_allocator)
-		append(&keys, ..own_keys(relation))
-		own := len(keys)
-		for parent in ancestors(a.cat, relation) do if parent.partitioned do append(&keys, ..own_keys(parent))
-		for key, i in keys {
-			if i < own && key.name == named || same_columns(key.columns, target_columns[:]) {
-				append(&covered, key.name)
-				matched = true
-			}
+		matched, named_found := false, false
+		// The table's own keys, by name or by their columns, and a partition's indexes for its partitioned table's keys, which cover those
+		// keys by their names there; and the partitioned table's keys by their columns.
+		for keys in ([][]Key{own_keys(relation), relation.partition_keys[:]}) do for key in keys {
+			by_name := named != "" && key.name == named
+			if !by_name && !same_columns(key.columns, target_columns[:]) do continue
+			append(&covered, key.name)
+			append(&covered, ..names_up(a.cat, relation, key))
+			matched = true
+			if by_name && key.index_only do fail(a, location, fmt.aprintf("`%s` is a unique index, not a constraint, which is what `on conflict on constraint` names", named), "Name its columns instead, as `on conflict (a, b)`.")
+			named_found = named_found || by_name
 		}
+		for parent in ancestors(a.cat, relation) do if parent.partitioned do for key in own_keys(parent) {
+			if !same_columns(key.columns, target_columns[:]) do continue
+			append(&covered, key.name)
+			matched = true
+		}
+		if named != "" && !named_found do unknown_conflict_constraint(a, relation, named, location)
 		// `on conflict (a, b) where ...` names a partial index by its columns. Whether its `where` implies the index's is the engine's word, when it's prepared.
 		if has(infer, "whereClause") {
 			for key in relation.partial_keys {
@@ -3446,9 +3452,17 @@ analyze_insert :: proc(a: ^Analyzer, body: json.Value) -> Select_Out {
 			if action == "ONCONFLICT_UPDATE" {
 				fail(a, location, "`on conflict do update` has to say which key it's about", "As in `on conflict (email) do update ...`.")
 			}
-			for key in keys do append(&covered, key.name)
+			// Every unique index of the table the row goes in is one this is about.
+			for key in own_keys(relation) do append(&covered, key.name)
 			for key in relation.other_unique do append(&covered, key.name)
-			for parent in ancestors(a.cat, relation) do if parent.partitioned do for key in parent.other_unique do append(&covered, key.name)
+			for parent in ancestors(a.cat, relation) do if parent.partitioned {
+				for key in own_keys(parent) do append(&covered, key.name)
+				for key in parent.other_unique do append(&covered, key.name)
+			}
+			if inserts_below(relation) do for below in descendants(relation) {
+				for key in own_keys(below) do append(&covered, key.name)
+				for key in below.other_unique do append(&covered, key.name)
+			}
 		}
 		if action == "ONCONFLICT_UPDATE" {
 			excluded := rel_from_relation(a, relation, "excluded")
@@ -3485,7 +3499,7 @@ analyze_insert :: proc(a: ^Analyzer, body: json.Value) -> Select_Out {
 		}
 	}
 
-	written_can_break(a, relation, touched[:], covered[:])
+	written_can_break(a, relation, touched[:], covered[:], inserts_below(relation))
 
 	return returning(a, body, card_rows)
 }
@@ -3517,8 +3531,9 @@ analyze_update :: proc(a: ^Analyzer, body: json.Value) -> Select_Out {
 
 	touched := make([dynamic]string)
 	assignments(a, relation, rel, field(body, "targetList"), &touched)
-	written_can_break(a, relation, touched[:], nil)
-	add_incoming_keys(a, relation, touched[:], false)
+	reach := flag_of(field(body, "relation"), "inh")
+	written_can_break(a, relation, touched[:], nil, reach)
+	add_incoming_keys(a, relation, touched[:], false, reach)
 
 	return returning(a, body, at_most_one_row(scope) ? .Optional : .Many)
 }
@@ -3612,35 +3627,13 @@ assignments :: proc(a: ^Analyzer, relation: ^Relation, rel: ^Rel_Ref, targets: j
 	}
 }
 
-// A table's keys, those another table that inherits it doesn't share too: they hold for a row written to the table itself, though they can't
-// pin down a row read from it, which can be one of the other's.
-@(private = "file")
-own_keys :: proc(r: ^Relation) -> []Key {
-	if len(r.uninherited_keys) == 0 do return r.unique_keys[:]
-	all := make([dynamic]Key, context.temp_allocator)
-	append(&all, ..r.uninherited_keys[:])
-	append(&all, ..r.unique_keys[:])
-	return all[:]
-}
-
-// The tables `r` inherits or is a partition of, and theirs, each once: their checks hold for its rows, and if it's a partition, their keys
-// and foreign keys do too, as PostgreSQL makes each of those for every partition.
-@(private = "file")
-ancestors :: proc(cat: ^Catalog, r: ^Relation) -> []^Relation {
-	found := make([dynamic]^Relation, context.temp_allocator)
-	for i := -1; i < len(found) && len(found) < 64; i += 1 {
-		child := i < 0 ? r : found[i]
-		for _, other in cat.relations {
-			if other != r && !slice.contains(found[:], other) && slice.contains(other.children[:], child) do append(&found, other)
-		}
-	}
-	return found[:]
-}
-
 // What writing these columns of a table can break: a key any of them is in, unless it's one of `covered`, which an `on conflict` handles, a foreign key, and a check.
+// With `reach`, the rows can be in the tables below it, as a row inserted through a partitioned table is and an `update` without `only` reaches,
+// and they're held to those tables' own constraints too, and to what those inherit from elsewhere. `except` is a foreign key that can't be
+// broken by the change, as one whose rows a cascade sets to NULL.
 @(private = "file")
-written_can_break :: proc(a: ^Analyzer, relation: ^Relation, touched: []string, covered: []string) {
-	from :: proc(a: ^Analyzer, relation, owner: ^Relation, touched, covered: []string, inherited: bool) {
+written_can_break :: proc(a: ^Analyzer, relation: ^Relation, touched: []string, covered: []string, reach: bool, except := "") {
+	from :: proc(a: ^Analyzer, relation, owner: ^Relation, touched, covered: []string, inherited: bool, except: string) {
 		if !inherited || owner.partitioned {
 			for key in own_keys(owner) {
 				// A key the statement doesn't write can only come from its default, such as a serial.
@@ -3650,7 +3643,7 @@ written_can_break :: proc(a: ^Analyzer, relation: ^Relation, touched: []string, 
 				if !slice.contains(covered, key.name) && (len(key.columns) == 0 || key_touched(key.columns, touched)) do add_violation(a, .Unique, key.name, relation)
 			}
 			for fk in owner.foreign_keys {
-				if key_touched(fk.columns, touched) do add_violation(a, .Foreign_Key, fk.name, relation)
+				if (except == "" || fk.name != except) && key_touched(fk.columns, touched) do add_violation(a, .Foreign_Key, fk.name, relation)
 			}
 		}
 		for check in owner.checks {
@@ -3658,8 +3651,58 @@ written_can_break :: proc(a: ^Analyzer, relation: ^Relation, touched: []string, 
 			if len(check.columns) == 0 || key_touched(check.columns, touched) do add_violation(a, .Check, check.name, relation)
 		}
 	}
-	from(a, relation, relation, touched, covered, false)
-	for parent in ancestors(a.cat, relation) do from(a, relation, parent, touched, covered, true)
+	from(a, relation, relation, touched, covered, false, except)
+	for parent in ancestors(a.cat, relation) do from(a, relation, parent, touched, covered, true, except)
+	if !reach do return
+	for below in descendants(relation) {
+		from(a, relation, below, touched, covered, false, except)
+		for parent in ancestors(a.cat, below) do from(a, relation, parent, touched, covered, true, except)
+	}
+}
+
+// Whether a row inserted into the table goes into a table below it: a partitioned table's rows are its partitions'.
+@(private = "file")
+inserts_below :: proc(r: ^Relation) -> bool {
+	return r.partitioned && r.partition_by
+}
+
+// The names a partition's index for a key has in the tables it's in: the partitioned table's key it's for, and that one's in turn.
+@(private = "file")
+names_up :: proc(cat: ^Catalog, r: ^Relation, key: Key) -> []string {
+	out := make([dynamic]string, context.temp_allocator)
+	name := key.copy_of
+	for up in ancestors(cat, r) {
+		if name == "" do break
+		next, found := "", false
+		for keys in ([][]Key{own_keys(up), up.partition_keys[:]}) do for k in keys do if !found && k.name == name do next, found = k.copy_of, true
+		if !found do continue
+		append(&out, name)
+		name = next
+	}
+	return out[:]
+}
+
+// `on conflict on constraint` with a name the table has no key by: the server refuses it each time, so it's an error, where what the table
+// has by name is followed here.
+@(private = "file")
+unknown_conflict_constraint :: proc(a: ^Analyzer, relation: ^Relation, named: string, location: int) {
+	for name in relation.exclusions do if name == named do return
+	for check in relation.checks do if check.name == named {
+		fail(a, location, fmt.aprintf("`%s` is a check, and `on conflict on constraint` names a unique key or an exclusion constraint", named), "Name the key the row can conflict on, or its columns, as `on conflict (a, b)`.")
+		return
+	}
+	for fk in relation.foreign_keys do if fk.name == named {
+		fail(a, location, fmt.aprintf("`%s` is a foreign key, and `on conflict on constraint` names a unique key or an exclusion constraint", named), "Name the key the row can conflict on, or its columns, as `on conflict (a, b)`.")
+		return
+	}
+	// A name that's numbered, or that something unfollowed may have made or changed, may be another in the database.
+	if a.cat.dialect != .Postgres || a.cat.unfollowed != 0 || relation.copied == "like" do return
+	for keys in ([][]Key{own_keys(relation), relation.partition_keys[:]}) do for key in keys do if key.doubt != "" do return
+	known := make([dynamic]string, context.temp_allocator)
+	for keys in ([][]Key{own_keys(relation), relation.partition_keys[:]}) do for key in keys do if !key.index_only do append(&known, fmt.tprintf("`%s`", key.name))
+	for name in relation.exclusions do append(&known, fmt.tprintf("`%s`", name))
+	help := len(known) > 0 ? fmt.aprintf("It has %s.", strings.join(known[:], ", ")) : "It has none: name the columns of a unique index instead, as `on conflict (a, b)`."
+	fail(a, location, fmt.aprintf("`%s` has no unique key or exclusion constraint named `%s`, so the server refuses this", relation.name, named), help)
 }
 
 // `merge into t using s on ... when matched then update ... when not matched then insert ...`: each row of the source goes to the first `when` it fits, so
@@ -3704,9 +3747,10 @@ analyze_merge :: proc(a: ^Analyzer, body: json.Value) -> Select_Out {
 		if match_kind == "MERGE_WHEN_NOT_MATCHED_BY_TARGET" do target_can_be_missing = true
 	}
 	_ = target_can_be_missing
-	written_can_break(a, relation, touched[:], nil)
-	if deletes do add_incoming_keys(a, relation, nil, true)
-	else if len(updated) > 0 do add_incoming_keys(a, relation, updated[:], false)
+	reach := flag_of(field(body, "relation"), "inh")
+	written_can_break(a, relation, touched[:], nil, reach)
+	if deletes do add_incoming_keys(a, relation, nil, true, reach)
+	if len(updated) > 0 do add_incoming_keys(a, relation, updated[:], false, reach)
 
 	// A row a branch wrote with nothing in the source for it has NULL for the source's columns.
 	if source_can_be_missing && source != nil {
@@ -3766,18 +3810,46 @@ merge_insert :: proc(a: ^Analyzer, relation: ^Relation, clause: json.Value, loca
 	}
 }
 
-// Other tables' foreign keys can stop this row from changing or going away, as can those to a partitioned table it's a partition of.
+// Other tables' foreign keys can stop this row from changing or going away: those to it, to a partitioned table it's a partition of, and with
+// `reach`, to a table below it whose rows the statement reaches. One that cascades, or sets its columns to NULL or their default, changes
+// the rows that refer to it instead, which can break what those rows are held to in turn: a key that restricts, a check, NOT NULL.
 @(private = "file")
-add_incoming_keys :: proc(a: ^Analyzer, relation: ^Relation, touched: []string, deleting: bool) {
+add_incoming_keys :: proc(a: ^Analyzer, relation: ^Relation, touched: []string, deleting: bool, reach: bool, seen: ^[dynamic]string = nil) {
+	visited := make([dynamic]string, context.temp_allocator)
+	seen := seen if seen != nil else &visited
+	// A table and what's changed in it once, however many ways a cascade comes to it.
+	visit := fmt.tprintf("%s.%s %v %v %s", relation.schema, relation.name, deleting, reach, strings.join(touched, ","))
+	if slice.contains(seen[:], visit) do return
+	append(seen, visit)
 	targets := make([dynamic]string, context.temp_allocator)
 	append(&targets, rel_key(relation.schema, relation.name))
 	for parent in ancestors(a.cat, relation) do if parent.partitioned do append(&targets, rel_key(parent.schema, parent.name))
+	if reach do for below in descendants(relation) do append(&targets, rel_key(below.schema, below.name))
 	for _, other in a.cat.relations {
 		for fk in other.foreign_keys {
-			if !slice.contains(targets[:], fk.target) || !fk.restricts do continue
-			if deleting || key_touched(fk.targets, touched) do add_violation(a, .Foreign_Key, fk.name, other)
+			if !slice.contains(targets[:], fk.target) || !deleting && !key_touched(fk.targets, touched) do continue
+			// A cascade's change is to the table's own rows, or a partitioned table's partitions'.
+			below := other.partitioned && other.partition_by
+			switch action := deleting ? fk.on_delete : fk.on_update; action {
+			case 'c':
+				if deleting do add_incoming_keys(a, other, nil, true, below, seen)
+				else do changed_by_cascade(a, other, fk, action, below, seen)
+			case 'n', 'd':
+				changed_by_cascade(a, other, fk, action, below, seen)
+			case:
+				add_violation(a, .Foreign_Key, fk.name, other)
+			}
 		}
 	}
+}
+
+// What a cascade changes in a table that refers to another: its foreign key's columns, set to the new key (`c`), to NULL (`n`) or to their
+// default (`d`), which only that one of the three can make break the foreign key itself.
+@(private = "file")
+changed_by_cascade :: proc(a: ^Analyzer, other: ^Relation, fk: Foreign_Key, action: u8, below: bool, seen: ^[dynamic]string) {
+	if action == 'n' do for name in fk.columns do if column := find_column(other, name); column != nil && column.not_null do add_violation(a, .Not_Null, name, other)
+	written_can_break(a, other, fk.columns, nil, below, fk.name if action != 'd' else "")
+	add_incoming_keys(a, other, fk.columns, false, below, seen)
 }
 
 @(private = "file")
@@ -3800,7 +3872,7 @@ analyze_delete :: proc(a: ^Analyzer, body: json.Value) -> Select_Out {
 		time_where(a, where_clause)
 		condition(a, where_clause, "`where`")
 	}
-	add_incoming_keys(a, relation, nil, true)
+	add_incoming_keys(a, relation, nil, true, flag_of(field(body, "relation"), "inh"))
 	return returning(a, body, at_most_one_row(scope) ? .Optional : .Many)
 }
 

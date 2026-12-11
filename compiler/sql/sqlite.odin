@@ -766,12 +766,12 @@ sqlite_fill_catalog :: proc(s: ^Sqlite, cat: ^Catalog) {
 	// Foreign keys last, because one can name a table's primary key by leaving the columns out.
 	for name in names {
 		r := cat.relations[rel_key("public", lower(name))]
-		keys := query_rows(s, fmt.tprintf("select id, \"table\", \"from\", \"to\", on_delete from pragma_foreign_key_list(%s) order by id, seq", sql_quoted(name)))
+		keys := query_rows(s, fmt.tprintf("select id, \"table\", \"from\", \"to\", on_delete, on_update from pragma_foreign_key_list(%s) order by id, seq", sql_quoted(name)))
 		last_id := -1
 		columns: [dynamic]string
 		targets: [dynamic]string
-		target, on_delete: string
-		finish :: proc(r: ^Relation, cat: ^Catalog, target, on_delete: string, columns, targets: []string) {
+		target, on_delete, on_update: string
+		finish :: proc(r: ^Relation, cat: ^Catalog, target, on_delete, on_update: string, columns, targets: []string) {
 			target_columns := targets
 			key := rel_key("public", lower(target))
 			if len(target_columns) == 0 {
@@ -779,20 +779,29 @@ sqlite_fill_catalog :: proc(s: ^Sqlite, cat: ^Catalog) {
 					target_columns = referenced.unique_keys[0].columns
 				}
 			}
-			append(&r.foreign_keys, Foreign_Key{name = "", columns = columns, target = key, targets = target_columns, restricts = on_delete == "NO ACTION" || on_delete == "RESTRICT"})
+			action :: proc(words: string) -> u8 {
+				switch words {
+				case "RESTRICT": return 'r'
+				case "CASCADE": return 'c'
+				case "SET NULL": return 'n'
+				case "SET DEFAULT": return 'd'
+				}
+				return 'a'
+			}
+			append(&r.foreign_keys, Foreign_Key{name = "", columns = columns, target = key, targets = target_columns, on_delete = action(on_delete), on_update = action(on_update)})
 		}
 		for next_row(keys) {
 			id := cell_int(keys, 0)
 			if id != last_id {
-				if last_id >= 0 do finish(r, cat, target, on_delete, columns[:], targets[:])
+				if last_id >= 0 do finish(r, cat, target, on_delete, on_update, columns[:], targets[:])
 				columns, targets = make([dynamic]string), make([dynamic]string)
-				target, on_delete = cell(keys, 1), cell(keys, 4)
+				target, on_delete, on_update = cell(keys, 1), cell(keys, 4), cell(keys, 5)
 				last_id = id
 			}
 			append(&columns, lower(cell(keys, 2)))
 			if !cell_is_null(keys, 3) do append(&targets, lower(cell(keys, 3)))
 		}
-		if last_id >= 0 do finish(r, cat, target, on_delete, columns[:], targets[:])
+		if last_id >= 0 do finish(r, cat, target, on_delete, on_update, columns[:], targets[:])
 	}
 
 	// A view's columns come from its query. One the parser can't read still has names, but nothing is known about them.
