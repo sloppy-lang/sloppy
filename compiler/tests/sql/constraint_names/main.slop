@@ -17,6 +17,12 @@ import std/env
 //
 //   DATABASE_URL=postgresql://... build/sloppy run tests/sql/constraint_names
 //
+// For whoever runs it: a case runs `reindex index concurrently`, which waits for every older transaction in the database to end, so a
+// session left open elsewhere holds it there. A `refused:` line for a schema that's there and isn't this test's says the
+// `drop schema ... cascade` that would take it away: type that only after looking inside, as `\dt cn_app.*` does for `cn_app`. If a run is
+// killed midway, what it made is taken away by `drop schema if exists cn_test, cn_migrated, cn_shop, cn_elsewhere, cn_app cascade`, or by
+// the next run.
+//
 // `Plain` makes the tables, and names nothing, so its `migrate` compares nothing: a name the compiler got wrong is then one `DIFFERS`
 // line, and doesn't take the tables away. `Cases` has the same migrations, and the forms are written on it, so its `migrate` and
 // `verifyConstraints` compare every one.
