@@ -67,9 +67,9 @@ void sl_binary_varint_put(SlBinary *b, int64_t value, bool zigzag) {
     memcpy(room(b, (size_t)size), bytes, (size_t)size);
 }
 
-int64_t sl_binary_varint_size(const SlString *data, int64_t at) {
+int64_t sl_binary_varint_size(const SlString *data, int64_t at, int64_t end) {
     for (int64_t i = 0; i < 10; i++) {
-        if (at + i >= data->len) return 0;
+        if (at + i >= end) return 0;
         unsigned char byte = (unsigned char)data->bytes[at + i];
         if (i == 9) return byte & 0x80 ? -1 : byte > 1 ? -2 : 10;
         if (!(byte & 0x80)) return i + 1;

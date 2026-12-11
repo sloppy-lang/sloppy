@@ -1140,7 +1140,7 @@ fn reflected(request: Bytes, files: Map<string, FileDescriptor>, symbols: Map<st
       name = try understood(f.text())
     } else if number == 5 && wire == 2 {
       what = 5
-      let _ = try understood(f.bytes())
+      try understood(f.skip(wire))
     } else {
       try understood(f.skip(wire))
     }
@@ -1282,8 +1282,9 @@ pub fn $speaks(kind: string?): bool { return speaksGrpc(kind) }
 
 // A message's bytes, read a field at a time, as the code `grpc.client` generates decodes them. Each read is of one value of a field whose key
 // `key` has read: `bytes` is a length and that many bytes, `int32` is the varint's low 32 bits, and so on. A message inside another is read
-// with `nested`, which is one deeper, and a message, a map's entry and a group more than 100 deep is refused, as the decoders call themselves
-// once for each level and a task's stack would run out first.
+// with `nested`, where it is in the same bytes and only to its end, so reading a message copies nothing but the strings and bytes it holds,
+// however deep it goes. That's one deeper, and a message, a map's entry and a group more than 100 deep is refused, as the decoders call
+// themselves once for each level and a task's stack would run out first.
 pub mutable opaque type Fields = { reader: binary.Reader, depth: int }
 
 // How deep messages and groups can be inside a message. Protobuf's specification sets no limit and leaves one to the reader; 100 is far deeper
@@ -1346,11 +1347,18 @@ pub fn Fields.f32(self): Result<float, BadMessage> { return trying(self.reader.f
 
 pub fn Fields.f64(self): Result<float, BadMessage> { return trying(self.reader.f64le()) } // a double
 
-pub fn Fields.bytes(self): Result<Bytes, BadMessage> { // a length and that many bytes: a `bytes` field, or a message's
+// The length a length-delimited field starts with, checked against what's left of these fields.
+fn Fields.length(self): Result<int, BadMessage> {
   let length = try self.varint()
   if length < 0 || length > self.reader.remaining() { return Err(self.wrong("a length of ${length} with ${self.reader.remaining()} bytes left")) }
-  return trying(self.reader.take(length))
+  return Ok(length)
 }
+
+// A length and that many bytes: a `bytes` field's, as a copy of its own, so what's decoded doesn't keep the message's bytes alive.
+pub fn Fields.bytes(self): Result<Bytes, BadMessage> { return trying(self.reader.take(try self.length())) }
+
+// A length and that many bytes, as fields to be read where they are, and these go on after them.
+fn Fields.within(self, depth: int): Result<Fields, BadMessage> { return Ok(Fields { reader: try trying(self.reader.part(try self.length())), depth }) }
 
 // A string, which is an error if it isn't UTF-8, as protobuf says a reader refuses one.
 pub fn Fields.text(self): Result<string, BadMessage> {
@@ -1359,14 +1367,15 @@ pub fn Fields.text(self): Result<string, BadMessage> {
   return Ok(text)
 }
 
-// A message inside this one, a map's entry, or a well-known type's: a length and that many bytes, read as fields one deeper than these.
+// A message inside this one, a map's entry, or a well-known type's: a length and that many bytes, read as fields one deeper than these, where
+// they are in the message, and only to their end.
 pub fn Fields.nested(self): Result<Fields, BadMessage> {
   if self.depth >= MAX_DEPTH { return Err(self.wrong("a message more than ${MAX_DEPTH} deep")) }
-  return Ok(Fields { reader: binary.reader(try self.bytes()), depth: self.depth + 1 })
+  return self.within(self.depth + 1)
 }
 
 // A packed repeated field's values: a length and that many bytes, read one value after another with no keys, as deep as these.
-pub fn Fields.packed(self): Result<Fields, BadMessage> { return Ok(Fields { reader: binary.reader(try self.bytes()), depth: self.depth }) }
+pub fn Fields.packed(self): Result<Fields, BadMessage> { return self.within(self.depth) }
 
 // Seconds and nanoseconds, as a Timestamp and a Duration both hold them, as nanoseconds in all, or an error past what an `int` holds.
 fn Fields.secondsAndNanos(self, what: string): Result<int, BadMessage> {
@@ -1427,13 +1436,13 @@ pub fn Fields.skip(self, wire: int): Result<void, BadMessage> {
   return Ok()
 }
 
-// A field that isn't a group's start skipped.
+// A field that isn't a group's start skipped, with nothing of it copied.
 fn Fields.skipOne(self, wire: int): Result<void, BadMessage> {
   match wire {
     0 => { let _ = try self.varint() }
-    1 => { let _ = try trying(self.reader.take(8)) }
-    2 => { let _ = try self.bytes() }
-    5 => { let _ = try trying(self.reader.take(4)) }
+    1 => { let _ = try trying(self.reader.part(8)) }
+    2 => { let _ = try trying(self.reader.part(try self.length())) }
+    5 => { let _ = try trying(self.reader.part(4)) }
     4 => return Err(self.wrong("a group's end without its start"))
     _ => return Err(self.wrong("wire type ${wire}, which protobuf doesn't have"))
   }

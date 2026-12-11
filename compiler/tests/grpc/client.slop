@@ -13,6 +13,12 @@ extern "../run/support/queued.h" {
   fn running_ns(): int
 }
 
+// The most the process has had in RAM since the last reset.
+extern "held.h" {
+  fn held_peak_reset()
+  fn held_peak(): int
+}
+
 pub let billing = grpc.client("cases/billing.proto")
 pub let words = grpc.client("cases/keywords.proto")
 pub let shapes = grpc.client("cases/shapes.proto")
@@ -531,6 +537,101 @@ test "messages are taken from a piece without copying what's left of it" {
   assert emptyMessages(32000) < emptyMessages(4000) * 24
   assert grpc.messagesIn([Bytes.new([0, 0, 0, 0, 1, 7, 0]), Bytes.new([0, 0, 0, 2, 8]), Bytes.new([9, 0, 0, 0, 0, 0])]) == Ok(3)
   assert grpc.messagesIn([Bytes.new([0, 0, 0, 0, 2, 7])]).isErr()
+}
+
+// A `Tree` nested `depth` deep in its own `parent`, with a `label` of `size` bytes innermost, written from the outside in so it's made in one
+// pass and nothing is copied to make it.
+fn treeAroundLabel(depth: int, size: int): Bytes {
+  let lengths = MutList.empty<int>() // of the message `k` levels out from the innermost
+  lengths.push(1 + varintSize(size) + size)
+  for k in 0..depth { lengths.push(1 + varintSize(lengths[k]) + lengths[k]) }
+  let w = binary.writer()
+  var k = depth
+  while k > 0 {
+    w.u8(18)
+    w.uvarint(lengths[k - 1])
+    k -= 1
+  }
+  w.u8(10)
+  w.uvarint(size)
+  let label = MutBytes.empty()
+  for _ in 0..size { label.push(97) }
+  w.bytes(label.freeze())
+  return w.finish()
+}
+
+fn varintSize(n: int): int {
+  var size = 1
+  var left = n
+  while left >= 128 {
+    left = left >> 7
+    size += 1
+  }
+  return size
+}
+
+// A message inside another is read where it is in the bytes, so decoding a message costs about its size however deep it goes: 100 levels
+// around a label of a MB held 98 MB more while it was read, when each level was read from a copy of its own.
+test "a message 100 deep is read in place, not copied at each level" {
+  let bytes = treeAroundLabel(100, 1000000)
+  held_peak_reset()
+  let before = held_peak()
+  var tree = shapes.Tree.decode(bytes) else { panic("a Tree 100 deep is read") }
+  let grew = held_peak() - before
+  var depth = 0
+  while let parent = tree.parent {
+    tree = parent
+    depth += 1
+  }
+  assert depth == 100
+  assert tree.label.length == 1000000
+  assert grew < 4000000
+}
+
+// A field the schema hasn't got is skipped where it is, not copied and dropped: one of 4 MB raised the peak by 4 MB while it was.
+test "a large field that isn't known is skipped without a copy" {
+  let w = binary.writer()
+  w.bytes(shapes.Scalars { aString: "kept" }.encode())
+  w.uvarint(1000 * 8 + 2)
+  w.uvarint(4000000)
+  w.bytes(MutBytes.zeroed(4000000).freeze())
+  let bytes = w.finish()
+  held_peak_reset()
+  let before = held_peak()
+  let scalars = shapes.Scalars.decode(bytes) else { panic("Scalars with a field it doesn't know") }
+  let grew = held_peak() - before
+  assert scalars.aString == "kept"
+  assert grew < 1000000
+}
+
+// What's inside a message is read where it is, and only to its own end: what follows it is its parent's.
+test "a message inside another, a map's entry and a packed field are read only to their own end" {
+  // An empty parent, then the outer Tree's label: read to the end of the bytes, the parent would have the label too.
+  let tree = shapes.Tree.decode(Bytes.of([18, 0, 10, 1, 97]).expect("bytes")) else { panic("a Tree with an empty parent") }
+  assert tree.label == "a"
+  assert tree.parent?.label == Some("")
+  // A packed run of one number, then another run of one.
+  let runs = shapes.Repeateds.decode(Bytes.of([26, 1, 5, 26, 1, 7]).expect("bytes")) else { panic("two packed runs") }
+  assert runs.aInt32 == [5, 7]
+  // A map's entry with no key or value, then one with both.
+  let maps = shapes.Maps.decode(Bytes.of([10, 0, 10, 6, 10, 1, 107, 18, 1, 118]).expect("bytes")) else { panic("two entries") }
+  assert maps.names.get("") == Some("") && maps.names.get("k") == Some("v")
+}
+
+test "a value cut short at the end of a message inside another is an error, though its parent's next bytes would finish it" {
+  // A key, a varint in a packed run, a length, a fixed32 in a packed run, and a map's key.
+  cases {
+    raw: List<int>
+    [18, 1, 138, 1, 0]
+    [26, 1, 150, 1]
+    [18, 2, 10, 3, 97, 98, 99]
+    [74, 2, 1, 2, 3, 4]
+    [10, 2, 10, 2, 107, 118]
+  }
+  let bytes = Bytes.of(raw).expect("bytes")
+  assert shapes.Tree.decode(bytes).isErr()
+  assert shapes.Repeateds.decode(bytes).isErr()
+  assert shapes.Maps.decode(bytes).isErr()
 }
 
 // The failure a call gave, or a panic if it didn't fail.

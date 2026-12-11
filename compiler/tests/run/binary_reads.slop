@@ -1,5 +1,6 @@
-// `binary.Reader`'s refusals, word for word and with their offsets, varints at each length and past it, and floats as IEEE 754's bits. The varints are
-// protobuf's documented examples, and the floats' bytes are what Python's `struct` packs (tests/binary/test.sh asks it about more).
+// `binary.Reader`'s refusals, word for word and with their offsets, varints at each length and past it, floats as IEEE 754's bits, and a part read where
+// it is as a copy of it would be. The varints are protobuf's documented examples, and the floats' bytes are what Python's `struct` packs (tests/binary/test.sh
+// asks it about more).
 import std/binary
 import std/tasks { catchPanic }
 
@@ -176,10 +177,73 @@ fn floats() {
   }
 }
 
+// What each read says from the start of `r`, and where it left it, joined.
+fn everyRead(r: binary.Reader): string {
+  let reads: List<mutable fn(binary.Reader): string> = [
+    r => said(r.u8()),
+    r => said(r.i16le()),
+    r => said(r.u32be()),
+    r => said(r.i64le()),
+    r => said(r.f32le()),
+    r => said(r.f64be()),
+    r => said(r.uvarint()),
+    r => said(r.varint()),
+    r => said(r.take(3).map(b => hex(b))),
+    r => said(r.part(3).map(p => "${p.remaining()}")),
+  ]
+  return reads.map(read => {
+    r.seek(0)
+    "${read(r)} at ${r.position()}"
+  }).join("; ")
+}
+
+fn parts() {
+  // Ten reads of a part each say what the same read of a copy of its bytes says, word for word, where the bytes after it would let it go on: varints that run
+  // past its end and on, or ten bytes and on, and every width, from each place a part can start and end.
+  let lists = [
+    [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01, 0x02],
+    [0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x02, 0x00, 0x00],
+    [0x96, 0x01, 0x3F, 0xF0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x7F],
+  ]
+  var compared = 0
+  for list in lists {
+    let data = Bytes.new(list)
+    for from in 0..=data.length {
+      for to in from..=data.length {
+        let whole = binary.reader(data)
+        whole.seek(from)
+        let part = whole.part(to - from).expect("within the data")
+        assert whole.position() == to
+        assert everyRead(part) == everyRead(binary.reader(data.slice(from, to: to)))
+        compared += 1
+      }
+    }
+  }
+  print("a part reads as a copy does, in ${compared} parts")
+  let r = binary.reader(Bytes.new([1, 2, 0x96, 0x01, 0xFF, 0xFF, 5, 6]))
+  let _ = r.u8()
+  let p = r.part(4).expect("four bytes")
+  print("after a part of 4 from 1: ${r.position()}, then ${said(r.u8())}; in it: ${said(p.u8())}, ${said(p.uvarint())}, then ${said(p.uvarint())}")
+  p.seek(0)
+  let inner = p.part(3).expect("three of its four")
+  print("a part of a part: ${said(inner.u8())} ${said(inner.uvarint())} at ${inner.position()}, ${inner.remaining()} left; ${said(inner.u8())}; the part goes on at ${p.position()}")
+  print("${said(p.part(-1).map(_ => "taken"))}; ${said(p.part(2).map(_ => "taken"))}")
+  // Seeking keeps to the part, to its end and no further, and never before its start.
+  for to in [5, -1] {
+    match catchPanic(() => p.seek(to)) {
+      Ok(_) => print("seek to ${to} in a part of 4: fine, ${p.remaining()} left")
+      Err(why) => print("seek to ${to} in a part of 4: ${why.message}")
+    }
+  }
+  p.seek(4)
+  print("at its end: ${p.position()}, ${p.remaining()} left, ${said(p.u8())}")
+}
+
 fn main() {
   widths()
   varints()
   floats()
+  parts()
 }
 
 // expect: u8: needed 1 byte for a u8 at offset 20, and none are left, still at 20; 255
@@ -255,3 +319,10 @@ fn main() {
 // expect: rounded: 3dcccccd 3eaaaaab 4b800000 4b800002 7f800000 ff800000 00000000 7f800000 7f7fffff 00000001 00000000
 // expect: fromBits32(-1): -1 isn't the bits of a binary32, which go from 0 to 4294967295
 // expect: fromBits32(4294967296): 4294967296 isn't the bits of a binary32, which go from 0 to 4294967295
+// expect: a part reads as a copy does, in 274 parts
+// expect: after a part of 4 from 1: 5, then 255; in it: 2, 150, then needed more than 1 byte for a varint at offset 3, and 1 is left
+// expect: a part of a part: 2 150 at 3, 0 left; needed 1 byte for a u8 at offset 3, and none are left; the part goes on at 3
+// expect: can't take -1 bytes at offset 3; needed 2 bytes at offset 3, and 1 is left
+// expect: seek to 5 in a part of 4: can't go to byte 5 of 4
+// expect: seek to -1 in a part of 4: can't go to byte -1 of 4
+// expect: at its end: 4, 0 left, needed 1 byte for a u8 at offset 4, and none are left
