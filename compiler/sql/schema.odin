@@ -771,7 +771,7 @@ create_index :: proc(cat: ^Catalog, body: json.Value, errors: ^[dynamic]Error) {
 		other.null_free = true
 		for item in as_list(field(body, "indexParams")) {
 			_, element := node(item)
-			if text_of(element, "name") == "" && !(never_null(cat, field(element, "expr")) && reads_text(r, field(element, "expr"))) do other.null_free = false
+			if text_of(element, "name") == "" && !(never_null(cat, field(element, "expr")) && reads_exact(r, field(element, "expr"))) do other.null_free = false
 		}
 		append(&r.other_unique, other)
 	}
@@ -813,10 +813,9 @@ columns_in_index :: proc(body: json.Value) -> []string {
 	return found[:]
 }
 
-// Whether every column an index's expression reads is `text` or `varchar`, where two values that are the same are the same text, as long
-// as the column's collation is deterministic. In `numeric`, `1.0` and `1.00` are the same and their text isn't; in `citext`, `x` and `X`.
+// Whether every column an index's expression reads is of an `exact_type`, where two values that are the same are the same value written out.
 @(private = "file")
-reads_text :: proc(r: ^Relation, expr: json.Value) -> bool {
+reads_exact :: proc(r: ^Relation, expr: json.Value) -> bool {
 	all := true
 	walk :: proc(r: ^Relation, v: json.Value, all: ^bool) {
 		#partial switch x in v {
@@ -827,7 +826,7 @@ reads_text :: proc(r: ^Relation, expr: json.Value) -> bool {
 				if key == "ColumnRef" {
 					names := names_of(field(value, "fields"))
 					column := len(names) > 0 ? find_column(r, names[len(names) - 1]) : nil
-					if column == nil || column.type != "text" && column.type != "varchar" do all^ = false
+					if column == nil || !exact_type(column.type) do all^ = false
 				}
 				walk(r, value, all)
 			}

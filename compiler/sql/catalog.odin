@@ -279,6 +279,16 @@ find_relation :: proc(cat: ^Catalog, schema, name: string) -> ^Relation {
 	return cat.relations[rel_key("public", name)]
 }
 
+// A PostgreSQL type whose two values are the same only where they're the same value written out, so an expression of it is the same for
+// rows a key takes as the same: `text` and `varchar` with a deterministic collation, and the integers. Not `numeric`, where `1.0` is
+// `1.00`, nor `citext`, nor a range, nor a domain.
+exact_type :: proc(type: string) -> bool {
+	switch type {
+	case "text", "varchar", "int2", "int4", "int8": return true
+	}
+	return false
+}
+
 find_column :: proc(r: ^Relation, name: string) -> ^Column {
 	for &column in r.columns {
 		if column.name == name do return &column

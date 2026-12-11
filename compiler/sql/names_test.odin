@@ -259,10 +259,17 @@ what_postgresql_names_can_be_relied_on :: proc(t: ^testing.T) {
 		"create table k (a int4range unique deferrable); create unique index k_e on k (lower(a));",
 		"create table k (a numeric unique deferrable); create unique index k_e on k ((a::text));",
 		"create table k (a numeric unique deferrable); create unique index k_e on k (length(a::text));",
-		"create table k (a int unique deferrable); create unique index k_e on k (abs(a));",
 	}) {
 		names = pg_named(t, schema, "k")
 		testing.expectf(t, names["k_a_key"].doubt == "" && overlapped(names, "k_a_key") == "k_e", "%s: %q", schema, names["k_a_key"].doubt)
+	}
+	// The integers are the same only where they're one value, as `text` is (F1).
+	for schema in ([]string{
+		"create table k (a int unique deferrable); create unique index k_e on k (abs(a));",
+		"create table k (a int8 unique deferrable, b int2); create unique index k_e on k ((a + 1));",
+	}) {
+		names = pg_named(t, schema, "k")
+		testing.expectf(t, names["k_a_key"].covered_by == "k_e", "%s: %q", schema, names["k_a_key"].doubt)
 	}
 	names = pg_named(t, "create table k (email text unique deferrable); create unique index k_n on k (nullif(email, 'x'));", "k")
 	expect_doubt(t, names, "k_email_key", false)
@@ -308,6 +315,14 @@ sqlite_named :: proc(t: ^testing.T, schema, table: string) -> (by_name: map[stri
 	by_name = make(map[string]Named_Constraint)
 	for c in list do by_name[c.name] = c
 	return by_name, list
+}
+
+// What SQLite says of the first of these statements it refuses, run on the schema: or "" if it refuses none.
+sqlite_says :: proc(t: ^testing.T, schema: string, statements: []string) -> string {
+	s := sqlite_open()
+	if e, failed := sqlite_apply(s, schema).?; failed do testing.fail_now(t, e.message)
+	for statement in statements do if e, failed := sqlite_apply(s, statement).?; failed do return e.message
+	return ""
 }
 
 @(test)
@@ -357,15 +372,34 @@ what_sqlite_says_of_a_key :: proc(t: ^testing.T) {
 		_, list = sqlite_named(t, fmt.tprintf("create table n (a text unique); create unique index n_e on n (%s);", index), "n")
 		for c in list do if c.text == "n.a" do testing.expectf(t, c.doubt == "" && len(c.overlaps) == 1, "%s beside %s: %q %v", c.text, index, c.doubt, c.overlaps)
 	}
-	// So is one on a column without text affinity, which takes `1` and `1.0` as the same where their text differs.
-	for type in ([]string{"", "blob", "real", "numeric", "int"}) {
+	// So is one on a column with no type or `blob`, which keeps `1` and `1.0` as two values the key takes as the same.
+	for type in ([]string{"", "blob", "blob(10)"}) {
 		for index in ([]string{"a || ''", "lower(a)", "length(a)", "hex(a)"}) {
-			_, list = sqlite_named(t, fmt.tprintf("create table n (a %s unique); create unique index n_e on n (%s);", type, index), "n")
+			schema := fmt.tprintf("create table n (a %s unique); create unique index n_e on n (%s);", type, index)
+			_, list = sqlite_named(t, schema, "n")
 			for c in list do if c.text == "n.a" do testing.expectf(t, c.doubt == "" && len(c.overlaps) == 1, "%q %s beside %s: %q %v", type, c.text, index, c.doubt, c.overlaps)
+			// Broken for real: `1.0` beside `1` is the key's violation, where the index's isn't broken.
+			said := sqlite_says(t, schema, {"insert into n values (1)", "insert into n values (1.0)"})
+			testing.expectf(t, said == "UNIQUE constraint failed: n.a", "%q beside %s: %q", type, index, said)
 		}
 	}
-	_, list = sqlite_named(t, "create table n (a varchar(10) unique); create unique index n_e on n (a || '');", "n")
-	for c in list do if c.text == "n.a" do testing.expectf(t, c.covered_by == "index 'n_e'", "%s: %q", c.text, c.doubt)
+	// A column with an affinity makes the two one value, text or a number's, and the key behind the index is never said (F1): beside other
+	// columns of the key, of an affinity too.
+	for type in ([]string{"varchar(10)", "text", "real", "numeric", "int", "integer", "double", "decimal(10,2)", "boolean", "date", "blobint"}) {
+		for index in ([]string{"a || ''", "lower(a)", "abs(a)", "a + 1", "a * b", "hex(a)", "lower(a) || b"}) {
+			schema := fmt.tprintf("create table n (a %s, b integer, unique (a, b)); create unique index n_e on n (b, %s);", type, index)
+			_, list = sqlite_named(t, schema, "n")
+			for c in list do if c.text == "n.a, n.b" do testing.expectf(t, c.covered_by == "index 'n_e'", "%q %s beside %s: %q", type, c.text, index, c.doubt)
+			// Broken for real: what's the same in the key, `1.0` beside `1` where the column makes them one, is the index's violation.
+			said := sqlite_says(t, schema, {"insert into n values (1, 1)", "insert into n values (1.0, 1)", "insert into n values (1, 1)"})
+			testing.expectf(t, said == "UNIQUE constraint failed: index 'n_e'", "%q beside %s: %q", type, index, said)
+		}
+	}
+	_, list = sqlite_named(t, "create table r1 (tenant integer, email text, unique (tenant, email)); create unique index r1_e on r1 (tenant, lower(email));", "r1")
+	for c in list do if c.text == "r1.tenant, r1.email" do testing.expectf(t, c.covered_by == "index 'r1_e'", "%s: %q", c.text, c.doubt)
+	testing.expect_value(t, sqlite_says(t, "create table r1 (tenant integer, email text, unique (tenant, email)); create unique index r1_e on r1 (tenant, lower(email));", {"insert into r1 values (1, 'x')", "insert into r1 values (1, 'x')"}), "UNIQUE constraint failed: index 'r1_e'")
+	_, list = sqlite_named(t, "create table r1 (tenant, email text, unique (tenant, email)); create unique index r1_e on r1 (tenant, lower(email));", "r1")
+	for c in list do if c.text == "r1.tenant, r1.email" do testing.expectf(t, c.doubt == "" && len(c.overlaps) == 1, "%s: %q", c.text, c.doubt)
 	// So is one on a column with another collation, and one whose columns the key compares in another.
 	_, list = sqlite_named(t, "create table n (a text collate nocase unique); create unique index n_e on n (a || '');", "n")
 	for c in list do if c.text == "n.a" do testing.expectf(t, c.doubt == "" && len(c.overlaps) == 1, "%s: %q", c.text, c.doubt)
@@ -413,3 +447,4 @@ what_sqlite_says_of_a_key :: proc(t: ^testing.T) {
 	_, list = sqlite_named(t, "create table p (id integer primary key); create table c (id integer primary key, p int constraint to_p references p);", "c")
 	for c in list do if c.kind == .Foreign_Key do testing.expect(t, c.doubt != "")
 }
+
