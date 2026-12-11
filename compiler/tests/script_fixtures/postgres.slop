@@ -1,11 +1,12 @@
-// The PostgreSQL that `test_sql.sh` runs against when it isn't told of one.
+// The PostgreSQL that `test_sql.sh` runs against when it isn't told of one: `postgres:17-alpine`, or the image `POSTGRES_IMAGE` names, as
+// `POSTGRES_IMAGE=postgres:18-alpine ./test_sql.sh tests/sql/constraint_names` for what only a later version does.
 import std/container
 import std/process
 import std/collections { Map }
 import std/env
 
 fixture server(lifetime: .Run): container.Postgres {
-  let pg = try container.postgres()
+  let pg = try container.postgres(image: env.get("POSTGRES_IMAGE") ?? "postgres:17-alpine")
   defer pg.stop()
   provide pg
 }

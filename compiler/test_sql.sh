@@ -4,6 +4,7 @@
 #
 #   ./test_sql.sh                                   every program, then `sql pull` and `sql verify`, and examples/events
 #   ./test_sql.sh tests/sql/constraint_names ...    just those programs
+#   POSTGRES_IMAGE=postgres:18-alpine ./test_sql.sh ...    on another version than 17, when there's no DATABASE_URL
 set -euo pipefail
 guard_seconds=900
 . "$(dirname "$0")/tests/guard.sh"
