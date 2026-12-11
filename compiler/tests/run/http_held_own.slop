@@ -1,0 +1,63 @@
+// An error or an answer held as an interface of the program's own is sent as the type it holds is: one whose type says `http.HttpError` with its status
+// and fields, one that says `format.SaysWhere` as a 400 with its problems, one that's neither as the 500, and an answer whose type says `http.Answer` with
+// its own status.
+import std/format
+import std/http { Response }
+
+type NewUser: Marshal = { email: string }
+
+interface AppError { fn why(self): string }
+
+type NotFound: Marshal, AppError, http.HttpError = { what: string }
+fn NotFound.why(self): string { return "not found" }
+fn NotFound.status(self): http.Status { return .NotFound }
+fn NotFound.code(self) { return "not_found" }
+
+type Invalid: AppError, format.SaysWhere = {}
+fn Invalid.why(self): string { return "invalid" }
+fn Invalid.problems(self, pathForm: format.PathForm, casing: format.Casing, unionTag: string): format.Problems {
+  return format.problemAt(@NewUser.email, "taken", "this email is already taken").problems(pathForm, casing, unionTag)
+}
+
+type Broke: AppError = { secret: string }
+fn Broke.why(self): string { return "broke" }
+
+interface Reply: Marshal {
+  fn label(self): string { return "reply" }
+}
+
+type Moved: Marshal, Reply, http.Answer = { to: string }
+fn Moved.status(self): http.Status { return .SeeOther }
+fn Moved.headers(self): List<(string, string)> { return [("Location", self.to)] }
+
+type Plain: Marshal, Reply = { n: int }
+
+type N: Marshal = { n: int }
+
+fn failing(n: int): Result<string, AppError> {
+  if n == 1 { return Err(NotFound { what: "user" }) }
+  if n == 2 { return Err(Invalid {}) }
+  return Err(Broke { secret: "s3cret" })
+}
+
+fn replying(n: int): Result<Reply, never> {
+  if n == 1 { return Ok(Moved { to: "/users/7" }) }
+  return Ok(Plain { n })
+}
+
+fn show(r: Response): string { return "${r.status.code} ${r.headers.lines.split("\r\n").filter(line => !line.isEmpty()).join(" | ")} ${r.body.replace("\n", "")}" }
+
+fn main() {
+  let served = http.api()
+    .get<Path = N>("/failing/:n", req => failing(req.path.n)).about(id: "failing")
+    .get<Path = N>("/replying/:n", req => replying(req.path.n)).about(id: "replying")
+  let app = served.app
+  for n in [1, 2, 3] { print(show(app.handle(http.request("GET", "/failing/${n}")))) }
+  // expect: 404 Content-Type: application/problem+json {"type":"about:blank","title":"Not Found","status":404,"code":"not_found","what":"user"}
+  // expect: 400 Content-Type: application/problem+json {"type":"about:blank","title":"Bad Request","status":400,"code":"invalid_request","problems":[{"fields":["email"],"code":"taken","message":"this email is already taken"}]}
+  // expect: 500 Content-Type: application/problem+json {"type":"about:blank","title":"Internal Server Error","status":500,"code":"internal"}
+  // expect-stderr: a request failed, and it got a 500 because this isn't an `HttpError`: Broke { secret: "s3cret" }
+  for n in [1, 2] { print(show(app.handle(http.request("GET", "/replying/${n}")))) }
+  // expect: 303 Content-Type: application/json | Location: /users/7 {"to":"/users/7"}
+  // expect: 200 Content-Type: application/json {"n":2}
+}

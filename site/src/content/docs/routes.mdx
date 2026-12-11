@@ -30,6 +30,8 @@ Any type can be decoded from a request and encoded in a response, if everything 
 | `Err(e)`, where `e`'s type conforms to `format.SaysWhere`, as a `format.FoundIn` does | 400, with its problems, as for a request that doesn't fit, or the error's own `status` and `headers` if it's an `http.HttpError` too |
 | any other `Err` | 500, with nothing of the error in it |
 
+It's the type the value has that counts, however the handler holds it: a value of a type that says `http.HttpError`, `format.SaysWhere` or `http.Answer` is sent as one when the handler returns it as an interface of the program's own, as in `Result<T, AppError>`, and a value of any other type is the 500.
+
 `http.created` is made of what any program has. A type that says `http.Answer`, beside what it's sent as, gives its own status and headers:
 
 ```ts
@@ -68,6 +70,8 @@ fn EmailTaken.problems(self, pathForm: format.PathForm, casing: format.Casing, u
 ```
 
 The client gets the error's status and headers, and a problem with its `type`, `title`, `status` and `code`, then its `problems`, written as a 400 writes them, in the server's `pathForm` and casing, then the error's own fields, none of which replaces any of those. It's the same held as an `http.HttpError`, or in a union beside a `format.FoundIn`, which is still a 400, and so is a request that doesn't fit. A [document](/docs/openapi) lists `problems` in such a type's problem, as a 400's.
+
+A server that returns its errors as an interface of its own, as `Result<T, AppError>`, and relied on each being a 500 sends one whose type says `http.HttpError` with that type's status and fields now, and one that says `format.SaysWhere` as a 400 with its problems: a type that says it's one is sent as one. So every field of such a type now reaches the client, where the 500 hid them: a field that isn't meant for a client should come off a type that says `http.HttpError` and `Marshal`. A value held as an interface whose type says `http.Answer` goes out with its own status and headers too, where it used to be a 200.
 
 The 500 reveals nothing of an error's contents, whatever methods it has. The server prints what failed to stderr: its type's name, as `shape.nameOf` and `shape.nameOfValue` say it, so a union's is its variant's, as `Kinds.Gone`, and another package's has its package, as `xml.Position`, then its own `debug`, its own text, or else its fields as `debug` shows them, cut short with `debug(error, depth: 3, items: 10, chars: 100, total: 1000)`. A field that's `Redacted` shows as `***`, so a secret an error carries goes in one. An error held as an interface, or a value held as one inside it, is shown as the type it holds would be, by that type's own `debug` and never by the interface's `toString`, so a `url.Url` held as `Shown` hides its password as one that isn't held does: `url.Url: https://bob:***@example.com/x`.
 
