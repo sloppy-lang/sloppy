@@ -960,31 +960,36 @@ lint_constraint_kind :: proc(l: ^Lint, e: ^Expr, v: Binary) {
 }
 
 // `Db.sql { unique users (email) }` where a row that breaks that key can break another first, one on a column of it or on an expression of
-// its columns, so that the violation says the other: the guard would miss it. Unless the same function names the other too.
+// its columns, so that the violation says the other: the guard would miss it. Wherever the form is written: in a function, a constant, a
+// default argument or a test. Unless the package names the other too, anywhere in it: a name is a value, kept in a constant or passed to a
+// helper, and which statement it ends up compared with for isn't followed, so a package that names both is taken to answer both. That
+// misses one function with two statements on the table, each answering one key, and never reports a guard that does answer both.
 @(private = "file")
 lint_constraint_overlaps :: proc(l: ^Lint) {
-	for d in l.pkg.ast.fns {
-		if !has_written_body(l, d) do continue
-		from, to := d.body.pos.offset, d.body.end
-		inside :: proc(n: ^Sql_Name, file: ^Source_File, from, to: int) -> bool {return n.file == file && n.pos.offset >= from && n.pos.offset < to && !n.failed && n.text != ""}
-		for n in l.pkg.ast.sql.names {
-			if !inside(n, l.file, from, to) do continue
-			missed := make([dynamic]string, context.temp_allocator)
-			forms := make([dynamic]string, context.temp_allocator)
-			certain := true
-			for o in n.overlaps {
-				named := false
-				for other in l.pkg.ast.sql.names do if other != n && inside(other, l.file, from, to) && other.text == o.text && other.database == n.database && other.from == n.from do named = true
-				if named do continue
-				append(&missed, fmt.tprintf("`%s`", o.form != "" ? o.form : o.text))
-				if o.form != "" do append(&forms, fmt.tprintf("`%s.sql {{ %s }}`", n.from != nil ? fmt.tprintf("%s.%s", n.from.name, n.database) : n.database, o.form))
-				certain = certain && o.certain
-			}
-			if len(missed) == 0 do continue
-			what := len(missed) == 1 ? missed[0] : strings.join(missed[:], " or ")
-			first := certain ? fmt.tprintf("%s checks first", n.engine) : fmt.tprintf("%s may check first", n.engine)
-			help := len(forms) > 0 ? fmt.aprintf("Answer %s too, in the same `match`.", strings.join(forms[:], " and ")) : "Answer that one too, or match without comparing `constraint`."
-			found(l, "constraint-overlap", n.pos, n.end, fmt.aprintf("a row that breaks `%s` can break %s too, which %s, and then the violation says that one", n.shown, what, first), help)
+	for n in l.pkg.ast.sql.names {
+		if n.file != l.file || n.failed || n.text == "" || len(n.overlaps) == 0 do continue
+		missed := make([dynamic]string, context.temp_allocator)
+		forms := make([dynamic]string, context.temp_allocator)
+		unnamed := make([dynamic]string, context.temp_allocator)
+		certain := true
+		for o in n.overlaps {
+			named := false
+			for other in l.pkg.ast.sql.names do if other != n && !other.failed && other.text == o.text && other.database == n.database && other.from == n.from do named = true
+			if named do continue
+			append(&missed, fmt.tprintf("`%s`", o.form != "" ? o.form : o.text))
+			if o.form != "" do append(&forms, fmt.tprintf("`%s.sql {{ %s }}`", receiver_written(n), o.form))
+			else do append(&unnamed, fmt.tprintf("`%s`", o.text))
+			certain = certain && o.certain
 		}
+		if len(missed) == 0 do continue
+		what := len(missed) == 1 ? missed[0] : strings.join(missed[:], " or ")
+		first := certain ? fmt.tprintf("%s checks first", n.engine) : fmt.tprintf("%s may check first", n.engine)
+		message := fmt.aprintf("a row that breaks `%s` can break %s too, which %s, and then the violation says that one", n.shown, what, first)
+		help := fmt.aprintf("Answer %s too, in this package.", strings.join(forms[:], " and "))
+		if len(unnamed) > 0 {
+			message = fmt.aprintf("%s; %s can't be named, so no guard can answer it", message, strings.join(unnamed[:], " and "))
+			help = "Match the violation without comparing its `constraint`, or give the other key a name of its own in a new migration and answer it by that."
+		}
+		found(l, "constraint-overlap", n.pos, n.end, message, help)
 	}
 }

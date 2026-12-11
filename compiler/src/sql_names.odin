@@ -469,6 +469,12 @@ has_list :: proc(table, shown_table: string, all: []sql.Named_Constraint, engine
 	return strings.to_string(b)
 }
 
+// The database a form names as its file writes it, as `s.Shop` under `import shop as s`, for an error or a help that gives a form to write.
+receiver_written :: proc(n: ^Sql_Name) -> string {
+	if r := n.receiver; r != nil && n.file != nil && r.pos.offset >= 0 && r.pos.offset < r.end && r.end <= len(n.file.text) do return n.file.text[r.pos.offset:r.end]
+	return n.from != nil ? fmt.tprintf("%s.%s", n.from.name, n.database) : n.database
+}
+
 @(private = "file")
 resolve_name :: proc(file: ^Source_File, n: ^Sql_Name, engine: sql.Dialect, cat: ^sql.Catalog, sqlite: ^sql.Sqlite, scripts: []Name_Script) -> bool {
 	table := folded(n.table, engine)
@@ -477,7 +483,7 @@ resolve_name :: proc(file: ^Source_File, n: ^Sql_Name, engine: sql.Dialect, cat:
 	all: []sql.Named_Constraint
 	found := false
 	copied := ""
-	database := n.from != nil ? fmt.tprintf("%s.%s", n.from.name, n.database) : n.database
+	database := receiver_written(n)
 	if completing.on && completing_name(n, engine, cat, sqlite, schema, table) do return false
 	if engine == .SQLite {
 		if schema != "" && !sql.ascii_equal_fold(schema, "main") {
