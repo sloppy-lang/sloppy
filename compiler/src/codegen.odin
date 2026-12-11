@@ -1833,7 +1833,8 @@ define_table :: proc(ct: ^C_Type, t: ^Type) {
  * keyed for this run: see SL_TABLE_BLOCK. A lookup starts with the first either way, so one in a map that never turns is the same code as before there
  * were two. A keyed map's empty places are SL_TABLE_KEYED, not -1, so a lookup there that finds nothing goes on to look by the second; and its index has
  * the map before it, so that look needs only what the first had in hand. */
-/* What a keyed map puts a key by. A key equal to nothing, not even itself, as NaN or a list holding one is, can't be found, so it goes anywhere. */
+/* What a keyed map puts a key by. A key equal to nothing, not even itself, as NaN or a list holding one is, can't be found, so it goes anywhere; a record
+ * holding one is equal to itself as one object, and its keyed hash is where it is. */
 static __attribute__((cold, noinline)) uint64_t table_khash_%d(%s k) {{%s return khash_%d(k); }}
 
 static __attribute__((always_inline)) uint64_t table_hash_%d(sl_T%d *m, %s k) {{
@@ -2059,7 +2060,7 @@ static sl_T%d *table_copy_%d(sl_T%d *from) {{
 
 `,
 		id, k.name,
-		k.type.kind != .Prim ? tprintf(" if (!eq_%d(k, k)) return sl_map_hash_unequal();", k.id) : is_float_prim(k.type.prim) ? " if (k != k) return sl_map_hash_unequal();" : "",
+		!holds_nan(k.type) ? "" : k.type.kind == .Prim ? " if (k != k) return sl_map_hash_unequal();" : tprintf(" if (!eq_%d(k, k)) return sl_map_hash_unequal();", k.id),
 		k.id, id, id, k.name, k.id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id,
 		id, id, id, k.name, k.id, id, k.name, id, id, id, k.id, id, id, id, object_alloc(ct, tprintf("sl_alloc(sizeof(sl_T%d), %s)", id, ct.drop_fn)),
 		counted ? "\n  m->changes = 0;" : "", id, id, id, k.name, id, k.id, id, id, k.name, v.name, id, id, id, k.id, release_of(k, "k"),
@@ -2161,6 +2162,29 @@ need_eq :: proc(ct: ^C_Type) {
 	sbprintf(&g.funcs, "static bool eq_%d(%s a, %s b) {{\n%s}}\n\n", id, ct.name, ct.name, strings.to_string(b))
 }
 
+// Whether a value of this type can be unequal to itself, field by field, with no object of its own in the way: a float, or a list, an option, a
+// result, a map or a union of types holding one. A record or a union is the same as itself as one object, whatever it holds, so it stops the search.
+@(private = "file")
+holds_nan :: proc(t: ^Type, depth := 0) -> bool {
+	if t == nil || depth > 8 do return false
+	#partial switch t.kind {
+	case .Prim:
+		return is_float_prim(t.prim)
+	case .Set:
+		for m in t.members do if holds_nan(m, depth + 1) do return true
+	case .Named:
+		switch {
+		case is_by_value_union(t.info):
+			for _, i in t.info.variants do for slot in variant_slots(t, i) do if holds_nan(slot.ct.type, depth + 1) do return true
+		case changing_collection(t.info):
+			return false
+		case is_list(t.info), is_table(t.info) && !t.info.is_mutable:
+			for a in t.args do if holds_nan(a, depth + 1) do return true
+		}
+	}
+	return false
+}
+
 // `hash_N`, what a map places a value by, and `hashOf`'s, the same in every run. Or with `keyed`, `khash_N`, what a map places it by once a run of its
 // index has grown long: keyed for each run, for every string and number in it (see `sl_map_hash_bytes`). Only what's in the value is keyed: a tag, a length
 // or an address is no key's choice.
@@ -2195,6 +2219,13 @@ need_hash :: proc(ct: ^C_Type, keyed := false) {
 				if len(slots) == 0 do continue
 				sbprintf(&b, "  case %d:\n", i)
 				for slot in slots {
+					if keyed && !is_by_value_union(t.info) && holds_nan(slot.ct.type) {
+						need_eq(slot.ct)
+						field := tprintf("a->as.%s.%s", c_variant(t.info.variants[i].name), slot.name)
+						sbprintf(&b, "    if (!eq_%d(%s, %s)) return sl_map_hash_int((uint64_t)(uintptr_t)a);\n", slot.ct.id, field, field)
+					}
+				}
+				for slot in slots {
 					need_hash(slot.ct, keyed)
 					sbprintf(&b, "    h = sl_hash_combine(h, %s_%d(%sas.%s.%s));\n", name, slot.ct.id, access, c_variant(t.info.variants[i].name), slot.name)
 				}
@@ -2225,6 +2256,16 @@ need_hash :: proc(ct: ^C_Type, keyed := false) {
 		case is_c_whole(t):
 			strings.write_string(&b, "  return sl_hash_int((uint64_t)(uintptr_t)a);\n")
 		case:
+			// A record that isn't equal to itself field by field, as one holding a NaN isn't, is equal only to itself, as the one object: a keyed map
+			// places it by where it is, so such records don't all share one place.
+			if keyed {
+				for f in t.info.fields {
+					field := field_ctype(t, f.type)
+					if !holds_nan(field.type) do continue
+					need_eq(field)
+					sbprintf(&b, "  if (!eq_%d(a->%s, a->%s)) return sl_map_hash_int((uint64_t)(uintptr_t)a);\n", field.id, c_field(f.name), c_field(f.name))
+				}
+			}
 			strings.write_string(&b, "  uint64_t h = 17;\n")
 			for f in t.info.fields {
 				field := field_ctype(t, f.type)

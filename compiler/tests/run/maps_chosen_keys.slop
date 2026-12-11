@@ -6,6 +6,10 @@ import std/fs
 import std/collections { Map, MutSet }
 
 type Few: Marshal = { keep: int? }
+type Point = { x: float, y: int }
+type Shape =
+  | Circle(float)
+  | Dot
 
 // Blocks of four letters after which FNV-1a's low 17 bits are back where they started: any three in a row make a key with the same home as every other.
 let BLOCKS = "c74b dnI9 eEHv fdKO ffYW hNVp hZhJ h2mM iug3 i7Nn jjbR j0uM j2wU kgKc kCiI kOmy k1xX lc3Z maFD n84z ox7h o7DF paX1 puvw qRaf rGTy tB5q tEk0 uzu6 uLtk uNRs vixo vkNw vArY vCTa v3iv".split(" ") // 36
@@ -68,4 +72,27 @@ fn main() {
   // expect: NaNs: as quick as ordinary numbers
   print("lists of a NaN: ${if c2 - c1 <= (c3 - c2) * 10 + 10 { "as quick as ordinary numbers" } else { "${c2 - c1} ticks, against ${c3 - c2}" }}")
   // expect: lists of a NaN: as quick as ordinary numbers
+
+  // A record, a tuple or a union holding a NaN is equal to itself, as one object, and to nothing else: a map that has turned places it by where it is.
+  let c4 = cpu()
+  let points: MutSet<Point> = MutSet.empty()
+  for w in words { points.add(Point { x: w.toFloat() ?? 0.0, y: 1 }) }
+  let c5 = cpu()
+  let pairs: MutSet<(float, int)> = MutSet.empty()
+  for w in words { pairs.add((w.toFloat() ?? 0.0, 1)) }
+  let c6 = cpu()
+  let shapes: MutSet<Shape> = MutSet.empty()
+  for w in words { shapes.add(Shape.Circle(w.toFloat() ?? 0.0)) }
+  let c7 = cpu()
+  let plainPoints: MutSet<Point> = MutSet.empty()
+  for i in 0..n { plainPoints.add(Point { x: "${i}.5".toFloat() ?? 0.0, y: 1 }) }
+  let c8 = cpu()
+  print("${points.length} ${pairs.length} ${shapes.length} ${plainPoints.length}") // expect: 40000 40000 40000 40000
+  for i, way in ["records", "tuples", "unions"] {
+    let took = [c5 - c4, c6 - c5, c7 - c6][i]
+    print("${way} of a NaN: ${if took <= (c8 - c7) * 10 + 10 { "as quick as ordinary records" } else { "${took} ticks, against ${c8 - c7}" }}")
+  }
+  // expect: records of a NaN: as quick as ordinary records
+  // expect: tuples of a NaN: as quick as ordinary records
+  // expect: unions of a NaN: as quick as ordinary records
 }
