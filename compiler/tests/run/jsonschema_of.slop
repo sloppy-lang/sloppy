@@ -104,7 +104,7 @@ fn standard() {
   }
   print("${checked} durations, written and in ISO 8601, match the pattern and read back") // expect: 600 durations, written and in ISO 8601, match the pattern and read back
   // What neither takes.
-  for text in ["", "-", "PT", "-PT", "1H", "+1h", "1h ", "1.h", ".5s", "1d", "P1D", "pt1h", "0", "1000000000000000000s"] {
+  for text in ["", "-", "PT", "-PT", "1H", "+1h", "1h ", "1.h", ".5s", "1d", "P1D", "pt1h", "0", "1000000000000000000s", "PT-1H", "PT1HPT2M", "PT1PT0S"] {
     if form.isMatch(text) || Duration.parse(text).isOk() { panic("`${text}` is taken") }
   }
 }

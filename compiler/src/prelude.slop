@@ -575,9 +575,11 @@ fn $unmarshalDuration(wire: $Wire, d: $Decoding): Duration? {
 // Reads `5s`, `200ms`, `1h30m`, `1.5s` or `-2m`, in `h`, `m`, `s`, `ms`, `us` and `ns`, and what `toString` writes, as `PT1H30M`.
 fn Duration.parse(given: string): Result<Duration, Error> {
   let bad = Error("`${given}` isn't a duration, which is written like `5s`, `200ms` or `1h30m`")
-  let text = if given.startsWith("PT") || given.startsWith("-PT") { given.replace("PT", "").lower(ascii: true) } else { given }
-  let negative = text.startsWith("-")
-  var at = if negative { 1 } else { 0 }
+  // The sign, then ISO 8601's one `PT`: `PT-1H` and `PT1HPT2M` are no durations.
+  let negative = given.startsWith("-")
+  let body = if negative { given.slice(1) } else { given }
+  let text = if let rest = body.stripPrefix("PT") { rest.lower(ascii: true) } else { body }
+  var at = 0
   if at == text.length { return Err(bad) }
   var total = 0
   while at < text.length {

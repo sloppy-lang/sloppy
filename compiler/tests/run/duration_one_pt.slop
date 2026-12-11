@@ -1,0 +1,15 @@
+// ISO 8601's form is a sign, one `PT`, then the parts. A `PT` anywhere else isn't one, so `PT1PT0S` isn't ten seconds and `PT-1H30M` isn't read
+// with a meaning of its own: each is refused, and a client that sends one is told it isn't a duration.
+import std/json
+
+type Timing = { wait: Duration }
+
+fn main() {
+  let read = (text: string) => "${Duration.parse(text).expect(text)}"
+  print("${read("PT1H30M")} ${read("-PT1H30M")} ${read("PT1h30m")} ${read("-1h30m")} ${read("PT0.5S")}") // expect: PT1H30M -PT1H30M PT1H30M -PT1H30M PT0.5S
+  for stray in ["PT1HPT2M", "PTPT1H", "PT1HPT", "PT1PTH", "PT1PT0S", "PT1.PT5S", "PT1mPTs", "PT-1H", "PT-1H30M", "-PT-1H", "-PTPT1H", "pt1h", "-", "PT", "-PT"] {
+    if Duration.parse(stray).isOk() { panic("`${stray}` was read") }
+  }
+  let refused = json.decode<Timing>("{\"wait\":\"PT1PT0S\"}").err() ?? panic("refused")
+  print("${refused.problems[0].code}: ${refused.problems[0].message}") // expect: not_a_duration: this isn't a duration, which is written like `5s`, `200ms` or `1h30m`
+}
