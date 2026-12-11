@@ -285,6 +285,9 @@ checks() { # which build these are of
     around "$upload" "$NEXT"
     is "a form in chunks, with another request after it" $'200 a 5\nb 10\n200 next\nclosed' "$(sent whole "$port")"
     is "a byte at a time" $'200 a 5\nb 10\n200 next\nclosed' "$(sent bytes "$port")"
+    # To a route that reads its body a piece at a time, which starts with what came with the head too.
+    around "POST /pieces HTTP/1.1\r\nHost: a\r\n${CHUNKED}\r\n" "$NEXT"
+    is "a body in chunks read a piece at a time, with another request after it" "200 $(printf '%b' "$form" | wc -c) bytes"$'\n200 next\nclosed' "$(sent whole "$port")"
     around "$closing"
     is "cut in two at each byte" "$(($(wc -c <"$work/request") - 1)) cuts"$'\n200 a 5\nb 10\nclosed' "$(sent cuts "$port")"
     is "and cut short at each, where the route sees it end too soon" "$(($(wc -c <"$work/request") - 1)) ends"$'\n400 {"type":"about:blank","title":"Bad Request","status":400,"code":"upload_cut_short","detail":"the client went away before it had sent all of it"}\nclosed\nclosed' "$(sent ends "$port")"

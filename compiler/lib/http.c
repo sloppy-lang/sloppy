@@ -3501,8 +3501,7 @@ HttpMultipart *sl_http_mp_open(int64_t serial, SlString *head, SlString *body, i
             m->id = c->large_id;
             m->deadline = sl_deadline_ms(timeout_ms);
             m->max_total = max_total;
-            /* What arrived with the head, which `sl_http_next` didn't look at. */
-            if (c->head.chunked) mp_dechunk(m);
+            if (c->head.chunked) mp_dechunk(m); /* what arrived with the head, which `sl_http_next` didn't look at */
         }
     } else if (body->len > max_total) { /* all here, as it was within maxBody */
         mp_fail(m, MP_TOO_LARGE, MP_LIMIT_TOTAL, max_total, NULL);
@@ -3707,7 +3706,7 @@ HttpMultipart *sl_http_in_open(int64_t stream, int64_t serial, SlString *body, i
             m->id = c->large_id;
             m->deadline = UINT64_MAX;
             m->max_total = max_total;
-            if (c->head.chunked) mp_dechunk(m);
+            if (c->head.chunked) mp_dechunk(m); /* what arrived with the head, as in `sl_http_mp_open` */
         }
     } else if (body->len > max_total) {
         mp_fail(m, MP_TOO_LARGE, MP_LIMIT_TOTAL, max_total, NULL);

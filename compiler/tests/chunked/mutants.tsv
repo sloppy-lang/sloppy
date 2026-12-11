@@ -1,7 +1,7 @@
 # For tests/mutate.sh, with what tests/chunked/test.sh checks. Building the compiler each time is most of what each one takes:
 #   tests/mutate.sh --timeout 900 tests/chunked/mutants.tsv -- bash -c 'mkdir -p build && sql/deps.sh && nice -n 19 odin build src -out:build/sloppy -debug && SLOPPY_CHUNKED_ONE_RUN=1 tests/chunked/test.sh'
-length_beside_chunked	compiler/lib/http.c	if (h->chunked && (has_length || h->http10)) return 400;	if (h->chunked && h->http10) return 400;
-chunked_in_http10	compiler/lib/http.c	if (h->chunked && (has_length || h->http10)) return 400;	if (h->chunked && has_length) return 400;
+length_beside_chunked	compiler/lib/http.c	if (h->chunked && (has_length || h->http10)) {	if (h->chunked && h->http10) {
+chunked_in_http10	compiler/lib/http.c	if (h->chunked && (has_length || h->http10)) {	if (h->chunked && has_length) {
 chunked_twice	compiler/lib/http.c	if (h->chunked || !name_is(value, value_len, "chunked")) return 400;	if (!name_is(value, value_len, "chunked")) return 400;
 any_coding_is_chunked	compiler/lib/http.c	if (h->chunked || !name_is(value, value_len, "chunked")) return 400;	if (h->chunked) return 400;
 a_coding_before_chunked	compiler/lib/http.c	if (h->chunked || !name_is(value, value_len, "chunked")) return 400;	if (h->chunked || !(value_len >= 7 && strncasecmp(value + value_len - 7, "chunked", 7) == 0)) return 400;
@@ -23,5 +23,6 @@ the_next_request_after_everything_read	compiler/lib/http.c	c->consumed = c->body
 an_upload_reads_it_only_over_max_body	compiler/lib/http.c	if (large && http_large_taker(c, large)) return 1;	if (false) return 1;
 an_upload_waits_after_the_last_chunk	compiler/lib/http.c	if (c->head.chunked ? c->chunks.state == CHUNK_DONE : (int64_t)have >= c->large) return 0;	if (c->head.chunked ? false : (int64_t)have >= c->large) return 0;
 no_max_total_on_a_chunked_upload	compiler/lib/http.c	const int got = conn_dechunk(m->c, (uint64_t)m->max_total);	const int got = conn_dechunk(m->c, (uint64_t)INT64_MAX);
-what_came_with_the_head_is_skipped	compiler/lib/http.c	if (c->head.chunked) mp_dechunk(m);
+what_came_with_the_head_is_skipped	compiler/lib/http.c	if (c->head.chunked) mp_dechunk(m); /* what arrived with the head, which `sl_http_next` didn't look at */	
+what_came_with_a_raw_bodys_head_is_skipped	compiler/lib/http.c	if (c->head.chunked) mp_dechunk(m); /* what arrived with the head, as in `sl_http_mp_open` */	
 a_target_and_a_host_header_can_name_two_hosts	compiler/lib/http.c	if (authority && (value_len != (size_t)(d + h->path_at - authority)	if (false && (value_len != (size_t)(d + h->path_at - authority)
