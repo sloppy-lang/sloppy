@@ -17,6 +17,7 @@ pub let billing = grpc.client("cases/billing.proto")
 pub let words = grpc.client("cases/keywords.proto")
 pub let shapes = grpc.client("cases/shapes.proto")
 pub let deep = grpc.client("cases/deep.proto")
+pub let names = grpc.client("cases/names.proto")
 
 fn listOf(bytes: Bytes): List<int> {
   let out = MutList.empty<int>()
@@ -703,4 +704,12 @@ fn main(args: List<string>): Result<void, Error | grpc.Failed> {
 
   print("grpc: every call answered as it should")
   return Ok()
+}
+
+test "a message whose name ends in self, one named as another's decoder would be, and fields named as its locals are each read back" {
+  let me = names.Myself { a: 7, next: Some(names.Myself { a: 8, self: 9 }), self: 10 }
+  let holder = names.Holder { me: Some(me), all: [me, names.Myself { a: 1 }], by: Map.empty<string, names.Myself>().put("k", me), pick: Some(names.HolderPick.One(me)) }
+  assert names.Holder.decode(holder.encode()) == Ok(holder)
+  let tree = names.Tree { kids: [names.Tree {}], also: Some(names.Tree_ { back: Some(names.Tree {}), d: 1, f: 2, wire: 3 }) }
+  assert names.Tree.decode(tree.encode()) == Ok(tree)
 }

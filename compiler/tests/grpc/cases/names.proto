@@ -1,0 +1,32 @@
+syntax = "proto3";
+package names;
+
+// Names the generated decoder could once trip on: a message whose name ends in `self`, held by another every way one can be, a message
+// named as another's decoder would be, and fields named as the decoder's own parameters.
+message Myself {
+  int32 a = 1;
+  Myself next = 2;
+  int32 self_ = 3;
+}
+
+message Holder {
+  Myself me = 1;
+  repeated Myself all = 2;
+  map<string, Myself> by = 3;
+  oneof pick {
+    Myself one = 4;
+    string other = 5;
+  }
+}
+
+message Tree {
+  repeated Tree kids = 1;
+  Tree_ also = 2;
+}
+
+message Tree_ {
+  Tree back = 1;
+  int32 d = 2;
+  int32 f = 3;
+  int32 wire = 4;
+}

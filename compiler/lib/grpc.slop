@@ -1838,7 +1838,7 @@ fn arm(wire: int, body: string): string {
 fn Making.field(self, at: string, owner: string, f: proto.Field, name: string, target: Parts): Result<void, Error> {
   let field = "`${owner}.${name}`"
   let slot = "${name}_"
-  let local = "self.${slot}"
+  let local = "d.${slot}"
   let key = f.number * 8
   if f.kind is .Map {
     let (k, v) = match f.kind {
@@ -1941,7 +1941,7 @@ fn Making.field(self, at: string, owner: string, f: proto.Field, name: string, t
 // One `oneof`, as the union it becomes, named `union`, and its message's field of it, named `name`, with what writes and reads each member.
 fn Making.oneof(self, file: string, owner: string, o: proto.Oneof, name: string, union: string, target: Parts, types: MutList<string>): Result<void, Error> {
   let slot = "${name}_"
-  let local = "self.${slot}"
+  let local = "d.${slot}"
   let variants = MutList.empty<string>()
   let taken = MutSet.empty<string>()
   target.encode.push("  match self.${name} {")
@@ -2021,19 +2021,19 @@ fn Making.message(self, file: string, m: proto.Message, name: string, state: str
   decode.push("  while !f.done() {")
   decode.push("    let (number, wire) = try f.key()")
   if nesting {
-    decode.push("    if let read = ${state}.nesting(number) { try read(d, wire, f) } else { try d.field(number, wire, f) }")
+    decode.push("    if let read = ${state}.nesting(number) { try read(d, wire, f) } else { try ${state}.field(d, number, wire, f) }")
   } else {
-    decode.push("    try d.field(number, wire, f)")
+    decode.push("    try ${state}.field(d, number, wire, f)")
   }
   decode.push("  }")
-  decode.push("  return Ok(d.made())")
+  decode.push("  return Ok(${state}.made(d))")
   decode.push("}")
   decode.push("")
   decode.push("mutable type ${state} = {\n${target.state.freeze().map(pair => "  ${pair[0]},\n").join("")}}")
   decode.push("")
   decode.push("fn ${state}.new(): ${state} { return ${state} { ${target.state.freeze().map(pair => pair[1]).join(", ")} } }")
   decode.push("")
-  decode.push("fn ${state}.made(self): ${name} { return ${name} { ${target.made.join(", ")} } }")
+  decode.push("fn ${state}.made(d: ${state}): ${name} { return ${name} { ${target.made.join(", ")} } }")
   decode.push("")
   if nesting {
     decode.push("fn ${state}.nesting(number: int): Option<${reader}> {")
@@ -2048,11 +2048,12 @@ fn Making.message(self, file: string, m: proto.Message, name: string, state: str
   }
   for a in arms {
     if a.nests {
-      // A function of the type rather than a method, so `nesting` can give it; its state is `d` where an arm's is `self`.
-      decode.push("fn ${state}.field${a.number}(d: ${state}, wire: int, f: grpc.Fields): Result<void, grpc.BadMessage> {\n  ${a.body.replace("self.", "d.")}\n  return Ok()\n}\n")
+      // A function of the type rather than a method, so `nesting` can give it. Every function of the state has it as `d`, so an arm reads the
+      // same in any of them.
+      decode.push("fn ${state}.field${a.number}(d: ${state}, wire: int, f: grpc.Fields): Result<void, grpc.BadMessage> {\n  ${a.body}\n  return Ok()\n}\n")
     }
   }
-  decode.push("fn ${state}.field(self, number: int, wire: int, f: grpc.Fields): Result<void, grpc.BadMessage> {")
+  decode.push("fn ${state}.field(d: ${state}, number: int, wire: int, f: grpc.Fields): Result<void, grpc.BadMessage> {")
   decode.push("  match number {")
   for a in arms {
     if !a.nests { decode.push("    ${a.number} => {\n      ${a.body}\n    }") }
@@ -2515,12 +2516,15 @@ fn made(path: string, serving: bool): Result<build.PackageSource, Error> {
       unions.put("${m.fullName}.${o.name}", try nameOf(union, "${m.fullName}.${o.name}", at, "oneof", taken))
     }
   }
-  // Each message's decoder keeps what it has read in a record of its own, named after the message with `_` after it.
+  // Each message's decoder keeps what it has read in a record of its own, named after the message with `_` after it, or as many more as it
+  // takes for a name nothing else has: every message and oneof is named by now, so a message called that too keeps its name.
   let states = MutMap.empty<string, string>()
   for (file, m) in messages.freeze() {
     if mappedAway(m.fullName, file) { continue }
     let at = "${file}:${m.at.line}:${m.at.column}"
-    states.put(m.fullName, try nameOf("${names.get(m.fullName) ?? m.name}_", m.fullName, at, "decoder of the message", taken))
+    var called = "${names.get(m.fullName) ?? m.name}_"
+    while taken.get(called) != None { called = "${called}_" }
+    states.put(m.fullName, try nameOf(called, m.fullName, at, "decoder of the message", taken))
   }
   let making = Making { schema, names: names.freeze(), time: false }
   let unionNames = unions.freeze()
