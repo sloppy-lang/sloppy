@@ -68,6 +68,7 @@ fn main(args: List<string>): Result<void> {
     .upload("/heads", (req, form) => heads(req), limits: big)
     .post("/trailer", req => heads(req))
     .get("/next", _ => "next")
+    .get("/host", req => req.header("Host") ?? "none")
     .post("/next", req => "next ${req.body()}")
     .get("/stop", _ => {
       program.stop()

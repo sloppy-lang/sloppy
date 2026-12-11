@@ -24,3 +24,4 @@ an_upload_reads_it_only_over_max_body	compiler/lib/http.c	if (large && http_larg
 an_upload_waits_after_the_last_chunk	compiler/lib/http.c	if (c->head.chunked ? c->chunks.state == CHUNK_DONE : (int64_t)have >= c->large) return 0;	if (c->head.chunked ? false : (int64_t)have >= c->large) return 0;
 no_max_total_on_a_chunked_upload	compiler/lib/http.c	const int got = conn_dechunk(m->c, (uint64_t)m->max_total);	const int got = conn_dechunk(m->c, (uint64_t)INT64_MAX);
 what_came_with_the_head_is_skipped	compiler/lib/http.c	if (c->head.chunked) mp_dechunk(m);
+a_target_and_a_host_header_can_name_two_hosts	compiler/lib/http.c	if (authority && (value_len != (size_t)(d + h->path_at - authority)	if (false && (value_len != (size_t)(d + h->path_at - authority)

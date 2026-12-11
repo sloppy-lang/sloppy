@@ -397,6 +397,13 @@ part_hostile() {
     hosts "status 200 then 200" "a request whose host is its :authority in other letters" Public.Example public.example
     hosts "status 200 then 200" "a request with only a host" - public.example
     hosts "status 400 then 200" "a request with only two hosts" - public.example public.example
+    targets() { # what the server should say, what it's checking, then the `:path`, the `:authority` or `-` and each `host`
+        is "$2" "$1" "$(timeout 60 "$work/hostile" "$port" target "${@:3}")"
+    }
+    targets "status 200 then 200" "an absolute :path that names its :authority" http://public.example/ public.example
+    targets "status 400 then 200" "an absolute :path that names another host than its :authority" http://public.example/ internal.example
+    targets "status 400 then 200" "an absolute :path that names another host than its host" http://public.example/ - internal.example
+    targets "status 400 then 200" "an absolute :path with a port its :authority hasn't" http://public.example:80/ public.example
     hostile unread "closed" "a client that reads nothing"
     check "the stream alongside went on through all of it" kill -0 "$alongside"
     events_before=$(grep -c '^data: ' "$work/alongside.out")

@@ -135,13 +135,18 @@ int http_parse_head(const char *d, size_t len, HttpHead *h) {
     if (d[version + 5] < '0' || d[version + 5] > '9' || d[version + 7] < '0' || d[version + 7] > '9') return 400;
     if (d[version + 5] != '1' || (d[version + 7] != '0' && d[version + 7] != '1')) return 505;
     h->http10 = d[version + 7] == '0';
-    /* The absolute form, as `http://host/path`, which a server has to take (RFC 9112, 3.2.2), is routed by its path. `*` isn't routed. */
+    /* The absolute form, as `http://host/path`, which a server has to take (RFC 9112, 3.2.2), is routed by its path. `*` isn't routed. The host it names has
+     * to be the `Host` header's, below, as over HTTP/2 `:authority` has to be `host`'s. The RFC would have `Host` ignored and the target's host used; a request
+     * that names two is refused instead, so the same request means one host to every layer that reads it, and the handler is told that one. Where the
+     * authority ends is where the path starts. */
+    const char *authority = NULL;
     if (d[target] != '/') {
         size_t scheme = target_end - target > 7 && strncasecmp(d + target, "http://", 7) == 0 ? 7 : target_end - target > 8 && strncasecmp(d + target, "https://", 8) == 0 ? 8 : 0;
         if (!scheme) return 400;
         size_t path = target + scheme;
         while (path < target_end && d[path] != '/' && d[path] != '?' && d[path] != '#') path++;
         if (path >= target_end || d[path] != '/') return 400;
+        authority = d + target + scheme;
         target = path;
     }
     h->path_at = target;
@@ -204,6 +209,10 @@ int http_parse_head(const char *d, size_t len, HttpHead *h) {
             keep = keep || has_token(value, value_len, "keep-alive");
         } else if (name_is(name, name_len, "host")) {
             hosts++;
+            if (authority && (value_len != (size_t)(d + h->path_at - authority) || strncasecmp(value, authority, value_len) != 0)) {
+                h->why = "a request's target names one host and its `Host` header another";
+                return 400;
+            }
         } else if (name_is(name, name_len, "expect")) {
             if (!name_is(value, value_len, "100-continue")) return 417;
             h->expect_continue = true;

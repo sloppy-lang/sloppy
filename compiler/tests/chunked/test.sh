@@ -162,8 +162,18 @@ checks() { # which build these are of
     raw "POST /echo HTTP/1.0\r\nHost: a\r\nConnection: keep-alive\r\n${CHUNKED}\r\n0\r\n\r\n$NEXT"
     is "HTTP/1.0 with Transfer-Encoding" "$(saying 'HTTP/1.0 has no `Transfer-Encoding`')" "$(sent whole "$port")"
     # The request line in its absolute form, which a proxy sends.
-    raw "GET http://a/next HTTP/1.1\r\nHost: a\r\n\r\nGET HTTPS://a:8080/next?x=1 HTTP/1.1\r\nHost: a\r\n\r\n$NEXT"
+    raw "GET http://a/next HTTP/1.1\r\nHost: a\r\n\r\nGET HTTPS://a:8080/next?x=1 HTTP/1.1\r\nHost: a:8080\r\n\r\n$NEXT"
     is "the absolute form, routed by its path" $'200 next\n200 next\n200 next\nclosed' "$(sent whole "$port")"
+    # Whose host has to be the `Host` header's, as `:authority` has to be `host`'s over HTTP/2: the handler is told one, and a request naming two can't say which.
+    raw "GET http://Public.Example/host HTTP/1.1\r\nHost: public.example\r\n\r\n$NEXT"
+    is "and with the host in the Host header, in other letters, the handler is told the Host header" $'200 public.example\n200 next\nclosed' "$(sent whole "$port")"
+    TWO_HOSTS=$(saying "a request's target names one host and its \`Host\` header another")
+    raw "GET http://public.example/host HTTP/1.1\r\nHost: internal.example\r\n\r\n$NEXT"
+    is "and with another host in the Host header, it's refused" "$TWO_HOSTS" "$(sent whole "$port")"
+    raw "GET http://a:8080/host HTTP/1.1\r\nHost: a\r\n\r\n$NEXT"
+    is "as it is with a port in one and not the other" "$TWO_HOSTS" "$(sent whole "$port")"
+    raw "GET http://a/host HTTP/1.1\r\nHost: b\r\nHost: a\r\n\r\n$NEXT"
+    is "and with two Host headers, the first another host" "$TWO_HOSTS" "$(sent whole "$port")"
     raw "GET http://a HTTP/1.1\r\nHost: a\r\n\r\n"
     is "and one with no path" "$BAD" "$(sent whole "$port")"
     body "a sign before the size" '+5\r\nhello\r\n0\r\n\r\n' "$BAD"

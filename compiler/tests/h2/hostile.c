@@ -757,15 +757,19 @@ int main(int argc, char **argv) {
         printf("reset %s then status %d\n", reset >= 0 ? h2_error_name((uint32_t)reset) : "none", h.status);
         close(fd);
         return 0;
-    } else if (strcmp(what, "host") == 0) {
-        /* `hostile PORT host AUTHORITY HOST...`: a request with that `:authority`, or none for `-`, and a `host` field for each HOST, then one that's fine. */
+    } else if (strcmp(what, "host") == 0 || strcmp(what, "target") == 0) {
+        /* `hostile PORT host AUTHORITY HOST...`: a request with that `:authority`, or none for `-`, and a `host` field for each HOST, then one that's fine.
+         * `hostile PORT target PATH AUTHORITY HOST...` is the same with that `:path`, as an absolute one. */
+        const bool target = strcmp(what, "target") == 0;
+        const char *path = target && argc > 3 ? argv[3] : "/";
+        const int from = target ? 4 : 3;
         start(fd, H2_DEFAULT_WINDOW);
         uint8_t block[1024];
         size_t n = hpack_encode(&encoder, block, ":method", 7, "GET", 3, HPACK_INDEXED);
         n += hpack_encode(&encoder, block + n, ":scheme", 7, "http", 4, HPACK_INDEXED);
-        if (argc > 3 && strcmp(argv[3], "-") != 0) n += hpack_encode(&encoder, block + n, ":authority", 10, argv[3], strlen(argv[3]), HPACK_PLAIN);
-        n += hpack_encode(&encoder, block + n, ":path", 5, "/", 1, HPACK_INDEXED);
-        for (int i = 4; i < argc; i++) n += hpack_encode(&encoder, block + n, "host", 4, argv[i], strlen(argv[i]), HPACK_PLAIN);
+        if (argc > from && strcmp(argv[from], "-") != 0) n += hpack_encode(&encoder, block + n, ":authority", 10, argv[from], strlen(argv[from]), HPACK_PLAIN);
+        n += hpack_encode(&encoder, block + n, ":path", 5, path, strlen(path), HPACK_PLAIN);
+        for (int i = from + 1; i < argc; i++) n += hpack_encode(&encoder, block + n, "host", 4, argv[i], strlen(argv[i]), HPACK_PLAIN);
         frame(fd, H2_HEADERS, H2_END_HEADERS | H2_END_STREAM, 1, block, n);
         const Heard first = listen_for(fd, 15, has_status, NULL);
         request(fd, 3, "GET", "/", true);
