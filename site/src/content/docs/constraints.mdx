@@ -8,7 +8,7 @@ A statement that can break a constraint has the violation in its type, and the v
 
 <Sample file="constraint_names.slop" />
 
-The last line prints what SQLite says of that key. A constraint that isn't in the schema, or isn't of the kind written, is an error when the program is built, and so is one whose words can't be known then, or one that's never what a violation says. A name that compiles is what the violation says when the row breaks that constraint first. A row can break two keys at once, and the violation is the one the database checks first, so where another can be the one said, `sloppy lint` says so: see [keys a row breaks together](#keys-a-row-breaks-together).
+The last line prints what SQLite says of that key. A constraint that isn't in the schema, or isn't of the kind written, is an error when the program is built, and so is one whose words can't be known then, or one that's never what a violation says. A name that compiles is what the violation says when the row breaks that constraint first. A row can break two keys at once, and the violation is the one the database checks first: see [keys a row breaks together](#keys-a-row-breaks-together) for which the compiler refuses, which `sloppy lint` reports, and which it can't tell apart.
 
 ## The forms
 
@@ -49,12 +49,12 @@ These are `users_email_key`, `users_team_fkey`, `users_age_check` and `users_pke
 A database can still differ from what its migrations make: a migration someone ran by hand, outside `migrate`, can rename or replace a constraint. So in a program that names one, `db.migrate()` looks at each name in the database before it commits, in the same transaction as the migrations. It finds the table as the connection finds it, by its `search_path`, and compares the name, the kind and the columns. If any differ, `migrate` fails and the migrations are rolled back. The [`DbError`](/library/sql#DbError) has the `state` `SL006`, and says what differs for each:
 
 ```text
-SL006: this program was built to answer violations by the names of constraints this database doesn't match: `foreign key users (team)` is `users_team_fkey` on `users`, which this database doesn't have. A migration run by hand, outside `migrate`, can do that, as can a name the compiler worked out wrong, which is a bug to report. Make the database what its migrations make, or give the constraint a name of its own in a new migration and name it by that in the program.
+SL006: this program was built to answer violations by the names of constraints this database doesn't match: `foreign key users (team)` is `users_team_fkey` on `users`, a foreign key on (team), where this database has nothing by that name. A migration run by hand, outside `migrate`, can do that, as can a name the compiler worked out wrong, which is a bug to report. Make the database what its migrations make, or give the constraint a name of its own in a new migration and name it by that in the program.
 ```
 
 It runs on every `migrate`, with nothing new to apply too. The names another package uses on a [`pub schema`](#another-packages-schema) are among them. `db.verifyConstraints()` does the same on its own, for a database another program migrates. On a pool it's `pool.use(db => db.verifyConstraints())`. Every database has it, and where there's nothing to compare, on SQLite or in a program that names no PostgreSQL constraint, it returns `Ok()` and costs nothing.
 
-`sloppy sql verify`, which compares a database with its schema, compares each name the program uses too: that the database has it, of that kind, on those columns.
+`sloppy sql verify`, which compares a database with its schema, compares each name the program uses too, on either engine: that the database has it, of that kind, on those columns, and that it's still what a violation says, which it isn't for a key behind an index made by hand that's checked first. Run on the program that imports a package, as in `sloppy sql verify . Shop=shop.db`, it compares the names the program writes on that package's database as well as the package's own.
 
 ## On SQLite
 
@@ -85,8 +85,9 @@ Nothing is checked when the program runs, and `db.verifyConstraints()` returns `
 Wherever the compiler can't be sure of the words, naming the constraint is an error, and its help says what to do, usually to give the constraint a name of its own with `constraint` in a new migration and name it by that. Among them:
 
 - Two constraints a guard couldn't tell apart, such as two checks with the same name.
-- A key that's never the one reported, because a row that breaks it always breaks another that's certainly checked first: a key on some of its columns, or, on SQLite, a later index on an expression of them.
-- On SQLite, a check behind an earlier one with the same expression, which is the one SQLite says, and a key with `on conflict ignore` or `on conflict replace`, which is never a violation.
+- A key that's never the one reported, because a row that breaks it always breaks another that's certainly checked first: a key on some of its columns, or, on SQLite, a later index on an expression of them that's never NULL where they aren't.
+- On SQLite, a check behind an earlier one with the same expression, which is the one SQLite says, and a key with `on conflict ignore` or `on conflict replace`, which is never a violation. So is a key behind one with `on conflict ignore` that's checked first: a row that breaks both is left out, and the statement is `Ok`.
+- A key on generated columns only. A statement never writes one, so its type has no `UniqueViolation` for the key, though writing the columns they're made from breaks it; that comes as a `DbError` with the state `23505`.
 - On PostgreSQL, a name it numbers, as `users_age_check1`, because something had the plain one: a database can have more than its migrations make, so the number isn't certain. The same goes for a name that depends on something else the schema doesn't say, as a partitioned table's keys and a table made with `like ... including` do.
 - On PostgreSQL, an `initially deferred` key, whose violation comes at the commit, not from the statement.
 - On PostgreSQL, the keys of a table another table `inherits`, as what the inheritance does to them isn't followed. A table that inherits a check is named by the table it's inherited from, whose name it has.
@@ -100,12 +101,18 @@ A package that imports one with a `pub schema` can name that schema's constraint
 
 ## Keys a row breaks together
 
-A row can break two keys at once, and the violation is the one the database checks first. Where that's certainly another key every time, as for `unique (a, b)` beside a `unique (a)` that's checked before it, naming the key is an error. Where it's some rows only, or which comes first can't be known, the name compiles, and `sloppy lint` reports `constraint-overlap`, naming the other, unless the same function names it too:
+A row can break two keys at once, and the violation is the one the database checks first.
 
-- SQLite checks the indexes a table has from the newest, so `unique (a)` written before `unique (a, b)` is said only when `b` differs, and a later partial index on `(a)` is said before `unique (a, b)` for the rows it holds.
+Where that's certainly another key every time, naming the key is an error: `unique (a, b)` beside a `unique (a)` that's checked before it, as every row that's the same in `(a, b)` is the same in `(a)`. On SQLite the same goes for an index on an expression of the key's columns made after it, as `lower(email)` beside `email text unique`, when the expression is never NULL where they aren't, and for keys whose shared columns compare the same way: `unique (a collate nocase, b)` is said for `'x'` and `'X'`, which `unique (a)` takes as different.
+
+Where it's some rows only, or which comes first can't be known, the name compiles, and `sloppy lint` reports `constraint-overlap`, naming the other key, unless the package names it too:
+
+- SQLite checks the indexes a table has from the newest, so `unique (a)` written before `unique (a, b)` is said only when `b` differs, and a later partial index on `(a)` is said before `unique (a, b)` for the rows it holds. An index on `nullif(email, 'x')` or `date(day)` is the same for fewer rows than its column, so the key on the column is said for the others.
 - PostgreSQL checks a table's keys in the order their indexes were made, which a restore from a dump or `reindex concurrently` changes, so of two keys whose columns overlap either can be said. A key that isn't `deferrable` is checked as each row is written, before one that is, once the statement's done; that much is certain.
 
-A guard that answers both, in the same `match`, is right whichever comes.
+The lint looks at every form, in a function, a constant or a test, and takes a package that names both keys anywhere as answering both, as a name kept in a constant or passed to a helper can end up in any guard. So it doesn't see one function with two statements on the table, each answering one key. Where the other key has no name a program can write, as `users_email_key1`, it says so, and the way to answer both is to match without comparing `constraint`. A guard that answers both, in the same `match`, is right whichever comes.
+
+Two keys with no column in common, as `unique (email)` and `unique (handle)`, are each said for a row that breaks that one only. A row that breaks both says whichever is checked first, and nothing reports it: that's every table with two keys. A guard that has to tell "both" from "one" can't do it by `constraint`, and asks the database again.
 
 ## What it doesn't do
 
@@ -113,7 +120,6 @@ A guard that answers both, in the same `match`, is right whichever comes.
 - It says which constraint, not which part of a request. What a client is told about it, and where in what it sent, is the handler's to say.
 - A violation says a name, not where it came from. One from a trigger's statement or a cascade, of a constraint called the same, is answered the same as the statement's own. That can be another table's constraint with the same name: on PostgreSQL of any kind, and on SQLite a check.
 - A foreign key is broken from the other side too: deleting a team that users refer to breaks `foreign key users (team)`, and the guard for it goes on the delete from `teams`.
-- A key on a generated column compiles, but a statement's type has no `UniqueViolation` for it, so an arm that answers one never runs.
 - An upsert's `on conflict ... do update` can break another key with a value the statement made, not one anybody sent. The guard for that key answers it as if they had.
 
 In an editor, hover on one says its words on its database's engine, and go to definition goes to where the schema made the constraint. References on its table, on a column or on the rest of it find the forms that name the same, and completion offers each word as it's typed.

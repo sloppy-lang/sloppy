@@ -85,7 +85,7 @@ bad.slop:4:7: lint: `n` is a `var`, and nothing gives it another value
 2 things to look at
 ```
 
-It exits with 1 if it found anything. There's no way to silence a rule. The rules are `unused-import`, `unused`, `unreachable`, `var-never-changed`, `self-assign`, `same-operands`, `same-condition`, `same-branches`, `constant-condition`, `bool-compare`, `double-not`, `rule-self`, `rule-own-member`, `loop-once`, `empty-if`, `atom-get-set`, `route-never-runs`, `rule-wider-than-column`, `constraint-kind` and `constraint-overlap`.
+It exits with 1 if it found anything. There's no way to silence a rule. The rules are `unused-import`, `unused`, `unreachable`, `var-never-changed`, `self-assign`, `same-operands`, `same-condition`, `same-branches`, `constant-condition`, `bool-compare`, `double-not`, `rule-self`, `rule-own-member`, `loop-once`, `empty-if`, `atom-get-set`, `route-never-runs`, `rule-wider-than-column`, `constraint-kind` and `constraint-overlap`. `constraint-overlap` looks at a whole package at once, as [naming a constraint](/docs/constraints#keys-a-row-breaks-together) says.
 
 ## What's there to use
 
