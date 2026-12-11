@@ -328,6 +328,14 @@ named_differences :: proc(pkg: ^Package, name: string, got: ^sql.Catalog, source
 				_, all, _ = sql.sqlite_constraints(s, n.table_raw)
 			}
 			kind := sql.Constraint_Kind(n.kind)
+			// SQLite gives a check the name written before it, so two can have one, as the build refuses: there's no general difference
+			// when both are on columns the schema has.
+			checks := 0
+			if kind == .Check do for each in all do if each.kind == .Check && each.text == n.text do checks += 1
+			if checks > 1 {
+				append(&out, fmt.aprintf("%s, which %d checks of `%s` in the database are called, so a guard can't tell which broke", said, checks, n.table_raw))
+				continue
+			}
 			found := false
 			other := ""
 			for each in all {

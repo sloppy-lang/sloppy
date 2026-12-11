@@ -54,7 +54,7 @@ SL006: this program was built to answer violations by the names of constraints t
 
 It runs on every `migrate`, with nothing new to apply too. The names another package uses on a [`pub schema`](#another-packages-schema) are among them. `db.verifyConstraints()` does the same on its own, for a database another program migrates. On a pool it's `pool.use(db => db.verifyConstraints())`. Every database has it, and where there's nothing to compare, on SQLite or in a program that names no PostgreSQL constraint, it returns `Ok()` and costs nothing.
 
-`sloppy sql verify`, which compares a database with its schema, compares each name the program uses too, on either engine: that the database has it, of that kind, on those columns, and that it's still what a violation says, which it isn't for a key behind an index made by hand that's checked first. Run on the program that imports a package, as in `sloppy sql verify . Shop=shop.db`, it compares the names the program writes on that package's database as well as the package's own.
+`sloppy sql verify`, which compares a database with its schema, compares each name the program uses too, on either engine: that the database has it, of that kind, on those columns, and that it's still what a violation says, and of that constraint alone, which it isn't for a key behind an index made by hand that's checked first, or for a check whose name a second check there has. Run on the program that imports a package, as in `sloppy sql verify . Shop=shop.db`, it compares the names the program writes on that package's database as well as the package's own.
 
 ## On SQLite
 

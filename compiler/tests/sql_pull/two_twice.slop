@@ -1,0 +1,14 @@
+import std/sql { DbError, Db }
+import std/env
+
+// Makes, at `$PULL_DB`, what two/shop's `Shop` makes, but with a second check called `positive` on the same column, as a table remade by
+// hand can have it: SQLite gives a check the name written before it.
+schema sqlite {
+  create table orders (id integer primary key, customer text not null unique, n int constraint positive check (n > 0), constraint positive check (n < 100));
+}
+
+fn main(): Result<void, DbError> {
+  let db = try Db.open(env.get("PULL_DB") ?? "")
+  try db.migrate()
+  return Ok()
+}

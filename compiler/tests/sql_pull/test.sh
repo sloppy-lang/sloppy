@@ -30,6 +30,12 @@ out=$(cd "$here/two" && "$sloppy" sql verify . "$work/covered.db" 2>&1)
 [ $? -eq 1 ] && [ "$out" = "Shop: the database differs from its schema
   \`unique orders (customer)\` is \`orders.customer\`, which the database has, but there SQLite checks the index \`orders_lower\`, on an expression of (customer), before it, and a row that breaks this one breaks that one too, so its violation, \`index 'orders_lower'\`, is the one that comes" ] && pass "a key there that's never said, and the only database without a name" || fail "a key there that's never said: $out"
 
+# Two checks called what the importer names, both on a column the schema has, so nothing else differs.
+PULL_DB=$work/twice.db "$sloppy" run "$here/two_twice.slop" || fail "making the database with two checks of a name"
+out=$(cd "$here/two" && "$sloppy" sql verify . "Shop=$work/twice.db" 2>&1)
+[ $? -eq 1 ] && [ "$out" = "Shop: the database differs from its schema
+  \`check orders positive\` is \`positive\`, which 2 checks of \`orders\` in the database are called, so a guard can't tell which broke" ] && pass "two checks of the name a program uses" || fail "two checks of the name a program uses: $out"
+
 # What's pulled is what a `schema` reads, and it matches what it came from.
 "$sloppy" sql pull "$work/app.db" > "$work/pulled.sql" || fail "pulling"
 grep -q 'CREATE TABLE people' "$work/pulled.sql" && grep -q 'CREATE VIEW named' "$work/pulled.sql" && pass "pulled tables and views" || fail "pulled tables and views: $(cat "$work/pulled.sql")"
