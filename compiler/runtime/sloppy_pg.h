@@ -1857,4 +1857,9 @@ static void sl_pg_rows_done(SlPgDb *db) {
     free(list);
 }
 
+/* The state as a statement's violations are told apart by: 23001, `restrict_violation`, which PostgreSQL 18 is said to send for a foreign key
+   with `on delete restrict` or `on update restrict`, is a foreign key's 23503. Here rather than in each statement, which stays one comparison. At the end,
+   so no line above moves: an invariant's message has its line. */
+static const char *sl_pg_error_violation_state(SlPgDb *db) { return strcmp(db->state, "23001") == 0 ? "23503" : db->state; }
+
 #endif
