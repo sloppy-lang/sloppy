@@ -1,0 +1,99 @@
+// A value held as one interface can be asked whether what it holds is another: `n: Named` of a `Shape`. It's the type the value holds that's asked,
+// so the arm is taken for any type that says both, the name it binds is the second interface and the value keeps the first. It covers nothing, so
+// there's a `_`. An arm no type in the program can take is no mistake, as which types say both is the program's to say: it's never taken.
+interface Shape { fn area(self): int }
+interface Named { fn name(self): string }
+interface Tagged { fn tag(self): string }
+interface Unused { fn never(self): int }
+
+type Square: Shape, Named = { side: int }
+fn Square.area(self): int { return self.side * self.side }
+fn Square.name(self): string { return "square" }
+
+type Dot: Shape = {}
+fn Dot.area(self): int { return 0 }
+
+type Label: Named, Tagged = { text: string }
+fn Label.name(self): string { return self.text }
+fn Label.tag(self): string { return "#${self.text}" }
+
+// Says all three, and is only ever made as a `Tagged`.
+type Badge: Named, Tagged, Shape = { n: int }
+fn Badge.name(self): string { return "badge" }
+fn Badge.tag(self): string { return "#b" }
+fn Badge.area(self): int { return self.n }
+
+fn say(s: Shape): string {
+  return match s {
+    n: Named => "${n.name()} of ${s.area()}"
+    _ => "something of ${s.area()}"
+  }
+}
+
+// Three deep: what's bound at each step is that step's interface.
+fn three(t: Tagged): string {
+  return match t {
+    n: Named => match n {
+      s: Shape => "${n.name()} ${t.tag()} of ${s.area()}"
+      _ => "${n.name()} ${t.tag()}"
+    }
+    _ => t.tag()
+  }
+}
+
+// A union's member that's an interface is asked the same way.
+fn either(x: Shape | int): string {
+  return match x {
+    n: Named => n.name()
+    _ => "not named"
+  }
+}
+
+// What a `T` turns out to be, asked an interface, and then asked another: settled for each type the `T` is, and for each member of a union.
+fn generic<E>(why: E): string {
+  return match why {
+    s: Shape => match s {
+      n: Named => "shape named ${n.name()}"
+      _ => "plain shape"
+    }
+    _ => "no shape"
+  }
+}
+
+fn nobody(s: Shape): string {
+  return match s {
+    u: Unused => "${u.never()}"
+    _ => "no type is both"
+  }
+}
+
+// What's bound lasts as long as what holds it.
+fn kept(shapes: List<Shape>): List<Named> {
+  let out = MutList.empty<Named>()
+  for s in shapes {
+    if let n: Named = s { out.push(n) }
+  }
+  return out.freeze()
+}
+
+fn main() {
+  print(say(Square { side: 3 })) // expect: square of 9
+  print(say(Dot {})) // expect: something of 0
+  let badge: Tagged = Badge { n: 2 }
+  print(three(badge)) // expect: badge #b of 2
+  print(three(Label { text: "a" })) // expect: a #a
+  let sq: Shape = Square { side: 2 }
+  let dot: Shape = Dot {}
+  print(either(sq)) // expect: square
+  print(either(dot)) // expect: not named
+  print(either(4)) // expect: not named
+  print(generic(Square { side: 2 })) // expect: shape named square
+  print(generic(Dot {})) // expect: plain shape
+  print(generic("text")) // expect: no shape
+  let u: Square | Dot | int = Square { side: 5 }
+  print(generic(u)) // expect: shape named square
+  print(generic(sq)) // expect: shape named square
+  print(generic(dot)) // expect: plain shape
+  print(nobody(sq)) // expect: no type is both
+  print(kept([sq, dot, Square { side: 1 }]).map(n => n.name()).join(", ")) // expect: square, square
+}

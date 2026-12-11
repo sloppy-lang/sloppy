@@ -214,6 +214,7 @@ Gen :: struct {
 	tables_of: map[string][dynamic]Table_Made, // each table made, by its interface's `type_key`, in the order made: see `dispatch`
 	dispatches: [dynamic]^Dispatch, // each in the order first called
 	dispatch_of: map[string]^Dispatch, // by interface, method and types
+	both_said:  map[[2]^Named_Info]bool, // whether any type says both interfaces: see `could_be_both`
 	thunks:    map[string]string,
 	boxes:     map[string]string,
 	box_roots: map[string]bool, // by box: whether it's registered, as in `Cycles`
@@ -3509,6 +3510,42 @@ bind_as_interface :: proc(name, place: string, t, iface: ^Type) -> string {
 	return tprintf("%s%s%s = %s(%s);", retain_of(from_ct, place), from_ct.rc ? " " : "", name, conversion(t, iface), place)
 }
 
+// Whether a value held as `held` can be asked for `iface` and be one: what it holds is of some type that says both. Only types that are declared say
+// an interface, in a package of the program's or in the prelude, or are on an interface's list, so if none says both, the arm is the `0` it was
+// before a value held as an interface could be asked, and its C is the same. `Shown`, which a type has by its `toString`, might be had by any.
+@(private = "file")
+could_be_both :: proc(held, iface: ^Type) -> bool {
+	held, iface := canon(held), canon(iface)
+	if !held_as_interface(held) || iface.kind != .Named || iface.info.kind != .Interface do return false
+	if held.info == shown_info || iface.info == shown_info do return true
+	pair := [2]^Named_Info{held.info, iface.info}
+	if said, known := g.both_said[pair]; known do return said
+	says :: proc(info, iface: ^Named_Info) -> bool {
+		if info == nil do return false
+		for target in info.conforms do if p := prune(target); p.kind == .Named && p.info == iface do return true
+		for listed in iface.listed do if prune(listed).info == info do return true
+		return false
+	}
+	in_package :: proc(pkg: ^Package, a, b: ^Named_Info) -> bool {
+		if pkg == nil do return false
+		for _, info in pkg.types do if info.kind != .Interface && says(info, a) && says(info, b) do return true
+		return false
+	}
+	said := in_package(c.prelude, pair[0], pair[1]) || in_package(c.root, pair[0], pair[1])
+	for pkg in c.packages do said = said || in_package(pkg, pair[0], pair[1])
+	// A type an interface lists, as `int`, isn't in a package's types.
+	for listed in pair[0].listed do said = said || says(prune(listed).info, pair[1])
+	g.both_said[pair] = said
+	return said
+}
+
+// C that has `name` hold what the value of the interface `held` at `place` holds, as a value of `iface`, if its type says that too: the same object,
+// retained, with its table for `iface`. `name` stays empty if it doesn't. See `held_as`.
+@(private = "file")
+bind_held_as :: proc(name, place: string, held, iface: ^Type) -> string {
+	return tprintf("{{ void *const *as = %s(%s.vt); if (as) {{ %s.self = %s.self; %s.vt = as; %s }} }}", held_as(held, iface), place, name, place, name, retain_of(ctype(iface), name))
+}
+
 @(private = "file")
 implements_here :: proc(t, iface: ^Type) -> bool {
 	t := canon(t)
@@ -3714,6 +3751,7 @@ Dispatch :: struct {
 	by:       ^Instance,
 	names:    bool, // `nameOfValue`'s, which names each table's type rather than calling a method: see `held_name`
 	shows:    Held_Shows, // `debug`'s, which shows what each table's type holds rather than calling a method: see `held_show`
+	asks:     ^Type, // a `match`'s, which gives each table's type's table for this other interface, if it says it: see `held_as`
 }
 
 Held_Shows :: enum u8 {
@@ -3759,6 +3797,26 @@ held_name :: proc(iface: ^Type) -> string {
 		g.dispatch_of[strings.clone(key)] = d
 		append(&g.dispatches, d)
 		sbprintf(&g.protos, "static void %s_made(void);\n%s;\n", d.name, dispatch_signature(d))
+	}
+	if c.started_lets > 0 do needs(d.name)
+	return d.name
+}
+
+// The function that gives, for a table of `held`, the table for `iface` of the same type, or 0 if that type doesn't say `iface`: how a `match` asks
+// a value held as one interface whether it's another, as `found: format.SaysWhere` is asked `both: http.HttpError`. Only the program's tables know
+// which types a value of `held` can be, so it's a `dispatch` with a case for each that says both, as `held_name` is. A program with no such type
+// has none, so it's a macro that's 0, and a build has nothing of the arm.
+@(private = "file")
+held_as :: proc(held, iface: ^Type) -> string {
+	key := tprintf("as %s %s", type_key(held), type_key(iface))
+	d, made := g.dispatch_of[key]
+	if !made {
+		d = new(Dispatch)
+		d.name = aprintf("dyn_%d", stable_id(tprintf("dyn %s", key)))
+		d.iface, d.method, d.asks = held, "as", iface
+		d.at, d.file, d.by = g.at, g.file, g.emitting
+		g.dispatch_of[strings.clone(key)] = d
+		append(&g.dispatches, d) // declared once it's known whether it has cases: see `write_dispatches`
 	}
 	if c.started_lets > 0 do needs(d.name)
 	return d.name
@@ -3861,6 +3919,7 @@ key_telling_variants :: proc(t: ^Type) -> string {
 
 @(private = "file")
 dispatch_signature :: proc(d: ^Dispatch) -> string {
+	if d.asks != nil do return tprintf("static void *const *%s(void *const *vt)", d.name)
 	switch d.shows {
 	case .None:
 	case .Plain: return tprintf("static void %s(SlBuilder *b, SlObj *self, void *const *vt, bool top)", d.name)
@@ -3891,6 +3950,13 @@ cover_dispatches :: proc() -> bool {
 			// What's made for a table is asked for where the type became a value of the interface, as its table's own thunks are, unless it's
 			// the call's types that grew, as `h.next((b, b))` makes them do.
 			g.at, g.file, g.emitting = table.at, table.file, table.by
+			if d.asks != nil {
+				if !implements_here(table.concrete, d.asks) do continue
+				if c.started_lets > 0 do needs(table.name)
+				append(&d.cases, aprintf("  if (vt == %s) return %s;\n", table.name, vtable(table.concrete, d.asks)))
+				added = true
+				continue
+			}
 			if d.names {
 				if c.started_lets > 0 do needs(table.name)
 				append(&d.cases, name_case(table))
@@ -3930,6 +3996,21 @@ write_dispatches :: proc() {
 		d.written = true
 		g.reached_from = len(g.reached)
 		for t in d.params do reach_type(t)
+		if d.asks != nil {
+			// With no type that says both, it's 0 where it's asked, and there's no function: a program that never has such a type has nothing of
+			// the arm in a build, and its functions are the ones it had before anything asked.
+			if len(d.cases) == 0 {
+				sbprintf(&g.protos, "#define %s(vt) 0\n", d.name)
+				continue
+			}
+			// A value that's none of these types isn't the other interface: no case is no type, and not a call that can't happen.
+			sbprintf(&g.protos, "%s;\n", dispatch_signature(d))
+			sbprintf(&g.funcs, "%s {{\n", dispatch_signature(d))
+			for line in d.cases do strings.write_string(&g.funcs, line)
+			strings.write_string(&g.funcs, "  (void)vt;\n  return 0;\n}\n\n")
+			append(&g.cuts, Cut{reached = {g.reached_from, len(g.reached)}, end = strings.builder_len(g.funcs), name = d.name})
+			continue
+		}
 		reach_type(d.ret)
 		// What `show_case` reads out of each box.
 		if d.shows != .None do for table in g.tables_of[type_key(d.iface)][:d.covered] do reach_type(table.concrete)
@@ -9780,11 +9861,16 @@ pattern_test :: proc(p: ^Pattern, place: string, t: ^Type) -> string {
 	case Pat_Typed:
 		target := canon(mono(c.pattern_types[p]))
 		if asking_for_interface(target, t) {
-			if t.kind != .Set do return implements_here(t, target) ? "1" : "0"
+			if t.kind != .Set {
+				if implements_here(t, target) do return "1"
+				return could_be_both(t, target) ? tprintf("%s(%s.vt) != 0", held_as(t, target), place) : "0"
+			}
 			b := strings.builder_make(context.temp_allocator)
 			strings.write_string(&b, "(0")
 			for m, i in t.members {
 				if implements_here(m, target) do sbprintf(&b, " || %s.tag == %d", place, i)
+				// The table first, so that with no type that says both C sees a constant, and has nothing of the arm.
+				else if could_be_both(m, target) do sbprintf(&b, " || (%s(%s.as.sl_m%d.vt) != 0 && %s.tag == %d)", held_as(canon(m), target), place, i, place, i)
 			}
 			strings.write_byte(&b, ')')
 			return strings.clone(strings.to_string(b))
@@ -9889,11 +9975,16 @@ emit_pattern_bindings :: proc(p: ^Pattern, place: string, t: ^Type) {
 			name := g.fc.names[binding]
 			if t.kind == .Set {
 				for m, i in t.members {
-					if !implements_here(m, target) do continue
-					w("if (%s.tag == %d) {{ %s }}", place, i, bind_as_interface(name, tprintf("%s.as.sl_m%d", place, i), m, target))
+					if implements_here(m, target) {
+						w("if (%s.tag == %d) {{ %s }}", place, i, bind_as_interface(name, tprintf("%s.as.sl_m%d", place, i), m, target))
+					} else if could_be_both(m, target) {
+						w("if (%s.tag == %d) {{ %s }}", place, i, bind_held_as(name, tprintf("%s.as.sl_m%d", place, i), canon(m), target))
+					}
 				}
 			} else if implements_here(t, target) {
 				w("%s", bind_as_interface(name, place, t, target))
+			} else if could_be_both(t, target) {
+				w("%s", bind_held_as(name, place, t, target))
 			}
 		case t.kind == .Set && has_member(t, target):
 			bind_copy(binding, tprintf("%s.as.sl_m%d", place, member_index(t, target)))

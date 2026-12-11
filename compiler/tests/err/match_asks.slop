@@ -35,4 +35,21 @@ fn known(e: B): int {
   }
 }
 
+interface Named { fn name(self): string }
+
+// A value held as an interface can be asked for another, which covers nothing, so the rest needs an arm.
+fn heldNoRest(s: Status): string {
+  return match s { // error: this `match` doesn't handle `_`
+    n: Named => n.name()
+  }
+}
+
+// It can't be asked for a type, only for an interface.
+fn heldAsType(s: Status): int {
+  return match s {
+    a: A => a.x // error: this value is `Status`, so it can never be `A`
+    _ => 1
+  }
+}
+
 fn main() {}

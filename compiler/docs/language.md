@@ -151,7 +151,7 @@ The compiler reports these too, where they're written.
 - **`match` is exhaustive** and an expression. `_ =>` is the rest, and an arm can be a bare `return`, `break` or `continue`.
   - A variant is `.Paid` or `Order.Paid`, and only `Some`, `None`, `Ok` and `Err` are bare. A pattern with fields names each, or ends with `..`: `.Refunded { cents, .. }`.
   - In a pattern, a lowercase name binds a new variable, and an uppercase constant compares with `==`. `'a'..='z'` and `1..=5` include both ends.
-  - `s: Status =>` matches a value that's a `Status`, and covers the union members that are.
+  - `s: Status =>` matches a value that's a `Status`, and covers the union members that are. A value held as one interface can be asked for another, which asks what it holds, and needs a `_ =>`.
   - On a generic `T`, `n: int =>` checks which type `T` is, and needs a `_ =>` for the rest.
   - In a function, `match type T { int => ... }` branches on the type itself. An arm can be a type, `List` for any list, an interface or a bound such as `Arithmetic`, `has toWire`, `record`, `union` (`A | B` too), `interface` (any) or `_`. The first arm matching `T` is the body, with `T` as that type, or the call is an error.
 - **A parameter with a default is passed by name,** as in `box("ok", width: 4)`. So is a literal `true` or `false`, as in `fetchMore(tab, all: true)`, unless it's the only parameter. A default that means "not given" is `T? = None`, never a `-1` someone could pass. Type arguments can be named too: `f<Body = NewUser>(...)` leaves the rest to inference, then to defaults (`fn f<Body = void>`).

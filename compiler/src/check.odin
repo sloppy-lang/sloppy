@@ -12929,6 +12929,7 @@ pattern_type_fits :: proc(t, subject: ^Type) -> bool {
 
 // An arm that asks rather than states: what a `T` turns out to be, unknown until it's generated, or whether a value implements an interface. For a `T` it
 // covers nothing, so a `match` needs an arm for the rest. For a union, it covers the members that implement it, so adding one that doesn't stops the `match` compiling.
+// A value held as one interface can be asked for another, and that covers nothing either: see `held_as_interface`.
 pattern_asks :: proc(t, subject: ^Type) -> bool {
 	t, subject := prune(t), prune(subject)
 	if subject.kind == .Param do return true
@@ -12937,11 +12938,19 @@ pattern_asks :: proc(t, subject: ^Type) -> bool {
 		for m in subject.members {
 			m := prune(m)
 			if m.kind == .Param do return true
-			if asks_interface && implements(m, t) == "" do return true
+			if asks_interface && (implements(m, t) == "" || held_as_interface(m)) do return true
 		}
 		return false
 	}
-	return asks_interface && implements(subject, t) == ""
+	return asks_interface && (implements(subject, t) == "" || held_as_interface(subject))
+}
+
+// A value of an interface holds a value of a type that says it, which can say another too: a `format.SaysWhere` can be asked whether it's an
+// `http.HttpError`. Which types it can be is the whole program's to say (`held_as` in codegen.odin), so an arm that asks is never refused, and
+// one no type can take costs nothing.
+held_as_interface :: proc(t: ^Type) -> bool {
+	t := prune(t)
+	return t.kind == .Named && t.info.kind == .Interface && !is_bound_only(t.info)
 }
 
 // Where the checker kept each binding a pattern makes, for whatever goes through them later.

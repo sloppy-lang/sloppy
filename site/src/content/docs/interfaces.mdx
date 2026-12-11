@@ -142,6 +142,36 @@ fn main() {}
 
 A type the interface lists, as `int` in `interface Printable for int`, has a default only where it's used as the interface, as nothing can add a method to `int`. A type of one value gets a method from what it holds before it takes a default. A method with no `self` can't have a default.
 
+## Asking what a value is
+
+A `match` arm like `s: Shape =>` takes a value whose type says `Shape`, and a union's members that do. A value held as one interface can be asked for another the same way: it's the type it holds that's asked.
+
+```slop
+interface Shape { fn area(self): int }
+interface Named { fn name(self): string }
+
+type Square: Shape, Named = { side: int }
+fn Square.area(self): int { return self.side * self.side }
+fn Square.name(self): string { return "square" }
+
+type Dot: Shape = {}
+fn Dot.area(self): int { return 0 }
+
+fn describe(shape: Shape): string {
+  return match shape {
+    named: Named => "a ${named.name()} of ${shape.area()}"
+    _ => "a shape of ${shape.area()}"
+  }
+}
+
+fn main() {
+  let shapes: List<Shape> = [Square { side: 3 }, Dot {}]
+  for s in shapes { print(describe(s)) }
+}
+```
+
+That prints `a square of 9` and `a shape of 0`. In the arm, `named` is a `Named` and `shape` is still a `Shape`. `if let named: Named = shape` asks the same. Which types say both is the whole program's to know, so the arm covers nothing and the `match` needs a `_`. One that no type in the program can take is never taken, and a build has nothing of it. A value held as an interface can be asked for another interface, not for a type.
+
 ## Asking for `Marshal`
 
 An interface can ask that each of its types is `Marshal`, and nothing else: `interface Sent: Marshal`. A type that says `Sent` says `Marshal` too, where it's declared, and the error at one that doesn't has the line to write. A value held as a `Sent` is then encoded as the type it holds is, in every format, and a default can encode `self`:
