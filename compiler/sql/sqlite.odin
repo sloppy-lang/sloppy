@@ -822,6 +822,69 @@ sqlite_fill_catalog :: proc(s: ^Sqlite, cat: ^Catalog) {
 			cat.relations[rel_key("public", name)] = r
 		}
 	}
+
+	// A `before` trigger, SQLite's when it says neither `after` nor `instead of`, that can skip the row with `raise(ignore)`: found in its
+	// text, which can only find one too many. SQLite's `returning` doesn't see what a trigger changes, so that's all that matters to it.
+	triggers := query_rows(s, "select name, tbl_name, sql from sqlite_schema where type = 'trigger' and sql is not null")
+	for next_row(triggers) {
+		r := cat.relations[rel_key("public", lower(cell(triggers, 1)))]
+		text := lower(cell(triggers, 2))
+		if r == nil do continue
+		squeezed, _ := strings.remove_all(text, " ", context.temp_allocator)
+		for space in ([]string{"\t", "\n", "\r"}) do squeezed, _ = strings.remove_all(squeezed, space, context.temp_allocator)
+		if !strings.contains(squeezed, "raise(ignore)") do continue
+		if events := before_trigger_events(text); events != 0 {
+			append(&r.before_triggers, Before_Trigger{name = cell(triggers, 0), events = events})
+			cat.before_triggers = true
+		}
+	}
+}
+
+// The events a trigger is for, from `create trigger [if not exists] [schema.]name [before | after | instead of] event ... on`, or 0 if it's an
+// `after` or `instead of` one. Quoted names and strings are a word each, so a `when ... 'after'` isn't read as the timing; what can't be
+// read counts as `before` all three.
+@(private = "file")
+before_trigger_events :: proc(text: string) -> u8 {
+	ALL :: BEFORE_INSERT | BEFORE_UPDATE | BEFORE_DELETE
+	words := make([dynamic]string, context.temp_allocator)
+	for i := 0; i < len(text); {
+		ch := text[i]
+		switch {
+		case ch == '\'' || ch == '"' || ch == '`' || ch == '[':
+			close := ch == '[' ? u8(']') : ch
+			end := strings.index_byte(text[i + 1:], close)
+			if end < 0 do return ALL
+			append(&words, "\"")
+			i += end + 2
+		case ch >= 'a' && ch <= 'z' || ch >= '0' && ch <= '9' || ch == '_' || ch >= 0x80:
+			start := i
+			for i < len(text) && (text[i] >= 'a' && text[i] <= 'z' || text[i] >= '0' && text[i] <= '9' || text[i] == '_' || text[i] >= 0x80) do i += 1
+			append(&words, text[start:i])
+		case ch == '.':
+			append(&words, ".")
+			i += 1
+		case:
+			i += 1
+		}
+	}
+	at := 0
+	for at < len(words) && words[at] != "trigger" do at += 1
+	at += 1
+	if at + 2 < len(words) && words[at] == "if" && words[at + 1] == "not" && words[at + 2] == "exists" do at += 3
+	at += 1 // the name
+	if at + 1 < len(words) && words[at] == "." do at += 2
+	if at >= len(words) do return ALL
+	switch words[at] {
+	case "after", "instead": return 0
+	case "before": at += 1
+	}
+	if at >= len(words) do return ALL
+	switch words[at] {
+	case "insert": return BEFORE_INSERT
+	case "update": return BEFORE_UPDATE
+	case "delete": return BEFORE_DELETE
+	}
+	return ALL
 }
 
 // The name in `create view name ...`.

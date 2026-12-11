@@ -1,0 +1,115 @@
+import std/sql { Db, DbError, UniqueViolation }
+import std/env
+
+// A `before` row trigger can skip the row a statement writes, by returning NULL, or write another value than the statement's. The compiler
+// doesn't read what one does, so on a table with one, `insert ... returning` may give no row, and `update ... returning` can't count on what
+// its `where` and `set` say of NULL. Each line is what the server gave, where the type has to have room for it.
+schema {
+  create table rt_skip (id serial primary key, kind text);
+  create table rt_up (id int primary key, n int not null);
+  create table rt_note (id int primary key, note text);
+  create table rt_parted (id int primary key, kind text) partition by range (id);
+  create table rt_part1 partition of rt_parted for values from (0) to (100);
+  create table rt_above (id int primary key, kind text) partition by range (id);
+  create table rt_below partition of rt_above for values from (0) to (100);
+  create table rt_moved (kind text not null, note text) partition by list (kind);
+  create table rt_moved_a partition of rt_moved for values in ('a');
+  create table rt_moved_b partition of rt_moved for values in ('b');
+  create table rt_base (id int primary key, note text);
+  create table rt_heir (extra int) inherits (rt_base);
+  create function rt_skip_it() returns trigger language plpgsql as $$
+    begin
+      if new.kind is null or new.kind = 'skip' then return null; end if;
+      return new;
+    end $$;
+  create function rt_skip_negative() returns trigger language plpgsql as $$
+    begin
+      if new.n < 0 then return null; end if;
+      return new;
+    end $$;
+  create function rt_clear() returns trigger language plpgsql as $$
+    begin
+      if new.note = 'clear' then new.note := null; end if;
+      return new;
+    end $$;
+  create trigger rt_skip_it before insert on rt_skip for each row execute function rt_skip_it();
+  create trigger rt_skip_negative before update on rt_up for each row execute function rt_skip_negative();
+  create trigger rt_clear before update on rt_note for each row execute function rt_clear();
+  create trigger rt_skip_it before insert on rt_part1 for each row execute function rt_skip_it();
+  create trigger rt_skip_it before insert on rt_above for each row execute function rt_skip_it();
+  create trigger rt_clear before insert on rt_moved_b for each row execute function rt_clear();
+  create trigger rt_clear before update on rt_heir for each row execute function rt_clear();
+}
+
+fn add(db: Db, kind: string) {
+  return db.sql { insert into rt_skip (kind) values (${kind}) returning id }
+}
+
+fn addDefault(db: Db) {
+  return db.sql { insert into rt_skip default values returning id }
+}
+
+fn put(db: Db, id: i32, n: i32) {
+  return db.sql { insert into rt_up (id, n) values (${id}, ${n}) on conflict (id) do update set n = excluded.n returning id }
+}
+
+fn touch(db: Db, id: i32) {
+  return db.sql { update rt_note set id = id where id = ${id} and note is not null returning note }
+}
+
+fn clear(db: Db, id: i32) {
+  return db.sql { update rt_note set note = 'clear'::text where id = ${id} returning note }
+}
+
+fn addParted(db: Db, id: i32, kind: string) {
+  return db.sql { insert into rt_parted (id, kind) values (${id}, ${kind}) returning id }
+}
+
+fn addPartition(db: Db, id: i32, kind: string) {
+  return db.sql { insert into rt_below (id, kind) values (${id}, ${kind}) returning id }
+}
+
+fn move(db: Db) {
+  return db.sql { update rt_moved set kind = 'b' where note is not null returning note }
+}
+
+fn touchAll(db: Db) {
+  return db.sql { update rt_base set id = id where note is not null returning note }
+}
+
+fn main(): Result<void, UniqueViolation | DbError> {
+  let db = try Db.connect(env.get("DATABASE_URL") ?? "")
+  // The other programs here migrate this database too, each with its own schema, so this one starts over as they do.
+  try db.sql { drop table if exists rt_skip, rt_up, rt_note, rt_parted, rt_above, rt_moved, rt_heir, rt_base }
+  try db.sql { drop function if exists rt_skip_it, rt_skip_negative, rt_clear }
+  try db.sql { drop table if exists sloppy_migrations }
+  try db.migrate()
+
+  print(match add(db, "keep") { Ok(id) => "insert: ${debug(id)}", Err(e) => "insert: ${e}" }) // expect: insert: Some(1)
+  print(match add(db, "skip") { Ok(id) => "insert skipped: ${debug(id)}", Err(e) => "insert skipped: ${e}" }) // expect: insert skipped: None
+  print(match addDefault(db) { Ok(id) => "default values skipped: ${debug(id)}", Err(e) => "default values skipped: ${e}" }) // expect: default values skipped: None
+  print(match put(db, 1, 1) { Ok(id) => "upsert: ${debug(id)}", Err(e) => "upsert: ${e}" }) // expect: upsert: Some(1)
+  print(match put(db, 1, -1) { Ok(id) => "upsert's update skipped: ${debug(id)}", Err(e) => "upsert's update skipped: ${e}" }) // expect: upsert's update skipped: None
+
+  try db.sql { insert into rt_note (id, note) values (1, 'clear'), (2, 'kept') }
+  print(match touch(db, 1) { Ok(note) => "where: ${debug(note)}", Err(e) => "where: ${e}" }) // expect: where: Some(None)
+  print(match touch(db, 2) { Ok(note) => "where: ${debug(note)}", Err(e) => "where: ${e}" }) // expect: where: Some(Some("kept"))
+  print(match clear(db, 2) { Ok(note) => "set: ${debug(note)}", Err(e) => "set: ${e}" }) // expect: set: Some(None)
+
+  // A partitioned table's row trigger is each partition's, so it runs on a row inserted straight into one.
+  print(match addParted(db, 1, "skip") { Ok(id) => "partition's trigger: ${debug(id)}", Err(e) => "partition's trigger: ${e}" }) // expect: partition's trigger: None
+  print(match addPartition(db, 1, "skip") { Ok(id) => "partitioned table's trigger: ${debug(id)}", Err(e) => "partitioned table's trigger: ${e}" }) // expect: partitioned table's trigger: None
+  print(match addPartition(db, 2, "keep") { Ok(id) => "partitioned table's trigger: ${debug(id)}", Err(e) => "partitioned table's trigger: ${e}" }) // expect: partitioned table's trigger: Some(2)
+
+  // A row an update moves to another partition is inserted there, through that partition's `before insert` trigger.
+  try db.sql { insert into rt_moved (kind, note) values ('a', 'clear') }
+  print(match move(db) { Ok(notes) => "moved: ${debug(notes)}", Err(e) => "moved: ${e}" }) // expect: moved: [None]
+
+  // An update of a table others inherit reaches their rows, and their triggers.
+  try db.sql { insert into rt_heir (id, note) values (1, 'clear') }
+  print(match touchAll(db) { Ok(notes) => "inherited: ${debug(notes)}", Err(e) => "inherited: ${e}" }) // expect: inherited: [None]
+
+  try db.sql { drop table rt_skip, rt_up, rt_note, rt_parted, rt_above, rt_moved, rt_heir, rt_base }
+  try db.sql { drop function rt_skip_it, rt_skip_negative, rt_clear }
+  return Ok()
+}

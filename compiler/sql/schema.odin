@@ -87,6 +87,7 @@ apply_schema :: proc(cat: ^Catalog, text: string) -> []Error {
 		case "DefineStmt": create_aggregate(cat, body)
 		case "RenameStmt": rename(cat, body, &errors)
 		case "DropStmt": drop(cat, body)
+		case "CreateTrigStmt": create_trigger(cat, body)
 		case "CreateRangeStmt":
 			declare_type(cat, last_of(field(body, "typeName")), 'R', 'r')
 		case "AlterObjectSchemaStmt": move_to_schema(cat, body)
@@ -1215,6 +1216,11 @@ rename :: proc(cat: ^Catalog, body: json.Value, errors: ^[dynamic]Error) {
 	new_name := text_of(body, "newname")
 	schema := text_of(range, "schemaname")
 	switch text_of(body, "renameType") {
+	case "OBJECT_TRIGGER":
+		// `alter trigger old on table rename to new`, so that a `drop trigger new` finds it.
+		if r := find_relation(cat, schema, text_of(range, "relname")); r != nil {
+			for &trigger in r.before_triggers do if trigger.name == text_of(body, "subname") do trigger.name = new_name
+		}
 	case "OBJECT_TYPE", "OBJECT_DOMAIN":
 		_, old_name := last_name(field(body, "object"))
 		t := cat.types[old_name]
@@ -1372,6 +1378,15 @@ drop :: proc(cat: ^Catalog, body: json.Value) {
 			_, inner := node(item)
 			schema, name := last_name(field(inner, "items"))
 			if r := find_relation(cat, schema, name); r != nil do drop_relation(cat, r)
+		}
+	case "OBJECT_TRIGGER":
+		// `drop trigger name on table`: the table's name, then the trigger's.
+		for item in as_list(field(body, "objects")) {
+			_, inner := node(item)
+			names := names_of(field(inner, "items"))
+			if len(names) < 2 do continue
+			table := find_relation(cat, len(names) > 2 ? names[0] : "", names[len(names) - 2])
+			if table != nil do forget_trigger(table, names[len(names) - 1])
 		}
 	case "OBJECT_INDEX":
 		// One that's a constraint's can't be dropped this way, and its name stays.
@@ -1582,4 +1597,25 @@ keep_what_was_inherited :: proc(cat: ^Catalog, child: ^Relation, before: []^Rela
 		for &key in child.unique_keys do key.copy_of = ""
 		child.partitioned = child.partition_by
 	}
+}
+
+// `create trigger`, which this follows only as far as whether it's a `before` row trigger and for which events. `create or replace` puts one
+// in the place of the one with its name.
+@(private = "file")
+create_trigger :: proc(cat: ^Catalog, body: json.Value) {
+	range := field(body, "relation")
+	r := find_relation(cat, text_of(range, "schemaname"), text_of(range, "relname"))
+	if r == nil do return
+	name := text_of(body, "trigname")
+	forget_trigger(r, name)
+	TIMING_BEFORE :: 2
+	if !flag_of(body, "row") || int_of(body, "timing") != TIMING_BEFORE do return
+	events := u8(int_of(body, "events")) & (BEFORE_INSERT | BEFORE_DELETE | BEFORE_UPDATE)
+	if events != 0 do append(&r.before_triggers, Before_Trigger{name = name, events = events})
+	cat.before_triggers = cat.before_triggers || events != 0
+}
+
+@(private = "file")
+forget_trigger :: proc(r: ^Relation, name: string) {
+	for i := len(r.before_triggers) - 1; i >= 0; i -= 1 do if r.before_triggers[i].name == name do ordered_remove(&r.before_triggers, i)
 }

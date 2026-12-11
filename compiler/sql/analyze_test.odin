@@ -1188,3 +1188,140 @@ a_parameter_written_as_it_is_is_kept_with_its_column :: proc(t: ^testing.T) {
 		testing.expectf(t, slice.equal(names[:], each.written), "%s writes %v as they are, and %v was wanted", each.query, names, each.written)
 	}
 }
+
+// A `before` row trigger can skip the row, with `return null` or `raise(ignore)`, and on PostgreSQL change what's written. What it does
+// isn't read, so `returning` can't say there's a row, nor that what the `where` or the `set` ruled out isn't there.
+@(test)
+returning_under_a_before_trigger :: proc(t: ^testing.T) {
+	cat := load_builtin()
+	errors := apply_schema(cat, `
+create table plain (id serial primary key, name text, note text);
+create table skips (id serial primary key, name text, note text, email text unique);
+create table sets (id serial primary key, name text, note text, email text unique);
+create table later (id serial primary key, note text);
+create table each (id serial primary key, note text);
+create table gone (id serial primary key, note text);
+create table moved (id serial primary key, note text);
+create table parted (id int, note text, primary key (id)) partition by range (id);
+create table part1 partition of parted for values from (0) to (10);
+create table above (id int, note text, primary key (id)) partition by range (id);
+create table below1 partition of above for values from (0) to (10);
+create table base (id int primary key, note text);
+create table heir (extra int) inherits (base);
+create function no() returns trigger language plpgsql as $$ begin return null; end $$;
+create trigger skip before insert on skips for each row execute function no();
+create trigger set_note before update on sets for each row execute function no();
+create trigger after_it after insert or update on later for each row execute function no();
+create trigger each_statement before insert or update on each for each statement execute function no();
+create trigger dropped before insert or update on gone for each row execute function no();
+drop trigger dropped on gone;
+create trigger first before insert on moved for each row execute function no();
+alter trigger first on moved rename to second;
+create or replace trigger second after insert on moved for each row execute function no();
+create trigger in_part before insert or update on part1 for each row execute function no();
+create trigger on_top before insert or update on above for each row execute function no();
+create trigger in_heir before update on heir for each row execute function no();
+`)
+	testing.expectf(t, len(errors) == 0, "%v", errors)
+	Case :: struct {
+		query: string,
+		card:  Cardinality,
+		note:  bool, // whether `returning note` can be NULL
+	}
+	cases := []Case {
+		{"insert into plain (name) values ($1) returning id, note", .One, true},
+		{"insert into skips (name) values ($1) returning id, note", .Optional, true},
+		{"insert into skips default values returning id, note", .Optional, true},
+		{"insert into skips (name) values ($1), ($2) returning id, note", .Many, true},
+		// An update's trigger doesn't run on an insert, and an insert's doesn't on the update an `on conflict` makes.
+		{"insert into sets (name) values ($1) returning id, note", .One, true},
+		{"insert into sets (email) values ($1) on conflict (email) do update set name = $1 returning id, note", .Optional, true},
+		{"insert into skips (email) values ($1) on conflict (email) do update set name = $1 returning id, note", .Optional, true},
+		{"insert into plain (id) values ($1) on conflict (id) do update set name = $2 returning id, note", .One, true},
+		// What the `where` and the `set` say of NULL holds for what's written only without a trigger to change it.
+		{"update plain set name = $1 where note is not null returning id, note", .Many, false},
+		{"update plain set note = 'x'::text returning id, note", .Many, false},
+		{"update sets set name = $1 where note is not null returning id, note", .Many, true},
+		{"update sets set note = 'x'::text returning id, note", .Many, true},
+		{"update skips set note = 'x'::text returning id, note", .Many, false},
+		{"merge into sets s using plain p on s.id = p.id when matched then update set note = 'x'::text returning s.id, s.note", .Many, true},
+		{"merge into plain s using sets p on s.id = p.id when matched then update set note = 'x'::text returning s.id, s.note", .Many, false},
+		// An `after` trigger, a statement trigger and a dropped one change nothing; `create or replace` puts an `after` one in a `before` one's place.
+		{"insert into later (note) values ($1) returning id, note", .One, true},
+		{"update later set note = 'x'::text returning id, note", .Many, false},
+		{"insert into each (note) values ($1) returning id, note", .One, true},
+		{"update each set note = 'x'::text returning id, note", .Many, false},
+		{"insert into gone (note) values ($1) returning id, note", .One, true},
+		{"update gone set note = 'x'::text returning id, note", .Many, false},
+		{"insert into moved (note) values ($1) returning id, note", .One, true},
+		// A row inserted through a partitioned table is in one of its partitions; a partitioned table's row trigger is each partition's.
+		{"insert into parted (id) values ($1) returning id, note", .Optional, true},
+		{"insert into part1 (id) values ($1) returning id, note", .Optional, true},
+		{"update parted set note = 'x'::text returning id, note", .Many, true},
+		{"insert into below1 (id) values ($1) returning id, note", .Optional, true},
+		{"update below1 set note = 'x'::text returning id, note", .Many, true},
+		// An inheriting table's rows are the parent's in an `update`, unless it says `only`, and not in an `insert`.
+		{"update base set id = $1 where note is not null returning id, note", .Many, true},
+		{"update only base set id = $1 where note is not null returning id, note", .Many, false},
+		{"insert into base (id) values ($1) returning id, note", .One, true},
+		// `where_not_null` is of the rows matched, which a trigger doesn't change.
+		{"update sets set name = $1 where id = $2 and note is not null returning id, note", .Optional, true},
+	}
+	for c in cases {
+		got := analyze(cat, c.query)
+		testing.expectf(t, len(got.errors) == 0, "%s: %v", c.query, got.errors)
+		testing.expectf(t, got.cardinality == c.card, "%s: expected %v, got %v", c.query, c.card, got.cardinality)
+		if len(got.columns) == 2 do testing.expectf(t, got.columns[1].nullable == c.note, "%s: note nullable expected %v", c.query, c.note)
+	}
+	matched := analyze(cat, "update sets set name = $1 where note is not null")
+	testing.expectf(t, slice.contains(matched.where_not_null, "note"), "%v", matched.where_not_null)
+}
+
+// SQLite: a `before` trigger with `raise(ignore)` can skip the row. Its `returning` doesn't see what a trigger changes, so nothing else does.
+@(test)
+returning_under_a_before_trigger_on_sqlite :: proc(t: ^testing.T) {
+	s := sqlite_open()
+	defer sqlite_close(s)
+	err := sqlite_apply(s, `
+create table plain (id integer primary key, kind text, note text, email text unique);
+create table skips (id integer primary key, kind text, note text, email text unique);
+create table ups (id integer primary key, kind text, note text, email text unique);
+create table later (id integer primary key, kind text, note text);
+create table refuses (id integer primary key, kind text, note text);
+create table quoted (id integer primary key, kind text, note text);
+create table audit (what text);
+create trigger skip before insert on skips when new.kind = 'skip' begin select raise(ignore); end;
+create trigger "Up Skip" BEFORE
+  UPDATE OF kind ON ups FOR EACH ROW begin select RAISE ( IGNORE ); end;
+create trigger later_skip after insert on later begin select raise(ignore); end;
+create trigger refused before insert on refuses begin select raise(abort, 'no'); end;
+create trigger bare insert on quoted begin select raise(ignore); end;
+create trigger audit_it before insert on plain begin insert into audit values ('x'); end;
+`)
+	if e, failed := err.?; failed do testing.fail_now(t, e.message)
+	cat := load_builtin(.SQLite)
+	sqlite_fill_catalog(s, cat)
+	Case :: struct {
+		query: string,
+		card:  Cardinality,
+	}
+	cases := []Case {
+		{"insert into plain (kind) values ($1) returning id", .One},
+		{"insert into skips (kind) values ($1) returning id", .Optional},
+		{"insert into skips default values returning id", .Optional},
+		{"insert into ups (kind) values ($1) returning id", .One},
+		{"insert into ups (email) values ($1) on conflict (email) do update set kind = $1 returning id", .Optional},
+		{"insert into plain (email) values ($1) on conflict (email) do update set kind = $1 returning id", .One},
+		{"insert into later (kind) values ($1) returning id", .One},
+		{"insert into refuses (kind) values ($1) returning id", .One},
+		// With neither `before` nor `after`, a trigger is a `before` one.
+		{"insert into quoted (kind) values ($1) returning id", .Optional},
+	}
+	for c in cases {
+		got := analyze(cat, c.query)
+		testing.expectf(t, len(got.errors) == 0, "%s: %v", c.query, got.errors)
+		testing.expectf(t, got.cardinality == c.card, "%s: expected %v, got %v", c.query, c.card, got.cardinality)
+	}
+	set := analyze(cat, "update ups set kind = $1 where note is not null returning note")
+	testing.expectf(t, len(set.columns) == 1 && !set.columns[0].nullable, "SQLite's `returning` doesn't see what a trigger changes: %v", set.columns)
+}

@@ -1,0 +1,28 @@
+import std/sql { Db, DbError, UniqueViolation }
+
+// On SQLite, a `before` trigger can skip the row with `raise(ignore)`, so on a table with one an `insert ... returning` may give no row.
+// Its `returning` doesn't see what a trigger changes, so that's all one can do to it.
+schema sqlite {
+  create table invites (id integer primary key, email text not null unique, kind text not null);
+  create trigger invites_closed before insert on invites when new.kind = 'closed' begin select raise(ignore); end;
+  create trigger invites_kept before update of kind on invites when new.kind = 'closed' begin select raise(ignore); end;
+}
+
+fn invite(db: Db, email: string, kind: string) {
+  return db.sql { insert into invites (email, kind) values (${email}, ${kind}) returning id }
+}
+
+fn reinvite(db: Db, email: string, kind: string) {
+  return db.sql { insert into invites (email, kind) values (${email}, ${kind}) on conflict (email) do update set kind = excluded.kind returning id }
+}
+
+fn main(): Result<void, UniqueViolation | DbError> {
+  let db = try Db.open(":memory:")
+  try db.migrate()
+  print(debug(try invite(db, "a@x", "open"))) // expect: Some(1)
+  print(debug(try invite(db, "b@x", "closed"))) // expect: None
+  print(debug(try reinvite(db, "a@x", "again"))) // expect: Some(1)
+  print(debug(try reinvite(db, "a@x", "closed"))) // expect: None
+  print(debug(try db.sql { select email, kind from invites order by id })) // expect: [{ email: "a@x", kind: "again" }]
+  return Ok()
+}

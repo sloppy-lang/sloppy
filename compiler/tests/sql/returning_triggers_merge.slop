@@ -1,0 +1,35 @@
+import std/sql { Db, DbError, UniqueViolation }
+import std/env
+
+// `merge ... returning`, which PostgreSQL has from 17 on, as tests/sql/merge.slop does: on a table with a `before update` row trigger,
+// what the `set` wrote isn't what's returned.
+schema {
+  create table rtm_note (id int primary key, note text);
+  create function rtm_clear() returns trigger language plpgsql as $$
+    begin
+      if new.note = 'clear' then new.note := null; end if;
+      return new;
+    end $$;
+  create trigger rtm_clear before update on rtm_note for each row execute function rtm_clear();
+}
+
+fn clear(db: Db, id: i32) {
+  return db.sql {
+    merge into rtm_note t using (select ${id}::int as id) s on t.id = s.id
+    when matched then update set note = 'clear'::text
+    returning t.note
+  }
+}
+
+fn main(): Result<void, UniqueViolation | DbError> {
+  let db = try Db.connect(env.get("DATABASE_URL") ?? "")
+  try db.sql { drop table if exists rtm_note }
+  try db.sql { drop function if exists rtm_clear }
+  try db.sql { drop table if exists sloppy_migrations }
+  try db.migrate()
+  try db.sql { insert into rtm_note (id, note) values (1, 'kept') }
+  print(match clear(db, 1) { Ok(notes) => "merge: ${debug(notes)}", Err(e) => "merge: ${e}" }) // expect: merge: [None]
+  try db.sql { drop table rtm_note }
+  try db.sql { drop function rtm_clear }
+  return Ok()
+}

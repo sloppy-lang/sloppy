@@ -48,6 +48,8 @@ None of these declares a return type. The compiler infers each one from how many
 
 A row of one column is that column's value. A row of several is a record, with a field for each column.
 
+An `insert` of one row with `returning` returns that row. On a table with a `before` row trigger, it returns the row or none, as the trigger can skip it. The compiler doesn't read what a trigger does. On PostgreSQL, a trigger can also change what's written, so an `update` or a `merge` on such a table doesn't take its `where` or `set` as saying a column in `returning` isn't null.
+
 ## A list of values
 
 A list goes in as one parameter, as `in (${ids})` takes it. `values ${books}` takes a list of records and adds a row for each, sending one parameter for each column, however many rows there are:

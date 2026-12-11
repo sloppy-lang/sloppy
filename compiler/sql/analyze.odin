@@ -3515,11 +3515,13 @@ analyze_insert :: proc(a: ^Analyzer, body: json.Value) -> Select_Out {
 			}
 			pop(&scope.frames)
 		}
-		// It might not return a row.
-		if action == "ONCONFLICT_NOTHING" || has(conflict, "whereClause") {
+		// It might not return a row, and an update's `before` row trigger can skip the one it would.
+		if action == "ONCONFLICT_NOTHING" || has(conflict, "whereClause") || action == "ONCONFLICT_UPDATE" && before_trigger(a, relation, BEFORE_UPDATE, false) {
 			if card_rows == .One do card_rows = .Optional
 		}
 	}
+	// A `before insert` row trigger can skip the row, as `return null` or `raise(ignore)` does.
+	if card_rows == .One && before_trigger(a, relation, BEFORE_INSERT, relation.partitioned) do card_rows = .Optional
 
 	written_can_break(a, relation, touched[:], covered[:], inserts_below(relation))
 
@@ -3556,6 +3558,8 @@ analyze_update :: proc(a: ^Analyzer, body: json.Value) -> Select_Out {
 	assignments(a, relation, rel, field(body, "targetList"), &touched, reach)
 	written_can_break(a, relation, touched[:], nil, reach)
 	add_incoming_keys(a, relation, touched[:], false, reach)
+	// A row an update moves to another partition is inserted there, through that partition's `before insert` triggers.
+	written_by_trigger(a, relation, rel, reach, relation.partitioned ? BEFORE_UPDATE | BEFORE_INSERT : BEFORE_UPDATE)
 
 	return returning(a, body, at_most_one_row(scope) ? .Optional : .Many)
 }
@@ -3650,6 +3654,34 @@ assignments :: proc(a: ^Analyzer, relation: ^Relation, rel: ^Rel_Ref, targets: j
 		}
 		assigned[name] = true
 	}
+}
+
+// Whether a `before` row trigger for `event` can run on a row this writes to `r`: one of its own; on a partition, one of the partitioned
+// tables above it, which PostgreSQL makes for each partition; and with `below`, one of the tables under it, as a row inserted through a
+// partitioned table is in a partition and an `update` without `only` reaches the rows of the tables that inherit it.
+@(private = "file")
+before_trigger :: proc(a: ^Analyzer, r: ^Relation, event: u8, below: bool) -> bool {
+	has :: proc(r: ^Relation, event: u8) -> bool {
+		for trigger in r.before_triggers do if trigger.events & event != 0 do return true
+		return false
+	}
+	under :: proc(r: ^Relation, event: u8, depth: int) -> bool {
+		if depth > 32 do return false
+		for child in r.children do if has(child, event) || under(child, event, depth + 1) do return true
+		return false
+	}
+	if !a.cat.before_triggers do return false
+	if has(r, event) do return true
+	for parent in ancestors(a.cat, r) do if parent.partitioned && has(parent, event) do return true
+	return below && under(r, event, 0)
+}
+
+// An `update`'s or a `merge`'s `returning` on PostgreSQL, where a `before` row trigger for one of `events` can change what's written: what the `where`
+// and the assignments say of NULL isn't what's returned. SQLite's `returning` doesn't see what a trigger changes.
+@(private = "file")
+written_by_trigger :: proc(a: ^Analyzer, relation: ^Relation, rel: ^Rel_Ref, below: bool, events: u8) {
+	if a.cat.dialect != .Postgres || rel == nil || !before_trigger(a, relation, events, below) do return
+	for c in rel.cols do c.where_fact, c.on_fact = false, false
 }
 
 // What writing these columns of a table can break: a key any of them is in, unless it's one of `covered`, which an `on conflict` handles, a foreign key, and a check.
@@ -3805,6 +3837,7 @@ analyze_merge :: proc(a: ^Analyzer, body: json.Value) -> Select_Out {
 	if source_can_be_missing && source != nil {
 		for r in source.rels do r.extended = true
 	}
+	written_by_trigger(a, relation, rel, flag_of(field(body, "relation"), "inh"), BEFORE_UPDATE | BEFORE_INSERT)
 	return returning(a, body, .Many)
 }
 

@@ -188,6 +188,10 @@ Relation :: struct {
 	// key's, as far as they're followed: those made with `partition of`, by `attach partition`, and added to the partitioned table later.
 	partition_keys: [dynamic]Key,
 	partition_by: bool, // PostgreSQL: it's partitioned itself, by `partition by`, which a partition that's detached still is
+	// Its `before` row triggers, by name and by the events they're for, as `BEFORE_INSERT | BEFORE_UPDATE`. Such a trigger can skip the row,
+	// with `return null` or `raise(ignore)`, or on PostgreSQL change what's written, so `returning` can't count on either. What it does isn't
+	// read.
+	before_triggers: [dynamic]Before_Trigger,
 }
 
 // A table's keys, those another table that inherits it doesn't share too: they hold for a row written to the table itself, though they can't
@@ -230,6 +234,16 @@ slice_has :: proc(list: []^Relation, r: ^Relation) -> bool {
 	return false
 }
 
+Before_Trigger :: struct {
+	name:   string,
+	events: u8,
+}
+
+// PostgreSQL's numbers for a trigger's events, which `CreateTrigStmt` has.
+BEFORE_INSERT :: 4
+BEFORE_DELETE :: 8
+BEFORE_UPDATE :: 16
+
 // Whether an index, or a key, starts with this column, so a query that asks for one value of it can be answered without reading every row.
 index_starts_with :: proc(r: ^Relation, column: string) -> bool {
 	for key in r.unique_keys do if len(key.columns) > 0 && key.columns[0] == column do return true
@@ -268,6 +282,7 @@ Catalog :: struct {
 	incoming:      map[string][dynamic]Incoming_Key,
 	incoming_made: bool,
 	cascades:      map[string][]Violation,
+	before_triggers: bool, // whether any table has had a `before` row trigger, so a program without one doesn't look
 	// PostgreSQL: the names in each schema that a name it chooses mustn't take, by "schema.name", as it numbers one that would: what's in
 	// `pg_class` (tables, views, indexes, sequences, composite types) and every constraint's name, each counted, as a drop frees one. See names.odin.
 	relation_names:   map[string]int,
