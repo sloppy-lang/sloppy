@@ -76,7 +76,7 @@ In JSON only field names change. A union's variants keep their names, and a `Map
 
 Two fields that a format spells the same, such as `userId` and `userID` under `.SnakeCase`, can't be encoded or decoded in that format. Neither can a variant with a field spelled the same as the union's tag. Either is an error.
 
-`http.api(format: ...)` takes a format for everything a server decodes and encodes. `yaml` and `toml` take the same `casing:`, and so does `xml`, where a variant's name is respelled too. Only a `Marshal<W>` can give one field a name of its own.
+`http.api(format: ...)` takes a format for everything a server decodes and encodes, and `api.jsonFormat()` gives it back, for a package that adds [routes](/docs/routes#guards-and-groups) of its own. `yaml` and `toml` take the same `casing:`, and so does `xml`, where a variant's name is respelled too. Only a `Marshal<W>` can give one field a name of its own.
 
 Passing `casing:`, `pathForm:` or `decimalForm:` needs no import. A program that names the type, as `format.Casing`, imports `std/format`.
 

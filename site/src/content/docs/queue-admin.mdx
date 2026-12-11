@@ -43,7 +43,9 @@ On SQLite, with release builds:
 | 5,500,000, 5,000,000 of them waiting | 22 ms | 2.7 ms, waiting jobs |
 | 7,000,000, 1,000,000 of them dead and older than the rest, after `ANALYZE` | 43 ms | 17 ms, the same as above; 0.4 ms for every dead job |
 
-The response's field names follow the `format` the program's own routes have, so `payloadBytes` is `payload_bytes` in a program whose API is in snake case, and so do the fields of a payload or progress that a view shows.
+A program uses the system's SQLite, and those times are SQLite 3.53's. On 3.44 to 3.46, which is what Ubuntu 24.04 has, a page of every dead job sorts the 100,000 ids it looks at, and takes 11 to 13 ms rather than 0.4 ms. SQLite 3.49 reads them in order, as 3.53 does.
+
+The response's field names follow the `format` the program's own routes have, so `payloadBytes` is `payload_bytes` in a program whose API is in snake case, and so do the fields of a payload or progress that a view shows. The package asks the group for it with [`group.jsonFormat()`](/docs/routes#guards-and-groups).
 
 These reads have only been run on SQLite. They're written for PostgreSQL too, and the compiler checks them against it, but none has run there yet.
 
@@ -67,15 +69,17 @@ A guard counts whatever it decides: one that lets everyone in counts, and a filt
 
 ## How much they take
 
-Each request is one read-only transaction, and has 2 seconds in all, from waiting for its turn to its last statement. `within:` changes that. A request can go on for up to about 20 ms past it, finishing a step that can't be stopped, such as sorting what it counted.
+Each request is one read-only transaction, and has 2 seconds in all, from waiting for its turn to its last statement. `within:` changes that. On PostgreSQL the transaction is at repeatable read, so a page or `/counts` is of one moment, as a SQLite transaction always is. A request can go on for up to about 20 ms past its time, finishing a step that can't be stopped, such as sorting what it counted. A request whose client hangs up stops then, waiting or reading, and gives its turn up.
 
-The routes use at most one of the pool's connections at a time, or `connections:`, so looking can't take the connections the program's own routes need. A request beyond that waits its turn, holding no connection. A page that asks for its four parts at once gets them one after another: 25 such pages got all 100 answers, the slowest in 68 ms. With a pool of 4, eight `/counts` at once on 2,000,000 jobs, half of them dead, were answered one after another, the last after about 500 ms, while the program's own route, which takes a connection from the same pool, answered in a median of 21 to 23 µs, as it does alone, and at most 65 ms. With `connections: 4`, the program's own route waited up to 134 ms for a connection.
+The routes use at most one of the pool's connections at a time, or `connections:`, so looking can't take the connections the program's own routes need. A request beyond that waits its turn, holding no connection. A page that asks for its four parts at once gets them one after another: 25 such pages got all 100 answers, the slowest in 68 ms. With a pool of 4, eight `/counts` at once on 2,000,000 jobs, half of them dead, were answered one after another, the last after about 500 ms. With `connections: 4`, the program's own route waited up to 134 ms for a connection.
+
+A read holds the thread it runs on while it does something it can't stop. `/counts` with 100,000 dead jobs sorts them to count them by queue and kind, about 15 ms, and a request of the program's own that comes to that thread meanwhile waits for it. With `/counts` asked again and again on 6,000,000 dead jobs, by 4 worker threads and a pool of 4, one in ten of the program's own requests waited 6 ms or more, one in a hundred 13 to 16 ms, and the slowest 17 to 30 ms, where alone they took 50 µs and at most 4 ms. A page of dead jobs, asked the same way, left one in a hundred at 1.2 ms.
 
 | Status | Code | When | `Retry-After` |
 |---|---|---|---|
-| 503 | `busy` | the request waited for the routes' other reads and then ran out of time | 1 |
+| 503 | `busy` | the request waited for the routes' other reads for at least half its time, and then ran out of it | 1 |
 | 503 | `no_connection` | the pool had nothing free within the time a request has | 1 |
-| 503 | `too_slow` | the read itself took longer than that | none: asking again soon will take as long |
+| 503 | `too_slow` | the read itself took longer than that, with no wait or a shorter one before it | none: asking again soon will take as long |
 
 The count of reads going is this process's, and this call's. Three processes each take up to `connections`, and so do two groups that each call `reads`.
 
@@ -129,3 +133,5 @@ create index concurrently if not exists queue_dead on queue_job (id, queue, kind
 ```
 
 Then deploy. The migration finds the index there and goes on.
+
+A concurrent build that fails, as when it's cancelled or a deadlock stops it, leaves an index under that name that's marked invalid, and both this statement and the migration take it as there. Check it before deploying: `select indisvalid from pg_index where indexrelid = 'queue_dead'::regclass` is `true` for an index that's whole. If it's `false`, `drop index concurrently queue_dead;` and build it again.
