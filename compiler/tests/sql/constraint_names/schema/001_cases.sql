@@ -84,6 +84,8 @@ create table cn_di (email text unique deferrable);
 create table cn_m (id int, at date, primary key (id, at)) partition by range (at);
 create table cn_m1 partition of cn_m for values from ('2020-01-01') to ('2030-01-01');
 create table cn_mref (id int, at date, foreign key (id, at) references cn_m);
+create table cn_q (x int check (x > 0)) partition by list (x);
+create table cn_q1 partition of cn_q for values in (-1, 1);
 create table cn_nnd (a int, unique nulls not distinct (a));
 create table cn_nn2 (a int, unique (a), unique nulls not distinct (a));
 create table cn_par (x int check (x > 0));

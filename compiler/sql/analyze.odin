@@ -3422,8 +3422,13 @@ analyze_insert :: proc(a: ^Analyzer, body: json.Value) -> Select_Out {
 		}
 		named := text_of(infer, "conname")
 		matched := false
-		for key in relation.unique_keys {
-			if key.name == named || same_columns(key.columns, target_columns[:]) {
+		// A partition has its partitioned table's keys too, by their columns: `on constraint` names one by the partition's own name for it.
+		keys := make([dynamic]Key, context.temp_allocator)
+		append(&keys, ..own_keys(relation))
+		own := len(keys)
+		for parent in ancestors(a.cat, relation) do if parent.partitioned do append(&keys, ..own_keys(parent))
+		for key, i in keys {
+			if i < own && key.name == named || same_columns(key.columns, target_columns[:]) {
 				append(&covered, key.name)
 				matched = true
 			}
@@ -3441,8 +3446,9 @@ analyze_insert :: proc(a: ^Analyzer, body: json.Value) -> Select_Out {
 			if action == "ONCONFLICT_UPDATE" {
 				fail(a, location, "`on conflict do update` has to say which key it's about", "As in `on conflict (email) do update ...`.")
 			}
-			for key in relation.unique_keys do append(&covered, key.name)
+			for key in keys do append(&covered, key.name)
 			for key in relation.other_unique do append(&covered, key.name)
+			for parent in ancestors(a.cat, relation) do if parent.partitioned do for key in parent.other_unique do append(&covered, key.name)
 		}
 		if action == "ONCONFLICT_UPDATE" {
 			excluded := rel_from_relation(a, relation, "excluded")
@@ -3606,22 +3612,54 @@ assignments :: proc(a: ^Analyzer, relation: ^Relation, rel: ^Rel_Ref, targets: j
 	}
 }
 
+// A table's keys, those another table that inherits it doesn't share too: they hold for a row written to the table itself, though they can't
+// pin down a row read from it, which can be one of the other's.
+@(private = "file")
+own_keys :: proc(r: ^Relation) -> []Key {
+	if len(r.uninherited_keys) == 0 do return r.unique_keys[:]
+	all := make([dynamic]Key, context.temp_allocator)
+	append(&all, ..r.uninherited_keys[:])
+	append(&all, ..r.unique_keys[:])
+	return all[:]
+}
+
+// The tables `r` inherits or is a partition of, and theirs, each once: their checks hold for its rows, and if it's a partition, their keys
+// and foreign keys do too, as PostgreSQL makes each of those for every partition.
+@(private = "file")
+ancestors :: proc(cat: ^Catalog, r: ^Relation) -> []^Relation {
+	found := make([dynamic]^Relation, context.temp_allocator)
+	for i := -1; i < len(found) && len(found) < 64; i += 1 {
+		child := i < 0 ? r : found[i]
+		for _, other in cat.relations {
+			if other != r && !slice.contains(found[:], other) && slice.contains(other.children[:], child) do append(&found, other)
+		}
+	}
+	return found[:]
+}
+
 // What writing these columns of a table can break: a key any of them is in, unless it's one of `covered`, which an `on conflict` handles, a foreign key, and a check.
 @(private = "file")
 written_can_break :: proc(a: ^Analyzer, relation: ^Relation, touched: []string, covered: []string) {
-	for key in relation.unique_keys {
-		// A key the statement doesn't write can only come from its default, such as a serial.
-		if !slice.contains(covered, key.name) && key_touched(key.columns, touched) do add_violation(a, .Unique, key.name, relation)
+	from :: proc(a: ^Analyzer, relation, owner: ^Relation, touched, covered: []string, inherited: bool) {
+		if !inherited || owner.partitioned {
+			for key in own_keys(owner) {
+				// A key the statement doesn't write can only come from its default, such as a serial.
+				if !slice.contains(covered, key.name) && key_touched(key.columns, touched) do add_violation(a, .Unique, key.name, relation)
+			}
+			for key in owner.other_unique {
+				if !slice.contains(covered, key.name) && (len(key.columns) == 0 || key_touched(key.columns, touched)) do add_violation(a, .Unique, key.name, relation)
+			}
+			for fk in owner.foreign_keys {
+				if key_touched(fk.columns, touched) do add_violation(a, .Foreign_Key, fk.name, relation)
+			}
+		}
+		for check in owner.checks {
+			if inherited && check.no_inherit do continue
+			if len(check.columns) == 0 || key_touched(check.columns, touched) do add_violation(a, .Check, check.name, relation)
+		}
 	}
-	for key in relation.other_unique {
-		if !slice.contains(covered, key.name) && (len(key.columns) == 0 || key_touched(key.columns, touched)) do add_violation(a, .Unique, key.name, relation)
-	}
-	for fk in relation.foreign_keys {
-		if key_touched(fk.columns, touched) do add_violation(a, .Foreign_Key, fk.name, relation)
-	}
-	for check in relation.checks {
-		if len(check.columns) == 0 || key_touched(check.columns, touched) do add_violation(a, .Check, check.name, relation)
-	}
+	from(a, relation, relation, touched, covered, false)
+	for parent in ancestors(a.cat, relation) do from(a, relation, parent, touched, covered, true)
 }
 
 // `merge into t using s on ... when matched then update ... when not matched then insert ...`: each row of the source goes to the first `when` it fits, so
@@ -3728,13 +3766,15 @@ merge_insert :: proc(a: ^Analyzer, relation: ^Relation, clause: json.Value, loca
 	}
 }
 
-// Other tables' foreign keys can stop this row from changing or going away.
+// Other tables' foreign keys can stop this row from changing or going away, as can those to a partitioned table it's a partition of.
 @(private = "file")
 add_incoming_keys :: proc(a: ^Analyzer, relation: ^Relation, touched: []string, deleting: bool) {
-	own_key := rel_key(relation.schema, relation.name)
+	targets := make([dynamic]string, context.temp_allocator)
+	append(&targets, rel_key(relation.schema, relation.name))
+	for parent in ancestors(a.cat, relation) do if parent.partitioned do append(&targets, rel_key(parent.schema, parent.name))
 	for _, other in a.cat.relations {
 		for fk in other.foreign_keys {
-			if fk.target != own_key || !fk.restricts do continue
+			if !slice.contains(targets[:], fk.target) || !fk.restricts do continue
 			if deleting || key_touched(fk.targets, touched) do add_violation(a, .Foreign_Key, fk.name, other)
 		}
 	}

@@ -217,15 +217,20 @@ fn violations(db: Plain) {
   if ready(what, [said(db.sql { insert into cn_di (email) values ('a') })]) {
     report(what, "unique ${Cases.sql { unique cn_di (email) }}", said(db.sql { insert into cn_di (email) values ('a') }))
   }
-  // Refused as names, as what comes is a partition's constraint, with a name of its own.
+  // Refused as names, as what comes is a partition's constraint, with a name of its own: a key's is the partition's, and the foreign key's
+  // is numbered, `fkey1` up to PostgreSQL 17 and `fkey_1` from 18 on.
   what = "a partitioned table's key, said as its partition's"
   if ready(what, [said(db.sql { insert into cn_m (id, at) values (1, '2024-01-01') })]) {
     report(what, "unique cn_m1_pkey", said(db.sql { insert into cn_m (id, at) values (1, '2024-01-01') }))
   }
+  report("and broken in the partition", "unique cn_m1_pkey", said(db.sql { insert into cn_m1 (id, at) values (1, '2024-01-01') }))
   what = "a foreign key to a partitioned table, broken by a delete"
   if ready(what, [said(db.sql { insert into cn_m (id, at) values (2, '2024-01-01') }), said(db.sql { insert into cn_mref (id, at) values (2, '2024-01-01') })]) {
-    report(what, "foreign key cn_mref_id_at_fkey1", said(db.sql { delete from cn_m where id = 2 }))
+    either(what, "foreign key cn_mref_id_at_fkey1", "foreign key cn_mref_id_at_fkey_1", said(db.sql { delete from cn_m where id = 2 }))
+    either("and by a delete from the partition", "foreign key cn_mref_id_at_fkey1", "foreign key cn_mref_id_at_fkey_1", said(db.sql { delete from cn_m1 where id = 2 }))
   }
+  // A partitioned table's check is each partition's, by its name.
+  report("a partitioned table's check, broken in a partition", "check ${Cases.sql { check cn_q (x) }}", said(db.sql { insert into cn_q (x) values (-1) }))
   what = "`nulls not distinct`, by two NULLs"
   if ready(what, [said(db.sql { insert into cn_nnd (a) values (null) })]) {
     report(what, "unique ${Cases.sql { unique cn_nnd (a) }}", said(db.sql { insert into cn_nnd (a) values (null) }))
@@ -425,7 +430,10 @@ fn main() {
   // expect: ok: a key made `using index` after a key on more columns
   // expect: ok: `deferrable initially immediate`, at the statement
   // expect: ok: a partitioned table's key, said as its partition's
+  // expect: ok: and broken in the partition
   // expect: ok: a foreign key to a partitioned table, broken by a delete
+  // expect: ok: and by a delete from the partition
+  // expect: ok: a partitioned table's check, broken in a partition
   // expect: ok: `nulls not distinct`, by two NULLs
   // expect: ok: a key and a `nulls not distinct` key on the same column, by two NULLs
   // expect: ok: an inherited check, broken in the table that inherits it

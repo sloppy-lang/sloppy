@@ -420,7 +420,8 @@ pg_constraints :: proc(cat: ^Catalog, r: ^Relation) -> []Named_Constraint {
 	whole :: proc(r: ^Relation, c: ^Named_Constraint) {
 		if r.copied == "like" do c.doubt, c.help = COPIED, COPIED_HELP
 		if r.copied == "inherited" && c.kind != .Check do c.doubt, c.help = INHERITED, INHERITED_HELP
-		if r.partitioned do c.doubt, c.help = PARTITIONED, PARTITIONED_HELP
+		// A check is made in each partition with the partitioned table's name for it.
+		if r.partitioned && c.kind != .Check do c.doubt, c.help = PARTITIONED, PARTITIONED_HELP
 	}
 	keys := make([dynamic]Key, context.temp_allocator)
 	append(&keys, ..r.uninherited_keys[:])
@@ -496,7 +497,7 @@ pg_constraints :: proc(cat: ^Catalog, r: ^Relation) -> []Named_Constraint {
 		if fk.doubt != "" do c.doubt, c.help = fk.doubt, rename_help(table, fk.name, false)
 		if fk.deferred do c.doubt, c.help = DEFERRED, "Answer it where the transaction commits, or make it checked by the statement: in a migration, drop it and add it again without `initially deferred`."
 		if target := cat.relations[fk.target]; target != nil && target.partitioned {
-			c.doubt, c.help = "it refers to a partitioned table, and a row deleted from one of its partitions breaks a constraint PostgreSQL made for that partition, with a name of its own", PARTITIONED_HELP
+			c.doubt, c.help = "it refers to a partitioned table, and a row deleted from one of its partitions breaks a constraint PostgreSQL made for that partition, with a name it numbers, and numbers another way from version 18 on", PARTITIONED_HELP
 		}
 		whole(r, &c)
 		append(&out, c)

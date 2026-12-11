@@ -910,6 +910,53 @@ an_inherited_columns_type_changes_with_its_parents :: proc(t: ^testing.T) {
 	testing.expectf(t, len(got.errors) == 0 && len(got.columns) == 1 && got.columns[0].type == "int8", "%v %v", got.errors, got.columns)
 }
 
+// A table that another inherits, or that's partitioned, keeps its own keys for the rows written to it; a table that inherits has the checks of
+// those it inherits that aren't `no inherit`, added after too; and a partition has its partitioned table's keys and foreign keys, and can be
+// kept by a foreign key to that table. As a server says: the key of the partition, the check by its name in the table it's in (15 to 19).
+@(test)
+what_a_statement_can_break_in_a_table_that_inherits :: proc(t: ^testing.T) {
+	cat := load_builtin(.Postgres)
+	errors := apply_schema(cat, `
+		create table par (x int check (x > 0), y int check (y > 0) no inherit, email text unique);
+		create table ch () inherits (par);
+		alter table par add check (x < 100);
+		create table grandchild () inherits (ch);
+		create table m (id int, at date, primary key (id, at), check (id > 0)) partition by range (at);
+		create table m1 partition of m for values from ('2020-01-01') to ('2030-01-01');
+		create table mref (id int, at date, foreign key (id, at) references m);
+		create table loose (x int);
+		alter table loose inherit par;
+	`)
+	testing.expectf(t, len(errors) == 0, "%v", errors)
+	for c in ([]struct {
+		query: string,
+		want:  []string,
+	}{
+		{"insert into par (x, y, email) values ($1, $2, $3)", {"Check:par_x_check", "Check:par_x_check1", "Check:par_y_check", "Unique:par_email_key"}},
+		// A check written apart from a column can break whatever's written.
+		{"insert into par (email) values ($1) on conflict do nothing", {"Check:par_x_check1"}},
+		{"insert into par (email) values ($1) on conflict (email) do nothing", {"Check:par_x_check1"}},
+		{"insert into ch (x, y, email) values ($1, $2, $3)", {"Check:par_x_check", "Check:par_x_check1"}},
+		{"insert into grandchild (x) values ($1)", {"Check:par_x_check", "Check:par_x_check1"}},
+		{"update loose set x = $1", {"Check:par_x_check", "Check:par_x_check1"}},
+		{"insert into m (id, at) values ($1, $2)", {"Check:m_id_check", "Unique:m_pkey"}},
+		{"insert into m (id, at) values ($1, $2) on conflict (id, at) do nothing", {"Check:m_id_check"}},
+		{"insert into m1 (id, at) values ($1, $2)", {"Check:m_id_check", "Unique:m_pkey"}},
+		{"insert into m1 (id, at) values ($1, $2) on conflict (id, at) do nothing", {"Check:m_id_check"}},
+		{"delete from m where id = $1", {"Foreign_Key:mref_id_at_fkey"}},
+		{"delete from m1 where id = $1", {"Foreign_Key:mref_id_at_fkey"}},
+	}) {
+		got := analyze(cat, c.query)
+		testing.expectf(t, len(got.errors) == 0, "%s: %v", c.query, got.errors)
+		names := make([dynamic]string, context.temp_allocator)
+		for v in got.violations do append(&names, fmt.aprintf("%v:%s", v.kind, v.name))
+		slice.sort(names[:])
+		want := slice.clone(c.want, context.temp_allocator)
+		slice.sort(want)
+		testing.expectf(t, slice.equal(names[:], want), "%s: expected %v, got %v", c.query, want, names[:])
+	}
+}
+
 // A parameter written to a column as it is, and not inside a function or a cast that SQL makes it fit with, nor one only compared, as
 // `sloppy lint` keeps them.
 @(test)

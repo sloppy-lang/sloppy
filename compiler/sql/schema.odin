@@ -463,7 +463,7 @@ add_constraint :: proc(cat: ^Catalog, r: ^Relation, constraint: json.Value, on_c
 		name, doubt := constraint_name(cat, r, given, len(reads) == 1 && !whole_row && !other ? reads[0] : "", "check", false)
 		// Named after the one thing it reads, a system column's name too, which this can't follow.
 		if given == "" && other && len(reads) + (whole_row ? 1 : 0) == 0 do doubt = "it reads something that isn't one of the table's columns, and PostgreSQL may name it after that"
-		append(&r.checks, Check{name = name, columns = slice.clone(own), calls = calls[:], null_free = check_null_free(field(constraint, "raw_expr")), unvalidated = flag_of(constraint, "skip_validation"), reads = reads, named = given != "", made = made, doubt = doubt, reads_only = !whole_row && !other})
+		append(&r.checks, Check{name = name, columns = slice.clone(own), calls = calls[:], null_free = check_null_free(field(constraint, "raw_expr")), unvalidated = flag_of(constraint, "skip_validation"), reads = reads, named = given != "", made = made, doubt = doubt, reads_only = !whole_row && !other, no_inherit = flag_of(constraint, "is_no_inherit")})
 	case "CONSTR_FOREIGN":
 		fk_columns := names_of(field(constraint, "fk_attrs"))
 		if len(fk_columns) == 0 do fk_columns = own

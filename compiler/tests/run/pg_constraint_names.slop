@@ -19,6 +19,9 @@ schema {
   alter index tags_name_key rename to tags_name;
   -- A long name is cut where PostgreSQL cuts it.
   create table a23456789012345678901234567890123456789012345678901234567 (ab text unique);
+  -- A partitioned table's check is each partition's too, by the same name.
+  create table readings (at date, celsius int check (celsius > -274)) partition by range (at);
+  create table readings_2026 partition of readings for values from ('2026-01-01') to ('2027-01-01');
 }
 
 fn main() {
@@ -34,4 +37,5 @@ fn main() {
   print(Db.sql { unique tags (name) }) // expect: tags_name
   print(Db.sql { unique a23456789012345678901234567890123456789012345678901234567 (ab) }) // expect: a2345678901234567890123456789012345678901234567890123456_ab_key
   print(Db.sql { unique public.users (email) }) // expect: users_email_key
+  print(Db.sql { check readings (celsius) }) // expect: readings_celsius_check
 }

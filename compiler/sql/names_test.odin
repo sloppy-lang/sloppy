@@ -285,9 +285,11 @@ what_postgresql_names_can_be_relied_on :: proc(t: ^testing.T) {
 	// A check that reads a column and a system column is named after neither.
 	names = pg_named(t, "create table t (a int, check (a > 0 and tableoid is not null));", "t")
 	expect_doubt(t, names, "t_check", false)
-	// A partitioned table's, and a foreign key to one, are broken under a partition's name.
-	names = pg_named(t, "create table p (id int, at date, unique (id, at)) partition by range (at);", "p")
+	// A partitioned table's keys, and a foreign key to one, are broken under a partition's name; its check under its own, which each partition's
+	// has (PostgreSQL 15 to 19).
+	names = pg_named(t, "create table p (id int, at date, unique (id, at), check (id > 0)) partition by range (at); create table p1 partition of p for values from ('2020-01-01') to ('2030-01-01');", "p")
 	expect_doubt(t, names, "p_id_at_key", true)
+	expect_doubt(t, names, "p_id_check", false)
 	names = pg_named(t, "create table pt (id int primary key) partition by hash (id); create table ch (id int primary key, t int references pt);", "ch")
 	expect_doubt(t, names, "ch_t_fkey", true)
 	expect_doubt(t, names, "ch_pkey", false)

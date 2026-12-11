@@ -15,6 +15,8 @@ schema {
   alter table src add unique (email, name);
   create table d (id int primary key, email text unique deferrable initially deferred);
   create table p (id int, at date, unique (id, at)) partition by range (at);
+  create table p1 partition of p for values from ('2020-01-01') to ('2030-01-01');
+  create table pref (id int, at date, foreign key (id, at) references p (id, at));
   create table base (id int primary key, code text unique);
   create table copy (like base including all, extra text unique);
   create table Été (x text unique);
@@ -34,6 +36,8 @@ let covered = Db.sql { unique k (a, b) } // error: PostgreSQL checks the key on 
 let inherited = Db.sql { unique src (email, name) } // error: another table inherits this one, and the keys of a table
 let deferred = Db.sql { unique d (email) } // error: it's `initially deferred`
 let partitioned = Db.sql { unique p (id, at) } // error: it's a partitioned table's
+// Deleted from a partition, it's a numbered name, `pref_id_at_fkey1` up to PostgreSQL 17 and `pref_id_at_fkey_1` from 18 on.
+let toPartitioned = Db.sql { foreign key pref (id, at) } // error: numbers another way from version 18 on
 let copied = Db.sql { unique copy (extra) } // error: the table is made with `like ... including`
 let notAscii = Db.sql { unique Été (x) } // error: isn't all ASCII and isn't in quotes
 let noSchema = Db.sql { unique app.t (a) } // error: `Db`'s schema has no table `t`
@@ -45,5 +49,5 @@ let twiceCheck = Db.sql { check refs (a, A) } // error: `A` is written twice in 
 let twiceForeign = Db.sql { foreign key refs (b, b) } // error: `b` is written twice in `(b, b)`
 
 fn main() {
-  print("${numbered}${secondCheck}${domain}${nullsNotDistinct}${unknownExpression}${covered}${inherited}${deferred}${partitioned}${copied}${notAscii}${noSchema}${wrongKind}${pkByColumns}${twiceUnique}${twiceCheck}${twiceForeign}")
+  print("${numbered}${secondCheck}${domain}${nullsNotDistinct}${unknownExpression}${covered}${inherited}${deferred}${partitioned}${toPartitioned}${copied}${notAscii}${noSchema}${wrongKind}${pkByColumns}${twiceUnique}${twiceCheck}${twiceForeign}")
 }

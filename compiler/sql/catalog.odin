@@ -137,6 +137,7 @@ Check :: struct {
 	made:    Made,
 	doubt:   string,
 	reads_only: bool, // `reads` is every column PostgreSQL has it read: it reads no whole row, nor anything that isn't a column
+	no_inherit: bool, // PostgreSQL: `no inherit`, so the tables that inherit this one don't have it
 }
 
 // A function a check calls with a column, as `sloppy_currency_places(total_currency)`, which says what the check guards.
