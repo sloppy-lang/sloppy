@@ -511,6 +511,15 @@ Sql_Name :: struct {
 	made_path:   string, // the migration that made it, or "" for one in a `schema`
 	made_file:   ^Source_File, // and that `schema`'s file, when it's another package's
 	made_offset: int, // -1 if it isn't known
+	file:        ^Source_File, // where it's written
+	// Keys a row that breaks this one can break too, which are or may be checked first, so that a violation says them: for the lint.
+	overlaps:    []Sql_Overlap,
+}
+
+Sql_Overlap :: struct {
+	text:    string, // what its violation says
+	form:    string, // as a program names it, or "" if it can't
+	certain: bool, // it's checked first for certain, not only maybe
 }
 
 Sql_Name_Kind :: enum {

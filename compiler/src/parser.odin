@@ -4833,6 +4833,7 @@ parse_sql_name :: proc(p: ^Parser, receiver: ^Expr, block: Token) -> ^Expr {
 			wrong(p, block, base, words[k].at, len(words[len(words) - 1].text) + words[len(words) - 1].at - words[k].at, "a table has one primary key, named by its table alone", fmt.tprintf("Write `primary key %s`.", shown))
 			return failed(value)
 		}
+		n.file = p.file
 		append(&p.ast.sql.names, n)
 		return value
 	}
@@ -4866,6 +4867,7 @@ parse_sql_name :: proc(p: ^Parser, receiver: ^Expr, block: Token) -> ^Expr {
 		wrong(p, block, base, words[k].at, len(words[k].text), "expected the end of the constraint's name here")
 		return failed(value)
 	}
+	n.file = p.file
 	append(&p.ast.sql.names, n)
 	return value
 }

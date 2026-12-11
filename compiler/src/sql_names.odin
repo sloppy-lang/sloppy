@@ -438,6 +438,12 @@ resolve_name :: proc(file: ^Source_File, n: ^Sql_Name, engine: sql.Dialect, cat:
 	sorted := slice.clone(c.columns)
 	slice.sort(sorted)
 	n.columns_found, n.columns_compared = sorted, c.columns_exact
+	overlaps := make([dynamic]Sql_Overlap)
+	for o in c.overlaps {
+		certain := engine == .SQLite || !all[o].deferrable && c.deferrable
+		append(&overlaps, Sql_Overlap{text = all[o].text, form = form_for(raw, shown_table, all, o, engine, n.engine), certain = certain})
+	}
+	n.overlaps = overlaps[:]
 	n.value.v = String_Lit{segments = slice.clone([]string{c.text}), name = n}
 	made_at(n, c, raw, scripts)
 	return true

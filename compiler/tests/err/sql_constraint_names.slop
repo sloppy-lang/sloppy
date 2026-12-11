@@ -19,6 +19,9 @@ schema sqlite {
   create table k5 (a int, b int, unique (a, b), unique (a));
   create table carry (x int constraint n check (x > 0), check (x < 10));
   create table grown (h text, age int constraint adult check (age >= 18), unique (h));
+  create table w (age int check (age >= 18));
+  alter table w add constraint adult check (age >= 18);
+  create table r (id integer primary key on conflict replace, a int, b int unique on conflict ignore, unique (id, a));
 }
 
 let noTable = Db.sql { unique acounts (email) } // error: `Db`'s schema has no table `acounts`
@@ -44,10 +47,13 @@ let carried = Db.sql { check carry n } // error: 2 checks of `carry` are called 
 let partialByName = Db.sql { unique accounts live_email } // error: this and another constraint of `accounts` both fail as `accounts.email`
 let autoindex = Db.sql { unique k3 sqlite_autoindex_k3_1 } // error: `k3` has no constraint named `sqlite_autoindex_k3_1`
 
-// SQLite checks a table's keys one at a time and says the first a row breaks.
-let k4a = Db.sql { unique k4 (a) } // error: SQLite checks the key on (a, b) before it, and a row that breaks both is said to break that one
+// SQLite checks a table's keys one at a time and says the first a row breaks: a key a row never breaks alone is never said.
 let k5ab = Db.sql { unique k5 (a, b) } // error: SQLite checks the key on (a) before it
+// A check behind one with the same expression is never said either.
+let sameCheck = Db.sql { check w adult } // error: an earlier check of the table, with no name, has the same expression
+// A key whose conflicts are settled is never a violation.
+let replaced = Db.sql { primary key r } // error: it's `on conflict ignore` or `on conflict replace`
 
 fn main() {
-  print("${noTable}${noKey}${primary}${wrongKind}${noName}${aux}${foreign}${checkByColumns}${checkByText}${twoCalledN2}${carried}${partialByName}${autoindex}${k4a}${k5ab}")
+  print("${noTable}${noKey}${primary}${wrongKind}${noName}${aux}${foreign}${checkByColumns}${checkByText}${twoCalledN2}${carried}${partialByName}${autoindex}${k5ab}${sameCheck}${replaced}")
 }

@@ -161,9 +161,9 @@ Relation :: struct {
 	// PostgreSQL: how it was made, when that gave it constraints this doesn't follow, or "": `like` with what it copies, or `inherited` for a
 	// table another inherits, whose keys this no longer has.
 	copied:       string,
-	// PostgreSQL: a column of a key had its type changed, which makes its indexes again, so the order they're checked in isn't the order
-	// they were made in.
-	keys_remade:  bool,
+	// PostgreSQL: the keys it had when another table first inherited it, which `unique_keys` no longer has, as they don't hold for the rows
+	// of the table that inherits it. Still its constraints, for a program that names one.
+	uninherited_keys: [dynamic]Key,
 }
 
 // Whether an index, or a key, starts with this column, so a query that asks for one value of it can be answered without reading every row.

@@ -253,13 +253,24 @@ Named_Constraint :: struct {
 	covered_by: string, // a key a row breaks first whenever it breaks this one, whose violation comes instead, by its text
 	nulls_not_distinct: bool, // PostgreSQL: a key that two rows with NULL in the same columns break
 	columns_exact: bool, // PostgreSQL: `columns` is what its catalog lists for it, which `db.migrate()` compares
+	reads:      []string, // a key on an expression: the columns the expression reads, or nil if that isn't known
+	resolved:   bool, // SQLite: `on conflict ignore` or `replace`, so a conflict is settled and never a violation
+	deferrable: bool, // PostgreSQL: checked when the statement's done, after every key that isn't
+	// Keys a row that breaks this one can break too and be checked before it, or may be, so that the violation is theirs: by index in the
+	// list. For the lint, which asks a guard to answer those too.
+	overlaps:   []int,
 }
 
-// A row is checked against a table's keys one at a time, and the first it breaks is the violation. So of two keys on columns one of which has
-// all the other's, a row that breaks the one with more breaks the other too: if the one with fewer is checked first, the one with more is never
-// what a violation says, and if it's checked second, a row that breaks both is said to break the one with more. Each such key gets a doubt.
-// `engine` is the name for the text, and keys are in the order they're checked in.
-mark_covered :: proc(list: []Named_Constraint, table, engine: string, unsure_order: bool) {
+// A row is checked against a table's keys one at a time, and the first it breaks is the violation. Of two keys one of whose columns are all
+// among the other's, a row that breaks the one with more breaks the other too. So when the one with fewer is certainly checked first, the one
+// with more is never what a violation says: that's its doubt, and naming it is an error. When which is first isn't certain, or one of them is
+// partial or on an expression, a row that breaks one can be said to break the other: that's `overlaps`, which compiles, and which the lint
+// says a guard should answer too.
+//
+// SQLite checks in a known order, `checked`. PostgreSQL checks a table's indexes in the order of their OIDs, which is the order the
+// migrations made them in only on a database nothing else made an index on: not after a dump is restored, or after `reindex concurrently`.
+// What's certain there is that a key that isn't `deferrable` is checked as each row is written, before one that is, once the statement's done.
+mark_covered :: proc(list: []Named_Constraint, table, engine: string) {
 	within :: proc(some, all: []string) -> bool {
 		for name in some {
 			hit := false
@@ -268,35 +279,49 @@ mark_covered :: proc(list: []Named_Constraint, table, engine: string, unsure_ord
 		}
 		return true
 	}
-	for &later in list {
-		if later.kind != .Unique && later.kind != .Primary_Key || later.expression do continue
-		for first in list {
-			if first.kind != .Unique && first.kind != .Primary_Key || first.expression || first.text == later.text do continue
-			if unsure_order {
-				if later.doubt != "" || first.partial && later.partial || !within(first.columns, later.columns) && !within(later.columns, first.columns) do continue
-				later.doubt = fmt.aprintf("a row can break it and the key on (%s) at once, and which of the two %s says then depends on the order it checks them in, which was changed when a column of theirs had its type changed", strings.join(first.columns, ", "), engine)
-				later.help = fmt.aprintf("Drop whichever of the two is redundant beside the other, in a migration, or match the violation without comparing its `constraint`.")
-				break
-			}
-			if first.checked >= later.checked do continue
-			// Never broken alone, which is said rather than any other doubt, as it's why a guard on it would never match. A key that NULLs
-			// don't break doesn't cover one they do.
-			if !first.partial && within(first.columns, later.columns) && (first.nulls_not_distinct || !later.nulls_not_distinct) {
-				later.doubt = fmt.aprintf("%s checks the key on (%s) before it, and a row that breaks this one breaks that one too, so its violation, `%s`, is the one that comes", engine, strings.join(first.columns, ", "), first.text)
-				later.help = "Match the violation without comparing its `constraint`, or give the key it's beside a name of its own and compare with that."
-				if first.doubt == "" {
-					later.help = fmt.aprintf("Name the key on (%s) instead, as `unique %s (%s)`: a violation of either is that one's.", strings.join(first.columns, ", "), table, strings.join(first.columns, ", "))
-					if first.kind == .Primary_Key do later.help = fmt.aprintf("Name the primary key instead, as `primary key %s`: a violation of either is that one's.", table)
-				}
-				later.covered_by = first.text
-				break
-			}
-			if later.doubt == "" && !later.partial && within(later.columns, first.columns) {
-				later.doubt = fmt.aprintf("%s checks the key on (%s) before it, and a row that breaks both is said to break that one, `%s`", engine, strings.join(first.columns, ", "), first.text)
-				later.help = fmt.aprintf("The key on (%s) is redundant beside this one: drop it in a migration, and every violation of either is this one's.", strings.join(first.columns, ", "))
-				break
-			}
+	is_key :: proc(c: Named_Constraint) -> bool {return c.kind == .Unique || c.kind == .Primary_Key}
+	// The columns a key's rows are told apart by, or nil when that's an expression's of which nothing is known.
+	read :: proc(c: Named_Constraint) -> ([]string, bool) {
+		if c.expression do return c.reads, c.reads != nil
+		return c.columns, true
+	}
+	postgres := engine == "PostgreSQL"
+	first :: proc(a, b: Named_Constraint, postgres: bool) -> (certain, maybe: bool) {
+		if postgres {
+			if a.deferrable != b.deferrable do return !a.deferrable, !a.deferrable
+			return false, true
 		}
+		return a.checked < b.checked, a.checked < b.checked
+	}
+	for &later in list {
+		if !is_key(later) || later.resolved do continue
+		for earlier in list {
+			if !is_key(earlier) || earlier.resolved || earlier.text == later.text do continue
+			certain, _ := first(earlier, later, postgres)
+			// Never broken alone: said rather than any other doubt, as it's why a guard on it would never match. A key that NULLs don't break
+			// doesn't cover one they do.
+			if !certain || earlier.partial || earlier.expression || !within(earlier.columns, later.columns) || !earlier.nulls_not_distinct && later.nulls_not_distinct do continue
+			later.doubt = fmt.aprintf("%s checks the key on (%s) before it, and a row that breaks this one breaks that one too, so its violation, `%s`, is the one that comes", engine, strings.join(earlier.columns, ", "), earlier.text)
+			later.help = "Match the violation without comparing its `constraint`, or give the key it's beside a name of its own and compare with that."
+			if earlier.doubt == "" {
+				later.help = fmt.aprintf("Name the key on (%s) instead, as `unique %s (%s)`: a violation of either is that one's.", strings.join(earlier.columns, ", "), table, strings.join(earlier.columns, ", "))
+				if earlier.kind == .Primary_Key do later.help = fmt.aprintf("Name the primary key instead, as `primary key %s`: a violation of either is that one's.", table)
+			}
+			later.covered_by = earlier.text
+			break
+		}
+	}
+	for &later, i in list {
+		if !is_key(later) || later.resolved || later.covered_by != "" do continue
+		overlaps := make([dynamic]int)
+		for earlier, j in list {
+			if i == j || !is_key(earlier) || earlier.resolved || earlier.text == later.text do continue
+			if _, maybe := first(earlier, later, postgres); !maybe do continue
+			a, known_a := read(earlier)
+			b, known_b := read(later)
+			if !known_a || !known_b || within(a, b) || within(b, a) do append(&overlaps, j)
+		}
+		later.overlaps = overlaps[:]
 	}
 }
 
@@ -338,14 +363,20 @@ pg_constraints :: proc(cat: ^Catalog, r: ^Relation) -> []Named_Constraint {
 	PARTITIONED_HELP :: "Match the violation without comparing its `constraint`."
 	COPIED :: "the table is made with `like ... including`, which copies keys and checks with names PostgreSQL chooses as it makes them, and those aren't followed here"
 	COPIED_HELP :: "Write the table's keys and checks in its `create table` rather than copying them with `including constraints`, `including indexes` or `including all`; or match the violation without comparing its `constraint`."
+	INHERITED :: "another table inherits this one, and the keys and checks of a table that's inherited aren't followed here"
+	INHERITED_HELP :: "Match the violation without comparing its `constraint`."
 	whole :: proc(r: ^Relation, c: ^Named_Constraint) {
 		if r.copied == "like" do c.doubt, c.help = COPIED, COPIED_HELP
+		if r.copied == "inherited" && c.kind != .Check do c.doubt, c.help = INHERITED, INHERITED_HELP
 		if r.partitioned do c.doubt, c.help = PARTITIONED, PARTITIONED_HELP
 	}
-	for key in r.unique_keys {
+	keys := make([dynamic]Key, context.temp_allocator)
+	append(&keys, ..r.uninherited_keys[:])
+	append(&keys, ..r.unique_keys[:])
+	for key in keys {
 		// Checked in the order the indexes were made, those `deferrable` once the statement's done, and those `initially deferred` at commit.
 		checked := key.made.order + (key.deferred ? 2 * cat.made : key.deferrable ? cat.made : 0)
-		c := Named_Constraint{kind = key.primary ? .Primary_Key : .Unique, name = key.name, declared = key.named, columns = key.columns, text = key.name, index_only = key.index_only, made = key.made, checked = checked, nulls_not_distinct = key.nulls_not_distinct, columns_exact = true}
+		c := Named_Constraint{kind = key.primary ? .Primary_Key : .Unique, name = key.name, declared = key.named, columns = key.columns, text = key.name, index_only = key.index_only, made = key.made, checked = checked, nulls_not_distinct = key.nulls_not_distinct, columns_exact = true, deferrable = key.deferrable}
 		if key.doubt != "" do c.doubt, c.help = key.doubt, rename_help(table, key.name, key.index_only)
 		if key.deferred do c.doubt, c.help = DEFERRED, "Answer it where the transaction commits, or make the key not deferrable: in a migration, drop it and add it again without `deferrable`."
 		whole(r, &c)
@@ -357,7 +388,12 @@ pg_constraints :: proc(cat: ^Catalog, r: ^Relation) -> []Named_Constraint {
 			c.partial = true
 			c.columns = partial.columns
 		}
-		if !c.partial do c.expression = true
+		if !c.partial {
+			c.expression = true
+			// The columns the expression reads, when it reads any.
+			if len(key.columns) > 0 do c.reads = key.columns
+		}
+		c.deferrable = key.deferrable
 		c.columns_exact = c.partial
 		if key.doubt != "" do c.doubt, c.help = key.doubt, rename_help(table, key.name, true)
 		whole(r, &c)
@@ -390,6 +426,6 @@ pg_constraints :: proc(cat: ^Catalog, r: ^Relation) -> []Named_Constraint {
 			}
 		}
 	}
-	mark_covered(out[:], table, "PostgreSQL", r.keys_remade)
+	mark_covered(out[:], table, "PostgreSQL")
 	return out[:]
 }

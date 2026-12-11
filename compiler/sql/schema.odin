@@ -226,6 +226,8 @@ create_table :: proc(cat: ^Catalog, body: json.Value, errors: ^[dynamic]Error) {
 		_, range_body := node(parent)
 		if inherited := find_relation(cat, text_of(range_body, "schemaname"), text_of(range_body, "relname")); inherited != nil {
 			for column in inherited.columns do append(&r.columns, column)
+			// A parent's key holds for its own rows only, so a query isn't typed by it; it's still a key of the table, and a constraint to name.
+			append(&inherited.uninherited_keys, ..inherited.unique_keys[:])
 			clear(&inherited.unique_keys)
 			append(&inherited.children, r)
 			inherited.copied = "inherited"
@@ -450,7 +452,8 @@ add_constraint :: proc(cat: ^Catalog, r: ^Relation, constraint: json.Value, on_c
 		check_calls(field(constraint, "raw_expr"), &calls)
 		// Named after the one column it reads, wherever it's written, or after none.
 		reads, whole_row, other := check_reads(r, field(constraint, "raw_expr"))
-		name, doubt := constraint_name(cat, r, given, len(reads) == 1 && !whole_row ? reads[0] : "", "check", false)
+		// A system column read is one more thing it reads, so `check (a > 0 and tableoid is not null)` is named after none.
+		name, doubt := constraint_name(cat, r, given, len(reads) == 1 && !whole_row && !other ? reads[0] : "", "check", false)
 		// Named after the one thing it reads, a system column's name too, which this can't follow.
 		if given == "" && other && len(reads) + (whole_row ? 1 : 0) == 0 do doubt = "it reads something that isn't one of the table's columns, and PostgreSQL may name it after that"
 		append(&r.checks, Check{name = name, columns = slice.clone(own), calls = calls[:], null_free = check_null_free(field(constraint, "raw_expr")), unvalidated = flag_of(constraint, "skip_validation"), reads = reads, named = given != "", made = made, doubt = doubt, reads_only = !whole_row && !other})
@@ -561,7 +564,6 @@ alter_table :: proc(cat: ^Catalog, body: json.Value, errors: ^[dynamic]Error) {
 				if at < 0 do at = int(int_of(range, "location", -1))
 				type_set(cat, column, at)
 				alter_children(r, column^, 0)
-				for key in r.unique_keys do r.keys_remade = r.keys_remade || slice.contains(key.columns, name) || slice.contains(key.include, name)
 			}
 		case "AT_AttachPartition", "AT_AddInherit":
 			// `attach partition piece` makes the named table a child, and `inherit parent` makes this one a child.

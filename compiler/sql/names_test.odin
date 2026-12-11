@@ -3,6 +3,7 @@ package sql
 
 import "core:fmt"
 import "core:slice"
+import "core:strings"
 import "core:testing"
 
 // What a schema's later statements do to what a statement is typed as, and the names PostgreSQL gives what a schema doesn't name. Each
@@ -163,8 +164,21 @@ pg_named :: proc(t: ^testing.T, schema, table: string) -> map[string]Named_Const
 	out := make(map[string]Named_Constraint)
 	r := find_relation(cat, "", table)
 	if r == nil do testing.fail_now(t, "no such table")
-	for c in pg_constraints(cat, r) do out[c.name] = c
+	list := pg_constraints(cat, r)
+	for &c in list {
+		// What it overlaps, by name, in `help` of a copy the tests read with `overlapped`.
+		names := make([dynamic]string)
+		for i in c.overlaps do append(&names, list[i].name)
+		c.statement = strings.join(names[:], ",")
+		out[c.name] = c
+	}
 	return out
+}
+
+// The keys a key's row may be said to break instead, by name, as `pg_named` keeps them.
+@(private = "file")
+overlapped :: proc(names: map[string]Named_Constraint, name: string) -> string {
+	return names[name].statement
 }
 
 @(private = "file")
@@ -204,26 +218,40 @@ what_postgresql_names_can_be_relied_on :: proc(t: ^testing.T) {
 	expect_doubt(t, names, "Été_x_key", true)
 	names = pg_named(t, "create table \"Été\" (x text unique, y text default 'å' unique);", "Été")
 	expect_doubt(t, names, "Été_x_key", false)
-	// Keys are checked in the order they were made: one on more columns after one on fewer is never broken alone, and one on fewer after
-	// one on more isn't what a row that breaks both is said to break. Once a type change has made them again, that order isn't known.
+	// PostgreSQL checks keys in the order of their indexes' OIDs, which a restore or `reindex concurrently` changes, so of two keys a row can
+	// break at once, either may be what's said: both compile, and each overlaps the other, for the lint.
 	names = pg_named(t, "create table k (a int, b int, unique (a), unique (a, b));", "k")
 	expect_doubt(t, names, "k_a_key", false)
+	expect_doubt(t, names, "k_a_b_key", false)
+	testing.expect_value(t, overlapped(names, "k_a_b_key"), "k_a_key")
+	testing.expect_value(t, overlapped(names, "k_a_key"), "k_a_b_key")
+	names = pg_named(t, "create table k (a int, b int, unique (a, b)); create unique index k_a on k (a);", "k")
+	expect_doubt(t, names, "k_a", false)
+	testing.expect_value(t, overlapped(names, "k_a"), "k_a_b_key")
+	// An index on an expression of a key's column, made first, and a partial one.
+	names = pg_named(t, "create table u (email text); create unique index u_lower on u (lower(email)); alter table u add unique (email);", "u")
+	testing.expect_value(t, overlapped(names, "u_email_key"), "u_lower")
+	names = pg_named(t, "create table u (a int, b int); create unique index u_live on u (a) where b > 0; alter table u add unique (a, b);", "u")
+	testing.expect_value(t, overlapped(names, "u_a_b_key"), "u_live")
+	// Keys on columns neither of which has all the other's don't overlap.
+	names = pg_named(t, "create table k (a int unique, b int unique);", "k")
+	testing.expect_value(t, overlapped(names, "k_a_key"), "")
+	// What's certain: a key that isn't `deferrable` is checked as each row is written, before one that is, so a deferrable key on more
+	// columns behind one on fewer is never said, and one on fewer behind one on more is said for some rows.
+	names = pg_named(t, "create table k (a int, b int, unique (a), unique (a, b) deferrable);", "k")
 	expect_doubt(t, names, "k_a_b_key", true)
 	testing.expect(t, names["k_a_b_key"].covered_by == "k_a_key")
-	names = pg_named(t, "create table k (a int, b int, unique (a, b)); create unique index k_a on k (a);", "k")
-	expect_doubt(t, names, "k_a", true)
-	expect_doubt(t, names, "k_a_b_key", false)
-	names = pg_named(t, "create table k (a int, b int, unique (a), unique (b, a));", "k")
-	expect_doubt(t, names, "k_b_a_key", true)
-	names = pg_named(t, "create table k (a int unique, b int unique); alter table k alter column a type bigint;", "k")
-	expect_doubt(t, names, "k_a_key", false)
-	names = pg_named(t, "create table k (a int, b int, unique (a), unique (a, b)); alter table k alter column b type bigint;", "k")
-	expect_doubt(t, names, "k_a_key", true)
-	expect_doubt(t, names, "k_a_b_key", true)
-	// A `deferrable` key is checked once the statement's done, after the others.
 	names = pg_named(t, "create table k (a int, b int, unique (a) deferrable, unique (a, b));", "k")
-	expect_doubt(t, names, "k_a_key", true)
-	expect_doubt(t, names, "k_a_b_key", false)
+	expect_doubt(t, names, "k_a_key", false)
+	testing.expect_value(t, overlapped(names, "k_a_key"), "k_a_b_key")
+	testing.expect_value(t, overlapped(names, "k_a_b_key"), "")
+	// A table another inherits keeps its keys, made before the `inherits` and after, and they're refused, as they aren't followed.
+	names = pg_named(t, "create table src (email text unique, name text); create table kid () inherits (src); alter table src add unique (email, name);", "src")
+	expect_doubt(t, names, "src_email_key", true)
+	expect_doubt(t, names, "src_email_name_key", true)
+	// A check that reads a column and a system column is named after neither.
+	names = pg_named(t, "create table t (a int, check (a > 0 and tableoid is not null));", "t")
+	expect_doubt(t, names, "t_check", false)
 	// A partitioned table's, and a foreign key to one, are broken under a partition's name.
 	names = pg_named(t, "create table p (id int, at date, unique (id, at)) partition by range (at);", "p")
 	expect_doubt(t, names, "p_id_at_key", true)
@@ -283,9 +311,25 @@ what_sqlite_says_of_a_key :: proc(t: ^testing.T) {
 	for c in list do if c.kind == .Unique do testing.expectf(t, (c.text == "k3.a, k3.b") == (c.doubt != ""), "%s: %q", c.text, c.doubt)
 	_, list = sqlite_named(t, "create table k5 (a int, b int, unique (a, b), unique (a));", "k5")
 	for c in list do if c.kind == .Unique do testing.expectf(t, (c.text == "k5.a, k5.b") == (c.doubt != ""), "%s: %q", c.text, c.doubt)
-	// And one checked after a key on more of its columns isn't what a row that breaks both is said to break.
+	// One checked after a key on more of its columns is said for a row that breaks it alone: it compiles, and overlaps the other.
 	_, list = sqlite_named(t, "create table k4 (a int, b int, unique (a), unique (a, b));", "k4")
-	for c in list do if c.kind == .Unique do testing.expectf(t, (c.text == "k4.a") == (c.doubt != ""), "%s: %q", c.text, c.doubt)
+	for c in list do if c.kind == .Unique && c.text == "k4.a" do testing.expectf(t, c.doubt == "" && len(c.overlaps) == 1, "%s: %q %v", c.text, c.doubt, c.overlaps)
+	// A later index on an expression of a key's column is checked first; so is a later partial index on some of its columns.
+	_, list = sqlite_named(t, "create table u (email text unique); create unique index u_lower on u (lower(email));", "u")
+	for c in list do if c.text == "u.email" do testing.expectf(t, c.doubt == "" && len(c.overlaps) == 1 && list[c.overlaps[0]].text == "index 'u_lower'", "%s: %q %v", c.text, c.doubt, c.overlaps)
+	_, list = sqlite_named(t, "create table v (a int, b int, unique (a, b)); create unique index live on v (a) where b > 0;", "v")
+	for c in list do if c.text == "v.a, v.b" do testing.expectf(t, c.doubt == "" && len(c.overlaps) == 1, "%s: %q %v", c.text, c.doubt, c.overlaps)
+	// A key with `on conflict replace` or `ignore` is never a violation, and the row's id with it is checked last.
+	_, list = sqlite_named(t, "create table r (id integer primary key on conflict replace, a int, b int unique on conflict ignore, unique (id, a));", "r")
+	for c in list {
+		switch c.text {
+		case "r.id", "r.b": testing.expectf(t, c.doubt != "", "%s", c.text)
+		case "r.id, r.a": testing.expectf(t, c.doubt == "", "%s: %q", c.text, c.doubt)
+		}
+	}
+	// A check behind one with the same expression is never said.
+	_, list = sqlite_named(t, "create table w (age int check (age >= 18)); alter table w add constraint adult check (age  >=  18);", "w")
+	for c in list do if c.text == "adult" do testing.expectf(t, c.doubt != "", "adult: no doubt")
 	// The row's id is checked first; a key on it and more is never broken alone, and one on it alone says what the id's does.
 	_, list = sqlite_named(t, "create table k7 (id integer primary key, x int, unique (id, x), unique (id));", "k7")
 	for c in list {

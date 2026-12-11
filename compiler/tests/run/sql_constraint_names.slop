@@ -26,6 +26,8 @@ schema sqlite {
   -- A column's check named, then the table's key with none, which SQLite doesn't give that name; and a check and a key both called `both`.
   create table grown (id integer primary key, h text, age int constraint adult check (age >= 18), unique (h));
   create table both_ (a int constraint both check (a > 0), b int constraint both unique);
+  -- A row id with `on conflict replace` is checked after the indexes, and replaces: the key on (id, a) is what's said.
+  create table rep (id integer primary key on conflict replace, a int, unique (id, a));
 }
 
 // A later migration renames a table and a column, and makes a check with a name: the texts follow.
@@ -79,6 +81,8 @@ fn run(db: Db): Result<void, UniqueViolation | ForeignKeyViolation | CheckViolat
   try db.sql { insert into both_ (a, b) values (1, 1) }
   same("a check called what a key is", said(db.sql { insert into both_ (a, b) values (0, 2) }), Db.sql { check both_ both })
   same("and the key", said(db.sql { insert into both_ (a, b) values (1, 1) }), Db.sql { unique both_ both })
+  try db.sql { insert into rep (id, a) values (1, 1) }
+  same("a key beside a row id that replaces", said(db.sql { insert into rep (id, a) values (1, 1) }), Db.sql { unique rep (id, a) })
   return Ok()
 }
 
@@ -107,4 +111,5 @@ fn main() {
   // expect: same: and that key: grown.h
   // expect: same: a check called what a key is: both
   // expect: same: and the key: both_.b
+  // expect: same: a key beside a row id that replaces: rep.id, rep.a
 }

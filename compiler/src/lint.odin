@@ -48,6 +48,7 @@ lint_program :: proc(file: ^Source_File) -> int {
 		lint_block(&l, d.body)
 	}
 	for d in pkg.ast.tests do lint_block(&l, d.body)
+	lint_constraint_overlaps(&l)
 	// A `where` is written by hand, though the function made from it isn't.
 	for d in pkg.ast.types {
 		if d.rule == nil || d.is_generated || !is_written(d, d.pos) do continue
@@ -955,5 +956,35 @@ lint_constraint_kind :: proc(l: ^Lint, e: ^Expr, v: Binary) {
 		if info, ok := c.sql_pkg.types[want]; ok && held == info do return
 		found(l, "constraint-kind", e.pos, e.end, fmt.aprintf("`%s` is the name of a %s's constraint, which a `%s` never has, so this is always %s", named.shown, want, held.name, v.op == .Eq ? "false" : "true"), fmt.aprintf("Compare it with a `%s`'s `constraint`.", want))
 		return
+	}
+}
+
+// `Db.sql { unique users (email) }` where a row that breaks that key can break another first, one on a column of it or on an expression of
+// its columns, so that the violation says the other: the guard would miss it. Unless the same function names the other too.
+@(private = "file")
+lint_constraint_overlaps :: proc(l: ^Lint) {
+	for d in l.pkg.ast.fns {
+		if !has_written_body(l, d) do continue
+		from, to := d.body.pos.offset, d.body.end
+		inside :: proc(n: ^Sql_Name, file: ^Source_File, from, to: int) -> bool {return n.file == file && n.pos.offset >= from && n.pos.offset < to && !n.failed && n.text != ""}
+		for n in l.pkg.ast.sql.names {
+			if !inside(n, l.file, from, to) do continue
+			missed := make([dynamic]string, context.temp_allocator)
+			forms := make([dynamic]string, context.temp_allocator)
+			certain := true
+			for o in n.overlaps {
+				named := false
+				for other in l.pkg.ast.sql.names do if other != n && inside(other, l.file, from, to) && other.text == o.text && other.database == n.database && other.from == n.from do named = true
+				if named do continue
+				append(&missed, fmt.tprintf("`%s`", o.form != "" ? o.form : o.text))
+				if o.form != "" do append(&forms, fmt.tprintf("`%s.sql {{ %s }}`", n.from != nil ? fmt.tprintf("%s.%s", n.from.name, n.database) : n.database, o.form))
+				certain = certain && o.certain
+			}
+			if len(missed) == 0 do continue
+			what := len(missed) == 1 ? missed[0] : strings.join(missed[:], " or ")
+			first := certain ? fmt.tprintf("%s checks first", n.engine) : fmt.tprintf("%s may check first", n.engine)
+			help := len(forms) > 0 ? fmt.aprintf("Answer %s too, in the same `match`.", strings.join(forms[:], " and ")) : "Answer that one too, or match without comparing `constraint`."
+			found(l, "constraint-overlap", n.pos, n.end, fmt.aprintf("a row that breaks `%s` can break %s too, which %s, and then the violation says that one", n.shown, what, first), help)
+		}
 	}
 }

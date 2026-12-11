@@ -961,6 +961,7 @@ Sqlite_Declared :: struct {
 	columns: []string, // a key's or a foreign key's columns as written, or the column it's written on
 	text:    string, // a check's expression as written, without the space around it
 	at:      int, // where it starts in the statement
+	resolved: bool, // a key with `on conflict ignore` or `replace`, whose conflicts are settled and never a violation
 }
 
 @(private = "file")
@@ -1123,6 +1124,13 @@ sqlite_declared :: proc(statement: string) -> []Sqlite_Declared {
 				} else {
 					d.columns = slice.clone([]string{column})
 				}
+				// `asc`, `desc`, `autoincrement` and `on conflict ...`, in any order SQLite takes them.
+				for k < item_end && (is(tokens[k], "asc") || is(tokens[k], "desc") || is(tokens[k], "autoincrement") || is(tokens[k], "on") && k + 2 < item_end && is(tokens[k + 1], "conflict")) {
+					if is(tokens[k], "on") {
+						d.resolved = is(tokens[k + 2], "ignore") || is(tokens[k + 2], "replace")
+						k += 3
+					} else do k += 1
+				}
 				append(&out, d)
 				j = k
 			case is(t, "check") && j + 1 < item_end && tokens[j + 1].text == "(":
@@ -1218,6 +1226,33 @@ sqlite_constraints :: proc(s: ^Sqlite, table: string) -> (raw: string, out: []Na
 		return strings.to_string(b)
 	}
 	has_pk_index := false
+	last_checked := -1
+	table_columns := make([dynamic]string, context.temp_allocator)
+	info := query_rows(s, fmt.tprintf("select name from pragma_table_info(%s) order by cid", quoted))
+	for next_row(info) do append(&table_columns, cell(info, 0))
+	// The table's columns an index's expression reads: the names among its words inside the brackets after `on <table>`.
+	index_reads :: proc(index_sql: string, columns: []string) -> []string {
+		tokens := sqlite_tokens(index_sql)
+		open := -1
+		for t, i in tokens do if t.text == "(" {
+			open = i
+			break
+		}
+		if open < 0 do return nil
+		reads := make([dynamic]string)
+		depth := 0
+		for t in tokens[open:] {
+			if t.text == "(" do depth += 1
+			if t.text == ")" {
+				depth -= 1
+				if depth == 0 do break
+			}
+			if !t.word do continue
+			word := sqlite_unquoted(t.text)
+			for column in columns do if strings.equal_fold(column, word) && !slice.contains(reads[:], column) do append(&reads, column)
+		}
+		return reads[:]
+	}
 	// In the order SQLite checks them for each row it writes, which is `seq`'s.
 	indexes := query_rows(s, fmt.tprintf("select l.name, l.origin, l.partial, coalesce(m.sql, ''), l.seq from pragma_index_list(%s) as l left join sqlite_schema as m on m.type = 'index' and m.name = l.name where l.\"unique\" = 1 order by l.seq", quoted))
 	for next_row(indexes) {
@@ -1232,6 +1267,7 @@ sqlite_constraints :: proc(s: ^Sqlite, table: string) -> (raw: string, out: []Na
 			else do append(&columns, cell(parts, 1))
 		}
 		if !c.expression do c.columns = columns[:]
+		else do c.reads = index_reads(index_sql, table_columns[:])
 		c.text = key_text(raw, columns[:], c.expression, index)
 		if origin == "c" {
 			c.declared, c.statement = true, index_sql
@@ -1239,10 +1275,12 @@ sqlite_constraints :: proc(s: ^Sqlite, table: string) -> (raw: string, out: []Na
 			c.statement = statement
 			if d, ok := declared_as(declared, c.kind, columns[:]); ok {
 				c.made.at = d.at
+				c.resolved = d.resolved
 				if d.name != "" do c.name, c.declared = d.name, true
 			}
 		}
 		append(&list, c)
+		last_checked = max(last_checked, c.checked)
 	}
 	// `integer primary key` is the row's id, with no index, checked before any index is: its violation names it as a key on it would.
 	if !has_pk_index {
@@ -1253,12 +1291,19 @@ sqlite_constraints :: proc(s: ^Sqlite, table: string) -> (raw: string, out: []Na
 			c := Named_Constraint{kind = .Primary_Key, columns = pk[:], text = key_text(raw, pk[:], false, ""), statement = statement, checked = -1}
 			if d, ok := declared_as(declared, .Primary_Key, pk[:]); ok {
 				c.made.at = d.at
+				c.resolved = d.resolved
 				if d.name != "" do c.name, c.declared = d.name, true
 			}
+			// With `on conflict replace` it's checked after the indexes, and a row with its id replaces the one there.
+			if c.resolved do c.checked = last_checked + 1
 			append(&list, c)
 		}
 	}
-	mark_covered(list[:], sqlite_ident(raw), "SQLite", false)
+	for &c in list do if c.resolved {
+		c.doubt = "it's `on conflict ignore` or `on conflict replace`, so a row that breaks it is left out or replaces the one there, and it's never a violation"
+		c.help = "Match on what the statement returns, or make the table again with the key's `on conflict` left out, in a migration."
+	}
+	mark_covered(list[:], sqlite_ident(raw), "SQLite")
 	// A foreign key's violation says nothing about which: there's no text to compare.
 	keys := query_rows(s, fmt.tprintf("select id, \"from\" from pragma_foreign_key_list(%s) order by id, seq", quoted))
 	last := -1
@@ -1282,14 +1327,27 @@ sqlite_constraints :: proc(s: ^Sqlite, table: string) -> (raw: string, out: []Na
 		}
 	}
 	// A check's violation says its name: the one in force where it's written, which can be one written before it (see `sqlite_declared`).
-	for d in declared {
+	// SQLite checks them in the order they're written, and says the first a row breaks: a check whose expression an earlier one has too is never
+	// what's said.
+	spaceless :: proc(text: string) -> string {
+		b := strings.builder_make(context.temp_allocator)
+		for t in sqlite_tokens(text) do strings.write_string(&b, t.word ? strings.to_lower(t.text, context.temp_allocator) : t.text)
+		return strings.to_string(b)
+	}
+	for d, i in declared {
 		if d.kind != .Check do continue
 		c := Named_Constraint{kind = .Check, name = d.name, declared = d.name != "", text = d.name, statement = statement, columns = d.columns}
+		for earlier in declared[:i] {
+			if earlier.kind != .Check || spaceless(earlier.text) != spaceless(d.text) || earlier.name == d.name do continue
+			c.doubt = fmt.aprintf("an earlier check of the table, %s, has the same expression, and SQLite says the first a row breaks, so this one's never said", earlier.name == "" ? "with no name" : fmt.tprintf("`%s`", earlier.name))
+			c.help = "Match the violation without comparing its `constraint`, or make the table again with one check of the two, in a migration."
+			break
+		}
 		c.made.at = d.at
 		if d.name == "" {
 			c.name, c.text = d.text, ""
 			c.doubt = "SQLite's message for a check with no name is its text as SQLite reads it back, which isn't always as it's written"
-			c.help = "Give it a name with `constraint` where it's made, as `constraint adult check (age >= 18)`, and name it by that here. SQLite can't name a check that's already made, so in a migration that's already run that means making the table again."
+			c.help = "Give it a name with `constraint` where it's made, as `constraint adult check (age >= 18)`, and name it by that here. SQLite can't name a check that's already made, and one added with the same expression by `alter table ... add constraint` comes after it and is never said, so in a migration that's already run that means making the table again."
 		}
 		append(&list, c)
 	}

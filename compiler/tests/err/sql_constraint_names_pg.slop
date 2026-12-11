@@ -9,7 +9,10 @@ schema {
   create table users (age int check (age > 0), email text, nick text, unique (email), unique nulls not distinct (email));
   create table x (a int, b int);
   create unique index on x ((json_object('a' : a)::text));
-  create table k (a int, b int, unique (a), unique (a, b));
+  create table k (a int, b int, unique (a), unique (a, b) deferrable);
+  create table src (id int primary key, email text unique, name text);
+  create table kid () inherits (src);
+  alter table src add unique (email, name);
   create table d (id int primary key, email text unique deferrable initially deferred);
   create table p (id int, at date, unique (id, at)) partition by range (at);
   create table base (id int primary key, code text unique);
@@ -23,7 +26,10 @@ let secondCheck = Db.sql { check t t_check1 } // error: PostgreSQL names it `t_c
 let domain = Db.sql { check users (age) } // error: PostgreSQL names it `users_age_check1`
 let nullsNotDistinct = Db.sql { unique users (email) } // error: `users` has 2 unique keys on these columns
 let unknownExpression = Db.sql { unique x x_idx } // error: a part whose name isn't known when the program is built
+// A key that isn't `deferrable` is checked as each row is written, and one that is once the statement's done.
 let covered = Db.sql { unique k (a, b) } // error: PostgreSQL checks the key on (a) before it
+// A table another inherits has keys this doesn't follow.
+let inherited = Db.sql { unique src (email, name) } // error: another table inherits this one, and the keys and checks
 let deferred = Db.sql { unique d (email) } // error: it's `initially deferred`
 let partitioned = Db.sql { unique p (id, at) } // error: it's a partitioned table's
 let copied = Db.sql { unique copy (extra) } // error: the table is made with `like ... including`
@@ -33,5 +39,5 @@ let wrongKind = Db.sql { check users users_email_key } // error: `users_email_ke
 let pkByColumns = Db.sql { unique d (id) } // error: `d (id)` is `d`'s primary key
 
 fn main() {
-  print("${numbered}${secondCheck}${domain}${nullsNotDistinct}${unknownExpression}${covered}${deferred}${partitioned}${copied}${notAscii}${noSchema}${wrongKind}${pkByColumns}")
+  print("${numbered}${secondCheck}${domain}${nullsNotDistinct}${unknownExpression}${covered}${inherited}${deferred}${partitioned}${copied}${notAscii}${noSchema}${wrongKind}${pkByColumns}")
 }
