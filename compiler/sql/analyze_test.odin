@@ -1037,6 +1037,16 @@ what_a_statement_can_break_below_and_by_cascade :: proc(t: ^testing.T) {
 		create table df4 (a dfl_over references dft4 on delete set default);
 		create table dft5 (id int primary key);
 		create table df5 (a dfl not null default null references dft5 on delete set default);
+		create domain d7b as int;
+		create domain d7 as d7b;
+		create table dft7 (id int primary key);
+		create table df7 (a d7 not null references dft7 on delete set default);
+		alter domain d7b set default 1;
+		create domain d8b as int default 999;
+		create domain d8 as d8b;
+		create table dft8 (id int primary key);
+		create table df8 (a d8 references dft8 on delete set default);
+		alter domain d8b drop default;
 		create table dnt (id int primary key);
 		create table dn1 (a int not null default null references dnt on delete set default);
 		create table wt (id int primary key);
@@ -1103,6 +1113,9 @@ what_a_statement_can_break_below_and_by_cascade :: proc(t: ^testing.T) {
 		{"delete from dft3 where id = $1", {"Not_Null:a"}},
 		{"delete from dft4 where id = $1", {"Foreign_Key:df4_a_fkey"}},
 		{"delete from dft5 where id = $1", {"Not_Null:a"}},
+		// A domain over another has that one's default as it was when it was made: what's done to that one later doesn't reach it.
+		{"delete from dft7 where id = $1", {"Not_Null:a"}},
+		{"delete from dft8 where id = $1", {"Foreign_Key:df8_a_fkey"}},
 		// `default null` is no default.
 		{"delete from dnt where id = $1", {"Not_Null:a"}},
 		// A foreign key added `not valid` can have rows that refer to nothing, the new value among them.

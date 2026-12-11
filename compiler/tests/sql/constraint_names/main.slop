@@ -350,6 +350,12 @@ fn below(db: Plain) {
     report(what, "foreign key ${Cases.sql { foreign key cn_df2 (a) }}", said(db.sql { delete from cn_dft2 where id = 1 }))
   }
   report("a partition's own foreign key, which PostgreSQL took for the partitioned table's", "foreign key ${Cases.sql { foreign key cn_v9c (t) }}", said(db.sql { insert into cn_v9c (id, t) values (1, 5) }))
+  what = "a domain over another, which a default given that one later doesn't reach"
+  if ready(what, [said(db.sql { insert into cn_dft7 (id) values (1) }), said(db.sql { insert into cn_df7 (a) values (1) })]) { report(what, "not null", said(db.sql { delete from cn_dft7 where id = 1 })) }
+  what = "and which keeps the default it took from that one, dropped there later"
+  if ready(what, [said(db.sql { insert into cn_dft8 (id) values (1) }), said(db.sql { insert into cn_df8 (a) values (1) })]) {
+    report(what, "foreign key ${Cases.sql { foreign key cn_df8 (a) }}", said(db.sql { delete from cn_dft8 where id = 1 }))
+  }
 }
 
 let HEAD = "SL006: this program was built to answer violations by the names of constraints this database doesn't match: "
@@ -579,6 +585,8 @@ fn main() {
   // expect: ok: a delete that sets a column to its domain's default
   // expect: ok: and to the default `alter domain` gave its domain
   // expect: ok: a partition's own foreign key, which PostgreSQL took for the partitioned table's
+  // expect: ok: a domain over another, which a default given that one later doesn't reach
+  // expect: ok: and which keeps the default it took from that one, dropped there later
   // expect: ok: a constraint renamed by hand
   // expect: ok: a check on other columns, and a key made a check
   // expect: ok: put back

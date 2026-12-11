@@ -28,7 +28,8 @@ Type_Info :: struct {
 	set_statement: int, // the statement that declared it, as a column's
 	named_twice: bool, // declared where another type of its name was, in another schema or built in, which the catalog keeps by name alone
 	not_null:  bool, // a domain declared NOT NULL
-	// A domain's default: `0` if it has none written, so its base's is the one, `'d'` for one, and `'n'` for `default null`, which is none.
+	// A domain's default: `'d'` for one, `'n'` for `default null`, which is none, and `0` for none written. A domain over another has that one's
+	// as it was when this was made, unless it has one of its own.
 	domain_default: u8,
 	null_free: bool, // a domain over an array whose check rules out a NULL element: see elements.odin
 	labels:    []string, // an enum's values

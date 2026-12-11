@@ -979,22 +979,19 @@ create_domain :: proc(cat: ^Catalog, body: json.Value) {
 			note_name(&cat.constraint_names, schema, given)
 		}
 	}
+	// One over another domain with no default of its own has that one's, as it is now.
+	if base := cat.types[t.base]; t.domain_default == 0 && base != nil && base.kind == 'd' do t.domain_default = base.domain_default
 }
 
-// Whether a column of this type has a default from its domain: the domain's, or, where it says none, its base's if that's a domain.
+// Whether a column of this type has a default from its domain. Only its own domain's counts: a domain over another took that one's default when
+// it was made, as PostgreSQL copies it then, and isn't changed by what's done to that one later.
 domain_default :: proc(cat: ^Catalog, type: string) -> bool {
-	name := type
-	for _ in 0 ..< 32 {
-		t := cat.types[name]
-		if t == nil || t.kind != 'd' do return false
-		if t.domain_default != 0 do return t.domain_default == 'd'
-		name = t.base
-	}
-	return false
+	t := cat.types[type]
+	return t != nil && t.kind == 'd' && t.domain_default == 'd'
 }
 
-// `alter domain ... set default` and `drop default`, which change the default of every column of the domain, or of one over it, that has none of
-// its own.
+// `alter domain ... set default` and `drop default`, which change the default of every column of the domain that has none of its own, and not of
+// a domain over it.
 @(private = "file")
 alter_domain :: proc(cat: ^Catalog, body: json.Value) {
 	if text_of(body, "subtype") != "T" do return
@@ -1004,8 +1001,8 @@ alter_domain :: proc(cat: ^Catalog, body: json.Value) {
 	definition := field(body, "def")
 	t.domain_default = definition == nil ? 0 : null_literal(definition) ? 'n' : 'd'
 	for _, r in cat.relations do for &column in r.columns {
-		if column.own_default || column.generated do continue
-		if type := cat.types[column.type]; type != nil && type.kind == 'd' do column.has_default = domain_default(cat, column.type)
+		if column.own_default || column.generated || column.type != name do continue
+		column.has_default = t.domain_default == 'd'
 	}
 }
 

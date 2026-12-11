@@ -170,3 +170,14 @@ create table cn_vt (id int primary key);
 create table cn_v9 (id int, t int references cn_vt) partition by range (id);
 create table cn_v9c (id int, t int, constraint cn_v9c_own_fk foreign key (t) references cn_vt);
 alter table cn_v9 attach partition cn_v9c for values from (0) to (100);
+-- A domain over another has that one's default as it was when it was made, and `alter domain` on that one doesn't reach it.
+create domain cn_d7b as int;
+create domain cn_d7 as cn_d7b;
+create table cn_dft7 (id int primary key);
+create table cn_df7 (a cn_d7 not null references cn_dft7 on delete set default);
+alter domain cn_d7b set default 1;
+create domain cn_d8b as int default 999;
+create domain cn_d8 as cn_d8b;
+create table cn_dft8 (id int primary key);
+create table cn_df8 (a cn_d8 references cn_dft8 on delete set default);
+alter domain cn_d8b drop default;
