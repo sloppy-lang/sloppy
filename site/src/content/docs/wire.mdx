@@ -80,7 +80,7 @@ Two fields that a format spells the same, such as `userId` and `userID` under `.
 
 Passing `casing:`, `pathForm:` or `decimalForm:` needs no import. A program that names the type, as `format.Casing`, imports `std/format`.
 
-Input that fits the type is decoded straight into it. Only input that doesn't fit is parsed again, into a tree, to report what's wrong with it.
+Input that fits the type is decoded straight into it. Input that doesn't fit is parsed again, into a tree, to report what's wrong with it. So is some that fits, which comes to the same value at more cost: a key written with an escape, as `"\u0061"`, or text holding `\u0000`; a whole number of 19 digits read as an `int` or `i64`; more than 64 keys the type doesn't know open at once, counting those of an object under such a key and of the records it's inside; a union whose `type` isn't its first key; an unnamed union, as `string | List<string>`; a `changes` type; a `json.Number`; and, through a format, a `Map` whose keys aren't `string`.
 
 ## A document of any shape
 

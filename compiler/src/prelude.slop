@@ -2196,19 +2196,17 @@ fn $readJsonSpelledList<U: Marshal>(r: $JsonIn): List<U>? {
 }
 
 fn $readJsonSpelledMap<K: Marshal, V: Marshal>(r: $JsonIn): Map<K, V>? {
-  if !$isType<K, string>() || !sl_json_in_object(r) { return None }
-  let mark = sl_json_in_mark(r)
+  if !$isType<K, string>() || !sl_json_in_object(r) { return None } // a key of another type is read the long way, which spells it as the format does
   let out = MutMap.empty<K, V>()
   while true {
     let more = sl_json_in_key(r)
-    if more == 0 {
-      sl_json_in_leave(r, mark)
-      return Some(out.freeze())
-    }
-    if more < 0 || !sl_json_in_note(r, mark) { return None }
+    if more == 0 { return Some(out.freeze()) }
+    if more < 0 { return None }
     let key = sl_json_in_last_key(r)
     let value = $readJsonSpelled<V>(r) else { return None }
+    let before = out.length
     out.put($asSame<string, K>(key), value)
+    if out.length == before { return None } // there twice, which the map finds, so it can have any number of keys
   }
   return None
 }
@@ -2298,22 +2296,38 @@ fn $readJsonList<U: Marshal>(r: $JsonIn): List<U>? {
   return None
 }
 
+// A key there twice is found by the map itself, so a map can have any number of them. A key of another type, which is text on the wire, is read as
+// `$unmarshalMap` reads it, with one `$Decoding` for the map, and two that read as the same key give up as two written the same do.
 fn $readJsonMap<K: Marshal, V: Marshal>(r: $JsonIn): Map<K, V>? {
-  if !$isType<K, string>() || !sl_json_in_object(r) { return None }
-  let mark = sl_json_in_mark(r)
+  if $isType<K, string>() {
+    return $readJsonEntries<K, V>(r, None)
+  } else {
+    return $readJsonEntries<K, V>(r, Some($decoding()))
+  }
+}
+
+fn $readJsonEntries<K: Marshal, V: Marshal>(r: $JsonIn, d: $Decoding?): Map<K, V>? {
+  if !sl_json_in_object(r) { return None }
   let out = MutMap.empty<K, V>()
   while true {
     let more = sl_json_in_key(r)
-    if more == 0 {
-      sl_json_in_leave(r, mark)
-      return Some(out.freeze())
-    }
-    if more < 0 || !sl_json_in_note(r, mark) { return None }
-    let key = sl_json_in_last_key(r)
+    if more == 0 { return Some(out.freeze()) }
+    if more < 0 { return None }
+    let key = $readJsonKey<K>(r, d) else { return None }
     let value = $readJson<V>(r) else { return None }
-    out.put($asSame<string, K>(key), value)
+    let before = out.length
+    out.put(key, value)
+    if out.length == before { return None }
   }
   return None
+}
+
+fn $readJsonKey<K: Marshal>(r: $JsonIn, d: $Decoding?): K? {
+  if $isType<K, string>() {
+    return Some($asSame<string, K>(sl_json_in_last_key(r)))
+  } else {
+    return $unmarshal<K>($Wire.Text(sl_json_in_last_key(r)), d ?? $decoding())
+  }
 }
 
 fn $writeJson<T: Marshal>(value: T, out: $JsonOut)

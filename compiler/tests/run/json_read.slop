@@ -2,6 +2,7 @@
 import std/json
 import std/collections { Map }
 import std/format { Redacted }
+import std/uuid { Uuid }
 
 type Id(int)
 type Age(int) where self >= 0
@@ -22,7 +23,8 @@ fn Cents.unmarshal(raw: string): Result<Cents, Error> {
 }
 type Money: Marshal = { amount: Cents, wait: Duration }
 type Partial: Marshal = { keep: int }
-type Widths: Marshal = { a: u8, b: i8, c: i16, d: u16, e: u64, f: f32, g: Char, h: Duration, i: Redacted<string> }
+type Code(string) where self.length == 3
+type Widths: Marshal = { a: u8, b: i8, c: i16, d: u16, e: u64, f: f32, g: Char, h: Duration, i: Redacted<string>, m: Map<string, int>, k: Map<Code, u8> }
 
 // Which way it went, and that it came to what the long way says, whatever that is.
 fn same<T: Marshal>(text: string): string {
@@ -143,6 +145,13 @@ fn main() {
   print($decodeJson<Redacted<string>>("\"pw\"")?.reveal() ?? "none")
   print(same<Redacted<string>>("\"***\""))
   print(same<Redacted<string>>("\"*\\u002a*\""))
+  let entries = MutList.empty<string>()
+  for i in 0..65 { entries.push("\"k${i}\":${i}") }
+  print("65 keys: ${same<Map<string, int>>("{${entries.join(",")}}").startsWith("quick {\"k0\":0,")}")
+  print(same<Map<string, int>>("{${entries.join(",")},\"k64\":0}"))
+  print(same<Map<Code, int>>("{\"abc\":1}"))
+  print(same<Map<Code, int>>("{\"abcd\":1}"))
+  print(same<Map<Uuid, int>>("{\"00000000-0000-0000-0000-00000000000A\":1,\"00000000-0000-0000-0000-00000000000a\":2}"))
   print(same<int>("{\"deep\":1}"))
   let deep127 = "[".repeat(127)
   let deep = "${deep127}${"]".repeat(127)}"
@@ -157,7 +166,7 @@ fn main() {
   let quick2 = fuzz<Shape>(12, ["{\"type\":\"Rect\",\"w\":1,\"h\":2}", "{\"type\":\"Circle\",\"value\":1.5}", "{\"type\":\"Label\",\"text\":\"a\\n\"}"])
   let quick3 = fuzz<Partial>(13, ["{\"o\":{\"a\":[1,{\"b\":null}]},\"keep\":1,\"m\":\"x\\u00e9\"}"])
   let quick4 = fuzz<Defaults>(14, ["{\"a\":1,\"b\":\"x\",\"c\":3,\"d\":[1,2]}"])
-  let quick5 = fuzz<Widths>(15, ["{\"a\":255,\"b\":-128,\"c\":-32768,\"d\":65535,\"e\":18446744073709551615,\"f\":3.4028234e38,\"g\":\"\\ud83d\\ude00\",\"h\":\"1h30m\",\"i\":\"pw\"}"])
+  let quick5 = fuzz<Widths>(15, ["{\"a\":255,\"b\":-128,\"c\":-32768,\"d\":65535,\"e\":18446744073709551615,\"f\":3.4028234e38,\"g\":\"\\ud83d\\ude00\",\"h\":\"1h30m\",\"i\":\"pw\",\"m\":{\"x\":1},\"k\":{\"abc\":1}}"])
   print("fuzzed, and it was taken straight in some of the time: ${quick1 > 0} ${quick2 > 0} ${quick3 > 0} ${quick4 > 0} ${quick5 > 0}")
 }
 
@@ -207,7 +216,7 @@ fn main() {
 // expect: quick {"amount":"5c","wait":"5s"}
 // expect: quick {"a":1,"b":2}
 // expect: bad
-// expect: long  {"a":1}
+// expect: quick {"a":1}
 // expect: quick 255
 // expect: bad
 // expect: quick 0
@@ -236,6 +245,11 @@ fn main() {
 // expect: bad
 // expect: quick "***"
 // expect: pw
+// expect: bad
+// expect: bad
+// expect: 65 keys: true
+// expect: bad
+// expect: quick {"abc":1}
 // expect: bad
 // expect: bad
 // expect: bad
