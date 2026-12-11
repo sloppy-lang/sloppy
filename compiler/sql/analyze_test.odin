@@ -749,3 +749,21 @@ create table priced (id int primary key, plain money_t, checked money_d not null
 	result := analyze(cat, "select (checked).note from priced")
 	testing.expectf(t, len(result.errors) == 1 && strings.contains(result.errors[0].message, "has no field named `note`"), "%v", result.errors)
 }
+
+// `create table if not exists` for a table that's there is passed over, as PostgreSQL passes over it: the table keeps its columns and their types.
+@(test)
+create_table_if_not_exists_keeps_the_table_there :: proc(t: ^testing.T) {
+	cat := load_builtin(.Postgres)
+	errors := apply_schema(cat, `
+		create table notes (id int primary key, body text, seen bool);
+		create table if not exists notes (id int primary key, body varchar(5));
+		create table if not exists tags (id int primary key, name varchar(10));
+	`)
+	testing.expectf(t, len(errors) == 0, "%v", errors)
+	notes := cat.relations["public.notes"]
+	body := find_column(notes, "body")
+	testing.expectf(t, body != nil && body.type == "text" && find_column(notes, "seen") != nil, "notes is %v", notes.columns)
+	got := analyze(cat, "select seen from notes")
+	testing.expectf(t, len(got.errors) == 0, "%v", got.errors)
+	testing.expect(t, find_column(cat.relations["public.tags"], "name") != nil)
+}

@@ -109,6 +109,8 @@ create_table :: proc(cat: ^Catalog, body: json.Value, errors: ^[dynamic]Error) {
 	schema := text_of(range, "schemaname")
 	if schema == "" do schema = "public"
 	name := text_of(range, "relname")
+	// PostgreSQL passes over `create table if not exists` for a table that's there, whatever columns it says.
+	if flag_of(body, "if_not_exists") && rel_key(schema, name) in cat.relations do return
 
 	r := new(Relation)
 	r.schema, r.name, r.kind = schema, name, 'r'
