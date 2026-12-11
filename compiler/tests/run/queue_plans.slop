@@ -1,9 +1,13 @@
-// What SQLite does with each statement `queue.jobs`, `listed`, `counts` and `waiting` run, as `EXPLAIN QUERY PLAN` says, on a database with no
-// statistics and on the same database after `ANALYZE`, which gives the planner counts and samples of each index. The database is an outage in
-// small: the oldest seventh of the jobs dead, some waiting and running, the rest done. The plans name the indexes, not times, so a change of plan
-// shows here whatever the machine.
+// Which indexes SQLite reads for each statement `queue.jobs`, `listed`, `counts` and `waiting` run, as `EXPLAIN QUERY PLAN` says, on a database with no
+// statistics and on the same database after `ANALYZE`, which gives the planner counts and samples of each index. The database is an outage in small: the
+// oldest seventh of the jobs dead, some waiting and running, the rest done.
 //
-// The statements are written here as `lib/queue.slop` has them, and each is checked to be there, so one changed there and not here fails.
+// A built program uses the system's SQLite, and versions word a plan differently: some add a sort or a Bloom filter to a statement that others read in
+// order. So only the indexes are compared, in the order the plan reads them, with `the table` for a scan of the table itself, which no statement may do.
+// What the plans can't show: a SQLite built without STAT4 plans a range without looking at the values it's given, so after `ANALYZE` it keeps the dead
+// page on `queue_dead` even with the statement that lost it on a SQLite with STAT4. There, a change of plan that needs STAT4 doesn't show.
+//
+// The statements are written here as `lib/queue.slop` has them, and each is checked to be there, so one changed there and not here fails on any SQLite.
 import std/dynamicsql
 import std/queue
 import std/sql { Db }
@@ -75,16 +79,27 @@ fn fill(db: Db): Result<void, dynamicsql.Failure> {
   return Ok()
 }
 
+// What a plan reads of `queue_job`: an index's name, `the primary key`, or `the table` for every row of it. A plan's other lines are its own steps,
+// as reading a subquery's rows, sorting them or making a Bloom filter of them, which is where versions differ.
+fn reads(line: string): string? {
+  if !line.startsWith("SCAN queue_job") && !line.startsWith("SEARCH queue_job") { return None }
+  if line.contains("INTEGER PRIMARY KEY") { return Some("the primary key") }
+  let (_, named) = line.splitOnce("INDEX ") else { return Some("the table") }
+  return Some(named.words()[0])
+}
+
 fn plans(db: Db, title: string): Result<void, dynamicsql.Failure> {
   print("== ${title}")
   for (name, sql) in STATEMENTS {
     let (text, values) = bound(sql)
     let found = try dynamicsql.collect(db, "explain query plan ${text}", params: values)
-    let lines: MutList<string> = MutList.empty()
+    let read: MutList<string> = MutList.empty()
     for batch in found.batches {
-      for row in 0..batch.rows { lines.push(batch.text(row, 3) ?? "") }
+      for row in 0..batch.rows {
+        if let what = reads(batch.text(row, 3) ?? "") { read.push(what) }
+      }
     }
-    print("${name}: ${lines.freeze().join("; ")}")
+    print("${name}: ${read.freeze().join(", ")}")
   }
   return Ok()
 }
@@ -103,28 +118,28 @@ fn main(): Result<void, Error> {
   return Ok()
 }
 // expect: == no statistics
-// expect: counts: running: SCAN queue_job USING INDEX queue_heartbeat; USE TEMP B-TREE FOR GROUP BY
-// expect: counts: the newest dead: CO-ROUTINE newest; SCAN queue_job USING COVERING INDEX queue_dead; SCAN newest; USE TEMP B-TREE FOR GROUP BY
-// expect: counts: older dead: SCAN CONSTANT ROW; SCALAR SUBQUERY 1; SEARCH queue_job USING COVERING INDEX queue_dead (id<?)
-// expect: waiting: CO-ROUTINE queues; SETUP; SEARCH queue_job USING COVERING INDEX queue_due; RECURSIVE STEP; SCAN queues; CORRELATED SCALAR SUBQUERY 2; SEARCH queue_job USING COVERING INDEX queue_due (queue>?); SCAN queues; CORRELATED SCALAR SUBQUERY 5; CO-ROUTINE w; SEARCH queue_job USING COVERING INDEX queue_due (queue=?); SCAN w; CORRELATED SCALAR SUBQUERY 7; CO-ROUTINE w; SEARCH queue_job USING COVERING INDEX queue_due (queue=?); SCAN w; USE TEMP B-TREE FOR ORDER BY
-// expect: running: SCAN queue_job USING INDEX queue_heartbeat; USE TEMP B-TREE FOR ORDER BY
-// expect: waiting: how many: CO-ROUTINE w; SCAN queue_job USING COVERING INDEX queue_due; SCAN w
-// expect: waiting: a page: SEARCH queue_job USING INTEGER PRIMARY KEY (rowid=?); LIST SUBQUERY 1; SCAN queue_job USING INDEX queue_due; USE TEMP B-TREE FOR ORDER BY
-// expect: dead: how far: CO-ROUTINE looked; SEARCH queue_job USING COVERING INDEX queue_dead (id<?); SCAN looked
-// expect: dead: a page: SEARCH queue_job USING INTEGER PRIMARY KEY (rowid=?); LIST SUBQUERY 2; CO-ROUTINE looked; SEARCH queue_job USING COVERING INDEX queue_dead (id<?); SCAN looked
-// expect: a window: how far: CO-ROUTINE looked; SEARCH queue_job USING INTEGER PRIMARY KEY (rowid<?); SCAN looked
-// expect: a window: a page: SEARCH queue_job USING INTEGER PRIMARY KEY (rowid>? AND rowid<?)
-// expect: listed: SEARCH queue_job USING INTEGER PRIMARY KEY (rowid=?)
+// expect: counts: running: queue_heartbeat
+// expect: counts: the newest dead: queue_dead
+// expect: counts: older dead: queue_dead
+// expect: waiting: queue_due, queue_due, queue_due, queue_due
+// expect: running: queue_heartbeat
+// expect: waiting: how many: queue_due
+// expect: waiting: a page: the primary key, queue_due
+// expect: dead: how far: queue_dead
+// expect: dead: a page: the primary key, queue_dead
+// expect: a window: how far: the primary key
+// expect: a window: a page: the primary key
+// expect: listed: the primary key
 // expect: == after ANALYZE
-// expect: counts: running: SCAN queue_job USING INDEX queue_heartbeat; USE TEMP B-TREE FOR GROUP BY
-// expect: counts: the newest dead: CO-ROUTINE newest; SCAN queue_job USING COVERING INDEX queue_dead; SCAN newest; USE TEMP B-TREE FOR GROUP BY
-// expect: counts: older dead: SCAN CONSTANT ROW; SCALAR SUBQUERY 1; SEARCH queue_job USING COVERING INDEX queue_dead (id<?)
-// expect: waiting: CO-ROUTINE queues; SETUP; SEARCH queue_job USING COVERING INDEX queue_due; RECURSIVE STEP; SCAN queues; CORRELATED SCALAR SUBQUERY 2; SEARCH queue_job USING COVERING INDEX queue_due (queue>?); SCAN queues; CORRELATED SCALAR SUBQUERY 5; CO-ROUTINE w; SEARCH queue_job USING COVERING INDEX queue_due (queue=?); SCAN w; CORRELATED SCALAR SUBQUERY 7; CO-ROUTINE w; SEARCH queue_job USING COVERING INDEX queue_due (queue=?); SCAN w; USE TEMP B-TREE FOR ORDER BY
-// expect: running: SCAN queue_job USING INDEX queue_heartbeat; USE TEMP B-TREE FOR ORDER BY
-// expect: waiting: how many: CO-ROUTINE w; SCAN queue_job USING COVERING INDEX queue_due; SCAN w
-// expect: waiting: a page: SEARCH queue_job USING INTEGER PRIMARY KEY (rowid=?); LIST SUBQUERY 1; SCAN queue_job USING INDEX queue_due; USE TEMP B-TREE FOR ORDER BY
-// expect: dead: how far: CO-ROUTINE looked; SEARCH queue_job USING COVERING INDEX queue_dead (id<?); SCAN looked
-// expect: dead: a page: SEARCH queue_job USING INTEGER PRIMARY KEY (rowid=?); LIST SUBQUERY 2; CO-ROUTINE looked; SEARCH queue_job USING COVERING INDEX queue_dead (id<?); SCAN looked
-// expect: a window: how far: CO-ROUTINE looked; SEARCH queue_job USING INTEGER PRIMARY KEY (rowid<?); SCAN looked
-// expect: a window: a page: SEARCH queue_job USING INTEGER PRIMARY KEY (rowid>? AND rowid<?)
-// expect: listed: SEARCH queue_job USING INTEGER PRIMARY KEY (rowid=?)
+// expect: counts: running: queue_heartbeat
+// expect: counts: the newest dead: queue_dead
+// expect: counts: older dead: queue_dead
+// expect: waiting: queue_due, queue_due, queue_due, queue_due
+// expect: running: queue_heartbeat
+// expect: waiting: how many: queue_due
+// expect: waiting: a page: the primary key, queue_due
+// expect: dead: how far: queue_dead
+// expect: dead: a page: the primary key, queue_dead
+// expect: a window: how far: the primary key
+// expect: a window: a page: the primary key
+// expect: listed: the primary key
