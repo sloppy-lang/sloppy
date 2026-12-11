@@ -1209,8 +1209,7 @@ bind_elements :: proc(l: ^Lower, b: Sql_Binding, key, table, column: string, fou
 	optional := strings.has_suffix(inner, "?")
 	if optional do inner = inner[:len(inner) - 1]
 	if !same_sql_type(held, inner) {
-		shown, _ := strings.replace(held, "$sqldecimal.", "decimal.", 1, context.temp_allocator)
-		shown, _ = strings.replace(shown, "$sqltime.", "time.", 1, context.temp_allocator)
+		shown := shown_type(held)
 		report(l.file, type_at, type_end, fmt.tprintf("`%s.%s` holds `%s`, so a list of them is a `List<%s>`", table, column, shown_sql_type(element), shown), fmt.tprintf("Write `column %s: List<%s>`.", b.column, shown))
 		return
 	}
@@ -1242,8 +1241,7 @@ bind_column :: proc(l: ^Lower, b: Sql_Binding, key, table, column: string, found
 	// An `int4` column holds a `type UserId(int)`: what's read loses nothing, and what's written that doesn't fit fails the query.
 	if _, widens := widened(base, held); widens do base = held
 	if !same_sql_type(base, held) {
-		shown, _ := strings.replace(base, "$sqldecimal.", "decimal.", 1, context.temp_allocator)
-		report(l.file, type_at, type_end, fmt.tprintf("`%s` is made of `%s`, but `%s.%s` is a `%s`", written, held, table, column, shown), binding_help(base, held, written))
+		report(l.file, type_at, type_end, fmt.tprintf("`%s` is made of `%s`, but `%s.%s` is a `%s`", written, held, table, column, shown_type(base)), binding_help(base, held, written))
 		return false
 	}
 	// Only its package decides what makes an opaque type, so a row must go through that, as a decoded document would, not just be wrapped.
@@ -1751,6 +1749,22 @@ library_name :: proc(info: ^Named_Info) -> string {
 	if strings.contains_rune(info.pkg.lib.name, '/') do qualifier, _ = strings.replace_all(qualifier, "/", "$")
 	c.pkg.sql_qualifiers[qualifier] = info.pkg
 	return fmt.aprintf("%s.%s", qualifier, info.name)
+}
+
+// A type as generated code names it, as a message shows it: each library's package is `$sql` and its name, so `$sqltime.Instant` is `time.Instant`
+// and `List<$sqldecimal.Decimal?>` is `List<decimal.Decimal?>`, whichever library it is. A package of the program's own, `$sqlpkg1.`, stays as it is.
+@(private = "file")
+shown_type :: proc(type: string) -> string {
+	b := strings.builder_make(context.temp_allocator)
+	for i := 0; i < len(type); {
+		if strings.has_prefix(type[i:], "$sql") && !strings.has_prefix(type[i:], "$sqlpkg") {
+			i += len("$sql")
+			continue
+		}
+		strings.write_byte(&b, type[i])
+		i += 1
+	}
+	return strings.to_string(b)
 }
 
 // Whether a binding's type is a library's, named as `library_name` names it, rather than this package's or another's through `$sqlpkg1.`.
@@ -3829,8 +3843,7 @@ fit_target :: proc(l: ^Lower, q: ^Sql_Query, decl: ^Type_Decl, fields: []Field) 
 				// Read as the wider type, which loses nothing.
 				f.pg_type, f.type = wider, text
 			} else if !same_sql_type(f.type, text) {
-				shown, _ := strings.replace(f.type, "$sqltime.", "time.", 1, context.temp_allocator)
-				shown, _ = strings.replace(shown, "$sqldecimal.", "decimal.", 1, context.temp_allocator)
+				shown := shown_type(f.type)
 				help := narrowing_help(l, f.type, text)
 				// `type BookmarkId(int)` for an `int` column: a `column` line says the column is one.
 				if of := find_type_decl(l.ast, text); help == "" && of != nil && of.kind == .Distinct && of.target != nil {
@@ -3897,7 +3910,8 @@ same_sql_type :: proc(generated, written: string) -> bool {
 	return written == name || strings.has_suffix(written, fmt.tprintf(".%s", name))
 }
 
-// A type's text with every package that qualifies a name in it taken off, as `List<decimal.Decimal?>` is `List<Decimal?>`.
+// A type's text with every package that qualifies a name in it taken off, as `List<decimal.Decimal?>` and `List<$sqldecimal.Decimal?>` are `List<Decimal?>`.
+// A `$` starts a word, as the names generated code gives the standard library's packages do.
 @(private = "file")
 unqualified :: proc(type: string) -> string {
 	b := strings.builder_make(context.temp_allocator)
@@ -3911,7 +3925,7 @@ unqualified :: proc(type: string) -> string {
 			continue
 		}
 		strings.write_byte(&b, c)
-		if !(c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9') do word_start = i + 1
+		if !(c == '_' || c == '$' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9') do word_start = i + 1
 	}
 	return strings.to_string(b)
 }

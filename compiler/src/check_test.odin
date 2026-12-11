@@ -6486,6 +6486,46 @@ fn main() {
 	_ = os.remove_all(dir)
 }
 
+// `test_sql.sh` runs these against PostgreSQL and isn't in the suite, so here each is only checked, which needs no server. `arrays.slop` stopped compiling
+// when generated code's names for the standard library's packages became `$sqldecimal` and `$sqltime`, and nothing said so.
+@(test)
+the_sql_tests_check :: proc(t: ^testing.T) {
+	for path in list_slop(TESTS_DIR + "/sql") {
+		code, output := sloppy_in(".", "check", path)
+		testing.expectf(t, code == 0, "%s: exit %d:\n%s", path, code, output)
+	}
+}
+
+// A column bound to a type it can't be made of says what the column is as a program names it, whichever library's type that is: never a name
+// generated code gives a library's package.
+@(test)
+a_columns_library_type_is_named_as_a_program_names_it :: proc(t: ^testing.T) {
+	dir := "build/sql_shown_types"
+	program := `
+import std/sql { Db, DbError }
+
+schema {
+  create table ev (id int primary key, at timestamptz not null, day date not null, price numeric(10,2) not null);
+}
+
+type At(string)
+type Day(int)
+type Price(int)
+column ev.at: At
+column ev.day: Day
+column ev.price: Price
+
+fn main() {}
+`
+	write_program(t, dir, {{"a.slop", program}})
+	code, output := sloppy_in(".", "check", dir)
+	for said in ([]string{"`ev.at` is a `time.Instant`", "`ev.day` is a `time.PlainDate`", "`ev.price` is a `decimal.Decimal`"}) {
+		testing.expectf(t, code == 1 && strings.contains(output, said), "no %s, exit %d:\n%s", said, code, output)
+	}
+	testing.expectf(t, !strings.contains(output, "$sql"), "a generated name:\n%s", output)
+	_ = os.remove_all(dir)
+}
+
 // examples/spa needs Keycloak and PostgreSQL to run, which `test_spa.sh` starts, so here it's only checked: its server and the service that calls it.
 @(test)
 the_spa_example_checks :: proc(t: ^testing.T) {

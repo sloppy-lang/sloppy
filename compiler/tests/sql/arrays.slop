@@ -106,7 +106,7 @@ fn main(): Result<void, DbError | UniqueViolation | ForeignKeyViolation | CheckV
   try db.sql { insert into ar_kinds (id, words, counts, bigs, flags, prices, moods, ats) values (${kinds.id}, ${kinds.words}, ${kinds.counts}, ${kinds.bigs}, ${kinds.flags}, ${kinds.prices}, ${kinds.moods}, ${kinds.ats}) }
   let back = try db.sql<Kinds> { select id, words, counts, bigs, flags, prices, moods, ats from ar_kinds where id = 1 }
   print("${back == Some(kinds)}") // expect: true
-  print(debug(try db.sql { select words::text as words from ar_kinds where id = 1 })) // expect: Some(Some("{"NULL",NULL,"","a \"b\" \\ c, {d}"}"))
+  print(debug(try db.sql { select words::text as words from ar_kinds where id = 1 })) // expect: Some(Some("{\"NULL\",NULL,\"\",\"a \\\"b\\\" \\\\ c, {d}\"}"))
   // What's read goes straight back, an empty list and one of only `None`s too, and a list that isn't there is NULL.
   let row = back ?? kinds
   try db.sql { insert into ar_kinds (id, words, counts, bigs, flags, prices, moods, ats) values (2, ${row.words}, ${row.counts}, ${[]}, ${[None, None]}, ${row.prices}, ${row.moods}, ${row.ats}) }
