@@ -8509,7 +8509,7 @@ never_unwinds :: proc(f: ^Fn_Info) -> bool {
 	// What a type's declaration says, which only makes values. `nameOf` isn't one of them, as the C of what called it before `shape` was is kept as it was.
 	if f.owner == nil && f.library == "prelude" {
 		switch f.name {
-		case "docOf", "interfacesOf", "ruleOf", "literalsOf", "nameOfValue", "$noRule", "$noLiterals": return true
+		case "docOf", "interfacesOf", "ownPackages", "ruleOf", "literalsOf", "nameOfValue", "$noRule", "$noLiterals": return true
 		// The tree's number made from text that's known to be one, which is a cast and a variant, and the field that isn't there.
 		case "$as", "$numbered", "$absent", "$isAbsent": return true
 		}
@@ -11211,13 +11211,33 @@ described_qualifier :: proc(info: ^Named_Info) -> string {
 		if c.root != nil && info.name in c.root.types do return prelude_library(info.name)
 		return ""
 	}
-	if info.pkg == nil || info.pkg == c.root do return ""
-	if info.pkg.lib != nil && info.pkg.lib.shown_as != "" do return info.pkg.lib.shown_as
+	return package_qualifier(info.pkg)
+}
+
+// What `nameOf` writes before the name of a type declared in this package: see `described_qualifier`.
+@(private = "file")
+package_qualifier :: proc(p: ^Package) -> string {
+	if p == nil || p == c.root do return ""
+	if p.lib != nil && p.lib.shown_as != "" do return p.lib.shown_as
 	// A standard library and a package of the program's can have one path, as `std/queue/http` and a project's `queue/http` do, and then the library's is
 	// written whole.
-	for pkg in c.packages do if pkg != info.pkg && pkg != c.root && pkg.name == info.pkg.name && pkg.path == info.pkg.path do return import_path(info.pkg)
-	for pkg in c.packages do if pkg != info.pkg && pkg != c.root && pkg.name == info.pkg.name && pkg.path != info.pkg.path do return info.pkg.path
-	return info.pkg.name
+	for pkg in c.packages do if pkg != p && pkg != c.root && pkg.name == p.name && pkg.path == p.path do return import_path(p)
+	for pkg in c.packages do if pkg != p && pkg != c.root && pkg.name == p.name && pkg.path != p.path do return p.path
+	return p.name
+}
+
+// `shape.ownPackages()`: what `nameOf` writes before the names of the types of the project being built, the one whose `main` this is, the main package's
+// "" first. A standard library's packages aren't its, and neither are those of a project it names in `deps` or of a package a build function made,
+// which is a project of its own.
+@(private = "file")
+own_packages :: proc() -> []string {
+	names := make([dynamic]string, context.temp_allocator)
+	append(&names, "")
+	for pkg in c.packages {
+		if pkg == c.root || pkg.lib != nil || pkg.project != c.project do continue
+		if q := package_qualifier(pkg); !slice.contains(names[:], q) do append(&names, q)
+	}
+	return names[:]
 }
 
 // A part of a `StringTemplate`: `T`'s wire form if it has one, and otherwise the text it shows as, so what isn't `Marshal` or is `Redacted` is only ever shown.
@@ -11521,6 +11541,8 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 		// What's returned is literal data, so it's laid out once, as a top-level `let` of it is, and asking makes and counts nothing.
 		if laid := returned_data(answer); laid != "" do return aprintf("  return %s;\n", laid), true
 		return aprintf("  return %s();\n", answer_inst.name), true
+	case ".ownPackages":
+		return constant_strings(inst, own_packages()), true
 	case ".interfacesOf":
 		// What its declaration says it implements, named as `nameOf` would name each, as a list laid out once.
 		t := canon(inst.to[0])

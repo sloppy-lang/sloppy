@@ -1,0 +1,4 @@
+// Another project, as a library a user wrote would be.
+name: "inventory"
+exports: ["stock"]
+source: "."

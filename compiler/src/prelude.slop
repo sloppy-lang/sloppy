@@ -4301,3 +4301,9 @@ fn Refusal.of(comptime code: string, comptime message: string): Refusal { return
 fn Refusal.toString(self): string { return self.rule ?? self.message } // for a developer: a rule with no `else` as written, or the message, so `.context("doing what")` makes an `Error` of it
 fn Refusal.debug(self): string { return sl_string_quoted(self.rule ?? self.message) } // what `toString` says as a literal, as an `Error` is shown inside `Err(...)`
 extern "sloppy.h" checked { fn sl_string_quoted(text: string): string }
+
+// `std/shape`'s, as `nameOf` and the rest are, and here at the end so no line above moves, as a panic's line is in the C of every program that has it.
+// The packages of the project being built, the one whose `main` this is, as `nameOf` writes them before a type's name: "" for the main package's own,
+// first, then as `shop` for `shop.Page`. A standard library's aren't among them, and nor are those of a project its `deps` name. So a program that writes
+// about types can tell its own from a library's by name, as `std/jsonschema` does when two have one.
+fn ownPackages(): List<string>

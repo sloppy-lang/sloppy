@@ -1,0 +1,11 @@
+// The program's own types, in a package of its own, with names a standard library and another project have too.
+import std/http
+
+pub type Money: Marshal = { cents: int }
+pub type Item: Marshal = { name: string }
+pub type Page<T>: Marshal = { items: List<T>, next: int? }
+pub type Note: Marshal = { text: string }
+pub type Problem: Marshal = { what: string }
+pub type Gone: Marshal, http.HttpError = { name: string }
+pub fn Gone.status(self): http.Status { return .Gone }
+pub fn Gone.code(self) { return "sold_out" }

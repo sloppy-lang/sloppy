@@ -1,0 +1,10 @@
+// Another project's types, with the names the program's own have.
+import std/http
+
+pub type Item: Marshal = { sku: string }
+pub type Page<T>: Marshal = { items: List<T>, more: bool }
+pub type Receipt: Marshal = { lines: int }
+pub type Note: Marshal = { said: string }
+pub type Gone: Marshal, http.HttpError = { sku: string }
+pub fn Gone.status(self): http.Status { return .NotFound }
+pub fn Gone.code(self) { return "no_stock" }

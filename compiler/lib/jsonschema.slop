@@ -22,8 +22,9 @@
 //   }
 //
 // The root is `T`'s own schema, with `"$schema"` first, and `"$defs"` has each named type it reaches, under a key made of its name: `Page<User>` is
-// `PageUser`, and `time.Instant` is `Instant`, unless two would have the same key, when each is qualified by where it's from. A type that holds itself
-// refers to the root as `{"$ref": "#"}`. `format:` is the program's `json.Format`, as its casing, union tag and `decimalForm` are what's on the wire.
+// `PageUser`, and `time.Instant` is `Instant`. Where two would have the same key, the program's own type keeps it and a library's is qualified by where
+// it's from, as `time.Instant`; two of the program's own are both qualified. A type that holds itself refers to the root as `{"$ref": "#"}`. `format:`
+// is the program's `json.Format`, as its casing, union tag and `decimalForm` are what's on the wire.
 //
 // What it writes:
 //
@@ -337,19 +338,39 @@ fn limitWord(limit: shape.Limit): (string, Value) {
   }
 }
 
-// A component's key can only have letters, digits and `._-`. `Page<shop.User>` is `PageUser` while nothing else wants that name; then both are qualified by
-// where they're from, so a key doesn't depend on which was described first.
+// A component's key can only have letters, digits and `._-`. `Page<shop.User>` is `PageUser` while nothing else wants that name. When something else
+// does, the program's own type keeps it if it's the only one of the program's that wants it, and the rest are qualified by where they're from, so adding
+// a library never renames what a program has already said; two of the program's own are both qualified. A generic type is whose its declaration is, as
+// `Page` in `Page<shop.User>`. A key doesn't depend on which was described first.
 fn keysOf(types: Types, reserved: List<string>): Map<string, string> {
   let all = types.all()
+  let own = shape.ownPackages()
   let shortest = MutMap.empty<string, int>()
-  for key in reserved { shortest.put(key, 1) }
-  for named in all { shortest.update(keyOf(named.name, qualified: false), n => (n ?? 0) + 1) }
+  let owned = MutMap.empty<string, int>() // and how many of the program's own want it, the caller's keys counted as its own
+  let more = (n: int?) => (n ?? 0) + 1
+  for key in reserved {
+    shortest.put(key, 1)
+    owned.put(key, 1)
+  }
+  for named in all {
+    let short = keyOf(named.name, qualified: false)
+    shortest.update(short, more)
+    if isOwn(named.name, own) { owned.update(short, more) }
+  }
   var keys = Map.empty<string, string>()
   for named in all {
     let short = keyOf(named.name, qualified: false)
-    keys = keys.put(named.name, if (shortest.get(short) ?? 0) > 1 { keyOf(named.name, qualified: true) } else { short })
+    let alone = (shortest.get(short) ?? 0) == 1 || (owned.get(short) ?? 0) == 1 && isOwn(named.name, own)
+    keys = keys.put(named.name, if alone { short } else { keyOf(named.name, qualified: true) })
   }
   return keys
+}
+
+// Whether a type, by its name, is the program's: what's before its name, and before its arguments, is one of `own`'s packages.
+fn isOwn(name: string, own: List<string>): bool {
+  let head = name.slice(0, to: name.indexOf("<"))
+  let cut = head.lastIndexOf(".") else { return true }
+  return own.contains(head.slice(0, to: cut))
 }
 
 // Each word of a name capitalized, without the `-` and `_` between them, and `?` as `Optional`.

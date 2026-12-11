@@ -8,7 +8,7 @@ order: 9.5
 
 <Sample file="jsonschema.slop" />
 
-`jsonschema.of<Ticket>()` is a `json.Value`. Its root is `Ticket`'s own schema, after `"$schema"`, and `"$defs"` has each named type it reaches, by a key made of its name: `Title`, `Page<User>` as `PageUser`, and `time.Instant` as `Instant`. Where two would have the same key, as two packages' `User`s, each is qualified by where it's from. A type that holds itself refers to the root as `{"$ref": "#"}`.
+`jsonschema.of<Ticket>()` is a `json.Value`. Its root is `Ticket`'s own schema, after `"$schema"`, and `"$defs"` has each named type it reaches, by a key made of its name: `Title`, `Page<User>` as `PageUser`, and `time.Instant` as `Instant`. Where two would have the same key, the program's own type keeps it and a library's is qualified by where it's from, as `time.Instant`; two of the program's own, as two of its packages' `User`s, are both qualified. [OpenAPI](/docs/openapi#schema-names) says which are the program's own. A type that holds itself refers to the root as `{"$ref": "#"}`.
 
 It's written from what [`std/shape`](/docs/shapes) says of the type, so anything a package of a program's own writes about types, it could write too.
 

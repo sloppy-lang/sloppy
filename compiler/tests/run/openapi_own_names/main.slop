@@ -1,0 +1,44 @@
+// A program's own types keep their names in its OpenAPI document when a library's type has the same name: the library's is the one qualified, so
+// adding a library never renames what the program's document says. Two of the program's own of one name are both qualified, and one in the main
+// package is bare, as it always is. "Own" is this project's, any package of it; `std/money` and the project `deps` names `inventory` are libraries.
+import std/http
+import std/json
+import std/jsonschema
+import std/money
+import std/openapi
+import std/shape
+import admin
+import inventory/stock
+import shop
+
+type Receipt: Marshal = { total: int }
+type Note: Marshal = { line: string }
+type Wallet: Marshal = { theirs: money.Money, mine: shop.Money }
+
+fn names(api: http.Api<void>): string {
+  let doc = json.parse(openapi.document(api, title: "T", version: "1")).expect("a document")
+  let all = doc.get("components")?.get("schemas")?.fields().keys() ?? []
+  return all.filter(key => !["Currency", "MoneyOnWire", "ProblemDetails"].contains(key)).join(" ")
+}
+
+fn routes(): http.Api<void> { return http.api(collect: openapi.collector()) }
+
+fn main() {
+  print(shape.ownPackages().sortedBy(p => p).join(",")) // expect: ,admin,shop
+  // A program's type beside a standard library's of the same name.
+  print(names(routes().get("/wallet", _ => Ok(Wallet { theirs: money.Money { amount: 1.50, currency: .NOK }, mine: shop.Money { cents: 150 } })))) // expect: Money Wallet money.Money
+  // And beside another project's.
+  print(names(routes().get("/a", _ => Ok(shop.Item { name: "tea" })).get("/b", _ => Ok(stock.Item { sku: "t-1" })))) // expect: Item stock.Item
+  // Two of the program's own packages: both qualified, and another project's too.
+  print(names(routes().get("/a", _ => Ok(shop.Note { text: "" })).get("/b", _ => Ok(admin.Note { by: "" })).get("/c", _ => Ok(stock.Note { said: "" })))) // expect: admin.Note shop.Note stock.Note
+  // The main package's: bare, beside another of the program's own and beside a library's.
+  print(names(routes().get("/a", _ => Ok(Note { line: "" })).get("/b", _ => Ok(shop.Note { text: "" })).get("/c", _ => Ok(Receipt { total: 1 })).get("/d", _ => Ok(stock.Receipt { lines: 1 })))) // expect: Note Receipt shop.Note stock.Receipt
+  // A generic type is whose its declaration is, whatever it's given: `stock.Page<shop.Item>` is the library's.
+  print(names(routes().get("/a", _ => Ok(shop.Page<shop.Item> { items: [], next: None })).get("/b", _ => Ok(stock.Page<stock.Item> { items: [], more: false })).get("/c", _ => Ok(stock.Page<shop.Item> { items: [], more: false })))) // expect: Item PageItem stock.Item stock.Pageshop.Item stock.Pagestock.Item
+  // An error's problem is named after its type.
+  print(names(routes().get<R = shop.Item, E = shop.Gone>("/a", _ => Err(shop.Gone { name: "tea" })).get<R = stock.Item, E = stock.Gone>("/b", _ => Err(stock.Gone { sku: "t-1" })))) // expect: GoneProblem Item stock.GoneProblem stock.Item
+  // Every document describes `format.Problem` for a 400, which a program's `Problem` no longer makes it qualify.
+  print(names(routes().get<Query = shop.Item>("/a", req => Ok(shop.Problem { what: req.query.name })))) // expect: InvalidRequestProblem Problem RequestProblem
+  // `jsonschema` names them by the same rule.
+  print(jsonschema.of<Wallet>().get("$defs")?.fields().keys().filter(key => key != "Currency" && key != "MoneyOnWire").join(" ") ?? "none") // expect: Money money.Money
+}

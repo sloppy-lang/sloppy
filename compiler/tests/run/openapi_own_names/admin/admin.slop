@@ -1,0 +1,2 @@
+// Another of the program's own packages, with a type called as one of `shop`'s is.
+pub type Note: Marshal = { by: string }

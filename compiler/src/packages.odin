@@ -1896,6 +1896,7 @@ IMPORTED_NAMES :: [][2]string {
 	{"ruleOf", "shape"},
 	{"literalsOf", "shape"},
 	{"interfacesOf", "shape"},
+	{"ownPackages", "shape"},
 	{"Rule", "shape"},
 	{"Limit", "shape"},
 	{"Literal", "shape"},

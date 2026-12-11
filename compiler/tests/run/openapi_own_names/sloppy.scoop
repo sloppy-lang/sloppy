@@ -1,0 +1,3 @@
+// The program's own project, with a second project in `their` that it names `inventory`.
+deps: { inventory: "their" }
+source: "."
