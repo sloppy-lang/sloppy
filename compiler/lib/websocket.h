@@ -289,12 +289,13 @@ static bool ws_utf8_more(WsReader *r, bool all) {
     return true;
 }
 
-/* Adds what's here of the current data frame's payload to the message, unmasked: WS_MORE, having taken all of `d`, until it's all come, then as `ws_read_frame`. */
+/* Adds what's here of the current data frame's payload to the message, unmasked: WS_MORE, having taken all of `d`, until it's all come, then as `ws_read_frame`.
+ * `d` can be where it goes in the message already, as `ws_rest_at` says. */
 static WsStep ws_read_rest(WsReader *r, const uint8_t *d, size_t have, size_t *used, size_t *need, int *kind, int *code) {
     const size_t n = have < r->left ? have : (size_t)r->left;
     if (n) {
         uint8_t *into = r->message + r->message_len;
-        memcpy(into, d, n);
+        if (into != d) memcpy(into, d, n);
         if (r->masked) ws_mask(into, n, r->mask, r->mask_at);
         r->mask_at += n;
         r->message_len += n;
@@ -315,6 +316,17 @@ static WsStep ws_read_rest(WsReader *r, const uint8_t *d, size_t have, size_t *u
         return WS_FAILED;
     }
     return WS_MESSAGE;
+}
+
+/* Where the rest of a large data frame's payload can be read to, straight into its message, once nothing is waiting in the side's buffer, and how much of it at
+ * most: NULL between frames, or with less than WS_IN_PLACE to come. Read through the buffer instead, a frame's payload was there and in the message both, so a peer
+ * that stopped part way held up to twice what it sent, and it cost a copy. What's left of a frame under WS_IN_PLACE comes through the buffer with what follows
+ * it, so frames of 64 KiB still take one read for several, and the buffer needs no more than about twice that. Then it's `ws_read_rest` with it. */
+#define WS_IN_PLACE 65536
+static uint8_t *ws_rest_at(WsReader *r, size_t *room) {
+    if (r->left < WS_IN_PLACE) return NULL;
+    *room = r->left < WS_FRAME_PIECE ? (size_t)r->left : WS_FRAME_PIECE;
+    return r->message + r->message_len;
 }
 
 /* Reads one frame, or what's here of a data frame; `*used` is how much of `d` it took. A data frame's payload is unmasked as it's added to the message, a piece at a
@@ -422,6 +434,23 @@ static WsStep ws_read_frame(WsReader *r, uint8_t *d, size_t have, size_t *used, 
         }
         r->message = grown;
         r->message_cap = cap;
+    }
+    /* All of it here, as small frames are: added at once, and text is checked once the message has all come. */
+    if ((uint64_t)(have - head) >= len) {
+        uint8_t *into = r->message + r->message_len;
+        if (len) memcpy(into, payload, (size_t)len);
+        if (masked) ws_mask(into, (size_t)len, d + head - 4, 0);
+        r->message_len += (size_t)len;
+        *used = head + (size_t)len;
+        *need = 0;
+        if (!fin) return WS_MORE;
+        *kind = r->kind;
+        r->kind = 0;
+        if (*kind == WS_TEXT && (r->bad_text || !ws_utf8_more(r, true))) {
+            *code = WS_INVALID;
+            return WS_FAILED;
+        }
+        return WS_MESSAGE;
     }
     r->left = len;
     r->fin = fin;

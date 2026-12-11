@@ -225,8 +225,10 @@ fn main(args: List<string>): Result<void> {
     "big-frames" => {
       let large = fetch.client(timeout: Duration.seconds(20), maxBody: 1073741824)
       let longest = Atom.new(0)
+      let began = Atom.new(0)
       let heard = large.webSocket<In = Bytes, Out = Bytes>("${base}/") { socket =>
         var got = 0
+        began.set(time.monotonic().totalNanos())
         scope s {
           s.spawn(() => {
             var last = time.monotonic().totalNanos()
@@ -244,9 +246,12 @@ fn main(args: List<string>): Result<void> {
         got
       }
       let waited = longest.get() / 1000000
+      // A frame's time, in this run: a reader that doesn't give way keeps the ticker waiting about that long, and one that does, a fraction of it, however
+      // fast or busy the machine is. Its own work after each frame, making it `Bytes` and freeing it, is in the gap, so it's held to half.
+      let frame = (time.monotonic().totalNanos() - began.get()) / 4 / 1000000
       if let got = heard {
-        print("${got} ${if waited < 60 { "gave way" } else { "the ticker waited ${waited} ms" }}")
-        if let Some(_) = env.get("SHOW_GAP") { print("longest gap ${waited} ms, ${(fs.readText("/proc/self/status") ?? "").lines().filter(l => l.startsWith("VmHWM:")).join("")}") }
+        print("${got} ${if waited * 2 < frame { "gave way" } else { "the ticker waited ${waited} ms of a frame's ${frame}" }}")
+        if let Some(_) = env.get("SHOW_GAP") { print("longest gap ${waited} ms, ${frame} ms a frame, ${(fs.readText("/proc/self/status") ?? "").lines().filter(l => l.startsWith("VmHWM:")).join("")}") }
       } else {
         print("failed: ${shown(heard)}")
       }

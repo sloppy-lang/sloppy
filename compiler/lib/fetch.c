@@ -2663,8 +2663,10 @@ int64_t sl_fetch_ws_read(int64_t sock) {
                 }
             }
         }
+        size_t room = 0;
+        uint8_t *at = s->garbled || s->skip || conn->len ? NULL : ws_rest_at(&s->reader, &room);
         /* A frame that says it's bigger than there's memory for is one that's too big, as on the server, and what follows it is dropped. */
-        if (!reserve(conn, (s->garbled || s->skip ? 0 : need) + 2048)) {
+        if (!at && !reserve(conn, (s->garbled || s->skip ? 0 : need) + 2048)) {
             ws_client_fail(s, WS_TOO_BIG, 0, 0);
             s->garbled = true;
             conn->pos = conn->len = 0;
@@ -2680,6 +2682,33 @@ int64_t sl_fetch_ws_read(int64_t sock) {
                 return 0;
             }
             s->last_look = true;
+        }
+        if (at) {
+            /* Read as if the message were the buffer, as the server does, which only this task looks at while it waits. */
+            char *const buf = conn->buf;
+            const size_t cap = conn->cap;
+            conn->buf = (char *)at;
+            conn->cap = room;
+            const WsFilled filled = ws_client_fill(s, deadline);
+            const size_t got = conn->len;
+            conn->buf = buf;
+            conn->cap = cap;
+            conn->len = 0;
+            if (filled == WS_FILLED) {
+                size_t used = 0;
+                int kind = 0, code = 0;
+                const WsStep step = ws_read_rest(&s->reader, at, got, &used, &need, &kind, &code);
+                if (step == WS_MESSAGE && !s->close_sent) return kind;
+                if (step == WS_MESSAGE) ws_drop_message(&s->reader);
+                if (step == WS_FAILED) ws_client_fail(s, code, used, 0);
+                continue;
+            }
+            if (filled == WS_LATE && !s->close_sent) {
+                ws_client_fail(s, WS_POLICY, 0, 0);
+                continue;
+            }
+            s->over = true;
+            return 0;
         }
         const WsFilled filled = ws_client_fill(s, deadline);
         if (filled == WS_FILLED) continue;

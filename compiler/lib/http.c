@@ -2788,7 +2788,8 @@ int64_t sl_ws_read(int64_t sock) {
         }
         if (c->pos == c->len) {
             c->pos = c->len = 0;
-            /* A message doesn't keep its buffer for the rest of the socket, which may be quiet for a long while between messages. */
+            /* A message doesn't keep its buffer for the rest of the socket, which may be quiet for a long while between messages. Part way through one, it's no
+             * more than what's left of a frame under WS_IN_PLACE needs, and letting it go each time the socket ran dry cost a third of the messages of 1 KB. */
             if (c->cap > INITIAL_BUFFER && !w->reader.kind) {
                 char *smaller = realloc(c->buf, INITIAL_BUFFER);
                 if (smaller) {
@@ -2797,19 +2798,45 @@ int64_t sl_ws_read(int64_t sock) {
                 }
             }
         }
-        if (!reserve(c, (w->garbled || w->skip ? 0 : need) + 2048)) {
-            ws_fail(c, WS_TOO_BIG, 0, 0);
-            w->garbled = true;
-            c->pos = c->len = 0;
-            continue;
-        }
         const bool started = c->len > c->pos || w->reader.kind;
         const uint64_t deadline = w->close_sent ? w->close_by : started ? sl_deadline_ms(c->read_timeout_ms) : 0;
-        const size_t had = c->len;
-        const Filled filled = ws_fill(c, deadline);
-        if (filled == FILL_DATA) {
-            w->taken += c->len - had;
-            continue;
+        size_t room = 0;
+        uint8_t *at = w->garbled || w->skip || c->len ? NULL : ws_rest_at(&w->reader, &room);
+        Filled filled;
+        if (at) {
+            /* Read as if the message were the buffer, which only this task looks at while it waits. */
+            char *const buf = c->buf;
+            const size_t cap = c->cap;
+            c->buf = (char *)at;
+            c->cap = room;
+            filled = ws_fill(c, deadline);
+            const size_t got = c->len;
+            c->buf = buf;
+            c->cap = cap;
+            c->len = 0;
+            if (filled == FILL_DATA) {
+                w->taken += got;
+                size_t used = 0;
+                int kind = 0, code = 0;
+                const WsStep step = ws_read_rest(&w->reader, at, got, &used, &need, &kind, &code);
+                if (step == WS_MESSAGE && !w->close_sent) return kind;
+                if (step == WS_MESSAGE) ws_drop_message(&w->reader);
+                if (step == WS_FAILED) ws_fail(c, code, used, 0);
+                continue;
+            }
+        } else {
+            if (!reserve(c, (w->garbled || w->skip ? 0 : need) + 2048)) {
+                ws_fail(c, WS_TOO_BIG, 0, 0);
+                w->garbled = true;
+                c->pos = c->len = 0;
+                continue;
+            }
+            const size_t had = c->len;
+            filled = ws_fill(c, deadline);
+            if (filled == FILL_DATA) {
+                w->taken += c->len - had;
+                continue;
+            }
         }
         /* A frame that's taking too long is a client that's broken a rule, and there's a second more for it to answer that. */
         if (filled == FILL_TIMEOUT && !w->close_sent) {
