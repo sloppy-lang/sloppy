@@ -21,7 +21,7 @@ import admin
 
 Then it's `queueadmin.reads(g.guard(admin.staff), pool)`, with the guard from the program's own `admin`.
 
-In the [OpenAPI document](/docs/openapi), a type is under its own name unless two types the routes use have that name. Then each from a package is named with its package's name, so a program whose package `shop` has a `Page` gets `shop.Page` once it adds these routes, beside this package's `admin.Page`. A type of the program's main package keeps its name. The names these routes bring are `Page`, `Count`, `Counts`, `Waiting`, `JobView`, `State`, the queue's, which comes with `JobView`, `Schedule`, `Schedules`, `Name` and `Limit`, and their errors' `Busy`, `NoConnection`, `TooSlow` and `UnknownJob`. An error is in the document as `BusyProblem` and the like, and it's the type's name that clashes, so a program's own `shop.Busy` does.
+In the [OpenAPI document](/docs/openapi), a type is under its own name. Where one of the program's has a name these routes' types have, the program's keeps it and the queue's is qualified: a program whose package `shop` has a `Page`, a `Count` and an error `Busy` still says `Page`, `Count` and `BusyProblem` once it adds these routes, and the queue's are `admin.Page`, `admin.Count` and `admin.BusyProblem`, or `queue.admin.Page` where the program has a package called `admin` too. The names these routes bring are `Page`, `Count`, `Counts`, `Waiting`, `JobView`, `State`, the queue's, which comes with `JobView`, `Schedule`, `Schedules`, `Name` and `Limit`, and their errors' `Busy`, `NoConnection`, `TooSlow` and `UnknownJob`, in the document as `BusyProblem` and the like.
 
 ## The routes
 

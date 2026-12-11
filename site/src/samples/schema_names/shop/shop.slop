@@ -1,0 +1,2 @@
+// What the shop counts in: whole cents.
+pub type Money: Marshal = { cents: int }

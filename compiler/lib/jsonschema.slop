@@ -339,9 +339,9 @@ fn limitWord(limit: shape.Limit): (string, Value) {
 }
 
 // A component's key can only have letters, digits and `._-`. `Page<shop.User>` is `PageUser` while nothing else wants that name. When something else
-// does, the program's own type keeps it if it's the only one of the program's that wants it, and the rest are qualified by where they're from, so adding
-// a library never renames what a program has already said; two of the program's own are both qualified. A generic type is whose its declaration is, as
-// `Page` in `Page<shop.User>`. A key doesn't depend on which was described first.
+// does, the program's own type keeps it if it's the only one of the program's that wants it, and the rest are qualified by where they're from, so a
+// library's type never renames the program's; two of the program's own are both qualified. A generic type is whose its declaration is, as `Page` in
+// `Page<shop.User>`. A key doesn't depend on which was described first.
 fn keysOf(types: Types, reserved: List<string>): Map<string, string> {
   let all = types.all()
   let own = shape.ownPackages()

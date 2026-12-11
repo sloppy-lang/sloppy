@@ -1,0 +1,13 @@
+import std/http
+import std/json
+import std/money
+import std/openapi
+import shop
+
+type Order: Marshal = { total: shop.Money, charged: money.Money }
+
+fn main() {
+  let api = http.api(collect: openapi.collector()).get("/order", _ => Ok(Order { total: shop.Money { cents: 150 }, charged: money.Money { amount: 1.50, currency: .NOK } }))
+  let document = json.parse(openapi.document(api, title: "Shop", version: "1.0.0")).expect("a document")
+  print(document.get("components")?.get("schemas")?.fields().keys().join(" ") ?? "") // Currency Money MoneyOnWire Order money.Money
+}

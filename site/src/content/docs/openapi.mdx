@@ -22,26 +22,32 @@ A document leaves out `.plain` routes, `.static` directories, `.csv` and `.downl
 
 ## Schema names
 
-A schema is named after its type: `Order`, `Page<User>` as `PageUser`, and `time.Instant` as `Instant`. Where two types would have the same name, the program's own keeps it and a library's is qualified by where it's from:
+A schema is named after its type: `Order`, `Page<User>` as `PageUser`, and `time.Instant` as `Instant`. Where two types would have the same name, the program's own keeps it and a library's is qualified by where it's from. This program's package `shop` has a `Money`:
 
-```slop
+```slop from schema_names/shop/shop.slop
+// What the shop counts in: whole cents.
+pub type Money: Marshal = { cents: int }
+```
+
+```slop from schema_names/main.slop
 import std/http
 import std/json
 import std/money
 import std/openapi
+import shop
 
-// What the shop counts in: whole cents.
-type Money: Marshal = { cents: int }
-type Order: Marshal = { total: Money, charged: money.Money }
+type Order: Marshal = { total: shop.Money, charged: money.Money }
 
 fn main() {
-  let api = http.api(collect: openapi.collector()).get("/order", _ => Ok(Order { total: Money { cents: 150 }, charged: money.Money { amount: 1.50, currency: .NOK } }))
+  let api = http.api(collect: openapi.collector()).get("/order", _ => Ok(Order { total: shop.Money { cents: 150 }, charged: money.Money { amount: 1.50, currency: .NOK } }))
   let document = json.parse(openapi.document(api, title: "Shop", version: "1.0.0")).expect("a document")
   print(document.get("components")?.get("schemas")?.fields().keys().join(" ") ?? "") // Currency Money MoneyOnWire Order money.Money
 }
 ```
 
-The program's own types are those of every package in its project, the one whose `main` is built. A standard library's are a library's, and so are those of a project its `deps` name. So adding a library never renames a schema the program has, and a client made from its document keeps the names it had. Two of the program's own with one name are both qualified, as `shop.Note` and `admin.Note`, but for the main package's, which keeps its name. A generic type is whose its declaration is: `stock.Page<shop.Item>` is the library's. An error's problem is named after its type, as `GoneProblem` for `Gone`.
+The program's own types are those of every package of its project, the one whose `main` is built. A standard library's are a library's, and so are those of a project its `deps` name. So adding a library never renames a schema the program has, and a client made from its document keeps the names it had. That holds for a package's name too: beside the program's `tools/admin`, `std/queue/admin`'s schemas are `queue.admin.Page` and the program's stay `admin.Note`, and beside a package of the program's called `http`, `std/http`'s `Status` is `std.http.Status`. The one exception is a project in `deps` whose name is that of one of the program's packages, as `inventory` beside `tools/inventory`: its schemas are `inventory.Item`, which says nothing more, so the program's become `tools.inventory.Item`.
+
+Two of the program's own types with one name are both qualified, as `shop.Note` and `admin.Note`, but for the main package's, which keeps its name. A generic type is whose its declaration is: `stock.Page<shop.Item>` is the library's, and `shop.Page<stock.Item>` the program's, so beside `shop.Page<shop.Item>` both are qualified. An error's problem is named after its type, as `GoneProblem` for `Gone`.
 
 ## Serving it
 

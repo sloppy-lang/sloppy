@@ -1,0 +1,33 @@
+// A program whose package `shop` has a `Page`, a `Count` and an error `Busy` keeps those names in its document when it mounts `std/queue/admin`'s
+// routes, which have their own: the queue's are the ones qualified.
+import std/http { HttpError, Request }
+import std/json
+import std/openapi
+import std/queue/admin
+import shop
+
+schema sqlite {
+  create table t (id integer primary key) strict;
+}
+
+type Unauthorized: Marshal, HttpError = {}
+fn Unauthorized.status(self): http.Status { return .Unauthorized }
+fn Unauthorized.code(self) { return "unauthorized" }
+fn staff(request: Request): Result<void, Unauthorized> { return Ok() }
+
+fn names(api: http.Api<void>): string {
+  let doc = json.parse(openapi.document(api, title: "T", version: "1")).expect("a document")
+  return (doc.get("components")?.get("schemas")?.fields().keys() ?? []).filter(key => key.contains("Page") || key.contains("Count") || key.contains("Busy")).join(" ")
+}
+
+fn own(): http.Api<void> {
+  return http.api(collect: openapi.collector())
+    .get("/page", _ => Ok(shop.Page { items: [], next: None }))
+    .get<R = shop.Count, E = shop.Busy>("/count", _ => Err(shop.Busy { why: "" }))
+}
+
+fn main() {
+  print(names(own())) // expect: BusyProblem Count Page
+  // Nothing asks for the pool while a document is made.
+  print(names(own().group("Queue", prefix: "/admin/queue") { g => admin.reads(g.guard(staff), () => panic("no requests come here")) })) // expect: BusyProblem Count Counts Page admin.BusyProblem admin.Count admin.Page
+}
