@@ -301,6 +301,11 @@ Refusal :: struct {
 find_constraint :: proc(table, shown_table: string, asked: Asked, all: []sql.Named_Constraint, engine: sql.Dialect, said: string, listing := false) -> (found: int, refused: Refusal) {
 	found = -1
 	want := asked.kind
+	// A column written twice would match a list one longer, as `(lo, lo)` would `(lo, hi)`.
+	for name, i in asked.columns do for other in asked.columns[:i] do if same_name(folded(name, engine), folded(other, engine), engine) {
+		refused = {message = fmt.tprintf("`%s` is written twice in `(%s)`, and a constraint has each of its columns once", name, strings.join(asked.columns, ", ", context.temp_allocator)), help = "Write each column once.", at_whole = true}
+		return
+	}
 	chosen := make([dynamic]int, context.temp_allocator)
 	switch {
 	case asked.named != "":

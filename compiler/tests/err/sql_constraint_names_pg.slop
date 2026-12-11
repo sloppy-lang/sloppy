@@ -19,6 +19,8 @@ schema {
   create table copy (like base including all, extra text unique);
   create table Été (x text unique);
   create schema app;
+  create table pair (a int, b int, unique (a, b));
+  create table refs (a int, b int, check (a < b), foreign key (a, b) references pair (a, b));
 }
 
 let numbered = Db.sql { check t (a, b) } // error: `t` has 2 checks on these columns
@@ -37,7 +39,11 @@ let notAscii = Db.sql { unique Été (x) } // error: isn't all ASCII and isn't i
 let noSchema = Db.sql { unique app.t (a) } // error: `Db`'s schema has no table `t`
 let wrongKind = Db.sql { check users users_email_key } // error: `users_email_key` is a unique key of `users`, not a check
 let pkByColumns = Db.sql { unique d (id) } // error: `d (id)` is `d`'s primary key
+// A column written twice would be a list one longer.
+let twiceUnique = Db.sql { unique pair (a, a) } // error: `a` is written twice in `(a, a)`
+let twiceCheck = Db.sql { check refs (a, A) } // error: `A` is written twice in `(a, A)`
+let twiceForeign = Db.sql { foreign key refs (b, b) } // error: `b` is written twice in `(b, b)`
 
 fn main() {
-  print("${numbered}${secondCheck}${domain}${nullsNotDistinct}${unknownExpression}${covered}${inherited}${deferred}${partitioned}${copied}${notAscii}${noSchema}${wrongKind}${pkByColumns}")
+  print("${numbered}${secondCheck}${domain}${nullsNotDistinct}${unknownExpression}${covered}${inherited}${deferred}${partitioned}${copied}${notAscii}${noSchema}${wrongKind}${pkByColumns}${twiceUnique}${twiceCheck}${twiceForeign}")
 }

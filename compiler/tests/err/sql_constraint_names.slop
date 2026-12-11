@@ -64,7 +64,9 @@ let ignoring = Db.sql { unique ignoring (a, b) } // error: which is `on conflict
 let sameCheck = Db.sql { check w adult } // error: an earlier check of the table, with no name, has the same expression
 // A key whose conflicts are settled is never a violation.
 let replaced = Db.sql { primary key r } // error: it's `on conflict ignore` or `on conflict replace`
+// A column written twice, in any case, would be a list one longer.
+let twice = Db.sql { unique k4 (a, A) } // error: `A` is written twice in `(a, A)`
 
 fn main() {
-  print("${noTable}${noKey}${primary}${wrongKind}${noName}${aux}${foreign}${checkByColumns}${checkByText}${twoCalledN2}${carried}${partialByName}${autoindex}${k5ab}${lowered}${called}${ignoring}${sameCheck}${replaced}")
+  print("${noTable}${noKey}${primary}${wrongKind}${noName}${aux}${foreign}${checkByColumns}${checkByText}${twoCalledN2}${carried}${partialByName}${autoindex}${k5ab}${lowered}${called}${ignoring}${sameCheck}${replaced}${twice}")
 }
