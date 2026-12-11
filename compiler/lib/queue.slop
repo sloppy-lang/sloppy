@@ -217,7 +217,8 @@ pub fn bury<T: Marshal>(
 
 fn payloadOf<T: Marshal>(value: T): string { return json.encode(value) }
 
-// A job as it stands, whatever state it's in.
+// A job as it stands, whatever state it's in. Its `state` is a `State`'s name in lowercase, as the table keeps it, where `jobs` lists and is asked for a
+// `State`.
 pub fn find(db: Db, id: int): Result<JobRow?, DbError> {
   let stored: JobStored? = try db.sql<JobStored> {
     select id, queue, kind, payload, state, priority, attempt, claim, run_at, last_error, progress from queue_job where id = ${id}
@@ -936,7 +937,7 @@ fn cronNext(spec: CronSpec, after: int): int? {
   return None
 }
 
-// Where a job is in its life, as `jobs` lists it and is asked for it. The table and `JobRow` keep it in lowercase, as `dead`.
+// Where a job is in its life.
 pub type State: Marshal =
   | Pending // waiting for its time or for a worker
   | Running // a worker has it

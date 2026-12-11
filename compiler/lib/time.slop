@@ -299,7 +299,8 @@ fn PlainMonthDay.formatted(self, pattern: string): string {
   return formatAs(pattern, "PlainMonthDay", PlainDate { year: 2000, month: self.month, day: self.day }.expect("2000 is a leap year"), PlainTime.MIDNIGHT, 0, "")
 }
 
-pub opaque type PlainTime: Marshal<string> = { pub hour: int, pub minute: int, pub second: int, pub nanosecond: int } where // a time of day to the nanosecond, with no date or zone
+// A time of day to the nanosecond, with no date or zone, written as `13:05:00`, with a fraction of a second only if it has one, as `13:05:00.5`.
+pub opaque type PlainTime: Marshal<string> = { pub hour: int, pub minute: int, pub second: int, pub nanosecond: int } where
   self.hour >= 0 && self.hour <= 23 &&
   self.minute >= 0 && self.minute <= 59 &&
   self.second >= 0 && self.second <= 59 &&
@@ -376,7 +377,8 @@ pub fn PlainTime.round(self, unit: Duration, rounding: RoundingMode = .HalfExpan
   return timeOfDay(floorMod(roundAsIfPositive(self.nanosOfDay(), dayUnit(unit), rounding), NANOS_PER_DAY))
 }
 
-pub opaque type PlainDateTime: Marshal<string> = { pub date: PlainDate, pub time: PlainTime } // a date and a time with no zone, so not an exact moment
+// A date and a time with no zone, so not an exact moment, written as `2026-11-02T13:05:00`, with a fraction of a second only if it has one.
+pub opaque type PlainDateTime: Marshal<string> = { pub date: PlainDate, pub time: PlainTime }
 
 pub fn PlainDateTime.of(year: int, month: int, day: int, hour: int, minute: int, second: int = 0, nanosecond: int = 0): Result<PlainDateTime, Error> { // `Err` if the date or the time is out of range
   let date = try PlainDate.of(year, month, day)
@@ -451,9 +453,12 @@ pub fn PlainDateTime.toZonedDateTime(self, zone: TimeZone): Result<ZonedDateTime
 // `sloppy doc Duration` has the rest.
 pub alias Duration = Duration
 
-// An exact moment, as nanoseconds since 1970-01-01T00:00:00Z. An `int` of those covers the years 1677 to 2262. Arithmetic beyond that
-// panics, like any integer overflow.
-pub opaque type Instant: Marshal<string>, TextFormat = { pub epochNanos: int }
+// An exact moment from the year 1677 to 2262, written as RFC 3339 text in UTC, as `2026-11-02T13:05:00Z`, with a fraction of a second only if it has
+// one, and read with any offset, as `2026-11-02T14:05:00+01:00`.
+pub opaque type Instant: Marshal<string>, TextFormat = {
+  // Nanoseconds since 1970-01-01T00:00:00Z. An `int` of those covers the years 1677 to 2262. Arithmetic beyond that panics, like any integer overflow.
+  pub epochNanos: int,
+}
 
 pub fn Instant.fromEpochNanos(nanos: int): Instant { return Instant { epochNanos: nanos } } // `nanos` since 1970-01-01T00:00:00Z
 pub fn Instant.fromEpochMillis(millis: int): Instant { // `millis` since 1970-01-01T00:00:00Z; panics beyond the years 1677 to 2262
@@ -634,9 +639,15 @@ pub fn TimeZone.offsetSecondsAtEpoch(self, epochSeconds: int): int {
   return sl_tz_offset_seconds(self.id, epochSeconds)
 }
 
-// An exact moment and the zone to read it in. Its offset is computed when it's created, so reading it doesn't go back to the database. In SQL it's two
-// columns, as `due_at timestamptz` and `due_zone text`, which `column orders.due: ZonedDateTime` reads as one and `${z}` writes.
-pub opaque type ZonedDateTime: Marshal<string> = { pub instant: Instant, pub zone: TimeZone, pub offsetSeconds: int }
+// An exact moment and the zone to read it in, written as RFC 9557 text: the moment with its offset, and the zone's IANA name after it, as
+// `2026-11-02T14:05:00+01:00[Europe/Oslo]`.
+pub opaque type ZonedDateTime: Marshal<string> = {
+  pub instant: Instant,
+  // In SQL a `ZonedDateTime` is two columns, as `due_at timestamptz` and `due_zone text`, which `column orders.due: ZonedDateTime` reads as one and
+  // `${z}` writes.
+  pub zone: TimeZone,
+  pub offsetSeconds: int, // computed when it's created, so reading it doesn't go back to the database
+}
 
 // How `column orders.due: ZonedDateTime` reads one from two columns, `due_at` and `due_zone`, and writes it to them: the moment, and the zone it's read in.
 pub fn ZonedDateTime.$fromColumns(at: Instant, zone: TimeZone): Result<ZonedDateTime> { return Ok(at.toZonedDateTime(zone)) }

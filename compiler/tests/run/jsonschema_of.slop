@@ -1,6 +1,7 @@
 // The schema of one type, as `jsonschema`'s own comment shows it: the root is the type's own, and `$defs` has what it reaches.
 import std/json
 import std/jsonschema
+import std/time
 
 // The ticket a model files from a support email.
 type Ticket = {
@@ -10,6 +11,13 @@ type Ticket = {
 }
 type Title(string) where self.length <= 80 else "at most 80 bytes"
 type Severity = | Low | High | Outage
+
+// The standard types whose comments are their descriptions say what's on the wire, to someone who has never seen this language: not what one holds in
+// memory, and not how a program uses it.
+type Stamped = {
+  at: time.Instant,
+  extra: json.Value,
+}
 
 fn main() {
   let schema = jsonschema.of<Ticket>()
@@ -60,4 +68,14 @@ fn main() {
   // expect:     }
   // expect:   }
   // expect: }
+
+  standard()
+}
+
+fn standard() {
+  let schema = jsonschema.of<Stamped>()
+  let said = (key: string) => if let .Text(text) = schema.get("$defs")?.get(key)?.get("description") ?? .Null { text } else { "" }
+  assert said("Instant").contains("RFC 3339") && !said("Instant").contains("nanoseconds")
+  assert schema.get("$defs")?.get("Instant")?.get("format") == Some(json.Value.Text("date-time"))
+  assert !said("Value").isEmpty() && !said("Value").contains("type Envelope") && !said("Value").contains("Marshal")
 }

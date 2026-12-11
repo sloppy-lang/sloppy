@@ -23,7 +23,8 @@ import std/sql { Db, DbError, Pool }
 import std/tasks { Cancel, Cancelled }
 import std/time { Instant }
 
-// A job as these routes show it. `state` is as `queue.State` writes it, as `"Dead"`, and field names follow the program's own `format`, those of what a view shows too.
+// A job as these routes show it. `state` is its state's name, as `"Dead"`, and field names are spelled as the rest of the API spells them, by the
+// program's `format`, those of a payload or progress that's shown too.
 pub type JobView: Marshal = {
   id: int,
   queue: string,
@@ -33,9 +34,9 @@ pub type JobView: Marshal = {
   attempt: int, // how many times it has failed
   runAt: Instant, // when it's due, or was last due
   finishedAt: Instant?, // when it was done, died or was cancelled
-  lastError: string?, // the start of why it last failed, as the program's error said it, with `detail: true`
-  progress: json.Value?, // what `progress` makes of what its handler last said with `Job.progress`, for a kind that has one
-  payload: json.Value?, // what `payload` makes of it, for a kind that has one
+  lastError: string?, // the start of why it last failed, as the program's error said it, where the routes are set to show it, with `detail: true`
+  progress: json.Value?, // what's shown of how far its handler last said it had come, for a kind given to `admin.progress`
+  payload: json.Value?, // what's shown of it, for a kind given to `admin.payload`
   payloadBytes: int, // how big it is, as stored
 }
 
@@ -50,8 +51,8 @@ pub type Count: Marshal = { queue: string, kind: string, jobs: int }
 // cancelled aren't counted, as that would mean reading all of them.
 pub type Counts: Marshal = { waiting: List<Waiting>, running: List<Count>, dead: List<Count>, deadMore: bool }
 
-// A page of jobs, newest first. `next` is the `before` for the next page, or `None` when there's no more to look at. `lookedTo` is set when the page
-// stopped because it had looked at as many jobs as a page may, so it can be short, or empty, and isn't the end: see `queue.jobs`.
+// A page of jobs, newest first. `next` is the `before` for the next page, and there's none when there's no more to look at. `lookedTo` is set when the
+// page stopped because it had looked at as many jobs as a page may, so it can be short, or empty, and isn't the end: see `queue.jobs`.
 pub type Page: Marshal = { jobs: List<JobView>, next: int?, lookedTo: int? }
 
 // Which jobs a page has: those with an id below `before`, at most `limit`, and only in `state`, in `queue` and of `kind` where each is given.
@@ -71,21 +72,21 @@ pub type UnknownJob: Marshal, http.HttpError = {}
 pub fn UnknownJob.status(self): http.Status { return .NotFound }
 pub fn UnknownJob.code(self): string { return "unknown_job" }
 
-// The routes had as many reads going as `connections` lets them, and this one waited for them for at least half of `within`, the time a request has, 2
-// seconds by default, and then ran out of it. Each of those is over within that time too, so trying again soon can work.
+// These routes had as many reads going as they take at once, `connections`, and this one waited for them for at least half the time a request has,
+// `within`, 2 seconds by default, and then ran out of it. Each of those is over within that time too, so trying again soon can work.
 pub type Busy: Marshal, http.HttpError = {}
 pub fn Busy.status(self): http.Status { return .ServiceUnavailable }
 pub fn Busy.code(self): string { return "busy" }
 pub fn Busy.headers(self): List<(string, string)> { return [("Retry-After", "1")] }
 
-// The pool had no connection free within the time a read has: the program's own work has them all. Trying again soon can work.
+// No connection to the database was free within the time a read has: the program's own work has them all. Trying again soon can work.
 pub type NoConnection: Marshal, http.HttpError = {}
 pub fn NoConnection.status(self): http.Status { return .ServiceUnavailable }
 pub fn NoConnection.code(self): string { return "no_connection" }
 pub fn NoConnection.headers(self): List<(string, string)> { return [("Retry-After", "1")] }
 
-// The read took longer than `within`, with no other read ahead of it, or with others ahead of it for less than half that time. Asking the same again soon
-// will likely take as long, so this says nothing about when to.
+// The read took longer than a request may take, `within`, with no other read ahead of it, or with others ahead of it for less than half that time. Asking the same
+// again soon will likely take as long, so this says nothing about when to.
 pub type TooSlow: Marshal, http.HttpError = {}
 pub fn TooSlow.status(self): http.Status { return .ServiceUnavailable }
 pub fn TooSlow.code(self): string { return "too_slow" }

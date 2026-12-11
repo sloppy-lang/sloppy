@@ -63,6 +63,22 @@ One computed at runtime, as on the last line, is a `Result`.
 
 In JSON a `Decimal` is text with all its places, as `"2.50"` above, which a JavaScript client won't parse into a float. `json.format(decimalForm: .Number)` encodes it as a number instead. Either is decoded, and a JSON number is decoded from its own digits, never through a float.
 
+For one field only, a view's method returns a `json.Number`, which is encoded as a number with all its places. This prints `{"id":7,"total":12.50}`:
+
+```slop
+import std/decimal { Decimal }
+import std/json
+
+type Order = { id: int, total: Decimal }
+type OrderOut = view Order { id, total = totalNumber }
+
+fn Order.totalNumber(self): json.Number { return json.Number(self.total) }
+
+fn main() {
+  print(json.encode(OrderOut.from(Order { id: 7, total: 12.50 })))
+}
+```
+
 ## In SQLite
 
 <Sample file="decimal_sql.slop" />

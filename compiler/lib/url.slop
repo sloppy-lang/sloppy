@@ -26,17 +26,15 @@ pub type Invalid = { at: int, why: string }
 
 pub fn Invalid.toString(self): string { return "at byte ${self.at}: ${self.why}" } // as "at byte 8: a URL of this scheme needs a host", with none of the URL in it
 
-// An absolute URL. `host` is in lower case, an IPv6 address in its brackets and shortest form, and `None` for a URL with no `//`, as `mailto:` has. `port` is the one
-// written or else the scheme's own, so 443 for `https://example.com`. `path`, `query` and `fragment` are as written, without the `?` and `#`. Two are `==` when
-// they're written the same once parsed.
+// An absolute URL, as RFC 3986 writes one, such as `https://example.com/search?q=a%26b`.
 pub opaque type Url: Marshal<string> = {
   pub scheme: string,
   userInfo: string?,
-  pub host: string?,
-  pub port: int?,
-  pub path: string,
-  pub query: string?,
-  pub fragment: string?,
+  pub host: string?, // in lower case, an IPv6 address in its brackets and shortest form, and `None` for a URL with no `//`, as `mailto:` has
+  pub port: int?, // the one written or else the scheme's own, so 443 for `https://example.com`
+  pub path: string, // as written
+  pub query: string?, // as written, without the `?`
+  pub fragment: string?, // as written, without the `#`
 }
 
 let HEX = "0123456789ABCDEF"
@@ -561,7 +559,8 @@ pub fn of(
   return Ok((try start.append(path)).withQuery(query).withFragment(fragment))
 }
 
-// The whole URL, which `parse` turns back into the same `Url`. A password in it is shown, as it has to be for the URL to work, so a log takes `redacted()`.
+// The whole URL, which `parse` turns back into the same `Url`, so two are `==` when they're written the same once parsed. A password in it is
+// shown, as it has to be for the URL to work, so a log takes `redacted()`.
 pub fn Url.toString(self): string {
   let out = MutList.empty<string>()
   out.push(self.scheme)

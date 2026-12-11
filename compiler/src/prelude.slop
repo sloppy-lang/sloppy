@@ -1479,9 +1479,7 @@ interface Shown {
   fn toString(self): string
 }
 
-// A document as it is, for one whose shape isn't known before reading, like EXPLAIN output, a webhook or an OpenAPI file. `parse` reads one, a `match` or the methods
-// below walk it, and `write` writes it. An object keeps its keys in written order, each once. It's `Marshal` as plain JSON, so a record can type what it's sure of and
-// hold the rest as one: `type Envelope: Marshal = { op: int, d: json.Value }`, then `envelope.d.decode<Hello>()` once `op` shows what it is.
+// Any JSON at all, kept as it's written: an object keeps its keys in written order, each once.
 type Value: Marshal =
   | Null
   | Flag(bool)

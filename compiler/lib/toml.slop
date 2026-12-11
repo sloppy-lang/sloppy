@@ -8,6 +8,9 @@
 //   let cargo = try toml.parse(try fs.readText("Cargo.toml")) // a `Map<string, toml.Value>`
 //   try fs.writeText("server.toml", toml.encode(server))
 //
+// A `Value` is for a document whose shape isn't known before reading: `parse` returns a table of them, and `write` writes one. It's `Marshal`, so a record
+// can hold what it doesn't know as one, as `plugins: Map<string, toml.Value>`. Decoded that way, a date is `Text`.
+//
 // Dates and times are `time` types:
 //
 // - An offset date-time, as `1979-05-27T07:32:00-08:00`, is a `time.Instant`. Its offset is lost once it's decoded, and it's encoded in UTC.
@@ -42,10 +45,8 @@ fn sourced(source: string, problem: Invalid | TooLarge): string { // as `config`
   }
 }
 
-// A value as TOML has it, for a document whose shape isn't known before reading. `parse` returns a table of them, and `write` writes one. A table keeps
-// its keys in written order.
-//
-// It's `Marshal`, so a record can hold what it doesn't know as one, as `plugins: Map<string, toml.Value>`. Decoded that way, a date is `Text`.
+// A value as a TOML document has it: any JSON but `null`, with a table as an object that keeps its keys in written order, and a date, a time, `inf` and
+// `nan` as text.
 pub type Value: Marshal<$Any> =
   | Text(string)
   | Int(int)

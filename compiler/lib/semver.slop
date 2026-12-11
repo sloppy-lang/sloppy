@@ -12,22 +12,25 @@
 // Parsing is strict: `v1.2.3`, `1.2` and `01.2.3` aren't versions, and the error says why.
 import std/test { Choices }
 
-// A version such as `1.4.2-beta.1+linux`. Only `parse` creates one, so each is valid.
-//
-// - `prerelease` is what's after the first `-`, as `beta.1`, and `""` if there's none.
-// - `build` is what's after the `+`, as `linux`, and `""` if there's none.
-//
-// `<` and `sorted` go by precedence, as `compare` does, so `build` doesn't count there. `==` compares every part, `build` too, so `1.0.0+a` and `1.0.0+b` aren't
-// `==`, though neither comes before the other.
-pub opaque type Version: Marshal<string> = { pub major: int, pub minor: int, pub patch: int, pub prerelease: string, pub build: string }
+// A version as SemVer 2.0.0 writes it, such as `1.4.2-beta.1+linux`.
+pub opaque type Version: Marshal<string> = {
+  pub major: int,
+  pub minor: int,
+  pub patch: int,
+  pub prerelease: string, // what's after the first `-`, as `beta.1`, and `""` if there's none
+  // What's after the `+`, as `linux`, and `""` if there's none. `<` and `sorted` go by precedence, as `compare` does, so it doesn't count there. `==`
+  // compares every part, this too, so `1.0.0+a` and `1.0.0+b` aren't `==`, though neither comes before the other.
+  pub build: string,
+}
 
-// Which versions to take, such as `^1.2` or `>=1.0, <2.0`. It isn't called `Range`, as that's the prelude's `0..n`.
+// Which versions to take, such as `^1.2` or `>=1.0, <2.0`.
 pub opaque type VersionRange: Marshal<string> = { text: string, alternatives: List<List<Bound>> }
 
 type Op = | Below | AtMost | Above | AtLeast | Exactly
 type Bound = { op: Op, version: Version }
 
-// A version as SemVer 2.0.0 writes it: `1.2.3`, `1.2.3-rc.1`, `1.2.3+build.5`. Anything else is an `Err` that says what's wrong:
+// A version as SemVer 2.0.0 writes it, `1.2.3`, `1.2.3-rc.1` or `1.2.3+build.5`, and the only way to make one, so each is valid. Anything else is an
+// `Err` that says what's wrong:
 //
 // - fewer or more than three numbers, as `1.2`
 // - a `v` in front, as `v1.2.3`
@@ -62,7 +65,7 @@ pub fn Version.toString(self): string { // as `parse` reads it, such as `1.4.2-b
 pub fn Version.marshal(self): string { return self.toString() } // what `toString` writes
 pub fn Version.unmarshal(raw: string): Result<Version, Refusal> { return match Version.parse(raw) { Ok(read) => Ok(read), Err(_) => Err(versionRefused(raw)) } } // what `parse` reads, or why not
 
-// A range as Cargo or npm writes one.
+// A range as Cargo or npm writes one, into a type that isn't called `Range`, as that's the prelude's `0..n`.
 //
 // - `^1.2.3` is up to the next major: `>=1.2.3, <2.0.0`. Below 1.0 it's up to the next minor, `^0.2.3` is `>=0.2.3, <0.3.0`, and below 0.1 it's that patch only,
 //   `^0.0.3` is `=0.0.3`.

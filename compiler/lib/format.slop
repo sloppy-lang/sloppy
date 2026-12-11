@@ -58,7 +58,7 @@ pub type PathForm =
 // coming before `to`.
 pub type Problem: Marshal = { fields: List<string>, code: string, message: string }
 
-// What a client gets to see, from decoding or from a check. It's `Marshal` so it can be sent: `{ "problems": [...] }`.
+// What a client gets to see, from decoding or from a check: `{ "problems": [...] }`.
 pub type Problems: Marshal = { problems: List<Problem> }
 pub fn Problems.toString(self): string { return self.problems.map(p => if p.fields.isEmpty() { p.message } else { "${p.fields.join(", ")}: ${p.message}" }).join("; ") } // every problem, as one line
 

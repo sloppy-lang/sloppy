@@ -178,7 +178,8 @@ pub fn Currency.parse(code: string): Result<Currency> {
   return Err(Error("`${code}` isn't the code of a currency in ISO 4217"))
 }
 
-// The currency ISO 4217 gives this number, as 578 for NOK. A number can pass to a new code: XCG has 532, which was ANG's until 2025.
+// The currency ISO 4217 gives this number, as 578 for NOK: its `number`, which a `smallint` column holds where a `char(3)` holds the code. A number can
+// pass to a new code: XCG has 532, which was ANG's until 2025.
 pub fn Currency.ofNumber(number: int): Result<Currency> {
   if let found = BY_NUMBER.get(number) { return Ok(found) }
   for i, n in NO_MINOR_UNIT_NUMBERS {
@@ -217,8 +218,7 @@ let NO_MINOR_UNIT_NUMBERS = [961, 959, 955, 956, 957, 958, 960, 964, 962, 994, 9
 // Madagascar's and Mauritania's minor units are fifths, and ISO gives both 2 places. To move to a later list, change this one and the test in
 // tests/money/money.slop that holds it: a code that's gone breaks only what names it.
 
-// A currency's ISO 4217 code, with its places: the digits after the point its minor unit takes, 2 for NOK, 0 for JPY and 3 for KWD. `number` is
-// ISO's numeric code, 578 for NOK, which a `smallint` column holds where a `char(3)` holds the code.
+// A currency, as its ISO 4217 code, such as `NOK`. Its `places` are the digits after the point its minor unit takes: 2 for NOK, 0 for JPY and 3 for KWD.
 pub type Currency(places: int, number: int) =
   | AED(2, 784) // UAE Dirham
   | AFN(2, 971) // Afghani

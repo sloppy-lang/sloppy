@@ -333,7 +333,7 @@
     "schemas": {
       "Instant": {
         "type": "string",
-        "description": "An exact moment, as nanoseconds since 1970-01-01T00:00:00Z. An `int` of those covers the years 1677 to 2262. Arithmetic beyond that\npanics, like any integer overflow.",
+        "description": "An exact moment from the year 1677 to 2262, written as RFC 3339 text in UTC, as `2026-11-02T13:05:00Z`, with a fraction of a second only if it has\none, and read with any offset, as `2026-11-02T14:05:00+01:00`.",
         "format": "date-time"
       },
       "InvalidRequestProblem": {

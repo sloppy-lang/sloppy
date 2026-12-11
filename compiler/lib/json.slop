@@ -1,6 +1,13 @@
 // JSON for anything that's `Marshal`, and a `Value` to walk when a document's shape isn't known. Decoding continues past an invalid field and reports every one, each with
 // a pointer to where it is, as a `format.Problems`. Problems only a lookup can find go in a `format.ProblemsIn`, which locates each with a path, as
 // `@NewOrder.lines[2].productId`.
+//
+// A `Value` is a document as it is, for one whose shape isn't known before reading, like EXPLAIN output, a webhook or an OpenAPI file. `parse` reads one,
+// a `match` or its methods walk it, and `write` writes it. It's `Marshal` as plain JSON, so a record can type what it's sure of and hold the rest as one:
+// `type Envelope: Marshal = { op: int, d: json.Value }`, then `envelope.d.decode<Hello>()` once `op` shows what it is.
+//
+// A `Number` is a `Decimal` encoded as a JSON number, where the rest of an API encodes them as text: a view's method that returns one changes one field,
+// as `type OrderOut = view Order { id, total = totalNumber }` with `fn Order.totalNumber(self): json.Number { return json.Number(self.total) }`.
 
 import std/decimal { Decimal }
 import std/format { Casing, DecimalForm, Invalid, NoneForm, PathForm, Problem, Problems, TooLarge }
@@ -235,8 +242,7 @@ pub type Format: Marshal = {
   noneForm: NoneForm = NoneForm.Null, // whether a field that's `None` is encoded as `null` or left out; either is decoded
 } where !self.unionTag.isEmpty() else "a union's tag needs a name"
 
-// A `Decimal` encoded as a JSON number, where the rest of an API encodes them as text: a view's method that returns one changes one field, as
-// `type OrderOut = view Order { id, total = totalNumber }` with `fn Order.totalNumber(self): json.Number { return json.Number(self.total) }`.
+// A decimal written as a JSON number with all its places, as `12.50`, and read from a number or from text.
 pub type Number(Decimal): Marshal<$Any>
 pub fn Number.marshal(self): $Any { return $Any($numbered("${self.value}")) } // `12.50`, with all its places
 pub fn Number.unmarshal(raw: $Any): Result<Number, Refusal> { // a number or text, as a `Decimal` is decoded, and refused in the words it would be
