@@ -63,6 +63,7 @@ extern "fetch.h" checked {
   fn sl_fetch_stream(call: FetchCall)
   fn sl_fetch_next(call: FetchCall): Bytes
   fn sl_fetch_unlimit(call: FetchCall)
+  fn sl_fetch_spread(ms: int): int
   fn sl_fetch_close_idle()
   fn sl_fetch_header(head: string, name: string): string?
   fn sl_fetch_header_name(head: string, index: int): string?
@@ -669,9 +670,10 @@ pub fn Streaming.$answered(self): Result<Streaming, Failure> {
 //
 // It connects at the first `next`. When the connection ends or drops, it waits and connects again, sending the last `id` it got as `Last-Event-ID`. It waits
 // `retry`, or what the server's last `retry:` said, up to `maxRetry`, though never less than 100 ms for a server, or than `retry` if the program asked for less.
-// When an attempt doesn't connect, or the server answers that it's busy, it waits that or 100 ms, whichever is longer, then twice as long each time another
-// fails, up to 30 s, or `retry` if that's longer, and once one connects it's back to `retry`. A `Cancel` in the middle of a wait leaves the next call the rest
-// of it. It stops, and `next` returns `None` or an `Err`, when:
+// When an attempt doesn't connect, or the server answers that it's busy, it waits at most that or 100 ms, whichever is longer, then at most twice as long each
+// time another fails, up to 30 s or that if it's longer, and once one connects it's back to `retry`. Each wait after a failure, whatever its length, is picked
+// at random from half of it up, so the clients of a server that went away don't all come back at the same moments, and a `Retry-After` is the least it waits.
+// A `Cancel` in the middle of a wait leaves the next call the rest of it. It stops, and `next` returns `None` or an `Err`, when:
 //
 // - the server responds with 204, which means there are no more events;
 // - it responds with another status that isn't 2xx, or with something other than `text/event-stream`;
@@ -740,8 +742,8 @@ pub mutable opaque type EventStream<Event = string> = {
   var call: FetchCall?, // the connection being read
   var host: string,
   var pause: Duration?, // what a 429 or 503 asked for with `Retry-After`
-  var failing: Duration?, // how long it waits after an attempt that failed, which doubles with each that fails after it, or `None` once one has connected
-  var due: Duration?, // when the wait before the next attempt is over, on the scheduler's clock, from when it began until it's over
+  var failing: Duration?, // the most it waits after an attempt that failed, which doubles with each that fails after it, or `None` once one has connected
+  var due: Duration?, // when the next attempt is due, on the scheduler's clock, from when its wait is picked until it has connected or failed
   var tried: bool, // whether it has connected before, so it waits before the next
   var over: bool,
   var failed: EventFailure?, // why it's over, until `next` has reported it
@@ -800,12 +802,13 @@ pub fn EventStream.retry(self): Duration {
   return if ms >= self.maxRetry.wholeMillis() { self.maxRetry } else { Duration.millis(ms) }
 }
 
-// The least it waits for a server's `retry:`, and after an attempt that failed, before it starts doubling. A server's `retry: 0`, or a server that's gone,
-// would otherwise have it connect as fast as it can for as long as `next` is called.
+// The least it waits for a server's `retry:`, and the most after a first attempt that failed, before it starts doubling, picked from half of it up: 50 to 100 ms.
+// A server's `retry: 0`, or a server that's gone, would otherwise have it connect as fast as it can for as long as `next` is called.
 let LEAST_WAIT = Duration.millis(100)
 
-// The most it waits after attempts that fail one after another, unless the program's `retry` or the server's is longer. A server that's back is noticed within
-// that, and one that isn't is asked twice a minute, unless the server's own `retry:` asked for longer, which it can, up to `maxRetry`.
+// The most it waits after attempts that fail one after another, picked from half of it up, so 15 to 30 s, unless the program's `retry` or the server's is
+// longer, when it's a pick from half of that up. A server that's back is noticed within that, and one that isn't is asked two to four times a minute, unless
+// the server's own `retry:` asked for longer, which it can, up to `maxRetry`.
 let MOST_WAIT = Duration.seconds(30)
 
 // What it waits after a connection: `retry()`, except that a server's `retry:` can't make it less than `LEAST_WAIT`, or than the program's own `retry` if that's
@@ -817,8 +820,8 @@ fn EventStream.usualWait(self): Duration {
   return if said.compare(least) < 0 { least } else { said }
 }
 
-// An attempt that didn't connect, or was answered as busy: the next waits `usualWait()` or `LEAST_WAIT`, whichever is longer, and twice what the last waited if
-// that failed too, up to `MOST_WAIT`, or `usualWait()` if that's longer.
+// An attempt that didn't connect, or was answered as busy: the most the next waits, `failing`, is `usualWait()` or `LEAST_WAIT`, whichever is longer, and twice
+// what it was if the last failed too, up to `MOST_WAIT`, or `usualWait()` if that's longer. `dueFrom` picks what it waits.
 fn EventStream.didntConnect(self) {
   self.due = None
   let usual = self.usualWait()
@@ -829,16 +832,26 @@ fn EventStream.didntConnect(self) {
   self.failing = if next.compare(most) > 0 { most } else { next }
 }
 
-fn EventStream.connect(self): Result<void, EventFailure> {
+// When the next attempt is due, waiting from `now`: at once for the first, and otherwise `usualWait()` after a connection, or after an attempt that failed, a
+// wait picked at random between half of `failing` and all of it, whatever its length. Every client of a server that has gone would otherwise come back at the
+// same instants, as they lost it at the same moment. A `Retry-After` longer than the pick is waited instead.
+fn EventStream.dueFrom(self, now: int): Duration {
   var wait = Duration.nanos(0)
   if self.tried {
-    wait = self.failing ?? self.usualWait()
+    wait = self.usualWait()
+    if let failed = self.failing {
+      wait = Duration.millis(sl_fetch_spread(failed.wholeMillis()))
+    }
     if let asked = self.pause, asked.compare(wait) > 0 { wait = asked }
   }
-  // When it's due is kept until the attempt it's for has connected or failed. A `Cancel` in the middle of the wait leaves the next call the rest of it, and one
-  // in the middle of the attempt has the next call try again at once: it doesn't wait it all again, to be cut short at the same place.
+  return Duration.nanos(if wait.totalNanos() > 9223372036854775807 - now { 9223372036854775807 } else { now + wait.totalNanos() }) // `maxRetry` can be all a Duration holds
+}
+
+fn EventStream.connect(self): Result<void, EventFailure> {
+  // When it's due is kept until the attempt it's for has connected or failed, and picked once. A `Cancel` in the middle of the wait leaves the next call the
+  // rest of it, and one in the middle of the attempt has the next call try again at once: it doesn't wait it all again, to be cut short at the same place.
   let now = $clockNanos()
-  let due = self.due ?? Duration.nanos(if wait.totalNanos() > 9223372036854775807 - now { 9223372036854775807 } else { now + wait.totalNanos() }) // `maxRetry` can be all a Duration holds
+  let due = self.due ?? self.dueFrom(now)
   self.due = Some(due)
   if self.tried { sleep(Duration.nanos(due.totalNanos() - now)) }
   self.tried = true

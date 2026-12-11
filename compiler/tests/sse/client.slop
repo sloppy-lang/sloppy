@@ -299,7 +299,7 @@ test "a server that says `retry: 0` and then goes away isn't asked again as fast
   assert tries.get() < 50
 }
 
-sim test "a server's `retry: 0` waits 100 ms, as the first wait after an attempt that fails does, and once one connects it's back to what the server said" {
+sim test "a server's `retry: 0` waits 100 ms, and an attempt that fails 50 to 100 ms, and once one connects it's back to what the server said" {
   let heads: Channel<string> = Channel.bounded(8)
   let times: Channel<time.Instant> = Channel.bounded(8)
   let busy = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n"
@@ -310,9 +310,27 @@ sim test "a server's `retry: 0` waits 100 ms, as the first wait after an attempt
     assert shown(stream.next()) == "message|b|"
     assert shown(stream.next()) == "message|c|"
     assert stream.retry() == Duration.millis(0) // what the server said, though it waits 100 ms for it
-    assert gapsOf(times, 7) == [100, 100, 200, 400, 100, 100]
+    // After the connections, exactly what the server said, at least 100 ms. After the failures, a pick between half of 100, 200 and 400 ms and all of it.
+    assert inRanges(gapsOf(times, 7), [(100, 100), (50, 100), (100, 200), (200, 400), (100, 100), (50, 100)])
     s.cancel()
   }
+}
+
+// Whether each gap is from the first of its pair to the second, as `(least, most)`.
+test fn inRanges(gaps: List<int>, ranges: List<(int, int)>): bool {
+  if gaps.length != ranges.length { return false }
+  for i in 0..gaps.length {
+    let (least, most) = ranges[i]
+    if gaps[i] < least || gaps[i] > most { return false }
+  }
+  return true
+}
+
+// What it waits at most after the `n`th attempt that failed in a row, from 1, with the default `retry`: 3 s, doubling, up to 30 s.
+test fn mostAfter(n: int): int {
+  var wait = 3000
+  for _ in 1..n { wait = if wait * 2 > 30000 { 30000 } else { wait * 2 } }
+  return wait
 }
 
 // The gaps between `count` connections, in whole milliseconds.
@@ -324,7 +342,7 @@ test fn gapsOf(times: Channel<time.Instant>, count: int): List<int> {
   return gaps.freeze()
 }
 
-sim test "after attempts that fail it waits retry, then twice as long each time, up to 30 s, or retry if that's longer" {
+sim test "after attempts that fail it waits up to retry, then twice that each time, up to 30 s or retry if that's longer, each a pick from half of it" {
   let busy = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n"
   scope s {
     let heads: Channel<string> = Channel.bounded(16)
@@ -333,7 +351,9 @@ sim test "after attempts that fail it waits retry, then twice as long each time,
     let stream = fetch.client().eventStream("http://127.0.0.1:${port}/")
     assert shown(stream.next()) == "message|a|"
     assert shown(stream.next()) == "message|b|"
-    assert gapsOf(times, 9) == [3000, 3000, 6000, 12000, 24000, 30000, 30000, 30000]
+    // 3 s after the connection, as asked, and then picks from 1.5 to 3, 3 to 6, 6 to 12, 12 to 24 and 15 to 30 s.
+    let gaps = gapsOf(times, 9)
+    assert inRanges(gaps, [(3000, 3000), (1500, 3000), (3000, 6000), (6000, 12000), (12000, 24000), (15000, 30000), (15000, 30000), (15000, 30000)])
   }
   scope s {
     let heads: Channel<string> = Channel.bounded(8)
@@ -342,7 +362,7 @@ sim test "after attempts that fail it waits retry, then twice as long each time,
     let stream = fetch.client().eventStream("http://127.0.0.1:${port}/", retry: Duration.seconds(40))
     assert shown(stream.next()) == "message|a|"
     assert shown(stream.next()) == "message|b|"
-    assert gapsOf(times, 4) == [40000, 40000, 40000]
+    assert inRanges(gapsOf(times, 4), [(40000, 40000), (20000, 40000), (20000, 40000)]) // what the program asked for after the connection, and picks after failures
   }
 }
 
@@ -407,9 +427,15 @@ sim test "a Cancel in the middle of a wait leaves the next call the rest of it, 
     while got < 0 && since() < 3600000 {
       if let Ok(Some(_)) = Cancel.after(Duration.seconds(10)).run(() => stream.next()) { got = since() }
     }
-    // Waits of 3, 6, 12, 24 and then 30 s, each over more than one call. It was asked at 0, 3 and 9 s and then never again, as each call began the 12 s again.
-    assert attempts.get() == [0, 3000, 9000, 21000, 45000, 75000, 105000, 135000]
-    assert got == 135000
+    // Waits of up to 3, 6, 12, 24 and then 30 s, many over more than one call. It was asked at 0, 3 and 9 s and then never again, when each call began the
+    // wait of 12 s again.
+    let at = attempts.get()
+    assert at[0] == 0
+    for i in 1..at.length {
+      let gap = at[i] - at[i - 1]
+      assert gap >= mostAfter(i) / 2 && gap <= mostAfter(i)
+    }
+    assert got == at[at.length - 1] && got >= 120000 && got <= 150000
     s.cancel()
   }
 }
@@ -458,6 +484,115 @@ sim test "with maxRetry as long as a Duration can be, a server that asks for all
       let stream = fetch.client().eventStream("http://127.0.0.1:${port}/", maxRetry: Duration.nanos(9223372036854775807))
       // It panicked, as the wait added to the clock was more than a Duration holds.
       assert Cancel.after(Duration.hours(1)).run(() => stream.next()) is Err(_)
+      s.cancel()
+    }
+  }
+}
+
+// A server that answers every connection with a 503, and says when each came, in milliseconds from `began`.
+test fn busyAlways(s: Scope, began: time.Instant, came: Atom<List<int>>): int {
+  let ports: Channel<int> = Channel.bounded(1)
+  s.spawn(() => {
+    let listener = net.listen("127.0.0.1", 0).expect("a free port")
+    ports.send(listener.port)
+    while let Ok(conn) = listener.accept() {
+      came.update(seen => seen.add(time.Now.instant().since(began).wholeMillis()))
+      while let Ok(Some(line)) = conn.readLine() {
+        if line.isEmpty() { break }
+      }
+      let _ = conn.write("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n")
+      conn.close()
+    }
+  })
+  return ports.recv().expect("a port")
+}
+
+test fn gapsIn(at: List<int>): List<int> {
+  let gaps = MutList.empty<int>()
+  for i in 1..at.length { gaps.push(at[i] - at[i - 1]) }
+  return gaps.freeze()
+}
+
+sim test "two streams that lose their server at the same moment don't ask again at the same instants" {
+  let began = time.Now.instant()
+  let first = Atom.new<List<int>>([])
+  let second = Atom.new<List<int>>([])
+  scope s {
+    let one = busyAlways(s, began, first)
+    let other = busyAlways(s, began, second)
+    scope both {
+      both.spawn(() => { let _ = Cancel.after(Duration.seconds(100)).run(() => fetch.client().eventStream("http://127.0.0.1:${one}/").next()) })
+      both.spawn(() => { let _ = Cancel.after(Duration.seconds(100)).run(() => fetch.client().eventStream("http://127.0.0.1:${other}/").next()) })
+    }
+    s.cancel()
+  }
+  // Both are asked at once, and then after waits of up to 3, 6, 12, 24 and 30 s, which every client would make together if they weren't picked.
+  let a = gapsIn(first.get())
+  let b = gapsIn(second.get())
+  assert a.length >= 5 && b.length >= 5
+  var differ = 0
+  for i in 0..5 {
+    assert a[i] >= mostAfter(i + 1) / 2 && a[i] <= mostAfter(i + 1) && b[i] >= mostAfter(i + 1) / 2 && b[i] <= mostAfter(i + 1)
+    if a[i] != b[i] { differ += 1 }
+  }
+  assert differ >= 4
+  print("spread: ${a.take(5)} ${b.take(5)}")
+}
+
+sim test "over many waits the picks cover all of 15 to 30 s, and never leave it" {
+  let began = time.Now.instant()
+  let came = Atom.new<List<int>>([])
+  scope s {
+    let port = busyAlways(s, began, came)
+    let _ = Cancel.after(Duration.hours(1)).run(() => fetch.client().eventStream("http://127.0.0.1:${port}/").next())
+    s.cancel()
+  }
+  // After the fifth attempt that fails, each waits a pick from 15 to 30 s: about 160 of them in an hour. Each fifth of the range has a part of them.
+  let gaps = gapsIn(came.get()).drop(5)
+  assert gaps.length >= 100
+  let fifths = [0, 0, 0, 0, 0].toMut()
+  for gap in gaps {
+    assert gap >= 15000 && gap <= 30000
+    let at = if gap == 30000 { 4 } else { (gap - 15000) / 3000 }
+    fifths[at] = fifths[at] + 1
+  }
+  for n in fifths { assert n >= gaps.length / 20 }
+}
+
+// The most it waits after each of `failures` attempts that fail in a row, after a connection that said to wait `usual` ms: as `didntConnect` doubles it.
+test fn failingAfter(usual: int, failures: int): List<int> {
+  let most = if usual > 30000 { usual } else { 30000 }
+  var wait = if usual < 100 { 100 } else { usual }
+  let out = MutList.empty<int>()
+  for _ in 0..failures {
+    out.push(wait)
+    wait = if wait >= most / 2 { most } else { wait * 2 }
+  }
+  return out.freeze()
+}
+
+sim test "every wait after a failure is a pick from half of it up, however long, and the wait after a connection is what was asked" {
+  let busy = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n"
+  // The program's `retry`, and what the server's `retry:` said, or -1 for nothing, in ms: on both sides of 30 s, where the doubling stops.
+  for (own, said) in [(20000, -1), (30000, -1), (30001, -1), (40000, -1), (3000, 30000), (3000, 30001), (3000, 60000)] {
+    let usual = if said >= 0 { said } else { own }
+    let heads: Channel<string> = Channel.bounded(8)
+    let times: Channel<time.Instant> = Channel.bounded(8)
+    scope s {
+      let field = if said >= 0 { "retry: ${said}\n" } else { "" }
+      let port = raw(s, [events("${field}data: a\n\n"), busy, busy, busy, busy], heads, times)
+      let stream = fetch.client().eventStream("http://127.0.0.1:${port}/", retry: Duration.millis(own))
+      assert shown(stream.next()) == "message|a|"
+      let _ = Cancel.after(Duration.minutes(10)).run(() => stream.next())
+      let gaps = gapsOf(times, 5)
+      let most = failingAfter(usual, 3)
+      assert gaps[0] == usual
+      var picked = 0
+      for i in 0..3 {
+        assert gaps[i + 1] >= most[i] / 2 && gaps[i + 1] <= most[i]
+        if gaps[i + 1] < most[i] { picked += 1 }
+      }
+      assert picked >= 2 // as likely to be the most as any other value, so not three times
       s.cancel()
     }
   }

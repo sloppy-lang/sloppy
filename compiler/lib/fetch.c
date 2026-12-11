@@ -2039,6 +2039,25 @@ void sl_fetch_unlimit(FetchCall *c) {
     if (c->stream) fetch_h2_unlimited(c);
 }
 
+/* For an event stream's waits after attempts that fail: from `ms / 2` to `ms`, each as likely as the next. The pick is from the system's random bytes, a system
+ * call for each, which is nothing next to the wait it's for, and nothing to seed or keep. In a simulated test it's from the test's own generator, so a seed
+ * waits the same each time. Nothing needs it to be unpredictable, only different in each process, so if the system has none to give yet, or none at all, the
+ * clock's nanoseconds will do; and `ms` is far below 2^64, so taking the remainder leans no way that matters. */
+int64_t sl_fetch_spread(int64_t ms) {
+    if (ms <= 0) return 0;
+    uint64_t n = (uint64_t)sl_now_ns();
+#ifdef SL_SIM
+    if (sl_sim_run() != 0) n = sl_sim_draw();
+    else
+#endif
+#if defined(__APPLE__)
+        arc4random_buf(&n, sizeof n);
+#else
+        (void)!getrandom(&n, sizeof n, GRND_NONBLOCK);
+#endif
+    return ms / 2 + (int64_t)(n % (uint64_t)(ms - ms / 2 + 1));
+}
+
 static SlString *stream_over(FetchCall *c) {
     conn_close(c->open);
     c->open = NULL;

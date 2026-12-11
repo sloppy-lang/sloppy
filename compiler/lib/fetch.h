@@ -124,6 +124,7 @@ int64_t sl_fetch_took_ms(FetchCall *c);
 void sl_fetch_stream(FetchCall *c);
 SlString *sl_fetch_next(FetchCall *c);
 void sl_fetch_unlimit(FetchCall *c); /* after `run` of a stream: no more limit on its time */
+int64_t sl_fetch_spread(int64_t ms); /* a number from `ms / 2` to `ms`, picked at random, for spreading an event stream's waits */
 bool sl_fetch_reused(FetchCall *c);
 bool sl_fetch_retried(FetchCall *c);
 /* Before `run`: 0 for HTTP/1.1 whatever the server offers, 1 for HTTP/2 to a server over TLS that chooses it, and 2 for that and HTTP/2 by prior knowledge for
