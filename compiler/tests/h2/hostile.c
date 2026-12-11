@@ -757,6 +757,26 @@ int main(int argc, char **argv) {
         printf("reset %s then status %d\n", reset >= 0 ? h2_error_name((uint32_t)reset) : "none", h.status);
         close(fd);
         return 0;
+    } else if (strcmp(what, "host") == 0) {
+        /* `hostile PORT host AUTHORITY HOST...`: a request with that `:authority`, or none for `-`, and a `host` field for each HOST, then one that's fine. */
+        start(fd, H2_DEFAULT_WINDOW);
+        uint8_t block[1024];
+        size_t n = hpack_encode(&encoder, block, ":method", 7, "GET", 3, HPACK_INDEXED);
+        n += hpack_encode(&encoder, block + n, ":scheme", 7, "http", 4, HPACK_INDEXED);
+        if (argc > 3 && strcmp(argv[3], "-") != 0) n += hpack_encode(&encoder, block + n, ":authority", 10, argv[3], strlen(argv[3]), HPACK_PLAIN);
+        n += hpack_encode(&encoder, block + n, ":path", 5, "/", 1, HPACK_INDEXED);
+        for (int i = 4; i < argc; i++) n += hpack_encode(&encoder, block + n, "host", 4, argv[i], strlen(argv[i]), HPACK_PLAIN);
+        frame(fd, H2_HEADERS, H2_END_HEADERS | H2_END_STREAM, 1, block, n);
+        const Heard first = listen_for(fd, 15, has_status, NULL);
+        request(fd, 3, "GET", "/", true);
+        h = listen_for(fd, 15, has_status, NULL);
+        if (first.reset >= 0) {
+            printf("reset %s then status %d\n", h2_error_name((uint32_t)first.reset), h.status);
+        } else {
+            printf("status %d then %d\n", first.status, h.status);
+        }
+        close(fd);
+        return 0;
     } else if (strcmp(what, "cancelled-writer") == 0) {
         /* An event stream whose task waits for the socket, which this isn't reading, and a big answer whose task waits behind it. The event stream is reset, so
          * its task is cancelled where it waits, and then everything is read: the big answer goes on at once, rather than its task sleeping until its time is up. */

@@ -638,7 +638,14 @@ static void on_field(void *arg, const char *name, size_t name_len, const char *v
         append(&fields->cookies, &fields->cookies_len, &fields->cookies_cap, value, value_len);
         return;
     }
-    if (named(name, name_len, "host")) fields->has_host = true;
+    if (named(name, name_len, "host")) {
+        /* The handler is told one host, and as RFC 9113 8.3.1 has it, a request that names two can't say which. Two `host` fields are refused as over HTTP/1.1. */
+        if (fields->authority && (value_len != fields->authority_len || strncasecmp(value, fields->authority, value_len) != 0)) {
+            fields->wrong = "its `host` isn't its `:authority`";
+            return;
+        }
+        fields->has_host = true;
+    }
     append(&fields->lines, &fields->len, &fields->cap, name, name_len);
     append(&fields->lines, &fields->len, &fields->cap, ": ", 2);
     append(&fields->lines, &fields->len, &fields->cap, value, value_len);

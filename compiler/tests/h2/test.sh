@@ -388,6 +388,15 @@ part_hostile() {
     hostile window-overflow "goaway FLOW_CONTROL_ERROR*" "a window past the most there can be"
     hostile bad-hpack "goaway COMPRESSION_ERROR*" "a header block that can't be decoded"
     hostile no-method "reset PROTOCOL_ERROR then status 200" "a request with no method"
+    hosts() { # what the server should say, what it's checking, then the `:authority` or `-` and each `host`
+        is "$2" "$1" "$(timeout 60 "$work/hostile" "$port" host "${@:3}")"
+    }
+    hosts "reset PROTOCOL_ERROR then status 200" "a request whose host isn't its :authority" public.example internal.example
+    hosts "reset PROTOCOL_ERROR then status 200" "a request whose second host isn't its :authority" public.example public.example internal.example
+    hosts "status 200 then 200" "a request whose host is its :authority" public.example public.example
+    hosts "status 200 then 200" "a request whose host is its :authority in other letters" Public.Example public.example
+    hosts "status 200 then 200" "a request with only a host" - public.example
+    hosts "status 400 then 200" "a request with only two hosts" - public.example public.example
     hostile unread "closed" "a client that reads nothing"
     check "the stream alongside went on through all of it" kill -0 "$alongside"
     events_before=$(grep -c '^data: ' "$work/alongside.out")
