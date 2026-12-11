@@ -345,26 +345,24 @@ fn limitWord(limit: shape.Limit): (string, Value) {
 fn keysOf(types: Types, reserved: List<string>): Map<string, string> {
   let all = types.all()
   let own = shape.ownPackages()
-  let shortest = MutMap.empty<string, int>()
-  let owned = MutMap.empty<string, int>() // and how many of the program's own want it, the caller's keys counted as its own
-  let more = (n: int?) => (n ?? 0) + 1
-  for key in reserved {
-    shortest.put(key, 1)
-    owned.put(key, 1)
-  }
+  // How many want each key: a library's type counts one, and one of the program's own, or a key of the caller's, counts OWN.
+  let wanted = MutMap.empty<string, int>()
+  for key in reserved { wanted.put(key, OWN) }
   for named in all {
     let short = keyOf(named.name, qualified: false)
-    shortest.update(short, more)
-    if isOwn(named.name, own) { owned.update(short, more) }
+    wanted.put(short, (wanted.get(short) ?? 0) + (if isOwn(named.name, own) { OWN } else { 1 }))
   }
   var keys = Map.empty<string, string>()
   for named in all {
     let short = keyOf(named.name, qualified: false)
-    let alone = (shortest.get(short) ?? 0) == 1 || (owned.get(short) ?? 0) == 1 && isOwn(named.name, own)
+    let n = wanted.get(short) ?? 0
+    let alone = n == 1 || n / OWN == 1 && isOwn(named.name, own)
     keys = keys.put(named.name, if alone { short } else { keyOf(named.name, qualified: true) })
   }
   return keys
 }
+
+let OWN = 65536
 
 // Whether a type, by its name, is the program's: what's before its name, and before its arguments, is one of `own`'s packages.
 fn isOwn(name: string, own: List<string>): bool {
