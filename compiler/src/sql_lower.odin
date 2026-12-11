@@ -630,36 +630,40 @@ generate_migrate :: proc(l: ^Lower) {
 		for n, i in names do fmt.sbprintf(b, "%s%s", i > 0 ? ", " : "", each(n))
 		strings.write_string(b, "]")
 	}
-	fmt.sbprintf(&l.decls, "pub fn %s.verifyConstraints(self): Result<void, DbError> {{\n  return $DBX_Constraints(self, %d, ", l.db.name, c.sql_queries)
-	list(&l.decls, l.name_checks, proc(n: ^Sql_Name) -> string {return quoted(n.table_found)})
+	// PostgreSQL's array literals, as literals of the program, so nothing builds them when it runs.
+	array :: proc(names: []^Sql_Name, each: proc(n: ^Sql_Name) -> string) -> string {
+		b := strings.builder_make(context.temp_allocator)
+		strings.write_string(&b, "{")
+		for n, i in names {
+			if i > 0 do strings.write_string(&b, ",")
+			strings.write_byte(&b, '"')
+			for ch in transmute([]byte)each(n) {
+				if ch == '"' || ch == '\\' do strings.write_byte(&b, '\\')
+				strings.write_byte(&b, ch)
+			}
+			strings.write_byte(&b, '"')
+		}
+		strings.write_string(&b, "}")
+		return quoted(strings.to_string(b))
+	}
+	fmt.sbprintf(&l.decls, "pub fn %s.verifyConstraints(self): Result<void, DbError> {{\n  return $DBX_Constraints(self, %d, %s, %s, %s, ", l.db.name, c.sql_queries,
+		array(l.name_checks, proc(n: ^Sql_Name) -> string {return n.table_found}),
+		array(l.name_checks, proc(n: ^Sql_Name) -> string {return n.text}),
+		array(l.name_checks, proc(n: ^Sql_Name) -> string {return n.columns_compared ? "t" : "f"}))
+	list(&l.decls, l.name_checks, proc(n: ^Sql_Name) -> string {return quoted(fmt.tprintf("`%s` is `%s` on `%s`", n.shown, n.text, n.table_found))})
 	strings.write_string(&l.decls, ", ")
-	list(&l.decls, l.name_checks, proc(n: ^Sql_Name) -> string {return quoted(n.text)})
-	strings.write_string(&l.decls, ", ")
+	// What the query says the database has, if it matches.
 	list(&l.decls, l.name_checks, proc(n: ^Sql_Name) -> string {
+		kind: string
 		switch n.kind {
-		case .Primary_Key: return `"a primary key"`
-		case .Unique: return `"a unique key"`
-		case .Foreign_Key: return `"a foreign key"`
-		case .Check: return `"a check"`
+		case .Primary_Key: kind = "a primary key"
+		case .Unique: kind = "a unique key"
+		case .Foreign_Key: kind = "a foreign key"
+		case .Check: kind = "a check"
 		}
-		return `""`
+		if !n.columns_compared do return quoted(kind)
+		return quoted(fmt.tprintf("%s on (%s)", kind, strings.join(n.columns_found, ", ", context.temp_allocator)))
 	})
-	strings.write_string(&l.decls, ", ")
-	list(&l.decls, l.name_checks, proc(n: ^Sql_Name) -> string {
-		if !n.columns_compared do return "None"
-		// In byte order, each after the first after the unit separator, as the query has them.
-		b := strings.builder_make()
-		strings.write_string(&b, "Some(\"")
-		for column, i in n.columns_found {
-			if i > 0 do strings.write_string(&b, "\\u{1f}")
-			text := quoted(column)
-			strings.write_string(&b, text[1:len(text) - 1])
-		}
-		strings.write_string(&b, "\")")
-		return strings.to_string(b)
-	})
-	strings.write_string(&l.decls, ", ")
-	list(&l.decls, l.name_checks, proc(n: ^Sql_Name) -> string {return quoted(n.shown)})
 	strings.write_string(&l.decls, ")\n}\n\n")
 }
 

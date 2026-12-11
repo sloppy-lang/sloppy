@@ -2,38 +2,27 @@
 // `db.verifyConstraints()` does, which `db.migrate()` calls before it commits.
 //
 // Each constraint the program names was named by the compiler from the schema's migrations, by PostgreSQL's rules. This asks the database,
-// in one query, what it has by each name on each table, the table found as the connection finds it, and compares the kind and the columns
-// too. A difference is an `SL006` error that says, for each, what the program expects and what the database has. Either a migration was
+// in one query, what it has by each name on each table, the table found as the connection finds it, in the words the program expects, as
+// `a unique key on (email)`, and compares one string for each name. A difference is an `SL006` error that says, for each, what the program expects and what the database has. Either a migration was
 // run by hand, outside `migrate`, or the compiler worked a name out wrong, which is a bug in it.
-fn $DBX_Constraints(db: Db, id: int, tables: List<string>, names: List<string>, kinds: List<string>, columns: List<string?>, shown: List<string>): Result<void, DbError> {
-  sl_db_param(db, 0, Some($pgArrayText(tables)))
-  sl_db_param(db, 1, Some($pgArrayText(names)))
-  // A row for each name, in order: what it is there, in the words of the error (`!` for no such table, `-` for no such constraint, and a
-  // unique index that isn't a constraint is a unique key), then its columns by name in byte order, each after the unit separator.
-  let rows = sl_db_run(db, id, "select found from (select case when to_regclass(w.t) is null then '!' else coalesce(k.kind, '-') end || coalesce(k.columns, '') as found from unnest($1::text[], $2::text[]) with ordinality as w (t, name, n) left join lateral (select case c.contype when 'p' then 'a primary key' when 'u' then 'a unique key' when 'f' then 'a foreign key' when 'c' then 'a check' when 'x' then 'an exclusion constraint' when 't' then 'a constraint trigger' when 'n' then 'a not-null constraint' else 'a constraint of kind ' || c.contype::text end as kind, (select string_agg(chr(31) || a.attname, '' order by a.attname) from unnest(c.conkey) as e (attnum) join pg_catalog.pg_attribute as a on a.attrelid = c.conrelid and a.attnum = e.attnum) as columns from pg_catalog.pg_constraint as c where c.conrelid = to_regclass(w.t) and c.conname = w.name union all select 'a unique key', (select string_agg(chr(31) || a.attname, '' order by a.attname) from unnest(x.indkey::int2[]) with ordinality as e (attnum, o) join pg_catalog.pg_attribute as a on a.attrelid = x.indrelid and a.attnum = e.attnum where e.o <= x.indnkeyatts) from pg_catalog.pg_index as x join pg_catalog.pg_class as i on i.oid = x.indexrelid where x.indrelid = to_regclass(w.t) and i.relname = w.name and x.indisunique and not exists (select from pg_catalog.pg_constraint as c where c.conindid = x.indexrelid and c.conrelid = x.indrelid) limit 1) as k on true order by w.n) as named", "found", 2, "tt") else {
+fn $DBX_Constraints(db: Db, id: int, tables: string, names: string, compared: string, said: List<string>, expected: List<string>): Result<void, DbError> {
+  // The tables, the names and whether the columns are compared, as PostgreSQL's array literals the compiler writes. Columns aren't compared
+  // for a key on an expression, nor for a check that reads a whole row or what isn't a column. A unique index that isn't a constraint is a
+  // unique key; one a constraint uses, but one a foreign key or a trigger lists, is the constraint's.
+  sl_db_param(db, 0, Some(tables))
+  sl_db_param(db, 1, Some(names))
+  sl_db_param(db, 2, Some(compared))
+  let rows = sl_db_run(db, id, "select found from (select case when to_regclass(w.t) is null then 'no table `' || w.t || '` as this connection finds it' else coalesce(k.kind || case when w.c and k.columns is not null then ' on (' || k.columns || ')' else '' end, 'nothing by that name') end as found from unnest($1::text[], $2::text[], $3::bool[]) with ordinality as w (t, name, c, n) left join lateral (select case c.contype when 'p' then 'a primary key' when 'u' then 'a unique key' when 'f' then 'a foreign key' when 'c' then 'a check' when 'x' then 'an exclusion constraint' when 't' then 'a constraint trigger' when 'n' then 'a not-null constraint' else 'a constraint of kind ' || c.contype::text end as kind, (select string_agg(a.attname, ', ' order by a.attname) from unnest(c.conkey) as e (attnum) join pg_catalog.pg_attribute as a on a.attrelid = c.conrelid and a.attnum = e.attnum) as columns from pg_catalog.pg_constraint as c where c.conrelid = to_regclass(w.t) and c.conname = w.name union all select 'a unique key', (select string_agg(a.attname, ', ' order by a.attname) from unnest(x.indkey::int2[]) with ordinality as e (attnum, o) join pg_catalog.pg_attribute as a on a.attrelid = x.indrelid and a.attnum = e.attnum where e.o <= x.indnkeyatts) from pg_catalog.pg_index as x join pg_catalog.pg_class as i on i.oid = x.indexrelid where x.indrelid = to_regclass(w.t) and i.relname = w.name and x.indisunique and not exists (select from pg_catalog.pg_constraint as c where c.conindid = x.indexrelid and c.conrelid = x.indrelid and c.contype in ('p', 'u', 'x')) limit 1) as k on true order by w.n) as named", "found", 3, "ttt") else {
     return Err($DBX_Error(db))
   }
   defer sl_db_clear(rows)
-  let differ: MutList<string> = MutList.empty()
-  for i, name in names {
-    let said = "`${shown[i]}` is `${name}` on `${tables[i]}`"
-    let found = if i < sl_db_rows(rows) { sl_db_value(rows, i, 0) } else { None }
-    let parts = match found {
-      Some(row) => row.split("\u{1f}")
-      None => ["-"]
-    }
-    if parts[0] == "-" {
-      differ.push("${said}, which this database doesn't have")
-    } else if parts[0] == "!" {
-      differ.push("${said}, and this database has no table `${tables[i]}` as this connection finds it")
-    } else if parts[0] != kinds[i] {
-      differ.push("${said}, which this database has as ${parts[0]}, not ${kinds[i]}")
-    } else if let expected = columns[i] {
-      // Not compared for a key on an expression, nor a check that reads a whole row or what isn't a column.
-      let on = parts.drop(1).join("\u{1f}")
-      if on != expected { differ.push("${said}, which this database has on (${on.replace("\u{1f}", ", ")}), not (${expected.replace("\u{1f}", ", ")})") }
-    }
+  var differ = ""
+  for i, want in expected {
+    let found = (if i < sl_db_rows(rows) { sl_db_value(rows, i, 0) } else { None }) ?? "nothing by that name"
+    if found == want { continue }
+    if differ != "" { differ = "${differ}; " }
+    differ = "${differ}${said[i]}, ${want}, where this database has ${found}"
   }
-  if differ.length == 0 { return Ok() }
-  return Err(DbError { state: "SL006", message: "this program was built to answer violations by the names of constraints this database doesn't match: ${differ.freeze().join("; ")}. A migration run by hand, outside `migrate`, can do that, as can a name the compiler worked out wrong, which is a bug to report. Make the database what its migrations make, or give the constraint a name of its own in a new migration and name it by that in the program." })
+  if differ == "" { return Ok() }
+  return Err(DbError { state: "SL006", message: "this program was built to answer violations by the names of constraints this database doesn't match: ${differ}. A migration run by hand, outside `migrate`, can do that, as can a name the compiler worked out wrong, which is a bug to report. Make the database what its migrations make, or give the constraint a name of its own in a new migration and name it by that in the program." })
 }

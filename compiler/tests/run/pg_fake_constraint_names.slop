@@ -1,7 +1,7 @@
 // What `db.migrate()` does last on PostgreSQL in a program that names constraints, before it commits: it asks the database what it has by
 // each name on each table, and fails with `SL006` for each that isn't there, or is of another kind, or on other columns. `verifyConstraints`
-// does that on its own. Against support/fake_pg.c, whose catalog answers what the test says, a row for each name, in order: its kind there
-// in the error's words, or `-` for none or `!` for no such table, and its columns, each after the unit separator.
+// does that on its own. Against support/fake_pg.c, whose catalog answers what the test says, a row for each name, in order: what the
+// database has by that name in the error's words, as `a unique key on (email)`, `nothing by that name`, or that there's no such table.
 import std/sql { Db, DbError, UniqueViolation }
 
 link "support/fake_pg.c"
@@ -42,22 +42,25 @@ fn main() {
   print(Db.sql { check users (id) }) // expect: users_id_check
   print(Db.sql { unique users users_lower_email }) // expect: users_lower_email
   print(taken(Err(UniqueViolation { constraint: "users_email_key", message: "" }))) // expect: email
-  let u = "\u{1f}"
-  // All there; the index's expression isn't compared.
-  fake_pg_set_constraints("a unique key${u}email\na foreign key${u}team\na check${u}id\na unique key")
+  // All there; the index's expression isn't compared, so the query says only what it is.
+  fake_pg_set_constraints("a unique key on (email)\na foreign key on (team)\na check on (id)\na unique key")
   print(said(db.migrate())) // expect: Ok
   print(said(db.verifyConstraints())) // expect: Ok
   // Missing: numbered, as when another object had the name first.
-  fake_pg_set_constraints("a unique key${u}email\n-\na check${u}id\na unique key")
+  fake_pg_set_constraints("a unique key on (email)\nnothing by that name\na check on (id)\na unique key")
   print(said(db.migrate()))
-  // expect: SL006: this program was built to answer violations by the names of constraints this database doesn't match: `foreign key users (team)` is `users_team_fkey` on `users`, which this database doesn't have. A migration run by hand, outside `migrate`, can do that, as can a name the compiler worked out wrong, which is a bug to report. Make the database what its migrations make, or give the constraint a name of its own in a new migration and name it by that in the program.
+  // expect: SL006: this program was built to answer violations by the names of constraints this database doesn't match: `foreign key users (team)` is `users_team_fkey` on `users`, a foreign key on (team), where this database has nothing by that name. A migration run by hand, outside `migrate`, can do that, as can a name the compiler worked out wrong, which is a bug to report. Make the database what its migrations make, or give the constraint a name of its own in a new migration and name it by that in the program.
   // Of another kind, and on other columns.
-  fake_pg_set_constraints("a check${u}email\na foreign key${u}id${u}team\na check${u}id\na unique key")
+  fake_pg_set_constraints("a check on (email)\na foreign key on (id, team)\na check on (id)\na unique key")
   print(said(db.verifyConstraints()))
-  // expect: SL006: this program was built to answer violations by the names of constraints this database doesn't match: `unique users (email)` is `users_email_key` on `users`, which this database has as a check, not a unique key; `foreign key users (team)` is `users_team_fkey` on `users`, which this database has on (id, team), not (team). A migration run by hand, outside `migrate`, can do that, as can a name the compiler worked out wrong, which is a bug to report. Make the database what its migrations make, or give the constraint a name of its own in a new migration and name it by that in the program.
+  // expect: SL006: this program was built to answer violations by the names of constraints this database doesn't match: `unique users (email)` is `users_email_key` on `users`, a unique key on (email), where this database has a check on (email); `foreign key users (team)` is `users_team_fkey` on `users`, a foreign key on (team), where this database has a foreign key on (id, team). A migration run by hand, outside `migrate`, can do that, as can a name the compiler worked out wrong, which is a bug to report. Make the database what its migrations make, or give the constraint a name of its own in a new migration and name it by that in the program.
   // No table by that name as the connection finds it, as with another `search_path`.
-  fake_pg_set_constraints("!\n!\n!\n!")
-  print("${said(db.migrate()).contains("this database has no table `users` as this connection finds it")}") // expect: true
+  fake_pg_set_constraints("no table `users` as this connection finds it\nno table `users` as this connection finds it\nno table `users` as this connection finds it\nno table `users` as this connection finds it")
+  print("${said(db.migrate()).contains("where this database has no table `users` as this connection finds it")}") // expect: true
+  // Fewer rows than names: the rest are missing.
+  fake_pg_set_constraints("a unique key on (email)\na foreign key on (team)")
+  print(said(db.verifyConstraints()))
+  // expect: SL006: this program was built to answer violations by the names of constraints this database doesn't match: `check users (id)` is `users_id_check` on `users`, a check on (id), where this database has nothing by that name; `unique users users_lower_email` is `users_lower_email` on `users`, a unique key, where this database has nothing by that name. A migration run by hand, outside `migrate`, can do that, as can a name the compiler worked out wrong, which is a bug to report. Make the database what its migrations make, or give the constraint a name of its own in a new migration and name it by that in the program.
   // No answer at all.
   fake_pg_set_constraints("")
   print("${db.migrate().isErr()}") // expect: true
