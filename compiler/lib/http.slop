@@ -2138,7 +2138,7 @@ fn answerPreflight(routes: List<Route>, request: Request): Response {
     if route.policy.cors is Some(_) && !methods.contains(route.method) { methods = methods.add(route.method) }
   }
   if request.header("Origin") == None || asked.isEmpty() { return Response { status: .NoContent, headers: HeaderLines(""), body: "", bytes: None }.header("Allow", all.join(", ")) }
-  let cors = chosen else { return forbidden("a page on another site can't send `${asked}` here") }
+  let cors = chosen else { return forbidden("a page on another site can't send that method here") }
   return cors.preflight(request, methods)
 }
 
@@ -2146,14 +2146,14 @@ fn answerPreflight(routes: List<Route>, request: Request): Response {
 fn preflightFor(cors: CorsRules, request: Request, routeMethods: List<string>): Response {
   let origin = request.header("Origin") ?? ""
   var methods = routeMethods
-  if !cors.any && !corsListed(cors, origin) { return forbidden("pages on `${origin}` can't send requests here") }
+  if !cors.any && !corsListed(cors, origin) { return forbidden("pages on that origin can't send requests here") }
   var names = List.empty<string>()
   if let wanted = request.header("Access-Control-Request-Headers") {
     for each in wanted.split(",") {
       let name = each.trim(ascii: true).lower(ascii: true)
       if name.isEmpty() { continue }
       let safe = ["accept", "accept-language", "content-language", "content-type"].contains(name)
-      if !safe && !cors.headers.contains(name) { return forbidden("a page on another site can't send the header `${name}` here") }
+      if !safe && !cors.headers.contains(name) { return forbidden("a page on another site can't send that header here") }
       names = names.add(name)
     }
   }
