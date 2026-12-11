@@ -1,8 +1,8 @@
 import std/sql { Db, DbError, UniqueViolation }
 
 // On SQLite, a `before` trigger can skip the row with `raise(ignore)`, so on a table with one an `insert ... returning` may give no row.
-// One for an update that writes rows can delete the row being updated, which the update then skips, or change it, which SQLite reads
-// again for `returning`, but for the columns the `set` assigns.
+// One for an update that writes rows, or inserts them where another trigger can, can delete the row being updated, which the update then
+// skips, or change it, which SQLite reads again for `returning`, but for the columns the `set` assigns.
 schema sqlite {
   create table invites (id integer primary key, email text not null unique, kind text not null);
   create trigger invites_closed /* after a while */ before insert on invites when new.kind = 'closed' begin select raise(/* quietly */ ignore); end;
@@ -11,6 +11,10 @@ schema sqlite {
   create trigger notes_gone before update on notes when new.n = 9 begin delete from notes where id = old.id; end;
   create trigger notes_cleared before update on notes when new.n = 8 begin update notes set note = null where id = old.id; end;
   create table drafts (id integer primary key, kind text not null);
+  create table logged (id integer primary key, note text, n int not null default 0);
+  create table logged_log (lid int);
+  create trigger logged_logged before update on logged begin insert into logged_log values (old.id); end;
+  create trigger logged_log_clears after insert on logged_log begin update logged set note = null where id = new.lid; end;
   create temp trigger drafts_skipped before insert on main.drafts when new.kind = 'skip' begin select raise(ignore); end;
 }
 
@@ -34,6 +38,11 @@ fn replaced(db: Db, email: string, kind: string) {
   return db.sql { insert or replace into invites (email, kind) values (${email}, ${kind}) returning id }
 }
 
+// Its trigger only inserts, but that insert's own trigger changes the row.
+fn relog(db: Db, id: int, n: int) {
+  return db.sql { update logged set n = ${n} where id = ${id} and note is not null returning note }
+}
+
 fn draft(db: Db, kind: string) {
   return db.sql { insert into drafts (kind) values (${kind}) returning id }
 }
@@ -52,6 +61,8 @@ fn main(): Result<void, UniqueViolation | DbError> {
   print(debug(try renumber(db, 1, 8))) // expect: Some(None)
   print(debug(try renumber(db, 2, 7))) // expect: Some(Some("two"))
   print(debug(try renote(db, 2, 9))) // expect: None
+  try db.sql { insert into logged (id, note) values (1, 'one') }
+  print(debug(try relog(db, 1, 1))) // expect: Some(None)
   print(debug(try draft(db, "skip"))) // expect: None
   print(debug(try draft(db, "keep"))) // expect: Some(1)
   return Ok()

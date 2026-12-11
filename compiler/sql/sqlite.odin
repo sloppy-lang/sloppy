@@ -827,17 +827,24 @@ sqlite_fill_catalog :: proc(s: ^Sqlite, cat: ^Catalog) {
 	// with `raise(ignore)` can skip the row. One for an update that writes rows can delete the row being updated, which the update then
 	// skips, or change it, and SQLite reads it again for `returning`, but for the columns the `set` assigns. One that writes can't skip an
 	// insert or change what it writes. A temporary one is in `sqlite_temp_schema`.
-	triggers := query_rows(s, "select name, tbl_name, sql from sqlite_schema where type = 'trigger' and sql is not null union all select name, tbl_name, sql from sqlite_temp_schema where type = 'trigger' and sql is not null")
-	for next_row(triggers) {
-		r := cat.relations[rel_key("public", lower(cell(triggers, 1)))]
-		text := lower(cell(triggers, 2))
+	Trigger :: struct {
+		name, table, text: string,
+	}
+	triggers := make([dynamic]Trigger, context.temp_allocator)
+	rows := query_rows(s, "select name, tbl_name, sql from sqlite_schema where type = 'trigger' and sql is not null union all select name, tbl_name, sql from sqlite_temp_schema where type = 'trigger' and sql is not null")
+	for next_row(rows) do append(&triggers, Trigger{cell(rows, 0), lower(cell(rows, 1)), lower(cell(rows, 2))})
+	for trigger in triggers {
+		r := cat.relations[rel_key("public", trigger.table)]
 		if r == nil do continue
+		text := trigger.text
 		body := text[max(strings.index(text, "begin"), 0):]
-		writes := strings.contains(body, "update") || strings.contains(body, "delete") || strings.contains(body, "replace")
+		// An `insert` changes no row there was, but it can fire a trigger of the table it writes that does, the row being updated among
+		// them, so with any other trigger it's a write too.
+		writes := strings.contains(body, "update") || strings.contains(body, "delete") || strings.contains(body, "replace") || len(triggers) > 1 && strings.contains(body, "insert")
 		events := before_trigger_events(text)
 		if !strings.contains(text, "ignore") do events &= writes ? BEFORE_UPDATE : 0
 		if events != 0 {
-			append(&r.before_triggers, Before_Trigger{name = cell(triggers, 0), events = events, writes = writes})
+			append(&r.before_triggers, Before_Trigger{name = trigger.name, events = events, writes = writes})
 			cat.before_triggers = true
 		}
 	}
