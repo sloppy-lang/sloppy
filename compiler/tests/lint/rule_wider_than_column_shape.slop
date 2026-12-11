@@ -1,0 +1,184 @@
+import std/sql { Db, DbError }
+import std/decimal { Decimal }
+
+// `rule-wider-than-column` says what a column can't hold of a type's rule only where a parameter of the type is written to it as it is. A
+// column that's only read, a view's, one nothing writes, a value SQL makes fit, a value the program keeps from the statement in SQL, and a column
+// whose type the schema may have changed where it can't be followed, say nothing. One value the build knows is said only if the column can't hold
+// it. rule_wider_than_column.slop has what's said.
+schema {
+  create schema app;
+  create schema s;
+  create table notes (id int primary key, body varchar(5), rate numeric(5, 2), small int2);
+  create table if not exists notes (id int primary key, body varchar(1));
+  create view short_notes as select id, body, small from notes;
+  create table ids (id int generated always as identity primary key, n int);
+  create table widened (id int primary key, body varchar(5));
+  create function widen() returns void language sql as $$ alter table widened alter column body type varchar(1000) $$;
+  do $$ begin alter table notes alter column small type int8; end $$;
+  select widen();
+  -- A function the schema declares, run by statements other than a `select`, which could widen what's made before it.
+  create table called (id int primary key, code varchar(5));
+  create function stretch(name text) returns int language plpgsql as $$ begin execute 'alter table called alter column code type varchar(100)'; return 1; end $$;
+  create table log (id int primary key);
+  insert into log (id) values (stretch('l'));
+  -- And a `rollback`, which undoes what the catalog has kept.
+  create table undone (id int primary key, code varchar(100));
+  begin;
+  alter table undone alter column code type varchar(5);
+  rollback;
+  -- A trigger, which an `insert` that calls nothing runs.
+  create table fired (id int primary key, code varchar(5));
+  create function widening() returns trigger language plpgsql as $$ begin alter table fired alter column code type varchar(100); return new; end $$;
+  create trigger widening before insert on log for each row execute function widening();
+  insert into log (id) values (2);
+  create table later (id int primary key, body varchar(5)); -- // related: is made `varchar(5)` here
+  create domain s.tag as varchar(50);
+  create domain tag as varchar(5);
+  create table tagged (id int primary key, t s.tag);
+  create table app.orders (id int primary key, "order" varchar(5), "Mixed" varchar(5)); -- // related: is made `varchar(5)` here // related: is made `varchar(5)` here
+  create table users (code varchar(10) primary key);
+  create table visits (id int primary key, user_code varchar(5) references users (code)); -- // related: is made `varchar(5)` here
+  create table shortened (id int primary key, code varchar(5));
+  create table guarded (id int primary key, a varchar(5), b varchar(5), c varchar(5), d varchar(5));
+  create table known (id int primary key, a varchar(5), b varchar(5), c varchar(5), d varchar(5), e varchar(5), f varchar(5), g varchar(5), n int2, m numeric(5, 2), h int2, i int2, j int2, k varchar(5), l varchar(5), o varchar(5)); -- // related: is made `varchar(5)` here // related: is made `varchar(5)` here // related: is made `varchar(5)` here // related: is made `varchar(5)` here // related: is made `varchar(5)` here // related: is made `int2` here // related: is made `numeric(5, 2)` here // related: is made `int2` here // related: is made `varchar(5)` here
+  -- A table's columns from its parent, and a partition's, are widened with the parent's.
+  create table parent (id int primary key, code varchar(5));
+  create table child () inherits (parent);
+  create table whole (id int, code varchar(5)) partition by list (id);
+  create table part1 partition of whole for values in (1);
+  create table piece (id int, code varchar(5));
+  alter table whole attach partition piece for values in (2);
+  create table base (id int, code varchar(5));
+  create table joined (id int, code varchar(5));
+  alter table joined inherit base;
+  alter table parent alter column code type varchar(100);
+  alter table whole alter column code type varchar(100);
+  alter table base alter column code type varchar(100);
+}
+
+type Body(string) where self.length <= 10 // related: the rule // related: the rule // related: the rule // related: the rule // related: the rule // related: the rule
+type Rate(Decimal) where self >= 0 && self <= 1 && self.scale <= 4
+type Small(int) where self >= 0 && self <= 40000
+type Id(int) where self >= 1 && self <= 9_999_999_999
+type Tag(string) where self.length <= 50
+type Code(string) where self.length <= 10 // related: the rule // related: the rule
+// Written as what its `marshal` gives, which the rule says nothing of.
+type Shortened(string): Marshal<string> where self.length == 10
+fn Shortened.marshal(self): string { return self.value.slice(0, to: 5) }
+fn Shortened.unmarshal(s: string): Result<Shortened, Error> { return Shortened("${s}${s}").mapErr((e) => Error("${e}")) }
+
+column notes.body: Body
+column notes.rate: Rate
+column notes.small: Small
+column short_notes.body: Body
+column ids.id: Id
+column widened.body: Body
+column later.body: Body // related: bound to `Body` here
+column tagged.t: Tag
+column app.orders.order: Code // related: bound to `Code` here
+column app.orders.Mixed: Body // related: bound to `Body` here
+column users.code: Code // related: `visits.user_code` is a `Code` through its foreign key to `users.code`, bound here
+column shortened.code: Shortened
+column guarded.a: Body
+column guarded.b: Body
+column guarded.c: Body
+column guarded.d: Body
+column known.a: Body
+column known.b: Body
+column known.c: Body // related: bound to `Body` here
+column known.d: Body // related: bound to `Body` here
+column known.e: Body // related: bound to `Body` here
+column known.f: Body // related: bound to `Body` here
+column known.g: Body // related: bound to `Body` here
+column known.n: Small // related: bound to `Small` here
+column known.m: Rate // related: bound to `Rate` here
+column known.h: Small
+column known.i: Small
+column known.j: Small // related: bound to `Small` here
+column known.k: Body
+column known.l: Body // related: bound to `Body` here
+column known.o: Body
+column fired.code: Body
+column child.code: Body
+column part1.code: Body
+column piece.code: Body
+column joined.code: Body
+column called.code: Body
+column undone.code: Body
+
+let SHORT = Body("ab")
+let LONG = Body("abcdefghij")
+let MOST = 32767
+let NAME = "abc"
+let HEX = Small(0x7fff)
+let code = Body("abcdefghij")
+
+// Read, and never written.
+fn bodies(db: Db): Result<List<Body?>, DbError> { return db.sql { select body from notes } }
+fn shortBodies(db: Db): Result<List<Body?>, DbError> { return db.sql { select body from short_notes } }
+fn ids(db: Db): Result<List<Id>, DbError> { return db.sql { select id from ids } }
+fn addId(db: Db) { return db.sql { insert into ids (n) values (1) } }
+fn byId(db: Db, id: Id): Result<Option<i32?>, DbError> { return db.sql { select n from ids where id = ${id} } }
+
+// Made to fit by SQL, or by a cast that cuts it.
+fn cut(db: Db, x: Body) { return db.sql { insert into notes (id, body) values (1, left(${x.value}, 5)) } }
+fn cast(db: Db, x: Body) { return db.sql { update notes set body = ${x}::varchar(5) where id = 1 } }
+fn rounded(db: Db, x: Rate) { return db.sql { insert into notes (id, rate) values (1, round(${x.value}, 2)) } }
+
+fn shortened(db: Db, x: Shortened) { return db.sql { insert into shortened (id, code) values (1, ${x}) } }
+
+// Used in the statement other than as what's written, where SQL can keep a value from being written, and one value the build knows.
+fn guarded(db: Db, x: Body) { return db.sql { update guarded set a = ${x} where char_length(${x}) <= 5 } }
+fn guardedValue(db: Db, x: Body) { return db.sql { insert into guarded (id, b) select 1, ${x} where char_length(${x.value}) <= 5 } }
+fn known(db: Db) { return db.sql { insert into guarded (id, c) values (1, ${Body("abc")}) } }
+fn constant(db: Db) { return db.sql { insert into guarded (id, d) values (1, ${SHORT}) } }
+
+// Changed where it can't be followed: by a function the schema calls, and by a `do` block.
+fn widened(db: Db, x: Body) { return db.sql { insert into widened (id, body) values (1, ${x}) } }
+fn small(db: Db, x: Small) { return db.sql { insert into notes (id, small) values (1, ${x}) } }
+// Made after them, so it's known.
+fn later(db: Db, x: Body) { return db.sql { insert into later (id, body) values (1, ${x}) } } // lint: `later.body` can't hold every `Body` written to it
+// Two domains named `tag`, which the catalog can't tell apart.
+fn tagged(db: Db, x: Tag) { return db.sql { insert into tagged (id, t) values (1, ${x}) } }
+
+// A table in a schema, and columns SQL has to quote, as the help writes them.
+fn order(db: Db, x: Code) { return db.sql { insert into app.orders (id, "order") values (1, ${x}) } } // lint: `app.orders."order"` can't hold every `Code`
+fn mixed(db: Db, x: Body) { return db.sql { update app.orders set "Mixed" = ${x} where id = 1 } } // lint: `app.orders."Mixed"` can't hold every `Body`
+// A column bound through its foreign key, which is narrower than the column it refers to.
+fn visit(db: Db, x: Code) { return db.sql { insert into visits (id, user_code) values (1, ${x}) } } // lint: `visits.user_code` can't hold every `Code` written to it: `"aaaaaa"` (6 characters)
+
+// One value the build knows: said if the column can't hold it, with what it is, and not if it can, nor what calls do.
+fn next(): Body { return LONG }
+fn pick(n: int): Body { return LONG }
+type Holder = { body: Body }
+fn Holder.current(self): Body { return self.body }
+fn knownLong(db: Db) { return db.sql { insert into known (id, a) values (1, ${Body("abc")}) } }
+fn knownShort(db: Db) { return db.sql { insert into known (id, b) values (1, ${SHORT}) } }
+fn knownTooLong(db: Db) { return db.sql { insert into known (id, c) values (1, ${LONG}) } } // lint: `known.c` can't hold the `Body` written to it here: `"abcdefghij"` (10 characters), and `varchar(5)` holds at most 5 characters
+fn written(db: Db) { return db.sql { insert into known (id, d) values (1, ${Body("abcdefg")}) } } // lint: `"abcdefg"` (7 characters), and `varchar(5)` holds at most 5 characters
+fn called(db: Db) { return db.sql { insert into known (id, e) values (1, ${next()}) } } // lint: `known.e` can't hold every `Body` written to it
+fn calledWith(db: Db) { return db.sql { insert into known (id, f) values (1, ${pick(3)}) } } // lint: `known.f` can't hold every `Body` written to it
+fn method(db: Db, h: Holder) { return db.sql { insert into known (id, g) values (1, ${h.current()}) } } // lint: `known.g` can't hold every `Body` written to it
+fn number(db: Db) { return db.sql { insert into known (id, n) values (1, ${Small(40000)}) } } // lint: `known.n` can't hold the `Small` written to it here: `40000`, and `int2` holds at most 32767
+fn place(db: Db) { return db.sql { insert into known (id, m) values (1, ${Rate(0.125)}) } } // lint: `known.m` can't hold the `Rate` written to it here: `0.125` has more than 2 places, which `numeric(5, 2)` doesn't hold Write one the column holds.
+// Read through what's written out: a hexadecimal, arithmetic of whole numbers, a constant.
+fn hex(db: Db) { return db.sql { update known set h = ${Small(0x7fff)}, i = ${HEX} } }
+fn sum(db: Db) { return db.sql { update known set i = ${Small(30000 + 2767)}, j = ${Small(MOST + 1)} } } // lint: `known.j` can't hold the `Small` written to it here: `32768`, and `int2` holds at most 32767
+fn name(db: Db) { return db.sql { update known set k = ${Body(NAME)} } }
+// A parameter named as a constant is any value, and a `let` of the name is said nothing of, as which is meant isn't known here.
+fn shadowed(db: Db, code: Body) { return db.sql { update known set l = ${code} } } // lint: `known.l` can't hold every `Body` written to it
+fn local(db: Db) {
+  let code = Body("abc")
+  return db.sql { update known set o = ${code} }
+}
+
+// Widened through a parent, by a function the schema declares, by a trigger, or undone by a `rollback`.
+fn child(db: Db, x: Body) { return db.sql { insert into child (id, code) values (1, ${x}) } }
+fn part(db: Db, x: Body) { return db.sql { insert into part1 (id, code) values (1, ${x}) } }
+fn piece(db: Db, x: Body) { return db.sql { insert into piece (id, code) values (2, ${x}) } }
+fn joined(db: Db, x: Body) { return db.sql { insert into joined (id, code) values (1, ${x}) } }
+fn called2(db: Db, x: Body) { return db.sql { insert into called (id, code) values (1, ${x}) } }
+fn undone(db: Db, x: Body) { return db.sql { insert into undone (id, code) values (1, ${x}) } }
+fn fired(db: Db, x: Body) { return db.sql { insert into fired (id, code) values (1, ${x}) } }
+
+fn main() {}

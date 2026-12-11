@@ -115,7 +115,19 @@ Analysis :: struct {
 	// An `update`'s: the columns of its table that its own `where` says aren't NULL in any row it changes, as `home is not null` and
 	// `home = $1` do, which is what a `select` with that `where` reads as never NULL. One side of an `or` says nothing.
 	where_not_null: []string,
+	// Each parameter written to a column as it is, with no function or cast around it, so the column gets what the program sends, when
+	// `keep_writes` is set: `sloppy lint` holds what such a column can take against the rule of the type bound to it (see `column_rule.odin`).
+	writes:      []Write,
 }
+
+Write :: struct {
+	param:    int, // 1-based
+	relation: ^Relation,
+	column:   ^Column,
+}
+
+// Whether `Analysis.writes` is kept, which only `sloppy lint` and the editor read.
+keep_writes: bool
 
 // A change lowering makes to a SQLite statement before it's sent, for a `Decimal`: `sum` made exact, `collate decimal` after what's ordered, a number
 // made text. From `at` to `end` becomes `pieces`, in turn. Each is text, or the statement's own from `from` to `to`, with any edit inside that made too.
@@ -251,6 +263,7 @@ Analyzer :: struct {
 	money_quiet: int,
 	lints:       [dynamic]Lint,
 	where_not_null: [dynamic]string, // see `Analysis`
+	writes:      [dynamic]Write, // see `Analysis`
 	// A query of the program's, whose use of the session's time zone time's rules check, as against a view in its schema, whose migration can't
 	// change once it's run. See time.odin.
 	own:         bool,
@@ -299,6 +312,7 @@ analyze_stmt :: proc(cat: ^Catalog, stmt: json.Value, text := "", pairs: []Money
 		clear(&a.edits)
 		clear(&a.lints)
 		clear(&a.where_not_null)
+		clear(&a.writes)
 		clear(&a.money_stack)
 		a.money_quiet = 0
 		a.decimal_refused = false
@@ -353,6 +367,7 @@ analyze_stmt :: proc(cat: ^Catalog, stmt: json.Value, text := "", pairs: []Money
 		decimal_refused = a.decimal_refused,
 		lints = a.lints[:],
 		where_not_null = a.where_not_null[:],
+		writes = a.writes[:],
 	}
 }
 
@@ -645,6 +660,29 @@ hold_to :: proc(a: ^Analyzer, p: ^Param, name: string, column: ^Column, array: b
 	// The message's own "`" ends it.
 	p.numeric_kind = fmt.aprintf("%s`: it's held to the places of `%s` and the digits before the point of `%s", kind, p.places_of, p.digits_of)
 	p.precision, p.scale = digits + places, places
+}
+
+// A parameter written to a column as it is, `$1` and not `left($1, 5)` or `$1::varchar(5)`, which SQL makes fit. See `Analysis.writes`.
+@(private = "file")
+written_as_is :: proc(a: ^Analyzer, value: json.Value, column: ^Column, relation: ^Relation) {
+	if !keep_writes do return
+	kind, body := node(value)
+	if kind != "ParamRef" do return
+	if number := int(int_of(body, "number")); number > 0 do append(&a.writes, Write{number, relation, column})
+}
+
+// Whether one of a `select`'s targets is a `*`, which can stand for any number of its columns, so the targets after it aren't the columns of the same place.
+@(private = "file")
+any_star :: proc(targets: []json.Value) -> bool {
+	for each in targets {
+		_, target := node(each)
+		kind, val := node(field(target, "val"))
+		steps: []json.Value
+		if kind == "ColumnRef" do steps = as_list(field(val, "fields"))
+		if kind == "A_Indirection" do steps = as_list(field(val, "indirection"))
+		for step in steps do if step_kind, _ := node(step); step_kind == "A_Star" do return true
+	}
+	return false
 }
 
 // What a parameter's `numeric(p,s)` column is declared as, for a message: an array's with `[]`.
@@ -3299,6 +3337,13 @@ analyze_insert :: proc(a: ^Analyzer, body: json.Value) -> Select_Out {
 				origin := strings.concatenate({relation.schema, ".", relation.name, ".", target.name})
 				set_param(a, Val{param = param}, target.type, target.origin != "" ? target.origin : origin)
 				written_numeric(a, Val{param = param}, target, relation)
+				// `insert ... select $1`; a row of `values` is each its own, below.
+				if keep_writes && !has(source_body, "valuesLists") {
+					if targets := as_list(field(source_body, "targetList")); len(targets) == len(written.cols) && !any_star(targets[:i]) {
+						_, each := node(targets[i])
+						written_as_is(a, field(each, "val"), target, relation)
+					}
+				}
 				if !target.not_null do allow_null(a, Val{param = param})
 				allow_null_elements(a, Val{param = param}, relation, target)
 			} else if column.nullable && target.not_null {
@@ -3324,6 +3369,7 @@ analyze_insert :: proc(a: ^Analyzer, body: json.Value) -> Select_Out {
 						v := Val{param = int(int_of(p, "number"))}
 						set_param(a, v, target.type, origin)
 						written_numeric(a, v, target, relation)
+						written_as_is(a, item, target, relation)
 						if !target.not_null do allow_null(a, v)
 						allow_null_elements(a, v, relation, target)
 					} else if kind == "A_Const" && flag_of(p, "isnull") && never_null(a, target, has(body, "onConflictClause")) {
@@ -3416,6 +3462,7 @@ analyze_insert :: proc(a: ^Analyzer, body: json.Value) -> Select_Out {
 				v := expr(a, field(target, "val"), column.type)
 				set_param(a, v, column.type, strings.concatenate({relation.schema, ".", relation.name, ".", name}))
 				written_numeric(a, v, column, relation)
+				written_as_is(a, field(target, "val"), column, relation)
 				time_written(a, v, column)
 				if !column.not_null do allow_null(a, v)
 				allow_null_elements(a, v, relation, column)
@@ -3527,6 +3574,7 @@ assignments :: proc(a: ^Analyzer, relation: ^Relation, rel: ^Rel_Ref, targets: j
 					v := expr(a, args[number - 1], column.type)
 					set_param(a, v, column.type, strings.concatenate({relation.schema, ".", relation.name, ".", name}))
 					written_numeric(a, v, column, relation)
+					written_as_is(a, args[number - 1], column, relation)
 					time_written(a, v, column)
 					if !column.not_null do allow_null(a, v)
 					allow_null_elements(a, v, relation, column)
@@ -3537,6 +3585,7 @@ assignments :: proc(a: ^Analyzer, relation: ^Relation, rel: ^Rel_Ref, targets: j
 		v := expr(a, value, column.type)
 		set_param(a, v, column.type, strings.concatenate({relation.schema, ".", relation.name, ".", name}))
 		written_numeric(a, v, column, relation)
+		written_as_is(a, value, column, relation)
 		time_written(a, v, column)
 		if !column.not_null do allow_null(a, v)
 		allow_null_elements(a, v, relation, column)
@@ -3663,6 +3712,7 @@ merge_insert :: proc(a: ^Analyzer, relation: ^Relation, clause: json.Value, loca
 		v := expr(a, value, target.type)
 		set_param(a, v, target.type, strings.concatenate({relation.schema, ".", relation.name, ".", target.name}))
 		written_numeric(a, v, target, relation)
+		written_as_is(a, value, target, relation)
 		time_written(a, v, target)
 		if !target.not_null do allow_null(a, v)
 		allow_null_elements(a, v, relation, target)

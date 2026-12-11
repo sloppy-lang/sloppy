@@ -1,0 +1,33 @@
+import std/sql { Db }
+
+// `rule-wider-than-column` in a package with more than one database, where each query is lowered against each and is on one: what's found is
+// said for the database the query is on. `t` is a `varchar(5)` in `Narrow` and SQLite's `Lite`, which holds any length, and wider elsewhere.
+schema {
+  create table t (id int primary key, code varchar(100));
+  create table u (id int primary key, code varchar(5)); -- // related: `u.code` is made `varchar(5)` here
+}
+schema Narrow {
+  create table t (id int primary key, code varchar(5)); -- // related: `t.code` is made `varchar(5)` here
+}
+schema Wide {
+  create table t (id int primary key, code varchar(100));
+}
+schema Lite sqlite {
+  create table t (id integer primary key, code varchar(5));
+}
+
+type Code(string) where self.length <= 10 // related: the rule // related: the rule
+
+column t.code: Code
+column u.code: Code // related: bound to `Code` here
+column t.code in Narrow: Code // related: bound to `Code` here
+column t.code in Wide: Code
+column t.code in Lite: Code
+
+fn wide(db: Wide, x: Code) { return db.sql { insert into t (id, code) values (1, ${x}) } }
+fn lite(db: Lite, x: Code) { return db.sql { insert into t (id, code) values (1, ${x}) } }
+fn first(db: Db, x: Code) { return db.sql { insert into t (id, code) values (1, ${x}) } }
+fn readNarrow(db: Narrow, x: Code) { return db.sql { select id from t where code = ${x} } }
+fn narrow(db: Narrow, x: Code) { return db.sql { update t set code = ${x} } } // lint: `t.code` can't hold every `Code` written to it: `"aaaaaa"` (6 characters)
+fn own(db: Db, x: Code) { return db.sql { update u set code = ${x} } } // lint: `u.code` can't hold every `Code` written to it
+fn main() {}

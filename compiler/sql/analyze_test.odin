@@ -909,3 +909,31 @@ an_inherited_columns_type_changes_with_its_parents :: proc(t: ^testing.T) {
 	got := analyze(cat, "select n from piece")
 	testing.expectf(t, len(got.errors) == 0 && len(got.columns) == 1 && got.columns[0].type == "int8", "%v %v", got.errors, got.columns)
 }
+
+// A parameter written to a column as it is, and not inside a function or a cast that SQL makes it fit with, nor one only compared, as
+// `sloppy lint` keeps them.
+@(test)
+a_parameter_written_as_it_is_is_kept_with_its_column :: proc(t: ^testing.T) {
+	keep_writes = true
+	defer keep_writes = false
+	cat := load_builtin(.Postgres)
+	errors := apply_schema(cat, `create table notes (id int primary key, a varchar(5), b varchar(5), c varchar(5), d varchar(5));`)
+	testing.expectf(t, len(errors) == 0, "%v", errors)
+	for each in ([]struct {
+		query:   string,
+		written: []string,
+	}{
+		{"insert into notes (id, a, b, c) values ($1, $2, left($3, 5), $4::varchar(5))", {"id", "a"}},
+		{"insert into notes (id, a) values ($1, $2), ($3, $4)", {"id", "a", "id", "a"}},
+		{"update notes set a = $1, b = upper($2) where c = $3", {"a"}},
+		{"insert into notes (id, d) select $1, $2", {"id", "d"}},
+		{"insert into notes (id) values ($1) on conflict (id) do update set b = $2, c = excluded.c", {"id", "b"}},
+		{"select a from notes where b = $1", {}},
+	}) {
+		got := analyze(cat, each.query)
+		testing.expectf(t, len(got.errors) == 0, "%s: %v", each.query, got.errors)
+		names := make([dynamic]string, context.temp_allocator)
+		for w in got.writes do append(&names, w.column.name)
+		testing.expectf(t, slice.equal(names[:], each.written), "%s writes %v as they are, and %v was wanted", each.query, names, each.written)
+	}
+}

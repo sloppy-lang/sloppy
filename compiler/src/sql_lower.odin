@@ -10,6 +10,7 @@ import "core:path/filepath"
 import "core:slice"
 import "core:strconv"
 import "core:strings"
+import "core:unicode/utf8"
 
 import sql "../sql"
 
@@ -55,6 +56,8 @@ Lower_Shared :: struct {
 	json_set_helpers: [sql.Dialect]bool, // and for a change of a record inside it, into a column of JSON, on each engine
 	clears:    map[string]string, // a type to the function that turns a `NestedChange`'s `Clear` into a change that sets it to `None`
 	made_for:  map[string]^Sql_Query, // what's made for a `set ${...}` that checking settles, by the name of each function, to the query it's for
+	// For `sloppy lint`: what's found of a type with a rule and a column a parameter of it is written to, on one database, by `writes_fit_rules`.
+	rules_said: map[string]Column_Rule_Said,
 }
 
 @(private = "file")
@@ -95,6 +98,17 @@ Lower :: struct {
 	form_can_fail: map[string]bool,
 	library_parts: []^Library_Part, // what libraries make in the database that its schema names, as `money_currency`
 	library_scripts: []Library_Script, // and each library's script of them, which `db.migrate()` runs first
+	// For `sloppy lint`: where each `column` line binding a type with a rule is, by the column it binds; the column a foreign key takes its type
+	// from, by the column the key is on; and each script the catalog has read, by its number there.
+	bound_at: map[string]Pos_Range,
+	bound_through: map[string]string,
+	scripts: map[int]Schema_Script,
+}
+
+@(private = "file")
+Pos_Range :: struct {
+	pos: Pos,
+	end: int,
 }
 
 // What `sloppy lint` says of a query, which is known when it's lowered, and said only if a lint is asked for.
@@ -105,6 +119,12 @@ Sql_Lint :: struct {
 	message: string,
 	help:    string,
 	rule:    string,
+	related: []Related,
+	// Said for the first of these with the same `once`, if it isn't "". With more than one database, the query's number and the database it
+	// was lowered against, as it's lowered against each and said only for the one it's on.
+	once:    string,
+	query:   int,
+	db:      string,
 }
 
 // `column orders.total: Money`: columns that a row reads into one value, and that `${m}` writes, one parameter each. A record's parts are its fields,
@@ -272,6 +292,7 @@ lower_sql :: proc(file: ^Source_File, ast: ^File_AST) {
 	before := enter_phase(.Lower)
 	defer enter_phase(before)
 	if len(ast.sql.queries) == 0 && len(ast.sql.schemas) == 0 do return
+	defer column_rule_done()
 	own := len(ast.sql.schemas) > 0 ? engine_of(ast) : c.sql_engine
 	c.pkg.engine = own
 	// Schemas with the same name make one database, on one engine.
@@ -859,6 +880,7 @@ load_schemas :: proc(l: ^Lower) -> bool {
 			say(l, s, e)
 			ok = false
 		}
+		if linting do l.scripts[l.cat.scripts] = s
 	}
 	return ok
 }
@@ -1063,6 +1085,7 @@ resolve_bindings :: proc(l: ^Lower, databases: []^Database) {
 					if key in l.bindings do continue
 					if bound, ok := l.bindings[fmt.aprintf("%s.%s", fk.target, fk.targets[i])]; ok {
 						l.bindings[key] = bound
+						if linting do l.bound_through[key] = fmt.aprintf("%s.%s", fk.target, fk.targets[i])
 						grew = true
 					}
 				}
@@ -1132,8 +1155,465 @@ bind_column :: proc(l: ^Lower, b: Sql_Binding, key, table, column: string, found
 		report(l.file, type_at, type_end, fmt.tprintf("`%s` is opaque, so a row can't make one without asking it", written), help)
 		return false
 	}
+	if linting && decl.rule != nil {
+		type_at, type_end := binding_place(l, b, .Type)
+		l.bound_at[key] = {type_at, type_end}
+	}
 	l.bindings[key] = written
 	return true
+}
+
+// What `sloppy lint` finds of a type with a rule and a column on one database, worked out once for every parameter of the type written there.
+Column_Rule_Said :: struct {
+	found:   bool,
+	message: string,
+	help:    string, // up to the way out in the SQL, whose text is the parameter's own: see `way_out`
+	cast_to: string, // what to cast to, as `varchar(5)`
+	related: []Related,
+	room:    type_of(Column_Room{}.kind), // what the column holds, as text, a whole number or a decimal
+	known:   bool, // of one value the build knows, and not of every value of the type
+}
+
+// For `sloppy lint`, `rule-wider-than-column`: each parameter a statement writes as it is to a column bound to a type with a rule, where the
+// column can't hold every value the rule lets by, which would pass the rule and fail the statement, or can't hold the one value the build knows
+// is written. Found where SQL is lowered, as the catalog is there, and only when a lint is asked for. See column_rule.odin.
+//
+// This runs before the package is checked, so the rule is asked about as it's written: a constant in it isn't known yet, and a rule with one
+// says nothing.
+@(private = "file")
+writes_fit_rules :: proc(l: ^Lower, q: ^Sql_Query, result: sql.Analysis) {
+	call, is_call := q.call.v.(Call)
+	if !is_call do return
+	for w in result.writes {
+		i := w.param - 1
+		if i < 0 || i >= len(result.params) || q.batch != nil && in_batch(q, i) do continue
+		if _, _, spread := spread_of(l, i); spread do continue
+		arg := i + 1 - spread_before(l, i)
+		if arg < 0 || arg >= len(call.args) do continue
+		origin := result.params[i].origin
+		bound, is_bound := l.bindings[origin]
+		if !is_bound || !strings.has_prefix(bound, l.db.qualifier) do continue
+		decl := find_type_decl(l.types_ast, bound[len(l.db.qualifier):])
+		if decl == nil || decl.rule == nil || decl.kind != .Distinct || decl.target == nil do continue
+		if used_elsewhere(l, q, result, w.param) do continue
+		ph := Sql_Placeholder{source = -1}
+		for each in q.placeholders do if each.number == w.param {
+			ph = each
+			break
+		}
+		if ph.source < 0 || ph.source_end > len(l.file.text) || ph.source_end <= ph.source do continue
+		said: Column_Rule_Said
+		once := ""
+		if value, known := known_value(l, decl, call.args[arg].value, q); known {
+			said = column_takes_value(l, origin, w.relation, w.column, decl, value)
+		} else {
+			key := fmt.tprintf("%p %s %s.%s.%s", decl, l.db.name, w.relation.schema, w.relation.name, w.column.name)
+			asked: bool
+			if said, asked = l.shared.rules_said[key]; !asked {
+				said = column_takes_rule(l, origin, w.relation, w.column, decl)
+				l.shared.rules_said[strings.clone(key)] = said
+			}
+			once = strings.clone(key)
+		}
+		if !said.found do continue
+		help := fmt.aprintf("%s%s", said.help, way_out(l, said, l.file.text[ph.source:ph.source_end], optional_written(l, q, result.params[i], call.args[arg].value)))
+		append(&c.pkg.sql_lints, Sql_Lint{l.file, pos_at(l.file, ph.source), ph.source_end, said.message, help, "rule-wider-than-column", said.related, once, q.id, l.methods ? l.db.key : ""})
+	}
+}
+
+// What the help says after tightening the rule, or writing a value the column holds: a cast in the SQL, `${code}::varchar(5)`, or on SQLite,
+// where the only column asked about is a `Decimal`'s, `decimal(${rate.value})`, and what it does. PostgreSQL cuts a text cast to a shorter
+// type, and SQLite keeps what `decimal` gives as it is, so either is a way to have the column take what it's given. A number cast is still
+// refused when the statement runs, before it's sent for a `numeric`'s and by PostgreSQL for a whole number's, so it only says the program
+// keeps such values from the statement. A value the build knows, which then fails every time, has no cast. SQLite's `decimal` refuses a
+// NULL, so an optional can't be cast so.
+@(private = "file")
+way_out :: proc(l: ^Lower, said: Column_Rule_Said, written: string, optional: Optional_Written) -> string {
+	if l.engine == .SQLite {
+		as_cast := fmt.tprintf("`decimal(%s.value})`", strings.trim_suffix(written, "}"))
+		if said.known do return fmt.tprintf(" If the column is to take it as it is, cast it in the SQL: %s.", as_cast)
+		switch optional {
+		case .Yes: return " An optional can't be cast in the SQL here, as SQLite's `decimal` takes no NULL."
+		case .Maybe: return fmt.tprintf(" If the program keeps such values from this statement, or the column is to take them as they are, cast it in the SQL: %s, which an optional can't be, as SQLite's `decimal` takes no NULL.", as_cast)
+		case .No:
+		}
+		return fmt.tprintf(" If the program keeps such values from this statement, or the column is to take them as they are, cast it in the SQL: %s.", as_cast)
+	}
+	as_cast := fmt.tprintf("`%s::%s`", written, said.cast_to)
+	if said.room == .Text {
+		if said.known do return fmt.tprintf(" If it's to be cut to fit, cast it in the SQL: %s.", as_cast)
+		return fmt.tprintf(" If the program keeps such values from this statement, or they're to be cut to fit, cast it in the SQL: %s.", as_cast)
+	}
+	if said.known do return ""
+	return fmt.tprintf(" If the program keeps such values from this statement, say so with a cast in the SQL: %s. One that gets through is still refused when the statement runs.", as_cast)
+}
+
+// Whether what's written for a parameter is an optional, as far as can be told before the package is checked: not if the parameter can't
+// be NULL, which the column says, and otherwise by the type the function declares a parameter with.
+@(private = "file")
+Optional_Written :: enum {
+	No,
+	Yes,
+	Maybe,
+}
+
+@(private = "file")
+optional_written :: proc(l: ^Lower, q: ^Sql_Query, param: sql.Param, e: ^Expr) -> Optional_Written {
+	if !param.nullable do return .No
+	name, is_name := e.v.(Ident)
+	if !is_name do return .Maybe
+	if d := enclosing_fn(l, q); d != nil do for arg in d.args do if arg.name == name.name && arg.type != nil {
+		_, optional := arg.type.v.(Type_Optional)
+		return optional ? .Yes : .No
+	}
+	return .Maybe
+}
+
+// One value the build knows is what's sent, as `${Code("ab")}`, or `${DEFAULT_CODE}` for `let DEFAULT_CODE = Code("ab")`: what the type's own
+// name is called with. A call of it that's a `T` and not a `Result` is one the build has worked out, and so is a top-level constant, so neither
+// is ever "every `T`": what's read of it here, a literal, `-` of one, `+`, `-` or `*` of whole numbers or a top-level constant of those, is
+// asked about, and what isn't is known with no text and said nothing of.
+@(private = "file")
+Known_Value :: struct {
+	text:   string, // as the column gets it: a text's characters, or a number's digits
+	is_text: bool,
+}
+
+@(private = "file")
+known_value :: proc(l: ^Lower, decl: ^Type_Decl, e: ^Expr, q: ^Sql_Query) -> (Known_Value, bool) {
+	#partial switch v in e.v {
+	case Call:
+		if !calls_type(decl, v) do return {}, false
+		if value, read := folded(l, v.args[0].value, q, 0); read do return value, true
+		return {}, true
+	case Ident:
+		constant: ^Const_Decl
+		for each in l.ast.consts do if each.name == v.name do constant = each
+		switch local_name(l, q, v.name) {
+		case .Bound_Here: return {}, false // a parameter: any value
+		case .Maybe:
+			// The function names it some other way too, as a `let`, a loop's or a closure's, and if there's a constant of the name, this
+			// doesn't tell which is meant, so it says nothing. With none, it's what the function bound, which can be any value.
+			return {}, constant != nil
+		case .Not_Here:
+		}
+		// A top-level constant, of this file or another of the package's, which the build works out.
+		if constant != nil && constant.value != nil {
+			if call, is_call := constant.value.v.(Call); is_call && calls_type(decl, call) {
+				if value, read := folded(l, call.args[0].value, nil, 1); read do return value, true
+			}
+		}
+		return {}, true
+	}
+	return {}, false
+}
+
+// Whether a call is of the type's own name with one argument, as `Code("ab")`.
+@(private = "file")
+calls_type :: proc(decl: ^Type_Decl, call: Call) -> bool {
+	if len(call.args) != 1 do return false
+	#partial switch callee in call.callee.v {
+	case Ident: return callee.name == decl.name
+	case Field_Expr: return callee.name == decl.name
+	}
+	return false
+}
+
+// What a value written out is, as the column gets it: a text literal, a number, `-` of one, `+`, `-` or `*` of whole numbers that don't
+// overflow, or a top-level constant of those. In a function (`q` isn't nil) a name is a constant only if the function doesn't use it some other way.
+@(private = "file")
+folded :: proc(l: ^Lower, e: ^Expr, q: ^Sql_Query, depth: int) -> (Known_Value, bool) {
+	if e == nil || depth > 16 do return {}, false
+	#partial switch v in e.v {
+	case String_Lit:
+		if len(v.parts) != 0 || len(v.segments) != 1 do return {}, false
+		return {v.segments[0], true}, true
+	case Int_Lit:
+		n, whole := strconv.parse_i64(v.text)
+		if !whole do return {}, false
+		return {fmt.tprintf("%d", n), false}, true
+	case Float_Lit:
+		if v.reciprocal do return {}, false
+		text, _ := strings.remove_all(v.text, "_", context.temp_allocator)
+		if strings.contains_any(text, "xXoObBpP") do return {}, false
+		return {text, false}, true
+	case Unary:
+		if v.op != .Neg do return {}, false
+		inner, read := folded(l, v.value, q, depth + 1)
+		if !read || inner.is_text do return {}, false
+		if strings.has_prefix(inner.text, "-") do return {inner.text[1:], false}, true
+		return {strings.concatenate({"-", inner.text}, context.temp_allocator), false}, true
+	case Binary:
+		if v.op != .Add && v.op != .Sub && v.op != .Mul do return {}, false
+		a, read_a := folded(l, v.left, q, depth + 1)
+		b, read_b := folded(l, v.right, q, depth + 1)
+		if !read_a || !read_b || a.is_text || b.is_text do return {}, false
+		x, whole_x := strconv.parse_i64(a.text)
+		y, whole_y := strconv.parse_i64(b.text)
+		if !whole_x || !whole_y do return {}, false
+		n: i128
+		#partial switch v.op {
+		case .Add: n = i128(x) + i128(y)
+		case .Sub: n = i128(x) - i128(y)
+		case: n = i128(x) * i128(y)
+		}
+		if n < i128(min(i64)) || n > i128(max(i64)) do return {}, false
+		return {fmt.tprintf("%d", i64(n)), false}, true
+	case Ident:
+		if q != nil && local_name(l, q, v.name) != .Not_Here do return {}, false
+		for each in l.ast.consts do if each.name == v.name && each.value != nil do return folded(l, each.value, nil, depth + 1)
+	}
+	return {}, false
+}
+
+// The function a query is written in, if it's in one.
+@(private = "file")
+enclosing_fn :: proc(l: ^Lower, q: ^Sql_Query) -> ^Fn_Decl {
+	for d in l.ast.fns do if d.body != nil && d.pos.offset <= q.pos.offset && q.pos.offset < d.body.end do return d
+	return nil
+}
+
+// What a name in a query's `${...}` is in the function the query is in.
+@(private = "file")
+Local_Name :: enum {
+	Not_Here, // nothing in the function names it but what's written in its queries' `${...}`s, so it's from outside
+	Bound_Here, // a parameter of the function
+	Maybe, // the function's text has it somewhere else: a `let`, a closure's parameter, a field, or a use of the constant
+}
+
+@(private = "file")
+local_name :: proc(l: ^Lower, q: ^Sql_Query, name: string) -> Local_Name {
+	at := q.pos.offset
+	from, to := -1, -1
+	if d := enclosing_fn(l, q); d != nil {
+		from, to = d.pos.offset, d.body.end
+		for arg in d.args do if arg.name == name do return .Bound_Here
+	}
+	for d in l.ast.tests do if d.body != nil && d.pos.offset <= at && at < d.body.end && (from < 0 || d.pos.offset >= from) do from, to = d.pos.offset, d.body.end
+	for d in l.ast.consts do if d.pos.offset <= at && at < d.end && (from < 0 || d.pos.offset >= from) do from, to = d.pos.offset, d.end
+	if from < 0 || to > len(l.file.text) do return .Maybe
+	// The `${...}`s of the queries in it, where a name is the one being asked about or another use of the same thing.
+	written := make([dynamic][2]int, context.temp_allocator)
+	for other in l.ast.sql.queries do if other.pos.offset >= from && other.pos.offset < to {
+		for ph in other.placeholders do append(&written, [2]int{ph.source, ph.source_end})
+	}
+	text := l.file.text
+	is_word :: proc(c: u8) -> bool { return c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' }
+	for i := from; i < to; {
+		found := strings.index(text[i:to], name)
+		if found < 0 do break
+		start := i + found
+		i = start + len(name)
+		if start > 0 && (is_word(text[start - 1]) || text[start - 1] == '.') || i < len(text) && is_word(text[i]) do continue
+		inside := false
+		for span in written do if start >= span[0] && start < span[1] {
+			inside = true
+			break
+		}
+		if !inside do return .Maybe
+	}
+	return .Not_Here
+}
+
+// Whether the value of parameter `param` is used in the statement other than written as it is, as `update notes set code = ${code} where
+// length(${code}) <= 5` does, or `${code.value}` beside `${code}`, where SQL may keep it from being written at all.
+@(private = "file")
+used_elsewhere :: proc(l: ^Lower, q: ^Sql_Query, result: sql.Analysis, param: int) -> bool {
+	inner :: proc(l: ^Lower, ph: Sql_Placeholder) -> string {
+		text := l.file.text[ph.source:min(ph.source_end, len(l.file.text))]
+		text = strings.trim_prefix(text, "${")
+		text = strings.trim_suffix(text, "}")
+		return strings.trim_space(text)
+	}
+	is_path :: proc(text: string) -> bool {
+		for c in transmute([]u8)text do if !(c == '_' || c == '.' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9') do return false
+		return text != ""
+	}
+	written, places := "", 0
+	for ph in q.placeholders do if ph.number == param {
+		written = inner(l, ph)
+		places += 1
+	}
+	writes := 0
+	for w in result.writes do if w.param == param do writes += 1
+	if places != writes || written == "" do return true
+	for ph in q.placeholders {
+		if ph.number == param do continue
+		other := inner(l, ph)
+		if !is_path(written) {
+			if strings.contains(other, written) do return true
+			continue
+		}
+		// Each name in it, as a path: `code`, `code.value`, or `x` of which `x.code` is a part.
+		rest := other
+		for len(rest) > 0 {
+			start := 0
+			for start < len(rest) && !is_path(rest[start:start + 1]) do start += 1
+			end := start
+			for end < len(rest) && is_path(rest[end:end + 1]) do end += 1
+			name := rest[start:end]
+			if name != "" && (name == written || strings.has_prefix(name, strings.concatenate({written, "."}, context.temp_allocator)) || strings.has_prefix(written, strings.concatenate({name, "."}, context.temp_allocator))) do return true
+			rest = rest[end:]
+		}
+	}
+	return false
+}
+
+// What a column bound to `decl` holds, as the rule's values are asked about, or nothing if it isn't one that's asked about.
+@(private = "file")
+Column_Kind :: struct {
+	room:       Column_Room,
+	shown_type: string, // as `varchar(5)`
+	domain:     string,
+	held:       string, // what the type holds, as `string`
+	cast_to:    string, // what a parameter is cast to in SQL to have it fit as the database makes it
+}
+
+@(private = "file")
+column_kind :: proc(l: ^Lower, column: ^sql.Column, decl: ^Type_Decl) -> (kind: Column_Kind, ok: bool) {
+	if name, is_name := decl.target.v.(Type_Name); is_name && len(name.parts) <= 2 do kind.held = strings.join(name.parts, ".", context.temp_allocator)
+	base := base_sloppy_type(l, column.type)
+	if _, widens := widened(base, kind.held); widens do base = kind.held
+	if !same_sql_type(base, kind.held) || !sql.type_followed(l.cat, column) do return {}, false
+	// A type with a `marshal` of its own is written as what that gives, which its rule says nothing of.
+	if says_marshal(decl) != nil do return {}, false
+	sql_base := sql.base_of(l.cat, column.type)
+	if column.type != sql_base && !sql.is_array(l.cat, column.type) do kind.domain = column.type
+	kind.shown_type = sql_base
+	if base == "string" && l.engine == .Postgres {
+		n := sql.char_limit(l.cat, column)
+		if n == 0 do return {}, false
+		kind.shown_type = fmt.tprintf("%s(%d)", sql_base == "bpchar" ? "char" : "varchar", n)
+		kind.room = {kind = .Text, length = n}
+	} else if (sql_base == "int2" || sql_base == "int4") && l.engine == .Postgres {
+		kind.room = {kind = .Whole, least = -2147483648, most = 2147483647}
+		if sql_base == "int2" do kind.room.least, kind.room.most = -32768, 32767
+		switch kind.held {
+		case "int": kind.room.held_least, kind.room.held_most = min(i64), max(i64)
+		case "i32": kind.room.held_least, kind.room.held_most = -2147483648, 2147483647
+		case: return {}, false
+		}
+	} else if base == "$sqldecimal.Decimal" && column.precision > 0 {
+		kind.shown_type = sql.numeric_kind(l.engine, column.precision, column.scale)
+		kind.room = {kind = .Decimal, precision = column.precision, scale = column.scale}
+	} else {
+		return {}, false
+	}
+	kind.room.shown = kind.domain != "" ? fmt.tprintf("the domain `%s` over `%s`", kind.domain, kind.shown_type) : fmt.tprintf("`%s`", kind.shown_type)
+	kind.cast_to = l.engine == .SQLite ? "text" : kind.shown_type
+	return kind, true
+}
+
+// A column as the schema writes it, so the help's SQL runs: in its schema, and quoted if it has to be.
+@(private = "file")
+column_named :: proc(relation: ^sql.Relation, column: string) -> string {
+	table := relation.schema == "public" ? sql.ident(relation.name) : fmt.tprintf("%s.%s", sql.ident(relation.schema), sql.ident(relation.name))
+	return fmt.tprintf("%s.%s", table, sql.ident(column))
+}
+
+// What a column bound to `decl` holds that its rule doesn't keep to, if anything.
+@(private = "file")
+column_takes_rule :: proc(l: ^Lower, origin: string, relation: ^sql.Relation, column: ^sql.Column, decl: ^Type_Decl) -> Column_Rule_Said {
+	kind, asked := column_kind(l, column, decl)
+	if !asked do return {}
+	witness, tighten, found := column_rule_gap(decl, kind.room)
+	if !found do return {}
+	named := column_named(relation, column.name)
+	help := "Tighten the rule to what the column holds."
+	if tighten != "" {
+		as_said := fmt.tprintf("`&& %s`", tighten)
+		if !binds_tighter_than_or(decl.rule) do as_said = fmt.tprintf("`where (%s) && %s`", decl.rule_text, tighten)
+		help = fmt.tprintf("Tighten the rule to what the column holds, as %s would.", as_said)
+		// `.length` counts bytes and the column characters.
+		if kind.room.kind == .Text do help = fmt.tprintf("%s That also refuses some text of %s or fewer that isn't ASCII, as `.length` counts bytes.", help, characters(i64(kind.room.length)))
+	}
+	said := Column_Rule_Said{true, fmt.aprintf("`%s` can't hold every `%s` written to it: %s satisfies `%s`, and %s", named, decl.name, witness.value, decl.rule_text, witness.why), strings.clone(help), kind.cast_to, nil, kind.room.kind, false}
+	said.related = column_places(l, origin, relation, column, decl, kind, named, true)
+	return said
+}
+
+// What a column bound to `decl` can't hold of the one value the build knows is written, if it can't.
+@(private = "file")
+column_takes_value :: proc(l: ^Lower, origin: string, relation: ^sql.Relation, column: ^sql.Column, decl: ^Type_Decl, value: Known_Value) -> Column_Rule_Said {
+	if value.text == "" && !value.is_text do return {}
+	kind, asked := column_kind(l, column, decl)
+	if !asked do return {}
+	shown, why := "", ""
+	switch kind.room.kind {
+	case .None:
+	case .Text:
+		if !value.is_text || !column_refuses_text(value.text, kind.room.length) do return {}
+		shown = fmt.tprintf("`%s` (%s)", quoted_text(value.text), characters(i64(utf8.rune_count(value.text))))
+		why = fmt.tprintf(", and %s holds at most %s", kind.room.shown, characters(i64(kind.room.length)))
+	case .Whole:
+		n, whole := strconv.parse_i64(value.text)
+		if value.is_text || !whole || n >= kind.room.least && n <= kind.room.most do return {}
+		shown = fmt.tprintf("`%d`", n)
+		why = n > kind.room.most ? fmt.tprintf(", and %s holds at most %d", kind.room.shown, kind.room.most) : fmt.tprintf(", and %s holds at least %d", kind.room.shown, kind.room.least)
+	case .Decimal:
+		if value.is_text do return {}
+		unfit := sql.numeric_unfit(value.text, kind.room.precision, kind.room.scale)
+		if unfit == "" do return {}
+		shown = fmt.tprintf("`%s` %s", value.text, unfit)
+		why = fmt.tprintf(", which %s doesn't hold", kind.room.shown)
+	}
+	named := column_named(relation, column.name)
+	said := Column_Rule_Said{true, fmt.aprintf("`%s` can't hold the `%s` written to it here: %s%s", named, decl.name, shown, why), "Write one the column holds.", kind.cast_to, nil, kind.room.kind, true}
+	said.related = column_places(l, origin, relation, column, decl, kind, named, false)
+	return said
+}
+
+// The places a finding of `rule-wider-than-column` is about: the rule, where the column is bound to the type, and where it's made what it is.
+@(private = "file")
+column_places :: proc(l: ^Lower, origin: string, relation: ^sql.Relation, column: ^sql.Column, decl: ^Type_Decl, kind: Column_Kind, named: string, with_rule: bool) -> []Related {
+	places := make([dynamic]Related)
+	if with_rule do append(&places, Related{decl.rule.pos, decl.rule.end, "the rule", l.db.from != nil ? l.db.from.file : nil})
+	if l.db.from == nil {
+		if place, bound_here := l.bound_at[origin]; bound_here {
+			append(&places, Related{place.pos, place.end, fmt.aprintf("bound to `%s` here", decl.name), nil})
+		} else {
+			// Bound through a foreign key, or a chain of them, to a column bound here.
+			through := origin
+			for _ in 0 ..< 16 {
+				next, keyed := l.bound_through[through]
+				if !keyed do break
+				through = next
+				if place, bound_here := l.bound_at[through]; bound_here {
+					to := l.bound_through[origin]
+					parts := strings.split(to, ".", context.temp_allocator)
+					to_named := to
+					if len(parts) == 3 {
+						if r := l.cat.relations[sql.rel_key(parts[0], parts[1])]; r != nil do to_named = column_named(r, parts[2])
+					}
+					append(&places, Related{place.pos, place.end, fmt.aprintf("`%s` is a `%s` through its foreign key to `%s`, bound here", named, decl.name, to_named), nil})
+					break
+				}
+			}
+		}
+	}
+	// Where the column's type was last set, which a migration can have changed since the table was made.
+	if script, known := l.scripts[column.set_script]; known && column.set_at >= 0 && l.db.from == nil && l.engine == .Postgres {
+		label := fmt.aprintf("`%s` is made %s here", named, kind.domain != "" ? fmt.tprintf("a `%s`", kind.domain) : fmt.tprintf("`%s`", kind.shown_type))
+		if script.path == "" {
+			offset := script.schema.body_offset + column.set_at
+			if offset < len(l.file.text) do append(&places, Related{pos_at(l.file, offset), sql_word_end(l.file.text, offset), label, nil})
+		} else if column.set_at < len(script.text) {
+			file := new(Source_File)
+			file.path, file.text = shown_path(script.path), script.text
+			append(&places, Related{pos_of_offset(script.text, column.set_at), sql_word_end(script.text, column.set_at), label, file})
+		}
+	}
+	return places[:]
+}
+
+// Whether `&& ...` after a rule adds to the whole of it, as it does unless the rule is an `||` or another that binds less tightly than `&&`.
+@(private = "file")
+binds_tighter_than_or :: proc(e: ^Expr) -> bool {
+	#partial switch v in e.v {
+	case Binary: return v.op != .Or && v.op != .Coalesce
+	case Unary, Call, Field_Expr, Ident, Int_Lit, Float_Lit, Bool_Lit, String_Lit: return true
+	}
+	return false
 }
 
 // A library's type that a binding names, as `Currency` after `import std/money { Currency }`, or `money.Currency`, and what generated code calls it.
@@ -1428,7 +1908,7 @@ guard_lint :: proc(l: ^Lower, b: Sql_Binding, relation: ^sql.Relation, column, a
 	}
 	at, end := binding_place(l, b, .Path)
 	for other in c.pkg.sql_lints do if other.file == l.file && other.pos.offset == at.offset && other.message == message do return
-	append(&c.pkg.sql_lints, Sql_Lint{l.file, at, end, message, help, zone ? "zone-without-guard" : "currency-without-guard"})
+	append(&c.pkg.sql_lints, Sql_Lint{file = l.file, pos = at, end = end, message = message, help = help, rule = zone ? "zone-without-guard" : "currency-without-guard"})
 }
 
 // `offsetSeconds` is `offset_seconds` in SQL, as a column's name is a field's.
@@ -2467,7 +2947,7 @@ lower_query :: proc(l: ^Lower, q: ^Sql_Query) -> (lowered: Lowered) {
 	if !guards_hold(l, q, result) do return
 	for found in result.lints {
 		at, end := sql_error_place(l, q, found.offset)
-		keep := Sql_Lint{l.file, at, end, with_sources(l, q, found.message), with_sources(l, q, found.help), found.rule}
+		keep := Sql_Lint{file = l.file, pos = at, end = end, message = with_sources(l, q, found.message), help = with_sources(l, q, found.help), rule = found.rule}
 		said := false
 		for other in c.pkg.sql_lints do said ||= other.file == keep.file && other.pos.offset == keep.pos.offset && other.rule == keep.rule
 		if !said do append(&c.pkg.sql_lints, keep)
@@ -2488,6 +2968,7 @@ lower_query :: proc(l: ^Lower, q: ^Sql_Query) -> (lowered: Lowered) {
 	}
 	l.fitting = Field{location = -1}
 	if !numeric_literals_fit(l, q, result) do return
+	if linting do writes_fit_rules(l, q, result)
 	for param in result.params {
 		if type, private := l.private[param.origin]; private {
 			report(l.file, q.pos, q.end, fmt.tprintf("a value here is a `%s`, which `%s` doesn't make public, so a query here can't take one", type, l.db.from.path), fmt.tprintf("Make it `pub type %s` in `%s`.", type, l.db.from.path))

@@ -96,6 +96,68 @@ fn main(): Result<void, DbError> {
 
 Every query that reads `users.id` gets a `UserId`, and `${ada}` goes in as the `int` it holds. A plain `int` where the column expects a `UserId` is an error, as it is anywhere else.
 
+## A column that holds less than its type
+
+A type's [rule](/docs/rules) says which values are valid, and the column says which it can hold. Here they agree:
+
+```slop fragment
+import std/sql { Db, DbError }
+
+schema {
+  create table users (id bigint generated always as identity primary key, handle varchar(20) not null);
+}
+
+pub type Handle(string) where self.length >= 3 && self.length <= 20
+column users.handle: Handle
+
+pub fn add(db: Db, handle: Handle): Result<int, DbError> {
+  return db.sql { insert into users (handle) values (${handle}) returning id }
+}
+```
+
+If the rule let by 30 letters, a handle of 21 would be decoded from a request and then fail the `insert`. That still compiles, as the program may keep such a handle from the statement some other way, and [`sloppy lint`](/docs/tools#format-and-lint) says it, at the `${handle}` the statement writes, once for the type and the column on each database. Other statements that write a `Handle` to the column are counted in the same finding, and shown, as a cast is one statement's. It says it only when it has such a value to name: one it made up, checked against the rule as the compiler checks a value written out, and that the column, as the migrations leave it, can't hold.
+
+```slop fragment
+import std/sql { Db, DbError }
+
+schema {
+  create table users (id bigint generated always as identity primary key, handle varchar(20) not null);
+}
+
+pub type Handle(string) where self.length >= 3 && self.length <= 30
+column users.handle: Handle
+
+pub fn add(db: Db, handle: Handle): Result<int, DbError> {
+  return db.sql { insert into users (handle) values (${handle}) returning id }
+}
+```
+
+```text
+users.slop:11:54: lint: `users.handle` can't hold every `Handle` written to it: `"aaaaaaaaaaaaaaaaaaaaa"` (21 characters) satisfies `self.length >= 3 && self.length <= 30`, and `varchar(20)` holds at most 20 characters
+    return db.sql { insert into users (handle) values (${handle}) returning id }
+                                                       ^^^^^^^^^
+  users.slop:7:31: the rule
+    pub type Handle(string) where self.length >= 3 && self.length <= 30
+                                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  users.slop:8:22: bound to `Handle` here
+    column users.handle: Handle
+                         ^^^^^^
+  users.slop:4:75: `users.handle` is made `varchar(20)` here
+      create table users (id bigint generated always as identity primary key, handle varchar(20) not null);
+                                                                              ^^^^^^
+  help: Tighten the rule to what the column holds, as `&& self.length <= 20` would. That also refuses some text of 20 characters or fewer that isn't ASCII, as `.length` counts bytes. If the program keeps such values from this statement, or they're to be cut to fit, cast it in the SQL: `${handle}::varchar(20)`.
+
+1 thing to look at
+```
+
+There are two ways out. One is a rule that refuses what the column can't hold, as `self.length <= 20`, or a new migration that widens the column to what the rule lets by. The other is a cast in the SQL, `${handle}::varchar(20)`, which isn't a write of the value as it is, so it isn't asked about: PostgreSQL cuts a longer handle to 20 characters there. That's the way to say a program already keeps such values from the statement, as the lint doesn't look outside it: a guard written before the statement, as `if handle.length > 20 { return ... }`, isn't seen. A cast to a number, as `${seats}::int2` or `${rate}::numeric(5, 2)`, says that and changes nothing else: a value that doesn't fit is still refused when the statement runs, by the program before it's sent for a `numeric`, and by PostgreSQL for an `int2` or an `int4`. On SQLite the cast is `decimal(${rate.value})`, which the column takes as it is; SQLite's `decimal` takes no NULL, so an optional can't be cast so.
+
+Only a write is asked about, of a value of the type, as it is, straight to the column. A program that only reads the column, and a view's column, are never asked about, nor is a value SQL makes fit, as `left(${handle.value}, 20)` or a cast does. Nor is one the statement also uses elsewhere, as a `where` that can keep it from being written: that hides some true findings too, as `update ... set handle = ${handle} where handle is distinct from ${handle}`, or `insert ... select ... where not exists (... where handle = ${handle})`. One value the build knows, as `${Handle("ann")}`, `${Handle(NAME)}` or a constant made so, is asked about as itself: it's said only if the column can't hold it, and named. The lint reads a literal, `-`, `+` and `*` of whole numbers, and constants; one it can't read, as the division in `${Seats(100000 / 3)}`, isn't said at all. Nor is a name the function binds itself, as with a `let`, where a constant has the same name, as which one is meant isn't known to it.
+
+What's compared is PostgreSQL's `varchar(n)` and `char(n)`, a domain over one, `int2` and `int4`, and a `Decimal`'s digits and places in a `numeric(p, s)`, or SQLite's `text(p, s) collate decimal`, which the program holds to before it sends one. SQLite keeps text of any length and any 64-bit number whatever the column's type says. In a package with more than one database, or one that writes to another package's `pub schema`, what's said is of the database the query is on.
+
+It says nothing where it can't be sure: a rule that calls a function or names a constant, a side the rule leaves open, as `self >= 0` does for an `int4` or a rule that doesn't count places does for a `numeric(10, 2)`, a type with a `marshal` of its own, which is written as that gives it, a column whose type a migration may have changed where the compiler can't follow, as in a `do` block, a function the migration runs, a trigger, a rule, a default or a `check` that calls one, which a later `insert` runs, or a `rollback`, and a table's `check` constraints. Nor does it look at a value written in the SQL itself, as `values ('abcdefghijklmnopqrstuvwxyz')`: that fails when it's written, or when it's read back as a `Handle`.
+
 ## Schemas inside a database
 
 PostgreSQL has its own schemas: named groups of tables. A table in one is like any other, found by its full name:

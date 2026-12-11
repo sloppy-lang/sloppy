@@ -13898,6 +13898,13 @@ written_as_json :: proc(b: ^strings.Builder, e: ^Expr) -> bool {
 	return false
 }
 
+// What a type's rule says of a value of one part, as the checker works it out for one written out: whether it holds, and whether that's known.
+// For `column_witness`, which asks it about values it makes up.
+rule_holds_for :: proc(rule: ^Type_Decl, self: ^Expr) -> (holds: bool, known: bool) {
+	if rule == nil || rule.rule == nil do return false, false
+	return rule_eval(rule.rule, self, nil, true, rule).(bool)
+}
+
 // Whether working out a part of a rule can't fail or do anything else: names, fields, literals, and comparisons and `&&`, `||` and `!` of those.
 // Arithmetic can overflow or divide by 0, and a call can do anything.
 @(private = "file")

@@ -4,6 +4,7 @@ import "core:fmt"
 import "core:os"
 import "core:strconv"
 import "core:strings"
+import sql "../sql"
 
 // `sloppy lint`: what a program that checks most likely didn't mean. The checker has no warnings, so this only finds what's allowed but nearly never
 // wanted: something nothing uses, code that can't run, and an expression that says less than it seems to. Each finding has a name, for readers of `--machine`,
@@ -18,6 +19,15 @@ Lint :: struct {
 	index: ^Index,
 	rule:  ^Type_Decl, // the type whose `where` is being looked at
 	asked: ^Expr, // the owner of the member being looked at, as `self.value` is in `self.value.length`
+}
+
+// Set before checking a program that `lint_program` will look at, so what only a lint reads is kept as it's checked: see `writes_fit_rules`.
+// A build, `check` and `test` leave it unset and do none of it.
+linting: bool
+
+start_linting :: proc() {
+	linting = true
+	sql.keep_writes = true
 }
 
 // Lints a program that checked with no errors, reporting each finding as the checker reports an error, with `lint` set to the rule's name.
@@ -45,10 +55,40 @@ lint_program :: proc(file: ^Source_File) -> int {
 		if d.value != nil && is_written(d, d.pos) do lint_expr(&l, d.value)
 	}
 	// What's known of its queries once they're lowered, as a filter by a currency that no index starts with.
+	// One of a type's values written as it is to a column is said once, at the first place in this file, with how many others write it so and
+	// where, as a cast is one statement's.
+	said := make(map[string]bool, context.temp_allocator)
 	for q in pkg.sql_lints {
-		if q.file == file do found(&l, q.rule, q.pos, q.end, q.message, q.help)
+		if q.file != file || q.db != "" && query_database(pkg, q.query) != q.db do continue
+		message := q.message
+		others := make([dynamic]Sql_Lint, context.temp_allocator)
+		if q.once != "" {
+			if q.once in said do continue
+			said[q.once] = true
+			for other in pkg.sql_lints do if other.once == q.once && (other.file != q.file || other.pos.offset != q.pos.offset) && (other.db == "" || query_database(pkg, other.query) == other.db) do append(&others, other)
+			if len(others) > 0 do message = fmt.aprintf("%s; it's written so in %d more %s", message, len(others), len(others) == 1 ? "place" : "places")
+		}
+		d := found(&l, q.rule, q.pos, q.end, message, q.help)
+		for place in q.related do relate(d, place.pos, place.end, place.label, place.file)
+		for other in others do relate(d, other.pos, other.end, "written so here too", other.file == file ? nil : other.file)
 	}
 	return len(file.diagnostics) - before
+}
+
+// The key of the database a query is on, as its errors are kept under (see `query_not_on`), where a package has more than one, or "".
+@(private = "file")
+query_database :: proc(pkg: ^Package, id: int) -> string {
+	for q in pkg.ast.sql.queries {
+		if q.id != id do continue
+		call, is_call := q.call.v.(Call)
+		if !is_call || call.callee == nil do return ""
+		method, is_method := call.callee.v.(Field_Expr)
+		if !is_method || method.base == nil || method.base.type == nil do return ""
+		receiver := prune(method.base.type)
+		if receiver.kind != .Named do return ""
+		return receiver.info.pkg == pkg || is_sql_pkg(receiver.info.pkg) ? receiver.info.name : database_key(receiver.info.pkg, receiver.info.name)
+	}
+	return ""
 }
 
 // Whether this declaration was written in this package's files, rather than made from a query or a `where`.
@@ -810,6 +850,7 @@ run_lint :: proc(args: []string) -> int {
 		}
 	} else {
 		file := load_file(part ? path : program_path(path))
+		start_linting()
 		check_program(file)
 		run_pending_rules(file)
 		if !program_has_errors(file) do check_generated_code(file)

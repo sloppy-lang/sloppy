@@ -256,3 +256,15 @@ numeric_mods :: proc(type_node: json.Value, type: string) -> (precision, scale: 
 	}
 	return precision, scale
 }
+
+// A name as SQL has to write it: as it is if it's lower case and no keyword stands in its way, as `order` does, and in double quotes if not.
+ident :: proc(name: string) -> string {
+	plain := name != "" && !(name[0] >= '0' && name[0] <= '9')
+	for c in transmute([]u8)name do plain &&= c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_'
+	if plain {
+		_, err := parse(fmt.tprintf("alter table %s.%s alter column %s type text", name, name, name))
+		if err == nil do return name
+	}
+	quoted, _ := strings.replace_all(name, `"`, `""`, context.temp_allocator)
+	return fmt.tprintf(`"%s"`, quoted)
+}

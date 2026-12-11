@@ -1,0 +1,16 @@
+import orders { Orders, Code }
+import std/sql { Db }
+
+// `rule-wider-than-column` in a package that imports another's `pub schema`, where each query is lowered against each database: for a write to
+// that package's table, where the rule and the column are both that package's, and to its own.
+schema {
+  create table mine (id int primary key, code varchar(5)); -- // related: `mine.code` is made `varchar(5)` here
+}
+
+type Mine(string) where self.length <= 10 // related: the rule
+
+column mine.code: Mine // related: bound to `Mine` here
+
+fn theirs(db: Orders, x: Code) { return db.sql { insert into orders (id, code) values (1, ${x}) } } // lint: `orders.code` can't hold every `Code` written to it: `"aaaaaa"` (6 characters) satisfies `self.length <= 10`
+fn own(db: Db, x: Mine) { return db.sql { insert into mine (id, code) values (1, ${x}) } } // lint: `mine.code` can't hold every `Mine` written to it
+fn main() {}

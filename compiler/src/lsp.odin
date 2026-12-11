@@ -120,6 +120,7 @@ run_lsp :: proc(args: []string) -> int {
 		}
 	}
 	server.heap = context.allocator
+	start_linting() // as every program checked here with no errors is linted
 	server.docs = make(map[string]^Doc)
 	server.jobs = make([dynamic]^Job)
 	server.finished = make([dynamic]posix.pid_t)

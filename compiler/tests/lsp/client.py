@@ -1207,6 +1207,24 @@ def case_nobody_reading_the_answer():
     equal(process.wait(LIMIT), 1, "the exit code when nobody's listening")
 
 
+def case_rule_wider_than_column():
+    # A lint that needs the schema's catalog, which only a lint's check keeps: the editor's checks are lint's.
+    path = fresh("rule_wider_than_column") + "/a.slop"
+    text = (
+        "import std/sql { Db, DbError }\n\nschema {\n  create table users (id bigint primary key, handle varchar(20) not null);\n}\n\n"
+        "type Handle(string) where self.length <= 30\ncolumn users.handle: Handle\n\n"
+        "fn add(db: Db, handle: Handle): Result<int, DbError> {\n  return db.sql { update users set handle = ${handle} }\n}\n\n"
+        "fn main() {\n  let db = Db.connect(\"\").expect(\"connect\")\n  print(\"${add(db, Handle(\"ann\")).isOk()}\")\n}\n"
+    )
+    client = Client()
+    client.open(path, text)
+    found = client.diagnostics(path, 1)
+    equal([(d["code"], d["severity"]) for d in found], [("rule-wider-than-column", 2)], "what `sloppy lint` says, as a warning")
+    equal(found[0]["range"]["start"], position(text, "${handle}"), "where")
+    equal([r["message"] for r in found[0].get("relatedInformation", [])], ["the rule", "bound to `Handle` here", "`users.handle` is made `varchar(20)` here"], "the places it's about")
+    equal(client.stop(), 0, "the exit code")
+
+
 def case_unsaved_files():
     main, shapes = project("unsaved")
     client = Client()

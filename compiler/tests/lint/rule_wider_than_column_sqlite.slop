@@ -1,0 +1,55 @@
+import std/sql { Db, DbError }
+import std/decimal { Decimal }
+
+// `rule-wider-than-column` on SQLite, which holds text of any length in a `varchar(n)` and any 64-bit number in any whole-number column, a
+// `strict` table's too, so a rule that lets by more than the column's type says isn't a finding. A `Decimal` column's digits and places are held to
+// by the generated code, which refuses a value that has more before it's sent, so those are as on PostgreSQL, and said where one is written.
+// rule_wider_than_column.slop has PostgreSQL's.
+schema sqlite {
+  create table people (id integer primary key, name varchar(5) not null, code char(3), small int2, big int4, credit text(6, 2) collate decimal, rate text(5, 2) collate decimal, price text(10, 2) collate decimal);
+  create table kept (id integer primary key, n int, s text) strict;
+  create table shares (id integer primary key, share text(5, 2) collate decimal, part text(5, 2) collate decimal, known text(5, 2) collate decimal);
+}
+
+type Name(string) where self.length <= 100
+type Code(string) where self.length == 10
+type Small(int) where self >= 0 && self <= 100000
+type Big(int) where self >= 0 && self <= 3_000_000_000
+type Credit(Decimal) where self >= 0 && self < 100000 // related: the rule
+type Rate(Decimal) where self >= 0 && self <= 1 && self.scale <= 4 // related: the rule
+type Price(Decimal) where self >= 0
+type N(int) where self <= 5_000_000_000
+type S(string) where self.length <= 3
+type Share(Decimal) where self >= 0 && self <= 1 && self.scale <= 4 // related: the rule
+type Part(Decimal) where self >= 0 && self <= 1 && self.scale <= 4 // related: the rule
+type Parts = { part: Part? }
+
+column people.name: Name
+column people.code: Code
+column people.small: Small
+column people.big: Big
+column people.credit: Credit // related: bound to `Credit` here
+column people.rate: Rate // related: bound to `Rate` here
+column people.price: Price
+column shares.share: Share // related: bound to `Share` here
+column shares.part: Part // related: bound to `Part` here
+column shares.known: Share // related: bound to `Share` here
+column kept.n: N
+column kept.s: S
+
+fn person(db: Db, name: Name, code: Code, small: Small, big: Big, credit: Credit, rate: Rate, price: Price) {
+  return db.sql {
+    insert into people (name, code, small, big, credit, rate, price)
+    values (${name}, ${code}, ${small}, ${big}, ${credit}, -- // lint: `10000` satisfies `self >= 0 && self < 100000`, and `text(6, 2) collate decimal` holds less than 10000 either way Tighten the rule to what the column holds, as `&& self < 10000` would. If the program keeps such values from this statement, or the column is to take them as they are, cast it in the SQL: `decimal(${credit.value})`.
+      ${rate}, ${price}) -- // lint: `0.001` satisfies `self >= 0 && self <= 1 && self.scale <= 4`, and `text(5, 2) collate decimal` keeps 2 places
+  }
+}
+fn kept(db: Db, n: N, s: S) { return db.sql { insert into kept (n, s) values (${n}, ${s}) } }
+// SQLite's `decimal` takes no NULL, so an optional can't be cast in the SQL, and a value the build knows that doesn't fit can.
+fn share(db: Db, x: Share?) { return db.sql { insert into shares (share) values (${x}) } } // lint: as `&& self.scale <= 2` would. An optional can't be cast in the SQL here, as SQLite's `decimal` takes no NULL.
+fn part(db: Db, x: Parts) { return db.sql { insert into shares (part) values (${x.part}) } } // lint: cast it in the SQL: `decimal(${x.part.value})`, which an optional can't be, as SQLite's `decimal` takes no NULL.
+fn knownShare(db: Db) { return db.sql { insert into shares (known) values (${Share(0.125)}) } } // lint: `0.125` has more than 2 places, which `text(5, 2) collate decimal` doesn't hold Write one the column holds. If the column is to take it as it is, cast it in the SQL: `decimal(${Share(0.125).value})`.
+// Read, and never written.
+fn rates(db: Db): Result<List<Rate>, DbError> { return db.sql { select rate from people where rate is not null } }
+
+fn main() {}

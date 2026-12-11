@@ -1,0 +1,176 @@
+import std/sql { Db }
+import std/decimal { Decimal }
+
+// `rule-wider-than-column`: a parameter written as it is to a column that can't hold every value its type's rule lets by is a finding that names
+// one, which the rule was asked about and let by. It's said at the first such write, once for the type and the column. Each write without one is
+// one the lint can't be sure of, or where the column and the rule agree. rule_wider_than_column_sqlite.slop has SQLite's, and
+// rule_wider_than_column_shape.slop what's never asked.
+schema {
+  create domain five as varchar(5);
+  create domain also_five as five;
+  create table people (
+    id int generated always as identity primary key,
+    code varchar(5), -- // related: `people.code` is made `varchar(5)` here
+    iban varchar(30), -- // related: is made `varchar(30)` here
+    grown varchar(50),
+    initials char(3), -- // related: is made `char(3)` here
+    one char, -- // related: is made `char(1)` here
+    any_length bpchar,
+    body varchar(255), -- // related: is made `varchar(255)` here
+    huge varchar(10),
+    long_body varchar(10000000),
+    longest varchar(5),
+    nick also_five, -- // related: is made a `also_five` here
+    small int2,
+    medium int4, -- // related: is made `int4` here
+    count int4,
+    age int2, -- // related: is made `int2` here
+    odd int2, -- // related: is made `int2` here
+    neg int2, -- // related: is made `int2` here
+    narrow int2,
+    price numeric(10, 2),
+    amount numeric(6, 2), -- // related: is made `numeric(6, 2)` here
+    debt numeric(6, 2), -- // related: is made `numeric(6, 2)` here
+    rounded numeric(6, 2),
+    fraction numeric(4, 4), -- // related: is made `numeric(4, 4)` here
+    tiny numeric(2, 2), -- // related: is made `numeric(2, 2)` here
+    rate numeric(5, 2), -- // related: is made `numeric(5, 2)` here
+    cents numeric(5, 2),
+    halves numeric(4, 0),
+    mood varchar(10), -- // related: is made `varchar(10)` here
+    accent varchar(5),
+    accent_narrow varchar(4), -- // related: is made `varchar(4)` here
+    padded char(3),
+    unsure varchar(10),
+    either varchar(10), -- // related: is made `varchar(10)` here
+    dropped varchar(50),
+    limited varchar(5)
+  );
+  alter table people alter column grown type varchar(200);
+  alter table people alter column count type int8;
+  alter table people drop column dropped;
+  alter table people add column dropped varchar(3); -- // related: is made `varchar(3)` here
+}
+
+let LIMIT = 3
+
+// Text: the column counts characters, and the rule's `.length` bytes, so the texts made up are ASCII letters, whose bytes are their characters.
+type Code(string) where self.length == 10 // related: the rule
+type Iban(string) where self.length >= 15 && self.length <= 34 // related: the rule
+type Grown(string) where self.length <= 100
+type Initials(string) where self.length <= 5 // related: the rule
+type One(string) where self.length <= 2 // related: the rule
+type Body(string) where self.length <= 65536 // related: the rule
+type Huge(string) where self.length <= 3_000_000_000
+type LongBody(string) where self.length <= 10000000
+type Longest(string) where self.length <= 9223372036854775807
+type Nick(string) where self.length <= 100 // related: the rule
+type Dropped(string) where self.length <= 50 // related: the rule
+// A rule whose top is `||` is said in parentheses in the help, so `&&` adds to the whole of it.
+type Either(string) where self.length == 20 || self.length <= 5 // related: the rule
+// A constant isn't known where this is asked, before the package is checked, so a rule with one says nothing.
+type Limited(string) where self.length <= LIMIT * 4
+
+// Whole numbers, each way.
+type Small(int) where self >= 0 && self < 30000 && self < 40000
+type Medium(int) where self >= 0 && self < 3_000_000_000 // related: the rule
+type Count(int) where self >= 0
+type Age(years: int) where self.years >= 0 && self.years <= 40000 // related: the rule
+type Odd(int) where self % 2 == 1 && self < 40000 // related: the rule
+type Neg(int) where self > -40000 && self < 0 // related: the rule
+type Narrow(i32) where self * 100000 > 0 && self < 40000
+
+// A `Decimal`: digits before the point, and places for a rule that counts them.
+type Price(Decimal) where self >= 0
+type Amount(Decimal) where self >= 0 && self < 100001 // related: the rule
+type Debt(Decimal) where self > -100000 && self < 0 // related: the rule
+type Rounded(Decimal) where self >= 0 && self < 9999.999
+type Fraction(Decimal) where self >= 0 && self <= 1 // related: the rule
+// A rule that doesn't count places isn't asked about them, but for its own numbers: 0.999 has one more than the column keeps.
+type Tiny(Decimal) where self >= 0 && self <= 0.999 // related: the rule
+type Rate(Decimal) where self >= 0 && self <= 1 && self.scale <= 4 // related: the rule
+type Cents(Decimal) where self >= 0 && self < 1000 && self.scale <= 2
+type Halves(Decimal) where self / 2 <= 5000 && self >= 10001
+
+// Texts the rule is written with, counted in characters: `"ééééé"` is 10 bytes and 5 characters.
+type Mood(string) where self == "happy" || self == "très très content" // related: the rule
+type Accent(string) where self == "ééééé" // related: the rule
+type Padded(string) where self == "abc   "
+type Unsure(string) where self.trim().length > 1000 || self.length <= 20
+
+column people.code: Code // related: bound to `Code` here
+column people.iban: Iban // related: bound to `Iban` here
+column people.grown: Grown
+column people.initials: Initials // related: bound to `Initials` here
+column people.one: One // related: bound to `One` here
+column people.any_length: One
+column people.body: Body // related: bound to `Body` here
+column people.huge: Huge
+column people.long_body: LongBody
+column people.longest: Longest
+column people.nick: Nick // related: bound to `Nick` here
+column people.dropped: Dropped // related: bound to `Dropped` here
+column people.either: Either // related: bound to `Either` here
+column people.limited: Limited
+column people.small: Small
+column people.medium: Medium // related: bound to `Medium` here
+column people.count: Count
+column people.age: Age // related: bound to `Age` here
+column people.odd: Odd // related: bound to `Odd` here
+column people.neg: Neg // related: bound to `Neg` here
+column people.narrow: Narrow
+column people.price: Price
+column people.amount: Amount // related: bound to `Amount` here
+column people.debt: Debt // related: bound to `Debt` here
+column people.rounded: Rounded
+column people.fraction: Fraction // related: bound to `Fraction` here
+column people.tiny: Tiny // related: bound to `Tiny` here
+column people.rate: Rate // related: bound to `Rate` here
+column people.cents: Cents
+column people.halves: Halves
+column people.mood: Mood // related: bound to `Mood` here
+column people.accent: Accent
+column people.accent_narrow: Accent // related: bound to `Accent` here
+column people.padded: Padded
+column people.unsure: Unsure
+
+fn code(db: Db, x: Code) { return db.sql { insert into people (code) values (${x}) } } // lint: `people.code` can't hold every `Code` written to it: `"aaaaaaaaaa"` (10 characters) satisfies `self.length == 10`, and `varchar(5)` holds at most 5 characters
+// Said once for the type and the column, at the first write, with the others, as a cast is one statement's; the help's cast is in the SQL's
+// own words.
+fn codeAgain(db: Db, x: Code) { return db.sql { update people set code = ${x} where id = 1 } } // related: written so here too
+fn iban(db: Db, x: Iban) { return db.sql { update people set iban = ${x} where id = 1 } } // lint: Tighten the rule to what the column holds, as `&& self.length <= 30` would. That also refuses some text of 30 characters or fewer that isn't ASCII, as `.length` counts bytes. If the program keeps such values from this statement, or they're to be cut to fit, cast it in the SQL: `${x}::varchar(30)`.
+fn grown(db: Db, x: Grown) { return db.sql { insert into people (grown) values (${x}) } }
+fn initials(db: Db, x: Initials) { return db.sql { insert into people (initials) values (${x}) } } // lint: `"aaaa"` (4 characters) satisfies `self.length <= 5`, and `char(3)` holds at most 3 characters
+fn one(db: Db, x: One) { return db.sql { insert into people (one) values (${x}) } } // lint: also refuses some text of 1 character or fewer
+fn anyLength(db: Db, x: One) { return db.sql { insert into people (any_length) values (${x}) } }
+fn body(db: Db, x: Body) { return db.sql { insert into people (id) values (1) on conflict (id) do update set body = ${x} } } // lint: a text of 256 `a`s satisfies `self.length <= 65536`, and `varchar(255)` holds at most 255 characters
+fn huge(db: Db, x: Huge) { return db.sql { insert into people (huge) values (${x}) } }
+fn longBody(db: Db, x: LongBody) { return db.sql { insert into people (long_body) values (${x}) } }
+fn longest(db: Db, x: Longest) { return db.sql { insert into people (longest) values (${x}) } }
+fn nick(db: Db, x: Nick) { return db.sql { insert into people (nick) values (${x}) } } // lint: `"aaaaaa"` (6 characters) satisfies `self.length <= 100`, and the domain `also_five` over `varchar(5)` holds at most 5 characters
+fn dropped(db: Db, x: Dropped) { return db.sql { insert into people (dropped) select ${x} } } // lint: `varchar(3)` holds at most 3
+fn either(db: Db, x: Either) { return db.sql { insert into people (either) values (${x}) } } // lint: as `where (self.length == 20 || self.length <= 5) && self.length <= 10` would
+fn limited(db: Db, x: Limited) { return db.sql { insert into people (limited) values (${x}) } }
+fn small(db: Db, x: Small) { return db.sql { insert into people (small) values (${x}) } }
+fn medium(db: Db, x: Medium) { return db.sql { insert into people (medium) values (${x}) } } // lint: `2147483648` satisfies `self >= 0 && self < 3_000_000_000`, and `int4` holds at most 2147483647
+fn count(db: Db, x: Count) { return db.sql { insert into people (count) values (${x}) } }
+fn age(db: Db, x: Age) { return db.sql { insert into people (age) values (${x}) } } // lint: `32768` satisfies `self.years >= 0 && self.years <= 40000`, and `int2` holds at most 32767
+fn odd(db: Db, x: Odd) { return db.sql { insert into people (odd) values (${x}) } } // lint: Tighten the rule to what the column holds, as `&& self <= 32767` would.
+fn neg(db: Db, x: Neg) { return db.sql { insert into people (neg) values (${x}) } } // lint: `-32769` satisfies `self > -40000 && self < 0`, and `int2` holds at least -32768
+fn narrow(db: Db, x: Narrow) { return db.sql { insert into people (narrow) values (${x}) } }
+fn price(db: Db, x: Price) { return db.sql { insert into people (price) values (${x}) } }
+fn amount(db: Db, x: Amount) { return db.sql { insert into people (amount) values (${x}) } } // lint: `10000` satisfies `self >= 0 && self < 100001`, and `numeric(6, 2)` holds less than 10000 either way
+fn debt(db: Db, x: Debt) { return db.sql { insert into people (debt) values (${x}) } } // lint: as `&& self > -10000` would. If the program keeps such values from this statement, say so with a cast in the SQL: `${x}::numeric(6, 2)`. One that gets through is still refused when the statement runs.
+fn rounded(db: Db, x: Rounded) { return db.sql { insert into people (rounded) values (${x}) } }
+fn fraction(db: Db, x: Fraction) { return db.sql { insert into people (fraction) values (${x}) } } // lint: `1` satisfies `self >= 0 && self <= 1`, and `numeric(4, 4)` holds less than 1 either way
+fn tiny(db: Db, x: Tiny) { return db.sql { insert into people (tiny) values (${x}) } } // lint: `0.999` satisfies `self >= 0 && self <= 0.999`, and `numeric(2, 2)` keeps 2 places
+fn rate(db: Db, x: Rate) { return db.sql { insert into people (rate) values (${x}) } } // lint: `0.001` satisfies `self >= 0 && self <= 1 && self.scale <= 4`, and `numeric(5, 2)` keeps 2 places
+fn cents(db: Db, x: Cents) { return db.sql { insert into people (cents) values (${x}) } }
+fn halves(db: Db, x: Halves) { return db.sql { insert into people (halves) values (${x}) } }
+fn mood(db: Db, x: Mood) { return db.sql { insert into people (mood) values (${x}) } } // lint: `"très très content"` (17 characters) satisfies `self == "happy" || self == "très très content"`, and `varchar(10)` holds at most 10 characters
+fn accent(db: Db, x: Accent) { return db.sql { insert into people (accent) values (${x}) } }
+fn accentNarrow(db: Db, x: Accent) { return db.sql { insert into people (accent_narrow) values (${x}) } } // lint: `"ééééé"` (5 characters) satisfies `self == "ééééé"`, and `varchar(4)` holds at most 4 characters
+fn padded(db: Db, x: Padded) { return db.sql { insert into people (padded) values (${x}) } }
+fn unsure(db: Db, x: Unsure) { return db.sql { insert into people (unsure) values (${x}) } }
+
+fn main() {}

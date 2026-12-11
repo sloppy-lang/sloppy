@@ -1,0 +1,7 @@
+pub schema Orders {
+  create table orders (id int primary key, code varchar(5));
+}
+
+pub type Code(string) where self.length <= 10 // related: the rule
+
+column orders.code in Orders: Code

@@ -147,6 +147,45 @@ fn main(args: List<string>) {
 
 `8080` is a `Port` there, with no `Port(...)` around it. A value from outside goes through a function that returns a `Result`, as `regex.compile(text)` does where `regex.of("[a-z]+")` takes a pattern written out.
 
+## In a column
+
+A type with a rule can be what a [database column holds](/docs/schemas#a-column-of-your-own-type). Writing one to a column that can't hold every value the rule lets by compiles, and [`sloppy lint`](/docs/tools#format-and-lint) names one it can't:
+
+```slop fragment
+import std/sql { Db, DbError }
+
+schema {
+  create table rooms (id bigint generated always as identity primary key, seats int2 not null);
+}
+
+pub type Seats(int) where self >= 1 && self <= 50000
+column rooms.seats: Seats
+
+pub fn add(db: Db, seats: Seats): Result<int, DbError> {
+  return db.sql { insert into rooms (seats) values (${seats}) returning id }
+}
+```
+
+```text
+rooms.slop:11:53: lint: `rooms.seats` can't hold every `Seats` written to it: `32768` satisfies `self >= 1 && self <= 50000`, and `int2` holds at most 32767
+    return db.sql { insert into rooms (seats) values (${seats}) returning id }
+                                                      ^^^^^^^^
+  rooms.slop:7:27: the rule
+    pub type Seats(int) where self >= 1 && self <= 50000
+                              ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  rooms.slop:8:21: bound to `Seats` here
+    column rooms.seats: Seats
+                        ^^^^^
+  rooms.slop:4:75: `rooms.seats` is made `int2` here
+      create table rooms (id bigint generated always as identity primary key, seats int2 not null);
+                                                                              ^^^^^
+  help: Tighten the rule to what the column holds, as `&& self <= 32767` would. If the program keeps such values from this statement, say so with a cast in the SQL: `${seats}::int2`. One that gets through is still refused when the statement runs.
+
+1 thing to look at
+```
+
+`32768` is a valid `Seats`, and an `int2` stops at 32767. A rule with `self <= 32767`, or an `int4` column, makes them agree. The lint only says so where a `Seats` is written to the column and it has a value the rule lets by, and is otherwise silent: [A column that holds less than its type](/docs/schemas#a-column-that-holds-less-than-its-type) has what's compared.
+
 ## Limits
 
 This is checking and not proof. A rule doesn't teach the compiler anything else about the value.

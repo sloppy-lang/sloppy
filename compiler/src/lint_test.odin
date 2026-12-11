@@ -62,6 +62,8 @@ lint_finds_what_was_most_likely_not_meant :: proc(t: ^testing.T) {
 		// A zone's key, which a key to `time_zone` keeps to what the program can read, on both engines, as a key to its name does for the name.
 		{"zone-key-guard", "import std/time { ZonedDateTime }\n\nschema {\n  create table keyed (id int primary key, leave_at timestamptz not null, leave_zone smallint not null references time_zone (key));\n  create table bare (id int primary key, leave_at timestamptz not null, leave_zone smallint not null);\n  create table named (id int primary key, leave_at timestamptz not null, leave_zone text not null references time_zone (name));\n}\n\ncolumn keyed.leave: ZonedDateTime\ncolumn bare.leave: ZonedDateTime\ncolumn named.leave: ZonedDateTime\n\nfn main() {}\n", "zone-without-guard 10"},
 		{"zone-key-guard-sqlite", "import std/time { ZonedDateTime }\n\nschema sqlite {\n  create table keyed (id integer primary key, leave_at text not null, leave_zone integer not null references time_zone (key));\n  create table bare (id integer primary key, leave_at text not null, leave_zone integer not null);\n  create table named (id integer primary key, leave_at text not null, leave_zone text not null);\n}\n\ncolumn keyed.leave: ZonedDateTime\ncolumn bare.leave: ZonedDateTime\ncolumn named.leave: ZonedDateTime\n\nfn main() {}\n", "zone-without-guard 10"},
+		// A column that can't hold every value its type's rule lets by, where one is written: tests/lint has the rest.
+		{"rule-wider-than-column", "import std/sql { Db, DbError }\n\nschema {\n  create table notes (id int primary key, code varchar(5));\n}\n\ntype Code(string) where self.length <= 10\n\ncolumn notes.code: Code\n\nfn put(db: Db, code: Code): Result<int, DbError> {\n  return db.sql { update notes set code = ${code} }\n}\n\nfn main() {\n  let db = Db.connect(\"\").expect(\"connect\")\n  print(\"${put(db, Code(\"abc\")).isOk()}\")\n}\n", "rule-wider-than-column 12"},
 		{"currency-index","import std/sql { Db }\nimport std/money { Money }\n\nschema sqlite {\n  create table orders (id integer primary key, customer integer not null, total_amount text(19, 4) collate decimal not null, total_currency text not null references money_currency (code));\n  create index orders_customer on orders (customer);\n  create table plans (id integer primary key, price_amount text(19, 4) collate decimal not null, price_currency text not null references money_currency (code));\n  create index plans_price on plans (price_currency, price_amount);\n}\n\ncolumn orders.total: Money\ncolumn plans.price: Money\n\nfn main() {\n  let db = Db.open(\":memory:\").expect(\"open\")\n  print(\"${db.sql { select id from orders where total_currency = 'NOK' }.expect(\"one\")}\")\n  print(\"${db.sql { select id from orders where customer = 1 and total_currency = 'NOK' }.expect(\"served\")}\")\n  print(\"${db.sql { select id from plans where price_currency = 'NOK' }.expect(\"indexed\")}\")\n  print(\"${db.sql { select o.id from plans p join orders o on o.total_currency = p.price_currency where o.total_currency in ('NOK', 'EUR') }.expect(\"some\")}\")\n}\n", "currency-without-index 16, currency-without-index 19"},
 	}
 	for item in cases {
@@ -147,4 +149,91 @@ lint_with_no_path_is_every_package_of_the_project :: proc(t: ^testing.T) {
 	testing.expectf(t, !strings.contains(output, "`area`"), "what's `pub`:\n%s", output)
 	code, output = sloppy_in(dir, "lint", "--machine")
 	testing.expectf(t, code == 1 && strings.count(output, "\n") == 3 && !strings.contains(output, "found\t"), "for an editor, exit code %d:\n%s", code, output)
+}
+
+// `rule-wider-than-column` over tests/lint: each file, or directory that's a program, says on a line what's found there with `// lint: TEXT`,
+// which the finding's message or help has, and each place a finding relates with `// related: LABEL`, which its label has. Every finding of the
+// rule is said there, everything said there is found, and each program checks: a lint never fails a build.
+@(test)
+lint_finds_rules_wider_than_their_columns :: proc(t: ^testing.T) {
+	cwd, _ := os.get_working_directory(context.allocator)
+	marks :: proc(source, mark: string, into: ^map[string][dynamic]string) {
+		text, read := os.read_entire_file(source, context.allocator)
+		if read != nil do return
+		for line, i in strings.split_lines(string(text)) {
+			rest := line
+			for {
+				at := strings.index(rest, mark)
+				if at < 0 do break
+				rest = rest[at + len(mark):]
+				said := rest
+				if end := strings.index(said, " // "); end >= 0 do said = said[:end]
+				key := fmt.aprintf("%s:%d", source, i + 1)
+				if key not_in into do into[key] = make([dynamic]string)
+				append(&into[key], strings.trim_space(said))
+			}
+		}
+	}
+	matched :: proc(wanted: ^map[string][dynamic]string, key, text: string) -> bool {
+		list, ok := &wanted[key]
+		if !ok do return false
+		for each, i in list do if strings.contains(text, each) {
+			ordered_remove(list, i)
+			return true
+		}
+		return false
+	}
+	for path in list_slop(TESTS_DIR + "/lint") {
+		dir, target := path, "."
+		sources := make([dynamic]string)
+		whole :: proc(cwd, path: string) -> string {return strings.has_prefix(path, "/") ? path : fmt.aprintf("%s/%s", cwd, path)}
+		if os.is_dir(path) {
+			for each in list_all_slop(path) do append(&sources, whole(cwd, each))
+		} else {
+			cut := strings.last_index_byte(path, '/')
+			dir, target = path[:cut], path[cut + 1:]
+			append(&sources, whole(cwd, path))
+		}
+		lints, related := make(map[string][dynamic]string), make(map[string][dynamic]string)
+		for source in sources {
+			marks(source, "// lint: ", &lints)
+			marks(source, "// related: ", &related)
+		}
+		// `check` says nothing of it, as a build doesn't.
+		checked, said := sloppy_in(dir, "check", target)
+		testing.expectf(t, checked == 0 && strings.trim_space(said) == "", "%s: `sloppy check` says:\n%s", path, said)
+		_, output := sloppy_in(dir, "lint", "--machine", target)
+		ours := false
+		for row in strings.split_lines(output) {
+			fields := strings.split(row, "\t")
+			if len(fields) < 6 do continue
+			key := fmt.aprintf("%s:%s", fields[1], fields[2])
+			switch fields[0] {
+			case "error":
+				testing.expectf(t, false, "%s doesn't check: %s", key, fields[5])
+			case "lint":
+				ours = len(fields) >= 8 && fields[7] == "rule-wider-than-column"
+				if ours do testing.expectf(t, matched(&lints, key, strings.concatenate({fields[5], " ", fields[6]})), "%s: found and not said there: %s %s", key, fields[5], fields[6])
+			case "related":
+				if ours do testing.expectf(t, matched(&related, key, fields[5]), "%s: related and not said there: %s", key, fields[5])
+			}
+		}
+		for key, list in lints do for each in list do testing.expectf(t, false, "%s: said and not found: %s", key, each)
+		for key, list in related do for each in list do testing.expectf(t, false, "%s: said to be related and isn't: %s", key, each)
+	}
+}
+
+// Every `.slop` file in a directory and the ones in it.
+@(private = "file")
+list_all_slop :: proc(dir: string) -> []string {
+	found := make([dynamic]string)
+	entries, _ := os.read_all_directory_by_path(dir, context.allocator)
+	for e in entries {
+		if e.type == .Directory {
+			append(&found, ..list_all_slop(fmt.aprintf("%s/%s", dir, e.name)))
+		} else if strings.has_suffix(e.name, ".slop") {
+			append(&found, fmt.aprintf("%s/%s", dir, e.name))
+		}
+	}
+	return found[:]
 }
