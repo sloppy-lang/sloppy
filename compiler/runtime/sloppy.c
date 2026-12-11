@@ -1488,6 +1488,28 @@ int64_t sl_json_in_int(SlJsonIn *r) {
     return *start == '-' ? -value : value;
 }
 
+/* A `u64`, up to 20 digits, compared as it's added up. `-0` is 0, as the long way reads it, and anything else negative is refused. */
+uint64_t sl_json_in_u64(SlJsonIn *r) {
+    json_space(r);
+    bool whole;
+    const unsigned char *const start = r->at;
+    if (!json_number(r, &whole) || !whole || (*start == '-' && (r->key - start != 2 || start[1] != '0')) || r->key - start > 20) {
+        r->failed = true;
+        return 0;
+    }
+    uint64_t value = 0;
+    for (const unsigned char *p = start + (*start == '-'); p < r->key; p++) {
+        const uint64_t digit = (uint64_t)(*p - '0');
+        if (value > (UINT64_MAX - digit) / 10) {
+            r->failed = true;
+            return 0;
+        }
+        value = value * 10 + digit;
+    }
+    r->at = r->key;
+    return value;
+}
+
 double sl_json_in_float(SlJsonIn *r) {
     json_space(r);
     bool whole;
@@ -1651,6 +1673,19 @@ SlString *sl_json_in_text(SlJsonIn *r) {
 }
 
 SlString *sl_json_in_last_key(SlJsonIn *r) { return sl_string_copy((const char *)r->key, (int64_t)r->key_len); }
+
+/* Whether what's next is text that reads as `***`, which is what a `Redacted` was written as and can't be read back as; or text that's wrong,
+   which the reader gives up on anyway. Nothing is read. */
+bool sl_json_in_hidden(SlJsonIn *r) {
+    json_space(r);
+    if (*r->at != '"') return false;
+    size_t size;
+    if (!json_string(r->at + 1, r->end, NULL, &size)) return true;
+    if (size != 3) return false;
+    char text[3];
+    json_string(r->at + 1, r->end, text, NULL);
+    return text[0] == '*' && text[1] == '*' && text[2] == '*'; /* not a string literal, which every program would hold */
+}
 
 /* Past a value that isn't wanted, which still has to be valid. */
 static bool json_skip(SlJsonIn *r) {

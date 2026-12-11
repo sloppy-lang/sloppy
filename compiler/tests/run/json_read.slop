@@ -1,6 +1,7 @@
 // `json.decode` tries reading straight into a type first. That has to be stricter than the long way, never looser, and come to the same value when it does succeed.
 import std/json
 import std/collections { Map }
+import std/format { Redacted }
 
 type Id(int)
 type Age(int) where self >= 0
@@ -21,6 +22,7 @@ fn Cents.unmarshal(raw: string): Result<Cents, Error> {
 }
 type Money: Marshal = { amount: Cents, wait: Duration }
 type Partial: Marshal = { keep: int }
+type Widths: Marshal = { a: u8, b: i8, c: i16, d: u16, e: u64, f: f32, g: Char, h: Duration, i: Redacted<string> }
 
 // Which way it went, and that it came to what the long way says, whatever that is.
 fn same<T: Marshal>(text: string): string {
@@ -111,6 +113,36 @@ fn main() {
   print(same<Map<string, int>>("{\"a\":1,\"b\":2}"))
   print(same<Map<string, int>>("{\"a\":1,\"a\":2}"))
   print(same<Map<Tag, int>>("{\"a\":1}"))
+  print(same<u8>("255"))
+  print(same<u8>("256"))
+  print(same<u8>("-0"))
+  print(same<i8>("-128"))
+  print(same<i8>("-129"))
+  print(same<i16>("-32768"))
+  print(same<i16>("32768"))
+  print(same<u16>("65535"))
+  print(same<u16>("-1"))
+  print(same<u64>("18446744073709551615"))
+  print(same<u64>("18446744073709551616"))
+  print(same<u64>("9999999999999999999"))
+  print(same<u64>("-0"))
+  print(same<u64>("-1"))
+  print(same<u64>("1e3"))
+  print(same<f32>("3.4028235e38"))
+  print(same<f32>("3.4028236e38"))
+  print(same<f32>("16777217"))
+  print(same<Char>("\"é\""))
+  print(same<Char>("\"\\ud83d\\ude00\""))
+  print(same<Char>("\"ab\""))
+  print(same<Char>("\"\""))
+  print(same<Char>("\"\\ud83d\""))
+  print(same<Duration>("\"1h30m\""))
+  print(same<Duration>("\"PT1H30M\""))
+  print(same<Duration>("\"5\""))
+  print(same<Redacted<string>>("\"pw\""))
+  print($decodeJson<Redacted<string>>("\"pw\"")?.reveal() ?? "none")
+  print(same<Redacted<string>>("\"***\""))
+  print(same<Redacted<string>>("\"*\\u002a*\""))
   print(same<int>("{\"deep\":1}"))
   let deep127 = "[".repeat(127)
   let deep = "${deep127}${"]".repeat(127)}"
@@ -125,7 +157,8 @@ fn main() {
   let quick2 = fuzz<Shape>(12, ["{\"type\":\"Rect\",\"w\":1,\"h\":2}", "{\"type\":\"Circle\",\"value\":1.5}", "{\"type\":\"Label\",\"text\":\"a\\n\"}"])
   let quick3 = fuzz<Partial>(13, ["{\"o\":{\"a\":[1,{\"b\":null}]},\"keep\":1,\"m\":\"x\\u00e9\"}"])
   let quick4 = fuzz<Defaults>(14, ["{\"a\":1,\"b\":\"x\",\"c\":3,\"d\":[1,2]}"])
-  print("fuzzed, and it was taken straight in some of the time: ${quick1 > 0} ${quick2 > 0} ${quick3 > 0} ${quick4 > 0}")
+  let quick5 = fuzz<Widths>(15, ["{\"a\":255,\"b\":-128,\"c\":-32768,\"d\":65535,\"e\":18446744073709551615,\"f\":3.4028234e38,\"g\":\"\\ud83d\\ude00\",\"h\":\"1h30m\",\"i\":\"pw\"}"])
+  print("fuzzed, and it was taken straight in some of the time: ${quick1 > 0} ${quick2 > 0} ${quick3 > 0} ${quick4 > 0} ${quick5 > 0}")
 }
 
 // expect: quick 42
@@ -171,12 +204,42 @@ fn main() {
 // expect: bad
 // expect: bad
 // expect: quick 1
-// expect: long  {"amount":"5c","wait":"5s"}
+// expect: quick {"amount":"5c","wait":"5s"}
 // expect: quick {"a":1,"b":2}
 // expect: bad
 // expect: long  {"a":1}
+// expect: quick 255
+// expect: bad
+// expect: quick 0
+// expect: quick -128
+// expect: bad
+// expect: quick -32768
+// expect: bad
+// expect: quick 65535
+// expect: bad
+// expect: quick 18446744073709551615
+// expect: bad
+// expect: quick 9999999999999999999
+// expect: quick 0
+// expect: bad
+// expect: bad
+// expect: quick 3.4028235e+38
+// expect: bad
+// expect: quick 16777216.0
+// expect: quick "é"
+// expect: quick "😀"
+// expect: bad
+// expect: bad
+// expect: bad
+// expect: quick "1h30m"
+// expect: quick "1h30m"
+// expect: bad
+// expect: quick "***"
+// expect: pw
+// expect: bad
+// expect: bad
 // expect: bad
 // expect: quick {"keep":1}
 // expect: bad
 // expect: quick {"id":7,"age":41,"tag":"t","inner":{"name":"a\"b","note":null,"points":[{"x":1,"y":-2},{"x":3,"y":4}]},"flags":[true,false],"rate":0.25,"small":-5,"table":{"b":1},"nested":[[],[1]],"opt":{"x":9,"y":8}}
-// expect: fuzzed, and it was taken straight in some of the time: true true true true
+// expect: fuzzed, and it was taken straight in some of the time: true true true true true

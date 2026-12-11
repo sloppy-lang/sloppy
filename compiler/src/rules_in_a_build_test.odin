@@ -615,6 +615,74 @@ fn main() {
 	_ = os.remove_all(dir)
 }
 
+// A part is read back with the direct JSON reader, with no long way behind it, so what that reader takes decides which written-out values a
+// build asks about. Since it reads every width of whole number, an `f32` and a type with a rule around one, a literal that breaks a rule
+// with such a part is an error where it was a panic when the program ran. A `Char` still waits, as a part that can't be sent.
+@(test)
+a_rule_is_asked_about_parts_of_every_width :: proc(t: ^testing.T) {
+	dir := "build/rule_widths"
+	write_program(t, dir, {{"a.slop", `type Big = { n: u64, name: string } where small(self.n) else "u64 field"
+fn small(n: u64): bool { return n < u64(10) }
+
+type Bytes3 = { parts: List<u8> } where few(self.parts) else "list of u8"
+fn few(parts: List<u8>): bool { return parts.length < 2 }
+
+type Opt = { n: u8?, m: int } where unset(self.n) else "optional u8"
+fn unset(n: u8?): bool { return n is None }
+
+type Inner = { n: i16 }
+type Outer = { inner: Inner, m: int } where zero(self.inner) else "record with an i16"
+fn zero(inner: Inner): bool { return inner.n == i16(0) }
+
+type Ratio = { parts: List<f32> } where none(self.parts) else "list of f32"
+fn none(parts: List<f32>): bool { return parts.isEmpty() }
+
+type Letter = { c: Char, m: int } where vowel(self.c) else "Char field"
+fn vowel(c: Char): bool { return c == 'a' }
+
+type Ident(u64) where tiny(self) else "a u64 itself"
+fn tiny(n: u64): bool { return n < u64(10) }
+
+fn main() {
+  let a = Big { n: 50, name: "x" }
+  let b = Bytes3 { parts: [1, 2, 3] }
+  let c = Opt { n: 5, m: 1 }
+  let d = Outer { inner: Inner { n: 7 }, m: 1 }
+  let e = Ratio { parts: [1.5] }
+  let f = Letter { c: 'x', m: 1 }
+  let g = Ident(50)
+  print("${a.name} ${b.parts.length} ${c.m} ${d.m} ${e.parts.length} ${f.m} ${g.value}")
+}
+`}})
+	cwd, _ := os.get_working_directory(context.allocator)
+	env := make([dynamic]string)
+	append(&env, fmt.aprintf("XDG_CACHE_HOME=%s/%s/cache", cwd, dir))
+	environ, _ := os.environ(context.allocator)
+	for each in environ {
+		if !strings.has_prefix(each, RULES_VARIABLE + "=") && !strings.has_prefix(each, "XDG_CACHE_HOME=") do append(&env, each)
+	}
+	want := []string{
+		"24:11 this isn't a valid `Big`: u64 field",
+		"25:11 this isn't a valid `Bytes3`: list of u8",
+		"26:11 this isn't a valid `Opt`: optional u8",
+		"27:11 this isn't a valid `Outer`: record with an i16",
+		"28:11 this isn't a valid `Ratio`: list of f32",
+		"30:11 this isn't a valid `Ident`: a u64 itself",
+	}
+	state, stdout, stderr, _ := exec_through_signals(os.Process_Desc{command = {"build/sloppy", "check", "--machine", fmt.tprintf("%s/a.slop", dir)}, env = env[:]})
+	testing.expectf(t, state.exit_code == 1, "exit %d:\n%s", state.exit_code, string(stderr))
+	lines := strings.split_lines(strings.trim_right(string(stdout), "\n"))
+	testing.expectf(t, len(lines) == len(want), "%d errors, not %d:\n%s%s", len(lines), len(want), string(stdout), string(stderr))
+	for w, i in want {
+		if i >= len(lines) do break
+		fields := strings.split(lines[i], "\t")
+		if !testing.expectf(t, len(fields) > 5, "a line of %d fields: %s", len(fields), lines[i]) do continue
+		got := fmt.tprintf("%s:%s %s", fields[2], fields[3], fields[5])
+		testing.expectf(t, got == w, "\n  %s\nand not\n  %s", got, w)
+	}
+	_ = os.remove_all(dir)
+}
+
 // A variant of a union of names is sent as its name, and a `Decimal` as the text it's written with, so `12.500` keeps its three places. Before, the
 // first was a part that can't be sent, which left a written-out value to panic when the program ran, and the second went as a float.
 @(test)
