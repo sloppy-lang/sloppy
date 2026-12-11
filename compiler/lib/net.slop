@@ -727,13 +727,15 @@ fn entriesOf(message: Bytes): Result<List<Resource>, string> {
 }
 
 // The name at `at`, and where what follows it starts. A pointer has to point before every one followed so far, so there are no loops, and the whole name has to
-// fit in 255 bytes. A label's bytes other than letters, digits and `-_*` are written as `\` and three digits, as zone files write them.
+// fit in 255 bytes. It can follow at most 128 pointers, one to each of the 127 labels a name can have and one to its end, so an answer can't make it go through
+// thousands of pointers that each lead to the next. A label's bytes other than letters, digits and `-_*` are written as `\` and three digits, as zone files write them.
 fn readName(message: Bytes, at: int): (string, int)? {
   let text = MutBytes.empty()
   var position = at
   var after: int? = None
   var lowest = at
   var size = 1
+  var pointers = 0
   while true {
     let length = message.get(position) else { return None }
     if length == 0 { break }
@@ -741,6 +743,8 @@ fn readName(message: Bytes, at: int): (string, int)? {
       let low = message.get(position + 1) else { return None }
       let target = (length & 63) * 256 + low
       if target >= lowest { return None }
+      pointers += 1
+      if pointers > 128 { return None }
       lowest = target
       if after == None { after = position + 2 }
       position = target
