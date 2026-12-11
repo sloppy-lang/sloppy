@@ -6874,6 +6874,7 @@ gen_string :: proc(e: ^Expr, v: String_Lit) -> string {
 	reuse := g.reuse_text
 	g.reuse_text = false
 	if len(v.parts) == 0 do return string_literal(v.segments[0])
+	if known, is_known := names_only(v); is_known do return string_literal(known)
 	if !reuse {
 		if call, shown := shown_by_call(e, v); shown do return gen_expr(call)
 	}
@@ -6897,6 +6898,26 @@ gen_string :: proc(e: ^Expr, v: String_Lit) -> string {
 	}
 	take(b)
 	return new_temp(ctype(t_string), tprintf("sl_b_finish(&%s)", b))
+}
+
+// `nameOf<T>()`, which is text known once `T` is, so it's never called: see `finish_call`.
+@(private = "file")
+is_name_of :: proc(f: ^Fn_Info) -> bool {
+	return f != nil && f.owner == nil && f.pkg == c.prelude && f.name == "nameOf" && f.decl.body == nil
+}
+
+// Text made of nothing but names, as `"${nameOf<http.Request>()}Problem"`, which is known when the program is compiled, so it's a literal.
+@(private = "file")
+names_only :: proc(v: String_Lit) -> (string, bool) {
+	b := strings.builder_make(context.temp_allocator)
+	for segment, i in v.segments {
+		strings.write_string(&b, segment)
+		if i >= len(v.parts) do continue
+		res, is_call := v.parts[i].res.(Res_Call)
+		if !is_call || !is_name_of(res.f) do return "", false
+		strings.write_string(&b, described_name(canon(mono(res.to[0]))))
+	}
+	return strings.to_string(b), true
 }
 
 // `"${value}"`, all of the text, of a value with a `toString` of its own, is what that gives: the call, as `value.toString()`, with nothing
@@ -8414,6 +8435,9 @@ finish_call :: proc(e: ^Expr, res: Res_Call, f: ^Fn_Info, to: []^Type, receiver,
 	}
 
 	g.at = e // what asked for it, if it's new
+	// `nameOf<T>()` is text known once `T` is, so it's that text where it's asked, as a literal is: a library that compares a name with
+	// `nameOf<http.HttpError>()` pays what comparing with the name spelled would, with no call and nothing to release.
+	if is_name_of(f) do return string_literal(described_name(canon(to[0])))
 	slots := res.slots
 	if had, _ := grew_params(f); had > 0 && !gives_past(slots, had) do f, slots = as_it_was(f, had), slots[:min(had, len(slots))]
 	inst := instance_called(f, res.from, to)
@@ -8506,7 +8530,7 @@ checked_in_place :: proc(f: ^Fn_Info, receiver: string, args: []string, pos: Pos
 // look afterwards: `MutList.push`, and one that only compares and reads lengths, as `isEmpty` does.
 @(private = "file")
 never_unwinds :: proc(f: ^Fn_Info) -> bool {
-	// What a type's declaration says, which only makes values. `nameOf` isn't one of them, as the C of what called it before `shape` was is kept as it was.
+	// What a type's declaration says, which only makes values. `nameOf` is never called: see `finish_call`.
 	if f.owner == nil && f.library == "prelude" {
 		switch f.name {
 		case "docOf", "interfacesOf", "ownPackages", "ruleOf", "literalsOf", "nameOfValue", "$noRule", "$noLiterals": return true
