@@ -635,6 +635,12 @@ a_partition_takes_an_index_of_its_own_as_postgresql_does :: proc(t: ^testing.T) 
 	errors := apply_schema(cat, "create table t (id int primary key); create table p (id int, t int references t) partition by range (id); create table c (id int, t int, constraint p_t_fkey check (t > 0)); alter table p attach partition c for values from (0) to (100); alter table p detach partition c;")
 	testing.expectf(t, len(errors) == 0, "%v", errors)
 	for c in pg_constraints(cat, find_relation(cat, "", "c")) do if c.kind == .Foreign_Key do testing.expectf(t, c.doubt != "", "%v", c)
+	// An attached partition's foreign key from its partitioned table is there, by a name that isn't followed if the partition had one like it.
+	errors = apply_schema(cat, "create table w7 (id int, t int references t) partition by range (id); create table w7c (id int, t int, constraint w7_t_fkey check (t > 0)); alter table w7 attach partition w7c for values from (0) to (100);")
+	testing.expectf(t, len(errors) == 0, "%v", errors)
+	inherited := false
+	for c in pg_constraints(cat, find_relation(cat, "", "w7c")) do if c.kind == .Foreign_Key do inherited = c.name == "w7_t_fkey" && c.doubt != "" && slice.equal(c.columns, []string{"t"})
+	testing.expect(t, inherited, "`w7c` has `w7`'s foreign key, with a doubt")
 	// `detach ... concurrently` runs in two transactions, and a migration is one.
 	errors = apply_schema(load_builtin(.Postgres), "create table p (a int) partition by range (a); create table c partition of p for values from (0) to (100); alter table p detach partition c concurrently;")
 	testing.expectf(t, len(errors) == 1 && strings.contains(errors[0].message, "concurrently"), "%v", errors)

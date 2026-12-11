@@ -35,6 +35,9 @@ create unique index indexed_lower on indexed (lower(a));
 create unique index indexed_some on indexed (b) where a is null;
 create table keyed (id integer primary key, k text not null, ik text);
 create unique index keyed_ik on keyed (k, ik) where ik is not null;
+create table dn_t (id integer primary key);
+create table dn_c (a int not null default null references dn_t on delete set default);
+create table dn_p (b int not null default (NULL) references dn_t on delete set default);
 create view named_posts as select p.title, u.name as author from posts p left join users u on u.id = p.user_id;
 `
 
@@ -143,6 +146,8 @@ sqlite_writes :: proc(t: ^testing.T) {
 	expect_write(t, f, "insert into posts (user_id, title) values ($1, $2)", "", .Count, {.Foreign_Key, .Check})
 	expect_write(t, f, "delete from users where id = $1", "", .Count, {})
 	expect_write(t, f, "delete from users returning id", "id:int8", .Many, {})
+	// `default null` is no default, and NULL refers to nothing.
+	expect_write(t, f, "delete from dn_t where id = $1", "", .Count, {.Not_Null})
 	// Indexes on expressions, or on some rows: writes can break them, though they can't pin a row to one.
 	expect_write(t, f, "insert into indexed (b) values ($1)", "", .Count, {.Unique})
 	expect_write(t, f, "insert into indexed (b) values ($1) on conflict do nothing", "", .Count, {})

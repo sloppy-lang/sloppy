@@ -121,6 +121,11 @@ Foreign_Key :: struct {
 	// What deleting a row it refers to does, and updating that row's key: `a` no action, `r` restrict, `c` cascade, `n` set null, `d` set
 	// default.
 	on_delete, on_update: u8,
+	// PostgreSQL: the columns `on delete set null (a)` or `set default (a)` sets, where it says which; otherwise all of them.
+	set_columns: []string,
+	// `match full`, where a key that's part NULL breaks it, rather than referring to nothing.
+	match_full: bool,
+	not_valid: bool, // added `not valid`, so rows already there needn't keep it
 	deferrable, deferred: bool,
 	named:    bool,
 	made:     Made,

@@ -327,6 +327,20 @@ fn below(db: Plain) {
   if ready(what, [said(db.sql { insert into cn_q15c (a, at) values (1, 1) })]) {
     report(what, "unique ${Cases.sql { unique cn_q15c (a, at) }}", said(db.sql { insert into cn_q15c (a, at) values (1, 1) }))
   }
+  what = "a delete that sets a `match full` key's one column to its default and the other to NULL"
+  if ready(what, [said(db.sql { insert into cn_fmt (x, y) values (2, 2) }), said(db.sql { insert into cn_fm1 (a, b) values (2, 2) })]) {
+    report(what, "foreign key ${Cases.sql { foreign key cn_fm1 (a, b) }}", said(db.sql { delete from cn_fmt where x = 2 }))
+  }
+  what = "and one that sets NULL in one of its columns"
+  if ready(what, [said(db.sql { insert into cn_mft (x, y) values (2, 2) }), said(db.sql { insert into cn_mf1 (a, b) values (2, 2) })]) {
+    report(what, "foreign key ${Cases.sql { foreign key cn_mf1 (a, b) }}", said(db.sql { delete from cn_mft where x = 2 }))
+  }
+  what = "a delete that sets a column to a default written `null`, where it can't be"
+  if ready(what, [said(db.sql { insert into cn_dnt (id) values (1) }), said(db.sql { insert into cn_dn1 (a) values (1) })]) { report(what, "not null", said(db.sql { delete from cn_dnt where id = 1 })) }
+  what = "an update that cascades into a row a foreign key added `not valid` doesn't hold for"
+  if ready(what, [said(db.sql { insert into cn_wt (id) values (1) }), said(db.sql { insert into cn_w1 (r) values (1) })]) {
+    report(what, "unique ${Cases.sql { unique cn_w1 (r) }}", said(db.sql { update cn_wt set id = 2 where id = 1 }))
+  }
 }
 
 let HEAD = "SL006: this program was built to answer violations by the names of constraints this database doesn't match: "
@@ -549,6 +563,10 @@ fn main() {
   // expect: ok: `on conflict on constraint`, by the name of the index a partition gets where its own isn't a constraint
   // expect: ok: and where its own differs in `nulls not distinct`
   // expect: ok: a partition's own unique constraint, which a primary key added later took
+  // expect: ok: a delete that sets a `match full` key's one column to its default and the other to NULL
+  // expect: ok: and one that sets NULL in one of its columns
+  // expect: ok: a delete that sets a column to a default written `null`, where it can't be
+  // expect: ok: an update that cascades into a row a foreign key added `not valid` doesn't hold for
   // expect: ok: a constraint renamed by hand
   // expect: ok: a check on other columns, and a key made a check
   // expect: ok: put back

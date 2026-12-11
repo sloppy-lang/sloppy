@@ -413,7 +413,8 @@ add_constraint :: proc(cat: ^Catalog, r: ^Relation, constraint: json.Value, on_c
 	case "CONSTR_NOTNULL":
 		if column != nil do column.not_null = true
 	case "CONSTR_DEFAULT":
-		if column != nil do column.has_default = true
+		// `default null` is what no default is.
+		if column != nil do column.has_default = !null_literal(field(constraint, "raw_expr"))
 	case "CONSTR_IDENTITY":
 		if column != nil {
 			column.has_default = true
@@ -497,6 +498,9 @@ add_constraint :: proc(cat: ^Catalog, r: ^Relation, constraint: json.Value, on_c
 			targets   = slice.clone(targets),
 			on_delete = action == "" ? 'a' : action[0],
 			on_update = on_update == "" ? 'a' : on_update[0],
+			set_columns = slice.clone(names_of(field(constraint, "fk_del_set_cols"))),
+			match_full = text_of(constraint, "fk_matchtype") == "f",
+			not_valid = flag_of(constraint, "skip_validation"),
 			deferrable = deferrable,
 			deferred  = deferred,
 			named     = given != "",
@@ -628,7 +632,7 @@ alter_table :: proc(cat: ^Catalog, body: json.Value, errors: ^[dynamic]Error) {
 		case "AT_DropNotNull":
 			if column := find_column(r, name); column != nil do column.not_null = false
 		case "AT_ColumnDefault":
-			if column := find_column(r, name); column != nil do column.has_default = definition != nil
+			if column := find_column(r, name); column != nil do column.has_default = definition != nil && !null_literal(definition)
 		case "AT_AddIdentity":
 			if column := find_column(r, name); column != nil {
 				column.has_default = true
@@ -643,6 +647,7 @@ alter_table :: proc(cat: ^Catalog, body: json.Value, errors: ^[dynamic]Error) {
 			remove_constraint(cat, r, name)
 		case "AT_ValidateConstraint":
 			for &check in r.checks do if check.name == name do check.unvalidated = false
+			for &fk in r.foreign_keys do if fk.name == name do fk.not_valid = false
 		}
 	}
 	add_constraints(cat, r, pending[:])
@@ -1226,6 +1231,7 @@ rename :: proc(cat: ^Catalog, body: json.Value, errors: ^[dynamic]Error) {
 			for &name in fk.columns {
 				if name == old_name do name = new_name
 			}
+			for &name in fk.set_columns do if name == old_name do name = new_name
 		}
 		for keys in ([][dynamic]Key{r.unique_keys, r.other_unique, r.partial_keys, r.plain_indexes}) {
 			for key in keys {
@@ -1470,6 +1476,14 @@ drop_partition_indexes :: proc(cat: ^Catalog, r: ^Relation, name: string, depth:
 			}
 		}
 	}
+}
+
+// `null`, or `null::int`.
+@(private = "file")
+null_literal :: proc(v: json.Value) -> bool {
+	kind, body := node(v)
+	if kind == "TypeCast" do return null_literal(field(body, "arg"))
+	return kind == "A_Const" && flag_of(body, "isnull")
 }
 
 // How a partition comes to have indexes for a partitioned table's keys: made with it, or attached, or by a key added to the partitioned

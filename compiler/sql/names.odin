@@ -503,6 +503,19 @@ pg_constraints :: proc(cat: ^Catalog, r: ^Relation) -> []Named_Constraint {
 		whole(r, &c)
 		append(&out, c)
 	}
+	// A partition has each foreign key of the partitioned tables above it, which PostgreSQL makes in it by the same name, but where the
+	// partition had a constraint of that name when it was attached, which isn't followed here.
+	for up in ancestors(cat, r) {
+		if !up.partitioned do continue
+		for fk in up.foreign_keys {
+			own := false
+			for each in r.foreign_keys do own = own || each.name == fk.name
+			if own do continue
+			c := Named_Constraint{kind = .Foreign_Key, name = fk.name, columns = fk.columns, text = fk.name, made = fk.made, columns_exact = true}
+			c.doubt, c.help = fmt.aprintf("it's `%s`'s, which PostgreSQL makes in each partition, by its name unless the partition had a constraint by that name when it was attached, and that isn't followed here", up.name), PARTITIONED_HELP
+			append(&out, c)
+		}
+	}
 	for check in r.checks {
 		c := Named_Constraint{kind = .Check, name = check.name, declared = check.named, columns = check.reads, text = check.name, made = check.made, columns_exact = check.reads_only}
 		if check.doubt != "" do c.doubt, c.help = check.doubt, rename_help(table, check.name, false)

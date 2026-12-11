@@ -1012,6 +1012,20 @@ what_a_statement_can_break_below_and_by_cascade :: proc(t: ^testing.T) {
 		alter table inc alter column v set not null;
 		create table sn1 (id int primary key);
 		create table sn2 (r int unique references sn1 on delete set null, w int, unique nulls not distinct (r, w));
+		create table mt (x int, y int, primary key (x, y));
+		create table m1 (a int default 1, b int, foreign key (a, b) references mt match full on delete set default);
+		create table mft (x int, y int, primary key (x, y));
+		create table mf1 (a int, b int not null, foreign key (a, b) references mft match full on delete set null (a));
+		create table mst (x int, y int, primary key (x, y));
+		create table ms1 (a int, b int not null, foreign key (a, b) references mst on delete set null (a));
+		create table mrt (x int, y int, primary key (x, y));
+		create table mr1 (a int not null, b int, foreign key (a, b) references mrt on delete set null (a));
+		alter table mr1 rename column a to c;
+		create table dnt (id int primary key);
+		create table dn1 (a int not null default null references dnt on delete set default);
+		create table wt (id int primary key);
+		create table w1 (r int, constraint w1_u unique (r));
+		alter table w1 add constraint w1_fk foreign key (r) references wt on update cascade not valid;
 		create table k12 (a int, at int, constraint k12_u unique (a, at)) partition by range (at);
 		create table k12c (a int, at int);
 		create unique index k12c_own on k12c (a, at);
@@ -1061,6 +1075,16 @@ what_a_statement_can_break_below_and_by_cascade :: proc(t: ^testing.T) {
 		{"merge into pn using (select 1 as id) s on pn.id = s.id when matched then update set v = null when not matched then insert (id) values (s.id)", {"Not_Null:v"}},
 		{"update inp set v = null", {"Not_Null:v"}},
 		{"update only inp set v = null", {}},
+		// `match full` refuses a key that's part NULL, as a default for one column and NULL for the other is, or `set null` of one.
+		{"delete from mt where x = $1", {"Foreign_Key:m1_a_b_fkey"}},
+		{"delete from mft where x = $1", {"Foreign_Key:mf1_a_b_fkey"}},
+		// Without it, a NULL anywhere in the key refers to nothing; `set null (a)` doesn't set `b`.
+		{"delete from mst where x = $1", {}},
+		{"delete from mrt where x = $1", {"Not_Null:c"}},
+		// `default null` is no default.
+		{"delete from dnt where id = $1", {"Not_Null:a"}},
+		// A foreign key added `not valid` can have rows that refer to nothing, the new value among them.
+		{"update wt set id = $1", {"Unique:wt_pkey", "Unique:w1_u"}},
 		// NULL is never equal to another, but in a key that's `nulls not distinct`.
 		{"delete from sn1 where id = $1", {"Unique:sn2_r_w_key"}},
 		{"update u1 set id = $1", {"Unique:u1_pkey", "Foreign_Key:u2_r_fkey"}},

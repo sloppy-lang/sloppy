@@ -145,3 +145,15 @@ create table cn_q15 (a int, at int) partition by range (at);
 create table cn_q15c partition of cn_q15 (a not null, at not null, constraint cn_q15c_own unique (a, at)) for values from (0) to (100);
 alter table cn_q15 add primary key (a, at);
 alter table cn_q15 detach partition cn_q15c;
+-- `match full`, which a key that's part NULL breaks, as a cascade that sets only some of its columns leaves it; a default that's written
+-- `null`; and a foreign key added `not valid` over a row it doesn't hold for.
+create table cn_fmt (x int, y int, primary key (x, y));
+create table cn_fm1 (a int default 1, b int, foreign key (a, b) references cn_fmt match full on delete set default);
+create table cn_mft (x int, y int, primary key (x, y));
+create table cn_mf1 (a int, b int, foreign key (a, b) references cn_mft match full on delete set null (a));
+create table cn_dnt (id int primary key);
+create table cn_dn1 (a int not null default null references cn_dnt on delete set default);
+create table cn_wt (id int primary key);
+create table cn_w1 (r int, constraint cn_w1_u unique (r));
+insert into cn_w1 (r) values (2);
+alter table cn_w1 add constraint cn_w1_fk foreign key (r) references cn_wt on update cascade not valid;

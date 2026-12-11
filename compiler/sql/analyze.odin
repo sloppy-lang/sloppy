@@ -3657,8 +3657,8 @@ assignments :: proc(a: ^Analyzer, relation: ^Relation, rel: ^Rel_Ref, targets: j
 // and they're held to those tables' own constraints too, and to what those inherit from elsewhere. `except` is a foreign key that can't be
 // broken by the change, as one whose rows a cascade sets to NULL.
 @(private = "file")
-written_can_break :: proc(a: ^Analyzer, relation: ^Relation, touched: []string, covered: []string, reach: bool, except := "") {
-	from :: proc(a: ^Analyzer, relation, owner: ^Relation, touched, covered: []string, inherited: bool, except: string) {
+written_can_break :: proc(a: ^Analyzer, relation: ^Relation, touched: []string, covered: []string, reach: bool, except: ^Foreign_Key = nil) {
+	from :: proc(a: ^Analyzer, relation, owner: ^Relation, touched, covered: []string, inherited: bool, except: ^Foreign_Key) {
 		if !inherited || owner.partitioned {
 			for key in own_keys(owner) {
 				// A key the statement doesn't write can only come from its default, such as a serial.
@@ -3668,7 +3668,9 @@ written_can_break :: proc(a: ^Analyzer, relation: ^Relation, touched: []string, 
 				if !slice.contains(covered, key.name) && (len(key.columns) == 0 || key_touched(key.columns, touched)) do add_violation(a, .Unique, key.name, relation)
 			}
 			for fk in owner.foreign_keys {
-				if (except == "" || fk.name != except) && key_touched(fk.columns, touched) do add_violation(a, .Foreign_Key, fk.name, relation)
+				// SQLite's have no names.
+				if except != nil && fk.name == except.name && fk.target == except.target && slice.equal(fk.columns, except.columns) do continue
+				if key_touched(fk.columns, touched) do add_violation(a, .Foreign_Key, fk.name, relation)
 			}
 		}
 		for check in owner.checks {
@@ -3906,9 +3908,9 @@ incoming_from :: proc(a: ^Analyzer, relation: ^Relation, touched: []string, dele
 		switch action := deleting ? fk.on_delete : fk.on_update; action {
 		case 'c':
 			if deleting do add_incoming_keys(a, other, nil, true, below, seen)
-			else do changed_by_cascade(a, other, fk, action, below, seen)
+			else do changed_by_cascade(a, other, fk, action, false, below, seen)
 		case 'n', 'd':
-			changed_by_cascade(a, other, fk, action, below, seen)
+			changed_by_cascade(a, other, fk, action, deleting, below, seen)
 		case:
 			add_violation(a, .Foreign_Key, fk.name, other)
 		}
@@ -3919,31 +3921,38 @@ incoming_from :: proc(a: ^Analyzer, relation: ^Relation, touched: []string, dele
 // default (`d`), which only that one of the three can make break the foreign key itself. NULL, or a default that's NULL as no default is,
 // breaks `not null`, the table's or, below it, a partition's or a child's.
 @(private = "file")
-changed_by_cascade :: proc(a: ^Analyzer, other: ^Relation, fk: Foreign_Key, action: u8, below: bool, seen: ^map[string]bool) {
-	// A foreign key with a NULL in it refers to nothing, so only defaults that are all there can break it.
-	defaulted := action == 'd'
-	if action != 'c' do for name in fk.columns {
+changed_by_cascade :: proc(a: ^Analyzer, other: ^Relation, fk: Foreign_Key, action: u8, deleting, below: bool, seen: ^map[string]bool) {
+	// `on delete set null (a)` sets only those.
+	written := fk.columns
+	if deleting && action != 'c' && len(fk.set_columns) > 0 do written = fk.set_columns
+	nulls := 0
+	if action != 'c' do for name in written {
 		column := find_column(other, name)
 		if column == nil || action == 'd' && column.has_default do continue
-		defaulted = false
+		nulls += 1
 		if column.not_null || below && not_null_below(other, name) do add_violation(a, .Not_Null, name, other)
 	}
-	written_can_break(a, other, fk.columns, cannot_collide(a, other, fk, action), below, "" if defaulted else fk.name)
-	add_incoming_keys(a, other, fk.columns, false, below, seen)
+	// What a cascade sets the key to is a row that's there, and a key with a NULL in it refers to nothing, but with `match full`, where a
+	// key that's part NULL breaks it.
+	breaks := action != 'c' && (nulls == 0 || fk.match_full && nulls < len(fk.columns))
+	set := fk
+	written_can_break(a, other, written, cannot_collide(a, other, fk, action, written), below, nil if breaks else &set)
+	add_incoming_keys(a, other, written, false, below, seen)
 }
 
 // The keys of the table a cascade changes that what it writes can't break. NULL is never equal to another, so `set null` breaks no key that
-// has one of its columns and isn't `nulls not distinct`. And a key on just the foreign key's columns can't be broken by `on update cascade`:
+// has one of the columns it sets and isn't `nulls not distinct`. And a key on just the foreign key's columns can't be broken by `on update cascade`:
 // another row with the new values would refer to a row that has them, and none did, when the key it refers to is checked at once.
 @(private = "file")
-cannot_collide :: proc(a: ^Analyzer, other: ^Relation, fk: Foreign_Key, action: u8) -> []string {
+cannot_collide :: proc(a: ^Analyzer, other: ^Relation, fk: Foreign_Key, action: u8, written: []string) -> []string {
 	same_set :: proc(x, y: []string) -> bool {
 		if len(x) != len(y) do return false
 		for each in x do if !slice.contains(y, each) do return false
 		return true
 	}
+	// A key added `not valid` can have rows that don't refer to anything, with the new values among them.
 	immediate := false
-	if action == 'c' && !fk.deferrable {
+	if action == 'c' && !fk.deferrable && !fk.not_valid {
 		if target := a.cat.relations[fk.target]; target != nil {
 			for keys in ([][]Key{own_keys(target), target.uninherited_keys[:], target.partition_keys[:]}) {
 				for key in keys do if same_set(key.columns, fk.targets) do immediate = !key.deferrable
@@ -3954,7 +3963,7 @@ cannot_collide :: proc(a: ^Analyzer, other: ^Relation, fk: Foreign_Key, action: 
 	for keys in ([][]Key{own_keys(other), other.partition_keys[:]}) {
 		for key in keys {
 			switch {
-			case action == 'n' && !key.nulls_not_distinct && key_touched(key.columns, fk.columns): append(&out, key.name)
+			case action == 'n' && !key.nulls_not_distinct && key_touched(key.columns, written): append(&out, key.name)
 			case action == 'c' && immediate && same_set(key.columns, fk.columns): append(&out, key.name)
 			}
 		}
