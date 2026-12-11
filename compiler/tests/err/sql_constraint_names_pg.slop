@@ -29,7 +29,7 @@ let unknownExpression = Db.sql { unique x x_idx } // error: a part whose name is
 // A key that isn't `deferrable` is checked as each row is written, and one that is once the statement's done.
 let covered = Db.sql { unique k (a, b) } // error: PostgreSQL checks the key on (a) before it
 // A table another inherits has keys this doesn't follow.
-let inherited = Db.sql { unique src (email, name) } // error: another table inherits this one, and the keys and checks
+let inherited = Db.sql { unique src (email, name) } // error: another table inherits this one, and the keys of a table
 let deferred = Db.sql { unique d (email) } // error: it's `initially deferred`
 let partitioned = Db.sql { unique p (id, at) } // error: it's a partitioned table's
 let copied = Db.sql { unique copy (extra) } // error: the table is made with `like ... including`

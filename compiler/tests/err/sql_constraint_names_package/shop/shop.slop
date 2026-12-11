@@ -1,0 +1,10 @@
+// One database in public, one not.
+pub schema Shop sqlite {
+  create table orders (id integer primary key, customer text not null unique);
+}
+
+schema Private sqlite {
+  create table secrets (id integer primary key, k text unique);
+}
+
+pub fn keys(): string { return "${Private.sql { unique secrets (k) }}" }

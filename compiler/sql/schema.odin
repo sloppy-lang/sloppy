@@ -232,6 +232,7 @@ create_table :: proc(cat: ^Catalog, body: json.Value, errors: ^[dynamic]Error) {
 			append(&inherited.children, r)
 			inherited.copied = "inherited"
 			if inherited.partitioned do r.partitioned = true
+			if !r.partitioned do r.copied = "inherits"
 		}
 	}
 
@@ -738,7 +739,7 @@ create_index :: proc(cat: ^Catalog, body: json.Value, errors: ^[dynamic]Error) {
 		append(&params, ..as_list(field(body, "indexIncludingParams")))
 		names, known := index_column_names(params[:])
 		index_name, doubt = chosen_name(cat, r.schema, r.name, index_name_addition(names), "idx", true, false)
-		if !known do doubt = "PostgreSQL names an index on an expression after what the expression is, and this one has a part whose name isn't known when the program is built"
+		if !known do doubt = UNKNOWN_EXPRESSION
 	}
 	cat.made += 1
 	made := Made{cat.script, int(int_of(field(body, "relation"), "location", -1)), cat.made}
@@ -1262,3 +1263,5 @@ drop_index :: proc(cat: ^Catalog, schema, name: string) {
 		}
 	}
 }
+
+UNKNOWN_EXPRESSION :: "PostgreSQL names an index on an expression after what the expression is, and this one has a part whose name isn't known when the program is built"

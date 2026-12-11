@@ -1205,3 +1205,46 @@ a_constraints_name_is_known_to_the_editor :: proc(t: ^testing.T) {
 		testing.expectf(t, strings.contains(output, fmt.tprintf("complete\tsql\t%s\t", each.wanted)), "completing `%s`:\n%s", each.at, output)
 	}
 }
+
+// What a refusal's help says can be done, or that what's refused isn't offered: each help of the review's that couldn't be followed.
+@(test)
+a_refused_constraints_help_can_be_followed :: proc(t: ^testing.T) {
+	Case :: struct {
+		schema, form, message, help, not_in_help: string,
+	}
+	wide := strings.builder_make()
+	strings.write_string(&wide, "create table w (id int primary key")
+	for i in 0 ..< 20 do fmt.sbprintf(&wide, ", c%d int unique", i)
+	strings.write_string(&wide, ");")
+	long := strings.repeat("x", 300)
+	cases := []Case {
+		// Two checks called `n2` were offered as what to write, twice.
+		{"schema sqlite {\n  create table accounts (b int constraint n2 check (b > 0) check (b < 10));\n}", "check accounts (b)", "on SQLite a check is named by its name", "Give it a name of its own", "check accounts n2"},
+		// `alter constraint` isn't followed, so a deferred foreign key stays refused after it.
+		{"schema {\n  create table c (id int primary key, pid int references c deferrable initially deferred);\n}", "foreign key c (pid)", "initially deferred", "drop it and add it again", "alter constraint"},
+		// An index on an expression whose name isn't known: a rename from the stand-in isn't followed.
+		{"schema {\n  create table x (a int);\n  create unique index on x ((json_object('a' : a)::text));\n}", "unique x x_idx", "isn't known when the program is built", "a rename from it isn't followed", "alter index"},
+		// A numbered name, which may be another: the help says what's left where it is.
+		{"schema {\n  create table t (a int, b int, check (a > b), check (a < b + 10));\n}", "check t t_check1", "", "match the violation without comparing", ""},
+		{"schema {\n  create table base (id int primary key, email text unique);\n  create table t (like base including all);\n}", "unique t (email)", "has no unique key", "`like ... including`", ""},
+		{"schema {\n  create table par (x int check (x > 0));\n  create table kid () inherits (par);\n}", "check kid (x)", "has no check", "inherits another table", ""},
+		// A dozen of a table's forms at most.
+		{fmt.tprintf("schema {{\n  %s\n}}", strings.to_string(wide)), "unique w w_nothing", "has no constraint named", "and 9 more", "c19"},
+		// A long name is cut.
+		{"schema sqlite {\n  create table t (a int unique);\n}", fmt.tprintf("unique %s (a)", long), "has no table", "", long[:100]},
+	}
+	for each, i in cases {
+		dir := fmt.tprintf("build/constraint_helps/%d", i)
+		_ = os.remove_all(dir)
+		write_program(t, dir, {{"main.slop", fmt.tprintf("import std/sql {{ Db }}\n\n%s\n\nfn main() {{\n  print(Db.sql {{ %s }})\n}}\n", each.schema, each.form)}})
+		_, output := sloppy_in(dir, "check", "--machine", ".")
+		message, help: string
+		for row in strings.split_lines(output) {
+			fields := strings.split(row, "\t")
+			if len(fields) >= 7 && fields[0] == "error" do message, help = fields[5], fields[6]
+		}
+		testing.expectf(t, message != "" && strings.contains(message, each.message), "%s: message %q\n%s", each.form, message, output)
+		testing.expectf(t, strings.contains(help, each.help), "%s: help %q", each.form, help)
+		if each.not_in_help != "" do testing.expectf(t, !strings.contains(help, each.not_in_help) && !strings.contains(message, each.not_in_help), "%s: offers %q: %q %q", each.form, each.not_in_help, message, help)
+	}
+}

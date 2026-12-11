@@ -117,11 +117,39 @@ resolve_one :: proc(file: ^Source_File, n: ^Sql_Name, engine: sql.Dialect, cat: 
 // A name's place in the program's file.
 @(private = "file")
 name_report :: proc(file: ^Source_File, n: ^Sql_Name, at, length: int, message: string, help: string = "") {
+	message, help := cut_names(message), cut_names(help)
 	if at < 0 {
 		report(file, n.pos, n.end, message, help)
 		return
 	}
 	report(file, pos_of_offset(file.text, at), at + max(length, 1), message, help)
+}
+
+// What's between backticks, cut where it's long: a name over 80 bytes, and anything over 400, as a name the program wrote can be any length.
+@(private = "file")
+cut_names :: proc(text: string) -> string {
+	if len(text) < 80 do return text
+	b := strings.builder_make(context.temp_allocator)
+	rest := text
+	for {
+		open := strings.index_byte(rest, '`')
+		if open < 0 do break
+		close := strings.index_byte(rest[open + 1:], '`')
+		if close < 0 do break
+		span := rest[open + 1:][:close]
+		limit := strings.contains_any(span, " ,(") ? 400 : 80
+		strings.write_string(&b, rest[:open + 1])
+		if len(span) > limit {
+			end := limit - 3
+			for end > 0 && span[end] & 0xC0 == 0x80 do end -= 1 // not inside a character
+			strings.write_string(&b, span[:end])
+			strings.write_string(&b, "...")
+		} else do strings.write_string(&b, span)
+		strings.write_byte(&b, '`')
+		rest = rest[open + 1 + close + 1:]
+	}
+	strings.write_string(&b, rest)
+	return strings.to_string(b)
 }
 
 // A name as the engine reads it: in quotes as it is, and otherwise in lower case on PostgreSQL, which folds only ASCII letters. SQLite keeps
@@ -251,8 +279,14 @@ find_constraint :: proc(table, shown_table: string, asked: Asked, all: []sql.Nam
 		if want == .Check && engine == .SQLite {
 			refused = {message = "on SQLite a check is named by its name, as its violation says only that"}
 			named := make([dynamic]string, context.temp_allocator)
-			for c in all do if c.kind == .Check && c.declared && same_columns(asked.columns, c.columns, engine) do append(&named, fmt.tprintf("`check %s %s`", shown_table, written_name(c.name, engine)))
-			refused.help = len(named) > 0 ? fmt.tprintf("Write %s.", strings.join(named[:], " or ")) : "Give it a name with `constraint` where it's made, as `constraint adult check (age >= 18)`, and name it by that, as `check users adult`. SQLite can't rename a check, so for one a migration has already made, that's making the table again."
+			// Only what compiles, once each.
+			if !listing do for c in all {
+				if c.kind != .Check || !c.declared || !same_columns(asked.columns, c.columns, engine) do continue
+				form := fmt.tprintf("`check %s %s`", shown_table, written_name(c.name, engine))
+				if slice.contains(named[:], form) do continue
+				if _, no := find_constraint(table, shown_table, {.Check, nil, written_name(c.name, engine)}, all, engine, said, true); no.message == "" do append(&named, form)
+			}
+			refused.help = len(named) > 0 ? fmt.tprintf("Write %s.", strings.join(named[:], " or ")) : "Give it a name of its own with `constraint` where it's made, as `constraint adult check (age >= 18)`, and name it by that, as `check users adult`. SQLite can't rename a check, so for one a migration has already made, that's making the table again."
 			return
 		}
 		for c, i in all do if c.kind == want && !c.expression && same_columns(asked.columns, c.columns, engine) do append(&chosen, i)
@@ -372,11 +406,14 @@ has_list :: proc(table, shown_table: string, all: []sql.Named_Constraint, engine
 	b := strings.builder_make(context.temp_allocator)
 	if len(forms) == 0 do fmt.sbprintf(&b, "`%s` has no constraint a guard can name.", shown_table)
 	else {
+		// A dozen at most, as a table can have hundreds.
+		shown := forms[:min(len(forms), 12)]
 		fmt.sbprintf(&b, "What a guard can name of `%s`: ", shown_table)
-		for each, i in forms {
+		for each, i in shown {
 			if i > 0 do strings.write_string(&b, i == len(forms) - 1 ? " and " : ", ")
 			fmt.sbprintf(&b, "`%s`", each)
 		}
+		if len(forms) > len(shown) do fmt.sbprintf(&b, ", and %d more", len(forms) - len(shown))
 		strings.write_string(&b, ".")
 	}
 	unnamed := 0
@@ -392,6 +429,7 @@ resolve_name :: proc(file: ^Source_File, n: ^Sql_Name, engine: sql.Dialect, cat:
 	raw := table
 	all: []sql.Named_Constraint
 	found := false
+	copied := ""
 	database := n.from != nil ? fmt.tprintf("%s.%s", n.from.name, n.database) : n.database
 	if completing.on && completing_name(n, engine, cat, sqlite, schema, table) do return false
 	if engine == .SQLite {
@@ -402,6 +440,7 @@ resolve_name :: proc(file: ^Source_File, n: ^Sql_Name, engine: sql.Dialect, cat:
 		raw, all, found = sql.sqlite_constraints(sqlite, table)
 	} else if r := sql.find_relation(cat, schema, table); r != nil && r.kind == 'r' && r.schema != "pg_catalog" {
 		raw, all, found = r.name, sql.pg_constraints(cat, r), true
+		copied = r.copied
 		n.table_found = schema != "" ? fmt.aprintf("%s.%s", sql.pg_ident(r.schema), sql.pg_ident(r.name)) : sql.pg_ident(r.name)
 	}
 	if !found {
@@ -423,6 +462,11 @@ resolve_name :: proc(file: ^Source_File, n: ^Sql_Name, engine: sql.Dialect, cat:
 	index, refused := find_constraint(raw, shown_table, asked, all, engine, n.engine)
 	if index < 0 {
 		help := refused.help
+		// What it has that isn't followed here, which is likely what was meant.
+		if help == "" && !refused.at_whole do switch copied {
+		case "like": help = fmt.tprintf("`%s` is made with `like ... including`, which copies keys and checks with names PostgreSQL chooses as it makes them, and those aren't followed here. Write them in its `create table` instead, or match the violation without comparing its `constraint`.", shown_table)
+		case "inherits": if asked.kind == .Check do help = fmt.tprintf("`%s` inherits another table, and the checks it inherits, named as the other's, aren't followed here. Name the other table's check, which is the same name, or match the violation without comparing its `constraint`.", shown_table)
+		}
 		if help == "" do help = has_list(raw, shown_table, all, engine, n.engine)
 		switch {
 		case refused.at_whole: name_report(file, n, n.pos.offset, n.end - n.pos.offset, refused.message, help)

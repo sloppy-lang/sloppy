@@ -1,0 +1,8 @@
+// Another package's constraints are named on its `pub schema`'s type, as this file's import names the package.
+import shop as s
+
+fn main() {
+  print(s.Shop.sql { unique orders (customer) })
+  print(s.Private.sql { unique secrets (k) }) // error: `s.Private`'s `schema` isn't `pub`
+  print(s.keys())
+}

@@ -158,8 +158,8 @@ Relation :: struct {
 	plain_indexes: [dynamic]Key,
 	exclusions:   [dynamic]string,
 	partitioned:  bool, // PostgreSQL: a partitioned table, or a partition, whose violations name a partition's constraint
-	// PostgreSQL: how it was made, when that gave it constraints this doesn't follow, or "": `like` with what it copies, or `inherited` for a
-	// table another inherits, whose keys this no longer has.
+	// PostgreSQL: how it was made, when that gave it constraints this doesn't follow, or "": `like` with what it copies, `inherited` for a
+	// table another inherits, whose keys this no longer has, or `inherits` for the table that inherits, whose inherited checks it doesn't have.
 	copied:       string,
 	// PostgreSQL: the keys it had when another table first inherited it, which `unique_keys` no longer has, as they don't hold for the rows
 	// of the table that inherits it. Still its constraints, for a program that names one.

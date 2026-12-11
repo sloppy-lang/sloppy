@@ -8413,8 +8413,13 @@ check_constraint_name :: proc(n: ^Sql_Name) -> ^Type {
 		switch {
 		case is_db || info.database != nil && info.pkg == c.pkg:
 			error(r.pos, r.end, fmt.tprintf("`%s` has no `schema` in this package, so it has no constraints to name here", written), "Name it in the package whose `schema` makes it. Another package's is named on the type of its `pub schema`, as `shop.Orders.sql { ... }`.")
+		case info.database != nil && !slice.contains(info.pkg.sql_public[:], info.name):
+			error(r.pos, r.end, fmt.tprintf("`%s`'s `schema` isn't `pub`, so its constraints can't be named outside its package", written), fmt.tprintf("Make it `pub schema %s` in its package, or name the constraint there.", info.name))
 		case info.database != nil:
-			error(r.pos, r.end, fmt.tprintf("`%s` is another package's database, named here as no import of its package does", written), fmt.tprintf("Write it as the import names it: `%s.%s.sql {{ ... }}`, or list `%s` in the import.", info.pkg.name, info.name, info.name))
+			// As this file's import names the package, which can be another name than its own.
+			as_named := info.pkg.name
+			if part < len(c.pkg.imports) do for q in c.pkg.imports[part].qualified do if q.pkg == info.pkg do as_named = q.name
+			error(r.pos, r.end, fmt.tprintf("`%s` is another package's database, named here as no import of its package does", written), fmt.tprintf("Write it as the import names it: `%s.%s.sql {{ ... }}`, or list `%s` in the import.", as_named, info.name, info.name))
 		case:
 			error(r.pos, r.end, fmt.tprintf("`%s` isn't a database, so it has no constraints to name", written), form)
 		}

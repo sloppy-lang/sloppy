@@ -354,16 +354,19 @@ pg_constraints :: proc(cat: ^Catalog, r: ^Relation) -> []Named_Constraint {
 	table := pg_ident(r.name)
 	if r.schema != "public" do table = fmt.aprintf("%s.%s", pg_ident(r.schema), table)
 	// What a key or an index that has a name PostgreSQL chose, which can't be relied on, can be given instead.
+	// A rename from a name the model has wrong does nothing to it, so where the database's isn't the one here, matching without the name is
+	// what's left.
 	rename_help :: proc(table, name: string, index_only: bool) -> string {
-		if index_only do return fmt.aprintf("Give the index a name of your own: in the `create unique index` that makes it, or, if that migration has already run, in a new one with `alter index %s rename to ...` (that's its name if nothing else had it first; `\\d %s` lists what it has). Then name it by that here.", pg_ident(name), table)
-		return fmt.aprintf("Give it a name of your own: with `constraint ...` where it's made, or, if that migration has already run, in a new one with `alter table %s rename constraint %s to ...` (that's its name if nothing else had it first; `\\d %s` lists what it has). Then name it by that here.", table, pg_ident(name), table)
+		if index_only do return fmt.aprintf("Give the index a name of your own: in the `create unique index` that makes it, or, if that migration has already run, in a new one with `alter index %s rename to ...` (that's its name if nothing else had it first; `\\d %s` lists what it has). Then name it by that here. Where `\\d` shows another name, a rename from that one isn't followed here: match the violation without comparing its `constraint`.", pg_ident(name), table)
+		return fmt.aprintf("Give it a name of your own: with `constraint ...` where it's made, or, if that migration has already run, in a new one with `alter table %s rename constraint %s to ...` (that's its name if nothing else had it first; `\\d %s` lists what it has). Then name it by that here. Where `\\d` shows another name, a rename from that one isn't followed here: match the violation without comparing its `constraint`.", table, pg_ident(name), table)
 	}
+	UNKNOWN_HELP :: "Give the index a name of your own in the `create unique index` that makes it, and name it by that here. If that migration has already run, match the violation without comparing its `constraint`: the name PostgreSQL chose isn't known here, so a rename from it isn't followed."
 	DEFERRED :: "it's `initially deferred`, so it's checked when the transaction commits, and a statement's result never has its violation"
 	PARTITIONED :: "it's a partitioned table's, and a violation names the constraint PostgreSQL made for it in the partition the row is in, with a name of its own"
 	PARTITIONED_HELP :: "Match the violation without comparing its `constraint`."
 	COPIED :: "the table is made with `like ... including`, which copies keys and checks with names PostgreSQL chooses as it makes them, and those aren't followed here"
 	COPIED_HELP :: "Write the table's keys and checks in its `create table` rather than copying them with `including constraints`, `including indexes` or `including all`; or match the violation without comparing its `constraint`."
-	INHERITED :: "another table inherits this one, and the keys and checks of a table that's inherited aren't followed here"
+	INHERITED :: "another table inherits this one, and the keys of a table that's inherited aren't followed here"
 	INHERITED_HELP :: "Match the violation without comparing its `constraint`."
 	whole :: proc(r: ^Relation, c: ^Named_Constraint) {
 		if r.copied == "like" do c.doubt, c.help = COPIED, COPIED_HELP
@@ -395,14 +398,14 @@ pg_constraints :: proc(cat: ^Catalog, r: ^Relation) -> []Named_Constraint {
 		}
 		c.deferrable = key.deferrable
 		c.columns_exact = c.partial
-		if key.doubt != "" do c.doubt, c.help = key.doubt, rename_help(table, key.name, true)
+		if key.doubt != "" do c.doubt, c.help = key.doubt, key.doubt == UNKNOWN_EXPRESSION ? UNKNOWN_HELP : rename_help(table, key.name, true)
 		whole(r, &c)
 		append(&out, c)
 	}
 	for fk in r.foreign_keys {
 		c := Named_Constraint{kind = .Foreign_Key, name = fk.name, declared = fk.named, columns = fk.columns, text = fk.name, made = fk.made, columns_exact = true}
 		if fk.doubt != "" do c.doubt, c.help = fk.doubt, rename_help(table, fk.name, false)
-		if fk.deferred do c.doubt, c.help = DEFERRED, fmt.aprintf("Answer it where the transaction commits, or make it checked by the statement: `alter table %s alter constraint %s not deferrable` in a migration.", table, pg_ident(fk.name))
+		if fk.deferred do c.doubt, c.help = DEFERRED, "Answer it where the transaction commits, or make it checked by the statement: in a migration, drop it and add it again without `initially deferred`."
 		if target := cat.relations[fk.target]; target != nil && target.partitioned {
 			c.doubt, c.help = "it refers to a partitioned table, and a row deleted from one of its partitions breaks a constraint PostgreSQL made for that partition, with a name of its own", PARTITIONED_HELP
 		}
