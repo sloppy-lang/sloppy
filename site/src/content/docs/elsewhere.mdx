@@ -179,4 +179,4 @@ It exits with 1 when anything differs. A program with [several databases](/docs/
 
 Neither command is part of a build. A program that's never verified finds out when a query runs: `lentTo` on that changed file fails with `SQ1: no such column: l.returned`. A statement whose columns at runtime differ from what was compiled fails with `SL001`.
 
-On PostgreSQL, a program that [names a constraint](/docs/constraints) has `db.migrate()` compare it with the database's, and fail with `SL006` if they differ. `sloppy sql verify` doesn't make that comparison.
+On PostgreSQL, a program that [names a constraint](/docs/constraints) has `db.migrate()` compare it with the database's, and fail with `SL006` if they differ. `sloppy sql verify` makes it too, for every name the program uses.
