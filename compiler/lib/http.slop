@@ -2634,7 +2634,7 @@ pub fn check<E>(name: string, run: fn(): Result<void, E>, timeout: Duration = Du
 }
 
 // One check's result in a health response: `status` is `ok`, `failed`, `timed_out` or `panicked`, `ms` is how long it took, and `error` is why, included only
-// where the route is set to give it.
+// where the route is set to give it, with `detail: true`.
 pub type CheckResult: Marshal = { status: string, ms: int, error: string? }
 
 // A health route's response: `status` is `ok`, `failed` if any check isn't `ok`, or `stopping`, which runs no checks.
@@ -3192,14 +3192,16 @@ pub type UploadLimits = {
   dir: string? = None, // where files are saved, each request's in a directory of its own; `TMPDIR` if that's set, or `/tmp`
 }
 
-// Why a body couldn't be read as `multipart/form-data`. None of them holds anything the client sent.
+// Why a body couldn't be read as `multipart/form-data`. None of them holds anything the client sent. A `TooLarge`'s `limit` names the limit it went
+// over, which is `max`: `maxTotal` for the whole body, `maxFile` for one file, `maxField` for one field read as text, `maxParts` for how many parts
+// there are, or `maxPartHead` for one part's headers.
 pub type UploadError: Marshal, HttpError =
-  | TooLarge { limit: string, max: int } // over the limit that `limit` names, which is `max`: a 413
+  | TooLarge { limit: string, max: int } // over the limit of that name in `UploadLimits`, which is `max`: a 413
   | Malformed { detail: string } // not a body as RFC 7578 defines it, and `detail` says where: a 400
   | NotMultipart // its `Content-Type` isn't `multipart/form-data`: a 415
   | CutShort { detail: string } // the client went away, or the request was cancelled, before all of it arrived: a 400
-  | TimedOut // it, or a piece of it, took longer to arrive than the server waits: a 408
-  | NotSaved // a file couldn't be written on the server: a 500
+  | TimedOut // it took longer to arrive than `timeout`, or a piece of it than the server's `readTimeout`: a 408
+  | NotSaved // a file couldn't be written, and standard error says why: a 500
 
 pub fn UploadError.status(self): Status {
   return match self {
@@ -3223,10 +3225,9 @@ pub fn UploadError.code(self): string {
   }
 }
 
-// What a client is sent for it: a problem, as a typed route's errors are, with `limit` and `max` or `detail` beside its `code`. It's an `HttpError`, so a
-// typed route can return it as it is, and this is the same answer for any other handler. `TooLarge`'s `limit` is the name of a field of `UploadLimits`;
-// `TimedOut` is past `timeout`, or for a piece of it the server's `readTimeout`; and for `NotSaved` standard error says why. C writes it, so a server
-// whose upload routes aren't typed doesn't include JSON's encoder for this.
+// What a client is sent for it, for a handler that isn't typed: the problem a typed route that returns it sends, as it's an `HttpError`, with `limit` and
+// `max` or `detail` beside its `code`. `TimedOut` is past `timeout`, or for a piece of it the server's `readTimeout`, and for `NotSaved` standard error says
+// why. C writes it, so a server whose upload routes aren't typed doesn't include JSON's encoder for this.
 pub fn UploadError.response(self): Response {
   let (limit, max, detail) = match self {
     .TooLarge { limit, max } => (limit, max, "")
@@ -3425,11 +3426,11 @@ pub type ReceiveLimits = {
   wait: Duration? = None, // how long `read` waits for the next piece before it's `TimedOut`; the server's `readTimeout` if not given
 }
 
-// Why a body couldn't be read to its end.
+// Why a body couldn't be read to its end. A `TooLarge`'s `limit` is `maxTotal`, the most the whole body may be, which is `max`.
 pub type ReceiveError: Marshal, HttpError =
-  | TooLarge { max: int } // over the most the route takes, which is `max`: a 413
+  | TooLarge { limit: string, max: int } // over `ReceiveLimits.maxTotal`, which is `max`: a 413
   | CutShort { detail: string } // the client went, or reset its stream, or the request was cancelled, before all of it arrived: a 400
-  | TimedOut // a piece took longer to arrive than the route waits: a 408
+  | TimedOut // a piece took longer than `wait` to arrive: a 408
 
 pub fn ReceiveError.status(self): Status {
   return match self {
@@ -3447,11 +3448,11 @@ pub fn ReceiveError.code(self): string {
   }
 }
 
-// What a client is sent for it: a problem, with `limit` and `max` or `detail` beside its `code`. It's an `HttpError`, so a typed route can return it as it
-// is, and this is the same answer for any other handler. `TooLarge` is past `maxTotal`, and `TimedOut` past `wait`.
+// What a client is sent for it, for a handler that isn't typed: the problem a typed route that returns it sends, as it's an `HttpError`, with `limit` and
+// `max` or `detail` beside its `code`. `TooLarge` is past `maxTotal`, and `TimedOut` past `wait`.
 pub fn ReceiveError.response(self): Response {
   let (limit, max, detail) = match self {
-    .TooLarge { max } => ("maxTotal", max, "")
+    .TooLarge { limit, max } => (limit, max, "")
     .CutShort { detail } => ("", 0, detail)
     .TimedOut => ("", 0, "")
   }
@@ -3471,7 +3472,7 @@ fn Incoming.failure(self): ReceiveError? {
   let reader = self.reader
   return match sl_http_mp_failed(reader) {
     0 => None
-    1 => Some(ReceiveError.TooLarge { max: sl_http_mp_most(reader) })
+    1 => Some(ReceiveError.TooLarge { limit: "maxTotal", max: sl_http_mp_most(reader) })
     5 => Some(ReceiveError.TimedOut)
     _ => Some(ReceiveError.CutShort { detail: sl_http_mp_why(reader) })
   }

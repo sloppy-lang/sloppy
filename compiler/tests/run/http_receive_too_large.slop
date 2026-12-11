@@ -1,0 +1,19 @@
+// A body over `maxTotal` is answered the same from a typed route and from `response()`, with the limit's name beside its size, and the document says
+// both are there.
+import std/http
+import std/json
+import std/openapi
+
+fn big(req: http.Req<void, void, void, void>): Result<int, http.ReceiveError> {
+  let _ = req
+  return Err(http.ReceiveError.TooLarge { limit: "maxTotal", max: 5 })
+}
+
+fn main() {
+  let api = http.api(collect: openapi.collector()).get("/big", big)
+  print(api.app.handle(http.request("GET", "/big")).body) // expect: {"type":"about:blank","title":"Content Too Large","status":413,"code":"body_too_large","limit":"maxTotal","max":5}
+  print(http.ReceiveError.TooLarge { limit: "maxTotal", max: 5 }.response().body) // expect: {"type":"about:blank","title":"Content Too Large","status":413,"code":"body_too_large","limit":"maxTotal","max":5}
+  let document = json.parse(openapi.document(api, title: "Big", version: "1")).expect("a document")
+  let problem = document.get("components")?.get("schemas")?.get("ReceiveErrorTooLargeProblem")?.get("allOf")?.at(1) ?? .Null
+  print(json.write(problem.get("required") ?? .Null)) // expect: ["status","code","limit","max"]
+}
