@@ -771,7 +771,7 @@ create_index :: proc(cat: ^Catalog, body: json.Value, errors: ^[dynamic]Error) {
 		other.null_free = true
 		for item in as_list(field(body, "indexParams")) {
 			_, element := node(item)
-			if text_of(element, "name") == "" && !never_null(field(element, "expr")) do other.null_free = false
+			if text_of(element, "name") == "" && !(never_null(cat, field(element, "expr")) && reads_text(r, field(element, "expr"))) do other.null_free = false
 		}
 		append(&r.other_unique, other)
 	}
@@ -813,10 +813,35 @@ columns_in_index :: proc(body: json.Value) -> []string {
 	return found[:]
 }
 
-// Whether an expression is never NULL where none of the columns it reads is: columns, literals, `||`, `+`, `-`, `*`, casts, and functions that
-// keep a NULL out, as `lower`. `nullif`, `->`, `/` and a `case` can each make one, and so can what isn't known.
+// Whether every column an index's expression reads is `text` or `varchar`, where two values that are the same are the same text, as long
+// as the column's collation is deterministic. In `numeric`, `1.0` and `1.00` are the same and their text isn't; in `citext`, `x` and `X`.
 @(private = "file")
-never_null :: proc(v: json.Value) -> bool {
+reads_text :: proc(r: ^Relation, expr: json.Value) -> bool {
+	all := true
+	walk :: proc(r: ^Relation, v: json.Value, all: ^bool) {
+		#partial switch x in v {
+		case json.Array:
+			for item in x do walk(r, item, all)
+		case json.Object:
+			for key, value in x {
+				if key == "ColumnRef" {
+					names := names_of(field(value, "fields"))
+					column := len(names) > 0 ? find_column(r, names[len(names) - 1]) : nil
+					if column == nil || column.type != "text" && column.type != "varchar" do all^ = false
+				}
+				walk(r, value, all)
+			}
+		}
+	}
+	walk(r, expr, &all)
+	return all
+}
+
+// Whether an expression is never NULL where none of the columns it reads is: columns, literals, `||`, `+`, `-`, `*`, casts, and PostgreSQL's
+// own functions that keep a NULL out, as `lower`, where the schema makes no function called that. `nullif`, `->`, `/` and a `case` can each
+// make one, and so can what isn't known.
+@(private = "file")
+never_null :: proc(cat: ^Catalog, v: json.Value) -> bool {
 	KEEP_NULL_OUT :: []string{"lower", "upper", "btrim", "ltrim", "rtrim", "abs", "length", "char_length", "octet_length", "md5", "concat"}
 	kind, body := node(v)
 	switch kind {
@@ -825,16 +850,17 @@ never_null :: proc(v: json.Value) -> bool {
 	case "A_Const":
 		return !flag_of(body, "isnull")
 	case "TypeCast", "CollateClause":
-		return never_null(field(body, "arg"))
+		return never_null(cat, field(body, "arg"))
 	case "CoalesceExpr":
-		for arg in as_list(field(body, "args")) do if never_null(arg) do return true
+		for arg in as_list(field(body, "args")) do if never_null(cat, arg) do return true
 	case "A_Expr":
 		if text_of(body, "kind") != "AEXPR_OP" || !slice.contains([]string{"||", "+", "-", "*"}, oper_name(field(body, "name"))) do return false
-		return (!has(body, "lexpr") || never_null(field(body, "lexpr"))) && never_null(field(body, "rexpr"))
+		return (!has(body, "lexpr") || never_null(cat, field(body, "lexpr"))) && never_null(cat, field(body, "rexpr"))
 	case "FuncCall":
-		_, name := last_name(field(body, "funcname"))
-		if !slice.contains(KEEP_NULL_OUT, name) do return false
-		for arg in as_list(field(body, "args")) do if !never_null(arg) do return false
+		schema, name := last_name(field(body, "funcname"))
+		if !slice.contains(KEEP_NULL_OUT, name) || schema != "" && schema != "pg_catalog" do return false
+		for f in cat.funcs[name] do if f.user do return false
+		for arg in as_list(field(body, "args")) do if !never_null(cat, arg) do return false
 		return true
 	}
 	return false

@@ -257,7 +257,7 @@ Named_Constraint :: struct {
 	resolved:   bool, // SQLite: `on conflict ignore` or `replace`, so a conflict is settled and never a violation
 	ignored:    bool, // SQLite: `on conflict ignore`, so a row that breaks it is left out, and breaks no key checked after
 	collations: []string, // SQLite: each column's collation, which decides which rows are the same in it; nil where that's bytes
-	null_free:  bool, // a key on an expression: it's never NULL where none of the columns it reads is
+	null_free:  bool, // a key on an expression: it's never NULL, and the same, for rows the same in the columns it reads, none of them NULL
 	deferrable: bool, // PostgreSQL: checked when the statement's done, after every key that isn't
 	// Keys a row that breaks this one can break too and be checked before it, or may be, so that the violation is theirs: by index in the
 	// list. For the lint, which asks a guard to answer those too.

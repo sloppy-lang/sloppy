@@ -1230,12 +1230,20 @@ sqlite_constraints :: proc(s: ^Sqlite, table: string) -> (raw: string, out: []Na
 	has_pk_index := false
 	last_checked := -1
 	table_columns := make([dynamic]string, context.temp_allocator)
-	info := query_rows(s, fmt.tprintf("select name from pragma_table_info(%s) order by cid", quoted))
-	for next_row(info) do append(&table_columns, cell(info, 0))
+	text_columns := make([dynamic]string, context.temp_allocator)
+	info := query_rows(s, fmt.tprintf("select name, upper(type) from pragma_table_info(%s) order by cid", quoted))
+	for next_row(info) {
+		append(&table_columns, cell(info, 0))
+		// Text affinity, by SQLite's rules for a declared type: a value there is text, or a blob, or NULL.
+		type := cell(info, 1)
+		if !strings.contains(type, "INT") && (strings.contains(type, "CHAR") || strings.contains(type, "CLOB") || strings.contains(type, "TEXT")) do append(&text_columns, cell(info, 0))
+	}
 	// The table's columns an index's expression reads: the names among its words inside the brackets after `on <table>`, but a function's,
-	// which a `(` follows, and a collation's. And whether the expression is certainly not NULL where none of them is: made only of them,
-	// literals, `||`, `+`, `-`, `*` and functions that keep a NULL out, as `lower`. `nullif`, `date`, `->` and `/` can each make one.
-	index_reads :: proc(index_sql: string, columns: []string) -> (reads: []string, null_free: bool) {
+	// which a `(` follows, and a collation's. And whether the expression is certainly the same, and not NULL, for two rows the same in
+	// them and with none of them NULL: made only of them, literals, `||`, `+`, `-`, `*` and SQLite's functions that keep a NULL out, as
+	// `lower`, and reading only columns with text affinity, where the same is the same bytes. `nullif`, `date`, `->` and `/` can each make
+	// a NULL, and a column with no type, or a number's, takes `1` and `1.0` as the same, which `a || ''` doesn't.
+	index_reads :: proc(index_sql: string, columns, text_columns: []string) -> (reads: []string, null_free: bool) {
 		KEEP_NULL_OUT :: []string{"lower", "upper", "trim", "ltrim", "rtrim", "abs", "length", "hex", "coalesce", "ifnull"}
 		tokens := sqlite_tokens(index_sql)
 		open := -1
@@ -1272,6 +1280,7 @@ sqlite_constraints :: proc(s: ^Sqlite, table: string) -> (raw: string, out: []Na
 			for column in columns do if strings.equal_fold(column, word) {
 				hit = true
 				if !slice.contains(out[:], column) do append(&out, column)
+				if !slice.contains(text_columns, column) do null_free = false
 			}
 			if !hit do null_free = false
 		}
@@ -1298,7 +1307,7 @@ sqlite_constraints :: proc(s: ^Sqlite, table: string) -> (raw: string, out: []Na
 			else do append(&columns, cell(parts, 1))
 		}
 		if !c.expression do c.columns, c.collations = columns[:], collations_of(s, index)
-		else do c.reads, c.null_free = index_reads(index_sql, table_columns[:])
+		else do c.reads, c.null_free = index_reads(index_sql, table_columns[:], text_columns[:])
 		c.text = key_text(raw, columns[:], c.expression, index)
 		if origin == "c" {
 			c.declared, c.statement = true, index_sql

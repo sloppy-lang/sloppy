@@ -249,6 +249,21 @@ what_postgresql_names_can_be_relied_on :: proc(t: ^testing.T) {
 	// when it can be.
 	names = pg_named(t, "create table k (email text unique deferrable); create unique index k_lower on k (lower(email));", "k")
 	expect_doubt(t, names, "k_email_key", true)
+	names = pg_named(t, "create table k (email varchar(80) unique deferrable); create unique index k_lower on k (pg_catalog.lower(email));", "k")
+	expect_doubt(t, names, "k_email_key", true)
+	// Only PostgreSQL's own function, of a column whose values are the same only where their text is: not a function of the schema's
+	// called the same, nor `lower` of a range, which is NULL for an empty one, nor the text of a `numeric`, where `1.0` is `1.00`.
+	for schema in ([]string{
+		"create schema app; create function app.lower(x text) returns text immutable language sql as 'select x'; create table k (a text unique deferrable); create unique index k_e on k (app.lower(a));",
+		"create function lower(x int) returns int immutable language sql as 'select x'; create table k (a text unique deferrable); create unique index k_e on k (lower(a));",
+		"create table k (a int4range unique deferrable); create unique index k_e on k (lower(a));",
+		"create table k (a numeric unique deferrable); create unique index k_e on k ((a::text));",
+		"create table k (a numeric unique deferrable); create unique index k_e on k (length(a::text));",
+		"create table k (a int unique deferrable); create unique index k_e on k (abs(a));",
+	}) {
+		names = pg_named(t, schema, "k")
+		testing.expectf(t, names["k_a_key"].doubt == "" && overlapped(names, "k_a_key") == "k_e", "%s: %q", schema, names["k_a_key"].doubt)
+	}
 	names = pg_named(t, "create table k (email text unique deferrable); create unique index k_n on k (nullif(email, 'x'));", "k")
 	expect_doubt(t, names, "k_email_key", false)
 	testing.expect_value(t, overlapped(names, "k_email_key"), "k_n")
@@ -342,6 +357,15 @@ what_sqlite_says_of_a_key :: proc(t: ^testing.T) {
 		_, list = sqlite_named(t, fmt.tprintf("create table n (a text unique); create unique index n_e on n (%s);", index), "n")
 		for c in list do if c.text == "n.a" do testing.expectf(t, c.doubt == "" && len(c.overlaps) == 1, "%s beside %s: %q %v", c.text, index, c.doubt, c.overlaps)
 	}
+	// So is one on a column without text affinity, which takes `1` and `1.0` as the same where their text differs.
+	for type in ([]string{"", "blob", "real", "numeric", "int"}) {
+		for index in ([]string{"a || ''", "lower(a)", "length(a)", "hex(a)"}) {
+			_, list = sqlite_named(t, fmt.tprintf("create table n (a %s unique); create unique index n_e on n (%s);", type, index), "n")
+			for c in list do if c.text == "n.a" do testing.expectf(t, c.doubt == "" && len(c.overlaps) == 1, "%q %s beside %s: %q %v", type, c.text, index, c.doubt, c.overlaps)
+		}
+	}
+	_, list = sqlite_named(t, "create table n (a varchar(10) unique); create unique index n_e on n (a || '');", "n")
+	for c in list do if c.text == "n.a" do testing.expectf(t, c.covered_by == "index 'n_e'", "%s: %q", c.text, c.doubt)
 	// So is one on a column with another collation, and one whose columns the key compares in another.
 	_, list = sqlite_named(t, "create table n (a text collate nocase unique); create unique index n_e on n (a || '');", "n")
 	for c in list do if c.text == "n.a" do testing.expectf(t, c.doubt == "" && len(c.overlaps) == 1, "%s: %q", c.text, c.doubt)
