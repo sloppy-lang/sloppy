@@ -516,6 +516,26 @@ what_an_expression_reads_is_in_a_set_order :: proc(t: ^testing.T) {
 	}
 }
 
+// An index on an expression of a generated column reads what that column's expression reads (G2): `upper(l)` with `l` made of
+// `lower(a)` is `upper(lower(a))`, which covers a deferrable key on `a` and overlaps one that isn't. One made of another generated column
+// overlaps it.
+@(test)
+an_index_on_a_generated_column_reads_what_that_reads :: proc(t: ^testing.T) {
+	names := pg_named(t, "create table u (id int primary key, a text, l text generated always as (lower(a)) stored, unique (a) deferrable); create unique index u_m on u (upper(l));", "u")
+	testing.expect_value(t, names["u_a_key"].covered_by, "u_m")
+	names = pg_named(t, "create table u (id int primary key, a text, l text generated always as (lower(a)) stored, unique (a)); create unique index u_m on u (upper(l));", "u")
+	expect_doubt(t, names, "u_a_key", false)
+	testing.expect_value(t, overlapped(names, "u_a_key"), "u_m")
+	for schema in ([]string{
+		"create table u (id int primary key, a text, l text generated always as (nullif(a, 'x')) stored, unique (a) deferrable); create unique index u_m on u (upper(l));",
+		"create table u (id int primary key, a text, l text generated always as (lower(a)) stored, m text generated always as (upper(l)) stored, unique (a) deferrable); create unique index u_m on u (lower(m));",
+		"create table u (id int primary key, a numeric, l text generated always as (a::text) stored, unique (a) deferrable); create unique index u_m on u (upper(l));",
+	}) {
+		names = pg_named(t, schema, "u")
+		testing.expectf(t, names["u_a_key"].doubt == "" && overlapped(names, "u_a_key") == "u_m", "%s: %q", schema, names["u_a_key"].doubt)
+	}
+}
+
 // A `strict` table's `any` column keeps `1` and `1.0` as two values, as a column with no type does (S1); in a table that isn't strict,
 // `any` is a type with numeric affinity, and makes them one. Each broken for real.
 @(test)

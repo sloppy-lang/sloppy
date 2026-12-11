@@ -461,14 +461,30 @@ pg_constraints :: proc(cat: ^Catalog, r: ^Relation) -> []Named_Constraint {
 		}
 		if !c.partial {
 			c.expression = true
+			c.null_free = key.null_free
 			// The columns the expression reads, when it reads any: each once, by name, as the tree they're found in is walked in no set order.
+			// A generated column is read as what its expression reads, and is never NULL where they aren't only if that expression keeps NULL
+			// out; one generated from another generated column reads what isn't followed here.
 			if len(key.columns) > 0 {
 				reads := make([dynamic]string)
-				for name in key.columns do if !slice.contains(reads[:], name) do append(&reads, name)
+				chained := false
+				for name in key.columns {
+					column := find_column(r, name)
+					from := []string{name}
+					if column != nil && column.generated {
+						from = column.generated_reads
+						if !column.generated_null_free do c.null_free = false
+						for each in from do if read := find_column(r, each); read == nil || read.generated || !exact_type(read.type) {
+							chained = chained || read != nil && read.generated
+							c.null_free = false
+						}
+					}
+					for each in from do if !slice.contains(reads[:], each) do append(&reads, each)
+				}
 				slice.sort(reads[:])
 				c.reads = reads[:]
+				if chained do c.reads, c.null_free = nil, false
 			}
-			c.null_free = key.null_free
 			// A type set before what the catalog doesn't follow may be another now.
 			for name in c.reads do if column := find_column(r, name); column == nil || !type_followed(cat, column) do c.null_free = false
 		}
