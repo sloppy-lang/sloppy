@@ -281,7 +281,7 @@ fn streamsWaitedFor(s: Scope, base: string, raised: string, raisedPort: int): Re
     ("Collect, a message and then nothing for 12 s, to a route whose messageWait is 6 s", raised, collect, [(0, chunk(1))], 12000, "4", 3000, 10000),
     ("GetInvoice, nothing after its head, to a route whose messageWait is 6 s", raised, unary, [], 8000, "4", 0, 3000),
     ("GetInvoice, 100 kB in four pieces 400 ms apart", base, unary, piecesOf(invoiceRequestOf(102400), 4, 400), 0, "4", 0, 3000),
-    ("GetInvoice, 1.5 MiB in six pieces 400 ms apart", base, unary, piecesOf(invoiceRequestOf(1572864), 6, 400), 0, "none", 2000, 8000),
+    ("GetInvoice, 1.5 MiB in twelve pieces 200 ms apart", base, unary, piecesOf(invoiceRequestOf(1572864), 12, 200), 0, "none", 2000, 8000),
   ]
   for (what, to, path, pieces, hold, status, least, most) in cases {
     let (said, took) = try calling(s, to, path, pieces, hold)
