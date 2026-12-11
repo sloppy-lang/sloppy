@@ -1,0 +1,59 @@
+// A route whose error says where, as a `format.FoundIn` does, is a 400 with its problems in its document, as `http` sends it, and not a 500, though a
+// `FoundIn` can't be encoded. One with a body has the one 400. In a union, each member is as it's sent, and a guard's error is the same.
+import std/format
+import std/http
+import std/json
+import std/openapi
+
+type NewUser: Marshal = { email: string }
+type Settings: Marshal = { theme: string }
+
+type Gone: Marshal, http.HttpError = {}
+fn Gone.status(self): http.Status { return .Gone }
+fn Gone.code(self) { return "gone" }
+
+// One of the program's own that says where, and can be encoded: the same 400.
+type Taken: Marshal, format.SaysWhere = {}
+fn Taken.problems(self, pathForm: format.PathForm, casing: format.Casing, unionTag: string): format.Problems {
+  return format.problemAt(@Settings.theme, "taken", "that theme is taken").problems(pathForm, casing, unionTag)
+}
+
+fn settings(): Result<Settings, format.FoundIn<Settings>> {
+  return Err(format.FoundIn.of(format.problemAt(@Settings.theme, "unknown_theme", "there's no such theme")))
+}
+
+fn either(): Result<Settings, Gone | format.FoundIn<Settings>> { return Err(Gone {}) }
+
+fn create(user: NewUser): Result<string, format.FoundIn<NewUser>> { return Ok(user.email) }
+
+fn held(): Result<Settings, format.SaysWhere> {
+  let found: format.SaysWhere = format.FoundIn.of(format.problemAt(@Settings.theme, "unknown_theme", "there's no such theme"))
+  return Err(found)
+}
+
+fn main() {
+  let served = http.api(collect: openapi.collector())
+    .get("/settings", _ => settings()).about(id: "settings")
+    .get("/either", _ => either()).about(id: "either")
+    .get("/held", _ => held()).about(id: "held")
+    .get("/taken", _ => if true { Err(Taken {}) } else { Ok(Settings { theme: "" }) }).about(id: "taken")
+    .post<Body = NewUser>("/users", req => create(req.body)).about(id: "create")
+  let doc = json.parse(openapi.document(served, title: "Found", version: "1.0.0")).expect("it's JSON")
+  for (path, method) in [("/settings", "get"), ("/either", "get"), ("/held", "get"), ("/taken", "get"), ("/users", "post")] {
+    let responses = doc.get("paths")?.get(path)?.get(method)?.get("responses") ?? .Null
+    let said = MutList.empty<string>()
+    if let .Fields(fields) = responses {
+      for (code, answer) in fields.entries() {
+        if code != "200" { said.push("${code} ${json.write(answer.get("content")?.get("application/problem+json")?.get("schema") ?? .Null)}") }
+      }
+    }
+    print("${path}: ${said.freeze().join(", ")}")
+  }
+  // expect: /settings: 400 {"$ref":"#/components/schemas/InvalidRequestProblem"}
+  // expect: /either: 400 {"$ref":"#/components/schemas/InvalidRequestProblem"}, 410 {"$ref":"#/components/schemas/GoneProblem"}
+  // expect: /held: 400 {"$ref":"#/components/schemas/InvalidRequestProblem"}
+  // expect: /taken: 400 {"$ref":"#/components/schemas/InvalidRequestProblem"}
+  // expect: /users: 400 {"$ref":"#/components/schemas/InvalidRequestProblem"}
+  let app = served.app
+  print("${app.handle(http.request("GET", "/settings")).status.code} ${app.handle(http.request("GET", "/held")).status.code} ${app.handle(http.request("GET", "/taken")).status.code}") // expect: 400 400 400
+}
