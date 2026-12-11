@@ -1,5 +1,6 @@
 // `fetch`'s end of a WebSocket, against tests/websocket/server.slop: `client BASE SCENARIO [CA]`, printing what it hears for test.sh to compare.
 import std/fetch
+import std/time { Now }
 
 link "heap.c"
 
@@ -76,6 +77,18 @@ fn main(args: List<string>): Result<void> {
       }
       print(heard ?? "failed: ${shown(heard)}")
     }
+    "close-then-busy" => {
+      // It closes, and then keeps its thread for longer than the second it gives the server to answer, which the server did at once.
+      let heard = client.webSocket("${base}/echo") { socket =>
+        socket.close(code: 4005, reason: "bye")
+        let until = Now.instant().epochMillis() + 1300
+        while Now.instant().epochMillis() < until {}
+        let _ = socket.recv()
+        let how = socket.closing()
+        "${how?.code ?? 0}"
+      }
+      print(heard ?? "failed: ${shown(heard)}")
+    }
     "sends-after-close" => {
       // The server closes, and sending on regardless ends the block.
       let heard = client.webSocket("${base}/closes") { socket =>
@@ -139,6 +152,25 @@ fn main(args: List<string>): Result<void> {
       let heard = quick.webSocket("${base}/") { socket =>
         socket.send("s".repeat(8388608))
         "sent"
+      }
+      print(heard ?? "failed: ${shown(heard)}")
+    }
+    // A server that sends nothing but PINGs, as fast as the client takes them, for 2 s. The reader answers each, and another task sends a message each time it
+    // has a turn, for the server to count how many PONGs came between two of them. Without the reader giving way, that was every PONG it could send until a
+    // read happened to find the socket empty, and the runtime's watchdog said so when that took a second.
+    "ping-flood" => {
+      let heard = client.webSocket("${base}/") { socket =>
+        scope s {
+          s.spawn(() => {
+            while socket.closing() is None {
+              socket.send("turn")
+              yield()
+            }
+          })
+          let _ = socket.recv()
+          s.cancel()
+        }
+        "flooded"
       }
       print(heard ?? "failed: ${shown(heard)}")
     }

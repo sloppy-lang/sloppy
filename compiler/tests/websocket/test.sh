@@ -145,6 +145,7 @@ is "fetch: JSON one way and the other" QUIET "$(fetched notes)"
 is "fetch: Bytes as binary messages both ways" "5 7 255" "$(fetched bytes)"
 is "fetch: one task sends 2000 while another reads them" 2000 "$(fetched many)"
 is "fetch: the server's own close, with its reason" "closing, nothing more, 4001 bye now" "$(fetched closes)"
+is "fetch: the server's answer to its close is heard, though the block kept its thread past the second it gives it" 4005 "$(SLOPPY_WATCHDOG_MS=off fetched close-then-busy)"
 is "fetch: sending on after the server's closed ends the block" "closed: the server closed the WebSocket while it was still being used" "$(fetched sends-after-close)"
 is "fetch: a refusal is Declined, with what it said" 'declined 403 {"type":"about:blank","title":"Forbidden","status":403,"code":"refused","why":"no such room"}' "$(fetched declined)"
 is "fetch: a route that isn't a socket is Declined too" 'declined 200 "' "$(fetched not-a-socket | cut -c1-14)"
@@ -187,6 +188,7 @@ is "fetch: a frame bigger than there's memory for is closed with 1009, and nothi
 is "fetch: a message of 4 MiB doesn't leave the connection's buffer that big" "4194304 true" "$(switching big-message big-message)"
 is "fetch: 8 MiB to a server that takes its time, taking some all along, all goes" "got 8388608|sent" "$(switching slow-reader slow-send)"
 is "fetch: and over TLS, a piece at a time" "got 8388608|sent" "$(switching slow-reader slow-send "$work/good-cert.pem" "$work/good-key.pem")"
+is "fetch: a server that floods it with PINGs doesn't keep other tasks from their turns" "gave way|flooded" "$(switching ping-flood ping-flood)"
 
 # Handshakes.
 is "a GET that isn't asking for a socket is a 426" 426 "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/echo")"

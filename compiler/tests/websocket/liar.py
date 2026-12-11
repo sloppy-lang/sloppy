@@ -5,6 +5,8 @@ Or one that switches as it should, and then:
   huge-frame    sends the head of a frame that says it's 4 EiB, and prints the code of the close it gets back
   big-message   waits for a message, sends one of 4 MiB, and waits for the close
   slow-reader   reads a message 64 KiB every 20 ms, from a socket with a small buffer, and prints how much of it came
+  ping-flood    sends 200,000 empty PINGs as fast as the client takes them, then closes, and prints whether the client's other task had a turn at least
+                every 5,000 PONGs, as it says by sending a message each time
 
 It gives up after a minute, and on a client that leaves before it's asked, so a client that never came can't leave the test waiting on it for ever."""
 import base64
@@ -12,6 +14,7 @@ import hashlib
 import socket
 import ssl
 import sys
+import threading
 import time
 
 kind = sys.argv[1]
@@ -84,6 +87,52 @@ else:
             while frame()[0] != 8:
                 pass
             conn.sendall(b"\x88\x02\x03\xe8")
+        elif kind == "ping-flood":
+            # What comes back is read as frames: the client's PONGs, and the messages its other task sends each time it has a turn. The most PONGs between
+            # two of those is how long the reader went without giving way, counted in frames, which doesn't depend on how busy the machine is.
+            seen = {"pongs": 0, "messages": 0, "most": 0}
+
+            def drain():
+                buf = bytearray()
+                at = 0
+                run = 0
+                try:
+                    while True:
+                        more = conn.recv(1 << 16)
+                        if not more:
+                            return
+                        buf += more
+                        while len(buf) - at >= 6:
+                            size = buf[at + 1] & 0x7F
+                            if len(buf) - at < 6 + size:
+                                break
+                            opcode = buf[at] & 0x0F
+                            if opcode == 10:
+                                seen["pongs"] += 1
+                                run += 1
+                            elif opcode in (1, 2):
+                                seen["messages"] += 1
+                                seen["most"] = max(seen["most"], run)
+                                run = 0
+                            at += 6 + size
+                        del buf[:at]
+                        at = 0
+                except OSError:
+                    pass
+                finally:
+                    seen["most"] = max(seen["most"], run)
+
+            reader = threading.Thread(target=drain, daemon=True)
+            reader.start()
+            # A count and not a time, so the client has the same work to do however busy the machine is.
+            conn.sendall(b"\x89\x00" * 200000 + b"\x88\x02\x03\xe8")
+            reader.join(20)
+            if seen["most"] >= 5000:
+                print(f"{seen['most']} PONGs in a row", flush=True)
+            elif seen["pongs"] < 20000 or seen["messages"] < 10:
+                print(f"too little: {seen['pongs']} PONGs and {seen['messages']} messages", flush=True)
+            else:
+                print("gave way", flush=True)
         elif kind == "slow-reader":
             opcode, payload = frame(pause=0.02)
             print(f"got {len(payload)}", flush=True)

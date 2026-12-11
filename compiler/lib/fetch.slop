@@ -1172,9 +1172,9 @@ fn readMessages<In: Marshal, Out: Marshal>(socket: WebSocket<In, Out>): Result<v
 
 // Opens a WebSocket at a `ws://` or `wss://` URL, runs `use` with it, closes it with 1000 when that's done, and returns what `use` returned. `protocols` are the
 // subprotocols to offer; the server chooses one or none, and `socket.protocol` says which. The handshake follows `connectTimeout` and `timeout` like a request. Once
-// open, `timeout` is how long a started frame has to arrive and how long a send can wait. A message can be up to `maxBody`. A status other than `101` is `Declined`,
-// with the server's response. If the server closes while `use` is still sending, `use` is ended and this returns a `Closed`. `format` spells messages that are JSON as
-// the server does.
+// open, `timeout` is how long it waits for more of a frame that has started to arrive, and how long a send can wait for the server to take any of it. A message
+// can be up to `maxBody`. A status other than `101` is `Declined`, with the server's response. If the server closes while `use` is still sending, `use` is ended
+// and this returns a `Closed`. `format` spells messages that are JSON as the server does.
 pub fn Client.webSocket<In: Marshal = string, Out: Marshal = string, R>(self, url: string, headers: Headers = [], protocols: List<string> = [], format: json.Format? = None, use: mutable fn(WebSocket<In, Out>): R): Result<R, SocketFailure> {
   let target = if url.startsWith("ws://") { "http://${url.slice(5)}" } else if url.startsWith("wss://") { "https://${url.slice(6)}" } else { "" }
   if target.isEmpty() { return Err(BadRequest { why: "a WebSocket's URL starts with `ws://` or `wss://`" }) }

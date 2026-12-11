@@ -2228,16 +2228,20 @@ typedef struct FetchSocket {
     FetchConn *conn;
     WsReader reader;
     bool writing; /* someone's sending, and nobody else can go between the bytes of their frame */
-    bool close_sent, over, broken, garbled;
+    bool close_sent, over, broken, garbled, last_look;
     uint64_t skip, close_by;
-    int64_t frame_ms; /* how long a frame has, once it's started, and how long sending one can go with the server taking none of it */
+    int64_t frame_ms; /* how long it waits for more of a frame that has started to arrive, and how long a send can wait for the server to take any of it */
     int64_t unsent_seen; /* what was queued in the socket when a send last looked, for `ws_note_taken` */
+    size_t burst; /* what's been read since the reader last parked or gave way, with `WS_FRAME_COST` for each frame */
     int peer_code;
     SlString *peer_reason, *protocol;
 } FetchSocket;
 
 #define WS_CLOSE_WAIT_MS 1000
 #define WS_POLL_MS 1
+/* What a frame counts as towards `BURST_BYTES`, besides its own bytes, as one that's empty still costs a turn of the loop and, for a PING, a PONG written back: so
+ * the reader gives way after about a thousand of those, a few milliseconds' work. */
+#define WS_FRAME_COST 256
 
 /* Whether a response header contains this word, as `Upgrade` and `Connection` must. */
 static bool head_says(SlString *head, const char *name, const char *word) {
@@ -2503,6 +2507,7 @@ static WsFilled ws_client_fill(FetchSocket *s, uint64_t deadline) {
     FetchConn *conn = s->conn;
     for (;;) {
         if (conn->must_wait) {
+            s->burst = 0;
             const SlFdWait waited = sl_fd_wait(conn->fd, false, deadline);
             if (waited == SL_FD_TIMEOUT) return WS_LATE;
             if (waited != SL_FD_READY) return WS_ENDED;
@@ -2567,6 +2572,16 @@ int64_t sl_fetch_ws_read(int64_t sock) {
             s->over = true;
             return 0;
         }
+        /* A server that never lets the socket run dry would otherwise keep this task, and every other on its thread, from ever parking, as the other readers here
+         * don't let it. Nothing points into the buffer at this point: a PING's PONG has gone. */
+        if (s->burst >= BURST_BYTES) {
+            s->burst = 0;
+            sl_yield();
+            if (sl_unwinding) {
+                s->over = true;
+                return 0;
+            }
+        }
         size_t have = conn->len - conn->pos, need = 0;
         if (s->garbled || s->skip) {
             const size_t drop = s->garbled || have < s->skip ? have : (size_t)s->skip;
@@ -2579,6 +2594,7 @@ int64_t sl_fetch_ws_read(int64_t sock) {
             int kind = 0, code = 0;
             const uint8_t *control = NULL;
             const WsStep step = ws_read_frame(&s->reader, (uint8_t *)conn->buf + conn->pos, have, &used, &need, &kind, &code, &control, &control_len);
+            if (used) s->burst += used + WS_FRAME_COST; /* a whole frame, of any kind, an empty fragment too */
             switch (step) {
             case WS_MESSAGE:
                 conn->pos += used;
@@ -2635,6 +2651,15 @@ int64_t sl_fetch_ws_read(int64_t sock) {
         }
         const bool started = conn->len > conn->pos || s->reader.kind;
         const uint64_t deadline = s->close_sent ? s->close_by : started ? sl_deadline_ms(s->frame_ms) : 0;
+        /* The close's deadline is looked at here, before more is read and after what has been read is: a read that never waits would never see it, and the
+         * server's own close may be among what's here. Past it, what has arrived by then is read once more, as this task may not have run until after it. */
+        if (s->close_sent && sl_now_ns() >= s->close_by) {
+            if (s->last_look) {
+                s->over = true;
+                return 0;
+            }
+            s->last_look = true;
+        }
         const WsFilled filled = ws_client_fill(s, deadline);
         if (filled == WS_FILLED) continue;
         if (filled == WS_LATE && !s->close_sent) {
