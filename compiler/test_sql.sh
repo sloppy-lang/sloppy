@@ -40,6 +40,14 @@ if command -v pg_dump >/dev/null && command -v psql >/dev/null; then
   psql "$DATABASE_URL" -qc 'drop database if exists sloppy_pull' -c 'create database sloppy_pull' 2>/dev/null
   for migration in tests/sql/migrations/*.sql; do psql "$pull_url" -q -v ON_ERROR_STOP=1 -f "$migration" || status=1; done
   check "migrated as the schema says" "Db: the database matches its schema" "$(build/sloppy sql verify tests/sql/migrations.slop "$pull_url" 2>&1)"
+  # And each constraint a program names on it, by the name it was built with: a table renamed keeps its key's name.
+  printf 'import std/sql { Db }\n\nschema "../tests/sql/migrations"\n\nfn main() {\n  print(Db.sql { primary key users })\n  print(Db.sql { foreign key pets (owner) })\n}\n' > build/verify_names.slop
+  check "the constraints a program names" "Db: the database matches its schema" "$(build/sloppy sql verify build/verify_names.slop "$pull_url" 2>&1)"
+  psql "$pull_url" -qc 'alter table users rename constraint people_pkey to users_pkey'
+  check "and one renamed by hand" "Db: the database differs from its schema
+  \`primary key users\` is \`people_pkey\`, which the database doesn't have
+exit 1" "$(build/sloppy sql verify build/verify_names.slop "$pull_url" 2>&1; echo "exit $?")"
+  psql "$pull_url" -qc 'alter table users rename constraint users_pkey to people_pkey'
   psql "$pull_url" -qc 'alter table users add column extra text' -c 'alter table users alter column nick drop not null'
   check "and then changed" "Db: the database differs from its schema
   \`users.nick\` can't be NULL in the schema, and can in the database
