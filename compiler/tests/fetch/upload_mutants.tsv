@@ -14,7 +14,7 @@ a_chunks_size_in_decimal	compiler/lib/fetch.c	snprintf(size, sizeof size, "%zx\r
 a_chunk_too_big_for_where_its_joined	compiler/lib/fetch.c	if (len + 32 <= FILE_PIECE) {	if (len + 32 <= FILE_PIECE + 64) {
 a_body_of_no_known_length_says_one	compiler/lib/fetch.c	c->push_length = length < 0 ? -1 : length;	c->push_length = length < 0 ? 0 : length;
 a_length_past_a_files_end_is_taken	compiler/lib/fetch.c	} else if (offset > found.st_size || (length >= 0 && length > found.st_size - offset)) {	} else if (offset > found.st_size) {
-a_files_offset_is_ignored	compiler/lib/fetch.c	.at = (off_t)(f->from + (at - starts))}	.at = (off_t)(at - starts)}
+a_files_offset_is_ignored	compiler/lib/fetch.c	(int64_t)(f->from + (at - starts))	(int64_t)(at - starts)
 a_negative_offset_is_taken	compiler/lib/fetch.c	if (offset < 0 || length < -1) {	if (length < -1) {
 an_early_refusal_isnt_noticed	compiler/lib/fetch.c	if (head.status >= 300 || head.status == 101) return MOVED_EOF;	if (head.status >= 600 || head.status == 101) return MOVED_EOF;
 an_early_200_stops_the_body	compiler/lib/fetch.c	if (head.status >= 300 || head.status == 101) return MOVED_EOF;	if (head.status >= 200 || head.status == 101) return MOVED_EOF;

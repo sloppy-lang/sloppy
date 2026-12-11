@@ -9,11 +9,11 @@ http_without_a_host	compiler/lib/url.slop	if special { return Err(Invalid { at, 
 second_at_allowed	compiler/lib/url.slop	if hostFrom != from {	if false {
 percent_in_a_host	compiler/lib/url.slop	} else if isLetter(b) || isDigit(b) || b == 0x2D || b == 0x5F {	} else if isLetter(b) || isDigit(b) || b == 0x2D || b == 0x5F || b == 0x25 {
 numeric_host_allowed	compiler/lib/url.slop	if !isIpv4(name) {	if false {
-host_case_kept	compiler/lib/url.slop	return Ok(name.lower())	return Ok(name)
-scheme_case_kept	compiler/lib/url.slop	return Ok(text.lower())	return Ok(text)
+host_case_kept	compiler/lib/url.slop	return Ok(name.lower(ascii: true))	return Ok(name)
+scheme_case_kept	compiler/lib/url.slop	return Ok(text.lower(ascii: true))	return Ok(text)
 port_past_65535	compiler/lib/url.slop	if number > 65535 {	if number > 655350 {
 bad_percent_allowed	compiler/lib/url.slop	if at + 2 >= to || hexValue(text.byteAt(at + 1)) < 0 || hexValue(text.byteAt(at + 2)) < 0 {	if false {
-encoded_dot_kept	compiler/lib/url.slop	fn isDot(segment: string): bool { return segment == "." || segment.lower() == "%2e" }	fn isDot(segment: string): bool { return segment == "." }
+encoded_dot_kept	compiler/lib/url.slop	fn isDot(segment: string): bool { return segment == "." || segment.lower(ascii: true) == "%2e" }	fn isDot(segment: string): bool { return segment == "." }
 encoded_dot_dot_kept	compiler/lib/url.slop	return lower == ".%2e" || lower == "%2e." || lower == "%2e%2e"	return lower.isEmpty()
 encoded_dots_not_looked_for	compiler/lib/url.slop	if !path.contains(".") && !path.contains("%2") { return path }	if !path.contains(".") { return path }
 dot_dot_past_the_root_kept	compiler/lib/url.slop	if kept.length > 1 { let _ = kept.pop() }	if kept.length > 0 { let _ = kept.pop() }
@@ -32,4 +32,4 @@ relative_to_nothing	compiler/lib/url.slop	if from.host.isNone() && !from.path.st
 password_in_a_log	compiler/lib/url.slop	Some("${name}:***")	Some(if name == name { info } else { "" })
 debug_shows_the_password	compiler/lib/url.slop	pub fn Url.debug(self): string { return self.redacted() }	pub fn Url.debug(self): string { return self.toString() }
 a_debug_form_unused_inside	compiler/src/codegen.odin	if f := to_string_method(t, "debug"); f != nil do return f	if f := to_string_method(t, "debug"); f != nil && false do return f
-debug_alone_uses_toString	compiler/src/codegen.odin	interpolate_call(inst.to[0], "&b", "sl_a0", inside = true)	interpolate_call(inst.to[0], "&b", "sl_a0", inside = false)
+debug_alone_uses_toString	compiler/src/codegen.odin	return sl_b_finish(&b);\n", interpolate_call(inst.to[0], "&b", "sl_a0", inside = true)	return sl_b_finish(&b);\n", interpolate_call(inst.to[0], "&b", "sl_a0", inside = false)

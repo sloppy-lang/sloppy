@@ -8,8 +8,8 @@ key_use_ignored	compiler/lib/jwt.slop	if jwk.use is Some(_) && jwk.use != Some("
 kid_ignored	compiler/lib/jwt.slop	let named = if kid is Some(_) { keys.filter(key => key.kid == kid) } else { keys }	let named = keys
 two_keys_and_no_kid	compiler/lib/jwt.slop	if fits.length > 1 && kid is None {	if false {
 crit_ignored	compiler/lib/jwt.slop	if fields.has("crit") {	if false {
-b64_ignored	compiler/lib/jwt.slop	if b64 != __Wire.Flag(true) {	if b64 == __Wire.Absent {
-twice_the_same_key	compiler/lib/json.slop	if fields.has(key) { return Err(Failure { at: start, message: "this key is here twice" }) }	if fields.has(key) && start < 0 { return Err(Failure { at: start, message: "this key is here twice" }) }
+b64_ignored	compiler/lib/jwt.slop	if b64 != json.Value.Flag(true) {	if b64 == json.Value.Null {
+twice_the_same_key	compiler/lib/json.slop	    if fields.has(key) { return Err(Failure { at: start, message: "this key is here twice" }) }	    if fields.has(key) && start < 0 { return Err(Failure { at: start, message: "this key is here twice" }) }
 no_size_limit	compiler/lib/jwt.slop	if token.length > MAX_TOKEN {	if false {
 es256_length_unchecked	compiler/lib/sl_crypto_openssl.c	if (key && signature->len != want) {	if (key && signature->len < want) {
 es256_r_and_s_swapped	compiler/lib/sl_crypto_openssl.c	BIGNUM *r = BN_bin2bn((const unsigned char *)signature->bytes, P256_SIDE, NULL);	BIGNUM *r = BN_bin2bn((const unsigned char *)signature->bytes + P256_SIDE, P256_SIDE, NULL);
@@ -25,9 +25,9 @@ nbf_skipped	compiler/lib/jwt.slop	if seconds + skew < nbf {	if nbf < nbf {
 iat_skipped	compiler/lib/jwt.slop	if seconds + skew < iat {	if iat < iat {
 iss_skipped	compiler/lib/jwt.slop	if iss != issuer {	if iss == "" {
 aud_skipped	compiler/lib/jwt.slop	if !audiences.contains(audience) {	if audience == "" {
-azp_skipped	compiler/lib/jwt.slop	if audiences.length > 1 {	if false {
+azp_skipped	compiler/lib/jwt.slop	if audiences.length > 1 && !anyParty {	if false && !anyParty {
 azp_party_ignored	compiler/lib/jwt.slop	if azp != (party ?? audience) {	if azp != (if party is None { audience } else { audience }) {
-http_taken	compiler/lib/jwt.slop	if !canTrust(url) {	if !canTrust(url) && false {
+http_taken	compiler/lib/jwt.slop	if !$canTrust(url) {	if !$canTrust(url) && false {
 looks_like_loopback	compiler/lib/jwt.slop	|| url.startsWith("http://127.0.0.1:") }	|| url.startsWith("http://127.0.0.1") }
 no_refetch_for_a_kid	compiler/lib/jwt.slop	    self.refresh(source)	    let _ = source
 no_periodic_refetch	compiler/lib/jwt.slop	if gone(self.held.get().fetched, Now.instant(), source.refreshEvery) { self.refresh(source) }	if gone(self.held.get().fetched, Now.instant(), source.refreshEvery) { let _ = source }

@@ -2,7 +2,7 @@
 #   tests/mutate.sh --timeout 400 tests/session/mutants.tsv -- bash -c 'mkdir -p build && sql/deps.sh && odin build src -out:build/sloppy -debug && SLOPPY_SESSION_FLAVOURS=sanitize tests/session/test.sh'
 # The store in PostgreSQL has a list of its own, postgres_mutants.tsv, as it takes a PostgreSQL to notice those.
 the store keeps the id itself	compiler/lib/session.slop	  return crypto.sha256(id).toBase64(url: true, padding: false)	  return id
-anything in the cookie is looked up	compiler/lib/session.slop	if id.length != 43 || !id.chars().all(c => c.isLetter() || c.isDigit() || c is '-' | '_') { return None }	if false { return None }
+anything in the cookie is looked up	compiler/lib/session.slop	if id.length != 43 || !id.chars().all(c => c.isAsciiLetter() || c.isAsciiDigit() || c is '-' | '_') { return None }	if false { return None }
 every session has the same id	compiler/lib/session.slop	let id = crypto.randomBytes(32).toBase64(url: true, padding: false)	let id = crypto.sha256("the same each time").toBase64(url: true, padding: false)
 a session that's run out is still one	compiler/lib/session.slop	  if later(row.idleExpires, now) { return Ok(row) }	  if later(row.expires, now) { return Ok(row) }
 using a session doesn't move its idle time on	compiler/lib/session.slop	let _ = try self.store.change(key, kept => Some(kept with { idleExpires: moved }))	let _ = moved
