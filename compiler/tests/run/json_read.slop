@@ -152,6 +152,35 @@ fn main() {
   print(same<Map<Code, int>>("{\"abc\":1}"))
   print(same<Map<Code, int>>("{\"abcd\":1}"))
   print(same<Map<Uuid, int>>("{\"00000000-0000-0000-0000-00000000000A\":1,\"00000000-0000-0000-0000-00000000000a\":2}"))
+  print(same<int>("9223372036854775807"))
+  print(same<int>("9223372036854775808"))
+  print(same<int>("-9223372036854775808"))
+  print(same<int>("-9223372036854775809"))
+  print(same<int>("12345678901234567890"))
+  print(same<int>("1234567890123456789.0"))
+  print(same<int>("1234567890123456789e0"))
+  print(same<int>("-0"))
+  print(same<i64>("-9223372036854775808"))
+  print(same<i32>("1000000000000000000"))
+  print(same<u32>("4294967296"))
+  let unknown = MutList.empty<string>()
+  for i in 0..257 { unknown.push("\"u${i}\":${i}") }
+  for n in [255, 256, 257] {
+    let some = unknown.freeze().slice(0, to: n).join(",")
+    print("${n} unknown keys: ${same<Partial>("{${some},\"keep\":1}")}, and one twice: ${same<Partial>("{${some},\"keep\":1,\"u0\":0}")}")
+    print("${n} keys under one: ${same<Partial>("{\"o\":{${some}},\"keep\":1}")}, and one twice: ${same<Partial>("{\"o\":{${some},\"u7\":0},\"keep\":1}")}")
+  }
+  // An object's first 64 keys are compared as written and the rest by hash, counted from the object's own start: a key again across that line,
+  // flat, under one key and in an object under one of many, is still refused, and the 64-bit hash is checked against the bytes.
+  let keys = (from: int, to: int) => unknown.freeze().slice(from, to: to).join(",")
+  let twice = (n: int, again: int) => "${keys(0, n)},\"u${again}\":0"
+  for (n, again) in [(64, 0), (255, 63), (65, 64)] {
+    print("u${again} again as key ${n + 1}: ${same<Partial>("{${twice(n, again)},\"keep\":1}")}, under one: ${same<Partial>("{\"o\":{${twice(n, again)}},\"keep\":1}")}, under one of 40: ${same<Partial>("{${keys(100, 140)},\"o\":{${twice(n.min(200), again)}},\"keep\":1}")}")
+  }
+  print("64 under one of 40: ${same<Partial>("{${keys(100, 140)},\"o\":{${keys(0, 64)}},\"keep\":1}")}, 65: ${same<Partial>("{${keys(100, 140)},\"o\":{${keys(0, 65)}},\"keep\":1}")}")
+  print("55 under one of 200: ${same<Partial>("{${keys(0, 200)},\"o\":{${keys(200, 255)}},\"keep\":1}")}, 56: ${same<Partial>("{${keys(0, 200)},\"o\":{${keys(200, 256)}},\"keep\":1}")}")
+  let collide = "${keys(0, 64)},\"bPOAVWsQvUc\":1,\"GsMtYBGoPvk\":2"
+  print("one hash, two keys: ${same<Partial>("{${collide},\"keep\":1}")}, and one again: ${same<Partial>("{${collide},\"GsMtYBGoPvk\":3,\"keep\":1}")}")
   print(same<int>("{\"deep\":1}"))
   let deep127 = "[".repeat(127)
   let deep = "${deep127}${"]".repeat(127)}"
@@ -252,6 +281,29 @@ fn main() {
 // expect: quick {"abc":1}
 // expect: bad
 // expect: bad
+// expect: quick 9223372036854775807
+// expect: bad
+// expect: quick -9223372036854775808
+// expect: bad
+// expect: bad
+// expect: bad
+// expect: bad
+// expect: quick 0
+// expect: quick -9223372036854775808
+// expect: bad
+// expect: bad
+// expect: 255 unknown keys: quick {"keep":1}, and one twice: bad
+// expect: 255 keys under one: quick {"keep":1}, and one twice: bad
+// expect: 256 unknown keys: quick {"keep":1}, and one twice: bad
+// expect: 256 keys under one: long  {"keep":1}, and one twice: bad
+// expect: 257 unknown keys: long  {"keep":1}, and one twice: bad
+// expect: 257 keys under one: long  {"keep":1}, and one twice: bad
+// expect: u0 again as key 65: bad, under one: bad, under one of 40: bad
+// expect: u63 again as key 256: bad, under one: bad, under one of 40: bad
+// expect: u64 again as key 66: bad, under one: bad, under one of 40: bad
+// expect: 64 under one of 40: quick {"keep":1}, 65: quick {"keep":1}
+// expect: 55 under one of 200: quick {"keep":1}, 56: long  {"keep":1}
+// expect: one hash, two keys: quick {"keep":1}, and one again: bad
 // expect: bad
 // expect: quick {"keep":1}
 // expect: bad

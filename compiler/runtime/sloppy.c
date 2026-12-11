@@ -1315,7 +1315,9 @@ SlString *sl_json_take(SlJson *j) {
     return sl_string_take(bytes, (int64_t)size);
 }
 
-enum { JSON_SEEN_KEYS = 64 };
+/* How many keys the direct reader notes for the objects open at once, to find one there twice; past it, it gives up. They're 6 KB of the reader's
+   one allocation, however deep the document: the open objects' notes are one stack. */
+enum { JSON_SEEN_KEYS = 256 };
 
 struct SlJsonIn {
     const unsigned char *at, *end;
@@ -1330,6 +1332,9 @@ struct SlJsonIn {
         const unsigned char *at;
         size_t len;
     } seen_keys[JSON_SEEN_KEYS];
+    /* As `sl_string_hash` has it, so keys a map can't tell apart cost what they cost there. Only past an object's 64th key, and apart from the
+       rest, which are compared more often and so are packed together. */
+    uint64_t seen_hash[JSON_SEEN_KEYS];
 };
 
 SlJsonIn *sl_json_in_new(const SlString *text, int64_t max_depth) {
@@ -1440,7 +1445,34 @@ bool sl_json_in_tag_is(SlJsonIn *r) {
 
 int64_t sl_json_in_mark(SlJsonIn *r) { return r->seen; }
 
+/* An object's first 64 keys, counted from its own mark, are compared as they're written, as they always were: there are seldom more, and a hash
+   of each costs more than those comparisons. From its 65th the search is by hash, out of line, one copy for the program, so a search of 256 is a
+   comparison of numbers. */
+enum { JSON_PLAIN_KEYS = 64 };
+
+static uint64_t json_key_hash(const unsigned char *key, size_t len) {
+    uint64_t hash = 1469598103934665603ull;
+    for (size_t i = 0; i < len; i++) hash = (hash ^ key[i]) * 1099511628211ull;
+    return hash;
+}
+
+__attribute__((noinline)) static bool json_note_hashed(SlJsonIn *r, int mark) {
+    if (r->seen - mark == JSON_PLAIN_KEYS) { /* the first key past them, so the ones before get their hashes now */
+        for (int i = mark; i < r->seen; i++) r->seen_hash[i] = json_key_hash(r->seen_keys[i].at, r->seen_keys[i].len);
+    }
+    const uint64_t hash = json_key_hash(r->key, r->key_len);
+    for (int i = mark; i < r->seen; i++) {
+        if (r->seen_hash[i] == hash && r->seen_keys[i].len == r->key_len && memcmp(r->seen_keys[i].at, r->key, r->key_len) == 0) return false;
+    }
+    if (r->seen == JSON_SEEN_KEYS) return false;
+    r->seen_keys[r->seen].at = r->key;
+    r->seen_keys[r->seen].len = r->key_len;
+    r->seen_hash[r->seen++] = hash;
+    return true;
+}
+
 bool sl_json_in_note(SlJsonIn *r, int64_t mark) {
+    if (r->seen - (int)mark >= JSON_PLAIN_KEYS) return json_note_hashed(r, (int)mark);
     for (int i = (int)mark; i < r->seen; i++) {
         if (r->seen_keys[i].len == r->key_len && memcmp(r->seen_keys[i].at, r->key, r->key_len) == 0) return false;
     }
@@ -1473,16 +1505,34 @@ static bool json_number(SlJsonIn *r, bool *whole) {
     return true;
 }
 
+/* A whole number of 19 digits or more, which may be past an `int`'s range; one of 18 never comes here. */
+__attribute__((noinline, cold)) static int64_t json_int19(SlJsonIn *r, const unsigned char *digits, bool negative) {
+    if (r->key - digits > 19) {
+        r->failed = true;
+        return 0;
+    }
+    uint64_t value = 0; /* 19 digits are less than 2^64, so this can't wrap */
+    for (const unsigned char *p = digits; p < r->key; p++) value = value * 10 + (uint64_t)(*p - '0');
+    if (value > (uint64_t)INT64_MAX + negative) { /* one more for a negative, which reaches -2^63 */
+        r->failed = true;
+        return 0;
+    }
+    r->at = r->key;
+    if (!negative) return (int64_t)value;
+    return value == (uint64_t)INT64_MAX + 1 ? INT64_MIN : -(int64_t)value;
+}
+
 int64_t sl_json_in_int(SlJsonIn *r) {
     json_space(r);
     bool whole;
     const unsigned char *const start = r->at;
-    if (!json_number(r, &whole) || !whole || r->key - start > 18 + (*start == '-')) {
+    if (!json_number(r, &whole) || !whole) {
         r->failed = true;
         return 0;
     }
-    int64_t value = 0;
     const unsigned char *p = start + (*start == '-');
+    if (r->key - p > 18) return json_int19(r, p, *start == '-');
+    int64_t value = 0;
     for (; p < r->key; p++) value = value * 10 + (*p - '0');
     r->at = r->key;
     return *start == '-' ? -value : value;
