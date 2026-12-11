@@ -3435,7 +3435,9 @@ write_run :: proc(l: ^Lower, q: ^Sql_Query, result: sql.Analysis, fields: []Fiel
 			case .Unique:
 				strings.write_string(out, "    if state == \"23505\" { return Err(UniqueViolation { constraint: sl_db_error_constraint(db), message: sl_db_error_message(db) }) }\n")
 			case .Foreign_Key:
-				strings.write_string(out, "    if state == \"23503\" { return Err(ForeignKeyViolation { constraint: sl_db_error_constraint(db), message: sl_db_error_message(db) }) }\n")
+				// PostgreSQL says 23001, `restrict_violation`, for a key with `on delete restrict` or `on update restrict`, as 18 is said to.
+				restrict := l.engine == .SQLite ? "" : " || state == \"23001\""
+				fmt.sbprintf(out, "    if state == \"23503\"%s {{ return Err(ForeignKeyViolation {{ constraint: sl_db_error_constraint(db), message: sl_db_error_message(db) }}) }}\n", restrict)
 			case .Check:
 				strings.write_string(out, "    if state == \"23514\" { return Err(CheckViolation { constraint: sl_db_error_constraint(db), message: sl_db_error_message(db) }) }\n")
 			case .Not_Null:

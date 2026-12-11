@@ -117,6 +117,14 @@ static void fake_pg_error(FakePgSession *s, const char *state, const char *messa
     if (s->in_transaction) s->failed = true;
 }
 
+/* The same for a constraint broken, which says the constraint's name. */
+static void fake_pg_violation(FakePgSession *s, const char *state, const char *message, const char *constraint) {
+    char body[512];
+    const int n = snprintf(body, sizeof body, "SERROR%cVERROR%cC%s%cM%s%cn%s%c", 0, 0, state, 0, message, 0, constraint, 0);
+    fake_pg_send(s->fd, 'E', body, (size_t)n + 1);
+    if (s->in_transaction) s->failed = true;
+}
+
 static bool fake_pg_says(const char *text, const char *word) { return strcasestr(text, word) != NULL; }
 
 /* Where a `select` starts, after any spaces, or NULL if it isn't one. */
@@ -326,6 +334,12 @@ static void fake_pg_extended(FakePgSession *s, char type, char *body, size_t siz
             break;
         }
         if (fake_pg_says(st->text, "slow_prepare")) atomic_fetch_add(&fake_pg_slow_runs, 1);
+        /* A delete from `restricted` breaks a foreign key with `on delete restrict`, as PostgreSQL 18 is said to answer it. */
+        if (fake_pg_says(st->text, "delete from restricted")) {
+            fake_pg_violation(s, "23001", "update or delete on table \"restricted\" violates RESTRICT setting of foreign key constraint \"holds_r_fkey\" on table \"holds\"", "holds_r_fkey");
+            s->skipping = true;
+            break;
+        }
         fake_pg_effects(s, st->text);
         if (fake_pg_select(st->text)) {
             fake_pg_rows(s->fd, st->text);
