@@ -1248,3 +1248,38 @@ a_refused_constraints_help_can_be_followed :: proc(t: ^testing.T) {
 		if each.not_in_help != "" do testing.expectf(t, !strings.contains(help, each.not_in_help) && !strings.contains(message, each.not_in_help), "%s: offers %q: %q %q", each.form, each.not_in_help, message, help)
 	}
 }
+
+// Typing a constraint's name left to right, something's offered at each word, and nothing for a form that's refused whatever's in it; and
+// its references, on the table, on a column, and on the rest of the form.
+@(test)
+a_constraint_is_completed_as_its_typed_and_found_where_its_named :: proc(t: ^testing.T) {
+	SCHEMA :: "import std/sql { Db }\n\nschema sqlite {\n  create table people (id integer primary key, email text not null unique, age int constraint adult check (age >= 18));\n}\n\n"
+	typing := "build/constraint_typing"
+	Typed :: struct {
+		written, wanted: string,
+	}
+	for each in ([]Typed{{"uni", "unique"}, {"unique peo", "people"}, {"unique people (em", "email"}, {"check people ad", "adult"}, {"check people (a", ""}, {"foreign key peo", ""}}) {
+		_ = os.remove_all(typing)
+		write_program(t, typing, {{"main.slop", fmt.tprintf("%sfn main() {{\n  print(Db.sql {{ %s }})\n}}\n", SCHEMA, each.written)}})
+		_, output := sloppy_in(typing, "complete", "--machine", place_in(typing, "main.slop", strings.concatenate({"{ ", each.written}), into = len(each.written) + 2))
+		if each.wanted == "" do testing.expectf(t, !strings.contains(output, "complete\tsql\t"), "nothing for `%s`:\n%s", each.written, output)
+		else do testing.expectf(t, strings.contains(output, fmt.tprintf("complete\tsql\t%s\t", each.wanted)), "completing `%s`:\n%s", each.written, output)
+	}
+	dir := "build/constraint_references"
+	write_program(t, dir, {{"main.slop", strings.concatenate({SCHEMA, "fn main() {\n  print(Db.sql { unique people (email) })\n  print(Db.sql { unique people (email) })\n  print(Db.sql { check people adult })\n}\n"})}})
+	Asked :: struct {
+		at:     string,
+		into:   int,
+		wanted: []string,
+	}
+	for each in ([]Asked {
+		{"unique people (email)", 1, {"main.slop:4:3:definition", "main.slop:8:9:use", "main.slop:9:9:use"}},
+		{"unique people (email)", len("unique people (em"), {"main.slop:8:9:use", "main.slop:9:9:use"}},
+		{"check people adult", len("check peo"), {"main.slop:8:25:use", "main.slop:9:25:use", "main.slop:10:24:use"}},
+		{"check people adult", len("check people ad"), {"main.slop:4:3:definition", "main.slop:10:9:use"}},
+	}) {
+		_, output := sloppy_in(dir, "references", "--machine", place_in(dir, "main.slop", each.at, into = each.into))
+		places := reference_places(output)
+		testing.expectf(t, slice.equal(places, each.wanted), "references at `%s`, %d in: %v\n%s", each.at, each.into, places, output)
+	}
+}

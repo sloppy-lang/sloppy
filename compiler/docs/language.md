@@ -268,7 +268,7 @@ fn main(): Result<void, DbError> {
 - Queries are checked against the `schema` at compile time, and a row's type comes from it.
 - A query that can match many rows returns a list. One on the primary key or a `unique` column, or with `limit 1`, returns one row or `None`, and an aggregate with no `group by` returns the value. A row of one column is that column's value.
 - `column users.id: UserId`, after the `schema`, reads and writes a column as a type of one value.
-- `db.sql<User> { ... }` reads each row into a record of the program's, by field name, and an `int4` column goes into an `int` field.
+- `db.sql<User> { ... }` reads each row into a record of the program's, by field name.
 - Parameters are only `${value}`: nothing to quote.
 - Many rows are one statement: `insert into items (sku, qty) values ${items}` takes records, matched by field name, or tuples, as in `${skus.map(s => (s, 0))}`. `in (${skus})` takes a list's values. `with r(sku, qty) as (values ${changes})` makes a list of rows a table, for an update or a join, and where its columns are used determines their types.
 - Postgres is `schema { ... }` with `Db.connect(url)`, and `sloppy doc sql` shows both.
@@ -277,10 +277,11 @@ fn main(): Result<void, DbError> {
 - `db.migrate()` applies the migrations of the package that calls it, on either engine, and records them by package in `sloppy_migrations`.
 - JSON a query builds is typed: `coalesce(json_agg(json_build_object('title', p.title)), '[]') as posts` is a `List<{ title: string }>`, and `::text` keeps it as text. `column posts.meta: Meta` reads a JSON column as a `Marshal` type, and a row that doesn't fit fails the query.
 - `sloppy sql pull` prints a database's schema as SQL, and `sloppy sql verify` how it differs from its `schema`.
-- A `Db` closes once the last reference to it is dropped, which rolls back any transaction it left open, so `db.close()` only closes it sooner.
+- A `Db` closes, rolling back an open transaction, once nothing holds it; `db.close()` closes it sooner.
+- `Db.sql { unique users (email) }` is what a violation's `constraint` says; PostgreSQL's `db.migrate()` checks it (`SL006`).
 - `db.transaction(() => { ... })` commits on `Ok`, rolls back on `Err` or a panic, and is a savepoint inside another.
 - `db.sql { ... }.stream(fetch: 500)` reads many rows as they come, with `while let row = try rows.next()`, and `.timeout(d)` cancels a slow query.
 - A server takes connections from `Pool.new(s, () => Db.connect(url), max: 20)`, a `Pool<Db>`, with `pool.use(db => ...)`. It reports whether it can serve with `.health("/readyz", checks: [http.check("db", () => pool.check())])`, or only whether it's up with `.health("/livez")`.
-- `import std/queue` is background jobs in the same database.
+- `import std/queue` is background jobs in the database.
 
 {{GENERATED}}

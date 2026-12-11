@@ -634,6 +634,9 @@ completing_name :: proc(n: ^Sql_Name, engine: sql.Dialect, cat: ^sql.Catalog, sq
 	typed := strings.has_suffix(n.table, COMPLETING) || strings.has_suffix(n.named, COMPLETING)
 	for column in n.columns do typed = typed || strings.has_suffix(column, COMPLETING)
 	if !typed || !is_completing(COMPLETING) do return typed
+	// Nothing for a form that's refused whatever's written in it: on SQLite a foreign key, whose violation says no name, and a check by its
+	// columns, which is named by its name.
+	if engine == .SQLite && (n.kind == .Foreign_Key || n.kind == .Check && len(n.columns) > 0) do return true
 	tables := make([dynamic]string, context.temp_allocator)
 	columns := make([dynamic]string, context.temp_allocator)
 	all: []sql.Named_Constraint

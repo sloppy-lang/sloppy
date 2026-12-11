@@ -57,10 +57,10 @@ extern "sloppy_db.h" checked {
   fn sl_cpus(): int
 }
 
-// Any failure talking to the database, apart from the constraint errors a statement declares it can hit.
+// Any failure talking to the database, among them `SL006` for a named constraint it lacks, but a statement's own violations.
 pub type DbError = { state: string, message: string }
 
-// Which constraints a statement can break is part of its type, so only statements that can fail this way must handle it.
+// A key broken, as a statement's type says it can be; compare `constraint` with `Db.sql { unique users (email) }`.
 pub type UniqueViolation = { constraint: string, message: string }
 pub fn UniqueViolation.toString(self): string { return self.message } // what the database said
 pub type ForeignKeyViolation = { constraint: string, message: string } // a foreign key constraint failed; `constraint` names it

@@ -501,10 +501,17 @@ word_around :: proc(text: string, offset: int) -> (from: int, word: string) {
 constraint_definition :: proc(answer: ^Answer, cursor: Cursor) -> bool {
 	n := constraint_at(cursor)
 	if n == nil || n.made_offset < 0 do return false
+	return constraint_definition_as(answer, n, cursor.file, "definition")
+}
+
+// Where the schema makes it: as a definition, or as the definition among references.
+@(private = "file")
+constraint_definition_as :: proc(answer: ^Answer, n: ^Sql_Name, here: ^Source_File, as: string) -> bool {
 	if n.made_path == "" {
-		file := n.made_file != nil ? n.made_file : cursor.file
+		file := n.made_file != nil ? n.made_file : here
 		path, line, column := place_fields(file, n.made_offset)
-		say(answer, "definition", path, line, column, "1", "sql", n.text, "")
+		if as == "definition" do say(answer, "definition", path, line, column, "1", "sql", n.text, "")
+		else do say(answer, "reference", path, line, column, "1", "definition", line_text(file, n.made_offset), "readonly")
 		return true
 	}
 	contents, err := os.read_entire_file(n.made_path, context.temp_allocator)
@@ -512,7 +519,47 @@ constraint_definition :: proc(answer: ^Answer, cursor: Cursor) -> bool {
 	file := new(Source_File, context.temp_allocator)
 	file.text = string(contents)
 	line, column := line_and_column(file, n.made_offset)
-	say(answer, "definition", n.made_path, fmt.tprintf("%d", line), fmt.tprintf("%d", column), "1", "sql", n.text, "")
+	if as == "definition" do say(answer, "definition", n.made_path, fmt.tprintf("%d", line), fmt.tprintf("%d", column), "1", "sql", n.text, "")
+	else do say(answer, "reference", n.made_path, fmt.tprintf("%d", line), fmt.tprintf("%d", column), "1", "definition", line_text(file, n.made_offset), "readonly")
+	return true
+}
+
+// In `Db.sql { unique users (email) }`: on the table, each form on that table; on a column, each form with that column; anywhere else in
+// it, each form that names the same constraint, and where the schema makes it. In every package of the program, on that database.
+@(private = "file")
+constraint_references :: proc(answer: ^Answer, cursor: Cursor) -> bool {
+	n := constraint_at(cursor)
+	if n == nil do return false
+	owner := n.from != nil ? n.from : cursor.pkg
+	on_table := cursor.offset >= n.table_at && cursor.offset <= n.table_at + len(n.table)
+	_, word := word_around(cursor.file.text, cursor.offset)
+	column := ""
+	if !on_table do for each in n.columns do if strings.equal_fold(strings.trim(each, "\""), strings.trim(word, "\"")) do column = strings.trim(each, "\"")
+	packages := make([dynamic]^Package, context.temp_allocator)
+	append(&packages, c.root)
+	for p in c.packages do if p != c.root do append(&packages, p)
+	if !slice.contains(packages[:], cursor.pkg) do append(&packages, cursor.pkg)
+	if n.made_offset >= 0 && !on_table && column == "" do constraint_definition_as(answer, n, cursor.file, "reference")
+	for p in packages {
+		if p.ast == nil do continue
+		for other in p.ast.sql.names {
+			if other.failed || other.text == "" || other.file == nil do continue
+			if (other.from != nil ? other.from : p) != owner || other.database != n.database || other.table_raw != n.table_raw || other.schema_raw != n.schema_raw do continue
+			at, length := other.pos.offset, other.end - other.pos.offset
+			switch {
+			case on_table:
+				at, length = other.table_at, len(other.table)
+			case column != "":
+				hit := false
+				for each in other.columns do hit = hit || strings.equal_fold(strings.trim(each, "\""), column)
+				if !hit do continue
+			case:
+				if other.text != n.text || other.kind != n.kind do continue
+			}
+			path, line, col := place_fields(other.file, at)
+			say(answer, "reference", path, line, col, fmt.tprintf("%d", length), "use", line_text(other.file, at), "")
+		}
+	}
 	return true
 }
 
@@ -708,6 +755,7 @@ query_references :: proc(place: Place) -> Answer {
 		say(&answer, "none", "that isn't in this program, or it's past the end of the file")
 		return answer
 	}
+	if constraint_references(&answer, cursor) do return answer
 	use := use_at(&index, cursor, .Name)
 	if use == nil {
 		say(&answer, "none", "there's no name here to look for")

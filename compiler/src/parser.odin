@@ -4548,7 +4548,10 @@ parse_postfix :: proc(p: ^Parser, start: ^Expr) -> ^Expr {
 					}
 					// `//` is Sloppy's comment, not SQL's, so what's after it is the line SQL would read on.
 					slashes := first.kind != .EOF && t.end <= first.pos.offset && strings.contains(p.file.text[t.end:first.pos.offset], "//")
-					if slashes do fail(p, first, "`//` isn't a comment inside SQL's braces, so what's in them isn't a constraint's name", "Write SQL's `--` or `/* */`.")
+					// The kind, typed so far, for `sloppy complete`: `Db.sql { uni }`.
+					if first.kind == .Ident && strings.has_suffix(first.text, COMPLETING) && is_completing(first.text) {
+						complete_sql({"unique", "check", "primary key", "foreign key"}, "constraint")
+					} else if slashes do fail(p, first, "`//` isn't a comment inside SQL's braces, so what's in them isn't a constraint's name", "Write SQL's `--` or `/* */`.")
 					else if names do fail(p, first, "this isn't a constraint's name, nor a query", "A constraint is named by its kind, its table, and its columns or its name, on one line as far as the table: `unique users (email)`, `unique users users_live_email`, `primary key users`, `foreign key members (team)`, `check users (age)` or `check users adult`.")
 					else do fail(p, first.kind == .RBrace ? t : first, "this isn't a query, as it doesn't start as SQL does", "A query starts with a word such as `select`, `insert`, `update`, `delete` or `with`.")
 					depth := 0
@@ -4825,6 +4828,12 @@ parse_sql_name :: proc(p: ^Parser, receiver: ^Expr, block: Token) -> ^Expr {
 	}
 	n.table, n.table_at = words[k].text, base + words[k].at
 	k += 1
+	// Typed so far, for `sloppy complete`: the table, with nothing after it yet.
+	if strings.has_suffix(n.table, COMPLETING) && k >= len(words) {
+		n.file = p.file
+		append(&p.ast.sql.names, n)
+		return value
+	}
 	if k + 1 < len(words) && words[k].text == "." && is_name(words[k + 1]) {
 		n.schema, n.table, n.table_at = n.table, words[k + 1].text, base + words[k + 1].at
 		k += 2
@@ -4853,12 +4862,14 @@ parse_sql_name :: proc(p: ^Parser, receiver: ^Expr, block: Token) -> ^Expr {
 			wrong(p, block, base, words[k - 1].at, 2, "there are no columns in these brackets")
 			return failed(value)
 		}
-		if k >= len(words) || words[k].text != ")" || len(columns) == 0 {
+		// A column typed so far, with no `)` yet, for `sloppy complete`.
+		typing := len(columns) > 0 && strings.has_suffix(columns[len(columns) - 1], COMPLETING) && k >= len(words)
+		if !typing && (k >= len(words) || words[k].text != ")" || len(columns) == 0) {
 			wrong(p, block, base, k < len(words) ? words[k].at : -1, 1, "expected the constraint's columns, as `(team, handle)`")
 			return failed(value)
 		}
 		n.columns = columns[:]
-		k += 1
+		if !typing do k += 1
 	} else if k < len(words) && is_name(words[k]) {
 		n.named, n.named_at = words[k].text, base + words[k].at
 		k += 1
