@@ -1377,13 +1377,37 @@ fn problem(status: Status, code: string, extra: jsonText.Value): Response {
   return Response { status, headers: HeaderLines("Content-Type: application/problem+json\r\n"), body: jsonText.$encode(jsonText.Value.Fields(fields.freeze())), bytes: None }
 }
 
-// A path or query has no document to point into, so a problem's `fields` are the names as they were sent, as `id`, whatever the server's `pathForm`.
-// `place` is `path` or `query`.
+// A path or query has no document to point into, so a problem's `fields` are the names as they were sent, as `id` or `a/b`, whatever the server's `pathForm`, and
+// a name a `Map` was sent past 64 bytes is its first 64 with a `…` after them. `place` is `path` or `query`.
 fn decodeParams<T: Marshal>(wire: jsonText.Value, problems: MutList<Placed>, format: jsonText.Format?, place: string): T? {
   let d = if format == None { $decodingText() } else { jsonText.$decodingFor(format, pointers: true, fromText: true) }
   let value = $unmarshal<T>(wire, d)
-  for p in d.problems { problems.push(Placed { problem: Problem { fields: p.fields.map(f => f.slice(1)), code: p.code, message: p.message }, place: Some(place) }) }
+  // A route with no path or query of its type has nothing to find wrong in one, so a program whose routes have none doesn't have `sentPlaces`.
+  match type T {
+    void => {}
+    _ => sentPlaces(d.problems, problems, place)
+  }
   return value
+}
+
+// What decoding a path or query found, with each field named as it was sent. It's apart from `decodeParams`, so there's one of it, whatever the types.
+fn sentPlaces(found: MutList<$Problem>, problems: MutList<Placed>, place: string) {
+  for p in found {
+    let fields = MutList.empty<string>()
+    // Only a map's key can have what a pointer escapes or cut, so only a program that decodes one has `sentName`.
+    for f in p.fields {
+      if $marked<$SentKey, $SentKey>() { fields.push(sentName(f)) } else { fields.push(f.slice(1)) }
+    }
+    problems.push(Placed { problem: Problem { fields: fields.freeze(), code: p.code, message: p.message }, place: Some(place) })
+  }
+}
+
+// A name as it was sent, from the pointer decoding writes for it: `/a~1b` is `a/b`, and `/kkk~…`, cut, is `kkk…`.
+fn sentName(pointer: string): string {
+  let name = pointer.slice(1)
+  let whole = name.stripSuffix("~…") ?? name
+  let unescaped = whole.replace("~1", "/").replace("~0", "~")
+  return if whole.length < name.length { "${unescaped}…" } else { unescaped }
 }
 
 // A form's parts, which are a body, so their problems point into it as a JSON body's do.

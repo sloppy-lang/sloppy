@@ -47,7 +47,7 @@ pub type NoneForm: Marshal =
 
 // How a problem's `fields` say where something is, as in `json.decode<T>(text, pathForm: .Pointer)`. `Accessor` is how JavaScript would access it, `stay.from` and
 // `lines[2].quantity`. `Pointer` is JSON Pointer, `/stay/from` and `/lines/2/quantity`. A place a client is told can be cut short, and then it's marked where nothing
-// whole can be: a `Map`'s key past 64 bytes as `prices["aaa"…]` or `/prices/aaa~…`, and a place past 512 bytes as JSON or XML writes it with a `…` or `/~…` at its
+// whole can be: a `Map`'s key past 64 bytes as `prices["aaa"…]` or `/prices/aaa~…`, and a place past 512 bytes as any format writes it with a `…` or `/~…` at its
 // end. A pointer with a mark doesn't resolve, on purpose, as there's no whole key it could name. Decoding writes places so (`json`, `yaml`, `toml` and `cli` alike,
 // while `config` names each key whole, as a settings file is its operator's own), and so does `FoundIn.render`, and each gives at most 100 problems.
 pub type PathForm =

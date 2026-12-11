@@ -1,7 +1,8 @@
 // A query gives each name one value, as text, so a typed route whose `Query` has a list, a set or a map is refused when it's added, as no request could fill it.
 import std/http
 import std/tasks { catchPanic }
-import std/collections { Set }
+import std/collections { Map, Set }
+import std/format { PathForm }
 
 type Search = { q: string?, tags: List<string> }
 type MaybeTags = { tags: Set<string>? }
@@ -12,4 +13,12 @@ fn main() {
   print(debug(catchPanic(() => http.api().webSocket<Query = MaybeTags>("/ws", (_, _) => Ok())).map(_ => "added"))) // expect: Err("the route `/ws` has a `Query` whose `tags` is a list, a set or a map, and a query gives each name one value, as text, so no request could fill it. Take it as text, as `tags: string`, and split it")
   let api = http.api().get<Query = Fine>("/fine", req => Ok("${req.query.q ?? "-"} ${req.query.page}"))
   print(api.app.handle(http.request("GET", "/fine?q=hi&page=2")).body) // expect: "hi 2"
+  // A `Query` that's itself a map takes any names, and a problem names each as it was sent, whatever the server's `pathForm`: a name past 64 bytes is its first 64
+  // and a `…`.
+  for pathForm in [PathForm.Accessor, PathForm.Pointer] {
+    let counts = http.api(pathForm: pathForm).get<Query = Map<string, int>>("/count", req => Ok("${req.query.length}")).app
+    print(counts.handle(http.request("GET", "/count?a=1&a/b=x&a~b=y&${"k".repeat(70)}=z")).body)
+    // expect: {"type":"about:blank","title":"Bad Request","status":400,"code":"invalid_request","problems":[{"fields":["a/b"],"code":"wrong_type","message":"this has to be a whole number, and it's text","in":"query"},{"fields":["a~b"],"code":"wrong_type","message":"this has to be a whole number, and it's text","in":"query"},{"fields":["kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk…"],"code":"wrong_type","message":"this has to be a whole number, and it's text","in":"query"}]}
+    // expect: {"type":"about:blank","title":"Bad Request","status":400,"code":"invalid_request","problems":[{"fields":["a/b"],"code":"wrong_type","message":"this has to be a whole number, and it's text","in":"query"},{"fields":["a~b"],"code":"wrong_type","message":"this has to be a whole number, and it's text","in":"query"},{"fields":["kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk…"],"code":"wrong_type","message":"this has to be a whole number, and it's text","in":"query"}]}
+  }
 }
