@@ -1045,7 +1045,8 @@ let SERVICE_UNKNOWN = 3
 // status, which is given again for `reuse` from when they began, as an `http` health route's answer is: whether they passed or not, so while
 // something they check is down they still run at most once per `reuse`, and it's seen to be back up to `reuse` later. A caller whose deadline
 // passes while it runs them finishes them, within each check's own timeout, so their answer is kept for the next, and a deadline shorter than the
-// checks can't start a run for every call. Once the program is asked to stop, they stop, so the server still stops within its `drainTimeout`. So any number of watchers and callers run a name's checks at most once a second by default, however
+// checks can't start a run for every call. Its DEADLINE_EXCEEDED is sent once they've finished, so its stream stays open that long past its
+// deadline, though a client keeps its own deadline and has stopped waiting. Once the program is asked to stop, they stop, so the server still stops within its `drainTimeout`. So any number of watchers and callers run a name's checks at most once a second by default, however
 // soon they give up. Checks that take longer than `reuse` are never given again: they run one
 // after another for as long as anyone asks. `Duration.seconds(0)` runs them for each call that comes alone. Less than zero panics. A check that
 // starts or stops failing is reported on standard error once.

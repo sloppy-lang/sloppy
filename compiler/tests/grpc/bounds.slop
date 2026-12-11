@@ -480,6 +480,39 @@ fn prefixesHeld(server: http.Server): Result<void, Error | fetch.Failure> {
   return settled(server)
 }
 
+// Prefixes that say a message of 1 MB is coming, and nothing after them, fill what can be counted ahead, a quarter of a `maxBodiesHeld` of 1.2 MB: a POST
+// of 1 MB beside them, over HTTP/1.1 and over HTTP/2, is still answered, as what's counted ahead isn't held against a body, where it was turned away 503.
+fn aheadNotHeldAgainst(server: http.Server): Result<void, Error | fetch.Failure> {
+  let base = "http://127.0.0.1:${server.port}"
+  let prefix = bytesOf([0, 0, 15, 66, 64]) // 1,000,000, which fits the budget, as a message that couldn't is turned away at its prefix
+  let liar = fetch.client(plain: fetch.http2(), timeout: Duration.seconds(30))
+  let lies = fetch.fromPieces(out => {
+    out.send(prefix)
+    sleep(Duration.seconds(20))
+    return Ok()
+  })
+  let body = Bytes.join([bytesOf([0]), "a".repeat(999999).toBytes()])
+  var counted = 0
+  var plain = 0
+  var two = 0
+  scope lying {
+    for _ in 0..20 { lying.spawn(() => { let _ = call(liar, base, "/billing.BillingService/GetInvoice", lies) }) }
+    var waited = 0
+    while server.bodiesHeld() < 290000 && waited < 3000 {
+      sleep(Duration.millis(20))
+      waited += 20
+    }
+    counted = server.bodiesHeld()
+    plain = (try fetch.client(timeout: Duration.seconds(10)).send("POST", "${base}/echo", body: body)).status
+    // By another name for the host, so it's on a connection of its own.
+    two = (try fetch.client(plain: fetch.http2(), timeout: Duration.seconds(10)).send("POST", "http://localhost:${server.port}/echo", body: body)).status
+    lying.cancel()
+  }
+  print("prefixes counted ahead to ${if counted >= 290000 && counted <= 400000 { "a quarter of the budget" } else { "${counted} bytes" }}, and a POST of 1 MB beside them had ${plain} over HTTP/1.1 and ${two} over HTTP/2")
+  assert counted >= 290000 && counted <= 400000 && plain == 200 && two == 200
+  return settled(server)
+}
+
 // A SlowRequest that waits `ms` and is `size` bytes with its prefix, the rest being a field it hasn't got.
 fn slowRequestOf(ms: int, size: int): Bytes {
   let w = MutBytes.empty()
@@ -612,6 +645,14 @@ fn main(args: List<string>): Result<void, Error | grpc.Failed | fetch.Failure> {
       let plain = try http.app().post("/echo", req => "${req.bytes.length}").grpcWeb(billing.serveBillingService(Billing {})).http2().start(s, "127.0.0.1", 0)
       try prefixesHeld(plain)
       plain.stop()
+      let small = try http.app()
+        .withLimits(http.defaultLimits() with { maxBodiesHeld: 1200000 })
+        .post("/echo", req => "${req.bytes.length}")
+        .grpcWeb(billing.serveBillingService(Billing {}))
+        .http2()
+        .start(s, "127.0.0.1", 0)
+      try aheadNotHeldAgainst(small)
+      small.stop()
     }
     let base = "http://127.0.0.1:${server.port}"
     if part("held") { try heldToOne(base) }

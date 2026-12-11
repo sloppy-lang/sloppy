@@ -873,12 +873,22 @@ int64_t sl_http_accept(int64_t id, int64_t max_connections) {
  * connection starts with isn't counted, as that's held whatever it has in it, so most requests touch nothing shared. A request is refused once what's held would go past the
  * budget, unless it's all this one's, so one body of `maxBody` always gets through. One atomic add for each read of a body, and none for a request without one.
  */
+/* Of a server's `held`, what gRPC has counted ahead of what's arrived (see `keep`): `bound_ahead`, once gRPC has counted a body on a server, and until then
+ * none, so a server without gRPC never reads it. That isn't held against a request, so what's arrived is all a body is turned away for, plain or gRPC, and a
+ * client that says it will send large messages and doesn't takes nothing from the rest. It's read only for a body that would otherwise be turned away. */
+static _Atomic int64_t *_Atomic ahead_counted;
+
+__attribute__((always_inline)) static inline int64_t ahead_of(int64_t id) {
+    _Atomic int64_t *const ahead = atomic_load_explicit(&ahead_counted, memory_order_relaxed);
+    return ahead ? atomic_load_explicit(&ahead[id], memory_order_relaxed) : 0;
+}
+
 __attribute__((always_inline)) static inline bool hold(HttpConn *c, int64_t now) {
     Bound *first = &bound_first[c->id];
     const int64_t more = now - c->held;
     const int64_t all = atomic_fetch_add_explicit(&first->held, more, memory_order_relaxed) + more;
     c->held = now;
-    return all <= first->max_held || all == now;
+    return all <= first->max_held || all == now || all - ahead_of(c->id) <= first->max_held;
 }
 
 __attribute__((always_inline)) static inline void unhold(HttpConn *c) {
@@ -2153,7 +2163,7 @@ void http_held_more(HttpConn *c, int64_t more) { atomic_fetch_add_explicit(&boun
 
 bool http_over_budget(HttpConn *c, int64_t mine) {
     const int64_t all = atomic_load_explicit(&bound_first[c->id].held, memory_order_relaxed);
-    return all > bound_first[c->id].max_held && all != mine;
+    return all > bound_first[c->id].max_held && all != mine && all - ahead_of(c->id) > bound_first[c->id].max_held;
 }
 
 void http_unhold(HttpConn *c) { unhold(c); }
@@ -3766,6 +3776,7 @@ void sl_http_in_pace(HttpMultipart *m, int64_t size, bool once, int64_t gap_ms, 
         m->kept_id = c->id;
         m->kept_c = c;
         m->kept_h2 = c->h2s != NULL;
+        if (m->kept_h2 && !atomic_load_explicit(&ahead_counted, memory_order_relaxed)) atomic_store_explicit(&ahead_counted, bound_ahead, memory_order_relaxed);
     }
     if (!once && size >= -1) unkeep(m);
     if (size >= 0) {
