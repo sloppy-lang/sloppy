@@ -73,6 +73,10 @@ schema {
   create table cn_dp (a int, b int, unique (a, b) deferrable, unique (a));
   create table cn_pk (a int, b int, unique (a, b));
   alter table cn_pk add primary key (a);
+  create table cn_l7p (a int, b int, unique (a, b) deferrable);
+  alter table cn_l7p add primary key (a) deferrable;
+  create table cn_dr (a int, b int, unique (a), unique (a, b));
+  alter table cn_dr drop constraint cn_dr_a_key, add unique (a);
 
   -- What a violation says where it isn't plain.
   create table cn_di (email text unique deferrable);
@@ -87,6 +91,8 @@ schema {
   create table cn_dt (v cn_pos);
   create table cn_rt (id int primary key);
   create table cn_rr (t int references cn_rt on delete restrict);
+  -- Longer than 63 bytes with a character of two bytes where it's cut, in quotes so the server's encoding doesn't decide its folding.
+  create table "cn_mb_ääääääääääääääääääääääääääääääääääääääää" (x int unique);
 }
 
 // What a statement's result says: the kind of violation and its constraint, or the SQLSTATE of another error.
@@ -189,6 +195,10 @@ fn order(db: Db): Result<void, DbError> {
   try setup(db.sql { insert into cn_dp (a, b) values (1, 1) })
   report("a deferrable key behind a plain one on some of its columns is never said", "unique ${Db.sql { unique cn_dp (a) }}", said(db.sql { insert into cn_dp (a, b) values (1, 1) }))
   try setup(db.sql { insert into cn_pk (a, b) values (1, 1) })
+  try setup(db.sql { insert into cn_l7p (a, b) values (1, 1) })
+  either("L7: a deferrable primary key added after a deferrable key on more columns", "unique ${Db.sql { unique cn_l7p (a, b) }}", "unique ${Db.sql { primary key cn_l7p }}", said(db.sql { insert into cn_l7p (a, b) values (1, 1) }))
+  try setup(db.sql { insert into cn_dr (a, b) values (1, 1) })
+  either("a key dropped and added again, after a key on more columns", "unique ${Db.sql { unique cn_dr (a) }}", "unique ${Db.sql { unique cn_dr (a, b) }}", said(db.sql { insert into cn_dr (a, b) values (1, 1) }))
   either("a primary key added after a key on more columns", "unique ${Db.sql { unique cn_pk (a, b) }}", "unique ${Db.sql { primary key cn_pk }}", said(db.sql { insert into cn_pk (a, b) values (1, 1) }))
   return Ok()
 }
@@ -209,6 +219,9 @@ fn violations(db: Db): Result<void, DbError> {
   report("a domain's check, which no form names, and which a statement's type has no `CheckViolation` for", "error 23514", said(db.sql { insert into cn_dt (v) values (0) }))
   try setup(db.sql { insert into cn_rt (id) values (1) })
   try setup(db.sql { insert into cn_rr (t) values (1) })
+  // The compiler refuses a name like this one, as it doesn't cut it; PostgreSQL is expected to cut it where a character starts.
+  try setup(db.sql { insert into "cn_mb_ääääääääääääääääääääääääääääääääääääääää" (x) values (1) })
+  report("a name over 63 bytes with a character of two bytes at the cut", "unique cn_mb_äääääääääääääääääääääääää_x_key", said(db.sql { insert into "cn_mb_ääääääääääääääääääääääääääääääääääääääää" (x) values (1) }))
   // PostgreSQL 18 is said to answer `23001`, restrict_violation, which isn't mapped to a `ForeignKeyViolation`.
   report("`on delete restrict`, broken by a delete", "foreign key ${Db.sql { foreign key cn_rr (t) }}", said(db.sql { delete from cn_rt where id = 1 }))
   return Ok()
@@ -243,7 +256,7 @@ fn changed(db: Db): Result<void, DbError> {
 fn main(): Result<void, DbError> {
   let db = try Db.connect(env.get("DATABASE_URL") ?? "")
   // The other programs here migrate this database too, each with its own schema, so this one starts over as they do.
-  try db.sql { drop table if exists cn_users, cn_teams, a_table_with_a_rather_long_name_for_the_sake_of_it, cn_renamed, cn_old, "CnQuoted", cn_p, cn_inc, cn_w, cn_s1, cn_s2, cn_n, cn_inc2, cn_ii, cn_ui, cn_d, cn_g, cn_c, cn_r, cn_cc, cn_l8, cn_l5, cn_l6, cn_l7, cn_l9kid, cn_l9, cn_dp, cn_pk, cn_di, cn_mref, cn_m, cn_nnd, cn_nn2, cn_ch, cn_par, cn_dt, cn_rr, cn_rt cascade }
+  try db.sql { drop table if exists cn_users, cn_teams, a_table_with_a_rather_long_name_for_the_sake_of_it, cn_renamed, cn_old, "CnQuoted", cn_p, cn_inc, cn_w, cn_s1, cn_s2, cn_n, cn_inc2, cn_ii, cn_ui, cn_d, cn_g, cn_c, cn_r, cn_cc, cn_l8, cn_l5, cn_l6, cn_l7, cn_l9kid, cn_l9, cn_dp, cn_pk, cn_di, cn_mref, cn_m, cn_nnd, cn_nn2, cn_ch, cn_par, cn_dt, cn_rr, cn_rt, cn_l7p, cn_dr, "cn_mb_ääääääääääääääääääääääääääääääääääääääää" cascade }
   try db.sql { drop schema if exists cn_app cascade }
   try db.sql { drop domain if exists cn_age, cn_pos cascade }
   try db.sql { drop table if exists sloppy_migrations }
@@ -289,6 +302,8 @@ fn main(): Result<void, DbError> {
   // expect: ok: L7: two deferrable keys
   // expect: ok: L9: a table another inherits, with a key added after
   // expect: ok: a deferrable key behind a plain one on some of its columns is never said
+  // expect: ok: L7: a deferrable primary key added after a deferrable key on more columns
+  // expect: ok: a key dropped and added again, after a key on more columns
   // expect: ok: a primary key added after a key on more columns
   // expect: ok: `deferrable initially immediate`, at the statement
   // expect: ok: a partitioned table's key, said as its partition's
@@ -297,6 +312,7 @@ fn main(): Result<void, DbError> {
   // expect: ok: a key and a `nulls not distinct` key on the same column, by two NULLs
   // expect: ok: an inherited check, broken in the table that inherits it
   // expect: ok: a domain's check, which no form names, and which a statement's type has no `CheckViolation` for
+  // expect: ok: a name over 63 bytes with a character of two bytes at the cut
   // expect: ok: `on delete restrict`, broken by a delete
   // expect: ok: a constraint renamed by hand
   // expect: ok: a check on other columns, and a key made a check
