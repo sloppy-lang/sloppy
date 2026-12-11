@@ -945,6 +945,9 @@ what_a_statement_can_break_in_a_table_that_inherits :: proc(t: ^testing.T) {
 		{"insert into m1 (id, at) values ($1, $2) on conflict (id, at) do nothing", {"Check:m_id_check"}},
 		{"delete from m where id = $1", {"Foreign_Key:mref_id_at_fkey"}},
 		{"delete from m1 where id = $1", {"Foreign_Key:mref_id_at_fkey"}},
+		// `mref` names no columns, so it refers to `m`'s primary key, which `m` keeps for itself once it has a partition.
+		{"update m set id = $1", {"Check:m_id_check", "Unique:m_pkey", "Foreign_Key:mref_id_at_fkey"}},
+		{"update m1 set at = $1", {"Check:m_id_check", "Unique:m_pkey", "Foreign_Key:mref_id_at_fkey"}},
 	}) {
 		got := analyze(cat, c.query)
 		testing.expectf(t, len(got.errors) == 0, "%s: %v", c.query, got.errors)

@@ -228,6 +228,8 @@ fn violations(db: Plain) {
   if ready(what, [said(db.sql { insert into cn_m (id, at) values (2, '2024-01-01') }), said(db.sql { insert into cn_mref (id, at) values (2, '2024-01-01') })]) {
     either(what, "foreign key cn_mref_id_at_fkey1", "foreign key cn_mref_id_at_fkey_1", said(db.sql { delete from cn_m where id = 2 }))
     either("and by a delete from the partition", "foreign key cn_mref_id_at_fkey1", "foreign key cn_mref_id_at_fkey_1", said(db.sql { delete from cn_m1 where id = 2 }))
+    // `cn_mref` names no columns, so it refers to the primary key, and an update of that breaks it too.
+    either("and by an update of the key it refers to", "foreign key cn_mref_id_at_fkey1", "foreign key cn_mref_id_at_fkey_1", said(db.sql { update cn_m set id = 3 where id = 2 }))
   }
   // A partitioned table's check is each partition's, by its name.
   report("a partitioned table's check, broken in a partition", "check ${Cases.sql { check cn_q (x) }}", said(db.sql { insert into cn_q (x) values (-1) }))
@@ -433,6 +435,7 @@ fn main() {
   // expect: ok: and broken in the partition
   // expect: ok: a foreign key to a partitioned table, broken by a delete
   // expect: ok: and by a delete from the partition
+  // expect: ok: and by an update of the key it refers to
   // expect: ok: a partitioned table's check, broken in a partition
   // expect: ok: `nulls not distinct`, by two NULLs
   // expect: ok: a key and a `nulls not distinct` key on the same column, by two NULLs

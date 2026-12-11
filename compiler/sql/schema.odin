@@ -470,15 +470,11 @@ add_constraint :: proc(cat: ^Catalog, r: ^Relation, constraint: json.Value, on_c
 		table := field(constraint, "pktable")
 		target := rel_key(text_of(table, "schemaname"), text_of(table, "relname"))
 		targets := names_of(field(constraint, "pk_attrs"))
-		// Without columns, it refers to the primary key.
+		// Without columns, it refers to the primary key, which is among those a table keeps for itself once another inherits it or it has a
+		// partition.
 		if len(targets) == 0 {
 			if pointed := cat.relations[target]; pointed != nil {
-				for key in pointed.unique_keys {
-					if key.primary {
-						targets = key.columns
-						break
-					}
-				}
+				for keys in ([][]Key{pointed.unique_keys[:], pointed.uninherited_keys[:]}) do for key in keys do if key.primary && len(targets) == 0 do targets = key.columns
 			}
 		}
 		action := text_of(constraint, "fk_del_action")
