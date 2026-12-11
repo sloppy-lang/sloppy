@@ -122,3 +122,26 @@ create table cn_cs3 (d int references cn_cs2 on delete restrict);
 create table cn_cs4 (d int not null references cn_cs1 on delete set null);
 create table cn_un1 (id int primary key);
 create table cn_un2 (r int references cn_un1 on delete cascade);
+-- A default that's NULL; a `not null` only a partition or a child has; a `merge` into `only` a partitioned table; keys a partition
+-- takes as PostgreSQL does, or doesn't.
+create table cn_sd1 (id int primary key);
+create table cn_sd2 (a int not null references cn_sd1 on delete set default);
+create table cn_snt (id int primary key);
+create table cn_sn (id int, r int references cn_snt on delete set null) partition by range (id);
+create table cn_sn1 partition of cn_sn (r not null) for values from (0) to (100);
+create table cn_pn (id int, v int) partition by range (id);
+create table cn_pn1 partition of cn_pn (v not null) for values from (0) to (100);
+create table cn_nnp (v int);
+create table cn_nnc () inherits (cn_nnp);
+alter table cn_nnc alter column v set not null;
+create table cn_k12 (a int, at int, constraint cn_k12_u unique (a, at)) partition by range (at);
+create table cn_k12c (a int, at int);
+create unique index cn_k12c_own on cn_k12c (a, at);
+alter table cn_k12 attach partition cn_k12c for values from (0) to (100);
+create table cn_k13 (a int, at int, constraint cn_k13_u unique nulls not distinct (a, at)) partition by range (at);
+create table cn_k13c (a int, at int, constraint cn_k13c_own unique (a, at));
+alter table cn_k13 attach partition cn_k13c for values from (0) to (100);
+create table cn_q15 (a int, at int) partition by range (at);
+create table cn_q15c partition of cn_q15 (a not null, at not null, constraint cn_q15c_own unique (a, at)) for values from (0) to (100);
+alter table cn_q15 add primary key (a, at);
+alter table cn_q15 detach partition cn_q15c;

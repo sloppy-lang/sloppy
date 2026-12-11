@@ -247,6 +247,9 @@ Analyzer :: struct {
 	errors:     [dynamic]Error,
 	scope:      ^Scope,
 	violations: [dynamic]Violation,
+	violation_set: map[Violation]bool, // the same, to look up: a cascade can add thousands
+	// What `add_violation` is asked while a cascade's violations are worked out, every time, to be asked again from `Catalog.cascades`.
+	recording: ^[dynamic]Violation,
 	// Once a table or table function is missing, its columns can't be looked up, and saying so for each of them would only bury the real mistake.
 	unknown_table: bool,
 	text:       string, // the statement, which an edit is worked out on
@@ -309,6 +312,7 @@ analyze_stmt :: proc(cat: ^Catalog, stmt: json.Value, text := "", pairs: []Money
 	for pass in 0 ..< 2 {
 		clear(&a.errors)
 		clear(&a.violations)
+		clear(&a.violation_set)
 		clear(&a.edits)
 		clear(&a.lints)
 		clear(&a.where_not_null)
@@ -3243,10 +3247,16 @@ target_relation :: proc(a: ^Analyzer, v: json.Value) -> (^Relation, ^Rel_Ref) {
 
 @(private = "file")
 add_violation :: proc(a: ^Analyzer, kind: Violation_Kind, name: string, relation: ^Relation) {
-	for v in a.violations {
-		if v.kind == kind && v.name == name do return
-	}
-	append(&a.violations, Violation{kind, name, relation.name})
+	add_violation_of(a, Violation{kind, name, relation.name})
+}
+
+@(private = "file")
+add_violation_of :: proc(a: ^Analyzer, v: Violation) {
+	if a.recording != nil do append(a.recording, v)
+	// One kind and name is one violation, whichever table says it.
+	if (Violation{v.kind, v.name, ""}) in a.violation_set do return
+	a.violation_set[Violation{v.kind, v.name, ""}] = true
+	append(&a.violations, v)
 }
 
 @(private = "file")
@@ -3322,6 +3332,8 @@ analyze_insert :: proc(a: ^Analyzer, body: json.Value) -> Select_Out {
 	source := field(body, "selectStmt")
 	source_kind, source_body := node(source)
 	card_rows := Cardinality.Many
+	// A row inserted into a partitioned table is in a partition, which can say `not null` of a column the table doesn't.
+	below := inserts_below(relation)
 	written: Select_Out
 	if source_kind == "SelectStmt" {
 		written = analyze_select(a, source_body, hints)
@@ -3346,7 +3358,8 @@ analyze_insert :: proc(a: ^Analyzer, body: json.Value) -> Select_Out {
 				}
 				if !target.not_null do allow_null(a, Val{param = param})
 				allow_null_elements(a, Val{param = param}, relation, target)
-			} else if column.nullable && target.not_null {
+				if !target.not_null && below && not_null_below(relation, target.name) do add_violation(a, .Not_Null, target.name, relation)
+			} else if column.nullable && (target.not_null || below && not_null_below(relation, target.name)) {
 				add_violation(a, .Not_Null, target.name, relation)
 			}
 			// `values` has each row's own, below.
@@ -3372,9 +3385,11 @@ analyze_insert :: proc(a: ^Analyzer, body: json.Value) -> Select_Out {
 						written_as_is(a, item, target, relation)
 						if !target.not_null do allow_null(a, v)
 						allow_null_elements(a, v, relation, target)
+						if !target.not_null && below && not_null_below(relation, target.name) do add_violation(a, .Not_Null, target.name, relation)
 					} else if kind == "A_Const" && flag_of(p, "isnull") && never_null(a, target, has(body, "onConflictClause")) {
 						fail(a, int(int_of(p, "location", i64(location))), fmt.aprintf("`%s.%s` can't be NULL, which this is", relation.name, target.name))
 					} else if kind == "A_Const" {
+						if flag_of(p, "isnull") && below && not_null_below(relation, target.name) do add_violation(a, .Not_Null, target.name, relation)
 						v := const_val(a, p, int(int_of(p, "location", i64(location))))
 						written_numeric(a, v, target, relation)
 						time_written(a, v, target)
@@ -3399,6 +3414,13 @@ analyze_insert :: proc(a: ^Analyzer, body: json.Value) -> Select_Out {
 		if !given && source_kind == "SelectStmt" || !has(body, "selectStmt") {
 			fail(a, location, fmt.aprintf("`%s.%s` can't be NULL and has no default, so this insert has to set it", relation.name, column.name))
 		}
+	}
+	// A partition's own `not null`, which the row is held to where it goes.
+	if below do for &column in relation.columns {
+		if column.not_null || column.has_default || column.generated || !not_null_below(relation, column.name) do continue
+		given := false
+		for c in columns do given = given || c == &column
+		if !given || !has(body, "selectStmt") do add_violation(a, .Not_Null, column.name, relation)
 	}
 
 	frame := frame_of(rel)
@@ -3438,7 +3460,7 @@ analyze_insert :: proc(a: ^Analyzer, body: json.Value) -> Select_Out {
 			append(&covered, key.name)
 			matched = true
 		}
-		if named != "" && !named_found do unknown_conflict_constraint(a, relation, named, location)
+		if named != "" && !named_found do unknown_conflict_constraint(a, relation, named, name_after(a.text, int(int_of(infer, "location", -1)), "constraint", location))
 		// `on conflict (a, b) where ...` names a partial index by its columns. Whether its `where` implies the index's is the engine's word, when it's prepared.
 		if has(infer, "whereClause") {
 			for key in relation.partial_keys {
@@ -3530,8 +3552,8 @@ analyze_update :: proc(a: ^Analyzer, body: json.Value) -> Select_Out {
 	}
 
 	touched := make([dynamic]string)
-	assignments(a, relation, rel, field(body, "targetList"), &touched)
 	reach := flag_of(field(body, "relation"), "inh")
+	assignments(a, relation, rel, field(body, "targetList"), &touched, reach)
 	written_can_break(a, relation, touched[:], nil, reach)
 	add_incoming_keys(a, relation, touched[:], false, reach)
 
@@ -3540,7 +3562,7 @@ analyze_update :: proc(a: ^Analyzer, body: json.Value) -> Select_Out {
 
 // What a `set` assigns, in an `update` or a `merge`'s: each value is typed by its column, and `touched` gets the columns' names.
 @(private = "file")
-assignments :: proc(a: ^Analyzer, relation: ^Relation, rel: ^Rel_Ref, targets: json.Value, touched: ^[dynamic]string) {
+assignments :: proc(a: ^Analyzer, relation: ^Relation, rel: ^Rel_Ref, targets: json.Value, touched: ^[dynamic]string, below: bool) {
 	assigned := make(map[string]bool, allocator = context.temp_allocator)
 	may_be_null := make(map[string]bool, allocator = context.temp_allocator)
 	only_params := make(map[string]bool, allocator = context.temp_allocator)
@@ -3614,6 +3636,9 @@ assignments :: proc(a: ^Analyzer, relation: ^Relation, rel: ^Rel_Ref, targets: j
 			fail(a, v.location, fmt.aprintf("`%s.%s` can't be NULL, which this is", relation.name, name))
 		} else if v.nullable && column.not_null && v.param == 0 {
 			add_violation(a, .Not_Null, name, relation)
+		} else if !column.not_null && (v.nullable || v.param != 0) && below && not_null_below(relation, name) {
+			// A table below it, whose rows this reaches, can say `not null` of a column this one doesn't, and a parameter here can be NULL.
+			add_violation(a, .Not_Null, name, relation)
 		}
 		// RETURNING sees what was just written. A column written twice, which SQLite allows and the assignments a change can leave out
 		// make, is only known not to be NULL if neither can be.
@@ -3666,6 +3691,13 @@ inserts_below :: proc(r: ^Relation) -> bool {
 	return r.partitioned && r.partition_by
 }
 
+// Whether a table below this one, a partition or a child, says `not null` of a column this one doesn't: a row there is held to it.
+@(private = "file")
+not_null_below :: proc(r: ^Relation, name: string) -> bool {
+	for each in descendants(r) do if column := find_column(each, name); column != nil && column.not_null do return true
+	return false
+}
+
 // The names a partition's index for a key has in the tables it's in: the partitioned table's key it's for, and that one's in turn.
 @(private = "file")
 names_up :: proc(cat: ^Catalog, r: ^Relation, key: Key) -> []string {
@@ -3687,6 +3719,8 @@ names_up :: proc(cat: ^Catalog, r: ^Relation, key: Key) -> []string {
 @(private = "file")
 unknown_conflict_constraint :: proc(a: ^Analyzer, relation: ^Relation, named: string, location: int) {
 	for name in relation.exclusions do if name == named do return
+	// A partition's copy of a partitioned table's exclusion constraint isn't followed.
+	for up in ancestors(a.cat, relation) do if up.partitioned && len(up.exclusions) > 0 do return
 	for check in relation.checks do if check.name == named {
 		fail(a, location, fmt.aprintf("`%s` is a check, and `on conflict on constraint` names a unique key or an exclusion constraint", named), "Name the key the row can conflict on, or its columns, as `on conflict (a, b)`.")
 		return
@@ -3703,6 +3737,17 @@ unknown_conflict_constraint :: proc(a: ^Analyzer, relation: ^Relation, named: st
 	for name in relation.exclusions do append(&known, fmt.tprintf("`%s`", name))
 	help := len(known) > 0 ? fmt.aprintf("It has %s.", strings.join(known[:], ", ")) : "It has none: name the columns of a unique index instead, as `on conflict (a, b)`."
 	fail(a, location, fmt.aprintf("`%s` has no unique key or exclusion constraint named `%s`, so the server refuses this", relation.name, named), help)
+}
+
+// Where the name after `word` is in `text`, looking from `from`: as `on constraint name` says it. Or `otherwise`, if it's not there.
+@(private = "file")
+name_after :: proc(text: string, from: int, word: string, otherwise: int) -> int {
+	if from < 0 || from >= len(text) do return otherwise
+	at := strings.index(strings.to_lower(text[from:], context.temp_allocator), word)
+	if at < 0 do return otherwise
+	at += from + len(word)
+	for at < len(text) && strings.is_space(rune(text[at])) do at += 1
+	return at < len(text) ? at : otherwise
 }
 
 // `merge into t using s on ... when matched then update ... when not matched then insert ...`: each row of the source goes to the first `when` it fits, so
@@ -3727,7 +3772,8 @@ analyze_merge :: proc(a: ^Analyzer, body: json.Value) -> Select_Out {
 
 	touched := make([dynamic]string)
 	updated := make([dynamic]string)
-	deletes, target_can_be_missing, source_can_be_missing := false, false, false
+	deletes, inserts, target_can_be_missing, source_can_be_missing := false, false, false, false
+	reach := flag_of(field(body, "relation"), "inh")
 	for item in as_list(field(body, "mergeWhenClauses")) {
 		_, clause := node(item)
 		match_kind := text_of(clause, "matchKind")
@@ -3735,20 +3781,21 @@ analyze_merge :: proc(a: ^Analyzer, body: json.Value) -> Select_Out {
 		switch text_of(clause, "commandType") {
 		case "CMD_UPDATE":
 			own := make([dynamic]string)
-			assignments(a, relation, rel, field(clause, "targetList"), &own)
+			assignments(a, relation, rel, field(clause, "targetList"), &own, reach)
 			append(&touched, ..own[:])
 			append(&updated, ..own[:])
 		case "CMD_DELETE":
 			deletes = true
 		case "CMD_INSERT":
-			merge_insert(a, relation, clause, location, &touched)
+			// A row it inserts into a partitioned table is in a partition, `only` or not.
+			merge_insert(a, relation, clause, location, &touched, reach || inserts_below(relation))
+			inserts = true
 		}
 		if match_kind == "MERGE_WHEN_NOT_MATCHED_BY_SOURCE" do source_can_be_missing = true
 		if match_kind == "MERGE_WHEN_NOT_MATCHED_BY_TARGET" do target_can_be_missing = true
 	}
 	_ = target_can_be_missing
-	reach := flag_of(field(body, "relation"), "inh")
-	written_can_break(a, relation, touched[:], nil, reach)
+	written_can_break(a, relation, touched[:], nil, reach || inserts && inserts_below(relation))
 	if deletes do add_incoming_keys(a, relation, nil, true, reach)
 	if len(updated) > 0 do add_incoming_keys(a, relation, updated[:], false, reach)
 
@@ -3761,7 +3808,7 @@ analyze_merge :: proc(a: ^Analyzer, body: json.Value) -> Select_Out {
 
 // A `merge`'s `insert (a, b) values (x, y)`, which is an `insert` of one row from what the source gave.
 @(private = "file")
-merge_insert :: proc(a: ^Analyzer, relation: ^Relation, clause: json.Value, location: int, touched: ^[dynamic]string) {
+merge_insert :: proc(a: ^Analyzer, relation: ^Relation, clause: json.Value, location: int, touched: ^[dynamic]string, below: bool) {
 	columns := make([dynamic]^Column)
 	named := as_list(field(clause, "targetList"))
 	for item in named {
@@ -3802,11 +3849,14 @@ merge_insert :: proc(a: ^Analyzer, relation: ^Relation, clause: json.Value, loca
 			fail(a, v.location, fmt.aprintf("`%s.%s` can't be NULL, which this is", relation.name, target.name))
 		} else if v.nullable && target.not_null && v.param == 0 {
 			add_violation(a, .Not_Null, target.name, relation)
+		} else if !target.not_null && (v.nullable || v.param != 0) && below && not_null_below(relation, target.name) {
+			add_violation(a, .Not_Null, target.name, relation)
 		}
 	}
 	for &column in relation.columns {
-		if !column.not_null || column.has_default || column.generated || slice.contains(given[:], &column) do continue
-		fail(a, location, fmt.aprintf("`%s.%s` can't be NULL and has no default, so this insert has to set it", relation.name, column.name))
+		if column.has_default || column.generated || slice.contains(given[:], &column) do continue
+		if column.not_null do fail(a, location, fmt.aprintf("`%s.%s` can't be NULL and has no default, so this insert has to set it", relation.name, column.name))
+		else if below && not_null_below(relation, column.name) do add_violation(a, .Not_Null, column.name, relation)
 	}
 }
 
@@ -3814,42 +3864,102 @@ merge_insert :: proc(a: ^Analyzer, relation: ^Relation, clause: json.Value, loca
 // `reach`, to a table below it whose rows the statement reaches. One that cascades, or sets its columns to NULL or their default, changes
 // the rows that refer to it instead, which can break what those rows are held to in turn: a key that restricts, a check, NOT NULL.
 @(private = "file")
-add_incoming_keys :: proc(a: ^Analyzer, relation: ^Relation, touched: []string, deleting: bool, reach: bool, seen: ^[dynamic]string = nil) {
-	visited := make([dynamic]string, context.temp_allocator)
-	seen := seen if seen != nil else &visited
+add_incoming_keys :: proc(a: ^Analyzer, relation: ^Relation, touched: []string, deleting: bool, reach: bool, seen: ^map[string]bool = nil) {
 	// A table and what's changed in it once, however many ways a cascade comes to it.
-	visit := fmt.tprintf("%s.%s %v %v %s", relation.schema, relation.name, deleting, reach, strings.join(touched, ","))
-	if slice.contains(seen[:], visit) do return
-	append(seen, visit)
-	targets := make([dynamic]string, context.temp_allocator)
-	append(&targets, rel_key(relation.schema, relation.name))
-	for parent in ancestors(a.cat, relation) do if parent.partitioned do append(&targets, rel_key(parent.schema, parent.name))
-	if reach do for below in descendants(relation) do append(&targets, rel_key(below.schema, below.name))
-	for _, other in a.cat.relations {
-		for fk in other.foreign_keys {
-			if !slice.contains(targets[:], fk.target) || !deleting && !key_touched(fk.targets, touched) do continue
-			// A cascade's change is to the table's own rows, or a partitioned table's partitions'.
-			below := other.partitioned && other.partition_by
-			switch action := deleting ? fk.on_delete : fk.on_update; action {
-			case 'c':
-				if deleting do add_incoming_keys(a, other, nil, true, below, seen)
-				else do changed_by_cascade(a, other, fk, action, below, seen)
-			case 'n', 'd':
-				changed_by_cascade(a, other, fk, action, below, seen)
-			case:
-				add_violation(a, .Foreign_Key, fk.name, other)
-			}
+	visit := fmt.tprintf("%s.%s %v %v %s", relation.schema, relation.name, deleting, reach, strings.join(touched, ",", context.temp_allocator))
+	// The first, which the statement makes, is worked out once for the catalog, and asked again of `cascades` after that: what's added on the
+	// way, in order, as every table the cascade reaches is visited again otherwise, for each statement, twice.
+	if seen == nil {
+		if known, ok := a.cat.cascades[visit]; ok {
+			for v in known do add_violation_of(a, v)
+			return
+		}
+		recorded := make([dynamic]Violation)
+		outer := a.recording
+		a.recording = &recorded
+		visited := make(map[string]bool, allocator = context.temp_allocator)
+		visited[visit] = true
+		incoming_from(a, relation, touched, deleting, reach, &visited)
+		a.recording = outer
+		if outer != nil do append(outer, ..recorded[:])
+		a.cat.cascades[strings.clone(visit)] = recorded[:]
+		return
+	}
+	if visit in seen do return
+	seen[strings.clone(visit, context.temp_allocator)] = true
+	incoming_from(a, relation, touched, deleting, reach, seen)
+}
+
+@(private = "file")
+incoming_from :: proc(a: ^Analyzer, relation: ^Relation, touched: []string, deleting: bool, reach: bool, seen: ^map[string]bool) {
+	found := make([dynamic]Incoming_Key, context.temp_allocator)
+	append(&found, ..incoming_keys(a.cat, rel_key(relation.schema, relation.name)))
+	for parent in ancestors(a.cat, relation) do if parent.partitioned do append(&found, ..incoming_keys(a.cat, rel_key(parent.schema, parent.name)))
+	if reach do for below in descendants(relation) do append(&found, ..incoming_keys(a.cat, rel_key(below.schema, below.name)))
+	// In the order the tables are in the catalog, as each key is met in walking them.
+	slice.sort_by(found[:], proc(x, y: Incoming_Key) -> bool {return x.order < y.order})
+	for each in found {
+		other, fk := each.from, each.from.foreign_keys[each.index]
+		if !deleting && !key_touched(fk.targets, touched) do continue
+		// A cascade's change is to the table's own rows, or a partitioned table's partitions'.
+		below := other.partitioned && other.partition_by
+		switch action := deleting ? fk.on_delete : fk.on_update; action {
+		case 'c':
+			if deleting do add_incoming_keys(a, other, nil, true, below, seen)
+			else do changed_by_cascade(a, other, fk, action, below, seen)
+		case 'n', 'd':
+			changed_by_cascade(a, other, fk, action, below, seen)
+		case:
+			add_violation(a, .Foreign_Key, fk.name, other)
 		}
 	}
 }
 
 // What a cascade changes in a table that refers to another: its foreign key's columns, set to the new key (`c`), to NULL (`n`) or to their
-// default (`d`), which only that one of the three can make break the foreign key itself.
+// default (`d`), which only that one of the three can make break the foreign key itself. NULL, or a default that's NULL as no default is,
+// breaks `not null`, the table's or, below it, a partition's or a child's.
 @(private = "file")
-changed_by_cascade :: proc(a: ^Analyzer, other: ^Relation, fk: Foreign_Key, action: u8, below: bool, seen: ^[dynamic]string) {
-	if action == 'n' do for name in fk.columns do if column := find_column(other, name); column != nil && column.not_null do add_violation(a, .Not_Null, name, other)
-	written_can_break(a, other, fk.columns, nil, below, fk.name if action != 'd' else "")
+changed_by_cascade :: proc(a: ^Analyzer, other: ^Relation, fk: Foreign_Key, action: u8, below: bool, seen: ^map[string]bool) {
+	// A foreign key with a NULL in it refers to nothing, so only defaults that are all there can break it.
+	defaulted := action == 'd'
+	if action != 'c' do for name in fk.columns {
+		column := find_column(other, name)
+		if column == nil || action == 'd' && column.has_default do continue
+		defaulted = false
+		if column.not_null || below && not_null_below(other, name) do add_violation(a, .Not_Null, name, other)
+	}
+	written_can_break(a, other, fk.columns, cannot_collide(a, other, fk, action), below, "" if defaulted else fk.name)
 	add_incoming_keys(a, other, fk.columns, false, below, seen)
+}
+
+// The keys of the table a cascade changes that what it writes can't break. NULL is never equal to another, so `set null` breaks no key that
+// has one of its columns and isn't `nulls not distinct`. And a key on just the foreign key's columns can't be broken by `on update cascade`:
+// another row with the new values would refer to a row that has them, and none did, when the key it refers to is checked at once.
+@(private = "file")
+cannot_collide :: proc(a: ^Analyzer, other: ^Relation, fk: Foreign_Key, action: u8) -> []string {
+	same_set :: proc(x, y: []string) -> bool {
+		if len(x) != len(y) do return false
+		for each in x do if !slice.contains(y, each) do return false
+		return true
+	}
+	immediate := false
+	if action == 'c' && !fk.deferrable {
+		if target := a.cat.relations[fk.target]; target != nil {
+			for keys in ([][]Key{own_keys(target), target.uninherited_keys[:], target.partition_keys[:]}) {
+				for key in keys do if same_set(key.columns, fk.targets) do immediate = !key.deferrable
+			}
+		}
+	}
+	out := make([dynamic]string, context.temp_allocator)
+	for keys in ([][]Key{own_keys(other), other.partition_keys[:]}) {
+		for key in keys {
+			switch {
+			case action == 'n' && !key.nulls_not_distinct && key_touched(key.columns, fk.columns): append(&out, key.name)
+			case action == 'c' && immediate && same_set(key.columns, fk.columns): append(&out, key.name)
+			}
+		}
+	}
+	return out[:]
 }
 
 @(private = "file")

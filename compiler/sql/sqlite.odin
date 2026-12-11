@@ -665,6 +665,8 @@ sqlite_column_names :: proc(s: ^Sqlite, text: string) -> []string {
 
 // Fills the catalog with the tables and views the migrations made.
 sqlite_fill_catalog :: proc(s: ^Sqlite, cat: ^Catalog) {
+	forget_derived(cat)
+	defer forget_derived(cat)
 	views := make([dynamic]string, context.temp_allocator)
 	definitions := make(map[string]string, context.temp_allocator)
 	schema_rows := query_rows(s, "select type, name, sql from sqlite_schema where type in ('table', 'view') and sql is not null order by rowid")

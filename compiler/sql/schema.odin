@@ -71,6 +71,7 @@ apply_schema :: proc(cat: ^Catalog, text: string) -> []Error {
 	for stmt in stmts {
 		kind, body := node(stmt)
 		cat.statements += 1
+		forget_derived(cat)
 		switch kind {
 		case "CreateStmt": create_table(cat, body, &errors)
 		case "AlterTableStmt": alter_table(cat, body, &errors)
@@ -268,7 +269,7 @@ create_table :: proc(cat: ^Catalog, body: json.Value, errors: ^[dynamic]Error) {
 		}
 	}
 	add_constraints(cat, r, pending[:])
-	if partition_of != nil do copy_keys_to_partition(cat, partition_of, r, partition_keys_of(partition_of), false)
+	if partition_of != nil do copy_keys_to_partition(cat, partition_of, r, partition_keys_of(partition_of), .None)
 
 	t := declare_type(cat, name, 'C', 'c')
 	t.fields = r.columns[:]
@@ -594,7 +595,7 @@ alter_table :: proc(cat: ^Catalog, body: json.Value, errors: ^[dynamic]Error) {
 			if text_of(cmd, "subtype") == "AT_AttachPartition" {
 				append(&r.children, other)
 				append(&other.parents, r)
-				if r.partitioned do copy_keys_to_partition(cat, r, other, partition_keys_of(r), true)
+				if r.partitioned do copy_keys_to_partition(cat, r, other, partition_keys_of(r), .Attached)
 			} else {
 				append(&other.children, r)
 				append(&r.parents, other)
@@ -603,6 +604,11 @@ alter_table :: proc(cat: ^Catalog, body: json.Value, errors: ^[dynamic]Error) {
 			_, inner := node(definition)
 			named := field(inner, "name") if text_of(cmd, "subtype") == "AT_DetachPartition" else definition
 			if _, range_body := node(named); range_body != nil do named = range_body
+			// It runs in two transactions, so it can't be in a migration, which is one, and what it leaves differs by version.
+			if flag_of(inner, "concurrent") {
+				append(errors, Error{int(int_of(named, "location", -1)), "`detach partition ... concurrently` can't run in a migration, which runs in a transaction", "Detach it without `concurrently`."})
+				break
+			}
 			other := find_relation(cat, text_of(named, "schemaname"), text_of(named, "relname"))
 			parent, child := r, other
 			if text_of(cmd, "subtype") == "AT_DropInherit" do parent, child = other, r
@@ -715,11 +721,15 @@ forget_key :: proc(cat: ^Catalog, r: ^Relation, key: Key) {
 // `alter table ... drop constraint`. A unique index that isn't a constraint can't be dropped this way.
 @(private = "file")
 remove_constraint :: proc(cat: ^Catalog, r: ^Relation, name: string) {
-	for key, i in r.unique_keys {
-		if key.name == name && !key.index_only {
-			forget_key(cat, r, key)
-			ordered_remove(&r.unique_keys, i)
-			return
+	// A table with children or partitions keeps its keys in `uninherited_keys`.
+	for keys in ([]^[dynamic]Key{&r.unique_keys, &r.uninherited_keys}) {
+		for key, i in keys {
+			if key.name == name && !key.index_only {
+				forget_key(cat, r, key)
+				ordered_remove(keys, i)
+				drop_partition_indexes(cat, r, name, 0)
+				return
+			}
 		}
 	}
 	for fk, i in r.foreign_keys {
@@ -1371,12 +1381,13 @@ drop_relation :: proc(cat: ^Catalog, r: ^Relation) {
 drop_index :: proc(cat: ^Catalog, schema, name: string) {
 	for _, r in cat.relations {
 		if r.schema != schema do continue
-		for keys in ([]^[dynamic]Key{&r.unique_keys, &r.other_unique, &r.partial_keys, &r.plain_indexes}) {
+		for keys in ([]^[dynamic]Key{&r.unique_keys, &r.uninherited_keys, &r.other_unique, &r.partial_keys, &r.plain_indexes}) {
 			for i := len(keys) - 1; i >= 0; i -= 1 {
 				if keys[i].name != name do continue
 				if keys != &r.plain_indexes && !keys[i].index_only do return
 				if keys != &r.partial_keys do note_name(&cat.relation_names, schema, name, -1)
 				ordered_remove(keys, i)
+				if keys == &r.unique_keys || keys == &r.uninherited_keys do drop_partition_indexes(cat, r, name, 0)
 			}
 		}
 	}
@@ -1398,7 +1409,7 @@ partition_keys_of :: proc(r: ^Relation) -> []Key {
 @(private = "file")
 to_partitions :: proc(cat: ^Catalog, r: ^Relation, key: Key) {
 	if !r.partitioned || !r.partition_by do return
-	for child in r.children do copy_keys_to_partition(cat, r, child, {key}, true)
+	for child in r.children do copy_keys_to_partition(cat, r, child, {key}, .Added)
 }
 
 // What PostgreSQL makes in partition `p` for each of these keys of `parent`, the partitioned table it's in, and in `p`'s partitions in turn:
@@ -1406,14 +1417,22 @@ to_partitions :: proc(cat: ^Catalog, r: ^Relation, key: Key) {
 // isn't a constraint, numbered while that's taken. When a table is attached, or a key is added to a table with partitions, a key the
 // partition has already on the same columns is taken instead, and keeps its name.
 @(private = "file")
-copy_keys_to_partition :: proc(cat: ^Catalog, parent, p: ^Relation, keys: []Key, take_own: bool, depth := 0) {
+copy_keys_to_partition :: proc(cat: ^Catalog, parent, p: ^Relation, keys: []Key, taking: Taking, depth := 0) {
 	if depth > 32 do return
 	made := make([dynamic]Key, context.temp_allocator)
 	for key in keys {
-		taken := false
-		if take_own {
+		taken, versions := false, false
+		if taking != .None {
+			// An index of the partition's own that's the same index: on the same columns, with the same `include` and `nulls not distinct`.
+			// For a key that's a constraint, one that's a constraint too; and on `attach`, of the same kind, a primary key for a primary key,
+			// from PostgreSQL 17 on, where 15 and 16 take either.
 			for &own in p.unique_keys {
-				if own.copy_of != "" || own.primary != key.primary || !slice.equal(own.columns, key.columns) || !slice.equal(own.include, key.include) do continue
+				if own.copy_of != "" || !slice.equal(own.columns, key.columns) || !slice.equal(own.include, key.include) || own.nulls_not_distinct != key.nulls_not_distinct do continue
+				if !key.index_only && own.index_only do continue
+				if !key.index_only && taking == .Attached && own.primary != key.primary {
+					versions = true
+					continue
+				}
 				own.copy_of, taken = key.name, true
 				append(&made, own)
 				break
@@ -1427,12 +1446,53 @@ copy_keys_to_partition :: proc(cat: ^Catalog, parent, p: ^Relation, keys: []Key,
 		append(&all, ..key.include)
 		label := key.primary ? "pkey" : key.index_only ? "idx" : "key"
 		copy.name, copy.doubt = chosen_name(cat, p.schema, p.name, key.primary ? "" : index_name_addition(all[:]), label, true, !key.index_only)
+		if versions && copy.doubt == "" do copy.doubt = fmt.aprintf("PostgreSQL 15 and 16 take `%s.%s` for the index of `%s.%s` when it's attached, and make no `%s`, where 17 and later make it", p.name, own_of_other_kind(p, key), parent.name, key.name, copy.name)
 		note_name(&cat.relation_names, p.schema, copy.name)
 		if !key.index_only do note_name(&cat.constraint_names, p.schema, copy.name)
 		append(&p.partition_keys, copy)
 		append(&made, copy)
 	}
-	if p.partitioned && p.partition_by do for child in p.children do copy_keys_to_partition(cat, p, child, made[:], take_own, depth + 1)
+	if p.partitioned && p.partition_by do for child in p.children do copy_keys_to_partition(cat, p, child, made[:], taking, depth + 1)
+}
+
+// A partitioned table's key dropped takes with it each partition's index for it, its copy or one of its own it took, and theirs.
+@(private = "file")
+drop_partition_indexes :: proc(cat: ^Catalog, r: ^Relation, name: string, depth: int) {
+	if depth > 32 do return
+	for child in r.children {
+		for keys in ([]^[dynamic]Key{&child.partition_keys, &child.unique_keys}) {
+			for i := len(keys) - 1; i >= 0; i -= 1 {
+				if keys[i].copy_of != name do continue
+				gone := keys[i]
+				forget_key(cat, child, gone)
+				ordered_remove(keys, i)
+				drop_partition_indexes(cat, child, gone.name, depth + 1)
+			}
+		}
+	}
+}
+
+// How a partition comes to have indexes for a partitioned table's keys: made with it, or attached, or by a key added to the partitioned
+// table, where it takes one of its own that's the same index instead, if it has one.
+Taking :: enum {
+	None,
+	Attached,
+	Added,
+}
+
+@(private = "file")
+has_constraint_named :: proc(r: ^Relation, name: string) -> bool {
+	for check in r.checks do if check.name == name do return true
+	for keys in ([][]Key{r.unique_keys[:], r.partition_keys[:]}) do for key in keys do if !key.index_only && key.name == name do return true
+	for each in r.exclusions do if each == name do return true
+	return false
+}
+
+// The partition's own key on a key's columns that's a primary key where the key isn't, or the other way round.
+@(private = "file")
+own_of_other_kind :: proc(p: ^Relation, key: Key) -> string {
+	for own in p.unique_keys do if !own.index_only && own.primary != key.primary && slice.equal(own.columns, key.columns) do return own.name
+	return ""
 }
 
 // A table that stops being a partition or inheriting keeps what it had from the tables it no longer inherits, as its own: their checks by
@@ -1457,7 +1517,12 @@ keep_what_was_inherited :: proc(cat: ^Catalog, child: ^Relation, before: []^Rela
 			have := false
 			for each in child.foreign_keys do have = have || each.name == fk.name
 			if have do continue
-			append(&child.foreign_keys, fk)
+			kept := fk
+			// A partition with a constraint of the foreign key's name has the key by another, numbered differently by version.
+			if kept.doubt == "" && has_constraint_named(child, fk.name) {
+				kept.doubt = fmt.aprintf("`%s` has a constraint named `%s` already, so PostgreSQL named its copy of `%s`'s foreign key another way, `%s_%s_fkey` up to 17 and `%s_1` from 18 on, numbered while that's taken", child.name, fk.name, gone.name, child.name, strings.join(fk.columns, "_", context.temp_allocator), fk.name)
+			}
+			append(&child.foreign_keys, kept)
 			note_name(&cat.constraint_names, child.schema, fk.name)
 		}
 	}

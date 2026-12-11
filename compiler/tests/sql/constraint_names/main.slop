@@ -307,6 +307,26 @@ fn below(db: Plain) {
     report("and its other index, which that doesn't cover", "unique cn_oq1_v", said(db.sql { insert into cn_oq1 (id, at, v) values (2, '2024-01-01', 1) on conflict on constraint cn_oq1_pkey do nothing }))
     report("and a partition's own index, which `on conflict` on the partitioned table's key doesn't cover", "unique cn_oq1_v", said(db.sql { insert into cn_oq (id, at, v) values (3, '2024-01-01', 1) on conflict (id, at) do nothing }))
   }
+  what = "a delete that sets a column with no default to its default, which is NULL"
+  if ready(what, [said(db.sql { insert into cn_sd1 (id) values (1) }), said(db.sql { insert into cn_sd2 (a) values (1) })]) { report(what, "not null", said(db.sql { delete from cn_sd1 where id = 1 })) }
+  what = "a delete that sets NULL in a partition's column that can't be"
+  if ready(what, [said(db.sql { insert into cn_snt (id) values (1) }), said(db.sql { insert into cn_sn (id, r) values (1, 1) })]) { report(what, "not null", said(db.sql { delete from cn_snt where id = 1 })) }
+  report("a `merge` into `only` a partitioned table, whose row goes into a partition", "check ${Cases.sql { check cn_pd1 (v) }}", said(db.sql { merge into only cn_pd using (select 4 as id) s on cn_pd.id = s.id when not matched then insert (id, v, w) values (s.id, 0, null) }))
+  report("NULL in a partition's column that can't be, through the partitioned table", "not null", said(db.sql { insert into cn_pn (id, v) values (1, null) }))
+  let none: i32? = None
+  report("and a parameter that's `None`", "not null", said(db.sql { insert into cn_pn (id, v) values (2, ${none}) }))
+  what = "and an update through the partitioned table"
+  if ready(what, [said(db.sql { insert into cn_pn (id, v) values (3, 1) })]) { report(what, "not null", said(db.sql { update cn_pn set v = null where id = 3 })) }
+  what = "NULL in a child's column that can't be, by an update of its parent"
+  if ready(what, [said(db.sql { insert into cn_nnc (v) values (1) })]) { report(what, "not null", said(db.sql { update cn_nnp set v = null })) }
+  // A partition's own unique index that isn't a constraint, or isn't `nulls not distinct` as the key is, isn't the key's, which has one of its own.
+  report("`on conflict on constraint`, by the name of the index a partition gets where its own isn't a constraint", "ok", said(db.sql { insert into cn_k12c (a, at) values (1, 1) on conflict on constraint cn_k12c_a_at_key do nothing }))
+  report("and where its own differs in `nulls not distinct`", "ok", said(db.sql { insert into cn_k13c (a, at) values (1, 1) on conflict on constraint cn_k13c_a_at_key do nothing }))
+  // A key added to a partitioned table later takes the partition's own unique constraint for its index, on every version.
+  what = "a partition's own unique constraint, which a primary key added later took"
+  if ready(what, [said(db.sql { insert into cn_q15c (a, at) values (1, 1) })]) {
+    report(what, "unique ${Cases.sql { unique cn_q15c (a, at) }}", said(db.sql { insert into cn_q15c (a, at) values (1, 1) }))
+  }
 }
 
 let HEAD = "SL006: this program was built to answer violations by the names of constraints this database doesn't match: "
@@ -519,6 +539,16 @@ fn main() {
   // expect: ok: `on conflict on constraint`, by a partition's name for its key
   // expect: ok: and its other index, which that doesn't cover
   // expect: ok: and a partition's own index, which `on conflict` on the partitioned table's key doesn't cover
+  // expect: ok: a delete that sets a column with no default to its default, which is NULL
+  // expect: ok: a delete that sets NULL in a partition's column that can't be
+  // expect: ok: a `merge` into `only` a partitioned table, whose row goes into a partition
+  // expect: ok: NULL in a partition's column that can't be, through the partitioned table
+  // expect: ok: and a parameter that's `None`
+  // expect: ok: and an update through the partitioned table
+  // expect: ok: NULL in a child's column that can't be, by an update of its parent
+  // expect: ok: `on conflict on constraint`, by the name of the index a partition gets where its own isn't a constraint
+  // expect: ok: and where its own differs in `nulls not distinct`
+  // expect: ok: a partition's own unique constraint, which a primary key added later took
   // expect: ok: a constraint renamed by hand
   // expect: ok: a check on other columns, and a key made a check
   // expect: ok: put back

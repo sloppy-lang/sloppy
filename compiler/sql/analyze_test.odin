@@ -997,6 +997,30 @@ what_a_statement_can_break_below_and_by_cascade :: proc(t: ^testing.T) {
 		create table ni (x int check (x > 0));
 		create table nc () inherits (ni);
 		alter table nc no inherit ni;
+		create table sd1 (id int primary key);
+		create table sd2 (a int not null references sd1 on delete set default);
+		create table sd3 (a int not null default 0 references sd1 on delete set default);
+		create table pt (id int primary key);
+		create table pp (id int, r int references pt on delete set null) partition by range (id);
+		create table pp1 partition of pp (r not null) for values from (0) to (100);
+		create table pd (id int, v int, w int) partition by range (id);
+		create table pd1 partition of pd (constraint pd1_v check (v > 0)) for values from (0) to (100);
+		create table pn (id int, v int) partition by range (id);
+		create table pn1 partition of pn (v not null) for values from (0) to (100);
+		create table inp (v int);
+		create table inc () inherits (inp);
+		alter table inc alter column v set not null;
+		create table sn1 (id int primary key);
+		create table sn2 (r int unique references sn1 on delete set null, w int, unique nulls not distinct (r, w));
+		create table k12 (a int, at int, constraint k12_u unique (a, at)) partition by range (at);
+		create table k12c (a int, at int);
+		create unique index k12c_own on k12c (a, at);
+		alter table k12 attach partition k12c for values from (0) to (100);
+		create table k13 (a int, at int, constraint k13_u unique nulls not distinct (a, at)) partition by range (at);
+		create table k13c (a int, at int, constraint k13c_own unique (a, at));
+		alter table k13 attach partition k13c for values from (0) to (100);
+		create table ex1 (r int, s int4range, exclude using gist (r with =, s with &&)) partition by range (r);
+		create table ex1c partition of ex1 for values from (0) to (100);
 	`)
 	testing.expectf(t, len(errors) == 0, "%v", errors)
 	for c in ([]struct {
@@ -1019,7 +1043,26 @@ what_a_statement_can_break_below_and_by_cascade :: proc(t: ^testing.T) {
 		{"insert into oc_1 (id, at, v) values ($1, $2, $3) on conflict on constraint oc_1_pkey do nothing", {"Unique:oc_1_v"}},
 		{"insert into oc_1 (id, at) values ($1, $2) on conflict on constraint oc_1_pkey do nothing", {}},
 		{"delete from c1 where id = $1", {"Foreign_Key:c3_d_fkey", "Not_Null:d"}},
-		{"update c1 set id = $1", {"Unique:c1_pkey", "Unique:c2_pkey", "Foreign_Key:c3_d_fkey", "Foreign_Key:c4_d_fkey"}},
+		// `c2.r`, which the cascade sets, is all of `c2_pkey`: another row with the new value would refer to a `c1` row that has it, and none did.
+		{"update c1 set id = $1", {"Unique:c1_pkey", "Foreign_Key:c3_d_fkey", "Foreign_Key:c4_d_fkey"}},
+		// A default that's NULL, as having none is, breaks `not null`; another can break the foreign key it's put in.
+		{"delete from sd1 where id = $1", {"Not_Null:a", "Foreign_Key:sd3_a_fkey"}},
+		// The partition's `not null`, which the partitioned table doesn't have.
+		{"delete from pt where id = $1", {"Not_Null:r"}},
+		// A row a `merge` inserts into a partitioned table is in a partition, `only` or not.
+		{"merge into only pd using (select 1 as id) s on pd.id = s.id when not matched then insert (id, v, w) values (s.id, 0, 2)", {"Check:pd1_v"}},
+		{"insert into pn (id, v) values ($1, null)", {"Not_Null:v"}},
+		{"insert into pn (id, v) values ($1, $2)", {"Not_Null:v"}},
+		{"insert into pn (id) values ($1)", {"Not_Null:v"}},
+		{"insert into pn (id, v) values ($1, 1)", {}},
+		{"update pn set v = null where id = $1", {"Not_Null:v"}},
+		{"update pn set v = $1 where id = $2", {"Not_Null:v"}},
+		{"update pn set v = 1 where id = $1", {}},
+		{"merge into pn using (select 1 as id) s on pn.id = s.id when matched then update set v = null when not matched then insert (id) values (s.id)", {"Not_Null:v"}},
+		{"update inp set v = null", {"Not_Null:v"}},
+		{"update only inp set v = null", {}},
+		// NULL is never equal to another, but in a key that's `nulls not distinct`.
+		{"delete from sn1 where id = $1", {"Unique:sn2_r_w_key"}},
 		{"update u1 set id = $1", {"Unique:u1_pkey", "Foreign_Key:u2_r_fkey"}},
 		{"delete from u1", {}},
 		{"insert into nc (x) values ($1)", {"Check:ni_x_check"}},
@@ -1044,6 +1087,18 @@ what_a_statement_can_break_below_and_by_cascade :: proc(t: ^testing.T) {
 	}) {
 		got := analyze(cat, c.query)
 		testing.expectf(t, len(got.errors) == 1 && strings.contains(got.errors[0].message, c.error), "%s: %v", c.query, got.errors)
+		// Said where the name is.
+		if len(got.errors) == 1 do testing.expectf(t, strings.has_prefix(c.query[got.errors[0].offset:], c.query[strings.last_index(c.query, "constraint ") + len("constraint "):][:3]), "%s: at %d", c.query, got.errors[0].offset)
+	}
+	// Names the server has, which master took too (PostgreSQL 15 to 19): the partition's own index that isn't a constraint isn't the
+	// constraint's, nor one that differs in `nulls not distinct`, so each has a copy; and an exclusion constraint's copy (17 on).
+	for query in ([]string{
+		"insert into k12c (a, at) values ($1, $2) on conflict on constraint k12c_a_at_key do nothing",
+		"insert into k13c (a, at) values ($1, $2) on conflict on constraint k13c_a_at_key do nothing",
+		"insert into ex1c (r, s) values ($1, $2) on conflict on constraint ex1c_r_s_excl do nothing",
+	}) {
+		got := analyze(cat, query)
+		testing.expectf(t, len(got.errors) == 0, "%s: %v", query, got.errors)
 	}
 }
 

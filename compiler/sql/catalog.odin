@@ -252,6 +252,12 @@ Catalog :: struct {
 	// Whether something declared runs on its own when rows change: a trigger, a rule, or a default, a check or a view that calls a function the
 	// schema declared, so any statement that writes rows can run what isn't followed. And an event trigger, which any statement can run.
 	runs_on_write, runs_on_any: bool,
+	// Worked out from the rest when first wanted, and forgotten when anything changes (`forget_derived`): the foreign keys that refer to each
+	// table, by its key into `relations`, in the order a walk of `relations` meets them; and what a `delete` or an `update` of a table can
+	// break through the foreign keys that refer to it and what their cascades change, which takes a walk of every table a cascade reaches.
+	incoming:      map[string][dynamic]Incoming_Key,
+	incoming_made: bool,
+	cascades:      map[string][]Violation,
 	// PostgreSQL: the names in each schema that a name it chooses mustn't take, by "schema.name", as it numbers one that would: what's in
 	// `pg_class` (tables, views, indexes, sequences, composite types) and every constraint's name, each counted, as a drop frees one. See names.odin.
 	relation_names:   map[string]int,
@@ -438,4 +444,37 @@ multirange_of :: proc(range: string) -> (string, bool) {
 	case "daterange": return "datemultirange", true
 	}
 	return "", false
+}
+
+Incoming_Key :: struct {
+	from:  ^Relation,
+	index: int, // into `from.foreign_keys`
+	order: int,
+}
+
+// What's worked out from the catalog, to be worked out again after it changes.
+forget_derived :: proc(cat: ^Catalog) {
+	if !cat.incoming_made && len(cat.cascades) == 0 do return
+	for _, list in cat.incoming do delete(list)
+	clear(&cat.incoming)
+	cat.incoming_made = false
+	for _, list in cat.cascades do delete(list)
+	for key in cat.cascades do delete(key)
+	clear(&cat.cascades)
+}
+
+// The foreign keys that refer to the table with this key into `relations`.
+incoming_keys :: proc(cat: ^Catalog, target: string) -> []Incoming_Key {
+	if !cat.incoming_made {
+		order := 0
+		for _, other in cat.relations {
+			for fk, i in other.foreign_keys {
+				if fk.target not_in cat.incoming do cat.incoming[fk.target] = make([dynamic]Incoming_Key)
+				append(&cat.incoming[fk.target], Incoming_Key{other, i, order})
+				order += 1
+			}
+		}
+		cat.incoming_made = true
+	}
+	return cat.incoming[target][:]
 }

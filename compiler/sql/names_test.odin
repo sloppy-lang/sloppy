@@ -592,3 +592,50 @@ a_generated_column_reads_a_renamed_column_by_its_new_name :: proc(t: ^testing.T)
 	_, list = sqlite_named(t, lite + " alter table u rename to v;", "v")
 	for c in list do if c.text == "v.email" do testing.expectf(t, c.covered_by == "v.el", "%s: %q", c.text, c.doubt)
 }
+
+// A partition's index for a partitioned table's key is one of its own when it has the same index, as PostgreSQL takes one, and a copy
+// otherwise (each verified on PostgreSQL 15, 17, 18 and 19rc1).
+@(test)
+a_partition_takes_an_index_of_its_own_as_postgresql_does :: proc(t: ^testing.T) {
+	attached :: proc(parent, child: string, then := "") -> string {
+		return fmt.tprintf("%s %s alter table p attach partition c for values from (0) to (100); %s", parent, child, then)
+	}
+	// Looked at once it's detached, when they're its own keys.
+	DETACH :: "alter table p detach partition c;"
+	// A key that's a constraint takes only a constraint, and only one that's `nulls not distinct` as it is.
+	names := pg_named(t, attached("create table p (a int, at int, constraint p_u unique (a, at)) partition by range (at);", "create table c (a int, at int); create unique index c_own on c (a, at);", DETACH), "c")
+	expect_doubt(t, names, "c_a_at_key", false)
+	expect_doubt(t, names, "c_own", false)
+	names = pg_named(t, attached("create table p (a int, at int, constraint p_u unique nulls not distinct (a, at)) partition by range (at);", "create table c (a int, at int, constraint c_own unique (a, at));", DETACH), "c")
+	expect_doubt(t, names, "c_a_at_key", false)
+	expect_doubt(t, names, "c_own", false)
+	// One of the other kind is taken by 15 and 16, and not from 17 on, which make a copy.
+	names = pg_named(t, attached("create table p (a int, at int, primary key (a, at)) partition by range (at);", "create table c (a int not null, at int not null, constraint c_own unique (a, at));", DETACH), "c")
+	expect_doubt(t, names, "c_pkey", true)
+	expect_doubt(t, names, "c_own", false)
+	names = pg_named(t, attached("create table p (a int, at int, constraint p_u unique (a, at)) partition by range (at);", "create table c (a int, at int, constraint c_own primary key (a, at));", DETACH), "c")
+	expect_doubt(t, names, "c_a_at_key", true)
+	// A unique index that isn't a constraint takes any.
+	names = pg_named(t, attached("create table p (a int, at int) partition by range (at); create unique index p_u on p (a, at);", "create table c (a int, at int, constraint c_own primary key (a, at));", DETACH), "c")
+	testing.expectf(t, "c_a_at_idx" not_in names, "%v", names)
+	// A key added to the partitioned table later takes a constraint of either kind, on every version, and not an index that isn't one.
+	names = pg_named(t, "create table p (a int, at int) partition by range (at); create table c partition of p (a not null, at not null, constraint c_own unique (a, at)) for values from (0) to (100); alter table p add primary key (a, at); alter table p detach partition c;", "c")
+	testing.expectf(t, "c_pkey" not_in names, "%v", names)
+	names = pg_named(t, "create table p (a int, at int) partition by range (at); create table c partition of p for values from (0) to (100); create unique index c_own on c (a, at); alter table p add constraint p_u unique (a, at); alter table p detach partition c;", "c")
+	expect_doubt(t, names, "c_a_at_key", false)
+	// Dropping the partitioned table's key drops each partition's index for it, a copy or one it took.
+	names = pg_named(t, "create table p (a int primary key) partition by range (a); create table c partition of p for values from (0) to (100); alter table p drop constraint p_pkey; alter table p detach partition c;", "c")
+	testing.expectf(t, "c_pkey" not_in names, "%v", names)
+	names = pg_named(t, "create table p (a int, at int) partition by range (at); create table c partition of p (a not null, at not null, constraint c_own unique (a, at)) for values from (0) to (100); alter table p add primary key (a, at); alter table p drop constraint p_pkey; alter table p detach partition c;", "c")
+	testing.expectf(t, "c_own" not_in names, "%v", names)
+	names = pg_named(t, attached("create table p (a int, at int) partition by range (at); create unique index p_u on p (a, at);", "create table c (a int, at int); create unique index c_own on c (a, at);", "drop index p_u; alter table p detach partition c;"), "c")
+	testing.expectf(t, "c_own" not_in names, "%v", names)
+	// A partition with a constraint of the name of the partitioned table's foreign key has the key by another name, which it keeps on detach.
+	cat := load_builtin(.Postgres)
+	errors := apply_schema(cat, "create table t (id int primary key); create table p (id int, t int references t) partition by range (id); create table c (id int, t int, constraint p_t_fkey check (t > 0)); alter table p attach partition c for values from (0) to (100); alter table p detach partition c;")
+	testing.expectf(t, len(errors) == 0, "%v", errors)
+	for c in pg_constraints(cat, find_relation(cat, "", "c")) do if c.kind == .Foreign_Key do testing.expectf(t, c.doubt != "", "%v", c)
+	// `detach ... concurrently` runs in two transactions, and a migration is one.
+	errors = apply_schema(load_builtin(.Postgres), "create table p (a int) partition by range (a); create table c partition of p for values from (0) to (100); alter table p detach partition c concurrently;")
+	testing.expectf(t, len(errors) == 1 && strings.contains(errors[0].message, "concurrently"), "%v", errors)
+}
