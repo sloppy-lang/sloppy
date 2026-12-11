@@ -1,0 +1,6 @@
+// A package with a database of its own, which `main.slop` imports and names constraints of: its `migrate` compares those too.
+pub schema Shop {
+  create table cn_shop_orders (id int primary key, customer text unique, n int constraint cn_shop_positive check (n > 0));
+}
+
+pub fn own(): string { return Shop.sql { check cn_shop_orders cn_shop_positive } }

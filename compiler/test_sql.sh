@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Runs the programs in tests/sql against a real PostgreSQL, under ASan and UBSan with leak checks.
 # Uses DATABASE_URL, which they will write to, or runs again under tests/script_fixtures/postgres.slop, which starts a throwaway server.
+#
+#   ./test_sql.sh                                   every program, then `sql pull` and `sql verify`, and examples/events
+#   ./test_sql.sh tests/sql/constraint_names ...    just those programs
 set -euo pipefail
 guard_seconds=900
 . "$(dirname "$0")/tests/guard.sh"
@@ -16,7 +19,9 @@ if [ -z "${DATABASE_URL:-}" ]; then
 fi
 
 status=0
-for program in tests/sql/*.slop tests/sql/split_program tests/sql/split_package tests/sql/two_engines tests/sql/databases tests/sql/queue_crash tests/sql/queue_run tests/sql/migrate_packages; do
+programs=(tests/sql/*.slop tests/sql/split_program tests/sql/split_package tests/sql/two_engines tests/sql/databases tests/sql/queue_crash tests/sql/queue_run tests/sql/migrate_packages tests/sql/constraint_names)
+[ $# -gt 0 ] && programs=("$@")
+for program in "${programs[@]}"; do
   expected="$(grep -rho '// expect: .*' "$program" | sed 's|// expect: ||')"
   # The programs that count round trips read what libpq says it sent and heard, in a file of their own.
   trace=
@@ -32,6 +37,8 @@ for program in tests/sql/*.slop tests/sql/split_program tests/sql/split_package 
     status=1
   fi
 done
+
+[ $# -gt 0 ] && exit "$status"
 
 # `sloppy sql pull` and `verify`, on a database of their own, so what other programs here made isn't counted as drift. tests/sql_pull does SQLite.
 if command -v pg_dump >/dev/null && command -v psql >/dev/null; then

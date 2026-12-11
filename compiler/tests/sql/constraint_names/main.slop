@@ -1,0 +1,388 @@
+import shop as s
+import std/dynamicsql
+import std/sql { Db, DbError, UniqueViolation, ForeignKeyViolation, CheckViolation }
+import std/env
+
+// What a real PostgreSQL server says when each constraint a program can name is broken, next to what `Plain.sql { ... }` gives for it:
+// one line per case, `ok: ...` or `DIFFERS: ...: expected ... got ...`. Every case stands alone, so one wrong assumption is one line.
+// Then what `migrate` and `verifyConstraints` say of the same names, of the names a package that imports another writes, and once the
+// database has been changed by hand.
+//
+// It touches nothing it didn't make. Everything is in the schemas `cn_test`, `cn_migrated`, `cn_shop`, `cn_elsewhere` and `cn_app`,
+// each commented as this test's, `sloppy_migrations` among them, as `migrate` finds that by the `search_path`. They're dropped at the
+// start if a run left them, and at the end. If the database has a schema of one of those names that isn't commented as this test's,
+// it says so in one line and does nothing. It needs PostgreSQL 15 or later (`nulls not distinct`), and a user who can create schemas.
+//
+//   DATABASE_URL=postgresql://... build/sloppy run tests/sql/constraint_names
+//
+// `Plain` makes the tables, and names nothing, so its `migrate` compares nothing: a name the compiler got wrong is then one `DIFFERS`
+// line, and doesn't take the tables away. `Cases` has the same migrations, and the forms are written on it, so its `migrate` and
+// `verifyConstraints` compare every one.
+schema Plain "schema"
+
+schema Cases "schema"
+
+// What each schema it makes is commented with, in SQL's quotes as it is.
+let MARK = "made by tests/sql/constraint_names in the Sloppy repository, which drops it"
+
+// What a statement's result says: the kind of violation and its constraint, or the SQLSTATE of another error.
+fn said(r: Result<int, UniqueViolation | ForeignKeyViolation | CheckViolation | DbError>): string {
+  return match r {
+    Ok(_) => "ok"
+    Err(v: UniqueViolation) => "unique ${v.constraint}"
+    Err(v: ForeignKeyViolation) => "foreign key ${v.constraint}"
+    Err(v: CheckViolation) => "check ${v.constraint}"
+    Err(e: DbError) => "error ${e.state}"
+  }
+}
+
+fn checked(r: Result<void, DbError>): string {
+  return match r {
+    Ok(_) => "Ok"
+    Err(e) => "${e}"
+  }
+}
+
+// SQL the compiler doesn't see, as one run by hand: "ok", or what failed.
+fn by_hand(db: Db, text: string): string {
+  return match dynamicsql.collect(db, text) {
+    Ok(_) => "ok"
+    Err(e) => "${e.state} ${e.message}"
+  }
+}
+
+fn report(what: string, expected: string, got: string) {
+  if got == expected { print("ok: ${what}") } else { print("DIFFERS: ${what}: expected ${expected} got ${got}") }
+}
+
+// Where the order of checking decides, either is right, and the lint says so.
+fn either(what: string, first: string, other: string, got: string) {
+  if got == first || got == other { print("ok: ${what}") } else { print("DIFFERS: ${what}: expected ${first} or ${other} got ${got}") }
+}
+
+// The rows a case needs first: if one doesn't go in, the case says so in its one line and isn't run.
+fn ready(what: string, setup: List<string>): bool {
+  for step in setup {
+    if step != "ok" {
+      print("DIFFERS: ${what}: expected its rows to go in first got ${step}")
+      return false
+    }
+  }
+  return true
+}
+
+fn defaults(db: Plain) {
+  let team = said(db.sql { insert into cn_teams (id, name) values (1, 't') on conflict do nothing })
+  var what = "primary key"
+  if ready(what, [team]) { report(what, "unique ${Cases.sql { primary key cn_teams }}", said(db.sql { insert into cn_teams (id, name) values (1, 'u') })) }
+  what = "a column's unique, made before an index on `lower(email)`"
+  if ready(what, [said(db.sql { insert into cn_users (id, email) values (10, 'e10@x') })]) {
+    report(what, "unique ${Cases.sql { unique cn_users (email) }}", said(db.sql { insert into cn_users (id, email) values (11, 'e10@x') }))
+  }
+  what = "a unique index on an expression"
+  if ready(what, [said(db.sql { insert into cn_users (id, email) values (20, 'E20@x') })]) {
+    report(what, "unique ${Cases.sql { unique cn_users cn_users_lower_email }}", said(db.sql { insert into cn_users (id, email) values (21, 'e20@x') }))
+  }
+  what = "the table's unique, by its columns in another order"
+  if ready(what, [team, said(db.sql { insert into cn_users (id, email, team, handle) values (30, 'e30@x', 1, 'h30') })]) {
+    report(what, "unique ${Cases.sql { unique cn_users (handle, team) }}", said(db.sql { insert into cn_users (id, email, team, handle) values (31, 'e31@x', 1, 'h30') }))
+  }
+  report("a foreign key", "foreign key ${Cases.sql { foreign key cn_users (team) }}", said(db.sql { insert into cn_users (id, email, team) values (40, 'e40@x', 9) }))
+  report("a check on one column", "check ${Cases.sql { check cn_users (age) }}", said(db.sql { insert into cn_users (id, email, age) values (50, 'e50@x', -1) }))
+  report("a check on two", "check ${Cases.sql { check cn_users (hi, lo) }}", said(db.sql { insert into cn_users (id, email, lo, hi) values (60, 'e60@x', 2, 1) }))
+  what = "a unique with a name"
+  if ready(what, [said(db.sql { insert into cn_users (id, email, nick) values (70, 'e70@x', 'n70') })]) {
+    report(what, "unique ${Cases.sql { unique cn_users (nick) }}", said(db.sql { insert into cn_users (id, email, nick) values (71, 'e71@x', 'n70') }))
+  }
+  what = "a name cut short"
+  if ready(what, [said(db.sql { insert into a_table_with_a_rather_long_name_for_the_sake_of_it (an_equally_long_column_name_of_some_kind) values ('x') })]) {
+    report(what, "unique ${Cases.sql { unique a_table_with_a_rather_long_name_for_the_sake_of_it (an_equally_long_column_name_of_some_kind) }}", said(db.sql { insert into a_table_with_a_rather_long_name_for_the_sake_of_it (an_equally_long_column_name_of_some_kind) values ('x') }))
+  }
+  what = "a renamed table and column"
+  if ready(what, [said(db.sql { insert into cn_renamed (label) values ('a') })]) { report(what, "unique ${Cases.sql { unique cn_renamed (label) }}", said(db.sql { insert into cn_renamed (label) values ('a') })) }
+  // Broken from the other side: deleting the team a user is in, with `no action`.
+  what = "a foreign key, by a delete from the table it refers to"
+  if ready(what, [said(db.sql { insert into cn_teams (id, name) values (2, 't2') }), said(db.sql { insert into cn_users (id, email, team) values (80, 'e80@x', 2) })]) {
+    report(what, "foreign key ${Cases.sql { foreign key cn_users (team) }}", said(db.sql { delete from cn_teams where id = 2 }))
+  }
+}
+
+fn edges(db: Plain) {
+  report("a quoted table", "unique ${Cases.sql { unique "CnQuoted" ("Email") }}", said(db.sql { insert into "CnQuoted" (id, "Email") values (1, 'a'), (2, 'a') }))
+  report("a table in another schema", "unique ${Cases.sql { unique cn_app.items (sku) }}", said(db.sql { insert into cn_app.items (id, sku) values (1, 'a'), (2, 'a') }))
+  report("a partial index", "unique ${Cases.sql { unique cn_p cn_p_live }}", said(db.sql { insert into cn_p (a, b) values (1, 1), (1, 2) }))
+  report("a key with `include`", "unique ${Cases.sql { unique cn_inc (email) }}", said(db.sql { insert into cn_inc (email, name) values ('a', 'x'), ('a', 'y') }))
+  report("a check on a whole row", "check ${Cases.sql { check cn_w cn_w_check }}", said(db.sql { insert into cn_w (a, b) values (1, null) }))
+  report("a check's name another table's check has too", "check ${Cases.sql { check cn_s1 cn_same }}", said(db.sql { insert into cn_s1 (a) values (0) }))
+  report("a unique index its own table's foreign key refers to", "unique ${Cases.sql { unique cn_n cn_n_code }}", said(db.sql { insert into cn_n (code) values ('a'), ('a') }))
+  report("a key on a mixed-case and a lower-case column", "unique ${Cases.sql { unique cn_mx ("Zed", alpha) }}", said(db.sql { insert into cn_mx ("Zed", alpha) values (1, 1), (1, 1) }))
+}
+
+fn shapes(db: Plain) {
+  report("`include` beside a key on the same columns", "unique ${Cases.sql { unique cn_inc2 (email) }}", said(db.sql { insert into cn_inc2 (email, name) values ('a', 'x'), ('a', 'y') }))
+  report("an index with `include`", "unique ${Cases.sql { unique cn_ii cn_ii_email_name_idx }}", said(db.sql { insert into cn_ii (email, name) values ('a', 'x'), ('a', 'y') }))
+  report("a key made `using index`", "unique ${Cases.sql { unique cn_ui (a) }}", said(db.sql { insert into cn_ui (a) values (1), (1) }))
+  report("a table's check on a column of a domain with one", "check ${Cases.sql { check cn_d (age) }}", said(db.sql { insert into cn_d (age) values (300) }))
+  report("an index on `greatest(a, b)::text`", "unique ${Cases.sql { unique cn_g cn_g_greatest_idx }}", said(db.sql { insert into cn_g (a, b) values (1, 2), (2, 1) }))
+  report("an index on a `case`", "unique ${Cases.sql { unique cn_c cn_c_case_idx }}", said(db.sql { insert into cn_c (a) values (1), (1) }))
+  report("a key renamed by `alter table` on its index", "unique ${Cases.sql { unique cn_r (a) }}", said(db.sql { insert into cn_r (a) values (1), (1) }))
+  report("a check on two columns written on one", "check ${Cases.sql { check cn_cc (a, b) }}", said(db.sql { insert into cn_cc (a, b) values (1, 2) }))
+  report("a check that reads `tableoid`", "check ${Cases.sql { check cn_l8 cn_l8_check }}", said(db.sql { insert into cn_l8 (a) values (0) }))
+}
+
+// Keys a row breaks two of. Where the lint says either can be said, either is `ok`; where PostgreSQL is believed to check them in the
+// order their indexes were made, that one's expected.
+fn order(db: Plain) {
+  var what = "L5: an index on an expression made before a key on its column"
+  if ready(what, [said(db.sql { insert into cn_l5 (email) values ('a') })]) {
+    either(what, "unique ${Cases.sql { unique cn_l5 cn_l5_lower }}", "unique ${Cases.sql { unique cn_l5 (email) }}", said(db.sql { insert into cn_l5 (email) values ('a') }))
+  }
+  what = "L6: two keys a row breaks, checked in the order they were made"
+  if ready(what, [said(db.sql { insert into cn_l6 (a, b) values (1, 1) })]) {
+    report(what, "unique ${Cases.sql { unique cn_l6 (a) }}", said(db.sql { insert into cn_l6 (a, b) values (1, 1) }))
+  }
+  what = "L6: and after `reindex concurrently` of that one, the other"
+  if ready(what, [said(db.sql { insert into cn_l6 (a, b) values (2, 2) }), by_hand(db, "reindex index concurrently cn_l6_a_key")]) {
+    report(what, "unique ${Cases.sql { unique cn_l6 (a, b) }}", said(db.sql { insert into cn_l6 (a, b) values (2, 2) }))
+  }
+  what = "L7: two deferrable keys"
+  if ready(what, [said(db.sql { insert into cn_l7 (a, b) values (1, 1) })]) {
+    either(what, "unique ${Cases.sql { unique cn_l7 (a) }}", "unique ${Cases.sql { unique cn_l7 (a, b) }}", said(db.sql { insert into cn_l7 (a, b) values (1, 1) }))
+  }
+  what = "L7: a deferrable primary key added after a deferrable key on more columns"
+  if ready(what, [said(db.sql { insert into cn_l7p (a, b) values (1, 1) })]) {
+    either(what, "unique ${Cases.sql { unique cn_l7p (a, b) }}", "unique ${Cases.sql { primary key cn_l7p }}", said(db.sql { insert into cn_l7p (a, b) values (1, 1) }))
+  }
+  // Its keys are refused as names, so they're written as PostgreSQL names them.
+  what = "L9: a table another inherits, with a key added after"
+  if ready(what, [said(db.sql { insert into cn_l9 (email, name) values ('a', 'x') })]) {
+    either(what, "unique cn_l9_email_key", "unique cn_l9_email_name_key", said(db.sql { insert into cn_l9 (email, name) values ('a', 'x') }))
+  }
+  what = "a deferrable key behind a plain one on some of its columns is never said"
+  if ready(what, [said(db.sql { insert into cn_dp (a, b) values (1, 1) })]) {
+    report(what, "unique ${Cases.sql { unique cn_dp (a) }}", said(db.sql { insert into cn_dp (a, b) values (1, 1) }))
+  }
+  what = "a primary key added after a key on more columns"
+  if ready(what, [said(db.sql { insert into cn_pk (a, b) values (1, 1) })]) {
+    either(what, "unique ${Cases.sql { unique cn_pk (a, b) }}", "unique ${Cases.sql { primary key cn_pk }}", said(db.sql { insert into cn_pk (a, b) values (1, 1) }))
+  }
+  what = "a key dropped and added again, after a key on more columns"
+  if ready(what, [said(db.sql { insert into cn_dr (a, b) values (1, 1) })]) {
+    report(what, "unique ${Cases.sql { unique cn_dr (a, b) }}", said(db.sql { insert into cn_dr (a, b) values (1, 1) }))
+  }
+  what = "a key made `using index` after a key on more columns"
+  if ready(what, [said(db.sql { insert into cn_uo (a, b) values (1, 1) })]) {
+    report(what, "unique ${Cases.sql { unique cn_uo (a, b) }}", said(db.sql { insert into cn_uo (a, b) values (1, 1) }))
+  }
+}
+
+fn violations(db: Plain) {
+  var what = "`deferrable initially immediate`, at the statement"
+  if ready(what, [said(db.sql { insert into cn_di (email) values ('a') })]) {
+    report(what, "unique ${Cases.sql { unique cn_di (email) }}", said(db.sql { insert into cn_di (email) values ('a') }))
+  }
+  // Refused as names, as what comes is a partition's constraint, with a name of its own.
+  what = "a partitioned table's key, said as its partition's"
+  if ready(what, [said(db.sql { insert into cn_m (id, at) values (1, '2024-01-01') })]) {
+    report(what, "unique cn_m1_pkey", said(db.sql { insert into cn_m (id, at) values (1, '2024-01-01') }))
+  }
+  what = "a foreign key to a partitioned table, broken by a delete"
+  if ready(what, [said(db.sql { insert into cn_m (id, at) values (2, '2024-01-01') }), said(db.sql { insert into cn_mref (id, at) values (2, '2024-01-01') })]) {
+    report(what, "foreign key cn_mref_id_at_fkey1", said(db.sql { delete from cn_m where id = 2 }))
+  }
+  what = "`nulls not distinct`, by two NULLs"
+  if ready(what, [said(db.sql { insert into cn_nnd (a) values (null) })]) {
+    report(what, "unique ${Cases.sql { unique cn_nnd (a) }}", said(db.sql { insert into cn_nnd (a) values (null) }))
+  }
+  what = "a key and a `nulls not distinct` key on the same column, by two NULLs"
+  if ready(what, [said(db.sql { insert into cn_nn2 (a) values (null) })]) { report(what, "unique cn_nn2_a_key1", said(db.sql { insert into cn_nn2 (a) values (null) })) }
+  report("an inherited check, broken in the table that inherits it", "check ${Cases.sql { check cn_par (x) }}", said(db.sql { insert into cn_ch (x) values (0) }))
+  report("a domain's check, which no form names, and which a statement's type has no `CheckViolation` for", "error 23514", said(db.sql { insert into cn_dt (v) values (0) }))
+  // The compiler refuses a name like this one, as it doesn't cut it; PostgreSQL is expected to cut it where a character starts.
+  what = "a name over 63 bytes with a character of two bytes at the cut"
+  if ready(what, [said(db.sql { insert into "cn_mb_ääääääääääääääääääääääääääääääääääääääää" (x) values (1) })]) {
+    report(what, "unique cn_mb_äääääääääääääääääääääääää_x_key", said(db.sql { insert into "cn_mb_ääääääääääääääääääääääääääääääääääääääää" (x) values (1) }))
+  }
+  // PostgreSQL 18 is said to answer this with 23001, restrict_violation, which is a `ForeignKeyViolation` too; 17 with 23503.
+  what = "`on delete restrict`, broken by a delete"
+  if ready(what, [said(db.sql { insert into cn_rt (id) values (1) }), said(db.sql { insert into cn_rr (t) values (1) })]) {
+    report(what, "foreign key ${Cases.sql { foreign key cn_rr (t) }}", said(db.sql { delete from cn_rt where id = 1 }))
+  }
+}
+
+let HEAD = "SL006: this program was built to answer violations by the names of constraints this database doesn't match: "
+let TAIL = ". A migration run by hand, outside `migrate`, can do that, as can a name the compiler worked out wrong, which is a bug to report. Make the database what its migrations make, or give the constraint a name of its own in a new migration and name it by that in the program."
+
+// The tables `Plain` made changed by hand, as a migration run outside `migrate` would change them, and put back, with `verifyConstraints`
+// on a `Cases` connection that finds them.
+fn changed(db: Cases) {
+  var what = "a constraint renamed by hand"
+  if ready(what, [by_hand(db, "alter table cn_users rename constraint cn_users_email_key to cn_users_email_by_hand")]) {
+    report(what, "${HEAD}`unique cn_users (email)` is `cn_users_email_key` on `cn_users`, a unique key on (email), where this database has nothing by that name${TAIL}", checked(db.verifyConstraints()))
+  }
+  what = "a check on other columns, and a key made a check"
+  if ready(what, [by_hand(db, "alter table cn_users rename constraint cn_users_email_by_hand to cn_users_email_key"), by_hand(db, "alter table cn_users drop constraint cn_users_check, add constraint cn_users_check check (lo < age)"), by_hand(db, "alter table cn_users drop constraint cn_nick_unique, add constraint cn_nick_unique check (nick <> '')")]) {
+    report(what, "${HEAD}`check cn_users (hi, lo)` is `cn_users_check` on `cn_users`, a check on (hi, lo), where this database has a check on (age, lo); `unique cn_users (nick)` is `cn_nick_unique` on `cn_users`, a unique key on (nick), where this database has a check on (nick)${TAIL}", checked(db.verifyConstraints()))
+  }
+  what = "put back"
+  if ready(what, [by_hand(db, "alter table cn_users drop constraint cn_users_check, add constraint cn_users_check check (lo < hi)"), by_hand(db, "alter table cn_users drop constraint cn_nick_unique, add constraint cn_nick_unique unique (nick)")]) {
+    report(what, "Ok", checked(db.verifyConstraints()))
+  }
+  // The tables as this connection finds them: by a `search_path` with more than their schema, and by one without it.
+  what = "a `search_path` the tables are found by"
+  if ready(what, [by_hand(db, "set search_path to cn_elsewhere, cn_test, public")]) { report(what, "Ok", checked(db.verifyConstraints())) }
+  what = "a `search_path` they aren't found by"
+  if ready(what, [by_hand(db, "set search_path to cn_elsewhere")]) {
+    report(what, "true", "${checked(db.verifyConstraints()).contains("where this database has no table `cn_users` as this connection finds it")}")
+  }
+}
+
+// `Cases`'s own `migrate`, in a schema of its own: it makes the same tables and compares every name, `Shop`'s and this file's on `Shop`.
+fn migrated(url: string) {
+  let db = Cases.connect(url) else e {
+    print("DIFFERS: `migrate`: expected to connect got ${e}")
+    return
+  }
+  let first = checked(db.migrate())
+  report("`migrate`, which compares every name the program uses", "Ok", first)
+  if first != "Ok" { return }
+  var what = "`migrate` with nothing to apply still compares"
+  if ready(what, [by_hand(db, "alter table cn_teams rename constraint cn_teams_pkey to cn_teams_by_hand")]) {
+    report(what, "true", "${checked(db.migrate()).contains("`primary key cn_teams` is `cn_teams_pkey`")}")
+  }
+  what = "and `migrate` once it's put back"
+  if ready(what, [by_hand(db, "alter table cn_teams rename constraint cn_teams_by_hand to cn_teams_pkey")]) { report(what, "Ok", checked(db.migrate())) }
+}
+
+// A package's database, and the names this file writes on it.
+fn imported(url: string) {
+  let db = s.Shop.connect(url) else e {
+    print("DIFFERS: `Shop`: expected to connect got ${e}")
+    return
+  }
+  var what = "an imported package's `migrate`, with its own name and this file's"
+  if ready(what, [by_hand(db, "set search_path to cn_shop")]) {
+    report(what, "Ok ${s.own()} ${s.Shop.sql { unique cn_shop_orders (customer) }}", "${checked(db.migrate())} ${s.own()} ${s.Shop.sql { unique cn_shop_orders (customer) }}")
+  }
+  what = "and the name this file writes, renamed by hand"
+  if ready(what, [by_hand(db, "alter table cn_shop_orders rename constraint cn_shop_orders_customer_key to cn_shop_by_hand")]) {
+    report(what, "${HEAD}`unique cn_shop_orders (customer)` is `cn_shop_orders_customer_key` on `cn_shop_orders`, a unique key on (customer), where this database has nothing by that name${TAIL}", checked(db.verifyConstraints()))
+  }
+}
+
+fn main() {
+  let url = env.get("DATABASE_URL") ?? ""
+  let admin = Db.connect(url) else e {
+    print("refused: DATABASE_URL names a PostgreSQL database to connect to, and this one can't be: ${e.state}")
+    return
+  }
+  let version = dynamicsql.collect(admin, "select current_setting('server_version_num')::int >= 150000").expect("the server's version")
+  if (version.batches[0].text(0, 0) ?? "") != "t" {
+    print("refused: this needs PostgreSQL 15 or later, for `nulls not distinct`")
+    return
+  }
+  // Only schemas this test made: one of the names with another comment, or none, is someone's.
+  let ours = "'cn_test', 'cn_migrated', 'cn_shop', 'cn_elsewhere', 'cn_app'"
+  let others = dynamicsql.collect(admin, "select string_agg(nspname, ', ' order by nspname) from pg_namespace where nspname in (${ours}) and obj_description(oid, 'pg_namespace') is distinct from '${MARK}'").expect("the schemas")
+  if let someone = others.batches[0].text(0, 0) {
+    print("refused: this database has schemas called ${someone} that this test didn't make, and it would drop them: run it on another database")
+    return
+  }
+  let drop = "drop schema if exists cn_test, cn_migrated, cn_shop, cn_elsewhere, cn_app cascade"
+  var made = by_hand(admin, drop)
+  for name in ["cn_test", "cn_migrated", "cn_shop", "cn_elsewhere"] {
+    if made == "ok" { made = by_hand(admin, "create schema ${name}") }
+    if made == "ok" { made = by_hand(admin, "comment on schema ${name} is '${MARK}'") }
+  }
+  if made != "ok" {
+    print("refused: this can't make its schemas: ${made}")
+    return
+  }
+  let joiner = if url.contains("?") { "&" } else { "?" }
+  let at = (path: string) => if url.contains("://") { "${url}${joiner}options=-c%20search_path%3D${path}" } else { "${url} options='-c search_path=${path}'" }
+
+  // `Cases` first, in `cn_migrated`; then `cn_app`, which it makes too, is dropped, and `Plain` makes everything in `cn_test`.
+  migrated(at("cn_migrated"))
+  let cleared = by_hand(admin, "drop schema if exists cn_app cascade")
+  let plain = Plain.connect(at("cn_test")) else e {
+    print("DIFFERS: the tables: expected to connect got ${e}")
+    return
+  }
+  let tables = if cleared == "ok" { checked(plain.migrate()) } else { cleared }
+  if tables == "Ok" {
+    let marked = by_hand(admin, "comment on schema cn_app is '${MARK}'")
+    if marked != "ok" { print("DIFFERS: `cn_app`: expected to mark it as this test's got ${marked}") }
+    defaults(plain)
+    edges(plain)
+    shapes(plain)
+    order(plain)
+    violations(plain)
+    let cases = Cases.connect(at("cn_test")) else e {
+      print("DIFFERS: changed by hand: expected to connect got ${e}")
+      return
+    }
+    changed(cases)
+  } else {
+    print("DIFFERS: the tables: expected `Plain`'s `migrate` to make them got ${tables}")
+  }
+  imported(at("cn_shop"))
+  let gone = by_hand(admin, drop)
+  if gone != "ok" { print("DIFFERS: the end: expected its schemas dropped got ${gone}") }
+  // expect: ok: `migrate`, which compares every name the program uses
+  // expect: ok: `migrate` with nothing to apply still compares
+  // expect: ok: and `migrate` once it's put back
+  // expect: ok: primary key
+  // expect: ok: a column's unique, made before an index on `lower(email)`
+  // expect: ok: a unique index on an expression
+  // expect: ok: the table's unique, by its columns in another order
+  // expect: ok: a foreign key
+  // expect: ok: a check on one column
+  // expect: ok: a check on two
+  // expect: ok: a unique with a name
+  // expect: ok: a name cut short
+  // expect: ok: a renamed table and column
+  // expect: ok: a foreign key, by a delete from the table it refers to
+  // expect: ok: a quoted table
+  // expect: ok: a table in another schema
+  // expect: ok: a partial index
+  // expect: ok: a key with `include`
+  // expect: ok: a check on a whole row
+  // expect: ok: a check's name another table's check has too
+  // expect: ok: a unique index its own table's foreign key refers to
+  // expect: ok: a key on a mixed-case and a lower-case column
+  // expect: ok: `include` beside a key on the same columns
+  // expect: ok: an index with `include`
+  // expect: ok: a key made `using index`
+  // expect: ok: a table's check on a column of a domain with one
+  // expect: ok: an index on `greatest(a, b)::text`
+  // expect: ok: an index on a `case`
+  // expect: ok: a key renamed by `alter table` on its index
+  // expect: ok: a check on two columns written on one
+  // expect: ok: a check that reads `tableoid`
+  // expect: ok: L5: an index on an expression made before a key on its column
+  // expect: ok: L6: two keys a row breaks, checked in the order they were made
+  // expect: ok: L6: and after `reindex concurrently` of that one, the other
+  // expect: ok: L7: two deferrable keys
+  // expect: ok: L7: a deferrable primary key added after a deferrable key on more columns
+  // expect: ok: L9: a table another inherits, with a key added after
+  // expect: ok: a deferrable key behind a plain one on some of its columns is never said
+  // expect: ok: a primary key added after a key on more columns
+  // expect: ok: a key dropped and added again, after a key on more columns
+  // expect: ok: a key made `using index` after a key on more columns
+  // expect: ok: `deferrable initially immediate`, at the statement
+  // expect: ok: a partitioned table's key, said as its partition's
+  // expect: ok: a foreign key to a partitioned table, broken by a delete
+  // expect: ok: `nulls not distinct`, by two NULLs
+  // expect: ok: a key and a `nulls not distinct` key on the same column, by two NULLs
+  // expect: ok: an inherited check, broken in the table that inherits it
+  // expect: ok: a domain's check, which no form names, and which a statement's type has no `CheckViolation` for
+  // expect: ok: a name over 63 bytes with a character of two bytes at the cut
+  // expect: ok: `on delete restrict`, broken by a delete
+  // expect: ok: a constraint renamed by hand
+  // expect: ok: a check on other columns, and a key made a check
+  // expect: ok: put back
+  // expect: ok: a `search_path` the tables are found by
+  // expect: ok: a `search_path` they aren't found by
+  // expect: ok: an imported package's `migrate`, with its own name and this file's
+  // expect: ok: and the name this file writes, renamed by hand
+}
