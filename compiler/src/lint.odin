@@ -966,6 +966,11 @@ lint_constraint_kind :: proc(l: ^Lint, e: ^Expr, v: Binary) {
 // misses one function with two statements on the table, each answering one key, and never reports a guard that does answer both.
 @(private = "file")
 lint_constraint_overlaps :: proc(l: ^Lint) {
+	// A `test` that names the other key asserts its text, likely, and answers nothing outside tests.
+	in_test :: proc(l: ^Lint, n: ^Sql_Name) -> bool {
+		for d in l.pkg.ast.tests do if n.file == l.file && d.body != nil && n.pos.offset >= d.body.pos.offset && n.pos.offset < d.body.end do return true
+		return false
+	}
 	for n in l.pkg.ast.sql.names {
 		if n.file != l.file || n.failed || n.text == "" || len(n.overlaps) == 0 do continue
 		missed := make([dynamic]string, context.temp_allocator)
@@ -974,7 +979,7 @@ lint_constraint_overlaps :: proc(l: ^Lint) {
 		certain := true
 		for o in n.overlaps {
 			named := false
-			for other in l.pkg.ast.sql.names do if other != n && !other.failed && other.text == o.text && other.database == n.database && other.from == n.from do named = true
+			for other in l.pkg.ast.sql.names do if other != n && !other.failed && other.text == o.text && other.database == n.database && other.from == n.from && !in_test(l, other) do named = true
 			if named do continue
 			append(&missed, fmt.tprintf("`%s`", o.form != "" ? o.form : o.text))
 			if o.form != "" do append(&forms, fmt.tprintf("`%s.sql {{ %s }}`", receiver_written(n), o.form))
