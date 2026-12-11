@@ -13,8 +13,9 @@ extern "../run/support/queued.h" {
   fn running_ns(): int
 }
 
-// The most the process has had in RAM since the last reset.
+// What the process holds: allocated and not freed, and the most it has had in RAM since the last reset.
 extern "held.h" {
+  fn held_now(): int
   fn held_peak_reset()
   fn held_peak(): int
 }
@@ -632,6 +633,58 @@ test "a value cut short at the end of a message inside another is an error, thou
   assert shapes.Tree.decode(bytes).isErr()
   assert shapes.Repeateds.decode(bytes).isErr()
   assert shapes.Maps.decode(bytes).isErr()
+}
+
+// A message that comes a byte at a time is held in not much more than its size until it's all there, where each byte was an object of its
+// own, of 56 bytes: in a quarter more, which a buffer that doubles as it grows wouldn't keep to either.
+test "a message that comes a byte at a time is held in about its size" {
+  let size = 100000
+  let body = MutBytes.empty()
+  for b in [0, 0, 1, 134, 160] { body.push(b) } // 100,000 bytes, as the prefix says them
+  for _ in 0..size { body.push(7) }
+  let framed = body.freeze()
+  let before = held_now()
+  var at = 0
+  var most = 0
+  let messages = grpc.messagesTaken(() => {
+    if at >= framed.length { return None }
+    let piece = framed.slice(at, to: at + 1)
+    at += 1
+    if at == framed.length { most = held_now() - before }
+    return Some(piece)
+  }) else { panic("one message") }
+  assert messages.length == 1 && messages[0] == framed.slice(5)
+  assert most < size + size / 4
+}
+
+// Messages are the same whatever pieces they come in: small ones gathered, large ones kept, both at once, and a message starting in either.
+test "messages in pieces of every size are read whole" {
+  let sizes = [0, 3000, 1, 70000, 1023, 1024, 5]
+  let framed = MutBytes.empty()
+  let messages = MutList.empty<Bytes>()
+  for i in 0..sizes.length {
+    let size = sizes[i]
+    let message = MutBytes.empty()
+    for k in 0..size { message.push((k * 7 + i) & 255) }
+    messages.push(message.freeze())
+    for b in [0, (size >> 24) & 255, (size >> 16) & 255, (size >> 8) & 255, size & 255] { framed.push(b) }
+    framed.pushAll(messages[i])
+  }
+  let all = framed.freeze()
+  let want = messages.freeze()
+  for cuts in [[1], [1, 2, 1023], [1024, 1], [1025, 3, 5000, 7], [4096], [1, 1, 1, 1500]] {
+    var at = 0
+    var n = 0
+    let got = grpc.messagesTaken(() => {
+      if at >= all.length { return None }
+      let to = (at + cuts[n % cuts.length]).min(all.length)
+      let piece = all.slice(at, to: to)
+      at = to
+      n += 1
+      return Some(piece)
+    }) else { panic("the messages") }
+    assert got == want
+  }
 }
 
 // The failure a call gave, or a panic if it didn't fail.

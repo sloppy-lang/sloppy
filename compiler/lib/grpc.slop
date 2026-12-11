@@ -443,10 +443,7 @@ pub mutable opaque type Replies<T, E = Failed> = {
   read: fn(Bytes): Result<T, BadMessage>,
   cancel: Cancel,
   maxMessage: int,
-  var held: Bytes, // what's arrived and isn't a message yet, joined, from `at`
-  var at: int, // where in `held` the next message starts, so taking one copies only it
-  pieces: MutList<Bytes>, // what's arrived since, joined only once there's enough of it for what's needed next
-  var arrived: int, // the length of `pieces`
+  arriving: Arrived, // what's arrived of the reply and hasn't been read
   // For a call both ways, what waits for the head of the reply and looks at it, which its first `next` does, and what the function writing it failed with.
   // Only a call both ways makes these, so a program without one has none of it.
   var answer: Option<mutable fn(): Result<fetch.Streaming, Failed>>,
@@ -454,7 +451,7 @@ pub mutable opaque type Replies<T, E = Failed> = {
 }
 
 fn replies<T>(call: fetch.Streaming, read: fn(Bytes): Result<T, BadMessage>, cancel: Cancel, maxMessage: int): Replies<T> {
-  return Replies { call, read, cancel, maxMessage, held: Bytes(""), at: 0, pieces: MutList.empty(), arrived: 0, answer: None, stopped: None }
+  return Replies { call, read, cancel, maxMessage, arriving: arrived(), answer: None, stopped: None }
 }
 
 // What the head of the reply carried. For a call both ways, that's once `next` has been called, as the head can wait for the first message.
@@ -486,34 +483,26 @@ pub fn Replies.next(self): Result<T?, E | Failed> {
   }
   while true {
     var need = 5
-    let at = self.at
-    let left = self.held.length - at
+    let a = self.arriving
+    let at = a.at
+    let left = a.held.length - at
     if left >= 5 {
-      if self.held.at(at) != 0 { return Err(self.failed(.Internal, "the reply is compressed, which this client didn't ask for")) }
-      let size = (self.held.at(at + 1) << 24) + (self.held.at(at + 2) << 16) + (self.held.at(at + 3) << 8) + self.held.at(at + 4)
+      if a.held.at(at) != 0 { return Err(self.failed(.Internal, "the reply is compressed, which this client didn't ask for")) }
+      let size = (a.held.at(at + 1) << 24) + (a.held.at(at + 2) << 16) + (a.held.at(at + 3) << 8) + a.held.at(at + 4)
       if size > self.maxMessage {
         return Err(self.failed(.ResourceExhausted, "the reply's message is ${size} bytes, more than ${self.maxMessage}, which is the connection's `maxMessage`"))
       }
       need = 5 + size
       if left >= need {
-        let message = self.held.slice(at + 5, to: at + need)
-        self.at = at + need
+        let message = a.held.slice(at + 5, to: at + need)
+        a.at = at + need
         return match self.read(message) {
           Ok(value) => Ok(Some(value))
           Err(wrong) => Err(self.failed(.Internal, "the reply couldn't be read: ${wrong.why}"))
         }
       }
     }
-    if left + self.arrived >= need {
-      let all = MutList.empty<Bytes>()
-      all.push(if at == 0 { self.held } else { self.held.slice(at) })
-      for piece in self.pieces.freeze() { all.push(piece) }
-      self.held = Bytes.join(all.freeze())
-      self.at = 0
-      self.pieces.clear()
-      self.arrived = 0
-      continue
-    }
+    if a.joins(need) { continue }
     let call = self.call
     let read = () => match call.next() {
       Ok(piece) => Ok(piece)
@@ -522,15 +511,14 @@ pub fn Replies.next(self): Result<T?, E | Failed> {
     let piece = match self.cancel.run(read) {
       Ok(Some(piece)) => piece
       Ok(None) => {
-        if left + self.arrived > 0 { return Err(self.failed(.Internal, "the reply ended part way through a message")) }
+        if a.pending() > 0 { return Err(self.failed(.Internal, "the reply ended part way through a message")) }
         if let failed = endedWith(self.headers(), self.trailers(), self.call.status) { return Err(failed) }
         return Ok(None)
       }
       Err(Cancelled { timedOut }) => return Err(self.ended((stoppedBy(timedOut)) with { headers: self.headers() }))
       Err(failed: Failed) => return Err(self.ended(failed with { headers: self.headers() }))
     }
-    self.pieces.push(piece)
-    self.arrived += piece.length
+    a.add(piece)
   }
 }
 
@@ -628,7 +616,7 @@ pub fn duplex<Req, Rep, E>(s: Scope, conn: Connection, path: string, encode: fn(
     Ok(answered) => headed(answered)
     Err(failure) => Err(transport(failure))
   }
-  return Ok(Replies { call, read, cancel: ask, maxMessage: conn.maxMessage, held: Bytes(""), at: 0, pieces: MutList.empty(), arrived: 0, answer: Some(answer), stopped: Some(() => stopped.get()) })
+  return Ok(Replies { call, read, cancel: ask, maxMessage: conn.maxMessage, arriving: arrived(), answer: Some(answer), stopped: Some(() => stopped.get()) })
 }
 
 // The request of a call both ways: the caller's function under the call's `Cancel`, as it runs on a task of its own, with its own error
@@ -745,31 +733,34 @@ pub mutable opaque type Requests<T> = {
   // Told, each time this is about to wait, what for: -1 for a message to start, or the request to end, and a message's size once its prefix
   // has come, so the transport can say how long that may take.
   waiting: mutable fn(int),
-  var held: Bytes,
-  var at: int,
-  pieces: MutList<Bytes>,
-  var arrived: int,
+  arriving: Arrived,
 }
 
 fn requests<T>(take: mutable fn(): Result<Bytes?, Failed>, read: fn(Bytes): Result<T, BadMessage>, call: Call, waiting: mutable fn(int)): Requests<T> {
-  return Requests { take, read, maxMessage: call.maxMessage, waiting, held: Bytes(""), at: 0, pieces: MutList.empty(), arrived: 0 }
+  return Requests { take, read, maxMessage: call.maxMessage, waiting, arriving: arrived() }
 }
 
 // How many messages a request that streams has, when its body comes as `pieces`, or why it's wrong, as `Requests` reads it.
 test pub fn messagesIn(pieces: List<Bytes>): Result<int, Failed> {
   let next = MutList.empty<int>()
   next.push(0)
-  let take: mutable fn(): Result<Bytes?, Failed> = () => {
+  let messages = try messagesTaken(() => {
     let i = next[0]
-    if i >= pieces.length { return Ok(None) }
+    if i >= pieces.length { return None }
     next.set(0, i + 1)
-    return Ok(Some(pieces[i]))
-  }
-  let read: fn(Bytes): Result<int, BadMessage> = message => Ok(message.length)
-  let r = requests(take, read, Call.new([]), _ => {})
-  var count = 0
-  while let _ = try r.next() { count += 1 }
-  return Ok(count)
+    return Some(pieces[i])
+  })
+  return Ok(messages.length)
+}
+
+// The messages of a request that streams, when its body comes as what `take` gives each time it's called, until it gives `None`.
+test pub fn messagesTaken(take: mutable fn(): Bytes?): Result<List<Bytes>, Failed> {
+  let taken: mutable fn(): Result<Bytes?, Failed> = () => Ok(take())
+  let read: fn(Bytes): Result<Bytes, BadMessage> = message => Ok(message)
+  let r = requests(taken, read, Call.new([]), _ => {})
+  let messages = MutList.empty<Bytes>()
+  while let message = try r.next() { messages.push(message) }
+  return Ok(messages.freeze())
 }
 
 // The next message, or `None` once the caller has ended its request. A message over the server's `maxMessage`, one that can't be decoded, one
@@ -779,44 +770,90 @@ pub fn Requests.next(self): Result<T?, Failed> {
   var told = -2 // what `waiting` was last told on this call
   while true {
     var need = 5
-    let at = self.at
-    let left = self.held.length - at
+    let a = self.arriving
+    let at = a.at
+    let left = a.held.length - at
     if left >= 5 {
-      if let wrong = $flagged(self.held.at(at)) { return Err(wrong) }
-      let size = (self.held.at(at + 1) << 24) + (self.held.at(at + 2) << 16) + (self.held.at(at + 3) << 8) + self.held.at(at + 4)
+      if let wrong = $flagged(a.held.at(at)) { return Err(wrong) }
+      let size = (a.held.at(at + 1) << 24) + (a.held.at(at + 2) << 16) + (a.held.at(at + 3) << 8) + a.held.at(at + 4)
       if size > self.maxMessage { return Err($oversized(self.maxMessage)) }
       need = 5 + size
       if left >= need {
-        let message = self.held.slice(at + 5, to: at + need)
-        self.at = at + need
+        let message = a.held.slice(at + 5, to: at + need)
+        a.at = at + need
         return match self.read(message) {
           Ok(value) => Ok(Some(value))
           Err(_) => Err(Failed { status: .Internal, message: "a request's message couldn't be read" })
         }
       }
     }
-    if left + self.arrived >= need {
-      let all = MutList.empty<Bytes>()
-      all.push(if at == 0 { self.held } else { self.held.slice(at) })
-      for piece in self.pieces.freeze() { all.push(piece) }
-      self.held = Bytes.join(all.freeze())
-      self.at = 0
-      self.pieces.clear()
-      self.arrived = 0
-      continue
-    }
+    if a.joins(need) { continue }
     let waitingFor = if left >= 5 { need - 5 } else { -1 }
     if waitingFor != told {
       told = waitingFor
       self.waiting(waitingFor)
     }
     let piece = (try self.take()) else {
-      if left + self.arrived > 0 { return Err(Failed { status: .Internal, message: "the request ended part way through a message" }) }
+      if a.pending() > 0 { return Err(Failed { status: .Internal, message: "the request ended part way through a message" }) }
       return Ok(None)
     }
-    self.pieces.push(piece)
-    self.arrived += piece.length
+    a.add(piece)
   }
+}
+
+// What's arrived of a stream of messages, each after a prefix of five bytes, and hasn't been read, for `Requests` and `Replies` both: `held`
+// from `at`, then `pieces` and `small`, which are joined into `held` only once there's enough for what's needed next. A piece that comes
+// when nothing is held becomes what's held as it is, so a message that comes whole isn't copied to be joined, and many in one piece are
+// each taken from it without copying the rest. One that comes after others is kept until they're joined: one of `GATHERED` bytes or more as
+// it is, so it's copied once, when it's joined, and smaller ones gathered into `small` until there are that many, so a message sent a byte
+// at a time is held in not much more than its size, and not as an object for each byte.
+mutable type Arrived = {
+  var held: Bytes,
+  var at: int,
+  pieces: MutList<Bytes>,
+  small: MutBytes, // after `pieces`
+  var arrived: int, // the length of `pieces` and `small`
+}
+
+let GATHERED = 1024
+
+fn arrived(): Arrived { return Arrived { held: Bytes(""), at: 0, pieces: MutList.empty(), small: MutBytes.empty(), arrived: 0 } }
+
+fn Arrived.pending(self): int { return self.held.length - self.at + self.arrived } // how much in all
+
+fn Arrived.add(self, piece: Bytes) {
+  if self.pending() == 0 {
+    self.held = piece
+    self.at = 0
+    return
+  }
+  self.arrived += piece.length
+  if piece.length < GATHERED {
+    self.small.pushAll(piece)
+    if self.small.length < GATHERED { return }
+  }
+  if !self.small.isEmpty() {
+    self.pieces.push(self.small.slice(0))
+    self.small.truncate(0)
+  }
+  if piece.length >= GATHERED { self.pieces.push(piece) }
+}
+
+// Whether there's `need` in all, which joins it into `held` if it isn't all there already.
+fn Arrived.joins(self, need: int): bool {
+  if self.pending() < need { return false }
+  let all = MutList.empty<Bytes>()
+  all.push(if self.at == 0 { self.held } else { self.held.slice(self.at) })
+  for piece in self.pieces.freeze() { all.push(piece) }
+  self.pieces.clear()
+  if !self.small.isEmpty() {
+    all.push(self.small.slice(0))
+    self.small.truncate(0)
+  }
+  self.held = Bytes.join(all.freeze())
+  self.at = 0
+  self.arrived = 0
+  return true
 }
 
 // What's wrong with a request's message by the flag its prefix starts with, or `None` for 0, which says it isn't compressed.
