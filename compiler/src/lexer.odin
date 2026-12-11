@@ -716,8 +716,9 @@ starts_sql :: proc(text: string, from: int) -> bool {
 }
 
 // Whether a block's text from `from` names a constraint, as `Db.sql { unique users (email) }` does, rather than running a statement: `unique`
-// or `check` followed on its line by a name, or `primary key` or `foreign key`. A word followed by a name is never Sloppy, so a block such
-// as `if o.sql { unique = true }` stays a block. Spaces, line breaks, `/* */` and `--` before it don't count.
+// or `check` followed on its line by a name, or `primary key` or `foreign key`. A word followed by a name is never Sloppy, but for the
+// words that follow a value, so a block such as `if o.sql { unique = true }` or `{ check is Ok(_) }` stays a block. Spaces, line breaks,
+// `/* */` and `--` before it don't count.
 names_constraint :: proc(text: string, from: int) -> bool {
 	i := from
 	for i < len(text) {
@@ -747,7 +748,14 @@ names_constraint :: proc(text: string, from: int) -> bool {
 		return strings.equal_fold(key, "key") && (i >= len(text) || ident_part_width(text, i) == 0)
 	}
 	if !strings.equal_fold(kind, "unique") && !strings.equal_fold(kind, "check") do return false
-	return i < len(text) && (text[i] == '"' || text[i] == '_' || text[i] >= 'a' && text[i] <= 'z' || text[i] >= 'A' && text[i] <= 'Z' || text[i] >= 0x80)
+	if i >= len(text) || !(text[i] == '"' || text[i] == '_' || text[i] >= 'a' && text[i] <= 'z' || text[i] >= 'A' && text[i] <= 'Z' || text[i] >= 0x80) do return false
+	// A word that follows a value in Sloppy, or that Sloppy says it has no such thing as there, is Sloppy's: `if o.sql { check is Ok(_) }`.
+	// SQL reserves each, so no table is called that without quotes.
+	switch word(text, &i) {
+	case "is", "with", "in", "as", "and", "or", "not":
+		return i < len(text) && ident_part_width(text, i) > 0
+	}
+	return true
 }
 
 // The same for `schema {` or `schema sqlite {`, either with a name first, as in `schema Orders {`.

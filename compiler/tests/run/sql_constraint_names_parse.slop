@@ -1,16 +1,65 @@
 // `.sql {` after a field called `sql` is a block of Sloppy unless it's a query or names a constraint, and naming one is a word followed by a
-// name, which Sloppy never is: these were Sloppy before constraints could be named, and stay so.
+// name, which Sloppy never is but for the words that follow a value: `is` and `with`. These were Sloppy before constraints could be
+// named, and stay so: `check` and `unique` start a block in each way a name could, and `primary` and `foreign` too.
 type Options = { sql: bool }
+
+type Tally = { n: int }
+
+fn Tally.add(self, k: int): int { return self.n + k }
 
 fn main() {
   let o = Options { sql: true }
   var unique = false
   var check = 0
   var primary = ""
+  var foreign = 1
+  // Assigned, and with each assignment's operator.
   if o.sql { unique = true }
   if o.sql { check = 1 }
-  if o.sql { check += 1 }
+  if o.sql { check += 4 }
+  if o.sql { check -= 1 }
+  if o.sql { check *= 3 }
+  if o.sql { check /= 3 }
   if o.sql { primary = "key" }
-  if o.sql { check = check * 2 }
-  print("${o.sql} ${unique} ${check} ${primary}") // expect: true true 4 key
+  if o.sql { foreign = 2 }
+  print("${o.sql} ${unique} ${check} ${primary} ${foreign}") // expect: true true 4 key 2
+  print(words(o, Ok(1), Tally { n: 1 }, [1, 2])) // expect: true Tally { n: 7 } true false
+  print(reads(o, Tally { n: 1 }, [5, 6], (k: int) => k * 10)) // expect: 3 6 20 1
+  print(operators(o, 6, unique: true)) // expect: 7 5 12 3 0 false true false false true true false true 2 7 5 24 1
+  print(optional(o, None)) // expect: 9
+}
+
+// `is` and `with`.
+fn words(o: Options, check: Result<int, string>, unique: Tally, primary: List<int>): string {
+  let a = if o.sql { check is Ok(_) } else { false }
+  let b = if o.sql { unique with { n: 7 } } else { unique }
+  let c = if o.sql { primary.contains(2) } else { false }
+  let d = if o.sql { check is Err(_) } else { true }
+  return "${a} ${b} ${c} ${d}"
+}
+
+// A field, an index and a call.
+fn reads(o: Options, check: Tally, unique: List<int>, foreign: fn(int): int): string {
+  let a = if o.sql { check.add(2) } else { 0 }
+  let b = if o.sql { unique[1] } else { 0 }
+  let c = if o.sql { foreign(2) } else { 0 }
+  let d = if o.sql { check.n } else { 0 }
+  return "${a} ${b} ${c} ${d}"
+}
+
+// Each binary operator.
+fn operators(o: Options, check: int, unique: bool): string {
+  let r: List<string> = [
+    "${if o.sql { check + 1 } else { 0 }}", "${if o.sql { check - 1 } else { 0 }}", "${if o.sql { check * 2 } else { 0 }}",
+    "${if o.sql { check / 2 } else { 0 }}", "${if o.sql { check % 2 } else { 1 }}", "${if o.sql { check == 1 } else { true }}",
+    "${if o.sql { check != 1 } else { false }}", "${if o.sql { check < 1 } else { true }}", "${if o.sql { check <= 1 } else { true }}",
+    "${if o.sql { check > 1 } else { false }}", "${if o.sql { check >= 1 } else { false }}", "${if o.sql { unique && false } else { true }}",
+    "${if o.sql { unique || false } else { false }}", "${if o.sql { check & 3 } else { 0 }}", "${if o.sql { check | 3 } else { 0 }}",
+    "${if o.sql { check ^ 3 } else { 0 }}", "${if o.sql { check << 2 } else { 0 }}", "${if o.sql { check >> 2 } else { 0 }}",
+  ]
+  return r.join(" ")
+}
+
+fn optional(o: Options, check: int?): string {
+  return "${if o.sql { check ?? 9 } else { 0 }}"
 }
