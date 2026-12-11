@@ -5889,9 +5889,10 @@ measuring_tests_leave_tasks_out :: proc(t: ^testing.T) {
 	_ = os.remove_all(dir)
 }
 
-// A generic function's parameter that's `None` unless it's given, which no call gives, is `None` to the C compiler (`emit_unasked`): a constant
-// after the calls, and a `let ... else` on it tests that first, so even `-O0` leaves out the rest. One a call gives, or a function's value
-// could, isn't. That they're given the right values is `tests/run/unasked_parameters.slop`.
+// A generic function's parameter that's `None` unless it's given, which no call gives, and that a `let ... else` is on, isn't in the C at all:
+// the function is made without it (`without_params`), and the `let ... else` is its `else`. One a call gives, or a function's value could, is
+// a parameter, which is `None` to the C compiler only where nothing gives it (`emit_unasked`). That they're given the right values is
+// `tests/run/unasked_parameters.slop` and `tests/run/left_out_parameters.slop`.
 @(test)
 a_parameter_no_call_gives_is_a_constant :: proc(t: ^testing.T) {
 	dir := "build/unasked_fold_test"
@@ -5923,7 +5924,9 @@ fn main() {
 	code, output := sloppy_in(dir, "emit-c", "a.slop")
 	testing.expectf(t, code == 0, "exit %d:\n%s", code, output)
 	for name in ([]string{"of", "first"}) {
-		testing.expectf(t, strings.contains(output, fmt.tprintf("_f_%s_given1 = 0 }};", name)) && strings.contains(output, fmt.tprintf("_f_%s_given1 || ", name)), "`%s`'s `None` that no call gives isn't folded", name)
+		made := ""
+		for line in strings.split_lines(output) do if strings.has_prefix(line, "static ") && strings.contains(line, fmt.tprintf("_f_%s(", name)) && strings.has_suffix(line, ";") do made = line
+		testing.expectf(t, made != "" && strings.count(made, " sl_a") == 1 && !strings.contains(output, fmt.tprintf("_f_%s_given1", name)), "`%s` should be made without the `None` no call gives: %q", name, made)
 	}
 	for name in ([]string{"second", "third"}) {
 		testing.expectf(t, strings.contains(output, fmt.tprintf("_f_%s_given1 = 1 }};", name)), "`%s` is given its parameter, by a call or as a function's value", name)

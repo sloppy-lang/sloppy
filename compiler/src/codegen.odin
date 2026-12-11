@@ -110,6 +110,10 @@ Fn_Ctx :: struct {
 	since_part: bool, // and whether it's made for a function someone wrote, as a query's is, so it's part of what that function is
 	fn_info: ^Fn_Info, // the function this is, for `callerName`; a closure has its `parent`'s
 	test_name: string, // or the test this is, as it's written, which is what `callerName` is in it
+	// In a function made without parameters its calls leave out (`without_params`), each of those, as the type it would have had. It's
+	// `None`, written where it's read (`local_place`), and a `let ... else` or `if let` on it is only what it is then.
+	dropped: map[^Binding]^Type,
+	cut:     bool, // a `let ... else` on one of `dropped` was only its `else`, so nothing after it in its block runs
 }
 
 // A loop's counter that only goes through positions of a `List`, as in `for i in 0..xs.length` or `for i, x in xs`.
@@ -206,6 +210,11 @@ Gen :: struct {
 	shows_apart: map[string]string, // the functions that show a type holding a variant its methods are made for, by its key: see `need_show`
 	cut_shows: map[string]string, // the functions `debug` with limits shows each type with, by its key: see `need_cut`
 	as_it_was: map[^Fn_Info]^Fn_Info, // `debug` without its limits and `spawn` without `on:`: see `as_it_was`
+	droppable_of: map[^Fn_Info]u64, // what `droppable_params` found
+	drop_facts: map[^Fn_Info]Drop_Facts, // and what it found it from
+	called_ways: map[string]Called_Ways, // which parameters each function's calls leave out, by `ways_key`: see `Called_Ways`
+	without:   map[Without_Key]^Fn_Info, // each function made without some parameters, by what it was made from: see `without_params`
+	made_without: map[^Fn_Info]Without_Key, // and what each was made from
 	cut_used:  bool, // `debug` was given a limit, so the program has runtime/cut.c
 	sees_cycle: bool, // `sees` met a function it's still working out, so what it found may not be all yet
 	embeds:    map[string]string, // what `$embed`s reached define, by their C names, from the paths of their files: see embedded.odin
@@ -2606,6 +2615,244 @@ as_it_was :: proc(f: ^Fn_Info, had: int) -> ^Fn_Info {
 	return kept
 }
 
+// A function whose body is Sloppy, called with a parameter whose default is `None` left out, is made for that call without it: the
+// parameter's gone from its C, and in its body it's `None` (`Fn_Ctx.dropped`), so a `let ... else` or `if let` on it is only what it is
+// then. A call that gives it calls the function with it, and that's another C function only where both are called. A function's value,
+// an interface's table and whatever else isn't a call written out have every parameter. So a program whose calls leave one out has the
+// C it would have if the function didn't take it: its name, and what its body comes to. Not a built-in or an `extern`, whose C names
+// its parameters by their places, nor a function with `comptime` parameters or a template, which are made for each call already.
+Without_Key :: struct {
+	f:    ^Fn_Info, // with every parameter
+	left: u64, // those left out, by their places among those written
+}
+
+// What leaving out `f`'s parameters turns on: those it can leave out as written, those a `let ... else` or an `if let` is on, and where it
+// hands one as it is to a function.
+@(private = "file")
+Drop_Facts :: struct {
+	allowed: u64,
+	folds:   u64,
+	handed:  []Handed_On,
+}
+
+@(private = "file")
+drop_facts :: proc(f: ^Fn_Info) -> Drop_Facts {
+	if f == nil do return {}
+	if known, ok := g.drop_facts[f]; ok do return known
+	ready_body(f)
+	facts := Drop_Facts{}
+	defer g.drop_facts[f] = facts
+	if f.decl == nil || f.decl.body == nil || f.decl.is_extern || f.decl.is_generated || f.decl.reads_types || f.decl.is_fixture || f.decl.fixture_host do return facts
+	if f.specialization != nil || f.taken != nil || f.default_of != nil || (f.owner != nil && f.owner.kind == .Interface) do return facts
+	if _, made := g.made_without[f]; made do return facts
+	for a in f.decl.args do if a.comptime do return facts
+	for a, i in f.decl.args {
+		if i >= 64 || a.default == nil || i >= len(f.bindings) || i >= len(f.params) do continue
+		if name, is_name := a.default.v.(Ident); !is_name || name.name != "None" do continue
+		t := prune(f.params[i].type)
+		if t == nil || t.kind != .Named || t.info != option_info do continue
+		if b := f.bindings[i]; b == nil || b.is_var || b.assigned || b.boxed do continue
+		facts.allowed |= 1 << uint(i)
+	}
+	if facts.allowed == 0 do return facts
+	walk := Asks_Walk{of = f.bindings[:]}
+	asks_block(&walk, f.decl.body)
+	facts.folds, facts.handed = walk.folds, walk.handed[:]
+	return facts
+}
+
+// Which of `f`'s parameters a call can leave out, by their places among those written: see `Without_Key`. Only one leaving out takes
+// something away from: one a `let ... else` or an `if let` is on, or that's handed as it is to a function that can leave out what it's
+// given. Any other is only read, which the C compiler does as well with `emit_unasked`'s constant, and leaving it out would only change
+// how it inlines the function. Functions that hand parameters to each other are worked out together, to what follows from what each
+// folds, so the answer is the same whichever of them the program reaches first.
+@(private = "file")
+droppable_params :: proc(f: ^Fn_Info) -> u64 {
+	if f == nil do return 0
+	if known, ok := g.droppable_of[f]; ok do return known
+	if drop_facts(f).allowed == 0 {
+		g.droppable_of[f] = 0
+		return 0
+	}
+	// Each function `f` hands a parameter to, as it is, and each they hand one to, that isn't known yet.
+	group := make([dynamic]^Fn_Info, context.temp_allocator)
+	worth := make(map[^Fn_Info]u64, context.temp_allocator)
+	append(&group, f)
+	worth[f] = 0
+	for i := 0; i < len(group); i += 1 {
+		for h in drop_facts(group[i]).handed {
+			if h.to in worth do continue
+			if known, ok := g.droppable_of[h.to]; ok {
+				worth[h.to] = known
+			} else if drop_facts(h.to).allowed != 0 {
+				append(&group, h.to)
+				worth[h.to] = 0
+			}
+		}
+	}
+	for x in group do worth[x] = drop_facts(x).allowed & drop_facts(x).folds
+	for changed := true; changed; {
+		changed = false
+		for x in group {
+			facts := drop_facts(x)
+			for h in facts.handed {
+				bit := u64(1) << uint(h.index)
+				if h.slot >= 64 || facts.allowed & bit == 0 || worth[x] & bit != 0 do continue
+				if worth[h.to] & (1 << uint(h.slot)) != 0 {
+					worth[x] |= bit
+					changed = true
+				}
+			}
+		}
+	}
+	for x in group do g.droppable_of[x] = worth[x]
+	return worth[f]
+}
+
+// A function a program calls both with a parameter and without it would be two C functions, where it was one before, which only makes the
+// program bigger. So each pass notes, for each function and the types it's made for, which of those parameters every call leaves out and
+// which any does (`note_called_ways`), and one that's left out by some and not by others is kept by every call in the next pass
+// (`kept_both_ways`, from `marks_grew`), which makes the one function it was: a program that never does has one pass.
+@(private = "file")
+Called_Ways :: struct {
+	every, some: u64,
+}
+
+// What's kept, by `ways_key`, from the passes before: see `Called_Ways`.
+kept_both_ways: map[string]u64
+
+@(private = "file")
+ways_key :: proc(f: ^Fn_Info, to: []^Type) -> string {
+	b := strings.builder_make(context.temp_allocator)
+	sbprintf(&b, "%p", f)
+	for t in to do sbprintf(&b, ",%s", type_key(canon(t)))
+	return strings.to_string(b)
+}
+
+// Which of `f`'s parameters, made for `to`, a call can leave out in this pass.
+@(private = "file")
+leavable :: proc(f: ^Fn_Info, to: []^Type) -> u64 {
+	allowed := droppable_params(f)
+	if allowed == 0 || len(kept_both_ways) == 0 do return allowed
+	return allowed &~ (kept_both_ways[ways_key(f, to)] or_else 0)
+}
+
+@(private = "file")
+note_called_ways :: proc(f: ^Fn_Info, to: []^Type) {
+	full, left := f, u64(0)
+	if key, made := g.made_without[f]; made do full, left = key.f, key.left
+	if leavable(full, to) == 0 do return
+	key := ways_key(full, to)
+	if ways, ok := g.called_ways[key]; ok {
+		g.called_ways[key] = {every = ways.every & left, some = ways.some | left}
+	} else {
+		g.called_ways[strings.clone(key)] = {every = left, some = left}
+	}
+}
+
+// Whether this pass found a function called both ways that the passes before didn't keep, and if so, keeps it for the next.
+@(private = "file")
+kept_grew :: proc() -> bool {
+	grew := false
+	for key, ways in g.called_ways {
+		both := ways.some &~ ways.every
+		if both == 0 do continue
+		had := kept_both_ways[key] or_else 0
+		if both &~ had == 0 do continue
+		kept_both_ways[strings.clone(key)] = had | both
+		grew = true
+	}
+	return grew
+}
+
+// Which of those a call with these slots leaves out: one it doesn't give, or gives `None`, or one of the function's own that's left out,
+// which is `None` too, if it's of the parameter's type, so that it isn't made `Some`. Recursion passes on what it was given so.
+@(private = "file")
+left_out :: proc(f: ^Fn_Info, slots: []^Expr, from, to: []^Type) -> u64 {
+	allowed := leavable(f, to)
+	if allowed == 0 do return 0
+	mask := u64(0)
+	for i in 0 ..< len(f.decl.args) {
+		bit := u64(1) << uint(i)
+		if i >= 64 || allowed & bit == 0 do continue
+		slot := i < len(slots) ? slots[i] : nil
+		if slot == nil {
+			mask |= bit
+			continue
+		}
+		name, is_name := slot.v.(Ident)
+		if !is_name do continue
+		is_none := false
+		#partial switch res in slot.res {
+		case Res_Unit: is_none = name.name == "None" && res.info == option_info
+		case Res_Local: is_none = g.fc != nil && res.binding in g.fc.dropped
+		}
+		if is_none && types_equal(canon(mono(slot.type)), canon_in(f.params[i].type, from, to)) do mask |= bit
+	}
+	return mask
+}
+
+// `f` without the parameters `left`, made once.
+@(private = "file")
+without_params :: proc(f: ^Fn_Info, left: u64) -> ^Fn_Info {
+	key := Without_Key{f, left}
+	if made, ok := g.without[key]; ok do return made
+	decl := new(Fn_Decl)
+	decl^ = f.decl^
+	args := make([dynamic]Param_Decl)
+	params := make([dynamic]Param_Info)
+	bindings := make([dynamic]^Binding)
+	for a, i in f.decl.args {
+		if i < 64 && left & (1 << uint(i)) != 0 do continue
+		append(&args, a)
+		append(&params, f.params[i])
+		append(&bindings, f.bindings[i])
+	}
+	decl.args = args[:]
+	made := new(Fn_Info)
+	made^ = f^
+	made.decl, made.params, made.bindings = decl, params[:], bindings[:]
+	made.analyzed, made.borrow_state, made.borrows = false, .Unchecked, nil
+	g.without[key] = made
+	g.made_without[made] = key
+	return made
+}
+
+// What tells an instance with any of the parameters a call can leave out from the one without them, which has the name the function
+// would have if it didn't take them.
+@(private = "file")
+given_apart :: proc(f: ^Fn_Info, to: []^Type) -> string {
+	full, left := f, u64(0)
+	if key, made := g.made_without[f]; made do full, left = key.f, key.left
+	given := leavable(full, to) &~ left
+	if given == 0 do return ""
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, " given")
+	for a, i in full.decl.args do if i < 64 && given & (1 << uint(i)) != 0 do sbprintf(&b, " %s", a.name)
+	return strings.to_string(b)
+}
+
+// Where a local is in C: for a parameter the function was made without, `None`, written once it's read, so a type only it has isn't
+// declared.
+@(private = "file")
+local_place :: proc(ctx: ^Fn_Ctx, b: ^Binding) -> string {
+	if name, ok := ctx.names[b]; ok do return name
+	t, dropped := ctx.dropped[b]
+	if !dropped do return ""
+	name := aprintf("((%s){{.tag = 1}})", ctype(t).name)
+	ctx.names[b] = name
+	return name
+}
+
+// Whether `e` reads a parameter the function was made without.
+@(private = "file")
+reads_dropped :: proc(e: ^Expr) -> bool {
+	if e == nil || g.fc == nil || len(g.fc.dropped) == 0 do return false
+	if _, is_name := e.v.(Ident); !is_name do return false
+	local, is_local := e.res.(Res_Local)
+	return is_local && local.binding in g.fc.dropped
+}
+
 // The body of `debug` given limits: what it shows of the value, as `interpolate_call` with `inside`, cut short as it's written. A limit
 // that isn't given is `None`, and none. The builder is runtime/cut.c's, which is given what writes this type, so it's once in a program.
 @(private = "file")
@@ -4281,6 +4528,7 @@ instance_called :: proc(f: ^Fn_Info, from, to: []^Type) -> ^Instance {
 	f, from, to := f, from, to
 	if f.taken != nil do f, from, to = taken_instance(f, from, to)
 	ready_body(f)
+	note_called_ways(f, to)
 	inst := find_instance(f, from, to)
 	if c.started_lets > 0 do needs(inst.name, f)
 	return inst
@@ -4344,6 +4592,27 @@ emit_unasked :: proc(inst: ^Instance) {
 Asks_Walk :: struct {
 	of:    []^Binding,
 	asked: u64,
+	folds: u64, // those a `let ... else` or an `if let` is on, outside a closure
+	handed: [dynamic]Handed_On, // and each place one is given as it is to a function a call names
+}
+
+// A parameter, by its place in `Asks_Walk.of`, given as it is to a function's parameter, by its place among those written.
+@(private = "file")
+Handed_On :: struct {
+	index: int,
+	to:    ^Fn_Info,
+	slot:  int,
+}
+
+// Which of the walk's bindings `e` is, by its place, or -1.
+@(private = "file")
+walked_param :: proc(w: ^Asks_Walk, e: ^Expr) -> int {
+	if e == nil do return -1
+	if _, is_name := e.v.(Ident); !is_name do return -1
+	local, is_local := e.res.(Res_Local)
+	if !is_local do return -1
+	for b, i in w.of do if b == local.binding && i < 64 do return i
+	return -1
 }
 
 // The parameters of `f`, by their place among those written, that its body asks something of: see `Asks_Walk`.
@@ -4367,6 +4636,7 @@ asks_stmt :: proc(w: ^Asks_Walk, s: ^Stmt) {
 	if s == nil do return
 	switch v in s.v {
 	case Let_Stmt:
+		if at := walked_param(w, v.value); at >= 0 && v.otherwise != nil do w.folds |= 1 << uint(at)
 		asks_expr(w, v.value, v.otherwise != nil)
 		asks_block(w, v.otherwise)
 	case Assign_Stmt:
@@ -4408,6 +4678,9 @@ asks_expr :: proc(w: ^Asks_Walk, e: ^Expr, asking: bool) {
 	case Field_Expr:
 		asks_expr(w, v.base, asking || v.optional)
 	case Call:
+		if res, is_call := e.res.(Res_Call); is_call && res.f != nil {
+			for slot, j in res.slots do if at := walked_param(w, slot); at >= 0 do append(&w.handed, Handed_On{at, res.f, j})
+		}
 		asks_expr(w, v.callee, asking)
 		for arg in v.args do asks_expr(w, arg.value, asking)
 		asks_expr(w, v.trailing, asking)
@@ -4427,6 +4700,7 @@ asks_expr :: proc(w: ^Asks_Walk, e: ^Expr, asking: bool) {
 	case Try_Expr:
 		asks_expr(w, v.value, true)
 	case If_Expr:
+		if at := walked_param(w, v.cond); at >= 0 && v.let_name != "" do w.folds |= 1 << uint(at)
 		asks_expr(w, v.cond, true)
 		for clause in v.clauses do asks_expr(w, clause.value, true)
 		asks_block(w, v.then)
@@ -4761,6 +5035,7 @@ find_instance :: proc(f: ^Fn_Info, from, to: []^Type) -> ^Instance {
 	sbprintf(&identity, "fn %s:%s.%s", f.library == "prelude" ? f.library : (f.library != "" ? tprintf("std/%s", f.library) : (f.pkg != nil ? since_package_id(f.pkg) : "")), f.owner != nil ? f.owner.name : f.default_of != nil ? f.default_of.name : "", f.name)
 	for t, i in concrete do sbprintf(&identity, ",%s%s", type_key(t), parts[i])
 	if had, apart := grew_params(f); had > 0 && len(f.params) > had do strings.write_string(&identity, apart) // apart from `as_it_was`'s, which has the name it had
+	strings.write_string(&identity, given_apart(f, concrete))
 	inst.name = aprintf("fn_%d_%s", content_id("fn", strings.to_string(identity)), c_field(f.name)) // two generated in one place, such as an engine's queries, go in order
 	params := make([dynamic]^Type)
 	if f.has_self {
@@ -4871,6 +5146,7 @@ sees :: proc(f: ^Fn_Info) -> Seen {
 	ALL :: Seen{.Meant, .Handed, .Tells}
 	f := f.taken != nil ? f.taken : f // a default a type took sees what the default does
 	if f.decl.body == nil do return asks_what_type(f) ? {.Meant, .Handed} : {}
+	if key, made := g.made_without[f]; made do f = key.f // what's checked is the function as written
 	if known, ok := g.sees_of[f]; ok {
 		if known.busy do g.sees_cycle = true
 		return known.seen
@@ -5114,6 +5390,9 @@ emit_instance :: proc(inst: ^Instance) {
 		ctx.callers_place = true
 	}
 	emit_unasked(inst)
+	if key, made := g.made_without[f]; made {
+		for b, i in key.f.bindings do if i < 64 && key.left & (1 << uint(i)) != 0 do ctx.dropped[b] = canon_in(key.f.params[i].type, inst.from, inst.to)
+	}
 	index := 0
 	declare_param :: proc(f: ^Fn_Info, b: ^Binding, index: int) {
 		value := tprintf("sl_a%d", index)
@@ -5239,7 +5518,13 @@ box_ct :: proc(ct: ^C_Type) -> ^C_Type {
 
 @(private = "file")
 emit_block_stmts :: proc(b: ^Block) {
-	for s in b.stmts do emit_stmt(s)
+	for s in b.stmts {
+		emit_stmt(s)
+		if g.fc.cut {
+			g.fc.cut = false
+			break
+		}
+	}
 }
 
 @(private = "file")
@@ -5264,6 +5549,10 @@ emit_block_value :: proc(b: ^Block, result: string, type: ^Type) {
 			continue
 		}
 		emit_stmt(s)
+		if g.fc.cut {
+			g.fc.cut = false
+			break
+		}
 	}
 	pop_frame()
 	w("}}")
@@ -5381,6 +5670,13 @@ emit_let :: proc(s: ^Stmt, v: Let_Stmt) {
 		}
 	}
 	b := c.bindings[s]
+	// On a parameter the function was made without, which is `None`: only the `else`, as if it were written here, and as it leaves, nothing
+	// after it in this block is written.
+	if v.otherwise != nil && v.err_name == "" && reads_dropped(v.value) {
+		emit_block_stmts(v.otherwise)
+		g.fc.cut = true
+		return
+	}
 	if v.otherwise != nil {
 		value_type := canon(mono(v.value.type))
 		value := gen_expr(v.value)
@@ -6170,7 +6466,7 @@ borrow :: proc(e: ^Expr) -> string {
 	#partial switch v in e.v {
 	case Ident:
 		if res, is_local := e.res.(Res_Local); is_local {
-			place := g.fc.names[res.binding]
+			place := local_place(g.fc, res.binding)
 			if g.fc.parts != nil do note_part(e, place, true)
 			return place
 		}
@@ -6619,6 +6915,7 @@ held_number :: proc(t: ^Type) -> ^Type {
 gen_ident :: proc(e: ^Expr, v: Ident) -> string {
 	switch res in e.res {
 	case Res_Local:
+		if res.binding in g.fc.dropped do return local_place(g.fc, res.binding) // `None`, which has nothing to count
 		ct := ctype(mono(res.binding.type))
 		place := g.fc.names[res.binding]
 		if !ct.rc {
@@ -8623,6 +8920,18 @@ finish_call :: proc(e: ^Expr, res: Res_Call, f: ^Fn_Info, to: []^Type, receiver,
 	if is_name_of(f) do return string_literal(described_name(canon(to[0])))
 	slots := res.slots
 	if had, _ := grew_params(f); had > 0 && !gives_past(slots, had) do f, slots = as_it_was(f, had), slots[:min(had, len(slots))]
+	// Each slot's place in the call as written, which is what decides what's lent in place, where the function's made without some.
+	written := make([dynamic]int, len(slots), context.temp_allocator)
+	for &at, i in written do at = i
+	if left := left_out(f, slots, res.from, to); left != 0 {
+		kept := make([dynamic]^Expr, context.temp_allocator)
+		clear(&written)
+		for slot, i in slots do if i >= 64 || left & (1 << uint(i)) == 0 {
+			append(&kept, slot)
+			append(&written, i)
+		}
+		f, slots = without_params(f, left), kept[:]
+	}
 	inst := instance_called(f, res.from, to)
 	offset := f.has_self ? 1 : 0
 	params := inst.params[offset:]
@@ -8631,7 +8940,7 @@ finish_call :: proc(e: ^Expr, res: Res_Call, f: ^Fn_Info, to: []^Type, receiver,
 	args := make([]string, len(slots))
 	for slot, i in slots {
 		note_given(inst, i, slot, params[i])
-		if lends_in_place(lends, lending, i + offset) do continue
+		if lends_in_place(lends, lending, written[i] + offset) do continue
 		// A closure written in the call to a built-in that's only lent it can't outlive the call, so it goes on the stack, with nothing to allocate or free.
 		if slot != nil && f.decl.body == nil && !f.decl.is_extern && param_borrowed(f, i + offset) {
 			if lambda, is_lambda := &slot.v.(Lambda); is_lambda do lambda.on_stack = true
@@ -8651,7 +8960,7 @@ finish_call :: proc(e: ^Expr, res: Res_Call, f: ^Fn_Info, to: []^Type, receiver,
 	}
 	after := make([dynamic]string, context.temp_allocator)
 	for slot, i in slots {
-		if lends_in_place(lends, lending, i + offset) do args[i] = lend_owned(slot, params[i], !param_borrowed(f, i + offset), &after)
+		if lends_in_place(lends, lending, written[i] + offset) do args[i] = lend_owned(slot, params[i], !param_borrowed(f, i + offset), &after)
 	}
 	receiver := receiver
 	if f.has_self && lends_in_place(lends, lending, 0) do receiver = lend_owned(res.receiver, inst.params[0], !param_borrowed(f, 0), &after)
@@ -9576,7 +9885,7 @@ gen_lambda :: proc(e: ^Expr, v: Lambda) -> string {
 	}
 	w("%s->fn = (void *)%s;", name, fn_name)
 	for b, i in res.captures {
-		place := outer.names[b]
+		place := local_place(outer, b)
 		if b.boxed {
 			// The box itself: `v12->v` minus the field. Inside another closure it's `env->c3->v`.
 			place = strings.trim_suffix(place, "->v")
@@ -9932,6 +10241,17 @@ emit_if :: proc(e: ^Expr, v: If_Expr, result: string, type: ^Type) {
 			}
 			return
 		}
+	}
+	// `if let x = p` on a parameter the function was made without, which is `None`: only what's done otherwise, and an `else if` as if
+	// it were written where this is.
+	if v.let_name != "" && reads_dropped(v.cond) {
+		if v.otherwise == nil do return
+		if nested, is_if := v.otherwise.v.(If_Expr); is_if {
+			emit_if(v.otherwise, nested, result, type)
+		} else {
+			emit_otherwise(v, "{", result, type)
+		}
+		return
 	}
 	w("{{")
 	push_frame()
@@ -11192,9 +11512,9 @@ lend_in_place :: proc(e: ^Expr, want: ^Type, after: ^[dynamic]string) -> string 
 	case Ident:
 		res := e.res.(Res_Local)
 		ct := ctype(mono(res.binding.type))
-		place = g.fc.names[res.binding]
+		place = local_place(g.fc, res.binding)
 		// While an assert is noting what it's made of, the local stays where it is to the end of its block, so a failure can show it.
-		if ct.rc && e.moves && !(g.fc.parts != nil && len(g.fc.frames) == g.fc.parts_depth) do append(after, aprintf("{{ %s old = %s; %s = %s; %s }}", ct.name, place, place, zero_literal(ct), release_of(ct, "old")))
+		if ct.rc && e.moves && !(res.binding in g.fc.dropped) && !(g.fc.parts != nil && len(g.fc.frames) == g.fc.parts_depth) do append(after, aprintf("{{ %s old = %s; %s = %s; %s }}", ct.name, place, place, zero_literal(ct), release_of(ct, "old")))
 	case Field_Expr:
 		place = field_place(borrow(v.base), canon(mono(v.base.type)), v.name)
 	case Index_Expr:
@@ -12404,15 +12724,16 @@ generate_rules_c :: proc(file: ^Source_File, roots: []Rule_Root) -> (text: strin
 	said := make(map[^Source_File]int, context.temp_allocator)
 	for source in files_with_errors(file) do said[source] = len(source.diagnostics)
 	// Again for each mark it reaches, as a build does, from the marks the program's own passes found, which are left as they were after.
-	kept := marks_known
-	marks_known = make(map[string]bool)
+	kept, kept_ways := marks_known, kept_both_ways
+	marks_known, kept_both_ways = make(map[string]bool), make(map[string]u64)
 	for mark in kept do marks_known[mark] = true
+	for key, ways in kept_ways do kept_both_ways[key] = ways
 	for {
 		text = generate_pass(file, .Rules, false)
 		if !marks_grew() do break
 		for source in files_with_errors(file) do resize(&source.diagnostics, said[source] or_else 0)
 	}
-	marks_known = kept
+	marks_known, kept_both_ways = kept, kept_ways
 	// What was said before is only values that broke a rule, which `run_pending_rules` makes sure of, and leaves this program as it is.
 	grew := false
 	for source in files_with_errors(file) do grew = grew || len(source.diagnostics) > (said[source] or_else 0)
@@ -12543,6 +12864,7 @@ generate_c :: proc(file: ^Source_File, mode: Generate_Mode) -> string {
 	said := make(map[^Source_File]int, context.temp_allocator)
 	for source in files_with_errors(file) do said[source] = len(source.diagnostics)
 	marks_known = make(map[string]bool)
+	kept_both_ways = make(map[string]u64)
 	// A test program always has them, so it's never generated without them first, unless it measures: see `emit_test_main`.
 	tasks := mode == .Tests && !test_measures()
 	for {
@@ -12563,7 +12885,7 @@ marks_known: map[string]bool
 
 // Whether this pass reached a mark the one before didn't, and if so, takes it for the next. Marks only ever grow, so passes come to an end.
 marks_grew :: proc() -> bool {
-	grew := false
+	grew := kept_grew() // and a function called both with a parameter and without it, which the next pass makes once: see `Called_Ways`
 	for mark in g.marks {
 		if mark in marks_known do continue
 		marks_known[strings.clone(mark)] = true
@@ -12648,6 +12970,7 @@ check_generated_code :: proc(file: ^Source_File) {
 	if !has_main && len(c.user_ast.tests) == 0 do return
 	// Again for each mark found, as a build does, so what a branch on one holds is checked once there's a mark for it.
 	marks_known = make(map[string]bool)
+	kept_both_ways = make(map[string]u64)
 	for {
 		// A test program has tasks from the start, as it does when it's built.
 		generate_pass(file, has_main ? .Check : .Tests, !has_main)
@@ -14087,6 +14410,10 @@ emit_test :: proc(d: ^Test_Decl, name: string) {
 			if newline := strings.index_byte(text, '\n'); newline >= 0 do text = text[:newline]
 			w("sl_step_at = %s;", c_string(tprintf("%s:%d: the scenario failed at `%s`", path_at(g.file, s.pos.offset), s.pos.line, strings.trim_space(text))))
 			emit_stmt(s)
+			if g.fc.cut {
+				g.fc.cut = false
+				break
+			}
 		}
 	} else {
 		emit_block_stmts(d.body)

@@ -1,0 +1,99 @@
+// A parameter whose default is `None` is left out of the function made for calls that all leave it out or give `None`, and a function that
+// some calls give it to is one function with it. Each prints what it was given, with values of the same type on both sides of the parameter,
+// so a value handed to the wrong one shows: in the middle, through a method, a generic, a closure, recursion, a function passed it, a
+// function's value and `map`, each called both ways, and then the `only` ones, which no call gives it to.
+fn mid(a: int, b: int, p: string? = None, c: int = 0, d: int = 0): string {
+  if let s = p { return "${s}:${a}${b}${c}${d}" }
+  return "${a}${b}${c}${d}"
+}
+fn le(x: int, p: int? = None): int {
+  let v = p else { return x * 10 }
+  return v + x
+}
+fn rec(n: int, p: string? = None): string {
+  if n == 0 {
+    if let s = p { return s }
+    return "none"
+  }
+  return rec(n - 1, p: p)
+}
+fn texts(a: string, b: string, p: string? = None, c: string = "c", d: string = "d"): string {
+  let s = p else { return "${a}|${b}|${c}|${d}" }
+  return "${a}|${b}|${s}|${c}|${d}"
+}
+type Box = { v: int }
+fn Box.get(self, extra: int? = None, k: int = 1): int {
+  if let e = extra { return self.v * k + e }
+  return self.v * k
+}
+fn gen<T>(x: T, p: T? = None): T {
+  if let y = p { return y }
+  return x
+}
+fn cap(x: int, p: int? = None): int {
+  let f = (y: int) => if let q = p { q + y } else { y }
+  return f(x)
+}
+fn passOn(x: int, p: int? = None): int { return le(x, p: p) }
+fn passNone(x: int): int { return le(x, p: None) }
+fn shows(x: int, p: int? = None): string { return "${x} ${debug(p)}" }
+
+fn onlyMid(a: int, b: int, p: string? = None, c: int = 0, d: int = 0): string {
+  if let s = p { return "${s}:${a}${b}${c}${d}" }
+  return "${a}${b}${c}${d}"
+}
+fn onlyTexts(a: string, b: string, p: string? = None, c: string = "c", d: string = "d"): string {
+  let s = p else { return "${a}|${b}|${c}|${d}" }
+  return "${a}|${b}|${s}|${c}|${d}"
+}
+fn Box.onlyGet(self, extra: int? = None, k: int = 1): int {
+  if let e = extra { return self.v * k + e }
+  return self.v * k
+}
+fn onlyGen<T>(x: T, y: T, p: T? = None, z: T): string {
+  if let v = p { return "${v}" }
+  return "${x}${y}${z}"
+}
+fn onlyRec(n: int, p: string? = None, tail: string = "."): string {
+  if n == 0 { if let s = p { return s } else { return tail } }
+  return onlyRec(n - 1, p: p, tail: "${tail}${n}")
+}
+
+fn main() {
+  print(mid(1, 2, c: 3, d: 4)) // expect: 1234
+  print(mid(1, 2, p: Some("x"), c: 3, d: 4)) // expect: x:1234
+  print(mid(5, 6, p: None, c: 7, d: 8)) // expect: 5678
+  print(mid(1, 2)) // expect: 1200
+  print("${le(3)}") // expect: 30
+  print("${le(3, p: Some(4))}") // expect: 7
+  print(rec(3)) // expect: none
+  print(rec(3, p: Some("deep"))) // expect: deep
+  print(texts("a", "b", c: "C", d: "D")) // expect: a|b|C|D
+  print(texts("a", "b", p: Some("P"), d: "D")) // expect: a|b|P|c|D
+  let box = Box { v: 7 }
+  print("${box.get()}") // expect: 7
+  print("${box.get(k: 3)}") // expect: 21
+  print("${box.get(extra: Some(1), k: 2)}") // expect: 15
+  print("${gen(1)}") // expect: 1
+  print(gen("a")) // expect: a
+  print("${gen(1, p: Some(5))}") // expect: 5
+  print("${cap(4)}") // expect: 4
+  print("${cap(4, p: Some(1))}") // expect: 5
+  print("${passOn(2)}") // expect: 20
+  print("${passOn(2, p: Some(9))}") // expect: 11
+  print("${passNone(6)}") // expect: 60
+  let fv = le
+  print("${fv(3, None)}") // expect: 30
+  print("${fv(3, Some(1))}") // expect: 4
+  print([1, 2].map(le).join(",")) // expect: 10,20
+  print(shows(1)) // expect: 1 None
+  print(shows(1, p: Some(2))) // expect: 1 Some(2)
+  print(onlyMid(1, 2, c: 3, d: 4)) // expect: 1234
+  print(onlyMid(5, 6, p: None, d: 8)) // expect: 5608
+  print(onlyTexts("a", "b", c: "C", d: "D")) // expect: a|b|C|D
+  print(onlyTexts("e", "f", d: "G")) // expect: e|f|c|G
+  print("${box.onlyGet(k: 4)}") // expect: 28
+  print(onlyGen(1, 2, z: 3)) // expect: 123
+  print(onlyGen("x", "y", z: "z")) // expect: xyz
+  print(onlyRec(3, tail: "t")) // expect: t321
+}
