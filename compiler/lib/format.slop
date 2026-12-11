@@ -3,8 +3,8 @@
 // `@.field` makes, and the `FieldChange` and `NestedChange` in a `changes` type. Passing a variant needs no import, as in `pathForm: .Pointer`, and nor does
 // `@.field` or `changes`: only naming a type does. `SaysWhere` is what a route, or a package of a program's own, asks of a check's problems to write them out.
 
-// How the name of a field, or in XML of a variant too, is spelled in a document, as in `json.format(casing: .SnakeCase)`, `xml.shape<T>(casing: .PascalCase)`,
-// `yaml.decode<T>(text, casing: .KebabCase)` and `toml.decode<T>(text, casing: .KebabCase)`. Passing one needs no import: only naming the type does. A `Map`'s
+// How the name of a field, or in XML of a variant too, is spelled in a document, as in `json.decode<T>(text, casing: .SnakeCase)`, `json.format(casing: .SnakeCase)`,
+// `xml.shape<T>(casing: .PascalCase)` and `yaml.decode<T>(text, casing: .KebabCase)`, as `toml` has it too. Passing one needs no import: only naming the type does. A `Map`'s
 // keys are data and are never respelled, and neither is a name with something in it that isn't a letter, a digit or `_`, such as a view's key `user-id`.
 //
 // `SnakeCase` and `KebabCase` split a name into words: a capital starts one, and so does the last capital of a run when a small letter follows it, a digit stays
@@ -159,7 +159,7 @@ pub type Invalid = { line: int, column: int, why: string }
 // The text is past a limit, and where. `limit` is the option that sets it, as `maxDepth`, and `max` is what that was.
 pub type TooLarge = { line: int, column: int, limit: string, max: int }
 
-pub fn Invalid.toString(self): string { return "line ${self.line}, column ${self.column}: ${self.why}" } // as "line 3, column 7: `port` is here twice"
+pub fn Invalid.toString(self): string { return "line ${self.line}, column ${self.column}: ${self.why}" } // as "line 3, column 7: this key is here twice"
 
 pub fn TooLarge.toString(self): string { return "line ${self.line}, column ${self.column}: ${self.$said()}" } // what's wrong, in words
 

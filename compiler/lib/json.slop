@@ -13,8 +13,8 @@ import std/decimal { Decimal }
 import std/format { Casing, DecimalForm, Invalid, NoneForm, PathForm, Problem, Problems, TooLarge }
 import std/collections { Map, MutMap }
 
-pub fn decode<T: Marshal>(text: string, pathForm: PathForm = PathForm.Accessor, maxDepth: int = 128): Result<T, Problems> { // `Err` lists every problem; text that isn't JSON, or is nested more than `maxDepth` deep, is one `invalid_json`
-  if let value = $decodeJson<T>(text, maxDepth: maxDepth) { return Ok(value) } // valid input is read directly; only invalid input needs the rest, to say why
+pub fn decode<T: Marshal>(text: string, pathForm: PathForm = PathForm.Accessor, casing: Casing? = None, maxDepth: int = 128): Result<T, Problems> { // `Err` lists every problem; text that isn't JSON, or is nested more than `maxDepth` deep, is one `invalid_json`. `casing` spells each field's name, as `yaml`'s does
+  if let spelled = casing { return decodeSpelled<T>(text, pathForm, spelled, maxDepth) } else if let value = $decodeJson<T>(text, maxDepth: maxDepth) { return Ok(value) } // valid input is read directly; only invalid input needs the rest, to say why
   let wire = try $read(text, maxDepth: maxDepth)
   return $from<T>(wire, pathForm: pathForm)
 }
@@ -165,8 +165,8 @@ fn written(value: Value, out: $JsonOut, step: string, at: string) {
 pub fn Value.marshal(self): $Wire { return self } // the document itself
 pub fn Value.unmarshal(raw: $Wire): Result<Value, Error> { return Ok(raw) } // the document as read
 
-// This as a `T`, with the same problems `decode` would find, their pointers starting from here.
-pub fn Value.decode<T: Marshal>(self, pathForm: PathForm = PathForm.Accessor): Result<T, Problems> { return $from<T>(self, pathForm: pathForm) }
+// This as a `T`, with the same problems `decode` would find, their pointers starting from here, and names spelled as `casing` says.
+pub fn Value.decode<T: Marshal>(self, pathForm: PathForm = PathForm.Accessor, casing: Casing? = None): Result<T, Problems> { if let spelled = casing { return fromSpelled<T>(self, pathForm, spelled) } return $from<T>(self, pathForm: pathForm) }
 
 pub fn Value.get(self, key: string): Value? { // an object's value for `key`, or `None` if it's missing or this isn't an object
   return if let .Fields(fields) = self { fields.get(key) } else { None }
@@ -229,7 +229,7 @@ pub fn $fromAt<T: Marshal>(wire: Value, pathForm: PathForm, format: Format?, wil
 // For JSON built by hand, such as an envelope around something else.
 pub fn $encode(wire: Value): string { return $encodeWire(wire) }
 
-pub fn encode<T: Marshal>(value: T): string { return $encodeJson(value) } // compact JSON; panics for a NaN or infinity, or for a value nested more than 1000 deep
+pub fn encode<T: Marshal>(value: T, casing: Casing? = None): string { if let spelled = casing { return encodeSpelled(value, spelled) } return $encodeJson(value) } // compact JSON, with names spelled as `casing` says; panics for a NaN or infinity, or for a value nested more than 1000 deep
 
 // Settings for all of an API's JSON, when its names aren't spelled the way the program's are, or its decimals are numbers: `let github = json.format(casing: .SnakeCase)`, then
 // `github.decode<User>(body)` and `github.encode(event)`, or `http.api(format: github)` for a server's bodies, responses, problems and document. It covers a whole API.
@@ -601,4 +601,24 @@ fn Reader.unicode(self): Result<string, Failure> {
   }
   let c = Char.fromCode(code) else { return Err(Failure { at: start, message: "this is half of a character" }) }
   return Ok("${c}")
+}
+
+// What `decode`, `Value.decode` and `encode` do with a `casing`, in functions of their own at the end, so that a program that never passes one has
+// none of it, and the same C as before they took one: the compiler makes each for a call that leaves it out without it.
+fn decodeSpelled<T: Marshal>(text: string, pathForm: PathForm, casing: Casing, maxDepth: int): Result<T, Problems> {
+  if let value = $decodeSpelled<T>(text, casing.$number(), "type", maxDepth: maxDepth) { return Ok(value) } // as directly, with each name spelled so
+  let wire = try $read(text, maxDepth: maxDepth)
+  return fromSpelled<T>(wire, pathForm, casing)
+}
+
+fn fromSpelled<T: Marshal>(wire: Value, pathForm: PathForm, casing: Casing): Result<T, Problems> {
+  let d = $decoding(pointers: pathForm is .Pointer, casing: casing.$number())
+  if let value = $unmarshal<T>(wire, d) { return Ok(value) }
+  return Err(Problems { problems: d.problems.freeze().map(p => Problem { fields: p.fields, code: p.code, message: p.message }) })
+}
+
+fn encodeSpelled<T: Marshal>(value: T, casing: Casing): string {
+  let out = $jsonSpelling(casing.$number(), "type")
+  $writeJsonSpelled(value, out)
+  return $jsonTake(out)
 }

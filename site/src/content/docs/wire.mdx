@@ -62,7 +62,7 @@ Any type can do this. `Marshal<W>` also takes another record, when the encoded s
 
 ## Field name casing
 
-An API that uses another naming convention gets a format: `json.format(casing: .SnakeCase)`. Its `encode` and `decode` work like `json`'s, but with `giftWrap` as `gift_wrap`, as the sample's last line shows. `unionTag:` names the key that holds a union's variant.
+An API that uses another naming convention passes `casing:`, as `json.decode<Order>(body, casing: .SnakeCase)` and `json.encode(order, casing: .SnakeCase)`, which read and write `giftWrap` as `gift_wrap`. `value.decode<T>(casing: ...)` reads a `json.Value` the same way. A format holds a casing for all of an API: `json.format(casing: .SnakeCase)` has an `encode` and a `decode` that work like `json`'s with that `casing:`, as the sample's last line shows, and `unionTag:` names the key that holds a union's variant.
 
 | `casing:` | `giftWrap` | `userID` |
 |---|---|---|
@@ -76,7 +76,9 @@ In JSON only field names change. A union's variants keep their names, and a `Map
 
 Two fields that a format spells the same, such as `userId` and `userID` under `.SnakeCase`, can't be encoded or decoded in that format. Neither can a variant with a field spelled the same as the union's tag. Either is an error.
 
-`http.api(format: ...)` takes a format for everything a server decodes and encodes, and `api.jsonFormat()` gives it back, for a package that adds [routes](/docs/routes#guards-and-groups) of its own. `yaml` and `toml` take the same `casing:`, and so does `xml`, where a variant's name is respelled too. Only a `Marshal<W>` can give one field a name of its own.
+`http.api(format: ...)` takes a format for everything a server decodes and encodes, and `api.jsonFormat()` gives it back, for a package that adds [routes](/docs/routes#guards-and-groups) of its own. So do `json.Value.of` and `jsonschema.of`, as what they write depends on all of it, so none of them takes a `casing:` of its own. `yaml` and `toml` take the same `casing:`, and so does `xml`, where a variant's name is respelled too. Only a `Marshal<W>` can give one field a name of its own.
+
+With `casing:`, input that fits the type is still read straight into it, as without one. A program that never passes one has none of what reads or writes names spelled another way.
 
 Passing `casing:`, `pathForm:` or `decimalForm:` needs no import. A program that names the type, as `format.Casing`, imports `std/format`.
 

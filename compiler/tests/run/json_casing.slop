@@ -1,0 +1,54 @@
+// `json.decode`, `json.encode` and `Value.decode` take `casing:` as `yaml` and `toml` do, with the meaning `json.format(casing:)` gives it: each
+// field's name spelled so, a union's variants and a `Map`'s keys as they are. Valid input is still read straight into the type.
+import std/json
+import std/yaml
+import std/toml
+import std/format { Casing, Problems }
+import std/collections { Map }
+
+type NewLine: Marshal = { productId: string, unitPrice: int }
+type Shipping: Marshal = | ByPost { postCode: string } | PickUp
+type NewOrder: Marshal = { shipTo: string, giftWrap: bool = false, lines: List<NewLine>, how: Shipping, byRegion: Map<string, int>, userID: int? }
+
+let ORDER = NewOrder { shipTo: "Oslo", giftWrap: true, lines: [NewLine { productId: "p-1", unitPrice: 250 }], how: .ByPost { postCode: "0150" }, byRegion: Map.empty().put("eastWest", 2), userID: Some(7) }
+
+fn said<T>(result: Result<T, Problems>): string {
+  return match result {
+    Ok(_) => "read"
+    Err(e) => "${e}"
+  }
+}
+
+fn main() {
+  for casing in [Casing.AsWritten, .SnakeCase, .KebabCase, .PascalCase, .CamelCase] {
+    let text = json.encode(ORDER, casing: casing)
+    print(text)
+    // The same as a format with that casing writes and reads, and as `yaml` spells it.
+    assert text == json.format(casing: casing).encode(ORDER)
+    assert json.decode<NewOrder>(text, casing: casing) == Ok(ORDER)
+    assert json.format(casing: casing).decode<NewOrder>(text) == Ok(ORDER)
+    assert yaml.decode<NewOrder>(yaml.encode(ORDER, casing: casing), casing: casing).expect("reads") == ORDER
+    // Read the long way, from a tree, it's the same.
+    assert json.parse(text).expect("parses").decode<NewOrder>(casing: casing) == Ok(ORDER)
+  }
+  // expect: {"shipTo":"Oslo","giftWrap":true,"lines":[{"productId":"p-1","unitPrice":250}],"how":{"type":"ByPost","postCode":"0150"},"byRegion":{"eastWest":2},"userID":7}
+  // expect: {"ship_to":"Oslo","gift_wrap":true,"lines":[{"product_id":"p-1","unit_price":250}],"how":{"type":"ByPost","post_code":"0150"},"by_region":{"eastWest":2},"user_id":7}
+  // expect: {"ship-to":"Oslo","gift-wrap":true,"lines":[{"product-id":"p-1","unit-price":250}],"how":{"type":"ByPost","post-code":"0150"},"by-region":{"eastWest":2},"user-id":7}
+  // expect: {"ShipTo":"Oslo","GiftWrap":true,"Lines":[{"ProductId":"p-1","UnitPrice":250}],"How":{"type":"ByPost","PostCode":"0150"},"ByRegion":{"eastWest":2},"UserID":7}
+  // expect: {"shipTo":"Oslo","giftWrap":true,"lines":[{"productId":"p-1","unitPrice":250}],"how":{"type":"ByPost","postCode":"0150"},"byRegion":{"eastWest":2},"userID":7}
+
+  // Problems are where they are in the text, under its names, the direct way's and the long way's alike.
+  let wrong = `{"ship_to":"Oslo","lines":[{"product_id":7,"unit_price":"x"}],"how":{"type":"PickUp"},"by_region":{},"userID":1}`
+  print(said(json.decode<NewOrder>(wrong, casing: .SnakeCase))) // expect: lines[0].product_id: this has to be text, and it's a number; lines[0].unit_price: this has to be a whole number, and it's text
+  print(said(json.decode<NewOrder>(wrong, casing: .SnakeCase, pathForm: .Pointer))) // expect: /lines/0/product_id: this has to be text, and it's a number; /lines/0/unit_price: this has to be a whole number, and it's text
+  print(said(json.parse(wrong).expect("parses").decode<NewOrder>(casing: .SnakeCase))) // expect: lines[0].product_id: this has to be text, and it's a number; lines[0].unit_price: this has to be a whole number, and it's text
+  // A name as the program writes it isn't the snake_case one, so it's a key the type doesn't know, and what it has is missing.
+  print(said(json.decode<NewLine>(`{"productId":"a","unitPrice":1}`, casing: .SnakeCase))) // expect: product_id: this has to be there, as text; unit_price: this has to be there, as a whole number
+  // Without a casing, or with `.AsWritten`, names are as the program has them.
+  print(said(json.decode<NewLine>(`{"product_id":"a","unit_price":1}`))) // expect: productId: this has to be there, as text; unitPrice: this has to be there, as a whole number
+  print(said(json.decode<NewLine>(`{"productId":"a","unitPrice":1}`, casing: .AsWritten))) // expect: read
+  // A casing that's worked out when the program runs, as a setting is.
+  let fromSettings: Casing = if ORDER.giftWrap { .KebabCase } else { .SnakeCase }
+  print(json.encode(NewLine { productId: "b", unitPrice: 3 }, casing: fromSettings)) // expect: {"product-id":"b","unit-price":3}
+  print(said(json.decode<List<NewLine>>(`[{"product-id":"b","unit-price":3}]`, casing: fromSettings))) // expect: read
+}
