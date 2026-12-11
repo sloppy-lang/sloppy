@@ -89,6 +89,8 @@ fn run(db: Db): Result<void, UniqueViolation | ForeignKeyViolation | CheckViolat
 fn main() {
   let db = Db.open(":memory:").expect("opens")
   db.migrate().expect("migrates")
+  // SQLite's names are checked against the schema when the program's built, so there's nothing for it to compare.
+  print("${db.verifyConstraints().isOk()}") // expect: true
   if let Err(e) = run(db) { print("failed: ${e}") }
   // expect: same: rowid primary key: Accounts.Id
   // expect: same: column unique, any case: Accounts.Email

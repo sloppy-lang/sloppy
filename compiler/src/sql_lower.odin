@@ -46,6 +46,7 @@ Database :: struct {
 // What a package's databases share, as one file's types: rows of the same shape are one type, and so are enums of the same name.
 @(private = "file")
 Lower_Shared :: struct {
+	verify_nothing: [dynamic]string, // the databases whose `verifyConstraints` has nothing to compare
 	types:     strings.Builder,
 	rows:      map[string]string, // a row's shape to the type generated for it
 	row_names: map[string]int, // the names rows have, and the names of the program's own types, which they can't have
@@ -503,6 +504,8 @@ lower_sql :: proc(file: ^Source_File, ast: ^File_AST) {
 		strings.write_string(&text, engine_names(strings.concatenate({strings.to_string(l.decls), strings.to_string(l.out)}), db.engine))
 	}
 	if len(ast.sql.names) > 0 do resolve_imported_names(file, ast, databases[:])
+	// Last, so that what's generated before it keeps the lines it had.
+	for name in shared.verify_nothing do fmt.sbprintf(&text, "pub fn %s.verifyConstraints(self): Result<void, DbError> {{ return Ok() }}\n", name)
 	// Each query becomes a method, `db.$sql_1(...)`, so the receiver's type picks the database's function.
 	if methods {
 		for q in ast.sql.queries {
@@ -622,8 +625,13 @@ generate_migrate :: proc(l: ^Lower) {
 	if checked do strings.write_string(&l.decls, "    return self.verifyConstraints()\n")
 	if len(l.library_scripts) > 0 || checked do strings.write_string(&l.decls, "  })\n")
 	strings.write_string(&l.decls, "}\n\n")
-	if !checked do return
-	// And on their own, as on a database that was migrated by another program.
+	// And on their own, as on a database that was migrated by another program. With nothing to compare, as on SQLite, whose names are
+	// checked against the schema when the program is built, it does nothing, so a program can call it whatever it names; a function that's
+	// never called isn't in the program.
+	if !checked {
+		append(&l.shared.verify_nothing, l.db.name)
+		return
+	}
 	c.sql_queries += 1
 	list :: proc(b: ^strings.Builder, names: []^Sql_Name, each: proc(n: ^Sql_Name) -> string) {
 		strings.write_string(b, "[")
