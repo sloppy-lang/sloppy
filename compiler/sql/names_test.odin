@@ -515,3 +515,21 @@ what_an_expression_reads_is_in_a_set_order :: proc(t: ^testing.T) {
 		testing.expectf(t, slice.equal(names["c_e"].reads, []string{"a", "b"}), "the index reads %v", names["c_e"].reads)
 	}
 }
+
+// A `strict` table's `any` column keeps `1` and `1.0` as two values, as a column with no type does (S1); in a table that isn't strict,
+// `any` is a type with numeric affinity, and makes them one. Each broken for real.
+@(test)
+a_strict_tables_any_keeps_what_its_given :: proc(t: ^testing.T) {
+	schema := "create table g22 (id integer primary key, a any unique) strict; create unique index g22_e on g22 (a || '');"
+	_, list := sqlite_named(t, schema, "g22")
+	for c in list do if c.text == "g22.a" do testing.expectf(t, c.doubt == "" && len(c.overlaps) == 1, "%s: %q %v", c.text, c.doubt, c.overlaps)
+	testing.expect_value(t, sqlite_says(t, schema, {"insert into g22 (a) values (1)", "insert into g22 (a) values (1.0)"}), "UNIQUE constraint failed: g22.a")
+	schema = "create table g21 (id integer primary key, a any unique, g text generated always as (a || '') stored unique) strict;"
+	_, list = sqlite_named(t, schema, "g21")
+	for c in list do if c.text == "g21.a" do testing.expectf(t, c.doubt == "" && len(c.overlaps) == 1, "%s: %q %v", c.text, c.doubt, c.overlaps)
+	testing.expect_value(t, sqlite_says(t, schema, {"insert into g21 (a) values (1)", "insert into g21 (a) values (1.0)"}), "UNIQUE constraint failed: g21.a")
+	schema = "create table g23 (id integer primary key, a any unique); create unique index g23_e on g23 (a || '');"
+	_, list = sqlite_named(t, schema, "g23")
+	for c in list do if c.text == "g23.a" do testing.expectf(t, c.covered_by == "index 'g23_e'", "%s: %q", c.text, c.doubt)
+	testing.expect_value(t, sqlite_says(t, schema, {"insert into g23 (a) values (1)", "insert into g23 (a) values (1.0)"}), "UNIQUE constraint failed: index 'g23_e'")
+}

@@ -1281,13 +1281,17 @@ sqlite_constraints :: proc(s: ^Sqlite, table: string) -> (raw: string, out: []Na
 	last_checked := -1
 	table_columns := make([dynamic]string, context.temp_allocator)
 	exact_columns := make([dynamic]string, context.temp_allocator)
+	strict := false
+	listed := query_rows(s, fmt.tprintf("select strict from pragma_table_list where schema = 'main' and name = %s", quoted))
+	for next_row(listed) do strict = strict || cell_int(listed, 0) != 0
 	info := query_rows(s, fmt.tprintf("select name, upper(type) from pragma_table_info(%s) order by cid", quoted))
 	for next_row(info) {
 		append(&table_columns, cell(info, 0))
 		// A column with an affinity, by SQLite's rules for a declared type, stores one of two values that are the same, so the same is the
-		// same bytes there: `1` and `1.0` are both `1` in an `integer`, `real` or `numeric` column, and stay two in one with no type or `blob`.
+		// same bytes there: `1` and `1.0` are both `1` in an `integer`, `real` or `numeric` column, and stay two in one with no type or `blob`,
+		// or an `any` one in a `strict` table, which keeps each value as it's written.
 		type := cell(info, 1)
-		none := type == "" || strings.contains(type, "BLOB") && !strings.contains(type, "INT") && !strings.contains(type, "CHAR") && !strings.contains(type, "CLOB") && !strings.contains(type, "TEXT")
+		none := type == "" || strict && type == "ANY" || strings.contains(type, "BLOB") && !strings.contains(type, "INT") && !strings.contains(type, "CHAR") && !strings.contains(type, "CLOB") && !strings.contains(type, "TEXT")
 		if !none do append(&exact_columns, cell(info, 0))
 	}
 	// Each generated column's expression as the table's `create table` writes it, in its brackets: a key on it is a key on that.
