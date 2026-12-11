@@ -9,9 +9,11 @@ import std/env
 // database has been changed by hand.
 //
 // It touches nothing it didn't make. Everything is in the schemas `cn_test`, `cn_migrated`, `cn_shop`, `cn_elsewhere` and `cn_app`,
-// each commented as this test's, `sloppy_migrations` among them, as `migrate` finds that by the `search_path`. They're dropped at the
-// start if a run left them, and at the end. If the database has a schema of one of those names that isn't commented as this test's,
-// it says so in one line and does nothing. It needs PostgreSQL 15 or later (`nulls not distinct`), and a user who can create schemas.
+// each made with its comment in one transaction, `sloppy_migrations` among them, as `migrate` finds that by the `search_path`, which
+// DATABASE_URL's options set for each connection. They're dropped at the start if a run left them, and at the end. It does nothing but
+// say why, in one `refused:` line, if DATABASE_URL isn't set, if the database has a schema of one of those names that isn't commented as
+// this test's, or if a connection's `search_path` isn't the one its options asked for, as behind a pooler that drops them: it needs a
+// direct connection to the server. And PostgreSQL 15 or later (`nulls not distinct`), and a user who can create schemas.
 //
 //   DATABASE_URL=postgresql://... build/sloppy run tests/sql/constraint_names
 //
@@ -49,6 +51,34 @@ fn by_hand(db: Db, text: string): string {
     Ok(_) => "ok"
     Err(e) => "${e.state} ${e.message}"
   }
+}
+
+// Where this connection makes what it makes: `current_schema()`, then the first schema of its `search_path`.
+fn path_of(db: Db): string {
+  return match dynamicsql.collect(db, "select coalesce(current_schema(), '-') || ' ' || trim(split_part(current_setting('search_path'), ',', 1))") {
+    Ok(c) => c.batches[0].text(0, 0) ?? ""
+    Err(e) => "an error, ${e.state}"
+  }
+}
+
+fn refuse_path(path: string, got: string) {
+  print("refused: a connection whose options in DATABASE_URL set its `search_path` to ${path} has `${got}` (its schema, then the first of its path), as behind a pooler that drops a connection's options: give it a direct connection to the server")
+}
+
+// Whether a connection made by `at(url, path)` makes what it makes in `path`, which this test made. If not, it says so and nothing more
+// is run: `migrate` would make the tables in the server's default schema.
+fn on(db: Db, path: string): bool {
+  let got = path_of(db)
+  if got == "${path} ${path}" { return true }
+  refuse_path(path, got)
+  return false
+}
+
+// DATABASE_URL, with options that set the `search_path` to `path`, in its form: a URL, or `key=value` words.
+fn at(url: string, path: string): string {
+  if !url.contains("://") { return "${url} options='-c search_path=${path}'" }
+  let joiner = if url.contains("?") { "&" } else { "?" }
+  return "${url}${joiner}options=-c%20search_path%3D${path}"
 }
 
 fn report(what: string, expected: string, got: string) {
@@ -238,40 +268,75 @@ fn changed(db: Cases) {
 }
 
 // `Cases`'s own `migrate`, in a schema of its own: it makes the same tables and compares every name, `Shop`'s and this file's on `Shop`.
-fn migrated(url: string) {
-  let db = Cases.connect(url) else e {
-    print("DIFFERS: `migrate`: expected to connect got ${e}")
-    return
+// False if it refused, and nothing more should run.
+fn migrated(url: string): bool {
+  let db = Cases.connect(at(url, "cn_migrated")) else e {
+    print("DIFFERS: `migrate`: expected to connect got ${e.state}")
+    return true
   }
+  if !on(db, "cn_migrated") { return false }
   let first = checked(db.migrate())
   report("`migrate`, which compares every name the program uses", "Ok", first)
-  if first != "Ok" { return }
+  if first != "Ok" { return true }
   var what = "`migrate` with nothing to apply still compares"
   if ready(what, [by_hand(db, "alter table cn_teams rename constraint cn_teams_pkey to cn_teams_by_hand")]) {
     report(what, "true", "${checked(db.migrate()).contains("`primary key cn_teams` is `cn_teams_pkey`")}")
   }
   what = "and `migrate` once it's put back"
   if ready(what, [by_hand(db, "alter table cn_teams rename constraint cn_teams_by_hand to cn_teams_pkey")]) { report(what, "Ok", checked(db.migrate())) }
+  return true
 }
 
 // A package's database, and the names this file writes on it.
 fn imported(url: string) {
-  let db = s.Shop.connect(url) else e {
-    print("DIFFERS: `Shop`: expected to connect got ${e}")
+  let db = s.Shop.connect(at(url, "cn_shop")) else e {
+    print("DIFFERS: `Shop`: expected to connect got ${e.state}")
     return
   }
-  var what = "an imported package's `migrate`, with its own name and this file's"
-  if ready(what, [by_hand(db, "set search_path to cn_shop")]) {
-    report(what, "Ok ${s.own()} ${s.Shop.sql { unique cn_shop_orders (customer) }}", "${checked(db.migrate())} ${s.own()} ${s.Shop.sql { unique cn_shop_orders (customer) }}")
-  }
-  what = "and the name this file writes, renamed by hand"
+  if !on(db, "cn_shop") { return }
+  report("an imported package's `migrate`, with its own name and this file's", "Ok ${s.own()} ${s.Shop.sql { unique cn_shop_orders (customer) }}", "${checked(db.migrate())} ${s.own()} ${s.Shop.sql { unique cn_shop_orders (customer) }}")
+  let what = "and the name this file writes, renamed by hand"
   if ready(what, [by_hand(db, "alter table cn_shop_orders rename constraint cn_shop_orders_customer_key to cn_shop_by_hand")]) {
     report(what, "${HEAD}`unique cn_shop_orders (customer)` is `cn_shop_orders_customer_key` on `cn_shop_orders`, a unique key on (customer), where this database has nothing by that name${TAIL}", checked(db.verifyConstraints()))
   }
 }
 
+// Everything but making the schemas and dropping them, which `main` does around it.
+fn run(admin: Db, url: string) {
+  // `Cases` first, in `cn_migrated`; then `cn_app`, which it makes too, is dropped, and `Plain` makes everything in `cn_test`.
+  if !migrated(url) { return }
+  let cleared = by_hand(admin, "drop schema if exists cn_app cascade")
+  let plain = Plain.connect(at(url, "cn_test")) else e {
+    print("DIFFERS: the tables: expected to connect got ${e.state}")
+    return
+  }
+  if !on(plain, "cn_test") { return }
+  let tables = if cleared == "ok" { checked(plain.migrate()) } else { cleared }
+  if tables != "Ok" {
+    print("DIFFERS: the tables: expected `Plain`'s `migrate` to make them got ${tables}")
+    imported(url)
+    return
+  }
+  defaults(plain)
+  edges(plain)
+  shapes(plain)
+  order(plain)
+  violations(plain)
+  let cases = Cases.connect(at(url, "cn_test")) else e {
+    print("DIFFERS: changed by hand: expected to connect got ${e.state}")
+    return
+  }
+  if !on(cases, "cn_test") { return }
+  changed(cases)
+  imported(url)
+}
+
 fn main() {
   let url = env.get("DATABASE_URL") ?? ""
+  if url == "" {
+    print("refused: set DATABASE_URL to the PostgreSQL database to run this on, as DATABASE_URL=postgresql://user@host:5432/name, connecting to the server directly")
+    return
+  }
   let admin = Db.connect(url) else e {
     print("refused: DATABASE_URL names a PostgreSQL database to connect to, and this one can't be: ${e.state}")
     return
@@ -281,51 +346,34 @@ fn main() {
     print("refused: this needs PostgreSQL 15 or later, for `nulls not distinct`")
     return
   }
+  // Before anything's made: a connection with the options each one has takes them. The schema isn't made yet, so only its path is asked.
+  let probe = Db.connect(at(url, "cn_test")) else e {
+    print("refused: DATABASE_URL with the options this adds to it, to set the `search_path`, can't connect: ${e.state}")
+    return
+  }
+  let probed = path_of(probe)
+  if !probed.endsWith(" cn_test") {
+    refuse_path("cn_test", probed)
+    return
+  }
   // Only schemas this test made: one of the names with another comment, or none, is someone's.
   let ours = "'cn_test', 'cn_migrated', 'cn_shop', 'cn_elsewhere', 'cn_app'"
   let others = dynamicsql.collect(admin, "select string_agg(nspname, ', ' order by nspname) from pg_namespace where nspname in (${ours}) and obj_description(oid, 'pg_namespace') is distinct from '${MARK}'").expect("the schemas")
   if let someone = others.batches[0].text(0, 0) {
-    print("refused: this database has schemas called ${someone} that this test didn't make, and it would drop them: run it on another database")
+    print("refused: this database has schemas called ${someone} that this test didn't make, and it would drop them: run it on another database, or if a run of this test left them, drop them with `drop schema ${someone} cascade`")
     return
   }
+  // Each made with its comment in one text, which is one transaction.
   let drop = "drop schema if exists cn_test, cn_migrated, cn_shop, cn_elsewhere, cn_app cascade"
   var made = by_hand(admin, drop)
   for name in ["cn_test", "cn_migrated", "cn_shop", "cn_elsewhere"] {
-    if made == "ok" { made = by_hand(admin, "create schema ${name}") }
-    if made == "ok" { made = by_hand(admin, "comment on schema ${name} is '${MARK}'") }
+    if made == "ok" { made = by_hand(admin, "create schema ${name}; comment on schema ${name} is '${MARK}'") }
   }
-  if made != "ok" {
-    print("refused: this can't make its schemas: ${made}")
-    return
-  }
-  let joiner = if url.contains("?") { "&" } else { "?" }
-  let at = (path: string) => if url.contains("://") { "${url}${joiner}options=-c%20search_path%3D${path}" } else { "${url} options='-c search_path=${path}'" }
-
-  // `Cases` first, in `cn_migrated`; then `cn_app`, which it makes too, is dropped, and `Plain` makes everything in `cn_test`.
-  migrated(at("cn_migrated"))
-  let cleared = by_hand(admin, "drop schema if exists cn_app cascade")
-  let plain = Plain.connect(at("cn_test")) else e {
-    print("DIFFERS: the tables: expected to connect got ${e}")
-    return
-  }
-  let tables = if cleared == "ok" { checked(plain.migrate()) } else { cleared }
-  if tables == "Ok" {
-    let marked = by_hand(admin, "comment on schema cn_app is '${MARK}'")
-    if marked != "ok" { print("DIFFERS: `cn_app`: expected to mark it as this test's got ${marked}") }
-    defaults(plain)
-    edges(plain)
-    shapes(plain)
-    order(plain)
-    violations(plain)
-    let cases = Cases.connect(at("cn_test")) else e {
-      print("DIFFERS: changed by hand: expected to connect got ${e}")
-      return
-    }
-    changed(cases)
+  if made == "ok" {
+    run(admin, url)
   } else {
-    print("DIFFERS: the tables: expected `Plain`'s `migrate` to make them got ${tables}")
+    print("refused: this can't make its schemas: ${made}")
   }
-  imported(at("cn_shop"))
   let gone = by_hand(admin, drop)
   if gone != "ok" { print("DIFFERS: the end: expected its schemas dropped got ${gone}") }
   // expect: ok: `migrate`, which compares every name the program uses

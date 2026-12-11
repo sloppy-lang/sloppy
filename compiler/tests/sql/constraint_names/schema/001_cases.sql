@@ -24,7 +24,9 @@ alter table cn_renamed rename column code to label;
 -- The query's own edges: a quoted table, one in another schema, a partial index, `include`, a whole row, a name two tables have, and a
 -- foreign key to its own table's unique index, which isn't a constraint.
 create table "CnQuoted" (id int primary key, "Email" text unique);
+-- Commented as main.slop's `MARK` says, in the same transaction, so no run that stops leaves it without its comment.
 create schema cn_app;
+comment on schema cn_app is 'made by tests/sql/constraint_names in the Sloppy repository, which drops it';
 create table cn_app.items (id int primary key, sku text unique);
 create table cn_p (a int, b int);
 create unique index cn_p_live on cn_p (a) where b > 0;
