@@ -1007,7 +1007,10 @@ let PENDING_INDEXED = 100000
 // Where a page looks at no more than so many, it can come back short, or empty, with `lookedTo` and `next` saying where it stopped. A job's id is when it
 // was enqueued, so a dead page is in the order jobs were enqueued, not the order they died: `finishedAt` is when. A job that comes into the state behind a
 // page already seen isn't on a later one. Where a page looks at no more than so many, how far down that goes is found first, and the page then looks at
-// exactly those, so a page outside a transaction, or in one at read committed, misses nothing that was there throughout. Panics if `limit` is below 1.
+// that far. A page of any state but dead looks at exactly those ids, so even outside a transaction, or in one at read committed, it misses nothing that was
+// there throughout. A dead page of a queue or kind is exact when its two statements see the same moment, as in any SQLite transaction or a PostgreSQL one
+// at repeatable read. Otherwise a job that dies between them can push one that was dead throughout off this page and the next, and one retried or purged
+// between them makes the page look at every dead job below `before`, which takes longer. Panics if `limit` is below 1.
 pub fn jobs(db: Db, state: State? = None, queue: string? = None, kind: string? = None, before: int? = None, limit: int = 50): Result<Listing, DbError> {
   if limit < 1 { panic("a page of jobs has at least one, so `limit` has to be at least 1, not ${limit}") }
   let below = before ?? 9223372036854775807
@@ -1075,8 +1078,8 @@ fn deadPage(db: Db, queue: string?, kind: string?, below: int, limit: int): Resu
     }
   }
   // The ids come from the index of dead jobs, below `below` only, and `+id` keeps `reach.lowest` from being a second bound on it: with both, a database
-  // that has statistics, as after `ANALYZE`, is read by its primary key instead, through every newer job that isn't dead. If dead jobs are deleted
-  // between the two statements, the ids go on past `reach.lowest` to the next 100,000, which takes longer and isn't wrong.
+  // that has statistics, as after `ANALYZE`, is read by its primary key instead, through every newer job that isn't dead. So the page is bounded by how
+  // many it looks at, which is `reach.looked` only if both statements see the same moment: see `jobs`.
   let stored = try db.sql<ListedStored> {
     select id, queue, kind, state, priority, attempt, run_at, finished_at, substr(last_error, 1, 1000) as last_error, octet_length(payload) as payload_bytes
     from queue_job

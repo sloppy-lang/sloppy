@@ -115,10 +115,10 @@ pub fn progress<T, P: Marshal, V: Marshal>(kind: queue.Kind<T>, view: fn(P): V):
 // `pool` is called only when a request comes, so `openapi.describe` can make these routes with no database. `shown` are the kinds whose payload or
 // progress is shown, and `detail` puts why a job last failed in what's shown, for routes behind a guard that only lets in those who may read it.
 //
-// Each request is one read-only transaction, and has `within` in all, from waiting for a connection to its last statement. The routes take at most
-// `connections` of the pool's connections at once, all of them together, 1 by default, so looking can't take the connections the program's own routes
-// need. A request past that waits its turn, holding no connection, and is a 503 `busy` if its time runs out, which counts the wait. The count is this
-// process's and this call's: two processes, or two calls, take two.
+// Each request is one read-only transaction at repeatable read, so what it reads is of one moment, and has `within` in all, from waiting its turn to its
+// last statement. The routes take at most `connections` of the pool's connections at once, all of them together, 1 by default, so looking can't take the
+// connections the program's own routes need. A request past that waits its turn, holding no connection, and is a 503 `busy` if its time runs out, which
+// counts the wait. The count is this process's and this call's: two processes, or two calls, take two.
 //
 // Panics if the group has no guard before it, as when the guard comes after these routes, where it doesn't apply to them. `unguarded: true` says that's
 // meant, as for a listener only operators can reach, or one whose filter refuses those who may not look.
@@ -173,7 +173,7 @@ fn Reading.read<T>(self, work: fn(Db): Result<T, DbError>): Result<T, Busy | NoC
     slotted = true
     return self.pool().use(db => {
       connected = true
-      return db.transaction(readOnly: true, statementTimeout: self.within) { work(db) }
+      return db.transaction(isolation: .RepeatableRead, readOnly: true, statementTimeout: self.within) { work(db) }
     })
   })
   return match done {
