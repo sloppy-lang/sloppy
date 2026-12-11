@@ -25,6 +25,7 @@ schema sqlite {
   create table called (lower text, email text unique);
   create unique index called_email on called (lower(email));
   create table ignoring (a text, b text, unique (a, b), unique (a) on conflict ignore);
+  create table made (a int, b int generated always as (a * 2) unique);
   alter table w add constraint adult check (age >= 18);
   create table r (id integer primary key on conflict replace, a int, b int unique on conflict ignore, unique (id, a));
 }
@@ -60,11 +61,13 @@ let lowered = Db.sql { unique lowered (email) } // error: SQLite checks the inde
 let called = Db.sql { unique called (email) } // error: SQLite checks the index `called_email`, on an expression of (email), before it
 // Nor one behind a key with `on conflict ignore`, which leaves the row out.
 let ignoring = Db.sql { unique ignoring (a, b) } // error: which is `on conflict ignore`, and a row that breaks this one breaks that one too, so it's left out
+// A key on a generated column, which no statement's type has a violation of.
+let made = Db.sql { unique made (b) } // error: it's on generated columns only, which a statement never writes
 // A check behind one with the same expression is never said either.
 let sameCheck = Db.sql { check w adult } // error: an earlier check of the table, with no name, has the same expression
 // A key whose conflicts are settled is never a violation.
 let replaced = Db.sql { primary key r } // error: it's `on conflict ignore` or `on conflict replace`
 
 fn main() {
-  print("${noTable}${noKey}${primary}${wrongKind}${noName}${aux}${foreign}${checkByColumns}${checkByText}${twoCalledN2}${carried}${partialByName}${autoindex}${k5ab}${lowered}${called}${ignoring}${sameCheck}${replaced}")
+  print("${noTable}${noKey}${primary}${wrongKind}${noName}${aux}${foreign}${checkByColumns}${checkByText}${twoCalledN2}${carried}${partialByName}${autoindex}${k5ab}${lowered}${called}${ignoring}${made}${sameCheck}${replaced}")
 }

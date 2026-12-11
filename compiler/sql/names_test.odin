@@ -252,6 +252,10 @@ what_postgresql_names_can_be_relied_on :: proc(t: ^testing.T) {
 	names = pg_named(t, "create table k (email text unique deferrable); create unique index k_n on k (nullif(email, 'x'));", "k")
 	expect_doubt(t, names, "k_email_key", false)
 	testing.expect_value(t, overlapped(names, "k_email_key"), "k_n")
+	// A key on generated columns only is in no statement's type.
+	names = pg_named(t, "create table g (a int, b int generated always as (a * 2) stored unique, unique (a, b));", "g")
+	expect_doubt(t, names, "g_b_key", true)
+	expect_doubt(t, names, "g_a_b_key", false)
 	// A table another inherits keeps its keys, made before the `inherits` and after, and they're refused, as they aren't followed.
 	names = pg_named(t, "create table src (email text unique, name text); create table kid () inherits (src); alter table src add unique (email, name);", "src")
 	expect_doubt(t, names, "src_email_key", true)
@@ -353,6 +357,9 @@ what_sqlite_says_of_a_key :: proc(t: ^testing.T) {
 	for c in list do if c.text == "p2.id, p2.a" do testing.expectf(t, strings.contains(c.doubt, "on conflict ignore"), "%s: %q", c.text, c.doubt)
 	_, list = sqlite_named(t, "create table p14 (a text, b text, unique (a, b), unique (a) on conflict replace);", "p14")
 	for c in list do if c.text == "p14.a, p14.b" do testing.expectf(t, c.doubt == "", "%s: %q", c.text, c.doubt)
+	// A key on generated columns only is in no statement's type.
+	_, list = sqlite_named(t, "create table g (a int, b int generated always as (a * 2), c int generated always as (a + 1) stored, unique (b), unique (b, c), unique (a, b));", "g")
+	for c in list do if c.kind == .Unique do testing.expectf(t, (c.text != "g.a, g.b") == strings.contains(c.doubt, "generated"), "%s: %q", c.text, c.doubt)
 	// A key that's never said isn't one a guard should answer too.
 	_, list = sqlite_named(t, "create table p18 (a text, b text); create unique index p18_e on p18 (lower(a)); create unique index p18_ab on p18 (a, b); create unique index p18_e2 on p18 (lower(a), lower(b));", "p18")
 	for c in list do if c.text == "index 'p18_e'" do for j in c.overlaps do testing.expectf(t, list[j].text != "p18.a, p18.b", "%s lists %s", c.text, list[j].text)

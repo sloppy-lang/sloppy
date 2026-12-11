@@ -355,6 +355,23 @@ mark_covered :: proc(list: []Named_Constraint, table, engine: string) {
 	}
 }
 
+// A key on generated columns only: a statement never writes one, so none has a `UniqueViolation` for it in its type, though writing the
+// columns they're made from can break it.
+mark_generated :: proc(list: []Named_Constraint, generated: []string) {
+	for &c in list {
+		if c.kind != .Unique && c.kind != .Primary_Key || c.expression || len(c.columns) == 0 || c.doubt != "" do continue
+		all := true
+		for column in c.columns {
+			hit := false
+			for name in generated do hit = hit || ascii_equal_fold(name, column)
+			all = all && hit
+		}
+		if !all do continue
+		c.doubt = "it's on generated columns only, which a statement never writes, so no statement's type has a `UniqueViolation` for it and a guard on it never runs: a row that breaks it comes as a `DbError` with the state `23505`"
+		c.help = "Match `Err(e: DbError)` with `e.state == \"23505\"` where the columns it's made from are written, or make the key on those columns in a migration."
+	}
+}
+
 ascii_equal_fold :: proc(a, b: string) -> bool {
 	if len(a) != len(b) do return false
 	for i in 0 ..< len(a) {
@@ -461,5 +478,8 @@ pg_constraints :: proc(cat: ^Catalog, r: ^Relation) -> []Named_Constraint {
 		}
 	}
 	mark_covered(out[:], table, "PostgreSQL")
+	generated := make([dynamic]string, context.temp_allocator)
+	for column in r.columns do if column.generated do append(&generated, column.name)
+	mark_generated(out[:], generated[:])
 	return out[:]
 }
