@@ -13,7 +13,7 @@ fn run(): Result<void, DbError> {
   try db.migrate()
   try store.install(db)
   try queue.install(db)
-  print((try peek.applied(db)).join(", ")) // expect: (program) 1, std/queue 1, std/queue 2, std/queue 3, std/queue 4, store 1, store 2
+  print((try peek.applied(db)).join(", ")) // expect: (program) 1, std/queue 1, std/queue 2, std/queue 3, std/queue 4, std/queue 5, store 1, store 2
 
   // Again changes nothing, where `create table` would fail if it ran twice.
   try db.migrate()

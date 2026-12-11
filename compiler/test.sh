@@ -93,12 +93,12 @@ step() { # what to call it, then what to run
 	fi
 	chose "$name" || return 0
 	shift
-	log="build/steps/${name// /_}.log"
+	log="build/steps/${name//[ \/]/_}.log"
 	# bash reads a script as it runs it, so a script that doesn't parse runs up to the mistake and can end as if all was well.
 	if [[ $1 == *.sh ]] && ! bash -n "$1" >"$log" 2>&1; then
 		code=1
 	else
-		SLOPPY_TEST_EVENTS="$PWD/build/steps/${name// /_}.events" "$@" >"$log" 2>&1
+		SLOPPY_TEST_EVENTS="$PWD/build/steps/${name//[ \/]/_}.events" "$@" >"$log" 2>&1
 		code=$?
 	fi
 	printf '%5ds  %s\t%s\n' $((SECONDS - started)) "$name" "$code" >>build/steps/report
@@ -623,11 +623,11 @@ odin_events build/steps/compiler.json build/steps/compiler.events
 odin_events build/steps/SQL_analyzer.json build/steps/SQL_analyzer.events
 while IFS=$'\t' read -r line code; do
 	name=${line#*s  }
-	events="build/steps/${name// /_}.events"
+	events="build/steps/${name//[ \/]/_}.events"
 	printf 'package\t%s\n' "$name"
 	[ -f "$events" ] && cat "$events"
 	if [ "$code" -ne 0 ] && [ "$code" -ne 77 ] && ! grep -qs $'^test\tfail\t' "$events"; then
-		printf 'test\tfail\t%s: exit code %s\t0\tsee build/steps/%s.log\n' "$name" "$code" "${name// /_}"
+		printf 'test\tfail\t%s: exit code %s\t0\tsee build/steps/%s.log\n' "$name" "$code" "${name//[ \/]/_}"
 	elif [ ! -s "$events" ]; then
 		[ "$code" -eq 77 ] && printf 'test\tskip\t%s\t0\t\n' "$name"
 		[ "$code" -eq 0 ] && printf 'test\tpass\t%s\t0\t\n' "$name"
@@ -636,7 +636,7 @@ done <build/steps/report >build/steps/all.events
 build/sloppy test --report junit:build/test-results/junit.xml --events build/steps/all.events
 # What failed, in full, apart from the compiler's tests, whose output was shown as they ran.
 for f in "${failed[@]}"; do
-	log="build/steps/${f// /_}.log"
+	log="build/steps/${f//[ \/]/_}.log"
 	[ -f "$log" ] && [ "$f" != compiler ] && { echo; echo "== $f"; tail -60 "$log"; }
 done
 
