@@ -258,6 +258,9 @@ Named_Constraint :: struct {
 	ignored:    bool, // SQLite: `on conflict ignore`, so a row that breaks it is left out, and breaks no key checked after
 	collations: []string, // SQLite: each column's collation, which decides which rows are the same in it; nil where that's bytes
 	null_free:  bool, // a key on an expression: it's never NULL, and the same, for rows the same in the columns it reads, none of them NULL
+	// A key on generated columns, which is a key on their expressions: `reads` is the columns those read, and its other columns, or nil if
+	// that isn't known, and `null_free` is as for an expression.
+	generated:  bool,
 	deferrable: bool, // PostgreSQL: checked when the statement's done, after every key that isn't
 	// Keys a row that breaks this one can break too and be checked before it, or may be, so that the violation is theirs: by index in the
 	// list. For the lint, which asks a guard to answer those too.
@@ -285,7 +288,7 @@ mark_covered :: proc(list: []Named_Constraint, table, engine: string) {
 	is_key :: proc(c: Named_Constraint) -> bool {return c.kind == .Unique || c.kind == .Primary_Key}
 	// The columns a key's rows are told apart by, or nil when that's an expression's of which nothing is known.
 	read :: proc(c: Named_Constraint) -> ([]string, bool) {
-		if c.expression do return c.reads, c.reads != nil
+		if c.expression || c.generated do return c.reads, c.reads != nil
 		return c.columns, true
 	}
 	postgres := engine == "PostgreSQL"
@@ -303,7 +306,7 @@ mark_covered :: proc(list: []Named_Constraint, table, engine: string) {
 			for name, i in c.columns do if ascii_equal_fold(name, column) && i < len(c.collations) do return c.collations[i]
 			return "BINARY"
 		}
-		if earlier.expression {
+		if earlier.expression || earlier.generated {
 			if earlier.reads == nil || !earlier.null_free || !within(earlier.reads, later.columns) do return false
 			for column in earlier.reads do if collation(later, column) != "BINARY" do return false
 			return true
@@ -325,6 +328,7 @@ mark_covered :: proc(list: []Named_Constraint, table, engine: string) {
 			// doesn't cover one they do.
 			if !certain || earlier.partial || !nests(earlier, later) || !earlier.nulls_not_distinct && later.nulls_not_distinct do continue
 			said := earlier.expression ? fmt.tprintf("the index `%s`, on an expression of (%s),", earlier.name, strings.join(earlier.reads, ", ")) : fmt.tprintf("the key on (%s)", strings.join(earlier.columns, ", "))
+			if earlier.generated do said = fmt.tprintf("the key on (%s), generated from (%s),", strings.join(earlier.columns, ", "), strings.join(earlier.reads, ", "))
 			if earlier.ignored {
 				later.doubt = fmt.aprintf("%s checks %s before it, which is `on conflict ignore`, and a row that breaks this one breaks that one too, so it's left out and the statement is `Ok`: this one's never a violation", engine, said)
 				later.help = "Match on what the statement returns, or make the table again in a migration, without `on conflict ignore` or without this key."
@@ -412,6 +416,25 @@ pg_constraints :: proc(cat: ^Catalog, r: ^Relation) -> []Named_Constraint {
 		c := Named_Constraint{kind = key.primary ? .Primary_Key : .Unique, name = key.name, declared = key.named, columns = key.columns, text = key.name, index_only = key.index_only, made = key.made, checked = checked, nulls_not_distinct = key.nulls_not_distinct, columns_exact = true, deferrable = key.deferrable}
 		if key.doubt != "" do c.doubt, c.help = key.doubt, rename_help(table, key.name, key.index_only)
 		if key.deferred do c.doubt, c.help = DEFERRED, "Answer it where the transaction commits, or make the key not deferrable: in a migration, drop it and add it again without `deferrable`."
+		// On generated columns, it's a key on their expressions.
+		for name in key.columns do if column := find_column(r, name); column != nil && column.generated do c.generated = true
+		if c.generated {
+			reads := make([dynamic]string)
+			c.null_free = true
+			for name in key.columns {
+				column := find_column(r, name)
+				from := column != nil && column.generated ? column.generated_reads : []string{name}
+				if column != nil && column.generated && !column.generated_null_free do c.null_free = false
+				for each in from {
+					if !slice.contains(reads[:], each) do append(&reads, each)
+					read := find_column(r, each)
+					if read == nil || read.generated || !exact_type(read.type) || !type_followed(cat, read) do c.null_free = false
+				}
+			}
+			c.reads = reads[:]
+			// One that reads another generated column reads what that reads, which isn't followed here.
+			for each in reads do if read := find_column(r, each); read != nil && read.generated do c.reads, c.null_free = nil, false
+		}
 		whole(r, &c)
 		append(&out, c)
 	}
@@ -426,6 +449,8 @@ pg_constraints :: proc(cat: ^Catalog, r: ^Relation) -> []Named_Constraint {
 			// The columns the expression reads, when it reads any.
 			if len(key.columns) > 0 do c.reads = key.columns
 			c.null_free = key.null_free
+			// A type set before what the catalog doesn't follow may be another now.
+			for name in c.reads do if column := find_column(r, name); column == nil || !type_followed(cat, column) do c.null_free = false
 		}
 		c.deferrable = key.deferrable
 		c.columns_exact = c.partial

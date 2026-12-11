@@ -986,6 +986,56 @@ sqlite_unquoted :: proc(name: string) -> string {
 	return name
 }
 
+// A name in double quotes, as SQL writes one that could be anything.
+@(private = "file")
+sqlite_quoted_name :: proc(name: string) -> string {
+	inner, _ := strings.replace_all(name, `"`, `""`, context.temp_allocator)
+	return fmt.tprintf(`"%s"`, inner)
+}
+
+// A generated column's expression in its `create table`, brackets and all, as `(lower(email))`: what follows `as` in the column's
+// definition. "" if it isn't found there.
+@(private = "file")
+generated_expression :: proc(statement, column: string) -> string {
+	tokens := sqlite_tokens(statement)
+	depth := 0
+	starts := true // the next token starts a definition: after the table's `(`, and after a comma between definitions
+	mine := false
+	for t, i in tokens {
+		switch t.text {
+		case "(":
+			depth += 1
+			if depth == 1 {
+				starts = true
+				continue
+			}
+		case ")":
+			depth -= 1
+			if depth == 0 do return ""
+		case ",":
+			if depth == 1 {
+				starts, mine = true, false
+				continue
+			}
+		}
+		if depth < 1 do continue
+		if starts {
+			starts = false
+			mine = t.word && ascii_equal_fold(sqlite_unquoted(t.text), column)
+			continue
+		}
+		if !mine || depth != 1 || !t.word || !strings.equal_fold(t.text, "as") || i + 1 >= len(tokens) || tokens[i + 1].text != "(" do continue
+		inner := 0
+		for j in i + 1 ..< len(tokens) {
+			if tokens[j].text == "(" do inner += 1
+			if tokens[j].text == ")" do inner -= 1
+			if inner == 0 do return statement[tokens[i + 1].at:tokens[j].at + 1]
+		}
+		return ""
+	}
+	return ""
+}
+
 @(private = "file")
 sqlite_tokens :: proc(text: string) -> []Sqlite_Token {
 	out := make([dynamic]Sqlite_Token, context.temp_allocator)
@@ -1240,6 +1290,14 @@ sqlite_constraints :: proc(s: ^Sqlite, table: string) -> (raw: string, out: []Na
 		none := type == "" || strings.contains(type, "BLOB") && !strings.contains(type, "INT") && !strings.contains(type, "CHAR") && !strings.contains(type, "CLOB") && !strings.contains(type, "TEXT")
 		if !none do append(&exact_columns, cell(info, 0))
 	}
+	// Each generated column's expression as the table's `create table` writes it, in its brackets: a key on it is a key on that.
+	generated := make(map[string]string, context.temp_allocator)
+	made_names := make([dynamic]string, context.temp_allocator)
+	made := query_rows(s, fmt.tprintf("select name from pragma_table_xinfo(%s) where hidden in (2, 3)", quoted))
+	for next_row(made) {
+		generated[strings.to_lower(cell(made, 0), context.temp_allocator)] = generated_expression(statement, cell(made, 0))
+		append(&made_names, cell(made, 0))
+	}
 	// The table's columns an index's expression reads: the names among its words inside the brackets after `on <table>`, but a function's,
 	// which a `(` follows, and a collation's. And whether the expression is certainly the same, and not NULL, for two rows the same in
 	// them and with none of them NULL: made only of them, literals, `||`, `+`, `-`, `*` and SQLite's functions that keep a NULL out, as
@@ -1310,6 +1368,28 @@ sqlite_constraints :: proc(s: ^Sqlite, table: string) -> (raw: string, out: []Na
 		}
 		if !c.expression do c.columns, c.collations = columns[:], collations_of(s, index)
 		else do c.reads, c.null_free = index_reads(index_sql, table_columns[:], exact_columns[:])
+		// On generated columns, it's a key on their expressions, beside its other columns.
+		if !c.expression {
+			parts := make([dynamic]string, context.temp_allocator)
+			known := true
+			for column in columns {
+				if made, is_made := generated[strings.to_lower(column, context.temp_allocator)]; is_made {
+					c.generated = true
+					known = known && made != ""
+					append(&parts, made)
+				} else {
+					append(&parts, sqlite_quoted_name(column))
+				}
+			}
+			if c.generated && known {
+				every := make([dynamic]string, context.temp_allocator)
+				append(&every, ..table_columns[:])
+				for name in made_names do append(&every, name)
+				c.reads, c.null_free = index_reads(fmt.tprintf("(%s)", strings.join(parts[:], ", ", context.temp_allocator)), every[:], exact_columns[:])
+				// One that reads another generated column reads what that reads, which isn't followed here.
+				for name in c.reads do if strings.to_lower(name, context.temp_allocator) in generated do c.reads, c.null_free = nil, false
+			}
+		}
 		c.text = key_text(raw, columns[:], c.expression, index)
 		if origin == "c" {
 			c.declared, c.statement = true, index_sql

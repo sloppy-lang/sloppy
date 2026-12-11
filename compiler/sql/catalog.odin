@@ -66,6 +66,10 @@ Column :: struct {
 	written_default: string, // SQLite: the default as the schema writes it, as `CURRENT_TIMESTAMP`, or ""
 	instant_text:    bool, // SQLite: a `column` line reads it as an `Instant`, which is kept as RFC 3339 text
 	generated:   bool,
+	// PostgreSQL: a generated column's expression, as the columns it reads and whether it's never NULL where they aren't, as an index's
+	// expression is asked in names.odin.
+	generated_reads:     []string,
+	generated_null_free: bool,
 	origin:      string, // a view's column: the table column it passes through
 	hidden:      bool, // can be named, but `*` leaves it out, like FTS5's `rank`
 	shape:       ^Json_Shape, // a view's column of JSON its query builds

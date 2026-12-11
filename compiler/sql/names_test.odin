@@ -448,3 +448,58 @@ what_sqlite_says_of_a_key :: proc(t: ^testing.T) {
 	for c in list do if c.kind == .Foreign_Key do testing.expect(t, c.doubt != "")
 }
 
+// A key on generated columns is a key on their expressions: one never NULL of another key's columns, compared as they are, covers that key
+// where it's checked first, and overlaps it where that isn't certain (G1).
+@(test)
+a_key_on_generated_columns_is_one_on_their_expressions :: proc(t: ^testing.T) {
+	for stored in ([]string{" stored", ""}) {
+		schema := fmt.tprintf("create table s1 (id integer primary key, email text unique, email_lower text generated always as (lower(email))%s unique);", stored)
+		_, list := sqlite_named(t, schema, "s1")
+		for c in list do if c.text == "s1.email" do testing.expectf(t, c.covered_by != "" && strings.contains(c.doubt, "generated from (email)"), "%q %s: %q", stored, c.text, c.doubt)
+		// Broken for real: the same email is the generated key's violation.
+		testing.expect_value(t, sqlite_says(t, schema, {"insert into s1 (email) values ('x')", "insert into s1 (email) values ('x')"}), "UNIQUE constraint failed: s1.email_lower")
+		// One that can be NULL where the column isn't, or on a column with no type, overlaps it.
+		_, list = sqlite_named(t, fmt.tprintf("create table s2 (id integer primary key, email text unique, e text generated always as (nullif(email, 'x'))%s unique);", stored), "s2")
+		for c in list do if c.text == "s2.email" do testing.expectf(t, c.doubt == "" && len(c.overlaps) == 1, "%q %s: %q %v", stored, c.text, c.doubt, c.overlaps)
+		schema = fmt.tprintf("create table s3 (id integer primary key, email unique, e text generated always as (lower(email))%s unique);", stored)
+		_, list = sqlite_named(t, schema, "s3")
+		for c in list do if c.text == "s3.email" do testing.expectf(t, c.doubt == "" && len(c.overlaps) == 1, "%q %s: %q %v", stored, c.text, c.doubt, c.overlaps)
+		testing.expect_value(t, sqlite_says(t, schema, {"insert into s3 (email) values (1)", "insert into s3 (email) values (1.0)"}), "UNIQUE constraint failed: s3.email")
+		// The generated key alone, checked first, and one on a column it doesn't read, are named as before (T1).
+		_, list = sqlite_named(t, fmt.tprintf("create table made (id integer primary key, a text, b text generated always as (lower(a))%s unique);", stored), "made")
+		for c in list do if c.kind == .Unique do testing.expectf(t, c.doubt == "" && len(c.overlaps) == 0, "%q %s: %q %v", stored, c.text, c.doubt, c.overlaps)
+		// One generated from another generated column reads what that reads, which isn't followed: it overlaps every key.
+		_, list = sqlite_named(t, fmt.tprintf("create table s5 (id integer primary key, email text unique, b text generated always as (lower(email))%s, c text generated always as (upper(b))%s unique);", stored, stored), "s5")
+		for c in list do if c.text == "s5.email" do testing.expectf(t, c.doubt == "" && len(c.overlaps) == 1, "%q %s: %q %v", stored, c.text, c.doubt, c.overlaps)
+		_, list = sqlite_named(t, fmt.tprintf("create table s4 (id integer primary key, email text unique, name text, e text generated always as (lower(name))%s unique);", stored), "s4")
+		for c in list do if c.kind == .Unique do testing.expectf(t, c.doubt == "" && len(c.overlaps) == 0, "%q %s: %q %v", stored, c.text, c.doubt, c.overlaps)
+	}
+	// PostgreSQL: checked first when the other is deferrable, which it's covered by; in an order that isn't certain, overlapping.
+	names := pg_named(t, "create table s1 (email text unique deferrable, email_lower text generated always as (lower(email)) stored unique);", "s1")
+	expect_doubt(t, names, "s1_email_key", true)
+	testing.expect_value(t, names["s1_email_key"].covered_by, "s1_email_lower_key")
+	names = pg_named(t, "create table s1 (email text unique, email_lower text generated always as (lower(email)) stored unique);", "s1")
+	expect_doubt(t, names, "s1_email_key", false)
+	testing.expect_value(t, overlapped(names, "s1_email_key"), "s1_email_lower_key")
+	testing.expect_value(t, overlapped(names, "s1_email_lower_key"), "s1_email_key")
+	names = pg_named(t, "create table s1 (email text unique deferrable, e text generated always as (nullif(email, 'x')) stored unique);", "s1")
+	expect_doubt(t, names, "s1_email_key", false)
+	testing.expect_value(t, overlapped(names, "s1_email_key"), "s1_e_key")
+	names = pg_named(t, "create table s5 (email text unique deferrable, b text generated always as (lower(email)) stored, c text generated always as (upper(b)) stored unique);", "s5")
+	expect_doubt(t, names, "s5_email_key", false)
+	testing.expect_value(t, overlapped(names, "s5_email_key"), "s5_c_key")
+	// `set expression` gives it another, and `drop expression` makes it a column as any other.
+	names = pg_named(t, "create table s1 (email text unique deferrable, email_lower text generated always as (lower(email)) stored unique); alter table s1 alter column email_lower set expression as (nullif(email, 'x'));", "s1")
+	expect_doubt(t, names, "s1_email_key", false)
+	testing.expect_value(t, overlapped(names, "s1_email_key"), "s1_email_lower_key")
+	names = pg_named(t, "create table s1 (email text, email_lower text generated always as (nullif(email, 'x')) stored unique, unique (email) deferrable); alter table s1 alter column email_lower set expression as (lower(email));", "s1")
+	expect_doubt(t, names, "s1_email_key", true)
+	names = pg_named(t, "create table s1 (email text unique deferrable, email_lower text generated always as (lower(email)) stored unique); alter table s1 alter column email_lower drop expression;", "s1")
+	expect_doubt(t, names, "s1_email_key", false)
+	testing.expect_value(t, overlapped(names, "s1_email_key"), "")
+	// A type the catalog doesn't follow past a `do` block may be one whose same isn't the same text.
+	names = pg_named(t, "create table s1 (email text unique deferrable, email_lower text generated always as (lower(email)) stored unique); do $$ begin end $$;", "s1")
+	expect_doubt(t, names, "s1_email_key", false)
+	names = pg_named(t, "create table k (email text unique deferrable); create unique index k_lower on k (lower(email)); do $$ begin end $$;", "k")
+	expect_doubt(t, names, "k_email_key", false)
+}

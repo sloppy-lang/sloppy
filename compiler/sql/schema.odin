@@ -257,6 +257,7 @@ create_table :: proc(cat: ^Catalog, body: json.Value, errors: ^[dynamic]Error) {
 					// LIKE keeps NOT NULL only, unless told to take defaults and so on.
 					copy.has_default = false
 					copy.generated = false
+					copy.generated_reads = nil
 					append(&r.columns, copy)
 				}
 			}
@@ -413,7 +414,12 @@ add_constraint :: proc(cat: ^Catalog, r: ^Relation, constraint: json.Value, on_c
 			column.not_null = true
 		}
 	case "CONSTR_GENERATED":
-		if column != nil do column.generated = true
+		if column != nil {
+			column.generated = true
+			expr := field(constraint, "raw_expr")
+			column.generated_reads = expression_reads(expr)
+			column.generated_null_free = never_null(cat, expr)
+		}
 	case "CONSTR_PRIMARY":
 		for name in key_columns {
 			if c := find_column(r, name); c != nil do c.not_null = true
@@ -555,6 +561,13 @@ alter_table :: proc(cat: ^Catalog, body: json.Value, errors: ^[dynamic]Error) {
 			if _, column_def := node(definition); column_def != nil do add_column_def(cat, r, column_def, &pending)
 		case "AT_DropColumn":
 			remove_column(cat, r, name)
+		case "AT_SetExpression":
+			if column := find_column(r, name); column != nil && column.generated {
+				column.generated_reads = expression_reads(definition)
+				column.generated_null_free = never_null(cat, definition)
+			}
+		case "AT_DropExpression":
+			if column := find_column(r, name); column != nil do column.generated, column.generated_reads = false, nil
 		case "AT_AlterColumnType":
 			if column := find_column(r, name); column != nil {
 				_, column_def := node(definition)
@@ -810,6 +823,28 @@ columns_in_index :: proc(body: json.Value) -> []string {
 	}
 	walk(field(body, "indexParams"), &found)
 	walk(field(body, "whereClause"), &found)
+	return found[:]
+}
+
+// The columns an expression reads, each once.
+@(private = "file")
+expression_reads :: proc(expr: json.Value) -> []string {
+	found := make([dynamic]string)
+	walk :: proc(v: json.Value, found: ^[dynamic]string) {
+		#partial switch x in v {
+		case json.Array:
+			for item in x do walk(item, found)
+		case json.Object:
+			for key, value in x {
+				if key == "ColumnRef" {
+					names := names_of(field(value, "fields"))
+					if len(names) > 0 && !slice.contains(found[:], names[len(names) - 1]) do append(found, names[len(names) - 1])
+				}
+				walk(value, found)
+			}
+		}
+	}
+	walk(expr, &found)
 	return found[:]
 }
 
