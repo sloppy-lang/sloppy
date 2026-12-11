@@ -768,6 +768,11 @@ create_index :: proc(cat: ^Catalog, body: json.Value, errors: ^[dynamic]Error) {
 	else {
 		other := key
 		other.columns = columns_in_index(body)
+		other.null_free = true
+		for item in as_list(field(body, "indexParams")) {
+			_, element := node(item)
+			if text_of(element, "name") == "" && !never_null(field(element, "expr")) do other.null_free = false
+		}
 		append(&r.other_unique, other)
 	}
 	if on_columns && partial do append(&r.partial_keys, key)
@@ -806,6 +811,33 @@ columns_in_index :: proc(body: json.Value) -> []string {
 	walk(field(body, "indexParams"), &found)
 	walk(field(body, "whereClause"), &found)
 	return found[:]
+}
+
+// Whether an expression is never NULL where none of the columns it reads is: columns, literals, `||`, `+`, `-`, `*`, casts, and functions that
+// keep a NULL out, as `lower`. `nullif`, `->`, `/` and a `case` can each make one, and so can what isn't known.
+@(private = "file")
+never_null :: proc(v: json.Value) -> bool {
+	KEEP_NULL_OUT :: []string{"lower", "upper", "btrim", "ltrim", "rtrim", "abs", "length", "char_length", "octet_length", "md5", "concat"}
+	kind, body := node(v)
+	switch kind {
+	case "ColumnRef":
+		return true
+	case "A_Const":
+		return !flag_of(body, "isnull")
+	case "TypeCast", "CollateClause":
+		return never_null(field(body, "arg"))
+	case "CoalesceExpr":
+		for arg in as_list(field(body, "args")) do if never_null(arg) do return true
+	case "A_Expr":
+		if text_of(body, "kind") != "AEXPR_OP" || !slice.contains([]string{"||", "+", "-", "*"}, oper_name(field(body, "name"))) do return false
+		return (!has(body, "lexpr") || never_null(field(body, "lexpr"))) && never_null(field(body, "rexpr"))
+	case "FuncCall":
+		_, name := last_name(field(body, "funcname"))
+		if !slice.contains(KEEP_NULL_OUT, name) do return false
+		for arg in as_list(field(body, "args")) do if !never_null(arg) do return false
+		return true
+	}
+	return false
 }
 
 @(private = "file")

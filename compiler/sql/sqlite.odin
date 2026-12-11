@@ -962,6 +962,7 @@ Sqlite_Declared :: struct {
 	text:    string, // a check's expression as written, without the space around it
 	at:      int, // where it starts in the statement
 	resolved: bool, // a key with `on conflict ignore` or `replace`, whose conflicts are settled and never a violation
+	ignored:  bool, // `on conflict ignore`: a row that breaks it is left out
 }
 
 @(private = "file")
@@ -1128,6 +1129,7 @@ sqlite_declared :: proc(statement: string) -> []Sqlite_Declared {
 				for k < item_end && (is(tokens[k], "asc") || is(tokens[k], "desc") || is(tokens[k], "autoincrement") || is(tokens[k], "on") && k + 2 < item_end && is(tokens[k + 1], "conflict")) {
 					if is(tokens[k], "on") {
 						d.resolved = is(tokens[k + 2], "ignore") || is(tokens[k + 2], "replace")
+						d.ignored = is(tokens[k + 2], "ignore")
 						k += 3
 					} else do k += 1
 				}
@@ -1230,28 +1232,57 @@ sqlite_constraints :: proc(s: ^Sqlite, table: string) -> (raw: string, out: []Na
 	table_columns := make([dynamic]string, context.temp_allocator)
 	info := query_rows(s, fmt.tprintf("select name from pragma_table_info(%s) order by cid", quoted))
 	for next_row(info) do append(&table_columns, cell(info, 0))
-	// The table's columns an index's expression reads: the names among its words inside the brackets after `on <table>`.
-	index_reads :: proc(index_sql: string, columns: []string) -> []string {
+	// The table's columns an index's expression reads: the names among its words inside the brackets after `on <table>`, but a function's,
+	// which a `(` follows, and a collation's. And whether the expression is certainly not NULL where none of them is: made only of them,
+	// literals, `||`, `+`, `-`, `*` and functions that keep a NULL out, as `lower`. `nullif`, `date`, `->` and `/` can each make one.
+	index_reads :: proc(index_sql: string, columns: []string) -> (reads: []string, null_free: bool) {
+		KEEP_NULL_OUT :: []string{"lower", "upper", "trim", "ltrim", "rtrim", "abs", "length", "hex", "coalesce", "ifnull"}
 		tokens := sqlite_tokens(index_sql)
 		open := -1
 		for t, i in tokens do if t.text == "(" {
 			open = i
 			break
 		}
-		if open < 0 do return nil
-		reads := make([dynamic]string)
+		if open < 0 do return nil, false
+		out := make([dynamic]string)
+		null_free = true
 		depth := 0
-		for t in tokens[open:] {
+		for i := open; i < len(tokens); i += 1 {
+			t := tokens[i]
 			if t.text == "(" do depth += 1
 			if t.text == ")" {
 				depth -= 1
 				if depth == 0 do break
 			}
-			if !t.word do continue
+			if !t.word {
+				if !(len(t.text) > 1 && t.text[0] == '\'' || slice.contains([]string{"(", ")", ",", "|", "+", "-", "*"}, t.text)) do null_free = false
+				continue
+			}
+			if i + 1 < len(tokens) && tokens[i + 1].text == "(" {
+				if !slice.contains(KEEP_NULL_OUT, strings.to_lower(t.text, context.temp_allocator)) do null_free = false
+				continue
+			}
+			if strings.equal_fold(t.text, "collate") {
+				i += 1
+				continue
+			}
+			if t.text[0] >= '0' && t.text[0] <= '9' do continue
 			word := sqlite_unquoted(t.text)
-			for column in columns do if strings.equal_fold(column, word) && !slice.contains(reads[:], column) do append(&reads, column)
+			hit := false
+			for column in columns do if strings.equal_fold(column, word) {
+				hit = true
+				if !slice.contains(out[:], column) do append(&out, column)
+			}
+			if !hit do null_free = false
 		}
-		return reads[:]
+		return out[:], null_free
+	}
+	// Each column's collation in an index, which decides which rows it takes as the same.
+	collations_of :: proc(s: ^Sqlite, index: string) -> []string {
+		out := make([dynamic]string)
+		rows := query_rows(s, fmt.tprintf("select coll from pragma_index_xinfo(%s) where key = 1 order by seqno", sql_quoted(index)))
+		for next_row(rows) do append(&out, strings.to_upper(cell(rows, 0)))
+		return out[:]
 	}
 	// In the order SQLite checks them for each row it writes, which is `seq`'s.
 	indexes := query_rows(s, fmt.tprintf("select l.name, l.origin, l.partial, coalesce(m.sql, ''), l.seq from pragma_index_list(%s) as l left join sqlite_schema as m on m.type = 'index' and m.name = l.name where l.\"unique\" = 1 order by l.seq", quoted))
@@ -1266,8 +1297,8 @@ sqlite_constraints :: proc(s: ^Sqlite, table: string) -> (raw: string, out: []Na
 			else if cell_int(parts, 0) == -1 do append(&columns, "rowid")
 			else do append(&columns, cell(parts, 1))
 		}
-		if !c.expression do c.columns = columns[:]
-		else do c.reads = index_reads(index_sql, table_columns[:])
+		if !c.expression do c.columns, c.collations = columns[:], collations_of(s, index)
+		else do c.reads, c.null_free = index_reads(index_sql, table_columns[:])
 		c.text = key_text(raw, columns[:], c.expression, index)
 		if origin == "c" {
 			c.declared, c.statement = true, index_sql
@@ -1275,7 +1306,7 @@ sqlite_constraints :: proc(s: ^Sqlite, table: string) -> (raw: string, out: []Na
 			c.statement = statement
 			if d, ok := declared_as(declared, c.kind, columns[:]); ok {
 				c.made.at = d.at
-				c.resolved = d.resolved
+				c.resolved, c.ignored = d.resolved, d.ignored
 				if d.name != "" do c.name, c.declared = d.name, true
 			}
 		}
@@ -1291,11 +1322,12 @@ sqlite_constraints :: proc(s: ^Sqlite, table: string) -> (raw: string, out: []Na
 			c := Named_Constraint{kind = .Primary_Key, columns = pk[:], text = key_text(raw, pk[:], false, ""), statement = statement, checked = -1}
 			if d, ok := declared_as(declared, .Primary_Key, pk[:]); ok {
 				c.made.at = d.at
-				c.resolved = d.resolved
+				c.resolved, c.ignored = d.resolved, d.ignored
 				if d.name != "" do c.name, c.declared = d.name, true
 			}
-			// With `on conflict replace` it's checked after the indexes, and a row with its id replaces the one there.
-			if c.resolved do c.checked = last_checked + 1
+			// With `on conflict replace` it's checked after the indexes, and a row with its id replaces the one there. With `ignore` it's
+			// first, as any other, and a row with its id is left out.
+			if c.resolved && !c.ignored do c.checked = last_checked + 1
 			append(&list, c)
 		}
 	}

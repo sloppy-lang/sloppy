@@ -90,6 +90,7 @@ Key :: struct {
 	named: bool, // the schema gave it its name
 	made:  Made,
 	doubt: string, // why PostgreSQL's name for it can't be known when the program is built, or ""
+	null_free: bool, // PostgreSQL: a unique index on expressions, each never NULL where none of the columns it reads is
 }
 
 // Where a schema made a constraint, for a program that names it: the script `apply_schema` was given, and the offset of the words that made

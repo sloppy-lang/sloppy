@@ -255,6 +255,9 @@ Named_Constraint :: struct {
 	columns_exact: bool, // PostgreSQL: `columns` is what its catalog lists for it, which `db.migrate()` compares
 	reads:      []string, // a key on an expression: the columns the expression reads, or nil if that isn't known
 	resolved:   bool, // SQLite: `on conflict ignore` or `replace`, so a conflict is settled and never a violation
+	ignored:    bool, // SQLite: `on conflict ignore`, so a row that breaks it is left out, and breaks no key checked after
+	collations: []string, // SQLite: each column's collation, which decides which rows are the same in it; nil where that's bytes
+	null_free:  bool, // a key on an expression: it's never NULL where none of the columns it reads is
 	deferrable: bool, // PostgreSQL: checked when the statement's done, after every key that isn't
 	// Keys a row that breaks this one can break too and be checked before it, or may be, so that the violation is theirs: by index in the
 	// list. For the lint, which asks a guard to answer those too.
@@ -293,23 +296,46 @@ mark_covered :: proc(list: []Named_Constraint, table, engine: string) {
 		}
 		return a.checked < b.checked, a.checked < b.checked
 	}
+	// Whether every two rows `later` takes as the same, `earlier` does too: its columns are among `later`'s, each with the same collation or
+	// `later`'s bytes, or it's an expression that's never NULL of columns among `later`'s, compared as bytes there.
+	nests :: proc(earlier, later: Named_Constraint) -> bool {
+		collation :: proc(c: Named_Constraint, column: string) -> string {
+			for name, i in c.columns do if ascii_equal_fold(name, column) && i < len(c.collations) do return c.collations[i]
+			return "BINARY"
+		}
+		if earlier.expression {
+			if earlier.reads == nil || !earlier.null_free || !within(earlier.reads, later.columns) do return false
+			for column in earlier.reads do if collation(later, column) != "BINARY" do return false
+			return true
+		}
+		if !within(earlier.columns, later.columns) do return false
+		for column in earlier.columns {
+			if theirs := collation(later, column); theirs != "BINARY" && theirs != collation(earlier, column) do return false
+		}
+		return true
+	}
 	for &later in list {
 		if !is_key(later) || later.resolved do continue
 		for earlier in list {
-			if !is_key(earlier) || earlier.resolved || earlier.text == later.text do continue
+			// One with `on conflict replace` settles a row after the others are checked; one with `ignore` leaves the row out when it's
+			// checked first, which is a statement that's `Ok`.
+			if !is_key(earlier) || earlier.resolved && !earlier.ignored || earlier.text == later.text do continue
 			certain, _ := first(earlier, later, postgres)
 			// Never broken alone: said rather than any other doubt, as it's why a guard on it would never match. A key that NULLs don't break
 			// doesn't cover one they do.
-			// An index on an expression of some of this key's columns covers it too: rows the same in those are the same in the expression.
-			reads, known := read(earlier)
-			if !certain || earlier.partial || !known || !within(reads, later.columns) || !earlier.nulls_not_distinct && later.nulls_not_distinct do continue
-			said := earlier.expression ? fmt.tprintf("the index `%s`, on an expression of (%s),", earlier.name, strings.join(reads, ", ")) : fmt.tprintf("the key on (%s)", strings.join(earlier.columns, ", "))
-			later.doubt = fmt.aprintf("%s checks %s before it, and a row that breaks this one breaks that one too, so its violation, `%s`, is the one that comes", engine, said, earlier.text)
-			later.help = "Match the violation without comparing its `constraint`, or give the key it's beside a name of its own and compare with that."
-			if earlier.expression do later.help = fmt.aprintf("Compare with the index's violation instead, `%s`: a row that breaks either is said to break that one.", earlier.text)
-			else if earlier.doubt == "" {
-				later.help = fmt.aprintf("Name the key on (%s) instead, as `unique %s (%s)`: a violation of either is that one's.", strings.join(earlier.columns, ", "), table, strings.join(earlier.columns, ", "))
-				if earlier.kind == .Primary_Key do later.help = fmt.aprintf("Name the primary key instead, as `primary key %s`: a violation of either is that one's.", table)
+			if !certain || earlier.partial || !nests(earlier, later) || !earlier.nulls_not_distinct && later.nulls_not_distinct do continue
+			said := earlier.expression ? fmt.tprintf("the index `%s`, on an expression of (%s),", earlier.name, strings.join(earlier.reads, ", ")) : fmt.tprintf("the key on (%s)", strings.join(earlier.columns, ", "))
+			if earlier.ignored {
+				later.doubt = fmt.aprintf("%s checks %s before it, which is `on conflict ignore`, and a row that breaks this one breaks that one too, so it's left out and the statement is `Ok`: this one's never a violation", engine, said)
+				later.help = "Match on what the statement returns, or make the table again in a migration, without `on conflict ignore` or without this key."
+			} else {
+				later.doubt = fmt.aprintf("%s checks %s before it, and a row that breaks this one breaks that one too, so its violation, `%s`, is the one that comes", engine, said, earlier.text)
+				later.help = "Match the violation without comparing its `constraint`, or give the key it's beside a name of its own and compare with that."
+				if earlier.expression do later.help = fmt.aprintf("Compare with the index's violation instead, `%s`: a row that breaks either is said to break that one.", earlier.text)
+				else if earlier.doubt == "" {
+					later.help = fmt.aprintf("Name the key on (%s) instead, as `unique %s (%s)`: a violation of either is that one's.", strings.join(earlier.columns, ", "), table, strings.join(earlier.columns, ", "))
+					if earlier.kind == .Primary_Key do later.help = fmt.aprintf("Name the primary key instead, as `primary key %s`: a violation of either is that one's.", table)
+				}
 			}
 			later.covered_by = earlier.text
 			break
@@ -319,7 +345,7 @@ mark_covered :: proc(list: []Named_Constraint, table, engine: string) {
 		if !is_key(later) || later.resolved || later.covered_by != "" do continue
 		overlaps := make([dynamic]int)
 		for earlier, j in list {
-			if i == j || !is_key(earlier) || earlier.resolved || earlier.text == later.text do continue
+			if i == j || !is_key(earlier) || earlier.resolved || earlier.covered_by != "" || earlier.text == later.text do continue
 			if _, maybe := first(earlier, later, postgres); !maybe do continue
 			a, known_a := read(earlier)
 			b, known_b := read(later)
@@ -399,6 +425,7 @@ pg_constraints :: proc(cat: ^Catalog, r: ^Relation) -> []Named_Constraint {
 			c.expression = true
 			// The columns the expression reads, when it reads any.
 			if len(key.columns) > 0 do c.reads = key.columns
+			c.null_free = key.null_free
 		}
 		c.deferrable = key.deferrable
 		c.columns_exact = c.partial

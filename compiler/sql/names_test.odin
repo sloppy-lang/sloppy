@@ -245,6 +245,13 @@ what_postgresql_names_can_be_relied_on :: proc(t: ^testing.T) {
 	expect_doubt(t, names, "k_a_key", false)
 	testing.expect_value(t, overlapped(names, "k_a_key"), "k_a_b_key")
 	testing.expect_value(t, overlapped(names, "k_a_b_key"), "")
+	// An index on an expression of a deferrable key's columns covers it when the expression is never NULL where they aren't, and overlaps it
+	// when it can be.
+	names = pg_named(t, "create table k (email text unique deferrable); create unique index k_lower on k (lower(email));", "k")
+	expect_doubt(t, names, "k_email_key", true)
+	names = pg_named(t, "create table k (email text unique deferrable); create unique index k_n on k (nullif(email, 'x'));", "k")
+	expect_doubt(t, names, "k_email_key", false)
+	testing.expect_value(t, overlapped(names, "k_email_key"), "k_n")
 	// A table another inherits keeps its keys, made before the `inherits` and after, and they're refused, as they aren't followed.
 	names = pg_named(t, "create table src (email text unique, name text); create table kid () inherits (src); alter table src add unique (email, name);", "src")
 	expect_doubt(t, names, "src_email_key", true)
@@ -323,6 +330,32 @@ what_sqlite_says_of_a_key :: proc(t: ^testing.T) {
 	// One whose expression reads a column the key hasn't got covers nothing.
 	_, list = sqlite_named(t, "create table u (email text unique, name text); create unique index u_both on u (lower(email || name));", "u")
 	for c in list do if c.text == "u.email" do testing.expectf(t, c.doubt == "", "%s: %q", c.text, c.doubt)
+	// A function's name isn't a column, though the table has one called that (R2).
+	_, list = sqlite_named(t, "create table p5 (id integer primary key, lower text, email text unique); create unique index p5_l on p5 (lower(email));", "p5")
+	for c in list do if c.text == "p5.email" do testing.expectf(t, c.covered_by == "index 'p5_l'", "%s: %q", c.text, c.doubt)
+	// An expression that can be NULL where its columns aren't is the same for fewer rows, and the key is said for the others.
+	for index in ([]string{"nullif(a, 'x')", "date(a)", "a -> 'k'", "a / 2", "case when a > '' then a end"}) {
+		_, list = sqlite_named(t, fmt.tprintf("create table n (a text unique); create unique index n_e on n (%s);", index), "n")
+		for c in list do if c.text == "n.a" do testing.expectf(t, c.doubt == "" && len(c.overlaps) == 1, "%s beside %s: %q %v", c.text, index, c.doubt, c.overlaps)
+	}
+	// So is one on a column with another collation, and one whose columns the key compares in another.
+	_, list = sqlite_named(t, "create table n (a text collate nocase unique); create unique index n_e on n (a || '');", "n")
+	for c in list do if c.text == "n.a" do testing.expectf(t, c.doubt == "" && len(c.overlaps) == 1, "%s: %q", c.text, c.doubt)
+	_, list = sqlite_named(t, "create table p3 (a text, b text, unique (a collate nocase, b), unique (a));", "p3")
+	for c in list do if c.text == "p3.a, p3.b" do testing.expectf(t, c.doubt == "" && len(c.overlaps) == 1, "%s: %q", c.text, c.doubt)
+	_, list = sqlite_named(t, "create table p3 (a text, b text, unique (a, b), unique (a collate nocase));", "p3")
+	for c in list do if c.text == "p3.a, p3.b" do testing.expectf(t, c.covered_by == "p3.a", "%s: %q", c.text, c.doubt)
+	// A key behind one with `on conflict ignore` that's checked first is never a violation: the row is left out (R3). Behind `replace`
+	// it is, as that one's settled last.
+	_, list = sqlite_named(t, "create table p1 (a text, b text, unique (a, b), unique (a) on conflict ignore);", "p1")
+	for c in list do if c.text == "p1.a, p1.b" do testing.expectf(t, strings.contains(c.doubt, "on conflict ignore"), "%s: %q", c.text, c.doubt)
+	_, list = sqlite_named(t, "create table p2 (id integer primary key on conflict ignore, a text, unique (id, a));", "p2")
+	for c in list do if c.text == "p2.id, p2.a" do testing.expectf(t, strings.contains(c.doubt, "on conflict ignore"), "%s: %q", c.text, c.doubt)
+	_, list = sqlite_named(t, "create table p14 (a text, b text, unique (a, b), unique (a) on conflict replace);", "p14")
+	for c in list do if c.text == "p14.a, p14.b" do testing.expectf(t, c.doubt == "", "%s: %q", c.text, c.doubt)
+	// A key that's never said isn't one a guard should answer too.
+	_, list = sqlite_named(t, "create table p18 (a text, b text); create unique index p18_e on p18 (lower(a)); create unique index p18_ab on p18 (a, b); create unique index p18_e2 on p18 (lower(a), lower(b));", "p18")
+	for c in list do if c.text == "index 'p18_e'" do for j in c.overlaps do testing.expectf(t, list[j].text != "p18.a, p18.b", "%s lists %s", c.text, list[j].text)
 	// A later partial index on some of a key's columns.
 	_, list = sqlite_named(t, "create table v (a int, b int, unique (a, b)); create unique index live on v (a) where b > 0;", "v")
 	for c in list do if c.text == "v.a, v.b" do testing.expectf(t, c.doubt == "" && len(c.overlaps) == 1, "%s: %q %v", c.text, c.doubt, c.overlaps)
