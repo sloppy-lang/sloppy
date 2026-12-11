@@ -4,6 +4,7 @@ import std/decimal { Decimal }
 type Price(Decimal) where self.scale <= 2 && self >= 0
 type Line = { price: Decimal, qty: int } where self.price.scale <= 2
 type Rate(Decimal) where self.scale == 4
+type Zoom(scale: Decimal) where self.scale <= 2
 
 let CAP = 1.255
 
@@ -16,5 +17,7 @@ fn main() {
   let f = Rate(0.0150e1) // error: this isn't a valid `Rate`, which has to satisfy `self.scale == 4`
   let g = Rate(CAP) // error: this isn't a valid `Rate`, which has to satisfy `self.scale == 4`
   let h = Price(12)
-  print("${a.value} ${b.value} ${c.qty} ${d.qty} ${e.value} ${f.value} ${g.value} ${h.value}")
+  let i = Zoom(3.5) // error: this isn't a valid `Zoom`, which has to satisfy `self.scale <= 2`
+  let j = Zoom(1.255)
+  print("${a.value} ${b.value} ${c.qty} ${d.qty} ${e.value} ${f.value} ${g.value} ${h.value} ${i.scale} ${j.scale}")
 }

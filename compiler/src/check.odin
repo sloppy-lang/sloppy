@@ -13916,6 +13916,15 @@ rule_eval :: proc(e: ^Expr, self: ^Expr, fields: []Record_Field, in_rule: bool, 
 		if in_rule && v.name == "self" do return self != nil ? outside(self) : nil
 		if res, is_const := e.res.(Res_Const); is_const && res.binding.const_value != nil do return outside(res.binding.const_value)
 	case Field_Expr:
+		// What it holds, or a field, by name first: in `type Zoom(scale: Decimal)`, `self.scale` is the number, and not how many places it has.
+		base, is_ident := v.base.v.(Ident)
+		on_self := in_rule && is_ident && base.name == "self"
+		if on_self {
+			if is_held_name(rule, v.name) do return self != nil ? outside(self) : nil
+			for field in fields {
+				if field.name == v.name do return outside(field.value)
+			}
+		}
 		// `self.length >= 8` on a string: its length in bytes, as `.length` is everywhere. A record's own `length` field isn't a string here.
 		if v.name == "length" {
 			if text, is_text := rule_eval(v.base, self, fields, in_rule, rule).(string); is_text do return i64(len(text))
@@ -13924,13 +13933,7 @@ rule_eval :: proc(e: ^Expr, self: ^Expr, fields: []Record_Field, in_rule: bool, 
 		if v.name == "scale" {
 			if scale, known := decimal_literal_scale(rule_literal(v.base, self, fields, in_rule, rule)); known do return scale
 		}
-		if base, is_ident := v.base.v.(Ident); in_rule && is_ident && base.name == "self" {
-			if is_held_name(rule, v.name) do return self != nil ? outside(self) : nil
-			for field in fields {
-				if field.name == v.name do return outside(field.value)
-			}
-			return nil
-		}
+		if on_self do return nil
 		if res, is_const := e.res.(Res_Const); is_const && res.binding.const_value != nil do return outside(res.binding.const_value)
 	case Unary:
 		value := rule_eval(v.value, self, fields, in_rule, rule)
