@@ -87,6 +87,15 @@ fn main() {
   print(show(ask(memory, "/assets/app-3f2a.js", headers: [Header { name: "Accept-Encoding", value: "gzip, br;q=0.1" }]))) // expect: 200 text/javascript; charset=utf-8 | public, max-age=31536000, immutable | gzip | Accept-Encoding | 41
   print(show(ask(memory, "/assets/app-3f2a.js", headers: [Header { name: "Accept-Encoding", value: "identity, gzip;q=0.5" }]))) // expect: 200 text/javascript; charset=utf-8 | public, max-age=31536000, immutable | - | Accept-Encoding | 21
   print(show(ask(memory, "/assets/app-3f2a.js", headers: [Header { name: "Accept-Encoding", value: "br;q=0" }, Header { name: "Accept-Encoding", value: "gzip" }]))) // expect: 200 text/javascript; charset=utf-8 | public, max-age=31536000, immutable | gzip | Accept-Encoding | 41
+  // A weight the RFC's grammar doesn't have counts as 0, and one it has with three decimals is as written.
+  print(show(ask(memory, "/assets/app-3f2a.js", headers: [Header { name: "Accept-Encoding", value: "gzip;q=1.5, br;q=0.9" }]))) // expect: 200 text/javascript; charset=utf-8 | public, max-age=31536000, immutable | br | Accept-Encoding | 26
+  print(show(ask(memory, "/assets/app-3f2a.js", headers: [Header { name: "Accept-Encoding", value: "gzip;q=.5, br;q=0.4" }]))) // expect: 200 text/javascript; charset=utf-8 | public, max-age=31536000, immutable | br | Accept-Encoding | 26
+  print(show(ask(memory, "/assets/app-3f2a.js", headers: [Header { name: "Accept-Encoding", value: "identity;q=nan, gzip;q=0.0001" }]))) // expect: 200 text/javascript; charset=utf-8 | public, max-age=31536000, immutable | - | Accept-Encoding | 21
+  print(show(ask(memory, "/assets/app-3f2a.js", headers: [Header { name: "Accept-Encoding", value: "gzip;q=1.000, br;q=0.999" }]))) // expect: 200 text/javascript; charset=utf-8 | public, max-age=31536000, immutable | gzip | Accept-Encoding | 41
+  // A weight that isn't ASCII is one too, which isn't a weight.
+  print(show(ask(memory, "/assets/app-3f2a.js", headers: [Header { name: "Accept-Encoding", value: "gzip;q=é, br;q=0.5" }]))) // expect: 200 text/javascript; charset=utf-8 | public, max-age=31536000, immutable | br | Accept-Encoding | 26
+  print(show(ask(memory, "/assets/app-3f2a.js", headers: [Header { name: "Accept-Encoding", value: "gzip;q=0.\u{1F600}, br;q=0.5" }]))) // expect: 200 text/javascript; charset=utf-8 | public, max-age=31536000, immutable | br | Accept-Encoding | 26
+  print(show(ask(memory, "/assets/app-3f2a.js", headers: [Header { name: "Accept-Encoding", value: "gzip;q=\u{1F600}" }]))) // expect: 200 text/javascript; charset=utf-8 | public, max-age=31536000, immutable | - | Accept-Encoding | 21
 
   // From the directory it's the same, with a tag from the file's size and time, and the time as `Last-Modified`.
   let disk = site(DIR)

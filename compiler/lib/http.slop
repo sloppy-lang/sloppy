@@ -2397,12 +2397,29 @@ pub fn gzip(): Encoding {
   })
 }
 
-// One item of `Accept-Encoding`, as a lowercase name and a weight. A weight that isn't a number counts as 0, so nothing is sent that wasn't plainly asked for. One
-// that is a number is taken as it's written, as `q=1.5` or `q=.5` are, which the RFC's grammar doesn't have: they can only choose among codings the client named.
+// One item of `Accept-Encoding`, as a lowercase name and a weight. A weight the RFC's grammar doesn't have counts as 0, so nothing is sent that wasn't plainly
+// asked for: `q=1.5`, `q=.5`, `q=0.0001` and `q=nan` aren't weights.
 fn codingWeight(item: string): (string, float) {
   let parts = item.split(";").map(part => part.trim(ascii: true).lower(ascii: true))
   let weight = parts.filter(part => part.startsWith("q=")).first()
-  return (parts.first() ?? "", if let q = weight { q.replace("q=", "").toFloat() ?? 0.0 } else { 1.0 })
+  return (parts.first() ?? "", if let q = weight { qvalue(q.slice(2)) } else { 1.0 })
+}
+
+// RFC 9110 12.4.2: `0` or `1`, with up to three decimals after a `.`, which for `1` are zeros. Anything else is 0. It's read a byte at a time, as a
+// client's text can be anything.
+fn qvalue(text: string): float {
+  let n = text.length
+  if n == 0 || n > 5 { return 0.0 }
+  let first = text.byteAt(0)
+  if first != 0x30 && first != 0x31 { return 0.0 }
+  if n == 1 { return if first == 0x31 { 1.0 } else { 0.0 } }
+  if text.byteAt(1) != 0x2E { return 0.0 }
+  for i in 2..n {
+    let b = text.byteAt(i)
+    if b < 0x30 || b > 0x39 || (first == 0x31 && b != 0x30) { return 0.0 }
+  }
+  if first == 0x31 { return 1.0 }
+  return text.toFloat() ?? 0.0
 }
 
 fn weightOf(accepted: List<(string, float)>, name: string): float? {
