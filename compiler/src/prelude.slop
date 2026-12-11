@@ -4369,3 +4369,48 @@ extern "sloppy.h" checked { fn sl_string_quoted(text: string): string }
 // is what its name has before the last `.` that comes before any `<`, so `shop.Page<money.Money>` is `shop`'s, and `Page<shop.Item>` the main
 // package's. So a program that writes about types can tell its own from a library's, as `std/jsonschema` does when two have one name.
 fn ownPackages(): List<string>
+
+// What `shape.outline` marks when a type it describes holds a `Decimal`, which `$marked` asks before anything calls `$writtenOut`.
+type $OutlinedDecimal = {}
+
+// A number with an exponent, written out without it, with the same digits and places: `1e-40` is `0.0…01`, and `1.50e2` is `150`. It's what
+// `std/config` and `cli.parseOrExit` give a `Decimal` an operator wrote, which isn't held to the length of its text as one a client sends is.
+// Anything else, and a number past PostgreSQL's limits, is as it was, for decoding to say what's wrong with it.
+fn $writtenOut(text: string): string {
+  let signed = if text.startsWith("-") || text.startsWith("+") { 1 } else { 0 }
+  var at = signed
+  var point = -1
+  var first = -1 // the first digit that isn't `0`
+  var digits = 0
+  while at < text.length && text.byteAt(at) != 101 && text.byteAt(at) != 69 { // up to `e` or `E`
+    let b = text.byteAt(at)
+    if b == 46 && point < 0 {
+      point = at
+    } else if b >= 48 && b <= 57 {
+      digits += 1
+      if first < 0 && b != 48 { first = at }
+    } else {
+      return text
+    }
+    at += 1
+  }
+  var i = at + 1
+  let negative = i < text.length && text.byteAt(i) == 45
+  if i < text.length && (negative || text.byteAt(i) == 43) { i += 1 }
+  if digits == 0 || i >= text.length { return text }
+  var size = 0
+  while i < text.length {
+    let b = text.byteAt(i)
+    if b < 48 || b > 57 { return text }
+    size = size * 10 + b - 48
+    if size > 1000000 { return text }
+    i += 1
+  }
+  let scale = (if point < 0 { 0 } else { at - point - 1 }) + (if negative { size } else { -size })
+  let kept = if first < 0 { "0" } else { text.slice(first, to: at).replace(".", "") }
+  if scale > 16383 || kept.length - scale > 131072 { return text }
+  let sign = text.slice(0, to: signed)
+  if scale <= 0 { return "${sign}${kept}${"0".repeat(-scale)}" }
+  let padded = if kept.length <= scale { "${"0".repeat(scale - kept.length + 1)}${kept}" } else { kept }
+  return "${sign}${padded.slice(0, to: padded.length - scale)}.${padded.slice(padded.length - scale)}"
+}

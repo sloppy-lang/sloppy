@@ -1,0 +1,27 @@
+// A body of decimals whose exponents make each far longer than its text, as `1e131071`, which is 131072 digits, or `1e-16382`, which is 16383 places:
+// refused, so the memory it takes and the time it costs are in proportion to the body. tests/decimal/test.sh builds it with --release and bounds both.
+import std/decimal { Decimal }
+import std/fs
+import std/json
+
+type Line: Marshal = { price: Decimal }
+
+fn peak(): string {
+  let status = fs.readText("/proc/self/status") ?? ""
+  for line in status.lines() { if line.startsWith("VmHWM:") { return line.slice(6).trim() } }
+  return "?"
+}
+
+fn main() {
+  for raw in ["1e131071", "1e-16382", "-9.9e131000", "0e-16000"] {
+    let body = "[${"{\"price\":${raw}},".repeat(4999)}{\"price\":${raw}}]"
+    let lines = json.decode<List<Line>>(body)
+    // Each that's read is written back, as an answer that echoes it would be, and has 1 added to it, as a total would.
+    let (written, added) = match lines {
+      Ok(read) => (json.encode(read).length, read.map(l => "${l.price + 1}".length).sum())
+      Err(_) => (0, 0)
+    }
+    print("${raw}: ${body.length} bytes sent, ${if lines.isOk() { "read" } else { "refused" }}, ${written} bytes written back, ${added} with 1 added")
+  }
+  print("peak ${peak()}")
+}

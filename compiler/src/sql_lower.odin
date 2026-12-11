@@ -2307,8 +2307,9 @@ decode_expr :: proc(l: ^Lower, pg_type, origin, text, column: string, items_opti
 			// PostgreSQL only writes the one form, and a SQLite column can hold any text, which fails the row as anything else that doesn't fit does.
 			value = fmt.aprintf("try (Uuid.parse(%s).mapErr((e) => $dbDecodeError(%s, e.message)))", text, quoted(column))
 		case "$sqldecimal.Decimal":
-			// NaN and the infinities fail the row, saying what was read. A SQLite column holds text, which fails it if it isn't a number.
-			value = fmt.aprintf("try ($sqldecimal.Decimal.%s(%s).mapErr((e) => $dbDecodeError(%s, e.message)))", l.engine == .SQLite ? "parse" : "$fromPostgres", text, quoted(column))
+			// NaN and the infinities fail the row, saying what was read. A SQLite column holds text, which fails it if it isn't a number. A
+			// database's text is the program's own, so it's read to PostgreSQL's limits, however long an exponent makes it.
+			value = fmt.aprintf("try ($sqldecimal.Decimal.%s(%s%s).mapErr((e) => $dbDecodeError(%s, e.message)))", l.engine == .SQLite ? "$parsed" : "$fromPostgres", text, l.engine == .SQLite ? ", held: false" : "", quoted(column))
 		case:
 			value = fmt.aprintf("%s(%s)", base_sloppy_type(l, base), text)
 		}

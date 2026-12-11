@@ -1,0 +1,13 @@
+// Settings and a tool's own arguments with a `Decimal`, for test.sh: they're written out before they're read, where a program whose settings and
+// arguments have none has nothing of it.
+import std/config
+import std/cli
+import std/decimal { Decimal }
+
+type App: Marshal = { port: int = 8080, rate: Decimal = 0.25 }
+
+fn main(args: List<string>) {
+  let app = config.loadFrom<App>("app.scoop", env: "APP").expect("loads")
+  let given = cli.parseOrExit<App>(args, name: "app")
+  print("${app.rate} ${given.rate}")
+}

@@ -82,6 +82,21 @@ decimal_literal_digits :: proc(text: string) -> string {
 	return strings.to_string(b)
 }
 
+// A literal written out without its exponent, as a build's rule is sent it: `1.5e-3` is `0.0015` and `1e3` is `1000`, so it's read as the program's
+// own text is, where what's parsed with an exponent is held to the length of its text. One without an exponent is as it's written.
+decimal_literal_written :: proc(text: string) -> string {
+	if !strings.contains_any(text, "eE") || strings.has_prefix(text, "0x") do return text
+	_, scale, why, _ := decimal_literal(text)
+	if why != "" do return text
+	digits := decimal_literal_digits(text)
+	if scale == 0 do return len(digits) == 0 ? "0" : digits
+	b := strings.builder_make(context.temp_allocator)
+	for _ in 0 ..< int(scale) + 1 - len(digits) do strings.write_byte(&b, '0')
+	strings.write_string(&b, digits)
+	out := strings.to_string(b)
+	return fmt.tprintf("%s.%s", out[:len(out) - int(scale)], out[len(out) - int(scale):])
+}
+
 // `1 / x` written out, where `x` is written out and has no prime factors but 2 and 5, so that `/ x` is exact: `/ 4` is `* 0.25`, and `/ 0.5` is `* 2`.
 decimal_reciprocal :: proc(text: string) -> (string, bool) {
 	coef, scale, why, big := decimal_literal(text)

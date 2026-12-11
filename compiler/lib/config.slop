@@ -79,7 +79,7 @@ fn misfits<T: Marshal>(files: List<string>, shape: Shape, types: Types, problems
   let at = MutMap.empty<string, string>()
   var wire = json.Value.Fields(Map.empty())
   for file in files { wire = read(file, wire, shape, types, at, found) }
-  if found.length == 0 {
+  if found.length == 0 { if $marked<$OutlinedDecimal, $OutlinedDecimal>() { wire = widened(wire, shape, types) } // only where a `Decimal` is read
     refuseUnknown(wire, shape, "", types, at, found)
     if let Err(wrong) = json.$fromAt<T>(wire, pathForm: .Pointer, format: None, wild: true) {
       for p in wrong {
@@ -92,7 +92,7 @@ fn misfits<T: Marshal>(files: List<string>, shape: Shape, types: Types, problems
   }
 }
 
-// As `load`, for a path that's only known at runtime, so nothing is read at compile time.
+// As `load`, for a path that's only known at runtime, so nothing is read at compile time. What `environment` gives is read as an operator's text, which is trusted: a `Decimal` there is read up to PostgreSQL's limits, as one in a file is.
 pub fn loadFrom<T: Marshal>(path: string, env: string? = None, profiles: List<string>? = None, environment: fn(string): string? = systemEnvironment): Result<T, Error> {
   let problems = MutList.empty<string>()
   let at = MutMap.empty<string, string>()
@@ -108,9 +108,9 @@ pub fn loadFrom<T: Marshal>(path: string, env: string? = None, profiles: List<st
       problems.push("the profile `${profile}` has no file: there's nothing at ${file}")
     }
   }
-  // Whatever else would be said is about what that file would have set.
-  if problems.length > 0 { return Err(all(problems)) }
+  if problems.length > 0 { return Err(all(problems)) } // whatever else would be said is about what that file would have set
   if let prefix = env { wire = fromEnvironment(wire, shape, prefix, environment, types, at, problems) }
+  if $marked<$OutlinedDecimal, $OutlinedDecimal>() { wire = widened(wire, shape, types) } // only where a `Decimal` is read
   refuseUnknown(wire, shape, "", types, at, problems)
   match json.$fromAt<T>(wire, pathForm: .Pointer, format: None, wild: true) {
     Ok(value) => { if problems.length == 0 { return Ok(value) } }
@@ -641,4 +641,47 @@ fn Reader.unicodeEscape(self): Result<string, string> {
   self.at = close + 1
   let c = Char.fromCode(code) else { return Err(self.fail("this isn't a character")) }
   return Ok("${c}")
+}
+
+// The settings with each `Decimal` written out without its exponent, as `rate: 1e-40` is `0.0…01`: an operator's text is trusted, as the
+// program's own is, so it's read up to PostgreSQL's limits, where a number a client sends is held to the length of its text.
+fn widened(wire: json.Value, shape: Shape, types: Types): json.Value {
+  return match shape {
+    Shape.Scalar("Decimal") => match wire {
+      json.Value.Text(text) => json.Value.Text($writtenOut(text))
+      json.Value.Number(n) => json.Value.Text($writtenOut(n.text))
+      _ => wire
+    }
+    Shape.Ref(id) => if let found = types.named.get(id) { widened(wire, found.shape, types) } else { wire }
+    Shape.Optional(inner) | Shape.Secret(inner) => widened(wire, inner, types)
+    Shape.List(inner) | Shape.Set(inner) => widenedItems(wire, [], inner, types)
+    Shape.Tuple(shapes) => widenedItems(wire, shapes, Shape.Nothing, types)
+    Shape.Map { values: inner, .. } => if let json.Value.Fields(fields) = wire {
+      var out = fields
+      for entry in fields.entries() { out = out.put(entry.key, widened(entry.value, inner, types)) }
+      json.Value.Fields(out)
+    } else { wire }
+    Shape.Record(known) => widenedFields(wire, known, types)
+    Shape.Union(variants) => if let json.Value.Fields(fields) = wire, let json.Value.Text(tag) = fields.get("type") ?? json.Value.Null, let variant = variants.find(v => v.name == tag) {
+      widenedFields(wire, variant.fields, types)
+    } else { wire }
+    _ => wire
+  }
+}
+
+// A list's items, each as `shapes` has it by its place, or as `each` past them.
+fn widenedItems(wire: json.Value, shapes: List<Shape>, each: Shape, types: Types): json.Value {
+  let .Items(items) = wire else { return wire }
+  let out = MutList.empty<json.Value>()
+  for i, item in items { out.push(widened(item, shapes.get(i) ?? each, types)) }
+  return json.Value.Items(out.freeze())
+}
+
+fn widenedFields(wire: json.Value, known: List<Field>, types: Types): json.Value {
+  let .Fields(fields) = wire else { return wire }
+  var out = fields
+  for entry in fields.entries() {
+    if let f = known.find(f => f.name == entry.key) { out = out.put(entry.key, widened(entry.value, f.shape, types)) }
+  }
+  return json.Value.Fields(out)
 }

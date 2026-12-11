@@ -13892,7 +13892,7 @@ written_as_json :: proc(b: ^strings.Builder, e: ^Expr) -> bool {
 			return true
 		}
 	}
-	// A `Decimal` as the text it's written with, as a float would lose its places: `12.50` has two, and `0.1` is exact.
+	// A `Decimal` as the text it's written with, as a float would lose its places: `12.50` has two, and `0.1` is exact. An exponent is written out.
 	if is_decimal(e.type) {
 		negative := false
 		lit := e
@@ -13902,7 +13902,7 @@ written_as_json :: proc(b: ^strings.Builder, e: ^Expr) -> bool {
 		}
 		if float, is_float := lit.v.(Float_Lit); is_float && !float.reciprocal {
 			text, _ := strings.remove_all(float.text, "_", context.temp_allocator)
-			fmt.sbprintf(b, "\"%s%s\"", negative ? "-" : "", text)
+			fmt.sbprintf(b, "\"%s%s\"", negative ? "-" : "", decimal_literal_written(text))
 			return true
 		}
 	}

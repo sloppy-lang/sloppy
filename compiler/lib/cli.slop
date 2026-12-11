@@ -202,7 +202,17 @@ fn wrong(spec: Spec, what: string): Stop {
   return Stop.Usage("${spec.title}: ${what}\n${usageLine(spec)}\nSee `${spec.title} --help` for more.")
 }
 
-fn wanted(spec: Spec, opt: Opt, value: string, name: string): Result<string, Stop> {
+// `wide` is for the program's own arguments, an operator's, where a `Decimal` is written out without its exponent, as `--rate 1e-40` is, so it's read
+// up to PostgreSQL's limits rather than held to the length of its text.
+fn wanted(spec: Spec, opt: Opt, value: string, name: string, wide: bool): Result<string, Stop> {
+  if $marked<$OutlinedDecimal, $OutlinedDecimal>() { // only where a `Decimal` is read
+    let hint = match opt.kind {
+      Kind.One(h, _) => h
+      Kind.Many(h, _) => h
+      Kind.Switch => ""
+    }
+    if wide && hint == "Decimal" { return Ok($writtenOut(value)) }
+  }
   let choices = match opt.kind {
     Kind.One(_, c) => c
     Kind.Many(_, c) => c
@@ -233,7 +243,7 @@ fn wireOf(opt: Opt, values: List<string>): $Wire {
   }
 }
 
-fn gather(spec: Spec, args: List<string>): Result<Map<string, $Wire>, Stop> {
+fn gather(spec: Spec, args: List<string>, wide: bool): Result<Map<string, $Wire>, Stop> {
   let values: MutMap<string, MutList<string>> = MutMap.empty()
   let loose: MutList<string> = MutList.empty()
   var i = 0
@@ -270,7 +280,7 @@ fn gather(spec: Spec, args: List<string>): Result<Map<string, $Wire>, Stop> {
           i += 1
           args[i - 1]
         }
-        store(values, opt, try wanted(spec, opt, value, "--${flag}"))
+        store(values, opt, try wanted(spec, opt, value, "--${flag}", wide))
       }
     } else {
       var at = 1
@@ -288,7 +298,7 @@ fn gather(spec: Spec, args: List<string>): Result<Map<string, $Wire>, Stop> {
             value = args[i]
             i += 1
           }
-          store(values, opt, try wanted(spec, opt, value, "-${letter}"))
+          store(values, opt, try wanted(spec, opt, value, "-${letter}", wide))
           at = arg.length
         }
       }
@@ -298,12 +308,12 @@ fn gather(spec: Spec, args: List<string>): Result<Map<string, $Wire>, Stop> {
   for opt in spec.positional {
     if opt.kind is Kind.One(_, _) {
       if taken < loose.length {
-        store(values, opt, try wanted(spec, opt, loose.get(taken).expect("in range"), placeholder(opt)))
+        store(values, opt, try wanted(spec, opt, loose.get(taken).expect("in range"), placeholder(opt), wide))
         taken += 1
       }
     } else {
       while taken < loose.length {
-        store(values, opt, try wanted(spec, opt, loose.get(taken).expect("in range"), placeholder(opt)))
+        store(values, opt, try wanted(spec, opt, loose.get(taken).expect("in range"), placeholder(opt), wide))
         taken += 1
       }
     }
@@ -336,7 +346,7 @@ fn commands(name: string, about: string, variants: List<Sub>): string {
   return parts.freeze().join("\n")
 }
 
-fn inCommand(name: string, about: string, variants: List<Sub>, positional: List<string>, short: List<(string, string)>, args: List<string>, types: Types, defaults: Map<string, $Wire>): Result<($Wire, Spec), Stop> {
+fn inCommand(name: string, about: string, variants: List<Sub>, positional: List<string>, short: List<(string, string)>, args: List<string>, types: Types, defaults: Map<string, $Wire>, wide: bool): Result<($Wire, Spec), Stop> {
   let word = args.first() ?? ""
   if word.isEmpty() || word == "--help" || word == "-h" {
     let list = commands(name, about, variants)
@@ -352,13 +362,13 @@ fn inCommand(name: string, about: string, variants: List<Sub>, positional: List<
     let inner = resolved(variant.fields[0].shape, types)
     if let Shape.Record(fields) = inner { // `Build(BuildOptions)`
       let spec = specOf(title, variant.doc, fields, positional, short, types, defaults: defaults, command: "${variant.name}.")
-      let got = try gather(spec, args.drop(1))
+      let got = try gather(spec, args.drop(1), wide)
       return Ok(($Wire.Fields(Map.empty<string, $Wire>().put("type", $Wire.Text(variant.name)).put("value", $Wire.Fields(got))), spec))
     }
   }
   let own = if lone { ["value"] } else { positional } // `Open(string)` takes it as an argument, with nothing else there to call it
   let spec = specOf(title, variant.doc, variant.fields, own, short, types, defaults: defaults, command: "${variant.name}.")
-  let got = try gather(spec, args.drop(1))
+  let got = try gather(spec, args.drop(1), wide)
   return Ok(($Wire.Fields(got.put("type", $Wire.Text(variant.name))), spec))
 }
 
@@ -468,7 +478,15 @@ pub type Shorts<T: Marshal>(List<(string, string)>) where shortsProblem<T>(self)
 // `positional` names, in order, the fields filled from arguments that aren't options; the last can be a `List`. `short` gives a field a letter, as
 // `("v", "verbose")` for `-v`. Both name fields of `T`, and one that isn't a field is a compile error rather than a mistake that
 // quietly does nothing at runtime.
+//
+// `args` can come from anyone, as a chat's `/order --qty 2`, so a `Decimal` is held as one a client sends is: written out without its exponent,
+// it can have 34 digits, or one for each character of its text. `parseOrExit` reads the program's own arguments, which are its operator's, up to
+// PostgreSQL's limits, so `--rate 1e-40` works there.
 pub fn parse<T: Marshal>(args: List<string>, name: string, about: string = "", comptime positional: Positionals<T> = [], comptime short: Shorts<T> = []): Result<T, Stop> {
+  return parsed<T>(args, name, about, positional, short, wide: false)
+}
+
+fn parsed<T: Marshal>(args: List<string>, name: string, about: string, comptime positional: Positionals<T>, comptime short: Shorts<T>, wide: bool): Result<T, Stop> {
   let types = shape.types()
   let top = resolved(shape.outline<T>(types), types)
   let mistakes = specMistakes(top, positional.value, short.value, types)
@@ -476,25 +494,26 @@ pub fn parse<T: Marshal>(args: List<string>, name: string, about: string = "", c
   match top {
     Shape.Record(fields) => {
       let spec = specOf(name, about, fields, positional.value, short.value, types, defaults: defaultsOf<T>())
-      let got = try gather(spec, args)
+      let got = try gather(spec, args, wide)
       return decoded<T>($Wire.Fields(got), spec)
     }
     Shape.Union(variants) => {
-      let (wire, spec) = try inCommand(name, about, variants.map(v => Sub { name: v.name, doc: v.doc, fields: v.fields }), positional.value, short.value, args, types, defaultsOf<T>())
+      let (wire, spec) = try inCommand(name, about, variants.map(v => Sub { name: v.name, doc: v.doc, fields: v.fields }), positional.value, short.value, args, types, defaultsOf<T>(), wide)
       return decoded<T>(wire, spec)
     }
     Shape.Enum(names) => {
       let variants = names.map(n => Sub { name: n, doc: "", fields: [] })
-      let (wire, spec) = try inCommand(name, about, variants, positional.value, short.value, args, types, Map.empty())
+      let (wire, spec) = try inCommand(name, about, variants, positional.value, short.value, args, types, Map.empty(), wide)
       return decoded<T>(if let $Wire.Fields(f) = wire { f.get("type") ?? $absent() } else { wire }, spec)
     }
     _ => panic("arguments are read into a record or a union, which this isn't")
   }
 }
 
-// The arguments as a `T`, or the program exits: with 0 after writing `--help` to stdout, or with 2 after writing a mistake to stderr.
+// The arguments as a `T`, or the program exits: with 0 after writing `--help` to stdout, or with 2 after writing a mistake to stderr. They're the
+// program's own, `main`'s, so a `Decimal` is read up to PostgreSQL's limits however long its exponent makes it: see `parse`.
 pub fn parseOrExit<T: Marshal>(args: List<string>, name: string, about: string = "", comptime positional: Positionals<T> = [], comptime short: Shorts<T> = []): T {
-  match parse<T>(args, name, about: about, positional: positional, short: short) {
+  match parsed<T>(args, name, about, positional, short, wide: true) {
     Ok(value) => { return value }
     Err(Stop.Help(text)) => {
       print(text)

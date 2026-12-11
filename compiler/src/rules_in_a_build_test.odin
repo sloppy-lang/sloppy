@@ -684,7 +684,8 @@ fn main() {
 }
 
 // A variant of a union of names is sent as its name, and a `Decimal` as the text it's written with, so `12.500` keeps its three places. Before, the
-// first was a part that can't be sent, which left a written-out value to panic when the program ran, and the second went as a float.
+// first was a part that can't be sent, which left a written-out value to panic when the program ran, and the second went as a float. One with an
+// exponent is sent written out, as `1e-40` is more digits than its text, which what's parsed is held to.
 @(test)
 a_variant_and_a_decimal_are_sent_as_written :: proc(t: ^testing.T) {
 	dir := "build/rule_variant_decimal"
@@ -711,7 +712,10 @@ fn main() {
   let d = Amount { value: 1_000, unit: .Whole }
   let e = Price(12.500)
   let f = Price(-1_000.25)
-  print("${a.value} ${b.value} ${c.value} ${d.value} ${e.value} ${f.value}")
+  let g = Amount { value: 1.5e-3, unit: .Cents }
+  let h = Price(1e-40)
+  let i = Amount { value: 2.5e1, unit: .Whole }
+  print("${a.value} ${b.value} ${c.value} ${d.value} ${e.value} ${f.value} ${g.value} ${h.value} ${i.value}")
 }
 `}})
 	cwd, _ := os.get_working_directory(context.allocator)
@@ -725,6 +729,8 @@ fn main() {
 		"19:11 this isn't a valid `Amount`: 12.500 has more than 2 places",
 		"20:11 this isn't a valid `Amount`: -0.5 has more than 0 places",
 		"22:11 this isn't a valid `Price`, which has to satisfy `self.scale <= 2 || never(self)`",
+		"24:11 this isn't a valid `Amount`: 0.0015 has more than 2 places",
+		"25:11 this isn't a valid `Price`, which has to satisfy `self.scale <= 2 || never(self)`",
 	}
 	state, stdout, stderr, _ := exec_through_signals(os.Process_Desc{command = {"build/sloppy", "check", "--machine", fmt.tprintf("%s/a.slop", dir)}, env = env[:]})
 	testing.expectf(t, state.exit_code == 1, "exit %d:\n%s", state.exit_code, string(stderr))
@@ -1143,6 +1149,24 @@ fn main(args: List<string>): Result<void> {
 	state, stdout, stderr, _ := exec_through_signals(os.Process_Desc{command = {fmt.tprintf("%s/build/sloppy", cwd), "run", "a.slop"}, env = off[:], working_dir = dir})
 	output = strings.concatenate({string(stdout), string(stderr)})
 	testing.expectf(t, state.exit_code == 1 && strings.contains(output, "the configuration has 2 problems") && !strings.contains(output, "panic"), "exit %d:\n%s", state.exit_code, output)
+
+	// A `Decimal` is read as it's written, however long its exponent makes it, as an operator's text is trusted: in a build and when it runs.
+	rated := `import std/config
+import std/decimal { Decimal }
+
+type Rates = { rate: Decimal, big: Decimal = 0 }
+
+fn main(): Result<void> {
+  let r = try config.load<Rates>("config/app.scoop", profiles: ["prod"])
+  print("${r.rate} ${r.big}")
+  return Ok()
+}
+`
+	write_program(t, dir, {{"a.slop", rated}, {"config/app.scoop", "rate: 1e-40\n"}, {"config/app.prod.scoop", "big: 1e40\n"}})
+	code, output = said(t, env[:], "check", source)
+	testing.expectf(t, code == 0, "rate: 1e-40, exit %d:\n%s", code, output)
+	code, output = sloppy_in(dir, "run", "a.slop")
+	testing.expectf(t, code == 0 && strings.contains(output, "0.0000000000000000000000000000000000000001 10000000000000000000000000000000000000000"), "exit %d:\n%s", code, output)
 	_ = os.remove_all(dir)
 	_ = os.remove_all(fmt.tprintf("%s-cache", dir))
 }

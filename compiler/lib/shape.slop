@@ -162,7 +162,7 @@ fn describe<T, F>(types: Types): Shape {
         bool => scalarBool
         string => scalarString
         Char => scalarChar
-        Decimal => scalarDecimal
+        Decimal => decimalShape<F>()
         Bytes => scalarBytes
         Uuid => scalarUuid
         Duration => scalarDuration
@@ -324,4 +324,11 @@ fn namesOr(variants: List<Variant>): Shape {
 // program that writes a schema reads with `literalsOf` and never calls. Having the method isn't enough.
 pub interface TextFormat {
   fn textFormat(self): string // the format's name, as a literal: `return "email"`
+}
+
+// A `Decimal`'s shape, and in a reader's outline a mark that one is read, so `config` and `cli.parseOrExit`, which write an operator's out in full
+// with `$writtenOut`, have that only in a program that reads one.
+fn decimalShape<F>(): Shape {
+  if $isType<F, Bare>() { $mark<$OutlinedDecimal, $OutlinedDecimal>() }
+  return scalarDecimal
 }

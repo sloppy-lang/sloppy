@@ -1302,9 +1302,14 @@ static inline bool sl_dec_parse_short(SlDecimal *out, const char *s, int64_t len
 }
 
 /* Reads `-12.50`, `+3`, `.5`, `5.` and `1.5E-3`, as PostgreSQL and Java do. Anything else, or past the limits, is why it's refused. Nothing is
- * allocated until the text is known to be within them, so the longest text can only make a value of PostgreSQL's size. */
-static const char *sl_dec_parse(SlDecimal *out, const char *s, int64_t len) __attribute__((unused));
-static const char *sl_dec_parse(SlDecimal *out, const char *s, int64_t len) {
+ * allocated until the text is known to be within them, so the longest text can only make a value of PostgreSQL's size.
+ *
+ * `sent` is for text a program was sent or parses, as all but a database's and an operator's is, which an exponent mustn't make far bigger than it
+ * is: written out, without its exponent, such a number has at most 34 digits, as many as a value holds without the heap, or one for each character of
+ * the text, counting places as digits. Text with no exponent never has more, so only an exponent is refused, as `1e131071`, which is 131072 digits,
+ * and `1e-16382`, which is 16382 places. So what's kept and what using it costs, as writing it out or adding to it, is in proportion to the text. */
+static const char *sl_dec_read(SlDecimal *out, const char *s, int64_t len, bool sent) __attribute__((unused));
+static const char *sl_dec_read(SlDecimal *out, const char *s, int64_t len, bool sent) {
     static const char not_a_number[] = "isn't a decimal number";
     if (sl_dec_parse_short(out, s, len)) return NULL;
     int64_t at = 0;
@@ -1345,11 +1350,15 @@ static const char *sl_dec_parse(SlDecimal *out, const char *s, int64_t len) {
     /* A negative scale is that many zeros after the digits. */
     int64_t zeros = scale < 0 && digits > 0 ? -scale : 0;
     if (scale < 0) scale = 0;
+    int64_t written = digits + zeros > scale ? digits + zeros : scale;
+    if (sent && written > 34 && written > len) return "is longer written out, without its exponent, than its text allows: a `Decimal` can have 34 digits, or one for each character";
     if (SL_UNLIKELY(digits + zeros > 34 || scale > SL_DEC_MAX_SCALE)) return sl_dec_parse_big(out, s, len, negative, digits, zeros, scale);
     sl_dec_scale_up(&c, zeros);
     *out = sl_dec_raw(negative, (int)scale, c);
     return NULL;
 }
+static const char *sl_dec_parse(SlDecimal *out, const char *s, int64_t len) __attribute__((unused));
+static const char *sl_dec_parse(SlDecimal *out, const char *s, int64_t len) { return sl_dec_read(out, s, len, false); }
 
 /* The shortest text that reads back as `x`, as a `Decimal`: 0.1 is 0.1. NaN and the infinities aren't numbers, and are for the caller. */
 static const char *sl_dec_from_double(SlDecimal *out, double x) __attribute__((unused));

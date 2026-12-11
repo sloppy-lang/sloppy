@@ -1,5 +1,6 @@
 // `Decimal` on the wire: text by default, numbers read from their text, `decimalForm: .Number`, `json.Number` through a view, OpenAPI, and the other
 // formats that read it from text.
+import std/cli
 import std/config
 import std/csv
 import std/decimal { Decimal }
@@ -8,6 +9,7 @@ import std/http
 import std/json
 import std/openapi
 import std/toml
+import std/xml
 import std/yaml
 import std/collections { Map }
 import std/env
@@ -20,6 +22,8 @@ type LineOut = view Line { sku, price = priceNumber }
 fn Line.priceNumber(self): json.Number { return json.Number(self.price) }
 type Prices: Marshal = { byName: Map<string, Decimal>, bySize: Map<Decimal, string> }
 type Settings: Marshal = { rate: Decimal = 0.25, limit: Decimal }
+type Price: Marshal = { v: Decimal }
+type PriceNumber: Marshal = { v: json.Number }
 
 let LONG = "12345678901234567890.123456789012345678901234567890"
 
@@ -186,4 +190,130 @@ test "OpenAPI says text with a format, or a number" {
   let numbers = http.api(collect: openapi.collector(), format: json.format(decimalForm: .Number)).post<Body = Line>("/lines", req => Ok(req.body))
   let numbered = json.parse(openapi.document(numbers, title: "Shop", version: "1.0.0")).expect("parses")
   assert json.write(numbered.get("components")?.get("schemas")?.get("Line")?.get("properties")?.get("price") ?? .Null) == "{\"type\":\"number\"}"
+}
+
+let LONGER = "written out without its exponent, this has more digits than were sent: a `Decimal` can have 34, or one for each character of its text"
+
+// What any format said, as one line: the value, or every problem.
+fn said<E>(result: Result<Price, E>): string {
+  return match result {
+    Ok(p) => "${p.v}"
+    Err(e) => "${e}"
+  }
+}
+
+test "a number sent or parsed with an exponent is held to the length of its text, in every format" {
+  // Written out, at most 34 digits, or one for each character of its text, counting places: `1e33` is 34 digits, and `1e34` 35.
+  for raw in ["1e33", "1.5e-3", "-2.50E+2", "1e-34", "12345678901234567890123456789012345678901234567890e-10", "0e-34"] {
+    let read = Decimal.parse(raw).expect("parses")
+    assert said(json.decode<Price>("{\"v\":${raw}}")) == "${read}"
+    assert said(json.decode<Price>("{\"v\":\"${raw}\"}")) == "${read}"
+    assert said(yaml.decode<Price>("v: ${raw}\n")) == "${read}"
+    assert said(toml.decode<Price>("v = ${raw}\n")) == "${read}"
+    assert said(xml.shape<Price>(root: "p").decode("<p><v>${raw}</v></p>")) == "${read}"
+    assert (csv.decode<Price>("v\n${raw}\n").expect("reads"))[0].v == read
+  }
+  for raw in ["1e34", "1e131071", "-1e40", "1e-35", "1e-16382", "0e-16000", "123456789012345678901234567890123456789e10"] {
+    assert Decimal.parse(raw).isErr() // as text a program parses can come from anyone
+    assert said(json.decode<Price>("{\"v\":${raw}}")) == "v: ${LONGER}"
+    assert said(json.decode<Price>("{\"v\":\"${raw}\"}")) == "v: ${LONGER}"
+    assert said(json.parse("{\"v\":${raw}}").expect("parses").decode<Price>()) == "v: ${LONGER}"
+    assert said(json.format(decimalForm: .Number, casing: .SnakeCase).decode<Price>("{\"v\":${raw}}")) == "v: ${LONGER}"
+    assert problems(json.decode<PriceNumber>("{\"v\":${raw}}")) == "v: ${LONGER}"
+    assert json.parse(raw).expect("parses").asDecimal() == None
+    assert said(yaml.decode<Price>("v: ${raw}\n")) == "v: line 1, column 4: ${LONGER}"
+    assert said(toml.decode<Price>("v = \"${raw}\"\n")) == "v: line 1, column 5: ${LONGER}"
+    assert said(xml.shape<Price>(root: "p").decode("<p><v>${raw}</v></p>")) == "line 1, column 4: /p/v: ${LONGER}"
+    assert (if let Err(e) = csv.decode<Price>("v\n${raw}\n") { e.toString() } else { "read" }) == "record 2, on line 2, column `v`: ${LONGER}"
+  }
+  // `json.Number` and the rest say the same for what's past the limits too.
+  assert problems(json.decode<PriceNumber>("{\"v\":1e999999}")) == problems(json.decode<Price>("{\"v\":1e999999}"))
+  assert problems(json.decode<PriceNumber>("{\"v\":\"x\"}")) == "v: this isn't a decimal number"
+  // A TOML number that a float can hold is read from its text, so it's refused the same way; one that it can't is refused as TOML refuses it.
+  assert said(toml.decode<Price>("v = 1e300\n")) == "v: line 1, column 5: ${LONGER}"
+  // In a path, a query and a form, as a client is told.
+  let app = http.api()
+    .get<Path = Price>("/p/:v", req => Ok("${req.path.v}"))
+    .get<Query = Price>("/q", req => Ok("${req.query.v}"))
+    .app
+  assert app.handle(http.request("GET", "/p/1.5e-3")).body == "\"0.0015\""
+  assert app.handle(http.request("GET", "/p/1e131071")).body.contains("\"code\":\"out_of_range\"")
+  assert app.handle(http.request("GET", "/q?v=1e-16382")).body.contains("\"code\":\"out_of_range\"")
+  assert !app.handle(http.request("GET", "/q?v=1e-16382")).body.contains("16382")
+  // A TOML float asked for as a `Decimal` is held to 34 digits written out, as it has no text to be held to.
+  let floats = toml.parse("a = 1e308\nb = 5e-324\nc = 1.5e33\nd = 1e34\ne = 1.2345e-30\nf = 1.23456e-30\ng = -2.5e-3\n").expect("parses")
+  assert ["a", "b", "c", "d", "e", "f", "g"].map(k => floats.get(k)?.asDecimal()?.toString() ?? "-") == ["-", "-", "1500000000000000000000000000000000", "-", "0.0000000000000000000000000000012345", "-", "-0.0025"]
+  assert Decimal.parse("1e-40").err()?.message == "`1e-40` is longer written out, without its exponent, than its text allows: a `Decimal` can have 34 digits, or one for each character"
+  // A number written in code isn't held, nor is one checked by a rule when the program is built.
+  let written: Decimal = 1e-40
+  assert "${written}" == "0.${"0".repeat(39)}1"
+  // What the program trusts it reads with `parseTrusted`, up to PostgreSQL's limits, as `config` does.
+  assert Decimal.parseTrusted("1e-40").expect("trusted") == written && Decimal.parseTrusted("-1.50E40").expect("trusted").toString() == "-15${"0".repeat(39)}"
+  assert Decimal.parseTrusted("1e131071").expect("trusted").toString().length == 131072
+  assert Decimal.parseTrusted("1e131072").err()?.message.contains("past the limits") ?? false
+  assert Decimal.parseTrusted("x").isErr() && Decimal.parseTrusted("12.50").expect("trusted").scale == 2
+}
+
+// An operator's text is trusted, as the program's own is: settings, a profile, the environment, and the program's own arguments through
+// `parseOrExit`, read `1e-40` and `1e40` as written, up to PostgreSQL's limits. `cli.parse` is given a list that can come from anyone, and holds it.
+test "an operator's settings and arguments read a number however long its exponent makes it" {
+  let small = "0.${"0".repeat(39)}1"
+  let flag = cli.parseOrExit<Settings>(["--rate", "1e-40", "--limit", "1e40"], name: "t")
+  assert "${flag.rate}" == small && "${flag.limit}" == "1${"0".repeat(40)}"
+  let at = cli.parseOrExit<Settings>(["1e-40", "--limit", "1"], name: "t", positional: ["rate"])
+  assert "${at.rate}" == small
+  assert "${cli.parseOrExit<Settings>(["--limit", "1e131071"], name: "t").limit}".length == 131072
+  assert cli.parseOrExit<Settings>(["--limit", "-1e-16383"], name: "t").limit.scale == 16383
+  assert "${cli.parseOrExit<Settings>(["--limit", "1.500e2", "--rate", "+0.5e-1"], name: "t").limit}" == "150.0"
+  let held = match cli.parse<Settings>(["--rate", "1e-40", "--limit", "1"], name: "t") { Ok(_) => "read", Err(e) => "${e}" }
+  assert held.contains(LONGER) && !held.contains("1e-40")
+  assert cli.parse<Settings>(["1e-40", "--limit", "1"], name: "t", positional: ["rate"]).isErr()
+  assert cli.parse<Settings>(["--limit", "1e131072"], name: "t").isErr()
+  let path = "${env.get("TMPDIR") ?? "/tmp"}/sloppy-decimal-operator-${Uuid.v7()}.scoop"
+  let profile = path.replace(".scoop", ".prod.scoop")
+  fs.writeText(path, "rate: 1e-40\nlimit: 1\n").expect("written")
+  fs.writeText(profile, "limit: -1e40\n").expect("written")
+  defer {
+    let _ = fs.remove(path)
+    let _ = fs.remove(profile)
+  }
+  let file = config.loadFrom<Settings>(path, environment: name => None, profiles: []).expect("loads")
+  assert "${file.rate}" == small
+  let prod = config.loadFrom<Settings>(path, environment: name => None, profiles: ["prod"]).expect("loads")
+  assert "${prod.limit}" == "-1${"0".repeat(40)}"
+  let fromEnv = config.loadFrom<Settings>(path, env: "SHOP", environment: name => if name == "SHOP_LIMIT" { Some("2.5e-50") } else { None }, profiles: []).expect("loads")
+  assert "${fromEnv.limit}" == "0.${"0".repeat(49)}25"
+  let longest = config.loadFrom<Settings>(path, env: "SHOP", environment: name => if name == "SHOP_LIMIT" { Some("1e131071") } else { None }, profiles: []).expect("loads")
+  assert "${longest.limit}".length == 131072
+  let past = match config.loadFrom<Settings>(path, env: "SHOP", environment: name => if name == "SHOP_LIMIT" { Some("1e131072") } else { None }, profiles: []) { Ok(_) => "read", Err(e) => e.message }
+  assert past.contains("this is past the limits of a `Decimal`")
+}
+
+// The direct reader and the long way agree on every number near the bound: each read, or each refused with the same problem, as a number and as
+// text, at each length of text and exponent around 34 digits written out.
+test "the direct reader and the long way agree at the bound" {
+  let digits = ["1", "9", "0", "12.5", "0.001", "-7.25", "1234567890123456789012345678901", "1234567890123456789012345678901234", "12345678901234567890123456789012345", "1000000000000000000000000000000000000000", "0.0000000000000000000000000000000001", "-0.0"]
+  var read = 0
+  var refused = 0
+  for d in digits {
+    for e in -60..=60 {
+      for exponent in ["e${e}", "E${e}", if e >= 0 { "e+${e}" } else { "e${e}" }] {
+        let raw = "${d}${exponent}"
+        for body in ["{\"v\":${raw}}", "{\"v\":\"${raw}\"}", "[{\"v\":${raw}}]"] {
+          let direct = json.decode<List<Price>>(if body.startsWith("[") { body } else { "[${body}]" })
+          let long = json.parse(if body.startsWith("[") { body } else { "[${body}]" }).expect("parses").decode<List<Price>>()
+          assert problems(direct) == problems(long)
+          assert direct == long
+          if direct.isOk() { read += 1 } else { refused += 1 }
+        }
+        // Whether it's refused follows from what it is written out, made here without reading an exponent.
+        let value = Decimal.parse(d).expect("a number").movePoint(e)
+        let out = "${value.abs()}"
+        let whole = out.split(".")[0]
+        let written = out.replace(".", "").length - (if whole == "0" && out.contains(".") { 1 } else { 0 })
+        assert (written > 34 && written > raw.length) == json.decode<Price>("{\"v\":${raw}}").isErr()
+      }
+    }
+  }
+  assert read > 1000 && refused > 1000
 }

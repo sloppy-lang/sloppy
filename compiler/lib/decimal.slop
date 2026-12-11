@@ -17,15 +17,20 @@
 // its `T` by anything else can't be passed one.
 import std/test { Choices }
 
-// Parses `-12.50`, `+3`, `.5`, `5.` and `1.5E-3`, as PostgreSQL and Java do. Spaces, `_`, `,`, `NaN` and `Infinity` are rejected, and so is
-// anything past PostgreSQL's limits: 131072 digits before the point and 16383 after.
-pub fn Decimal.parse(text: string): Result<Decimal, Error> {
-  return match Decimal.$parse(text) {
+// Parses `-12.50`, `+3`, `.5`, `5.` and `1.5E-3`, as PostgreSQL does. Spaces, `_`, `,`, `NaN` and `Infinity` are rejected, and so is a
+// number whose exponent makes it far longer than its text, as decoding one does, since what's parsed can come from anyone: written out without its
+// exponent, it can have 34 digits, or one for each character of its text, so `1e40` and `1e-40` are refused and `1.5e-3` and a 40-digit price are
+// read. A number written in code isn't held to this.
+pub fn Decimal.parse(text: string): Result<Decimal, Error> { return Decimal.$parsed(text, held: true) }
+
+// `parse`, or without `held` only to PostgreSQL's limits, 131072 digits before the point and 16383 after, for a database's text.
+pub fn Decimal.$parsed(text: string, held: bool): Result<Decimal, Error> {
+  return match Decimal.$read(text, held) {
     Ok(d) => Ok(d)
     Err(why) => Err(Error("`${text}` ${why}"))
   }
 }
-fn Decimal.$parse(text: string): Result<Decimal, string>
+fn Decimal.$read(text: string, held: bool): Result<Decimal, string> // `held`: refusing a number whose exponent makes it far longer than its text
 
 pub fn Decimal.fromFloat(x: float): Decimal? // the shortest number that converts back to `x`, so `0.1` is `0.1`; `None` for NaN and the infinities
 pub fn Decimal.toString(self): string { return "${self}" } // with all its places, and never an exponent: `2.50`, `0.0000001`
@@ -44,7 +49,8 @@ pub fn Decimal.abs(self): Decimal // without its sign
 pub fn Decimal.isZero(self): bool { return self.sign == 0 } // whether it's 0, at any scale
 
 // On the wire it's text with all its places, as `"12.50"`, since a JavaScript client would read a JSON number into a float. A number is read too, from its
-// text, so `12.50` keeps its two places. `json.format(decimalForm: .Number)` writes numbers. The code generator sends a `Decimal`'s `$marshal` and the rest here.
+// text, so `12.50` keeps its two places, and held to that text's size, as `$sent` says. `json.format(decimalForm: .Number)` writes numbers. The code
+// generator sends a `Decimal`'s `$marshal` and the rest here.
 fn $marshalDecimal(value: Decimal): $Wire { return $Wire.Text("${value}") }
 
 fn $unmarshalDecimal(wire: $Wire, d: $Decoding): Decimal? {
@@ -56,12 +62,34 @@ fn $unmarshalDecimal(wire: $Wire, d: $Decoding): Decimal? {
       return None
     }
   }
-  return match Decimal.$parse(text) {
+  return match Decimal.$read(text, held: true) {
     Ok(value) => Some(value)
-    Err(why) => { // `why` is "isn't a decimal number" or the limits it's past, said as a `Refusal` is, in words written here and without the text
-      if why.startsWith("is past") { d.problem("out_of_range", "this is past the limits of a `Decimal`: 131072 digits before the point and 16383 after") } else { d.problem("not_a_decimal", "this isn't a decimal number") }
+    Err(why) => { // said as `$sent` says it, here without a `Refusal` to make
+      if why.startsWith("is past") {
+        d.problem("out_of_range", "this is past the limits of a `Decimal`: 131072 digits before the point and 16383 after")
+      } else if why.startsWith("is longer") {
+        d.problem("out_of_range", "written out without its exponent, this has more digits than were sent: a `Decimal` can have 34, or one for each character of its text")
+      } else {
+        d.problem("not_a_decimal", "this isn't a decimal number")
+      }
       None
     }
+  }
+}
+
+// A `Decimal` from text a program was sent, as every format decodes one, or why not, in words written here and without the text. Written out without
+// its exponent, it can have 34 digits, or one for each character of its text, counting places, so what it holds and what it costs to use are in
+// proportion to what was sent: `1e131071` and `1e-16382` are refused, and `1.5e-3` and a 40-digit price are read.
+pub fn Decimal.$sent(text: string): Result<Decimal, Refusal> {
+  return match Decimal.$read(text, held: true) {
+    Ok(value) => Ok(value)
+    Err(why) => Err(if why.startsWith("is past") {
+      Refusal.of("out_of_range", "this is past the limits of a `Decimal`: 131072 digits before the point and 16383 after")
+    } else if why.startsWith("is longer") {
+      Refusal.of("out_of_range", "written out without its exponent, this has more digits than were sent: a `Decimal` can have 34, or one for each character of its text")
+    } else {
+      Refusal.of("not_a_decimal", "this isn't a decimal number")
+    })
   }
 }
 
@@ -69,7 +97,7 @@ fn $writeJsonDecimal(value: Decimal, out: $JsonOut) { $jsonDecimal(out, "${value
 
 fn $readJsonDecimal(r: $JsonIn): Decimal? {
   let text = $jsonInNumberOrText(r) else { return None }
-  return Decimal.$parse(text).ok()
+  return Decimal.$read(text, held: true).ok()
 }
 
 // `shape.of<Decimal>()` is `Decimal` by name, as it's text with all its places on the wire, or a number in a format that says so.
@@ -77,7 +105,7 @@ fn $readJsonDecimal(r: $JsonIn): Decimal? {
 // PostgreSQL's `numeric` as its text, where `NaN` and the infinities, which a `Decimal` hasn't got, are rejected by name.
 pub fn Decimal.$fromPostgres(text: string): Result<Decimal, Error> {
   if text == "NaN" || text.endsWith("Infinity") { return Err(Error("`${text}` was read, and a `Decimal` has no NaN or infinity: add a `check` to the column, or read it with `::text`")) }
-  return Decimal.parse(text)
+  return Decimal.$parsed(text, held: false)
 }
 
 // This as the text for a `numeric(precision, scale)` column, or why it doesn't fit as it is: generated SQL checks before it sends one, as PostgreSQL would
@@ -102,3 +130,8 @@ test pub fn Decimal.any(c: Choices): Decimal {
   let digits = if c.coin() { n * Decimal(c.any<int>()) } else { n }
   return digits.movePoint(-c.number(0..=20))
 }
+
+// Parses a number as `parse` does, but up to PostgreSQL's limits, 131072 digits before the point and 16383 after, however long its exponent makes it:
+// `1e-40` and `1e40` are read. It's for text the program trusts, as an operator's settings or a database's column are, never for what a client sends,
+// where a few bytes could ask for a number of 131072 digits.
+pub fn Decimal.parseTrusted(text: string): Result<Decimal, Error> { return Decimal.$parsed(text, held: false) }

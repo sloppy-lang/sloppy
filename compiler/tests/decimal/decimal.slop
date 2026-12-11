@@ -6,8 +6,11 @@ import std/collections { Set, Map }
 import std/tasks { catchPanic }
 import std/fs
 
+// An exponent is read by moving the point, as `Decimal.parse` holds a number to the length of its text, and these go to PostgreSQL's limits.
 fn d(text: string): Decimal {
-  return Decimal.parse(text).expect("a decimal in a test")
+  let at = text.indexOf("e") ?? text.indexOf("E") ?? text.length
+  let exponent = text.slice(at).stripPrefix("e") ?? text.slice(at).stripPrefix("E") ?? "0"
+  return Decimal.parse(text.slice(0, to: at)).expect("a decimal in a test").movePoint((exponent.stripPrefix("+") ?? exponent).toInt() ?? 0)
 }
 
 fn mode(name: string): RoundingMode {

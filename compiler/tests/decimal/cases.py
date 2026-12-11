@@ -30,6 +30,15 @@ def python_mode(mode, negative):
     }[mode]
 
 
+def held(written, value):
+    # What `Decimal.parse` makes of `written`: refused if, written out without its exponent, it has more than 34 digits and more than `written` has
+    # characters, counting places as digits.
+    sign, digits, exponent = value.as_tuple()
+    significant = len("".join(map(str, digits)).lstrip("0"))
+    longest = max(significant, -exponent)
+    return "ERR" if longest > 34 and longest > len(written) else text(value)
+
+
 def text(d):
     # As `toString` writes it: the scale kept, no exponent, and no negative zero.
     s = format(d, "f")
@@ -149,7 +158,7 @@ def main():
         if expected.as_tuple().exponent > 0:
             expected = expected.quantize(Decimal(1), context=CONTEXT)
         if fits(expected):
-            out.append(f"parse|{written}|{text(expected)}")
+            out.append(f"parse|{written}|{held(written, expected)}")
     for bad in ["", " 1", "1 ", "1_000", "1,5", "NaN", "Infinity", "-", ".", "e5", "1e", "1e+", "1.2.3", "--1", "0x10", "1e5x"]:
         out.append(f"parse|{bad}|ERR")
 
@@ -254,7 +263,7 @@ def heap_cases():
         if rng.random() < 0.4:
             e = rng.randint(-60, 60)
             written = f"{text(d.scaleb(e, BIG))}E{-e:+d}"
-        out.append(f"parse|{written}|{text(no_negative_scale(Decimal(written)))}")
+        out.append(f"parse|{written}|{held(written, no_negative_scale(Decimal(written)))}")
     for _ in range(100):
         d = pick()
         out.append(f"norm|{text(d)}|{text(no_negative_scale(d.normalize(BIG)))}")

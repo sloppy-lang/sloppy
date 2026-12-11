@@ -192,11 +192,11 @@ pub fn Value.asString(self): string? { return if let .Text(s) = self { s } else 
 pub fn Value.asBool(self): bool? { return if let .Flag(b) = self { b } else { None } } // `true` or `false` only
 pub fn Value.asFloat(self): float? { return if let .Number(n) = self { n.text.toFloat() } else { None } } // a number
 pub fn Value.asInt(self): int? { return if let .Number(n) = self { n.text.toInt() } else { None } } // a number written as a whole number that fits
-// A number decoded from its text, so `12.50` keeps its two places, or text that parses as one, as a `Decimal` is encoded.
+// A number decoded from its text, so `12.50` keeps its two places, or text that parses as one, as a `Decimal` is decoded: `None` for `1e131071`, as for `x`.
 pub fn Value.asDecimal(self): Decimal? {
   return match self {
-    .Number(n) => Decimal.parse(n.text).ok()
-    .Text(n) => Decimal.parse(n).ok()
+    .Number(n) => Decimal.$sent(n.text).ok()
+    .Text(n) => Decimal.$sent(n).ok()
     _ => None
   }
 }
@@ -251,7 +251,7 @@ pub fn Number.unmarshal(raw: $Any): Result<Number, Refusal> { // a number or tex
     Value.Text(n) => n
     _ => return Err(Refusal.of("wrong_type", "this has to be a decimal number, as text or a number"))
   }
-  return match Decimal.parse(text) { Ok(value) => Ok(Number(value)), Err(e) => Err(if e.message.endsWith("16383 after") { Refusal.of("out_of_range", "this is past the limits of a `Decimal`: 131072 digits before the point and 16383 after") } else { Refusal.of("not_a_decimal", "this isn't a decimal number") }) }
+  return Ok(Number(try Decimal.$sent(text)))
 }
 
 // A `Format`, as `json.format(casing: .SnakeCase)`; panics for an empty `unionTag`.

@@ -75,9 +75,9 @@ pub fn Value.asFloat(self): float? { // a float, or an integer as one
 }
 
 // A float as the shortest number that parses back to it, so `12.50` is `12.5`, or an integer as one. `decode` into a `Decimal` field keeps what was written.
-pub fn Value.asDecimal(self): Decimal? {
+pub fn Value.asDecimal(self): Decimal? { // `None` for a float past 34 digits written out, as `1e308` and `5e-324` are, as what's sent is held: see `Decimal.parse`
   return match self {
-    .Float(f) => Decimal.fromFloat(f)
+    .Float(f) => if f >= 1e34 || f <= -1e34 { None } else if let d = Decimal.fromFloat(f) { if d.scale > 34 { None } else { Some(d) } } else { None }
     .Int(n) => Some(Decimal(n))
     _ => None
   }

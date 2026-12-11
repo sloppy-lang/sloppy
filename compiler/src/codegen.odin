@@ -8544,7 +8544,7 @@ never_unwinds :: proc(f: ^Fn_Info) -> bool {
 		case "MutList":
 			return f.name == "push" || f.name == "empty" || f.name == "freeze"
 		case "Decimal":
-			return f.name == "normalized" || f.name == "abs" || f.name == "$parse"
+			return f.name == "normalized" || f.name == "abs" || f.name == "$read"
 		}
 		return false
 	}
@@ -10532,7 +10532,7 @@ builtin_lends :: proc(f: ^Fn_Info) -> (mask: u8, leaf: bool) {
 		return 1, true
 	case "string.equalsIgnoringCase":
 		return 3, true
-	case "MutBytes.push", "MutBytes.truncate", "MutBytes.at", "MutBytes.set", "MutBytes.slice", "Decimal.$parse", "Decimal.round", "Decimal.movePoint", "Decimal.normalized", "Decimal.abs":
+	case "MutBytes.push", "MutBytes.truncate", "MutBytes.at", "MutBytes.set", "MutBytes.slice", "Decimal.$read", "Decimal.round", "Decimal.movePoint", "Decimal.normalized", "Decimal.abs":
 		return 1, true
 	case "Decimal.divide":
 		return 3, true
@@ -11761,8 +11761,8 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 		return "  return sl_string_slice(sl_a0, sl_a1, sl_a2.tag == 0 ? sl_a2.as.v_f_Some.sl_p0 : INT64_MAX);\n", true
 	case "float.fixed":
 		return "  return sl_float_fixed(sl_a0, sl_a1);\n", true
-	case "Decimal.$parse":
-		return aprintf("  SlDecimal d = {{0, 0}};\n  const char *why = sl_dec_parse(&d, sl_a0->bytes, sl_a0->len);\n  %s r = {{.tag = why ? 1 : 0}};\n  if (why) r.as.v_f_Err.sl_p0 = sl_string_copy(why, (int64_t)strlen(why));\n  else r.as.v_f_Ok.sl_p0 = d;\n  return r;\n", r), true
+	case "Decimal.$read":
+		return aprintf("  SlDecimal d = {{0, 0}};\n  const char *why = sl_dec_read(&d, sl_a0->bytes, sl_a0->len, sl_a1);\n  %s r = {{.tag = why ? 1 : 0}};\n  if (why) r.as.v_f_Err.sl_p0 = sl_string_copy(why, (int64_t)strlen(why));\n  else r.as.v_f_Ok.sl_p0 = d;\n  return r;\n", r), true
 	case "Decimal.fromFloat":
 		return aprintf("  %s r = {{.tag = 1}};\n  if (isfinite(sl_a0)) {{\n    SlDecimal d = {{0, 0}};\n    const char *why = sl_dec_from_double(&d, sl_a0);\n    if (why) sl_panic(sl_where, why);\n    r.tag = 0;\n    r.as.v_f_Some.sl_p0 = d;\n  }}\n  return r;\n", r), true
 	case "Decimal.round", "Decimal.movePoint", "Decimal.divide":
@@ -12220,7 +12220,16 @@ generate_rules_c :: proc(file: ^Source_File, roots: []Rule_Root) -> (text: strin
 	rule_roots = roots
 	said := make(map[^Source_File]int, context.temp_allocator)
 	for source in files_with_errors(file) do said[source] = len(source.diagnostics)
-	text = generate_pass(file, .Rules, false)
+	// Again for each mark it reaches, as a build does, from the marks the program's own passes found, which are left as they were after.
+	kept := marks_known
+	marks_known = make(map[string]bool)
+	for mark in kept do marks_known[mark] = true
+	for {
+		text = generate_pass(file, .Rules, false)
+		if !marks_grew() do break
+		for source in files_with_errors(file) do resize(&source.diagnostics, said[source] or_else 0)
+	}
+	marks_known = kept
 	// What was said before is only values that broke a rule, which `run_pending_rules` makes sure of, and leaves this program as it is.
 	grew := false
 	for source in files_with_errors(file) do grew = grew || len(source.diagnostics) > (said[source] or_else 0)
