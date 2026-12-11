@@ -1,0 +1,117 @@
+import std/sql { Db, DbError, UniqueViolation, ForeignKeyViolation, CheckViolation }
+import std/env
+
+// Each way a PostgreSQL constraint a program can name comes to exist, broken on a real server: what the violation says, and what
+// `Db.sql { ... }` gives for it, which must be the same. Then what `migrate` and `verifyConstraints` say when the database has been changed
+// by hand.
+schema {
+  create table cn_teams (id int primary key, name text not null);
+  create table cn_users (
+    id int primary key,
+    email text not null unique,
+    team int references cn_teams,
+    handle text,
+    age int check (age >= 0),
+    lo int,
+    hi int,
+    nick text constraint cn_nick_unique unique,
+    check (lo < hi),
+    unique (team, handle)
+  );
+  create unique index cn_users_lower_email on cn_users (lower(email));
+  -- Longer than 63 bytes together, so PostgreSQL cuts both names to fit.
+  create table a_table_with_a_rather_long_name_for_the_sake_of_it (an_equally_long_column_name_of_some_kind text unique);
+  -- Renaming a table or a column renames none of its constraints.
+  create table cn_old (code text unique);
+  alter table cn_old rename to cn_renamed;
+  alter table cn_renamed rename column code to label;
+}
+
+fn said(r: Result<int, UniqueViolation | ForeignKeyViolation | CheckViolation | DbError>): string {
+  return match r {
+    Ok(_) => "ok"
+    Err(v: UniqueViolation) => v.constraint
+    Err(v: ForeignKeyViolation) => v.constraint
+    Err(v: CheckViolation) => v.constraint
+    Err(e: DbError) => "${e}"
+  }
+}
+
+fn checked(r: Result<void, DbError>): string {
+  return match r {
+    Ok(_) => "Ok"
+    Err(e) => "${e}"
+  }
+}
+
+fn same(what: string, got: string, named: string) {
+  print("${if got == named { "same" } else { "DIFFERENT" }}: ${what}: ${got}")
+}
+
+fn run(db: Db): Result<void, UniqueViolation | ForeignKeyViolation | CheckViolation | DbError> {
+  try db.sql { insert into cn_teams (id, name) values (1, 't') }
+  try db.sql { insert into cn_users (id, email, team, handle, nick) values (1, 'a@x', 1, 'h', 'n') }
+  same("primary key", said(db.sql { insert into cn_teams (id, name) values (1, 'u') }), Db.sql { primary key cn_teams })
+  same("a column's unique", said(db.sql { insert into cn_users (id, email) values (2, 'a@x') }), Db.sql { unique cn_users (email) })
+  same("a unique index on an expression", said(db.sql { insert into cn_users (id, email) values (3, 'A@x') }), Db.sql { unique cn_users cn_users_lower_email })
+  same("the table's unique, by its columns in another order", said(db.sql { insert into cn_users (id, email, team, handle) values (4, 'd@x', 1, 'h') }), Db.sql { unique cn_users (handle, team) })
+  same("a foreign key", said(db.sql { insert into cn_users (id, email, team) values (5, 'e@x', 9) }), Db.sql { foreign key cn_users (team) })
+  same("a check on one column", said(db.sql { insert into cn_users (id, email, age) values (6, 'f@x', -1) }), Db.sql { check cn_users (age) })
+  same("a check on two", said(db.sql { insert into cn_users (id, email, lo, hi) values (7, 'g@x', 2, 1) }), Db.sql { check cn_users (hi, lo) })
+  same("a unique with a name", said(db.sql { insert into cn_users (id, email, nick) values (8, 'h@x', 'n') }), Db.sql { unique cn_users (nick) })
+  try db.sql { insert into a_table_with_a_rather_long_name_for_the_sake_of_it (an_equally_long_column_name_of_some_kind) values ('x') }
+  same("a name cut short", said(db.sql { insert into a_table_with_a_rather_long_name_for_the_sake_of_it (an_equally_long_column_name_of_some_kind) values ('x') }), Db.sql { unique a_table_with_a_rather_long_name_for_the_sake_of_it (an_equally_long_column_name_of_some_kind) })
+  try db.sql { insert into cn_renamed (label) values ('a') }
+  same("a renamed table and column", said(db.sql { insert into cn_renamed (label) values ('a') }), Db.sql { unique cn_renamed (label) })
+  return Ok()
+}
+
+// The database changed by hand, as a migration run outside `migrate` would, and put back.
+fn changed(db: Db): Result<void, DbError> {
+  try db.sql { alter table cn_users rename constraint cn_users_email_key to cn_users_email_by_hand }
+  print(checked(db.verifyConstraints()))
+  try db.sql { alter table cn_users rename constraint cn_users_email_by_hand to cn_users_email_key }
+  try db.sql { alter table cn_users drop constraint cn_users_check, add constraint cn_users_check check (lo < age) }
+  try db.sql { alter table cn_users drop constraint cn_nick_unique, add constraint cn_nick_unique check (nick <> '') }
+  print(checked(db.verifyConstraints()))
+  // Nothing new to apply, and still checked, so it fails too.
+  print("${db.migrate().isErr()}")
+  try db.sql { alter table cn_users drop constraint cn_users_check, add constraint cn_users_check check (lo < hi) }
+  try db.sql { alter table cn_users drop constraint cn_nick_unique, add constraint cn_nick_unique unique (nick) }
+  print(checked(db.verifyConstraints()))
+  // The tables as this connection finds them: with another `search_path`, none.
+  try db.sql { create schema if not exists cn_elsewhere }
+  try db.sql { set search_path to cn_elsewhere }
+  print("${checked(db.verifyConstraints()).contains("and this database has no table `cn_users` as this connection finds it")}")
+  try db.sql { reset search_path }
+  print(checked(db.migrate()))
+  return Ok()
+}
+
+fn main(): Result<void, DbError> {
+  let db = try Db.connect(env.get("DATABASE_URL") ?? "")
+  // The other programs here migrate this database too, each with its own schema, so this one starts over as they do.
+  try db.sql { drop table if exists cn_users, cn_teams, a_table_with_a_rather_long_name_for_the_sake_of_it, cn_renamed, cn_old cascade }
+  try db.sql { drop table if exists sloppy_migrations }
+  print(checked(db.migrate()))
+  if let Err(e) = run(db) { print("failed: ${e}") }
+  if let Err(e) = changed(db) { print("failed: ${e}") }
+  // expect: Ok
+  // expect: same: primary key: cn_teams_pkey
+  // expect: same: a column's unique: cn_users_email_key
+  // expect: same: a unique index on an expression: cn_users_lower_email
+  // expect: same: the table's unique, by its columns in another order: cn_users_team_handle_key
+  // expect: same: a foreign key: cn_users_team_fkey
+  // expect: same: a check on one column: cn_users_age_check
+  // expect: same: a check on two: cn_users_check
+  // expect: same: a unique with a name: cn_nick_unique
+  // expect: same: a name cut short: a_table_with_a_rather_long_na_an_equally_long_column_name_o_key
+  // expect: same: a renamed table and column: cn_old_code_key
+  // expect: SL006: this program was built to answer violations by the names of constraints this database doesn't match: `unique cn_users (email)` is `cn_users_email_key` on `cn_users`, which this database doesn't have. A migration run by hand, outside `migrate`, can do that, as can a name the compiler worked out wrong, which is a bug to report. Make the database what its migrations make, or give the constraint a name of its own in a new migration and name it by that in the program.
+  // expect: SL006: this program was built to answer violations by the names of constraints this database doesn't match: `check cn_users (hi, lo)` is `cn_users_check` on `cn_users`, which this database has on (age, lo), not (hi, lo); `unique cn_users (nick)` is `cn_nick_unique` on `cn_users`, which this database has as a check, not a unique key. A migration run by hand, outside `migrate`, can do that, as can a name the compiler worked out wrong, which is a bug to report. Make the database what its migrations make, or give the constraint a name of its own in a new migration and name it by that in the program.
+  // expect: true
+  // expect: Ok
+  // expect: true
+  // expect: Ok
+  return Ok()
+}
