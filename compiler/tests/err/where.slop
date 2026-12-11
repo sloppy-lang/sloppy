@@ -14,6 +14,9 @@ type Measured = { length: int } where self.length > 0
 type NotLong(string) where !(self.length > 3)
 type Brief(string) where (self.length <= 3)
 type Even(int) where (self >= 0) == (self % 2 == 0)
+type Narrow(i32) where self * 100000 > 0 && self < 40000
+type Dividing(int) where 100 / self > 3 || self == 0
+type Special(string) where special(self) && self.length <= 10
 
 let BAD = Month(13) // error: this isn't a valid `Month`, which has to satisfy `self >= 1 && self <= 12`
 let TOO_SHORT = Password("abc") // error `Password("abc")`: this isn't a valid `Password`, which has to satisfy `self.length >= 8`
@@ -24,6 +27,12 @@ let NEEDS_A_FUNCTION = Day { month: 1, day: 2 } // error: a top-level `Day` has 
 let FINE = Month(12)
 let BRIEF = Brief("abcd") // error: this isn't a valid `Brief`, which has to satisfy `(self.length <= 3)`
 let EVEN = Even(3) // error: this isn't a valid `Even`, which has to satisfy `(self >= 0) == (self % 2 == 0)`
+// What the program can't work out, as an `i32` that overflows or a division by 0 that a left side doesn't settle first, isn't known either.
+let OVERFLOWS = Narrow(30000) // error: a top-level `Narrow` has to be known to satisfy
+let DIVIDES_BY_ZERO = Dividing(0) // error: a top-level `Dividing` has to be known to satisfy
+let SETTLED_ON_THE_LEFT = Dividing(10)
+// A false right side settles `&&` whatever the left does, which can only fail or be false.
+let REFUSED_ON_THE_RIGHT = Special("abcdefghijklmnop") // error: this isn't a valid `Special`, which has to satisfy `special(self) && self.length <= 10`
 let LONG = NotLong("abcd") // error: this isn't a valid `NotLong`, which has to satisfy `!(self.length > 3)`
 
 fn written(): int {
@@ -60,3 +69,5 @@ type Spaced(int) where self.value > 0 else Invalid("too small", "b") // error: a
 type Upper(int) where self.value > 0 else Invalid("TooSmall", "b") // error: a code has to be plain text in `lower_snake_case`
 type Nothing(int) where self.value > 0 else "" // error: this tells a client nothing
 type NoRule(int) else "x" // error: expected the end of this statement
+
+fn special(text: string): bool { return text.length == 3 }

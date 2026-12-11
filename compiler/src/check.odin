@@ -13898,6 +13898,24 @@ written_as_json :: proc(b: ^strings.Builder, e: ^Expr) -> bool {
 	return false
 }
 
+// Whether working out a part of a rule can't fail or do anything else: names, fields, literals, and comparisons and `&&`, `||` and `!` of those.
+// Arithmetic can overflow or divide by 0, and a call can do anything.
+@(private = "file")
+rule_cannot_fail :: proc(e: ^Expr) -> bool {
+	if e == nil do return false
+	#partial switch v in e.v {
+	case Ident, Int_Lit, Float_Lit, Bool_Lit: return true
+	case String_Lit: return len(v.parts) == 0
+	case Field_Expr: return rule_cannot_fail(v.base)
+	case Unary: return v.op == .Not && rule_cannot_fail(v.value)
+	case Binary:
+		#partial switch v.op {
+		case .Eq, .Ne, .Lt, .Gt, .Le, .Ge, .And, .Or: return rule_cannot_fail(v.left) && rule_cannot_fail(v.right)
+		}
+	}
+	return false
+}
+
 @(private = "file")
 rule_eval :: proc(e: ^Expr, self: ^Expr, fields: []Record_Field, in_rule: bool, rule: ^Type_Decl) -> Rule_Value {
 	outside :: proc(e: ^Expr) -> Rule_Value {return rule_eval(e, nil, nil, false, nil)}
@@ -13939,7 +13957,7 @@ rule_eval :: proc(e: ^Expr, self: ^Expr, fields: []Record_Field, in_rule: bool, 
 		value := rule_eval(v.value, self, fields, in_rule, rule)
 		#partial switch x in value {
 		case i64:
-			if v.op == .Neg && x != min(i64) do return -x
+			if v.op == .Neg && x != min(i64) && rule_int_fits(e.type, -x) do return -x
 		case f64:
 			if v.op == .Neg do return -x
 		case bool:
@@ -13949,15 +13967,23 @@ rule_eval :: proc(e: ^Expr, self: ^Expr, fields: []Record_Field, in_rule: bool, 
 		left := rule_eval(v.left, self, fields, in_rule, rule)
 		#partial switch v.op {
 		case .And, .Or:
-			// One side can settle it alone, so `self.month <= 12 && self.day <= daysIn(...)` can still catch month 13.
-			right := rule_eval(v.right, self, fields, in_rule, rule)
+			// In the order the program works it out: a left side that settles it is the answer, so `self.month <= 12 && self.day <= daysIn(...)`
+			// can still catch month 13. With the left not known, the program works it out first, and it can fail, as `100 / self > 3 || self == 0`
+			// does for 0. A right side that's false still settles `&&`: the left either fails or leads to false, and neither lets the value by.
+			// One that's true settles `||` only after a left that can't fail, as a comparison of what's held can't.
 			settles := v.op == .Or
 			a, known_a := left.(bool)
-			b, known_b := right.(bool)
-			if (known_a && a == settles) || (known_b && b == settles) do return settles
-			return known_a && known_b ? !settles : nil
+			if known_a && a == settles do return settles
+			b, known_b := rule_eval(v.right, self, fields, in_rule, rule).(bool)
+			if known_a do return known_b ? b : nil
+			if known_b && !b && v.op == .And do return false
+			if known_b && b && v.op == .Or && rule_cannot_fail(v.left) do return true
+			return nil
 		}
-		return rule_binary(v.op, left, rule_eval(v.right, self, fields, in_rule, rule))
+		result := rule_binary(v.op, left, rule_eval(v.right, self, fields, in_rule, rule))
+		// Arithmetic on a narrower type than `int` that leaves it fails in the program, so it's no answer here.
+		if x, is_int := result.(i64); is_int && !rule_int_fits(e.type, x) do return nil
+		return result
 	case Call:
 		// A conversion doesn't change the number unless it has to narrow it, which is for run time to judge.
 		if res, is_conversion := e.res.(Res_Conversion); is_conversion {
@@ -13973,6 +13999,24 @@ rule_eval :: proc(e: ^Expr, self: ^Expr, fields: []Record_Field, in_rule: bool, 
 		}
 	}
 	return nil
+}
+
+// Whether a whole number worked out in a rule fits the type it's worked out in: an `i32`'s `self * 100000` can leave it, where the evaluator's
+// 64 bits don't. A type not known yet, or an `int`, holds whatever the evaluator does.
+@(private = "file")
+rule_int_fits :: proc(t: ^Type, x: i64) -> bool {
+	p := prune(t)
+	if p == nil || p.kind != .Prim do return true
+	#partial switch p.prim {
+	case .I8: return x >= -128 && x <= 127
+	case .I16: return x >= -32768 && x <= 32767
+	case .I32: return x >= -2147483648 && x <= 2147483647
+	case .U8: return x >= 0 && x <= 255
+	case .U16: return x >= 0 && x <= 65535
+	case .U32: return x >= 0 && x <= 4294967295
+	case .U64: return x >= 0
+	}
+	return true
 }
 
 // The literal a rule's `self`, `self.field` or constant is, as `rule_eval` finds it, or what's given if it's none of those.
@@ -14053,11 +14097,12 @@ rule_binary :: proc(op: Binary_Op, left, right: Rule_Value) -> Rule_Value {
 			return i64(wide)
 		}
 	}
-	// A whole number next to a float is that float.
+	// A whole number next to a float is that float, if a float holds it: past 2^53 it would be rounded, and `999999999 * 1000000001` taken
+	// for 1e18.
 	as_float :: proc(v: Rule_Value) -> (f64, bool) {
 		#partial switch x in v {
 		case f64: return x, true
-		case i64: return f64(x), true
+		case i64: if x >= -(i64(1) << 53) && x <= i64(1) << 53 do return f64(x), true
 		}
 		return 0, false
 	}

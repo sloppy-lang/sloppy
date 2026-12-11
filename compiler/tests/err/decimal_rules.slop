@@ -5,6 +5,9 @@ type Price(Decimal) where self.scale <= 2 && self >= 0
 type Line = { price: Decimal, qty: int } where self.price.scale <= 2
 type Rate(Decimal) where self.scale == 4
 type Zoom(scale: Decimal) where self.scale <= 2
+type Huge(Decimal) where self < 1e18 || self <= 999999999 * 1000000001
+
+let ROUNDED = Huge(1e18) // error: a top-level `Huge` has to be known to satisfy
 
 let CAP = 1.255
 
