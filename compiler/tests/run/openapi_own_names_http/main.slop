@@ -10,6 +10,10 @@ import http as myhttp
 import shape as myshape
 
 type Holds: Marshal = { status: http.Status, rule: shape.Rule }
+type Q: Marshal = { q: string }
+type InvalidRequest: Marshal, http.HttpError = { why: string }
+fn InvalidRequest.status(self): http.Status { return .Conflict }
+fn InvalidRequest.code(self) { return "ours" }
 
 fn names(api: http.Api<void>): string {
   let doc = json.parse(openapi.document(api, title: "T", version: "1")).expect("a document")
@@ -25,4 +29,8 @@ fn main() {
     .get("/d", _ => Ok(myhttp.Thing { x: 1 }))
     .get("/e", _ => Ok(myshape.Outline { sides: 3 }))
   print(names(api)) // expect: Outline Rule Status Thing std.http.Status std.shape.Rule
+  // `http`'s own 400 beside the program's error `InvalidRequest` is written by its path too.
+  let problems = http.api(collect: openapi.collector()).get<Query = Q, R = myhttp.Thing, E = InvalidRequest>("/a", _ => Err(InvalidRequest { why: "x" }))
+  let doc = json.parse(openapi.document(problems, title: "T", version: "1")).expect("a document")
+  print((doc.get("components")?.get("schemas")?.fields().keys() ?? []).filter(key => key.contains("InvalidRequest")).join(" ")) // expect: InvalidRequestProblem std.http.InvalidRequestProblem
 }

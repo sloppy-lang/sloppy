@@ -70,7 +70,8 @@ pub fn document<Ctx>(api: http.Api<Ctx>, title: string, version: string, descrip
   // What a route's shapes call a record's element, as `Order `, a field's, as `Order size`, and a list's items', as `Order tags[]`.
   let xml = names.freeze()
   let schemas = jsonschema.writer(types, format: Some(format), refs: REFS, reserved: [PROBLEM], hooks: hooksFor(xml, format.unionTag))
-  let w = Writer { types, schemas, schemes: MutMap.empty(), casing: format.casing, tag: format.unionTag }
+  let w = Writer { types, schemas, schemes: MutMap.empty(), casing: format.casing, tag: format.unionTag, taken: MutSet.empty() }
+  w.takeProblemKeys()
   let paths = MutMap.empty<string, Value>()
   let ids = MutSet.empty<string>()
   for (op, shapes, refusals) in described {
@@ -479,6 +480,34 @@ mutable type Writer = {
   schemes: MutMap<string, Value>,
   casing: Casing, // from the server's format, for property names
   tag: string, // and the key that names a union's variant
+  taken: MutSet<string>, // the keys the problems of the errors described are under
+}
+
+// The keys of the problems the errors described are sent as, as `httpErrors` makes them. `http`'s own are named apart from those: a program's error
+// `InvalidRequest` has `InvalidRequestProblem`, and `http`'s is then written by its path, as a library's type is beside the program's.
+fn Writer.takeProblemKeys(self) {
+  for named in self.types.all() {
+    // `http`'s own 400, as a route's error, is the 400 every route has, under the key `httpProblem` gives it, and claims none.
+    if !implementsHttpError(named) || named.name == invalidRequestNamed() { continue }
+    let key = self.schemas.key(named.name)
+    match self.resolved(Shape.Ref(named.name)) {
+      Shape.Union(variants) => {
+        for v in variants { self.taken.add("${key}${v.name}Problem") }
+      }
+      Shape.Enum(names) => {
+        for name in names { self.taken.add("${key}${name}Problem") }
+      }
+      _ => self.taken.add("${key}Problem")
+    }
+  }
+}
+
+// The key of a problem of `http`'s own: bare, unless an error's problem has it.
+fn Writer.httpProblem(self, name: string): string {
+  if !self.taken.has(name) { return name }
+  // As `jsonschema` writes a library's type's key qualified: `http.`, or `std.http.` beside a package of the program's called `http`.
+  let request = nameOf<http.Request>()
+  return "${request.slice(0, to: request.length - "Request".length).replace("/", ".")}${name}"
 }
 
 // Follows what `id` is made of, which for `Marshal<Wire>` or a new type is its wire form.
@@ -760,7 +789,7 @@ fn Writer.success(self, ok: Shape): Answer {
 }
 
 fn Writer.invalidRequest(self, problems: Shape): Answer {
-  return Answer { status: "400", doc: "invalid_request", kind: "application/problem+json", schema: Some(self.problem("InvalidRequestProblem", "Every problem found with the request, all at once.", Some("400"), Some("invalid_request"), self.fieldsOf(problems))) }
+  return Answer { status: "400", doc: "invalid_request", kind: "application/problem+json", schema: Some(self.problem(self.httpProblem("InvalidRequestProblem"), "Every problem found with the request, all at once.", Some("400"), Some("invalid_request"), self.fieldsOf(problems))) }
 }
 
 // What a client receives for each kind of error, as `http` writes it.
@@ -841,7 +870,8 @@ fn Writer.httpErrors(self, id: string, named: Named, into: MutList<Answer>, held
       into.push(self.anyError())
       return
     }
-    let schema = self.problem("${key}${name}Problem", named.doc, status, code, fields, tagged: if tagged { Some(variant) } else { None })
+    let problemKey = if id == invalidRequestNamed() { self.httpProblem("InvalidRequestProblem") } else { "${key}${name}Problem" }
+    let schema = self.problem(problemKey, named.doc, status, code, fields, tagged: if tagged { Some(variant) } else { None })
     into.push(Answer { status: status ?? "default", doc: code ?? "An error", kind: "application/problem+json", schema: Some(schema) })
   }
   match self.resolved(Shape.Ref(id)) {
@@ -863,7 +893,7 @@ fn Writer.anyError(self): Answer {
 }
 
 fn Writer.internal(self): Answer {
-  return Answer { status: "500", doc: "internal", kind: "application/problem+json", schema: Some(self.problem("InternalProblem", "What failed isn't something a client is told about.", Some("500"), Some("internal"), [])) }
+  return Answer { status: "500", doc: "internal", kind: "application/problem+json", schema: Some(self.problem(self.httpProblem("InternalProblem"), "What failed isn't something a client is told about.", Some("500"), Some("internal"), [])) }
 }
 
 let ENVELOPE = ["type", "title", "status", "code"]

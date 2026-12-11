@@ -1,0 +1,41 @@
+// A program's own errors called `InvalidRequest` and `Internal` have the problems `InvalidRequestProblem` and `InternalProblem`, which are the names
+// `http`'s own 400 and 500 have in a document otherwise. The program's keep them, and `http`'s are written by its path, as a library's type is beside
+// one of the program's with its name.
+import std/http
+import std/json
+import std/openapi
+
+type Thing: Marshal = { a: int }
+type Q: Marshal = { q: string }
+type Failed: Marshal = { why: string } // not an `HttpError`, so it's sent as a 500
+type InvalidRequest: Marshal, http.HttpError = { why: string }
+fn InvalidRequest.status(self): http.Status { return .Conflict }
+fn InvalidRequest.code(self) { return "ours" }
+type Internal: Marshal, http.HttpError = { why: string }
+fn Internal.status(self): http.Status { return .ServiceUnavailable }
+fn Internal.code(self) { return "busy" }
+
+fn schemas(api: http.Api<void>): string {
+  let doc = json.parse(openapi.document(api, title: "T", version: "1")).expect("a document")
+  return (doc.get("components")?.get("schemas")?.fields().keys() ?? []).join(" ")
+}
+
+fn answer(api: http.Api<void>, path: string, status: string): string {
+  let doc = json.parse(openapi.document(api, title: "T", version: "1")).expect("a document")
+  return doc.get("paths")?.get(path)?.get("get")?.get("responses")?.get(status)?.get("content")?.get("application/problem+json")?.get("schema")?.get("$ref")?.asString() ?? "none"
+}
+
+fn main() {
+  let api = http.api(collect: openapi.collector())
+    .get<Query = Q, R = Thing, E = InvalidRequest>("/a", _ => Err(InvalidRequest { why: "x" }))
+    .get<R = Thing, E = Internal>("/b", _ => Err(Internal { why: "x" }))
+    .get<R = Thing, E = Failed>("/c", _ => Err(Failed { why: "x" }))
+  print(schemas(api)) // expect: InternalProblem InvalidRequestProblem ProblemDetails RequestProblem Thing http.InternalProblem http.InvalidRequestProblem
+  print(answer(api, "/a", "409")) // expect: #/components/schemas/InvalidRequestProblem
+  print(answer(api, "/a", "400")) // expect: #/components/schemas/http.InvalidRequestProblem
+  print(answer(api, "/b", "503")) // expect: #/components/schemas/InternalProblem
+  print(answer(api, "/c", "500")) // expect: #/components/schemas/http.InternalProblem
+  // Without them, `http`'s keep their names.
+  let plain = http.api(collect: openapi.collector()).get<Query = Q, R = Thing, E = Failed>("/c", _ => Err(Failed { why: "x" }))
+  print(schemas(plain)) // expect: InternalProblem InvalidRequestProblem ProblemDetails RequestProblem Thing
+}
