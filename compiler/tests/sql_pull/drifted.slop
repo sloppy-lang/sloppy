@@ -6,4 +6,8 @@ schema Lite sqlite {
   create table toys (id integer primary key);
 }
 
-fn main() {}
+// A constraint it names that the database doesn't have.
+fn main() {
+  print(Lite.sql { primary key toys })
+  print(Lite.sql { unique prices (amount) })
+}

@@ -1,0 +1,10 @@
+// A PostgreSQL database named in public, whose package names none of its constraints itself.
+import std/sql { DbError }
+
+pub schema Shop {
+  create table orders (id bigint primary key, customer text not null unique, total int check (total >= 0));
+}
+
+pub fn connect(url: string): Result<Shop, DbError> {
+  return Shop.connect(url)
+}

@@ -14,7 +14,8 @@ SQL_USAGE :: `usage: sloppy sql pull SOURCE
        sloppy sql verify PATH [NAME=]SOURCE...
 SOURCE is a PostgreSQL URL or connection string, which is read with pg_dump, or a SQLite file.
 pull prints the database's schema as SQL, for a ` + "`schema`" + ` to read: sloppy sql pull "$DATABASE_URL" > db/schema.sql
-verify checks each database named, of those PATH's package has, against what's really there, and fails if anything differs.
+verify checks each database named, of those PATH's package has, against what's really there, and fails if anything differs,
+including a constraint the program names: by the name it was built with, of the kind and on the columns it expects.
 NAME is what its ` + "`schema`" + ` calls it, and can be left out when the package has one database.`
 
 run_sql :: proc(args: []string) -> int {
@@ -233,6 +234,14 @@ verify_schemas :: proc(path: string, specs: []string) -> int {
 		for key in got.relations do if strings.has_suffix(key, ".sloppy_migrations") && key not_in want.relations do append(&ledgers, key)
 		for key in ledgers do delete_key(&got.relations, key)
 		differences := sql.compare_catalogs(want, got)
+		// And each constraint a package of the program names on it, by the name the program was built with: there, and of the kind and on
+		// the columns it expects, as `db.verifyConstraints()` asks.
+		{
+			named := make([dynamic]string)
+			append(&named, ..differences)
+			append(&named, ..named_differences(pkg, name, got, source)[:])
+			differences = named[:]
+		}
 		if len(parts) > 0 {
 			all := make([dynamic]string)
 			append(&all, ..differences)
@@ -258,4 +267,77 @@ is_database_name :: proc(word: string) -> bool {
 		if !(ch == '_' || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')) do return false
 	}
 	return true
+}
+
+// Each constraint the program names on database `name` of `pkg` that the database has otherwise than the program was built with.
+@(private = "file")
+named_differences :: proc(pkg: ^Package, name: string, got: ^sql.Catalog, source: string) -> []string {
+	out := make([dynamic]string)
+	seen := make(map[string]bool, context.temp_allocator)
+	packages := make([dynamic]^Package, context.temp_allocator)
+	append(&packages, c.root)
+	for p in c.packages do if p != c.root do append(&packages, p)
+	s: ^sql.Sqlite
+	defer if s != nil do sql.sqlite_close(s)
+	for p in packages {
+		if p.ast == nil do continue
+		for n in p.ast.sql.names {
+			owner := n.from != nil ? n.from : p
+			if n.failed || n.text == "" || owner != pkg || n.database != name do continue
+			key := fmt.tprintf("%s\x00%s\x00%s", n.schema_raw, n.table_raw, n.text)
+			if key in seen do continue
+			seen[key] = true
+			said := fmt.tprintf("`%s` is `%s`", n.shown, n.text)
+			all: []sql.Named_Constraint
+			if got.dialect == .Postgres {
+				r := sql.find_relation(got, n.schema_raw, n.table_raw)
+				if r == nil {
+					append(&out, fmt.aprintf("%s on `%s`, which the database doesn't have", said, n.table_raw))
+					continue
+				}
+				all = sql.pg_constraints(got, r)
+			} else {
+				if s == nil {
+					failed: string
+					s, failed = open_sqlite_source(source)
+					if s == nil {
+						append(&out, failed)
+						return out[:]
+					}
+				}
+				_, all, _ = sql.sqlite_constraints(s, n.table_raw)
+			}
+			kind := sql.Constraint_Kind(n.kind)
+			found := false
+			other := ""
+			for each in all {
+				// SQLite says a key's columns, and a primary key's and a unique key's the same way.
+				same_kind := each.kind == kind || got.dialect == .SQLite && (each.kind == .Primary_Key || each.kind == .Unique) && (kind == .Primary_Key || kind == .Unique)
+				if each.text != n.text && !(got.dialect == .Postgres && each.name == n.text) do continue
+				if !same_kind {
+					switch each.kind {
+					case .Primary_Key: other = "as a primary key"
+					case .Unique: other = "as a unique key"
+					case .Foreign_Key: other = "as a foreign key"
+					case .Check: other = "as a check"
+					}
+					continue
+				}
+				if got.dialect == .Postgres && n.columns_compared {
+					columns := slice.clone(each.columns, context.temp_allocator)
+					slice.sort(columns)
+					if !slice.equal(columns, n.columns_found) {
+						other = fmt.tprintf("on (%s)", strings.join(columns, ", ", context.temp_allocator))
+						continue
+					}
+				}
+				found = true
+				break
+			}
+			if found do continue
+			if other != "" do append(&out, fmt.aprintf("%s, which the database has %s", said, other))
+			else do append(&out, fmt.aprintf("%s, which the database doesn't have", said))
+		}
+	}
+	return out[:]
 }

@@ -194,6 +194,12 @@ scan_for_sql :: proc(root: ^Source_File) {
 			paths := slop_files_in(dir)
 			real, err := absolute_path(dir, context.allocator)
 			if err != nil do real = dir
+			if len(ast.sql.names) > 0 {
+				listed := make([dynamic]string)
+				for each in d.names do append(&listed, each.name)
+				if ast not_in c.scanned_imports do c.scanned_imports[ast] = make([dynamic]Scanned_Import)
+				append(&c.scanned_imports[ast], Scanned_Import{d.alias != "" ? d.alias : d.path[strings.last_index_byte(d.path, '/') + 1:], listed[:], real})
+			}
 			if real in scan.seen do continue
 			scan.seen[real] = true
 			file := load_files(dir, paths)
@@ -427,6 +433,18 @@ lower_sql :: proc(file: ^Source_File, ast: ^File_AST) {
 				n.resolved, n.failed = true, true
 				n.value.v = Ident{"<error>"}
 			}
+		}
+		// On PostgreSQL, what other packages name on a `pub schema` is compared too, by `migrate` and `verifyConstraints`, which are this
+		// package's. Every package is parsed before any is checked, so they're all known here; each is said, if it's wrong, where it's written.
+		if db.from == nil && engine == .Postgres && schemas_ok && is_public(db) {
+			checks := make([dynamic]^Sql_Name)
+			append(&checks, ..l.name_checks)
+			for n in names_from_importers(db.name, l.cat, l.name_scripts[:]) {
+				seen := false
+				for each in checks do seen = seen || each.table_found == n.table_found && each.text == n.text
+				if !seen do append(&checks, n)
+			}
+			l.name_checks = checks[:]
 		}
 		if db.from == nil do generate_migrate(&l)
 		if db.from != nil {

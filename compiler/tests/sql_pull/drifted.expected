@@ -6,3 +6,4 @@ Lite: the database differs from its schema
   `pets` has a foreign key (owner) to `people` (id) in the database, and not in the schema
   `prices.amount` is `text` in the schema, and `numeric` in the database
   `toys` is a table in the schema, and the database has nothing called that
+  `primary key toys` is `toys.id`, which the database doesn't have

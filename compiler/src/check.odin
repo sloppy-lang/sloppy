@@ -287,6 +287,8 @@ Checker :: struct {
 	fixtures_used: bool, // something says `use`, so a test program has to end fixtures after each test
 	run_fixtures: [dynamic]^Fn_Info, // the ones for a whole run that something says `use` of
 	parsed:       map[string]Parsed_Package, // each directory the program imports, read and parsed by scan_for_sql, for when it's checked
+	// And each parsed package's imports of others, so a package with a `pub schema` can find the constraints others name on it.
+	scanned_imports: map[^File_AST][dynamic]Scanned_Import,
 	wire_known:   map[Wire_Known]Wire_Problem, // what each type declared by its fields has been found to be on the wire, each way: see `wire_own`
 	wire_made:    map[^Named_Info]bool, // each type whose wire methods have been made since checking: see `make_wire_methods`
 	facts_made:   map[^Named_Info]bool, // each type whose `$rule` and `$literals` have been made: see `make_fact_methods`
@@ -335,6 +337,13 @@ Pattern_Rewrite :: struct {
 Parsed_Package :: struct {
 	file: ^Source_File,
 	ast:  ^File_AST,
+}
+
+// An import as scan_for_sql read it, before anything's checked: what a file calls the package, what it lists, and the package's directory.
+Scanned_Import :: struct {
+	name:   string,
+	listed: []string,
+	dir:    string,
 }
 
 c: Checker

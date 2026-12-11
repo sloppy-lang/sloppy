@@ -1,0 +1,33 @@
+// What another package names on a `pub schema` is compared with the database by that package's `migrate()` and `verifyConstraints()`,
+// as its own would be. Against support/fake_pg.c, whose catalog answers what the test says, a row for each name, in order.
+import shop as s
+import std/sql { DbError }
+
+link "../support/fake_pg.c"
+
+extern "../support/fake_pg.h" {
+  fn fake_pg_serve(): int
+  fn fake_pg_set_constraints(rows: string)
+}
+
+fn said(r: Result<void, DbError>): string {
+  return match r {
+    Ok(_) => "Ok"
+    Err(e) => "${e}"
+  }
+}
+
+fn main() {
+  let port = fake_pg_serve()
+  let db = s.connect("postgresql://u@127.0.0.1:${port}/d?sslmode=disable") else e {
+    print("${e}")
+    return
+  }
+  print(s.Shop.sql { unique orders (customer) }) // expect: orders_customer_key
+  print(s.Shop.sql { check orders (total) }) // expect: orders_total_check
+  fake_pg_set_constraints("a unique key on (customer)\na check on (total)")
+  print(said(db.migrate())) // expect: Ok
+  fake_pg_set_constraints("a unique key on (customer)\nnothing by that name")
+  let whole = said(db.verifyConstraints())
+  print("${whole.contains("`check orders (total)` is `orders_total_check` on `orders`, a check on (total), where this database has nothing by that name")}") // expect: true
+}

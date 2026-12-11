@@ -71,8 +71,52 @@ resolve_names :: proc(file: ^Source_File, ast: ^File_AST, databases: []^Database
 	return checked[:]
 }
 
+// Whether a database has a `pub schema`, so other packages can name its constraints.
+is_public :: proc(db: ^Database) -> bool {
+	for schema in db.schemas do if schema.is_pub do return true
+	return false
+}
+
+// What other packages name on this package's `pub schema` called `name`, found in what scan_for_sql parsed, as the importer will resolve
+// them, against `cat`, the schema as it is after every migration. Only those that resolve: one that doesn't is said where it's written,
+// when its package is checked. Copies, so resolving here changes nothing there.
+names_from_importers :: proc(name: string, cat: ^sql.Catalog, scripts: []Name_Script) -> []^Sql_Name {
+	out := make([dynamic]^Sql_Name)
+	owner := c.pkg.dir
+	if owner == "" do return nil
+	means :: proc(n: ^Sql_Name, imports: []Scanned_Import, owner, name: string) -> bool {
+		#partial switch r in n.receiver.v {
+		case Ident:
+			if r.name != name do return false
+			for each in imports do if each.dir == owner && slice.contains(each.listed, name) do return true
+		case Field_Expr:
+			base, is_ident := r.base.v.(Ident)
+			if !is_ident || r.name != name do return false
+			for each in imports do if each.dir == owner && each.name == base.name do return true
+		}
+		return false
+	}
+	for ast, imports in c.scanned_imports {
+		for n in ast.sql.names {
+			if n.failed || n.file == nil || !means(n, imports[:], owner, name) do continue
+			copy := new(Sql_Name)
+			copy^ = n^
+			copy.value = new(Expr)
+			copy.value^ = n.value^
+			copy.from, copy.database, copy.resolved, copy.engine = c.pkg, name, true, "PostgreSQL"
+			scratch := new(Source_File)
+			scratch.path, scratch.text = n.file.path, n.file.text
+			if resolve_name(scratch, copy, .Postgres, cat, nil, scripts) do append(&out, copy)
+		}
+	}
+	return out[:]
+}
+
 // Those whose receiver means another package's `pub schema`: resolved against that package's catalog, as its own would be.
 resolve_imported_names :: proc(file: ^Source_File, ast: ^File_AST, databases: []^Database) {
+	// Another package's SQLite schema is made once for all the names on it, not once for each.
+	made := make(map[^sql.Catalog]^sql.Sqlite, context.temp_allocator)
+	defer for _, db in made do sql.sqlite_close(db)
 	for n in ast.sql.names {
 		if n.resolved do continue
 		from, name, ok := receiver_database(file, n, databases)
@@ -94,12 +138,15 @@ resolve_imported_names :: proc(file: ^Source_File, ast: ^File_AST, databases: []
 		engine := cat.dialect
 		db: ^sql.Sqlite
 		if engine == .SQLite {
-			db = sql.sqlite_open()
-			for script in from.sql_migrations[name] do sql.sqlite_apply(db, script)
+			db = made[cat]
+			if db == nil {
+				db = sql.sqlite_open()
+				for script in from.sql_migrations[name] do sql.sqlite_apply(db, script)
+				made[cat] = db
+			}
 		}
 		resolve_one(file, n, engine, cat, db, from.sql_name_scripts[name])
 		if n.made_path == "" do n.made_file = from.file
-		if db != nil do sql.sqlite_close(db)
 	}
 }
 
@@ -457,6 +504,7 @@ resolve_name :: proc(file: ^Source_File, n: ^Sql_Name, engine: sql.Dialect, cat:
 		return false
 	}
 	shown_table := written_name(raw, engine)
+	n.table_raw, n.schema_raw = raw, schema
 	if schema != "" && engine == .Postgres do shown_table = fmt.aprintf("%s.%s", written_name(schema, engine), shown_table)
 	asked := Asked{kind = sql.Constraint_Kind(n.kind), columns = n.columns, named = n.named}
 	index, refused := find_constraint(raw, shown_table, asked, all, engine, n.engine)

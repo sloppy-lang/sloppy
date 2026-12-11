@@ -506,6 +506,8 @@ Sql_Name :: struct {
 	text:     string,
 	shown:    string, // the constraint as the program can write it, as `unique users (email)`
 	table_found: string, // PostgreSQL: the table as `db.migrate()` looks for it
+	table_raw:   string, // and as the catalog has it, for `sloppy sql verify`, with its schema, or "" for the one the table's found in
+	schema_raw:  string,
 	columns_found: []string, // and its columns, as PostgreSQL has them, in byte order
 	columns_compared: bool, // whether those are all of them, which they aren't for a key on an expression or a check on a whole row
 	made_path:   string, // the migration that made it, or "" for one in a `schema`
