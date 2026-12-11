@@ -1,0 +1,2 @@
+pub type Status: Marshal = { ours: int }
+pub type Rule: Marshal = { ours: int }

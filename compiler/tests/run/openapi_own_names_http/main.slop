@@ -1,0 +1,28 @@
+// A program with packages of its own called `http` and `shape`: what `std/http` shows as its own, as `http.Status`, and the prelude's `shape.Rule`, are
+// the libraries' and written `std/http.Status` and `std/shape.Rule`, as `std/money`'s are beside a package `money`. So in its document the program's
+// own `billing.Status` and `billing.Rule` keep their names, and the libraries' are qualified.
+import std/http
+import std/json
+import std/openapi
+import std/shape
+import billing
+import http as myhttp
+import shape as myshape
+
+type Holds: Marshal = { status: http.Status, rule: shape.Rule }
+
+fn names(api: http.Api<void>): string {
+  let doc = json.parse(openapi.document(api, title: "T", version: "1")).expect("a document")
+  return (doc.get("components")?.get("schemas")?.fields().keys() ?? []).filter(key => key.contains("Status") || key.contains("Rule") || key.contains("Thing") || key.contains("Outline")).join(" ")
+}
+
+fn main() {
+  print("${shape.nameOf<http.Status>()} ${shape.nameOf<myhttp.Status>()} ${shape.nameOf<shape.Rule>()} ${shape.nameOf<myshape.Outline>()}") // expect: std/http.Status http.Status std/shape.Rule shape.Outline
+  let api = http.api(collect: openapi.collector())
+    .get("/a", _ => Ok(billing.Status { ours: 1 }))
+    .get("/b", _ => Ok(billing.Rule { ours: 1 }))
+    .get("/c", _ => Ok(Holds { status: .Ok, rule: shape.Rule { limits: [], code: "", message: "" } }))
+    .get("/d", _ => Ok(myhttp.Thing { x: 1 }))
+    .get("/e", _ => Ok(myshape.Outline { sides: 3 }))
+  print(names(api)) // expect: Outline Rule Status Thing std.http.Status std.shape.Rule
+}

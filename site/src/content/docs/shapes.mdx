@@ -25,7 +25,7 @@ A `Shape` is one of:
 
 A record or a union is always a `Ref`. Its fields are in `types.get(name)`, so a type that holds itself, as a tree does, is written once. A `json.Value` is `Ref("json.Value")`, whose shape in `types` is `Any`.
 
-A type's name is what `shape.nameOf` gives: `Book`, `Page<Book>` and `(int, string)` for the program's own, and `time.Instant` for a library's. When two packages are both called `thing`, each `Thing` is named by its path, as `a/thing.Thing` and `b/thing.Thing`. When the program has a type called `Rule`, the library's is `shape.Rule`.
+A type's name is what `shape.nameOf` gives: `Book`, `Page<Book>` and `(int, string)` for the program's own, and `time.Instant` for a library's. When two packages are both called `thing`, each `Thing` is named by its path, as `a/thing.Thing` and `b/thing.Thing`. A package of the program's own keeps its name beside a library's of the same name, which is the one named by its path: with the program's `tools/admin`, `std/queue/admin`'s is `queue/admin.Page`, and with a package `http` of its own, `std/http`'s is `std/http.Status`. When the program has a type called `Rule`, the library's is `shape.Rule`.
 
 Every one of these types can be encoded, so `json.encode(types.all())` writes everything that was described, and `json.decode` reads it back.
 

@@ -1,0 +1,1 @@
+pub type Note: Marshal = { other: int }

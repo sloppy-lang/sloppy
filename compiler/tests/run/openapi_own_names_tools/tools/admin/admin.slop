@@ -1,0 +1,4 @@
+// The program's own `admin`, which has the last word of `std/queue/admin`'s path.
+pub type Note: Marshal = { tool: int }
+pub type Oops = { why: string }
+pub type Kind = | Small | Large(int)

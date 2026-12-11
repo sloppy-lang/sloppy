@@ -1,0 +1,2 @@
+// The program's own `shape`, beside `std/shape`.
+pub type Outline: Marshal = { sides: int }

@@ -1,0 +1,2 @@
+// The program's own `util/time`, beside `std/time`.
+pub type Stamp: Marshal = { x: int }

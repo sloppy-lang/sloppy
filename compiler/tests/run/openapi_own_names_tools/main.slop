@@ -1,0 +1,42 @@
+// A program with its own package `tools/admin` writes its types as `admin.Note` whether or not it imports `std/queue/admin`, whose last word is the
+// same: the library's is the one written by its path, `queue/admin`. That's `nameOf`, so what a log or a failed `main` says too. Two of the program's
+// own packages with one last word are both written by their paths, as before.
+import std/http { HttpError, Request }
+import std/json
+import std/openapi
+import std/queue/admin
+import std/shape
+import other
+import shop
+import tools/admin as mine
+
+schema sqlite {
+  create table t (id integer primary key) strict;
+}
+
+type Unauthorized: Marshal, HttpError = {}
+fn Unauthorized.status(self): http.Status { return .Unauthorized }
+fn Unauthorized.code(self) { return "unauthorized" }
+fn staff(request: Request): Result<void, Unauthorized> { return Ok() }
+
+fn names(api: http.Api<void>): string {
+  let doc = json.parse(openapi.document(api, title: "T", version: "1")).expect("a document")
+  return (doc.get("components")?.get("schemas")?.fields().keys() ?? []).filter(key => key.contains("Page") || key.contains("Count") || key.contains("Busy") || key.contains("Note")).join(" ")
+}
+
+fn own(): http.Api<void> {
+  return http.api(collect: openapi.collector())
+    .get("/page", _ => Ok(shop.Page { items: [], next: None }))
+    .get<R = shop.Count, E = shop.Busy>("/count", _ => Err(shop.Busy { why: "" }))
+    .get("/n1", _ => Ok(mine.Note { tool: 1 }))
+    .get("/n2", _ => Ok(other.Note { other: 1 }))
+}
+
+fn main(): Result<void, mine.Oops> {
+  print("${shape.nameOf<mine.Note>()} ${shape.nameOf<admin.Page>()} ${shape.nameOfValue(mine.Kind.Large(1))}") // expect: admin.Note queue/admin.Page admin.Kind.Large
+  print(names(own())) // expect: BusyProblem Count Page admin.Note other.Note
+  print(names(own().group("Queue", prefix: "/admin/queue") { g => admin.reads(g.guard(staff), () => panic("no requests come here")) })) // expect: BusyProblem Count Counts Page admin.Note other.Note queue.admin.BusyProblem queue.admin.Count queue.admin.Page
+  // What a failed `main` says is the error's name as `nameOf` writes it.
+  return Err(mine.Oops { why: "said" }) // expect-exit: 1
+}
+// expect-stderr: error: admin.Oops { why: "said" }

@@ -1,0 +1,59 @@
+// `std_names_beside_own` with the program's `http` and `time` nested, as `web/http` and `util/time`: they keep their names, so `std/http`'s and
+// `std/time`'s types are named by their paths here too, and `openapi` and `toml` still find theirs: an `http.HttpError`, one that's a
+// `format.SaysWhere` too, one held as `http.HttpError` or as `format.SaysWhere`, an `http.Answer`, and a `time.Instant`.
+import std/format
+import std/http
+import std/json
+import std/openapi
+import std/shape
+import std/time
+import std/toml
+import web/http as web
+import util/time as mine
+
+type Gone: Marshal, http.HttpError = { name: string }
+fn Gone.status(self): http.Status { return .Gone }
+fn Gone.code(self) { return "sold_out" }
+type Made: Marshal, http.Answer = { id: int }
+fn Made.status(self): http.Status { return .Created }
+fn Made.headers(self): List<(string, string)> { return [] }
+
+type NewThing: Marshal = { name: string }
+type Taken: Marshal, http.HttpError, format.SaysWhere = {}
+fn Taken.status(self): http.Status { return .Conflict }
+fn Taken.code(self) { return "taken" }
+fn Taken.problems(self, pathForm: format.PathForm, casing: format.Casing, unionTag: string): format.Problems {
+  return format.problemAt(@NewThing.name, "taken", "that name is taken").problems(pathForm, casing, unionTag)
+}
+
+fn held(): Result<web.Thing, http.HttpError> { return Err(Gone { name: "tea" }) }
+fn found(): Result<web.Thing, format.SaysWhere> {
+  let found: format.SaysWhere = format.FoundIn.of(format.problemAt(@NewThing.name, "unknown", "there's no such thing"))
+  return Err(found)
+}
+
+type Settings: Marshal = { at: time.Instant, day: time.PlainDate }
+
+fn keys(doc: json.Value?): string { return (doc?.fields().keys() ?? []).join(" ") }
+
+fn main() {
+  print("${shape.nameOf<web.Thing>()} ${shape.nameOf<mine.Stamp>()} ${shape.nameOf<time.Instant>()}") // expect: http.Thing time.Stamp std/time.Instant
+  let api = http.api(collect: openapi.collector())
+    .get<R = web.Thing, E = Gone>("/a", _ => Err(Gone { name: "tea" }))
+    .post("/b", _ => Ok(Made { id: 1 }))
+    .post<Body = NewThing, R = web.Thing, E = Taken>("/c", _ => Err(Taken {}))
+    .get("/d", _ => held())
+    .get("/e", _ => found())
+  let doc = json.parse(openapi.document(api, title: "T", version: "1")).expect("a document")
+  let paths = doc.get("paths")
+  print(keys(doc.get("components")?.get("schemas"))) // expect: GoneProblem InvalidRequestProblem NewThing ProblemDetails RequestProblem TakenProblem Thing
+  print("GET /a: ${keys(paths?.get("/a")?.get("get")?.get("responses"))}") // expect: GET /a: 200 410
+  print("POST /b: ${keys(paths?.get("/b")?.get("post")?.get("responses"))}") // expect: POST /b: 201
+  print("POST /c: ${keys(paths?.get("/c")?.get("post")?.get("responses"))}") // expect: POST /c: 200 400 409
+  print("GET /d: ${keys(paths?.get("/d")?.get("get")?.get("responses"))}") // expect: GET /d: 200 default
+  print("GET /e: ${keys(paths?.get("/e")?.get("get")?.get("responses"))}") // expect: GET /e: 200 400 default
+  let app = api.app
+  print("served: ${app.handle(http.request("GET", "/a")).status.code} ${app.handle(http.request("GET", "/d")).status.code} ${app.handle(http.request("GET", "/e")).status.code}") // expect: served: 410 410 400
+  let written = toml.encode(Settings { at: time.Instant.fromEpochSeconds(0), day: time.PlainDate.parse("2026-01-02").expect("a date") })
+  print(written.trim().split("\n").join(", ")) // expect: at = 1970-01-01T00:00:00Z, day = 2026-01-02
+}

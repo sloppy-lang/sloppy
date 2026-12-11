@@ -3230,8 +3230,8 @@ fn $same(a: $Erased, b: $Erased): bool
 
 // `T`'s name as a program outside writes it: `time.Instant`, `Page<User>`, `int`, `string?` or `(int, bool)`, with no package for the program's own types. A
 // variant is its union, and a union of types is its members, as `A | B`. It's the same text for the same type and different text for different types in one
-// program, so it can be a key: where two packages would be called the same, as `a/thing` and `b/thing`, each is its whole path, and where the program has a
-// type called as a library's is, as `Rule`, the library's is `shape.Rule`.
+// program, so it can be a key: where two packages are called the same, as `a/thing` and `b/thing`, each is its path, but the program's own keeps its name
+// beside a library's, and a library's type called as one of the program's is, as `Rule`, is `shape.Rule`. So compare with `nameOf<X>()`, never spelled text.
 fn nameOf<T>(): string
 
 // The name of the type `value` is, as `nameOf` writes it, where that's more than `T` says: the type a value held as an interface holds, a

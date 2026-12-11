@@ -11224,30 +11224,52 @@ described_name :: proc(t: ^Type) -> string {
 }
 
 // What a type's name starts with: its package's, as an import names it, `http` for what `http` shows as its own, or nothing for the program's
-// own and the prelude's. Where two packages would be called the same, as `a/thing` and `b/thing` are, each is its whole path, and a prelude type
-// a library names, as `shape.Rule`, is that library's where a program's own type has its name too.
+// own and the prelude's. Where two packages would be called the same, as `a/thing` and `b/thing` are, each is its whole path, but for one of the
+// project being built beside a library's, which keeps its name: see `package_qualifier`. A prelude type a library names, as `shape.Rule`, is that
+// library's where a program's own type has its name too.
 @(private = "file")
 described_qualifier :: proc(info: ^Named_Info) -> string {
 	if info.is_prelude {
-		if library := prelude_qualifier(info); library != "" do return library
+		if library := prelude_qualifier(info); library != "" do return library_written(library)
 		if !needs_import(info) do return ""
-		for pkg in c.packages do if pkg.lib == nil && info.name in pkg.types do return prelude_library(info.name)
-		if c.root != nil && info.name in c.root.types do return prelude_library(info.name)
+		for pkg in c.packages do if pkg.lib == nil && info.name in pkg.types do return library_written(prelude_library(info.name))
+		if c.root != nil && info.name in c.root.types do return library_written(prelude_library(info.name))
 		return ""
 	}
 	return package_qualifier(info.pkg)
 }
 
-// What `nameOf` writes before the name of a type declared in this package: see `described_qualifier`.
+// Whether a package is of the project being built, the one whose `main` this is, and not a library's or a project's its `deps` name.
+@(private = "file")
+is_own_package :: proc(p: ^Package) -> bool {return p.lib == nil && p.project == c.project}
+
+// A library's name as a type's name starts with it, as `http` for `httpstatus` or `shape` for the prelude's `Rule`: its whole path, as `std/http`,
+// where the project being built has a package of that name, whose own it is.
+@(private = "file")
+library_written :: proc(library: string) -> string {
+	for pkg in c.packages do if pkg != c.root && pkg.name == library && is_own_package(pkg) do return strings.concatenate({STD, library}, context.temp_allocator)
+	return library
+}
+
+// What `nameOf` writes before the name of a type declared in this package: see `described_qualifier`. Where another package has its name, each
+// is written by its path, and a standard library's as `std/queue/http` where a project's has its path too. One of the project being built beside
+// only libraries' keeps its name, so adding a library never renames what the program's own are called, and the library's is written by its path,
+// with `std/` where that's the name it keeps; unless a project in `deps` has a package whose path is that name, which nothing can be told from.
 @(private = "file")
 package_qualifier :: proc(p: ^Package) -> string {
 	if p == nil || p == c.root do return ""
-	if p.lib != nil && p.lib.shown_as != "" do return p.lib.shown_as
-	// A standard library and a package of the program's can have one path, as `std/queue/http` and a project's `queue/http` do, and then the library's is
-	// written whole.
-	for pkg in c.packages do if pkg != p && pkg != c.root && pkg.name == p.name && pkg.path == p.path do return import_path(p)
-	for pkg in c.packages do if pkg != p && pkg != c.root && pkg.name == p.name && pkg.path != p.path do return p.path
-	return p.name
+	if p.lib != nil && p.lib.shown_as != "" do return library_written(p.lib.shown_as)
+	ours, theirs, same_path, unpathed := false, false, false, false
+	for pkg in c.packages do if pkg != p && pkg != c.root && pkg.name == p.name {
+		if is_own_package(pkg) do ours = true
+		else do theirs = true
+		if pkg.path == p.path do same_path = true
+		if !is_own_package(pkg) && pkg.lib == nil && pkg.path == pkg.name do unpathed = true
+	}
+	if !ours && !theirs do return p.name
+	if is_own_package(p) do return ours || unpathed ? p.path : p.name
+	if same_path || ours && p.path == p.name do return import_path(p)
+	return p.path
 }
 
 // `shape.ownPackages()`: what `nameOf` writes before the names of the types of the project being built, the one whose `main` this is, the main package's

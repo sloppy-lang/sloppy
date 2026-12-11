@@ -1,0 +1,3 @@
+// The program's own `http`, beside `std/http`.
+pub type Thing: Marshal = { x: int }
+pub type Status: Marshal = { mine: int }

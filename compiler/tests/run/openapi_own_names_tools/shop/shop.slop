@@ -1,0 +1,8 @@
+// The program's own, with names the queue's routes have too.
+import std/http
+
+pub type Page: Marshal = { items: List<string>, next: int? }
+pub type Count: Marshal = { n: int }
+pub type Busy: Marshal, http.HttpError = { why: string }
+pub fn Busy.status(self): http.Status { return .Conflict }
+pub fn Busy.code(self) { return "busy" }
