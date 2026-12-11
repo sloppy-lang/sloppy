@@ -87,12 +87,17 @@ fn main() {
   let plainPoints: MutSet<Point> = MutSet.empty()
   for i in 0..n { plainPoints.add(Point { x: "${i}.5".toFloat() ?? 0.0, y: 1 }) }
   let c8 = cpu()
-  print("${points.length} ${pairs.length} ${shapes.length} ${plainPoints.length}") // expect: 40000 40000 40000 40000
-  for i, way in ["records", "tuples", "unions"] {
-    let took = [c5 - c4, c6 - c5, c7 - c6][i]
+  // However deep in lists the NaN is.
+  let deep: MutSet<List<List<List<List<List<List<List<List<List<List<float>>>>>>>>>>> = MutSet.empty()
+  for w in words { deep.add([[[[[[[[[[w.toFloat() ?? 0.0]]]]]]]]]]) }
+  let c9 = cpu()
+  print("${points.length} ${pairs.length} ${shapes.length} ${plainPoints.length} ${deep.length}") // expect: 40000 40000 40000 40000 40000
+  for i, way in ["records", "tuples", "unions", "lists ten deep"] {
+    let took = [c5 - c4, c6 - c5, c7 - c6, c9 - c8][i]
     print("${way} of a NaN: ${if took <= (c8 - c7) * 10 + 10 { "as quick as ordinary records" } else { "${took} ticks, against ${c8 - c7}" }}")
   }
   // expect: records of a NaN: as quick as ordinary records
   // expect: tuples of a NaN: as quick as ordinary records
   // expect: unions of a NaN: as quick as ordinary records
+  // expect: lists ten deep of a NaN: as quick as ordinary records
 }

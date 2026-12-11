@@ -2164,22 +2164,24 @@ need_eq :: proc(ct: ^C_Type) {
 
 // Whether a value of this type can be unequal to itself, field by field, with no object of its own in the way: a float, or a list, an option, a
 // result, a map or a union of types holding one. A record or a union is the same as itself as one object, whatever it holds, so it stops the search.
+// It has no other end and needs none: each step is to a part of the type as written, an argument, a member or an option's or result's own argument,
+// and a type can hold itself only through a record or a union, as an alias of itself is refused.
 @(private = "file")
-holds_nan :: proc(t: ^Type, depth := 0) -> bool {
-	if t == nil || depth > 8 do return false
+holds_nan :: proc(t: ^Type) -> bool {
+	if t == nil do return false
 	#partial switch t.kind {
 	case .Prim:
 		return is_float_prim(t.prim)
 	case .Set:
-		for m in t.members do if holds_nan(m, depth + 1) do return true
+		for m in t.members do if holds_nan(m) do return true
 	case .Named:
 		switch {
 		case is_by_value_union(t.info):
-			for _, i in t.info.variants do for slot in variant_slots(t, i) do if holds_nan(slot.ct.type, depth + 1) do return true
+			for _, i in t.info.variants do for slot in variant_slots(t, i) do if holds_nan(slot.ct.type) do return true
 		case changing_collection(t.info):
 			return false
 		case is_list(t.info), is_table(t.info) && !t.info.is_mutable:
-			for a in t.args do if holds_nan(a, depth + 1) do return true
+			for a in t.args do if holds_nan(a) do return true
 		}
 	}
 	return false
