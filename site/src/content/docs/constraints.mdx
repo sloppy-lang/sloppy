@@ -113,10 +113,15 @@ The lint looks at every form, in a function, a constant or a test, and takes a p
 
 Two keys where neither has all the other's columns, as `unique (email)` and `unique (handle)`, or `unique (a, b)` and `unique (a, c)`, are each said for a row that breaks that one only. A row that breaks both says whichever is checked first, and nothing reports it: that's every table with two keys. A guard that has to tell "both" from "one" can't do it by `constraint`, and asks the database again.
 
+## Telling a client
+
+A violation says which constraint, not which part of a request. The handler says that, with an error whose type is a [`format.SaysWhere`](/docs/routes#whats-sent-back) and an `http.HttpError`: here an email that has an account is a 409 at `email`.
+
+<Sample file="constraint_answer.slop" />
+
 ## What it doesn't do
 
 - A guard that compares a `UniqueViolation`'s `constraint` with a check's name compiles, and its arm never runs. `sloppy lint` reports it, as `constraint-kind`.
-- It says which constraint, not which part of a request. What a client is told about it, and where in what it sent, is the handler's to say.
 - A violation says a name, not where it came from. One from a trigger's statement or a cascade, of a constraint called the same, is answered the same as the statement's own. That can be another table's constraint with the same name: on PostgreSQL of any kind, and on SQLite a check.
 - A foreign key is broken from the other side too: deleting a team that users refer to breaks `foreign key users (team)`, and the guard for it goes on the delete from `teams`.
 - An upsert's `on conflict ... do update` can break another key with a value the statement made, not one anybody sent. The guard for that key answers it as if they had.

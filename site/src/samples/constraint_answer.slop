@@ -1,0 +1,39 @@
+import std/format
+import std/http { HttpError }
+import std/sql { Db, DbError, Pool, UniqueViolation }
+
+schema sqlite {
+  create table users (id integer primary key, email text not null unique);
+}
+
+type NewUser: Marshal = { email: string }
+
+// A 409, at `email` in what was sent.
+type EmailTaken: Marshal, HttpError, format.SaysWhere = {}
+
+fn EmailTaken.status(self): http.Status { return .Conflict }
+fn EmailTaken.code(self) { return "email_taken" }
+fn EmailTaken.problems(self, pathForm: format.PathForm, casing: format.Casing, unionTag: string): format.Problems {
+  return format.problemAt(@NewUser.email, "taken", "this email has an account").problems(pathForm, casing, unionTag)
+}
+
+fn join(db: Db, user: NewUser): Result<void, EmailTaken | UniqueViolation | DbError> {
+  return match db.sql { insert into users (email) values (${user.email}) } {
+    Ok(_) => Ok()
+    Err(v: UniqueViolation) if v.constraint == Db.sql { unique users (email) } => Err(EmailTaken {})
+    Err(e) => Err(e)
+  }
+}
+
+fn main(): Result<void, DbError> {
+  scope s {
+    let pool = Pool.new(s, () => Db.open(":memory:"), max: 1)
+    try pool.use(db => db.migrate())
+    let api = http.api().post<Body = NewUser>("/users", req => pool.use(db => join(db, req.body)))
+    for _ in 0..2 {
+      let answer = api.app.handle(http.request("POST", "/users", body: `{"email": "ada@example.com"}`))
+      print("${answer.status} ${answer.body}")
+    }
+  }
+  return Ok()
+}
