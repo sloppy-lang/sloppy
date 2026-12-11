@@ -3286,8 +3286,8 @@ programs_without_log :: proc() -> []string {
 		if strings.contains(source, "import std/openapi") do continue
 		// `fetch` needs `Redacted`, which is part of what's cut.
 		if strings.contains(source, "import std/fetch") do continue
-		// So does PostgreSQL's `Db.connect`, for its `oauthToken`.
-		if strings.contains(source, "Db.connect(") do continue
+		// So does PostgreSQL's `connect`, for its `oauthToken`: `Db.connect`, or a named schema's, as `Shop.connect`.
+		if connects(source) do continue
 		// And `mail`, for a server's password.
 		if strings.contains(source, "import std/mail") do continue
 		// These reach what comes after the cut part, whose names are numbered after it: an unnamed union on the wire, and the prelude's newest conveniences.
@@ -3296,6 +3296,20 @@ programs_without_log :: proc() -> []string {
 		append(&out, path)
 	}
 	return out[:]
+}
+
+// Whether a program calls a schema's `connect`: `.connect(` after a type's name, which starts with a capital.
+@(private = "file")
+connects :: proc(source: string) -> bool {
+	rest := source
+	for {
+		at := strings.index(rest, ".connect(")
+		if at < 0 do return false
+		start := at
+		for start > 0 && (rest[start - 1] == '_' || (rest[start - 1] >= 'a' && rest[start - 1] <= 'z') || (rest[start - 1] >= 'A' && rest[start - 1] <= 'Z') || (rest[start - 1] >= '0' && rest[start - 1] <= '9')) do start -= 1
+		if start < at && rest[start] >= 'A' && rest[start] <= 'Z' do return true
+		rest = rest[at + len(".connect("):]
+	}
 }
 
 // The text of a program: its file, or every file under its directory.
