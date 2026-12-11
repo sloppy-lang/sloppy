@@ -228,6 +228,23 @@ typedef struct SlHandle {
 
 /* In a map or set entry, in place of its hash: the entry was removed, and walks over the entries skip it. A real hash has this bit cleared. */
 #define SL_ENTRY_DEAD ((uint64_t)1 << 63)
+/* A map counts the taken places in each SL_TABLE_BLOCK of its index. When a put fills one, or a rebuild finds one full, and the run of taken places through
+   it is longer than SL_TABLE_RUN, the map takes its keys to have been chosen to collide and turns to its hash keyed for this run. A run with no full block
+   in it is at most 126 long, and one with a single full block 190, so no lookup or put in a map with the hash every run shares walks further than that.
+   With random hashes a map of 8 million has no run much past 60, and rarely fills a block. */
+#define SL_TABLE_BLOCK 64
+#define SL_TABLE_RUN 100
+/* An index this small holds at most 64 keys, so no run in it can be longer: it keeps no counts. */
+#define SL_TABLE_SMALL 128
+#define SL_TABLE_FILL_BYTES(cap) ((size_t)(cap) / SL_TABLE_BLOCK)
+#define SL_TABLE_KEYED ((int32_t)0xfefefefe) /* an empty place in a keyed map's index */
+/* What a map's lookup calls only when the map has turned keyed: under clang on x86-64, it keeps the registers it uses, so the lookup
+   around the call needn't save any and is as quick as one with no call in it. */
+#if defined(__clang__) && defined(__x86_64__)
+#define SL_TABLE_SLOW __attribute__((noinline, preserve_most))
+#else
+#define SL_TABLE_SLOW __attribute__((noinline))
+#endif
 
 /* What `__writeJson` writes into. See src/prelude.slop. */
 typedef struct SlJson SlJson;
@@ -289,9 +306,16 @@ SlString *sl_string_copy(const char *bytes, int64_t len);
 SlString *sl_string_take(char *bytes, int64_t len);
 bool sl_string_eq(const SlString *a, const SlString *b);
 int sl_string_cmp(const SlString *a, const SlString *b);
+/* The same in every run: `hashOf`'s, and the runtime's own tables of addresses. */
 uint64_t sl_string_hash(const SlString *s);
 uint64_t sl_hash_int(uint64_t value);
 uint64_t sl_hash_combine(uint64_t a, uint64_t b);
+/* What a map places a key by once it has seen a long run of keys that collide: SipHash-1-3 under a key the process makes the first time a map turns to
+   it, so which keys share a place can't be worked out without the key. A map keeps its entries in the order they went in, so nothing a program prints
+   depends on which hash it has. */
+uint64_t sl_map_hash_bytes(const void *bytes, size_t len);
+uint64_t sl_map_hash_int(uint64_t value);
+static inline uint64_t sl_map_hash_string(const SlString *s) { return sl_map_hash_bytes(s->bytes, (size_t)s->len); }
 
 /* These take ownership of the text, so that it can be reused if nothing else holds it. These two are ASCII's. */
 SlString *sl_string_lower(SlString *s);

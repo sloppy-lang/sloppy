@@ -1,0 +1,211 @@
+// Maps and sets against a model of what they hold, over a million random changes and lookups, with keys picked so that some maps turn to their keyed
+// hash part way through: in a put that fills a block of the index, and in a rebuild that finds a long run through a full block. Whatever hash a map is
+// using, it finds, removes and compares as one that never changed, and keeps the order keys went in.
+import std/collections { Map, MutMap, Set, MutSet, hashOf }
+
+// Keys picked by the hash a map starts with, which is `hashOf`'s, by their home in an index of 2048 places, or of 1024: PLAIN at homes of their own,
+// away from 150 to 650; RUN, whose homes are side by side from 300 to 499; BLOCK, at each home of the block of 64 from 320, and SIDES, at the 40 homes
+// before it and the 37 after; CLUSTER, which all have the home 1800; ABSENT, with RUN's first home.
+fn home(key: string): int { return hashOf(key) % 2048 }
+
+fn picked(prefix: string, count: int, keep: fn(int): bool): List<string> {
+  let out: MutList<string> = MutList.empty()
+  var i = 0
+  while out.length < count {
+    let key = "${prefix}${i.toString(radix: 36)}"
+    if keep(home(key)) { out.push(key) }
+    i += 1
+  }
+  return out.freeze()
+}
+
+fn plain(): List<string> {
+  let taken: MutSet<int> = MutSet.empty()
+  let out: MutList<string> = MutList.empty()
+  var i = 0
+  while out.length < 400 {
+    let key = "p${i.toString(radix: 36)}"
+    let h = home(key)
+    let near = (h + 2048 - 150) % 2048 < 500 || (h % 1024 + 1024 - 150) % 1024 < 500 || (h + 2048 - 1780) % 2048 < 180
+    if !near && !taken.has(h) {
+      taken.add(h)
+      out.push(key)
+    }
+    i += 1
+  }
+  return out.freeze()
+}
+
+// A key for each home from `from`, `count` of them in a row.
+fn homes(prefix: string, from: int, count: int): List<string> {
+  let at: MutMap<int, string> = MutMap.empty()
+  var i = 0
+  while at.length < count {
+    let key = "${prefix}${i.toString(radix: 36)}"
+    let h = home(key)
+    if h >= from && h < from + count && !at.has(h) { at.put(h, key) }
+    i += 1
+  }
+  return upTo(count).map(j => at.get(from + j) ?? "")
+}
+
+fn upTo(n: int): List<int> {
+  let out: MutList<int> = MutList.empty()
+  for i in 0..n { out.push(i) }
+  return out.freeze()
+}
+
+let PLAIN = plain()
+let RUN = homes("r", 300, 200)
+let BLOCK = homes("b", 320, 64)
+let SIDES = homes("s", 280, 40).concat(homes("t", 384, 37))
+let CLUSTER = picked("c", 140, h => h == 1800)
+let ABSENT = picked("a", 5, h => h == 300)
+
+// From 0 up to `n` - 1, the same every run.
+mutable type Roll = { var state: int }
+fn Roll.next(self, n: int): int {
+  self.state = (self.state * 1103515245 + 12345) % 2147483648
+  return self.state / 65536 % n
+}
+
+fn filled(keys: List<string>): MutMap<string, int> {
+  let m: MutMap<string, int> = MutMap.empty()
+  for i, k in keys { m.put(k, i) }
+  return m
+}
+
+fn holds(m: MutMap<string, int>, keys: List<string>): bool {
+  var ok = m.length == keys.length && m.keys() == keys
+  for i, k in keys { ok = ok && m.get(k) == Some(i) }
+  return ok
+}
+
+fn crafted() {
+  // 140 keys with one home: when the second block they fill does, the run through it is longer than 100.
+  let cluster = filled(CLUSTER)
+  print("a put that fills a block: ${holds(cluster, CLUSTER)} ${ABSENT.all(k => !cluster.has(k))}") // expect: a put that fills a block: true true
+  // Cleared, it's empty, and takes keys again.
+  cluster.clear()
+  for i, k in PLAIN.take(50) { cluster.put(k, i) }
+  print("cleared: ${holds(cluster, PLAIN.take(50))} ${CLUSTER.all(k => !cluster.has(k))}") // expect: cleared: true true
+  // Keys with homes side by side, put in after the last rebuild: no walk to place them is long, but the run they make fills two blocks.
+  let built = PLAIN.take(257).concat(RUN)
+  let looked = filled(built)
+  let missing = ABSENT.all(k => !looked.has(k))
+  print("keys side by side: ${missing} ${holds(looked, built)}") // expect: keys side by side: true true
+  let removing = filled(built)
+  let gone = removing.remove(RUN[0]) == Some(257)
+  let rest = PLAIN.take(257).concat(RUN.slice(1))
+  var still = removing.length == rest.length && removing.keys() == rest
+  for k in rest { still = still && removing.has(k) }
+  print("a removal: ${gone} ${still} ${removing.has(RUN[0])}") // expect: a removal: true true false
+  // A block filled while the run through it was short, and the run made longer either side of it, which fills no other block. The rebuild when
+  // enough has been taken out finds it.
+  let late = PLAIN.take(257).concat(BLOCK).concat(SIDES)
+  let rebuilt = filled(late)
+  for k in PLAIN.take(130) { rebuilt.remove(k) }
+  let more = PLAIN.slice(257, to: 372)
+  for i, k in more { rebuilt.put(k, late.length + i) }
+  let after = PLAIN.slice(130, to: 257).concat(BLOCK).concat(SIDES).concat(more)
+  var right = rebuilt.keys() == after
+  for i, k in after { right = right && rebuilt.get(k) == Some(if i < 268 { i + 130 } else { late.length + i - 268 }) }
+  print("a rebuild that finds a long run: ${right}") // expect: a rebuild that finds a long run: true
+  // One that changed its hash and one that never did are equal, either way round, and hash alike as keys.
+  let changed = filled(PLAIN.take(100).concat(CLUSTER))
+  for k in CLUSTER { changed.remove(k) }
+  let a = changed.freeze()
+  let b = filled(PLAIN.take(100)).freeze()
+  let maps: Set<Map<string, int>> = Set.empty<Map<string, int>>().add(a)
+  print("equal: ${a == b} ${b == a} ${maps.has(b)} ${a.put(PLAIN[0], 7) == b}") // expect: equal: true true true false
+  // A change to a shared one copies it, and the copy has its hash.
+  let shared = filled(CLUSTER).freeze()
+  let copy = shared.put("new", 1).remove(CLUSTER[0])
+  var copied = copy.length == 140 && copy.get("new") == Some(1) && copy.get(CLUSTER[0]) == None && shared.get(CLUSTER[0]) == Some(0)
+  for i, k in CLUSTER { copied = copied && shared.get(k) == Some(i) && (i == 0 || copy.get(k) == Some(i)) }
+  print("copied: ${copied}") // expect: copied: true
+}
+
+// What the model says the map holds, in the order the keys went in.
+fn ordered(pool: List<string>, value: MutList<int>, stamp: MutList<int>): List<string> {
+  let present: MutList<int> = MutList.empty()
+  for i in 0..pool.length { if value[i] >= 0 { present.push(i) } }
+  return present.freeze().sortedBy(i => stamp[i]).map(i => pool[i])
+}
+
+fn random() {
+  let pool = PLAIN.concat(RUN).concat(CLUSTER).concat(ABSENT)
+  let roll = Roll { state: 7 }
+  let value: MutList<int> = MutList.empty()
+  let stamp: MutList<int> = MutList.empty()
+  for _ in pool { value.push(-1); stamp.push(0) }
+  var m: MutMap<string, int> = MutMap.empty()
+  var clock = 0
+  var wrong = 0
+  var checks = 0
+  for step in 0..1000000 {
+    // Start again now and then, so maps change their hash at different moments; and over a narrower pool, so some never do.
+    if step % 50000 == 0 {
+      m = MutMap.empty()
+      for i in 0..pool.length { value.set(i, -1) }
+    }
+    let narrow = step / 50000 % 3 == 1
+    let i = if narrow { roll.next(PLAIN.length) } else { roll.next(pool.length) }
+    let k = pool[i]
+    let what = roll.next(100)
+    if what < 40 {
+      m.put(k, step)
+      if value[i] < 0 {
+        clock += 1
+        stamp.set(i, clock)
+      }
+      value.set(i, step)
+    } else if what < 65 {
+      let was = m.remove(k)
+      if was != (if value[i] >= 0 { Some(value[i]) } else { None }) { wrong += 1 }
+      value.set(i, -1)
+    } else if m.get(k) != (if value[i] >= 0 { Some(value[i]) } else { None }) {
+      wrong += 1
+    }
+    if step % 4999 == 0 {
+      // The whole of it: its order, its length, and a copy that's changed while the map stays as it was.
+      checks += 1
+      let keys = ordered(pool, value, stamp)
+      if m.keys() != keys || m.length != keys.length { wrong += 1 }
+      let frozen = m.freeze()
+      let other = frozen.put("not in the pool", 1)
+      if other.length != frozen.length + 1 || frozen.has("not in the pool") || other.keys().take(keys.length) != keys { wrong += 1 }
+      // The same entries put in another order: a map equal to it, whichever hash each ended up with.
+      let again: MutMap<string, int> = MutMap.empty()
+      for key in keys.reverse() { again.put(key, frozen.get(key) ?? -2) }
+      if again.freeze() != frozen { wrong += 1 }
+    }
+  }
+  print("a million against the model: ${wrong} wrong, ${checks} times whole") // expect: a million against the model: 0 wrong, 201 times whole
+}
+
+fn integers() {
+  let roll = Roll { state: 11 }
+  let model: MutList<bool> = MutList.empty()
+  for _ in 0..3000 { model.push(false) }
+  let s: MutSet<int> = MutSet.empty()
+  var wrong = 0
+  for _ in 0..200000 {
+    let x = roll.next(3000)
+    let what = roll.next(3)
+    if what == 0 {
+      s.add(x * 1000003)
+      model.set(x, true)
+    } else if what == 1 {
+      if s.remove(x * 1000003) != model[x] { wrong += 1 }
+      model.set(x, false)
+    } else if s.has(x * 1000003) != model[x] { wrong += 1 }
+  }
+  print("integers: ${wrong} wrong") // expect: integers: 0 wrong
+}
+
+fn main() {
+  crafted()
+  random()
+  integers()
+}

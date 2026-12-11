@@ -155,7 +155,7 @@ static int sl_dec_cmp_unaligned(SlDecimal a, SlDecimal b) __attribute__((noinlin
 static const char *sl_dec_rem_unaligned(SlDecimal *out, SlDecimal a, SlDecimal b, int own) SL_DEC_COLD;
 static const char *sl_dec_mul_big(SlDecimal *out, SlDecimal a, SlDecimal b, int own) SL_DEC_COLD;
 static SlDecimal sl_dec_normalized_big(SlDecimal d) SL_DEC_COLD;
-static uint64_t sl_dec_hash_big(SlDecimal d) SL_DEC_COLD;
+static uint64_t sl_dec_hash_big(SlDecimal d, uint64_t (*leaf)(uint64_t)) SL_DEC_COLD;
 static const char *sl_dec_to_int_big(int64_t *out, SlDecimal d) SL_DEC_COLD;
 static double sl_dec_to_double_big(SlDecimal d) SL_DEC_COLD;
 static void sl_b_dec_big(SlBuilder *b, SlDecimal d) SL_DEC_COLD;
@@ -302,9 +302,16 @@ static inline SlDecimal sl_dec_normalized(SlDecimal d) {
 }
 
 static inline uint64_t sl_dec_hash(SlDecimal d) {
-    if (SL_UNLIKELY(sl_dec_is_heap(d))) return sl_dec_hash_big(d);
+    if (SL_UNLIKELY(sl_dec_is_heap(d))) return sl_dec_hash_big(d, sl_hash_int);
     SlDecimal n = sl_dec_normalized(d);
     return sl_hash_combine(sl_hash_int(n.lo), sl_hash_int(n.hi));
+}
+
+/* A map's: the same, from `sl_map_hash_int`'s, so it has the map's key in it. */
+static inline uint64_t sl_dec_map_hash(SlDecimal d) {
+    if (SL_UNLIKELY(sl_dec_is_heap(d))) return sl_dec_hash_big(d, sl_map_hash_int);
+    SlDecimal n = sl_dec_normalized(d);
+    return sl_hash_combine(sl_map_hash_int(n.lo), sl_map_hash_int(n.hi));
 }
 
 static inline SlDecimal sl_dec_from_int(int64_t n) { return sl_dec_raw(n < 0, 0, n < 0 ? 0 - (uint64_t)n : (uint64_t)n); }
@@ -1137,13 +1144,13 @@ static SlDecimal sl_dec_normalized_big(SlDecimal d) {
     return out;
 }
 
-/* By the value without its trailing zeros: as the inline form's hash when that fits, which it then does inline too. */
-static uint64_t sl_dec_hash_big(SlDecimal d) {
+/* By the value without its trailing zeros: as the inline form's hash when that fits, which it then does inline too. `leaf` is `sl_hash_int`, or a map's. */
+static uint64_t sl_dec_hash_big(SlDecimal d, uint64_t (*leaf)(uint64_t)) {
     SlDecimal n = sl_dec_normalized_big(d);
-    if (!sl_dec_is_heap(n)) return sl_hash_combine(sl_hash_int(n.lo), sl_hash_int(n.hi));
+    if (!sl_dec_is_heap(n)) return sl_hash_combine(leaf(n.lo), leaf(n.hi));
     SlDecHeap *h = sl_dec_heap(n);
-    uint64_t hash = sl_hash_int((uint64_t)h->scale | (n.hi & SL_DEC_SIGN));
-    for (int32_t i = 0; i < h->len; i++) hash = sl_hash_combine(hash, sl_hash_int(h->limb[i]));
+    uint64_t hash = leaf((uint64_t)h->scale | (n.hi & SL_DEC_SIGN));
+    for (int32_t i = 0; i < h->len; i++) hash = sl_hash_combine(hash, leaf(h->limb[i]));
     sl_dec_release(n);
     return hash;
 }

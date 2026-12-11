@@ -39,7 +39,7 @@ fn main() {
 
 <Sample file="collections.slop" />
 
-`[a, b]` is a `List`. A `Map` and a `Set` have no literal and start from `Map.empty()` and `Set.empty()`. Both keep the order things were added in.
+`[a, b]` is a `List`. A `Map` and a `Set` have no literal and start from `Map.empty()` and `Set.empty()`. Both keep the order things were added in, and keys a client picks to collide can't make one cost more than about twice what ordinary keys do.
 
 `List` is always there. The others come from `import std/collections { Map, Set }`, which a file needs only to write their names. A map that a function returns needs no import to use.
 

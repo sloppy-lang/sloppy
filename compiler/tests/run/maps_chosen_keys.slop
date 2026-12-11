@@ -1,0 +1,51 @@
+// Keys a client picks to land in one place in a map cost about what any keys do. With the hash a map starts with, these 40,000 keys all have one home in
+// its index, and each would walk past all the ones before it: seconds of a core. The map turns to a hash keyed for this run once a walk passes 128.
+import std/json
+import std/fs
+import std/collections { Map }
+
+type Few: Marshal = { keep: int? }
+
+// Blocks of four letters after which FNV-1a's low 17 bits are back where they started: any three in a row make a key with the same home as every other.
+let BLOCKS = "c74b dnI9 eEHv fdKO ffYW hNVp hZhJ h2mM iug3 i7Nn jjbR j0uM j2wU kgKc kCiI kOmy k1xX lc3Z maFD n84z ox7h o7DF paX1 puvw qRaf rGTy tB5q tEk0 uzu6 uLtk uNRs vixo vkNw vArY vCTa v3iv".split(" ") // 36
+
+// This process's CPU time so far, in hundredths of a second.
+fn cpu(): int {
+  let parts = (fs.readText("/proc/self/stat") ?? "").split(" ")
+  return (parts.get(13)?.toInt() ?? 0) + (parts.get(14)?.toInt() ?? 0)
+}
+
+fn object(keys: List<string>): string { return "{${keys.map(k => "\"${k}\":1").join(",")}}" }
+
+// What reading it each way takes.
+fn costs(body: string): List<int> {
+  let c0 = cpu()
+  let m = json.decode<Map<string, int>>(body).map(m => m.length) ?? -1
+  let c1 = cpu()
+  let r = json.decode<Few>(body).map(f => f.keep ?? 0) ?? -1
+  let c2 = cpu()
+  let v = json.parse(body).map(v => v.fields().length) ?? -1
+  let c3 = cpu()
+  return [c1 - c0, c2 - c1, c3 - c2, m, r, v]
+}
+
+fn main() {
+  let n = 40000
+  let chosen: MutList<string> = MutList.empty()
+  let plain: MutList<string> = MutList.empty()
+  for i in 0..n {
+    chosen.push("${BLOCKS[i / 1296]}${BLOCKS[i / 36 % 36]}${BLOCKS[i % 36]}")
+    plain.push("k${i}".padStart(12, "x"))
+  }
+  let hard = costs(object(chosen.freeze()))
+  let easy = costs(object(plain.freeze()))
+  print("${hard[3]} ${hard[4]} ${hard[5]}, ${easy[3]} ${easy[4]} ${easy[5]}") // expect: 40000 0 40000, 40000 0 40000
+  // Each within ten times what ordinary keys take, and a tenth of a second: with the hash every run shares, a core took a second or more.
+  for i, way in ["a Map", "a record", "json.parse"] {
+    let fair = hard[i] <= easy[i] * 10 + 10
+    print("into ${way}: ${if fair { "as quick as ordinary keys" } else { "${hard[i]} ticks, against ${easy[i]}" }}")
+  }
+  // expect: into a Map: as quick as ordinary keys
+  // expect: into a record: as quick as ordinary keys
+  // expect: into json.parse: as quick as ordinary keys
+}

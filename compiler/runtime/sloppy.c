@@ -4788,3 +4788,111 @@ int64_t sl_cpus(void) {
 }
 
 bool sl_json_spells(const SlJson *j) { return j->casing != 0; }
+
+/* The hash a map turns to once a run in its index is too long: see SL_TABLE_BLOCK. With a hash anyone can work out, keys that all land in one place are found
+ * offline, and each insert walks all of them before it: 100,000 in a 2 MB JSON object cost seconds of a core. A random start for FNV-1a isn't enough, as a
+ * table takes a key's place from the low bits, and those depend only on the low bits of the start: 17 bits of key for a table of 100,000, few enough to
+ * find by timing. SipHash is a function of the whole key, made for this: without the key, which keys collide is as hard to say as guessing it. Its 1-3
+ * form, one round a word and three at the end, is enough here. Integers have it too: anything quicker that's linear in the key, as the usual
+ * multiply-and-shift is, gives away the next collision with the first, and a record of two of them would collide wherever their fields do.
+ * The 128 bits come from the system once, the first time a map turns to this hash, so a program whose maps never do never asks. In a simulated test
+ * they're fixed, so a seed replays exactly; and a map's order is the order things went in, whichever hash it has. */
+#define SL_ROTL(x, b) (((x) << (b)) | ((x) >> (64 - (b))))
+#define SL_SIP_ROUND(v0, v1, v2, v3)                                                                                                                                 \
+    do {                                                                                                                                                             \
+        v0 += v1, v1 = SL_ROTL(v1, 13), v1 ^= v0, v0 = SL_ROTL(v0, 32);                                                                                              \
+        v2 += v3, v3 = SL_ROTL(v3, 16), v3 ^= v2;                                                                                                                    \
+        v0 += v3, v3 = SL_ROTL(v3, 21), v3 ^= v0;                                                                                                                    \
+        v2 += v1, v1 = SL_ROTL(v1, 17), v1 ^= v2, v2 = SL_ROTL(v2, 32);                                                                                              \
+    } while (0)
+
+static uint64_t sl_map_start[4]; /* SipHash's four words once the key is in them */
+static int sl_map_keyed;         /* 0, 1 while a thread makes the key, 2 once it's made */
+
+__attribute__((cold, noinline)) static void sl_map_key_make(void) {
+    int none = 0;
+    if (__atomic_compare_exchange_n(&sl_map_keyed, &none, 1, false, __ATOMIC_ACQUIRE, __ATOMIC_ACQUIRE)) {
+        uint64_t k[2];
+#ifdef SL_SIM
+        k[0] = 1, k[1] = 2;
+#else
+        /* Only a system with no random source at all fails this. What's left to go on then is the time and where things are, which is better than nothing. */
+        if (getentropy(k, sizeof k) != 0) {
+            struct timespec now;
+            clock_gettime(CLOCK_REALTIME, &now);
+            k[0] = (uint64_t)now.tv_sec * 1000000000ull + (uint64_t)now.tv_nsec;
+            k[1] = (uint64_t)(uintptr_t)&now ^ ((uint64_t)getpid() << 32) ^ (uint64_t)(uintptr_t)&sl_map_keyed;
+        }
+#endif
+        sl_map_start[0] = k[0] ^ 0x736f6d6570736575ull;
+        sl_map_start[1] = k[1] ^ 0x646f72616e646f6dull;
+        sl_map_start[2] = k[0] ^ 0x6c7967656e657261ull;
+        sl_map_start[3] = k[1] ^ 0x7465646279746573ull;
+        __atomic_store_n(&sl_map_keyed, 2, __ATOMIC_RELEASE);
+        return;
+    }
+    while (__atomic_load_n(&sl_map_keyed, __ATOMIC_ACQUIRE) != 2) {
+    } /* another thread is making it, which takes a system call's time */
+}
+
+static inline const uint64_t *sl_map_key(void) {
+    if (SL_UNLIKELY(__atomic_load_n(&sl_map_keyed, __ATOMIC_ACQUIRE) != 2)) sl_map_key_make();
+    return sl_map_start;
+}
+
+static inline uint64_t sl_map_word(const unsigned char *at) {
+    uint64_t w;
+    memcpy(&w, at, 8);
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+    w = __builtin_bswap64(w); /* SipHash reads its words little-end first */
+#endif
+    return w;
+}
+
+uint64_t sl_map_hash_bytes(const void *bytes, size_t len) {
+    const uint64_t *k = sl_map_key();
+    uint64_t v0 = k[0], v1 = k[1], v2 = k[2], v3 = k[3];
+    const unsigned char *at = bytes, *whole = at + (len & ~(size_t)7);
+    for (; at < whole; at += 8) {
+        const uint64_t m = sl_map_word(at);
+        v3 ^= m;
+        SL_SIP_ROUND(v0, v1, v2, v3);
+        v0 ^= m;
+    }
+    uint64_t last = (uint64_t)len << 56;
+    switch (len & 7) {
+    case 7: last |= (uint64_t)at[6] << 48; /* fallthrough */
+    case 6: last |= (uint64_t)at[5] << 40; /* fallthrough */
+    case 5: last |= (uint64_t)at[4] << 32; /* fallthrough */
+    case 4: last |= (uint64_t)at[3] << 24; /* fallthrough */
+    case 3: last |= (uint64_t)at[2] << 16; /* fallthrough */
+    case 2: last |= (uint64_t)at[1] << 8; /* fallthrough */
+    case 1: last |= (uint64_t)at[0];
+    }
+    v3 ^= last;
+    SL_SIP_ROUND(v0, v1, v2, v3);
+    v0 ^= last;
+    v2 ^= 0xff;
+    SL_SIP_ROUND(v0, v1, v2, v3);
+    SL_SIP_ROUND(v0, v1, v2, v3);
+    SL_SIP_ROUND(v0, v1, v2, v3);
+    return v0 ^ v1 ^ v2 ^ v3;
+}
+
+/* The same as `sl_map_hash_bytes` of its 8 bytes, little-end first. */
+uint64_t sl_map_hash_int(uint64_t x) {
+    const uint64_t *k = sl_map_key();
+    uint64_t v0 = k[0], v1 = k[1], v2 = k[2], v3 = k[3];
+    const uint64_t last = (uint64_t)8 << 56;
+    v3 ^= x;
+    SL_SIP_ROUND(v0, v1, v2, v3);
+    v0 ^= x;
+    v3 ^= last;
+    SL_SIP_ROUND(v0, v1, v2, v3);
+    v0 ^= last;
+    v2 ^= 0xff;
+    SL_SIP_ROUND(v0, v1, v2, v3);
+    SL_SIP_ROUND(v0, v1, v2, v3);
+    SL_SIP_ROUND(v0, v1, v2, v3);
+    return v0 ^ v1 ^ v2 ^ v3;
+}

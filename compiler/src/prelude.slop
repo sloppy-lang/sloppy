@@ -3013,10 +3013,10 @@ fn Counter.get(self): T { // the count now, which another core may change at onc
   return value
 }
 fn $holdStill(f: mutable fn())
-// A number from 0 up for `value`, the one a `Map` or a `SharedMap` places it by, for spreading values over parts of something, as a counter kept in several
-// places so cores don't wait for each other, or a key's shard: `parts[hashOf(key) % parts.length]`. Equal values have the same number, and `-0.0` and `0.0`
-// are equal. It's the same in every run of a program, but not across versions of the compiler, so it isn't for storing, and it's no defence against keys
-// chosen to collide.
+// A number from 0 up for `value`, the one a `Map` or a `SharedMap` places it by until the map sees a long run of keys that collide, when it turns to a
+// number kept secret for the run. It's for spreading values over parts of something, as a counter kept in several places so cores don't wait for each
+// other, or a key's shard: `parts[hashOf(key) % parts.length]`. Equal values have the same number, and `-0.0` and `0.0` are equal. It's the same in
+// every run of a program, but not across versions of the compiler, so it isn't for storing, and it's no defence against keys chosen to collide.
 fn hashOf<T>(value: T): int
 
 // A map that any core can use and change in place at once, for a cache of any size that's written to: a `Map` in an `Atom` is copied whole on every write, since

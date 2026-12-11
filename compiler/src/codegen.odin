@@ -27,6 +27,7 @@ C_Type :: struct {
 	zero:    string,
 	id:      int,
 	eq, hash, show, cmp: bool, // which generated helpers exist
+	khash:   bool, // its `khash_` helper exists: a map's once its runs grow long
 	clone:   bool,
 	drop:    string, // for a closure on the stack, which isn't freed: what releases what it captured
 	drop_fn: string, // for an object: the function in its header, which is what the runtime knows its kind by. See `define_drop`
@@ -1804,13 +1805,14 @@ define_table :: proc(ct: ^C_Type, t: ^Type) {
 	v := ctype(len(t.args) > 1 ? t.args[1] : t_void)
 	need_eq(k)
 	need_hash(k)
+	need_hash(k, keyed = true)
 	// A set counts its changes, so a `for` over a `MutSet` can tell it changed. A `Set` is the same in memory, as `freeze` hands one over as the other.
 	counted := t.info.name == "Set" || t.info.name == "MutSet"
 	bump := counted ? "\n  m->changes++;" : ""
 	sbprintf(&g.types, "typedef struct {{ %s k; %s v; uint64_t hash; }} sl_E%d;\n", debug_lines ? declared_ctype(t.args[0]) : k.name, debug_lines && len(t.args) > 1 ? declared_ctype(t.args[1]) : v.name, id)
 	ct.root = is_cycle_root(t)
 	room := twin_is_root(t)
-	sbprintf(&g.types, "typedef struct sl_T%d {{ /* %s */\n  SlObj h;\n%s  int64_t f_length;\n  int64_t used;\n  int64_t cap;\n  sl_E%d *entries;\n  int64_t index_cap;\n  int32_t *index;\n%s}} sl_T%d;\n", id, ct.key, room ? ROOT_AT : "", id, counted ? "  int64_t changes;\n" : "", id)
+	sbprintf(&g.types, "typedef struct sl_T%d {{ /* %s */\n  SlObj h;\n%s  int64_t f_length;\n  int64_t used;\n  int64_t cap;\n  sl_E%d *entries;\n  int64_t index_cap;\n  int32_t *index;\n  uint8_t *fill;\n%s  uint8_t keyed;\n}} sl_T%d;\n", id, ct.key, room ? ROOT_AT : "", id, counted ? "  int64_t changes;\n" : "", id)
 	sbprintf(&g.protos, "static void table_take_%d(sl_T%d *m, int64_t e);\n", id, id)
 	visit_k, visit_v := visit_of(k, t.args[0], "x->entries[i].k", `"[key]"`), len(t.args) > 1 ? visit_of(v, t.args[1], "x->entries[i].v", `"[]"`) : ""
 	trace := ""
@@ -1818,39 +1820,109 @@ define_table :: proc(ct: ^C_Type, t: ^Type) {
 	ct.drop_fn = define_drop({
 		own = tprintf("%d", id),
 		struct_name = tprintf("sl_T%d", id),
-		body = tprintf("%s\n  sl_T%d *m = (sl_T%d *)o;\n  for (int64_t i = 0; i < m->used; i++) {{ if (m->entries[i].hash & SL_ENTRY_DEAD) continue; %s %s }}\n  sl_buf_free(m->entries);\n  sl_buf_free(m->index);\n", ct.root ? "\n  sl_cycle_forget(o);" : "", id, id, release_of(k, "m->entries[i].k"), release_of(v, "m->entries[i].v")),
+		body = tprintf("%s\n  sl_T%d *m = (sl_T%d *)o;\n  for (int64_t i = 0; i < m->used; i++) {{ if (m->entries[i].hash & SL_ENTRY_DEAD) continue; %s %s }}\n  sl_buf_free(m->entries);\n  sl_buf_free(m->keyed ? (char *)m->index - 16 : (char *)m->index);\n  sl_buf_free(m->fill);\n", ct.root ? "\n  sl_cycle_forget(o);" : "", id, id, release_of(k, "m->entries[i].k"), release_of(v, "m->entries[i].v")),
 		share = {struct_name = tprintf("sl_T%d", id), fields = []Share_Field{{k, "x->entries[i].k", ""}, {v, "x->entries[i].v", ""}}, each = true, forget = ct.root, table = true},
 		trace = trace,
 		label = c_string(cycle_name(t)),
 		root = ct.root,
 		layout = tprintf("table%s, %s, %s", room ? ", root" : "", place_of(k), place_of(v)),
 	})
+	sbprintf(&g.protos, "static uint64_t table_hash_%d(sl_T%d *m, %s k);\nstatic void table_runs_%d(sl_T%d *m);\nstatic void table_rekey_%d(sl_T%d *m);\n", id, id, k.name, id, id, id, id)
 	sbprintf(&g.protos, "static sl_T%d *table_new_%d(void);\nstatic int64_t table_find_%d(sl_T%d *m, %s k, uint64_t h);\nstatic void table_put_%d(sl_T%d *m, %s k, %s v);\nstatic sl_T%d *table_copy_%d(sl_T%d *from);\n", id, id, id, id, k.name, id, id, k.name, v.name, id, id, id)
-	sbprintf(&g.funcs, `static void table_index_%d(sl_T%d *m) {{
-  memset(m->index, 0xff, sizeof(int32_t) * (size_t)m->index_cap);
+	sbprintf(&g.funcs, `/* A map places a key by the hash that's the same in every run until a run of taken places in its index grows too long, and from then on by its hash
+ * keyed for this run: see SL_TABLE_BLOCK. A lookup starts with the first either way, so one in a map that never turns is the same code as before there
+ * were two. A keyed map's empty places are SL_TABLE_KEYED, not -1, so a lookup there that finds nothing goes on to look by the second; and its index has
+ * the map before it, so that look needs only what the first had in hand. */
+static __attribute__((cold, noinline)) uint64_t table_khash_%d(%s k) {{ return khash_%d(k); }}
+
+static __attribute__((always_inline)) uint64_t table_hash_%d(sl_T%d *m, %s k) {{
+  (void)m;
+  return hash_%d(k);
+}}
+
+/* How many of each SL_TABLE_BLOCK places are taken, one byte each, in a buffer of their own, once the index is larger than SL_TABLE_SMALL. */
+static __attribute__((always_inline)) uint8_t *table_fill_%d(sl_T%d *m) {{ return m->fill; }}
+
+/* An index for the map as it is: a keyed map's has 16 bytes before it, which hold the map. */
+static int32_t *table_index_new_%d(sl_T%d *m, int64_t cap) {{
+  if (!m->keyed) return sl_buf_alloc(sizeof(int32_t) * (size_t)cap);
+  char *p = sl_buf_alloc(16 + sizeof(int32_t) * (size_t)cap);
+  if (!p) return NULL;
+  *(sl_T%d **)p = m;
+  return (int32_t *)(p + 16);
+}}
+
+static void table_index_free_%d(sl_T%d *m) {{ sl_buf_free(m->keyed ? (char *)m->index - 16 : (char *)m->index); }}
+
+/* Makes it keyed, with an index to match, which the caller fills. */
+static void table_turn_%d(sl_T%d *m) {{
+  table_index_free_%d(m);
+  m->keyed = 1;
+  m->index = table_index_new_%d(m, m->index_cap);
+  if (!m->index) abort();
+}}
+
+static void table_index_%d(sl_T%d *m) {{
+  memset(m->index, m->keyed ? 0xfe : 0xff, sizeof(int32_t) * (size_t)m->index_cap);
   uint64_t mask = (uint64_t)m->index_cap - 1;
+  if (m->index_cap <= SL_TABLE_SMALL) {{
+    for (int64_t i = 0; i < m->used; i++) {{
+      if (m->entries[i].hash & SL_ENTRY_DEAD) continue;
+      uint64_t at = m->entries[i].hash & mask;
+      while (m->index[at] >= 0) at = (at + 1) & mask;
+      m->index[at] = (int32_t)i;
+    }}
+    return;
+  }}
+  uint8_t *fill = table_fill_%d(m);
+  memset(fill, 0, SL_TABLE_FILL_BYTES(m->index_cap));
   for (int64_t i = 0; i < m->used; i++) {{
     if (m->entries[i].hash & SL_ENTRY_DEAD) continue;
     uint64_t at = m->entries[i].hash & mask;
     while (m->index[at] >= 0) at = (at + 1) & mask;
     m->index[at] = (int32_t)i;
+    fill[at / SL_TABLE_BLOCK]++;
+  }}
+  if (!m->keyed) table_runs_%d(m);
+}}
+
+/* Whether the run of taken places through the place at is longer than SL_TABLE_RUN. */
+static bool table_long_%d(sl_T%d *m, uint64_t at) {{
+  uint64_t mask = (uint64_t)m->index_cap - 1, run = 1;
+  for (uint64_t b = (at - 1) & mask; m->index[b] >= 0 && run <= SL_TABLE_RUN; b = (b - 1) & mask) run++;
+  for (uint64_t a = (at + 1) & mask; m->index[a] >= 0 && run <= SL_TABLE_RUN; a = (a + 1) & mask) run++;
+  return run > SL_TABLE_RUN;
+}}
+
+/* After a rebuild: the runs through each block that's full. */
+static __attribute__((noinline)) void table_runs_%d(sl_T%d *m) {{
+  const uint8_t *fill = table_fill_%d(m);
+  for (int64_t b = 0; b < m->index_cap / SL_TABLE_BLOCK; b++) {{
+    if (fill[b] == SL_TABLE_BLOCK && table_long_%d(m, (uint64_t)b * SL_TABLE_BLOCK)) {{
+      table_rekey_%d(m);
+      return;
+    }}
   }}
 }}
 
-static sl_T%d *table_new_%d(void) {{
-  sl_T%d *m = %s;
-  m->used = 0;%s
-  m->cap = 8;
-  m->entries = sl_buf_alloc(sizeof(sl_E%d) * 8);
-  m->index_cap = 16;
-  m->index = sl_buf_alloc(sizeof(int32_t) * 16);
-  if (!m->entries || !m->index) abort();
-  memset(m->index, 0xff, sizeof(int32_t) * 16);
-  return m;
+/* A put has filled a block, so the run through it may be long. */
+static __attribute__((cold, noinline)) void table_full_%d(sl_T%d *m, uint64_t at) {{
+  if (!m->keyed && table_long_%d(m, at)) table_rekey_%d(m);
 }}
 
-static int64_t table_find_%d(sl_T%d *m, %s k, uint64_t h) {{
-  h &= ~SL_ENTRY_DEAD;
+static __attribute__((cold, noinline)) void table_rekey_%d(sl_T%d *m) {{
+  table_turn_%d(m);
+  for (int64_t i = 0; i < m->used; i++) {{
+    if (!(m->entries[i].hash & SL_ENTRY_DEAD)) m->entries[i].hash = khash_%d(m->entries[i].k) & ~SL_ENTRY_DEAD;
+  }}
+  table_index_%d(m);
+}}
+
+/* A lookup by the first hash came to an empty place of a keyed map: it looks again by the second. It changes nothing, which the lookup around it is
+ * told, so what it has read of the map it needn't read again after each step of its walk. */
+static SL_TABLE_SLOW __attribute__((pure)) int64_t table_miss_%d(const int32_t *index, %s k) {{
+  const sl_T%d *m = *(sl_T%d *const *)((const char *)index - 16);
+  uint64_t h = table_khash_%d(k) & ~SL_ENTRY_DEAD;
   uint64_t mask = (uint64_t)m->index_cap - 1;
   for (uint64_t at = h & mask;; at = (at + 1) & mask) {{
     int32_t e = m->index[at];
@@ -1859,8 +1931,32 @@ static int64_t table_find_%d(sl_T%d *m, %s k, uint64_t h) {{
   }}
 }}
 
+static sl_T%d *table_new_%d(void) {{
+  sl_T%d *m = %s;
+  m->used = 0;%s
+  m->keyed = 0;
+  m->cap = 8;
+  m->entries = sl_buf_alloc(sizeof(sl_E%d) * 8);
+  m->index_cap = 16;
+  m->index = sl_buf_alloc(sizeof(int32_t) * 16);
+  if (!m->entries || !m->index) abort();
+  memset(m->index, 0xff, sizeof(int32_t) * 16);
+  m->fill = NULL;
+  return m;
+}}
+
+static __attribute__((always_inline)) int64_t table_find_%d(sl_T%d *m, %s k, uint64_t h) {{
+  h &= ~SL_ENTRY_DEAD;
+  uint64_t mask = (uint64_t)m->index_cap - 1;
+  for (uint64_t at = h & mask;; at = (at + 1) & mask) {{
+    int32_t e = m->index[at];
+    if (e < 0) return SL_UNLIKELY(e != -1) ? table_miss_%d(m->index, k) : -1;
+    if (m->entries[e].hash == h && eq_%d(m->entries[e].k, k)) return e;
+  }}
+}}
+
 static void table_put_%d(sl_T%d *m, %s k, %s v) {{
-  uint64_t h = hash_%d(k) & ~SL_ENTRY_DEAD;
+  uint64_t h = table_hash_%d(m, k) & ~SL_ENTRY_DEAD;
   int64_t found = table_find_%d(m, k, h);
   if (found >= 0) {{
     %s
@@ -1883,18 +1979,25 @@ static void table_put_%d(sl_T%d *m, %s k, %s v) {{
     }}
   }}
   if ((m->f_length + 1) * 2 > m->index_cap) {{
+    table_index_free_%d(m);
     m->index_cap *= 2;
-    sl_buf_free(m->index);
-    m->index = sl_buf_alloc(sizeof(int32_t) * (size_t)m->index_cap);
+    m->index = table_index_new_%d(m, m->index_cap);
     if (!m->index) abort();
+    if (m->index_cap > SL_TABLE_SMALL) {{
+      if (m->fill) sl_buf_free(m->fill);
+      m->fill = sl_buf_alloc(SL_TABLE_FILL_BYTES(m->index_cap));
+      if (!m->fill) abort();
+    }}
     table_index_%d(m);
   }}
+  if (SL_UNLIKELY(m->keyed)) h = table_khash_%d(k) & ~SL_ENTRY_DEAD;
   uint64_t mask = (uint64_t)m->index_cap - 1;
   uint64_t at = h & mask;
   while (m->index[at] >= 0) at = (at + 1) & mask;
   m->index[at] = (int32_t)m->used;
   m->entries[m->used++] = (sl_E%d){{k, v, h}};
   m->f_length++;%s
+  if (m->index_cap > SL_TABLE_SMALL && SL_UNLIKELY(++table_fill_%d(m)[at / SL_TABLE_BLOCK] == SL_TABLE_BLOCK)) table_full_%d(m, at);
 }}
 
 /* Takes an entry out of the index, moving back whatever probed past it so nothing has to step over a gap there, and leaves a hole in the entries. */
@@ -1909,7 +2012,8 @@ static void table_take_%d(sl_T%d *m, int64_t e) {{
       hole = next;
     }}
   }}
-  m->index[hole] = -1;
+  m->index[hole] = m->keyed ? SL_TABLE_KEYED : -1;
+  if (m->index_cap > SL_TABLE_SMALL) table_fill_%d(m)[hole / SL_TABLE_BLOCK]--;
   m->entries[e].hash |= SL_ENTRY_DEAD;
   m->f_length--;%s
   while (m->used > 0 && (m->entries[m->used - 1].hash & SL_ENTRY_DEAD)) m->used--;
@@ -1917,6 +2021,10 @@ static void table_take_%d(sl_T%d *m, int64_t e) {{
 
 static sl_T%d *table_copy_%d(sl_T%d *from) {{
   sl_T%d *m = table_new_%d();
+  if (from->keyed) {{
+    table_turn_%d(m);
+    memset(m->index, 0xfe, sizeof(int32_t) * (size_t)m->index_cap);
+  }}
   for (int64_t i = 0; i < from->used; i++) {{
     sl_E%d e = from->entries[i];
     if (e.hash & SL_ENTRY_DEAD) continue;
@@ -1928,10 +2036,11 @@ static sl_T%d *table_copy_%d(sl_T%d *from) {{
 }}
 
 `,
-		id, id, id, id, id, object_alloc(ct, tprintf("sl_alloc(sizeof(sl_T%d), %s)", id, ct.drop_fn)), counted ? "\n  m->changes = 0;" : "", id,
-		id, id, k.name, k.id,
-		id, id, k.name, v.name, k.id, id, release_of(k, "k"), release_of(v, "m->entries[found].v"), id, id, id, id, bump,
-		id, id, bump, id, id, id, id, id, id, retain_of(k, "e.k"), retain_of(v, "e.v"), id)
+		id, k.name, k.id, id, id, k.name, k.id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id,
+		id, id, k.id, id, id, k.name, id, id, id, k.id, id, id, id, object_alloc(ct, tprintf("sl_alloc(sizeof(sl_T%d), %s)", id, ct.drop_fn)),
+		counted ? "\n  m->changes = 0;" : "", id, id, id, k.name, id, k.id, id, id, k.name, v.name, id, id, release_of(k, "k"),
+		release_of(v, "m->entries[found].v"), id, id, id, id, id, id, id, bump, id, id, id, id, id, bump, id, id, id, id, id, id, id, retain_of(k, "e.k"),
+		retain_of(v, "e.v"), id)
 }
 
 @(private = "file")
@@ -1992,7 +2101,7 @@ need_eq :: proc(ct: ^C_Type) {
 		case is_table(t.info):
 			v := ctype(len(t.args) > 1 ? t.args[1] : t_void)
 			need_eq(v)
-			sbprintf(&b, "  if (a->f_length != b->f_length) return false;\n  for (int64_t i = 0; i < a->used; i++) {{\n    if (a->entries[i].hash & SL_ENTRY_DEAD) continue;\n    int64_t at = table_find_%d(b, a->entries[i].k, a->entries[i].hash);\n    if (at < 0 || !eq_%d(a->entries[i].v, b->entries[at].v)) return false;\n  }}\n  return true;\n", id, v.id)
+			sbprintf(&b, "  if (a->f_length != b->f_length) return false;\n  for (int64_t i = 0; i < a->used; i++) {{\n    if (a->entries[i].hash & SL_ENTRY_DEAD) continue;\n    int64_t at = table_find_%d(b, a->entries[i].k, a->keyed == b->keyed ? a->entries[i].hash : table_hash_%d(b, a->entries[i].k));\n    if (at < 0 || !eq_%d(a->entries[i].v, b->entries[at].v)) return false;\n  }}\n  return true;\n", id, id, v.id)
 		case t.info.is_mutable, t.info.is_prelude && (t.info.name == "Channel" || t.info.name == "$Erased" || t.info.name == "TaskLocal"):
 			// A mutable value is compared by identity, not by what's in it right now. So are a channel and an `Atom`'s cell, which are no use to compare any other way,
 			// and a `TaskLocal`, which is a key told apart from others by being a different object, whatever its name.
@@ -2028,22 +2137,29 @@ need_eq :: proc(ct: ^C_Type) {
 	sbprintf(&g.funcs, "static bool eq_%d(%s a, %s b) {{\n%s}}\n\n", id, ct.name, ct.name, strings.to_string(b))
 }
 
+// `hash_N`, what a map places a value by, and `hashOf`'s, the same in every run. Or with `keyed`, `khash_N`, what a map places it by once a run of its
+// index has grown long: keyed for each run, for every string and number in it (see `sl_map_hash_bytes`). Only what's in the value is keyed: a tag, a length
+// or an address is no key's choice.
 @(private = "file")
-need_hash :: proc(ct: ^C_Type) {
-	if ct.hash do return
-	ct.hash = true
+need_hash :: proc(ct: ^C_Type, keyed := false) {
+	if keyed ? ct.khash : ct.hash do return
+	if keyed do ct.khash = true
+	else do ct.hash = true
 	id := ct.id
-	sbprintf(&g.protos, "static uint64_t hash_%d(%s a);\n", id, ct.name)
+	stable := !keyed
+	name := keyed ? "khash" : "hash"
+	string_hash, int_hash := stable ? "sl_string_hash" : "sl_map_hash_string", stable ? "sl_hash_int" : "sl_map_hash_int"
+	sbprintf(&g.protos, "static uint64_t %s_%d(%s a);\n", name, id, ct.name)
 	b := strings.builder_make(context.temp_allocator)
 	t := ct.type
 	#partial switch t.kind {
 	case .Prim:
 		switch {
-		case is_string_ct(ct): strings.write_string(&b, "  return sl_string_hash(a);\n")
-		case t.prim == .Decimal: strings.write_string(&b, "  return sl_dec_hash(a);\n")
+		case is_string_ct(ct): sbprintf(&b, "  return %s(a);\n", string_hash)
+		case t.prim == .Decimal: sbprintf(&b, "  return %s(a);\n", stable ? "sl_dec_hash" : "sl_dec_map_hash")
 		// `-0.0 == 0.0`, so they must hash alike, though their bits differ.
-		case is_float_prim(t.prim): strings.write_string(&b, "  double d = a == 0 ? 0.0 : a; uint64_t bits; memcpy(&bits, &d, 8); return sl_hash_int(bits);\n")
-		case: strings.write_string(&b, "  return sl_hash_int((uint64_t)a);\n")
+		case is_float_prim(t.prim): sbprintf(&b, "  double d = a == 0 ? 0.0 : a; uint64_t bits; memcpy(&bits, &d, 8); return %s(bits);\n", int_hash)
+		case: sbprintf(&b, "  return %s((uint64_t)a);\n", int_hash)
 		}
 	case .Named:
 		switch {
@@ -2055,8 +2171,8 @@ need_hash :: proc(ct: ^C_Type) {
 				if len(slots) == 0 do continue
 				sbprintf(&b, "  case %d:\n", i)
 				for slot in slots {
-					need_hash(slot.ct)
-					sbprintf(&b, "    h = sl_hash_combine(h, hash_%d(%sas.%s.%s));\n", slot.ct.id, access, c_variant(t.info.variants[i].name), slot.name)
+					need_hash(slot.ct, keyed)
+					sbprintf(&b, "    h = sl_hash_combine(h, %s_%d(%sas.%s.%s));\n", name, slot.ct.id, access, c_variant(t.info.variants[i].name), slot.name)
 				}
 				strings.write_string(&b, "    break;\n")
 			}
@@ -2065,17 +2181,17 @@ need_hash :: proc(ct: ^C_Type) {
 			strings.write_string(&b, "  return sl_hash_int((uint64_t)(uintptr_t)a);\n")
 		case is_list(t.info):
 			item := ctype(t.args[0])
-			need_hash(item)
-			sbprintf(&b, "  uint64_t h = sl_hash_int((uint64_t)a->f_length);\n  for (int64_t i = 0; i < a->f_length; i++) h = sl_hash_combine(h, hash_%d(a->items[i]));\n  return h;\n", item.id)
+			need_hash(item, keyed)
+			sbprintf(&b, "  uint64_t h = sl_hash_int((uint64_t)a->f_length);\n  for (int64_t i = 0; i < a->f_length; i++) h = sl_hash_combine(h, %s_%d(a->items[i]));\n  return h;\n", name, item.id)
 		case is_table(t.info) && !t.info.is_mutable:
 			// Equal maps and sets hash alike, as `==` finds them equal whatever order their entries went in: each entry's hash is added.
 			k := ctype(t.args[0])
-			need_hash(k)
-			sbprintf(&b, "  uint64_t h = sl_hash_int((uint64_t)a->f_length);\n  for (int64_t i = 0; i < a->used; i++) {{\n    if (a->entries[i].hash & SL_ENTRY_DEAD) continue;\n    uint64_t e = hash_%d(a->entries[i].k);\n", k.id)
+			need_hash(k, keyed)
+			sbprintf(&b, "  uint64_t h = sl_hash_int((uint64_t)a->f_length);\n  for (int64_t i = 0; i < a->used; i++) {{\n    if (a->entries[i].hash & SL_ENTRY_DEAD) continue;\n    uint64_t e = %s_%d(a->entries[i].k);\n", name, k.id)
 			if len(t.args) > 1 {
 				v := ctype(t.args[1])
-				need_hash(v)
-				sbprintf(&b, "    e = sl_hash_combine(e, hash_%d(a->entries[i].v));\n", v.id)
+				need_hash(v, keyed)
+				sbprintf(&b, "    e = sl_hash_combine(e, %s_%d(a->entries[i].v));\n", name, v.id)
 			}
 			strings.write_string(&b, "    h += sl_hash_int(e);\n  }\n  return h;\n")
 		case t.info.is_mutable, is_table(t.info):
@@ -2088,8 +2204,8 @@ need_hash :: proc(ct: ^C_Type) {
 			strings.write_string(&b, "  uint64_t h = 17;\n")
 			for f in t.info.fields {
 				field := field_ctype(t, f.type)
-				need_hash(field)
-				sbprintf(&b, "  h = sl_hash_combine(h, hash_%d(a->%s));\n", field.id, c_field(f.name))
+				need_hash(field, keyed)
+				sbprintf(&b, "  h = sl_hash_combine(h, %s_%d(a->%s));\n", name, field.id, c_field(f.name))
 			}
 			strings.write_string(&b, "  return h;\n")
 		}
@@ -2097,8 +2213,8 @@ need_hash :: proc(ct: ^C_Type) {
 		strings.write_string(&b, "  switch (a.tag) {\n")
 		for m, i in t.members {
 			member := ctype(m)
-			need_hash(member)
-			sbprintf(&b, "  case %d: return sl_hash_combine(%d, hash_%d(a.as.sl_m%d));\n", i, i, member.id, i)
+			need_hash(member, keyed)
+			sbprintf(&b, "  case %d: return sl_hash_combine(%d, %s_%d(a.as.sl_m%d));\n", i, i, name, member.id, i)
 		}
 		strings.write_string(&b, "  default: return 0;\n  }\n")
 	case .Fn:
@@ -2106,7 +2222,7 @@ need_hash :: proc(ct: ^C_Type) {
 	case:
 		strings.write_string(&b, "  return 0;\n")
 	}
-	sbprintf(&g.funcs, "static uint64_t hash_%d(%s a) {{\n%s}}\n\n", id, ct.name, strings.to_string(b))
+	sbprintf(&g.funcs, "static uint64_t %s_%d(%s a) {{\n%s}}\n\n", name, id, ct.name, strings.to_string(b))
 }
 
 // A function ordering two values it only reads, for `<` and `sortedBy`, or "" if the type has no order. This goes by type and not by C type,
@@ -12097,10 +12213,10 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 	case "Map.get", "MutMap.get":
 		k := ctype(self_type.args[0])
 		v := ctype(self_type.args[1])
-		return aprintf("  %s r = {{.tag = 1}};\n  int64_t at = table_find_%d(sl_a0, sl_a1, hash_%d(sl_a1));\n  if (at >= 0) {{\n    r.tag = 0;\n    r.as.v_f_Some.sl_p0 = sl_a0->entries[at].v;\n    %s\n  }}\n  return r;\n", r, id, k.id, retain_of(v, "r.as.v_f_Some.sl_p0")), true
+		return aprintf("  %s r = {{.tag = 1}};\n  int64_t at = table_find_%d(sl_a0, sl_a1, table_hash_%d(sl_a0, sl_a1));\n  if (at >= 0) {{\n    r.tag = 0;\n    r.as.v_f_Some.sl_p0 = sl_a0->entries[at].v;\n    %s\n  }}\n  return r;\n", r, id, id, retain_of(v, "r.as.v_f_Some.sl_p0")), true
 	case "Set.has", "MutSet.has", "Map.has", "MutMap.has":
 		k := ctype(self_type.args[0])
-		return aprintf("  return table_find_%d(sl_a0, sl_a1, hash_%d(sl_a1)) >= 0;\n", id, k.id), true
+		return aprintf("  return table_find_%d(sl_a0, sl_a1, table_hash_%d(sl_a0, sl_a1)) >= 0;\n", id, id), true
 	case "Map.put":
 		return aprintf("  if (!sl_is_unique(sl_a0)) {{\n    sl_T%d *c = table_copy_%d(sl_a0);\n    sl_release(sl_a0);\n    sl_a0 = c;\n  }}\n  table_put_%d(sl_a0, sl_a1, sl_a2);\n  return sl_a0;\n", id, id, id), true
 	case "Set.add":
@@ -12110,14 +12226,14 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 	case "MutSet.add":
 		return aprintf("  table_put_%d(sl_a0, sl_a1, 0);\n  return 0;\n", id), true
 	case "Map.remove", "Set.remove":
-		return aprintf("  if (!sl_is_unique(sl_a0)) {{\n    sl_T%d *c = table_copy_%d(sl_a0);\n    sl_release(sl_a0);\n    sl_a0 = c;\n  }}\n  int64_t at = table_find_%d(sl_a0, sl_a1, hash_%d(sl_a1));\n  %s\n  if (at >= 0) {{\n    %s\n    %s\n  }}\n  return sl_a0;\n", id, id, id, ctype(self_type.args[0]).id, release_of(ctype(self_type.args[0]), "sl_a1"), table_entry_release(self_type, "at"), table_remove(self_type, "at")), true
+		return aprintf("  if (!sl_is_unique(sl_a0)) {{\n    sl_T%d *c = table_copy_%d(sl_a0);\n    sl_release(sl_a0);\n    sl_a0 = c;\n  }}\n  int64_t at = table_find_%d(sl_a0, sl_a1, table_hash_%d(sl_a0, sl_a1));\n  %s\n  if (at >= 0) {{\n    %s\n    %s\n  }}\n  return sl_a0;\n", id, id, id, id, release_of(ctype(self_type.args[0]), "sl_a1"), table_entry_release(self_type, "at"), table_remove(self_type, "at")), true
 	case "MutMap.remove":
 		value := ctype(self_type.args[1])
-		return aprintf("  %s r = {{.tag = 1}};\n  int64_t at = table_find_%d(sl_a0, sl_a1, hash_%d(sl_a1));\n  if (at >= 0) {{\n    r.tag = 0;\n    r.as.v_f_Some.sl_p0 = sl_a0->entries[at].v;\n    %s\n    %s\n  }}\n  return r;\n", r, id, ctype(self_type.args[0]).id, release_of(ctype(self_type.args[0]), "sl_a0->entries[at].k"), table_remove(self_type, "at")), true
+		return aprintf("  %s r = {{.tag = 1}};\n  int64_t at = table_find_%d(sl_a0, sl_a1, table_hash_%d(sl_a0, sl_a1));\n  if (at >= 0) {{\n    r.tag = 0;\n    r.as.v_f_Some.sl_p0 = sl_a0->entries[at].v;\n    %s\n    %s\n  }}\n  return r;\n", r, id, id, release_of(ctype(self_type.args[0]), "sl_a0->entries[at].k"), table_remove(self_type, "at")), true
 	case "MutSet.remove":
-		return aprintf("  int64_t at = table_find_%d(sl_a0, sl_a1, hash_%d(sl_a1));\n  if (at >= 0) {{\n    %s\n    %s\n  }}\n  return at >= 0;\n", id, ctype(self_type.args[0]).id, table_entry_release(self_type, "at"), table_remove(self_type, "at")), true
+		return aprintf("  int64_t at = table_find_%d(sl_a0, sl_a1, table_hash_%d(sl_a0, sl_a1));\n  if (at >= 0) {{\n    %s\n    %s\n  }}\n  return at >= 0;\n", id, id, table_entry_release(self_type, "at"), table_remove(self_type, "at")), true
 	case "MutMap.clear":
-		return aprintf("  for (int64_t i = 0; i < sl_a0->used; i++) {{\n    if (sl_a0->entries[i].hash & SL_ENTRY_DEAD) continue;\n    %s\n  }}\n  sl_a0->used = sl_a0->f_length = 0;\n  memset(sl_a0->index, 0xff, sizeof(int32_t) * (size_t)sl_a0->index_cap);\n  return 0;\n", table_entry_release(self_type, "i")), true
+		return aprintf("  for (int64_t i = 0; i < sl_a0->used; i++) {{\n    if (sl_a0->entries[i].hash & SL_ENTRY_DEAD) continue;\n    %s\n  }}\n  sl_a0->used = sl_a0->f_length = 0;\n  memset(sl_a0->index, sl_a0->keyed ? 0xfe : 0xff, sizeof(int32_t) * (size_t)sl_a0->index_cap);\n  if (sl_a0->fill) memset(sl_a0->fill, 0, SL_TABLE_FILL_BYTES(sl_a0->index_cap));\n  return 0;\n", table_entry_release(self_type, "i")), true
 	case "Map.keys", "MutMap.keys", "Map.values", "MutMap.values", "Set.toList", "MutSet.toList":
 		field, item := "k", ctype(self_type.args[0])
 		if f.name == "values" do field, item = "v", ctype(self_type.args[1])
