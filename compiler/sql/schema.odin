@@ -173,6 +173,7 @@ create_table :: proc(cat: ^Catalog, body: json.Value, errors: ^[dynamic]Error) {
 		if inherited := find_relation(cat, text_of(range_body, "schemaname"), text_of(range_body, "relname")); inherited != nil {
 			for column in inherited.columns do append(&r.columns, column)
 			clear(&inherited.unique_keys)
+			append(&inherited.children, r)
 		}
 	}
 
@@ -337,6 +338,31 @@ alter_table :: proc(cat: ^Catalog, body: json.Value, errors: ^[dynamic]Error) {
 				at := int(int_of(column_def, "location", -1))
 				if at < 0 do at = int(int_of(range, "location", -1))
 				type_set(cat, column, at)
+				alter_children(r, column^, 0)
+			}
+		case "AT_AttachPartition", "AT_AddInherit":
+			// `attach partition piece` makes the named table a child, and `inherit parent` makes this one a child.
+			_, inner := node(definition)
+			named := field(inner, "name") if text_of(cmd, "subtype") == "AT_AttachPartition" else definition
+			if _, range_body := node(named); range_body != nil do named = range_body
+			other := find_relation(cat, text_of(named, "schemaname"), text_of(named, "relname"))
+			if other == nil || other == r do break
+			if text_of(cmd, "subtype") == "AT_AttachPartition" {
+				append(&r.children, other)
+			} else {
+				append(&other.children, r)
+			}
+		case "AT_DetachPartition", "AT_DropInherit":
+			_, inner := node(definition)
+			named := field(inner, "name") if text_of(cmd, "subtype") == "AT_DetachPartition" else definition
+			if _, range_body := node(named); range_body != nil do named = range_body
+			other := find_relation(cat, text_of(named, "schemaname"), text_of(named, "relname"))
+			parent, child := r, other
+			if text_of(cmd, "subtype") == "AT_DropInherit" do parent, child = other, r
+			if parent == nil do break
+			for each, i in parent.children do if each == child {
+				ordered_remove(&parent.children, i)
+				break
 			}
 		case "AT_SetNotNull":
 			if column := find_column(r, name); column != nil do column.not_null = true
@@ -358,6 +384,19 @@ alter_table :: proc(cat: ^Catalog, body: json.Value, errors: ^[dynamic]Error) {
 		}
 	}
 	if t := cat.types[r.name]; t != nil do t.fields = r.columns[:]
+}
+
+// PostgreSQL changes an inherited column's type in every child and partition with the parent's, as it refuses to change the parent's alone.
+@(private = "file")
+alter_children :: proc(r: ^Relation, altered: Column, depth: int) {
+	if depth > 32 do return
+	for child in r.children {
+		column := find_column(child, altered.name)
+		if column == nil do continue
+		column.type, column.precision, column.scale, column.length = altered.type, altered.precision, altered.scale, altered.length
+		column.set_statement, column.set_script, column.set_at = altered.set_statement, altered.set_script, altered.set_at
+		alter_children(child, altered, depth + 1)
+	}
 }
 
 @(private = "file")

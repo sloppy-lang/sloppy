@@ -868,3 +868,44 @@ a_columns_type_isnt_known_past_what_isnt_followed :: proc(t: ^testing.T) {
 		testing.expectf(t, type_followed(cat, find_column(cat.relations["public.t"], "a")), "after `%s`", each)
 	}
 }
+
+// PostgreSQL changes an inherited column's type in every table that inherits it and every partition, as it won't change the parent's alone: one
+// made with `inherits` or `partition of`, attached with `attach partition` or made a child with `inherit`, and not one detached first.
+@(test)
+an_inherited_columns_type_changes_with_its_parents :: proc(t: ^testing.T) {
+	cat := load_builtin(.Postgres)
+	errors := apply_schema(cat, `
+		create table parent (id int primary key, code varchar(5), n int);
+		create table child () inherits (parent);
+		create table grandchild (extra text) inherits (child);
+		create table part (id int, code varchar(5), n int) partition by list (id);
+		create table part1 partition of part for values in (1);
+		create table piece (id int, code varchar(5), n int);
+		alter table part attach partition piece for values in (2);
+		create table gone (id int, code varchar(5), n int);
+		alter table part attach partition gone for values in (3);
+		alter table part detach partition gone;
+		create table base (id int, code varchar(5), n int);
+		create table joined (id int, code varchar(5), n int);
+		alter table joined inherit base;
+		create table left_alone (id int, code varchar(5), n int);
+		alter table left_alone inherit base;
+		alter table left_alone no inherit base;
+		alter table parent alter column code type varchar(100), alter column n type bigint;
+		alter table part alter column code type varchar(100), alter column n type bigint;
+		alter table base alter column code type varchar(100), alter column n type bigint;
+	`)
+	testing.expectf(t, len(errors) == 0, "%v", errors)
+	for want in ([]struct {
+		table:  string,
+		length: int,
+	}{{"child", 100}, {"grandchild", 100}, {"part1", 100}, {"piece", 100}, {"joined", 100}, {"gone", 5}, {"left_alone", 5}}) {
+		r := cat.relations[rel_key("public", want.table)]
+		code, n := find_column(r, "code"), find_column(r, "n")
+		if !testing.expectf(t, code != nil && n != nil, "no columns in %s", want.table) do continue
+		testing.expectf(t, char_limit(cat, code) == want.length, "%s.code holds %d characters, and %d was wanted", want.table, char_limit(cat, code), want.length)
+		testing.expectf(t, (n.type == "int8") == (want.length == 100), "%s.n is %s", want.table, n.type)
+	}
+	got := analyze(cat, "select n from piece")
+	testing.expectf(t, len(got.errors) == 0 && len(got.columns) == 1 && got.columns[0].type == "int8", "%v %v", got.errors, got.columns)
+}

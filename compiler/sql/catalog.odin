@@ -122,6 +122,7 @@ Relation :: struct {
 	checks:       [dynamic]Check,
 	indexed:      [dynamic]string, // the first column of each index on every row, with or without `unique`, as an index can be used by it alone
 	expression_indexed: [dynamic]string, // the columns read by the first expression of an index, as `((due_at at time zone 'Europe/Oslo')::date)`
+	children:     [dynamic]^Relation, // the tables that inherit from it, and its partitions, which take an `alter column ... type` with it
 }
 
 // Whether an index, or a key, starts with this column, so a query that asks for one value of it can be answered without reading every row.
