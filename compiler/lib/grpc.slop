@@ -856,7 +856,7 @@ fn Arrived.add(self, piece: Bytes) {
   if piece.length >= GATHERED { self.pieces.push(piece) }
 }
 
-// Whether there's `need` in all, which joins it into `held` if it isn't all there already.
+// Whether there's `need` in all, which then joins it all into `held`, whether or not `held` had it already: a caller only asks when it hasn't.
 fn Arrived.joins(self, need: int): bool {
   if self.pending() < need { return false }
   let all = MutList.empty<Bytes>()
