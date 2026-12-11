@@ -213,10 +213,13 @@ pub type Limits = { // what a server enforces; sizes are in bytes
   maxConnections: int, // beyond this, connections get a 503, whichever worker they reach
   drainTimeout: Duration, // once stopped, how long requests in progress get to finish before they're cancelled
   stopDelay: Duration = Duration.seconds(0), // once the program is asked to stop, how long it still takes connections, with readiness failing, for a load balancer to notice
-  // What all of its request bodies can hold in memory at once, counted as they arrive, over every connection and worker. A request that would take it past this
-  // gets a 503 and the rest of its body isn't read, as with one over `maxBody`, unless it's the only one holding any, so one body of `maxBody` always gets through.
-  // A body read as it comes, as by `upload`, counts only what's waiting to be read, and over HTTP/1.1 one of 4 KiB or less isn't counted. `Server.bodiesHeld`
-  // returns what's held now.
+  // The bytes of request body all of its requests can hold at once, counted as they arrive, over every connection and worker. A request that would take it past
+  // this gets a 503 and the rest of its body isn't read, as with one over `maxBody`, unless it's the only one holding any, so one body of `maxBody` always gets
+  // through. A body read whole counts until its handler is done, and over HTTP/1.1 one of 4 KiB or less isn't counted. One read as it comes, as by `upload`,
+  // `receive` or a gRPC request over `maxBody`, counts only what's waiting to be read. `Server.bodiesHeld` returns what's held now.
+  // It counts bytes of body, not of memory, which is more: a body read whole is where it arrived and in the request's `bytes`, so about twice this, a little
+  // more over HTTP/2. A gRPC request is decoded into its message as well, about three times this over HTTP/2 and four over HTTP/1.1, and one over `maxBody` is
+  // held whole to be decoded once it's been read, which isn't counted. WebSocket messages aren't counted.
   maxBodiesHeld: int = 268435456,
 }
 
