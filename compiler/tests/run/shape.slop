@@ -86,7 +86,7 @@ fn main() {
   print(show<Decimal>()) // expect: Scalar("Decimal")
   print(show<Bytes>()) // expect: Scalar("Bytes")
   print(show<Uuid>()) // expect: Scalar("Uuid")
-  print(show<Duration>()) // expect: Scalar("string")
+  print(show<Duration>()) // expect: Scalar("Duration")
   print(show<Html>()) // expect: Scalar("string")
   print(show<json.Value>()) // expect: Ref("json.Value")
   print(show<void>()) // expect: Nothing

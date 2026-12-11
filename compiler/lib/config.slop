@@ -219,7 +219,7 @@ fn upperSnake(name: string): string { // `poolSize` is `POOL_SIZE`, and `userID`
 fn fromText(text: string, shape: Shape): json.Value {
   match shape {
     Shape.Scalar(kind) => {
-      if kind == "string" || kind == "Char" { return json.Value.Text(text) }
+      if kind == "string" || kind == "Char" || kind == "Duration" { return json.Value.Text(text) }
       if kind == "bool" {
         if text == "true" { return json.Value.Flag(true) }
         if text == "false" { return json.Value.Flag(false) }

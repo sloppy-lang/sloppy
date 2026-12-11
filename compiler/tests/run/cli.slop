@@ -66,6 +66,9 @@ type Serve: Marshal = {
   name: string?, // what it's called
 }
 
+// A `Duration`'s value is named as it is, beside an `int`'s, and read in either form.
+type Timed: Marshal = { wait: Duration = Duration.seconds(5), gaps: List<Duration>, tries: int = 3 }
+
 type Tool: Marshal =
   | Serve(Serve) // serve it
   | Watch { every: int = 2, dir: string = "." } // watch it
@@ -143,6 +146,8 @@ fn main(args: List<string>) {
   help<Serve>(["--help"], "serve")
   help<Tool>(["serve", "--help"], "tool")
   help<Tool>(["watch", "--help"], "tool")
+  help<Timed>(["--help"], "timed")
+  print(debug(cli.parse<Timed>(["--wait", "90s", "--gaps", "PT1S", "--gaps", "250ms"], name: "timed")))
   print(debug(cli.parse<Serve>([], name: "serve")))
 
   // What it does about all that as a program, by exit code, where it can start itself.
@@ -417,5 +422,14 @@ fn main(args: List<string>) {
 // expect: |      --every <int>   (default 2)
 // expect: |      --dir <string>  (default .)
 // expect: |  -h, --help          show this
+// expect: HELP
+// expect: |usage: timed [options]
+// expect: |
+// expect: |options:
+// expect: |      --wait <Duration>     (default 5s)
+// expect: |      --gaps <Duration>...
+// expect: |      --tries <int>         (default 3)
+// expect: |  -h, --help                show this
+// expect: Ok(Timed { wait: PT1M30S, gaps: [PT1S, PT0.25S], tries: 3 })
 // expect: Ok(Serve { port: 8080, mode: VerySlow, host: "localhost", tags: ["a", "b"], quiet: true, name: None })
 // expect: done

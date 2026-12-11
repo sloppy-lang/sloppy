@@ -1,6 +1,8 @@
 // The schema of one type, as `jsonschema`'s own comment shows it: the root is the type's own, and `$defs` has what it reaches.
 import std/json
 import std/jsonschema
+import std/random
+import std/regex
 import std/time
 
 // The ticket a model files from a support email.
@@ -17,6 +19,8 @@ type Severity = | Low | High | Outage
 type Stamped = {
   at: time.Instant,
   extra: json.Value,
+  every: Duration,
+  wait: Duration, // how long to wait first
 }
 
 fn main() {
@@ -78,4 +82,29 @@ fn standard() {
   assert said("Instant").contains("RFC 3339") && !said("Instant").contains("nanoseconds")
   assert schema.get("$defs")?.get("Instant")?.get("format") == Some(json.Value.Text("date-time"))
   assert !said("Value").isEmpty() && !said("Value").contains("type Envelope") && !said("Value").contains("Marshal")
+  // A `Duration` says both forms it's read in, and which is written. A field's own comment takes the description's place, and the pattern stays.
+  let every = schema.get("properties")?.get("every") ?? .Null
+  let wait = schema.get("properties")?.get("wait") ?? .Null
+  let .Text(pattern) = every.get("pattern") ?? .Null else { panic("a `Duration` has a pattern") }
+  let .Text(words) = every.get("description") ?? .Null else { panic("a `Duration` has a description") }
+  assert words.contains("`1h30m`") && words.contains("`PT1H30M`") && every.get("format") == None
+  assert wait.get("pattern") == Some(json.Value.Text(pattern)) && wait.get("description") == Some(json.Value.Text("how long to wait first"))
+  // The pattern against the reader: what's written and what ISO 8601 writes, of durations from nanoseconds to hours either way, all match and read back.
+  let form = regex.compile(pattern).expect("the pattern is one `std/regex` reads")
+  let rng = random.Rng.new(9)
+  var checked = 0
+  for _ in 0..300 {
+    let scale = [1, 1000, 1000000, 1000000000, 60000000000, 3600000000000][rng.number(0..6)]
+    let d = Duration.nanos(rng.number(-1000000..1000000) * scale + (if rng.coin() { rng.number(0..1000000000) } else { 0 }))
+    let encoded = json.encode(d)
+    for text in [encoded.slice(1, to: encoded.length - 1), d.toString()] {
+      if !form.isMatch(text) || Duration.parse(text) != Ok(d) { panic("`${text}` doesn't match, or doesn't read back") }
+      checked += 1
+    }
+  }
+  print("${checked} durations, written and in ISO 8601, match the pattern and read back") // expect: 600 durations, written and in ISO 8601, match the pattern and read back
+  // What neither takes.
+  for text in ["", "-", "PT", "-PT", "1H", "+1h", "1h ", "1.h", ".5s", "1d", "P1D", "pt1h", "0", "1000000000000000000s"] {
+    if form.isMatch(text) || Duration.parse(text).isOk() { panic("`${text}` is taken") }
+  }
 }

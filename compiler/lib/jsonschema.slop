@@ -303,9 +303,15 @@ fn scalar(name: string): Value {
     "Bytes" => Value.object([("type", text("string")), ("format", text("byte")), ("contentEncoding", text("base64"))])
     "Uuid" => Value.object([("type", text("string")), ("format", text("uuid"))])
     "Decimal" => Value.object([("type", text("string")), ("format", text("decimal"))]) // the format registry's name: `"12.50"`, with its places
+    // Both forms it's read in, as `format: duration` would say ISO 8601 alone.
+    "Duration" => Value.object([("type", text("string")), ("pattern", text(DURATION)), ("description", text(DURATION_SAID))])
     _ => Value.object([("type", text("string"))])
   }
 }
+
+// A `Duration` as it's read: `1h30m`, or ISO 8601's hours, minutes and seconds in either case, each number at most 18 digits, as `Duration.parse` has them.
+let DURATION = "^(-?([0-9]{1,18}(\\.[0-9]+)?(h|m|s|ms|us|ns))+|-?PT([0-9]{1,18}(\\.[0-9]+)?([HhMmSs]|[MmUuNn][Ss]))+)$"
+let DURATION_SAID = "An amount of time, possibly negative, written as `1h30m`, `-2m` or `0.2s`, and read in that form, in `h`, `m`, `s`, `ms`, `us` and `ns`, or as ISO 8601's `PT1H30M`."
 
 // A rule's limits in JSON Schema's words, in the rule's order. A word can only appear once in an object, so a repeat, as a prefix and a suffix are both a
 // `pattern`, goes in an `allOf` after the rest.

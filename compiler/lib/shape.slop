@@ -40,7 +40,7 @@ import std/uuid { Uuid }
 pub type Shape: Marshal =
   | Nothing // `void` or `never`: there's no value, as for a route that sends nothing or can't fail
   | Any // any JSON at all, which is what a `json.Value` is
-  | Scalar(string) // one value, by its type's name: `int`, `i8` to `u64`, `float`, `f32`, `bool`, `string`, `Char`, `Decimal`, `Bytes` or `Uuid`. `Duration` and `Html` are text, so `string`
+  | Scalar(string) // one value, by its type's name: `int`, `i8` to `u64`, `float`, `f32`, `bool`, `string`, `Char`, `Decimal`, `Bytes`, `Uuid` or `Duration`, which is text. `Html` is text, so `string`
   | Optional(Shape) // `T?`: `null`, or left out
   | List(Shape)
   | Set(Shape) // a list with no item twice
@@ -131,6 +131,7 @@ let scalarChar = Shape.Scalar("Char")
 let scalarDecimal = Shape.Scalar("Decimal")
 let scalarBytes = Shape.Scalar("Bytes")
 let scalarUuid = Shape.Scalar("Uuid")
+let scalarDuration = Shape.Scalar("Duration")
 let noArgs: List<Shape> = []
 
 // What can't be encoded has no shape but its name, which is the same test `json.encode` makes of what it's given. An `A | B`, as a route's errors are, is
@@ -164,7 +165,7 @@ fn describe<T, F>(types: Types): Shape {
         Decimal => scalarDecimal
         Bytes => scalarBytes
         Uuid => scalarUuid
-        Duration => scalarString
+        Duration => scalarDuration
         Html => scalarString
         $Any => Shape.Any // what `json.Number` and `toml.Value` are sent as
         json.Value => named<T, F>(types) // a `json.Value`, which is named, and is any JSON at all

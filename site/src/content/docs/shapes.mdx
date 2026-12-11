@@ -14,7 +14,7 @@ order: 9
 
 A `Shape` is one of:
 
-- `Scalar(name)`, for one value: `"int"`, `"float"`, `"bool"`, `"string"` and the other primitives, `"Decimal"`, `"Bytes"` and `"Uuid"`;
+- `Scalar(name)`, for one value: `"int"`, `"float"`, `"bool"`, `"string"` and the other primitives, `"Decimal"`, `"Bytes"`, `"Uuid"` and `"Duration"`;
 - `Optional`, `List`, `Set` and `Tuple`, around the shapes they hold, and `Map { keys, values }`;
 - `Record(fields)`, where each `Field` has its name, its comment, its shape, and whether it has a default;
 - `Enum(names)`, for a union whose variants hold nothing;
@@ -37,7 +37,7 @@ A shape is the type as it goes on the wire, so it matches what `json.encode` wri
 - a type that says `Marshal<string>` is named, and its shape is a `string`;
 - a type of one value, such as `type Age(int)`, is named, and its shape is what it holds;
 - a variant's type, as `Place.Shelf`, is its union, `Place`, since that's what's sent, with its tag;
-- a `Duration` is text.
+- a `Duration` is text, as `Scalar("Duration")`.
 
 What `json.encode` can't take is `Unknown`, with its type's name: a function, a mutable type, a `Map` whose keys aren't text, a union with a variant that holds more than one value without naming them, or an `opaque` type that doesn't say how it's encoded. An `A | B` is each of its members, as each is on its own.
 

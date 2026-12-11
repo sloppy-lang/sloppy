@@ -122,6 +122,10 @@ fn main() {
   let wrong = Map.empty<string, string>().put("SHOP_DATABASE_POOL_MAX", "lots")
   print(failure(config.loadFrom<App>(base, env: "SHOP", environment: name => wrong.get(name), profiles: []))) // expect: the configuration has 1 problem:
   // expect:   SHOP_DATABASE_POOL_MAX: database.pool.max: this has to be a whole number, and it's text
+  // A duration of digits alone is still text to it, and is told what a duration is.
+  let digits = Map.empty<string, string>().put("SHOP_DATABASE_POOL_WAIT", "250")
+  print(failure(config.loadFrom<App>(base, env: "SHOP", environment: name => digits.get(name), profiles: []))) // expect: the configuration has 1 problem:
+  // expect:   SHOP_DATABASE_POOL_WAIT: database.pool.wait: this isn't a duration, which is written like `5s`, `200ms` or `1h30m`
 
   for text in ["wait: 2s", "a: 127.0.0.1", "a: prod", "a: \"${"$"}{HOME}\"", "a: \"open", "a: {", "a: [1", "a 1", "a: 1 b: 2", "a: 1\na: 2", "a: /var/log", "a: \"\\q\"", "a: \"\"\"x\"\"\"", "a: \"\"\"\n  x\n  y\"\"\"", "a: \"\"\"\n    x\n  y\n    \"\"\"", "a: ```\nx\n", "password: hunter2", "hunter2: 1\nhunter2: 2", "a: {\n  hunter2: 1\n  hunter2: 2\n}", "pin: 31337hunter2", "hunter2 1", "a: 1 hunter2: 2", "a: .Hunter2(1 2)"] {
     write("${d}/syntax.scoop", text)

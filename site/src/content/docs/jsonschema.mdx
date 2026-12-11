@@ -22,6 +22,7 @@ It's written from what [`std/shape`](/docs/shapes) says of the type, so anything
 - A `where` rule's limits are their keywords, as `maxLength` and `pattern`, and its `else` is in `description`, after the type's comment. The limits can be looser than the rule and never tighter, so what the rule takes, the schema takes. A limit said twice, as two `pattern`s, goes under `allOf`, and `a || b` is an `anyOf`.
 - A number has OpenAPI's `format`, as `int64` or `double`, which 2020-12 reads as a note, and the small ints have their range. A `Decimal` is text in `format: decimal`, or a `number` with `decimalForm: .Number`. `Bytes` are base64 text, and a `Redacted` is what it holds, `writeOnly`.
 - A `time.PlainDate` has `format: date`, and a `time.Instant` has `format: date-time`.
+- A `Duration` is text with a `pattern` that takes both forms it's read in, `1h30m` and ISO 8601's `PT1H30M`, and a `description` that says the first is what's written. It has no `format: duration`, which would say ISO 8601 alone.
 - A function, `void` and anything else `json.encode` can't take is `{}`.
 
 ## The program's format
