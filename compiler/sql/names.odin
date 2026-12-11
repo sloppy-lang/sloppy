@@ -190,12 +190,13 @@ index_column_names :: proc(params: []json.Value) -> (names: []string, ok: bool) 
 	return out[:], ok
 }
 
-// What a check's expression reads of `r`: each column once, in the order it's first read. `whole_row` is a reference to the row itself,
-// as `check (t is not null)`, and `other` one to something that isn't a column of `r`, as a system column.
+// What a check's expression reads of `r`: each column once, in the order it's first written. `whole_row` is a reference to the row
+// itself, as `check (t is not null)`, and `other` one to something that isn't a column of `r`, as a system column. The parse tree's
+// objects are maps, which are walked in no set order, so each reference is ordered by where it is in the text.
 check_reads :: proc(r: ^Relation, expression: json.Value) -> (reads: []string, whole_row, other: bool) {
 	Found :: struct {
 		r:         ^Relation,
-		reads:     [dynamic]string,
+		reads:     [dynamic]Read_At,
 		whole_row: bool,
 		other:     bool,
 	}
@@ -217,7 +218,7 @@ check_reads :: proc(r: ^Relation, expression: json.Value) -> (reads: []string, w
 				case star || len(names) == 1 && find_column(found.r, names[0]) == nil && names[0] == found.r.name:
 					found.whole_row = true
 				case len(names) > 0 && find_column(found.r, names[len(names) - 1]) != nil:
-					if !slice.contains(found.reads[:], names[len(names) - 1]) do append(&found.reads, names[len(names) - 1])
+					append(&found.reads, Read_At{names[len(names) - 1], int_of(value, "location", -1)})
 				case:
 					found.other = true
 				}
@@ -225,7 +226,21 @@ check_reads :: proc(r: ^Relation, expression: json.Value) -> (reads: []string, w
 		}
 	}
 	walk(expression, &found)
-	return found.reads[:], found.whole_row, found.other
+	return in_written_order(found.reads[:]), found.whole_row, found.other
+}
+
+// A column a parse tree reads, and where in the text.
+Read_At :: struct {
+	name: string,
+	at:   i64,
+}
+
+// Each column once, in the order the text first has it.
+in_written_order :: proc(reads: []Read_At) -> []string {
+	slice.sort_by(reads, proc(a, b: Read_At) -> bool {return a.at < b.at || a.at == b.at && a.name < b.name})
+	out := make([dynamic]string)
+	for read in reads do if !slice.contains(out[:], read.name) do append(&out, read.name)
+	return out[:]
 }
 
 Constraint_Kind :: enum {
@@ -446,8 +461,13 @@ pg_constraints :: proc(cat: ^Catalog, r: ^Relation) -> []Named_Constraint {
 		}
 		if !c.partial {
 			c.expression = true
-			// The columns the expression reads, when it reads any.
-			if len(key.columns) > 0 do c.reads = key.columns
+			// The columns the expression reads, when it reads any: each once, by name, as the tree they're found in is walked in no set order.
+			if len(key.columns) > 0 {
+				reads := make([dynamic]string)
+				for name in key.columns do if !slice.contains(reads[:], name) do append(&reads, name)
+				slice.sort(reads[:])
+				c.reads = reads[:]
+			}
 			c.null_free = key.null_free
 			// A type set before what the catalog doesn't follow may be another now.
 			for name in c.reads do if column := find_column(r, name); column == nil || !type_followed(cat, column) do c.null_free = false

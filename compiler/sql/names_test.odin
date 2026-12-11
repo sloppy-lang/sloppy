@@ -503,3 +503,15 @@ a_key_on_generated_columns_is_one_on_their_expressions :: proc(t: ^testing.T) {
 	names = pg_named(t, "create table k (email text unique deferrable); create unique index k_lower on k (lower(email)); do $$ begin end $$;", "k")
 	expect_doubt(t, names, "k_email_key", false)
 }
+
+// A check's columns, and what a generated column or an index's expression reads, are in an order that doesn't change from one build to the
+// next: the parse tree's objects are maps, walked in no set order, so the program a check is in once came out different from build to build.
+@(test)
+what_an_expression_reads_is_in_a_set_order :: proc(t: ^testing.T) {
+	for _ in 0 ..< 40 {
+		names := pg_named(t, "create table c (lo int, hi int, a text, b text, g text generated always as (b || a) stored unique, constraint c_order check (hi >= lo and lo > 0)); create unique index c_e on c ((b || a), (a || b));", "c")
+		testing.expectf(t, slice.equal(names["c_order"].columns, []string{"hi", "lo"}), "the check reads %v", names["c_order"].columns)
+		testing.expectf(t, slice.equal(names["c_g_key"].reads, []string{"b", "a"}), "the generated key reads %v", names["c_g_key"].reads)
+		testing.expectf(t, slice.equal(names["c_e"].reads, []string{"a", "b"}), "the index reads %v", names["c_e"].reads)
+	}
+}

@@ -829,8 +829,8 @@ columns_in_index :: proc(body: json.Value) -> []string {
 // The columns an expression reads, each once.
 @(private = "file")
 expression_reads :: proc(expr: json.Value) -> []string {
-	found := make([dynamic]string)
-	walk :: proc(v: json.Value, found: ^[dynamic]string) {
+	found := make([dynamic]Read_At, context.temp_allocator)
+	walk :: proc(v: json.Value, found: ^[dynamic]Read_At) {
 		#partial switch x in v {
 		case json.Array:
 			for item in x do walk(item, found)
@@ -838,14 +838,14 @@ expression_reads :: proc(expr: json.Value) -> []string {
 			for key, value in x {
 				if key == "ColumnRef" {
 					names := names_of(field(value, "fields"))
-					if len(names) > 0 && !slice.contains(found[:], names[len(names) - 1]) do append(found, names[len(names) - 1])
+					if len(names) > 0 do append(found, Read_At{names[len(names) - 1], int_of(value, "location", -1)})
 				}
 				walk(value, found)
 			}
 		}
 	}
 	walk(expr, &found)
-	return found[:]
+	return in_written_order(found[:])
 }
 
 // Whether every column an index's expression reads is of an `exact_type`, where two values that are the same are the same value written out.
