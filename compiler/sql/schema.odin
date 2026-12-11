@@ -1611,7 +1611,7 @@ create_trigger :: proc(cat: ^Catalog, body: json.Value) {
 	TIMING_BEFORE :: 2
 	if !flag_of(body, "row") || int_of(body, "timing") != TIMING_BEFORE do return
 	events := u8(int_of(body, "events")) & (BEFORE_INSERT | BEFORE_DELETE | BEFORE_UPDATE)
-	if events != 0 do append(&r.before_triggers, Before_Trigger{name = name, events = events})
+	if events != 0 do append(&r.before_triggers, Before_Trigger{name = name, events = events, writes = true})
 	cat.before_triggers = cat.before_triggers || events != 0
 }
 

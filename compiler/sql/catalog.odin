@@ -189,8 +189,7 @@ Relation :: struct {
 	partition_keys: [dynamic]Key,
 	partition_by: bool, // PostgreSQL: it's partitioned itself, by `partition by`, which a partition that's detached still is
 	// Its `before` row triggers, by name and by the events they're for, as `BEFORE_INSERT | BEFORE_UPDATE`. Such a trigger can skip the row,
-	// with `return null` or `raise(ignore)`, or on PostgreSQL change what's written, so `returning` can't count on either. What it does isn't
-	// read.
+	// with `return null` or `raise(ignore)`, or change what's written, so `returning` can't count on either. What it does isn't read.
 	before_triggers: [dynamic]Before_Trigger,
 }
 
@@ -237,6 +236,7 @@ slice_has :: proc(list: []^Relation, r: ^Relation) -> bool {
 Before_Trigger :: struct {
 	name:   string,
 	events: u8,
+	writes: bool, // it can change what's written: every one on PostgreSQL, and on SQLite one that writes rows
 }
 
 // PostgreSQL's numbers for a trigger's events, which `CreateTrigStmt` has.

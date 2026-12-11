@@ -111,6 +111,7 @@ Analysis :: struct {
 	errors:      []Error,
 	edits:       []Edit, // by `at`: what SQLite needs changed before it's sent, for a `Decimal`
 	decimal_refused: bool, // an error is what SQLite would get wrong about a `Decimal`
+	trigger_can_skip: bool, // an insert's: a `before insert` row trigger can skip its row, which `insert or replace` doesn't change
 	lints:       []Lint, // what `sloppy lint` says of it
 	// An `update`'s: the columns of its table that its own `where` says aren't NULL in any row it changes, as `home is not null` and
 	// `home = $1` do, which is what a `select` with that `where` reads as never NULL. One side of an `or` says nothing.
@@ -267,6 +268,7 @@ Analyzer :: struct {
 	lints:       [dynamic]Lint,
 	where_not_null: [dynamic]string, // see `Analysis`
 	writes:      [dynamic]Write, // see `Analysis`
+	trigger_can_skip: bool, // see `Analysis`
 	// A query of the program's, whose use of the session's time zone time's rules check, as against a view in its schema, whose migration can't
 	// change once it's run. See time.odin.
 	own:         bool,
@@ -298,8 +300,8 @@ analyze :: proc(cat: ^Catalog, text: string, pairs: []Money_Pair = nil, currenci
 		return Analysis{errors = slice.clone([]Error{{second_statement(readable), fmt.aprintf("this has %d statements, and each `sql` block runs exactly one", len(stmts)), ""}})}
 	}
 	result := analyze_stmt(cat, stmts[0], readable, pairs, own = true, currencies = currencies, zones = zones, stated = stated)
-	// `insert or replace` always leaves a row, where the `on conflict do nothing` it was read as might not.
-	if mode == .Replace && result.kind == .Insert && result.cardinality == .Optional do result.cardinality = .One
+	// `insert or replace` always leaves a row, where the `on conflict do nothing` it was read as might not, unless a trigger skips it.
+	if mode == .Replace && result.kind == .Insert && result.cardinality == .Optional && !result.trigger_can_skip do result.cardinality = .One
 	return result
 }
 
@@ -320,6 +322,7 @@ analyze_stmt :: proc(cat: ^Catalog, stmt: json.Value, text := "", pairs: []Money
 		clear(&a.money_stack)
 		a.money_quiet = 0
 		a.decimal_refused = false
+		a.trigger_can_skip = false
 		a.scope = nil
 		switch node_kind {
 		case "SelectStmt":
@@ -372,6 +375,7 @@ analyze_stmt :: proc(cat: ^Catalog, stmt: json.Value, text := "", pairs: []Money
 		lints = a.lints[:],
 		where_not_null = a.where_not_null[:],
 		writes = a.writes[:],
+		trigger_can_skip = a.trigger_can_skip,
 	}
 }
 
@@ -3516,12 +3520,16 @@ analyze_insert :: proc(a: ^Analyzer, body: json.Value) -> Select_Out {
 			pop(&scope.frames)
 		}
 		// It might not return a row, and an update's `before` row trigger can skip the one it would.
-		if action == "ONCONFLICT_NOTHING" || has(conflict, "whereClause") || action == "ONCONFLICT_UPDATE" && before_trigger(a, relation, BEFORE_UPDATE, false) {
+		// The row it updates is in a partition, whose own trigger runs.
+		if action == "ONCONFLICT_NOTHING" || has(conflict, "whereClause") || action == "ONCONFLICT_UPDATE" && before_trigger(a, relation, BEFORE_UPDATE, relation.partitioned) {
 			if card_rows == .One do card_rows = .Optional
 		}
 	}
 	// A `before insert` row trigger can skip the row, as `return null` or `raise(ignore)` does.
-	if card_rows == .One && before_trigger(a, relation, BEFORE_INSERT, relation.partitioned) do card_rows = .Optional
+	if before_trigger(a, relation, BEFORE_INSERT, relation.partitioned) {
+		a.trigger_can_skip = true
+		if card_rows == .One do card_rows = .Optional
+	}
 
 	written_can_break(a, relation, touched[:], covered[:], inserts_below(relation))
 
@@ -3559,7 +3567,7 @@ analyze_update :: proc(a: ^Analyzer, body: json.Value) -> Select_Out {
 	written_can_break(a, relation, touched[:], nil, reach)
 	add_incoming_keys(a, relation, touched[:], false, reach)
 	// A row an update moves to another partition is inserted there, through that partition's `before insert` triggers.
-	written_by_trigger(a, relation, rel, reach, relation.partitioned ? BEFORE_UPDATE | BEFORE_INSERT : BEFORE_UPDATE)
+	written_by_trigger(a, relation, rel, reach, relation.partitioned ? BEFORE_UPDATE | BEFORE_INSERT : BEFORE_UPDATE, touched[:])
 
 	return returning(a, body, at_most_one_row(scope) ? .Optional : .Many)
 }
@@ -3666,7 +3674,7 @@ before_trigger :: proc(a: ^Analyzer, r: ^Relation, event: u8, below: bool) -> bo
 		return false
 	}
 	under :: proc(r: ^Relation, event: u8, depth: int) -> bool {
-		if depth > 32 do return false
+		if depth > 32 do return true // a tree this deep counts as having one
 		for child in r.children do if has(child, event) || under(child, event, depth + 1) do return true
 		return false
 	}
@@ -3676,12 +3684,21 @@ before_trigger :: proc(a: ^Analyzer, r: ^Relation, event: u8, below: bool) -> bo
 	return below && under(r, event, 0)
 }
 
-// An `update`'s or a `merge`'s `returning` on PostgreSQL, where a `before` row trigger for one of `events` can change what's written: what the `where`
-// and the assignments say of NULL isn't what's returned. SQLite's `returning` doesn't see what a trigger changes.
+// An `update`'s or a `merge`'s `returning`, where a `before` row trigger for one of `events` can change what's written: what the `where`
+// and the assignments say of NULL isn't what's returned. On SQLite, only one that writes rows can, by changing the row being updated,
+// which SQLite reads again but for the columns the `set` assigns, `assigned`.
 @(private = "file")
-written_by_trigger :: proc(a: ^Analyzer, relation: ^Relation, rel: ^Rel_Ref, below: bool, events: u8) {
-	if a.cat.dialect != .Postgres || rel == nil || !before_trigger(a, relation, events, below) do return
-	for c in rel.cols do c.where_fact, c.on_fact = false, false
+written_by_trigger :: proc(a: ^Analyzer, relation: ^Relation, rel: ^Rel_Ref, below: bool, events: u8, assigned: []string) {
+	if rel == nil || !before_trigger(a, relation, events, below) do return
+	if a.cat.dialect != .Postgres {
+		writes := false
+		for trigger in relation.before_triggers do writes = writes || trigger.writes && trigger.events & events != 0
+		if !writes do return
+	}
+	for c in rel.cols {
+		if a.cat.dialect != .Postgres && slice.contains(assigned, c.name) do continue
+		c.where_fact, c.on_fact = false, false
+	}
 }
 
 // What writing these columns of a table can break: a key any of them is in, unless it's one of `covered`, which an `on conflict` handles, a foreign key, and a check.
@@ -3837,7 +3854,7 @@ analyze_merge :: proc(a: ^Analyzer, body: json.Value) -> Select_Out {
 	if source_can_be_missing && source != nil {
 		for r in source.rels do r.extended = true
 	}
-	written_by_trigger(a, relation, rel, flag_of(field(body, "relation"), "inh"), BEFORE_UPDATE | BEFORE_INSERT)
+	written_by_trigger(a, relation, rel, flag_of(field(body, "relation"), "inh"), BEFORE_UPDATE | BEFORE_INSERT, nil)
 	return returning(a, body, .Many)
 }
 

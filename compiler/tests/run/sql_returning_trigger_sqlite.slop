@@ -1,11 +1,17 @@
 import std/sql { Db, DbError, UniqueViolation }
 
 // On SQLite, a `before` trigger can skip the row with `raise(ignore)`, so on a table with one an `insert ... returning` may give no row.
-// Its `returning` doesn't see what a trigger changes, so that's all one can do to it.
+// One for an update that writes rows can delete the row being updated, which the update then skips, or change it, which SQLite reads
+// again for `returning`, but for the columns the `set` assigns.
 schema sqlite {
   create table invites (id integer primary key, email text not null unique, kind text not null);
-  create trigger invites_closed before insert on invites when new.kind = 'closed' begin select raise(ignore); end;
+  create trigger invites_closed /* after a while */ before insert on invites when new.kind = 'closed' begin select raise(/* quietly */ ignore); end;
   create trigger invites_kept before update of kind on invites when new.kind = 'closed' begin select raise(ignore); end;
+  create table notes (id integer primary key, note text, n int not null default 0);
+  create trigger notes_gone before update on notes when new.n = 9 begin delete from notes where id = old.id; end;
+  create trigger notes_cleared before update on notes when new.n = 8 begin update notes set note = null where id = old.id; end;
+  create table drafts (id integer primary key, kind text not null);
+  create temp trigger drafts_skipped before insert on main.drafts when new.kind = 'skip' begin select raise(ignore); end;
 }
 
 fn invite(db: Db, email: string, kind: string) {
@@ -16,6 +22,22 @@ fn reinvite(db: Db, email: string, kind: string) {
   return db.sql { insert into invites (email, kind) values (${email}, ${kind}) on conflict (email) do update set kind = excluded.kind returning id }
 }
 
+fn renumber(db: Db, id: int, n: int) {
+  return db.sql { update notes set n = ${n} where id = ${id} and note is not null returning note }
+}
+
+fn renote(db: Db, id: int, n: int) {
+  return db.sql { insert into notes (id, note) values (${id}, 'new') on conflict (id) do update set n = ${n} returning id }
+}
+
+fn replaced(db: Db, email: string, kind: string) {
+  return db.sql { insert or replace into invites (email, kind) values (${email}, ${kind}) returning id }
+}
+
+fn draft(db: Db, kind: string) {
+  return db.sql { insert into drafts (kind) values (${kind}) returning id }
+}
+
 fn main(): Result<void, UniqueViolation | DbError> {
   let db = try Db.open(":memory:")
   try db.migrate()
@@ -24,5 +46,13 @@ fn main(): Result<void, UniqueViolation | DbError> {
   print(debug(try reinvite(db, "a@x", "again"))) // expect: Some(1)
   print(debug(try reinvite(db, "a@x", "closed"))) // expect: None
   print(debug(try db.sql { select email, kind from invites order by id })) // expect: [{ email: "a@x", kind: "again" }]
+  print(debug(try replaced(db, "a@x", "closed"))) // expect: None
+  print(debug(try replaced(db, "a@x", "open"))) // expect: Some(2)
+  try db.sql { insert into notes (id, note) values (1, 'one'), (2, 'two') }
+  print(debug(try renumber(db, 1, 8))) // expect: Some(None)
+  print(debug(try renumber(db, 2, 7))) // expect: Some(Some("two"))
+  print(debug(try renote(db, 2, 9))) // expect: None
+  print(debug(try draft(db, "skip"))) // expect: None
+  print(debug(try draft(db, "keep"))) // expect: Some(1)
   return Ok()
 }

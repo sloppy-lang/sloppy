@@ -823,26 +823,29 @@ sqlite_fill_catalog :: proc(s: ^Sqlite, cat: ^Catalog) {
 		}
 	}
 
-	// A `before` trigger, SQLite's when it says neither `after` nor `instead of`, that can skip the row with `raise(ignore)`: found in its
-	// text, which can only find one too many. SQLite's `returning` doesn't see what a trigger changes, so that's all that matters to it.
-	triggers := query_rows(s, "select name, tbl_name, sql from sqlite_schema where type = 'trigger' and sql is not null")
+	// A `before` trigger, SQLite's when it says neither `after` nor `instead of`, found in its text, which can only find one too many. One
+	// with `raise(ignore)` can skip the row. One for an update that writes rows can delete the row being updated, which the update then
+	// skips, or change it, and SQLite reads it again for `returning`, but for the columns the `set` assigns. One that writes can't skip an
+	// insert or change what it writes. A temporary one is in `sqlite_temp_schema`.
+	triggers := query_rows(s, "select name, tbl_name, sql from sqlite_schema where type = 'trigger' and sql is not null union all select name, tbl_name, sql from sqlite_temp_schema where type = 'trigger' and sql is not null")
 	for next_row(triggers) {
 		r := cat.relations[rel_key("public", lower(cell(triggers, 1)))]
 		text := lower(cell(triggers, 2))
 		if r == nil do continue
-		squeezed, _ := strings.remove_all(text, " ", context.temp_allocator)
-		for space in ([]string{"\t", "\n", "\r"}) do squeezed, _ = strings.remove_all(squeezed, space, context.temp_allocator)
-		if !strings.contains(squeezed, "raise(ignore)") do continue
-		if events := before_trigger_events(text); events != 0 {
-			append(&r.before_triggers, Before_Trigger{name = cell(triggers, 0), events = events})
+		body := text[max(strings.index(text, "begin"), 0):]
+		writes := strings.contains(body, "update") || strings.contains(body, "delete") || strings.contains(body, "replace")
+		events := before_trigger_events(text)
+		if !strings.contains(text, "ignore") do events &= writes ? BEFORE_UPDATE : 0
+		if events != 0 {
+			append(&r.before_triggers, Before_Trigger{name = cell(triggers, 0), events = events, writes = writes})
 			cat.before_triggers = true
 		}
 	}
 }
 
 // The events a trigger is for, from `create trigger [if not exists] [schema.]name [before | after | instead of] event ... on`, or 0 if it's an
-// `after` or `instead of` one. Quoted names and strings are a word each, so a `when ... 'after'` isn't read as the timing; what can't be
-// read counts as `before` all three.
+// `after` or `instead of` one. Quoted names and strings are a word each, so a `when ... 'after'` isn't read as the timing, and comments
+// are nothing; what can't be read counts as `before` all three.
 @(private = "file")
 before_trigger_events :: proc(text: string) -> u8 {
 	ALL :: BEFORE_INSERT | BEFORE_UPDATE | BEFORE_DELETE
@@ -850,15 +853,23 @@ before_trigger_events :: proc(text: string) -> u8 {
 	for i := 0; i < len(text); {
 		ch := text[i]
 		switch {
+		case ch == '-' && i + 1 < len(text) && text[i + 1] == '-':
+			end := strings.index_byte(text[i:], '\n')
+			if end < 0 do return ALL
+			i += end + 1
+		case ch == '/' && i + 1 < len(text) && text[i + 1] == '*':
+			end := strings.index(text[i + 2:], "*/")
+			if end < 0 do return ALL
+			i += end + 4
 		case ch == '\'' || ch == '"' || ch == '`' || ch == '[':
 			close := ch == '[' ? u8(']') : ch
 			end := strings.index_byte(text[i + 1:], close)
 			if end < 0 do return ALL
 			append(&words, "\"")
 			i += end + 2
-		case ch >= 'a' && ch <= 'z' || ch >= '0' && ch <= '9' || ch == '_' || ch >= 0x80:
+		case word_byte(ch):
 			start := i
-			for i < len(text) && (text[i] >= 'a' && text[i] <= 'z' || text[i] >= '0' && text[i] <= '9' || text[i] == '_' || text[i] >= 0x80) do i += 1
+			for i < len(text) && word_byte(text[i]) do i += 1
 			append(&words, text[start:i])
 		case ch == '.':
 			append(&words, ".")
@@ -885,6 +896,12 @@ before_trigger_events :: proc(text: string) -> u8 {
 	case "delete": return BEFORE_DELETE
 	}
 	return ALL
+}
+
+// A byte of a name SQLite takes unquoted, `$` among them.
+@(private = "file")
+word_byte :: proc(ch: u8) -> bool {
+	return ch >= 'a' && ch <= 'z' || ch >= '0' && ch <= '9' || ch == '_' || ch == '$' || ch >= 0x80
 }
 
 // The name in `create view name ...`.

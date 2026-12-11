@@ -1208,6 +1208,8 @@ create table above (id int, note text, primary key (id)) partition by range (id)
 create table below1 partition of above for values from (0) to (10);
 create table base (id int primary key, note text);
 create table heir (extra int) inherits (base);
+create table up_parted (id int primary key, n int not null) partition by range (id);
+create table up_part1 partition of up_parted for values from (0) to (100);
 create function no() returns trigger language plpgsql as $$ begin return null; end $$;
 create trigger skip before insert on skips for each row execute function no();
 create trigger set_note before update on sets for each row execute function no();
@@ -1221,6 +1223,7 @@ create or replace trigger second after insert on moved for each row execute func
 create trigger in_part before insert or update on part1 for each row execute function no();
 create trigger on_top before insert or update on above for each row execute function no();
 create trigger in_heir before update on heir for each row execute function no();
+create trigger up_skip before update on up_part1 for each row execute function no();
 `)
 	testing.expectf(t, len(errors) == 0, "%v", errors)
 	Case :: struct {
@@ -1264,6 +1267,8 @@ create trigger in_heir before update on heir for each row execute function no();
 		{"update base set id = $1 where note is not null returning id, note", .Many, true},
 		{"update only base set id = $1 where note is not null returning id, note", .Many, false},
 		{"insert into base (id) values ($1) returning id, note", .One, true},
+		// The row an upsert into a partitioned table updates is in a partition, whose trigger runs.
+		{"insert into up_parted (id, n) values ($1, $2) on conflict (id) do update set n = excluded.n returning id, n", .Optional, false},
 		// `where_not_null` is of the rows matched, which a trigger doesn't change.
 		{"update sets set name = $1 where id = $2 and note is not null returning id, note", .Optional, true},
 	}
@@ -1297,6 +1302,18 @@ create trigger later_skip after insert on later begin select raise(ignore); end;
 create trigger refused before insert on refuses begin select raise(abort, 'no'); end;
 create trigger bare insert on quoted begin select raise(ignore); end;
 create trigger audit_it before insert on plain begin insert into audit values ('x'); end;
+create table writes (id integer primary key, note text, n int not null default 0, email text unique);
+create trigger writes_gone before update on writes when new.n = 9 begin delete from writes where id = old.id; end;
+create trigger writes_null before update on writes when new.n = 8 begin update writes set note = null where id = old.id; end;
+create table commented (id integer primary key, kind text);
+create trigger c1 /* after */ before insert on commented begin select raise(/* x */ ignore); end;
+create table dollar (id integer primary key, kind text);
+create trigger g$after insert on dollar begin select raise(--c
+ignore); end;
+create table formfed (id integer primary key, kind text);
+create trigger ff before insert on formfed begin select raise(` + "" + `ignore); end;
+create table temped (id integer primary key, kind text);
+create temp trigger tt before insert on main.temped begin select raise(ignore); end;
 `)
 	if e, failed := err.?; failed do testing.fail_now(t, e.message)
 	cat := load_builtin(.SQLite)
@@ -1316,6 +1333,18 @@ create trigger audit_it before insert on plain begin insert into audit values ('
 		{"insert into refuses (kind) values ($1) returning id", .One},
 		// With neither `before` nor `after`, a trigger is a `before` one.
 		{"insert into quoted (kind) values ($1) returning id", .Optional},
+		// `insert or replace` always leaves a row, but where a trigger skips it.
+		{"insert or replace into skips (kind) values ($1) returning id", .Optional},
+		{"replace into skips (kind) values ($1) returning id", .Optional},
+		{"insert or replace into plain (kind) values ($1) returning id", .One},
+		// A `before update` one that writes rows can delete the row an upsert updates; it can't skip an insert.
+		{"insert into writes (email) values ($1) on conflict (email) do update set n = 9 returning id", .Optional},
+		{"insert into writes (email) values ($1) returning id", .One},
+		// Comments, a `$` in a name, a form feed, and a temporary trigger.
+		{"insert into commented (kind) values ($1) returning id", .Optional},
+		{"insert into dollar (kind) values ($1) returning id", .Optional},
+		{"insert into formfed (kind) values ($1) returning id", .Optional},
+		{"insert into temped (kind) values ($1) returning id", .Optional},
 	}
 	for c in cases {
 		got := analyze(cat, c.query)
@@ -1323,5 +1352,10 @@ create trigger audit_it before insert on plain begin insert into audit values ('
 		testing.expectf(t, got.cardinality == c.card, "%s: expected %v, got %v", c.query, c.card, got.cardinality)
 	}
 	set := analyze(cat, "update ups set kind = $1 where note is not null returning note")
-	testing.expectf(t, len(set.columns) == 1 && !set.columns[0].nullable, "SQLite's `returning` doesn't see what a trigger changes: %v", set.columns)
+	testing.expectf(t, len(set.columns) == 1 && !set.columns[0].nullable, "`raise(ignore)` changes nothing in the row: %v", set.columns)
+	// A trigger that writes rows can change the row being updated, which SQLite reads again but for what the `set` assigns.
+	reread := analyze(cat, "update writes set n = $1 where id = $2 and note is not null returning note")
+	testing.expectf(t, len(reread.columns) == 1 && reread.columns[0].nullable, "%v", reread.columns)
+	kept := analyze(cat, "update writes set note = 'x' || $1 where id = $2 returning note")
+	testing.expectf(t, len(kept.columns) == 1 && !kept.columns[0].nullable, "%v", kept.columns)
 }

@@ -17,6 +17,8 @@ schema {
   create table rt_moved_b partition of rt_moved for values in ('b');
   create table rt_base (id int primary key, note text);
   create table rt_heir (extra int) inherits (rt_base);
+  create table rt_pup (id int primary key, n int not null) partition by range (id);
+  create table rt_pup1 partition of rt_pup for values from (0) to (100);
   create function rt_skip_it() returns trigger language plpgsql as $$
     begin
       if new.kind is null or new.kind = 'skip' then return null; end if;
@@ -39,6 +41,7 @@ schema {
   create trigger rt_skip_it before insert on rt_above for each row execute function rt_skip_it();
   create trigger rt_clear before insert on rt_moved_b for each row execute function rt_clear();
   create trigger rt_clear before update on rt_heir for each row execute function rt_clear();
+  create trigger rt_skip_negative before update on rt_pup1 for each row execute function rt_skip_negative();
 }
 
 fn add(db: Db, kind: string) {
@@ -51,6 +54,10 @@ fn addDefault(db: Db) {
 
 fn put(db: Db, id: i32, n: i32) {
   return db.sql { insert into rt_up (id, n) values (${id}, ${n}) on conflict (id) do update set n = excluded.n returning id }
+}
+
+fn putParted(db: Db, id: i32, n: i32) {
+  return db.sql { insert into rt_pup (id, n) values (${id}, ${n}) on conflict (id) do update set n = excluded.n returning id }
 }
 
 fn touch(db: Db, id: i32) {
@@ -80,7 +87,7 @@ fn touchAll(db: Db) {
 fn main(): Result<void, UniqueViolation | DbError> {
   let db = try Db.connect(env.get("DATABASE_URL") ?? "")
   // The other programs here migrate this database too, each with its own schema, so this one starts over as they do.
-  try db.sql { drop table if exists rt_skip, rt_up, rt_note, rt_parted, rt_above, rt_moved, rt_heir, rt_base }
+  try db.sql { drop table if exists rt_skip, rt_up, rt_note, rt_parted, rt_above, rt_moved, rt_heir, rt_base, rt_pup }
   try db.sql { drop function if exists rt_skip_it, rt_skip_negative, rt_clear }
   try db.sql { drop table if exists sloppy_migrations }
   try db.migrate()
@@ -90,6 +97,9 @@ fn main(): Result<void, UniqueViolation | DbError> {
   print(match addDefault(db) { Ok(id) => "default values skipped: ${debug(id)}", Err(e) => "default values skipped: ${e}" }) // expect: default values skipped: None
   print(match put(db, 1, 1) { Ok(id) => "upsert: ${debug(id)}", Err(e) => "upsert: ${e}" }) // expect: upsert: Some(1)
   print(match put(db, 1, -1) { Ok(id) => "upsert's update skipped: ${debug(id)}", Err(e) => "upsert's update skipped: ${e}" }) // expect: upsert's update skipped: None
+  // The row an upsert into a partitioned table updates is in a partition, whose own trigger runs.
+  print(match putParted(db, 1, 1) { Ok(id) => "upsert through a partitioned table: ${debug(id)}", Err(e) => "upsert through a partitioned table: ${e}" }) // expect: upsert through a partitioned table: Some(1)
+  print(match putParted(db, 1, -1) { Ok(id) => "and its update skipped by a partition's trigger: ${debug(id)}", Err(e) => "and its update skipped by a partition's trigger: ${e}" }) // expect: and its update skipped by a partition's trigger: None
 
   try db.sql { insert into rt_note (id, note) values (1, 'clear'), (2, 'kept') }
   print(match touch(db, 1) { Ok(note) => "where: ${debug(note)}", Err(e) => "where: ${e}" }) // expect: where: Some(None)
@@ -109,7 +119,7 @@ fn main(): Result<void, UniqueViolation | DbError> {
   try db.sql { insert into rt_heir (id, note) values (1, 'clear') }
   print(match touchAll(db) { Ok(notes) => "inherited: ${debug(notes)}", Err(e) => "inherited: ${e}" }) // expect: inherited: [None]
 
-  try db.sql { drop table rt_skip, rt_up, rt_note, rt_parted, rt_above, rt_moved, rt_heir, rt_base }
+  try db.sql { drop table rt_skip, rt_up, rt_note, rt_parted, rt_above, rt_moved, rt_heir, rt_base, rt_pup }
   try db.sql { drop function rt_skip_it, rt_skip_negative, rt_clear }
   return Ok()
 }
