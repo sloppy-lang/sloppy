@@ -536,6 +536,21 @@ an_index_on_a_generated_column_reads_what_that_reads :: proc(t: ^testing.T) {
 	}
 }
 
+// Whether an index's expression is the same for rows a key takes as the same is asked of its columns' types as they end (A1): an `int`
+// made a `numeric` after `(a::text)` is indexed has `1.0` and `1.00`, one value and two texts.
+@(test)
+an_index_is_asked_of_the_type_its_columns_end_with :: proc(t: ^testing.T) {
+	for schema in ([]string{
+		"create table u (a int, unique (a) deferrable); create unique index u_e on u ((a::text)); alter table u alter column a type numeric;",
+		"create extension citext; create table u (a text, unique (a) deferrable); create unique index u_e on u (md5(a)); alter table u alter column a type citext;",
+	}) {
+		names := pg_named(t, schema, "u")
+		testing.expectf(t, names["u_a_key"].doubt == "" && overlapped(names, "u_a_key") == "u_e", "%s: %q", schema, names["u_a_key"].doubt)
+	}
+	names := pg_named(t, "create table u (a text, unique (a) deferrable); create unique index u_e on u (lower(a)); alter table u alter column a type varchar(40);", "u")
+	testing.expect_value(t, names["u_a_key"].covered_by, "u_e")
+}
+
 // A `strict` table's `any` column keeps `1` and `1.0` as two values, as a column with no type does (S1); in a table that isn't strict,
 // `any` is a type with numeric affinity, and makes them one. Each broken for real.
 @(test)

@@ -474,10 +474,7 @@ pg_constraints :: proc(cat: ^Catalog, r: ^Relation) -> []Named_Constraint {
 					if column != nil && column.generated {
 						from = column.generated_reads
 						if !column.generated_null_free do c.null_free = false
-						for each in from do if read := find_column(r, each); read == nil || read.generated || !exact_type(read.type) {
-							chained = chained || read != nil && read.generated
-							c.null_free = false
-						}
+						for each in from do if read := find_column(r, each); read != nil && read.generated do chained = true
 					}
 					for each in from do if !slice.contains(reads[:], each) do append(&reads, each)
 				}
@@ -485,8 +482,8 @@ pg_constraints :: proc(cat: ^Catalog, r: ^Relation) -> []Named_Constraint {
 				c.reads = reads[:]
 				if chained do c.reads, c.null_free = nil, false
 			}
-			// A type set before what the catalog doesn't follow may be another now.
-			for name in c.reads do if column := find_column(r, name); column == nil || !type_followed(cat, column) do c.null_free = false
+			// Of a type whose same is one value, as it is now: a type set after the index, or before what the catalog doesn't follow, may be another.
+			for name in c.reads do if column := find_column(r, name); column == nil || !exact_type(column.type) || !type_followed(cat, column) do c.null_free = false
 		}
 		c.deferrable = key.deferrable
 		c.columns_exact = c.partial
