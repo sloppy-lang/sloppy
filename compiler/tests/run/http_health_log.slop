@@ -13,7 +13,7 @@ fn main() {
   log.setup([log.sink(Printed {})])
   let well = Atom.new(true)
   let mail: fn(): Result<void, Error> = () => if well.get() { Ok() } else { Err(Error("the mail server said no")) }
-  let app = http.app().health("/readyz", checks: [http.check("mail", mail)])
+  let app = http.app().health("/readyz", checks: [http.check("mail", mail)], reuse: Duration.seconds(0)) // each request runs it
   for up in [true, false, false, false, true, true, false] {
     well.set(up)
     print("${app.handle(http.request("GET", "/readyz")).status}")

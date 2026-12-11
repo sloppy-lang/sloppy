@@ -3,7 +3,7 @@
 # wait takes no time, that both orders of two tasks turn up, that a test wrong for one order fails and says which seed, that the seed alone fails the same way again, that
 # the same seeds give the same runs, that a test nothing can wake stops and says why, and so does one that starts another process. And its network: lines over a socket
 # between two tasks, and an HTTP server with its clients, where every request gets its answer however the bytes were cut up. Under ASan and UBSan too, as a seed switches stacks
-# in an order no ordinary test does. Also a client that a scope's `onEnd` closes, whose tasks sleep until then, and a fixture whose scope ends as soon as its
+# in an order no ordinary test does. A health route's checks run once for callers at once. Also a client that a scope's `onEnd` closes, whose tasks sleep until then, and a fixture whose scope ends as soon as its
 # last task does.
 set -u
 guard_seconds=300
@@ -116,6 +116,15 @@ is "fixtures that end in a scope pass on each seed" "2 passed, 0 failed" "$(tail
 is "and a scope ends as its last task does, taking no time" 100 "$(grep -c '^the fixture took 0s$' "$work/fixture_end.out")"
 is "and a task that ends just as the limit does isn't cancelled, whichever runs first" 100 "$(grep -c '^the exact one took 8s$' "$work/fixture_end.out")"
 is "with nothing for a sanitizer to say" "" "$(cat "$work/fixture_end.err")"
+
+# A health route's checks, asked by many at once in whichever order the seed picks: one run between them, a caller that leaves while it waits or while it runs
+# them, a failure and a panic for everyone who waited and given again like a pass, so a check that fails runs no more often, and `reuse` running out to the
+# millisecond.
+build/sloppy test --sanitize tests/sim/health.slop >"$work/health.out" 2>"$work/health.err"
+is "a health route's checks shared between callers pass on each seed" "8 passed, 0 failed" "$(tail -1 "$work/health.out")"
+is "a hundred at once ran it once, on each seed" 100 "$(grep -c '^200 x100, other x0, ran 1$' "$work/health.out")"
+is "and two hundred asking for 5 s while it fails ran it 5 times, on each seed" 100 "$(grep -c '^10000 answered 503, 0 otherwise, ran 5$' "$work/health.out")"
+is "with nothing for a sanitizer to say" "" "$(grep -E 'AddressSanitizer|LeakSanitizer|runtime error' "$work/health.err")"
 
 if said=$(build/sloppy test tests/sim/process.slop 2>&1); then fail "another process in a simulated test went ahead"; else pass "another process in a simulated test is refused"; fi
 case $said in

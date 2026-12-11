@@ -2643,7 +2643,9 @@ pub type CheckResult: Marshal = { status: string, ms: int, error: string? }
 // A health route's response: `status` is `ok`, `failed` if any check isn't `ok`, or `stopping`, which runs no checks.
 pub type Health: Marshal = { status: string, checks: Map<string, CheckResult> }
 
-type HealthState = { failing: Set<string>, at: int, last: Response? }
+// What a route keeps between requests: which checks were failing; the answer of the last run that finished, when that run began, and how many have
+// finished; and while a run is going, what's closed when it's over.
+type HealthState = { failing: Set<string>, last: Response?, began: int, finished: int, running: Channel<bool>? }
 
 fn Check.outcome(self): CheckResult {
   let began = time.monotonic().totalNanos()
@@ -2695,38 +2697,69 @@ fn healthChanged(pattern: string, name: string, failure: string?) {
   }
 }
 
-fn healthHandler(pattern: string, checks: List<Check>, detail: bool, reuse: Duration?): Handler {
+fn healthHandler(pattern: string, checks: List<Check>, detail: bool, reuse: Duration): Handler {
   for i, check in checks {
     if checks.take(i).any(other => other.name == check.name) { panic("the health route ${pattern} has two checks called `${check.name}`") }
   }
   if checks.isEmpty() { return _ => healthResponse("ok", []) }
-  let state = Atom.new(HealthState { failing: Set.empty(), at: 0, last: None })
-  let keep = reuse?.totalNanos() ?? 0
+  if reuse.totalNanos() < 0 { panic("the health route ${pattern} has a `reuse` of less than nothing") }
+  let state = Atom.new(HealthState { failing: Set.empty(), last: None, began: 0, finished: 0, running: None })
+  let keep = reuse.totalNanos()
   return _ => {
-    // No checks run once it's stopping, since what they check may be closing too, and the answer is the same whatever they'd say.
-    if program.stopping() { return healthResponse("stopping", []) }
-    let before = state.get()
-    if let last = before.last {
-      if time.monotonic().totalNanos() - before.at < keep { return last }
+    // However many ask at once, the checks run once between them: the first runs them and the rest wait for its answer. A caller that's cancelled while it waits
+    // just leaves. One cancelled while it runs them leaves the rest no answer, and one of them runs them in its place.
+    while true {
+      // No checks run once it's stopping, since what they check may be closing too, and the answer is the same whatever they'd say.
+      if program.stopping() { return healthResponse("stopping", []) }
+      let now = time.monotonic().totalNanos()
+      let seen = state.get()
+      if let last = seen.last, now - seen.began < keep { return last }
+      // The state as it was, and a run of this caller's own if there was neither an answer to reuse nor a run going: it's the only one that makes a channel.
+      let was = state.modify(s => {
+        if s.last is Some(_) && now - s.began < keep || s.running is Some(_) { return (s, s) }
+        let done: Channel<bool> = Channel.bounded(1)
+        return (s with { running: Some(done) }, s)
+      })
+      if let last = was.last, now - was.began < keep { return last }
+      let run = was.running else { return leadHealth(pattern, checks, detail, state, now) }
+      let _ = run.recv()
+      let after = state.get()
+      if after.finished > was.finished, let last = after.last { return last }
     }
-    let results = runChecks(checks)
-    var failing = Set.empty<string>()
-    var shown = List.empty<(string, jsonText.Value)>()
-    for i, check in checks {
-      let result = results[i]
-      if result.status != "ok" { failing = failing.add(check.name) }
-      var fields = [("status", jsonText.Value.Text(result.status)), ("ms", jsonText.Value.number(result.ms))]
-      if let why = result.error, detail { fields = fields.add(("error", jsonText.Value.Text(why))) }
-      shown = shown.add((check.name, jsonText.Value.object(fields)))
-    }
-    let response = healthResponse(if failing.length == 0 { "ok" } else { "failed" }, shown)
-    let was = state.modify(s => (HealthState { failing, at: time.monotonic().totalNanos(), last: Some(response) }, s.failing))
-    for i, check in checks {
-      let bad = failing.has(check.name)
-      if bad != was.has(check.name) { healthChanged(pattern, check.name, if bad { Some(results[i].error ?? results[i].status) } else { None }) }
-    }
-    return response
+    panic("a loop with no way out ended")
   }
+}
+
+// Runs a route's checks for everyone who asks while they run. However it ends, whoever's waiting is told, and the next caller doesn't wait for it. Only this
+// clears `running`, so no other run can start before it has. It's apart from `runHealth` as a `defer` is written out at each place a function can leave, and
+// here there's one.
+fn leadHealth(pattern: string, checks: List<Check>, detail: bool, state: Atom<HealthState>, began: int): Response {
+  defer {
+    let was = state.modify(s => (s with { running: None }, s))
+    if let done = was.running { done.close() }
+  }
+  return runHealth(pattern, checks, detail, state, began)
+}
+
+// Runs a route's checks and keeps how they went, to be given again for `reuse` from when the run `began`, whether they passed or not.
+fn runHealth(pattern: string, checks: List<Check>, detail: bool, state: Atom<HealthState>, began: int): Response {
+  let results = runChecks(checks)
+  var failing = Set.empty<string>()
+  var shown = List.empty<(string, jsonText.Value)>()
+  for i, check in checks {
+    let result = results[i]
+    if result.status != "ok" { failing = failing.add(check.name) }
+    var fields = [("status", jsonText.Value.Text(result.status)), ("ms", jsonText.Value.number(result.ms))]
+    if let why = result.error, detail { fields = fields.add(("error", jsonText.Value.Text(why))) }
+    shown = shown.add((check.name, jsonText.Value.object(fields)))
+  }
+  let response = healthResponse(if failing.length == 0 { "ok" } else { "failed" }, shown)
+  let was = state.modify(s => (s with { failing, last: Some(response), began, finished: s.finished + 1 }, s))
+  for i, check in checks {
+    let bad = failing.has(check.name)
+    if bad != was.failing.has(check.name) { healthChanged(pattern, check.name, if bad { Some(results[i].error ?? results[i].status) } else { None }) }
+  }
+  return response
 }
 
 // A route that reports whether this program is healthy, as JSON: `{"status":"ok","checks":{"db":{"status":"ok","ms":2}}}`. A `HEAD` gets the same status with no
@@ -2740,8 +2773,13 @@ pub fn App.health(
   // Puts why a check failed in the response as `error`, for a route nobody outside can reach. Otherwise the reason only goes to the log, once each time it
   // changes.
   detail: bool = false,
-  // How long a response can be reused, for something that polls every second. Without it, the checks run on every request.
-  reuse: Duration? = None,
+  // How long an answer is given again, counted from when its checks began, so none is older than this. However many ask at once, the checks run once between
+  // them and each gets that answer. A failing answer is given again too, so while something they check is down they still run at most once per `reuse`, and
+  // it's seen to be back up to `reuse` later. A second by default, the shortest period Kubernetes gives a probe, so a probe's answer is no older than its own
+  // period, and any number of other callers run them at most once a second. As it's counted from when they began, checks that take longer than `reuse` are never
+  // given again: they run one after another for as long as anyone asks, and each caller waits for the next run. `Duration.seconds(0)` runs them for each
+  // request, as leaving `reuse` out used to, though those that ask at once still share a run. Less than zero panics when a route with checks is added.
+  reuse: Duration = Duration.seconds(1),
   traced: bool = false, // whether a program that imports `otel` gets a span, metric and access log for it
 ): App {
   let added = self.route("GET", pattern, healthHandler(pattern, checks, detail, reuse))
@@ -2752,7 +2790,7 @@ fn App.untracedLast(self): App { return self }
 
 // `App.health`, behind the guards so far like any route here, so put it before the first `.guard` for callers with no token. It's in a document only if
 // `documented`.
-pub fn Api.health(self, pattern: string, checks: List<Check> = [], detail: bool = false, reuse: Duration? = None, traced: bool = false, documented: bool = false): Api<Ctx> {
+pub fn Api.health(self, pattern: string, checks: List<Check> = [], detail: bool = false, reuse: Duration = Duration.seconds(1), traced: bool = false, documented: bool = false): Api<Ctx> {
   // The handler's made once, before the branch, so a program whose `checks` are none, as written, has none of the code that runs them either way.
   let handler = healthHandler(pattern, checks, detail, reuse)
   let c = self.collector else { return self.healthRoute(pattern, handler, traced) }
@@ -2766,7 +2804,7 @@ fn Api.healthRoute(self, pattern: string, handler: Handler, traced: bool): Api<C
   return quiet
 }
 
-pub fn Group.health(self, pattern: string, checks: List<Check> = [], detail: bool = false, reuse: Duration? = None, traced: bool = false, documented: bool = false): Group<Ctx> { // `Api.health`
+pub fn Group.health(self, pattern: string, checks: List<Check> = [], detail: bool = false, reuse: Duration = Duration.seconds(1), traced: bool = false, documented: bool = false): Group<Ctx> { // `Api.health`
   return self with { api: self.api.health("${self.prefix}${pattern}", checks: checks, detail: detail, reuse: reuse, traced: traced, documented: documented) }
 }
 

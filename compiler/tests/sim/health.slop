@@ -1,0 +1,165 @@
+import std/http
+import std/tasks { Atom, Cancel }
+import std/time
+
+// A health route's checks, asked by many callers at once in whichever order the seed runs them: they run once between them, and each caller gets that run's
+// answer. A caller that runs out of time while it waits leaves the rest theirs, and one that runs out while it's running them leaves one that waits to run them
+// again. A failure goes to every caller that waited, and like an answer that passed it's given again for `reuse`, a second unless told, from when its run began,
+// so callers that keep asking while it fails don't run it any more often than while it passes. With no `reuse` each caller that comes alone runs them.
+
+// A check of something that takes 300 ms to answer, counting how many times it's been asked, and failing while `well` says so.
+fn asking(runs: Atom<int>, well: Atom<bool>): Result<void, Error> {
+  runs.update(n => n + 1)
+  sleep(Duration.millis(300))
+  if !well.get() { return Err(Error("down")) }
+  return Ok()
+}
+
+fn statusOf(app: http.App, path: string): int { return app.handle(http.request("GET", path)).status.code }
+
+// `n` callers at once, and how many of them got each status, as `200 x100`.
+fn together(app: http.App, path: string, n: int): string {
+  let said: Channel<int> = Channel.bounded(n)
+  scope s {
+    for _ in 0..n { s.spawn(() => said.send(statusOf(app, path))) }
+  }
+  said.close()
+  var ok = 0
+  var other = 0
+  while let code = said.recv() {
+    if code == 200 { ok += 1 } else { other += 1 }
+  }
+  return "200 x${ok}, other x${other}"
+}
+
+sim test "a hundred callers at once run the check once" {
+  let runs = Atom.new(0)
+  let well = Atom.new(true)
+  let app = http.app().health("/readyz", checks: [http.check("db", () => asking(runs, well))])
+  let said = together(app, "/readyz", 100)
+  print("${said}, ran ${runs.get()}")
+  assert said == "200 x100, other x0" && runs.get() == 1
+}
+
+sim test "a caller that runs out of time while it waits leaves the run to the rest" {
+  let runs = Atom.new(0)
+  let well = Atom.new(true)
+  let app = http.app().health("/readyz", checks: [http.check("db", () => asking(runs, well))])
+  let impatient: Atom<string> = Atom.new("")
+  let said: Channel<int> = Channel.bounded(10)
+  scope s {
+    s.spawn(() => said.send(statusOf(app, "/readyz")))
+    sleep(Duration.millis(10)) // so the run is the first caller's
+    s.spawn(() => impatient.set(match Cancel.after(Duration.millis(100)).run(() => Ok(statusOf(app, "/readyz"))) {
+      Ok(code) => "answered ${code}"
+      Err(why) => why.toString()
+    }))
+    for _ in 0..8 { s.spawn(() => said.send(statusOf(app, "/readyz"))) }
+  }
+  said.close()
+  var ok = 0
+  while let code = said.recv() { if code == 200 { ok += 1 } }
+  print("${impatient.get()}, ${ok} answered 200, ran ${runs.get()}")
+  assert impatient.get() == "it ran out of time" && ok == 9 && runs.get() == 1
+}
+
+sim test "a caller that runs out of time while it runs the check leaves it to one that waits" {
+  let runs = Atom.new(0)
+  let well = Atom.new(true)
+  let app = http.app().health("/readyz", checks: [http.check("db", () => asking(runs, well))])
+  let impatient: Atom<string> = Atom.new("")
+  let said: Channel<int> = Channel.bounded(10)
+  scope s {
+    s.spawn(() => impatient.set(match Cancel.after(Duration.millis(100)).run(() => Ok(statusOf(app, "/readyz"))) {
+      Ok(code) => "answered ${code}"
+      Err(why) => why.toString()
+    }))
+    sleep(Duration.millis(10)) // so the run is the impatient caller's
+    for _ in 0..9 { s.spawn(() => said.send(statusOf(app, "/readyz"))) }
+  }
+  said.close()
+  var ok = 0
+  while let code = said.recv() { if code == 200 { ok += 1 } }
+  print("${impatient.get()}, ${ok} answered 200, ran ${runs.get()}")
+  assert impatient.get() == "it ran out of time" && ok == 9 && runs.get() == 2
+}
+
+sim test "a failure goes to every caller that waited, is given again for a second, and then the check runs again" {
+  let runs = Atom.new(0)
+  let well = Atom.new(false)
+  let app = http.app().health("/readyz", checks: [http.check("db", () => asking(runs, well))])
+  let failed = together(app, "/readyz", 20)
+  let ranOnce = runs.get()
+  well.set(true)
+  let kept = statusOf(app, "/readyz")
+  sleep(Duration.seconds(1))
+  let next = statusOf(app, "/readyz")
+  print("${failed}, ran ${ranOnce}; then ${kept}, and a second later ${next}, ran ${runs.get()}")
+  assert failed == "200 x0, other x20" && ranOnce == 1 && kept == 503 && next == 200 && runs.get() == 2
+}
+
+sim test "two hundred callers asking all the time while a check fails run it once a second" {
+  let runs = Atom.new(0)
+  let app = http.app().health("/readyz", checks: [http.check("db", () => {
+    runs.update(n => n + 1)
+    sleep(Duration.millis(5)) // as long as a connection that's refused takes
+    let refused: Result<void, Error> = Err(Error("refused"))
+    return refused
+  })])
+  let ends = time.monotonic().totalNanos() + Duration.seconds(5).totalNanos()
+  let answers = Atom.new(0)
+  let others = Atom.new(0)
+  scope s {
+    for _ in 0..200 {
+      s.spawn(() => {
+        while time.monotonic().totalNanos() < ends {
+          if statusOf(app, "/readyz") == 503 { answers.update(n => n + 1) } else { others.update(n => n + 1) }
+          sleep(Duration.millis(100))
+        }
+      })
+    }
+  }
+  print("${answers.get()} answered 503, ${others.get()} otherwise, ran ${runs.get()}")
+  assert answers.get() >= 200 * 49 && others.get() == 0 && runs.get() == 5
+}
+
+sim test "a check that panics is a failure for every caller that waited" {
+  let runs = Atom.new(0)
+  let app = http.app().health("/readyz", checks: [http.check("db", () => {
+    runs.update(n => n + 1)
+    sleep(Duration.millis(300))
+    let none: List<int> = []
+    if none[1] == 0 { return Ok() }
+    let done: Result<void, Error> = Ok()
+    return done
+  })])
+  let said = together(app, "/readyz", 20)
+  let body = app.handle(http.request("GET", "/readyz")).body
+  print("${said}, ran ${runs.get()}, ${body}")
+  assert said == "200 x0, other x20" && runs.get() == 1 && body.contains("\"status\":\"panicked\"")
+}
+
+sim test "an answer is given again for a second from when its run began" {
+  let runs = Atom.new(0)
+  let well = Atom.new(true)
+  let app = http.app().health("/readyz", checks: [http.check("db", () => asking(runs, well))])
+  let first = statusOf(app, "/readyz") // takes 300 ms
+  sleep(Duration.millis(699))
+  let reused = statusOf(app, "/readyz")
+  let ranThen = runs.get()
+  sleep(Duration.millis(1))
+  let fresh = statusOf(app, "/readyz")
+  print("${first} ${reused} ran ${ranThen}, then ${fresh} ran ${runs.get()}")
+  assert first == 200 && reused == 200 && ranThen == 1 && fresh == 200 && runs.get() == 2
+}
+
+sim test "with no reuse each caller alone runs the check, and callers at once still share" {
+  let runs = Atom.new(0)
+  let well = Atom.new(true)
+  let app = http.app().health("/readyz", checks: [http.check("db", () => asking(runs, well))], reuse: Duration.seconds(0))
+  for _ in 0..3 { let _ = statusOf(app, "/readyz") }
+  let alone = runs.get()
+  let said = together(app, "/readyz", 50)
+  print("ran ${alone} for 3 alone, then ${said}, ran ${runs.get()}")
+  assert alone == 3 && said == "200 x50, other x0" && runs.get() == 4
+}

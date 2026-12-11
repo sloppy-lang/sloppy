@@ -61,6 +61,7 @@ fn main() {
     return Ok()
   }
   let well = Atom.new(true)
+  let shared = Atom.new(0)
   let flaky: fn(): Result<void, Error> = () => if well.get() { Ok() } else { Err(Error("the mail server said no")) }
   let app = http.app()
     .health("/livez")
@@ -74,9 +75,14 @@ fn main() {
     ])
     .health("/mixed/detail", checks: [http.check("mail", refusing), http.check("vault", leaking), http.check("cache", blowingUp), http.check("search", () => napping(30000), timeout: Duration.millis(200))], detail: true)
     .health("/slow", checks: [http.check("a", () => napping(300)), http.check("b", () => napping(300)), http.check("c", () => napping(300)), http.check("d", () => napping(300)), http.check("e", () => napping(300))])
-    .health("/every", checks: [http.check("counted", counted)])
+    .health("/every", checks: [http.check("counted", counted)], reuse: Duration.seconds(0))
+    .health("/usual", checks: [http.check("counted", counted)])
     .health("/seldom", checks: [http.check("counted", counted)], reuse: Duration.seconds(30))
-    .health("/flaky", checks: [http.check("mail", flaky)])
+    .health("/flaky", checks: [http.check("mail", flaky)], reuse: Duration.seconds(0))
+    .health("/shared", checks: [http.check("counted", () => {
+      shared.update(n => n + 1)
+      return napping(300)
+    })], reuse: Duration.seconds(0))
 
   // With no checks it's a 200 for as long as there's a process to say so, and nothing's kept by anything on the way.
   print(show(get(app, "/livez"))) // expect: 200 Content-Type: application/json; Cache-Control: no-store; {"status":"ok","checks":{}}
@@ -101,11 +107,26 @@ fn main() {
   let all = Now.instant().epochMillis() - started
   print("${slow.status}, ${all >= 290 && all < 1100}") // expect: 200, true
 
-  // Each request asks, unless it's been told how long an answer is good for.
+  // Each request asks when no answer can be reused, and otherwise one answer does for a second, or for as long as it's told.
   for _ in 0..3 { let _ = get(app, "/every") }
   print("${asked.get()}") // expect: 3
-  for _ in 0..3 { let _ = get(app, "/seldom") }
+  for _ in 0..3 { let _ = get(app, "/usual") }
   print("${asked.get()}") // expect: 4
+  for _ in 0..3 { let _ = get(app, "/seldom") }
+  print("${asked.get()}") // expect: 5
+  print("${catchPanic(() => { let _ = http.app().health("/never", checks: [http.check("db", passing)], reuse: Duration.millis(-1)) }).isErr()}") // expect: true
+
+  // Asked by twenty at once, the check runs once between them, and each has the answer in about the time it takes.
+  let together = Now.instant().epochMillis()
+  let answers: Channel<int> = Channel.bounded(20)
+  scope s {
+    for _ in 0..20 { s.spawn(() => answers.send(get(app, "/shared").status.code)) }
+  }
+  answers.close()
+  var answered = 0
+  while let code = answers.recv() { if code == 200 { answered += 1 } }
+  let sharedTook = Now.instant().epochMillis() - together
+  print("${answered} ${shared.get()} ${sharedTook >= 290 && sharedTook < 1100}") // expect: 20 1 true
 
   // Failing and passing again are each said once, however often it's asked.
   for up in [true, false, false, false, true, true, false] {
