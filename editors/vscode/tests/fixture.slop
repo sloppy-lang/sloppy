@@ -33,6 +33,21 @@ fn Item.show(self): string {
   return event.type + E { type: 1 }.if
 }
 
+// A constraint's name is a query, after a type or a value, in a string's `${ }`, with `/* */` between its words, and on the next line too.
+fn names(db: Db, o: Options, check: int) {
+  let a = Db.sql { unique items (name) }
+  let b = db.sql { CHECK "items" items_name_check }
+  let c = "${Db.sql { primary /* the */ key items }} ${db.sql { foreign key items (id) }}"
+  let d = Db.sql { unique é (name) } + Db.sql { unique is_x (a) } + Db.sql { unique /* a */ items (id) }
+  let e = Db.sql {
+    unique items (name)
+  }
+  // And a block of Sloppy is one, with a word that follows a value, or a key that's more than `key`.
+  let f = match o.sql { check if check > 3 => 1, _ => 0 }
+  let g = if o.sql { check is 1 } else { primary keys }
+  let h = if o.sql { unique in [1] } else { 0 }
+}
+
 component Thing(a: int) {
   let done = a >= 1 && a ?? 2 ?. x
   let n = parse(a) else e { return }

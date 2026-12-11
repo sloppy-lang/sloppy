@@ -66,14 +66,14 @@ fn optional(o: Options, check: int?): string {
   return "${if o.sql { check ?? 9 } else { 0 }}"
 }
 
-// A binding's guard, first in a `match`.
+// A binding's guard, first in a `match`. With the `{` alone at the end of its line it's a block too, but an editor's grammar sees one line
+// at a time and takes that `{` to start a query, so that shape is in the compiler's own test, `a_block_of_sloppy_isnt_a_query`.
 type Count = { sql: int }
 
 fn guards(o: Options, n: int): string {
   let c = Count { sql: n }
   let a = match c.sql { check if check > 3 => 1, _ => 0 }
-  let b = match c.sql {
-    unique if unique > 9 => 1
+  let b = match c.sql { unique if unique > 9 => 1
     _ => 0
   }
   return "${a} ${b}"

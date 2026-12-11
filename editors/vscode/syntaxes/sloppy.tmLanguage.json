@@ -67,8 +67,8 @@
     },
     "sql-query": {
       "name": "meta.sql.sloppy",
-      "comment": "Without a type, what's in the braces has to start as SQL does, as the compiler has it. A line can't see the next, so a `{` at the end of one is taken to start a query.",
-      "begin": "(\\.)(sql)[ \\t]*(?:(<)([A-Za-z0-9_. [\\p{L}\\p{Nd}\\p{Mn}\\p{Mc}]]*)(>)[ \\t]*|(?=\\{[ \\t]*(?:$|[($]|--|/\\*|(?i:select|insert|update|delete|with|values|table|create|alter|drop|truncate|begin|start|commit|rollback|end|abort|savepoint|release|set|reset|show|explain|analyze|vacuum|pragma|checkpoint|lock|merge|replace|upsert|grant|revoke|comment|copy|call|do|listen|notify|unlisten|refresh|reindex|cluster|discard|prepare|execute|deallocate|declare|fetch|move|close|attach|detach|load)(?:[ \\t*;}]|$))))(\\{)",
+      "comment": "Without a type, what's in the braces has to start as SQL does, or name a constraint, as `unique users (email)` or `primary key users`, as the compiler has it. A line can't see the next, so a `{` at the end of one is taken to start a query.",
+      "begin": "(\\.)(sql)[ \\t]*(?:(<)([A-Za-z0-9_. [\\p{L}\\p{Nd}\\p{Mn}\\p{Mc}]]*)(>)[ \\t]*|(?=\\{[ \\t]*(?:$|[($]|--|/\\*|(?i:unique|check)(?:[ \\t]|/\\*(?:(?!\\*/).)*\\*/)+(?!(?:is|with|in|as|and|or|not|if)(?![A-Za-z0-9_]|[^\\x00-\\x7F]))(?:[\\\"_A-Za-z]|[^\\x00-\\x7F])|(?i:primary|foreign)(?:[ \\t]|/\\*(?:(?!\\*/).)*\\*/)+(?i:key)(?![A-Za-z0-9_]|[^\\x00-\\x7F])|(?i:select|insert|update|delete|with|values|table|create|alter|drop|truncate|begin|start|commit|rollback|end|abort|savepoint|release|set|reset|show|explain|analyze|vacuum|pragma|checkpoint|lock|merge|replace|upsert|grant|revoke|comment|copy|call|do|listen|notify|unlisten|refresh|reindex|cluster|discard|prepare|execute|deallocate|declare|fetch|move|close|attach|detach|load)(?:[ \\t*;}]|$))))(\\{)",
       "beginCaptures": {
         "1": { "name": "punctuation.accessor.sloppy" },
         "2": { "name": "entity.name.function.sloppy" },

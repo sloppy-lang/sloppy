@@ -737,3 +737,28 @@ Feature: Shop
 	testing.expect_value(t, read_text(dir + "/sub/shop.feature"), FINE_FEATURE)
 	testing.expect(t, strings.has_suffix(read_text(dir + "/wrong.feature"), "| c |\n"))
 }
+
+// What follows `.sql {` is a block of Sloppy, and not a query or a constraint's name, where it starts as Sloppy does, on the next line too:
+// a binding's guard in a `match`, a field set, a test of a value. And a constraint's name or a statement is a query, on the next line too.
+@(test)
+a_block_of_sloppy_isnt_a_query :: proc(t: ^testing.T) {
+	blocks := []string {
+		"let b = match c.sql {\n  unique if unique > 9 => 1\n  _ => 0\n}",
+		"let b = match c.sql { check if check > 3 => 1, _ => 0 }",
+		"if o.sql {\n  unique = true\n}",
+		"if o.sql { check is Ok(_) }",
+	}
+	for text in blocks {
+		for token in tokenize(new(Source_File), text) do testing.expectf(t, token.kind != .Sql_Block, "%q has a query: %q", text, token.text)
+	}
+	queries := []string {
+		"let k = Db.sql {\n  unique users (email)\n}",
+		"let k = Db.sql { primary key users }",
+		"let q = db.sql {\n  select 1\n}",
+	}
+	for text in queries {
+		found := false
+		for token in tokenize(new(Source_File), text) do found = found || token.kind == .Sql_Block
+		testing.expectf(t, found, "%q has no query", text)
+	}
+}
