@@ -1,6 +1,6 @@
 // What a document says of a route whose error is an interface. `http.HttpError` itself is a problem under `default`, and the document has that
-// problem's schema though nothing else in it needs one: no route here takes anything, so there's no 400 to bring it. Any other interface is what
-// any other error is, a 500 that says nothing of it, as that's what's sent.
+// problem's schema though nothing else in it needs one: no route here takes anything, so there's no 400 to bring it. Any other interface is that too,
+// as a value of a type that says `http.HttpError` held as one is sent as that type is, and the 500 any other error is, as only the value says which it holds.
 import std/http
 import std/json
 import std/openapi
@@ -37,7 +37,7 @@ fn main() {
 
   let others = http.api(collect: openapi.collector()).get("/other", _ => other()).get("/plain", _ => plain())
   let rest = json.parse(openapi.document(others, title: "Others", version: "1.0.0")).expect("it's JSON")
-  print(failures(rest, "/other")) // expect: 500 {"$ref":"#/components/schemas/InternalProblem"}
+  print(failures(rest, "/other")) // expect: 500 {"$ref":"#/components/schemas/InternalProblem"}, default {"$ref":"#/components/schemas/ProblemDetails"}
   print(failures(rest, "/plain")) // expect: 500 {"$ref":"#/components/schemas/InternalProblem"}
   print(schemas(rest)) // expect: InternalProblem, ProblemDetails
 }

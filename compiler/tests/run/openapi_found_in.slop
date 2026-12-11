@@ -51,7 +51,7 @@ fn main() {
   }
   // expect: /settings: 400 {"$ref":"#/components/schemas/InvalidRequestProblem"}
   // expect: /either: 400 {"$ref":"#/components/schemas/InvalidRequestProblem"}, 410 {"$ref":"#/components/schemas/GoneProblem"}
-  // expect: /held: 400 {"$ref":"#/components/schemas/InvalidRequestProblem"}
+  // expect: /held: 400 {"$ref":"#/components/schemas/InvalidRequestProblem"}, default {"$ref":"#/components/schemas/ProblemDetails"}
   // expect: /taken: 400 {"$ref":"#/components/schemas/InvalidRequestProblem"}
   // expect: /users: 400 {"$ref":"#/components/schemas/InvalidRequestProblem"}
   let app = served.app

@@ -223,29 +223,25 @@ type Frame = { group: string?, refusals: List<fn(Types): Shape>, schemes: List<h
 
 pub fn Notes.route<Body: Marshal, Path: Marshal, Query: Marshal, R: Marshal, E>(self, route: http.RouteInfo, kind: http.RouteKind): http.Collector {
   // Only what needs the route's types is here, as there's a copy of this for each set of them: the rest is `added`, once.
-  let shapes: fn(Types): Shapes = t => Shapes { body: shape.of<Body>(t), path: shape.of<Path>(t), query: shape.of<Query>(t), ok: shape.of<R>(t), failed: match type E { Marshal => shape.of<E>(t), _ => failedOf<E>(t) } }
-  return self.added(route, kind, shapes, markup: shape.nameOf<R>() == "Html")
-}
-
-// What a route's or a guard's error is described as, where it can't be encoded: its shape, except that a type that says where, as a `format.FoundIn`
-// does, is `format.SaysWhere`, as an error held as that interface is, which `http` sends as a 400 with its problems. A member of `A | B` is each as it
-// is. One that can be encoded is `shape.of`'s, which says what it says it is, and is asked for where a route's error is, so that's all its code.
-fn failedOf<E>(t: Types): Shape {
+  let shapes: fn(Types): Shapes = t => Shapes { body: shape.of<Body>(t), path: shape.of<Path>(t), query: shape.of<Query>(t), ok: shape.of<R>(t), failed: match type E { never => shape.of<E>(t), format.SaysWhere => saidWhere<Body, Path, Query, E>(t), http.HttpError => shape.of<E>(t), interface => failedOf<E>(t), _ => shape.of<E>(t) } }
+  // An error that says where, or one held as an interface, is described as `failedOf` says, which is decided in `shapes`, for its type, so a route whose
+  // errors are neither has only `shape.of`. Of a union, that's for a member, so it's a function of its own. An answer held as an interface is sent as
+  // what it holds, with its own status if that's an `http.Answer`, which only the value says, so it's under `default` too.
   return match type E {
-    Marshal => shape.of<E>(t)
-    format.SaysWhere => Shape.Unknown("format.SaysWhere")
-    union => membersFailing<E>(t)
-    _ => shape.of<E>(t)
+    never => match type R { interface => self.heldAnswer(route, self.added(route, kind, shapes, markup: false)), _ => self.added(route, kind, shapes, markup: shape.nameOf<R>() == "Html") }
+    union => {
+      inline for v in variantsOf<E>() {
+        match type v.Type {
+          format.SaysWhere => { return self.located<Body, Path, Query, R, E>(route, kind) }
+          http.HttpError => {}
+          interface => { return self.located<Body, Path, Query, R, E>(route, kind) }
+          _ => {}
+        }
+      }
+      match type R { interface => self.heldAnswer(route, self.added(route, kind, shapes, markup: false)), _ => self.added(route, kind, shapes, markup: shape.nameOf<R>() == "Html") }
+    }
+    _ => match type R { interface => self.heldAnswer(route, self.added(route, kind, shapes, markup: false)), _ => self.added(route, kind, shapes, markup: shape.nameOf<R>() == "Html") }
   }
-}
-
-fn membersFailing<E>(t: Types): Shape {
-  let members = MutList.empty<Shape>()
-  inline for v in variantsOf<E>() {
-    if !v.isMember { return shape.of<E>(t) }
-    members.push(failedOf<v.Type>(t))
-  }
-  return Shape.OneOf(members.freeze())
 }
 
 fn Notes.added(self, route: http.RouteInfo, kind: http.RouteKind, shapes: fn(Types): Shapes, markup: bool): Notes {
@@ -292,7 +288,15 @@ fn Op.described(self, t: Types): Shapes {
 fn message(name: string, of: Shape): Field { return Field { name, doc: "", shape: of, hasDefault: false, readOnly: false, default: None } }
 
 pub fn Notes.guard<S, E>(self, scheme: http.Scheme?): http.Collector {
-  let refusal: fn(Types): Shape = t => match type E { Marshal => shape.of<E>(t), _ => failedOf<E>(t) }
+  // As a route's error is: see `route`.
+  let refusal: fn(Types): Shape = t => match type E {
+    never => shape.of<E>(t)
+    format.SaysWhere => failedOf<E>(t)
+    http.HttpError => shape.of<E>(t)
+    interface => failedOf<E>(t)
+    union => unionFailing<E>(t)
+    _ => shape.of<E>(t)
+  }
   let top = self.frames.last() else { return self }
   let guarded = top with { refusals: top.refusals.add(refusal), schemes: if let said = scheme { top.schemes.add(said) } else { top.schemes } }
   return self with { frames: self.frames.take(self.frames.length - 1).add(guarded) }
@@ -661,8 +665,8 @@ fn Writer.responses(self, op: Op, shapes: Shapes, refusals: List<Shape>, problem
   if !isNothing(shapes.body) || !isNothing(shapes.path) || !isNothing(shapes.query) { answers.push(self.invalidRequest(problems)) }
   // Whether an error here is `http.HttpError` itself, which is a problem of any kind under `default`: see `httpErrors`.
   let held = holdsAny(shapes.failed) || refusals.any(refusal => holdsAny(refusal))
-  for refusal in refusals { self.failures(refusal, answers, held, problems) }
-  self.failures(shapes.failed, answers, held, problems)
+  for refusal in refusals { self.failures(refusal, answers, held) }
+  self.failures(shapes.failed, answers, held)
   if let said = op.failing { answers.push(said.answer(self.schema(shapes.ok))) }
   let others = apart.freeze()
   let all = answers.freeze()
@@ -748,28 +752,20 @@ fn Writer.invalidRequest(self, problems: Shape): Answer {
   return Answer { status: "400", doc: "invalid_request", kind: "application/problem+json", schema: Some(self.problem("InvalidRequestProblem", "Every problem found with the request, all at once.", Some("400"), Some("invalid_request"), self.fieldsOf(problems))) }
 }
 
-// What a client receives for each kind of error, as `http` writes it. `problems` is what a 400 lists.
-fn Writer.failures(self, shape: Shape, into: MutList<Answer>, held: bool, problems: Shape) {
+// What a client receives for each kind of error, as `http` writes it.
+fn Writer.failures(self, shape: Shape, into: MutList<Answer>, held: bool) {
   match shape {
     Shape.Nothing => {}
     Shape.OneOf(members) => {
-      for m in members { self.failures(m, into, held, problems) }
+      for m in members { self.failures(m, into, held) }
     }
     Shape.Ref(id) => {
       let named = self.named(id)
-      // One that says where is a 400 with its problems, or its own status with them if it's an `HttpError` too. Anything else is a 500 with nothing of
-      // it, an `http.Answer` too, as that's what `http` sends for an `Err` that's neither.
-      if implementsHttpError(named) {
-        self.httpErrors(id, named, into, held, if saysWhere(named) { self.fieldsOf(problems) } else { [] })
-      } else if saysWhere(named) {
-        into.push(self.invalidRequest(problems))
-      } else {
-        into.push(self.internal())
-      }
+      // Anything else is a 500 with nothing of it, an `http.Answer` too, as that's what `http` sends for an `Err` that isn't an `HttpError`.
+      if implementsHttpError(named) { self.httpErrors(id, named, into, held) } else { into.push(self.internal()) }
     }
     // An error that's `http.HttpError` itself is whichever type the handler holds, sent with that type's own status, so it's a problem under `default`.
-    // One that says where is a 400 with its problems, as decoding's are.
-    Shape.Unknown(name) => into.push(if name == "http.HttpError" { self.anyError() } else if name == "format.SaysWhere" { self.invalidRequest(problems) } else { self.internal() })
+    Shape.Unknown(name) => into.push(if name == "http.HttpError" { self.anyError() } else { self.internal() })
     _ => into.push(self.internal())
   }
 }
@@ -777,9 +773,6 @@ fn Writer.failures(self, shape: Shape, into: MutList<Answer>, held: bool, proble
 // `http` decides by whether a type's declaration names `http.HttpError`, which is how an error's contents are allowed to reach a client; having a `status` and a
 // `code` isn't enough.
 fn implementsHttpError(named: Named): bool { return named.interfaces.contains("http.HttpError") }
-
-// Whether a type's declaration names `format.SaysWhere`, which `http` sends as its problems.
-fn saysWhere(named: Named): bool { return named.interfaces.contains("format.SaysWhere") }
 
 // A method's literal, preferring the variant's own if it has one.
 // What a type's `status` says, as its number: `return .NotFound` is `404`.
@@ -828,8 +821,7 @@ fn holdsAny(shape: Shape): bool {
 
 // `held` is whether the route also answers with a problem of any kind under `default`. An error here with neither a literal status nor a literal `code`
 // would be there beside it with nothing sent that says which of the two it is, so it's left to that one, and no schema is made for it.
-// `listed` is the `problems` a type that says where has before its own fields, which can't replace it, as they can't in what `http` sends.
-fn Writer.httpErrors(self, id: string, named: Named, into: MutList<Answer>, held: bool, listed: List<Field>) {
+fn Writer.httpErrors(self, id: string, named: Named, into: MutList<Answer>, held: bool) {
   let key = self.schemas.key(id)
   let add = (name: string, variant: string, fields: List<Field>, tagged: bool) => {
     let status = statusSaid(named, variant)
@@ -838,8 +830,7 @@ fn Writer.httpErrors(self, id: string, named: Named, into: MutList<Answer>, held
       into.push(self.anyError())
       return
     }
-    let kept = if listed.isEmpty() { fields } else { listed.concat(fields.filter(f => self.casing.spell(f.name) != "problems")) }
-    let schema = self.problem("${key}${name}Problem", named.doc, status, code, kept, tagged: if tagged { Some(variant) } else { None })
+    let schema = self.problem("${key}${name}Problem", named.doc, status, code, fields, tagged: if tagged { Some(variant) } else { None })
     into.push(Answer { status: status ?? "default", doc: code ?? "An error", kind: "application/problem+json", schema: Some(schema) })
   }
   match self.resolved(Shape.Ref(id)) {
@@ -1426,4 +1417,98 @@ fn clientOperation(method: string, path: string, op: json.Value, schemas: Map<st
     lines.push("  return Ok(value)")
   }
   return "${about}\npub fn Api.${name}(self${args.freeze().map(arg => ", ${arg}").join("")}): Result<${gives}, Failed> {\n${lines.join("\n")}\n}"
+}
+
+// A guard's error that's a union, which is described as `failedOf` says if a member says where or is held as an interface.
+fn unionFailing<E>(t: Types): Shape {
+  inline for v in variantsOf<E>() {
+    match type v.Type {
+      format.SaysWhere => { return failedOf<E>(t) }
+      http.HttpError => {}
+      interface => { return failedOf<E>(t) }
+      _ => {}
+    }
+  }
+  return shape.of<E>(t)
+}
+
+// A route whose error is a union with a member that says where, or is held as an interface.
+fn Notes.located<Body: Marshal, Path: Marshal, Query: Marshal, R: Marshal, E>(self, route: http.RouteInfo, kind: http.RouteKind): http.Collector {
+  let shapes: fn(Types): Shapes = t => Shapes { body: shape.of<Body>(t), path: shape.of<Path>(t), query: shape.of<Query>(t), ok: shape.of<R>(t), failed: failedOf<E>(t) }
+  let added = self.added(route, kind, shapes, markup: shape.nameOf<R>() == "Html")
+  return match type R {
+    never => added
+    interface => self.heldAnswer(route, added)
+    _ => added
+  }
+}
+
+// An answer held as an interface is sent as what it holds, with its own status if that's an `http.Answer`, which only the value says, so it's under
+// `default` too.
+fn Notes.heldAnswer(self, route: http.RouteInfo, added: Notes): Notes {
+  return added.on(route, op => op with { failing: Some(Said { status: "default", doc: "What the value holds, as that type is sent", kind: "application/json" }) })
+}
+
+// What an error that says where, or one held as an interface, is described as. One that says where is the 400 `http` sends for it, which a request
+// that doesn't fit gets too, unless it's an `HttpError` too: then it's under its own status, with its `problems` listed before its own fields, which
+// can't replace them. One held as an interface is whichever type the value holds, which only the value says, so it's a problem of any kind under
+// `default`, beside the 400 if it says where, or else beside the 500 for a type that's neither, which `shape.of` says. One held as `http.HttpError`
+// is never that 500, so it's `default` alone, as `shape.of` says. A member of `A | B` is each as it is.
+fn failedOf<E>(t: Types): Shape {
+  return match type E {
+    format.SaysWhere => match type E {
+      interface => Shape.OneOf([invalidRequest(t), Shape.Unknown("http.HttpError")])
+      http.HttpError => placed(t, shape.of<E>(t))
+      _ => invalidRequest(t)
+    }
+    http.HttpError => shape.of<E>(t)
+    interface => Shape.OneOf([Shape.Unknown("http.HttpError"), shape.of<E>(t)])
+    union => membersFailing<E>(t)
+    _ => shape.of<E>(t)
+  }
+}
+
+fn membersFailing<E>(t: Types): Shape {
+  let members = MutList.empty<Shape>()
+  inline for v in variantsOf<E>() {
+    if !v.isMember { return shape.of<E>(t) }
+    members.push(failedOf<v.Type>(t))
+  }
+  return Shape.OneOf(members.freeze())
+}
+
+// The 400 for a request that doesn't fit, as an `HttpError` of its own, which the writer describes as `InvalidRequestProblem`, the same one.
+fn invalidRequest(t: Types): Shape {
+  let listed = requestProblems(t)
+  let status = shape.Literal { method: "status", variant: "", value: Some(shape.Constant.Number("400")) }
+  let code = shape.Literal { method: "code", variant: "", value: Some(shape.Constant.Text("invalid_request")) }
+  t.put(Named { name: "http.InvalidRequest", doc: "Every problem found with the request, all at once.", shape: listed, args: [], rule: shape.noRule(), interfaces: ["http.HttpError"], literals: [status, code] })
+  return Shape.Ref("http.InvalidRequest")
+}
+
+// A type that's an `HttpError` and says where, whose `problems` are sent first, as a 400's are, and whose own fields can't replace them. It's described
+// so wherever it's used, which for an error is where it's sent. One sent as a type of one value or with a form of its own is sent as its problems alone.
+fn placed(t: Types, sent: Shape): Shape {
+  let .Ref(id) = sent else { return sent }
+  let named = t.get(id) else { return sent }
+  let .Record(listed) = requestProblems(t) else { return sent }
+  let own = (fields: List<Field>) => listed.concat(fields.filter(f => f.name != "problems"))
+  let described = match named.shape {
+    .Record(fields) => Shape.Record(own(fields))
+    .Union(variants) => Shape.Union(variants.map(v => v with { fields: own(v.fields) }))
+    .Enum(names) => Shape.Enum(names)
+    _ => Shape.Record(listed)
+  }
+  t.put(named with { shape: described })
+  return sent
+}
+
+// A route's error that says where. A route that takes something answers with the 400 already, which is all one that's only that is sent as, so
+// that's nothing more, decided for the route's types: `failedOf` describes the rest.
+fn saidWhere<Body, Path, Query, E>(t: Types): Shape {
+  return match type E {
+    interface => failedOf<E>(t)
+    http.HttpError => failedOf<E>(t)
+    _ => match type Body { void => match type Path { void => match type Query { void => failedOf<E>(t), _ => Shape.Nothing }, _ => Shape.Nothing }, _ => Shape.Nothing }
+  }
 }

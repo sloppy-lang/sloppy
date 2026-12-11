@@ -1,8 +1,10 @@
 // An error or an answer held as an interface of the program's own is sent as the type it holds is: one whose type says `http.HttpError` with its status
 // and fields, one that says `format.SaysWhere` as a 400 with its problems, one that's neither as the 500, and an answer whose type says `http.Answer` with
-// its own status.
+// its own status. A document can't tell which a route's value will be, so it has them under `default`, beside the 400 for one that can say where and the 500.
 import std/format
 import std/http { Response }
+import std/json
+import std/openapi
 
 type NewUser: Marshal = { email: string }
 
@@ -48,7 +50,7 @@ fn replying(n: int): Result<Reply, never> {
 fn show(r: Response): string { return "${r.status.code} ${r.headers.lines.split("\r\n").filter(line => !line.isEmpty()).join(" | ")} ${r.body.replace("\n", "")}" }
 
 fn main() {
-  let served = http.api()
+  let served = http.api(collect: openapi.collector())
     .get<Path = N>("/failing/:n", req => failing(req.path.n)).about(id: "failing")
     .get<Path = N>("/replying/:n", req => replying(req.path.n)).about(id: "replying")
   let app = served.app
@@ -60,4 +62,14 @@ fn main() {
   for n in [1, 2] { print(show(app.handle(http.request("GET", "/replying/${n}")))) }
   // expect: 303 Content-Type: application/json | Location: /users/7 {"to":"/users/7"}
   // expect: 200 Content-Type: application/json {"n":2}
+  let doc = json.parse(openapi.document(served, title: "Held", version: "1")).expect("it's JSON")
+  for path in ["/failing/{n}", "/replying/{n}"] {
+    let said = MutList.empty<string>()
+    if let .Fields(fields) = doc.get("paths")?.get(path)?.get("get")?.get("responses") ?? .Null {
+      for (code, answer) in fields.entries() { said.push("${code} ${json.write(answer.get("description") ?? .Null)}") }
+    }
+    print("${path}: ${said.freeze().join(", ")}")
+  }
+  // expect: /failing/{n}: 200 "Success", 400 "invalid_request", 500 "internal", default "An error"
+  // expect: /replying/{n}: 200 "Success", 400 "invalid_request", default "What the value holds, as that type is sent"
 }

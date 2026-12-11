@@ -10,7 +10,7 @@ The `Api` is made with `http.api(collect: openapi.collector())`. That [collector
 
 <Sample file="openapi.slop" locked="it needs a server" />
 
-The path and its parameter come from the pattern and `Path`. The 200 is what the handler returns, the 404 is its error, and the 400 is there because the route decodes something. An error that's a `format.SaysWhere`, as a `format.FoundIn` is, is a 400 with its problems, as it's sent, and one that's an `http.HttpError` as well is under its own status, with its `problems` listed as the 400's are. Any other error that isn't an `http.HttpError` is a 500.
+The path and its parameter come from the pattern and `Path`. The 200 is what the handler returns, the 404 is its error, and the 400 is there because the route decodes something. An error that's a `format.SaysWhere`, as a `format.FoundIn` is, is a 400 with its problems, as it's sent, and one that's an `http.HttpError` as well is under its own status, with its `problems` listed as the 400's are. An error or an answer held as an interface, as in `Result<T, AppError>`, is whichever type the value holds, which only the value says, so it's under `default`, beside that 400 for a `format.SaysWhere`, and beside the 500 for an interface of the program's own, as what it holds may be neither. Any other error that isn't an `http.HttpError` is a 500.
 
 A comment on a type or a field is its `description`. `year` is an `int?`, so it isn't `required`. Each schema is what [`std/jsonschema`](/docs/jsonschema) writes, under `#/components/schemas/`, with what only OpenAPI says added: a union's `discriminator`, a rule's code as `x-problem-code`, and a file in a form.
 
