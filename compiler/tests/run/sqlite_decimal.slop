@@ -8,6 +8,7 @@ schema sqlite {
   create table items (id integer primary key, name text not null, price text(10, 2) collate decimal not null, qty integer not null default 1);
   create table amounts (id integer primary key, amount text collate decimal);
   create table rates (rate text collate decimal primary key);
+  create table twice (id integer primary key, coarse text(5, 2) collate decimal, fine text(10, 4) collate decimal, narrow text(5, 4) collate decimal);
 }
 
 fn refused(result: Result<int, DbError>): string {
@@ -128,5 +129,17 @@ fn main(): Result<void, DbError | UniqueViolation> {
   print("${r108}") // expect: [9.00]
   let r109 = try db.sql { select price from items where name = 'zero' }
   print("${r109}") // expect: [0.00]
+
+  // One value written to two columns is held to both: the fewest places and the fewest digits before the point, whichever column is last.
+  let small = Decimal.parse("0.001") ?? Decimal(0)
+  print(refused(db.sql { insert into twice (coarse, fine) values (${small}, ${small}) })) // expect: 22003 numeric field overflow: `0.001` has more than 2 places, so it doesn't fit `twice.coarse`, which is `text(5, 2) collate decimal`
+  print(refused(db.sql { insert into twice (fine, coarse) values (${small}, ${small}) })) // expect: 22003 numeric field overflow: `0.001` has more than 2 places, so it doesn't fit `twice.coarse`, which is `text(5, 2) collate decimal`
+  // Neither holds all the other does, so it's held to one digit before the point and two places, and both are named.
+  let big = Decimal.parse("1000.5") ?? Decimal(0)
+  print(refused(db.sql { insert into twice (coarse, narrow) values (${big}, ${big}) })) // expect: 22003 numeric field overflow: `1000.5` has more than 1 digits before the point, so it doesn't fit `twice.coarse`, which is `text(5, 2) collate decimal`, and `twice.narrow`, which is `text(5, 4) collate decimal`: it's held to the places of `twice.coarse` and the digits before the point of `twice.narrow`
+  print(refused(db.sql { insert into twice (coarse, narrow) values (${small}, ${small}) })) // expect: 22003 numeric field overflow: `0.001` has more than 2 places, so it doesn't fit `twice.coarse`, which is `text(5, 2) collate decimal`, and `twice.narrow`, which is `text(5, 4) collate decimal`: it's held to the places of `twice.coarse` and the digits before the point of `twice.narrow`
+  print(refused(db.sql { insert into twice (coarse, fine, narrow) values (${big.round(0, .HalfEven) - 1}, ${small.round(2, .HalfEven)}, ${small.round(2, .HalfEven)}) })) // expect: sent
+  let r110 = try db.sql { select count(*) as n from twice }
+  print("${r110}") // expect: 1
   return Ok()
 }

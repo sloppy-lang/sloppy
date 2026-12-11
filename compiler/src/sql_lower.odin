@@ -1807,7 +1807,7 @@ param_text :: proc(l: ^Lower, param: sql.Param, i: int, value: string) -> string
 items_text :: proc(l: ^Lower, param: sql.Param, value: string) -> string {
 	element, _ := sql.element_of(l.cat, sql.base_of(l.cat, param.type))
 	if param.numeric != "" && base_sloppy_type(l, sql.base_of(l.cat, element)) == "$sqldecimal.Decimal" {
-		kind := fmt.tprintf("%s[]", sql.numeric_kind(l.engine, param.precision, param.scale))
+		kind := sql.param_numeric_kind(l.engine, param, array = true)
 		return fmt.aprintf("$pgArrayItemsText(try $dbNumericItems(%s.map(item => match item {{\n      Some(v) => Some(%s)\n      None => None\n    }}), %s, %s))", value, encode_expr(l, element, param.origin, "v", param, checked = true), quoted(param.numeric), quoted(kind))
 	}
 	return fmt.aprintf("$pgArrayItemsText(%s.map(item => match item {{\n      Some(v) => Some(%s)\n      None => None\n    }}))", value, encode_expr(l, element, param.origin, "v"))
@@ -1819,7 +1819,7 @@ items_text_of :: proc(l: ^Lower, param: sql.Param, value: string) -> string {
 	element, _ := sql.element_of(l.cat, sql.base_of(l.cat, param.type))
 	held := base_sloppy_type(l, sql.base_of(l.cat, element))
 	if param.numeric != "" && held == "$sqldecimal.Decimal" {
-		kind := fmt.tprintf("%s[]", sql.numeric_kind(l.engine, param.precision, param.scale))
+		kind := sql.param_numeric_kind(l.engine, param, array = true)
 		return fmt.aprintf("(try $pgListTextChecked(%s, (v: %s) => %s, %s, %s))", value, held, encode_expr(l, element, param.origin, "v", param, checked = true), quoted(param.numeric), quoted(kind))
 	}
 	return fmt.aprintf("$pgListText(%s, (v: %s) => %s)", value, held, encode_expr(l, element, param.origin, "v"))
@@ -1882,7 +1882,7 @@ encode_expr :: proc(l: ^Lower, pg_type, origin, value: string, written := sql.Pa
 			return fmt.aprintf("$pgArrayText(try $dbColumnInts(%s.map(item => (item).$toColumnInt()), %s))", value, quoted(column))
 		}
 		if written.numeric != "" && base_sloppy_type(l, sql.base_of(l.cat, element)) == "$sqldecimal.Decimal" {
-			kind := fmt.tprintf("%s[]", sql.numeric_kind(l.engine, written.precision, written.scale))
+			kind := sql.param_numeric_kind(l.engine, written, array = true)
 			return fmt.aprintf("$pgArrayText(try $dbNumerics(%s.map(item => %s), %s, %s))", value, encode_expr(l, element, origin, "item", written, checked = true), quoted(written.numeric), quoted(kind))
 		}
 		return fmt.aprintf("$pgArrayText(%s.map(item => %s))", value, encode_expr(l, element, origin, "item"))
@@ -1909,7 +1909,7 @@ encode_expr :: proc(l: ^Lower, pg_type, origin, value: string, written := sql.Pa
 		if written.numeric == "" do return fmt.aprintf("\"${{%s}}\"", inner)
 		check := fmt.aprintf("(%s).$toNumeric(%d, %d, %s)", inner, written.precision, written.scale, numeric_bound(written.precision - written.scale))
 		if checked do return check
-		kind := sql.numeric_kind(l.engine, written.precision, written.scale)
+		kind := sql.param_numeric_kind(l.engine, written)
 		return fmt.aprintf("try $dbNumeric(%s, %s, %s)", check, quoted(written.numeric), quoted(kind))
 	}
 	return fmt.aprintf("(%s).value", inner)
@@ -1941,7 +1941,7 @@ numeric_literals_fit :: proc(l: ^Lower, q: ^Sql_Query, result: sql.Analysis) -> 
 		text, _ = strings.replace_all(text, "_", "", context.temp_allocator)
 		if negative do text = strings.concatenate({"-", text}, context.temp_allocator)
 		if why := sql.numeric_unfit(text, param.precision, param.scale); why != "" {
-			report(l.file, call.args[arg].value.pos, call.args[arg].value.end, fmt.tprintf("`%s` %s, so it doesn't fit `%s`, which is `%s`", text, why, param.numeric, sql.numeric_kind(l.engine, param.precision, param.scale)), sql.numeric_unfit_help(l.engine))
+			report(l.file, call.args[arg].value.pos, call.args[arg].value.end, fmt.tprintf("`%s` %s, so it doesn't fit `%s`, which is `%s`", text, why, param.numeric, sql.param_numeric_kind(l.engine, param)), sql.numeric_unfit_help(l.engine))
 			ok = false
 		}
 	}

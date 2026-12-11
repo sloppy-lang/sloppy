@@ -86,6 +86,11 @@ Param :: struct {
 	// A `numeric(p,s)` column it's written to, as `items.price`, with its p and s, so lowering can refuse what PostgreSQL would round. "" if none.
 	numeric:  string,
 	precision, scale: int,
+	// Written to two columns of which neither holds all the other refuses: held to what both hold, and said as `numeric` and `numeric_kind` are
+	// in "... doesn't fit `%s`, which is `%s`", as a message made where it's sent has it: each column with its kind, and which holds the
+	// fewest places and which the fewest digits before the point. See `hold_to`.
+	numeric_kind: string,
+	numeric_last, places_of, digits_of: string, // the last column's kind, and the columns that hold the fewest places and digits
 	// An array written to a column whose elements can be NULL, so a list of optionals can go in, a `None` as a NULL element. Anywhere else
 	// a NULL element would be refused or match nothing, as one in `x = any(...)` does.
 	elements_nullable: bool,
@@ -597,10 +602,7 @@ set_param :: proc(a: ^Analyzer, v: Val, type: string, origin: string = "") {
 @(private = "file")
 written_numeric :: proc(a: ^Analyzer, v: Val, column: ^Column, relation: ^Relation) {
 	if element, is_array := element_of(a.cat, column.type); is_array && base_of(a.cat, element) == "numeric" {
-		if column.precision != 0 && v.param != 0 {
-			p := &a.params[v.param - 1]
-			p.numeric, p.precision, p.scale = strings.concatenate({relation.name, ".", column.name}), column.precision, column.scale
-		}
+		if column.precision != 0 && v.param != 0 do hold_to(a, &a.params[v.param - 1], strings.concatenate({relation.name, ".", column.name}), column, true)
 		return
 	}
 	if base_of(a.cat, column.type) != "numeric" do return
@@ -608,13 +610,48 @@ written_numeric :: proc(a: ^Analyzer, v: Val, column: ^Column, relation: ^Relati
 	if column.precision == 0 do return
 	name := strings.concatenate({relation.name, ".", column.name})
 	if v.param != 0 {
-		p := &a.params[v.param - 1]
-		p.numeric, p.precision, p.scale = name, column.precision, column.scale
+		hold_to(a, &a.params[v.param - 1], name, column, false)
 	} else if v.number != "" {
 		if why := numeric_unfit(v.number, column.precision, column.scale); why != "" {
 			fail(a, v.location, fmt.aprintf("`%s` %s, so it doesn't fit `%s`, which is `%s`", v.number, why, name, numeric_kind(a.cat.dialect, column.precision, column.scale)), numeric_unfit_help(a.cat.dialect))
 		}
 	}
+}
+
+// Holds a parameter to a column's digits and places, and to those of any other column it's written to as well: the fewest digits before the
+// point and the fewest places of the two, so `${x}` written to `numeric(5, 2)` and `numeric(10, 4)` is held to `(5, 2)`, and not to the last.
+// Where neither holds all the other does, what's refused is said with both: "`1.25` has more than 1 places, so it doesn't fit `a`, which is
+// `numeric(5, 1)`, and `b`, which is `numeric(6, 3)`: it's held to the places of `a` and the digits before the point of `b`".
+@(private = "file")
+hold_to :: proc(a: ^Analyzer, p: ^Param, name: string, column: ^Column, array: bool) {
+	kind := strings.clone(param_numeric_kind(a.cat.dialect, Param{precision = column.precision, scale = column.scale}, array))
+	if p.numeric == "" {
+		p.numeric, p.precision, p.scale = name, column.precision, column.scale
+		p.numeric_last, p.places_of, p.digits_of = kind, name, name
+		return
+	}
+	places := min(p.scale, column.scale)
+	digits := min(p.precision - p.scale, column.precision - column.scale)
+	if digits == p.precision - p.scale && places == p.scale do return // what it's held to already holds no more than this column
+	if digits == column.precision - column.scale && places == column.scale {
+		p.numeric, p.precision, p.scale, p.numeric_kind = name, column.precision, column.scale, ""
+		p.numeric_last, p.places_of, p.digits_of = kind, name, name
+		return
+	}
+	if places < p.scale do p.places_of = name
+	if digits < p.precision - p.scale do p.digits_of = name
+	p.numeric = fmt.aprintf("%s`, which is `%s`, and `%s", p.numeric, p.numeric_last, name)
+	p.numeric_last = kind
+	// The message's own "`" ends it.
+	p.numeric_kind = fmt.aprintf("%s`: it's held to the places of `%s` and the digits before the point of `%s", kind, p.places_of, p.digits_of)
+	p.precision, p.scale = digits + places, places
+}
+
+// What a parameter's `numeric(p,s)` column is declared as, for a message: an array's with `[]`.
+param_numeric_kind :: proc(dialect: Dialect, p: Param, array := false) -> string {
+	if p.numeric_kind != "" do return p.numeric_kind
+	kind := numeric_kind(dialect, p.precision, p.scale)
+	return array ? fmt.tprintf("%s[]", kind) : kind
 }
 
 // What a `numeric(p,s)` column is declared as, for a message.
