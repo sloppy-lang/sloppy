@@ -1502,8 +1502,9 @@ __attribute__((always_inline)) static inline char *response_head(HttpConn *c, in
     char *head = room <= SMALL_HEAD ? small : malloc(room);
     if (!head) abort();
     size_t at = (size_t)snprintf(head, room, "HTTP/1.1 %d %s\r\nDate: %s\r\n", (int)status, status_text(status), date);
-    /* A 304 says nothing of the length of what it stands for, as RFC 9110 8.6 would have it be that length if it said any. */
-    if (status != 204 && status != 304) at += (size_t)snprintf(head + at, room - at, "Content-Length: %lld\r\n", (long long)length);
+    /* A 304 says nothing of the length of what it stands for, as RFC 9110 8.6 would have it be that length if it said any. A 205 has no body (15.3.6), which
+       it says with a length of 0, whatever it was given. */
+    if (status != 204 && status != 304) at += (size_t)snprintf(head + at, room - at, "Content-Length: %lld\r\n", (long long)(status == 205 ? 0 : length));
     if (!keep_alive) {
         at += (size_t)snprintf(head + at, room - at, "Connection: close\r\n");
     } else if (c->head.http10) {
@@ -1516,7 +1517,7 @@ __attribute__((always_inline)) static inline char *response_head(HttpConn *c, in
     return head;
 }
 
-static bool has_body(HttpConn *c, int64_t status) { return status != 204 && status != 304 && !c->head.is_head; }
+static bool has_body(HttpConn *c, int64_t status) { return status != 204 && status != 205 && status != 304 && !c->head.is_head; }
 
 static bool keeps_alive(HttpConn *c) { return c->head.keep_alive && !atomic_load_explicit(&bound_first[c->id].stopping, memory_order_relaxed); }
 
@@ -2061,7 +2062,7 @@ static bool respond_trailed(HttpConn *c, int64_t status, SlString *headers, SlSt
     size_t len = 0;
     const char *lines = http_trailers(spec, &len, &rest);
     const bool any = has_body(c, status) && !c->head.http10;
-    if (rest.len > 0 && body->len == 0 && status != 204 && status != 304) return respond_file(c, status, headers, &rest);
+    if (rest.len > 0 && body->len == 0 && status != 204 && status != 205 && status != 304) return respond_file(c, status, headers, &rest);
     if (!lines || !any) return sl_http_respond(c, status, headers, body);
     const bool keep_alive = keeps_alive(c);
     SlString *date = http_date_now();

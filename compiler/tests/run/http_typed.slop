@@ -66,6 +66,7 @@ fn routes(): Api<Session> {
     .post("/ignored", _ => Ok("not read"))
     .get<Query = Words>("/words", req => Ok("${debug(req.query.a)} ${debug(req.query.ab)}"))
     .post("/reset", _ => Ok(Cleared { form: "search" }))
+    .plain("POST", "/reset-said", _ => http.status(.ResetContent, "cleared"))
     .guard(auth)
     .get<Path = UserPath, Query = Paging>("/users/:id", req => {
       let id = try lookup(req.path.id.value)
@@ -229,6 +230,9 @@ fn overTheWire(app: App) {
     let reset = client_exchange(server.port, "POST /reset HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
     print(reset.split("\r\n")[0]) // expect: HTTP/1.1 205 Reset Content
     print("${reset.contains("X-Form: search\r\n")} ${reset.contains("Content-Length: 0\r\n")} ${reset.contains("Content-Type")} [${reset.split("\r\n\r\n")[1]}]") // expect: true true false []
+    // And one given a body, which isn't sent: the server says a length of 0 whatever it was given.
+    let said = client_exchange(server.port, "POST /reset-said HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+    print("${said.split("\r\n")[0]} ${said.contains("Content-Length: 0\r\n")} [${said.split("\r\n\r\n")[1]}]") // expect: HTTP/1.1 205 Reset Content true []
     server.stop()
   }
 }

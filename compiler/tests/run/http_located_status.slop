@@ -35,6 +35,18 @@ fn create(user: NewUser): Result<string, EmailTaken | Gone | format.FoundIn<NewU
   return Ok(user.email)
 }
 
+// A status that has no body, which none is sent with, whatever the error holds, but its own headers are.
+type Reset: Marshal, http.HttpError = { why: string }
+fn Reset.status(self): http.Status { return .ResetContent }
+fn Reset.code(self) { return "reset" }
+fn Reset.headers(self) { return [("Refresh", "0")] }
+type Unchanged: Marshal, http.HttpError, format.SaysWhere = {}
+fn Unchanged.status(self): http.Status { return .NotModified }
+fn Unchanged.code(self) { return "unchanged" }
+fn Unchanged.problems(self, pathForm: format.PathForm, casing: format.Casing, unionTag: string): format.Problems {
+  return format.problemAt(@NewUser.email, "same", "this is what it was").problems(pathForm, casing, unionTag)
+}
+
 type Made: Marshal = { email: string }
 
 fn made(user: NewUser): Result<Made, EmailTaken | Gone | format.FoundIn<NewUser>> {
@@ -63,6 +75,8 @@ fn main() {
     .post<Body = NewUser>("/busy", _ => if true { Err(Busy { retryAfter: 30, status: "mine", problems: 7 }) } else { Ok("") })
     .post<Body = NewUser>("/held", req => held(req.body))
     .xml<Body = NewUser>("POST", "/xml", req => made(req.body), answer: xml.shape<Made>(), body: xml.shape<NewUser>(), json: true)
+    .post<Body = NewUser>("/reset", _ => if true { Err(Reset { why: "start again" }) } else { Ok("") })
+    .post<Body = NewUser>("/unchanged", _ => if true { Err(Unchanged {}) } else { Ok("") })
     .app
   print(post(app, "/users", `{"email":"taken@example.com","displayName":"ann"}`))
   // expect: 409 Content-Type: application/problem+json {"type":"about:blank","title":"Conflict","status":409,"code":"email_taken","problems":[{"fields":["email"],"code":"taken","message":"this email is already taken"}]}
@@ -81,6 +95,8 @@ fn main() {
   // expect: 410 Content-Type: application/problem+json {"type":"about:blank","title":"Gone","status":410,"code":"gone"}
   print(post(app, "/xml", `{"email":"taken@example.com","displayName":"ann"}`, accept: "application/xml"))
   // expect: 409 Content-Type: application/problem+xml; charset=utf-8 | Vary: Accept <?xml version="1.0" encoding="UTF-8"?><problem xmlns="urn:ietf:rfc:7807"><type>about:blank</type><title>Conflict</title><status>409</status><code>email_taken</code><problems><i><fields><i>email</i></fields><code>taken</code><message>this email is already taken</message></i></problems></problem>
+  print(post(app, "/reset", `{"email":"ann@example.com","displayName":"ann"}`).trim()) // expect: 205 Refresh: 0
+  print(post(app, "/unchanged", `{"email":"ann@example.com","displayName":"ann"}`).trim()) // expect: 304
 
   // In a server's own form: snake case, and places as JSON Pointers.
   let snake = http.api(pathForm: .Pointer, format: json.format(casing: .SnakeCase))

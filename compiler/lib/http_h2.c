@@ -1568,13 +1568,13 @@ void sl_http_h2_respond(int64_t stream, int64_t status, SlString *headers, SlStr
     size_t trailers_len = 0;
     const char *trailers = file->len ? http_trailers(file, &trailers_len, &rest) : NULL;
     if (!trailers) rest = (SlString){.len = file->len, .bytes = file->bytes};
-    const bool none = status == 204 || status == 304;
-    if (rest.len > 0 && body->len == 0 && !none) {
+    const bool none = status == 204 || status == 304, empty = status == 205; /* a 205 has no body either, and says a length of 0 */
+    if (rest.len > 0 && body->len == 0 && !none && !empty) {
         respond_with_file(s, (int)status, headers, &rest, trailers, trailers_len);
     } else {
-        const bool any = !none && !s->conn.head.is_head && body->len > 0;
-        if (none || s->conn.head.is_head) trailers = NULL;
-        send_block(s, (int)status, headers, NULL, 0, none ? -1 : body->len, !any && !trailers);
+        const bool any = !none && !empty && !s->conn.head.is_head && body->len > 0;
+        if (none || empty || s->conn.head.is_head) trailers = NULL;
+        send_block(s, (int)status, headers, NULL, 0, none ? -1 : empty ? 0 : body->len, !any && !trailers);
         if (any) (void)send_data(s, body->bytes, (size_t)body->len, !trailers);
         if (trailers && !s->sent_end && !s->reset) send_trailers(s, trailers, trailers_len);
     }

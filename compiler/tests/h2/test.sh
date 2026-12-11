@@ -144,6 +144,7 @@ part_curl() {
     start curl "$work/server"
     is "prior knowledge" "hello 127.0.0.1:$port q" "$(h2c "http://127.0.0.1:$port/?q=q")"
     is "prior knowledge is HTTP/2" "200 2" "$(h2c -o /dev/null -w '%{http_code} %{http_version}' "http://127.0.0.1:$port/")"
+    is "a 205 given a body sends none, and says content-length: 0" "205 0 1" "$(h2c -D "$work/reset.head" -o /dev/null -w '%{http_code} %{size_download}' "http://127.0.0.1:$port/reset") $(grep -ci '^content-length: 0' "$work/reset.head")"
     is "HTTP/1.1 on the same port" "200 1.1" "$("${CURL[@]}" -o /dev/null -w '%{http_code} %{http_version}' "http://127.0.0.1:$port/")"
     is "over TLS, ALPN picks HTTP/2" "200 2" "$("${CURL[@]}" --http2 -o /dev/null -w '%{http_code} %{http_version}' "https://localhost:$tport/")"
     is "over TLS, a client that only offers HTTP/1.1 gets it" "200 1.1" "$("${CURL[@]}" --http1.1 -o /dev/null -w '%{http_code} %{http_version}' "https://localhost:$tport/")"

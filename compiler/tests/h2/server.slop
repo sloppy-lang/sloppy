@@ -120,6 +120,7 @@ fn main(args: List<string>): Result<void> {
     })
     .get("/trailers", _ => http.text("with trailers\n").trailer("grpc-status", "0").trailer("grpc-message", "all good"))
     .get("/trailers-only", _ => http.status(.Ok, "").trailer("grpc-status", "5"))
+    .get("/reset", _ => http.status(.ResetContent, "cleared"))
     .get("/big-trailers", _ => http.text("big\n").trailer("x-big", "b".repeat(4000)))
     .get("/file", _ => http.file(file, contentType: "application/octet-stream"))
     .get("/file-trailers", _ => http.file(file, contentType: "application/octet-stream").trailer("x-done", "yes"))
