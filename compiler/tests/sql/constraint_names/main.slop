@@ -341,6 +341,15 @@ fn below(db: Plain) {
   if ready(what, [said(db.sql { insert into cn_wt (id) values (1) }), said(db.sql { insert into cn_w1 (r) values (1) })]) {
     report(what, "unique ${Cases.sql { unique cn_w1 (r) }}", said(db.sql { update cn_wt set id = 2 where id = 1 }))
   }
+  what = "a delete that sets a column to its domain's default"
+  if ready(what, [said(db.sql { insert into cn_dft (id) values (1) }), said(db.sql { insert into cn_df1 (a) values (1) })]) {
+    report(what, "foreign key ${Cases.sql { foreign key cn_df1 (a) }}", said(db.sql { delete from cn_dft where id = 1 }))
+  }
+  what = "and to the default `alter domain` gave its domain"
+  if ready(what, [said(db.sql { insert into cn_dft2 (id) values (1) }), said(db.sql { insert into cn_df2 (a) values (1) })]) {
+    report(what, "foreign key ${Cases.sql { foreign key cn_df2 (a) }}", said(db.sql { delete from cn_dft2 where id = 1 }))
+  }
+  report("a partition's own foreign key, which PostgreSQL took for the partitioned table's", "foreign key ${Cases.sql { foreign key cn_v9c (t) }}", said(db.sql { insert into cn_v9c (id, t) values (1, 5) }))
 }
 
 let HEAD = "SL006: this program was built to answer violations by the names of constraints this database doesn't match: "
@@ -567,6 +576,9 @@ fn main() {
   // expect: ok: and one that sets NULL in one of its columns
   // expect: ok: a delete that sets a column to a default written `null`, where it can't be
   // expect: ok: an update that cascades into a row a foreign key added `not valid` doesn't hold for
+  // expect: ok: a delete that sets a column to its domain's default
+  // expect: ok: and to the default `alter domain` gave its domain
+  // expect: ok: a partition's own foreign key, which PostgreSQL took for the partitioned table's
   // expect: ok: a constraint renamed by hand
   // expect: ok: a check on other columns, and a key made a check
   // expect: ok: put back

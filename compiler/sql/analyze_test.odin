@@ -1021,6 +1021,22 @@ what_a_statement_can_break_below_and_by_cascade :: proc(t: ^testing.T) {
 		create table mrt (x int, y int, primary key (x, y));
 		create table mr1 (a int not null, b int, foreign key (a, b) references mrt on delete set null (a));
 		alter table mr1 rename column a to c;
+		create domain dfl as int default 999;
+		create domain dfl_over as dfl;
+		create domain dfl_set as int;
+		create domain dfl_gone as int default 1;
+		alter domain dfl_set set default 5;
+		create table dft (id int primary key);
+		create table df1 (a dfl references dft on delete set default);
+		create table dft2 (id int primary key);
+		create table df2 (a dfl_set not null references dft2 on delete set default);
+		create table dft3 (id int primary key);
+		create table df3 (a dfl_gone not null references dft3 on delete set default);
+		alter domain dfl_gone drop default;
+		create table dft4 (id int primary key);
+		create table df4 (a dfl_over references dft4 on delete set default);
+		create table dft5 (id int primary key);
+		create table df5 (a dfl not null default null references dft5 on delete set default);
 		create table dnt (id int primary key);
 		create table dn1 (a int not null default null references dnt on delete set default);
 		create table wt (id int primary key);
@@ -1081,6 +1097,12 @@ what_a_statement_can_break_below_and_by_cascade :: proc(t: ^testing.T) {
 		// Without it, a NULL anywhere in the key refers to nothing; `set null (a)` doesn't set `b`.
 		{"delete from mst where x = $1", {}},
 		{"delete from mrt where x = $1", {"Not_Null:c"}},
+		// A domain's default is a column's, as `alter domain` leaves it, and a domain's over another's is that one's, unless the column has one of its own.
+		{"delete from dft where id = $1", {"Foreign_Key:df1_a_fkey"}},
+		{"delete from dft2 where id = $1", {"Foreign_Key:df2_a_fkey"}},
+		{"delete from dft3 where id = $1", {"Not_Null:a"}},
+		{"delete from dft4 where id = $1", {"Foreign_Key:df4_a_fkey"}},
+		{"delete from dft5 where id = $1", {"Not_Null:a"}},
 		// `default null` is no default.
 		{"delete from dnt where id = $1", {"Not_Null:a"}},
 		// A foreign key added `not valid` can have rows that refer to nothing, the new value among them.

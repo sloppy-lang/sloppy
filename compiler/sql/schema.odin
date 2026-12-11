@@ -79,6 +79,7 @@ apply_schema :: proc(cat: ^Catalog, text: string) -> []Error {
 		case "CreateEnumStmt": create_enum(cat, body)
 		case "AlterEnumStmt": alter_enum(cat, body)
 		case "CreateDomainStmt": create_domain(cat, body)
+		case "AlterDomainStmt": alter_domain(cat, body)
 		case "CompositeTypeStmt": create_composite(cat, body)
 		case "ViewStmt": create_view(cat, body, &errors, text)
 		case "CreateTableAsStmt": create_table_as(cat, body, &errors, text)
@@ -259,8 +260,8 @@ create_table :: proc(cat: ^Catalog, body: json.Value, errors: ^[dynamic]Error) {
 			if source := find_relation(cat, text_of(source_range, "schemaname"), text_of(source_range, "relname")); source != nil {
 				for column in source.columns {
 					copy := column
-					// LIKE keeps NOT NULL only, unless told to take defaults and so on.
-					copy.has_default = false
+					// LIKE keeps NOT NULL only, unless told to take defaults and so on, and a domain's default comes with its type.
+					copy.has_default, copy.own_default = domain_default(cat, copy.type), false
 					copy.generated = false
 					copy.generated_reads = nil
 					append(&r.columns, copy)
@@ -360,6 +361,7 @@ add_column_def :: proc(cat: ^Catalog, r: ^Relation, element: json.Value, pending
 		column.has_default = true
 	}
 	if t := cat.types[type]; t != nil && t.not_null do column.not_null = true
+	column.has_default = column.has_default || domain_default(cat, type)
 	if flag_of(element, "is_not_null") do column.not_null = true
 	append(&r.columns, column)
 	sequence := serial
@@ -413,11 +415,11 @@ add_constraint :: proc(cat: ^Catalog, r: ^Relation, constraint: json.Value, on_c
 	case "CONSTR_NOTNULL":
 		if column != nil do column.not_null = true
 	case "CONSTR_DEFAULT":
-		// `default null` is what no default is.
-		if column != nil do column.has_default = !null_literal(field(constraint, "raw_expr"))
+		// `default null` is what no default is, and in place of its domain's.
+		if column != nil do column.has_default, column.own_default = !null_literal(field(constraint, "raw_expr")), true
 	case "CONSTR_IDENTITY":
 		if column != nil {
-			column.has_default = true
+			column.has_default, column.own_default = true, true
 			column.not_null = true
 		}
 	case "CONSTR_GENERATED":
@@ -632,7 +634,10 @@ alter_table :: proc(cat: ^Catalog, body: json.Value, errors: ^[dynamic]Error) {
 		case "AT_DropNotNull":
 			if column := find_column(r, name); column != nil do column.not_null = false
 		case "AT_ColumnDefault":
-			if column := find_column(r, name); column != nil do column.has_default = definition != nil && !null_literal(definition)
+			if column := find_column(r, name); column != nil {
+				column.own_default = definition != nil
+				column.has_default = definition != nil ? !null_literal(definition) : domain_default(cat, column.type)
+			}
 		case "AT_AddIdentity":
 			if column := find_column(r, name); column != nil {
 				column.has_default = true
@@ -965,6 +970,7 @@ create_domain :: proc(cat: ^Catalog, body: json.Value) {
 	for item in as_list(field(body, "constraints")) {
 		_, constraint := node(item)
 		if text_of(constraint, "contype") == "CONSTR_NOTNULL" do t.not_null = true
+		if text_of(constraint, "contype") == "CONSTR_DEFAULT" do t.domain_default = null_literal(field(constraint, "raw_expr")) ? 'n' : 'd'
 		if text_of(constraint, "contype") == "CONSTR_CHECK" {
 			if slice.contains(check_null_free(field(constraint, "raw_expr")), "value") do t.null_free = true
 			// A constraint of the schema's, whose name a table's check can't then take: `domain_check`.
@@ -972,6 +978,34 @@ create_domain :: proc(cat: ^Catalog, body: json.Value) {
 			if given == "" do given, _, _ = choose_name(cat, schema, name, "", "check", false, true)
 			note_name(&cat.constraint_names, schema, given)
 		}
+	}
+}
+
+// Whether a column of this type has a default from its domain: the domain's, or, where it says none, its base's if that's a domain.
+domain_default :: proc(cat: ^Catalog, type: string) -> bool {
+	name := type
+	for _ in 0 ..< 32 {
+		t := cat.types[name]
+		if t == nil || t.kind != 'd' do return false
+		if t.domain_default != 0 do return t.domain_default == 'd'
+		name = t.base
+	}
+	return false
+}
+
+// `alter domain ... set default` and `drop default`, which change the default of every column of the domain, or of one over it, that has none of
+// its own.
+@(private = "file")
+alter_domain :: proc(cat: ^Catalog, body: json.Value) {
+	if text_of(body, "subtype") != "T" do return
+	_, name := last_name(field(body, "typeName"))
+	t := cat.types[name]
+	if t == nil || t.kind != 'd' do return
+	definition := field(body, "def")
+	t.domain_default = definition == nil ? 0 : null_literal(definition) ? 'n' : 'd'
+	for _, r in cat.relations do for &column in r.columns {
+		if column.own_default || column.generated do continue
+		if type := cat.types[column.type]; type != nil && type.kind == 'd' do column.has_default = domain_default(cat, column.type)
 	}
 }
 

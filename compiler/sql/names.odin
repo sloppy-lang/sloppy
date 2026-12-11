@@ -396,6 +396,11 @@ pg_ident :: proc(name: string) -> string {
 	return fmt.aprintf(`"%s"`, escaped)
 }
 
+@(private = "file")
+same_foreign_key :: proc(x, y: Foreign_Key) -> bool {
+	return x.target == y.target && slice.equal(x.columns, y.columns) && slice.equal(x.targets, y.targets) && x.on_delete == y.on_delete && x.on_update == y.on_update && x.match_full == y.match_full && x.deferrable == y.deferrable && x.deferred == y.deferred
+}
+
 // Every constraint a PostgreSQL table has, as a program can name it, with why its name can't be relied on and what to do, for each that
 // can't.
 pg_constraints :: proc(cat: ^Catalog, r: ^Relation) -> []Named_Constraint {
@@ -508,8 +513,10 @@ pg_constraints :: proc(cat: ^Catalog, r: ^Relation) -> []Named_Constraint {
 	for up in ancestors(cat, r) {
 		if !up.partitioned do continue
 		for fk in up.foreign_keys {
+			// One the partition has of its own that's the same, on the same columns, to the same, with the same actions and checked when it
+			// is, is the one PostgreSQL takes for it, and it makes none.
 			own := false
-			for each in r.foreign_keys do own = own || each.name == fk.name
+			for each in r.foreign_keys do own = own || each.name == fk.name || same_foreign_key(each, fk)
 			if own do continue
 			c := Named_Constraint{kind = .Foreign_Key, name = fk.name, columns = fk.columns, text = fk.name, made = fk.made, columns_exact = true}
 			c.doubt, c.help = fmt.aprintf("it's `%s`'s, which PostgreSQL makes in each partition, by its name unless the partition had a constraint by that name when it was attached, and that isn't followed here", up.name), PARTITIONED_HELP

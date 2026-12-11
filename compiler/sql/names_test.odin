@@ -641,6 +641,15 @@ a_partition_takes_an_index_of_its_own_as_postgresql_does :: proc(t: ^testing.T) 
 	inherited := false
 	for c in pg_constraints(cat, find_relation(cat, "", "w7c")) do if c.kind == .Foreign_Key do inherited = c.name == "w7_t_fkey" && c.doubt != "" && slice.equal(c.columns, []string{"t"})
 	testing.expect(t, inherited, "`w7c` has `w7`'s foreign key, with a doubt")
+	// One of its own that's the same is the one PostgreSQL takes, by its own name, and it makes no other.
+	errors = apply_schema(cat, "create table v9 (id int, t int references t) partition by range (id); create table v9c (id int, t int, constraint v9c_own_fk foreign key (t) references t); alter table v9 attach partition v9c for values from (0) to (100);")
+	testing.expectf(t, len(errors) == 0, "%v", errors)
+	keys := 0
+	for c in pg_constraints(cat, find_relation(cat, "", "v9c")) do if c.kind == .Foreign_Key {
+		keys += 1
+		testing.expectf(t, c.name == "v9c_own_fk" && c.doubt == "", "%v", c)
+	}
+	testing.expect_value(t, keys, 1)
 	// `detach ... concurrently` runs in two transactions, and a migration is one.
 	errors = apply_schema(load_builtin(.Postgres), "create table p (a int) partition by range (a); create table c partition of p for values from (0) to (100); alter table p detach partition c concurrently;")
 	testing.expectf(t, len(errors) == 1 && strings.contains(errors[0].message, "concurrently"), "%v", errors)

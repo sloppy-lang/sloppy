@@ -5,6 +5,7 @@ on every machine. sql/real_server/gen_catalog.py regenerates the built-in part f
 */
 package sql
 
+import "core:slice"
 import "core:strconv"
 import "core:strings"
 
@@ -27,6 +28,8 @@ Type_Info :: struct {
 	set_statement: int, // the statement that declared it, as a column's
 	named_twice: bool, // declared where another type of its name was, in another schema or built in, which the catalog keeps by name alone
 	not_null:  bool, // a domain declared NOT NULL
+	// A domain's default: `0` if it has none written, so its base's is the one, `'d'` for one, and `'n'` for `default null`, which is none.
+	domain_default: u8,
 	null_free: bool, // a domain over an array whose check rules out a NULL element: see elements.odin
 	labels:    []string, // an enum's values
 	fields:    []Column, // a composite type's fields
@@ -62,7 +65,8 @@ Column :: struct {
 	scale:       int,
 	length:      int, // PostgreSQL: a `varchar(n)`'s or `char(n)`'s n, which it counts in characters, or 0 for no limit. SQLite holds to neither
 	not_null:    bool,
-	has_default: bool, // a default, an identity or a serial, so inserts may leave it out
+	has_default: bool, // a default, an identity or a serial, so inserts may leave it out; PostgreSQL: or its domain's
+	own_default: bool, // PostgreSQL: a default of its own, `default null` too, which its domain's doesn't replace
 	written_default: string, // SQLite: the default as the schema writes it, as `CURRENT_TIMESTAMP`, or ""
 	instant_text:    bool, // SQLite: a `column` line reads it as an `Instant`, which is kept as RFC 3339 text
 	generated:   bool,
@@ -471,13 +475,20 @@ forget_derived :: proc(cat: ^Catalog) {
 // The foreign keys that refer to the table with this key into `relations`.
 incoming_keys :: proc(cat: ^Catalog, target: string) -> []Incoming_Key {
 	if !cat.incoming_made {
-		order := 0
-		for _, other in cat.relations {
-			for fk, i in other.foreign_keys {
-				if fk.target not_in cat.incoming do cat.incoming[fk.target] = make([dynamic]Incoming_Key)
-				append(&cat.incoming[fk.target], Incoming_Key{other, i, order})
-				order += 1
-			}
+		// In the order of the tables' names, which a walk of `relations` isn't in from one run to the next: what a statement can break is
+		// listed in this order, and its type's union is written in it.
+		all := make([dynamic]Incoming_Key, context.temp_allocator)
+		for _, other in cat.relations do for _, i in other.foreign_keys do append(&all, Incoming_Key{other, i, 0})
+		slice.sort_by(all[:], proc(x, y: Incoming_Key) -> bool {
+			if x.from.schema != y.from.schema do return x.from.schema < y.from.schema
+			if x.from.name != y.from.name do return x.from.name < y.from.name
+			return x.index < y.index
+		})
+		for &key, order in all {
+			key.order = order
+			target := key.from.foreign_keys[key.index].target
+			if target not_in cat.incoming do cat.incoming[target] = make([dynamic]Incoming_Key)
+			append(&cat.incoming[target], key)
 		}
 		cat.incoming_made = true
 	}

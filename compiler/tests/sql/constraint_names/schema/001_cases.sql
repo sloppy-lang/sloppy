@@ -157,3 +157,16 @@ create table cn_wt (id int primary key);
 create table cn_w1 (r int, constraint cn_w1_u unique (r));
 insert into cn_w1 (r) values (2);
 alter table cn_w1 add constraint cn_w1_fk foreign key (r) references cn_wt on update cascade not valid;
+-- A default a column has from its domain, and one `alter domain` gives it later; and a partition attached with a foreign key of its own that's
+-- the partitioned table's, which PostgreSQL takes for it.
+create domain cn_dfl as int default 999;
+create table cn_dft (id int primary key);
+create table cn_df1 (a cn_dfl references cn_dft on delete set default);
+create domain cn_dfs as int;
+create table cn_dft2 (id int primary key);
+create table cn_df2 (a cn_dfs not null references cn_dft2 on delete set default);
+alter domain cn_dfs set default 5;
+create table cn_vt (id int primary key);
+create table cn_v9 (id int, t int references cn_vt) partition by range (id);
+create table cn_v9c (id int, t int, constraint cn_v9c_own_fk foreign key (t) references cn_vt);
+alter table cn_v9 attach partition cn_v9c for values from (0) to (100);
