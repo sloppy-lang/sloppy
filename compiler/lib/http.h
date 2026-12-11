@@ -188,6 +188,7 @@ SlString *sl_http_route_pattern(int64_t id);
 int64_t sl_http_route_index(int64_t id);
 int64_t sl_http_cross_site(SlString *method, SlString *head); /* 0, or why a page on another site can't send this */
 SlString *sl_http_cross_site_problem(int64_t why, SlString *shown); /* the 403 that says so, if `shown` is the usual one */
+SlString *sl_http_header_all(SlString *head, SlString *name); /* every value of that name, with commas between, or NULL if there are none */
 SlString *sl_http_header_name(SlString *head, int64_t index);
 SlString *sl_http_header_value(SlString *head, int64_t index);
 SlString *sl_http_query_param(SlString *query, SlString *name);

@@ -77,6 +77,7 @@ extern "http.h" checked {
   fn sl_http_match(pattern: string, path: string): bool
   fn sl_http_param(pattern: string, path: string, name: string): string?
   fn sl_http_header(head: string, name: string): string?
+  fn sl_http_header_all(head: string, name: string): string?
   fn sl_http_header_name(head: string, index: int): string?
   fn sl_http_header_value(head: string, index: int): string?
   fn sl_http_query_param(query: string, name: string): string?
@@ -281,7 +282,7 @@ pub fn App.errors(self, render: fn(Status): Response): App { return self with { 
 //
 // A browser may keep a file, but asks each time whether it changed, with the file's `ETag`, and gets a 304 with no body if it didn't. That's a hash computed at
 // compile time for embedded files, and the file's size and time for a directory, which also sends `Last-Modified`. Under `immutable` it keeps it
-// for a year without asking. With `app.js.br`, `app.js.zst` or `app.js.gz` beside `app.js`, a client that accepts Brotli, zstd or gzip gets the first it accepts.
+// for a year without asking. With `app.js.br`, `app.js.zst` or `app.js.gz` beside `app.js`, a client gets the one it prefers by `Accept-Encoding`, and on a tie Brotli, then zstd, then gzip.
 pub fn App.static(
   self,
   prefix: string,
@@ -393,15 +394,25 @@ fn dotted(name: string): bool { return name.split("/").any(part => part.startsWi
 // A compressed copy's tag from `sl_http_static_tags`, which is empty when there's no such copy.
 fn present(tag: string): string? { return if tag.isEmpty() { None } else { tag } }
 
-// Which of a file and its compressed copies to send: the Brotli one if the client takes it, then the zstd one, then the gzip one, with its `Content-Encoding`.
+// Which of a file and its compressed copies to send, with its `Content-Encoding`.
 fn coded<F>(request: Request, plain: F, br: F?, zst: F?, gz: F?): (F, string?) {
-  if br.isNone() && zst.isNone() && gz.isNone() { return (plain, None) }
-  let accepted = (request.header("Accept-Encoding") ?? "").split(",").map(codingWeight)
-  let takes = (name: string) => (weightOf(accepted, name) ?? weightOf(accepted, "*") ?? 0.0) > 0.0
-  if let file = br, takes("br") { return (file, Some("br")) }
-  if let file = zst, takes("zstd") { return (file, Some("zstd")) }
-  if let file = gz, takes("gzip") { return (file, Some("gzip")) }
+  let coding = copyCoding(request, br.isSome(), zst.isSome(), gz.isSome())
+  if let file = br, coding == Some("br") { return (file, coding) }
+  if let file = zst, coding == Some("zstd") { return (file, coding) }
+  if let file = gz, coding == Some("gzip") { return (file, coding) }
   return (plain, None)
+}
+
+// Of the compressed copies there are, the one to send, by the rule a route's `encodings` follow: the one the client wants most, and on a tie the Brotli one,
+// then the zstd one, then the gzip one. Or none, for the file itself.
+fn copyCoding(request: Request, br: bool, zst: bool, gz: bool): string? {
+  if !br && !zst && !gz { return None }
+  var names = List.empty<string>()
+  if br { names = names.add("br") }
+  if zst { names = names.add("zstd") }
+  if gz { names = names.add("gzip") }
+  let at = preferredCoding(request, names) else { return None }
+  return Some(names[at])
 }
 
 // The file, from memory or from the path, or a 304 for a client that has it already, by its tag or, with no `If-None-Match`, by the time it changed.
@@ -2371,7 +2382,8 @@ pub fn gzip(): Encoding {
   })
 }
 
-// One item of `Accept-Encoding`, as a lowercase name and a weight. A weight that can't be read counts as 0, so nothing is sent that wasn't plainly asked for.
+// One item of `Accept-Encoding`, as a lowercase name and a weight. A weight that isn't a number counts as 0, so nothing is sent that wasn't plainly asked for. One
+// that is a number is taken as it's written, as `q=1.5` or `q=.5` are, which the RFC's grammar doesn't have: they can only choose among codings the client named.
 fn codingWeight(item: string): (string, float) {
   let parts = item.split(";").map(part => part.trim(ascii: true).lower(ascii: true))
   let weight = parts.filter(part => part.startsWith("q=")).first()
@@ -2382,16 +2394,23 @@ fn weightOf(accepted: List<(string, float)>, name: string): float? {
   return accepted.filter(one => one[0] == name).first()?.[1]
 }
 
-// The one of `encodings` the client wants most, the first of them on a tie, or none if it prefers none or doesn't say.
+// The one of `encodings` the client wants most, by the rule in `preferredCoding`.
 fn chooseEncoding(request: Request, encodings: List<Encoding>): Encoding? {
   if encodings.isEmpty() { return None }
-  let accepted = request.headers().filter(h => h.name.lower(ascii: true) == "accept-encoding").flatMap(h => h.value.split(",")).map(codingWeight)
-  var best: Encoding? = None
+  let at = preferredCoding(request, encodings.map(one => one.name.lower(ascii: true))) else { return None }
+  return encodings.get(at)
+}
+
+// Where in `names`, which are lowercase, the coding is that the client wants most by every `Accept-Encoding` header, the first of them on a tie, or none if it
+// prefers none or doesn't say. Static files and routes both choose by this.
+fn preferredCoding(request: Request, names: List<string>): int? {
+  let accepted = (sl_http_header_all(request.headerBlock, "Accept-Encoding") ?? "").split(",").map(codingWeight)
+  var best: int? = None
   var most = 0.0
-  for one in encodings {
-    let weight = weightOf(accepted, one.name.lower(ascii: true)) ?? weightOf(accepted, "*") ?? 0.0
+  for i in 0..names.length {
+    let weight = weightOf(accepted, names[i]) ?? weightOf(accepted, "*") ?? 0.0
     if weight > most {
-      best = Some(one)
+      best = Some(i)
       most = weight
     }
   }

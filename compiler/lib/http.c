@@ -3795,6 +3795,40 @@ SlString *sl_http_header(SlString *head, SlString *name) {
     return NULL;
 }
 
+/* Every value of the headers of that name, ignoring case, in the order sent and with a comma between, which is what RFC 9110 5.3 has them mean together: one
+ * pass over the head, where reading them a line at a time by index would start from the first line each time. */
+SlString *sl_http_header_all(SlString *head, SlString *name) {
+    char *out = NULL;
+    size_t len = 0, cap = 0;
+    bool any = false;
+    const char *at = head->bytes, *end = at + head->len;
+    while (at < end) {
+        const char *line_end = memchr(at, '\r', (size_t)(end - at));
+        const char *colon = line_end ? memchr(at, ':', (size_t)(line_end - at)) : NULL;
+        if (!colon) break;
+        if ((int64_t)(colon - at) == name->len && strncasecmp(at, name->bytes, (size_t)name->len) == 0) {
+            const char *from = colon + 1, *to = line_end;
+            while (from < to && (*from == ' ' || *from == '\t')) from++;
+            while (to > from && (to[-1] == ' ' || to[-1] == '\t')) to--;
+            const size_t n = (size_t)(to - from);
+            if (len + n + 1 > cap) {
+                cap = (len + n + 1) * 2;
+                out = realloc(out, cap);
+                if (!out) abort();
+            }
+            if (any) out[len++] = ',';
+            memcpy(out + len, from, n);
+            len += n;
+            any = true;
+        }
+        at = line_end + 2;
+    }
+    if (!any) return NULL;
+    SlString *all = sl_string_copy(out ? out : "", (int64_t)len);
+    free(out);
+    return all;
+}
+
 SlString *sl_http_header_name(SlString *head, int64_t index) {
     const char *key, *value;
     size_t key_len, value_len;

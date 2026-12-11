@@ -69,7 +69,7 @@ fn main() {
   let page = headerOf(ask(memory, "/"), "ETag")
   print(show(ask(memory, "/orders/7", headers: [Header { name: "If-None-Match", value: page }]))) // expect: 304 - | no-cache | - | - | 0
 
-  // The smallest copy the client takes, with a tag of its own.
+  // The copy the client wants most, and on a tie Brotli, then zstd, then gzip, with a tag of its own.
   let br = ask(memory, "/assets/app-3f2a.js", headers: [Header { name: "Accept-Encoding", value: "gzip, deflate, br" }])
   print(show(br)) // expect: 200 text/javascript; charset=utf-8 | public, max-age=31536000, immutable | br | Accept-Encoding | 26
   print(debug(br.sent() == (BUILT.get("assets/app-3f2a.js.br") ?? Bytes.new([])) && headerOf(br, "ETag") != tag)) // expect: true
@@ -83,6 +83,10 @@ fn main() {
   print(debug(zst.sent() == (BUILT.get("assets/app-3f2a.js.zst") ?? Bytes.new([])) && headerOf(zst, "ETag") != tag)) // expect: true
   print(show(ask(memory, "/assets/app-3f2a.js", headers: [Header { name: "Accept-Encoding", value: "br, zstd, gzip" }]))) // expect: 200 text/javascript; charset=utf-8 | public, max-age=31536000, immutable | br | Accept-Encoding | 26
   print(show(ask(memory, "/assets/app-3f2a.js", headers: [Header { name: "Accept-Encoding", value: "zstd;q=0, gzip" }]))) // expect: 200 text/javascript; charset=utf-8 | public, max-age=31536000, immutable | gzip | Accept-Encoding | 41
+  // By the rule a route's `encodings` follow: the weights, `identity`'s too, and every `Accept-Encoding` header.
+  print(show(ask(memory, "/assets/app-3f2a.js", headers: [Header { name: "Accept-Encoding", value: "gzip, br;q=0.1" }]))) // expect: 200 text/javascript; charset=utf-8 | public, max-age=31536000, immutable | gzip | Accept-Encoding | 41
+  print(show(ask(memory, "/assets/app-3f2a.js", headers: [Header { name: "Accept-Encoding", value: "identity, gzip;q=0.5" }]))) // expect: 200 text/javascript; charset=utf-8 | public, max-age=31536000, immutable | - | Accept-Encoding | 21
+  print(show(ask(memory, "/assets/app-3f2a.js", headers: [Header { name: "Accept-Encoding", value: "br;q=0" }, Header { name: "Accept-Encoding", value: "gzip" }]))) // expect: 200 text/javascript; charset=utf-8 | public, max-age=31536000, immutable | gzip | Accept-Encoding | 41
 
   // From the directory it's the same, with a tag from the file's size and time, and the time as `Last-Modified`.
   let disk = site(DIR)
@@ -103,6 +107,8 @@ fn main() {
   print(show(ask(disk, "/assets/app-3f2a.js", headers: [Header { name: "Accept-Encoding", value: "br" }]))) // expect: 200 text/javascript; charset=utf-8 | public, max-age=31536000, immutable | br | Accept-Encoding | 26
   print(show(ask(disk, "/assets/app-3f2a.js", headers: [Header { name: "Accept-Encoding", value: "gzip, zstd" }]))) // expect: 200 text/javascript; charset=utf-8 | public, max-age=31536000, immutable | zstd | Accept-Encoding | 30
   print(show(ask(disk, "/assets/app-3f2a.js", headers: [Header { name: "Accept-Encoding", value: "gzip" }]))) // expect: 200 text/javascript; charset=utf-8 | public, max-age=31536000, immutable | gzip | Accept-Encoding | 41
+  print(show(ask(disk, "/assets/app-3f2a.js", headers: [Header { name: "Accept-Encoding", value: "gzip, br;q=0.1" }]))) // expect: 200 text/javascript; charset=utf-8 | public, max-age=31536000, immutable | gzip | Accept-Encoding | 41
+  print(show(ask(disk, "/assets/app-3f2a.js", headers: [Header { name: "Accept-Encoding", value: "identity, gzip;q=0.5" }]))) // expect: 200 text/javascript; charset=utf-8 | public, max-age=31536000, immutable | - | Accept-Encoding | 21
 
   // Typed routes and groups take the files too.
   let typed = http.api().group("Page", prefix: "/app") { g => g.static("/", BUILT, immutable: ["/assets"]) }
