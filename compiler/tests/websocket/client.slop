@@ -1,6 +1,9 @@
 // `fetch`'s end of a WebSocket, against tests/websocket/server.slop: `client BASE SCENARIO [CA]`, printing what it hears for test.sh to compare.
+import std/env
 import std/fetch
 import std/fs
+import std/tasks { Atom }
+import std/time
 import std/time { Now }
 
 link "heap.c"
@@ -216,6 +219,37 @@ fn main(args: List<string>): Result<void> {
         "flooded"
       }
       print(heard ?? "failed: ${shown(heard)}")
+    }
+    // Four messages of 256 MiB, each one frame, to a client whose `maxBody` is 1 GiB, while another task ticks every 20 ms. The reader gives way by the bytes
+    // it reads, so the ticker's longest wait stays near its 20 ms, where counting only whole frames let it wait about 300 ms.
+    "big-frames" => {
+      let large = fetch.client(timeout: Duration.seconds(20), maxBody: 1073741824)
+      let longest = Atom.new(0)
+      let heard = large.webSocket<In = Bytes, Out = Bytes>("${base}/") { socket =>
+        var got = 0
+        scope s {
+          s.spawn(() => {
+            var last = time.monotonic().totalNanos()
+            while true {
+              sleep(Duration.millis(20))
+              let now = time.monotonic().totalNanos()
+              longest.update(most => if now - last > most { now - last } else { most })
+              last = now
+            }
+          })
+          for _ in 0..4 { got += (socket.recv() ?? Bytes.new([])).length }
+          s.cancel()
+        }
+        socket.close()
+        got
+      }
+      let waited = longest.get() / 1000000
+      if let got = heard {
+        print("${got} ${if waited < 60 { "gave way" } else { "the ticker waited ${waited} ms" }}")
+        if let Some(_) = env.get("SHOW_GAP") { print("longest gap ${waited} ms, ${(fs.readText("/proc/self/status") ?? "").lines().filter(l => l.startsWith("VmHWM:")).join("")}") }
+      } else {
+        print("failed: ${shown(heard)}")
+      }
     }
     _ => print("no such scenario ${scenario}")
   }

@@ -206,6 +206,16 @@ typedef struct WsReader {
     uint8_t *message;
     size_t message_len, message_cap;
     size_t last_taken; /* the size, with its NUL, of the last message that took its buffer with it, to start the next one in fragments at */
+    /* A data frame's payload is added to the message as it arrives, not once all of it has: what's still to come of it, whether it ends the message, and
+     * its mask and how far into it. */
+    uint64_t left;
+    bool fin, masked;
+    uint8_t mask[4];
+    size_t mask_at;
+    /* For text, how much of the message is known to be UTF-8, checked as it comes, and whether some of it isn't, which is said once the message has all come,
+     * as when it was checked all at once at its end. */
+    size_t checked;
+    bool bad_text;
 } WsReader;
 
 typedef enum WsStep {
@@ -234,6 +244,7 @@ static void ws_reader_free(WsReader *r) {
 /* A message that was read and won't be handed over, as this side has closed or the message broke a rule. */
 static void ws_drop_message(WsReader *r) {
     r->message_len = 0;
+    r->left = 0;
     if (r->message_cap > WS_KEPT) {
         free(r->message);
         r->message = NULL;
@@ -262,10 +273,56 @@ static SlString *ws_take_message(WsReader *r) {
     return out;
 }
 
-/* Reads one frame if all of it is there; `*used` is how much of `d` it took. A data frame's payload is unmasked where it is and added to the message, so `d` changes. A
- * control frame's payload stays in `d`, at `*control`, until the next call. */
+/* How much a side's buffer needs to hold of a data frame's payload still to come, at most: it's added to the message a piece at a time, so a frame of any size needs
+ * no buffer of its size, nor a copy of all of it at once, which held the thread for 100 ms at 256 MiB. */
+#define WS_FRAME_PIECE (256 * 1024)
+
+/* Checks the text that's come since the last look: up to where a character may still be coming, or with `all`, to its end. */
+static bool ws_utf8_more(WsReader *r, bool all) {
+    size_t end = r->message_len;
+    if (!all) {
+        for (int back = 0; back < 4 && end > r->checked && (r->message[end - 1] & 0xC0) == 0x80; back++) end--;
+        if (end > r->checked && r->message[end - 1] >= 0xC0) end--;
+    }
+    if (!ws_utf8_ok(r->message + r->checked, end - r->checked)) return false;
+    r->checked = end;
+    return true;
+}
+
+/* Adds what's here of the current data frame's payload to the message, unmasked: WS_MORE, having taken all of `d`, until it's all come, then as `ws_read_frame`. */
+static WsStep ws_read_rest(WsReader *r, const uint8_t *d, size_t have, size_t *used, size_t *need, int *kind, int *code) {
+    const size_t n = have < r->left ? have : (size_t)r->left;
+    if (n) {
+        uint8_t *into = r->message + r->message_len;
+        memcpy(into, d, n);
+        if (r->masked) ws_mask(into, n, r->mask, r->mask_at);
+        r->mask_at += n;
+        r->message_len += n;
+        r->left -= n;
+        *used += n;
+        if (r->kind == WS_TEXT && !r->bad_text && !ws_utf8_more(r, false)) r->bad_text = true;
+    }
+    if (r->left) {
+        *need = r->left < WS_FRAME_PIECE ? (size_t)r->left : WS_FRAME_PIECE;
+        return WS_MORE;
+    }
+    *need = 0;
+    if (!r->fin) return WS_MORE;
+    *kind = r->kind;
+    r->kind = 0;
+    if (*kind == WS_TEXT && (r->bad_text || !ws_utf8_more(r, true))) {
+        *code = WS_INVALID;
+        return WS_FAILED;
+    }
+    return WS_MESSAGE;
+}
+
+/* Reads one frame, or what's here of a data frame; `*used` is how much of `d` it took. A data frame's payload is unmasked as it's added to the message, a piece at a
+ * time if it comes in pieces. A control frame is read once all of it is there, and its payload is unmasked where it is and stays in `d`, at `*control`, until the next
+ * call. */
 static WsStep ws_read_frame(WsReader *r, uint8_t *d, size_t have, size_t *used, size_t *need, int *kind, int *code, const uint8_t **control, size_t *control_len) {
     *used = 0;
+    if (r->left) return ws_read_rest(r, d, have, used, need, kind, code);
     if (have < 2) {
         *need = 2;
         return WS_MORE;
@@ -309,14 +366,14 @@ static WsStep ws_read_frame(WsReader *r, uint8_t *d, size_t have, size_t *used, 
             return WS_FAILED;
         }
     }
-    if ((uint64_t)(have - head) < len) {
+    if (is_control && (uint64_t)(have - head) < len) {
         *need = head + (size_t)len;
         return WS_MORE;
     }
     uint8_t *payload = d + head;
-    if (masked) ws_mask(payload, (size_t)len, d + head - 4, 0);
-    *used = head + (size_t)len;
     if (is_control) {
+        if (masked) ws_mask(payload, (size_t)len, d + head - 4, 0);
+        *used = head + (size_t)len;
         *control = payload;
         *control_len = (size_t)len;
         if (opcode == WS_PING) return WS_GOT_PING;
@@ -337,10 +394,20 @@ static WsStep ws_read_frame(WsReader *r, uint8_t *d, size_t have, size_t *used, 
         *code = said;
         return WS_GOT_CLOSE;
     }
-    if (opcode != WS_CONTINUATION) r->kind = opcode;
+    if (opcode != WS_CONTINUATION) {
+        r->kind = opcode;
+        r->checked = 0;
+        r->bad_text = false;
+    }
     /* With a byte more for a NUL, so a large message can become a string as it is. */
     const size_t needed = r->message_len + (size_t)len + 1;
     if (needed > r->message_cap) {
+        /* Grown before its payload has come, so a frame that says it's bigger than there could ever be memory for is refused here, as one past `max_message`. */
+        if (len > SIZE_MAX / 4 || needed > SIZE_MAX / 4) {
+            *code = WS_TOO_BIG;
+            *need = len > SIZE_MAX - head ? SIZE_MAX : head + (size_t)len;
+            return WS_FAILED;
+        }
         size_t cap = r->message_cap ? r->message_cap : 256;
         while (cap < needed) cap *= 2;
         /* A message in fragments after a large one starts as large as that was, as the next is often much the same, rather than doubling its way there. */
@@ -350,24 +417,19 @@ static WsStep ws_read_frame(WsReader *r, uint8_t *d, size_t have, size_t *used, 
         uint8_t *grown = realloc(r->message, cap);
         if (!grown) {
             *code = WS_TOO_BIG;
+            *need = head + (size_t)len; /* what to skip, as for one past `max_message` */
             return WS_FAILED;
         }
         r->message = grown;
         r->message_cap = cap;
     }
-    if (len) memcpy(r->message + r->message_len, payload, (size_t)len);
-    r->message_len += (size_t)len;
-    if (!fin) {
-        *need = 0;
-        return WS_MORE;
-    }
-    *kind = r->kind;
-    r->kind = 0;
-    if (*kind == WS_TEXT && !ws_utf8_ok(r->message, r->message_len)) {
-        *code = WS_INVALID;
-        return WS_FAILED;
-    }
-    return WS_MESSAGE;
+    r->left = len;
+    r->fin = fin;
+    r->masked = masked;
+    if (masked) memcpy(r->mask, d + head - 4, 4);
+    r->mask_at = 0;
+    *used = head;
+    return ws_read_rest(r, payload, have - head, used, need, kind, code);
 }
 
 /* A close frame's payload: the code and as much of the reason as fits in 123 bytes, cut where a character starts. */

@@ -22,6 +22,9 @@ client=$work/client
 build/sloppy build --sanitize -o "$client" tests/websocket/client.slop || exit 1
 build/sloppy build --release -o "$work/server-release" tests/websocket/server.slop || exit 1
 build/sloppy build --release -o "$work/client-release" tests/websocket/client.slop || exit 1
+build/sloppy build --sanitize -o "$work/ticking" tests/websocket/ticking.slop || exit 1
+build/sloppy build --release -o "$work/ticking-release" tests/websocket/ticking.slop || exit 1
+${SLOPPY_CC:-cc} -O2 -w -pthread -o "$work/flood" tests/websocket/flood.c || exit 1
 export SLOPPY_CHECK_LEAKS=1
 export READ_TIMEOUT_MS=1500
 . tests/idle.sh
@@ -191,6 +194,39 @@ is "fetch: a message of 4 MiB leaves nothing that big behind, and a message in f
 is "fetch: 8 MiB to a server that takes its time, taking some all along, all goes" "got 8388608|sent" "$(switching slow-reader slow-send)"
 is "fetch: and over TLS, a piece at a time" "got 8388608|sent" "$(switching slow-reader slow-send "$work/good-cert.pem" "$work/good-key.pem")"
 is "fetch: a server that floods it with PINGs doesn't keep other tasks from their turns" "gave way|flooded" "$(switching ping-flood ping-flood)"
+is "fetch: four frames of 256 MiB, with maxBody at 1 GiB, don't keep a task that ticks every 20 ms waiting 60 ms" "sent|1073741824 gave way" "$(switching big-frames big-frames)"
+
+# A client faster than Python floods a server on one thread, and the server says how much it heard and the longest its task that ticks every 20 ms waited.
+ticking() { # the server, its maxBody, flood's mode, seconds and size, and the most the ticker may wait, in ms
+    local out=$work/ticking.out t sent heard n gap
+    : >"$out"
+    "$1" "$2" >"$out" 2>"$work/ticking.err" &
+    t=$!
+    started+=("$t")
+    within 30 grep -q '^port ' "$out"
+    sent=$(timeout 60 "$work/flood" "$(sed -n 's/^port //p' "$out")" "$3" "$4" "$5" 2>&1)
+    within 30 grep -q ' messages, ' "$out"
+    kill -KILL "$t" 2>/dev/null
+    wait "$t" 2>/dev/null
+    heard=$(grep ' messages, ' "$out")
+    n=${sent#sent }
+    n=${n%% frames*}
+    gap=${heard##*longest gap }
+    gap=${gap% ms}
+    if grep -q 'Sanitizer\|runtime error' "$work/ticking.err"; then
+        head -5 "$work/ticking.err"
+    elif [ -z "$n" ] || [ "$heard" = "${heard#"$n messages, "}" ]; then
+        echo "sent: $sent; heard: $heard"
+    elif [ "$gap" -lt "$6" ]; then
+        echo "all heard, gave way"
+    else
+        echo "the ticker waited $gap ms"
+    fi
+}
+is "a server on one thread, sent frames of 256 MiB as fast as C can, with maxBody at 1 GiB, keeps a task that ticks every 20 ms waiting less than 60 ms" "all heard, gave way" "$(ticking "$work/ticking-release" 1073741824 big 2 268435456 60)"
+is "and of 1 MB, at the default maxBody" "all heard, gave way" "$(ticking "$work/ticking-release" 1048576 big 2 1000000 60)"
+is "and under the sanitizers, frames of 1 MB, that come in pieces, all arrive whole" "all heard, gave way" "$(ticking "$work/ticking" 1048576 big 2 1000000 100000)"
+is "and frames of 1,000 bytes, many to a write" "all heard, gave way" "$(ticking "$work/ticking" 1048576 small 2 1000 100000)"
 
 # Handshakes.
 is "a GET that isn't asking for a socket is a 426" 426 "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/echo")"

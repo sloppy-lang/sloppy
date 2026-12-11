@@ -6,6 +6,7 @@ Or one that switches as it should, and then:
   big-message   waits for a message, sends one of 4 MiB, one of 140,000 bytes in two fragments with a PING between them, one of 300,000 in two, and a small
                 one, and waits for the close
   slow-reader   reads a message 64 KiB every 20 ms, from a socket with a small buffer, and prints how much of it came
+  big-frames    sends four binary messages of 256 MiB, each one frame, and reads what comes back until the client's close
   ping-flood    sends 200,000 empty PINGs as fast as the client takes them, then closes, and prints whether the client's other task had a turn at least
                 every 5,000 PONGs, as it says by sending a message each time
 
@@ -140,6 +141,15 @@ else:
                 print(f"too little: {seen['pongs']} PONGs and {seen['messages']} messages", flush=True)
             else:
                 print("gave way", flush=True)
+        elif kind == "big-frames":
+            payload = b"b" * (256 << 20)
+            for _ in range(4):
+                conn.sendall(b"\x82\x7f" + len(payload).to_bytes(8, "big"))
+                conn.sendall(payload)
+            while frame()[0] != 8:
+                pass
+            conn.sendall(b"\x88\x02\x03\xe8")
+            print("sent", flush=True)
         elif kind == "slow-reader":
             opcode, payload = frame(pause=0.02)
             print(f"got {len(payload)}", flush=True)

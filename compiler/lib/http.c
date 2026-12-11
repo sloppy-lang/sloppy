@@ -49,6 +49,7 @@
 #define BACKLOG 4096
 /* How many requests one connection may answer in a row, when they keep arriving, before others get a turn. */
 #define BURST 16
+#define WS_GIVE_WAY (256 * 1024) /* the bytes a WebSocket's reader takes before it gives way */
 /* How many connections to accept in a row before the tasks they started get a turn. */
 #define ACCEPT_BURST 16
 /* How long a worker has to die for its next restart to be delayed, and what that delay starts at. */
@@ -2372,6 +2373,7 @@ void sl_http_stream_end(int64_t stream) {
  */
 typedef struct HttpSocket {
     WsReader reader;
+    size_t taken; /* the bytes read since the reader last gave way */
     bool close_sent, over, broken;
     bool garbled; /* after a frame that broke the rules, as there's no knowing where the next one starts */
     uint64_t skip; /* what's left of a frame too big to take */
@@ -2724,6 +2726,16 @@ int64_t sl_ws_read(int64_t sock) {
     for (;;) {
         if (w->over) return 0;
         if (w->broken) return ws_over(c);
+        /* A client that never lets the socket run dry would otherwise keep this task, and every other on its thread, from ever parking: a frame of 256 MiB held a
+         * ticker on the thread for 300 ms. So it gives way by the bytes it reads, as `fetch`'s reader does. */
+        if (w->taken >= WS_GIVE_WAY) {
+            w->taken = 0;
+            sl_yield();
+            if (sl_unwinding) {
+                w->over = true;
+                return 0;
+            }
+        }
         size_t have = c->len - c->pos, need = 0;
         if (w->garbled || w->skip) {
             const size_t drop = w->garbled || have < w->skip ? have : (size_t)w->skip;
@@ -2793,8 +2805,12 @@ int64_t sl_ws_read(int64_t sock) {
         }
         const bool started = c->len > c->pos || w->reader.kind;
         const uint64_t deadline = w->close_sent ? w->close_by : started ? sl_deadline_ms(c->read_timeout_ms) : 0;
+        const size_t had = c->len;
         const Filled filled = ws_fill(c, deadline);
-        if (filled == FILL_DATA) continue;
+        if (filled == FILL_DATA) {
+            w->taken += c->len - had;
+            continue;
+        }
         /* A frame that's taking too long is a client that's broken a rule, and there's a second more for it to answer that. */
         if (filled == FILL_TIMEOUT && !w->close_sent) {
             ws_fail(c, WS_POLICY, 0, 0);

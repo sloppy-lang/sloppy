@@ -2251,7 +2251,7 @@ typedef struct FetchSocket {
     uint64_t skip, close_by;
     int64_t frame_ms; /* how long it waits for more of a frame that has started to arrive, and how long a send can wait for the server to take any of it */
     int64_t unsent_seen; /* what was queued in the socket when a send last looked, for `ws_note_taken` */
-    size_t burst; /* what's been read since the reader last parked or gave way, with `WS_FRAME_COST` for each frame */
+    size_t burst; /* the bytes read since the reader last parked or gave way, with `WS_FRAME_COST` more for each frame */
     int peer_code;
     SlString *peer_reason, *protocol;
 } FetchSocket;
@@ -2542,6 +2542,7 @@ static WsFilled ws_client_fill(FetchSocket *s, uint64_t deadline) {
             case FETCH_TLS_DONE:
                 conn->len += got;
                 conn->must_wait = empty;
+                s->burst += got;
                 return WS_FILLED;
             case FETCH_TLS_WANT_READ:
                 conn->must_wait = true;
@@ -2558,6 +2559,7 @@ static WsFilled ws_client_fill(FetchSocket *s, uint64_t deadline) {
         if (got > 0) {
             conn->len += (size_t)got;
             conn->must_wait = (size_t)got < room;
+            s->burst += (size_t)got; /* as it's read, so a frame of any size gives way as it comes, where one counted whole held the thread till its end */
             return WS_FILLED;
         }
         if (got == 0) return WS_ENDED;
@@ -2613,7 +2615,7 @@ int64_t sl_fetch_ws_read(int64_t sock) {
             int kind = 0, code = 0;
             const uint8_t *control = NULL;
             const WsStep step = ws_read_frame(&s->reader, (uint8_t *)conn->buf + conn->pos, have, &used, &need, &kind, &code, &control, &control_len);
-            if (used) s->burst += used + WS_FRAME_COST; /* a whole frame, of any kind, an empty fragment too */
+            if (used) s->burst += WS_FRAME_COST; /* a frame or a piece of one, of any kind, an empty fragment too, beside its bytes */
             switch (step) {
             case WS_MESSAGE:
                 conn->pos += used;
@@ -2652,8 +2654,8 @@ int64_t sl_fetch_ws_read(int64_t sock) {
         }
         if (conn->pos == conn->len) {
             conn->pos = conn->len = 0;
-            /* A large message doesn't keep its buffer for the rest of the socket, as on the server. */
-            if (conn->cap > 16 * INITIAL_BUFFER) {
+            /* A large message doesn't keep its buffer for the rest of the socket, as on the server, once it's over. */
+            if (conn->cap > 16 * INITIAL_BUFFER && !s->reader.kind) {
                 char *smaller = realloc(conn->buf, INITIAL_BUFFER);
                 if (smaller) {
                     conn->buf = smaller;

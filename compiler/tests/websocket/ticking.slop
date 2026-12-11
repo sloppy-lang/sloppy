@@ -1,0 +1,39 @@
+// A server on one thread, for flood.c: a WebSocket route at /sink that takes every message, and a task that ticks every 20 ms. When a socket ends it says how
+// many messages and bytes came and the longest the ticker waited while it was open. `ticking MAX_BODY`.
+import std/http
+import std/io { stdout }
+import std/tasks { Atom }
+import std/time
+
+fn main(args: List<string>): Result<void, Error> {
+  let longest = Atom.new(0)
+  let app = http.app()
+    .withLimits(http.defaultLimits() with { maxBody: args.get(0)?.toInt() ?? 1048576 })
+    .webSocket("/sink", (_, socket) => {
+      longest.set(0)
+      var count = 0
+      var bytes = 0
+      while let m = socket.recv() {
+        count += 1
+        bytes += m.length
+      }
+      print("${count} messages, ${bytes} bytes, longest gap ${longest.get() / 1000000} ms")
+      stdout.flush()
+    })
+  scope s {
+    let server = try app.start(s, "127.0.0.1", 0, workers: 1)
+    print("port ${server.port}")
+    stdout.flush()
+    s.spawn(() => {
+      var last = time.monotonic().totalNanos()
+      while true {
+        sleep(Duration.millis(20))
+        let now = time.monotonic().totalNanos()
+        longest.update(was => if now - last > was { now - last } else { was })
+        last = now
+      }
+    })
+    sleep(Duration.seconds(600)) // the server stops when this scope's body ends
+  }
+  return Ok()
+}
