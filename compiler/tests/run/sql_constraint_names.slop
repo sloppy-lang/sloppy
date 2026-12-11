@@ -28,6 +28,8 @@ schema sqlite {
   create table both_ (a int constraint both check (a > 0), b int constraint both unique);
   -- A row id with `on conflict replace` is checked after the indexes, and replaces: the key on (id, a) is what's said.
   create table rep (id integer primary key on conflict replace, a int, unique (id, a));
+  -- A key on a generated column, broken by a statement that writes another key of the table, and by one that writes only `a`.
+  create table made (id integer primary key, a text, b text generated always as (lower(a)) stored unique);
 }
 
 // A later migration renames a table and a column, and makes a check with a name: the texts follow.
@@ -83,6 +85,14 @@ fn run(db: Db): Result<void, UniqueViolation | ForeignKeyViolation | CheckViolat
   same("and the key", said(db.sql { insert into both_ (a, b) values (1, 1) }), Db.sql { unique both_ both })
   try db.sql { insert into rep (id, a) values (1, 1) }
   same("a key beside a row id that replaces", said(db.sql { insert into rep (id, a) values (1, 1) }), Db.sql { unique rep (id, a) })
+  try db.sql { insert into made (id, a) values (1, 'x') }
+  same("a key on a generated column, from a statement that writes another key", said(db.sql { insert into made (id, a) values (2, 'X') }), Db.sql { unique made (b) })
+  // A statement that writes only the column it's made from has no `UniqueViolation` in its type, so its violation is a `DbError`.
+  let fromSource = match db.sql { insert into made (a) values ('X') } {
+    Ok(_) => "ok"
+    Err(e) => e.state
+  }
+  print("only the column it's made from: ${fromSource}")
   return Ok()
 }
 
@@ -117,4 +127,6 @@ fn main() {
   // expect: same: a check called what a key is: both
   // expect: same: and the key: both_.b
   // expect: same: a key beside a row id that replaces: rep.id, rep.a
+  // expect: same: a key on a generated column, from a statement that writes another key: made.b
+  // expect: only the column it's made from: 23505
 }

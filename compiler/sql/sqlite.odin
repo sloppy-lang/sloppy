@@ -1336,10 +1336,6 @@ sqlite_constraints :: proc(s: ^Sqlite, table: string) -> (raw: string, out: []Na
 		c.help = "Match on what the statement returns, or make the table again with the key's `on conflict` left out, in a migration."
 	}
 	mark_covered(list[:], sqlite_ident(raw), "SQLite")
-	generated := make([dynamic]string, context.temp_allocator)
-	made := query_rows(s, fmt.tprintf("select name from pragma_table_xinfo(%s) where hidden in (2, 3)", quoted))
-	for next_row(made) do append(&generated, cell(made, 0))
-	mark_generated(list[:], generated[:])
 	// A foreign key's violation says nothing about which: there's no text to compare.
 	keys := query_rows(s, fmt.tprintf("select id, \"from\" from pragma_foreign_key_list(%s) order by id, seq", quoted))
 	last := -1

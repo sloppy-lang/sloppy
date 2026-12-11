@@ -87,7 +87,6 @@ Wherever the compiler can't be sure of the words, naming the constraint is an er
 - Two constraints a guard couldn't tell apart, such as two checks with the same name.
 - A key that's never the one reported, because a row that breaks it always breaks another that's certainly checked first: a key on some of its columns, or, on SQLite, a later index on an expression of them that's never NULL where they aren't.
 - On SQLite, a check behind an earlier one with the same expression, which is the one SQLite says, and a key with `on conflict ignore` or `on conflict replace`, which is never a violation. So is a key behind one with `on conflict ignore` that's checked first: a row that breaks both is left out, and the statement is `Ok`.
-- A key on generated columns only. A statement never writes one, so its type has no `UniqueViolation` for the key, though writing the columns they're made from breaks it; that comes as a `DbError` with the state `23505`.
 - On PostgreSQL, a name it numbers, as `users_age_check1`, because something had the plain one: a database can have more than its migrations make, so the number isn't certain. The same goes for a name that depends on something else the schema doesn't say, as a partitioned table's keys and a table made with `like ... including` do.
 - On PostgreSQL, an `initially deferred` key, whose violation comes at the commit, not from the statement.
 - On PostgreSQL, the keys of a table another table `inherits`, as what the inheritance does to them isn't followed. A table that inherits a check is named by the table it's inherited from, whose name it has.
@@ -108,11 +107,11 @@ Where that's certainly another key every time, naming the key is an error: `uniq
 Where it's some rows only, or which comes first can't be known, the name compiles, and `sloppy lint` reports `constraint-overlap`, naming the other key, unless the package names it too:
 
 - SQLite checks the indexes a table has from the newest, so `unique (a)` written before `unique (a, b)` is said only when `b` differs, and a later partial index on `(a)` is said before `unique (a, b)` for the rows it holds. An index on `nullif(email, 'x')` or `date(day)` is the same for fewer rows than its column, so the key on the column is said for the others.
-- PostgreSQL checks a table's keys in the order their indexes were made, which a restore from a dump or `reindex concurrently` changes, so of two keys whose columns overlap either can be said. A key that isn't `deferrable` is checked as each row is written, before one that is, once the statement's done; that much is certain.
+- PostgreSQL checks a table's keys in the order their indexes were made, which a restore from a dump or `reindex concurrently` changes, so of two keys where one has all the other's columns, either can be said. A key that isn't `deferrable` is checked as each row is written, before one that is, once the statement's done; that much is certain.
 
 The lint looks at every form, in a function, a constant or a test, and takes a package that names both keys anywhere as answering both, as a name kept in a constant or passed to a helper can end up in any guard. So it doesn't see one function with two statements on the table, each answering one key. Where the other key has no name a program can write, as `users_email_key1`, it says so, and the way to answer both is to match without comparing `constraint`. A guard that answers both, in the same `match`, is right whichever comes.
 
-Two keys with no column in common, as `unique (email)` and `unique (handle)`, are each said for a row that breaks that one only. A row that breaks both says whichever is checked first, and nothing reports it: that's every table with two keys. A guard that has to tell "both" from "one" can't do it by `constraint`, and asks the database again.
+Two keys where neither has all the other's columns, as `unique (email)` and `unique (handle)`, or `unique (a, b)` and `unique (a, c)`, are each said for a row that breaks that one only. A row that breaks both says whichever is checked first, and nothing reports it: that's every table with two keys. A guard that has to tell "both" from "one" can't do it by `constraint`, and asks the database again.
 
 ## What it doesn't do
 
@@ -121,5 +120,6 @@ Two keys with no column in common, as `unique (email)` and `unique (handle)`, ar
 - A violation says a name, not where it came from. One from a trigger's statement or a cascade, of a constraint called the same, is answered the same as the statement's own. That can be another table's constraint with the same name: on PostgreSQL of any kind, and on SQLite a check.
 - A foreign key is broken from the other side too: deleting a team that users refer to breaks `foreign key users (team)`, and the guard for it goes on the delete from `teams`.
 - An upsert's `on conflict ... do update` can break another key with a value the statement made, not one anybody sent. The guard for that key answers it as if they had.
+- A key on generated columns only is named as any other, and a statement that can break another key of the table, as one that writes its primary key, says it in a `UniqueViolation`. A statement that writes only the columns it's made from has no `UniqueViolation` in its type, so a guard on it is an error, and its violation is a `DbError` with the state `23505`. A function that returns the errors of both kinds of statement in one type gives the second's as that `DbError`, and its guard doesn't see it.
 
 In an editor, hover on one says its words on its database's engine, and go to definition goes to where the schema made the constraint. References on its table, on a column or on the rest of it find the forms that name the same, and completion offers each word as it's typed.
