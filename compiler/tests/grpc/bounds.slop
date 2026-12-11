@@ -2,13 +2,15 @@
 // request that doesn't stream is held to its one message and has the time a body of its size has, one that streams waits `readTimeout` for
 // each message unless its route raises `messageWait`, and over HTTP/1.1 has `streamTime` and `streamBytes` for all of it, a message nested
 // past the limit or 20,000 starts of a group are refused and the server answers the next call, and nothing a caller sent comes back in a
-// `grpc-message`. test.sh runs it under the sanitizers and in --release.
+// `grpc-message`, and many callers' messages together are held to the server's `maxBodiesHeld`. test.sh runs it under the sanitizers and in
+// --release.
+import std/env
 import std/fetch
 import std/fs
 import std/grpc
 import std/http
 import std/net
-import std/tasks { catchPanic }
+import std/tasks { Atom, catchPanic }
 import std/time { Now }
 
 pub let billing = grpc.service("cases/billing.proto")
@@ -21,13 +23,21 @@ fn Billing.getInvoice(self, request: billing.GetInvoiceRequest, call: grpc.Call)
 
 fn Billing.fail(self, request: billing.FailRequest, call: grpc.Call): Result<billing.Invoice, grpc.Failed | Error> { return Ok(billing.Invoice {}) }
 
-fn Billing.slow(self, request: billing.SlowRequest, call: grpc.Call): Result<billing.Invoice, grpc.Failed | Error> { return Ok(billing.Invoice {}) }
+// Holds its request for as long as it says, up to 2 s.
+fn Billing.slow(self, request: billing.SlowRequest, call: grpc.Call): Result<billing.Invoice, grpc.Failed | Error> {
+  sleep(Duration.millis(if request.ms > 2000 { 2000 } else { request.ms }))
+  return Ok(billing.Invoice {})
+}
 
 fn Billing.watch(self, request: billing.WatchRequest, out: grpc.Writer<billing.WatchReply>, call: grpc.Call): Result<void, grpc.Failed | Error> { return Ok() }
 
+// Counts the chunks, taking `n` less 1,000 milliseconds over each whose `n` is from 1,000 to 1,200.
 fn Billing.collect(self, requests: grpc.Requests<billing.Chunk>, call: grpc.Call): Result<billing.Summary, grpc.Failed | Error> {
   var count = 0
-  while let _ = try requests.next() { count += 1 }
+  while let chunk = try requests.next() {
+    count += 1
+    if chunk.n >= 1000 && chunk.n <= 1200 { sleep(Duration.millis(chunk.n - 1000)) }
+  }
   return Ok(billing.Summary { count })
 }
 
@@ -433,6 +443,151 @@ fn markerUnsaid(base: string): Result<void, Error | fetch.Failure> {
 }
 
 // With an argument, only that part: `held`, `waited`, `streams`, `totals`, `deep` or `marker`.
+// A hundred streams on one HTTP/2 connection, each sending only a prefix that says 2.7 MB is coming and then a byte every 2 s: they're counted for the bytes
+// they've sent and what their windows let them send, within the connection's `maxBuffered`, so a call of 2 MB on another connection and a POST of 100 KB are
+// both answered, where counting each message whole at its prefix let 500 bytes take the whole budget and turn both away.
+fn prefixesHeld(server: http.Server): Result<void, Error | fetch.Failure> {
+  let base = "http://127.0.0.1:${server.port}"
+  let prefix = bytesOf([0, 0, 40, 245, 140]) // 2,684,300
+  let liar = fetch.client(plain: fetch.http2(), timeout: Duration.seconds(30))
+  let lies = fetch.fromPieces(out => {
+    out.send(prefix)
+    for _ in 0..10 {
+      sleep(Duration.seconds(2))
+      out.send(bytesOf([0]))
+    }
+    return Ok()
+  })
+  var legit = ""
+  var posted = 0
+  var counted = 0
+  scope lying {
+    for _ in 0..100 { lying.spawn(() => { let _ = call(liar, base, "/billing.BillingService/GetInvoice", lies) }) }
+    sleep(Duration.millis(500))
+    counted = server.bodiesHeld()
+    // By another name for the host, as connections are pooled by it, so it's on a connection of its own.
+    legit = match call(fetch.client(plain: fetch.http2(), timeout: Duration.seconds(10)), "http://localhost:${server.port}", "/billing.BillingService/GetInvoice", invoiceRequestOf(2000000)) {
+      Ok(a) => a.status
+      Err(e) => "failed ${debug(e)}"
+    }
+    posted = (try fetch.client(timeout: Duration.seconds(10)).send("POST", "${base}/echo", body: Bytes.join([bytesOf([0]), "a".repeat(99999).toBytes()]))).status
+    lying.cancel()
+  }
+  // The connection's streams together, and the few bytes each has sent, which are counted as they wait.
+  let most = 16777216 + 65536
+  print("a hundred prefixes of 2.7 MB with nothing after them: ${if counted <= most { "about maxBuffered" } else { "${counted} bytes" }} counted, a call of 2 MB said ${legit}, and a POST of 100 KB had ${posted}")
+  assert counted <= most && legit == "0" && posted == 200
+  return settled(server)
+}
+
+// A SlowRequest that waits `ms` and is `size` bytes with its prefix, the rest being a field it hasn't got.
+fn slowRequestOf(ms: int, size: int): Bytes {
+  let w = MutBytes.empty()
+  w.push(8)
+  w.push((ms & 127) | 128)
+  w.push(ms >> 7)
+  let rest = size - 3 - 1 - 4 - 5
+  w.push(122) // field 15, bytes, with its length in four bytes
+  w.push((rest & 127) | 128)
+  w.push(((rest >> 7) & 127) | 128)
+  w.push(((rest >> 14) & 127) | 128)
+  w.push(rest >> 21)
+  for _ in 0..rest { w.push(0) }
+  return frame(w.freeze())
+}
+
+// A hundred callers at once, each with a message of 3 MB that its handler holds for 1.5 s, to a server whose `maxBodiesHeld` is 8 MiB, over
+// HTTP/2, HTTP/1.1, and as gRPC-Web: the messages are over `maxBody`, so they're read as they come, and they're counted while they're held,
+// so a few at a time are, and the rest are told Unavailable, in words that name no number. The peak grows by a few of them, where it grew by
+// all hundred, though some are turned away part way through, as each is counted for what it's sent. One that streams is counted a message at a
+// time, and once the calls are over nothing is counted.
+fn budgetHeld(server: http.Server): Result<void, Error | fetch.Failure> {
+  let budgeted = "http://127.0.0.1:${server.port}"
+  let body = slowRequestOf(1500, 3000000)
+  for (client, over, kind) in [
+    (fetch.client(plain: fetch.http2(), timeout: Duration.seconds(60)), "HTTP/2", "application/grpc"),
+    (fetch.client(timeout: Duration.seconds(60)), "HTTP/1.1", "application/grpc"),
+    (fetch.client(timeout: Duration.seconds(60)), "HTTP/1.1", "application/grpc-web"),
+  ] {
+    let before = peak()
+    let said: Channel<Answer> = Channel.bounded(100)
+    scope s {
+      for _ in 0..100 {
+        s.spawn(() => {
+          let answer = call(client, budgeted, "/billing.BillingService/Slow", body, kind: kind) ?? Answer { status: "failed", message: "" }
+          said.send(answer)
+        })
+      }
+    }
+    said.close()
+    var answered = 0
+    var held = 0
+    var other: List<string> = []
+    while let a = said.recv() {
+      if a.status == "0" {
+        answered += 1
+      } else if a.status == "14" && a.message == "the server holds as much of requests' bodies as it can for now" {
+        held += 1
+      } else {
+        other = other.add("${a.status} `${a.message}`")
+      }
+    }
+    let grew = peak() - before
+    print("100 messages of 3 MB at once as ${kind} over ${over}, with 8 MiB for bodies: ${answered} answered, ${held} Unavailable, ${other.length} otherwise ${other.take(3).join(", ")}; the peak grew by ${grew / 1024} MB")
+    assert answered >= 1 && answered + held == 100
+    // Under the sanitizers, memory freed and its shadow stay resident, so the peak is only held to this in --release, where test.sh says so.
+    if grew >= 102400 && env.get("BOUNDS_PEAKS") == Some("1") { return Err(Error("the peak grew by ${grew} kB, where 8 MiB was all bodies could hold")) }
+    try settled(server)
+  }
+  // A request that streams is counted a message at a time: 24 MB in messages of 2 MB, more than the budget, all get through, to a handler that takes 100 ms
+  // over each, so the next is always there before it asks, where what was counted grew by a message each time.
+  let w = MutBytes.empty()
+  w.push(8) // n, 1,100, for 100 ms
+  w.push(204)
+  w.push(8)
+  w.push(122) // field 15, which Chunk hasn't got, of 2 MB less its key and length and n
+  let rest = 2000000 - 8
+  w.push((rest & 127) | 128)
+  w.push(((rest >> 7) & 127) | 128)
+  w.push(rest >> 14)
+  for _ in 0..rest { w.push(0) }
+  let one = frame(w.freeze())
+  let streamed = fetch.fromPieces(out => {
+    for _ in 0..12 { out.send(one) }
+    return Ok()
+  })
+  let most = Atom.new(0)
+  let sent = Atom.new(false)
+  var collected: Result<fetch.Response, fetch.Failure> = Err(fetch.BadRequest { why: "not sent" })
+  scope watching {
+    watching.spawn(() => {
+      while !sent.get() {
+        let now = server.bodiesHeld()
+        most.update(was => if now > was { now } else { was })
+        sleep(Duration.millis(5))
+      }
+    })
+    collected = fetch.client(plain: fetch.http2(), timeout: Duration.seconds(30)).send("POST", "${budgeted}/billing.BillingService/Collect", body: streamed, headers: [("content-type", "application/grpc"), ("te", "trailers")])
+    sent.set(true)
+  }
+  let answer = try collected
+  let summary = billing.Summary.decode(answer.bytes.slice(5)) else { return Err(Error("no summary: ${answerOf(answer).status} `${answerOf(answer).message}`")) }
+  print("12 messages of 2 MB to Collect over HTTP/2, 100 ms each, with 8 MiB for bodies: ${summary.count} read, and ${if most.get() < 6000000 { "no more than 6 MB" } else { "${most.get()} bytes" }} counted at once")
+  assert summary.count == 12 && most.get() < 6000000
+  return settled(server)
+}
+
+// Once its calls are over, a server holds no bodies.
+fn settled(server: http.Server): Result<void, Error> {
+  var waited = 0
+  while server.bodiesHeld() != 0 && waited < 2000 {
+    sleep(Duration.millis(20))
+    waited += 20
+  }
+  if server.bodiesHeld() != 0 { return Err(Error("${server.bodiesHeld()} bytes of bodies are still counted with no calls")) }
+  return Ok()
+}
+
 fn main(args: List<string>): Result<void, Error | grpc.Failed | fetch.Failure> {
   let only = args.get(0)
   let part = (name: string) => only == None || only == Some(name)
@@ -444,9 +599,20 @@ fn main(args: List<string>): Result<void, Error | grpc.Failed | fetch.Failure> {
   let patient = http.app()
     .withLimits(http.defaultLimits() with { readTimeout: Duration.seconds(1) })
     .grpcWeb(billing.serveBillingService(Billing {}), messageWait: Duration.seconds(6), streamTime: Duration.seconds(2), streamBytes: 1048576)
+  let budgeted = http.app()
+    .withLimits(http.defaultLimits() with { maxBodiesHeld: 8388608 })
+    .grpcWeb(billing.serveBillingService(Billing {}))
   scope s {
     let server = try app.http2().start(s, "127.0.0.1", 0)
     let raised = try patient.http2().start(s, "127.0.0.1", 0)
+    if part("budget") {
+      let held = try budgeted.http2().start(s, "127.0.0.1", 0)
+      try budgetHeld(held)
+      held.stop()
+      let plain = try http.app().post("/echo", req => "${req.bytes.length}").grpcWeb(billing.serveBillingService(Billing {})).http2().start(s, "127.0.0.1", 0)
+      try prefixesHeld(plain)
+      plain.stop()
+    }
     let base = "http://127.0.0.1:${server.port}"
     if part("held") { try heldToOne(base) }
     if part("waited") { try waitedForAsLong(base, server.port, s) }

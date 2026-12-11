@@ -496,6 +496,15 @@ pub fn Replies.next(self): Result<T?, E | Failed> {
       if left >= need {
         let message = a.held.slice(at + 5, to: at + need)
         a.at = at + need
+        // A large message's bytes go now, not with the next message's: what's after it, at most the piece it ended in, is kept by itself. Otherwise a
+        // stream whose next message hadn't all come held its last one too, uncounted, as long as it took.
+        if a.at == a.held.length {
+          a.held = Bytes("")
+          a.at = 0
+        } else if need >= 65536 {
+          a.held = a.held.slice(a.at)
+          a.at = 0
+        }
         return match self.read(message) {
           Ok(value) => Ok(Some(value))
           Err(wrong) => Err(self.failed(.Internal, "the reply couldn't be read: ${wrong.why}"))
@@ -781,6 +790,14 @@ pub fn Requests.next(self): Result<T?, Failed> {
       if left >= need {
         let message = a.held.slice(at + 5, to: at + need)
         a.at = at + need
+        // As for `Replies`: a large message's bytes go now, not with the next message's, which may be slow to come, while only it is counted.
+        if a.at == a.held.length {
+          a.held = Bytes("")
+          a.at = 0
+        } else if need >= 65536 {
+          a.held = a.held.slice(a.at)
+          a.at = 0
+        }
         return match self.read(message) {
           Ok(value) => Ok(Some(value))
           Err(_) => Err(Failed { status: .Internal, message: "a request's message couldn't be read" })

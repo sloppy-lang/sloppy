@@ -169,6 +169,9 @@ SlString *sl_http_upload_problem(int64_t status, SlString *code, SlString *limit
 HttpMultipart *sl_http_in_open(int64_t stream, int64_t serial, SlString *body, int64_t max_total, int64_t wait_ms);
 SlString *sl_http_in_read(HttpMultipart *m, int64_t most); /* what's arrived, up to `most`, or nothing at the end or on a failure. Parks */
 void sl_http_in_end(HttpMultipart *m);
+SlString *sl_http_in_take(HttpMultipart *m, int64_t most); /* `sl_http_in_read` for gRPC, counted in `maxBodiesHeld` */
+void sl_http_in_done(HttpMultipart *m); /* `sl_http_in_end` for gRPC, with what it counted let go */
+bool sl_http_in_held_back(HttpMultipart *m); /* whether a piece was refused for `maxBodiesHeld` */
 bool sl_http_answering_h2(int64_t serial);
 void sl_http_in_pace(HttpMultipart *m, int64_t size, bool once, int64_t gap_ms, int64_t other_ms); /* how long what's still to come of a gRPC request has */
 
@@ -329,6 +332,11 @@ typedef struct HttpH2Ops {
     void (*stream_end)(HttpConn *c, bool finished);
     /* More of a body left for its route, after what's in `buf`, of which all there's been can be `most`. At its end, `large` is what's left of it. */
     Filled (*fill)(HttpConn *c, uint64_t deadline, int64_t most);
+    /* For gRPC's count of what it holds: what the stream's window lets its client send now, and of `want` counted ahead of what's arrived for the stream,
+     * where it had `had`, what's granted in its connection's count: all of it while that's within the connection's `maxBuffered`, or the stream is the only
+     * one counting, and otherwise what fits. */
+    int64_t (*window)(HttpConn *c);
+    int64_t (*reserve)(HttpConn *c, int64_t want, int64_t had);
 } HttpH2Ops;
 extern const HttpH2Ops *http_h2_ops;
 

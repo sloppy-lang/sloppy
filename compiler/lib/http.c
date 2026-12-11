@@ -2951,6 +2951,7 @@ bool sl_http_large_has(int64_t routes, SlString *method, SlString *pattern) {
 
 /* What it says, each as an array of its own: a string literal stays in a program whether or not anything that uses it does, and an array doesn't. */
 static const char MP_OVER[] = "the request it came with is over";
+static const char MP_HELD_BACK[] = "the server holds as much of requests' bodies as it can for now";
 static const char MP_NO_MEMORY[] = "there's no memory to read it into";
 static const char MP_CANCELLED[] = "the request was cancelled";
 static const char MP_CLIENT_WENT[] = "the client went away before it had sent all of it";
@@ -3018,6 +3019,13 @@ struct HttpMultipart {
     bool raw;
     int64_t wait_ms;
     bool paced, paced_long; /* for gRPC: what `sl_http_in_pace` has been told of a request that doesn't stream */
+    /* For gRPC, which `sl_http_in_pace` says this is: what's been given out of a body still on its connection and is held; the size of the message it's
+     * in, with its prefix, once that's known; what's counted in its server's `maxBodiesHeld` for them, as `counted` says, and of that, what's counted
+     * ahead of what's arrived, in its HTTP/2 connection's count too; the server's number and the connection, which for HTTP/2 is its stream's; and whether
+     * it was refused for that. */
+    bool counts, held_back, kept_h2;
+    int64_t given, whole, kept, ahead, kept_id;
+    HttpConn *kept_c;
 };
 
 static int mp_fail(HttpMultipart *m, int kind, int limit, int64_t most, const char *why) {
@@ -3629,14 +3637,80 @@ HttpMultipart *sl_http_in_open(int64_t stream, int64_t serial, SlString *body, i
     return m;
 }
 
-/* What's arrived, up to `most`, waiting for some if nothing has: "" at the end, or once it's failed, which `sl_http_mp_failed` says. */
-SlString *sl_http_in_read(HttpMultipart *m, int64_t most) {
+/*
+ * What gRPC holds of a request's body once it's been given out, which is otherwise uncounted for a body read as it comes, still on its connection when its
+ * handler starts: the message it's putting together, or for a request read whole over HTTP/1.1, all of it. It goes in the budget beside what `hold` counts,
+ * `now` being all this reader would hold, and is refused as `hold` refuses, unless all that's held is this request's.
+ *
+ * Over HTTP/2, `now` is more than what's arrived by what the stream's window can still bring, and that part is only granted as far as there's room for it: in
+ * the connection's own count, up to its `maxBuffered`, and in the server's, up to a quarter of `maxBodiesHeld`. What isn't granted isn't counted, and nothing
+ * is refused for it, so one connection's calls are answered as they were before any of this was counted, and a client that says it will send large messages
+ * and doesn't, on however many connections, holds a quarter of the budget at most. What's arrived is all that's held against the rest, so that's all a call is
+ * refused for. A body read whole is counted by `hold` already, from its first byte to the end of its request.
+ */
+/* Of each server's `held`, what gRPC counts ahead of what's arrived, from its streams' windows, which is held to a quarter of `max_held`. Apart from `Bound`, so
+ * a server without gRPC is as it was; only the pages used cost anything. */
+static _Atomic int64_t bound_ahead[MOST_BOUND];
+
+static bool keep(HttpMultipart *m, int64_t now) {
+    Bound *first = &bound_first[m->kept_id];
+    _Atomic int64_t *const all_ahead = &bound_ahead[m->kept_id];
+    if (m->kept_h2) {
+        int64_t ahead = now > m->given ? now - m->given : 0;
+        if (ahead > m->ahead) {
+            const int64_t room = first->max_held / 4 - (atomic_load_explicit(all_ahead, memory_order_relaxed) - m->ahead);
+            if (ahead > room) ahead = room > m->ahead ? room : m->ahead;
+        }
+        ahead = http_h2_ops->reserve(m->kept_c, ahead, m->ahead);
+        atomic_fetch_add_explicit(all_ahead, ahead - m->ahead, memory_order_relaxed);
+        m->ahead = ahead;
+        now = (now > m->given ? m->given : now) + ahead;
+    }
+    const int64_t more = now - m->kept;
+    const int64_t all = atomic_fetch_add_explicit(&first->held, more, memory_order_relaxed) + more;
+    const int64_t arrived = all - atomic_load_explicit(all_ahead, memory_order_relaxed);
+    m->kept = now;
+    return more <= 0 || arrived <= first->max_held || all == now + (m->c ? m->c->held : 0);
+}
+
+/* What's counted for what's given out, and for a message whose size is known, what more of it can arrive before it's read: over HTTP/2, what the stream's
+ * window lets the client send. Over HTTP/1.1 nothing more is, as nothing arrives but what's read into the connection's buffer, which `hold` counts while it
+ * waits. So a prefix that says a message is large, with nothing after it, holds no more than the bytes that came, and a window, where setting all of it aside
+ * let a hundred prefixes of a few bytes each take the whole budget. */
+static int64_t counted(const HttpMultipart *m) {
+    if (m->whole <= m->given) return m->given;
+    const int64_t can = m->kept_h2 ? http_h2_ops->window(m->kept_c) : 0;
+    return m->whole - m->given < can ? m->whole : m->given + can;
+}
+
+/* `counted`, kept: false, having failed the reader, if the budget hasn't room for it. */
+static bool recount(HttpMultipart *m) {
+    const int64_t was = m->kept;
+    if (keep(m, counted(m))) return true;
+    (void)keep(m, was);
+    m->held_back = true;
+    mp_fail(m, MP_CUT_SHORT, 0, 0, MP_HELD_BACK);
+    return false;
+}
+
+static void unkeep(HttpMultipart *m) {
+    m->given = m->whole = 0;
+    if (m->kept) (void)keep(m, 0);
+}
+
+/* What's arrived, up to `most`, waiting for some if nothing has: "" at the end, or once it's failed, which `sl_http_mp_failed` says. For gRPC, `counts`,
+ * what's given out is counted, once `sl_http_in_pace` has been told, and refused if there's no room for it. */
+__attribute__((always_inline)) static inline SlString *in_read(HttpMultipart *m, int64_t most, bool counts) {
     for (;;) {
         if (m->state == MP_DONE || !mp_alive(m)) return &EMPTY;
         size_t have;
         const char *d = mp_data(m, &have);
         if (have > 0) {
             if (have > (size_t)most) have = (size_t)most;
+            if (counts && m->counts && m->c) {
+                m->given += (int64_t)have;
+                if (!recount(m)) return &EMPTY;
+            }
             SlString *piece = sl_string_copy(d, (int64_t)have);
             mp_used(m, have);
             return piece;
@@ -3652,11 +3726,24 @@ SlString *sl_http_in_read(HttpMultipart *m, int64_t most) {
     }
 }
 
+SlString *sl_http_in_read(HttpMultipart *m, int64_t most) { return in_read(m, most, false); }
+
+SlString *sl_http_in_take(HttpMultipart *m, int64_t most) { return in_read(m, most, true); }
+
 /* Its handler has returned, and the request may be over: nothing more is read. */
 void sl_http_in_end(HttpMultipart *m) {
     if (m->c) mp_fail(m, MP_CUT_SHORT, 0, 0, MP_OVER);
     m->c = NULL;
 }
+
+/* `sl_http_in_end` for gRPC's reader, whose call is over, so nothing it gave out is held: let go of while its stream is still there to be told. */
+void sl_http_in_done(HttpMultipart *m) {
+    unkeep(m);
+    sl_http_in_end(m);
+}
+
+/* Whether a piece was refused as the server holds as much of requests' bodies as `maxBodiesHeld` lets it. */
+bool sl_http_in_held_back(HttpMultipart *m) { return m->held_back; }
 
 bool sl_http_answering_h2(int64_t serial) {
     HttpConn *c = answering(serial);
@@ -3672,6 +3759,30 @@ bool sl_http_answering_h2(int64_t serial) {
 void sl_http_in_pace(HttpMultipart *m, int64_t size, bool once, int64_t gap_ms, int64_t other_ms) {
     HttpConn *c = m->c;
     if (!c) return;
+    /* What it gives out from here on is counted, until the request ends, or for one that streams, until it waits again, when all it gave before is messages
+     * handed over, and the one it's in is counted from here as a whole. So a stream is counted a message at a time however its messages come. */
+    if (!m->counts) {
+        m->counts = true;
+        m->kept_id = c->id;
+        m->kept_c = c;
+        m->kept_h2 = c->h2s != NULL;
+    }
+    if (!once && size >= -1) unkeep(m);
+    if (size >= 0) {
+        /* A message that couldn't all be held now, beside what others have arrived, is turned away at its prefix, before any more of it is sent, as most
+         * callers of a burst then are. Only what can arrive is counted, as `counted` says. */
+        Bound *first = &bound_first[m->kept_id];
+        const int64_t all = atomic_load_explicit(&first->held, memory_order_relaxed) - atomic_load_explicit(&bound_ahead[m->kept_id], memory_order_relaxed) -
+                            (m->kept - m->ahead) + 5 + size;
+        m->whole = 5 + size;
+        if ((all > first->max_held && all != 5 + size + c->held) || !recount(m)) {
+            if (!m->held_back) {
+                m->held_back = true;
+                mp_fail(m, MP_CUT_SHORT, 0, 0, MP_HELD_BACK);
+            }
+            return;
+        }
+    }
     const int64_t read = c->read_timeout_ms;
     const int64_t gap = gap_ms > 0 ? gap_ms : read;
     const bool longer = size >= 0 && size > c->max_body - 5;

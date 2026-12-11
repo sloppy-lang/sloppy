@@ -113,15 +113,15 @@ fn App.grpcMethod(self, path: string, method: grpcWire.Method, bounds: GrpcBound
     let call = grpcWire.Call.new(grpcMetadata(request), left: left, maxMessage: bounds.maxMessage)
     let streams = sl_http_answering_h2(request.connection)
     let limits = bounds.limits(once, streams, text: false)
-    // Over HTTP/1.1, where a client sends all of its body before it reads, the body is read to its end first, as for `duplex`.
-    let whole = if streams { request.bytes } else {
-      let first = incomingOf(0, request, limits)
-      defer sl_http_in_end(first.reader)
-      match grpcWhole(first, bounds, once) {
-        Ok(all) => all
-        Err(.Refused(failed)) => { return grpcAnswer(call.$ending(Some(failed))) }
-        Err(.Unread(why)) => { return why.response() }
-      }
+    if streams { return runGrpc(request, streams, call, method, limits, bounds) ?? grpcAnswer([]) }
+    // Over HTTP/1.1, where a client sends all of its body before it reads, the body is read to its end first, as for `duplex`. Its reader
+    // ends with the call, as what it read is held, and counted, until then.
+    let first = incomingOf(0, request, limits)
+    defer sl_http_in_done(first.reader)
+    let whole = match grpcWhole(first, bounds, once) {
+      Ok(all) => all
+      Err(.Refused(failed)) => { return grpcAnswer(call.$ending(Some(failed))) }
+      Err(.Unread(why)) => { return why.response() }
     }
     return runGrpc(request with { bytes: whole }, streams, call, method, limits, bounds) ?? grpcAnswer([])
   }
@@ -178,9 +178,22 @@ let grpcOverstreamed = grpcWire.Failed {
 // The most a message can be, which is `maxMessage` up to what a prefix's four bytes can say.
 fn grpcMost(maxMessage: int): int { return if maxMessage > 4294967295 { 4294967295 } else { maxMessage } }
 
+// `Incoming.read` for gRPC, whose message is held once it's read and counted in `maxBodiesHeld` until it's handed over.
+fn grpcRead(body: Incoming): Result<Bytes?, ReceiveError> {
+  let piece = sl_http_in_take(body.reader, 65536)
+  if !piece.isEmpty() { return Ok(Some(piece)) }
+  if let why = body.failure() { return Err(why) }
+  return Ok(None)
+}
+
+// What a call ends with when the server holds as much of requests' bodies as `maxBodiesHeld` lets it, as an HTTP request is answered 503
+// then, which a gRPC client takes for Unavailable too.
+let grpcHeldBack = grpcWire.Failed { status: .Unavailable, message: "the server holds as much of requests' bodies as it can for now" }
+
 // What a body that couldn't be read ends the call with. Only a request that doesn't stream has a total, so one over it is longer than one
 // message.
-fn grpcUnread(why: ReceiveError, maxMessage: int): grpcWire.Failed {
+fn grpcUnread(why: ReceiveError, maxMessage: int, reader: HttpMultipart): grpcWire.Failed {
+  if sl_http_in_held_back(reader) { return grpcHeldBack }
   return match why {
     .CutShort { detail } => grpcWire.Failed { status: .Cancelled, message: "the request was cut short: ${detail}" }
     .TooLarge { .. } => grpcWire.$overlong(maxMessage)
@@ -190,7 +203,8 @@ fn grpcUnread(why: ReceiveError, maxMessage: int): grpcWire.Failed {
 
 // Why a body over HTTP/1.1 wasn't read: as a gRPC status, but for one cut short, which is HTTP's answer, as the client has gone or sent what
 // isn't HTTP.
-fn grpcNotWhole(why: ReceiveError, bounds: GrpcBounds, once: bool): GrpcUnread {
+fn grpcNotWhole(why: ReceiveError, bounds: GrpcBounds, once: bool, reader: HttpMultipart): GrpcUnread {
+  if sl_http_in_held_back(reader) { return .Refused(grpcHeldBack) }
   return match why {
     .CutShort { .. } => .Unread(why)
     .TooLarge { .. } => .Refused(if once { grpcWire.$overlong(bounds.maxMessage) } else { grpcOverstreamed })
@@ -226,10 +240,10 @@ fn grpcWhole(body: Incoming, bounds: GrpcBounds, once: bool): Result<Bytes, Grpc
   let all = MutBytes.empty()
   var next = 0 // where the next message's prefix starts
   while true {
-    let piece = match body.read() {
+    let piece = match grpcRead(body) {
       Ok(Some(piece)) => piece
       Ok(None) => break
-      Err(why) => return Err(grpcNotWhole(why, bounds, once))
+      Err(why) => return Err(grpcNotWhole(why, bounds, once, body.reader))
     }
     all.pushAll(piece)
     try grpcSeen(all, next, bounds, once, body.reader)
@@ -258,10 +272,10 @@ fn runGrpc(request: Request, streams: bool, call: grpcWire.Call, method: grpcWir
     s.spawn(() => {
       defer sl_http_stream_hang_up(conn)
       let body = incomingOf(if streams { conn } else { 0 }, request, limits)
-      defer sl_http_in_end(body.reader)
-      let take: mutable fn(): Result<Bytes?, grpcWire.Failed> = () => match body.read() {
+      defer sl_http_in_done(body.reader)
+      let take: mutable fn(): Result<Bytes?, grpcWire.Failed> = () => match grpcRead(body) {
         Ok(piece) => Ok(piece)
-        Err(why) => Err(grpcUnread(why, bounds.maxMessage))
+        Err(why) => Err(grpcUnread(why, bounds.maxMessage, body.reader))
       }
       let put: fn(Bytes) = message => {
         if sl_http_stream_unsent(conn) {
@@ -329,15 +343,14 @@ fn App.grpcWebMethod(self, path: string, method: grpcWire.Method, bounds: GrpcBo
     let limits = bounds.limits(once, streams, text)
     let left = if let raw = request.header("grpc-timeout") { grpcWire.$timeout(raw.trim(ascii: true)) } else { None }
     let call = grpcWire.Call.new(grpcMetadata(request).filter(line => line[0] != "x-grpc-web"), left: left, maxMessage: bounds.maxMessage)
-    // Over HTTP/1.1 the body is read to its end first, as for `grpc`, and out of base64 as it comes.
-    let whole = if streams { request.bytes } else {
-      let first = incomingOf(0, request, limits)
-      defer sl_http_in_end(first.reader)
-      match grpcWebWhole(first, bounds, once, text) {
-        Ok(all) => all
-        Err(.Refused(failed)) => { return grpcWebHead(kind, call.$ending(Some(failed))) }
-        Err(.Unread(why)) => { return why.response() }
-      }
+    if streams { return runGrpcWeb(request, kind, cors, streams, call, method, limits, bounds) ?? grpcWebHead(kind, []) }
+    // Over HTTP/1.1 the body is read to its end first, as for `grpc`, and out of base64 as it comes, and its reader ends with the call.
+    let first = incomingOf(0, request, limits)
+    defer sl_http_in_done(first.reader)
+    let whole = match grpcWebWhole(first, bounds, once, text) {
+      Ok(all) => all
+      Err(.Refused(failed)) => { return grpcWebHead(kind, call.$ending(Some(failed))) }
+      Err(.Unread(why)) => { return why.response() }
     }
     return runGrpcWeb(request with { bytes: whole }, kind, cors, streams, call, method, limits, bounds) ?? grpcWebHead(kind, [])
   }
@@ -352,10 +365,10 @@ fn grpcWebWhole(body: Incoming, bounds: GrpcBounds, once: bool, text: bool): Res
   let unbased = Unbased { held: Bytes("") }
   var next = 0
   while true {
-    let piece = match body.read() {
+    let piece = match grpcRead(body) {
       Ok(Some(piece)) => piece
       Ok(None) => break
-      Err(why) => return Err(grpcNotWhole(why, bounds, once))
+      Err(why) => return Err(grpcNotWhole(why, bounds, once, body.reader))
     }
     if !text {
       all.pushAll(piece)
@@ -435,15 +448,15 @@ fn runGrpcWeb(request: Request, kind: string, cors: Cors?, streams: bool, call: 
     s.spawn(() => {
       defer sl_http_stream_hang_up(conn)
       let body = incomingOf(if streams { conn } else { 0 }, request, limits)
-      defer sl_http_in_end(body.reader)
+      defer sl_http_in_done(body.reader)
       // Over HTTP/1.1 the body was read out of base64 already.
       let unbase = text && streams
       let unbased = Unbased { held: Bytes("") }
       let take: mutable fn(): Result<Bytes?, grpcWire.Failed> = () => {
-        let piece = match body.read() {
+        let piece = match grpcRead(body) {
           Ok(Some(piece)) => piece
           Ok(None) => return if unbase && !unbased.held.isEmpty() { Ok(Some(try unbased.end())) } else { Ok(None) }
-          Err(why) => return Err(grpcUnread(why, bounds.maxMessage))
+          Err(why) => return Err(grpcUnread(why, bounds.maxMessage, body.reader))
         }
         return if unbase { Ok(Some(try unbased.take(piece))) } else { Ok(Some(piece)) }
       }

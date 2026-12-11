@@ -215,11 +215,16 @@ pub type Limits = { // what a server enforces; sizes are in bytes
   stopDelay: Duration = Duration.seconds(0), // once the program is asked to stop, how long it still takes connections, with readiness failing, for a load balancer to notice
   // The bytes of request body all of its requests can hold at once, counted as they arrive, over every connection and worker. A request that would take it past
   // this gets a 503 and the rest of its body isn't read, as with one over `maxBody`, unless it's the only one holding any, so one body of `maxBody` always gets
-  // through. A body read whole counts until its handler is done, and over HTTP/1.1 one of 4 KiB or less isn't counted. One read as it comes, as by `upload`,
-  // `receive` or a gRPC request over `maxBody`, counts only what's waiting to be read. `Server.bodiesHeld` returns what's held now.
-  // It counts bytes of body, not of memory, which is more: a body read whole is where it arrived and in the request's `bytes`, so about twice this, a little
-  // more over HTTP/2. A gRPC request is decoded into its message as well, about three times this over HTTP/2 and four over HTTP/1.1, and one over `maxBody` is
-  // held whole to be decoded once it's been read, which isn't counted. WebSocket messages aren't counted.
+  // through. A body read whole counts until its handler is done, and over HTTP/1.1 one of 4 KiB or less isn't counted. One read as it comes, as by `upload`
+  // or `receive`, counts only what's waiting to be read. A gRPC body read as it comes, as one past what's read with its head is, counts what's been read of the
+  // message it's in, and over HTTP/2 what more of it its stream's window lets its client send, until its call is over, or for a request that streams, until
+  // the next message is waited for, so a stream counts, and holds, a message at a time. What's counted from windows, ahead of what's arrived, is only as much
+  // as there's room for, up to a connection's `maxBuffered` and a quarter of this between all of them, and never turns a call away, so `bodiesHeld` can be up to
+  // a quarter over this. Against the rest, what's arrived is all that's held: a message that couldn't all be held beside it is turned away when its size
+  // comes, and a call that would take it past this ends Unavailable. `Server.bodiesHeld` returns what's held now. It counts bytes of body, not of memory, which
+  // is more: a body read whole is where it arrived and in the request's `bytes`, so
+  // about twice this, a little more over HTTP/2. A gRPC request is decoded into its message as well, about three times this over HTTP/2 and four over
+  // HTTP/1.1 for one within `maxBody`, and about twice for one over it. WebSocket messages aren't counted.
   maxBodiesHeld: int = 268435456,
 }
 
@@ -727,7 +732,8 @@ pub opaque type Http2 = { app: App, maxStreams: int, maxBuffered: int }
 // `maxStreams` is how many streams a connection can have open at once; more are refused, and a client tries them again. `maxBuffered` is how much of their bodies
 // all of one connection's streams can hold together, each read whole for its handler and held until it returns. A request whose body would take that past it is
 // answered with a 503 and its stream reset, unless it's the only one holding any, so one body of `maxBody` always fits. What waits for a handler that reads its
-// body as it comes is held back by the stream's window instead, 256 KiB at most.
+// body as it comes is held back by the stream's window instead, 256 KiB at most. What gRPC's calls count in `maxBodiesHeld` from their windows, ahead of what's
+// arrived, is held to it too: once it's reached, they count no more ahead, which turns no call away.
 pub fn App.http2(self, maxStreams: int = 100, maxBuffered: int = 16777216): Http2 {
   if maxStreams < 1 { panic("`maxStreams` has to be at least 1, but this is ${maxStreams}") }
   if maxBuffered < 0 { panic("`maxBuffered` can't be negative, but this is ${maxBuffered}") }
@@ -3439,6 +3445,9 @@ extern "http.h" checked {
   fn sl_http_in_open(stream: int, serial: int, body: Bytes, maxTotal: int, waitMs: int): HttpMultipart
   fn sl_http_in_read(reader: HttpMultipart, most: int): Bytes
   fn sl_http_in_end(reader: HttpMultipart)
+  fn sl_http_in_take(reader: HttpMultipart, most: int): Bytes
+  fn sl_http_in_done(reader: HttpMultipart)
+  fn sl_http_in_held_back(reader: HttpMultipart): bool
   fn sl_http_answering_h2(serial: int): bool
 }
 

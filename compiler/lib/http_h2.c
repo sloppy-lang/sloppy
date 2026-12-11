@@ -102,6 +102,7 @@ struct H2Conn {
     int live; /* on the list */
     int running; /* handed out, with a task that hasn't finished */
     int64_t held, max_held; /* bodies read whole for their handlers, all of its streams' together, and how much that can be */
+    int64_t reserved; /* what gRPC counts ahead of what's arrived of bodies read as they come, all of its streams' together, which can be `max_held` too */
     uint32_t max_streams, last_id, goaway_id;
     H2Settings peer;
     bool peer_seen, acked, preface;
@@ -1676,7 +1677,20 @@ static Filled stream_fill(HttpConn *c, uint64_t deadline, int64_t most) {
     }
 }
 
-static const HttpH2Ops OPS = {stream_open, stream_write, stream_wait, stream_hang_up, stream_end, stream_fill};
+static int64_t stream_window(HttpConn *c) {
+    const H2Stream *s = c->h2s;
+    return s->ended || s->reset || s->recv_window < 0 ? 0 : s->recv_window;
+}
+
+static int64_t stream_reserve(HttpConn *c, int64_t want, int64_t had) {
+    H2Conn *h = ((H2Stream *)c->h2s)->h;
+    const int64_t others = h->reserved - had;
+    if (want > had && others > 0 && others + want > h->max_held) want = h->max_held - others > had ? h->max_held - others : had;
+    h->reserved = others + want;
+    return want;
+}
+
+static const HttpH2Ops OPS = {stream_open, stream_write, stream_wait, stream_hang_up, stream_end, stream_fill, stream_window, stream_reserve};
 
 /* Set before `main`, as every thread reads it, and only a program that serves HTTP/2 has this file. */
 __attribute__((constructor)) static void h2_can_be_served(void) { http_h2_ops = &OPS; }
