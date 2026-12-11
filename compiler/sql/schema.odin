@@ -1192,6 +1192,8 @@ rename :: proc(cat: ^Catalog, body: json.Value, errors: ^[dynamic]Error) {
 		if r == nil do return
 		old_name := text_of(body, "subname")
 		if column := find_column(r, old_name); column != nil do column.name = new_name
+		// What a generated column's expression reads.
+		for column in r.columns do for &name in column.generated_reads do if name == old_name do name = new_name
 		for &name in r.indexed do if name == old_name do name = new_name
 		for &name in r.expression_indexed do if name == old_name do name = new_name
 		for fk in r.foreign_keys {

@@ -568,3 +568,25 @@ a_strict_tables_any_keeps_what_its_given :: proc(t: ^testing.T) {
 	for c in list do if c.text == "g23.a" do testing.expectf(t, c.covered_by == "index 'g23_e'", "%s: %q", c.text, c.doubt)
 	testing.expect_value(t, sqlite_says(t, schema, {"insert into g23 (a) values (1)", "insert into g23 (a) values (1.0)"}), "UNIQUE constraint failed: index 'g23_e'")
 }
+
+// What a generated column reads is followed through `rename column` (N1), on PostgreSQL in the catalog and on SQLite in what it reads back:
+// the key on the column renamed is still behind the generated key, and a new column with the old name has nothing to do with it. And
+// through a table's rename.
+@(test)
+a_generated_column_reads_a_renamed_column_by_its_new_name :: proc(t: ^testing.T) {
+	made :: "create table u (id int primary key, email text not null, el text generated always as (lower(email)) stored unique, unique (email) deferrable);"
+	names := pg_named(t, made + " alter table u rename column email to mail;", "u")
+	testing.expect_value(t, names["u_email_key"].covered_by, "u_el_key")
+	names = pg_named(t, made + " alter table u rename column email to mail; alter table u add column email text constraint u_new unique deferrable;", "u")
+	expect_doubt(t, names, "u_new", false)
+	testing.expect_value(t, overlapped(names, "u_new"), "")
+	names = pg_named(t, made + " alter table u rename to v;", "v")
+	testing.expect_value(t, names["u_email_key"].covered_by, "u_el_key")
+	lite :: "create table u (id integer primary key, email text not null unique, el text generated always as (lower(email)) stored unique);"
+	_, list := sqlite_named(t, lite + " alter table u rename column email to mail;", "u")
+	for c in list do if c.text == "u.mail" do testing.expectf(t, c.covered_by == "u.el", "%s: %q", c.text, c.doubt)
+	_, list = sqlite_named(t, lite + " alter table u rename column email to mail; alter table u add column email text;", "u")
+	for c in list do if c.text == "u.mail" do testing.expectf(t, c.covered_by == "u.el", "%s: %q", c.text, c.doubt)
+	_, list = sqlite_named(t, lite + " alter table u rename to v;", "v")
+	for c in list do if c.text == "v.email" do testing.expectf(t, c.covered_by == "v.el", "%s: %q", c.text, c.doubt)
+}
