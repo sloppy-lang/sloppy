@@ -750,6 +750,32 @@ create table priced (id int primary key, plain money_t, checked money_d not null
 	testing.expectf(t, len(result.errors) == 1 && strings.contains(result.errors[0].message, "has no field named `note`"), "%v", result.errors)
 }
 
+// How many characters a column holds, as `sloppy check` asks when a `column` line binds it to a type with a rule: a `varchar(n)` or `char(n)`'s n as
+// the schema has it after every migration, through domains, and nothing for `varchar`, `text` or `bpchar` written as they are, which hold any length.
+@(test)
+a_columns_length_is_kept_through_migrations :: proc(t: ^testing.T) {
+	cat := load_builtin(.Postgres)
+	errors := apply_schema(cat, `
+		create domain five as varchar(5);
+		create domain also_five as five;
+		create table people (id int primary key, a varchar(50), b char(3), c char, d bpchar, e varchar, f text, g also_five, h varchar(10), i varchar(10), j character varying(7));
+		alter table people alter column a type varchar(200);
+		alter table people alter column h type text;
+		alter table people rename column i to renamed;
+		alter table people add column k varchar(4);
+	`)
+	testing.expectf(t, len(errors) == 0, "%v", errors)
+	people := cat.relations["public.people"]
+	for want in ([]struct {
+		column: string,
+		length: int,
+	}{{"a", 200}, {"b", 3}, {"c", 1}, {"d", 0}, {"e", 0}, {"f", 0}, {"g", 5}, {"h", 0}, {"renamed", 10}, {"j", 7}, {"k", 4}, {"id", 0}}) {
+		column := find_column(people, want.column)
+		if !testing.expectf(t, column != nil, "no column %s", want.column) do continue
+		testing.expectf(t, char_limit(cat, column) == want.length, "%s holds %d characters, and %d was wanted", want.column, char_limit(cat, column), want.length)
+	}
+}
+
 // `create table if not exists` for a table that's there is passed over, as PostgreSQL passes over it: the table keeps its columns and their types.
 @(test)
 create_table_if_not_exists_keeps_the_table_there :: proc(t: ^testing.T) {
@@ -766,4 +792,79 @@ create_table_if_not_exists_keeps_the_table_there :: proc(t: ^testing.T) {
 	got := analyze(cat, "select seen from notes")
 	testing.expectf(t, len(got.errors) == 0, "%v", got.errors)
 	testing.expect(t, find_column(cat.relations["public.tags"], "name") != nil)
+}
+
+// What the catalog doesn't follow, as a `do` block, a `call`, a `select`, a `rollback` or any statement that runs a function the schema declared,
+// could change a column's type, so a column set before one isn't known after it, nor a domain declared before one, nor one whose name another type has.
+@(test)
+a_columns_type_isnt_known_past_what_isnt_followed :: proc(t: ^testing.T) {
+	cat := load_builtin(.Postgres)
+	errors := apply_schema(cat, `
+		create schema s;
+		create domain s.tag as varchar(50);
+		create domain tag as varchar(5);
+		create domain early as varchar(5);
+		create table before (id int primary key, a varchar(5), b tag);
+		do $$ begin alter table before alter column a type varchar(500); end $$;
+		create table after (id int primary key, a varchar(5), b early);
+		alter table before add column c varchar(5);
+	`)
+	testing.expectf(t, len(errors) == 0, "%v", errors)
+	for want in ([]struct {
+		table, column: string,
+		followed: bool,
+	}{{"before", "a", false}, {"before", "b", false}, {"after", "a", true}, {"after", "b", false}, {"before", "c", true}}) {
+		column := find_column(cat.relations[rel_key("public", want.table)], want.column)
+		if !testing.expectf(t, column != nil, "no column %s.%s", want.table, want.column) do continue
+		testing.expectf(t, type_followed(cat, column) == want.followed, "%s.%s followed: %v", want.table, want.column, type_followed(cat, column))
+	}
+	widen :: `create table t (a varchar(5), n int);
+		create function widen(name text) returns int language plpgsql as $$ begin execute 'alter table t alter column a type varchar(100)'; return 1; end $$;
+		create function quiet(n int) returns int language sql as 'select n';
+		create table log (id int, stamp int default widen('d'));
+		create view seen as select widen('v') as n;
+		create trigger widening before insert on log for each row execute function widen('t');`
+	for each in ([]string{
+		"select 1", "call widen()", "insert into log (id) select widen('l1')", "insert into log (id) values (widen('l2'))",
+		"update log set id = widen('l3')", "create table made as select widen('l4') as n", "delete from log where id = widen('l5')",
+		"with w as (select widen('l6') as n) insert into log (id) select n from w", "create materialized view mv as select widen('l7') as n",
+		"alter table log add column more int default widen('l8')", "create index on log (widen(id::text))",
+		"begin; alter table t alter column a type varchar(5); rollback;", "savepoint s; alter table t alter column a type varchar(5); rollback to s;",
+	}) {
+		cat := load_builtin(.Postgres)
+		errors := apply_schema(cat, widen)
+		testing.expectf(t, len(errors) == 0, "%v", errors)
+		apply_schema(cat, each)
+		testing.expectf(t, !type_followed(cat, find_column(cat.relations["public.t"], "a")), "after `%s`", each)
+	}
+	// What's declared to run when rows are written runs then, from a statement that calls nothing: a trigger, a rule, a default, a check or a
+	// view that calls a function the schema declared. After an event trigger, any statement can run one.
+	for each in ([][2]string{
+		{"create trigger widening before insert on log for each row execute function widen('t')", "insert into log (id) values (1)"},
+		{"create rule widening as on update to log do also select widen('r')", "update log set id = 2"},
+		{"create table filled (id int, stamp int default widen('d'))", "insert into filled default values"},
+		{"create table more (id int, stamp int default widen('d'))", "insert into more (id) values (1)"},
+		{"create table checked (id int check (widen('c') > 0))", "insert into checked (id) values (1)"},
+		{"create domain big as int check (widen('c') > 0)", "copy log from stdin"},
+		{"create view seen as select widen('v') as n", "insert into log (id) select n from seen"},
+		{"create event trigger widening on ddl_command_end execute function widen()", "create table other (id int)"},
+	}) {
+		cat := load_builtin(.Postgres)
+		errors := apply_schema(cat, `create table t (a varchar(5), n int);
+			create function widen(name text) returns int language plpgsql as $$ begin execute 'alter table t alter column a type varchar(100)'; return 1; end $$;
+			create table log (id int);`)
+		testing.expectf(t, len(errors) == 0, "%v", errors)
+		errors = apply_schema(cat, each[0])
+		testing.expectf(t, len(errors) == 0, "%v", errors)
+		if each[0][:12] != "create event" do testing.expectf(t, type_followed(cat, find_column(cat.relations["public.t"], "a")), "after `%s` alone", each[0])
+		apply_schema(cat, each[1])
+		testing.expectf(t, !type_followed(cat, find_column(cat.relations["public.t"], "a")), "after `%s` and `%s`", each[0], each[1])
+	}
+	// Declaring a function, a trigger, a view or a table with a default runs none of it, and a function the schema didn't declare changes nothing.
+	for each in ([]string{widen, "create table t (a varchar(5)); insert into t (a) values (upper('x')); update t set a = lower(a)"}) {
+		cat := load_builtin(.Postgres)
+		errors := apply_schema(cat, each)
+		testing.expectf(t, len(errors) == 0, "%v", errors)
+		testing.expectf(t, type_followed(cat, find_column(cat.relations["public.t"], "a")), "after `%s`", each)
+	}
 }

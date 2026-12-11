@@ -228,6 +228,17 @@ type_name :: proc(type_node: json.Value) -> (name: string, serial: bool) {
 	return base, serial
 }
 
+// The n of a `varchar(n)` or `char(n)`, or 0. The grammar gives a `char` with no n a 1, as PostgreSQL holds it to one character, and `bpchar`
+// written as it is has none, as it holds any length.
+char_length :: proc(type_node: json.Value, type: string) -> int {
+	if type != "varchar" && type != "bpchar" do return 0
+	mods := as_list(field(type_node, "typmods"))
+	if len(mods) != 1 do return 0
+	kind, body := node(mods[0])
+	if kind != "A_Const" do return 0
+	return max(int(int_of(field(body, "ival"), "ival", 0)), 0)
+}
+
 // A `numeric(p,s)`'s p and s, or p with a scale of 0 for `numeric(p)`, and 0 and 0 for anything else. A `numeric(p,s)[]` has its items'.
 numeric_mods :: proc(type_node: json.Value, type: string) -> (precision, scale: int) {
 	if type != "numeric" && type != "_numeric" do return 0, 0

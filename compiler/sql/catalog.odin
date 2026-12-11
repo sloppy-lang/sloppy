@@ -23,6 +23,9 @@ Type_Info :: struct {
 	element:   string, // an array's element type
 	kind:      u8, // b(ase), c(omposite), d(omain), e(num), p(seudo), r(ange), m(ultirange)
 	base:      string, // a domain's underlying type
+	length:    int, // a domain's over `varchar(n)` or `char(n)`: its n, as a column's `length`
+	set_statement: int, // the statement that declared it, as a column's
+	named_twice: bool, // declared where another type of its name was, in another schema or built in, which the catalog keeps by name alone
 	not_null:  bool, // a domain declared NOT NULL
 	null_free: bool, // a domain over an array whose check rules out a NULL element: see elements.odin
 	labels:    []string, // an enum's values
@@ -57,6 +60,7 @@ Column :: struct {
 	type:        string,
 	precision:   int, // a `numeric(p,s)`'s p and s, or 0 and 0 for a `numeric` that holds anything
 	scale:       int,
+	length:      int, // PostgreSQL: a `varchar(n)`'s or `char(n)`'s n, which it counts in characters, or 0 for no limit. SQLite holds to neither
 	not_null:    bool,
 	has_default: bool, // a default, an identity or a serial, so inserts may leave it out
 	written_default: string, // SQLite: the default as the schema writes it, as `CURRENT_TIMESTAMP`, or ""
@@ -68,6 +72,9 @@ Column :: struct {
 	// SQLite: a `numeric` or `decimal` column it keeps as a float, as its type as written, which a query can't read or write as a `Decimal`.
 	kept_as_float: string,
 	elements_not_null: bool, // a view's array column whose query says none of its elements is NULL. A table's checks say it of its own.
+	// PostgreSQL: where its type was last set, by `create table` or `alter column ... type`: the statement, counted across the schema's scripts,
+	// the script, counted as `Catalog.scripts` counts them, and the place in it, or -1.
+	set_statement, set_script, set_at: int,
 }
 
 Key :: struct {
@@ -138,6 +145,15 @@ Catalog :: struct {
 	schemas:   map[string]bool, // what `create schema` has made, beside the ones that are always there
 	// SQLite views whose query would get a `Decimal` wrong, as SQLite runs a view as it's written and a query is changed first: see `Edit`.
 	decimal_views: [dynamic]string,
+	statements, scripts: int, // how many have been applied
+	// The last statement whose effect isn't followed and that could change a column's type, as `do $$ ... $$`, `call`, `select f()`, `rollback`
+	// or any statement that runs a function the schema declared can, or 0.
+	// What a column was before it isn't known after it.
+	unfollowed: int,
+	declared_funcs: bool, // whether `create function` or `create procedure` has declared one
+	// Whether something declared runs on its own when rows change: a trigger, a rule, or a default, a check or a view that calls a function the
+	// schema declared, so any statement that writes rows can run what isn't followed. And an event trigger, which any statement can run.
+	runs_on_write, runs_on_any: bool,
 }
 
 rel_key :: proc(schema, name: string) -> string {
@@ -218,6 +234,35 @@ find_column :: proc(r: ^Relation, name: string) -> ^Column {
 		if column.name == name do return &column
 	}
 	return nil
+}
+
+// How many characters a PostgreSQL column holds, as `varchar(n)` and `char(n)` say, through a domain over one: or 0 for no limit.
+char_limit :: proc(cat: ^Catalog, column: ^Column) -> int {
+	if !type_followed(cat, column) do return 0
+	if column.length > 0 do return column.length
+	current := column.type
+	for _ in 0 ..< 16 {
+		t := cat.types[current]
+		if t == nil || t.kind != 'd' do return 0
+		if t.length > 0 do return t.length
+		current = t.base
+	}
+	return 0
+}
+
+// Whether a column's type is known to be what the catalog has: not set before a statement whose effect isn't followed, as a `do` block that
+// widens it, nor a domain the catalog can't tell from another of its name, nor one declared before such a statement.
+type_followed :: proc(cat: ^Catalog, column: ^Column) -> bool {
+	if column.set_statement < cat.unfollowed do return false
+	current := column.type
+	for _ in 0 ..< 16 {
+		t := cat.types[current]
+		if t == nil do return true
+		if t.named_twice || t.kind == 'd' && t.set_statement < cat.unfollowed do return false
+		if t.kind != 'd' do return true
+		current = t.base
+	}
+	return false
 }
 
 // Follows domains down to the type they're built on.

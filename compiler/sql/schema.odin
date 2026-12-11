@@ -16,8 +16,10 @@ apply_schema :: proc(cat: ^Catalog, text: string) -> []Error {
 		return slice.clone([]Error{err})
 	}
 	errors := make([dynamic]Error)
+	cat.scripts += 1
 	for stmt in stmts {
 		kind, body := node(stmt)
+		cat.statements += 1
 		switch kind {
 		case "CreateStmt": create_table(cat, body, &errors)
 		case "AlterTableStmt": alter_table(cat, body, &errors)
@@ -41,7 +43,30 @@ apply_schema :: proc(cat: ^Catalog, text: string) -> []Error {
 			name := text_of(body, "schemaname")
 			cat.schemas[name == "" ? ANY_SCHEMA : name] = true
 		case "VariableSetStmt": set_variable(body, text, &errors)
+		case "DoStmt", "CallStmt", "SelectStmt", "ExecuteStmt":
+			// What these run isn't followed, and it could be `alter table ... type`.
+			cat.unfollowed = cat.statements
+		case "TransactionStmt":
+			// What a `rollback` undoes isn't followed: the catalog has kept it.
+			if strings.has_prefix(text_of(body, "kind"), "TRANS_STMT_ROLLBACK") do cat.unfollowed = cat.statements
 		}
+		// Nor is a function the schema declared, which any statement can run: an `insert ... select f()`, a `default f()` that
+		// `add column` fills rows with, an index on `f(x)`. Declaring a function, a trigger, a view or a rule runs nothing, but what it declares
+		// runs when rows are written: a trigger, a rule, or a default, a check or a view that calls one. After one, any statement that writes
+		// rows can run what isn't followed, as `insert into log default values` does, and after an event trigger any statement can.
+		calls := cat.declared_funcs && kind != "CreateFunctionStmt" && runs_declared(cat, body, 0)
+		switch kind {
+		case "CreateTrigStmt", "RuleStmt": cat.runs_on_write = true
+		case "CreateEventTrigStmt": cat.runs_on_any = true
+		case "CreateFunctionStmt", "ViewStmt", "CreateStmt", "CreateDomainStmt":
+			if calls do cat.runs_on_write = true
+		case "InsertStmt", "UpdateStmt", "DeleteStmt", "MergeStmt", "CopyStmt", "TruncateStmt", "CreateTableAsStmt", "RefreshMatViewStmt":
+			if calls || cat.runs_on_write do cat.unfollowed = cat.statements
+		case:
+			if calls do cat.unfollowed = cat.statements
+		}
+		if calls && (kind == "AlterTableStmt" || kind == "AlterDomainStmt") do cat.runs_on_write = true
+		if cat.runs_on_any do cat.unfollowed = cat.statements
 		if kind == "RenameStmt" && text_of(body, "renameType") == "OBJECT_SCHEMA" do cat.schemas[text_of(body, "newname")] = true
 		// COMMENT, GRANT, triggers, policies: they don't change a query's types.
 	}
@@ -50,6 +75,25 @@ apply_schema :: proc(cat: ^Catalog, text: string) -> []Error {
 
 @(private = "file")
 ANY_SCHEMA :: "*"
+
+// Whether a statement's tree calls a function the schema declared. Too deep a tree is taken to.
+@(private = "file")
+runs_declared :: proc(cat: ^Catalog, v: json.Value, depth: int) -> bool {
+	if depth > 400 do return true
+	#partial switch x in v {
+	case json.Object:
+		for key, item in x {
+			if key == "FuncCall" {
+				_, name := last_name(field(item, "funcname"))
+				for fn in cat.funcs[name] do if fn.user do return true
+			}
+			if runs_declared(cat, item, depth + 1) do return true
+		}
+	case json.Array:
+		for item in x do if runs_declared(cat, item, depth + 1) do return true
+	}
+	return false
+}
 
 // Whether a table can be made in a schema: one that's always there, or that a `create schema` before it made. PostgreSQL would
 // refuse it when the migration runs, which is later than this and on someone's database. SQLite's are files it has attached, which
@@ -92,9 +136,16 @@ last_of :: proc(names: json.Value) -> string {
 }
 
 @(private = "file")
+type_set :: proc(cat: ^Catalog, column: ^Column, at: int) {
+	column.set_statement, column.set_script, column.set_at = cat.statements, cat.scripts, at
+}
+
+@(private = "file")
 declare_type :: proc(cat: ^Catalog, name: string, category, kind: u8) -> ^Type_Info {
 	t := new(Type_Info)
 	t.name, t.category, t.kind = name, category, kind
+	t.named_twice = name in cat.types
+	t.set_statement = cat.statements
 	cat.types[name] = t
 	array := new(Type_Info)
 	array.name, array.category, array.kind, array.element = array_of(name), 'A', 'b', name
@@ -156,6 +207,8 @@ add_column_def :: proc(cat: ^Catalog, r: ^Relation, element: json.Value) {
 	type, serial := type_name(field(element, "typeName"))
 	column := Column{name = text_of(element, "colname"), type = type}
 	column.precision, column.scale = numeric_mods(field(element, "typeName"), type)
+	column.length = char_length(field(element, "typeName"), type)
+	type_set(cat, &column, int(int_of(element, "location", -1)))
 	if serial {
 		column.not_null = true
 		column.has_default = true
@@ -280,6 +333,10 @@ alter_table :: proc(cat: ^Catalog, body: json.Value, errors: ^[dynamic]Error) {
 				_, column_def := node(definition)
 				column.type, _ = type_name(field(column_def, "typeName"))
 				column.precision, column.scale = numeric_mods(field(column_def, "typeName"), column.type)
+				column.length = char_length(field(column_def, "typeName"), column.type)
+				at := int(int_of(column_def, "location", -1))
+				if at < 0 do at = int(int_of(range, "location", -1))
+				type_set(cat, column, at)
 			}
 		case "AT_SetNotNull":
 			if column := find_column(r, name); column != nil do column.not_null = true
@@ -428,6 +485,7 @@ alter_enum :: proc(cat: ^Catalog, body: json.Value) {
 create_domain :: proc(cat: ^Catalog, body: json.Value) {
 	t := declare_type(cat, last_of(field(body, "domainname")), 'U', 'd')
 	t.base, _ = type_name(field(body, "typeName"))
+	t.length = char_length(field(body, "typeName"), t.base)
 	t.category = category_of(cat, t.base)
 	for item in as_list(field(body, "constraints")) {
 		_, constraint := node(item)
@@ -490,6 +548,7 @@ create_function :: proc(cat: ^Catalog, body: json.Value) {
 	fn := new(Func)
 	_, fn.name = last_name(field(body, "funcname"))
 	fn.user = true
+	cat.declared_funcs = true
 	fn.kind = flag_of(body, "is_procedure") ? 'p' : 'f'
 	args := make([dynamic]string)
 	arg_names := make([dynamic]string)
