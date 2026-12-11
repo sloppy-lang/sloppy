@@ -431,6 +431,7 @@ Sql_Query :: struct {
 	set_slots:    [dynamic]int, // the parameters that expansion made; a change can leave out their assignments whatever their right side is
 	deferred:     int, // the parameter of a `set ${...}` whose change isn't written where it's declared, which checking settles; 0 if none
 	set_guards:   [dynamic]Sql_Set_Guard, // what expansion wrote into a record that only a row which has it can take
+	notes:        [dynamic]string, // what the code it runs does that its type can't say, as a trigger the compiler can't read: shown in hover
 }
 
 // A record `set ${patch}` writes into that it mustn't make where it's missing, as one the change can't make: refused unless the statement's

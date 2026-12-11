@@ -1016,7 +1016,7 @@ query_hover :: proc(place: Place) -> Answer {
 		for q in pkg.ast.sql.queries {
 			if q.call == nil || q.call.type == nil || cursor.offset < q.pos.offset || cursor.offset >= q.end do continue
 			if best == nil || best.end - best.pos.offset >= q.call.end - q.call.pos.offset {
-				say(&answer, "hover", "sql", "", fmt.tprintf("query: %s", type_name(q.call.type)), "")
+				say(&answer, "hover", "sql", "", fmt.tprintf("query: %s", type_name(q.call.type)), strings.join(q.notes[:], "\n\n", context.temp_allocator))
 				return answer
 			}
 		}

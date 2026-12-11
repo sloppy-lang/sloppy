@@ -1225,6 +1225,24 @@ def case_rule_wider_than_column():
     equal(client.stop(), 0, "the exit code")
 
 
+def case_sql_hover_says_what_runs():
+    # What a statement runs that the compiler can't read is in its type as every violation, and hover says why.
+    path = fresh("sql_hover_says_what_runs") + "/a.slop"
+    text = (
+        "import std/sql { Db, DbError }\n\nschema {\n  create table logs (id int primary key);\n"
+        "  create function logged() returns trigger language plpgsql as $$ begin execute 'select 1'; return new; end $$;\n"
+        "  create trigger logged after insert on logs for each row execute function logged();\n}\n\n"
+        "fn add(db: Db): Result<int, DbError> {\n  return db.sql { insert into logs (id) values (1) }.mapErr((e) => DbError { state: \"\", message: \"\" })\n}\n"
+    )
+    client = Client()
+    client.open(path, text)
+    hover = client.result("textDocument/hover", client.at(path, position(text, "insert into logs")))
+    value = hover["contents"]["value"]
+    expect("NotNullViolation" in value, f"its type: {hover}")
+    expect("trigger `logged` on `logs` can break any constraint" in value, f"and why: {hover}")
+    equal(client.stop(), 0, "the exit code")
+
+
 def case_unsaved_files():
     main, shapes = project("unsaved")
     client = Client()

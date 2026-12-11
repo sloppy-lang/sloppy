@@ -3187,6 +3187,7 @@ lower_query :: proc(l: ^Lower, q: ^Sql_Query) -> (lowered: Lowered) {
 		ok_type = fmt.aprintf("DbStream<%s>", row_type)
 	}
 
+	for text in result.notes do if !slice.contains(q.notes[:], text) do append(&q.notes, strings.clone(text))
 	error_kinds := make([dynamic]sql.Violation_Kind, context.temp_allocator)
 	for v in result.violations {
 		if !slice.contains(error_kinds[:], v.kind) do append(&error_kinds, v.kind)
