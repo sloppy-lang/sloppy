@@ -20,6 +20,8 @@ schema sqlite {
   create table carry (x int constraint n check (x > 0), check (x < 10));
   create table grown (h text, age int constraint adult check (age >= 18), unique (h));
   create table w (age int check (age >= 18));
+  create table lowered (email text unique);
+  create unique index lowered_email on lowered (lower(email));
   alter table w add constraint adult check (age >= 18);
   create table r (id integer primary key on conflict replace, a int, b int unique on conflict ignore, unique (id, a));
 }
@@ -49,11 +51,13 @@ let autoindex = Db.sql { unique k3 sqlite_autoindex_k3_1 } // error: `k3` has no
 
 // SQLite checks a table's keys one at a time and says the first a row breaks: a key a row never breaks alone is never said.
 let k5ab = Db.sql { unique k5 (a, b) } // error: SQLite checks the key on (a) before it
+// Nor a key behind an index on an expression of its columns, which a row that breaks the key breaks too.
+let lowered = Db.sql { unique lowered (email) } // error: SQLite checks the index `lowered_email`, on an expression of (email), before it
 // A check behind one with the same expression is never said either.
 let sameCheck = Db.sql { check w adult } // error: an earlier check of the table, with no name, has the same expression
 // A key whose conflicts are settled is never a violation.
 let replaced = Db.sql { primary key r } // error: it's `on conflict ignore` or `on conflict replace`
 
 fn main() {
-  print("${noTable}${noKey}${primary}${wrongKind}${noName}${aux}${foreign}${checkByColumns}${checkByText}${twoCalledN2}${carried}${partialByName}${autoindex}${k5ab}${sameCheck}${replaced}")
+  print("${noTable}${noKey}${primary}${wrongKind}${noName}${aux}${foreign}${checkByColumns}${checkByText}${twoCalledN2}${carried}${partialByName}${autoindex}${k5ab}${lowered}${sameCheck}${replaced}")
 }

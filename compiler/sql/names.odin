@@ -300,10 +300,14 @@ mark_covered :: proc(list: []Named_Constraint, table, engine: string) {
 			certain, _ := first(earlier, later, postgres)
 			// Never broken alone: said rather than any other doubt, as it's why a guard on it would never match. A key that NULLs don't break
 			// doesn't cover one they do.
-			if !certain || earlier.partial || earlier.expression || !within(earlier.columns, later.columns) || !earlier.nulls_not_distinct && later.nulls_not_distinct do continue
-			later.doubt = fmt.aprintf("%s checks the key on (%s) before it, and a row that breaks this one breaks that one too, so its violation, `%s`, is the one that comes", engine, strings.join(earlier.columns, ", "), earlier.text)
+			// An index on an expression of some of this key's columns covers it too: rows the same in those are the same in the expression.
+			reads, known := read(earlier)
+			if !certain || earlier.partial || !known || !within(reads, later.columns) || !earlier.nulls_not_distinct && later.nulls_not_distinct do continue
+			said := earlier.expression ? fmt.tprintf("the index `%s`, on an expression of (%s),", earlier.name, strings.join(reads, ", ")) : fmt.tprintf("the key on (%s)", strings.join(earlier.columns, ", "))
+			later.doubt = fmt.aprintf("%s checks %s before it, and a row that breaks this one breaks that one too, so its violation, `%s`, is the one that comes", engine, said, earlier.text)
 			later.help = "Match the violation without comparing its `constraint`, or give the key it's beside a name of its own and compare with that."
-			if earlier.doubt == "" {
+			if earlier.expression do later.help = fmt.aprintf("Compare with the index's violation instead, `%s`: a row that breaks either is said to break that one.", earlier.text)
+			else if earlier.doubt == "" {
 				later.help = fmt.aprintf("Name the key on (%s) instead, as `unique %s (%s)`: a violation of either is that one's.", strings.join(earlier.columns, ", "), table, strings.join(earlier.columns, ", "))
 				if earlier.kind == .Primary_Key do later.help = fmt.aprintf("Name the primary key instead, as `primary key %s`: a violation of either is that one's.", table)
 			}

@@ -314,9 +314,16 @@ what_sqlite_says_of_a_key :: proc(t: ^testing.T) {
 	// One checked after a key on more of its columns is said for a row that breaks it alone: it compiles, and overlaps the other.
 	_, list = sqlite_named(t, "create table k4 (a int, b int, unique (a), unique (a, b));", "k4")
 	for c in list do if c.kind == .Unique && c.text == "k4.a" do testing.expectf(t, c.doubt == "" && len(c.overlaps) == 1, "%s: %q %v", c.text, c.doubt, c.overlaps)
-	// A later index on an expression of a key's column is checked first; so is a later partial index on some of its columns.
+	// A later index on an expression of a key's columns is checked first, and a row that breaks the key breaks it too, so the key is never
+	// said (L1). A partial one on an expression is said for some rows only.
 	_, list = sqlite_named(t, "create table u (email text unique); create unique index u_lower on u (lower(email));", "u")
+	for c in list do if c.text == "u.email" do testing.expectf(t, c.doubt != "" && c.covered_by == "index 'u_lower'", "%s: %q", c.text, c.doubt)
+	_, list = sqlite_named(t, "create table u (id int, email text unique); create unique index u_lower on u (lower(email)) where id > 0;", "u")
 	for c in list do if c.text == "u.email" do testing.expectf(t, c.doubt == "" && len(c.overlaps) == 1 && list[c.overlaps[0]].text == "index 'u_lower'", "%s: %q %v", c.text, c.doubt, c.overlaps)
+	// One whose expression reads a column the key hasn't got covers nothing.
+	_, list = sqlite_named(t, "create table u (email text unique, name text); create unique index u_both on u (lower(email || name));", "u")
+	for c in list do if c.text == "u.email" do testing.expectf(t, c.doubt == "", "%s: %q", c.text, c.doubt)
+	// A later partial index on some of a key's columns.
 	_, list = sqlite_named(t, "create table v (a int, b int, unique (a, b)); create unique index live on v (a) where b > 0;", "v")
 	for c in list do if c.text == "v.a, v.b" do testing.expectf(t, c.doubt == "" && len(c.overlaps) == 1, "%s: %q %v", c.text, c.doubt, c.overlaps)
 	// A key with `on conflict replace` or `ignore` is never a violation, and the row's id with it is checked last.
