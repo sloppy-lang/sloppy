@@ -383,7 +383,7 @@ fn Client.exchangeFollowing(self, limit: int, method: string, url: string, body:
   var spent = Duration.millis(0)
   var left = limit
   while true {
-    let call = try hop.start(verb, at, sending, own, kind, stream: false)
+    let call = try self.ownLimits(hop.start(verb, at, sending, own, kind, stream: false), redirected: left < limit)
     let response = try self.received(call, at)
     if left <= 0 || !isRedirect(response.status) { return Ok(response) }
     let location = response.header("Location") else { return Ok(response) }
@@ -402,8 +402,34 @@ fn Client.exchangeFollowing(self, limit: int, method: string, url: string, body:
     }
     let crossing = !sameOrigin(at, next)
     if crossing { own = own.filter(header => mayCross(header)) }
-    hop = hop with { timeout: remaining, headers: if crossing { hop.headers.filter(header => mayCross(header)) } else { hop.headers } }
+    hop = hop with { timeout: remaining, headers: if crossing { hop.headers.filter(header => mayCross(header)) } else { hop.headers }, onFinish: self.ownHook() }
     at = next
+  }
+}
+
+// The hook for a request after a redirect, which tells it of a `TimedOut` as `exchangeFollowing` returns one.
+fn Client.ownHook(self): Option<fn(Finished)> {
+  let hook = self.onFinish else { return None }
+  let connectTimeout = self.connectTimeout
+  let timeout = self.timeout
+  return Some(done => hook(done with { failure: if let wrong = done.failure { Some(ownLimit(wrong, connectTimeout, timeout)) } else { None } }))
+}
+
+// What a request returned, with the client's own limits in a `TimedOut` if it was `redirected`, as `ownLimit` says.
+fn Client.ownLimits(self, started: Result<FetchCall, Failure>, redirected: bool): Result<FetchCall, Failure> {
+  if !redirected { return started }
+  return match started {
+    Ok(call) => Ok(call)
+    Err(wrong) => Err(ownLimit(wrong, self.connectTimeout, self.timeout))
+  }
+}
+
+// After a redirect, a request has what's left of `timeout`, as the chain has one deadline. Its `TimedOut` says the client's own limits all the same, as its
+// sentence says it does: its `connectTimeout` if that's what ran out, and otherwise its `timeout` for the whole chain, which had got past connecting.
+fn ownLimit(wrong: Failure, connectTimeout: Duration, timeout: Duration): Failure {
+  return match wrong {
+    late: TimedOut => if late.stage is .Connecting && late.limit.compare(connectTimeout) == 0 { late } else { TimedOut { host: late.host, stage: .Exchanging, limit: timeout } }
+    _ => wrong
   }
 }
 
@@ -451,14 +477,18 @@ fn sameOrigin(a: string, b: string): bool {
   return from.sameOrigin(to)
 }
 
-// Where a `Location` leads from `base`, as `url` resolves it, so `%2e` is a dot too, or `None` if it mustn't be followed: one that isn't a URL, another scheme, or
-// `https://` to `http://`, where what was sent would be readable by anyone.
+// Where a `Location` leads from `base`, as `url` resolves it, so `%2e` is a dot too, or `None` if it mustn't be followed: one that isn't a URL, another scheme,
+// `https://` to `http://`, where what was sent would be readable by anyone, or one this client wouldn't send, such as one with a password in it, as the server
+// chose it and the program didn't. What's returned is what's connected to, so the URL checked here is the one the next request reads.
 fn following(base: string, location: string): string? {
   let from = urls.parse(base, maxLength: LONGEST_URL) else { return None }
   let to = from.resolve(location.trim(ascii: true), maxLength: LONGEST_URL) else { return None }
   if to.scheme != "http" && to.scheme != "https" { return None }
   if from.scheme == "https" && to.scheme == "http" { return None }
-  return to.withFragment(None).toString()
+  let next = to.withFragment(None).toString()
+  let read = sl_fetch_new("GET", next) // as C reads it for the request, where what it refuses is a `BadRequest`
+  if sl_fetch_kind(read) == 1 { return None }
+  return next
 }
 
 // Sends the request and reads the head, and the body too unless `stream`.

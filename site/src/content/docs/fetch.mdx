@@ -51,7 +51,7 @@ fn user(id: int): Result<User, fetch.Failure> {
 
 `tls:` links OpenSSL, so a program that only uses `http://` doesn't link it. `fetch.caFile(path)` trusts only the certificates in one file. The server's name is checked against the certificate's alternative names only, with no wildcard for part of a name. Checking can't be turned off, so a test or a private service uses `fetch.caFile`.
 
-Redirects aren't followed and gzip isn't decompressed, unless the client is passed `redirects: fetch.follow(3)` or `decode: fetch.gunzip()`. Even then, a `Location` that isn't a URL, or that goes from `https://` to `http://`, isn't followed, and the 3xx is returned as it is.
+Redirects aren't followed and gzip isn't decompressed, unless the client is passed `redirects: fetch.follow(3)` or `decode: fetch.gunzip()`. Even then, a `Location` that isn't a URL, that goes from `https://` to `http://`, or that would be a `BadRequest` as a URL of the program's own, isn't followed, and the 3xx is returned as it is.
 
 A header's value can be a `Redacted`, which keeps it out of anything that shows the request. Over HTTP/1.1, a response with more than 256 header lines is a `BrokenResponse`.
 

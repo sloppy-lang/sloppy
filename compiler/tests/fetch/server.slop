@@ -21,7 +21,10 @@ fn app(): http.App {
     .get("/here/c", req => http.text("c ${req.queryParam("x") ?? ""}"))
     .get("/query", req => http.redirect("?y=2"))
     .get("/absolute", req => http.redirect("/hello"))
-    .get("/away", req => http.redirect(req.queryParam("to") ?? "/"))
+    .get("/away", req => {
+      if let ms = req.queryParam("ms")?.toInt() { sleep(Duration.millis(ms)) } // before it answers, with `ms`
+      return http.redirect(req.queryParam("to") ?? "/")
+    })
     .get("/permanent", req => http.redirect("/hello", status: .PermanentRedirect))
     .get("/no-location", req => http.status(.Found, "nowhere"))
     .post("/moved/:code", req => http.redirect("/method", status: http.Status.fromCode(req.param("code")?.toInt() ?? 302) ?? .Found))

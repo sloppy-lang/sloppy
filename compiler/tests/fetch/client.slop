@@ -1113,6 +1113,11 @@ fn followed(t: Tally, at: Places) {
   t.same("mailto isn't followed", statusOf(client.get(away("mailto:a@example.com"))), "302")
   t.same("a dot can be written %2e", body(client.get(away("%2e%2E/here/./%2e/c?x=3"))), "c 3")
   t.same("nor what isn't a URL", statusOf(client.get(away("/a b"))), "302")
+  // What the server chose that this client wouldn't send is the 3xx too, as nothing the program gave was wrong.
+  let port = at.friendly.slice(at.friendly.lastIndexOf(":") ?? 0)
+  t.same("nor one with a password in it", statusOf(client.get(away("http://user:pw@127.0.0.1${port}/hello"))), "302")
+  t.same("nor a host that ends in a dot", statusOf(client.get(away("http://localhost.${port}/hello"))), "302")
+  t.same("nor port 0", statusOf(client.get(away("http://127.0.0.1:0/hello"))), "302")
 
   let through = (code: int, method: string) => body(client.send(method, "${at.friendly}/moved/${code}", body: "data", headers: [("Content-Type", "text/plain"), ("X-Keep", "k")]))
   t.same("POST through a 301 is a GET, with no body", through(301, "POST"), "GET [] k no type")
@@ -1142,6 +1147,21 @@ fn followed(t: Tally, at: Places) {
 
   let hurried = fetch.client(redirects: fetch.follow(5), timeout: Duration.millis(300))
   t.same("`timeout` is for all of it", kindOf(hurried.get(away("/slow?ms=3000"))), "Timeout exchanging")
+  // The first hop takes 200 ms of the 600, and the second hangs: what's said is still the client's `timeout`, to its hook too.
+  let late = Atom.new("")
+  let patient = fetch.client(redirects: fetch.follow(5), timeout: Duration.millis(600), onFinish: done => {
+    if let wrong = done.failure { late.set(limitSaid(wrong)) }
+  })
+  let timed = patient.get("${at.friendly}/away?${url.query([("ms", "200"), ("to", "/slow?ms=3000")])}")
+  t.same("and what's said is the client's own", if let Err(wrong) = timed { limitSaid(wrong) } else { kindOf(timed) }, "600 true")
+  t.same("to its hook too", late.get(), "600 true")
+}
+
+fn limitSaid(e: fetch.Failure): string { // a `TimedOut`'s limit, and whether its sentence says the same
+  return match e {
+    late: fetch.TimedOut => "${late.limit.wholeMillis()} ${late.toString().contains(" ${late.limit.wholeMillis()} ms to answer")}"
+    _ => kindOfFailure(e)
+  }
 }
 
 fn unzipped(t: Tally, at: Places) {
