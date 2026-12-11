@@ -3375,7 +3375,7 @@ HttpMultipart *sl_http_mp_open(int64_t serial, SlString *head, SlString *body, i
             /* What arrived with the head, which `sl_http_next` didn't look at. */
             if (c->head.chunked) mp_dechunk(m);
         }
-    } else if (body->len > max_total) {
+    } else if (body->len > max_total) { /* all here, as it was within maxBody */
         mp_fail(m, MP_TOO_LARGE, MP_LIMIT_TOTAL, max_total, NULL);
     } else {
         sl_retain(body);

@@ -1,7 +1,7 @@
 # For tests/mutate.sh, with what tests/multipart/test.sh checks. Building the compiler each time is most of what each one takes:
 #   tests/mutate.sh --timeout 900 tests/multipart/mutants.tsv -- bash -c 'mkdir -p build && sql/deps.sh && nice -n 19 odin build src -out:build/sloppy -debug && SLOPPY_MULTIPART_ONE_RUN=1 tests/multipart/test.sh'
-no_limit_on_a_body_left_on_its_connection	compiler/lib/http.c	} else if (c->large > max_total) {	} else if (false) {
-no_limit_on_a_body_that_has_arrived	compiler/lib/http.c	} else if (body->len > max_total) {	} else if (false) {
+no_limit_on_a_body_left_on_its_connection	compiler/lib/http.c	} else if (!c->head.chunked && c->large != INT64_MAX && c->large > max_total) { /* INT64_MAX	} else if (false) { /* INT64_MAX
+no_limit_on_a_body_that_has_arrived	compiler/lib/http.c	} else if (body->len > max_total) { /* all here	} else if (false) { /* all here
 a_file_over_its_limit_is_kept	compiler/lib/http.c	mp_fail(m, MP_TOO_LARGE, MP_LIMIT_FILE, limit, NULL);	(void)0;
 a_field_over_its_limit_is_cut	compiler/lib/http.c	mp_fail(m, MP_TOO_LARGE, (int)which, limit, NULL);	(void)0;
 any_number_of_parts	compiler/lib/http.c	if (++m->parts > m->max_parts)	if (++m->parts > m->max_parts && false)
@@ -27,4 +27,4 @@ an_upload_route_can_be_one_version_of_several	compiler/lib/http.slop	if sl_http_
 patterns_only_meet_when_they_are_the_same	compiler/lib/http.slop	    if x == "*" || y == "*" { return true }	    if x == "*" && y == "*" { return true }
 a_client_is_asked_for_its_body_before_the_handler_runs	compiler/lib/http.c	            m->deadline = sl_deadline_ms(timeout_ms);	            m->deadline = sl_deadline_ms(timeout_ms); m->asked = true; (void)say_continue(c);
 fetch_counts_on_a_window_another_upload_has_used	compiler/lib/fetch_h2.c	h->send_window -= room;	sl_yield(); h->send_window -= room;
-fetch_lets_a_caller_replace_the_form_type	compiler/lib/fetch.slop	if headers.any(header => header[0].lower() == "content-type") {	if headers.any(header => header[0].lower() == "content-type" && false) {
+fetch_lets_a_caller_replace_the_form_type	compiler/lib/fetch.slop	if headers.any(header => header[0].lower(ascii: true) == "content-type") {	if headers.any(header => header[0].lower(ascii: true) == "content-type" && false) {
