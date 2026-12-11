@@ -43,7 +43,8 @@ c_file_count :: proc(c_source: string, release := false) -> int {
 RELEASE_LINE_BYTES :: 28
 
 // Something a file can hold on its own: a work item's functions, a test, a piece of data, or the tail. Its text is as the generator
-// wrote it; `statics` marks the lines starting with a `static ` that a file of its own leaves out.
+// wrote it; `statics` marks the lines starting with a `static ` that a file of its own leaves out. So a function with a prototype is defined on a
+// line that starts with `static `, with any attributes after it: one written attribute first stays `static` after its prototype has lost it.
 @(private = "file")
 C_Unit :: struct {
 	name:    string,
