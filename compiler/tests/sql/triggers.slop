@@ -1,0 +1,177 @@
+import std/sql { Db, DbError, UniqueViolation, ForeignKeyViolation, CheckViolation, NotNullViolation }
+import std/env
+
+// What a trigger, a rule, a default or a function the schema declares writes or raises when a statement runs it is in the statement's type,
+// as the violation the server gives. Each function says the type the compiler works out, and each line is what the server gave.
+schema {
+  create table tg_teams (id int primary key);
+  create table tg_t1 (id serial primary key, email text);
+  create table tg_t2 (id serial primary key, email text constraint tg_t2_email_key unique, team int constraint tg_t2_team_fkey references tg_teams (id), note text not null default 'x');
+  create table tg_t3 (id serial primary key, n int constraint tg_t3_positive check (n > 0));
+  create function tg_copy() returns trigger language plpgsql as $$
+    begin
+      insert into tg_t2 (email, team) values (new.email, case when new.email = 'team' then 9 end);
+      if new.email = 'count' then insert into tg_t3 (n) values (0); end if;
+      return new;
+    end $$;
+  create trigger tg_copy after insert on tg_t1 for each row execute function tg_copy();
+
+  create table tg_u (id serial primary key, name text, slug text constraint tg_u_slug_key unique);
+  create function tg_slug() returns trigger language plpgsql as $$ begin new.slug := lower(new.name); return new; end $$;
+  create trigger tg_slug before insert on tg_u for each row execute function tg_slug();
+
+  create table tg_r (id int primary key, v int);
+  create function tg_refuse() returns trigger language plpgsql as $$
+    begin
+      if new.v < 0 then raise exception 'refused' using errcode = '23505', constraint = 'tg_made_up'; end if;
+      if new.v = 0 then raise check_violation using constraint = 'tg_zero'; end if;
+      if new.v > 100 then raise exception 'too many'; end if;
+      return new;
+    end $$;
+  create trigger tg_refuse before insert on tg_r for each row execute function tg_refuse();
+
+  create table tg_h (id int primary key, email text, again bool not null default false);
+  create function tg_try() returns trigger language plpgsql as $$
+    begin
+      begin
+        insert into tg_t2 (email) values (new.email);
+      exception when unique_violation then
+        if new.again then raise; end if;
+      end;
+      return new;
+    end $$;
+  create trigger tg_try after insert on tg_h for each row execute function tg_try();
+
+  create table tg_dyn (id int primary key, email text);
+  create function tg_dyn() returns trigger language plpgsql as $$ begin execute format('insert into %I (email) values ($1)', tg_argv[0]) using new.email; return new; end $$;
+  create trigger tg_dyn after insert on tg_dyn for each row execute function tg_dyn('tg_t2');
+
+  create function tg_add_email(e text) returns int language sql as $$ insert into tg_t2 (email) values (e) returning id $$;
+  create function tg_add_zero() returns int language plpgsql as $$ begin insert into tg_t3 (n) values (0); return 1; end $$;
+  create table tg_dflt (id int primary key, v int default tg_add_zero());
+
+  create table tg_tr (id int primary key);
+  create function tg_truncated() returns trigger language plpgsql as $$ begin insert into tg_t2 (email) values ('truncated'); return null; end $$;
+  create trigger tg_truncated after truncate on tg_tr for each statement execute function tg_truncated();
+
+  create table tg_rl (id int primary key, email text);
+  create rule tg_rl_copy as on insert to tg_rl do also insert into tg_t2 (email) values (new.email);
+
+  create table tg_p (id int primary key);
+  create table tg_c (id int primary key, p int references tg_p (id) on delete cascade);
+  create function tg_gone() returns trigger language plpgsql as $$ begin insert into tg_t3 (n) values (-old.id); return old; end $$;
+  create trigger tg_gone after delete on tg_c for each row execute function tg_gone();
+
+  create table tg_nn (id int primary key, email text not null);
+  create table tg_nn_from (id int primary key, email text);
+  create function tg_nn_copy() returns trigger language plpgsql as $$ begin insert into tg_nn (id, email) values (new.id, new.email); return null; end $$;
+  create trigger tg_nn_copy after insert on tg_nn_from for each row execute function tg_nn_copy();
+
+  create table tg_late (id int primary key, n int);
+  create function tg_late() returns trigger language plpgsql as $$ begin if new.n < 0 then raise check_violation using constraint = 'tg_late_n'; end if; return null; end $$;
+  create constraint trigger tg_late after insert on tg_late deferrable initially deferred for each row execute function tg_late();
+}
+
+fn copy(db: Db, email: string): Result<int, UniqueViolation | ForeignKeyViolation | CheckViolation | DbError> {
+  return db.sql { insert into tg_t1 (email) values (${email}) }
+}
+
+fn named(db: Db, name: string): Result<i32, UniqueViolation | DbError> {
+  return db.sql { insert into tg_u (name) values (${name}) returning id }
+}
+
+fn refused(db: Db, id: i32, v: i32): Result<i32, UniqueViolation | CheckViolation | DbError> {
+  return db.sql { insert into tg_r (id, v) values (${id}, ${v}) returning id }
+}
+
+fn caught(db: Db, id: i32, email: string, again: bool): Result<int, UniqueViolation | CheckViolation | DbError> {
+  return db.sql { insert into tg_h (id, email, again) values (${id}, ${email}, ${again}) }
+}
+
+fn dynamic(db: Db, id: i32, email: string): Result<int, UniqueViolation | ForeignKeyViolation | CheckViolation | NotNullViolation | DbError> {
+  return db.sql { insert into tg_dyn (id, email) values (${id}, ${email}) }
+}
+
+fn called(db: Db, email: string): Result<i32?, UniqueViolation | CheckViolation | DbError> {
+  return db.sql { select tg_add_email(${email}) }
+}
+
+fn defaulted(db: Db, id: i32): Result<int, UniqueViolation | CheckViolation | DbError> {
+  return db.sql { insert into tg_dflt (id) values (${id}) }
+}
+
+fn truncated(db: Db): Result<int, UniqueViolation | CheckViolation | DbError> {
+  return db.sql { truncate tg_tr }
+}
+
+fn ruled(db: Db, id: i32, email: string): Result<int, UniqueViolation | CheckViolation | DbError> {
+  return db.sql { insert into tg_rl (id, email) values (${id}, ${email}) }
+}
+
+fn cascaded(db: Db, id: i32): Result<int, CheckViolation | DbError> {
+  return db.sql { delete from tg_p where id = ${id} }
+}
+
+fn notNull(db: Db, id: i32, email: string?): Result<int, UniqueViolation | NotNullViolation | DbError> {
+  return db.sql { insert into tg_nn_from (id, email) values (${id}, ${email}) }
+}
+
+fn late(db: Db, id: i32, n: i32): Result<int, UniqueViolation | CheckViolation | DbError> {
+  return db.sql { insert into tg_late (id, n) values (${id}, ${n}) }
+}
+
+fn said(e: UniqueViolation | ForeignKeyViolation | CheckViolation | NotNullViolation | DbError): string {
+  return match e {
+    UniqueViolation { constraint, .. } => "UniqueViolation ${constraint}",
+    ForeignKeyViolation { constraint, .. } => "ForeignKeyViolation ${constraint}",
+    CheckViolation { constraint, .. } => "CheckViolation ${constraint}",
+    NotNullViolation { .. } => "NotNullViolation",
+    DbError { state, .. } => "DbError ${state}",
+  }
+}
+
+fn main(): Result<void, UniqueViolation | ForeignKeyViolation | DbError> {
+  let db = try Db.connect(env.get("DATABASE_URL") ?? "")
+  // The other programs here migrate this database too, each with its own schema, so this one starts over as they do.
+  try db.sql { drop table if exists tg_teams, tg_t1, tg_t2, tg_t3, tg_u, tg_r, tg_h, tg_dyn, tg_dflt, tg_tr, tg_rl, tg_c, tg_p, tg_nn, tg_nn_from, tg_late cascade }
+  try db.sql { drop function if exists tg_copy, tg_slug, tg_refuse, tg_try, tg_dyn, tg_add_email, tg_add_zero, tg_truncated, tg_gone, tg_nn_copy, tg_late }
+  try db.sql { drop table if exists sloppy_migrations }
+  try db.migrate()
+
+  // A trigger's insert into another table breaks that table's key, foreign key or check, by its own name.
+  print(match copy(db, "a@x") { Ok(n) => "copied ${n}", Err(e) => said(e) }) // expect: copied 1
+  print(match copy(db, "a@x") { Ok(n) => "copied ${n}", Err(e) => said(e) }) // expect: UniqueViolation tg_t2_email_key
+  print(match copy(db, "team") { Ok(n) => "copied ${n}", Err(e) => said(e) }) // expect: ForeignKeyViolation tg_t2_team_fkey
+  print(match copy(db, "count") { Ok(n) => "copied ${n}", Err(e) => said(e) }) // expect: CheckViolation tg_t3_positive
+  // What a `before` trigger sets is written: its key, though the statement doesn't write it. It neither skips the row nor sets `id`.
+  print(match named(db, "Ann") { Ok(id) => "named ${id}", Err(e) => said(e) }) // expect: named 1
+  print(match named(db, "ann") { Ok(id) => "named ${id}", Err(e) => said(e) }) // expect: UniqueViolation tg_u_slug_key
+  // A `raise` with a violation's code is that violation, by the name it gives; another is a `DbError`.
+  print(match refused(db, 1, -1) { Ok(id) => "refused ${id}", Err(e) => said(e) }) // expect: UniqueViolation tg_made_up
+  print(match refused(db, 1, 0) { Ok(id) => "refused ${id}", Err(e) => said(e) }) // expect: CheckViolation tg_zero
+  print(match refused(db, 1, 101) { Ok(id) => "refused ${id}", Err(e) => said(e) }) // expect: DbError P0001
+  // What a handler catches doesn't reach the statement, but what it raises again does.
+  print(match caught(db, 1, "a@x", again: false) { Ok(n) => "caught ${n}", Err(e) => said(e) }) // expect: caught 1
+  print(match caught(db, 2, "a@x", again: true) { Ok(n) => "caught ${n}", Err(e) => said(e) }) // expect: UniqueViolation tg_t2_email_key
+  // SQL made when it runs can break anything.
+  print(match dynamic(db, 1, "a@x") { Ok(n) => "dynamic ${n}", Err(e) => said(e) }) // expect: UniqueViolation tg_t2_email_key
+  // A function a statement calls, and one a default calls.
+  print(match called(db, "a@x") { Ok(id) => "called ${debug(id)}", Err(e) => said(e) }) // expect: UniqueViolation tg_t2_email_key
+  print(match defaulted(db, 1) { Ok(n) => "defaulted ${n}", Err(e) => said(e) }) // expect: CheckViolation tg_t3_positive
+  // `truncate` runs its triggers, and a rule's action is a statement of its own.
+  print(match truncated(db) { Ok(n) => "truncated ${n}", Err(e) => said(e) }) // expect: truncated 0
+  print(match truncated(db) { Ok(n) => "truncated ${n}", Err(e) => said(e) }) // expect: UniqueViolation tg_t2_email_key
+  print(match ruled(db, 1, "a@x") { Ok(n) => "ruled ${n}", Err(e) => said(e) }) // expect: UniqueViolation tg_t2_email_key
+  // A cascade's delete runs that table's delete triggers.
+  try db.sql { insert into tg_p (id) values (1) }
+  try db.sql { insert into tg_c (id, p) values (1, 1) }
+  print(match cascaded(db, 1) { Ok(n) => "cascaded ${n}", Err(e) => said(e) }) // expect: CheckViolation tg_t3_positive
+  // A NULL a trigger writes where it can't be.
+  print(match notNull(db, 1, None) { Ok(n) => "not null ${n}", Err(e) => said(e) }) // expect: NotNullViolation
+  // An `initially deferred` constraint trigger raises at the end of the statement, outside a transaction.
+  print(match late(db, 1, -1) { Ok(n) => "late ${n}", Err(e) => said(e) }) // expect: CheckViolation tg_late_n
+
+  try db.sql { drop table tg_teams, tg_t1, tg_t2, tg_t3, tg_u, tg_r, tg_h, tg_dyn, tg_dflt, tg_tr, tg_rl, tg_c, tg_p, tg_nn, tg_nn_from, tg_late cascade }
+  try db.sql { drop function tg_copy, tg_slug, tg_refuse, tg_try, tg_dyn, tg_add_email, tg_add_zero, tg_truncated, tg_gone, tg_nn_copy, tg_late }
+  return Ok()
+}

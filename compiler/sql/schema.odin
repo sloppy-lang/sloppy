@@ -88,6 +88,8 @@ apply_schema :: proc(cat: ^Catalog, text: string) -> []Error {
 		case "RenameStmt": rename(cat, body, &errors)
 		case "DropStmt": drop(cat, body)
 		case "CreateTrigStmt": create_trigger(cat, body)
+		case "RuleStmt": create_rule(cat, body)
+		case "AlterFunctionStmt": alter_function(cat, body)
 		case "CreateRangeStmt":
 			declare_type(cat, last_of(field(body, "typeName")), 'R', 'r')
 		case "AlterObjectSchemaStmt": move_to_schema(cat, body)
@@ -120,6 +122,7 @@ apply_schema :: proc(cat: ^Catalog, text: string) -> []Error {
 			if calls do cat.unfollowed = cat.statements
 		}
 		if calls && (kind == "AlterTableStmt" || kind == "AlterDomainStmt") do cat.runs_on_write = true
+		if calls do note_declared_calls(cat, kind, body)
 		if cat.runs_on_any do cat.unfollowed = cat.statements
 		if kind == "RenameStmt" && text_of(body, "renameType") == "OBJECT_SCHEMA" do cat.schemas[text_of(body, "newname")] = true
 		// COMMENT, GRANT, triggers, policies: they don't change a query's types.
@@ -1058,10 +1061,13 @@ add_derived :: proc(cat: ^Catalog, range: json.Value, result: Analysis, kind: u8
 	note_name(&cat.relation_names, schema, r.name)
 }
 
+// `create function`, kept with its body, its language and its `set search_path` for what it can break (see effects.odin). `create or replace`
+// with the same parameters changes the function that's there, which a trigger bound to it then runs.
 @(private = "file")
 create_function :: proc(cat: ^Catalog, body: json.Value) {
 	fn := new(Func)
-	_, fn.name = last_name(field(body, "funcname"))
+	schema: string
+	schema, fn.name = last_name(field(body, "funcname"))
 	fn.user = true
 	cat.declared_funcs = true
 	fn.kind = flag_of(body, "is_procedure") ? 'p' : 'f'
@@ -1096,17 +1102,130 @@ create_function :: proc(cat: ^Catalog, body: json.Value) {
 	} else {
 		fn.ret = "record"
 	}
-	if fn.ret == "trigger" || fn.ret == "event_trigger" do return
+	d := new(Declared_Func)
+	d.schema = schema == "" ? "public" : schema
+	d.parameters, d.returns, d.sql_body = field(body, "parameters"), ret, field(body, "sql_body")
+	d.trigger = fn.ret == "trigger"
+	d.language = d.sql_body != nil ? "sql" : ""
+	for item in as_list(field(body, "options")) {
+		_, option := node(item)
+		switch text_of(option, "defname") {
+		case "language":
+			_, value := node(field(option, "arg"))
+			d.language = strings.to_lower(text_of(value, "sval"))
+		case "as":
+			if list := as_list(field(option, "arg")); len(list) > 0 {
+				_, text := node(list[0])
+				d.body = text_of(text, "sval")
+			}
+		case "set":
+			if path, ok := search_path_of(field(option, "arg")); ok do d.search_path = path
+		}
+	}
+	fn.declared = d
 	if flag_of(body, "replace") {
-		list := cat.funcs[fn.name]
-		for existing, i in list {
-			if existing.user && slice.equal(existing.args, fn.args) {
-				list[i] = fn
+		for existing in cat.declared {
+			if existing.name == fn.name && existing.declared.schema == d.schema && slice.equal(existing.args, fn.args) {
+				existing^ = fn^
 				return
 			}
 		}
 	}
+	append(&cat.declared, fn)
+	if fn.ret == "trigger" || fn.ret == "event_trigger" do return
 	append_func(cat, fn)
+}
+
+// `set search_path = a, b` on a function: the schemas its names are looked up in, or not if it's set from the session's.
+@(private = "file")
+search_path_of :: proc(set: json.Value) -> (path: []string, ok: bool) {
+	_, body := node(set)
+	if body == nil do body = set
+	if strings.to_lower(text_of(body, "name"), context.temp_allocator) != "search_path" || text_of(body, "kind") != "VAR_SET_VALUE" do return nil, false
+	out := make([dynamic]string)
+	for arg in as_list(field(body, "args")) {
+		_, value := node(arg)
+		said := text_of(field(value, "sval"), "sval")
+		if said != "" && said != "$user" do append(&out, said)
+	}
+	return out[:], true
+}
+
+// The function an `alter function`, a `drop function` or a trigger names, by its schema, its name and, if given, its parameters' types.
+@(private = "file")
+find_declared :: proc(cat: ^Catalog, names: json.Value, args: json.Value, any_args: bool) -> ^Func {
+	schema, name := last_name(names)
+	if schema == "" do schema = "public"
+	types := make([dynamic]string, context.temp_allocator)
+	for item in as_list(args) {
+		_, arg := node(item)
+		type, _ := type_name(arg)
+		append(&types, type)
+	}
+	found: ^Func
+	for fn in cat.declared {
+		if fn.name != name || fn.declared.schema != schema do continue
+		if !any_args && !slice.equal(fn.args, types[:]) do continue
+		found = fn
+	}
+	return found
+}
+
+@(private = "file")
+alter_function :: proc(cat: ^Catalog, body: json.Value) {
+	_, object := node(field(body, "func"))
+	fn := find_declared(cat, field(object, "objname"), field(object, "objargs"), flag_of(object, "args_unspecified"))
+	if fn == nil do return
+	for item in as_list(field(body, "actions")) {
+		_, option := node(item)
+		if text_of(option, "defname") != "set" do continue
+		if path, ok := search_path_of(field(option, "arg")); ok do fn.declared.search_path = path
+		else do fn.declared.search_path = nil
+		fn.declared.effects = nil
+	}
+}
+
+// What a default, a generated column, a check, an index, a policy or a view calls of what the schema declares, which runs when its rows are written
+// or read: kept on the table, or on a domain for its checks.
+@(private = "file")
+note_declared_calls :: proc(cat: ^Catalog, kind: string, body: json.Value) {
+	found := make([dynamic]string, context.temp_allocator)
+	walk :: proc(cat: ^Catalog, v: json.Value, found: ^[dynamic]string, depth: int) {
+		if depth > 400 do return
+		#partial switch x in v {
+		case json.Object:
+			for key, item in x {
+				if key == "FuncCall" {
+					_, name := last_name(field(item, "funcname"))
+					for fn in cat.funcs[name] do if fn.user && !slice.contains(found[:], name) do append(found, name)
+				}
+				walk(cat, item, found, depth + 1)
+			}
+		case json.Array:
+			for item in x do walk(cat, item, found, depth + 1)
+		}
+	}
+	walk(cat, body, &found, 0)
+	if len(found) == 0 do return
+	range: json.Value
+	switch kind {
+	case "CreateStmt", "AlterTableStmt", "IndexStmt": range = field(body, "relation")
+	case "CreatePolicyStmt", "AlterPolicyStmt": range = field(body, "table")
+	case "ViewStmt": range = field(body, "view")
+	case "CreateDomainStmt", "AlterDomainStmt":
+		_, name := last_name(kind == "CreateDomainStmt" ? field(body, "domainname") : field(body, "typeName"))
+		if t := cat.types[name]; t != nil {
+			for each in found do if !slice.contains(t.calls[:], each) do append(&t.calls, each)
+			cat.runs_code = true
+		}
+		return
+	case:
+		return
+	}
+	r := find_relation(cat, text_of(range, "schemaname"), text_of(range, "relname"))
+	if r == nil do return
+	for each in found do if !slice.contains(r.calls[:], each) do append(&r.calls, each)
+	cat.runs_code = true
 }
 
 // `create aggregate total(numeric, text) (sfunc = ..., stype = ..., finalfunc = ...)`: what it takes, and what it gives, which is its final function's
@@ -1220,7 +1339,22 @@ rename :: proc(cat: ^Catalog, body: json.Value, errors: ^[dynamic]Error) {
 		// `alter trigger old on table rename to new`, so that a `drop trigger new` finds it.
 		if r := find_relation(cat, schema, text_of(range, "relname")); r != nil {
 			for &trigger in r.before_triggers do if trigger.name == text_of(body, "subname") do trigger.name = new_name
+			for &trigger in r.triggers do if trigger.name == text_of(body, "subname") do trigger.name = new_name
 		}
+	case "OBJECT_RULE":
+		if r := find_relation(cat, schema, text_of(range, "relname")); r != nil {
+			for &rule in r.rules do if rule.name == text_of(body, "subname") do rule.name = new_name
+		}
+	case "OBJECT_FUNCTION", "OBJECT_PROCEDURE":
+		// A trigger bound to it runs it by its new name, and a new function of the old name is another.
+		_, object := node(field(body, "object"))
+		fn := find_declared(cat, field(object, "objname"), field(object, "objargs"), flag_of(object, "args_unspecified"))
+		if fn == nil do return
+		if list, ok := &cat.funcs[fn.name]; ok {
+			for i := len(list) - 1; i >= 0; i -= 1 do if list[i] == fn do ordered_remove(list, i)
+		}
+		fn.name = new_name
+		if !fn.declared.trigger do append_func(cat, fn)
 	case "OBJECT_TYPE", "OBJECT_DOMAIN":
 		_, old_name := last_name(field(body, "object"))
 		t := cat.types[old_name]
@@ -1387,6 +1521,26 @@ drop :: proc(cat: ^Catalog, body: json.Value) {
 			if len(names) < 2 do continue
 			table := find_relation(cat, len(names) > 2 ? names[0] : "", names[len(names) - 2])
 			if table != nil do forget_trigger(table, names[len(names) - 1])
+		}
+	case "OBJECT_RULE":
+		for item in as_list(field(body, "objects")) {
+			_, inner := node(item)
+			names := names_of(field(inner, "items"))
+			if len(names) < 2 do continue
+			table := find_relation(cat, len(names) > 2 ? names[0] : "", names[len(names) - 2])
+			if table != nil do for i := len(table.rules) - 1; i >= 0; i -= 1 do if table.rules[i].name == names[len(names) - 1] do ordered_remove(&table.rules, i)
+		}
+	case "OBJECT_FUNCTION", "OBJECT_PROCEDURE":
+		// A trigger that runs it goes with it, by `cascade`, as PostgreSQL won't drop it otherwise.
+		for item in as_list(field(body, "objects")) {
+			_, object := node(item)
+			fn := find_declared(cat, field(object, "objname"), field(object, "objargs"), flag_of(object, "args_unspecified"))
+			if fn == nil do continue
+			for i := len(cat.declared) - 1; i >= 0; i -= 1 do if cat.declared[i] == fn do ordered_remove(&cat.declared, i)
+			if list, ok := &cat.funcs[fn.name]; ok {
+				for i := len(list) - 1; i >= 0; i -= 1 do if list[i] == fn do ordered_remove(list, i)
+			}
+			for _, r in cat.relations do for i := len(r.triggers) - 1; i >= 0; i -= 1 do if r.triggers[i].function == fn do ordered_remove(&r.triggers, i)
 		}
 	case "OBJECT_INDEX":
 		// One that's a constraint's can't be dropped this way, and its name stays.
@@ -1599,8 +1753,8 @@ keep_what_was_inherited :: proc(cat: ^Catalog, child: ^Relation, before: []^Rela
 	}
 }
 
-// `create trigger`, which this follows only as far as whether it's a `before` row trigger and for which events. `create or replace` puts one
-// in the place of the one with its name.
+// `create trigger` and `create constraint trigger`: when it runs and the function it's bound to, which the function keeps through a rename.
+// `create or replace` puts one in the place of the one with its name.
 @(private = "file")
 create_trigger :: proc(cat: ^Catalog, body: json.Value) {
 	range := field(body, "relation")
@@ -1609,13 +1763,72 @@ create_trigger :: proc(cat: ^Catalog, body: json.Value) {
 	name := text_of(body, "trigname")
 	forget_trigger(r, name)
 	TIMING_BEFORE :: 2
-	if !flag_of(body, "row") || int_of(body, "timing") != TIMING_BEFORE do return
-	events := u8(int_of(body, "events")) & (BEFORE_INSERT | BEFORE_DELETE | BEFORE_UPDATE)
-	if events != 0 do append(&r.before_triggers, Before_Trigger{name = name, events = events, writes = true})
-	cat.before_triggers = cat.before_triggers || events != 0
+	TIMING_INSTEAD :: 64
+	t := Trigger{name = name, row = flag_of(body, "row"), deferred = flag_of(body, "initdeferred")}
+	switch int_of(body, "timing") {
+	case TIMING_BEFORE: t.timing = .Before
+	case TIMING_INSTEAD: t.timing = .Instead
+	case: t.timing = .After
+	}
+	t.events = u8(int_of(body, "events")) & (TRIGGER_INSERT | TRIGGER_DELETE | TRIGGER_UPDATE | TRIGGER_TRUNCATE)
+	t.update_of = names_of(field(body, "columns"))
+	transitions := make([dynamic]string)
+	for item in as_list(field(body, "transitionRels")) {
+		_, transition := node(item)
+		append(&transitions, text_of(transition, "name"))
+	}
+	t.transitions = transitions[:]
+	if condition := field(body, "whenClause"); condition != nil {
+		calls := make([dynamic]string)
+		collect_calls(condition, &calls, 0)
+		t.when_calls = calls[:]
+	}
+	t.function = find_declared(cat, field(body, "funcname"), nil, true)
+	append(&r.triggers, t)
+	cat.runs_code = true
+	if t.row && t.timing == .Before && t.events & (BEFORE_INSERT | BEFORE_DELETE | BEFORE_UPDATE) != 0 do cat.before_triggers = true
+}
+
+// Every function a tree calls, by name, each once.
+collect_calls :: proc(v: json.Value, into: ^[dynamic]string, depth: int) {
+	if depth > 400 do return
+	#partial switch x in v {
+	case json.Object:
+		for key, item in x {
+			if key == "FuncCall" {
+				_, name := last_name(field(item, "funcname"))
+				if !slice.contains(into[:], name) do append(into, name)
+			}
+			collect_calls(item, into, depth + 1)
+		}
+	case json.Array:
+		for item in x do collect_calls(item, into, depth + 1)
+	}
 }
 
 @(private = "file")
 forget_trigger :: proc(r: ^Relation, name: string) {
 	for i := len(r.before_triggers) - 1; i >= 0; i -= 1 do if r.before_triggers[i].name == name do ordered_remove(&r.before_triggers, i)
+	for i := len(r.triggers) - 1; i >= 0; i -= 1 do if r.triggers[i].name == name do ordered_remove(&r.triggers, i)
+}
+
+// `create rule ... as on insert to t do also (...)`: its actions are statements of their own, which run with the statement. One on `select`
+// is a view's.
+@(private = "file")
+create_rule :: proc(cat: ^Catalog, body: json.Value) {
+	r := find_relation(cat, text_of(field(body, "relation"), "schemaname"), text_of(field(body, "relation"), "relname"))
+	if r == nil do return
+	rule := Rule{name = text_of(body, "rulename"), instead = flag_of(body, "instead"), actions = as_list(field(body, "actions"))}
+	switch text_of(body, "event") {
+	case "CMD_INSERT": rule.event = TRIGGER_INSERT
+	case "CMD_UPDATE": rule.event = TRIGGER_UPDATE
+	case "CMD_DELETE": rule.event = TRIGGER_DELETE
+	case: return
+	}
+	calls := make([dynamic]string)
+	collect_calls(field(body, "whereClause"), &calls, 0)
+	rule.calls = calls[:]
+	for i := len(r.rules) - 1; i >= 0; i -= 1 do if r.rules[i].name == rule.name do ordered_remove(&r.rules, i)
+	append(&r.rules, rule)
+	cat.runs_code = true
 }

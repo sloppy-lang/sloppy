@@ -1,0 +1,25 @@
+import std/sql { Db, DbError, UniqueViolation }
+
+// What a trigger writes is in the type of a statement that runs it: here a key of another table, which a type written before the trigger was
+// read doesn't have. And a `before` trigger that sets a column to NULL makes `returning` say it can be.
+schema {
+  create table accounts (id serial primary key, email text constraint accounts_email_key unique);
+  create table invites (id serial primary key, email text);
+  create function invited() returns trigger language plpgsql as $$ begin insert into accounts (email) values (new.email); return new; end $$;
+  create trigger invited after insert on invites for each row execute function invited();
+  create table notes (id serial primary key, body text not null default '', tag text);
+  create function untagged() returns trigger language plpgsql as $$ begin new.tag := null; return new; end $$;
+  create trigger untagged before update on notes for each row execute function untagged();
+}
+
+fn invite(db: Db, email: string): Result<int, DbError> {
+  return db.sql { insert into invites (email) values (${email}) } // error: this return: expected `Result<int, DbError>`, but this is `Result<int, UniqueViolation | DbError>`
+}
+
+fn invited(db: Db, email: string): Result<int, UniqueViolation | DbError> {
+  return db.sql { insert into invites (email) values (${email}) }
+}
+
+fn tagged(db: Db): Result<List<string>, DbError> {
+  return db.sql { update notes set body = 'x' where tag is not null returning tag } // error: this return: expected `Result<List<string>, DbError>`, but this is `Result<List<string?>, DbError>`
+}

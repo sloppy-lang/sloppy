@@ -827,12 +827,12 @@ sqlite_fill_catalog :: proc(s: ^Sqlite, cat: ^Catalog) {
 	// with `raise(ignore)` can skip the row. One for an update that writes rows can delete the row being updated, which the update then
 	// skips, or change it, and SQLite reads it again for `returning`, but for the columns the `set` assigns. One that writes can't skip an
 	// insert or change what it writes. A temporary one is in `sqlite_temp_schema`.
-	Trigger :: struct {
-		name, table, text: string,
+	Read :: struct {
+		name, table, text, raw: string,
 	}
-	triggers := make([dynamic]Trigger, context.temp_allocator)
+	triggers := make([dynamic]Read, context.temp_allocator)
 	rows := query_rows(s, "select name, tbl_name, sql from sqlite_schema where type = 'trigger' and sql is not null union all select name, tbl_name, sql from sqlite_temp_schema where type = 'trigger' and sql is not null")
-	for next_row(rows) do append(&triggers, Trigger{cell(rows, 0), lower(cell(rows, 1)), lower(cell(rows, 2))})
+	for next_row(rows) do append(&triggers, Read{cell(rows, 0), lower(cell(rows, 1)), lower(cell(rows, 2)), strings.clone(cell(rows, 2))})
 	for trigger in triggers {
 		r := cat.relations[rel_key("public", trigger.table)]
 		if r == nil do continue
@@ -848,6 +848,89 @@ sqlite_fill_catalog :: proc(s: ^Sqlite, cat: ^Catalog) {
 			cat.before_triggers = true
 		}
 	}
+	// And what each does, as runs.odin follows it: its header, and its statements read as PostgreSQL's would be.
+	for trigger in triggers {
+		r := cat.relations[rel_key("public", trigger.table)]
+		if r == nil do continue
+		append(&r.triggers, sqlite_trigger(cat, trigger.name, trigger.raw))
+		cat.runs_code = true
+	}
+	// A table whose own constraint says `on conflict replace` deletes a row in the way of what's written, which runs its delete triggers.
+	for name, definition in definitions {
+		r := cat.relations[rel_key("public", lower(name))]
+		if !cat.runs_code || r == nil do continue
+		tokens := sqlite_tokens(definition)
+		if len(tokens) > 1 do for token, i in tokens[1:] do r.replaces ||= token.word && strings.equal_fold(token.text, "replace") && tokens[i].word && strings.equal_fold(tokens[i].text, "conflict")
+	}
+}
+
+// A SQLite trigger, from `create [temp] trigger [if not exists] name [before | after | instead of] event [of columns] on table [for each row]
+// [when ...] begin statements; end`: when it runs, and what its statements do. One whose text can't be read can do anything.
+@(private = "file")
+sqlite_trigger :: proc(cat: ^Catalog, name, text: string) -> Trigger {
+	t := Trigger{name = name, row = true, timing = .Before}
+	tokens := sqlite_tokens(text)
+	is :: proc(tokens: []Sqlite_Token, i: int, word: string) -> bool {
+		return i < len(tokens) && tokens[i].word && strings.equal_fold(tokens[i].text, word)
+	}
+	unread :: proc(t: ^Trigger) -> Trigger {
+		t.unread = fmt.aprintf("trigger `%s`'s text can't be read", t.name)
+		return t^
+	}
+	i := 0
+	for i < len(tokens) && !is(tokens, i, "trigger") do i += 1
+	i += 1
+	if is(tokens, i, "if") && is(tokens, i + 1, "not") && is(tokens, i + 2, "exists") do i += 3
+	i += 1
+	if i < len(tokens) && tokens[i].text == "." do i += 2
+	switch {
+	case is(tokens, i, "before"): i += 1
+	case is(tokens, i, "after"):
+		t.timing = .After
+		i += 1
+	case is(tokens, i, "instead") && is(tokens, i + 1, "of"):
+		t.timing = .Instead
+		i += 2
+	}
+	switch {
+	case is(tokens, i, "insert"): t.events = TRIGGER_INSERT
+	case is(tokens, i, "delete"): t.events = TRIGGER_DELETE
+	case is(tokens, i, "update"): t.events = TRIGGER_UPDATE
+	case: return unread(&t)
+	}
+	i += 1
+	if t.events == TRIGGER_UPDATE && is(tokens, i, "of") {
+		columns := make([dynamic]string)
+		for i += 1; i < len(tokens) && !is(tokens, i, "on"); i += 1 {
+			if tokens[i].word do append(&columns, lower(sqlite_unquoted(tokens[i].text)))
+		}
+		t.update_of = columns[:]
+	}
+	begin := i
+	for begin < len(tokens) && !is(tokens, begin, "begin") do begin += 1
+	end := len(tokens) - 1
+	for end > begin && !is(tokens, end, "end") do end -= 1
+	if begin >= len(tokens) || end <= begin do return unread(&t)
+	e := new(Effects)
+	from := tokens[begin + 1].at
+	for k := begin + 1; k <= end; k += 1 {
+		if k < end && tokens[k].text != ";" do continue
+		statement := strings.trim_space(text[from:tokens[k].at])
+		if k < end do from = tokens[k + 1].at
+		if statement == "" do continue
+		readable, mode := for_parser(statement)
+		stmts, err := parse(readable)
+		if err != nil || len(stmts) != 1 {
+			e.unknown = fmt.aprintf("trigger `%s` has a statement the compiler can't read", name)
+			break
+		}
+		first := len(e.writes)
+		sql_effects(cat, e, stmts[0], {}, false)
+		sqlite_raises(e, stmts[0], t.timing == .Before, 0)
+		if mode == .Replace do for &w in e.writes[first:] do w.replace = true
+	}
+	t.effects = e
+	return t
 }
 
 // The events a trigger is for, from `create trigger [if not exists] [schema.]name [before | after | instead of] event ... on`, or 0 if it's an

@@ -32,10 +32,19 @@ Pg_Result :: struct {
 	error:         ^Pg_Error,
 }
 
+@(private = "file")
+Pg_Plpgsql_Result :: struct {
+	functions: cstring,
+	error:     ^Pg_Error,
+}
+
 @(private = "file", default_calling_convention = "c")
 foreign pg_query {
 	pg_query_parse :: proc(input: cstring) -> Pg_Result ---
+	pg_query_parse_opts :: proc(input: cstring, options: c.int) -> Pg_Result ---
 	pg_query_free_parse_result :: proc(result: Pg_Result) ---
+	pg_query_parse_plpgsql :: proc(input: cstring) -> Pg_Plpgsql_Result ---
+	pg_query_free_plpgsql_parse_result :: proc(result: Pg_Plpgsql_Result) ---
 }
 
 Error :: struct {
@@ -67,6 +76,51 @@ parse :: proc(text: string) -> (stmts: []json.Value, err: Maybe(Error)) {
 	out := make([]json.Value, len(list))
 	for raw, i in list do out[i] = field(raw, "stmt")
 	return out, nil
+}
+
+// A PL/pgSQL expression's text, in the mode its parser gives it: 2 for an expression, 3 to 5 for an assignment, as `new.slug := lower(new.name)`,
+// which `parse` can't read, and 0 for a statement.
+parse_mode :: proc(text: string, mode: int) -> (stmts: []json.Value, ok: bool) {
+	if mode < 0 || mode > 5 do return nil, false
+	result := pg_query_parse_opts(strings.clone_to_cstring(text, context.temp_allocator), c.int(mode))
+	defer pg_query_free_parse_result(result)
+	if result.error != nil do return nil, false
+	tree, parse_err := json.parse_string(string(result.parse_tree), parse_integers = true)
+	if parse_err != .None do return nil, false
+	list := as_list(field(tree, "stmts"))
+	out := make([]json.Value, len(list))
+	for raw, i in list do out[i] = field(raw, "stmt")
+	return out, true
+}
+
+// A `create function ... language plpgsql` read by PL/pgSQL's parser, as each function's variables and statements. The parser stops the process,
+// with an `assert`, on a function whose body isn't a string, as `begin atomic`'s and `return`'s are, so it's only given what's checked here
+// first: one `create function` with a string body in `language plpgsql`, which effects.odin writes for it.
+parse_plpgsql :: proc(text: string) -> (functions: json.Value, ok: bool) {
+	stmts, err := parse(text)
+	if err != nil || len(stmts) != 1 do return nil, false
+	kind, body := node(stmts[0])
+	if kind != "CreateFunctionStmt" || has(body, "sql_body") do return nil, false
+	language, body_text := "", false
+	for item in as_list(field(body, "options")) {
+		_, option := node(item)
+		switch text_of(option, "defname") {
+		case "language":
+			_, value := node(field(option, "arg"))
+			language = text_of(value, "sval")
+		case "as":
+			list := as_list(field(option, "arg"))
+			body_text = len(list) == 1
+			for each in list do if k, _ := node(each); k != "String" do body_text = false
+		}
+	}
+	if language != "plpgsql" || !body_text do return nil, false
+	result := pg_query_parse_plpgsql(strings.clone_to_cstring(text, context.temp_allocator))
+	defer pg_query_free_plpgsql_parse_result(result)
+	if result.error != nil || result.functions == nil do return nil, false
+	tree, parse_err := json.parse_string(string(result.functions), parse_integers = true)
+	if parse_err != .None do return nil, false
+	return tree, true
 }
 
 // A syntax error at a parameter, which is `$1` to PostgreSQL and `?1` to SQLite, said with `${$1}`, which the message's reader writes as the

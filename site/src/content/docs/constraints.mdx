@@ -113,7 +113,14 @@ The lint looks at every form, in a function, a constant or a test, and takes a p
 
 Two keys where neither has all the other's columns, as `unique (email)` and `unique (handle)`, or `unique (a, b)` and `unique (a, c)`, are each said for a row that breaks that one only. A row that breaks both says whichever is checked first, and nothing reports it: that's every table with two keys. A guard that has to tell "both" from "one" can't do it by `constraint`, and asks the database again.
 
-## Telling a client
+## Triggers
+
+A statement's type has every violation the database can give for it, and that includes what runs when it does: the triggers and rules of the tables it writes, the functions it calls, and those its tables' defaults, checks, policies and domains call. Each write that code makes counts as a statement of its own on that table, with its keys, checks and foreign keys and its own triggers in turn, and with the deletes and updates a cascade makes. A `raise` with a violation's state, as `raise check_violation using constraint = 'adult'` or `errcode = '23505'`, gives that violation, named as it says. One a handler catches, in `begin ... exception when unique_violation then ...`, is taken out, unless the handler raises it again. On SQLite a trigger's statements are read from its text.
+
+Code the compiler can't read can break anything, so a statement that runs it has all four violations in its type, with no name: a function in a language other than SQL or PL/pgSQL, SQL made as it runs with `execute`, one a schema doesn't declare, or more than 32 writes deep. Hover on the statement says which code, and why. So does a `raise` with any other state, which is a `DbError`. A `before` row trigger that's read and never skips the row, as `return new` with no `return null`, leaves `returning` as it was; one that sets a column to what can be NULL makes that column optional.
+
+A table with a trigger can give a statement on it more violations than it had before the trigger was read, and a `match` on its result has to answer them, or say `DbError` for them.
+
 
 A violation says which constraint, not which part of a request. The handler says that, with an error whose type is a [`format.SaysWhere`](/docs/routes#whats-sent-back) and an `http.HttpError`: here an email that has an account is a 409 at `email`.
 
@@ -122,7 +129,8 @@ A violation says which constraint, not which part of a request. The handler says
 ## What it doesn't do
 
 - A guard that compares a `UniqueViolation`'s `constraint` with a check's name compiles, and its arm never runs. `sloppy lint` reports it, as `constraint-kind`.
-- A violation says a name, not where it came from. One from a trigger's statement or a cascade, of a constraint called the same, is answered the same as the statement's own. That can be another table's constraint with the same name: on PostgreSQL of any kind, and on SQLite a check.
+- A violation says a name, not where it came from or which table it's on. One a trigger's statement, a function or a cascade breaks is answered the same as the statement's own of that name. That can be another table's constraint with the same name: on PostgreSQL of any kind, and on SQLite a check. A guard can only name a constraint a table has, so one a `raise` names that no table has is matched by comparing `constraint`.
+- An `initially deferred` constraint trigger's violation is in the statement's type, which is when it comes outside a transaction. In `db.transaction` it comes at commit, as the transaction's `DbError`.
 - A foreign key is broken from the other side too: deleting a team that users refer to breaks `foreign key users (team)`, and the guard for it goes on the delete from `teams`.
 - An upsert's `on conflict ... do update` can break another key with a value the statement made, not one anybody sent. The guard for that key answers it as if they had.
 - A key on generated columns only is named as any other, and a statement that can break another key of the table, as one that writes its primary key, says it in a `UniqueViolation`. A statement that writes only the columns it's made from has no `UniqueViolation` in its type, so a guard on it is an error, and its violation is a `DbError` with the state `23505`. A function that returns the errors of both kinds of statement in one type gives the second's as that `DbError`, and its guard doesn't see it.

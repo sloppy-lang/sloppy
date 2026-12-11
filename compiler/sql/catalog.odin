@@ -5,6 +5,7 @@ on every machine. sql/real_server/gen_catalog.py regenerates the built-in part f
 */
 package sql
 
+import "core:encoding/json"
 import "core:slice"
 import "core:strconv"
 import "core:strings"
@@ -34,6 +35,7 @@ Type_Info :: struct {
 	null_free: bool, // a domain over an array whose check rules out a NULL element: see elements.odin
 	labels:    []string, // an enum's values
 	fields:    []Column, // a composite type's fields
+	calls:     [dynamic]string, // a domain's: the functions the schema declares that its checks call
 }
 
 Func :: struct {
@@ -49,6 +51,22 @@ Func :: struct {
 	out_names: []string,
 	out_types: []string,
 	user:      bool, // declared by the schema, so its body isn't known
+	// PostgreSQL: a function the schema declared, as it was declared, which what it can break is worked out from (see effects.odin): its
+	// schema, its language, its body's text or `begin atomic`'s statements, and the `set search_path` it runs with. A trigger is bound to the
+	// function, so a rename keeps the body with it, and `create or replace` changes the body it runs.
+	declared:  ^Declared_Func,
+}
+
+Declared_Func :: struct {
+	schema:      string,
+	language:    string,
+	body:        string,
+	sql_body:    json.Value,
+	parameters:  json.Value, // `create function`'s, to write a function the PL/pgSQL parser reads with the names it has
+	returns:     json.Value,
+	trigger:     bool, // `returns trigger`
+	search_path: []string,
+	effects:     ^Effects, // worked out when first wanted
 }
 
 Oper :: struct {
@@ -188,9 +206,53 @@ Relation :: struct {
 	// key's, as far as they're followed: those made with `partition of`, by `attach partition`, and added to the partitioned table later.
 	partition_keys: [dynamic]Key,
 	partition_by: bool, // PostgreSQL: it's partitioned itself, by `partition by`, which a partition that's detached still is
-	// Its `before` row triggers, by name and by the events they're for, as `BEFORE_INSERT | BEFORE_UPDATE`. Such a trigger can skip the row,
-	// with `return null` or `raise(ignore)`, or change what's written, so `returning` can't count on either. What it does isn't read.
+	// SQLite: its `before` row triggers, by name and by the events they're for, as `BEFORE_INSERT | BEFORE_UPDATE`. Such a trigger can skip
+	// the row, with `raise(ignore)`, or change the row an update reads again for `returning`.
 	before_triggers: [dynamic]Before_Trigger,
+	// Its triggers, in the order they were made, and its rules: what runs when its rows are written, which can break what other tables hold to.
+	triggers:     [dynamic]Trigger,
+	rules:        [dynamic]Rule,
+	// The functions the schema declares that run when its rows are written or read, by name: those its defaults, generated columns, checks,
+	// indexes and policies call, and a view's query.
+	calls:        [dynamic]string,
+	replaces:     bool, // SQLite: a constraint of its own says `on conflict replace`, so a write can delete a row in the way
+}
+
+// A trigger, on either engine. PostgreSQL's runs `function`; SQLite's is its statements, read when the schema is loaded.
+Trigger :: struct {
+	name:      string,
+	timing:    Trigger_Timing,
+	events:    u8, // TRIGGER_INSERT and the rest
+	update_of: []string, // `update of a, b`: it runs only for an update whose `set` has one of them
+	row:       bool, // `for each row`, not `for each statement`
+	when_calls: []string, // the functions its `when` calls, which run whether or not it's true
+	transitions: []string, // `referencing new table as fresh`: names that are rows, not tables
+	function:  ^Func, // PostgreSQL, or nil where it isn't one the schema declares
+	deferred:  bool, // a constraint trigger that's `initially deferred`: what it raises comes at `commit` inside a transaction
+	effects:   ^Effects, // SQLite: what its statements do; nil when they can't be read
+	unread:    string, // SQLite: why its text couldn't be read, or ""
+}
+
+Trigger_Timing :: enum u8 {
+	After,
+	Before,
+	Instead,
+}
+
+// PostgreSQL's numbers for a trigger's events, which `CreateTrigStmt` has; SQLite's are given the same.
+TRIGGER_INSERT :: 4
+TRIGGER_DELETE :: 8
+TRIGGER_UPDATE :: 16
+TRIGGER_TRUNCATE :: 32
+
+// `create rule name as on event to table [where ...] do [also | instead] (actions)`. Its actions are statements in their own right, which
+// can name `new` and `old`.
+Rule :: struct {
+	name:    string,
+	event:   u8, // TRIGGER_INSERT, TRIGGER_UPDATE or TRIGGER_DELETE
+	instead: bool,
+	actions: []json.Value,
+	calls:   []string, // what its `where` calls
 }
 
 // A table's keys, those another table that inherits it doesn't share too: they hold for a row written to the table itself, though they can't
@@ -283,6 +345,13 @@ Catalog :: struct {
 	incoming_made: bool,
 	cascades:      map[string][]Violation,
 	before_triggers: bool, // whether any table has had a `before` row trigger, so a program without one doesn't look
+	// Whether any table has a trigger or a rule, or calls a function the schema declares in a default, a check, an index or a policy, or its
+	// domain does: what effects.odin reads. A statement on a schema without any looks no further.
+	runs_code: bool,
+	// Every function the schema declares, trigger functions too, which `funcs` leaves out, as a query can't call one.
+	declared:  [dynamic]^Func,
+	// What a write and what it runs can break, by what's written (see `follow_write`), worked out when first wanted and forgotten with the rest.
+	followed:  map[string]Followed,
 	// PostgreSQL: the names in each schema that a name it chooses mustn't take, by "schema.name", as it numbers one that would: what's in
 	// `pg_class` (tables, views, indexes, sequences, composite types) and every constraint's name, each counted, as a drop frees one. See names.odin.
 	relation_names:   map[string]int,
@@ -479,13 +548,18 @@ Incoming_Key :: struct {
 
 // What's worked out from the catalog, to be worked out again after it changes.
 forget_derived :: proc(cat: ^Catalog) {
-	if !cat.incoming_made && len(cat.cascades) == 0 do return
+	if !cat.incoming_made && len(cat.cascades) == 0 && len(cat.followed) == 0 do return
 	for _, list in cat.incoming do delete(list)
 	clear(&cat.incoming)
 	cat.incoming_made = false
 	for _, list in cat.cascades do delete(list)
 	for key in cat.cascades do delete(key)
 	clear(&cat.cascades)
+	for key, each in cat.followed {
+		delete(each.violations)
+		delete(key)
+	}
+	clear(&cat.followed)
 }
 
 // The foreign keys that refer to the table with this key into `relations`.

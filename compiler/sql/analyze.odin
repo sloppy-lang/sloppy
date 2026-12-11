@@ -100,6 +100,9 @@ Violation :: struct {
 	kind:     Violation_Kind,
 	name:     string,
 	relation: string,
+	// A handler in a function can't take it out: it comes at `commit`, from an `initially deferred` key or constraint trigger, or it's what code
+	// that can't be read can do.
+	kept:     bool,
 }
 
 Analysis :: struct {
@@ -113,6 +116,9 @@ Analysis :: struct {
 	decimal_refused: bool, // an error is what SQLite would get wrong about a `Decimal`
 	trigger_can_skip: bool, // an insert's: a `before insert` row trigger can skip its row, which `insert or replace` doesn't change
 	lints:       []Lint, // what `sloppy lint` says of it
+	// What the code its triggers, rules and the functions it calls run can do that the type doesn't say all of, for hover: why it can break
+	// anything, and what it refuses with that isn't a violation.
+	notes:       []string,
 	// An `update`'s: the columns of its table that its own `where` says aren't NULL in any row it changes, as `home is not null` and
 	// `home = $1` do, which is what a `select` with that `where` reads as never NULL. One side of an `or` says nothing.
 	where_not_null: []string,
@@ -249,8 +255,6 @@ Analyzer :: struct {
 	scope:      ^Scope,
 	violations: [dynamic]Violation,
 	violation_set: map[Violation]bool, // the same, to look up: a cascade can add thousands
-	// What `add_violation` is asked while a cascade's violations are worked out, every time, to be asked again from `Catalog.cascades`.
-	recording: ^[dynamic]Violation,
 	// Once a table or table function is missing, its columns can't be looked up, and saying so for each of them would only bury the real mistake.
 	unknown_table: bool,
 	text:       string, // the statement, which an edit is worked out on
@@ -274,6 +278,14 @@ Analyzer :: struct {
 	own:         bool,
 	// Array columns, by origin, whose `column` line says none of their elements is NULL, as `column posts.tags: List<string>` does.
 	stated:      []string,
+	// What the code a write runs can break, as runs.odin follows it: where a violation goes while a handler's catch is taken out of it, the
+	// writes being followed, how many have been, whether one was met again on its way, and what's said for hover.
+	sink:        ^[dynamic]Violation,
+	path:        [dynamic]string,
+	followed:    int,
+	hit_cycle:   bool,
+	notes:       [dynamic]string,
+	replace:     bool, // SQLite's `insert or replace`, which deletes what it replaces
 }
 
 // Analyzes one statement. `$n` parameters are typed from how they're used, as PostgreSQL does it. Two passes,
@@ -299,15 +311,15 @@ analyze :: proc(cat: ^Catalog, text: string, pairs: []Money_Pair = nil, currenci
 	if len(stmts) != 1 {
 		return Analysis{errors = slice.clone([]Error{{second_statement(readable), fmt.aprintf("this has %d statements, and each `sql` block runs exactly one", len(stmts)), ""}})}
 	}
-	result := analyze_stmt(cat, stmts[0], readable, pairs, own = true, currencies = currencies, zones = zones, stated = stated)
+	result := analyze_stmt(cat, stmts[0], readable, pairs, own = true, currencies = currencies, zones = zones, stated = stated, replace = mode == .Replace)
 	// `insert or replace` always leaves a row, where the `on conflict do nothing` it was read as might not, unless a trigger skips it.
 	if mode == .Replace && result.kind == .Insert && result.cardinality == .Optional && !result.trigger_can_skip do result.cardinality = .One
 	return result
 }
 
 // `text` is what the statement's offsets are in, for the edits a SQLite statement with a `Decimal` needs. `own` is a query of the program's, not the schema's.
-analyze_stmt :: proc(cat: ^Catalog, stmt: json.Value, text := "", pairs: []Money_Pair = nil, own := false, currencies: []string = nil, zones: []string = nil, stated: []string = nil) -> Analysis {
-	a := Analyzer{cat = cat, text = text, pairs = pairs, own = own, currencies = currencies, zones = zones, stated = stated}
+analyze_stmt :: proc(cat: ^Catalog, stmt: json.Value, text := "", pairs: []Money_Pair = nil, own := false, currencies: []string = nil, zones: []string = nil, stated: []string = nil, replace := false) -> Analysis {
+	a := Analyzer{cat = cat, text = text, pairs = pairs, own = own, currencies = currencies, zones = zones, stated = stated, replace = replace}
 	out: Select_Out
 	kind: Statement_Kind
 	node_kind, body := node(stmt)
@@ -320,6 +332,8 @@ analyze_stmt :: proc(cat: ^Catalog, stmt: json.Value, text := "", pairs: []Money
 		clear(&a.where_not_null)
 		clear(&a.writes)
 		clear(&a.money_stack)
+		clear(&a.notes)
+		a.followed, a.hit_cycle = 0, false
 		a.money_quiet = 0
 		a.decimal_refused = false
 		a.trigger_can_skip = false
@@ -344,9 +358,15 @@ analyze_stmt :: proc(cat: ^Catalog, stmt: json.Value, text := "", pairs: []Money
 			} else {
 				out = analyze_merge(&a, body)
 			}
+		case "TruncateStmt":
+			kind = .Utility
+			out = Select_Out{card = .Count}
+			analyze_truncate(&a, body)
 		case:
 			return Analysis{kind = .Utility, cardinality = .Count}
 		}
+		// What the functions the schema declares that it calls can break, as `select add_email($1)`.
+		if cat.declared_funcs && cat.dialect == .Postgres do follow_declared_calls(&a, stmt)
 	}
 	for &param, i in a.params {
 		// SQLite doesn't mind, and anything can be bound as text.
@@ -376,6 +396,7 @@ analyze_stmt :: proc(cat: ^Catalog, stmt: json.Value, text := "", pairs: []Money
 		where_not_null = a.where_not_null[:],
 		writes = a.writes[:],
 		trigger_can_skip = a.trigger_can_skip,
+		notes = a.notes[:],
 	}
 }
 
@@ -3249,17 +3270,21 @@ target_relation :: proc(a: ^Analyzer, v: json.Value) -> (^Relation, ^Rel_Ref) {
 	return relation, r
 }
 
-@(private = "file")
+@(private)
 add_violation :: proc(a: ^Analyzer, kind: Violation_Kind, name: string, relation: ^Relation) {
-	add_violation_of(a, Violation{kind, name, relation.name})
+	add_violation_of(a, Violation{kind = kind, name = name, relation = relation.name})
 }
 
-@(private = "file")
+@(private)
 add_violation_of :: proc(a: ^Analyzer, v: Violation) {
-	if a.recording != nil do append(a.recording, v)
+	// Held to be kept, or for what a handler around it catches: see runs.odin.
+	if a.sink != nil {
+		append(a.sink, v)
+		return
+	}
 	// One kind and name is one violation, whichever table says it.
-	if (Violation{v.kind, v.name, ""}) in a.violation_set do return
-	a.violation_set[Violation{v.kind, v.name, ""}] = true
+	if (Violation{kind = v.kind, name = v.name}) in a.violation_set do return
+	a.violation_set[Violation{kind = v.kind, name = v.name}] = true
 	append(&a.violations, v)
 }
 
@@ -3274,7 +3299,7 @@ returning :: proc(a: ^Analyzer, body: json.Value, card_with_rows: Cardinality) -
 	return Select_Out{cols[:], params[:], card_with_rows}
 }
 
-@(private = "file")
+@(private)
 key_touched :: proc(columns: []string, touched: []string) -> bool {
 	for column in columns {
 		for t in touched {
@@ -3284,7 +3309,7 @@ key_touched :: proc(columns: []string, touched: []string) -> bool {
 	return false
 }
 
-@(private = "file")
+@(private)
 same_columns :: proc(a, b: []string) -> bool {
 	if len(a) != len(b) do return false
 	for x in a {
@@ -3436,6 +3461,7 @@ analyze_insert :: proc(a: ^Analyzer, body: json.Value) -> Select_Out {
 
 	conflict := field(body, "onConflictClause")
 	action := text_of(conflict, "action")
+	upsert_set := make([dynamic]string)
 	if conflict != nil {
 		infer := field(conflict, "infer")
 		target_columns := make([dynamic]string)
@@ -3500,6 +3526,7 @@ analyze_insert :: proc(a: ^Analyzer, body: json.Value) -> Select_Out {
 			for item in as_list(field(conflict, "targetList")) {
 				_, target := node(item)
 				name := text_of(target, "name")
+				append(&upsert_set, name)
 				column := find_column(relation, name)
 				if column == nil {
 					fail(a, int(int_of(target, "location", -1)), fmt.aprintf("`%s` has no column named `%s`", relation.name, name))
@@ -3532,6 +3559,11 @@ analyze_insert :: proc(a: ^Analyzer, body: json.Value) -> Select_Out {
 	}
 
 	written_can_break(a, relation, touched[:], covered[:], inserts_below(relation))
+	// What its triggers and rules write and raise, and what's called when its rows are written; the update's too for an upsert, and on SQLite
+	// a replace deletes the row in the way, through its delete triggers.
+	runs_on(a, relation, TRIGGER_INSERT, touched[:], covered[:], inserts_below(relation))
+	if action == "ONCONFLICT_UPDATE" do runs_on(a, relation, TRIGGER_UPDATE, upsert_set[:], nil, relation.partitioned)
+	if a.cat.dialect == .SQLite && (a.replace || relation.replaces) do runs_on(a, relation, TRIGGER_DELETE, nil, nil, false)
 
 	return returning(a, body, card_rows)
 }
@@ -3568,6 +3600,8 @@ analyze_update :: proc(a: ^Analyzer, body: json.Value) -> Select_Out {
 	add_incoming_keys(a, relation, touched[:], false, reach)
 	// A row an update moves to another partition is inserted there, through that partition's `before insert` triggers.
 	written_by_trigger(a, relation, rel, reach, relation.partitioned ? BEFORE_UPDATE | BEFORE_INSERT : BEFORE_UPDATE, touched[:])
+	runs_on(a, relation, TRIGGER_UPDATE, touched[:], nil, reach)
+	if a.cat.dialect == .SQLite && (a.replace || relation.replaces) do runs_on(a, relation, TRIGGER_DELETE, nil, nil, false)
 
 	return returning(a, body, at_most_one_row(scope) ? .Optional : .Many)
 }
@@ -3664,48 +3698,11 @@ assignments :: proc(a: ^Analyzer, relation: ^Relation, rel: ^Rel_Ref, targets: j
 	}
 }
 
-// Whether a `before` row trigger for `event` can run on a row this writes to `r`: one of its own; on a partition, one of the partitioned
-// tables above it, which PostgreSQL makes for each partition; and with `below`, one of the tables under it, as a row inserted through a
-// partitioned table is in a partition and an `update` without `only` reaches the rows of the tables that inherit it.
-@(private = "file")
-before_trigger :: proc(a: ^Analyzer, r: ^Relation, event: u8, below: bool) -> bool {
-	has :: proc(r: ^Relation, event: u8) -> bool {
-		for trigger in r.before_triggers do if trigger.events & event != 0 do return true
-		return false
-	}
-	under :: proc(r: ^Relation, event: u8, depth: int) -> bool {
-		if depth > 32 do return true // a tree this deep counts as having one
-		for child in r.children do if has(child, event) || under(child, event, depth + 1) do return true
-		return false
-	}
-	if !a.cat.before_triggers do return false
-	if has(r, event) do return true
-	for parent in ancestors(a.cat, r) do if parent.partitioned && has(parent, event) do return true
-	return below && under(r, event, 0)
-}
-
-// An `update`'s or a `merge`'s `returning`, where a `before` row trigger for one of `events` can change what's written: what the `where`
-// and the assignments say of NULL isn't what's returned. On SQLite, only one that writes rows can, by changing the row being updated,
-// which SQLite reads again but for the columns the `set` assigns, `assigned`.
-@(private = "file")
-written_by_trigger :: proc(a: ^Analyzer, relation: ^Relation, rel: ^Rel_Ref, below: bool, events: u8, assigned: []string) {
-	if rel == nil || !before_trigger(a, relation, events, below) do return
-	if a.cat.dialect != .Postgres {
-		writes := false
-		for trigger in relation.before_triggers do writes = writes || trigger.writes && trigger.events & events != 0
-		if !writes do return
-	}
-	for c in rel.cols {
-		if a.cat.dialect != .Postgres && slice.contains(assigned, c.name) do continue
-		c.where_fact, c.on_fact = false, false
-	}
-}
-
 // What writing these columns of a table can break: a key any of them is in, unless it's one of `covered`, which an `on conflict` handles, a foreign key, and a check.
 // With `reach`, the rows can be in the tables below it, as a row inserted through a partitioned table is and an `update` without `only` reaches,
 // and they're held to those tables' own constraints too, and to what those inherit from elsewhere. `except` is a foreign key that can't be
 // broken by the change, as one whose rows a cascade sets to NULL.
-@(private = "file")
+@(private)
 written_can_break :: proc(a: ^Analyzer, relation: ^Relation, touched: []string, covered: []string, reach: bool, except: ^Foreign_Key = nil) {
 	from :: proc(a: ^Analyzer, relation, owner: ^Relation, touched, covered: []string, inherited: bool, except: ^Foreign_Key) {
 		if !inherited || owner.partitioned {
@@ -3737,13 +3734,13 @@ written_can_break :: proc(a: ^Analyzer, relation: ^Relation, touched: []string, 
 }
 
 // Whether a row inserted into the table goes into a table below it: a partitioned table's rows are its partitions'.
-@(private = "file")
+@(private)
 inserts_below :: proc(r: ^Relation) -> bool {
 	return r.partitioned && r.partition_by
 }
 
 // Whether a table below this one, a partition or a child, says `not null` of a column this one doesn't: a row there is held to it.
-@(private = "file")
+@(private)
 not_null_below :: proc(r: ^Relation, name: string) -> bool {
 	for each in descendants(r) do if column := find_column(each, name); column != nil && column.not_null do return true
 	return false
@@ -3849,6 +3846,9 @@ analyze_merge :: proc(a: ^Analyzer, body: json.Value) -> Select_Out {
 	written_can_break(a, relation, touched[:], nil, reach || inserts && inserts_below(relation))
 	if deletes do add_incoming_keys(a, relation, nil, true, reach)
 	if len(updated) > 0 do add_incoming_keys(a, relation, updated[:], false, reach)
+	if inserts do runs_on(a, relation, TRIGGER_INSERT, touched[:], nil, reach || inserts_below(relation))
+	if len(updated) > 0 do runs_on(a, relation, TRIGGER_UPDATE, updated[:], nil, reach)
+	if deletes do runs_on(a, relation, TRIGGER_DELETE, nil, nil, reach)
 
 	// A row a branch wrote with nothing in the source for it has NULL for the source's columns.
 	if source_can_be_missing && source != nil {
@@ -3915,7 +3915,7 @@ merge_insert :: proc(a: ^Analyzer, relation: ^Relation, clause: json.Value, loca
 // Other tables' foreign keys can stop this row from changing or going away: those to it, to a partitioned table it's a partition of, and with
 // `reach`, to a table below it whose rows the statement reaches. One that cascades, or sets its columns to NULL or their default, changes
 // the rows that refer to it instead, which can break what those rows are held to in turn: a key that restricts, a check, NOT NULL.
-@(private = "file")
+@(private)
 add_incoming_keys :: proc(a: ^Analyzer, relation: ^Relation, touched: []string, deleting: bool, reach: bool, seen: ^map[string]bool = nil) {
 	// A table and what's changed in it once, however many ways a cascade comes to it.
 	visit := fmt.tprintf("%s.%s %v %v %s", relation.schema, relation.name, deleting, reach, strings.join(touched, ",", context.temp_allocator))
@@ -3927,14 +3927,16 @@ add_incoming_keys :: proc(a: ^Analyzer, relation: ^Relation, touched: []string, 
 			return
 		}
 		recorded := make([dynamic]Violation)
-		outer := a.recording
-		a.recording = &recorded
+		outer, cycle := a.sink, a.hit_cycle
+		a.sink, a.hit_cycle = &recorded, false
 		visited := make(map[string]bool, allocator = context.temp_allocator)
 		visited[visit] = true
 		incoming_from(a, relation, touched, deleting, reach, &visited)
-		a.recording = outer
-		if outer != nil do append(outer, ..recorded[:])
-		a.cat.cascades[strings.clone(visit)] = recorded[:]
+		a.sink = outer
+		for v in recorded do add_violation_of(a, v)
+		// What a trigger a cascade runs can break, cut short where a write was met again on its way, isn't all of it in another statement.
+		if !a.hit_cycle do a.cat.cascades[strings.clone(visit)] = recorded[:]
+		a.hit_cycle ||= cycle
 		return
 	}
 	if visit in seen do return
@@ -3957,8 +3959,13 @@ incoming_from :: proc(a: ^Analyzer, relation: ^Relation, touched: []string, dele
 		below := other.partitioned && other.partition_by
 		switch action := deleting ? fk.on_delete : fk.on_update; action {
 		case 'c':
-			if deleting do add_incoming_keys(a, other, nil, true, below, seen)
-			else do changed_by_cascade(a, other, fk, action, false, below, seen)
+			if deleting {
+				add_incoming_keys(a, other, nil, true, below, seen)
+				// The rows it deletes run that table's delete triggers.
+				runs_on(a, other, TRIGGER_DELETE, nil, nil, below)
+			} else {
+				changed_by_cascade(a, other, fk, action, false, below, seen)
+			}
 		case 'n', 'd':
 			changed_by_cascade(a, other, fk, action, deleting, below, seen)
 		case:
@@ -3988,6 +3995,8 @@ changed_by_cascade :: proc(a: ^Analyzer, other: ^Relation, fk: Foreign_Key, acti
 	set := fk
 	written_can_break(a, other, written, cannot_collide(a, other, fk, action, written), below, nil if breaks else &set)
 	add_incoming_keys(a, other, written, false, below, seen)
+	// The rows it changes run that table's update triggers.
+	runs_on(a, other, TRIGGER_UPDATE, written, nil, below)
 }
 
 // The keys of the table a cascade changes that what it writes can't break. NULL is never equal to another, so `set null` breaks no key that
@@ -4042,6 +4051,7 @@ analyze_delete :: proc(a: ^Analyzer, body: json.Value) -> Select_Out {
 		condition(a, where_clause, "`where`")
 	}
 	add_incoming_keys(a, relation, nil, true, flag_of(field(body, "relation"), "inh"))
+	runs_on(a, relation, TRIGGER_DELETE, nil, nil, flag_of(field(body, "relation"), "inh"))
 	return returning(a, body, at_most_one_row(scope) ? .Optional : .Many)
 }
 

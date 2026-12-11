@@ -2,6 +2,7 @@
 package sql
 
 import "core:fmt"
+import "core:strings"
 import "core:testing"
 
 @(private = "file")
@@ -209,4 +210,92 @@ sqlite_prepare_decides_syntax_and_names :: proc(t: ^testing.T) {
 	testing.expect(t, sqlite_is_utility(" -- hi\n begin"))
 	testing.expect(t, !sqlite_is_utility("/* a */ with x as (select 1) select * from x"))
 	testing.expect(t, !sqlite_is_utility("selec 1"))
+}
+
+// What a SQLite trigger's statements can break, as its text is read, and checked against SQLite's own plan for the statement: `explain` lists every
+// trigger program a statement can run, with `recursive_triggers` on, and each check in each, whose kinds the analysis has to have. Not `not null`,
+// which SQLite checks for every such column written, a value that can't be NULL too.
+@(test)
+what_a_sqlite_trigger_can_break :: proc(t: ^testing.T) {
+	s := sqlite_open()
+	defer sqlite_close(s)
+	err := sqlite_apply(s, `
+create table users (id integer primary key, email text not null unique);
+create table invites (id integer primary key, email text);
+create trigger invited after insert on invites begin insert into users (email) values (new.email); end;
+create table audit (n int constraint positive check (n > 0));
+create table members (id integer primary key, n int);
+create trigger audited after update on members begin insert into audit (n) values (new.n); end;
+create table closed (n int);
+create trigger refused before insert on closed begin select raise(abort, 'invites are closed'); end;
+create table recs (id integer primary key, k text unique);
+create trigger recs_gone after delete on recs begin insert into audit (n) values (0); end;
+create table teams (id integer primary key);
+create table people (id integer primary key, team int not null references teams (id) on delete cascade);
+create trigger people_gone after delete on people begin insert into audit (n) values (-1); end;
+create table picky (id integer primary key, email text, other text);
+create trigger picky_email after update of email on picky begin insert into users (email) values (new.email); end;
+create table chained (id integer primary key);
+create trigger chained_on after insert on chained begin insert into invites (email) values ('x'); update members set n = 0; end;
+create table again (id integer primary key, n int check (n < 10));
+create trigger again_more after insert on again begin insert or ignore into again (n) values (new.n + 1); end;
+create table rep (id integer primary key, k text unique on conflict replace);
+create trigger rep_gone after delete on rep begin insert into audit (n) values (0); end;
+create table kept (id integer primary key, email text not null);
+create trigger kept_copy after insert on kept begin insert into users (email) values (new.email); end;
+`)
+	if e, failed := err.?; failed do testing.fail_now(t, e.message)
+	cat := load_builtin(.SQLite)
+	sqlite_fill_catalog(s, cat)
+	Case :: struct {
+		query: string,
+		want:  []Violation_Kind,
+	}
+	cases := []Case {
+		{"insert into invites (email) values ($1)", {.Unique, .Not_Null}},
+		{"update members set n = $1", {.Check}},
+		{"insert into closed default values", {}},
+		{"insert or replace into recs (k) values ($1)", {.Check}},
+		// A key of its own that says `on conflict replace` deletes the row in the way too.
+		{"insert into rep (k) values ($1)", {.Unique, .Check}},
+		{"delete from teams where id = $1", {.Check}},
+		{"update picky set other = $1", {}},
+		{"update picky set email = $1", {.Unique, .Not_Null}},
+		{"insert into chained default values", {.Unique, .Not_Null, .Check}},
+		{"insert into again (n) values ($1)", {.Check}},
+		// `new.email` isn't NULL in an `after` trigger where the column can't be.
+		{"insert into kept (email) values ($1)", {.Unique}},
+	}
+	sqlite_apply(s, "pragma recursive_triggers = on")
+	seen: bit_set[Violation_Kind]
+	for c in cases {
+		got := analyze(cat, c.query)
+		testing.expectf(t, len(got.errors) == 0, "%s: %v", c.query, got.errors)
+		kinds: bit_set[Violation_Kind]
+		for v in got.violations do kinds += {v.kind}
+		want: bit_set[Violation_Kind]
+		for kind in c.want do want += {kind}
+		testing.expectf(t, kinds == want, "%s: expected %v, got %v", c.query, want, kinds)
+		// What SQLite's plan for it says its triggers can break.
+		rows, ok := sqlite_texts(s, fmt.tprintf("explain %s", c.query))
+		testing.expectf(t, ok, "%s: explain", c.query)
+		planned: bit_set[Violation_Kind]
+		in_trigger := false
+		for row in rows {
+			opcode, p1, p2, p4 := row[1], row[2], row[3], row[5]
+			if opcode == "Init" do in_trigger = len(p4) > 0 && p4[0] == '-'
+			if !in_trigger do continue
+			switch {
+			case opcode == "Halt" && (p1 == "2067" || p1 == "1555"): planned += {.Unique}
+			case opcode == "Halt" && p1 == "275": planned += {.Check}
+			case opcode == "Halt" && p1 == "787", opcode == "FkCounter" && p2 != "0" && p2[0] != '-': planned += {.Foreign_Key}
+			}
+		}
+		testing.expectf(t, planned <= kinds, "%s: SQLite's plan has %v, the analysis %v", c.query, planned, kinds)
+		seen += planned
+	}
+	// The opcodes read are the ones SQLite writes, so a change to them shows here.
+	testing.expectf(t, seen == {.Unique, .Check}, "SQLite's plans have %v", seen)
+	refused := analyze(cat, "insert into closed default values")
+	testing.expectf(t, len(refused.notes) == 1 && strings.contains(refused.notes[0], "SQ1811: invites are closed"), "%v", refused.notes)
 }

@@ -1189,8 +1189,9 @@ a_parameter_written_as_it_is_is_kept_with_its_column :: proc(t: ^testing.T) {
 	}
 }
 
-// A `before` row trigger can skip the row, with `return null` or `raise(ignore)`, and on PostgreSQL change what's written. What it does
-// isn't read, so `returning` can't say there's a row, nor that what the `where` or the `set` ruled out isn't there.
+// A `before` row trigger can skip the row, with `return null` or `raise(ignore)`, and on PostgreSQL change what's written. Where one can,
+// `returning` can't say there's a row, nor that what the `where` or the `set` ruled out isn't there; where what it does is read and it
+// can't, it can.
 @(test)
 returning_under_a_before_trigger :: proc(t: ^testing.T) {
 	cat := load_builtin()
@@ -1211,8 +1212,13 @@ create table heir (extra int) inherits (base);
 create table up_parted (id int primary key, n int not null) partition by range (id);
 create table up_part1 partition of up_parted for values from (0) to (100);
 create function no() returns trigger language plpgsql as $$ begin return null; end $$;
+create function clear_note() returns trigger language plpgsql as $$ begin new.note := null; return new; end $$;
+create function either() returns trigger language plpgsql as $$ begin if new.id < 0 then return null; end if; new.note := null; return new; end $$;
+create function keeps() returns trigger language plpgsql as $$ begin new.name := lower(new.name); new.note := coalesce(new.note, 'x'); return new; end $$;
+create table kept (id serial primary key, name text, note text);
+create trigger keeps before insert or update on kept for each row execute function keeps();
 create trigger skip before insert on skips for each row execute function no();
-create trigger set_note before update on sets for each row execute function no();
+create trigger set_note before update on sets for each row execute function clear_note();
 create trigger after_it after insert or update on later for each row execute function no();
 create trigger each_statement before insert or update on each for each statement execute function no();
 create trigger dropped before insert or update on gone for each row execute function no();
@@ -1220,9 +1226,9 @@ drop trigger dropped on gone;
 create trigger first before insert on moved for each row execute function no();
 alter trigger first on moved rename to second;
 create or replace trigger second after insert on moved for each row execute function no();
-create trigger in_part before insert or update on part1 for each row execute function no();
-create trigger on_top before insert or update on above for each row execute function no();
-create trigger in_heir before update on heir for each row execute function no();
+create trigger in_part before insert or update on part1 for each row execute function either();
+create trigger on_top before insert or update on above for each row execute function either();
+create trigger in_heir before update on heir for each row execute function either();
 create trigger up_skip before update on up_part1 for each row execute function no();
 `)
 	testing.expectf(t, len(errors) == 0, "%v", errors)
@@ -1238,7 +1244,6 @@ create trigger up_skip before update on up_part1 for each row execute function n
 		{"insert into skips (name) values ($1), ($2) returning id, note", .Many, true},
 		// An update's trigger doesn't run on an insert, and an insert's doesn't on the update an `on conflict` makes.
 		{"insert into sets (name) values ($1) returning id, note", .One, true},
-		{"insert into sets (email) values ($1) on conflict (email) do update set name = $1 returning id, note", .Optional, true},
 		{"insert into skips (email) values ($1) on conflict (email) do update set name = $1 returning id, note", .Optional, true},
 		{"insert into plain (id) values ($1) on conflict (id) do update set name = $2 returning id, note", .One, true},
 		// What the `where` and the `set` say of NULL holds for what's written only without a trigger to change it.
@@ -1269,6 +1274,12 @@ create trigger up_skip before update on up_part1 for each row execute function n
 		{"insert into base (id) values ($1) returning id, note", .One, true},
 		// The row an upsert into a partitioned table updates is in a partition, whose trigger runs.
 		{"insert into up_parted (id, n) values ($1, $2) on conflict (id) do update set n = excluded.n returning id, n", .Optional, false},
+		// One that's read and neither skips the row nor sets the column to NULL changes neither.
+		{"insert into kept (name) values ($1) returning id, note", .One, true},
+		{"update kept set note = 'x'::text where note is not null returning id, note", .Many, false},
+		{"insert into kept (id) values ($1) on conflict (id) do update set name = $2 returning id, note", .One, true},
+		{"insert into sets (email) values ($1) on conflict (email) do update set name = $1 returning id, note", .One, true},
+		{"update skips set note = 'x'::text where note is not null returning id, note", .Many, false},
 		// `where_not_null` is of the rows matched, which a trigger doesn't change.
 		{"update sets set name = $1 where id = $2 and note is not null returning id, note", .Optional, true},
 	}
@@ -1358,4 +1369,129 @@ create temp trigger tt before insert on main.temped begin select raise(ignore); 
 	testing.expectf(t, len(reread.columns) == 1 && reread.columns[0].nullable, "%v", reread.columns)
 	kept := analyze(cat, "update writes set note = 'x' || $1 where id = $2 returning note")
 	testing.expectf(t, len(kept.columns) == 1 && !kept.columns[0].nullable, "%v", kept.columns)
+}
+
+// What a trigger, a rule or a function the schema declares can break, when a statement runs it: what it writes, as a statement of its own on
+// that table, and what it raises. What can't be read can break anything.
+@(test)
+what_code_that_runs_on_a_write_can_break :: proc(t: ^testing.T) {
+	cat := load_builtin()
+	errors := apply_schema(cat, `
+create table teams (id int primary key);
+create table t1 (id serial primary key, email text, flag bool);
+create table t2 (id serial primary key, email text constraint t2_email_key unique, team int constraint t2_team_fkey references teams (id), note text not null default 'x');
+create table t3 (id serial primary key, n int constraint t3_positive check (n > 0));
+create function t1_copy() returns trigger language plpgsql as $$ begin insert into t2 (email) values (new.email); return new; end $$;
+create trigger t1_copy after insert on t1 for each row execute function t1_copy();
+create function t2_count() returns trigger language plpgsql as $$ begin insert into t3 (n) values (0); return null; end $$;
+create trigger t2_count after insert on t2 for each statement execute function t2_count();
+create table u (id serial primary key, name text, slug text constraint u_slug_key unique, score int constraint u_score_check check (score >= 0), seen text not null default 'x');
+create function u_slug() returns trigger language plpgsql as $$ begin new.slug := lower(new.name); return new; end $$;
+create trigger u_slug before insert or update of name on u for each row execute function u_slug();
+create table r (id int primary key, v int);
+create function r_refuse() returns trigger language plpgsql as $$
+  begin
+    if new.v < 0 then raise exception 'refused' using errcode = '23505', constraint = 'made_up'; end if;
+    if new.v = 0 then raise check_violation using constraint = 'zero'; end if;
+    raise exception 'plain';
+  end $$;
+create trigger r_refuse before insert on r for each row execute function r_refuse();
+create table h (id int primary key, email text);
+create function h_try() returns trigger language plpgsql as $$
+  begin
+    begin insert into t2 (email) values (new.email); exception when unique_violation then null; end;
+    return new;
+  end $$;
+create trigger h_try after insert on h for each row execute function h_try();
+create table h2 (id int primary key, email text);
+create function h2_try() returns trigger language plpgsql as $$
+  begin
+    begin insert into t2 (email) values (new.email); exception when unique_violation then raise; end;
+    return new;
+  end $$;
+create trigger h2_try after insert on h2 for each row execute function h2_try();
+create table dyn (id int primary key);
+create function dyn_do() returns trigger language plpgsql as $$ begin execute format('insert into %I default values', tg_argv[0]); return new; end $$;
+create trigger dyn_do after insert on dyn for each row execute function dyn_do('t2');
+create function add_email(e text) returns int language sql as $$ insert into t2 (email) values (e) returning id $$;
+create function add_one() returns int language plpgsql as $$ begin insert into t3 (n) values (0); return 1; end $$;
+create table calls (id int primary key, email text);
+create function calls_it() returns trigger language plpgsql as $$ begin perform add_email(new.email); return new; end $$;
+create trigger calls_it after insert on calls for each row execute function calls_it();
+create table dflt (id int primary key, v int default add_one());
+create table tr (id int primary key);
+create function tr_log() returns trigger language plpgsql as $$ begin insert into t2 (email) values ('x'); return null; end $$;
+create trigger tr_log after truncate on tr for each statement execute function tr_log();
+create table rl (id int primary key, email text);
+create rule rl_log as on insert to rl do also insert into t2 (email) values (new.email);
+create table p (id int primary key);
+create table c (id int primary key, p int references p (id) on delete cascade);
+create function c_gone() returns trigger language plpgsql as $$ begin insert into t3 (n) values (old.id); return old; end $$;
+create trigger c_gone after delete on c for each row execute function c_gone();
+create table nn (id int primary key, email text not null);
+create table nn_from (id int primary key, email text, must text not null);
+create function nn_copy() returns trigger language plpgsql as $$ begin insert into nn (id, email) values (new.id, new.must); insert into nn (id, email) values (new.id + 1, new.email); return null; end $$;
+create trigger nn_copy after insert on nn_from for each row execute function nn_copy();
+create table nn2_from (id int primary key, must text not null);
+create function nn2_copy() returns trigger language plpgsql as $$ begin insert into nn (id, email) values (new.id, new.must); return null; end $$;
+create trigger nn2_copy after insert on nn2_from for each row execute function nn2_copy();
+create table loop1 (id int primary key, n int constraint loop1_n check (n > 0));
+create function loop1_again() returns trigger language plpgsql as $$ begin insert into loop1 (id, n) values (new.id + 1, new.n); return null; end $$;
+create trigger loop1_again after insert on loop1 for each row execute function loop1_again();
+create function atomic_one() returns int language sql begin atomic insert into t3 (n) values (0); select 1; end;
+create function returned(x int) returns int language sql return x + 1;
+create function in_c() returns trigger language c as 'lib', 'sym';
+create table cee (id int primary key);
+create trigger cee_c after insert on cee for each row execute function in_c();
+`)
+	testing.expectf(t, len(errors) == 0, "%v", errors)
+	Case :: struct {
+		query: string,
+		want:  []string,
+	}
+	cases := []Case {
+		// Its trigger's insert into another table, and that table's trigger's in turn.
+		{"insert into t1 (email) values ($1)", {"Unique:t2_email_key", "Check:t3_positive"}},
+		// What a `before` trigger sets joins what's written.
+		{"insert into u (name) values ($1)", {"Unique:u_slug_key"}},
+		{"update u set name = $1", {"Unique:u_slug_key"}},
+		{"update u set score = $1", {"Check:u_score_check"}},
+		// A `raise` with a violation's code, with the name it gives.
+		{"insert into r (id, v) values ($1, $2)", {"Unique:r_pkey", "Unique:made_up", "Check:zero"}},
+		// What a handler catches is taken out, unless it raises it again.
+		{"insert into h (id, email) values ($1, $2)", {"Unique:h_pkey", "Check:t3_positive"}},
+		{"insert into h2 (id, email) values ($1, $2)", {"Unique:h2_pkey", "Unique:t2_email_key", "Check:t3_positive"}},
+		// SQL made when it runs can break anything.
+		{"insert into dyn (id) values ($1)", {"Unique:dyn_pkey", "Unique:", "Foreign_Key:", "Check:", "Not_Null:"}},
+		// A function it calls, a statement's own call, and a default's.
+		{"insert into calls (id, email) values ($1, $2)", {"Unique:calls_pkey", "Unique:t2_email_key", "Check:t3_positive"}},
+		{"select add_email($1)", {"Unique:t2_email_key", "Check:t3_positive"}},
+		{"insert into dflt (id) values ($1)", {"Unique:dflt_pkey", "Check:t3_positive"}},
+		{"select atomic_one()", {"Check:t3_positive"}},
+		{"select returned(1)", {}},
+		// `truncate` runs its triggers, and a rule's action is a statement of its own.
+		{"truncate tr", {"Unique:t2_email_key", "Check:t3_positive"}},
+		{"insert into rl (id, email) values ($1, $2)", {"Unique:rl_pkey", "Unique:t2_email_key", "Check:t3_positive"}},
+		// A cascade's delete runs that table's delete triggers.
+		{"delete from p where id = $1", {"Check:t3_positive"}},
+		// An `after` trigger's `new.c` isn't NULL where `c` can't be.
+		{"insert into nn_from (id, must) values ($1, $2)", {"Unique:nn_from_pkey", "Unique:nn_pkey", "Not_Null:email"}},
+		{"insert into nn2_from (id, must) values ($1, $2)", {"Unique:nn2_from_pkey", "Unique:nn_pkey"}},
+		// A trigger that writes its own table stops where it's met again.
+		{"insert into loop1 (id, n) values ($1, $2)", {"Unique:loop1_pkey", "Check:loop1_n"}},
+		// A function in another language can do anything.
+		{"insert into cee (id) values ($1)", {"Unique:cee_pkey", "Unique:", "Foreign_Key:", "Check:", "Not_Null:"}},
+		// A table with no trigger is as it was.
+		{"insert into t3 (n) values ($1)", {"Check:t3_positive"}},
+	}
+	for c in cases {
+		got := analyze(cat, c.query)
+		testing.expectf(t, len(got.errors) == 0, "%s: %v", c.query, got.errors)
+		names := make([dynamic]string)
+		for v in got.violations do append(&names, fmt.aprintf("%v:%s", v.kind, v.name))
+		slice.sort(names[:])
+		want := slice.clone(c.want)
+		slice.sort(want)
+		testing.expectf(t, slice.equal(names[:], want), "%s: expected %v, got %v (%v)", c.query, want, names[:], got.notes)
+	}
 }
