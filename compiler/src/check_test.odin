@@ -4,6 +4,7 @@ package sloppy
 import "core:fmt"
 import "core:hash"
 import "core:log"
+import "core:mem"
 import "core:mem/virtual"
 import "core:os"
 import "core:path/filepath"
@@ -2374,6 +2375,32 @@ force_color_colours_errors_through_a_pipe :: proc(t: ^testing.T) {
 		testing.expectf(t, state.exit_code == 1 && strings.contains(output, "error:") && strings.contains(output, "\x1b[1;31merror:") == (force == "1"), "FORCE_COLOR=%s:\n%s", force, output)
 	}
 	_ = os.remove_all(dir)
+}
+
+// A package of many files that each declare `main` is an error for each but the first, and what each file writes is read once for them all: once
+// for each error, with every token kept, `sloppy check tests/err` ran out of memory and crashed.
+@(test)
+many_files_with_one_name_are_each_read_once :: proc(t: ^testing.T) {
+	N :: 150
+	paths := make([]string, N, context.temp_allocator)
+	texts := make([]string, N, context.temp_allocator)
+	for i in 0 ..< N {
+		paths[i] = fmt.tprintf("dir/f%03d.slop", i)
+		b := strings.builder_make(context.temp_allocator)
+		strings.write_string(&b, "fn main() {}\n")
+		for k in 0 ..< 40 do fmt.sbprintf(&b, "fn f%d_%d(): int { return %d + %d * 2 }\n", i, k, i, k)
+		texts[i] = strings.to_string(b)
+	}
+	file := join_files("dir", paths, texts)
+	track: mem.Tracking_Allocator
+	mem.tracking_allocator_init(&track, context.allocator)
+	defer mem.tracking_allocator_destroy(&track)
+	{
+		context.allocator = mem.tracking_allocator(&track)
+		check_program(file)
+	}
+	testing.expect_value(t, len(c.name_clashes), N - 1)
+	testing.expectf(t, track.total_memory_allocated < 400 * mem.Megabyte, "%d MB for %d files", track.total_memory_allocated / mem.Megabyte, N)
 }
 
 // A name declared in two files is one error, on the second, which says what else writes the name and offers a new name made from its file's.

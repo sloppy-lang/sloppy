@@ -1,5 +1,6 @@
 package sloppy
 
+import "base:runtime"
 import "core:fmt"
 import "core:os"
 import "core:path/filepath"
@@ -296,6 +297,7 @@ Checker :: struct {
 	default_clashes: map[^Named_Info][dynamic]string, // by type, each method two of the interfaces it says have, one with a default, which it's been told to write: see `take_defaults`
 	wire_edges:   map[^Type][dynamic]Wire_Edge, // what each function's `T: Marshal` is passed on to: see `wire_ways_for`
 	name_clashes: [dynamic]Name_Clash, // names declared in two files of a package, for `sloppy rename` to offer the second a name of its own
+	words_written: map[string]map[string]bool, // by the text of a file of a package, the words it writes: see `name_clash`
 	comptime:     Comptime_State, // templates, and what's been made of them: see comptime.odin
 	test_unsure:  bool, // something that isn't only for tests may use a `test` declaration, so `check_test_only` has to look: see `note_test_use`
 	declaring_test: bool, // the types being resolved are a `test` declaration's own
@@ -1243,7 +1245,7 @@ name_clash :: proc(name: string, first: Pos, first_end: int, second: Pos, end: i
 	here, there := path_at(c.file, second_at), path_at(c.file, first_at)
 	others := make([dynamic]string, context.temp_allocator)
 	for part in c.file.parts {
-		if part.path != here && part.path != there && writes_word(text[part.start:part.end], name) do append(&others, filepath.base(part.path))
+		if part.path != here && part.path != there && name in written_words(text[part.start:part.end]) do append(&others, filepath.base(part.path))
 	}
 	proposed := name_from_file(here, name)
 	line, column := line_and_column(c.file, second_at)
@@ -1264,26 +1266,40 @@ name_clash :: proc(name: string, first: Pos, first_end: int, second: Pos, end: i
 	append(&c.name_clashes, Name_Clash{c.file, name, first_at, second_at})
 }
 
-// Whether this word is in a file's code, including inside a string's `${}`, but not in comments or the rest of strings.
+// The words in a file's code, including inside a string's `${}`, but not in comments or the rest of strings. Each file is read once, however many
+// names it shares with others: a package of hundreds of files, each with its own `main`, read each file once for each, and kept every token, which
+// ran out of memory.
 @(private = "file")
-writes_word :: proc(text, word: string) -> bool {
-	for t in tokenize(new(Source_File), text) {
-		#partial switch t.kind {
-		case .Ident:
-			if t.text == word do return true
-		case .String, .Sql_Block:
-			for i := 0; i + 1 < len(t.text); i += 1 {
-				if t.text[i] == '\\' {
-					i += 1
-				} else if t.text[i] == '$' && t.text[i + 1] == '{' {
-					end, _ := skip_interpolation(t.text, i)
-					if writes_word(t.text[i + 2:max(end - 1, i + 2)], word) do return true
-					i = max(end, i + 2) - 1
+written_words :: proc(text: string) -> map[string]bool {
+	if words, ok := c.words_written[text]; ok do return words
+	words := make(map[string]bool)
+	add :: proc(words: ^map[string]bool, text: string, kept: runtime.Allocator) {
+		context.allocator = context.temp_allocator
+		for t in tokenize(new(Source_File), text) {
+			#partial switch t.kind {
+			case .Ident:
+				if t.text not_in words do words[strings.clone(t.text, kept)] = true
+			case .String, .Sql_Block:
+				for i := 0; i + 1 < len(t.text); i += 1 {
+					if t.text[i] == '\\' {
+						i += 1
+					} else if t.text[i] == '$' && t.text[i + 1] == '{' {
+						end, _ := skip_interpolation(t.text, i)
+						add(words, t.text[i + 2:max(end - 1, i + 2)], kept)
+						i = max(end, i + 2) - 1
+					}
 				}
 			}
 		}
 	}
-	return false
+	{
+		// The tokens are only for reading, so they go when this does.
+		kept := context.allocator
+		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+		add(&words, text, kept)
+	}
+	c.words_written[text] = words
+	return words
 }
 
 // A new name for the second of two declarations, with its file's name in front: `ToolbarSlot` in toolbar.slop, `toolbarShortName` and `TOOLBAR_PITCH`.
