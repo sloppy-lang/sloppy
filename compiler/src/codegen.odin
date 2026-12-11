@@ -1833,7 +1833,8 @@ define_table :: proc(ct: ^C_Type, t: ^Type) {
  * keyed for this run: see SL_TABLE_BLOCK. A lookup starts with the first either way, so one in a map that never turns is the same code as before there
  * were two. A keyed map's empty places are SL_TABLE_KEYED, not -1, so a lookup there that finds nothing goes on to look by the second; and its index has
  * the map before it, so that look needs only what the first had in hand. */
-static __attribute__((cold, noinline)) uint64_t table_khash_%d(%s k) {{ return khash_%d(k); }}
+/* What a keyed map puts a key by. A key equal to nothing, not even itself, as NaN or a list holding one is, can't be found, so it goes anywhere. */
+static __attribute__((cold, noinline)) uint64_t table_khash_%d(%s k) {{%s return khash_%d(k); }}
 
 static __attribute__((always_inline)) uint64_t table_hash_%d(sl_T%d *m, %s k) {{
   (void)m;
@@ -1913,22 +1914,26 @@ static __attribute__((cold, noinline)) void table_full_%d(sl_T%d *m, uint64_t at
 static __attribute__((cold, noinline)) void table_rekey_%d(sl_T%d *m) {{
   table_turn_%d(m);
   for (int64_t i = 0; i < m->used; i++) {{
-    if (!(m->entries[i].hash & SL_ENTRY_DEAD)) m->entries[i].hash = khash_%d(m->entries[i].k) & ~SL_ENTRY_DEAD;
+    if (!(m->entries[i].hash & SL_ENTRY_DEAD)) m->entries[i].hash = table_khash_%d(m->entries[i].k) & ~SL_ENTRY_DEAD;
   }}
   table_index_%d(m);
 }}
 
-/* A lookup by the first hash came to an empty place of a keyed map: it looks again by the second. It changes nothing, which the lookup around it is
- * told, so what it has read of the map it needn't read again after each step of its walk. */
-static SL_TABLE_SLOW __attribute__((pure)) int64_t table_miss_%d(const int32_t *index, %s k) {{
-  const sl_T%d *m = *(sl_T%d *const *)((const char *)index - 16);
-  uint64_t h = table_khash_%d(k) & ~SL_ENTRY_DEAD;
+/* A look in a keyed map by the second hash. */
+static __attribute__((noinline, pure)) int64_t table_kfind_%d(const sl_T%d *m, %s k, uint64_t h) {{
   uint64_t mask = (uint64_t)m->index_cap - 1;
   for (uint64_t at = h & mask;; at = (at + 1) & mask) {{
     int32_t e = m->index[at];
     if (e < 0) return -1;
     if (m->entries[e].hash == h && eq_%d(m->entries[e].k, k)) return e;
   }}
+}}
+
+/* A lookup by the first hash came to an empty place of a keyed map: it looks again by the second. It changes nothing, which the lookup around it is
+ * told, so what it has read of the map it needn't read again after each step of its walk. */
+static SL_TABLE_SLOW __attribute__((pure)) int64_t table_miss_%d(const int32_t *index, %s k) {{
+  const sl_T%d *m = *(sl_T%d *const *)((const char *)index - 16);
+  return table_kfind_%d(m, k, khash_%d(k) & ~SL_ENTRY_DEAD);
 }}
 
 static sl_T%d *table_new_%d(void) {{
@@ -1955,9 +1960,25 @@ static __attribute__((always_inline)) int64_t table_find_%d(sl_T%d *m, %s k, uin
   }}
 }}
 
+/* A put looks by the hash it'll place the key by. A map that isn't keyed has no SL_TABLE_KEYED in its index, so its look is the one before there were two. */
 static void table_put_%d(sl_T%d *m, %s k, %s v) {{
-  uint64_t h = table_hash_%d(m, k) & ~SL_ENTRY_DEAD;
-  int64_t found = table_find_%d(m, k, h);
+  uint64_t h;
+  int64_t found = -1;
+  if (SL_UNLIKELY(m->keyed)) {{
+    h = table_khash_%d(k) & ~SL_ENTRY_DEAD;
+    found = table_kfind_%d(m, k, h);
+  }} else {{
+    h = table_hash_%d(m, k) & ~SL_ENTRY_DEAD;
+    uint64_t mask = (uint64_t)m->index_cap - 1;
+    for (uint64_t at = h & mask;; at = (at + 1) & mask) {{
+      int32_t e = m->index[at];
+      if (e < 0) break;
+      if (m->entries[e].hash == h && eq_%d(m->entries[e].k, k)) {{
+        found = e;
+        break;
+      }}
+    }}
+  }}
   if (found >= 0) {{
     %s
     %s
@@ -1972,6 +1993,7 @@ static void table_put_%d(sl_T%d *m, %s k, %s v) {{
       }}
       m->used = to;
       table_index_%d(m);
+      if (SL_UNLIKELY(m->keyed)) h = table_khash_%d(k) & ~SL_ENTRY_DEAD; /* it may have turned just now */
     }} else {{
       m->cap *= 2;
       m->entries = sl_buf_grow(m->entries, sizeof(sl_E%d) * (size_t)m->cap);
@@ -1989,8 +2011,8 @@ static void table_put_%d(sl_T%d *m, %s k, %s v) {{
       if (!m->fill) abort();
     }}
     table_index_%d(m);
+    if (SL_UNLIKELY(m->keyed)) h = table_khash_%d(k) & ~SL_ENTRY_DEAD;
   }}
-  if (SL_UNLIKELY(m->keyed)) h = table_khash_%d(k) & ~SL_ENTRY_DEAD;
   uint64_t mask = (uint64_t)m->index_cap - 1;
   uint64_t at = h & mask;
   while (m->index[at] >= 0) at = (at + 1) & mask;
@@ -2036,11 +2058,13 @@ static sl_T%d *table_copy_%d(sl_T%d *from) {{
 }}
 
 `,
-		id, k.name, k.id, id, id, k.name, k.id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id,
-		id, id, k.id, id, id, k.name, id, id, id, k.id, id, id, id, object_alloc(ct, tprintf("sl_alloc(sizeof(sl_T%d), %s)", id, ct.drop_fn)),
-		counted ? "\n  m->changes = 0;" : "", id, id, id, k.name, id, k.id, id, id, k.name, v.name, id, id, release_of(k, "k"),
-		release_of(v, "m->entries[found].v"), id, id, id, id, id, id, id, bump, id, id, id, id, id, bump, id, id, id, id, id, id, id, retain_of(k, "e.k"),
-		retain_of(v, "e.v"), id)
+		id, k.name,
+		k.type.kind != .Prim ? tprintf(" if (!eq_%d(k, k)) return sl_map_hash_unequal();", k.id) : is_float_prim(k.type.prim) ? " if (k != k) return sl_map_hash_unequal();" : "",
+		k.id, id, id, k.name, k.id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id,
+		id, id, id, k.name, k.id, id, k.name, id, id, id, k.id, id, id, id, object_alloc(ct, tprintf("sl_alloc(sizeof(sl_T%d), %s)", id, ct.drop_fn)),
+		counted ? "\n  m->changes = 0;" : "", id, id, id, k.name, id, k.id, id, id, k.name, v.name, id, id, id, k.id, release_of(k, "k"),
+		release_of(v, "m->entries[found].v"), id, id, id, id, id, id, id, id, bump, id, id, id, id, id, bump, id, id, id, id, id, id, id,
+		retain_of(k, "e.k"), retain_of(v, "e.v"), id)
 }
 
 @(private = "file")
@@ -14221,6 +14245,9 @@ type_layout :: proc(type: ^Type) -> Type_Layout {
 		place(&fields, &at, "entries", "entries", "where its entries are, each a key, a value and a hash", ctype_named("void *"))
 		place(&fields, &at, "index room", "index_cap", "int", int_ct)
 		place(&fields, &at, "index", "index", "where its hash index is", ctype_named("void *"))
+		place(&fields, &at, "fill", "fill", "how full each part of its index is", ctype_named("void *"))
+		if t.info.name == "Set" || t.info.name == "MutSet" do place(&fields, &at, "changes", "changes", "int", int_ct)
+		place(&fields, &at, "keyed", "keyed", "whether it places keys by its hash keyed for the run", ctype_named("uint8_t"))
 		out.size, out.align = align_up(at, 8), 8
 	case t.info.kind == .Union:
 		out.c_name, out.object = strings.trim_suffix(ct.name, " *"), true
@@ -14245,7 +14272,7 @@ type_layout :: proc(type: ^Type) -> Type_Layout {
 		by_variant := make(map[string]int, context.temp_allocator)
 		for f in out.fields {
 			by_variant[f.variant] += f.size
-			if (f.pointer || f.holds) && f.c_name != "items" && f.c_name != "entries" && f.c_name != "index" && f.c_name != "vt" do out.pointers += 1
+			if (f.pointer || f.holds) && f.c_name != "items" && f.c_name != "entries" && f.c_name != "index" && f.c_name != "fill" && f.c_name != "vt" do out.pointers += 1
 		}
 		most := 0
 		for k, n in by_variant do if k != "" do most = max(most, n)

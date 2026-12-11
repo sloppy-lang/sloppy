@@ -25,7 +25,7 @@ fn main() {
   print("${samples.all(h => h >= 0)}") // expect: true
   // A map starts with the same hash in every run, and so does `hashOf`: a map that turns to another, keyed for its run, doesn't change it.
   print("${hashOf("")} ${hashOf("ada")} ${hashOf(-1)} ${hashOf(Point { x: 1, y: 2 })} ${hashOf([1, 2])} ${hashOf(1.5)} ${hashOf(Some("x"))}")
-  // expect: 1469598103934665603 7017157223867751301 672507050880310476 4006469762923655738 1225430725379184806 1721215374034042401 4195205008002494536
+  // expect: 1469598103934665603 7017157223867751301 7256831767414464289 9199564521480121270 8455982137935373416 602862806646503152 4195205008002494536
   // Different values are mostly far apart: 1000 numbers over 16 parts leave none empty.
   let parts = numbers(1000).map(n => part(n, 16))
   print("${numbers(16).all(p => parts.contains(p))} ${parts.all(p => p >= 0 && p < 16)}") // expect: true true

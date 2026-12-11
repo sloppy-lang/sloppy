@@ -1946,9 +1946,13 @@ uint64_t sl_string_hash(const SlString *s) {
     return h;
 }
 
+/* Both rounds of MurmurHash3's finish. With only the first, numbers a stride apart, as even ones or multiples of 65,536 are, get homes nearly a stride
+   apart too, and fill a map's index in runs long enough to turn it to its keyed hash: see SL_TABLE_BLOCK. */
 uint64_t sl_hash_int(uint64_t x) {
     x ^= x >> 33;
     x *= 0xff51afd7ed558ccdull;
+    x ^= x >> 33;
+    x *= 0xc4ceb9fe1a85ec53ull;
     x ^= x >> 33;
     return x;
 }
@@ -4877,6 +4881,13 @@ uint64_t sl_map_hash_bytes(const void *bytes, size_t len) {
     SL_SIP_ROUND(v0, v1, v2, v3);
     SL_SIP_ROUND(v0, v1, v2, v3);
     return v0 ^ v1 ^ v2 ^ v3;
+}
+
+/* What a keyed map places a key equal to nothing by, as NaN is: a different number each time, so such keys spread over its index instead of making one run
+   that grows with each. Any place is right for a key no lookup can find. */
+uint64_t sl_map_hash_unequal(void) {
+    static uint64_t count;
+    return sl_map_hash_int(__atomic_fetch_add(&count, 1, __ATOMIC_RELAXED));
 }
 
 /* The same as `sl_map_hash_bytes` of its 8 bytes, little-end first. */

@@ -315,6 +315,7 @@ uint64_t sl_hash_combine(uint64_t a, uint64_t b);
    depends on which hash it has. */
 uint64_t sl_map_hash_bytes(const void *bytes, size_t len);
 uint64_t sl_map_hash_int(uint64_t value);
+uint64_t sl_map_hash_unequal(void);
 static inline uint64_t sl_map_hash_string(const SlString *s) { return sl_map_hash_bytes(s->bytes, (size_t)s->len); }
 
 /* These take ownership of the text, so that it can be reused if nothing else holds it. These two are ASCII's. */

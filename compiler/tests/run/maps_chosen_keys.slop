@@ -1,8 +1,9 @@
 // Keys a client picks to land in one place in a map cost about what any keys do. With the hash a map starts with, these 40,000 keys all have one home in
-// its index, and each would walk past all the ones before it: seconds of a core. The map turns to a hash keyed for this run once a walk passes 128.
+// its index, and each would walk past all the ones before it: seconds of a core. The map turns to a hash keyed for this run once a block of 64
+// places in its index fills and the run of taken places through it is longer than 100.
 import std/json
 import std/fs
-import std/collections { Map }
+import std/collections { Map, MutSet }
 
 type Few: Marshal = { keep: int? }
 
@@ -48,4 +49,23 @@ fn main() {
   // expect: into a Map: as quick as ordinary keys
   // expect: into a record: as quick as ordinary keys
   // expect: into json.parse: as quick as ordinary keys
+
+  // NaN is equal to nothing, so each one parsed from a client's text is another key, and every NaN has the same hash. A map that has turned
+  // places such keys anywhere, as no lookup can find them; otherwise each would walk past all the others.
+  let words = "nan ".repeat(n).split(" ").filter(w => w != "")
+  let c0 = cpu()
+  let nans: MutSet<float> = MutSet.empty()
+  for w in words { nans.add(w.toFloat() ?? 0.0) }
+  let c1 = cpu()
+  let lists: MutSet<List<float>> = MutSet.empty()
+  for w in words { lists.add([w.toFloat() ?? 0.0]) }
+  let c2 = cpu()
+  let numbers: MutSet<float> = MutSet.empty()
+  for i in 0..n { numbers.add("${i}.5".toFloat() ?? 0.0) }
+  let c3 = cpu()
+  print("${nans.length} ${lists.length} ${numbers.length}") // expect: 40000 40000 40000
+  print("NaNs: ${if c1 - c0 <= (c3 - c2) * 10 + 10 { "as quick as ordinary numbers" } else { "${c1 - c0} ticks, against ${c3 - c2}" }}")
+  // expect: NaNs: as quick as ordinary numbers
+  print("lists of a NaN: ${if c2 - c1 <= (c3 - c2) * 10 + 10 { "as quick as ordinary numbers" } else { "${c2 - c1} ticks, against ${c3 - c2}" }}")
+  // expect: lists of a NaN: as quick as ordinary numbers
 }
