@@ -45,12 +45,28 @@ test "a BOM is only skipped first, and a CR then an LF in the next piece is one 
   assert fetch.eventsIn(["Data: case\ndata: kept\n\n".toBytes()]) == ["message|kept|"]
 }
 
-test "an event over the limit is refused, counting all its lines, and one under it isn't" {
+test "an event over the limit is refused, counting its data, its event and its id, and one under it isn't" {
   assert fetch.eventsIn(["data: ${"x".repeat(100)}\n\n".toBytes()], maxEvent: 107) == ["message|${"x".repeat(100)}|"]
   assert fetch.eventsIn(["data: ${"x".repeat(100)}\n\n".toBytes()], maxEvent: 105) == ["too large"]
   assert fetch.eventsIn(["data: ${"x".repeat(50)}\n".toBytes(), "data: ${"x".repeat(50)}\n".toBytes()], maxEvent: 100) == ["too large"]
   assert fetch.eventsIn(["data: ${"x".repeat(50)}\n\n".toBytes(), "data: ${"x".repeat(50)}\n\n".toBytes()], maxEvent: 100).length == 2
   assert fetch.eventsIn([": ${"x".repeat(200)}".toBytes()], maxEvent: 100) == ["too large"]
+  assert fetch.eventsIn(["event: ${"e".repeat(60)}\ndata: ${"x".repeat(40)}\n\n".toBytes()], maxEvent: 100) == ["too large"]
+  assert fetch.eventsIn(["id: ${"i".repeat(60)}\ndata: ${"x".repeat(40)}\n\n".toBytes()], maxEvent: 100) == ["too large"]
+}
+
+test "what isn't kept doesn't count: comments that keep a quiet stream open, fields it ignores, and an event or id said again" {
+  // 1.2 MB of keep-alive comments between two events, over the 1 MiB limit, with no blank line after them.
+  assert fetch.eventsIn([":\n".repeat(600000).toBytes(), "data: x\n\n".toBytes()]) == ["message|x|"]
+  assert fetch.eventsIn(["data: a\n\n".toBytes(), ": keep-alive\n".repeat(100000).toBytes(), "data: b\n\n".toBytes()]) == ["message|a|", "message|b|"]
+  assert fetch.eventsIn(["other: field\n".repeat(1000).toBytes(), "data: x\n\n".toBytes()], maxEvent: 100) == ["message|x|"]
+  assert fetch.eventsIn(["event: e\nid: 1\n".repeat(1000).toBytes(), "data: x\n\n".toBytes()], maxEvent: 100) == ["e|x|1"]
+  // One comment that never ends is still held to the limit.
+  assert fetch.eventsIn([": ".toBytes(), "x".repeat(2000000).toBytes()]) == ["too large"]
+}
+
+test "an id that couldn't go back as Last-Event-ID is ignored, as one with a NUL is" {
+  assert fetch.eventsIn(["id: 1\ndata: a\n\nid: 2\u{1}x\ndata: b\n\nid: 3\u{7f}\ndata: c\n\nid: 4\tfour\ndata: d\n\n".toBytes()]) == ["message|a|1", "message|b|1", "message|c|1", "message|d|4\tfour"]
 }
 
 // A server that answers each connection with the next of `answers`, as raw HTTP, and hangs up. Each request's head goes to `heads`, and when it was to `times`.
@@ -265,5 +281,184 @@ sim test "it waits what the server's retry says, up to maxRetry, and 3 s before 
     assert gaps[1] >= 1500 && gaps[1] < 1600
     assert gaps[2] >= 20000 && gaps[2] < 20100
     s.cancel()
+  }
+}
+
+test "a server that says `retry: 0` and then goes away isn't asked again as fast as it can be" {
+  let heads: Channel<string> = Channel.bounded(8)
+  let times: Channel<time.Instant> = Channel.bounded(8)
+  let tries = Atom.new(0)
+  let counted = fetch.client(timeout: Duration.seconds(10), onFinish: _ => tries.update(n => n + 1))
+  scope s {
+    let port = raw(s, [events("retry: 0\ndata: x\n\n")], heads, times)
+    let stream = counted.eventStream("http://127.0.0.1:${port}/")
+    assert shown(stream.next()) == "message|x|"
+    let _ = Cancel.after(Duration.seconds(1)).run(() => stream.next())
+  }
+  // It was 126,421 in 2 s. Now it's about 5: after 100 ms, as it waits no less for a server, then 100, 200, 400 and 800 ms more as each is refused.
+  assert tries.get() < 50
+}
+
+sim test "a server's `retry: 0` waits 100 ms, as the first wait after an attempt that fails does, and once one connects it's back to what the server said" {
+  let heads: Channel<string> = Channel.bounded(8)
+  let times: Channel<time.Instant> = Channel.bounded(8)
+  let busy = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n"
+  scope s {
+    let port = raw(s, [events("retry: 0\ndata: a\n\n"), busy, busy, busy, events("data: b\n\n"), busy, events("data: c\n\n")], heads, times)
+    let stream = fetch.client().eventStream("http://127.0.0.1:${port}/")
+    assert shown(stream.next()) == "message|a|"
+    assert shown(stream.next()) == "message|b|"
+    assert shown(stream.next()) == "message|c|"
+    assert stream.retry() == Duration.millis(0) // what the server said, though it waits 100 ms for it
+    assert gapsOf(times, 7) == [100, 100, 200, 400, 100, 100]
+    s.cancel()
+  }
+}
+
+// The gaps between `count` connections, in whole milliseconds.
+test fn gapsOf(times: Channel<time.Instant>, count: int): List<int> {
+  let at = MutList.empty<time.Instant>()
+  for _ in 0..count { at.push(times.recv().expect("a connection")) }
+  let gaps = MutList.empty<int>()
+  for i in 1..count { gaps.push(at[i].since(at[i - 1]).wholeMillis()) }
+  return gaps.freeze()
+}
+
+sim test "after attempts that fail it waits retry, then twice as long each time, up to 30 s, or retry if that's longer" {
+  let busy = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n"
+  scope s {
+    let heads: Channel<string> = Channel.bounded(16)
+    let times: Channel<time.Instant> = Channel.bounded(16)
+    let port = raw(s, [events("data: a\n\n"), busy, busy, busy, busy, busy, busy, busy, events("data: b\n\n")], heads, times)
+    let stream = fetch.client().eventStream("http://127.0.0.1:${port}/")
+    assert shown(stream.next()) == "message|a|"
+    assert shown(stream.next()) == "message|b|"
+    assert gapsOf(times, 9) == [3000, 3000, 6000, 12000, 24000, 30000, 30000, 30000]
+  }
+  scope s {
+    let heads: Channel<string> = Channel.bounded(8)
+    let times: Channel<time.Instant> = Channel.bounded(8)
+    let port = raw(s, [events("data: a\n\n"), busy, busy, events("data: b\n\n")], heads, times)
+    let stream = fetch.client().eventStream("http://127.0.0.1:${port}/", retry: Duration.seconds(40))
+    assert shown(stream.next()) == "message|a|"
+    assert shown(stream.next()) == "message|b|"
+    assert gapsOf(times, 4) == [40000, 40000, 40000]
+  }
+}
+
+// A server that gives every connection the same answer and hangs up, counting them. After 1,000 it stops answering and holds the listener open, so a client
+// that asks as fast as it can is left waiting, as connections take no time on a simulated clock.
+test fn always(s: Scope, answer: string, count: Atom<int>): int {
+  let ports: Channel<int> = Channel.bounded(1)
+  s.spawn(() => {
+    let listener = net.listen("127.0.0.1", 0).expect("a free port")
+    ports.send(listener.port)
+    while let Ok(conn) = listener.accept() {
+      count.update(n => n + 1)
+      while let Ok(Some(line)) = conn.readLine() {
+        if line.isEmpty() { break }
+      }
+      let _ = conn.write(answer)
+      conn.close()
+      if count.get() >= 1000 { break }
+    }
+    sleep(Duration.hours(1))
+    listener.close()
+  })
+  return ports.recv().expect("a port")
+}
+
+sim test "a server that answers `retry: 0` and hangs up, every time, is asked 10 times a second, and a program's own shorter retry is still taken as it is" {
+  let served = Atom.new(0)
+  let own = Atom.new(0)
+  scope s {
+    let port = always(s, events("retry: 0\n\n"), served)
+    let _ = Cancel.after(Duration.seconds(10)).run(() => fetch.client().eventStream("http://127.0.0.1:${port}/").next())
+    let mine = always(s, events("retry: 0\n\n"), own)
+    let _ = Cancel.after(Duration.seconds(1)).run(() => fetch.client().eventStream("http://127.0.0.1:${mine}/", retry: Duration.millis(10)).next())
+    s.cancel()
+  }
+  // It was about 22,000 a second, as each connection worked and the server asked for no wait.
+  assert served.get() >= 95 && served.get() <= 101
+  assert own.get() >= 95 && own.get() <= 101
+}
+
+sim test "a Cancel in the middle of a wait leaves the next call the rest of it, so a program that asks with a limit of 10 s each time still gets there" {
+  let busy = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n"
+  let began = time.Now.instant()
+  let since = () => time.Now.instant().since(began).wholeMillis()
+  let attempts = Atom.new<List<int>>([])
+  scope s {
+    let ports: Channel<int> = Channel.bounded(1)
+    s.spawn(() => {
+      let listener = net.listen("127.0.0.1", 0).expect("a free port")
+      ports.send(listener.port)
+      while let Ok(conn) = listener.accept() {
+        attempts.update(seen => seen.add(since()))
+        while let Ok(Some(line)) = conn.readLine() {
+          if line.isEmpty() { break }
+        }
+        let _ = conn.write(if since() < 120000 { busy } else { events("data: back\n\n") })
+        conn.close()
+      }
+    })
+    let stream = fetch.client().eventStream("http://127.0.0.1:${ports.recv().expect("a port")}/")
+    var got = -1
+    while got < 0 && since() < 3600000 {
+      if let Ok(Some(_)) = Cancel.after(Duration.seconds(10)).run(() => stream.next()) { got = since() }
+    }
+    // Waits of 3, 6, 12, 24 and then 30 s, each over more than one call. It was asked at 0, 3 and 9 s and then never again, as each call began the 12 s again.
+    assert attempts.get() == [0, 3000, 9000, 21000, 45000, 75000, 105000, 135000]
+    assert got == 135000
+    s.cancel()
+  }
+}
+
+sim test "an attempt a Cancel cuts short is made again at once by the next call, not after a wait that would be cut at the same place" {
+  let began = time.Now.instant()
+  let since = () => time.Now.instant().since(began).wholeMillis()
+  let came = Atom.new<List<int>>([])
+  scope s {
+    let ports: Channel<int> = Channel.bounded(1)
+    s.spawn(() => {
+      // The first connection is never answered, and the second is.
+      let listener = net.listen("127.0.0.1", 0).expect("a free port")
+      ports.send(listener.port)
+      let first = listener.accept() else { return }
+      came.update(seen => seen.add(since()))
+      let second = listener.accept() else { return }
+      came.update(seen => seen.add(since()))
+      while let Ok(Some(line)) = second.readLine() {
+        if line.isEmpty() { break }
+      }
+      let _ = second.write(events("data: here\n\n"))
+      second.close()
+      first.close()
+    })
+    let stream = fetch.client().eventStream("http://127.0.0.1:${ports.recv().expect("a port")}/")
+    assert Cancel.after(Duration.seconds(2)).run(() => stream.next()) is Err(_)
+    let next = Cancel.after(Duration.seconds(2)).run(() => stream.next())
+    assert match next {
+      Ok(Some(event)) => event.data == "here"
+      _ => false
+    }
+    // It was 5,000: the next call waited `retry` first, and on the real clock a wait that's a whole number of the program's limits is cut at the same place each time.
+    assert came.get() == [0, 2000]
+    s.cancel()
+  }
+}
+
+sim test "with maxRetry as long as a Duration can be, a server that asks for all of it is waited for" {
+  let busy = "HTTP/1.1 503 Service Unavailable\r\nRetry-After: 99999999999\r\nContent-Length: 0\r\n\r\n"
+  for answer in [busy, events("retry: 9223372036854775807\n\n")] {
+    let heads: Channel<string> = Channel.bounded(8)
+    let times: Channel<time.Instant> = Channel.bounded(8)
+    scope s {
+      let port = raw(s, [answer, events("data: a\n\n")], heads, times)
+      let stream = fetch.client().eventStream("http://127.0.0.1:${port}/", maxRetry: Duration.nanos(9223372036854775807))
+      // It panicked, as the wait added to the clock was more than a Duration holds.
+      assert Cancel.after(Duration.hours(1)).run(() => stream.next()) is Err(_)
+      s.cancel()
+    }
   }
 }

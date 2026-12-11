@@ -369,10 +369,10 @@ fi
 # `fetch`'s end, against servers of the test's own: the parser cut at every place, reconnecting, what stops it, cancelling, and its waits on a simulated clock.
 timeout -k 5 600 build/sloppy test --sanitize tests/sse/client.slop >"$work/client.out" 2>&1
 code=$?
-if [ "$code" -eq 0 ] && grep -q '^13 passed, 0 failed' "$work/client.out" && ! grep -qE 'AddressSanitizer|LeakSanitizer|runtime error|leaked ' "$work/client.out"; then
+if [ "$code" -eq 0 ] && grep -q '^22 passed, 0 failed' "$work/client.out" && ! grep -qE 'AddressSanitizer|LeakSanitizer|runtime error|leaked ' "$work/client.out"; then
     pass "client.slop: $(tail -1 "$work/client.out")"
 else
-    fail "client.slop: exit code $code, and it has to say \`13 passed, 0 failed\`"
+    fail "client.slop: exit code $code, and it has to say \`22 passed, 0 failed\`"
     grep -v '^ok ' "$work/client.out" | cut -c1-400 | sed 's/^/  | /' | tail -40
 fi
 
