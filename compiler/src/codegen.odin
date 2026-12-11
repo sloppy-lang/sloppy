@@ -681,9 +681,9 @@ mono :: proc(t: ^Type) -> ^Type {
 
 @(private = "file")
 unique_type_name :: proc(info: ^Named_Info) -> string {
-	// A prelude type that only a library's import names, as `Html` or `shape`'s `Limit`, goes by that library's name where the program has a type of its own
-	// called the same.
-	if info.is_prelude && c.root != nil && info.name in c.root.types && needs_import(info) do return tprintf("%s:%s", prelude_library(info.name), info.name)
+	// A prelude type that only a library's import names, as `Html` or `shape`'s `Limit`, goes by that library's key where the program has a type of its own
+	// called the same: `std/html`, as a library's package is keyed, and never a package of the program's called `html`, which has a type of that name too.
+	if info.is_prelude && c.root != nil && info.name in c.root.types && needs_import(info) do return tprintf("%s%s:%s", STD, prelude_library(info.name), info.name)
 	if info.pkg == nil || info.pkg == c.root || info.is_prelude do return info.name
 	return tprintf("%s:%s", package_key(info.pkg), info.name)
 }

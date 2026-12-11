@@ -1,0 +1,12 @@
+// Three types called `Html`: the program's own at its root, one in its own package `html`, and `std/html`'s. Each has a C type of its own:
+// the library's went by `html` beside the program's root `Html`, which is what the package `html`'s went by too, so the C didn't compile.
+import std/html as markup
+import html as page
+
+type Html = { root: string }
+
+fn main() {
+  let a = page.Html { page: "1" }
+  let b = Html { root: "2" }
+  print("${a.page} ${b.root} ${markup.raw("<p>")}") // expect: 1 2 <p>
+}
