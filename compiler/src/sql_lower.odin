@@ -637,20 +637,25 @@ generate_migrate :: proc(l: ^Lower) {
 	strings.write_string(&l.decls, ", ")
 	list(&l.decls, l.name_checks, proc(n: ^Sql_Name) -> string {
 		switch n.kind {
-		case .Primary_Key: return `"p"`
-		case .Unique: return `"u"`
-		case .Foreign_Key: return `"f"`
-		case .Check: return `"c"`
+		case .Primary_Key: return `"a primary key"`
+		case .Unique: return `"a unique key"`
+		case .Foreign_Key: return `"a foreign key"`
+		case .Check: return `"a check"`
 		}
 		return `""`
 	})
 	strings.write_string(&l.decls, ", ")
 	list(&l.decls, l.name_checks, proc(n: ^Sql_Name) -> string {
 		if !n.columns_compared do return "None"
+		// In byte order, each after the first after the unit separator, as the query has them.
 		b := strings.builder_make()
-		strings.write_string(&b, "Some([")
-		for column, i in n.columns_found do fmt.sbprintf(&b, "%s%s", i > 0 ? ", " : "", quoted(column))
-		strings.write_string(&b, "])")
+		strings.write_string(&b, "Some(\"")
+		for column, i in n.columns_found {
+			if i > 0 do strings.write_string(&b, "\\u{1f}")
+			text := quoted(column)
+			strings.write_string(&b, text[1:len(text) - 1])
+		}
+		strings.write_string(&b, "\")")
 		return strings.to_string(b)
 	})
 	strings.write_string(&l.decls, ", ")
