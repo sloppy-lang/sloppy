@@ -1,0 +1,13 @@
+import std/sql { DbError, Db }
+import std/env
+
+// Makes, at `$PULL_DB`, what two/shop's `Shop` makes, but with its check called `pos`, as a table remade by hand can have it.
+schema sqlite {
+  create table orders (id integer primary key, customer text not null unique, n int constraint pos check (n > 0));
+}
+
+fn main(): Result<void, DbError> {
+  let db = try Db.open(env.get("PULL_DB") ?? "")
+  try db.migrate()
+  return Ok()
+}

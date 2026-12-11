@@ -19,6 +19,17 @@ code=$?
 out=$("$sloppy" sql verify "$here/drifted.slop" "$work/app.db" 2>&1)
 [ $? -eq 1 ] && [ "$out" = "$(cat "$here/drifted.expected")" ] && pass "a source without a name is for the only database" || fail "a source without a name: $out"
 
+# A package's database, verified from a program that imports it: what the program names on it is compared too. A check renamed by hand
+# that only the importer names, and a key behind an index made by hand that SQLite checks first, so its violation never comes.
+PULL_DB=$work/renamed.db "$sloppy" run "$here/two_renamed.slop" || fail "making the renamed database"
+PULL_DB=$work/covered.db "$sloppy" run "$here/two_covered.slop" || fail "making the covered database"
+out=$(cd "$here/two" && "$sloppy" sql verify . "Shop=$work/renamed.db" 2>&1)
+[ $? -eq 1 ] && [ "$out" = "Shop: the database differs from its schema
+  \`check orders positive\` is \`positive\`, which the database doesn't have" ] && pass "an imported package's database, with what the importer names" || fail "an imported package's database: $out"
+out=$(cd "$here/two" && "$sloppy" sql verify . "$work/covered.db" 2>&1)
+[ $? -eq 1 ] && [ "$out" = "Shop: the database differs from its schema
+  \`unique orders (customer)\` is \`orders.customer\`, which the database has, but there SQLite checks the index \`orders_lower\`, on an expression of (customer), before it, and a row that breaks this one breaks that one too, so its violation, \`index 'orders_lower'\`, is the one that comes" ] && pass "a key there that's never said, and the only database without a name" || fail "a key there that's never said: $out"
+
 # What's pulled is what a `schema` reads, and it matches what it came from.
 "$sloppy" sql pull "$work/app.db" > "$work/pulled.sql" || fail "pulling"
 grep -q 'CREATE TABLE people' "$work/pulled.sql" && grep -q 'CREATE VIEW named' "$work/pulled.sql" && pass "pulled tables and views" || fail "pulled tables and views: $(cat "$work/pulled.sql")"

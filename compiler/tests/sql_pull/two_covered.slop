@@ -1,0 +1,15 @@
+import std/sql { DbError, Db }
+import std/env
+
+// Makes, at `$PULL_DB`, what two/shop's `Shop` makes, and an index on `lower(customer)` made by hand, which SQLite checks before the key
+// on `customer`, so that key's violation never comes.
+schema sqlite {
+  create table orders (id integer primary key, customer text not null unique, n int constraint positive check (n > 0));
+  create unique index orders_lower on orders (lower(customer));
+}
+
+fn main(): Result<void, DbError> {
+  let db = try Db.open(env.get("PULL_DB") ?? "")
+  try db.migrate()
+  return Ok()
+}

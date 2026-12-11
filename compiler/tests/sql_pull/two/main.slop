@@ -1,0 +1,8 @@
+import shop as s
+
+// `sloppy sql verify . Shop=...` compares what this package names on `Shop` too, and not only what `shop` does.
+fn main() {
+  print(s.Shop.sql { unique orders (customer) })
+  print(s.Shop.sql { check orders positive })
+  print(s.own())
+}

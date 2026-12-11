@@ -14,9 +14,10 @@ SQL_USAGE :: `usage: sloppy sql pull SOURCE
        sloppy sql verify PATH [NAME=]SOURCE...
 SOURCE is a PostgreSQL URL or connection string, which is read with pg_dump, or a SQLite file.
 pull prints the database's schema as SQL, for a ` + "`schema`" + ` to read: sloppy sql pull "$DATABASE_URL" > db/schema.sql
-verify checks each database named, of those PATH's package has, against what's really there, and fails if anything differs,
-including a constraint the program names: by the name it was built with, of the kind and on the columns it expects.
-NAME is what its ` + "`schema`" + ` calls it, and can be left out when the package has one database.`
+verify checks each database named, of those PATH's package and the packages it imports have, against what's really there, and fails
+if anything differs, including a constraint the program names: by the name it was built with, of the kind and on the columns it
+expects, and still what a violation of it says.
+NAME is what its ` + "`schema`" + ` calls it, and can be left out when the package has one database, or there's one in all.`
 
 run_sql :: proc(args: []string) -> int {
 	if len(args) == 0 {
@@ -169,27 +170,46 @@ verify_schemas :: proc(path: string, specs: []string) -> int {
 	check_program(file)
 	stop_on_errors(file)
 	pkg := c.root
-	if len(pkg.sql_catalogs) == 0 {
-		fmt.eprintfln("sloppy: %s has no `schema`, so there's nothing to compare a database with.", path)
-		return 2
-	}
-	// Only its own databases: one named by another package is verified there.
+	// Its own databases, and by name those of the packages it imports, whose constraints it can name too: verified here, each name the
+	// program uses is compared, those its importers write among them.
 	own := make([dynamic]string, context.temp_allocator)
 	for name in pkg.databases do if name in pkg.sql_catalogs do append(&own, name)
 	names := make([dynamic]string, context.temp_allocator)
+	first := len(own) > 0 ? own[0] : ""
 	for name in own do append(&names, fmt.tprintf("`%s`", name))
+	for p in c.packages do if p != pkg {
+		for name in p.databases do if name in p.sql_catalogs {
+			append(&names, fmt.tprintf("`%s` from `%s`", name, p.name))
+			if first == "" do first = name
+		}
+	}
+	if len(names) == 0 {
+		fmt.eprintfln("sloppy: %s has no `schema`, so there's nothing to compare a database with.", path)
+		return 2
+	}
 	status := 0
 	for spec in specs {
 		name, source := "", spec
 		if at := strings.index_byte(spec, '='); at > 0 && is_database_name(spec[:at]) do name, source = spec[:at], spec[at + 1:]
 		if name == "" {
-			if len(own) != 1 {
-				fmt.eprintfln("sloppy: %s has %s, so say which this is, as in `%s=%s`.", path, strings.join(names[:], " and "), own[0], is_postgres_source(source) ? "$DATABASE_URL" : source)
+			// The only one it has, or its only own one.
+			if len(own) != 1 && len(names) != 1 {
+				fmt.eprintfln("sloppy: %s has %s, so say which this is, as in `%s=%s`.", path, strings.join(names[:], " and "), first, is_postgres_source(source) ? "$DATABASE_URL" : source)
 				return 2
 			}
-			name = own[0]
+			name = len(own) == 1 ? own[0] : first
 		}
+		owner := pkg
 		want, known := pkg.sql_catalogs[name]
+		if !known {
+			for p in c.packages do if p != pkg && name in p.sql_catalogs {
+				if known {
+					fmt.eprintfln("sloppy: more than one package of %s has a database called `%s`, so verify it from that package's directory.", path, name)
+					return 2
+				}
+				owner, want, known = p, p.sql_catalogs[name], true
+			}
+		}
 		if !known {
 			fmt.eprintfln("sloppy: %s has no database called `%s`. It has %s.", path, name, strings.join(names[:], " and "))
 			return 2
@@ -201,7 +221,7 @@ verify_schemas :: proc(path: string, specs: []string) -> int {
 		}
 		got: ^sql.Catalog
 		// What libraries make that the schema names, as `money_currency`'s rows and `sloppy_currency_places`, is compared with what this build makes.
-		parts := pkg.sql_library[name]
+		parts := owner.sql_library[name]
 		dump: string
 		rows: map[string][][]string
 		if postgres {
@@ -239,7 +259,7 @@ verify_schemas :: proc(path: string, specs: []string) -> int {
 		{
 			named := make([dynamic]string)
 			append(&named, ..differences)
-			append(&named, ..named_differences(pkg, name, got, source)[:])
+			append(&named, ..named_differences(owner, name, got, source)[:])
 			differences = named[:]
 		}
 		if len(parts) > 0 {
@@ -331,11 +351,17 @@ named_differences :: proc(pkg: ^Package, name: string, got: ^sql.Catalog, source
 						continue
 					}
 				}
+				// There, and not what a violation says: a key behind one checked first, or with `on conflict ignore`, as the compiler refuses.
+				if each.doubt != "" {
+					other = fmt.tprintf("but there %s", each.doubt)
+					continue
+				}
 				found = true
 				break
 			}
 			if found do continue
-			if other != "" do append(&out, fmt.aprintf("%s, which the database has %s", said, other))
+			if strings.has_prefix(other, "but ") do append(&out, fmt.aprintf("%s, which the database has, %s", said, other))
+			else if other != "" do append(&out, fmt.aprintf("%s, which the database has %s", said, other))
 			else do append(&out, fmt.aprintf("%s, which the database doesn't have", said))
 		}
 	}

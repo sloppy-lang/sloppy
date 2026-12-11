@@ -1,0 +1,6 @@
+// A package with a database of its own, whose constraints the program that imports it names.
+pub schema Shop sqlite {
+  create table orders (id integer primary key, customer text not null unique, n int constraint positive check (n > 0));
+}
+
+pub fn own(): string { return Shop.sql { primary key orders } }
