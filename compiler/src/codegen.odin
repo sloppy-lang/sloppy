@@ -3557,11 +3557,13 @@ asks_for_no_type :: proc(p: ^Pattern, t: ^Type) -> bool {
 	return held
 }
 
-// A `match` of a name whose arms before a `_` no value can take (`asks_for_no_type`) is that arm, so `match found { known: http.HttpError => ...,
+// A `match` of a local whose arms before a `_` no value can take (`asks_for_no_type`) is that arm, so `match found { known: http.HttpError => ...,
 // _ => ... }` is the C of what's after the `_`, as it was before there was anything to ask.
 @(private = "file")
 settled_arm :: proc(v: Match_Expr) -> ^Expr {
+	// A local only: reading a top-level `let` is what makes it, so it's read as it would be.
 	if _, named := v.subject.v.(Ident); !named do return nil
+	if _, is_local := v.subject.res.(Res_Local); !is_local do return nil
 	t := canon(mono(v.subject.type))
 	skipped := false
 	for arm in v.arms {

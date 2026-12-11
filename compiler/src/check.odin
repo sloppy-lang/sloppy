@@ -12708,10 +12708,12 @@ check_pattern :: proc(p: ^Pattern, subject: ^Type) {
 		coerce(t, subject, v.value, "this pattern", may_lift = false)
 	case Pat_Typed:
 		t := v.resolved if v.resolved != nil else resolve_type(v.type, type_params_in_scope())
-		// A member that has an interface's methods and doesn't say it's one is most likely meant to be one, and the arm would pass it by.
+		// A member that has an interface's methods and doesn't say it's one is most likely meant to be one, and the arm would pass it by. One held as
+		// an interface is asked what it holds, whatever methods the interface has.
 		if pt := prune(t); pt.kind == .Named && pt.info.kind == .Interface {
 			members := subject.kind == .Set ? subject.members : []^Type{subject}
 			for m in members {
+				if held_as_interface(m) do continue
 				if said, fix := undeclared(m, pt); said != "" {
 					error(p.pos, p.end, said, fix)
 					break
@@ -12719,7 +12721,12 @@ check_pattern :: proc(p: ^Pattern, subject: ^Type) {
 			}
 		}
 		if subject.kind != .Poison && !pattern_type_fits(t, subject) && !pattern_asks(t, subject) && !errors_within(p.pos, p.end) {
-			error(p.pos, p.end, fmt.tprintf("this value is `%s`, so it can never be `%s`", type_name(subject), type_name(t)))
+			if held_as_interface(subject) && implements(t, subject) == "" {
+				// What it holds may well be that type, but a value held as an interface is asked for another interface only.
+				error(p.pos, p.end, fmt.tprintf("a value held as `%s` can be asked for another interface, not for the type `%s`", type_name(subject), type_name(t)), fmt.tprintf("Hold it as `%s | ...` to tell its types apart, or give `%s` a method that says.", type_name(t), type_name(subject)))
+			} else {
+				error(p.pos, p.end, fmt.tprintf("this value is `%s`, so it can never be `%s`", type_name(subject), type_name(t)))
+			}
 		}
 		c.pattern_types[p] = t
 		// A variant matched out is meant, and stays one wherever it's handed. One written is already (`resolve_type_name`), but not one `v.of` made.

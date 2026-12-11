@@ -170,7 +170,7 @@ fn main() {
 }
 ```
 
-That prints `a square of 9` and `a shape of 0`. In the arm, `named` is a `Named` and `shape` is still a `Shape`. `if let named: Named = shape` asks the same. Which types say both is the whole program's to know, so the arm covers nothing and the `match` needs a `_`. One that no type in the program can take is never taken, and a build has nothing of it. A value held as an interface can be asked for another interface, not for a type.
+That prints `a square of 9` and `a shape of 0`. In the arm, `named` is a `Named` and `shape` is still a `Shape`. `if let named: Named = shape` asks the same. Which types say both is the whole program's to know, so the arm covers nothing and the `match` needs a `_`. It's asked whatever methods the two have, so a `Solid` with an `area` and a `volume` is asked for a `Shape` with only the `area`, which takes only a type that says `Shape`. One that no type in the program can take is never taken, and a build has nothing of it: it's checked, but not built, so what only building it would find, as a generic function it calls that doesn't take what it's given, waits until a type can take it. A value held as an interface can be asked for another interface, not for a type.
 
 ## Asking for `Marshal`
 

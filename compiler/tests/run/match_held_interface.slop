@@ -60,10 +60,59 @@ fn generic<E>(why: E): string {
   }
 }
 
+// An arm no type can take is checked and not built, so what only building it would find, as `onlyInt` not taking text, waits until a type can.
+fn onlyInt<T>(value: T): string {
+  return match type T {
+    int => "int"
+  }
+}
+
 fn nobody(s: Shape): string {
   return match s {
-    u: Unused => "${u.never()}"
+    u: Unused => "${u.never()} ${onlyInt("text")}"
     _ => "no type is both"
+  }
+}
+
+// A top-level `let` that's read is made, though what reads it is a `match` whose arm before `_` is one no type can take.
+fn made(): Shape {
+  print("made")
+  return Dot {}
+}
+
+let MADE: Shape = made()
+
+fn fromTop(): string {
+  return match MADE {
+    u: Unused => "${u.never()}"
+    _ => "rest"
+  }
+}
+
+// It's asked whatever methods the two interfaces have: a `Solid` has a `Shape`'s, and a `Weighed` asks for none that don't have a default.
+interface Solid {
+  fn area(self): int
+  fn volume(self): int
+}
+interface Weighed {
+  fn weight(self): int { return 5 }
+}
+
+type Cube: Solid, Shape, Weighed = { s: int }
+fn Cube.area(self): int { return 6 * self.s * self.s }
+fn Cube.volume(self): int { return self.s * self.s * self.s }
+
+type Blob: Solid = {}
+fn Blob.area(self): int { return 1 }
+fn Blob.volume(self): int { return 1 }
+
+fn flat(s: Solid): string {
+  return match s {
+    f: Shape => match f {
+      w: Weighed => "shape ${f.area()} weighing ${w.weight()}"
+      _ => "shape ${f.area()}"
+    }
+    _ => "solid only"
   }
 }
 
@@ -77,6 +126,8 @@ fn kept(shapes: List<Shape>): List<Named> {
 }
 
 fn main() {
+  // `MADE` is made before `main` starts, as the program reads it.
+  // expect: made
   print(say(Square { side: 3 })) // expect: square of 9
   print(say(Dot {})) // expect: something of 0
   let badge: Tagged = Badge { n: 2 }
@@ -95,5 +146,8 @@ fn main() {
   print(generic(sq)) // expect: shape named square
   print(generic(dot)) // expect: plain shape
   print(nobody(sq)) // expect: no type is both
+  print(fromTop()) // expect: rest
+  print(flat(Cube { s: 2 })) // expect: shape 24 weighing 5
+  print(flat(Blob {})) // expect: solid only
   print(kept([sq, dot, Square { side: 1 }]).map(n => n.name()).join(", ")) // expect: square, square
 }

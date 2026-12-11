@@ -47,7 +47,15 @@ fn heldNoRest(s: Status): string {
 // It can't be asked for a type, only for an interface.
 fn heldAsType(s: Status): int {
   return match s {
-    a: A => a.x // error: this value is `Status`, so it can never be `A`
+    a: A => a.x // error: a value held as `Status` can be asked for another interface, not for the type `A`
+    _ => 1
+  }
+}
+
+// A type that doesn't say it is one can never be what it holds.
+fn heldAsOther(s: Status): int {
+  return match s {
+    b: B => b.y // error: this value is `Status`, so it can never be `B`
     _ => 1
   }
 }
