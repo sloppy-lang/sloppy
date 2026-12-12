@@ -1630,7 +1630,7 @@ tests_internals :: proc(path: string) -> bool {
 	if !slice.contains(INTERNALS_TESTED, filepath.base(path)) do return false
 	real, err := absolute_path(path, context.temp_allocator)
 	tests, _ := filepath.join({filepath.dir(strings.trim_suffix(#directory, "/")), "tests"}, context.temp_allocator)
-	return err == nil && strings.has_prefix(real, tests)
+	return err == nil && strings.has_prefix(real, tests) && len(real) > len(tests) && real[len(tests)] == '/'
 }
 
 // A file whose `$x` are its own, read from where it's kept: the standard libraries' and the preludes' in the checkout this compiler was built from, and
