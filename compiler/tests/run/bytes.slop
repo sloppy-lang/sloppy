@@ -1,6 +1,8 @@
 import std/env
 import std/fs
-import std/tasks { catchPanic }
+import std/tasks { catchPanic, Weak }
+
+fn marker(): Bytes { return Bytes.new([0, 0xF_F, 2_5_5, 34, 92, 63, 37, 33, 40, 10, 0, 55]) }
 
 // A string is always valid UTF-8, so what comes from outside gets checked on the way in, and anything else stays `Bytes`.
 fn main(args: List<string>): Result<void, Error> {
@@ -70,5 +72,13 @@ fn main(args: List<string>): Result<void, Error> {
   print(debug(catchPanic(() => Bytes.new([1]).slice(0, to: 2).length))) // expect: Err("slice(0, 2) is out of range for 1 byte")
   print(debug(catchPanic(() => Bytes.new([256]).length))) // expect: Err("256 doesn't fit in a byte")
   print(debug(catchPanic(() => Bytes.new([-1]).length))) // expect: Err("-1 doesn't fit in a byte")
+
+  // A byte sequence written out is still a fresh value on every call.
+  let a = marker()
+  let b = marker()
+  let values = [0, 255, 255, 34, 92, 63, 37, 33, 40, 10, 0, 55]
+  assert a == Bytes.new(values) && a == b && Weak.new(a) != Weak.new(b)
+  let weak = Weak.new(marker())
+  assert weak.get() == None
   return Ok()
 }

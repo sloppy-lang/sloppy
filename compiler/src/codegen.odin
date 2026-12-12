@@ -6,6 +6,7 @@ import "core:hash"
 import "core:os"
 import "core:path/filepath"
 import "core:slice"
+import "core:strconv"
 import "core:strings"
 
 /*
@@ -8835,6 +8836,27 @@ blocking_extern_call :: proc(f: ^Fn_Info, args: []string, arg_types: []string, r
 	return ret_type == "" ? "(void)0" : tprintf("%s.r", b)
 }
 
+// A literal byte sequence needs no temporary List<int>. Keep the ordinary
+// call for any expression or bad byte, including its evaluation and panic.
+@(private = "file")
+literal_bytes :: proc(arg: ^Expr) -> (string, bool) {
+	if arg == nil do return "", false
+	list, ok := arg.v.(List_Lit)
+	if !ok do return "", false
+	data := make([]byte, len(list.items), context.temp_allocator)
+	for item, i in list.items {
+		lit, whole := item.v.(Int_Lit)
+		if !whole do return "", false
+		digits := strip_underscores(lit.text)
+		// Leave any spelling C might read as octal to int_literal.
+		if len(digits) > 1 && digits[0] == '0' && digits[1] != 'x' do return "", false
+		n, parsed := strconv.parse_u64(digits)
+		if !parsed || n > 255 do return "", false
+		data[i] = byte(n)
+	}
+	return string(data), true
+}
+
 @(private = "file")
 finish_call :: proc(e: ^Expr, res: Res_Call, f: ^Fn_Info, to: []^Type, receiver, reuse: string, reuse_when := "") -> string {
 	f, res, to := f, res, to
@@ -8919,6 +8941,16 @@ finish_call :: proc(e: ^Expr, res: Res_Call, f: ^Fn_Info, to: []^Type, receiver,
 	// `nameOf<http.HttpError>()` pays what comparing with the name spelled would, with no call and nothing to release.
 	if is_name_of(f) do return string_literal(described_name(canon(to[0])))
 	slots := res.slots
+	// An assertion may need the original list to show how it failed.
+	if f.owner == bytes_info && f.name == "new" && f.library == "prelude" && f.decl.body == nil && len(slots) == 1 && g.fc.parts == nil {
+		if data, known := literal_bytes(slots[0]); known {
+			// Even the empty result has its own lifetime, observable through Weak.
+			w("sl_where = %s;", where_text(e.pos))
+			name := new_temp(ctype(f.ret), tprintf("sl_string_copy(%s, %d)", c_string(data), len(data)))
+			emit_unwind_check()
+			return name
+		}
+	}
 	if had, _ := grew_params(f); had > 0 && !gives_past(slots, had) do f, slots = as_it_was(f, had), slots[:min(had, len(slots))]
 	// Each slot's place in the call as written, which is what decides what's lent in place, where the function's made without some.
 	written := make([dynamic]int, len(slots), context.temp_allocator)
