@@ -235,6 +235,9 @@ pre {
   border-radius: 26px;
   box-shadow: var(--bar-shadow);
   pointer-events: none;
+  /* Cut where the window ends, as it is anyway: going from one part to another it's a picture of its own, over the slime as it is on
+     the page, and a picture that WebKit takes of it must have nothing outside the window. */
+  clip-path: inset(calc(-1 * var(--bar-top)) calc(var(--bar-out) - var(--edge)) -120px);
 }
 
 /* Where the light lies along the top of it. */
@@ -603,6 +606,12 @@ body::before {
   view-transition-name: bar;
 }
 
+/* The bar's shadow lies over the top of the slime, here and while the slime moves: in the page's picture it would be under it, and the
+   slime would be lighter until the page was there. */
+.cast {
+  view-transition-name: cast;
+}
+
 .nav .pill {
   view-transition-name: pill;
 }
@@ -636,7 +645,8 @@ body::before {
 }
 
 ::view-transition-old(.inbar),
-::view-transition-old(bar) {
+::view-transition-old(bar),
+::view-transition-old(cast) {
   display: none;
 }
 
@@ -644,7 +654,8 @@ body::before {
   animation: none;
 }
 
-::view-transition-new(bar) {
+::view-transition-new(bar),
+::view-transition-new(cast) {
   animation: none;
 }
 
@@ -656,6 +667,7 @@ body::before {
 
 /* The bar and what hangs from it are where they were, on every page, and would go together if they weren't. */
 ::view-transition-group(bar),
+::view-transition-group(cast),
 ::view-transition-group(slime) {
   animation-duration: 400ms;
   animation-timing-function: cubic-bezier(0.3, 0.9, 0.4, 1);
@@ -815,7 +827,7 @@ body::before {
    page or of the bar: a rule that ends in any element at all has the whole page worked out again when the change starts and when it
    ends, which on a long page is a wait before anything moves. Anything else that's given a name has to be said here too, or it shows
    through the slime. */
-:root.theming :is(.drips, .nav, .pill, .wordmark, .search, .label, .nav > button) {
+:root.theming :is(.drips, .cast, .nav, .pill, .wordmark, .search, .label, .nav > button) {
   view-transition-name: none !important;
 }
 
