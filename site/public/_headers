@@ -1,0 +1,6 @@
+# What Cloudflare sends with the files of the built site: see wrangler.jsonc.
+
+# What's in /_astro/ is named for what's in it, so a file there never changes: the next page to need it has it already, and doesn't
+# ask the server again whether it's still the same, which is a trip before the page can be drawn.
+/_astro/*
+  Cache-Control: public, max-age=31536000, immutable

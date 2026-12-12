@@ -33,6 +33,10 @@ const places = [
     <!-- The bar's name and the page's text are in their own fonts from the first frame, and not in another's for a moment on every page. -->
     <link rel="preload" as="font" type="font/woff2" href={fredoka} crossorigin />
     <link rel="preload" as="font" type="font/woff2" href={geist} crossorigin />
+    <!-- A page of the site is fetched while the pointer rests on a link to it, or as it's pressed, so that going there is drawing it. -->
+    <script type="speculationrules" is:inline>
+      { "prefetch": [{ "where": { "href_matches": "/*" }, "eagerness": "moderate" }] }
+    </script>
     <script is:inline>
       try {
         const theme = localStorage.getItem("theme");

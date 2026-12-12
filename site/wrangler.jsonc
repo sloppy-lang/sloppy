@@ -1,10 +1,14 @@
 // The built site as a Cloudflare Worker with only static assets, so nothing runs on a server. .github/workflows/site.yml deploys it from master.
-// Each deploy applies all of this, so the site is only at its own domain: workers.dev and preview addresses are off here, not in the dashboard.
+// What's sent with the files is in public/_headers, which goes into dist/ as it's built. Each deploy applies all of this, so the site
+// is only at its own domain: workers.dev and preview addresses are off here, not in the dashboard.
 {
   "name": "sloppy",
   "compatibility_date": "2026-12-01",
   "assets": {
-    "directory": "./dist"
+    "directory": "./dist",
+    // A page is at its address as the site links to it, with no slash at the end, and not sent on to the same address with one first,
+    // which is a trip to the server more on every click. `astro build` writes `/docs/tour` as `docs/tour/index.html`.
+    "html_handling": "drop-trailing-slash"
   },
   "routes": [{ "pattern": "sloppy.datasnok.cool", "custom_domain": true }],
   "workers_dev": false,
