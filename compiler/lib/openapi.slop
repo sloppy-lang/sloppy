@@ -70,7 +70,7 @@ pub fn document<Ctx>(api: http.Api<Ctx>, title: string, version: string, descrip
   // What a route's shapes call a record's element, as `Order `, a field's, as `Order size`, and a list's items', as `Order tags[]`.
   let xml = names.freeze()
   let schemas = jsonschema.writer(types, format: Some(format), refs: REFS, reserved: [PROBLEM], hooks: hooksFor(xml, format.unionTag))
-  let w = Writer { types, schemas, schemes: MutMap.empty(), casing: format.casing, tag: format.unionTag, taken: MutSet.empty() }
+  let w = Writer { types, schemas, schemes: MutMap.empty(), casing: format.casing, tag: format.unionTag, taken: MutSet.empty(), problems: MutMap.empty() }
   w.takeProblemKeys()
   let paths = MutMap.empty<string, Value>()
   let ids = MutSet.empty<string>()
@@ -480,29 +480,48 @@ mutable type Writer = {
   schemes: MutMap<string, Value>,
   casing: Casing, // from the server's format, for property names
   tag: string, // and the key that names a union's variant
-  taken: MutSet<string>, // the keys the problems of the errors described are under
+  taken: MutSet<string>, // the keys the types described are under, and the problems of the errors among them
+  problems: MutMap<string, string>, // the key each error's problem is under, by the error and its variant: see `problemOf`
 }
 
-// The keys of the problems the errors described are sent as, as `httpErrors` makes them. `http`'s own are named apart from those: a program's error
-// `InvalidRequest` has `InvalidRequestProblem`, and `http`'s is then written by its path, as a library's type is beside the program's.
+// The keys of the problems the errors described are sent as, as `httpErrors` makes them. An error `Gone` has `GoneProblem`, unless a type of the
+// program's has that key: the type keeps it, and the problem is `GoneProblem2`, or the first of `3`, `4` and on that nothing has. `http`'s own are
+// named apart from all of those: a program's error `InvalidRequest` has `InvalidRequestProblem`, and `http`'s is then written by its path, as a
+// library's type is beside the program's.
 fn Writer.takeProblemKeys(self) {
-  for named in self.types.all() {
+  for named in self.types.all() { self.taken.add(self.schemas.key(named.name)) }
+  // Each error and variant, with the key it would have.
+  let wanted = MutList.empty<(string, string)>()
+  for named in self.types.all().sortedBy(n => n.name) {
     // `http`'s own 400, as a route's error, is the 400 every route has, under the key `httpProblem` gives it, and claims none.
     if !implementsHttpError(named) || named.name == invalidRequestNamed() { continue }
     let key = self.schemas.key(named.name)
     match self.resolved(Shape.Ref(named.name)) {
       Shape.Union(variants) => {
-        for v in variants { self.taken.add("${key}${v.name}Problem") }
+        for v in variants { wanted.push((problemOf(named.name, v.name), "${key}${v.name}Problem")) }
       }
       Shape.Enum(names) => {
-        for name in names { self.taken.add("${key}${name}Problem") }
+        for name in names { wanted.push((problemOf(named.name, name), "${key}${name}Problem")) }
       }
-      _ => self.taken.add("${key}Problem")
+      _ => wanted.push((problemOf(named.name, ""), "${key}Problem"))
     }
+  }
+  for (whose, want) in wanted {
+    var key = want
+    var n = 2
+    while self.taken.has(key) || key == PROBLEM {
+      key = "${want}${n}"
+      n += 1
+    }
+    self.problems.put(whose, key)
+    self.taken.add(key)
   }
 }
 
-// The key of a problem of `http`'s own: bare, unless an error's problem has it.
+// What `problems` holds an error's problem by: its type's name and the variant, which no name has a space in.
+fn problemOf(id: string, variant: string): string { return "${id} ${variant}" }
+
+// The key of a problem of `http`'s own: bare, unless a type or an error's problem has it.
 fn Writer.httpProblem(self, name: string): string {
   if !self.taken.has(name) { return name }
   // As `jsonschema` writes a library's type's key qualified: `http.`, or `std.http.` beside a package of the program's called `http`.
@@ -870,7 +889,7 @@ fn Writer.httpErrors(self, id: string, named: Named, into: MutList<Answer>, held
       into.push(self.anyError())
       return
     }
-    let problemKey = if id == invalidRequestNamed() { self.httpProblem("InvalidRequestProblem") } else { "${key}${name}Problem" }
+    let problemKey = if id == invalidRequestNamed() { self.httpProblem("InvalidRequestProblem") } else { self.problems.get(problemOf(id, variant)) ?? "${key}${name}Problem" }
     let schema = self.problem(problemKey, named.doc, status, code, fields, tagged: if tagged { Some(variant) } else { None })
     into.push(Answer { status: status ?? "default", doc: code ?? "An error", kind: "application/problem+json", schema: Some(schema) })
   }

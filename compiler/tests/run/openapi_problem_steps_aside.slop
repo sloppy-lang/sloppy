@@ -1,0 +1,75 @@
+// A program's own type keeps its name in a document, and an error's problem that would have it takes the next that nothing has: an error `Gone`
+// beside a type `GoneProblem` has `GoneProblem2`, and `Lost` beside `LostProblem` and `LostProblem2` has `LostProblem3`. `http`'s own 400 beside a
+// type `InvalidRequestProblem` is written by its path. Two errors that would have one problem's name each have their own: a union `Denial`'s `Closed` has
+// `DenialClosedProblem`, taken first by name, and an error `DenialClosed` has `DenialClosedProblem2`. Every `$ref` names a schema that's there.
+import std/http
+import std/json
+import std/openapi
+
+type Thing: Marshal = { a: int }
+type Q: Marshal = { q: string }
+type GoneProblem: Marshal = { when: string }
+type LostProblem: Marshal = { where: string }
+type LostProblem2: Marshal = { how: string }
+type InvalidRequestProblem: Marshal = { mine: bool }
+type Gone: Marshal, http.HttpError = { since: string }
+fn Gone.status(self): http.Status { return .Gone }
+fn Gone.code(self) { return "gone" }
+type Lost: Marshal, http.HttpError = {}
+fn Lost.status(self): http.Status { return .NotFound }
+fn Lost.code(self) { return "lost" }
+type Denial: Marshal, http.HttpError =
+  | Banned { until: string }
+  | Closed
+fn Denial.status(self): http.Status { return match self { .Banned { .. } => .Forbidden, .Closed => .Gone } }
+fn Denial.code(self) { return match self { .Banned { until: _ } => "banned", .Closed => "closed" } }
+type DenialClosed: Marshal, http.HttpError = { why: string }
+fn DenialClosed.status(self): http.Status { return .Conflict }
+fn DenialClosed.code(self) { return "denial_closed" }
+
+fn refs(value: json.Value, into: MutList<string>) {
+  match value {
+    json.Value.Fields(fields) => {
+      for (name, inner) in fields.entries() {
+        if name == "$ref" { into.push(inner.asString() ?? "") } else { refs(inner, into) }
+      }
+    }
+    json.Value.Items(items) => {
+      for item in items { refs(item, into) }
+    }
+    _ => {}
+  }
+}
+
+fn answer(doc: json.Value, path: string, status: string): string {
+  return doc.get("paths")?.get(path)?.get("get")?.get("responses")?.get(status)?.get("content")?.get("application/problem+json")?.get("schema")?.get("$ref")?.asString() ?? "none"
+}
+
+fn main() {
+  let api = http.api(collect: openapi.collector())
+    .get<R = GoneProblem, E = Gone>("/gone", _ => Err(Gone { since: "x" }))
+    .get<Query = Q, R = LostProblem, E = Lost>("/lost", _ => Err(Lost {}))
+    .get<R = LostProblem2>("/lost2", _ => Ok(LostProblem2 { how: "x" }))
+    .get<R = InvalidRequestProblem>("/mine", _ => Ok(InvalidRequestProblem { mine: true }))
+    .get<R = Thing>("/thing", _ => Ok(Thing { a: 1 }))
+    .get<R = Thing, E = Denial>("/denied", _ => Err(Denial.Closed))
+    .get<R = Thing, E = DenialClosed>("/closed", _ => Err(DenialClosed { why: "x" }))
+  let text = openapi.document(api, title: "T", version: "1")
+  // The same document every time.
+  print(debug(openapi.document(api, title: "T", version: "1") == text)) // expect: true
+  let doc = json.parse(text).expect("a document")
+  let schemas = doc.get("components")?.get("schemas")
+  print((schemas?.fields().keys() ?? []).join(" "))
+  // expect: DenialBannedProblem DenialClosedProblem DenialClosedProblem2 GoneProblem GoneProblem2 InvalidRequestProblem LostProblem LostProblem2 LostProblem3 ProblemDetails RequestProblem Thing http.InvalidRequestProblem
+  print(answer(doc, "/gone", "410")) // expect: #/components/schemas/GoneProblem2
+  print(answer(doc, "/lost", "404")) // expect: #/components/schemas/LostProblem3
+  print(answer(doc, "/lost", "400")) // expect: #/components/schemas/http.InvalidRequestProblem
+  print(answer(doc, "/denied", "410")) // expect: #/components/schemas/DenialClosedProblem
+  print(answer(doc, "/denied", "403")) // expect: #/components/schemas/DenialBannedProblem
+  print(answer(doc, "/closed", "409")) // expect: #/components/schemas/DenialClosedProblem2
+  print(doc.get("paths")?.get("/gone")?.get("get")?.get("responses")?.get("200")?.get("content")?.get("application/json")?.get("schema")?.get("$ref")?.asString() ?? "none") // expect: #/components/schemas/GoneProblem
+  let found = MutList.empty<string>()
+  refs(doc, found)
+  let missing = found.filter(r => schemas?.get(r.replace("#/components/schemas/", "")) == None)
+  print("${found.length} ${missing.length}") // expect: 20 0
+}
