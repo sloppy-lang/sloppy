@@ -8,4 +8,7 @@ for arg; do
     *) set -- "$@" "$arg" ;;
     esac
 done
-exec gcc "$@"
+case ${0##*/} in
+    clang) exec /usr/bin/clang "$@" ;;
+    *) exec /usr/bin/gcc "$@" ;;
+esac

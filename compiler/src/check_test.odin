@@ -3803,7 +3803,7 @@ a_file_saved_while_it_compiles_leaves_no_object :: proc(t: ^testing.T) {
 		{"cc.sh", fmt.tprintf("#!/bin/sh\nif [ -f %s/save ]; then case \"$*\" in *linked-one*) printf '#include <stdint.h>\\n#ifdef ONE_IMPL\\nint64_t one_value(void) {{ return 2; }}\\n#endif\\n' > %s/one.h; rm %s/save;; esac; fi\nexec clang \"$@\"\n", dir, dir, dir)},
 	})
 	_ = os.chmod(fmt.tprintf("%s/cc.sh", dir), {.Read_User, .Write_User, .Execute_User})
-	with_cc := slice.concatenate([][]string{env, {fmt.tprintf("SLOPPY_CC=%s/cc.sh", dir)}})
+	with_cc := overriding(env, {fmt.tprintf("SLOPPY_CC=%s/cc.sh", dir)})
 	code, output := sloppy_in_env(dir, with_cc, "run", "main.slop")
 	testing.expectf(t, code == 0, "exit %d:\n%s", code, output)
 	testing.expect(t, !path_exists(fmt.tprintf("%s/save", dir)), "the script should have saved the header")
@@ -4810,7 +4810,7 @@ a_release_build_packs_its_relocations :: proc(t: ^testing.T) {
 compilers_can_share_a_cache :: proc(t: ^testing.T) {
 	COUNT :: 8
 	env, cache := fresh_cache("race")
-	full_env := slice.concatenate([][]string{env, {"SLOPPY_CC=sh tests/slow_cc.sh"}})
+	full_env := overriding(env, {"SLOPPY_CC=sh tests/slow_cc.sh"})
 	running: [COUNT]os.Process
 	for i in 0 ..< COUNT {
 		process, err := os.process_start(os.Process_Desc{command = {"build/sloppy", "build", "-o", fmt.aprintf("%s/out%d", cache, i), TESTS_DIR + "/run/time_clock.slop"}, env = full_env})

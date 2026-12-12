@@ -109,12 +109,22 @@ sloppy_with_env :: proc(dir: string, more: []string, args: ..string) -> (exit_co
 	command := make([dynamic]string)
 	append(&command, fmt.aprintf("%s/build/sloppy", cwd))
 	append(&command, ..args)
-	env := make([dynamic]string)
 	environ, _ := os.environ(context.allocator)
-	append(&env, ..environ)
-	append(&env, ..more)
-	state, stdout, stderr, _ := exec_through_signals(os.Process_Desc{command = command[:], working_dir = dir, env = env[:]})
+	state, stdout, stderr, _ := exec_through_signals(os.Process_Desc{command = command[:], working_dir = dir, env = overriding(environ, more)})
 	return state.exit_code, strings.concatenate({string(stdout), string(stderr)})
+}
+
+// An inherited SLOPPY_CC (as in the Alpine suite) mustn't win over the one a test asks for.
+overriding :: proc(env, more: []string) -> []string {
+	result := make([dynamic]string)
+	entries: for entry in env {
+		for setting in more {
+			if i := strings.index(setting, "="); i >= 0 && strings.has_prefix(entry, setting[:i+1]) do continue entries
+		}
+		append(&result, entry)
+	}
+	append(&result, ..more)
+	return result[:]
 }
 
 // A C compiler is asked which way it takes bytes: `#embed` if it has it, as clang 19 and gcc 15 do, then the assembler's `.incbin`, as gcc 14

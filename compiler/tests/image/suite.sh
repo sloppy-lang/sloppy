@@ -6,6 +6,11 @@ guard_seconds=4400
 . "$(dirname "$0")/../guard.sh"
 cd "$(dirname "$0")/../.."
 export SLOPPY_CC=$PWD/tests/image/musl_cc.sh
+# Tests that choose clang or gcc themselves need the same sanitizer flags.
+mkdir -p build/musl-cc
+ln -sf "$SLOPPY_CC" build/musl-cc/clang
+ln -sf "$SLOPPY_CC" build/musl-cc/gcc
+export PATH=$PWD/build/musl-cc:$PATH
 ulimit -c 0
 status=0
 odin build src -out:build/sloppy -debug || exit 1
