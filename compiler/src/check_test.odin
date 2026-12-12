@@ -6555,6 +6555,41 @@ c_of_loop :: proc(function: string) -> string {
 	return ""
 }
 
+@(test)
+deferred_assertions_after_a_byte_range :: proc(t: ^testing.T) {
+	dir := "build/deferred_byte_range_test"
+	write_program(t, dir, {{"a.slop", `test "after the loop" {
+  let data = "abc"
+  defer { assert true }
+  for i in 0..3 {
+    let b = data.byteAt(i)
+    assert b > 0
+  }
+}
+
+test "inside another loop" {
+  let data = Bytes("abc")
+  defer {
+    for j in 0..1 { assert j == 0 }
+  }
+  for i in 0..3 { let _ = data.at(i) }
+}
+
+test "on the first bad byte" {
+  let data = Bytes("abc")
+  var seen = 0
+  defer { assert seen == 3 }
+  for i in 0..4 {
+    let _ = data.at(i)
+    seen += 1
+  }
+}
+`}})
+	defer os.remove_all(dir)
+	code, output := sloppy_in(".", "test", "--sanitize", dir)
+	testing.expectf(t, code == 1 && strings.contains(output, "2 passed, 1 failed") && strings.contains(output, "byte 3 is out of range for 3 bytes") && !strings.contains(output, "assertion failed"), "exit %d:\n%s", code, output)
+}
+
 // What a loop in tests/run/loop_shapes.slop is made into: that program checks what they do, and this that their C leaves out what they don't need.
 @(test)
 loops_leave_out_what_they_can :: proc(t: ^testing.T) {
@@ -6596,6 +6631,11 @@ loops_leave_out_what_they_can :: proc(t: ^testing.T) {
 		testing.expectf(t, !strings.contains(chunk, "sl_unwinding"), "a check is followed by nothing:\n%s", chunk)
 	}
 	testing.expectf(t, plain >= 5, "`failing` has 5 closures that check and call nothing, and there are %d", plain)
+	for name in ([]string{"_f_wholeBytes_lent", "_f_textWindow_lent", "_f_bytePrefix_lent", "_f_partial_lent"}) {
+		loop := c_of_loop(c_of_function(c, name))
+		checked := strings.contains(loop, "sl_string_byte_at(") || strings.contains(loop, "sl_bytes_index_unfit(")
+		testing.expectf(t, strings.contains(loop, "->bytes[") && checked == (name == "_f_partial_lent"), "%s: keep the byte check unless both bounds hold:\n%s", name, loop)
+	}
 	// Where it might be out of range, it's checked, as tests/run/loop_shapes.slop sees each of these panic.
 	closures := 0
 	for chunk in strings.split(c, "\n\n") {

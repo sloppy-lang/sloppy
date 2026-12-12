@@ -117,7 +117,7 @@ Fn_Ctx :: struct {
 	cut:     bool, // a `let ... else` on one of `dropped` was only its `else`, so nothing after it in its block runs
 }
 
-// A loop's counter that only goes through positions of a `List`, as in `for i in 0..xs.length` or `for i, x in xs`.
+// A loop's counter that only goes through positions of a list, or of guarded immutable bytes.
 In_Range :: struct {
 	list, index: ^Binding,
 }
@@ -6280,12 +6280,10 @@ emit_for :: proc(s: ^Stmt, v: For_Stmt) {
 	t := canon(mono(v.iterable.type))
 	b := c.bindings[s]
 	saved_loop := g.fc.loop_frame
-	defer g.fc.loop_frame = saved_loop
 	if g.fc.in_test {
 		// Every branch below has its loop's frame next.
 		append(&g.fc.loops, Test_Loop{s, len(g.fc.frames)})
 	}
-	defer if g.fc.in_test do pop(&g.fc.loops)
 	if t.kind == .Named && t.info == range_info {
 		// A range written here is never made. One that was kept is read once, before the first iteration, and only then is it known whether it
 		// includes its end.
@@ -6305,9 +6303,22 @@ emit_for :: proc(s: ^Stmt, v: For_Stmt) {
 		read_once := read_lists_once(v.body)
 		// Steps only while there's further to go, so `0..=n` reaches the largest `int` without overflowing.
 		more := local_name("m")
+		first: ^Expr
+		source: ^Binding
+		stop := ""
 		switch inclusive {
 		case "":
-			w("for (int64_t %s = %s; %s < %s; %s++) {{", i, from, i, end, i)
+			first, source = first_byte_read(v.body, b)
+			if first == nil {
+				w("for (int64_t %s = %s; %s < %s; %s++) {{", i, from, i, end, i)
+			} else {
+				// Only run the valid prefix. A break leaves i below stop; a
+				// continue still advances. Report the first bad read below.
+				stop = local_name("n")
+				w("int64_t %s = %s, %s = %s;", i, from, stop, end)
+				w("if (%s < 0) %s = %s; else if (%s > %s->len) %s = %s->len;", i, stop, i, stop, g.fc.names[source], stop, g.fc.names[source])
+				w("for (; %s < %s; %s++) {{", i, stop, i)
+			}
 		case "1":
 			w("for (int64_t %s = %s, %s = %s <= %s; %s; %s = %s < %s, %s += %s) {{", i, from, more, i, end, more, more, i, end, i, more)
 		case:
@@ -6321,10 +6332,16 @@ emit_for :: proc(s: ^Stmt, v: For_Stmt) {
 		if r, is_range := v.iterable.v.(Range_Expr); is_range && !r.inclusive && !b.is_var {
 			from, from_literal := r.from.v.(Int_Lit)
 			from_literal = from_literal && !strings.has_prefix(from.text, "-")
-			if f, is_field := r.to.v.(Field_Expr); from_literal && is_field && !f.optional && f.name == "length" {
+			if source != nil {
+				append(&g.fc.in_range, In_Range{source, b})
+				in_range = 1
+			} else if f, is_field := r.to.v.(Field_Expr); from_literal && is_field && !f.optional && f.name == "length" {
 				// A `MutList` too, where the body can't change it.
 				list := fixed_list(f.base)
 				if list == nil do list = read_once_list(f.base)
+				// A literal zero is nonnegative even for a whole number whose
+				// other literal spellings might stand for a signed bit pattern.
+				if list == nil && from.text == "0" && !b.boxed do list = byte_source(f.base)
 				if list != nil {
 					append(&g.fc.in_range, In_Range{list, b})
 					in_range = 1
@@ -6336,9 +6353,24 @@ emit_for :: proc(s: ^Stmt, v: For_Stmt) {
 		resize(&g.fc.read_once, len(g.fc.read_once) - read_once)
 		pop_frame()
 		w("}}")
+		// The failing read below unwinds the enclosing block. Its deferred
+		// assertions can no longer name this loop's counter or continue it.
+		g.fc.loop_frame = saved_loop
+		if g.fc.in_test do pop(&g.fc.loops)
+		if first != nil {
+			failed := tprintf("%s < %s && %s >= %s", i, end, i, stop)
+			place, location := g.fc.names[source], where_text(first.pos)
+			if first.res.(Res_Call).f.owner == bytes_info {
+				emit_failed_check(failed, tprintf("sl_bytes_index_unfit(%s, %s, %s->len);", location, i, place))
+			} else {
+				emit_failed_check(failed, tprintf("sl_where = %s; sl_string_byte_at(%s, %s);", location, place, i))
+			}
+		}
 		flush_temps()
 		return
 	}
+	defer g.fc.loop_frame = saved_loop
+	defer if g.fc.in_test do pop(&g.fc.loops)
 
 	// The loop holds the collection, so it stays alive, and its last use can still move into the loop.
 	ct := ctype(t)
@@ -6676,6 +6708,57 @@ gen_expr_value :: proc(e: ^Expr) -> string {
 		return name
 	}
 	return "0"
+}
+
+@(private = "file")
+run_local :: proc(e: ^Expr) -> ^Binding {
+	if e == nil do return nil
+	if _, name := e.v.(Ident); !name do return nil
+	r, local := e.res.(Res_Local)
+	if !local || r.binding.is_var || r.binding.boxed do return nil
+	return r.binding
+}
+
+@(private = "file")
+byte_source :: proc(e: ^Expr) -> ^Binding {
+	data := run_local(e)
+	if data == nil do return nil
+	t := canon(mono(data.type))
+	if t.kind == .Prim && t.prim == .String || t.kind == .Named && t.info == bytes_info do return data
+	return nil
+}
+
+// In `for i in lo..hi { let b = data.at(i); ... }` the first thing that
+// would happen at a bad position is always this panic. Don't look past any
+// statement or into a larger expression, even one that seems harmless.
+@(private = "file")
+first_byte_read :: proc(body: ^Block, index: ^Binding) -> (^Expr, ^Binding) {
+	// When stepping through the source, stop at the failing read with
+	// its index still in scope, not after the loop.
+	if g.fc.debug && positions_apart do return nil, nil
+	if index == nil || index.is_var || index.boxed || len(body.stmts) == 0 do return nil, nil
+	let, bound := body.stmts[0].v.(Let_Stmt)
+	if !bound || let.value == nil || let.otherwise != nil || let.pattern != nil do return nil, nil
+	if _, call := let.value.v.(Call); !call do return nil, nil
+	res, ok := let.value.res.(Res_Call)
+	if !ok || !immutable_byte_read(res.f) || len(res.slots) != 1 || run_local(res.slots[0]) != index do return nil, nil
+	data := byte_source(res.receiver)
+	if data == nil || g.fc.names[data] == "" do return nil, nil
+	return let.value, data
+}
+
+@(private = "file")
+immutable_byte_read :: proc(f: ^Fn_Info) -> bool {
+	return f != nil && f.library == "prelude" && f.owner != nil && f.decl.body == nil &&
+	       (f.owner == bytes_info && f.name == "at" || f.owner.name == "string" && f.name == "byteAt") &&
+	       f.has_self && param_borrowed(f, 0)
+}
+
+@(private = "file")
+byte_in_range :: proc(base, index: ^Expr) -> bool {
+	data, i := run_local(base), run_local(index)
+	for r in g.fc.in_range do if r.list == data && r.index == i do return true
+	return false
 }
 
 // A local `List` that can't be given another, which a loop's counter can be known to stay inside: `xs` in `for i in 0..xs.length`.
@@ -8996,7 +9079,14 @@ finish_call :: proc(e: ^Expr, res: Res_Call, f: ^Fn_Info, to: []^Type, receiver,
 	}
 	receiver := receiver
 	if f.has_self && lends_in_place(lends, lending, 0) do receiver = lend_owned(res.receiver, inst.params[0], !param_borrowed(f, 0), &after)
-	in_place := g.tasks && reuse == "" && f.has_self && param_borrowed(f, 0) ? checked_in_place(f, receiver, args, e.pos) : ""
+	in_place := ""
+	if len(g.fc.in_range) > 0 && reuse == "" && immutable_byte_read(f) && len(slots) == 1 && byte_in_range(res.receiver, slots[0]) {
+		// Preserve the diagnostic location set by the ordinary non-task call.
+		if !g.tasks do w("sl_where = %s;", where_text(e.pos))
+		in_place = tprintf("(int64_t)(unsigned char)%s->bytes[%s]", receiver, args[0])
+	} else if g.tasks && reuse == "" && f.has_self && param_borrowed(f, 0) {
+		in_place = checked_in_place(f, receiver, args, e.pos)
+	}
 	if in_place == "" && builtin_panics(f) do w("sl_where = %s;", where_text(e.pos))
 	// After the arguments, which can read the field or assign to it, and then this isn't what it holds now.
 	if reuse != "" do w("if (%s%s == %s) {{ %s = NULL; sl_release(%s); }}", reuse_when != "" ? tprintf("%s && ", reuse_when) : "", reuse, receiver, reuse, receiver)

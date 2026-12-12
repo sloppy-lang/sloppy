@@ -85,6 +85,10 @@ check "and it's the same task, with its own locals" test "$(grep -c '^value = 1$
 check "a panic stops at sl_print_trace" has "$work/tasks.out" 'Breakpoint 2, .* in sl_print_trace ()'
 check "and the backtrace has the line that panicked" has "$work/tasks.out" '^#[0-9]* .* in boom (n=3) at .*tasks.slop:14'
 
+session bytes "$work/tasks" 'break tasks.slop:41' 'run x y' 'continue' 'print i' 'break sl_print_trace' 'continue' 'backtrace'
+check "a breakpoint on a byte read sees the failing index too" has "$work/bytes.out" '^\$1 = 1$'
+check "the panic points at the read, not the last line in the loop" has "$work/bytes.out" '^#[0-9]* .*main.* at .*tasks.slop:41'
+
 # `sloppy debug`, which builds with -g and starts the debugger with the program trusted. What it's told to run here is gdb reading its commands from a file.
 commands() { # a file, then gdb's commands
     local file=$work/$1.gdb

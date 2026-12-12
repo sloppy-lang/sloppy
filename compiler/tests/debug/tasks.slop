@@ -34,6 +34,15 @@ fn main(args: List<string>) {
     y + 1
   })
   print("${squares.length}")
+  if args.length > 1 {
+    let data = Bytes(args[0])
+    var total = 0
+    for i in 0..2 {
+      let b = data.at(i)
+      total += b
+    }
+    print("${total}")
+  }
   if args.length > 0 {
     print("${boom(3)}")
   }

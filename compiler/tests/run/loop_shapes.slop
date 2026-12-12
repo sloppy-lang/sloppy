@@ -248,7 +248,65 @@ fn holding(item: List<string>): fn() {
   return () => { let _ = item }
 }
 
+fn wholeBytes(data: Bytes): int {
+  var sum = 0
+  for i in 0..data.length { sum = sum +% data.at(i) }
+  return sum
+}
+
+fn textWindow(text: string, lo: int, hi: int): int {
+  var sum = 0
+  for i in lo..hi {
+    let b = text.byteAt(i)
+    sum = sum +% b
+  }
+  return sum
+}
+
+fn partial(text: string, lo: int, hi: int): int {
+  if lo < 0 && hi > text.length { return -1 }
+  for i in lo..hi {
+    if text.byteAt(i) == 0 { return i }
+  }
+  return hi
+}
+
+fn bytePrefix(data: Bytes, lo: int, hi: int, seen: MutList<int>): int {
+  for i in lo..hi {
+    let b = data.at(i)
+    if b == 0 { break }
+    if b == 1 { continue }
+    if b == 2 { return i }
+    if b == 3 { panic("earlier") }
+    seen.push(b)
+  }
+  return hi
+}
+
+fn byteRanges() {
+  let s = "é"
+  assert wholeBytes(s.toBytes()) == 364 && wholeBytes(Bytes("")) == 0
+  assert textWindow(s, 0, 2) == 364 && textWindow(s, 1, 2) == 169
+  assert textWindow(s, 2, 0) == 0 && textWindow(s, -1, -1) == 0 && textWindow(s, 4, 3) == 0
+  assert catchPanic(() => textWindow(s, -1, 0)).isErr()
+  assert catchPanic(() => textWindow(s, 0, 3)).isErr()
+  let seen = MutList.empty<int>()
+  let buf = Bytes.new([0, 2, 3, 4, 1, 5])
+  assert bytePrefix(buf, 0, 7, seen) == 7 && bytePrefix(buf, 1, 7, seen) == 1
+  let early = catchPanic(() => bytePrefix(buf, 2, 7, seen))
+  assert debug(early) == "Err(\"earlier\")"
+  assert catchPanic(() => bytePrefix(buf, 3, 7, seen)).isErr()
+  assert catchPanic(() => bytePrefix(buf, 8, 9, seen)).isErr()
+  assert catchPanic(() => bytePrefix(buf, -1, 0, seen)).isErr()
+  assert seen.freeze() == [4, 5]
+  assert partial(s, 3, 3) == 3
+  assert partial("a\0", 0, 3) == 1
+  assert catchPanic(() => partial(s, -1, 1)).isErr()
+  assert catchPanic(() => partial(s, 0, 3)).isErr()
+}
+
 fn main() {
+  byteRanges()
   enums()
   fixed()
   holding(["held".upper()])()
