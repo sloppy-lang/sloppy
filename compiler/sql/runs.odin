@@ -346,7 +346,8 @@ follow_effect_write :: proc(a: ^Analyzer, e: ^Effects, w: Effect_Write, fire: Fi
 follow_write :: proc(a: ^Analyzer, relation: ^Relation, w: Effect_Write, columns, nulls, conflict_nulls: []string, kept: bool) {
 	covered := conflict_covered(a, relation, w)
 	t := context.temp_allocator
-	key := fmt.tprintf("%s.%s %d %s|%s|%s|%v %v %v %v %v|%s|%s", relation.schema, relation.name, w.event, strings.join(columns, ",", t), strings.join(nulls, ",", t), strings.join(covered, ",", t), w.only, w.replace, w.cascade, w.conflict_update, kept, strings.join(w.conflict_set, ",", t), strings.join(conflict_nulls, ",", t))
+	// A view's `on conflict` covers nothing of its own, and what it covers is worked out on the table it writes, so it's in the key as it's written.
+	key := fmt.tprintf("%s.%s %d %s|%s|%s|%v %v %v %v %v|%s|%s|%v %s|%s", relation.schema, relation.name, w.event, strings.join(columns, ",", t), strings.join(nulls, ",", t), strings.join(covered, ",", t), w.only, w.replace, w.cascade, w.conflict_update, kept, strings.join(w.conflict_set, ",", t), strings.join(conflict_nulls, ",", t), w.conflict, strings.join(w.conflict_columns, ",", t), w.conflict_constraint)
 	if met_again(a, key) do return
 	if known, ok := a.cat.followed[key]; ok {
 		replay(a, known)

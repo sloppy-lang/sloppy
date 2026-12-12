@@ -1899,3 +1899,21 @@ drop aggregate addall(int);
 	}
 	expect_breaks(t, cat, "select (1::int)::box2", {})
 }
+
+// A write into a view with `on conflict` isn't the same write as one without it: what each breaks is its own, whichever a program has first.
+@(test)
+a_view_write_with_on_conflict_is_its_own :: proc(t: ^testing.T) {
+	cat := load_builtin()
+	errors := apply_schema(cat, `
+create table a (id int primary key, v int constraint a_v_key unique);
+create view av as select id, v from a;
+create function g1() returns int language plpgsql as $$ begin insert into av (id, v) values (2, 1) on conflict do nothing; return 1; end $$;
+create function g2() returns int language plpgsql as $$ begin insert into av (id, v) values (3, 1); return 1; end $$;
+create function g3() returns int language plpgsql as $$ begin insert into av (id, v) values (3, 1) on conflict (v) do nothing; return 1; end $$;
+`)
+	testing.expectf(t, len(errors) == 0, "%v", errors)
+	expect_breaks(t, cat, "select g1() as r", {})
+	expect_breaks(t, cat, "select g2() as r", {"Unique:a_pkey", "Unique:a_v_key"})
+	expect_breaks(t, cat, "select g3() as r", {"Unique:a_pkey"})
+	expect_breaks(t, cat, "select g1() + g2() + g3() as r", {"Unique:a_pkey", "Unique:a_v_key"})
+}
