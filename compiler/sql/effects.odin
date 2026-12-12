@@ -141,17 +141,44 @@ node_calls :: proc(cat: ^Catalog, key: string, value: json.Value, out: ^[dynamic
 	}
 }
 
-// What a value cast to a domain, or given to a PL/pgSQL variable of one, can break: its checks and its `not null`, and those of the domains
-// it's over. An array of it holds each element to them.
+// The domains a value of a type is held to: the type, if it's one, and those it's over; an array's element's; and each field's of a composite
+// type, a table's row too.
+domains_of :: proc(cat: ^Catalog, name: string) -> []^Type_Info {
+	walk :: proc(cat: ^Catalog, name: string, out: ^[dynamic]^Type_Info, depth: int) {
+		if depth > 16 do return
+		current := name
+		for _ in 0 ..< 16 {
+			t := cat.types[current]
+			switch {
+			case t == nil:
+				return
+			case t.kind == 'd':
+				if slice.contains(out[:], t) do return
+				append(out, t)
+				current = t.base
+			case t.element != "":
+				current = t.element
+			case t.kind == 'c':
+				for field in t.fields do walk(cat, field.type, out, depth + 1)
+				return
+			case:
+				return
+			}
+		}
+	}
+	out := make([dynamic]^Type_Info, context.temp_allocator)
+	walk(cat, name, &out, 0)
+	return out[:]
+}
+
+// What a value cast to a type, given to a PL/pgSQL variable of it, or given to or returned by a function as it, can break: the checks and the
+// `not null` of each domain it's held to (see `domains_of`), and what the functions their checks call do.
 @(private = "file")
 domain_raises :: proc(cat: ^Catalog, e: ^Effects, name: string, catch: Catch) {
-	current := name
-	for _ in 0 ..< 16 {
-		t := cat.types[current]
-		if t == nil || t.kind != 'd' do return
+	for t in domains_of(cat, name) {
 		for check in t.checks do append(&e.raises, Effect_Raise{.Check, check, catch})
 		if t.not_null do append(&e.raises, Effect_Raise{.Not_Null, "", catch})
-		current = t.base
+		for call in t.calls do append(&e.calls, Effect_Call{"", call, catch})
 	}
 }
 
@@ -202,10 +229,17 @@ function_effects :: proc(cat: ^Catalog, fn: ^Func) -> ^Effects {
 	d.effects = e
 	cat.effects_made = true
 	e.search_path = d.search_path
-	// A parameter's default runs where a call leaves it out.
+	// A parameter's default runs where a call leaves it out. A value given to or returned as a parameter, or returned by it, of a domain is
+	// held to the domain's checks, where it's called from code and from a program's own statement alike.
 	for item in as_list(d.parameters) {
 		_, param := node(item)
 		if has(param, "defexpr") do walk_tree(cat, e, field(param, "defexpr"), {}, false, 0)
+		_, type := last_name(field(field(param, "argType"), "names"))
+		domain_raises(cat, e, type, {})
+	}
+	if !d.trigger {
+		_, returned := last_name(field(d.returns, "names"))
+		domain_raises(cat, e, returned, {})
 	}
 	switch strings.to_lower(d.language, context.temp_allocator) {
 	case "sql":

@@ -2023,3 +2023,38 @@ create function g5() returns int language plpgsql as $$ begin return case when 1
 	// A `case` with no value compares nothing.
 	expect_breaks(t, cat, "select g5() as r", {})
 }
+
+// A domain's checks hold for what a function is given and returns as one, called from code or from a program's own statement, and for each
+// field of a composite of one, written to a column or cast; and the functions a domain's check calls run where it's checked. A program's own
+// cast to one stays out of its type. (A SQL function that never reads a parameter of one can be inlined without the check; it's counted.)
+@(test)
+a_domain_a_function_takes_or_returns_or_a_composite_holds :: proc(t: ^testing.T) {
+	cat := load_builtin()
+	errors := apply_schema(cat, `
+create domain posint as int constraint posint_check check (value > 0);
+create function h(x int) returns posint language plpgsql as $$ begin return x; end $$;
+create function hs(x int) returns posint language sql as $$ select x $$;
+create function g1() returns int language plpgsql as $$ begin perform h(-1); return 1; end $$;
+create type ct as (p posint);
+create table t (c ct, cs ct[]);
+create function g3() returns int language plpgsql as $$ begin insert into t (c) values (row(-1)); return 1; end $$;
+create function g4() returns int language plpgsql as $$ begin insert into t (cs) values (array[row(-1)::ct]); return 1; end $$;
+create function hp(x posint) returns int language plpgsql as $$ begin return 1; end $$;
+create function hpu(x posint) returns int language sql as $$ select x + 1 $$;
+create function ho(x int, out y posint) language plpgsql as $$ begin y := x; end $$;
+create function ht(x int) returns table (r posint) language sql as $$ select x $$;
+create function g6() returns int language plpgsql as $$ begin perform row(-1)::ct; return 1; end $$;
+create table a (id int, v int constraint a_v_key unique);
+create function bad(x int) returns boolean language plpgsql as $$ begin insert into a (v) values (x); return true; end $$;
+create domain dd as int constraint dd_check check (bad(value));
+create function g7() returns int language plpgsql as $$ begin perform 1::dd; return 1; end $$;
+create function plain(x int) returns int language sql as $$ select x $$;
+`)
+	testing.expectf(t, len(errors) == 0, "%v", errors)
+	for query in ([]string{"select g1() as r", "select hs(-1) as r", "select g3() as r", "select g4() as r", "select hp(-1) as r", "select hpu(-1) as r", "select ho(-1) as r", "select r from ht(-1)", "select g6() as r"}) {
+		expect_breaks(t, cat, query, {"Check:posint_check"})
+	}
+	expect_breaks(t, cat, "select g7() as r", {"Check:dd_check", "Unique:a_v_key"})
+	expect_breaks(t, cat, "select plain(-1) as r", {})
+	expect_breaks(t, cat, "select (-1)::posint as r", {})
+}

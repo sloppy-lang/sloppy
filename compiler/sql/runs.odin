@@ -106,15 +106,7 @@ runs_on :: proc(a: ^Analyzer, relation: ^Relation, event: u8, touched: []string,
 		if reach do append(&tables, ..descendants(relation))
 		for each in tables {
 			for call in each.calls do follow_call(a, "", call, {}, false)
-			for column in each.columns {
-				current := column.type
-				for _ in 0 ..< 16 {
-					t := a.cat.types[current]
-					if t == nil || t.kind != 'd' do break
-					for call in t.calls do follow_call(a, "", call, {}, false)
-					current = t.base
-				}
-			}
+			for column in each.columns do for t in domains_of(a.cat, column.type) do for call in t.calls do follow_call(a, "", call, {}, false)
 		}
 	}
 }
@@ -455,21 +447,14 @@ view_write :: proc(a: ^Analyzer, view: ^Relation, w: Effect_Write, columns, null
 	follow_write(a, base, inner, mapped(view, through, columns), mapped(view, through, nulls), mapped(view, through, conflict_nulls), kept)
 }
 
-// What code that runs writing a column of a domain can break: the domain's checks, and those of the domains it's over, as a cast to it can. An
-// array of it holds each element to them.
+// What code that runs writing a column of a domain can break: the domain's checks, and those of the domains it's over, as a cast to it can; and
+// an array's elements' and a composite's fields' (see `domains_of`).
 @(private = "file")
 domain_columns :: proc(a: ^Analyzer, relation: ^Relation, columns: []string) {
 	for name in columns {
 		column := find_column(relation, name)
 		if column == nil do continue
-		current := column.type
-		if t := a.cat.types[current]; t != nil && t.element != "" do current = t.element
-		for _ in 0 ..< 16 {
-			t := a.cat.types[current]
-			if t == nil || t.kind != 'd' do break
-			for check in t.checks do add_violation(a, .Check, check, relation)
-			current = t.base
-		}
+		for t in domains_of(a.cat, column.type) do for check in t.checks do add_violation(a, .Check, check, relation)
 	}
 }
 
