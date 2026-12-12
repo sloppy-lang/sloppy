@@ -25,7 +25,8 @@ extern "sl_binary.h" checked {
 mutable type Buffer(MutBytes?)
 fn Buffer.toString(self): string { return "Buffer" }
 
-// Bytes being built up. Each byte costs next to nothing, however many there are.
+// Bytes being built up on one task. A writer is opaque. Two names for it see the same writes and the same reset on `finish`.
+// If a write runs out of memory, discard the writer: it may hold part of a varint.
 pub mutable opaque type Writer = { var buffer: Buffer }
 
 pub fn writer(): Writer { return Writer { buffer: Buffer(None) } } // a new one, with nothing in it
@@ -59,18 +60,21 @@ pub fn Writer.u32be(self, value: int) { fits(value, 32, "u32"); (self.buffer.val
 pub fn Writer.u32le(self, value: int) { fits(value, 32, "u32"); (self.buffer.value ?? self.start()).$push4(value & 255, (value >> 8) & 255, (value >> 16) & 255, (value >> 24) & 255) } // 4 bytes, least significant first
 pub fn Writer.i32be(self, value: int) { fitsSigned(value, 32, "i32"); (self.buffer.value ?? self.start()).$push4((value >> 24) & 255, (value >> 16) & 255, (value >> 8) & 255, value & 255) } // 4 bytes, signed
 pub fn Writer.i32le(self, value: int) { fitsSigned(value, 32, "i32"); (self.buffer.value ?? self.start()).$push4(value & 255, (value >> 8) & 255, (value >> 16) & 255, (value >> 24) & 255) } // 4 bytes, signed
+// 8 bytes, most significant first
 pub fn Writer.i64be(self, value: int) {
   (self.buffer.value ?? self.start()).$push8(
     (value >> 56) & 255, (value >> 48) & 255, (value >> 40) & 255, (value >> 32) & 255,
     (value >> 24) & 255, (value >> 16) & 255, (value >> 8) & 255, value & 255,
   )
-} // 8 bytes, most significant first
+}
+
+// 8 bytes, least significant first
 pub fn Writer.i64le(self, value: int) {
   (self.buffer.value ?? self.start()).$push8(
     value & 255, (value >> 8) & 255, (value >> 16) & 255, (value >> 24) & 255,
     (value >> 32) & 255, (value >> 40) & 255, (value >> 48) & 255, (value >> 56) & 255,
   )
-} // 8 bytes, least significant first
+}
 
 // Overwrites 4 bytes from byte `at`, for a length known only after what it counts is written. Panics past what's been written, or if `value` doesn't fit, as
 // `u32be` does.
@@ -87,8 +91,8 @@ fn Writer.set(self, at: int, value: int, big: bool) {
   }
 }
 
-pub fn Writer.bytes(self, data: Bytes) { (self.buffer.value ?? self.start()).pushAll(data) } // as they are
-pub fn Writer.text(self, text: string) { (self.buffer.value ?? self.start()).pushAll(Bytes(text)) } // as UTF-8, with no length before it
+pub fn Writer.bytes(self, data: Bytes) { if !data.isEmpty() { (self.buffer.value ?? self.start()).pushAll(data) } } // as they are
+pub fn Writer.text(self, text: string) { self.bytes(Bytes(text)) } // as UTF-8, with no length before it
 
 pub fn Writer.f32be(self, value: float) { self.u32be(value.bits32()) } // 4 bytes of IEEE 754 binary32, most significant first, rounded as `bits32` does
 pub fn Writer.f32le(self, value: float) { self.u32le(value.bits32()) } // 4 bytes of binary32, least significant first
@@ -113,7 +117,8 @@ fn put(out: MutBytes, bits: int) {
 
 // All of it, without copying; the writer starts again empty.
 pub fn Writer.finish(self): Bytes {
-  let done = self.buffer.value else { return "".toBytes() }
+  // Even an empty result has a lifetime of its own, observable through Weak.
+  let done = self.buffer.value else { return Bytes.new([]) }
   self.buffer = Buffer(None) // No other reference to the buffer survives, even when the writer itself has aliases.
   return done.freeze()
 }

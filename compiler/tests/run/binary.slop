@@ -1,6 +1,6 @@
 // `import std/binary`: numbers in bytes, each way round.
 import std/binary
-import std/tasks { catchPanic }
+import std/tasks { catchPanic, Weak }
 
 fn hex(data: Bytes): string {
   let digits = "0123456789abcdef"
@@ -17,6 +17,11 @@ fn panics(what: string, f: fn()) {
     Ok(_) => print("${what}: fine")
     Err(why) => print("${what}: ${why.message}")
   }
+}
+
+fn emptyResult(w: binary.Writer) {
+  let result = Weak.new(w.finish())
+  assert result.get() == None
 }
 
 fn main() {
@@ -80,10 +85,19 @@ fn main() {
   let shared = binary.writer()
   let alias = shared
   assert shared == alias && shared != binary.writer()
+  let first = shared.finish()
+  let second = alias.finish()
+  assert first == second && Weak.new(first) != Weak.new(second)
+  emptyResult(shared)
+  shared.text("")
+  emptyResult(alias)
+  alias.bytes(Bytes.new([]))
+  emptyResult(shared)
   shared.text("kept")
   assert debug(shared) == "Writer { buffer: Buffer }"
   let saved = alias.finish()
   assert shared.size() == 0 && shared.finish().length == 0
+  emptyResult(shared)
   scope s {
     let old = s.parallel(() => saved == "kept".toBytes())
     shared.bytes(saved)

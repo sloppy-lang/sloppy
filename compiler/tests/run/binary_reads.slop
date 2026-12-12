@@ -255,6 +255,7 @@ fn parts() {
       Ok(_) => print("seek to ${to} in a part of 4: fine, ${p.remaining()} left")
       Err(why) => print("seek to ${to} in a part of 4: ${why.message}")
     }
+    assert p.position() == 3 && p.remaining() == 1
   }
   p.seek(4)
   print("at its end: ${p.position()}, ${p.remaining()} left, ${said(p.u8())}")
