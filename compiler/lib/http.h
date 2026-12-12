@@ -319,6 +319,7 @@ struct HttpConn {
     struct SlChan *write_turn; /* in a stream: what those waiting for `writing` wait on, once one has had to */
     int write_waiting;
     int64_t serial; /* the number of the request it's answering: see `sl_http_serial` */
+    char *body; /* a counted body, read into a block of its own, until `sl_http_body` hands it over: see `read_counted` */
 };
 
 typedef enum Filled { FILL_DATA, FILL_EOF, FILL_TIMEOUT, FILL_GONE, FILL_TOO_LARGE } Filled;

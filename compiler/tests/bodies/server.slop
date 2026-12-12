@@ -1,0 +1,29 @@
+// What `tests/bodies/test.sh` runs: a server whose `/sum` says how long a body was and what its bytes add up to, so a body that's read whole into a block of
+// its own can be seen to be all there, and nothing of what came after it. Its arguments are `maxBodiesHeld`, how long a request has in ms, and a certificate and
+// key, for TLS, or none.
+import std/http
+import std/io { stdout }
+
+fn main(args: List<string>): Result<void> {
+  let held = args[0].toInt() ?? 268435456
+  let timeout = args[1].toInt() ?? 1000
+  let tls = if args.length >= 4 { Some(http.tlsFiles(args[2], args[3])) } else { None }
+  let server = try http.bind("127.0.0.1", 0, tls: tls)
+  print("port ${server.port}")
+  stdout.flush()
+  http.app()
+    .withLimits(http.defaultLimits() with { maxBodiesHeld: held, readTimeout: Duration.millis(timeout), maxBody: 4194304 })
+    .get("/", req => "hi\n")
+    .get("/held", req => "${server.bodiesHeld()}\n")
+    .post("/sum", req => {
+      var sum = 0
+      for b in req.bytes { sum = (sum + b) % 4294967296 }
+      return "${req.bytes.length} ${sum}\n"
+    })
+    .post("/slow", req => {
+      sleep(Duration.millis(800))
+      return "${req.bytes.length}\n"
+    })
+    .serve(server)
+  return Ok()
+}

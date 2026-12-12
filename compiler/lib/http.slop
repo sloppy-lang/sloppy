@@ -222,9 +222,9 @@ pub type Limits = { // what a server enforces; sizes are in bytes
   // as there's room for, up to a connection's `maxBuffered` and a quarter of this between all of them, and never turns a call away, so `bodiesHeld` can be up to
   // a quarter over this. Against the rest, what's arrived is all that's held: a message that couldn't all be held beside it is turned away when its size
   // comes, and a call that would take it past this ends Unavailable. `Server.bodiesHeld` returns what's held now. It counts bytes of body, not of memory, which
-  // is more: a body read whole is where it arrived and in the request's `bytes`, so
-  // about twice this, a little more over HTTP/2. A gRPC request is decoded into its message as well, about three times this over HTTP/2 and four over
-  // HTTP/1.1 for one within `maxBody`, and about twice for one over it. WebSocket messages aren't counted.
+  // can be more: over HTTP/1.1 a body whose length is given is read into a block of its own that becomes the request's `bytes`, so about this, and a chunked
+  // one is where it arrived and in `bytes`, so about twice this, as is a body over HTTP/2, a little more. A gRPC request is decoded into its message as well,
+  // about three times this over HTTP/2 and over HTTP/1.1 for one within `maxBody`, and about twice for one over it. WebSocket messages aren't counted.
   maxBodiesHeld: int = 268435456,
 }
 

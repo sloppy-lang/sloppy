@@ -250,6 +250,7 @@ sockets_lane() {
 	step "JSON arrays" tests/json_array/test.sh
 	step "multipart" tests/multipart/test.sh
 	step "chunked" tests/chunked/test.sh
+	step "bodies" tests/bodies/test.sh
 	step "h2" tests/h2/test.sh
 	step "gRPC" tests/grpc/test.sh
 	step "mail" tests/mail/test.sh

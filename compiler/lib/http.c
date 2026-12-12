@@ -946,6 +946,7 @@ void sl_http_close(HttpConn *c) {
     if (c->next) c->next->prev = c->prev;
     if (sl_task_answering(c->task) == c) sl_task_set_answering(c->task, NULL);
     if (c->write_turn) sl_release(&c->write_turn->h);
+    free(c->body); /* a task cancelled between reading a body and taking it */
     /* Counted, so that many connections going at once is something the heap gives back when there's next nothing to do. */
     sl_buf_free(c->buf);
     sl_buf_free(c);
@@ -1303,6 +1304,69 @@ __attribute__((cold)) static int64_t read_chunked(HttpConn *c, uint64_t deadline
     return 1;
 }
 
+/* The room a counted body starts with, past what's arrived with its head. */
+#define BODY_FIRST 65536
+
+/*
+ * A body that `maxBodiesHeld` counts, read into a block of its own, which `sl_http_body` hands to the request as its `bytes`: the connection's buffer would
+ * otherwise grow to hold it, and the request get a copy of it, so it was held twice. The block grows as bytes arrive, doubling, and never past the length, so
+ * one that says it's large and doesn't send it has only what it did send held for it, and `fill` can't read past the body: a request after it stays in the
+ * socket, or in TLS's buffer, until it's asked for. The connection's buffer is back in place on every way out, so a refusal is answered from the head that's
+ * in it, and a body that doesn't arrive is let go of here, not with the connection.
+ */
+static int64_t read_counted(HttpConn *c, size_t found, uint64_t deadline) {
+    const size_t length = (size_t)c->head.content_length;
+    const size_t have = c->len - c->pos - found;
+    size_t cap = have * 2 > BODY_FIRST ? have * 2 : BODY_FIRST;
+    if (cap > length) cap = length;
+    char *body = malloc(cap + 1);
+    if (!body) return reject(c, 503);
+    memcpy(body, c->buf + c->pos + found, have);
+    char *const head = c->buf;
+    const size_t head_cap = c->cap;
+    c->buf = body;
+    c->cap = cap;
+    c->len = have;
+    int64_t ended = 1;
+    while (c->len < length) {
+        if (c->len == c->cap) {
+            cap = c->cap * 2 < length ? c->cap * 2 : length;
+            char *grown = realloc(c->buf, cap + 1);
+            if (!grown) {
+                ended = 503;
+                break;
+            }
+            c->buf = grown;
+            c->cap = cap;
+        }
+        const Filled filled = fill(c, deadline);
+        if (filled == FILL_EOF || filled == FILL_GONE) {
+            ended = 0;
+            break;
+        }
+        if (filled == FILL_TIMEOUT) {
+            ended = 408;
+            break;
+        }
+        if (!hold(c, (int64_t)c->len)) {
+            ended = 503;
+            break;
+        }
+    }
+    body = c->buf;
+    c->buf = head;
+    c->cap = head_cap;
+    c->len = c->pos + found;
+    if (ended != 1) {
+        free(body);
+        unhold(c);
+        return ended ? reject(c, (int)ended) : 0;
+    }
+    c->body = body;
+    c->consumed = found;
+    return 1;
+}
+
 int64_t sl_http_next(HttpConn *c, int64_t large) {
     if (c->tls && !c->tls_ready && !tls_handshake(c)) return 0;
     bool kept_alive = c->consumed > 0;
@@ -1390,12 +1454,12 @@ int64_t sl_http_next(HttpConn *c, int64_t large) {
     const bool counted = c->head.content_length > INITIAL_BUFFER;
     if (c->len - c->pos < total) {
         if (!say_continue(c)) return 0;
+        if (counted) return read_counted(c, (size_t)found, deadline);
         if (!reserve(c, total)) return reject(c, 503);
         while (c->len - c->pos < total) {
             Filled filled = fill(c, deadline);
             if (filled == FILL_EOF || filled == FILL_GONE) return 0;
             if (filled == FILL_TIMEOUT) return reject(c, 408);
-            if (counted && !hold(c, (int64_t)((c->len - c->pos < total ? c->len - c->pos : total) - (size_t)found))) return reject(c, 503);
         }
     } else if (counted && !hold(c, c->head.content_length)) {
         return reject(c, 503);
@@ -1418,6 +1482,12 @@ SlString *sl_http_query(HttpConn *c) {
 SlString *sl_http_head(HttpConn *c) { return sl_string_copy_valid(c->buf + c->pos + c->head.headers_at, (int64_t)c->head.headers_len); }
 
 SlString *sl_http_body(HttpConn *c) {
+    if (c->body) {
+        char *body = c->body;
+        c->body = NULL;
+        body[c->head.content_length] = 0;
+        return sl_string_take(body, c->head.content_length);
+    }
     if (c->head.content_length == 0) return &EMPTY;
     return sl_string_copy(c->buf + c->pos + c->head_len, c->head.content_length);
 }

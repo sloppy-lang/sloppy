@@ -33,10 +33,14 @@ fn main(): Result<void> {
     .withLimits(http.defaultLimits() with { maxBody: 2147483648 })
   scope s {
     s.spawn(() => app.serve(server))
-    // Allowed by the limits, but there's nowhere to put it.
-    print(firstLine(client_exchange(server.port, "POST /length HTTP/1.1\r\nHost: a\r\nContent-Length: 1000000000\r\n\r\n")))
-    // expect: HTTP/1.1 503 Service Unavailable
+    // Allowed by the limits, but there's nowhere to put it. What a body claims isn't set aside, so it's turned away once what has arrived can't be held.
     let body = "x".repeat(1000000)
+    let claimed = client_connect(server.port)
+    client_send(claimed, "POST /length HTTP/1.1\r\nHost: a\r\nContent-Length: 1000000000\r\n\r\n")
+    for _ in 0..300 { client_send(claimed, body) }
+    print(firstLine(client_read_all(claimed, 2000)))
+    client_close(claimed)
+    // expect: HTTP/1.1 503 Service Unavailable
     print(lastLine(client_exchange(server.port, "POST /length HTTP/1.1\r\nHost: a\r\nContent-Length: 1000000\r\n\r\n${body}")))
     // expect: 1000000
 
