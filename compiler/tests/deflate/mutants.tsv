@@ -16,7 +16,8 @@ deflate_no_zlib_header	compiler/lib/gzip.slop	let first = !self.started && self.
 crc32c_is_crc32	compiler/lib/sl_binary.c	{0xEDB88320u, 0x82F63B78u}	{0xEDB88320u, 0xEDB88320u}
 crc_starts_again	compiler/lib/sl_binary.c	uint32_t crc = ~(uint32_t)so_far;	uint32_t crc = ~(uint32_t)0;
 crc_a_byte_at_a_time_only	compiler/lib/sl_binary.c	for (; size >= 8; data += 8, size -= 8) {	for (; size >= 8; data += 8, size -= 9) {
-adler_starts_again	compiler/lib/sl_binary.c	uint32_t a = (uint32_t)so_far & 0xFFFF, b = (uint32_t)so_far >> 16 & 0xFFFF;	uint32_t a = 1, b = 0;
+adler_starts_again	compiler/lib/binary.slop	var a = u32(continuing & 65535)	var a = u32(1)
+adler_run_too_long	compiler/lib/binary.slop	data.length - at > 5552 { at + 5552 }	data.length - at > 5553 { at + 5553 }
 stale_table_kept	compiler/lib/sl_gzip.c	    memset(h->fast, 0, sizeof h->fast);	    if (h->count[0] != n) memset(h->fast, 0, sizeof h->fast);
 empty_table_read_on	compiler/lib/sl_gzip.c	    if (h->empty) give_up(s, "a code in it means nothing");	
 empty_code_length_code	compiler/lib/sl_gzip.c	if (build(lengths, sizes, 19) != 0 || lengths->empty)	if (build(lengths, sizes, 19) != 0)
