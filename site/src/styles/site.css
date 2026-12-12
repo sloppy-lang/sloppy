@@ -1056,6 +1056,14 @@ main {
   padding-right: 10px;
 }
 
+/* A line number is as tall as its line from the start. The editor sizes each from what it's measured of the lines, and until it has,
+   which is after it's first drawn, or once it's scrolled to, it takes a line to be 14px: the numbers drew bunched up and then
+   moved down to their lines. No line here wraps, so each is the 21px of its line height. The first is the one the gutter keeps to be
+   as wide as the widest number, which is hidden and has no height. */
+.cm-editor .cm-lineNumbers .cm-gutterElement:not(:first-child) {
+  height: 21px !important;
+}
+
 .cm-editor .cm-content {
   caret-color: var(--strong);
   padding: 0 20px 0 0;

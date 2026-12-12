@@ -4,6 +4,7 @@ import Search from "../components/Search.astro";
 import { slime } from "../drips";
 import fredoka from "@fontsource-variable/fredoka/files/fredoka-latin-wght-normal.woff2?url";
 import geist from "@fontsource-variable/geist/files/geist-latin-wght-normal.woff2?url";
+import mono from "@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2?url";
 
 // `app` is a page that is one tool, with a bar of its own and nothing around it.
 const { title, drips = "short", app = false } = Astro.props;
@@ -30,9 +31,11 @@ const places = [
     <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
-    <!-- The bar's name and the page's text are in their own fonts from the first frame, and not in another's for a moment on every page. -->
+    <!-- The bar's name, the page's text and its code are in their own fonts from the first frame, and not in another's for a moment: code
+         in another is another width, and its lines move when it changes. -->
     <link rel="preload" as="font" type="font/woff2" href={fredoka} crossorigin />
     <link rel="preload" as="font" type="font/woff2" href={geist} crossorigin />
+    <link rel="preload" as="font" type="font/woff2" href={mono} crossorigin />
     <!-- A page of the site is fetched while the pointer rests on a link to it, or as it's pressed, so that going there is drawing it. -->
     <script type="speculationrules" is:inline>
       { "prefetch": [{ "where": { "href_matches": "/*" }, "eagerness": "moderate" }] }
