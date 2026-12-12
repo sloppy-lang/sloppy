@@ -1821,7 +1821,8 @@ create_trigger :: proc(cat: ^Catalog, body: json.Value) {
 		collect_calls(condition, &calls, 0)
 		t.when_calls = calls[:]
 	}
-	t.function = find_declared(cat, field(body, "funcname"), nil, true)
+	// `execute function tf()` runs the `tf` that takes no arguments, whatever others of the name there are.
+	t.function = find_declared(cat, field(body, "funcname"), nil, false)
 	append(&r.triggers, t)
 	cat.runs_code = true
 	if t.row && t.timing == .Before && t.events & (BEFORE_INSERT | BEFORE_DELETE | BEFORE_UPDATE) != 0 do cat.before_triggers = true

@@ -1678,3 +1678,23 @@ create trigger s6_f after insert on s6 for each row execute function s6_f();
 	// A handler that doesn't raise again takes out what it catches.
 	expect_breaks(t, cat, "insert into s6 (id, v) values ($1, $2)", {"Not_Null:id"})
 }
+
+// A trigger runs the function of its name that takes no arguments, whichever others of the name are declared, before it or after.
+@(test)
+a_trigger_runs_the_function_without_arguments :: proc(t: ^testing.T) {
+	cat := load_builtin()
+	errors := apply_schema(cat, `
+create table a (id serial primary key, v int constraint a_v_key unique);
+create table s (id int, v int);
+create function tf() returns trigger language plpgsql as $$ begin insert into a (v) values (new.v); return null; end $$;
+create function tf(x int) returns int language sql as $$ select 1 $$;
+create trigger tf after insert on s for each row execute function tf();
+create table s2 (id int, v int);
+create function tf2(x int) returns int language sql as $$ select 1 $$;
+create function tf2() returns trigger language plpgsql as $$ begin insert into a (v) values (new.v); return null; end $$;
+create trigger tf2 after insert on s2 for each row execute function tf2();
+`)
+	testing.expectf(t, len(errors) == 0, "%v", errors)
+	expect_breaks(t, cat, "insert into s (id, v) values ($1, $2)", {"Unique:a_v_key"})
+	expect_breaks(t, cat, "insert into s2 (id, v) values ($1, $2)", {"Unique:a_v_key"})
+}
