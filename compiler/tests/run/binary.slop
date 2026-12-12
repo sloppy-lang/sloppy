@@ -77,6 +77,28 @@ fn main() {
   })
   panics("seek past the end", () => binary.reader(Bytes.new([1])).seek(2))
 
+  let shared = binary.writer()
+  let alias = shared
+  assert shared == alias && shared != binary.writer()
+  shared.text("kept")
+  assert debug(shared) == "Writer { buffer: Buffer }"
+  let saved = alias.finish()
+  assert shared.size() == 0 && shared.finish().length == 0
+  scope s {
+    let old = s.parallel(() => saved == "kept".toBytes())
+    shared.bytes(saved)
+    assert catchPanic(() => alias.setU32le(1, 0)).isErr()
+    assert catchPanic(() => alias.setU32be(9223372036854775807, 0)).isErr()
+    assert catchPanic(() => alias.u16be(-1)).isErr()
+    assert alias.size() == 4
+    assert shared.finish() == saved
+    assert old.wait()
+  }
+  shared.bytes(saved)
+  alias.setU32be(0, 0)
+  assert shared.finish() == Bytes.new([0, 0, 0, 0])
+  assert saved == "kept".toBytes()
+
   // A byte at a time shouldn't be quadratic.
   let many = binary.writer()
   for n in 0..1000000 { many.u8(n & 255) }

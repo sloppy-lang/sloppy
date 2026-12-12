@@ -7,7 +7,7 @@ varint_past_the_end	compiler/lib/binary.slop	if i >= left { break }	if i > left 
 varint_goes_on	compiler/lib/binary.slop	if byte >= 0x80 { return Err(	if byte > 0x80 { return Err(
 varint_overflows	compiler/lib/binary.slop	if byte > 1 { return Err(	if byte > 2 { return Err(
 varint_eleven_bytes	compiler/lib/binary.slop	if i == 9 {	if i == 10 {
-varint_written_short	compiler/lib/sl_binary.c	while (left >= 0x80) {	while (left > 0x80) {
+varint_written_short	compiler/lib/binary.slop	while left < 0 || left >= 128 {	while left < 0 || left > 128 {
 radix_one	compiler/runtime/sloppy.c	if (radix >= 2 && radix <= 36) return true;	if (radix >= 1 && radix <= 36) return true;
 radix_digit_past_it	compiler/runtime/sloppy.c	ok = digit < radix && 	ok = digit <= radix && 
 radix_times_overflows	compiler/runtime/sloppy.c	!__builtin_mul_overflow(value, radix, &value) &&	((value = (int64_t)((uint64_t)value * (uint64_t)radix)), true) &&

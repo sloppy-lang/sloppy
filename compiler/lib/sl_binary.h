@@ -4,19 +4,6 @@
 
 #include "sloppy.h"
 
-typedef struct SlBinary SlBinary;
-
-SlBinary *sl_binary_new(void);
-void sl_binary_free(SlBinary *b);
-void sl_binary_int(SlBinary *b, int64_t value, int64_t size, bool big); /* the low `size` bytes */
-void sl_binary_set(SlBinary *b, int64_t at, int64_t value, int64_t size, bool big); /* over what's written already, which the caller has checked */
-void sl_binary_bytes(SlBinary *b, const SlString *data);
-int64_t sl_binary_size(SlBinary *b);
-SlString *sl_binary_finish(SlBinary *b); /* what's been written; it then starts empty again */
-
-/* LEB128 varints, as protobuf has them, of all 64 bits, and zig-zag ones, where the sign is the lowest bit. */
-void sl_binary_varint_put(SlBinary *b, int64_t value, bool zigzag);
-
 /* CRC-32 carried on from `so_far`, which starts at 0: the one zip, gzip and PNG use, or Castagnoli's. And Adler-32, which starts at 1. */
 int64_t sl_binary_crc(const SlString *data, int64_t so_far, bool castagnoli);
 int64_t sl_binary_adler(const SlString *data, int64_t so_far);

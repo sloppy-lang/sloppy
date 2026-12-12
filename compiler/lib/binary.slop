@@ -17,23 +17,20 @@
 // so there's no `u64be`: `i64be` reads and writes the same bytes. Floats are IEEE 754's bits, and varints are protobuf's.
 
 extern "sl_binary.h" checked {
-  type Buffer = "SlBinary *" drops sl_binary_free
-  fn sl_binary_new(): Buffer
-  fn sl_binary_free(b: Buffer)
-  fn sl_binary_int(b: Buffer, value: int, size: int, big: bool)
-  fn sl_binary_set(b: Buffer, at: int, value: int, size: int, big: bool)
-  fn sl_binary_bytes(b: Buffer, data: Bytes)
-  fn sl_binary_size(b: Buffer): int
-  fn sl_binary_finish(b: Buffer): Bytes
-  fn sl_binary_varint_put(b: Buffer, value: int, zigzag: bool)
   fn sl_binary_crc(data: Bytes, soFar: int, castagnoli: bool): int
   fn sl_binary_adler(data: Bytes, soFar: int): int
 }
 
-// Bytes being built up. Each byte costs next to nothing, however many there are.
-pub opaque type Writer = { buffer: Buffer }
+// Keep the same display as the old opaque handle, including inside a Writer.
+mutable type Buffer(MutBytes)
+fn Buffer.toString(self): string { return "Buffer" }
 
-pub fn writer(): Writer { return Writer { buffer: sl_binary_new() } } // a new one, with nothing in it
+fn fresh(): Buffer { return Buffer(MutBytes.$withCapacity(255)) }
+
+// Bytes being built up. Each byte costs next to nothing, however many there are.
+pub mutable opaque type Writer = { var buffer: Buffer }
+
+pub fn writer(): Writer { return Writer { buffer: fresh() } } // a new one, with nothing in it
 
 fn fits(value: int, bits: int, name: string) {
   if value < 0 || value >= (1 << bits) { panic("${value} doesn't fit in a `${name}`") }
@@ -43,20 +40,30 @@ fn fitsSigned(value: int, bits: int, name: string) {
   if value < -(1 << (bits - 1)) || value >= (1 << (bits - 1)) { panic("${value} doesn't fit in an `${name}`") }
 }
 
-pub fn Writer.size(self): int { return sl_binary_size(self.buffer) } // how many bytes so far
+pub fn Writer.size(self): int { return self.buffer.value.length } // how many bytes so far
 
-pub fn Writer.u8(self, value: int) { fits(value, 8, "u8"); sl_binary_int(self.buffer, value, 1, big: true) } // panics if `value` doesn't fit, as do the rest
-pub fn Writer.i8(self, value: int) { fitsSigned(value, 8, "i8"); sl_binary_int(self.buffer, value, 1, big: true) } // from -128 to 127
-pub fn Writer.u16be(self, value: int) { fits(value, 16, "u16"); sl_binary_int(self.buffer, value, 2, big: true) } // 2 bytes, most significant first
-pub fn Writer.u16le(self, value: int) { fits(value, 16, "u16"); sl_binary_int(self.buffer, value, 2, big: false) } // 2 bytes, least significant first
-pub fn Writer.i16be(self, value: int) { fitsSigned(value, 16, "i16"); sl_binary_int(self.buffer, value, 2, big: true) } // 2 bytes, signed
-pub fn Writer.i16le(self, value: int) { fitsSigned(value, 16, "i16"); sl_binary_int(self.buffer, value, 2, big: false) } // 2 bytes, signed
-pub fn Writer.u32be(self, value: int) { fits(value, 32, "u32"); sl_binary_int(self.buffer, value, 4, big: true) } // 4 bytes, most significant first
-pub fn Writer.u32le(self, value: int) { fits(value, 32, "u32"); sl_binary_int(self.buffer, value, 4, big: false) } // 4 bytes, least significant first
-pub fn Writer.i32be(self, value: int) { fitsSigned(value, 32, "i32"); sl_binary_int(self.buffer, value, 4, big: true) } // 4 bytes, signed
-pub fn Writer.i32le(self, value: int) { fitsSigned(value, 32, "i32"); sl_binary_int(self.buffer, value, 4, big: false) } // 4 bytes, signed
-pub fn Writer.i64be(self, value: int) { sl_binary_int(self.buffer, value, 8, big: true) } // 8 bytes, most significant first
-pub fn Writer.i64le(self, value: int) { sl_binary_int(self.buffer, value, 8, big: false) } // 8 bytes, least significant first
+pub fn Writer.u8(self, value: int) { fits(value, 8, "u8"); self.buffer.value.push(value & 255) } // panics if `value` doesn't fit, as do the rest
+pub fn Writer.i8(self, value: int) { fitsSigned(value, 8, "i8"); self.buffer.value.push(value & 255) } // from -128 to 127
+pub fn Writer.u16be(self, value: int) { fits(value, 16, "u16"); self.buffer.value.$push2((value >> 8) & 255, value & 255) } // 2 bytes, most significant first
+pub fn Writer.u16le(self, value: int) { fits(value, 16, "u16"); self.buffer.value.$push2(value & 255, (value >> 8) & 255) } // 2 bytes, least significant first
+pub fn Writer.i16be(self, value: int) { fitsSigned(value, 16, "i16"); self.buffer.value.$push2((value >> 8) & 255, value & 255) } // 2 bytes, signed
+pub fn Writer.i16le(self, value: int) { fitsSigned(value, 16, "i16"); self.buffer.value.$push2(value & 255, (value >> 8) & 255) } // 2 bytes, signed
+pub fn Writer.u32be(self, value: int) { fits(value, 32, "u32"); self.buffer.value.$push4((value >> 24) & 255, (value >> 16) & 255, (value >> 8) & 255, value & 255) } // 4 bytes, most significant first
+pub fn Writer.u32le(self, value: int) { fits(value, 32, "u32"); self.buffer.value.$push4(value & 255, (value >> 8) & 255, (value >> 16) & 255, (value >> 24) & 255) } // 4 bytes, least significant first
+pub fn Writer.i32be(self, value: int) { fitsSigned(value, 32, "i32"); self.buffer.value.$push4((value >> 24) & 255, (value >> 16) & 255, (value >> 8) & 255, value & 255) } // 4 bytes, signed
+pub fn Writer.i32le(self, value: int) { fitsSigned(value, 32, "i32"); self.buffer.value.$push4(value & 255, (value >> 8) & 255, (value >> 16) & 255, (value >> 24) & 255) } // 4 bytes, signed
+pub fn Writer.i64be(self, value: int) {
+  self.buffer.value.$push8(
+    (value >> 56) & 255, (value >> 48) & 255, (value >> 40) & 255, (value >> 32) & 255,
+    (value >> 24) & 255, (value >> 16) & 255, (value >> 8) & 255, value & 255,
+  )
+} // 8 bytes, most significant first
+pub fn Writer.i64le(self, value: int) {
+  self.buffer.value.$push8(
+    value & 255, (value >> 8) & 255, (value >> 16) & 255, (value >> 24) & 255,
+    (value >> 32) & 255, (value >> 40) & 255, (value >> 48) & 255, (value >> 56) & 255,
+  )
+} // 8 bytes, least significant first
 
 // Overwrites 4 bytes from byte `at`, for a length known only after what it counts is written. Panics past what's been written, or if `value` doesn't fit, as
 // `u32be` does.
@@ -66,11 +73,15 @@ pub fn Writer.setU32le(self, at: int, value: int) { self.set(at, value, big: fal
 fn Writer.set(self, at: int, value: int, big: bool) {
   fits(value, 32, "u32")
   if at < 0 || at + 4 > self.size() { panic("can't write 4 bytes at byte ${at} of ${self.size()}") }
-  sl_binary_set(self.buffer, at, value, 4, big)
+  let out = self.buffer.value
+  for i in 0..4 {
+    let shift = 8 * (if big { 3 - i } else { i })
+    out.set(at + i, (value >> shift) & 255)
+  }
 }
 
-pub fn Writer.bytes(self, data: Bytes) { sl_binary_bytes(self.buffer, data) } // as they are
-pub fn Writer.text(self, text: string) { sl_binary_bytes(self.buffer, Bytes(text)) } // as UTF-8, with no length before it
+pub fn Writer.bytes(self, data: Bytes) { self.buffer.value.pushAll(data) } // as they are
+pub fn Writer.text(self, text: string) { self.buffer.value.pushAll(Bytes(text)) } // as UTF-8, with no length before it
 
 pub fn Writer.f32be(self, value: float) { self.u32be(value.bits32()) } // 4 bytes of IEEE 754 binary32, most significant first, rounded as `bits32` does
 pub fn Writer.f32le(self, value: float) { self.u32le(value.bits32()) } // 4 bytes of binary32, least significant first
@@ -79,12 +90,26 @@ pub fn Writer.f64le(self, value: float) { self.i64le(value.bits()) } // 8 bytes 
 
 // A varint, as protobuf has them: 7 bits a byte, least significant first, with the top bit set on every byte but the last. From 1 to 10 bytes, and a negative
 // `value` takes all 10, as it's written as its 64 bits unsigned, which is how protobuf encodes a negative `int64`.
-pub fn Writer.uvarint(self, value: int) { sl_binary_varint_put(self.buffer, value, zigzag: false) }
+pub fn Writer.uvarint(self, value: int) { put(self.buffer.value, value) }
 
 // A zig-zag varint, as protobuf's `sint64` and Kafka's records have them: 0, -1, 1 and -2 go as 0, 1, 2 and 3, so a small number of either sign is short.
-pub fn Writer.varint(self, value: int) { sl_binary_varint_put(self.buffer, value, zigzag: true) }
+pub fn Writer.varint(self, value: int) { put(self.buffer.value, (value << 1) ^ (value >> 63)) }
 
-pub fn Writer.finish(self): Bytes { return sl_binary_finish(self.buffer) } // all of it, without copying; the writer starts again empty
+fn put(out: MutBytes, bits: int) {
+  var left = bits
+  while left < 0 || left >= 128 {
+    out.push((left & 127) | 128)
+    left = (left >> 7) & 0x1FFFFFFFFFFFFFF // Keep the 57 bits left after a logical shift.
+  }
+  out.push(left)
+}
+
+// All of it, without copying; the writer starts again empty.
+pub fn Writer.finish(self): Bytes {
+  let done = self.buffer.value
+  self.buffer = fresh() // No other reference to the buffer survives, even when the writer itself has aliases.
+  return done.freeze()
+}
 
 // Bytes being read in order. A read that needs more bytes than are left is an `Err` that says what it was reading, where, and how many were left, as "needed 4
 // bytes for a u32 at offset 17, and 2 are left". Then none are used up.
