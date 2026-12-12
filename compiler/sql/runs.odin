@@ -3,9 +3,11 @@ What runs when a statement writes rows, and what that can break: the triggers of
 declares that it, a default, a check, an index or a policy calls, followed through what each of those writes in turn. effects.odin says what each
 does; this works out, against the catalog, what each write can break, as a statement of its own on its table would.
 
-A write is followed once for what it is: its table, its event, the columns it writes, which of them can be NULL, and what an `on conflict`
-covers. One met again on its own way is where PostgreSQL would stop too, with "stack depth limit exceeded", so it adds nothing more. Past 32
-writes deep or 10,000 in all, the rest can break anything.
+A write is followed for what it is: its table, its event, the columns it writes, which of them can be NULL, and what an `on conflict`
+covers; and a call for the function and whether what it raises is kept. One met again on its own way is where PostgreSQL would stop too, with
+"stack depth limit exceeded", so it adds nothing more. What one adds is kept for the next time it's met, unless something below it met a write
+or a call above it again, so that what was cut short there is more than it adds itself. Past 32 deep, or 10,000 writes and calls followed
+for a statement, the rest can break anything.
 */
 package sql
 
@@ -225,7 +227,70 @@ unknown :: proc(a: ^Analyzer, why: string) {
 
 @(private = "file")
 note :: proc(a: ^Analyzer, text: string) {
+	if a.note_sink != nil && !slice.contains(a.note_sink[:], text) do append(a.note_sink, strings.clone(text))
 	if !slice.contains(a.notes[:], text) do append(&a.notes, strings.clone(text))
+}
+
+// What's added below one write, call or cascade, recorded to be added where it's met and kept for the next time (see the top of this file).
+@(private)
+Follow_Frame :: struct {
+	sink:     ^[dynamic]Violation,
+	notes:    ^[dynamic]string,
+	low:      int,
+	recorded: ^[dynamic]Violation,
+	said:     ^[dynamic]string,
+}
+
+@(private)
+open_frame :: proc(a: ^Analyzer) -> Follow_Frame {
+	f := Follow_Frame{sink = a.sink, notes = a.note_sink, low = a.low}
+	f.recorded = new([dynamic]Violation, context.temp_allocator)
+	f.recorded^ = make([dynamic]Violation)
+	f.said = new([dynamic]string, context.temp_allocator)
+	f.said^ = make([dynamic]string)
+	a.sink, a.note_sink, a.low = f.recorded, f.said, max(int)
+	return f
+}
+
+// `depth` is where on `path` what's being followed is: what's below it that met something above it again is cut short.
+@(private)
+close_frame :: proc(a: ^Analyzer, f: Follow_Frame, memo: ^map[string]Followed, key: string, depth: int) {
+	mine := a.low
+	a.sink, a.note_sink, a.low = f.sink, f.notes, min(f.low, mine)
+	done := Followed{f.recorded[:], f.said[:]}
+	replay(a, done)
+	if mine >= depth && key not_in memo {
+		memo[strings.clone(key)] = done
+	} else {
+		delete(done.violations)
+		for text in done.notes do delete(text)
+		delete(done.notes)
+	}
+}
+
+@(private)
+replay :: proc(a: ^Analyzer, known: Followed) {
+	for v in known.violations do add_violation_of(a, v)
+	for text in known.notes do note(a, text)
+}
+
+// Whether this write or call is on its own way already.
+@(private = "file")
+met_again :: proc(a: ^Analyzer, key: string) -> bool {
+	for each, i in a.path do if each == key {
+		a.low = min(a.low, i)
+		return true
+	}
+	return false
+}
+
+// Whether as much has been followed as will be, in which case the rest can break anything, and nothing above it is kept.
+@(private = "file")
+past_limit :: proc(a: ^Analyzer, why: string) -> bool {
+	if a.followed < 10_000 && len(a.path) < 32 do return false
+	unknown(a, why)
+	a.low = -1
+	return true
 }
 
 // A table a function names, through its `set search_path` if it has one, or as a statement would.
@@ -260,31 +325,21 @@ follow_effect_write :: proc(a: ^Analyzer, e: ^Effects, w: Effect_Write, fire: Fi
 @(private = "file")
 follow_write :: proc(a: ^Analyzer, relation: ^Relation, w: Effect_Write, columns, nulls, conflict_nulls: []string) {
 	covered := conflict_covered(a, relation, w)
-	key := fmt.tprintf("%s.%s %d %s|%s|%s|%v %v %v %v|%s|%s", relation.schema, relation.name, w.event, strings.join(columns, ","), strings.join(nulls, ","), strings.join(covered, ","), w.only, w.replace, w.cascade, w.conflict_update, strings.join(w.conflict_set, ","), strings.join(conflict_nulls, ","))
-	for each in a.path do if each == key {
-		a.hit_cycle = true
-		return
-	}
+	t := context.temp_allocator
+	key := fmt.tprintf("%s.%s %d %s|%s|%s|%v %v %v %v|%s|%s", relation.schema, relation.name, w.event, strings.join(columns, ",", t), strings.join(nulls, ",", t), strings.join(covered, ",", t), w.only, w.replace, w.cascade, w.conflict_update, strings.join(w.conflict_set, ",", t), strings.join(conflict_nulls, ",", t))
+	if met_again(a, key) do return
 	if known, ok := a.cat.followed[key]; ok {
-		for v in known.violations do add_violation_of(a, v)
-		for text in known.notes do note(a, text)
+		replay(a, known)
 		return
 	}
-	if a.followed >= 10_000 || len(a.path) >= 32 {
-		unknown(a, "what it writes, and what that runs in turn, is more than the compiler follows")
-		return
-	}
+	if past_limit(a, "what it writes, and what that runs in turn, is more than the compiler follows") do return
 	a.followed += 1
+	depth := len(a.path)
 	append(&a.path, key)
-	recorded := make([dynamic]Violation)
-	outer, cycle, notes_from := a.sink, a.hit_cycle, len(a.notes)
-	a.sink, a.hit_cycle = &recorded, false
+	frame := open_frame(a)
 	write_breaks(a, relation, w, columns, nulls, covered, conflict_nulls)
-	a.sink = outer
 	pop(&a.path)
-	if !a.hit_cycle do a.cat.followed[strings.clone(key)] = Followed{recorded[:], slice.clone(a.notes[notes_from:])}
-	a.hit_cycle ||= cycle
-	for v in recorded do add_violation_of(a, v)
+	close_frame(a, frame, &a.cat.followed, key, depth)
 }
 
 @(private = "file")
@@ -387,21 +442,29 @@ follow_call :: proc(a: ^Analyzer, schema, name: string, catch: Catch, kept: bool
 	}
 	for fn in funcs {
 		if !fn.user || fn.declared == nil || schema != "" && schema != "pg_catalog" && fn.declared.schema != schema do continue
-		key := fmt.tprintf("call %p", fn)
-		if slice.contains(a.path[:], key) {
-			a.hit_cycle = true
-			continue
-		}
-		if len(a.path) >= 32 {
-			unknown(a, "what it calls, and what that calls in turn, is more than the compiler follows")
-			return
-		}
-		append(&a.path, key)
 		outer := open_sink(a, catch, kept)
-		apply_effects(a, function_effects(a.cat, fn), Fire{kept = kept}, fmt.tprintf("`%s`", fn.name))
+		call_function(a, fn, kept)
 		close_sink(a, outer, catch, kept)
-		pop(&a.path)
 	}
+}
+
+// What a call of one function adds, before what a handler around the call catches is taken out.
+@(private = "file")
+call_function :: proc(a: ^Analyzer, fn: ^Func, kept: bool) {
+	key := fmt.tprintf("call %p %v", fn, kept)
+	if met_again(a, key) do return
+	if known, ok := a.cat.followed[key]; ok {
+		replay(a, known)
+		return
+	}
+	if past_limit(a, "what it calls, and what that calls in turn, is more than the compiler follows") do return
+	a.followed += 1
+	depth := len(a.path)
+	append(&a.path, key)
+	frame := open_frame(a)
+	apply_effects(a, function_effects(a.cat, fn), Fire{kept = kept}, fmt.tprintf("`%s`", fn.name))
+	pop(&a.path)
+	close_frame(a, frame, &a.cat.followed, key, depth)
 }
 
 // The functions the schema declares that a statement calls, and that the views it reads do.

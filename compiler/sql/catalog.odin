@@ -343,7 +343,7 @@ Catalog :: struct {
 	// break through the foreign keys that refer to it and what their cascades change, which takes a walk of every table a cascade reaches.
 	incoming:      map[string][dynamic]Incoming_Key,
 	incoming_made: bool,
-	cascades:      map[string][]Violation,
+	cascades:      map[string]Followed,
 	before_triggers: bool, // whether any table has had a `before` row trigger, so a program without one doesn't look
 	// Whether any table has a trigger or a rule, or calls a function the schema declares in a default, a check, an index or a policy, or its
 	// domain does: what effects.odin reads. A statement on a schema without any looks no further.
@@ -552,11 +552,17 @@ forget_derived :: proc(cat: ^Catalog) {
 	for _, list in cat.incoming do delete(list)
 	clear(&cat.incoming)
 	cat.incoming_made = false
-	for _, list in cat.cascades do delete(list)
-	for key in cat.cascades do delete(key)
+	for key, each in cat.cascades {
+		delete(each.violations)
+		for text in each.notes do delete(text)
+		delete(each.notes)
+		delete(key)
+	}
 	clear(&cat.cascades)
 	for key, each in cat.followed {
 		delete(each.violations)
+		for text in each.notes do delete(text)
+		delete(each.notes)
 		delete(key)
 	}
 	clear(&cat.followed)

@@ -1526,3 +1526,41 @@ create trigger xf after insert on x for each row execute function xf();
 	got := analyze(cat, "insert into d (id) values ($1)")
 	testing.expectf(t, len(got.errors) == 0, "%v", got.errors)
 }
+
+// Functions and triggers that call and write each other by many ways: each is followed once for what it is, where nothing below it came back
+// above it, so 40 functions each calling the next two take a few milliseconds and give the one check at the end. Where a call or a write keeps
+// coming back on itself, as 11 functions each calling the other ten do, or 20 tables whose triggers each write the next two, what's followed is
+// held to a budget, past which the statement can break anything. Each took minutes, or ran out of memory, when every way was followed.
+@(test)
+calls_and_writes_by_many_ways_are_bounded :: proc(t: ^testing.T) {
+	b := strings.builder_make()
+	strings.write_string(&b, "create table leaf (n int constraint leaf_n check (n > 0));\n")
+	for i := 39; i >= 0; i -= 1 {
+		fmt.sbprintf(&b, "create function f%d(x int) returns int language plpgsql as $$ begin ", i)
+		if i == 39 do strings.write_string(&b, "insert into leaf (n) values (x); ")
+		for c in ([]int{i + 1, i + 2}) do if c < 40 do fmt.sbprintf(&b, "perform f%d(x); ", c)
+		strings.write_string(&b, "return 1; end $$;\n")
+	}
+	for i in 0 ..< 11 {
+		fmt.sbprintf(&b, "create function g%d(x int) returns int language plpgsql as $$ begin ", i)
+		for c in 0 ..< 11 do if c != i do fmt.sbprintf(&b, "perform g%d(x); ", c)
+		strings.write_string(&b, "return 1; end $$;\n")
+	}
+	for k in 0 ..< 20 do fmt.sbprintf(&b, "create table w%d (id int constraint w%d_key unique);\n", k, k)
+	for k in 0 ..< 20 {
+		fmt.sbprintf(&b, "create function wt%d() returns trigger language plpgsql as $$ begin insert into w%d (id) values (new.id); insert into w%d (id) values (new.id); return null; end $$;\n", k, (k + 1) % 20, (k + 2) % 20)
+		fmt.sbprintf(&b, "create trigger wt%d after insert on w%d for each row execute function wt%d();\n", k, k, k)
+	}
+	cat := load_builtin()
+	errors := apply_schema(cat, strings.to_string(b))
+	testing.expectf(t, len(errors) == 0, "%v", errors)
+	chain := analyze(cat, "select f0($1::int) as r")
+	testing.expectf(t, len(chain.violations) == 1 && chain.violations[0].name == "leaf_n" && len(chain.notes) == 0, "%v %v", chain.violations, chain.notes)
+	for query in ([]string{"select g0($1::int) as r", "insert into w0 (id) values ($1)"}) {
+		got := analyze(cat, query)
+		kinds: bit_set[Violation_Kind]
+		for v in got.violations do if v.name == "" do kinds += {v.kind}
+		testing.expectf(t, kinds == ~bit_set[Violation_Kind]{}, "%s: %v", query, got.violations)
+		testing.expectf(t, len(got.notes) == 1 && strings.contains(got.notes[0], "more than the compiler follows"), "%s: %v", query, got.notes)
+	}
+}

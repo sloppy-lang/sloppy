@@ -279,12 +279,14 @@ Analyzer :: struct {
 	// Array columns, by origin, whose `column` line says none of their elements is NULL, as `column posts.tags: List<string>` does.
 	stated:      []string,
 	// What the code a write runs can break, as runs.odin follows it: where a violation goes while a handler's catch is taken out of it, the
-	// writes being followed, how many have been, whether one was met again on its way, and what's said for hover.
+	// writes and calls being followed, how many have been, the lowest place on `path` met again below what's being followed, or -1 past a
+	// limit, what's said for hover, and where what's said goes while what's being followed is recorded.
 	sink:        ^[dynamic]Violation,
 	path:        [dynamic]string,
 	followed:    int,
-	hit_cycle:   bool,
+	low:         int,
 	notes:       [dynamic]string,
+	note_sink:   ^[dynamic]string,
 	replace:     bool, // SQLite's `insert or replace`, which deletes what it replaces
 }
 
@@ -333,7 +335,7 @@ analyze_stmt :: proc(cat: ^Catalog, stmt: json.Value, text := "", pairs: []Money
 		clear(&a.writes)
 		clear(&a.money_stack)
 		clear(&a.notes)
-		a.followed, a.hit_cycle = 0, false
+		a.followed = 0
 		a.money_quiet = 0
 		a.decimal_refused = false
 		a.trigger_can_skip = false
@@ -3279,7 +3281,8 @@ add_violation :: proc(a: ^Analyzer, kind: Violation_Kind, name: string, relation
 add_violation_of :: proc(a: ^Analyzer, v: Violation) {
 	// Held to be kept, or for what a handler around it catches: see runs.odin.
 	if a.sink != nil {
-		append(a.sink, v)
+		// Once each: what's met again by many ways would otherwise be held once for each.
+		if !slice.contains(a.sink[:], v) do append(a.sink, v)
 		return
 	}
 	// One kind and name is one violation, whichever table says it.
@@ -3923,20 +3926,15 @@ add_incoming_keys :: proc(a: ^Analyzer, relation: ^Relation, touched: []string, 
 	// way, in order, as every table the cascade reaches is visited again otherwise, for each statement, twice.
 	if seen == nil {
 		if known, ok := a.cat.cascades[visit]; ok {
-			for v in known do add_violation_of(a, v)
+			replay(a, known)
 			return
 		}
-		recorded := make([dynamic]Violation)
-		outer, cycle := a.sink, a.hit_cycle
-		a.sink, a.hit_cycle = &recorded, false
+		frame := open_frame(a)
 		visited := make(map[string]bool, allocator = context.temp_allocator)
 		visited[visit] = true
 		incoming_from(a, relation, touched, deleting, reach, &visited)
-		a.sink = outer
-		for v in recorded do add_violation_of(a, v)
-		// What a trigger a cascade runs can break, cut short where a write was met again on its way, isn't all of it in another statement.
-		if !a.hit_cycle do a.cat.cascades[strings.clone(visit)] = recorded[:]
-		a.hit_cycle ||= cycle
+		// What a trigger a cascade runs can break, cut short where a write above it was met again, isn't all of it in another statement.
+		close_frame(a, frame, &a.cat.cascades, visit, len(a.path))
 		return
 	}
 	if visit in seen do return
