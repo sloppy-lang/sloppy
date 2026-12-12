@@ -2495,7 +2495,7 @@ fn $tamed(wire: $Wire): $Wire {
 }
 
 // Read straight from the text, with no second tree in between, by `json.parse`, `json.decode` and a record that holds one. What it isn't sure of
-// gives up, and the long way reads it or says what's wrong: a key with an escape in it, or a key that's there twice.
+// gives up, and the long way reads it or says what's wrong: text holding a NUL, or a key that's there twice.
 fn $readJsonValue(r: $JsonIn): Value? {
   let next = sl_json_in_peek(r)
   if next == 0x22 {

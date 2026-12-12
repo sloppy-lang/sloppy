@@ -1319,6 +1319,13 @@ SlString *sl_json_take(SlJson *j) {
    one allocation, however deep the document: the open objects' notes are one stack. */
 enum { JSON_SEEN_KEYS = 256 };
 
+typedef struct JsonKeyBuffer {
+    struct JsonKeyBuffer *previous;
+    size_t room;
+    int slot;
+    char bytes[];
+} JsonKeyBuffer;
+
 struct SlJsonIn {
     const unsigned char *at, *end;
     const unsigned char *key;
@@ -1328,6 +1335,7 @@ struct SlJsonIn {
     bool first, failed;
     int casing;      /* as `SlJson`'s */
     const SlString *tag; /* or NULL for `type` */
+    JsonKeyBuffer *escaped;
     struct {
         const unsigned char *at;
         size_t len;
@@ -1350,10 +1358,20 @@ SlJsonIn *sl_json_in_new(const SlString *text, int64_t max_depth) {
     r->key_len = 0;
     r->casing = 0;
     r->tag = NULL;
+    r->escaped = NULL;
     return r;
 }
 
-void sl_json_in_free(SlJsonIn *r) { free(r); }
+static void json_drop_key(SlJsonIn *r) {
+    JsonKeyBuffer *key = r->escaped;
+    r->escaped = key->previous;
+    free(key);
+}
+
+void sl_json_in_free(SlJsonIn *r) {
+    while (r->escaped) json_drop_key(r);
+    free(r);
+}
 
 /* The text ends in a NUL, which nothing here takes for the start of anything, so running into it stops whatever's reading. */
 static inline void json_space(SlJsonIn *r) {
@@ -1403,17 +1421,19 @@ int64_t sl_json_in_item(SlJsonIn *r) {
     return more;
 }
 
-/* A key with an escape in it is left to the long way, since what it's compared with would have to be unescaped first. */
+static bool json_escaped_key(SlJsonIn *r, const unsigned char *start);
+
 int64_t sl_json_in_key(SlJsonIn *r) {
     const int64_t more = json_more(r, '}');
     if (more <= 0) return more;
     if (*r->at != '"') return -1;
     const unsigned char *start = ++r->at;
     r->at = sl_json_plain_end(start, r->end);
-    if (*r->at != '"') return -1;
-    r->key = start;
-    r->key_len = (size_t)(r->at - start);
-    r->at++;
+    if (*r->at == '"') {
+        r->key = start;
+        r->key_len = (size_t)(r->at - start);
+        r->at++;
+    } else if (!json_escaped_key(r, start)) return -1;
     json_space(r);
     if (*r->at != ':') return -1;
     r->at++;
@@ -1430,8 +1450,9 @@ void sl_json_in_spell(SlJsonIn *r, int64_t casing, const SlString *tag) {
 bool sl_json_in_key_spelled(SlJsonIn *r, const SlString *spellings) {
     const char *at = spellings->bytes, *end = at + spellings->len;
     for (int skip = r->casing; skip > 0; skip--) at = (const char *)memchr(at, 1, (size_t)(end - at)) + 1;
-    const size_t n = r->key_len;
-    return n <= (size_t)(end - at) && memcmp(r->key, at, n) == 0 && (at + n == end || at[n] == 1);
+    /* An unescaped key can itself contain the separator, so compare just this spelling. */
+    const char *stop = memchr(at, 1, (size_t)(end - at));
+    return r->key_len == (size_t)((stop ? stop : end) - at) && memcmp(r->key, at, r->key_len) == 0;
 }
 
 SlString *sl_json_in_tag_free(SlJsonIn *r, const SlString *variant, const SlString *fields) {
@@ -1696,6 +1717,29 @@ static const unsigned char *json_string(const unsigned char *at, const unsigned 
         if (out) out[to] = plain;
         to++;
     }
+}
+
+/* Known fields only compare the key, and maps take a copy. Only a note keeps a pointer into the buffer, and it advances `seen`, so the
+   next escaped key can reuse this slot unless it's still noted. Unwind on the next escape, keeping plain keys and object ends cheap. */
+__attribute__((noinline)) static bool json_escaped_key(SlJsonIn *r, const unsigned char *start) {
+    size_t size;
+    const unsigned char *after = json_string(start, r->end, NULL, &size);
+    if (!after) return false;
+    while (r->escaped && r->escaped->slot > r->seen) json_drop_key(r);
+    if (r->escaped && r->escaped->slot == r->seen && r->escaped->room < size) json_drop_key(r);
+    if (!r->escaped || r->escaped->slot < r->seen) {
+        JsonKeyBuffer *key = malloc(sizeof *key + size);
+        if (!key) abort();
+        key->previous = r->escaped;
+        key->slot = r->seen;
+        key->room = size;
+        r->escaped = key;
+    }
+    json_string(start, r->end, r->escaped->bytes, NULL);
+    r->key = (const unsigned char *)r->escaped->bytes;
+    r->key_len = size;
+    r->at = after;
+    return true;
 }
 
 SlString *sl_json_in_text(SlJsonIn *r) {

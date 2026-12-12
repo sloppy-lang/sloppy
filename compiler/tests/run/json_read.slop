@@ -95,6 +95,17 @@ fn main() {
   print(same<Partial>("{\"other\":1,\"keep\":1,\"other\":2}"))
   print(same<Partial>("{\"other\":{\"a\":1,\"a\":2},\"keep\":1}"))
   print(same<Partial>("{\"k\\u0065ep\":1}"))
+  assert same<Partial>(`{"keep":1,"k\u0065ep":2}`) == "bad"
+  assert same<Partial>(`{"k\u0000eep":0,"keep":1}`).startsWith("long")
+  assert same<Partial>(`{"keep":1,"bad\ud800":0}`) == "bad"
+  assert same<Shape>(`{"t\u0079pe":"Rect","\u0077":1,"\u0068":2}`).startsWith("quick")
+  assert same<Shape>(`{"t\u0079pe":"Rect","w":1,"h":2,"type":"Rect"}`) == "bad"
+  assert same<Map<string, int>>(`{"\ud83d\ude00":1,"😀":2}`) == "bad"
+  assert same<json.Value>(`{"a\"b":{"\ud83d\ude00":1},"c\\d":2}`).startsWith("quick")
+  // The outer key must survive a skipped object's keys. The next object can reuse their space.
+  assert same<Partial>(`{"\u0061":{"\u0062":1,"\u0063":2},"\u0064":3,"keep":1}`).startsWith("quick")
+  assert same<Partial>(`{"\u0061":{"\u0062":1,"\u0063":2},"\u0064":3,"a":0,"keep":1}`) == "bad"
+  assert same<Partial>(`{"keep":1,"extra":{"\u0062":1,"b":2}}`) == "bad"
   print(same<Defaults>("{}"))
   print(same<Defaults>("{\"a\":1,\"c\":2}"))
   print(same<Status>("\"Paid\""))
@@ -173,6 +184,8 @@ fn main() {
   // An object's first 64 keys are compared as written and the rest by hash, counted from the object's own start: a key again across that line,
   // flat, under one key and in an object under one of many, is still refused, and the 64-bit hash is checked against the bytes.
   let keys = (from: int, to: int) => unknown.freeze().slice(from, to: to).join(",")
+  assert same<Partial>("{${keys(0, 256)},\"k\\u0065ep\":1}").startsWith("quick")
+  assert same<Partial>("{\"\\u00750\":0,${keys(1, 65)},\"u0\":1,\"keep\":1}") == "bad"
   let twice = (n: int, again: int) => "${keys(0, n)},\"u${again}\":0"
   for (n, again) in [(64, 0), (255, 63), (65, 64)] {
     print("u${again} again as key ${n + 1}: ${same<Partial>("{${twice(n, again)},\"keep\":1}")}, under one: ${same<Partial>("{\"o\":{${twice(n, again)}},\"keep\":1}")}, under one of 40: ${same<Partial>("{${keys(100, 140)},\"o\":{${twice(n.min(200), again)}},\"keep\":1}")}")
@@ -193,7 +206,7 @@ fn main() {
   print(same<Outer>(outer))
   let quick1 = fuzz<Outer>(11, [outer])
   let quick2 = fuzz<Shape>(12, ["{\"type\":\"Rect\",\"w\":1,\"h\":2}", "{\"type\":\"Circle\",\"value\":1.5}", "{\"type\":\"Label\",\"text\":\"a\\n\"}"])
-  let quick3 = fuzz<Partial>(13, ["{\"o\":{\"a\":[1,{\"b\":null}]},\"keep\":1,\"m\":\"x\\u00e9\"}"])
+  let quick3 = fuzz<Partial>(13, ["{\"o\":{\"a\":[1,{\"b\":null}]},\"keep\":1,\"m\":\"x\\u00e9\"}", `{"\u0061":{"\u0062":2},"k\u0065ep":1}`])
   let quick4 = fuzz<Defaults>(14, ["{\"a\":1,\"b\":\"x\",\"c\":3,\"d\":[1,2]}"])
   let quick5 = fuzz<Widths>(15, ["{\"a\":255,\"b\":-128,\"c\":-32768,\"d\":65535,\"e\":18446744073709551615,\"f\":3.4028234e38,\"g\":\"\\ud83d\\ude00\",\"h\":\"1h30m\",\"i\":\"pw\",\"m\":{\"x\":1},\"k\":{\"abc\":1}}"])
   print("fuzzed, and it was taken straight in some of the time: ${quick1 > 0} ${quick2 > 0} ${quick3 > 0} ${quick4 > 0} ${quick5 > 0}")
@@ -225,7 +238,7 @@ fn main() {
 // expect: quick {"keep":1}
 // expect: bad
 // expect: bad
-// expect: long  {"keep":1}
+// expect: quick {"keep":1}
 // expect: quick {"a":5,"b":"dflt","c":null,"d":[]}
 // expect: quick {"a":1,"b":"dflt","c":2,"d":[]}
 // expect: quick "Paid"

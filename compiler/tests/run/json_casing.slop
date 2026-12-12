@@ -20,6 +20,9 @@ fn said<T>(result: Result<T, Problems>): string {
 }
 
 fn main() {
+  assert json.decode<NewLine>(`{"product\u005fid":"a","unit_pric\u0065":1}`, casing: .SnakeCase) == Ok(NewLine { productId: "a", unitPrice: 1 })
+  // A key can't match two successive spellings and the byte between them.
+  assert json.decode<NewLine>(`{"product_id\u0001product-id":"a","unit_price":1}`, casing: .SnakeCase).isErr()
   for casing in [Casing.AsWritten, .SnakeCase, .KebabCase, .PascalCase, .CamelCase] {
     let text = json.encode(ORDER, casing: casing)
     print(text)
