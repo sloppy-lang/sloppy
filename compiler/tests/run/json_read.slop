@@ -1,7 +1,7 @@
 // `json.decode` tries reading straight into a type first. That has to be stricter than the long way, never looser, and come to the same value when it does succeed.
 import std/json
 import std/collections { Map }
-import std/format { Redacted }
+import std/format { PathForm, Redacted }
 import std/uuid { Uuid }
 
 type Id(int)
@@ -67,7 +67,27 @@ fn fuzz<T: Marshal>(seed: int, documents: List<string>): int {
   return quick
 }
 
+// Resuming at an item keeps the original index, even after another refusal. A syntax error
+// anywhere still takes precedence, with the original line and column.
+fn listAgrees(text: string, depth: int = 128) {
+  for form in [PathForm.Accessor, .Pointer] {
+    let actual = json.decode<List<Point>>(text, pathForm: form, maxDepth: depth)
+    match json.$read(text, maxDepth: depth) {
+      Ok(wire) => { assert actual == json.$from<List<Point>>(wire, pathForm: form) }
+      Err(why) => { assert actual == Err(why) }
+    }
+  }
+}
+
 fn main() {
+  let prefix = "[\n  {\"x\":1,\"y\":2},\n  "
+  for tail in [`{"x":1.0,"y":3},{"x":4,"y":5}]`, `{"x":null},{"y":"bad"},false]`, `{"x":1,"x":2}]`, `{"x":false},]`, `{"x":1,"y":2}] more`, `{"x":1,"y":2} 0]`, `{"x":1,"y":2}`, `{"x":"\ud800"}]`, `{"x":0,"y":2, "other":[1]}]`, `{"x":1.0,"y":2}]!`, `]`, ""] {
+    listAgrees("${prefix}${tail}")
+    listAgrees("${prefix}${tail}", depth: 2)
+  }
+  for text in ["[]", "[", "null", "{}", "[1,", "[0, true, false]"] { listAgrees(text) }
+  assert json.decode<List<string>>(`["a","b\u0000c","d"]`) == Ok(["a", "b\u{0}c", "d"])
+  assert json.decode<List<string?>>(`["a",null,"b\u0000c",null]`) == Ok([Some("a"), None, Some("b\u{0}c"), None])
   print(same<int>("42"))
   print(same<int>(" -7 "))
   print(same<int>("1.0"))

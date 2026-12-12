@@ -1418,8 +1418,11 @@ static int64_t json_more(SlJsonIn *r, unsigned char close) {
 
 int64_t sl_json_in_item(SlJsonIn *r) {
     const int64_t more = json_more(r, ']');
-    return more;
+    if (more <= 0) return more;
+    return 1 + (r->end - r->at);
 }
+
+int64_t sl_json_in_left(SlJsonIn *r) { return r->end - r->at; }
 
 static bool json_escaped_key(SlJsonIn *r, const unsigned char *start);
 

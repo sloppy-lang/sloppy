@@ -2064,6 +2064,7 @@ extern "sloppy.h" checked {
   fn sl_json_in_array(r: $JsonIn): bool
   fn sl_json_in_key(r: $JsonIn): int
   fn sl_json_in_item(r: $JsonIn): int
+  fn sl_json_in_left(r: $JsonIn): int
   fn sl_json_in_key_is(r: $JsonIn, name: string): bool
   fn sl_json_in_spell(r: $JsonIn, casing: int, tag: string)
   fn sl_json_in_key_spelled(r: $JsonIn, spellings: string): bool
@@ -2289,14 +2290,19 @@ fn $readJsonOption<U: Marshal>(r: $JsonIn): Option<U?> {
 fn $readJsonList<U: Marshal>(r: $JsonIn): List<U>? {
   if !sl_json_in_array(r) { return None }
   let out = MutList.empty<U>()
+  return if $readJsonItems(r, out) == 0 { Some(out.freeze()) } else { None }
+}
+
+// The outermost list can resume with the diagnostic reader. A positive result counts the bytes
+// from the first item it couldn't read, including the terminating NUL (the item might be missing).
+fn $readJsonItems<U: Marshal>(r: $JsonIn, out: MutList<U>): int {
   while true {
     let more = sl_json_in_item(r)
-    if more == 0 { return Some(out.freeze()) }
-    if more < 0 { return None }
-    let item = $readJson<U>(r) else { return None }
+    if more <= 0 { return more }
+    let item = $readJson<U>(r) else { return more }
     out.push(item)
   }
-  return None
+  return -1
 }
 
 // A key there twice is found by the map itself, so a map can have any number of them. A key of another type, which is text on the wire, is read as
@@ -2739,19 +2745,21 @@ fn $unmarshalOption<U: Marshal>(wire: $Wire, d: $Decoding): Option<U?> {
 // Carries on past a bad item, so a client hears about all of them.
 fn $unmarshalList<U: Marshal>(wire: $Wire, d: $Decoding): List<U>? {
   match wire {
-    $Wire.Items(items) => {
-      let out = MutList.empty<U>()
-      var ok = true
-      for i, item in items {
-        d.steps.push($Step.Index(i))
-        if let value = $unmarshal<U>(item, d) { out.push(value) } else { ok = false }
-        d.leave()
-      }
-      return if ok { Some(out.freeze()) } else { None }
-    }
+    $Wire.Items(items) => return $unmarshalItems(items, d, MutList.empty<U>())
     _ => d.wrong(wire, "a list")
   }
   return None
+}
+
+fn $unmarshalItems<U: Marshal>(items: List<$Wire>, d: $Decoding, out: MutList<U>): List<U>? {
+  let first = out.length
+  var ok = true
+  for i, item in items {
+    d.steps.push($Step.Index(first + i))
+    if let value = $unmarshal<U>(item, d) { out.push(value) } else { ok = false }
+    d.leave()
+  }
+  return if ok { Some(out.freeze()) } else { None }
 }
 
 fn $unmarshalMap<K: Marshal, V: Marshal>(wire: $Wire, d: $Decoding): Map<K, V>? {
