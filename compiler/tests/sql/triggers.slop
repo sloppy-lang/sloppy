@@ -83,6 +83,20 @@ schema {
   create table tg_vt (id int, v int);
   create function tg_vt() returns trigger language plpgsql as $$ begin insert into tg_vbv (id) values (new.v); return null; end $$;
   create trigger tg_vt after insert on tg_vt for each row execute function tg_vt();
+
+  create table tg_ha (id serial primary key, v int constraint tg_ha_v_key unique);
+  create table tg_hlate (id serial primary key, v int constraint tg_hlate_v_key unique deferrable initially deferred);
+  create table tg_hs (id int, v int, late bool);
+  create function tg_hs() returns trigger language plpgsql as $$
+    begin
+      if new.late then
+        begin insert into tg_hlate (v) values (new.v); exception when unique_violation then null; end;
+      else
+        begin insert into tg_ha (v) values (new.v); exception when unique_violation then begin raise; end; end;
+      end if;
+      return null;
+    end $$;
+  create trigger tg_hs after insert on tg_hs for each row execute function tg_hs();
 }
 
 fn copy(db: Db, email: string): Result<int, UniqueViolation | ForeignKeyViolation | CheckViolation | DbError> {
@@ -141,6 +155,10 @@ fn insteadOf(db: Db, v: i32): Result<int, UniqueViolation | DbError> {
   return db.sql { insert into tg_vt (id, v) values (1, ${v}) }
 }
 
+fn handled(db: Db, v: i32, late: bool): Result<int, UniqueViolation | DbError> {
+  return db.sql { insert into tg_hs (id, v, late) values (1, ${v}, ${late}) }
+}
+
 fn said(e: UniqueViolation | ForeignKeyViolation | CheckViolation | NotNullViolation | DbError): string {
   return match e {
     UniqueViolation { constraint, .. } => "UniqueViolation ${constraint}",
@@ -154,8 +172,8 @@ fn said(e: UniqueViolation | ForeignKeyViolation | CheckViolation | NotNullViola
 fn main(): Result<void, UniqueViolation | ForeignKeyViolation | DbError> {
   let db = try Db.connect(env.get("DATABASE_URL") ?? "")
   // The other programs here migrate this database too, each with its own schema, so this one starts over as they do.
-  try db.sql { drop table if exists tg_teams, tg_t1, tg_t2, tg_t3, tg_u, tg_r, tg_h, tg_dyn, tg_dflt, tg_tr, tg_rl, tg_c, tg_p, tg_nn, tg_nn_from, tg_late, tg_va, tg_vs, tg_vb, tg_vt cascade }
-  try db.sql { drop function if exists tg_copy, tg_slug, tg_refuse, tg_try, tg_dyn, tg_add_email, tg_add_zero, tg_truncated, tg_gone, tg_nn_copy, tg_late, tg_vs, tg_vbv, tg_vt }
+  try db.sql { drop table if exists tg_teams, tg_t1, tg_t2, tg_t3, tg_u, tg_r, tg_h, tg_dyn, tg_dflt, tg_tr, tg_rl, tg_c, tg_p, tg_nn, tg_nn_from, tg_late, tg_va, tg_vs, tg_vb, tg_vt, tg_ha, tg_hlate, tg_hs cascade }
+  try db.sql { drop function if exists tg_copy, tg_slug, tg_refuse, tg_try, tg_dyn, tg_add_email, tg_add_zero, tg_truncated, tg_gone, tg_nn_copy, tg_late, tg_vs, tg_vbv, tg_vt, tg_hs }
   try db.sql { drop table if exists sloppy_migrations }
   try db.migrate()
 
@@ -197,7 +215,13 @@ fn main(): Result<void, UniqueViolation | ForeignKeyViolation | DbError> {
   print(match viewed(db, 1) { Ok(n) => "viewed ${n}", Err(e) => said(e) }) // expect: UniqueViolation tg_va_v_key
   print(match insteadOf(db, 1) { Ok(n) => "instead ${n}", Err(e) => said(e) }) // expect: UniqueViolation tg_va_v_key
 
-  try db.sql { drop table tg_teams, tg_t1, tg_t2, tg_t3, tg_u, tg_r, tg_h, tg_dyn, tg_dflt, tg_tr, tg_rl, tg_c, tg_p, tg_nn, tg_nn_from, tg_late, tg_va, tg_vs, tg_vb, tg_vt cascade }
-  try db.sql { drop function tg_copy, tg_slug, tg_refuse, tg_try, tg_dyn, tg_add_email, tg_add_zero, tg_truncated, tg_gone, tg_nn_copy, tg_late, tg_vs, tg_vbv, tg_vt }
+  // A bare `raise` in a block inside a handler raises what it caught again, and an `initially deferred` key is checked after the handler's gone.
+  print(match handled(db, 1, late: false) { Ok(n) => "handled ${n}", Err(e) => said(e) }) // expect: handled 1
+  print(match handled(db, 1, late: false) { Ok(n) => "handled ${n}", Err(e) => said(e) }) // expect: UniqueViolation tg_ha_v_key
+  print(match handled(db, 1, late: true) { Ok(n) => "handled ${n}", Err(e) => said(e) }) // expect: handled 1
+  print(match handled(db, 1, late: true) { Ok(n) => "handled ${n}", Err(e) => said(e) }) // expect: UniqueViolation tg_hlate_v_key
+
+  try db.sql { drop table tg_teams, tg_t1, tg_t2, tg_t3, tg_u, tg_r, tg_h, tg_dyn, tg_dflt, tg_tr, tg_rl, tg_c, tg_p, tg_nn, tg_nn_from, tg_late, tg_va, tg_vs, tg_vb, tg_vt, tg_ha, tg_hlate, tg_hs cascade }
+  try db.sql { drop function tg_copy, tg_slug, tg_refuse, tg_try, tg_dyn, tg_add_email, tg_add_zero, tg_truncated, tg_gone, tg_nn_copy, tg_late, tg_vs, tg_vbv, tg_vt, tg_hs }
   return Ok()
 }

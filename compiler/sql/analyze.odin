@@ -3711,7 +3711,8 @@ written_can_break :: proc(a: ^Analyzer, relation: ^Relation, touched: []string, 
 		if !inherited || owner.partitioned {
 			for key in own_keys(owner) {
 				// A key the statement doesn't write can only come from its default, such as a serial.
-				if !slice.contains(covered, key.name) && key_touched(key.columns, touched) do add_violation(a, .Unique, key.name, relation)
+				// One that's `initially deferred` is checked at `commit`, past a handler in a function that wrote it.
+				if !slice.contains(covered, key.name) && key_touched(key.columns, touched) do add_violation_of(a, Violation{kind = .Unique, name = key.name, relation = relation.name, kept = key.deferred})
 			}
 			for key in owner.other_unique {
 				if !slice.contains(covered, key.name) && (len(key.columns) == 0 || key_touched(key.columns, touched)) do add_violation(a, .Unique, key.name, relation)
@@ -3719,7 +3720,7 @@ written_can_break :: proc(a: ^Analyzer, relation: ^Relation, touched: []string, 
 			for fk in owner.foreign_keys {
 				// SQLite's have no names.
 				if except != nil && fk.name == except.name && fk.target == except.target && slice.equal(fk.columns, except.columns) do continue
-				if key_touched(fk.columns, touched) do add_violation(a, .Foreign_Key, fk.name, relation)
+				if key_touched(fk.columns, touched) do add_violation_of(a, Violation{kind = .Foreign_Key, name = fk.name, relation = relation.name, kept = fk.deferred})
 			}
 		}
 		for check in owner.checks {
@@ -3967,7 +3968,7 @@ incoming_from :: proc(a: ^Analyzer, relation: ^Relation, touched: []string, dele
 		case 'n', 'd':
 			changed_by_cascade(a, other, fk, action, deleting, below, seen)
 		case:
-			add_violation(a, .Foreign_Key, fk.name, other)
+			add_violation_of(a, Violation{kind = .Foreign_Key, name = fk.name, relation = other.name, kept = fk.deferred})
 		}
 	}
 }

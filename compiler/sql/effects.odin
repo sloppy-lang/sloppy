@@ -613,7 +613,8 @@ plpgsql_block :: proc(w: ^Plpgsql_Walk, body: json.Value, catch: Catch, depth: i
 	}
 }
 
-// Whether statements have a bare `raise;`, outside a block of their own, which would re-raise what that block's handler caught.
+// Whether a handler's statements have a bare `raise;`, which re-raises what it caught. One in a block inside it does too, as the block has caught
+// nothing in its body; one in that block's own handler re-raises what that caught, which is counted as this one's too.
 @(private = "file")
 reraises :: proc(v: json.Value, depth: int) -> bool {
 	if depth > 400 do return true
@@ -623,14 +624,6 @@ reraises :: proc(v: json.Value, depth: int) -> bool {
 	case json.Object:
 		kind, body := node(v)
 		if kind == "PLpgSQL_stmt_raise" && !has(body, "condname") && !has(body, "message") && !has(body, "options") do return true
-		if kind == "PLpgSQL_stmt_block" {
-			// Its handlers re-raise what this one's caught, but its body re-raises what its own caught.
-			for item in as_list(field(field(field(body, "exceptions"), "PLpgSQL_exception_block"), "exc_list")) {
-				_, handler := node(item)
-				if reraises(field(handler, "action"), depth + 1) do return true
-			}
-			return false
-		}
 		for _, value in x do if reraises(value, depth + 1) do return true
 	}
 	return false

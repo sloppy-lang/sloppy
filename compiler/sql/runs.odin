@@ -319,15 +319,16 @@ follow_effect_write :: proc(a: ^Analyzer, e: ^Effects, w: Effect_Write, fire: Fi
 	for column, i in columns do if i >= len(w.values) || !not_null_in(w.values[i], fire) do append(&nulls, column)
 	conflict_nulls := make([dynamic]string, context.temp_allocator)
 	for column, i in w.conflict_set do if i >= len(w.conflict_values) || !not_null_in(w.conflict_values[i], fire) do append(&conflict_nulls, column)
-	follow_write(a, relation, w, columns, nulls[:], conflict_nulls[:])
+	follow_write(a, relation, w, columns, nulls[:], conflict_nulls[:], fire.kept)
 }
 
-// What one write can break, worked out once for what it is (see the top of this file).
+// What one write can break, worked out once for what it is (see the top of this file). Whether what it breaks is `kept` doesn't change that,
+// but one that's kept isn't the same write met again as one that isn't: what it breaks comes at `commit`, past a handler the first is in.
 @(private = "file")
-follow_write :: proc(a: ^Analyzer, relation: ^Relation, w: Effect_Write, columns, nulls, conflict_nulls: []string) {
+follow_write :: proc(a: ^Analyzer, relation: ^Relation, w: Effect_Write, columns, nulls, conflict_nulls: []string, kept: bool) {
 	covered := conflict_covered(a, relation, w)
 	t := context.temp_allocator
-	key := fmt.tprintf("%s.%s %d %s|%s|%s|%v %v %v %v|%s|%s", relation.schema, relation.name, w.event, strings.join(columns, ",", t), strings.join(nulls, ",", t), strings.join(covered, ",", t), w.only, w.replace, w.cascade, w.conflict_update, strings.join(w.conflict_set, ",", t), strings.join(conflict_nulls, ",", t))
+	key := fmt.tprintf("%s.%s %d %s|%s|%s|%v %v %v %v %v|%s|%s", relation.schema, relation.name, w.event, strings.join(columns, ",", t), strings.join(nulls, ",", t), strings.join(covered, ",", t), w.only, w.replace, w.cascade, w.conflict_update, kept, strings.join(w.conflict_set, ",", t), strings.join(conflict_nulls, ",", t))
 	if met_again(a, key) do return
 	if known, ok := a.cat.followed[key]; ok {
 		replay(a, known)
@@ -338,20 +339,20 @@ follow_write :: proc(a: ^Analyzer, relation: ^Relation, w: Effect_Write, columns
 	depth := len(a.path)
 	append(&a.path, key)
 	frame := open_frame(a)
-	write_breaks(a, relation, w, columns, nulls, covered, conflict_nulls)
+	write_breaks(a, relation, w, columns, nulls, covered, conflict_nulls, kept)
 	pop(&a.path)
 	close_frame(a, frame, &a.cat.followed, key, depth)
 }
 
 @(private = "file")
-write_breaks :: proc(a: ^Analyzer, relation: ^Relation, w: Effect_Write, columns, nulls, covered, conflict_nulls: []string) {
+write_breaks :: proc(a: ^Analyzer, relation: ^Relation, w: Effect_Write, columns, nulls, covered, conflict_nulls: []string, kept: bool) {
 	reach := !w.only
 	not_null :: proc(a: ^Analyzer, relation: ^Relation, name: string, below: bool) {
 		column := find_column(relation, name)
 		if column != nil && (column.not_null || below && not_null_below(relation, name)) do add_violation(a, .Not_Null, name, relation)
 	}
 	if relation.kind == 'v' {
-		view_write(a, relation, w, columns, nulls, conflict_nulls)
+		view_write(a, relation, w, columns, nulls, conflict_nulls, kept)
 		return
 	}
 	// SQLite's `replace`, and a table whose own constraint says `on conflict replace`, delete the row in the way, which runs its delete triggers.
@@ -390,7 +391,7 @@ write_breaks :: proc(a: ^Analyzer, relation: ^Relation, w: Effect_Write, columns
 // PostgreSQL writes a view that reads one table or view into that, its columns as they are there. A view it can't write that way refuses the
 // write, which is no violation; nor is a row its `with check option` refuses.
 @(private = "file")
-view_write :: proc(a: ^Analyzer, view: ^Relation, w: Effect_Write, columns, nulls, conflict_nulls: []string) {
+view_write :: proc(a: ^Analyzer, view: ^Relation, w: Effect_Write, columns, nulls, conflict_nulls: []string, kept: bool) {
 	if w.event == TRIGGER_TRUNCATE do return
 	runs_on(a, view, w.event, columns, nil, false)
 	for t in view.triggers do if t.timing == .Instead && t.events & w.event != 0 do return
@@ -413,7 +414,7 @@ view_write :: proc(a: ^Analyzer, view: ^Relation, w: Effect_Write, columns, null
 	inner.conflict_set, inner.conflict_columns = mapped(view, through, w.conflict_set), mapped(view, through, w.conflict_columns)
 	// A target that isn't all columns of the base can't cover anything there.
 	if len(inner.conflict_columns) != len(w.conflict_columns) do inner.conflict = false
-	follow_write(a, base, inner, mapped(view, through, columns), mapped(view, through, nulls), mapped(view, through, conflict_nulls))
+	follow_write(a, base, inner, mapped(view, through, columns), mapped(view, through, nulls), mapped(view, through, conflict_nulls), kept)
 }
 
 // The keys an `on conflict` in a trigger or a function handles, as the statement's own are found: with no target every unique index the row can

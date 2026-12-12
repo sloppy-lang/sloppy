@@ -1636,3 +1636,45 @@ create trigger s8_also after insert on s8 for each row execute function s8_also(
 	expect_breaks(t, cat, "insert into s7 (id, v) values ($1, $2)", {"Check:a_w_check"})
 	expect_breaks(t, cat, "insert into s8 (id, v) values ($1, $2)", {"Unique:a_pkey", "Check:a_w_check", "Not_Null:id"})
 }
+
+// What a handler in a trigger can't take out of what it catches: a bare `raise;` in a block inside it re-raises what it caught, and a key or a
+// foreign key that's `initially deferred` is checked at `commit`, after the handler is gone, as what an `initially deferred` constraint
+// trigger writes is, even where it writes what the handler's own write did.
+@(test)
+what_a_handler_cant_take_out :: proc(t: ^testing.T) {
+	cat := load_builtin()
+	errors := apply_schema(cat, `
+create table a (id serial primary key, v int constraint a_v_key unique);
+create table late (id serial primary key, v int constraint late_v_key unique deferrable initially deferred);
+create table p (id int primary key);
+create table c (id serial primary key, p int constraint c_p_fkey references p (id) deferrable initially deferred);
+create table s1 (id int, v int);
+create function s1_f() returns trigger language plpgsql as $$ begin begin insert into a (v) values (new.v); exception when unique_violation then begin raise; end; end; return null; end $$;
+create trigger s1_f after insert on s1 for each row execute function s1_f();
+create table s2 (id int, v int);
+create function s2_f() returns trigger language plpgsql as $$ begin begin insert into late (v) values (new.v); exception when unique_violation then null; end; return null; end $$;
+create trigger s2_f after insert on s2 for each row execute function s2_f();
+create table s3 (id int, v int);
+create function s3_f() returns trigger language plpgsql as $$ begin begin insert into c (p) values (new.v); exception when foreign_key_violation then null; end; return null; end $$;
+create trigger s3_f after insert on s3 for each row execute function s3_f();
+create table s4 (id int, v int);
+create function s4_f() returns trigger language plpgsql as $$ begin begin delete from p where id = new.v; exception when foreign_key_violation then null; end; return null; end $$;
+create trigger s4_f after insert on s4 for each row execute function s4_f();
+create table s5 (id int, v int);
+create function s5_f() returns trigger language plpgsql as $$ begin begin insert into a (v) values (1); exception when unique_violation then null; end; return null; end $$;
+create trigger s5_f after insert on s5 for each row execute function s5_f();
+create function a_again() returns trigger language plpgsql as $$ begin if (select count(*) from a) < 2 then insert into a (v) values (1); end if; return null; end $$;
+create constraint trigger a_again after insert on a deferrable initially deferred for each row execute function a_again();
+create table s6 (id int, v int);
+create function s6_f() returns trigger language plpgsql as $$ begin begin insert into p (id) values (new.v); exception when unique_violation then begin perform 1; end; end; return null; end $$;
+create trigger s6_f after insert on s6 for each row execute function s6_f();
+`)
+	testing.expectf(t, len(errors) == 0, "%v", errors)
+	expect_breaks(t, cat, "insert into s1 (id, v) values ($1, $2)", {"Unique:a_v_key"})
+	expect_breaks(t, cat, "insert into s2 (id, v) values ($1, $2)", {"Unique:late_v_key"})
+	expect_breaks(t, cat, "insert into s3 (id, v) values ($1, $2)", {"Foreign_Key:c_p_fkey"})
+	expect_breaks(t, cat, "insert into s4 (id, v) values ($1, $2)", {"Foreign_Key:c_p_fkey"})
+	expect_breaks(t, cat, "insert into s5 (id, v) values ($1, $2)", {"Unique:a_v_key"})
+	// A handler that doesn't raise again takes out what it catches.
+	expect_breaks(t, cat, "insert into s6 (id, v) values ($1, $2)", {"Not_Null:id"})
+}
