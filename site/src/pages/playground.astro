@@ -1,8 +1,12 @@
 ---
 import { readdirSync } from "node:fs";
 import Base from "../layouts/Base.astro";
-import SampleCard from "../components/SampleCard.astro";
+import Slop from "../components/Slop.astro";
 import { sample } from "../samples";
+import { coded, pieces, status } from "../shown";
+
+declare const __SLOPPY_WASM__: boolean;
+declare const __SLOPPY_TOOLCHAIN__: unknown;
 
 const groups = [
   {
@@ -45,13 +49,166 @@ const listed = new Set(groups.flatMap(group => group.examples.map(example => exa
 const others = readdirSync("src/samples")
   .filter(file => file.endsWith(".slop") && !listed.has(file))
   .map(sample);
+
+// The playground as the island first draws it, with the first example open, so that taking it over moves nothing: see
+// islands/playground.tsx, whose markup this is. What only the reader's browser knows is put right by the script under it before
+// anything is drawn: a tray they left taller or shorter, a hash that opens another program, and whether it can run one in the page.
+const first = groups[0].examples[0].sample;
+const name = first.file.replace(".slop", "");
+const answer = first.answer;
+const problems = answer.problems.length;
+const test = first.file.endsWith("_test.slop");
+const types = answer.types;
+// As islands/sample.tsx has them: a page that's served by `astro dev` checks and runs with the native compiler.
+const checks = __SLOPPY_WASM__ || import.meta.env.DEV;
+const runs = import.meta.env.DEV || __SLOPPY_TOOLCHAIN__ !== null;
 ---
 
 <Base title="Playground" app>
   <div id="playground" data-groups={JSON.stringify(groups)} data-others={JSON.stringify(others)}>
-    <SampleCard file="books.slop" />
+    <div class="work">
+      <nav class="examples">
+        {
+          groups.map(group => (
+            <div>
+              <b>{group.name}</b>
+              {group.examples.map(example => (
+                <button data-name={example.sample.file.replace(".slop", "")} aria-current={example.sample === first ? "true" : undefined}>
+                  {example.label}
+                </button>
+              ))}
+            </div>
+          ))
+        }
+      </nav>
+      <div class="editing">
+        <div class="files">
+          <span class="file">{first.file}</span>
+          {Object.keys(first.beside ?? {}).map(file => <span class="file other">{file}</span>)}
+          <span class="spacer"></span>
+          <div class="tools">
+            <span class:list={["status", { bad: problems > 0 }]}><i></i>{status(answer)}</span>
+            {checks && <button>Format</button>}
+            <button>Share</button>
+            {
+              runs && (
+                <button class="run" data-in-page={import.meta.env.DEV ? undefined : ""}>
+                  <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 1.8v8.4c0 .4.4.6.7.4l6.6-4.2c.3-.2.3-.6 0-.8L3.7 1.4c-.3-.2-.7 0-.7.4z"></path></svg>
+                  {test ? "Test" : "Run"}
+                  <kbd>Ctrl ↵</kbd>
+                </button>
+              )
+            }
+          </div>
+        </div>
+        <div class="code"><Slop code={first.code} /></div>
+        <div class="panel">
+          <div class="grip"></div>
+          <div class="tabs">
+            <button aria-selected={problems > 0 ? "false" : "true"}>Output</button>
+            <button aria-selected={problems > 0 ? "true" : "false"}>Problems{problems > 0 && <i>{problems}</i>}</button>
+            <span class="spacer"></span>
+            {answer.exit !== undefined && <span class="meta">exit {answer.exit} · {answer.ms} ms</span>}
+          </div>
+          {
+            problems > 0 ? (
+              <ol class="problems">
+                {answer.problems.map(problem => (
+                  <li>
+                    <button>{problem.file ? `${problem.file}:` : ""}{problem.line}:{problem.column}</button>
+                    <p>{coded(problem.message).map(piece => (piece.code ? <code>{piece.text}</code> : piece.text))}</p>
+                    {problem.help && <p class="help">{coded(problem.help).map(piece => (piece.code ? <code>{piece.text}</code> : piece.text))}</p>}
+                  </li>
+                ))}
+              </ol>
+            ) : (
+              <pre>{pieces(answer.output ?? "", test).map(piece => <span class={piece.as}>{piece.text}</span>)}</pre>
+            )
+          }
+        </div>
+      </div>
+      <aside class="inspector">
+        <div class="title">Types</div>
+        {
+          types && types.queries.length > 0 && (
+            <div class="group">
+              <b>Queries</b>
+              {types.queries.map(query => (
+                <section>
+                  <div class="heading">
+                    <span>{query.text}</span>
+                    <span>{query.line}</span>
+                  </div>
+                  <div class="rows">
+                    {query.takes.map((field, at) => (
+                      <div>
+                        <i>{at === 0 ? "in" : ""}</i>
+                        <span title={field.name}>{field.name}</span>
+                        <em>{field.type}</em>
+                      </div>
+                    ))}
+                    {query.gives.map((field, at) => (
+                      <div>
+                        <i>{at === 0 ? "out" : ""}</i>
+                        {field.name !== "" && <span title={field.name}>{field.name}</span>}
+                        <em>{field.type}</em>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              ))}
+            </div>
+          )
+        }
+        {
+          types && types.tables.length > 0 && (
+            <div class="group">
+              <b>Schema</b>
+              {types.tables.map(table => (
+                <section>
+                  <div class="heading">
+                    <span>{table.name}</span>
+                    <span>{table.line}</span>
+                  </div>
+                  <div class="rows">
+                    {table.columns.map(column => (
+                      <div>
+                        <span title={column.name}>{column.name}</span>
+                        <u>{column.sql}</u>
+                        <em>{column.type}</em>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              ))}
+            </div>
+          )
+        }
+      </aside>
+    </div>
   </div>
+  <script is:inline define:vars={{ name }}>
+    (() => {
+      const root = document.getElementById("playground");
+      try {
+        const tall = Number(localStorage.getItem("tray"));
+        if (tall) root.querySelector(".panel").style.height = tall + "px";
+      } catch {}
+      if (/Mac|iPhone|iPad/.test(navigator.platform)) for (const keys of root.querySelectorAll(".run kbd")) keys.textContent = "⌘ ↵";
+      if (!("Suspending" in WebAssembly && "promising" in WebAssembly)) root.querySelector(".run[data-in-page]")?.remove();
+      // Another program than the first: what's in the boxes waits for it, and the list says which it is now.
+      const hash = location.hash.slice(1);
+      if (hash === "" || hash === name) return;
+      root.classList.add("waiting");
+      if (hash.startsWith("code=")) return;
+      for (const example of root.querySelectorAll(".examples button")) {
+        if (example.dataset.name === hash) example.setAttribute("aria-current", "true");
+        else example.removeAttribute("aria-current");
+      }
+    })();
+  </script>
 </Base>
+
 
 <script>
   import "../islands/playground.tsx";

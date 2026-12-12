@@ -966,8 +966,11 @@ main {
   min-width: 0;
 }
 
-.card .code > pre {
-  padding: 18px 20px 20px 54px;
+/* Code as the page is built with it, until the editor takes it over: its text where the editor's will be, past the line numbers and
+   the room the editor leaves at the start of each line. */
+.card .code > pre,
+#playground .code > pre {
+  padding: 18px 20px 20px 60px;
 }
 
 .card aside {
@@ -1963,6 +1966,15 @@ body.app::before {
 
 #playground .cm-editor {
   min-height: 100%;
+}
+
+/* A page whose address opens another program than the first has that one's boxes empty until the editor has it, not the first's. */
+#playground.waiting :is(.tools .status, .code, .panel pre, .panel .problems, .panel .tabs i, .panel .meta, .inspector .group) {
+  visibility: hidden;
+}
+
+#playground.waiting .files .file {
+  color: transparent;
 }
 
 #playground .panel {

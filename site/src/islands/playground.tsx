@@ -233,4 +233,5 @@ const root = document.getElementById("playground")!;
 const groups: Group[] = JSON.parse(root.dataset.groups!);
 const others: Sample[] = JSON.parse(root.dataset.others ?? "[]");
 root.textContent = "";
+root.classList.remove("waiting");
 render(() => <Playground groups={groups} others={others} />, root);
