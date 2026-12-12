@@ -370,8 +370,10 @@ analyze_stmt :: proc(cat: ^Catalog, stmt: json.Value, text := "", pairs: []Money
 		case:
 			return Analysis{kind = .Utility, cardinality = .Count}
 		}
-		// What the functions the schema declares that it calls can break, as `select add_email($1)`.
-		if cat.declared_funcs && cat.dialect == .Postgres do follow_declared_calls(&a, stmt)
+		// What the functions the schema declares that it calls can break, as `select add_email($1)`. Only for a program's own statement: a view's
+		// or a `create table as`'s query, analyzed while the schema loads, keeps nothing of it, and a statement that reads the view follows
+		// the view's calls itself.
+		if own && cat.declared_funcs && cat.dialect == .Postgres do follow_declared_calls(&a, stmt)
 	}
 	for &param, i in a.params {
 		// SQLite doesn't mind, and anything can be bound as text.

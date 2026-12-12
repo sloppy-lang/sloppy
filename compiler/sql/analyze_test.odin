@@ -1577,6 +1577,34 @@ calls_and_writes_by_many_ways_are_each_worked_out_once :: proc(t: ^testing.T) {
 	testing.expectf(t, took < 5 * time.Second, "400 statements took %v", took)
 }
 
+// A view's query, and a `create table as`'s, is analyzed while the schema loads for its columns, and nothing of what the functions it calls
+// break is kept, so they aren't followed then: 200 views and 100 tables made by `create table as`, each calling the first of a chain of 200
+// functions, each writing a table of its own. Following them took 3 s at `-o:speed` (12 s for 400 and 400), as each read every function of
+// the chain again. A statement that reads a view still follows what the view calls.
+@(test)
+a_views_calls_are_followed_by_what_reads_it_not_while_the_schema_loads :: proc(t: ^testing.T) {
+	b := strings.builder_make()
+	for i in 0 ..< 200 do fmt.sbprintf(&b, "create table t%d (id int, v int constraint t%d_u unique);\n", i, i)
+	for i := 199; i >= 0; i -= 1 {
+		fmt.sbprintf(&b, "create function f%d(x int) returns int language plpgsql as $$ begin insert into t%d (v) values (x); ", i, i)
+		if i < 199 do fmt.sbprintf(&b, "perform f%d(x); ", i + 1)
+		strings.write_string(&b, "return 1; end $$;\n")
+	}
+	for j in 0 ..< 200 do fmt.sbprintf(&b, "create view q%d as select f0(1) as r;\n", j)
+	for j in 0 ..< 100 do fmt.sbprintf(&b, "create table c%d as select f0(1) as r;\n", j)
+	cat := load_builtin()
+	start := time.now()
+	errors := apply_schema(cat, strings.to_string(b))
+	took := time.since(start)
+	testing.expectf(t, len(errors) == 0, "%v", errors)
+	testing.expectf(t, took < 2 * time.Second, "the schema took %v", took)
+	want := make([dynamic]string)
+	for i in 0 ..< 200 do append(&want, fmt.aprintf("Unique:t%d_u", i))
+	expect_breaks(t, cat, "select r from q0", want[:])
+	expect_breaks(t, cat, "select r from q199", want[:])
+	expect_breaks(t, cat, "select r from c0", nil)
+}
+
 // What runs one statement or another's, by the violations each gives, sorted: an analyzer test's way of saying what a statement can break.
 @(private = "file")
 expect_breaks :: proc(t: ^testing.T, cat: ^Catalog, query: string, want: []string, loc := #caller_location) {
