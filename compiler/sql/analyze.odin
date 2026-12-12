@@ -3465,6 +3465,8 @@ analyze_insert :: proc(a: ^Analyzer, body: json.Value) -> Select_Out {
 	conflict := field(body, "onConflictClause")
 	action := text_of(conflict, "action")
 	upsert_set := make([dynamic]string)
+	// The columns `do update set` gives what was coming for them, as `set email = excluded.email`, which keeps a key the conflict was on.
+	kept_as_coming := make([dynamic]string, context.temp_allocator)
 	if conflict != nil {
 		infer := field(conflict, "infer")
 		target_columns := make([dynamic]string)
@@ -3530,6 +3532,9 @@ analyze_insert :: proc(a: ^Analyzer, body: json.Value) -> Select_Out {
 				_, target := node(item)
 				name := text_of(target, "name")
 				append(&upsert_set, name)
+				if ref_kind, ref := node(field(target, "val")); ref_kind == "ColumnRef" && len(as_list(field(target, "indirection"))) == 0 {
+					if names := names_of(field(ref, "fields")); len(names) == 2 && names[0] == "excluded" && names[1] == name do append(&kept_as_coming, name)
+				}
 				column := find_column(relation, name)
 				if column == nil {
 					fail(a, int(int_of(target, "location", -1)), fmt.aprintf("`%s` has no column named `%s`", relation.name, name))
@@ -3542,6 +3547,8 @@ analyze_insert :: proc(a: ^Analyzer, body: json.Value) -> Select_Out {
 				time_written(a, v, column)
 				if !column.not_null do allow_null(a, v)
 				allow_null_elements(a, v, relation, column)
+				// What the update writes is held to `not null` as an update's `set` is.
+				if v.nullable && column.not_null && v.param == 0 do add_violation(a, .Not_Null, name, relation)
 			}
 			if has(conflict, "whereClause") {
 				v := expr(a, field(conflict, "whereClause"), "bool")
@@ -3562,6 +3569,23 @@ analyze_insert :: proc(a: ^Analyzer, body: json.Value) -> Select_Out {
 	}
 
 	written_can_break(a, relation, touched[:], covered[:], inserts_below(relation))
+	// The row an upsert updates is held to what an update of those columns is: its keys, foreign keys and checks, and the foreign keys that
+	// refer to it.
+	if action == "ONCONFLICT_UPDATE" {
+		// A key the conflict was on can't be broken by giving its columns what was coming, which is what they hold.
+		kept_keys := make([dynamic]string, context.temp_allocator)
+		owners := make([dynamic]^Relation, context.temp_allocator)
+		append(&owners, relation)
+		append(&owners, ..ancestors(a.cat, relation))
+		for owner in owners do for keys in ([][]Key{own_keys(owner), owner.partition_keys[:]}) do for key in keys {
+			if !slice.contains(covered[:], key.name) do continue
+			kept := true
+			for column in key.columns do kept = kept && (!slice.contains(upsert_set[:], column) || slice.contains(kept_as_coming[:], column))
+			if kept do append(&kept_keys, key.name)
+		}
+		written_can_break(a, relation, upsert_set[:], kept_keys[:], relation.partitioned)
+		add_incoming_keys(a, relation, upsert_set[:], false, relation.partitioned)
+	}
 	// What its triggers and rules write and raise, and what's called when its rows are written; the update's too for an upsert, and on SQLite
 	// a replace deletes the row in the way, through its delete triggers.
 	runs_on(a, relation, TRIGGER_INSERT, touched[:], covered[:], inserts_below(relation))

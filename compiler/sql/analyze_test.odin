@@ -1787,3 +1787,26 @@ create trigger s3_f after insert on s3 for each row execute function s3_f();
 	expect_breaks(t, cat, "insert into s2 (id, v) values ($1, $2)", {"Not_Null:sch"})
 	expect_breaks(t, cat, "insert into s3 (id, v) values ($1, $2)", {})
 }
+
+// An upsert's `do update set` writes the row that's there, which is held to what an update of those columns is: a key, a check, a foreign
+// key, `not null`, and the foreign keys that refer to the row.
+@(test)
+an_upserts_set_can_break_what_an_update_can :: proc(t: ^testing.T) {
+	cat := load_builtin()
+	errors := apply_schema(cat, `
+create table teams (id int primary key);
+create table u (id int primary key, email text constraint u_email_key unique, handle text constraint u_handle_key unique, n int not null default 0 constraint u_n_check check (n >= 0), team int constraint u_team_fkey references teams (id));
+create table r (uid int constraint r_uid_fkey references u (id));
+`)
+	testing.expectf(t, len(errors) == 0, "%v", errors)
+	expect_breaks(t, cat, "insert into u (id, email) values ($1, $2) on conflict (email) do update set handle = $3", {"Unique:u_pkey", "Unique:u_handle_key"})
+	expect_breaks(t, cat, "insert into u (id, email) values ($1, $2) on conflict (email) do update set n = -1", {"Unique:u_pkey", "Check:u_n_check"})
+	expect_breaks(t, cat, "insert into u (id, email) values ($1, $2) on conflict (email) do update set team = $3", {"Unique:u_pkey", "Foreign_Key:u_team_fkey"})
+	expect_breaks(t, cat, "insert into u (id, email) values ($1, $2) on conflict (email) do update set n = null", {"Unique:u_pkey", "Check:u_n_check", "Not_Null:n"})
+	expect_breaks(t, cat, "insert into u (id, email) values ($1, $2) on conflict (email) do update set id = $3", {"Unique:u_pkey", "Foreign_Key:r_uid_fkey"})
+	expect_breaks(t, cat, "insert into u (id, email) values ($1, $2) on conflict (email) do update set email = $3", {"Unique:u_pkey", "Unique:u_email_key"})
+	expect_breaks(t, cat, "insert into u (id, email) values ($1, $2) on conflict (email) do nothing", {"Unique:u_pkey"})
+	// Giving the key the conflict was on what was coming keeps it; another key given what was coming can meet a third row.
+	expect_breaks(t, cat, "insert into u (id, email, handle) values ($1, $2, $3) on conflict (email) do update set email = excluded.email", {"Unique:u_pkey", "Unique:u_handle_key"})
+	expect_breaks(t, cat, "insert into u (id, email) values ($1, $2) on conflict (email) do update set handle = excluded.handle", {"Unique:u_pkey", "Unique:u_handle_key"})
+}
