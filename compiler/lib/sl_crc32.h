@@ -121,7 +121,7 @@ __attribute__((target("pclmul,sse4.1"))) static uint32_t sl_crc32_folded(uint32_
     return (uint32_t)_mm_extract_epi32(x1, 1);
 }
 
-__attribute__((target("sse4.2"))) static uint32_t sl_crc32c_instruction(uint32_t crc, const unsigned char *data, size_t size) {
+__attribute__((target("sse4.2,crc32"))) static uint32_t sl_crc32c_instruction(uint32_t crc, const unsigned char *data, size_t size) {
     uint64_t wide = crc;
     for (; size >= 8; data += 8, size -= 8) {
         uint64_t word;

@@ -1,9 +1,14 @@
 // A program that reaches tasks, sockets, a child process and a C library, which is most of what could differ from one platform to another.
+import std/binary
 import std/net
 import std/process
 import std/regex
 
 fn main(): Result<void> {
+  let w = binary.writer()
+  w.u32be(binary.crc32c("123456789".toBytes()))
+  let checksum = try binary.reader(w.finish()).u32be()
+  if checksum != 0xE3069283 { return Err(Error("wrong CRC-32C: ${checksum}")) }
   let results = Channel.bounded<int>(4)
   scope s {
     s.spawn(() => results.send(9))
