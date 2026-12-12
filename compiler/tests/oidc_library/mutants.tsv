@@ -20,9 +20,9 @@ a login can go back through a backslash	compiler/lib/oidc.slop	return text.chars
 a login can go back through a tab	compiler/lib/oidc.slop	return text.chars().all(c => c >= ' ' && c.code() != 0x7F && c != '\\')	return text.chars().all(c => c.code() != 0x7F && c != '\\')
 where to go back to is taken from the cookie as it is	compiler/lib/oidc.slop	returnTo: if localPath(returnTo) { returnTo } else { "/" } })	returnTo })
 where to go back to goes into the cookie as it is	compiler/lib/oidc.slop	let to = (if localPath(returnTo) { returnTo } else { "/" }).toBytes().toBase64(url: true, padding: false)	let to = returnTo.toBytes().toBase64(url: true, padding: false)
-any plain http issuer will do	compiler/lib/oidc.slop	url.startsWith("http://127.0.0.1:")	url.startsWith("http://")
-an issuer by another name will do	compiler/lib/oidc.slop	if said.issuer != issuer || !endpoints.all(hasTls) {	if !endpoints.all(hasTls) {
-a token endpoint anywhere will do	compiler/lib/oidc.slop	if said.issuer != issuer || !endpoints.all(hasTls) {	if said.issuer != issuer || !endpoints.all(hasTls) && false {
+any plain http issuer will do	compiler/lib/jwt.slop	url.startsWith("http://127.0.0.1:")	url.startsWith("http://")
+an issuer by another name will do	compiler/lib/oidc.slop	if said.issuer != issuer || !endpoints.all(jwt.$canTrust) {	if !endpoints.all(jwt.$canTrust) {
+a token endpoint anywhere will do	compiler/lib/oidc.slop	if said.issuer != issuer || !endpoints.all(jwt.$canTrust) {	if said.issuer != issuer || !endpoints.all(jwt.$canTrust) && false {
 a discovery document of any size	compiler/lib/oidc.slop	let asking = client with { maxBody: if client.maxBody < MAX_ANSWER { client.maxBody } else { MAX_ANSWER } }	let asking = client with { maxBody: client.maxBody }
 what the issuer calls itself is said as it came	compiler/lib/oidc.slop	says it's `${shown(said.issuer)}`	says it's `${said.issuer}`
 Basic without its padding	compiler/lib/oidc.slop	.toBytes().toBase64()	.toBytes().toBase64(padding: false)

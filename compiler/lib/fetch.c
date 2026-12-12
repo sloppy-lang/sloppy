@@ -1387,7 +1387,7 @@ bool fetch_body_room(FetchCall *c, size_t want) {
 
 static Exchanged read_length(FetchCall *c, FetchConn *conn) {
     const size_t want = (size_t)c->head.content_length;
-    if (c->head.content_length > c->max_body) {
+    if (c->head.content_length > c->max_body) { /* refused before any of it is read */
         say(c, FETCH_TOO_LARGE_BODY, "");
         return EXCHANGE_FAILED;
     }
@@ -1627,8 +1627,7 @@ __attribute__((always_inline)) static inline Exchanged answered(FetchCall *c, Fe
     }
 
     bool framed = true;
-    if (c->is_head || c->head.status == 204 || c->head.status == 304) {
-        /* No body, whatever the headers say. */
+    if (c->is_head || c->head.status == 204 || c->head.status == 304) { /* no body, whatever the headers say */
     } else if (c->head.chunked) {
         read = read_chunks(c, conn);
     } else if (c->head.has_length) {
@@ -1680,10 +1679,10 @@ static bool set_out(FetchCall *c, int64_t tls_config, int64_t connect_ms, int64_
     c->max_body = max_body;
     c->max_idle = max_idle;
     c->idle_ms = idle_ms;
-    c->finish_by = sl_deadline_ms(total_ms);
-    const uint64_t connect_by = sl_deadline_ms(connect_ms);
-    c->connect_by = connect_by < c->finish_by ? connect_by : c->finish_by;
-    if (c->parsed.https && !tls_config) {
+    c->finish_by = sl_deadline_ms(total_ms); /* a request's, whole */
+    const uint64_t connect_by = sl_deadline_ms(connect_ms); /* a request's connecting */
+    c->connect_by = connect_by < c->finish_by ? connect_by : c->finish_by; /* a request connects by the sooner */
+    if (c->parsed.https && !tls_config) { /* a request's `https://` */
         say(c, FETCH_TLS, "this client has no TLS, and that's an `https://` URL. It's `fetch.client(tls: fetch.systemCerts())`, or `fetch.caFile(path)`, which is what links OpenSSL");
         return false;
     }

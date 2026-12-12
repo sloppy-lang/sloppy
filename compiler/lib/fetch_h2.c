@@ -1148,7 +1148,7 @@ static void pass_reading(H2Conn *h) {
             }
         }
     }
-    for (FetchCall *c = h->queue; c; c = c->next_waiting) {
+    for (FetchCall *c = h->queue; c; c = c->next_waiting) { /* one waiting here for a stream, and parked */
         if (c->waiter.parked) {
             wake(&c->waiter);
             return;

@@ -22,12 +22,12 @@ a_new_connection_serves_nobody_waiting	compiler/lib/fetch_h2.c	    if (s->id == 
 a_kept_place_is_taken_whatever_the_limit	compiler/lib/fetch_h2.c	        if (room_for(h, c)) {	        if (true) {
 newcomers_take_places_kept_for_others	compiler/lib/fetch_h2.c	    const bool room = h->live + h->handed + ahead < stream_limit(h);	    const bool room = h->live + ahead < stream_limit(h);
 the_queue_is_last_come_first_served	compiler/lib/fetch_h2.c	    if (!c->ticket) c->ticket = ++busy.tickets;	    if (!c->ticket) c->ticket = UINT64_MAX - ++busy.tickets;
-a_waiter_never_reads_the_connection	compiler/lib/fetch_h2.c	            moved = pump(h, until, true);	            moved = park(&c->waiter, until);
-a_waiter_reading_the_socket_isnt_woken	compiler/lib/fetch_h2.c	    if (h->reader == w && !h->reading && !h->forked) sl_fd_wake	    if (false && h->reader == w && !h->reading && !h->forked) sl_fd_wake
-unread_bodies_dont_wake_a_waiter_when_their_time_is_up	compiler/lib/fetch_h2.c	            if (s->call->streaming && s->headed && s->call->finish_by > now	            if (false && s->call->streaming && s->headed && s->call->finish_by > now
+a_waiter_never_reads_the_connection	compiler/lib/fetch_h2.c	            moved = pump(reads, until, true);	            moved = park(&c->waiter, until);
+a_waiter_reading_the_socket_isnt_woken	compiler/lib/fetch_h2.c	    if (r && r->reader == &c->waiter && !r->reading && !r->forked) sl_fd_wake	    if (false && r && r->reader == &c->waiter && !r->reading && !r->forked) sl_fd_wake
+unread_bodies_dont_wake_a_waiter_when_their_time_is_up	compiler/lib/fetch_h2.c	        if (s->call->streaming && s->headed && s->call->finish_by > now	        if (false && s->call->streaming && s->headed && s->call->finish_by > now
 a_kept_place_given_up_is_lost	compiler/lib/fetch_h2.c	            on->handed--;
 a_kept_place_given_up_goes_to_nobody	compiler/lib/fetch_h2.c	            hand_out(on);
-a_waiter_that_stops_reading_hands_it_to_nobody_waiting	compiler/lib/fetch_h2.c	    for (FetchCall *c = h->queue; c; c = c->next_waiting) {	    for (FetchCall *c = NULL; c; c = c->next_waiting) {
+a_waiter_that_stops_reading_hands_it_to_nobody_waiting	compiler/lib/fetch_h2.c	    for (FetchCall *c = h->queue; c; c = c->next_waiting) { /* one waiting here for a stream, and parked */	    for (FetchCall *c = NULL; c; c = c->next_waiting) {
 the_queue_forgets_its_last_when_it_leaves	compiler/lib/fetch_h2.c	        if (h->queue_last == c) h->queue_last = before;
 a_task_being_cancelled_wakes_nobody	compiler/lib/fetch_h2.c	    (void)sl_chan_try_send(w->wake, &token);	    sl_defer_end(held); (void)sl_chan_try_send(w->wake, &token); held = sl_defer_begin();
 a_wait_out_of_time_connects_anyway	compiler/lib/fetch.c	        if (sl_unwinding || c->kind) return NULL;	        if (sl_unwinding) return NULL;

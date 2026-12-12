@@ -506,7 +506,7 @@ fn Client.start(self, method: string, url: string, body: Body, headers: Headers,
 fn Client.prepared(self, method: string, url: string, headers: Headers, contentType: string, stream: bool): FetchCall {
   let call = sl_fetch_new(method, url)
   for (name, value) in headers { addHeader(call, name, value, ifAbsent: false) }
-  for (name, value) in self.headers { addHeader(call, name, value, ifAbsent: true) }
+  for (name, value) in self.headers { addHeader(call, name, value, ifAbsent: true) } // the client's, where the request hasn't its own
   if !contentType.isEmpty() { sl_fetch_add_header(call, "Content-Type", contentType, ifAbsent: true) }
   if stream { sl_fetch_stream(call) } else if let d = self.decode { sl_fetch_add_header(call, "Accept-Encoding", d.accept, ifAbsent: true) }
   sl_fetch_versions(call, if self.http2 { self.plain.value } else { 0 })

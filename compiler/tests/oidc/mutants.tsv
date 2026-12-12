@@ -6,9 +6,9 @@ sessions never expire	compiler/lib/session.slop	  if later(row.idleExpires, now)
 logging out keeps the session	compiler/lib/oidc_session.slop	  let ended = self.sessions.end(req) else why {	  let ended = self.sessions.find(req) else why {
 logging out here doesn't log out at Keycloak	compiler/lib/oidc_session.slop	self.client.logoutUrl(idToken: Some(session.data.idToken), returnTo: Some(self.afterLogout)) ?? self.afterLogout	(if session.data.idToken.isEmpty() { self.client.logoutUrl() } else { None }) ?? self.afterLogout
 the name goes in as HTML	compiler/src/prelude.slop	return shown.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")	return shown.replace("&", "&amp;").replace(">", "&gt;")
-any plain http issuer will do	compiler/lib/oidc.slop	url.startsWith("http://127.0.0.1:")	url.startsWith("http://")
-an issuer by another name will do	compiler/lib/oidc.slop	if said.issuer != issuer || !endpoints.all(hasTls) {	if !endpoints.all(hasTls) {
-a token endpoint anywhere will do	compiler/lib/oidc.slop	if said.issuer != issuer || !endpoints.all(hasTls) {	if said.issuer != issuer || !endpoints.all(hasTls) && false {
+any plain http issuer will do	compiler/lib/jwt.slop	url.startsWith("http://127.0.0.1:")	url.startsWith("http://")
+an issuer by another name will do	compiler/lib/oidc.slop	if said.issuer != issuer || !endpoints.all(jwt.$canTrust) {	if !endpoints.all(jwt.$canTrust) {
+a token endpoint anywhere will do	compiler/lib/oidc.slop	if said.issuer != issuer || !endpoints.all(jwt.$canTrust) {	if said.issuer != issuer || !endpoints.all(jwt.$canTrust) && false {
 no TLS to the issuer	examples/oidc/main.slop	fetch.client(tls: fetch.systemCerts())	fetch.client()
 cookies are never Secure	examples/oidc/main.slop	.plainCookies(plain: !base.startsWith("https://"))	.plainCookies(plain: base.isEmpty() || true)
 the login cookie stays after a login	compiler/lib/oidc_session.slop	  return self.client.cleared(started)	  return started
@@ -22,4 +22,4 @@ no azp check	compiler/lib/jwt.slop	let azp = claims.azp else { return Err(Failur
 no expiry check	compiler/lib/jwt.slop	if seconds >= exp + skew {	if exp < exp {
 no refetch, so a rotation is refused	compiler/lib/jwt.slop	    self.refresh(source)	    let _ = source
 no limit on asking for keys	compiler/lib/jwt.slop	if !gone(held.asked, now, source.cooldown) { return (held, false) }	if false { return (held, false) }
-keys from anywhere	compiler/lib/jwt.slop	if !canTrust(url) {	if !canTrust(url) && false {
+keys from anywhere	compiler/lib/jwt.slop	if !$canTrust(url) {	if !$canTrust(url) && false {

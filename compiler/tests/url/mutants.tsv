@@ -33,3 +33,4 @@ password_in_a_log	compiler/lib/url.slop	Some("${name}:***")	Some(if name == name
 debug_shows_the_password	compiler/lib/url.slop	pub fn Url.debug(self): string { return self.redacted() }	pub fn Url.debug(self): string { return self.toString() }
 a_debug_form_unused_inside	compiler/src/codegen.odin	if f := to_string_method(t, "debug"); f != nil do return f	if f := to_string_method(t, "debug"); f != nil && false do return f
 debug_alone_uses_toString	compiler/src/codegen.odin	return sl_b_finish(&b);\n", interpolate_call(inst.to[0], "&b", "sl_a0", inside = true)	return sl_b_finish(&b);\n", interpolate_call(inst.to[0], "&b", "sl_a0", inside = false)
+form_leaves_slash_in	compiler/lib/url.slop	if kind == FORM { return b == 0x2A }	if kind == FORM { return b == 0x2A || b == 0x2F }
