@@ -278,15 +278,14 @@ Analyzer :: struct {
 	own:         bool,
 	// Array columns, by origin, whose `column` line says none of their elements is NULL, as `column posts.tags: List<string>` does.
 	stated:      []string,
-	// What the code a write runs can break, as runs.odin follows it: where a violation goes while a handler's catch is taken out of it, the
-	// writes and calls being followed, how many have been, the lowest place on `path` met again below what's being followed, or -1 past a
-	// limit, what's said for hover, and where what's said goes while what's being followed is recorded.
+	// What the code a write runs can break, as runs.odin works it out: where a violation goes while a handler's catch is taken out of it, or
+	// while what a node breaks itself is read; what's said for hover, and where it goes while a node is read; the node being read, if one is;
+	// and what the handlers and deferred triggers open there do to what's below them.
 	sink:        ^[dynamic]Violation,
-	path:        [dynamic]string,
-	followed:    int,
-	low:         int,
 	notes:       [dynamic]string,
 	note_sink:   ^[dynamic]string,
+	reading:     ^Summary_Node,
+	pass:        Pass,
 	replace:     bool, // SQLite's `insert or replace`, which deletes what it replaces
 }
 
@@ -335,7 +334,6 @@ analyze_stmt :: proc(cat: ^Catalog, stmt: json.Value, text := "", pairs: []Money
 		clear(&a.writes)
 		clear(&a.money_stack)
 		clear(&a.notes)
-		a.followed = 0
 		a.money_quiet = 0
 		a.decimal_refused = false
 		a.trigger_can_skip = false
@@ -3950,31 +3948,33 @@ merge_insert :: proc(a: ^Analyzer, relation: ^Relation, clause: json.Value, loca
 // the rows that refer to it instead, which can break what those rows are held to in turn: a key that restricts, a check, NOT NULL.
 @(private)
 add_incoming_keys :: proc(a: ^Analyzer, relation: ^Relation, touched: []string, deleting: bool, reach: bool, seen: ^map[string]bool = nil) {
-	// A table and what's changed in it once, however many ways a cascade comes to it.
-	b := strings.builder_make(context.temp_allocator)
-	fmt.sbprintf(&b, "%v %v ", deleting, reach)
-	key_text(&b, relation.schema)
-	key_text(&b, relation.name)
-	key_list(&b, touched)
-	visit := strings.to_string(b)
-	// The first, which the statement makes, is worked out once for the catalog, and asked again of `cascades` after that: what's added on the
-	// way, in order, as every table the cascade reaches is visited again otherwise, for each statement, twice.
+	// The first, which the statement makes, is worked out once for the catalog, as a node of runs.odin's: what's added on the way, in order,
+	// as every table the cascade reaches is visited again otherwise, for each statement, twice.
 	if seen == nil {
-		if known, ok := a.cat.cascades[visit]; ok {
-			replay(a, known)
-			return
-		}
-		frame := open_frame(a)
-		visited := make(map[string]bool, allocator = context.temp_allocator)
-		visited[visit] = true
-		incoming_from(a, relation, touched, deleting, reach, &visited)
-		// What a trigger a cascade runs can break, cut short where a write above it was met again, isn't all of it in another statement.
-		close_frame(a, frame, &a.cat.cascades, visit, len(a.path))
+		follow_cascade(a, relation, touched, deleting, reach)
 		return
 	}
+	// A table and what's changed in it once, however many ways a cascade comes to it.
+	visit := cascade_visit(relation, touched, deleting, reach)
 	if visit in seen do return
-	seen[strings.clone(visit, context.temp_allocator)] = true
+	seen[visit] = true
 	incoming_from(a, relation, touched, deleting, reach, seen)
+}
+
+@(private = "file")
+cascade_visit :: proc(relation: ^Relation, touched: []string, deleting, reach: bool) -> string {
+	b := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&b, "%p %v %v ", relation, deleting, reach)
+	key_list(&b, touched)
+	return strings.to_string(b)
+}
+
+// What a cascade's node is read as (see runs.odin): the walk from its table, which is visited.
+@(private)
+cascade_breaks :: proc(a: ^Analyzer, relation: ^Relation, touched: []string, deleting, reach: bool) {
+	visited := make(map[string]bool, allocator = context.temp_allocator)
+	visited[cascade_visit(relation, touched, deleting, reach)] = true
+	incoming_from(a, relation, touched, deleting, reach, &visited)
 }
 
 @(private = "file")

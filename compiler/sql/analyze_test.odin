@@ -5,6 +5,7 @@ import "core:fmt"
 import "core:slice"
 import "core:strings"
 import "core:testing"
+import "core:time"
 
 // What a server can't confirm, because Describe doesn't report it: how many rows, what can be NULL in a parameter,
 // and which constraints a statement can break. sql/real_server checks the rest against a real one.
@@ -1527,12 +1528,13 @@ create trigger xf after insert on x for each row execute function xf();
 	testing.expectf(t, len(got.errors) == 0, "%v", got.errors)
 }
 
-// Functions and triggers that call and write each other by many ways: each is followed once for what it is, where nothing below it came back
-// above it, so 40 functions each calling the next two take a few milliseconds and give the one check at the end. Where a call or a write keeps
-// coming back on itself, as 11 functions each calling the other ten do, or 20 tables whose triggers each write the next two, what's followed is
-// held to a budget, past which the statement can break anything. Each took minutes, or ran out of memory, when every way was followed.
+// Functions and triggers that call and write each other by many ways are each worked out once, and a group that calls or writes itself round
+// is worked out together, until nothing more comes of it: 40 functions each calling the next two give the one check at the end; 11, and 40,
+// functions each calling all the others and each writing a table of its own give every one of those tables' keys; and so do 20 tables whose
+// triggers each write the next two. A program of 400 statements on those takes what one does, about: each took a budget of 10,000 steps, and
+// 400 ran out of memory, when what a statement reached was walked for each.
 @(test)
-calls_and_writes_by_many_ways_are_bounded :: proc(t: ^testing.T) {
+calls_and_writes_by_many_ways_are_each_worked_out_once :: proc(t: ^testing.T) {
 	b := strings.builder_make()
 	strings.write_string(&b, "create table leaf (n int constraint leaf_n check (n > 0));\n")
 	for i := 39; i >= 0; i -= 1 {
@@ -1541,10 +1543,13 @@ calls_and_writes_by_many_ways_are_bounded :: proc(t: ^testing.T) {
 		for c in ([]int{i + 1, i + 2}) do if c < 40 do fmt.sbprintf(&b, "perform f%d(x); ", c)
 		strings.write_string(&b, "return 1; end $$;\n")
 	}
-	for i in 0 ..< 11 {
-		fmt.sbprintf(&b, "create function g%d(x int) returns int language plpgsql as $$ begin ", i)
-		for c in 0 ..< 11 do if c != i do fmt.sbprintf(&b, "perform g%d(x); ", c)
-		strings.write_string(&b, "return 1; end $$;\n")
+	for n in ([]int{11, 40}) {
+		for i in 0 ..< n do fmt.sbprintf(&b, "create table k%d_%d (id int constraint k%d_%d_key unique);\n", n, i, n, i)
+		for i in 0 ..< n {
+			fmt.sbprintf(&b, "create function g%d_%d(x int) returns int language plpgsql as $$ begin insert into k%d_%d (id) values (x); ", n, i, n, i)
+			for c in 0 ..< n do if c != i do fmt.sbprintf(&b, "perform g%d_%d(x); ", n, c)
+			strings.write_string(&b, "return 1; end $$;\n")
+		}
 	}
 	for k in 0 ..< 20 do fmt.sbprintf(&b, "create table w%d (id int constraint w%d_key unique);\n", k, k)
 	for k in 0 ..< 20 {
@@ -1554,15 +1559,22 @@ calls_and_writes_by_many_ways_are_bounded :: proc(t: ^testing.T) {
 	cat := load_builtin()
 	errors := apply_schema(cat, strings.to_string(b))
 	testing.expectf(t, len(errors) == 0, "%v", errors)
-	chain := analyze(cat, "select f0($1::int) as r")
-	testing.expectf(t, len(chain.violations) == 1 && chain.violations[0].name == "leaf_n" && len(chain.notes) == 0, "%v %v", chain.violations, chain.notes)
-	for query in ([]string{"select g0($1::int) as r", "insert into w0 (id) values ($1)"}) {
-		got := analyze(cat, query)
-		kinds: bit_set[Violation_Kind]
-		for v in got.violations do if v.name == "" do kinds += {v.kind}
-		testing.expectf(t, kinds == ~bit_set[Violation_Kind]{}, "%s: %v", query, got.violations)
-		testing.expectf(t, len(got.notes) == 1 && strings.contains(got.notes[0], "more than the compiler follows"), "%s: %v", query, got.notes)
+	expect_breaks(t, cat, "select f0($1::int) as r", {"Check:leaf_n"})
+	for n in ([]int{11, 40}) {
+		want := make([dynamic]string)
+		for i in 0 ..< n do append(&want, fmt.aprintf("Unique:k%d_%d_key", n, i))
+		expect_breaks(t, cat, fmt.tprintf("select g%d_0($1::int) as r", n), want[:])
 	}
+	ring := make([dynamic]string)
+	for k in 0 ..< 20 do append(&ring, fmt.aprintf("Unique:w%d_key", k))
+	expect_breaks(t, cat, "insert into w0 (id) values ($1)", ring[:])
+	start := time.now()
+	for i in 0 ..< 400 {
+		got := analyze(cat, fmt.tprintf("insert into w%d (id) values (%d)", i % 20, i))
+		testing.expectf(t, len(got.violations) == 20 && len(got.notes) == 0, "%d: %v %v", i, got.violations, got.notes)
+	}
+	took := time.since(start)
+	testing.expectf(t, took < 5 * time.Second, "400 statements took %v", took)
 }
 
 // What runs one statement or another's, by the violations each gives, sorted: an analyzer test's way of saying what a statement can break.
@@ -2057,4 +2069,103 @@ create function plain(x int) returns int language sql as $$ select x $$;
 	expect_breaks(t, cat, "select g7() as r", {"Check:dd_check", "Unique:a_v_key"})
 	expect_breaks(t, cat, "select plain(-1) as r", {})
 	expect_breaks(t, cat, "select (-1)::posint as r", {})
+}
+
+// What an `initially deferred` constraint trigger runs comes at `commit`, past a handler around the write that queued it, and so does what that
+// runs in turn, by a trigger that isn't deferred or by another that is, even where it's a write met again on its way.
+@(test)
+what_comes_at_commit_through_a_cycle_passes_a_handler :: proc(t: ^testing.T) {
+	cat := load_builtin()
+	errors := apply_schema(cat, `
+create table a (v int constraint a_v_key unique);
+create table b (x int);
+create function to_b() returns trigger language plpgsql as $$ begin insert into b values (new.v); return null; end $$;
+create constraint trigger a_def after insert on a deferrable initially deferred for each row execute function to_b();
+create function back_to_a() returns trigger language plpgsql as $$ begin insert into a (v) values (1); return null; end $$;
+create trigger b_ins after insert on b for each row execute function back_to_a();
+create function f() returns int language plpgsql as $$ begin begin insert into a (v) values (1); exception when unique_violation then null; end; return 1; end $$;
+create table t0 (id int, v int constraint t0_u unique);
+create table t1 (id int, v int constraint t1_u unique);
+create function tg0() returns trigger language plpgsql as $$ begin insert into t0 (v) values (new.v); return null; end $$;
+create constraint trigger tg0 after insert on t0 deferrable initially deferred for each row execute function tg0();
+create function tg1() returns trigger language plpgsql as $$ begin begin insert into t0 (v) values (new.v); exception when unique_violation then null; end; return null; end $$;
+create constraint trigger tg1 after insert on t1 deferrable initially deferred for each row execute function tg1();
+create function g() returns int language plpgsql as $$ begin begin insert into b values (1); exception when unique_violation then null; end; return 1; end $$;
+`)
+	testing.expectf(t, len(errors) == 0, "%v", errors)
+	expect_breaks(t, cat, "select f() as r", {"Unique:a_v_key"})
+	expect_breaks(t, cat, "insert into t1 (v) values ($1)", {"Unique:t1_u", "Unique:t0_u"})
+	// A write that isn't deferred, in a handler, met again through one that is: the handler takes out the first, not what comes at `commit`.
+	expect_breaks(t, cat, "select g() as r", {"Unique:a_v_key"})
+}
+
+// A statement's type is what it can break, whichever statements come before it in a program: each is typed here in one order, in the other,
+// and alone, against schemas with calls and writes that come back on themselves, handlers, `initially deferred` triggers, views and `on
+// conflict`. The second gave `insert into t1` a `t0_u` or not by which statements came first, when a write met again on its way was cut short.
+@(test)
+a_statements_type_doesnt_depend_on_what_came_before :: proc(t: ^testing.T) {
+	Case :: struct {
+		schema: string,
+		stmts:  []string,
+	}
+	cases := []Case {
+		{`
+create table t0 (id int, v int constraint t0_u unique);
+create table t1 (id int, v int constraint t1_u unique);
+create table t2 (id int, v int constraint t2_u unique);
+create table t3 (id int, v int constraint t3_u unique);
+create view v0 as select id, v from t0;
+create view v1 as select id, v from t1;
+create view v2 as select id, v from t2;
+create function f0(x int) returns int language plpgsql as $$ begin perform f1(x); begin insert into v2 (v) values (x); exception when unique_violation then null; end; return 1; end $$;
+create function f1(x int) returns int language plpgsql as $$ begin insert into v0 (v) values (x) on conflict do nothing; perform f2(x); return 1; end $$;
+create function f2(x int) returns int language plpgsql as $$ begin begin perform f0(x); exception when unique_violation then null; end; insert into t3 (v) values (x); return 1; end $$;
+create function tg0() returns trigger language plpgsql as $$ begin begin insert into t1 (v) values (new.v); exception when unique_violation then null; end; perform f2(new.v); return null; end $$;
+create constraint trigger tg0 after insert on t0 deferrable initially deferred for each row execute function tg0();
+create function tg1() returns trigger language plpgsql as $$ begin insert into v0 (v) values (new.v); return null; end $$;
+create trigger tg1 after insert on t1 for each row execute function tg1();
+create function tg2() returns trigger language plpgsql as $$ begin begin insert into t0 (v) values (new.v); exception when unique_violation then null; end; insert into t2 (v) values (new.v) on conflict (v) do nothing; return null; end $$;
+create constraint trigger tg2 after insert on t2 deferrable initially deferred for each row execute function tg2();
+create function tg3() returns trigger language plpgsql as $$ begin begin insert into v1 (v) values (new.v); exception when unique_violation then null; end; return null; end $$;
+create trigger tg3 after insert on t3 for each row execute function tg3();
+`, {"insert into t0 (v) values ($1)", "insert into t1 (v) values ($1)", "insert into t2 (v) values ($1)", "insert into t3 (v) values ($1)", "select f0($1::int) as r", "select f1($1::int) as r", "select f2($1::int) as r", "delete from t1", "update t2 set v = $1"}},
+		{`
+create table t0 (id int, v int constraint t0_u unique);
+create view v0 as select id, v from t0;
+create table t1 (id int, v int constraint t1_u unique);
+create view v1 as select id, v from t1;
+create table t2 (id int, v int constraint t2_u unique);
+create view v2 as select id, v from t2;
+create function f0(x int) returns int language plpgsql as $$ begin perform f1(x); return 1; end $$;
+create function f1(x int) returns int language plpgsql as $$ begin insert into t1 (v) values (x); insert into t0 (v) values (x); perform f1(x); return 1; end $$;
+create function tg0() returns trigger language plpgsql as $$ begin insert into t2 (v) values (new.v); return null; end $$;
+create constraint trigger tg0 after insert on t0 deferrable initially deferred for each row execute function tg0();
+create function tg1() returns trigger language plpgsql as $$ begin insert into t1 (v) values (new.v); begin perform f1(new.v); exception when unique_violation then null; end; insert into t1 (v) values (new.v); return null; end $$;
+create trigger tg1 after insert on t1 for each row execute function tg1();
+create function tg2() returns trigger language plpgsql as $$ begin perform f1(new.v); begin insert into t0 (v) values (new.v); exception when unique_violation then null; end; begin insert into t1 (v) values (new.v); exception when unique_violation then null; end; return null; end $$;
+create trigger tg2 after insert on t2 for each row execute function tg2();
+`, {"insert into t0 (v) values ($1)", "insert into t1 (v) values ($1)", "insert into t2 (v) values ($1)", "select f0($1::int) as r", "select f1($1::int) as r"}},
+	}
+	said :: proc(got: Analysis) -> string {
+		return fmt.aprintf("%v %v", got.violations, got.notes)
+	}
+	for c in cases {
+		forward := load_builtin()
+		errors := apply_schema(forward, c.schema)
+		testing.expectf(t, len(errors) == 0, "%v", errors)
+		backward := load_builtin()
+		errors = apply_schema(backward, c.schema)
+		first := make([]string, len(c.stmts))
+		for query, i in c.stmts do first[i] = said(analyze(forward, query))
+		for i := len(c.stmts) - 1; i >= 0; i -= 1 {
+			then := said(analyze(backward, c.stmts[i]))
+			testing.expectf(t, then == first[i], "%s: first %s, last %s", c.stmts[i], first[i], then)
+		}
+		for query, i in c.stmts {
+			alone := load_builtin()
+			errors = apply_schema(alone, c.schema)
+			got := said(analyze(alone, query))
+			testing.expectf(t, got == first[i], "%s: alone %s, in a program %s", query, got, first[i])
+		}
+	}
 }

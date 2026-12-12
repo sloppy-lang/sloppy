@@ -6,6 +6,7 @@ on every machine. sql/real_server/gen_catalog.py regenerates the built-in part f
 package sql
 
 import "core:encoding/json"
+import "core:mem"
 import "core:slice"
 import "core:strconv"
 import "core:strings"
@@ -368,7 +369,6 @@ Catalog :: struct {
 	// break through the foreign keys that refer to it and what their cascades change, which takes a walk of every table a cascade reaches.
 	incoming:      map[string][dynamic]Incoming_Key,
 	incoming_made: bool,
-	cascades:      map[string]Followed,
 	before_triggers: bool, // whether any table has had a `before` row trigger, so a program without one doesn't look
 	// Whether any table has a trigger or a rule, or calls a function the schema declares in a default, a check, an index or a policy, or its
 	// domain does: what effects.odin reads. A statement on a schema without any looks no further.
@@ -380,8 +380,13 @@ Catalog :: struct {
 	// which code that uses one runs as it would a function it names.
 	operators: map[string][dynamic]Declared_Call,
 	cast_functions: map[string][dynamic]Declared_Cast,
-	// What a write and what it runs can break, by what's written (see `follow_write`), worked out when first wanted and forgotten with the rest.
-	followed:  map[string]Followed,
+	// What a write, a call of a function and a cascade through foreign keys can break, by what each is (see runs.odin), worked out when first
+	// wanted and forgotten with the rest; in an arena of their own, with the violations they hold, each once, and how many each holds all told.
+	summary:            map[string]^Summary_Node,
+	summary_arena:      ^mem.Dynamic_Arena,
+	summary_violations: [dynamic]Violation,
+	summary_ids:        map[Violation]u32,
+	summary_held:       int,
 	// PostgreSQL: the names in each schema that a name it chooses mustn't take, by "schema.name", as it numbers one that would: what's in
 	// `pg_class` (tables, views, indexes, sequences, composite types) and every constraint's name, each counted, as a drop frees one. See names.odin.
 	relation_names:   map[string]int,
@@ -580,24 +585,14 @@ Incoming_Key :: struct {
 // and whether a function shadows a built-in one depend on the rest of the schema, as do its operators, casts and domains.
 forget_derived :: proc(cat: ^Catalog) {
 	forget_effects(cat)
-	if !cat.incoming_made && len(cat.cascades) == 0 && len(cat.followed) == 0 do return
+	if !cat.incoming_made && len(cat.summary) == 0 do return
 	for _, list in cat.incoming do delete(list)
 	clear(&cat.incoming)
 	cat.incoming_made = false
-	for key, each in cat.cascades {
-		delete(each.violations)
-		for text in each.notes do delete(text)
-		delete(each.notes)
-		delete(key)
-	}
-	clear(&cat.cascades)
-	for key, each in cat.followed {
-		delete(each.violations)
-		for text in each.notes do delete(text)
-		delete(each.notes)
-		delete(key)
-	}
-	clear(&cat.followed)
+	clear(&cat.summary)
+	if cat.summary_arena != nil do mem.dynamic_arena_free_all(cat.summary_arena)
+	// Their memory was the arena's.
+	cat.summary_violations, cat.summary_ids, cat.summary_held = nil, nil, 0
 }
 
 // What each function's code does, worked out again when next wanted.

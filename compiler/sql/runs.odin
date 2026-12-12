@@ -3,16 +3,21 @@ What runs when a statement writes rows, and what that can break: the triggers of
 declares that it, a default, a check, an index or a policy calls, followed through what each of those writes in turn. effects.odin says what each
 does; this works out, against the catalog, what each write can break, as a statement of its own on its table would.
 
-A write is followed for what it is: its table, its event, the columns it writes, which of them can be NULL, and what an `on conflict`
-covers; and a call for the function and whether what it raises is kept. One met again on its own way is where PostgreSQL would stop too, with
-"stack depth limit exceeded", so it adds nothing more. What one adds is kept for the next time it's met, unless something below it met a write
-or a call above it again, so that what was cut short there is more than it adds itself. Past 32 deep, or 10,000 writes and calls followed
-for a statement, the rest can break anything.
+What a write breaks is worked out once for the schema, for what the write is: its table, its event, the columns it writes, which of them can be
+NULL, and what an `on conflict` covers. So is what a call of a function breaks, and what a delete or an update breaks through the foreign keys
+that refer to its table. Each of those is a node. Reading one, once, gives what it breaks itself and the nodes it goes on to, each through the
+handlers and the `initially deferred` triggers on the way there, which take out what they catch and mark what comes at `commit` as kept. A
+group of nodes that go on to each other, as functions that call each other do, is settled together, until nothing more comes of going round
+it: what any way through it can break, however many times round (PostgreSQL stops a way that's too deep, which then breaks nothing more). So
+a node is the same whichever statement asks first, and a statement costs what the nodes it reaches cost the first time, and then what it
+writes itself. Past 100,000 nodes for a schema, or 20,000,000 violations held by them all told, one worked out after that can break anything.
 */
 package sql
 
+import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
+import "core:mem"
 import "core:slice"
 import "core:strings"
 
@@ -32,9 +37,86 @@ Fired :: struct {
 	table:   ^Relation, // the table whose row it runs for: a partition's, for a partitioned table's row trigger
 }
 
-Followed :: struct {
-	violations: []Violation,
-	notes:      []string,
+// What one write, call or cascade breaks (see the top of this file).
+Summary_Node :: struct {
+	what:     Node_Kind,
+	// What it is: a write's table and what's written, a call's function, a cascade's table and what's changed in it.
+	relation: ^Relation,
+	write:    Effect_Write,
+	columns, nulls, covered, conflict_nulls: []string,
+	fn:       ^Func,
+	deleting, reach: bool,
+	// What reading it gives: what it breaks itself, what it says for hover, and the nodes it goes on to.
+	own:      []u32,
+	said:     [dynamic]string,
+	edges:    [dynamic]Summary_Edge,
+	// What it breaks and says, all told, once it's settled. Violations are by where they are in the catalog's `summary_violations`.
+	value:    []u32,
+	notes:    [dynamic]string,
+	state:    Node_State,
+	index, low: int, // where it was met in working out the group it's in
+}
+
+Node_Kind :: enum u8 {
+	Write,
+	Call,
+	Cascade,
+}
+
+Node_State :: enum u8 {
+	New,
+	Open,
+	Settled,
+}
+
+// A node another goes on to, and what the handlers and deferred triggers on the way do to what it breaks.
+Summary_Edge :: struct {
+	to:   ^Summary_Node,
+	pass: Pass,
+}
+
+// What a handler and a deferred trigger do to what's broken inside them: take out what `catch` catches of what isn't kept, and mark the rest
+// kept if `kept`. Several, one inside another, are one of these too.
+Pass :: struct {
+	catch: Catch,
+	kept:  bool,
+}
+
+// What a violation is after a pass: taken out, marked kept, or as it was.
+@(private = "file")
+pass_through :: proc(cat: ^Catalog, pass: Pass, id: u32) -> (u32, bool) {
+	v := cat.summary_violations[id]
+	if v.kind in pass.catch && !v.kept do return 0, false
+	if !pass.kept || v.kept do return id, true
+	v.kept = true
+	return violation_id(cat, v), true
+}
+
+// Where a violation is in `summary_violations`, put there, with its names in the summary's arena, if it isn't yet.
+@(private = "file")
+violation_id :: proc(cat: ^Catalog, v: Violation) -> u32 {
+	if id, ok := cat.summary_ids[v]; ok do return id
+	alloc := summary_allocator(cat)
+	if cat.summary_violations == nil {
+		cat.summary_violations = make([dynamic]Violation, alloc)
+		cat.summary_ids = make(map[Violation]u32, alloc)
+	}
+	kept := Violation{v.kind, strings.clone(v.name, alloc), strings.clone(v.relation, alloc), v.kept}
+	id := u32(len(cat.summary_violations))
+	append(&cat.summary_violations, kept)
+	cat.summary_ids[kept] = id
+	return id
+}
+
+@(private = "file")
+SUMMARY_NODES :: 100_000
+@(private = "file")
+SUMMARY_HELD :: 20_000_000
+
+// Whether this is the statement's own, not a node being read: where what's allocated for it is freed when it's done.
+@(private = "file")
+at_statement :: proc(a: ^Analyzer) -> bool {
+	return a.reading == nil && a.sink == nil
 }
 
 // What runs when a statement writes rows of `relation` for `event`, having written `touched`, with `covered` handled by an `on conflict`, and with
@@ -43,6 +125,7 @@ Followed :: struct {
 @(private)
 runs_on :: proc(a: ^Analyzer, relation: ^Relation, event: u8, touched: []string, covered: []string, reach: bool) {
 	if !a.cat.runs_code do return
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD(ignore = !at_statement(a))
 	set_all, null_all := false, false
 	sets := make([dynamic]string, context.temp_allocator)
 	nulls := make([dynamic]string, context.temp_allocator)
@@ -200,27 +283,31 @@ apply_effects :: proc(a: ^Analyzer, e: ^Effects, fire: Fire, who: string) {
 	for c in e.calls do follow_call(a, c.schema, c.name, c.catch, fire.kept)
 }
 
-// Where what's broken goes while a handler's catch is taken out of it, or while it's marked as kept.
+// Where what's broken goes while a handler's catch is taken out of it, or while it's marked as kept. A node met inside one is gone on to
+// through it, and through those around it, as one `Pass`.
 @(private = "file")
 Sink :: struct {
 	outer: ^[dynamic]Violation,
 	own:   ^[dynamic]Violation,
+	pass:  Pass,
 }
 
 @(private = "file")
 open_sink :: proc(a: ^Analyzer, catch: Catch, kept: bool) -> Sink {
-	if catch == {} && !kept do return Sink{a.sink, nil}
+	if catch == {} && !kept do return Sink{a.sink, nil, a.pass}
 	own := new([dynamic]Violation, context.temp_allocator)
 	own^ = make([dynamic]Violation, context.temp_allocator)
-	outer := a.sink
+	s := Sink{a.sink, own, a.pass}
 	a.sink = own
-	return Sink{outer, own}
+	// What this one doesn't take out and doesn't mark goes on to the one around it.
+	a.pass = Pass{catch + (kept ? {} : a.pass.catch), kept || a.pass.kept}
+	return s
 }
 
 @(private = "file")
 close_sink :: proc(a: ^Analyzer, s: Sink, catch: Catch, kept: bool) {
 	if s.own == nil do return
-	a.sink = s.outer
+	a.sink, a.pass = s.outer, s.pass
 	for v in s.own {
 		if v.kind in catch && !v.kept do continue
 		each := v
@@ -238,51 +325,11 @@ unknown :: proc(a: ^Analyzer, why: string) {
 
 @(private = "file")
 note :: proc(a: ^Analyzer, text: string) {
-	if a.note_sink != nil && !slice.contains(a.note_sink[:], text) do append(a.note_sink, strings.clone(text))
-	if !slice.contains(a.notes[:], text) do append(&a.notes, strings.clone(text))
-}
-
-// What's added below one write, call or cascade, recorded to be added where it's met and kept for the next time (see the top of this file).
-@(private)
-Follow_Frame :: struct {
-	sink:     ^[dynamic]Violation,
-	notes:    ^[dynamic]string,
-	low:      int,
-	recorded: ^[dynamic]Violation,
-	said:     ^[dynamic]string,
-}
-
-@(private)
-open_frame :: proc(a: ^Analyzer) -> Follow_Frame {
-	f := Follow_Frame{sink = a.sink, notes = a.note_sink, low = a.low}
-	f.recorded = new([dynamic]Violation, context.temp_allocator)
-	f.recorded^ = make([dynamic]Violation)
-	f.said = new([dynamic]string, context.temp_allocator)
-	f.said^ = make([dynamic]string)
-	a.sink, a.note_sink, a.low = f.recorded, f.said, max(int)
-	return f
-}
-
-// `depth` is where on `path` what's being followed is: what's below it that met something above it again is cut short.
-@(private)
-close_frame :: proc(a: ^Analyzer, f: Follow_Frame, memo: ^map[string]Followed, key: string, depth: int) {
-	mine := a.low
-	a.sink, a.note_sink, a.low = f.sink, f.notes, min(f.low, mine)
-	done := Followed{f.recorded[:], f.said[:]}
-	replay(a, done)
-	if mine >= depth && key not_in memo {
-		memo[strings.clone(key)] = done
-	} else {
-		delete(done.violations)
-		for text in done.notes do delete(text)
-		delete(done.notes)
+	if a.note_sink != nil {
+		if !slice.contains(a.note_sink[:], text) do append(a.note_sink, strings.clone(text, a.note_sink.allocator))
+		return
 	}
-}
-
-@(private)
-replay :: proc(a: ^Analyzer, known: Followed) {
-	for v in known.violations do add_violation_of(a, v)
-	for text in known.notes do note(a, text)
+	if !slice.contains(a.notes[:], text) do append(&a.notes, strings.clone(text))
 }
 
 // Parts of a key, each with its length before it, so that no two different writes have the same one, whatever their names hold: `"x,y"` is
@@ -298,23 +345,257 @@ key_list :: proc(b: ^strings.Builder, list: []string) {
 	for each in list do key_text(b, each)
 }
 
-// Whether this write or call is on its own way already.
+// The node of this key, made if it's new.
 @(private = "file")
-met_again :: proc(a: ^Analyzer, key: string) -> bool {
-	for each, i in a.path do if each == key {
-		a.low = min(a.low, i)
-		return true
-	}
-	return false
+summary_node :: proc(a: ^Analyzer, key: string) -> (n: ^Summary_Node, made: bool) {
+	if found, ok := a.cat.summary[key]; ok do return found, false
+	alloc := summary_allocator(a.cat)
+	n = new(Summary_Node, alloc)
+	n.said, n.edges, n.notes = make([dynamic]string, alloc), make([dynamic]Summary_Edge, alloc), make([dynamic]string, alloc)
+	a.cat.summary[strings.clone(key, alloc)] = n
+	return n, true
 }
 
-// Whether as much has been followed as will be, in which case the rest can break anything, and nothing above it is kept.
 @(private = "file")
-past_limit :: proc(a: ^Analyzer, why: string) -> bool {
-	if a.followed < 10_000 && len(a.path) < 32 do return false
-	unknown(a, why)
-	a.low = -1
-	return true
+summary_allocator :: proc(cat: ^Catalog) -> mem.Allocator {
+	if cat.summary_arena == nil {
+		cat.summary_arena = new(mem.Dynamic_Arena)
+		mem.dynamic_arena_init(cat.summary_arena)
+	}
+	return mem.dynamic_arena_allocator(cat.summary_arena)
+}
+
+@(private = "file")
+clone_list :: proc(list: []string, alloc: mem.Allocator) -> []string {
+	out := make([]string, len(list), alloc)
+	for each, i in list do out[i] = strings.clone(each, alloc)
+	return out
+}
+
+// Going on to a node: from one being read, it's where that one goes on to; from the statement, it's worked out if it isn't yet, and what it
+// breaks and says is added.
+@(private = "file")
+reach_node :: proc(a: ^Analyzer, n: ^Summary_Node) {
+	if a.reading != nil {
+		append(&a.reading.edges, Summary_Edge{n, a.pass})
+		return
+	}
+	if n.state != .Settled do work_out(a, n)
+	for id in n.value do add_violation_of(a, a.cat.summary_violations[id])
+	for text in n.notes do note(a, text)
+}
+
+// What a node breaks itself, and the nodes it goes on to, read once.
+@(private = "file")
+read_node :: proc(a: ^Analyzer, n: ^Summary_Node) {
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+	own := make([dynamic]Violation, context.temp_allocator)
+	sink, said, pass := a.sink, a.note_sink, a.pass
+	a.sink, a.note_sink, a.pass, a.reading = &own, &n.said, {}, n
+	defer {
+		a.sink, a.note_sink, a.pass, a.reading = sink, said, pass, nil
+	}
+	if len(a.cat.summary) > SUMMARY_NODES || a.cat.summary_held > SUMMARY_HELD {
+		unknown(a, PAST_BOUND)
+	} else {
+		switch n.what {
+		case .Write: write_breaks(a, n.relation, n.write, n.columns, n.nulls, n.covered, n.conflict_nulls)
+		case .Call: apply_effects(a, function_effects(a.cat, n.fn), Fire{}, fmt.tprintf("`%s`", n.fn.name))
+		case .Cascade: cascade_breaks(a, n.relation, n.columns, n.deleting, n.reach)
+		}
+	}
+	// Its names, which can be the statement's, are the summary's from here.
+	n.own = make([]u32, len(own), summary_allocator(a.cat))
+	for v, i in own do n.own[i] = violation_id(a.cat, v)
+}
+
+@(private = "file")
+PAST_BOUND :: "what it runs, and what that runs in turn, is more than the compiler follows"
+
+// Each node `root` reaches that isn't settled yet is read, and each group of them that go on to each other is settled, the groups below
+// first, as they're found: Tarjan's way of finding them, with a stack of its own rather than the call stack.
+@(private = "file")
+work_out :: proc(a: ^Analyzer, root: ^Summary_Node) {
+	Visit :: struct {
+		n:    ^Summary_Node,
+		next: int,
+	}
+	visits := make([dynamic]Visit)
+	stack := make([dynamic]^Summary_Node)
+	defer {
+		delete(visits)
+		delete(stack)
+	}
+	count := 0
+	open :: proc(a: ^Analyzer, n: ^Summary_Node, visits: ^[dynamic]Visit, stack: ^[dynamic]^Summary_Node, count: ^int) {
+		n.index, n.low, n.state = count^, count^, .Open
+		count^ += 1
+		append(stack, n)
+		read_node(a, n)
+		append(visits, Visit{n, 0})
+	}
+	open(a, root, &visits, &stack, &count)
+	for len(visits) > 0 {
+		top := &visits[len(visits) - 1]
+		n := top.n
+		if top.next < len(n.edges) {
+			to := n.edges[top.next].to
+			top.next += 1
+			switch to.state {
+			case .New: open(a, to, &visits, &stack, &count)
+			case .Open: n.low = min(n.low, to.index)
+			case .Settled:
+			}
+			continue
+		}
+		pop(&visits)
+		if len(visits) > 0 {
+			above := visits[len(visits) - 1].n
+			above.low = min(above.low, n.low)
+		}
+		if n.low != n.index do continue
+		first := len(stack) - 1
+		for stack[first] != n do first -= 1
+		settle(a, stack[first:])
+		for m in stack[first:] do m.state = .Settled
+		resize(&stack, first)
+	}
+}
+
+// What each node of a group breaks: what it breaks itself, then what the nodes outside the group it goes on to do, in the order it goes on
+// to them; then, until nothing more comes of it, what the nodes of the group give those that go on to them, in an order of their own (by kind,
+// name, table and whether it's kept), as which of the group is met first depends on where a statement came in. Each node of a group goes on to
+// every other, so each says what any of them does. Past what the summary holds (see the top of this file), each can break anything.
+@(private = "file")
+settle :: proc(a: ^Analyzer, group: []^Summary_Node) {
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+	t := context.temp_allocator
+	cat := a.cat
+	Member :: struct {
+		list: [dynamic]u32,
+		bits: [dynamic]u64, // which are in `list`
+	}
+	add :: proc(m: ^Member, id: u32) -> bool {
+		word, bit := int(id / 64), u64(1) << (id % 64)
+		if word >= len(m.bits) do resize(&m.bits, word + 1)
+		if m.bits[word] & bit != 0 do return false
+		m.bits[word] |= bit
+		append(&m.list, id)
+		return true
+	}
+	say :: proc(n: ^Summary_Node, text: string) {
+		if !slice.contains(n.notes[:], text) do append(&n.notes, text)
+	}
+	members := make([]Member, len(group), t)
+	place := make(map[^Summary_Node]int, allocator = t)
+	for n, i in group {
+		place[n] = i
+		members[i] = Member{make([dynamic]u32, t), make([dynamic]u64, t)}
+	}
+	room := SUMMARY_HELD - cat.summary_held
+	held := 0
+	round := len(group) > 1
+	outside: for n, i in group {
+		for id in n.own do if add(&members[i], id) do held += 1
+		for text in n.said do say(n, text)
+		for e in n.edges {
+			if e.to in place {
+				round = true
+				continue
+			}
+			for id in e.to.value {
+				passed, ok := pass_through(cat, e.pass, id)
+				if ok && add(&members[i], passed) do held += 1
+			}
+			for text in e.to.notes do say(n, text)
+			if held > room do break outside
+		}
+	}
+	if round && held <= room {
+		Into :: struct {
+			from: int,
+			pass: Pass,
+		}
+		into := make([][dynamic]Into, len(group), t)
+		for n, i in group do for e in n.edges do if j, ok := place[e.to]; ok do append(&into[j], Into{i, e.pass})
+		own := make([]int, len(group), t)
+		given := make([]int, len(group), t)
+		waiting := make([dynamic]int, t)
+		queued := make([]bool, len(group), t)
+		for _, i in group {
+			own[i] = len(members[i].list)
+			append(&waiting, i)
+			queued[i] = true
+		}
+		rounds: for len(waiting) > 0 {
+			j := pop(&waiting)
+			queued[j] = false
+			for ; given[j] < len(members[j].list); given[j] += 1 {
+				id := members[j].list[given[j]]
+				for each in into[j] {
+					passed, ok := pass_through(cat, each.pass, id)
+					if !ok || !add(&members[each.from], passed) do continue
+					held += 1
+					if held > room do break rounds
+					if !queued[each.from] {
+						append(&waiting, each.from)
+						queued[each.from] = true
+					}
+				}
+			}
+		}
+		if held <= room {
+			// What the group gives each, in the order of the group's own: all it gives, put in order once, and of those, each one's that
+			// aren't its own.
+			all := Member{make([dynamic]u32, t), make([dynamic]u64, t)}
+			for m, i in members do for id in m.list[own[i]:] do add(&all, id)
+			before :: proc(x, y: Violation) -> bool {
+				if x.kind != y.kind do return x.kind < y.kind
+				if x.name != y.name do return x.name < y.name
+				if x.relation != y.relation do return x.relation < y.relation
+				return !x.kept && y.kept
+			}
+			context.user_ptr = cat
+			slice.sort_by(all.list[:], proc(x, y: u32) -> bool {
+				cat := (^Catalog)(context.user_ptr)
+				return before(cat.summary_violations[x], cat.summary_violations[y])
+			})
+			has :: proc(bits: []u64, id: u32) -> bool {
+				word := int(id / 64)
+				return word < len(bits) && bits[word] & (u64(1) << (id % 64)) != 0
+			}
+			mine := make([]u64, len(all.bits), t)
+			for &m, i in members {
+				for id in m.list[:own[i]] do if int(id / 64) < len(mine) do mine[id / 64] |= u64(1) << (id % 64)
+				next := own[i]
+				for id in all.list do if has(m.bits[:], id) && !has(mine, id) {
+					m.list[next] = id
+					next += 1
+				}
+				for id in m.list[:own[i]] do if int(id / 64) < len(mine) do mine[id / 64] &~= u64(1) << (id % 64)
+			}
+			said := make([dynamic]string, t)
+			for n in group do for text in n.notes do if !slice.contains(said[:], text) do append(&said, text)
+			slice.sort(said[:])
+			for n in group do for text in said do say(n, text)
+		}
+	}
+	alloc := summary_allocator(cat)
+	if held > room {
+		// More than the summary holds: each can break anything, as code that can't be read can.
+		past := make([dynamic]u32, t)
+		for kind in Violation_Kind do append(&past, violation_id(cat, Violation{kind = kind, kept = true}))
+		for n in group {
+			n.value = slice.clone(past[:], alloc)
+			say(n, PAST_BOUND)
+		}
+		cat.summary_held = SUMMARY_HELD + 1
+		return
+	}
+	for n, i in group {
+		n.value = slice.clone(members[i].list[:], alloc)
+		cat.summary_held += len(n.value) + len(n.notes)
+	}
 }
 
 // A table a function names, through its `set search_path` if it has one, or as a statement would.
@@ -342,44 +623,63 @@ follow_effect_write :: proc(a: ^Analyzer, e: ^Effects, w: Effect_Write, fire: Fi
 	for column, i in columns do if i >= len(w.values) || !not_null_in(w.values[i], fire) do append(&nulls, column)
 	conflict_nulls := make([dynamic]string, context.temp_allocator)
 	for column, i in w.conflict_set do if i >= len(w.conflict_values) || !not_null_in(w.conflict_values[i], fire) do append(&conflict_nulls, column)
-	follow_write(a, relation, w, columns, nulls[:], conflict_nulls[:], fire.kept)
+	follow_write(a, relation, w, columns, nulls[:], conflict_nulls[:])
 }
 
-// What one write can break, worked out once for what it is (see the top of this file). Whether what it breaks is `kept` doesn't change that,
-// but one that's kept isn't the same write met again as one that isn't: what it breaks comes at `commit`, past a handler the first is in.
+// What one write can break, worked out once for what it is (see the top of this file): its node.
 @(private = "file")
-follow_write :: proc(a: ^Analyzer, relation: ^Relation, w: Effect_Write, columns, nulls, conflict_nulls: []string, kept: bool) {
+follow_write :: proc(a: ^Analyzer, relation: ^Relation, w: Effect_Write, columns, nulls, conflict_nulls: []string) {
 	covered := conflict_covered(a, relation, w)
 	b := strings.builder_make(context.temp_allocator)
-	fmt.sbprintf(&b, "%d %v %v %v %v %v %v ", w.event, w.only, w.replace, w.cascade, w.conflict_update, kept, w.conflict)
-	for part in ([]string{relation.schema, relation.name, w.conflict_constraint}) do key_text(&b, part)
+	fmt.sbprintf(&b, "write %p %d %v %v %v %v %v ", relation, w.event, w.only, w.replace, w.cascade, w.conflict_update, w.conflict)
+	key_text(&b, w.conflict_constraint)
 	// A view's `on conflict` covers nothing of its own, and what it covers is worked out on the table it writes, so it's in the key as it's written.
 	for list in ([][]string{columns, nulls, covered, w.conflict_set, conflict_nulls, w.conflict_columns}) do key_list(&b, list)
-	key := strings.to_string(b)
-	if met_again(a, key) do return
-	if known, ok := a.cat.followed[key]; ok {
-		replay(a, known)
-		return
+	n, made := summary_node(a, strings.to_string(b))
+	if made {
+		alloc := summary_allocator(a.cat)
+		n.what, n.relation = .Write, relation
+		n.write = Effect_Write {
+			event               = w.event,
+			only                = w.only,
+			conflict            = w.conflict,
+			conflict_columns    = clone_list(w.conflict_columns, alloc),
+			conflict_constraint = strings.clone(w.conflict_constraint, alloc),
+			conflict_update     = w.conflict_update,
+			conflict_set        = clone_list(w.conflict_set, alloc),
+			replace             = w.replace,
+			cascade             = w.cascade,
+		}
+		n.columns, n.nulls, n.covered, n.conflict_nulls = clone_list(columns, alloc), clone_list(nulls, alloc), clone_list(covered, alloc), clone_list(conflict_nulls, alloc)
 	}
-	if past_limit(a, "what it writes, and what that runs in turn, is more than the compiler follows") do return
-	a.followed += 1
-	depth := len(a.path)
-	append(&a.path, key)
-	frame := open_frame(a)
-	write_breaks(a, relation, w, columns, nulls, covered, conflict_nulls, kept)
-	pop(&a.path)
-	close_frame(a, frame, &a.cat.followed, key, depth)
+	reach_node(a, n)
+}
+
+// What a delete or an update of a table breaks through the foreign keys that refer to it, worked out once for the table and what's changed:
+// its node, read with `cascade_breaks`.
+@(private)
+follow_cascade :: proc(a: ^Analyzer, relation: ^Relation, touched: []string, deleting, reach: bool) {
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD(ignore = !at_statement(a))
+	b := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&b, "cascade %p %v %v ", relation, deleting, reach)
+	key_list(&b, touched)
+	n, made := summary_node(a, strings.to_string(b))
+	if made {
+		n.what, n.relation, n.deleting, n.reach = .Cascade, relation, deleting, reach
+		n.columns = clone_list(touched, summary_allocator(a.cat))
+	}
+	reach_node(a, n)
 }
 
 @(private = "file")
-write_breaks :: proc(a: ^Analyzer, relation: ^Relation, w: Effect_Write, columns, nulls, covered, conflict_nulls: []string, kept: bool) {
+write_breaks :: proc(a: ^Analyzer, relation: ^Relation, w: Effect_Write, columns, nulls, covered, conflict_nulls: []string) {
 	reach := !w.only
 	not_null :: proc(a: ^Analyzer, relation: ^Relation, name: string, below: bool) {
 		column := find_column(relation, name)
 		if column != nil && (column.not_null || below && not_null_below(relation, name)) do add_violation(a, .Not_Null, name, relation)
 	}
 	if relation.kind == 'v' {
-		view_write(a, relation, w, columns, nulls, conflict_nulls, kept)
+		view_write(a, relation, w, columns, nulls, conflict_nulls)
 		return
 	}
 	// SQLite's `replace`, and a table whose own constraint says `on conflict replace`, delete the row in the way, which runs its delete triggers.
@@ -421,7 +721,7 @@ write_breaks :: proc(a: ^Analyzer, relation: ^Relation, w: Effect_Write, columns
 // PostgreSQL writes a view that reads one table or view into that, its columns as they are there. A view it can't write that way refuses the
 // write, which is no violation; nor is a row its `with check option` refuses.
 @(private = "file")
-view_write :: proc(a: ^Analyzer, view: ^Relation, w: Effect_Write, columns, nulls, conflict_nulls: []string, kept: bool) {
+view_write :: proc(a: ^Analyzer, view: ^Relation, w: Effect_Write, columns, nulls, conflict_nulls: []string) {
 	if w.event == TRIGGER_TRUNCATE do return
 	runs_on(a, view, w.event, columns, nil, false)
 	for t in view.triggers do if t.timing == .Instead && t.events & w.event != 0 do return
@@ -444,7 +744,7 @@ view_write :: proc(a: ^Analyzer, view: ^Relation, w: Effect_Write, columns, null
 	inner.conflict_set, inner.conflict_columns = mapped(view, through, w.conflict_set), mapped(view, through, w.conflict_columns)
 	// A target that isn't all columns of the base can't cover anything there.
 	if len(inner.conflict_columns) != len(w.conflict_columns) do inner.conflict = false
-	follow_write(a, base, inner, mapped(view, through, columns), mapped(view, through, nulls), mapped(view, through, conflict_nulls), kept)
+	follow_write(a, base, inner, mapped(view, through, columns), mapped(view, through, nulls), mapped(view, through, conflict_nulls))
 }
 
 // What code that runs writing a column of a domain can break: the domain's checks, and those of the domains it's over, as a cast to it can; and
@@ -498,6 +798,7 @@ truncate_runs :: proc(a: ^Analyzer, relation: ^Relation, reach, cascade: bool) {
 @(private)
 analyze_truncate :: proc(a: ^Analyzer, body: json.Value) {
 	if !a.cat.runs_code do return
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 	cascade := text_of(body, "behavior") == "DROP_CASCADE"
 	for item in as_list(field(body, "relations")) {
 		_, range := node(item)
@@ -507,8 +808,8 @@ analyze_truncate :: proc(a: ^Analyzer, body: json.Value) {
 	}
 }
 
-// A function the schema declares, called by name from a statement, a trigger, a default or another function: what it does, followed once on
-// each way to it. One that's neither declared nor built in, as an extension's, can do anything.
+// A function the schema declares, called by name from a statement, a trigger, a default or another function: what it does, through a handler
+// around the call and whether it's kept. One that's neither declared nor built in, as an extension's, can do anything.
 @(private = "file")
 follow_call :: proc(a: ^Analyzer, schema, name: string, catch: Catch, kept: bool) {
 	if a.cat.dialect != .Postgres do return
@@ -525,7 +826,7 @@ follow_call :: proc(a: ^Analyzer, schema, name: string, catch: Catch, kept: bool
 				parts := a.cat.funcs[part.name] // ranging over the lookup itself crashes when the key is missing
 				for each in parts do if each.user && each.declared != nil && (part.schema == "" || each.declared.schema == part.schema) {
 					outer := open_sink(a, catch, kept)
-					call_function(a, each, kept)
+					call_function(a, each)
 					close_sink(a, outer, catch, kept)
 				}
 			}
@@ -533,33 +834,23 @@ follow_call :: proc(a: ^Analyzer, schema, name: string, catch: Catch, kept: bool
 		}
 		if schema != "" && schema != "pg_catalog" && fn.declared.schema != schema do continue
 		outer := open_sink(a, catch, kept)
-		call_function(a, fn, kept)
+		call_function(a, fn)
 		close_sink(a, outer, catch, kept)
 	}
 }
 
-// What a call of one function adds, before what a handler around the call catches is taken out.
+// What a call of one function breaks, before what a handler around the call catches is taken out: its node.
 @(private = "file")
-call_function :: proc(a: ^Analyzer, fn: ^Func, kept: bool) {
-	key := fmt.tprintf("call %p %v", fn, kept)
-	if met_again(a, key) do return
-	if known, ok := a.cat.followed[key]; ok {
-		replay(a, known)
-		return
-	}
-	if past_limit(a, "what it calls, and what that calls in turn, is more than the compiler follows") do return
-	a.followed += 1
-	depth := len(a.path)
-	append(&a.path, key)
-	frame := open_frame(a)
-	apply_effects(a, function_effects(a.cat, fn), Fire{kept = kept}, fmt.tprintf("`%s`", fn.name))
-	pop(&a.path)
-	close_frame(a, frame, &a.cat.followed, key, depth)
+call_function :: proc(a: ^Analyzer, fn: ^Func) {
+	n, made := summary_node(a, fmt.tprintf("call %p", fn))
+	if made do n.what, n.fn = .Call, fn
+	reach_node(a, n)
 }
 
 // The functions the schema declares that a statement calls, and that the views it reads do.
 @(private)
 follow_declared_calls :: proc(a: ^Analyzer, stmt: json.Value) {
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 	calls := make([dynamic]string, context.temp_allocator)
 	collect_calls(a.cat, stmt, &calls, 0)
 	for name in calls {
