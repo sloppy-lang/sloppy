@@ -436,8 +436,8 @@ view_write :: proc(a: ^Analyzer, view: ^Relation, w: Effect_Write, columns, null
 	for rule in view.rules do if rule.instead && rule.event & w.event != 0 do return
 	through := view.writes_through
 	if a.cat.dialect != .Postgres || through == nil do return
-	base := find_relation(a.cat, through.schema, through.name)
-	if base == nil || base.kind != 'r' && base.kind != 'v' do return
+	base := through.relation
+	if base.kind != 'r' && base.kind != 'v' do return
 	// Each of the view's columns as the base's. One that's no column of it is refused if it's given a value, and left out here, as it may
 	// not be: an insert without its columns names them all, but gives only as many as it has values for.
 	mapped :: proc(view: ^Relation, through: ^View_Base, names: []string) -> []string {

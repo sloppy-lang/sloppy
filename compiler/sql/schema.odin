@@ -1098,7 +1098,7 @@ view_base :: proc(cat: ^Catalog, query: json.Value) -> ^View_Base {
 		names := names_of(field(ref, "fields"))
 		append(&columns, len(names) > 0 ? names[len(names) - 1] : "")
 	}
-	return new_clone(View_Base{base.schema, base.name, columns[:]})
+	return new_clone(View_Base{base, columns[:]})
 }
 
 @(private = "file")
@@ -1521,6 +1521,10 @@ rename :: proc(cat: ^Catalog, body: json.Value, errors: ^[dynamic]Error) {
 				if name == old_name do name = new_name
 			}
 		}
+		// And a view's column that's this one.
+		for _, view in cat.relations do if view.writes_through != nil && view.writes_through.relation == r {
+			for &name in view.writes_through.columns do if name == old_name do name = new_name
+		}
 		// And a foreign key in another table that refers to the column.
 		key := rel_key(r.schema, r.name)
 		for _, other in cat.relations {
@@ -1686,6 +1690,8 @@ drop_relation :: proc(cat: ^Catalog, r: ^Relation) {
 		for i := len(other.children) - 1; i >= 0; i -= 1 do if other.children[i] == r do ordered_remove(&other.children, i)
 		for i := len(other.parents) - 1; i >= 0; i -= 1 do if other.parents[i] == r do ordered_remove(&other.parents, i)
 	}
+	// A view of it went with it, by `cascade`, as one can't be dropped otherwise.
+	for _, other in cat.relations do if other.writes_through != nil && other.writes_through.relation == r do other.writes_through = nil
 	for _, other in cat.relations {
 		for i := len(other.foreign_keys) - 1; i >= 0; i -= 1 {
 			if other.foreign_keys[i].target != key do continue

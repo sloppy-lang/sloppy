@@ -1936,3 +1936,36 @@ create table c (x int constraint c_x_fkey references t (x));
 	expect_breaks(t, cat, `update t set "x,y" = $1`, {})
 	expect_breaks(t, cat, "update t set x = $1, y = $2", {"Unique:t_x_key", "Foreign_Key:c_x_fkey"})
 }
+
+// A view is bound to what it reads, as PostgreSQL binds it: renamed, moved to another schema, or with another table made with its old name, a
+// write into the view still goes on to it, and a column of it renamed is still the view's column.
+@(test)
+a_view_is_bound_to_what_it_reads :: proc(t: ^testing.T) {
+	cat := load_builtin()
+	errors := apply_schema(cat, `
+create schema other;
+create table a1 (id int, v int constraint a1_v_key unique);
+create view av1 as select id, v from a1;
+alter table a1 rename to a1b;
+create table a2 (id int, v int);
+create view av2 as select id, v from a2;
+alter table a2 rename column v to w;
+alter table a2 add constraint a2_w_key unique (w);
+create table a3 (id int, v int constraint a3_v_key unique);
+create view av3 as select id, v from a3;
+alter table a3 rename to a3_old;
+create table a3 (id int, v int);
+create table a4 (id int, v int constraint a4_v_key unique);
+create view av4 as select id, v from a4;
+alter table a4 set schema other;
+create function g1() returns int language plpgsql as $$ begin insert into av1 (id, v) values (2, 1); return 1; end $$;
+create function g2() returns int language plpgsql as $$ begin insert into av2 (id, v) values (2, 1); return 1; end $$;
+create function g3() returns int language plpgsql as $$ begin insert into av3 (id, v) values (2, 1); return 1; end $$;
+create function g4() returns int language plpgsql as $$ begin insert into av4 (id, v) values (2, 1); return 1; end $$;
+`)
+	testing.expectf(t, len(errors) == 0, "%v", errors)
+	expect_breaks(t, cat, "select g1() as r", {"Unique:a1_v_key"})
+	expect_breaks(t, cat, "select g2() as r", {"Unique:a2_w_key"})
+	expect_breaks(t, cat, "select g3() as r", {"Unique:a3_v_key"})
+	expect_breaks(t, cat, "select g4() as r", {"Unique:a4_v_key"})
+}
