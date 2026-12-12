@@ -18,7 +18,6 @@
 
 extern "sl_binary.h" checked {
   fn sl_binary_crc(data: Bytes, soFar: int, castagnoli: bool): int
-  fn sl_binary_adler(data: Bytes, soFar: int): int
 }
 
 // Keep the same display as the old opaque handle, including inside a Writer.
@@ -246,4 +245,22 @@ pub fn crc32(data: Bytes, continuing: int = 0): int { return sl_binary_crc(data,
 pub fn crc32c(data: Bytes, continuing: int = 0): int { return sl_binary_crc(data, continuing, castagnoli: true) }
 
 // Adler-32, as zlib has it: 0x091E01DE for the same nine digits. It starts at 1, not 0, and `continuing` is what the pieces before came to.
-pub fn adler32(data: Bytes, continuing: int = 1): int { return sl_binary_adler(data, continuing) }
+pub fn adler32(data: Bytes, continuing: int = 1): int {
+  var a = u32(continuing & 65535)
+  var b = u32((continuing >> 16) & 65535)
+  // Even starting both sums at 65535, after n bytes b is at most
+  // 65535 * (n + 1) + 255 * n * (n + 1) / 2. At 5552 neither sum wraps.
+  var at = 0
+  while at < data.length {
+    let end = if data.length - at > 5552 { at + 5552 } else { data.length }
+    for i in at..end {
+      let byte = data.at(i)
+      a = a +% u32(byte)
+      b = b +% a
+    }
+    a = a % 65521
+    b = b % 65521
+    at = end
+  }
+  return int((b << 16) | a)
+}
