@@ -339,3 +339,27 @@ create trigger t after insert on s begin insert into bv (id) values (new.v); end
 	for v in got.violations do kinds += {v.kind}
 	testing.expectf(t, kinds == {.Unique}, "%v", got.violations)
 }
+
+// SQLite's `datetime(...)` of what isn't a time is NULL; `datetime('now')` and `datetime()` are the time it is.
+@(test)
+a_sqlite_trigger_writing_a_time :: proc(t: ^testing.T) {
+	s := sqlite_open()
+	defer sqlite_close(s)
+	err := sqlite_apply(s, `
+create table n (d text not null);
+create table s1 (id int, v int);
+create trigger t1 after insert on s1 begin insert into n (d) values (datetime('not a date')); end;
+create table s2 (id int, v int);
+create trigger t2 after insert on s2 begin insert into n (d) values (datetime('now')); insert into n (d) values (datetime()); end;
+`)
+	if e, failed := err.?; failed do testing.fail_now(t, e.message)
+	cat := load_builtin(.SQLite)
+	sqlite_fill_catalog(s, cat)
+	for c in ([]struct{query: string, want: bit_set[Violation_Kind]}{{"insert into s1 (id, v) values (1, $1)", {.Not_Null}}, {"insert into s2 (id, v) values (1, $1)", {}}}) {
+		got := analyze(cat, c.query)
+		testing.expectf(t, len(got.errors) == 0, "%v", got.errors)
+		kinds: bit_set[Violation_Kind]
+		for v in got.violations do kinds += {v.kind}
+		testing.expectf(t, kinds == c.want, "%s: %v", c.query, got.violations)
+	}
+}

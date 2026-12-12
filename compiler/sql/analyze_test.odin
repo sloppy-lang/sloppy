@@ -1765,3 +1765,25 @@ create trigger bf before update on s for each row execute function bf();
 	testing.expectf(t, len(errors) == 0, "%v", errors)
 	expect_breaks(t, cat, "update s set v = $1", {"Unique:s_slug_key"})
 }
+
+// What code that runs writes is NULL for `date(null)` and `current_schema` with no schema on the path, and never for `now()`.
+@(test)
+nulls_code_that_runs_writes :: proc(t: ^testing.T) {
+	cat := load_builtin()
+	errors := apply_schema(cat, `
+create table n (d date not null, sch text not null default 'x', at timestamptz not null default now());
+create table s1 (id int, v int);
+create function s1_f() returns trigger language plpgsql as $$ begin insert into n (d) values (date(null)); return null; end $$;
+create trigger s1_f after insert on s1 for each row execute function s1_f();
+create table s2 (id int, v int);
+create function s2_f() returns trigger language plpgsql set search_path = '' as $$ begin insert into public.n (d, sch) values (current_date, current_schema); return null; end $$;
+create trigger s2_f after insert on s2 for each row execute function s2_f();
+create table s3 (id int, v int);
+create function s3_f() returns trigger language plpgsql as $$ begin insert into n (d, sch, at) values (current_date, current_user, now()); return null; end $$;
+create trigger s3_f after insert on s3 for each row execute function s3_f();
+`)
+	testing.expectf(t, len(errors) == 0, "%v", errors)
+	expect_breaks(t, cat, "insert into s1 (id, v) values ($1, $2)", {"Not_Null:d"})
+	expect_breaks(t, cat, "insert into s2 (id, v) values ($1, $2)", {"Not_Null:sch"})
+	expect_breaks(t, cat, "insert into s3 (id, v) values ($1, $2)", {})
+}

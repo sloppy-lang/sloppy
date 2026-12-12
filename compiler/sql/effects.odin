@@ -362,7 +362,8 @@ merge_nullness :: proc(x, y: Nullness) -> Nullness {
 
 // Whether a value a trigger or a function writes is never NULL, by what it's made of: literals, `new.c` and `old.c` (where `c` isn't NULL, which
 // only an `after` trigger can count on, so it's left to `needs`), PL/pgSQL's `tg_op` and the like, the clock, and `||`, `+`, `-`, `*`, casts and
-// the functions that keep a NULL out of what isn't. Anything else may be NULL, a value from a `select` among it.
+// the functions that keep a NULL out of what isn't. Anything else may be NULL, a value from a `select` among it, `current_schema` where no
+// schema on the path is there, and `date(...)` or SQLite's `datetime(...)` of what isn't a time.
 nullness :: proc(cat: ^Catalog, v: json.Value, plpgsql: bool) -> Nullness {
 	MAYBE :: Nullness{maybe = true}
 	KEEP_NULL_OUT :: []string{"lower", "upper", "btrim", "ltrim", "rtrim", "trim", "abs", "length", "char_length", "octet_length", "md5", "concat"}
@@ -372,7 +373,7 @@ nullness :: proc(cat: ^Catalog, v: json.Value, plpgsql: bool) -> Nullness {
 	case "A_Const":
 		return flag_of(body, "isnull") ? MAYBE : {}
 	case "SQLValueFunction":
-		return {}
+		return text_of(body, "op") == "SVFOP_CURRENT_SCHEMA" ? MAYBE : {}
 	case "ColumnRef":
 		names := names_of(field(body, "fields"))
 		if len(names) == 2 && (names[0] == "new" || names[0] == "old") do return Nullness{needs = slice.clone([]string{fmt.aprintf("%s.%s", names[0], names[1])})}
@@ -397,8 +398,13 @@ nullness :: proc(cat: ^Catalog, v: json.Value, plpgsql: bool) -> Nullness {
 		declared := cat.funcs[name] // ranging over the lookup itself crashes when the key is missing
 		for f in declared do if f.user do return MAYBE
 		if slice.contains(CLOCK, name) {
-			// SQLite's `datetime('now')` and the like, with what's written out, and PostgreSQL's `now()`.
-			for arg in as_list(field(body, "args")) do if k, _ := node(arg); k != "A_Const" do return MAYBE
+			// PostgreSQL's `now()` and SQLite's `datetime()`, with nothing given, and SQLite's `datetime('now')`: the time it is. Given anything
+			// else, each is NULL for a NULL or for what isn't a time.
+			args := as_list(field(body, "args"))
+			if len(args) == 0 do return {}
+			if len(args) > 1 || cat.dialect != .SQLite do return MAYBE
+			k, constant := node(args[0])
+			if k != "A_Const" || text_of(field(constant, "sval"), "sval") != "now" do return MAYBE
 			return {}
 		}
 		if !slice.contains(KEEP_NULL_OUT, name) do return MAYBE
