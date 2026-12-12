@@ -233,6 +233,14 @@ fn parts() {
     }
   }
   print("a part reads as a copy does, in ${compared} parts")
+  // A complete i64 in the backing bytes but only seven bytes left in this part.
+  let outer = binary.reader(Bytes.new([0, 1, 0x80, 0, 0, 0, 0, 0, 0, 1]))
+  outer.seek(1)
+  let short = outer.part(8).expect("eight bytes")
+  short.seek(1)
+  assert said(short.i64be()) == "needed 8 bytes for an i64 at offset 1, and 7 are left"
+  assert short.position() == 1 && short.u8() == Ok(0x80)
+  assert outer.u8() == Ok(1)
   let r = binary.reader(Bytes.new([1, 2, 0x96, 0x01, 0xFF, 0xFF, 5, 6]))
   let _ = r.u8()
   let p = r.part(4).expect("four bytes")

@@ -13,7 +13,6 @@ void sl_binary_set(SlBinary *b, int64_t at, int64_t value, int64_t size, bool bi
 void sl_binary_bytes(SlBinary *b, const SlString *data);
 int64_t sl_binary_size(SlBinary *b);
 SlString *sl_binary_finish(SlBinary *b); /* what's been written; it then starts empty again */
-int64_t sl_binary_number(const SlString *data, int64_t at, int64_t size, bool big); /* the caller has checked it's all there */
 
 /* LEB128 varints, as protobuf has them, of all 64 bits, and zig-zag ones, where the sign is the lowest bit. */
 void sl_binary_varint_put(SlBinary *b, int64_t value, bool zigzag);

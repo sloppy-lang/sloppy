@@ -25,7 +25,6 @@ extern "sl_binary.h" checked {
   fn sl_binary_bytes(b: Buffer, data: Bytes)
   fn sl_binary_size(b: Buffer): int
   fn sl_binary_finish(b: Buffer): Bytes
-  fn sl_binary_number(data: Bytes, at: int, size: int, big: bool): int
   fn sl_binary_varint_put(b: Buffer, value: int, zigzag: bool)
   fn sl_binary_crc(data: Bytes, soFar: int, castagnoli: bool): int
   fn sl_binary_adler(data: Bytes, soFar: int): int
@@ -118,7 +117,11 @@ fn bytes(count: int): string { return if count == 1 { "1 byte" } else { "${count
 
 fn Reader.number(self, size: int, what: string, big: bool): Result<int> {
   if self.remaining() < size { return Err(self.short(bytes(size), " for ${what}")) }
-  let value = sl_binary_number(self.data, self.at, size, big)
+  var value = 0
+  for i in 0..size {
+    let index = if big { i } else { size - 1 - i }
+    value = (value << 8) | self.data.at(self.at +% index)
+  }
   self.at += size
   return Ok(value)
 }

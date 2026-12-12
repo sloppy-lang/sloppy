@@ -49,12 +49,6 @@ void sl_binary_bytes(SlBinary *b, const SlString *data) {
     if (data->len) memcpy(room(b, (size_t)data->len), data->bytes, (size_t)data->len);
 }
 
-int64_t sl_binary_number(const SlString *data, int64_t at, int64_t size, bool big) {
-    uint64_t value = 0;
-    for (int64_t i = 0; i < size; i++) value = value << 8 | (unsigned char)data->bytes[at + (big ? i : size - 1 - i)];
-    return (int64_t)value;
-}
-
 void sl_binary_varint_put(SlBinary *b, int64_t value, bool zigzag) {
     uint64_t left = zigzag ? ((uint64_t)value << 1) ^ (uint64_t)(value >> 63) : (uint64_t)value;
     char bytes[10];
