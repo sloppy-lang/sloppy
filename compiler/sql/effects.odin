@@ -11,6 +11,7 @@ package sql
 
 import "core:encoding/json"
 import "core:fmt"
+import "core:mem"
 import "core:slice"
 import "core:strings"
 
@@ -217,6 +218,8 @@ set_unknown :: proc(e: ^Effects, why: string) {
 }
 
 // The effects of a function the schema declares, worked out once. One that isn't SQL or PL/pgSQL, or whose body can't be read, is unknown.
+// Its text is read in an arena of its own, and what's kept of it copied out (see `keep_effects`), so the trees it's read into are freed: a
+// schema's functions hold what they do, not how they're written.
 function_effects :: proc(cat: ^Catalog, fn: ^Func) -> ^Effects {
 	d := fn.declared
 	if d == nil {
@@ -225,10 +228,20 @@ function_effects :: proc(cat: ^Catalog, fn: ^Func) -> ^Effects {
 		return e
 	}
 	if d.effects != nil do return d.effects
-	e := new(Effects)
-	d.effects = e
 	cat.effects_made = true
-	e.search_path = d.search_path
+	scratch, allocator := scratch_begin()
+	defer scratch_end(scratch)
+	d.effects = keep_effects(read_function(cat, fn, allocator))
+	d.effects.search_path = d.search_path
+	return d.effects
+}
+
+// What a function does, read with everything it allocates in `scratch`.
+@(private = "file")
+read_function :: proc(cat: ^Catalog, fn: ^Func, scratch: mem.Allocator) -> ^Effects {
+	context.allocator, context.temp_allocator = scratch, scratch
+	d := fn.declared
+	e := new(Effects)
 	// A parameter's default runs where a call leaves it out. A value given to or returned as a parameter, or returned by it, of a domain is
 	// held to the domain's checks, where it's called from code and from a program's own statement alike.
 	for item in as_list(d.parameters) {
@@ -259,6 +272,46 @@ function_effects :: proc(cat: ^Catalog, fn: ^Func) -> ^Effects {
 		set_unknown(e, fmt.aprintf("`%s` is in `%s`, which the compiler doesn't read", fn.name, d.language))
 	}
 	return e
+}
+
+// Effects read in an arena, copied out with the allocator in use: their lists, and their strings, which are the trees' (`search_path` is the
+// caller's to set). In the same order, so what follows from them is as it was.
+keep_effects :: proc(e: ^Effects) -> ^Effects {
+	strings_of :: proc(list: []string) -> []string {
+		if list == nil do return nil
+		out := make([]string, len(list))
+		for each, i in list do out[i] = strings.clone(each)
+		return out
+	}
+	nullness_of :: proc(n: Nullness) -> Nullness {
+		return Nullness{n.maybe, strings_of(n.needs)}
+	}
+	values_of :: proc(list: []Nullness) -> []Nullness {
+		if list == nil do return nil
+		out := make([]Nullness, len(list))
+		for each, i in list do out[i] = nullness_of(each)
+		return out
+	}
+	out := new(Effects)
+	out.writes = make([dynamic]Effect_Write, 0, len(e.writes))
+	for w in e.writes {
+		kept := w
+		kept.schema, kept.table = strings.clone(w.schema), strings.clone(w.table)
+		kept.columns, kept.values = strings_of(w.columns), values_of(w.values)
+		kept.conflict_columns, kept.conflict_constraint = strings_of(w.conflict_columns), strings.clone(w.conflict_constraint)
+		kept.conflict_set, kept.conflict_values = strings_of(w.conflict_set), values_of(w.conflict_values)
+		append(&out.writes, kept)
+	}
+	out.raises = make([dynamic]Effect_Raise, 0, len(e.raises))
+	for r in e.raises do append(&out.raises, Effect_Raise{r.kind, strings.clone(r.name), r.catch})
+	out.calls = make([dynamic]Effect_Call, 0, len(e.calls))
+	for c in e.calls do append(&out.calls, Effect_Call{strings.clone(c.schema), strings.clone(c.name), c.catch})
+	out.sets = make([dynamic]Effect_Set, 0, len(e.sets))
+	for s in e.sets do append(&out.sets, Effect_Set{strings.clone(s.column), nullness_of(s.value), s.update_only})
+	out.skips, out.unknown = e.skips, strings.clone(e.unknown)
+	out.refusals = make([dynamic]string, 0, len(e.refusals))
+	for text in e.refusals do append(&out.refusals, strings.clone(text))
+	return out
 }
 
 // What a statement does, found anywhere in its tree: each write, a `with`'s too, and each function it calls. `plpgsql` is whether it's in a

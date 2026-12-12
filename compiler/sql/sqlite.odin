@@ -11,6 +11,7 @@ package sql
 
 import "core:c"
 import "core:fmt"
+import "core:mem"
 import "core:slice"
 import "core:strconv"
 import "core:strings"
@@ -911,6 +912,17 @@ sqlite_trigger :: proc(cat: ^Catalog, name, text: string) -> Trigger {
 	end := len(tokens) - 1
 	for end > begin && !is(tokens, end, "end") do end -= 1
 	if begin >= len(tokens) || end <= begin do return unread(&t)
+	// Read in an arena of its own, and what's kept copied out, as a function's is (see `function_effects`).
+	scratch, allocator := scratch_begin()
+	defer scratch_end(scratch)
+	t.effects = keep_effects(sqlite_trigger_effects(cat, name, text, tokens, begin, end, t.timing == .Before, allocator))
+	return t
+}
+
+// What a SQLite trigger's statements, between its `begin` and its `end`, do, read with everything it allocates in `scratch`.
+@(private = "file")
+sqlite_trigger_effects :: proc(cat: ^Catalog, name, text: string, tokens: []Sqlite_Token, begin, end: int, before: bool, scratch: mem.Allocator) -> ^Effects {
+	context.allocator, context.temp_allocator = scratch, scratch
 	e := new(Effects)
 	from := tokens[begin + 1].at
 	for k := begin + 1; k <= end; k += 1 {
@@ -926,11 +938,10 @@ sqlite_trigger :: proc(cat: ^Catalog, name, text: string) -> Trigger {
 		}
 		first := len(e.writes)
 		sql_effects(cat, e, stmts[0], {}, false)
-		sqlite_raises(e, stmts[0], t.timing == .Before, 0)
+		sqlite_raises(e, stmts[0], before, 0)
 		if mode == .Replace do for &w in e.writes[first:] do w.replace = true
 	}
-	t.effects = e
-	return t
+	return e
 }
 
 // The events a trigger is for, from `create trigger [if not exists] [schema.]name [before | after | instead of] event ... on`, or 0 if it's an

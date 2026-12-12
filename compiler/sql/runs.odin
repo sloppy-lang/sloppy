@@ -388,7 +388,10 @@ reach_node :: proc(a: ^Analyzer, n: ^Summary_Node) {
 // What a node breaks itself, and the nodes it goes on to, read once.
 @(private = "file")
 read_node :: proc(a: ^Analyzer, n: ^Summary_Node) {
-	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+	// What it takes to read is freed once it's read, in a run too (see `Scratch`): what's kept is the summary's.
+	scratch, allocator := scratch_begin(reuse = false)
+	defer scratch_end(scratch)
+	context.temp_allocator = allocator
 	own := make([dynamic]Violation, context.temp_allocator)
 	sink, said, pass := a.sink, a.note_sink, a.pass
 	a.sink, a.note_sink, a.pass, a.reading = &own, &n.said, {}, n
@@ -468,8 +471,8 @@ work_out :: proc(a: ^Analyzer, root: ^Summary_Node) {
 // every other, so each says what any of them does. Past what the summary holds (see the top of this file), each can break anything.
 @(private = "file")
 settle :: proc(a: ^Analyzer, group: []^Summary_Node) {
-	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
-	t := context.temp_allocator
+	scratch, t := scratch_begin(reuse = false)
+	defer scratch_end(scratch)
 	cat := a.cat
 	Member :: struct {
 		list: [dynamic]u32,

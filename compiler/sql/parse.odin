@@ -4,9 +4,11 @@ accepts. The tree arrives as JSON, where a node is an object with one key, its t
 */
 package sql
 
+import "base:runtime"
 import "core:c"
 import "core:encoding/json"
 import "core:fmt"
+import "core:mem"
 import "core:strings"
 
 when ODIN_OS == .WASI {
@@ -51,6 +53,55 @@ Error :: struct {
 	offset:  int, // bytes into the SQL, -1 if there's no position
 	message: string,
 	help:    string,
+}
+
+// An arena for work whose result is copied out of it, freed when it's done (`scratch_end`): reading code's text, whose trees are large beside
+// what's kept of them (see `function_effects`), and working out what the summary keeps (see runs.odin). Its memory is the system's, as a
+// run's own allocator, and its temporary one with it, free nothing until the run is over. With `reuse`, it's one of a few each thread keeps,
+// whose blocks the next use takes again, up to SCRATCH_KEPT of them: reading a function is quick beside handing its memory back to the system
+// and asking for it again, which made `complete_40` a quarter slower. Reading a node and settling a group take one of their own, freed at
+// once: a group's can take tens of MB, and kept for the next, it took 43 MB more at the peak of `big_mutual_1600_4_800`.
+Scratch :: struct {
+	arena: ^mem.Dynamic_Arena,
+	slot:  int, // which of the thread's it is, or -1 for one of its own, without `reuse` or when they're all in use
+}
+
+@(private = "file")
+SCRATCH_SLOTS :: 4
+
+@(private = "file")
+SCRATCH_KEPT :: 64 // blocks of 64 KiB
+
+@(private = "file")
+Scratch_Slot :: struct {
+	arena:      mem.Dynamic_Arena,
+	made, busy: bool,
+}
+
+@(private = "file", thread_local)
+scratch_slots: [SCRATCH_SLOTS]Scratch_Slot
+
+scratch_begin :: proc(reuse := true) -> (Scratch, mem.Allocator) {
+	if reuse do for &slot, i in scratch_slots {
+		if slot.busy do continue
+		if !slot.made do mem.dynamic_arena_init(&slot.arena, runtime.default_allocator(), runtime.default_allocator())
+		slot.made, slot.busy = true, true
+		return Scratch{&slot.arena, i}, mem.dynamic_arena_allocator(&slot.arena)
+	}
+	arena := new(mem.Dynamic_Arena, runtime.default_allocator())
+	mem.dynamic_arena_init(arena, runtime.default_allocator(), runtime.default_allocator())
+	return Scratch{arena, -1}, mem.dynamic_arena_allocator(arena)
+}
+
+scratch_end :: proc(s: Scratch) {
+	if s.slot < 0 {
+		mem.dynamic_arena_destroy(s.arena)
+		free(s.arena, runtime.default_allocator())
+		return
+	}
+	if len(s.arena.used_blocks) + len(s.arena.unused_blocks) >= SCRATCH_KEPT do mem.dynamic_arena_free_all(s.arena)
+	else do mem.dynamic_arena_reset(s.arena)
+	scratch_slots[s.slot].busy = false
 }
 
 // Parses a whole script into its statements.
