@@ -1734,3 +1734,21 @@ create trigger s5_f after insert on s5 for each row execute function s5_f();
 	expect_breaks(t, cat, "insert into s4 (id, v) values ($1, $2)", {"Check:posint_check", "Check:later_check"})
 	expect_breaks(t, cat, "insert into s5 (id, v) values ($1, $2)", {"Check:later_check"})
 }
+
+// On PostgreSQL a trigger `after update of g`, where `g` is generated, runs for an update that sets a column `g` is made from.
+@(test)
+update_of_a_generated_column :: proc(t: ^testing.T) {
+	cat := load_builtin()
+	errors := apply_schema(cat, `
+create table a (id serial primary key, v int constraint a_v_key unique);
+create table b (id serial primary key, v int constraint b_v_key unique);
+create table s (id int, v int, g int generated always as (v * 1) stored, h int generated always as (id + 1) stored);
+create function af() returns trigger language plpgsql as $$ begin insert into a (v) values (new.g); return null; end $$;
+create trigger af after update of g on s for each row execute function af();
+create function bf() returns trigger language plpgsql as $$ begin insert into b (v) values (new.h); return null; end $$;
+create trigger bf after update of h on s for each row execute function bf();
+`)
+	testing.expectf(t, len(errors) == 0, "%v", errors)
+	expect_breaks(t, cat, "update s set v = $1", {"Unique:a_v_key"})
+	expect_breaks(t, cat, "update s set id = $1", {"Unique:b_v_key"})
+}

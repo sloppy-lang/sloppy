@@ -117,7 +117,7 @@ runs_on :: proc(a: ^Analyzer, relation: ^Relation, event: u8, touched: []string,
 // tables below, whose rows an insert through a partitioned table or an update or a delete without `only` reaches, and for an update of a
 // partitioned table, their insert and delete ones, which a row moved to another partition runs. `truncate` runs only statement triggers.
 @(private = "file")
-fired_triggers :: proc(a: ^Analyzer, relation: ^Relation, event: u8, touched: []string, reach: bool) -> []Fired {
+fired_triggers :: proc(a: ^Analyzer, relation: ^Relation, event: u8, written: []string, reach: bool) -> []Fired {
 	out := make([dynamic]Fired, context.temp_allocator)
 	matches :: proc(t: ^Trigger, events: u8, touched: []string, row_only: bool) -> bool {
 		if t.events & events == 0 || row_only && !t.row do return false
@@ -125,6 +125,17 @@ fired_triggers :: proc(a: ^Analyzer, relation: ^Relation, event: u8, touched: []
 		return true
 	}
 	moves := event == TRIGGER_UPDATE && relation.partition_by && reach
+	// On PostgreSQL a generated column counts as set, for `update of`, when a column it's made from is.
+	touched := written
+	if event == TRIGGER_UPDATE && a.cat.dialect == .Postgres {
+		more := make([dynamic]string, context.temp_allocator)
+		append(&more, ..written)
+		for column in relation.columns {
+			if !column.generated || slice.contains(more[:], column.name) do continue
+			if len(column.generated_reads) == 0 || key_touched(column.generated_reads, written) do append(&more, column.name)
+		}
+		touched = more[:]
+	}
 	for &t in relation.triggers {
 		if matches(&t, event, touched, false) || moves && matches(&t, TRIGGER_INSERT | TRIGGER_DELETE, touched, true) do append(&out, Fired{&t, relation})
 	}
