@@ -15,6 +15,11 @@ import std/collections { Map, MutMap }
 
 pub fn decode<T: Marshal>(text: string, pathForm: PathForm = PathForm.Accessor, casing: Casing? = None, maxDepth: int = 128): Result<T, Problems> { // `Err` lists every problem; text that isn't JSON, or is nested more than `maxDepth` deep, is one `invalid_json`. `casing` spells each field's name, as `yaml`'s does
   if let spelled = casing { return decodeSpelled<T>(text, pathForm, spelled, maxDepth) }
+  return decodePlain<T>(text, pathForm, maxDepth)
+}
+
+// Keep the inline loop out of `decode`: only a non-template can drop an unused `casing` and its readers.
+fn decodePlain<T: Marshal>(text: string, pathForm: PathForm, maxDepth: int): Result<T, Problems> {
   inline for a in typeArgsOf<T>() {
     if $isType<T, List<a.Type>>() {
       return $asSame<Result<List<a.Type>, Problems>, Result<T, Problems>>(decodeList<a.Type>(text, pathForm, maxDepth))
