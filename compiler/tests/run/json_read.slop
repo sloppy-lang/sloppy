@@ -71,10 +71,14 @@ fn fuzz<T: Marshal>(seed: int, documents: List<string>): int {
 // Resuming at an item keeps the original index, even after another refusal. A syntax error
 // anywhere still takes precedence, with the original line and column.
 fn listAgrees(text: string, depth: int = 128) {
+  itemsAgree<Point>(text, depth: depth)
+}
+
+fn itemsAgree<T: Marshal>(text: string, depth: int = 128) {
   for form in [PathForm.Accessor, .Pointer] {
-    let actual = json.decode<List<Point>>(text, pathForm: form, maxDepth: depth)
+    let actual = json.decode<List<T>>(text, pathForm: form, maxDepth: depth)
     match json.$read(text, maxDepth: depth) {
-      Ok(wire) => { assert actual == json.$from<List<Point>>(wire, pathForm: form) }
+      Ok(wire) => { assert actual == json.$from<List<T>>(wire, pathForm: form) }
       Err(why) => { assert actual == Err(why) }
     }
   }
@@ -92,6 +96,11 @@ fn main() {
   listAgrees(`[{"x":0,"y":1},{"x":"bad","xtra":1},{"x":2,"y":3},{"x":4,"y":"bad"},{"x":5,"y":6}]`)
   listAgrees(`[{"x":"bad"},{"x":1,"y":2,"deep":{"a":1,"a":2}}]`)
   listAgrees(`[{"x":"bad"},{"x":1,"y":2,"other":"\u0000"}]`)
+  itemsAgree<Span>(`[{"from":0,"to":1},{"from":2,"to":1},{"from":3,"to":5},{"from":7,"to":6}]`)
+  itemsAgree<Cents>(`["3c","bad","5c",null,"11c","bad"]`)
+  let mixed = MutList.empty<string>()
+  for _ in 0..105 { mixed.push(`"1c","bad"`) }
+  itemsAgree<Cents>("[${mixed.freeze().join(",")}]")
   assert fuzz<List<Point>>(17, [`[{"x":1,"y":2},{"x":3,"y":4},{"x":5,"y":6}]`, `[{"x":"bad"},{"x":1,"y":2},{"x":false}]`]) > 0
   print(same<int>("42"))
   print(same<int>(" -7 "))
@@ -201,6 +210,8 @@ fn main() {
   print(same<u32>("4294967296"))
   let unknown = MutList.empty<string>()
   for i in 0..257 { unknown.push("\"u${i}\":${i}") }
+  // Checking the rest by skipping it runs out of notes on this valid second object.
+  itemsAgree<Partial>("[{\"keep\":false},{\"keep\":1,${unknown.freeze().join(",")}}]")
   for n in [255, 256, 257] {
     let some = unknown.freeze().slice(0, to: n).join(",")
     print("${n} unknown keys: ${same<Partial>("{${some},\"keep\":1}")}, and one twice: ${same<Partial>("{${some},\"keep\":1,\"u0\":0}")}")

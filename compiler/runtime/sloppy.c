@@ -1315,8 +1315,8 @@ SlString *sl_json_take(SlJson *j) {
     return sl_string_take(bytes, (int64_t)size);
 }
 
-/* How many keys the direct reader notes for the objects open at once, to find one there twice; past it, it gives up. They're 6 KB of the reader's
-   one allocation, however deep the document: the open objects' notes are one stack. */
+/* All open objects share one fixed stack of notes for finding duplicate keys. The notes
+   point into the input or, for escaped keys, into separately allocated buffers. */
 enum { JSON_SEEN_KEYS = 256 };
 
 typedef struct JsonKeyBuffer {
@@ -1478,7 +1478,7 @@ bool sl_json_in_tag_is(SlJsonIn *r) {
 
 int64_t sl_json_in_mark(SlJsonIn *r) { return r->seen; }
 
-/* An object's first 64 keys, counted from its own mark, are compared as they're written, as they always were: there are seldom more, and a hash
+/* An object's first 64 keys, counted from its own mark, are compared by decoded bytes: there are seldom more, and a hash
    of each costs more than those comparisons. From its 65th the search is by hash, out of line, one copy for the program, so a search of 256 is a
    comparison of numbers. */
 enum { JSON_PLAIN_KEYS = 64 };

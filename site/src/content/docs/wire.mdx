@@ -46,6 +46,8 @@ Encoding and decoding are checked separately. A [view](/docs/views) that leaves 
 
 ## A custom encoding
 
+Write `unmarshal` so that reading the same value again gives the same result. A decoder can retry an item while finding out what's wrong with it. Keep work that should happen just once, such as recording a payment, in the handler after decoding.
+
 An `opaque type` can only be created by its own package, so decoding one field by field would get around that. Instead it declares its encoded form, and how to convert both ways:
 
 <Sample file="wire_email.slop" />

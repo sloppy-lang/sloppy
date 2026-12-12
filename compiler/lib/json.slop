@@ -61,7 +61,7 @@ fn decodeList<U: Marshal>(text: string, pathForm: PathForm, maxDepth: int): Resu
     return Err(reader.invalid(reader.fail(if more < 0 { LIST_END } else { EXTRA })))
   }
   if refused == 0 { return Ok(out.freeze()) }
-  return Err(Problems { problems: d.problems.freeze().map(p => Problem { fields: p.fields, code: p.code, message: p.message }) })
+  return Err(problemsFrom(d))
 }
 
 // Check once, without building a tree. A syntax error anywhere takes precedence over type errors.
@@ -274,9 +274,13 @@ pub fn $from<T: Marshal>(wire: Value, pathForm: PathForm = PathForm.Accessor, fo
   let d = $decodingFor(format, pointers: pathForm is .Pointer)
   d.wild = wild
   if let value = $unmarshal<T>(wire, d) { return Ok(value) }
+  return Err(problemsFrom(d))
+}
+
+fn problemsFrom(d: $Decoding): Problems {
   let problems = MutList.empty<Problem>()
   for p in d.problems { problems.push(Problem { fields: p.fields, code: p.code, message: p.message }) }
-  return Err(Problems { problems: problems.freeze() })
+  return Problems { problems: problems.freeze() }
 }
 
 // `$from`, with each problem's steps to the first of its `fields`, for a reader that says where in its own text each one is: it walks the steps, which keep each key whole,
@@ -676,7 +680,7 @@ fn decodeSpelled<T: Marshal>(text: string, pathForm: PathForm, casing: Casing, m
 fn fromSpelled<T: Marshal>(wire: Value, pathForm: PathForm, casing: Casing): Result<T, Problems> {
   let d = $decoding(pointers: pathForm is .Pointer, casing: casing.$number())
   if let value = $unmarshal<T>(wire, d) { return Ok(value) }
-  return Err(Problems { problems: d.problems.freeze().map(p => Problem { fields: p.fields, code: p.code, message: p.message }) })
+  return Err(problemsFrom(d))
 }
 
 fn encodeSpelled<T: Marshal>(value: T, casing: Casing): string {
