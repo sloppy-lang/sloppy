@@ -299,3 +299,20 @@ create trigger kept_copy after insert on kept begin insert into users (email) va
 	refused := analyze(cat, "insert into closed default values")
 	testing.expectf(t, len(refused.notes) == 1 && strings.contains(refused.notes[0], "SQ1811: invites are closed"), "%v", refused.notes)
 }
+
+// A trigger that calls a function SQLite doesn't have, which it takes until the trigger runs: reading what it writes doesn't crash.
+@(test)
+a_sqlite_trigger_calling_no_function :: proc(t: ^testing.T) {
+	s := sqlite_open()
+	defer sqlite_close(s)
+	err := sqlite_apply(s, `
+create table n (d text not null);
+create table s (id int, v int);
+create trigger t after insert on s begin insert into n (d) values (nosuch('x')); end;
+`)
+	if e, failed := err.?; failed do testing.fail_now(t, e.message)
+	cat := load_builtin(.SQLite)
+	sqlite_fill_catalog(s, cat)
+	got := analyze(cat, "insert into s (id, v) values (1, $1)")
+	testing.expectf(t, len(got.errors) == 0, "%v", got.errors)
+}

@@ -410,7 +410,8 @@ follow_declared_calls :: proc(a: ^Analyzer, stmt: json.Value) {
 	calls := make([dynamic]string, context.temp_allocator)
 	collect_calls(stmt, &calls, 0)
 	for name in calls {
-		for fn in a.cat.funcs[name] do if fn.user {
+		declared := a.cat.funcs[name] // ranging over the lookup itself crashes when the key is missing
+		for fn in declared do if fn.user {
 			follow_call(a, "", name, {}, false)
 			break
 		}

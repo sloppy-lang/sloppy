@@ -1495,3 +1495,34 @@ create trigger cee_c after insert on cee for each row execute function in_c();
 		testing.expectf(t, slice.equal(names[:], want), "%s: expected %v, got %v (%v)", c.query, want, names[:], got.notes)
 	}
 }
+
+// A function the schema doesn't declare, by a typo or as an extension's, where a statement, a trigger, a default or an aggregate calls it: the
+// statement's call is an error, and the rest can do anything. Looking it up found no list, which ranging over crashed.
+@(test)
+a_function_the_schema_doesnt_declare :: proc(t: ^testing.T) {
+	cat := load_builtin()
+	errors := apply_schema(cat, `
+create function f(x int) returns int language sql as $$ select x $$;
+create aggregate ag(int) (sfunc = int4pl, stype = int, finalfunc = nosuch_final);
+create table d (id int primary key, v int default nosuch_default());
+create table n (v text not null);
+create table s (id int primary key, v int);
+create function tf() returns trigger language plpgsql as $$ begin insert into n (v) values (nosuch('x')); return null; end $$;
+create trigger tf after insert on s for each row execute function tf();
+create table x (id int primary key);
+create function xf() returns trigger language plpgsql as $$ begin insert into n (v) values (uuid_generate_v4()::text); return null; end $$;
+create trigger xf after insert on x for each row execute function xf();
+`)
+	testing.expectf(t, len(errors) == 0, "%v", errors)
+	typo := analyze(cat, "select nosuch($1::int) as r")
+	testing.expectf(t, len(typo.errors) == 1 && strings.contains(typo.errors[0].message, "no function named `nosuch`"), "%v", typo.errors)
+	for query in ([]string{"insert into s (id, v) values ($1, $2)", "insert into x (id) values ($1)"}) {
+		got := analyze(cat, query)
+		testing.expectf(t, len(got.errors) == 0, "%s: %v", query, got.errors)
+		kinds: bit_set[Violation_Kind]
+		for v in got.violations do kinds += {v.kind}
+		testing.expectf(t, kinds == ~bit_set[Violation_Kind]{}, "%s: %v", query, got.violations)
+	}
+	got := analyze(cat, "insert into d (id) values ($1)")
+	testing.expectf(t, len(got.errors) == 0, "%v", got.errors)
+}

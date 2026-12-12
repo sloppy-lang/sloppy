@@ -142,7 +142,8 @@ runs_declared :: proc(cat: ^Catalog, v: json.Value, depth: int) -> bool {
 		for key, item in x {
 			if key == "FuncCall" {
 				_, name := last_name(field(item, "funcname"))
-				for fn in cat.funcs[name] do if fn.user do return true
+				declared := cat.funcs[name] // ranging over the lookup itself crashes when the key is missing
+				for fn in declared do if fn.user do return true
 			}
 			if runs_declared(cat, item, depth + 1) do return true
 		}
@@ -933,7 +934,8 @@ never_null :: proc(cat: ^Catalog, v: json.Value) -> bool {
 	case "FuncCall":
 		schema, name := last_name(field(body, "funcname"))
 		if !slice.contains(KEEP_NULL_OUT, name) || schema != "" && schema != "pg_catalog" do return false
-		for f in cat.funcs[name] do if f.user do return false
+		declared := cat.funcs[name] // ranging over the lookup itself crashes when the key is missing
+		for f in declared do if f.user do return false
 		for arg in as_list(field(body, "args")) do if !never_null(cat, arg) do return false
 		return true
 	}
@@ -1197,7 +1199,8 @@ note_declared_calls :: proc(cat: ^Catalog, kind: string, body: json.Value) {
 			for key, item in x {
 				if key == "FuncCall" {
 					_, name := last_name(field(item, "funcname"))
-					for fn in cat.funcs[name] do if fn.user && !slice.contains(found[:], name) do append(found, name)
+					declared := cat.funcs[name] // ranging over the lookup itself crashes when the key is missing
+					for fn in declared do if fn.user && !slice.contains(found[:], name) do append(found, name)
 				}
 				walk(cat, item, found, depth + 1)
 			}
@@ -1256,7 +1259,8 @@ create_aggregate :: proc(cat: ^Catalog, body: json.Value) {
 	}
 	fn.ret = state
 	if final != "" {
-		for f in cat.funcs[final] do if f.user do fn.ret = f.ret
+		declared := cat.funcs[final] // ranging over the lookup itself crashes when the key is missing
+		for f in declared do if f.user do fn.ret = f.ret
 	}
 	if fn.ret == "" do return
 	if flag_of(body, "replace") {

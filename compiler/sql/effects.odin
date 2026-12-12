@@ -376,7 +376,8 @@ nullness :: proc(cat: ^Catalog, v: json.Value, plpgsql: bool) -> Nullness {
 	case "FuncCall":
 		schema, name := last_name(field(body, "funcname"))
 		if schema != "" && schema != "pg_catalog" do return MAYBE
-		for f in cat.funcs[name] do if f.user do return MAYBE
+		declared := cat.funcs[name] // ranging over the lookup itself crashes when the key is missing
+		for f in declared do if f.user do return MAYBE
 		if slice.contains(CLOCK, name) {
 			// SQLite's `datetime('now')` and the like, with what's written out, and PostgreSQL's `now()`.
 			for arg in as_list(field(body, "args")) do if k, _ := node(arg); k != "A_Const" do return MAYBE
