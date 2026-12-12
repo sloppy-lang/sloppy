@@ -36,6 +36,7 @@ Type_Info :: struct {
 	labels:    []string, // an enum's values
 	fields:    []Column, // a composite type's fields
 	calls:     [dynamic]string, // a domain's: the functions the schema declares that its checks call
+	checks:    [dynamic]string, // a domain's, by name: what a value cast to it, or given to a variable or a column of it, can break
 }
 
 Func :: struct {

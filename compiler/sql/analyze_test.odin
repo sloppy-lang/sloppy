@@ -1698,3 +1698,39 @@ create trigger tf2 after insert on s2 for each row execute function tf2();
 	expect_breaks(t, cat, "insert into s (id, v) values ($1, $2)", {"Unique:a_v_key"})
 	expect_breaks(t, cat, "insert into s2 (id, v) values ($1, $2)", {"Unique:a_v_key"})
 }
+
+// A domain's checks and its `not null` hold for what code that runs casts to it, gives a PL/pgSQL variable of it, as it starts too, and writes to a
+// column of it, an array of it holding each element to them; and so do those of a domain it's over, and one added with `alter domain`.
+@(test)
+what_code_that_runs_can_break_of_a_domain :: proc(t: ^testing.T) {
+	cat := load_builtin()
+	errors := apply_schema(cat, `
+create domain posint as int constraint posint_check check (value > 0);
+create domain small as posint constraint small_check check (value < 100);
+create domain nnint as int not null;
+create domain later as int;
+alter domain later add constraint later_check check (value <> 7);
+create table d (id serial primary key, p posint, l later[]);
+create table s1 (id int, v int);
+create function s1_f() returns trigger language plpgsql as $$ declare x posint; begin x := new.v; return null; end $$;
+create trigger s1_f after insert on s1 for each row execute function s1_f();
+create table s2 (id int, v int);
+create function s2_f() returns trigger language plpgsql as $$ begin perform new.v::small; return null; end $$;
+create trigger s2_f after insert on s2 for each row execute function s2_f();
+create table s3 (id int, v int);
+create function s3_f() returns trigger language plpgsql as $$ declare n nnint; begin return null; end $$;
+create trigger s3_f after insert on s3 for each row execute function s3_f();
+create table s4 (id int, v int);
+create function s4_f() returns trigger language plpgsql as $$ begin insert into d (p) values (new.v); update d set l = array[new.v]; return null; end $$;
+create trigger s4_f after insert on s4 for each row execute function s4_f();
+create table s5 (id int, v int);
+create function s5_f() returns trigger language plpgsql as $$ declare y public.later[] := array[new.v]; begin return null; end $$;
+create trigger s5_f after insert on s5 for each row execute function s5_f();
+`)
+	testing.expectf(t, len(errors) == 0, "%v", errors)
+	expect_breaks(t, cat, "insert into s1 (id, v) values ($1, $2)", {"Check:posint_check"})
+	expect_breaks(t, cat, "insert into s2 (id, v) values ($1, $2)", {"Check:posint_check", "Check:small_check"})
+	expect_breaks(t, cat, "insert into s3 (id, v) values ($1, $2)", {"Not_Null:"})
+	expect_breaks(t, cat, "insert into s4 (id, v) values ($1, $2)", {"Check:posint_check", "Check:later_check"})
+	expect_breaks(t, cat, "insert into s5 (id, v) values ($1, $2)", {"Check:later_check"})
+}

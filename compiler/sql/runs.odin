@@ -361,6 +361,7 @@ write_breaks :: proc(a: ^Analyzer, relation: ^Relation, w: Effect_Write, columns
 	case TRIGGER_INSERT:
 		below := inserts_below(relation)
 		written_can_break(a, relation, columns, covered, below)
+		domain_columns(a, relation, columns)
 		for name in nulls do not_null(a, relation, name, below)
 		for column in relation.columns {
 			if slice.contains(columns, column.name) || column.has_default || column.generated do continue
@@ -369,12 +370,14 @@ write_breaks :: proc(a: ^Analyzer, relation: ^Relation, w: Effect_Write, columns
 		runs_on(a, relation, TRIGGER_INSERT, columns, covered, below)
 		if w.conflict_update {
 			written_can_break(a, relation, w.conflict_set, nil, relation.partitioned)
+			domain_columns(a, relation, w.conflict_set)
 			for name in conflict_nulls do not_null(a, relation, name, relation.partitioned)
 			add_incoming_keys(a, relation, w.conflict_set, false, relation.partitioned)
 			runs_on(a, relation, TRIGGER_UPDATE, w.conflict_set, nil, relation.partitioned)
 		}
 	case TRIGGER_UPDATE:
 		written_can_break(a, relation, columns, nil, reach)
+		domain_columns(a, relation, columns)
 		for name in nulls do not_null(a, relation, name, reach)
 		add_incoming_keys(a, relation, columns, false, reach)
 		runs_on(a, relation, TRIGGER_UPDATE, columns, nil, reach)
@@ -415,6 +418,24 @@ view_write :: proc(a: ^Analyzer, view: ^Relation, w: Effect_Write, columns, null
 	// A target that isn't all columns of the base can't cover anything there.
 	if len(inner.conflict_columns) != len(w.conflict_columns) do inner.conflict = false
 	follow_write(a, base, inner, mapped(view, through, columns), mapped(view, through, nulls), mapped(view, through, conflict_nulls), kept)
+}
+
+// What code that runs writing a column of a domain can break: the domain's checks, and those of the domains it's over, as a cast to it can. An
+// array of it holds each element to them.
+@(private = "file")
+domain_columns :: proc(a: ^Analyzer, relation: ^Relation, columns: []string) {
+	for name in columns {
+		column := find_column(relation, name)
+		if column == nil do continue
+		current := column.type
+		if t := a.cat.types[current]; t != nil && t.element != "" do current = t.element
+		for _ in 0 ..< 16 {
+			t := a.cat.types[current]
+			if t == nil || t.kind != 'd' do break
+			for check in t.checks do add_violation(a, .Check, check, relation)
+			current = t.base
+		}
+	}
 }
 
 // The keys an `on conflict` in a trigger or a function handles, as the statement's own are found: with no target every unique index the row can

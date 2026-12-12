@@ -983,6 +983,7 @@ create_domain :: proc(cat: ^Catalog, body: json.Value) {
 			given := text_of(constraint, "conname")
 			if given == "" do given, _, _ = choose_name(cat, schema, name, "", "check", false, true)
 			note_name(&cat.constraint_names, schema, given)
+			append(&t.checks, given)
 		}
 	}
 	// One over another domain with no default of its own has that one's, as it is now.
@@ -1000,10 +1001,25 @@ domain_default :: proc(cat: ^Catalog, type: string) -> bool {
 // a domain over it.
 @(private = "file")
 alter_domain :: proc(cat: ^Catalog, body: json.Value) {
-	if text_of(body, "subtype") != "T" do return
-	_, name := last_name(field(body, "typeName"))
+	schema, name := last_name(field(body, "typeName"))
 	t := cat.types[name]
 	if t == nil || t.kind != 'd' do return
+	// `add constraint` and `drop constraint`, for what its checks are called.
+	switch text_of(body, "subtype") {
+	case "C":
+		_, constraint := node(field(body, "def"))
+		if text_of(constraint, "contype") != "CONSTR_CHECK" do return
+		given := text_of(constraint, "conname")
+		if given == "" do given, _, _ = choose_name(cat, schema, name, "", "check", false, true)
+		append(&t.checks, given)
+		return
+	case "X":
+		for i := len(t.checks) - 1; i >= 0; i -= 1 do if t.checks[i] == text_of(body, "name") do ordered_remove(&t.checks, i)
+		return
+	case "T":
+	case:
+		return
+	}
 	definition := field(body, "def")
 	t.domain_default = definition == nil ? 0 : null_literal(definition) ? 'n' : 'd'
 	for _, r in cat.relations do for &column in r.columns {

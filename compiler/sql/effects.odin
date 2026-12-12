@@ -81,6 +81,20 @@ violation_of_state :: proc(state: string) -> (Violation_Kind, bool) {
 	return {}, false
 }
 
+// What a value cast to a domain, or given to a PL/pgSQL variable of one, can break: its checks and its `not null`, and those of the domains
+// it's over. An array of it holds each element to them.
+@(private = "file")
+domain_raises :: proc(cat: ^Catalog, e: ^Effects, name: string, catch: Catch) {
+	current := name
+	for _ in 0 ..< 16 {
+		t := cat.types[current]
+		if t == nil || t.kind != 'd' do return
+		for check in t.checks do append(&e.raises, Effect_Raise{.Check, check, catch})
+		if t.not_null do append(&e.raises, Effect_Raise{.Not_Null, "", catch})
+		current = t.base
+	}
+}
+
 // PostgreSQL's names for the conditions a `raise` or a handler can name that are violations, or the class of them.
 @(private = "file")
 state_of_condition :: proc(name: string) -> string {
@@ -206,6 +220,10 @@ walk_tree :: proc(cat: ^Catalog, e: ^Effects, v: json.Value, catch: Catch, plpgs
 			case "FuncCall":
 				schema, name := last_name(field(value, "funcname"))
 				append(&e.calls, Effect_Call{schema, name, catch})
+			case "TypeCast":
+				// A value cast to a domain is held to its checks.
+				_, name := last_name(field(field(value, "typeName"), "names"))
+				domain_raises(cat, e, name, catch)
 			}
 			walk_tree(cat, e, value, catch, plpgsql, depth + 1)
 		}
@@ -450,9 +468,32 @@ plpgsql_effects :: proc(cat: ^Catalog, e: ^Effects, fn: ^Func) {
 	if d.trigger {
 		w.new_varno, w.old_varno = int(int_of(function, "new_varno", 0)), int(int_of(function, "old_varno", 0))
 	}
-	// A variable's default is an expression too, as `declare n int := add_email(new.email)`.
-	for datum in w.datums do plpgsql_walk(&w, datum, {}, 0)
+	// A variable's default is an expression too, as `declare n int := add_email(new.email)`. One of a domain is held to its checks, when it's
+	// given a value and when it starts as NULL.
+	for datum in w.datums {
+		plpgsql_walk(&w, datum, {}, 0)
+		if kind, var := node(datum); kind == "PLpgSQL_var" {
+			_, datatype := node(field(var, "datatype"))
+			if name := declared_type(text_of(datatype, "typname")); name != "" do domain_raises(cat, e, name, {})
+		}
+	}
 	plpgsql_walk(&w, field(function, "action"), {}, 0)
+}
+
+// The type a PL/pgSQL variable is declared with, as `posint`, `public.posint` or `posint[]`, by its name: what the parser keeps is the text.
+@(private = "file")
+declared_type :: proc(typname: string) -> string {
+	if typname == "" do return ""
+	stmts, err := parse(fmt.tprintf("select null::%s", typname))
+	if err != nil || len(stmts) != 1 do return ""
+	_, select := node(stmts[0])
+	targets := as_list(field(select, "targetList"))
+	if len(targets) != 1 do return ""
+	_, target := node(targets[0])
+	kind, value := node(field(target, "val"))
+	if kind != "TypeCast" do return ""
+	_, name := last_name(field(field(value, "typeName"), "names"))
+	return name
 }
 
 // The `create function` text for the PL/pgSQL parser: the function's name, its parameters by mode and name, as each is a variable in its body, and
