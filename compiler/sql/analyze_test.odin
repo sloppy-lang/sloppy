@@ -1605,6 +1605,56 @@ a_views_calls_are_followed_by_what_reads_it_not_while_the_schema_loads :: proc(t
 	expect_breaks(t, cat, "select r from c0", nil)
 }
 
+// Past the summary's bounds a statement can break anything, and says why: past so many nodes, so many violations held among them, or so
+// many steps of settling groups, all told or in one group. The bounds are the catalog's, set small here, on a chain of 50 functions, each
+// writing a table of its own and calling the next, which takes 100 nodes, holds about 1,300 violations and takes about as many steps; on a
+// ring of 20, which takes 400 steps going round; and on a ring of 20 that each call a function the schema doesn't declare, whose 20 notes
+// each of the 20 is given, 400 steps, where going round takes 80.
+@(test)
+past_the_summarys_bounds_a_statement_can_break_anything :: proc(t: ^testing.T) {
+	b := strings.builder_make()
+	for i in 0 ..< 50 do fmt.sbprintf(&b, "create table c%d (id int, v int constraint c%d_u unique);\n", i, i)
+	for i := 49; i >= 0; i -= 1 {
+		fmt.sbprintf(&b, "create function h%d(x int) returns int language plpgsql as $$ begin insert into c%d (v) values (x); ", i, i)
+		if i < 49 do fmt.sbprintf(&b, "perform h%d(x); ", i + 1)
+		strings.write_string(&b, "return 1; end $$;\n")
+	}
+	for i in 0 ..< 20 do fmt.sbprintf(&b, "create table r%d (id int, v int constraint r%d_u unique);\n", i, i)
+	for i in 0 ..< 20 do fmt.sbprintf(&b, "create function g%d(x int) returns int language plpgsql as $$ begin insert into r%d (v) values (x); perform g%d(x); return 1; end $$;\n", i, i, (i + 1) % 20)
+	for i in 0 ..< 20 do fmt.sbprintf(&b, "create function n%d(x int) returns int language plpgsql as $$ begin perform nope%d(x); perform n%d(x); return 1; end $$;\n", i, i, (i + 1) % 20)
+	schema := strings.to_string(b)
+	chain, ring := make([dynamic]string), make([dynamic]string)
+	for i in 0 ..< 50 do append(&chain, fmt.aprintf("Unique:c%d_u", i))
+	for i in 0 ..< 20 do append(&ring, fmt.aprintf("Unique:r%d_u", i))
+	cat := load_builtin()
+	errors := apply_schema(cat, schema)
+	testing.expectf(t, len(errors) == 0, "%v", errors)
+	testing.expect(t, cat.summary_bound == Summary_Bound{SUMMARY_NODES, SUMMARY_HELD, SUMMARY_WORK})
+	expect_breaks(t, cat, "select h0($1::int) as r", chain[:])
+	expect_breaks(t, cat, "select g0($1::int) as r", ring[:])
+	Past :: struct {
+		bound: Summary_Bound,
+		query: string,
+	}
+	for past in ([]Past {
+		{{10, SUMMARY_HELD, SUMMARY_WORK}, "select h0($1::int) as r"},
+		{{SUMMARY_NODES, 100, SUMMARY_WORK}, "select h0($1::int) as r"},
+		{{SUMMARY_NODES, SUMMARY_HELD, 100}, "select h0($1::int) as r"},
+		{{SUMMARY_NODES, SUMMARY_HELD, 50}, "select g0($1::int) as r"},
+		{{SUMMARY_NODES, SUMMARY_HELD, 200}, "select n0($1::int) as r"},
+	}) {
+		cat := load_builtin()
+		apply_schema(cat, schema)
+		cat.summary_bound = past.bound
+		got := analyze(cat, past.query)
+		testing.expectf(t, len(got.errors) == 0, "%v: %v", past.bound, got.errors)
+		kinds: bit_set[Violation_Kind]
+		for v in got.violations do kinds += {v.kind}
+		testing.expectf(t, kinds == ~bit_set[Violation_Kind]{}, "%v: %s: %v", past.bound, past.query, got.violations)
+		testing.expectf(t, slice.contains(got.notes, PAST_BOUND), "%v: %s: %v", past.bound, past.query, got.notes)
+	}
+}
+
 // What runs one statement or another's, by the violations each gives, sorted: an analyzer test's way of saying what a statement can break.
 @(private = "file")
 expect_breaks :: proc(t: ^testing.T, cat: ^Catalog, query: string, want: []string, loc := #caller_location) {
@@ -2119,12 +2169,36 @@ create constraint trigger tg0 after insert on t0 deferrable initially deferred f
 create function tg1() returns trigger language plpgsql as $$ begin begin insert into t0 (v) values (new.v); exception when unique_violation then null; end; return null; end $$;
 create constraint trigger tg1 after insert on t1 deferrable initially deferred for each row execute function tg1();
 create function g() returns int language plpgsql as $$ begin begin insert into b values (1); exception when unique_violation then null; end; return 1; end $$;
+create table k0 (id int, v int constraint k0_u unique);
+create table k1 (id int, v int constraint k1_u unique);
+create table k2 (id int, v int constraint k2_u unique);
+create function kh(x int) returns int language plpgsql as $$ begin insert into k0 (v) values (x); insert into k1 (v) values (x); insert into k2 (v) values (x); return 1; end $$;
+create function ktg() returns trigger language plpgsql as $$ begin perform kh(new.v); return null; end $$;
+create constraint trigger ktg0 after insert on k0 deferrable initially deferred for each row execute function ktg();
+create constraint trigger ktg2 after insert on k2 deferrable initially deferred for each row execute function ktg();
+create function kw0(x int) returns int language plpgsql as $$ begin insert into k0 (v) values (x); return 1; end $$;
+create function kw2(x int) returns int language plpgsql as $$ begin insert into k2 (v) values (x); return 1; end $$;
 `)
 	testing.expectf(t, len(errors) == 0, "%v", errors)
 	expect_breaks(t, cat, "select f() as r", {"Unique:a_v_key"})
 	expect_breaks(t, cat, "insert into t1 (v) values ($1)", {"Unique:t1_u", "Unique:t0_u"})
 	// A write that isn't deferred, in a handler, met again through one that is: the handler takes out the first, not what comes at `commit`.
 	expect_breaks(t, cat, "select g() as r", {"Unique:a_v_key"})
+	// Two tables whose deferred triggers call a function that writes them both, and a third: what it breaks comes at `commit` from each, by
+	// the statement's own write and by the function's, which is one of the group.
+	Kept :: struct {
+		query: string,
+		want:  [3]Violation,
+	}
+	for &each in ([]Kept {
+		{"insert into k0 (v) values ($1)", {{.Unique, "k0_u", "k0", false}, {.Unique, "k1_u", "k1", true}, {.Unique, "k2_u", "k2", true}}},
+		{"insert into k2 (v) values ($1)", {{.Unique, "k2_u", "k2", false}, {.Unique, "k1_u", "k1", true}, {.Unique, "k0_u", "k0", true}}},
+		{"select kw0($1::int) as r", {{.Unique, "k0_u", "k0", false}, {.Unique, "k1_u", "k1", true}, {.Unique, "k2_u", "k2", true}}},
+		{"select kw2($1::int) as r", {{.Unique, "k2_u", "k2", false}, {.Unique, "k0_u", "k0", true}, {.Unique, "k1_u", "k1", true}}},
+	}) {
+		got := analyze(cat, each.query)
+		testing.expectf(t, slice.equal(got.violations, each.want[:]), "%s: %v", each.query, got.violations)
+	}
 }
 
 // A statement's type is what it can break, whichever statements come before it in a program: each is typed here in one order, in the other,
@@ -2173,6 +2247,21 @@ create trigger tg1 after insert on t1 for each row execute function tg1();
 create function tg2() returns trigger language plpgsql as $$ begin perform f1(new.v); begin insert into t0 (v) values (new.v); exception when unique_violation then null; end; begin insert into t1 (v) values (new.v); exception when unique_violation then null; end; return null; end $$;
 create trigger tg2 after insert on t2 for each row execute function tg2();
 `, {"insert into t0 (v) values ($1)", "insert into t1 (v) values ($1)", "insert into t2 (v) values ($1)", "select f0($1::int) as r", "select f1($1::int) as r"}},
+		// A member that's given few of what the group gives, as a handler takes the rest out: `f0` is given the other five checks of 21, last first.
+		{`
+create table t0 (id int, v int constraint t0_a unique, w int constraint t0_b unique, x int constraint t0_c unique, c int constraint t0_k check (c > 0));
+create table t1 (id int, v int constraint t1_a unique, w int constraint t1_b unique, x int constraint t1_c unique, c int constraint t1_k check (c > 0));
+create table t2 (id int, v int constraint t2_a unique, w int constraint t2_b unique, x int constraint t2_c unique, c int constraint t2_k check (c > 0));
+create table t3 (id int, v int constraint t3_a unique, w int constraint t3_b unique, x int constraint t3_c unique, c int constraint t3_k check (c > 0));
+create table t4 (id int, v int constraint t4_a unique, w int constraint t4_b unique, x int constraint t4_c unique, c int constraint t4_k check (c > 0));
+create table t5 (id int, v int constraint t5_a unique, w int constraint t5_b unique, x int constraint t5_c unique, c int constraint t5_k check (c > 0));
+create function f0(x int) returns int language plpgsql as $$ begin insert into t0 (v, w, x, c) values (x, x, x, x); begin perform f5(x); exception when unique_violation then null; end; return 1; end $$;
+create function f1(x int) returns int language plpgsql as $$ begin insert into t1 (v, w, x, c) values (x, x, x, x); perform f0(x); return 1; end $$;
+create function f2(x int) returns int language plpgsql as $$ begin insert into t2 (v, w, x, c) values (x, x, x, x); perform f1(x); return 1; end $$;
+create function f3(x int) returns int language plpgsql as $$ begin insert into t3 (v, w, x, c) values (x, x, x, x); perform f2(x); return 1; end $$;
+create function f4(x int) returns int language plpgsql as $$ begin insert into t4 (v, w, x, c) values (x, x, x, x); perform f3(x); return 1; end $$;
+create function f5(x int) returns int language plpgsql as $$ begin insert into t5 (v, w, x, c) values (x, x, x, x); perform f4(x); return 1; end $$;
+`, {"select f0($1::int) as r", "select f1($1::int) as r", "select f2($1::int) as r", "select f3($1::int) as r", "select f4($1::int) as r", "select f5($1::int) as r"}},
 	}
 	said :: proc(got: Analysis) -> string {
 		return fmt.aprintf("%v %v", got.violations, got.notes)
@@ -2196,4 +2285,11 @@ create trigger tg2 after insert on t2 for each row execute function tg2();
 			testing.expectf(t, got == first[i], "%s: alone %s, in a program %s", query, got, first[i])
 		}
 	}
+	// And what `f0` is given there is in the group's order, not in the order it came.
+	cat := load_builtin()
+	apply_schema(cat, cases[len(cases) - 1].schema)
+	got := analyze(cat, "select f0($1::int) as r")
+	names := make([dynamic]string)
+	for v in got.violations do append(&names, v.name)
+	testing.expectf(t, slice.equal(names[:], []string{"t0_a", "t0_b", "t0_c", "t0_k", "t1_k", "t2_k", "t3_k", "t4_k", "t5_k"}), "%v", names[:])
 }

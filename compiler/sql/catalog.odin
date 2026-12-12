@@ -387,6 +387,10 @@ Catalog :: struct {
 	summary_violations: [dynamic]Violation,
 	summary_ids:        map[Violation]u32,
 	summary_held:       int,
+	// And how many steps settling its groups has taken all told (see `settle`), and the bounds past which a node worked out after can break
+	// anything: the constants in runs.odin, unless a test sets them smaller.
+	summary_work:       int,
+	summary_bound:      Summary_Bound,
 	// PostgreSQL: the names in each schema that a name it chooses mustn't take, by "schema.name", as it numbers one that would: what's in
 	// `pg_class` (tables, views, indexes, sequences, composite types) and every constraint's name, each counted, as a drop frees one. See names.odin.
 	relation_names:   map[string]int,
@@ -408,6 +412,7 @@ split_list :: proc(s: string) -> []string {
 load_builtin :: proc(dialect: Dialect = .Postgres) -> ^Catalog {
 	cat := new(Catalog)
 	cat.dialect = dialect
+	cat.summary_bound = {nodes = SUMMARY_NODES, held = SUMMARY_HELD, work = SUMMARY_WORK}
 	text := dialect == .SQLite ? SQLITE_CATALOG : BUILTIN_CATALOG
 	for line in strings.split_lines_iterator(&text) {
 		f := strings.split(line, "\t", context.temp_allocator)
@@ -592,7 +597,7 @@ forget_derived :: proc(cat: ^Catalog) {
 	clear(&cat.summary)
 	if cat.summary_arena != nil do mem.dynamic_arena_free_all(cat.summary_arena)
 	// Their memory was the arena's.
-	cat.summary_violations, cat.summary_ids, cat.summary_held = nil, nil, 0
+	cat.summary_violations, cat.summary_ids, cat.summary_held, cat.summary_work = nil, nil, 0, 0
 }
 
 // What each function's code does, worked out again when next wanted.

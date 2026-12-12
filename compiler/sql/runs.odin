@@ -10,7 +10,8 @@ handlers and the `initially deferred` triggers on the way there, which take out 
 group of nodes that go on to each other, as functions that call each other do, is settled together, until nothing more comes of going round
 it: what any way through it can break, however many times round (PostgreSQL stops a way that's too deep, which then breaks nothing more). So
 a node is the same whichever statement asks first, and a statement costs what the nodes it reaches cost the first time, and then what it
-writes itself. Past 100,000 nodes for a schema, or 20,000,000 violations held by them all told, one worked out after that can break anything.
+writes itself. Past 100,000 nodes for a schema, 20,000,000 violations held by them all told, or 100,000,000 steps of settling their groups
+all told, one worked out after that can break anything (see `Summary_Bound`).
 */
 package sql
 
@@ -108,10 +109,24 @@ violation_id :: proc(cat: ^Catalog, v: Violation) -> u32 {
 	return id
 }
 
-@(private = "file")
+// The summary's backstop (see the top of this file): how many nodes a schema's summary has, how many violations they hold all told, and how
+// many steps settling their groups takes all told, before one worked out after can break anything. The catalog's `summary_bound` starts as these.
+Summary_Bound :: struct {
+	nodes, held, work: int,
+}
+
+@(private)
 SUMMARY_NODES :: 100_000
-@(private = "file")
+@(private)
 SUMMARY_HELD :: 20_000_000
+@(private)
+SUMMARY_WORK :: 100_000_000
+
+// Whether a node worked out now is past what the summary holds.
+@(private = "file")
+past_bound :: proc(cat: ^Catalog) -> bool {
+	return len(cat.summary) > cat.summary_bound.nodes || cat.summary_held > cat.summary_bound.held || cat.summary_work > cat.summary_bound.work
+}
 
 // Whether this is the statement's own, not a node being read: where what's allocated for it is freed when it's done.
 @(private = "file")
@@ -398,7 +413,7 @@ read_node :: proc(a: ^Analyzer, n: ^Summary_Node) {
 	defer {
 		a.sink, a.note_sink, a.pass, a.reading = sink, said, pass, nil
 	}
-	if len(a.cat.summary) > SUMMARY_NODES || a.cat.summary_held > SUMMARY_HELD {
+	if past_bound(a.cat) {
 		unknown(a, PAST_BOUND)
 	} else {
 		switch n.what {
@@ -412,7 +427,7 @@ read_node :: proc(a: ^Analyzer, n: ^Summary_Node) {
 	for v, i in own do n.own[i] = violation_id(a.cat, v)
 }
 
-@(private = "file")
+@(private)
 PAST_BOUND :: "what it runs, and what that runs in turn, is more than the compiler follows"
 
 // Each node `root` reaches that isn't settled yet is read, and each group of them that go on to each other is settled, the groups below
@@ -468,7 +483,9 @@ work_out :: proc(a: ^Analyzer, root: ^Summary_Node) {
 // What each node of a group breaks: what it breaks itself, then what the nodes outside the group it goes on to do, in the order it goes on
 // to them; then, until nothing more comes of it, what the nodes of the group give those that go on to them, in an order of their own (by kind,
 // name, table and whether it's kept), as which of the group is met first depends on where a statement came in. Each node of a group goes on to
-// every other, so each says what any of them does. Past what the summary holds (see the top of this file), each can break anything.
+// every other, so each says what any of them does. Past what the summary holds (see the top of this file), each can break anything. Each step
+// counts against the summary's `work`: a violation or a note taken from a node outside, one given over an edge inside the group, and a note
+// the group shares, given to each member, so that a group whose members are many and hold little can't take time without bound.
 @(private = "file")
 settle :: proc(a: ^Analyzer, group: []^Summary_Node) {
 	scratch, t := scratch_begin(reuse = false)
@@ -486,8 +503,25 @@ settle :: proc(a: ^Analyzer, group: []^Summary_Node) {
 		append(&m.list, id)
 		return true
 	}
-	say :: proc(n: ^Summary_Node, text: string) {
-		if !slice.contains(n.notes[:], text) do append(&n.notes, text)
+	// The notes the group's members say, each once, by where it is in `texts`, and which member said it last, or -1: a member says one
+	// once, as all a member says is said together.
+	Notes :: struct {
+		at:    map[string]int,
+		texts: [dynamic]string,
+		last:  [dynamic]int,
+	}
+	notes := Notes{make(map[string]int, allocator = t), make([dynamic]string, t), make([dynamic]int, t)}
+	say :: proc(notes: ^Notes, n: ^Summary_Node, i: int, text: string) {
+		k, found := notes.at[text]
+		if !found {
+			k = len(notes.texts)
+			notes.at[text] = k
+			append(&notes.texts, text)
+			append(&notes.last, -1)
+		}
+		if notes.last[k] == i do return
+		notes.last[k] = i
+		append(&n.notes, text)
 	}
 	members := make([]Member, len(group), t)
 	place := make(map[^Summary_Node]int, allocator = t)
@@ -495,26 +529,41 @@ settle :: proc(a: ^Analyzer, group: []^Summary_Node) {
 		place[n] = i
 		members[i] = Member{make([dynamic]u32, t), make([dynamic]u64, t)}
 	}
-	room := SUMMARY_HELD - cat.summary_held
-	held := 0
+	// What a pass that keeps makes of each violation, by its id, plus one, once it's been looked up: going round, each is met again and again.
+	kept := make([dynamic]u32, t)
+	through :: proc(cat: ^Catalog, kept: ^[dynamic]u32, pass: Pass, id: u32) -> (u32, bool) {
+		v := &cat.summary_violations[id]
+		if v.kind in pass.catch && !v.kept do return 0, false
+		if !pass.kept || v.kept do return id, true
+		if int(id) < len(kept) && kept[id] != 0 do return kept[id] - 1, true
+		passed, _ := pass_through(cat, pass, id)
+		if int(id) >= len(kept) do resize(kept, int(id) + 1)
+		kept[id] = passed + 1
+		return passed, true
+	}
+	room := cat.summary_bound.held - cat.summary_held
+	steps := cat.summary_bound.work - cat.summary_work
+	held, work := 0, 0
 	round := len(group) > 1
 	outside: for n, i in group {
 		for id in n.own do if add(&members[i], id) do held += 1
-		for text in n.said do say(n, text)
+		for text in n.said do say(&notes, n, i, text)
 		for e in n.edges {
 			if e.to in place {
 				round = true
 				continue
 			}
+			work += len(e.to.value) + len(e.to.notes)
+			if work > steps do break outside
 			for id in e.to.value {
-				passed, ok := pass_through(cat, e.pass, id)
+				passed, ok := through(cat, &kept, e.pass, id)
 				if ok && add(&members[i], passed) do held += 1
 			}
-			for text in e.to.notes do say(n, text)
+			for text in e.to.notes do say(&notes, n, i, text)
 			if held > room do break outside
 		}
 	}
-	if round && held <= room {
+	if round && held <= room && work <= steps {
 		Into :: struct {
 			from: int,
 			pass: Pass,
@@ -534,9 +583,11 @@ settle :: proc(a: ^Analyzer, group: []^Summary_Node) {
 			j := pop(&waiting)
 			queued[j] = false
 			for ; given[j] < len(members[j].list); given[j] += 1 {
+				work += len(into[j])
+				if work > steps do break rounds
 				id := members[j].list[given[j]]
 				for each in into[j] {
-					passed, ok := pass_through(cat, each.pass, id)
+					passed, ok := through(cat, &kept, each.pass, id)
 					if !ok || !add(&members[each.from], passed) do continue
 					held += 1
 					if held > room do break rounds
@@ -547,28 +598,44 @@ settle :: proc(a: ^Analyzer, group: []^Summary_Node) {
 				}
 			}
 		}
-		if held <= room {
-			// What the group gives each, in the order of the group's own: all it gives, put in order once, and of those, each one's that
-			// aren't its own.
-			all := Member{make([dynamic]u32, t), make([dynamic]u64, t)}
-			for m, i in members do for id in m.list[own[i]:] do add(&all, id)
+		// What the group shares: each member is given each note it doesn't say yet.
+		work += len(group) * len(notes.texts)
+		if held <= room && work <= steps {
+			// What the group gives each, in the order of the group's own, after what it has of its own. All it gives is put in that order
+			// once, and each member's part in the same order: by sorting it, or, where that's longer than all the group gives, by picking
+			// out of that what's the member's and not its own. So it costs about what the group holds.
 			before :: proc(x, y: Violation) -> bool {
 				if x.kind != y.kind do return x.kind < y.kind
 				if x.name != y.name do return x.name < y.name
 				if x.relation != y.relation do return x.relation < y.relation
 				return !x.kept && y.kept
 			}
+			has :: proc(bits: []u64, id: u32) -> bool {
+				word := int(id / 64)
+				return word < len(bits) && bits[word] & (u64(1) << (id % 64)) != 0
+			}
+			all := Member{make([dynamic]u32, t), make([dynamic]u64, t)}
+			for m, i in members do for id in m.list[own[i]:] do add(&all, id)
 			context.user_ptr = cat
 			slice.sort_by(all.list[:], proc(x, y: u32) -> bool {
 				cat := (^Catalog)(context.user_ptr)
 				return before(cat.summary_violations[x], cat.summary_violations[y])
 			})
-			has :: proc(bits: []u64, id: u32) -> bool {
-				word := int(id / 64)
-				return word < len(bits) && bits[word] & (u64(1) << (id % 64)) != 0
-			}
+			rank := make([]u32, len(cat.summary_violations), t)
+			for id, r in all.list do rank[id] = u32(r)
+			context.user_ptr = &rank
 			mine := make([]u64, len(all.bits), t)
 			for &m, i in members {
+				part := m.list[own[i]:]
+				log := 1
+				for k := len(part); k > 1; k /= 2 do log += 1
+				if len(part) * log <= len(all.list) {
+					slice.sort_by(part, proc(x, y: u32) -> bool {
+						rank := (^[]u32)(context.user_ptr)
+						return rank[x] < rank[y]
+					})
+					continue
+				}
 				for id in m.list[:own[i]] do if int(id / 64) < len(mine) do mine[id / 64] |= u64(1) << (id % 64)
 				next := own[i]
 				for id in all.list do if has(m.bits[:], id) && !has(mine, id) {
@@ -577,22 +644,31 @@ settle :: proc(a: ^Analyzer, group: []^Summary_Node) {
 				}
 				for id in m.list[:own[i]] do if int(id / 64) < len(mine) do mine[id / 64] &~= u64(1) << (id % 64)
 			}
-			said := make([dynamic]string, t)
-			for n in group do for text in n.notes do if !slice.contains(said[:], text) do append(&said, text)
-			slice.sort(said[:])
-			for n in group do for text in said do say(n, text)
+			// And the notes all of them say, in order, after each one's own.
+			order := make([]int, len(notes.texts), t)
+			for _, k in order do order[k] = k
+			context.user_ptr = &notes
+			slice.sort_by(order, proc(x, y: int) -> bool {
+				notes := (^Notes)(context.user_ptr)
+				return notes.texts[x] < notes.texts[y]
+			})
+			for n, i in group {
+				for text in n.notes do notes.last[notes.at[text]] = i
+				for k in order do say(&notes, n, i, notes.texts[k])
+			}
 		}
 	}
+	cat.summary_work += work
 	alloc := summary_allocator(cat)
-	if held > room {
+	if held > room || work > steps {
 		// More than the summary holds: each can break anything, as code that can't be read can.
 		past := make([dynamic]u32, t)
 		for kind in Violation_Kind do append(&past, violation_id(cat, Violation{kind = kind, kept = true}))
 		for n in group {
 			n.value = slice.clone(past[:], alloc)
-			say(n, PAST_BOUND)
+			if !slice.contains(n.notes[:], PAST_BOUND) do append(&n.notes, PAST_BOUND)
 		}
-		cat.summary_held = SUMMARY_HELD + 1
+		cat.summary_held = cat.summary_bound.held + 1
 		return
 	}
 	for n, i in group {
