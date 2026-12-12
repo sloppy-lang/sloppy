@@ -9183,6 +9183,8 @@ builtin_panics :: proc(f: ^Fn_Info) -> bool {
 	switch name {
 	case "Channel.bounded", "string.slice", "string.byteAt", "string.charAt", "string.toInt", "Bytes.new", "Bytes.at", "Bytes.slice", "float.fixed", "float.fromBits32", "float.roundToInt", "MutList.set", "MutList.insert", "MutList.remove", "Option.expect", "Result.expect", "Bytes.toMut", "MutBytes.empty", "MutBytes.zeroed", "MutBytes.truncate", "MutBytes.push", "MutBytes.pushAll", "MutBytes.at", "MutBytes.set", "MutBytes.slice":
 		return true
+	case "MutBytes.$withCapacity", "MutBytes.$push2", "MutBytes.$push4", "MutBytes.$push8":
+		return true
 	case "Decimal.fromFloat", "Decimal.round", "Decimal.divide", "Decimal.movePoint":
 		return true
 	}
@@ -11035,7 +11037,7 @@ builtin_lends :: proc(f: ^Fn_Info) -> (mask: u8, leaf: bool) {
 		return 1, true
 	case "string.equalsIgnoringCase":
 		return 3, true
-	case "MutBytes.push", "MutBytes.truncate", "MutBytes.at", "MutBytes.set", "MutBytes.slice", "Decimal.$read", "Decimal.round", "Decimal.movePoint", "Decimal.normalized", "Decimal.abs":
+	case "MutBytes.$push2", "MutBytes.$push4", "MutBytes.$push8", "MutBytes.push", "MutBytes.truncate", "MutBytes.at", "MutBytes.set", "MutBytes.slice", "Decimal.$read", "Decimal.round", "Decimal.movePoint", "Decimal.normalized", "Decimal.abs":
 		return 1, true
 	case "Decimal.divide":
 		return 3, true
@@ -11951,6 +11953,21 @@ marked_key :: proc(types: []^Type) -> string {
 	return tprintf("%s|%s", type_key(canon(mono(types[0]))), type_key(canon(mono(types[1]))))
 }
 
+// An explicit batch, not a rewrite of successive pushes: if any byte doesn't fit, none are written.
+// Check the space by subtraction, then take the address only after reserve may have moved it.
+@(private = "file")
+push_bytes_body :: proc(n: int) -> string {
+	b := strings.builder_make(context.temp_allocator)
+	for i in 1 ..= n {
+		sbprintf(&b, "  if ((uint64_t)sl_a%d > 255) {{ sl_byte_unfit(sl_where, sl_a%d);%s return 0; }}\n", i, i, never_back())
+	}
+	sbprintf(&b, "  if (*sl_mutbytes_room(sl_a0) - sl_a0->len < %d && !sl_mutbytes_reserve(sl_a0, %d)) return 0;\n", n, n)
+	strings.write_string(&b, "  unsigned char *start = (unsigned char *)sl_a0->bytes + sl_a0->len;\n")
+	for i in 0 ..< n do sbprintf(&b, "  start[%d] = (unsigned char)sl_a%d;\n", i, i + 1)
+	sbprintf(&b, "  sl_a0->len += %d;\n  return 0;\n", n)
+	return strings.to_string(b)
+}
+
 // C bodies for what the prelude declares without one. Every parameter is owned, so each releases what it doesn't keep.
 @(private = "file")
 builtin_body :: proc(inst: ^Instance) -> (string, bool) {
@@ -12315,6 +12332,10 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 	// A `MutBytes` is a string's object with how much room its bytes have in the word after it: see sl_mutbytes_of.
 	case "MutBytes.empty":
 		return "  return sl_mutbytes_of(NULL, 0);\n", true
+	case "MutBytes.$withCapacity":
+		return "  return sl_mutbytes_capacity(sl_a0);\n", true
+	case "MutBytes.$push2", "MutBytes.$push4", "MutBytes.$push8":
+		return push_bytes_body(len(f.params)), true // f.params excludes self
 	case "MutBytes.zeroed":
 		return "  return sl_mutbytes_zeroed(sl_a0);\n", true
 	case "MutBytes.truncate":

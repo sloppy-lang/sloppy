@@ -1624,7 +1624,7 @@ library_own_field :: proc(info: ^Named_Info, name: string) -> bool {
 // The compiler's own tests of what's internal, as the JSON writer a type's `$writeJson` is made into. Only these files, in the tests of the
 // checkout this compiler was built from, can name it: no program anywhere else can.
 @(private = "file")
-INTERNALS_TESTED :: []string{"json_union_writer.slop", "json_record_writer.slop", "json_direct.slop", "json_format.slop", "json_read.slop", "marshal_sets_tuples_bytes.slop", "marshal_union.slop", "template.slop", "queue_otel.slop", "http_page.slop", "zip.slop"}
+INTERNALS_TESTED :: []string{"json_union_writer.slop", "json_record_writer.slop", "json_direct.slop", "json_format.slop", "json_read.slop", "marshal_sets_tuples_bytes.slop", "marshal_union.slop", "template.slop", "queue_otel.slop", "http_page.slop", "zip.slop", "mut_bytes_batches.slop"}
 
 tests_internals :: proc(path: string) -> bool {
 	if !slice.contains(INTERNALS_TESTED, filepath.base(path)) do return false

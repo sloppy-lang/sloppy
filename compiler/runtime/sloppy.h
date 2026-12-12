@@ -583,6 +583,7 @@ __attribute__((cold)) void sl_c_unfit_back(const char *where, uint64_t value, co
  * that every string has after its bytes, which `freeze` puts there. */
 static inline int64_t *sl_mutbytes_room(SlString *b) { return (int64_t *)(b + 1); }
 SlString *sl_mutbytes_of(const char *bytes, int64_t len); /* a new one, holding a copy of these */
+SlString *sl_mutbytes_capacity(int64_t room); /* empty, with at least this much room */
 SlString *sl_mutbytes_zeroed(int64_t len); /* a new one, of that many zeros */
 void sl_mutbytes_truncate(SlString *b, int64_t len); /* keeps the first `len`, or panics if it holds fewer */
 bool sl_mutbytes_reserve(SlString *b, int64_t more); /* room for `more` past what it holds, or a panic that says why not, and false */

@@ -2305,8 +2305,8 @@ void sl_c_unfit_back(const char *where, uint64_t value, const char *what) {
 
 /* The room is a buffer of its own, so it can grow, and `freeze` leaves it to the string the object then is, which frees it as any string's. The word after
  * the object, which nothing else reads, says how big the room is. */
-SlString *sl_mutbytes_of(const char *bytes, int64_t len) {
-    int64_t room = len < 24 ? 24 : len;
+static SlString *mutbytes_make(const char *bytes, int64_t len, int64_t room) {
+    if (room < 24) room = 24;
     SlString *b = sl_alloc(sizeof(SlString) + sizeof(int64_t), sl_string_drop);
     char *made = sl_buf_alloc((size_t)room + 1);
     if (!made) {
@@ -2322,6 +2322,16 @@ SlString *sl_mutbytes_of(const char *bytes, int64_t len) {
     b->len = len;
     *sl_mutbytes_room(b) = room;
     return b;
+}
+
+SlString *sl_mutbytes_of(const char *bytes, int64_t len) {
+    return mutbytes_make(bytes, len, len);
+}
+
+SlString *sl_mutbytes_capacity(int64_t room) {
+    /* Share zeroed's diagnostic and valid empty result on unwind. */
+    if (room < 0 || room > PTRDIFF_MAX - 1) return sl_mutbytes_zeroed(room);
+    return mutbytes_make(NULL, 0, room);
 }
 
 SlString *sl_mutbytes_zeroed(int64_t len) {

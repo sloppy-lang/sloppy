@@ -1438,6 +1438,10 @@ fn $unbased(text: string, kind: int, name: string): Result<Bytes, Error> {
 // else holds it.
 mutable opaque type MutBytes(string)
 fn MutBytes.empty(): MutBytes // a new one with nothing in it
+fn MutBytes.$withCapacity(room: int): MutBytes
+fn MutBytes.$push2(self, a: int, b: int)
+fn MutBytes.$push4(self, a: int, b: int, c: int, d: int)
+fn MutBytes.$push8(self, a: int, b: int, c: int, d: int, e: int, f: int, g: int, h: int)
 fn MutBytes.zeroed(length: int): MutBytes // a new one of that many zeros, as room for C to write into; panics if negative
 fn MutBytes.push(self, byte: int) // at the end; panics if it doesn't fit in a byte
 fn MutBytes.pushAll(self, data: Bytes) // all of them, at the end, in order
