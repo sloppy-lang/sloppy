@@ -50,8 +50,8 @@
   --scroll-thumb: #c3cca8;
   --here-text: #1d2410;
   --here-bar: #5f9a14;
-  --here-ground: #e3efc2;
-  --here-edge: rgb(108 154 22 / 0.4);
+  --here-ground: linear-gradient(#e9f5c8, #d9ecaa);
+  --here-lift: inset 0 1px 0 rgb(255 255 255 / 0.75), inset 0 0 0 1px rgb(108 154 22 / 0.38), 0 1px 3px rgb(60 90 0 / 0.14);
   /* What's pressed right through the slime shows the page behind it, and what's pressed into it is slime in its own shade. */
   --hole: inset 0 2px 4px rgb(45 70 0 / 0.4), 0 1px 0 rgb(255 255 255 / 0.6);
   --dent: linear-gradient(#7cab1d, #90c027 55%, #a0d034);
@@ -93,8 +93,8 @@
     --scroll-thumb: #3a4a2c;
     --here-text: #c9f06b;
 --here-bar: #a6d63a;
-  --here-ground: #1d2611;
-  --here-edge: rgb(166 214 58 / 0.28);
+  --here-ground: linear-gradient(#26331a, #1c2611);
+  --here-lift: inset 0 1px 0 rgb(201 240 107 / 0.14), inset 0 0 0 1px rgb(166 214 58 / 0.3), 0 1px 3px rgb(0 0 0 / 0.5);
     --hole: inset 0 2px 5px rgb(0 0 0 / 0.9), 0 1px 0 rgb(255 255 255 / 0.55), 0 -1px 0 rgb(60 90 0 / 0.35);
     --bar-shadow: 0 18px 40px -14px rgb(0 0 0 / 0.8), 0 0 60px -12px rgb(166 214 58 / 0.3);
     --goo-shadow: 0 10px 12px rgb(0 0 0 / 0.65);
@@ -131,8 +131,8 @@
   --scroll-thumb: #3a4a2c;
   --here-text: #c9f06b;
 --here-bar: #a6d63a;
-  --here-ground: #1d2611;
-  --here-edge: rgb(166 214 58 / 0.28);
+  --here-ground: linear-gradient(#26331a, #1c2611);
+  --here-lift: inset 0 1px 0 rgb(201 240 107 / 0.14), inset 0 0 0 1px rgb(166 214 58 / 0.3), 0 1px 3px rgb(0 0 0 / 0.5);
   --hole: inset 0 2px 5px rgb(0 0 0 / 0.9), 0 1px 0 rgb(255 255 255 / 0.55), 0 -1px 0 rgb(60 90 0 / 0.35);
   --bar-shadow: 0 18px 40px -14px rgb(0 0 0 / 0.8), 0 0 60px -12px rgb(166 214 58 / 0.3);
   --goo-shadow: 0 10px 12px rgb(0 0 0 / 0.65);
@@ -1237,9 +1237,9 @@ main {
   margin-bottom: 2px;
 }
 
-/* A page in the menu is a row, and the open one is tinted with slime and edged with it, with a mark of slime at its start, as an
-   example in the playground's list is: a row that's pointed at is only set in faintly, so the two aren't taken for each other. Its
-   name starts where the group's does: the row reaches ten pixels further out. */
+/* A page in the menu is a row, and the open one is a little slime of its own, wet on top and raised off the page, as an example in the
+   playground's list is: a row that's pointed at is only set in faintly, so the two aren't taken for each other. Its name starts where
+   the group's does: the row reaches ten pixels further out. */
 .reading > nav a {
   position: relative;
   display: flex;
@@ -1261,21 +1261,9 @@ main {
 .reading > nav a[aria-current="page"],
 #playground .examples button[aria-current] {
   background: var(--here-ground);
-  box-shadow: inset 0 0 0 1px var(--here-edge);
+  box-shadow: var(--here-lift);
   color: var(--here-text);
   font-weight: 500;
-}
-
-.reading > nav a[aria-current="page"]::before,
-#playground .examples button[aria-current]::before {
-  content: "";
-  position: absolute;
-  left: 2px;
-  top: calc(50% - 7px);
-  width: 3px;
-  height: 14px;
-  border-radius: 999px;
-  background: var(--here-bar);
 }
 
 .library > nav div {
