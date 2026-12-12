@@ -6317,7 +6317,7 @@ emit_for :: proc(s: ^Stmt, v: For_Stmt) {
 				stop = local_name("n")
 				w("int64_t %s = %s, %s = %s;", i, from, stop, end)
 				w("if (%s < 0) %s = %s; else if (%s > %s->len) %s = %s->len;", i, stop, i, stop, g.fc.names[source], stop, g.fc.names[source])
-				w("for (; %s < %s; %s++) {{", i, stop, i)
+				w("SL_BYTE_LOOP for (; %s < %s; %s++) {{", i, stop, i)
 			}
 		case "1":
 			w("for (int64_t %s = %s, %s = %s <= %s; %s; %s = %s < %s, %s += %s) {{", i, from, more, i, end, more, more, i, end, i, more)

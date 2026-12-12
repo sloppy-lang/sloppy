@@ -39,6 +39,15 @@
 
 #define SL_UNLIKELY(x) __builtin_expect(!!(x), 0)
 
+/* GCC at -O2 often leaves these byte loops at one load per back edge.
+ * Two helps short runs as well as long scans, with less code growth than four.
+ * This is a scheduling hint: iterations can still return or panic separately. */
+#if defined(__x86_64__) && defined(__OPTIMIZE__) && !defined(__OPTIMIZE_SIZE__) && defined(__GNUC__) && __GNUC__ >= 8 && !defined(__clang__)
+#define SL_BYTE_LOOP _Pragma("GCC unroll 2")
+#else
+#define SL_BYTE_LOOP
+#endif
+
 /*
  * What the runtime relies on being true of its own state, checked in every build, release included. A panic is the program's mistake and unwinds. A failed invariant
  * is the runtime's mistake, or that of C linked with it, and the state it would unwind through is what's wrong. So it says where and what, and stops there rather than
