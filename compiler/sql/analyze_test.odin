@@ -2209,6 +2209,7 @@ a_statements_type_doesnt_depend_on_what_came_before :: proc(t: ^testing.T) {
 	Case :: struct {
 		schema: string,
 		stmts:  []string,
+		note:   string, // what each of them says, if anything is meant to be
 	}
 	cases := []Case {
 		{`
@@ -2230,7 +2231,7 @@ create function tg2() returns trigger language plpgsql as $$ begin begin insert 
 create constraint trigger tg2 after insert on t2 deferrable initially deferred for each row execute function tg2();
 create function tg3() returns trigger language plpgsql as $$ begin begin insert into v1 (v) values (new.v); exception when unique_violation then null; end; return null; end $$;
 create trigger tg3 after insert on t3 for each row execute function tg3();
-`, {"insert into t0 (v) values ($1)", "insert into t1 (v) values ($1)", "insert into t2 (v) values ($1)", "insert into t3 (v) values ($1)", "select f0($1::int) as r", "select f1($1::int) as r", "select f2($1::int) as r", "delete from t1", "update t2 set v = $1"}},
+`, {"insert into t0 (v) values ($1)", "insert into t1 (v) values ($1)", "insert into t2 (v) values ($1)", "insert into t3 (v) values ($1)", "select f0($1::int) as r", "select f1($1::int) as r", "select f2($1::int) as r", "delete from t1", "update t2 set v = $1"}, ""},
 		{`
 create table t0 (id int, v int constraint t0_u unique);
 create view v0 as select id, v from t0;
@@ -2246,7 +2247,16 @@ create function tg1() returns trigger language plpgsql as $$ begin insert into t
 create trigger tg1 after insert on t1 for each row execute function tg1();
 create function tg2() returns trigger language plpgsql as $$ begin perform f1(new.v); begin insert into t0 (v) values (new.v); exception when unique_violation then null; end; begin insert into t1 (v) values (new.v); exception when unique_violation then null; end; return null; end $$;
 create trigger tg2 after insert on t2 for each row execute function tg2();
-`, {"insert into t0 (v) values ($1)", "insert into t1 (v) values ($1)", "insert into t2 (v) values ($1)", "select f0($1::int) as r", "select f1($1::int) as r"}},
+`, {"insert into t0 (v) values ($1)", "insert into t1 (v) values ($1)", "insert into t2 (v) values ($1)", "select f0($1::int) as r", "select f1($1::int) as r"}, ""},
+		// What one of a group says is said by a statement that comes in by another, in the same order: only `f2` calls `nope`, and `f0` `nada`.
+		{`
+create table t0 (id int, v int constraint t0_u unique);
+create function f0(x int) returns int language plpgsql as $$ begin insert into t0 (v) values (x); perform nada(x); perform f1(x); return 1; end $$;
+create function f1(x int) returns int language plpgsql as $$ begin perform f2(x); return 1; end $$;
+create function f2(x int) returns int language plpgsql as $$ begin perform nope(x); perform f0(x); return 1; end $$;
+create function tg0() returns trigger language plpgsql as $$ begin perform f1(new.v); return null; end $$;
+create trigger tg0 after insert on t0 for each row execute function tg0();
+`, {"select f0($1::int) as r", "select f1($1::int) as r", "select f2($1::int) as r", "insert into t0 (v) values ($1)"}, "it calls `nope`, which the schema doesn't declare"},
 		// A member that's given few of what the group gives, as a handler takes the rest out: `f0` is given the other five checks of 21, last first.
 		{`
 create table t0 (id int, v int constraint t0_a unique, w int constraint t0_b unique, x int constraint t0_c unique, c int constraint t0_k check (c > 0));
@@ -2261,7 +2271,7 @@ create function f2(x int) returns int language plpgsql as $$ begin insert into t
 create function f3(x int) returns int language plpgsql as $$ begin insert into t3 (v, w, x, c) values (x, x, x, x); perform f2(x); return 1; end $$;
 create function f4(x int) returns int language plpgsql as $$ begin insert into t4 (v, w, x, c) values (x, x, x, x); perform f3(x); return 1; end $$;
 create function f5(x int) returns int language plpgsql as $$ begin insert into t5 (v, w, x, c) values (x, x, x, x); perform f4(x); return 1; end $$;
-`, {"select f0($1::int) as r", "select f1($1::int) as r", "select f2($1::int) as r", "select f3($1::int) as r", "select f4($1::int) as r", "select f5($1::int) as r"}},
+`, {"select f0($1::int) as r", "select f1($1::int) as r", "select f2($1::int) as r", "select f3($1::int) as r", "select f4($1::int) as r", "select f5($1::int) as r"}, ""},
 	}
 	said :: proc(got: Analysis) -> string {
 		return fmt.aprintf("%v %v", got.violations, got.notes)
@@ -2273,7 +2283,11 @@ create function f5(x int) returns int language plpgsql as $$ begin insert into t
 		backward := load_builtin()
 		errors = apply_schema(backward, c.schema)
 		first := make([]string, len(c.stmts))
-		for query, i in c.stmts do first[i] = said(analyze(forward, query))
+		for query, i in c.stmts {
+			got := analyze(forward, query)
+			first[i] = said(got)
+			if c.note != "" do testing.expectf(t, slice.contains(got.notes, c.note), "%s: %v", query, got.notes)
+		}
 		for i := len(c.stmts) - 1; i >= 0; i -= 1 {
 			then := said(analyze(backward, c.stmts[i]))
 			testing.expectf(t, then == first[i], "%s: first %s, last %s", c.stmts[i], first[i], then)
