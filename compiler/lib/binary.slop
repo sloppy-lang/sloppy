@@ -22,15 +22,22 @@ extern "sl_binary.h" checked {
 }
 
 // Keep the same display as the old opaque handle, including inside a Writer.
-mutable type Buffer(MutBytes)
+mutable type Buffer(MutBytes?)
 fn Buffer.toString(self): string { return "Buffer" }
-
-fn fresh(): Buffer { return Buffer(MutBytes.$withCapacity(255)) }
 
 // Bytes being built up. Each byte costs next to nothing, however many there are.
 pub mutable opaque type Writer = { var buffer: Buffer }
 
-pub fn writer(): Writer { return Writer { buffer: fresh() } } // a new one, with nothing in it
+pub fn writer(): Writer { return Writer { buffer: Buffer(None) } } // a new one, with nothing in it
+
+// Only the first write needs storage. Keep enough room for short packets without
+// retaining a full 256-byte allocation with each small result. Leave `??` at the
+// call sites so that writing to an existing buffer doesn't call a helper.
+fn Writer.start(self): MutBytes {
+  let b = MutBytes.$withCapacity(95)
+  self.buffer = Buffer(b)
+  return b
+}
 
 fn fits(value: int, bits: int, name: string) {
   if value < 0 || value >= (1 << bits) { panic("${value} doesn't fit in a `${name}`") }
@@ -40,26 +47,26 @@ fn fitsSigned(value: int, bits: int, name: string) {
   if value < -(1 << (bits - 1)) || value >= (1 << (bits - 1)) { panic("${value} doesn't fit in an `${name}`") }
 }
 
-pub fn Writer.size(self): int { return self.buffer.value.length } // how many bytes so far
+pub fn Writer.size(self): int { return self.buffer.value?.length ?? 0 } // how many bytes so far
 
-pub fn Writer.u8(self, value: int) { fits(value, 8, "u8"); self.buffer.value.push(value & 255) } // panics if `value` doesn't fit, as do the rest
-pub fn Writer.i8(self, value: int) { fitsSigned(value, 8, "i8"); self.buffer.value.push(value & 255) } // from -128 to 127
-pub fn Writer.u16be(self, value: int) { fits(value, 16, "u16"); self.buffer.value.$push2((value >> 8) & 255, value & 255) } // 2 bytes, most significant first
-pub fn Writer.u16le(self, value: int) { fits(value, 16, "u16"); self.buffer.value.$push2(value & 255, (value >> 8) & 255) } // 2 bytes, least significant first
-pub fn Writer.i16be(self, value: int) { fitsSigned(value, 16, "i16"); self.buffer.value.$push2((value >> 8) & 255, value & 255) } // 2 bytes, signed
-pub fn Writer.i16le(self, value: int) { fitsSigned(value, 16, "i16"); self.buffer.value.$push2(value & 255, (value >> 8) & 255) } // 2 bytes, signed
-pub fn Writer.u32be(self, value: int) { fits(value, 32, "u32"); self.buffer.value.$push4((value >> 24) & 255, (value >> 16) & 255, (value >> 8) & 255, value & 255) } // 4 bytes, most significant first
-pub fn Writer.u32le(self, value: int) { fits(value, 32, "u32"); self.buffer.value.$push4(value & 255, (value >> 8) & 255, (value >> 16) & 255, (value >> 24) & 255) } // 4 bytes, least significant first
-pub fn Writer.i32be(self, value: int) { fitsSigned(value, 32, "i32"); self.buffer.value.$push4((value >> 24) & 255, (value >> 16) & 255, (value >> 8) & 255, value & 255) } // 4 bytes, signed
-pub fn Writer.i32le(self, value: int) { fitsSigned(value, 32, "i32"); self.buffer.value.$push4(value & 255, (value >> 8) & 255, (value >> 16) & 255, (value >> 24) & 255) } // 4 bytes, signed
+pub fn Writer.u8(self, value: int) { fits(value, 8, "u8"); (self.buffer.value ?? self.start()).push(value & 255) } // panics if `value` doesn't fit, as do the rest
+pub fn Writer.i8(self, value: int) { fitsSigned(value, 8, "i8"); (self.buffer.value ?? self.start()).push(value & 255) } // from -128 to 127
+pub fn Writer.u16be(self, value: int) { fits(value, 16, "u16"); (self.buffer.value ?? self.start()).$push2((value >> 8) & 255, value & 255) } // 2 bytes, most significant first
+pub fn Writer.u16le(self, value: int) { fits(value, 16, "u16"); (self.buffer.value ?? self.start()).$push2(value & 255, (value >> 8) & 255) } // 2 bytes, least significant first
+pub fn Writer.i16be(self, value: int) { fitsSigned(value, 16, "i16"); (self.buffer.value ?? self.start()).$push2((value >> 8) & 255, value & 255) } // 2 bytes, signed
+pub fn Writer.i16le(self, value: int) { fitsSigned(value, 16, "i16"); (self.buffer.value ?? self.start()).$push2(value & 255, (value >> 8) & 255) } // 2 bytes, signed
+pub fn Writer.u32be(self, value: int) { fits(value, 32, "u32"); (self.buffer.value ?? self.start()).$push4((value >> 24) & 255, (value >> 16) & 255, (value >> 8) & 255, value & 255) } // 4 bytes, most significant first
+pub fn Writer.u32le(self, value: int) { fits(value, 32, "u32"); (self.buffer.value ?? self.start()).$push4(value & 255, (value >> 8) & 255, (value >> 16) & 255, (value >> 24) & 255) } // 4 bytes, least significant first
+pub fn Writer.i32be(self, value: int) { fitsSigned(value, 32, "i32"); (self.buffer.value ?? self.start()).$push4((value >> 24) & 255, (value >> 16) & 255, (value >> 8) & 255, value & 255) } // 4 bytes, signed
+pub fn Writer.i32le(self, value: int) { fitsSigned(value, 32, "i32"); (self.buffer.value ?? self.start()).$push4(value & 255, (value >> 8) & 255, (value >> 16) & 255, (value >> 24) & 255) } // 4 bytes, signed
 pub fn Writer.i64be(self, value: int) {
-  self.buffer.value.$push8(
+  (self.buffer.value ?? self.start()).$push8(
     (value >> 56) & 255, (value >> 48) & 255, (value >> 40) & 255, (value >> 32) & 255,
     (value >> 24) & 255, (value >> 16) & 255, (value >> 8) & 255, value & 255,
   )
 } // 8 bytes, most significant first
 pub fn Writer.i64le(self, value: int) {
-  self.buffer.value.$push8(
+  (self.buffer.value ?? self.start()).$push8(
     value & 255, (value >> 8) & 255, (value >> 16) & 255, (value >> 24) & 255,
     (value >> 32) & 255, (value >> 40) & 255, (value >> 48) & 255, (value >> 56) & 255,
   )
@@ -73,15 +80,15 @@ pub fn Writer.setU32le(self, at: int, value: int) { self.set(at, value, big: fal
 fn Writer.set(self, at: int, value: int, big: bool) {
   fits(value, 32, "u32")
   if at < 0 || at + 4 > self.size() { panic("can't write 4 bytes at byte ${at} of ${self.size()}") }
-  let out = self.buffer.value
+  let out = self.buffer.value ?? self.start()
   for i in 0..4 {
     let shift = 8 * (if big { 3 - i } else { i })
     out.set(at + i, (value >> shift) & 255)
   }
 }
 
-pub fn Writer.bytes(self, data: Bytes) { self.buffer.value.pushAll(data) } // as they are
-pub fn Writer.text(self, text: string) { self.buffer.value.pushAll(Bytes(text)) } // as UTF-8, with no length before it
+pub fn Writer.bytes(self, data: Bytes) { (self.buffer.value ?? self.start()).pushAll(data) } // as they are
+pub fn Writer.text(self, text: string) { (self.buffer.value ?? self.start()).pushAll(Bytes(text)) } // as UTF-8, with no length before it
 
 pub fn Writer.f32be(self, value: float) { self.u32be(value.bits32()) } // 4 bytes of IEEE 754 binary32, most significant first, rounded as `bits32` does
 pub fn Writer.f32le(self, value: float) { self.u32le(value.bits32()) } // 4 bytes of binary32, least significant first
@@ -90,10 +97,10 @@ pub fn Writer.f64le(self, value: float) { self.i64le(value.bits()) } // 8 bytes 
 
 // A varint, as protobuf has them: 7 bits a byte, least significant first, with the top bit set on every byte but the last. From 1 to 10 bytes, and a negative
 // `value` takes all 10, as it's written as its 64 bits unsigned, which is how protobuf encodes a negative `int64`.
-pub fn Writer.uvarint(self, value: int) { put(self.buffer.value, value) }
+pub fn Writer.uvarint(self, value: int) { put(self.buffer.value ?? self.start(), value) }
 
 // A zig-zag varint, as protobuf's `sint64` and Kafka's records have them: 0, -1, 1 and -2 go as 0, 1, 2 and 3, so a small number of either sign is short.
-pub fn Writer.varint(self, value: int) { put(self.buffer.value, (value << 1) ^ (value >> 63)) }
+pub fn Writer.varint(self, value: int) { put(self.buffer.value ?? self.start(), (value << 1) ^ (value >> 63)) }
 
 fn put(out: MutBytes, bits: int) {
   var left = bits
@@ -106,8 +113,8 @@ fn put(out: MutBytes, bits: int) {
 
 // All of it, without copying; the writer starts again empty.
 pub fn Writer.finish(self): Bytes {
-  let done = self.buffer.value
-  self.buffer = fresh() // No other reference to the buffer survives, even when the writer itself has aliases.
+  let done = self.buffer.value else { return "".toBytes() }
+  self.buffer = Buffer(None) // No other reference to the buffer survives, even when the writer itself has aliases.
   return done.freeze()
 }
 
