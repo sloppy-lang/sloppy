@@ -194,6 +194,7 @@ function_effects :: proc(cat: ^Catalog, fn: ^Func) -> ^Effects {
 	if d.effects != nil do return d.effects
 	e := new(Effects)
 	d.effects = e
+	cat.effects_made = true
 	e.search_path = d.search_path
 	// A parameter's default runs where a call leaves it out.
 	for item in as_list(d.parameters) {

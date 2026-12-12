@@ -375,6 +375,7 @@ Catalog :: struct {
 	runs_code: bool,
 	// Every function the schema declares, trigger functions too, which `funcs` leaves out, as a query can't call one.
 	declared:  [dynamic]^Func,
+	effects_made: bool, // whether what any of them does has been worked out since `forget_effects`
 	// PostgreSQL: the functions the schema's own operators run, by the operator's name, and its casts with a function, by the type they're to,
 	// which code that uses one runs as it would a function it names.
 	operators: map[string][dynamic]Declared_Call,
@@ -575,8 +576,10 @@ Incoming_Key :: struct {
 	order: int,
 }
 
-// What's worked out from the catalog, to be worked out again after it changes.
+// What's worked out from the catalog, to be worked out again after it changes. What a function's code does is too: which function `x.f` calls
+// and whether a function shadows a built-in one depend on the rest of the schema, as do its operators, casts and domains.
 forget_derived :: proc(cat: ^Catalog) {
+	forget_effects(cat)
 	if !cat.incoming_made && len(cat.cascades) == 0 && len(cat.followed) == 0 do return
 	for _, list in cat.incoming do delete(list)
 	clear(&cat.incoming)
@@ -599,7 +602,9 @@ forget_derived :: proc(cat: ^Catalog) {
 
 // What each function's code does, worked out again when next wanted.
 forget_effects :: proc(cat: ^Catalog) {
+	if !cat.effects_made do return
 	for fn in cat.declared do if fn.declared != nil do fn.declared.effects = nil
+	cat.effects_made = false
 }
 
 // The foreign keys that refer to the table with this key into `relations`.

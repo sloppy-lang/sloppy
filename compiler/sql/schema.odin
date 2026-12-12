@@ -125,16 +125,9 @@ apply_schema :: proc(cat: ^Catalog, text: string) -> []Error {
 			if calls do cat.unfollowed = cat.statements
 		}
 		if calls && (kind == "AlterTableStmt" || kind == "AlterDomainStmt") do cat.runs_on_write = true
-		// What a function's code calls through an operator or a cast, and the checks of a domain it casts to, are worked out from the catalog as
-		// it is when first wanted (see effects.odin), so a change to those is worked out again.
-		switch kind {
-		case "DefineStmt", "CreateCastStmt", "CreateDomainStmt", "AlterDomainStmt":
-			forget_effects(cat)
-		case "DropStmt":
-			switch text_of(body, "removeType") {
-			case "OBJECT_OPERATOR", "OBJECT_CAST", "OBJECT_DOMAIN", "OBJECT_TYPE": forget_effects(cat)
-			}
-		}
+		// What's worked out while a statement is applied, as a view's query is analyzed, is against the schema before it: worked out again
+		// after it, as before each (see `forget_derived`).
+		forget_derived(cat)
 		// And what it calls through an operator or a cast of the schema's, which that doesn't look for.
 		if calls || cat.declared_funcs && (len(cat.operators) > 0 || len(cat.cast_functions) > 0) do note_declared_calls(cat, kind, body)
 		if cat.runs_on_any do cat.unfollowed = cat.statements

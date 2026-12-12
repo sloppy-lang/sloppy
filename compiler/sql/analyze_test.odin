@@ -1969,3 +1969,31 @@ create function g4() returns int language plpgsql as $$ begin insert into av4 (i
 	expect_breaks(t, cat, "select g3() as r", {"Unique:a3_v_key"})
 	expect_breaks(t, cat, "select g4() as r", {"Unique:a4_v_key"})
 }
+
+// What a function's code does is worked out against the schema as it is when a statement asks, not as it was when a view that calls it was
+// made: `x.f` calls `f(s)` once there's such a function and no column `f`, and doesn't once a column `f` is added.
+@(test)
+what_code_does_is_worked_out_again_after_the_schema_changes :: proc(t: ^testing.T) {
+	cat := load_builtin()
+	errors := apply_schema(cat, `
+create table a (id int, v int constraint a_v_key unique);
+create table s1 (id int);
+create function g1() returns int language plpgsql as $$ begin perform x.f1 from s1 x; return 1; end $$;
+create view vg1 as select g1() as r;
+create function f1(s1) returns int language plpgsql as $$ begin insert into a (v) values (1); return 1; end $$;
+create table s2 (id int, f2 int);
+create function f2(s2) returns int language plpgsql as $$ begin insert into a (v) values (1); return 1; end $$;
+create function g2() returns int language plpgsql as $$ begin perform x.f2 from s2 x; return 1; end $$;
+create view vg2 as select g2() as r;
+alter table s2 drop column f2;
+create table s3 (id int);
+create function f3(s3) returns int language plpgsql as $$ begin insert into a (v) values (1); return 1; end $$;
+create function g3() returns int language plpgsql as $$ begin perform x.f3 from s3 x; return 1; end $$;
+create view vg3 as select g3() as r;
+alter table s3 add column f3 int;
+`)
+	testing.expectf(t, len(errors) == 0, "%v", errors)
+	expect_breaks(t, cat, "select g1() as r", {"Unique:a_v_key"})
+	expect_breaks(t, cat, "select g2() as r", {"Unique:a_v_key"})
+	expect_breaks(t, cat, "select g3() as r", {})
+}
