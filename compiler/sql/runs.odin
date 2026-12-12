@@ -293,6 +293,19 @@ replay :: proc(a: ^Analyzer, known: Followed) {
 	for text in known.notes do note(a, text)
 }
 
+// Parts of a key, each with its length before it, so that no two different writes have the same one, whatever their names hold: `"x,y"` is
+// a column, as `x` and `y` are two.
+@(private)
+key_text :: proc(b: ^strings.Builder, text: string) {
+	fmt.sbprintf(b, "%d:%s", len(text), text)
+}
+
+@(private)
+key_list :: proc(b: ^strings.Builder, list: []string) {
+	fmt.sbprintf(b, "%d[", len(list))
+	for each in list do key_text(b, each)
+}
+
 // Whether this write or call is on its own way already.
 @(private = "file")
 met_again :: proc(a: ^Analyzer, key: string) -> bool {
@@ -345,9 +358,12 @@ follow_effect_write :: proc(a: ^Analyzer, e: ^Effects, w: Effect_Write, fire: Fi
 @(private = "file")
 follow_write :: proc(a: ^Analyzer, relation: ^Relation, w: Effect_Write, columns, nulls, conflict_nulls: []string, kept: bool) {
 	covered := conflict_covered(a, relation, w)
-	t := context.temp_allocator
+	b := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&b, "%d %v %v %v %v %v %v ", w.event, w.only, w.replace, w.cascade, w.conflict_update, kept, w.conflict)
+	for part in ([]string{relation.schema, relation.name, w.conflict_constraint}) do key_text(&b, part)
 	// A view's `on conflict` covers nothing of its own, and what it covers is worked out on the table it writes, so it's in the key as it's written.
-	key := fmt.tprintf("%s.%s %d %s|%s|%s|%v %v %v %v %v|%s|%s|%v %s|%s", relation.schema, relation.name, w.event, strings.join(columns, ",", t), strings.join(nulls, ",", t), strings.join(covered, ",", t), w.only, w.replace, w.cascade, w.conflict_update, kept, strings.join(w.conflict_set, ",", t), strings.join(conflict_nulls, ",", t), w.conflict, strings.join(w.conflict_columns, ",", t), w.conflict_constraint)
+	for list in ([][]string{columns, nulls, covered, w.conflict_set, conflict_nulls, w.conflict_columns}) do key_list(&b, list)
+	key := strings.to_string(b)
 	if met_again(a, key) do return
 	if known, ok := a.cat.followed[key]; ok {
 		replay(a, known)

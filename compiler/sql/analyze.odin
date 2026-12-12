@@ -3951,7 +3951,12 @@ merge_insert :: proc(a: ^Analyzer, relation: ^Relation, clause: json.Value, loca
 @(private)
 add_incoming_keys :: proc(a: ^Analyzer, relation: ^Relation, touched: []string, deleting: bool, reach: bool, seen: ^map[string]bool = nil) {
 	// A table and what's changed in it once, however many ways a cascade comes to it.
-	visit := fmt.tprintf("%s.%s %v %v %s", relation.schema, relation.name, deleting, reach, strings.join(touched, ",", context.temp_allocator))
+	b := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&b, "%v %v ", deleting, reach)
+	key_text(&b, relation.schema)
+	key_text(&b, relation.name)
+	key_list(&b, touched)
+	visit := strings.to_string(b)
 	// The first, which the statement makes, is worked out once for the catalog, and asked again of `cascades` after that: what's added on the
 	// way, in order, as every table the cascade reaches is visited again otherwise, for each statement, twice.
 	if seen == nil {

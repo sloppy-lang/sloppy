@@ -1917,3 +1917,22 @@ create function g3() returns int language plpgsql as $$ begin insert into av (id
 	expect_breaks(t, cat, "select g3() as r", {"Unique:a_pkey"})
 	expect_breaks(t, cat, "select g1() + g2() + g3() as r", {"Unique:a_pkey", "Unique:a_v_key"})
 }
+
+// What a write breaks is cached by what's written, and a column's name can hold any character: `"x,y"` is one column, not `x` and `y`, for a
+// write a function makes and for the foreign keys an update of a table's columns can break.
+@(test)
+a_column_named_with_a_comma_is_one_column :: proc(t: ^testing.T) {
+	cat := load_builtin()
+	errors := apply_schema(cat, `
+create table t (x int constraint t_x_key unique, y int, "x,y" int);
+create function g1() returns int language plpgsql as $$ begin insert into t ("x,y") values (1); return 1; end $$;
+create function g2() returns int language plpgsql as $$ begin insert into t (x, y) values (1, 1); return 1; end $$;
+create table c (x int constraint c_x_fkey references t (x));
+`)
+	testing.expectf(t, len(errors) == 0, "%v", errors)
+	expect_breaks(t, cat, "select g1() as r", {})
+	expect_breaks(t, cat, "select g2() as r", {"Unique:t_x_key"})
+	expect_breaks(t, cat, "select g1() + g2() as r", {"Unique:t_x_key"})
+	expect_breaks(t, cat, `update t set "x,y" = $1`, {})
+	expect_breaks(t, cat, "update t set x = $1, y = $2", {"Unique:t_x_key", "Foreign_Key:c_x_fkey"})
+}
