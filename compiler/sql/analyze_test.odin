@@ -1997,3 +1997,29 @@ alter table s3 add column f3 int;
 	expect_breaks(t, cat, "select g2() as r", {"Unique:a_v_key"})
 	expect_breaks(t, cat, "select g3() as r", {})
 }
+
+// Three more ways code runs a function it doesn't name: attribute notation with the table's schema, `public.s.f`; a simple `case`, which
+// compares with `=`; and a join's `using` or `natural`, which compare the columns with `=`.
+@(test)
+functions_code_calls_through_case_join_and_three_names :: proc(t: ^testing.T) {
+	cat := load_builtin()
+	errors := apply_schema(cat, `
+create table a (id int, v int constraint a_v_key unique);
+create table s (id int);
+create function f(s) returns int language plpgsql as $$ begin insert into a (v) values (1); return 1; end $$;
+create function g1() returns int language plpgsql as $$ begin perform public.s.f from s; return 1; end $$;
+create type pt as (x int);
+create function pt_eq(pt, pt) returns boolean language plpgsql as $$ begin insert into a (v) values (1); return true; end $$;
+create operator = (leftarg = pt, rightarg = pt, function = pt_eq);
+create function g2() returns int language plpgsql as $$ begin return case row(1)::pt when row(1)::pt then 1 else 0 end; end $$;
+create table t1 (p pt);
+create table t2 (p pt);
+create function g3() returns int language plpgsql as $$ begin perform 1 from t1 join t2 using (p); return 1; end $$;
+create function g4() returns int language plpgsql as $$ begin perform 1 from t1 natural join t2; return 1; end $$;
+create function g5() returns int language plpgsql as $$ begin return case when 1 > 0 then 1 else 0 end; end $$;
+`)
+	testing.expectf(t, len(errors) == 0, "%v", errors)
+	for query in ([]string{"select g1() as r", "select g2() as r", "select g3() as r", "select g4() as r"}) do expect_breaks(t, cat, query, {"Unique:a_v_key"})
+	// A `case` with no value compares nothing.
+	expect_breaks(t, cat, "select g5() as r", {})
+}

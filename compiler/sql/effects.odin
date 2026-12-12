@@ -82,10 +82,11 @@ violation_of_state :: proc(state: string) -> (Violation_Kind, bool) {
 }
 
 // The functions one node of a tree calls: by name, as `f(x)` and `call p(x)`; and other than by name, where the schema declares them, through
-// an operator of its own, a cast to a type it has a cast with a function to, and attribute notation, `x.f` or `(e).f` for `f(x)` where `f` takes
-// one argument. A column of the row's wins over the function, as PostgreSQL has it: `x.f` with two names, `x` a row, calls `f` of a table's
-// row only where that table has no column `f`; `(e).f` calls `f` unless what it takes is a row with a column `f`. Without what `x` and `e` are,
-// a row of another table that has a column `f` counts as a call. What isn't the schema's is left to the caller.
+// an operator of its own (`=` too where a simple `case x when y` or a join's `using` or `natural` compares), a cast to a type it has a cast with
+// a function to, and attribute notation, `x.f`, `public.s.f` or `(e).f` for `f(x)` where `f` takes one argument. A column of the row's wins over
+// the function, as PostgreSQL has it: `x.f` calls `f` of a table's row only where that table has no column `f`; `(e).f` calls `f` unless what it
+// takes is a row with a column `f`. Without what `x` and `e` are, a row of another table that has a column `f` counts as a call. What isn't the
+// schema's is left to the caller.
 node_calls :: proc(cat: ^Catalog, key: string, value: json.Value, out: ^[dynamic]Declared_Call) {
 	operator :: proc(cat: ^Catalog, name: string, out: ^[dynamic]Declared_Call) {
 		list := cat.operators[name] // ranging over the lookup itself crashes when the key is missing
@@ -108,6 +109,10 @@ node_calls :: proc(cat: ^Catalog, key: string, value: json.Value, out: ^[dynamic
 		case:
 			operator(cat, oper_name(field(value, "name")), out)
 		}
+	case "CaseExpr":
+		if len(cat.operators) > 0 && has(value, "arg") do operator(cat, "=", out)
+	case "JoinExpr":
+		if len(cat.operators) > 0 && (has(value, "usingClause") || flag_of(value, "isNatural")) do operator(cat, "=", out)
 	case "SubLink":
 		if len(cat.operators) == 0 do return
 		if has(value, "operName") do operator(cat, oper_name(field(value, "operName")), out)
@@ -120,7 +125,8 @@ node_calls :: proc(cat: ^Catalog, key: string, value: json.Value, out: ^[dynamic
 	case "ColumnRef", "A_Indirection":
 		if !cat.declared_funcs do return
 		parts := as_list(field(value, key == "ColumnRef" ? "fields" : "indirection"))
-		if key == "ColumnRef" && len(parts) != 2 || len(parts) == 0 do return
+		// `x.f`, `s.t.f` with the table's schema, and `d.s.t.f` with the database's too.
+		if key == "ColumnRef" && (len(parts) < 2 || len(parts) > 4) || len(parts) == 0 do return
 		kind, last := node(parts[len(parts) - 1])
 		if kind != "String" do return
 		name := text_of(last, "sval")
