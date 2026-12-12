@@ -1609,7 +1609,7 @@ a_views_calls_are_followed_by_what_reads_it_not_while_the_schema_loads :: proc(t
 // many steps of settling groups, all told or in one group. The bounds are the catalog's, set small here, on a chain of 50 functions, each
 // writing a table of its own and calling the next, which takes 100 nodes, holds about 1,300 violations and takes about as many steps; on a
 // ring of 20, which takes 400 steps going round; and on a ring of 20 that each call a function the schema doesn't declare, whose 20 notes
-// each of the 20 is given, 400 steps, where going round takes 80.
+// each of the 20 is given, 400 steps, where going round takes 80, and 400 notes held, where it holds no violation.
 @(test)
 past_the_summarys_bounds_a_statement_can_break_anything :: proc(t: ^testing.T) {
 	b := strings.builder_make()
@@ -1642,6 +1642,7 @@ past_the_summarys_bounds_a_statement_can_break_anything :: proc(t: ^testing.T) {
 		{{SUMMARY_NODES, SUMMARY_HELD, 100}, "select h0($1::int) as r"},
 		{{SUMMARY_NODES, SUMMARY_HELD, 50}, "select g0($1::int) as r"},
 		{{SUMMARY_NODES, SUMMARY_HELD, 200}, "select n0($1::int) as r"},
+		{{SUMMARY_NODES, 300, SUMMARY_WORK}, "select n0($1::int) as r"},
 	}) {
 		cat := load_builtin()
 		apply_schema(cat, schema)

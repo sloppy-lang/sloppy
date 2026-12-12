@@ -600,6 +600,7 @@ settle :: proc(a: ^Analyzer, group: []^Summary_Node) {
 		}
 		// What the group shares: each member is given each note it doesn't say yet.
 		work += len(group) * len(notes.texts)
+		held += len(group) * len(notes.texts)
 		if held <= room && work <= steps {
 			// What the group gives each, in the order of the group's own, after what it has of its own. All it gives is put in that order
 			// once, and each member's part in the same order: by sorting it, or, where that's longer than all the group gives, by picking
