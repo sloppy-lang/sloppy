@@ -56,6 +56,20 @@ Func :: struct {
 	// schema, its language, its body's text or `begin atomic`'s statements, and the `set search_path` it runs with. A trigger is bound to the
 	// function, so a rename keeps the body with it, and `create or replace` changes the body it runs.
 	declared:  ^Declared_Func,
+	parts:     []Declared_Call, // an aggregate's: its state function, its final function and the rest, which a call of it runs
+}
+
+// A function code calls other than by a call that names it, as an operator's or a cast's: by its schema, if given, and its name.
+Declared_Call :: struct {
+	schema, name: string,
+}
+
+// `create cast (a as b) with function f(a)`: what it's from, and whether a value is cast with it where it's written to a column, as one
+// `as assignment` or `as implicit` is, and not only where code writes the cast.
+Declared_Cast :: struct {
+	source:     string,
+	function:   Declared_Call,
+	assignment: bool,
 }
 
 Declared_Func :: struct {
@@ -359,6 +373,10 @@ Catalog :: struct {
 	runs_code: bool,
 	// Every function the schema declares, trigger functions too, which `funcs` leaves out, as a query can't call one.
 	declared:  [dynamic]^Func,
+	// PostgreSQL: the functions the schema's own operators run, by the operator's name, and its casts with a function, by the type they're to,
+	// which code that uses one runs as it would a function it names.
+	operators: map[string][dynamic]Declared_Call,
+	cast_functions: map[string][dynamic]Declared_Cast,
 	// What a write and what it runs can break, by what's written (see `follow_write`), worked out when first wanted and forgotten with the rest.
 	followed:  map[string]Followed,
 	// PostgreSQL: the names in each schema that a name it chooses mustn't take, by "schema.name", as it numbers one that would: what's in
@@ -575,6 +593,11 @@ forget_derived :: proc(cat: ^Catalog) {
 		delete(key)
 	}
 	clear(&cat.followed)
+}
+
+// What each function's code does, worked out again when next wanted.
+forget_effects :: proc(cat: ^Catalog) {
+	for fn in cat.declared do if fn.declared != nil do fn.declared.effects = nil
 }
 
 // The foreign keys that refer to the table with this key into `relations`.

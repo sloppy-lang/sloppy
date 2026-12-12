@@ -1733,6 +1733,10 @@ create trigger s5_f after insert on s5 for each row execute function s5_f();
 	expect_breaks(t, cat, "insert into s3 (id, v) values ($1, $2)", {"Not_Null:"})
 	expect_breaks(t, cat, "insert into s4 (id, v) values ($1, $2)", {"Check:posint_check", "Check:later_check"})
 	expect_breaks(t, cat, "insert into s5 (id, v) values ($1, $2)", {"Check:later_check"})
+	// A check added after a statement was typed counts for the next.
+	more := apply_schema(cat, "alter domain small add constraint small_more check (value <> 5)")
+	testing.expectf(t, len(more) == 0, "%v", more)
+	expect_breaks(t, cat, "insert into s2 (id, v) values ($1, $2)", {"Check:posint_check", "Check:small_check", "Check:small_more"})
 }
 
 // On PostgreSQL a trigger `after update of g`, where `g` is generated, runs for an update that sets a column `g` is made from.
@@ -1809,4 +1813,89 @@ create table r (uid int constraint r_uid_fkey references u (id));
 	// Giving the key the conflict was on what was coming keeps it; another key given what was coming can meet a third row.
 	expect_breaks(t, cat, "insert into u (id, email, handle) values ($1, $2, $3) on conflict (email) do update set email = excluded.email", {"Unique:u_pkey", "Unique:u_handle_key"})
 	expect_breaks(t, cat, "insert into u (id, email) values ($1, $2) on conflict (email) do update set handle = excluded.handle", {"Unique:u_pkey", "Unique:u_handle_key"})
+}
+
+// Code calls functions other than by naming them: with `call`, through an operator, a cast or an aggregate of the schema's, by attribute
+// notation, and by leaving out a parameter whose default calls one. Each runs the function, and a statement is held to what it can break.
+// (A statement of a program can't use an operator of the schema's, nor attribute notation, which the compiler doesn't type: code that runs can.)
+@(test)
+functions_code_calls_other_than_by_name :: proc(t: ^testing.T) {
+	cat := load_builtin()
+	errors := apply_schema(cat, `
+create table a (id serial primary key, v int constraint a_v_key unique);
+create function addop(x int, y int) returns boolean language plpgsql as $$ begin insert into a (v) values (x); return true; end $$;
+create operator === (leftarg = int, rightarg = int, function = addop);
+create table s (id int, v int, own int);
+create function adds(r s) returns int language plpgsql as $$ begin insert into a (v) values (r.v); return 1; end $$;
+create function own(r s) returns int language plpgsql as $$ begin insert into a (v) values (r.v); return 1; end $$;
+create function num(x int) returns int language plpgsql as $$ begin insert into a (v) values (x); return 1; end $$;
+create function addw() returns int language plpgsql as $$ begin insert into a (v) values (1); return 1; end $$;
+create function g(x int default addw()) returns int language plpgsql as $$ begin return x; end $$;
+create procedure p(x int) language plpgsql as $$ begin insert into a (v) values (x); end $$;
+create type box2 as (x int);
+create function tobox(x int) returns box2 language plpgsql as $$ begin insert into a (v) values (x); return row(x); end $$;
+create cast (int as box2) with function tobox(int);
+create function accum(st int, x int) returns int language plpgsql as $$ begin insert into a (v) values (x); return coalesce(st, 0) + x; end $$;
+create aggregate addall(int) (sfunc = accum, stype = int);
+create aggregate accum(int) (sfunc = accum, stype = int);
+create table t1 (id int, v int);
+create function t1f() returns trigger language plpgsql as $$ begin perform new.v === 1; return null; end $$;
+create trigger t1f after insert on t1 for each row execute function t1f();
+create table t2 (id int, v int);
+create function t2f() returns trigger language plpgsql as $$ begin perform x.adds from s x where x.id = new.id; return null; end $$;
+create trigger t2f after insert on t2 for each row execute function t2f();
+create table t3 (id int, v int);
+create function t3f() returns trigger language plpgsql as $$ begin perform g(); return null; end $$;
+create trigger t3f after insert on t3 for each row execute function t3f();
+create table t4 (id int, v int);
+create function t4f() returns trigger language plpgsql as $$ begin call p(new.v); return null; end $$;
+create trigger t4f after insert on t4 for each row execute function t4f();
+create table t5 (id int, v int);
+create function t5f() returns trigger language plpgsql as $$ begin perform (new.v::int)::box2; perform addall(new.v); return null; end $$;
+create trigger t5f after insert on t5 for each row execute function t5f();
+create table t6 (id int, v int);
+create function t6f() returns trigger language plpgsql as $$ begin perform x.own from s x; perform (new.v).num; return null; end $$;
+create trigger t6f after insert on t6 for each row execute function t6f();
+create table t7 (id int, v int);
+create function t7f() returns trigger language plpgsql as $$ begin perform x.own from s x; perform new.v = 1; return null; end $$;
+create trigger t7f after insert on t7 for each row execute function t7f();
+`)
+	testing.expectf(t, len(errors) == 0, "%v", errors)
+	expect_breaks(t, cat, "select (1::int)::box2", {"Unique:a_v_key"})
+	expect_breaks(t, cat, "select addall(v) from s", {"Unique:a_v_key"})
+	// An aggregate named as the function it's made of.
+	expect_breaks(t, cat, "select accum(v) from s", {"Unique:a_v_key"})
+	expect_breaks(t, cat, "select g()", {"Unique:a_v_key"})
+	expect_breaks(t, cat, "call p(1)", {"Unique:a_v_key"})
+	for table in ([]string{"t1", "t2", "t3", "t4", "t5", "t6"}) {
+		expect_breaks(t, cat, fmt.tprintf("insert into %s (id, v) values ($1::int, $2::int)", table), {"Unique:a_v_key"})
+	}
+	// A column of the row's wins over a function of its name, and `=` isn't the schema's.
+	expect_breaks(t, cat, "insert into t7 (id, v) values ($1::int, $2::int)", {})
+	expect_breaks(t, cat, "select x.own from s x", {})
+	expect_breaks(t, cat, "select 1 = 1", {})
+	// A cast `as assignment` runs where a value of what it's from is written to a column of what it's to, as the trigger's `new.v` is; which value
+	// a write gives isn't known there, so any write of the column counts. Dropped, it doesn't run.
+	more := apply_schema(cat, `
+create type box3 as (x int);
+create function tobox3(x int) returns box3 language plpgsql as $$ begin insert into a (v) values (x); return row(x); end $$;
+create cast (int as box3) with function tobox3(int) as assignment;
+create table bx (b box3);
+create table t8 (id int, v int);
+create function t8f() returns trigger language plpgsql as $$ begin insert into bx (b) values (new.v); return null; end $$;
+create trigger t8f after insert on t8 for each row execute function t8f();
+`)
+	testing.expectf(t, len(more) == 0, "%v", more)
+	expect_breaks(t, cat, "insert into t8 (id, v) values ($1::int, $2::int)", {"Unique:a_v_key"})
+	more = apply_schema(cat, `
+drop cast (int as box3);
+drop cast (int as box2);
+drop operator === (int, int);
+drop aggregate addall(int);
+`)
+	testing.expectf(t, len(more) == 0, "%v", more)
+	for table in ([]string{"t1", "t8"}) {
+		expect_breaks(t, cat, fmt.tprintf("insert into %s (id, v) values ($1::int, $2::int)", table), {})
+	}
+	expect_breaks(t, cat, "select (1::int)::box2", {})
 }

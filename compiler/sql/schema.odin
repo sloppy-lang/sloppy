@@ -84,7 +84,10 @@ apply_schema :: proc(cat: ^Catalog, text: string) -> []Error {
 		case "ViewStmt": create_view(cat, body, &errors, text)
 		case "CreateTableAsStmt": create_table_as(cat, body, &errors, text)
 		case "CreateFunctionStmt": create_function(cat, body)
-		case "DefineStmt": create_aggregate(cat, body)
+		case "DefineStmt":
+			create_aggregate(cat, body)
+			create_operator(cat, body)
+		case "CreateCastStmt": create_cast(cat, body)
 		case "RenameStmt": rename(cat, body, &errors)
 		case "DropStmt": drop(cat, body)
 		case "CreateTrigStmt": create_trigger(cat, body)
@@ -122,7 +125,18 @@ apply_schema :: proc(cat: ^Catalog, text: string) -> []Error {
 			if calls do cat.unfollowed = cat.statements
 		}
 		if calls && (kind == "AlterTableStmt" || kind == "AlterDomainStmt") do cat.runs_on_write = true
-		if calls do note_declared_calls(cat, kind, body)
+		// What a function's code calls through an operator or a cast, and the checks of a domain it casts to, are worked out from the catalog as
+		// it is when first wanted (see effects.odin), so a change to those is worked out again.
+		switch kind {
+		case "DefineStmt", "CreateCastStmt", "CreateDomainStmt", "AlterDomainStmt":
+			forget_effects(cat)
+		case "DropStmt":
+			switch text_of(body, "removeType") {
+			case "OBJECT_OPERATOR", "OBJECT_CAST", "OBJECT_DOMAIN", "OBJECT_TYPE": forget_effects(cat)
+			}
+		}
+		// And what it calls through an operator or a cast of the schema's, which that doesn't look for.
+		if calls || cat.declared_funcs && (len(cat.operators) > 0 || len(cat.cast_functions) > 0) do note_declared_calls(cat, kind, body)
 		if cat.runs_on_any do cat.unfollowed = cat.statements
 		if kind == "RenameStmt" && text_of(body, "renameType") == "OBJECT_SCHEMA" do cat.schemas[text_of(body, "newname")] = true
 		// COMMENT, GRANT, triggers, policies: they don't change a query's types.
@@ -140,9 +154,10 @@ runs_declared :: proc(cat: ^Catalog, v: json.Value, depth: int) -> bool {
 	#partial switch x in v {
 	case json.Object:
 		for key, item in x {
-			if key == "FuncCall" {
-				_, name := last_name(field(item, "funcname"))
-				declared := cat.funcs[name] // ranging over the lookup itself crashes when the key is missing
+			called := make([dynamic]Declared_Call, context.temp_allocator)
+			node_calls(cat, key, item, &called)
+			for each in called {
+				declared := cat.funcs[each.name] // ranging over the lookup itself crashes when the key is missing
 				for fn in declared do if fn.user do return true
 			}
 			if runs_declared(cat, item, depth + 1) do return true
@@ -1241,24 +1256,13 @@ alter_function :: proc(cat: ^Catalog, body: json.Value) {
 // or read: kept on the table, or on a domain for its checks.
 @(private = "file")
 note_declared_calls :: proc(cat: ^Catalog, kind: string, body: json.Value) {
+	called := make([dynamic]string, context.temp_allocator)
+	collect_calls(cat, body, &called, 0)
 	found := make([dynamic]string, context.temp_allocator)
-	walk :: proc(cat: ^Catalog, v: json.Value, found: ^[dynamic]string, depth: int) {
-		if depth > 400 do return
-		#partial switch x in v {
-		case json.Object:
-			for key, item in x {
-				if key == "FuncCall" {
-					_, name := last_name(field(item, "funcname"))
-					declared := cat.funcs[name] // ranging over the lookup itself crashes when the key is missing
-					for fn in declared do if fn.user && !slice.contains(found[:], name) do append(found, name)
-				}
-				walk(cat, item, found, depth + 1)
-			}
-		case json.Array:
-			for item in x do walk(cat, item, found, depth + 1)
-		}
+	for name in called {
+		declared := cat.funcs[name] // ranging over the lookup itself crashes when the key is missing
+		for fn in declared do if fn.user && !slice.contains(found[:], name) do append(&found, name)
 	}
-	walk(cat, body, &found, 0)
 	if len(found) == 0 do return
 	range: json.Value
 	switch kind {
@@ -1299,6 +1303,7 @@ create_aggregate :: proc(cat: ^Catalog, body: json.Value) {
 	}
 	fn.args = args[:]
 	state, final: string
+	parts := make([dynamic]Declared_Call)
 	for item in as_list(field(body, "definition")) {
 		_, def := node(item)
 		_, arg := node(field(def, "arg"))
@@ -1306,7 +1311,14 @@ create_aggregate :: proc(cat: ^Catalog, body: json.Value) {
 		case "stype": state, _ = type_name(arg)
 		case "finalfunc": _, final = last_name(field(arg, "names"))
 		}
+		// What a call of it runs, for what it can break (see runs.odin).
+		switch text_of(def, "defname") {
+		case "sfunc", "finalfunc", "combinefunc", "serialfunc", "deserialfunc", "msfunc", "minvfunc", "mfinalfunc":
+			schema, name := last_name(field(arg, "names"))
+			append(&parts, Declared_Call{schema, name})
+		}
 	}
+	fn.parts = parts[:]
 	fn.ret = state
 	if final != "" {
 		declared := cat.funcs[final] // ranging over the lookup itself crashes when the key is missing
@@ -1323,6 +1335,36 @@ create_aggregate :: proc(cat: ^Catalog, body: json.Value) {
 		}
 	}
 	append_func(cat, fn)
+}
+
+// `create operator === (function = f, leftarg = int, rightarg = int)`: the function code that uses it runs.
+@(private = "file")
+create_operator :: proc(cat: ^Catalog, body: json.Value) {
+	if text_of(body, "kind") != "OBJECT_OPERATOR" do return
+	_, name := last_name(field(body, "defnames"))
+	for item in as_list(field(body, "definition")) {
+		_, def := node(item)
+		if defname := text_of(def, "defname"); defname != "function" && defname != "procedure" do continue
+		_, arg := node(field(def, "arg"))
+		schema, function := last_name(field(arg, "names"))
+		if name not_in cat.operators do cat.operators[strings.clone(name)] = make([dynamic]Declared_Call)
+		append(&cat.operators[name], Declared_Call{schema, function})
+	}
+}
+
+// `create cast (a as b) with function f(a)`: the function code that casts to `b` runs, and with `as assignment` or `as implicit`, a write of
+// a value to a column of `b`.
+@(private = "file")
+create_cast :: proc(cat: ^Catalog, body: json.Value) {
+	function := field(body, "func")
+	if function == nil do return // `without function` or `with inout`
+	source, _ := type_name(field(body, "sourcetype"))
+	target, _ := type_name(field(body, "targettype"))
+	schema, name := last_name(field(function, "objname"))
+	if target not_in cat.cast_functions do cat.cast_functions[strings.clone(target)] = make([dynamic]Declared_Cast)
+	assignment := text_of(body, "context") != "COERCION_EXPLICIT"
+	append(&cat.cast_functions[target], Declared_Cast{source, Declared_Call{schema, name}, assignment})
+	if assignment do cat.runs_code = true
 }
 
 @(private = "file")
@@ -1584,6 +1626,22 @@ drop :: proc(cat: ^Catalog, body: json.Value) {
 			table := find_relation(cat, len(names) > 2 ? names[0] : "", names[len(names) - 2])
 			if table != nil do for i := len(table.rules) - 1; i >= 0; i -= 1 do if table.rules[i].name == names[len(names) - 1] do ordered_remove(&table.rules, i)
 		}
+	case "OBJECT_OPERATOR":
+		for item in as_list(field(body, "objects")) {
+			_, object := node(item)
+			_, name := last_name(field(object, "objname"))
+			if list, ok := &cat.operators[name]; ok do clear(list)
+		}
+	case "OBJECT_CAST":
+		for item in as_list(field(body, "objects")) {
+			types := as_list(item)
+			if len(types) != 2 do continue
+			_, from := node(types[0])
+			_, to := node(types[1])
+			source, _ := type_name(from)
+			target, _ := type_name(to)
+			if list, ok := &cat.cast_functions[target]; ok do for i := len(list) - 1; i >= 0; i -= 1 do if list[i].source == source do ordered_remove(list, i)
+		}
 	case "OBJECT_FUNCTION", "OBJECT_PROCEDURE":
 		// A trigger that runs it goes with it, by `cascade`, as PostgreSQL won't drop it otherwise.
 		for item in as_list(field(body, "objects")) {
@@ -1834,7 +1892,7 @@ create_trigger :: proc(cat: ^Catalog, body: json.Value) {
 	t.transitions = transitions[:]
 	if condition := field(body, "whenClause"); condition != nil {
 		calls := make([dynamic]string)
-		collect_calls(condition, &calls, 0)
+		collect_calls(cat, condition, &calls, 0)
 		t.when_calls = calls[:]
 	}
 	// `execute function tf()` runs the `tf` that takes no arguments, whatever others of the name there are.
@@ -1844,20 +1902,20 @@ create_trigger :: proc(cat: ^Catalog, body: json.Value) {
 	if t.row && t.timing == .Before && t.events & (BEFORE_INSERT | BEFORE_DELETE | BEFORE_UPDATE) != 0 do cat.before_triggers = true
 }
 
-// Every function a tree calls, by name, each once.
-collect_calls :: proc(v: json.Value, into: ^[dynamic]string, depth: int) {
+// Every function a tree calls, by name, each once: those it names, and those it calls through the schema's operators, casts and attribute
+// notation (see `node_calls`).
+collect_calls :: proc(cat: ^Catalog, v: json.Value, into: ^[dynamic]string, depth: int) {
 	if depth > 400 do return
 	#partial switch x in v {
 	case json.Object:
 		for key, item in x {
-			if key == "FuncCall" {
-				_, name := last_name(field(item, "funcname"))
-				if !slice.contains(into[:], name) do append(into, name)
-			}
-			collect_calls(item, into, depth + 1)
+			called := make([dynamic]Declared_Call, context.temp_allocator)
+			node_calls(cat, key, item, &called)
+			for each in called do if !slice.contains(into[:], each.name) do append(into, each.name)
+			collect_calls(cat, item, into, depth + 1)
 		}
 	case json.Array:
-		for item in x do collect_calls(item, into, depth + 1)
+		for item in x do collect_calls(cat, item, into, depth + 1)
 	}
 }
 
@@ -1881,7 +1939,7 @@ create_rule :: proc(cat: ^Catalog, body: json.Value) {
 	case: return
 	}
 	calls := make([dynamic]string)
-	collect_calls(field(body, "whereClause"), &calls, 0)
+	collect_calls(cat, field(body, "whereClause"), &calls, 0)
 	rule.calls = calls[:]
 	for i := len(r.rules) - 1; i >= 0; i -= 1 do if r.rules[i].name == rule.name do ordered_remove(&r.rules, i)
 	append(&r.rules, rule)

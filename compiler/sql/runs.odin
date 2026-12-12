@@ -91,6 +91,13 @@ runs_on :: proc(a: ^Analyzer, relation: ^Relation, event: u8, touched: []string,
 		apply_effects(a, e, Fire{table = relation, row = true, event = event}, fmt.tprintf("rule `%s` on `%s`", rule.name, relation.name))
 		for call in rule.calls do follow_call(a, "", call, {}, false)
 	}
+	// A value written to a column of a type the schema has a cast `as assignment` or `as implicit` to can be cast with its function.
+	if len(a.cat.cast_functions) > 0 && event & (TRIGGER_INSERT | TRIGGER_UPDATE) != 0 do for name in touched {
+		column := find_column(relation, name)
+		if column == nil do continue
+		list := a.cat.cast_functions[column.type] // ranging over the lookup itself crashes when the key is missing
+		for c in list do if c.assignment do follow_call(a, c.function.schema, c.function.name, {}, false)
+	}
 	// What its defaults, checks, indexes and policies call, a partition's tables' and its columns' domains' too.
 	if event != TRIGGER_TRUNCATE {
 		tables := make([dynamic]^Relation, context.temp_allocator)
@@ -509,7 +516,20 @@ follow_call :: proc(a: ^Analyzer, schema, name: string, catch: Catch, kept: bool
 		return
 	}
 	for fn in funcs {
-		if !fn.user || fn.declared == nil || schema != "" && schema != "pg_catalog" && fn.declared.schema != schema do continue
+		if !fn.user do continue
+		// An aggregate runs the functions it's made of, which are functions, not aggregates, and are the schema's or the server's.
+		if fn.declared == nil {
+			for part in fn.parts {
+				parts := a.cat.funcs[part.name] // ranging over the lookup itself crashes when the key is missing
+				for each in parts do if each.user && each.declared != nil && (part.schema == "" || each.declared.schema == part.schema) {
+					outer := open_sink(a, catch, kept)
+					call_function(a, each, kept)
+					close_sink(a, outer, catch, kept)
+				}
+			}
+			continue
+		}
+		if schema != "" && schema != "pg_catalog" && fn.declared.schema != schema do continue
 		outer := open_sink(a, catch, kept)
 		call_function(a, fn, kept)
 		close_sink(a, outer, catch, kept)
@@ -539,7 +559,7 @@ call_function :: proc(a: ^Analyzer, fn: ^Func, kept: bool) {
 @(private)
 follow_declared_calls :: proc(a: ^Analyzer, stmt: json.Value) {
 	calls := make([dynamic]string, context.temp_allocator)
-	collect_calls(stmt, &calls, 0)
+	collect_calls(a.cat, stmt, &calls, 0)
 	for name in calls {
 		declared := a.cat.funcs[name] // ranging over the lookup itself crashes when the key is missing
 		for fn in declared do if fn.user {

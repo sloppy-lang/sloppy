@@ -81,6 +81,60 @@ violation_of_state :: proc(state: string) -> (Violation_Kind, bool) {
 	return {}, false
 }
 
+// The functions one node of a tree calls: by name, as `f(x)` and `call p(x)`; and other than by name, where the schema declares them, through
+// an operator of its own, a cast to a type it has a cast with a function to, and attribute notation, `x.f` or `(e).f` for `f(x)` where `f` takes
+// one argument. A column of the row's wins over the function, as PostgreSQL has it: `x.f` with two names, `x` a row, calls `f` of a table's
+// row only where that table has no column `f`; `(e).f` calls `f` unless what it takes is a row with a column `f`. Without what `x` and `e` are,
+// a row of another table that has a column `f` counts as a call. What isn't the schema's is left to the caller.
+node_calls :: proc(cat: ^Catalog, key: string, value: json.Value, out: ^[dynamic]Declared_Call) {
+	operator :: proc(cat: ^Catalog, name: string, out: ^[dynamic]Declared_Call) {
+		list := cat.operators[name] // ranging over the lookup itself crashes when the key is missing
+		append(out, ..list[:])
+	}
+	switch key {
+	case "FuncCall":
+		schema, name := last_name(field(value, "funcname"))
+		append(out, Declared_Call{schema, name})
+	case "CallStmt":
+		// Its call is a `FuncCall`'s body, with no node around it.
+		schema, name := last_name(field(field(value, "funccall"), "funcname"))
+		append(out, Declared_Call{schema, name})
+	case "A_Expr":
+		if len(cat.operators) == 0 do return
+		switch text_of(value, "kind") {
+		case "AEXPR_BETWEEN", "AEXPR_NOT_BETWEEN", "AEXPR_BETWEEN_SYM", "AEXPR_NOT_BETWEEN_SYM":
+			operator(cat, ">=", out)
+			operator(cat, "<=", out)
+		case:
+			operator(cat, oper_name(field(value, "name")), out)
+		}
+	case "SubLink":
+		if len(cat.operators) == 0 do return
+		if has(value, "operName") do operator(cat, oper_name(field(value, "operName")), out)
+		else if text_of(value, "subLinkType") == "ANY_SUBLINK" do operator(cat, "=", out)
+	case "TypeCast":
+		if len(cat.cast_functions) == 0 do return
+		target, _ := type_name(field(value, "typeName"))
+		list := cat.cast_functions[target] // ranging over the lookup itself crashes when the key is missing
+		for c in list do append(out, c.function)
+	case "ColumnRef", "A_Indirection":
+		if !cat.declared_funcs do return
+		parts := as_list(field(value, key == "ColumnRef" ? "fields" : "indirection"))
+		if key == "ColumnRef" && len(parts) != 2 || len(parts) == 0 do return
+		kind, last := node(parts[len(parts) - 1])
+		if kind != "String" do return
+		name := text_of(last, "sval")
+		list := cat.funcs[name] // ranging over the lookup itself crashes when the key is missing
+		for fn in list do if fn.user && len(fn.args) == 1 {
+			row := find_relation(cat, "", fn.args[0])
+			if row != nil && find_column(row, name) != nil do continue
+			if key == "ColumnRef" && row == nil do continue
+			append(out, Declared_Call{"", name})
+			break
+		}
+	}
+}
+
 // What a value cast to a domain, or given to a PL/pgSQL variable of one, can break: its checks and its `not null`, and those of the domains
 // it's over. An array of it holds each element to them.
 @(private = "file")
@@ -141,6 +195,11 @@ function_effects :: proc(cat: ^Catalog, fn: ^Func) -> ^Effects {
 	e := new(Effects)
 	d.effects = e
 	e.search_path = d.search_path
+	// A parameter's default runs where a call leaves it out.
+	for item in as_list(d.parameters) {
+		_, param := node(item)
+		if has(param, "defexpr") do walk_tree(cat, e, field(param, "defexpr"), {}, false, 0)
+	}
 	switch strings.to_lower(d.language, context.temp_allocator) {
 	case "sql":
 		if d.sql_body != nil {
@@ -217,14 +276,14 @@ walk_tree :: proc(cat: ^Catalog, e: ^Effects, v: json.Value, catch: Catch, plpgs
 				}
 			case "CopyStmt":
 				set_unknown(e, "it runs `copy`, which the compiler doesn't follow")
-			case "FuncCall":
-				schema, name := last_name(field(value, "funcname"))
-				append(&e.calls, Effect_Call{schema, name, catch})
 			case "TypeCast":
 				// A value cast to a domain is held to its checks.
 				_, name := last_name(field(field(value, "typeName"), "names"))
 				domain_raises(cat, e, name, catch)
 			}
+			called := make([dynamic]Declared_Call, context.temp_allocator)
+			node_calls(cat, key, value, &called)
+			for each in called do append(&e.calls, Effect_Call{each.schema, each.name, catch})
 			walk_tree(cat, e, value, catch, plpgsql, depth + 1)
 		}
 	}

@@ -102,6 +102,36 @@ schema {
   create table tg_ds (id int, v int);
   create function tg_ds() returns trigger language plpgsql as $$ declare x tg_posint; begin x := new.v; return null; end $$;
   create trigger tg_ds after insert on tg_ds for each row execute function tg_ds();
+
+  create table tg_ok (id serial primary key, v int constraint tg_ok_v_key unique);
+  create function tg_okw(x int) returns int language plpgsql as $$ begin insert into tg_ok (v) values (x); return 1; end $$;
+  create function tg_okb(x int, y int) returns boolean language plpgsql as $$ begin insert into tg_ok (v) values (x); return true; end $$;
+  create operator === (leftarg = int, rightarg = int, function = tg_okb);
+  create procedure tg_okp(x int) language plpgsql as $$ begin insert into tg_ok (v) values (x); end $$;
+  create function tg_oks(st int, x int) returns int language plpgsql as $$ begin insert into tg_ok (v) values (x); return x; end $$;
+  create aggregate tg_oka(int) (sfunc = tg_oks, stype = int);
+  create type tg_okt as (x int);
+  create function tg_okc(x int) returns tg_okt language plpgsql as $$ begin insert into tg_ok (v) values (x); return row(x); end $$;
+  create cast (int as tg_okt) with function tg_okc(int);
+  create function tg_okd(x int default tg_okw(7)) returns int language plpgsql as $$ begin return x; end $$;
+  create table tg_o1 (id int, v int);
+  create function tg_o1() returns trigger language plpgsql as $$ begin perform new.v === 1; return null; end $$;
+  create trigger tg_o1 after insert on tg_o1 for each row execute function tg_o1();
+  create table tg_o2 (id int, v int);
+  create function tg_o2() returns trigger language plpgsql as $$ begin call tg_okp(new.v); return null; end $$;
+  create trigger tg_o2 after insert on tg_o2 for each row execute function tg_o2();
+  create table tg_o3 (id int, v int);
+  create function tg_o3() returns trigger language plpgsql as $$ begin perform tg_oka(new.v); return null; end $$;
+  create trigger tg_o3 after insert on tg_o3 for each row execute function tg_o3();
+  create table tg_o4 (id int, v int);
+  create function tg_o4() returns trigger language plpgsql as $$ begin perform new.v::tg_okt; return null; end $$;
+  create trigger tg_o4 after insert on tg_o4 for each row execute function tg_o4();
+  create table tg_o5 (id int, v int);
+  create function tg_o5() returns trigger language plpgsql as $$ begin perform tg_okd(); return null; end $$;
+  create trigger tg_o5 after insert on tg_o5 for each row execute function tg_o5();
+  create table tg_o6 (id int, v int);
+  create function tg_o6() returns trigger language plpgsql as $$ begin perform (new.v).tg_okw; return null; end $$;
+  create trigger tg_o6 after insert on tg_o6 for each row execute function tg_o6();
 }
 
 fn copy(db: Db, email: string): Result<int, UniqueViolation | ForeignKeyViolation | CheckViolation | DbError> {
@@ -168,6 +198,17 @@ fn domained(db: Db, v: i32): Result<int, CheckViolation | DbError> {
   return db.sql { insert into tg_ds (id, v) values (1, ${v}) }
 }
 
+fn unnamed(db: Db, way: i32, v: i32): Result<int, UniqueViolation | DbError> {
+  return match way {
+    1 => db.sql { insert into tg_o1 (id, v) values (1, ${v}) },
+    2 => db.sql { insert into tg_o2 (id, v) values (1, ${v}) },
+    3 => db.sql { insert into tg_o3 (id, v) values (1, ${v}) },
+    4 => db.sql { insert into tg_o4 (id, v) values (1, ${v}) },
+    5 => db.sql { insert into tg_o5 (id, v) values (1, ${v}) },
+    _ => db.sql { insert into tg_o6 (id, v) values (1, ${v}) },
+  }
+}
+
 fn said(e: UniqueViolation | ForeignKeyViolation | CheckViolation | NotNullViolation | DbError): string {
   return match e {
     UniqueViolation { constraint, .. } => "UniqueViolation ${constraint}",
@@ -181,9 +222,14 @@ fn said(e: UniqueViolation | ForeignKeyViolation | CheckViolation | NotNullViola
 fn main(): Result<void, UniqueViolation | ForeignKeyViolation | DbError> {
   let db = try Db.connect(env.get("DATABASE_URL") ?? "")
   // The other programs here migrate this database too, each with its own schema, so this one starts over as they do.
-  try db.sql { drop table if exists tg_teams, tg_t1, tg_t2, tg_t3, tg_u, tg_r, tg_h, tg_dyn, tg_dflt, tg_tr, tg_rl, tg_c, tg_p, tg_nn, tg_nn_from, tg_late, tg_va, tg_vs, tg_vb, tg_vt, tg_ha, tg_hlate, tg_hs, tg_ds cascade }
-  try db.sql { drop function if exists tg_copy, tg_slug, tg_refuse, tg_try, tg_dyn, tg_add_email, tg_add_zero, tg_truncated, tg_gone, tg_nn_copy, tg_late, tg_vs, tg_vbv, tg_vt, tg_hs, tg_ds }
+  try db.sql { drop table if exists tg_teams, tg_t1, tg_t2, tg_t3, tg_u, tg_r, tg_h, tg_dyn, tg_dflt, tg_tr, tg_rl, tg_c, tg_p, tg_nn, tg_nn_from, tg_late, tg_va, tg_vs, tg_vb, tg_vt, tg_ha, tg_hlate, tg_hs, tg_ds, tg_ok, tg_o1, tg_o2, tg_o3, tg_o4, tg_o5, tg_o6 cascade }
+  try db.sql { drop operator if exists === (int, int) }
+  try db.sql { drop aggregate if exists tg_oka(int) }
+  try db.sql { drop procedure if exists tg_okp }
+  try db.sql { drop cast if exists (int as tg_okt) }
+  try db.sql { drop function if exists tg_copy, tg_slug, tg_refuse, tg_try, tg_dyn, tg_add_email, tg_add_zero, tg_truncated, tg_gone, tg_nn_copy, tg_late, tg_vs, tg_vbv, tg_vt, tg_hs, tg_ds, tg_okw, tg_okb, tg_oks, tg_okc, tg_okd, tg_o1, tg_o2, tg_o3, tg_o4, tg_o5, tg_o6 }
   try db.sql { drop domain if exists tg_posint }
+  try db.sql { drop type if exists tg_okt }
   try db.sql { drop table if exists sloppy_migrations }
   try db.migrate()
 
@@ -235,8 +281,23 @@ fn main(): Result<void, UniqueViolation | ForeignKeyViolation | DbError> {
   print(match domained(db, 1) { Ok(n) => "domained ${n}", Err(e) => said(e) }) // expect: domained 1
   print(match domained(db, -1) { Ok(n) => "domained ${n}", Err(e) => said(e) }) // expect: CheckViolation tg_posint_check
 
-  try db.sql { drop table tg_teams, tg_t1, tg_t2, tg_t3, tg_u, tg_r, tg_h, tg_dyn, tg_dflt, tg_tr, tg_rl, tg_c, tg_p, tg_nn, tg_nn_from, tg_late, tg_va, tg_vs, tg_vb, tg_vt, tg_ha, tg_hlate, tg_hs, tg_ds cascade }
-  try db.sql { drop function tg_copy, tg_slug, tg_refuse, tg_try, tg_dyn, tg_add_email, tg_add_zero, tg_truncated, tg_gone, tg_nn_copy, tg_late, tg_vs, tg_vbv, tg_vt, tg_hs, tg_ds }
+  // A function code calls with `call`, through an operator, an aggregate or a cast, by its default or by attribute notation, breaks what it does.
+  print(match unnamed(db, 1, 1) { Ok(n) => "unnamed ${n}", Err(e) => said(e) }) // expect: unnamed 1
+  print(match unnamed(db, 1, 1) { Ok(n) => "unnamed ${n}", Err(e) => said(e) }) // expect: UniqueViolation tg_ok_v_key
+  print(match unnamed(db, 2, 1) { Ok(n) => "unnamed ${n}", Err(e) => said(e) }) // expect: UniqueViolation tg_ok_v_key
+  print(match unnamed(db, 3, 1) { Ok(n) => "unnamed ${n}", Err(e) => said(e) }) // expect: UniqueViolation tg_ok_v_key
+  print(match unnamed(db, 4, 1) { Ok(n) => "unnamed ${n}", Err(e) => said(e) }) // expect: UniqueViolation tg_ok_v_key
+  print(match unnamed(db, 5, 7) { Ok(n) => "unnamed ${n}", Err(e) => said(e) }) // expect: unnamed 1
+  print(match unnamed(db, 5, 7) { Ok(n) => "unnamed ${n}", Err(e) => said(e) }) // expect: UniqueViolation tg_ok_v_key
+  print(match unnamed(db, 6, 1) { Ok(n) => "unnamed ${n}", Err(e) => said(e) }) // expect: UniqueViolation tg_ok_v_key
+
+  try db.sql { drop table tg_teams, tg_t1, tg_t2, tg_t3, tg_u, tg_r, tg_h, tg_dyn, tg_dflt, tg_tr, tg_rl, tg_c, tg_p, tg_nn, tg_nn_from, tg_late, tg_va, tg_vs, tg_vb, tg_vt, tg_ha, tg_hlate, tg_hs, tg_ds, tg_ok, tg_o1, tg_o2, tg_o3, tg_o4, tg_o5, tg_o6 cascade }
+  try db.sql { drop operator === (int, int) }
+  try db.sql { drop aggregate tg_oka(int) }
+  try db.sql { drop procedure tg_okp }
+  try db.sql { drop cast (int as tg_okt) }
+  try db.sql { drop function tg_copy, tg_slug, tg_refuse, tg_try, tg_dyn, tg_add_email, tg_add_zero, tg_truncated, tg_gone, tg_nn_copy, tg_late, tg_vs, tg_vbv, tg_vt, tg_hs, tg_ds, tg_okw, tg_okb, tg_oks, tg_okc, tg_okd, tg_o1, tg_o2, tg_o3, tg_o4, tg_o5, tg_o6 }
   try db.sql { drop domain tg_posint }
+  try db.sql { drop type tg_okt }
   return Ok()
 }

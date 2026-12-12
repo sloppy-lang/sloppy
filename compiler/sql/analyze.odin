@@ -364,6 +364,11 @@ analyze_stmt :: proc(cat: ^Catalog, stmt: json.Value, text := "", pairs: []Money
 			kind = .Utility
 			out = Select_Out{card = .Count}
 			analyze_truncate(&a, body)
+		case "CallStmt":
+			// What the procedure does, as a function a `select` calls, where the schema declares it.
+			if !cat.declared_funcs || cat.dialect != .Postgres do return Analysis{kind = .Utility, cardinality = .Count}
+			kind = .Utility
+			out = Select_Out{card = .Count}
 		case:
 			return Analysis{kind = .Utility, cardinality = .Count}
 		}
