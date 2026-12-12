@@ -53,18 +53,35 @@ const made = [
         </div>
       </div>
     </div>
+    <!-- The row of tabs is built with the page, the first one open, so that nothing moves when islands/tabs.tsx takes it over. -->
     <div class="example" data-tabs>
+      <div data-row>
+        <div class="switcher" role="tablist">
+          {[...samples.map(each => each.label), "Gooey"].map((label, at) => <button role="tab" aria-selected={at === 0 ? "true" : "false"}>{label}</button>)}
+        </div>
+      </div>
       {
-        samples.map(({ label, file, locked, breaks }) => (
-          <div data-panel data-label={label}>
+        samples.map(({ label, file, locked, breaks }, at) => (
+          <div data-panel data-label={label} hidden={at > 0}>
             <SampleCard file={file} locked={locked} breaks={breaks} />
           </div>
         ))
       }
-      <div data-panel data-label="Gooey">
+      <div data-panel data-label="Gooey" hidden>
         <GooeyCard />
       </div>
     </div>
+    <!-- With no script to switch between them, each is there to read, one after another. -->
+    <noscript>
+      <style>
+        [data-tabs] > [data-row] {
+          display: none;
+        }
+        [data-tabs] > [data-panel][hidden] {
+          display: block;
+        }
+      </style>
+    </noscript>
   </div>
 
   <section class="more">

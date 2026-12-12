@@ -1,4 +1,5 @@
-// A row of pills that shows one of the panels already on the page. Each `[data-tabs]` has `[data-panel]` children, named by `data-label`.
+// A row of pills that shows one of the panels already on the page. Each `[data-tabs]` has a `[data-row]` for it and `[data-panel]` children,
+// named by `data-label`.
 import { For, createEffect, createSignal } from "solid-js";
 import { render } from "@solidjs/web";
 
@@ -21,9 +22,10 @@ function Tabs(props: { panels: HTMLElement[] }) {
   );
 }
 
+// The row is the page's own, `[data-row]`, built as this draws it with the first panel shown, so taking it over moves nothing.
 for (const group of document.querySelectorAll<HTMLElement>("[data-tabs]")) {
   const panels = [...group.querySelectorAll<HTMLElement>("[data-panel]")];
-  const row = document.createElement("div");
-  group.prepend(row);
+  const row = group.querySelector<HTMLElement>(":scope > [data-row]")!;
+  row.textContent = "";
   render(() => <Tabs panels={panels} />, row);
 }
