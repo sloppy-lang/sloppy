@@ -70,6 +70,19 @@ schema {
   create table tg_late (id int primary key, n int);
   create function tg_late() returns trigger language plpgsql as $$ begin if new.n < 0 then raise check_violation using constraint = 'tg_late_n'; end if; return null; end $$;
   create constraint trigger tg_late after insert on tg_late deferrable initially deferred for each row execute function tg_late();
+
+  create table tg_va (id serial primary key, v int constraint tg_va_v_key unique);
+  create view tg_vav as select id, v from tg_va;
+  create table tg_vs (id int, v int);
+  create function tg_vs() returns trigger language plpgsql as $$ begin insert into tg_vav (v) values (new.v); return null; end $$;
+  create trigger tg_vs after insert on tg_vs for each row execute function tg_vs();
+  create table tg_vb (id int);
+  create view tg_vbv as select id from tg_vb;
+  create function tg_vbv() returns trigger language plpgsql as $$ begin insert into tg_va (v) values (new.id); return new; end $$;
+  create trigger tg_vbv instead of insert on tg_vbv for each row execute function tg_vbv();
+  create table tg_vt (id int, v int);
+  create function tg_vt() returns trigger language plpgsql as $$ begin insert into tg_vbv (id) values (new.v); return null; end $$;
+  create trigger tg_vt after insert on tg_vt for each row execute function tg_vt();
 }
 
 fn copy(db: Db, email: string): Result<int, UniqueViolation | ForeignKeyViolation | CheckViolation | DbError> {
@@ -120,6 +133,14 @@ fn late(db: Db, id: i32, n: i32): Result<int, UniqueViolation | CheckViolation |
   return db.sql { insert into tg_late (id, n) values (${id}, ${n}) }
 }
 
+fn viewed(db: Db, v: i32): Result<int, UniqueViolation | DbError> {
+  return db.sql { insert into tg_vs (id, v) values (1, ${v}) }
+}
+
+fn insteadOf(db: Db, v: i32): Result<int, UniqueViolation | DbError> {
+  return db.sql { insert into tg_vt (id, v) values (1, ${v}) }
+}
+
 fn said(e: UniqueViolation | ForeignKeyViolation | CheckViolation | NotNullViolation | DbError): string {
   return match e {
     UniqueViolation { constraint, .. } => "UniqueViolation ${constraint}",
@@ -133,8 +154,8 @@ fn said(e: UniqueViolation | ForeignKeyViolation | CheckViolation | NotNullViola
 fn main(): Result<void, UniqueViolation | ForeignKeyViolation | DbError> {
   let db = try Db.connect(env.get("DATABASE_URL") ?? "")
   // The other programs here migrate this database too, each with its own schema, so this one starts over as they do.
-  try db.sql { drop table if exists tg_teams, tg_t1, tg_t2, tg_t3, tg_u, tg_r, tg_h, tg_dyn, tg_dflt, tg_tr, tg_rl, tg_c, tg_p, tg_nn, tg_nn_from, tg_late cascade }
-  try db.sql { drop function if exists tg_copy, tg_slug, tg_refuse, tg_try, tg_dyn, tg_add_email, tg_add_zero, tg_truncated, tg_gone, tg_nn_copy, tg_late }
+  try db.sql { drop table if exists tg_teams, tg_t1, tg_t2, tg_t3, tg_u, tg_r, tg_h, tg_dyn, tg_dflt, tg_tr, tg_rl, tg_c, tg_p, tg_nn, tg_nn_from, tg_late, tg_va, tg_vs, tg_vb, tg_vt cascade }
+  try db.sql { drop function if exists tg_copy, tg_slug, tg_refuse, tg_try, tg_dyn, tg_add_email, tg_add_zero, tg_truncated, tg_gone, tg_nn_copy, tg_late, tg_vs, tg_vbv, tg_vt }
   try db.sql { drop table if exists sloppy_migrations }
   try db.migrate()
 
@@ -171,7 +192,12 @@ fn main(): Result<void, UniqueViolation | ForeignKeyViolation | DbError> {
   // An `initially deferred` constraint trigger raises at the end of the statement, outside a transaction.
   print(match late(db, 1, -1) { Ok(n) => "late ${n}", Err(e) => said(e) }) // expect: CheckViolation tg_late_n
 
-  try db.sql { drop table tg_teams, tg_t1, tg_t2, tg_t3, tg_u, tg_r, tg_h, tg_dyn, tg_dflt, tg_tr, tg_rl, tg_c, tg_p, tg_nn, tg_nn_from, tg_late cascade }
-  try db.sql { drop function tg_copy, tg_slug, tg_refuse, tg_try, tg_dyn, tg_add_email, tg_add_zero, tg_truncated, tg_gone, tg_nn_copy, tg_late }
+  // A write into a view that reads one table writes that table, and one into a view with an `instead of` trigger runs the trigger.
+  print(match viewed(db, 1) { Ok(n) => "viewed ${n}", Err(e) => said(e) }) // expect: viewed 1
+  print(match viewed(db, 1) { Ok(n) => "viewed ${n}", Err(e) => said(e) }) // expect: UniqueViolation tg_va_v_key
+  print(match insteadOf(db, 1) { Ok(n) => "instead ${n}", Err(e) => said(e) }) // expect: UniqueViolation tg_va_v_key
+
+  try db.sql { drop table tg_teams, tg_t1, tg_t2, tg_t3, tg_u, tg_r, tg_h, tg_dyn, tg_dflt, tg_tr, tg_rl, tg_c, tg_p, tg_nn, tg_nn_from, tg_late, tg_va, tg_vs, tg_vb, tg_vt cascade }
+  try db.sql { drop function tg_copy, tg_slug, tg_refuse, tg_try, tg_dyn, tg_add_email, tg_add_zero, tg_truncated, tg_gone, tg_nn_copy, tg_late, tg_vs, tg_vbv, tg_vt }
   return Ok()
 }

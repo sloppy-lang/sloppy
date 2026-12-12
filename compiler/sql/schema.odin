@@ -1034,6 +1034,40 @@ create_view :: proc(cat: ^Catalog, body: json.Value, errors: ^[dynamic]Error, te
 	for e in result.errors do append(errors, e)
 	if len(result.edits) > 0 || result.decimal_refused do append(&cat.decimal_views, text_of(range, "relname"))
 	add_derived(cat, range, result, 'v', names_of(field(body, "aliases")))
+	if r := find_relation(cat, text_of(range, "schemaname"), text_of(range, "relname")); r != nil && r.kind == 'v' do r.writes_through = view_base(cat, field(body, "query"))
+}
+
+// What a view's query reads, if a write into the view goes on to it: one table or view, with no `with`, `distinct`, grouping, `limit` or set
+// operation, and each of its columns, by the name it has there, for a column of the view that's one of them.
+@(private = "file")
+view_base :: proc(cat: ^Catalog, query: json.Value) -> ^View_Base {
+	kind, select := node(query)
+	if kind != "SelectStmt" || has(select, "withClause") || has(select, "distinctClause") || has(select, "groupClause") || has(select, "havingClause") || has(select, "limitCount") || has(select, "limitOffset") || has(select, "windowClause") do return nil
+	if has(select, "op") && text_of(select, "op") != "SETOP_NONE" do return nil
+	from := as_list(field(select, "fromClause"))
+	if len(from) != 1 do return nil
+	from_kind, range := node(from[0])
+	if from_kind != "RangeVar" do return nil
+	base := find_relation(cat, text_of(range, "schemaname"), text_of(range, "relname"))
+	if base == nil do return nil
+	columns := make([dynamic]string)
+	for item in as_list(field(select, "targetList")) {
+		_, target := node(item)
+		ref_kind, ref := node(field(target, "val"))
+		if ref_kind != "ColumnRef" {
+			append(&columns, "")
+			continue
+		}
+		fields := as_list(field(ref, "fields"))
+		if len(fields) == 0 do return nil
+		if last_kind, _ := node(fields[len(fields) - 1]); last_kind == "A_Star" {
+			for column in base.columns do append(&columns, column.name)
+			continue
+		}
+		names := names_of(field(ref, "fields"))
+		append(&columns, len(names) > 0 ? names[len(names) - 1] : "")
+	}
+	return new_clone(View_Base{base.schema, base.name, columns[:]})
 }
 
 @(private = "file")

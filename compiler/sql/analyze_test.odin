@@ -1564,3 +1564,75 @@ calls_and_writes_by_many_ways_are_bounded :: proc(t: ^testing.T) {
 		testing.expectf(t, len(got.notes) == 1 && strings.contains(got.notes[0], "more than the compiler follows"), "%s: %v", query, got.notes)
 	}
 }
+
+// What runs one statement or another's, by the violations each gives, sorted: an analyzer test's way of saying what a statement can break.
+@(private = "file")
+expect_breaks :: proc(t: ^testing.T, cat: ^Catalog, query: string, want: []string, loc := #caller_location) {
+	got := analyze(cat, query)
+	testing.expectf(t, len(got.errors) == 0, "%s: %v", query, got.errors, loc = loc)
+	names := make([dynamic]string)
+	for v in got.violations do append(&names, fmt.aprintf("%v:%s", v.kind, v.name))
+	slice.sort(names[:])
+	sorted := slice.clone(want)
+	slice.sort(sorted)
+	testing.expectf(t, slice.equal(names[:], sorted), "%s: expected %v, got %v (%v)", query, sorted, names[:], got.notes, loc = loc)
+}
+
+// A trigger that writes into a view runs the view's own triggers and rules, and where neither takes the write instead, PostgreSQL writes a view
+// that reads one table into that table.
+@(test)
+writes_into_a_view :: proc(t: ^testing.T) {
+	cat := load_builtin()
+	errors := apply_schema(cat, `
+create table a (id serial primary key, v int constraint a_v_key unique, n int not null default 0, w int constraint a_w_check check (w > 0));
+create table b (id int);
+create view through as select id, v from a;
+create view renamed (key, value, doubled) as select x.id, x.v, x.v * 2 from a x where x.v > 0;
+create view starred as select * from a;
+create view stacked as select value from renamed;
+create view joined as select a.v from a join b on b.id = a.id;
+create view instead as select id from b;
+create function instead_f() returns trigger language plpgsql as $$ begin insert into a (w) values (new.id); return new; end $$;
+create trigger instead_f instead of insert on instead for each row execute function instead_f();
+create view ruled as select id from b;
+create rule ruled as on insert to ruled do instead insert into a (w) values (new.id);
+create view also as select id, v from a;
+create rule also as on insert to also do also insert into a (w) values (new.id);
+create table s (id int, v int);
+create function s_through() returns trigger language plpgsql as $$ begin insert into through (v) values (new.v); return null; end $$;
+create trigger s_through after insert on s for each row execute function s_through();
+create table s2 (id int, v int);
+create function s2_renamed() returns trigger language plpgsql as $$ begin insert into renamed values (new.id, new.v); update renamed set value = 1; return null; end $$;
+create trigger s2_renamed after insert on s2 for each row execute function s2_renamed();
+create table s3 (id int, v int);
+create function s3_starred() returns trigger language plpgsql as $$ begin update starred set w = new.v; return null; end $$;
+create trigger s3_starred after insert on s3 for each row execute function s3_starred();
+create table s4 (id int, v int);
+create function s4_stacked() returns trigger language plpgsql as $$ begin insert into stacked (value) values (new.v); return null; end $$;
+create trigger s4_stacked after insert on s4 for each row execute function s4_stacked();
+create table s5 (id int, v int);
+create function s5_joined() returns trigger language plpgsql as $$ begin insert into joined (v) values (new.v); return null; end $$;
+create trigger s5_joined after insert on s5 for each row execute function s5_joined();
+create table s6 (id int, v int);
+create function s6_instead() returns trigger language plpgsql as $$ begin insert into instead (id) values (new.v); return null; end $$;
+create trigger s6_instead after insert on s6 for each row execute function s6_instead();
+create table s7 (id int, v int);
+create function s7_ruled() returns trigger language plpgsql as $$ begin insert into ruled (id) values (new.v); return null; end $$;
+create trigger s7_ruled after insert on s7 for each row execute function s7_ruled();
+create table s8 (id int, v int);
+create function s8_also() returns trigger language plpgsql as $$ begin insert into also (id) values (new.v); return null; end $$;
+create trigger s8_also after insert on s8 for each row execute function s8_also();
+`)
+	testing.expectf(t, len(errors) == 0, "%v", errors)
+	// Into the one table it reads, by the names the columns have there; one that's no column of it isn't written.
+	expect_breaks(t, cat, "insert into s (id, v) values ($1, $2)", {"Unique:a_v_key"})
+	expect_breaks(t, cat, "insert into s2 (id, v) values ($1, $2)", {"Unique:a_pkey", "Unique:a_v_key", "Not_Null:id"})
+	expect_breaks(t, cat, "insert into s3 (id, v) values ($1, $2)", {"Check:a_w_check"})
+	expect_breaks(t, cat, "insert into s4 (id, v) values ($1, $2)", {"Unique:a_v_key"})
+	// A view of a join isn't written by itself: the write is refused.
+	expect_breaks(t, cat, "insert into s5 (id, v) values ($1, $2)", {})
+	// An `instead of` trigger and a `do instead` rule take the write; a `do also` rule's runs with it.
+	expect_breaks(t, cat, "insert into s6 (id, v) values ($1, $2)", {"Check:a_w_check"})
+	expect_breaks(t, cat, "insert into s7 (id, v) values ($1, $2)", {"Check:a_w_check"})
+	expect_breaks(t, cat, "insert into s8 (id, v) values ($1, $2)", {"Unique:a_pkey", "Check:a_w_check", "Not_Null:id"})
+}

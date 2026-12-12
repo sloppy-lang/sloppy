@@ -49,7 +49,8 @@ runs_on :: proc(a: ^Analyzer, relation: ^Relation, event: u8, touched: []string,
 	for f in fired_triggers(a, relation, event, touched, reach) {
 		t := f.trigger
 		e := trigger_effects(a, t)
-		fire := Fire{table = f.table, after = t.timing != .Before, row = t.row, event = event, kept = t.deferred}
+		// An `instead of` trigger's `new` is what the statement gave, which nothing has checked.
+		fire := Fire{table = f.table, after = t.timing == .After, row = t.row, event = event, kept = t.deferred}
 		apply_effects(a, e, fire, fmt.tprintf("trigger `%s` on `%s`", t.name, f.table.name))
 		for call in t.when_calls do follow_call(a, "", call, {}, t.deferred)
 		if t.timing != .Before || !t.row || event & (TRIGGER_INSERT | TRIGGER_UPDATE) == 0 do continue
@@ -302,12 +303,12 @@ resolve_table :: proc(a: ^Analyzer, schema, name: string, path: []string) -> ^Re
 	return nil
 }
 
-// A write a trigger, a rule or a function makes, on the table it names. A name that's no table, or a view, is refused when it runs, which is no
-// violation; one of a trigger's transition tables can't be written.
+// A write a trigger, a rule or a function makes, on the table or the view it names. A name that's neither, or a materialized view, is refused
+// when it runs, which is no violation; one of a trigger's transition tables can't be written.
 @(private = "file")
 follow_effect_write :: proc(a: ^Analyzer, e: ^Effects, w: Effect_Write, fire: Fire) {
 	relation := resolve_table(a, w.schema, w.table, e.search_path)
-	if relation == nil || relation.kind != 'r' do return
+	if relation == nil || relation.kind != 'r' && relation.kind != 'v' do return
 	columns := w.columns
 	if w.event == TRIGGER_INSERT && len(columns) == 0 {
 		all := make([dynamic]string, context.temp_allocator)
@@ -349,6 +350,10 @@ write_breaks :: proc(a: ^Analyzer, relation: ^Relation, w: Effect_Write, columns
 		column := find_column(relation, name)
 		if column != nil && (column.not_null || below && not_null_below(relation, name)) do add_violation(a, .Not_Null, name, relation)
 	}
+	if relation.kind == 'v' {
+		view_write(a, relation, w, columns, nulls, conflict_nulls)
+		return
+	}
 	// SQLite's `replace`, and a table whose own constraint says `on conflict replace`, delete the row in the way, which runs its delete triggers.
 	replaces := a.cat.dialect == .SQLite && (w.replace || relation.replaces)
 	switch w.event {
@@ -379,6 +384,36 @@ write_breaks :: proc(a: ^Analyzer, relation: ^Relation, w: Effect_Write, columns
 		truncate_runs(a, relation, reach, w.cascade)
 	}
 	if replaces && w.event != TRIGGER_DELETE do runs_on(a, relation, TRIGGER_DELETE, nil, nil, false)
+}
+
+// A write into a view runs the view's triggers and rules, and with neither an `instead of` row trigger nor a `do instead` rule for the event,
+// PostgreSQL writes a view that reads one table or view into that, its columns as they are there. A view it can't write that way refuses the
+// write, which is no violation; nor is a row its `with check option` refuses.
+@(private = "file")
+view_write :: proc(a: ^Analyzer, view: ^Relation, w: Effect_Write, columns, nulls, conflict_nulls: []string) {
+	if w.event == TRIGGER_TRUNCATE do return
+	runs_on(a, view, w.event, columns, nil, false)
+	for t in view.triggers do if t.timing == .Instead && t.events & w.event != 0 do return
+	for rule in view.rules do if rule.instead && rule.event & w.event != 0 do return
+	through := view.writes_through
+	if a.cat.dialect != .Postgres || through == nil do return
+	base := find_relation(a.cat, through.schema, through.name)
+	if base == nil || base.kind != 'r' && base.kind != 'v' do return
+	// Each of the view's columns as the base's. One that's no column of it is refused if it's given a value, and left out here, as it may
+	// not be: an insert without its columns names them all, but gives only as many as it has values for.
+	mapped :: proc(view: ^Relation, through: ^View_Base, names: []string) -> []string {
+		list := make([dynamic]string, context.temp_allocator)
+		for name in names {
+			for column, i in view.columns do if column.name == name && i < len(through.columns) && through.columns[i] != "" do append(&list, through.columns[i])
+		}
+		return list[:]
+	}
+	inner := w
+	inner.schema, inner.table = base.schema, base.name
+	inner.conflict_set, inner.conflict_columns = mapped(view, through, w.conflict_set), mapped(view, through, w.conflict_columns)
+	// A target that isn't all columns of the base can't cover anything there.
+	if len(inner.conflict_columns) != len(w.conflict_columns) do inner.conflict = false
+	follow_write(a, base, inner, mapped(view, through, columns), mapped(view, through, nulls), mapped(view, through, conflict_nulls))
 }
 
 // The keys an `on conflict` in a trigger or a function handles, as the statement's own are found: with no target every unique index the row can

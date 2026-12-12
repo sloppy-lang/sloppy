@@ -316,3 +316,26 @@ create trigger t after insert on s begin insert into n (d) values (nosuch('x'));
 	got := analyze(cat, "insert into s (id, v) values (1, $1)")
 	testing.expectf(t, len(got.errors) == 0, "%v", got.errors)
 }
+
+// SQLite writes a view only through its `instead of` triggers.
+@(test)
+a_sqlite_trigger_writing_into_a_view :: proc(t: ^testing.T) {
+	s := sqlite_open()
+	defer sqlite_close(s)
+	err := sqlite_apply(s, `
+create table a (id integer primary key, v int constraint a_v_key unique);
+create table s (id int, v int);
+create table b (id int);
+create view bv as select id from b;
+create trigger vt instead of insert on bv begin insert into a (v) values (new.id); end;
+create trigger t after insert on s begin insert into bv (id) values (new.v); end;
+`)
+	if e, failed := err.?; failed do testing.fail_now(t, e.message)
+	cat := load_builtin(.SQLite)
+	sqlite_fill_catalog(s, cat)
+	got := analyze(cat, "insert into s (id, v) values (1, $1)")
+	testing.expectf(t, len(got.errors) == 0, "%v", got.errors)
+	kinds: bit_set[Violation_Kind]
+	for v in got.violations do kinds += {v.kind}
+	testing.expectf(t, kinds == {.Unique}, "%v", got.violations)
+}

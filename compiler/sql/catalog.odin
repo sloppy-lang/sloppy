@@ -216,6 +216,14 @@ Relation :: struct {
 	// indexes and policies call, and a view's query.
 	calls:        [dynamic]string,
 	replaces:     bool, // SQLite: a constraint of its own says `on conflict replace`, so a write can delete a row in the way
+	// PostgreSQL: a view whose query reads one table or view and nothing else, which a write into it goes on to, as PostgreSQL updates a view
+	// like that by itself: that one by name, and what each of its columns is there, or "" for one that's no column of it.
+	writes_through: ^View_Base,
+}
+
+View_Base :: struct {
+	schema, name: string,
+	columns:      []string,
 }
 
 // A trigger, on either engine. PostgreSQL's runs `function`; SQLite's is its statements, read when the schema is loaded.
