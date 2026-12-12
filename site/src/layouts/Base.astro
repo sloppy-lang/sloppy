@@ -148,15 +148,20 @@ const places = [
       // page is just the next one.
       const part = (url: string) => new URL(url).pathname.split("/")[1];
       addEventListener("pageswap", event => {
-        const swap = event as Event & { activation?: { entry: { url: string } }; viewTransition?: { skipTransition(): void } };
-        if (swap.activation && part(swap.activation.entry.url) === part(location.href)) swap.viewTransition?.skipTransition();
+        const swap = event as Event & { activation?: { entry: { url: string } }; viewTransition?: ViewTransition };
+        if (!swap.viewTransition || !swap.activation || part(swap.activation.entry.url) !== part(location.href)) return;
+        // A change that's skipped says so by failing `ready`, which nothing here waits for.
+        swap.viewTransition.ready.catch(() => {});
+        swap.viewTransition.skipTransition();
       });
 
       // While the slime and the pill move in from the last page, the page under them takes no clicks: a press lands on what's moving. So a
       // press ends the moving at once, and is then a click on what's under it, and a key just ends it. See the view transitions in site.css.
       addEventListener("pagereveal", event => {
-        const moving = (event as Event & { viewTransition?: { skipTransition(): void; finished: Promise<void> } }).viewTransition;
+        const moving = (event as Event & { viewTransition?: ViewTransition }).viewTransition;
         if (!moving) return;
+        // A press or a key skips it, which fails `ready`: the script above waits for it only on a page come to from another part.
+        moving.ready.catch(() => {});
         // The part that was open, whose name keeps its colours until the pill has left it: see the pill in site.css.
         const from = (navigation as unknown as { activation?: { from?: { url?: string } } }).activation?.from?.url;
         const left = from ? [...document.querySelectorAll<HTMLElement>(".places > a")].find(place => part(place.href) === part(from)) : undefined;
