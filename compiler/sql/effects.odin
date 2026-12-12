@@ -615,6 +615,13 @@ plpgsql_walk :: proc(w: ^Plpgsql_Walk, v: json.Value, catch: Catch, depth: int) 
 		into_new(w, field(body, "var"))
 	case "PLpgSQL_stmt_foreach_a", "PLpgSQL_stmt_fori":
 		if is_new, column := datum_column(w, int(int_of(body, "varno", 0))); is_new do append(&w.e.sets, Effect_Set{column = column, value = {maybe = true}})
+	case "PLpgSQL_stmt_getdiag":
+		// `get diagnostics new.slug = pg_context` sets a column of the row.
+		for item in as_list(field(body, "diag_items")) {
+			_, diag := node(item)
+			if !w.trigger do break
+			if is_new, column := datum_column(w, int(int_of(diag, "target", -1))); is_new do append(&w.e.sets, Effect_Set{column = column, value = {maybe = true}})
+		}
 	case "PLpgSQL_stmt_raise":
 		plpgsql_raise(w, body, catch)
 	case "PLpgSQL_stmt_return":
@@ -625,7 +632,7 @@ plpgsql_walk :: proc(w: ^Plpgsql_Walk, v: json.Value, catch: Catch, depth: int) 
 		if has(body, "dynquery") do set_unknown(w.e, "it opens a cursor with `execute`, whose SQL is made when it runs")
 	case "PLpgSQL_stmt_return_query":
 		if has(body, "dynquery") do set_unknown(w.e, "it runs `return query execute`, whose SQL is made when it runs")
-	case "PLpgSQL_stmt_if", "PLpgSQL_if_elsif", "PLpgSQL_stmt_case", "PLpgSQL_case_when", "PLpgSQL_stmt_loop", "PLpgSQL_stmt_while", "PLpgSQL_stmt_exit", "PLpgSQL_stmt_return_next", "PLpgSQL_stmt_assert", "PLpgSQL_stmt_perform", "PLpgSQL_stmt_getdiag", "PLpgSQL_stmt_close", "PLpgSQL_stmt_commit", "PLpgSQL_stmt_rollback", "PLpgSQL_raise_option":
+	case "PLpgSQL_stmt_if", "PLpgSQL_if_elsif", "PLpgSQL_stmt_case", "PLpgSQL_case_when", "PLpgSQL_stmt_loop", "PLpgSQL_stmt_while", "PLpgSQL_stmt_exit", "PLpgSQL_stmt_return_next", "PLpgSQL_stmt_assert", "PLpgSQL_stmt_perform", "PLpgSQL_stmt_close", "PLpgSQL_stmt_commit", "PLpgSQL_stmt_rollback", "PLpgSQL_raise_option":
 	case:
 		set_unknown(w.e, fmt.aprintf("it has `%s`, which the compiler doesn't follow", kind))
 		return

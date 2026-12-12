@@ -1752,3 +1752,16 @@ create trigger bf after update of h on s for each row execute function bf();
 	expect_breaks(t, cat, "update s set v = $1", {"Unique:a_v_key"})
 	expect_breaks(t, cat, "update s set id = $1", {"Unique:b_v_key"})
 }
+
+// `get diagnostics new.slug = pg_context` in a `before` trigger sets a column of the row, as an assignment does.
+@(test)
+get_diagnostics_into_the_row :: proc(t: ^testing.T) {
+	cat := load_builtin()
+	errors := apply_schema(cat, `
+create table s (id int, v int, slug text constraint s_slug_key unique);
+create function bf() returns trigger language plpgsql as $$ declare n int; begin get diagnostics n = row_count, new.slug = pg_context; return new; end $$;
+create trigger bf before update on s for each row execute function bf();
+`)
+	testing.expectf(t, len(errors) == 0, "%v", errors)
+	expect_breaks(t, cat, "update s set v = $1", {"Unique:s_slug_key"})
+}
