@@ -72,12 +72,12 @@ test "the checksums' published answers" {
 test "Adler keeps both seed halves on an empty update and reduces after adding bytes" {
   assert binary.adler32(Bytes(""), continuing: -1) == 0xFFFFFFFF
   assert binary.adler32(Bytes(""), continuing: 0x12345FFF1) == 0x2345FFF1
-  let data = filled(4096, _ => 0xFF)
-  assert binary.adler32(data, continuing: -1) == 1367273711
-  for cut in [0, 1, 15, 16, 17, 4095, 4096] {
+  let data = filled(5553, _ => 0xFF)
+  assert binary.adler32(data, continuing: -1) == 2823003288
+  for cut in [0, 1, 5551, 5552, 5553] {
     let first = binary.adler32(data.slice(0, to: cut), continuing: -1)
     let same = binary.adler32(Bytes(""), continuing: first)
-    assert binary.adler32(data.slice(cut), continuing: same) == 1367273711
+    assert binary.adler32(data.slice(cut), continuing: same) == 2823003288
   }
 }
 
