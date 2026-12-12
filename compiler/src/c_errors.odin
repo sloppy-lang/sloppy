@@ -60,7 +60,7 @@ in_programs_c :: proc(line: string) -> bool {
 // Whether a link failed as C of the build's own calls `sl_cancelled`, which nothing answers: what's undefined is only that, and one of the objects that
 // call it was compiled from C this build compiled, the program's or a linked file's, which is in its directory, or a file the C compiler made of the
 // program's C as it linked, which has the program's name.
-cancelled_asked_by_own :: proc(said: string) -> bool {
+cancelled_asked_by_own :: proc(said, one_deps, cache: string) -> bool {
 	if !cancelled_undefined(said) do return false
 	for line in strings.split_lines(said, context.temp_allocator) {
 		if (strings.contains(line, "undefined symbol: ") || strings.contains(line, "undefined reference to ")) && !strings.contains(line, "sl_cancelled") do return false
@@ -69,7 +69,8 @@ cancelled_asked_by_own :: proc(said: string) -> bool {
 		if c_program_dir != "" && strings.has_prefix(object, c_program_dir) do return true
 		if c_program_name != "" && strings.has_prefix(filepath.base(object), fmt.tprintf("%s-", c_program_name)) && !strings.has_prefix(object, root_package_dir()) do return true
 	}
-	return false
+	// GCC gives the temporary object a random name. A header this build actually read can still tell us it asks.
+	return one_deps != "" && mentions_in_files(deps_of(one_deps, c_program_dir), cache, "sl_cancelled")
 }
 
 @(private = "file")

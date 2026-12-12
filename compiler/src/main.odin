@@ -1140,7 +1140,7 @@ compile :: proc(path, c_source: string, options: Options) -> string {
 	// C of the build's own that asks in a way nothing could read before it was compiled, as by a name it pastes together, is only found by the link
 	// that fails for it. Then it's linked again, with what answers. A one-file build's list of what it read finds a header's next time.
 	asked := false
-	linked_ok := exec_c(command[:], asks ? nil : &asked)
+	linked_ok := exec_c(command[:], asks ? nil : &asked, files == 1 ? one_deps : "", cache)
 	if asked {
 		answer_cancelled(&link_args, tasks_at, tasks_end, cc_info, cache)
 		resize(&command, link_at)
@@ -1166,14 +1166,14 @@ compile :: proc(path, c_source: string, options: Options) -> string {
 // `exec`, for the C compiler's run that compiles what's left and links: a failure has what the compiler can say of it first. With `asked`, a link that
 // fails only as C of the build's own calls `sl_cancelled` and nothing answers it says so there, and nothing else.
 @(private = "file")
-exec_c :: proc(command: []string, asked: ^bool = nil) -> bool {
+exec_c :: proc(command: []string, asked: ^bool = nil, one_deps := "", cache := "") -> bool {
 	run := run_child(command, capture = true)
 	exit_if_told_to_stop()
 	if run.cant_start != "" {
 		fmt.eprintfln("sloppy: can't run %s: %s", command[0], run.cant_start)
 		return false
 	}
-	if run.code != 0 && asked != nil && cancelled_asked_by_own(string(run.stderr)) {
+	if run.code != 0 && asked != nil && cancelled_asked_by_own(string(run.stderr), one_deps, cache) {
 		asked^ = true
 		return false
 	}
