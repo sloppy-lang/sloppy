@@ -62,6 +62,7 @@ fn fuzz<T: Marshal>(seed: int, documents: List<string>): int {
       let piece = pieces[rng.next(pieces.length)]
       text = if rng.next(2) == 0 { "${text.slice(0, to: at)}${piece}${text.slice(at)}" } else { "${text.slice(0, to: at)}${piece}${text.slice(after)}" }
     }
+    if $isType<T, List<Point>>() { listAgrees(text) }
     if same<T>(text).startsWith("quick") { quick += 1 }
   }
   return quick
@@ -88,6 +89,10 @@ fn main() {
   for text in ["[]", "[", "null", "{}", "[1,", "[0, true, false]"] { listAgrees(text) }
   assert json.decode<List<string>>(`["a","b\u0000c","d"]`) == Ok(["a", "b\u{0}c", "d"])
   assert json.decode<List<string?>>(`["a",null,"b\u0000c",null]`) == Ok([Some("a"), None, Some("b\u{0}c"), None])
+  listAgrees(`[{"x":0,"y":1},{"x":"bad","xtra":1},{"x":2,"y":3},{"x":4,"y":"bad"},{"x":5,"y":6}]`)
+  listAgrees(`[{"x":"bad"},{"x":1,"y":2,"deep":{"a":1,"a":2}}]`)
+  listAgrees(`[{"x":"bad"},{"x":1,"y":2,"other":"\u0000"}]`)
+  assert fuzz<List<Point>>(17, [`[{"x":1,"y":2},{"x":3,"y":4},{"x":5,"y":6}]`, `[{"x":"bad"},{"x":1,"y":2},{"x":false}]`]) > 0
   print(same<int>("42"))
   print(same<int>(" -7 "))
   print(same<int>("1.0"))

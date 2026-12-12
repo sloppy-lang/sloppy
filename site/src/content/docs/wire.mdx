@@ -82,7 +82,9 @@ With `casing:`, input that fits the type is still read straight into it, as with
 
 Passing `casing:`, `pathForm:` or `decimalForm:` needs no import. A program that names the type, as `format.Casing`, imports `std/format`.
 
-Input that fits the type is decoded straight into it. Input that doesn't fit is parsed again, into a tree, to report what's wrong with it. So is some that fits, which comes to the same value at more cost: text holding `\u0000`; more than 256 keys the type doesn't know open at once, counting those of an object under such a key and of the records it's inside; a union whose `type` isn't its first key; an unnamed union, as `string | List<string>`; a `changes` type; a `json.Number`; and, through a format, a `Map` whose keys aren't `string`.
+Input that fits the type is decoded straight into it. Input that doesn't fit is parsed again, into a tree, to report what's wrong with it. For a top-level `List` read by `json.decode` without `casing:`, the reader can do that one item at a time. It checks the rest of the list for syntax errors before reporting any problems with the items.
+
+Some input that fits also takes the longer way, which comes to the same value at more cost: text holding `\u0000`; more than 256 keys the type doesn't know open at once, counting those of an object under such a key and of the records it's inside; a union whose `type` isn't its first key; an unnamed union, as `string | List<string>`; a `changes` type; a `json.Number`; and, through a format, a `Map` whose keys aren't `string`.
 
 ## A document of any shape
 

@@ -275,6 +275,7 @@ bool sl_json_in_array(SlJsonIn *r);
 int64_t sl_json_in_key(SlJsonIn *r); /* 1 for a key, 0 at the end, and -1 if it's wrong */
 int64_t sl_json_in_item(SlJsonIn *r); /* 1 + bytes left from the start of the item, 0 at `]`, -1 on error */
 int64_t sl_json_in_left(SlJsonIn *r);
+void sl_json_in_resume_list(SlJsonIn *r, int64_t left);
 bool sl_json_in_key_is(SlJsonIn *r, const SlString *name);
 void sl_json_in_spell(SlJsonIn *r, int64_t casing, const SlString *tag); /* how a `json.Format` spells what's read, with `tag` held, not kept */
 bool sl_json_in_key_spelled(SlJsonIn *r, const SlString *spellings); /* as `sl_json_key` has them */

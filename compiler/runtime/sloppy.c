@@ -1424,6 +1424,15 @@ int64_t sl_json_in_item(SlJsonIn *r) {
 
 int64_t sl_json_in_left(SlJsonIn *r) { return r->end - r->at; }
 
+/* Just past a complete item in the outermost list. An abandoned reader may have been
+   several objects deep; none of their keys are needed for the next item. */
+void sl_json_in_resume_list(SlJsonIn *r, int64_t left) {
+    r->at = r->end - left;
+    r->depth = 1;
+    r->first = r->failed = false;
+    r->seen = 0;
+}
+
 static bool json_escaped_key(SlJsonIn *r, const unsigned char *start);
 
 int64_t sl_json_in_key(SlJsonIn *r) {
