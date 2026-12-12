@@ -50,6 +50,8 @@
   --scroll-thumb: #c3cca8;
   --here-text: #1d2410;
   --here-bar: #5f9a14;
+  --here-ground: #e3efc2;
+  --here-edge: rgb(108 154 22 / 0.4);
   /* What's pressed right through the slime shows the page behind it, and what's pressed into it is slime in its own shade. */
   --hole: inset 0 2px 4px rgb(45 70 0 / 0.4), 0 1px 0 rgb(255 255 255 / 0.6);
   --dent: linear-gradient(#7cab1d, #90c027 55%, #a0d034);
@@ -91,6 +93,8 @@
     --scroll-thumb: #3a4a2c;
     --here-text: #c9f06b;
 --here-bar: #a6d63a;
+  --here-ground: #1d2611;
+  --here-edge: rgb(166 214 58 / 0.28);
     --hole: inset 0 2px 5px rgb(0 0 0 / 0.9), 0 1px 0 rgb(255 255 255 / 0.55), 0 -1px 0 rgb(60 90 0 / 0.35);
     --bar-shadow: 0 18px 40px -14px rgb(0 0 0 / 0.8), 0 0 60px -12px rgb(166 214 58 / 0.3);
     --goo-shadow: 0 10px 12px rgb(0 0 0 / 0.65);
@@ -127,6 +131,8 @@
   --scroll-thumb: #3a4a2c;
   --here-text: #c9f06b;
 --here-bar: #a6d63a;
+  --here-ground: #1d2611;
+  --here-edge: rgb(166 214 58 / 0.28);
   --hole: inset 0 2px 5px rgb(0 0 0 / 0.9), 0 1px 0 rgb(255 255 255 / 0.55), 0 -1px 0 rgb(60 90 0 / 0.35);
   --bar-shadow: 0 18px 40px -14px rgb(0 0 0 / 0.8), 0 0 60px -12px rgb(166 214 58 / 0.3);
   --goo-shadow: 0 10px 12px rgb(0 0 0 / 0.65);
@@ -1223,8 +1229,9 @@ main {
   margin-bottom: 2px;
 }
 
-/* A page in the menu is a row, and the open one is set into the page, with a mark of slime at its start, as an example in the
-   playground's list is. Its name starts where the group's does: the row reaches ten pixels further out. */
+/* A page in the menu is a row, and the open one is tinted with slime and edged with it, with a mark of slime at its start, as an
+   example in the playground's list is: a row that's pointed at is only set in faintly, so the two aren't taken for each other. Its
+   name starts where the group's does: the row reaches ten pixels further out. */
 .reading > nav a {
   position: relative;
   display: flex;
@@ -1243,9 +1250,11 @@ main {
   }
 }
 
-.reading > nav a[aria-current="page"] {
-  background: var(--well);
-  color: var(--strong);
+.reading > nav a[aria-current="page"],
+#playground .examples button[aria-current] {
+  background: var(--here-ground);
+  box-shadow: inset 0 0 0 1px var(--here-edge);
+  color: var(--here-text);
   font-weight: 500;
 }
 
@@ -1879,12 +1888,6 @@ body.app::before {
   font: 13px/16px "Geist Variable", sans-serif;
   color: var(--text);
   white-space: nowrap;
-}
-
-#playground .examples button[aria-current] {
-  background: var(--well);
-  color: var(--strong);
-  font-weight: 500;
 }
 
 #playground .editing {
@@ -3398,6 +3401,12 @@ pre span.strong {
   list-style: none;
 }
 
+/* A row pointed at is set in, and clear of the lines above and below it: the space between is the item's, and the row is that much
+   shorter, so the lines are where they'd be without it. */
+.credits li {
+  padding-block: 4px;
+}
+
 .credits li + li {
   border-top: 1px solid var(--divider);
 }
@@ -3408,7 +3417,7 @@ pre span.strong {
   align-items: baseline;
   gap: 2px 20px;
   margin-inline: -12px;
-  padding: 13px 12px;
+  padding: 9px 12px;
   border-radius: 10px;
   color: var(--text);
   text-decoration: none;
