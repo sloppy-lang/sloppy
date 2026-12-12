@@ -118,6 +118,19 @@ fn varints() {
   print("ten going on: ${readVarints([0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF])}")
   print("at an offset, too long: ${readVarints([1, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00], at: 1)}")
   print("longer than needed: ${readVarints([0x80, 0x00])} and ${readVarints([0x81, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00])}")
+  // Byte ten: continuation wins over payload overflow. A refusal must leave the first byte for the next read.
+  for last in 0..256 {
+    let r = binary.reader(Bytes.new([7, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, last, 42]))
+    r.seek(1)
+    if last < 2 {
+      assert r.varint() == Ok(last << 62)
+      assert r.u8() == Ok(42)
+    } else {
+      let why = if last >= 128 { "goes on past 10 bytes" } else { "doesn't fit in 64 bits" }
+      assert said(r.varint()) == "the varint at offset 1 ${why}"
+      assert r.position() == 1 && r.u8() == Ok(0x80)
+    }
+  }
   // One after another in one buffer.
   let w = binary.writer()
   for n in [0, 300, -1, MAX] {

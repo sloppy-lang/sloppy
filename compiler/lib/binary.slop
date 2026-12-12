@@ -27,8 +27,6 @@ extern "sl_binary.h" checked {
   fn sl_binary_finish(b: Buffer): Bytes
   fn sl_binary_number(data: Bytes, at: int, size: int, big: bool): int
   fn sl_binary_varint_put(b: Buffer, value: int, zigzag: bool)
-  fn sl_binary_varint_size(data: Bytes, at: int, end: int): int
-  fn sl_binary_varint(data: Bytes, at: int, zigzag: bool): int
   fn sl_binary_crc(data: Bytes, soFar: int, castagnoli: bool): int
   fn sl_binary_adler(data: Bytes, soFar: int): int
 }
@@ -156,13 +154,24 @@ pub fn Reader.uvarint(self): Result<int> { return self.varying(zigzag: false) }
 pub fn Reader.varint(self): Result<int> { return self.varying(zigzag: true) } // a zig-zag varint, as `Writer.varint` writes it, with the same errors
 
 fn Reader.varying(self, zigzag: bool): Result<int> {
-  let size = sl_binary_varint_size(self.data, self.at, self.end)
-  if size == 0 { return Err(self.short(if self.remaining() == 0 { "1 byte" } else { "more than ${bytes(self.remaining())}" }, " for a varint")) }
-  if size == -1 { return Err(Error("the varint at offset ${self.position()} goes on past 10 bytes")) }
-  if size == -2 { return Err(Error("the varint at offset ${self.position()} doesn't fit in 64 bits")) }
-  let value = sl_binary_varint(self.data, self.at, zigzag)
-  self.at += size
-  return Ok(value)
+  let left = self.remaining()
+  var value = 0
+  for i in 0..10 {
+    if i >= left { break }
+    let byte = self.data.at(self.at +% i) // strictly before this reader's end
+    if i == 9 { // only bit 63 is left
+      if byte >= 0x80 { return Err(Error("the varint at offset ${self.position()} goes on past 10 bytes")) }
+      if byte > 1 { return Err(Error("the varint at offset ${self.position()} doesn't fit in 64 bits")) }
+    }
+    value = value | ((byte & 0x7F) << (7 * i))
+    if byte < 0x80 {
+      self.at += i + 1
+      if !zigzag { return Ok(value) }
+      // Shift in a zero even when the high bit is set, then invert for odd values.
+      return Ok(((value >> 1) & 0x7FFFFFFFFFFFFFFF) ^ -(value & 1))
+    }
+  }
+  return Err(self.short(if left == 0 { "1 byte" } else { "more than ${bytes(left)}" }, " for a varint"))
 }
 
 // `count` bytes, as they are. A negative `count` is an `Err` too, so a length read from input can go straight here.
