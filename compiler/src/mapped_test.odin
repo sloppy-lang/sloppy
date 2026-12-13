@@ -2,9 +2,12 @@
 package sloppy
 
 import "core:fmt"
+import "core:hash"
 import "core:os"
 import "core:strings"
 import "core:testing"
+import "core:thread"
+import "core:time"
 
 // A project whose `main.slop` has `let made = maker.make("first.txt")`, where `maker` reads the file `first.txt` names and imports `words`.
 @(private = "file")
@@ -113,3 +116,157 @@ a_made_package_is_made_again_when_a_package_its_maker_imports_changes :: proc(t:
 	testing.expectf(t, code == 0 && output == "hello two none\n", "after `words` changed, exit %d:\n%s", code, output)
 	_ = os.remove_all(dir)
 }
+
+// What the maker said of each file as it was about to read it is held up against the file once it's been hashed. A file saved while it ran,
+// one it read twice and found changed, and one it said was changed too lately to tell, are each kept as never the same, so what was made
+// is made again next time. What it couldn't follow says why, and is never the same either: a program it started and didn't read, one it
+// looked for on PATH, and a path too long for the list.
+@(test)
+a_read_list_keeps_only_what_stayed_the_same_while_it_was_made :: proc(t: ^testing.T) {
+	dir :: "build/made_told"
+	write_program(t, dir, {{"same.txt", "same\n"}, {"saved.txt", "before\n"}, {"twice.txt", "twice\n"}, {"helper", "#!/bin/sh\n"}})
+	told := dir + "/told"
+	tell :: proc(t: ^testing.T, told, text: string) -> (manifest, untracked: string) {
+		testing.expect(t, os.write_entire_file(told, text) == nil)
+		return reads_as_they_are(told)
+	}
+	saved_then := read_identity(dir + "/saved.txt")
+	// Saved as an editor saves, by renaming a new file over it, so it's another file whatever the clock says.
+	testing.expect(t, os.write_entire_file(dir + "/saved.new", "after!\n") == nil)
+	testing.expect(t, os.rename(dir + "/saved.new", dir + "/saved.txt") == nil)
+	twice := read_identity(dir + "/twice.txt")
+	manifest, untracked := tell(t, told, fmt.tprintf("%s\t%s/same.txt\n%s\t%s/saved.txt\n%s\t%s/twice.txt\n0.0.0.0.0.0.0\t%s/twice.txt\n?\t%s/same.txt2\n-\t%s/missing.txt\n%s\t%s/same.txt\n",
+		read_identity(dir + "/same.txt"), dir, saved_then, dir, twice, dir, dir, dir, dir, read_identity(dir + "/same.txt"), dir))
+	want := fmt.tprintf("%x\t%s/same.txt\n?\t%s/saved.txt\n?\t%s/twice.txt\n?\t%s/same.txt2\n-\t%s/missing.txt\n", hash.fnv64a(transmute([]u8)string("same\n")), dir, dir, dir, dir, dir)
+	testing.expectf(t, manifest == want && untracked == "", "the list:\n%s\nwanted:\n%s\nuntracked: %s", manifest, want, untracked)
+
+	// A program it started is followed when it read it too, by any spelling of its path.
+	helper := read_identity(dir + "/helper")
+	manifest, untracked = tell(t, told, fmt.tprintf("!start\t%s/./helper\n%s\t%s/helper\n", dir, helper, dir))
+	testing.expectf(t, untracked == "" && !strings.contains(manifest, "?"), "a program it read:\n%s%s", manifest, untracked)
+
+	manifest, untracked = tell(t, told, fmt.tprintf("!start\t%s/helper\n", dir))
+	testing.expectf(t, strings.contains(untracked, "/helper` and didn't read it") && manifest == "?\t\n", "a program it didn't read:\n%s%s", manifest, untracked)
+	manifest, untracked = tell(t, told, fmt.tprintf("!start\n%s\t%s/helper\n", helper, dir))
+	testing.expectf(t, strings.contains(untracked, "on PATH") && strings.has_suffix(manifest, "?\t\n"), "a program looked for on PATH:\n%s%s", manifest, untracked)
+	manifest, untracked = tell(t, told, "!path\n")
+	testing.expectf(t, strings.contains(untracked, "too long") && manifest == "?\t\n", "a path that couldn't be kept:\n%s%s", manifest, untracked)
+	_ = os.remove_all(dir)
+}
+
+@(private = "file")
+SAVED_DIR :: "build/made_saved"
+
+@(private = "file")
+Saving :: struct {
+	saved: bool,
+}
+
+// Waits until the maker has said it read `input.txt`, then saves it as an editor does, and lets the maker finish by making `go`.
+@(private = "file")
+save_while_it_runs :: proc(s: ^Saving) {
+	mapper := SAVED_DIR + "/.cache/sloppy/mapper"
+	started := time.tick_now()
+	for !s.saved && time.tick_since(started) < 120 * time.Second {
+		made, _ := os.read_all_directory_by_path(mapper, context.temp_allocator)
+		for each in made {
+			inside, _ := os.read_all_directory_by_path(each.fullpath, context.temp_allocator)
+			for f in inside {
+				if !strings.has_prefix(f.name, "reads.told") do continue
+				told, _ := os.read_entire_file(f.fullpath, context.temp_allocator)
+				if !strings.contains(string(told), "/input.txt\n") do continue
+				_ = os.write_entire_file(SAVED_DIR + "/input.new", "new!\n")
+				_ = os.rename(SAVED_DIR + "/input.new", SAVED_DIR + "/input.txt")
+				s.saved = true
+			}
+		}
+		free_all(context.temp_allocator)
+		time.sleep(2 * time.Millisecond)
+	}
+	_ = os.write_entire_file(SAVED_DIR + "/go", "")
+}
+
+// A file saved after the maker read it, and before it ended, isn't kept as what it read. What it made is used this once, as it was made
+// from what was there when it read it, and it's made again the next time, from what's there then.
+@(test)
+a_file_saved_while_its_package_is_made_makes_it_again :: proc(t: ^testing.T) {
+	dir :: SAVED_DIR
+	write_program(t, dir, {
+		{"sloppy.scoop", "source: \".\"\n"},
+		{"main.slop", "import maker\n\nlet made = maker.make(\"none\")\n\nfn main() { print(made.said()) }\n"},
+		{"input.txt", "old!\n"},
+	})
+	add_package(t, dir, "maker", `import std/build
+import std/fs
+
+pub fn make(path: string): Result<build.PackageSource, Error> {
+  // Not the file the call names, which is part of the key, so what was made the last time is looked at again.
+  let said = (try fs.readText("input.txt")).trim()
+  while !fs.exists("go") { sleep(Duration.millis(5)) }
+  return Ok(build.PackageSource.of("pub fn said(): string { return \"${said}\" }\n"))
+}
+`)
+	saving: Saving
+	saver := thread.create_and_start_with_poly_data(&saving, save_while_it_runs)
+	code, output := run_made_project(dir)
+	thread.join(saver)
+	thread.destroy(saver)
+	testing.expectf(t, saving.saved, "the maker never said it read input.txt:\n%s", output)
+	testing.expectf(t, code == 0 && output == "old!\n", "made from what it read, exit %d:\n%s", code, output)
+	made, _ := os.read_all_directory_by_path(dir + "/.cache/sloppy/mapper", context.allocator)
+	if testing.expectf(t, len(made) == 1, "one made package should be in the cache, and %d are", len(made)) {
+		reads, _ := os.read_entire_file(fmt.tprintf("%s/reads", made[0].fullpath), context.allocator)
+		testing.expectf(t, strings.contains(string(reads), "/input.txt\n"), "the list:\n%s", string(reads))
+		lines := string(reads)
+		for line in strings.split_lines_iterator(&lines) {
+			if strings.has_suffix(line, "/input.txt") do testing.expectf(t, strings.has_prefix(line, "?\t"), "input.txt is kept as never the same: %s", line)
+		}
+	}
+
+	code, output = run_made_project(dir)
+	testing.expectf(t, code == 0 && output == "new!\n", "made again, exit %d:\n%s", code, output)
+	code, output = run_made_project(dir)
+	testing.expectf(t, code == 0 && output == "new!\n", "unchanged, exit %d:\n%s", code, output)
+	again, _ := os.read_all_directory_by_path(dir + "/.cache/sloppy/mapper", context.allocator)
+	testing.expectf(t, len(again) == 1, "still one made package, and there are %d", len(again))
+	if len(made) == 1 {
+		reads, _ := os.read_entire_file(fmt.tprintf("%s/reads", made[0].fullpath), context.allocator)
+		testing.expectf(t, !strings.contains(string(reads), "?"), "once nothing changes while it's made, it's kept:\n%s", string(reads))
+	}
+	_ = os.remove_all(dir)
+}
+
+// A maker that starts a program and doesn't read it, or reads a path too long for the list, is made again on every build, and says so.
+// One that reads what it starts is kept.
+@(test)
+a_maker_that_cant_be_followed_is_made_every_time :: proc(t: ^testing.T) {
+	dir :: "build/made_untracked"
+	write_program(t, dir, {
+		{"sloppy.scoop", "source: \".\"\n"},
+		{"main.slop", "import maker\n\nlet unread = maker.started(false)\nlet named = maker.started(true)\nlet far = maker.far(\"a\")\n\nfn main() { print(\"${unread.n()} ${named.n()} ${far.n()}\") }\n"},
+	})
+	add_package(t, dir, "maker", `import std/build
+import std/fs
+import std/process
+
+pub fn started(read: bool): Result<build.PackageSource, Error> {
+  if read { let _ = try fs.readAt("/bin/sh", 0, 1) }
+  let said = (try process.text(["/bin/sh", "-c", "echo hi"])).trim()
+  return Ok(build.PackageSource.of("pub fn n(): string { return \"${said}\" }\n"))
+}
+
+pub fn far(path: string): Result<build.PackageSource, Error> {
+  let there = fs.exists("x".repeat(5000))
+  return Ok(build.PackageSource.of("pub fn n(): string { return \"${there}\" }\n"))
+}
+`)
+	for run in 1 ..= 2 {
+		code, output := run_made_project(dir)
+		testing.expectf(t, code == 0 && strings.has_prefix(output, "hi hi false\n"), "run %d, exit %d:\n%s", run, code, output)
+		testing.expectf(t, strings.contains(output, "main.slop:3:5: warning: `unread` is made again on every build, as `maker.started` can't be followed: it started `/bin/sh` and didn't read it\n"), "run %d, a program it didn't read:\n%s", run, output)
+		testing.expectf(t, strings.contains(output, "main.slop:5:5: warning: `far` is made again on every build, as `maker.far` can't be followed: it read a path too long to keep"), "run %d, a path too long:\n%s", run, output)
+		testing.expectf(t, !strings.contains(output, "`named`"), "run %d, a program it read:\n%s", run, output)
+	}
+	_ = os.remove_all(dir)
+}
+

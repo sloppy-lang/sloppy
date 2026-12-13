@@ -61,6 +61,14 @@ noted: strings.Builder
 @(private = "file")
 noted_paths: map[string]bool
 
+// What `stat` says of a path, as a program made to make a package writes it when it reads the path: size, modified and changed times to the
+// nanosecond, inode and device, or `-` where there's nothing. See `LIMITED_READS` in codegen.odin, which this has to match.
+read_identity :: proc(path: string) -> string {
+	info: posix.stat_t
+	if posix.stat(strings.clone_to_cstring(path, context.temp_allocator), &info) != .OK do return "-"
+	return fmt.tprintf("%x.%x.%x.%x.%x.%x.%x", u64(i64(info.st_size)), u64(i64(info.st_mtim.tv_sec)), u64(i64(info.st_mtim.tv_nsec)), u64(i64(info.st_ctim.tv_sec)), u64(i64(info.st_ctim.tv_nsec)), u64(i64(info.st_ino)), u64(i64(info.st_dev)))
+}
+
 // Its state now, as a number that changes when it does, or 0 if it isn't there.
 @(private = "file")
 input_stamp :: proc(kind: Input_Kind, path: string) -> u64 {

@@ -45,3 +45,4 @@ Input_Kind :: enum {
 watch_inputs_fd := -1
 
 note_input :: proc(kind: Input_Kind, path: string) -> (first_time: bool) {return false}
+read_identity :: proc(path: string) -> string {return "-"}

@@ -14,7 +14,10 @@
 // package the source defines, generated at compile time. Another package imports it by name, as `import data { people }`, when the `let`
 // is `pub`. The call's arguments have to be written out, and a path in them is from the directory of the file it's in. The function runs with
 // no network, can't change files, and is stopped if it runs for more than 10 seconds. What it generated is kept until the call, the function,
-// what it imports or a file it read changes.
+// what it imports or a file it read changes. A file that changes while it runs is generated from again the next time. A program it starts
+// is followed only if the function also reads it, as `fs.readAt(path, 0, 1)` does, and is started by a path with a `/` in it. Otherwise,
+// and if it reads a path longer than 4000 bytes or with a line break in it, what it generates is used once and generated again on every
+// build, and the compiler warns that it is.
 //
 // A rule checked at compile time, a `where` that calls a function, runs the same way: it can't reach a network or change a file, and it can
 // read one. The clock, randomness and environment variables can change between checks, so a rule that reads one can return different results

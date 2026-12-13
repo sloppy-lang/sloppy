@@ -465,8 +465,9 @@ SlFileResult sl_read_file(SlString *path, bool text, SlBlocking on); /* `text`: 
  * done with the descriptor, before it's closed, and with `len` 0 it only waits until there's something to read or the other end has gone. -1 with ECANCELED if
  * the task was stopped while it waited. */
 extern int64_t (*sl_fd_io_hook)(int fd, void *bytes, size_t len, bool write);
-/* Set only by a test program that `sloppy test --watch` is choosing tests from. It's told each path that's looked at or read, and NULL when a process is started:
- * a test that depends on those can't be skipped just because its code is unchanged. */
+/* Set only by a test program that `sloppy test --watch` is choosing tests from, and by a program run `--limited` to make a package. It's told each path that's
+ * looked at or read, before it is, and when a process is started, the program it runs with its length negated, or NULL where that's looked for on PATH: a test
+ * that depends on those can't be skipped just because its code is unchanged. */
 extern void (*sl_test_reads)(const char *path, int64_t len);
 extern unsigned char *sl_cover; /* that program's byte for each function, set when it's entered */
 #define SL_TEST_READS(path) do { if (sl_test_reads) sl_test_reads((path)->bytes, (path)->len); } while (0)

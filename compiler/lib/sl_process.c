@@ -238,7 +238,22 @@ static void fail(SlProcess *p, const char *what, const char *name, int code) {
 }
 
 void sl_process_start(SlProcess *p, int64_t in, int64_t out, int64_t err) {
-    if (sl_test_reads) sl_test_reads(NULL, 0);
+    /* The program it runs, as a negative length, where it's named with a slash and so isn't looked for on PATH, else NULL. A started
+     * process isn't followed, so what's told can only say it's a program that was run. */
+    if (sl_test_reads) {
+        const char *program = p->argc > 0 ? p->argv[0] : NULL;
+        if (!program || !strchr(program, '/')) {
+            sl_test_reads(NULL, 0);
+        } else if (program[0] == '/' || !p->dir) {
+            sl_test_reads(program, -(int64_t)strlen(program));
+        } else {
+            /* From the directory it starts in, as `execvp` finds it there. */
+            char whole[8192];
+            const int n = snprintf(whole, sizeof whole, "%s/%s", p->dir, program);
+            if (n > 0 && (size_t)n < sizeof whole) sl_test_reads(whole, -(int64_t)n);
+            else sl_test_reads(NULL, 0);
+        }
+    }
     /* Writing to a child that's gone must fail in `write`, not end this program. A program that never gives a child its input keeps the signal. */
     if (in == PIPED) signal(SIGPIPE, SIG_IGN);
     const int64_t modes[3] = {in, out, err};

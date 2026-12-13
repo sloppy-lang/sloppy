@@ -21,9 +21,10 @@ import "core:time"
 // shown in the file that was made, which can be opened.
 //
 // A file the function reads that the call doesn't name, as a second document a first one points to, is told by the program as it runs:
-// each path it looks at or reads goes in the file MAPPER_READS_VARIABLE names. That list is kept beside what was made, with a hash of each
-// file as it was, or that it wasn't there, and what was made is used again only while every one of them is the same. A check reads those
-// files and nothing else.
+// each path it looks at or reads goes in the file MAPPER_READS_VARIABLE names, with what `stat` said of it then. That list is kept beside
+// what was made, with a hash of each file as it was, or that it wasn't there, and what was made is used again only while every one of them
+// is the same. A check reads those files and nothing else. A file that changed while the function ran, a program it started and didn't
+// read, and a path it couldn't note are each kept as never the same: see `reads_as_they_are`.
 //
 // The compiler as WebAssembly can't run a program, so it leaves this to whatever runs it, as it leaves a rule's questions: in the directory
 // SLOPPY_RULES_DIR names it looks for `KEY/NAME/NAME.slop`, the package as made, or `KEY.failed`, why it couldn't be, and where there's
@@ -206,8 +207,10 @@ mapped_space :: proc(pkg: ^Package, d: ^Const_Decl) -> (space: ^Package, is_spac
 		}
 		// What it made first, so that one without its list is made again.
 		write_atomic(made, string(run.stdout))
-		write_atomic(reads, reads_as_they_are(told))
+		manifest, untracked := reads_as_they_are(told)
+		write_atomic(reads, manifest)
 		_ = os.remove(told)
+		say_untracked(pkg, d, fmt.tprintf("%s.%s", qualifier.name, callee.name), untracked)
 		remade = true
 	}
 	if shared != "" {
@@ -265,19 +268,78 @@ read_state :: proc(path: string) -> string {
 	return fmt.tprintf("%x", hash.fnv64a(data))
 }
 
+// A line of a list that's never as it was, so what has it is made again each time: `?` is no state `read_state` gives.
+UNSTABLE :: "?"
+
 // The list that's kept: each path the program said it looked at, once, with what's there now.
-@(private = "file")
-reads_as_they_are :: proc(told: string) -> string {
+//
+// The program said what `stat` said of each path as it was about to read it, and that's compared with what `stat` says once it's hashed
+// here. Where they differ, or a path read twice said two things, the file changed while the program ran, so what it made came from some
+// of what was there before, and the hash is of what's there now: the line is UNSTABLE instead, and what was made is used this once and made
+// again next time. The program said `?` itself for a file that kept changing as it was about to read it: see `LIMITED_READS`.
+//
+// What it read that couldn't be followed is said in `untracked`, and adds an UNSTABLE line: a path too long for the list or with a line
+// break in it, or a program it started that it didn't also read. A program it did read is in the list, so a new one makes it again, and what
+// it says is taken to follow from that and from what it's given.
+reads_as_they_are :: proc(told: string) -> (manifest: string, untracked: string) {
+	cleaned :: proc(path: string) -> string {
+		clean, _ := filepath.clean(path, context.temp_allocator)
+		return clean
+	}
 	data, _ := os.read_entire_file(told, context.temp_allocator)
-	seen := make(map[string]bool, context.temp_allocator)
+	read := make(map[string]bool, context.temp_allocator)
+	said := make(map[string]string, context.temp_allocator)
+	order := make([dynamic]string, context.temp_allocator)
+	started := make([dynamic]string, context.temp_allocator)
 	b := strings.builder_make(context.temp_allocator)
 	text := string(data)
-	for path in strings.split_lines_iterator(&text) {
-		if path == "" || path in seen do continue
-		seen[path] = true
-		fmt.sbprintf(&b, "%s\t%s\n", read_state(path), path)
+	for line in strings.split_lines_iterator(&text) {
+		if line == "" do continue
+		tab := strings.index_byte(line, '\t')
+		identity, path := line[:max(tab, 0)], line[tab+1:]
+		switch {
+		case line == "!start":
+			untracked = "it started a program it looked for on PATH, which can't be followed"
+			continue
+		case identity == "!start":
+			append(&started, path)
+			continue
+		case tab < 0:
+			untracked = "it read a path too long to keep, or with a line break in it"
+			continue
+		}
+		read[cleaned(path)] = true
+		if was, again := said[path]; again {
+			if was != identity do said[path] = UNSTABLE
+			continue
+		}
+		said[path] = identity
+		append(&order, path)
 	}
-	return strings.to_string(b)
+	for path in order {
+		state := UNSTABLE
+		// Hashed first, then compared: a change after it is one to what was hashed, which the next build sees.
+		if said[path] != UNSTABLE {
+			state = read_state(path)
+			if read_identity(path) != said[path] do state = UNSTABLE
+		}
+		fmt.sbprintf(&b, "%s\t%s\n", state, path)
+	}
+	for program in started {
+		if cleaned(program) in read do continue
+		untracked = fmt.tprintf("it started `%s` and didn't read it", program)
+	}
+	if untracked != "" do fmt.sbprintf(&b, "%s\t\n", UNSTABLE)
+	return strings.to_string(b), untracked
+}
+
+// Says, where the `let` is, that what made it read what can't be followed, so it's made again on every build.
+@(private = "file")
+say_untracked :: proc(pkg: ^Package, d: ^Const_Decl, maker, why: string) {
+	if why == "" do return
+	help := "Have it read each program it starts, as `fs.readAt(path, 0, 1)` does, and start it by a path with a `/` in it, so a new version of the program makes it again."
+	if !strings.has_prefix(why, "it started") do help = "A path in the list of what it read is a line of up to 4000 bytes."
+	fmt.eprintfln("%s:%d:%d: warning: `%s` is made again on every build, as `%s` can't be followed: %s\n  help: %s", pkg.file.path, d.pos.line, d.pos.col, d.name, maker, why, help)
 }
 
 // Whether every path in the list is as it was. A list that isn't there is a package made before there were lists, or one not finished.
@@ -289,8 +351,8 @@ reads_unchanged :: proc(reads: string) -> bool {
 	for line in strings.split_lines_iterator(&text) {
 		tab := strings.index_byte(line, '\t')
 		if tab < 0 do return false
-		note_input(.File, line[tab + 1:])
-		if read_state(line[tab + 1:]) != line[:tab] do return false
+		if line[tab + 1:] != "" do note_input(.File, line[tab + 1:])
+		if line[:tab] == UNSTABLE || read_state(line[tab + 1:]) != line[:tab] do return false
 	}
 	return true
 }

@@ -181,6 +181,10 @@ Each function becomes one C function per set of concrete type arguments, and onl
 - **Written against the runtime:** `import std/http`'s C gets `SlString *`, lent going in and owned coming out, so text with NUL bytes survives. Using it links the scheduler.
 - **Freeing:** iterative, so a long chain can't overflow the stack.
 
+## Packages made in a build
+
+`let shop = openapi.client("shop.json")` is made by a program the compiler builds and runs `--limited` (`src/mapped.odin`). Its list of what it read (`reads_as_they_are`) has a line per path with a hash of it once the program has ended. The runtime's hook (`LIMITED_READS` in `src/codegen.odin`) writes what `stat` said of each path as it was about to be read, and a path whose `stat` is different after it's hashed, or read twice with two answers, is written `?`, which never matches. A file changed within 20 milliseconds of the read, where a coarse clock could give a later change the same times, is waited for until it's older, and is `?` if it keeps changing. A list gets a `?` line of its own, and the compiler warns, when the program read a path too long to note, or started a program (`sl_process_start` tells the hook its path) that it didn't read. A maker that starts a helper reads it, as `fs.readAt(helper, 0, 1)`, so a new helper makes the package again.
+
 ## Tasks
 
 **No cost when unused:** a program is generated once without the checks, and again with them only if it reached any of this. One that didn't gets the C it would get without tasks, and doesn't link the scheduler. A test checks that, including through `import std/time` and `import std/gooey`. In programs that use tasks, there's a load and a branch after each call and each trapping arithmetic operation, plus the code for each early exit.
