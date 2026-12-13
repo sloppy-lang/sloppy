@@ -364,7 +364,11 @@ SlString *sl_dyn_tag(DynamicHandle *q) {
 int64_t sl_dyn_affected(DynamicHandle *q) { return q->affected; }
 
 SlString *sl_dyn_error(DynamicHandle *q, int64_t field) {
-    static const int FIELDS[] = {PG_DIAG_SQLSTATE, PG_DIAG_MESSAGE_PRIMARY, PG_DIAG_MESSAGE_DETAIL, PG_DIAG_MESSAGE_HINT, PG_DIAG_STATEMENT_POSITION};
+    /* In the order of sl_dynamicsql.h's list. The severity is the one that isn't translated, so it's the same whatever the server's language. */
+    static const int FIELDS[] = {PG_DIAG_SQLSTATE, PG_DIAG_MESSAGE_PRIMARY, PG_DIAG_MESSAGE_DETAIL, PG_DIAG_MESSAGE_HINT, PG_DIAG_STATEMENT_POSITION,
+                                 PG_DIAG_SEVERITY_NONLOCALIZED, PG_DIAG_CONSTRAINT_NAME, PG_DIAG_SCHEMA_NAME, PG_DIAG_TABLE_NAME, PG_DIAG_COLUMN_NAME,
+                                 PG_DIAG_DATATYPE_NAME, PG_DIAG_CONTEXT};
+    if (field < 0 || field >= (int64_t)(sizeof FIELDS / sizeof FIELDS[0])) return sl_string_copy_valid("", 0);
     /* This side's own refusal, with the state it chose: none for a COPY it wouldn't go on with, as the server never said anything was wrong. */
     if (q->refusal && !q->failure) {
         const char *text = field == 1 ? q->refusal : field == 0 && q->refusal_state ? q->refusal_state : "";

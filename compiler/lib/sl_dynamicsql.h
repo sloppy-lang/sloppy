@@ -30,7 +30,8 @@ int64_t sl_dyn_width_ready(DynamicHandle *q);
 SlString *sl_dyn_take_rows(DynamicHandle *q);
 SlString *sl_dyn_tag(DynamicHandle *q);
 int64_t sl_dyn_affected(DynamicHandle *q);
-SlString *sl_dyn_error(DynamicHandle *q, int64_t field); /* the state, message, detail, hint and position */
+/* The state, message, detail, hint and position, then the severity, constraint, schema, table, column, data type and context, each "" when there's none. */
+SlString *sl_dyn_error(DynamicHandle *q, int64_t field);
 void sl_dyn_close(DynamicHandle *q); /* ends it, waiting for that if it must, and leaves the rest for `sl_dyn_free` */
 void sl_dyn_free(DynamicHandle *q);  /* its last reference, which never waits */
 SlString *sl_dyn_cell(const SlString *data, int64_t row, int64_t column); /* NULL for a NULL */

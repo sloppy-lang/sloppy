@@ -47,6 +47,7 @@ struct DynamicHandle {
     SlDynRows batch;
     char state[16];
     char *message;
+    char *failed;      /* for a constraint, what SQLite's message says after "failed: ", which is all it says of which one; NULL otherwise */
     int64_t position;  /* in characters from 1, or 0 */
     char tag[64];
     int64_t affected;
@@ -62,6 +63,8 @@ static void fail_with(DynamicHandle *q, const char *state, const char *message, 
     snprintf(q->state, sizeof q->state, "%s", state);
     free(q->message);
     q->message = must(strdup(message));
+    free(q->failed);
+    q->failed = NULL;
     q->position = 0;
     if (byte < 0 || byte > q->length) return;
     /* A character is any byte that doesn't continue one. */
@@ -74,6 +77,7 @@ static void fail_from_sqlite(DynamicHandle *q) {
     const int offset = sqlite3_error_offset(q->db->conn);
     sl_sqlite_note_error(q->db);
     fail_with(q, q->db->state, q->db->message, offset >= 0 ? q->began_at + offset : -1);
+    if (q->db->constraint && q->db->constraint[0]) q->failed = must(strdup(q->db->constraint));
 }
 
 /* Lets the connection go, for good, and forgets it, so nothing here touches it again whatever becomes of it. */
@@ -599,7 +603,45 @@ SlString *sl_dyn_take_rows(DynamicHandle *q) { return sl_dyn_rows_take(&q->batch
 SlString *sl_dyn_tag(DynamicHandle *q) { return sl_string_copy_valid(q->tag, (int64_t)strlen(q->tag)); }
 int64_t sl_dyn_affected(DynamicHandle *q) { return q->affected; }
 
+/* A name as SQLite writes one in a message, with nothing that would make it an expression. */
+static bool one_name(const char *text, int64_t length) {
+    if (length == 0 || (text[0] >= '0' && text[0] <= '9')) return false;
+    for (int64_t i = 0; i < length; i++) {
+        const unsigned char c = (unsigned char)text[i];
+        if (!(c == '_' || c >= 0x80 || (c >= '0' && c <= '9') || ((c | 0x20) >= 'a' && (c | 0x20) <= 'z'))) return false;
+    }
+    return true;
+}
+
+/* What SQLite's message says of the constraint, as PostgreSQL's fields would: "t.c" for a NOT NULL, the table and column; "t.a, t.b" for a key, the table, as
+   PostgreSQL names no column for one; "index 'i'" for a unique index on expressions, its name; and a CHECK's name, when it has one, as one without says its
+   expression instead. A foreign key's says nothing. Anything else is "". */
+static SlString *constraint_field(DynamicHandle *q, int64_t field) {
+    const char *failed = q->failed, *none = "";
+    if (!failed) return sl_string_copy_valid(none, 0);
+    const int64_t length = (int64_t)strlen(failed);
+    const bool unique = strcmp(q->state, "23505") == 0, not_null = strcmp(q->state, "23502") == 0;
+    const char *dot = strchr(failed, '.');
+    if (field == 6 && unique && strncmp(failed, "index '", 7) == 0 && length > 8 && failed[length - 1] == '\'') {
+        char *name = must(malloc((size_t)length));
+        int64_t n = 0;
+        for (int64_t i = 7; i < length - 1; i++) {
+            name[n++] = failed[i];
+            if (failed[i] == '\'' && failed[i + 1] == '\'') i++;
+        }
+        SlString *out = sl_string_copy_valid(name, n);
+        free(name);
+        return out;
+    }
+    if (field == 6 && strcmp(q->state, "23514") == 0 && one_name(failed, length)) return sl_string_copy_valid(failed, length);
+    if (field == 8 && (unique || not_null) && dot && strncmp(failed, "index '", 7) != 0) return sl_string_copy_valid(failed, (int64_t)(dot - failed));
+    if (field == 9 && not_null && dot) return sl_string_copy_valid(dot + 1, (int64_t)strlen(dot + 1));
+    return sl_string_copy_valid(none, 0);
+}
+
+/* The state, message and position, and what a constraint's message says. There's no detail, hint, severity, schema, data type or context. */
 SlString *sl_dyn_error(DynamicHandle *q, int64_t field) {
+    if (field == 6 || field == 8 || field == 9) return constraint_field(q, field);
     char position[24] = "";
     if (q->position > 0) snprintf(position, sizeof position, "%lld", (long long)q->position);
     const char *text = field == 0 ? q->state : field == 1 ? (q->message ? q->message : "") : field == 4 ? position : "";
@@ -632,6 +674,7 @@ void sl_dyn_free(DynamicHandle *q) {
     sl_dyn_rows_free(&q->held);
     free(q->classes);
     free(q->message);
+    free(q->failed);
     free(q->text);
     free(q);
 }

@@ -44,9 +44,28 @@ pub type TypeCatalog = { types: Map<int, TypeInfo> }
 // no source; `columnSources` gives their names. SQLite has no OIDs, so there `oid`, `table` and `tableColumn` are 0 and `modifier` is -1.
 pub type Column = { name: string, typeName: string, kind: ColumnKind, oid: int, modifier: int, table: int, tableColumn: int }
 
-// What the server reported went wrong. `position` is where in the text, in characters from 1, or 0 if it didn't report one. On SQLite, `state` is what a program's own
-// queries get, PostgreSQL's code for a constraint or a timeout and otherwise `SQ` and SQLite's code, and `detail` and `hint` are empty.
-pub type Failure = { state: string, message: string, detail: string, hint: string, position: int }
+// What the server reported went wrong, with "" for what it didn't say. `position` is where in the text, in characters from 1, or 0 if it didn't report one.
+// The rest are PostgreSQL's own fields. `severity` is `ERROR`, `FATAL` or `PANIC`, untranslated, and "" for a failure that's this side's, as a lost connection.
+// A violated constraint fills `constraint` with its name, and `schema` and `table` with its table's. A NOT NULL that's violated names its `column`, as does
+// another error about one column, and an error about a type, as a domain's check, its `schema` and `dataType`. `context` is where in a function or trigger it happened.
+//
+// On SQLite, `state` is what a program's own queries get, PostgreSQL's code for a constraint or a timeout and otherwise `SQ` and SQLite's code. Only what SQLite's
+// message says of a constraint is filled: a NOT NULL's `table` and `column`, a key's `table`, a unique index on expressions' name as `constraint`, and a check's
+// name, when it has one. Everything else is "", a foreign key's fields among them, as SQLite doesn't say which one failed.
+pub type Failure = {
+  state: string,
+  message: string,
+  detail: string,
+  hint: string,
+  position: int,
+  severity: string = "",
+  constraint: string = "",
+  schema: string = "",
+  table: string = "",
+  column: string = "",
+  dataType: string = "",
+  context: string = "",
+}
 
 pub fn Failure.toString(self): string { // the SQLSTATE, a colon and the message
   return "${self.state}: ${self.message}"
@@ -139,6 +158,13 @@ fn failureOf(handle: DynamicHandle): Failure {
     detail: sl_dyn_error(handle, 2),
     hint: sl_dyn_error(handle, 3),
     position: sl_dyn_error(handle, 4).toInt() ?? 0,
+    severity: sl_dyn_error(handle, 5),
+    constraint: sl_dyn_error(handle, 6),
+    schema: sl_dyn_error(handle, 7),
+    table: sl_dyn_error(handle, 8),
+    column: sl_dyn_error(handle, 9),
+    dataType: sl_dyn_error(handle, 10),
+    context: sl_dyn_error(handle, 11),
   }
 }
 

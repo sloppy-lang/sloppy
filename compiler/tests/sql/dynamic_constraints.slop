@@ -1,0 +1,58 @@
+// What `dynamicsql.Failure` says of a violated constraint on a real server: PostgreSQL's fields for the constraint, schema, table, column and data type,
+// with the severity and context, and "" for what the server didn't say. tests/run/dynamicsql_sqlite_constraints.slop has SQLite's.
+import std/dynamicsql
+import std/sql { Db }
+import std/env
+
+fn fields(e: dynamicsql.Failure): string {
+  return "${e.state} ${e.severity} constraint '${e.constraint}' schema '${e.schema}' table '${e.table}' column '${e.column}' type '${e.dataType}'"
+}
+
+fn fails(db: Db, sql: string, params: List<string?> = []) {
+  match dynamicsql.collect(db, sql, params: params) {
+    Ok(_) => print("no failure: ${sql}")
+    Err(e) => print(fields(e))
+  }
+}
+
+fn main() {
+  let url = env.get("DATABASE_URL").expect("DATABASE_URL")
+  let db = Db.connect(url) ?? panic("no database")
+  let _ = dynamicsql.collect(db, "drop schema if exists dyn_con cascade; create schema dyn_con").expect("made")
+  let _ = dynamicsql.collect(db, "create domain dyn_con.small as int check (value < 10); create table dyn_con.owners (id int primary key)").expect("made")
+  let _ = dynamicsql.collect(db, "create table dyn_con.pets (id int primary key, owner int not null constraint pets_owner_fk references dyn_con.owners, email text constraint pets_email_key unique, legs int constraint pets_legs_check check (legs between 0 and 4), size dyn_con.small)").expect("made")
+  let _ = dynamicsql.collect(db, "insert into dyn_con.owners values (1); insert into dyn_con.pets values (1, 1, 'rex@example.com', 4, 1)").expect("filled")
+  // The detail stays separate from the message.
+  match dynamicsql.collect(db, "insert into dyn_con.pets values ($1, 1, $2, 4, 1)", params: ["2", "rex@example.com"]) {
+    Ok(_) => print("no failure")
+    Err(e) => {
+      print(fields(e))
+      print("${e.message} | ${e.detail}")
+    }
+  }
+  fails(db, "insert into dyn_con.pets (id, owner) values (2, null)")
+  fails(db, "insert into dyn_con.pets (id, owner) values (2, 9)")
+  fails(db, "insert into dyn_con.pets (id, owner, legs) values (2, 1, 5)")
+  fails(db, "insert into dyn_con.pets (id, owner, size) values (2, 1, 11)")
+  // Deleting what's referenced names the referencing table.
+  fails(db, "delete from dyn_con.owners")
+  // Where in a function it happened.
+  match dynamicsql.collect(db, "do $$ begin raise exception 'from a function' using errcode = 'P0001'; end $$") {
+    Ok(_) => print("no failure")
+    Err(e) => print("${fields(e)} context '${e.context}'")
+  }
+  // Nothing about a constraint, and nothing from the server at all.
+  fails(db, "select 1 +")
+  db.close()
+  fails(db, "select 1")
+}
+// expect: 23505 ERROR constraint 'pets_email_key' schema 'dyn_con' table 'pets' column '' type ''
+// expect: duplicate key value violates unique constraint "pets_email_key" | Key (email)=(rex@example.com) already exists.
+// expect: 23502 ERROR constraint '' schema 'dyn_con' table 'pets' column 'owner' type ''
+// expect: 23503 ERROR constraint 'pets_owner_fk' schema 'dyn_con' table 'pets' column '' type ''
+// expect: 23514 ERROR constraint 'pets_legs_check' schema 'dyn_con' table 'pets' column '' type ''
+// expect: 23514 ERROR constraint 'small_check' schema 'dyn_con' table '' column '' type 'small'
+// expect: 23503 ERROR constraint 'pets_owner_fk' schema 'dyn_con' table 'pets' column '' type ''
+// expect: P0001 ERROR constraint '' schema '' table '' column '' type '' context 'PL/pgSQL function inline_code_block line 1 at RAISE'
+// expect: 42601 ERROR constraint '' schema '' table '' column '' type ''
+// expect: 08006  constraint '' schema '' table '' column '' type ''

@@ -1,0 +1,50 @@
+// What `dynamicsql.Failure` says of a constraint on SQLite, which is only what SQLite's message does, and that everything else is "". tests/sql/dynamic_constraints.slop
+// has PostgreSQL's.
+import std/dynamicsql
+import std/sql { Db }
+
+schema sqlite {}
+
+fn fields(e: dynamicsql.Failure): string {
+  return "${e.state} constraint '${e.constraint}' schema '${e.schema}' table '${e.table}' column '${e.column}' type '${e.dataType}' severity '${e.severity}' context '${e.context}' detail '${e.detail}' hint '${e.hint}'"
+}
+
+fn fails(db: Db, sql: string) {
+  match dynamicsql.collect(db, sql) {
+    Ok(_) => print("no failure: ${sql}")
+    Err(e) => print(fields(e))
+  }
+}
+
+fn main() {
+  let db = Db.open(":memory:").expect("opens")
+  // One made by hand, as before there were more fields, has them all "".
+  let made = dynamicsql.Failure { state: "XX000", message: "made", detail: "", hint: "", position: 0 }
+  print(fields(made))
+  // A failure that's not about a constraint.
+  fails(db, "select 1 +")
+  for sql in [
+    "create table owners (id integer primary key)",
+    "create table pets (id integer primary key, owner integer references owners (id), name text not null, tag text, nick text, unique (owner, tag), constraint named_ok check (length(nick) < 5), check (id < 100))",
+    "create unique index pets_lower_name on pets (lower(name))",
+  ] {
+    let _ = dynamicsql.collect(db, sql).expect("made")
+  }
+  let _ = dynamicsql.collect(db, "insert into owners values (1); insert into pets values (1, 1, 'Rex', 'a', 'r')").expect("filled")
+  fails(db, "insert into pets (id, owner) values (2, 1)")
+  fails(db, "insert into pets values (2, 1, 'Fido', 'a', 'f')")
+  fails(db, "insert into pets values (1, 1, 'Fido', 'b', 'f')")
+  fails(db, "insert into pets values (2, 1, 'REX', 'b', 'f')")
+  fails(db, "insert into pets values (2, 1, 'Fido', 'b', 'fidodido')")
+  fails(db, "insert into pets values (200, 1, 'Fido', 'b', 'f')")
+  fails(db, "insert into pets values (2, 9, 'Fido', 'b', 'f')")
+}
+// expect: XX000 constraint '' schema '' table '' column '' type '' severity '' context '' detail '' hint ''
+// expect: SQ1 constraint '' schema '' table '' column '' type '' severity '' context '' detail '' hint ''
+// expect: 23502 constraint '' schema '' table 'pets' column 'name' type '' severity '' context '' detail '' hint ''
+// expect: 23505 constraint '' schema '' table 'pets' column '' type '' severity '' context '' detail '' hint ''
+// expect: 23505 constraint '' schema '' table 'pets' column '' type '' severity '' context '' detail '' hint ''
+// expect: 23505 constraint 'pets_lower_name' schema '' table '' column '' type '' severity '' context '' detail '' hint ''
+// expect: 23514 constraint 'named_ok' schema '' table '' column '' type '' severity '' context '' detail '' hint ''
+// expect: 23514 constraint '' schema '' table '' column '' type '' severity '' context '' detail '' hint ''
+// expect: 23503 constraint '' schema '' table '' column '' type '' severity '' context '' detail '' hint ''
