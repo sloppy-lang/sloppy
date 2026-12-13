@@ -1,0 +1,24 @@
+import std/sql { Db }
+
+// What `group by` on a column `using` merged groups by, as PostgreSQL has it: the left side's column in an inner or left join, the right
+// side's in a right join, and `coalesce` of the two in a full join. A side whose type the merged column changes is an expression, not itself.
+schema {
+  create table teams (id bigint primary key, title text not null);
+  create table members (id bigint primary key, name text not null);
+  create table narrow (id int primary key, note text);
+}
+
+fn groups(db: Db) {
+  let _ = db.sql { select teams.title, count(*) from teams join members using (id) group by id }
+  let _ = db.sql { select members.name, count(*) from teams join members using (id) group by id } // error `members.name`: `members.name` isn't in `group by`
+  let _ = db.sql { select id, count(*) from teams join members using (id) group by members.id } // error `id`: `id` isn't in `group by`
+  let _ = db.sql { select members.name, count(*) from teams right join members using (id) group by id }
+  let _ = db.sql { select teams.title, count(*) from teams right join members using (id) group by id } // error `teams.title`: `teams.title` isn't in `group by`
+  let _ = db.sql { select id, count(*) from teams full join members using (id) group by id }
+  let _ = db.sql { select teams.title, count(*) from teams full join members using (id) group by id } // error `teams.title`: `teams.title` isn't in `group by`
+  let _ = db.sql { select id, count(*) from teams full join members using (id) group by teams.id } // error `id`: `id` isn't in `group by`
+  let _ = db.sql { select id, count(*) from teams full join members using (id) group by teams.id, members.id }
+  // `narrow.id` is an `int`, which an inner join with a `bigint` changes, so its merged `id` is `teams.id`.
+  let _ = db.sql { select teams.title, count(*) from narrow join teams using (id) group by id }
+  let _ = db.sql { select narrow.note, count(*) from narrow join teams using (id) group by id } // error `narrow.note`: `narrow.note` isn't in `group by`
+}

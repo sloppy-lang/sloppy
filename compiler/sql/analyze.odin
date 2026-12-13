@@ -193,6 +193,9 @@ Scope_Col :: struct {
 	rel:       ^Rel_Ref,
 	sources:   []^Scope_Col, // USING's merged column is whichever side isn't NULL
 	either:    bool, // a full join's merged column, which is one side or the other, so what's said of it isn't said of either
+	// The side USING's merged column is, to PostgreSQL, where it's that column as it is; nil where it's an expression of `sources`, as a full
+	// join's is, and one that has to change a side's type. What's grouped by follows it.
+	is:        ^Scope_Col,
 	origin:    string,
 	hidden:    bool,
 	shape:     ^Json_Shape,
@@ -2205,14 +2208,26 @@ join_expr :: proc(a: ^Analyzer, body: json.Value) -> ^Frame {
 		types := []string{l.type, r.type}
 		c.type, _ = common_of(a.cat, types)
 		c.origin = l.origin
+		// A side whose type, or length or precision, isn't the merged column's is converted, and isn't a column any more.
+		l_mod, l_known := type_mod_of(l)
+		r_mod, r_known := type_mod_of(r)
+		mods_differ := l_known && r_known && l_mod != r_mod
+		as_is :: proc(side, c: ^Scope_Col, mod: [3]int, mods_differ: bool) -> ^Scope_Col {
+			return side.type == c.type && !(mods_differ && mod != {}) ? side : nil
+		}
+		l_is, r_is := as_is(l, c, l_mod, mods_differ), as_is(r, c, r_mod, mods_differ)
 		switch join_type {
 		case "JOIN_LEFT":
 			c.sources = slice.clone([]^Scope_Col{l})
+			c.is = l_is
 		case "JOIN_RIGHT":
 			c.sources = slice.clone([]^Scope_Col{r})
+			c.is = r_is
 		case:
 			c.sources = slice.clone([]^Scope_Col{l, r})
 			c.either = join_type == "JOIN_FULL"
+			// An inner join's is the left side, or the right where only the left is converted. A full join's is `coalesce` of the two.
+			if !c.either do c.is = l_is != nil ? l_is : r_is
 		}
 		append(&joined.cols, c)
 	}
@@ -2286,6 +2301,18 @@ join_expr :: proc(a: ^Analyzer, body: json.Value) -> ^Frame {
 		return aliased
 	}
 	return joined
+}
+
+// A table's column's length, or precision and scale, which PostgreSQL's type modifier holds, all 0 where it has none, and whether that's known.
+@(private = "file")
+type_mod_of :: proc(c: ^Scope_Col) -> (mod: [3]int, known: bool) {
+	if c.is != nil do return type_mod_of(c.is)
+	if c.rel == nil || c.rel.relation == nil || len(c.sources) > 0 do return {}, false
+	for each, i in c.rel.cols do if each == c && i < len(c.rel.relation.columns) {
+		column := c.rel.relation.columns[i]
+		return {column.length, column.precision, column.scale}, true
+	}
+	return {}, false
 }
 
 @(private = "file")
@@ -3179,11 +3206,25 @@ check_distinct_order :: proc(a: ^Analyzer, body: json.Value, outputs: []Out_Colu
 	}
 }
 
-// A column that `using` merged is whichever side it came from, so grouping by one of those is grouping by it, and the other way around.
+// The column a merged one is, to PostgreSQL, following `is`, or the one given.
+@(private = "file")
+same_col :: proc(c: ^Scope_Col) -> ^Scope_Col {
+	c := c
+	for c.is != nil do c = c.is
+	return c
+}
+
+// A column that `using` merged is, to PostgreSQL, one side's column where that's what it is, so grouping by one is grouping by the other.
+// Where it's an expression of them, grouping by it is grouping by that expression only, and it can be read where what it's made of is grouped.
 @(private = "file")
 is_grouped :: proc(g: ^Grouped, c: ^Scope_Col) -> bool {
-	for have in g.cols {
-		if have == c || slice.contains(have.sources, c) || slice.contains(c.sources, have) do return true
+	for have in g.cols do if same_col(have) == same_col(c) do return true
+	if c := same_col(c); len(c.sources) > 0 {
+		// Inner and left joins convert the left side, a right join the right side, and a full join has both.
+		parts := c.sources
+		if !c.either do parts = parts[:1]
+		for part in parts do if !is_grouped(g, part) do return false
+		return true
 	}
 	return false
 }
@@ -3217,6 +3258,13 @@ ungrouped :: proc(a: ^Analyzer, g: ^Grouped, n: json.Value, no_group: bool) {
 				return
 			case "FuncCall":
 				if is_any_aggregate(a, inner) do return
+			case "CoalesceExpr":
+				// `coalesce(a.id, b.id)` is what a full join's merged `id` is, so grouping by that is grouping by this.
+				args := as_list(field(inner, "args"))
+				if len(args) != 2 do break
+				l, r := local_col(a, args[0]), local_col(a, args[1])
+				if l == nil || r == nil do break
+				for have in g.cols do if have.either && len(have.sources) == 2 && same_col(have.sources[0]) == same_col(l) && same_col(have.sources[1]) == same_col(r) do return
 			}
 		}
 		for _, value in x do ungrouped(a, g, value, no_group)

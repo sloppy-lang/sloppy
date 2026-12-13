@@ -271,6 +271,17 @@ a_column_has_to_be_grouped_or_aggregated :: proc(t: ^testing.T) {
 		{"select id, name from held group by id", "name"},
 		{"select code, name from held group by code", "name"},
 		{"select email, name from users group by email", "name"},
+		// `using`'s merged column is the left side's in an inner or left join, the right side's in a right join, and `coalesce` of the two in a
+		// full join, and a side whose type it changes is an expression. PostgreSQL 18 refused each of these.
+		{"select orders.note, count(*) from users join orders using (id) group by id", "orders.note"},
+		{"select orders.id, count(*) from users join orders using (id) group by id", "orders.id"},
+		{"select id, count(*) from users join orders using (id) group by orders.id", "id"},
+		{"select users.name, count(*) from users full join orders using (id) group by id", "users.name"},
+		{"select users.id, count(*) from users full join orders using (id) group by id", "users.id"},
+		{"select id, count(*) from users full join orders using (id) group by users.id", "id"},
+		{"select profiles.id, count(*) from profiles join users using (id) group by id", "profiles.id"},
+		{"select id, count(*) from profiles join users using (id) group by profiles.id", "id"},
+		{"select profiles.doc, count(*) from profiles left join users using (id) group by id", "profiles.doc"},
 	}
 	for c in refused {
 		got := analyze(cat, c.query)
@@ -309,6 +320,12 @@ a_column_has_to_be_grouped_or_aggregated :: proc(t: ^testing.T) {
 		"select name, count(*) from users group by rollup (name)",
 		"select (select u.name) from users u group by u.name",
 		"select h.id, h.name, count(*) from held h group by h.id, h.name",
+		"select orders.note, count(*) from users right join orders using (id) group by id",
+		"select id, count(*) from users full join orders using (id) group by users.id, orders.id",
+		"select coalesce(users.id, orders.id), count(*) from users full join orders using (id) group by id",
+		"select users.name, count(*) from users join orders using (id) join users u2 using (id) group by id",
+		"select id, count(*) from profiles join users using (id) group by users.id",
+		"select id, count(*) from profiles left join users using (id) group by profiles.id",
 	}
 	for query in taken {
 		got := analyze(cat, query)
