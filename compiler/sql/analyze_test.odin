@@ -524,6 +524,17 @@ nullability :: proc(t: ^testing.T) {
 		{"select u.nick, u.id from orders o left join users u on u.id = o.buyer where u.nick = 'a'", "!?"},
 		// `on` in a left join doesn't filter rows.
 		{"select u.id from orders o left join users u on u.id = o.buyer and u.nick is not null", "?"},
+		// But where the far side is there, the `on` found it, so what the `on` says holds.
+		{"select o.buyer, u.nick from orders o left join users u on u.id = o.buyer and u.nick is not null where u.id is not null", "!!"},
+		{"select o.buyer, u.nick from orders o left join users u on u.id = o.buyer and u.nick is not null", "??"},
+		{"select o.buyer from orders o left join users u on u.id = o.buyer where u.nick = 'a'", "?"},
+		{"select u.buyer from users left join orders u on u.id = users.id where u.id = 1", "?"},
+		{"select users.nick from orders o right join users on users.id = o.buyer and users.nick <> '' where o.id is not null", "!"},
+		{"select o.buyer, u.nick from orders o left join (users u join lines l on l.sku = u.nick) on u.id = o.buyer where l.qty > 0", "!!"},
+		{"select o.buyer from orders o left join (users u left join lines l on l.sku = u.nick) on u.id = o.buyer where l.qty > 0", "!"},
+		{"select o.buyer from orders o left join (users u left join lines l on l.sku = u.nick) on u.id = o.buyer where u.id > 0", "!"},
+		{"select u.nick from orders o left join (users u left join lines l on l.sku = u.nick) on u.id = o.buyer where u.id > 0", "?"},
+		{"select o.note from orders o full join users u on u.nick = o.note where u.id > 0", "?"},
 		{"select u.id from orders o join users u on u.id = o.buyer", "!"},
 		// A full join's merged column is whichever side has a row, so what's said of it is said of neither side, nor is the other side there.
 		{"select id, users.id, orders.id, name, note from users full join orders using (id)", "?????"},

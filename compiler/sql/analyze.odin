@@ -179,6 +179,8 @@ Rel_Ref :: struct {
 	single:   bool, // can't be more than one row
 	location: int, // where it's named in the query, or -1
 	renamed:  bool, // `users u`, which has a name of its own
+	// What the `on` of each outer join that can make it NULL says isn't NULL, which holds in a row where it's there.
+	on_held:  [dynamic]^Scope_Col,
 }
 
 @(private)
@@ -2239,10 +2241,12 @@ join_expr :: proc(a: ^Analyzer, body: json.Value) -> ^Frame {
 		case "JOIN_INNER":
 			collect_facts(a, quals, false)
 			collect_eqs(a, quals, nil)
-		case "JOIN_LEFT":
-			collect_eqs(a, quals, right)
-		case "JOIN_RIGHT":
-			collect_eqs(a, quals, left)
+		case "JOIN_LEFT", "JOIN_RIGHT":
+			side := join_type == "JOIN_LEFT" ? right : left
+			collect_eqs(a, quals, side)
+			held := make([dynamic]^Scope_Col, context.temp_allocator)
+			collect_facts(a, quals, true, &held)
+			held_where_there(side, ..held[:])
 		}
 		pop(&a.scope.frames)
 	}
@@ -2257,8 +2261,10 @@ join_expr :: proc(a: ^Analyzer, body: json.Value) -> ^Frame {
 			append(&a.scope.eqs, Eq{l, r}, Eq{r, l})
 		case "JOIN_LEFT":
 			append(&a.scope.eqs, Eq{r, l})
+			held_where_there(right, l, r)
 		case "JOIN_RIGHT":
 			append(&a.scope.eqs, Eq{l, r})
+			held_where_there(left, l, r)
 		}
 	}
 
@@ -2330,8 +2336,11 @@ mark_not_null :: proc(c: ^Scope_Col, in_where: bool) {
 	}
 	if in_where {
 		c.where_fact = true
-		// A row that passes has this column, and the column can only be missing if the join found nothing.
-		if !c.nullable && c.rel != nil do c.rel.extended = false
+		// A row that passes has this column, and the column can only be missing if the join found nothing. So the join found it, and its `on` held.
+		if !c.nullable && c.rel != nil && c.rel.extended {
+			c.rel.extended = false
+			for held in c.rel.on_held do mark_not_null(held, true)
+		}
 	} else {
 		c.on_fact = true
 	}
@@ -2344,37 +2353,48 @@ mark_null_free :: proc(c: ^Scope_Col) {
 	c.elements_not_null = true
 }
 
-// What must be true of a row for a condition to hold: `x = 1` and `x is not null` both rule out a NULL `x`.
+// What must be true of a row for a condition to hold: `x = 1` and `x is not null` both rule out a NULL `x`. With `into`, the columns are
+// gathered there and not marked, for an outer join's `on`, which says this only of the rows where the side it can make NULL is there.
 @(private = "file")
-collect_facts :: proc(a: ^Analyzer, n: json.Value, in_where: bool) {
+collect_facts :: proc(a: ^Analyzer, n: json.Value, in_where: bool, into: ^[dynamic]^Scope_Col = nil) {
+	said :: proc(c: ^Scope_Col, in_where: bool, into: ^[dynamic]^Scope_Col) {
+		if into == nil do mark_not_null(c, in_where)
+		else if c != nil do append(into, c)
+	}
 	// `array_position(tags, NULL) is null` says of each row's array what a `check` would say of the column's.
-	if array, ok := null_free_array(n); ok do mark_null_free(local_col(a, array))
+	if array, ok := null_free_array(n); ok && into == nil do mark_null_free(local_col(a, array))
 	kind, body := node(n)
 	switch kind {
 	case "BoolExpr":
 		if text_of(body, "boolop") == "AND_EXPR" {
-			for arg in as_list(field(body, "args")) do collect_facts(a, arg, in_where)
+			for arg in as_list(field(body, "args")) do collect_facts(a, arg, in_where, into)
 		}
 	case "NullTest":
-		if text_of(body, "nulltesttype") == "IS_NOT_NULL" do mark_not_null(local_col(a, field(body, "arg")), in_where)
+		if text_of(body, "nulltesttype") == "IS_NOT_NULL" do said(local_col(a, field(body, "arg")), in_where, into)
 	case "BooleanTest":
 		if text_of(body, "booltesttype") == "IS_TRUE" || text_of(body, "booltesttype") == "IS_FALSE" {
-			mark_not_null(local_col(a, field(body, "arg")), in_where)
+			said(local_col(a, field(body, "arg")), in_where, into)
 		}
 	case "ColumnRef":
-		mark_not_null(local_col(a, n), in_where) // `where active`
+		said(local_col(a, n), in_where, into) // `where active`
 	case "A_Expr":
 		switch text_of(body, "kind") {
 		case "AEXPR_OP":
 			switch oper_name(field(body, "name")) {
 			case "=", "<>", "<", ">", "<=", ">=", "~~", "!~~", "~~*", "!~~*", "~", "~*":
-				mark_not_null(local_col(a, field(body, "lexpr")), in_where)
-				mark_not_null(local_col(a, field(body, "rexpr")), in_where)
+				said(local_col(a, field(body, "lexpr")), in_where, into)
+				said(local_col(a, field(body, "rexpr")), in_where, into)
 			}
 		case "AEXPR_LIKE", "AEXPR_ILIKE", "AEXPR_BETWEEN", "AEXPR_OP_ANY", "AEXPR_IN":
-			mark_not_null(local_col(a, field(body, "lexpr")), in_where)
+			said(local_col(a, field(body, "lexpr")), in_where, into)
 		}
 	}
+}
+
+// What an outer join's `on` says isn't NULL holds in a row where `side`, which it can make NULL, is there, which a `where` can say it is.
+@(private = "file")
+held_where_there :: proc(side: ^Frame, cols: ..^Scope_Col) {
+	for r in side.rels do append(&r.on_held, ..cols)
 }
 
 // Does this expression read a row of this query? If not, it's the same value for every row.
