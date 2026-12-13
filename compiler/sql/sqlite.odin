@@ -736,6 +736,7 @@ sqlite_fill_catalog :: proc(s: ^Sqlite, cat: ^Catalog) {
 			is_rowid := pk > 0 && pk_count == 1 && !without_rowid[name] && strings.equal_fold(declared, "integer")
 			column.not_null = cell_int(columns, 2) != 0 || is_rowid || (pk > 0 && (without_rowid[name] || strict[name]))
 			column.generated = hidden == 2 || hidden == 3
+			if cat.declarations != nil && hidden == 2 do column.generation = 'v'
 			if !cell_is_null(columns, 3) do column.written_default = cell(columns, 3)
 			// `default null` is what no default is.
 			column.has_default = column.written_default != "" && !strings.equal_fold(strings.trim(column.written_default, "() \t\n"), "null") || is_rowid || column.generated

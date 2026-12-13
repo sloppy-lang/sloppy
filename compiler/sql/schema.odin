@@ -205,15 +205,65 @@ last_of :: proc(names: json.Value) -> string {
 type_set :: proc(cat: ^Catalog, column: ^Column, at: int, definition: json.Value) {
 	column.set_statement, column.set_script, column.set_at = cat.statements, cat.scripts, at
 	if cat.declarations != nil && cat.dialect == .Postgres {
-		start := int(int_of(field(definition, "typeName"), "location", -1))
+		typ := field(definition, "typeName")
+		start := int(int_of(typ, "location", -1))
 		// ALTER can give several columns the same fallback location. Don't
 		// attribute another column's spelling to one of them.
 		key := [2]int{cat.scripts, at}
 		if old, seen := cat.declarations.postgres_types[key]; start >= 0 && at >= 0 {
-			written := written_type(cat.script, start)
-			cat.declarations.postgres_types[key] = seen && old != written ? "" : written
+			value := Declared_Type{written_type(cat.script, start), canonical_type(cat, column, typ)}
+			cat.declarations.postgres_types[key] = seen && old != value ? Declared_Type{} : value
 		}
 	}
+}
+
+// The spelling format_type gives built-in PostgreSQL types. A type the server
+// might qualify, or a modifier we can't reproduce, has no comparable spelling.
+@(private = "file")
+canonical_type :: proc(cat: ^Catalog, column: ^Column, typ: json.Value) -> string {
+	schema, _ := last_name(field(typ, "names"))
+	if schema != "" && schema != "pg_catalog" do return ""
+	base := column.type
+	suffix := ""
+	if has(typ, "arrayBounds") {
+		base = strings.trim_prefix(base, "_")
+		suffix = "[]"
+	}
+	if t := cat.types[base]; t == nil || t.named_twice || t.set_statement != 0 do return ""
+	mods := as_list(field(typ, "typmods"))
+	name := base
+	switch base {
+	case "int2": name = "smallint"
+	case "int4": name = "integer"
+	case "int8": name = "bigint"
+	case "float4": name = "real"
+	case "float8": name = "double precision"
+	case "bool": name = "boolean"
+	case "varchar", "bpchar":
+		name = base == "varchar" ? "character varying" : "character"
+		length := char_length(typ, base)
+		if length > 0 do name = fmt.aprintf("%s(%d)", name, length)
+		else if len(mods) > 0 do return ""
+		// Bare bpchar is unlimited; writing character would imply character(1).
+		else if base == "bpchar" do name = "bpchar"
+	case "numeric":
+		if column.precision > 0 do name = fmt.aprintf("numeric(%d,%d)", column.precision, column.scale)
+		else if len(mods) > 0 do return ""
+	case "time", "timetz", "timestamp", "timestamptz":
+		name = strings.trim_suffix(base, "tz")
+		if len(mods) > 0 {
+			_, value := node(mods[0])
+			if len(mods) != 1 || !has(value, "ival") do return ""
+			precision := int_of(field(value, "ival"), "ival", 0)
+			name = fmt.aprintf("%s(%d)", name, min(precision, 6))
+		}
+		name = strings.concatenate({name, strings.has_suffix(base, "tz") ? " with time zone" : " without time zone"})
+	case "text", "bytea", "uuid", "json", "jsonb", "date", "inet", "cidr", "macaddr", "money", "xml", "oid", "interval":
+		if len(mods) > 0 do return ""
+	case:
+		return ""
+	}
+	return strings.concatenate({name, suffix})
 }
 
 @(private = "file")

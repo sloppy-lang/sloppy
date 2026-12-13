@@ -27,7 +27,7 @@ USAGE :: `usage: sloppy check [--time] [--machine] [--stdin-as FILE] PATH
        sloppy definition|references|hover|complete [--machine] [--stdin-as FILE] FILE:LINE:COLUMN
        sloppy rename [--machine] [--stdin-as FILE] FILE:LINE:COLUMN NEW_NAME
        sloppy symbols [--machine] [--stdin-as FILE] FILE
-       sloppy facts sql PATH [DATABASE]
+       sloppy facts sql [--check FILE] PATH [DATABASE]
        sloppy library-files [--machine]
        sloppy lsp
        sloppy sql pull SOURCE | verify PATH [NAME=]SOURCE...

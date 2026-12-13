@@ -1,6 +1,8 @@
 package sloppy
 
 import "core:fmt"
+import "core:hash"
+import "core:os"
 import "core:slice"
 import "core:strings"
 import sql "../sql"
@@ -9,12 +11,15 @@ import sql "../sql"
 collecting_sql_facts: bool
 
 run_facts :: proc(args: []string) -> int {
-	if len(args) < 2 || len(args) > 3 || args[0] != "sql" {
-		fmt.eprintln("usage: sloppy facts sql PATH [DATABASE]")
+	check := len(args) >= 2 && args[1] == "--check"
+	first := check ? 3 : 1
+	if len(args) < first + 1 || len(args) > first + 2 || args[0] != "sql" || strings.has_prefix(args[first], "-") {
+		fmt.eprintln("usage: sloppy facts sql [--check FILE] PATH [DATABASE]")
 		return 2
 	}
+	path := args[first]
 	collecting_sql_facts = true
-	file := load_file(args[1])
+	file := load_file(path)
 	check_program(file)
 	stop_on_errors(file)
 	// Only the declaring package. In particular, other packages' `Db`s aren't
@@ -24,40 +29,61 @@ run_facts :: proc(args: []string) -> int {
 	for name in p.sql_catalogs do append(&names, name)
 	slice.sort(names[:])
 	if len(names) == 0 {
-		fmt.eprintfln("sloppy: %s declares no SQL schema. Give the path of the package that declares it.", args[1])
+		fmt.eprintfln("sloppy: %s declares no SQL schema. Give the path of the package that declares it.", path)
 		return 2
 	}
-	if len(args) == 2 && len(names) > 1 {
-		fmt.eprintfln("sloppy: %s declares several databases. Choose one: %s.", args[1], strings.join(names[:], ", ", context.temp_allocator))
+	if len(args) == first + 1 && len(names) > 1 {
+		fmt.eprintfln("sloppy: %s declares several databases. Choose one: %s.", path, strings.join(names[:], ", ", context.temp_allocator))
 		return 2
 	}
-	name := len(args) == 3 ? args[2] : names[0]
+	name := len(args) == first + 2 ? args[first + 1] : names[0]
 	if name not_in p.sql_catalogs {
-		fmt.eprintfln("sloppy: %s has no database called `%s`. Choose one: %s.", args[1], name, strings.join(names[:], ", ", context.temp_allocator))
+		fmt.eprintfln("sloppy: %s has no database called `%s`. Choose one: %s.", path, name, strings.join(names[:], ", ", context.temp_allocator))
 		return 2
 	}
-	write_sql_facts(p, name)
+	out := strings.builder_make()
+	write_sql_facts(&out, p, name)
+	if !check {
+		fmt.print(strings.to_string(out))
+		return 0
+	}
+	saved, err := os.read_entire_file(args[2], context.temp_allocator)
+	if err != nil {
+		fmt.eprintfln("sloppy: can't read SQL facts from `%s`: %v", args[2], err)
+		return 2
+	}
+	if string(saved) != strings.to_string(out) {
+		fmt.eprintfln("sloppy: `%s` is out of date. Regenerate it with `sloppy facts sql %s %s`.", args[2], path, name)
+		return 1
+	}
 	return 0
 }
 
 @(private = "file")
-fact :: proc(fields: ..string) {
-	line := strings.builder_make(context.temp_allocator)
+fact :: proc(out: ^strings.Builder, fields: ..string) {
 	for field, i in fields {
-		if i != 0 do strings.write_byte(&line, '\t')
-		strings.write_string(&line, machine_text(field))
+		if i != 0 do strings.write_byte(out, '\t')
+		strings.write_string(out, machine_text(field))
 	}
-	fmt.println(strings.to_string(line))
+	strings.write_byte(out, '\n')
 }
 
 @(private = "file")
-write_sql_facts :: proc(p: ^Package, database: string) {
+write_sql_facts :: proc(out: ^strings.Builder, p: ^Package, database: string) {
 	cat := p.sql_catalogs[database]
 	d := cat.declarations
 	sqlite := cat.dialect == .SQLite
 	path := p.path
 	if p.project != nil && (p.dir == p.project.source || p.dir == p.project.root) do path = "."
-	fact("facts", "sql", "1", path, database, sqlite ? "sqlite" : "postgres")
+	// Frame the scripts so moving a statement across a migration boundary
+	// changes the fingerprint too. --check compares the whole stream, not a hash.
+	inputs := strings.builder_make(context.temp_allocator)
+	for script in p.sql_migrations[database] {
+		fmt.sbprintf(&inputs, "%d:", len(script))
+		strings.write_string(&inputs, script)
+	}
+	fingerprint := hash.fnv64a(transmute([]u8)strings.to_string(inputs))
+	fact(out, "facts", "sql", "2", path, database, sqlite ? "sqlite" : "postgres", fmt.tprintf("%016x", fingerprint))
 	names := make([dynamic]string, context.temp_allocator)
 	for lookup, r in cat.relations {
 		if r.kind == 'S' || r.schema == "pg_catalog" || r.schema == "information_schema" do continue
@@ -69,9 +95,9 @@ write_sql_facts :: proc(p: ^Package, database: string) {
 	ids := make(map[string]string, context.temp_allocator)
 	number :: proc(n: int) -> string { return fmt.tprintf("%d", n) }
 	flag :: proc(b: bool) -> string { return b ? "1" : "0" }
-	for lookup, i in names {
+	for lookup, i in names do ids[lookup] = number(i + 1)
+	for lookup in names {
 		r := cat.relations[lookup]
-		ids[lookup] = number(i + 1)
 		kind := "table"
 		if r.kind == 'v' do kind = "view"
 		if r.kind == 'm' do kind = "materialized"
@@ -79,7 +105,11 @@ write_sql_facts :: proc(p: ^Package, database: string) {
 		// SQLite accepts a view before its source exists. Its columns aren't
 		// an empty list, unlike those of a PostgreSQL table made with ().
 		unknown := sqlite && r.kind == 'v' && len(r.columns) == 0
-		fact("relation", ids[lookup], sqlite ? "main" : r.schema, sqlite ? d.sqlite_tables[r.name] : r.name, r.schema, r.name, kind, unknown ? "unknown" : "known")
+		parent := ""
+		for ancestor in r.parents {
+			if ancestor.partition_by do parent = ids[sql.rel_key(ancestor.schema, ancestor.name)]
+		}
+		fact(out, "relation", ids[lookup], sqlite ? "main" : r.schema, sqlite ? d.sqlite_tables[r.name] : r.name, r.schema, r.name, kind, unknown ? "unknown" : "known", parent)
 	}
 	// Spelling is for display; lookup and binding follow the checker's rules.
 	// Array bindings describe the elements, so they aren't in sql_bindings.
@@ -100,23 +130,29 @@ write_sql_facts :: proc(p: ^Package, database: string) {
 	for lookup in names {
 		r, id := cat.relations[lookup], ids[lookup]
 		for col, i in r.columns {
-			written := d.postgres_types[{col.set_script, col.set_at}]
-			if sqlite do written = d.sqlite_columns[{r.name, col.name}][1]
+			typ := d.postgres_types[{col.set_script, col.set_at}]
+			if sqlite do typ.written = d.sqlite_columns[{r.name, col.name}][1]
 			origin := fmt.tprintf("%s.%s", lookup, col.name)
 			if col.origin != "" do origin = col.origin
 			bound := p.sql_bindings[database][origin] or_else arrays[origin]
-			fact("column", id, number(i + 1), spelling(d, r, col.name), col.name, written, col.type,
-			     flag(col.not_null), flag(col.has_default), flag(col.generated), shown_type(bound))
+			generation := ""
+			if col.generated do generation = col.generation == 'v' ? "virtual" : "stored"
+			if col.generation == 'a' do generation = "always"
+			if col.generation == 'd' do generation = "by-default"
+			fact(out, "column", id, number(i + 1), spelling(d, r, col.name), col.name, typ.written, col.type, typ.canonical,
+			     flag(col.not_null), flag(col.has_default), generation, shown_type(bound))
 		}
-		// A parent's key needn't constrain its descendants. Keep it, with its scope.
-		for keys, group in ([][]sql.Key{r.unique_keys[:], r.uninherited_keys[:]}) {
+		// INHERITS children have independent rows. By contrast a partitioned
+		// key covers every partition, with a separate attached index on each.
+		scope := len(r.children) > 0 && !r.partition_by ? "only" : "all"
+		for keys in ([][]sql.Key{sql.own_keys(r), r.partition_keys[:]}) {
 			for k in keys {
 				constraint += 1
 				key := number(constraint)
 				// SQLite's rowid alias has no named index, though analysis gives it a name.
 				name := k.doubt != "" || sqlite && k.primary ? "" : k.name
-				fact("key", id, key, k.primary ? "primary" : "unique", name, flag(k.deferrable), group == 0 ? "all" : "only")
-				for col, i in k.columns do fact("part", key, number(i + 1), spelling(d, r, col))
+				fact(out, "key", id, key, k.primary ? "primary" : "unique", name, flag(k.deferrable), scope)
+				for col, i in k.columns do fact(out, "part", key, number(i + 1), spelling(d, r, col))
 			}
 		}
 		for fk in r.foreign_keys {
@@ -126,12 +162,12 @@ write_sql_facts :: proc(p: ^Package, database: string) {
 			known := fk.target in ids && len(fk.targets) == len(fk.columns) && len(fk.columns) > 0
 			for col in fk.columns do if sql.find_column(r, col) == nil do known = false
 			for col in fk.targets do if target == nil || sql.find_column(target, col) == nil do known = false
-			fact("foreign", id, key, fk.doubt == "" ? fk.name : "", ids[fk.target], fk.target, known ? "resolved" : "unresolved")
+			fact(out, "foreign", id, key, fk.doubt == "" ? fk.name : "", ids[fk.target], fk.target, known ? "resolved" : "unresolved")
 			for col, i in fk.columns {
 				to := i < len(fk.targets) ? spelling(d, target, fk.targets[i]) : ""
-				fact("pair", key, number(i + 1), spelling(d, r, col), to)
+				fact(out, "pair", key, number(i + 1), spelling(d, r, col), to)
 			}
 		}
 	}
-	fact("end", number(len(names)), number(constraint))
+	fact(out, "end", number(len(names)), number(constraint))
 }

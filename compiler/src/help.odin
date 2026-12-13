@@ -158,9 +158,9 @@ COMMANDS := []Command_Help {
 	{{"lsp"}, "lsp", "A language server for an editor, on stdin and stdout.", {}},
 	{
 		{"facts"},
-		"facts sql PATH [DATABASE]",
+		"facts sql [--check FILE] PATH [DATABASE]",
 		"Checks PATH and prints versioned, tab-separated facts about its own SQL schema after migrations. No connection is needed. Give the database name when there's more than one; an unnamed schema is Db.",
-		{},
+		{{"--check FILE", "compares FILE byte for byte with the current facts instead of printing them; fails if they differ"}},
 	},
 	{
 		{"sql"},
