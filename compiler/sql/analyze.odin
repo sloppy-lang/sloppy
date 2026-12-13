@@ -3518,6 +3518,8 @@ analyze_insert :: proc(a: ^Analyzer, body: json.Value) -> Select_Out {
 		}
 		named := text_of(infer, "conname")
 		matched, named_found := false, false
+		// PostgreSQL refuses a `deferrable` key or exclusion constraint as what a conflict is on, as its violation can come later than the row.
+		deferrable := ""
 		// The table's own keys, by name or by their columns, and a partition's indexes for its partitioned table's keys, which cover those
 		// keys by their names there; and the partitioned table's keys by their columns.
 		for keys in ([][]Key{own_keys(relation), relation.partition_keys[:]}) do for key in keys {
@@ -3528,11 +3530,17 @@ analyze_insert :: proc(a: ^Analyzer, body: json.Value) -> Select_Out {
 			matched = true
 			if by_name && key.index_only do fail(a, location, fmt.aprintf("`%s` is a unique index, not a constraint, which is what `on conflict on constraint` names", named), "Name its columns instead, as `on conflict (a, b)`.")
 			named_found = named_found || by_name
+			if key.deferrable && deferrable == "" do deferrable = key.name
 		}
 		for parent in ancestors(a.cat, relation) do if parent.partitioned do for key in own_keys(parent) {
 			if !same_columns(key.columns, target_columns[:]) do continue
 			append(&covered, key.name)
 			matched = true
+			if key.deferrable && deferrable == "" do deferrable = key.name
+		}
+		for excl in relation.exclusions do if named != "" && excl.name == named && excl.deferrable do deferrable = excl.name
+		if deferrable != "" {
+			fail(a, location, fmt.aprintf("`%s` is `deferrable`, and PostgreSQL refuses a deferrable constraint as what `on conflict` is about", deferrable), "Name one that isn't deferrable, or make this one not deferrable: in a migration, drop it and add it again without `deferrable`.")
 		}
 		if named != "" && !named_found do unknown_conflict_constraint(a, relation, named, name_after(a.text, int(int_of(infer, "location", -1)), "constraint", location))
 		// `on conflict (a, b) where ...` names a partial index by its columns. Whether its `where` implies the index's is the engine's word, when it's prepared.
@@ -3558,6 +3566,13 @@ analyze_insert :: proc(a: ^Analyzer, body: json.Value) -> Select_Out {
 			if inserts_below(relation) do for below in descendants(relation) {
 				for key in own_keys(below) do append(&covered, key.name)
 				for key in below.other_unique do append(&covered, key.name)
+			}
+			// And every exclusion constraint. PostgreSQL refuses a deferrable one among them when it comes to it, which is for any row that
+			// conflicts with nothing checked before it, so every row that's new.
+			deferrable := deferrable_of(relation)
+			if inserts_below(relation) do for below in descendants(relation) do if deferrable == "" do deferrable = deferrable_of(below)
+			if action == "ONCONFLICT_NOTHING" && deferrable != "" {
+				fail(a, location, fmt.aprintf("`on conflict` without a key is about every key of `%s`, and PostgreSQL refuses it there, as `%s` is `deferrable`", relation.name, deferrable), "Name a key that isn't deferrable, as `on conflict (a, b)`, or make that one not deferrable: in a migration, drop it and add it again without `deferrable`.")
 			}
 		}
 		if action == "ONCONFLICT_UPDATE" {
@@ -3806,6 +3821,14 @@ inserts_below :: proc(r: ^Relation) -> bool {
 	return r.partitioned && r.partition_by
 }
 
+// The name of a key or exclusion constraint of the table's that's `deferrable`, or "".
+@(private = "file")
+deferrable_of :: proc(r: ^Relation) -> string {
+	for keys in ([][]Key{own_keys(r), r.partition_keys[:]}) do for key in keys do if key.deferrable do return key.name
+	for excl in r.exclusions do if excl.deferrable do return excl.name
+	return ""
+}
+
 // Whether a table below this one, a partition or a child, says `not null` of a column this one doesn't: a row there is held to it.
 @(private)
 not_null_below :: proc(r: ^Relation, name: string) -> bool {
@@ -3833,7 +3856,7 @@ names_up :: proc(cat: ^Catalog, r: ^Relation, key: Key) -> []string {
 // has by name is followed here.
 @(private = "file")
 unknown_conflict_constraint :: proc(a: ^Analyzer, relation: ^Relation, named: string, location: int) {
-	for name in relation.exclusions do if name == named do return
+	for excl in relation.exclusions do if excl.name == named do return
 	// A partition's copy of a partitioned table's exclusion constraint isn't followed.
 	for up in ancestors(a.cat, relation) do if up.partitioned && len(up.exclusions) > 0 do return
 	for check in relation.checks do if check.name == named {
@@ -3849,7 +3872,7 @@ unknown_conflict_constraint :: proc(a: ^Analyzer, relation: ^Relation, named: st
 	for keys in ([][]Key{own_keys(relation), relation.partition_keys[:]}) do for key in keys do if key.doubt != "" do return
 	known := make([dynamic]string, context.temp_allocator)
 	for keys in ([][]Key{own_keys(relation), relation.partition_keys[:]}) do for key in keys do if !key.index_only do append(&known, fmt.tprintf("`%s`", key.name))
-	for name in relation.exclusions do append(&known, fmt.tprintf("`%s`", name))
+	for excl in relation.exclusions do append(&known, fmt.tprintf("`%s`", excl.name))
 	help := len(known) > 0 ? fmt.aprintf("It has %s.", strings.join(known[:], ", ")) : "It has none: name the columns of a unique index instead, as `on conflict (a, b)`."
 	fail(a, location, fmt.aprintf("`%s` has no unique key or exclusion constraint named `%s`, so the server refuses this", relation.name, named), help)
 }

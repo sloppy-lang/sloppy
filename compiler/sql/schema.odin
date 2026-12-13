@@ -447,7 +447,7 @@ add_constraint :: proc(cat: ^Catalog, r: ^Relation, constraint: json.Value, on_c
 			if c := find_column(r, name); c != nil do c.not_null = true
 		}
 		if index := text_of(constraint, "indexname"); index != "" {
-			using_index(cat, r, index, given, true)
+			using_index(cat, r, index, given, true, deferrable, deferred)
 			return
 		}
 		include := names_of(field(constraint, "including"))
@@ -456,7 +456,7 @@ add_constraint :: proc(cat: ^Catalog, r: ^Relation, constraint: json.Value, on_c
 		to_partitions(cat, r, r.unique_keys[len(r.unique_keys) - 1])
 	case "CONSTR_UNIQUE":
 		if index := text_of(constraint, "indexname"); index != "" {
-			using_index(cat, r, index, given, false)
+			using_index(cat, r, index, given, false, deferrable, deferred)
 			return
 		}
 		include := names_of(field(constraint, "including"))
@@ -477,7 +477,7 @@ add_constraint :: proc(cat: ^Catalog, r: ^Relation, constraint: json.Value, on_c
 			}
 		}
 		name, _ := constraint_name(cat, r, given, index_name_addition(columns[:]), "excl", true)
-		append(&r.exclusions, name)
+		append(&r.exclusions, Exclusion{name, deferrable})
 	case "CONSTR_CHECK":
 		calls := make([dynamic]Check_Call)
 		check_calls(field(constraint, "raw_expr"), &calls)
@@ -524,12 +524,12 @@ add_constraint :: proc(cat: ^Catalog, r: ^Relation, constraint: json.Value, on_c
 }
 
 // `alter table ... add constraint name unique using index index`: the unique index becomes the key, and takes the constraint's name if it's
-// given one, as PostgreSQL renames the index to it.
+// given one, as PostgreSQL renames the index to it. It's `deferrable` if the constraint says so, as the index can't be by itself.
 @(private = "file")
-using_index :: proc(cat: ^Catalog, r: ^Relation, index, given: string, primary: bool) {
+using_index :: proc(cat: ^Catalog, r: ^Relation, index, given: string, primary, deferrable, deferred: bool) {
 	for &key in r.unique_keys {
 		if key.name != index || !key.index_only do continue
-		key.index_only, key.primary = false, primary
+		key.index_only, key.primary, key.deferrable, key.deferred = false, primary, deferrable, deferred
 		if given != "" && given != index {
 			note_name(&cat.relation_names, r.schema, index, -1)
 			key.name, key.named, key.doubt = given, true, ""
@@ -770,7 +770,7 @@ remove_constraint :: proc(cat: ^Catalog, r: ^Relation, name: string) {
 		}
 	}
 	for excl, i in r.exclusions {
-		if excl == name {
+		if excl.name == name {
 			note_name(&cat.constraint_names, r.schema, name, -1)
 			note_name(&cat.relation_names, r.schema, name, -1)
 			ordered_remove(&r.exclusions, i)
@@ -1382,9 +1382,9 @@ hold_names :: proc(cat: ^Catalog, r: ^Relation, by: int) {
 	note_name(&cat.relation_names, r.schema, r.name, by)
 	for name in r.sequences do note_name(&cat.relation_names, r.schema, name, by)
 	for index in r.plain_indexes do note_name(&cat.relation_names, r.schema, index.name, by)
-	for name in r.exclusions {
-		note_name(&cat.relation_names, r.schema, name, by)
-		note_name(&cat.constraint_names, r.schema, name, by)
+	for excl in r.exclusions {
+		note_name(&cat.relation_names, r.schema, excl.name, by)
+		note_name(&cat.constraint_names, r.schema, excl.name, by)
 	}
 	for keys in ([][dynamic]Key{r.unique_keys, r.other_unique, r.uninherited_keys, r.partition_keys}) {
 		for key in keys {
@@ -1554,10 +1554,10 @@ rename :: proc(cat: ^Catalog, body: json.Value, errors: ^[dynamic]Error) {
 			note_name(&cat.constraint_names, r.schema, new_name)
 		}
 		for &excl in r.exclusions {
-			if excl != old_name do continue
+			if excl.name != old_name do continue
 			note_name(&cat.constraint_names, r.schema, old_name, -1)
 			note_name(&cat.relation_names, r.schema, old_name, -1)
-			excl = new_name
+			excl.name = new_name
 			note_name(&cat.constraint_names, r.schema, new_name)
 			note_name(&cat.relation_names, r.schema, new_name)
 		}
@@ -1583,8 +1583,8 @@ rename_index :: proc(cat: ^Catalog, schema, old_name, new_name: string) {
 				if keys != &r.partial_keys && keys != &r.plain_indexes && !key.index_only do constraint = true
 			}
 		}
-		for &name in r.exclusions do if name == old_name {
-			name, found, constraint = new_name, true, true
+		for &excl in r.exclusions do if excl.name == old_name {
+			excl.name, found, constraint = new_name, true, true
 		}
 		if !found do continue
 		note_name(&cat.relation_names, in_schema, old_name, -1)
@@ -1809,7 +1809,7 @@ Taking :: enum {
 has_constraint_named :: proc(r: ^Relation, name: string) -> bool {
 	for check in r.checks do if check.name == name do return true
 	for keys in ([][]Key{r.unique_keys[:], r.partition_keys[:]}) do for key in keys do if !key.index_only && key.name == name do return true
-	for each in r.exclusions do if each == name do return true
+	for each in r.exclusions do if each.name == name do return true
 	return false
 }
 

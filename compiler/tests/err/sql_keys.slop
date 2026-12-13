@@ -1,10 +1,17 @@
 import std/sql { Db }
 
 // What a key says of the rows a query gives. A deferrable key is checked at `commit`, so a transaction can see two rows with one key before
-// then, and PostgreSQL only takes a primary key that isn't deferrable to pin the rest of a row down in `group by`.
+// then, and PostgreSQL only takes a primary key that isn't deferrable to pin the rest of a row down in `group by`, nor a deferrable key or
+// exclusion constraint as what `on conflict` is about.
 schema {
   create table held (id bigint primary key deferrable initially deferred, name text not null, code text unique);
   create table plain (id bigint primary key, name text not null, code text unique, email text not null unique);
+  create table spans (id bigint primary key, during int4range not null, exclude using gist (during with &&) deferrable);
+  create table later (id bigint not null, code text not null, name text);
+  create unique index later_id on later (id);
+  create unique index later_code on later (code);
+  alter table later add constraint later_pkey primary key using index later_id deferrable initially immediate;
+  alter table later add constraint later_code_key unique using index later_code;
 }
 
 fn rows(db: Db, id: int, code: string) {
@@ -12,6 +19,9 @@ fn rows(db: Db, id: int, code: string) {
   // NULL equals nothing, so a key that can be NULL still gives one row at most for one value.
   let b: int = db.sql { select name from plain where code = ${code} } // error: expected `int`, but this is `Result<string?, DbError>`
   let c: int = db.sql { select name from held where code = ${code} } // error: expected `int`, but this is `Result<string?, DbError>`
+  // A key made from an index with `using index` is deferrable if the constraint says so.
+  let d: int = db.sql { select name from later where id = ${id} } // error: expected `int`, but this is `Result<List<string?>, DbError>`
+  let e: int = db.sql { select name from later where code = ${code} } // error: expected `int`, but this is `Result<Option<string?>, DbError>`
 }
 
 fn groups(db: Db) {
@@ -19,4 +29,20 @@ fn groups(db: Db) {
   let _ = db.sql { select id, name from held group by id } // error `name`: `name` isn't in `group by`
   let _ = db.sql { select code, name from plain group by code } // error `name`: `name` isn't in `group by`
   let _ = db.sql { select email, name from plain group by email } // error `name`: `name` isn't in `group by`
+}
+
+fn conflicts(db: Db, id: int, code: string) {
+  let _ = db.sql { insert into plain (id, name, email) values (${id}, 'a', ${code}) on conflict do nothing }
+  let _ = db.sql { insert into held (id, name, code) values (${id}, 'a', ${code}) on conflict (code) do nothing }
+  let _ = db.sql { insert into held (id, name) values (${id}, 'a') on conflict (id) do nothing } // error: `held_pkey` is `deferrable`, and PostgreSQL refuses a deferrable constraint as what `on conflict` is about
+  let _ = db.sql { insert into held (id, name) values (${id}, 'a') on conflict (id) do update set name = 'b' } // error: `held_pkey` is `deferrable`
+  let _ = db.sql { insert into held (id, name) values (${id}, 'a') on conflict on constraint held_pkey do nothing } // error: `held_pkey` is `deferrable`
+  // With no key named, every key is what it's about, the deferrable one too, which PostgreSQL refuses for any row that conflicts with nothing.
+  let _ = db.sql { insert into held (id, name) values (${id}, 'a') on conflict do nothing } // error: `on conflict` without a key is about every key of `held`, and PostgreSQL refuses it there, as `held_pkey` is `deferrable`
+  let _ = db.sql { insert into spans (id, during) values (${id}, '[1,2)') on conflict do nothing } // error: as `spans_during_excl` is `deferrable`
+  let _ = db.sql { insert into spans (id, during) values (${id}, '[1,2)') on conflict on constraint spans_during_excl do nothing } // error: `spans_during_excl` is `deferrable`
+  let _ = db.sql { insert into spans (id, during) values (${id}, '[1,2)') on conflict (id) do nothing }
+  // A key made from an index is deferrable if the constraint says so, `initially immediate` or not.
+  let _ = db.sql { insert into later (id, code) values (${id}, ${code}) on conflict (id) do nothing } // error: `later_pkey` is `deferrable`
+  let _ = db.sql { insert into later (id, code) values (${id}, ${code}) on conflict (code) do nothing }
 }

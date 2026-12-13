@@ -120,6 +120,13 @@ Column :: struct {
 	set_statement, set_script, set_at: int,
 }
 
+// PostgreSQL: an exclusion constraint, which types no statement, but has its name and its index's, and like a key can't be what `on conflict`
+// is on if it's `deferrable`.
+Exclusion :: struct {
+	name:       string,
+	deferrable: bool,
+}
+
 Key :: struct {
 	name:    string,
 	columns: []string,
@@ -210,7 +217,7 @@ Relation :: struct {
 	// aren't unique, with the columns they read, and its exclusion constraints, which are a constraint's name and an index's.
 	sequences:    [dynamic]string,
 	plain_indexes: [dynamic]Key,
-	exclusions:   [dynamic]string,
+	exclusions:   [dynamic]Exclusion,
 	partitioned:  bool, // PostgreSQL: a partitioned table, or a partition, whose violations name a partition's constraint
 	// PostgreSQL: how it was made, when that gave it constraints this doesn't follow, or "": `like` with what it copies, `inherited` for a
 	// table another inherits, whose keys this no longer has, or `inherits` for the table that inherits, whose inherited checks it doesn't have.

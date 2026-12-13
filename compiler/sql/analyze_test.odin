@@ -37,6 +37,7 @@ create table lines (
 create unique index one_note on orders (note) where note is not null;
 create table profiles (id int primary key, doc jsonb);
 create table held (id bigint primary key deferrable initially deferred, name text not null, code text unique, ref text not null unique deferrable);
+create table spans (id bigint primary key, during int4range not null, exclude using gist (during with &&) deferrable);
 create view named as select id, name, nick from users;
 create view carded as select id, json_build_object('n', name) as card, (select json_agg(o.id) from orders o where o.user_id = u.id) as ids from users u;
 create materialized view kept as select json_build_object('n', 1) as card;
@@ -375,6 +376,13 @@ what_a_server_would_refuse_when_preparing :: proc(t: ^testing.T) {
 		{"select id from users u limit u.age + 1", "`limit` can't read a column"},
 		{"select id from users offset age", "`offset` can't read a column"},
 		{"select id from users limit 1 offset id", "`offset` can't read a column"},
+		// A deferrable key or exclusion constraint isn't one `on conflict` can be about, and with no key named, every one is.
+		{"insert into held (id, name, ref) values ($1, $2, $3) on conflict (id) do nothing", "`held_pkey` is `deferrable`"},
+		{"insert into held (id, name, ref) values ($1, $2, $3) on conflict (ref) do update set name = $2", "`held_ref_key` is `deferrable`"},
+		{"insert into held (id, name, ref) values ($1, $2, $3) on conflict on constraint held_pkey do nothing", "`held_pkey` is `deferrable`"},
+		{"insert into held (id, name, ref) values ($1, $2, $3) on conflict do nothing", "`on conflict` without a key is about every key of `held`"},
+		{"insert into spans (id, during) values ($1, $2) on conflict do nothing", "`on conflict` without a key is about every key of `spans`"},
+		{"insert into spans (id, during) values ($1, $2) on conflict on constraint spans_during_excl do nothing", "`spans_during_excl` is `deferrable`"},
 	}
 	for c in refused {
 		got := analyze(cat, c.query)
@@ -386,6 +394,8 @@ what_a_server_would_refuse_when_preparing :: proc(t: ^testing.T) {
 		"select name, row_number() over (order by id) from users order by row_number() over (order by id)",
 		"select sum(count(*)) over () from users",
 		"select id from users where age > 1 and nick is not null",
+		"insert into held (id, name, ref, code) values ($1, $2, $3, $4) on conflict (code) do nothing",
+		"insert into spans (id, during) values ($1, $2) on conflict (id) do nothing",
 		"select id from users where exists (select 1 from orders o where o.user_id = users.id)",
 		"select id from users where id in (select user_id from orders)",
 		"select id from users where (id, name) in (select id, note from orders)",

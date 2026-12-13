@@ -48,7 +48,7 @@ None of these declares a return type. The compiler infers each one from how many
 
 A row of one column is that column's value. A row of several is a record, with a field for each column.
 
-An `insert` of one row with `returning` returns that row. On a table with a `before` row trigger that can skip it, it returns the row or none. On PostgreSQL that's any `before` row trigger, as the compiler doesn't read what one does. On SQLite it's one with `raise(ignore)`. A `before update` trigger can also change the row being updated: any one on PostgreSQL, and on SQLite one that writes rows. An `update` or a `merge` on such a table doesn't take its `where` or `set` as saying a column in `returning` isn't null. On SQLite, a column the `set` assigns keeps what the `set` says.
+An `insert` of one row with `returning` returns that row. On a table with a `before` row trigger that can skip it, it returns the row or none. On PostgreSQL that's any `before` row trigger, as the compiler doesn't read what one does. On SQLite it's one with `raise(ignore)`. A `before update` trigger can also change the row being updated: any one on PostgreSQL, and on SQLite one that writes rows. An `update` or a `merge` on such a table doesn't take its `where` or `set` as saying a column in `returning` isn't null. On SQLite, a column the `set` assigns keeps what the `set` says. PostgreSQL refuses an `on conflict` about a `deferrable` key or exclusion constraint, and an `on conflict do nothing` that names no key on a table that has one, and so does the compiler.
 
 ## A list of values
 
