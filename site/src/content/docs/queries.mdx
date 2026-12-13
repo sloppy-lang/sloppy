@@ -43,7 +43,7 @@ fn count(db: Db) {
 None of these declares a return type. The compiler infers each one from how many rows the query can return:
 
 - A query that can match many rows returns a list, so `after` is a `Result<List<string>, DbError>`.
-- One that matches on the primary key or a `unique` column, or has `limit 1`, returns one row or none. `one` is a `Result<{ title: string, year: int? }?, DbError>`. A `deferrable` key doesn't count, as a transaction can hold two rows with the same key until it commits.
+- One that matches on the primary key or a `unique` column, or has `limit 1`, returns one row or none. `one` is a `Result<{ title: string, year: int? }?, DbError>`. A `deferrable` key doesn't count, as a transaction can hold two rows with the same key until it commits. If the database gives a second row anyway, as it can once a key the schema has was dropped from it, the query fails with `SL002` rather than drop a row, and [`sloppy sql verify`](/docs/elsewhere#verifying-a-database) says how the database differs.
 - An aggregate with no `group by` returns the value itself, so `count` is a `Result<int, DbError>`.
 
 A row of one column is that column's value. A row of several is a record, with a field for each column.

@@ -3473,11 +3473,20 @@ write_run :: proc(l: ^Lower, q: ^Sql_Query, result: sql.Analysis, fields: []Fiel
 	case .Many:
 		fmt.sbprintf(out, "  let out: MutList<%s> = MutList.empty()\n  var i = 0\n  while i < sl_db_rows(rows) {{\n    out.push(%s)\n    i += 1\n  }}\n  return Ok(out.freeze())\n", row_type, row_expr(l, fields, q.target, row_type, "sl_db_value(rows, i, %d)"))
 	case .Optional:
-		fmt.sbprintf(out, "  if sl_db_rows(rows) == 0 {{ return Ok(None) }}\n  let i = 0\n  return Ok(Some(%s))\n", row_expr(l, fields, q.target, row_type, "sl_db_value(rows, i, %d)"))
+		// A second row means the claim was wrong, or the database isn't what the schema says, so it's an error rather than a row dropped.
+		// Every row has already been read by then, so this costs a comparison.
+		fmt.sbprintf(out, "  if sl_db_rows(rows) == 0 {{ return Ok(None) }}\n%s  let i = 0\n  return Ok(Some(%s))\n", more_rows(result, "one row at most"), row_expr(l, fields, q.target, row_type, "sl_db_value(rows, i, %d)"))
 	case .One:
-		fmt.sbprintf(out, "  if sl_db_rows(rows) == 0 {{ return Err($dbDecodeError(%s, \"the compiler worked out this always gives a row, but it didn't. Please report this query.\")) }}\n  let i = 0\n  return Ok(%s)\n", quoted(result.columns[0].name), row_expr(l, fields, q.target, row_type, "sl_db_value(rows, i, %d)"))
+		fmt.sbprintf(out, "  if sl_db_rows(rows) == 0 {{ return Err($dbDecodeError(%s, \"the compiler worked out this always gives a row, but it didn't. Please report this query.\")) }}\n%s  let i = 0\n  return Ok(%s)\n", quoted(result.columns[0].name), more_rows(result, "exactly one row"), row_expr(l, fields, q.target, row_type, "sl_db_value(rows, i, %d)"))
 	}
 	strings.write_string(out, "}\n\n")
+}
+
+// The error a reader of one row gives when a second came, for a query the compiler worked out gives `said`.
+@(private = "file")
+more_rows :: proc(result: sql.Analysis, said: string) -> string {
+	// The count is outside the string, which keeps its `sl_db_` as it is.
+	return fmt.tprintf("  let $count = sl_db_rows(rows)\n  if $count > 1 {{ return Err($dbDecodeError(%s, \"the compiler worked out this gives %s, but it gave ${{$count}}. The database may differ from its schema, which `sloppy sql verify` checks. If it doesn't, please report this query.\")) }}\n", quoted(result.columns[0].name), said)
 }
 
 // A statement's operation and the first table it names, for naming a span and labelling a metric. Both come from the query's text, so there are no more of them than queries in a program.

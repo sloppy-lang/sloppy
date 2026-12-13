@@ -1,0 +1,40 @@
+import std/sql { Db, DbError, UniqueViolation }
+import std/env
+
+// A query the compiler works out gives one row at most, or exactly one, fails if the database gives it a second, as it can once the database
+// isn't what the schema says, rather than read the first row and drop the rest.
+schema {
+  create table orc_t (id bigint primary key, a text not null unique, n bigint not null);
+  create function orc_one() returns bigint language sql as $$ select 1::bigint $$;
+}
+
+fn byA(db: Db, a: string) {
+  return db.sql { select n from orc_t where a = ${a} }
+}
+
+fn one(db: Db) {
+  return db.sql { select orc_one() as n }
+}
+
+fn main(): Result<void, DbError | UniqueViolation> {
+  let db = try Db.connect(env.get("DATABASE_URL") ?? "")
+  try db.sql { drop table if exists orc_t }
+  try db.sql { drop function if exists orc_one() }
+  try db.sql { create table orc_t (id bigint primary key, a text not null unique, n bigint not null) }
+  try db.sql { create function orc_one() returns bigint language sql as $$ select 1::bigint $$ }
+  try db.sql { insert into orc_t (id, a, n) values (1, 'x', 1) }
+  print(debug(byA(db, "x"))) // expect: Ok(Some(1))
+  print(debug(one(db))) // expect: Ok(Some(1))
+
+  // The key's dropped behind the program's back, and the function made to give two rows.
+  try db.sql { alter table orc_t drop constraint orc_t_a_key }
+  try db.sql { insert into orc_t (id, a, n) values (2, 'x', 2) }
+  try db.sql { drop function orc_one() }
+  try db.sql { create function orc_one() returns setof bigint language sql as $$ values (1::bigint), (2::bigint) $$ }
+  print(debug(byA(db, "x"))) // expect: Err(SL002: column `n`: the compiler worked out this gives one row at most, but it gave 2. The database may differ from its schema, which `sloppy sql verify` checks. If it doesn't, please report this query.)
+  print(debug(byA(db, "y"))) // expect: Ok(None)
+  print(debug(one(db))) // expect: Err(SL002: column `n`: the compiler worked out this gives exactly one row, but it gave 2. The database may differ from its schema, which `sloppy sql verify` checks. If it doesn't, please report this query.)
+  try db.sql { drop table orc_t }
+  try db.sql { drop function orc_one() }
+  return Ok()
+}

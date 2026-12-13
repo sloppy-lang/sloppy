@@ -1,0 +1,38 @@
+import std/sql { Db, DbError, UniqueViolation }
+import std/env
+import std/fs
+
+// A query the compiler works out gives one row at most fails if the database gives it a second, as it can once a key the schema has was dropped
+// behind the program's back, rather than read the first and drop the rest.
+schema sqlite {
+  create table t (id integer primary key, a text not null, n integer not null);
+  create unique index t_a on t (a);
+}
+
+fn byA(db: Db, a: string) {
+  return db.sql { select n from t where a = ${a} }
+}
+
+fn main(): Result<void, DbError | UniqueViolation> {
+  let path = "${env.get("SLOPPY_TEST_BINARY") ?? "build/sqlite_one_row_claim"}.db"
+  for end in ["", "-wal", "-shm"] {
+    if fs.exists("${path}${end}") { let _ = fs.remove("${path}${end}") }
+  }
+  let db = try Db.open(path)
+  try db.migrate()
+  try db.sql { insert into t (a, n) values ('x', 1) }
+  print(debug(byA(db, "x"))) // expect: Ok(Some(1))
+  print(debug(byA(db, "y"))) // expect: Ok(None)
+
+  let other = try Db.open(path)
+  try other.sql { drop index t_a }
+  try other.sql { insert into t (a, n) values ('x', 2) }
+  print(debug(byA(db, "x"))) // expect: Err(SL002: column `n`: the compiler worked out this gives one row at most, but it gave 2. The database may differ from its schema, which `sloppy sql verify` checks. If it doesn't, please report this query.)
+  print(debug(byA(db, "y"))) // expect: Ok(None)
+  other.close()
+  db.close()
+  for end in ["", "-wal", "-shm"] {
+    if fs.exists("${path}${end}") { let _ = fs.remove("${path}${end}") }
+  }
+  return Ok()
+}
