@@ -668,6 +668,22 @@ sqlite_column_names :: proc(s: ^Sqlite, text: string) -> []string {
 sqlite_fill_catalog :: proc(s: ^Sqlite, cat: ^Catalog) {
 	forget_derived(cat)
 	defer forget_derived(cat)
+	if d := cat.declarations; d != nil {
+		// Read each relation separately. A view can refer to a missing table,
+		// which would stop a joined pragma query at that view.
+		rows := query_rows(s, `select name, type from pragma_table_list
+			where schema = 'main' and type <> 'shadow' and name not glob 'sqlite_*'`)
+		for next_row(rows) {
+			name, view := cell(rows, 0), cell(rows, 1) == "view"
+			lookup := lower(name)
+			d.sqlite_tables[lookup] = name
+			columns := query_rows(s, fmt.tprintf("select name, type from pragma_table_xinfo(%s)", sql_quoted(name)))
+			for next_row(columns) {
+				column := cell(columns, 0)
+				d.sqlite_columns[{lookup, lower(column)}] = {column, view ? "" : cell(columns, 1)}
+			}
+		}
+	}
 	views := make([dynamic]string, context.temp_allocator)
 	definitions := make(map[string]string, context.temp_allocator)
 	schema_rows := query_rows(s, "select type, name, sql from sqlite_schema where type in ('table', 'view') and sql is not null order by rowid")

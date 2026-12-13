@@ -157,6 +157,12 @@ COMMANDS := []Command_Help {
 	{{"library-files"}, "library-files [--machine]", "Writes out the standard libraries' source, for an editor to open, and says where it is.", {{"--machine", "one file to a line"}}},
 	{{"lsp"}, "lsp", "A language server for an editor, on stdin and stdout.", {}},
 	{
+		{"facts"},
+		"facts sql PATH [DATABASE]",
+		"Checks PATH and prints versioned, tab-separated facts about its own SQL schema after migrations. No connection is needed. Give the database name when there's more than one; an unnamed schema is Db.",
+		{},
+	},
+	{
 		{"sql"},
 		"sql pull SOURCE | sql verify PATH [NAME=]SOURCE...",
 		"SOURCE is a PostgreSQL URL or connection string, read with pg_dump, or a SQLite file. `pull` prints the database's schema as SQL, for a `schema` to read. `verify` checks each database PATH's package has against what's really there, and fails if anything differs. NAME is what its `schema` calls it, and can be left out when there's only one.",

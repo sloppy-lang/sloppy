@@ -202,8 +202,18 @@ last_of :: proc(names: json.Value) -> string {
 }
 
 @(private = "file")
-type_set :: proc(cat: ^Catalog, column: ^Column, at: int) {
+type_set :: proc(cat: ^Catalog, column: ^Column, at: int, definition: json.Value) {
 	column.set_statement, column.set_script, column.set_at = cat.statements, cat.scripts, at
+	if cat.declarations != nil && cat.dialect == .Postgres {
+		start := int(int_of(field(definition, "typeName"), "location", -1))
+		// ALTER can give several columns the same fallback location. Don't
+		// attribute another column's spelling to one of them.
+		key := [2]int{cat.scripts, at}
+		if old, seen := cat.declarations.postgres_types[key]; start >= 0 && at >= 0 {
+			written := written_type(cat.script, start)
+			cat.declarations.postgres_types[key] = seen && old != written ? "" : written
+		}
+	}
 }
 
 @(private = "file")
@@ -375,7 +385,7 @@ add_column_def :: proc(cat: ^Catalog, r: ^Relation, element: json.Value, pending
 	column := Column{name = text_of(element, "colname"), type = type}
 	column.precision, column.scale = numeric_mods(field(element, "typeName"), type)
 	column.length = char_length(field(element, "typeName"), type)
-	type_set(cat, &column, int(int_of(element, "location", -1)))
+	type_set(cat, &column, int(int_of(element, "location", -1)), element)
 	if serial {
 		column.not_null = true
 		column.own_default = 'd'
@@ -606,7 +616,7 @@ alter_table :: proc(cat: ^Catalog, body: json.Value, errors: ^[dynamic]Error) {
 				column.length = char_length(field(column_def, "typeName"), column.type)
 				at := int(int_of(column_def, "location", -1))
 				if at < 0 do at = int(int_of(range, "location", -1))
-				type_set(cat, column, at)
+				type_set(cat, column, at, column_def)
 				alter_children(r, column^, 0)
 			}
 		case "AT_AttachPartition", "AT_AddInherit":

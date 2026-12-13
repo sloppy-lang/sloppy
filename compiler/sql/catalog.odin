@@ -351,7 +351,15 @@ Cast_Key :: struct {
 	from, to: string,
 }
 
+// Only requested by `facts sql`. Ordinary analysis needs just the lookup names.
+Declarations :: struct {
+	postgres_types: map[[2]int]string, // by the script and location that last set the column's type
+	sqlite_tables: map[string]string, // by lookup name; excludes internal and shadow tables
+	sqlite_columns: map[[2]string][2]string, // by table and column: original name and type
+}
+
 Catalog :: struct {
+	declarations: ^Declarations,
 	dialect:   Dialect,
 	types:     map[string]^Type_Info,
 	funcs:     map[string][dynamic]^Func,

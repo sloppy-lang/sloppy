@@ -407,6 +407,7 @@ lower_sql :: proc(file: ^Source_File, ast: ^File_AST) {
 		c.sql_queries += len(ast.sql.queries)
 		if engine == .SQLite do l.sqlite = sql.sqlite_open()
 		defer if l.sqlite != nil do sql.sqlite_close(l.sqlite)
+		if collecting_sql_facts && c.pkg == c.root && len(db.schemas) > 0 do l.cat.declarations = new(sql.Declarations)
 		schemas_ok := db.from != nil || load_schemas(&l)
 		if engine == .SQLite && db.from == nil && schemas_ok {
 			sql.sqlite_fill_catalog(l.sqlite, l.cat)
@@ -1753,7 +1754,6 @@ library_name :: proc(info: ^Named_Info) -> string {
 
 // A type as generated code names it, as a message shows it: each library's package is `$sql` and its name, so `$sqltime.Instant` is `time.Instant`
 // and `List<$sqldecimal.Decimal?>` is `List<decimal.Decimal?>`, whichever library it is. A package of the program's own, `$sqlpkg1.`, stays as it is.
-@(private = "file")
 shown_type :: proc(type: string) -> string {
 	b := strings.builder_make(context.temp_allocator)
 	for i := 0; i < len(type); {

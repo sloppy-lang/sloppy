@@ -105,6 +105,28 @@ expression_end :: proc(text: string, at: int) -> int {
 	}
 }
 
+// From a PostgreSQL TypeName's location through its last token, including
+// modifiers, array bounds and multiword types, but not a column constraint.
+written_type :: proc(text: string, at: int) -> string {
+	end := at
+	for {
+		t, ok := token_from(text, end)
+		if !ok do break
+		word := strings.to_lower(text[t.from:t.to], context.temp_allocator)
+		switch word {
+		case "(":
+			stop, found := past_brackets(text, t.from)
+			if !found do return ""
+			end = stop
+			continue
+		case ",", ")", ";", "constraint", "not", "null", "default", "primary", "unique", "references", "check", "generated", "collate", "using", "compression", "storage":
+			return text[at:end]
+		}
+		end = t.to
+	}
+	return text[at:end]
+}
+
 // A call that starts at `at`, as `sum(x) filter (where y) over (partition by z)`: where its name ends, and where all of it does.
 call_end :: proc(text: string, at: int) -> (name_end, end: int, ok: bool) {
 	if at < 0 || at >= len(text) do return

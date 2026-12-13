@@ -27,6 +27,7 @@ USAGE :: `usage: sloppy check [--time] [--machine] [--stdin-as FILE] PATH
        sloppy definition|references|hover|complete [--machine] [--stdin-as FILE] FILE:LINE:COLUMN
        sloppy rename [--machine] [--stdin-as FILE] FILE:LINE:COLUMN NEW_NAME
        sloppy symbols [--machine] [--stdin-as FILE] FILE
+       sloppy facts sql PATH [DATABASE]
        sloppy library-files [--machine]
        sloppy lsp
        sloppy sql pull SOURCE | verify PATH [NAME=]SOURCE...
@@ -102,6 +103,7 @@ main :: proc() {
 		}
 	}
 	if command == "sql" do os.exit(run_sql(args[1:]))
+	if command == "facts" do os.exit(run_facts(args[1:]))
 	if command == "debug" && len(args) > 1 && (args[1] == "--pid" || args[1] == "--remote") do os.exit(debug_running(args[1:]))
 	if command == INSTALL_COMMAND do os.exit(run_install(args[1:]))
 	if command != "parse" && command_help(command) == nil do no_such_command(command)
