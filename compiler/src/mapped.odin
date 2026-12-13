@@ -253,19 +253,25 @@ source_packages_from :: proc(from: ^Package) -> []string {
 }
 
 // What's at a path the function looked at: a hash of the file, `d` and a hash of the names in a directory, or `-` where there's nothing.
+// A link's has `>` and a hash of where it points after that: two files it could point to can be the same, as two time zones' often are,
+// and what read it can say which, as `time.local()` names the zone /etc/localtime points to.
 @(private = "file")
 read_state :: proc(path: string) -> string {
-	if path_is_dir(path) {
-		entries, err := read_directory(path, context.temp_allocator)
+	there :: proc(path: string) -> string {
+		if path_is_dir(path) {
+			entries, err := read_directory(path, context.temp_allocator)
+			if err != nil do return "-"
+			names := make([dynamic]string, context.temp_allocator)
+			for e in entries do append(&names, e.name)
+			slice.sort(names[:])
+			return fmt.tprintf("d%x", hash.fnv64a(transmute([]u8)strings.join(names[:], "/", context.temp_allocator)))
+		}
+		data, err := os.read_entire_file(path, context.temp_allocator)
 		if err != nil do return "-"
-		names := make([dynamic]string, context.temp_allocator)
-		for e in entries do append(&names, e.name)
-		slice.sort(names[:])
-		return fmt.tprintf("d%x", hash.fnv64a(transmute([]u8)strings.join(names[:], "/", context.temp_allocator)))
+		return fmt.tprintf("%x", hash.fnv64a(data))
 	}
-	data, err := os.read_entire_file(path, context.temp_allocator)
-	if err != nil do return "-"
-	return fmt.tprintf("%x", hash.fnv64a(data))
+	if to, is_link := read_link(path); is_link do return fmt.tprintf("%s>%x", there(path), hash.fnv64a(transmute([]u8)to))
+	return there(path)
 }
 
 // A line of a list that's never as it was, so what has it is made again each time: `?` is no state `read_state` gives.

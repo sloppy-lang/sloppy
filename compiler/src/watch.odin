@@ -69,6 +69,16 @@ read_identity :: proc(path: string) -> string {
 	return fmt.tprintf("%x.%x.%x.%x.%x.%x.%x", u64(i64(info.st_size)), u64(i64(info.st_mtim.tv_sec)), u64(i64(info.st_mtim.tv_nsec)), u64(i64(info.st_ctim.tv_sec)), u64(i64(info.st_ctim.tv_nsec)), u64(i64(info.st_ino)), u64(i64(info.st_dev)))
 }
 
+// Where the link at `path` points, as it's written, or false where it's not a link. See `read_state` in mapped.odin.
+read_link :: proc(path: string) -> (to: string, is_link: bool) {
+	whole := strings.clone_to_cstring(path, context.temp_allocator)
+	info: posix.stat_t
+	if posix.lstat(whole, &info) != .OK || !posix.S_ISLNK(info.st_mode) do return "", false
+	room := make([]byte, 4096, context.temp_allocator)
+	n := posix.readlink(whole, raw_data(room), len(room))
+	return n < 0 ? "?" : string(room[:n]), true
+}
+
 // Its state now, as a number that changes when it does, or 0 if it isn't there.
 @(private = "file")
 input_stamp :: proc(kind: Input_Kind, path: string) -> u64 {

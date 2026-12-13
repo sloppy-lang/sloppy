@@ -74,11 +74,13 @@ static int64_t steady_now(void) {
 }
 
 /* `system_id`, under `sl_zone_lock`. /etc/localtime can change while a program runs, and each look at it is a syscall, so it's looked at again at most once a
- * second. TZ is only memory, so it's read every time. */
+ * second. TZ is only memory, so it's read every time. Everything that asks libc about the system's zone asks this first, so it's here that a program made to
+ * make a package tells what file that is (`sl_zone_read`). */
 static const char *system_now(void) {
     static char from_tz[256], from_link[256];
     static int64_t looked_at;
     static bool looked;
+    sl_zone_read();
     if (getenv("TZ")) {
         system_id(from_tz, sizeof from_tz);
         return from_tz;
@@ -256,6 +258,7 @@ static const Zone *zone_named(const char *id) {
     const char *dir = getenv("TZDIR");
     char path[1024];
     snprintf(path, sizeof path, "%s/%s", dir ? dir : "/usr/share/zoneinfo", id);
+    if (sl_test_reads) sl_test_reads(path, (int64_t)strlen(path));
     FILE *f = fopen(path, "rb");
     enum { MOST = 1 << 20 };
     uint8_t *text = f ? malloc(MOST) : NULL;

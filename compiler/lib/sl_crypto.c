@@ -725,6 +725,7 @@ void *sl_crypto_file_new(void) {
 /* On the blocking pool, as opening can wait on a disk: whether it opened, with `error` saying why not. */
 bool sl_crypto_file_open(void *handle, const SlString *path) {
     HashedFile *f = handle;
+    SL_TEST_READS(path);
     /* Not blocking, so a FIFO with nobody writing to it doesn't hold this forever. It's refused below. */
     f->fd = strlen(path->bytes) == (size_t)path->len ? open(path->bytes, O_RDONLY | O_CLOEXEC | O_NONBLOCK) : -1;
     struct stat found;

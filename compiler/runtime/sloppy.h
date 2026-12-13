@@ -553,6 +553,10 @@ bool sl_colors_for(int fd);
  * see it, so without this, `log` and `time` used from two cores at once look to it like a race. */
 void sl_zone_lock(void);
 void sl_zone_unlock(void);
+/* Under `sl_zone_lock`, before libc is asked about the system's zone: tells `sl_test_reads` the file libc reads it from, the first time and when that changes.
+ * That's TZ's where TZ is set, under TZDIR or /usr/share/zoneinfo unless it's a whole path, as glibc and musl look for it, and otherwise /etc/localtime. An empty
+ * TZ is UTC, which is no file. A rule such as `EST5EDT` is looked for as a file first, so it's told too. */
+void sl_zone_read(void);
 
 
 _Noreturn void sl_exit(int64_t code);

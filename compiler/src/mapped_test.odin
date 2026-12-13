@@ -3,8 +3,10 @@ package sloppy
 
 import "core:fmt"
 import "core:hash"
+import "core:log"
 import "core:os"
 import "core:strings"
+import "core:sys/posix"
 import "core:testing"
 import "core:thread"
 import "core:time"
@@ -33,12 +35,14 @@ pub fn make(path: string): Result<build.PackageSource, Error> {
 
 // `sloppy run main.slop` in the project, with a cache of its own.
 @(private = "file")
-run_made_project :: proc(dir: string) -> (code: int, output: string) {
+run_made_project :: proc(dir: string, also: ..string) -> (code: int, output: string) {
 	cwd, _ := os.get_working_directory(context.allocator)
 	env := make([dynamic]string)
 	append(&env, fmt.aprintf("XDG_CACHE_HOME=%s/%s/.cache", cwd, dir))
+	append(&env, ..also)
 	environ, _ := os.environ(context.allocator)
-	for each in environ {
+	outer: for each in environ {
+		for name in also do if strings.has_prefix(each, name[:strings.index_byte(name, '=') + 1]) do continue outer
 		if !strings.has_prefix(each, "XDG_CACHE_HOME=") && !strings.has_prefix(each, MAPPER_READS_VARIABLE + "=") do append(&env, each)
 	}
 	state, stdout, stderr, _ := exec_through_signals(os.Process_Desc{command = {fmt.aprintf("%s/build/sloppy", cwd), "run", "main.slop"}, working_dir = dir, env = env[:]})
@@ -270,3 +274,86 @@ pub fn far(path: string): Result<build.PackageSource, Error> {
 	_ = os.remove_all(dir)
 }
 
+// A maker that asks about time zones depends on the files they're read from: the system's, which libc reads where TZ says, and another
+// one's in the database TZDIR names. A link is as it was only while it points where it did, even to a file that's the same, as the system's
+// zone is named for where /etc/localtime points.
+@(test)
+a_made_package_is_made_again_when_a_time_zone_it_read_changes :: proc(t: ^testing.T) {
+	dir :: "build/made_zones"
+	oslo, oslo_err := os.read_entire_file("/usr/share/zoneinfo/Europe/Oslo", context.allocator)
+	tokyo, tokyo_err := os.read_entire_file("/usr/share/zoneinfo/Asia/Tokyo", context.allocator)
+	if oslo_err != nil || tokyo_err != nil {
+		log.warn("skipped, as there's no zone database in /usr/share/zoneinfo")
+		return
+	}
+	write_program(t, dir, {
+		{"sloppy.scoop", "source: \".\"\n"},
+		{"main.slop", "import maker\n\nlet made = maker.make(\"none\")\n\nfn main() { print(made.said()) }\n"},
+		{"zones/Here", string(oslo)},
+		{"zones/Local", string(oslo)},
+	})
+	add_package(t, dir, "maker", `import std/build
+import std/time
+
+pub fn make(path: string): Result<build.PackageSource, Error> {
+  let here = (try time.TimeZone.of("Here")).offsetSecondsAtEpoch(0)
+  let local = time.TimeZone.system().offsetSecondsAtEpoch(0)
+  return Ok(build.PackageSource.of("pub fn said(): string { return \"${here} ${local}\" }\n"))
+}
+`)
+	cwd, _ := os.get_working_directory(context.allocator)
+	zones := fmt.aprintf("TZDIR=%s/%s/zones", cwd, dir)
+	local := fmt.aprintf("TZ=:%s/%s/zones/Local", cwd, dir)
+	code, output := run_made_project(dir, zones, local)
+	testing.expectf(t, code == 0 && output == "3600 3600\n", "exit %d:\n%s", code, output)
+	testing.expect(t, os.write_entire_file(dir + "/zones/Here", tokyo) == nil)
+	code, output = run_made_project(dir, zones, local)
+	testing.expectf(t, code == 0 && output == "32400 3600\n", "after the zone it named changed, exit %d:\n%s", code, output)
+	testing.expect(t, os.write_entire_file(dir + "/zones/Local", tokyo) == nil)
+	code, output = run_made_project(dir, zones, local)
+	testing.expectf(t, code == 0 && output == "32400 32400\n", "after the system's zone changed, exit %d:\n%s", code, output)
+	made, _ := os.read_all_directory_by_path(dir + "/.cache/sloppy/mapper", context.allocator)
+	if testing.expectf(t, len(made) == 1, "one made package should be in the cache, and %d are", len(made)) {
+		reads, _ := os.read_entire_file(fmt.tprintf("%s/reads", made[0].fullpath), context.allocator)
+		testing.expectf(t, strings.contains(string(reads), "/zones/Here\n") && strings.contains(string(reads), "/zones/Local\n") && !strings.contains(string(reads), "?"), "the list:\n%s", string(reads))
+	}
+
+	// The list as it's kept, of a link to a file, then of the link pointing to another file that's the same.
+	testing.expect(t, os.write_entire_file(dir + "/zones/Copy", tokyo) == nil)
+	link := strings.clone_to_cstring(dir + "/zones/Link", context.allocator)
+	testing.expect(t, posix.symlink("Here", link) == .OK)
+	told := dir + "/told"
+	testing.expect(t, os.write_entire_file(told, fmt.tprintf("%s\t%s/zones/Link\n", read_identity(dir + "/zones/Link"), dir)) == nil)
+	before, _ := reads_as_they_are(told)
+	testing.expect(t, posix.unlink(link) == .OK && posix.symlink("Copy", link) == .OK)
+	testing.expect(t, os.write_entire_file(told, fmt.tprintf("%s\t%s/zones/Link\n", read_identity(dir + "/zones/Link"), dir)) == nil)
+	after, _ := reads_as_they_are(told)
+	testing.expectf(t, strings.contains(before, ">") && before != after && !strings.contains(after, "?"), "a link, before and after it points elsewhere:\n%s%s", before, after)
+	_ = os.remove_all(dir)
+}
+
+// A file hashed by `crypto.hashFile`, which reads it without `fs`, is one the maker read.
+@(test)
+a_made_package_is_made_again_when_a_file_it_hashed_changes :: proc(t: ^testing.T) {
+	dir :: "build/made_hashed"
+	write_program(t, dir, {
+		{"sloppy.scoop", "source: \".\"\n"},
+		{"main.slop", "import maker\n\nlet made = maker.make(\"none\")\n\nfn main() { print(made.said()) }\n"},
+		{"input.txt", "one\n"},
+	})
+	add_package(t, dir, "maker", `import std/build
+import std/crypto
+
+pub fn make(path: string): Result<build.PackageSource, Error> {
+  let said = (try crypto.hashFile(.Sha256, "input.txt")).toBase64()
+  return Ok(build.PackageSource.of("pub fn said(): string { return \"${said}\" }\n"))
+}
+`)
+	code, first := run_made_project(dir)
+	testing.expectf(t, code == 0 && first != "", "exit %d:\n%s", code, first)
+	testing.expect(t, os.write_entire_file(dir + "/input.txt", "two\n") == nil)
+	output: string
+	code, output = run_made_project(dir)
+	testing.expectf(t, code == 0 && output != first, "after the file changed, exit %d:\n%s", code, output)
+	_ = os.remove_all(dir)
+}

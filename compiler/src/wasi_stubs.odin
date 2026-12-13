@@ -46,3 +46,4 @@ watch_inputs_fd := -1
 
 note_input :: proc(kind: Input_Kind, path: string) -> (first_time: bool) {return false}
 read_identity :: proc(path: string) -> string {return "-"}
+read_link :: proc(path: string) -> (to: string, is_link: bool) {return "", false}

@@ -4664,6 +4664,28 @@ static pthread_mutex_t sl_zone_mutex = PTHREAD_MUTEX_INITIALIZER;
 void sl_zone_lock(void) { pthread_mutex_lock(&sl_zone_mutex); }
 void sl_zone_unlock(void) { pthread_mutex_unlock(&sl_zone_mutex); }
 
+void sl_zone_read(void) {
+    if (!sl_test_reads) return;
+    static char told[4096];
+    char path[4096];
+    const char *tz = getenv("TZ");
+    int n;
+    if (!tz) {
+        n = snprintf(path, sizeof path, "/etc/localtime");
+    } else {
+        if (*tz == ':') tz++;
+        if (!*tz) return; /* UTC, which is no file */
+        const char *dir = getenv("TZDIR");
+        n = *tz == '/' ? snprintf(path, sizeof path, "%s", tz) : snprintf(path, sizeof path, "%s/%s", dir && *dir ? dir : "/usr/share/zoneinfo", tz);
+    }
+    if (n < 0) return;
+    /* Too long to have been cut short here, and too long for the hook, which says it couldn't note it. */
+    if ((size_t)n >= sizeof path) n = 4001;
+    if (strcmp(path, told) == 0) return;
+    memcpy(told, path, strlen(path) + 1);
+    sl_test_reads(path, n);
+}
+
 _Noreturn void sl_exit(int64_t code) {
     fflush(stdout);
     exit((int)code);

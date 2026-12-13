@@ -1326,6 +1326,7 @@ void sl_fetch_add_file(FetchCall *c, int64_t at, SlString *path, int64_t offset,
         say(c, FETCH_BAD_REQUEST, "a file's `offset` and `length` can't be negative");
         return;
     }
+    SL_TEST_READS(path);
     /* A FIFO with nobody writing to it would never open otherwise. */
     const int fd = strlen(path->bytes) == (size_t)path->len ? open(path->bytes, O_RDONLY | O_CLOEXEC | O_NONBLOCK) : -1;
     struct stat found;
