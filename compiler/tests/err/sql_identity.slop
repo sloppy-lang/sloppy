@@ -9,6 +9,14 @@ schema {
   alter table added alter id drop identity;
   create table logs (id int generated always as identity, k int) partition by list (k);
   create table first_log partition of logs for values in (1);
+  create table removed (id int generated always as identity, k int) partition by list (k);
+  create table dropped_log partition of removed for values in (1);
+  alter table removed alter id drop identity;
+  create table second_log (k int, id int not null);
+  alter table logs attach partition second_log for values in (2);
+  create table later (id int not null, k int) partition by list (k);
+  create table third_log partition of later for values in (3);
+  alter table later alter id add generated always as identity;
 }
 
 fn insert(db: Db) {
@@ -16,6 +24,9 @@ fn insert(db: Db) {
   let _ = db.sql { insert into child (id) values (1) }
   // PostgreSQL 17 lets a direct insert use the partitioned parent's identity.
   let _ = db.sql { insert into first_log (k) values (1) }
+  let _ = db.sql { insert into dropped_log (k) values (1) } // error: `dropped_log.id` can't be NULL and has no default
+  let _ = db.sql { insert into second_log (k) values (2) }
+  let _ = db.sql { insert into third_log (k) values (3) }
   let _ = db.sql { insert into child default values } // error: `child.id` can't be NULL and has no default
   let _ = db.sql { insert into grandchild default values } // error: `grandchild.id` can't be NULL and has no default
   let _ = db.sql { insert into added default values } // error: `added.id` can't be NULL and has no default

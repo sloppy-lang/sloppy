@@ -101,7 +101,7 @@ Column :: struct {
 	length:      int, // PostgreSQL: a `varchar(n)`'s or `char(n)`'s n, which it counts in characters, or 0 for no limit. SQLite holds to neither
 	not_null:    bool,
 	has_default: bool, // a default, an identity or a serial, so inserts may leave it out; PostgreSQL: or its domain's
-	own_default: bool, // PostgreSQL: a default of its own, `default null` too, which its domain's doesn't replace
+	own_default: u8, // PostgreSQL: 'd', 'n' or 0 as for a domain. A partition can have its own default as well as an identity.
 	written_default: string, // SQLite: the default as the schema writes it, as `CURRENT_TIMESTAMP`, or ""
 	instant_text:    bool, // SQLite: a `column` line reads it as an `Instant`, which is kept as RFC 3339 text
 	generated:   bool,

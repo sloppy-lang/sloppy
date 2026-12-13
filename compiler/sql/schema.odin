@@ -246,7 +246,7 @@ create_table :: proc(cat: ^Catalog, body: json.Value, errors: ^[dynamic]Error) {
 				copy := column
 				// INHERITS keeps NOT NULL and ordinary defaults, but not identity.
 				// Partitions share the parent's identity from PostgreSQL 17 on.
-				if !has(body, "partbound") do drop_identity(cat, &copy)
+				if !has(body, "partbound") && copy.generation != 0 do set_identity(cat, &copy, 0)
 				append(&r.columns, copy)
 			}
 			// A parent's key holds for its own rows only, so a query isn't typed by it; it's still a key of the table, and a constraint to name.
@@ -280,7 +280,7 @@ create_table :: proc(cat: ^Catalog, body: json.Value, errors: ^[dynamic]Error) {
 				for column in source.columns {
 					copy := column
 					// LIKE keeps NOT NULL only, unless told to take defaults and so on, and a domain's default comes with its type.
-					copy.has_default, copy.own_default = domain_default(cat, copy.type), false
+					copy.has_default, copy.own_default = domain_default(cat, copy.type), 0
 					copy.generated = false
 					copy.generation = 0
 					copy.generated_reads = nil
@@ -378,6 +378,7 @@ add_column_def :: proc(cat: ^Catalog, r: ^Relation, element: json.Value, pending
 	type_set(cat, &column, int(int_of(element, "location", -1)))
 	if serial {
 		column.not_null = true
+		column.own_default = 'd'
 		column.has_default = true
 	}
 	if t := cat.types[type]; t != nil && t.not_null do column.not_null = true
@@ -436,13 +437,9 @@ add_constraint :: proc(cat: ^Catalog, r: ^Relation, constraint: json.Value, on_c
 		if column != nil do column.not_null = true
 	case "CONSTR_DEFAULT":
 		// `default null` is what no default is, and in place of its domain's.
-		if column != nil do column.has_default, column.own_default = !null_literal(field(constraint, "raw_expr")), true
+		if column != nil do column_default(cat, column, field(constraint, "raw_expr"))
 	case "CONSTR_IDENTITY":
-		if column != nil {
-			column.has_default, column.own_default = true, true
-			column.not_null = true
-			column.generation = text_of(constraint, "generated_when") == "a" ? 'a' : 'd'
-		}
+		if column != nil do set_identity(cat, column, text_of(constraint, "generated_when") == "a" ? 'a' : 'd')
 	case "CONSTR_GENERATED":
 		if column != nil {
 			column.generated = true
@@ -622,6 +619,11 @@ alter_table :: proc(cat: ^Catalog, body: json.Value, errors: ^[dynamic]Error) {
 			if text_of(cmd, "subtype") == "AT_AttachPartition" {
 				append(&r.children, other)
 				append(&other.parents, r)
+				// ATTACH sets identity on the attached table itself. Its columns
+				// needn't be in the same order as the parent's.
+				for parent in r.columns do if parent.generation != 0 {
+					if column := find_column(other, parent.name); column != nil do set_identity(cat, column, parent.generation)
+				}
 				if r.partitioned do copy_keys_to_partition(cat, r, other, partition_keys_of(r), .Attached)
 			} else {
 				append(&other.children, r)
@@ -647,6 +649,9 @@ alter_table :: proc(cat: ^Catalog, body: json.Value, errors: ^[dynamic]Error) {
 			}
 			for each, i in child.parents do if each == parent {
 				ordered_remove(&child.parents, i)
+				if parent.partition_by {
+					for &column in child.columns do if column.generation != 0 do set_identity(cat, &column, 0, child)
+				}
 				break
 			}
 			keep_what_was_inherited(cat, child, before)
@@ -655,16 +660,11 @@ alter_table :: proc(cat: ^Catalog, body: json.Value, errors: ^[dynamic]Error) {
 		case "AT_DropNotNull":
 			if column := find_column(r, name); column != nil do column.not_null = false
 		case "AT_ColumnDefault":
-			if column := find_column(r, name); column != nil {
-				column.own_default = definition != nil
-				column.has_default = definition != nil ? !null_literal(definition) : domain_default(cat, column.type)
-			}
+			if column := find_column(r, name); column != nil do column_default(cat, column, definition)
 		case "AT_AddIdentity":
 			if column := find_column(r, name); column != nil {
 				_, identity := node(definition)
-				column.generation = text_of(identity, "generated_when") == "a" ? 'a' : 'd'
-				column.has_default, column.own_default = true, true
-				column.not_null = true
+				set_identity(cat, column, text_of(identity, "generated_when") == "a" ? 'a' : 'd', r)
 				sequence, _, _ := choose_name(cat, r.schema, r.name, name, "seq", true, false)
 				note_name(&cat.relation_names, r.schema, sequence)
 				append(&r.sequences, sequence)
@@ -676,11 +676,11 @@ alter_table :: proc(cat: ^Catalog, body: json.Value, errors: ^[dynamic]Error) {
 					_, setting := node(option)
 					if text_of(setting, "defname") != "generated" do continue
 					_, value := node(field(setting, "arg"))
-					column.generation = u8(int_of(value, "ival"))
+					set_identity(cat, column, u8(int_of(value, "ival")), r)
 				}
 			}
 		case "AT_DropIdentity":
-			if column := find_column(r, name); column != nil do drop_identity(cat, column)
+			if column := find_column(r, name); column != nil && column.generation != 0 do set_identity(cat, column, 0, r)
 		case "AT_AddConstraint":
 			if _, constraint := node(definition); constraint != nil do append(&pending, Pending_Constraint{constraint, "", {}})
 		case "AT_DropConstraint":
@@ -695,10 +695,28 @@ alter_table :: proc(cat: ^Catalog, body: json.Value, errors: ^[dynamic]Error) {
 }
 
 @(private = "file")
-drop_identity :: proc(cat: ^Catalog, column: ^Column) {
-	if column.generation != 'a' && column.generation != 'd' do return
-	column.generation = 0
-	column.has_default, column.own_default = domain_default(cat, column.type), false
+column_default :: proc(cat: ^Catalog, column: ^Column, definition: json.Value) {
+	column.own_default = definition == nil ? 0 : null_literal(definition) ? 'n' : 'd'
+	column.has_default = column.generation != 0 || ordinary_default(cat, column)
+}
+
+@(private = "file")
+ordinary_default :: proc(cat: ^Catalog, column: ^Column) -> bool {
+	if column.own_default != 0 do return column.own_default == 'd'
+	return domain_default(cat, column.type)
+}
+
+// PostgreSQL 17 changes identity throughout the partition tree, never through
+// INHERITS. Dropping it keeps NOT NULL and reveals any partition-local default.
+@(private = "file")
+set_identity :: proc(cat: ^Catalog, column: ^Column, mode: u8, r: ^Relation = nil, depth := 0) {
+	column.generation = mode
+	column.has_default = mode != 0 || ordinary_default(cat, column)
+	if mode != 0 do column.not_null = true
+	if r == nil || !r.partition_by || depth > 32 do return
+	for child in r.children {
+		if part := find_column(child, column.name); part != nil do set_identity(cat, part, mode, child, depth + 1)
+	}
 }
 
 // PostgreSQL changes an inherited column's type in every child and partition with the parent's, as it refuses to change the parent's alone.
@@ -1060,7 +1078,7 @@ alter_domain :: proc(cat: ^Catalog, body: json.Value) {
 	definition := field(body, "def")
 	t.domain_default = definition == nil ? 0 : null_literal(definition) ? 'n' : 'd'
 	for _, r in cat.relations do for &column in r.columns {
-		if column.own_default || column.generated || column.type != name do continue
+		if column.own_default != 0 || column.generation != 0 || column.generated || column.type != name do continue
 		column.has_default = t.domain_default == 'd'
 	}
 }
