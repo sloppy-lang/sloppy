@@ -1,7 +1,6 @@
 package sloppy
 
 import "core:fmt"
-import "core:hash"
 import "core:os"
 import "core:slice"
 import "core:strings"
@@ -52,7 +51,9 @@ run_facts :: proc(args: []string) -> int {
 		fmt.eprintfln("sloppy: can't read SQL facts from `%s`: %v", args[2], err)
 		return 2
 	}
-	if string(saved) != strings.to_string(out) {
+	// CR inside a field is escaped. Only a checkout's line endings vary.
+	normalized, _ := strings.replace_all(string(saved), "\r\n", "\n", context.temp_allocator)
+	if normalized != strings.to_string(out) {
 		fmt.eprintfln("sloppy: `%s` is out of date. Regenerate it with `sloppy facts sql %s %s`.", args[2], path, name)
 		return 1
 	}
@@ -75,15 +76,10 @@ write_sql_facts :: proc(out: ^strings.Builder, p: ^Package, database: string) {
 	sqlite := cat.dialect == .SQLite
 	path := p.path
 	if p.project != nil && (p.dir == p.project.source || p.dir == p.project.root) do path = "."
-	// Frame the scripts so moving a statement across a migration boundary
-	// changes the fingerprint too. --check compares the whole stream, not a hash.
-	inputs := strings.builder_make(context.temp_allocator)
-	for script in p.sql_migrations[database] {
-		fmt.sbprintf(&inputs, "%d:", len(script))
-		strings.write_string(&inputs, script)
-	}
-	fingerprint := hash.fnv64a(transmute([]u8)strings.to_string(inputs))
-	fact(out, "facts", "sql", "2", path, database, sqlite ? "sqlite" : "postgres", fmt.tprintf("%016x", fingerprint))
+	number :: proc(n: int) -> string { return fmt.tprintf("%d", n) }
+	fact(out, "facts", "sql", "3", path, database, sqlite ? "sqlite" : "postgres", d.ledger_package)
+	for library in d.libraries do fact(out, "library", library[0], library[1])
+	for checksum, i in d.checksums do fact(out, "migration", number(i + 1), checksum)
 	names := make([dynamic]string, context.temp_allocator)
 	for lookup, r in cat.relations {
 		if r.kind == 'S' || r.schema == "pg_catalog" || r.schema == "information_schema" do continue
@@ -93,7 +89,6 @@ write_sql_facts :: proc(out: ^strings.Builder, p: ^Package, database: string) {
 	slice.sort(names[:])
 	// Emit all relation ids before any reference, even for cycles.
 	ids := make(map[string]string, context.temp_allocator)
-	number :: proc(n: int) -> string { return fmt.tprintf("%d", n) }
 	flag :: proc(b: bool) -> string { return b ? "1" : "0" }
 	for lookup, i in names do ids[lookup] = number(i + 1)
 	for lookup in names {
@@ -132,6 +127,7 @@ write_sql_facts :: proc(out: ^strings.Builder, p: ^Package, database: string) {
 		for col, i in r.columns {
 			typ := d.postgres_types[{col.set_script, col.set_at}]
 			if sqlite do typ.written = d.sqlite_columns[{r.name, col.name}][1]
+			if strings.contains(typ.written, "\r\n") do typ.written, _ = strings.replace_all(typ.written, "\r\n", "\n", context.temp_allocator)
 			origin := fmt.tprintf("%s.%s", lookup, col.name)
 			if col.origin != "" do origin = col.origin
 			bound := p.sql_bindings[database][origin] or_else arrays[origin]
@@ -169,5 +165,5 @@ write_sql_facts :: proc(out: ^strings.Builder, p: ^Package, database: string) {
 			}
 		}
 	}
-	fact(out, "end", number(len(names)), number(constraint))
+	fact(out, "end", number(len(names)), number(constraint), number(len(d.checksums)), number(len(d.libraries)))
 }

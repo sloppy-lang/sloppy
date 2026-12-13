@@ -239,6 +239,18 @@ canonical_type :: proc(cat: ^Catalog, column: ^Column, typ: json.Value) -> strin
 	case "float4": name = "real"
 	case "float8": name = "double precision"
 	case "bool": name = "boolean"
+	case "char": name = `"char"`
+	case "bit", "varbit":
+		if base == "varbit" do name = "bit varying"
+		if len(mods) > 0 {
+			_, value := node(mods[0])
+			length := int_of(field(value, "ival"), "ival", 0)
+			if len(mods) != 1 || length < 1 do return ""
+			name = fmt.aprintf("%s(%d)", name, length)
+		} else if base == "bit" {
+			// Without a modifier the SQL keyword bit would imply bit(1).
+			name = `"bit"`
+		}
 	case "varchar", "bpchar":
 		name = base == "varchar" ? "character varying" : "character"
 		length := char_length(typ, base)
@@ -258,7 +270,7 @@ canonical_type :: proc(cat: ^Catalog, column: ^Column, typ: json.Value) -> strin
 			name = fmt.aprintf("%s(%d)", name, min(precision, 6))
 		}
 		name = strings.concatenate({name, strings.has_suffix(base, "tz") ? " with time zone" : " without time zone"})
-	case "text", "bytea", "uuid", "json", "jsonb", "date", "inet", "cidr", "macaddr", "money", "xml", "oid", "interval":
+	case "text", "bytea", "uuid", "json", "jsonb", "date", "inet", "cidr", "macaddr", "money", "xml", "oid", "interval", "name", "tsvector":
 		if len(mods) > 0 do return ""
 	case:
 		return ""

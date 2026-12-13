@@ -32,13 +32,13 @@ pub fn label(): string { return "archive" }
 	})
 	before, c1 := sloppy_in(dir, "emit-c", ".")
 	code, pg := sloppy_in(dir, "facts", "sql", ".")
-	testing.expectf(t, code == 0 && strings.has_prefix(pg, "facts\tsql\t2\t.\tDb\tpostgres\t"), "%s", pg)
+	testing.expectf(t, code == 0 && strings.has_prefix(pg, "facts\tsql\t3\t.\tDb\tpostgres\t\nmigration\t1\t"), "%s", pg)
 	for line in ([]string{
 		"column\t1\t1\tid\tid\tbigint\tint8\tbigint\t1\t0\t\tPersonId\n",
 		"column\t2\t2\tauthor\tauthor\tbigint\tint8\tbigint\t0\t0\t\tPersonId\n",
 		"column\t2\t3\ttitle\ttitle\tcharacter varying(60)\tvarchar\tcharacter varying(60)\t",
 		"part\t1\t1\torg\npart\t1\t2\tid\n",
-		"pair\t2\t1\ttenant\torg\npair\t2\t2\tauthor\tid\nend\t2\t2\n",
+		"pair\t2\t1\ttenant\torg\npair\t2\t2\tauthor\tid\nend\t2\t2\t3\t0\n",
 	}) {
 		testing.expectf(t, strings.contains(pg, line), "missing %q in:\n%s", line, pg)
 	}
@@ -47,9 +47,9 @@ pub fn label(): string { return "archive" }
 	after, c2 := sloppy_in(dir, "emit-c", ".")
 	testing.expectf(t, before == 0 && after == 0 && c1 == c2, "ordinary C changed or failed: %d, %d", before, after)
 	archive_code, archive := sloppy_in(dir, "facts", "sql", "archive")
-	testing.expectf(t, archive_code == 0 && strings.contains(archive, "archive\tDb\tsqlite\t") && strings.contains(archive, "relation\t1\tmain\tOld.Post\tpublic\told.post\ttable\tknown\t\n") &&
+	testing.expectf(t, archive_code == 0 && strings.contains(archive, "archive\tDb\tsqlite\t\nmigration\t1\t") && strings.contains(archive, "relation\t1\tmain\tOld.Post\tpublic\told.post\ttable\tknown\t\n") &&
 	                   strings.contains(archive, "pending\tview\tunknown\t\n") && strings.contains(archive, "PostId\tpostid\tINTEGER\tint8\t\t") &&
-	                   strings.contains(archive, "public.gone\tunresolved\npair\t2\t1\tmissing\t\nend\t2\t2\n"), "%s", archive)
+	                   strings.contains(archive, "public.gone\tunresolved\npair\t2\t1\tmissing\t\nend\t2\t2\t1\t0\n"), "%s", archive)
 	imported, why := sloppy_in(dir, "facts", "sql", "importer")
 	testing.expectf(t, imported == 2 && strings.contains(why, "declares no SQL schema"), "%s", why)
 	for args in ([][]string{{"facts", "sql", "multi"}, {"facts", "sql", "multi", "Missing"}}) {
@@ -57,16 +57,15 @@ pub fn label(): string { return "archive" }
 		testing.expectf(t, status == 2 && strings.contains(message, "Session, Shop") && !strings.contains(message, "facts\t"), "%s", message)
 	}
 	status, empty := sloppy_in(dir, "facts", "sql", "multi", "Shop")
-	testing.expectf(t, status == 0 && strings.has_prefix(empty, "facts\tsql\t2\tmulti\tShop\tpostgres\t") && strings.has_suffix(empty, "\nend\t0\t0\n"), "%s", empty)
+	testing.expectf(t, status == 0 && empty == "facts\tsql\t3\tmulti\tShop\tpostgres\t\nmigration\t1\tcbf29ce484222325\nend\t0\t0\t1\t0\n", "%s", empty)
 }
 
 @(test)
 sql_facts_check_the_input_and_the_whole_file :: proc(t: ^testing.T) {
 	dir :: "build/check_sql_facts"
-	write_program(t, dir, {
-		{"main.slop", "schema {create table logs (id int);}\nschema \"more.sql\"\n"},
-		{"more.sql", "alter table logs add column at timestamptz;"},
-	})
+	main :: "schema {\ncreate table logs (id int);\n}\nschema \"more.sql\"\n"
+	more :: "alter table logs add column at timestamp\nwith time zone;\n"
+	write_program(t, dir, {{"main.slop", main}, {"more.sql", more}})
 	code, saved := sloppy_in(dir, "facts", "sql", ".")
 	testing.expectf(t, code == 0, "%s", saved)
 	check :: proc(t: ^testing.T, data: string, ok: bool) {
@@ -77,11 +76,22 @@ sql_facts_check_the_input_and_the_whole_file :: proc(t: ^testing.T) {
 	}
 	check(t, saved, true)
 	check(t, saved[:len(saved) - 1], false)
+	crlf :: proc(text: string) -> string {
+		out, _ := strings.replace_all(text, "\n", "\r\n")
+		return out
+	}
+	check(t, crlf(saved), true)
+	testing.expect(t, os.write_entire_file(dir + "/main.slop", crlf(main)) == nil)
+	testing.expect(t, os.write_entire_file(dir + "/more.sql", crlf(more)) == nil)
+	check(t, saved, true)
 	// Same tables and columns, but different scripts.
-	testing.expect(t, os.write_entire_file(dir + "/more.sql", "-- changed\nalter table logs add column at timestamptz;") == nil)
+	testing.expect(t, os.write_entire_file(dir + "/more.sql", "-- changed\n" + more) == nil)
 	check(t, saved, false)
 	_, refreshed := sloppy_in(dir, "facts", "sql", ".")
 	testing.expect(t, os.write_entire_file(dir + "/main.slop", "schema { create table logs (id int); }\nschema \"more.sql\"\n") == nil)
+	check(t, refreshed, false)
+	// Binding changes affect the output even when the migration ledger agrees.
+	testing.expect(t, os.write_entire_file(dir + "/main.slop", main + "type LogId(int)\ncolumn logs.id: LogId\n") == nil)
 	check(t, refreshed, false)
 }
 

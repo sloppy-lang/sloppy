@@ -624,6 +624,10 @@ merge_source :: proc(ast: ^File_AST, databases: []^Database, path, text: string,
 @(private = "file")
 generate_migrate :: proc(l: ^Lower) {
 	key := c.pkg == c.root ? "" : package_key(c.pkg)
+	// Capture the ledger arguments here. sql_migrations also contains the
+	// library scripts for replay, but they don't take an application number.
+	facts := l.cat.declarations
+	if facts != nil do facts.ledger_package = key
 	adopt := c.pkg == c.root && l.engine == .SQLite
 	fmt.sbprintf(&l.decls, "pub fn %s.migrate(self): Result<void, DbError> {{\n", l.db.name)
 	// The constraints the program names are compared with the database's once the migrations are in, before they're committed.
@@ -631,7 +635,11 @@ generate_migrate :: proc(l: ^Lower) {
 	// What libraries make that the schema names goes first, in the same transaction, as the schema's migrations can name it.
 	if len(l.library_scripts) > 0 || checked {
 		strings.write_string(&l.decls, "  return self.transaction(() => {\n")
-		for each in l.library_scripts do fmt.sbprintf(&l.decls, "    try $DBX_Library(self, %s, %s, %s, \"%s\")\n", quoted(strings.concatenate({STD, each.library}, context.temp_allocator)), quoted(l.db.name), quoted(each.script), each.checksum)
+		for each in l.library_scripts {
+			library := strings.concatenate({STD, each.library})
+			if facts != nil do append(&facts.libraries, [2]string{library, each.checksum})
+			fmt.sbprintf(&l.decls, "    try $DBX_Library(self, %s, %s, %s, \"%s\")\n", quoted(library), quoted(l.db.name), quoted(each.script), each.checksum)
+		}
 	}
 	fmt.sbprintf(&l.decls, "  %s$DBX_Migrate(self, %s, %s, [", checked ? "  try " : "return ", quoted(key), quoted(l.db.name))
 	for script, i in l.migrations {
@@ -641,7 +649,9 @@ generate_migrate :: proc(l: ^Lower) {
 	strings.write_string(&l.decls, "], [")
 	for script, i in l.migrations {
 		if i > 0 do strings.write_string(&l.decls, ", ")
-		fmt.sbprintf(&l.decls, "\"%s\"", migration_checksum(script))
+		checksum := migration_checksum(script)
+		if facts != nil do append(&facts.checksums, checksum)
+		fmt.sbprintf(&l.decls, "\"%s\"", checksum)
 	}
 	fmt.sbprintf(&l.decls, "], %s)\n", adopt ? "true" : "false")
 	if checked do strings.write_string(&l.decls, "    return self.verifyConstraints()\n")

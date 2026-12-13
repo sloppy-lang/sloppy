@@ -357,6 +357,9 @@ Declared_Type :: struct {
 }
 
 Declarations :: struct {
+	ledger_package: string, // empty for the program's own migrations
+	checksums: [dynamic]string, // in migration number order
+	libraries: [dynamic][2]string, // package and checksum; each has its own ledger
 	postgres_types: map[[2]int]Declared_Type, // by the script and location that last set the column's type
 	sqlite_tables: map[string]string, // by lookup name; excludes internal and shadow tables
 	sqlite_columns: map[[2]string][2]string, // by table and column: original name and type
