@@ -76,6 +76,32 @@ expect_query :: proc(t: ^testing.T, f: Fixture, query, columns: string, card: Ca
 	testing.expectf(t, a.cardinality == card, "%s: %v rows, not %v", query, a.cardinality, card, loc = loc)
 }
 
+// pragma_index_list can return a newer unique index before the primary key.
+// References without a column list still use the primary key, in key order.
+@(test)
+sqlite_implicit_foreign_key_targets :: proc(t: ^testing.T) {
+	s := sqlite_open()
+	defer sqlite_close(s)
+	err := sqlite_apply(s, `
+create table people (id int, org int, label text not null, primary key (org, id)) without rowid;
+create unique index by_id on people (id);
+create table tickets (author int, tenant int, foreign key (tenant, author) references people);
+create table names (name text not null primary key default 'unknown');
+create table aliases (name text references names);
+create table ordinary (id integer primary key);
+create table child (id integer references ordinary);
+`)
+	if e, failed := err.?; failed do testing.fail_now(t, e.message)
+	cat := load_builtin(.SQLite)
+	sqlite_fill_catalog(s, cat)
+	for pair in ([][2]string{{"tickets", "org,id"}, {"aliases", "name"}, {"child", "id"}}) {
+		fk := cat.relations[rel_key("public", pair[0])].foreign_keys[0]
+		testing.expectf(t, strings.join(fk.targets, ",") == pair[1], "%s references %v", pair[0], fk.targets)
+	}
+	testing.expect(t, len(cat.relations["public.names"].unique_keys) == 1, "a default doesn't make a text key a rowid")
+	expect_query(t, Fixture{s, cat}, "select label, count(*) from people group by org, id", "label:text count:int8", .Many)
+}
+
 @(test)
 sqlite_columns_and_rows :: proc(t: ^testing.T) {
 	f := fixture(t)

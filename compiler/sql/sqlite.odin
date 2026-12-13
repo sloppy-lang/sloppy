@@ -701,7 +701,7 @@ sqlite_fill_catalog :: proc(s: ^Sqlite, cat: ^Catalog) {
 		for next_row(pk_rows) do pk_count = cell_int(pk_rows, 0)
 
 		columns := query_rows(s, fmt.tprintf("select name, type, \"notnull\", dflt_value, pk, hidden from pragma_table_xinfo(%s) order by cid", quoted))
-		pk_names := make([dynamic]string, 0, pk_count)
+		rowid_name := ""
 		collations := column_collations(definitions[name] or_else "")
 		for next_row(columns) {
 			hidden := cell_int(columns, 5)
@@ -723,21 +723,22 @@ sqlite_fill_catalog :: proc(s: ^Sqlite, cat: ^Catalog) {
 			if !cell_is_null(columns, 3) do column.written_default = cell(columns, 3)
 			// `default null` is what no default is.
 			column.has_default = column.written_default != "" && !strings.equal_fold(strings.trim(column.written_default, "() \t\n"), "null") || is_rowid || column.generated
-			if pk > 0 do append(&pk_names, column.name)
+			if is_rowid do rowid_name = column.name
 			append(&r.columns, column)
 		}
-		if len(pk_names) > 0 && pk_count == 1 && !without_rowid[name] && len(r.columns) > 0 {
-			// The rowid has no index of its own to find below.
-			found := find_column(r, pk_names[0])
-			if found != nil && found.not_null && found.has_default do append(&r.unique_keys, Key{name = fmt.aprintf("%s_pkey", name), columns = slice.clone(pk_names[:]), primary = true})
-		}
 
-		indexes := query_rows(s, fmt.tprintf("select name, partial from pragma_index_list(%s) where \"unique\" = 1", quoted))
+		indexes := query_rows(s, fmt.tprintf("select name, partial, origin from pragma_index_list(%s) where \"unique\" = 1", quoted))
+		primary_index := ""
 		index_names := make([dynamic]string, context.temp_allocator)
 		partial_names := make([dynamic]string, context.temp_allocator)
 		for next_row(indexes) {
+			if cell(indexes, 2) == "pk" do primary_index = cell(indexes, 0)
 			if cell_int(indexes, 1) != 0 do append(&partial_names, cell(indexes, 0))
 			else do append(&index_names, cell(indexes, 0))
+		}
+		// Only a rowid alias has no primary index of its own.
+		if rowid_name != "" && primary_index == "" {
+			append(&r.unique_keys, Key{name = fmt.aprintf("%s_pkey", name), columns = slice.clone([]string{rowid_name}), primary = true})
 		}
 		// What an index is on, leaving out its `where`. An expression has no name, and it's the only thing without one.
 		key_columns_of :: proc(s: ^Sqlite, index: string) -> (columns: []string, on_expression: bool) {
@@ -756,7 +757,7 @@ sqlite_fill_catalog :: proc(s: ^Sqlite, cat: ^Catalog) {
 		for index in index_names {
 			key_columns, on_expression := key_columns_of(s, index)
 			if on_expression do append(&r.other_unique, Key{name = index, columns = index_columns(s, index)})
-			else do append(&r.unique_keys, Key{name = index, columns = key_columns})
+			else do append(&r.unique_keys, Key{name = index, columns = key_columns, primary = index == primary_index})
 		}
 		// And the first column of each index on every row that isn't unique, which a query by it alone can use.
 		plain := query_rows(s, fmt.tprintf("select (select name from pragma_index_info(l.name) where seqno = 0) from pragma_index_list(%s) as l where l.\"unique\" = 0 and l.partial = 0", quoted))
@@ -779,8 +780,8 @@ sqlite_fill_catalog :: proc(s: ^Sqlite, cat: ^Catalog) {
 			target_columns := targets
 			key := rel_key("public", lower(target))
 			if len(target_columns) == 0 {
-				if referenced := cat.relations[key]; referenced != nil && len(referenced.unique_keys) > 0 {
-					target_columns = referenced.unique_keys[0].columns
+				if referenced := cat.relations[key]; referenced != nil {
+					for k in referenced.unique_keys do if k.primary do target_columns = k.columns
 				}
 			}
 			action :: proc(words: string) -> u8 {
