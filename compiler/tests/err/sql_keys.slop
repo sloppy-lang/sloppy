@@ -1,0 +1,22 @@
+import std/sql { Db }
+
+// What a key says of the rows a query gives. A deferrable key is checked at `commit`, so a transaction can see two rows with one key before
+// then, and PostgreSQL only takes a primary key that isn't deferrable to pin the rest of a row down in `group by`.
+schema {
+  create table held (id bigint primary key deferrable initially deferred, name text not null, code text unique);
+  create table plain (id bigint primary key, name text not null, code text unique, email text not null unique);
+}
+
+fn rows(db: Db, id: int, code: string) {
+  let a: int = db.sql { select name from held where id = ${id} } // error: expected `int`, but this is `Result<List<string>, DbError>`
+  // NULL equals nothing, so a key that can be NULL still gives one row at most for one value.
+  let b: int = db.sql { select name from plain where code = ${code} } // error: expected `int`, but this is `Result<string?, DbError>`
+  let c: int = db.sql { select name from held where code = ${code} } // error: expected `int`, but this is `Result<string?, DbError>`
+}
+
+fn groups(db: Db) {
+  let _ = db.sql { select id, name from plain group by id }
+  let _ = db.sql { select id, name from held group by id } // error `name`: `name` isn't in `group by`
+  let _ = db.sql { select code, name from plain group by code } // error `name`: `name` isn't in `group by`
+  let _ = db.sql { select email, name from plain group by email } // error `name`: `name` isn't in `group by`
+}

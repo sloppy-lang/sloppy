@@ -197,7 +197,7 @@ Relation :: struct {
 	name:         string,
 	kind:         u8, // r(table), v(iew), m(aterialized view)
 	columns:      [dynamic]Column,
-	unique_keys:  [dynamic]Key, // only those whose columns are all NOT NULL can pin a row to one
+	unique_keys:  [dynamic]Key, // one that isn't deferrable pins a row to one where each of its columns equals one value, as NULL equals nothing
 	other_unique: [dynamic]Key, // partial and expression indexes: a write can break one, but it can't pin a row. No columns means unknown
 	partial_keys: [dynamic]Key, // the partial ones on plain columns, by those columns alone, for what `on conflict (a, b) where ...` can name
 	foreign_keys: [dynamic]Foreign_Key,

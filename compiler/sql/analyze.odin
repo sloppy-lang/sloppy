@@ -2440,6 +2440,8 @@ at_most_one_row :: proc(s: ^Scope) -> bool {
 		for r in rels {
 			if pinned[r] || r.relation == nil do continue
 			for key in r.relation.unique_keys {
+				// A deferrable key is checked at `commit`, so until then a transaction can see two rows with the same key.
+				if key.deferrable do continue
 				all_fixed := len(key.columns) > 0
 				for column in key.columns {
 					fixed := false
@@ -3057,11 +3059,13 @@ check_grouped :: proc(a: ^Analyzer, body: json.Value, group: []json.Value, outpu
 		}
 		append(&g.exprs, by)
 	}
-	// A key pins the rest of its row down. PostgreSQL only takes a primary key for this, and any key that can't be NULL is taken here, which errs towards saying nothing.
+	// A key pins the rest of its row down, but PostgreSQL only takes a primary key that isn't deferrable for this. A unique key doesn't count, as
+	// its rows with NULL there are one group, and neither does a deferrable one, which can have two rows with the same key until `commit`.
 	for f in a.scope.frames {
 		for r in f.rels {
 			if r.relation == nil do continue
 			for key in r.relation.unique_keys {
+				if !key.primary || key.deferrable do continue
 				all := len(key.columns) > 0
 				for name in key.columns {
 					c := rel_col(r, name)

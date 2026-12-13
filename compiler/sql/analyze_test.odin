@@ -36,6 +36,7 @@ create table lines (
 );
 create unique index one_note on orders (note) where note is not null;
 create table profiles (id int primary key, doc jsonb);
+create table held (id bigint primary key deferrable initially deferred, name text not null, code text unique, ref text not null unique deferrable);
 create view named as select id, name, nick from users;
 create view carded as select id, json_build_object('n', name) as card, (select json_agg(o.id) from orders o where o.user_id = u.id) as ids from users u;
 create materialized view kept as select json_build_object('n', 1) as card;
@@ -70,6 +71,11 @@ row_counts :: proc(t: ^testing.T) {
 		{"select * from lines where order_id = $1 and sku = $2", .Optional},
 		// A partial index doesn't hold for every row.
 		{"select * from orders where note = $1", .Many},
+		// Nor does a deferrable key, until `commit`. NULL equals nothing, so a nullable key still pins a row.
+		{"select * from held where id = $1", .Many},
+		{"select * from held where ref = $1", .Many},
+		{"select * from held where code = $1", .Optional},
+		{"select * from orders o join held h on h.id = o.user_id where o.id = $1", .Many},
 		{"select * from users limit 1", .Optional},
 		{"select * from users limit 2", .Many},
 		{"select * from users limit $1", .Many},
@@ -260,6 +266,10 @@ a_column_has_to_be_grouped_or_aggregated :: proc(t: ^testing.T) {
 		{"select name || nick, count(*) from users group by name", "nick"},
 		{"select max(age) from users order by name", "name"},
 		{"select name from users having count(*) > 1", "name"},
+		// Only a primary key that isn't deferrable pins the rest of a row down: not one that's deferrable, nor a unique key, NULL or not.
+		{"select id, name from held group by id", "name"},
+		{"select code, name from held group by code", "name"},
+		{"select email, name from users group by email", "name"},
 	}
 	for c in refused {
 		got := analyze(cat, c.query)
@@ -297,6 +307,7 @@ a_column_has_to_be_grouped_or_aggregated :: proc(t: ^testing.T) {
 		"select x.name, count(*) from (select name from users) x group by x.name",
 		"select name, count(*) from users group by rollup (name)",
 		"select (select u.name) from users u group by u.name",
+		"select h.id, h.name, count(*) from held h group by h.id, h.name",
 	}
 	for query in taken {
 		got := analyze(cat, query)
