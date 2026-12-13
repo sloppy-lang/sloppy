@@ -1,0 +1,13 @@
+import std/sql { Db }
+
+// What an outer join leaves NULL, and what a `where` takes back.
+schema {
+  create table a (id bigint primary key, x text not null);
+  create table b (id bigint primary key, y text not null);
+}
+
+// A full join's merged column is whichever side has a row, so `where id is not null` says nothing of either side.
+fn full(db: Db) {
+  let _: int = db.sql { select x, y from a full join b using (id) where id is not null } // error: expected `int`, but this is `Result<List<{ x: string?, y: string? }>, DbError>`
+  let _: int = db.sql { select id from a full join b using (id) where id is not null } // error: expected `int`, but this is `Result<List<int>, DbError>`
+}

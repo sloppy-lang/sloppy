@@ -525,6 +525,11 @@ nullability :: proc(t: ^testing.T) {
 		// `on` in a left join doesn't filter rows.
 		{"select u.id from orders o left join users u on u.id = o.buyer and u.nick is not null", "?"},
 		{"select u.id from orders o join users u on u.id = o.buyer", "!"},
+		// A full join's merged column is whichever side has a row, so what's said of it is said of neither side, nor is the other side there.
+		{"select id, users.id, orders.id, name, note from users full join orders using (id)", "?????"},
+		{"select id, users.id, orders.id, name from users full join orders using (id) where id is not null", "!???"},
+		{"select id, name from users full join orders using (id) where id = 1", "!?"},
+		{"select id, users.id from users left join orders using (id) where id is not null", "!!"},
 		{"select o.buyer from orders o join users u on u.id = o.buyer", "!"},
 		// A subquery in `where` says nothing about the outer query's rows.
 		{"select nick from users u where exists (select 1 from orders where note = u.nick)", "?"},

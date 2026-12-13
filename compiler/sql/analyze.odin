@@ -190,6 +190,7 @@ Scope_Col :: struct {
 	where_fact: bool, // `where` rules out NULL, even after outer joins
 	rel:       ^Rel_Ref,
 	sources:   []^Scope_Col, // USING's merged column is whichever side isn't NULL
+	either:    bool, // a full join's merged column, which is one side or the other, so what's said of it isn't said of either
 	origin:    string,
 	hidden:    bool,
 	shape:     ^Json_Shape,
@@ -476,6 +477,7 @@ condition :: proc(a: ^Analyzer, n: json.Value, clause: string) {
 @(private = "file")
 col_nullable :: proc(c: ^Scope_Col) -> bool {
 	if len(c.sources) > 0 {
+		if c.where_fact do return false
 		for s in c.sources {
 			if !col_nullable(s) do return false
 		}
@@ -594,6 +596,7 @@ val_of_col :: proc(c: ^Scope_Col, location: int) -> Val {
 @(private = "file")
 col_elements_not_null :: proc(c: ^Scope_Col) -> bool {
 	if len(c.sources) > 0 {
+		if c.elements_not_null do return true
 		for s in c.sources do if !col_elements_not_null(s) do return false
 		return true
 	}
@@ -2207,6 +2210,7 @@ join_expr :: proc(a: ^Analyzer, body: json.Value) -> ^Frame {
 			c.sources = slice.clone([]^Scope_Col{r})
 		case:
 			c.sources = slice.clone([]^Scope_Col{l, r})
+			c.either = join_type == "JOIN_FULL"
 		}
 		append(&joined.cols, c)
 	}
@@ -2314,6 +2318,12 @@ local_col :: proc(a: ^Analyzer, n: json.Value) -> ^Scope_Col {
 @(private = "file")
 mark_not_null :: proc(c: ^Scope_Col, in_where: bool) {
 	if c == nil do return
+	// A row of a full join can have one side only, and the merged column is that side's. What `on` says of it can be undone by an outer join
+	// around this one, so only what `where` says is kept.
+	if c.either {
+		if in_where do c.where_fact = true
+		return
+	}
 	if len(c.sources) > 0 {
 		for s in c.sources do mark_not_null(s, in_where)
 		return
@@ -2330,7 +2340,7 @@ mark_not_null :: proc(c: ^Scope_Col, in_where: bool) {
 @(private = "file")
 mark_null_free :: proc(c: ^Scope_Col) {
 	if c == nil do return
-	for s in c.sources do mark_null_free(s)
+	if !c.either do for s in c.sources do mark_null_free(s)
 	c.elements_not_null = true
 }
 
