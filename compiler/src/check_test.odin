@@ -3104,6 +3104,9 @@ what_a_project_exports_cant_show_what_it_doesnt :: proc(t: ^testing.T) {
 a_dependencys_migrations_keep_its_own_name :: proc(t: ^testing.T) {
 	code, output := sloppy_in(".", "run", PROJECTS + "/deps_migrate/app")
 	testing.expectf(t, code == 0 && strings.contains(output, "shelf/store\n") && strings.contains(output, "done") && !strings.contains(output, "what_i_call_it"), "exit %d:\n%s", code, output)
+	// The same package is store locally, shelf/store when used as a dependency.
+	status, facts := sloppy_in(".", "facts", "sql", PROJECTS + "/deps_migrate/lib/store")
+	testing.expectf(t, status == 0 && strings.has_prefix(facts, "facts\tsql\t4\tstore\tDb\tsqlite\t\tstore\tshelf/store\n"), "%s", facts)
 }
 
 @(test)

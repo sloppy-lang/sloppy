@@ -887,8 +887,12 @@ import_dir :: proc(from: ^Project, path: string) -> (dir: string, project: ^Proj
 // their short paths when the project gets dependents of its own.
 @(private = "file")
 package_path :: proc(project: ^Project, inner: string) -> string {
+	if project == c.project && inner != "." do return inner
+	return dependency_package_path(project, inner)
+}
+
+dependency_package_path :: proc(project: ^Project, inner: string) -> string {
 	if inner == "." do return project.name
-	if project == c.project do return inner
 	return strings.concatenate({project.name, "/", inner})
 }
 

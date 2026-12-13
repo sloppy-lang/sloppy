@@ -8,7 +8,7 @@ import "core:testing"
 sql_facts_are_scoped_to_one_declaring_package :: proc(t: ^testing.T) {
 	dir := "build/sql_facts"
 	write_program(t, dir, {
-		{"sloppy.scoop", "source: \".\"\n"},
+		{"sloppy.scoop", "source: \".\"\nname: \"shop\"\nexports: [\".\", \"archive\"]\n"},
 		{"main.slop", `import archive
 schema {
   create table people (id bigint, org integer, primary key (org, id));
@@ -32,7 +32,7 @@ pub fn label(): string { return "archive" }
 	})
 	before, c1 := sloppy_in(dir, "emit-c", ".")
 	code, pg := sloppy_in(dir, "facts", "sql", ".")
-	testing.expectf(t, code == 0 && strings.has_prefix(pg, "facts\tsql\t3\t.\tDb\tpostgres\t\nmigration\t1\t"), "%s", pg)
+	testing.expectf(t, code == 0 && strings.has_prefix(pg, "facts\tsql\t4\t.\tDb\tpostgres\t\t\tshop\nmigration\t1\t"), "%s", pg)
 	for line in ([]string{
 		"column\t1\t1\tid\tid\tbigint\tint8\tbigint\t1\t0\t\tPersonId\n",
 		"column\t2\t2\tauthor\tauthor\tbigint\tint8\tbigint\t0\t0\t\tPersonId\n",
@@ -47,7 +47,7 @@ pub fn label(): string { return "archive" }
 	after, c2 := sloppy_in(dir, "emit-c", ".")
 	testing.expectf(t, before == 0 && after == 0 && c1 == c2, "ordinary C changed or failed: %d, %d", before, after)
 	archive_code, archive := sloppy_in(dir, "facts", "sql", "archive")
-	testing.expectf(t, archive_code == 0 && strings.contains(archive, "archive\tDb\tsqlite\t\nmigration\t1\t") && strings.contains(archive, "relation\t1\tmain\tOld.Post\tpublic\told.post\ttable\tknown\t\n") &&
+	testing.expectf(t, archive_code == 0 && strings.contains(archive, "archive\tDb\tsqlite\t\tarchive\tshop/archive\nmigration\t1\t") && strings.contains(archive, "relation\t1\tmain\tOld.Post\tpublic\told.post\ttable\tknown\t\n") &&
 	                   strings.contains(archive, "pending\tview\tunknown\t\n") && strings.contains(archive, "PostId\tpostid\tINTEGER\tint8\t\t") &&
 	                   strings.contains(archive, "public.gone\tunresolved\npair\t2\t1\tmissing\t\nend\t2\t2\t1\t0\n"), "%s", archive)
 	imported, why := sloppy_in(dir, "facts", "sql", "importer")
@@ -57,7 +57,7 @@ pub fn label(): string { return "archive" }
 		testing.expectf(t, status == 2 && strings.contains(message, "Session, Shop") && !strings.contains(message, "facts\t"), "%s", message)
 	}
 	status, empty := sloppy_in(dir, "facts", "sql", "multi", "Shop")
-	testing.expectf(t, status == 0 && empty == "facts\tsql\t3\tmulti\tShop\tpostgres\t\nmigration\t1\tcbf29ce484222325\nend\t0\t0\t1\t0\n", "%s", empty)
+	testing.expectf(t, status == 0 && empty == "facts\tsql\t4\tmulti\tShop\tpostgres\t\tmulti\t\nmigration\t1\tcbf29ce484222325\nend\t0\t0\t1\t0\n", "%s", empty)
 }
 
 @(test)

@@ -76,8 +76,17 @@ write_sql_facts :: proc(out: ^strings.Builder, p: ^Package, database: string) {
 	sqlite := cat.dialect == .SQLite
 	path := p.path
 	if p.project != nil && (p.dir == p.project.source || p.dir == p.project.root) do path = "."
+	// A file by itself isn't an importable package. A directory under source
+	// has a local key; its direct import from another project needs an export.
+	local, dependency := "", ""
+	if p.project != nil && p.dir != "" {
+		if path != "." && strings.has_prefix(p.dir, strings.concatenate({p.project.source, "/"}, context.temp_allocator)) {
+			if _, project := import_dir(p.project, path); project == p.project do local = package_key(p)
+		}
+		if p.exported do dependency = dependency_package_path(p.project, path)
+	}
 	number :: proc(n: int) -> string { return fmt.tprintf("%d", n) }
-	fact(out, "facts", "sql", "3", path, database, sqlite ? "sqlite" : "postgres", d.ledger_package)
+	fact(out, "facts", "sql", "4", path, database, sqlite ? "sqlite" : "postgres", d.ledger_package, local, dependency)
 	for library in d.libraries do fact(out, "library", library[0], library[1])
 	for checksum, i in d.checksums do fact(out, "migration", number(i + 1), checksum)
 	names := make([dynamic]string, context.temp_allocator)
