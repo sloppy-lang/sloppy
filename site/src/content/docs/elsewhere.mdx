@@ -56,6 +56,8 @@ They're plain SQL, so another tool can apply them, and then the program needn't 
 
 Without the word `sqlite` it's PostgreSQL: `schema "db"`. Either way there's no database when the program is compiled. For SQLite the compiler runs the files in one of its own. For PostgreSQL it parses them itself, against a catalog taken from PostgreSQL 17.
 
+The checker follows PostgreSQL 17 for identity columns. A partition shares its parent's identity, but an `INHERITS` child keeps only the `NOT NULL` requirement on that column. On PostgreSQL 16 and earlier, insert through the partitioned parent if you want it to supply the identity value. An insert directly into a partition won't get it.
+
 ## Another package's
 
 A `pub schema` with a name is a database that a package importing this one can write queries on. Here `orders/orders.slop` has the tables:

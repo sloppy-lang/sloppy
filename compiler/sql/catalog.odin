@@ -105,6 +105,7 @@ Column :: struct {
 	written_default: string, // SQLite: the default as the schema writes it, as `CURRENT_TIMESTAMP`, or ""
 	instant_text:    bool, // SQLite: a `column` line reads it as an `Instant`, which is kept as RFC 3339 text
 	generated:   bool,
+	generation:  u8, // PostgreSQL identity: 'a' for always, 'd' for by default, zero otherwise
 	// PostgreSQL: a generated column's expression, as the columns it reads and whether it's never NULL where they aren't, as an index's
 	// expression is asked in names.odin.
 	generated_reads:     []string,
