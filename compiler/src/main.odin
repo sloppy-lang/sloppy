@@ -893,16 +893,12 @@ compile :: proc(path, c_source: string, options: Options) -> string {
 	runtime_src := fmt.aprintf("%s/sloppy.c", cache)
 	write_once(runtime_src, RUNTIME_C)
 	runtime_obj := fmt.aprintf("%s/sloppy.o", cache)
-	// A one-shot package maker (`run`) or a literal checker can use a
-	// cheaper runtime on a cold check. SQL's indexer can spend seconds in
+	// A package maker (`run`) or a literal checker can use a cheaper
+	// runtime and Unicode library on a cold check. SQL's indexer can spend seconds in
 	// the runtime, so it still gets the optimised one, as applications do.
 	mapper_build := program_limited && strings.contains(path, MAPPER_DIR) && !options.release && !options.symbols && !options.sanitize && !options.tsan
-	if mapper_build && (options.output == "" || strings.contains(path, LITERAL_DIR)) && !path_exists(runtime_obj) {
-		runtime_obj = fmt.aprintf("%s/sloppy-mapper.o", cache)
-		compile_once(cc_info, runtime_src, runtime_obj, {"-fwrapv", "-DSL_TRACE", "-O0", "-g0"})
-	} else if !options.release {
-		compile_once(cc_info, runtime_src, runtime_obj, {"-fwrapv", "-DSL_TRACE"})
-	}
+	fast_mapper := mapper_build && (options.output == "" || strings.contains(path, LITERAL_DIR))
+	if !options.release do runtime_obj = compile_once(cc_info, runtime_src, runtime_obj, {"-fwrapv", "-DSL_TRACE"}, fast_mapper)
 
 	// Headers and helpers are found next to the source. `link` adds a C file, a library, or `pkg:name` for pkg-config. A directory's
 	// files are all directly in it, so its paths mean the same whichever file wrote them.
@@ -935,6 +931,9 @@ compile :: proc(path, c_source: string, options: Options) -> string {
 	// and still inlines the others' functions and the runtime's, which is one of the files. As one file, a program of dbui's size took
 	// a core nearly two minutes.
 	files := c_file_count(c_source, options.release)
+	// Even a small maker can compile alongside the runtime. The last
+	// file is only positions; give a checker two files of code, not one.
+	if fast_mapper && files <= 2 do files += 1
 	thin := options.release && files > 1 && links_thin(cc, options)
 	if options.release && !thin do files = 1
 	if thin {
@@ -1055,7 +1054,7 @@ compile :: proc(path, c_source: string, options: Options) -> string {
 		append(&link_args, ..build_library(Loaded_Library{lib = asks ? &TASKS_BLOCKING_LIB : &TASKS_LIB}, cc_info))
 		tasks_end = len(link_args)
 	}
-	if program_uses_unicode() do append(&link_args, ..build_library(Loaded_Library{lib = &UNICODE_LIB}, cc_info))
+	if program_uses_unicode() do append(&link_args, ..build_library(Loaded_Library{lib = &UNICODE_LIB}, cc_info, for_mapper = fast_mapper))
 	if c.sqlite_decimal do append(&link_args, sqlite_decimal_object(cc_info))
 	for lib in c.libraries {
 		if !program_reaches_library(lib.lib) do continue

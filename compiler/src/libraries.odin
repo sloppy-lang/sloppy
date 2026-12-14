@@ -691,18 +691,25 @@ Queued_Compile :: struct {
 queued_compiles: [dynamic]Queued_Compile
 
 // `flags` are extra arguments for the C compiler. This only queues the compile; `compile_queued` runs it.
-compile_once :: proc(cc: C_Compiler, source, object: string, flags: []string) {
-	if path_exists(object) do return
-	for queued in queued_compiles do if queued.object == object do return
+// A mapper can use a cheaper object until an application has built the optimised one.
+compile_once :: proc(cc: C_Compiler, source, object: string, flags: []string, for_mapper := false) -> string {
+	if path_exists(object) do return object
+	object := object
+	if for_mapper {
+		object = fmt.aprintf("%s-mapper.o", strings.trim_suffix(object, ".o"))
+		if path_exists(object) do return object
+	}
+	for queued in queued_compiles do if queued.object == object do return object
 	unfinished := private_name(object)
 	command := make([dynamic]string)
 	append(&command, ..cc.words)
-	append(&command, "-std=gnu11", "-w", cc.debug_info, "-O2", "-D_GNU_SOURCE", fmt.aprintf("-I%s", cc.cache))
+	append(&command, "-std=gnu11", "-w", for_mapper ? "-g0" : cc.debug_info, for_mapper ? "-O0" : "-O2", "-D_GNU_SOURCE", fmt.aprintf("-I%s", cc.cache))
 	append(&command, ..SECTION_FLAGS)
 	append(&command, ..cc.sanitize)
 	append(&command, ..flags)
 	append(&command, "-c", source, "-o", unfinished)
 	append(&queued_compiles, Queued_Compile{command[:], unfinished, object, nil})
+	return object
 }
 
 // As `compile_once`, for an object kept by what the C compiler read: see `C_Deps_Compile`. It's compiled to `deps.private`, which the build links.
@@ -765,7 +772,7 @@ write_included_headers :: proc(cache: string) {
 }
 
 // Builds what an imported library needs, and returns what to link.
-build_library :: proc(lib: Loaded_Library, cc: C_Compiler) -> []string {
+build_library :: proc(lib: Loaded_Library, cc: C_Compiler, for_mapper := false) -> []string {
 	info := lib.lib
 	out := make([dynamic]string)
 	link_flags: []string
@@ -792,8 +799,7 @@ build_library :: proc(lib: Loaded_Library, cc: C_Compiler) -> []string {
 		source := fmt.aprintf("%s/%s.c", cc.cache, part[0])
 		write_once(source, part[1])
 		object := fmt.aprintf("%s/%s.o", cc.cache, part[0])
-		compile_once(cc, source, object, compile_flags[:])
-		append(&out, object)
+		append(&out, compile_once(cc, source, object, compile_flags[:], for_mapper))
 	}
 	// After the library's own object, since an archive is only searched for what's wanted by that point.
 	append(&out, ..extras)
