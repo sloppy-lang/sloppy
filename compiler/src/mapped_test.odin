@@ -91,6 +91,37 @@ a_made_package_is_made_again_when_a_file_it_read_changes :: proc(t: ^testing.T) 
 	_ = os.remove_all(dir)
 }
 
+// The maker's Sloppy sources and call are identical across the edit.
+// When its input changes, building it again must notice new embedded
+// data too, even though the old program is still in the cache.
+@(test)
+a_maker_rebuilds_with_what_it_embeds :: proc(t: ^testing.T) {
+	dir :: "build/made_embeds"
+	write_program(t, dir, {
+		{"sloppy.scoop", "source: \".\"\n"},
+		{"main.slop", "import maker\nlet made = maker.make(\"input.txt\")\nfn main() { print(\"${made.n()}\") }\n"},
+		{"input.txt", "a"},
+		{"maker/data/count", "1"},
+		{"maker/make.slop", `import std/build
+import std/fs
+
+let data = build.files("data")
+pub fn make(path: string): Result<build.PackageSource> {
+  let input = try fs.readText(path)
+  let count = data.text("count") ?? "0"
+  return Ok(build.PackageSource.of("pub fn n(): int { return ${count} + ${input.length} }"))
+}
+`},
+	})
+	defer os.remove_all(dir)
+	code, output := run_made_project(dir)
+	testing.expectf(t, code == 0 && output == "2\n", "exit %d:\n%s", code, output)
+	write_atomic(dir + "/maker/data/count", "5")
+	write_atomic(dir + "/input.txt", "ab")
+	code, output = run_made_project(dir)
+	testing.expectf(t, code == 0 && output == "7\n", "after an input edit, exit %d:\n%s", code, output)
+}
+
 // A function that never ends is stopped, and said to be at its `let`. A mistake in what one made is said in the file in the cache, which points back
 // to the `let`, and one that imports the project's own package is told what it can import.
 @(test)

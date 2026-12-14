@@ -933,7 +933,15 @@ compile :: proc(path, c_source: string, options: Options) -> string {
 	files := c_file_count(c_source, options.release)
 	// Even a small maker can compile alongside the runtime. The last
 	// file is only positions; give a checker two files of code, not one.
-	if fast_mapper && files <= 2 do files += 1
+	// Leave the split alone for a provider with C of its own: a header
+	// may have static state that shouldn't be copied into a second file.
+	split_mapper := fast_mapper && files <= 2
+	if split_mapper {
+		for pkg in c.packages {
+			if pkg.lib == nil && (len(pkg.ast.includes) > 0 || len(pkg.ast.links) > 0) do split_mapper = false
+		}
+		if split_mapper do files += 1
+	}
 	thin := options.release && files > 1 && links_thin(cc, options)
 	if options.release && !thin do files = 1
 	if thin {
@@ -1119,8 +1127,16 @@ compile :: proc(path, c_source: string, options: Options) -> string {
 	if program_uses_tasks() && !wasm do append(&command, "-fstack-clash-protection")
 	if lld && !thin do append(&command, "-fuse-ld=lld")
 	objects: []string
-	if files > 1 do objects = compile_parts(command[:], link_args[:], c_source, split_stem, files, options.sanitize, thin, mapper_build)
-	else do compile_queued(nil)
+	if files > 1 {
+		// Literal and SQL checkers reuse their executable. A package maker
+		// runs through the compiler again on each input edit. Keep its
+		// objects for small makers only, with the usual header checks.
+		keep: Keep_Parts = .All
+		if mapper_build do keep = split_mapper && options.output == "" && len(c_source) <= SPLIT_BYTES ? .Objects : .None
+		objects = compile_parts(command[:], link_args[:], c_source, split_stem, files, options.sanitize, thin, keep)
+	} else {
+		compile_queued(nil)
+	}
 	// C compiled for the first time can have read a header that asks, which only its list of what it read says. Then what answers is built now.
 	if !asks && asks_cancelled_after(cache, split_stem) {
 		answer_cancelled(&link_args, tasks_at, tasks_end, cc_info, cache)
@@ -1546,11 +1562,14 @@ compile_linked :: proc(cc: C_Compiler, source: string, one: Linked_C, source_dir
 @(private = "file")
 c_files_compiled, c_files_total: int
 
+@(private = "file")
+Keep_Parts :: enum {All, Objects, None}
+
 // Compiles each file of a debug build's C at once. A file whose C, flags and headers are unchanged keeps its object, named for a hash of
 // them, so an edit only compiles the files it changed. What's linked is a hard link to each object, named for this process, so another
 // compiler building the same program can remove what it no longer uses without pulling it from under this one.
 @(private = "file")
-compile_parts :: proc(command, link_args: []string, c_source, stem: string, files: int, sanitize: bool, release: bool = false, transient := false) -> []string {
+compile_parts :: proc(command, link_args: []string, c_source, stem: string, files: int, sanitize, release: bool, keep: Keep_Parts) -> []string {
 	before_split := enter_phase(.Split)
 	parts := split_c(c_source, files, release)
 	flags := make([dynamic]string)
@@ -1657,25 +1676,23 @@ compile_parts :: proc(command, link_args: []string, c_source, stem: string, file
 			shared_hash = xxhash.XXH3_64(transmute([]u8)strings.concatenate({strings.to_string(shared), deps_states(now)}, context.temp_allocator))
 		}
 		for i in compiling {
-			if moved || transient do continue
-			// Kept for next time, with the C it was compiled from beside it. If another compiler got there first, it's the same object.
+			if moved || keep == .None do continue
+			// Only a build with debug information needs the C beside its object.
 			name := fmt.tprintf("%s-%016x", stem, part_key(parts, i, shared_hash))
 			kept[filepath.base(name)] = true
 			was := strings.trim_suffix(objects[i], fmt.tprintf(".o.%d.tmp", os.get_pid()))
-			if was != name do _ = os.link(fmt.tprintf("%s.c", was), fmt.tprintf("%s.c", name))
+			if keep == .All && was != name do _ = os.link(fmt.tprintf("%s.c", was), fmt.tprintf("%s.c", name))
 			_ = os.link(objects[i], fmt.tprintf("%s.o", name))
 		}
 	}
-	// Mappers cache the executable by its inputs. A different executable
-	// gets its own directory, so these parts would never be reused.
-	if transient do clear(&kept)
 	// Removes what this program's earlier builds kept and this one didn't use.
 	if entries, err := os.read_all_directory_by_path(filepath.dir(stem), context.temp_allocator); err == nil {
 		prefix := fmt.tprintf("%s-", filepath.base(stem))
 		for entry in entries {
 			name := entry.name
 			if !strings.has_prefix(name, prefix) || !(strings.has_suffix(name, ".o") || strings.has_suffix(name, ".c")) do continue
-			if len(name) != len(prefix) + 16 + 2 || name[:len(name) - 2] in kept do continue
+			if len(name) != len(prefix) + 16 + 2 do continue
+			if (keep == .All || keep == .Objects && strings.has_suffix(name, ".o")) && name[:len(name) - 2] in kept do continue
 			os.remove(entry.fullpath)
 		}
 	}
