@@ -16,7 +16,7 @@
 
 #if defined(__x86_64__)
 #include <cpuid.h>
-#include <immintrin.h>
+#include <tmmintrin.h> /* Through SSSE3. Avoid parsing all the later extensions on every cold build. */
 #define SL_VECTOR_SSE2 1
 #elif defined(__aarch64__) && defined(__ARM_NEON)
 #include <arm_neon.h>
