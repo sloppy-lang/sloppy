@@ -1279,9 +1279,9 @@ written_words :: proc(text: string) -> map[string]bool {
 			#partial switch t.kind {
 			case .Ident:
 				if t.text not_in words do words[strings.clone(t.text, kept)] = true
-			case .String, .Sql_Block:
+			case .String, .Sql_Block, .Literal_Block:
 				for i := 0; i + 1 < len(t.text); i += 1 {
-					if t.text[i] == '\\' {
+					if t.kind != .Literal_Block && t.text[i] == '\\' {
 						i += 1
 					} else if t.text[i] == '$' && t.text[i + 1] == '{' {
 						end, _ := skip_interpolation(t.text, i)
@@ -9138,6 +9138,15 @@ bind_arguments :: proc(e: ^Expr, v: Call, params: []Param_Info, label: string, f
 	// By position, then by name. A trailing block goes to the last parameter that's a function, wherever that is, so
 	// `db.transaction(isolation: .Serializable) { ... }` gives it the work and not `lockTimeout`.
 	slots := make([]^Expr, len(params))
+	if v.literal_block && (len(params) == 0 || !is_template(params[0].type)) {
+		block := v.args[0].value
+		if len(params) > 0 && prune(params[0].type) == t_string {
+			error(block.pos, block.pos.offset + 1, fmt.tprintf("`%s` takes a string, not a literal block", label), fmt.tprintf("Write `%s(\"...\")`.", label))
+		} else {
+			error(block.pos, block.pos.offset + 1, fmt.tprintf("`%s` needs parentheses before a block", label), fmt.tprintf("Write `%s() {{ ... }}`. Only a template parameter takes a literal block.", label))
+		}
+		return slots
+	}
 	block_at := -1
 	went_nowhere := false // a block or a named argument with no parameter to go to, which was likely meant for one that's left out
 	if v.trailing != nil {
@@ -9669,6 +9678,17 @@ check_html_part :: proc(e: ^Expr, v: Call) -> ^Type {
 		return t.kind == .Named && t.info == html_info
 	}
 	t := prune(check_expr(value, nil))
+	// Both `${x}` in a string and in a block must choose again for T = Html.
+	// Only these three shapes can change which HTML helper is needed.
+	if t.kind == .Param || t.kind == .Named && (t.info == list_info || t.info == option_info) && prune(t.args[0]).kind == .Param {
+		if f := c.in_fn; f != nil && f.specialization == nil && (made_with_owner(f) || len(f.tparams) > 0) {
+			if f.decl.has_query do return refused(e, "a generic HTML hole can't be checked again in a function with a SQL query yet", "Put the query in a function of its own.")
+			f.decl.reads_types = true
+			// The unspecialized body isn't emitted. The instance checks
+			// placement and whether a list's item really is Html.
+			return refused(e, "", "")
+		}
+	}
 	helper := ""
 	switch {
 	case t.kind == .Poison: return refused(e, "", "")

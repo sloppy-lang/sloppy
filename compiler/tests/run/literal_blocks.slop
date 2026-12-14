@@ -1,0 +1,79 @@
+import std/html { Html }
+
+type Component = { show: bool }
+type Label = { n: int }
+
+fn evaluate(n: int): Label {
+  print("evaluate ${n}")
+  return Label { n: n }
+}
+
+fn Label.toString(self): string {
+  print("display ${self.n}")
+  return "<${self.n}>"
+}
+
+fn Component.render(self, body: HtmlTemplate) {
+  if self.show {
+    print(html.fragment(body).html)
+    print(html.fragment(body).html)
+  }
+}
+
+fn Component.query<T>(self, body: StringTemplate): string {
+  return body.text()
+}
+
+fn Component.wrap<T>(self, value: T): Html {
+  return html.fragment { <em>${value}</em> }
+}
+
+fn quoted<T>(value: T): Html {
+  return html.fragment("<em>${value}</em>")
+}
+
+fn main() {
+  let hidden = Component { show: false }
+  let shown = Component { show: true }
+  hidden.render { ${evaluate(0)} }
+  shown.render {
+    <p>${evaluate(1)} & ${evaluate(2)}</p>
+  }
+  // expect: evaluate 1
+  // expect: evaluate 2
+  // expect: display 1
+  // expect: display 2
+  // expect: <p>&lt;1&gt; & &lt;2&gt;</p>
+  // expect: evaluate 1
+  // expect: evaluate 2
+  // expect: display 1
+  // expect: display 2
+  // expect: <p>&lt;1&gt; & &lt;2&gt;</p>
+  let url = "javascript:x"
+  let maybe: Html? = None
+  let items: List<Html> = [html.fragment { <i>${"<"}</i> }]
+  print(html.fragment { <a href="${url}">${items}${maybe}${html.fragment("<br>")}</a> }.html)
+  // expect: <a href="about:invalid"><i>&lt;</i><br></a>
+  let id = 42
+  print(shown.query<List<int>> {
+    query {
+      # don't count this { or " or }
+      product(id: ${id}) { tags }
+    }
+  })
+  // expect: query {
+  // expect:   # don't count this { or " or }
+  // expect:   product(id: 42) { tags }
+  // expect: }
+  if (shown.query<int> { don't [("}")] ${1 + 1} }).contains("2") { print("ok") }
+  // expect: ok
+  assert shown.query<int> { \n "${id}" `}` } == "\\n \"42\" `}`"
+  print(shown.wrap("<b>").html)
+  // expect: <em>&lt;b&gt;</em>
+  print(shown.wrap(html.fragment { <br> }).html)
+  // expect: <em><br></em>
+  assert quoted("<b>") == shown.wrap("<b>")
+  assert quoted(items) == shown.wrap(items)
+  assert quoted(maybe) == shown.wrap(maybe)
+  assert quoted(items[0]) == shown.wrap(items[0])
+}

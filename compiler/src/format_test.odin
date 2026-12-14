@@ -34,6 +34,9 @@ fmt_writes_the_one_style :: proc(t: ^testing.T) {
 		{"let a = [\n\n  1,\n\n  2,\n\n]\n", "let a = [\n  1,\n\n  2,\n]\n"},
 		// Operators, and what only looks like them.
 		{"let a=1+2*3-4/5%6\n", "let a = 1 + 2 * 3 - 4 / 5 % 6\n"},
+		{"fn f(){\nlet x=c.query<List<T>>{\n query {\n   # unmatched ' {\n   item(id: ${id})\n }\n}.go()\n}\n", "fn f() {\n  let x = c.query<List<T>> {\n    query {\n      # unmatched ' {\n      item(id: ${id})\n    }\n  }.go()\n}\n"},
+		{"let x=sh.run{git status}\n", "let x = sh.run { git status }\n"},
+		{"fn f(){\nlet x=c.body {\r\n   a\r\n  \r\n   b\r\n\r\n}\n}\n", "fn f() {\n  let x = c.body {\n    a\n\n    b\n\n  }\n}\n"},
 		{"let a=-1\nlet b= - x\nlet c=f(-1,-x)\nlet d=x - -y\nlet e=x-y\nlet f=!a&&!b\nlet g=~a\nlet h=[-1]\n", "let a = -1\nlet b = -x\nlet c = f(-1, -x)\nlet d = x - -y\nlet e = x - y\nlet f = !a && !b\nlet g = ~a\nlet h = [-1]\n"},
 		{"fn a(){\n  x\n  -y\n}\n", "fn a() {\n  x\n  -y\n}\n"},
 		// What a type of one value holds, with a name or without, and its rule.
@@ -736,6 +739,17 @@ Feature: Shop
 	testing.expectf(t, code == 1, "exit %d:\n%s", code, output)
 	testing.expect_value(t, read_text(dir + "/sub/shop.feature"), FINE_FEATURE)
 	testing.expect(t, strings.has_suffix(read_text(dir + "/wrong.feature"), "| c |\n"))
+}
+
+@(test)
+literal_braces_leave_conditions_alone :: proc(t: ^testing.T) {
+	for text in ([]string{
+		"if v.ready { go() }", "for x in v.items { go(x) }", "while task.busy { yield() }",
+		"match d.kind { .X => 1, _ => 2 }", "if let A.Box { item } = x, item.ready { go() }",
+		"if a &&\n   b.ok { go() }", "if f(v) && w.ready { go() }",
+	}) {
+		for tok in tokenize(new(Source_File), text) do testing.expectf(t, tok.kind != .Literal_Block, "the body was taken as a literal in %s", text)
+	}
 }
 
 // What follows `.sql {` is a block of Sloppy, and not a query or a constraint's name, where it starts as Sloppy does, on the next line too:

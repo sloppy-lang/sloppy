@@ -633,6 +633,11 @@ multiline_string_mistakes_are_explained :: proc(t: ^testing.T) {
 	expect_error(t, "let A = `one\n  two`\n", "never closed", 1)
 	expect_error(t, "let A = \"\"\"\r\n      fine\r\n    less\r\n      \"\"\"\r\n", "indented less", 3)
 	expect_error(t, "let A = \"${'}\n", "never closed", 1)
+	expect_error(t, "let a = client.query {\n  # }\nnot indented\n}\n", "indent this line", 3)
+	expect_error(t, "let a = client.query { q(a }", "unclosed `(`", 1)
+	expect_error(t, "let a = client.query { q(\"} }", "unclosed `\"`", 1)
+	expect_error(t, "let a = client.query {\n  query { }\n", "never closed", 1)
+	expect_error(t, "fn f() { client.query { # } more }", "after the literal block starting at", 1)
 	expect_error(t, "let A = '\\\nlet B = 1\n", "never closed", 1)
 	// A character goes no further than its line, even after a backslash, so what's on the next line is still read.
 	expect_error(t, "let A = '\\\nlet B = \"\n", "this string is never closed", 2)

@@ -24,6 +24,7 @@ Token_Kind :: enum u8 {
 	Raw_String, // `...`, with nothing in it read specially
 	Char,
 	Sql_Block, // the raw `{ ... }` after `.sql` or `schema`, including its braces
+	Literal_Block, // `client.query<T> { ... }`: only the `${...}` inside is Sloppy
 	Comment, // only for `sloppy fmt`, which asks for them separately
 
 	// Keywords
@@ -244,20 +245,34 @@ tokenize :: proc(file: ^Source_File, text: string, start: Pos = {0, 1, 1}, comme
 	}
 
 	sql_open := -1 // where a SQL block starts: its text isn't Sloppy, so it's kept whole
+	// A brace in `if let Shape.Box { item } = x, item.visible {` belongs
+	// to the pattern until `=`, then to the body. Parentheses start afresh.
+	Header :: struct { depth: int, pattern: bool }
+	headers := make([dynamic]Header, context.temp_allocator)
+	nesting := 0
 	depth := 0 // how many `{` are open, which says whether a `schema` is a declaration. Braces in strings and SQL blocks don't count: those are tokens of their own
 	// A byte order mark isn't part of what's written, so columns count from after it.
 	if start.line == 1 && start.col == 1 && strings.has_prefix(text, BYTE_ORDER_MARK) do i = len(BYTE_ORDER_MARK)
 	for i < len(text) {
 		c := text[i]
-		if i == sql_open {
+		in_head := len(headers) > 0 && headers[len(headers) - 1].depth == nesting
+		if i == sql_open || c == '{' && !newline && !in_head && after_literal_name(tokens[:]) {
 			from, from_line, from_col := i, line, col
-			end := sql_block_end(text, i)
-			if end < 0 {
-				report(file, Pos{start.offset + i, line, col}, start.offset + i + 1, "this SQL block is never closed")
-				end = len(text)
+			kind := i == sql_open ? Token_Kind.Sql_Block : Token_Kind.Literal_Block
+			end: int
+			// SQL still accepts a query directly in a condition and a line
+			// break after its first word. Migrate those callers together.
+			if i == sql_open {
+				end = sql_block_end(text, i)
+				if end < 0 {
+					report(file, Pos{start.offset + i, line, col}, start.offset + i + 1, "this SQL block is never closed")
+					end = len(text)
+				}
+			} else {
+				end = literal_block_end(file, text, i, Pos{start.offset + i, line, col})
 			}
 			advance(text, &i, &line, &col, end - i)
-			push(&tokens, .Sql_Block, text, from, i, start, from_line, from_col, &newline)
+			push(&tokens, kind, text, from, i, start, from_line, from_col, &newline)
 			continue
 		}
 		switch {
@@ -338,6 +353,13 @@ tokenize :: proc(file: ^Source_File, text: string, start: Pos = {0, 1, 1}, comme
 			word := text[from:i]
 			kind, is_keyword := keyword_kind(word)
 			after_dot := len(tokens) > 0 && tokens[len(tokens) - 1].kind == .Dot
+			if is_keyword && !after_dot && (len(tokens) == 0 || tokens[len(tokens) - 1].kind != .Question_Dot && tokens[len(tokens) - 1].kind != .Fn) {
+				#partial switch kind {
+				case .If, .While, .For, .Match: append(&headers, Header{nesting, kind == .For})
+				case .Let, .In:
+					if in_head do headers[len(headers) - 1].pattern = kind == .Let
+				}
+			}
 			push(&tokens, is_keyword ? kind : .Ident, text, from, i, start, from_line, from_col, &newline)
 			if word == "sql" && after_dot {
 				sql_open = find_sql_open(text, i)
@@ -447,6 +469,16 @@ tokenize :: proc(file: ^Source_File, text: string, start: Pos = {0, 1, 1}, comme
 		push(&tokens, kind, text, from, i, start, from_line, from_col, &newline)
 		if kind == .LBrace do depth += 1
 		if kind == .RBrace do depth -= 1
+		if in_head {
+			if kind == .Assign do headers[len(headers) - 1].pattern = false
+			if kind == .Arrow || kind == .LBrace && !headers[len(headers) - 1].pattern do pop(&headers)
+		}
+		#partial switch kind {
+		case .LBrace, .LParen, .LBracket: nesting += 1
+		case .RBrace, .RParen, .RBracket:
+			nesting -= 1
+			for len(headers) > 0 && headers[len(headers) - 1].depth > nesting do pop(&headers)
+		}
 	}
 
 	append(&tokens, Token{kind = .EOF, text = "", pos = {start.offset + i, line, col}, end = start.offset + i, newline_before = true})
@@ -787,6 +819,109 @@ find_schema_open :: proc(text: string, from: int) -> int {
 	if strings.has_prefix(text[i:], "sqlite") do i += len("sqlite")
 	for i < len(text) && (text[i] == ' ' || text[i] == '\t') do i += 1
 	return i < len(text) && text[i] == '{' ? i : -1
+}
+
+// A qualified call without parentheses. `Type.of { ... }` and `pkg.Record<T> { ... }`
+// already mean record construction. The parser checks the type arguments themselves.
+@(private = "file")
+after_literal_name :: proc(tokens: []Token) -> bool {
+	i := len(tokens) - 1
+	if i >= 0 && tokens[i].kind == .Gt {
+		depth := 1
+		for i -= 1; i >= 0; i -= 1 {
+			#partial switch tokens[i].kind {
+			case .Gt: depth += 1
+			case .Lt: depth -= 1
+			case .Semicolon, .LBrace, .RBrace: return false
+			}
+			if depth == 0 do break
+		}
+		i -= 1
+	}
+	if i < 2 || tokens[i - 1].kind != .Dot || tokens[i].kind != .Ident do return false
+	name := tokens[i].text
+	return !starts_uppercase(name) && name != "sql" && !(name == "of" && starts_uppercase(tokens[i - 2].text))
+}
+
+// Multi-line blocks have a margin, not a grammar. In particular, a quote or
+// brace in a comment cannot hide the next line. A short block needs balancing.
+@(private = "file")
+literal_block_end :: proc(file: ^Source_File, text: string, open: int, pos: Pos) -> int {
+	token := Token{pos = pos, text = text[open:], end = pos.offset + len(text) - open}
+	at :: proc(t: Token, open, i: int) -> Pos {return position_of(t, t.pos.offset + i - open)}
+	i := open + 1
+	space :: proc(ch: u8) -> bool {return ch == ' ' || ch == '\t' || ch == '\r'}
+	for i < len(text) && space(text[i]) do i += 1
+	if i < len(text) && text[i] == '\n' {
+		start := strings.last_index_byte(text[:open], '\n') + 1
+		margin := 0
+		for space(text[start + margin]) do margin += 1
+		bad := false
+		for i < len(text) {
+			i += 1
+			line := i
+			for i < len(text) && space(text[i]) do i += 1
+			if i == len(text) do break
+			if i - line <= margin && text[i] != '\n' {
+				if text[i] == '}' do return i + 1
+				if !bad {
+					p := at(token, open, i)
+					report(file, p, p.offset + 1, "indent this line further than the line that opened the block", fmt.tprintf("Only the closing `}}` should be this far left. The block starts on line %d.", pos.line))
+					bad = true
+				}
+			}
+			for i < len(text) && text[i] != '\n' do i += 1
+		}
+		report(file, pos, pos.offset + 1, "this literal block is never closed", "Start a line with `}` indented no further than the opening line. Comments aren't recognised inside a block.")
+		return len(text)
+	}
+
+	stack := make([dynamic]int, context.temp_allocator)
+	append(&stack, open)
+	quote := u8(0)
+	scan: for ; i < len(text) && text[i] != '\n'; i += 1 {
+		ch := text[i]
+		if ch == '$' && i + 1 < len(text) && text[i + 1] == '{' {
+			end, closed := skip_interpolation(text, i)
+			if !closed || strings.contains(text[i:end], "\n") {
+				append(&stack, i + 1)
+				break
+			}
+			i = end - 1
+			continue
+		}
+		if quote != 0 {
+			if ch == quote {
+				quote = 0
+				pop(&stack)
+			} else if ch == '\\' && i + 1 < len(text) && (text[i + 1] == quote || text[i + 1] == '\\') {
+				i += 1
+			}
+			continue
+		}
+		switch ch {
+		case '"', '\'', '`':
+			if ch == '\'' {
+				before := i - 1
+				for before > open && text[before] & 0xc0 == 0x80 do before -= 1
+				r, _ := utf8.decode_rune_in_string(text[before:i])
+				if unicode.is_letter(r) do continue
+			}
+			quote = ch
+			append(&stack, i)
+		case '{', '(', '[': append(&stack, i)
+		case '}', ')', ']':
+			left := text[stack[len(stack) - 1]]
+			if !(ch == '}' && left == '{' || ch == ')' && left == '(' || ch == ']' && left == '[') do break scan
+			pop(&stack)
+			if len(stack) == 0 do return i + 1
+		}
+	}
+	last := stack[len(stack) - 1]
+	p := at(token, open, last)
+	report(file, p, p.offset + 1, fmt.tprintf("unclosed `%c` in the literal block starting at %d:%d", rune(text[last]), pos.line, pos.col), "Comments aren't recognised inside a block. For several lines, break the line immediately after `{`.")
+	for i < len(text) && text[i] != '\n' do i += 1
+	return i
 }
 
 // Finds the `}` closing a SQL block. Braces in SQL only appear in strings and comments, and `${...}` holds Sloppy.

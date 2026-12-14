@@ -15,11 +15,11 @@ function has(scopes, prefix) {
   return scopes.some((scope) => scope.startsWith(prefix));
 }
 
-// In a query, and not in a `${ }` inside it. A query can itself be inside a string's `${ }`, so it's the innermost of the two that counts.
-function inSql(s) {
-  const sql = s.findLastIndex((scope) => scope.startsWith("meta.embedded.block.sql"));
+// Blocks can be inside a string's `${ }`, so it's the innermost scope that counts.
+function inBlock(s, language) {
+  const block = s.findLastIndex((scope) => scope.startsWith("meta.embedded.block." + language));
   const interpolation = s.findLastIndex((scope) => scope.startsWith("meta.interpolation") || scope.startsWith("punctuation.section.interpolation"));
-  return sql > interpolation;
+  return block > interpolation;
 }
 const isName = (s) => has(s, "entity.name") || has(s, "variable.") || has(s, "support.");
 const isKeyword = (s) => has(s, "keyword.") && !has(s, "keyword.operator");
@@ -34,10 +34,12 @@ const AGREES = {
   C: (s) => has(s, "string.quoted.single.char"),
   E: (s) => has(s, "invalid."),
   O: (s) => has(s, "keyword.operator"),
-  P: (s) => has(s, "punctuation.") && !has(s, "punctuation.definition.sql"),
+  P: (s) => has(s, "punctuation.") && !has(s, "punctuation.definition.sql") && !has(s, "punctuation.definition.literal"),
   S: (s) => has(s, "string."),
   D: (s) => has(s, "punctuation.section.interpolation"),
-  Q: inSql,
+  Q: (s) => inBlock(s, "sql"),
+  L: (s) => inBlock(s, "literal"),
+  A: (s) => has(s, "punctuation.definition.literal"),
   B: (s) => has(s, "punctuation.definition.sql"),
 };
 

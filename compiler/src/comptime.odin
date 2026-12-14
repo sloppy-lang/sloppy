@@ -173,7 +173,6 @@ comptime_problem :: proc(t: ^Type, over: Comptime_Over) -> (message, help: strin
 }
 
 // A record's or variant's fields. A variant's positional values are fields `0`, `1` and so on, as `x[0]` reads them.
-@(private = "file")
 fields_of :: proc(t: ^Type) -> []Field {
 	if t.kind == .Variant && len(t.info.variants[t.variant].payload) > 0 {
 		held := t.info.variants[t.variant].payload

@@ -6,6 +6,7 @@ fn wrong(): Result<string> { return Ok("x") }
 
 fn main(): Result<void> {
   let x = "x"
+  let _ = x.contains { text } // error: takes a string, not a literal block
   let who: string? = None
   let piece = fragment("<b>${x}</b>")
   let pieces: List<Html?> = [Some(piece)]
@@ -19,6 +20,7 @@ fn main(): Result<void> {
   let _ = fragment("<p>${try wrong()}</p>") // error: `try` can't be used in a `StringTemplate`
 
   // Code and CSS.
+  let _ = html.fragment { <script>${x}</script> } // error: a `${...}` inside `<script>` would be read as code
   let _ = fragment("<script>let name = \"${x}\"</script>") // error: a `${...}` inside `<script>` would be read as code
   let _ = http.page("<SCRIPT type=\"module\">${x}</SCRIPT>") // error: a `${...}` inside `<script>` would be read as code
   let _ = fragment("<style>p { color: ${x} }</style>") // error: a `${...}` inside `<style>` would be read as CSS

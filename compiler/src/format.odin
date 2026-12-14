@@ -55,7 +55,7 @@ after_dot :: proc(items: []Token, i: int) -> bool {
 ends_value :: proc(items: []Token, i: int) -> bool {
 	if items[i].word_keyword do return false
 	#partial switch items[i].kind {
-	case .Ident, .Int, .Float, .String, .Raw_String, .Char, .True, .False, .RParen, .RBracket, .RBrace, .Question, .Sql_Block:
+	case .Ident, .Int, .Float, .String, .Raw_String, .Char, .True, .False, .RParen, .RBracket, .RBrace, .Question, .Sql_Block, .Literal_Block:
 		return true
 	case .Gt:
 		return items[i].in_type
@@ -167,10 +167,32 @@ clean_comment :: proc(t: Token) -> string {
 	return out
 }
 
-// A string's line endings don't change what it says, since the parser reads a CRLF in one as a line break, and nor do a SQL block's. Everything else in
-// them stays.
+// Strings and SQL keep everything but their line endings. A literal block
+// also moves with the call. Compare at level zero in `same_tokens`.
 @(private = "file")
-clean_token :: proc(t: Token) -> string {
+clean_token :: proc(t: Token, level := 0) -> string {
+	if t.kind == .Literal_Block {
+		body, _, margin := literal_body(t.text)
+		if !strings.contains(t.text, "\n") do return strings.concatenate({"{ ", body, " }"})
+		b := strings.builder_make()
+		strings.write_string(&b, "{\n")
+		pad := strings.repeat(INDENT, level)
+		// Keep the final empty line too: it contributes a newline to the text.
+		for line in strings.split(body, "\n", context.temp_allocator) {
+			// As in parse_string, a blank line shorter than the margin
+			// contributes just its line break.
+			content := strings.has_prefix(line, margin) ? strings.trim_suffix(line[len(margin):], "\r") : ""
+			if content != "" {
+				strings.write_string(&b, pad)
+				strings.write_string(&b, INDENT)
+				strings.write_string(&b, content)
+			}
+			strings.write_byte(&b, '\n')
+		}
+		strings.write_string(&b, pad)
+		strings.write_byte(&b, '}')
+		return strings.to_string(b)
+	}
 	if t.kind != .String && t.kind != .Raw_String && t.kind != .Sql_Block do return t.text
 	out, _ := strings.replace_all(t.text, "\r\n", "\n")
 	return out
@@ -241,7 +263,7 @@ lay_out :: proc(text: string, tokens, comments: []Token) -> string {
 			is_prefix = false
 			continue
 		}
-		strings.write_string(&b, clean_token(t))
+		strings.write_string(&b, clean_token(t, line_indent))
 
 		#partial switch t.kind {
 		case .Bang, .Tilde:

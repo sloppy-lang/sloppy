@@ -730,7 +730,6 @@ generate_database :: proc(l: ^Lower) {
 }
 
 // A position from a byte offset in the file, since the SQL parser only gives offsets.
-@(private = "file")
 pos_at :: proc(file: ^Source_File, offset: int) -> Pos {
 	// When a directory's files are joined, lines count from the start of the file holding this.
 	line, col, from := 1, 1, 0
@@ -753,17 +752,7 @@ pos_at :: proc(file: ^Source_File, offset: int) -> Pos {
 // that was written.
 @(private = "file")
 query_source_offset :: proc(q: ^Sql_Query, offset: int) -> int {
-	source := q.body_offset + offset
-	for ph in q.placeholders {
-		if ph.sql_offset > offset do break
-		if ph.sql_offset + ph.length > offset {
-			source = ph.source
-			break
-		}
-		// Whatever the placeholder replaced, the text after it lines up from its end.
-		source = ph.source_end + (offset - ph.sql_offset - ph.length)
-	}
-	return source
+	return literal_source_byte(q.body_offset, q.placeholders, 0, offset)
 }
 
 // Where a column of a query's result is named: `items` in `... as items`, `id` in `u.id`, or else the item of the select list that gives it,

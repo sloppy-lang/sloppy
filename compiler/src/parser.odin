@@ -752,7 +752,12 @@ end_statement :: proc(p: ^Parser) {
 		return
 	}
 	if t.newline_before || t.kind == .RBrace || t.kind == .EOF || (p.arm_jump && t.kind == .Comma) do return
-	fail(p, t, fmt.tprintf("expected the end of this statement, but found %s", describe(t)), "Start a new line here, or put a `;` before it, if it's another statement.")
+	if p.i > 0 && p.tokens[p.i - 1].kind == .Literal_Block {
+		open := p.tokens[p.i - 1].pos
+		fail(p, t, fmt.tprintf("unexpected %s after the literal block starting at %d:%d", describe(t), open.line, open.col), "Comments aren't recognised inside a block. If a `}` closed it early, put the text on the next line and indent it.")
+	} else {
+		fail(p, t, fmt.tprintf("expected the end of this statement, but found %s", describe(t)), "Start a new line here, or put a `;` before it, if it's another statement.")
+	}
 	// Skip to where things probably make sense again: the next line, or the `}` this statement is in. A `{ }` on the way is skipped whole, so its `}`
 	// isn't taken for that one.
 	depth := 0
@@ -2706,10 +2711,11 @@ parse_fn_after_keyword :: proc(p: ^Parser, is_pub: bool, in_interface := false, 
 	if at(p, .LBrace) do d.body = parse_block(p)
 	d.returns_value = p.ast.returns_value
 	d.reads_types = p.ast.reads_types
+	d.has_query = len(p.ast.sql.queries) > queries
 	d.asks_kind = p.ast.asks_kind
 	if len(p.ast.value_loops) > 0 do d.value_loops = slice.clone(p.ast.value_loops[:])
 	// What a query becomes is worked out once, before checking, but a template's body is read again for each instance.
-	if d.reads_types && len(p.ast.sql.queries) > queries do fail(p, first, fmt.tprintf("`%s` reads types, with an `inline for` or a `match type`, so it can't have a query in it yet", d.name), "Put the query in a function of its own, and call that.")
+	if d.reads_types && d.has_query do fail(p, first, fmt.tprintf("`%s` reads types, with an `inline for` or a `match type`, so it can't have a query in it yet", d.name), "Put the query in a function of its own, and call that.")
 	if len(p.ast.previous_calls) > 0 do d.previous_calls = slice.clone(p.ast.previous_calls[:])
 	return d
 }
@@ -4318,7 +4324,6 @@ reparse_expr :: proc(file: ^Source_File, e: ^Expr) -> ^Expr {
 	return parse_expr(&p)
 }
 
-@(private = "file")
 starts_uppercase :: proc(name: string) -> bool {
 	name := strings.trim_left(name, "_$") // `$Wire`, the standard library's own, and a program's `__Wire` too
 	return len(name) > 0 && name[0] >= 'A' && name[0] <= 'Z'
@@ -4403,6 +4408,8 @@ parse_postfix :: proc(p: ^Parser, start: ^Expr) -> ^Expr {
 				}
 			}
 			e = new_expr(e.pos, name.end, Field_Expr{e, name.text, name.pos, name.end, t.kind == .Question_Dot, nil})
+		case .Literal_Block:
+			e = literal_call(p, e, nil, nil)
 		case .LParen:
 			if t.newline_before do return e
 			args := parse_args(p)
@@ -4477,6 +4484,9 @@ parse_postfix :: proc(p: ^Parser, start: ^Expr) -> ^Expr {
 					}
 					// `Page<Job>.empty()` is read on as `Page.empty()`, and checking says what to write.
 					if _, _, before_dot := try_type_args(p, .Dot); before_dot do continue
+				} else if args, names, block := try_type_args(p, .Literal_Block); block {
+					e = literal_call(p, e, args, names)
+					continue
 				}
 				return e
 			}
@@ -4730,7 +4740,6 @@ parse_trailing_block :: proc(p: ^Parser) -> ^Expr {
 }
 
 // The position of an offset inside a token, for errors in `${...}`, counting columns in characters as the lexer does.
-@(private = "file")
 position_of :: proc(t: Token, offset: int) -> Pos {
 	line, col := t.pos.line, t.pos.col
 	for i in 0 ..< min(offset - t.pos.offset, len(t.text)) {
@@ -5357,10 +5366,47 @@ multiline_indent :: proc(p: ^Parser, t: Token, body: string, quotes: string) -> 
 	return indent, true
 }
 
+@(private = "file")
+literal_call :: proc(p: ^Parser, callee: ^Expr, types: []^Type_Expr, names: []Type_Arg_Name) -> ^Expr {
+	t := next(p)
+	args := make([]Call_Arg, 1)
+	args[0] = Call_Arg{pos = t.pos, end = t.end, value = parse_string(p, t)}
+	return new_expr(callee.pos, t.end, Call{callee = callee, args = args, literal_block = true, type_args = types, type_arg_names = names})
+}
+
+// Spaces around a short block and the common margin of a long one frame the
+// text. Its relative indentation belongs to the language inside.
+literal_body :: proc(text: string) -> (body: string, start: int, indent: string) {
+	inner := text[1:max(1, len(text) - 1)]
+	left := strings.trim_left(inner, " \t\r")
+	start = 1 + len(inner) - len(left)
+	if !strings.has_prefix(left, "\n") do return strings.trim_right(left, " \t\r"), start, ""
+	start += 1
+	last := strings.last_index_byte(left, '\n')
+	if last == 0 do return "", start, ""
+	body = strings.trim_suffix(left[1:last], "\r")
+	lines := body
+	first := true
+	for line in strings.split_lines_iterator(&lines) {
+		rest := strings.trim_left(line, " \t")
+		if rest == "" do continue
+		prefix := line[:len(line) - len(rest)]
+		if first {
+			indent, first = prefix, false
+		} else {
+			n := 0
+			for n < min(len(prefix), len(indent)) && prefix[n] == indent[n] do n += 1
+			indent = indent[:n]
+		}
+	}
+	return
+}
+
 // Splits a string token into its text and the expressions in `${...}`, decoding escapes as it goes. A raw string has nothing to decode.
 @(private = "file")
 parse_string :: proc(p: ^Parser, t: Token) -> ^Expr {
 	raw := t.kind == .Raw_String
+	block := t.kind == .Literal_Block
 	quote := raw ? "`" : "\""
 	quotes := raw ? "```" : "\"\"\""
 	multiline := strings.has_prefix(t.text, quotes)
@@ -5388,9 +5434,19 @@ parse_string :: proc(p: ^Parser, t: Token) -> ^Expr {
 		}
 	}
 	body_offset := t.pos.offset + quote_size + first_break
+	if block {
+		start: int
+		body, start, indent = literal_body(t.text)
+		body_offset = t.pos.offset + start
+		multiline = strings.contains(t.text, "\n")
+	}
 
 	segments := make([dynamic]string)
 	parts := make([dynamic]^Expr)
+	// Ordinary bytes stay in step with the file until the next change. A
+	// hole starts a new piece whose byte zero follows its closing brace.
+	edits: [dynamic]Literal_Edit
+	if body_offset != t.pos.offset + 1 do append(&edits, Literal_Edit{0, 0, 0, t.pos.offset, body_offset})
 	// A segment is a slice of the token from `start` for as long as it's the same as what's written, which most are: only an escape, a line break's `\r`
 	// or a multi-line string's indentation make it differ, and from there it's built in `current`.
 	current: strings.Builder
@@ -5421,11 +5477,15 @@ parse_string :: proc(p: ^Parser, t: Token) -> ^Expr {
 				line := body[i:] if line_end < 0 else body[i:i + line_end]
 				switch {
 				case strings.has_prefix(line, indent):
-					if len(indent) > 0 do build(&current, &building, body[start:i])
+					if len(indent) > 0 {
+						build(&current, &building, body[start:i])
+						append(&edits, Literal_Edit{len(parts), strings.builder_len(current), 0, body_offset + i, body_offset + i + len(indent)})
+					}
 					i += len(indent)
 				case len(strings.trim_space(line)) == 0:
 					// A blank line can have less indentation than the rest.
 					if len(line) > 0 do build(&current, &building, body[start:i])
+					append(&edits, Literal_Edit{len(parts), strings.builder_len(current), 0, body_offset + i, body_offset + i + len(line)})
 					i += len(line)
 				case:
 					at := body_offset + i
@@ -5438,7 +5498,10 @@ parse_string :: proc(p: ^Parser, t: Token) -> ^Expr {
 		// A file's `\r\n` line endings become `\n` in the text.
 		if multiline && ch == '\r' && i + 1 < len(body) && body[i + 1] == '\n' {
 			build(&current, &building, body[start:i])
-			i += 1
+			append(&edits, Literal_Edit{len(parts), strings.builder_len(current), 1, body_offset + i, body_offset + i + 2})
+			strings.write_byte(&current, '\n')
+			at_line_start = true
+			i += 2
 			continue
 		}
 		if raw {
@@ -5447,9 +5510,10 @@ parse_string :: proc(p: ^Parser, t: Token) -> ^Expr {
 			i += 1
 			continue
 		}
-		if ch == '\\' && i + 1 < len(body) {
+		if !block && ch == '\\' && i + 1 < len(body) {
 			build(&current, &building, body[start:i])
 			if body[i + 1] == '$' {
+				append(&edits, Literal_Edit{len(parts), strings.builder_len(current), 1, body_offset + i, body_offset + i + 2})
 				strings.write_byte(&current, '$')
 				i += 2
 				continue
@@ -5461,7 +5525,9 @@ parse_string :: proc(p: ^Parser, t: Token) -> ^Expr {
 				at := body_offset + i
 				if bad_escapes <= 8 do report(p.file, position_of(t, at), at + size, problem, "The escapes are `\\n`, `\\t`, `\\r`, `\\e`, `\\0`, `\\\\`, `\\\"`, `\\$`, `\\x41` and `\\u{1F600}`.")
 			} else {
+				before := strings.builder_len(current)
 				strings.write_rune(&current, value)
+				append(&edits, Literal_Edit{len(parts), before, strings.builder_len(current) - before, body_offset + i, body_offset + i + size})
 			}
 			i += size
 			continue
@@ -5481,6 +5547,7 @@ parse_string :: proc(p: ^Parser, t: Token) -> ^Expr {
 			} else {
 				segment(&segments, &current, &building, body[start:i])
 				append(&parts, parse_expr(&sub))
+				append(&edits, Literal_Edit{len(parts), 0, 0, body_offset + i, body_offset + j})
 				if !at(&sub, .EOF) do fail(&sub, peek(&sub), "expected the end of this `${...}`")
 				p.height = max(p.height, sub.height)
 			}
@@ -5493,7 +5560,7 @@ parse_string :: proc(p: ^Parser, t: Token) -> ^Expr {
 		i += 1
 	}
 	segment(&segments, &current, &building, body[start:i])
-	return new_expr(t.pos, t.end, String_Lit{segments = segments[:], parts = parts[:]})
+	return new_expr(t.pos, t.end, String_Lit{segments = segments[:], parts = parts[:], edits = edits[:]})
 }
 
 // What the escape at the start of `text` means, and its length. A `string` is always valid UTF-8, so `\\x` stops where a byte stops being a character by itself.

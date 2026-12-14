@@ -9,6 +9,79 @@
   "repository": {
     "code": {
       "patterns": [
+        { "include": "#head" },
+        { "include": "#literal" },
+        { "include": "#ordinary" }
+      ]
+    },
+    "head": {
+      "comment": "The brace after `if x.ready` starts the body. Inside parentheses a block argument is possible again.",
+      "begin": "(?<![.\\w])(if|for|while|match)\\b(?![ \\t]*:)",
+      "beginCaptures": { "1": { "name": "keyword.control.sloppy" } },
+      "end": "(?=[{}]|=>)",
+      "patterns": [
+        {
+          "comment": "A pattern in `if let T.Box { value } = ...` can have its own braces.",
+          "begin": "(?<![.\\w])let\\b",
+          "beginCaptures": { "0": { "name": "keyword.other.sloppy" } },
+          "end": "(?==)",
+          "patterns": [{ "include": "#ordinary" }]
+        },
+        { "include": "#head-group" },
+        { "include": "#ordinary" }
+      ]
+    },
+    "head-group": {
+      "begin": "[\\[(]",
+      "beginCaptures": { "0": { "name": "punctuation.section.brackets.sloppy" } },
+      "end": "[\\])]",
+      "endCaptures": { "0": { "name": "punctuation.section.brackets.sloppy" } },
+      "patterns": [{ "include": "#head-group" }, { "include": "#code" }]
+    },
+    "literal": {
+      "patterns": [
+        {
+          "comment": "Capture the opening line's margin, re-tokenising the call itself as Sloppy. Only a closing brace at that margin or further left ends the block.",
+          "begin": "^([ \\t]*)((?!.*\\b(?:if|for|while|match)\\b)[^/\"`']*?(?<!\\.)\\.(?!(?:of|sql)\\b)[a-z]\\w*(?:<[\\w.,<>? |=]+>)?[ \\t]*)(\\{)([ \\t]*)$",
+          "beginCaptures": {
+            "2": { "patterns": [{ "include": "#ordinary" }] },
+            "3": { "name": "punctuation.definition.literal.begin.sloppy" },
+            "4": { "name": "meta.embedded.block.literal.sloppy" }
+          },
+          "end": "^(?!\\1[ \\t])([ \\t]*)(\\})",
+          "endCaptures": {
+            "1": { "name": "meta.embedded.block.literal.sloppy" },
+            "2": { "name": "punctuation.definition.literal.end.sloppy" }
+          },
+          "contentName": "meta.embedded.block.literal.sloppy",
+          "patterns": [{ "include": "#interpolation" }]
+        },
+        {
+          "begin": "((?<!\\.)\\.(?!(?:of|sql)\\b)[a-z]\\w*(?:<[\\w.,<>? |=]+>)?[ \\t]*)(\\{)(?=[ \\t]*\\S)",
+          "beginCaptures": {
+            "1": { "patterns": [{ "include": "#ordinary" }] },
+            "2": { "name": "punctuation.definition.literal.begin.sloppy" }
+          },
+          "end": "\\}|$",
+          "endCaptures": { "0": { "name": "punctuation.definition.literal.end.sloppy" } },
+          "contentName": "meta.embedded.block.literal.sloppy",
+          "patterns": [{ "include": "#short-literal" }]
+        }
+      ]
+    },
+    "short-literal": {
+      "patterns": [
+        { "include": "#interpolation" },
+        { "begin": "\\{", "end": "\\}|$", "patterns": [{ "include": "#short-literal" }] },
+        {
+          "begin": "([\"`]|(?<!\\p{L})')",
+          "end": "\\1|$",
+          "patterns": [{ "match": "\\\\[\"`'\\\\]" }, { "include": "#interpolation" }]
+        }
+      ]
+    },
+    "ordinary": {
+      "patterns": [
         { "include": "#comment" },
         { "include": "#sql-query" },
         { "include": "#string" },

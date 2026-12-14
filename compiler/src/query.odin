@@ -1489,11 +1489,11 @@ unknown_in :: proc(file: ^Source_File, from, to: int, word: string, index: ^Inde
 			unnamed := false
 			for span in index.unnamed do unnamed = unnamed || (span.file == file && t.pos.offset >= span.from && t.pos.offset < span.to)
 			if !unnamed do return t.pos.offset, true
-		case .String, .Sql_Block:
+		case .String, .Sql_Block, .Literal_Block:
 			// What's in `${...}` is code, whatever's around it.
 			i := 0
 			for i + 1 < len(t.text) {
-				if t.text[i] == '\\' {
+				if t.kind != .Literal_Block && t.text[i] == '\\' {
 					i += 2
 					continue
 				}

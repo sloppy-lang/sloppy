@@ -3,7 +3,7 @@
 //
 // Each file is `F path`, then one `class from to` per piece, in order. Spaces, comments and characters the lexer skips have no line.
 //   K keyword   I name     N number   C character   E unclosed character   O operator   P punctuation
-//   S a string's text   D `${` or its `}`   Q SQL   B a SQL block's braces
+//   S a string's text   D `${` or its `}`   Q SQL   B a SQL block's braces   L literal text   A a literal block's braces
 package dump_tokens
 
 import "core:fmt"
@@ -53,7 +53,7 @@ tokens :: proc(d: ^Dumper, text: string, at: int) {
 			piece(d, "N", from, to)
 		case .Char:
 			piece(d, "C", from, to)
-		case .String:
+		case .String, .Literal_Block:
 			string_token(d, t)
 		case .Raw_String:
 			piece(d, "S", from, to)
@@ -80,14 +80,21 @@ string_token :: proc(d: ^Dumper, t: sloppy.Token) {
 	if len(text) >= open * 2 && strings.has_suffix(text, open == 3 ? "\"\"\"" : "\"") do close = open
 	end := len(text) - close
 	literal := 0
+	class := "S"
+	if t.kind == .Literal_Block {
+		class, literal = "L", 1
+		piece(d, "A", start, start + 1)
+		end = len(text)
+		if strings.has_suffix(text, "}") do end -= 1
+	}
 	i := open
 	for i < end {
-		if text[i] == '\\' && i + 1 < end {
+		if t.kind == .String && text[i] == '\\' && i + 1 < end {
 			i += 2
 			continue
 		}
 		if text[i] == '$' && i + 1 < end && text[i + 1] == '{' {
-			piece(d, "S", start + literal, start + i)
+			piece(d, class, start + literal, start + i)
 			piece(d, "D", start + i, start + i + 2)
 			from := i + 2
 			j, shut := sloppy.skip_interpolation(text[:end], i)
@@ -99,7 +106,12 @@ string_token :: proc(d: ^Dumper, t: sloppy.Token) {
 		}
 		i += 1
 	}
-	piece(d, "S", start + literal, start + len(text))
+	if t.kind == .Literal_Block {
+		piece(d, class, start + literal, start + end)
+		piece(d, "A", start + end, start + len(text))
+	} else {
+		piece(d, class, start + literal, start + len(text))
+	}
 }
 
 // As `sql_block_end` walks one.

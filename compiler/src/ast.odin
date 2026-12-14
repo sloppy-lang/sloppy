@@ -206,7 +206,8 @@ Fn_Decl :: struct {
 	returns_value: bool, // it says `return x`, so what it returns depends on what's in it
 	previous_calls: []^Expr, // its `previous(...)` calls; a library's `with` makes `previous` the function this one replaced. See keep_last_of_each
 	asks_kind: bool, // it has a `match type` or a `variantsOf`, so it asks what a type is, and a variant it's handed is its union there
-	reads_types: bool, // it has an `inline for` or a `match type`, so it's a template: checked once as written, and again for each set of types it's called with. See comptime.odin
+	reads_types: bool, // a template: checked once as written, and again for each set of types it's called with. See comptime.odin
+	has_query: bool, // SQL lowering can't yet be replayed for a specialization
 	value_loops: []Value_Loop, // each `inline for` over a value and not a type's fields, in the order they're written
 	not_asked:   bool, // what a build would call for a `Value_Loop`, which didn't check: whatever's wrong is said at the loop itself
 	c_name:   string, // an `extern`'s name in C, if it has since been renamed here
@@ -813,6 +814,12 @@ String_Lit :: struct {
 	segments: []string, // with escapes decoded, and a multi-line string's indentation removed
 	parts:    []^Expr,
 	name:     ^Sql_Name, // what `Db.sql { unique users (email) }` was written as, for one that's that
+	edits:    []Literal_Edit, // only where the decoded bytes differ from the file
+}
+
+Literal_Edit :: struct {
+	piece, offset, length: int,
+	source, source_end: int,
 }
 
 Bool_Lit :: struct {
@@ -862,6 +869,7 @@ Call :: struct {
 	type_args: []^Type_Expr,
 	args:      []Call_Arg,
 	trailing:  ^Expr, // `Stack(gap: 8) { ... }`: a closure for the last parameter that's a function
+	literal_block: bool, // `html.fragment { ... }`, for a template parameter only
 	unchecked: bool, // a generated `T(raw)`, whose `where` has already been checked
 	asks:      bool, // `Age(n)` with `n` not known in a build: the rule is asked when it runs, and gives a `Result`
 	type_arg_names: []Type_Arg_Name, // beside `type_args`

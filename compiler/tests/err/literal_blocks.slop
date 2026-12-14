@@ -1,0 +1,9 @@
+import std/html { Html }
+
+fn script<T>(value: T): Html {
+  return html.fragment { <script>${value}</script> } // error: a `${...}` inside `<script>` would be read as code
+}
+
+fn main() {
+  print(script("hello").html) // related: `script<string>` is asked for here
+}
