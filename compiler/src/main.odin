@@ -881,23 +881,32 @@ compile :: proc(path, c_source: string, options: Options) -> string {
 
 	// A build for a debugger has its own runtime and libraries, without debugging information, so that stepping stays in what someone wrote.
 	cc_info := C_Compiler{cache, cc_words, sanitize_flags, options.symbols ? "-g0" : "-g"}
+	// A package maker (`run`) or a literal checker can use a cheaper
+	// runtime and Unicode library on a cold check. SQL's indexer can spend
+	// seconds in the runtime, so it gets the optimised one, as applications do.
+	mapper_build := program_limited && strings.contains(path, MAPPER_DIR) && !options.release && !options.symbols && !options.sanitize && !options.tsan
+	fast_mapper := mapper_build && (options.output == "" || strings.contains(path, LITERAL_DIR))
+	plain_mapper := fast_mapper
+	if plain_mapper {
+		for pkg in c.packages {
+			if len(pkg.ast.includes) > 0 || len(pkg.ast.links) > 0 || pkg.lib != nil && pkg.lib.c_name != "" do plain_mapper = false
+		}
+	}
 	write_once(fmt.aprintf("%s/sloppy.h", cache), RUNTIME_H)
-	// Only a program using SQL includes these, and so needs libpq or SQLite.
-	write_once(fmt.aprintf("%s/sloppy_pg.h", cache), RUNTIME_PG_H)
-	write_once(fmt.aprintf("%s/sloppy_sqlite.h", cache), RUNTIME_SQLITE_H)
-	write_once(fmt.aprintf("%s/sloppy_db.h", cache), RUNTIME_DB_H)
-	write_once(fmt.aprintf("%s/sl_decimal.h", cache), RUNTIME_DECIMAL_H) // only a program with a `Decimal` includes it
+	// A check alone needn't put SQL and decimal headers in the cache.
+	// With any C of the provider's own, even a transitive include can need them.
+	if !plain_mapper {
+		write_once(fmt.aprintf("%s/sloppy_pg.h", cache), RUNTIME_PG_H)
+		write_once(fmt.aprintf("%s/sloppy_sqlite.h", cache), RUNTIME_SQLITE_H)
+		write_once(fmt.aprintf("%s/sloppy_db.h", cache), RUNTIME_DB_H)
+	}
+	if !plain_mapper || program_uses_decimal() do write_once(fmt.aprintf("%s/sl_decimal.h", cache), RUNTIME_DECIMAL_H)
 	// The runtime's and `http`'s, and nothing a program includes.
 	write_once(fmt.aprintf("%s/sloppy_vector.h", cache), RUNTIME_VECTOR_H)
 	write_included_headers(cache)
 	runtime_src := fmt.aprintf("%s/sloppy.c", cache)
 	write_once(runtime_src, RUNTIME_C)
 	runtime_obj := fmt.aprintf("%s/sloppy.o", cache)
-	// A package maker (`run`) or a literal checker can use a cheaper
-	// runtime and Unicode library on a cold check. SQL's indexer can spend seconds in
-	// the runtime, so it still gets the optimised one, as applications do.
-	mapper_build := program_limited && strings.contains(path, MAPPER_DIR) && !options.release && !options.symbols && !options.sanitize && !options.tsan
-	fast_mapper := mapper_build && (options.output == "" || strings.contains(path, LITERAL_DIR))
 	if !options.release do runtime_obj = compile_once(cc_info, runtime_src, runtime_obj, {"-fwrapv", "-DSL_TRACE"}, fast_mapper)
 
 	// Headers and helpers are found next to the source. `link` adds a C file, a library, or `pkg:name` for pkg-config. A directory's
@@ -935,13 +944,7 @@ compile :: proc(path, c_source: string, options: Options) -> string {
 	// file is only positions; give a checker two files of code, not one.
 	// Leave the split alone for a provider with C of its own: a header
 	// may have static state that shouldn't be copied into a second file.
-	split_mapper := fast_mapper && files <= 2
-	if split_mapper {
-		for pkg in c.packages {
-			if pkg.lib == nil && (len(pkg.ast.includes) > 0 || len(pkg.ast.links) > 0) do split_mapper = false
-		}
-		if split_mapper do files += 1
-	}
+	if plain_mapper && files <= 2 do files += 1
 	thin := options.release && files > 1 && links_thin(cc, options)
 	if options.release && !thin do files = 1
 	if thin {
@@ -1132,7 +1135,7 @@ compile :: proc(path, c_source: string, options: Options) -> string {
 		// runs through the compiler again on each input edit. Keep its
 		// objects for small makers only, with the usual header checks.
 		keep: Keep_Parts = .All
-		if mapper_build do keep = split_mapper && options.output == "" && len(c_source) <= SPLIT_BYTES ? .Objects : .None
+		if mapper_build do keep = plain_mapper && options.output == "" && len(c_source) <= SPLIT_BYTES ? .Objects : .None
 		objects = compile_parts(command[:], link_args[:], c_source, split_stem, files, options.sanitize, thin, keep)
 	} else {
 		compile_queued(nil)

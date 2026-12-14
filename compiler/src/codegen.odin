@@ -13139,6 +13139,7 @@ program_uses_openssl_crypto :: proc() -> bool {return g.needs_openssl_crypto}
 program_uses_argon2 :: proc() -> bool {return g.needs_argon2}
 program_uses_atomic_or_temp :: proc() -> bool {return g.needs_atomic_or_temp}
 program_uses_unicode :: proc() -> bool {return g.needs_unicode}
+program_uses_decimal :: proc() -> bool {return g.uses_decimal}
 
 // What a call passes as a zstd level, as the program's C is made. Written out from 1 to 4, or left to the default, the encoder can be built without the match
 // finders for higher levels. Anything else builds them, except a function's own `level` passed on, as `http.zstd` passes its own to `zstd.compressor`: that one
