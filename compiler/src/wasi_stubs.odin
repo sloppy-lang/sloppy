@@ -15,7 +15,7 @@ Child_Run :: struct {
 @(private = "file")
 NO_PROCESSES :: "WebAssembly can't start other programs"
 
-run_child :: proc(command: []string, capture := false, timeout_seconds := 0) -> (run: Child_Run) {
+run_child :: proc(command: []string, capture := false, timeout_seconds := 0, stdin := "") -> (run: Child_Run) {
 	return Child_Run{cant_start = NO_PROCESSES}
 }
 

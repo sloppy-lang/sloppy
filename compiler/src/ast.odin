@@ -342,6 +342,7 @@ Const_Decl :: struct {
 	type:  ^Type_Expr,
 	value: ^Expr,
 	extern_const: ^Fn_Decl, // `const NAME: T` in an `extern` block: C's `NAME`, read where it's used and not kept
+	literal_facts: string, // the file a package was made from, if its first argument names one
 }
 
 Import_Name :: struct {

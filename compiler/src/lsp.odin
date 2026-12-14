@@ -58,6 +58,7 @@ Job_Kind :: enum {
 	Hover,
 	Completion,
 	Symbols,
+	Tokens,
 	Prepare_Rename,
 	Rename,
 	Format,
@@ -362,7 +363,8 @@ handle_message :: proc(body: string) {
 		} else if id != "" {
 			server.initialized = true
 			// Positions are always UTF-16, the one encoding the protocol requires every client to accept, so no `positionEncoding` is negotiated.
-			send(reply_text(id, `{"capabilities":{"textDocumentSync":{"openClose":true,"change":2,"save":{"includeText":false}},"definitionProvider":true,"referencesProvider":true,"hoverProvider":true,"completionProvider":{"triggerCharacters":["."]},"documentSymbolProvider":true,"documentFormattingProvider":true,"renameProvider":{"prepareProvider":true},"codeActionProvider":{"codeActionKinds":["quickfix"]}},"serverInfo":{"name":"sloppy"}}`))
+			legend, _ := json.marshal(TOKEN_KINDS)
+			send(reply_text(id, strings.concatenate({`{"capabilities":{"textDocumentSync":{"openClose":true,"change":2,"save":{"includeText":false}},"definitionProvider":true,"referencesProvider":true,"hoverProvider":true,"completionProvider":{"triggerCharacters":["."]},"documentSymbolProvider":true,"documentFormattingProvider":true,"renameProvider":{"prepareProvider":true},"codeActionProvider":{"codeActionKinds":["quickfix"]},"semanticTokensProvider":{"full":true,"legend":{"tokenTypes":`, string(legend), `,"tokenModifiers":[]}}},"serverInfo":{"name":"sloppy"}}`})))
 		}
 		return
 	}
@@ -392,6 +394,7 @@ handle_message :: proc(body: string) {
 	case "textDocument/hover": ask(.Hover, id, params)
 	case "textDocument/completion": ask(.Completion, id, params)
 	case "textDocument/documentSymbol": ask(.Symbols, id, params)
+	case "textDocument/semanticTokens/full": ask(.Tokens, id, params)
 	case "textDocument/prepareRename": ask(.Prepare_Rename, id, params)
 	case "textDocument/rename": ask(.Rename, id, params)
 	case "textDocument/formatting": ask(.Format, id, params)
@@ -1065,6 +1068,8 @@ answer_request :: proc(job: ^Job) -> string {
 	case .Symbols:
 		lines, _ = query_answer_lines("symbols", job.path)
 		result = symbols_result(lines, index)
+	case .Tokens:
+		result = literal_tokens_result(job.path, index)
 	case .Prepare_Rename:
 		lines, _ = query_answer_lines("prepare-rename", place)
 		result, refusal = prepare_rename_result(lines)
@@ -1077,6 +1082,55 @@ answer_request :: proc(job: ^Job) -> string {
 		result = code_action_result(job, index, offset)
 	}
 	return framed(refusal != "" ? error_text(job.id, LSP_REQUEST_FAILED, refusal) : reply_text(job.id, result))
+}
+
+// A provider can colour only bytes of a written piece. Collect before lowering
+// replaces the literal. Nested literals and generic instances can arrive out
+// of order, or more than once.
+@(private = "file")
+Highlight :: struct {start, end, kind: int}
+@(private = "file")
+highlight_path: string
+@(private = "file")
+highlights: [dynamic]Highlight
+
+@(private = "file")
+literal_tokens_result :: proc(path: string, index: ^Text) -> string {
+	if !strings.has_suffix(path, ".slop") do return `{"data":[]}`
+	highlight_path = whole_path(path)
+	receive_literal_tokens = proc(file: ^Source_File, expr: ^Expr, encoded: string) {
+		if path_key(file, expr.pos.offset) != highlight_path do return
+		tokens: [][4]int
+		if json.unmarshal(transmute([]u8)encoded, &tokens, .JSON) != nil do return
+		base := part_start(file, expr.pos.offset)
+		for token in tokens {
+			kind := token[3]
+			if kind < 0 || kind >= len(TOKEN_KINDS) do continue
+			start, end, ok := literal_range(expr, token[0], token[1], token[2])
+			if ok do append(&highlights, Highlight{start-base, end-base, kind})
+		}
+	}
+	checked_program_of(path)
+	slice.stable_sort_by(highlights[:], proc(a, b: Highlight) -> bool {return a.start < b.start})
+	// The wire counts UTF-16 units relative to the previous token's start.
+	// Count each gap once even on a long line with many tokens.
+	width :: proc(text: string) -> (n: int) {
+		for i in 0 ..< len(text) do if !is_continuation(text[i]) do n += units_of(text[i])
+		return
+	}
+	data := make([dynamic]int, 0, 5*len(highlights))
+	previous_line, previous_start, past := 0, 0, 0
+	for h in highlights {
+		if h.start < past || h.end > len(index.text) do continue
+		line, _ := slice.binary_search(index.lines, h.start)
+		if line == len(index.lines) || index.lines[line] != h.start do line -= 1
+		if h.end > line_end_of(index, line) do continue
+		from := line == previous_line ? previous_start : index.lines[line]
+		append(&data, line-previous_line, width(index.text[from:h.start]), width(index.text[h.start:h.end]), h.kind, 0)
+		previous_line, previous_start, past = line, h.start, h.end
+	}
+	encoded, _ := json.marshal(data[:])
+	return fmt.aprintf(`{{"data":%s}}`, string(encoded))
 }
 
 // `--machine` fields, before they're joined onto one line.

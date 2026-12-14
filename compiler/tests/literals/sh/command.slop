@@ -1,0 +1,149 @@
+// One program and its arguments. `sh.text { git branch --show-current }`
+// captures its output. With options, write `sh.run("cat", input: data)` or
+// `sh.run(sh.command { git status }, cwd: dir)`.
+import std/env
+import std/fs
+import std/io { stdout, stderr }
+import std/process
+
+pub opaque type Command = { invocation: Invocation }
+pub type Invocation = { written: string, args: List<string>, problem: string? }
+
+// Keep the checked arguments, evaluating the holes here and only once.
+pub fn command(cmd: Command): Command { return cmd }
+
+pub opaque type Value = { text: string }
+
+// This whole argument is a value, even when it starts with a dash.
+pub fn value(text: string): Value { return Value { text } }
+
+pub mutable type Builder = {
+  written: string,
+  args: MutList<string>,
+  var partial: string = "",
+  var options: bool = true,
+  var problem: string? = None,
+}
+
+pub fn begin(written: string): Builder { return Builder { written, args: MutList.empty<string>() } }
+
+pub fn literal(b: Builder, text: string): Builder {
+  if text == "--" && b.args.length > 0 { b.options = false }
+  b.args.push(text)
+  return b
+}
+
+fn Builder.argument(self, text: string) {
+  if self.options && text.startsWith("-") {
+    self.problem = "argument ${self.args.length} starts with `-`; put a literal `--` before it if supported, or pass it as `sh.value(...)`"
+  }
+  self.args.push(text)
+}
+
+pub fn one(b: Builder, prefix: string, text: string): Builder {
+  b.argument(text)
+  return b
+}
+
+pub fn many(b: Builder, prefix: string, items: List<string>): Builder {
+  for item in items { b.argument(item) }
+  return b
+}
+
+pub fn allowed(b: Builder, prefix: string, item: Value): Builder {
+  b.args.push(item.text)
+  return b
+}
+
+pub fn part(b: Builder, prefix: string, text: string): Builder {
+  b.partial = "${b.partial}${prefix}${text}"
+  return b
+}
+
+pub fn complete(b: Builder, suffix: string): Builder {
+  b.argument("${b.partial}${suffix}")
+  b.partial = ""
+  return b
+}
+
+pub fn finish(b: Builder): Invocation {
+  return Invocation { written: b.written, args: b.args.freeze(), problem: b.problem }
+}
+
+// The written command (without substituting hole values), with an exit code and
+// the last 4 KiB of stderr when the program ran and failed.
+pub type Failed = { command: string, message: string, code: int? = None, stderr: string = "" }
+
+pub fn Failed.toString(self): string {
+  let tail = if self.stderr.isEmpty() { "" } else { ": ${self.stderr}" }
+  return "`${self.command}`: ${self.message}${tail}"
+}
+
+fn searchPath(): string { return env.get("PATH") ?? "/bin:/usr/bin" }
+
+extern "unistd.h" checked {
+  const X_OK: cint
+  blocking fn access(path: string, mode: cint): cint
+}
+
+fn executable(path: string): bool { return fs.isFile(path) && access(path, X_OK) == 0 }
+
+// Check all the tools before starting work, without running any of them.
+pub fn need(programs: List<string>): Result<void, Failed> {
+  let path = searchPath()
+  let dirs = path.split(":")
+  let missing = MutList.empty<string>()
+  for name in programs {
+    if name.isEmpty() || name.contains("\0") { return Err(Failed { command: "sh.need", message: "invalid program name" }) }
+    let found = if name.contains("/") {
+      executable(name)
+    } else {
+      dirs.any(dir => executable(if dir.isEmpty() { name } else { "${dir}/${name}" }))
+    }
+    if !found { missing.push(name) }
+  }
+  if missing.length > 0 {
+    return Err(Failed { command: missing.freeze().join(", "), message: "missing or not executable (PATH=${path})" })
+  }
+  return Ok()
+}
+
+fn execute(cmd: Command, input: string?, cwd: string?): Result<process.Output, Failed> {
+  let call = cmd.invocation
+  let command = call.written
+  if let message = call.problem { return Err(Failed { command, message }) }
+  // process.run refuses NUL in every argv entry and cwd, before starting
+  // the child. Its stdin pipe accepts NUL and both output pipes are drained.
+  let done = process.run(call.args, input: input, cwd: cwd) else e {
+    let path = if !call.args[0].contains("/") && e.message.startsWith("can't run") { " (PATH=${searchPath()})" } else { "" }
+    return Err(Failed { command, message: "${e.message}${path}" })
+  }
+  if done.code != 0 {
+    var at = if done.stderr.length > 4096 { done.stderr.length - 4096 } else { 0 }
+    while at < done.stderr.length && done.stderr.byteAt(at) >= 128 && done.stderr.byteAt(at) < 192 { at += 1 }
+    return Err(Failed { command, message: "exited with ${done.code}", code: done.code, stderr: done.stderr.slice(at) })
+  }
+  return Ok(done)
+}
+
+pub fn run(cmd: Command, input: string? = None, cwd: string? = None): Result<void, Failed> {
+  let done = try execute(cmd, input, cwd)
+  stdout.write(done.stdout)
+  stderr.write(done.stderr)
+  return Ok()
+}
+
+pub fn text(cmd: Command, input: string? = None, cwd: string? = None): Result<string, Failed> {
+  return Ok((try execute(cmd, input, cwd)).stdout.trimEnd(ascii: true))
+}
+
+pub fn lines(cmd: Command, input: string? = None, cwd: string? = None): Result<List<string>, Failed> {
+  return Ok((try execute(cmd, input, cwd)).stdout.lines())
+}
+
+pub fn split0(cmd: Command, input: string? = None, cwd: string? = None): Result<List<string>, Failed> {
+  let s = (try execute(cmd, input, cwd)).stdout
+  if s.isEmpty() { return Ok([]) }
+  let fields = if s.endsWith("\0") { s.slice(0, to: s.length - 1) } else { s }
+  return Ok(fields.split("\0"))
+}

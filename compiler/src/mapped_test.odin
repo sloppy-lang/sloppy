@@ -66,14 +66,27 @@ a_made_package_is_made_again_when_a_file_it_read_changes :: proc(t: ^testing.T) 
 	code, output = run_made_project(dir)
 	testing.expectf(t, code == 0 && output == "goodbye one more\n", "after a file it looked for appeared, exit %d:\n%s", code, output)
 
-	// Unchanged, it's what's in the cache: one made package, whose list has each file once and the missing one as it is now.
+	// Editing the named input should replace the package, just as editing
+	// a transitive input does. Reverting it must restore the original result.
+	write_atomic(dir + "/first.txt", "extra.txt")
+	code, output = run_made_project(dir)
+	testing.expectf(t, code == 0 && output == "more one more\n", "named input changed, exit %d:\n%s", code, output)
+	write_atomic(dir + "/first.txt", "second.txt")
+	code, output = run_made_project(dir)
+	testing.expectf(t, code == 0 && output == "goodbye one more\n", "named input restored, exit %d:\n%s", code, output)
+
+	// Unchanged, it's what's in the cache: one made package, whose list has each file once after its header.
 	code, output = run_made_project(dir)
 	testing.expectf(t, code == 0 && output == "goodbye one more\n", "unchanged, exit %d:\n%s", code, output)
 	made, _ := os.read_all_directory_by_path(dir + "/.cache/sloppy/mapper", context.allocator)
 	testing.expectf(t, len(made) == 1, "one made package should be in the cache, and %d are", len(made))
 	if len(made) == 1 {
 		reads, _ := os.read_entire_file(fmt.tprintf("%s/reads", made[0].fullpath), context.allocator)
-		testing.expectf(t, strings.count(string(reads), "\n") == 3 && strings.contains(string(reads), "/second.txt\n") && strings.contains(string(reads), "/extra.txt\n"), "the list:\n%s", string(reads))
+		testing.expectf(t, strings.count(string(reads), "\n") == 4 && strings.contains(string(reads), "/second.txt\n") && strings.contains(string(reads), "/extra.txt\n"), "the list:\n%s", string(reads))
+		// An interrupted update left a different output beside this manifest.
+		write_atomic(fmt.tprintf("%s/made/made.slop", made[0].fullpath), "bad source")
+		code, output = run_made_project(dir)
+		testing.expectf(t, code == 0 && output == "goodbye one more\n", "damaged package, exit %d:\n%s", code, output)
 	}
 	_ = os.remove_all(dir)
 }
@@ -204,7 +217,7 @@ a_file_saved_while_its_package_is_made_makes_it_again :: proc(t: ^testing.T) {
 import std/fs
 
 pub fn make(path: string): Result<build.PackageSource, Error> {
-  // Not the file the call names, which is part of the key, so what was made the last time is looked at again.
+  // A file the call doesn't name, so the read list is all that tracks it.
   let said = (try fs.readText("input.txt")).trim()
   while !fs.exists("go") { sleep(Duration.millis(5)) }
   return Ok(build.PackageSource.of("pub fn said(): string { return \"${said}\" }\n"))

@@ -1,0 +1,76 @@
+import sh
+import std/env
+
+fn mark(log: MutList<string>, name: string): string {
+  log.push(name)
+  return name
+}
+
+test "argv is data, not syntax" {
+  let a = `one "two" $(pwd); * | $HOME`
+  let b = "three\nfour"
+  let files = [a, "", b]
+  let none: List<string> = []
+  let got = try sh.split0 {
+    printf '%s\0' ${a} ${none} ${a}...${b} 'a b' "" ${files}
+    pre${b}${a}post "${b} !" end
+  }
+  assert got == [a, "${a}...${b}", "a b", "", a, "", b, "pre${b}${a}post", "${b} !", "end"]
+  let trace = MutList.empty<string>()
+  let cmd = sh.command { printf '%s\0' ${mark(trace, "a")}${mark(trace, "b")} ${mark(trace, "c")} }
+  assert trace.freeze() == ["a", "b", "c"]
+  assert (try sh.split0(cmd)) == ["ab", "c"]
+  assert (try sh.split0(cmd)) == ["ab", "c"]
+}
+
+test "only an explicit value or a written separator permits options" {
+  let empty = ""
+  let flag = "-x"
+  let files = ["one", flag]
+  assert sh.run { true ${empty}-x }.isErr()
+  assert sh.run { true ${empty}${flag} }.isErr()
+  assert sh.run { true ${files} }.isErr()
+  assert sh.run { true --file=${flag} }.isErr()
+  assert sh.run { true ${sh.value("--")} ${flag} }.isErr()
+  assert sh.run { true ${flag} -- }.isErr()
+  assert (try sh.split0 { printf '%s\0' a${flag} ${sh.value(flag)} -- ${files} ${empty}-x }) == ["a-x", flag, "--", "one", flag, flag]
+  let nul = "foo\0bar"
+  assert sh.run { true -- ${nul} }.err().expect("NUL").message.contains("NUL")
+  assert sh.run { true ${sh.value(nul)} }.isErr()
+  assert sh.run { true -- ${[nul]} }.isErr()
+}
+
+test "stdin, cwd, and output boundaries" {
+  try sh.run { true }
+  try sh.run("true", input: "", cwd: "/")
+  assert (try sh.text(sh.command { pwd }, cwd: "/")) == "/"
+  assert (try sh.text("cat", input: "a\0b \n")) == "a\0b"
+  assert (try sh.lines("cat", input: "one \r\n\ntwo\n")) == ["one ", "", "two"]
+  assert (try sh.split0("cat", input: "a\nb\0\0c \0")) == ["a\nb", "", "c "]
+  assert (try sh.split0("cat", input: "\0")) == [""]
+  assert (try sh.split0("cat", input: "last")) == ["last"]
+  assert (try sh.split0 { true }).isEmpty()
+}
+
+test "missing tools and failed children" {
+  try sh.need(["cat", "printf"])
+  assert sh.need(["/", "sloppy.scoop"]).isErr()
+  let missing = sh.need(["cat", "sloppy-no-such-tool", "sloppy-absent"]).err().expect("missing")
+  assert missing.command == "sloppy-no-such-tool, sloppy-absent"
+  let start = sh.run { sloppy-no-such-tool }.err().expect("missing")
+  assert start.command == "sloppy-no-such-tool"
+  assert start.message.contains("PATH=${env.get("PATH") ?? "/bin:/usr/bin"}")
+  assert start.code.isNone()
+  let path = "/sloppy-no-file"
+  let failed = sh.run { cat ${path} }.err().expect("exit")
+  assert failed.code == Some(1)
+  assert failed.command == `cat ${path}`
+  assert failed.stderr.contains(path)
+  assert failed.toString().contains("exited with 1")
+  let other = path
+  assert sh.run("cat ${other}").err().expect("same plan").command == `cat ${other}`
+  let paths = [path.repeat(10), path].map(p => "${p}🎉")
+  let long = sh.run { cat ${paths[0].repeat(36)} ${paths[1]} }.err().expect("long stderr")
+  assert long.stderr.length <= 4096
+  assert long.stderr.contains(paths[1])
+}

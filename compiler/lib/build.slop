@@ -32,6 +32,81 @@ pub type PackageSource = { source: string }
 
 pub fn PackageSource.of(source: string): PackageSource { return PackageSource { source } } // the package this source is
 
+// Experimental. The type of a checked argument names its checker with a public
+// static `check(Literal): Result<Plan, Problems>`. Only text written in the
+// program is syntax. A computed string arrives as one hole between empty pieces.
+pub type Literal = {
+  pieces: List<string>,
+  holes: List<int>,
+  requested: int,
+  definitions: List<Definition>,
+  schema: int,
+  facts: string,
+}
+
+// A type reached from a hole, the requested result or the schema. References
+// are zero-based indices into `definitions`, including back references. An
+// absent result or schema is -1. `custom` means a representation of its own.
+pub type Definition = {
+  kind: string,
+  owner: string,
+  name: string,
+  arguments: List<int>,
+  variants: List<int>,
+  fields: List<LiteralField>,
+  custom: bool,
+  opaque: bool,
+}
+
+// A field's name in Sloppy, key on the wire and type in the definition table.
+pub type LiteralField = { name: string, key: string, ref: int }
+
+// A checked argument that runs only when asked, once per call to `render`.
+// It can be passed straight on to another Lazy parameter but can't be kept.
+pub opaque type Lazy<T> = { evaluate: mutable fn(): T }
+
+// Evaluate the holes in source order, then run the checked plan.
+pub fn Lazy.render(self): T { return self.evaluate() }
+
+// `begin(text)` makes a builder. Each step gives back that
+// builder's type, and `finish(builder)` gives the ordinary value held by the
+// opaque argument's single private field. Helpers are public in the checker package.
+// With `text: None`, `begin` gets the decoded pieces with each `${...}` as
+// written at the call site, for diagnostics. No hole value is substituted.
+pub type Plan = {
+  begin: string,
+  text: string?,
+  steps: List<Step>,
+  finish: string,
+  interpolate: bool = false,
+  pieces: List<string> = [],
+  tokens: List<LiteralToken> = [],
+}
+
+// A single-line range of decoded UTF-8 bytes within one written piece, end
+// exclusive. The editor knows keyword, type, property, parameter, string,
+// number, comment and operator. A token cannot include a Sloppy hole.
+pub type LiteralToken = { piece: int, start: int, end: int, kind: string }
+
+// Display each hole with a public helper(value): string. Keep the original
+// pieces, or give new constant text before, between and after the holes.
+pub fn Plan.interpolation(helpers: List<string>, pieces: List<string> = []): Plan {
+  let steps = MutList.empty<Step>()
+  for i in 0..helpers.length { steps.push(Step { helper: helpers[i], text: "", hole: i }) }
+  return Plan { begin: "", text: "", steps: steps.freeze(), finish: "", interpolate: true, pieces }
+}
+
+// `helper(builder, text, value)` for a zero-based hole, or `helper(builder, text)`
+// for -1. Every hole is used once. Values are evaluated in source order first.
+pub type Step = { helper: string, text: string, hole: int }
+
+// At least one reason the literal can't be used.
+pub type Problems = { items: List<LiteralProblem> }
+
+// A "piece" and a half-open range of decoded UTF-8 bytes, a "hole" by number,
+// or a "field" by definition number and Sloppy field name.
+pub type LiteralProblem = { kind: string, index: int, start: int = 0, end: int = 0, field: string = "", message: string }
+
 // Whether this is the program a build runs to check `where` rules, and not the program itself. It's for a rule about what's there when the program is
 // built, as a file's contents are, which the running program reads for itself and answers for with a `Result`: `if !build.inABuild() { return None }`
 // passes everything once the program runs, as `config.File` does. In the program itself it's always `false`.

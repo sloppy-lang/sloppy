@@ -2,6 +2,7 @@ package sloppy
 
 import "core:fmt"
 import "core:hash"
+import "core:hash/xxhash"
 import "core:os"
 import "core:path/filepath"
 import "core:slice"
@@ -16,8 +17,8 @@ import "core:time"
 // name is, and with `pub` another package's too, as `import api { shop }`.
 //
 // The call runs in a program of its own that the compiler writes, builds and runs with `--limited`, from the directory of the file it's
-// written in, so a path in it is from there. What it gave is kept in the cache as a package's one file, under a hash of the call, of what
-// made it and of each file the call names, and is loaded as any package is. So it's checked as source anyone wrote, and a mistake in it is
+// written in, so a path in it is from there. What it gave is kept in the cache as a package's one file, under a hash of the call, its
+// directory and what made it. A change to a file the call names replaces that file in the cache. A mistake in the generated source is
 // shown in the file that was made, which can be opened.
 //
 // A file the function reads that the call doesn't name, as a second document a first one points to, is told by the program as it runs:
@@ -108,7 +109,7 @@ mapped_space :: proc(pkg: ^Package, d: ^Const_Decl) -> (space: ^Package, is_spac
 	asked_in := path_at(pkg.file, d.pos.offset)
 	here := path_is_dir(asked_in) ? asked_in : filepath.dir(asked_in)
 	parts := make([dynamic]string, context.temp_allocator)
-	for arg in call.args {
+	for arg, i in call.args {
 		#partial switch v in arg.value.v {
 		case Int_Lit, Float_Lit, Bool_Lit:
 		case String_Lit:
@@ -116,6 +117,7 @@ mapped_space :: proc(pkg: ^Package, d: ^Const_Decl) -> (space: ^Package, is_spac
 			named, _ := filepath.join({here, v.segments[0]}, context.temp_allocator)
 			if path_exists(named) && !path_is_dir(named) {
 				note_input(.File, named)
+				if i == 0 do d.literal_facts, _ = absolute_path(named, context.allocator)
 				// By the name it's written with, so what's made is known by the same key wherever the program is.
 				if data, err := os.read_entire_file(named, context.temp_allocator); err == nil do append(&parts, v.segments[0], string(data))
 			}
@@ -136,6 +138,7 @@ mapped_space :: proc(pkg: ^Package, d: ^Const_Decl) -> (space: ^Package, is_spac
 
 	// What made it: the compiler, which has the libraries in it, and for a function of the project's own, the files of that package and of
 	// every package of a project's it imports, all the way down. A file the function reads is checked after, from what it said it read.
+	file_parts := len(parts)
 	append(&parts, program, "\x00", d.name)
 	root := ""
 	if maker.lib == nil && pkg.project != nil {
@@ -162,7 +165,11 @@ mapped_space :: proc(pkg: ^Package, d: ^Const_Decl) -> (space: ^Package, is_spac
 		return failed(pkg, d, "this compiler can't run the function that makes it", "A package made when a program is built needs a compiler that can run a program, or whatever runs this one to make it.")
 	}
 	if identity := compiler_identity(); identity != "" do append(&parts, identity)
-	key := hash.fnv64a(transmute([]u8)strings.concatenate(parts[:], context.temp_allocator))
+	// Named inputs still enter shared_key, checked with the read list.
+	owner, err := absolute_path(here == "" ? "." : here, context.temp_allocator)
+	if err != nil do return failed(pkg, d, "can't find the directory of the maker call")
+	append(&parts, "\x00", owner)
+	key := hash.fnv64a(transmute([]u8)strings.concatenate(parts[file_parts:], context.temp_allocator))
 	cache := cache_dir(context.temp_allocator)
 	if cache == "" do return failed(pkg, d, "there's nowhere to keep what it makes, as neither HOME nor XDG_CACHE_HOME is set", "Set XDG_CACHE_HOME to a directory for it.")
 	dir := fmt.aprintf("%s%s%x", filepath.dir(cache), MAPPER_DIR, key)
@@ -170,7 +177,9 @@ mapped_space :: proc(pkg: ^Package, d: ^Const_Decl) -> (space: ^Package, is_spac
 	made := fmt.aprintf("%s/%s/%s.slop", dir, d.name, d.name)
 	reads := fmt.tprintf("%s/reads", dir)
 	remade := false
-	if !path_exists(made) || !reads_unchanged(reads) {
+	// An interrupted writer can leave a different output beside the manifest.
+	header := fmt.tprintf("%x:%s\n", shared_key, read_state(made))
+	if !path_exists(made) || !reads_unchanged(reads, header) {
 		if err := make_directories(fmt.tprintf("%s/%s", dir, d.name)); err != nil do return failed(pkg, d, fmt.tprintf("can't make `%s`", dir))
 		write_atomic(fmt.tprintf("%s/make.slop", dir), program)
 		self, self_err := os.get_executable_path(context.temp_allocator)
@@ -208,7 +217,7 @@ mapped_space :: proc(pkg: ^Package, d: ^Const_Decl) -> (space: ^Package, is_spac
 		// What it made first, so that one without its list is made again.
 		write_atomic(made, string(run.stdout))
 		manifest, untracked := reads_as_they_are(told)
-		write_atomic(reads, manifest)
+		write_atomic(reads, fmt.tprintf("%x:%x\n", shared_key, hash.fnv64a(run.stdout)), manifest)
 		_ = os.remove(told)
 		say_untracked(pkg, d, fmt.tprintf("%s.%s", qualifier.name, callee.name), untracked)
 		remade = true
@@ -226,7 +235,6 @@ mapped_space :: proc(pkg: ^Package, d: ^Const_Decl) -> (space: ^Package, is_spac
 }
 
 // The directories of `from` and of each package of a project's that it imports, all the way down, sorted. A library's are in the compiler.
-@(private = "file")
 source_packages_from :: proc(from: ^Package) -> []string {
 	seen := make(map[^Package]bool, context.temp_allocator)
 	dirs := make([dynamic]string, context.temp_allocator)
@@ -349,11 +357,14 @@ say_untracked :: proc(pkg: ^Package, d: ^Const_Decl, maker, why: string) {
 }
 
 // Whether every path in the list is as it was. A list that isn't there is a package made before there were lists, or one not finished.
-@(private = "file")
-reads_unchanged :: proc(reads: string) -> bool {
+reads_unchanged :: proc(reads: string, header := "") -> bool {
 	data, err := os.read_entire_file(reads, context.temp_allocator)
-	if err != nil do return false
-	text := string(data)
+	if err != nil || !strings.has_prefix(string(data), header) do return false
+	return validate_manifest(string(data[len(header):]))
+}
+
+validate_manifest :: proc(manifest: string) -> bool {
+	text := manifest
 	for line in strings.split_lines_iterator(&text) {
 		tab := strings.index_byte(line, '\t')
 		if tab < 0 do return false
@@ -361,6 +372,21 @@ reads_unchanged :: proc(reads: string) -> bool {
 		if line[:tab] == UNSTABLE || read_state(line[tab + 1:]) != line[:tab] do return false
 	}
 	return true
+}
+
+// XXH3 requires a non-nil input even for the empty file.
+mapper_hash :: proc(data: []u8) -> u64 {
+	return len(data) == 0 ? 0x2d06800538d394c2 : xxhash.XXH3_64(data)
+}
+
+// A batch changes the checker's input, not its program.
+build_checker :: proc(self, source, runner: string) -> (run: Child_Run) {
+	if path_exists(runner) do return
+	_ = make_directories(filepath.dir(runner))
+	tmp := private_name(runner)
+	run = run_child({self, "build", "--limited", "-o", tmp, source}, capture = true)
+	if run.code == 0 && run.cant_start == "" do publish(tmp, runner)
+	return
 }
 
 // The package that's in `dir`, as the one file `NAME/NAME.slop`.
@@ -379,6 +405,7 @@ mapped_load :: proc(pkg: ^Package, d: ^Const_Decl, dir: string) -> (^Package, bo
 	c.pkg, c.file = pkg, pkg.file
 	// Its file is in the cache, where nobody wrote it, so each error in it points back to the `let` too: those said while loading it, and those to come.
 	if loaded != nil && loaded.file != nil && loaded.file.made_by.label == "" {
+		loaded.literal_facts = d.literal_facts
 		loaded.file.made_by = Related{d.pos, d.value.end, fmt.aprintf("`%s` was made by this when the program was built", d.name), pkg.file}
 		for &said in loaded.file.diagnostics do append(&said.related, loaded.file.made_by)
 	}

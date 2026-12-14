@@ -1,0 +1,31 @@
+import std/build
+import std/html { Html }
+
+type Row = { name: string, url: string, price: int, badge: Html? }
+
+fn original(row: Row): Html {
+  return html.fragment { <li><a href="${row.url}">${row.name}</a> ${row.price}${row.badge}</li> }
+}
+
+fn checkedRow(row: Row): Html {
+  return html.checked { <li><a href="${row.url}">${row.name}</a> ${row.price}${row.badge}</li> }
+}
+
+fn originalPage(rows: List<Row>): Html {
+  return html.fragment { <main><ul>${rows.map(original)}</ul></main> }
+}
+
+fn checkedPage(rows: List<Row>): Html {
+  return html.checked { <main><ul>${rows.map(checkedRow)}</ul></main> }
+}
+
+test "render a page" {
+  let rows = [
+    Row { name: "A & B", url: "/one", price: 1, badge: Some(html.raw("<b>new</b>")) },
+    Row { name: "<tea>", url: "javascript:x", price: 2, badge: None },
+    Row { name: "Coffee", url: "https://shop.test/?a=1&b=2", price: 3, badge: None },
+  ]
+  assert originalPage(rows) == checkedPage(rows)
+  bench(label: "compiler") { originalPage(rows) }
+  bench(label: "library") { checkedPage(rows) }
+}

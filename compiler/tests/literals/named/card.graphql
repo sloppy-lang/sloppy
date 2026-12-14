@@ -1,0 +1,1 @@
+query Card($v1: ID!) { product(id: $v1) { title: name price { amount currency } tags } }

@@ -1,0 +1,202 @@
+// Experimental library counterpart of HtmlTemplate, alongside html.fragment
+// for programs that also import std/build.
+import std/build { Definition, Literal, LiteralProblem, LiteralToken, Plan, Problems }
+
+// An experimental fragment checked by the HTML library. A component takes
+// `build.Lazy<html.Fragment>` to render its body zero or more times.
+pub opaque type Fragment = { markup: string }
+
+// Render a checked fragment once. With `import std/build`, this takes the
+// same markup as `html.fragment`, checked by a separate build program.
+pub fn checked(body: build.Lazy<Fragment>): Html { return raw(body.render().markup) }
+
+// Show a value as text and escape it for a checked fragment.
+pub fn showText<T>(value: T): string { return escape("${value}") }
+// Show and escape a link, replacing a disallowed scheme with `about:invalid`.
+pub fn showLink<T>(value: T): string { return $htmlUrl("${value}") }
+// The markup of a piece, already escaped.
+pub fn showHtml(value: Html): string { return $htmlText(value) }
+// The markup of an optional piece, or empty text when absent.
+pub fn showMaybe(value: Html?): string { return $htmlMaybe(value) }
+// The pieces' markup in order, with nothing between them.
+pub fn showAll(value: List<Html>): string { return $htmlAll(value) }
+
+type Place = | Text | TagName | InTag | Attribute | AfterName | BeforeValue | Quoted | Bare | Comment | Raw
+
+fn markupType(d: Definition): bool { return d.owner == "std/html" && d.name == "Html" }
+
+fn numberType(d: Definition): bool {
+  if d.kind != "Scalar" { return false }
+  return match d.name {
+    "int" | "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" | "float" | "f32" | "Decimal" => true
+    _ => false
+  }
+}
+
+fn displayAt(x: Literal, n: int, place: Place, tag: string, attr: string, settled: bool, begun: bool): Result<string, string> {
+  let d = x.definitions[x.holes[n]]
+  if markupType(d) { return Ok("showHtml") }
+  if d.kind == "Optional" || d.kind == "List" {
+    let item = x.definitions[d.arguments[0]]
+    if markupType(item) { return Ok(if d.kind == "List" { "showAll" } else { "showMaybe" }) }
+    if d.kind == "Optional" { return Err("this is `${item.name}?`, so it might be empty") }
+    let name = if item.kind == "Optional" { "${x.definitions[item.arguments[0]].name}?" } else { item.name }
+    return Err("this is `List<${name}>`, which would show as a list, brackets and all")
+  }
+  if d.owner == "prelude" && d.name == "Result" {
+    return Err("this is `Result<${x.definitions[d.arguments[0]].name}>`, so it might have failed")
+  }
+  match place {
+    .Text | .Comment => {}
+    .Raw => {
+      let what = if tag == "script" { "code" } else { "CSS" }
+      return Err("a `\${...}` inside `<${tag}>` would be read as ${what}")
+    }
+    .TagName => { return Err("a `\${...}` can't be a tag's name") }
+    .InTag | .Attribute | .AfterName => { return Err("a `\${...}` can't be an attribute or its name") }
+    .BeforeValue | .Bare => { return Err("a `\${...}` that's an attribute's value needs quotes around it") }
+    .Quoted => {
+      if attr.startsWith("on") || attr.startsWith("hx-on") { return Err("`${attr}` holds code") }
+      if attr == "srcdoc" { return Err("`srcdoc` holds a page of its own") }
+      if attr == "style" && !numberType(d) {
+        return Err("`style` holds CSS, and a `${d.name}` there could be any of it, so only a number goes in")
+      }
+      if isUrlAttribute(attr) && !settled {
+        if begun { return Err("the link in `${attr}` has started before this `\${...}`") }
+        return Ok("showLink")
+      }
+    }
+  }
+  return Ok("showText")
+}
+
+// Read only the written pieces. A hole can never supply syntax to the scanner.
+pub fn Fragment.check(x: Literal): Result<Plan, Problems> {
+  let helpers = MutList.empty<string>()
+  let tokens = MutList.empty<LiteralToken>()
+  var place = Place.Text
+  var tag = ""
+  var attr = ""
+  var prefix = ""
+  var closing = false
+  var quote = 0
+  var settled = false
+  var begun = false
+  var openPiece = 0
+  var openByte = 0
+  for n in 0..x.pieces.length {
+    let s = x.pieces[n]
+    var start = 0
+    var i = 0
+    while i < s.length {
+      let b = s.byteAt(i)
+      let space = isWhite(b)
+      var ended = false
+      match place {
+        .Text => {
+          if b == 0x3C {
+            let next = if i + 1 < s.length { s.byteAt(i + 1) } else { -1 }
+            openPiece = n
+            openByte = i
+            if has(s, i, "<!--") {
+              place = .Comment
+              i += 3
+            } else if next == -1 || next == 0x2F || next == 0x21 || next == 0x3F || isLetter(next) {
+              closing = next == 0x2F
+              if closing { i += 1 }
+              start = i + 1
+              place = .TagName
+            }
+          }
+        }
+        .TagName => {
+          if space || b == 0x2F || b == 0x3E {
+            tag = lowered("${prefix}${s.slice(start, to: i)}")
+            if i > start { tokens.push(LiteralToken { piece: n, start, end: i, kind: "type" }) }
+            prefix = ""
+            place = .InTag
+            ended = b == 0x3E
+          }
+        }
+        .InTag | .AfterName => {
+          if b == 0x3E { ended = true }
+          else if b == 0x3D && place == .AfterName { place = .BeforeValue }
+          else if !space && b != 0x2F {
+            place = .Attribute
+            start = i
+          }
+        }
+        .Attribute => {
+          if space || b == 0x2F || b == 0x3D || b == 0x3E {
+            attr = lowered("${prefix}${s.slice(start, to: i)}")
+            if i > start { tokens.push(LiteralToken { piece: n, start, end: i, kind: "property" }) }
+            prefix = ""
+            place = if space { Place.AfterName } else if b == 0x3D { Place.BeforeValue } else { Place.InTag }
+            ended = b == 0x3E
+          }
+        }
+        .BeforeValue => {
+          if b == 0x22 || b == 0x27 {
+            place = .Quoted
+            quote = b
+            settled = false
+            begun = false
+          } else if b == 0x3E { ended = true }
+          else if !space { place = .Bare }
+        }
+        .Quoted => {
+          if b == quote { place = .InTag }
+          else if b == 0x2C && attr == "srcset" {
+            settled = false
+            begun = false
+          } else if b == 0x2F || b == 0x3F || b == 0x23 || b == 0x3A { settled = true }
+          else if !space { begun = true }
+        }
+        .Bare => {
+          if space { place = .InTag }
+          ended = b == 0x3E
+        }
+        .Comment => {
+          if has(s, i, "-->") {
+            place = .Text
+            i += 2
+          }
+        }
+        .Raw => {
+          let after = i + 2 + tag.length
+          if has(s, i, "</") && hasFolded(s, i + 2, tag) && after < s.length
+              && (isWhite(s.byteAt(after)) || s.byteAt(after) == 0x3E || s.byteAt(after) == 0x2F) {
+            place = .TagName
+            closing = true
+            i += 1
+            start = i + 1
+          }
+        }
+      }
+      if ended {
+        place = if !closing && (tag == "script" || tag == "style") { Place.Raw } else { Place.Text }
+      }
+      i += 1
+    }
+    if n < x.holes.length {
+      match displayAt(x, n, place, tag, attr, settled, begun) {
+        Ok(helper) => helpers.push(helper)
+        Err(message) => { return Err(Problems { items: [LiteralProblem { kind: "hole", index: n, message }] }) }
+      }
+      if place == .BeforeValue { place = .Bare }
+      if place == .Quoted { begun = true }
+      if place == .TagName || place == .Attribute { prefix = "${prefix}${s.slice(start)}" }
+    }
+  }
+  if place != .Text {
+    let what = match place {
+      .Comment => "a comment"
+      .Raw => "`<${tag}>`"
+      _ => "a tag"
+    }
+    return Err(Problems { items: [LiteralProblem {
+      kind: "piece", index: openPiece, start: openByte, end: openByte + 1, message: "this HTML ends inside ${what}",
+    }] })
+  }
+  return Ok(Plan.interpolation(helpers.freeze()) with { tokens: tokens.freeze() })
+}

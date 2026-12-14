@@ -1,0 +1,129 @@
+import std/build { Definition, Literal, LiteralField, LiteralProblem, LiteralToken, Plan, Problems }
+import std/json
+
+fn problem(token: Token, message: string): Problems {
+  if token.hole {
+    return Problems { items: [LiteralProblem { kind: "hole", index: token.piece, message }] }
+  }
+  return Problems { items: [LiteralProblem {
+    kind: "piece", index: token.piece, start: token.start, end: token.start + token.text.length, message,
+  }] }
+}
+
+fn Tokens.wrong(self, message: string): Problems {
+  let token = self.peek()
+  if token.text == "" && self.at > 0 { return problem(self.items[self.at - 1], message) }
+  return problem(token, message)
+}
+
+fn fieldProblem(index: int, field: LiteralField, message: string): Problems {
+  return Problems { items: [LiteralProblem { kind: "field", index, field: field.name, message }] }
+}
+
+fn field(d: Definition, key: string): LiteralField? {
+  for f in d.fields { if f.key == key { return f } }
+  return None
+}
+
+// The schema and the program share one definition table. An ID must be
+// exactly the schema's ID; a result record instead matches by selected keys.
+fn Tokens.selection(self, x: Literal, source: int, result: int): Result<void, Problems> {
+  let object = x.definitions[source]
+  let data = x.definitions[result]
+  if data.kind != "Record" || data.custom || data.opaque {
+    return Err(self.wrong("${data.name} must be an ordinary record for ${object.name}"))
+  }
+  if !self.take("{") { return Err(self.wrong("expected a selection of ${object.name}")) }
+  var keys: List<string> = []
+  while !self.take("}") {
+    let key = self.peek()
+    if !key.name { return Err(self.wrong("expected a field of ${object.name}")) }
+    self.at += 1
+    var name = key
+    if self.take(":") {
+      name = self.peek()
+      if !name.name { return Err(self.wrong("expected a field after the alias")) }
+      self.at += 1
+    }
+    let f = field(object, name.text) else { return Err(problem(name, "${object.name} has no field ${name.text}")) }
+    let got = field(data, key.text) else { return Err(problem(key, "${data.name} needs a field for ${key.text}")) }
+    if keys.contains(key.text) { return Err(problem(key, "duplicate selection ${key.text}")) }
+    keys = keys.add(key.text)
+    var want = f.ref
+    let spec = x.definitions[want]
+    if spec.name == "Field" {
+      let arg = x.definitions[spec.arguments[0]].fields[0]
+      if !self.take("(") || !self.take(arg.name) || !self.take(":") {
+        return Err(self.wrong("${name.text} needs ${arg.name}: ID!"))
+      }
+      let value = self.peek()
+      if !value.hole || x.holes[value.piece] != arg.ref {
+        return Err(self.wrong("${name.text}(${arg.name}:) needs this schema's ID!"))
+      }
+      self.at += 1
+      if !self.take(")") { return Err(self.wrong("expected ) after the argument")) }
+      want = spec.arguments[1]
+    }
+    var have = got.ref
+    let label = "${data.name}.${got.name}"
+    while true {
+      let w = x.definitions[want]
+      let h = x.definitions[have]
+      if w.kind == "Record" && h.kind == "Record" {
+        if h.custom || h.opaque { return Err(fieldProblem(result, got, "${label} needs an ordinary record without a custom representation")) }
+        break
+      }
+      if w.kind != h.kind || w.kind != "Optional" && w.kind != "List" {
+        if want == have { break }
+        let expected = if w.kind == "Optional" { "an optional" } else { w.name }
+        return Err(fieldProblem(result, got, "${label} needs ${expected}, found ${h.name}"))
+      }
+      want = w.arguments[0]
+      have = h.arguments[0]
+    }
+    if x.definitions[want].kind == "Record" { try self.selection(x, want, have) }
+  }
+  for f in data.fields {
+    if !keys.contains(f.key) { return Err(fieldProblem(result, f, "${data.name}.${f.name} isn't selected")) }
+  }
+  if keys.isEmpty() { return Err(self.wrong("empty selection")) }
+  return Ok()
+}
+
+pub fn Query.check(x: Literal): Result<Plan, Problems> {
+  let s = tokens(x.pieces)
+  if !s.take("query") { return Err(s.wrong("expected a query written here")) }
+  let schema = x.definitions[x.schema]
+  if schema.name != "Schema" || schema.fields.length != 1 || schema.fields[0].name != "query" {
+    return Err(s.wrong("give Client the Schema made by graphql.schema"))
+  }
+  try s.selection(x, schema.fields[0].ref, x.requested)
+  if s.peek().text != "" { return Err(s.wrong("expected the end of the query")) }
+  let params = MutList.empty<string>()
+  let prefix = s.items[0].start + "query".length
+  let body = MutList.empty<string>()
+  body.push(x.pieces[0].slice(prefix))
+  for i, _ in x.holes {
+    let key = "v${i + 1}"
+    params.push("$${key}: ID!")
+    body.push("$${key}${x.pieces[i + 1]}")
+  }
+  let args = if params.isEmpty() { "" } else { "(${params.join(", ")})" }
+  // Encode the constant operation once. At runtime only the variables go
+  // through the JSON encoder, one complete JSON value per hole.
+  let operation = json.encode("query${args}${body.join("")}")
+  let pieces = MutList.empty<string>()
+  var before = "{\"query\":${operation},\"variables\":{"
+  for i, _ in x.holes {
+    pieces.push("${before}\"v${i + 1}\":")
+    before = ","
+  }
+  pieces.push(if x.holes.isEmpty() { "${before}}}" } else { "}}" })
+  let highlights = MutList.empty<LiteralToken>()
+  for i, token in s.items {
+    if !token.name { continue }
+    let kind = if i == 0 { "keyword" } else if s.items[i - 1].text == "(" { "parameter" } else { "property" }
+    highlights.push(LiteralToken { piece: token.piece, start: token.start, end: token.start + token.text.length, kind })
+  }
+  return Ok(Plan.interpolation(x.holes.map(_ => "variable"), pieces: pieces.freeze()) with { tokens: highlights.freeze() })
+}

@@ -52,6 +52,7 @@ Package :: struct {
 	sql_deferred: map[string]^Deferred_Set, // by a query's function: a `set ${...}` whose change is only known once it's checked. See `lower_deferred`
 	// `let shop = openapi.client("shop.json")`: a top-level name that's a package a function made when the program was built. See mapped.odin.
 	spaces:     map[string]^Package,
+	literal_facts: string, // a made package's first file argument, for a checker using its schema type
 	pub_spaces: map[string]bool, // those said `pub`, which another package can import by name
 	sql_names:  ^Package, // what its `import std/sql` names, for its engine: see `sql_package`
 }

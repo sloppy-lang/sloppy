@@ -298,8 +298,8 @@ read_what_is_there :: proc(poll: ^posix.pollfd, into: ^[dynamic]u8) {
 
 // Starts a command in its own process group with a guard in it, with every signal blocked throughout. A pid below 0 means it couldn't be started.
 @(private = "file")
-start_group :: proc(argv: [^]cstring, out, err, status, keep: posix.FD, foreground: bool) -> (pid, guard: posix.pid_t) {
-	s := Starting{argv = argv, kind = .Command, parent = posix.getpid(), input = -1, out = out, err = err, status = status, keep = keep, foreground = foreground}
+start_group :: proc(argv: [^]cstring, out, err, status, keep: posix.FD, foreground: bool, input: posix.FD = -1) -> (pid, guard: posix.pid_t) {
+	s := Starting{argv = argv, kind = .Command, parent = posix.getpid(), input = input, out = out, err = err, status = status, keep = keep, foreground = foreground}
 	pid = start_process(&s)
 	if pid < 0 do return
 	posix.setpgid(pid, pid) // on both sides, so it holds before anything here depends on it
@@ -310,13 +310,18 @@ start_group :: proc(argv: [^]cstring, out, err, status, keep: posix.FD, foregrou
 // Runs a command to its end, with the protections described at the top of this file. `capture` keeps its output instead of passing it through, and the time
 // limit is in seconds. On the time limit or a signal, it's told to stop, then killed if it's not gone within `STOP_GRACE_SECONDS`, or at once on a second
 // signal. Anything it left in its group goes when it does.
-run_child :: proc(command: []string, capture := false, timeout_seconds := 0) -> (run: Child_Run) {
-	return run_children({command}, capture, timeout_seconds)[0]
+run_child :: proc(command: []string, capture := false, timeout_seconds := 0, stdin := "") -> (run: Child_Run) {
+	if stdin == "" do return run_children({command}, capture, timeout_seconds)[0]
+	file, err := os.open(stdin)
+	if err != nil do return Child_Run{cant_start = os.error_string(err)}
+	defer os.close(file)
+	return run_children({command}, capture, timeout_seconds, input = posix.FD(os.fd(file)))[0]
 }
 
 // Runs several commands at once, each as `run_child` would, in one process group with one guard, so a signal or the time limit stops them all. With
 // `at_most`, at most that many run at a time, and the next starts as one ends.
-run_children :: proc(commands: [][]string, capture := false, timeout_seconds := 0, at_most := 0, on_stdout: proc(data: []u8) = nil) -> []Child_Run {
+run_children :: proc(commands: [][]string, capture := false, timeout_seconds := 0, at_most := 0, on_stdout: proc(data: []u8) = nil, input: posix.FD = -1) -> []Child_Run {
+	assert(input < 0 || len(commands) == 1)
 	prepare_for_children()
 	runs := make([]Child_Run, len(commands))
 	Running :: struct {
@@ -353,7 +358,7 @@ run_children :: proc(commands: [][]string, capture := false, timeout_seconds := 
 			}
 			posix.sigprocmask(.SETMASK, &all, &previous)
 			if group < 0 {
-				r.pid, guard = start_group(raw_data(argv), r.out[1], r.err[1], status[1], -1, false)
+				r.pid, guard = start_group(raw_data(argv), r.out[1], r.err[1], status[1], -1, false, input)
 				group = r.pid
 				stopping = false
 				timed_out = false

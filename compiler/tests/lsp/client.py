@@ -1243,6 +1243,70 @@ def case_sql_hover_says_what_runs():
     equal(client.stop(), 0, "the exit code")
 
 
+def case_literal_tokens():
+    directory = fresh("literal_tokens")
+    write(directory + "/sloppy.scoop", 'source: "."\n')
+    write(directory + "/a.slop", 'import std/html\nimport std/build\nfn other(): html.Html { return html.checked { <br> } }\n')
+    path = directory + "/main.slop"
+    client = Client(initialize=False)
+    provider = client.result("initialize", {"capabilities": {}})["capabilities"]["semanticTokensProvider"]
+    kinds = provider["legend"]["tokenTypes"]
+    client.notify("initialized", {})
+
+    def tokens(path, text):
+        data = client.result("textDocument/semanticTokens/full", {"textDocument": {"uri": uri(path)}})["data"]
+        line = col = 0
+        found = []
+        for i in range(0, len(data), 5):
+            dl, dc, length, kind, modifiers = data[i:i + 5]
+            line += dl
+            col = dc if dl else col + dc
+            value = text_in(text, {"start": {"line": line, "character": col}, "end": {"line": line, "character": col + length}})
+            found.append((value, kinds[kind]))
+        return found
+
+    text = r'''import std/html
+import std/build
+fn main() {
+  let who = "Sloppy"
+  print(html.checked {
+    🎉 <b title="${who}">${who}</b>
+  }.html)
+  print(html.checked("<\u{69}>${who}</i>").html)
+}
+'''
+    client.open(path, text)
+    expected = [("b", "type"), ("title", "property"), ("b", "type"), (r"\u{69}", "type"), ("i", "type")]
+    equal(tokens(path, text), expected, "UTF-16, dedenting, holes, an escape and only this file")
+    moved = "\n" + text.replace(r"\u{69}", "i")
+    client.change(path, 2, moved)
+    expected[3] = ("i", "type")
+    equal(tokens(path, moved), expected, "the same answer maps to an unsaved spelling")
+    client.change(path, 3, "fn main() {}\n")
+    equal(tokens(path, "fn main() {}\n"), [], "clear old tokens")
+    app = fresh("query_tokens")
+    shutil.copytree(os.path.join(os.path.dirname(__file__), "../literals"), app, dirs_exist_ok=True)
+    path = app + "/main.slop"
+    text = client.open(path)
+    equal(tokens(path, text), [("query", "keyword"), ("product", "property"), ("id", "parameter"),
+                              ("title", "property"), ("name", "property"), ("price", "property"),
+                              ("amount", "property"), ("currency", "property"), ("tags", "property")], "query selection")
+    path = app + "/commands/main.slop"
+    text = '''import sh
+fn main() {
+  let file = "notes"
+  let _ = sh.run { git log -- 🎉${file}.txt }
+}
+'''
+    client.open(path, text)
+    equal(tokens(path, text), [("git", "keyword"), ("log", "string"), ("--", "parameter"),
+                               ("🎉", "string"), (".txt", "string")], "command words stop at holes")
+    bad = text.replace("🎉${file}.txt", "🎉${file} $HOME")
+    client.change(path, 2, bad)
+    equal([text_in(bad, d["range"]) for d in client.diagnostics(path, 2)], ["$HOME"], "command error after a hole")
+    equal(client.stop(), 0, "the exit code")
+
+
 def case_unsaved_files():
     main, shapes = project("unsaved")
     client = Client()

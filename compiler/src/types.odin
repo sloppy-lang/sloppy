@@ -240,6 +240,7 @@ Named_Info :: struct {
 	listed:     []^Type, // Interface: the types its `for` says are one
 	asks_marshal: bool, // Interface: it says `: Marshal`, so each of its types says `Marshal`, and a value held as it is written as what it holds: see `declare_wire_of`
 	methods:    map[string]^Fn_Info,
+	literal_checker: ^Fn_Info, // static check(build.Literal): Result<build.Plan, build.Problems>
 	drops:      ^Fn_Info, // Foreign: closes one on its last release; having one makes it a counted object
 	consts:     map[string]^Binding,
 	pkg:        ^Package,

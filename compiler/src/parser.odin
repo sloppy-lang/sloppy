@@ -2789,6 +2789,10 @@ parse_type :: proc(p: ^Parser) -> ^Type_Expr {
 
 @(private = "file")
 parse_type_atom :: proc(p: ^Parser) -> ^Type_Expr {
+	// Sibling fields with `?` don't make one long chain of optionals.
+	outside := p.height
+	p.height = 0
+	defer p.height = max(outside, p.height)
 	t := new_type_expr()
 	t.pos = token_at(p).pos
 

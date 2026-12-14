@@ -1,0 +1,13 @@
+type Query {
+  product(id: ID!): Product
+  version: String!
+}
+type Product {
+  name: String!
+  tags: [String!]!
+  price: Price!
+}
+type Price {
+  amount: Int!
+  currency: String!
+}

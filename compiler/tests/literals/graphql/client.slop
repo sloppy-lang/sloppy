@@ -1,0 +1,45 @@
+import std/json
+
+pub type Client<S> = { send: fn(string): Result<string> }
+pub opaque type Query<S, T> = { request: string }
+pub type Operation = { query: string, variables: json.Value }
+
+pub fn variable<T: Marshal>(value: T): string { return json.encode(value) }
+
+pub fn Client.request<T>(self, query: Query<S, T>): string { return query.request }
+
+pub fn Client.query<T: Marshal>(self, query: Query<S, T>): Result<T> {
+  return decode<T>(try self.send(self.request(query)))
+}
+
+pub fn decode<T: Marshal>(reply: string): Result<T> {
+  let envelope = try json.decode<json.Value>(reply).context("invalid reply")
+  if envelope.has("errors") { return Err(Error("GraphQL errors")) }
+  let data = envelope.get("data") else { return Err(Error("missing data")) }
+  if data.isNull() || !complete<T>(data) { return Err(Error("incomplete data")) }
+  return data.decode<T>().context("invalid data")
+}
+
+// JSON decoding allows a missing optional field. A selection requires the
+// key even there. Specialize this check at build time, like the decoder.
+fn complete<T>(value: json.Value): bool {
+  match type T {
+    Option => {
+      if value.isNull() { return true }
+      inline for a in typeArgsOf<T>() { if !complete<a.Type>(value) { return false } }
+    }
+    List => {
+      inline for a in typeArgsOf<T>() {
+        for item in value.items() { if !complete<a.Type>(item) { return false } }
+      }
+    }
+    record => {
+      inline for f in fieldsOf<T>() {
+        let child = value.get(f.name) else { return false }
+        if !complete<f.Type>(child) { return false }
+      }
+    }
+    _ => {}
+  }
+  return true
+}

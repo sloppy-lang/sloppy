@@ -1,0 +1,38 @@
+import api { shop }
+import graphql
+
+type Price = { amount: int, currency: string }
+type ProductCard = { title: string, price: Price, tags: List<string> }
+type CardData = { product: ProductCard? }
+
+fn card(client: graphql.Client<shop.Schema>, id: shop.ID): Result<CardData> {
+  return client.query<CardData> {
+    query {
+      product(id: ${id}) {
+        title: name
+        price { amount currency }
+        tags
+      }
+    }
+  }
+}
+
+fn reply(body: string): Result<CardData> {
+  let client = graphql.Client<shop.Schema> { send: _ => Ok(body) }
+  return card(client, shop.ID("1"))
+}
+
+fn main(): Result<void> {
+  let client = graphql.Client<shop.Schema> { send: request => {
+    print(request)
+    return Ok(`{"data":{"product":{"title":"Tea","price":{"amount":5,"currency":"EUR"},"tags":["green"]}}}`)
+  } }
+  let data = try card(client, shop.ID("a\"b"))
+  let product = data.product else { return Err(Error("missing product")) }
+  print("${product.title}: ${product.price.amount} ${product.price.currency}, ${product.tags[0]}")
+  assert reply(`{"data":{"product":null}}`).isOk()
+  assert reply(`{"data":{}}`).isErr()
+  assert reply(`{"data":null}`).isErr()
+  assert reply(`{"errors":[{"message":"partial"}],"data":{"product":null}}`).isErr()
+  return Ok()
+}

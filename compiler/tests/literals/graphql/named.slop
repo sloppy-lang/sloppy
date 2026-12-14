@@ -1,0 +1,90 @@
+import std/build
+import std/fs
+
+// The mapper baseline: one named query with one ID! variable. Derive result
+// records from selections, instead of asking the caller to write them.
+mutable type OperationSource = {
+  schema: List<ObjectSpec>,
+  query: Tokens,
+  variable: string,
+  var used: bool = false,
+  records: MutList<string>,
+}
+
+fn OperationSource.select(self, object: string, result: string): Result<void> {
+  let spec = self.schema.find(o => o.name == object) else { return Err(Error("unknown object ${object}")) }
+  let s = self.query
+  try s.expect("{")
+  var fields: List<string> = []
+  var keys: List<string> = []
+  while !s.take("}") {
+    let key = try s.name()
+    if keys.contains(key) { return Err(Error("duplicate selection ${key}")) }
+    keys = keys.add(key)
+    let name = if s.take(":") { try s.name() } else { key }
+    let f = spec.fields.find(item => item.name == name) else { return Err(Error("${object} has no field ${name}")) }
+    if f.argument != "" {
+      try s.expect("(")
+      try s.expect(f.argument)
+      try s.expect(":")
+      try s.expect("$")
+      try s.expect(self.variable)
+      try s.expect(")")
+      self.used = true
+    }
+    var shape = f.result
+    var base = shape
+    while true {
+      base = base.stripSuffix("?") ?? base
+      let inner = base.stripPrefix("List<") else { break }
+      base = inner.stripSuffix(">") ?? inner
+    }
+    if self.schema.any(o => o.name == base) {
+      let nested = "${result}_${key}"
+      try self.select(base, nested)
+      shape = shape.replace(base, nested)
+    } else if !["string", "int", "bool", "float", "ID"].contains(base) {
+      return Err(Error("unknown field type ${base}"))
+    }
+    fields = fields.add("${key}: ${shape}")
+  }
+  if fields.isEmpty() { return Err(Error("empty selection")) }
+  self.records.push("pub type ${result} = { ${fields.join(", ")} }")
+  return Ok()
+}
+
+pub fn operation(schemaPath: string, queryPath: string): Result<build.PackageSource> {
+  let schema = try readSchema(schemaPath)
+  let text = (try fs.readText(queryPath)).trim()
+  // The operation is emitted as a raw string, including any comments.
+  if text.contains("`") { return Err(Error("a backtick isn't supported in a named operation")) }
+  let s = tokens([text])
+  try s.expect("query")
+  let name = try s.name()
+  try s.expect("(")
+  try s.expect("$")
+  let variable = try s.name()
+  try s.expect(":")
+  try s.expect("ID")
+  try s.expect("!")
+  try s.expect(")")
+  let result = "${name}Data"
+  let maker = OperationSource { schema, query: s, variable, records: MutList.empty<string>() }
+  try maker.select("Query", result)
+  if !maker.used { return Err(Error("unused variable ${variable}")) }
+  if s.peek().text != "" { return Err(Error("expected the end of the query")) }
+  let call = "${name.slice(0, to: 1).lower()}${name.slice(1)}"
+  return Ok(build.PackageSource.of("""
+    import std/json
+    pub type ID(string)
+    type Variables = { ${variable}: ID }
+    type Request = { query: string, variables: Variables }
+    ${maker.records.join("\n")}
+    pub fn ${call}Request(id: ID): string {
+      return json.encode(Request { query: `${text}`, variables: Variables { ${variable}: id } })
+    }
+    pub fn ${call}(id: ID, exchange: fn(string): Result<${result}>): Result<${result}> {
+      return exchange(${call}Request(id))
+    }
+    """))
+}

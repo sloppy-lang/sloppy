@@ -1,0 +1,42 @@
+import api { shop }
+import graphql
+import std/json
+
+fn checked(client: graphql.Client<shop.Schema>, id: shop.ID): string {
+  return client.request<CardData> {
+    query { product(id: ${id}) { title: name price { amount currency } tags } }
+  }
+}
+
+fn handwritten(id: shop.ID): string {
+  return json.encode(graphql.Operation {
+    query: "query($v1: ID!) { product(id: $v1) { title: name price { amount currency } tags } }",
+    variables: json.Value.object([("v1", json.Value.of(id))]),
+  })
+}
+
+test "request without transport" {
+  let client = graphql.Client<shop.Schema> { send: _ => panic("no network") }
+  let id = shop.ID("a\"b")
+  assert checked(client, id) == handwritten(id)
+  bench(label: "checked") { checked(client, id) }
+  bench(label: "handwritten") { handwritten(id) }
+}
+
+type Version = { version: string }
+type Name = { name: string }
+type Pair = { first: Name?, second: Name? }
+
+test "constant request and independent variables" {
+  let client = graphql.Client<shop.Schema> { send: _ => panic("no network") }
+  let version = client.request<Version> { query { version } }
+  assert version == `{"query":"query { version }","variables":{}}`
+  let a = shop.ID("bad\"}\n\\")
+  let b = shop.ID("🫖")
+  let pair = client.request<Pair> { query { first: product(id: ${a}) { name } second: product(id: ${b}) { name } } }
+  let expected = graphql.Operation {
+    query: "query($v1: ID!, $v2: ID!) { first: product(id: $v1) { name } second: product(id: $v2) { name } }",
+    variables: json.Value.object([("v1", json.Value.of(a)), ("v2", json.Value.of(b))]),
+  }
+  assert pair == json.encode(expected)
+}

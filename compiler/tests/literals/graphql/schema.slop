@@ -1,0 +1,130 @@
+import std/build
+import std/fs
+
+// Small SDL subset: object types, lists, nullability and a single required
+// ID argument. The schema's generated types are also the checker's index.
+type ObjectSpec = { name: string, fields: List<FieldSpec> }
+type FieldSpec = { name: string, argument: string, result: string }
+
+fn readSchema(path: string): Result<List<ObjectSpec>> {
+  let s = tokens([try fs.readText(path)])
+  let objects = MutList.empty<ObjectSpec>()
+  while s.peek().text != "" {
+    try s.expect("type")
+    let object = try s.name()
+    try s.expect("{")
+    let fields = MutList.empty<FieldSpec>()
+    while !s.take("}") {
+      let key = try s.name()
+      var argument = ""
+      if s.take("(") {
+        argument = try s.name()
+        try s.expect(":")
+        try s.expect("ID")
+        try s.expect("!")
+        try s.expect(")")
+      }
+      try s.expect(":")
+      fields.push(FieldSpec { name: key, argument, result: try s.fieldType() })
+    }
+    objects.push(ObjectSpec { name: object, fields: fields.freeze() })
+  }
+  return Ok(objects.freeze())
+}
+
+pub fn schema(path: string): Result<build.PackageSource> {
+  let objects = try readSchema(path)
+  let source = MutList.empty<string>()
+  source.push("pub type ID(string)\npub type Schema = { query: Query }\npub type Field<A, T> = { args: A, value: T }\n")
+  for object in objects {
+    let fields = MutList.empty<string>()
+    for f in object.fields {
+      var result = f.result
+      if f.argument != "" {
+        let args = "${object.name}_${f.name}_Args"
+        source.push("pub type ${args} = { ${f.argument}: ID }\n")
+        result = "Field<${args}, ${result}>"
+      }
+      fields.push(" ${f.name}: ${result},")
+    }
+    source.push("pub type ${object.name} = {${fields.join("")} }\n")
+  }
+  return Ok(build.PackageSource.of(source.join("")))
+}
+
+fn Tokens.fieldType(self): Result<string> {
+  let base = if self.take("[") {
+    let item = try self.fieldType()
+    try self.expect("]")
+    "List<${item}>"
+  } else {
+    let name = try self.name()
+    match name {
+      "String" => "string"
+      "Int" => "int"
+      "Boolean" => "bool"
+      "Float" => "float"
+      _ => name
+    }
+  }
+  return Ok(if self.take("!") { base } else { "${base}?" })
+}
+
+fn Tokens.expect(self, text: string): Result<void> {
+  if !self.take(text) { return Err(Error("expected ${text}, got ${self.peek().text}")) }
+  return Ok()
+}
+
+fn Tokens.name(self): Result<string> {
+  let token = self.peek()
+  if !token.name { return Err(Error("expected a name, got ${token.text}")) }
+  self.at += 1
+  return Ok(token.text)
+}
+
+type Token = { text: string, piece: int, start: int, name: bool = false, hole: bool = false }
+mutable type Tokens = { items: List<Token>, var at: int = 0 }
+
+fn Tokens.peek(self): Token { return self.items[self.at] }
+fn Tokens.take(self, text: string): bool {
+  if self.peek().text != text { return false }
+  self.at += 1
+  return true
+}
+
+fn letter(b: int): bool { return b == 95 || b >= 65 && b <= 90 || b >= 97 && b <= 122 }
+
+// Never splice a hole into the source. A hole in a comment is an error,
+// and quotes (and hence holes in quoted values) are outside this subset.
+fn tokens(pieces: List<string>): Tokens {
+  let out = MutList.empty<Token>()
+  for p, text in pieces {
+    var i = 0
+    while i < text.length {
+      let start = i
+      let b = text.byteAt(i)
+      i += 1
+      if b == 32 || b == 9 || b == 10 || b == 13 || b == 44 { continue }
+      if b == 35 {
+        while i < text.length && text.byteAt(i) != 10 && text.byteAt(i) != 13 { i += 1 }
+        if i == text.length && p + 1 < pieces.length {
+          out.push(Token { text: "#", piece: p, start })
+        }
+        continue
+      }
+      if letter(b) {
+        while i < text.length {
+          let next = text.byteAt(i)
+          if !letter(next) && (next < 48 || next > 57) { break }
+          i += 1
+        }
+      } else {
+        while i < text.length && text.byteAt(i) >= 128 && text.byteAt(i) < 192 { i += 1 }
+      }
+      out.push(Token { text: text.slice(start, to: i), piece: p, start, name: letter(b) })
+    }
+    if p + 1 < pieces.length { out.push(Token { text: "$", piece: p, start: i, hole: true }) }
+  }
+  out.push(Token { text: "", piece: pieces.length - 1, start: 0 })
+  return Tokens { items: out.freeze() }
+}

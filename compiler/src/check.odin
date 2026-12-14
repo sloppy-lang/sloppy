@@ -243,6 +243,7 @@ Checker :: struct {
 	next_binding: int,
 	libraries_imported: map[string]bool, // anywhere in the program, known before anything's been checked
 	int_literals: [dynamic]Int_Literal_Use, // checked once their final types are known
+	literals: [dynamic]Literal_Use, // checked by their provider once the holes' types have settled
 	rule_uses:    [dynamic]Rule_Use, // checked once the functions holding the rules have been
 	in_constant:  bool, // in the value of a top-level `let`
 	starting:     [dynamic]^Binding, // the package's top-level `let`s that are worked out at start, to be checked with its functions
@@ -517,6 +518,7 @@ check_package :: proc(pkg: ^Package) {
 // Checks what has to wait for the bodies it came from, when every literal's type is settled: `let a = 300; let b: u8 = a` makes that
 // 300 a `u8`. Run for a package, and for each instance of a template.
 settle_uses :: proc() {
+	if len(c.literals) > 0 do settle_checked_literals()
 	for use in c.int_literals {
 		at := enter_written(use.expr)
 		check_int_range(use.expr, use.text, use.negative, use.type)
@@ -765,7 +767,6 @@ written_wrong :: proc(from, to: int) -> bool {
 	return false
 }
 
-@(private = "file")
 error :: proc(pos: Pos, end: int, message: string, help: string = "") -> ^Diagnostic {
 	// A type with a mistake in it, as `List<<error>>`, comes of an error said already, and saying more about it only repeats that one in words nobody wrote.
 	if strings.contains(message, "<error>") && program_has_errors(c.file) do return nil
@@ -1146,6 +1147,7 @@ declare_all :: proc(ast: ^File_AST) {
 			continue
 		}
 		info.methods[d.name] = declare_fn(d, info, info.params)
+		if d.name == "check" do declare_literal_checker(info, info.methods[d.name])
 	}
 
 	for d in ast.types {
@@ -2684,7 +2686,6 @@ as_written :: proc(t: ^Type) -> ^Type {
 }
 
 // A constant has one type wherever it's used, so a number in it has to settle now.
-@(private = "file")
 settle_literals :: proc(t: ^Type) {
 	t := prune(t)
 	if t.kind == .Var && t.literal != .None do unify(t, t.literal == .Int ? t_int : t_float)
@@ -4476,6 +4477,7 @@ crossing_problems :: proc(e: ^Expr, types: []^Type, name: string, captured_type:
 
 @(private = "file")
 stays_on_its_thread :: proc(info: ^Named_Info) -> bool {
+	if is_lazy_literal(info) do return true
 	if info.is_prelude {
 		switch info.name {
 		case "Task", "Weak", "Scope", "StringTemplate", "HtmlTemplate":
@@ -5769,6 +5771,7 @@ check_fn_once :: proc(f: ^Fn_Info, inferring: bool) {
 
 // What checking a body adds to, so it can be checked again once a `var` in it turns out wider than first taken.
 Body_Mark :: struct {
+	literals: int,
 	diagnostics, int_literals, rule_uses, channel_uses, bound_uses, key_uses, locals, rewrites, pattern_rewrites, widened_uses, next_binding, open_paths: int,
 }
 
@@ -5779,6 +5782,7 @@ Said :: struct {
 
 mark_body :: proc() -> Body_Mark {
 	return Body_Mark {
+		len(c.literals),
 		len(c.file.diagnostics),
 		len(c.int_literals),
 		len(c.rule_uses),
@@ -5814,6 +5818,7 @@ forget_body :: proc(m: Body_Mark, from, to: int, said: ^map[Said]bool, undo := t
 	keep(&c.file.diagnostics, m.diagnostics, from, to, proc(d: Diagnostic) -> int {return Said{d.pos.offset, d.message} in c.comptime.kept ? -1 : d.pos.offset})
 	// What a library's function left, checked in its own file while this was, isn't in this file at all, whatever its offset: see `fn_return`.
 	keep(&c.int_literals, m.int_literals, from, to, proc(u: Int_Literal_Use) -> int {return u.expr != nil && u.expr not_in c.reached_by ? u.expr.pos.offset : -1})
+	keep(&c.literals, m.literals, from, to, proc(u: Literal_Use) -> int {return u.slot.pos.offset})
 	keep(&c.rule_uses, m.rule_uses, from, to, proc(u: Rule_Use) -> int {return u.expr != nil && u.expr not_in c.reached_by ? u.expr.pos.offset : -1})
 	keep(&c.channel_uses, m.channel_uses, from, to, proc(e: ^Expr) -> int {return e != nil && e not_in c.reached_by ? e.pos.offset : -1})
 	keep(&c.bound_uses, m.bound_uses, from, to, proc(u: Bound_Use) -> int {return u.e != nil && u.e not_in c.reached_by ? u.e.pos.offset : -1})
@@ -7891,8 +7896,14 @@ check_ident :: proc(e: ^Expr, v: Ident, expected: ^Type) -> ^Type {
 		if b.comptime != nil do return comptime_ident(e, b, expected)
 		if b.each_held != nil do return held_alone(e, b)
 		if is_template(b.type) && (c.template_read != e || b.lambda_depth < c.lambda_depth) {
-			html := prune(b.type).info == html_template_info
-			error(e.pos, e.end, fmt.tprintf("`%s` is %s, which only lasts as long as the call it was passed to, so it can't be kept, captured or passed around", v.name, html ? "an `HtmlTemplate`" : "a `StringTemplate`"), html ? "Call `.text()` on it, or pass it straight on to another `HtmlTemplate` parameter, as `html.fragment` has." : "Call `.text()` or `.render()` on it, or pass it straight on to another `StringTemplate` parameter.")
+			info := prune(b.type).info
+			name, help := "a `StringTemplate`", "Call `.text()` or `.render()` on it, or pass it straight on to another `StringTemplate` parameter."
+			if info == html_template_info {
+				name, help = "an `HtmlTemplate`", "Call `.text()` on it, or pass it straight on to another `HtmlTemplate` parameter, as `html.fragment` has."
+			} else if is_lazy_literal(info) {
+				name, help = "a `build.Lazy`", "Call `.render()` on it, or pass it straight on to another `build.Lazy` parameter."
+			}
+			error(e.pos, e.end, fmt.tprintf("`%s` is %s, which only lasts as long as the call it was passed to, so it can't be kept, captured or passed around", v.name, name), help)
 		}
 		note_capture(b, false, e)
 		b.used = true
@@ -8592,6 +8603,10 @@ returns_held :: proc(f: ^Fn_Decl, d: ^Type_Decl) -> bool {
 
 // Only an `opaque` type's own package can make one, so whatever it promises about them stays true.
 check_may_create :: proc(info: ^Named_Info, pos: Pos, end: int) {
+	if info.literal_checker != nil {
+		error(pos, end, fmt.tprintf("only a checked literal can make `%s`", qualified_name(info)))
+		return
+	}
 	// A `MutBytes` has room after what it holds, which only the prelude's C makes.
 	if info.is_opaque && info.is_prelude && info.name == "MutBytes" && !c.in_prelude {
 		error(pos, end, "`MutBytes` is opaque, so only the prelude can make one", "Write `MutBytes.empty()`, or `.toMut()` of some `Bytes`.")
@@ -9138,7 +9153,7 @@ bind_arguments :: proc(e: ^Expr, v: Call, params: []Param_Info, label: string, f
 	// By position, then by name. A trailing block goes to the last parameter that's a function, wherever that is, so
 	// `db.transaction(isolation: .Serializable) { ... }` gives it the work and not `lockTimeout`.
 	slots := make([]^Expr, len(params))
-	if v.literal_block && (len(params) == 0 || !is_template(params[0].type)) {
+	if v.literal_block && (len(params) == 0 || !is_template(params[0].type) && !takes_literal(params[0].type)) {
 		block := v.args[0].value
 		if len(params) > 0 && prune(params[0].type) == t_string {
 			error(block.pos, block.pos.offset + 1, fmt.tprintf("`%s` takes a string, not a literal block", label), fmt.tprintf("Write `%s(\"...\")`.", label))
@@ -9263,9 +9278,13 @@ bind_arguments :: proc(e: ^Expr, v: Call, params: []Param_Info, label: string, f
 	for pass in 0 ..< 2 {
 		for slot, i in slots {
 			if slot == nil do continue
-			if is_template(params[i].type) do make_lazy(slot, prune(params[i].type).info == html_template_info)
+			if is_template(params[i].type) do make_lazy(slot, prune(params[i].type))
 			_, is_lambda := slot.v.(Lambda)
 			if is_lambda != (pass == 1) do continue
+			if takes_literal(params[i].type) {
+				check_literal_argument(slot, prune(params[i].type))
+				continue
+			}
 			if params[i].comptime && written_for(slot, params[i].type, fmt.tprintf("the argument `%s`", params[i].name)) do continue
 			t := check_expr(slot, params[i].type)
 			// One thing to say about a value that isn't written out: making it the right type wouldn't make it one that can be passed.
@@ -9401,10 +9420,13 @@ type_params_help :: proc(label: string, f: ^Fn_Info) -> string {
 	return fmt.tprintf("It has `%s`.", strings.join(parts[:], "`, `", context.temp_allocator))
 }
 
-@(private = "file")
+is_lazy_literal :: proc(info: ^Named_Info) -> bool {
+	return info != nil && info.name == "Lazy" && info.pkg != nil && info.pkg.lib != nil && info.pkg.lib.name == "build"
+}
+
 is_template :: proc(t: ^Type) -> bool {
 	t := prune(t)
-	return t.kind == .Named && (t.info == template_info || t.info == html_template_info)
+	return t.kind == .Named && (t.info == template_info || t.info == html_template_info || is_lazy_literal(t.info))
 }
 
 // What's written for a `StringTemplate` parameter isn't run by the caller. Before it's checked, it's rewritten here into what makes one, so the rest of
@@ -9418,7 +9440,7 @@ is_template :: proc(t: ^Type) -> bool {
 // Each part runs once, however the text and the parts use it. Only the code generator knows the two are on the stack. For an `HtmlTemplate`, each part's text is a call that
 // `check_html_part` chooses once it knows the part's type and where it sits in the markup. What isn't written as a literal is one part, as it's a string from who knows where.
 @(private = "file")
-make_lazy :: proc(slot: ^Expr, html := false) {
+make_lazy :: proc(slot: ^Expr, target: ^Type) {
 	if id, is_id := slot.v.(Ident); is_id {
 		if b := lookup(id.name); b != nil && is_template(b.type) {
 			c.template_read = slot
@@ -9446,6 +9468,20 @@ make_lazy :: proc(slot: ^Expr, html := false) {
 
 	as_written := new(Expr)
 	as_written^ = slot^
+	if is_lazy_literal(target.info) {
+		// Check the original expression inside the closure, so its locals
+		// are captured there and even a computed string stays lazy.
+		if !takes_literal(target.args[0]) {
+			error(pos, end, "`build.Lazy` needs a checked literal type")
+			return
+		}
+		closure := node(pos, end, Lambda{body = as_written, on_stack = true})
+		fields := make([]Record_Field, 1)
+		fields[0] = Record_Field{name = "evaluate", pos = pos, end = end, value = closure}
+		slot.v = Record_Lit{target = node(pos, end, Ident{"Lazy"}), fields = fields, known = target.info, on_stack = true}
+		return
+	}
+	html := target.info == html_template_info
 	text := as_written
 	stmts := make([dynamic]^Stmt)
 	items := make([dynamic]^Expr)
@@ -9751,7 +9787,6 @@ check_html_part :: proc(e: ^Expr, v: Call) -> ^Type {
 	return check_call(e, call, nil)
 }
 
-@(private = "file")
 check_fn_call :: proc(e: ^Expr, v: Call, f: ^Fn_Info, owner_args: []^Type, expected: ^Type, label: string) -> ^Type {
 	at, end := call_place(e)
 	f := f
@@ -11427,6 +11462,10 @@ check_with :: proc(e: ^Expr, v: With_Expr, expected: ^Type) -> ^Type {
 	}
 	// An `opaque` type is made by what its package gives for it, which keeps what it promises, as `Refusal.of` keeps a `Refusal`'s text literal
 	// and `format.problemAt` a `ProblemIn`'s. `with` would make one of anything, so outside its package it can't make one.
+	if takes_literal(base) {
+		error(e.pos, e.end, fmt.tprintf("`with` can't change a checked `%s`", type_name(base)))
+		return t_poison
+	}
 	if (base.kind == .Named || base.kind == .Variant) && base.info.is_opaque && (base.info.is_prelude ? !c.in_prelude : base.info.pkg != c.pkg) {
 		info := base.info
 		name := qualified_name(info)
@@ -11809,7 +11848,10 @@ check_lambda :: proc(e: ^Expr, v: Lambda, expected: ^Type) -> ^Type {
 	// Its last value is one more of those errors, not what decides them.
 	value_expected := expected_ret if open_error == nil else nil
 	value: ^Type
-	if is_block {
+	if v.on_stack && takes_literal(x_ret) {
+		check_literal_argument(v.body, x_ret)
+		value = x_ret
+	} else if is_block {
 		value = check_block(block_expr.block, value_expected, true)
 		v.body.type = value
 	} else {

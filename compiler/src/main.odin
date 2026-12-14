@@ -893,7 +893,16 @@ compile :: proc(path, c_source: string, options: Options) -> string {
 	runtime_src := fmt.aprintf("%s/sloppy.c", cache)
 	write_once(runtime_src, RUNTIME_C)
 	runtime_obj := fmt.aprintf("%s/sloppy.o", cache)
-	if !options.release do compile_once(cc_info, runtime_src, runtime_obj, {"-fwrapv", "-DSL_TRACE"})
+	// A one-shot package maker (`run`) or a literal checker can use a
+	// cheaper runtime on a cold check. SQL's indexer can spend seconds in
+	// the runtime, so it still gets the optimised one, as applications do.
+	mapper_build := program_limited && strings.contains(path, MAPPER_DIR) && !options.release && !options.symbols && !options.sanitize && !options.tsan
+	if mapper_build && (options.output == "" || strings.contains(path, LITERAL_DIR)) && !path_exists(runtime_obj) {
+		runtime_obj = fmt.aprintf("%s/sloppy-mapper.o", cache)
+		compile_once(cc_info, runtime_src, runtime_obj, {"-fwrapv", "-DSL_TRACE", "-O0", "-g0"})
+	} else if !options.release {
+		compile_once(cc_info, runtime_src, runtime_obj, {"-fwrapv", "-DSL_TRACE"})
+	}
 
 	// Headers and helpers are found next to the source. `link` adds a C file, a library, or `pkg:name` for pkg-config. A directory's
 	// files are all directly in it, so its paths mean the same whichever file wrote them.
@@ -920,7 +929,7 @@ compile :: proc(path, c_source: string, options: Options) -> string {
 	generated := fmt.aprintf("%s/%s%s.c", program_dir, name, options.release ? "-release" : "")
 	c_program_dir, c_program_name = program_dir, name
 	// Stripping loses nothing a panic says: it names its file and line from `sl_where`, in the program's own text.
-	strip := options.release && !options.symbols && !options.sanitize && !options.tsan
+	strip := mapper_build || options.release && !options.symbols && !options.sanitize && !options.tsan
 	// A debug build's C is split into files compiled at once. A small release build's stays one file, so everything can inline into
 	// everything else. A big one's is split too where clang and lld can link it as ThinLTO: each file is then optimised on its own core
 	// and still inlines the others' functions and the runtime's, which is one of the files. As one file, a program of dbui's size took
@@ -988,7 +997,7 @@ compile :: proc(path, c_source: string, options: Options) -> string {
 		// one has no unwind tables, as the program's own C hasn't.
 		if strip do append(&flags, "-g0", "-fno-asynchronous-unwind-tables")
 		if options.symbols && !options.release do append(&flags, "-O0", "-g")
-		else if !options.release do append(&flags, "-g1") // where each instruction came from, as the program's own C has
+		else if !options.release && !strip do append(&flags, "-g1") // where each instruction came from, as the program's own C has
 		if thin do append(&flags, "-flto=thin")
 		// It runs on a task's small stack, as the program's own C does.
 		if program_uses_tasks() && !wasm do append(&flags, "-fstack-clash-protection")
@@ -1092,7 +1101,7 @@ compile :: proc(path, c_source: string, options: Options) -> string {
 	if wasm {
 		// wasm-ld drops what nothing uses by itself. Names are kept for `wasm-opt`, which is told a function by name, and stripped there.
 		if options.release do append(&command, ..SECTION_FLAGS)
-	} else if options.release {
+	} else if options.release || mapper_build {
 		append(&command, ..SECTION_FLAGS)
 		when ODIN_OS == .Darwin {
 			append(&command, "-Wl,-dead_strip")
@@ -1111,7 +1120,7 @@ compile :: proc(path, c_source: string, options: Options) -> string {
 	if program_uses_tasks() && !wasm do append(&command, "-fstack-clash-protection")
 	if lld && !thin do append(&command, "-fuse-ld=lld")
 	objects: []string
-	if files > 1 do objects = compile_parts(command[:], link_args[:], c_source, split_stem, files, options.sanitize, thin)
+	if files > 1 do objects = compile_parts(command[:], link_args[:], c_source, split_stem, files, options.sanitize, thin, mapper_build)
 	else do compile_queued(nil)
 	// C compiled for the first time can have read a header that asks, which only its list of what it read says. Then what answers is built now.
 	if !asks && asks_cancelled_after(cache, split_stem) {
@@ -1153,6 +1162,7 @@ compile :: proc(path, c_source: string, options: Options) -> string {
 	if files == 1 {
 		if paths := deps_of(one_deps, program_dir); paths != nil do deps_list_write(fmt.aprintf("%s.one.deps", split_stem), paths)
 		os.remove(one_deps)
+		if mapper_build do os.remove(generated)
 	}
 	enter_phase(before_link)
 	for object in objects do os.remove(object)
@@ -1541,7 +1551,7 @@ c_files_compiled, c_files_total: int
 // them, so an edit only compiles the files it changed. What's linked is a hard link to each object, named for this process, so another
 // compiler building the same program can remove what it no longer uses without pulling it from under this one.
 @(private = "file")
-compile_parts :: proc(command, link_args: []string, c_source, stem: string, files: int, sanitize: bool, release: bool = false) -> []string {
+compile_parts :: proc(command, link_args: []string, c_source, stem: string, files: int, sanitize: bool, release: bool = false, transient := false) -> []string {
 	before_split := enter_phase(.Split)
 	parts := split_c(c_source, files, release)
 	flags := make([dynamic]string)
@@ -1648,7 +1658,7 @@ compile_parts :: proc(command, link_args: []string, c_source, stem: string, file
 			shared_hash = xxhash.XXH3_64(transmute([]u8)strings.concatenate({strings.to_string(shared), deps_states(now)}, context.temp_allocator))
 		}
 		for i in compiling {
-			if moved do continue
+			if moved || transient do continue
 			// Kept for next time, with the C it was compiled from beside it. If another compiler got there first, it's the same object.
 			name := fmt.tprintf("%s-%016x", stem, part_key(parts, i, shared_hash))
 			kept[filepath.base(name)] = true
@@ -1657,6 +1667,9 @@ compile_parts :: proc(command, link_args: []string, c_source, stem: string, file
 			_ = os.link(objects[i], fmt.tprintf("%s.o", name))
 		}
 	}
+	// Mappers cache the executable by its inputs. A different executable
+	// gets its own directory, so these parts would never be reused.
+	if transient do clear(&kept)
 	// Removes what this program's earlier builds kept and this one didn't use.
 	if entries, err := os.read_all_directory_by_path(filepath.dir(stem), context.temp_allocator); err == nil {
 		prefix := fmt.tprintf("%s-", filepath.base(stem))

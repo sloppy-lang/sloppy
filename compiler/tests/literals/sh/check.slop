@@ -1,0 +1,119 @@
+import std/build { Definition, Literal, LiteralProblem, LiteralToken, Plan, Problems, Step }
+
+fn problem(index: int, start: int, end: int, message: string): Problems {
+  return Problems { items: [LiteralProblem { kind: "piece", index, start, end, message }] }
+}
+
+fn hole(index: int, message: string): Problems {
+  return Problems { items: [LiteralProblem { kind: "hole", index, message }] }
+}
+
+fn isString(d: Definition): bool { return d.kind == "Scalar" && d.name == "string" }
+
+fn helper(x: Literal, n: int, whole: bool): Result<string, Problems> {
+  let d = x.definitions[x.holes[n]]
+  if isString(d) { return Ok(if whole { "one" } else { "part" }) }
+  if d.kind == "Optional" {
+    return Err(hole(n, "this is `${x.definitions[d.arguments[0]].name}?`; an optional can't be an argument"))
+  }
+  if d.kind == "List" {
+    if !whole { return Err(hole(n, "a list can't be joined to text or another hole; give it a whole argument")) }
+    if isString(x.definitions[d.arguments[0]]) { return Ok("many") }
+    return Err(hole(n, "only a `List<string>` can supply several arguments"))
+  }
+  if d.owner == "sh" && d.name == "Value" {
+    if !whole { return Err(hole(n, "`sh.value` needs a whole argument; join the text inside `sh.value(...)`")) }
+    return Ok("allowed")
+  }
+  return Err(hole(n, "expected a `string` or `List<string>` argument, found `${d.name}`"))
+}
+
+fn programProblem(name: string): string? {
+  if name.isEmpty() || name.contains("=") || name.startsWith("-") { return "write the program's name here" }
+  if name == "cd" { return "`cd` would change nothing for the next command; pass `cwd:` to `sh.run`" }
+  return match name {
+    "." | ":" | "alias" | "bg" | "break" | "builtin" | "command" | "continue" | "declare" | "eval" | "exec" | "exit" | "export" | "fg" | "jobs" | "local" | "popd" | "pushd" | "read" | "readonly" | "return" | "set" | "shift" | "source" | "trap" | "type" | "ulimit" | "umask" | "unalias" | "unset" | "wait" =>
+      "`${name}` is a shell builtin; write an executable program here"
+    _ => None
+  }
+}
+
+fn space(b: int): bool { return b == ' ' || b == '\t' || b == '\n' || b == '\r' }
+
+// A word can span several pieces. Only a written separator ends it. Quotes
+// group text, including empty arguments, but never turn off Sloppy holes.
+pub fn Command.check(x: Literal): Result<Plan, Problems> {
+  let steps = MutList.empty<Step>()
+  let tokens = MutList.empty<LiteralToken>()
+  var program = true
+  var joined = false
+  var quote = 0
+  var openPiece = 0
+  var openByte = 0
+  for n, s in x.pieces {
+    var i = 0
+    while i <= s.length {
+      let start = i
+      var text = ""
+      var from = i
+      while i < s.length {
+        let b = s.byteAt(i)
+        if b == 0 { return Err(problem(n, i, i + 1, "NUL can't be in an argument; use `input:` for data")) }
+        if quote == 0 && space(b) { break }
+        if b == '\n' || b == '\r' { return Err(problem(n, i, i + 1, "pass a line break inside a hole")) }
+        if b == quote || quote == 0 && (b == '"' || b == '\'') {
+          text = "${text}${s.slice(from, to: i)}"
+          from = i + 1
+          quote = if quote == 0 { b } else { 0 }
+          openPiece = n
+          openByte = i
+        } else if quote != '\'' && (b == '$' || b == '`') {
+          if b == '`' || i + 1 < s.length && s.byteAt(i + 1) == '(' {
+            return Err(problem(n, i, i + 1, "run a substitution first: `let rev = try sh.text { git rev-parse HEAD }`"))
+          }
+          var end = i + 1
+          while end < s.length {
+            let c = s.byteAt(end)
+            if !(c == '_' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9') { break }
+            end += 1
+          }
+          let name = s.slice(i + 1, to: end)
+          return Err(problem(n, i, end, "`$${name}` isn't read here; pass `env.get(\"${name}\") ?? \"\"` in a hole"))
+        } else if quote == 0 && b < 128 && "|&;<>*?[](){}`\\#~".contains(s.slice(i, to: i + 1)) {
+          return Err(problem(n, i, i + 1, "only one program and its arguments; quote literal punctuation or pass it in a hole"))
+        }
+        i += 1
+      }
+      text = "${text}${s.slice(from, to: i)}"
+      if i > start {
+        let kind = if program { "keyword" } else if !joined && text.startsWith("-") { "parameter" } else { "string" }
+        tokens.push(LiteralToken { piece: n, start, end: i, kind })
+      }
+      if i == s.length && n < x.holes.length {
+        if program { return Err(hole(n, "write the program's name literally; a hole can't supply it")) }
+        let next = x.pieces[n + 1]
+        let ends = if next.isEmpty() { n + 1 == x.holes.length } else { space(next.byteAt(0)) }
+        let whole = !joined && i == start && ends
+        let step = try helper(x, n, whole)
+        steps.push(Step { helper: step, text, hole: n })
+        joined = !whole
+        break
+      }
+      if quote != 0 { return Err(problem(openPiece, openByte, openByte + 1, "close this quote")) }
+      if joined {
+        steps.push(Step { helper: "complete", text, hole: -1 })
+        joined = false
+      } else if i > start {
+        if program {
+          if let why = programProblem(text) { return Err(problem(n, start, i, why)) }
+          program = false
+        }
+        steps.push(Step { helper: "literal", text, hole: -1 })
+      }
+      if i == s.length { break }
+      while i < s.length && space(s.byteAt(i)) { i += 1 }
+    }
+  }
+  if program { return Err(problem(0, 0, x.pieces[0].length, "write one program and its arguments")) }
+  return Ok(Plan { begin: "begin", text: None, steps: steps.freeze(), finish: "finish", tokens: tokens.freeze() })
+}

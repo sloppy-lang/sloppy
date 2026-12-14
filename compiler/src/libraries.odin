@@ -83,7 +83,7 @@ LIBRARIES := []Library {
 	{name = "test", slop = #load("../lib/test.slop", string)},
 	{name = "uuid", slop = #load("../lib/uuid.slop", string)},
 	{name = "json", slop = #load("../lib/json.slop", string)},
-	{name = "html", slop = #load("../lib/html.slop", string)},
+	{name = "html", slop = #load("../lib/html.slop", string), with = {{"build", #load("../lib/html_build.slop", string)}}},
 	{name = "openapi", slop = #load("../lib/openapi.slop", string)},
 	{
 		name = "crypto",

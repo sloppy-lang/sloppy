@@ -1042,6 +1042,9 @@ too_deep_is_one_error :: proc(t: ^testing.T) {
 many_declarations_are_each_their_own_height :: proc(t: ^testing.T) {
 	b := strings.builder_make()
 	for i in 0 ..< 1200 do fmt.sbprintf(&b, "type T%d = {{ x: int? }}\n", i)
+	strings.write_string(&b, "type Query = {")
+	for i in 0 ..< 1200 do fmt.sbprintf(&b, " item%d: T%d?,", i, i)
+	strings.write_string(&b, " }\n")
 	file := new(Source_File)
 	file.path = "x.slop"
 	file.text = strings.to_string(b)
@@ -1213,7 +1216,6 @@ report_run :: proc(t: ^testing.T, r: ^Program_Run) {
 	testing.expectf(t, len(got) == len(r.expected_lines), "%s: %d lines of output, wanted %d", path, len(got), len(r.expected_lines))
 }
 
-@(private = "file")
 run_with_expectations :: proc(t: ^testing.T, path: string, sanitize := true, release := false) {
 	r := program_run(path, sanitize, release)
 	build_and_run(&r)
