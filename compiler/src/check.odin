@@ -6376,6 +6376,8 @@ expr_diverges :: proc(e: ^Expr) -> bool {
 check_stmt :: proc(s: ^Stmt) {
 	switch v in s.v {
 	case Let_Stmt:
+		// `emit_let` can skip a discarded local that stays put. With a type written, that can skip a conversion too.
+		if c.in_fn != nil && v.name == "_" && v.type != nil do c.in_fn.check_moves = true
 		check_let(s, v)
 	case Assign_Stmt:
 		check_assign(v)
@@ -6437,6 +6439,8 @@ check_stmt :: proc(s: ^Stmt) {
 		check_discarded(v.expr)
 		c.body.loop = saved_loop
 	case Assert_Stmt:
+		// A failed assertion can call a display method for a value that's still there.
+		if c.in_fn != nil do c.in_fn.check_moves = true
 		t := check_expr(v.cond, t_bool)
 		coerce(t, t_bool, v.cond, "`assert`")
 	case Scope_Stmt:

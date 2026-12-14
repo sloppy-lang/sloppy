@@ -284,6 +284,7 @@ Fn_Info :: struct {
 	self_binding: ^Binding,
 	bindings:     []^Binding,
 	analyzed:     bool,
+	check_moves:  bool, // whether deciding which values move can affect what `check` reaches
 	borrow_state: Fn_State,
 	borrows:      []bool, // by parameter, self first: this one is only read, so a caller keeps its reference and lends it
 	specialization: ^Specialization, // set when this is what a template was made into for one set of types: see comptime.odin

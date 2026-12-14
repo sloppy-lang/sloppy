@@ -5827,9 +5827,13 @@ check_rejects_what_build_would :: proc(t: ^testing.T) {
 		{"fn keyed<T: Ord>(xs: List<T>, key: fn(T): T): List<T> { return xs.sortedBy(key) }\nfn main() { print(\"${keyed([true], (b) => b)}\") }\n", "a.slop:2:22: error: `keyed` needs its `T` to have an order, and `bool` doesn't"},
 		// Only found when a generic function is generated for a type.
 		{"fn spawned<T>(x: T) { scope s { s.spawn(() => { let _ = x }) } }\nfn main() { spawned(MutList.empty<int>()) }\n", "this closure captures `x`, which here is `MutList<int>`"},
+		// The only call is in what a failed assertion shows of a local it borrowed.
+		{"type Box<T> = { v: T }\nfn spawned<T>(x: T) { scope s { s.spawn(() => { let _ = x }) } }\nfn Box.toString(self): string { spawned(self.v); return \"\" }\nfn ok<T>(x: Box<T>): bool { return true }\nfn main() { let box = Box { v: MutList.empty<int>() }; assert ok(box) }\n", "this closure captures `x`, which here is `MutList<int>`"},
 		// The same for what a generic function or a generic type's method makes into a plain interface's value.
 		{"interface Bump { fn bump(self): int }\ntype Box<T>: Bump = { v: T }\nfn Box.bump(self): int { return 0 }\nfn wrap<T>(v: T): Bump { return Box { v: v } }\nfn main() { let _ = wrap(MutList.empty<int>()) }\n", "a.slop:4:33: error: `Box<MutList<int>>` can't be a `Bump` here: its field `v` is `MutList<int>`, which can change"},
 		{"interface Bump { fn bump(self): int }\ntype Box<T>: Bump = { v: T }\nfn Box.bump(self): int { return 0 }\nfn Box.boxed(self): Bump { return self }\nfn main() { let _ = Box { v: MutList.empty<int>() }.boxed() }\n", "a.slop:4:35: error: `Box<MutList<int>>` can't be a `Bump` here"},
+		// Discarding a local on its last use still converts it to the type written.
+		{"interface Bump { fn bump(self): int }\ntype Box<T>: Bump = { v: T }\nfn Box.bump(self): int { return 0 }\nfn wrap<T>(v: T) { let x = Box { v: v }; let _: Bump = x }\nfn main() { wrap(MutList.empty<int>()) }\n", "`Box<MutList<int>>` can't be a `Bump` here"},
 		// Said at the program's own call, and not in the prelude, when it's only found in what the prelude has the code generator write.
 		{"import std/tasks { Weak }\nfn weakOf<T>(x: T): Weak<T> { return Weak.new(x) }\nfn main() { let _ = weakOf(1) }\n", "a.slop:2:38: error: a `Weak` can only refer to an object, and `int` isn't one"},
 		// The same, in code that only tests reach.

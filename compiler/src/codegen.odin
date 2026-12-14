@@ -266,7 +266,7 @@ Gen :: struct {
 	any_used:  bool, // something reached calls `any`, so the test program has runtime/any.c, and its `sim test`s shrink what fails
 	let_named: struct {value: ^Expr, name: string}, // the `let` whose value is being written, which names what `any` makes
 	benched:   bool, // the test being written calls `bench`, which `sloppy test --bench` runs it for
-	no_text:  bool, // for `check`, which keeps no C, so function bodies aren't written
+	no_text:  bool, // `check` still visits the same instances, types, conversions and deferred expressions, but keeps no C
 	asked_in_a_build: bool, // this is the program a build asks rules of, which `$askedInABuild` says
 	libraries_reached: map[string]bool, // the libraries whose C something reached calls, by name: see `program_reaches_library`
 	checks_reached: [dynamic]^Fn_Info, // each `checked` declaration of the compiler's own that something reached calls: see `extern_checks`
@@ -488,6 +488,11 @@ stable_id_hash_bits: uint = 64
 // The same for data, from its contents. Identical data seen again gets the next number, as they're separate objects.
 @(private = "file")
 content_id :: proc(kind, text: string) -> int {
+	if g.no_text {
+		// Nothing outside the pass uses these names. Repeated data needn't probe for the next free name either.
+		g.next_id += 1
+		return g.next_id
+	}
 	for n := 0;; n += 1 {
 		identity := tprintf("%s %s #%d", kind, text, n)
 		whole := hash.fnv64a(transmute([]u8)identity)
@@ -513,7 +518,8 @@ w :: proc(format: string, args: ..any) {
 // A type with every unknown settled and every generic replaced, ready to name. Returns the one copy `intern` keeps, unless a generic's
 // parameter got through, which is a bug `ctype` reports.
 @(private = "file")
-canon :: proc(t: ^Type) -> ^Type {
+canon :: #force_inline proc(t: ^Type) -> ^Type {
+	if t != nil && is_interned(t) do return t
 	return canon_in(t, nil, nil)
 }
 
@@ -991,7 +997,7 @@ builder_ct := C_Type {
 // Everything that holds references gets a retain and a release. Pointers just use the runtime's.
 @(private = "file")
 retain_of :: proc(ct: ^C_Type, value: string) -> string {
-	if !ct.rc do return ""
+	if !ct.rc || g.no_text do return ""
 	if ct.heap do return tprintf("sl_retain(%s);", value)
 	if is_decimal_ct(ct) do return tprintf("sl_dec_retain(%s);", value)
 	return tprintf("ret_%d(%s);", ct.id, value)
@@ -999,7 +1005,7 @@ retain_of :: proc(ct: ^C_Type, value: string) -> string {
 
 @(private = "file")
 release_of :: proc(ct: ^C_Type, value: string) -> string {
-	if !ct.rc do return ""
+	if !ct.rc || g.no_text do return ""
 	if ct == &builder_ct do return tprintf("sl_b_free(&%s);", value)
 	if ct.drop != "" do return tprintf("%s((SlObj *)%s);", ct.drop, value)
 	if ct.heap do return tprintf("sl_release(%s);", value)
@@ -1040,6 +1046,7 @@ Drop_Def :: struct {
 
 @(private = "file")
 define_drop :: proc(d: Drop_Def) -> string {
+	if g.no_text do return "drop"
 	name := strings.concatenate({"drop_", d.own})
 	if !debug_lines {
 		key := strings.builder_make(context.temp_allocator)
@@ -1427,6 +1434,12 @@ define_record :: proc(ct: ^C_Type, t: ^Type) {
 	ct.name = aprintf("sl_T%d *", ct.id)
 	ct.rc, ct.heap = true, true
 	ct.zero = "NULL"
+	// A field can reach a growing type. Only the layout and the drop, sharing and tracing code are just for C.
+	if g.no_text {
+		for f in t.info.fields do _ = field_ctype(t, f.type)
+		ct.drop_fn = "drop"
+		return
+	}
 	sbprintf(&g.types, "typedef struct sl_T%d sl_T%d; /* %s */\n", ct.id, ct.id, ct.key)
 	fields := make([dynamic]^C_Type, context.temp_allocator)
 	for f in t.info.fields do append(&fields, field_ctype(t, f.type))
@@ -1570,6 +1583,10 @@ define_heap_union :: proc(ct: ^C_Type, t: ^Type) {
 	sbprintf(&g.types, "typedef struct sl_T%d sl_T%d; /* %s */\n", ct.id, ct.id, ct.key)
 	slots := make([][]Slot, len(t.info.variants))
 	for _, i in t.info.variants do slots[i] = variant_slots(t, i)
+	if g.no_text {
+		ct.drop_fn = "drop"
+		return
+	}
 	ct.root = is_cycle_root(t)
 	sbprintf(&g.types, "struct sl_T%d {{\n  SlObj h;\n%s  int32_t tag;\n", ct.id, ct.root ? ROOT_AT : "")
 	write_union_body(&g.types, t, slots)
@@ -1667,6 +1684,7 @@ define_by_value_union :: proc(ct: ^C_Type, t: ^Type) {
 		for slot in s do slots_count = slots_count || slot.ct.rc
 	}
 	if slots_count != ct.rc do gen_error(aprintf("the code generator worked out wrongly whether `%s` holds anything counted", type_name(t)))
+	if g.no_text do return
 	ct.zero = "{0}"
 	b := strings.builder_make(context.temp_allocator)
 	sbprintf(&b, "typedef struct {{ /* %s */\n  uint8_t tag;\n", ct.key)
@@ -1699,6 +1717,7 @@ define_set :: proc(ct: ^C_Type, t: ^Type) {
 		members_count = members_count || members[i].rc
 	}
 	if members_count != ct.rc do gen_error(aprintf("the code generator worked out wrongly whether `%s` holds anything counted", type_name(t)))
+	if g.no_text do return
 	b := strings.builder_make(context.temp_allocator)
 	sbprintf(&b, "typedef struct {{ /* %s */\n  int32_t tag;\n  union {{\n", ct.key)
 	for m, i in members do sbprintf(&b, "    %s sl_m%d;\n", m.name, i)
@@ -1732,6 +1751,10 @@ define_list :: proc(ct: ^C_Type, t: ^Type) {
 	ct.zero = "NULL"
 	id := ct.id
 	item := ctype(t.args[0])
+	if g.no_text {
+		ct.drop_fn = "drop"
+		return
+	}
 	ct.root = is_cycle_root(t)
 	room := twin_is_root(t)
 	sbprintf(&g.types, "typedef struct sl_T%d {{ /* %s */\n  SlObj h;\n%s  int64_t f_length;\n  int64_t cap;\n  %s *items;\n}} sl_T%d;\n", id, ct.key, room ? ROOT_AT : "", debug_lines ? declared_ctype(t.args[0]) : item.name, id)
@@ -1816,6 +1839,10 @@ define_table :: proc(ct: ^C_Type, t: ^Type) {
 	need_eq(k)
 	need_hash(k)
 	need_hash(k, keyed = true)
+	if g.no_text {
+		ct.drop_fn = "drop"
+		return
+	}
 	// A set counts its changes, so a `for` over a `MutSet` can tell it changed. A `Set` is the same in memory, as `freeze` hands one over as the other.
 	counted := t.info.name == "Set" || t.info.name == "MutSet"
 	bump := counted ? "\n  m->changes++;" : ""
@@ -3131,6 +3158,7 @@ C_PLAIN := [256]bool {
 // A string literal is one immortal object, so using it never allocates or counts.
 @(private = "file")
 string_literal :: proc(text: string) -> string {
+	if g.no_text do return "(&lit)"
 	if name, ok := g.literals[text]; ok do return name
 	name := aprintf("(&lit_%d)", stable_id(tprintf("lit %s", text)))
 	id := name[6:len(name) - 1]
@@ -3269,12 +3297,20 @@ flush_temps :: proc() {
 // Registers a value that has to be released unless something takes it.
 @(private = "file")
 pend :: proc(name: string, ct: ^C_Type) {
+	if discard_temps() do return
 	if ct.rc do append(&top_frame().temps, Local{name, ct})
+}
+
+// In a check only an assertion needs the temporaries it makes, to decide which values to show (`part_still_there`).
+@(private = "file")
+discard_temps :: #force_inline proc() -> bool {
+	return g.no_text && g.fc != nil && g.fc.parts == nil
 }
 
 // Releases a value now if it's pending. One that isn't is a place that's only being read, or something immortal.
 @(private = "file")
 release_pending :: proc(name: string) {
+	if discard_temps() do return
 	// What a failed assert would show is kept to the end of the statement, rather than released when the call it was lent to returns.
 	if g.fc.parts != nil {
 		for part in g.fc.parts do if part.value == name do return
@@ -3309,6 +3345,7 @@ take_operand :: proc(name: string) -> bool {
 // Takes over a pending value: whoever calls this now owns it.
 @(private = "file")
 take :: proc(name: string) -> string {
+	if discard_temps() do return name
 	for fi := len(g.fc.frames) - 1; fi >= 0; fi -= 1 {
 		temps := &g.fc.frames[fi].temps
 		for i := len(temps) - 1; i >= 0; i -= 1 {
@@ -3323,6 +3360,7 @@ take :: proc(name: string) -> string {
 
 @(private = "file")
 new_temp :: proc(ct: ^C_Type, init: string) -> string {
+	if discard_temps() do return "temp"
 	name := local_name("t")
 	w("%s %s = %s;", ct.name, name, init)
 	pend(name, ct)
@@ -3379,6 +3417,7 @@ mark_line :: proc(pos: Pos) {
 // between two `#line`s goes on one line, since each line of C after a `#line` would count as the next line of the source.
 @(private = "file")
 write_function :: proc(signature: string, ctx: ^Fn_Ctx, pos: Pos) {
+	if g.no_text do return
 	body := strings.to_string(ctx.b)
 	if test_cover {
 		// Its own coverage byte, by its name, so it's the same whatever else there is, and an edit elsewhere leaves its C unchanged.
@@ -3686,6 +3725,7 @@ zero_literal :: proc(ct: ^C_Type) -> string {
 
 @(private = "file")
 where_text :: proc(pos: Pos) -> string {
+	if g.no_text do return ""
 	if g.fc != nil && g.fc.callers_place do return "sl_at"
 	at := g.written_at != nil ? g.written_at^ : pos
 	return position_string(c_string(tprintf("%s:%d", path_at(g.file, at.offset), at.line)))
@@ -4545,6 +4585,8 @@ instance_called :: proc(f: ^Fn_Info, from, to: []^Type) -> ^Instance {
 // What's folded is what `unasked_default` says is a constant the C compiler can read through.
 @(private = "file")
 emit_unasked :: proc(inst: ^Instance) {
+	// These constants only tell the C compiler what to fold. `left_out` and `note_called_ways` still decide which bodies are reached.
+	if g.no_text do return
 	f := inst.f
 	offset := f.has_self ? 1 : 0
 	asked := asked_params(f)
@@ -5005,16 +5047,20 @@ find_instance :: proc(f: ^Fn_Info, from, to: []^Type) -> ^Instance {
 	parts := make([]string, len(concrete), context.temp_allocator)
 	of := f.specialization != nil ? f.specialization.template : f
 	for t, i in concrete do if t.kind == .Variant || (t.kind == .Named && len(t.args) > 0) do parts[i] = variant_part(of, t)
-	b := strings.builder_make(context.temp_allocator)
-	sbprintf(&b, "%p", f)
-	for t, i in concrete do sbprintf(&b, ",%s%s", type_key(t), parts[i])
-	// Every function type is `fn` in a type's key, as each is a closure in C, but an instance can say which, as `nameOf` writes it out. Its
-	// C name says it only for the second of two that were one, which `content_id` tells apart, so a program that has none has the C it had.
-	for t in concrete do if has_a_fn_type(t) do sbprintf(&b, ";%s", described_name(t))
-	key := strings.to_string(b)
-	if existing, ok := g.instances[key]; ok {
-		if remembered do g.instance_of[quick] = existing
-		return existing
+	// With no type arguments `quick` is the whole key. Only a build needs the second entry for fixture hashes and `test --since`.
+	key := ""
+	if !g.no_text || len(concrete) > 0 {
+		b := strings.builder_make(context.temp_allocator)
+		sbprintf(&b, "%p", f)
+		for t, i in concrete do sbprintf(&b, ",%s%s", type_key(t), parts[i])
+		// Every function type is `fn` in a type's key, as each is a closure in C, but an instance can say which, as `nameOf` writes it out. Its
+		// C name says it only for the second of two that were one, which `content_id` tells apart, so a program that has none has the C it had.
+		for t in concrete do if has_a_fn_type(t) do sbprintf(&b, ";%s", described_name(t))
+		key = strings.to_string(b)
+		if existing, ok := g.instances[key]; ok {
+			if remembered do g.instance_of[quick] = existing
+			return existing
+		}
 	}
 
 	// `fn nest<T>(x: T) { nest([x]) }` asks for itself with a bigger type each time, and a function is made once for each type it's given.
@@ -5031,14 +5077,19 @@ find_instance :: proc(f: ^Fn_Info, from, to: []^Type) -> ^Instance {
 	inst.f, inst.from, inst.to = f, from, concrete
 	inst.asked_in, inst.asked_by = g.file, g.emitting
 	if g.at != nil do inst.asked_at, inst.asked_end = g.at.pos, g.at.end
-	// Named for where it's declared and what it's generated for, like `key` but without the pointer, which changes from run to run.
-	identity := strings.builder_make(context.temp_allocator)
-	sbprintf(&identity, "fn %s:%s.%s", f.library == "prelude" ? f.library : (f.library != "" ? tprintf("std/%s", f.library) : (f.pkg != nil ? since_package_id(f.pkg) : "")), f.owner != nil ? f.owner.name : f.default_of != nil ? f.default_of.name : "", f.name)
-	for t, i in concrete do sbprintf(&identity, ",%s%s", type_key(t), parts[i])
-	if had, apart := grew_params(f); had > 0 && len(f.params) > had do strings.write_string(&identity, apart) // apart from `as_it_was`'s, which has the name it had
-	strings.write_string(&identity, given_apart(f, concrete))
-	inst.name = aprintf("fn_%d_%s", content_id("fn", strings.to_string(identity)), c_field(f.name)) // two generated in one place, such as an engine's queries, go in order
-	params := make([dynamic]^Type)
+	if g.no_text {
+		// The dependency graph for top-level lets still needs a distinct node, but no name has to survive this pass.
+		inst.name = aprintf("fn_%d", content_id("fn", ""))
+	} else {
+		// Named for where it's declared and what it's generated for, like `key` but without the pointer, which changes from run to run.
+		identity := strings.builder_make(context.temp_allocator)
+		sbprintf(&identity, "fn %s:%s.%s", f.library == "prelude" ? f.library : (f.library != "" ? tprintf("std/%s", f.library) : (f.pkg != nil ? since_package_id(f.pkg) : "")), f.owner != nil ? f.owner.name : f.default_of != nil ? f.default_of.name : "", f.name)
+		for t, i in concrete do sbprintf(&identity, ",%s%s", type_key(t), parts[i])
+		if had, apart := grew_params(f); had > 0 && len(f.params) > had do strings.write_string(&identity, apart) // apart from `as_it_was`'s, which has the name it had
+		strings.write_string(&identity, given_apart(f, concrete))
+		inst.name = aprintf("fn_%d_%s", content_id("fn", strings.to_string(identity)), c_field(f.name)) // two generated in one place, such as an engine's queries, go in order
+	}
+	params := make([dynamic]^Type, 0, len(f.params) + (f.has_self ? 1 : 0))
 	if f.has_self {
 		if f.default_self != nil {
 			append(&params, canon_in(f.default_self, from, concrete)) // a default's, which is the type that took it
@@ -5055,9 +5106,17 @@ find_instance :: proc(f: ^Fn_Info, from, to: []^Type) -> ^Instance {
 	for p in f.params do append(&params, canon_in(p.type, from, concrete))
 	inst.params = params[:]
 	inst.ret = canon_in(f.ret != nil ? f.ret : t_void, from, concrete)
-	g.instances[strings.clone(key)] = inst
+	if key != "" do g.instances[strings.clone(key)] = inst
 	if remembered do g.instance_of[quick] = inst
 	if grew == nil do append(&g.work, inst)
+	if g.no_text {
+		// Start borrow inference in the same order as a build, including through recursive calls.
+		if len(inst.params) > 0 do param_borrowed(f, 0)
+		// Visit all the types a prototype would declare, even an unused parameter's.
+		_ = ctype(inst.ret)
+		for t in inst.params do _ = ctype(t)
+		return inst
+	}
 	for _, i in inst.params {
 		if param_borrowed(f, i) do inst.lent_name = strings.concatenate({inst.name, "_lent"})
 	}
@@ -5335,7 +5394,7 @@ emit_owned_entry :: proc(inst: ^Instance) {
 }
 
 @(private = "file")
-emit_instance :: proc(inst: ^Instance) {
+emit_instance :: proc(inst: ^Instance, scratch: ^Fn_Ctx) {
 	f := inst.f
 	saved_node, saved_emitting := enter_node(inst.name), g.emitting
 	defer g.node, g.emitting = saved_node, saved_emitting
@@ -5348,7 +5407,7 @@ emit_instance :: proc(inst: ^Instance) {
 	ret_ct := ctype(inst.ret)
 	parked := f.decl.is_fixture && !f.decl.fixture_run // one for each test; one for the whole run is a function that asks
 	if f.decl.is_fixture || f.decl.fixture_host do g.needs_tasks = true
-	sig := instance_signature(inst, parked ? aprintf("%s_setup", inst.name) : inst.lent_name != "" ? inst.lent_name : inst.name)
+	sig := g.no_text ? "" : instance_signature(inst, parked ? aprintf("%s_setup", inst.name) : inst.lent_name != "" ? inst.lent_name : inst.name)
 	if is_user_fn(f) do sbprintf(&g.debug_functions, "'%s':'%s%s%s',\n", inst.name, f.owner != nil ? f.owner.name : "", f.owner != nil ? "." : "", f.name)
 	if inst.lent_name != "" do emit_owned_entry(inst)
 	if parked && g.tasks do emit_fixture_entry(inst)
@@ -5360,12 +5419,14 @@ emit_instance :: proc(inst: ^Instance) {
 			report(file, pos, end, tprintf("the code generator doesn't support `%s` yet", f.name))
 			return
 		}
-		sbprintf(&g.funcs, "%s {{\n%s}}\n\n", sig, body)
+		if !g.no_text do sbprintf(&g.funcs, "%s {{\n%s}}\n\n", sig, body)
 		return
 	}
 
-	analyze_fn(f)
+	if !g.no_text || f.check_moves do analyze_fn(f)
 	ctx := Fn_Ctx {
+		frames = scratch.frames,
+		names = scratch.names,
 		from = inst.from,
 		to   = inst.to,
 		ret  = inst.ret,
@@ -5396,7 +5457,7 @@ emit_instance :: proc(inst: ^Instance) {
 	}
 	index := 0
 	declare_param :: proc(f: ^Fn_Info, b: ^Binding, index: int) {
-		value := tprintf("sl_a%d", index)
+		value := g.no_text ? "" : tprintf("sl_a%d", index)
 		if param_borrowed(f, index) {
 			declare_lent(b, value)
 		} else {
@@ -5417,6 +5478,15 @@ emit_instance :: proc(inst: ^Instance) {
 		w("return %s;", ret_ct.zero == "{0}" ? zero_literal(ret_ct) : ret_ct.zero)
 	}
 	write_function(sig, &ctx, f.decl.pos)
+
+	scratch.frames = ctx.frames
+	// Don't clear a single unusually large function's map for every small function that follows.
+	if len(ctx.names) <= 64 {
+		clear(&ctx.names)
+		scratch.names = ctx.names
+	} else {
+		scratch.names = nil
+	}
 }
 
 @(private = "file")
@@ -5439,13 +5509,14 @@ declare_owned :: proc(b: ^Binding, value: string) {
 		w("%s->v = %s;", name, value)
 		g.fc.names[b] = strings.concatenate({name, "->v"})
 		note_local(name, b, "")
-		append(&top_frame().locals, Local{name, box_ct(ct)})
+		boxed := box_ct(ct)
+		if !g.no_text do append(&top_frame().locals, Local{name, boxed})
 		return
 	}
 	w("%s %s = %s;", debug_lines ? declared_ctype(mono(b.type)) : ct.name, name, value)
 	g.fc.names[b] = name
 	note_local(name, b, value)
-	append(&top_frame().locals, Local{name, ct})
+	if !g.no_text do append(&top_frame().locals, Local{name, ct})
 }
 
 // A binding that only reads a value something else goes on holding, so there's nothing to release here.
@@ -6544,6 +6615,7 @@ reach_type :: proc(type: ^Type) {
 // Reading a field: a record's directly, and one that every variant has by checking which variant it is.
 @(private = "file")
 field_place :: proc(base: string, t: ^Type, name: string, pos := Pos{}) -> string {
+	if discard_temps() do return "field"
 	t := canon(t)
 	#partial switch t.kind {
 	case .Prim:
@@ -9035,12 +9107,10 @@ finish_call :: proc(e: ^Expr, res: Res_Call, f: ^Fn_Info, to: []^Type, receiver,
 		}
 	}
 	if had, _ := grew_params(f); had > 0 && !gives_past(slots, had) do f, slots = as_it_was(f, had), slots[:min(had, len(slots))]
-	// Each slot's place in the call as written, which is what decides what's lent in place, where the function's made without some.
-	written := make([dynamic]int, len(slots), context.temp_allocator)
-	for &at, i in written do at = i
+	// Only a function made without some parameters needs a slot's place mapped back to the call as written.
+	written := make([dynamic]int, context.temp_allocator)
 	if left := left_out(f, slots, res.from, to); left != 0 {
 		kept := make([dynamic]^Expr, context.temp_allocator)
-		clear(&written)
 		for slot, i in slots do if i >= 64 || left & (1 << uint(i)) == 0 {
 			append(&kept, slot)
 			append(&written, i)
@@ -9052,10 +9122,12 @@ finish_call :: proc(e: ^Expr, res: Res_Call, f: ^Fn_Info, to: []^Type, receiver,
 	params := inst.params[offset:]
 	lends := e.v.(Call)
 	// What's lent in place is read at the call, after everything else here. `analyze_expr` has to walk them in this order too.
-	args := make([]string, len(slots))
+	buf: [8]string
+	args := len(slots) <= len(buf) ? buf[:len(slots)] : make([]string, len(slots))
 	for slot, i in slots {
-		note_given(inst, i, slot, params[i])
-		if lends_in_place(lends, lending, written[i] + offset) do continue
+		if !g.no_text do note_given(inst, i, slot, params[i])
+		at := len(written) > 0 ? written[i] : i
+		if lends_in_place(lends, lending, at + offset) do continue
 		// A closure written in the call to a built-in that's only lent it can't outlive the call, so it goes on the stack, with nothing to allocate or free.
 		if slot != nil && f.decl.body == nil && !f.decl.is_extern && param_borrowed(f, i + offset) {
 			if lambda, is_lambda := &slot.v.(Lambda); is_lambda do lambda.on_stack = true
@@ -9075,10 +9147,15 @@ finish_call :: proc(e: ^Expr, res: Res_Call, f: ^Fn_Info, to: []^Type, receiver,
 	}
 	after := make([dynamic]string, context.temp_allocator)
 	for slot, i in slots {
-		if lends_in_place(lends, lending, written[i] + offset) do args[i] = lend_owned(slot, params[i], !param_borrowed(f, i + offset), &after)
+		at := len(written) > 0 ? written[i] : i
+		if lends_in_place(lends, lending, at + offset) do args[i] = lend_owned(slot, params[i], !param_borrowed(f, i + offset), &after)
 	}
 	receiver := receiver
 	if f.has_self && lends_in_place(lends, lending, 0) do receiver = lend_owned(res.receiver, inst.params[0], !param_borrowed(f, 0), &after)
+	if discard_temps() && !g.tasks {
+		if said != nil do return convert("result", inst.ret, said)
+		return "result"
+	}
 	in_place := ""
 	if len(g.fc.in_range) > 0 && reuse == "" && immutable_byte_read(f) && len(slots) == 1 && byte_in_range(res.receiver, slots[0]) {
 		// Preserve the diagnostic location set by the ordinary non-task call.
@@ -9344,16 +9421,18 @@ names_callers_place :: proc(f: ^Fn_Info) -> bool {
 
 @(private = "file")
 gen_variant_call :: proc(e: ^Expr, res: Res_Variant_Call) -> string {
-	t := new(Type)
-	t.kind, t.info = .Named, res.info
-	t.args = concrete_all(res.args)
-	ct := ctype(t)
+	t := Type{kind = .Named, info = res.info, args = concrete_all(res.args)}
+	ct := ctype(&t)
 	variant := res.info.variants[res.index]
 	params := make([]^Type, len(variant.payload))
 	for p, i in variant.payload do params[i] = canon_in(p, res.info.params, t.args)
-	values := make([dynamic]string, context.temp_allocator)
-	for slot, i in res.slots do append(&values, value_as(slot, params[i]))
-
+	if discard_temps() {
+		for slot, i in res.slots do _ = value_as(slot, params[i])
+		if !is_by_value_union(res.info) do _ = drop_of(ct)
+		return "variant"
+	}
+	values := make([]string, len(res.slots), context.temp_allocator)
+	for slot, i in res.slots do values[i] = value_as(slot, params[i])
 	if is_by_value_union(res.info) {
 		name := local_name("t")
 		w("%s %s = {{.tag = %d}};", ct.name, name, res.index)
@@ -9579,9 +9658,7 @@ call_closure :: proc(callee: string, t: ^Type, res: Res_Value_Call) -> string {
 @(private = "file")
 gen_record :: proc(e: ^Expr, v: Record_Lit) -> string {
 	res := e.res.(Res_Record)
-	t := new(Type)
-	t.kind, t.info = .Named, res.info
-	t.args = concrete_all(res.args)
+	t := canon(&Type{kind = .Named, info = res.info, args = concrete_all(res.args)})
 	ct := ctype(t)
 
 	// What the checker made as a constant, as an `@` path, with nothing in it that's only known when the program runs (`@Order.lines[2]`, but
@@ -9602,8 +9679,8 @@ gen_record :: proc(e: ^Expr, v: Record_Lit) -> string {
 		w("%s %s = &record_%d;", ct.name, name, id)
 		return name
 	}
-	values := make([dynamic]string, context.temp_allocator)
-	for field in v.fields {
+	values := make([]string, len(v.fields), context.temp_allocator)
+	for field, i in v.fields {
 		field_type := t_void
 		for f in declared {
 			if f.name == field.name do field_type = canon_in(f.type, res.info.params, t.args)
@@ -9612,11 +9689,11 @@ gen_record :: proc(e: ^Expr, v: Record_Lit) -> string {
 			// It was checked with the type's own parameters, which is what `items: List<T> = []` is written in terms of.
 			from_before, to_before := g.fc.from, g.fc.to
 			g.fc.from, g.fc.to = res.info.params, t.args
-			append(&values, value_as(field.value, field_type))
+			values[i] = value_as(field.value, field_type)
 			g.fc.from, g.fc.to = from_before, to_before
 			continue
 		}
-		append(&values, value_as(field.value, field_type))
+		values[i] = value_as(field.value, field_type)
 	}
 
 	struct_name := strings.trim_suffix(ct.name, " *")
@@ -12849,6 +12926,7 @@ Generate_Mode :: enum {
 	Program,
 	Tests,
 	Check, // what's reached from `main` and then from the tests, for their messages, with no C
+	Check_Tests, // the same for a package with tests but no `main`
 	Rules, // the program a build asks rules of: see `rule_runner.odin`
 }
 
@@ -13116,7 +13194,7 @@ check_generated_code :: proc(file: ^Source_File) {
 	kept_both_ways = make(map[string]u64)
 	for {
 		// A test program has tasks from the start, as it does when it's built.
-		generate_pass(file, has_main ? .Check : .Tests, !has_main)
+		generate_pass(file, has_main ? .Check : .Check_Tests, !has_main)
 		if program_has_errors(file) || !marks_grew() do break
 	}
 	ask_instance_rules(file)
@@ -13194,8 +13272,8 @@ generate_pass :: proc(file: ^Source_File, mode: Generate_Mode, tasks: bool) -> s
 	g = Gen {
 		file = file,
 		tasks = tasks,
-		testing = mode == .Tests,
-		no_text = mode == .Check,
+		testing = mode == .Tests || mode == .Check_Tests,
+		no_text = mode == .Check || mode == .Check_Tests,
 		asked_in_a_build = mode == .Rules,
 	}
 	g.types = strings.builder_make()
@@ -13209,7 +13287,9 @@ generate_pass :: proc(file: ^Source_File, mode: Generate_Mode, tasks: bool) -> s
 	g.debug_typedefs = strings.builder_make()
 
 	main_body := strings.builder_make()
-	drain :: proc(file: ^Source_File, mode: Generate_Mode) {
+	drain :: proc(file: ^Source_File) {
+		// Each function leaves its frame stack empty and its locals out of scope. Reuse the space.
+		scratch: Fn_Ctx
 		for {
 			if len(g.work) == 0 && len(g.let_work) == 0 {
 				// What a `dispatch` calls for the tables made so far can reach more, until it reaches nothing new.
@@ -13217,7 +13297,7 @@ generate_pass :: proc(file: ^Source_File, mode: Generate_Mode, tasks: bool) -> s
 				if len(g.work) == 0 && len(g.let_work) == 0 do continue
 			}
 			// With tasks it's all generated again, but `check` only wants this pass's messages.
-			if g.needs_tasks && !g.tasks && mode != .Check {
+			if g.needs_tasks && !g.tasks && !g.no_text {
 				g.stopped_for_tasks = true
 				return
 			}
@@ -13226,8 +13306,8 @@ generate_pass :: proc(file: ^Source_File, mode: Generate_Mode, tasks: bool) -> s
 				continue
 			}
 			inst := pop(&g.work)
-			emit_instance(inst)
-			append(&g.cuts, Cut{reached = {g.reached_from, len(g.reached)}, end = strings.builder_len(g.funcs), name = inst.name})
+			emit_instance(inst, &scratch)
+			if !g.no_text do append(&g.cuts, Cut{reached = {g.reached_from, len(g.reached)}, end = strings.builder_len(g.funcs), name = inst.name})
 		}
 		write_dispatches()
 		g.file = file
@@ -13240,24 +13320,24 @@ generate_pass :: proc(file: ^Source_File, mode: Generate_Mode, tasks: bool) -> s
 	switch mode {
 	case .Program:
 		emit_program_main(file, &main_body)
-	case .Tests:
+	case .Tests, .Check_Tests:
 		emit_test_main(file, &main_body)
 		if since_everything do since_roots()
 	case .Rules:
 		emit_rules_main(&main_body)
 	case .Check:
 		emit_program_main(file, &main_body)
-		drain(file, mode)
+		drain(file)
 		if program_has_errors(file) || len(c.user_ast.tests) == 0 {
 			start_lets()
 			return ""
 		}
 		emit_test_main(file, &main_body)
 	}
-	drain(file, mode)
+	drain(file)
 	if g.stopped_for_tasks do return ""
 	starting := start_lets()
-	if mode == .Check do return ""
+	if g.no_text do return ""
 
 	out := strings.builder_make()
 	// Before any header, as `sloppy_pg.h` waits differently in a program with tasks.
@@ -14264,6 +14344,8 @@ emit_test_main :: proc(file: ^Source_File, b: ^strings.Builder) {
 		// Each test is a place to cut the C, as each function is, or a debug build's first file would hold all of them.
 		append(&g.cuts, Cut{reached = {g.reached_from, len(g.reached)}, end = strings.builder_len(g.funcs), name = name})
 	}
+	// Only fixture hosts below can reach more code. Otherwise the rest is just the test runner.
+	if g.no_text && len(c.run_fixtures) == 0 do return
 	if machine || g.test_skips do strings.write_string(&g.protos, "static char *sl_skip_reason;\n")
 	from_features := false
 	for d in tests do from_features = from_features || d.from_feature
