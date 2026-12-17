@@ -6,7 +6,7 @@ import "core:time"
 
 // Where a run's time went, for `--time`. Each moment belongs to one phase, so a phase inside another isn't counted twice. Time is counted
 // in processor cycles, since the phase can change hundreds of thousands of times and reading the clock is a system call here. The clock,
-// read at the start and the end, gives what a cycle is worth.
+// read at the start and the end, gives what a cycle is worth. Each thread has its own, and what's printed is the main one's.
 Phase :: enum u8 {
 	Other,
 	Lex,
@@ -20,15 +20,15 @@ Phase :: enum u8 {
 	Link,
 }
 
-@(private = "file")
+@(private = "file", thread_local)
 phase_now: Phase
-@(private = "file")
+@(private = "file", thread_local)
 phase_cycle: i64
-@(private = "file")
+@(private = "file", thread_local)
 phase_cycles: [Phase]i64
-@(private = "file")
+@(private = "file", thread_local)
 first_cycle: i64
-@(private = "file")
+@(private = "file", thread_local)
 first_tick: time.Tick
 
 // Returns the previous phase, for the caller to restore: `before := enter_phase(.Lex); defer enter_phase(before)`.

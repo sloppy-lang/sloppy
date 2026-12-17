@@ -1,0 +1,10 @@
+// More numbers than go in registers, of both kinds, so the rest go to C on the stack in their order.
+link "support/extern_headers.c"
+
+extern "support/extern_headers.h" {
+  fn mixed(a: float, aa: int, b: float, bb: int, c: float, cc: int, d: float, dd: int, e: float, ee: int, f: float, ff: int, g: float, gg: int, h: float, hh: int, i: float, ii: int, j: float, jj: int, last: bool): float
+}
+
+fn main() {
+  print("${mixed(0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5, 5.5, 6, 6.5, 7, 7.5, 8, 8.5, 9, 9.5, 10, last: true)} ${mixed(0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5, 5.5, 6, 6.5, 7, 7.5, 8, 8.5, 9, 9.5, 10, last: false)}") // expect: 385357.5 -385357.5
+}

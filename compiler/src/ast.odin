@@ -561,17 +561,29 @@ Stmt_Variant :: union {
 	Scope_Stmt,
 }
 
+Let_Extra :: struct {
+	err_name: string, // `else e { ... }`
+	err_pos:  Pos,
+	pattern:  ^Pattern, // `let (a, b) = ...`, which replaces `name`
+}
+
 Let_Stmt :: struct {
 	name:      string,
-	name_pos:  Pos,
-	name_end:  int,
-	is_var:    bool,
 	type:      ^Type_Expr,
 	value:     ^Expr,
 	otherwise: ^Block, // `else { ... }`
-	err_name:  string, // `else e { ... }`
-	err_pos:   Pos,
-	pattern:   ^Pattern, // `let (a, b) = ...`, which replaces `name`
+	extra:     ^Let_Extra,
+	name_pos:  Pos,
+	name_end:  int,
+	is_var:    bool,
+}
+
+let_err_name :: proc(v: Let_Stmt) -> string { return v.extra != nil ? v.extra.err_name : "" }
+let_err_pos :: proc(v: Let_Stmt) -> Pos { return v.extra != nil ? v.extra.err_pos : Pos{} }
+let_pattern :: proc(v: Let_Stmt) -> ^Pattern { return v.extra != nil ? v.extra.pattern : nil }
+let_extra_mut :: proc(v: ^Let_Stmt) -> ^Let_Extra {
+	if v.extra == nil do v.extra = new(Let_Extra)
+	return v.extra
 }
 
 Assign_Op :: enum {
@@ -619,15 +631,28 @@ While_Stmt :: struct {
 	pattern:   ^Pattern, // `while let .Item(x) = e`, in place of `let_name`
 }
 
-For_Stmt :: struct {
-	name:       string,
-	name_pos:   Pos,
-	iterable:   ^Expr,
-	body:       ^Block,
+For_Extra :: struct {
 	index_name: string, // `for i, x in xs`
 	index_pos:  Pos,
 	is_inline:  bool, // `inline for f in fieldsOf<T>()`: a copy of the body for each field. See comptime.odin
 	table:      ^Case_Table, // a test's `cases { ... }`: this loop over its rows, with the rest of the test as the body
+}
+
+For_Stmt :: struct {
+	name:     string,
+	name_pos: Pos,
+	iterable: ^Expr,
+	body:     ^Block,
+	extra:    ^For_Extra,
+}
+
+for_index_name :: proc(v: For_Stmt) -> string { return v.extra != nil ? v.extra.index_name : "" }
+for_index_pos :: proc(v: For_Stmt) -> Pos { return v.extra != nil ? v.extra.index_pos : Pos{} }
+for_is_inline :: proc(v: For_Stmt) -> bool { return v.extra != nil && v.extra.is_inline }
+for_table :: proc(v: For_Stmt) -> ^Case_Table { return v.extra != nil ? v.extra.table : nil }
+for_extra_mut :: proc(v: ^For_Stmt) -> ^For_Extra {
+	if v.extra == nil do v.extra = new(For_Extra)
+	return v.extra
 }
 
 // What a `cases` table has that its loop doesn't: a name for each column, with a type if written, and its cells by row, so a column can be
@@ -664,10 +689,9 @@ Expr :: struct {
 	pos:  Pos,
 	end:  int,
 	v:     Expr_Variant,
-	rule_proved: bool, // written out and known to satisfy its type's `where`, so nothing's left to check at run time
-	comptime_values: ^Comptime_Values, // on a call: what a build worked out from its `comptime` arguments
 	type:  ^Type, // filled in by the checker
 	res:   Resolved, // what the checker worked out, for the code generator
+	rule_proved: bool, // written out and known to satisfy its type's `where`, so nothing's left to check at run time
 	moves: bool, // the last use of a local, so ownership can move instead of being copied
 	made:  bool, // read from text the compiler wrote, as a `changes` type's methods are: see `program_writes`
 }
@@ -680,50 +704,85 @@ Res_Const :: struct {
 	binding: ^Binding,
 }
 
-Res_Fn :: struct {
+Res_Fn_Data :: struct {
 	f:        ^Fn_Info,
 	from, to: []^Type,
 	asks:     u64, // as `Res_Call.asks`
 }
 
 // A variant with nothing in it, used as a value.
-Res_Unit :: struct {
+Res_Unit_Data :: struct {
 	info:  ^Named_Info,
 	index: int,
 	args:  []^Type,
 }
 
-Res_Call :: struct {
-	f:        ^Fn_Info,
+Res_Call_Extra :: struct {
 	from, to: []^Type,
+}
+
+// One shared, never written extra for calls with no type arguments, so every call has one to read through.
+@(rodata)
+res_call_no_extra: Res_Call_Extra
+
+Res_Call_Data :: struct {
+	f:        ^Fn_Info,
 	slots:    []^Expr, // by parameter; nil where a default applies
 	receiver: ^Expr, // for a method called on a value
 	asks:     u64, // by position in `to`: a variant handed there is its union there, as the function asks what a type is (see `widen_variant`)
+	using extra: ^Res_Call_Extra,
 }
 
-Res_Variant_Call :: struct {
+res_call_with :: proc(f: ^Fn_Info, from, to: []^Type, slots: []^Expr, receiver: ^Expr, asks: u64) -> Res_Call {
+	extra: ^Res_Call_Extra = &res_call_no_extra
+	if len(from) > 0 || len(to) > 0 {
+		x := new(Res_Call_Extra)
+		x.from, x.to = from, to
+		extra = x
+	}
+	return new_res(Res_Call_Data{f, slots, receiver, asks, extra})
+}
+
+res_call_clone :: proc(v: Res_Call) -> Res_Call {
+	x := new(Res_Call_Data)
+	x^ = v^
+	return x
+}
+
+res_call_generics :: proc(v: Res_Call, from, to: []^Type) {
+	if len(from) == 0 && len(to) == 0 {
+		v.extra = &res_call_no_extra
+		return
+	}
+	// A fresh extra: a copy of a call (as code generation makes) mustn't change the one the tree keeps.
+	x := new(Res_Call_Extra)
+	x.from, x.to = from, to
+	v.extra = x
+}
+
+Res_Variant_Call_Data :: struct {
 	info:  ^Named_Info,
 	index: int,
 	args:  []^Type,
 	slots: []^Expr,
 }
 
-Res_Conversion :: struct {
+Res_Conversion_Data :: struct {
 	info: ^Named_Info,
 	args: []^Type,
 }
 
-Res_Value_Call :: struct {
+Res_Value_Call_Data :: struct {
 	slots: []^Expr,
 }
 
-Res_Record :: struct {
+Res_Record_Data :: struct {
 	info:    ^Named_Info,
 	variant: int, // -1 for a plain record
 	args:    []^Type,
 }
 
-Res_Lambda :: struct {
+Res_Lambda_Data :: struct {
 	captures:    []^Binding,
 	params:      []^Binding,
 	captured_at: []Captured_At, // by capture, where the closure first uses it, which is where an error about capturing it goes
@@ -732,6 +791,23 @@ Res_Lambda :: struct {
 Captured_At :: struct {
 	pos: Pos,
 	end: int,
+}
+
+// What the checker worked out for an expression, stored compactly in every Expr.
+// Local and const stays inline; the larger variants live behind pointers so Expr is small.
+Res_Fn :: ^Res_Fn_Data
+Res_Unit :: ^Res_Unit_Data
+Res_Call :: ^Res_Call_Data
+Res_Variant_Call :: ^Res_Variant_Call_Data
+Res_Conversion :: ^Res_Conversion_Data
+Res_Value_Call :: ^Res_Value_Call_Data
+Res_Lambda :: ^Res_Lambda_Data
+Res_Record :: ^Res_Record_Data
+
+new_res :: proc(value: $T) -> ^T {
+	p := new(T)
+	p^ = value
+	return p
 }
 
 Resolved :: union {
@@ -835,13 +911,24 @@ Ident :: struct {
 	name: string,
 }
 
+Field_Extra :: struct {
+	optional: bool, // `?.`
+	row:      ^Sql_Row_Column, // a column of a query's list of rows: a position or a field, which isn't known until the row's type is
+}
+
 Field_Expr :: struct {
 	base:     ^Expr,
 	name:     string,
 	name_pos: Pos,
 	name_end: int,
-	optional: bool, // `?.`
-	row:      ^Sql_Row_Column, // a column of a query's list of rows: a position or a field, which isn't known until the row's type is
+	extra:    ^Field_Extra,
+}
+
+field_optional :: proc(v: Field_Expr) -> bool { return v.extra != nil && v.extra.optional }
+field_row :: proc(v: Field_Expr) -> ^Sql_Row_Column { return v.extra != nil ? v.extra.row : nil }
+field_extra_mut :: proc(v: ^Field_Expr) -> ^Field_Extra {
+	if v.extra == nil do v.extra = new(Field_Extra)
+	return v.extra
 }
 
 // What's read from each row of `values ${rows}` for one column: a tuple's position, a record's field named like the column, or, with
@@ -865,23 +952,50 @@ Call_Arg :: struct {
 	end:    int, // past any brackets around `value`, which `value`'s own end leaves out, or 0
 }
 
+// The largest variant sets the size of every Expr. Keep the flags in Call and Record_Lit together.
+#assert(size_of(Expr) <= 184 || size_of(int) != 8)
+
+// Rare parts of a call: written type-argument names and the HTML context of a `${...}`. Keeping them beside the call shrinks every expression.
+Call_Extra :: struct {
+	type_arg_names: []Type_Arg_Name, // beside `type_args`
+	html_in:        string, // the attribute it's in, or, for `Unfinished`, what the markup was left inside
+	trailing:       ^Expr, // `Stack(gap: 8) { ... }`: a closure for the last parameter that's a function
+	made:           ^Expr, // `build.files("dir")`'s files, which are what it is: see embedded.odin
+	values:         ^Comptime_Values, // what a build worked out from this call's `comptime` arguments
+}
+
 Call :: struct {
 	callee:    ^Expr,
 	type_args: []^Type_Expr,
 	args:      []Call_Arg,
-	trailing:  ^Expr, // `Stack(gap: 8) { ... }`: a closure for the last parameter that's a function
 	literal_block: bool, // `html.fragment { ... }`, for a template parameter only
 	unchecked: bool, // a generated `T(raw)`, whose `where` has already been checked
 	asks:      bool, // `Age(n)` with `n` not known in a build: the rule is asked when it runs, and gives a `Result`
-	type_arg_names: []Type_Arg_Name, // beside `type_args`
 	fixture_use: bool, // `use(db)`, which has become a call of `db`
 	html_place: Html_Place, // for a `${...}` in a page or a fragment, which becomes a call once its type is known
-	html_in:    string, // the attribute it's in, or, for `Unfinished`, what the markup was left inside
-	made:       ^Expr, // `build.files("dir")`'s files, which are what it is: see embedded.odin
+	extra:      ^Call_Extra,
 }
 
+call_type_arg_names :: proc(v: Call) -> []Type_Arg_Name {
+	return v.extra != nil ? v.extra.type_arg_names : nil
+}
+
+call_html_in :: proc(v: Call) -> string {
+	return v.extra != nil ? v.extra.html_in : ""
+}
+
+call_trailing :: proc(v: Call) -> ^Expr { return v.extra != nil ? v.extra.trailing : nil }
+call_made :: proc(v: Call) -> ^Expr { return v.extra != nil ? v.extra.made : nil }
+call_values :: proc(v: Call) -> ^Comptime_Values { return v.extra != nil ? v.extra.values : nil }
+call_extra_mut :: proc(v: ^Call) -> ^Call_Extra {
+	if v.extra == nil do v.extra = new(Call_Extra)
+	return v.extra
+}
+call_set_trailing :: proc(v: ^Call, e: ^Expr) { call_extra_mut(v).trailing = e }
+call_set_made :: proc(v: ^Call, e: ^Expr) { call_extra_mut(v).made = e }
+
 // Where in its markup a `${...}` of a page or a fragment sits, which decides whether escaping it is enough.
-Html_Place :: enum {
+Html_Place :: enum u8 {
 	None,
 	Text, // between tags, or in a quoted attribute that's only text
 	Url, // the start of a link, where the scheme is still to come
@@ -928,19 +1042,55 @@ Each :: struct {
 	field_pos:  Pos, // `f` in `f: value`
 }
 
+Record_Lit_Extra :: struct {
+	type_args: []^Type_Expr, // `Page<Job> { ... }`
+	path:     ^Path_Expr, // the `@` path this `FieldPath` was written as, which the editor reads its steps from
+	from:     ^Expr, // made from `x into T { ... }`: the `x`, as it's written, which the editor reads, as nothing else in the literal is where it's written
+	rest_pos: Pos,
+}
+
 Record_Lit :: struct {
 	target: ^Expr, // an Ident, a Field_Expr or a Dot_Name
 	fields: []Record_Field,
 	known:  ^Named_Info, // made by the checker, which, unlike a program, can write out an opaque or prelude type
 	on_stack: bool, // passed to a `StringTemplate` parameter, so it can't outlive the call
-	type_args: []^Type_Expr, // `Page<Job> { ... }`
 	undotted: bool, // `{ a: 1 }`, which is refused, and read as `.{ a: 1 }` so that what's said about it can depend on whether its type is known
 	asks:     bool, // `Span { from: a, to: b }` with what the rule reads not known in a build: the rule is asked when it runs, and gives a `Result`
-	path:     ^Path_Expr, // the `@` path this `FieldPath` was written as, which the editor reads its steps from
 	constant: bool, // made by the checker for a value that's a constant wherever it's written, as an `@` path is: when every part of it is known when the program is built, it's laid out once, as a top-level `let`'s is (see `gen_record`)
 	rest:     bool, // the braces end with `..`, which only `into`'s may: the fields nothing gives take their defaults
-	rest_pos: Pos,
-	from:     ^Expr, // made from `x into T { ... }`: the `x`, as it's written, which the editor reads, as nothing else in the literal is where it's written
+	extra:    ^Record_Lit_Extra,
+}
+
+record_type_args :: proc(v: Record_Lit) -> []^Type_Expr {
+	return v.extra != nil ? v.extra.type_args : nil
+}
+
+record_path :: proc(v: Record_Lit) -> ^Path_Expr {
+	return v.extra != nil ? v.extra.path : nil
+}
+
+record_from :: proc(v: Record_Lit) -> ^Expr {
+	return v.extra != nil ? v.extra.from : nil
+}
+record_rest_pos :: proc(v: Record_Lit) -> Pos { return v.extra != nil ? v.extra.rest_pos : Pos{} }
+record_lit_extra_mut :: proc(v: ^Record_Lit) -> ^Record_Lit_Extra {
+	if v.extra == nil do v.extra = new(Record_Lit_Extra)
+	return v.extra
+}
+record_set_rest_pos :: proc(v: ^Record_Lit, pos: Pos) { record_lit_extra_mut(v).rest_pos = pos }
+
+record_lit_extra :: proc(type_args: []^Type_Expr = nil, path: ^Path_Expr = nil, from: ^Expr = nil) -> ^Record_Lit_Extra {
+	if len(type_args) == 0 && path == nil && from == nil do return nil
+	x := new(Record_Lit_Extra)
+	x.type_args, x.path, x.from = type_args, path, from
+	return x
+}
+
+call_extra :: proc(type_arg_names: []Type_Arg_Name = nil, html_in := "") -> ^Call_Extra {
+	if len(type_arg_names) == 0 && html_in == "" do return nil
+	x := new(Call_Extra)
+	x.type_arg_names, x.html_in = type_arg_names, html_in
+	return x
 }
 
 With_Expr :: struct {
@@ -963,17 +1113,30 @@ Lambda_Param :: struct {
 	type: ^Type_Expr,
 }
 
+Lambda_Extra :: struct {
+	// A trailing block with no `=>`, as in `Stack(gap: 8) { ... }`. Nothing says it's a closure, so `return` and `try` can't go directly in
+	// it. `bare_call` is the call it follows; the checker makes `instead` from it, with the block inside the brackets.
+	bare_call: string,
+	instead:   string,
+}
+
 Lambda :: struct {
 	params: []Lambda_Param,
 	ret:    ^Type_Expr, // `(x: int): int => x`, or nil to infer it
 	body:   ^Expr,
 	on_stack: bool, // inside a `StringTemplate`, so it can't outlive the call either
-	// A trailing block with no `=>`, as in `Stack(gap: 8) { ... }`. Nothing says it's a closure, so `return` and `try` can't go directly in
-	// it. `bare_call` is the call it follows; the checker makes `instead` from it, with the block inside the brackets.
 	bare:      bool,
-	bare_call: string,
-	instead:   string,
+	extra:     ^Lambda_Extra,
 }
+
+lambda_bare_call :: proc(v: Lambda) -> string { return v.extra != nil ? v.extra.bare_call : "" }
+lambda_instead :: proc(v: Lambda) -> string { return v.extra != nil ? v.extra.instead : "" }
+lambda_extra_mut :: proc(v: ^Lambda) -> ^Lambda_Extra {
+	if v.extra == nil do v.extra = new(Lambda_Extra)
+	return v.extra
+}
+lambda_set_bare_call :: proc(v: ^Lambda, text: string) { lambda_extra_mut(v).bare_call = text }
+lambda_set_instead :: proc(v: ^Lambda, text: string) { lambda_extra_mut(v).instead = text }
 
 Binary_Op :: enum {
 	Add,
@@ -1021,14 +1184,27 @@ Try_Expr :: struct {
 	value: ^Expr,
 }
 
+If_Extra :: struct {
+	let_pos: Pos,
+	clauses: []If_Clause, // `if let .A(x) = y, let z = x, z > 1`, in place of `let_name` and `cond`
+}
+
 If_Expr :: struct {
 	let_name:  string, // `if let x = e`
-	let_pos:   Pos,
 	cond:      ^Expr,
 	then:      ^Block,
 	otherwise: ^Expr, // a Block_Expr or another If_Expr; nil if there's no else
-	clauses:   []If_Clause, // `if let .A(x) = y, let z = x, z > 1`, in place of `let_name` and `cond`
+	extra:     ^If_Extra,
 }
+
+if_let_pos :: proc(v: If_Expr) -> Pos { return v.extra != nil ? v.extra.let_pos : Pos{} }
+if_clauses :: proc(v: If_Expr) -> []If_Clause { return v.extra != nil ? v.extra.clauses : nil }
+if_extra_mut :: proc(v: ^If_Expr) -> ^If_Extra {
+	if v.extra == nil do v.extra = new(If_Extra)
+	return v.extra
+}
+if_set_let_pos :: proc(v: ^If_Expr, pos: Pos) { if_extra_mut(v).let_pos = pos }
+if_set_clauses :: proc(v: ^If_Expr, clauses: []If_Clause) { if_extra_mut(v).clauses = clauses }
 
 If_Clause :: struct {
 	pattern: ^Pattern, // nil for a plain condition

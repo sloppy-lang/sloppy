@@ -41,38 +41,39 @@ t_int, t_float, t_bool, t_string, t_char, t_decimal: ^Type
 Binding :: struct {
 	name:         string,
 	type:         ^Type,
-	is_var:       bool,
-	used:         bool, // read somewhere. Assigning to it doesn't count
-	assigned:     bool,
-	lambda_depth: int,
 	pos:          Pos,
-	end:          int,
 	// For the code generator.
 	id:           int,
-	boxed:        bool, // a `var` a closure captures, so both have to see changes
-	no_move:      bool, // a `defer` still needs it at the end of the scope, or it's only lent
-	lent_item:    bool, // a loop's variable that's only read, from a list that can't change
-	const_value:  ^Expr,
-	// A top-level `let` whose value isn't known until the program runs, worked out once before `main`: see `check_started_let`.
-	at_start:     ^Const_Decl,
-	start_state:  Fn_State, // whether its value has been checked yet, as a function that uses it can be checked first
-	// For a `var` with no type written, whose type covers everything it's given: `widens_from` is the `let` that made it, and `widened`,
-	// once a later assignment has widened it, says what did.
-	widens_from:  ^Stmt,
-	widened:      ^Widening,
-	is_pub:       bool, // a constant's
-	column:       bool, // a column of a test's `cases` table, which has no `let` to point at
-	is_test:      bool, // a constant's: `test let`
-	pkg:          ^Package, // a constant's
-	held:         bool, // the `self` of a rule of a type of one value, which is what it holds there
-	written_out:  bool, // a `comptime` parameter, which whoever called wrote out, so it can be passed on as one
 	live_walk:    int, // which of the code generator's liveness walks `live_slot` numbers it in: see `Live`
 	live_slot:    int,
 	read_walk:    int, // the walk for what's only read that this is a parameter of, with `read_index` saying which parameter: see `Read_Walk`
 	read_index:   int,
+	lambda_depth: int,
+	end:          int,
+	const_value:  ^Expr,
+	// A top-level `let` whose value isn't known until the program runs, worked out once before `main`: see `check_started_let`.
+	at_start:     ^Const_Decl,
+	// For a `var` with no type written, whose type covers everything it's given: `widens_from` is the `let` that made it, and `widened`,
+	// once a later assignment has widened it, says what did.
+	widens_from:  ^Stmt,
+	widened:      ^Widening,
+	pkg:          ^Package, // a constant's
 	comptime:     ^Comptime_Binding, // an `inline for`'s field or position, which is put in place where it's used: see comptime.odin
 	each_held:    ^Held_Values, // `let parts = (inline for ...)`: a value for each field, each a local of its own: see comptime.odin
+	start_state:  Fn_State, // whether its value has been checked yet, as a function that uses it can be checked first
+	is_var:       bool,
+	used:         bool, // read somewhere. Assigning to it doesn't count
+	assigned:     bool,
+	boxed:        bool, // a `var` a closure captures, so both have to see changes
+	no_move:      bool, // a `defer` still needs it at the end of the scope, or it's only lent
+	lent_item:    bool, // a loop's variable that's only read, from a list that can't change
+	is_pub:       bool, // a constant's
+	column:       bool, // a column of a test's `cases` table, which has no `let` to point at
+	is_test:      bool, // a constant's: `test let`
+	held:         bool, // the `self` of a rule of a type of one value, which is what it holds there
+	written_out:  bool, // a `comptime` parameter, which whoever called wrote out, so it can be passed on as one
 	from_query:   bool, // `let rows = try db.sql { ... }`, so a mistake in using it can say what the query gives
+	fn_use:       enum u8 {Unknown, Invoked, Other}, // a direct invocation alone cannot keep the closure
 }
 
 // A block's names, in the order they were declared. Most blocks declare a few, so looking along them is quicker than hashing, and only
@@ -112,6 +113,7 @@ scope_put :: proc(s: ^Scope, name: string, b: ^Binding) {
 		s.bindings[at].binding = b
 		return
 	}
+	if len(s.bindings) == 0 do reserve(&s.bindings, 2)
 	append(&s.bindings, Scope_Name{name, b})
 	if len(s.bindings) == SCOPE_LISTED + 1 {
 		for n, i in s.bindings do s.by_name[n.name] = i
@@ -226,6 +228,7 @@ Checker :: struct {
 	prims:       map[string]^Type,
 	next_var:     int,
 	scope:        ^Scope,
+	free_scopes:  ^Scope,
 	body:         ^Body,
 	lambda_depth: int,
 	// The bindings a lambda has captured, per lambda being checked.
@@ -239,6 +242,8 @@ Checker :: struct {
 	type_params:  []^Type, // the generics in scope in the function being checked
 	// For the code generator: declarations' bindings, by the syntax that introduced them.
 	bindings:     map[rawptr]^Binding,
+	// Names claimed in the package being declared, reused from one package to the next.
+	declared_names: map[string]Claimed_Name,
 	pattern_types: map[rawptr]^Type,
 	next_binding: int,
 	libraries_imported: map[string]bool, // anywhere in the program, known before anything's been checked
@@ -281,6 +286,7 @@ Checker :: struct {
 	field_defaults: map[^Expr]bool, // the fields' defaults that have been reached, and true once they've been checked
 	signature_of: ^Fn_Decl, // the function whose parameters and return type are being resolved, for a `T` it didn't declare
 	template_read: ^Expr, // the one `StringTemplate` parameter about to be used in an allowed way
+	invoking: ^Expr, // the callee itself, not a value used to compute it
 	held_read:    ^Expr, // in the rule of a type of one value: the `self` of a `self.value` or `self.ownMethod()` about to be read, which is the type's own value
 	asked_as:     [dynamic]Asked_As, // in an instance, the interfaces the `match type` arms it's inside took its types as: see `reached_through`
 	prelude_ast:  ^File_AST,
@@ -306,6 +312,11 @@ Checker :: struct {
 	refusing:     map[^Fn_Info]Refusing,
 	calls_of:     map[^Fn_Info][dynamic]Use_In, // each call of a function that declares `Error`, and each use of one as a value
 	passed_on:    map[^Expr]^Fn_Info, // a call whose error is only passed on, by `try` or `return`, by this function, or nil where nothing reads it
+}
+
+Claimed_Name :: struct {
+	pos: Pos,
+	end: int,
 }
 
 Use_In :: struct {
@@ -834,7 +845,7 @@ has_poison :: proc(t: ^Type, depth := 0) -> bool {
 	case .Named, .Variant:
 		for a in t.args do if has_poison(a, depth + 1) do return true
 	case .Set:
-		for m in t.members do if has_poison(m, depth + 1) do return true
+		for m in type_members(t) do if has_poison(m, depth + 1) do return true
 	}
 	return false
 }
@@ -953,12 +964,11 @@ result_of :: proc(ok, err: ^Type) -> ^Type {
 declare_all :: proc(ast: ^File_AST) {
 	before := enter_phase(.Declare)
 	defer enter_phase(before)
-	Claimed :: struct {
-		pos: Pos,
-		end: int,
-	}
-	names := make(map[string]Claimed)
-	claim :: proc(names: ^map[string]Claimed, name: string, pos: Pos, end: int) {
+	names := &c.declared_names
+	clear(names)
+	if len(ast.types) + len(ast.fns) > 0 do reserve(names, len(ast.types) + len(ast.fns))
+	if len(ast.types) > 0 do reserve(&c.pkg.types, len(ast.types))
+	claim :: proc(names: ^map[string]Claimed_Name, name: string, pos: Pos, end: int) {
 		if name == "_" do return // which parsing refused
 		first, taken := names[name]
 		if !taken {
@@ -976,10 +986,10 @@ declare_all :: proc(ast: ^File_AST) {
 	for d in ast.types {
 		// A second declaration is reported and otherwise ignored, so uses of the first don't get confusing errors too.
 		if d.name in names {
-			claim(&names, d.name, d.pos, d.end)
+			claim(names, d.name, d.pos, d.end)
 			continue
 		}
-		claim(&names, d.name, d.pos, d.end)
+		claim(names, d.name, d.pos, d.end)
 		if dot := strings.index_byte(d.name, '.'); dot >= 0 && !c.in_prelude {
 			error(d.pos, d.end, fmt.tprintf("a type's name is one word, so it can't be `%s`", d.name), fmt.tprintf("Call it `%s`, and put it in a package: `%s` in a package `%s` is `%s` where it's imported.", d.name[dot + 1:], d.name[dot + 1:], d.name[:dot], d.name))
 			continue
@@ -1014,10 +1024,10 @@ declare_all :: proc(ast: ^File_AST) {
 	}
 	for d in ast.interfaces {
 		if d.name in names {
-			claim(&names, d.name, d.pos, d.end)
+			claim(names, d.name, d.pos, d.end)
 			continue
 		}
-		claim(&names, d.name, d.pos, d.end)
+		claim(names, d.name, d.pos, d.end)
 		taken_by_import(d.name, d.pos, d.end)
 		info := new(Named_Info)
 		info.pkg, info.is_pub = c.pkg, d.is_pub
@@ -1065,7 +1075,7 @@ declare_all :: proc(ast: ^File_AST) {
 		// After the written bounds, which are all that's asked where a value is made.
 		if says := says_marshal(d); says != nil {
 			for p in info.params {
-				if !is_marshal(p) do p.constraints = slice.concatenate([][]^Type{p.constraints, {marker(marshal_info)}})
+				if !is_marshal(p) do type_extra_mut(p).constraints = slice.concatenate([][]^Type{type_constraints(p), {marker(marshal_info)}})
 			}
 		}
 	}
@@ -1105,19 +1115,20 @@ declare_all :: proc(ast: ^File_AST) {
 	}
 
 	// Then functions, whose signatures can mention any type. Interface methods are ready, so conforming types can take types from them.
+	if len(ast.fns) > 0 do reserve(&c.pkg.fns, len(ast.fns))
 	for d in ast.fns {
 		if d.default_of != nil do continue // an interface's default, declared with the interface's methods
 		// A method's name comes after its type's: `fn Age.$rule()`.
 		if d.owner == "" {
 			// A second declaration is reported and otherwise ignored, as a type's is.
 			if d.name in names {
-				claim(&names, d.name, d.pos, d.end)
+				claim(names, d.name, d.pos, d.end)
 				continue
 			}
 			if info, is_type := c.prelude.types[d.name]; is_type && !needs_import(info) || d.name in c.prims {
 				error(d.pos, d.end, fmt.tprintf("`%s` is already a type", d.name))
 			}
-			claim(&names, d.name, d.pos, d.end)
+			claim(names, d.name, d.pos, d.end)
 			if !d.is_generated do taken_by_import(d.name, d.pos, d.end)
 			if _, taken := c.prelude.fns[d.name]; taken && !c.in_prelude && prelude_library(d.name) == "" {
 				error(d.pos, d.end, fmt.tprintf("`%s` is part of the prelude, so that name is taken", d.name))
@@ -1182,11 +1193,11 @@ declare_all :: proc(ast: ^File_AST) {
 	waiting := make([dynamic]^Const_Decl, 0, len(ast.consts))
 	for d in ast.consts {
 		if d.owner == "" && d.name in names {
-			claim(&names, d.name, d.pos, d.end)
+			claim(names, d.name, d.pos, d.end)
 			continue
 		}
 		if d.owner == "" {
-			claim(&names, d.name, d.pos, d.end)
+			claim(names, d.name, d.pos, d.end)
 			taken_by_import(d.name, d.pos, d.end)
 		}
 		append(&waiting, d)
@@ -1453,7 +1464,7 @@ holds_itself_bigger :: proc(info: ^Named_Info, t: ^Type) -> ^Type {
 		if x.kind == .Param do return true
 		for a in x.args do if mentions_param(a) do return true
 		for a in x.params do if mentions_param(a) do return true
-		for a in x.members do if mentions_param(a) do return true
+		for a in type_members(x) do if mentions_param(a) do return true
 		return x.ret != nil && mentions_param(x.ret)
 	}
 	x := prune(t)
@@ -1463,7 +1474,7 @@ holds_itself_bigger :: proc(info: ^Named_Info, t: ^Type) -> ^Type {
 	}
 	for a in x.args do if found := holds_itself_bigger(info, a); found != nil do return found
 	for a in x.params do if found := holds_itself_bigger(info, a); found != nil do return found
-	for a in x.members do if found := holds_itself_bigger(info, a); found != nil do return found
+	for a in type_members(x) do if found := holds_itself_bigger(info, a); found != nil do return found
 	return x.ret != nil ? holds_itself_bigger(info, x.ret) : nil
 }
 
@@ -1563,15 +1574,15 @@ declare_fn :: proc(d: ^Fn_Decl, owner: ^Named_Info, owner_params: []^Type) -> ^F
 		refined := f.owner_params[j]
 		if refined == o || owner == nil || owner.type_decl == nil || j >= len(owner.type_decl.params) do continue
 		kept := make([dynamic]^Type)
-		for b in o.constraints[:min(len(o.constraints), len(owner.type_decl.params[j].bounds))] do append(&kept, subst(b, owner_params, f.owner_params))
+		for b in type_constraints(o)[:min(len(type_constraints(o)), len(owner.type_decl.params[j].bounds))] do append(&kept, subst(b, owner_params, f.owner_params))
 		written := slice.clone(kept[:], context.temp_allocator)
-		next: for b in refined.constraints {
+		next: for b in type_constraints(refined) {
 			for have in written {
 				if types_equal(have, b) do continue next
 			}
 			append(&kept, b)
 		}
-		refined.constraints = kept[:]
+		type_extra_mut(refined).constraints = kept[:]
 	}
 	f.tdefaults = make([]^Type, len(d.params))
 	for p, i in d.params {
@@ -1963,7 +1974,7 @@ keeps_c_whole :: proc(t: ^Type, seen: ^map[^Named_Info]bool) -> ^Type {
 	t := prune(t)
 	#partial switch t.kind {
 	case .Set:
-		for m in t.members {
+		for m in type_members(t) {
 			if inside := keeps_c_whole(m, seen); inside != nil do return inside
 		}
 	case .Named, .Variant:
@@ -2333,7 +2344,7 @@ pick_set_change :: proc(e: ^Expr, f: ^Fn_Info, set: ^Deferred_Set, to: []^Type, 
 					matched = matched && types[i] != nil
 				}
 				if matched {
-					e.res = Res_Call{picked, picked.tparams, types, slots, nil, 0}
+					e.res = res_call_with(picked, picked.tparams, types, slots, nil, 0)
 					if is_test_fn(picked) do note_test_use()
 					if whole, has_whole := candidate.whole[owner]; has_whole do hold_to_columns(f, made_fn(f, whole), slots, skip = set.param)
 					return subst(fn_return(picked, e.pos, e.end), picked.tparams, types)
@@ -2517,7 +2528,7 @@ make_set :: proc(members: []^Type) -> ^Type {
 	add :: proc(flat: ^[dynamic]^Type, t: ^Type) {
 		t := prune(t)
 		if t.kind == .Set {
-			for m in t.members do add(flat, m)
+			for m in type_members(t) do add(flat, m)
 			return
 		}
 		if t.kind == .Never do return
@@ -2530,7 +2541,8 @@ make_set :: proc(members: []^Type) -> ^Type {
 	if len(flat) == 0 do return t_never
 	if len(flat) == 1 do return flat[0]
 	t := new(Type)
-	t.kind, t.members = .Set, flat[:]
+	t.kind = .Set
+	type_extra_mut(t).members = flat[:]
 	return t
 }
 
@@ -2572,7 +2584,7 @@ is_constant :: proc(e: ^Expr) -> bool {
 		return false
 	case Call:
 		// `.Sans(13)`, `Some(1)` or `Email("x")`, but not a function call. The checker's own answer comes from `literal_data_problem`.
-		if v.trailing != nil do return false
+		if call_trailing(v) != nil do return false
 		#partial switch callee in v.callee.v {
 		case Ident:
 			_, is_fn := fn_in_scope(callee.name, v.callee.pos, v.callee.end, true)
@@ -2876,7 +2888,8 @@ declare_const :: proc(d: ^Const_Decl, binding: ^Binding) {
 }
 
 // Whether two types are already the same, with no inference.
-types_equal :: proc(a, b: ^Type) -> bool {
+types_equal :: #force_inline proc(a, b: ^Type) -> bool {
+	if a == b do return true
 	a, b := prune(a), prune(b)
 	if a == b do return true
 	if a.kind != b.kind do return false
@@ -2890,9 +2903,17 @@ types_equal :: proc(a, b: ^Type) -> bool {
 	case .Named, .Variant:
 		if a.info != b.info || len(a.args) != len(b.args) do return false
 		if a.kind == .Variant && a.variant != b.variant do return false
-		for x, i in a.args {
-			if !types_equal(x, b.args[i]) do return false
-		}
+		if len(a.args) == 0 do return true
+	case .Fn, .Set:
+	}
+	return equal_children(a, b)
+}
+
+@(private = "file")
+equal_children :: #force_no_inline proc(a, b: ^Type) -> bool {
+	#partial switch a.kind {
+	case .Named, .Variant:
+		for x, i in a.args do if !types_equal(x, b.args[i]) do return false
 		return true
 	case .Fn:
 		if len(a.params) != len(b.params) || !types_equal(a.ret, b.ret) do return false
@@ -2901,10 +2922,10 @@ types_equal :: proc(a, b: ^Type) -> bool {
 		}
 		return true
 	case .Set:
-		if len(a.members) != len(b.members) do return false
-		for x in a.members {
+		if len(type_members(a)) != len(type_members(b)) do return false
+		for x in type_members(a) {
 			found := false
-			for y in b.members do found = found || types_equal(x, y)
+			for y in type_members(b) do found = found || types_equal(x, y)
 			if !found do return false
 		}
 		return true
@@ -2927,7 +2948,7 @@ occurs :: proc(v, t: ^Type) -> bool {
 		}
 		return occurs(v, t.ret)
 	case .Set:
-		for a in t.members {
+		for a in type_members(t) {
 			if occurs(v, a) do return true
 		}
 	}
@@ -3017,7 +3038,7 @@ assignable :: proc(got, want: ^Type) -> bool {
 	if got.kind == .Named && want.kind == .Named && got.info.database != nil && got.info.database == want.info do return true
 	// A number literal where a union goes is the first member it can be.
 	if got.kind == .Var && got.literal != .None && want.kind == .Set {
-		for m in want.members {
+		for m in type_members(want) {
 			if unify(got, m) do return true
 		}
 		return false
@@ -3036,22 +3057,22 @@ assignable :: proc(got, want: ^Type) -> bool {
 	// `A` and `A | B` both fit in `A | B | C`.
 	if want.kind == .Set {
 		if got.kind == .Set {
-			for m in got.members {
+			for m in type_members(got) {
 				if !assignable(m, want) do return false
 			}
 			return true
 		}
-		for m in want.members {
+		for m in type_members(want) {
 			if types_equal(got, m) do return true
 		}
 		// What has an unknown in it, as `None` and `[]` do, is the one member it can be. With two, which is meant can't be told.
 		if len(members_it_could_be(got, want)) > 1 && has_open_var(got) do return false
-		for m in want.members {
+		for m in type_members(want) {
 			if (got.kind != .Named || m.kind != .Named || got.info == m.info) && same_shape(got, m) && unifiable(got, m) && unify(got, m) do return true
 		}
 		// A variant is also its union, if that's what's in the set.
 		if got.kind == .Variant {
-			for m in want.members {
+			for m in type_members(want) {
 				if m.kind == .Named && m.info == got.info do return unify_args(got.args, m.args)
 			}
 		}
@@ -3089,7 +3110,7 @@ assignable :: proc(got, want: ^Type) -> bool {
 members_it_could_be :: proc(got, want: ^Type) -> []^Type {
 	got, want := prune(got), prune(want)
 	found := make([dynamic]^Type, context.temp_allocator)
-	for m in want.members {
+	for m in type_members(want) {
 		pm := prune(m)
 		if (got.kind != .Named || pm.kind != .Named || got.info == pm.info) && same_shape(got, pm) && unifiable(got, pm) do append(&found, m)
 	}
@@ -3109,7 +3130,7 @@ ambiguous_members :: proc(got, want: ^Type) -> []^Type {
 		got, want := prune(got), prune(want)
 		if depth > 16 || could_assign(got, want) do return true
 		if want.kind == .Set {
-			for m in want.members do if widens_into(got, m, depth + 1) do return true
+			for m in type_members(want) do if widens_into(got, m, depth + 1) do return true
 			return false
 		}
 		if got.kind == .Named && want.kind == .Named && got.info == want.info && len(got.args) == len(want.args) {
@@ -3119,7 +3140,7 @@ ambiguous_members :: proc(got, want: ^Type) -> []^Type {
 		return want.kind == .Named && want.info == option_info && lifts_into_option(got, want) && widens_into(got, want.args[0], depth + 1)
 	}
 	found := make([dynamic]^Type, context.temp_allocator)
-	for m in want.members do if widens_into(got, m, 0) do append(&found, m)
+	for m in type_members(want) do if widens_into(got, m, 0) do append(&found, m)
 	return found[:]
 }
 
@@ -3380,7 +3401,7 @@ methods_of :: proc(t, iface: ^Type, lacks: ^Lacks = nil) -> string {
 		for p in own.tparams {
 			at, refines := slice.linear_search(own.owner_params, p)
 			if !refines || at >= len(t.args) || at < len(t.info.params) && prune(t.args[at]) == t.info.params[at] do continue
-			for b in p.constraints {
+			for b in type_constraints(p) {
 				if reason := satisfies(t.args[at], subst(b, own.owner_params, t.args)); reason != "" {
 					return fmt.tprintf("its `%s` is only there where its `%s` is `%s`, and %s", name, p.name, bound_name(b), reason)
 				}
@@ -3407,21 +3428,22 @@ methods_of :: proc(t, iface: ^Type, lacks: ^Lacks = nil) -> string {
 		iface_from, iface_to := iface.info.params, iface.args
 		if len(mine) > 0 {
 			given := make([]^Type, len(theirs), context.temp_allocator)
-			for p, i in theirs do given[i] = new_clone(p^, context.temp_allocator)
+			for p, i in theirs do given[i] = type_clone(p^, context.temp_allocator)
 			iface_from = slice.concatenate([][]^Type{iface.info.params, theirs}, context.temp_allocator)
 			iface_to = slice.concatenate([][]^Type{iface.args, given}, context.temp_allocator)
 			for p, i in theirs {
-				said := make([]^Type, len(p.constraints), context.temp_allocator)
-				for b, j in p.constraints do said[j] = subst(b, iface_from, iface_to)
-				given[i].constraints = said
+				if len(type_constraints(p)) == 0 do continue
+				said := make([]^Type, len(type_constraints(p)), context.temp_allocator)
+				for b, j in type_constraints(p) do said[j] = subst(b, iface_from, iface_to)
+				type_extra_mut(given[i]).constraints = said
 			}
 			from = slice.concatenate([][]^Type{own_params(own), mine}, context.temp_allocator)
 			to = slice.concatenate([][]^Type{t.args, given}, context.temp_allocator)
 			for p, i in mine {
-				next_bound: for b in p.constraints {
+				next_bound: for b in type_constraints(p) {
 					asked := subst(b, from, to)
 					if reason := satisfies(given[i], asked); reason != "" {
-						for have in given[i].constraints do if literal_settles(asked, have) do continue next_bound
+						for have in type_constraints(given[i]) do if literal_settles(asked, have) do continue next_bound
 						return fmt.tprintf("its `%s` asks for a `%s` that's `%s`, and the interface's doesn't: %s", name, p.name, bound_name(asked), reason)
 					}
 				}
@@ -3455,7 +3477,7 @@ methods_of :: proc(t, iface: ^Type, lacks: ^Lacks = nil) -> string {
 	// What the interface asks of what it's of, as `interface Source<T: Ord>` does of its `T`. One that isn't known yet is asked once it is.
 	for p, i in iface.info.params {
 		if i >= len(iface.args) do break
-		for b in p.constraints {
+		for b in type_constraints(p) {
 			if reason := satisfies(iface.args[i], subst(b, iface.info.params, iface.args)); reason != "" {
 				return fmt.tprintf("`%s` asks for a `%s` that's `%s`, and %s", iface.info.name, p.name, bound_name(b), reason)
 			}
@@ -3521,11 +3543,11 @@ missing_method_help :: proc(info: ^Named_Info, iface: ^Type, lacks: Lacks) -> st
 		if m.ret != nil && has_poison(m.ret) do continue
 		for p in m.params do if has_poison(p.type) do continue next
 		for p in own_tparams(m) {
-			for b in p.constraints do if has_poison(b) do continue next
+			for b in type_constraints(p) do if has_poison(b) do continue next
 		}
 		for d in m.tdefaults do if d != nil && has_poison(d) do continue next
 		// A bound that isn't a type is left out of what's asked of the parameter, so there are fewer than were written.
-		if m.decl != nil do for p, i in m.decl.params do if i < len(m.tparams) && len(p.bounds) > len(m.tparams[i].constraints) do continue next
+		if m.decl != nil do for p, i in m.decl.params do if i < len(m.tparams) && len(p.bounds) > len(type_constraints(m.tparams[i])) do continue next
 		append(&names, name)
 	}
 	if len(names) == 0 do return ""
@@ -3564,7 +3586,7 @@ method_to_write :: proc(info: ^Named_Info, iface: ^Type, name: string) -> string
 			clashes := false
 			for own in info.params do if own.name == p.name do clashes = true
 			if !clashes do continue
-			renamed := new_clone(p^, context.temp_allocator)
+			renamed := type_clone(p^, context.temp_allocator)
 			for letter in "TUVWXYZABCDEFGHIJKLMNOPQRS" {
 				name := fmt.tprintf("%c", letter)
 				if slice.contains(taken[:], name) do continue
@@ -3576,7 +3598,7 @@ method_to_write :: proc(info: ^Named_Info, iface: ^Type, name: string) -> string
 		}
 		for p, at in theirs {
 			fmt.sbprintf(&b, "%s%s", at == 0 ? "<" : ", ", to[len(iface.args) + at].name)
-			for bound, j in p.constraints do fmt.sbprintf(&b, "%s%s", j == 0 ? ": " : " + ", bound_name(subst(bound, from, to)))
+			for bound, j in type_constraints(p) do fmt.sbprintf(&b, "%s%s", j == 0 ? ": " : " + ", bound_name(subst(bound, from, to)))
 			if said, _ := slice.linear_search(m.tparams, p); m.tdefaults[said] != nil do fmt.sbprintf(&b, " = %s", type_name(subst(m.tdefaults[said], from, to)))
 		}
 		if len(theirs) > 0 do strings.write_string(&b, ">")
@@ -3880,7 +3902,7 @@ declare_default :: proc(info: ^Named_Info, f: ^Fn_Info) {
 	d.pkg, d.library, d.name, d.decl, d.has_self = f.pkg, f.library, f.name, f.decl.default, true
 	self := new(Type)
 	self.kind, self.name, self.is_self = .Param, "Self", true
-	self.constraints = slice.clone([]^Type{named_type(info, own_params(f))})
+	type_extra_mut(self).constraints = slice.clone([]^Type{named_type(info, own_params(f))})
 	d.default_of, d.default_self = info, self
 	mine := own_tparams(f)
 	d.tparams = slice.concatenate([][]^Type{{self}, own_params(f), mine})
@@ -4056,7 +4078,7 @@ unfit_without_self :: proc(t, self, bound: ^Type, ways: Wire_Ways) -> ^Type {
 	case .Fn:
 		return t // a function can't be encoded, whatever it takes or gives
 	case .Set:
-		for m in t.members do if part := unfit_without_self(m, self, bound, ways); part != nil do return part
+		for m in type_members(t) do if part := unfit_without_self(m, self, bound, ways); part != nil do return part
 	case .Named:
 		holds := t.info.is_tuple || t.info.is_prelude && (t.info.name == "List" || t.info.name == "Option" || t.info.name == "Map" || t.info.name == "Set")
 		if holds do for a in t.args do if part := unfit_without_self(a, self, bound, ways); part != nil do return part
@@ -4164,7 +4186,7 @@ check_default_asks :: proc(info: ^Named_Info) {
 		unfit := false
 		for p, i in iface.info.params {
 			if i >= len(iface.args) do break
-			for b in p.constraints do unfit = unfit || satisfies(iface.args[i], subst(b, iface.info.params, iface.args)) != ""
+			for b in type_constraints(p) do unfit = unfit || satisfies(iface.args[i], subst(b, iface.info.params, iface.args)) != ""
 		}
 		if unfit do continue
 		for m in iface.info.iface_decl.methods {
@@ -4323,7 +4345,7 @@ mentions_info :: proc(t: ^Type, info: ^Named_Info, depth: int) -> bool {
 		if t.info == info do return true
 		for a in t.args do if mentions_info(a, info, depth + 1) do return true
 	case .Set:
-		for m in t.members do if mentions_info(m, info, depth + 1) do return true
+		for m in type_members(t) do if mentions_info(m, info, depth + 1) do return true
 	case .Fn:
 		for p in t.params do if mentions_info(p, info, depth + 1) do return true
 		return mentions_info(t.ret, info, depth + 1)
@@ -4455,7 +4477,7 @@ crossing_problems :: proc(e: ^Expr, types: []^Type, name: string, captured_type:
 	}
 	v := e.v.(Call)
 	// What goes is the closure, whichever argument it is: `spawn`'s comes before `on:`, or in a block after it.
-	closure := v.trailing
+	closure := call_trailing(v)
 	for arg in v.args {
 		if closure != nil do break
 		if _, is_lambda := arg.value.res.(Res_Lambda); is_lambda do closure = arg.value
@@ -4605,7 +4627,7 @@ shareable_within :: proc(t: ^Type, depth: int, seen: ^[dynamic]^Type, mode: Shar
 			}
 		}
 	case .Set:
-		for m in t.members {
+		for m in type_members(t) {
 			if !shareable_within(m, depth + 1, seen, mode) do return false
 		}
 	}
@@ -4678,7 +4700,7 @@ written_for :: proc(at: ^Expr, want: ^Type, label: string) -> bool {
 	args := make([]Call_Arg, 1)
 	args[0] = Call_Arg{pos = at.pos, value = inner}
 	at.v = Call{callee = callee, args = args}
-	at.res = Res_Conversion{info, t.args}
+	at.res = new_res(Res_Conversion_Data{info, t.args})
 	at.type = named_type(info, t.args)
 	if rule_of(info) != nil do append(&c.rule_uses, Rule_Use{at, info, c.in_constant})
 	return true
@@ -4761,7 +4783,7 @@ wrap_in_some :: proc(at: ^Expr, want: ^Type) {
 	args := make([]Call_Arg, 1)
 	args[0] = Call_Arg{pos = at.pos, value = inner}
 	at.v = Call{callee = callee, args = args}
-	at.res = Res_Variant_Call{option_info, 0, prune(want).args, slots}
+	at.res = new_res(Res_Variant_Call_Data{option_info, 0, prune(want).args, slots})
 	at.type = want
 }
 
@@ -4774,7 +4796,7 @@ lift :: proc(e: ^Expr, t, want: ^Type) -> bool {
 		// A number literal is the first it can be, as it is in a union of numbers.
 		literal := prune(t).kind == .Var && prune(t).literal != .None
 		found: ^Type
-		for m in w.members {
+		for m in type_members(w) {
 			if !lifts_into_option(t, m) || !could_assign(t, prune(m).args[0]) do continue
 			if found != nil && !literal do return false
 			if found == nil do found = m
@@ -4796,10 +4818,10 @@ could_assign :: proc(got, want: ^Type) -> bool {
 	if want.kind == .Named && want.info.kind == .Interface do return true
 	if want.kind == .Set {
 		if got.kind == .Set {
-			for m in got.members do if !could_assign(m, want) do return false
+			for m in type_members(got) do if !could_assign(m, want) do return false
 			return true
 		}
-		for m in want.members do if could_assign(got, m) do return true
+		for m in type_members(want) do if could_assign(got, m) do return true
 		return false
 	}
 	if got.kind == .Named && want.kind == .Named && got.info == result_info && want.info == result_info {
@@ -4859,7 +4881,7 @@ member_written :: proc(e: ^Expr, expected: ^Type) -> ^Type {
 	if x.kind != .Set do return expected
 	found: ^Type
 	count := 0
-	for m in x.members {
+	for m in type_members(x) {
 		if !says(e, m) do continue
 		count += 1
 		found = m
@@ -4867,7 +4889,7 @@ member_written :: proc(e: ^Expr, expected: ^Type) -> ^Type {
 	if count > 1 {
 		// Several of the same kind, such as `int? | string?`: the one that what's written inside can be.
 		count = 0
-		for m in x.members {
+		for m in type_members(x) {
 			if !says(e, m) || !written_fits(e, m) do continue
 			count += 1
 			found = m
@@ -4875,7 +4897,7 @@ member_written :: proc(e: ^Expr, expected: ^Type) -> ^Type {
 	}
 	if count == 1 do return found
 	if count > 1 do return expected
-	for m in x.members {
+	for m in type_members(x) {
 		pm := prune(m)
 		if pm.kind != .Named || pm.info != option_info || !says(e, pm.args[0]) || !written_fits(e, pm.args[0]) do continue
 		count += 1
@@ -4981,7 +5003,7 @@ made_fits :: proc(made: Made, t: ^Type) -> bool {
 	t := prune(t)
 	#partial switch t.kind {
 	case .Set:
-		for m in t.members do if made_fits(made, m) do return true
+		for m in type_members(t) do if made_fits(made, m) do return true
 	case .Fn:
 		return made.is_fn
 	case .Named, .Variant:
@@ -5002,7 +5024,7 @@ written_fits :: proc(e: ^Expr, t: ^Type, depth := 0) -> bool {
 	case .Var, .Param, .Poison:
 		return true
 	case .Set:
-		for m in t.members do if written_fits(e, m, depth + 1) do return true
+		for m in type_members(t) do if written_fits(e, m, depth + 1) do return true
 		return false
 	case .Named:
 		if t.info.kind == .Interface do return true
@@ -5206,7 +5228,7 @@ wants_duration :: proc(t: ^Type) -> bool {
 
 // Reports a mismatch if `got` can't go where `want` is expected, with the most helpful explanation available. Not for what an error
 // has been said about already: a type with an error in it, or an expression with one inside, would only say that again.
-coerce :: proc(got, want: ^Type, at: ^Expr, what: string = "", may_lift := true) -> bool {
+coerce :: proc(got, want: ^Type, at: ^Expr, what: string = "", may_lift := true, label_format := "") -> bool {
 	if may_lift && lift(at, got, want) do return true
 	// A function by name that gives something, where one that gives nothing is wanted: a closure that drops what it gives, as C can't
 	// call one as the other.
@@ -5214,6 +5236,8 @@ coerce :: proc(got, want: ^Type, at: ^Expr, what: string = "", may_lift := true)
 	if assignable(got, want) do return true
 	if wrap_named_fn(at, got, want) do return true
 	if has_poison(got) || has_poison(want) || errors_within(at.pos, at.end) do return false
+	// Format the label only when there's a diagnostic to give.
+	what := label_format != "" ? fmt.tprintf(label_format, what) : what
 	g, w := prune(got), prune(want)
 	message := fmt.tprintf("expected `%s`, but this is `%s`", type_name(w), type_name(g))
 	if what != "" do message = fmt.tprintf("%s: expected `%s`, but this is `%s`", what, type_name(w), type_name(g))
@@ -5272,9 +5296,9 @@ coerce :: proc(got, want: ^Type, at: ^Expr, what: string = "", may_lift := true)
 	case g.kind == .Fn && w.kind == .Fn && len(g.params) > len(w.params) && lacks_default(at, len(w.params)) != "":
 		help = fmt.tprintf("Its parameter `%s` has no default, so it can't be left out. A function goes where one that takes fewer is wanted only when each parameter past those has a default.", lacks_default(at, len(w.params)))
 	case g.kind == .Fn && w.kind == .Fn && g.mutable && !w.mutable:
-		message = g.captured != "" ? fmt.tprintf("this closure captures `%s`, which can change, so it can't be used where a plain `fn` is expected", g.captured) : fmt.tprintf("a `mutable fn` can't be used where a plain `fn` is expected")
+		message = type_captured(g) != "" ? fmt.tprintf("this closure captures `%s`, which can change, so it can't be used where a plain `fn` is expected", type_captured(g)) : fmt.tprintf("a `mutable fn` can't be used where a plain `fn` is expected")
 		help = "Copy what it needs into a `let` of immutable data first. A plain `fn` may run on another task, so it can only capture immutable values."
-		if g.captured_written do help = fmt.tprintf("Send the changes through a `Channel`, or share `%s` in an `Atom`: `let %s = tasks.Atom.new(...)`, and `%s.update(...)` in the closure. A plain `fn` may run on another task, so it can't change what it captures.", g.captured, g.captured, g.captured)
+		if g.captured_written do help = fmt.tprintf("Send the changes through a `Channel`, or share `%s` in an `Atom`: `let %s = tasks.Atom.new(...)`, and `%s.update(...)` in the closure. A plain `fn` may run on another task, so it can't change what it captures.", type_captured(g), type_captured(g), type_captured(g))
 	case w.kind == .Named && w.info.kind == .Interface && w.info.is_prelude && w.info.name == "Located":
 		message, help = not_that_place(g, w)
 		poison_unknowns(g)
@@ -5324,7 +5348,7 @@ coerce :: proc(got, want: ^Type, at: ^Expr, what: string = "", may_lift := true)
 		help = fmt.tprintf("Write `%s` for what it holds.", held_text(at, g.info))
 	}
 	place, captured := Captured_At{at.pos, at.end}, false
-	if g.kind == .Fn && w.kind == .Fn && g.mutable && !w.mutable && g.captured != "" do place, captured = captured_place(at, g.captured)
+	if g.kind == .Fn && w.kind == .Fn && g.mutable && !w.mutable && type_captured(g) != "" do place, captured = captured_place(at, type_captured(g))
 	if !captured do place = {written_start(at), at.end}
 	d := error(place.pos, place.end, message, help)
 	if captured do relate(d, at.pos, closure_head(at), "the closure")
@@ -5370,15 +5394,23 @@ holds_one :: proc(at: ^Expr, w: ^Type) -> bool {
 	return types_equal(prune(field.base.type), w)
 }
 
-push_scope :: proc() -> ^Scope {
-	s := new(Scope)
+// Bindings outlive their block, but the list used to look them up doesn't.
+push_scope :: proc() {
+	s := c.free_scopes
+	if s == nil do s = new(Scope)
+	else do c.free_scopes = s.parent
 	s.parent = c.scope
 	c.scope = s
-	return s
 }
 
 pop_scope :: proc() {
-	c.scope = c.scope.parent
+	s := c.scope
+	c.scope = s.parent
+	// Don't pay to clear a large map for every subsequent small block.
+	if s.by_name != nil do return
+	clear(&s.bindings)
+	s.parent = c.free_scopes
+	c.free_scopes = s
 }
 
 declare :: proc(name: string, type: ^Type, is_var: bool, pos: Pos, end: int) -> ^Binding {
@@ -5568,8 +5600,8 @@ fn_return :: proc(f: ^Fn_Info, pos: Pos, end: int) -> ^Type {
 	if f.state == .Unchecked && f.decl.is_generated && f.owner != nil && is_wire_method(f.name) {
 		kept := make([][]^Type, len(f.owner.params), context.temp_allocator)
 		for p, i in f.owner.params {
-			kept[i] = p.constraints
-			if !is_marshal(p) do p.constraints = slice.concatenate([][]^Type{p.constraints, {marker(marshal_info)}})
+			kept[i] = type_constraints(p)
+			if !is_marshal(p) do type_extra_mut(p).constraints = slice.concatenate([][]^Type{type_constraints(p), {marker(marshal_info)}})
 		}
 		// What its body gives to a bound is asked now, while that's so, and not with everything else at the end.
 		before := len(c.bound_uses)
@@ -5581,7 +5613,7 @@ fn_return :: proc(f: ^Fn_Info, pos: Pos, end: int) -> ^Type {
 			leave_written(at)
 		}
 		resize(&c.bound_uses, before)
-		for p, i in f.owner.params do p.constraints = kept[i]
+		for p, i in f.owner.params do type_extra_mut(p).constraints = kept[i]
 	}
 	if f.state == .Unchecked && f.pkg != nil && f.pkg != c.pkg && (f.pkg == c.prelude || f.pkg.lib != nil) {
 		// One of the prelude's own or a library's, which waited until something called it: it's checked where it's written, wherever the call is.
@@ -5693,6 +5725,7 @@ check_fn_once :: proc(f: ^Fn_Info, inferring: bool) {
 	c.lets = make([dynamic]^Binding)
 	c.open_paths = make([dynamic]^Expr)
 	push_scope()
+	defer pop_scope()
 
 	if f.has_self {
 		args := make([]^Type, f.default_self != nil ? 0 : len(own_params(f)))
@@ -5727,6 +5760,7 @@ check_fn_once :: proc(f: ^Fn_Info, inferring: bool) {
 		}
 	}
 	c.defaults_of = nil
+	pop_scope()
 	c.scope = inside
 
 	if stmts := f.decl.body.stmts; len(stmts) > 0 do body.last_stmt = stmts[len(stmts) - 1]
@@ -5951,7 +5985,7 @@ test_type_in :: proc(t: ^Type) -> ^Named_Info {
 		if is_test_type(p.info) do return p.info
 		for arg in p.args do if info := test_type_in(arg); info != nil do return info
 	case .Set:
-		for m in p.members do if info := test_type_in(m); info != nil do return info
+		for m in type_members(p) do if info := test_type_in(m); info != nil do return info
 	case .Fn:
 		for param in p.params do if info := test_type_in(param); info != nil do return info
 		return test_type_in(p.ret)
@@ -6030,7 +6064,7 @@ test_walk_expr :: proc(w: ^Test_Walk, e: ^Expr) {
 	case Call:
 		test_walk_expr(w, v.callee)
 		for arg in v.args do test_walk_expr(w, arg.value)
-		test_walk_expr(w, v.trailing)
+		test_walk_expr(w, call_trailing(v))
 	case Record_Lit:
 		for field in v.fields do if !field.from_default do test_walk_expr(w, field.value)
 	case With_Expr:
@@ -6049,7 +6083,7 @@ test_walk_expr :: proc(w: ^Test_Walk, e: ^Expr) {
 	case Try_Expr:
 		test_walk_expr(w, v.value)
 	case If_Expr:
-		for clause in v.clauses do test_walk_expr(w, clause.value)
+		for clause in if_clauses(v) do test_walk_expr(w, clause.value)
 		test_walk_expr(w, v.cond)
 		test_walk_block(w, v.then)
 		test_walk_expr(w, v.otherwise)
@@ -6111,7 +6145,8 @@ check_test :: proc(d: ^Test_Decl) {
 		if d.timeout_value != nil do check_expr(d.timeout_value, nil)
 		check_block(d.body, nil, false)
 		finish_lets()
-		c.body, c.scope = nil, nil
+		pop_scope()
+		c.body = nil
 		if c.widenings == widenings || pass == 3 do break
 		forget_body(mark, d.body.pos.offset, d.body.end, &said)
 	}
@@ -6154,7 +6189,7 @@ can_be_spelled :: proc(t: ^Type) -> bool {
 		for a in t.params do if !can_be_spelled(a) do return false
 		return can_be_spelled(t.ret)
 	case .Set:
-		for m in t.members do if !can_be_spelled(m) do return false
+		for m in type_members(t) do if !can_be_spelled(m) do return false
 	}
 	return true
 }
@@ -6557,7 +6592,7 @@ check_let_pattern :: proc(s: ^Stmt, v: Let_Stmt) {
 	}
 	c.pattern_types[s] = value
 	if v.otherwise != nil {
-		look_inside_optional(v.pattern, value)
+		look_inside_optional(let_pattern(v), value)
 		push_scope()
 		saved_else := c.body.in_else
 		c.body.in_else = true
@@ -6570,24 +6605,24 @@ check_let_pattern :: proc(s: ^Stmt, v: Let_Stmt) {
 		}
 	}
 	before := len(c.file.diagnostics)
-	check_pattern(v.pattern, value)
+	check_pattern(let_pattern(v), value)
 	keys := make([dynamic]rawptr, context.temp_allocator)
-	pattern_binding_keys(v.pattern, &keys)
+	pattern_binding_keys(let_pattern(v), &keys)
 	for key in keys {
 		if b, ok := c.bindings[key]; ok && !errors_within(v.value.pos, v.value.end) do append(&c.lets, b)
 	}
 	if len(c.file.diagnostics) > before || prune(value).kind == .Poison do return
-	witness, missing := pattern_misses(v.pattern, value)
+	witness, missing := pattern_misses(let_pattern(v), value)
 	if missing && v.otherwise == nil {
-		error(v.pattern.pos, v.pattern.end, fmt.tprintf("this pattern doesn't match every value: it would miss `%s`", witness), "Add `else { ... }` for the rest, or use `match`.")
+		error(let_pattern(v).pos, let_pattern(v).end, fmt.tprintf("this pattern doesn't match every value: it would miss `%s`", witness), "Add `else { ... }` for the rest, or use `match`.")
 	} else if !missing && v.otherwise != nil {
-		error(v.pattern.pos, v.pattern.end, "this pattern always matches, so the `else` can never run", "Remove the `else`.")
+		error(let_pattern(v).pos, let_pattern(v).end, "this pattern always matches, so the `else` can never run", "Remove the `else`.")
 	}
 }
 
 @(private = "file")
 check_let :: proc(s: ^Stmt, v: Let_Stmt) {
-	if v.pattern != nil {
+	if let_pattern(v) != nil {
 		check_let_pattern(s, v)
 		return
 	}
@@ -6612,9 +6647,9 @@ check_let :: proc(s: ^Stmt, v: Let_Stmt) {
 			switch {
 			case value.info == option_info:
 				inner = value.args[0]
-				if v.err_name != "" {
-					d := error(v.err_pos, v.err_pos.offset + len(v.err_name), fmt.tprintf("this is optional, so there's no error for `%s` to be", v.err_name), "Write `else { ... }`, since only a `Result` has an error to name.")
-					fixed(d, v.err_pos.offset, v.otherwise.pos.offset, "")
+				if let_err_name(v) != "" {
+					d := error(let_err_pos(v), let_err_pos(v).offset + len(let_err_name(v)), fmt.tprintf("this is optional, so there's no error for `%s` to be", let_err_name(v)), "Write `else { ... }`, since only a `Result` has an error to name.")
+					fixed(d, let_err_pos(v).offset, v.otherwise.pos.offset, "")
 				}
 			case value.info == result_info:
 				inner = value.args[0]
@@ -6627,7 +6662,7 @@ check_let :: proc(s: ^Stmt, v: Let_Stmt) {
 			error(v.value.pos, v.value.end, fmt.tprintf("`let ... else` needs a `T?` or a `Result`, but this is `%s`, which can't be empty", type_name(value)), "Remove the `else`.")
 		}
 		push_scope()
-		if v.err_name != "" do c.bindings[rawptr(uintptr(s) + 1)] = declare(v.err_name, err, false, v.err_pos, v.err_pos.offset + len(v.err_name))
+		if let_err_name(v) != "" do c.bindings[rawptr(uintptr(s) + 1)] = declare(let_err_name(v), err, false, let_err_pos(v), let_err_pos(v).offset + len(let_err_name(v)))
 		saved_else := c.body.in_else
 		c.body.in_else = true
 		check_block(v.otherwise, nil, false)
@@ -7014,7 +7049,7 @@ note_result :: proc(body: ^Body, t: ^Type, at: ^Expr) {
 
 @(private = "file")
 check_for :: proc(s: ^Stmt, v: For_Stmt) {
-	if v.is_inline {
+	if for_is_inline(v) {
 		check_inline_for(s, v)
 		return
 	}
@@ -7024,7 +7059,7 @@ check_for :: proc(s: ^Stmt, v: For_Stmt) {
 // A loop over a value. `unrollable` is an `inline for` that's the loop it reads as here, whose body can't say `break` or `continue`, so
 // that it means the same once a build has unrolled it.
 check_for_over :: proc(s: ^Stmt, v: For_Stmt, unrollable: bool) {
-	t := prune(v.table != nil ? check_cases(v) : check_expr(v.iterable, nil))
+	t := prune(for_table(v) != nil ? check_cases(v) : check_expr(v.iterable, nil))
 	item := t_poison
 	switch {
 	case t.kind == .Poison:
@@ -7049,9 +7084,9 @@ check_for_over :: proc(s: ^Stmt, v: For_Stmt, unrollable: bool) {
 		error(v.iterable.pos, v.iterable.end, fmt.tprintf("`%s` can't be looped over", type_name(t)), help)
 	}
 	push_scope()
-	if v.index_name != "" {
+	if for_index_name(v) != "" {
 		if t.kind == .Named && t.info == range_info do error(v.iterable.pos, v.iterable.end, "a range is already its own indexes, so it can't have a second loop variable", "Write `for i in 0..n`.")
-		c.bindings[rawptr(uintptr(s) + 2)] = declare(v.index_name, t_int, false, v.index_pos, v.index_pos.offset + len(v.index_name))
+		c.bindings[rawptr(uintptr(s) + 2)] = declare(for_index_name(v), t_int, false, for_index_pos(v), for_index_pos(v).offset + len(for_index_name(v)))
 	}
 	c.bindings[s] = declare(v.name, item, false, v.name_pos, v.name_pos.offset + len(v.name))
 	saved_loop := c.body.loop
@@ -7060,14 +7095,14 @@ check_for_over :: proc(s: ^Stmt, v: For_Stmt, unrollable: bool) {
 	check_block(v.body, nil, false)
 	c.body.loop = saved_loop
 	pop_scope()
-	if v.table == nil do return
+	if for_table(v) == nil do return
 	// The names are the loop's own or its pattern's, and an error about one that's unused or unknown is about a column.
-	if len(v.table.columns) == 1 {
+	if len(for_table(v).columns) == 1 {
 		c.bindings[s].column = true
 		append(&c.lets, c.bindings[s])
 		return
 	}
-	for field in v.body.stmts[0].v.(Let_Stmt).pattern.v.(Pat_Ctor).fields {
+	for field in let_pattern(v.body.stmts[0].v.(Let_Stmt)).v.(Pat_Ctor).fields {
 		if b, ok := c.bindings[field.pattern]; ok do b.column = true
 	}
 }
@@ -7077,7 +7112,7 @@ check_for_over :: proc(s: ^Stmt, v: For_Stmt, unrollable: bool) {
 // the columns' types, which a written-out list of tuples can't be: there, a `41` and a `None` in two rows don't agree.
 @(private = "file")
 check_cases :: proc(v: For_Stmt) -> ^Type {
-	table := v.table
+	table := for_table(v)
 	types := make([]^Type, len(table.columns))
 	for column, at in table.columns {
 		cells := make([]^Expr, len(table.rows), context.temp_allocator)
@@ -7089,7 +7124,7 @@ check_cases :: proc(v: For_Stmt) -> ^Type {
 		info := c.prelude.types[tuple_name(len(types))]
 		item = named_type(info, types)
 		for row in v.iterable.v.(List_Lit).items {
-			row.res = Res_Record{info, -1, types}
+			row.res = new_res(Res_Record_Data{info, -1, types})
 			row.type = item
 		}
 	}
@@ -7103,7 +7138,7 @@ check_column :: proc(column: Case_Column, cells: []^Expr) -> ^Type {
 	if len(cells) == 0 do return t_poison
 	if column.type != nil {
 		declared := resolve_type(column.type, type_params_in_scope())
-		for cell in cells do coerce(check_expr(cell, declared), declared, cell, fmt.tprintf("the column `%s`", column.name))
+		for cell in cells do coerce(check_expr(cell, declared), declared, cell, column.name, label_format = "the column `%s`")
 		return declared
 	}
 	item: ^Type
@@ -7155,7 +7190,6 @@ check_discarded :: proc(e: ^Expr, from := -1) {
 // What can be left unused silently: what a removal took out, and how many rows a statement touched, where the action is the point and the
 // answer is there for whoever wants it, with or without a `.context(...)` saying what it was doing. A query that asks for data asked for
 // something, however small: `select count(*)`, `returning id`.
-@(private = "file")
 is_droppable :: proc(e: ^Expr) -> bool {
 	if attempt, is_try := e.v.(Try_Expr); is_try {
 		value := attempt.value
@@ -7418,7 +7452,7 @@ check_expr_inner :: proc(e: ^Expr, expected: ^Type) -> ^Type {
 	case Record_Lit:
 		t := check_record(e, v, expected)
 		// What an `@` path with a root that leaves out what it holds became, checked again.
-		if v.path != nil {
+		if record_path(v) != nil {
 			if root, _, is_place := place_of(t); is_place && has_unknown(root) do append(&c.open_paths, e)
 		}
 		return t
@@ -7833,7 +7867,7 @@ note_capture :: proc(b: ^Binding, assigned: bool, at: ^Expr) {
 		}
 		if mutable && frame.fn_type != nil {
 			frame.fn_type.mutable = true
-			if frame.fn_type.captured == "" do frame.fn_type.captured = b.name
+			if type_captured(frame.fn_type) == "" do type_extra_mut(frame.fn_type).captured = b.name
 		}
 	}
 }
@@ -7857,7 +7891,7 @@ note_written_capture :: proc(target: ^Expr) {
 	if !local.binding.is_var && is_shareable(local.binding.type) do return
 	for &frame in lambda_frames {
 		if local.binding.lambda_depth >= frame.depth || frame.fn_type == nil || !frame.fn_type.mutable || frame.fn_type.captured_written do continue
-		frame.fn_type.captured, frame.fn_type.captured_written = local.binding.name, true
+		type_extra_mut(frame.fn_type).captured, frame.fn_type.captured_written = local.binding.name, true
 	}
 }
 
@@ -7910,6 +7944,9 @@ check_ident :: proc(e: ^Expr, v: Ident, expected: ^Type) -> ^Type {
 			error(e.pos, e.end, fmt.tprintf("`%s` is %s, which only lasts as long as the call it was passed to, so it can't be kept, captured or passed around", v.name, name), help)
 		}
 		note_capture(b, false, e)
+		if b.type.kind == .Fn && b.fn_use != .Other {
+			b.fn_use = c.invoking == e && b.lambda_depth == c.lambda_depth ? .Invoked : .Other
+		}
 		b.used = true
 		e.res = Res_Local{b}
 		if b.widened != nil do append(&c.widened_uses, e)
@@ -7933,7 +7970,7 @@ check_ident :: proc(e: ^Expr, v: Ident, expected: ^Type) -> ^Type {
 			return t_poison
 		}
 		args := fresh_vars(len(info.params))
-		e.res = Res_Unit{info, index, args}
+		e.res = new_res(Res_Unit_Data{info, index, args})
 		return named_type(info, args)
 	}
 	if _, is_type := type_in_scope(v.name, e.pos, e.end); is_type || v.name in c.prims {
@@ -7983,12 +8020,12 @@ fn_value :: proc(f: ^Fn_Info, at: ^Expr) -> ^Type {
 	// widens it, as what it's given is only settled by where the value goes.
 	asks: u64
 	if asks_what_type(f) do for _, i in fresh do if at := len(to) - len(fresh) + i; at < 64 do asks |= 1 << u64(at)
-	at.res = Res_Fn{f, from, to, asks}
+	at.res = new_res(Res_Fn_Data{f, from, to, asks})
 	if declares_error_fn(f) do note_use_of(f, at)
 	note_generic_use(at, to)
 	if is_test_fn(f) do note_test_use()
 	for p, i in f.tparams {
-		for b in p.constraints do append(&c.bound_uses, Bound_Use{e = at, label = f.name, param = p.name, type = fresh[i], bound = subst(b, f.tparams, fresh), in_fn = c.in_fn, callee = f, index = i, tparam = p})
+		for b in type_constraints(p) do append(&c.bound_uses, Bound_Use{e = at, label = f.name, param = p.name, type = fresh[i], bound = subst(b, f.tparams, fresh), in_fn = c.in_fn, callee = f, index = i, tparam = p})
 	}
 	return t
 }
@@ -8056,13 +8093,13 @@ find_field :: proc(t: ^Type, name: string) -> (Field, bool) {
 		}
 	case .Set:
 		shared: Field
-		for m, i in t.members {
+		for m, i in type_members(t) {
 			f, found := find_field(m, name)
 			if !found do return {}, false
 			if i > 0 && !types_equal(shared.type, f.type) do return {}, false
 			shared = f
 		}
-		return shared, len(t.members) > 0
+		return shared, len(type_members(t)) > 0
 	}
 	return {}, false
 }
@@ -8090,7 +8127,7 @@ check_field_is_visible :: proc(t: ^Type, name: string, pos: Pos, end: int) {
 		help := name in t.info.methods ? fmt.tprintf("Call `.%s()`, which `%s` has for it.", name, qualified_name(t.info)) : "An `opaque` type only shows the fields marked `pub`."
 		error(pos, end, fmt.tprintf("the field `%s` of `%s` is private to `%s`", name, qualified_name(t.info), t.info.pkg.path), help)
 	case .Set:
-		for m in t.members {
+		for m in type_members(t) {
 			if prune(m).kind != .Named && prune(m).kind != .Variant do continue
 			if !field_is_hidden(prune(m).info, name) do continue
 			check_field_is_visible(m, name, pos, end)
@@ -8153,7 +8190,7 @@ missing_field :: proc(e: ^Expr, t: ^Type, name: string, pos: Pos, end: int) {
 	if t.kind == .Named && t.info == option_info {
 		help = "Use `?.`, `??` or `match`, or `let x = value else { ... }`."
 		// `nested?.age` on an `Option<U?>`, where `?.` opened only the outer one.
-		if field, is_field := base.v.(Field_Expr); is_field && field.optional {
+		if field, is_field := base.v.(Field_Expr); is_field && field_optional(field) {
 			text := written(field.base)
 			help = fmt.tprintf("`%s` is an optional inside another, and `?.` opens only the outer one. `(%s ?? None)?.%s` opens both.", text, text, name)
 		}
@@ -8284,7 +8321,7 @@ missing_field :: proc(e: ^Expr, t: ^Type, name: string, pos: Pos, end: int) {
 			required := 0
 			for p in m.params do if !p.has_default do required += 1
 			problem = error(pos, end, message, fmt.tprintf(required == 0 ? "Write `.%s()`." : "Write `.%s(...)`.", other))
-			if is_call && len(call.args) >= required && len(call.args) <= len(m.params) && call.trailing == nil do fixed(problem, pos.offset, end, other)
+			if is_call && len(call.args) >= required && len(call.args) <= len(m.params) && call_trailing(call) == nil do fixed(problem, pos.offset, end, other)
 		}
 		return
 	} else if close := closest_name(name, names); close != "" {
@@ -8376,7 +8413,7 @@ poison_unknowns :: proc(t: ^Type) {
 chain_is_optional :: proc(e: ^Expr) -> bool {
 	#partial switch v in e.v {
 	case Field_Expr:
-		return v.optional || chain_is_optional(v.base)
+		return field_optional(v) || chain_is_optional(v.base)
 	case Call:
 		return chain_is_optional(v.callee)
 	}
@@ -8540,8 +8577,8 @@ reached_through :: proc(f: ^Fn_Info, on: ^Named_Info) -> bool {
 	}
 	for took in c.asked_as do if asks(took.iface, took.type, on, f.name) do return true
 	if c.in_fn == nil || c.in_fn.specialization == nil do return false
-	for p in c.in_fn.tparams do for b in p.constraints do if asks(b, p, on, f.name) do return true
-	for p in c.in_fn.owner_params do for b in p.constraints do if asks(b, p, on, f.name) do return true
+	for p in c.in_fn.tparams do for b in type_constraints(p) do if asks(b, p, on, f.name) do return true
+	for p in c.in_fn.owner_params do for b in type_constraints(p) do if asks(b, p, on, f.name) do return true
 	return false
 }
 
@@ -8644,7 +8681,7 @@ makers_help :: proc(info: ^Named_Info, otherwise: string) -> string {
 }
 
 check_field :: proc(e: ^Expr, v: Field_Expr, expected: ^Type) -> ^Type {
-	if v.row != nil do return check_row_column(e, v, expected)
+	if field_row(v) != nil do return check_row_column(e, v, expected)
 	if b := comptime_binding_of(v.base); b != nil do return comptime_field(e, v, b)
 	if written, over := comptime_header(v.base); written != nil && v.name == "length" do return comptime_length(e, written, over, expected)
 	if pkg := package_named_by(v.base); pkg != nil do return check_package_member(e, v, pkg)
@@ -8664,7 +8701,7 @@ check_field :: proc(e: ^Expr, v: Field_Expr, expected: ^Type) -> ^Type {
 				return t_poison
 			}
 			args := fresh_vars(len(info.params))
-			e.res = Res_Unit{info, i, args}
+			e.res = new_res(Res_Unit_Data{info, i, args})
 			if len(args) > 0 do return named_type(info, args)
 			return variant_type(info, args, i)
 		}
@@ -8694,11 +8731,11 @@ check_field :: proc(e: ^Expr, v: Field_Expr, expected: ^Type) -> ^Type {
 	c.held_read = saved_held
 	if base.kind == .Poison do return t_poison
 	unwrapped := base
-	optional := v.optional
-	if base.kind == .Named && base.info == option_info && (v.optional || chain_is_optional(v.base)) {
+	optional := field_optional(v)
+	if base.kind == .Named && base.info == option_info && (field_optional(v) || chain_is_optional(v.base)) {
 		unwrapped = prune(base.args[0])
 		optional = true
-	} else if v.optional {
+	} else if field_optional(v) {
 		error(v.name_pos, v.name_end, fmt.tprintf("`?.` is for optional values, but `%s` is never empty", type_name(base)), base.kind == .Named && base.info == result_info ? "Write `.ok()?.` here, as `.ok()` makes a `Result` optional." : "Use `.` here.")
 	}
 	f, found := find_field(unwrapped, v.name)
@@ -8785,7 +8822,8 @@ check_position :: proc(e: ^Expr, v: Index_Expr, base: ^Type) -> ^Type {
 		return t_poison
 	}
 	append(&c.rewrites, Rewrite{e, e^})
-	read := Field_Expr{base = v.base, name = fmt.aprintf("%d", at), name_pos = v.index.pos, name_end = v.index.end, optional = v.optional}
+	read := Field_Expr{base = v.base, name = fmt.aprintf("%d", at), name_pos = v.index.pos, name_end = v.index.end}
+	if v.optional do field_extra_mut(&read).optional = true
 	e.v = read
 	f, _ := find_field(unwrapped, read.name)
 	if unwrapped != base {
@@ -8801,7 +8839,7 @@ check_position :: proc(e: ^Expr, v: Index_Expr, base: ^Type) -> ^Type {
 // is. Errors about the rows as a whole are reported once, on the first column.
 @(private = "file")
 check_row_column :: proc(e: ^Expr, v: Field_Expr, expected: ^Type) -> ^Type {
-	row := v.row
+	row := field_row(v)
 	base := prune(check_expr(v.base, nil))
 	// If it isn't a list, what it holds isn't known, and that's been reported.
 	if base.kind == .Poison || base.kind == .Var && base.literal == .None do return t_poison
@@ -8815,7 +8853,12 @@ check_row_column :: proc(e: ^Expr, v: Field_Expr, expected: ^Type) -> ^Type {
 	columns := strings.join(listed[:], ", ", context.temp_allocator)
 
 	read := v
-	read.row = nil
+	if read.extra != nil {
+		copied := new(Field_Extra)
+		copied^ = read.extra^
+		read.extra = copied
+		read.extra.row = nil
+	}
 	from := ""
 	switch {
 	case width == 1 && (column == "" || !is_record || expected == nil || assignable(base, expected)):
@@ -8906,7 +8949,7 @@ check_dot_name :: proc(e: ^Expr, v: Dot_Name, expected: ^Type, call: ^Call) -> ^
 			error(e.pos, e.end, fmt.tprintf("`.%s` needs a value", v.name))
 		}
 		check_may_create(x.info, e.pos, e.end)
-		e.res = Res_Unit{x.info, i, x.args}
+		e.res = new_res(Res_Unit_Data{x.info, i, x.args})
 		return variant_or_named(x.info, x.args, i)
 	}
 	report_no_variant(e.pos, e.end, x.info, v.name)
@@ -9168,7 +9211,7 @@ bind_arguments :: proc(e: ^Expr, v: Call, params: []Param_Info, label: string, f
 	}
 	block_at := -1
 	went_nowhere := false // a block or a named argument with no parameter to go to, which was likely meant for one that's left out
-	if v.trailing != nil {
+	if call_trailing(v) != nil {
 		// An optional function counts too, so a `View?` after a `View` still gets the block, as it always did.
 		for p, i in params {
 			t := prune(p.type)
@@ -9177,21 +9220,21 @@ bind_arguments :: proc(e: ^Expr, v: Call, params: []Param_Info, label: string, f
 		}
 		if block_at < 0 {
 			help := len(params) == 0 ? fmt.tprintf("`%s` takes nothing.", label) : fmt.tprintf("A block goes to a parameter that's a function, and `%s` has none. %s", label, params_help(label, params))
-			error(v.trailing.pos, v.trailing.pos.offset + 1, fmt.tprintf("`%s` doesn't take a block", label), help)
-			check_expr(v.trailing, nil)
+			error(call_trailing(v).pos, call_trailing(v).pos.offset + 1, fmt.tprintf("`%s` doesn't take a block", label), help)
+			check_expr(call_trailing(v), nil)
 			went_nowhere = true
 		} else {
-			slots[block_at] = v.trailing
+			slots[block_at] = call_trailing(v)
 			// What `return` in it would need: the block inside the brackets, by name, as it goes after any named argument.
-			if lambda := &v.trailing.v.(Lambda); lambda.bare {
-				written := lambda.bare_call
+			if lambda := &call_trailing(v).v.(Lambda); lambda.bare {
+				written := lambda_bare_call(lambda^)
 				if strings.has_suffix(written, ")") do written = written[:len(written) - 1]
 				if strings.has_suffix(written, "...") do written = written[:len(written) - 3]
 				gap := strings.has_suffix(written, "(") ? "" : ", "
 				// A function value's parameters have no names, and its arguments only go by position.
 				name := params[block_at].name
 				named := strings.contains(name, " ") ? "" : fmt.tprintf("%s: ", name)
-				lambda.instead = fmt.aprintf("%s%s%s() => {{ ... }})", written, gap, named)
+				lambda_set_instead(lambda, fmt.aprintf("%s%s%s() => {{ ... }})", written, gap, named))
 			}
 		}
 	}
@@ -9201,6 +9244,7 @@ bind_arguments :: proc(e: ^Expr, v: Call, params: []Param_Info, label: string, f
 	scope_left := left_out_scope(v, params, block_at)
 	// Which argument went to which parameter by position, to check what has to be passed by name.
 	placed := make([dynamic][2]int, context.temp_allocator)
+	if len(v.args) > 0 do reserve(&placed, len(v.args))
 	for arg, at in v.args {
 		if arg.name == "" {
 			if seen_named {
@@ -9213,7 +9257,7 @@ bind_arguments :: proc(e: ^Expr, v: Call, params: []Param_Info, label: string, f
 			if positional == scope_left do positional += 1
 			if positional == block_at do positional += 1
 			if positional >= len(params) {
-				given := v.trailing != nil ? len(v.args) + 1 : len(v.args)
+				given := call_trailing(v) != nil ? len(v.args) + 1 : len(v.args)
 				error(arg.value.pos, arg.value.end, fmt.tprintf("`%s` takes %d argument%s, but this call has %d", label, len(params), len(params) == 1 ? "" : "s", given), params_help(label, params))
 				check_expr(arg.value, nil)
 				overflow = true
@@ -9307,7 +9351,11 @@ bind_arguments :: proc(e: ^Expr, v: Call, params: []Param_Info, label: string, f
 				}
 				continue
 			}
-			coerce(t, params[i].type, slot, strings.has_prefix(label, "$sql_") && params[i].name != "fetch" ? "this query parameter" : fmt.tprintf("the argument `%s`", params[i].name))
+			if strings.has_prefix(label, "$sql_") && params[i].name != "fetch" {
+				coerce(t, params[i].type, slot, "this query parameter")
+			} else {
+				coerce(t, params[i].type, slot, params[i].name, label_format = "the argument `%s`")
+			}
 		}
 	}
 	return slots
@@ -9507,7 +9555,7 @@ make_lazy :: proc(slot: ^Expr, target: ^Type) {
 			if html {
 				args := make([]Call_Arg, 1)
 				args[0] = Call_Arg{value = parts[i]}
-				parts[i] = node(part.pos, part.end, Call{callee = node(part.pos, part.end, Ident{"$htmlEscape"}), args = args, html_place = places[i], html_in = attrs[i]})
+				parts[i] = node(part.pos, part.end, Call{callee = node(part.pos, part.end, Ident{"$htmlEscape"}), args = args, html_place = places[i], extra = call_extra(html_in = attrs[i])})
 				continue
 			}
 			shown := make([]string, 1)
@@ -9523,7 +9571,7 @@ make_lazy :: proc(slot: ^Expr, target: ^Type) {
 	if unfinished != "" {
 		args := make([]Call_Arg, 1)
 		args[0] = Call_Arg{value = text}
-		text = node(pos, end, Call{callee = node(pos, end, Ident{"$htmlEscape"}), args = args, html_place = .Unfinished, html_in = unfinished})
+		text = node(pos, end, Call{callee = node(pos, end, Ident{"$htmlEscape"}), args = args, html_place = .Unfinished, extra = call_extra(html_in = unfinished)})
 	}
 	empty := node(pos, end, List_Lit{})
 	list := empty
@@ -9699,10 +9747,11 @@ html_places :: proc(segments: []string) -> (places: []Html_Place, attrs: []strin
 // and escaped. That's only enough between tags and inside quotes, so it's refused anywhere else.
 @(private = "file")
 check_html_part :: proc(e: ^Expr, v: Call) -> ^Type {
+	html_in := call_html_in(v)
 	value := v.args[0].value
 	// What's refused is still left checked, for whatever reads the tree after this.
 	if v.html_place == .Unfinished {
-		error(e.pos, e.end, fmt.tprintf("this HTML ends inside %s, so whatever it's put in would be read as part of that", v.html_in), "Close it here, as a page or a fragment is whole elements. Write a `<` that's only text as `&lt;`.")
+		error(e.pos, e.end, fmt.tprintf("this HTML ends inside %s, so whatever it's put in would be read as part of that", html_in), "Close it here, as a page or a fragment is whole elements. Write a `<` that's only text as `&lt;`.")
 		append(&c.rewrites, Rewrite{e, e^})
 		e^ = value^
 		return check_expr(e, nil)
@@ -9757,14 +9806,14 @@ check_html_part :: proc(e: ^Expr, v: Call) -> ^Type {
 				help = fmt.tprintf("Use a class the CSS names instead, as `<tr class=\"${{status}}\">`. A number is allowed, as in `style=\"width: ${{percent}}%%\"`. %s", raw)
 			}
 		case .Handler:
-			message = fmt.tprintf("`%s` holds code, and escaping a `${{...}}` for HTML doesn't make it safe there", v.html_in)
-			help = fmt.tprintf("Put it in an attribute for the code to read, as in `<button data-id=\"${{id}}\" %s=\"remove(this.dataset.id)\">`. %s", v.html_in, raw)
+			message = fmt.tprintf("`%s` holds code, and escaping a `${{...}}` for HTML doesn't make it safe there", html_in)
+			help = fmt.tprintf("Put it in an attribute for the code to read, as in `<button data-id=\"${{id}}\" %s=\"remove(this.dataset.id)\">`. %s", html_in, raw)
 		case .Srcdoc:
 			message = "`srcdoc` holds a page of its own, where what's been escaped once is markup again"
 			help = fmt.tprintf("Serve that page from a route of its own, and name it with `src`. %s", raw)
 		case .Unquoted:
 			message = "a `${...}` that's an attribute's value needs quotes around it, as a space in it would start another attribute"
-			help = fmt.tprintf("Write `%s=\"${{...}}\"`.", v.html_in)
+			help = fmt.tprintf("Write `%s=\"${{...}}\"`.", html_in)
 		case .Tag_Name:
 			message = "a `${...}` can't be a tag's name, as escaping it wouldn't keep it from being any tag at all"
 			help = fmt.tprintf("Write the tag out for each one it can be, in the arms of an `if` or a `match`, each an `html.fragment(...)`. %s", raw)
@@ -9772,7 +9821,7 @@ check_html_part :: proc(e: ^Expr, v: Call) -> ^Type {
 			message = "a `${...}` can't be an attribute or its name, as escaping it wouldn't keep it from being any attribute at all"
 			help = "For one that's only sometimes there, write `${if on { html.raw(\"checked\") } else { None }}`, and for a value, `name=\"${...}\"`."
 		case .Url_Rest:
-			message = fmt.tprintf("the link in `%s` has started before this `${{...}}` without saying where it goes, so what the two make together can't be checked", v.html_in)
+			message = fmt.tprintf("the link in `%s` has started before this `${{...}}` without saying where it goes, so what the two make together can't be checked", html_in)
 			help = "Make the whole link first and put it in as one `${...}`, or write its start out, as in `href=\"/orders/${id}\"`."
 		}
 		if message != "" do return refused(e, message, help)
@@ -9816,7 +9865,8 @@ check_fn_call :: proc(e: ^Expr, v: Call, f: ^Fn_Info, owner_args: []^Type, expec
 		in_scope := type_params_in_scope()
 		target := fresh if len(fresh) > 0 else owner_args
 		by_position := 0
-		for written in v.type_arg_names {
+		type_arg_names := call_type_arg_names(v)
+		for written in type_arg_names {
 			if written.name == "" do by_position += 1
 		}
 		if by_position > len(target) {
@@ -9824,10 +9874,10 @@ check_fn_call :: proc(e: ^Expr, v: Call, f: ^Fn_Info, owner_args: []^Type, expec
 		}
 		for te, i in v.type_args {
 			at := i
-			if name := i < len(v.type_arg_names) ? v.type_arg_names[i].name : ""; name != "" {
+			if name := i < len(type_arg_names) ? type_arg_names[i].name : ""; name != "" {
 				at = type_param_named(f, name)
 				if at < 0 {
-					written := v.type_arg_names[i].pos
+					written := type_arg_names[i].pos
 					error(written, written.offset + len(name), fmt.tprintf("`%s` has no type parameter called `%s`", label, name), type_params_help(label, f))
 					continue
 				}
@@ -9880,12 +9930,12 @@ check_fn_call :: proc(e: ^Expr, v: Call, f: ^Fn_Info, owner_args: []^Type, expec
 	for t, i in fresh do settled_before[i] = prune(t).kind != .Var
 	slots := bind_arguments(e, v, params, label, f, &defaults)
 	defaults_after_arguments(&defaults)
-	e.res = Res_Call{f, from, to, slots, nil, 0}
+	e.res = res_call_with(f, from, to, slots, nil, 0)
 	note_generic_use(e, to)
 	if is_test_fn(f) do note_test_use()
 	// A top-level `let`'s has been given its files before this: see embedded.odin. Anywhere else there's nothing to read them for.
 	if f.name == "files" && f.owner == nil && f.pkg != nil && f.pkg.lib != nil && f.pkg.lib.name == "build" {
-		if v.made != nil do check_expr(v.made, ret)
+		if call_made(v) != nil do check_expr(call_made(v), ret)
 		else do error(e.pos, e.end, "`build.files` has to be all of a top-level `let`", "Write it as a top-level `let` of its own, as `let page = build.files(\"web/dist\")`. The files are read when the program is built.")
 	}
 	check_set_parameters(f, slots)
@@ -9914,9 +9964,9 @@ check_fn_call :: proc(e: ^Expr, v: Call, f: ^Fn_Info, owner_args: []^Type, expec
 			if at := len(to) - len(fresh) + i; at < 64 do asks |= 1 << u64(at)
 		}
 		// A bound that names another of its type parameters, as `S: Source<T>`, is of what that one is at this call.
-		for b in p.constraints do append(&c.bound_uses, Bound_Use{e = e, label = label, param = p.name, type = fresh[i], bound = subst(b, from, to), in_fn = c.in_fn, callee = f, index = i, tparam = p})
+		for b in type_constraints(p) do append(&c.bound_uses, Bound_Use{e = e, label = label, param = p.name, type = fresh[i], bound = subst(b, from, to), in_fn = c.in_fn, callee = f, index = i, tparam = p})
 	}
-	if res, is_call := &e.res.(Res_Call); is_call && res.f == f do res.asks = asks
+	if res, is_call := e.res.(Res_Call); is_call && res.f == f do res.asks = asks
 	// For a method called on a value, its type's bounds were asked where the value was made.
 	if f.owner != nil && !f.has_self do ask_type_bounds(e, f.owner, owner_args)
 	if f.owner != nil && f.owner.is_prelude && f.name == "empty" && slice.contains([]string{"Map", "MutMap", "Set", "MutSet", "SharedMap"}, f.owner.name) do append(&c.key_uses, e)
@@ -10039,7 +10089,7 @@ order_method :: proc(t: ^Type) -> ^Fn_Info {
 		at, refines := slice.linear_search(f.owner_params, p)
 		if !refines do return nil
 		if at >= len(t.args) || at >= len(t.info.params) do continue
-		for b in p.constraints {
+		for b in type_constraints(p) {
 			if satisfies(t.args[at], subst(b, f.owner_params, t.args)) != "" do return nil
 		}
 	}
@@ -10184,13 +10234,14 @@ hint :: proc(t, expected: ^Type) {
 settle_type_args :: proc(v: Call, info: ^Named_Info, args: []^Type) -> (written: u64) {
 	if len(v.type_args) == 0 do return
 	in_scope := type_params_in_scope()
+	type_arg_names := call_type_arg_names(v)
 	for te, i in v.type_args {
 		at := i
-		if name := i < len(v.type_arg_names) ? v.type_arg_names[i].name : ""; name != "" {
+		if name := i < len(type_arg_names) ? type_arg_names[i].name : ""; name != "" {
 			at = -1
 			for p, j in info.params do if p.name == name do at = j
 			if at < 0 {
-				named := v.type_arg_names[i].pos
+				named := type_arg_names[i].pos
 				error(named, named.offset + len(name), fmt.tprintf("`%s` has no type parameter called `%s`", info.name, name))
 				continue
 			}
@@ -10224,7 +10275,7 @@ check_variant_call :: proc(e: ^Expr, v: Call, info: ^Named_Info, index: int, exp
 	// `Ok()` is a `Result<void>`.
 	if info == result_info && len(variant.payload) == 1 && len(v.args) == 0 && variant.name == "Ok" {
 		unify(args[0], t_void)
-		e.res = Res_Variant_Call{info, index, args, nil}
+		e.res = new_res(Res_Variant_Call_Data{info, index, args, nil})
 		return named_type(info, args)
 	}
 	if len(variant.fields) > 0 {
@@ -10236,7 +10287,7 @@ check_variant_call :: proc(e: ^Expr, v: Call, info: ^Named_Info, index: int, exp
 		return variant_or_named(info, args, index)
 	}
 	// `Ok(Port(raw))`, where `Port(raw)` is made of what's only known when the program runs, so it asks its rule and is the `Result` already.
-	if info == result_info && variant.name == "Ok" && len(v.args) == 1 && v.args[0].name == "" && v.trailing == nil {
+	if info == result_info && variant.name == "Ok" && len(v.args) == 1 && v.args[0].name == "" && call_trailing(v) == nil {
 		value := v.args[0].value
 		got := check_expr(value, args[0])
 		g, want := prune(got), prune(args[0])
@@ -10254,12 +10305,12 @@ check_variant_call :: proc(e: ^Expr, v: Call, info: ^Named_Info, index: int, exp
 		coerce(got, args[0], value, "the argument `value`")
 		slots := make([]^Expr, 1)
 		slots[0] = value
-		e.res = Res_Variant_Call{info, index, args, slots}
+		e.res = new_res(Res_Variant_Call_Data{info, index, args, slots})
 		ask_type_bounds(e, info, args)
 		return variant_or_named(info, args, index)
 	}
 	// `return Err(Denied { ... })` where only `NotFound` is declared is reported as a `try` would be, not as a mismatched argument called `value`.
-	if info == result_info && variant.name == "Err" && len(v.args) == 1 && v.args[0].name == "" && v.trailing == nil && prune(args[1]).kind != .Var {
+	if info == result_info && variant.name == "Err" && len(v.args) == 1 && v.args[0].name == "" && call_trailing(v) == nil && prune(args[1]).kind != .Var {
 		value := v.args[0].value
 		want := args[1]
 		got := check_expr(value, want)
@@ -10277,7 +10328,7 @@ check_variant_call :: proc(e: ^Expr, v: Call, info: ^Named_Info, index: int, exp
 		}
 		slots := make([]^Expr, 1)
 		slots[0] = value
-		e.res = Res_Variant_Call{info, index, args, slots}
+		e.res = new_res(Res_Variant_Call_Data{info, index, args, slots})
 		ask_type_bounds(e, info, args)
 		return variant_or_named(info, args, index)
 	}
@@ -10289,7 +10340,7 @@ check_variant_call :: proc(e: ^Expr, v: Call, info: ^Named_Info, index: int, exp
 		}
 	}
 	slots := bind_arguments(e, v, params, variant.name)
-	e.res = Res_Variant_Call{info, index, args, slots}
+	e.res = new_res(Res_Variant_Call_Data{info, index, args, slots})
 	ask_type_bounds(e, info, args)
 	return variant_or_named(info, args, index)
 }
@@ -10328,8 +10379,8 @@ check_conversion :: proc(e: ^Expr, v: Call, info: ^Named_Info) -> ^Type {
 		for arg in v.args do check_expr(arg.value, t_int)
 		return named_type(info, nil)
 	}
-	if v.trailing != nil {
-		error(v.trailing.pos, v.trailing.pos.offset + 1, fmt.tprintf("`%s(...)` is a conversion, so it doesn't take a block", info.name))
+	if call_trailing(v) != nil {
+		error(call_trailing(v).pos, call_trailing(v).pos.offset + 1, fmt.tprintf("`%s(...)` is a conversion, so it doesn't take a block", info.name))
 		return t_poison
 	}
 	if len(v.args) != 1 {
@@ -10376,7 +10427,7 @@ check_conversion :: proc(e: ^Expr, v: Call, info: ^Named_Info) -> ^Type {
 		case:
 			error(value.pos, value.end, fmt.tprintf("`%s` can't be converted to `%s`", type_name(t), info.name))
 		}
-		e.res = Res_Conversion{info, nil}
+		e.res = new_res(Res_Conversion_Data{info, nil})
 		return target
 	}
 	if info.kind != .Distinct {
@@ -10395,8 +10446,8 @@ check_conversion :: proc(e: ^Expr, v: Call, info: ^Named_Info) -> ^Type {
 	settle_type_args(v, info, args)
 	base := subst(info.base, info.params, args)
 	t := check_expr(value, base)
-	coerce(t, base, value, fmt.tprintf("`%s(...)`", info.name))
-	e.res = Res_Conversion{info, args}
+	coerce(t, base, value, info.name, label_format = "`%s(...)`")
+	e.res = new_res(Res_Conversion_Data{info, args})
 	ask_type_bounds(e, info, args)
 	if !v.unchecked && rule_of(info) != nil && !rule_skipped() {
 		if !rule_inputs_written(info, value, nil) {
@@ -10572,7 +10623,10 @@ check_call :: proc(e: ^Expr, v: Call, expected: ^Type) -> ^Type {
 	}
 
 	// Calling a value.
+	previous := c.invoking
+	c.invoking = v.callee
 	t := prune(check_expr(v.callee, nil))
+	c.invoking = previous
 	if t.kind == .Poison {
 		check_args_alone(v)
 		return t_poison
@@ -10603,7 +10657,7 @@ check_call :: proc(e: ^Expr, v: Call, expected: ^Type) -> ^Type {
 	label := written(v.callee, "")
 	if label == "" do label = type_name(t) // a function value has no name of its own, so it's named as written, or by its type
 	slots := bind_arguments(e, call, params, label)
-	e.res = Res_Value_Call{slots}
+	e.res = new_res(Res_Value_Call_Data{slots})
 	return t.ret
 }
 
@@ -10666,20 +10720,20 @@ check_method_call :: proc(e: ^Expr, v: Call, callee: Field_Expr, expected: ^Type
 	}
 
 	receiver := base
-	optional := callee.optional
-	if base.kind == .Named && base.info == option_info && (callee.optional || chain_is_optional(callee.base)) {
+	optional := field_optional(callee)
+	if base.kind == .Named && base.info == option_info && (field_optional(callee) || chain_is_optional(callee.base)) {
 		receiver = prune(base.args[0])
 		optional = true
 		if receiver.kind == .Var && receiver.literal != .None {
 			unify(receiver, receiver.literal == .Int ? t_int : t_float)
 			receiver = prune(receiver)
 		}
-	} else if callee.optional {
+	} else if field_optional(callee) {
 		error(callee.name_pos, callee.name_end, fmt.tprintf("`?.` is for optional values, but `%s` is never empty", type_name(base)), base.kind == .Named && base.info == result_info ? "Write `.ok()?.` here, as `.ok()` makes a `Result` optional." : "Use `.` here.")
 	}
 
 	// Anything `${value}` can show has a `toString`, which is that interpolation. Reaching into a `T?` or a `Result` needs saying what to do without a value.
-	if callee.name == "toString" && len(v.args) == 0 && v.trailing == nil && !optional && shows_itself(receiver) {
+	if callee.name == "toString" && len(v.args) == 0 && call_trailing(v) == nil && !optional && shows_itself(receiver) {
 		segments := make([]string, 2)
 		parts := make([]^Expr, 1)
 		parts[0] = callee.base
@@ -10689,9 +10743,9 @@ check_method_call :: proc(e: ^Expr, v: Call, callee: Field_Expr, expected: ^Type
 	}
 
 	// `a?.toString()` is the same when there's a value, and `None` when there isn't.
-	if callee.name == "toString" && len(v.args) == 0 && v.trailing == nil && optional && shows_itself(receiver) {
+	if callee.name == "toString" && len(v.args) == 0 && call_trailing(v) == nil && optional && shows_itself(receiver) {
 		shown := check_fn_call(e, v, option_info.methods["showInside"], base.args, nil, callee.name)
-		if call, is_call := &e.res.(Res_Call); is_call do call.receiver = callee.base
+		if call, is_call := e.res.(Res_Call); is_call do call.receiver = callee.base
 		return shown
 	}
 
@@ -10713,7 +10767,7 @@ check_method_call :: proc(e: ^Expr, v: Call, callee: Field_Expr, expected: ^Type
 			args := receiver.args
 			if receiver.kind == .Prim do args = nil
 			result = check_fn_call(e, v, m, args, optional ? nil : expected, callee.name)
-			if call, is_call := &e.res.(Res_Call); is_call do call.receiver = callee.base
+			if call, is_call := e.res.(Res_Call); is_call do call.receiver = callee.base
 		} else if f, has_field := find_field(receiver, callee.name); has_field && prune(f.type).kind == .Fn {
 			check_field_is_visible(receiver, callee.name, callee.name_pos, callee.name_end)
 			fn_type := prune(f.type)
@@ -10726,7 +10780,7 @@ check_method_call :: proc(e: ^Expr, v: Call, callee: Field_Expr, expected: ^Type
 				}
 			}
 			slots := bind_arguments(e, v, params, callee.name)
-			e.res = Res_Value_Call{slots}
+			e.res = new_res(Res_Value_Call_Data{slots})
 			result = fn_type.ret
 		} else if ok {
 			error(callee.name_pos, callee.name_end, fmt.tprintf("`%s` is a function of `%s`, so it's called as `%s.%s(...)`", callee.name, receiver.info.name, receiver.info.name, callee.name))
@@ -10734,12 +10788,12 @@ check_method_call :: proc(e: ^Expr, v: Call, callee: Field_Expr, expected: ^Type
 		} else if _, is_field := find_field(receiver, callee.name); is_field {
 			// `s.length()`
 			// Found by its type, so `sloppy fix` moves a program onto a method that became a field, as `Error.message`, and leaves another type's be.
-			bare := len(v.args) == 0 && v.trailing == nil
-			d := error(callee.name_pos, callee.name_end, fmt.tprintf("`%s` is a field, so it has no parentheses", callee.name), fmt.tprintf("Write `%s%s%s`.%s", written(callee.base, "value"), callee.optional ? "?." : ".", callee.name, bare ? " `sloppy fix` takes them off every one." : ""))
+			bare := len(v.args) == 0 && call_trailing(v) == nil
+			d := error(callee.name_pos, callee.name_end, fmt.tprintf("`%s` is a field, so it has no parentheses", callee.name), fmt.tprintf("Write `%s%s%s`.%s", written(callee.base, "value"), field_optional(callee) ? "?." : ".", callee.name, bare ? " `sloppy fix` takes them off every one." : ""))
 			if bare do fixed(d, callee.name_end, e.end, "")
 			check_args_alone(v)
 			return t_poison
-		} else if optional && !callee.optional && (callee.name == "isSome" || callee.name == "isNone") && len(v.args) == 0 && v.trailing == nil {
+		} else if optional && !field_optional(callee) && (callee.name == "isSome" || callee.name == "isNone") && len(v.args) == 0 && call_trailing(v) == nil {
 			// `a?.b.isSome()`: `?.` carries on to the end of the chain, so this asks what's inside `b`, not whether `a?.b` is there.
 			chain := written(callee.base, "")
 			compare := callee.name == "isSome" ? "!=" : "=="
@@ -10756,7 +10810,7 @@ check_method_call :: proc(e: ^Expr, v: Call, callee: Field_Expr, expected: ^Type
 		// on it, or were already reported where written as unable to go together, so the first that has it will do.
 		bound: ^Type
 		m: ^Fn_Info
-		for b in receiver.constraints {
+		for b in type_constraints(receiver) {
 			b := prune(b)
 			if b.kind != .Named do continue
 			if found, ok := b.info.methods[callee.name]; ok && found.has_self {
@@ -10775,10 +10829,10 @@ check_method_call :: proc(e: ^Expr, v: Call, callee: Field_Expr, expected: ^Type
 			iface := interface_with(callee.name)
 			if iface != nil && iface.kind == .Interface && bound_of(receiver, iface) == nil {
 				unbounded(callee.name_pos, callee.name_end, receiver, message, iface.name)
-			} else if len(receiver.constraints) == 1 {
-				only := receiver.constraints[0]
+			} else if len(type_constraints(receiver)) == 1 {
+				only := type_constraints(receiver)[0]
 				error(callee.name_pos, callee.name_end, message, fmt.tprintf("A `%s` has what `%s` gives, and `%s` has no `%s`.", receiver.name, bound_name(only), bound_name(only), callee.name))
-			} else if len(receiver.constraints) > 1 {
+			} else if len(type_constraints(receiver)) > 1 {
 				error(callee.name_pos, callee.name_end, message, fmt.tprintf("A `%s` has what `%s` give, and none of them has `%s`.", receiver.name, bounds_name(receiver), callee.name))
 			} else {
 				error(callee.name_pos, callee.name_end, message, fmt.tprintf("Give `%s` a bound that has the method: `interface Named {{ fn %s(self) }}` and `<%s: Named>`.", receiver.name, callee.name, receiver.name))
@@ -10786,7 +10840,7 @@ check_method_call :: proc(e: ^Expr, v: Call, callee: Field_Expr, expected: ^Type
 			return t_poison
 		}
 		result = check_fn_call(e, v, m, bound.args, optional ? nil : expected, callee.name)
-		if call, is_call := &e.res.(Res_Call); is_call do call.receiver = callee.base
+		if call, is_call := e.res.(Res_Call); is_call do call.receiver = callee.base
 	case:
 		missing_field(e, receiver, callee.name, callee.name_pos, callee.name_end)
 		check_args_alone(v)
@@ -10975,8 +11029,7 @@ plain_record_target :: proc(target: ^Expr, info: ^Named_Info, written: string, o
 @(private = "file")
 check_record_fields :: proc(e: ^Expr, fields: []Record_Field, target: Record_Target, require_all: bool, can_change: []bool = nil) -> []Record_Field {
 	seen := make(map[string]bool, context.temp_allocator)
-	names := make([dynamic]string, context.temp_allocator)
-	for f in target.fields do append(&names, f.name)
+	names: [dynamic]string
 	changed, unknown := false, false
 	types := make([]^Type, len(fields), context.temp_allocator)
 	for field, i in fields {
@@ -11001,6 +11054,10 @@ check_record_fields :: proc(e: ^Expr, fields: []Record_Field, target: Record_Tar
 				complete_fields(target.fields, fields)
 				continue
 			}
+			if len(names) == 0 {
+				names = make([dynamic]string, 0, len(target.fields), context.temp_allocator)
+				for f in target.fields do append(&names, f.name)
+			}
 			help := what_is_there(target.name, names[:])
 			if close := closest_name(field.name, names[:]); close != "" do help = fmt.tprintf("Did you mean `%s`?", close)
 			error(field.pos, field.pos.offset + len(field.name), fmt.tprintf("`%s` has no field called `%s`", target.name, field.name), help)
@@ -11023,13 +11080,13 @@ check_record_fields :: proc(e: ^Expr, fields: []Record_Field, target: Record_Tar
 				declared = subst(f.type, target.info.params, target.args)
 			}
 		}
-		coerce(t, declared, field.value, fmt.tprintf("the field `%s`", field.name))
+		coerce(t, declared, field.value, field.name, label_format = "the field `%s`")
 	}
 	// A field checked earlier against the old `T` may not fit the new one.
 	if changed {
 		for field, i in fields {
 			for f in target.fields {
-				if f.name == field.name && types[i] != nil do coerce(types[i], subst(f.type, target.info.params, target.args), field.value, fmt.tprintf("the field `%s`", field.name), false)
+				if f.name == field.name && types[i] != nil do coerce(types[i], subst(f.type, target.info.params, target.args), field.value, field.name, false, "the field `%s`")
 			}
 		}
 	}
@@ -11060,7 +11117,7 @@ check_record_fields :: proc(e: ^Expr, fields: []Record_Field, target: Record_Tar
 check_record :: proc(e: ^Expr, v: Record_Lit, expected: ^Type) -> ^Type {
 	if each := each_of(e); each != nil do return check_each(e, v, each)
 	// A literal leaves out a field with a default without saying so, so it has no rest to say.
-	if v.rest do error(v.rest_pos, v.rest_pos.offset + 2, "`..` is for `into`'s braces, where it gives the fields nothing gives their defaults", "A literal leaves out a field that has a default without saying so. Take the `..` out.")
+	if v.rest do error(record_rest_pos(v), record_rest_pos(v).offset + 2, "`..` is for `into`'s braces, where it gives the fields nothing gives their defaults", "A literal leaves out a field that has a default without saying so. Take the `..` out.")
 	target: Record_Target
 	ok := true
 	if v.undotted {
@@ -11094,12 +11151,12 @@ check_record :: proc(e: ^Expr, v: Record_Lit, expected: ^Type) -> ^Type {
 		for f in v.fields do check_expr(f.value, t_poison)
 		return t_poison
 	}
-	if len(v.type_args) > 0 {
+	if type_args := record_type_args(v); len(type_args) > 0 {
 		// `Page<Job> { ... }`: what's written is what it is, before anything else has a say.
-		if len(v.type_args) != len(target.args) {
-			error(v.target.pos, v.type_args[len(v.type_args) - 1].end + 1, fmt.tprintf("`%s` takes %d type argument%s, and this has %d", target.name, len(target.args), len(target.args) == 1 ? "" : "s", len(v.type_args)))
+		if len(type_args) != len(target.args) {
+			error(v.target.pos, type_args[len(type_args) - 1].end + 1, fmt.tprintf("`%s` takes %d type argument%s, and this has %d", target.name, len(target.args), len(target.args) == 1 ? "" : "s", len(type_args)))
 		} else {
-			for arg, i in v.type_args do unify(target.args[i], resolve_type(arg, type_params_in_scope()))
+			for arg, i in type_args do unify(target.args[i], resolve_type(arg, type_params_in_scope()))
 		}
 	}
 	if expected != nil {
@@ -11114,7 +11171,7 @@ check_record :: proc(e: ^Expr, v: Record_Lit, expected: ^Type) -> ^Type {
 		written.fields = all[:]
 		e.v = written
 	}
-	e.res = Res_Record{target.info, target.variant, target.args}
+	e.res = new_res(Res_Record_Data{target.info, target.variant, target.args})
 	ask_type_bounds(e, target.info, target.args)
 	made := target.variant >= 0 ? variant_or_named(target.info, target.args, target.variant) : named_type(target.info, target.args)
 	ruled := target.variant < 0 && rule_of(target.info) != nil && !rule_skipped() && !rule_inputs_written(target.info, nil, e.v.(Record_Lit).fields)
@@ -11250,7 +11307,7 @@ note_error_use :: proc(e: ^Expr, call: Res_Call) {
 	// Given where a function takes any `T`, as `debug(x)` does, it's only held, whatever its error is.
 	for p, i in call.f.params {
 		if i >= len(call.slots) || call.slots[i] == nil do continue
-		if t := prune(p.type); t != nil && t.kind == .Param && len(t.constraints) == 0 {
+		if t := prune(p.type); t != nil && t.kind == .Param && len(type_constraints(t)) == 0 {
 			if _, is_call := call.slots[i].res.(Res_Call); is_call do c.passed_on[call.slots[i]] = nil
 		}
 	}
@@ -11548,7 +11605,7 @@ into_source_is :: proc(e, source: ^Expr) -> bool {
 		}
 	case Field_Expr:
 		s, ok := source.v.(Field_Expr)
-		return ok && s.name == x.name && !x.optional && into_source_is(x.base, s.base)
+		return ok && s.name == x.name && !field_optional(x) && into_source_is(x.base, s.base)
 	}
 	return false
 }
@@ -11633,7 +11690,7 @@ check_into :: proc(e: ^Expr, v: Into_Expr, expected: ^Type) -> ^Type {
 	plain :: proc(e: ^Expr) -> bool {
 		#partial switch x in e.v {
 		case Ident: return true
-		case Field_Expr: return !x.optional && x.row == nil && plain(x.base)
+		case Field_Expr: return !field_optional(x) && field_row(x) == nil && plain(x.base)
 		}
 		return false
 	}
@@ -11644,8 +11701,8 @@ check_into :: proc(e: ^Expr, v: Into_Expr, expected: ^Type) -> ^Type {
 	target, known = record_target(v.literal, lit.target, expected)
 	if !known do return give_up(lit, is_lit, target, known)
 	// `Page<int> { ... }`, and what it's given to, say what a generic target's parameters are, as they do for the literal.
-	if len(lit.type_args) > 0 && len(lit.type_args) == len(target.args) {
-		for arg, i in lit.type_args do unify(target.args[i], resolve_type(arg, type_params_in_scope()))
+	if type_args := record_type_args(lit); len(type_args) > 0 && len(type_args) == len(target.args) {
+		for arg, i in type_args do unify(target.args[i], resolve_type(arg, type_params_in_scope()))
 	}
 	if expected != nil {
 		x := prune(expected)
@@ -11707,7 +11764,7 @@ check_into :: proc(e: ^Expr, v: Into_Expr, expected: ^Type) -> ^Type {
 		list = len(named) == 1 ? named[0] : fmt.tprintf("%s or %s", list, named[len(named) - 1])
 		error(v.literal.pos, v.literal.end, fmt.tprintf("nothing here gives %s, which %s", list, len(defaulted) == 1 ? "has a default" : "have defaults"), fmt.tprintf("Give `%s: ...` in the braces, or end them with `..`, which gives each field nothing gives its default, as a new `%s` wants. Changing a stored `%s` isn't this: `..` would put %s back to %s, where a `changes` type's `applyTo` keeps what the client didn't send.", defaulted[0], target.name, target.name, len(defaulted) == 1 ? fmt.tprintf("`%s`", defaulted[0]) : "them", len(defaulted) == 1 ? "its default" : "their defaults"))
 	} else if len(defaulted) == 0 && lit.rest && !mistyped {
-		error(lit.rest_pos, lit.rest_pos.offset + 2, "nothing here takes a default, so this `..` does nothing", fmt.tprintf("Every field of `%s` is given in the braces or copied from `%s`. Take the `..` out.", target.name, from))
+		error(record_rest_pos(lit), record_rest_pos(lit).offset + 2, "nothing here takes a default, so this `..` does nothing", fmt.tprintf("Every field of `%s` is given in the braces or copied from `%s`. Take the `..` out.", target.name, from))
 	}
 
 	// What the braces read of the source is known once they're checked, as a name in them can be another `body` they declared.
@@ -11756,7 +11813,10 @@ check_into :: proc(e: ^Expr, v: Into_Expr, expected: ^Type) -> ^Type {
 	lowered := lit
 	lowered.fields = fields[:]
 	lowered.rest = false
-	lowered.from = v.base
+	extra := new(Record_Lit_Extra)
+	if lowered.extra != nil do extra^ = lowered.extra^
+	extra.from = v.base
+	lowered.extra = extra
 	e.v = lowered
 	before := len(c.file.diagnostics)
 	append(&c.into_reading, reading)
@@ -11798,7 +11858,7 @@ check_lambda :: proc(e: ^Expr, v: Lambda, expected: ^Type) -> ^Type {
 	param_bindings := make([]^Binding, len(v.params))
 	defer {
 		frame := pop(&lambda_frames)
-		e.res = Res_Lambda{frame.captures[:], param_bindings, frame.captured_at[:]}
+		e.res = new_res(Res_Lambda_Data{frame.captures[:], param_bindings, frame.captured_at[:]})
 		pop_scope()
 		c.lambda_depth -= 1
 		c.body = saved_body
@@ -11841,7 +11901,7 @@ check_lambda :: proc(e: ^Expr, v: Lambda, expected: ^Type) -> ^Type {
 		ret       = expected_ret,
 		inferring = expected_ret == nil || x_ret.kind == .Var || open_error != nil,
 		in_template = v.on_stack,
-		bare_call = v.instead if v.bare else "",
+		bare_call = lambda_instead(v) if v.bare else "",
 		only_tests = saved_body != nil && saved_body.only_tests,
 	}
 	if body.inferring do body.ret = nil
@@ -12007,8 +12067,8 @@ check_binary :: proc(e: ^Expr, v: Binary, expected: ^Type) -> ^Type {
 	case .And, .Or:
 		left := check_expr(v.left, t_bool)
 		right := check_expr(v.right, t_bool)
-		coerce(left, t_bool, v.left, fmt.tprintf("`%s`", op))
-		coerce(right, t_bool, v.right, fmt.tprintf("`%s`", op))
+		coerce(left, t_bool, v.left, op, label_format = "`%s`")
+		coerce(right, t_bool, v.right, op, label_format = "`%s`")
 		return t_bool
 
 	case .Coalesce:
@@ -12577,8 +12637,8 @@ check_if :: proc(e: ^Expr, v: If_Expr, expected: ^Type, want_value: bool) -> ^Ty
 	push_scope()
 	narrowed: ^Binding
 	whole: ^Type
-	if len(v.clauses) > 0 {
-		for clause in v.clauses {
+	if len(if_clauses(v)) > 0 {
+		for clause in if_clauses(v) {
 			if clause.pattern != nil {
 				check_let_clause(clause, "if let")
 			} else {
@@ -12588,15 +12648,16 @@ check_if :: proc(e: ^Expr, v: If_Expr, expected: ^Type, want_value: bool) -> ^Ty
 		}
 	} else if v.let_name != "" {
 		t := check_expr(v.cond, nil)
-		if pattern := ok_pattern(v.let_name, v.let_pos, t); pattern != nil {
+		if pattern := ok_pattern(v.let_name, if_let_pos(v), t); pattern != nil {
 			clauses := make([]If_Clause, 1)
 			clauses[0] = If_Clause{pattern, v.cond}
 			written := &e.v.(If_Expr)
-			written.clauses, written.let_name, written.cond = clauses, "", nil
+			if_set_clauses(written, clauses)
+			written.let_name, written.cond = "", nil
 			check_pattern(pattern, prune(t))
 		} else {
 			inner := unwrap_option(t, v.cond, "if let")
-			c.bindings[e] = declare(v.let_name, inner, false, v.let_pos, v.let_pos.offset + len(v.let_name))
+			c.bindings[e] = declare(v.let_name, inner, false, if_let_pos(v), if_let_pos(v).offset + len(v.let_name))
 		}
 	} else {
 		t := check_expr(v.cond, t_bool)
@@ -12769,7 +12830,7 @@ held_shape :: proc(t: ^Type) -> Ctor_Shape {
 	return Ctor_Shape{label = t.info.name, info = t.info, types = types}
 }
 
-is_one_value :: proc(t: ^Type) -> bool {
+is_one_value :: #force_inline proc(t: ^Type) -> bool {
 	return t.kind == .Named && t.info.kind == .Distinct && t.info.base != nil
 }
 
@@ -12818,7 +12879,7 @@ constructors :: proc(t: ^Type) -> ([]Ctor_Shape, bool) {
 		append(&out, shape)
 		return out[:], true
 	case .Set:
-		for m in t.members {
+		for m in type_members(t) {
 			member := prune(m)
 			// A union in a set contributes each of its variants.
 			#partial switch member.kind {
@@ -12869,7 +12930,7 @@ check_pattern :: proc(p: ^Pattern, subject: ^Type) {
 		// A member that has an interface's methods and doesn't say it's one is most likely meant to be one, and the arm would pass it by. One held as
 		// an interface is asked what it holds, whatever methods the interface has.
 		if pt := prune(t); pt.kind == .Named && pt.info.kind == .Interface {
-			members := subject.kind == .Set ? subject.members : []^Type{subject}
+			members := subject.kind == .Set ? type_members(subject) : []^Type{subject}
 			for m in members {
 				if held_as_interface(m) do continue
 				if said, fix := undeclared(m, pt); said != "" {
@@ -12993,7 +13054,7 @@ constant_in_pattern :: proc(p: ^Pattern, v: Pat_Ctor, subject: ^Type) -> ^Expr {
 	offset := at.offset + len(parts[0])
 	for part in parts[1:] {
 		name_pos := Pos{offset + 1, at.line, at.col + i32(offset + 1 - at.offset)}
-		e = new_expr_at(at, name_pos.offset + len(part), Field_Expr{e, part, name_pos, name_pos.offset + len(part), false, nil})
+		e = new_expr_at(at, name_pos.offset + len(part), Field_Expr{e, part, name_pos, name_pos.offset + len(part), nil})
 		offset = name_pos.offset + len(part)
 	}
 	return e
@@ -13041,9 +13102,12 @@ pattern_span :: proc(p: ^Pattern) -> (low, high: i64, is_char, ok: bool) {
 check_alt_pattern :: proc(v: Pat_Alt, subject: ^Type) {
 	first: ^Scope
 	for option, i in v.options {
-		scope := push_scope()
+		// Keep the first option's names to compare with every later option.
+		scope := new(Scope)
+		scope.parent = c.scope
+		c.scope = scope
 		check_pattern(option, subject)
-		pop_scope()
+		c.scope = scope.parent
 		if i == 0 {
 			first = scope
 			continue
@@ -13083,7 +13147,7 @@ pattern_type_fits :: proc(t, subject: ^Type) -> bool {
 	t, subject := prune(t), prune(subject)
 	if t.kind == .Poison do return true
 	if subject.kind == .Set {
-		for m in subject.members {
+		for m in type_members(subject) {
 			if pattern_type_fits(t, m) do return true
 		}
 		return false
@@ -13100,7 +13164,7 @@ pattern_asks :: proc(t, subject: ^Type) -> bool {
 	if subject.kind == .Param do return true
 	asks_interface := t.kind == .Named && t.info.kind == .Interface
 	if subject.kind == .Set {
-		for m in subject.members {
+		for m in type_members(subject) {
 			m := prune(m)
 			if m.kind == .Param do return true
 			if asks_interface && (implements(m, t) == "" || held_as_interface(m)) do return true
@@ -13202,7 +13266,7 @@ resolve_ctor :: proc(v: Pat_Ctor, subject: ^Type, pos: Pos) -> (shape: Ctor_Shap
 		if owner != "" && owner != subject.info.name do return {}, false
 		if subject.info.variants[subject.variant].name == name do return variant_shape(subject.info, subject.args, subject.variant), true
 	case .Set:
-		for m in subject.members {
+		for m in type_members(subject) {
 			if shape, ok := resolve_ctor(v, m, pos); ok do return shape, true
 		}
 	}
@@ -13242,7 +13306,7 @@ report_ambiguous_ctor :: proc(v: Pat_Ctor, subject: ^Type, p: ^Pattern, name: st
 	}
 	first: Ctor_Shape
 	seen := false
-	for m in subject.members {
+	for m in type_members(subject) {
 		shape, ok := resolve_ctor(v, m, p.pos)
 		if !ok do continue
 		if seen && shape.info != first.info {
@@ -14360,7 +14424,7 @@ resolve_bounds :: proc(decl: Type_Param_Decl, param: ^Type, params: []^Type) {
 		bounds[i] = resolve_bound(te, params)
 		if bounds[i] != nil do append(&found, bounds[i])
 	}
-	param.constraints = found[:]
+	type_extra_mut(param).constraints = found[:]
 	if len(decl.bounds) > 1 do append(&c.bound_decls, Bound_Decl{decl.name, decl.bounds, bounds})
 }
 
@@ -14555,7 +14619,7 @@ bound_name :: proc(bound: ^Type) -> string {
 asks :: proc(t: ^Type, bound: ^Type) -> bool {
 	t, bound := prune(t), prune(bound)
 	if t.kind != .Param || bound.kind != .Named do return false
-	for have in t.constraints {
+	for have in type_constraints(t) {
 		have := prune(have)
 		if have.kind != .Named do continue
 		if bound.info == ord_info && have.info == arithmetic_info do return true
@@ -14571,7 +14635,7 @@ asks :: proc(t: ^Type, bound: ^Type) -> bool {
 bound_of :: proc(t: ^Type, info: ^Named_Info) -> ^Type {
 	t := prune(t)
 	if t.kind != .Param do return nil
-	for have in t.constraints {
+	for have in type_constraints(t) {
 		if p := prune(have); p.kind == .Named && p.info == info do return p
 	}
 	return nil
@@ -14580,7 +14644,7 @@ bound_of :: proc(t: ^Type, info: ^Named_Info) -> ^Type {
 // A `T`'s bounds as they'd be written: `Ord + Shown`.
 bounds_name :: proc(t: ^Type) -> string {
 	parts := make([dynamic]string, context.temp_allocator)
-	for b in t.constraints do append(&parts, bound_name(b))
+	for b in type_constraints(t) do append(&parts, bound_name(b))
 	return strings.join(parts[:], " + ", context.temp_allocator)
 }
 
@@ -14817,7 +14881,7 @@ ask_type_bounds :: proc(e: ^Expr, info: ^Named_Info, args: []^Type) {
 	for p, j in info.params {
 		if j >= len(args) do continue
 		// Only the written bounds, which come first: a `T` only taken to be `Marshal` is asked where it goes on the wire.
-		for b in p.constraints[:min(len(p.constraints), len(info.type_decl.params[j].bounds))] {
+		for b in type_constraints(p)[:min(len(type_constraints(p)), len(info.type_decl.params[j].bounds))] {
 			append(&c.bound_uses, Bound_Use{e = e, label = info.name, param = p.name, type = args[j], bound = subst(b, info.params, args), in_fn = c.in_fn, index = -1, tparam = p})
 		}
 	}
@@ -14831,7 +14895,7 @@ ask_for_bound :: proc(d: ^Diagnostic, t: ^Type, bound: string, f: ^Fn_Info) {
 	if d == nil do return
 	ours := f != nil && f.pkg == c.pkg && !f.decl.is_generated
 	if bound == "Arithmetic" && bound_of(t, ord_info) != nil {
-		d.help = len(t.constraints) == 1 ? fmt.tprintf("Write `<%s: Arithmetic>`, which has an order too.", t.name) : fmt.tprintf("Write `Arithmetic` in place of `Ord`, as `%s: Arithmetic` has an order too.", t.name)
+		d.help = len(type_constraints(t)) == 1 ? fmt.tprintf("Write `<%s: Arithmetic>`, which has an order too.", t.name) : fmt.tprintf("Write `Arithmetic` in place of `Ord`, as `%s: Arithmetic` has an order too.", t.name)
 		if !ours do return
 		in_scope := slice.concatenate([][]^Type{own_params(f), f.tparams}, context.temp_allocator)
 		for p, i in f.tparams {
@@ -14849,7 +14913,7 @@ ask_for_bound :: proc(d: ^Diagnostic, t: ^Type, bound: string, f: ^Fn_Info) {
 		// The type asks for `Ord`, and the method can ask for more.
 	}
 	d.help = fmt.tprintf("Write `<%s: %s>`.", t.name, bound)
-	if len(t.constraints) > 0 do d.help = fmt.tprintf("Write `<%s: %s + %s>`.", t.name, bounds_name(t), bound)
+	if len(type_constraints(t)) > 0 do d.help = fmt.tprintf("Write `<%s: %s + %s>`.", t.name, bounds_name(t), bound)
 	if !ours do return
 	decl := f.decl
 	for p, i in f.tparams {
@@ -14918,8 +14982,8 @@ SELF_HAS_NO_NAME :: "A default's `self` is whichever type took the default, whic
 // The name of the interface a default's `self` is seen through.
 @(private = "file")
 self_seen_through :: proc(t: ^Type) -> string {
-	if len(t.constraints) == 0 do return "the interface"
-	return prune(t.constraints[0]).info.name
+	if len(type_constraints(t)) == 0 do return "the interface"
+	return prune(type_constraints(t)[0]).info.name
 }
 
 // A default's `self` asked for a field, or a method the interface doesn't declare, which differ from one type that takes it to the next.
@@ -14928,7 +14992,7 @@ not_through_interface :: proc(t: ^Type, name: string, pos: Pos, end: int, called
 	iface := self_seen_through(t)
 	// One the interface has, read without calling it.
 	if !called {
-		for b in t.constraints {
+		for b in type_constraints(t) {
 			if of := prune(b); of.kind == .Named && of.info.kind == .Interface && name in of.info.methods {
 				fixed(error(pos, end, fmt.tprintf("`%s` is a method, so it has to be called: `.%s(...)`", name, name), fmt.tprintf("Write `self.%s(...)`, with what `%s` says it takes.", name, iface)), end, end, "()")
 				return
@@ -14984,7 +15048,7 @@ holds_fn :: proc(t: ^Type, seen: ^map[^Named_Info]bool) -> ^Type {
 	case .Fn:
 		return t
 	case .Set:
-		for m in t.members {
+		for m in type_members(t) {
 			if inside := holds_fn(m, seen); inside != nil do return inside
 		}
 	case .Named, .Variant:
@@ -15072,7 +15136,7 @@ note_wire_edge :: proc(use: Bound_Use) {
 		case .Named, .Variant:
 			for a in t.args do note(a, use, depth + 1)
 		case .Set:
-			for m in t.members do note(m, use, depth + 1)
+			for m in type_members(t) do note(m, use, depth + 1)
 		}
 	}
 	note(use.type, use, 0)
@@ -15154,10 +15218,10 @@ ready_wire_method :: proc(f: ^Fn_Info) {
 	owner := f.owner
 	kept := make([][]^Type, len(owner.params), context.temp_allocator)
 	for p, i in owner.params {
-		kept[i] = p.constraints
-		if !is_marshal(p) do p.constraints = slice.concatenate([][]^Type{p.constraints, {marker(marshal_info)}})
+		kept[i] = type_constraints(p)
+		if !is_marshal(p) do type_extra_mut(p).constraints = slice.concatenate([][]^Type{type_constraints(p), {marker(marshal_info)}})
 	}
-	defer for p, i in owner.params do p.constraints = kept[i]
+	defer for p, i in owner.params do type_extra_mut(p).constraints = kept[i]
 	phase := enter_phase(.Check)
 	defer enter_phase(phase)
 	check_fn_body(f)
@@ -15179,7 +15243,7 @@ is_marshal :: proc(t: ^Type) -> bool {
 	// Or bound by an interface that says its types are, as `T: HttpError` is.
 	p := prune(t)
 	if p.kind != .Param do return false
-	for have in p.constraints {
+	for have in type_constraints(p) {
 		if b := prune(have); b.kind == .Named && b.info != nil && b.info.asks_marshal do return true
 	}
 	return false
@@ -15261,7 +15325,7 @@ wire_problem :: proc(t: ^Type, ways: Wire_Ways, seen: ^map[^Named_Info]bool, ins
 		if inside || is_marshal(t) do return {}
 		return Wire_Problem{alone = fmt.tprintf("`%s` isn't declared `%s: Marshal`", t.name, t.name), at = fmt.tprintf("is a `%s`, which isn't declared `%s: Marshal`", t.name, t.name)}
 	case .Set:
-		for m in t.members {
+		for m in type_members(t) {
 			if p := wire_problem(m, ways, seen, inside); p.alone != "" do return p
 		}
 		if reason := union_overlap(t); reason != "" do return Wire_Problem{alone = reason, at = fmt.tprintf("is `%s`, which %s", type_name(t), strings.trim_prefix(reason, fmt.tprintf("`%s` ", type_name(t))))}
@@ -15455,7 +15519,7 @@ check_toml_use :: proc(use: Bound_Use) {
 toml_problem :: proc(t: ^Type, seen: ^map[^Named_Info]bool) -> Wire_Problem {
 	t := prune(t)
 	if t.kind == .Set {
-		for m in t.members {
+		for m in type_members(t) {
 			if p := toml_problem(m, seen); p.alone != "" do return p
 		}
 		return {}
@@ -15528,7 +15592,7 @@ wire_kinds :: proc(t: ^Type, seen: ^map[^Named_Info]bool) -> bit_set[Wire_Kind] 
 		return t.prim == .Bool ? {.Flag} : {.Number}
 	case .Set:
 		out: bit_set[Wire_Kind]
-		for m in t.members do out += wire_kinds(m, seen)
+		for m in type_members(t) do out += wire_kinds(m, seen)
 		return out
 	case .Named:
 		info := t.info
@@ -15562,9 +15626,9 @@ wire_kinds :: proc(t: ^Type, seen: ^map[^Named_Info]bool) -> bit_set[Wire_Kind] 
 @(private = "file")
 union_overlap :: proc(t: ^Type) -> string {
 	seen := make(map[^Named_Info]bool, context.temp_allocator)
-	for a, i in t.members {
+	for a, i in type_members(t) {
 		if prune(a).kind == .Param do return fmt.tprintf("`%s` can't be told apart once encoded, since `%s` could be any of its members", type_name(t), type_name(a))
-		for b in t.members[i + 1:] {
+		for b in type_members(t)[i + 1:] {
 			if prune(b).kind == .Param do continue // the outer loop reports it on its own turn
 			if wire_kinds(a, &seen) & wire_kinds(b, &seen) != {} do return fmt.tprintf("`%s` can't be told apart once encoded, as `%s` and `%s` can look the same", type_name(t), type_name(a), type_name(b))
 		}

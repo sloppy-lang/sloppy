@@ -1,0 +1,191 @@
+package sloppy
+
+// An immutable list and its in-range loop index can stand for an item.
+// A typed callback can take its own copy directly from the holder.
+Lab_List_Slot :: struct {
+	key: string,
+	holder, index: int,
+}
+
+// An item and each named part of a pattern live until the iteration exits,
+// even if the body removes them from the original collection.
+lab_bind_item :: proc(l: ^Lab_Lowering, b: ^Binding, t: ^Type, kind: string, id: int) {
+	id := id
+	if lab_reference(kind) {
+		lab_take(l, id)
+		moved := !l.early && b != nil && b in l.move_bindings && lab_move_slot_type(lab_binding_type(l, b))
+		if moved {
+			slot := lab_join_slot(l, kind)
+			lab_add(l, {op = "store", a = slot, b = id})
+			id = slot
+		} else if kind == "obj" do id = lab_db_slot(l, b, id)
+		append(&l.owned, id)
+	}
+	if kind == "optional" {
+		l.options[b] = lab_option_pair(l, id)
+	} else if lab_char_type(t) {
+		l.chars[b] = id
+	} else do l.locals[b] = id
+}
+
+lab_for :: proc(l: ^Lab_Lowering, s: ^Stmt, v: For_Stmt) -> bool {
+	if for_is_inline(v) || for_table(v) != nil || v.iterable == nil do return false
+	if t := prune(v.iterable.type); t != nil && t.kind == .Named && t.info == chars_info do return lab_for_chars(l, s, v)
+	binding := c.bindings[s]
+	if binding == nil || binding.boxed || binding.is_var do return false
+	pos := v.iterable.pos
+	first, limit, holder: int
+	key, item: string
+	by_slot := false
+	inclusive := false
+	dynamic_inclusive := -1
+	iterable := lab_body_type(l, v.iterable)
+	element := lab_binding_type(l, binding)
+	bytes := lab_bytes(iterable) || lab_mut_bytes(iterable)
+	changing := lab_mutlist(iterable) || lab_mut_bytes(iterable)
+	set := lab_table(iterable) && len(iterable.args) == 1
+	mutable_set := set && iterable.info.name == "MutSet"
+	changes, ordinal: int
+	if r, ok := v.iterable.v.(Range_Expr); ok {
+		if for_index_name(v) != "" do return false
+		inclusive = r.inclusive
+		first, ok = lab_value_operand(l, r.from, "i64")
+		if !ok do return false
+		limit, ok = lab_value_operand(l, r.to, "i64")
+		if !ok do return false
+	} else if iterable.kind == .Named && iterable.info == range_info {
+		if for_index_name(v) != "" do return false
+		holder, ok = lab_expr(l, v.iterable)
+		if !ok do return false
+		lab_hold_local(l, holder)
+		lab_end_expr(l)
+		rkey := lab_record_key(iterable)
+		first = lab_project(l, holder, {owner = rkey, member = lab_member("from"), result = "i64"})
+		limit = lab_project(l, holder, {owner = rkey, member = lab_member("to"), result = "i64"})
+		dynamic_inclusive = lab_project(l, holder, {owner = rkey, member = lab_member("inclusive"), result = "bool"})
+	} else {
+		if bytes {
+			if lab_kind(element) != "i64" do return false
+			item = "i64"
+		} else {
+			item = changing || set ? lab_collection_item(iterable.args[0]) : lab_list_item(iterable, l.private_owner)
+			// List.map moves the iteration binding straight into f. For a
+			// counted handle let the callback bridge take that one reference,
+			// rather than keeping a second owner through the rest of the body.
+			f := l.gen.emitting.f
+			if item == "" || f.owner == list_info && f.name == "map" && lab_extern_handle(element) {
+				if l.early || iterable.kind != .Named || iterable.info != list_info do return false
+				if !lab_result_closed(iterable) || !types_equal(iterable.args[0], element) do return false
+				by_slot = true
+			} else if !lab_list_matches(iterable, element, item) do return false
+		}
+		holder, ok = lab_expr(l, v.iterable)
+		if !ok do return false
+		key, ok = lab_list_key(iterable)
+		if !ok do return false
+		// Keep even a temporary collection through every backedge. Both break
+		// and exhaustion reach its release; return and panic see it in owned.
+		lab_hold_local(l, holder)
+		lab_end_expr(l)
+		first = lab_add(l, {op = "const", kind = "i64"})
+		if bytes {
+			limit = lab_bytes_load(l, v.iterable, key, holder)
+		} else if set {
+			if mutable_set {
+				changes = lab_collection_load(l, {.SetChanges, key, "", nil}, "set_changes", "i64", s.pos, holder)
+			} else do limit = lab_collection_load(l, {.SetUsed, key, "", nil}, "set_used", "i64", s.pos, holder)
+			if for_index_name(v) != "" do ordinal = lab_add(l, {op = "slot", kind = "slot", a = first})
+		} else if !changing do limit = lab_list_length(l, key, holder, pos)
+	}
+
+	one := lab_add(l, {op = "const", kind = "i64", value = 1})
+	slot := lab_add(l, {op = "slot", kind = "slot", a = first})
+	finished := -1
+	if inclusive || dynamic_inclusive >= 0 do finished = lab_join_slot(l, "bool")
+	loop := Lab_Loop{head = lab_add(l, {op = "loop"}), owned = len(l.owned), pending = len(l.defers)}
+	// An alias can grow or shrink the list or bytes, even on a continue edge.
+	if changing {
+		if bytes do limit = lab_bytes_load(l, v.iterable, key, holder)
+		else do limit = lab_list_length(l, key, holder, pos)
+	}
+	// Check before exhaustion, even after the last item or a continue.
+	// A break jumps past this check and releases the holder directly.
+	if mutable_set {
+		at := source_location(l.gen.file, s.pos)
+		limit = lab_collection_load(l, {.SetUsed, key, at, nil}, "set_checked", "i64", s.pos, holder, changes)
+	}
+	i := lab_add(l, {op = "load", kind = "i64", a = slot})
+	if inclusive || dynamic_inclusive >= 0 do lab_add(l, {op = "when", a = lab_join_value(l, finished, "bool"), target = -1})
+	more := -1
+	if dynamic_inclusive >= 0 {
+		le := lab_add(l, {op = "le", kind = "bool", a = i, b = limit})
+		lt := lab_add(l, {op = "lt", kind = "bool", a = i, b = limit})
+		cond := lab_join_slot(l, "bool")
+		branch := lab_add(l, {op = "unless", a = dynamic_inclusive, target = -1})
+		lab_join_store(l, cond, le, "bool")
+		done := lab_add(l, {op = "jump"})
+		l.fn.code[branch].target = len(l.fn.code)
+		lab_join_store(l, cond, lt, "bool")
+		l.fn.code[done].target = len(l.fn.code)
+		more = lab_join_value(l, cond, "bool")
+	} else do more = lab_add(l, {op = inclusive ? "le" : "lt", kind = "bool", a = i, b = limit})
+	lab_add(l, {op = "unless", a = more, target = -1})
+	// Advance before the body so continue can jump directly to the head.
+	// Mark an inclusive endpoint spent without incrementing max(int).
+	endpoint := -1
+	if inclusive {
+		before := lab_add(l, {op = "lt", kind = "bool", a = i, b = limit})
+		advance := lab_add(l, {op = "when", a = before})
+		lab_add(l, {op = "store", a = finished, b = one})
+		endpoint = lab_add(l, {op = "jump"})
+		l.fn.code[advance].target = len(l.fn.code)
+	} else if dynamic_inclusive >= 0 {
+		before := lab_add(l, {op = "lt", kind = "bool", a = i, b = limit})
+		not_incl := lab_add(l, {op = "unless", a = dynamic_inclusive})
+		before_skip := lab_add(l, {op = "when", a = before})
+		lab_add(l, {op = "store", a = finished, b = one})
+		endpoint = lab_add(l, {op = "jump"})
+		l.fn.code[not_incl].target = len(l.fn.code)
+		l.fn.code[before_skip].target = len(l.fn.code)
+	}
+	next := lab_add(l, {op = "add", kind = "i64", a = i, b = one, line = int(pos.line)})
+	// This is the compiler's increment, dominated by i < limit on
+	// both paths above. Its overflow exit cannot name a wrong caller.
+	l.exits[len(l.exits)-1].bounded_step = true
+	lab_add(l, {op = "store", a = slot, b = next})
+	if endpoint >= 0 do l.fn.code[endpoint].target = len(l.fn.code)
+	value := i
+	if item != "" || by_slot {
+		if set {
+			// Skip a hole before advancing the user-visible index.
+			live := lab_collection_load(l, {.SetLive, key, "", iterable.args[0]}, "set_live", "bool", s.pos, holder, i)
+			lab_add(l, {op = "when", a = live, target = len(l.fn.code) + 2})
+			lab_add(l, {op = "jump", target = loop.head})
+		}
+		if for_index_name(v) != "" {
+			index := c.bindings[rawptr(uintptr(s) + 2)]
+			if index == nil || index.boxed || index.is_var do return false
+			if set {
+				n := lab_add(l, {op = "load", kind = "i64", a = ordinal})
+				after := lab_add(l, {op = "add", kind = "i64", a = n, b = one, line = int(pos.line)})
+				lab_add(l, {op = "store", a = ordinal, b = after})
+				l.locals[index] = n
+			} else do l.locals[index] = i
+		}
+		if v.name == "_" && iterable.kind == .Named && iterable.info == list_info {
+			// No projection or retain is needed to count immutable slots.
+			by_slot = true
+		} else if by_slot {
+			l.list_slots[binding] = {key, holder, i}
+		} else if bytes {
+			value = lab_bytes_load(l, v.iterable, key, holder, i)
+		} else if set {
+			value = lab_collection_load(l, {.SetItem, key, "", element}, "set_item", item, pos, holder, i)
+		} else do value = lab_list_index(l, key, item, element, holder, i, pos)
+	}
+	if !by_slot do lab_bind_item(l, binding, element, item, value)
+	if !lab_loop_body(l, &loop, v.body) do return false
+	// The ordinary generator keeps the loop's holder as a local of the
+	// enclosing frame, released when that block leaves, not at the loop end.
+	return true
+}

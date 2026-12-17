@@ -156,7 +156,7 @@ holds :: proc(t: ^Type, params: []^Type) -> bool {
 		for a in t.params do if holds(a, params) do return true
 		return holds(t.ret, params)
 	case .Set:
-		for a in t.members do if holds(a, params) do return true
+		for a in type_members(t) do if holds(a, params) do return true
 	}
 	return false
 }
@@ -419,7 +419,7 @@ carry_bounds :: proc(file: ^Source_File, d: ^Type_Decl, name: Type_Name, decls: 
 					if text := type_text(file, b); !has(file, bounds[:], text) do append(&bounds, parse_generated_type(file, text, d.pos, d.end, c.pkg.ast))
 				}
 			} else if i < len(types) {
-				for b in types[i].constraints {
+				for b in type_constraints(types[i]) {
 					if b == nil do continue
 					append(&bounds, parse_generated_type(file, pinned(b), d.pos, d.end, c.pkg.ast))
 				}

@@ -1,0 +1,102 @@
+import std/tasks { catchPanic }
+
+// What a closure captures, takes and returns, in every form the compiler passes differently.
+type Node = { name: string, next: Node? }
+type Colour = | Red | Green
+type Missing = { what: string }
+type Broken = { code: int }
+
+fn say(s: string): string { return "<${s}>" }
+fn half(x: float): float { return x / 2.0 }
+fn twice(n: int): int { return n * 2 }
+fn label(n: Node?): string { return if let node = n { say(node.name) } else { say("none") } }
+fn risky(n: int): Result<int, Missing> { return if n > 2 { Err(Missing { what: say("${n}") }) } else { Ok(twice(n)) } }
+
+fn textOf(name: string?): fn(): string { return () => say(name ?? "nobody") }
+fn nodeOf(node: Node?): fn(): string { return () => label(node) }
+fn countOf(n: int?): fn(int): int { return by => twice(n ?? by) }
+fn flagOf(on: bool?): fn(): string { return () => say(if let v = on { "${v}" } else { "unset" }) }
+fn letterOf(c: Char): fn(): string { return () => say("${c}") }
+fn colourOf(c: Colour): fn(): string { return () => say(match c { .Red => "red", .Green => "green" }) }
+fn scaled(by: float): fn(float): float { return x => half(x) * by }
+fn found(nodes: List<Node>): fn(string): Node? { return name => nodes.find(n => say(n.name) == say(name)) }
+fn index(names: List<string>): fn(string): int? { return name => names.indexOf(say(name)) }
+fn checked(limit: int): fn(int): Result<int, Missing | Broken> {
+  return n => {
+    if n > limit { return Err(Broken { code: twice(n) }) }
+    return Ok(try risky(n))
+  }
+}
+fn given(): fn(string?, Node?, int?, float): string {
+  return (s, node, n, x) => say("${s ?? "-"} ${label(node)} ${n ?? -1} ${half(x)}")
+}
+
+fn main() {
+  print("${textOf(Some("ann"))()}${textOf(None)()}") // expect: <ann><nobody>
+  print("${nodeOf(Some(Node { name: "n", next: None }))()}${nodeOf(None)()}") // expect: <n><none>
+  print("${countOf(Some(0))(7)} ${countOf(None)(7)}") // expect: 0 14
+  print("${flagOf(Some(false))()}${flagOf(None)()}") // expect: <false><unset>
+  print("${letterOf('é')()}${colourOf(.Green)()}") // expect: <é><green>
+  print("${scaled(3.0)(5.0)}") // expect: 7.5
+  let nodes = [Node { name: "x", next: None }, Node { name: "y", next: None }]
+  let find = found(nodes)
+  print("${label(find("y"))}${label(find("z"))}") // expect: <y><none>
+  let at = index(["<p>", "<q>"])
+  print("${at("q") ?? -1} ${at("r") ?? -1}") // expect: 1 -1
+  let check = checked(5)
+  for n in [1, 4, 9] {
+    print(match check(n) {
+      Ok(v) => "${v}" // expect: 2
+      Err(Missing { what }) => "missing ${what}" // expect: missing <4>
+      Err(Broken { code }) => "broken ${code}" // expect: broken 18
+    })
+  }
+  let show = given()
+  print(show(Some("s"), Some(nodes[0]), Some(3), 1.0)) // expect: <s <x> 3 0.5>
+  print(show(None, None, None, 3.0)) // expect: <- <none> -1 1.5>
+  counters()
+  panics()
+}
+
+fn counters() {
+  var count = 0
+  var total = 0.5
+  var last: string? = None
+  var best: Node? = None
+  var seen: List<string> = []
+  var limit: int? = None
+  let add = (name: string, x: float) => {
+    count += twice(1)
+    total = total + half(x)
+    if count > 4 { limit = Some(count) }
+    best = Some(Node { name: say(name), next: best })
+    last = Some(say(name))
+    seen = seen.add(say(name))
+  }
+  add("a", 1.0)
+  add("b", 2.0)
+  add("c", 4.0)
+  print("${count} ${total} ${last ?? "-"} ${label(best)} ${seen.length} ${limit ?? 0}") // expect: 6 4.0 <c> <<c>> 3 6
+  best = None
+  add("d", 0.0)
+  print("${label(best)} ${seen.join(",")}") // expect: <<d>> <a>,<b>,<c>,<d>
+}
+
+fn stop(name: string): string { panic(say(name)) }
+
+// The same results when the closure panics, and a box that's changed before it does.
+fn panics() {
+  let text: fn(string): string? = s => Some(stop(s))
+  let node: fn(string): Node? = s => Some(Node { name: stop(s), next: None })
+  let size: fn(string): float = s => half(float(stop(s).length))
+  let whole: fn(string): int? = s => Some(twice(stop(s).length))
+  let both: fn(string): Result<int, Missing | Broken> = s => Ok(stop(s).length)
+  var before: string? = None
+  let change: mutable fn(string) = s => {
+    before = Some(say(s))
+    before = Some(stop(s))
+  }
+  print("${catchPanic(() => text("t")).isErr()} ${catchPanic(() => node("n")).isErr()}") // expect: true true
+  print("${catchPanic(() => size("s")).isErr()} ${catchPanic(() => whole("w")).isErr()}") // expect: true true
+  print("${catchPanic(() => both("b")).isErr()} ${catchPanic(() => change("c")).isErr()} ${before ?? "-"}") // expect: true true <c>
+}

@@ -1,5 +1,6 @@
 package sloppy
 
+import "base:runtime"
 import "core:fmt"
 import "core:hash"
 import "core:os"
@@ -64,6 +65,46 @@ MAX_NESTING :: 256
 @(private = "file")
 MAX_CHAIN :: 1000
 
+// A short list parsed onto the stack, then handed out as one exact slice.
+@(private = "file")
+LIST_SMALL :: 8
+
+@(private = "file")
+Short_List :: struct($T: typeid) {
+	small: [LIST_SMALL]T,
+	count: int,
+	big:   [dynamic]T,
+}
+
+@(private = "file")
+short_len :: proc(l: Short_List($T)) -> int {
+	return l.count + len(l.big)
+}
+
+@(private = "file")
+short_append :: proc(l: ^Short_List($T), item: T) {
+	if len(l.big) == 0 && l.count < LIST_SMALL {
+		l.small[l.count] = item
+		l.count += 1
+		return
+	}
+	if len(l.big) == 0 {
+		reserve(&l.big, l.count * 2)
+		append(&l.big, ..l.small[:l.count])
+		l.count = 0
+	}
+	append(&l.big, item)
+}
+
+@(private = "file")
+short_finish :: proc(l: ^Short_List($T)) -> []T {
+	if len(l.big) > 0 do return l.big[:]
+	if l.count == 0 do return nil
+	exact := make([]T, l.count)
+	copy(exact, l.small[:l.count])
+	return exact
+}
+
 // Stops reading the file here. Everything above sees the end of the file, and nothing more is reported about it. This holds while trying out a reading
 // too, since the other reading of something like `f<List<List<...` is hundreds of meaningless comparisons.
 @(private = "file")
@@ -99,16 +140,28 @@ parse_file :: proc(file: ^Source_File) -> ^File_AST {
 	was := parsing_made
 	parsing_made = file.made
 	defer parsing_made = was
-	ast := new(File_AST)
 	// A standard library or a prelude read from its file, or the compiler's own tests of what's internal, which are written as a library is.
 	if !file.internal && len(file.parts) == 0 && source_is_internal(file.path) do file.internal = true
-	for part in parts_of(file) {
-		if part.not_sloppy do continue
-		p := Parser{file = file, tokens = tokenize(file, file.text[part.start:part.end], Pos{part.start, 1, 1}), ast = ast}
-		parse_declarations(&p, ast)
-		parse_doc_examples(file, part, ast)
-	}
+	if ast := parse_parts(file); ast != nil do return ast
+	ast := new(File_AST)
+	// The tree keeps token values and slices of the source, never pointers into the token list.
+	// Reuse the list between parts and free it after parsing, outside the run's bump allocator.
+	scratch := make([dynamic]Token, runtime.default_allocator())
+	defer delete(scratch)
+	for part in parts_of(file) do if !part.not_sloppy do parse_part(file, part, ast, &scratch)
 	return ast
+}
+
+// One file of a package, into `ast`.
+parse_part :: proc(file: ^Source_File, part: Source_Part, ast: ^File_AST, scratch: ^[dynamic]Token) {
+	before := enter_phase(.Parse)
+	defer enter_phase(before)
+	was := parsing_made
+	parsing_made = file.made
+	defer parsing_made = was
+	p := Parser{file = file, tokens = tokenize(file, file.text[part.start:part.end], Pos{part.start, 1, 1}, scratch = scratch), ast = ast}
+	parse_declarations(&p, ast)
+	parse_doc_examples(file, part, ast)
 }
 
 // A ```slop fence in a comment is a test: its lines are read where they are, with each one's `//` skipped, so what's wrong in one is said
@@ -409,6 +462,7 @@ reparse_fn :: proc(file: ^Source_File, d: ^Fn_Decl) -> ^Fn_Decl {
 	before := enter_phase(.Parse)
 	defer enter_phase(before)
 	p := Parser{file = file, tokens = kept_tokens(file, d.pos, d.body.end), ast = new(File_AST)}
+	defer delete(p.tokens, runtime.default_allocator())
 	out := parse_fn_after_keyword(&p, d.is_pub)
 	out.name, out.is_test, out.is_component, out.c_name = d.name, d.is_test, d.is_component, d.c_name
 	return out
@@ -419,11 +473,13 @@ reparse_block :: proc(file: ^Source_File, b: ^Block) -> ^Block {
 	before := enter_phase(.Parse)
 	defer enter_phase(before)
 	p := Parser{file = file, tokens = kept_tokens(file, b.pos, b.end), ast = new(File_AST)}
+	defer delete(p.tokens, runtime.default_allocator())
 	return parse_block(&p)
 }
 
-// A template's span, tokenized the first time an instance needs it and copied for each later one, since parsing marks the tokens. Every
-// instance reads the same few spans, so each is read once per program. See comptime.odin.
+// Keep one untouched tokenization per template span. Parsing marks and even
+// splits tokens, so each parser owns its copy. Like parse_file, free that
+// copy when the tree is ready, outside the run's bump allocator.
 @(private = "file")
 kept_tokens :: proc(file: ^Source_File, at: Pos, end: int) -> []Token {
 	span := Template_Span{file, at.offset, end}
@@ -432,7 +488,7 @@ kept_tokens :: proc(file: ^Source_File, at: Pos, end: int) -> []Token {
 		tokens = tokenize(file, file.text[at.offset:end], at)
 		c.comptime.tokens[span] = tokens
 	}
-	return slice.clone(tokens)
+	return slice.clone(tokens, runtime.default_allocator())
 }
 
 // For `sloppy fmt`: one file's tokens, marked with what parsing found, and its comments.
@@ -710,7 +766,7 @@ new_expr :: proc(pos: Pos, end: int, v: Expr_Variant) -> ^Expr {
 
 // While reading text the compiler wrote, each expression and type read is marked as its, which is how the checker tells it from what a
 // program wrote, for what only an import brings and the prelude's C functions: see `program_writes`.
-@(private = "file")
+@(private = "file", thread_local)
 parsing_made: bool
 
 @(private = "file")
@@ -1329,7 +1385,9 @@ untyped_braces :: proc(p: ^Parser) -> ^Expr {
 	t := peek(p)
 	if p.data {
 		fields := parse_record_fields(p)
-		return new_expr(t.pos, previous_end(p), Record_Lit{fields = fields, rest = p.saw_rest, rest_pos = p.rest_at.pos})
+		lit := Record_Lit{fields = fields, rest = p.saw_rest}
+		if p.saw_rest do record_set_rest_pos(&lit, p.rest_at.pos)
+		return new_expr(t.pos, previous_end(p), lit)
 	}
 	if kind_at(p, 1) == .String || kind_at(p, 1) == .Raw_String {
 		key := source_of(p, token_at(p, 1).pos, token_at(p, 1).end)
@@ -1337,7 +1395,9 @@ untyped_braces :: proc(p: ^Parser) -> ^Expr {
 	} else {
 		// What it would be with a dot in front, for the checker to refuse: it knows whether the type is known here, which is what says whether a dot is all that's missing.
 		fields := parse_record_fields(p)
-		return new_expr(t.pos, previous_end(p), Record_Lit{target = new_expr(t.pos, t.pos.offset, Dot_Name{name = ""}), fields = fields, undotted = true, rest = p.saw_rest, rest_pos = p.rest_at.pos})
+		lit := Record_Lit{target = new_expr(t.pos, t.pos.offset, Dot_Name{name = ""}), fields = fields, undotted = true, rest = p.saw_rest}
+		if p.saw_rest do record_set_rest_pos(&lit, p.rest_at.pos)
+		return new_expr(t.pos, previous_end(p), lit)
 	}
 	skip_braces(p)
 	return new_expr(t.pos, previous_end(p), Ident{"<error>"})
@@ -1485,7 +1545,6 @@ ternary :: proc(p: ^Parser, cond: ^Expr) -> ^Expr {
 }
 
 // A program's files can ask for the same C. Linking a `.c` twice would define everything in it twice.
-@(private = "file")
 add_once :: proc(list: ^[dynamic]string, item: string) {
 	if !slice.contains(list[:], item) do append(list, item)
 }
@@ -2319,7 +2378,7 @@ parse_rule_else :: proc(p: ^Parser, d: ^Type_Decl) {
 	message_expr := e
 	if call, is_call := e.v.(Call); is_call {
 		callee, is_name := call.callee.v.(Ident)
-		if !is_name || callee.name != "Invalid" || len(call.args) != 2 || call.trailing != nil {
+		if !is_name || callee.name != "Invalid" || len(call.args) != 2 || call_trailing(call) != nil {
 			refuse(p, e, "an `else` on a rule says what a client is told, and this doesn't", shape_help)
 			return
 		}
@@ -2602,7 +2661,7 @@ parse_fn_after_keyword :: proc(p: ^Parser, is_pub: bool, in_interface := false, 
 	// A step that takes nothing can leave out `()`.
 	has_params := step == nil || at(p, .LParen)
 	if has_params do expect(p, .LParen)
-	args := make([dynamic]Param_Decl)
+	args: Short_List(Param_Decl)
 	lost := !has_params // nothing here looks like a parameter, already reported once
 	for has_params && !at(p, .RParen) && !at(p, .EOF) {
 		before := p.i
@@ -2616,7 +2675,7 @@ parse_fn_after_keyword :: proc(p: ^Parser, is_pub: bool, in_interface := false, 
 			lost = true
 			break
 		}
-		if name.text == "self" && len(args) == 0 {
+		if name.text == "self" && short_len(args) == 0 {
 			d.has_self, d.self_pos = true, name.pos
 		} else {
 			param := Param_Decl {
@@ -2672,18 +2731,18 @@ parse_fn_after_keyword :: proc(p: ^Parser, is_pub: bool, in_interface := false, 
 			if p.in_extern {
 				in_c.type = param.type
 				if in_c.kind == .Plain || in_c.kind == .Inout && in_c.length_of.text == "" {
-					in_c.arg = len(args)
-					append(&args, param)
+					in_c.arg = short_len(args)
+					short_append(&args, param)
 				}
 				append(&p.extern_params, in_c)
 			} else {
-				append(&args, param)
+				short_append(&args, param)
 			}
 		}
 		if !accept_comma(p) do break
 	}
 	if !lost do expect(p, .RParen)
-	d.args = args[:]
+	d.args = short_finish(&args)
 	if accept(p, .Colon) {
 		d.ret = parse_type(p)
 		if p.in_extern {
@@ -2859,7 +2918,7 @@ parse_type_atom :: proc(p: ^Parser) -> ^Type_Expr {
 	}
 
 	name := expect_name(p, "a type")
-	parts := make([dynamic]string)
+	parts := make([dynamic]string, 0, 1)
 	append(&parts, name.text)
 	for at(p, .Dot) && kind_at(p, 1) == .Ident {
 		next(p)
@@ -2970,13 +3029,16 @@ parse_block_after_brace :: proc(p: ^Parser, pos: Pos) -> ^Block {
 	p.no_record, p.arm_body, p.in_guard, p.in_brackets, p.conditions = false, false, false, false, 0
 	defer p.no_record, p.arm_body, p.in_guard, p.in_brackets, p.conditions = saved_no_record, saved_arm, saved_guard, saved_brackets, saved_conditions
 
-	stmts := make([dynamic]^Stmt)
+	stmts: Short_List(^Stmt)
 	said := false
+	previous: ^Stmt
 	for !at(p, .RBrace) && !at(p, .EOF) {
 		mark_item(p)
 		before := p.i
-		append(&stmts, parse_stmt(p))
-		if !said && len(stmts) > 1 do said = after_leaving(p, stmts[len(stmts) - 2], stmts[len(stmts) - 1])
+		stmt := parse_stmt(p)
+		short_append(&stmts, stmt)
+		if !said && previous != nil do said = after_leaving(p, previous, stmt)
+		previous = stmt
 		if accept(p, .Semicolon) do continue
 		if p.i == before do next(p)
 	}
@@ -2987,7 +3049,7 @@ parse_block_after_brace :: proc(p: ^Parser, pos: Pos) -> ^Block {
 	} else {
 		next(p)
 	}
-	b.stmts = stmts[:]
+	b.stmts = short_finish(&stmts)
 	return b
 }
 
@@ -3077,7 +3139,8 @@ parse_test_body :: proc(p: ^Parser) -> ^Block {
 		return rest
 	}
 
-	loop := For_Stmt{table = table, body = rest}
+	loop := For_Stmt{body = rest}
+	for_extra_mut(&loop).table = table
 	items := make([]^Expr, len(table.rows))
 	first := table.columns[0]
 	if len(table.columns) == 1 {
@@ -3097,7 +3160,9 @@ parse_test_body :: proc(p: ^Parser) -> ^Block {
 			items[i] = new_expr(row[0].pos, row[size - 1].end, Record_Lit{target = new_expr(row[0].pos, row[0].pos.offset, Ident{tuple_name(size)}), fields = fields})
 		}
 		stmts := make([dynamic]^Stmt)
-		append(&stmts, new_stmt(first.pos, last.end, Let_Stmt{pattern = pattern, value = new_expr(first.pos, last.end, Ident{loop.name})}))
+		row_let := Let_Stmt{value = new_expr(first.pos, last.end, Ident{loop.name})}
+		let_extra_mut(&row_let).pattern = pattern
+		append(&stmts, new_stmt(first.pos, last.end, row_let))
 		append(&stmts, ..rest.stmts)
 		rest.stmts = stmts[:]
 	}
@@ -3511,7 +3576,7 @@ parse_stmt :: proc(p: ^Parser) -> ^Stmt {
 		next(p)
 		s := parse_stmt(p)
 		if loop, is_for := &s.v.(For_Stmt); is_for {
-			loop.is_inline = true
+			for_extra_mut(loop).is_inline = true
 			s.pos = t.pos
 			p.ast.reads_types = true
 			if written, _ := comptime_header(loop.iterable); written == nil && loop.iterable != nil {
@@ -3542,7 +3607,7 @@ parse_stmt :: proc(p: ^Parser) -> ^Stmt {
 		if at_let_pattern(p) {
 			if let.is_var do fail(p, t, "`var` takes a single name", "Write `let (a, b) = ...`, and then a `var` for whichever has to change.")
 			let.is_var = false
-			let.pattern = parse_pattern(p)
+			let_extra_mut(&let).pattern = parse_pattern(p)
 		} else {
 			name := expect_name(p, "a variable's name")
 			let.name, let.name_pos, let.name_end = name.text, name.pos, name.end
@@ -3580,10 +3645,11 @@ parse_stmt :: proc(p: ^Parser) -> ^Stmt {
 				return s
 			}
 			if err.text != "" {
-				if let.pattern != nil {
+				if let_pattern(let) != nil {
 					fail(p, err, "`else` can only name the error after a plain name", fmt.tprintf("Write `let x = value else %s {{ ... }}`, and take `x` apart after it.", err.text))
 				} else {
-					let.err_name, let.err_pos = err.text, err.pos
+					let_extra := let_extra_mut(&let)
+					let_extra.err_name, let_extra.err_pos = err.text, err.pos
 				}
 			}
 			let.otherwise = parse_block(p)
@@ -3610,7 +3676,7 @@ parse_stmt :: proc(p: ^Parser) -> ^Stmt {
 	case .While:
 		next(p)
 		w := While_Stmt{}
-		clauses := make([dynamic]If_Clause)
+		clauses := make([dynamic]If_Clause, 0, 1)
 		for {
 			if accept(p, .Let) {
 				append(&clauses, parse_let_clause(p, "while"))
@@ -3628,7 +3694,9 @@ parse_stmt :: proc(p: ^Parser) -> ^Stmt {
 			leave := new(Block)
 			leave.pos, leave.end, leave.close = body.close, body.end, body.close
 			leave.stmts = slice.clone([]^Stmt{new_stmt(body.close, body.end, Jump_Stmt{false})})
-			asked := new_expr(t.pos, body.end, If_Expr{clauses = clauses[:], then = body, otherwise = new_expr(body.close, body.end, Block_Expr{leave})})
+			if_node := If_Expr{then = body, otherwise = new_expr(body.close, body.end, Block_Expr{leave})}
+			if_set_clauses(&if_node, clauses[:])
+			asked := new_expr(t.pos, body.end, if_node)
 			around := new(Block)
 			around.pos, around.end, around.close = body.pos, body.end, body.close
 			around.stmts = slice.clone([]^Stmt{new_stmt(t.pos, body.end, Expr_Stmt{asked})})
@@ -3664,7 +3732,8 @@ parse_stmt :: proc(p: ^Parser) -> ^Stmt {
 			said := len(p.file.diagnostics)
 			name := expect_name(p, "a loop variable's name")
 			if accept(p, .Comma) {
-				f.index_name, f.index_pos = name.text, name.pos
+				for_extra := for_extra_mut(&f)
+			for_extra.index_name, for_extra.index_pos = name.text, name.pos
 				if at(p, .LParen) {
 					pattern = parse_pattern(p)
 				} else {
@@ -3695,9 +3764,15 @@ parse_stmt :: proc(p: ^Parser) -> ^Stmt {
 		if pattern != nil {
 			value := new_expr(pattern.pos, pattern.end, Ident{f.name})
 			stmts := make([dynamic]^Stmt)
-			append(&stmts, new_stmt(pattern.pos, pattern.end, Let_Stmt{pattern = pattern, value = value}))
+			bound := Let_Stmt{value = value}
+			let_extra_mut(&bound).pattern = pattern
+			append(&stmts, new_stmt(pattern.pos, pattern.end, bound))
 			// Its names were meant to mean something, so using them isn't another mistake.
-			if mistaken != nil do append(&stmts, new_stmt(mistaken.pos, mistaken.end, Let_Stmt{pattern = mistaken, value = new_expr(mistaken.pos, mistaken.end, Ident{"<error>"})}))
+			if mistaken != nil {
+				bad := Let_Stmt{value = new_expr(mistaken.pos, mistaken.end, Ident{"<error>"})}
+				let_extra_mut(&bad).pattern = mistaken
+				append(&stmts, new_stmt(mistaken.pos, mistaken.end, bad))
+			}
 			append(&stmts, ..f.body.stmts)
 			f.body.stmts = stmts[:]
 		}
@@ -3839,7 +3914,7 @@ is_plain_path :: proc(e: ^Expr) -> bool {
 	case Ident:
 		return true
 	case Field_Expr:
-		return !v.optional && is_plain_path(v.base)
+		return !field_optional(v) && is_plain_path(v.base)
 	}
 	return false
 }
@@ -4077,7 +4152,7 @@ parse_args :: proc(p: ^Parser) -> []Call_Arg {
 	p.no_record, p.arm_body, p.in_guard, p.in_brackets = false, false, false, true
 	defer p.no_record, p.arm_body, p.in_guard, p.in_brackets = saved, saved_arm, saved_guard, saved_brackets
 
-	args := make([dynamic]Call_Arg)
+	args: Short_List(Call_Arg)
 	for !at(p, .RParen) && !at(p, .EOF) {
 		arg := Call_Arg {
 			pos = token_at(p).pos,
@@ -4092,15 +4167,15 @@ parse_args :: proc(p: ^Parser) -> []Call_Arg {
 		}
 		arg.value = parse_expr(p)
 		arg.end = previous_end(p)
-		append(&args, arg)
+		short_append(&args, arg)
 		if !accept_comma(p) do break
 	}
 	if !at(p, .RParen) && !at(p, .EOF) && on_its_line && open.kind == .LParen && token_at(p).newline_before {
 		fixed(fail(p, open, "this `(` is never closed", "Add a `)` at the end of its line."), previous_end(p), previous_end(p), ")")
-		return args[:]
+	} else {
+		expect(p, .RParen)
 	}
-	expect(p, .RParen)
-	return args[:]
+	return short_finish(&args)
 }
 
 // Whether type arguments are two or more lowercase names that aren't built-in types, as `b` and `c` in `f(a < b, c > (d))`, which are
@@ -4325,6 +4400,7 @@ reparse_expr :: proc(file: ^Source_File, e: ^Expr) -> ^Expr {
 	before := enter_phase(.Parse)
 	defer enter_phase(before)
 	p := Parser{file = file, tokens = kept_tokens(file, e.pos, e.end), ast = new(File_AST)}
+	defer delete(p.tokens, runtime.default_allocator())
 	return parse_expr(&p)
 }
 
@@ -4411,7 +4487,9 @@ parse_postfix :: proc(p: ^Parser, start: ^Expr) -> ^Expr {
 					continue
 				}
 			}
-			e = new_expr(e.pos, name.end, Field_Expr{e, name.text, name.pos, name.end, t.kind == .Question_Dot, nil})
+			field := Field_Expr{e, name.text, name.pos, name.end, nil}
+			if t.kind == .Question_Dot do field_extra_mut(&field).optional = true
+			e = new_expr(e.pos, name.end, field)
 		case .Literal_Block:
 			e = literal_call(p, e, nil, nil)
 		case .LParen:
@@ -4501,7 +4579,7 @@ parse_postfix :: proc(p: ^Parser, start: ^Expr) -> ^Expr {
 				p.ast.reads_types = true
 				if name.name == "variantsOf" do p.ast.asks_kind = true
 			}
-			e = new_expr(e.pos, previous_end(p), Call{callee = e, type_args = type_args, args = args, type_arg_names = type_arg_names})
+			e = new_expr(e.pos, previous_end(p), Call{callee = e, type_args = type_args, args = args, extra = call_extra(type_arg_names = type_arg_names)})
 		case .LBrace:
 			if p.no_record {
 				if t.newline_before || !braces_before_block(p) do return e
@@ -4511,16 +4589,17 @@ parse_postfix :: proc(p: ^Parser, start: ^Expr) -> ^Expr {
 				// `twice()` and `{ n => n + 3 }` on the next line, which would otherwise be a block that makes a closure and drops it.
 				call, is_call := e.v.(Call)
 				params := kind_at(p, 1) == .Ident && (kind_at(p, 2) == .Arrow || kind_at(p, 2) == .Comma && kind_at(p, 3) == .Ident && kind_at(p, 4) == .Arrow)
-				if !is_call || call.trailing != nil || !params do return e
+				if !is_call || call_trailing(call) != nil || !params do return e
 				fixed(fail(p, t, "a trailing block starts on the line of its call", "Move the `{` to the end of the line before."), previous_end(p), t.pos.offset, " ")
 			}
 			// `Stack(gap: 8) { ... }`: a closure for the last parameter, so UI code reads as nesting.
-			if call, is_call := &e.v.(Call); is_call && call.trailing == nil {
+			if call, is_call := &e.v.(Call); is_call && call_trailing(call^) == nil {
 				written := source_of(p, e.pos, e.end)
-				call.trailing = parse_trailing_block(p)
-				if lambda := &call.trailing.v.(Lambda); len(lambda.params) == 0 {
+				call_set_trailing(call, parse_trailing_block(p))
+				extra := call_extra_mut(call)
+				if lambda := &extra.trailing.v.(Lambda); len(lambda.params) == 0 {
 					lambda.bare = true
-					lambda.bare_call = strings.contains(written, "\n") ? fmt.aprintf("%s(...)", source_of(p, call.callee.pos, call.callee.end)) : written
+					lambda_set_bare_call(lambda, strings.contains(written, "\n") ? fmt.aprintf("%s(...)", source_of(p, call.callee.pos, call.callee.end)) : written)
 				}
 				e.end = previous_end(p)
 				continue
@@ -4593,7 +4672,9 @@ parse_postfix :: proc(p: ^Parser, start: ^Expr) -> ^Expr {
 				continue
 			}
 			fields := parse_record_fields(p)
-			e = new_expr(e.pos, previous_end(p), Record_Lit{target = e, fields = fields, type_args = literal_args, rest = p.saw_rest, rest_pos = p.rest_at.pos})
+			lit := Record_Lit{target = e, fields = fields, extra = record_lit_extra(type_args = literal_args), rest = p.saw_rest}
+			if p.saw_rest do record_set_rest_pos(&lit, p.rest_at.pos)
+			e = new_expr(e.pos, previous_end(p), lit)
 			literal_args = nil
 			if p.into_literal do return e
 		case .With:
@@ -5131,10 +5212,10 @@ parse_sql_modifiers :: proc(p: ^Parser, call: ^Expr) -> ^Expr {
 @(private = "file")
 sql_batch_values :: proc(list: ^Expr, batch: ^Sql_Batch) -> (rows: ^Expr, values: []^Expr) {
 	out := make([]^Expr, batch.width)
-	if call, is_call := list.v.(Call); is_call && len(call.args) == 1 && call.args[0].name == "" && call.trailing == nil && len(call.type_args) == 0 {
+	if call, is_call := list.v.(Call); is_call && len(call.args) == 1 && call.args[0].name == "" && call_trailing(call) == nil && len(call.type_args) == 0 {
 		callee, is_field := call.callee.v.(Field_Expr)
 		lambda, is_lambda := call.args[0].value.v.(Lambda)
-		if is_field && callee.name == "map" && !callee.optional && is_lambda && len(lambda.params) == 1 && lambda.ret == nil && !lambda.bare {
+		if is_field && callee.name == "map" && !field_optional(callee) && is_lambda && len(lambda.params) == 1 && lambda.ret == nil && !lambda.bare {
 			record, is_record := lambda.body.v.(Record_Lit)
 			target, is_ident := Ident{}, false
 			if is_record do target, is_ident = record.target.v.(Ident)
@@ -5155,7 +5236,9 @@ sql_batch_values :: proc(list: ^Expr, batch: ^Sql_Batch) -> (rows: ^Expr, values
 		base := new_expr(list.pos, list.end, Ident{"$row"})
 		column := new(Sql_Row_Column)
 		column^ = Sql_Row_Column{i, batch.columns}
-		read := new_expr(list.pos, list.end, Field_Expr{base = base, name_pos = list.pos, name_end = list.end, row = column})
+		field := Field_Expr{base = base, name_pos = list.pos, name_end = list.end}
+		field_extra_mut(&field).row = column
+		read := new_expr(list.pos, list.end, field)
 		out[i] = new_expr(list.pos, list.end, Lambda{params = params, body = read})
 	}
 	batch.rows = list
@@ -5175,7 +5258,7 @@ sql_same_each_row :: proc(e: ^Expr, row: string) -> bool {
 	case Ident:
 		return v.name != row
 	case Field_Expr:
-		return !v.optional && v.row == nil && sql_same_each_row(v.base, row)
+		return !field_optional(v) && field_row(v) == nil && sql_same_each_row(v.base, row)
 	case Unary:
 		_, is_int := v.value.v.(Int_Lit)
 		_, is_float := v.value.v.(Float_Lit)
@@ -5266,9 +5349,7 @@ try_lambda :: proc(p: ^Parser) -> ^Expr {
 	if t.kind == .Ident && kind_at(p, 1) == .Arrow {
 		next(p)
 		next(p)
-		params := make([dynamic]Lambda_Param)
-		append(&params, Lambda_Param{name = t.text, pos = t.pos})
-		return finish_lambda(p, t, params[:])
+		return finish_lambda(p, t, slice.clone([]Lambda_Param{{name = t.text, pos = t.pos}}))
 	}
 	if t.kind != .LParen do return nil
 
@@ -5289,6 +5370,10 @@ try_lambda :: proc(p: ^Parser) -> ^Expr {
 			pos  = name.pos,
 		}
 		if accept(p, .Colon) do param.type = parse_type(p)
+		// `(x + y)` isn't a parameter list. Don't allocate one just to
+		// discard it at the failed closing-parenthesis check below.
+		if !at(p, .RParen) && !at(p, .Comma) do break
+		if len(params) == 0 do reserve(&params, 2)
 		append(&params, param)
 		if !accept_comma(p) do break
 	}
@@ -5375,7 +5460,7 @@ literal_call :: proc(p: ^Parser, callee: ^Expr, types: []^Type_Expr, names: []Ty
 	t := next(p)
 	args := make([]Call_Arg, 1)
 	args[0] = Call_Arg{pos = t.pos, end = t.end, value = parse_string(p, t)}
-	return new_expr(callee.pos, t.end, Call{callee = callee, args = args, literal_block = true, type_args = types, type_arg_names = names})
+	return new_expr(callee.pos, t.end, Call{callee = callee, args = args, literal_block = true, type_args = types, extra = call_extra(type_arg_names = names)})
 }
 
 // Spaces around a short block and the common margin of a long one frame the
@@ -5729,7 +5814,9 @@ parse_primary :: proc(p: ^Parser) -> ^Expr {
 			if p.no_record {
 				in_condition(p, peek(p), "a record's literal", ".")
 				fields := parse_record_fields(p)
-				return new_expr(t.pos, previous_end(p), Record_Lit{target = new_expr(t.pos, t.end, Dot_Name{name = ""}), fields = fields, rest = p.saw_rest, rest_pos = p.rest_at.pos})
+				lit := Record_Lit{target = new_expr(t.pos, t.end, Dot_Name{name = ""}), fields = fields, rest = p.saw_rest}
+				if p.saw_rest do record_set_rest_pos(&lit, p.rest_at.pos)
+				return new_expr(t.pos, previous_end(p), lit)
 			}
 			return new_expr(t.pos, t.end, Dot_Name{name = ""}) // parse_postfix reads the fields
 		}
@@ -5991,7 +6078,7 @@ parse_let_clause :: proc(p: ^Parser, keyword: string) -> If_Clause {
 parse_if :: proc(p: ^Parser) -> ^Expr {
 	t := next(p)
 	e := If_Expr{}
-	clauses := make([dynamic]If_Clause)
+	clauses := make([dynamic]If_Clause, 0, 1)
 	for {
 		if accept(p, .Let) {
 			append(&clauses, parse_let_clause(p, "if"))
@@ -6006,13 +6093,15 @@ parse_if :: proc(p: ^Parser) -> ^Expr {
 	if first.pattern != nil do bind, is_bind = first.pattern.v.(Pat_Bind)
 	switch {
 	case len(clauses) > 1:
-		e.clauses = clauses[:]
+		if_set_clauses(&e, clauses[:])
 	case first.pattern == nil:
 		e.cond = first.value
 	case is_bind:
-		e.let_name, e.let_pos, e.cond = bind.name, first.pattern.pos, first.value
+		e.let_name, e.cond = bind.name, first.value
+		first_pos := first.pattern.pos
+		if_set_let_pos(&e, first_pos)
 	case:
-		e.clauses = clauses[:]
+		if_set_clauses(&e, clauses[:])
 	}
 	p.tokens[p.i].header_brace = true
 	e.then = parse_block(p)

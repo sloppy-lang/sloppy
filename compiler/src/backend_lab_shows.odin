@@ -1,0 +1,319 @@
+package sloppy
+
+import "core:strings"
+
+// Values as text, as IR. Each does what the C does that show_call and emit_show write for the same type.
+
+LAB_BUILDER_SIZE :: 144
+@(private = "file")
+SHOWING_AT :: 24
+
+// Adds what's written to the builder at `b`, a word.
+lab_con_say :: proc(c: ^Lab_Con, b: int, text: string) {
+	append(&c.texts, strings.clone(text))
+	lab_con_words(c, "sl_b_text", {b, lab_mem_op(&c.b, "text", "i64", len(c.texts) - 1)})
+}
+
+@(private = "file")
+pointer_to :: proc(word: int) -> Lab_Con_Value {return {ct = &lab_con_pointer, count = 1, room = -1, words = {word, 0}}}
+
+@(private = "file")
+run :: proc(c: ^Lab_Con, symbol: string, args: []Lab_Con_Value, ret: ^C_Type = nil, through := -1) -> Lab_Con_Value {
+	out, ok := lab_con_call(c, symbol, args, ret, through)
+	c.ok &&= ok
+	return out
+}
+
+// Shows a value, which is only lent. `plain` is how it's put into a string: a string or a character as it is.
+lab_con_show :: proc(c: ^Lab_Con, b: int, t: ^Type, v: Lab_Con_Value, inside := true, plain := false) {
+	t := shown_as(t, inside)
+	if !c.ok do return
+	if inside && shows_what_it_holds(t) {
+		if v.count != 2 || v.room >= 0 {
+			c.ok = false
+			return
+		}
+		name := held_show(t, false)
+		lab_con_words(c, aprintf("%s_made", name), {})
+		lab_con_words(c, strings.clone(name), {b, v.words[0], v.words[1], lab_mem_const(&c.b, plain ? 1 : 0)})
+		return
+	}
+	ct := lab_box_ctype(t)
+	if v.ct != ct {
+		c.ok = false
+		return
+	}
+	f := show_method(t, inside)
+	if f == nil {
+		if plain && is_string_ct(ct) do run(c, "sl_b_string", {pointer_to(b), v})
+		else if plain && t.kind == .Prim && t.prim == .Char do run(c, "sl_b_char", {pointer_to(b), v})
+		else if hides_its_insides(t) do lab_con_say(c, b, t.info.name)
+		else do run(c, strings.clone(need_show(ct, t)), {pointer_to(b), v})
+		return
+	}
+	busy := -1
+	if c.g.tasks {
+		append(&c.texts, "sl_unwinding")
+		unwinding := lab_mem_op(&c.b, "read", "i64", lab_mem_op(&c.b, "symbol", "obj", len(c.texts) - 1, value = 2), width = 1)
+		busy = lab_mem_op(&c.b, "unless", "", lab_con_is(c, unwinding, 0))
+	}
+	lab_con_count(c, v, true)
+	text := lab_box_ctype(t_string)
+	shown: Lab_Con_Value
+	if f.owner.kind == .Interface {
+		index := 0
+		for name, i in sorted_methods(f.owner) do if name == f.name do index = i
+		if v.count != 2 || v.room >= 0 {
+			c.ok = false
+			return
+		}
+		// The table is a word here, and it's read through.
+		table := lab_con_room(c, v)
+		methods := lab_mem_op(&c.b, "read", "obj", table, value = 8, width = 8)
+		shown = run(c, "", {pointer_to(v.words[0])}, text, lab_mem_op(&c.b, "read", "obj", methods, value = i64(8*index), width = 8))
+	} else {
+		if len(f.params) != 0 {
+			c.ok = false
+			return
+		}
+		shown = run(c, instance(f, own_params(f), t.args).name, {v}, text)
+	}
+	none := -1
+	if c.g.tasks do none = lab_mem_op(&c.b, "when", "", lab_con_is(c, shown.words[0], 0))
+	run(c, "sl_b_string", {pointer_to(b), shown})
+	lab_con_words(c, "lab_release", {shown.words[0]})
+	if c.g.tasks {
+		lab_mem_land(&c.b, none)
+		lab_mem_land(&c.b, busy)
+	}
+}
+
+// Stops at a value that's already being shown, further out, and otherwise puts it with those that are. Returns what was, to put back.
+lab_con_showing :: proc(c: ^Lab_Con, b, self: int, k := -1) -> int {
+	c.fn.params[b], c.fn.code[b].kind = "obj", "obj"
+	first := lab_mem_op(&c.b, "read", "i64", b, value = SHOWING_AT, width = 8)
+	at := lab_mem_op(&c.b, "slot", "slot", first)
+	// Each is where it is and then the next one out, on the stack of who's showing it.
+	head := lab_mem_op(&c.b, "loop")
+	now := lab_mem_op(&c.b, "load", "i64", at)
+	out := lab_mem_op(&c.b, "when", "", lab_con_is(c, now, 0))
+	from_null := lab_mem_op(&c.b, "offset", "obj", lab_mem_op(&c.b, "const", "obj"), now, 1)
+	other := lab_mem_op(&c.b, "unless", "", lab_mem_op(&c.b, "eq", "bool", lab_mem_op(&c.b, "read", "obj", from_null, width = 8), self))
+	if k >= 0 do lab_con_cut_say(c, b, k, "<cycle>")
+	else do lab_con_say(c, b, "<cycle>")
+	lab_mem_op(&c.b, "return", a = lab_mem_const(&c.b, 0))
+	lab_mem_land(&c.b, other)
+	lab_mem_op(&c.b, "store", "", at, lab_mem_op(&c.b, "read", "i64", from_null, value = 8, width = 8))
+	back := lab_mem_op(&c.b, "jump")
+	c.fn.code[back].target = head
+	lab_mem_land(&c.b, out)
+	here := lab_mem_op(&c.b, "room", "obj", value = 16)
+	lab_mem_op(&c.b, "write", "", here, self, 0, 8)
+	lab_mem_op(&c.b, "write", "", here, first, 8, 8)
+	lab_mem_op(&c.b, "write", "", b, here, SHOWING_AT, 8)
+	return first
+}
+
+lab_con_shown_again :: proc(c: ^Lab_Con, b, outer: int) {lab_mem_op(&c.b, "write", "", b, outer, SHOWING_AT, 8)}
+
+// The show and cut helpers receive the item's C type. The builder takes
+// a full 64-bit integer, so promote from the defined bytes of the argument.
+lab_con_show_prim :: proc(c: ^Lab_Con, b: int, prim: string, v: Lab_Con_Value) {
+	if prim == "sl_b_int" || prim == "sl_b_uint" {
+		lab_con_words(c, prim, {b, lab_con_narrow(c, v.ct, v.words[0])})
+	} else do run(c, prim, {pointer_to(b), v})
+}
+
+// show_N.
+lab_con_show_fn :: proc(g: ^Gen, ct: ^C_Type, t: ^Type, id: int, prim: string) -> ^Lab_Function {
+	if !lab_con_wanted(g) do return nil
+	c: Lab_Con
+	if !lab_con_begin(&c, g, aprintf("show_%d", id), {&lab_con_pointer, ct}, nil) do return nil
+	b, v := c.params[0].words[0], c.params[1]
+	self := -1
+	if ct.heap {
+		self = v.words[0]
+		c.fn.params[self], c.fn.code[self].kind = "obj", "obj"
+	}
+	showing, inner := t.kind == .Named && t.info.is_mutable && t.info.kind != .Interface && !is_by_value_union(t.info), -1
+	if showing {
+		if self < 0 do return nil
+		inner = lab_con_showing(&c, b, self)
+	}
+	#partial switch t.kind {
+	case .Void, .Never, .Poison, .Var: lab_con_say(&c, b, "()")
+	case .Fn: lab_con_say(&c, b, "<fn>")
+	case .Prim: 
+		if prim == "sl_b_dec" do return nil // it's in a header, and only there
+		lab_con_show_prim(&c, b, prim, v)
+	case .Set:
+		u, known := g.lab_mem_unions[ct]
+		layout, ok := lab_mem_layout(g, ct)
+		members := type_members(t)
+		if !known || !ok || len(u.arms) != len(members) do return nil
+		room := lab_con_room(&c, v)
+		arms(&c, lab_mem_op(&c.b, "read", "i64", room, width = u.tag), len(members), {room, layout.payload, b, u.arms, t, members}, proc(c: ^Lab_Con, i: int, d: Arms) {
+			if len(d.slots[i]) != 1 {
+				c.ok = false
+				return
+			}
+			lab_con_show(c, d.b, d.members[i], lab_con_load(c, d.base, d.at, d.slots[i][0].ct))
+		})
+	case .Named:
+		switch {
+		case is_by_value_union(t.info), t.info.kind == .Union:
+			base, at, tag: int
+			slots: [][]Lab_Mem_Slot
+			if is_by_value_union(t.info) {
+				u, known := g.lab_mem_unions[ct]
+				layout, ok := lab_mem_layout(g, ct)
+				if !known || !ok do return nil
+				base, at, slots = lab_con_room(&c, v), layout.payload, u.arms
+				tag = lab_mem_op(&c.b, "read", "i64", base, width = u.tag)
+			} else {
+				shape, ok := lab_con_shape_of(g, ct)
+				if !ok || shape.kind != .Union || self < 0 do return nil
+				if at, ok = lab_con_arms_at(g, shape); !ok do return nil
+				base, slots = self, shape.arms
+				tag = lab_mem_op(&c.b, "read", "i64", base, value = i64(shape.header), width = 4)
+			}
+			if len(slots) != len(t.info.variants) do return nil
+			arms(&c, tag, len(slots), {base, at, b, slots, t, nil}, show_variant)
+		case is_list(t.info):
+			list, ok := g.lab_list_layouts[lab_layout_id(ct.id)]
+			if !ok || self < 0 || list.item != lab_box_ctype(t.args[0]) do return nil
+			lab_con_say(&c, b, "[")
+			at := lab_mem_op(&c.b, "slot", "slot", lab_mem_const(&c.b, 0))
+			head := lab_mem_op(&c.b, "loop")
+			i := lab_mem_op(&c.b, "load", "i64", at)
+			done := lab_mem_op(&c.b, "unless", "", lab_mem_op(&c.b, "lt", "bool", i, lab_mem_op(&c.b, "read", "i64", self, value = list.room ? 24 : 16, width = 8)))
+			between(&c, b, i)
+			item := lab_con_load(&c, lab_con_item(&c, self, list.room ? 24 : 16, i, list.item), 0, list.item)
+			if !c.ok do return nil
+			lab_con_show(&c, b, t.args[0], item)
+			lab_mem_op(&c.b, "store", "", at, lab_mem_op(&c.b, "offset", "i64", i, lab_mem_const(&c.b, 1), 1))
+			back := lab_mem_op(&c.b, "jump")
+			c.fn.code[back].target = head
+			lab_mem_land(&c.b, done)
+			lab_con_say(&c, b, "]")
+		case is_table(t.info):
+			table, ok := lab_con_table_of(g, ct, lab_box_ctype(t.args[0]), lab_box_ctype(len(t.args) > 1 ? t.args[1] : t_void))
+			if !ok || self < 0 do return nil
+			lab_con_say(&c, b, "{")
+			count := lab_mem_op(&c.b, "slot", "slot", lab_mem_const(&c.b, 0))
+			walk := lab_con_walk(&c, table, self)
+			between(&c, b, lab_mem_op(&c.b, "load", "i64", count))
+			lab_mem_op(&c.b, "store", "", count, lab_mem_const(&c.b, 1))
+			lab_con_show(&c, b, t.args[0], lab_con_load(&c, walk.entry, 0, table.key))
+			if len(t.args) > 1 {
+				lab_con_say(&c, b, ": ")
+				lab_con_show(&c, b, t.args[1], lab_con_load(&c, walk.entry, table.value_at, table.value))
+			}
+			if !c.ok do return nil
+			lab_con_walked(&c, walk)
+			lab_con_say(&c, b, "}")
+		case t.info.kind == .Interface: lab_con_say(&c, b, aprintf("<%s>", t.info.name))
+		case:
+			tuple, row, rest := t.info.is_tuple, is_query_row(t.info), is_c_whole(t)
+			if self < 0 || rest do return nil
+			if tuple do lab_con_say(&c, b, "(")
+			else {
+				if !row do lab_con_say(&c, b, t.info.name)
+				if len(t.info.fields) > 0 do lab_con_say(&c, b, row ? "{ " : " { ")
+			}
+			for f, i in t.info.fields {
+				if i > 0 do lab_con_say(&c, b, ", ")
+				if !tuple do lab_con_say(&c, b, aprintf("%s: ", f.name))
+				at, held, ok := lab_con_part(g, t, i)
+				if !ok do return nil
+				lab_con_show(&c, b, subst(f.type, t.info.params, t.args), lab_con_load(&c, self, at, held))
+				if !c.ok do return nil
+			}
+			if tuple do lab_con_say(&c, b, ")")
+			else if len(t.info.fields) > 0 do lab_con_say(&c, b, " }")
+		}
+	case: return nil
+	}
+	if !c.ok do return nil
+	if inner >= 0 do lab_con_shown_again(&c, b, inner)
+	lab_mem_op(&c.b, "return", a = lab_mem_const(&c.b, 0))
+	return lab_con_end(&c)
+}
+
+@(private = "file")
+between :: proc(c: ^Lab_Con, b, i: int) {
+	first := lab_mem_op(&c.b, "when", "", lab_con_is(c, i, 0))
+	lab_con_say(c, b, ", ")
+	lab_mem_land(&c.b, first)
+}
+
+@(private = "file")
+Arms :: struct {
+	base, at, b: int,
+	slots:       [][]Lab_Mem_Slot,
+	type:        ^Type,
+	members:     []^Type,
+}
+
+@(private = "file")
+arms :: proc(c: ^Lab_Con, tag, n: int, d: Arms, each: proc(c: ^Lab_Con, i: int, d: Arms)) {
+	ends := make([dynamic]int, context.temp_allocator)
+	for i in 0 ..< n {
+		other := lab_mem_op(&c.b, "unless", "", lab_con_is(c, tag, i))
+		each(c, i, d)
+		if !c.ok do return
+		append(&ends, lab_mem_op(&c.b, "jump"))
+		lab_mem_land(&c.b, other)
+	}
+	for jump in ends do lab_mem_land(&c.b, jump)
+}
+
+@(private = "file")
+show_variant :: proc(c: ^Lab_Con, i: int, d: Arms) {
+	variant := d.type.info.variants[i]
+	named := len(variant.fields) > 0
+	slots := d.slots[i]
+	if len(slots) != len(variant.fields) + len(variant.payload) {
+		c.ok = false
+		return
+	}
+	offsets := make([]int, len(slots), context.temp_allocator)
+	if _, _, ok := lab_mem_fields(c.g, slots, 0, offsets); !ok {
+		c.ok = false
+		return
+	}
+	lab_con_say(c, d.b, variant.name)
+	shown := 0
+	for slot, j in slots {
+		raw := j < len(variant.fields) ? variant.fields[j].type : variant.payload[j - len(variant.fields)]
+		t := subst(raw, d.type.info.params, d.type.args)
+		if prune(t).kind == .Void do continue // `Ok()`, as it's written
+		lab_con_say(c, d.b, shown > 0 ? ", " : named ? " { " : "(")
+		if named do lab_con_say(c, d.b, aprintf("%s: ", variant.fields[shown].name))
+		lab_con_show(c, d.b, t, lab_con_load(c, d.base, d.at + offsets[j], slot.ct))
+		if !c.ok do return
+		shown += 1
+	}
+	if len(slots) > 0 && shown == 0 do lab_con_say(c, d.b, "()")
+	if shown > 0 do lab_con_say(c, d.b, named ? " }" : ")")
+}
+
+// A value that a body puts in a string. See lab_format_bridge.
+lab_con_format :: proc(g: ^Gen, call: ^Lab_Call, t: ^Type) -> ^Lab_Function {
+	c: Lab_Con
+	if t == nil || !lab_con_adapter(&c, g, call) || call.result != "str" && call.result != "obj" do return nil
+	ct := lab_box_ctype(t)
+	held := len(call.params) == 1 && call.params[0] == "obj" && !ct.heap && !lab_ref_option(t)
+	rep := lab_con_rep(g, t, ct, held)
+	if rep == .Boxed || !lab_con_agrees({rep}, call.params) do return nil
+	if rep != .Held do for i in 0 ..< len(c.fn.params) do c.fn.params[i], c.fn.code[i].kind = "i64", "i64"
+	v := lab_con_from_ir(&c, ct, rep, 0)
+	b := lab_mem_op(&c.b, "room", "obj", value = LAB_BUILDER_SIZE)
+	lab_con_words(&c, "sl_b_init", {b})
+	// From here on only its address matters.
+	place := lab_mem_op(&c.b, "room", "obj", value = 8)
+	lab_mem_op(&c.b, "write", "", place, b, 0, 8)
+	lab_con_show(&c, lab_mem_op(&c.b, "read", "i64", place, width = 8), t, v, inside = false, plain = true)
+	lab_mem_op(&c.b, "return", a = lab_con_words(&c, "sl_b_finish", {b}, "i64"))
+	return lab_con_end(&c)
+}

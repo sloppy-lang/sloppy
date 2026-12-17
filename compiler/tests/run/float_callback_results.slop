@@ -1,0 +1,13 @@
+// A map keeps the result of a callback alive across the check before push.
+// Its bits aren't a box pointer, even when the result fits in one word.
+type Weight(float): Arithmetic
+
+fn adjust(bias: f32, w: Weight) {
+  let xs: List<f32> = [f32(-2.25), f32(3.0)]
+  print(debug(xs.map(x => x + bias))) // expect: [-2.0, 3.25]
+  print(debug([Weight(1.5), Weight(-2.0)].map(x => x + w))) // expect: [2.0, -1.5]
+}
+
+fn main() {
+  adjust(f32(0.25), Weight(0.5))
+}

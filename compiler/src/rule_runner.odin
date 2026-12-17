@@ -7,7 +7,7 @@ import "core:hash"
 import "core:os"
 import "core:path/filepath"
 import "core:strings"
-import "core:c"
+import libc "core:c"
 import "core:sys/posix"
 
 // The host that asks rules by running them: the program of rules is built once, kept under a hash of its C, and started for each check. See
@@ -16,6 +16,8 @@ CAN_START_PROGRAMS :: true
 
 @(private = "file")
 rules: Runner
+
+rule_plugin: string // only for a supported lab build, never for check, test or a package maker
 
 // Each request's answer from the program made of `c_source`, in order, or `ok` false where it can't be built or started.
 answer_rules_by_running :: proc(path, c_source: string, requests: []string) -> (answers: []Rule_Answer, ok: bool) {
@@ -48,10 +50,42 @@ answer_rules_by_running :: proc(path, c_source: string, requests: []string) -> (
 	return answers, true
 }
 
-// Where the program made of `c_source` is, built first if nothing has built that C with this compiler before.
+// A small runner is cheaper as ordinary C. Keep that path too for foreign
+// headers and link inputs, and where a panic must show the C call stack.
+@(private = "file")
+can_lower_rules :: proc() -> bool {
+	if _, trace := os.lookup_env("SLOPPY_BACKTRACE", context.temp_allocator); trace do return false
+	// Only hash a concrete plugin file, not a loader search name. Keep
+	// the warm check cheap even with a large, statically linked backend.
+	if !strings.contains_rune(rule_plugin, '/') do return false
+	info, err := os.stat(rule_plugin, context.temp_allocator)
+	if err != nil || info.type != .Regular || info.size > 8 << 20 do return false
+	if len(c.user_ast.includes) + len(c.user_ast.links) != 0 do return false
+	for pkg in c.packages {
+		if pkg.lib != nil || pkg == c.prelude || is_sql_pkg(pkg) do continue
+		if pkg.ast == nil || len(pkg.ast.includes) + len(pkg.ast.links) != 0 do return false
+	}
+	return true
+}
+
+// Key both paths on the complete C, never on just the surviving wrappers.
+// A failed native build leaves the parent ready to build that C, before
+// any request is sent. Never retry an actual rule (even one that panics).
 @(private = "file")
 rules_binary :: proc(path, c_source: string) -> (binary: string, ok: bool) {
-	key := hash.fnv64a(transmute([]u8)strings.concatenate({c_source, compiler_identity(), os.get_env("SLOPPY_CC", context.temp_allocator)}, context.temp_allocator))
+	cc := os.get_env("SLOPPY_CC", context.temp_allocator)
+	if rule_plugin != "" && len(c_source) >= SPLIT_BYTES && cc == "" && can_lower_rules() {
+		if plugin, err := os.read_entire_file(rule_plugin, context.temp_allocator); err == nil {
+			tag := fmt.tprintf("\x00lab:%s:%x", rule_plugin, text_hash(string(plugin)))
+			if built, ready := build_rules_binary(path, c_source, tag, rule_plugin); ready do return built, true
+		}
+	}
+	return build_rules_binary(path, c_source, cc, "")
+}
+
+@(private = "file")
+build_rules_binary :: proc(path, c_source, tag, plugin: string) -> (binary: string, ok: bool) {
+	key := hash.fnv64a(transmute([]u8)strings.concatenate({c_source, compiler_identity(), tag}, context.temp_allocator))
 	base := cache_dir(context.temp_allocator)
 	if base == "" do return "", false
 	dir := fmt.tprintf("%s/rule-runner", base)
@@ -65,6 +99,8 @@ rules_binary :: proc(path, c_source: string) -> (binary: string, ok: bool) {
 	unfinished := private_name(binary)
 	// In a copy of this process, as a C build that fails ends the process, and says why, where this only means the rules wait: a program's own C
 	// can need what a program of its rules doesn't link, such as tasks.
+	// The copy has only this thread, and would wait for ever for the one that's keeping lowered bodies.
+	lab_saving_wait()
 	pid := posix.fork()
 	if pid < 0 do return "", false
 	if pid == 0 {
@@ -73,11 +109,23 @@ rules_binary :: proc(path, c_source: string) -> (binary: string, ok: bool) {
 			posix.dup2(quiet, 2)
 		}
 		cross_target = "" // it runs here, whatever the program is being built for
-		compile(path, c_source, Options{output = unfinished, rules = true})
+		source := c_source
+		if plugin != "" {
+			made: bool
+			source, made = generate_lab_rules()
+			if !made do posix._exit(1)
+		}
+		compile(path, source, Options{output = unfinished, rules = true, lab_plugin = plugin})
 		posix._exit(0)
 	}
 	status: i32
-	for posix.waitpid(pid, &status, {}) < 0 && posix.errno() == .EINTR {}
+	for posix.waitpid(pid, &status, {}) < 0 {
+		if posix.errno() != .EINTR do return "", false
+	}
+	if status != 0 {
+		os.remove(unfinished)
+		return "", false
+	}
 	if !path_exists(unfinished) do return "", false
 	publish(unfinished, binary)
 	return binary, true
@@ -117,7 +165,7 @@ start_program_to_ask :: proc(r: ^Runner, binary: string, keep_stderr: bool, star
 	if keep_stderr && posix.pipe(&said) != .OK do said = {-1, -1}
 	if said[0] >= 0 {
 		posix.fcntl(said[0], .SETFD, posix.FD_CLOEXEC)
-		posix.fcntl(said[0], .SETFL, posix.fcntl(said[0], .GETFL) | transmute(c.int)posix.O_Flags{.NONBLOCK}) // see `drop_said_so_far`
+		posix.fcntl(said[0], .SETFL, posix.fcntl(said[0], .GETFL) | transmute(libc.int)posix.O_Flags{.NONBLOCK}) // see `drop_said_so_far`
 	}
 	if said[1] >= 0 do posix.fcntl(said[1], .SETFD, posix.FD_CLOEXEC)
 	pid := start_plain(raw_data(argv[:]), ends[1], ends[1], said[1], start_in != "" ? directory : nil)
@@ -171,7 +219,7 @@ runner_round_trip :: proc(r: ^Runner, request: string) -> (line: string, ok: boo
 	sent := 0
 	for sent < len(request) {
 		left := len(request) - sent
-		n := posix.send(r.socket, raw_data(request)[sent:], c.size_t(left), {.NOSIGNAL})
+		n := posix.send(r.socket, raw_data(request)[sent:], libc.size_t(left), {.NOSIGNAL})
 		if n < 0 && posix.errno() == .EINTR do continue
 		if n <= 0 do return "", false, false
 		sent += int(n)

@@ -277,7 +277,7 @@ check_path :: proc(e: ^Expr, v: Path_Expr, expected: ^Type) -> ^Type {
 	types[0], types[1] = root, held
 	want := named_type(path_info, types)
 	append(&c.rewrites, Rewrite{e, e^})
-	e.v, e.res = Record_Lit{target = path_node(e.pos, e.pos.offset + 1, Ident{"FieldPath"}), fields = fields, known = path_info, path = kept, constant = true}, nil
+	e.v, e.res = Record_Lit{target = path_node(e.pos, e.pos.offset + 1, Ident{"FieldPath"}), fields = fields, known = path_info, extra = record_lit_extra(path = kept), constant = true}, nil
 	said := len(c.file.diagnostics)
 	check_expr(e, want)
 	// A list's position is what `$Step.Index` is given, which nobody wrote, so what's said about it is said of the position.

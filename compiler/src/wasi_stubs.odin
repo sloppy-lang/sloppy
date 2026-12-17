@@ -47,3 +47,13 @@ watch_inputs_fd := -1
 note_input :: proc(kind: Input_Kind, path: string) -> (first_time: bool) {return false}
 read_identity :: proc(path: string) -> string {return "-"}
 read_link :: proc(path: string) -> (to: string, is_link: bool) {return "", false}
+
+saved_file_open :: proc(path: string) -> []u8 {return nil}
+saved_file_add :: proc(path: string, size: int, was, head: []u8, pieces: ..[]u8) -> bool {return false}
+
+// No fork for a speculative pass. Generate each pass in turn.
+passes_path :: ""
+passes_ahead :: proc() -> bool {return false}
+kept_ahead :: proc(f: ^Fn_Info, key: string) {}
+generate_ahead :: proc(file: ^Source_File) -> (text: string, tasks, ok: bool) {return}
+remember_passes :: proc(tasks: bool) {}

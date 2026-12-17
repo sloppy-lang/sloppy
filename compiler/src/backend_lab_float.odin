@@ -1,0 +1,314 @@
+package sloppy
+
+import "core:slice"
+import "core:strings"
+
+// v2 can transport a double's bits, but doesn't have floating registers
+// or floating operations. Keep these bindings out of lab_expr and lab_kind:
+// neither integer arithmetic nor an ordinary call to a C double ABI fits.
+lab_float_type :: proc(t: ^Type) -> bool {
+	t := prune(t)
+	return t != nil && (t.kind == .Prim && t.prim == .Float || t.kind == .Var && t.literal == .Float)
+}
+
+lab_float_option :: proc(t: ^Type) -> bool {
+	return lab_numeric_option(t) && lab_float_type(prune(t).args[0])
+}
+
+// A concrete Arithmetic argument can be a distinct double. Only a type
+// without a rule needs no validation after every arithmetic operation.
+lab_float_word :: proc(t: ^Type) -> bool {
+	t := prune(t)
+	if lab_float_type(t) do return true
+	if t == nil || !is_one_value(t) || t.info.is_prelude || t.info.type_decl == nil ||
+	   t.info.type_decl.rule != nil || t.info.literal_checker != nil {
+		return false
+	}
+	base := lab_wrapper_base(t)
+	return base != nil && types_equal(base, t_float)
+}
+
+lab_float_list :: proc(t: ^Type) -> bool {
+	return t != nil && t.kind == .Named && is_list(t.info) && len(t.args) == 1 && lab_float_word(t.args[0])
+}
+
+lab_float_checked :: proc(f: ^Fn_Info) -> bool {
+	return f.library == "prelude" && f.owner != nil && f.owner.name == "float" && f.decl.body == nil &&
+	       (f.name == "fixed" || f.name == "fromBits32" || f.name == "roundToInt")
+}
+
+// One typed import per primitive or distinct C literal. Keep the expressions
+// with the lowerer until the whole function succeeds, never in the module.
+lab_float_call :: proc(l: ^Lab_Lowering, pos: Pos, name, expr, kind: string, args: []int) -> int {
+	l.float_ops[name] = expr
+	call := Lab_Call{instance = name, symbol = name, result = kind, args = slice.clone(args),
+	                 params = make([]string, len(args)), takes = make([]bool, len(args))}
+	for &p in call.params do p = "i64"
+	append(&l.fn.calls, call)
+	return lab_invoke(l, {op = "call", kind = kind, a = len(l.fn.calls) - 1, line = int(pos.line)})
+}
+
+// A single operation rounds to float before its bits leave the bridge.
+lab_single_call :: proc(l: ^Lab_Lowering, e: ^Expr, name, expr: string, args: []int, kind := "i64") -> int {
+	return lab_float_call(l, e.pos, aprintf("fn_f32_%s", strings.trim_prefix(name, "fn_f64_")), expr, kind, args)
+}
+
+lab_float_bridge :: proc(out: ^strings.Builder, call: Lab_Call, expr: string) {
+	if strings.has_prefix(call.instance, "fn_f32_") {
+		for _, i in call.params do sbprintf(out, "uint32_t b%d = (uint32_t)sl_a%d; float x%d; memcpy(&x%d, &b%d, sizeof(float)); ", i, i, i, i, i)
+		if call.result == "bool" do sbprintf(out, "return %s; }}\n", expr)
+		else do sbprintf(out, "float r = %s; uint32_t bits; memcpy(&bits, &r, sizeof bits); return bits; }}\n", expr)
+		return
+	}
+	// Use ordinary double locals as in generated C. Operating on the
+	// address-taken copies directly can change which NaN payload gcc keeps.
+	if len(call.params) != 0 do strings.write_string(out, "double arg; ")
+	for _, i in call.params do sbprintf(out, "memcpy(&arg, &sl_a%d, sizeof arg); double x%d = arg; ", i, i)
+	if call.result == "bool" {
+		sbprintf(out, "return %s; }}\n", expr)
+	} else {
+		sbprintf(out, "double r = %s; int64_t bits; memcpy(&bits, &r, sizeof bits); return bits; }}\n", expr)
+	}
+}
+
+lab_float_digits :: proc(e: ^Expr, l: ^Lab_Lowering = nil) -> string {
+	single := lab_f32_type(e.type)
+	// A whole literal in T: Arithmetic takes the concrete operand's cast.
+	if !single && !lab_float_type(e.type) && (l == nil || !lab_float_word(lab_body_type(l, e))) do return ""
+	#partial switch v in e.v {
+	case Float_Lit: return lab_float_literal(v.text, single)
+	case Int_Lit: return lab_float_literal(v.text, single)
+	case Unary:
+		if v.op != .Neg do return ""
+		if single && !lab_f32_type(v.value.type) do return ""
+		if !single && !lab_float_type(v.value.type) && (l == nil || !lab_float_word(lab_body_type(l, v.value))) do return ""
+		// Like gen_unary, cast after negation here: -0 differs from -0.0.
+		if lit, whole := v.value.v.(Int_Lit); whole do return lab_float_literal(lit.text, single, true)
+		if lit, real := v.value.v.(Float_Lit); real do return aprintf("(-%s)", lab_float_literal(lit.text, single))
+	}
+	return ""
+}
+
+// Let the same C compiler round the original digits, including ties.
+lab_float_constant :: proc(l: ^Lab_Lowering, pos: Pos, expr: string) -> int {
+	name := aprintf("fn_f64_literal_%s", sha256_hex(transmute([]u8)expr))
+	return lab_float_call(l, pos, name, expr, "i64", nil)
+}
+
+Lab_Float_Const :: struct {
+	symbol: string,
+	bits:   u64,
+}
+
+// Both operands of the division are exact binary64 integers. One division
+// gives the rounded literal. Leave exponents, long literals, hexadecimal
+// and arithmetic to C instead of using a second general decimal parser.
+lab_native_float_literal :: proc(g: ^Gen, call: ^Lab_Call, expr: string) -> bool {
+	if !lab_forward_native_supported() || call.deferred || call.no_release || call.result != "i64" ||
+	   len(call.params) != 0 || len(call.args) != 0 || len(call.takes) != 0 || len(call.records) != 0 ||
+	   !strings.has_prefix(call.instance, "fn_f64_literal_") ||
+	   call.symbol != tprintf("lab_call_%s", call.instance) {
+		return false
+	}
+	bits, ok := lab_float_bits(expr)
+	if !ok {
+		value: f64
+		if value, ok = lab_float_worth(expr); !ok do return false
+		bits = transmute(u64)value
+	}
+	append(&g.lab_floats, Lab_Float_Const{call.symbol, bits})
+	return true
+}
+
+lab_float_bits :: proc(expr: string) -> (u64, bool) {
+	digits, negate := "", false
+	if strings.has_prefix(expr, "(-((double)") && strings.has_suffix(expr, "))") {
+		digits, negate = expr[len("(-((double)"):len(expr)-2], true
+	} else if strings.has_prefix(expr, "((double)") && strings.has_suffix(expr, ")") {
+		digits = expr[len("((double)"):len(expr)-1]
+	} else {
+		return 0, false
+	}
+	if digits == "" do return 0, false
+	negative := digits[0] == '-'
+	body := negative ? digits[1:] : digits
+	if body == "" || len(body) > 16 do return 0, false
+	dot := false
+	n, scale := u64(0), u64(1)
+	for c in body {
+		if c == '.' && !dot {
+			dot = true
+			continue
+		}
+		if c < '0' || c > '9' do return 0, false
+		n = n * 10 + u64(c-'0')
+		if dot do scale *= 10
+	}
+	if n > 1<<53 || !dot && len(body) > 1 && body[0] == '0' do return 0, false
+	value := f64(n) / f64(scale)
+	// C's `(double)-0` negates an integer zero, which stays positive zero.
+	bits := transmute(u64)value
+	if negate != (negative && (dot || n != 0)) do bits ~= u64(1) << 63
+	return bits, true
+}
+
+lab_float_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool) {
+	defer if success && l.assert_values != nil do l.assert_values[e] = {-1, result}
+	if e == nil do return 0, false
+	t := lab_body_type(l, e)
+	if !lab_float_word(t) do return 0, false
+	if literal := lab_float_digits(e, l); literal != "" do return lab_float_constant(l, e.pos, literal), true
+	// A qualified constant such as math.PI has a package, not a
+	// record, to the left of the dot. Only inline literal initializers.
+	if ref, ok := e.res.(Res_Const); ok {
+		if v := ref.binding.const_value; v != nil && ref.binding.at_start == nil {
+			if literal := lab_float_digits(v); literal != "" && lab_float_type(v.type) {
+				return lab_float_constant(l, e.pos, literal), true
+			}
+			// One worked out from others, as `1.0 / 0.0`, is worked out again here.
+			#partial switch _ in v.v {
+			case Binary, Ident, Field_Expr, Unary: if v != e && lab_float_type(v.type) do return lab_float_value(l, v)
+			}
+		}
+		return 0, false
+	}
+	#partial switch v in e.v {
+	case Index_Expr:
+		if l.early || v.optional || !lab_float_list(lab_body_type(l, v.base)) do return 0, false
+		return lab_list_read(l, e, v.base, v.index)
+	case Try_Expr:
+		if !l.early do return lab_result_try(l, v.value)
+	case Match_Expr:
+		return lab_match_value(l, v, "i64", result_type = t_float)
+	case If_Expr:
+		return lab_if_value(l, e, v, "i64", result_type = t_float)
+	case Field_Expr:
+		base := lab_body_type(l, v.base)
+		if base == nil do return 0, false
+		if !field_optional(v) && lab_float_word(base) && reads_held(base, v.name) do return lab_float_value(l, v.base)
+		if !lab_float_type(t) do return 0, false
+		if !lab_extern_struct(base) && base.kind == .Named && base.info.kind == .Record do return lab_option_field(l, e, v)
+		if lab_atom_cell(base, l.private_owner) do return lab_option_field(l, e, v)
+		if lab_union(base) do return lab_variant_field(l, e, v, base)
+		if !l.early && base != nil && lab_heap_record(base) && c_struct_of(base) == nil do return lab_derived_projection(l, e, "i64")
+		return lab_extern_float_field(l, e, v)
+	case Call:
+		if res, ok := e.res.(Res_Value_Call); ok do return lab_indirect(l, e, v, res)
+		if res, ok := e.res.(Res_Call); ok && res.f.decl != nil && res.f.decl.is_extern do return lab_extern_call(l, e, res)
+		if !l.early {
+			if site, ok := l.gen.fc.lab_dispatches[e]; ok do return lab_dispatch_call(l, e, site)
+			if e in l.gen.fc.lab_calls {
+				op := lab_call(l, e, false) or_return
+				return lab_invoke(l, op), true
+			}
+		}
+		if conv, ok := e.res.(Res_Conversion); ok && !l.early {
+			if prune(t).kind == .Prim do return lab_number_conversion(l, e, v, conv)
+			// As in gen_conversion, cast the signed value once before any
+			// arithmetic. Unsigned 64-bit values require a different cast.
+			if len(v.args) != 1 || call_made(v) != nil || v.asks || v.unchecked do return 0, false
+			arg := v.args[0].value
+			if is_one_value(t) && lab_float_type(lab_body_type(l, arg)) do return lab_float_value(l, arg)
+			if lab_kind(lab_body_type(l, arg)) != "i64" do return 0, false
+			id := lab_expr(l, arg) or_return
+			return lab_option_call(l, e, "fn_float_from_int", {id}), true
+		}
+	case Ident:
+		local, ok := e.res.(Res_Local)
+		if !ok do return 0, false
+		if local.binding != nil && local.binding.boxed {
+			if _, lowered := l.box_locals[local.binding]; lowered {
+				id, read := lab_box_get(l, e, local.binding)
+				return id, read && l.fn.code[id].kind == "i64"
+			}
+		}
+		// An immutable list loop may lend its slot directly to a callback.
+		// A comparison (as in List.min/max) needs the actual double bits.
+		if slot, found := l.list_slots[local.binding]; found && types_equal(t, lab_binding_type(l, local.binding)) {
+			return lab_list_index(l, slot.key, "i64", t, slot.holder, slot.index, e.pos), true
+		}
+		id, bound := l.floats[local.binding]
+		if !bound do return 0, false
+		if l.fn.code[id].op == "slot" do id = lab_add(l, {op = "load", kind = "i64", a = id})
+		return id, true
+	case Unary:
+		if v.op != .Neg do return 0, false
+		a := lab_float_value(l, v.value) or_return
+		return lab_float_call(l, e.pos, "fn_f64_neg", "-x0", "i64", {a}), true
+	case Binary:
+		if !l.early && v.op == .Coalesce {
+			if res, call := v.right.res.(Res_Call); call && res.f.pkg == c.prelude && res.f.owner == nil && res.f.name == "panic" {
+				return lab_require_payload(l, v, res, t_float)
+			}
+			return lab_result_default(l, v, "i64")
+		}
+		name, format := lab_float_arithmetic(v.op)
+		if name == "" do return 0, false
+		// C folds an operation on two literals, but writes a temporary for
+		// its result. Preserve that boundary (e.g. clang's sign for 0.0/0.0).
+		if x := lab_float_digits(v.left, l); x != "" {
+			if y := lab_float_digits(v.right, l); y != "" {
+				return lab_float_constant(l, e.pos, aprintf(format, x, y)), true
+			}
+		}
+		a := lab_float_value(l, v.left) or_return
+		b := lab_float_value(l, v.right) or_return
+		return lab_float_call(l, e.pos, name, aprintf(format, "x0", "x1"), "i64", {a, b}), true
+	}
+	return 0, false
+}
+
+lab_float_arithmetic :: proc(op: Binary_Op) -> (name, format: string) {
+	#partial switch op {
+	case .Add: return "fn_f64_add", "%s + %s"
+	case .Sub: return "fn_f64_sub", "%s - %s"
+	case .Mul: return "fn_f64_mul", "%s * %s"
+	case .Div: return "fn_f64_div", "%s / %s"
+	case .Rem: return "fn_f64_rem", "fmod(%s, %s)"
+	}
+	return "", ""
+}
+
+lab_float_compare :: proc(l: ^Lab_Lowering, e: ^Expr, v: Binary) -> (result: int, success: bool) {
+	name, expr: string
+	#partial switch v.op {
+	case .Eq: name, expr = "fn_f64_eq", "x0 == x1"
+	case .Ne: name, expr = "fn_f64_ne", "x0 != x1"
+	case .Lt: name, expr = "fn_f64_lt", "x0 < x1"
+	case .Le: name, expr = "fn_f64_le", "x0 <= x1"
+	case .Gt: name, expr = "fn_f64_gt", "x0 > x1"
+	case .Ge: name, expr = "fn_f64_ge", "x0 >= x1"
+	case: return 0, false
+	}
+	if t := lab_body_type(l, v.left); lab_f32_type(t) {
+		a := lab_number_value(l, v.left, t) or_return
+		b := lab_number_value(l, v.right, t) or_return
+		return lab_single_call(l, e, name, expr, {a, b}, "bool"), true
+	}
+	a := lab_float_value(l, v.left) or_return
+	b := lab_float_value(l, v.right) or_return
+	return lab_float_call(l, e.pos, name, expr, "bool", {a, b}), true
+}
+
+lab_float_assign :: proc(l: ^Lab_Lowering, v: Assign_Stmt, slot: int) -> bool {
+	if l.fn.code[slot].op != "slot" do return false
+	value, ok := lab_float_value(l, v.value)
+	if !ok do return false
+	if v.op != .Set {
+		op: Binary_Op
+		#partial switch v.op {
+		case .Add: op = .Add
+		case .Sub: op = .Sub
+		case .Mul: op = .Mul
+		case .Div: op = .Div
+		case .Rem: op = .Rem
+		case: return false
+		}
+		old := lab_add(l, {op = "load", kind = "i64", a = slot})
+		name, format := lab_float_arithmetic(op)
+		value = lab_float_call(l, v.target.pos, name, aprintf(format, "x0", "x1"), "i64", {old, value})
+	}
+	lab_add(l, {op = "store", a = slot, b = value})
+	lab_end_expr(l)
+	return true
+}

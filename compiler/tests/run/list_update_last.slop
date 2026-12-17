@@ -1,0 +1,18 @@
+// `xs[i] += n` reads the list and then writes it, also where the list isn't used again but once.
+fn over(xs: MutList<int>, i: int): bool { return xs[i] > 5 }
+fn big(xs: MutList<float>, i: int): bool { return xs[i] > 0.5 }
+
+fn main() {
+  let xs: MutList<int> = MutList.empty()
+  xs.push(9)
+  xs[0] -= 2
+  print("${over(xs, 0)}") // expect: true
+  let fs: MutList<float> = MutList.empty()
+  fs.push(1.5)
+  fs[0] -= 1.25
+  fs[0] *= 2.0
+  print("${big(fs, 0)}") // expect: false
+  let last: MutList<int> = MutList.empty()
+  last.push(1)
+  last[0] += 1
+}

@@ -480,7 +480,7 @@ field_on_type :: proc(t: ^Type, name: string) -> (Symbol, bool) {
 	case .Variant:
 		return symbol_of_field(t.info, t.variant, name)
 	case .Set:
-		for m in t.members {
+		for m in type_members(t) {
 			if s, ok := field_on_type(m, name); ok do return s, true
 		}
 	}
@@ -797,15 +797,15 @@ walk_stmt :: proc(w: ^Walker, s: ^Stmt) {
 	case Let_Stmt:
 		walk_type(w, v.type)
 		walk_expr(w, v.value)
-		if v.pattern != nil {
-			walk_pattern(w, v.pattern)
+		if let_pattern(v) != nil {
+			walk_pattern(w, let_pattern(v))
 		} else {
 			add_local_def(w, v.name_pos.offset, v.name, c.bindings[s])
 		}
-		if v.err_name != "" && v.otherwise != nil && v.value != nil {
-			if at, ok := find_word(w.file.text, v.value.end, v.otherwise.pos.offset, v.err_name); ok {
-				w.moved[Moved_Key{s.pos.offset, v.err_name}] = at
-				add_local_def(w, at, v.err_name, c.bindings[rawptr(uintptr(s) + 1)])
+		if let_err_name(v) != "" && v.otherwise != nil && v.value != nil {
+			if at, ok := find_word(w.file.text, v.value.end, v.otherwise.pos.offset, let_err_name(v)); ok {
+				w.moved[Moved_Key{s.pos.offset, let_err_name(v)}] = at
+				add_local_def(w, at, let_err_name(v), c.bindings[rawptr(uintptr(s) + 1)])
 			}
 		}
 		walk_block(w, v.otherwise)
@@ -828,12 +828,12 @@ walk_stmt :: proc(w: ^Walker, s: ^Stmt) {
 		walk_expr(w, v.cond)
 		walk_block(w, v.body)
 	case For_Stmt:
-		if v.index_name != "" do add_local_def(w, v.index_pos.offset, v.index_name, c.bindings[rawptr(uintptr(s) + 2)])
+		if for_index_name(v) != "" do add_local_def(w, for_index_pos(v).offset, for_index_name(v), c.bindings[rawptr(uintptr(s) + 2)])
 		add_local_def(w, v.name_pos.offset, v.name, c.bindings[s])
-		if v.table != nil {
+		if for_table(v) != nil {
 			// The word `cases` isn't a name, so a function called that can still be renamed.
 			append(&w.index.unnamed, Span{w.file, s.pos.offset, s.pos.offset + len("cases")})
-			for column in v.table.columns do if column.type != nil do walk_type(w, column.type)
+			for column in for_table(v).columns do if column.type != nil do walk_type(w, column.type)
 		}
 		walk_expr(w, v.iterable)
 		walk_block(w, v.body)
@@ -1094,7 +1094,7 @@ walk_expr :: proc(w: ^Walker, e: ^Expr) {
 	case Call:
 		walk_callee(w, e, v)
 		for t in v.type_args do walk_type(w, t)
-		for written in v.type_arg_names {
+		for written in call_type_arg_names(v) {
 			if written.name == "" do continue
 			if res, ok := e.res.(Res_Call); ok && res.f != nil do add_type_param_use(w, written, res.f)
 			// `Pair.Both<B = Shape, A = int>(...)`, whose names are its type's.
@@ -1113,9 +1113,9 @@ walk_expr :: proc(w: ^Walker, e: ^Expr) {
 			}
 			walk_expr(w, arg.value)
 		}
-		walk_expr(w, v.trailing)
+		walk_expr(w, call_trailing(v))
 	case Record_Lit:
-		for t in v.type_args do walk_type(w, t)
+		for t in record_type_args(v) do walk_type(w, t)
 		// `T { inline for f in fieldsOf<T>() { f: value } }`, and `(inline for ...)`: the loop's names, what it's over and its value.
 		if each := each_of(e); each != nil {
 			target: Ident
@@ -1138,11 +1138,11 @@ walk_expr :: proc(w: ^Walker, e: ^Expr) {
 			walk_expr(w, v.fields[0].value)
 			return
 		}
-		if v.path != nil {
-			walk_path(w, v.path)
+		if path := record_path(v); path != nil {
+			walk_path(w, path)
 			return
 		}
-		walk_expr(w, v.from)
+		walk_expr(w, record_from(v))
 		info, variant := walk_record_target(w, e, v)
 		walk_record_fields(w, v.fields, info, variant)
 	case Path_Expr:
@@ -1181,9 +1181,9 @@ walk_expr :: proc(w: ^Walker, e: ^Expr) {
 	case Try_Expr:
 		walk_expr(w, v.value)
 	case If_Expr:
-		if v.let_name != "" do add_local_def(w, v.let_pos.offset, v.let_name, c.bindings[e])
+		if v.let_name != "" do add_local_def(w, if_let_pos(v).offset, v.let_name, c.bindings[e])
 		walk_expr(w, v.cond)
-		for clause in v.clauses {
+		for clause in if_clauses(v) {
 			if clause.pattern != nil do walk_pattern(w, clause.pattern)
 			walk_expr(w, clause.value)
 		}

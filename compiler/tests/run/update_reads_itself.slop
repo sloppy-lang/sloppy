@@ -1,0 +1,47 @@
+// A call that replaces a variable takes what it held, and its arguments can read the variable first.
+import std/collections { Map, Set }
+
+type Count = { of: Map<string, int>, times: int }
+
+fn counted(words: List<string>): Map<string, int> {
+  var m: Map<string, int> = Map.empty()
+  for w in words { m = m.put(w, (m.get(w) ?? 0) + 1) }
+  return m
+}
+
+fn weighed(words: List<string>): Map<string, float> {
+  var m: Map<string, float> = Map.empty()
+  for w in words { m = m.put(w, (m.get(w) ?? 0.0) + 0.5) }
+  return m
+}
+
+fn doubled(n: int): List<int> {
+  var xs = [1]
+  for _ in 0..n { xs = xs.concat(xs) }
+  return xs
+}
+
+fn lengths(n: int): List<int> {
+  var xs: List<int> = []
+  for _ in 0..n { xs = xs.add(xs.length) }
+  return xs
+}
+
+fn inside(words: List<string>): Count {
+  var c = Count { of: Map.empty(), times: 0 }
+  for w in words { c = c with { of: c.of.put(w, (c.of.get(w) ?? 10) + c.times) } }
+  return c
+}
+
+fn main() {
+  let words = ["b", "a", "b"]
+  print("${counted(words)}") // expect: {"b": 2, "a": 1}
+  let m = weighed(words)
+  print("${m} ${m.get("b") ?? 9.0} ${m.get("c") ?? 9.0} ${m.length}") // expect: {"b": 1.0, "a": 0.5} 1.0 9.0 2
+  for e in m.entries() { print("${e.key} ${e.value}") }
+  // expect: b 1.0
+  // expect: a 0.5
+  print("${m.values()} ${m.remove("b")} ${m.has("a")}") // expect: [1.0, 0.5] {"a": 0.5} true
+  print("${doubled(3)} ${lengths(4)}") // expect: [1, 1, 1, 1, 1, 1, 1, 1] [0, 1, 2, 3]
+  print("${inside(words)}") // expect: Count { of: {"b": 10, "a": 10}, times: 0 }
+}

@@ -128,6 +128,10 @@ void sl_buf_free(void *block);
 /* A short list's items sit right after it, in one allocation. The room for them is what a small object has left beside the list. */
 #define SL_LIST_INSIDE 192
 void *sl_list_grow(void *items, int64_t *cap, const void *inside, size_t item_size);
+typedef enum SlSortKey { SL_SORT_INT, SL_SORT_FLOAT, SL_SORT_STRING } SlSortKey;
+int64_t *sl_sort_order(void *keys, int64_t n, SlSortKey by);
+bool sl_table_long(const int32_t *index, int64_t cap, uint64_t at);
+bool sl_table_index(int32_t *index, int64_t cap, uint8_t *fill, bool keyed, const void *entries, int64_t used, size_t stride, size_t offset);
 
 void sl_retain_slow(SlObj *o);
 void sl_release_slow(SlObj *o);
@@ -248,8 +252,8 @@ typedef struct SlHandle {
 #define SL_TABLE_FILL_BYTES(cap) ((size_t)(cap) / SL_TABLE_BLOCK)
 #define SL_TABLE_KEYED ((int32_t)0xfefefefe) /* an empty place in a keyed map's index */
 /* What a map's lookup calls only when the map has turned keyed: under clang on x86-64, it keeps the registers it uses, so the lookup
-   around the call needn't save any and is as quick as one with no call in it. */
-#if defined(__clang__) && defined(__x86_64__)
+   around the call needn't save any and is as quick as one with no call in it. That's only worth asking for in an optimised build. */
+#if defined(__clang__) && defined(__x86_64__) && defined(__OPTIMIZE__)
 #define SL_TABLE_SLOW __attribute__((noinline, preserve_most))
 #else
 #define SL_TABLE_SLOW __attribute__((noinline))
@@ -712,6 +716,8 @@ static inline SlString *sl_string_quoted(const SlString *s) {
     return sl_b_finish(&b);
 }
 
+SlString *sl_out_quoted(const SlString *s); /* the same with a name to link to, for native code */
+
 /* A digit is worked out rather than looked up, so this is 16 or more bytes at a time. */
 static inline SlString *sl_bytes_hex(const SlString *data) {
     const int64_t n = data->len;
@@ -910,6 +916,16 @@ static inline int64_t sl_bytes_unbase_fault(const SlString *text, int64_t kind) 
     const int64_t said = sl_unbase_into((const unsigned char *)text->bytes, text->len, kind, NULL);
     return said < 0 ? -said : 0;
 }
+
+/* The same, for a program that's built without C. */
+SlString *sl_out_base64(const SlString *data, bool url, bool padding);
+SlString *sl_out_base32(const SlString *data, bool padding);
+SlString *sl_out_hex(const SlString *data);
+SlString *sl_out_unbase(const SlString *text, int64_t kind);
+int64_t sl_out_unbase_fault(const SlString *text, int64_t kind);
+int64_t sl_out_div(int64_t a, int64_t b);
+int64_t sl_out_rem(int64_t a, int64_t b);
+void sl_out_drop_cell(SlObj *cell);
 
 /* `any<T>()` in a `sim test`, which runtime/any.c has, and only a test program that calls it. At the end, so what's above keeps its lines in a debug build. */
 extern const char *sl_any_called_as; /* what the value `any` is about to make is bound to, set at the call */

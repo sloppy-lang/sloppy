@@ -256,7 +256,7 @@ read_comparison :: proc(ast: ^File_AST, d: ^Type_Decl, v: Binary, digits: bool, 
 held_string_method :: proc(ast: ^File_AST, d: ^Type_Decl, e: ^Expr) -> (name: string, call: Call, ok: bool) {
 	call = e.v.(Call) or_return
 	f := call.callee.v.(Field_Expr) or_return
-	if !is_self(d, f.base) || !is_string_target(d) || call.trailing != nil do return
+	if !is_self(d, f.base) || !is_string_target(d) || call_trailing(call) != nil do return
 	if _, bare := f.base.v.(Ident); bare && (is_held_name(d, f.name) || has_own_method(ast, d, f.name)) do return
 	return f.name, call, true
 }
@@ -598,7 +598,7 @@ read_rule_fields :: proc(d: ^Type_Decl, e: ^Expr, on_the_wire: []Field_Decl, nam
 		if !slice.contains(names[:], v.name) do append(names, v.name)
 		return true
 	case Call:
-		if v.trailing != nil do return false
+		if call_trailing(v) != nil do return false
 		if method, is_method := v.callee.v.(Field_Expr); is_method {
 			if is_self(d, method.base) || !read_rule_fields(d, method.base, on_the_wire, names) do return false
 		} else if !read_rule_fields(d, v.callee, on_the_wire, names) {

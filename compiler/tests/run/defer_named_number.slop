@@ -1,0 +1,48 @@
+// A deferred call on a number with a type of its own, as a handle often is, on every way out.
+type Handle(int)
+type Level(u8)
+
+fn Handle.close(self) { print("closed ${self.value}") }
+fn Handle.note(self, text: string, level: Level) { print("${text} ${self.value} at ${level.value}") }
+fn shut(h: Handle, by: int) { print("shut ${h.value} by ${by}") }
+
+fn open(n: int): Handle { return Handle(n * 10) }
+
+fn use(n: int): Result<int, string> {
+  let h = open(n)
+  defer h.close()
+  let level = Level(u8(200.0))
+  defer h.note("left", level)
+  if n == 2 { return Err("two") }
+  let total = try part(n)
+  for i in 0..n {
+    let inner = open(i + 5)
+    defer shut(inner, i)
+    if i == 1 { break }
+    print("in ${inner.value}")
+  }
+  return Ok(total + h.value)
+}
+
+fn part(n: int): Result<int, string> { return if n == 3 { Err("three") } else { Ok(n) } }
+
+fn main() {
+  for n in 1..5 { print(debug(use(n))) }
+  // expect: in 50
+  // expect: shut 50 by 0
+  // expect: left 10 at 200
+  // expect: closed 10
+  // expect: Ok(11)
+  // expect: left 20 at 200
+  // expect: closed 20
+  // expect: Err("two")
+  // expect: left 30 at 200
+  // expect: closed 30
+  // expect: Err("three")
+  // expect: in 50
+  // expect: shut 50 by 0
+  // expect: shut 60 by 1
+  // expect: left 40 at 200
+  // expect: closed 40
+  // expect: Ok(44)
+}

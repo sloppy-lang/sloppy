@@ -211,15 +211,21 @@ Token :: struct {
 
 // Turns source text into tokens. Errors go to `file`, and lexing carries on so that one typo doesn't hide everything else.
 // Comments aren't tokens, since nothing reading the program should see them, but `comments` collects them if given.
+// With `scratch`, the result lasts until that buffer is reused or freed.
 // The prelude's and a standard library's text (`file.internal`), and what the compiler writes for a program (`made`, or `file.made`), can have names
 // with `$` in them, as `$marshal` or `$marshal$Tuple2`, which no program can write: see `is_made_name`. Any other name, `__x` too, is only ever the
 // program's own.
-tokenize :: proc(file: ^Source_File, text: string, start: Pos = {0, 1, 1}, comments: ^[dynamic]Token = nil, made := false) -> []Token {
+tokenize :: proc(file: ^Source_File, text: string, start: Pos = {0, 1, 1}, comments: ^[dynamic]Token = nil, made := false, scratch: ^[dynamic]Token = nil) -> []Token {
 	internal := made || file != nil && (file.internal || file.made)
 	before := enter_phase(.Lex)
 	defer enter_phase(before)
 	// About one token per five bytes, so the list seldom has to grow and copy itself.
-	tokens := make([dynamic]Token, 0, len(text) / 5)
+	tokens: [dynamic]Token
+	if scratch != nil {
+		tokens = scratch^
+		clear(&tokens)
+	}
+	reserve(&tokens, len(text) / 5)
 	i := 0
 	line := start.line
 	col := start.col
@@ -482,6 +488,7 @@ tokenize :: proc(file: ^Source_File, text: string, start: Pos = {0, 1, 1}, comme
 	}
 
 	append(&tokens, Token{kind = .EOF, text = "", pos = {start.offset + i, line, col}, end = start.offset + i, newline_before = true})
+	if scratch != nil do scratch^ = tokens
 	return tokens[:]
 }
 

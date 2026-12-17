@@ -140,7 +140,7 @@ embedded_files :: proc(pkg: ^Package, d: ^Const_Decl) -> bool {
 		fmt.sbprintf(&b, "%s%s.File {{ name: %s, bytes: $embed(%s, \"%016x\"), tag: \"\\\"%016x\\\"\" }}", i > 0 ? ", " : "", qualifier.name, sloppy_quoted(name), sloppy_quoted(f.fullpath), known.hash, known.hash)
 	}
 	strings.write_string(&b, "])")
-	call.made = parse_generated_expr(pkg.file, strings.clone(strings.to_string(b)), d.value.pos, d.value.end, new(File_AST))
+	call_set_made(call, parse_generated_expr(pkg.file, strings.clone(strings.to_string(b)), d.value.pos, d.value.end, new(File_AST)))
 	return true
 }
 
@@ -148,7 +148,7 @@ embedded_files :: proc(pkg: ^Package, d: ^Const_Decl) -> bool {
 @(private = "file")
 failed_quietly :: proc(pkg: ^Package, d: ^Const_Decl, qualifier: string) -> bool {
 	call := &d.value.v.(Call)
-	call.made = parse_generated_expr(pkg.file, fmt.tprintf("%s.Files.of([])", qualifier), d.value.pos, d.value.end, new(File_AST))
+	call_set_made(call, parse_generated_expr(pkg.file, fmt.tprintf("%s.Files.of([])", qualifier), d.value.pos, d.value.end, new(File_AST)))
 	return true
 }
 

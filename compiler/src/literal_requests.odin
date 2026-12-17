@@ -70,7 +70,7 @@ literal_slot :: proc(given: ^Type) -> u64 {
 	h := u64(uintptr(t.info))
 	if t.kind == .Variant do h = (h ~ u64(t.variant)) * 0x100000001b3
 	for a in t.args do h = (h ~ literal_slot(a)) * 0x100000001b3
-	for m in t.members do h += literal_slot(m)
+	for m in type_members(t) do h += literal_slot(m)
 	return h
 }
 
@@ -98,8 +98,8 @@ literal_type :: proc(b: ^Literal_Batch, given: ^Type) -> (id: int, ok: bool) {
 	for a, i in t.args do d.arguments[i] = literal_type(b, a) or_return
 	if t.kind == .Set {
 		d.kind = "Union"
-		d.variants = make([]int, len(t.members))
-		for m, i in t.members do d.variants[i] = literal_type(b, m) or_return
+		d.variants = make([]int, len(type_members(t)))
+		for m, i in type_members(t) do d.variants[i] = literal_type(b, m) or_return
 	} else {
 		info := t.info
 		d.name = info.name

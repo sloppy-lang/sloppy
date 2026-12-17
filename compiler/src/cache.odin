@@ -54,6 +54,9 @@ hold_exclusively :: proc(path: string) -> posix.FD {
 	return fd
 }
 
+// The same, but not if anyone has it.
+hold_if_free :: proc(fd: posix.FD) -> bool {return flock(fd, LOCK_EX | LOCK_NB) == 0}
+
 let_go :: proc(held: posix.FD) {
 	if held >= 0 do posix.close(held)
 }
@@ -163,7 +166,7 @@ prune_cache :: proc(base: string, unused_for: time.Duration) -> (freed: i64, hel
 				else if !unused(p, cutoff) do freed += remove_unfinished(p.fullpath)
 				else if !remove_unheld(p, &freed) do held += 1
 			}
-		case e.name == "rule-runner" || e.name == "mapper":
+		case e.name == "rule-runner" || e.name == "mapper" || e.name == "passes" || e.name == "bodies":
 			inside, _ := read_directory(e.fullpath, context.temp_allocator)
 			for f in inside {
 				if unused(f, cutoff) do freed += remove_tree(f.fullpath)

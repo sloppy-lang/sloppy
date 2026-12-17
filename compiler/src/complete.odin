@@ -138,7 +138,7 @@ complete_members :: proc(t: ^Type, after := 0) {
 	t := prune(t)
 	#partial switch t.kind {
 	case .Param:
-		for bound in t.constraints {
+		for bound in type_constraints(t) {
 			b := prune(bound)
 			if b.kind != .Named do continue
 			for name, m in b.info.methods do if m.has_self do offer({kind = .Method, name = name, rank = after + 1, fn = m})
