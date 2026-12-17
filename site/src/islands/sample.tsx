@@ -1,10 +1,10 @@
 // What a card and the playground share: one program being edited, what the compiler last said of it, and how its types are shown.
 // With a compiler to ask, an edit is checked as it's typed and Run runs it. Without one, an edit only loses the old answer.
-import { For, Show, createSignal, onCleanup } from "solid-js";
+import { For, Show, createEffect, createSignal, onCleanup } from "solid-js";
 import { minimalSetup } from "codemirror";
 import { indentLess, indentMore } from "@codemirror/commands";
 import { lintGutter, setDiagnostics, type Diagnostic } from "@codemirror/lint";
-import { EditorSelection, Prec, RangeSetBuilder } from "@codemirror/state";
+import { Compartment, EditorSelection, Prec, RangeSetBuilder, type Extension } from "@codemirror/state";
 import { Decoration, EditorView, closeHoverTooltips, hoverTooltip, keymap, lineNumbers, type Command } from "@codemirror/view";
 import { createHighlighterCore } from "shiki/core";
 import { createJavaScriptRegexEngine } from "shiki/engine/javascript";
@@ -58,7 +58,7 @@ function said(text: string, doc?: string) {
 }
 
 // Tab with lines selected indents them, and otherwise puts spaces in up to the next step of two, which is what `sloppy fmt` indents by.
-// Escape and then Tab leaves the editor, which is CodeMirror's own.
+// Escape and then Tab leaves the editor. In Vim only Insert takes Tab for typing.
 const tab: Command = view => {
   const { state } = view;
   if (state.selection.ranges.some(range => !range.empty)) return indentMore(view);
@@ -72,6 +72,56 @@ const tab: Command = view => {
   );
   return true;
 };
+
+const tabs = (typing: (view: EditorView) => boolean) =>
+  keymap.of([
+    { key: "Tab", run: view => typing(view) && tab(view) },
+    { key: "Shift-Tab", run: view => typing(view) && indentLess(view) },
+  ]);
+
+// All the editors share the choice of keys, but each has its own mode and cursor. Only fetch Vim if it's wanted.
+const bindings = new Compartment();
+const plain = tabs(() => true);
+const [keys, setKeys] = createSignal<Extension>(plain);
+const [load, setLoad] = createSignal<"loading" | "failed">();
+
+async function loadVim() {
+  setLoad("loading");
+  try {
+    const { vim, getCM } = await import("@replit/codemirror-vim");
+    setLoad(undefined);
+    return [vim({ status: true }), tabs(view => !!getCM(view)?.state.vim?.insertMode)];
+  } catch {
+    setLoad("failed");
+  }
+}
+
+try {
+  if (localStorage.getItem("vim") === "on") setKeys((await loadVim()) ?? plain);
+} catch {}
+
+export function VimButton(props: { sample: ReturnType<typeof editing> }) {
+  const toggle = async () => {
+    const next = keys() === plain ? await loadVim() : plain;
+    if (!next) return;
+    setKeys(next);
+    try {
+      localStorage.setItem("vim", next === plain ? "off" : "on");
+    } catch {}
+    props.sample.focus();
+  };
+  return (
+    <button
+      class="quiet"
+      title="Vim keys in all editors (i to insert, Esc for normal mode)"
+      aria-pressed={keys() === plain ? "false" : "true"}
+      disabled={load() === "loading"}
+      onClick={toggle}
+    >
+      {load() === "failed" ? "Retry Vim" : "Vim"}
+    </button>
+  );
+}
 
 // A program in a link: the playground opens what's after `#code=`.
 export const linkTo = (code: string) => {
@@ -221,11 +271,11 @@ export function editing(first: Sample) {
       parent,
       doc: first.code,
       extensions: [
+        bindings.of(keys()),
         minimalSetup,
         lineNumbers(),
         lintGutter(),
         Prec.highest(keymap.of([{ key: "Mod-Enter", run: runNow }, { key: "Mod-.", run: stopNow }])),
-        keymap.of([{ key: "Tab", run: tab }, { key: "Shift-Tab", run: indentLess }]),
         hoverTooltip(async (view, at) => {
           if (!checks || !onProgram()) return null;
           const line = view.state.doc.lineAt(at);
@@ -242,6 +292,9 @@ export function editing(first: Sample) {
         ),
         EditorView.updateListener.of(update => update.docChanged && changed(update.state.doc.toString())),
       ],
+    });
+    createEffect(keys, next => {
+      if (bindings.get(view.state) !== next) view.dispatch({ effects: bindings.reconfigure(next) });
     });
     // What's shown over a place is set against the window, so when the page or the card scrolls under it, it would be left where it
     // was, over something else. It goes instead. Scrolling doesn't bubble, so this listens on the way down.
@@ -267,6 +320,7 @@ export function editing(first: Sample) {
       return now?.at === "running" ? now.output : undefined;
     },
     mount,
+    focus: () => view.focus(),
     runNow,
     stopNow,
     write,

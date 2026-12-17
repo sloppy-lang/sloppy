@@ -858,6 +858,7 @@ main {
 }
 
 .card {
+  container-type: inline-size;
   position: relative;
   display: flex;
   flex-direction: column;
@@ -1071,6 +1072,34 @@ main {
 
 .cm-editor .cm-cursor {
   border-left-color: var(--strong);
+}
+
+.card .quiet[aria-pressed="true"],
+#playground .tools .quiet[aria-pressed="true"] {
+  background: var(--here-ground);
+  color: var(--here-text);
+  box-shadow: var(--here-lift);
+}
+
+.cm-editor.cm-focused .cm-fat-cursor {
+  background: var(--slime);
+  color: var(--on-slime-strong) !important;
+}
+
+.cm-editor:not(.cm-focused) .cm-fat-cursor {
+  outline-color: var(--here-bar);
+}
+
+.cm-editor .cm-panels:has(.cm-vim-panel) {
+  border-color: var(--divider);
+  background: var(--bar);
+  color: var(--muted);
+}
+
+.cm-editor .cm-vim-panel,
+.cm-editor .cm-vim-panel input {
+  font: inherit;
+  color: inherit;
 }
 
 .cm-editor .cm-tooltip {
@@ -1773,8 +1802,9 @@ body.app::before {
 #playground .tools {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 4px;
   height: 46px;
+  margin-left: auto;
   padding-right: 8px;
   font: 13px/16px "Geist Variable", sans-serif;
   color: var(--muted);
@@ -1887,6 +1917,7 @@ body.app::before {
 }
 
 #playground .editing {
+  container-type: inline-size;
   background: var(--card);
   flex: 1;
   display: flex;
@@ -1904,7 +1935,8 @@ body.app::before {
 #playground .files {
   display: flex;
   align-items: center;
-  height: 48px;
+  flex-wrap: wrap;
+  min-height: 48px;
   flex-shrink: 0;
   padding-left: 8px;
   border-bottom: 1px solid var(--divider);
@@ -1940,17 +1972,15 @@ body.app::before {
   background: var(--faint);
 }
 
-#playground .files button {
+#playground .files .file button {
   color: var(--muted);
   padding: 0;
 }
 
-/* At a phone's width the row of files hasn't room for what's done to the program as well, which goes on a row of its own above it:
-   what the compiler says at its start, and the buttons at its end. */
-@media (max-width: 600px) {
+/* On a phone, or between the examples and types on a small screen, give the tools their own row above the files. */
+@container (max-width: 600px) {
   #playground .files {
-    flex-wrap: wrap;
-    height: auto;
+    min-height: 0;
   }
 
   #playground .files > .spacer {
@@ -1965,7 +1995,25 @@ body.app::before {
 
   #playground .tools .status {
     margin-right: auto;
-    padding-left: 0;
+    padding: 0;
+  }
+}
+
+@container (max-width: 420px) {
+  #playground .tools {
+    gap: 0;
+  }
+
+  #playground .tools button:not(.run) {
+    padding-inline: 6px;
+  }
+
+  #playground .tools .run kbd {
+    display: none;
+  }
+
+  #playground .tools .run {
+    padding-right: 14px;
   }
 }
 
@@ -3223,16 +3271,16 @@ html {
   }
 }
 
-/* At a phone's width a card's bar has room for its file, what the compiler says and Run, and not for the way to the playground. With
-   an edit to offer as well, that and Run go on a second row, at its end. */
-@media (max-width: 600px) {
+/* In a narrow card, make room for the editor buttons and let an offered edit start a second row. */
+@container (max-width: 680px) {
   .card header a.quiet {
     display: none;
   }
 
   .card header {
     flex-wrap: wrap;
-    row-gap: 8px;
+    justify-content: flex-end;
+    gap: 8px;
     height: auto;
     min-height: 46px;
     padding-block: 8px;

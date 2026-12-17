@@ -5,7 +5,7 @@ import { render } from "@solidjs/web";
 import { isTest } from "../compiler";
 import type { Sample } from "../samples";
 import { pieces, status, title } from "../shown";
-import { Problems, Progress, QueryRows, RunButton, TableRows, editing, linkTo } from "./sample";
+import { Problems, Progress, QueryRows, RunButton, TableRows, VimButton, editing, linkTo } from "./sample";
 
 type Break = { label: string; from: string; to: string };
 
@@ -39,6 +39,7 @@ function Editable(props: Sample & { breaks?: Break }) {
             ↺
           </button>
         </Show>
+        <VimButton sample={sample} />
         <a class="quiet" href={`/playground#${props.file.replace(".slop", "")}`} onClick={event => sample.edited() && (event.currentTarget.href = linkTo(sample.text()))}>
           Open in playground
         </a>

@@ -88,6 +88,7 @@ const runs = import.meta.env.DEV || __SLOPPY_TOOLCHAIN__ !== null;
           <span class="spacer"></span>
           <div class="tools">
             <span class:list={["status", { bad: problems > 0 }]}><i></i>{status(answer)}</span>
+            <button disabled>Vim</button>
             {checks && <button>Format</button>}
             <button>Share</button>
             {

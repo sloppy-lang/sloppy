@@ -6,7 +6,7 @@ import { render } from "@solidjs/web";
 import { checks, isTest } from "../compiler";
 import type { Sample } from "../samples";
 import { pieces, status } from "../shown";
-import { Problems, Progress, QueryRows, RunButton, TableRows, editing, linkTo, linked } from "./sample";
+import { Problems, Progress, QueryRows, RunButton, TableRows, VimButton, editing, linkTo, linked } from "./sample";
 
 type Group = { name: string; examples: { label: string; sample: Sample }[] };
 
@@ -142,6 +142,7 @@ function Playground(props: { groups: Group[]; others: Sample[] }) {
                   </span>
                 )}
               </Show>
+              <VimButton sample={sample} />
               <Show when={checks}>
                 <button onClick={sample.formatNow}>Format</button>
               </Show>
