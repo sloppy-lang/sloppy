@@ -11,6 +11,7 @@
 //   tests/run.sh --rules                 only the rules that call a function, which the page asks before a run as the native compiler does
 //   tests/run.sh --table                 only the program with a file beside it, which a package is made from
 //   tests/run.sh --gherkin               only the steps with a `.feature` file beside them
+//   tests/run.sh --vim                   Vim keys in the playground and on cards
 //   tests/run.sh --programs FILE...      only these programs, each run in the page and natively, which have to agree. One named
 //                                        `_test.slop` is a file of tests
 import { spawnSync } from "node:child_process";
@@ -71,6 +72,8 @@ async function open(path, context = browser) {
 
 // The playground's parts, as a reader sees them.
 const button = page => page.locator(".tools .run");
+// The keyboard shortcut, where it's shown, is on a line of its own in innerText.
+const buttonLabel = async page => (await button(page).innerText()).split("\n")[0];
 const shown = page =>
   page.evaluate(() => ({
     output: document.querySelector(".panel pre, .panel .problems")?.innerText,
@@ -87,7 +90,7 @@ async function write(page, code) {
 }
 
 // Whether nothing is running: the button is Run again, or Test for a file of tests.
-const idle = () => /^(Run|Test)$/.test(document.querySelector(".tools .run")?.textContent ?? "") && !document.querySelector(".tools .run").disabled;
+const idle = () => /^(Run|Test)\b/.test(document.querySelector(".tools .run:enabled")?.innerText ?? "");
 const example = (page, label) => page.locator(`.examples button:has-text("${label}")`).click();
 
 // Run, and what's there once it's over. `took` is from the press to the answer being on the page.
@@ -115,7 +118,7 @@ async function agrees(page, what, code, within) {
 
 const page = await open("/playground");
 const examples = JSON.parse(await page.locator("#playground").getAttribute("data-groups")).flatMap(group => group.examples);
-holds("the page has a Run button", (await button(page).innerText()) === "Run");
+same("the page has a Run button", await buttonLabel(page), "Run");
 // A schema's panel has each column's whole type, up to what constrains it, which answers.ts works out for the build and the page alike.
 const decimals = readFileSync(resolve(site, "dist/docs/decimals/index.html"), "utf8");
 same("a schema's panel shows a column's whole type", /<span[^>]*>price<\/span><u>([^<]*)<\/u>/.exec(decimals)?.[1], "text(10, 2) collate decimal");
@@ -275,8 +278,37 @@ async function gherkin(page) {
   holds("going to it shows the feature file, marked there", (await page.locator(".cm-content").innerText()).includes("Feature: Lending") && (await page.locator(".cm-lintRange").count()) === 1);
 }
 
-if (process.argv.includes("--gherkin")) {
-  await gherkin(page);
+async function vim(page) {
+  const toggle = page.getByRole("button", { name: "Vim", exact: true });
+  const line = page.locator(".cm-line").first();
+  const before = await line.innerText();
+  same("Vim starts off", await toggle.getAttribute("aria-pressed"), "false");
+  await toggle.click();
+  await page.locator(".cm-vim-panel").waitFor();
+  await page.keyboard.type("gg0iabc");
+  await page.keyboard.press("Escape");
+  await page.keyboard.type("0x");
+  same("Vim inserts, then deletes in normal mode", await line.innerText(), "bc" + before);
+  await page.keyboard.press("Tab");
+  holds("Tab leaves the editor in normal mode", !(await page.locator(".cm-content:focus").count()));
+
+  const landing = await open("/");
+  const cards = landing.locator(".card[data-sample]");
+  same("cards remember the playground's choice", await cards.locator(".cm-vim-panel").count(), await cards.count());
+  await cards.first().getByRole("button", { name: "Vim", exact: true }).click();
+  same("switching off on one card switches off all of them", await cards.locator(".cm-vim-panel").count(), 0);
+  await landing.close();
+
+  await toggle.click();
+  await page.keyboard.press("Control+z");
+  same("switching off keeps the edit and its undo history", await line.innerText(), "abc" + before);
+  await page.keyboard.press("Control+z");
+  same("and undo gets back to the original program", await line.innerText(), before);
+}
+
+if (process.argv.includes("--gherkin") || process.argv.includes("--vim")) {
+  if (process.argv.includes("--vim")) await vim(page);
+  else await gherkin(page);
   await browser.close();
   await server.close();
   for (const complaint of complaints) fail("the page complained", complaint);
@@ -446,7 +478,7 @@ function fixtures(what, output, tests) {
   same(`${what}: and each test gets a copy`, count(output, "db: a copy of golden"), tests);
 }
 await example(page, "A golden database");
-same("a file of tests has a Test button", await button(page).innerText(), "Test");
+same("a file of tests has a Test button", await buttonLabel(page), "Test");
 const testRuns = [];
 const testRunning = [];
 for (let nth = 0; nth < 5; nth++) {
@@ -633,7 +665,7 @@ for (const [what, body] of [
   holds(`${what}: the tests before it are shown as they go`, count(sofar, "ok      and nobody else sees it") === 1 && !sofar.includes("passed,"), sofar);
   await button(page).click();
   await page.waitForFunction(idle, null, { timeout: 5_000, polling: 5 });
-  same(`${what}: Stop gives Test back`, await button(page).innerText(), "Test");
+  same(`${what}: Stop gives Test back`, await buttonLabel(page), "Test");
   same(`${what}: a stopped run has no exit code`, (await shown(page)).meta, undefined);
   await write(page, shelf.code);
   const next = await run(page);
@@ -681,6 +713,7 @@ const kept = await run(again);
 same("on another visit: what it printed", kept.output, books.answer.output);
 same("on another visit: nothing of the toolchain is asked for", toolchain().length, pieces);
 const secondVisit = Math.round(performance.now() - started);
+await vim(again);
 await again.close();
 
 // A card on the landing page runs too.
