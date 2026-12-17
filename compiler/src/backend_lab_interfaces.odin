@@ -46,6 +46,10 @@ lab_need_interface :: proc(l: ^Lab_Lowering, t: ^Type) {
 lab_maybe_interface :: proc(l: ^Lab_Lowering, e: ^Expr, to: ^Type) -> (result: int, success: bool) {
 	if !lab_interface(to) do return lab_expr(l, e)
 	actual := lab_body_type(l, e)
+	defer if !success && l.gen.ir_only != nil && l.gap != nil && l.gap.reason == "" {
+		l.gap.pos, l.gap.reason = e.pos, "interface"
+		l.gap.detail = aprintf("%s from %s", type_name(to), type_name(actual))
+	}
 	id: int
 	if lab_number_type(actual) {
 		id = lab_number_value(l, e, actual) or_return
@@ -145,6 +149,8 @@ lab_interface_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success
 	if constant, ok := e.res.(Res_Const); ok {
 		b := constant.binding
 		if b != nil && b.at_start != nil {
+			// Strict startup stores the owned box itself, not an inline pair.
+			if l.gen.ir_only != nil do return lab_global_literal(l, e, b, "obj")
 			name := l.gen.lets[b]
 			if name == "" do return 0, false
 			if types_equal(b.type, t) {
@@ -189,6 +195,10 @@ lab_interface_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success
 
 lab_dispatch_call :: proc(l: ^Lab_Lowering, e: ^Expr, site: Lab_Dispatch) -> (result: int, success: bool) {
 	res, ok := e.res.(Res_Call)
+	if ok && res.receiver == nil && l.gen.ir_only != nil {
+		res = lab_ir_codec_method(res, site.iface)
+		if res == nil do return 0, false
+	}
 	if !ok || res.receiver == nil || len(res.slots) != len(site.params) {
 		return 0, false
 	}

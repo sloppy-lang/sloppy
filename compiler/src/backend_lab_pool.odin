@@ -120,11 +120,13 @@ lab_defer_ref_new :: proc(l: ^Lab_Lowering, read: ^Expr, b: ^Binding) -> (int, b
 // before the parent releases those bindings on either exit.
 lab_cleanup :: proc(l: ^Lab_Lowering, e: ^Expr, block: ^Block) -> (result: Lab_Op, success: bool) {
 	f := l.gen.emitting.f
-	if l.early || l.fn.name != "" || about_caller(f) || l.private_owner != nil do return
+	frame := l.gen.ir_only != nil && lab_local_frame_body(l.gen.emitting)
+	if l.early || l.gen.ir_only == nil && l.fn.name != "" || about_caller(f) || l.private_owner != nil && !frame do return
 	parent := l.gen.fc.name
 	name := aprintf("fn_cleanup_%s_%d", parent, len(l.fn.calls))
 	cleanup := new(Lab_Lowering)
 	cleanup.gen, cleanup.gap = l.gen, l.gap
+	if frame do cleanup.private_owner = l.private_owner
 	cleanup.fn = {name = aprintf("lab_%s", name), result = "i64", file = path_at(l.gen.file, e.pos.offset), line = int(e.pos.line)}
 	args: [dynamic]int
 	keys: [dynamic]string
@@ -136,6 +138,11 @@ lab_cleanup :: proc(l: ^Lab_Lowering, e: ^Expr, block: ^Block) -> (result: Lab_O
 		local, bound := read.res.(Res_Local)
 		if !bound || local.binding in cleanup.locals do continue
 		b := local.binding
+		// The pool watch already has its own counted cell and record key.
+		if l.gen.ir_only != nil && b != l.sql_watch && !b.boxed && (b.is_var || b in l.numbers) {
+			if !lab_ir_defer_capture(l, cleanup, b, &args, &keys) do return
+			continue
+		}
 		if b.boxed {
 			box, made := l.box_locals[b]
 			if !made || len(args) >= LAB_MAX_ENTRY do return
@@ -238,6 +245,7 @@ lab_cleanup :: proc(l: ^Lab_Lowering, e: ^Expr, block: ^Block) -> (result: Lab_O
 	for b in ints {
 		cleanup.defer_ints[b] = cleanup.locals[b]
 	}
+	if l.gen.ir_only != nil do lab_scan_defer_vars(cleanup, block)
 	falls := lab_sequence(cleanup, block, nil, false) or_return
 	if falls {
 		zero := lab_add(cleanup, {op = "const", kind = "i64"})

@@ -380,6 +380,15 @@ lab_option :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: Lab_Option, success: 
 		if local.binding in l.gen.fc.dropped {
 			return {lab_add(l, {op = "const", kind = "bool"}), lab_add(l, {op = "const", kind = "i64"})}, true
 		}
+		if cells, deferred := l.defer_options[local.binding]; deferred {
+			present := lab_text_call(l, e, {instance = "fn_sql_flag_get", result = "bool",
+			    params = slice.clone([]string{"obj"}), records = slice.clone([]string{"", lab_defer_key()}),
+			    takes = make([]bool, 1), args = slice.clone([]int{cells.present})})
+			value := lab_text_call(l, e, {instance = "fn_defer_i64_get", result = "i64",
+			    params = slice.clone([]string{"obj"}), records = slice.clone([]string{"", lab_defer_key()}),
+			    takes = make([]bool, 1), args = slice.clone([]int{cells.value})})
+			return {present, value}, true
+		}
 		opt, found := l.options[local.binding]
 		if found && l.fn.code[opt.present].op == "slot" {
 			// Snapshot both words, so a let never aliases mutable storage.
@@ -404,6 +413,7 @@ lab_option :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: Lab_Option, success: 
 	}
 	res, ok := e.res.(Res_Call)
 	if !ok do return {}, false
+	if l.gen.ir_only != nil && res.f.owner != nil && res.f.owner.kind == .Interface do lab_ir_dispatch(l, e, res)
 	if site, found := l.gen.fc.lab_dispatches[e]; found && res.receiver != nil {
 		if chain_is_optional(e) do return lab_lifted_call(l, e, res, site)
 		if !lab_option_type(site.ret) do return {}, false
@@ -413,7 +423,17 @@ lab_option :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: Lab_Option, success: 
 	if chain_is_optional(e) && res.f.library == "prelude" && res.f.owner == bytes_info && res.f.name == "at" {
 		return lab_lifted_bytes_at(l, e, res)
 	}
+	if !l.early && l.gen.ir_only != nil && chain_is_optional(e) && lab_lifted_text_check(l, e, res) {
+		return lab_lifted_text_check_call(l, e, res)
+	}
 	if lab_lifted(l, e, res) do return lab_lifted_call(l, e, res)
+	if l.gen.ir_only != nil {
+		if res.f.owner == result_info && lab_expect(res.f) {
+			tag := lab_ir_expect(l, e, res) or_return
+			return lab_option_pair(l, tag), true
+		}
+		lab_ir_callee(l, e, res)
+	}
 	// Optional chaining can lift an ordinary scalar result (e.g.
 	// c?.byteLength()). Only a concrete optional callee returns two words.
 	if inst := l.gen.fc.lab_calls[e]; inst != nil && lab_kind(inst.ret) == "optional" {
@@ -506,6 +526,7 @@ lab_lifted_slice :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result: 
 
 lab_lifted :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> bool {
 	if res.receiver == nil || res.f.owner == option_info || !chain_is_optional(e) do return false
+	if l.gen.ir_only != nil do lab_ir_callee(l, e, res)
 	if e not_in l.gen.fc.lab_calls && !lab_text_slice_call(res) do return false
 	base := lab_body_type(l, res.receiver)
 	return lab_option_type(base) || lab_ref_option(base) || lab_float_option(base) || lab_held_option(base)
@@ -516,7 +537,7 @@ lab_lifted :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> bool {
 lab_lifted_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call, site := Lab_Dispatch{}) -> (result: Lab_Option, success: bool) {
 	base := lab_body_type(l, res.receiver)
 	t := lab_body_type(l, e)
-	ret := site.ret
+	ret := site.result_ret != nil ? site.result_ret : site.ret
 	if site.iface != nil {
 		if !lab_interface_option(base) || !types_equal(site.iface, base.args[0]) || len(res.slots) != len(site.params) {
 			return {}, false
@@ -754,6 +775,20 @@ lab_option_let :: proc(l: ^Lab_Lowering, b: ^Binding, v: Let_Stmt, loop: ^Lab_Lo
 	lab_end_expr(l)
 	if v.otherwise == nil {
 		if !lab_option_type(lab_binding_type(l, b)) do return false
+		if v.is_var && l.gen.ir_only != nil && l.defer_vars[b] {
+			present := lab_text_call(l, v.value, {instance = "fn_sql_flag", result = "obj",
+			    params = slice.clone([]string{"bool"}), records = slice.clone([]string{lab_defer_key(), ""}),
+			    takes = make([]bool, 1), args = slice.clone([]int{opt.present})})
+			value := lab_text_call(l, v.value, {instance = "fn_defer_i64", result = "obj",
+			    params = slice.clone([]string{"i64"}), records = slice.clone([]string{lab_defer_key(), ""}),
+			    takes = make([]bool, 1), args = slice.clone([]int{opt.value})})
+			lab_take(l, present)
+			append(&l.owned, present)
+			lab_take(l, value)
+			append(&l.owned, value)
+			l.defer_options[b] = {present, value}
+			return true
+		}
 		if v.is_var {
 			opt.present = lab_bool_slot(l, opt.present)
 			opt.value = lab_add(l, {op = "slot", kind = "slot", a = opt.value})

@@ -41,6 +41,8 @@ lab_drivers_source :: proc(includes: string) -> string {
 			if line[len("#include ")] == '"' && path_exists(tprintf("%s/%s", root_package_dir(), d.header)) do return ""
 			// What a program's C has before them.
 			if engines == 0 do strings.write_string(&out, "#include <math.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include \"sloppy.h\"\n")
+			// Use the same exported header entries as the prebuilt IR driver.
+			if d.header == "http.h" do strings.write_string(&out, "#define SLOPPY_HTTP_PREBUILT\n")
 			// What's inside a function is indented, so only the functions and what's beside them start a line with it.
 			text, _ := strings.replace_all(tprintf("\n%s", d.text), "\nstatic ", "\n", context.temp_allocator)
 			text, _ = strings.replace_all(text, "\ninline ", "\n", context.temp_allocator)

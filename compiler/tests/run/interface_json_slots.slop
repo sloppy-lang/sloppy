@@ -1,0 +1,15 @@
+import std/json
+
+interface Reply: Marshal {}
+
+type Item: Marshal, Reply = { itemName: string }
+type Code: Marshal<string>, Reply = { text: string }
+fn Code.marshal(self): string { return self.text }
+fn Code.unmarshal(raw: string): Result<Code, Error> { return Ok(Code { text: raw }) }
+
+fn main() {
+  let replies: List<Reply> = [Item { itemName: "tea" }, Code { text: "sold" }]
+  let snake = json.format(casing: .SnakeCase)
+  print(json.encode(replies)) // expect: [{"itemName":"tea"},"sold"]
+  print(snake.encode(replies)) // expect: [{"item_name":"tea"},"sold"]
+}

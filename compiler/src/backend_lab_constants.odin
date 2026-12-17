@@ -10,12 +10,14 @@ import "core:strings"
 // understood here stays in C.
 
 Lab_Const :: struct {
-	kind:  enum u8 {Unknown, Word, Float, Name, Union},
+	kind:  enum u8 {Unknown, Word, Float, Name, Union, Decimal},
 	word:  i64,
+	high:  i64,
 	float: f64,
 	name:  string, // what it's the address of
 	index: int, // a union's variant
 	parts: []Lab_Const_Part,
+	add:   int, // an offset from the named symbol, for a string literal's object
 }
 Lab_Const_Part :: struct {
 	index: int, // which of the fields
@@ -40,6 +42,7 @@ Lab_Datum :: struct {
 Lab_Datum_Ref :: struct {
 	at:   int,
 	name: string, // "" for no text
+	add:  int,
 }
 
 lab_const_note :: proc(g: ^Gen, d: Lab_Const_Def) {
@@ -111,9 +114,13 @@ fill :: proc(g: ^Gen, d: ^Lab_Datum, at: int, ct: ^C_Type, v: Lab_Const) -> bool
 	single, double := ct.name == "float", ct.name == "double"
 	switch v.kind {
 	case .Unknown: return false
+	case .Decimal:
+		if ct.name != "SlDecimal" do return false
+		put(d.bytes, at, 8, v.word)
+		put(d.bytes, at + 8, 8, v.high)
 	case .Name:
 		if !ct.heap && !strings.has_suffix(ct.name, "*") do return false
-		append(&d.refs, Lab_Datum_Ref{at, v.name})
+		append(&d.refs, Lab_Datum_Ref{at, v.name, v.add})
 	case .Word:
 		if single || double do return fill(g, d, at, ct, {kind = .Float, float = f64(v.word)})
 		if layout.size > 8 || ct in g.lab_mem_unions || (ct.heap || strings.has_suffix(ct.name, "*")) && v.word != 0 do return false
@@ -144,8 +151,7 @@ fill_parts :: proc(g: ^Gen, d: ^Lab_Datum, at: int, slots: []Lab_Mem_Slot, start
 	return true
 }
 
-@(private = "file")
-lay_out :: proc(g: ^Gen, it: Lab_Const_Def) -> (d: Lab_Datum, ok: bool) {
+lab_const_layout :: proc(g: ^Gen, it: Lab_Const_Def) -> (d: Lab_Datum, ok: bool) {
 	d.name = it.name
 	IMMORTAL :: 1 | 2 << 32 // how many, and SL_IMMORTAL
 	object :: proc(d: ^Lab_Datum, size: int) {
@@ -180,7 +186,7 @@ lay_out :: proc(g: ^Gen, it: Lab_Const_Def) -> (d: Lab_Datum, ok: bool) {
 		object(&d, at + 24)
 		put(d.bytes, at, 8, i64(it.count))
 		put(d.bytes, at+8, 8, i64(it.count))
-		append(&d.refs, Lab_Datum_Ref{at+16, it.kind == .No_Items ? it.name : it.value.name})
+		append(&d.refs, Lab_Datum_Ref{at+16, it.kind == .No_Items ? it.name : it.value.name, 0})
 		d.fixed = it.kind == .No_Items
 	case .Items:
 		layout := lab_mem_layout(g, it.ct) or_return
@@ -190,11 +196,11 @@ lay_out :: proc(g: ^Gen, it: Lab_Const_Def) -> (d: Lab_Datum, ok: bool) {
 		for v, i in it.items do fill(g, &d, i*each, it.ct, v) or_return
 	case .Table:
 		d.bytes = make([]u8, 8 * max(len(it.items), 1))
-		for v, i in it.items do if v.kind == .Name do append(&d.refs, Lab_Datum_Ref{8*i, v.name})
+		for v, i in it.items do if v.kind == .Name do append(&d.refs, Lab_Datum_Ref{8*i, v.name, 0})
 		d.fixed = true
 	case .Function:
 		object(&d, 24)
-		append(&d.refs, Lab_Datum_Ref{16, it.value.name})
+		append(&d.refs, Lab_Datum_Ref{16, it.value.name, 0})
 	case .Value:
 		layout := lab_mem_layout(g, it.ct) or_return
 		d.bytes = make([]u8, max(layout.size, 1))
@@ -205,7 +211,7 @@ lay_out :: proc(g: ^Gen, it: Lab_Const_Def) -> (d: Lab_Datum, ok: bool) {
 		d.bytes = make([]u8, max(layout.size, 1))
 	case .No_Text:
 		object(&d, 32)
-		append(&d.refs, Lab_Datum_Ref{24, ""})
+		append(&d.refs, Lab_Datum_Ref{24, "", 0})
 		d.fixed = true
 	}
 	return d, true
@@ -215,7 +221,7 @@ lay_out :: proc(g: ^Gen, it: Lab_Const_Def) -> (d: Lab_Datum, ok: bool) {
 lab_const_settle :: proc(g: ^Gen) -> map[string]Lab_Datum {
 	made := make(map[string]Lab_Datum, len(g.lab_constants))
 	if g.lab_ref_runtime != .Shared do return made
-	for it in g.lab_constants do if d, ok := lay_out(g, it); ok do made[d.name] = d
+	for it in g.lab_constants do if d, ok := lab_const_layout(g, it); ok do made[d.name] = d
 	else do when #config(LAB_SAY_DATA, false) do fmt.eprintfln("DATA %v", it)
 	return made
 }
@@ -230,7 +236,7 @@ lab_data_object :: proc(data: []Lab_Datum) -> []u8 {
 			start := len(to.bytes)
 			append(&to.bytes, ..d.bytes)
 			append(&o.symbols, CC_Symbol{d.name, start, len(d.bytes), d.fixed ? 2 : 1})
-			for r in d.refs do append(&to.relocs, CC_Reloc{at = start + r.at, kind = r.name == "" ? .Text : .Name, name = r.name})
+			for r in d.refs do append(&to.relocs, CC_Reloc{at = start + r.at, kind = r.name == "" ? .Text : .Name, name = r.name, add = r.add})
 		}
 		return cc_object(&o)
 	} else do return nil

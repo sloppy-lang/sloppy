@@ -374,6 +374,55 @@ lab_default_int_expr :: proc(e: ^Expr) -> (value: i64, ok: bool) {
 	return 0, false
 }
 
+// Each use allocates its own collection. Only a closed layout can share
+// the default expression's discovered callee across instantiations.
+lab_empty_collection_default :: proc(e: ^Expr) -> bool {
+	call, ok := e.res.(Res_Call)
+	return ok && call.f != nil && call.f.pkg == c.prelude && call.f.name == "empty" &&
+	       len(call.slots) == 0 && e.type != nil && (lab_table(e.type) || lab_mutlist(e.type)) &&
+	       lab_result_closed(e.type) && call.f.owner == e.type.info
+}
+
+// The default is evaluated for every omitted argument. A fresh Atom may
+// share a checked call site across uses, but never its mutable cell.
+lab_empty_atom_default :: proc(e: ^Expr) -> bool {
+	call, ok := e.res.(Res_Call)
+	if !ok || call.f == nil || call.f.pkg != c.prelude || call.f.name != "new" || call.receiver != nil ||
+	   len(call.slots) != 1 || call.slots[0] == nil || !lab_result_closed(e.type) || !lab_atom(e.type) ||
+	   call.f.owner != e.type.info {return false}
+	arg := call.slots[0]
+	unit, none := arg.res.(Res_Unit)
+	return none && unit.info == option_info && types_equal(arg.type, e.type.args[0])
+}
+
+// Closed substitutions and literal operands are independent of the
+// caller. Evaluate the factory at each omission, preserving its effects.
+lab_default_factory :: proc(e: ^Expr) -> bool {
+	call, ok := e.res.(Res_Call)
+	if !ok || call.receiver != nil || call.f == nil || call.f.decl == nil ||
+	   call.f.decl.body == nil || about_caller(call.f) || !lab_result_closed(e.type) {return false}
+	for t in call.to do if !lab_result_closed(t) do return false
+	for arg in call.slots {
+		if arg == nil || !lab_result_closed(arg.type) do return false
+		if is_default_literal(arg) do continue
+		some, made := arg.res.(Res_Variant_Call)
+		if !made || some.info != option_info || some.index != 0 || len(some.slots) != 1 || !is_default_literal(some.slots[0]) do return false
+	}
+	return true
+}
+
+// The wrapper may have a type argument (e.g. cli.Positionals<T>),
+// but the empty list it wraps has a fixed item type. lab_wrapper still
+// checks the constructor's rule for the actual parameter.
+lab_empty_wrapper_default :: proc(e: ^Expr) -> bool {
+	call, ok := e.v.(Call)
+	if !ok || call.asks || len(call.args) != 1 || call.args[0].value == nil do return false
+	if _, conversion := e.res.(Res_Conversion); !conversion do return false
+	arg := call.args[0].value
+	list, empty := arg.v.(List_Lit)
+	return empty && len(list.items) == 0 && lab_result_closed(arg.type) && lab_heap_wrapper(e.type)
+}
+
 // finish_call evaluates a default under the callee's substitutions.
 // A closed primitive literal or enum constant needs none. Nested calls
 // require a fixed target: one default tree can have several instantiations.
@@ -384,6 +433,7 @@ lab_literal_default :: proc(l: ^Lab_Lowering, inst: ^Instance, i: int) -> ^Expr 
 	if at < 0 || at >= len(f.decl.args) do return nil
 	arg := f.decl.args[at].default
 	if arg == nil do return nil
+	if l.gen.ir_only != nil && (lab_empty_collection_default(arg) || lab_empty_atom_default(arg)) && types_equal(arg.type, inst.params[i]) do return arg
 	// The scale and its one integer literal are independent of all
 	// substitutions. Use the ordinary discovered call and checked multiply.
 	if lab_duration(inst.params[i]) && types_equal(arg.type, inst.params[i]) {
@@ -394,7 +444,7 @@ lab_literal_default :: proc(l: ^Lab_Lowering, inst: ^Instance, i: int) -> ^Expr 
 	}
 	// fs.walk, copy and move default to a closed callback. Reuse the
 	// concrete lambda discovered in this caller, as for an explicit one.
-	if f.library == "prelude" && f.owner != nil && f.owner.name == "fs" && types_equal(arg.type, inst.params[i]) {
+	if (l.gen.ir_only != nil || f.library == "prelude" && f.owner != nil && f.owner.name == "fs") && types_equal(arg.type, inst.params[i]) {
 		if fn, ok := arg.res.(Res_Lambda); ok && len(fn.captures) == 0 do return arg
 		if _, literal := arg.v.(Bool_Lit); literal do return arg // writeText's atomic flag
 	}
@@ -460,20 +510,22 @@ lab_literal_default :: proc(l: ^Lab_Lowering, inst: ^Instance, i: int) -> ^Expr 
 		}
 		return arg
 	}
-	// A default call or closure already checked by the ordinary walk under
-	// this call's substitutions. Its body and layout stay concrete.
+	// The ordinary walk discovers default closures ahead of time. Strict
+	// IR discovers them in lab_call under this callee's substitutions.
 	if !l.early && lab_result_closed(inst.params[i]) {
 		expected := inst.params[i]
 		actual := subst(arg.type, inst.from, inst.to)
 		if types_equal(actual, expected) {
+			if l.gen.ir_only != nil && (lab_default_factory(arg) || lab_empty_wrapper_default(arg)) do return arg
 			if _, call := arg.res.(Res_Call); call && lab_result_closed(arg.type) && arg in l.gen.fc.lab_calls do return arg
 			if _, conv := arg.res.(Res_Conversion); conv && arg in l.gen.fc.lab_rules do return arg
 			if res, lambda := arg.res.(Res_Lambda); lambda && len(res.captures) == 0 &&
 			   lab_closure_type(expected) && len(prune(expected).params) == len(res.params) &&
-			   arg in l.gen.fc.lab_lambdas {
+			   (l.gen.ir_only != nil || arg in l.gen.fc.lab_lambdas) {
 				return arg
 			}
-			if _, named := arg.res.(Res_Fn); named && lab_closure_type(expected) && arg in l.gen.fc.lab_thunks do return arg
+			if _, named := arg.res.(Res_Fn); named && lab_closure_type(expected) &&
+			   (l.gen.ir_only != nil || arg in l.gen.fc.lab_thunks) {return arg}
 		}
 	}
 	if lab_char_type(inst.params[i]) && types_equal(subst(arg.type, inst.from, inst.to), inst.params[i]) {
@@ -498,7 +550,7 @@ lab_literal_default :: proc(l: ^Lab_Lowering, inst: ^Instance, i: int) -> ^Expr 
 		}
 	}
 	if none, ok := arg.res.(Res_Unit); ok && none.info == option_info && none.index == 1 && !l.early && lab_held_option(inst.params[i]) do return arg
-	if !lab_prelude_default(inst) && !lab_simple_instance(inst) do return nil
+	if !lab_prelude_default(inst) && !lab_simple_instance(inst) && !(l.gen.ir_only != nil && lab_scope_checked(f)) do return nil
 	if unit, ok := arg.res.(Res_Unit); ok && unit.info == option_info && unit.index == 1 {
 		if lab_kind(inst.params[i]) == "optional" || lab_nullable(inst.params[i]) || lab_boxed_number(inst.params[i]) do return arg
 		return nil

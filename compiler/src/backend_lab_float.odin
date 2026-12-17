@@ -1,6 +1,7 @@
 package sloppy
 
 import "core:slice"
+import "core:strconv"
 import "core:strings"
 
 // v2 can transport a double's bits, but doesn't have floating registers
@@ -40,7 +41,9 @@ lab_float_checked :: proc(f: ^Fn_Info) -> bool {
 // One typed import per primitive or distinct C literal. Keep the expressions
 // with the lowerer until the whole function succeeds, never in the module.
 lab_float_call :: proc(l: ^Lab_Lowering, pos: Pos, name, expr, kind: string, args: []int) -> int {
-	l.float_ops[name] = expr
+	if l.gen.ir_only == nil {
+		l.float_ops[name] = len(args) == 2 && strings.contains(expr, "%s") ? aprintf(expr, "x0", "x1") : expr
+	}
 	call := Lab_Call{instance = name, symbol = name, result = kind, args = slice.clone(args),
 	                 params = make([]string, len(args)), takes = make([]bool, len(args))}
 	for &p in call.params do p = "i64"
@@ -84,7 +87,10 @@ lab_float_digits :: proc(e: ^Expr, l: ^Lab_Lowering = nil) -> string {
 		if !single && !lab_float_type(v.value.type) && (l == nil || !lab_float_word(lab_body_type(l, v.value))) do return ""
 		// Like gen_unary, cast after negation here: -0 differs from -0.0.
 		if lit, whole := v.value.v.(Int_Lit); whole do return lab_float_literal(lit.text, single, true)
-		if lit, real := v.value.v.(Float_Lit); real do return aprintf("(-%s)", lab_float_literal(lit.text, single))
+		if lit, real := v.value.v.(Float_Lit); real {
+			if l != nil && l.gen.ir_only != nil do return lab_float_literal(lit.text, single, true)
+			return aprintf("(-%s)", lab_float_literal(lit.text, single))
+		}
 	}
 	return ""
 }
@@ -129,6 +135,10 @@ lab_float_bits :: proc(expr: string) -> (u64, bool) {
 	} else {
 		return 0, false
 	}
+	return lab_decimal_bits(digits, negate)
+}
+
+lab_decimal_bits :: proc(digits: string, negate: bool) -> (u64, bool) {
 	if digits == "" do return 0, false
 	negative := digits[0] == '-'
 	body := negative ? digits[1:] : digits
@@ -152,16 +162,39 @@ lab_float_bits :: proc(expr: string) -> (u64, bool) {
 	return bits, true
 }
 
+// A checked decimal token first rounds to double, even for a single.
+// A whole token is cast directly, so keep the exact-in-double subset.
+lab_ir_real :: proc(l: ^Lab_Lowering, digits: string, single: bool) -> (result: int, ok: bool) {
+	bits: u64
+	// A hex digit E is not an exponent. Cast the whole number directly
+	// to the requested precision, including when the target is f32.
+	if strings.has_prefix(digits, "0x") || strings.has_prefix(digits, "-0x") {
+		negative := digits[0] == '-'
+		n := lab_integer(negative ? digits[1:] : digits, negative) or_return
+		if single do return lab_add(l, {op = "const", kind = "i64", value = i64(transmute(u32)f32(n))}), true
+		bits = transmute(u64)f64(n)
+	} else if strings.index_any(digits, ".eE") >= 0 {
+		value := strconv.parse_f64(digits) or_return
+		bits = transmute(u64)value
+	} else do bits = lab_decimal_bits(digits, false) or_return
+	if single do bits = u64(transmute(u32)f32(transmute(f64)bits))
+	return lab_add(l, {op = "const", kind = "i64", value = transmute(i64)bits}), true
+}
+
 lab_float_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool) {
 	defer if success && l.assert_values != nil do l.assert_values[e] = {-1, result}
 	if e == nil do return 0, false
 	t := lab_body_type(l, e)
 	if !lab_float_word(t) do return 0, false
-	if literal := lab_float_digits(e, l); literal != "" do return lab_float_constant(l, e.pos, literal), true
+	if literal := lab_float_digits(e, l); literal != "" {
+		if l.gen.ir_only != nil do return lab_ir_real(l, literal, false)
+		return lab_float_constant(l, e.pos, literal), true
+	}
 	// A qualified constant such as math.PI has a package, not a
 	// record, to the left of the dot. Only inline literal initializers.
 	if ref, ok := e.res.(Res_Const); ok {
 		if v := ref.binding.const_value; v != nil && ref.binding.at_start == nil {
+			if l.gen.ir_only != nil && v != e && lab_float_type(v.type) do return lab_float_value(l, v)
 			if literal := lab_float_digits(v); literal != "" && lab_float_type(v.type) {
 				return lab_float_constant(l, e.pos, literal), true
 			}
@@ -193,6 +226,8 @@ lab_float_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bo
 		if !l.early && base != nil && lab_heap_record(base) && c_struct_of(base) == nil do return lab_derived_projection(l, e, "i64")
 		return lab_extern_float_field(l, e, v)
 	case Call:
+		if res, ok := e.res.(Res_Call); ok && lab_ir_expecting(l, res) do return lab_ir_expect(l, e, res)
+		if res, ok := e.res.(Res_Call); ok && l.gen.ir_only != nil do lab_ir_callee(l, e, res)
 		if res, ok := e.res.(Res_Value_Call); ok do return lab_indirect(l, e, v, res)
 		if res, ok := e.res.(Res_Call); ok && res.f.decl != nil && res.f.decl.is_extern do return lab_extern_call(l, e, res)
 		if !l.early {
@@ -246,14 +281,14 @@ lab_float_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bo
 		if name == "" do return 0, false
 		// C folds an operation on two literals, but writes a temporary for
 		// its result. Preserve that boundary (e.g. clang's sign for 0.0/0.0).
-		if x := lab_float_digits(v.left, l); x != "" {
+		if x := lab_float_digits(v.left, l); l.gen.ir_only == nil && x != "" {
 			if y := lab_float_digits(v.right, l); y != "" {
 				return lab_float_constant(l, e.pos, aprintf(format, x, y)), true
 			}
 		}
 		a := lab_float_value(l, v.left) or_return
 		b := lab_float_value(l, v.right) or_return
-		return lab_float_call(l, e.pos, name, aprintf(format, "x0", "x1"), "i64", {a, b}), true
+		return lab_float_call(l, e.pos, name, format, "i64", {a, b}), true
 	}
 	return 0, false
 }
@@ -306,7 +341,7 @@ lab_float_assign :: proc(l: ^Lab_Lowering, v: Assign_Stmt, slot: int) -> bool {
 		}
 		old := lab_add(l, {op = "load", kind = "i64", a = slot})
 		name, format := lab_float_arithmetic(op)
-		value = lab_float_call(l, v.target.pos, name, aprintf(format, "x0", "x1"), "i64", {old, value})
+		value = lab_float_call(l, v.target.pos, name, format, "i64", {old, value})
 	}
 	lab_add(l, {op = "store", a = slot, b = value})
 	lab_end_expr(l)

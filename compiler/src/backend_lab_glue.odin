@@ -46,7 +46,7 @@ lab_con_assert :: proc(g: ^Gen, call: ^Lab_Call, fn: Lab_Function, site: int) ->
 		text := lab_con_words(&c, "sl_b_finish", {part_at(&c, 0, TEXT_AT)}, "i64")
 		lab_con_words(&c, "sl_stderr_write", {text, lab_mem_const(&c.b, 0)})
 		if g.tasks {
-			at := lab_con_site(fn, site)
+			at := g.ir_only != nil ? lab_ir_site(fn, site) : lab_con_site(fn, site)
 			lab_con_set_where(&c, at)
 			resume(&c, 0)
 			lab_con_panic(&c, at, "an assertion failed")

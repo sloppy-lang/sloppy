@@ -4,6 +4,9 @@
  * `total` bytes in all, each cut said with `…`. `in` is how deep it is now, and `full` that `total` was reached, after which nothing more
  * is written or walked. Each file of a split program that uses them has its own, and each is called, not copied where it's called, which
  * kept a server's code for each type of error it logs to a third. */
+/* A single-translation-unit release can already have the runtime's copy. */
+#ifndef SLOPPY_CUT_INCLUDED
+#define SLOPPY_CUT_INCLUDED
 #define SL_CUT __attribute__((noinline, unused))
 
 typedef struct SlCut {
@@ -143,3 +146,4 @@ static SL_CUT SlString *sl_cut_debug(void (*write)(SlBuilder *, SlCut *, const v
     write(&b, &c, value);
     return sl_b_finish(&b);
 }
+#endif

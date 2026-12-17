@@ -23,11 +23,16 @@ lab_entry_symbol :: proc(b: ^Lab_Mem_Builder, name: string) -> int {
 	return lab_mem_op(b, "symbol", "i64", len(b.texts) - 1)
 }
 
-lab_entry_call :: proc(b: ^Lab_Mem_Builder, symbol: string, args: []int, result := "i64") -> int {
+lab_entry_call_kinds :: proc(b: ^Lab_Mem_Builder, symbol: string, params: []string, args: []int, result := "i64") -> int {
+	assert(len(params) == len(args))
 	copied := make([]int, len(args))
 	copy(copied, args)
-	append(&b.fn.calls, Lab_Call{symbol = symbol, result = result, params = LAB_WORDS[:len(args)], args = copied})
+	append(&b.fn.calls, Lab_Call{symbol = symbol, result = result, params = params, args = copied})
 	return lab_mem_op(b, "call", result, len(b.fn.calls) - 1)
+}
+
+lab_entry_call :: proc(b: ^Lab_Mem_Builder, symbol: string, args: []int, result := "i64") -> int {
+	return lab_entry_call_kinds(b, symbol, LAB_WORDS[:len(args)], args, result)
 }
 
 lab_entry_end :: proc(b: ^Lab_Mem_Builder, result: int) -> Lab_Function {
@@ -153,6 +158,40 @@ lab_count_entry :: proc(e: Lab_Count_Entry) -> Lab_Function {
 	lab_entry_call(&b, e.retain ? "lab_retain" : "lab_release", {1}, "")
 	lab_mem_land(&b, other)
 	return lab_entry_end(&b, 0)
+}
+
+// A C entry into a lowered body whose C result is a byte or a nullable
+// pointer option. Its own parameters are the body's, and it forwards them.
+Lab_Adapted_Entry :: struct {
+	name, target: string,
+	params:       []string,
+	option:       bool, // nullable reference to a two-word C Option
+}
+
+lab_adapted_entry_of :: proc(a: Lab_Adapted_Entry) -> Lab_Function {
+	b := Lab_Mem_Builder{ok = true}
+	b.fn.name, b.fn.result = a.name, a.option ? "optional" : "i64"
+	args := make([dynamic]int, context.temp_allocator)
+	for kind, i in a.params {
+		append(&b.fn.params, kind)
+		append(&args, lab_mem_op(&b, "arg", kind, i))
+	}
+	result := lab_entry_call_kinds(&b, a.target, a.params, args[:], a.option ? "obj" : "i64")
+	if a.option {
+		// The body returns the nullable pointer as a word; the C result is
+		// its presence tag and payload.
+		room := lab_mem_op(&b, "room", "obj", value = 8)
+		lab_mem_op(&b, "write", "", room, result, 0, 8)
+		word := lab_mem_op(&b, "read", "i64", room, width = 8)
+		none := lab_mem_op(&b, "when", "", lab_mem_op(&b, "eq", "bool", word, lab_mem_const(&b, 0)))
+		lab_mem_op(&b, "some", "", word)
+		lab_mem_land(&b, none)
+		lab_mem_op(&b, "none")
+		return b.fn
+	}
+	// SlUnit is a byte in the caller, a word in the lowered body.
+	result = lab_mem_op(&b, "and", "i64", result, lab_mem_const(&b, 0xff))
+	return lab_entry_end(&b, result)
 }
 
 // Calls a lowered body from a closure's convention: what it captured, then its arguments.

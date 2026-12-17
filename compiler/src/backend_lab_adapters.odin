@@ -150,9 +150,11 @@ lab_con_take :: proc(c: ^Lab_Con, base, at: int, t: ^Type, kind: string, moves :
 	lab_con_give_ir(c, v, rep)
 }
 
-// A location C was given as a string.
+// Only the mixed path supplies a quoted literal. Strict IR keeps the
+// file and line as raw text, including quotes or backslashes in a path.
 lab_con_location :: proc(c: ^Lab_Con, literal: string) -> int {
-	raw, ok := lab_plain_location(literal)
+	raw, ok := literal, true
+	if c.g.ir_only == nil do raw, ok = lab_plain_location(literal)
 	c.ok &&= ok
 	append(&c.texts, strings.clone(raw))
 	return lab_mem_op(&c.b, "text", "i64", len(c.texts) - 1)
@@ -343,14 +345,14 @@ lab_con_union :: proc(g: ^Gen, call: ^Lab_Call, part: Lab_Union) -> ^Lab_Functio
 }
 
 // The same as lab_shape_body.
-lab_con_shape :: proc(g: ^Gen, call: ^Lab_Call, shape: Lab_Shape, at, file: string) -> ^Lab_Function {
+lab_con_shape :: proc(g: ^Gen, call: ^Lab_Call, shape: Lab_Shape, at: string) -> ^Lab_Function {
 	ct := lab_box_ctype(shape.type)
 	c: Lab_Con
 	#partial switch shape.op {
 	case .Record, .Batch, .ReadRecord, .With, .Defaults:
 		return lab_con_record(g, call, shape)
 	case .TaskResult: return lab_con_task_result(g, call, shape.type)
-	case .RangeLength: return lab_con_range_length(g, call, shape.type, lab_location(file, shape.index))
+	case .RangeLength: return lab_con_range_length(g, call, shape.type, at)
 	case .UnionField: return lab_con_union_field(g, call, shape.type, shape.field, shape.other)
 	case .Unit: return lab_con_static(g, call, unit_object(ct, shape.index))
 	case .Channel:
@@ -457,7 +459,7 @@ lab_con_shape :: proc(g: ^Gen, call: ^Lab_Call, shape: Lab_Shape, at, file: stri
 		for &a, i in args do a = i
 		made := lab_con_words(&c, name, args, "i64")
 		fine := lab_mem_op(&c.b, "unless", "", lab_con_is(&c, made, 0))
-		lab_con_panic(&c, lab_location(file, shape.index), aprintf("%s returned NULL, but its `extern` declaration doesn't say it can be empty", name))
+		lab_con_panic(&c, at, aprintf("%s returned NULL, but its `extern` declaration doesn't say it can be empty", name))
 		lab_mem_land(&c.b, fine)
 		h := lab_con_words(&c, "sl_alloc", {lab_mem_const(&c.b, 24), lab_entry_symbol(&c.b, ct.drop_fn)}, "obj")
 		lab_mem_op(&c.b, "write", "", h, made, 16, 8)
@@ -711,8 +713,20 @@ lab_con_result_body :: proc(g: ^Gen, call: ^Lab_Call, part: Lab_Result) -> ^Lab_
 	case .Set_Field:
 		// Each of them has it in a place of its own.
 		if !lent || len(call.params) != 1 do return nil
-		now := tag(&c, u.tag, 16)
-		for member, i in lab_result_members(part.type) {
+		set, start := part.type, 16
+		if lab_set_option(set) {
+			// None has no initialized set tag. Only read it on Some.
+			some := lab_mem_op(&c.b, "when", "", lab_con_is(&c, tag(&c, u.tag, start), 0))
+			lab_con_zero(&c)
+			lab_mem_land(&c.b, some)
+			set, start = set.args[0], start + layout.payload
+			ct = lab_result_box(set)
+			u, known = g.lab_mem_unions[ct]
+			layout, ok = lab_mem_layout(g, ct)
+			if !known || !ok do return nil
+		}
+		now := tag(&c, u.tag, start)
+		for member, i in lab_result_members(set) {
 			m := canon(member)
 			if m.kind != .Named || m.info.kind != .Record || i >= len(u.arms) || len(u.arms[i]) != 1 || !u.arms[i][0].ct.heap do return nil
 			index := -1
@@ -722,7 +736,7 @@ lab_con_result_body :: proc(g: ^Gen, call: ^Lab_Call, part: Lab_Result) -> ^Lab_
 			item := subst(m.info.fields[index].type, m.info.params, m.args)
 			if _, as := lab_con_kept_rep(g, item, true); as != held do return nil
 			other := lab_mem_op(&c.b, "unless", "", lab_con_is(&c, now, i))
-			lab_con_take(&c, lab_mem_op(&c.b, "read", "obj", 0, value = i64(16 + layout.payload), width = 8), at, item, call.result)
+			lab_con_take(&c, lab_mem_op(&c.b, "read", "obj", 0, value = i64(start + layout.payload), width = 8), at, item, call.result)
 			lab_mem_land(&c.b, other)
 		}
 		lab_con_zero(&c)
@@ -770,18 +784,25 @@ lab_con_result_body :: proc(g: ^Gen, call: ^Lab_Call, part: Lab_Result) -> ^Lab_
 	case .Ruled:
 		refusal := part.refusal
 		if len(call.params) != 2 || len(u.arms) != 2 || len(u.arms[0]) != 1 || len(u.arms[1]) != 1 || !u.arms[1][0].ct.heap do return nil
-		if !strings.has_prefix(refusal, "(&") || !strings.has_suffix(refusal, ")") || !lab_verify_name(refusal[2:len(refusal)-1], "") do return nil
+		if g.ir_only == nil {
+			if !strings.has_prefix(refusal, "(&") || !strings.has_suffix(refusal, ")") do return nil
+			refusal = refusal[2:len(refusal)-1]
+		}
+		if !lab_verify_name(refusal, "") do return nil
 		item := part.type.args[0]
-		if rep, as := lab_con_kept_rep(g, item); rep != .Word || as != u.arms[0][0].ct do return nil
+		rep, as := lab_con_kept_rep(g, item)
+		if rep != .Word && !(g.ir_only != nil && rep == .Held && lab_decimal_type(item)) || as != u.arms[0][0].ct do return nil
 		v := lab_con_zeros(&c, ct)
 		if !c.ok do return nil
 		bad := lab_mem_op(&c.b, "when", "", lab_con_is(&c, lab_mem_op(&c.b, "and", "i64", 1, lab_mem_const(&c.b, 0xff)), 0))
 		lab_con_put(&c, v.room, layout.payload, item, 0)
+		// Held payloads are copied from the incoming box, not moved.
+		if rep == .Held do lab_con_words(&c, "lab_release", {0})
 		done := lab_mem_op(&c.b, "jump")
 		lab_mem_land(&c.b, bad)
 		if lent do lab_con_words(&c, "lab_release", {0})
 		lab_mem_op(&c.b, "write", "", v.room, lab_mem_const(&c.b, 1), 0, u.tag)
-		lab_mem_op(&c.b, "write", "", v.room, lab_entry_symbol(&c.b, refusal[2:len(refusal)-1]), i64(layout.payload), 8)
+		lab_mem_op(&c.b, "write", "", v.room, lab_entry_symbol(&c.b, refusal), i64(layout.payload), 8)
 		lab_mem_land(&c.b, done)
 		return boxed(&c, v)
 	case .Set_Widen:
@@ -890,10 +911,8 @@ lab_con_list :: proc(g: ^Gen, call: ^Lab_Call, list: Lab_List, placed := false) 
 				lab_mem_op(&c.b, "return", a = changes)
 				return lab_con_end(&c)
 			}
-			message, plain := c_string_read(mutset_changed())
-			if !plain do return nil
 			same := lab_mem_op(&c.b, "when", "", lab_mem_op(&c.b, "eq", "bool", changes, 1))
-			lab_con_panic(&c, list.at, message)
+			lab_con_panic(&c, list.at, MUTSET_CHANGED)
 			lab_con_zero(&c)
 			lab_mem_land(&c.b, same)
 		}

@@ -275,7 +275,8 @@ lab_con_extern :: proc(g: ^Gen, call: ^Lab_Call, site: Lab_Extern) -> ^Lab_Funct
 	f := site.f
 	if f == nil || !plain(g, f) || !lab_con_wanted(g) || g.lab_ref_runtime != .Shared do return nil
 	c: Lab_Con
-	s := Site{site.location, site.abi != ""}
+	adapted := site.abi != "" || g.ir_only != nil && lab_ir_bundled(f)
+	s := Site{site.location, adapted}
 	if call.deferred {
 		rows := site.sql == .RowsDone && len(f.params) == 1 && is_handle(canon(f.params[0].type))
 		if len(call.params) != 1 || call.params[0] != "obj" || call.result != "" || !rows && !closes_handle(f) || canon(f.ret).kind != .Void do return nil
@@ -312,14 +313,14 @@ lab_con_extern :: proc(g: ^Gen, call: ^Lab_Call, site: Lab_Extern) -> ^Lab_Funct
 	// The place in the table, if there is one, comes after what's passed.
 	if len(call.params) < len(f.params) || !lab_con_adapter(&c, g, call) do return nil
 	ret := canon(f.ret)
-	if site.sql == .Close || site.abi != "" && closes_handle(f) {
+	if site.sql == .Close || adapted && closes_handle(f) {
 		if ret.kind != .Void || len(f.params) != 1 || c.fn.params[0] != "obj" do return nil
 		close(&c, site.name)
 		lab_con_zero(&c)
 		return lab_con_end(&c)
 	}
 	runtime := f.decl.c_sig != nil && f.decl.c_sig.runtime
-	if site.abi != "" {
+	if adapted {
 		lib := find_library(f.library)
 		runtime = lib != nil && (lib.on_tasks || lib.lends_strings) || f.library == "prelude"
 	} else if f.decl.c_sig == nil do return nil
@@ -461,8 +462,19 @@ lab_con_extern :: proc(g: ^Gen, call: ^Lab_Call, site: Lab_Extern) -> ^Lab_Funct
 			lab_mem_op(&c.b, "pair", "", lab_con_pick(&c, lab_con_is(&c, r, 0), lab_mem_const(&c.b, 1), lab_mem_const(&c.b, 0)), r)
 			break
 		}
-		// `Db?` is only ever what a driver's open gives.
-		if site.abi == "" && site.sql != .MaybeText && (!runtime || is_handle(inner)) && !lab_pool_held(inner) || !lab_ref_option(ret) && site.sql != .Open || c_struct_of(inner) != nil || !runtime && is_c_bytes(ret) do return nil
+		// `Db?` is only ever what a driver's open gives. A strict checked
+		// import may also return a copied `const char *` as `string?`.
+		strict_copy := g.ir_only != nil && site.abi == "" && (site.sql == .None || site.sql == .Stream && adapted) && !runtime &&
+		               inner.kind == .Prim && inner.prim == .String
+		// The checked drop was registered with this handle's layout. A
+		// non-null result owns a fresh wrapper; NULL remains None.
+		strict_open := g.ir_only != nil && adapted && (site.sql == .Open && lab_db_handle(inner) ||
+		               runtime && site.sql == .None && lab_extern_handle(inner) && lab_ir_bundled(inner.info.drops))
+		if !strict_copy &&
+		   (site.abi == "" && !strict_open && site.sql != .MaybeText && (!runtime || is_handle(inner)) && !lab_pool_held(inner) ||
+		    !lab_ref_option(ret) && site.sql != .Open || c_struct_of(inner) != nil || !runtime && is_c_bytes(ret)) {
+			return nil
+		}
 		at := lab_mem_op(&c.b, "slot", "slot", lab_mem_const(&c.b, 0))
 		r := go(&c, thunk, f, name, args[:], "p")
 		none := lab_mem_op(&c.b, "when", "", lab_con_is(&c, r, 0))
@@ -479,7 +491,7 @@ lab_con_extern :: proc(g: ^Gen, call: ^Lab_Call, site: Lab_Extern) -> ^Lab_Funct
 		lab_mem_op(&c.b, "return", a = got)
 	case c_struct_of(ret) != nil, !runtime && is_c_bytes(ret): return nil
 	case ret.kind == .Named && ret.info.kind == .Foreign:
-		if site.abi == "" {
+		if !adapted {
 			// What a pool holds, which is an object of the program's own.
 			if !lab_pool_held(ret) do return nil
 			lab_mem_op(&c.b, "return", a = go(&c, thunk, f, name, args[:], "p"))

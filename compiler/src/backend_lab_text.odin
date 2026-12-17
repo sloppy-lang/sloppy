@@ -171,6 +171,39 @@ lab_text_slice_present :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call, text: 
 	                            takes = make([]bool, 4), args = slice.clone([]int{text, from, to.present, to.value})}), true
 }
 
+// Direct string predicates on an optional chain use the same checked
+// operation as their non-optional forms, evaluating the argument only
+// when the receiver exists.
+lab_lifted_text_check :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> bool {
+	if res.receiver == nil || res.f == nil || res.f.decl == nil || res.f.decl.body != nil do return false
+	if res.f.library != "prelude" || !res.f.has_self || res.f.owner == nil || res.f.owner.name != "string" do return false
+	switch res.f.name {
+	case "contains", "startsWith", "endsWith":
+	case: return false
+	}
+	if len(res.slots) != 1 || res.slots[0] == nil || !lab_bool_option(lab_body_type(l, e)) do return false
+	base := lab_body_type(l, res.receiver)
+	if !lab_ref_option(base) || !types_equal(prune(base.args[0]), t_string) do return false
+	return lab_kind(lab_body_type(l, res.slots[0])) == "str"
+}
+
+lab_lifted_text_check_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result: Lab_Option, success: bool) {
+	receiver := lab_ref_value(l, res.receiver) or_return
+	present := lab_ref_present(l, res.receiver, receiver)
+	slot := lab_join_slot(l, "i64")
+	miss := lab_add(l, {op = "unless", a = present})
+	start := len(l.temps)
+	text := lab_ref_get(l, res.receiver, receiver)
+	part := lab_expr(l, res.slots[0]) or_return
+	if l.fn.code[text].kind != "str" || l.fn.code[part].kind != "str" do return {}, false
+	hit := lab_add(l, {op = res.f.name, kind = "bool", a = text, b = part})
+	lab_join_store(l, slot, hit, "bool")
+	lab_release(l, l.temps[start:])
+	resize(&l.temps, start)
+	l.fn.code[miss].target = len(l.fn.code)
+	return {present, lab_join_value(l, slot, "i64")}, true
+}
+
 // Format at the point of evaluation: a later part can mutate the object
 // or panic. In particular a collection must use its element debug methods.
 lab_format_value :: proc(l: ^Lab_Lowering, part: ^Expr, t: ^Type) -> (result: int, success: bool) {
@@ -183,6 +216,7 @@ lab_format_value :: proc(l: ^Lab_Lowering, part: ^Expr, t: ^Type) -> (result: in
 		call.args = slice.clone([]int{opt.present, opt.value})
 	} else {
 		if lab_ref_option(t) || lab_result_type(t) || lab_sql_errors(t) || lab_reply_set(t) || lab_float_array(t) || lab_boxed_number(t) || lab_interface(t) || lab_nested_option(t) || lab_held_wrapper(t) do kind = "obj"
+		if l.gen.ir_only != nil && (lab_held_option(t) || lab_interface_option(t)) do kind = "obj"
 		if lab_number_type(t) || lab_unit_param(t) do kind = "i64"
 		if kind != "obj" && kind != "str" && kind != "i64" do return 0, false
 		id: int
@@ -204,7 +238,7 @@ lab_format_value :: proc(l: ^Lab_Lowering, part: ^Expr, t: ^Type) -> (result: in
 
 // Evaluate parts in source order. The builder borrows its arguments, so a
 // later failure uses ordinary IR cleanup, including for earlier projections.
-lab_interpolate :: proc(l: ^Lab_Lowering, e: ^Expr, v: String_Lit) -> (result: int, success: bool) {
+lab_interpolate :: proc(l: ^Lab_Lowering, e: ^Expr, v: String_Lit, debug := false) -> (result: int, success: bool) {
 	if l.early || lab_kind(e.type) != "str" || len(v.segments) != len(v.parts) + 1 do return 0, false
 	if call := l.gen.fc.lab_shown[e]; call != nil && call in l.gen.fc.lab_calls do return lab_expr(l, call)
 	n := len(v.parts)
@@ -220,6 +254,39 @@ lab_interpolate :: proc(l: ^Lab_Lowering, e: ^Expr, v: String_Lit) -> (result: i
 		if i == len(v.parts) do break
 		part := v.parts[i]
 		t := lab_body_type(l, part)
+		if l.gen.ir_only != nil {
+			if !lab_result_closed(t) do return 0, false
+			t = lab_canon(t)
+			if t.kind == .Variant do t = lab_ir_layout(l.gen, t).type
+			if lab_unit_param(t) {
+				// Keep the effects of a void expression. A generic option
+				// specialized to never can also have a dead payload arm.
+				_ = lab_expr(l, part) or_return
+				args[at] = lab_literal(l, "()")
+				at += 1
+				continue
+			}
+			if is_decimal(t) || t.kind == .Set || t.kind == .Named && t.info != error_info {
+				if t.kind == .Named && !(debug && lab_interface(t)) && show_method(shown_as(t, debug), debug) != nil {
+					// Run the actual method here, before evaluating any later part.
+					shown := shown_by_call(e, String_Lit{segments = {"", ""}, parts = {part}}, debug, true) or_return
+					args[at] = lab_expr(l, shown) or_return
+					at += 1
+					continue
+				}
+				if !debug && lab_interface(t) {
+					// Plain interpolation without a method shows the interface
+					// name. Still evaluate the value before the next part.
+					_ = lab_expr(l, part) or_return
+					args[at] = lab_literal(l, aprintf("<%s>", t.info.name))
+					at += 1
+					continue
+				}
+				seen := make(map[^Type]bool, context.temp_allocator)
+				if !lab_ir_show(l.gen, t, &seen, debug) do return 0, false
+				l.gen.fc.lab_parts[part] = true
+			} else if t.kind != .Prim && t.info != error_info do return 0, false
+		}
 		kind := lab_kind(t)
 		if kind == "str" && (!lab_string_wrapper(t) || t.info == error_info) || kind == "i64" || kind == "bool" {
 			args[at] = lab_expr(l, part) or_return

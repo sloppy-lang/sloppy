@@ -19,6 +19,8 @@ lab_caller_safe :: proc(l: ^Lab_Lowering) -> bool {
 	for call in l.fn.calls {
 		name := call.instance
 		if name in l.caller_calls do continue
+		// Constructing an empty slot for a held result has no caller site.
+		if part, ok := l.results[name]; ok && part.op == .None do continue
 		if list, ok := l.lists[name]; ok && (list.op == .Length || list.op == .PushNone || list.op == .Index && list.at == "") do continue
 		if strings.has_prefix(name, "fn_caller_") || strings.has_prefix(name, "fn_text_format_") ||
 		   strings.has_prefix(name, "fn_format_") || strings.has_prefix(name, "fn_make_") ||
@@ -26,7 +28,7 @@ lab_caller_safe :: proc(l: ^Lab_Lowering) -> bool {
 			continue
 		}
 		switch name {
-		case "fn_text_char", "fn_text_float", "fn_text_compare", "fn_text_ne", "fn_bool_equal":
+		case "fn_text_char", "fn_text_float", "fn_text_compare", "fn_text_ne", "fn_bool_equal", "fn_ir_lab_print":
 		case: return false
 		}
 	}

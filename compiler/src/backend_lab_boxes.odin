@@ -23,8 +23,9 @@ Lab_Box_Local :: struct {
 	meta: Lab_Box,
 }
 
-lab_box_meta :: proc(t: ^Type) -> (meta: Lab_Box, ok: bool) {
+lab_box_meta :: proc(g: ^Gen, t: ^Type) -> (meta: Lab_Box, ok: bool) {
 	if t == nil do return
+	if g.ir_only != nil do return lab_ir_box(g, t)
 	t := prune(t)
 	if lab_f32_type(t) || lab_decimal_type(t) do return
 
@@ -55,6 +56,7 @@ lab_box_meta :: proc(t: ^Type) -> (meta: Lab_Box, ok: bool) {
 		if k == "obj" do layout = lab_record_key(t)
 	}
 	name, drop, root, ct := lab_box_details(t)
+	if ct == nil do return
 	if !ref_option && rep != .Held && kind == "obj" && !ct.heap do return
 	if kind == "str" && !ct.heap do return
 	key := lab_layout_id(lab_stable_id(tprintf("lab box %s", name)))
@@ -177,7 +179,7 @@ lab_box_set_option :: proc(l: ^Lab_Lowering, pos: Pos, local: Lab_Box_Local, opt
 
 lab_let_boxed :: proc(l: ^Lab_Lowering, v: Let_Stmt, b: ^Binding) -> bool {
 	if l.early || b == nil || !b.boxed || v.otherwise != nil || let_err_name(v) != "" do return false
-	meta, ok := lab_box_meta(lab_binding_type(l, b))
+	meta, ok := lab_box_meta(l.gen, lab_binding_type(l, b))
 	if !ok do return false
 	box: int
 	if meta.rep == .Option {
@@ -215,6 +217,13 @@ lab_box_assign :: proc(l: ^Lab_Lowering, v: Assign_Stmt, b: ^Binding) -> bool {
 		if !valid do return false
 		old, read := lab_box_get(l, v.target, b)
 		if !read do return false
+		if l.gen.ir_only != nil && (!types_equal(meta.type, t_int) || v.op != .Add && v.op != .Sub && v.op != .Mul) {
+			value, valid = lab_ir_box_update(l, v, meta.type, old, value)
+			if !valid do return false
+			lab_box_set(l, v.target.pos, local, value)
+			lab_end_expr(l)
+			return true
+		}
 		op: string
 		#partial switch v.op {
 		case .Add: op = "add"

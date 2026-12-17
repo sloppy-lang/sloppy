@@ -196,6 +196,7 @@ lab_con_owned :: proc(g: ^Gen, inst: ^Instance, ret: ^C_Type, params: []^C_Type)
 
 // Whether the C could be left out, if there turns out to be enough of it.
 lab_con_wanted :: proc(g: ^Gen) -> bool {
+	if g.ir_only != nil do return true
 	return g.lab_split_size > 0 && !g.no_text && g.lab_ref_runtime != .Inline && lab_forward_native_supported()
 }
 
@@ -497,12 +498,21 @@ lab_con_entry :: proc(g: ^Gen, inst: ^Instance, name: string, fn: ^Lab_Function)
 		if lent_box do append(&lent_boxes, args[len(args)-1])
 	}
 	if len(args) > LAB_MAX_PARAMS do return nil
+	if g.ir_only != nil && about_caller(inst.f) do lab_con_set_where(&c, lab_ir_indirect_site(inst.f))
 	out, ok := lab_con_ir_call(&c, fn.name, kinds[:], args[:], ret, back)
 	if !ok do return nil
 	for box in boxes do lab_mem_call(&c.b, "lab_release", box)
 	for box in lent_boxes do lab_con_unbox(&c, box)
 	lab_con_return(&c, out)
 	return lab_con_end(&c)
+}
+
+// Unlike a written call, a function value, table slot or nested display
+// has no caller site. Use the checked declaration, as the stock entry does.
+lab_ir_indirect_site :: proc(f: ^Fn_Info) -> string {
+	if !about_caller(f) do return ""
+	at := f.decl.pos
+	return aprintf("%s:%d", path_at(f.pkg.file, at.offset), at.line)
 }
 
 // Calls a lowered body and has what it returns as C does, owned.
@@ -606,7 +616,7 @@ lab_con_pointer := C_Type{name = "SlClosure *", heap = true}
 
 // What a closure enters for a lowered body: its captures, where they are in it, and then the
 // arguments, which are the body's from here. See lab_lower_lambda.
-lab_con_lambda :: proc(g: ^Gen, name: string, fn: ^Lab_Function, t: ^Type, captures: []^Binding, cts: []^C_Type, names: map[^Binding]string, types: []^Type) -> ^Lab_Function {
+lab_con_lambda :: proc(g: ^Gen, name: string, fn: ^Lab_Function, t: ^Type, captures: []^Binding, cts: []^C_Type, names: map[^Binding]string, types: []^Type, caller := "") -> ^Lab_Function {
 	if !lab_con_wanted(g) || fn == nil do return nil
 	params := make([]^C_Type, len(t.params)+1, context.temp_allocator)
 	params[0] = &lab_con_pointer
@@ -616,7 +626,7 @@ lab_con_lambda :: proc(g: ^Gen, name: string, fn: ^Lab_Function, t: ^Type, captu
 	for b, i in captures {
 		ct := cts[i]
 		// A folded one has a local in C, which is the constant when no call gives it, and so is what was captured.
-		if b.boxed && names[b] != tprintf("env->sl_c%d->v", i) do return nil
+		if g.ir_only == nil && b.boxed && names[b] != tprintf("env->sl_c%d->v", i) do return nil
 		layout, ok := lab_mem_layout(g, ct)
 		if !ok do return nil
 		rest := layout.size % 8
@@ -633,7 +643,9 @@ lab_con_lambda :: proc(g: ^Gen, name: string, fn: ^Lab_Function, t: ^Type, captu
 	}
 	ret := lab_box_ctype(t.ret)
 	back := lab_con_result_rep(g, t.ret, ret, fn.result)
-	for rep in reps do if rep == .Boxed do return nil
+	// Strict callback arguments transfer a nullable interface box. A
+	// capture instead belongs to the environment, not to this invocation.
+	for rep, i in reps do if rep == .Boxed && (g.ir_only == nil || i < len(captures)) do return nil
 	if back == .Unknown || back == .Boxed || !lab_con_agrees(reps, fn.params[:]) do return nil
 	c: Lab_Con
 	if !lab_con_begin(&c, g, name, params, ret) do return nil
@@ -655,11 +667,26 @@ lab_con_lambda :: proc(g: ^Gen, name: string, fn: ^Lab_Function, t: ^Type, captu
 		if rep == .Held && i < len(captures) do lab_con_count(&c, v, true)
 		lab_con_to_ir(&c, v, rep, &args)
 		lab_con_ir_kinds(rep, &kinds)
-		if rep == .Held do append(&boxes, args[len(args)-1])
+		// Strict entries settle argument ownership below, including boxes.
+		if rep == .Held && (g.ir_only == nil || i < len(captures)) do append(&boxes, args[len(args)-1])
 	}
 	if len(args) > LAB_MAX_PARAMS do return nil
+	if caller != "" do lab_con_set_where(&c, caller)
 	out, ok := lab_con_ir_call(&c, fn.name, kinds[:], args[:], ret, back)
 	if !ok do return nil
+	// A named function used as a closure can borrow an argument the
+	// caller handed over. Captures always remain the environment's.
+	if g.ir_only != nil {
+		at := len(args) - lab_arity(t.params)
+		for _, i in t.params {
+			rep := reps[len(captures)+i]
+			if (params[i+1].rc || rep == .Held) && !fn.takes[at] {
+				if rep == .Boxed do lab_con_unbox(&c, args[at])
+				else do lab_con_words(&c, "lab_release", {args[at]})
+			}
+			at += rep == .Pair ? 2 : 1
+		}
+	}
 	for box in boxes do lab_mem_call(&c.b, "lab_release", box)
 	lab_con_return(&c, out)
 	return lab_con_end(&c)

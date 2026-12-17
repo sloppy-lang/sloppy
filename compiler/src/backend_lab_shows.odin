@@ -8,6 +8,60 @@ LAB_BUILDER_SIZE :: 144
 @(private = "file")
 SHOWING_AT :: 24
 
+// Discover methods while lowering the caller: they may be the only use of a
+// body or read a global needed by this initializer. Nested values always
+// prefer debug, even when the outer value is interpolated.
+lab_ir_show :: proc(g: ^Gen, t: ^Type, seen: ^map[^Type]bool, inside := false) -> bool {
+	t := lab_canon(t)
+	if t.kind == .Named && t.info.kind == .Distinct do t = shown_as(t, inside)
+	if t.kind == .Prim do return t.prim != .Decimal || lab_ir_require(g, t)
+	if t.kind == .Void || t.kind == .Never || t.info == error_info do return true
+	if t.kind == .Fn do return lab_ir_require(g, t)
+	if t.kind == .Variant do t = lab_ir_layout(g, t).type
+	if t.kind != .Named && t.kind != .Set do return false
+	if !lab_ir_require(g, t) do return false
+	if seen[t] do return true
+	seen[t] = true
+	if lab_interface(t) {
+		if !inside || !shows_what_it_holds(t) do return false
+		it := lab_ir_interface(g, lab_ir_layout(g, t))
+		it.debug = true
+		for table in it.tables do if !lab_ir_show(g, table.from, seen, true) do return false
+		return true
+	}
+	if t.kind == .Set {
+		g.ir_only.shows[lab_ir_helper_id(t)] = t
+		for item in type_members(t) do if !lab_ir_show(g, item, seen, true) do return false
+		return true
+	}
+	if f := show_method(t, inside); f != nil {
+		// show_method has checked any tighter bounds on the receiver's
+		// parameters. Only genuinely new method parameters lack arguments.
+		if f.owner != t.info || len(t.args) != len(t.info.params) || len(f.params) != 0 || len(own_tparams(f)) != 0 do return false
+		if lab_ir_prelude(f) do ready_body(f)
+		else {
+			if f.pkg.lib != nil || f.decl.is_generated do ready_body(f)
+			if f.pkg == c.prelude || !lab_ordinary_body(f, concrete = f.check_moves || f.decl.is_generated || about_caller(f)) do return false
+		}
+		g.ir_only.show_methods[{t, f}] = lab_ir_instance(f, own_params(f), t.args)
+		return true
+	}
+	if t.info == bytes_info do return false
+	if lab_nominal_int(t) || lab_string_wrapper(t) || lab_decimal_type(t) || lab_float_word(t) do return true
+	g.ir_only.shows[lab_ir_helper_id(t)] = t
+	if hides_its_insides(t) || lab_channel(t) do return true
+	if is_list(t.info) || is_table(t.info) || is_by_value_union(t.info) {
+		for item in t.args do if !lab_ir_show(g, item, seen, true) do return false
+		return true
+	}
+	for field in t.info.fields do if !lab_ir_show(g, subst(field.type, t.info.params, t.args), seen, true) do return false
+	for arm in t.info.variants {
+		for field in arm.fields do if !lab_ir_show(g, subst(field.type, t.info.params, t.args), seen, true) do return false
+		for item in arm.payload do if !lab_ir_show(g, subst(item, t.info.params, t.args), seen, true) do return false
+	}
+	return true
+}
+
 // Adds what's written to the builder at `b`, a word.
 lab_con_say :: proc(c: ^Lab_Con, b: int, text: string) {
 	append(&c.texts, strings.clone(text))
@@ -33,8 +87,8 @@ lab_con_show :: proc(c: ^Lab_Con, b: int, t: ^Type, v: Lab_Con_Value, inside := 
 			c.ok = false
 			return
 		}
-		name := held_show(t, false)
-		lab_con_words(c, aprintf("%s_made", name), {})
+		name := c.g.ir_only != nil ? aprintf("lab_held_show_%d", lab_box_ctype(t).id) : held_show(t, false)
+		if c.g.ir_only == nil do lab_con_words(c, aprintf("%s_made", name), {})
 		lab_con_words(c, strings.clone(name), {b, v.words[0], v.words[1], lab_mem_const(&c.b, plain ? 1 : 0)})
 		return
 	}
@@ -44,6 +98,23 @@ lab_con_show :: proc(c: ^Lab_Con, b: int, t: ^Type, v: Lab_Con_Value, inside := 
 		return
 	}
 	f := show_method(t, inside)
+	if c.g.ir_only != nil && f == nil {
+		switch {
+		case t.kind == .Void || t.kind == .Never: lab_con_say(c, b, "()")
+		case t.kind == .Fn: lab_con_say(c, b, "<fn>")
+		case types_equal(t, t_string), lab_string_wrapper(t): run(c, plain ? "sl_b_string" : "sl_b_quoted", {pointer_to(b), v})
+		case plain && lab_char_type(t): run(c, "sl_b_char", {pointer_to(b), v})
+		case lab_decimal_type(t): lab_con_words(c, "sl_ir_dec_show", {b, lab_con_room(c, v)})
+		case t.kind == .Prim: lab_con_show_prim(c, b, prim_shown(ct, t), v)
+		case lab_float_word(t): lab_con_show_prim(c, b, prim_shown(ct, t_float), v)
+		case lab_nominal_int(t) && t.info.kind != .Prim:
+			base := lab_nominal_int_base(t)
+			lab_con_show_prim(c, b, base != nil ? prim_shown(ct, base) : "sl_b_int", v)
+		case lab_ir_helper_id(t) in c.g.ir_only.shows: run(c, aprintf("show_%d", lab_ir_helper_id(t)), {pointer_to(b), v})
+		case: c.ok = false
+		}
+		return
+	}
 	if f == nil {
 		if plain && is_string_ct(ct) do run(c, "sl_b_string", {pointer_to(b), v})
 		else if plain && t.kind == .Prim && t.prim == .Char do run(c, "sl_b_char", {pointer_to(b), v})
@@ -57,10 +128,19 @@ lab_con_show :: proc(c: ^Lab_Con, b: int, t: ^Type, v: Lab_Con_Value, inside := 
 		unwinding := lab_mem_op(&c.b, "read", "i64", lab_mem_op(&c.b, "symbol", "obj", len(c.texts) - 1, value = 2), width = 1)
 		busy = lab_mem_op(&c.b, "unless", "", lab_con_is(c, unwinding, 0))
 	}
-	lab_con_count(c, v, true)
+	if c.g.ir_only == nil || !param_borrowed(f, 0) do lab_con_count(c, v, true)
 	text := lab_box_ctype(t_string)
 	shown: Lab_Con_Value
-	if f.owner.kind == .Interface {
+	if c.g.ir_only != nil {
+		inst := c.g.ir_only.show_methods[{t, f}]
+		if inst == nil {
+			c.ok = false
+			return
+		}
+		name := ct.heap ? aprintf("lab_%s", inst.name) : aprintf("lab_show_entry_%s", inst.name)
+		if ct.heap && about_caller(inst.f) do lab_con_set_where(c, lab_ir_indirect_site(inst.f))
+		shown = run(c, name, {v}, text)
+	} else if f.owner.kind == .Interface {
 		index := 0
 		for name, i in sorted_methods(f.owner) do if name == f.name do index = i
 		if v.count != 2 || v.room >= 0 {
@@ -161,6 +241,8 @@ lab_con_show_fn :: proc(g: ^Gen, ct: ^C_Type, t: ^Type, id: int, prim: string) -
 		})
 	case .Named:
 		switch {
+		case g.ir_only != nil && (hides_its_insides(t) || lab_channel(t)):
+			lab_con_say(&c, b, t.info.name)
 		case is_by_value_union(t.info), t.info.kind == .Union:
 			base, at, tag: int
 			slots: [][]Lab_Mem_Slot
@@ -303,17 +385,17 @@ lab_con_format :: proc(g: ^Gen, call: ^Lab_Call, t: ^Type) -> ^Lab_Function {
 	c: Lab_Con
 	if t == nil || !lab_con_adapter(&c, g, call) || call.result != "str" && call.result != "obj" do return nil
 	ct := lab_box_ctype(t)
-	held := len(call.params) == 1 && call.params[0] == "obj" && !ct.heap && !lab_ref_option(t)
+	held := len(call.params) == 1 && call.params[0] == "obj" && !ct.heap && !lab_nullable(t)
 	rep := lab_con_rep(g, t, ct, held)
-	if rep == .Boxed || !lab_con_agrees({rep}, call.params) do return nil
-	if rep != .Held do for i in 0 ..< len(c.fn.params) do c.fn.params[i], c.fn.code[i].kind = "i64", "i64"
+	if rep == .Boxed && (g.ir_only == nil || !lab_interface_option(t)) || !lab_con_agrees({rep}, call.params) do return nil
+	if rep != .Held && rep != .Boxed do for i in 0 ..< len(c.fn.params) do c.fn.params[i], c.fn.code[i].kind = "i64", "i64"
 	v := lab_con_from_ir(&c, ct, rep, 0)
 	b := lab_mem_op(&c.b, "room", "obj", value = LAB_BUILDER_SIZE)
 	lab_con_words(&c, "sl_b_init", {b})
 	// From here on only its address matters.
 	place := lab_mem_op(&c.b, "room", "obj", value = 8)
 	lab_mem_op(&c.b, "write", "", place, b, 0, 8)
-	lab_con_show(&c, lab_mem_op(&c.b, "read", "i64", place, width = 8), t, v, inside = false, plain = true)
+	lab_con_show(&c, lab_mem_op(&c.b, "read", "i64", place, width = 8), t, v, inside = g.ir_only != nil && lab_interface(t), plain = true)
 	lab_mem_op(&c.b, "return", a = lab_con_words(&c, "sl_b_finish", {b}, "i64"))
 	return lab_con_end(&c)
 }

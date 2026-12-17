@@ -477,7 +477,7 @@ lab_list_length :: proc(l: ^Lab_Lowering, key: string, a: int, pos: Pos) -> int 
 
 lab_list_index :: proc(l: ^Lab_Lowering, key, item: string, t: ^Type, a, b: int, pos: Pos) -> int {
 	if lab_boxed_number(t) do append(&l.held_types, t)
-	at := source_location(l.gen.file, pos)
+	at := l.gen.ir_only != nil ? lab_sum_at(l.gen, pos) : source_location(l.gen.file, pos)
 	if lab_callers_place(l.gen.emitting.f) {
 		// Keep the caller's line from the saved sl_at, just as the ordinary
 		// caller-place entry uses it for its index check.

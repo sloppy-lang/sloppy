@@ -34,11 +34,14 @@ lab_sql_errors :: proc(t: ^Type) -> bool {
 	return lab_reply_set(t)
 }
 
-// Only after the C walk has discovered the actual driver calls. The
-// generated query's written_at is also the location for all its checks.
+// The generated query's written_at is also the location for all its checks.
+lab_sql_body :: proc(f: ^Fn_Info) -> bool {
+	return f.decl.written_at != nil && f.pkg != nil && strings.has_prefix(f.name, "$sql_")
+}
+
 lab_sql_entry :: proc(inst: ^Instance) -> bool {
 	f := inst.f
-	if f.decl.written_at == nil || f.pkg == nil || !strings.has_prefix(f.name, "$sql_") do return false
+	if !lab_sql_body(f) do return false
 	if len(inst.from) == 0 do return true
 	if f.state != .Done || f.check_moves do return false
 	// write_set_variants' match type has already selected a checked arm.
@@ -54,17 +57,18 @@ lab_sql_constraints :: proc(f: ^Fn_Info) -> bool {
 	return is_sql_pkg(f.pkg) && f.pkg.engine == "postgres" && f.name == "$pgConstraints"
 }
 
-// A query's checked declarations have already been reached by the C walk.
-// Use the actual driver, including for a package with more than one engine.
+// In strict mode discover even the calls folded into another entry (clear
+// and affected). They must pass the same header checks as direct calls.
 lab_sql_driver :: proc(l: ^Lab_Lowering, e: ^Expr, pkg: ^Package, op: string, arity: int) -> (res: Res_Call, ok: bool) {
 	if e == nil do return
 	res, ok = e.res.(Res_Call)
 	if !ok do return
 	f := res.f
 	name := tprintf("%s%s", engine_c_prefix(pkg.engine), op)
-	return res, f.pkg == pkg && f.name == name && l.gen.fc.lab_extern_names[e] == name &&
-	       f.decl.is_extern && !f.decl.is_blocking && f.decl.c_sig != nil && f.decl.c_sig.checked &&
-	       len(res.slots) == arity && res.receiver == nil
+	if f.pkg != pkg || f.name != name || !f.decl.is_extern || f.decl.is_blocking ||
+	   f.decl.c_sig == nil || !f.decl.c_sig.checked || len(res.slots) != arity || res.receiver != nil {return res, false}
+	if l.gen.ir_only != nil do return res, lab_ir_bundle_signature(l.gen, f)
+	return res, l.gen.fc.lab_extern_names[e] == name
 }
 
 // SQLite's batched insert uses the driver's row-list entry point.
@@ -208,7 +212,9 @@ lab_defer_call :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: Lab_Op, success: 
 	if !ok {
 		// Simple calls need no separate entry. Avoid speculatively
 		// emitting any argument here when it depends on an exit-time read.
-		if call, direct := e.res.(Res_Call); direct && call.f.decl != nil {
+		// Strict builds discover callees while lowering the cleanup itself,
+		// including ordinary calls whose arguments happen to be ready now.
+		if call, direct := e.res.(Res_Call); l.gen.ir_only == nil && direct && call.f.decl != nil {
 			if call.f.decl.is_extern && is_sql_pkg(call.f.pkg) && call.f.pkg != c.sql_pkg && lab_db_op(l, e, call.f) == .RowsDone {
 				ready := call.receiver == nil
 				for arg in call.slots do if !lab_defer_ready(arg) do ready = false
@@ -225,7 +231,7 @@ lab_defer_call :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: Lab_Op, success: 
 		return lab_cleanup(l, e, &Block{stmts = {&stmt}})
 	}
 	f := l.gen.emitting.f
-	if !is_sql_pkg(f.pkg) || f.pkg == c.sql_pkg do return lab_cleanup(l, e, block.block)
+	if l.gen.ir_only != nil || !is_sql_pkg(f.pkg) || f.pkg == c.sql_pkg do return lab_cleanup(l, e, block.block)
 	// The driver captures the mutable predicate by reference and borrows
 	// the handle. The checked body decides when to arm and disarm.
 	if l.early || f.pkg.engine == "" ||
@@ -420,12 +426,13 @@ lab_db_op :: proc(l: ^Lab_Lowering, e: ^Expr, f: ^Fn_Info) -> Lab_Sql_Op {
 	case "open_error", "connect_state", "connect_error", "error_state", "error_message":
 		arity := op == "error_state" || op == "error_message" ? 1 : 0
 		if _, ok := lab_sql_driver(l, e, pkg, op, arity); ok && types_equal(f.ret, t_string) do return .ErrorText
-	case "close", "finish", "rollback", "notify_flush", "lock_timeout":
-		arity := op == "rollback" ? 2 : op == "lock_timeout" ? 2 : 1
+	case "close", "finish", "rollback", "notify_flush", "notify_cut", "lock_timeout":
+		int_arg := op == "lock_timeout" || op == "notify_cut"
+		arity := op == "rollback" || int_arg ? 2 : 1
 		if _, ok := lab_sql_driver(l, e, pkg, op, arity); !ok || f.ret.kind != .Void do return .None
 		db := prune(f.params[0].type)
 		if !lab_db_handle(db) || db.info.pkg != pkg || db.info.name != "Db" do return .None
-		if op == "lock_timeout" && !types_equal(f.params[1].type, t_int) do return .None
+		if int_arg && !types_equal(f.params[1].type, t_int) do return .None
 		if op == "close" do return f == db.info.drops ? .Close : .None
 		return .Control
 	case "rows_begin":

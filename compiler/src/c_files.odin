@@ -115,7 +115,7 @@ C_Split :: struct {
 	files:         [][dynamic]C_Unit, // the last is the positions, which need nothing declared
 	lab_positions: []Lab_Position,
 	lab_counts:    [dynamic]Lab_Count_Entry,
-	lab_adapted:   [dynamic]Lab_Callback_Entry,
+	lab_adapted:   [dynamic]Lab_Adapted_Entry,
 	lab_data:      [dynamic]Lab_Datum, // the data whose C is left out
 	lab_memory:    [dynamic]Lab_Function, // live functions whose C is left out
 	selection:     C_Selection,
@@ -820,8 +820,8 @@ follow_c_entries :: proc(s: ^C_Split, units: []C_Unit, entries: []^Cut, named: [
 			if e.adapt != .Direct {
 				// The native entry defines the original C symbol. Keep the
 				// typed declaration unaliased and emit only live entries.
-				append(&s.lab_adapted, Lab_Callback_Entry{name = name, target = e.symbol,
-				                                      unit = e.adapt == .Unit, option = e.adapt == .Ref_Option})
+				append(&s.lab_adapted, Lab_Adapted_Entry{name = name, target = e.symbol, params = e.params,
+				                                     option = e.adapt == .Ref_Option})
 				continue
 			}
 			decl = aprintf("%s __asm__(\"%s\");\n", decl[:len(decl)-2], e.symbol)

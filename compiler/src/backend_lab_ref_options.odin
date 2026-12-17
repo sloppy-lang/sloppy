@@ -48,6 +48,9 @@ lab_ref_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool
 	t := lab_body_type(l, e)
 	if l.early || !lab_nullable(t) do return 0, false
 	if lab_handle_fallback(l, e) do return 0, false
+	if res, ok := e.res.(Res_Call); ok && l.gen.ir_only != nil && res.f.owner != nil && res.f.owner.kind == .Interface {
+		lab_ir_dispatch(l, e, res)
+	}
 	if site, ok := l.gen.fc.lab_dispatches[e]; ok do return lab_dispatch_call(l, e, site)
 	if lab_interface_option(t) {
 		// Only the Some constructor below can convert a concrete value.
@@ -108,6 +111,9 @@ lab_ref_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool
 		}
 		id, found := l.locals[res.binding]
 		if found && l.fn.code[id].kind == "obj_slot" && types_equal(lab_binding_type(l, res.binding), t) {
+			if l.gen.ir_only != nil && e in l.gen.fc.lab_moves && l.fn.code[id].op == "slot" {
+				return lab_move_slot_local(l, e, id, "obj"), true
+			}
 			return lab_local_read(l, id, "obj"), true
 		}
 		return id, found && !res.binding.is_var && !res.binding.boxed && types_equal(lab_binding_type(l, res.binding), t) && l.fn.code[id].kind == "obj"
@@ -117,6 +123,7 @@ lab_ref_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool
 	case Res_Variant_Call:
 		// The checker also writes Some for an implicitly lifted reference.
 		if res.info != option_info || res.index != 0 || len(res.slots) != 1 || res.slots[0] == nil do return 0, false
+		lab_ir_move_argument(l, res.slots[0])
 		item := t.args[0]
 		if lab_closure_type(item) {
 			actual := lab_body_type(l, res.slots[0])
@@ -134,13 +141,18 @@ lab_ref_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool
 		id := lab_expr(l, res.slots[0]) or_return
 		if lab_interface(item) do id = lab_interface_coerce(l, res.slots[0], id, item) or_return
 		if l.fn.code[id].kind != kind do return 0, false
-		return lab_ref_some(l, e, t, id), true
+		box := lab_ref_some(l, e, t, id)
+		// Some took the payload temporary. Only a still-live place may
+		// also be displayed on an assertion's failing edge.
+		if l.gen.ir_only != nil && l.assert_values != nil && !lab_assert_live(l, id) do delete_key(l.assert_values, res.slots[0])
+		return box, true
 	case Res_Value_Call:
 		if v, call := e.v.(Call); call {
 			if lab_optional_indirect_site(l, e) do return lab_indirect_optional(l, e, v, res)
 			return lab_indirect(l, e, v, res)
 		}
 	case Res_Call:
+		if lab_ir_expecting(l, res) do return lab_ir_expect(l, e, res)
 		if res.f.library == "prelude" && res.f.owner != nil && res.f.owner.is_prelude && res.f.owner.name == "Weak" {
 			if result, ok := lab_weak_call(l, e, res); ok do return result, true
 			return 0, false
@@ -164,6 +176,7 @@ lab_ref_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool
 		   res.f.owner.name == "string" && res.f.name == "slice" {
 			return lab_lifted_slice(l, e, res)
 		}
+		if l.gen.ir_only != nil do lab_ir_callee(l, e, res)
 		inst := l.gen.fc.lab_calls[e]
 		if inst == nil || !lab_nullable(inst.ret) || lab_record_key(inst.ret) != key do return 0, false
 		if res.receiver != nil && chain_is_optional(res.receiver) do return 0, false

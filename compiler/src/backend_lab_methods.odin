@@ -12,12 +12,13 @@ lab_con_length_at :: proc(g: ^Gen, ct: ^C_Type) -> (at: i64, ok: bool) {
 	return layout.room ? 24 : 16, true // one that can be on a cycle has a place on the collector's list first
 }
 
-lab_con_builtin :: proc(g: ^Gen, inst: ^Instance, key: string, ret: ^C_Type, choice := Builtin_Choice{}) -> ^Lab_Function {
+lab_con_builtin :: proc(g: ^Gen, inst: ^Instance, key: string, ret: ^C_Type, choice := Builtin_Choice{}, at := "") -> ^Lab_Function {
 	if !lab_con_wanted(g) do return nil
 	params := make([]^C_Type, len(inst.params), context.temp_allocator)
 	for p, i in inst.params do params[i] = lab_box_ctype(p)
 	c: Lab_Con
 	if !lab_con_begin(&c, g, inst.lent_name != "" ? inst.lent_name : inst.name, params, ret) do return nil
+	if at != "" do lab_con_set_where(&c, at)
 	// What's an object is read through, and passed on as a word.
 	self := -1
 	if len(params) > 0 && params[0].heap {
@@ -47,6 +48,18 @@ lab_con_builtin :: proc(g: ^Gen, inst: ^Instance, key: string, ret: ^C_Type, cho
 		if length_at, ok = lab_con_length_at(g, params[0]); !ok || self < 0 do return nil
 	}
 	switch key {
+	case "Decimal.$read":
+		if g.ir_only == nil || !lab_decimal_builtin(inst.f) do return nil
+		_, payload := lab_con_arm(&c, ret, 0)
+		out := lab_con_zeros(&c, ret)
+		addr := lab_mem_op(&c.b, "offset", "obj", out.room, lab_mem_const(&c.b, payload), 1)
+		why := lab_con_words(&c, "sl_ir_dec_read", {addr, self, c.params[1].words[0]}, "i64")
+		if !param_borrowed(inst.f, 0) do lab_con_let_go(&c, self)
+		fine := lab_mem_op(&c.b, "when", "", lab_con_is(&c, why, 0))
+		lab_mem_op(&c.b, "write", "", out.room, lab_mem_const(&c.b, 1), 0, 1)
+		lab_mem_op(&c.b, "write", "", addr, why, 0, 8)
+		lab_mem_land(&c.b, fine)
+		lab_con_return(&c, out)
 	case ".$as":
 		// The same words, by another name.
 		from, from_ok := lab_mem_layout(g, params[0])

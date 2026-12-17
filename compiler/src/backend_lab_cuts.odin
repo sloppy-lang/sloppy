@@ -34,8 +34,8 @@ show :: proc(c: ^Lab_Con, b, k: int, t: ^Type, v: Lab_Con_Value, top := false) {
 			c.ok = false
 			return
 		}
-		name := held_show(t, true)
-		lab_con_words(c, aprintf("%s_made", name), {})
+		name := c.g.ir_only != nil ? aprintf("lab_held_cut_%d", lab_box_ctype(t).id) : held_show(t, true)
+		if c.g.ir_only == nil do lab_con_words(c, aprintf("%s_made", name), {})
 		lab_con_words(c, strings.clone(name), {b, k, v.words[0], v.words[1], lab_mem_const(&c.b, top ? 1 : 0)})
 		return
 	}
@@ -50,11 +50,21 @@ show :: proc(c: ^Lab_Con, b, k: int, t: ^Type, v: Lab_Con_Value, top := false) {
 		lab_con_show(c, b, t, v)
 		over(c, b, k)
 		lab_mem_land(&c.b, full)
+	case c.g.ir_only != nil && (is_string_ct(ct) || lab_string_wrapper(t) || t.info == error_info):
+		run(c, top ? "sl_out_cut_string" : "sl_out_cut_quoted", {word(b), word(k), v})
 	case top && is_string_ct(ct): run(c, "sl_out_cut_string", {word(b), word(k), v})
 	case top && t.kind == .Prim && t.prim == .Char:
 		run(c, "sl_b_char", {word(b), v})
 		over(c, b, k)
 	case hides_its_insides(t): lab_con_cut_say(c, b, k, t.info.name)
+	case c.g.ir_only != nil:
+		// Discover recursive formatters by layout, without need_cut's C walk.
+		p := c.g.ir_only
+		if !p.cut_needed[ct] {
+			p.cut_needed[ct] = true
+			append(&p.cuts, ct)
+		}
+		run(c, aprintf("lab_cut_%d", ct.id), {word(b), word(k), v})
 	case: run(c, strings.clone(need_cut(t)), {word(b), word(k), v})
 	}
 }

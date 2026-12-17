@@ -224,8 +224,17 @@ void sl_http_h2_watch(int64_t stream, int64_t gone); /* the request's `gone`, a 
 void sl_http_h2_respond(int64_t stream, int64_t status, SlString *headers, SlString *body, SlString *file);
 void sl_http_h2_trail(int64_t stream, SlString *lines); /* `sl_http_stream_trail` over HTTP/2, apart so only a program that reaches it has it */
 
+/* A prebuilt driver supplies these too, since its callers don't include this header. */
+#ifdef SLOPPY_HTTP_PREBUILT
+#define SL_HTTP_LOCAL
+#define SL_HTTP_INLINE
+#else
+#define SL_HTTP_LOCAL static __attribute__((noinline, unused))
+#define SL_HTTP_INLINE static inline
+#endif
+
 /* `http`'s line on standard error for a handler's error that isn't an `HttpError`, with what `whatFailed` says of it. */
-static __attribute__((noinline, unused)) void sl_http_failed(SlString *what) {
+SL_HTTP_LOCAL void sl_http_failed(SlString *what) {
     static const char said[] = "a request failed, and it got a 500 because this isn't an `HttpError`: ";
     flockfile(stderr);
     fwrite(said, 1, sizeof said - 1, stderr);
@@ -239,7 +248,7 @@ static __attribute__((noinline, unused)) void sl_http_failed(SlString *what) {
  * type arguments, followed by ` {`, `(` or nothing, as `xml.Position { line: 3 }`, and otherwise `name: text`, as for a type with a `toString`
  * of its own. So an error is said the same whether it's held as an interface or not. `http` and `grpc`'s `whatFailed` call it, once in a
  * program however many types of error it logs, and only a program that logs one has it. */
-static __attribute__((noinline, unused)) SlString *sl_http_named(SlString *name, SlString *text) {
+SL_HTTP_LOCAL SlString *sl_http_named(SlString *name, SlString *text) {
     const char *end = memchr(name->bytes, '<', (size_t)name->len), *bare;
     if (!end) end = name->bytes + name->len;
     for (bare = end; bare > name->bytes && bare[-1] != '.';) bare--;
@@ -261,7 +270,7 @@ static __attribute__((noinline, unused)) SlString *sl_http_named(SlString *name,
 
 /* A 405's `Allow` so far, as `GET, POST`, with `method` after it unless it's there already, as two routes on a pattern can have the same method. Here rather than in
  * http.c, so it's built with the program, which every server is: the libraries' C keeps an unwind table for each function, even in a stripped build. */
-static inline SlString *sl_http_allowing(SlString *allowed, SlString *method) {
+SL_HTTP_INLINE SlString *sl_http_allowing(SlString *allowed, SlString *method) {
     for (const char *at = allowed->bytes, *end = at + allowed->len; at < end;) {
         const char *comma = memchr(at, ',', (size_t)(end - at));
         const char *stop = comma ? comma : end;
@@ -280,6 +289,9 @@ static inline SlString *sl_http_allowing(SlString *allowed, SlString *method) {
     joined[len] = 0;
     return sl_string_take(joined, (int64_t)len);
 }
+#undef SL_HTTP_LOCAL
+#undef SL_HTTP_INLINE
+
 #ifdef SLOPPY_HTTP_INTERNAL
 /* What http.c and http_h2.c share, which generated code never sees. */
 struct SlTask;

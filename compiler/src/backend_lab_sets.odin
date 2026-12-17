@@ -90,6 +90,10 @@ lab_set_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool
 		if v, call := e.v.(Call); call do return lab_indirect(l, e, v, res)
 	case Res_Call:
 		if res.receiver != nil && chain_is_optional(res.receiver) do return 0, false
+		if l.gen.ir_only != nil && res.f.owner != nil && res.f.owner.kind == .Interface {
+			lab_ir_dispatch(l, e, res)
+			if site, found := l.gen.fc.lab_dispatches[e]; found do return lab_dispatch_call(l, e, site)
+		}
 		op := lab_call(l, e, false) or_return
 		return lab_invoke(l, op), true
 	}
@@ -140,10 +144,15 @@ lab_pattern_member :: proc(l: ^Lab_Lowering, t: ^Type, p: ^Pattern) -> int {
 // A common field of every member is read only from the selected variant.
 lab_set_field :: proc(l: ^Lab_Lowering, e: ^Expr, field: Field_Expr, base: ^Type) -> (result: int, success: bool) {
 	if l.early do return 0, false
-	t := lab_body_type(l, e)
-	kind := lab_result_value_kind(t)
+	out := lab_body_type(l, e)
+	t, set := out, base
+	kind := lab_result_value_kind(out)
+	if lab_set_option(base) {
+		if l.gen.ir_only == nil || !lab_ref_option(out) do return 0, false
+		t, set, kind = out.args[0], base.args[0], "obj"
+	}
 	if kind == "" || kind == "optional" do return 0, false
-	members := lab_result_members(base)
+	members := lab_result_members(set)
 	if len(members) == 0 do return 0, false
 	for m in members {
 		m := prune(m)
@@ -164,7 +173,7 @@ lab_set_field :: proc(l: ^Lab_Lowering, e: ^Expr, field: Field_Expr, base: ^Type
 	call := Lab_Call{instance = name, symbol = name, result = kind,
 	                 params = slice.clone([]string{"obj"}), takes = make([]bool, 1),
 	                 records = slice.clone([]string{"", key}), args = slice.clone([]int{owner})}
-	if kind == "obj" do call.records[0] = lab_record_key(t)
+	if kind == "obj" do call.records[0] = lab_record_key(out)
 	append(&l.fn.calls, call)
 	return lab_invoke(l, {op = "call", kind = kind, a = len(l.fn.calls) - 1, line = int(e.pos.line)}), true
 }

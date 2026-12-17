@@ -21,22 +21,25 @@ lab_assert :: proc(l: ^Lab_Lowering, s: ^Stmt, v: Assert_Stmt) -> bool {
 	l.assert_values = &values
 	defer l.assert_values = nil
 	header := aprintf("%s:%d: assertion failed: %s\n", path_at(g.file, s.pos.offset), s.pos.line, g.file.text[v.from:s.end])
-	if !lab_assert_check(l, s.pos, header, v.cond) do return false
+	lefts := make([dynamic]^Expr, context.temp_allocator)
+	if !lab_assert_check(l, s.pos, header, v.cond, v.cond, &lefts) do return false
 	lab_end_expr(l)
 	return true
 }
 
 // && checks each operand separately. For || the left is an ordinary
 // expression; its pieces are still in scope if the right check fails.
-lab_assert_check :: proc(l: ^Lab_Lowering, pos: Pos, header: string, e: ^Expr) -> bool {
+lab_assert_check :: proc(l: ^Lab_Lowering, pos: Pos, header: string, e, whole: ^Expr, lefts: ^[dynamic]^Expr) -> bool {
 	if v, binary := e.v.(Binary); binary {
-		if v.op == .And do return lab_assert_check(l, pos, header, v.left) && lab_assert_check(l, pos, header, v.right)
+		if v.op == .And do return lab_assert_check(l, pos, header, v.left, whole, lefts) && lab_assert_check(l, pos, header, v.right, whole, lefts)
 		if v.op == .Or {
 			left, ok := lab_expr(l, v.left)
 			if !ok || l.fn.code[left].kind != "bool" do return false
 			skip := lab_add(l, {op = "when", a = left})
 			base := len(l.temps)
-			if !lab_assert_check(l, pos, header, v.right) do return false
+			append(lefts, v.left)
+			defer pop(lefts)
+			if !lab_assert_check(l, pos, header, v.right, whole, lefts) do return false
 			lab_release(l, l.temps[base:])
 			resize(&l.temps, base)
 			l.fn.code[skip].target = len(l.fn.code)
@@ -44,9 +47,10 @@ lab_assert_check :: proc(l: ^Lab_Lowering, pos: Pos, header: string, e: ^Expr) -
 		}
 	}
 	lines, found := l.gen.fc.lab_asserts[e]
-	if !found do return false
+	if !found && l.gen.ir_only == nil do return false
 	cond, ok := lab_expr(l, e)
 	if !ok || l.fn.code[cond].kind != "bool" do return false
+	if l.gen.ir_only != nil do lines = lab_ir_assert_lines(l, e, whole, lefts[:]) or_return
 	pass := lab_add(l, {op = "when", a = cond})
 	base := len(l.temps)
 	key := lab_assert_key()
@@ -78,6 +82,62 @@ lab_assert_check :: proc(l: ^Lab_Lowering, pos: Pos, header: string, e: ^Expr) -
 	}
 	l.fn.code[pass].target = len(l.fn.code)
 	return true
+}
+
+// Use the checked source spans for labels, and the existing IR operands for
+// the values. Never re-run a call to explain why its result failed.
+lab_ir_assert_lines :: proc(l: ^Lab_Lowering, e, whole: ^Expr, lefts: []^Expr) -> ([]Lab_Assert_Line, bool) {
+	lines := make([dynamic]Lab_Assert_Line, context.temp_allocator)
+	shown := make(map[string]bool, context.temp_allocator)
+	label :: proc(l: ^Lab_Lowering, part: ^Expr) -> string {
+		text := l.gen.file.text[part.pos.offset:part.end]
+		return strings.join(strings.fields(text, context.temp_allocator), " ", context.temp_allocator)
+	}
+	left, right: ^Expr
+	if v, binary := e.v.(Binary); binary {
+		#partial switch v.op {
+		case .Eq, .Ne, .Lt, .Gt, .Le, .Ge:
+			left, right = v.left, v.right
+			for side, i in ([2]^Expr{left, right}) {
+				prefix := i == 0 ? "  left:  " : "  right: "
+				if e != whole {
+					#partial switch lit in side.v {
+					case Int_Lit, Float_Lit, Bool_Lit, Char_Lit, Dot_Name: continue
+					case String_Lit: if len(lit.parts) == 0 do continue
+					}
+					name := label(l, side)
+					shown[name] = true
+					prefix = aprintf("  %s = ", name)
+				}
+				append(&lines, Lab_Assert_Line{side, lab_canon(lab_body_type(l, side)), prefix})
+			}
+		}
+	}
+	for part in lab_ir_assert_parts(l, e, lefts) {
+		if part == left || part == right do continue
+		if v, binary := part.v.(Binary); binary && (v.op == .And || v.op == .Or || v.op == .Coalesce) do return nil, false
+		t := lab_canon(lab_body_type(l, part))
+		if t.kind == .Void || t.kind == .Never || t.kind == .Fn do continue
+		name := label(l, part)
+		if shown[name] do continue
+		shown[name] = true
+		append(&lines, Lab_Assert_Line{part, t, aprintf("  %s = ", name)})
+	}
+	seen := make(map[^Type]bool, context.temp_allocator)
+	for line in lines do if !lab_ir_show(l.gen, line.type, &seen, true) do return nil, false
+	return lines[:], true
+}
+
+// As in part_still_there, a counted argument taken by the callee is no
+// longer a diagnostic operand. Even when IR can retain a local directly,
+// the source call consumed its copy. Borrowed places remain visible.
+lab_ir_assert_taken :: proc(l: ^Lab_Lowering, res: Res_Call, params: []^Type) {
+	offset := res.f.has_self ? 1 : 0
+	for t, i in params {
+		arg := i < offset ? res.receiver : res.slots[i-offset]
+		if arg not_in l.assert_values^ || arg in l.gen.fc.lab_lent || param_borrowed(res.f, i) do continue
+		if lab_ir_require(l.gen, t) && lab_ir_layout(l.gen, t).rc do delete_key(l.assert_values, arg)
+	}
 }
 
 // A consumed temporary no longer has an owner. An immutable field can

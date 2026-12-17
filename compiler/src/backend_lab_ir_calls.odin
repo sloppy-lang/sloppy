@@ -1,0 +1,686 @@
+package sloppy
+
+import "core:slice"
+import "core:strings"
+
+// Set before loading any packages, including cached generators.
+ir_only_build: bool
+ir_only_release: bool
+
+Lab_IR_Runner :: struct {
+	runtime, plugin, binary, problem: string,
+	release: bool,
+}
+
+// No text generator participates in this walk. A call must name a body,
+// an intrinsic, a layout operation, or an independently checked import.
+Lab_IR_Program :: struct {
+	module: Lab_Module,
+	entry: string,
+	rule_entries: []string,
+	imports: map[^Fn_Decl]string,
+	symbols: map[string]string,
+	shapes: map[string]Lab_Shape,
+	gen: ^Gen,
+	unicode: bool,
+	bundles: map[string]map[string]string,
+	codecs: map[^Instance]^Instance,
+	choices: map[^Instance]Builtin_Choice,
+	argv: ^C_Type,
+	main_result: ^C_Type,
+	layouts: map[string]^C_Type,
+	ready: map[^C_Type]bool,
+	active: map[^C_Type]bool,
+	converters: map[string]^Lab_Function,
+	methods: map[string]^Instance,
+	method_adapters: map[string][2]^Type,
+	interfaces: map[^C_Type]^Lab_IR_Interface,
+	equalities: map[^C_Type]bool,
+	orders: map[int]^Lab_Function,
+	builtins: map[string]^Instance,
+	decimals: map[string]Lab_Decimal,
+	shows: map[int]^Type,
+	cuts: [dynamic]^C_Type,
+	cut_needed: map[^C_Type]bool,
+	show_methods: map[struct {t: ^Type, f: ^Fn_Info}]^Instance,
+	starts: []^Binding,
+	globals: map[string]string,
+	const_bindings: map[^Binding]string,
+	const_objects: map[string]bool,
+	const_data: [dynamic]Lab_Datum,
+	lambdas: map[string]Lab_IR_Lambda,
+	traces: [dynamic]Lab_IR_Trace,
+	shares: [dynamic]Lab_Share_Row,
+}
+
+lab_ir_publish :: proc(l: ^Lab_Lowering) -> bool {
+	g := l.gen
+	for cleanup in l.cleanups {
+		if !lab_ir_publish(cleanup) do return false
+	}
+	for site in l.math do lab_math_bridge(g, site)
+	for site in l.conversions do lab_conversion_bridge(g, site)
+	for site in l.decimals {
+		if !lab_ir_require(g, t_decimal) do return false
+		g.ir_only.decimals[site.name] = site
+	}
+	for name, list in l.lists do g.lab_lists[name] = list
+	for name, part in l.unions do g.lab_unions[name] = part
+	for name, closure in l.closures do g.lab_closures[name] = closure
+	for name, site in l.dispatches {
+		if site.name != "" do return false
+		if site.ask.target != nil && (!lab_ir_require(g, site.iface) || !lab_ir_require(g, site.ask.target)) do return false
+		g.lab_dispatches[name] = site
+	}
+	for name, inst in l.option_abis {
+		if inst != nil && inst.name in g.ir_only.builtins do g.ir_only.builtins[name] = inst
+	}
+	for name, site in l.externs {
+		if site.f == nil || site.name == "" || g.ir_only.imports[site.f.decl] != site.name do return false
+		g.lab_externs[name] = site
+	}
+	for name, global in l.globals {
+		if global not_in g.let_of && !g.ir_only.const_objects[global] do return false
+		g.ir_only.globals[name] = global
+	}
+	// More than one operation can need the same unsupported layout.
+	// Publish in a stable order so both writers report the same first use.
+	for name in lab_site_names(l.results) {
+		part := l.results[name]
+		if !lab_ir_prepare_result(g, &part) {
+			if l.gap != nil {
+				l.gap.reason, l.gap.detail = "layout", aprintf("%v %s", part.op, type_name(part.type))
+				if part.from != nil do l.gap.detail = aprintf("%s from %s", l.gap.detail, type_name(part.from))
+			}
+			return false
+		}
+		g.lab_results[name] = part
+	}
+	for name, t in l.formats do g.lab_shown[name] = t
+	for name, message in l.same_panics do g.lab_same_panics[name] = message
+	for name, t in l.assert_formats do g.lab_shown[name] = t
+	for name, shape in l.shapes do g.ir_only.shapes[name] = shape
+	for id, i in l.literal_ops do l.fn.code[id].a = lab_data_id(g, l.literals[i])
+	append(&g.lab, lab_freeze(l.fn))
+	return true
+}
+
+// Main names its error and prefers debug. Result.expect interpolates the
+// error after the caller's explanation, so it prefers toString instead.
+lab_ir_result :: proc(g: ^Gen, t: ^Type, main: bool) -> bool {
+	if !lab_result_type(t) || !lab_ir_require(g, t) do return false
+	seen := make(map[^Type]bool, context.temp_allocator)
+	return lab_ir_show(g, t.args[1], &seen, inside = main && !lab_says_text(t.args[1]))
+}
+
+// Some result kinds have their own expression walk, bypassing lab_expr.
+lab_ir_expecting :: proc(l: ^Lab_Lowering, res: Res_Call) -> bool {
+	return l.gen.ir_only != nil && lab_expect(res.f) && (res.f.owner == result_info ||
+	       res.receiver != nil && lab_result_option(lab_body_type(l, res.receiver)))
+}
+
+lab_ir_expect :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result: int, success: bool) {
+	if res.receiver == nil || len(res.slots) != 1 || res.slots[0] == nil do return
+	t := lab_canon(lab_body_type(l, res.receiver))
+	nested := lab_result_option(t)
+	if nested {
+		if !lab_ir_require(l.gen, t) do return
+	} else if !lab_ir_result(l.gen, t, false) do return
+	value := t.args[0]
+	kind := value.kind == .Void ? "i64" : lab_result_value_kind(value)
+	if kind == "" || value.kind == .Never do return
+	box: int
+	if nested do box = lab_field_value(l, res.receiver) or_return
+	else do box = lab_result_expr(l, res.receiver) or_return
+	why := lab_expr(l, res.slots[0]) or_return
+	// The adapter borrows both operands, but expect owns them in source.
+	if l.assert_values != nil do lab_ir_assert_taken(l, res, {t, t_string})
+	name := aprintf("fn_expect_%s_%d", l.gen.fc.name, len(l.fn.calls))
+	call := Lab_Call{instance = name, result = kind, params = slice.clone([]string{"obj", "str"}),
+	                 args = slice.clone([]int{box, why}), takes = make([]bool, 2),
+	                 records = slice.clone([]string{"", lab_record_key(t), ""})}
+	if kind == "obj" do call.records[0] = lab_record_key(value)
+	return lab_text_call(l, e, call), true
+}
+
+lab_ir_list :: proc(g: ^Gen, t: ^Type) -> (string, bool) {
+	t := lab_canon(t)
+	if t.kind != .Named || len(t.args) != 1 || !(is_list(t.info) || is_table(t.info)) do return "", false
+	if !lab_ir_require(g, t) do return "", false
+	return lab_ir_layout(g, t).lab_id, true
+}
+
+lab_ir_site :: proc(fn: Lab_Function, site: int) -> string {
+	for op in fn.code do if op.op == "call" && op.a == site do return aprintf("%s:%d", fn.file, op.line)
+	return ""
+}
+
+lab_ir_codec :: proc(f: ^Fn_Info) -> bool {
+	if f.pkg != c.prelude || f.owner != nil || f.decl.body == nil do return false
+	for prefix in ([]string{"$writeJson", "$readJson", "$json", "$marshal", "$unmarshal", "$decodeJson", "$encodeJson"}) {
+		if strings.has_prefix(f.name, prefix) do return true
+	}
+	switch f.name {
+	case "$ruleSaid", "$ruleInt", "$ruleFloat", "$ruleJson", "$ctSaid", "$source", "$sourceFields", "$sourceHeld":
+		return true
+	case "$brokeRule", "$madeFromDefaults", "$whole", "$nothing", "$keyStep", "$none", "$tamed", "isNumeral": return true
+	case "$part", "$shownWire", "$wireShown", "$number", "$numbered", "$wireFloat", "$unionKind", "$wireKind": return true
+	case "$encodeWire", "$unbased", "$decodeSpelled", "$decoding", "$spellable", "$spell", "$respell", "$decodingText",
+	     "$isNumber", "$keyOf", "$isName", "$placeOf", "$pieceOf", "$cutPiece", "$written", "$writtenOut", "$oneOf", "$tagOf", "$object",
+	     "$field", "$has", "$passed", "$tupleItems", "$tupleItem": return true
+	}
+	return false
+}
+
+lab_ir_prelude :: proc(f: ^Fn_Info) -> bool {
+	if f.pkg != c.prelude || f.decl.body == nil do return false
+	if f.decl.rule_of != nil && lab_generated_body(f) do return true
+	if lab_ir_codec(f) || f.owner != nil && f.owner.name == "$Decoding" do return true
+	if f.owner == nil {
+		switch f.name {
+		case "$fractionText", "$roundTo", "$digitsFrom", "$shared", "$share", "$leadShared", "$runShared", "$undoInside", "$unit": return true
+		case "$htmlEscape", "$htmlText", "$htmlMaybe", "$htmlAll", "$htmlUrl", "$safeHtml": return true
+		case "$notPatchable", "$canBeNone", "$keeps", "$dotted": return true
+		case "$temp", "$tempDir", "$walk", "$fsDone", "$fsKind", "$fsInfo", "$fsCopy",
+		     "$globFrom", "$globJoin", "$globWild", "$globBraces", "$globMatch", "$pathParts", "$globParts",
+		     "$globPart", "$globClassEnd", "$globClassHas": return true
+		}
+		return false
+	}
+	switch lab_ir_builtin_key(f) {
+	case "program.waitForStop", "program.stopSignal", "program.StopSignal.number", "Html.toString": return true
+	case "Range.contains", "Range.isEmpty": return true
+	case "Scope.parallel", "Task.wait", "Task.core", "Task.all", "Task.allSettled": return true
+	case "TaskLocal.get", "TaskLocal.enter", "TaskLocal.holding", "Restore.done": return true
+	case "Refusal.of", "Refusal.toString", "Refusal.debug", "fs.Info.dangling", "Value.$describe": return true
+	case "Cancel.new", "Cancel.after", "Cancel.cancel", "Cancel.cancelled", "Cancel.timedOut", "Cancel.$watch", "Cancel.$unwatch",
+	     "Cancel.left", "Cancel.run", "Cancel.$held", "Cancelled.toString": return true
+	case "Atom.new", "Atom.leaf", "Atom.get", "Atom.set", "Atom.update", "Atom.modify", "Atom.$changed",
+	     "Channel.recvWithin",
+	     "Counter.new", "Counter.get", "Counter.set", "Counter.add":
+		return true
+	}
+	if f.owner.name == "FieldChange" || f.owner.name == "NestedChange" || f.owner.name == "FieldPath" || f.owner.name == "Uuid" || f.owner.name == "SharedMap" do return true
+	if f.owner == redacted_info {
+		switch f.name {
+		case "new", "reveal", "toString": return true
+		}
+		return false
+	}
+	if f.owner.name == "Duration" do return lab_duration_location(f) || f.name == "nanos" || f.name == "parse" || f.has_self
+	if !f.has_self {
+		if f.owner == bytes_info do return f.name == "of" || f.name == "fromBase64" || f.name == "fromBase32" || f.name == "fromHex"
+		if f.owner.name == "MutBytes" do return f.name == "withCapacity"
+		if f.owner.name == "fs" {
+			switch f.name {
+			case "writeBytes", "createBytes", "appendBytes", "createTempFile", "createTempDir", "walk", "glob",
+			     "info", "listInfo", "space", "setMode", "removeTree", "copy", "move": return true
+			}
+		}
+		return f.owner.name == "env" && f.name == "all"
+	}
+	if f.owner.name == "Channel" do return f.name == "send" || f.name == "sendIfOpen" || f.name == "trySend" || f.name == "sendOrClose"
+	if f.owner == template_info || f.owner == html_template_info do return f.name == "render" || f.name == "text"
+	return is_list(f.owner) || f.owner == result_info || f.owner == option_info ||
+	       f.owner.kind == .Prim || f.owner == bytes_info || f.owner.name == "MutBytes" || f.owner == chars_info || is_table(f.owner)
+}
+
+lab_ir_builtin_key :: proc(f: ^Fn_Info) -> string {
+	return tprintf("%s.%s", f.owner == nil ? "" : f.owner.name, f.name)
+}
+
+// Calls and function values both reach the checked specialization through
+// lab_ir_instance. Only that specialization has an ordinary body.
+lab_ir_template_body :: proc(f: ^Fn_Info) -> bool {
+	// A named schema's set query is a generated method. Its selected
+	// match-type arm still has to pass lab_sql_entry and lab_sql_query.
+	if f.decl.is_generated && !(lab_sql_body(f) && f.has_self && f.owner != nil &&
+	   f.owner.database != nil && f.owner.database.pkg == c.sql_engines["sqlite"]) {
+		return false
+	}
+	return !f.decl.is_extern && f.decl.body != nil && f.taken == nil &&
+	       f.default_of == nil && (f.owner == nil || f.owner.kind != .Interface)
+}
+
+// The same last read can be a direct argument, an indirect argument
+// or the payload of a constructor. Assertions keep values for diagnostics.
+lab_ir_move_argument :: proc(l: ^Lab_Lowering, arg: ^Expr) {
+	if l.gen.ir_only == nil || l.assert_values != nil || arg == nil || !arg.moves do return
+	if local, ok := arg.res.(Res_Local); ok && local.binding in l.move_bindings do l.gen.fc.lab_moves[arg] = true
+}
+
+lab_ir_callee :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) {
+	// The checker marked lends on the original declaration. An overload
+	// selected below can borrow differently and can add default arguments.
+	lending := res
+	res := res
+	f := res.f
+	if e in l.gen.fc.lab_calls || f.decl == nil || len(res.slots) != len(f.params) {return}
+	if f.owner != nil && f.owner.kind == .Interface {
+		if call := lab_ir_bound_call(res); call != nil {
+			res, f = call, call.f
+			l.gen.fc.lab_kept[e] = call.slots
+		} else {
+			lab_ir_dispatch(l, e, res)
+			return
+		}
+	}
+	if len(l.move_bindings) > 0 {
+		lab_ir_move_argument(l, res.receiver)
+		for arg in res.slots do lab_ir_move_argument(l, arg)
+	}
+	builtin := f.pkg == c.prelude && f.decl.body == nil
+	private_cell, database_cast, log_cast := false, false, false
+	codec := false
+	if builtin {
+		switch lab_ir_builtin_key(f) {
+		case ".$writeJson", ".$writeJsonSpelled", ".$readJson", ".$readJsonSpelled", ".$marshal", ".$unmarshal", ".$wireOf":
+			codec = true
+		case ".$shownDepth":
+			if !l.gen.tasks && !l.gen.shown_declared {
+				l.gen.shown_declared = true
+				append(&l.gen.ir_only.const_data, Lab_Datum{name = "sl_shown_depth", bytes = make([]u8, 8)})
+			}
+		case ".$absent", ".$isAbsent":
+			// JSON's missing field is a Null with its own identity.
+			if !l.gen.absent_declared {
+				l.gen.absent_declared = true
+				append(&l.gen.lab_units, Lab_Unit{name = "sl_absent", tag = 0})
+			}
+		case "Channel.bounded":
+			// lab_bounded has its own site-specific constructor.
+			l.gen.needs_tasks = true
+			return
+		case ".$locals", ".$setLocals", ".$same":
+			l.gen.needs_tasks = true
+			if !l.gen.tasks do return
+			private_cell = true
+		case ".$as", ".$atomRead", ".$atomReadDone", ".$atomWriteBegin", ".$atomWriteEnd", ".$atomMakeLeaf":
+			if f.name == "$as" && is_sql_pkg(l.gen.emitting.f.pkg) {
+				database_cast = true
+			} else if f.name == "$as" && l.gen.emitting.f.library == "log" {
+				log_cast = true
+			} else {
+				if l.private_owner == nil do return
+				private_cell = true
+			}
+		case ".$parallelStart", ".$parallelFor", ".$parallelWait":
+			l.gen.needs_tasks = true
+			if f.name != "$parallelWait" do l.gen.needs_shares = true
+			if !l.gen.tasks do return
+		case ".$holdStill", "Scope.spawn", "Scope.onEnd", "Scope.cancel", "Channel.$send", "Channel.$sendIfOpen",
+		     ".$cancelNew", ".$cancelCancel", ".$cancelState", ".$cancelDue", ".$cancelRun", ".$cancelWatch", ".$cancelUnwatch", ".$cancelHeld",
+		     "Channel.$trySend", "Channel.recv", "Channel.close", "Channel.$isClosed", "Channel.$recvWithin",
+		     ".catchPanic", ".yield", ".sleep", ".$clockNanos", "program.stopping", "program.stop", "program.$stopSignal", "program.$waitForStop":
+			if f.name == "spawn" && len(res.slots) > 1 && res.slots[1] != nil do l.gen.needs_shares = true
+			l.gen.needs_tasks = true
+			if !l.gen.tasks do return
+		case ".$isShared", ".$markShared":
+			if !l.gen.tasks && !lab_atom(l.private_owner) && !lab_shared_map(l.private_owner) do return
+		case ".debug", ".hashOf", ".nameOfValue", "env.get", "env.$name", "string.checkOffset", "string.peek":
+		case "stdin.readAll", "stdin.readBytes", "stdin.readLine", "stdout.flush", "stdout.write", "stderr.print", "stderr.write", ".exit",
+		     "fs.readText", "fs.readBytes", "fs.readAt", "fs.writeText", "fs.create", "fs.append", "fs.sync",
+		     "fs.list", "fs.$entries", "fs.exists", "fs.isFile", "fs.isDir", "fs.realPath", "fs.mtime", "fs.size",
+		     "fs.rename", "fs.remove", "fs.mkdir", "fs.$makeTemp", "fs.$run":
+		case "Bytes.slice", "Bytes.toMut", "Bytes.join", "MutBytes.empty", "MutBytes.$withCapacity",
+		     "MutBytes.$push2", "MutBytes.$push4", "MutBytes.$push8", "MutBytes.zeroed", "MutBytes.push",
+		     "MutBytes.pushAll", "MutBytes.slice", "MutBytes.truncate", "MutBytes.freeze":
+		case "Map.empty", "MutMap.empty", "Set.empty", "MutSet.empty",
+		     "Map.put", "MutMap.put", "Set.add", "MutSet.add", "MutMap.freeze", "MutSet.freeze",
+		     "Map.get", "MutMap.get", "Map.has", "MutMap.has", "Set.has", "MutSet.has",
+		     "Map.remove", "MutMap.remove", "Set.remove", "MutSet.remove", "MutMap.clear", "MutSet.clear",
+		     "Map.keys", "MutMap.keys", "Map.values", "MutMap.values", "Set.toList", "MutSet.toList",
+		     "Map.entries", "MutMap.entries":
+		case "string.words", "string.lines", "string.split", "List.empty", "List.add", "MutList.empty":
+			result := lab_body_type(l, e)
+			if chain_is_optional(e) && lab_ref_option(result) do result = result.args[0]
+			if _, ok := lab_ir_list(l.gen, result); !ok do return
+		case "List.toMut", "MutList.freeze":
+			if res.receiver == nil do return
+			if _, ok := lab_ir_list(l.gen, lab_body_type(l, res.receiver)); !ok do return
+			if _, ok := lab_ir_list(l.gen, lab_body_type(l, e)); !ok do return
+		case "Bytes.new":
+			if len(res.slots) != 1 || res.slots[0] == nil do return
+			if _, ok := lab_ir_list(l.gen, lab_body_type(l, res.slots[0])); !ok do return
+		case "Bytes.toTextLossy", "string.replace", "string.$asciiLower", "string.$asciiUpper",
+		     "string.$asciiTrim", "string.$asciiTrimStart", "string.$asciiTrimEnd", "string.lastIndexOf",
+		     "Char.code", "Char.fromCode", "string.toInt", "string.toFloat", "Bytes.toText",
+		     "Option.expect", "float.floor", "float.ceil", "float.round", "float.bits", "float.fromBits",
+		     "float.bits32", "float.fromBits32", "float.roundToInt":
+		case "string.$unicodeLower", "string.$unicodeUpper", "string.$unicodeTrim", "string.$unicodeTrimStart",
+		     "string.$unicodeTrimEnd", "string.caseFold", "string.equalsIgnoringCase", "Char.$unicode",
+		     "Char.$unicodeCase", "Char.isWhitespace":
+			l.gen.ir_only.unicode = true
+		case "List.join", "List.sortedBy", "MutList.push", "MutList.clear", "MutList.set", "MutList.insert", "MutList.remove",
+		     "List.get", "MutList.get", "MutList.pop":
+			if res.receiver == nil do return
+			receiver := lab_body_type(l, res.receiver)
+			// An optional chain unwraps the receiver before the checked
+			// method is instantiated, while res.receiver still has the
+			// optional type of the chain's base.
+			if chain_is_optional(e) {
+				if p := prune(receiver); p != nil && p.kind == .Named && p.info == option_info && len(p.args) == 1 {
+					receiver = p.args[0]
+				}
+			}
+			if _, ok := lab_ir_list(l.gen, receiver); !ok do return
+		case: return
+		}
+	} else if lab_decimal_builtin(f) {
+		if f.name != "$read" do return
+		builtin = true
+	} else if lab_ir_prelude(f) {
+		ready_body(f)
+	} else if f.decl.reads_types {
+		// find_instance specializes at g.at. A forwarded comptime
+		// parameter without a list here leaves a checked runtime loop.
+		if !lab_ir_template_body(f) do return
+	} else {
+		if f.pkg == c.prelude || !lab_plan_named(res, caller_site = true) do return
+		// Checked Sloppy in a bundled library uses the same entry ABI.
+		// Any foreign dependency must still have an independent import.
+		body := f.taken != nil ? f.taken : f
+		if body.pkg.lib != nil do ready_body(body)
+		if !lab_ordinary_body(body, concrete = f.taken != nil || about_caller(f) || f.check_moves || f.decl.is_generated) &&
+		   !(f.state == .Done && lab_sql_body(f)) {return}
+	}
+	l.gen.at = e
+	to := make([]^Type, len(res.to))
+	for t, i in res.to {
+		to[i] = lab_plan_type(t)
+		if !lab_result_closed(to[i]) do return
+	}
+	if f.pkg == c.prelude && f.owner != nil && f.owner.name == "Atom" && (f.name == "new" || f.name == "leaf") {
+		for t in to do if !is_shareable(t) || holds_connection(t) do return
+	}
+	lab_ir_widen_handed(to, res.asks)
+	if codec {
+		if len(to) != 1 do return
+		if to[0].kind == .Set && f.name == "$wireOf" do return
+		// A type inferred only from an omitted argument defaults to never.
+		// marshal_target_of uses the void codec for this unit layout.
+		if to[0].kind == .Never && f.name != "$wireOf" do to[0] = t_void
+		if lab_interface(to[0]) {
+			if !to[0].info.asks_marshal do return
+			// Plain JSON goes through the checked $writeJsonVia body.
+			// Its $marshal call and the spelled writer use typed slots.
+			if f.name != "$writeJson" {
+				if method := lab_ir_codec_method(res, to[0]); method != nil do lab_ir_dispatch(l, e, method)
+				return
+			}
+		}
+	}
+	inst := lab_ir_instance(f, res.from, to)
+	if codec && to[0].kind == .Set && f.name != "$readJson" && f.name != "$readJsonSpelled" {
+		if !lab_ir_union_codec(l.gen, inst, to[0]) do return
+	} else if codec {
+		target := lab_ir_codec_target(inst)
+		if target == nil || target == inst || len(target.params) != len(inst.params) || !types_equal(target.ret, inst.ret) do return
+		for t, i in inst.params do if !types_equal(t, target.params[i]) do return
+		l.gen.ir_only.codecs[inst] = target
+	}
+	if private_cell {
+		body := l.gen.emitting
+		if body.name == "" do body = body.asked_by
+		if body == nil || body.f.pkg != c.prelude || !lab_private_builtin(body, inst) do return
+	}
+	if database_cast && !lab_sql_any(l.gen.emitting, inst) && !lab_pool_cast(l.gen.emitting, inst) do return
+	if log_cast && !lab_private_builtin(l.gen.emitting, inst) do return
+	if node, ok := e.v.(Call); ok {
+		offset := f.has_self ? 1 : 0
+		for t, i in inst.params {
+			arg := i < offset ? res.receiver : res.slots[i-offset]
+			if arg == nil || !lends_in_place(node, lending, i) do continue
+			l.gen.fc.lab_lent[arg] = true
+			if lab_movable_owner(t) && lab_db_local(l, arg) {
+				l.gen.fc.lab_db_lent[arg] = true
+				if arg.moves && l.assert_values == nil do l.gen.fc.lab_db_moves[arg] = true
+			}
+		}
+	}
+	l.gen.fc.lab_calls[e] = inst
+	if builtin {
+		for t in inst.params do if !lab_ir_require(l.gen, t) do return
+		if !lab_ir_require(l.gen, inst.ret) do return
+		if f.owner == nil && f.name == "debug" {
+			seen := make(map[^Type]bool, context.temp_allocator)
+			if len(inst.params) != 5 || !lab_ir_show(l.gen, inst.params[0], &seen, true) do return
+			l.gen.cut_used = true
+		}
+		if f.owner == list_info && f.name == "sortedBy" {
+			if lab_ir_order(l.gen, inst.to[len(inst.to)-1]) == "" do return
+		}
+		if f.owner == list_info && f.name == "join" {
+			seen := make(map[^Type]bool, context.temp_allocator)
+			if !lab_ir_show(l.gen, inst.params[0].args[0], &seen) do return
+		}
+		l.gen.ir_only.builtins[inst.name] = inst
+	}
+}
+
+// Only the bundled declarations can select a runtime ABI. Compare their
+// resolved types with independent header facts before emitting any objects.
+lab_ir_bundled :: proc(f: ^Fn_Info) -> bool {
+	if f == nil || f.pkg == nil || f.decl == nil || !f.decl.is_extern do return false
+	if f.library == "dynamicsql" {
+		sqlite := c.sql_engines["sqlite"]
+		if sqlite == nil || len(c.sql_engines) != 1 ||
+		   f.pkg.lib == nil || f.pkg.lib != find_library("dynamicsql") || f.decl.is_blocking ||
+		   f.decl.c_header != "sl_dynamicsql.h" || !strings.has_prefix(f.name, "sl_dyn_") {return false}
+		if f.decl.c_sig != nil && f.decl.c_sig.checked do return true
+		// The shared header erases only the connection to void *. Check
+		// the driver's exact type here and the header ABI independently.
+		switch f.name {
+		case "sl_dyn_start", "sl_dyn_param", "sl_dyn_transaction", "sl_dyn_backend_pid", "sl_dyn_keep_notices", "sl_dyn_next_notice":
+			if len(f.params) == 0 do return false
+			db := prune(f.params[0].type)
+			return lab_db_handle(db) && db.info.pkg == sqlite && db.info.name == "Db"
+		}
+		return false
+	}
+	if f.decl.c_sig == nil || !f.decl.c_sig.checked do return false
+	if f.decl.is_blocking && f.library != "crypto" && f.library != "archive" &&
+	   !(f.library == "time" && f.name == "sl_tz_load" || f.library == "log" && f.name == "sl_log_wait") {return false}
+	if is_sql_pkg(f.pkg) {
+		// The shared driver's dispatch is for the engines it was built
+		// with. Never give a PostgreSQL connection to a SQLite-only copy.
+		sqlite := c.sql_engines["sqlite"]
+		if sqlite == nil || len(c.sql_engines) != 1 do return false
+		// A library overlay can rename the original declaration to
+		// $previousN_... without changing the symbol it imports.
+		return f.pkg == sqlite && f.decl.c_sig.header == "sloppy_sqlite.h" && strings.has_prefix(c_fn_name(f), "sl_sqlite_") ||
+		       f.pkg == c.sql_pkg && f.decl.c_sig.header == "sloppy_db.h" && strings.has_prefix(f.name, "sl_db_")
+	}
+	switch f.library {
+	case "notify":
+		return c.libraries_imported["notify"] && c.sql_engines["sqlite"] != nil && len(c.sql_engines) == 1 &&
+		       f.pkg.lib != nil && f.pkg.lib == find_library("notify") && f.decl.c_sig.header == "sloppy_sqlite.h" &&
+		       strings.has_prefix(f.name, "sl_sqlite_notify_")
+	case "prelude":
+		return f.pkg == c.prelude && f.decl.c_sig.header == "sloppy.h" &&
+		       (lab_adapted_extern(f) || strings.has_prefix(f.name, "sl_json_") || strings.has_prefix(f.name, "sl_bytes_") ||
+		        f.name == "sl_uuid_parse" || f.name == "sl_uuid_new" || f.name == "sl_task_core")
+	case "crypto":
+		// OpenSSL and Argon2 use the same header, but separate objects.
+		return f.pkg.lib != nil && f.pkg.lib == find_library("crypto") && f.decl.c_sig.header == "sl_crypto.h" &&
+		       (strings.has_prefix(f.name, "sl_crypto_") ||
+		        strings.has_prefix(f.name, CRYPTO_OPENSSL_PREFIX) && !strings.has_prefix(f.name, CRYPTO_ARGON2_PREFIX))
+	case "grpc":
+		return f.pkg.lib != nil && f.pkg.lib == find_library("grpc") && f.decl.c_sig.header == "http.h" && f.name == "sl_http_named"
+	case "log":
+		return f.pkg.lib != nil && f.pkg.lib == find_library("log") &&
+		       (f.decl.c_sig.header == "sl_log.h" && strings.has_prefix(f.name, "sl_log_") ||
+		        f.decl.c_sig.header == "sloppy.h" && f.name == "sl_colors_for")
+	case "http":
+		return f.pkg.lib != nil && f.pkg.lib == find_library("http") && f.decl.c_sig.header == "http.h" &&
+		       (strings.has_prefix(f.name, "sl_http_") || strings.has_prefix(f.name, "sl_ws_"))
+	case "fetch":
+		return f.pkg.lib != nil && f.pkg.lib == find_library("fetch") && f.decl.c_sig.header == "fetch.h" &&
+		       strings.has_prefix(f.name, "sl_fetch_")
+	case "math":
+		return f.pkg.lib != nil && f.pkg.lib == find_library("math") && f.decl.c_sig.header == "math.h"
+	case "process", "watch", "time", "regex", "binary", "gzip", "archive", "net", "mail", "term", "pgparse", "random", "zstd", "brotli":
+		return f.pkg.lib != nil && f.pkg.lib == find_library(f.library) && f.decl.c_sig.header == tprintf("%s.h", f.pkg.lib.c_name)
+	}
+	return false
+}
+
+lab_ir_bundle_signature :: proc(g: ^Gen, f: ^Fn_Info) -> bool {
+	if !lab_ir_bundled(f) do return false
+	abi :: proc(t: ^Type, f: ^Fn_Info, result: bool) -> string {
+		lib := f.library == "grpc" ? "http" : f.library
+		t := prune(t)
+		if t == t_void && result do return "void"
+		if t == t_int do return "int64_t"
+		if t == t_bool do return "bool"
+		if lib == "notify" {
+			if !result && lab_db_handle(t) && t.info.pkg == c.sql_engines["sqlite"] && t.info.name == "Db" do return "SlSqliteDb *"
+			return t == t_string ? "const char *" : ""
+		}
+		if is_sql_pkg(f.pkg) {
+			if lab_float_type(t) do return "double"
+			if t.kind == .Named && t.info == option_info do t = prune(t.args[0])
+			if t == t_string do return "const char *"
+			if t.kind != .Named || t.info.pkg != f.pkg || t.info.kind != .Foreign do return ""
+			switch t.info.name {
+			case "Db": return "SlSqliteDb *"
+			case "DbRows": return "SlSqliteRows *"
+			case "$DbAny", "$PoolHeld": return "void *"
+			case "$DbStreamReader": return "SlDbReader *"
+			}
+			return ""
+		}
+		if lib == "time" do return t == t_string ? "const char *" : ""
+		if lib == "math" do return types_equal(t, t_float) ? "double" : ""
+		if lib == "dynamicsql" && !result {
+			if lab_db_handle(t) && t.info.pkg == c.sql_engines["sqlite"] && t.info.name == "Db" do return "void *"
+			if t == t_string do return "SlString *"
+			if lab_ref_option(t) && t.args[0] == t_string do return "const char *"
+		}
+		if result && lab_ref_option(t) do t = t.args[0]
+		if lib == "log" && lab_log_held(t) do return "void *"
+		if lib == "prelude" && strings.has_prefix(f.name, "sl_json_") {
+			if lab_json_in(t) do return "SlJsonIn *"
+			if lab_json_out(t) do return f.name == "sl_json_spells" ? "const SlJson *" : "SlJson *"
+			if result && lab_u64_type(t) do return "uint64_t"
+			if result && lab_float_type(t) do return "double"
+		}
+		if lab_extern_handle(t) && t.info.drops.library == lib && lab_ir_bundled(t.info.drops) {
+			switch lib {
+			case "dynamicsql": return "DynamicHandle *"
+			case "fetch": if t.info.drops.name == "sl_fetch_free" do return "FetchCall *"
+			case "net": if t.info.drops.name == "sl_net_free" || t.info.drops.name == "sl_net_half_free" do return "SlNet *"
+			case "gzip": if t.info.drops.name == "sl_inflate_free" do return "SlInflater *"
+			case "zstd":
+				if t.info.drops.name == "sl_zstd_enc_stream_free" do return "SlZstdStream *"
+				if t.info.drops.name == "sl_unzstd_free" do return "SlUnzstd *"
+			case "brotli":
+				if t.info.drops.name == "sl_unbrotli_free" do return "SlUnbrotli *"
+			case "archive": if t.info.drops.name == "sl_archive_free" do return "SlArchiveDir *"
+			case "http":
+				switch t.info.drops.name {
+				case "sl_http_close": return "HttpConn *"
+				case "sl_http_mp_free": return "HttpMultipart *"
+				}
+			case "crypto":
+				switch t.info.drops.name {
+				case "sl_crypto_derived_free", "sl_crypto_hashing_free", "sl_crypto_file_free": return "void *"
+				}
+			case "process": return "SlProcess *"
+			case "prelude": return "SlFsJob *"
+			case "watch": if t.info.name == "Notify" && t.info.drops.name == "sl_watch_free" do return "SlWatch *"
+			}
+		}
+		if t == t_string || lab_bytes(t) do return result || lib == "http" || lib == "fetch" || lib == "prelude" && strings.has_prefix(f.name, "sl_fs_job_") ? "SlString *" : "const SlString *"
+		return ""
+	}
+	ret := abi(f.ret, f, true)
+	if ret == "" do return false
+	args := make([]string, len(f.params), context.temp_allocator)
+	for p, i in f.params {
+		args[i] = abi(p.type, f, false)
+		if args[i] == "" do return false
+	}
+	key := is_sql_pkg(f.pkg) || f.library == "notify" ? "sqlite" : f.library
+	if key == "grpc" do key = "http"
+	if key == "log" && f.name == "sl_colors_for" {
+		if len(args) != 1 || args[0] != "int64_t" || f.decl.c_sig.params[0].c_type != "int" do return false
+		args[0], key = "int", "prelude"
+	}
+	signatures := g.ir_only.bundles[key]
+	symbol := key == "http" && f.name == "sl_ws_text" ? "sl_ws_message" : c_fn_name(f)
+	if key == "prelude" && strings.has_prefix(symbol, "sl_bytes_") do symbol = aprintf("sl_out_%s", symbol[len("sl_bytes_"):])
+	if key == "fetch" && f.name == "sl_fetch_ws_text" do symbol = "sl_fetch_ws_message"
+	signature := aprintf("%s(%s)", ret, len(args) == 0 ? "void" : strings.join(args, ", "))
+	if known, exists := signatures[symbol]; exists && known != signature do return false
+	signatures[symbol] = signature
+	if key == "log" do signatures["sl_log_finish"] = "void(void)"
+	if key == "pgparse" do signatures["sl_pgparse_finish"] = "void(void)"
+	g.ir_only.bundles[key] = signatures
+	if key == "brotli" && "gzip" not_in g.ir_only.bundles {
+		// The brotli decoder's C inflates its dictionary with gzip's inflater.
+		g.ir_only.bundles["gzip"] = make(map[string]string)
+	}
+	g.needs_tasks ||= f.pkg.lib != nil && f.pkg.lib.on_tasks || f.name == "sl_task_core" || key == "http"
+	return true
+}
+
+lab_ir_import_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result: int, success: bool) {
+	f := res.f
+	if res.receiver != nil || res.asks != 0 do return 0, false
+	n := len(res.slots)
+	symbol, kind, param := "", "i64", "i64"
+	if lab_ir_bundled(f) do return lab_extern_call(l, e, res)
+	// The SQL prelude declares this runtime function alongside its pool
+	// helpers. It lives in the core runtime, not the SQLite bundle.
+	if f.pkg != nil && f.pkg == c.sql_pkg && f.name == "sl_cpus" {
+		if !f.decl.is_extern || f.decl.c_sig == nil || !f.decl.c_sig.checked ||
+		   f.decl.c_sig.header != "sloppy_db.h" || n != 0 || len(f.params) != 0 || f.ret != t_int {
+			return 0, false
+		}
+		symbol = f.name
+		core := l.gen.ir_only.bundles["prelude"]
+		core[symbol] = "int64_t(void)"
+		l.gen.ir_only.bundles["prelude"] = core
+	} else if f.pkg == c.prelude && f.owner == nil && f.decl.body == nil {
+		switch f.name {
+		case "sl_string_quoted":
+			if n != 1 || !f.decl.is_extern do return 0, false
+			symbol, kind, param = "sl_out_quoted", "str", "str"
+		case "print":
+			if n != 1 do return 0, false
+			symbol, param = "lab_print", "str"
+		case "$intRadix":
+			if n != 2 do return 0, false
+			symbol, kind = "sl_int_radix", "str"
+		case "debug":
+			if n == 0 || res.slots[0] == nil do return 0, false
+			for arg in res.slots[1:] do if arg != nil do return 0, false
+			return lab_interpolate(l, e, String_Lit{segments = {"", ""}, parts = {res.slots[0]}}, debug = true)
+		case: return 0, false
+		}
+	} else {
+		symbol = l.gen.ir_only.imports[f.decl]
+		if symbol == "" || n != len(f.params) do return 0, false
+		// Only int64_t throughout can go straight to the archive. The shared
+		// adapter range-checks cint arguments and sign-extends cint results.
+		sig := f.decl.c_sig
+		adapt := sig.ret_c_type != "" || sig.ret_resolved != t_int
+		for p in sig.params do adapt ||= p.c_type != "" || p.resolved != t_int
+		if adapt {
+			l.gen.fc.lab_extern_names[e] = symbol
+			return lab_extern_call(l, e, res)
+		}
+	}
+	name := aprintf("fn_ir_%s", symbol)
+	call := Lab_Call{instance = name, result = kind, params = make([]string, n), takes = make([]bool, n), args = make([]int, n)}
+	for arg, i in res.slots[:n] {
+		if arg == nil do return 0, false
+		call.params[i] = param
+		call.takes[i] = symbol == "lab_print"
+		call.args[i] = lab_expr(l, arg) or_return
+		if l.fn.code[call.args[i]].kind != param do return 0, false
+	}
+	l.gen.ir_only.symbols[name] = symbol
+	return lab_text_call(l, e, call), true
+}

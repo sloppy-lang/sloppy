@@ -23,7 +23,7 @@ Gives :: enum {
 }
 
 // `args` is what's passed: a parameter by its number, one that's an `Option` of a number with `?` before it, for the highest there is where
-// it's `None`, `#` and a number, `t` or `f`, `@` for room for a word, `L` for a new list, `B` for what runs what blocks, and `n` and `b`
+// it's `None`, `#` and a number, `t` or `f`, `@` for room for a word, `L` for a new list, `B` for what runs what blocks, `I` for the stdin reader, and `n` and `b`
 // for a string's length and bytes. `frees` is which parameters are let go after.
 @(private = "file")
 Run :: struct {symbol, args: string, gives: Gives, frees: string}
@@ -101,6 +101,9 @@ runs := map[string]Run {
 	"MutBytes.truncate"        = {"sl_mutbytes_truncate", "0 1", .Nothing, ""},
 	"MutBytes.freeze"          = {"sl_mutbytes_freeze", "0", .Word, ""},
 	"env.get"                  = {"sl_env_get", "0", .Some, ""},
+	"stdin.readAll"            = {"sl_stdin_all", "t I", .File, ""},
+	"stdin.readBytes"          = {"sl_stdin_all", "f I", .File, ""},
+	"stdin.readLine"           = {"sl_stdin_line", "I", .Some, ""},
 	"fs.rename"                = {"sl_fs_rename", "0 1 B", .Error, ""},
 	"fs.remove"                = {"sl_fs_remove", "0 B", .Error, ""},
 	"fs.mkdir"                 = {"sl_fs_mkdir", "0 B", .Error, ""},
@@ -203,6 +206,7 @@ run_one :: proc(c: ^Lab_Con, r: Run, ret: ^C_Type, inst: ^Instance, self: int) {
 		case 't': append(&args, as_word(num(c, 1)))
 		case 'f': append(&args, as_word(num(c, 0)))
 		case 'B': append(&args, as_word(runner(c)))
+		case 'I': append(&args, as_word(c.g.tasks ? lab_entry_symbol(&c.b, "sl_stdin_read") : num(c, 0)))
 		case 'n': append(&args, as_word(length_of(c, self)))
 		case 'b': append(&args, as_word(lab_mem_op(&c.b, "read", "i64", self, value = STRING_BYTES, width = 8)))
 		case '#':
@@ -793,11 +797,18 @@ merge_sort :: proc(c: ^Lab_Con, keys, length, order_at: int, key_size: int, key_
 sorted_by :: proc(c: ^Lab_Con, inst: ^Instance, ret: ^C_Type, self: int) -> bool {
 	by := inst.to[len(inst.to)-1]
 	key_ct := lab_box_ctype(by)
-	compare, kind := cmp_fn(by), -1 // in SlSortKey
-	for t, i in ([3]^Type{t_int, t_float, t_string}) do if compare == tprintf("cmp_%d", lab_box_ctype(t).id) do kind = i
+	// The runtime has direct orders for these three keys. Strict builds
+	// never ask the text generator for a comparison function.
+	compare, kind := "", -1 // in SlSortKey
+	if c.g.ir_only == nil do compare = cmp_fn(by)
+	else if order := c.g.ir_only.orders[lab_ir_order_id(by)]; order != nil do compare = order.name
+	for t, i in ([3]^Type{t_int, t_float, t_string}) {
+		base := lab_box_ctype(t)
+		if c.g.ir_only != nil ? key_ct == base : compare == tprintf("cmp_%d", base.id) do kind = i
+	}
 	list := list_of(c, self)
 	layout, fits := lab_mem_layout(c.g, key_ct)
-	if compare == "" || key_ct.name == "SlDecimal" || !fits || !c.ok do return false
+	if kind < 0 && compare == "" || c.g.ir_only == nil && key_ct.name == "SlDecimal" || !fits || !c.ok do return false
 	size := layout.size
 	closure := c.params[1].words[0]
 	c.fn.params[closure], c.fn.code[closure].kind = "obj", "obj"

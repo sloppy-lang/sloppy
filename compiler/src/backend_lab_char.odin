@@ -48,7 +48,13 @@ lab_char_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: boo
 		if lab_option_type(lab_body_type(l, v.left)) do return lab_coalesce(l, v)
 		return lab_result_default(l, v, "i64")
 	}
-	if field, ok := e.v.(Field_Expr); ok do return lab_variant_field(l, e, field, lab_body_type(l, field.base))
+	if field, ok := e.v.(Field_Expr); ok {
+		base := lab_body_type(l, field.base)
+		if l.gen.ir_only != nil && lab_heap_record(base) && !field_optional(field) && !chain_is_optional(field.base) {
+			return lab_field(l, e, field, "i64")
+		}
+		return lab_variant_field(l, e, field, base)
+	}
 	if v, ok := e.v.(Index_Expr); ok && !v.optional {
 		return lab_list_read(l, e, v.base, v.index)
 	}
@@ -56,12 +62,14 @@ lab_char_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: boo
 		if v, call := e.v.(Call); call do return lab_indirect(l, e, v, res)
 	}
 	if res, ok := e.res.(Res_Call); ok && !l.early {
+		if lab_ir_expecting(l, res) do return lab_ir_expect(l, e, res)
 		if lab_text_method(res) && res.f.name == "charAt" && len(res.slots) == 1 {
 			text := lab_expr(l, res.receiver) or_return
 			at := lab_expr(l, res.slots[0]) or_return
 			name := aprintf("fn_char_at_%s_%d", l.gen.fc.name, len(l.fn.calls))
 			return lab_option_call(l, e, name, {text, at}), true
 		}
+		if l.gen.ir_only != nil do lab_ir_callee(l, e, res)
 		op := lab_call(l, e, false) or_return
 		return lab_invoke(l, op), true
 	}

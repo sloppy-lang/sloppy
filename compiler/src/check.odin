@@ -14293,7 +14293,6 @@ decimal_literal_scale :: proc(e: ^Expr) -> (scale: i64, known: bool) {
 	return 0, false
 }
 
-@(private = "file")
 rule_binary :: proc(op: Binary_Op, left, right: Rule_Value) -> Rule_Value {
 	compare :: proc(op: Binary_Op, a, b: $T) -> Rule_Value {
 		#partial switch op {

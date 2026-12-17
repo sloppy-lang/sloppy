@@ -493,6 +493,7 @@ lab_atom_hold_bridge :: proc(out: ^strings.Builder, env: Lab_Closure, call: Lab_
 // Own its outer option before calling the runtime, which may suspend, skip
 // work entirely, or return with an outer cancellation/panic still pending.
 lab_cancel_run :: proc(l: ^Lab_Lowering, inst: ^Instance) -> bool {
+	if l.gen.ir_only != nil do l.gen.needs_tasks = true
 	stmts := inst.f.decl.body.stmts
 	if !l.gen.tasks || len(stmts) < 3 || len(inst.params) != 2 do return false
 	init, declared := stmts[0].v.(Let_Stmt)
@@ -515,6 +516,12 @@ lab_cancel_run :: proc(l: ^Lab_Lowering, inst: ^Instance) -> bool {
 	lambda, literal := closure.res.(Res_Lambda)
 	env, made := l.gen.fc.lab_lambdas[closure]
 	work := inst.f.bindings[0]
+	if l.gen.ir_only != nil {
+		fn := inst.params[1]
+		if !lab_ir_signature(l.gen, fn) || len(fn.params) != 0 || !types_equal(fn.ret, t.args[0]) ||
+		   !lab_ir_require(l.gen, t) {return false}
+		env.entry, made = aprintf("lab_cancel_work_%s", l.gen.fc.name), true
+	}
 	if !literal || !made || len(lambda.captures) != 2 || lambda.captures[0] != out || lambda.captures[1] != work ||
 	   !lab_erased(lab_body_type(l, state)) {
 		return false
@@ -585,6 +592,7 @@ lab_bounded :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result: int, 
 // escapes. Normal fallthrough waits first; sl_scope_end is idempotent
 // for an already joined scope.
 lab_scope :: proc(l: ^Lab_Lowering, b: ^Binding, v: Scope_Stmt, loop: ^Lab_Loop) -> (falls, success: bool) {
+	if l.gen.ir_only != nil do l.gen.needs_tasks = true
 	if l.early || !l.gen.tasks || b == nil || b.boxed || v.body == nil do return false, false
 	owned, pending := len(l.owned), len(l.defers)
 	defer resize(&l.owned, owned)

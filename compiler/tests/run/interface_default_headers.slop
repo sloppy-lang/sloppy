@@ -1,0 +1,18 @@
+import std/http
+
+type Missing: Marshal, http.HttpError = { path: string }
+fn Missing.status(self): http.Status { return .NotFound }
+fn Missing.code(self) { return "missing" }
+
+type Busy: Marshal, http.HttpError = { delay: string }
+fn Busy.status(self): http.Status { return .ServiceUnavailable }
+fn Busy.code(self) { return "busy" }
+fn Busy.headers(self) { return [("Retry-After", self.delay)] }
+
+fn count(error: http.HttpError): int { return error.headers().length }
+
+fn main() {
+  let missing = Missing { path: "/items" }
+  print("${missing.headers().length} ${count(missing)}") // expect: 0 0
+  print("${count(Busy { delay: "5" })}") // expect: 1
+}

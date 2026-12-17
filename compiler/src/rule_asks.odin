@@ -53,7 +53,7 @@ rules_run_in_a_build :: proc() -> bool {
 
 // Asks the rule of each value `check_rule_use` couldn't judge. One that holds is known to, so it isn't asked again when the program runs, and one that
 // doesn't is an error where it's written.
-run_pending_rules :: proc(file: ^Source_File) {
+run_pending_rules :: proc(file: ^Source_File, strict: ^Lab_IR_Runner = nil) {
 	if len(pending_rules) == 0 && len(comptime_uses) == 0 do return
 	// Taken, so what a template's instances add once code is generated is asked in a round of its own. Making the program of rules can add more.
 	pending := slice.clone(pending_rules[:], context.temp_allocator)
@@ -137,10 +137,21 @@ run_pending_rules :: proc(file: ^Source_File) {
 		}
 	}
 	if len(pending) == 0 && len(loops) == 0 do return
-	c_source, made := generate_rules_c(file, roots[:])
-	if !made || len(rule_root_names) != len(roots) {
-		leave_for_run_time(pending)
-		return
+	c_source: string
+	if strict != nil {
+		when CAN_START_PROGRAMS {
+			strict.problem = lab_ir_build(file, strict.runtime, strict.plugin, strict.binary, false, strict.release, roots[:])
+			if strict.problem != "" do return
+			rule_root_names = make([dynamic]string)
+			for _, i in roots do append(&rule_root_names, fmt.aprintf("%d", i))
+		}
+	} else {
+		made: bool
+		c_source, made = generate_rules_c(file, roots[:])
+		if !made || len(rule_root_names) != len(roots) {
+			leave_for_run_time(pending)
+			return
+		}
 	}
 	requests := make([]string, len(pending) + len(loops))
 	for p, i in pending {
@@ -157,7 +168,20 @@ run_pending_rules :: proc(file: ^Source_File) {
 		strings.write_string(&b, "\n")
 		requests[len(pending) + i] = strings.to_string(b)
 	}
-	answers, ok, asked := rules_answered(file.path, c_source, requests)
+	answers: []Rule_Answer
+	ok, asked: bool
+	if strict != nil {
+		when CAN_START_PROGRAMS {
+			answers, ok = answer_rules_binary(file.path, strict.binary, requests)
+			if !ok {strict.problem = "couldn't start IR rule evaluator"; return}
+			for answer in answers {
+				if answer.answered && (answer.text == "!" || answer.text == "?") {
+					strict.problem = "unsupported: build-time rule input"
+					return
+				}
+			}
+		}
+	} else do answers, ok, asked = rules_answered(file.path, c_source, requests)
 	if !ok {
 		// Whoever was left the questions checks again with the answers, so there's nothing to say yet, of a top-level value either.
 		if !asked do leave_for_run_time(pending)
@@ -203,25 +227,27 @@ run_pending_rules :: proc(file: ^Source_File) {
 			continue
 		}
 		if !answer.answered || len(answer.text) == 0 || answer.text[0] != '1' do continue
-		call := &ask.use.e.v.(Call)
-		values := call_values(call^)
-		if values == nil {
-			// A copied call can share its syntax, but not a new answer.
-			if call.extra != nil do call.extra = new_clone(call.extra^)
-			values = new(Comptime_Values)
-			values.lists = make(map[int]string)
-			call_extra_mut(call).values = values
-		}
-		list := runner_text(answer.text[1:])
-		values.lists[ask.loop.at] = list
-		// Known by what its loops go over, which is all a function made for it has of its arguments, so calls whose loops go over the same share one:
-		// every `xml.field` with no format, whatever its path.
-		values.key = fmt.aprintf("%s\x1f%d=%s", values.key, ask.loop.at, list)
+		record_loop_list(ask.use, ask.loop, runner_text(answer.text[1:]))
 	}
 }
 
+record_loop_list :: proc(use: Comptime_Use, loop: Value_Loop, list: string) {
+	call := &use.e.v.(Call)
+	values := call_values(call^)
+	if values == nil {
+		// A copied call can share its syntax, but not a new answer.
+		if call.extra != nil do call.extra = new_clone(call.extra^)
+		values = new(Comptime_Values)
+		values.lists = make(map[int]string)
+		call_extra_mut(call).values = values
+	}
+	values.lists[loop.at] = list
+	// Known by what its loops go over, which is all a function made for it has of its arguments, so calls whose loops go over the same share one:
+	// every `xml.field` with no format, whatever its path.
+	values.key = fmt.aprintf("%s\x1f%d=%s", values.key, loop.at, list)
+}
+
 // What's said of a value a rule was asked about: where it's written, or for one in a template's instance, as the instance's own mistakes are.
-@(private = "file")
 rule_said :: proc(p: Pending_Rule, message: string, help := "") {
 	if p.made_in != nil do report_in_instance(p.made_in, p.expr.pos, p.expr.end, message, help)
 	else do report(p.file, p.expr.pos, p.expr.end, message, help)

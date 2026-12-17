@@ -29,7 +29,14 @@ lab_con_named :: proc(c: ^Lab_Con, out: int, t: ^Type, v: Lab_Con_Value, failed 
 		return
 	}
 	if failed && lab_says_text(t) do return
-	say :: proc(c: ^Lab_Con, out: int, text: string) {lab_mem_op(&c.b, "store", "", out, lab_entry_symbol(&c.b, lab_literal_name(text)))}
+	say :: proc(c: ^Lab_Con, out: int, text: string) {
+		if c.g.ir_only != nil {
+			// Strict literal symbols hold a pointer to the immortal string.
+			id := lab_data_id(c.g, strings.clone(text))
+			ptr := start_static(c, c.g.lab_data[id].symbol)
+			lab_mem_op(&c.b, "store", "", out, lab_mem_op(&c.b, "read", "i64", ptr, width = 8))
+		} else do lab_mem_op(&c.b, "store", "", out, lab_entry_symbol(&c.b, lab_literal_name(text)))
+	}
 	by_value := (t.kind == .Named || t.kind == .Variant) && is_by_value_union(t.info)
 	switch {
 	case (t.kind == .Named || t.kind == .Variant) && t.info != option_info && (by_value || t.info.kind == .Union):
@@ -58,8 +65,14 @@ lab_con_named :: proc(c: ^Lab_Con, out: int, t: ^Type, v: Lab_Con_Value, failed 
 			c.ok = false
 			return
 		}
-		named := strings.clone(lab_held_name(t))
-		lab_con_words(c, strings.concatenate({named, "_made"}), {})
+		named: string
+		if c.g.ir_only != nil {
+			lab_ir_interface(c.g, v.ct).named = true
+			named = aprintf("lab_held_name_%d", v.ct.id)
+		} else {
+			named = strings.clone(lab_held_name(t))
+			lab_con_words(c, strings.concatenate({named, "_made"}), {})
+		}
 		lab_mem_op(&c.b, "store", "", out, lab_con_words(c, named, {v.words[0], v.words[1]}, "i64"))
 	case: say(c, out, lab_described(t))
 	}

@@ -90,6 +90,15 @@ lab_con_counting :: proc(g: ^Gen, name: string, ct: ^C_Type, keep: bool) -> ^Lab
 	return lab_con_end(&c)
 }
 
+// A checked injection may wrap an integer in its named type. Matching
+// slot sizes alone cannot establish that two payloads are interchangeable.
+lab_con_same_value :: proc(g: ^Gen, a, b: ^C_Type) -> bool {
+	if a == b do return true
+	if g.ir_only == nil || a == nil || b == nil || a.name == "" || a.name != b.name do return false
+	return lab_nominal_int(a.type) && lab_nominal_int_base(a.type) == b.type ||
+	       lab_nominal_int(b.type) && lab_nominal_int_base(b.type) == a.type
+}
+
 Lab_Con_Arm :: struct {
 	from, to: int, // which arm of each
 	convert:  string, // the function that makes the one the other, if it isn't the same in memory
@@ -113,7 +122,7 @@ lab_con_convert :: proc(g: ^Gen, name: string, from, to: ^C_Type, arms: []Lab_Co
 			made, ok := lab_con_call(c, convert, {v}, ct)
 			c.ok &&= ok
 			v = made
-		} else if v.ct != ct do c.ok = false
+		} else if !lab_con_same_value(c.g, v.ct, ct) do c.ok = false
 		if c.ok do lab_con_store(c, room, at, v)
 	}
 	if member {
@@ -193,7 +202,7 @@ lab_con_equal :: proc(c: ^Lab_Con, x, y: Lab_Con_Value, boolean: ^C_Type, no: ^[
 		lab_con_same(c, a, b, no)
 		return
 	}
-	text := x.ct.type != nil && x.ct.type.kind == .Prim && x.ct.type.prim == .String
+	text := x.ct.type != nil && (is_string_ct(x.ct) || c.g.ir_only != nil && (lab_bytes(x.ct.type) || lab_string_wrapper(x.ct.type)))
 	r, ok := lab_con_call(c, text ? "sl_string_eq" : aprintf("eq_%d", x.ct.id), {x, y}, boolean)
 	c.ok &&= ok
 	append(no, lab_mem_op(&c.b, "when", "", lab_con_is(c, lab_mem_op(&c.b, "and", "i64", r.words[0], lab_mem_const(&c.b, 0xff)), 0)))
@@ -207,12 +216,16 @@ lab_con_equality :: proc(g: ^Gen, ct, boolean: ^C_Type, shape: Lab_Mem_Shape, id
 	no := make([dynamic]int, context.temp_allocator)
 	x, y := c.params[0], c.params[1]
 	yes := make([dynamic]int, context.temp_allocator)
-	text := ct.type != nil && ct.type.kind == .Prim && ct.type.prim == .String
+	text := ct.type != nil && (is_string_ct(ct) || g.ir_only != nil && (lab_bytes(ct.type) || lab_string_wrapper(ct.type)))
 	u, by_value := g.lab_mem_unions[ct]
 	switch {
 	case identity || text: // one word, or the first of an interface's
 		if text do lab_con_equal(&c, x, y, boolean, &no)
 		else do lab_con_same(&c, x.words[0], y.words[0], &no)
+	case g.ir_only != nil && lab_nominal_int(ct.type): lab_con_equal(&c, x, y, boolean, &no)
+	case g.ir_only != nil && ct.name == "SlDecimal":
+		cmp := lab_con_words(&c, "sl_ir_dec_cmp", {lab_con_room(&c, x), lab_con_room(&c, y)}, "i64")
+		lab_con_same(&c, cmp, lab_mem_const(&c.b, 0), &no)
 	case ct.type != nil && ct.type.kind == .Prim:
 		if ct.name == "SlDecimal" do return nil // whose functions are only in a header, for C to write in
 		if ct.name == "double" || ct.name == "float" {

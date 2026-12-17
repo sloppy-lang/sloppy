@@ -243,3 +243,14 @@ ZSTD_HASHES :: [?]u64 {
 	#load_hash("../lib/zstd/compress/zstd_opt.c", "fnv64a"),
 	#load_hash("../lib/zstd/compress/zstd_preSplit.c", "fnv64a"),
 }
+
+// A digest of all the vendored codec sources a prepared strict runtime carries,
+// in the same order prepare29.py concatenates them.
+zstd_sources_digest :: proc() -> string {
+	b := strings.builder_make()
+	strings.write_string(&b, ZSTD_ENC_LIB.c)
+	for h in ZSTD_HEADERS do strings.write_string(&b, h[1])
+	for file in ZSTD_DECODER_C do strings.write_string(&b, file[1])
+	for file in ZSTD_ENCODER_C do strings.write_string(&b, file[1])
+	return sha256_hex(transmute([]u8)strings.to_string(b))
+}
