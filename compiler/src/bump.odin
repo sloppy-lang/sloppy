@@ -4,7 +4,7 @@ import "base:runtime"
 import "core:mem"
 import "core:mem/virtual"
 
-// What a compiler run allocates lives about as long as the run, so it's handed out in order from large blocks and never freed. The
+// What a compiler run allocates lives about as long as the run, so it's handed out in order from large blocks and never reused. The
 // last allocation can grow in place, which covers most of what a growing array or string does. A block is fresh from the system, so
 // it's zero until something is written there.
 Bump :: struct {
@@ -40,12 +40,13 @@ bump_proc :: proc(data: rawptr, mode: mem.Allocator_Mode, size, alignment: int, 
 			return b.block[at:at + size], nil
 		}
 		if size <= old_size do return ([^]byte)(old_memory)[:size], nil
-		out, err := bump_alloc(b, size, alignment, false)
+		out, err := bump_alloc(b, size, alignment, mode == .Resize)
 		if err != nil do return nil, err
 		copy(out, ([^]byte)(old_memory)[:old_size])
-		if mode == .Resize do mem.zero_slice(out[old_size:])
+		when ODIN_OS == .Linux do discard_pages(old_memory, old_size)
 		return out, nil
 	case .Free:
+		when ODIN_OS == .Linux do discard_pages(old_memory, old_size)
 		return nil, nil
 	case .Free_All, .Query_Info:
 		return nil, .Mode_Not_Implemented
@@ -57,7 +58,6 @@ bump_proc :: proc(data: rawptr, mode: mem.Allocator_Mode, size, alignment: int, 
 	return nil, .Mode_Not_Implemented
 }
 
-@(private = "file")
 bump_alloc :: proc(b: ^Bump, size, alignment: int, zeroed: bool) -> ([]byte, mem.Allocator_Error) {
 	align := max(alignment, 1)
 	at := runtime.align_forward_int(int(uintptr(raw_data(b.block))) + b.used, align) - int(uintptr(raw_data(b.block)))
@@ -76,6 +76,16 @@ bump_alloc :: proc(b: ^Bump, size, alignment: int, zeroed: bool) -> ([]byte, mem
 	if zeroed do zero(b, at, at + size)
 	b.touched = max(b.touched, b.used)
 	return b.block[at:at + size], nil
+}
+
+// The formatter reserves an upper bound for a string, and the result is usually shorter. Give back the unused tail while this is still
+// the last allocation, so the next allocation can use those bytes.
+bump_trim_last :: proc(b: ^Bump, ptr: rawptr, size: int) {
+	if b.block == nil || size < 0 do return
+	base := uintptr(raw_data(b.block))
+	if uintptr(ptr) != base + uintptr(b.last) do return
+	end := b.last + size
+	if end >= b.last && end <= b.used do b.used = end
 }
 
 // Zeroes only what's been written before, since the rest of a block is still as the system gave it.

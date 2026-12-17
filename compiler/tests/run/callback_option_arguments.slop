@@ -1,0 +1,14 @@
+// A callback passing many optional, float and string arguments, some of them on the stack.
+fn report(a: int, b: int?, c: int?, d: int?, e: string?, f: int?, g: int,
+          h: float, i: int?, j: int, k: float, l: float, m: float, n: float,
+          o: float, p: float, q: float, r: float, s: int?) {
+  print("${a} ${b ?? -1} ${c ?? -1} ${d ?? -1} ${e ?? "-"} ${f ?? -1} ${g} ${h}") // expect: 1 31 3 4 HELLO -1 7 0.5
+  print("${i ?? -1} ${j} ${k + l + m + n + o + p + q + r} ${s ?? -1}") // expect: 9 10 40.0 31
+}
+fn run(cb: fn(int, string, float): void) { cb(31, "hello".upper(), 0.5) }
+fn main() {
+  run((n, s, x) => {
+    report(1, Some(n), Some(3), Some(4), Some(s), None, 7, x, Some(9), 10,
+           1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 8.5, Some(n))
+  })
+}

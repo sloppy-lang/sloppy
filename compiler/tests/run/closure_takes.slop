@@ -1,0 +1,73 @@
+// Closures that take a connection, and ones that take a union of types and are given a member of it, or a union of fewer.
+import std/sql { Db, DbError, Pool }
+
+schema sqlite {
+  create table notes (id integer primary key, body text not null);
+}
+
+type Gone = { id: string }
+type Full = { most: int }
+
+fn both(n: int): Result<int, Gone | Full> {
+  if n == 1 { return Err(Gone { id: "n1" }) }
+  if n == 2 { return Err(Full { most: 7 }) }
+  return Ok(n)
+}
+
+fn tell(n: int, prefix: string): string {
+  let say = (e: Gone | Full | string | int) => match e {
+    gone: Gone => "${prefix}: no ${gone.id}"
+    full: Full => "${prefix}: over ${full.most}"
+    text: string => "${prefix}: ${text}"
+    number: int => "${prefix}: number ${number}"
+  }
+  if n == 3 { return say("text ${n}") }
+  if n == 4 { return say(n * 100) }
+  if n == 5 { return say(Gone { id: "five" }) }
+  let got = both(n) else e { return say(e) }
+  return "${prefix}: ${got}"
+}
+
+fn add(db: Db, body: string): Result<int, DbError> {
+  try db.sql { insert into notes (body) values (${body}) }
+  return Ok(body.length)
+}
+
+fn keep(db: Db): Db { return db }
+
+fn lend<T>(db: Db, work: fn(Db): T): T { return work(db) }
+
+fn work(): Result<void, DbError> {
+  scope s {
+    let pool = Pool.new(s, () => Db.open(":memory:"), max: 1)
+    try pool.use(db => db.migrate())
+    let long = try pool.use(db => add(db, "one"))
+    // Given away on one way through, and kept on the other.
+    for n in 0..3 {
+      let size = try pool.use(db => {
+        if n == 1 { return add(keep(db), "given ${n}") }
+        let first = try add(db, "kept ${n}")
+        return Ok(first + (try add(db, "again")))
+      })
+      print("${n} ${size}")
+    }
+    print("${long} ${try pool.use(db => Ok(lend(db, d => { let same = keep(d); return add(same, "in") ?? -1 })))}")
+  }
+  return Ok()
+}
+
+fn main() {
+  for n in 0..6 { print(tell(n, "t")) }
+  print(debug(work()))
+  // expect: t: 0
+  // expect: t: no n1
+  // expect: t: over 7
+  // expect: t: text 3
+  // expect: t: number 400
+  // expect: t: no five
+  // expect: 0 11
+  // expect: 1 7
+  // expect: 2 11
+  // expect: 3 2
+  // expect: Ok()
+}

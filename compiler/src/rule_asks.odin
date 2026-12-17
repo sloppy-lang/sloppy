@@ -203,16 +203,20 @@ run_pending_rules :: proc(file: ^Source_File) {
 			continue
 		}
 		if !answer.answered || len(answer.text) == 0 || answer.text[0] != '1' do continue
-		e := ask.use.e
-		if e.comptime_values == nil {
-			e.comptime_values = new(Comptime_Values)
-			e.comptime_values.lists = make(map[int]string)
+		call := &ask.use.e.v.(Call)
+		values := call_values(call^)
+		if values == nil {
+			// A copied call can share its syntax, but not a new answer.
+			if call.extra != nil do call.extra = new_clone(call.extra^)
+			values = new(Comptime_Values)
+			values.lists = make(map[int]string)
+			call_extra_mut(call).values = values
 		}
 		list := runner_text(answer.text[1:])
-		e.comptime_values.lists[ask.loop.at] = list
+		values.lists[ask.loop.at] = list
 		// Known by what its loops go over, which is all a function made for it has of its arguments, so calls whose loops go over the same share one:
 		// every `xml.field` with no format, whatever its path.
-		e.comptime_values.key = fmt.aprintf("%s\x1f%d=%s", e.comptime_values.key, ask.loop.at, list)
+		values.key = fmt.aprintf("%s\x1f%d=%s", values.key, ask.loop.at, list)
 	}
 }
 

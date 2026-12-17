@@ -511,7 +511,7 @@ keep_last_of_each :: proc(file: ^Source_File, ast: ^File_AST) {
 			}
 			base := new_clone(callee^)
 			base.v = Ident{"self"}
-			callee.v = Field_Expr{base, replaced.name, callee.pos, callee.end, false, nil}
+			callee.v = Field_Expr{base, replaced.name, callee.pos, callee.end, nil}
 		}
 	}
 	fns := make([dynamic]^Fn_Decl)
@@ -543,6 +543,8 @@ all_with :: proc(lib: Library, allocator := context.allocator) -> string {
 // naming it reads none of the 10 MB. `everything_in_the_cache_is_in_its_name` checks nothing's left out.
 BUILT_IN_HASHES :: [?]u64 {
 	#load_hash("../runtime/sloppy.c", "fnv64a"),
+	#load_hash("../runtime/cut.c", "fnv64a"), // the runtime's C ends with these two: see RUNTIME_C
+	#load_hash("../runtime/cut_out.c", "fnv64a"),
 	#load_hash("../runtime/sloppy.h", "fnv64a"),
 	#load_hash("../runtime/sl_unicode.c", "fnv64a"),
 	#load_hash("../runtime/sl_unicode.h", "fnv64a"),

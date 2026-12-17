@@ -384,7 +384,7 @@ bound_by_real_eq :: proc(n: f64, bounds: ^Rule_Bounds) {
 @(private = "file")
 bound_parts :: proc(subject_side, number_side: ^Expr, field: string) -> (length: bool, n: f64, exact: Maybe(i64), ok: bool) {
 	at := subject_side
-	if s, is_field := at.v.(Field_Expr); is_field && s.name == "length" && !s.optional && !is_field_of_self(at, field) {
+	if s, is_field := at.v.(Field_Expr); is_field && s.name == "length" && !field_optional(s) && !is_field_of_self(at, field) {
 		length = true
 		at = s.base
 	}
@@ -420,7 +420,7 @@ is_field_of_self :: proc(e: ^Expr, field: string) -> bool {
 		return is_ident && id.name == "self"
 	}
 	f, is_field := e.v.(Field_Expr)
-	if !is_field || f.optional || f.name != field do return false
+	if !is_field || field_optional(f) || f.name != field do return false
 	base, is_ident := f.base.v.(Ident)
 	return is_ident && base.name == "self"
 }

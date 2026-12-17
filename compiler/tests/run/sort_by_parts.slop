@@ -1,0 +1,66 @@
+// `sortedBy` with a key the runtime has no order for: a tuple, one with counted parts, a type with a `compare` of its own, and one that panics partway.
+import std/tasks { catchPanic }
+
+type Row = { name: string, at: int, weight: float }
+
+type Version = {
+  major: int,
+  minor: int,
+}
+
+fn Version.compare(self, other: Version): int {
+  if self.major != other.major { return self.major - other.major }
+  return self.minor - other.minor
+}
+
+fn rows(): List<Row> {
+  return [
+    Row { name: "b", at: 2, weight: 1.5 },
+    Row { name: "a", at: 2, weight: 0.5 },
+    Row { name: "c", at: -1, weight: 1.5 },
+    Row { name: "", at: 2, weight: 1.5 },
+    Row { name: "ab", at: 1, weight: 0.5 },
+    Row { name: "a", at: 1, weight: 9.0 },
+    Row { name: "a", at: 2, weight: 0.25 },
+  ]
+}
+
+fn say(items: List<Row>): string {
+  return items.map((r) => "${r.name}${r.at}/${r.weight}").join(" ")
+}
+
+fn key(n: int): (string, int) {
+  if n == 3 { panic("no key for ${n}") }
+  return ("k${n % 2}", -n)
+}
+
+fn main() {
+  print(say(rows().sortedBy((r) => (r.at, r.name)))) // expect: c-1/1.5 a1/9.0 ab1/0.5 2/1.5 a2/0.5 a2/0.25 b2/1.5
+  print(say(rows().sortedBy((r) => (r.name, -r.at)))) // expect: 2/1.5 a2/0.5 a2/0.25 a1/9.0 ab1/0.5 b2/1.5 c-1/1.5
+  print(say(rows().sortedBy((r) => (r.weight, "${r.name}!")))) // expect: a2/0.25 a2/0.5 ab1/0.5 2/1.5 b2/1.5 c-1/1.5 a1/9.0
+  let versions = [110, 102, 9, 200, 102].map((n) => Version { major: n / 100, minor: n % 100 })
+  print(versions.sortedBy((v) => v).map((v) => "${v.major}.${v.minor}").join(" ")) // expect: 0.9 1.2 1.2 1.10 2.0
+
+  // Long enough for every width of run, with as many equal keys as not, which stay in the order they were in.
+  var x = 7
+  let many: MutList<(int, int)> = MutList.empty()
+  for i in 0..1000 {
+    x = (x * 1103 + 12345) % 65536
+    many.push((x % 50, i))
+  }
+  let sorted = many.freeze().sortedBy((v) => {
+    let (k, _) = v
+    return (k / 2, "same")
+  })
+  var wrong = 0
+  for i in 1..sorted.length {
+    let (k, at) = sorted[i]
+    let (before, was) = sorted[i - 1]
+    if before / 2 > k / 2 || before / 2 == k / 2 && was > at { wrong += 1 }
+  }
+  print("${sorted.length} ${wrong}") // expect: 1000 0
+  let none: List<int> = []
+  print("${none.sortedBy((n) => (n, n))} ${[7].sortedBy((n) => (n, n))}") // expect: [] [7]
+  print("${[5, 2, 4, 1].sortedBy(key)}") // expect: [4, 2, 5, 1]
+  print(debug(catchPanic(() => [1, 2, 3, 4].sortedBy((n) => key(n))))) // expect: Err("no key for 3")
+}

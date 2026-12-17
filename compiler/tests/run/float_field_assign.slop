@@ -1,0 +1,52 @@
+import std/tasks { catchPanic }
+
+// Writing a float into a field of a mutable record, plainly and with an operator.
+mutable type Pane = { var zoom: float, var steps: int, name: string }
+mutable type View = { var pane: Pane, var width: float }
+mutable type Cell<T> = { var weight: float, item: T }
+
+fn bump(p: Pane, by: float): float {
+  p.zoom = p.zoom + 100.0
+  return by
+}
+
+fn fail(): float { panic("no value") }
+
+fn main() {
+  let p = Pane { zoom: 1.5, steps: 0, name: "left" }
+  p.zoom = 2.5
+  print(debug(p.zoom)) // expect: 2.5
+  p.zoom += 1.5
+  p.zoom *= 3.0
+  p.zoom -= 2.0
+  p.zoom /= 4.0
+  print(debug(p.zoom)) // expect: 2.5
+  p.zoom = -0.0
+  print(debug(1.0 / p.zoom < 0.0)) // expect: true
+  let zero = float(p.steps)
+  p.zoom = zero / zero
+  print(debug(p.zoom == p.zoom)) // expect: false
+
+  // The right side changes the same field first.
+  p.zoom = 1.0
+  p.zoom += bump(p, 5.0)
+  print(debug(p.zoom)) // expect: 106.0
+  p.zoom = bump(p, 7.0)
+  print(debug(p.zoom)) // expect: 7.0
+
+  // A failing right side leaves the field alone.
+  print(debug(catchPanic(() => { p.zoom = fail() }).isErr())) // expect: true
+  print(debug(catchPanic(() => { p.zoom += fail() }).isErr())) // expect: true
+  print(debug(p.zoom)) // expect: 7.0
+
+  // Through a chain, from a callback, and beside another type.
+  let v = View { pane: p, width: 10.0 }
+  v.pane.zoom = v.width
+  v.pane.zoom -= 0.5
+  let set = (x: float) => { v.width = x; v.pane.zoom += x }
+  set(3.25)
+  print("${v.width} ${p.zoom} ${p.name}") // expect: 3.25 12.75 left
+  let c = Cell { weight: 0.5, item: "key" }
+  c.weight = c.weight * 4.0
+  print("${c.weight} ${c.item}") // expect: 2.0 key
+}

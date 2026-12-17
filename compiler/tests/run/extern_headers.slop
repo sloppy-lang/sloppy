@@ -1,0 +1,46 @@
+// A call goes to C as its header has it, whatever the `extern` says: a macro, a function in the header itself, one under another name, and numbers
+// that are narrower there.
+import std/tasks { catchPanic }
+
+link "support/extern_headers.c"
+
+extern "support/extern_headers.h" {
+  type Thing drops thing_free
+  fn plain(a: int): int
+  fn narrow_back(a: int): int
+  fn narrow_unsigned(a: int): int
+  fn narrow_in(a: int): int
+  fn flag_of(a: int): bool
+  fn int_flag(a: int): bool
+  fn half(a: float): float
+  fn from_float(a: float): int
+  fn widen(a: int): float
+  fn say(s: string): string
+  fn hidden(a: int): int
+  fn hidden_too(a: int): int
+  fn shout(a: int): int
+  fn masked(a: int): int
+  fn renamed(a: int): int
+  fn many(n: int, a: int): int
+  fn eight(a: int, b: int, c: int, d: int, e: int, f: int, g: int, h: int): int
+  fn thing_new(a: int): Thing?
+  fn thing_get(t: Thing): int
+  fn thing_free(t: Thing)
+}
+
+fn main() {
+  print("${plain(41)} ${narrow_back(-5)} ${narrow_unsigned(-5)} ${narrow_in(-9)}") // expect: 42 -5 4294967291 -9
+  print("${narrow_back(4294967297)} ${flag_of(256)} ${flag_of(255)} ${int_flag(256)} ${int_flag(0)}") // expect: 1 true false true false
+  print("${half(5.0)} ${from_float(2.5)} ${widen(3)}") // expect: 2.5 10 3.25
+  print("${say("hello")} ${hidden(4)} ${hidden_too(4)} ${shout(4)} ${masked(4)} ${renamed(4)} ${many(1, 2)}") // expect: hello 12 20 1004 22 44 3
+  print("${eight(1, 2, 3, 4, 5, 6, 7, 8)}") // expect: 204
+  if let t = thing_new(77) {
+    print("${thing_get(t)}") // expect: 77
+    thing_free(t)
+    thing_free(t)
+    print(debug(catchPanic(() => thing_get(t)))) // expect: Err("this `Thing` was used after `thing_free` closed it")
+  }
+  print("${thing_new(-1) is None}") // expect: true
+  print(debug(catchPanic(() => say("")))) // expect: Err("say returned NULL, but its `extern` declaration doesn't say it can be empty")
+  print(debug(catchPanic(() => say("a\0b")))) // expect: Err("a string with a NUL byte in it was lent to `say`, and C would only see the part before it")
+}

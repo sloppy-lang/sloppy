@@ -1,0 +1,22 @@
+import std/tasks { catchPanic }
+
+// A callback passing owned results to a call with many parameters, with a panic path and a defer.
+fn make(n: int, b: int = 0, c: int = 0, d: int = 0, e: int = 0,
+        f: int = 0, g: int = 0, h: int = 0, i: int = 0, j: int = 0,
+        k: int = 0, l: int = 0, m: int = 0, o: int = 0, p: int = 0,
+        q: int = 0, r: int = 0): string {
+  if n < 0 { panic("bad") }
+  return debug(n)
+}
+fn show(a: string, b: string) { print("${a}+${b}") }
+fn run(f: fn(int): void) { f(1) }
+fn main() {
+  yield()
+  run(n => { show(make(n), make(n)) }) // expect: 1+1
+  run(n => { defer print("done"); show(make(n), make(n)) }) // expect: 1+1
+  // expect: done
+  // The second argument fails while the first is still owned, with and without a defer.
+  print(debug(catchPanic(() => run(n => { show(make(n), make(-n)) })).isErr())) // expect: true
+  print(debug(catchPanic(() => run(n => { defer print("left"); show(make(n), make(-n)) })).isErr())) // expect: left
+  // expect: true
+}

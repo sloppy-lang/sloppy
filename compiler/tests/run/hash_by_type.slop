@@ -1,0 +1,56 @@
+// `hashOf` of each kind of value, which is the same in every run however the program was built, and `==` on maps and sets.
+import std/collections { Map, MutMap, Set, MutSet, hashOf }
+
+type Point = { x: int, y: float }
+type Shape =
+  | Dot
+  | Circle(Point, bool)
+  | Named(string)
+type Small = { a: i8, b: u8, c: i32, d: f32 }
+
+fn numbers<K>(items: List<K>): Map<K, int> {
+  let out: MutMap<K, int> = MutMap.empty()
+  for i, item in items { out.put(item, i) }
+  return out.freeze()
+}
+
+fn map(pairs: List<(string, int)>): Map<string, int> {
+  let out: MutMap<string, int> = MutMap.empty()
+  for (k, v) in pairs { out.put(k, v) }
+  return out.freeze()
+}
+
+fn set(items: List<int>): Set<int> {
+  let out: MutSet<int> = MutSet.empty()
+  for item in items { out.add(item) }
+  return out.freeze()
+}
+
+fn main() {
+  print("${hashOf(i8(-1.0))} ${hashOf(-1)} ${hashOf(u8(255.0))} ${hashOf(255)} ${hashOf(i32(-7.0))} ${hashOf(-7)}") // expect: 7256831767414464289 7256831767414464289 1297215527019907880 1297215527019907880 4818444927845109502 4818444927845109502
+  print("${hashOf(f32(1.5))} ${hashOf(1.5)} ${hashOf(-0.0)} ${hashOf(0.0)} ${hashOf(true)} ${hashOf(false)}") // expect: 602862806646503152 602862806646503152 0 0 3771409529372330796 0
+  print("${hashOf(Small { a: i8(-3.0), b: u8(200.0), c: i32(-9.0), d: f32(0.25) })} ${hashOf(Point { x: 3, y: -0.0 })}") // expect: 1649874457750251397 839590672746007675
+  print("${hashOf(Shape.Dot)} ${hashOf(Shape.Circle(Point { x: 1, y: 2.5 }, true))} ${hashOf(Shape.Named("ada"))}") // expect: 0 3611149863493816419 7816937709913729691
+  let some: int? = 4
+  let none: int? = None
+  print("${hashOf(some)} ${hashOf(none)} ${hashOf(["a", "b"])} ${hashOf((1, "a", 2.5))}") // expect: 2884393454488783588 3771409529372330796 7033429298371063126 1044942966815366784
+  let one = numbers([Shape.Dot, Shape.Named("x"), Shape.Circle(Point { x: 1, y: 2.0 }, false)])
+  print("${hashOf(one)} ${hashOf(set([3, 1, 2]))} ${hashOf(set([2, 3, 1]))}") // expect: 7486310824404870485 7222822771926609508 7222822771926609508
+
+  // Equal whatever order they were filled in, and not when a value, a key or the count differs.
+  let a = numbers(["a", "b", "c"])
+  print("${a == map([("c", 2), ("a", 0), ("b", 1)])} ${a == map([("c", 2), ("a", 0), ("b", 5)])} ${a == map([("c", 2), ("a", 0), ("d", 1)])} ${a == numbers(["a", "b"])}") // expect: true false false false
+  print("${set([1, 2]) == set([2, 1])} ${set([1, 2]) == set([2, 3])}") // expect: true false
+  // Past what was removed.
+  let left: MutMap<string, int> = MutMap.empty()
+  for i, k in ["z", "a", "b", "y", "c"] { left.put(k, i) }
+  left.remove("z")
+  left.remove("y")
+  left.put("a", 0)
+  left.put("b", 1)
+  left.put("c", 2)
+  print("${left.freeze() == a} ${a == left.freeze()} ${hashOf(left.freeze()) == hashOf(a)}") // expect: true true true
+  let keyed = numbers([a, numbers(["q"])])
+  print("${debug(keyed.get(left.freeze()))} ${debug(keyed.get(numbers(["q"])))} ${debug(keyed.get(numbers(["r"])))}") // expect: Some(0) Some(1) None
+  print("${numbers([Some(1), None]) == numbers([Some(1), None])} ${[1.0, 0.0 / 0.0] == [1.0, 0.0 / 0.0]}") // expect: true false
+}

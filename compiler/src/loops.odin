@@ -292,7 +292,7 @@ is_concrete :: proc(t: ^Type) -> bool {
 	case .Named, .Variant:
 		for a in t.args do if !is_concrete(a) do return false
 	case .Set:
-		for m in t.members do if !is_concrete(m) do return false
+		for m in type_members(t) do if !is_concrete(m) do return false
 	}
 	return true
 }
@@ -331,7 +331,7 @@ walk_stmt :: proc(w: ^Walker, s: ^Stmt) {
 		pop(&w.open)
 	case For_Stmt:
 		walk_expr(w, v.iterable)
-		if v.is_inline || v.table != nil {
+		if for_is_inline(v) || for_table(v) != nil {
 			walk_block(w, v.body)
 			return
 		}
@@ -339,7 +339,7 @@ walk_stmt :: proc(w: ^Walker, s: ^Stmt) {
 		l := &st.loops[at]
 		l.over = v.iterable.type
 		l.var_name = v.name
-		l.counter = v.index_name
+		l.counter = for_index_name(v)
 		src := w.pkg.file.text
 		if r, is_range := v.iterable.v.(Range_Expr); is_range {
 			l.counter = v.name
@@ -417,7 +417,7 @@ walk_expr :: proc(w: ^Walker, e: ^Expr) {
 		}
 		walk_expr(w, v.callee)
 		for arg in v.args do walk_expr(w, arg.value)
-		walk_expr(w, v.trailing)
+		walk_expr(w, call_trailing(v))
 	case Record_Lit:
 		for field in v.fields do if !field.from_default do walk_expr(w, field.value)
 	case With_Expr:
@@ -441,7 +441,7 @@ walk_expr :: proc(w: ^Walker, e: ^Expr) {
 		walk_expr(w, v.value)
 	case If_Expr:
 		walk_expr(w, v.cond)
-		for clause in v.clauses do walk_expr(w, clause.value)
+		for clause in if_clauses(v) do walk_expr(w, clause.value)
 		walk_block(w, v.then)
 		walk_expr(w, v.otherwise)
 	case Match_Expr:

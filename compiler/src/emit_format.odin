@@ -16,12 +16,28 @@ sbprintf :: proc(b: ^strings.Builder, format: string, args: ..any) -> string {
 }
 
 aprintf :: proc(format: string, args: ..any) -> string {
-	b := strings.builder_make(0, length_of(format, args))
-	return sbprintf(&b, format, ..args)
+	return formatted(format, args, context.allocator)
 }
 
 tprintf :: proc(format: string, args: ..any) -> string {
-	b := strings.builder_make(0, length_of(format, args), context.temp_allocator)
+	return formatted(format, args, context.temp_allocator)
+}
+
+// Most calls format short strings in the batch arena. Reserve those bytes
+// directly, keeping the builder growable in case fmt needs more.
+@(private = "file")
+formatted :: proc(format: string, args: []any, allocator: runtime.Allocator) -> string {
+	n := length_of(format, args)
+	if allocator.procedure == bump_allocator(nil).procedure && n > 0 {
+		if bytes, err := bump_alloc((^Bump)(allocator.data), n, 1, false); err == nil {
+			b := strings.builder_from_bytes(bytes)
+			(^runtime.Raw_Dynamic_Array)(&b.buf).allocator = allocator
+			result := sbprintf(&b, format, ..args)
+			bump_trim_last((^Bump)(allocator.data), raw_data(result), len(result))
+			return result
+		}
+	}
+	b := strings.builder_make(0, n, allocator)
 	return sbprintf(&b, format, ..args)
 }
 
@@ -45,7 +61,7 @@ write_format :: proc(buf: ^[dynamic]u8, format: string, args: []any) -> bool #no
 	for i < len(format) {
 		from := i
 		for i < len(format) && format[i] != '%' && format[i] != '{' && format[i] != '}' do i += 1
-		put(buf, format[from:i])
+		if i != from do put(buf, format[from:i])
 		if i == len(format) do break
 		if i + 1 == len(format) do return give_up(buf, start)
 		ch, verb := format[i], format[i + 1]
@@ -57,7 +73,11 @@ write_format :: proc(buf: ^[dynamic]u8, format: string, args: []any) -> bool #no
 		case verb == '%':
 			put(buf, "%")
 		case (verb == 's' || verb == 'd') && next < len(args):
-			if !write_arg(buf, args[next], verb) do return give_up(buf, start)
+			if verb == 's' {
+				s, ok := args[next].(string)
+				if !ok do return give_up(buf, start)
+				put(buf, s)
+			} else if !write_number(buf, args[next]) do return give_up(buf, start)
 			next += 1
 		case:
 			return give_up(buf, start)
@@ -84,12 +104,7 @@ give_up :: proc(buf: ^[dynamic]u8, start: int) -> bool {
 }
 
 @(private = "file")
-write_arg :: proc(buf: ^[dynamic]u8, arg: any, verb: u8) -> bool {
-	if verb == 's' {
-		s, ok := arg.(string)
-		if ok do put(buf, s)
-		return ok
-	}
+write_number :: proc(buf: ^[dynamic]u8, arg: any) -> bool {
 	signed: i64
 	n: u64
 	switch v in arg {

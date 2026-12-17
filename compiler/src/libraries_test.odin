@@ -19,6 +19,16 @@ everything_in_the_cache_is_in_its_name :: proc(t: ^testing.T) {
 	hashes := BUILT_IN_HASHES
 	zstd_hashes := ZSTD_HASHES
 	brotli_hashes := BROTLI_HASHES
+	// The runtime is several files in one, and those are all it is.
+	rest := RUNTIME_C
+	for part in RUNTIME_PARTS {
+		at := strings.index(rest, part)
+		if !testing.expect(t, at >= 0, "a part of the runtime isn't in it") do return
+		between := strings.trim_space(rest[:at])
+		testing.expectf(t, between == "" || strings.has_prefix(between, "#line ") && !strings.contains(between, "\n"), "in the runtime, but not in RUNTIME_PARTS: %q", between[:min(len(between), 200)])
+		rest = rest[at + len(part):]
+	}
+	testing.expect(t, rest == "", "the runtime ends with something that isn't in RUNTIME_PARTS")
 	for text in written {
 		if text == "" do continue
 		hashed := hash.fnv64a(transmute([]u8)text)
@@ -28,7 +38,8 @@ everything_in_the_cache_is_in_its_name :: proc(t: ^testing.T) {
 
 // Every piece of C, and every file, that a build writes into the cache.
 written_to_the_cache :: proc() -> (written: [dynamic]string) {
-	append(&written, RUNTIME_C, RUNTIME_H, RUNTIME_PG_H, RUNTIME_SQLITE_H, RUNTIME_DB_H, RUNTIME_VECTOR_H, TASKS_LIB.c, TASKS_LIB.h, UNICODE_LIB.c, UNICODE_LIB.h)
+	for part in RUNTIME_PARTS do append(&written, part) // which is all RUNTIME_C is made of
+	append(&written, RUNTIME_H, RUNTIME_PG_H, RUNTIME_SQLITE_H, RUNTIME_DB_H, RUNTIME_VECTOR_H, TASKS_LIB.c, TASKS_LIB.h, UNICODE_LIB.c, UNICODE_LIB.h)
 	for lib in LIBRARIES do append(&written, lib.c, lib.h, lib.sqlite_c, lib.postgres_c)
 	append(&written, TLS_LIB.c, FETCH_TLS_LIB.c, NET_TLS_LIB.c, CRYPTO_OPENSSL_LIB.c, CRYPTO_ARGON2_LIB.c, TLS_CLIENT_H, KTLS_H, FETCH_H2_C, HTTP_H2_LIB.c, H2_C, H2_H, HPACK_C, HPACK_H)
 	append(&written, WEBSOCKET_H, SHA1_H, CRC32_H, DIAL_H, CLAY_H, NANOSVG_H, NANOSVGRAST_H, LAYER_SHELL_XML)

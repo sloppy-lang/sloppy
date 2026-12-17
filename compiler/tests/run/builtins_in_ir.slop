@@ -1,0 +1,50 @@
+// Built-ins a split debug build makes without C, where their cases differ: keys of each kind, ones that are equal, and a key that panics.
+import std/collections { MutMap }
+import std/tasks { catchPanic }
+
+type Row = { name: string, at: int, weight: float }
+
+type Wide = { row: Row, more: string }
+
+fn key(n: int): int {
+  if n == 3 { panic("no key for 3") }
+  return 0 - n
+}
+
+fn text(n: int): string {
+  if n == 3 { panic("no text for 3") }
+  return "key ${n}"
+}
+
+fn parse(s: string): Result<int, string> {
+  let n = s.toInt()
+  if n == None { return Err("not a number") }
+  return Ok(n.expect("checked"))
+}
+
+fn main() {
+  let nan = 0.0 / 0.0
+  let rows = [
+    Row { name: "b", at: 2, weight: 1.5 },
+    Row { name: "a", at: 2, weight: nan },
+    Row { name: "c", at: -9, weight: -0.5 },
+    Row { name: "", at: 2, weight: nan },
+    Row { name: "ab", at: 1, weight: 1.5 },
+  ]
+  print(rows.sortedBy((r) => r.at).map((r) => "[${r.name}]").join(" ")) // expect: [c] [ab] [b] [a] []
+  print(rows.sortedBy((r) => r.name).map((r) => "[${r.name}]").join(" ")) // expect: [] [a] [ab] [b] [c]
+  print(rows.sortedBy((r) => r.weight).map((r) => "[${r.name}]").join(" ")) // expect: [c] [b] [ab] [a] []
+  print(rows.map((r) => Wide { row: r, more: "${r.at}!" }).sortedBy((w) => w.more).map((w) => w.more).join(",")) // expect: -9!,1!,2!,2!,2!
+  let none: List<int> = []
+  print("${none.sortedBy((n) => n).length} ${[7].sortedBy((n) => n)}") // expect: 0 [7]
+  print(debug(catchPanic(() => [1, 2, 3, 4].sortedBy((n) => key(n))))) // expect: Err("no key for 3")
+  print(debug(catchPanic(() => [1, 2, 3, 4].sortedBy((n) => text(n))))) // expect: Err("no text for 3")
+  let many: MutMap<string, int> = MutMap.empty()
+  for i in 0..500 { many.put("k${i}", i) }
+  many.clear()
+  print("${many.length} ${debug(many.get("k7"))}") // expect: 0 None
+  for i in 0..300 { many.put("k${i}", i * 2) }
+  print("${many.length} ${debug(many.get("k299"))} ${debug(many.get("k300"))}") // expect: 300 Some(598) None
+  print("${parse("12").expect("a size")} ${debug(catchPanic(() => parse("x").expect("a size")))}") // expect: 12 Err("a size: not a number")
+  print("${2.5.roundToInt()} ${(0.0 - 2.5).roundToInt()} ${debug(catchPanic(() => 1.0e19.roundToInt()))} ${debug(catchPanic(() => nan.roundToInt()))}") // expect: 3 -3 Err("1e+19 doesn't fit in `int`") Err("nan doesn't fit in `int`")
+}

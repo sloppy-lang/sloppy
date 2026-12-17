@@ -536,6 +536,25 @@ original_part :: proc(program: ^Source_File, part: Source_Part) -> string {
 }
 
 @(test)
+parsed_parts_keep_their_own_names_and_errors :: proc(t: ^testing.T) {
+	first :: "fn original(value: int): int { return value }\n"
+	bad :: "fn broken() { let n = }\n"
+	last :: "fn later(a: int, b: int, c: int, d: int): int { return a + b + c + d }\n"
+	text :: first + bad + last
+	parts := []Source_Part{
+		{"first.slop", 0, len(first), false},
+		{"bad.slop", len(first), len(first + bad), false},
+		{"last.slop", len(first + bad), len(text), false},
+	}
+	file := Source_File{text = text, parts = parts}
+	ast := parse_file(&file)
+	testing.expect_value(t, ast.fns[0].name, "original")
+	testing.expect_value(t, ast.fns[0].args[0].name, "value")
+	testing.expect_value(t, ast.fns[len(ast.fns)-1].name, "later")
+	testing.expect(t, strings.contains(format_diagnostics(&file), "bad.slop:1:"))
+}
+
+@(test)
 errors_are_formatted_with_the_source :: proc(t: ^testing.T) {
 	file := new(Source_File)
 	file.path = "x.slop"
@@ -1279,15 +1298,17 @@ is_slow_on_purpose :: proc(path: string) -> bool {
 	return strings.contains(path, "queue_") || strings.contains(path, "http_workers")
 }
 
-// Every program runs under ASan and UBSan with leak checking, so a mistake in ownership fails loudly.
+// By default every program runs under ASan and UBSan. The backend lab
+// compares plain builds under the same expectations and runtime leak checks.
 @(test)
 programs_produce_the_right_output :: proc(t: ^testing.T) {
 	paths := list_slop(TESTS_DIR + "/run")
 	testing.expect(t, len(paths) >= 8, "the programs should be there")
 	// What waits on purpose goes first, so it isn't what's left running at the end.
 	runs := make([dynamic]Program_Run)
-	for path in paths do if is_slow_on_purpose(path) && TEST_TIER != "quick" do append(&runs, program_run(path))
-	for path in paths do if !is_slow_on_purpose(path) do append(&runs, program_run(path))
+	sanitize := !#config(SLOPPY_RUN_PLAIN, false)
+	for path in paths do if is_slow_on_purpose(path) && TEST_TIER != "quick" do append(&runs, program_run(path, sanitize))
+	for path in paths do if !is_slow_on_purpose(path) do append(&runs, program_run(path, sanitize))
 	run_all(t, runs[:])
 	fmt.printfln("ran %d programs, %d at a time", len(runs), program_jobs())
 }
@@ -2621,6 +2642,27 @@ write_program :: proc(t: ^testing.T, dir: string, files: [][2]string) {
 	}
 }
 
+@(test)
+single_debug_keeps_math_for_remainder_and_local_headers :: proc(t: ^testing.T) {
+	dir :: "build/single_debug_math"
+	emit :: proc(t: ^testing.T, source: string) -> string {
+		write_program(t, dir, {{"main.slop", source}})
+		file := load_file(dir + "/main.slop")
+		check_program(file)
+		testing.expectf(t, !program_has_errors(file), "%s", format_diagnostics(file))
+		return generate_c(file, .Program)
+	}
+	rem := emit(t, "fn main() { print(debug(5.5 % 3.0)) }\n")
+	testing.expect(t, strings.contains(rem, "fmod("))
+	testing.expect(t, single_debug_source(rem, dir) == rem)
+	plain := emit(t, "fn main() { print(\"hello\") }\n")
+	if os.get_env("CPATH", context.temp_allocator) == "" && os.get_env("C_INCLUDE_PATH", context.temp_allocator) == "" {
+		testing.expect(t, single_debug_source(plain, dir) == plain[len("#include <math.h>"):])
+	}
+	testing.expect(t, os.write_entire_file(dir + "/strings.h", "#include_next <strings.h>\n") == nil)
+	testing.expect(t, single_debug_source(plain, dir) == plain)
+}
+
 // What's in a directory, whichever order the system lists it in, and however the directory is written on the command line.
 @(test)
 a_directory_is_its_sorted_slop_files :: proc(t: ^testing.T) {
@@ -3495,6 +3537,51 @@ fn main() { hold(Shared { n: 1 }) }
 	code, output = sloppy_in(".", "emit-c", dir)
 	testing.expectf(t, code == 1 && strings.contains(output, "a `TaskLocal` can't hold `Shared`"), "by enter, exit %d:\n%s", code, output)
 	_ = os.remove_all(dir)
+}
+
+// The work stack visits the calls in reverse. If `start` comes before `pick` on that walk, generation
+// restarts with the int mark and never reaches the bool mark. Otherwise both marks survive the restart.
+@(test)
+task_restart_keeps_only_marks_reached_so_far :: proc(t: ^testing.T) {
+	old, early := lab_enabled, lab_early
+	defer lab_enabled, lab_early = old, early
+	cases := []struct { calls: string, tasks, both: bool }{
+		{"pick(); start(); $mark<int, int>()", true, false},
+		// `mix` already calls `pickArg` both ways, so the retry is certain even before the first mark.
+		{"pick(); start(); $mark<int, int>(); mix()", true, false},
+		{"start(); pick(); $mark<int, int>(); mix()", true, true},
+		{"pick(); $mark<int, int>(); mix()", false, true},
+		// Restart for tasks first. The int mark then forces discovery
+		// without text. Only that pass can reach the deferred bool mark.
+		{"cleanup(); $mark<int, int>(); start()", true, true},
+	}
+	for lab in ([]bool{false, true}) {
+		lab_enabled, lab_early = lab, lab
+		for want in cases {
+			file := new(Source_File)
+			file.path, file.internal = "marks.slop", true
+			file.text = strings.concatenate({`
+fn pick() {
+  if $marked<int, int>() { print("A") } else { $mark<bool, bool>() }
+  if $marked<bool, bool>() { print("B") }
+}
+fn start() { yield() }
+fn cleanup() {
+  if $marked<int, int>() { print("A") } else { defer $mark<bool, bool>(); start() }
+  if $marked<bool, bool>() { print("B") }
+}
+fn pickArg(n: int? = None) { let x = n else { return }; print("${x}") }
+fn mix() { pickArg(); pickArg(n: 8) }
+fn main() { `, want.calls, " }\n"})
+			check_program(file)
+			testing.expectf(t, !program_has_errors(file), "%s", format_diagnostics(file))
+			if program_has_errors(file) do return
+			text := generate_c(file, .Program)
+			testing.expectf(t, !program_has_errors(file), "%s", format_diagnostics(file))
+			testing.expectf(t, program_uses_tasks() == want.tasks && strings.contains(text, `SL_LITERAL("A")`) &&
+				strings.contains(text, `SL_LITERAL("B")`) == want.both, "lab=%v: %s", lab, want.calls)
+		}
+	}
 }
 
 // Tasks cost nothing unless a program reaches them, whatever else it imports: no checks in its C, and no scheduler in its binary.
@@ -4527,7 +4614,6 @@ programs_without_formats_pay_nothing_for_them :: proc(t: ^testing.T) {
 }
 
 // The C of the function whose name ends like this, as its number doesn't stay the same.
-@(private = "file")
 c_of_function :: proc(text, name: string) -> string {
 	for chunk in strings.split(text, "\n\n") {
 		header, _, _ := strings.partition(chunk, "\n")
@@ -5827,6 +5913,16 @@ check_rejects_what_build_would :: proc(t: ^testing.T) {
 		{"fn keyed<T: Ord>(xs: List<T>, key: fn(T): T): List<T> { return xs.sortedBy(key) }\nfn main() { print(\"${keyed([true], (b) => b)}\") }\n", "a.slop:2:22: error: `keyed` needs its `T` to have an order, and `bool` doesn't"},
 		// Only found when a generic function is generated for a type.
 		{"fn spawned<T>(x: T) { scope s { s.spawn(() => { let _ = x }) } }\nfn main() { spawned(MutList.empty<int>()) }\n", "this closure captures `x`, which here is `MutList<int>`"},
+		// Neither call supplies both arguments. Only the one body made for both calls reaches `spawned`.
+		{`fn spawned<T>(x: T) { scope s { s.spawn(() => { let _ = x }) } }
+fn pair<T>(x: T, a: int? = None, b: int? = None) {
+  let first = a else { return }
+  let second = b else { return }
+  print("${first + second}")
+  spawned(x)
+}
+fn main() { pair(MutList.empty<int>(), a: 1); pair(MutList.empty<int>(), b: 2) }
+`, "this closure captures `x`, which here is `MutList<int>`"},
 		// The only call is in what a failed assertion shows of a local it borrowed.
 		{"type Box<T> = { v: T }\nfn spawned<T>(x: T) { scope s { s.spawn(() => { let _ = x }) } }\nfn Box.toString(self): string { spawned(self.v); return \"\" }\nfn ok<T>(x: Box<T>): bool { return true }\nfn main() { let box = Box { v: MutList.empty<int>() }; assert ok(box) }\n", "this closure captures `x`, which here is `MutList<int>`"},
 		// The same for what a generic function or a generic type's method makes into a plain interface's value.

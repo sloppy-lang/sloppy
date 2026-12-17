@@ -137,7 +137,7 @@ exact_divisor :: proc(e: ^Expr) -> (reciprocal: string, negative: bool, ok: bool
 	return
 }
 
-Type_Kind :: enum {
+Type_Kind :: enum u8 {
 	Poison, // already reported: it stays quiet, so one mistake gives one error
 	Never,
 	Void,
@@ -150,7 +150,7 @@ Type_Kind :: enum {
 	Set, // `A | B`
 }
 
-Prim :: enum {
+Prim :: enum u8 {
 	Int,
 	I8,
 	I16,
@@ -168,34 +168,65 @@ Prim :: enum {
 	Decimal,
 }
 
-Literal_Kind :: enum {
+Literal_Kind :: enum u8 {
 	None,
 	Int, // `1` can become any integer type, and is `int` by default
 	Float,
 }
 
+Type_Extra :: struct {
+	members:     []^Type, // Set
+	captured:    string, // Fn: what it captured that makes it mutable, for error messages
+	constraints: []^Type, // Param: its interface bounds, as `Ord` and `Shown` in `T: Ord + Shown`, and `Marshal` for a `T` of a `Marshal` type. `bound` is a Var's
+}
+
 Type :: struct {
-	kind:     Type_Kind,
-	prim:     Prim,
 	info:     ^Named_Info, // Named, Variant and Prim
 	args:     []^Type, // Named and Variant
-	variant:  int, // Variant
-	members:  []^Type, // Set
 	params:   []^Type, // Fn
 	ret:      ^Type, // Fn
+	name:     string, // Param
+	bound:    ^Type, // Var
+	variant:  int, // Variant
+	id:       int, // Var
+	kind:     Type_Kind,
+	prim:     Prim,
+	literal:  Literal_Kind, // Var
+	canon_id: u32, // the code generator's number for a concrete type, set on its one interned copy: see `intern` in codegen.odin
 	mutable:  bool, // Fn: `mutable fn`, which may capture mutable state
 	captured_written: bool, // Fn: `captured` is assigned to, or a field or item of it is, so the error's help is about sharing it
-	captured: string, // Fn: what it captured that makes it mutable, for error messages
 	went_plain: bool, // Fn: passed where a plain `fn` is expected, so its captures are checked again once generics are concrete
-	name:     string, // Param
-	constraints: []^Type, // Param: its interface bounds, as `Ord` and `Shown` in `T: Ord + Shown`, and `Marshal` for a `T` of a `Marshal` type. `bound` is a Var's
-	id:       int, // Var
-	bound:    ^Type, // Var
-	literal:  Literal_Kind, // Var
 	widens:   bool, // Var: a collection's unknown element, which a variant settles as its whole union
 	taken_apart: bool, // Variant: matched out or written out, which a call that asks what a type is doesn't widen (see `taken_apart` in comptime.odin)
-	canon_id: u32, // the code generator's number for a concrete type, set on its one interned copy: see `intern` in codegen.odin
 	is_self:  bool, // Param: the type a default's `self` is, which is whatever type took the default and has no name to write: see `declare_default`
+	extra:    ^Type_Extra,
+}
+
+#assert(size_of(Type) <= 112 || size_of(int) != 8)
+
+type_extra_mut :: proc(t: ^Type) -> ^Type_Extra {
+	if t.extra == nil do t.extra = new(Type_Extra)
+	return t.extra
+}
+
+// A copied type can replace its own bounds, members or capture note.
+// As with args and params, the underlying slices are still shared.
+type_clone :: proc(t: Type, allocator := context.allocator) -> ^Type {
+	out := new_clone(t, allocator)
+	if t.extra != nil do out.extra = new_clone(t.extra^, allocator)
+	return out
+}
+
+type_members :: #force_inline proc(t: ^Type) -> []^Type {
+	return t.extra != nil ? t.extra.members : nil
+}
+
+type_captured :: #force_inline proc(t: ^Type) -> string {
+	return t.extra != nil ? t.extra.captured : ""
+}
+
+type_constraints :: #force_inline proc(t: ^Type) -> []^Type {
+	return t.extra != nil ? t.extra.constraints : nil
 }
 
 Field :: struct {
@@ -211,7 +242,7 @@ Variant :: struct {
 	payload: []^Type,
 }
 
-Named_Kind :: enum {
+Named_Kind :: enum u8 {
 	Record,
 	Union,
 	Interface,
@@ -258,7 +289,7 @@ Param_Info :: struct {
 	comptime:    bool, // what's passed has to be written out
 }
 
-Fn_State :: enum {
+Fn_State :: enum u8 {
 	Unchecked,
 	Checking,
 	Done,
@@ -324,26 +355,27 @@ t_never := &Type{kind = .Never}
 t_void := &Type{kind = .Void}
 
 // Most types asked about are neither a variable nor a union, and are already what they are.
-prune :: proc(t: ^Type) -> ^Type {
-	if t == nil || t.kind != .Var && t.kind != .Set do return t
+prune :: #force_inline proc(t: ^Type) -> ^Type {
+	if t == nil || t.kind != .Set && (t.kind != .Var || t.bound == nil) do return t
 	return prune_further(t)
 }
 
+// Keep the recursive set check's call frame off the common path.
 @(private = "file")
-prune_further :: proc(t: ^Type) -> ^Type {
+prune_further :: #force_no_inline proc(t: ^Type) -> ^Type {
 	t := t
 	for t != nil && t.kind == .Var && t.bound != nil do t = t.bound
 	// `E | D` in a generic, where `E` turned out to hold a `D`, or to be `D`, or to never fail: a union stays flat whatever its parts become.
-	if t != nil && t.kind == .Set && !set_is_flat(t) do return make_set(t.members)
+	if t != nil && t.kind == .Set && !set_is_flat(t) do return make_set(type_members(t))
 	return t
 }
 
 @(private = "file")
 set_is_flat :: proc(t: ^Type) -> bool {
-	for m, i in t.members {
+	for m, i in type_members(t) {
 		member := prune(m)
 		if member.kind == .Set || member.kind == .Never do return false
-		for other in t.members[:i] {
+		for other in type_members(t)[:i] {
 			if types_equal(member, other) do return false
 		}
 	}
@@ -386,7 +418,7 @@ converts_exactly :: proc(from, to: Prim) -> bool {
 add_union_names :: proc(names: ^[dynamic]string, t: ^Type) {
 	t := prune(t)
 	if t.kind == .Set {
-		for m in t.members do add_union_names(names, m)
+		for m in type_members(t) do add_union_names(names, m)
 	} else if name := type_name(t); !slice.contains(names[:], name) {
 		// `(fn(): A | B) | int`, as without brackets the union would be what the function returns.
 		if t.kind == .Fn && prune(t.ret) != nil && prune(t.ret).kind == .Set do name = fmt.tprintf("(%s)", name)
@@ -406,20 +438,20 @@ subst :: proc(t: ^Type, from, to: []^Type) -> ^Type {
 		return t
 	case .Named, .Variant:
 		if len(t.args) == 0 do return t
-		out := new_clone(t^)
+		out := type_clone(t^)
 		out.args = make([]^Type, len(t.args))
 		for a, i in t.args do out.args[i] = subst(a, from, to)
 		return out
 	case .Fn:
-		out := new_clone(t^)
+		out := type_clone(t^)
 		out.params = make([]^Type, len(t.params))
 		for a, i in t.params do out.params[i] = subst(a, from, to)
 		out.ret = subst(t.ret, from, to)
 		return out
 	case .Set:
-		out := new_clone(t^)
-		out.members = make([]^Type, len(t.members))
-		for a, i in t.members do out.members[i] = subst(a, from, to)
+		out := type_clone(t^)
+		type_extra_mut(out).members = make([]^Type, len(type_members(t)))
+		for a, i in type_members(t) do type_extra_mut(out).members[i] = subst(a, from, to)
 		return out
 	}
 	return t

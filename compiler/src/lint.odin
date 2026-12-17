@@ -218,7 +218,7 @@ lint_stmt :: proc(l: ^Lint, s: ^Stmt) {
 	case Let_Stmt:
 		lint_expr(l, v.value)
 		lint_block(l, v.otherwise)
-		if v.is_var && v.pattern == nil {
+		if v.is_var && let_pattern(v) == nil {
 			if b, known := c.bindings[rawptr(s)]; known && b != nil && !b.assigned && !b.boxed {
 				d := found(l, "var-never-changed", v.name_pos, v.name_end, fmt.aprintf("`%s` is a `var`, and nothing gives it another value", v.name), "Write `let`.")
 				if text_of_span(l, s.pos.offset, s.pos.offset + 4) == "var " do fixed(d, s.pos.offset, s.pos.offset + 3, "let")
@@ -245,7 +245,7 @@ lint_stmt :: proc(l: ^Lint, s: ^Stmt) {
 	case For_Stmt:
 		lint_expr(l, v.iterable)
 		lint_block(l, v.body)
-		if !v.is_inline do lint_runs_once(l, s, v.body)
+		if !for_is_inline(v) do lint_runs_once(l, s, v.body)
 	case Defer_Stmt:
 		lint_expr(l, v.expr)
 	case Assert_Stmt:
@@ -323,7 +323,7 @@ lint_expr :: proc(l: ^Lint, e: ^Expr) {
 	case Call:
 		lint_expr(l, v.callee)
 		for arg in v.args do lint_expr(l, arg.value)
-		lint_expr(l, v.trailing)
+		lint_expr(l, call_trailing(v))
 		lint_call(l, e, v)
 	case Record_Lit:
 		for field in v.fields do if !field.from_default do lint_expr(l, field.value)
@@ -376,7 +376,7 @@ lint_expr :: proc(l: ^Lint, e: ^Expr) {
 // something, so that's left alone. And `self.name` is the type's own `name` before the held value's, which is worth pointing out when both have one.
 @(private = "file")
 lint_held :: proc(l: ^Lint, e: ^Expr, v: Field_Expr) {
-	if v.base == nil || v.base.type == nil || v.optional do return
+	if v.base == nil || v.base.type == nil || field_optional(v) do return
 	t := prune(v.base.type)
 	if !is_one_value(t) || t.info.type_decl == nil do return
 	d := t.info.type_decl
@@ -554,14 +554,14 @@ reads_atom :: proc(l: ^Lint, e: ^Expr, name: string) -> bool {
 @(private = "file")
 lint_if :: proc(l: ^Lint, e: ^Expr, v: If_Expr, chained: bool) {
 	lint_expr(l, v.cond)
-	for clause in v.clauses do lint_expr(l, clause.value)
+	for clause in if_clauses(v) do lint_expr(l, clause.value)
 	lint_block(l, v.then)
 	// A `StringTemplate` argument becomes an `if` nobody wrote.
 	if !strings.has_prefix(text_of_span(l, e.pos.offset, e.end), "if") {
 		lint_expr(l, v.otherwise)
 		return
 	}
-	plain := v.let_name == "" && len(v.clauses) == 0 && v.cond != nil
+	plain := v.let_name == "" && len(if_clauses(v)) == 0 && v.cond != nil
 	if plain {
 		if lit, is_lit := v.cond.v.(Bool_Lit); is_lit {
 			found(l, "constant-condition", v.cond.pos, v.cond.end, lit.value ? "this is always true, so the `if` asks nothing" : "this is never true, so what's in the `if` never runs", lit.value ? "Take the `if` out, and keep what's in it." : "Take it out.")
@@ -579,7 +579,7 @@ lint_if :: proc(l: ^Lint, e: ^Expr, v: If_Expr, chained: bool) {
 		if is_plain(v.cond) do append(&asked, source_of(l, v.cond))
 		for next := v.otherwise; next != nil; {
 			inner, is_if := next.v.(If_Expr)
-			if !is_if || inner.let_name != "" || len(inner.clauses) > 0 || inner.cond == nil do break
+			if !is_if || inner.let_name != "" || len(if_clauses(inner)) > 0 || inner.cond == nil do break
 			text := source_of(l, inner.cond)
 			again := false
 			for earlier in asked do again = again || earlier == text

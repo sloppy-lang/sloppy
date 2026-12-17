@@ -27,6 +27,7 @@ C_Type :: struct {
 	heap:    bool, // a pointer to an object with a header
 	zero:    string,
 	id:      int,
+	lab_id:  string, // T<id> when the lab needs the numeric layout key
 	eq, hash, show, cmp: bool, // which generated helpers exist
 	khash:   bool, // its `khash_` helper exists: a map's once its runs grow long
 	clone:   bool,
@@ -52,10 +53,12 @@ Share_Def :: struct {
 	each:   bool, // once for each of its `f_length`, with `i`
 	ring:   bool, // once for each thing in a `Channel`'s buffer, with `i`
 	forget: bool, // it's on this thread's list of cycle-collector roots, and is about to stop being this thread's alone
-	refuse: string, // C: a type that's only safe on one thread, and what to call it
+	refuse: string, // diagnostic name, before C quoting, for a thread-local type
 	table:  bool, // a map or set: up to its `used`, stepping over holes
 	names:  []string, // as in `Drop_Def`
 	layout: string,
+	plain_header: int, // bytes before a flat sequence of fields, or zero for other layouts
+	shape:  Lab_Mem_Shape,
 }
 
 Local :: struct {
@@ -78,6 +81,11 @@ Frame :: struct {
 FIXTURE_SCOPE_END_NS: i64 : 8_000_000_000 // an `i64`, as the compiler built for wasm has a 32-bit `int`
 
 Fn_Ctx :: struct {
+	lab_text: ^Lab_C_Text, // only the enclosing instance, not nested closure or adapter bodies
+	using facts: Body_Facts, // what this body's checked walk decided, for the native lowering
+	lab_discard, lab_tail: ^Expr, // direct statement; only callbacks set a terminal expression
+	lab_child: ^Expr, // current invocation-only literal, independent of caller lowering
+	lab_releases, lab_end_check: bool, // publish helpers only if this instance stays in C
 	b:       strings.Builder,
 	from:    []^Type,
 	to:      []^Type,
@@ -148,6 +156,10 @@ Instance :: struct {
 	to:      []^Type,
 	name:    string, // takes everything owned, for what calls through a pointer
 	lent_name: string, // the function itself, if any parameter is only read
+	lab_simple: [2]bool, // `lab_simple_instance` said yes: for a call, and for lowering the body
+	prototype: [2]int, // owned signature in g.protos, immediately followed by the lent one if any
+	lab_entry: ^Lab_Entry,
+	lab_signature: u64, // what `lab_kept_calls` made of it, once it's been asked
 	params:  []^Type, // including self
 	ret:     ^Type,
 	// What first asked for it, so a template's error reached through generic functions is reported at the program's own call.
@@ -191,6 +203,88 @@ Passed_On :: struct {
 }
 
 Gen :: struct {
+	lab: [dynamic]Lab_Function,
+	lab_scratch: Lab_Scratch,
+	lab_data: [dynamic]Lab_Data,
+	lab_ids: map[string]int,
+	lab_shapes: map[string]Lab_Shape,
+	lab_dispatches: map[string]Lab_Dispatch,
+	lab_externs: map[string]Lab_Extern,
+	lab_handle_owners: map[^Type]bool,
+	lab_globals: map[string]string,
+	lab_iface_globals: map[string]string,
+	lab_same_panics: map[string]string,
+	lab_formats: map[string]string,
+	lab_option_abis: map[string]^Instance,
+	lab_forwards: Lab_Forwards,
+	lab_lists: map[string]Lab_List,
+	lab_list_layouts: map[string]Lab_List_Layout,
+	lab_renamed: map[string]string, // what bodies call by another name than its IR has
+	lab_table_rooms: map[string]bool, // whether each has a place on the collector's list
+	lab_builtins: [dynamic]Lab_Builtin,
+	lab_helpers: [dynamic]Lab_Pending_Helper,
+	lab_lifetimes: [dynamic]Lab_Lifetime,
+	lab_drops: [dynamic]Lab_Pending_Drop,
+	lab_mem_unions: map[^C_Type]Lab_Mem_Union,
+	lab_mem_layouts: map[^C_Type]Lab_Mem_Layout,
+	lab_mem_traces, lab_mem_drops: [dynamic]Lab_Mem_Pending,
+	lab_con_later: [dynamic]Lab_Con_Again,
+	lab_mem_shapes: map[string]Lab_Mem_Shape, // by the struct's name
+	lab_mem_helpers: [dynamic][2]int, // the `trv_` functions in g.traces, for traces still in C
+	lab_memory: [dynamic]Lab_Function,
+	lab_constants: [dynamic]Lab_Const_Def,
+	lab_table_parts: [dynamic]Lab_Table_Part,
+	lab_table_uses: map[int]bit_set[Lab_Table_Op],
+	lab_indices: [dynamic]string,
+	lab_ref_lists: bool,
+	lab_ref_envs: bool,
+	lab_ref_releases: bool,
+	lab_ref_unwind: bool,
+	lab_math: map[string]string,
+	lab_sums: map[string]Lab_Sum,
+	lab_shown: map[string]^Type, // of lab_formats
+	lab_written: map[string]^Instance, // those that have C, by its name
+	lab_float_ops: map[string]string,
+	lab_unions: map[string]Lab_Union,
+	lab_closures: map[string]Lab_Closure,
+	lab_makers: [dynamic]Lab_Maker,
+	lab_updates: [dynamic]Lab_Update,
+	lab_tags: [dynamic]Lab_Tag_Load,
+	lab_floats: [dynamic]Lab_Float_Const,
+	lab_stores: [dynamic]Lab_Store_Entry,
+	lab_blocking: map[^Fn_Info]string, // what calls one on the pool, where that's IR
+	lab_main: struct {inst: ^Instance, reached: [2]int}, // the program's `main`, and what C's reached
+	lab_indirects: [dynamic]string,
+	lab_callbacks: [dynamic]Lab_Callback_Entry,
+	lab_pending_callbacks: [dynamic]Lab_Pending_Callback,
+	lab_propagations: [dynamic]Lab_Callback_Entry,
+	lab_ref_runtime: enum {Undecided, Inline, Shared},
+	lab_boxes: map[string]Lab_Box,
+	lab_slots: map[[2]string]Lab_Field_Slot,
+	lab_word_unions: map[^C_Type]bool,
+	lab_inline_sizes: map[^C_Type]int, // aligned, one-word payload sets and held unions
+	lab_pointer_sets: map[^C_Type]bool, // every member retains a direct object pointer
+	lab_set_injections: map[string]int, // exact converter to member, no inner conversion
+	lab_share_tags: map[^C_Type]int, // bit i: variant i shares its one object pointer
+	lab_share_arms: map[^C_Type][2]int, // two-level held values, by active arm
+	lab_walks: [dynamic]Lab_Walk,
+	lab_loads: [dynamic]Lab_Field_Load,
+	lab_variant_slots: map[^C_Type][][]Slot,
+	lab_variant_refs: [dynamic]Lab_Variant_Ref,
+	lab_units: [dynamic]Lab_Unit,
+	lab_unit_ids: map[string]int,
+	lab_results: map[string]Lab_Result,
+	lab_proofs: [dynamic][2]string, // checks of a layout native code relies on, each a unit with a name
+	lab_fallbacks: [dynamic]Lab_Fallback,
+	lab_plan: Lab_Plan,
+	lab_total, lab_skipped, lab_cleanups, lab_startups: int,
+	lab_lambda_total, lab_lambda_bodies, lab_lambda_direct: int,
+	lab_bytes, lab_replaced, lab_wrappers: int,
+	lab_split_size, lab_deferred: int,
+	lab_in_bridges: bool,
+	lab_keeping: ^Lab_Keeping,
+	lab_saving:  ^Lab_Saving,
+	shifted_ids: u64, // which numbers had to go to the next free one, added up: see `lab_saving_stands`
 	grew_said: bool, // a function asked for at a type too deep to make has been reported, once
 	rebox_said: map[string]bool, // one interface's value given where another's goes, reported once for each pair
 	file:      ^Source_File,
@@ -201,8 +295,15 @@ Gen :: struct {
 	instances: map[string]^Instance,
 	interned:  [dynamic]^Type, // the one copy of each concrete type, by `canon_id`: see `intern`
 	intern_slots: map[u64]u32, // which of those has a shape with this hash, or the next hash along on a collision
+	prim_types: [Prim]^Type,
+	named_leaves: [256]^Type,
+	named_single: [256]^Type, // as above, with one interned type argument
+	recent_shapes: [512]^Type, // other concrete shapes, checked in full before reuse
+	temp_names: [256]string, // the same short sequence of sl_t names starts again in each function
+	local_names: [128]string, // and sl_v for its bindings, including during discovery
 	interned_keys: [dynamic]string, // by `canon_id`: its `type_key`, once it's been asked for
 	ctype_of:  [dynamic]^C_Type, // by `canon_id`: what `ctype` found for it
+	plain_instances: map[^Fn_Info]^Instance, // no type arguments: the declaration alone identifies it
 	instance_of: map[Instance_Key]^Instance, // what `instance` found, by the numbers of its concrete types
 	work:      [dynamic]^Instance,
 	literals:  map[string]string,
@@ -233,11 +334,14 @@ Gen :: struct {
 	drops_made: map[string]bool, // each drop, `trace_` and `share_` written, by name, so one that kinds share is written once: see "Drops"
 	traces_made: map[string]bool,
 	closures_made: map[string]bool, // each closure's struct written, and its function when they're merged, by name: see "Closures"
+	lab_env_ids: map[int]Taken_Id, // sharing C layouts must not claim numbers used by the lab module
 	units:     map[string]string,
 	unasked_objects: map[string]string, // the `static const` objects `emit_unasked` sets a parameter to, by what they hold
 	asked_of:  map[^Fn_Info]u64, // what `asked_params` found
 	next_id:   int,
 	fc:        ^Fn_Ctx,
+	lambda_scratch: ^Fn_Ctx, // one idle context per nesting level, linked through parent
+	free_locals: [dynamic][dynamic]Local, // storage from fully exited frames only
 	errors:    [dynamic]Gen_Error,
 	at:        ^Expr, // what's being generated, for saying where something went wrong
 	cmps:     map[string]string, // comparison functions that aren't just a type's own `cmp_`
@@ -248,6 +352,7 @@ Gen :: struct {
 	let_work:  [dynamic]^Binding, // what's still to be given the function that fills it
 	lets_reached: [dynamic]^Binding, // in the order first reached, so the output doesn't depend on a map's order
 	node:      string, // what's being generated, by its C name
+	entry:     string, // the program's own main, for placing its debug C
 	needs:     map[string][dynamic]string, // what each of those calls, uses and reads
 	node_names: map[string]string, // the program's own functions, by their C names, for saying what a circle goes through
 	reuse_field: string, // where the next call's receiver came from, when it's about to be assigned back there
@@ -258,6 +363,7 @@ Gen :: struct {
 	testing:   bool, // generating a test program, which always has tasks
 	needs_tasks: bool, // something reached needs the scheduler
 	stopped_for_tasks: bool, // and this pass, without them, stopped there
+	retry_known: bool, // a new mark or a mixed argument already requires another pass
 	test_skips:   bool, // a test says `skip`
 	fixture_runtime: bool, // FIXTURE_RUNTIME is written
 	cover_taken: map[int]string, // in a build for `--since`, which function has each coverage byte, so no two share one: see `write_function`
@@ -266,7 +372,7 @@ Gen :: struct {
 	any_used:  bool, // something reached calls `any`, so the test program has runtime/any.c, and its `sim test`s shrink what fails
 	let_named: struct {value: ^Expr, name: string}, // the `let` whose value is being written, which names what `any` makes
 	benched:   bool, // the test being written calls `bench`, which `sloppy test --bench` runs it for
-	no_text:  bool, // `check` still visits the same instances, types, conversions and deferred expressions, but keeps no C
+	no_text:  bool, // `check`, or the rest of a pass that's being retried: visit the same instances, types, conversions and defers without keeping C
 	asked_in_a_build: bool, // this is the program a build asks rules of, which `$askedInABuild` says
 	libraries_reached: map[string]bool, // the libraries whose C something reached calls, by name: see `program_reaches_library`
 	checks_reached: [dynamic]^Fn_Info, // each `checked` declaration of the compiler's own that something reached calls: see `extern_checks`
@@ -328,9 +434,12 @@ Gen :: struct {
 Cut :: struct {
 	end:  int,
 	name: string,
-	// Only this function, which split_c leaves out if nothing names it: the owned entry of a function that's called lent. In one file clang would drop it
+	// Only this function, which split_c leaves out if nothing names it: an owned entry or a C entry to a lab function. In one file clang would drop it
 	// as `static` and unused, and functions in separate files aren't `static`.
 	only_function: string,
+	lab_entry: ^Lab_Entry,
+	memory: ^Lab_Function, // the same as IR: if the C is split, it's written instead
+	kept: bool, // `only_function` is called from IR, where nothing is looked up
 	// Where in `g.reached` the types of what was worked out for it are, and then their C names: see `needs_of`.
 	reached: [2]int,
 	needs: []string,
@@ -352,6 +461,1164 @@ merge_closures: bool
 
 @(private = "file")
 g: Gen
+
+lab_module :: proc() -> (Lab_Module, int, int) {
+	// Generation may restart with task support. Publish only the final walk.
+	for gap in g.lab_fallbacks do lab_report_gap(gap)
+	// Count lambdas separately. Outlined defers belong to the enclosing body, and a top-level let has none of its own.
+	return {2, program_uses_tasks(), g.lab[:], g.lab_data[:]}, len(g.lab) - g.lab_cleanups - g.lab_startups - g.lab_lambda_bodies, g.lab_total
+}
+
+lab_lambda_counts :: proc() -> (int, int, int) {
+	return g.lab_lambda_bodies, g.lab_lambda_total, g.lab_lambda_direct
+}
+
+lab_body_bytes :: proc() -> (replaced, total, wrappers: int) {
+	return g.lab_replaced, g.lab_bytes, g.lab_wrappers
+}
+
+lab_skipped :: proc() -> int {return g.lab_skipped}
+lab_reused_bodies :: proc() -> int {return g.lab_saving == nil ? 0 : g.lab_saving.reused}
+lab_makers :: proc() -> []Lab_Maker {return g.lab_makers[:]}
+lab_updates :: proc() -> []Lab_Update {return g.lab_updates[:]}
+lab_variant_refs :: proc() -> []Lab_Variant_Ref {return g.lab_variant_refs[:]}
+lab_tags :: proc() -> []Lab_Tag_Load {return g.lab_tags[:]}
+lab_floats :: proc() -> []Lab_Float_Const {return g.lab_floats[:]}
+lab_stores :: proc() -> []Lab_Store_Entry {return g.lab_stores[:]}
+lab_walks :: proc() -> []Lab_Walk {return g.lab_walks[:]}
+lab_memory :: proc() -> []Lab_Function {return g.lab_memory[:]}
+lab_layout_claims :: proc() -> string {return lab_mem_claims(&g)}
+lab_indirects :: proc() -> []string {return g.lab_indirects[:]}
+lab_indices :: proc() -> []string {return g.lab_indices[:]}
+lab_callbacks :: proc() -> []Lab_Callback_Entry {return g.lab_callbacks[:]}
+
+// Only a literal lent to a known, directly invoking parameter. A reference
+// read by a nested lambda, passed on or used as a value disqualifies it.
+// Uncounted C environments rely on this proof.
+lab_call_only :: proc(f: ^Fn_Info, i: int, slot: ^Expr, t: ^Type) -> bool {
+	if _, ok := slot.v.(Lambda); !ok do return false
+	if f.owner != nil || f.taken != nil || f.default_of != nil || f.specialization != nil ||
+	   f.decl.body == nil || f.decl.is_extern || f.decl.is_blocking || f.decl.is_fixture ||
+	   f.decl.fixture_host || f.decl.fixture_run || i >= len(f.bindings) || f.has_self ||
+	   t.kind != .Fn {
+		return false
+	}
+	b := f.bindings[i]
+	// A mutable fn can write through its captures. That doesn't change
+	// the lifetime of the environment. The parameter itself must be fixed.
+	return b != nil && b.fn_use == .Invoked && !b.is_var && !b.boxed && b.type.kind == .Fn && param_borrowed(f, i)
+}
+lab_propagations :: proc() -> []Lab_Callback_Entry {return g.lab_propagations[:]}
+lab_renamed :: proc() -> map[string]string {return g.lab_renamed}
+lab_forwards :: proc() -> []Lab_Forward {return g.lab_forwards.wrappers[:]}
+lab_shared_refs :: proc() -> bool {return g.lab_ref_runtime == .Shared}
+
+// define_by_value_union writes a byte tag, then a union of structs. If
+// each nonempty variant holds one word, the payload starts at 8 and the
+// whole field takes 16 bytes. Only step past these, never load one.
+lab_word_union :: proc(slots: [][]Slot) -> bool {
+	payload := false
+	for s in slots {
+		if len(s) == 0 do continue
+		if len(s) != 1 || !lab_slot_word(s[0].ct) do return false
+		payload = true
+	}
+	return payload
+}
+
+// Only a real eight-byte-aligned arm puts the payload at +24. A smaller
+// sibling fits in the same space but cannot establish that alignment.
+@(private = "file")
+lab_union_size :: proc(ct: ^C_Type, slots: [][]Slot) {
+	if len(slots) != 2 do return
+	width := 0
+	for s in slots {
+		if len(s) == 0 do continue
+		if len(s) != 1 || s[0].name != "sl_p0" do return
+		f := s[0].ct
+		if lab_slot_word(f) {
+			width = max(width, 8)
+		} else if size := g.lab_inline_sizes[f]; size != 0 {
+			width = max(width, size)
+		} else if f.name != "bool" && f.name != "SlUnit" && f.name != "int32_t" && f.name != "uint32_t" && f.name != "float" {
+			return
+		}
+	}
+	if width != 0 do g.lab_inline_sizes[ct] = 8 + width
+}
+
+when ODIN_OS != .WASI {
+
+// Has the bodies read and write memory themselves where there'd be a stub that
+// does nothing else, and leaves those stubs out. Once everything is generated.
+lab_use_direct :: proc() {
+	lab_direct = make(map[string]Lab_Direct, 2*(len(g.lab_loads) + len(g.lab_variant_refs)))
+	for l in g.lab_loads do lab_direct[l.symbol] = {kind = l.exchange ? .Exchange : .Read, width = l.boolean ? 1 : 8, value = i64(l.offset)}
+	clear(&g.lab_loads)
+	kept := 0
+	for ref in g.lab_variant_refs {
+		if ref.optional || ref.nullable_base {
+			g.lab_variant_refs[kept] = ref
+			kept += 1
+		} else do lab_direct[ref.symbol] = {kind = ref.raw ? .Read : .Read_Kept, width = 8, value = i64(ref.offset)}
+	}
+	resize(&g.lab_variant_refs, kept)
+	for t in g.lab_tags do lab_direct[t.symbol] = {kind = .Read, width = 4, value = i64(t.offset)} // never negative
+	clear(&g.lab_tags)
+	for f in g.lab_floats do lab_direct[f.symbol] = {kind = .Const, value = transmute(i64)f.bits}
+	clear(&g.lab_floats)
+	for name in g.lab_indirects do lab_direct[name] = {kind = .Indirect}
+	clear(&g.lab_indirects)
+	for symbol, name in g.lab_renamed do lab_direct[symbol] = {kind = .Renamed, symbol = strings.clone_to_cstring(name)}
+	for &u in g.lab_units do if u.entry != "" {
+		lab_direct[u.entry] = {kind = .Symbol, symbol = strings.clone_to_cstring(u.name)}
+		u.entry = ""
+	}
+}
+
+} // the native plugin
+
+lab_field_object :: proc() -> []u8 {
+	when ODIN_OS == .Linux && ODIN_ARCH == .amd64 {
+		if len(g.lab_loads) + len(g.lab_variant_refs) > 0 do return lab_fields_elf(g.lab_loads[:], g.lab_variant_refs[:])
+	}
+	return nil
+}
+
+lab_callers_name :: proc() -> string {return callers_name()}
+
+lab_ordinary_fn :: proc(f: ^Fn_Info) -> bool {
+	return f.library == "" && f.owner == nil && !f.has_self && lab_ordinary_body(f)
+}
+
+lab_ordinary_body :: proc(f: ^Fn_Info, concrete := false) -> bool {
+	if f.specialization != nil {
+		if !concrete || len(f.specialization.said) != 0 || f.specialization.values != nil do return false
+	} else if f.decl.reads_types do return false
+	if f.taken != nil || !concrete && (f.default_of != nil || f.default_self != nil) ||
+	   f.state != .Done || !concrete && f.check_moves ||
+	   f.decl.body == nil || f.decl.is_generated && (!concrete || !lab_generated_body(f)) || f.decl.written_at != nil ||
+	   f.decl.is_fixture || f.decl.fixture_host || f.decl.is_extern || builtin_panics(f) && !(concrete && (keeps_callers_place(f) || lab_scope_checked(f) || lab_shared_checked(f))) {
+		return false
+	}
+	return true
+}
+
+// Early discovery needs a monomorphic function with no parameter folding.
+// Its checked signature already says exactly what finish_call will ask for.
+lab_plain_fn :: proc(f: ^Fn_Info) -> bool {
+	if len(f.tparams) != 0 || !lab_ordinary_fn(f) do return false
+	for arg in f.decl.args do if arg.default != nil do return false
+	return true
+}
+
+// Try the small IR-only path first, then plan the discovery that the
+// concrete lowering normally gets from generating C.
+lab_try_direct :: proc(inst: ^Instance, ret_name: string) -> (strings.Builder, bool) {
+	if wrapper, ok := lab_try_leaf(inst, ret_name); ok do return wrapper, true
+	f := inst.f
+	// A checked specialization can have an ordinary body too. Still keep
+	// move diagnostics, default methods and caller locations on the C walk.
+	if g.grew_said || !lab_ordinary_body(f, concrete = true) || f.check_moves || f.default_of != nil ||
+	   f.default_self != nil || f in g.made_without || keeps_callers_place(f) || builtin_panics(f) ||
+	   len(inst.params) != len(f.bindings) + (f.has_self ? 1 : 0) {return {}, false}
+	for arg in f.decl.args do if arg.default != nil do return {}, false
+	for b in f.bindings do if b == nil || b.boxed do return {}, false
+	if f.has_self && (f.self_binding == nil || f.self_binding.boxed) do return {}, false
+
+	// Only queue unconditional requests. A rejected prefix must not change
+	// the work stack, the first caller's location, or the literal order.
+	clear(&g.lab_plan)
+	if !lab_plan_block(&g.lab_plan, f.decl.body) do return {}, false
+	edges, reached, at := len(g.needs[g.node]), len(g.reached), g.at
+	lowered := false
+	defer if !lowered {
+		// The requests so far are unconditional and interned. Rebuild
+		// the per-body lists once in the ordinary walk.
+		g.at = at
+		resize(&g.reached, reached)
+		if len(g.needs[g.node]) > edges do resize(&g.needs[g.node], edges)
+		clear(&g.fc.lab_calls)
+		clear(&g.fc.lab_lent)
+		clear(&g.fc.lab_moves)
+	}
+	for step in g.lab_plan {
+		e := step.expr
+		switch step.op {
+		case .Read:
+			g.at = e
+			reach(e)
+		case .Borrow: reach(e)
+		case .At: g.at = e
+		case .Place: where_text(e.pos)
+		case .Literal: string_literal(e.v.(String_Lit).segments[0])
+		case .Layout: _ = ctype(mono(e.type))
+		case .Clone:
+			t := mono(e.type)
+			ct := ctype(t)
+			if !ct.clone do clone_fn(ct, t)
+		case .Move:
+			if ctype(mono(e.res.(Res_Local).binding.type)).rc do g.fc.lab_moves[e] = true
+		case .Lend: g.fc.lab_lent[e] = true
+		case .Equal: need_eq(ctype(mono(e.type)))
+		case .Unit: _ = gen_unit(e)
+		case .Constant: _ = constant_value(e.res.(Res_Const).binding)
+		case .Call:
+			res := e.res.(Res_Call)
+			g.at = e
+			target := instance_called(res.f, res.from, concrete_all(res.to))
+			offset := res.f.has_self ? 1 : 0
+			// Check the actual interned instance, which can share a
+			// variant layout. Bail out before arguments needing adapters.
+			if g.grew_said || len(target.params) != offset + len(res.slots) do return {}, false
+			if offset == 1 && !types_equal(mono(res.receiver.type), target.params[0]) do return {}, false
+			for slot, i in res.slots {
+				want := target.params[i + offset]
+				if !lab_plan_same(mono(slot.type), want) do return {}, false
+				note_given(target, i, slot, want)
+			}
+			if lab_call_target(res.f, target) do g.fc.lab_calls[e] = target
+		}
+	}
+	wrapper: strings.Builder
+	wrapper, lowered = lab_lower(&g, inst, ret_name)
+	return wrapper, lowered
+}
+
+lab_plan_field_target :: proc(v: Assign_Stmt, field: Field_Expr) -> ^Type {
+	if field_optional(field) || replaces_receiver(v) do return nil
+	base := canon(mono(field.base.type))
+	if base.kind != .Named || base.info.kind != .Record do return nil
+	f, found := find_field(base, field.name)
+	return found ? mono(f.type) : nil
+}
+
+lab_plan_ret :: proc() -> ^Type {return g.fc.ret}
+lab_plan_type :: proc(t: ^Type) -> ^Type {return mono(t)}
+
+lab_plan_same :: proc(t, want: ^Type) -> bool {
+	// A variant already has the layout of its parent union.
+	return types_equal(t, want) || t.kind == .Variant && parent_of(t) == want
+}
+
+lab_plan_update :: proc(t: ^Type) -> bool {
+	return lab_heap_record(t) && !t.info.is_prelude && !t.info.is_mutable && len(t.args) == 0 &&
+	       c_struct_of(t) == nil && rule_of(t.info) == nil
+}
+
+lab_plan_try :: proc(t: ^Type) -> bool {
+	ret := g.fc.ret
+	return t.info == result_info && ret.info == result_info && types_equal(t.args[1], ret.args[1])
+}
+
+// Restrict the plan to calls for which gen_fn_call goes straight to
+// finish_call, and finish_call uses the checked function and all its slots.
+lab_plan_named :: proc(res: Res_Call) -> bool {
+	f := res.f
+	if f == nil || f.decl == nil || f.decl.is_extern || f.decl.reads_types || f.taken != nil || f.default_of != nil ||
+	   f.has_self != (res.receiver != nil) || res.asks != 0 || len(res.slots) != len(f.params) ||
+	   f.owner != nil && f.owner.kind == .Interface || goes_to_another_core(f, res.slots) ||
+	   builtin_panics(f) || zstd_level_param(f) >= 0 || len(res.from) != len(res.to) {
+		return false
+	}
+	if f.library == "prelude" || f.pkg == c.prelude || f.owner != nil && f.owner.is_prelude {
+		if f.owner == nil {
+			// Ordinary checked prelude functions use finish_call too. Keep
+			// test hooks and compiler intrinsics on their own paths.
+			if f.name == "any" || f.name == "snapshot" do return false
+			if f.decl.body == nil && f.name != "print" && f.name != "yield" do return false
+		} else if !is_list(f.owner) && f.owner != option_info && f.owner != result_info &&
+		          f.owner.kind != .Prim {return false}
+	}
+	if f.decl.body == nil && f.library != "prelude" do return false
+	for arg in f.decl.args do if arg.default != nil do return false
+	return true
+}
+
+@(private = "file")
+lab_try_leaf :: proc(inst: ^Instance, ret_name: string) -> (strings.Builder, bool) {
+	f := inst.f
+	if len(inst.from) == 0 {
+		// The map-free lowering cannot account for a last read through
+		// a loop, or requests such as an index's panic site and a string
+		// comparison's equality helper. Only use it for closed numeric
+		// computations or atomic returns.
+		if !lab_plain_fn(f) do return {}, false
+		if lab_scalar_type(inst.ret) && lab_scalar_block(f.decl.body) {
+			for t in inst.params do if !lab_scalar_type(t) do return {}, false
+			return lab_lower(&g, inst, ret_name, early = true)
+		}
+		if len(f.decl.body.stmts) != 1 do return {}, false
+		ret, ok := f.decl.body.stmts[0].v.(Return_Stmt)
+		if !ok || ret.value == nil || !lab_simple_type(inst.ret) do return {}, false
+		#partial switch v in ret.value.v {
+		case Int_Lit, Bool_Lit:
+		case String_Lit: if len(v.parts) != 0 do return {}, false
+		case Ident: if ret.value.moves do return {}, false
+		case: return {}, false
+		}
+		return lab_lower(&g, inst, ret_name, early = true)
+	}
+	if len(f.params) != 0 || len(f.decl.body.stmts) != 1 || f.check_moves || f.decl.is_generated ||
+	   f.default_of != nil || f.default_self != nil || f in g.made_without || keeps_callers_place(f) {
+		return {}, false
+	}
+	ret, ok := f.decl.body.stmts[0].v.(Return_Stmt)
+	if !ok || ret.value == nil do return {}, false
+	e := ret.value
+	if !f.has_self {
+		// `match type` can have specialized to just a boolean literal.
+		_, literal := e.v.(Bool_Lit)
+		unit, none := e.res.(Res_Unit)
+		if !(literal && types_equal(inst.ret, t_bool)) &&
+		   !(none && unit.info == option_info && unit.index == 1 && f.library == "prelude" && f.name == "$none") {
+			return {}, false
+		}
+	} else {
+		// These prelude predicates only borrow self and never bind a payload.
+		if f.library != "prelude" || f.owner == nil || !types_equal(inst.ret, t_bool) || !param_borrowed(f, 0) do return {}, false
+		if !(is_list(f.owner) && f.name == "isEmpty") &&
+		   !(f.owner == option_info && (f.name == "isSome" || f.name == "isNone")) &&
+		   !(f.owner == result_info && (f.name == "isOk" || f.name == "isErr")) {
+			return {}, false
+		}
+	}
+	return lab_lower(&g, inst, ret_name, leaf = e)
+}
+
+// Commit only after the entire body fits. Keep finish_call's discovery
+// order (receiver, instance, arguments), not the final IR's execution order:
+// g.work is a stack, and the first request supplies the diagnostic location.
+lab_discover :: proc(l: ^Lab_Lowering, leaf: ^Expr) {
+	reach_type(g.fc.ret)
+	for t in g.emitting.params do reach_type(t)
+	if leaf != nil {
+		g.at = leaf // value_as leaves the return expression here
+		// emit_match records a location even for an exhaustive tag test.
+		if _, match := leaf.v.(Match_Expr); match do where_text(leaf.pos)
+		return
+	}
+	for item in l.discovery {
+		e := item.expr
+		g.at = e
+		if lit, ok := e.v.(String_Lit); ok {
+			string_literal(lit.segments[0])
+			continue
+		}
+		res := e.res.(Res_Call)
+		inst := instance_called(res.f, res.from, res.to)
+		offset := res.f.has_self ? 1 : 0
+		for slot, i in res.slots do note_given(inst, i, slot, inst.params[i + offset])
+		if item.call < 0 do continue // prelude intrinsic
+		site := &l.fn.calls[item.call]
+		site.instance = inst.name
+		site.symbol = inst.lent_name != "" ? inst.lent_name : inst.name
+	}
+}
+
+// An enum and its individual variants share one immortal-object layout.
+lab_enum :: proc(t: ^Type) -> bool {
+	t := prune(t)
+	return t != nil && (t.kind == .Named || t.kind == .Variant) &&
+	       (!t.info.is_prelude || t.info.name == "RoundingMode" || t.info.name == "program.StopSignal" || t.info.name == "fs.Kind") &&
+	       (len(t.args) == 0 || t.kind == .Variant || len(t.args) == len(t.info.params) && lab_result_closed(t)) && is_enum(t.info)
+}
+
+lab_record_key :: proc(t: ^Type) -> string {return lab_layout_key(t, ctype(t))}
+
+// Reuse the borrowed comparator discovered by cmp_fn. Its identity can
+// distinguish generic arguments that have the same heap layout.
+lab_order_name :: proc(t: ^Type) -> string {
+	t := canon(t)
+	if t.kind != .Named || !lab_heap_record(t) && !lab_union(t) do return ""
+	return g.cmps[tprintf("%s%s", type_key(t), held_part(t))]
+}
+
+// Small bridges for the lab lowering, which keeps its C helpers in other files.
+lab_stable_id :: proc(identity: string) -> int {return stable_id(identity)}
+lab_type_name :: proc(info: ^Named_Info) -> string {return unique_type_name(info)}
+lab_canon :: proc(t: ^Type) -> ^Type {return canon(t)}
+
+// What a kept body's lowering asked for, asked again: see `backend_lab_saved.odin`.
+lab_asked_box :: proc(t: ^Type) -> ^C_Type {
+	ct := ctype(t)
+	held_box(ct)
+	return ct
+}
+lab_asked_where :: proc(text: string) -> string {return position_string(text)}
+lab_asked_conversion :: proc(from, to: ^Type) -> string {return conversion(from, to)}
+lab_asked_need :: proc(name: string) {needs(name)}
+
+// How much has been written so far, by which a body that writes something nobody accounts for is told.
+lab_sizes :: proc(g: ^Gen) -> [5]int {
+	return {strings.builder_len(g.types), strings.builder_len(g.protos), strings.builder_len(g.funcs), len(g.reached), len(g.ids_taken)}
+}
+lab_box_ctype :: proc(t: ^Type) -> ^C_Type {return ctype(t)}
+lab_find_instance :: proc(f: ^Fn_Info, from, to: []^Type) -> ^Instance {return find_instance(f, from, to)}
+lab_box_retain :: proc(ct: ^C_Type, value: string) -> string {return retain_of(ct, value)}
+lab_box_release :: proc(ct: ^C_Type, value: string) -> string {return release_of(ct, value)}
+lab_box_details :: proc(t: ^Type) -> (name, drop: string, root: bool, ct: ^C_Type) {
+	ct = ctype(t)
+	name = box_type(ct)
+	drop = g.box_drops[name]
+	root = g.box_roots[name]
+	return
+}
+
+// Only reuse a conversion the ordinary walk made. As in conversion, a
+// distinct type keeps its own identity and a generic table can distinguish
+// variants or function signatures even when the C layouts are identical.
+lab_interface_conversion :: proc(from, to: ^Type) -> string {
+	from, to := canon(from), canon(to)
+	if from.kind == .Variant do from = parent_of(from)
+	return g.convs[tprintf("%s>%s", key_apart(from, to), type_key(to))]
+}
+
+lab_defer_key :: proc() -> string {return lab_layout_id(stable_id("lab:deferred bool"))}
+lab_watch_key :: proc() -> string {return lab_layout_id(stable_id("lab:pool watch"))}
+lab_assert_key :: proc() -> string {return lab_layout_id(stable_id("lab:assert builder"))}
+
+lab_assert_formatter_id :: proc(t: ^Type) -> int {
+	return stable_id(tprintf("lab:assert show %s%s", key_apart(t, nil, show_method(t, true)), held_part(t)))
+}
+
+// gen_comparison_sides borrows a place, not a snapshot. A right operand
+// that changes the place can affect both the comparison and its display.
+lab_assert_late_read :: proc(l: ^Lab_Lowering, v: Binary) -> bool {
+	if is_simple(v.right) do return false
+	e := v.left
+	for {
+		field, ok := e.v.(Field_Expr)
+		if !ok {
+			local, bound := e.res.(Res_Local)
+			return bound && local.binding.is_var
+		}
+		if field.base.type == nil do return false
+		t := prune(lab_body_type(l, field.base))
+		if t != nil && (t.kind == .Named || t.kind == .Variant) && (t.info.is_mutable || field_can_change(t, field.name)) do return true
+		e = field.base
+	}
+}
+
+lab_set_conversion :: proc(from, to: ^Type) -> string {
+	return g.convs[tprintf("%s>%s", ctype(from).key, ctype(to).key)]
+}
+
+// An unboxed var can't be redirected while the other arguments run.
+// The same built-ins as gen_with_in_place are safe between take and put.
+lab_update_receiver :: proc(v: Assign_Stmt) -> (call: ^Expr, field: string) {
+	if v.op != .Set do return
+	if r, ok := v.value.res.(Res_Call); ok && makes_a_changed_copy(r) && same_place(v.target, r.receiver) {
+		return v.value, ""
+	}
+	if w, ok := v.value.v.(With_Expr); ok && !w.asks && same_place(v.target, w.base) && changes_one_of_its_fields(w) {
+		t := canon(mono(w.base.type))
+		if t.kind == .Named && t.info.kind == .Record && !t.info.is_mutable && !t.info.is_opaque &&
+		   t.info.type_decl != nil && t.info.type_decl.rule == nil && ctype(t).clone {
+			return w.fields[0].value, w.fields[0].name
+		}
+	}
+	return
+}
+
+lab_equal_layout :: proc(a, b: ^Type) -> bool {
+	ct := ctype(a)
+	if !ct.eq || ctype(b) != ct do return false
+	if lab_ref_option(a) do return lab_ref_option(b)
+	if lab_result_abi(a) do return lab_result_abi(b)
+	if lab_interface(a) do return types_equal(a, b)
+	return ct.heap && ct.rc && lab_kind(b) == "obj"
+}
+
+lab_member :: proc(name: string) -> string {return c_field(name)}
+
+lab_option_c_type :: proc(t: ^Type) -> string {return ctype(t).name}
+
+// The IR returned the outer presence bit. Copy only the selected arm of
+// the lent Result, including an inner None, and give the caller its owner.
+lab_result_project :: proc(out: ^strings.Builder, inst: ^Instance) {
+	ct := ctype(inst.ret)
+	arm := inst.f.name == "ok" ? "Ok" : "Err"
+	sbprintf(out, "  %s value = {{.tag = !r}}; if (r) value.as.v_f_Some.sl_p0 = sl_a0.as.v_f_%s.sl_p0; ", ct.name, arm)
+	lab_retain_held(out, ct, "value")
+	strings.write_string(out, "return value;\n")
+}
+
+// Borrow an already evaluated value in its real C layout, including the
+// tag of an empty option. Both interpolation and assertions use it.
+lab_format_input :: proc(t: ^Type) -> string {
+	value := "sl_a0"
+	if lab_float_type(t) {
+		return "double v; memcpy(&v, &sl_a0, sizeof v);"
+	} else if lab_f32_type(t) {
+		return "uint32_t bits = (uint32_t)sl_a0; float v; memcpy(&v, &bits, sizeof v);"
+	} else if lab_result_type(t) || lab_sql_errors(t) || lab_reply_set(t) || lab_boxed_number(t) || lab_interface(t) || lab_nested_option(t) || lab_held_wrapper(t) {
+		value = tprintf("((%s *)sl_a0)->v", lab_result_box(t).held)
+	} else if lab_ref_option(t) {
+		value = tprintf("(%s){{.tag = sl_a0 == NULL, .as.v_f_Some.sl_p0 = sl_a0}}", ctype(t).name)
+	} else if lab_kind(t) == "optional" {
+		value = tprintf("(%s){{.tag = !sl_a0, .as.v_f_Some.sl_p0 = sl_a1}}", ctype(t).name)
+	}
+	return tprintf("%s v = %s;", ctype(t).name, value)
+}
+
+lab_format_bridge :: proc(t: ^Type) -> string {
+	return aprintf("SlBuilder b; sl_b_init(&b); %s %s return sl_b_finish(&b); }}\n",
+	               lab_format_input(t), interpolate_call(t, "&b", "v"))
+}
+
+// A debug method can itself panic. The ordinary assertion still prints the
+// partial buffer, skipping later methods, before raising its own panic. Park
+// that first unwind across the IR call guards and resume it before each show.
+lab_assert_format_bridge :: proc(t: ^Type) -> string {
+	at := lab_option_type(t) ? 2 : 1
+	return aprintf("LabAssert *a = sl_a%d; %s sl_b_string(&a->text, sl_a%d); %s %s sl_b_text(&a->text, \"\\n\"); %s return 0; }}\n",
+	               at, g.tasks ? "if (a->pending.unwinding) sl_defer_end(a->pending);" : "", at + 1,
+	               lab_format_input(t), show_call(t, "&a->text", "v"),
+	               g.tasks ? "if (sl_unwinding) a->pending = sl_defer_begin();" : "")
+}
+
+// An inferred literal can survive inside a generic receiver, tuple result
+// or callback signature. Use the same defaults as finish_call.
+lab_call_type :: proc(t: ^Type) -> ^Type {
+	if t != nil && (t.kind == .Fn || t.kind == .Var || t.kind == .Named && len(t.args) != 0) && lab_result_closed(t) do return canon(t)
+	return t
+}
+
+// A last release is observable even through a record or a Result. Cache
+// whole walks only: a recursive field may lead back to its enclosing type.
+lab_handle_owner :: proc(t: ^Type) -> bool {
+	t := prune(t)
+	if t == nil || t.kind != .Named && t.kind != .Variant && t.kind != .Set do return false
+	if t.kind == .Named && t.info.kind == .Foreign do return lab_extern_handle(t)
+	t = canon(t)
+	if held, ok := g.lab_handle_owners[t]; ok do return held
+	seen := make(map[^Named_Info]bool, context.temp_allocator)
+	held := holds_type(t, &seen, lab_extern_handle)
+	g.lab_handle_owners[t] = held
+	return held
+}
+
+// Marshal one extern from already evaluated IR arguments. The adapter has
+// its own cleanup frame: extern_call may create a handle, a copied string or
+// a tuple, but never owns the lent arguments or the enclosing function's
+// locals. A soft failure returns zero to lab_invoke's guard.
+lab_extern_abi :: proc(f: ^Fn_Info, pos: Pos, nullable_handle := false, deferred := false) -> string {
+	outer := g.fc
+	ctx := Fn_Ctx{name = outer.name, wheres = outer.wheres, ret = t_int, b = strings.builder_make()}
+	g.fc = &ctx
+	defer g.fc = outer
+	push_frame()
+	args := make([]string, len(f.params), context.temp_allocator)
+	for p, i in f.params {
+		t := prune(p.type)
+		args[i] = tprintf("sl_a%d", i)
+		switch {
+		case lab_narrow_int(t), lab_u64_type(t):
+			// A macro or variadic function sees the original C type.
+			args[i] = tprintf("(%s)sl_a%d", ctype(t).name, i)
+		case lab_float_type(t):
+			args[i] = local_name("t")
+			w("double %s; memcpy(&%s, &sl_a%d, sizeof(double));", args[i], args[i], i)
+		case lab_f32_type(t):
+			args[i] = local_name("t")
+			bits := tprintf("%s%d", "b", i)
+			w("uint32_t %s = (uint32_t)sl_a%d; float %s; memcpy(&%s, &%s, sizeof(float));", bits, i, args[i], args[i], bits)
+		case lab_ref_option(t):
+			args[i] = local_name("t")
+			w("%s %s = {{.tag = sl_a%d == NULL, .as.v_f_Some.sl_p0 = sl_a%d}};", ctype(t).name, args[i], i, i)
+		case lab_extern_handle(t), lab_extern_struct(t), lab_bytes(t), lab_mut_bytes(t), lab_db_handle(t):
+			args[i] = local_name("h")
+			w("%s %s = sl_a%d;", ctype(t).name, args[i], i)
+		case lab_raw_pointer(t):
+			args[i] = local_name("p")
+			w("%s %s = (%s)(uintptr_t)sl_a%d;", ctype(t).name, args[i], ctype(t).name, i)
+		}
+	}
+	value := ""
+	if deferred && g.tasks do w("SlDefer saved = sl_defer_begin();")
+	if closes_handle(f) {
+		value = extern_close(f, args[0], pos)
+	} else do value = take(extern_call(f, args, pos))
+	if deferred && g.tasks do w("sl_defer_end(saved);")
+	pop_frame()
+	if deferred do return strings.to_string(ctx.b)
+	if lab_float_type(f.ret) || lab_u64_type(f.ret) {
+		w("int64_t sl_b0; memcpy(&sl_b0, &%s, sizeof sl_b0); return sl_b0;", value)
+	} else if lab_f32_type(f.ret) {
+		w("uint32_t sl_b0; memcpy(&sl_b0, &%s, sizeof sl_b0); return (int64_t)sl_b0;", value)
+	} else if r := prune(f.ret); r.kind == .Named && r.info == option_info && len(r.args) == 1 && lab_option_word(r.args[0]) {
+		if lab_raw_pointer(r.args[0]) {
+			w("return (LabOptional){{ %s.tag, %s.tag == 0 ? (int64_t)(uintptr_t)%s.as.v_f_Some.sl_p0 : 0 }};", value, value, value)
+		} else {
+			w("return (LabOptional){{ %s.tag, %s.tag == 0 ? (int64_t)%s.as.v_f_Some.sl_p0 : 0 }};", value, value, value)
+		}
+	} else if nullable_handle || lab_ref_option(f.ret) {
+		w("return %s.tag == 0 ? %s.as.v_f_Some.sl_p0 : NULL;", value, value)
+	} else if lab_raw_pointer(f.ret) {
+		w("return (int64_t)(uintptr_t)%s;", value)
+	} else do w("return %s;", value)
+	return strings.to_string(ctx.b)
+}
+
+// A closure consumes a fresh payload reference. Its caller keeps the
+// box alive across the call, including for indirect Decimal parameters.
+lab_callback_args :: proc(out: ^strings.Builder, t: ^Type) {
+	lab_copy_result_args(out, t.params)
+	lab_unpack_arguments(out, t.params, 1)
+}
+
+lab_callback_call :: proc(out: ^strings.Builder, t: ^Type, by_slot := false) {
+	by_pointer := closure_takes_pointer(t.params)
+	sbprintf(out, "((%s (*)(SlClosure *", ctype(t.ret).name)
+	for p, i in t.params do sbprintf(out, by_pointer[i] ? ", const %s *" : ", %s", ctype(p).name)
+	strings.write_string(out, "))f->fn)(f")
+	if by_slot {
+		strings.write_string(out, ", item)")
+		return
+	}
+	lab_option_arguments(out, t.params, by_pointer = by_pointer)
+	strings.write_string(out, ")")
+}
+
+// The concrete push signature must already have requested this layout.
+lab_item_type :: proc(t: ^Type) -> ^C_Type {
+	t := canon(t)
+	if t.kind == .Variant do t = parent_of(t)
+	return g.ctypes[type_key(t)]
+}
+
+lab_prepare_item :: proc(ct: ^C_Type) {
+	assert(!ct.heap)
+	held_box(ct)
+}
+
+lab_push_held :: proc(out: ^strings.Builder, name: string, item: ^Type) {
+	ct := ctype(item)
+	sbprintf(out, "%s v = ((%s *)sl_a1)->v; %s return %s(sl_a0, v); ", ct.name, ct.held, retain_of(ct, "v"), name)
+}
+
+lab_callback_bridge :: proc(out: ^strings.Builder, closure: Lab_Closure) {
+	t, list, boxed := closure.signature, closure.list, closure.boxed
+	strings.write_string(out, "SlClosure *f = sl_a0; ")
+	if list != "" {
+		// The IR loop owns the immutable holder and proved the index.
+		// The entry consumes a separate copy, including on unwind.
+		ct := ctype(t.params[0])
+		sbprintf(out, "%s item = ((sl_%s *)sl_a1)->items[sl_a2]; %s ", ct.name, list, retain_of(ct, "item"))
+	} else do lab_callback_args(out, t)
+	pair, ref := lab_option_type(t.ret), lab_ref_option(t.ret)
+	if prune(t.ret).kind == .Void {
+		lab_callback_call(out, t, list != "")
+		strings.write_string(out, "; return 0; }\n")
+		return
+	}
+	if pair || ref || boxed != nil || lab_float_type(t.ret) || lab_f32_type(t.ret) {
+		sbprintf(out, "%s r = ", ctype(t.ret).name)
+	} else do strings.write_string(out, "return ")
+	lab_callback_call(out, t, list != "")
+	strings.write_string(out, "; ")
+	if boxed != nil {
+		sbprintf(out, "%s *b = sl_alloc(sizeof(*b), %s); b->v = r; return b; ", boxed.held, boxed.rc ? boxed.held_drop : "NULL")
+	} else if lab_float_type(t.ret) do strings.write_string(out, "int64_t bits; memcpy(&bits, &r, sizeof bits); return bits; ")
+	else if lab_f32_type(t.ret) do strings.write_string(out, "uint32_t bits; memcpy(&bits, &r, sizeof bits); return bits; ")
+	else do lab_option_result(out, pair, ref)
+	strings.write_string(out, "}\n")
+}
+
+// Request the box and its ordinary drop/share/trace functions only after
+// the complete IR body succeeds, before emitting the application's tail.
+lab_result_box :: proc(t: ^Type) -> ^C_Type {
+	ct := ctype(t)
+	assert((lab_held_union(t) || lab_reply_set(t) || lab_task_held(t) || lab_json_box(t) || lab_held_wrapper(t) || lab_decimal_type(t)) && !ct.heap)
+	held_box(ct)
+	return ct
+}
+
+lab_retain_held :: proc(out: ^strings.Builder, ct: ^C_Type, value: string) {
+	if ct.rc do sbprintf(out, "%s ", retain_of(ct, value))
+}
+
+// The IR proved Some. Copy its payload independently of the borrowed box.
+lab_copy_decoded :: proc(out: ^strings.Builder, t: ^Type, dst: string, arg: int) {
+	box := lab_result_box(option_of(t))
+	sbprintf(out, "%s = ((%s *)sl_a%d)->v.as.v_f_Some.sl_p0; ", dst, box.held, arg)
+	lab_retain_held(out, ctype(t), dst)
+}
+
+lab_result_members :: proc(t: ^Type) -> []^Type {return type_members(canon(t))}
+
+lab_prepare_result :: proc(part: ^Lab_Result) {
+	lab_result_box(part.type)
+	if part.op == .Ok || part.op == .Value || part.op == .Err || part.op == .Err_Unit || part.op == .Error {
+		item := lab_result_item(part.type, part.op, part.member)
+		if lab_result_inner(item) do lab_result_box(item)
+	}
+	if part.op == .Call {
+		for t, i in part.instance.params do if lab_box_param(part.instance, i) do lab_result_box(t)
+	}
+	if part.from == nil || part.op == .Convert do return
+	lab_result_box(part.from)
+	if part.op == .Propagate {
+		part.convert = conversion(part.from.args[1], part.type.args[1])
+	} else {
+		part.convert = conversion(part.from, part.type)
+	}
+}
+
+lab_variant :: proc(name: string) -> string {return c_variant(name)}
+
+lab_union_alloc :: proc(t: ^Type) -> string {
+	ct := ctype(t)
+	return object_alloc(ct, tprintf("sl_alloc(sizeof(%s), %s)", strings.trim_suffix(ct.name, " *"), drop_of(ct)))
+}
+
+lab_location :: proc(file: string, line: int) -> string {return c_string(tprintf("%s:%d", file, line))}
+
+lab_decimal_checked :: proc(f: ^Fn_Info) -> bool {return lab_decimal_builtin(f) && builtin_panics(f)}
+
+lab_decimal_bridge :: proc(gen: ^Gen, site: Lab_Decimal) {
+	ct := lab_result_box(t_decimal)
+	b := strings.builder_make()
+	strings.write_string(&b, "({ ")
+	for i in 0..<site.operands {
+		local := tprintf("%s%d", "x", i)
+		sbprintf(&b, "SlDecimal %s = ((%s *)sl_a%d)->v; ", local, ct.held, i)
+	}
+	expr := site.expr
+	if site.digits != "" do expr = decimal_literal_c(site.digits, site.negative)
+	if site.divide {
+		expr = aprintf("({{ SlDecimal r = {{0}}; const char *why = sl_dec_divide(&r, x0, x1, sl_a2, sl_a3); if (why) sl_panic(%s, why); r; }})", where_text(site.pos))
+	}
+	if expr == "" do expr = arithmetic(site.op, "x0", "x1", t_decimal, site.pos)
+	if site.kind == "obj" {
+		sbprintf(&b, "SlDecimal v = %s; %s *box = sl_alloc(sizeof(*box), %s); box->v = v; box; ", expr, ct.held, ct.held_drop)
+	} else do sbprintf(&b, "%s; ", expr)
+	strings.write_string(&b, "})")
+	gen.lab_math[site.name] = strings.to_string(b)
+}
+
+// Only after lowering succeeds: arithmetic can declare a source location
+// in the current function. lab_invoke supplies the task unwind guard.
+lab_math_bridge :: proc(gen: ^Gen, site: Lab_Math) {
+	if site.update_defer {
+		cell := "((LabDeferInt *)sl_a0)->value"
+		gen.lab_math[site.name] = aprintf("%s = %s", cell, arithmetic(site.op, cell, "sl_a1", t_int, site.pos))
+		gen.lab_sums[site.name] = {op = site.op, from = .Int, to = .Int, at = lab_sum_at(gen, site.pos)}
+		return
+	}
+	if site.operand != nil {
+		name := PRIM_NAMES[site.operand.prim]
+		a, b := tprintf("(%s)sl_a0", name), tprintf("(%s)sl_a1", name)
+		if site.op == .Shl || site.op == .Shr do b = "sl_a1"
+		expr := arithmetic(site.op, a, b, site.operand, site.pos)
+		if lab_u64_type(site.operand) do expr = aprintf("({{ uint64_t v = %s; int64_t bits; memcpy(&bits, &v, sizeof bits); bits; }})", expr)
+		gen.lab_math[site.name] = expr
+		if site.operand.kind == .Prim do gen.lab_sums[site.name] = {op = site.op, from = site.operand.prim, to = site.operand.prim, at = lab_sum_at(gen, site.pos)}
+		return
+	}
+	if site.name in gen.lab_math do return
+	gen.lab_math[site.name] = arithmetic(site.op, "sl_a0", "sl_a1", t_int, site.pos)
+	gen.lab_sums[site.name] = {op = site.op, from = .Int, to = .Int, at = lab_sum_at(gen, site.pos)}
+}
+
+lab_conversion_bridge :: proc(gen: ^Gen, site: Lab_Conversion) {
+	// Decode the source before casting. In particular, converting u64 to
+	// f32 through a signed word or a double can lose the high bit or round twice.
+	target := site.target.prim
+	name, at := PRIM_NAMES[target], where_text(site.pos)
+	b := strings.builder_make()
+	strings.write_string(&b, "({ ")
+	#partial switch site.from {
+	case .Float: strings.write_string(&b, "double x; memcpy(&x, &sl_a0, sizeof x); ")
+	case .F32: strings.write_string(&b, "uint32_t raw = (uint32_t)sl_a0; float x; memcpy(&x, &raw, sizeof x); ")
+	case .Decimal:
+		fn := is_float_prim(target) ? "sl_dec_to_double" : "SL_DEC_TO_INT"
+		sbprintf(&b, "%s x = %s(((%s *)sl_a0)->v%s); ", is_float_prim(target) ? "double" : "int64_t", fn,
+		         lab_result_box(t_decimal).held, is_float_prim(target) ? "" : tprintf(", %s", at))
+	case: sbprintf(&b, "%s x = (%s)sl_a0; ", PRIM_NAMES[site.from], PRIM_NAMES[site.from])
+	}
+	if target == .F32 && site.from == .Float {
+		sbprintf(&b, "float v; (void)SL_FLOAT_TO_F32_FAILS(x, &v, %s); ", at)
+	} else if is_float_prim(target) {
+		sbprintf(&b, "%s v = (%s)x; ", name, name)
+	} else if is_float_prim(site.from) {
+		lo, hi := float_to_int_range(target)
+		sbprintf(&b, "%s v = SL_FLOAT_TO_INT(%s, x, %s, %s, %s, %s); ", name, name, lo, hi, c_string(site.target.info.name), at)
+	} else {
+		sbprintf(&b, "%s v = SL_CONVERT(%s, x, %s); ", name, name, at)
+	}
+	if target == .Float || target == .U64 || target == .F32 {
+		sbprintf(&b, "%s bits; memcpy(&bits, &v, sizeof bits); (int64_t)bits; ", target == .F32 ? "uint32_t" : "int64_t")
+	} else do strings.write_string(&b, "v; ")
+	strings.write_string(&b, "})")
+	gen.lab_math[site.name] = strings.to_string(b)
+	gen.lab_sums[site.name] = {convert = true, from = site.from, to = target, name = site.target.info != nil ? site.target.info.name : "", at = lab_sum_at(gen, site.pos)}
+}
+
+lab_string_literal :: proc(text: string) {string_literal(text)}
+lab_literal_name :: proc(text: string) -> string {
+	name := string_literal(text)
+	return name[2:len(name)-1]
+}
+lab_described :: proc(t: ^Type) -> string {return described_name(t)}
+lab_held_name :: proc(t: ^Type) -> string {return held_name(t)}
+lab_holds_any :: proc(t: ^Type) -> bool {return t.kind == .Named && t.info.kind == .Interface && !is_bound_only(t.info)}
+lab_says_text :: proc(t: ^Type) -> bool {return says_failed_as_text(t)}
+
+// Find the rule instance for a concrete value of a generic type. Default
+// argument expressions are shared across instantiations, so their site
+// map may name a different one than the call being lowered.
+lab_rule_instance :: proc(rule: ^Fn_Info, made: ^Type) -> ^Instance {
+	if rule == nil || made == nil || made.kind != .Named || len(rule.tparams) != len(made.args) do return nil
+	return instance(rule, rule.tparams, made.args)
+}
+
+// Both Int_Lit in float context and Float_Lit use the target cast, with
+// a leading sign inside that cast only for a negated whole number.
+lab_float_literal :: proc(text: string, single: bool, negative := false) -> string {
+	return aprintf("((%s)%s%s)", single ? "float" : "double", negative ? "-" : "", strip_underscores(text))
+}
+
+// Do not define a list during speculative lowering. Its layout must have
+// been requested by a prototype or by the ordinary body walk.
+// The existing C adapter for one closure signature to another, if the
+// ordinary walk generated one. Same-C-signature conversions are identities.
+lab_fn_conversion :: proc(from, to: ^Type) -> string {
+	if from == nil || to == nil do return ""
+	from, to := canon(from), canon(to)
+	if from.kind != .Fn || to.kind != .Fn do return ""
+	from_ret, to_ret := ctype(from.ret), ctype(to.ret)
+	same := from_ret.name == to_ret.name && len(from.params) == len(to.params)
+	for p, i in from.params {
+		if !same do break
+		same = ctype(p).name == ctype(to.params[i]).name
+	}
+	if same do return ""
+	key_b := strings.builder_make(context.temp_allocator)
+	sbprintf(&key_b, "adapt %s(", type_key(from.ret))
+	for p, i in from.params do sbprintf(&key_b, i > 0 ? ",%s" : "%s", type_key(p))
+	sbprintf(&key_b, ") to %s", type_key(to.ret))
+	return g.convs[strings.to_string(key_b)]
+}
+
+lab_list_key :: proc(t: ^Type) -> (string, bool) {
+	if type_key(canon(t)) not_in g.ctypes do return "", false
+	return lab_record_key(t), true
+}
+
+// Restore the same by-value layout in the cell and in the closure that
+// marks its replacement shared. A nullable pointer moves; a box is lent.
+lab_inline_store :: proc(out: ^strings.Builder, t: ^Type, dst: string, arg, bit: int) {
+	if lab_float_word(t) {
+		sbprintf(out, "memcpy(&%s, &sl_a%d, sizeof(double)); ", dst, arg)
+	} else if lab_f32_type(t) {
+		bits := tprintf("%s%d", "b", arg)
+		sbprintf(out, "uint32_t %s = (uint32_t)sl_a%d; memcpy(&%s, &%s, sizeof(float)); ", bits, arg, dst, bits)
+	} else if lab_option_type(t) {
+		sbprintf(out, "%s.tag = !sl_a%d; if (sl_a%d) %s.as.v_f_Some.sl_p0 = sl_a%d; ", dst, bit, bit, dst, arg)
+	} else if lab_ref_option(t) {
+		sbprintf(out, "%s.tag = sl_a%d == NULL; if (sl_a%d) %s.as.v_f_Some.sl_p0 = sl_a%d; ", dst, arg, arg, dst, arg)
+	} else if w := lab_wrapped_option(t); w != nil {
+		sbprintf(out, "%s = (%s){{.tag = sl_a%d == NULL, .as.v_f_Some.sl_p0 = sl_a%d}}; ", dst, ctype(w).name, arg, arg)
+	} else {
+		assert(lab_aggregate_arg(t))
+		lab_result_embed(out, t, dst, arg)
+	}
+}
+
+// Return a borrowed field or task answer as an independent IR value.
+lab_projection :: proc(out: ^strings.Builder, t: ^Type, lift: bool) {
+	if lab_interface_option(t) {
+		lab_interface_field(out, t)
+	} else if lab_result_abi(t) || lab_reply_set(t) || lab_task_held(t) || lab_json_box(t) || lab_held_wrapper(t) {
+		lab_result_extract(out, t, "v")
+	} else if lab_float_type(t) {
+		strings.write_string(out, "int64_t bits; memcpy(&bits, &v, sizeof bits); return bits; ")
+	} else if lab_f32_type(t) {
+		strings.write_string(out, "uint32_t bits; memcpy(&bits, &v, sizeof bits); return bits; ")
+	} else if lab_ref_option(t) {
+		strings.write_string(out, "if (v.tag) return NULL; sl_retain(v.as.v_f_Some.sl_p0); return v.as.v_f_Some.sl_p0; ")
+	} else if lab_option_type(t) {
+		strings.write_string(out, "return (LabOptional){v.tag, v.tag == 0 ? (int64_t)v.as.v_f_Some.sl_p0 : 0}; ")
+	} else if lift && !ctype(t).heap {
+		strings.write_string(out, "return (LabOptional){0, (int64_t)v}; ")
+	} else {
+		lab_retain_held(out, ctype(t), "v")
+		strings.write_string(out, "return v; ")
+	}
+}
+
+// Only called for a type the ordinary generator has already reached. Keep
+// the runtime's drop function and the canonical unit object out of the IR.
+lab_shape_body :: proc(out: ^strings.Builder, shape: Lab_Shape, file: string, call: Lab_Call) {
+	ct := ctype(shape.type)
+	struct_name := strings.trim_suffix(ct.name, " *")
+	switch shape.op {
+	case .TaskResult:
+		item := shape.type.args[0].args[0]
+		zero := lab_option_type(item) ? "(LabOptional){1, 0}" : "0"
+		sbprintf(out, "%s xs = sl_a0; if (!xs->f_length || xs->items[0].tag) {{ sl_retain(sl_a2); sl_panic_string((const char *)(uintptr_t)sl_a1, sl_a2); return %s; }} ", ct.name, zero)
+		sbprintf(out, "%s v = xs->items[0].as.v_f_Some.sl_p0; ", ctype(item).name)
+		lab_projection(out, item, false)
+	case .Detach:
+		member := c_field(shape.type.info.fields[shape.index].name)
+		sbprintf(out, "%s r = sl_a0; void *v = r->%s; if (sl_is_unique(r)) r->%s = NULL; else sl_retain(v); return v; ", ct.name, member, member)
+	case .Replace:
+		member := c_field(shape.type.info.fields[shape.index].name)
+		sbprintf(out, "%s r = sl_a0; if (!sl_is_unique(r)) {{ r = clone_%d(r); sl_release(sl_a0); }} ", ct.name, ct.id)
+		sbprintf(out, "sl_release(r->%s); r->%s = sl_a1; return r; ", member, member)
+	case .Compare:
+		sbprintf(out, "return %s(sl_a0, sl_a1); ", lab_order_name(shape.type))
+	case .Equal:
+		if lab_ref_option(shape.type) {
+			// A null payload is None; Some compares the actual contents.
+			item := ctype(shape.type.args[0])
+			sbprintf(out, "if (!sl_a0 || !sl_a1) return sl_a0 == sl_a1; return eq_%d(sl_a0, sl_a1); ", item.id)
+		} else if lab_result_abi(shape.type) || lab_interface(shape.type) {
+			sbprintf(out, "return eq_%d(((%s *)sl_a0)->v, ((%s *)sl_a1)->v); ", ct.id, ct.held, ct.held)
+		} else {
+			sbprintf(out, "return eq_%d(sl_a0, sl_a1); ", ct.id)
+		}
+	case .InterfaceStatic:
+		name := g.lab_iface_globals[call.instance]
+		sbprintf(out, "%s *b = sl_alloc(sizeof(*b), %s); b->v = %s; if (b->v.self) sl_retain(b->v.self); return b; ", ct.held, ct.rc ? ct.held_drop : "NULL", name)
+	case .Path:
+		// Located's only table entry consumes its receiver; lend the box.
+		path := ctype(named_type(c.prelude.types["FieldPath"], shape.type.args))
+		sbprintf(out, "%s v = ((%s *)sl_a0)->v; sl_retain(v.self); return ((%s (*)(SlObj *))v.vt[0])(v.self); ", ct.name, ct.held, path.name)
+	case .JsonHeld:
+		t: ^Type
+		if shape.type.info == option_info {
+			t = shape.type.args[0]
+			sbprintf(out, "%s v = ((%s *)sl_a0)->v.as.v_f_Some.sl_p0; ", ctype(t).name, ct.held)
+		} else {
+			t = subst(shape.type.info.base, shape.type.info.params, shape.type.args)
+			if ct.heap do sbprintf(out, "%s v = sl_a0; ", ct.name)
+			else do sbprintf(out, "%s v = ((%s *)sl_a0)->v; ", ct.name, ct.held)
+		}
+		lab_projection(out, t, false)
+	case .JsonWrap:
+		base := prune(shape.type.info.base)
+		bt := ctype(base)
+		if shape.index == 1 {
+			sbprintf(out, "double x; memcpy(&x, &sl_a0, sizeof x); %s *b = sl_alloc(sizeof(*b), %s); b->v = x; return b; ", ct.held, ct.rc ? ct.held_drop : "NULL")
+		} else {
+			if lab_ref_option(base) {
+				sbprintf(out, "%s v = {{.tag = sl_a0 == NULL}}; if (sl_a0) {{ sl_retain(sl_a0); v.as.v_f_Some.sl_p0 = sl_a0; }} ", bt.name)
+			} else {
+				sbprintf(out, "%s v = {{.tag = !sl_a0, .as.v_f_Some.sl_p0 = sl_a1}}; ", bt.name)
+			}
+			sbprintf(out, "%s *b = sl_alloc(sizeof(*b), %s); b->v = v; return b; ", ct.held, ct.rc ? ct.held_drop : "NULL")
+		}
+	case .JsonNew:
+		// As in extern_returned, hold the pointer before the task unwind check.
+		name, args := "sl_json_new", ""
+		if lab_json_in(shape.type) do name, args = "sl_json_in_new", "sl_a0, sl_a1"
+		sbprintf(out, "void *p = %s(%s); ", name, args)
+		sbprintf(out, "if (!p) sl_panic(%s, \"%s returned NULL, but its `extern` declaration doesn't say it can be empty\"); ", lab_location(file, shape.index), name)
+		sbprintf(out, "SlHandle *h = sl_alloc(sizeof(SlHandle), %s); h->handle = p; return h; ", drop_of(ct))
+	case .Channel:
+		sbprintf(out, "return sl_chan_new(sl_a0, sizeof(%s), %s); ", ctype(shape.type.args[0]).name, drop_of(ct))
+	case .Unit:
+		sbprintf(out, "return %s; ", unit_object(ct, shape.index))
+	case .Tag:
+		sbprintf(out, "return ((%s)sl_a0)->tag; ", ct.name)
+	case .FieldTag:
+		sbprintf(out, "return ((%s)sl_a0)->%s.tag; ", ct.name, c_field(shape.type.info.fields[shape.index].name))
+	case .FloatField:
+		field := shape.type.info.fields[shape.index]
+		bits := lab_f32_type(field.type) ? "uint32_t" : "int64_t"
+		sbprintf(out, "%s bits; memcpy(&bits, &((%s)sl_a0)->%s, sizeof bits); return bits; ", bits, ct.name, c_field(field.name))
+	case .RangeLength:
+		sbprintf(out, "return SL_RANGE_LENGTH(((%s)sl_a0)->f_from, ((%s)sl_a0)->f_to, ((%s)sl_a0)->f_inclusive, %s); ", ct.name, ct.name, ct.name, lab_location(file, shape.index))
+	case .WrappedOptionField:
+		f := shape.type.info.fields[shape.index]
+		t := subst(f.type, shape.type.info.params, shape.type.args)
+		opt := lab_wrapped_option(t)
+		item := prune(opt.args[0])
+		place := field_place(tprintf("((%s)sl_a0)", ctype(shape.type).name), shape.type, f.name)
+		sbprintf(out, "%s v = %s; if (v.tag) return NULL; ", ctype(opt).name, place)
+		if lab_interface_option(opt) {
+			lab_result_extract(out, item, "v.as.v_f_Some.sl_p0")
+			strings.write_string(out, "return box; ")
+		} else {
+			if r := retain_of(ctype(item), "v.as.v_f_Some.sl_p0"); r != "" do sbprintf(out, "%s ", r)
+			strings.write_string(out, "return v.as.v_f_Some.sl_p0; ")
+		}
+	case .LiftHeld:
+		box := lab_result_box(shape.type)
+		inner := prune(shape.type.args[0])
+		sbprintf(out, "%s *b = (%s *)sl_a0; if (b->v.tag != 0) return (LabOptional){{1, 0}}; ", box.held, box.held)
+		sbprintf(out, "%s v = (%s)b->v.as.v_f_Some.sl_p0; return (LabOptional){{0, (int64_t)v}}; ", ctype(inner).name, ctype(inner).name)
+	case .UnionField:
+		base, t := shape.type, shape.other
+		place := field_place(tprintf("((%s)sl_a0)", ctype(base).name), base, shape.field)
+		sbprintf(out, "return %s; ", place)
+	case .ClosureConvert:
+		adapter := lab_fn_conversion(shape.other, shape.type)
+		if adapter == "" do strings.write_string(out, "return sl_a0; ")
+		else do sbprintf(out, "return %s(sl_a0); ", adapter)
+	case .OptionField, .LiftField, .VariantField:
+		base := shape.op == .LiftField ? prune(shape.type.args[0]) : shape.type
+		if shape.op == .LiftField && base.kind == .Set && lab_reply_set(base) {
+			members := lab_result_members(base)
+			sbprintf(out, "%s *b = (%s *)sl_a0; if (b->v.tag != 0) return NULL; ", ct.held, ct.held)
+			sbprintf(out, "%s s = b->v.as.v_f_Some.sl_p0; switch (s.tag) {{ ", ctype(base).name)
+			for m, i in members {
+				// As for Set_Field, the dereference below doesn't spell the
+				// member type. Its complete layout belongs in this cut.
+				if m.canon_id != 0 do append(&g.reached, m.canon_id)
+				m := prune(m)
+				f := m.info.fields[shape.index]
+				ft := subst(f.type, m.info.params, m.args)
+				sbprintf(out, "case %d: {{ %s v = s.as.sl_m%d->%s; ", i, ctype(ft).name, i, c_field(f.name))
+				if r := retain_of(ctype(ft), "v"); r != "" do sbprintf(out, "%s ", r)
+				strings.write_string(out, "return v; } ")
+			}
+			strings.write_string(out, "} return NULL; ")
+			return
+		}
+		f := shape.op == .VariantField || base.kind == .Variant ? lab_variant_part(base, shape.index) : base.info.fields[shape.index]
+		t := subst(f.type, base.info.params, base.args)
+		place := field_place(tprintf("((%s)sl_a0)", ctype(base).name), base, f.name)
+		if shape.op == .LiftField && (lab_numeric_option(t) || lab_numeric_payload(t)) {
+			opt := lab_numeric_option(t) ? t : option_of(t)
+			sbprintf(out, "%s v = {{.tag = 1}}; if (sl_a0) {{ ", ctype(opt).name)
+			if lab_numeric_option(t) do sbprintf(out, "v = %s; ", place)
+			else do sbprintf(out, "v.tag = 0; v.as.v_f_Some.sl_p0 = %s; ", place)
+			strings.write_string(out, "} ")
+			lab_result_extract(out, opt, "v")
+			return
+		}
+		if shape.op == .LiftField {
+			empty := lab_reference(lab_kind(t)) || lab_ref_option(t) ? "NULL" : "(LabOptional){1, 0}"
+			sbprintf(out, "if (!sl_a0) return %s; ", empty)
+		}
+		sbprintf(out, "%s v = %s; ", ctype(t).name, place)
+		lab_projection(out, t, shape.op == .LiftField)
+	case .Record, .Batch, .ReadRecord, .With, .Defaults:
+		start, stop := 0, len(shape.type.info.fields)
+		if shape.op == .Batch {
+			start = shape.index
+			stop, _ = lab_record_batch(shape.type, start)
+		}
+		if start == 0 {
+			alloc := object_alloc(ct, tprintf("sl_alloc(sizeof(%s), %s)", struct_name, drop_of(ct)))
+			sbprintf(out, "%s r = %s; ", ct.name, alloc)
+			if shape.op == .With && c_struct_of(shape.type) != nil && c_struct_of(shape.type).rest &&
+			   call.records[1] == call.records[0] {
+				sbprintf(out, "memcpy(&r->%s, &((%s)sl_a0)->%s, sizeof r->%s); ", C_WHOLE, ct.name, C_WHOLE, C_WHOLE)
+			}
+		} else do sbprintf(out, "%s r = sl_a0; ", ct.name)
+		from := ct.name
+		if shape.op == .With && call.records[1] != call.records[0] do from = aprintf("sl_%s *", call.records[1])
+		i, bit := 0, shape.index
+		if shape.op == .Batch {
+			if start != 0 do i = 1
+			bit = i + stop - start
+		} else if shape.op == .With || shape.op == .Defaults {
+			if shape.op == .With do i = 1
+			bit = i + int(intrinsics.count_ones(uint(shape.index)))
+		} else if shape.op == .ReadRecord {
+			bit = len(shape.type.info.fields)
+		}
+		for at := start; at < stop; at += 1 {
+			field := shape.type.info.fields[at]
+			if shape.op == .With && shape.index & (1 << uint(at)) == 0 {
+				key := c_field(field.name)
+				sbprintf(out, "r->%s = ((%s)sl_a0)->%s; ", key, from, key)
+				strings.write_string(out, retain_of(field_ctype(shape.type, field.type), tprintf("r->%s", key)))
+				continue
+			}
+			ft := subst(field.type, shape.type.info.params, shape.type.args)
+			if shape.op == .Defaults && shape.index & (1 << uint(at)) == 0 {
+				if types_equal(ft, t_string) {
+					sbprintf(out, "r->%s = %s; ", c_field(field.name), g.literals[""])
+				} else do sbprintf(out, "r->%s.tag = 1; ", c_field(field.name))
+				continue
+			}
+			if shape.op == .ReadRecord && shape.index & (1 << uint(at)) != 0 ||
+			   shape.op == .Batch && shape.held & (1 << uint(at)) != 0 {
+				// The IR tested Some. Copy the exact C field, retaining any
+				// references independently of the borrowed option's lifetime.
+				lab_copy_decoded(out, ft, tprintf("r->%s", c_field(field.name)), i)
+			} else if lab_float_type(ft) || lab_f32_type(ft) || lab_option_type(ft) || lab_ref_option(ft) || lab_wrapped_option(ft) != nil || lab_set_option(ft) ||
+			          shape.type.info.is_prelude && shape.type.info.name == "$AtomCell" && lab_result_option(ft) {
+				lab_inline_store(out, ft, tprintf("r->%s", c_field(field.name)), i, bit)
+				if lab_option_type(ft) do bit += 1
+			} else if lab_json_wrapper(ft) {
+				lab_result_embed(out, ft, tprintf("r->%s", c_field(field.name)), i)
+			} else if lab_result_inner(ft) {
+				lab_result_embed(out, ft, tprintf("r->%s", c_field(field.name)), i)
+			} else if lab_interface_option(ft) {
+				lab_interface_unpack(out, ft, i)
+				sbprintf(out, "r->%s = sl_t%d; ", c_field(field.name), i)
+			} else if lab_field_option(ft) {
+				sbprintf(out, "r->%s = (%s){{.tag = sl_a%d}}; ", c_field(field.name), ctype(ft).name, i)
+			} else do sbprintf(out, "r->%s = sl_a%d; ", c_field(field.name), i)
+			i += 1
+		}
+		strings.write_string(out, "return r; ")
+	case .AtomStore, .PoolTokens:
+		t := shape.op == .AtomStore ? shape.type.args[0] : shape.type.info.fields[shape.index].type
+		item := ctype(t)
+		dst := tprintf("r->%s", c_field(shape.type.info.fields[shape.index].name))
+		sbprintf(out, "%s r = sl_a0; ", ct.name)
+		if item.rc do sbprintf(out, "%s old = %s; ", item.name, dst)
+		lab_inline_store(out, t, dst, 1, 2)
+		strings.write_string(out, release_of(item, "old"))
+		strings.write_string(out, " return 0; ")
+	case .Exchange:
+		f := shape.type.info.fields[shape.index]
+		field := c_field(f.name)
+		ft := subst(f.type, shape.type.info.params, shape.type.args)
+		if lab_ref_option(ft) {
+			inner := ctype(ft.args[0])
+			sbprintf(out, "%s r = sl_a0; %s old = r->%s.tag ? NULL : r->%s.as.v_f_Some.sl_p0; r->%s = (%s){{.tag = sl_a1 == NULL}}; if (sl_a1) r->%s.as.v_f_Some.sl_p0 = (%s)sl_a1; return old; ",
+			         ct.name, inner.name, field, field, field, ctype(ft).name, field, inner.name)
+		} else if lab_float_type(ft) {
+			sbprintf(out, "%s r = sl_a0; int64_t old; memcpy(&old, &r->%s, sizeof old); memcpy(&r->%s, &sl_a1, sizeof old); return old; ", ct.name, field, field)
+		} else if w := lab_wrapped_option(ft); w != nil {
+			sbprintf(out, "%s r = sl_a0; %s old = r->%s; r->%s = (%s){{.tag = sl_a1 == NULL, .as.v_f_Some.sl_p0 = sl_a1}}; return old.tag ? NULL : old.as.v_f_Some.sl_p0; ", ct.name, ctype(w).name, field, field, ctype(w).name)
+		} else {
+			sbprintf(out, "%s r = sl_a0; %s old = r->%s; r->%s = sl_a1; return old; ", ct.name, field_ctype(shape.type, f.type).name, field, field)
+		}
+	case .OptionStoreRef, .OptionStoreInterface:
+		f := shape.type.info.fields[shape.index]
+		t := subst(f.type, shape.type.info.params, shape.type.args)
+		place := field_place(tprintf("((%s)sl_a0)", ctype(shape.type).name), shape.type, f.name)
+		sbprintf(out, "%s old = %s; ", ctype(t).name, place)
+		if shape.op == .OptionStoreInterface {
+			item := t.args[0]
+			bx := lab_result_box(item)
+			sbprintf(out, "%s = (%s){{.tag = sl_a1 == NULL}}; if (sl_a1) {{ %s *b = (%s *)sl_a1; %s.as.v_f_Some.sl_p0 = b->v; ",
+			         place, ctype(t).name, bx.held, bx.held, place)
+			lab_retain_held(out, ctype(item), tprintf("%s.as.v_f_Some.sl_p0", place))
+			strings.write_string(out, "sl_release(sl_a1); } ")
+			strings.write_string(out, release_of(ctype(t), "old"))
+			strings.write_string(out, "return 0; ")
+		} else {
+			sbprintf(out, "%s.tag = sl_a1 == NULL; if (sl_a1) %s.as.v_f_Some.sl_p0 = sl_a1; ", place, place)
+			strings.write_string(out, "if (old.tag == 0) sl_release(old.as.v_f_Some.sl_p0); return 0; ")
+		}
+	case .OptionStoreHeld:
+		f := shape.type.info.fields[shape.index]
+		t := subst(f.type, shape.type.info.params, shape.type.args)
+		place := field_place(tprintf("((%s)sl_a0)", ctype(shape.type).name), shape.type, f.name)
+		box := lab_result_box(t)
+		sbprintf(out, "%s old = %s; ", ctype(t).name, place)
+		sbprintf(out, "%s *b = (%s *)sl_a1; ", box.held, box.held)
+		sbprintf(out, "%s = b->v; ", place)
+		strings.write_string(out, retain_of(ctype(t), place))
+		strings.write_string(out, release_of(ctype(t), "old"))
+		strings.write_string(out, "return 0; ")
+	case .OptionStorePair:
+		f := shape.type.info.fields[shape.index]
+		place := field_place(tprintf("((%s)sl_a0)", ctype(shape.type).name), shape.type, f.name)
+		sbprintf(out, "%s.tag = !sl_a2; if (sl_a2) %s.as.v_f_Some.sl_p0 = sl_a1; return 0; ", place, place)
+	}
+}
 
 Gen_Error :: struct {
 	file:    ^Source_File,
@@ -434,6 +1701,20 @@ IMMORTAL_HEADER :: "{{{1, SL_IMMORTAL}}, NULL}"
 @(private = "file")
 local_name :: proc(prefix: string) -> string {
 	n := next_id()
+	if prefix == "t" && n < len(g.temp_names) {
+		if g.temp_names[n] == "" do g.temp_names[n] = numbered_local(prefix, n)
+		return g.temp_names[n]
+	}
+	if prefix == "v" && n < len(g.local_names) {
+		if g.local_names[n] == "" do g.local_names[n] = numbered_local(prefix, n)
+		return g.local_names[n]
+	}
+	return numbered_local(prefix, n)
+}
+
+@(private = "file")
+numbered_local :: proc(prefix: string, id: int) -> string {
+	n := id
 	digits: [20]u8
 	i := len(digits)
 	for {
@@ -462,13 +1743,25 @@ next_id :: proc() -> int {
 // text is, as closures, drops and the rest are merged by it: two with the same hash and different text would otherwise run each other's code.
 @(private = "file")
 stable_id :: proc(identity: string) -> int {
+	s := g.lab_saving
+	if s == nil || !s.on || s.depth != 0 do return stable_id_in(identity, &g.ids_taken)
+	was := lab_ask_begin(&g)
+	id := stable_id_in(identity, &g.ids_taken)
+	lab_ask_end(&g, was)
+	lab_ask_id(&g, identity, id)
+	return id
+}
+
+@(private = "file")
+stable_id_in :: proc(identity: string, taken_ids: ^map[int]Taken_Id) -> int {
 	whole := hash.fnv64a(transmute([]u8)identity)
 	if stable_id_hash_bits < 64 do whole &= (u64(1) << stable_id_hash_bits) - 1
 	id := int(whole % 100_000_000)
 	for {
-		taken, ok := g.ids_taken[id]
+		taken, ok := taken_ids^[id]
 		if !ok {
-			g.ids_taken[id] = {whole, strings.clone(identity)}
+			taken_ids^[id] = {whole, strings.clone(identity)}
+			if id != int(whole % 100_000_000) do g.shifted_ids += (whole ~ u64(id)) * 0x9E3779B97F4A7C15
 			return id
 		}
 		if taken.hash == whole && taken.identity == identity do return id
@@ -515,9 +1808,135 @@ w :: proc(format: string, args: ..any) {
 	strings.write_byte(&g.fc.b, '\n')
 }
 
+// Late lowering needs the ordinary walk (including moves, lending, defers
+// and discovery order), but usually throws away its C. Keep just the
+// operands of common lines until we know we need the fallback. Names and
+// initializers already live through emit_instance; never keep w's `any`
+// arguments or references into the frame stack. Cap scratch per drain so
+// one large function can't turn a short line into unbounded extra storage.
+@(private = "file")
+Lab_C_Text :: struct {
+	lines: [dynamic]struct {
+		at: int,
+		kind: enum u8 {Init, Parts, Call},
+		argc: i32,
+		type, name, value: string, // for Parts: prefix, operand, suffix
+	},
+	args: [dynamic]string, // in Call order, independently capped at LAB_TEXT_LIMIT
+	bytes: int,
+}
+
+@(private = "file")
+LAB_TEXT_LIMIT :: 4096
+
+@(private = "file")
+write_init :: proc(type, name, value: string) {
+	if text := g.fc.lab_text; text != nil && len(text.lines) < LAB_TEXT_LIMIT {
+		append(&text.lines, {strings.builder_len(g.fc.b), .Init, 0, type, name, value})
+		text.bytes += len(type) + len(name) + len(value) + len("  = ;\n")
+		return
+	}
+	w("%s %s = %s;", type, name, value)
+}
+
+@(private = "file")
+write_parts :: proc(prefix, operand, suffix: string) {
+	if g.no_text do return
+	if text := g.fc.lab_text; text != nil && len(text.lines) < LAB_TEXT_LIMIT {
+		append(&text.lines, {strings.builder_len(g.fc.b), .Parts, 0, prefix, operand, suffix})
+		text.bytes += len(prefix) + len(operand) + len(suffix)
+		return
+	}
+	strings.write_string(&g.fc.b, prefix)
+	strings.write_string(&g.fc.b, operand)
+	strings.write_string(&g.fc.b, suffix)
+}
+
+@(private = "file")
+write_release :: proc(local: Local) {
+	ct := local.ct
+	if !ct.rc do return
+	if ct.heap && ct.drop == "" {
+		write_parts("sl_release(", local.name, ");\n")
+		return
+	}
+	if rel := release_of(ct, local.name); rel != "" do w("%s", rel)
+}
+
+@(private = "file")
+write_zero_return :: proc(ct: ^C_Type) {
+	if ct.zero == "{0}" do write_parts("return (", ct.name, "){0};\n")
+	else do write_parts("return ", ct.zero, ";\n")
+}
+
+// A direct call is often the entire initializer. Copy its operands out of
+// finish_call's stack buffer, in order, without building the expression.
+@(private = "file")
+new_call_temp :: proc(ct: ^C_Type, callee: string, args: []string, discard := false) -> string {
+	if discard_temps() do return "temp" // as in new_temp, before making the call text
+	text := g.fc.lab_text
+	if text == nil || len(text.lines) >= LAB_TEXT_LIMIT || len(text.args) + len(args) > LAB_TEXT_LIMIT {
+		if discard {
+			next_id() // preserve the numbering of subsequent lambdas and panic sites
+			w("%s;", call_text(callee, args))
+			return "0"
+		}
+		return new_temp(ct, call_text(callee, args))
+	}
+	name := local_name("t")
+	append(&text.lines, {strings.builder_len(g.fc.b), .Call, i32(len(args)), ct.name, discard ? "" : name, callee})
+	append(&text.args, ..args)
+	text.bytes += len(callee) + len("();\n") + max(len(args) - 1, 0) * len(", ")
+	for arg in args do text.bytes += len(arg)
+	if discard do return "0"
+	text.bytes += len(ct.name) + len(name) + len("  = ")
+	pend(name, ct)
+	return name
+}
+
+@(private = "file")
+call_text :: proc(callee: string, args: []string) -> string {
+	call := strings.builder_make(context.temp_allocator)
+	sbprintf(&call, "%s(", callee)
+	for a, i in args {
+		if i > 0 do strings.write_string(&call, ", ")
+		strings.write_string(&call, a)
+	}
+	strings.write_string(&call, ")")
+	return strings.to_string(call)
+}
+
+@(private = "file")
+lab_finish_text :: proc() {
+	ctx := g.fc
+	text := ctx.lab_text
+	if text == nil || len(text.lines) == 0 do return
+	ctx.lab_text = nil
+	body := strings.to_string(ctx.b)
+	ctx.b = strings.builder_make(0, len(body) + text.bytes)
+	start, arg := 0, 0
+	for line in text.lines {
+		strings.write_string(&ctx.b, body[start:line.at])
+		switch line.kind {
+		case .Parts:
+			write_parts(line.type, line.name, line.value)
+		case .Init:
+			write_init(line.type, line.name, line.value)
+		case .Call:
+			end := arg + int(line.argc)
+			call := call_text(line.value, text.args[arg:end])
+			if line.name == "" do w("%s;", call)
+			else do write_init(line.type, line.name, call)
+			arg = end
+		}
+		start = line.at
+	}
+	strings.write_string(&ctx.b, body[start:])
+	assert(arg == len(text.args) && strings.builder_len(ctx.b) == len(body) + text.bytes)
+}
+
 // A type with every unknown settled and every generic replaced, ready to name. Returns the one copy `intern` keeps, unless a generic's
 // parameter got through, which is a bug `ctype` reports.
-@(private = "file")
 canon :: #force_inline proc(t: ^Type) -> ^Type {
 	if t != nil && is_interned(t) do return t
 	return canon_in(t, nil, nil)
@@ -529,6 +1948,27 @@ canon_in :: proc(t: ^Type, from, to: []^Type) -> ^Type {
 	t := prune(t)
 	if t == nil do return intern(t_void^)
 	if is_interned(t) do return t // which has nothing left to replace
+	// These leaves need neither substitutions nor a walk of their shape.
+	// Only reuse this pass's interned copy, with the same identity as in
+	// same_shape. A collision just goes back through the full table.
+	if t.kind == .Prim {
+		if p := g.prim_types[t.prim]; p != nil && p.info == t.info do return p
+		p := intern(t^)
+		g.prim_types[t.prim] = p
+		return p
+	}
+	if t.kind == .Named && len(t.args) == 0 && t.info.database == nil {
+		slot := (uintptr(t.info) >> 4) % len(g.named_leaves)
+		if p := g.named_leaves[slot]; p != nil && p.info == t.info do return p
+		p := intern(t^)
+		g.named_leaves[slot] = p
+		return p
+	}
+	return canon_other(t, from, to)
+}
+
+@(private = "file")
+canon_other :: #force_no_inline proc(t: ^Type, from, to: []^Type) -> ^Type {
 	#partial switch t.kind {
 	case .Param:
 		for f, i in from {
@@ -537,11 +1977,11 @@ canon_in :: proc(t: ^Type, from, to: []^Type) -> ^Type {
 		return t
 	case .Var:
 		#partial switch t.literal {
-		case .Int: return intern(t_int^)
-		case .Float: return intern(t_float^)
+		case .Int: return canon(t_int)
+		case .Float: return canon(t_float)
 		}
 		return intern(t_void^)
-	case .Poison, .Never, .Void, .Prim:
+	case .Poison, .Never, .Void:
 		return intern(t^)
 	case .Named, .Variant:
 		// `Orders` from `schema Orders "..."` is its engine's `Db`: once checked, that's all a connection is.
@@ -554,10 +1994,21 @@ canon_in :: proc(t: ^Type, from, to: []^Type) -> ^Type {
 			args[i] = canon_in(a, from, to)
 			all = all && is_interned(args[i])
 		}
+		// Defaults in particular reach the same Option<T> many times in
+		// both discovery and generation. Compare only after substitution.
+		if all && t.kind == .Named && len(args) == 1 {
+			slot := ((uintptr(t.info) >> 4) ~ uintptr(args[0].canon_id)) % len(g.named_single)
+			if p := g.named_single[slot]; p != nil && p.info == t.info && p.args[0] == args[0] do return p
+			shape := t^
+			shape.args = args
+			p := intern(shape)
+			g.named_single[slot] = p
+			return p
+		}
 		shape := t^
 		shape.args = args
 		if all do return intern(shape)
-		out := new_clone(shape)
+		out := type_clone(shape)
 		out.args = slice.clone(args)
 		return out
 	case .Fn:
@@ -572,41 +2023,69 @@ canon_in :: proc(t: ^Type, from, to: []^Type) -> ^Type {
 		shape.params = params
 		shape.ret = canon_in(t.ret, from, to)
 		if all && is_interned(shape.ret) do return intern(shape)
-		out := new_clone(shape)
+		out := type_clone(shape)
 		out.params = slice.clone(params)
 		return out
 	case .Set:
 		// What a parameter stands for can be a union itself, which `prune` flattens into this one.
 		if len(from) > 0 do return canon(subst(t, from, to))
 		// `Order.Draft | Order.Paid` is just an `Order` in memory, so members are distinct only by layout.
-		members := make([dynamic]^Type, context.temp_allocator)
-		keys := make(map[string]bool, context.temp_allocator)
+		// Most sets have only two members. As with arguments above, intern
+		// copies the final slice. Keep the first representative of each
+		// layout key, including when two different variants share it.
+		buf: [8]^Type
+		keys: [len(buf)]string
+		members := buf[:]
+		large := len(type_members(t)) > len(buf)
+		seen: map[string]bool
+		if large {
+			members = make([]^Type, len(type_members(t)), context.temp_allocator)
+			seen = make(map[string]bool, context.temp_allocator)
+		}
+		n := 0
 		all := true
-		for m in t.members {
+		for m in type_members(t) {
 			c_m := canon(m)
 			if c_m.kind == .Variant do c_m = parent_of(c_m)
 			if c_m.kind == .Void do continue // a generic's `E` that nothing ever settled
 			k := type_key(c_m)
-			if k in keys do continue
-			keys[k] = true
-			append(&members, c_m)
+			if large {
+				if k in seen do continue
+				seen[k] = true
+			} else {
+				if slice.contains(keys[:n], k) do continue
+				keys[n] = k
+			}
+			members[n] = c_m
+			n += 1
 			all = all && is_interned(c_m)
 		}
-		slice.sort_by(members[:], proc(a, b: ^Type) -> bool {return type_key(a) < type_key(b)})
-		if len(members) == 0 do return intern(t_void^)
-		if len(members) == 1 do return members[0]
+		if n == 0 do return intern(t_void^)
+		if n == 1 do return members[0]
+		if large {
+			slice.sort_by(members[:n], proc(a, b: ^Type) -> bool {return type_key(a) < type_key(b)})
+		} else {
+			// We already have the keys for these few members.
+			for i in 1 ..< n {
+				for j := i; j > 0 && keys[j] < keys[j-1]; j -= 1 {
+					keys[j], keys[j-1] = keys[j-1], keys[j]
+					members[j], members[j-1] = members[j-1], members[j]
+				}
+			}
+		}
+		// intern copies the extra and its members only on a miss.
 		shape := t^
-		shape.members = members[:]
+		extra := Type_Extra{members = members[:n]}
+		shape.extra = &extra
 		if all do return intern(shape)
-		out := new_clone(shape)
-		out.members = slice.clone(members[:])
+		out := type_clone(shape)
+		out.extra.members = slice.clone(members[:n])
 		return out
 	}
 	return t
 }
 
 // Whether this is the one copy of a concrete type that `intern` keeps. A copy of it isn't, though it has the same number, nor is one kept by an earlier pass.
-@(private = "file")
 is_interned :: #force_inline proc(t: ^Type) -> bool {
 	id := int(t.canon_id)
 	return id != 0 && id <= len(g.interned) && g.interned[id - 1] == t
@@ -630,25 +2109,33 @@ intern :: proc(shape: Type) -> ^Type {
 	case .Named: h = ids(mix(h, u64(uintptr(shape.info))), shape.args)
 	case .Variant: h = ids(mix(mix(mix(h, u64(uintptr(shape.info))), u64(shape.variant)), shape.taken_apart ? 1 : 0), shape.args)
 	case .Fn: h = mix(ids(mix(h, u64(shape.mutable)), shape.params), u64(shape.ret.canon_id))
-	case .Set: h = ids(h, shape.members)
+	case .Set: h = ids(h, shape.extra.members)
 	}
+	// Repeated specializations often alternate between a few layouts.
+	// Keep only intern's own copies, never the caller's temporary shape.
+	slot := (h ~ (h >> 32)) % len(g.recent_shapes)
+	if p := g.recent_shapes[slot]; p != nil && same_shape(p, shape) do return p
 	for {
 		id, taken := g.intern_slots[h]
 		if !taken do break
-		if same_shape(g.interned[id - 1], shape) do return g.interned[id - 1]
+		if p := g.interned[id - 1]; same_shape(p, shape) {
+			g.recent_shapes[slot] = p
+			return p
+		}
 		h += 1
 	}
-	out := new_clone(shape)
+	out := type_clone(shape)
 	#partial switch shape.kind {
 	case .Named, .Variant: out.args = len(shape.args) > 0 ? slice.clone(shape.args) : nil
 	case .Fn: out.params = slice.clone(shape.params)
-	case .Set: out.members = slice.clone(shape.members)
+	case .Set: out.extra.members = slice.clone(shape.extra.members)
 	}
 	append(&g.interned, out)
 	append(&g.interned_keys, "")
 	append(&g.ctype_of, nil)
 	out.canon_id = u32(len(g.interned))
 	g.intern_slots[h] = out.canon_id
+	g.recent_shapes[slot] = out
 	return out
 }
 
@@ -667,7 +2154,7 @@ same_shape :: proc(a: ^Type, b: Type) -> bool {
 	case .Named: return a.info == b.info && same(a.args, b.args)
 	case .Variant: return a.info == b.info && a.variant == b.variant && a.taken_apart == b.taken_apart && same(a.args, b.args)
 	case .Fn: return a.mutable == b.mutable && a.ret == b.ret && same(a.params, b.params)
-	case .Set: return same(a.members, b.members)
+	case .Set: return same(type_members(a), b.extra.members)
 	}
 	return true
 }
@@ -738,7 +2225,7 @@ type_key_of :: proc(t: ^Type) -> string {
 		return strings.to_string(b)
 	case .Set:
 		b := strings.builder_make(context.temp_allocator)
-		for m, i in t.members {
+		for m, i in type_members(t) {
 			if i > 0 do strings.write_byte(&b, '|')
 			strings.write_string(&b, type_key(m))
 		}
@@ -747,7 +2234,6 @@ type_key_of :: proc(t: ^Type) -> string {
 	return "?"
 }
 
-@(private = "file")
 is_by_value_union :: proc(info: ^Named_Info) -> bool {return info == option_info || info == result_info}
 
 // A union whose variants hold nothing, as `type Color = | Red | Blue`. Each of its values is one immortal object, made once (see `gen_unit`), so
@@ -759,10 +2245,8 @@ is_enum :: proc(info: ^Named_Info) -> bool {
 	return true
 }
 
-@(private = "file")
 is_list :: proc(info: ^Named_Info) -> bool {return info.is_prelude && (info.name == "List" || info.name == "MutList")}
 
-@(private = "file")
 is_table :: proc(info: ^Named_Info) -> bool {return info.is_prelude && (info.name == "Map" || info.name == "MutMap" || info.name == "Set" || info.name == "MutSet")}
 
 // A name as C can have it, after `f_`. Each `_` written starts an escape, so no two names are written alike: `$` is `__`, as in the
@@ -809,6 +2293,16 @@ PRIM_NAMES := [Prim]string {
 // The C type for a concrete type, defining it on first use.
 @(private = "file")
 ctype :: proc(t: ^Type, from: []^Type = nil, to: []^Type = nil) -> ^C_Type {
+	// Calls and bindings usually have an instance's concrete type already.
+	// A variant still needs its parent, and prune can flatten a set.
+	if t != nil && t.kind != .Variant && t.kind != .Set && is_interned(t) {
+		if found := g.ctype_of[t.canon_id - 1]; found != nil do return found
+	}
+	return ctype_of_shape(t, from, to)
+}
+
+@(private = "file")
+ctype_of_shape :: proc(t: ^Type, from, to: []^Type) -> ^C_Type {
 	t := canon_in(t, from, to)
 	if t.kind == .Variant do t = parent_of(t)
 	interned := is_interned(t)
@@ -961,10 +2455,10 @@ define_handle :: proc(ct: ^C_Type, t: ^Type) {
 		body = tprintf("\n  SlHandle *x = (SlHandle *)o;\n  if (x->handle) %s(x->handle);\n", c_fn_name(t.info.drops)),
 		share = {struct_name = "SlHandle", refuse = is_shared_handle(t.info) ? "" : share_refuses(type_name(t))},
 		layout = "handle",
+		closes = c_fn_name(t.info.drops),
 	})
 }
 
-@(private = "file")
 c_fn_name :: proc(f: ^Fn_Info) -> string {
 	return f.decl.c_name != "" ? f.decl.c_name : f.name
 }
@@ -977,7 +2471,6 @@ new_handle :: proc(ct: ^C_Type, pointer: string) -> string {
 	return name
 }
 
-@(private = "file")
 is_handle :: proc(t: ^Type) -> bool {
 	t := canon(t)
 	return t.kind == .Named && t.info.kind == .Foreign && t.info.drops != nil
@@ -1031,10 +2524,16 @@ for a debugger (`-g`) keeps one of each for each kind, as the linker keeps every
 it's for.
 */
 Drop_Def :: struct {
+	closes: string, // the C that a handle's drop calls, for its IR
+	// Only unconditionally released fields, in declaration order, starting
+	// immediately after the SlObj or SlClosure header.
+	plain_header: int,
+	plain_fields: []^C_Type,
 	own:         string, // what this kind's C names are made from in a build for a debugger: a type's number, or a box's or a closure's name
 	struct_name: string, // the C struct an object of this kind is
 	body:        string, // C, the function's between its braces, in terms of `o`
 	share:       Share_Def, // its row in the table of what crosses to another core, with `drop` left out
+	shape:       Lab_Mem_Shape, // how it's laid out, where that's known without C
 	trace:       string, // C: what its `trace_` visits, or nothing if it can't be on a cycle
 	label:       string, // C: what a report of a cycle calls it
 	root:        bool, // registered with the collector while alive
@@ -1047,6 +2546,7 @@ Drop_Def :: struct {
 @(private = "file")
 define_drop :: proc(d: Drop_Def) -> string {
 	if g.no_text do return "drop"
+	if g.lab_split_size > 0 && d.shape.kind != .Unknown do g.lab_mem_shapes[strings.clone(d.struct_name)] = lab_mem_keep(d.shape)
 	name := strings.concatenate({"drop_", d.own})
 	if !debug_lines {
 		key := strings.builder_make(context.temp_allocator)
@@ -1055,7 +2555,7 @@ define_drop :: proc(d: Drop_Def) -> string {
 		without_names(&key, d.struct_name, d.names, d.body)
 		if d.share.refuse != "" {
 			strings.write_string(&key, "\x00refused ")
-			strings.write_string(&key, d.share.refuse)
+			strings.write_string(&key, c_string(d.share.refuse))
 		} else {
 			strings.write_string(&key, "\x00shared ")
 			without_names(&key, d.share.struct_name, d.names, share_text(d.share, nil, nil))
@@ -1072,9 +2572,22 @@ define_drop :: proc(d: Drop_Def) -> string {
 		g.drops_made[name] = true
 	}
 	sbprintf(&g.protos, "static void %s(SlObj *o);\n", name)
+	start := strings.builder_len(g.funcs)
 	sbprintf(&g.funcs, "static void %s(SlObj *o) {{%s}}\n\n", name, d.body)
+	if d.closes != "" do if made := lab_con_close(&g, name, d.closes); made != nil do lab_con_cut(start, made.name, made)
+	if g.lab_split_size > 0 && !g.lab_in_bridges && !d.root && d.plain_header != 0 {
+		if walk, ok := lab_drop_walk(&g, name, d.plain_header, d.plain_fields); ok {
+			append(&g.lab_drops, Lab_Pending_Drop{walk, "", {start, strings.builder_len(g.funcs)}})
+		}
+	}
+	if g.lab_split_size > 0 && !g.lab_in_bridges && !debug_lines && d.shape.kind != .Unknown {
+		append(&g.lab_mem_drops, Lab_Mem_Pending{name, strings.clone(d.struct_name), lab_mem_keep(d.shape), {start, strings.builder_len(g.funcs)}})
+	}
 	s := d.share
-	append(&g.shares, Share_Def{strings.clone(name), strings.clone(s.struct_name), slice.clone(s.fields), s.each, s.ring, s.forget, strings.clone(s.refuse), s.table, slice.clone(d.names), strings.clone(d.layout)})
+	s.shape = d.shape.kind == .Unknown ? {} : lab_mem_keep(d.shape)
+	s.drop, s.struct_name, s.fields = strings.clone(name), strings.clone(s.struct_name), slice.clone(s.fields)
+	s.refuse, s.names, s.layout = strings.clone(s.refuse), slice.clone(d.names), strings.clone(d.layout)
+	append(&g.shares, s)
 	define_trace(name, d)
 	return name
 }
@@ -1103,6 +2616,7 @@ kind_layout :: proc(b: ^strings.Builder, names: []string, layout: string) {
 // Writes some C with what's a kind's own taken out: its struct's name, and its fields' and variants' names, each as where it's first declared.
 @(private = "file")
 without_names :: proc(b: ^strings.Builder, struct_name: string, names: []string, c: string) {
+	start := 0
 	for i := 0; i < len(c); {
 		ch := c[i]
 		switch {
@@ -1111,7 +2625,9 @@ without_names :: proc(b: ^strings.Builder, struct_name: string, names: []string,
 			for i < len(c) && (c[i] == '_' || c[i] >= 'a' && c[i] <= 'z' || c[i] >= 'A' && c[i] <= 'Z' || c[i] >= '0' && c[i] <= '9') do i += 1
 			word := c[from:i]
 			if word == struct_name {
+				strings.write_string(b, c[start:from])
 				strings.write_string(b, "@S")
+				start = i
 				continue
 			}
 			at := -1
@@ -1125,26 +2641,24 @@ without_names :: proc(b: ^strings.Builder, struct_name: string, names: []string,
 				}
 			}
 			if at >= 0 {
+				strings.write_string(b, c[start:from])
 				strings.write_byte(b, '@')
 				strings.write_int(b, at)
-			} else {
-				strings.write_string(b, word)
+				start = i
 			}
 		case ch == '"' || ch == '\'':
 			// As it is: a label in a report is part of what a kind is.
-			from := i
 			i += 1
 			for i < len(c) && c[i] != ch {
 				if c[i] == '\\' do i += 1
 				i += 1
 			}
 			i = min(i + 1, len(c))
-			strings.write_string(b, c[from:i])
 		case:
-			strings.write_byte(b, ch)
 			i += 1
 		}
 	}
+	strings.write_string(b, c[start:])
 }
 
 // A name for a `trace_` or a `share_` with this C, which kinds whose C is the same share.
@@ -1183,7 +2697,7 @@ held_types :: proc(t: ^Type) -> []^Type {
 	out := make([dynamic]^Type, context.temp_allocator)
 	#partial switch t.kind {
 	case .Set:
-		append(&out, ..t.members)
+		append(&out, ..type_members(t))
 	case .Named:
 		info := t.info
 		switch {
@@ -1285,7 +2799,7 @@ visit_of :: proc(ct: ^C_Type, t: ^Type, value, label: string) -> string {
 		u := ct.type
 		sbprintf(&b, "static void trv_%d(%s x, SlVisit visit, const char *label) {{\n  switch (x.tag) {{\n", ct.id, ct.name)
 		if u.kind == .Set {
-			for m, i in u.members {
+			for m, i in type_members(u) {
 				if v := visit_of(ctype(m), m, tprintf("x.as.sl_m%d", i), "label"); v != "" do sbprintf(&b, "  case %d: %s break;\n", i, v)
 			}
 		} else {
@@ -1296,7 +2810,9 @@ visit_of :: proc(ct: ^C_Type, t: ^Type, value, label: string) -> string {
 			}
 		}
 		strings.write_string(&b, "  default: break;\n  }\n}\n\n")
+		start := strings.builder_len(g.traces)
 		strings.write_string(&g.traces, strings.to_string(b))
+		append(&g.lab_mem_helpers, [2]int{start, strings.builder_len(g.traces)})
 	}
 	return tprintf("trv_%d(%s, visit, %s);", ct.id, value, label)
 }
@@ -1310,9 +2826,80 @@ define_trace :: proc(drop: string, d: Drop_Def) {
 	if name not_in g.traces_made {
 		g.traces_made[name] = true
 		sbprintf(&g.trace_protos, "static void %s(SlObj *o, SlVisit visit);\n", name)
+		start := strings.builder_len(g.traces)
 		sbprintf(&g.traces, "static void %s(SlObj *o, SlVisit visit) {{\n  %s *x = (%s *)o;\n%s}}\n\n", name, d.struct_name, d.struct_name, d.trace)
+		if g.lab_split_size > 0 && !debug_lines && d.shape.kind != .Unknown {
+			append(&g.lab_mem_traces, Lab_Mem_Pending{name, strings.clone(d.struct_name), lab_mem_keep(d.shape), {start, strings.builder_len(g.traces)}})
+		}
 	}
 	sbprintf(&g.cycle_types, "  {{%s, %s, %s, %s}},\n", drop, name, d.label, d.root ? "true" : "false")
+}
+
+// A shape that outlives the batch it was described in.
+@(private = "file")
+lab_mem_keep :: proc(shape: Lab_Mem_Shape) -> Lab_Mem_Shape {
+	keep :: proc(slots: []Lab_Mem_Slot) -> []Lab_Mem_Slot {
+		out := slice.clone(slots)
+		for &slot in out do slot.name, slot.label = strings.clone(slot.name), strings.clone(slot.label)
+		return out
+	}
+	shape := shape
+	shape.slots = keep(shape.slots)
+	shape.arms = slice.clone(shape.arms)
+	for &arm in shape.arms do arm = keep(arm)
+	return shape
+}
+
+@(private = "file")
+lab_mem_slot_of :: proc(ct: ^C_Type, t: ^Type, name, label: string) -> Lab_Mem_Slot {
+	return {ct, t, name, label, ct.rc && ct != &builder_ct, ct != &builder_ct && on_cycle(t) ? .Value : .None}
+}
+
+@(private = "file")
+lab_mem_variants :: proc(t: ^Type, slots: [][]Slot, labels: bool) -> [][]Lab_Mem_Slot {
+	arms := make([][]Lab_Mem_Slot, len(slots))
+	for s, i in slots {
+		variant := t.info.variants[i]
+		arms[i] = make([]Lab_Mem_Slot, len(s))
+		for slot, j in s {
+			label := !labels ? "" : j < len(variant.fields) ? variant.fields[j].name : variant.name
+			arms[i][j] = {slot.ct, slot.type, aprintf("as.%s.%s", c_variant(variant.name), slot.name), labels ? aprintf(".%s", label) : "", counts(slot.type), .None}
+		}
+	}
+	return arms
+}
+
+// Which arms lead to a cycle is only asked once everything is defined.
+@(private = "file")
+lab_mem_settle :: proc(arms: [][]Lab_Mem_Slot) {
+	for arm in arms do for &slot in arm {
+		slot.visit = slot.ct != &builder_ct && on_cycle(slot.type) ? .Value : .None
+	}
+}
+
+// Writes the traces as IR where every part of their layout is known, and
+// the rest, with the helpers those need, as C.
+@(private = "file")
+lab_write_traces :: proc(out: ^strings.Builder) {
+	text := strings.to_string(g.traces)
+	for _, u in g.lab_mem_unions do lab_mem_settle(u.arms)
+	gone := make([dynamic][2]int, context.temp_allocator)
+	for &t in g.lab_mem_traces {
+		if t.shape.kind == .Union do lab_mem_settle(t.shape.arms)
+		fn := lab_mem_function(&g, t.name, .Trace, t.shape) or_continue
+		append(&g.lab_memory, fn)
+		append(&gone, t.span)
+		sbprintf(out, "extern void %s(SlObj *, SlVisit);\n", t.name)
+	}
+	// A helper is only called by a trace, or by another helper.
+	if len(gone) == len(g.traces_made) do append(&gone, ..g.lab_mem_helpers[:])
+	slice.sort_by(gone[:], proc(a, b: [2]int) -> bool {return a[0] < b[0]})
+	at := 0
+	for span in gone {
+		strings.write_string(out, text[at:span[0]])
+		at = span[1]
+	}
+	strings.write_string(out, text[at:])
 }
 
 // What an object holds, for marking it as shared with another thread, is said by a `share_` that its row in `sl_share_types` names. Those are written out only
@@ -1337,7 +2924,7 @@ share_text :: proc(def: Share_Def, protos, bodies: ^strings.Builder) -> string {
 
 @(private = "file")
 share_refuses :: proc(name: string) -> string {
-	return c_string(tprintf("`%s`", name))
+	return aprintf("`%s`", name)
 }
 
 // C that marks what a value holds, or nothing if it holds nothing counted.
@@ -1354,7 +2941,7 @@ share_of :: proc(ct: ^C_Type, value: string, protos, bodies: ^strings.Builder) -
 		u := ct.type
 		sbprintf(&b, "static void shv_%d(%s x) {{\n  switch (x.tag) {{\n", ct.id, ct.name)
 		if u.kind == .Set {
-			for m, i in u.members {
+			for m, i in type_members(u) {
 				if s := share_of(ctype(m), tprintf("x.as.sl_m%d", i), protos, bodies); s != "" do sbprintf(&b, "  case %d: %s break;\n", i, s)
 			}
 		} else {
@@ -1370,31 +2957,118 @@ share_of :: proc(ct: ^C_Type, value: string, protos, bodies: ^strings.Builder) -
 	return tprintf("shv_%d(%s);", ct.id, value)
 }
 
+// Only for aligned single-word payloads. The tag, not the width of the slot,
+// decides whether share_of would add an object. Never inspect an inactive
+// payload, a scalar, or anything needing its own sharing operation.
+@(private = "file")
+lab_share_tags :: proc(slots: [][]Slot) -> int {
+	if len(slots) != 2 do return 0
+	tags := 0
+	for s, i in slots {
+		if len(s) == 0 do continue
+		ct := s[0].ct
+		if !ct.rc do continue
+		if !ct.heap do return 0
+		tags |= 1 << uint(i)
+	}
+	return tags
+}
+
+// held_box always puts the union immediately after the same SlObj header.
+// Use one representative for offsets, not for aliasing another box's type.
+// Keep the original drop and all cycle information, including visit labels.
+@(private = "file")
+lab_held_share :: proc(def: Share_Def, bodies: ^strings.Builder) -> string {
+	if len(def.fields) != 1 || def.each || def.ring || def.table || def.forget do return ""
+	f := def.fields[0]
+	if f.value != "x->v" || f.when_ != "" || f.ct.held != def.struct_name do return ""
+	tags := g.lab_share_tags[f.ct]
+	if tags == 0 do return lab_nested_share(&g, f.ct, bodies)
+	// Use the already reserved share_<number> family, not another
+	// prefix that would also have to be forbidden to foreign functions.
+	name := tprintf("share_%d_held", tags)
+	if name not_in g.drops_made {
+		g.drops_made[strings.clone(name)] = true
+		if lab_held_walk(&g, f.ct, name, bodies) do return name
+		skip := tags == 3 ? "tag > 1" : tags == 1 ? "tag != 0" : "tag != 1"
+		sbprintf(bodies, `static void %s(SlObj *o) {{
+  const unsigned char *p = (const unsigned char *)o;
+  uint8_t tag = p[offsetof(%s, v.tag)];
+  if (%s) return;
+  SlObj *child;
+  memcpy(&child, p + offsetof(%s, v.as), sizeof child);
+  sl_share_add(child);
+}}
+
+`, name, def.struct_name, skip, def.struct_name)
+	}
+	return name
+}
+
 // Each kind's `share_` and the table the runtime looks them up in, by `drop`. A kind holding nothing counted needs no row: what isn't in the table holds nothing.
 @(private = "file")
-write_shares :: proc(out: ^strings.Builder) {
+write_shares :: proc(out: ^strings.Builder, lab_split: bool, started: bool) {
 	protos, bodies, table := strings.builder_make(), strings.builder_make(), strings.builder_make()
+	native := lab_split && lab_forward_native_supported()
+	rows: [dynamic]Lab_Share_Row
 	for def in g.shares {
 		if def.refuse != "" {
-			sbprintf(&table, "  {{%s, NULL, %s}},\n", def.drop, def.refuse)
+			if native do append(&rows, Lab_Share_Row{def.drop, "", def.refuse})
+			else do sbprintf(&table, "  {{%s, NULL, %s}},\n", def.drop, c_string(def.refuse))
 			continue
 		}
-		body := share_text(def, &protos, &bodies)
+		if lab_split {
+			name := lab_held_share(def, &bodies)
+			if name == "" && g.lab_ref_runtime == .Shared do name = lab_pointer_share(&g, def, &bodies)
+			if name != "" {
+				if native do append(&rows, Lab_Share_Row{def.drop, strings.clone(name), ""})
+				else do sbprintf(&table, "  {{%s, %s, NULL}},\n", def.drop, name)
+				continue
+			}
+		}
+		body := share_text(def, nil, nil)
 		if body == "" do continue
 		name := strings.concatenate({"share_", def.drop[5:]})
 		if !debug_lines do name = same_c_name("share", def.struct_name, def.names, def.layout, body)
 		if name not_in g.drops_made {
 			g.drops_made[name] = true
+			if lab_split && !debug_lines && def.shape.kind != .Unknown {
+				if fn, ok := lab_mem_function(&g, name, .Share, def.shape); ok {
+					append(&g.lab_memory, fn)
+					sbprintf(&bodies, "extern void %s(SlObj *);\n", name)
+					if native do append(&rows, Lab_Share_Row{def.drop, name, ""})
+					else do sbprintf(&table, "  {{%s, %s, NULL}},\n", def.drop, name)
+					continue
+				}
+			}
+			share_text(def, &protos, &bodies) // for what it calls
 			sbprintf(&protos, "static void %s(SlObj *o);\n", name)
 			sbprintf(&bodies, "static void %s(SlObj *o) {{%s}}\n\n", name, body)
 		}
-		sbprintf(&table, "  {{%s, %s, NULL}},\n", def.drop, name)
+		if native do append(&rows, Lab_Share_Row{def.drop, name, ""})
+		else do sbprintf(&table, "  {{%s, %s, NULL}},\n", def.drop, name)
 	}
-	if strings.builder_len(table) == 0 do return
-	strings.write_string(out, strings.to_string(protos))
+	count := native ? len(rows) : strings.count(strings.to_string(table), "\n")
+	if started do sbprintf(out, "const int sl_share_count = %d;\n", count)
+	if count == 0 {
+		if started do strings.write_string(out, "const SlShareType sl_share_types[1];\n")
+		return
+	}
+	// By-value helpers are acyclic and emitted children first. The callbacks
+	// themselves are only referenced by the following table.
+	if !lab_split do strings.write_string(out, strings.to_string(protos))
 	strings.write_string(out, "\n")
 	strings.write_string(out, strings.to_string(bodies))
-	sbprintf(out, "static const SlShareType sl_share_types[] = {{\n%s}};\n\n", strings.to_string(table))
+	if native {
+		c_layout.lab_shares = rows[:]
+		strings.write_string(out, `_Static_assert(sizeof(SlShareType) == 24 && offsetof(SlShareType, drop) == 0 &&
+  offsetof(SlShareType, trace) == 8 && offsetof(SlShareType, refuse) == 16, "share table layout");
+`)
+		sbprintf(out, "extern const SlShareType sl_share_types[%d];\n", len(rows))
+	} else {
+		sbprintf(out, "%sconst SlShareType sl_share_types[] = {{\n%s}};\n\n", started ? "" : "static ", strings.to_string(table))
+	}
+	if started do return
 	strings.write_string(out, "__attribute__((constructor)) static void sl_shares_start(void) { sl_shares_use(sl_share_types, sizeof sl_share_types / sizeof *sl_share_types); }\n\n")
 }
 
@@ -1411,7 +3085,7 @@ ROOT_AT :: "  size_t sl_root;\n"
 // mutable one is a root.
 @(private = "file")
 twin_is_root :: proc(t: ^Type) -> bool {
-	twin := new_clone(t^)
+	twin := type_clone(t^)
 	switch t.info.name {
 	case "List": twin.info = t.info.pkg.types["MutList"]
 	case "Map": twin.info = t.info.pkg.types["MutMap"]
@@ -1446,6 +3120,9 @@ define_record :: proc(ct: ^C_Type, t: ^Type) {
 	ct.root = is_cycle_root(t)
 	// `struct "wuffs_base__status" { .. }`: C's own struct, whole, after the fields the declaration names. See `struct_into`.
 	whole := c_struct_of(t) != nil && c_struct_of(t).rest ? c_struct_of(t).c_name : ""
+	if g.lab_split_size > 0 && c_struct_of(t) == nil {
+		lab_record_slots(&g, ct, t, fields[:])
+	}
 	sbprintf(&g.types, "struct sl_T%d {{\n  SlObj h;\n%s", ct.id, ct.root ? ROOT_AT : "")
 	for f, i in t.info.fields do sbprintf(&g.types, "  %s %s;\n", debug_lines ? declared_ctype(subst(f.type, t.info.params, t.args)) : fields[i].name, c_field(f.name))
 	// Its size is asked for first, inside the struct, so it's in every file the record is in. For a type C only names, that's an error
@@ -1470,6 +3147,7 @@ define_record :: proc(ct: ^C_Type, t: ^Type) {
 		shared := make([dynamic]Share_Field, context.temp_allocator)
 		for f, i in t.info.fields do append(&shared, Share_Field{fields[i], tprintf("x->%s", c_field(f.name)), ""})
 		share.fields, share.forget = shared[:], ct.root
+		if !ct.root && c_struct_of(t) == nil do share.plain_header = 16 // SlObj
 	}
 
 	// An `Atom` only leads to its cell, so a report leaves it out.
@@ -1488,12 +3166,22 @@ define_record :: proc(ct: ^C_Type, t: ^Type) {
 		names[i] = c_field(f.name)
 		sbprintf(&layout, ", %s", place_of(fields[i]))
 	}
+	shape: Lab_Mem_Shape
+	if g.lab_split_size > 0 && !is_c_whole(t) {
+		shape = {kind = .Fields, header = ct.root ? 24 : 16, root = ct.root, slots = make([]Lab_Mem_Slot, len(fields), context.temp_allocator)}
+		for f, i in t.info.fields {
+			shape.slots[i] = lab_mem_slot_of(fields[i], subst(f.type, t.info.params, t.args), names[i], atom ? "" : strings.concatenate({".", f.name}, context.temp_allocator))
+		}
+	}
 	if whole != "" do sbprintf(&layout, ", whole %s", whole)
 	ct.drop_fn = define_drop({
+		plain_header = c_struct_of(t) == nil ? 16 : 0,
+		plain_fields = fields[:],
 		own = tprintf("%d", ct.id),
 		struct_name = struct_name,
 		body = strings.to_string(drop),
 		share = share,
+		shape = shape,
 		trace = strings.to_string(trace),
 		label = c_string(atom ? "" : cycle_name(t)),
 		root = ct.root,
@@ -1515,7 +3203,6 @@ cycle_name :: proc(t: ^Type) -> string {
 C_WHOLE :: "c_whole"
 
 // Whether a type is such a struct, which is the same as another only when it's that one: see `keeps_c_whole` in check.odin.
-@(private = "file")
 is_c_whole :: proc(t: ^Type) -> bool {
 	in_c := c_struct_of(t)
 	return in_c != nil && in_c.rest
@@ -1575,6 +3262,23 @@ write_release_switch :: proc(b: ^strings.Builder, t: ^Type, slots: [][]Slot, acc
 	sbprintf(b, "  default: break;\n  }}\n")
 }
 
+// The alignment of the payload union depends on *all* its arms. Keep the
+// slots from define_heap_union only if none could require more than 8.
+@(private = "file")
+lab_variant_layout :: proc(arms: [][]Slot) -> bool {
+	for arm in arms {
+		for slot in arm {
+			f := slot.ct
+			if lab_slot_word(f) || g.lab_word_unions[f] do continue
+			switch f.name {
+			case "bool", "int32_t", "uint32_t", "float":
+			case: return false
+			}
+		}
+	}
+	return true
+}
+
 @(private = "file")
 define_heap_union :: proc(ct: ^C_Type, t: ^Type) {
 	ct.name = aprintf("sl_T%d *", ct.id)
@@ -1591,6 +3295,7 @@ define_heap_union :: proc(ct: ^C_Type, t: ^Type) {
 	sbprintf(&g.types, "struct sl_T%d {{\n  SlObj h;\n%s  int32_t tag;\n", ct.id, ct.root ? ROOT_AT : "")
 	write_union_body(&g.types, t, slots)
 	sbprintf(&g.types, "}};\n")
+	if g.lab_split_size > 0 && lab_variant_layout(slots) do g.lab_variant_slots[ct] = slots
 
 	struct_name := tprintf("sl_T%d", ct.id)
 	drop := strings.builder_make(context.temp_allocator)
@@ -1634,6 +3339,7 @@ define_heap_union :: proc(ct: ^C_Type, t: ^Type) {
 		struct_name = struct_name,
 		body = strings.to_string(drop),
 		share = share,
+		shape = g.lab_split_size > 0 ? {kind = .Union, header = ct.root ? 24 : 16, root = ct.root, arms = lab_mem_variants(t, slots, true)} : {},
 		trace = strings.to_string(trace),
 		label = c_string(cycle_name(t)),
 		root = ct.root,
@@ -1653,7 +3359,7 @@ counts :: proc(t: ^Type) -> bool {
 	case .Prim: return t.prim == .String || t.prim == .Decimal
 	case .Fn: return true
 	case .Set:
-		for m in t.members do if counts(m) do return true
+		for m in type_members(t) do if counts(m) do return true
 	case .Named:
 		info := t.info
 		switch info.kind {
@@ -1670,6 +3376,56 @@ counts :: proc(t: ^Type) -> bool {
 		}
 	}
 	return false
+}
+
+// A type can be discovered by a body later replaced by IR. Give the splitter
+// each standalone helper to follow from surviving C. Never split an existing
+// work item or a provisional bridge (which may still be rolled back). These
+// helpers name all their types directly, unlike the enclosing work item.
+@(private = "file")
+lab_helper_cut :: proc(start: int, prefix: string, id: int, required := false) {
+	if g.lab_split_size == 0 || g.lab_in_bridges do return
+	if start != 0 && (len(g.cuts) == 0 || g.cuts[len(g.cuts)-1].end != start) do return
+	if start == strings.builder_len(g.funcs) do return
+	// Give helpers for one concrete type the same placement key. Their
+	// individual liveness still depends on their own function name.
+	name := required ? "" : aprintf("%s_%d", prefix, id)
+	append(&g.cuts, Cut{end = strings.builder_len(g.funcs), name = aprintf("sl_T%d", id), only_function = name})
+}
+
+// Gives what was just written to g.funcs, from `start`, a cut of its own with the same as IR, if there is any.
+@(private = "file")
+lab_con_cut :: proc(start: int, name: string, memory: ^Lab_Function) {
+	if g.lab_split_size == 0 || g.lab_in_bridges || strings.builder_len(g.funcs) == start do return
+	end := strings.builder_len(g.funcs)
+	if n := len(g.cuts); n > 0 && g.cuts[n-1].end == end && g.cuts[n-1].only_function == name {
+		g.cuts[n-1].memory = memory
+		return
+	}
+	if start > 0 && (len(g.cuts) == 0 || g.cuts[len(g.cuts)-1].end < start) {
+		append(&g.cuts, Cut{reached = {g.reached_from, len(g.reached)}, end = start, name = tprintf("before_%s", name)})
+	}
+	append(&g.cuts, Cut{reached = {g.reached_from, len(g.reached)}, end = end, name = name, only_function = name, memory = memory})
+}
+
+// The same for one that can be asked for before what it needs to know the layout of is written, which is made at the end then.
+@(private = "file")
+lab_con_cut_again :: proc(start: int, again: Lab_Con_Again) {
+	end := strings.builder_len(g.funcs)
+	if g.lab_split_size == 0 || g.lab_in_bridges || end == start do return
+	if !lab_con_wanted(&g) do return
+	// Reserve the cut before making the IR, which can write more helpers.
+	// lab_helper_cut may already own this list helper. A second cut at the
+	// same end would attach the IR to an empty span and leave the C live.
+	if again.what != .List || len(g.cuts) == 0 || g.cuts[len(g.cuts)-1].end != end {
+		lab_con_cut(start, "later", nil)
+		g.cuts[len(g.cuts)-1].only_function = "" // unless it can be made
+	}
+	again := again
+	again.cut = len(g.cuts)-1
+	if lab_con_made_again(&g, again) do return
+	again.name, again.prim = strings.clone(again.name), strings.clone(again.prim)
+	append(&g.lab_con_later, again)
 }
 
 // `Option` and `Result` live on the stack: they're everywhere, and they can't be recursive on their own.
@@ -1689,13 +3445,31 @@ define_by_value_union :: proc(ct: ^C_Type, t: ^Type) {
 	b := strings.builder_make(context.temp_allocator)
 	sbprintf(&b, "typedef struct {{ /* %s */\n  uint8_t tag;\n", ct.key)
 	write_union_body(&b, t, slots)
+	if g.lab_split_size > 0 do g.lab_mem_unions[ct] = {1, lab_mem_variants(t, slots, false)}
+	if g.lab_split_size > 0 do lab_union_size(ct, slots)
+	if g.lab_split_size > 0 {
+		if lab_word_union(slots) do g.lab_word_unions[ct] = true
+		if g.lab_word_unions[ct] || g.lab_inline_sizes[ct] == 16 {
+			if tags := lab_share_tags(slots); tags != 0 do g.lab_share_tags[ct] = tags
+		} else if ct.rc && g.lab_inline_sizes[ct] == 24 {
+			fields: [2]^C_Type
+			for arm, i in slots do if len(arm) != 0 do fields[i] = arm[0].ct
+			lab_share_layout(&g, ct, fields)
+		}
+	}
 	sbprintf(&b, "}} sl_T%d;\n", ct.id)
 	strings.write_string(&g.types, strings.to_string(b))
 	if !ct.rc do return
 	sbprintf(&g.protos, "static void ret_%d(sl_T%d x);\nstatic void rel_%d(sl_T%d x);\n", ct.id, ct.id, ct.id, ct.id)
+	start := strings.builder_len(g.funcs)
+	first := start
 	sbprintf(&g.funcs, "static void rel_%d(sl_T%d x) {{\n", ct.id, ct.id)
 	write_release_switch(&g.funcs, t, slots, "x.")
-	sbprintf(&g.funcs, "}}\n\nstatic void ret_%d(sl_T%d x) {{\n  switch (x.tag) {{\n", ct.id, ct.id)
+	sbprintf(&g.funcs, "}}\n\n")
+	lab_helper_cut(start, "rel", ct.id)
+	lab_con_cut(start, aprintf("rel_%d", ct.id), lab_con_counting(&g, aprintf("rel_%d", ct.id), ct, false))
+	start = strings.builder_len(g.funcs)
+	sbprintf(&g.funcs, "static void ret_%d(sl_T%d x) {{\n  switch (x.tag) {{\n", ct.id, ct.id)
 	for s, i in slots {
 		for slot in s {
 			if r := retain_of(slot.ct, tprintf("x.as.%s.%s", c_variant(t.info.variants[i].name), slot.name)); r != "" {
@@ -1704,15 +3478,24 @@ define_by_value_union :: proc(ct: ^C_Type, t: ^Type) {
 		}
 	}
 	sbprintf(&g.funcs, "  default: break;\n  }}\n}}\n\n")
+	lab_helper_cut(start, "ret", ct.id)
+	lab_con_cut(start, aprintf("ret_%d", ct.id), lab_con_counting(&g, aprintf("ret_%d", ct.id), ct, true))
+	if !g.lab_in_bridges && g.lab_split_size > 0 && lab_forward_native_supported() {
+		tags := g.lab_share_tags[ct]
+		for arm in slots do if len(arm) != 0 && arm[0].ct.drop != "" do tags = 0
+		if tags != 0 && g.lab_inline_sizes[ct] == 16 {
+			append(&g.lab_lifetimes, Lab_Lifetime{ct.id, tags, first, start, strings.builder_len(g.funcs)})
+		}
+	}
 }
 
 @(private = "file")
 define_set :: proc(ct: ^C_Type, t: ^Type) {
 	ct.name = aprintf("sl_T%d", ct.id)
 	ct.rc = counts(t) // before its members are defined, as for an `Option`
-	members := make([]^C_Type, len(t.members))
+	members := make([]^C_Type, len(type_members(t)))
 	members_count := false
-	for m, i in t.members {
+	for m, i in type_members(t) {
 		members[i] = ctype(m)
 		members_count = members_count || members[i].rc
 	}
@@ -1721,19 +3504,43 @@ define_set :: proc(ct: ^C_Type, t: ^Type) {
 	b := strings.builder_make(context.temp_allocator)
 	sbprintf(&b, "typedef struct {{ /* %s */\n  int32_t tag;\n  union {{\n", ct.key)
 	for m, i in members do sbprintf(&b, "    %s sl_m%d;\n", m.name, i)
+	if g.lab_split_size > 0 {
+		arms := make([][]Lab_Mem_Slot, len(members))
+		for m, i in type_members(t) {
+			arms[i] = make([]Lab_Mem_Slot, 1)
+			arms[i][0] = {members[i], m, aprintf("as.sl_m%d", i), "", counts(m), .None}
+		}
+		g.lab_mem_unions[ct] = {4, arms}
+	}
+	if g.lab_split_size > 0 && len(members) > 0 {
+		words, pointers := true, true
+		for m in members {
+			words = words && lab_slot_word(m)
+			pointers = pointers && m.heap && m.rc
+		}
+		if words do g.lab_inline_sizes[ct] = 16
+		if pointers do g.lab_pointer_sets[ct] = true
+	}
 	sbprintf(&b, "  }} as;\n}} sl_T%d;\n", ct.id)
 	strings.write_string(&g.types, strings.to_string(b))
 	if !ct.rc do return
 	sbprintf(&g.protos, "static void ret_%d(sl_T%d x);\nstatic void rel_%d(sl_T%d x);\n", ct.id, ct.id, ct.id, ct.id)
+	start := strings.builder_len(g.funcs)
 	sbprintf(&g.funcs, "static void rel_%d(sl_T%d x) {{\n  switch (x.tag) {{\n", ct.id, ct.id)
 	for m, i in members {
 		if rel := release_of(m, tprintf("x.as.sl_m%d", i)); rel != "" do sbprintf(&g.funcs, "  case %d: %s break;\n", i, rel)
 	}
-	sbprintf(&g.funcs, "  default: break;\n  }}\n}}\n\nstatic void ret_%d(sl_T%d x) {{\n  switch (x.tag) {{\n", ct.id, ct.id)
+	sbprintf(&g.funcs, "  default: break;\n  }}\n}}\n\n")
+	lab_helper_cut(start, "rel", ct.id)
+	lab_con_cut(start, aprintf("rel_%d", ct.id), lab_con_counting(&g, aprintf("rel_%d", ct.id), ct, false))
+	start = strings.builder_len(g.funcs)
+	sbprintf(&g.funcs, "static void ret_%d(sl_T%d x) {{\n  switch (x.tag) {{\n", ct.id, ct.id)
 	for m, i in members {
 		if r := retain_of(m, tprintf("x.as.sl_m%d", i)); r != "" do sbprintf(&g.funcs, "  case %d: %s break;\n", i, r)
 	}
 	sbprintf(&g.funcs, "  default: break;\n  }}\n}}\n\n")
+	lab_helper_cut(start, "ret", ct.id)
+	lab_con_cut(start, aprintf("ret_%d", ct.id), lab_con_counting(&g, aprintf("ret_%d", ct.id), ct, true))
 }
 
 @(private = "file")
@@ -1758,10 +3565,14 @@ define_list :: proc(ct: ^C_Type, t: ^Type) {
 	ct.root = is_cycle_root(t)
 	room := twin_is_root(t)
 	sbprintf(&g.types, "typedef struct sl_T%d {{ /* %s */\n  SlObj h;\n%s  int64_t f_length;\n  int64_t cap;\n  %s *items;\n}} sl_T%d;\n", id, ct.key, room ? ROOT_AT : "", debug_lines ? declared_ctype(t.args[0]) : item.name, id)
+	if g.lab_split_size > 0 {
+		g.lab_list_layouts[lab_layout_id(id)] = {room, item, ct}
+	}
 	rel := release_of(item, "l->items[i]")
 	ret := retain_of(item, "out->items[i]")
 	trace := ""
 	if v := visit_of(item, t.args[0], "x->items[i]", `"[]"`); v != "" do trace = tprintf("  for (int64_t i = 0; i < x->f_length; i++) {{ %s }}\n", v)
+	drop_start := strings.builder_len(g.funcs)
 	ct.drop_fn = define_drop({
 		own = tprintf("%d", id),
 		struct_name = tprintf("sl_T%d", id),
@@ -1769,11 +3580,37 @@ define_list :: proc(ct: ^C_Type, t: ^Type) {
 		// Never refused, even for a `MutList`: `freeze` keeps the object it was given, so a list that's now immutable can have this drop. What holds a `MutList` is refused instead.
 		share = {struct_name = tprintf("sl_T%d", id), fields = []Share_Field{{item, "x->items[i]", ""}}, each = true, forget = ct.root},
 		trace = trace,
+		shape = {kind = .Items, header = room ? 24 : 16, root = ct.root, slots = []Lab_Mem_Slot{lab_mem_slot_of(item, t.args[0], "", "[]")}},
 		label = c_string(cycle_name(t)),
 		root = ct.root,
 		layout = tprintf("list%s, %s", room ? ", root" : "", place_of(item)),
 	})
+	// define_drop can reuse an existing identity. Only record a new
+	// definition, never a provisional bridge or a root-aware layout.
+	drop_end := strings.builder_len(g.funcs)
+	if g.lab_split_size > 0 && !g.lab_in_bridges && !room && !ct.root && drop_end > drop_start {
+		helper := ""
+		if !item.rc do helper = "fn_0_list_plain_drop"
+		else if item.heap && item.drop == "" do helper = "fn_0_list_refs_drop"
+		else if lab_ref_option_slot(&g, t.args[0], item) do helper = "fn_0_list_opts_drop"
+		if helper != "" do append(&g.lab_drops, Lab_Pending_Drop{{name = ct.drop_fn}, helper, {drop_start, drop_end}})
+	}
+	// A type first reached by a bridge can't switch runtimes after the
+	// inline definitions have been written into the application.
+	if g.lab_split_size > 0 && g.lab_ref_runtime != .Inline && !room && !ct.root && item.heap && item.rc && item.drop == "" &&
+	   (strings.builder_len(g.protos) + strings.builder_len(g.funcs)) / g.lab_split_size >= 2 {
+		lab_ref_list_helpers(&g, ct)
+		return
+	}
 	sbprintf(&g.protos, "static sl_T%d *list_new_%d(int64_t cap);\nstatic void list_push_%d(sl_T%d *l, %s item);\nstatic sl_T%d *list_copy_%d(sl_T%d *from);\n", id, id, id, id, item.name, id, id, id)
+	// Keep a newly emitted list drop as a root, separate from its constructor.
+	lab_helper_cut(drop_start, "list_drop", id, required = true)
+	item_info: Lab_Item_Info
+	sized := false
+	if g.lab_split_size > 0 && !g.lab_in_bridges && !ct.root && !room && item.drop == "" {
+		item_info, sized = lab_list_item_info(&g, item)
+	}
+	start := strings.builder_len(g.funcs)
 	sbprintf(&g.funcs, `static sl_T%d *list_new_%d(int64_t cap) {{
   if (cap <= 0) cap = 4;
   size_t bytes = sizeof(%s) * (size_t)cap;
@@ -1785,12 +3622,22 @@ define_list :: proc(ct: ^C_Type, t: ^Type) {
   return l;
 }}
 
-static void list_push_%d(sl_T%d *l, %s item) {{
+`, id, id, item.name, id, object_alloc(ct, tprintf("sl_alloc_more(sizeof(sl_T%d), inside ? bytes : 0, %s)", id, ct.drop_fn)))
+	lab_helper_cut(start, "list_new", id)
+	if sized do lab_note_list_helper(&g, .ListNew, aprintf("list_new_%d", id), ct.drop_fn, item_info, false, start)
+	else do lab_con_list_cut(ct, item, .ListNew, start)
+	start = strings.builder_len(g.funcs)
+	sbprintf(&g.funcs, `static void list_push_%d(sl_T%d *l, %s item) {{
   if (l->f_length == l->cap) l->items = sl_list_grow(l->items, &l->cap, l + 1, sizeof(%s));
   l->items[l->f_length++] = item;
 }}
 
-static sl_T%d *list_copy_%d(sl_T%d *from) {{
+`, id, id, item.name, item.name)
+	lab_helper_cut(start, "list_push", id)
+	if sized && item_info.abi <= 2 do lab_note_list_helper(&g, .ListPush, aprintf("list_push_%d", id), "", item_info, false, start)
+	else do lab_con_list_cut(ct, item, .ListPush, start)
+	start = strings.builder_len(g.funcs)
+	sbprintf(&g.funcs, `static sl_T%d *list_copy_%d(sl_T%d *from) {{
   sl_T%d *out = list_new_%d(from->f_length + 1);
   out->f_length = from->f_length;
   memcpy(out->items, from->items, sizeof(%s) * (size_t)from->f_length);
@@ -1798,7 +3645,17 @@ static sl_T%d *list_copy_%d(sl_T%d *from) {{
   return out;
 }}
 
-`, id, id, item.name, id, object_alloc(ct, tprintf("sl_alloc_more(sizeof(sl_T%d), inside ? bytes : 0, %s)", id, ct.drop_fn)), id, id, item.name, item.name, id, id, id, id, id, item.name, ret)
+`, id, id, id, id, id, item.name, ret)
+	lab_helper_cut(start, "list_copy", id)
+	if sized && (!item.rc || item.heap && item_info.size == 8 && !is_decimal_ct(item)) {
+		lab_note_list_helper(&g, .ListCopy, aprintf("list_copy_%d", id), ct.drop_fn, item_info, item.rc, start)
+	} else do lab_con_list_cut(ct, item, .ListCopy, start)
+}
+
+// The same, of any other list, with what else is made from the pieces builtins use.
+@(private = "file")
+lab_con_list_cut :: proc(ct, item: ^C_Type, kind: Lab_Helper_Kind, start: int) {
+	lab_con_cut_again(start, {what = .List, ct = ct, key = item, helper = kind})
 }
 
 @(private = "file")
@@ -1822,8 +3679,47 @@ define_channel :: proc(ct: ^C_Type, t: ^Type) {
 		struct_name = "SlChan",
 		body = tprintf("\n  %s x;\n  while (sl_chan_pop((SlChan *)o, &x)) {{ %s }}\n", item.name, release_of(item, "x")),
 		share = {struct_name = "SlChan", fields = []Share_Field{{item, tprintf("((%s *)x->items)[(x->head + i) %% x->capacity]", item.name), ""}}, ring = true},
+		shape = {kind = .Ring, header = 16, slots = []Lab_Mem_Slot{lab_mem_slot_of(item, t.args[0], "items", "")}},
 		layout = tprintf("channel, %s", item.name),
 	})
+}
+
+// A table reached just for lookup still needs its key's equality and
+// both hashes. Only insertion can rebuild the index or turn the table;
+// copying inserts into a fresh table. Keep these helpers with their
+// original type and cut, dropping only spans no builtin can reach.
+Lab_Table_Op :: enum {Put, Take, Copy}
+Lab_Table_Part :: struct {
+	id: int,
+	op: Lab_Table_Op,
+	span: [2]int,
+}
+
+@(private = "file")
+lab_table_part :: proc(id: int, op: Lab_Table_Op, start: int) {
+	if g.lab_split_size > 0 && !g.lab_in_bridges {
+		append(&g.lab_table_parts, Lab_Table_Part{id, op, {start, strings.builder_len(g.funcs)}})
+	}
+}
+
+@(private = "file")
+lab_prune_tables :: proc() {
+	if len(g.lab_table_parts) == 0 || len(g.cuts) == 0 do return
+	last := g.cuts[len(g.cuts)-1].end
+	left := strings.builder_len(g.funcs)
+	for span in g.lab_forwards.omit do left -= span[1] - span[0]
+	before := len(g.lab_forwards.omit)
+	for part in g.lab_table_parts {
+		if part.span[1] > last || part.op in g.lab_table_uses[part.id] do continue
+		left -= part.span[1] - part.span[0]
+		append(&g.lab_forwards.omit, part.span)
+	}
+	// Preserve the split assumed by the native helpers and their runtime.
+	if left / g.lab_split_size < 2 {
+		resize(&g.lab_forwards.omit, before)
+	} else if before > 0 && len(g.lab_forwards.omit) > before {
+		slice.sort_by(g.lab_forwards.omit[:], proc(a, b: [2]int) -> bool {return a[0] < b[0]})
+	}
 }
 
 // Maps and sets: entries in insertion order, plus an open-addressed index into them. Removing leaves a hole, marked in the entry's hash, so it costs the same at any size,
@@ -1850,6 +3746,7 @@ define_table :: proc(ct: ^C_Type, t: ^Type) {
 	ct.root = is_cycle_root(t)
 	room := twin_is_root(t)
 	sbprintf(&g.types, "typedef struct sl_T%d {{ /* %s */\n  SlObj h;\n%s  int64_t f_length;\n  int64_t used;\n  int64_t cap;\n  sl_E%d *entries;\n  int64_t index_cap;\n  int32_t *index;\n  uint8_t *fill;\n%s  uint8_t keyed;\n}} sl_T%d;\n", id, ct.key, room ? ROOT_AT : "", id, counted ? "  int64_t changes;\n" : "", id)
+	if g.lab_split_size > 0 do g.lab_table_rooms[lab_layout_id(id)] = room
 	sbprintf(&g.protos, "static void table_take_%d(sl_T%d *m, int64_t e);\n", id, id)
 	visit_k, visit_v := visit_of(k, t.args[0], "x->entries[i].k", `"[key]"`), len(t.args) > 1 ? visit_of(v, t.args[1], "x->entries[i].v", `"[]"`) : ""
 	trace := ""
@@ -1860,12 +3757,35 @@ define_table :: proc(ct: ^C_Type, t: ^Type) {
 		body = tprintf("%s\n  sl_T%d *m = (sl_T%d *)o;\n  for (int64_t i = 0; i < m->used; i++) {{ if (m->entries[i].hash & SL_ENTRY_DEAD) continue; %s %s }}\n  sl_buf_free(m->entries);\n  sl_buf_free(m->keyed ? (char *)m->index - 16 : (char *)m->index);\n  sl_buf_free(m->fill);\n", ct.root ? "\n  sl_cycle_forget(o);" : "", id, id, release_of(k, "m->entries[i].k"), release_of(v, "m->entries[i].v")),
 		share = {struct_name = tprintf("sl_T%d", id), fields = []Share_Field{{k, "x->entries[i].k", ""}, {v, "x->entries[i].v", ""}}, each = true, forget = ct.root, table = true},
 		trace = trace,
+		shape = {kind = .Table, header = room ? 24 : 16, root = ct.root, counts = counted, slots = []Lab_Mem_Slot{lab_mem_slot_of(k, t.args[0], "k", "[key]"), lab_mem_slot_of(v, len(t.args) > 1 ? t.args[1] : t_void, "v", "[]")}},
 		label = c_string(cycle_name(t)),
 		root = ct.root,
 		layout = tprintf("table%s, %s, %s", room ? ", root" : "", place_of(k), place_of(v)),
 	})
-	sbprintf(&g.protos, "static uint64_t table_hash_%d(sl_T%d *m, %s k);\nstatic void table_runs_%d(sl_T%d *m);\nstatic void table_rekey_%d(sl_T%d *m);\n", id, id, k.name, id, id, id, id)
+	sbprintf(&g.protos, "static uint64_t table_hash_%d(sl_T%d *m, %s k);\n", id, id, k.name)
+	if g.lab_split_size == 0 do sbprintf(&g.protos, "static void table_runs_%d(sl_T%d *m);\n", id, id)
+	sbprintf(&g.protos, "static void table_rekey_%d(sl_T%d *m);\n", id, id)
 	sbprintf(&g.protos, "static sl_T%d *table_new_%d(void);\nstatic int64_t table_find_%d(sl_T%d *m, %s k, uint64_t h);\nstatic void table_put_%d(sl_T%d *m, %s k, %s v);\nstatic sl_T%d *table_copy_%d(sl_T%d *from);\n", id, id, id, id, k.name, id, id, k.name, v.name, id, id, id)
+	// Each function that can be IR has a cut of its own, so they can end up apart.
+	if g.lab_split_size > 0 {
+		sbprintf(&g.protos, "static uint64_t table_khash_%d(%s k);\nstatic int32_t *table_index_new_%d(sl_T%d *m, int64_t cap);\nstatic void table_index_free_%d(sl_T%d *m);\nstatic void table_turn_%d(sl_T%d *m);\n",
+		         id, k.name, id, id, id, id, id, id)
+		sbprintf(&g.protos, "static void table_index_%d(sl_T%d *m);\nstatic void table_full_%d(sl_T%d *m, uint64_t at);\nstatic int64_t table_kfind_%d(const sl_T%d *m, %s k, uint64_t h);\nstatic int64_t table_miss_%d(const int32_t *index, %s k);\nstatic uint8_t *table_fill_%d(sl_T%d *m);\n",
+		         id, id, id, id, id, id, k.name, id, k.name, id, id)
+	}
+	own :: proc(id: int, ct, k, v: ^C_Type, counted: bool, fn: Lab_Table_Fn, from: ^int) {
+		if g.lab_split_size > 0 && !g.lab_in_bridges {
+			lab_con_cut_again(from^, {what = .Table, ct = ct, key = k, value = v, counted = counted, odd = holds_nan(k.type), fn = fn})
+			// What nothing uses is left out, one function at a time, as each can be a cut.
+			#partial switch fn {
+			case .Index_New, .Index_Free, .Turn, .Index, .Full, .Rekey, .Put: lab_table_part(id, .Put, from^)
+			case .Take: lab_table_part(id, .Take, from^)
+			case .Copy: lab_table_part(id, .Copy, from^)
+			}
+		}
+		from^ = strings.builder_len(g.funcs)
+	}
+	from := strings.builder_len(g.funcs)
 	sbprintf(&g.funcs, `/* A map places a key by the hash that's the same in every run until a run of taken places in its index grows too long, and from then on by its hash
  * keyed for this run: see SL_TABLE_BLOCK. A lookup starts with the first either way, so one in a map that never turns is the same code as before there
  * were two. A keyed map's empty places are SL_TABLE_KEYED, not -1, so a lookup there that finds nothing goes on to look by the second; and its index has
@@ -1874,15 +3794,27 @@ define_table :: proc(ct: ^C_Type, t: ^Type) {
  * holding one is equal to itself as one object, and its keyed hash is where it is. */
 static __attribute__((cold, noinline)) uint64_t table_khash_%d(%s k) {{%s return khash_%d(k); }}
 
-static __attribute__((always_inline)) uint64_t table_hash_%d(sl_T%d *m, %s k) {{
+`,
+		id, k.name, !holds_nan(k.type) ? "" : k.type.kind == .Prim ? " if (k != k) return sl_map_hash_unequal();" : tprintf(" if (!eq_%d(k, k)) return sl_map_hash_unequal();", k.id), k.id)
+	own(id, ct, k, v, counted, .Khash, &from)
+	sbprintf(&g.funcs, `static __attribute__((always_inline)) uint64_t table_hash_%d(sl_T%d *m, %s k) {{
   (void)m;
   return hash_%d(k);
 }}
 
-/* How many of each SL_TABLE_BLOCK places are taken, one byte each, in a buffer of their own, once the index is larger than SL_TABLE_SMALL. */
+`,
+		id, id, k.name, k.id)
+	// Only C that's left calls these, and each is left out where none does.
+	lab_con_cut(from, aprintf("table_hash_%d", id), nil)
+	from = strings.builder_len(g.funcs)
+	sbprintf(&g.funcs, `/* How many of each SL_TABLE_BLOCK places are taken, one byte each, in a buffer of their own, once the index is larger than SL_TABLE_SMALL. */
 static __attribute__((always_inline)) uint8_t *table_fill_%d(sl_T%d *m) {{ return m->fill; }}
 
-/* An index for the map as it is: a keyed map's has 16 bytes before it, which hold the map. */
+`,
+		id, id)
+	lab_con_cut(from, aprintf("table_fill_%d", id), nil)
+	from = strings.builder_len(g.funcs)
+	sbprintf(&g.funcs, `/* An index for the map as it is: a keyed map's has 16 bytes before it, which hold the map. */
 static int32_t *table_index_new_%d(sl_T%d *m, int64_t cap) {{
   if (!m->keyed) return sl_buf_alloc(sizeof(int32_t) * (size_t)cap);
   char *p = sl_buf_alloc(16 + sizeof(int32_t) * (size_t)cap);
@@ -1891,9 +3823,13 @@ static int32_t *table_index_new_%d(sl_T%d *m, int64_t cap) {{
   return (int32_t *)(p + 16);
 }}
 
-static void table_index_free_%d(sl_T%d *m) {{ sl_buf_free(m->keyed ? (char *)m->index - 16 : (char *)m->index); }}
+`, id, id, id)
+	own(id, ct, k, v, counted, .Index_New, &from)
+	sbprintf(&g.funcs, `static void table_index_free_%d(sl_T%d *m) {{ sl_buf_free(m->keyed ? (char *)m->index - 16 : (char *)m->index); }}
 
-/* Makes it keyed, with an index to match, which the caller fills. */
+`, id, id)
+	own(id, ct, k, v, counted, .Index_Free, &from)
+	sbprintf(&g.funcs, `/* Makes it keyed, with an index to match, which the caller fills. */
 static void table_turn_%d(sl_T%d *m) {{
   table_index_free_%d(m);
   m->keyed = 1;
@@ -1901,7 +3837,23 @@ static void table_turn_%d(sl_T%d *m) {{
   if (!m->index) abort();
 }}
 
-static void table_index_%d(sl_T%d *m) {{
+`, id, id, id, id)
+	own(id, ct, k, v, counted, .Turn, &from)
+	if g.lab_split_size > 0 {
+		sbprintf(&g.funcs, `static void table_index_%d(sl_T%d *m) {{
+  if (sl_table_index(m->index, m->index_cap, m->fill, m->keyed, m->entries, m->used, sizeof(sl_E%d), offsetof(sl_E%d, hash))) table_rekey_%d(m);
+}}
+
+`, id, id, id, id, id)
+		own(id, ct, k, v, counted, .Index, &from)
+		sbprintf(&g.funcs, `static __attribute__((cold, noinline)) void table_full_%d(sl_T%d *m, uint64_t at) {{
+  if (!m->keyed && sl_table_long(m->index, m->index_cap, at)) table_rekey_%d(m);
+}}
+
+`, id, id, id)
+		own(id, ct, k, v, counted, .Full, &from)
+	} else {
+		sbprintf(&g.funcs, `static void table_index_%d(sl_T%d *m) {{
   memset(m->index, m->keyed ? 0xfe : 0xff, sizeof(int32_t) * (size_t)m->index_cap);
   uint64_t mask = (uint64_t)m->index_cap - 1;
   if (m->index_cap <= SL_TABLE_SMALL) {{
@@ -1949,7 +3901,9 @@ static __attribute__((cold, noinline)) void table_full_%d(sl_T%d *m, uint64_t at
   if (!m->keyed && table_long_%d(m, at)) table_rekey_%d(m);
 }}
 
-static __attribute__((cold, noinline)) void table_rekey_%d(sl_T%d *m) {{
+`, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id)
+	}
+	sbprintf(&g.funcs, `static __attribute__((cold, noinline)) void table_rekey_%d(sl_T%d *m) {{
   table_turn_%d(m);
   for (int64_t i = 0; i < m->used; i++) {{
     if (!(m->entries[i].hash & SL_ENTRY_DEAD)) m->entries[i].hash = table_khash_%d(m->entries[i].k) & ~SL_ENTRY_DEAD;
@@ -1957,7 +3911,10 @@ static __attribute__((cold, noinline)) void table_rekey_%d(sl_T%d *m) {{
   table_index_%d(m);
 }}
 
-/* A look in a keyed map by the second hash. */
+`,
+		id, id, id, id, id)
+	own(id, ct, k, v, counted, .Rekey, &from)
+	sbprintf(&g.funcs, `/* A look in a keyed map by the second hash. */
 static __attribute__((noinline, pure)) int64_t table_kfind_%d(const sl_T%d *m, %s k, uint64_t h) {{
   uint64_t mask = (uint64_t)m->index_cap - 1;
   for (uint64_t at = h & mask;; at = (at + 1) & mask) {{
@@ -1967,14 +3924,20 @@ static __attribute__((noinline, pure)) int64_t table_kfind_%d(const sl_T%d *m, %
   }}
 }}
 
-/* A lookup by the first hash came to an empty place of a keyed map: it looks again by the second. It changes nothing, which the lookup around it is
+`,
+		id, id, k.name, k.id)
+	own(id, ct, k, v, counted, .Kfind, &from)
+	sbprintf(&g.funcs, `/* A lookup by the first hash came to an empty place of a keyed map: it looks again by the second. It changes nothing, which the lookup around it is
  * told, so what it has read of the map it needn't read again after each step of its walk. */
 static SL_TABLE_SLOW __attribute__((pure)) int64_t table_miss_%d(const int32_t *index, %s k) {{
   const sl_T%d *m = *(sl_T%d *const *)((const char *)index - 16);
   return table_kfind_%d(m, k, khash_%d(k) & ~SL_ENTRY_DEAD);
 }}
 
-static sl_T%d *table_new_%d(void) {{
+`,
+		id, k.name, id, id, id, k.id)
+	own(id, ct, k, v, counted, .Miss, &from)
+	sbprintf(&g.funcs, `static sl_T%d *table_new_%d(void) {{
   sl_T%d *m = %s;
   m->used = 0;%s
   m->keyed = 0;
@@ -1988,7 +3951,10 @@ static sl_T%d *table_new_%d(void) {{
   return m;
 }}
 
-static __attribute__((always_inline)) int64_t table_find_%d(sl_T%d *m, %s k, uint64_t h) {{
+`,
+		id, id, id, object_alloc(ct, tprintf("sl_alloc(sizeof(sl_T%d), %s)", id, ct.drop_fn)), counted ? "\n  m->changes = 0;" : "", id)
+	own(id, ct, k, v, counted, .New, &from)
+	sbprintf(&g.funcs, `static __attribute__((always_inline)) int64_t table_find_%d(sl_T%d *m, %s k, uint64_t h) {{
   h &= ~SL_ENTRY_DEAD;
   uint64_t mask = (uint64_t)m->index_cap - 1;
   for (uint64_t at = h & mask;; at = (at + 1) & mask) {{
@@ -1998,7 +3964,11 @@ static __attribute__((always_inline)) int64_t table_find_%d(sl_T%d *m, %s k, uin
   }}
 }}
 
-/* A put looks by the hash it'll place the key by. A map that isn't keyed has no SL_TABLE_KEYED in its index, so its look is the one before there were two. */
+`,
+		id, id, k.name, id, k.id)
+	lab_con_cut(from, aprintf("table_find_%d", id), nil)
+	from = strings.builder_len(g.funcs)
+	sbprintf(&g.funcs, `/* A put looks by the hash it'll place the key by. A map that isn't keyed has no SL_TABLE_KEYED in its index, so its look is the one before there were two. */
 static void table_put_%d(sl_T%d *m, %s k, %s v) {{
   uint64_t h;
   int64_t found = -1;
@@ -2060,7 +4030,11 @@ static void table_put_%d(sl_T%d *m, %s k, %s v) {{
   if (m->index_cap > SL_TABLE_SMALL && SL_UNLIKELY(++table_fill_%d(m)[at / SL_TABLE_BLOCK] == SL_TABLE_BLOCK)) table_full_%d(m, at);
 }}
 
-/* Takes an entry out of the index, moving back whatever probed past it so nothing has to step over a gap there, and leaves a hole in the entries. */
+`,
+		id, id, k.name, v.name, id, id, id, k.id, release_of(k, "k"), release_of(v, "m->entries[found].v"), id, id, id, id, id, id, id, id, bump, id, id)
+	own(id, ct, k, v, counted, .Put, &from)
+	from = strings.builder_len(g.funcs)
+	sbprintf(&g.funcs, `/* Takes an entry out of the index, moving back whatever probed past it so nothing has to step over a gap there, and leaves a hole in the entries. */
 static void table_take_%d(sl_T%d *m, int64_t e) {{
   uint64_t mask = (uint64_t)m->index_cap - 1;
   uint64_t hole = m->entries[e].hash & mask;
@@ -2079,7 +4053,11 @@ static void table_take_%d(sl_T%d *m, int64_t e) {{
   while (m->used > 0 && (m->entries[m->used - 1].hash & SL_ENTRY_DEAD)) m->used--;
 }}
 
-static sl_T%d *table_copy_%d(sl_T%d *from) {{
+`,
+		id, id, id, bump)
+	own(id, ct, k, v, counted, .Take, &from)
+	from = strings.builder_len(g.funcs)
+	sbprintf(&g.funcs, `static sl_T%d *table_copy_%d(sl_T%d *from) {{
   sl_T%d *m = table_new_%d();
   if (from->keyed) {{
     table_turn_%d(m);
@@ -2096,16 +4074,10 @@ static sl_T%d *table_copy_%d(sl_T%d *from) {{
 }}
 
 `,
-		id, k.name,
-		!holds_nan(k.type) ? "" : k.type.kind == .Prim ? " if (k != k) return sl_map_hash_unequal();" : tprintf(" if (!eq_%d(k, k)) return sl_map_hash_unequal();", k.id),
-		k.id, id, id, k.name, k.id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id, id,
-		id, id, id, k.name, k.id, id, k.name, id, id, id, k.id, id, id, id, object_alloc(ct, tprintf("sl_alloc(sizeof(sl_T%d), %s)", id, ct.drop_fn)),
-		counted ? "\n  m->changes = 0;" : "", id, id, id, k.name, id, k.id, id, id, k.name, v.name, id, id, id, k.id, release_of(k, "k"),
-		release_of(v, "m->entries[found].v"), id, id, id, id, id, id, id, id, bump, id, id, id, id, id, bump, id, id, id, id, id, id, id,
-		retain_of(k, "e.k"), retain_of(v, "e.v"), id)
+		id, id, id, id, id, id, id, retain_of(k, "e.k"), retain_of(v, "e.v"), id)
+	own(id, ct, k, v, counted, .Copy, &from)
 }
 
-@(private = "file")
 is_string_ct :: proc(ct: ^C_Type) -> bool {return ct.type.kind == .Prim && ct.type.prim == .String}
 
 // The prelude's collections that change in place.
@@ -2119,6 +4091,8 @@ need_eq :: proc(ct: ^C_Type) {
 	if ct.eq do return
 	ct.eq = true
 	id := ct.id
+	same: Lab_Mem_Shape // for the IR
+	identity := false
 	sbprintf(&g.protos, "static bool eq_%d(%s a, %s b);\n", id, ct.name, ct.name)
 	b := strings.builder_make(context.temp_allocator)
 	t := ct.type
@@ -2140,9 +4114,14 @@ need_eq :: proc(ct: ^C_Type) {
 				strings.write_string(&b, "  if (a == b) return true;\n")
 			}
 			sbprintf(&b, "  if (%stag != %stag) return false;\n  switch (%stag) {{\n", access_a, access_b, access_a)
+			if ct.heap do same = {kind = .Union, header = ct.root ? 24 : 16, arms = make([][]Lab_Mem_Slot, len(t.info.variants), context.temp_allocator)}
 			for _, i in t.info.variants {
 				slots := variant_slots(t, i)
 				if len(slots) == 0 do continue
+				if ct.heap {
+					same.arms[i] = make([]Lab_Mem_Slot, len(slots), context.temp_allocator)
+					for slot, j in slots do same.arms[i][j].ct = slot.ct
+				}
 				sbprintf(&b, "  case %d:\n", i)
 				variant := c_variant(t.info.variants[i].name)
 				for slot in slots {
@@ -2156,36 +4135,47 @@ need_eq :: proc(ct: ^C_Type) {
 			// A `MutList`, `MutMap` or `MutSet` is the same as another only when it's that one, as any mutable value is: what's in it now
 			// may not be what's in it next. `a.freeze() == b.freeze()` compares what they hold.
 			strings.write_string(&b, "  return a == b;\n")
+			identity = true
 		case is_list(t.info):
 			item := ctype(t.args[0])
 			need_eq(item)
+			same = {kind = .Items, header = twin_is_root(t) ? 24 : 16, slots = make([]Lab_Mem_Slot, 1, context.temp_allocator)}
+			same.slots[0].ct = item
 			sbprintf(&b, "  if (a->f_length != b->f_length) return false;\n  for (int64_t i = 0; i < a->f_length; i++) {{ if (!eq_%d(a->items[i], b->items[i])) return false; }}\n  return true;\n", item.id)
 		case is_table(t.info):
 			v := ctype(len(t.args) > 1 ? t.args[1] : t_void)
 			need_eq(v)
+			same = {kind = .Table, slots = make([]Lab_Mem_Slot, 2, context.temp_allocator)}
+			same.slots[0].ct, same.slots[1].ct = ctype(t.args[0]), v
 			sbprintf(&b, "  if (a->f_length != b->f_length) return false;\n  for (int64_t i = 0; i < a->used; i++) {{\n    if (a->entries[i].hash & SL_ENTRY_DEAD) continue;\n    int64_t at = table_find_%d(b, a->entries[i].k, a->keyed == b->keyed ? a->entries[i].hash : table_hash_%d(b, a->entries[i].k));\n    if (at < 0 || !eq_%d(a->entries[i].v, b->entries[at].v)) return false;\n  }}\n  return true;\n", id, id, v.id)
 		case t.info.is_mutable, t.info.is_prelude && (t.info.name == "Channel" || t.info.name == "$Erased" || t.info.name == "TaskLocal"):
 			// A mutable value is compared by identity, not by what's in it right now. So are a channel and an `Atom`'s cell, which are no use to compare any other way,
 			// and a `TaskLocal`, which is a key told apart from others by being a different object, whatever its name.
 			strings.write_string(&b, "  return a == b;\n")
+			identity = true
 		case t.info.kind == .Interface:
 			strings.write_string(&b, "  return a.self == b.self;\n")
+			identity = true
 		case is_c_whole(t):
 			// The checker refuses `==` on one. Where it can't see one, as in a list's `contains`, it's the same only as itself, as what it
 			// keeps of C's can't be compared from here.
 			strings.write_string(&b, "  return a == b;\n")
+			identity = ct.heap
 		case:
 			strings.write_string(&b, "  if (a == b) return true;\n")
-			for f in t.info.fields {
+			same = {kind = .Fields, header = ct.root ? 24 : 16, slots = make([]Lab_Mem_Slot, len(t.info.fields), context.temp_allocator)}
+			if is_c_whole(t) do same.kind = .Unknown
+			for f, i in t.info.fields {
 				field := field_ctype(t, f.type)
 				need_eq(field)
+				same.slots[i].ct = field
 				sbprintf(&b, "  if (!eq_%d(a->%s, b->%s)) return false;\n", field.id, c_field(f.name), c_field(f.name))
 			}
 			strings.write_string(&b, "  return true;\n")
 		}
 	case .Set:
 		strings.write_string(&b, "  if (a.tag != b.tag) return false;\n  switch (a.tag) {\n")
-		for m, i in t.members {
+		for m, i in type_members(t) {
 			member := ctype(m)
 			need_eq(member)
 			sbprintf(&b, "  case %d: return eq_%d(a.as.sl_m%d, b.as.sl_m%d);\n", i, member.id, i, i)
@@ -2193,24 +4183,26 @@ need_eq :: proc(ct: ^C_Type) {
 		strings.write_string(&b, "  default: return true;\n  }\n")
 	case .Fn:
 		strings.write_string(&b, "  return a == b;\n")
+		identity = true
 	case:
 		strings.write_string(&b, "  return true;\n")
 	}
+	start := strings.builder_len(g.funcs)
 	sbprintf(&g.funcs, "static bool eq_%d(%s a, %s b) {{\n%s}}\n\n", id, ct.name, ct.name, strings.to_string(b))
+	if !g.no_text do lab_con_cut(start, aprintf("eq_%d", id), lab_con_equality(&g, ct, ctype(t_bool), same, identity))
 }
 
 // Whether a value of this type can be unequal to itself, field by field, with no object of its own in the way: a float, or a list, an option, a
 // result, a map or a union of types holding one. A record or a union is the same as itself as one object, whatever it holds, so it stops the search.
 // It has no other end and needs none: each step is to a part of the type as written, an argument, a member or an option's or result's own argument,
 // and a type can hold itself only through a record or a union, as an alias of itself is refused.
-@(private = "file")
 holds_nan :: proc(t: ^Type) -> bool {
 	if t == nil do return false
 	#partial switch t.kind {
 	case .Prim:
 		return is_float_prim(t.prim)
 	case .Set:
-		for m in t.members do if holds_nan(m) do return true
+		for m in type_members(t) do if holds_nan(m) do return true
 	case .Named:
 		switch {
 		case is_by_value_union(t.info):
@@ -2239,6 +4231,8 @@ need_hash :: proc(ct: ^C_Type, keyed := false) {
 	sbprintf(&g.protos, "static uint64_t %s_%d(%s a);\n", name, id, ct.name)
 	b := strings.builder_make(context.temp_allocator)
 	t := ct.type
+	shape: Lab_Mem_Shape // for the IR
+	identity := false
 	#partial switch t.kind {
 	case .Prim:
 		switch {
@@ -2253,9 +4247,14 @@ need_hash :: proc(ct: ^C_Type, keyed := false) {
 		case is_by_value_union(t.info), t.info.kind == .Union:
 			access := is_by_value_union(t.info) ? "a." : "a->"
 			sbprintf(&b, "  uint64_t h = sl_hash_int((uint64_t)%stag);\n  switch (%stag) {{\n", access, access)
+			if ct.heap do shape = {kind = .Union, header = ct.root ? 24 : 16, arms = make([][]Lab_Mem_Slot, len(t.info.variants), context.temp_allocator)}
 			for _, i in t.info.variants {
 				slots := variant_slots(t, i)
 				if len(slots) == 0 do continue
+				if ct.heap {
+					shape.arms[i] = make([]Lab_Mem_Slot, len(slots), context.temp_allocator)
+					for slot, j in slots do shape.arms[i][j].ct = slot.ct
+				}
 				sbprintf(&b, "  case %d:\n", i)
 				for slot in slots {
 					if keyed && !is_by_value_union(t.info) && holds_nan(slot.ct.type) {
@@ -2273,14 +4272,19 @@ need_hash :: proc(ct: ^C_Type, keyed := false) {
 			strings.write_string(&b, "  default: break;\n  }\n  return h;\n")
 		case changing_collection(t.info):
 			strings.write_string(&b, "  return sl_hash_int((uint64_t)(uintptr_t)a);\n")
+			identity = true
 		case is_list(t.info):
 			item := ctype(t.args[0])
 			need_hash(item, keyed)
+			shape = {kind = .Items, header = twin_is_root(t) ? 24 : 16, slots = make([]Lab_Mem_Slot, 1, context.temp_allocator)}
+			shape.slots[0].ct = item
 			sbprintf(&b, "  uint64_t h = sl_hash_int((uint64_t)a->f_length);\n  for (int64_t i = 0; i < a->f_length; i++) h = sl_hash_combine(h, %s_%d(a->items[i]));\n  return h;\n", name, item.id)
 		case is_table(t.info) && !t.info.is_mutable:
 			// Equal maps and sets hash alike, as `==` finds them equal whatever order their entries went in: each entry's hash is added.
 			k := ctype(t.args[0])
 			need_hash(k, keyed)
+			shape = {kind = .Table, slots = make([]Lab_Mem_Slot, 2, context.temp_allocator)}
+			shape.slots[0].ct, shape.slots[1].ct = k, ctype(len(t.args) > 1 ? t.args[1] : t_void)
 			sbprintf(&b, "  uint64_t h = sl_hash_int((uint64_t)a->f_length);\n  for (int64_t i = 0; i < a->used; i++) {{\n    if (a->entries[i].hash & SL_ENTRY_DEAD) continue;\n    uint64_t e = %s_%d(a->entries[i].k);\n", name, k.id)
 			if len(t.args) > 1 {
 				v := ctype(t.args[1])
@@ -2290,10 +4294,13 @@ need_hash :: proc(ct: ^C_Type, keyed := false) {
 			strings.write_string(&b, "    h += sl_hash_int(e);\n  }\n  return h;\n")
 		case t.info.is_mutable, is_table(t.info):
 			strings.write_string(&b, "  return sl_hash_int((uint64_t)(uintptr_t)a);\n")
+			identity = true
 		case t.info.kind == .Interface:
 			strings.write_string(&b, "  return sl_hash_int((uint64_t)(uintptr_t)a.self);\n")
+			identity = true
 		case is_c_whole(t):
 			strings.write_string(&b, "  return sl_hash_int((uint64_t)(uintptr_t)a);\n")
+			identity = true
 		case:
 			// A record that isn't equal to itself field by field, as one holding a NaN isn't, is equal only to itself, as the one object: a keyed map
 			// places it by where it is, so such records don't all share one place.
@@ -2306,16 +4313,18 @@ need_hash :: proc(ct: ^C_Type, keyed := false) {
 				}
 			}
 			strings.write_string(&b, "  uint64_t h = 17;\n")
-			for f in t.info.fields {
+			shape = {kind = is_c_whole(t) ? .Unknown : .Fields, header = ct.root ? 24 : 16, slots = make([]Lab_Mem_Slot, len(t.info.fields), context.temp_allocator)}
+			for f, i in t.info.fields {
 				field := field_ctype(t, f.type)
 				need_hash(field, keyed)
+				shape.slots[i].ct = field
 				sbprintf(&b, "  h = sl_hash_combine(h, %s_%d(a->%s));\n", name, field.id, c_field(f.name))
 			}
 			strings.write_string(&b, "  return h;\n")
 		}
 	case .Set:
 		strings.write_string(&b, "  switch (a.tag) {\n")
-		for m, i in t.members {
+		for m, i in type_members(t) {
 			member := ctype(m)
 			need_hash(member, keyed)
 			sbprintf(&b, "  case %d: return sl_hash_combine(%d, %s_%d(a.as.sl_m%d));\n", i, i, name, member.id, i)
@@ -2323,15 +4332,17 @@ need_hash :: proc(ct: ^C_Type, keyed := false) {
 		strings.write_string(&b, "  default: return 0;\n  }\n")
 	case .Fn:
 		strings.write_string(&b, "  return sl_hash_int((uint64_t)(uintptr_t)a);\n")
+		identity = true
 	case:
 		strings.write_string(&b, "  return 0;\n")
 	}
+	start := strings.builder_len(g.funcs)
 	sbprintf(&g.funcs, "static uint64_t %s_%d(%s a) {{\n%s}}\n\n", name, id, ct.name, strings.to_string(b))
+	if !g.no_text do lab_con_cut(start, aprintf("%s_%d", name, id), lab_con_hashing(&g, ct, shape, identity, keyed))
 }
 
 // A function ordering two values it only reads, for `<` and `sortedBy`, or "" if the type has no order. This goes by type and not by C type,
 // as a new type is its base in memory and can have a `compare` of its own.
-@(private = "file")
 cmp_fn :: proc(t: ^Type) -> string {
 	t := canon(t)
 	if t.kind == .Variant do t = parent_of(t)
@@ -2344,7 +4355,14 @@ cmp_fn :: proc(t: ^Type) -> string {
 			body := is_string_ct(ct) ? "return sl_string_cmp(a, b);" : t.prim == .Decimal ? "return sl_dec_cmp(a, b);" : "return a < b ? -1 : a > b;"
 			// A sort needs a total order, so NaN goes after every other float and equals another NaN. `<` on two floats stays IEEE's.
 			if t.prim == .Float || t.prim == .F32 do body = "return a < b ? -1 : a > b ? 1 : a == a ? (b == b ? 0 : -1) : (b == b ? 1 : 0);"
-			sbprintf(&g.protos, "static int cmp_%d(%s a, %s b) {{ %s }}\n", ct.id, ct.name, ct.name, body)
+			if g.lab_split_size == 0 {
+				sbprintf(&g.protos, "static int cmp_%d(%s a, %s b) {{ %s }}\n", ct.id, ct.name, ct.name, body)
+			} else {
+				sbprintf(&g.protos, "static int cmp_%d(%s a, %s b);\n", ct.id, ct.name, ct.name)
+				start := strings.builder_len(g.funcs)
+				sbprintf(&g.funcs, "static int cmp_%d(%s a, %s b) {{ %s }}\n\n", ct.id, ct.name, ct.name, body)
+				if !g.no_text do lab_con_cut(start, aprintf("cmp_%d", ct.id), lab_con_ordering(&g, ct))
+			}
 		}
 		return aprintf("cmp_%d", ct.id)
 	}
@@ -2363,20 +4381,29 @@ cmp_fn :: proc(t: ^Type) -> string {
 	defer g.node = saved_node
 	sbprintf(&g.protos, "static int %s(%s a, %s b);\n", name, ct.name, ct.name)
 	b := strings.builder_make(context.temp_allocator)
+	memory: ^Lab_Function
 	if method != nil {
 		// `compare` owns its arguments, like any function. If it panics the answer doesn't matter, but no more of them should run.
 		if g.tasks do strings.write_string(&b, "  if (sl_unwinding) return 0;\n")
-		sbprintf(&b, "  %s\n  %s\n  int64_t r = %s(a, b);\n  return r < 0 ? -1 : r > 0;\n", retain_of(ct, "a"), retain_of(ct, "b"), instance(method, own_params(method), t.args).name)
+		compare := instance(method, own_params(method), t.args).name
+		sbprintf(&b, "  %s\n  %s\n  int64_t r = %s(a, b);\n  return r < 0 ? -1 : r > 0;\n", retain_of(ct, "a"), retain_of(ct, "b"), compare)
+		if !g.no_text do memory = lab_con_order_method(&g, name, ct, compare)
 	} else {
 		strings.write_string(&b, "  int r;\n")
-		for f in t.info.fields {
+		slots := make([]Lab_Mem_Slot, len(t.info.fields), context.temp_allocator)
+		with := make([]string, len(t.info.fields), context.temp_allocator)
+		for f, i in t.info.fields {
 			inner := cmp_fn(subst(f.type, t.info.params, t.args))
 			if inner == "" do return ""
+			slots[i].ct, with[i] = field_ctype(t, f.type), inner
 			sbprintf(&b, "  if ((r = %s(a->%s, b->%s)) != 0) return r;\n", inner, c_field(f.name), c_field(f.name))
 		}
 		strings.write_string(&b, "  return 0;\n")
+		if !g.no_text do memory = lab_con_order_parts(&g, name, ct, slots, with)
 	}
+	start := strings.builder_len(g.funcs)
 	sbprintf(&g.funcs, "static int %s(%s a, %s b) {{\n%s}}\n\n", name, ct.name, ct.name, strings.to_string(b))
+	if !g.no_text do lab_con_cut(start, name, memory)
 	return name
 }
 
@@ -2397,7 +4424,6 @@ to_string_method :: proc(t: ^Type, name := "toString") -> ^Fn_Info {
 }
 
 // The method that shows a value: inside another value, its `debug` if it has one, and otherwise its `toString`.
-@(private = "file")
 show_method :: proc(t: ^Type, inside: bool) -> ^Fn_Info {
 	if inside {
 		if f := to_string_method(t, "debug"); f != nil do return f
@@ -2406,7 +4432,6 @@ show_method :: proc(t: ^Type, inside: bool) -> ^Fn_Info {
 }
 
 // A type of one value holding something with a `toString` of its own shows as that, unless it has one too. Otherwise `type Password(Redacted<string>) where ...` would go straight to the fields.
-@(private = "file")
 shown_as :: proc(t: ^Type, inside := true) -> ^Type {
 	t := canon(t)
 	for t.kind == .Named && t.info.kind == .Distinct && t.info.base != nil && show_method(t, inside) == nil && !hides_its_insides(t) {
@@ -2449,7 +4474,6 @@ show_call :: proc(t: ^Type, b, value: string, inside := true) -> string {
 
 // A prelude type that's only what the runtime holds for it, behind `$Erased`, as `Atom`, `Cancel` and `Weak` are. It shows as its name, as a
 // `Channel` does: its fields are nothing a program can read.
-@(private = "file")
 hides_its_insides :: proc(t: ^Type) -> bool {
 	erased :: proc(t: ^Type) -> bool {
 		t := canon(t)
@@ -2478,7 +4502,6 @@ interpolate_call :: proc(t: ^Type, b, value: string, inside := false) -> string 
 
 // The function that shows a `t`, made the first time: one for each C type, or one of its own for a type holding a variant whose `toString`
 // is made for that variant (see `held_part`), as a list of them shows each with it.
-@(private = "file")
 need_show :: proc(ct: ^C_Type, t: ^Type) -> string {
 	t := canon(t)
 	if t.kind == .Variant do t = parent_of(t) // shown as its union is
@@ -2519,7 +4542,7 @@ emit_show :: proc(ct: ^C_Type, t: ^Type, id: int) {
 		strings.write_string(&b, "  sl_b_text(b, \"<fn>\");\n")
 	case .Set:
 		strings.write_string(&b, "  switch (a.tag) {\n")
-		for m, i in t.members {
+		for m, i in type_members(t) {
 			sbprintf(&b, "  case %d: %s break;\n", i, show_call(m, "b", tprintf("a.as.sl_m%d", i)))
 		}
 		strings.write_string(&b, "  default: break;\n  }\n")
@@ -2587,7 +4610,9 @@ emit_show :: proc(ct: ^C_Type, t: ^Type, id: int) {
 	if t.kind == .Named && t.info.is_mutable && t.info.kind != .Interface && !is_by_value_union(t.info) {
 		body = tprintf("  if (sl_b_showing(b, a)) {{\n    sl_b_text(b, \"<cycle>\");\n    return;\n  }}\n  SlShowing here = {{a, b->showing}};\n  b->showing = &here;\n%s  b->showing = here.outer;\n", body)
 	}
+	start := strings.builder_len(g.funcs)
 	sbprintf(&g.funcs, "static void show_%d(SlBuilder *b, %s a) {{\n%s}}\n\n", id, ct.name, body)
+	lab_con_cut_again(start, {what = .Show, ct = ct, type = t, id = id, prim = t.kind == .Prim ? prim_shown(ct, t) : ""})
 }
 
 // The runtime's function that shows a value of a primitive type inside another.
@@ -2669,7 +4694,6 @@ drop_facts :: proc(f: ^Fn_Info) -> Drop_Facts {
 	if known, ok := g.drop_facts[f]; ok do return known
 	ready_body(f)
 	facts := Drop_Facts{}
-	defer g.drop_facts[f] = facts
 	if f.decl == nil || f.decl.body == nil || f.decl.is_extern || f.decl.is_generated || f.decl.reads_types || f.decl.is_fixture || f.decl.fixture_host do return facts
 	if f.specialization != nil || f.taken != nil || f.default_of != nil || (f.owner != nil && f.owner.kind == .Interface) do return facts
 	if _, made := g.made_without[f]; made do return facts
@@ -2686,6 +4710,9 @@ drop_facts :: proc(f: ^Fn_Info) -> Drop_Facts {
 	walk := Asks_Walk{of = f.bindings[:]}
 	asks_block(&walk, f.decl.body)
 	facts.folds, facts.handed = walk.folds, walk.handed[:]
+	// Only candidates take part in the fixed point. For everything
+	// else droppable_of alone remembers the zero.
+	g.drop_facts[f] = facts
 	return facts
 }
 
@@ -2715,6 +4742,8 @@ droppable_params :: proc(f: ^Fn_Info) -> u64 {
 			} else if drop_facts(h.to).allowed != 0 {
 				append(&group, h.to)
 				worth[h.to] = 0
+			} else {
+				g.droppable_of[h.to] = 0
 			}
 		}
 	}
@@ -2752,7 +4781,7 @@ kept_both_ways: map[string]u64
 @(private = "file")
 ways_key :: proc(f: ^Fn_Info, to: []^Type) -> string {
 	b := strings.builder_make(context.temp_allocator)
-	sbprintf(&b, "%p", f)
+	sbprintf(&b, "%d", uint(uintptr(f)))
 	for t in to do sbprintf(&b, ",%s", type_key(canon(t)))
 	return strings.to_string(b)
 }
@@ -2761,7 +4790,13 @@ ways_key :: proc(f: ^Fn_Info, to: []^Type) -> string {
 @(private = "file")
 leavable :: proc(f: ^Fn_Info, to: []^Type) -> u64 {
 	allowed := droppable_params(f)
-	if allowed == 0 || len(kept_both_ways) == 0 do return allowed
+	if allowed == 0 do return 0
+	if passes_ahead() {
+		key := ways_key(f, to)
+		kept_ahead(f, key)
+		return allowed &~ (kept_both_ways[key] or_else 0)
+	}
+	if len(kept_both_ways) == 0 do return allowed
 	return allowed &~ (kept_both_ways[ways_key(f, to)] or_else 0)
 }
 
@@ -2772,10 +4807,21 @@ note_called_ways :: proc(f: ^Fn_Info, to: []^Type) {
 	if leavable(full, to) == 0 do return
 	key := ways_key(full, to)
 	if ways, ok := g.called_ways[key]; ok {
-		g.called_ways[key] = {every = ways.every & left, some = ways.some | left}
+		ways.every &= left
+		ways.some |= left
+		g.called_ways[key] = ways
+		if !g.retry_known && newly_mixed(key, ways) != 0 do g.retry_known = true
 	} else {
 		g.called_ways[strings.clone(key)] = {every = left, some = left}
 	}
+}
+
+// Once calls disagree on a parameter they can't agree again in this pass. Only the next pass keeps it.
+@(private = "file")
+newly_mixed :: proc(key: string, ways: Called_Ways) -> u64 {
+	both := ways.some &~ ways.every
+	if both == 0 do return 0
+	return both &~ (kept_both_ways[key] or_else 0)
 }
 
 // Whether this pass found a function called both ways that the passes before didn't keep, and if so, keeps it for the next.
@@ -2783,11 +4829,9 @@ note_called_ways :: proc(f: ^Fn_Info, to: []^Type) {
 kept_grew :: proc() -> bool {
 	grew := false
 	for key, ways in g.called_ways {
-		both := ways.some &~ ways.every
+		both := newly_mixed(key, ways)
 		if both == 0 do continue
-		had := kept_both_ways[key] or_else 0
-		if both &~ had == 0 do continue
-		kept_both_ways[strings.clone(key)] = had | both
+		kept_both_ways[strings.clone(key)] |= both
 		grew = true
 	}
 	return grew
@@ -2796,8 +4840,7 @@ kept_grew :: proc() -> bool {
 // Which of those a call with these slots leaves out: one it doesn't give, or gives `None`, or one of the function's own that's left out,
 // which is `None` too, if it's of the parameter's type, so that it isn't made `Some`. Recursion passes on what it was given so.
 @(private = "file")
-left_out :: proc(f: ^Fn_Info, slots: []^Expr, from, to: []^Type) -> u64 {
-	allowed := leavable(f, to)
+left_out :: proc(f: ^Fn_Info, slots: []^Expr, from, to: []^Type, allowed: u64) -> u64 {
 	if allowed == 0 do return 0
 	mask := u64(0)
 	for i in 0 ..< len(f.decl.args) {
@@ -2900,12 +4943,13 @@ debug_writes :: proc(inst: ^Instance) -> string {
 	ct := ctype(inst.to[0])
 	write := tprintf("%s_writes", inst.name)
 	sbprintf(&g.protos, "static void %s(SlBuilder *b, SlCut *c, const void *value);\n", write)
+	start := strings.builder_len(g.funcs)
 	sbprintf(&g.funcs, "static void %s(SlBuilder *b, SlCut *c, const void *value) {{\n  %s a = *(%s *)value;\n  %s\n}}\n\n", write, ct.name, ct.name, shown)
+	lab_con_cut_again(start, {what = .Cut_At, type = inst.to[0], name = write, odd = true})
 	return write
 }
 
 // Whether `debug` without limits checks itself against `debug` with none given, for a test: see `debug_with_limits_shows_what_debug_does`.
-@(private = "file")
 debug_both :: proc() -> bool {
 	return os.get_env("SLOPPY_TEST_DEBUG_BOTH", context.temp_allocator) != ""
 }
@@ -2948,7 +4992,6 @@ cut_call :: proc(t: ^Type, value: string, top := false) -> string {
 
 // The function that writes a `t` for `debug` with limits, made the first time it's asked for, as `need_show`'s are for `debug` without:
 // one for each C type, from the first type that had it, so a type of one value is what it holds, or one for a type holding a variant.
-@(private = "file")
 need_cut :: proc(t: ^Type) -> string {
 	t := canon(t)
 	if t.kind == .Variant do t = parent_of(t) // shown as its union is
@@ -2979,6 +5022,7 @@ emit_cut :: proc(t: ^Type, name: string) {
 	defer g.node = saved_node
 	ct := ctype(t)
 	sbprintf(&g.protos, "static void %s(SlBuilder *b, SlCut *c, %s a);\n", name, ct.name)
+	start := -1
 	b := strings.builder_make(context.temp_allocator)
 	Part :: struct {
 		before, call: string,
@@ -2999,7 +5043,7 @@ emit_cut :: proc(t: ^Type, name: string) {
 		strings.write_string(&b, "  sl_cut_text(b, c, \"<fn>\");\n")
 	case .Set:
 		strings.write_string(&b, "  switch (a.tag) {\n")
-		for m, i in t.members do sbprintf(&b, "  case %d: %s break;\n", i, cut_call(m, tprintf("a.as.sl_m%d", i)))
+		for m, i in type_members(t) do sbprintf(&b, "  case %d: %s break;\n", i, cut_call(m, tprintf("a.as.sl_m%d", i)))
 		strings.write_string(&b, "  default: break;\n  }\n")
 	case .Named:
 		switch {
@@ -3040,7 +5084,8 @@ emit_cut :: proc(t: ^Type, name: string) {
 			// A query's row has a name only the compiler knows, so it's its fields, as the checker shows its type.
 			row := is_query_row(t.info)
 			rest := is_c_whole(t)
-			if len(t.info.fields) > 0 || rest do cut_record(&b, t, name, row ? "{ " : tprintf("%s {{ ", t.info.name), rest)
+			start = strings.builder_len(g.funcs)
+			if len(t.info.fields) > 0 || rest do start = cut_record(&b, t, name, row ? "{ " : tprintf("%s {{ ", t.info.name), rest)
 			else if !row do sbprintf(&b, "  sl_cut_text(b, c, \"%s\");\n", t.info.name)
 		}
 	}
@@ -3048,14 +5093,16 @@ emit_cut :: proc(t: ^Type, name: string) {
 	if t.kind == .Named && t.info.is_mutable && t.info.kind != .Interface && !is_by_value_union(t.info) {
 		body = tprintf("  if (sl_b_showing(b, a)) {{\n    sl_cut_text(b, c, \"<cycle>\");\n    return;\n  }}\n  SlShowing here = {{a, b->showing}};\n  b->showing = &here;\n%s  b->showing = here.outer;\n", body)
 	}
+	if start < 0 do start = strings.builder_len(g.funcs)
 	sbprintf(&g.funcs, "static void %s(SlBuilder *b, SlCut *c, %s a) {{\n%s}}\n\n", name, ct.name, body)
+	lab_con_cut_again(start, {what = .Cut, type = t, name = name, prim = t.kind == .Prim ? prim_shown(ct, t) : ""})
 }
 
 // A record's fields, written by runtime/cut.c's `sl_cut_record` from a table of where each is and how it's written, so a type of error
 // a server logs is a table and a call, not a function's worth of calls. A string and an `int` are written there; anything else by a function
 // of `cut_at`'s, which the record's table points to. Its names are one string, each after the one before's NUL.
 @(private = "file")
-cut_record :: proc(b: ^strings.Builder, t: ^Type, name, open: string, rest: bool) {
+cut_record :: proc(b: ^strings.Builder, t: ^Type, name, open: string, rest: bool) -> (start: int) {
 	ct := ctype(t)
 	names := strings.builder_make(context.temp_allocator)
 	fields := strings.builder_make(context.temp_allocator)
@@ -3075,6 +5122,7 @@ cut_record :: proc(b: ^strings.Builder, t: ^Type, name, open: string, rest: bool
 		sbprintf(&names, "\x00%s", len(t.info.fields) > 0 ? ", .." : "..")
 		strings.write_string(&fields, "{0, SL_CUT_REST}, ")
 	}
+	start = strings.builder_len(g.funcs)
 	// Each field's place and how it's written fit in the table's 32 bits only while the record does, so C says so rather than wrap one.
 	sbprintf(&g.funcs, "static const SlCutField %s_fields[] = {{%s}};\n", name, strings.to_string(fields))
 	sbprintf(&g.funcs, "_Static_assert(sizeof(*(%s)0) <= UINT32_MAX && SL_CUT_BY + %dull <= UINT32_MAX, \"a record too big for sl_cut_record\");\n", ct.name, len(by))
@@ -3085,6 +5133,7 @@ cut_record :: proc(b: ^strings.Builder, t: ^Type, name, open: string, rest: bool
 	}
 	count := len(t.info.fields) + (rest ? 1 : 0)
 	sbprintf(b, "  sl_cut_record(b, c, (const char *)a, %s, %s_fields, %d, %s);\n", c_string(strings.to_string(names)), name, count, table)
+	return start
 }
 
 // How `sl_cut_record` writes a field of type `t`, as `cut_call` would: a string or an `int` itself, and anything else by a function.
@@ -3112,7 +5161,9 @@ cut_at :: proc(t: ^Type) -> string {
 		name = aprintf("cut_at_%d", stable_id(tprintf("cut at %s", key)))
 		g.cut_shows[strings.clone(key)] = name
 		sbprintf(&g.protos, "static void %s(SlBuilder *b, SlCut *c, const void *at);\n", name)
+		start := strings.builder_len(g.funcs)
 		sbprintf(&g.funcs, "static void %s(SlBuilder *b, SlCut *c, const void *at) {{\n  %s a = *(%s const *)at;\n  %s\n}}\n\n", name, ct.name, ct.name, call)
+		lab_con_cut_again(start, {what = .Cut_At, type = t, name = name})
 	}
 	if c.started_lets > 0 do needs(name)
 	return name
@@ -3169,7 +5220,10 @@ string_literal :: proc(text: string) -> string {
 
 @(private = "file")
 push_frame :: proc() {
-	append(&g.fc.frames, Frame{})
+	f: Frame
+	if len(g.free_locals) > 0 do f.locals = pop(&g.free_locals)
+	if len(g.free_locals) > 0 do f.temps = pop(&g.free_locals)
+	append(&g.fc.frames, f)
 }
 
 @(private = "file")
@@ -3178,11 +5232,67 @@ top_frame :: proc() -> ^Frame {
 }
 
 @(private = "file")
-emit_release_frame :: proc(f: ^Frame, index: int, early: bool = true) {
-	if f.on_exit != "" do w("%s", f.on_exit)
-	for i := len(f.temps) - 1; i >= 0; i -= 1 {
-		if rel := release_of(f.temps[i].ct, f.temps[i].name); rel != "" do w("%s", rel)
+lab_declare_releases :: proc() {
+	if g.lab_ref_releases do return
+	g.lab_ref_releases = true
+	g.lab_ref_runtime = .Shared
+	strings.write_string(&g.protos, `extern void fn_0_rel2(void *, void *);
+extern void fn_0_rel3(void *, void *, void *);
+extern void fn_0_rel4(void *, void *, void *, void *);
+`)
+}
+
+// A callback can have many exits with the same live owners. Pass runs of
+// plain local pointers to one optimized release routine. Reading ahead is
+// safe only for the local itself, never a field that a prior drop can change.
+@(private = "file")
+write_releases :: proc(locals: []Local) {
+	if len(locals) == 0 do return
+	start := strings.builder_len(g.fc.b)
+	if len(locals) < 2 || g.lab_split_size == 0 || g.no_text || g.lab_in_bridges ||
+	   g.lab_ref_runtime == .Inline || (strings.builder_len(g.protos) + strings.builder_len(g.funcs)) / g.lab_split_size < 2 {
+		for i := len(locals)-1; i >= 0; i -= 1 do write_release(locals[i])
+		return
 	}
+	batch: [4]string
+	n := 0
+	flush :: proc(batch: [4]string, n: int) {
+		if n >= 2 && !g.lab_ref_releases {
+			// A discarded C body must not select the shared runtime.
+			if g.fc.fn_info != nil && g.fc.parent == nil do g.fc.lab_releases = true
+			else do lab_declare_releases()
+		}
+		switch n {
+		case 1: write_parts("sl_release(", batch[0], ");\n")
+		case 2: w("fn_0_rel2(%s, %s);", batch[0], batch[1])
+		case 3: w("fn_0_rel3(%s, %s, %s);", batch[0], batch[1], batch[2])
+		case 4: w("fn_0_rel4(%s, %s, %s, %s);", batch[0], batch[1], batch[2], batch[3])
+		}
+	}
+	for i := len(locals)-1; i >= 0; i -= 1 {
+		l := locals[i]
+		if !l.ct.rc do continue
+		if l.ct.heap && l.ct.drop == "" && (strings.has_prefix(l.name, "sl_v") || strings.has_prefix(l.name, "sl_t")) &&
+		   len(strings.trim_right(l.name, "0123456789")) == 4 {
+			batch[n] = l.name
+			n += 1
+			if n < len(batch) do continue
+			flush(batch, n)
+		} else {
+			flush(batch, n)
+			write_release(l)
+		}
+		n = 0
+	}
+	flush(batch, n)
+}
+
+@(private = "file")
+emit_release_frame :: proc(f: ^Frame, index: int, early: bool = true) {
+	// Only defers and falling out of a scope can discover anything here.
+	if g.no_text && len(f.defers) == 0 && f.scope == "" do return
+	if f.on_exit != "" do w("%s", f.on_exit)
+	write_releases(f.temps[:])
 	for i := len(f.defers) - 1; i >= 0; i -= 1 {
 		// A deferred expression can make temporaries of its own, and mustn't see itself as still pending. If it fails partway,
 		// what's left is the defers before it and the locals: this frame's temporaries are already gone.
@@ -3218,16 +5328,29 @@ emit_release_frame :: proc(f: ^Frame, index: int, early: bool = true) {
 		}
 		if !early do emit_unwind_check()
 	}
-	for i := len(f.locals) - 1; i >= 0; i -= 1 {
-		if rel := release_of(f.locals[i].ct, f.locals[i].name); rel != "" do w("%s", rel)
-	}
+	write_releases(f.locals[:])
 }
 
 @(private = "file")
 pop_frame :: proc() {
 	index := len(g.fc.frames) - 1
 	emit_release_frame(&g.fc.frames[index], index, false)
-	pop(&g.fc.frames)
+	discard_frame()
+}
+
+@(private = "file")
+discard_frame :: proc() {
+	// Early exits and deferred expressions can still see the live frame.
+	// Only after the ordinary exit is its storage free to use again.
+	f := pop(&g.fc.frames)
+	if cap(f.temps) != 0 {
+		clear(&f.temps)
+		append(&g.free_locals, f.temps)
+	}
+	if cap(f.locals) != 0 {
+		clear(&f.locals)
+		append(&g.free_locals, f.locals)
+	}
 }
 
 // Before leaving early: releases everything in scope, or for a `break` or `continue` only as far as the loop. Unlike `pop_frame`, it keeps the
@@ -3235,6 +5358,7 @@ pop_frame :: proc() {
 @(private = "file")
 emit_unwind_all :: proc(down_to := 0) {
 	for i := len(g.fc.frames) - 1; i >= down_to; i -= 1 {
+		if g.no_text && len(g.fc.frames[i].defers) == 0 do continue
 		emit_release_frame(&g.fc.frames[i], i)
 	}
 }
@@ -3245,9 +5369,9 @@ emit_unwind_all :: proc(down_to := 0) {
 emit_unwind_check :: proc() {
 	if !g.tasks do return
 	// A debug build's check calls a function: see `sl_unwound` in tasks.h. An optimised build reads the flag in the branch, which gets the hint.
-	w(positions_apart ? "if (sl_unwound()) {{" : "if (SL_UNLIKELY(sl_unwinding)) {{")
+	if !g.no_text do strings.write_string(&g.fc.b, positions_apart ? "if (sl_unwound()) {\n" : "if (SL_UNLIKELY(sl_unwinding)) {\n")
 	emit_unwind_out()
-	w("}}")
+	if !g.no_text do strings.write_string(&g.fc.b, "}\n")
 }
 
 @(private = "file")
@@ -3257,8 +5381,7 @@ emit_unwind_out :: proc() {
 	if g.fc.in_test {
 		w("return false;")
 	} else {
-		ret_ct := ctype(g.fc.ret)
-		w("return %s;", ret_ct.zero == "{0}" ? zero_literal(ret_ct) : ret_ct.zero)
+		write_zero_return(ctype(g.fc.ret))
 	}
 }
 
@@ -3288,9 +5411,7 @@ never_back :: proc() -> string {
 @(private = "file")
 flush_temps :: proc() {
 	f := top_frame()
-	for i := len(f.temps) - 1; i >= 0; i -= 1 {
-		if rel := release_of(f.temps[i].ct, f.temps[i].name); rel != "" do w("%s", rel)
-	}
+	write_releases(f.temps[:])
 	clear(&f.temps)
 }
 
@@ -3307,9 +5428,14 @@ discard_temps :: #force_inline proc() -> bool {
 	return g.no_text && g.fc != nil && g.fc.parts == nil
 }
 
+@(private = "file")
+write_call_release :: proc(local: Local) {
+	write_release(local)
+}
+
 // Releases a value now if it's pending. One that isn't is a place that's only being read, or something immortal.
 @(private = "file")
-release_pending :: proc(name: string) {
+release_pending :: proc(name: string, batch: ^Lab_Call_Releases = nil) {
 	if discard_temps() do return
 	// What a failed assert would show is kept to the end of the statement, rather than released when the call it was lent to returns.
 	if g.fc.parts != nil {
@@ -3319,7 +5445,20 @@ release_pending :: proc(name: string) {
 		temps := &g.fc.frames[fi].temps
 		for i := len(temps) - 1; i >= 0; i -= 1 {
 			if temps[i].name == name {
-				if rel := release_of(temps[i].ct, name); rel != "" do w("%s", rel)
+				local := temps[i]
+				// Only read ahead across drops for plain temporary pointers,
+				// never a field or boxed place a previous drop could change.
+				if batch != nil && local.ct.heap && local.ct.rc && local.ct.drop == "" &&
+				   strings.has_prefix(name, "sl_t") && len(strings.trim_right(name, "0123456789")) == 4 {
+					if len(batch) == cap(batch) do write_call_release(pop_front(batch))
+					append(batch, local)
+				} else {
+					if batch != nil {
+						for item in batch^ do write_call_release(item)
+						clear(batch)
+					}
+					write_call_release(local)
+				}
 				ordered_remove(temps, i)
 				return
 			}
@@ -3362,7 +5501,7 @@ take :: proc(name: string) -> string {
 new_temp :: proc(ct: ^C_Type, init: string) -> string {
 	if discard_temps() do return "temp"
 	name := local_name("t")
-	w("%s %s = %s;", ct.name, name, init)
+	write_init(ct.name, name, init)
 	pend(name, ct)
 	return name
 }
@@ -3462,7 +5601,7 @@ Named_Local :: struct {
 
 @(private = "file")
 note_local :: proc(c_name: string, b: ^Binding, value: string) {
-	if !g.fc.debug do return
+	if !g.fc.debug || g.no_text do return
 	param := len(value) >= 5 && strings.has_prefix(value, "sl_a") ? value : ""
 	for ch in param[min(4, len(param)):] do if ch < '0' || ch > '9' do param = ""
 	append(&g.fc.named, Named_Local{c_name, b.name, param})
@@ -3728,7 +5867,11 @@ where_text :: proc(pos: Pos) -> string {
 	if g.no_text do return ""
 	if g.fc != nil && g.fc.callers_place do return "sl_at"
 	at := g.written_at != nil ? g.written_at^ : pos
-	return position_string(c_string(tprintf("%s:%d", path_at(g.file, at.offset), at.line)))
+	return position_string(source_location(g.file, at))
+}
+
+source_location :: proc(file: ^Source_File, at: Pos) -> string {
+	return c_string(tprintf("%s:%d", path_at(file, at.offset), at.line))
 }
 
 // C text that says where something is. In a debug build it's a separate string, named after the function, so the function's C doesn't
@@ -3737,9 +5880,11 @@ where_text :: proc(pos: Pos) -> string {
 position_string :: proc(text: string) -> string {
 	if !positions_apart || g.fc == nil do return text
 	if name, ok := g.fc.wheres[text]; ok do return name
+	was := lab_ask_begin(&g)
 	name := aprintf("%s_at%d", g.fc.name, len(g.fc.wheres))
 	sbprintf(&g.protos, "static const char %s[] = %s;\n", name, text)
 	g.fc.wheres[strings.clone(text)] = name
+	if lab_ask_end(&g, was) do lab_ask_where(&g, text, name)
 	return name
 }
 
@@ -3748,6 +5893,15 @@ position_string :: proc(text: string) -> string {
 conversion :: proc(from, to: ^Type) -> string {
 	// Four calls in five are from a type to the very same one, which needs neither of their C types.
 	if from == to do return ""
+	if s := g.lab_saving; s == nil || !s.on do return conversion_of(from, to)
+	was := lab_ask_begin(&g)
+	name := conversion_of(from, to)
+	if lab_ask_end(&g, was) do lab_ask_conversion(&g, from, to, name)
+	return name
+}
+
+@(private = "file")
+conversion_of :: proc(from, to: ^Type) -> string {
 	from, to := canon(from), canon(to)
 	if from.kind == .Variant do from = parent_of(from)
 	if to.kind == .Variant do to = parent_of(to)
@@ -3797,39 +5951,58 @@ conversion :: proc(from, to: ^Type) -> string {
 	b := strings.builder_make(context.temp_allocator)
 	sbprintf(&b, "static %s %s(%s x) {{\n  %s r = %s;\n", to_ct.name, name, from_ct.name, to_ct.name, to_ct.zero)
 
+	arms := make([dynamic]Lab_Con_Arm, context.temp_allocator)
+	member, table := false, ""
 	switch {
 	// A generic can hold a value of a type that has none, as the `e` in `Err(e)` of a closure that can't fail. It's never reached, but must be valid C.
 	case from.kind == .Never || from.kind == .Void:
 	case to.kind == .Set && from.kind == .Set:
 		strings.write_string(&b, "  switch (x.tag) {\n")
-		for m, i in from.members {
+		for m, i in type_members(from) {
 			at := member_index(to, m)
-			inner := conversion(m, to.members[at])
+			inner := conversion(m, type_members(to)[at])
 			sbprintf(&b, "  case %d: r.tag = %d; r.as.sl_m%d = %s(x.as.sl_m%d); break;\n", i, at, at, inner, i)
+			append(&arms, Lab_Con_Arm{i, at, inner})
 		}
 		strings.write_string(&b, "  default: break;\n  }\n")
 	case to.kind == .Set:
 		at := member_index(to, from)
-		sbprintf(&b, "  r.tag = %d;\n  r.as.sl_m%d = %s(x);\n", at, at, conversion(from, to.members[at]))
+		inner := conversion(from, type_members(to)[at])
+		if g.lab_split_size > 0 && inner == "" && from_ct.heap && from_ct.rc && from_ct == ctype(type_members(to)[at]) {
+			g.lab_set_injections[name] = at
+		}
+		sbprintf(&b, "  r.tag = %d;\n  r.as.sl_m%d = %s(x);\n", at, at, inner)
+		member = true
+		append(&arms, Lab_Con_Arm{0, at, inner})
 	case to.kind == .Named && to.info == result_info && from.kind == .Named && from.info == result_info:
 		ok_conv := conversion(from.args[0], to.args[0])
 		err_conv := conversion(from.args[1], to.args[1])
 		sbprintf(&b, "  r.tag = x.tag;\n  if (x.tag == 0) r.as.v_f_Ok.sl_p0 = %s(x.as.v_f_Ok.sl_p0);\n  else r.as.v_f_Err.sl_p0 = %s(x.as.v_f_Err.sl_p0);\n", ok_conv, err_conv)
+		append(&arms, Lab_Con_Arm{0, 0, ok_conv}, Lab_Con_Arm{1, 1, err_conv})
 	case to.kind == .Named && to.info == option_info && from.kind == .Named && from.info == option_info:
 		inner := conversion(from.args[0], to.args[0])
 		sbprintf(&b, "  r.tag = x.tag;\n  if (x.tag == 0) r.as.v_f_Some.sl_p0 = %s(x.as.v_f_Some.sl_p0);\n", inner)
+		append(&arms, Lab_Con_Arm{0, 0, inner}, Lab_Con_Arm{1, 1, ""})
 	case to.kind == .Named && to.info.kind == .Interface && from_ct.heap:
-		sbprintf(&b, "  r.self = (SlObj *)x;\n  r.vt = %s;\n", vtable(from, to))
+		table = vtable(from, to)
+		sbprintf(&b, "  r.self = (SlObj *)x;\n  r.vt = %s;\n", table)
 	case to.kind == .Named && to.info.kind == .Interface:
 		// What isn't an object goes in a box, and that's all it costs: a call through the table is the same as for a record.
 		held := held_box(from_ct)
-		sbprintf(&b, "  %s *o = sl_alloc(sizeof(%s), %s);\n  o->v = x;\n  r.self = &o->h;\n  r.vt = %s;\n", held, held, from_ct.rc ? from_ct.held_drop : "NULL", vtable(from, to))
+		table = vtable(from, to)
+		sbprintf(&b, "  %s *o = sl_alloc(sizeof(%s), %s);\n  o->v = x;\n  r.self = &o->h;\n  r.vt = %s;\n", held, held, from_ct.rc ? from_ct.held_drop : "NULL", table)
 	case:
 		sbprintf(&b, "  /* %s to %s */\n", from_ct.key, to_ct.key)
 		gen_error(aprintf("the code generator can't convert `%s` to `%s` yet", type_name(from), type_name(to)))
 	}
 	strings.write_string(&b, "  return r;\n}\n\n")
+	start := strings.builder_len(g.funcs)
 	strings.write_string(&g.funcs, strings.to_string(b))
+	if !g.no_text {
+		if table != "" do lab_con_cut(start, name, lab_con_as_interface(&g, name, from_ct, to_ct, table))
+		else if len(arms) != 0 do lab_con_cut(start, name, lab_con_convert(&g, name, from_ct, to_ct, arms[:], member))
+		else if from.kind == .Never || from.kind == .Void do lab_con_cut(start, name, lab_con_empty(&g, name, from_ct, to_ct))
+	}
 	return name
 }
 
@@ -3883,10 +6056,13 @@ fn_adapter :: proc(from, to: ^Type) -> string {
 	shared[0] = Share_Field{from_ct, "x->sl_c0", ""}
 	env_drop := define_drop({
 		own = tprintf("env_%d", id),
+		plain_header = 24,
+		plain_fields = []^C_Type{from_ct},
 		struct_name = env,
 		body = tprintf("\n  %s *x = (%s *)o;\n  %s\n", env, env, release_of(from_ct, "x->sl_c0")),
-		share = {struct_name = env, fields = shared},
+		share = {struct_name = env, fields = shared, plain_header = 24}, // SlClosure
 		trace = trace,
+		shape = {kind = .Fields, header = 24, slots = []Lab_Mem_Slot{lab_mem_slot_of(from_ct, from, "sl_c0", " wraps")}},
 		label = c_string("adapted function value"),
 		layout = tprintf("closure, %s", place_of(from_ct)),
 	})
@@ -3949,7 +6125,7 @@ member_index :: proc(set: ^Type, member: ^Type) -> int {
 	m := canon(member)
 	if m.kind == .Variant do m = parent_of(m)
 	key := type_key(m)
-	for candidate, i in set.members {
+	for candidate, i in type_members(set) {
 		if type_key(candidate) == key do return i
 	}
 	return 0
@@ -3960,7 +6136,7 @@ has_member :: proc(set: ^Type, member: ^Type) -> bool {
 	m := canon(member)
 	if m.kind == .Variant do m = parent_of(m)
 	key := type_key(m)
-	for candidate in set.members {
+	for candidate in type_members(set) {
 		if type_key(candidate) == key do return true
 	}
 	return false
@@ -3975,10 +6151,10 @@ asking_for_interface :: proc(target, t: ^Type) -> bool {
 // C that has `name` hold what's at `place`, which stays where it is, as a value of the interface. A conversion takes what it's given, so an object is
 // retained after, as the same object, and what goes in a box of its own is retained before.
 @(private = "file")
-bind_as_interface :: proc(name, place: string, t, iface: ^Type) -> string {
+bind_as_interface :: proc(name, place: string, t, iface: ^Type, convert: string) -> string {
 	from_ct := ctype(t)
-	if from_ct.heap do return tprintf("%s = %s(%s); %s", name, conversion(t, iface), place, retain_of(ctype(iface), name))
-	return tprintf("%s%s%s = %s(%s);", retain_of(from_ct, place), from_ct.rc ? " " : "", name, conversion(t, iface), place)
+	if from_ct.heap do return tprintf("%s = %s(%s); %s", name, convert, place, retain_of(ctype(iface), name))
+	return tprintf("%s%s%s = %s(%s);", retain_of(from_ct, place), from_ct.rc ? " " : "", name, convert, place)
 }
 
 // Whether a value held as `held` can be asked for `iface` and be one: what it holds is of some type that says both. Only types that are declared say
@@ -4021,7 +6197,7 @@ asks_for_no_type :: proc(p: ^Pattern, t: ^Type) -> bool {
 	if !asking_for_interface(target, t) do return false
 	if t.kind != .Set do return held_as_interface(t) && !implements_here(t, target) && !could_be_both(t, target)
 	held := false
-	for m in t.members {
+	for m in type_members(t) {
 		if implements_here(m, target) || could_be_both(m, target) do return false
 		held = held || held_as_interface(canon(m))
 	}
@@ -4039,6 +6215,7 @@ settled_arm :: proc(v: Match_Expr) -> ^Expr {
 	skipped := false
 	for arm in v.arms {
 		if arm.guard == nil && asks_for_no_type(arm.pattern, t) {
+			if lab_enabled && !g.no_text do g.fc.lab_misses[arm.pattern] = true
 			skipped = true
 			continue
 		}
@@ -4051,8 +6228,21 @@ settled_arm :: proc(v: Match_Expr) -> ^Expr {
 // C that has `name` hold what the value of the interface `held` at `place` holds, as a value of `iface`, if its type says that too: the same object,
 // retained, with its table for `iface`. `name` stays empty if it doesn't. See `held_as`.
 @(private = "file")
-bind_held_as :: proc(name, place: string, held, iface: ^Type) -> string {
-	return tprintf("{{ void *const *as = %s(%s.vt); if (as) {{ %s.self = %s.self; %s.vt = as; %s }} }}", held_as(held, iface), place, name, place, name, retain_of(ctype(iface), name))
+bind_held_as :: proc(name, place: string, iface: ^Type, through: string) -> string {
+	return tprintf("{{ void *const *as = %s(%s.vt); if (as) {{ %s.self = %s.self; %s.vt = as; %s }} }}", through, place, name, place, name, retain_of(ctype(iface), name))
+}
+
+// Use the ordinary binding code without discovering another table or
+// converter. Only inspect a member while its tag is active.
+lab_interface_case :: proc(out: ^strings.Builder, from, to: ^Type, part: Lab_Interface_Case) {
+	t, place := from, "v"
+	if part.member >= 0 {
+		t = lab_result_members(from)[part.member]
+		place = tprintf("v.as.sl_m%d", part.member)
+		sbprintf(out, "if (v.tag == %d) ", part.member)
+	}
+	bind := part.lookup ? bind_held_as("r", place, to, part.name) : bind_as_interface("r", place, t, to, part.name)
+	sbprintf(out, "{{ %s }} ", bind)
 }
 
 @(private = "file")
@@ -4071,7 +6261,6 @@ convert :: proc(value: string, from, to: ^Type) -> string {
 	return new_temp(ctype(to), tprintf("%s(%s)", f, value))
 }
 
-@(private = "file")
 sorted_methods :: proc(info: ^Named_Info) -> []string {
 	names := make([dynamic]string)
 	for name in info.methods do append(&names, name)
@@ -4106,19 +6295,26 @@ vtable :: proc(concrete, iface: ^Type) -> string {
 	}
 	for method_name in names do if method_name not_in thunks do thunks[method_name] = method_thunk(concrete, iface, method_name)
 	b := strings.builder_make()
+	start := strings.builder_len(g.funcs)
+	items := make([]Lab_Const, len(names))
 	sbprintf(&b, "static void *const %s[%d] = {{", name, max(len(names), 1))
 	for method_name, i in names {
+		if thunks[method_name] != "0" do items[i] = lab_const_name(thunks[method_name])
 		if i > 0 do strings.write_string(&b, ", ")
 		strings.write_string(&b, thunks[method_name])
 	}
 	if len(names) == 0 do strings.write_string(&b, "0")
 	strings.write_string(&b, "};\n\n")
 	strings.write_string(&g.funcs, strings.to_string(b))
+	if lab_con_wanted(&g) && !g.lab_in_bridges {
+		lab_con_cut(start, name, nil)
+		g.cuts[len(g.cuts)-1].only_function = "" // it's data, and stays
+		lab_const_note(&g, {name = name, kind = .Table, items = items})
+	}
 	return name
 }
 
 // Whether `debug` shows a value of `t` by what it holds: a value of an interface that can be one.
-@(private = "file")
 shows_what_it_holds :: proc(t: ^Type) -> bool {
 	return t.kind == .Named && t.info.kind == .Interface && !is_bound_only(t.info)
 }
@@ -4187,13 +6383,38 @@ method_thunk :: proc(concrete, iface: ^Type, method_name: string, given: []^Type
 	// And what it takes beyond those, each with its default, which the checker made sure is written out.
 	for i in len(param_types) ..< len(own.params) do sbprintf(&b, ", %s", default_c(own.decl.args[i].default, inst.params[i + (own.has_self ? 1 : 0)]))
 	strings.write_string(&b, ");\n")
-	if f := conversion(inst.ret, ret); f != "" {
+	f := conversion(inst.ret, ret)
+	if f != "" {
 		sbprintf(&b, "  return %s(out);\n}}\n\n", f)
 	} else {
 		strings.write_string(&b, "  return out;\n}\n\n")
 	}
+	start := strings.builder_len(g.funcs)
 	strings.write_string(&g.funcs, strings.to_string(b))
+	skip := own.has_self ? 1 : 0
+	if !g.no_text && len(own.params) >= len(param_types) && len(inst.params) == len(own.params) + skip && same_cts(param_types, inst.params[skip:][:len(param_types)]) {
+		rest := make([dynamic]Lab_Default, context.temp_allocator)
+		for i in len(param_types) ..< len(own.params) {
+			t := inst.params[i + skip]
+			append(&rest, Lab_Default{ctype(t), lab_const_leaf(default_c(own.decl.args[i].default, t))})
+		}
+		lab_con_cut(start, name, lab_con_thunk(&g, name, inst.name, self_ct, ctypes_of(param_types), ctype(inst.ret), ret_ct, f, rest[:]))
+	}
 	return name
+}
+
+@(private = "file")
+ctypes_of :: proc(types: []^Type) -> []^C_Type {
+	out := make([]^C_Type, len(types), context.temp_allocator)
+	for t, i in types do out[i] = ctype(t)
+	return out
+}
+
+@(private = "file")
+same_cts :: proc(a, b: []^Type) -> bool {
+	if len(a) != len(b) do return false
+	for t, i in a do if ctype(t) != ctype(b[i]) do return false
+	return true
 }
 
 // A table's place for `__marshal` or `__writeJsonSpelled`, which an interface that says `: Marshal` has: the writer of the type that's held,
@@ -4224,7 +6445,13 @@ wire_thunk :: proc(concrete, iface: ^Type, method_name: string) -> string {
 	sbprintf(&b, "  %s%s(%s", ret_ct.name == "void" ? "" : "return ", inst.name, self)
 	for _, i in declared.params do sbprintf(&b, ", sl_a%d", i)
 	strings.write_string(&b, ");\n}\n\n")
+	start := strings.builder_len(g.funcs)
 	strings.write_string(&g.funcs, strings.to_string(b))
+	param_types := make([]^Type, len(declared.params), context.temp_allocator)
+	for p, i in declared.params do param_types[i] = canon_in(p.type, iface.info.params, iface.args)
+	if !g.no_text && ret_ct.name != "void" && len(inst.params) == len(param_types)+1 && same_cts(param_types, inst.params[1:]) {
+		lab_con_cut(start, name, lab_con_thunk(&g, name, inst.name, self_ct, ctypes_of(param_types), ctype(inst.ret), ret_ct, ""))
+	}
 	return name
 }
 
@@ -4253,6 +6480,9 @@ Dispatch :: struct {
 	params:   []^Type,
 	ret:      ^Type,
 	cases:    [dynamic]string,
+	calls:    [dynamic]Lab_Con_Case, // the same, where each is only a call
+	asked: [dynamic][2]string, // the tables it goes between, where it `asks`
+	held: [dynamic]Lab_Con_Held, // and what each table of one that shows them holds
 	covered:  int, // how many of the interface's tables have a case
 	written:  bool,
 	at:       ^Expr, // the call that asked for it first, and where, for what's made for it that grows
@@ -4348,7 +6578,6 @@ name_case :: proc(table: Table_Made) -> string {
 // program's tables know which types it can be, so it's a `dispatch` with a case for each, as `held_name` is, and a program that never shows
 // one has none, and its tables are as they'd be without it. Each case is given whether the value is `debug`'s own, which shows a string
 // unquoted.
-@(private = "file")
 held_show :: proc(iface: ^Type, with_limits: bool) -> string {
 	key := tprintf("%s %s", with_limits ? "cut" : "show", type_key(iface))
 	d, made := g.dispatch_of[key]
@@ -4388,7 +6617,7 @@ value_named :: proc(b: ^strings.Builder, t: ^Type, value, indent: string) {
 	t := canon(t)
 	if t.kind == .Set {
 		sbprintf(b, "%sswitch (%s.tag) {{\n", indent, value)
-		for m, i in t.members {
+		for m, i in type_members(t) {
 			sbprintf(b, "%scase %d:\n", indent, i)
 			value_named(b, m, tprintf("%s.as.sl_m%d", value, i), tprintf("%s  ", indent))
 			sbprintf(b, "%s  break;\n", indent)
@@ -4397,6 +6626,9 @@ value_named :: proc(b: ^strings.Builder, t: ^Type, value, indent: string) {
 		return
 	}
 	if (t.kind == .Named || t.kind == .Variant) && t.info != option_info && (is_by_value_union(t.info) || t.info.kind == .Union) {
+		// A set member's type is absent from the builtin's C body.
+		// Following its pointer to the tag needs more than a forward.
+		if !is_by_value_union(t.info) do reach_type(t)
 		whole := named_type(t.info, t.args)
 		access := is_by_value_union(t.info) ? "." : "->"
 		sbprintf(b, "%sswitch (%s%stag) {{\n", indent, value, access)
@@ -4462,19 +6694,23 @@ cover_dispatches :: proc() -> bool {
 			if d.asks != nil {
 				if !implements_here(table.concrete, d.asks) do continue
 				if c.started_lets > 0 do needs(table.name)
-				append(&d.cases, aprintf("  if (vt == %s) return %s;\n", table.name, vtable(table.concrete, d.asks)))
+				other := vtable(table.concrete, d.asks)
+				append(&d.cases, aprintf("  if (vt == %s) return %s;\n", table.name, other))
+				append(&d.asked, [2]string{table.name, strings.clone(other)})
 				added = true
 				continue
 			}
 			if d.names {
 				if c.started_lets > 0 do needs(table.name)
 				append(&d.cases, name_case(table))
+				append(&d.held, Lab_Con_Held{table.name, table.concrete})
 				added = true
 				continue
 			}
 			if d.shows != .None {
 				if c.started_lets > 0 do needs(table.name)
 				append(&d.cases, show_case(table, d.shows == .Cut))
+				append(&d.held, Lab_Con_Held{table.name, table.concrete})
 				added = true
 				continue
 			}
@@ -4484,6 +6720,7 @@ cover_dispatches :: proc() -> bool {
 			args := strings.builder_make(context.temp_allocator)
 			for _, j in d.params do sbprintf(&args, ", sl_a%d", j)
 			append(&d.cases, aprintf("  if (vt == %s) return %s(self%s);\n", table.name, thunk, strings.to_string(args)))
+			append(&d.calls, Lab_Con_Case{table.name, thunk})
 			added = true
 		}
 		g.node = saved_node
@@ -4514,9 +6751,14 @@ write_dispatches :: proc() {
 			}
 			// A value that's none of these types isn't the other interface: no case is no type, and not a call that can't happen.
 			sbprintf(&g.protos, "%s;\n", dispatch_signature(d))
+			start := strings.builder_len(g.funcs)
 			sbprintf(&g.funcs, "%s {{\n", dispatch_signature(d))
 			for line in d.cases do strings.write_string(&g.funcs, line)
 			strings.write_string(&g.funcs, "  (void)vt;\n  return 0;\n}\n\n")
+			if made := lab_con_held_as(&g, d.name, d.asked[:]); made != nil {
+				lab_con_cut(start, d.name, made)
+				continue
+			}
 			append(&g.cuts, Cut{reached = {g.reached_from, len(g.reached)}, end = strings.builder_len(g.funcs), name = d.name})
 			continue
 		}
@@ -4524,13 +6766,36 @@ write_dispatches :: proc() {
 		// What `show_case` reads out of each box.
 		if d.shows != .None do for table in g.tables_of[type_key(d.iface)][:d.covered] do reach_type(table.concrete)
 		if len(d.cases) == 0 {
-			sbprintf(&g.funcs, "static void %s_made(void) {{\n#ifdef __OPTIMIZE__\n  __builtin_unreachable();\n#else\n  sl_panic(\"\", %s);\n#endif\n}}\n\n", d.name, c_string(tprintf("nothing is a `%s` value, so `%s` can't be called on one", type_name(d.iface), d.method)))
+			start := strings.builder_len(g.funcs)
+			why := tprintf("nothing is a `%s` value, so `%s` can't be called on one", type_name(d.iface), d.method)
+			sbprintf(&g.funcs, "static void %s_made(void) {{\n#ifdef __OPTIMIZE__\n  __builtin_unreachable();\n#else\n  sl_panic(\"\", %s);\n#endif\n}}\n\n", d.name, c_string(why))
+			made := aprintf("%s_made", d.name)
+			if memory := lab_con_unmade(&g, made, why); memory != nil do lab_con_cut(start, made, memory)
 		} else {
+			start := strings.builder_len(g.funcs)
 			sbprintf(&g.funcs, "static void %s_made(void) {{}}\n\n", d.name)
+			made := aprintf("%s_made", d.name)
+			lab_con_cut(start, made, lab_con_nothing(&g, made))
 		}
+		start := strings.builder_len(g.funcs)
 		sbprintf(&g.funcs, "%s {{\n", dispatch_signature(d))
 		for line in d.cases do strings.write_string(&g.funcs, line)
 		strings.write_string(&g.funcs, d.shows != .None ? "  (void)self; (void)vt; (void)top;\n  abort();\n}\n\n" : "  (void)self; (void)vt;\n  abort();\n}\n\n")
+		if d.names {
+			if made := lab_con_held_name(&g, d.name, d.held[:]); made != nil {
+				lab_con_cut(start, d.name, made)
+				continue
+			}
+		} else if d.shows == .None && len(d.calls) == len(d.cases) && lab_con_wanted(&g) {
+			lab_con_cut(start, d.name, lab_con_dispatch(&g, d.name, d.calls[:], ctypes_of(d.params), ctype(d.ret)))
+			if n := len(g.cuts); n > 0 && g.cuts[n-1].end == strings.builder_len(g.funcs) do continue
+		}
+		if d.shows != .None && len(d.held) == len(d.cases) {
+			if made := lab_con_held_show(&g, d.name, d.held[:], d.shows == .Cut); made != nil {
+				lab_con_cut(start, d.name, made)
+				if n := len(g.cuts); n > 0 && g.cuts[n-1].end == strings.builder_len(g.funcs) do continue
+			}
+		}
 		append(&g.cuts, Cut{reached = {g.reached_from, len(g.reached)}, end = strings.builder_len(g.funcs), name = d.name})
 	}
 }
@@ -4555,7 +6820,6 @@ Instance_Key :: struct {
 	ids: [4]u32,
 }
 
-@(private = "file")
 instance :: proc(f: ^Fn_Info, from, to: []^Type) -> ^Instance {
 	inst := instance_called(f, from, to)
 	inst.given = max(u64) // a function's value, an interface's table or anything else can pass it whatever it likes
@@ -4565,11 +6829,12 @@ instance :: proc(f: ^Fn_Info, from, to: []^Type) -> ^Instance {
 // An instance for a call written out, which says itself which parameters it gives. A method a type takes from its interface's default is the
 // default's body, made for the type (`taken_instance`).
 @(private = "file")
-instance_called :: proc(f: ^Fn_Info, from, to: []^Type) -> ^Instance {
+instance_called :: proc(f: ^Fn_Info, from, to: []^Type, may_mix := true) -> ^Instance {
 	f, from, to := f, from, to
-	if f.taken != nil do f, from, to = taken_instance(f, from, to)
+	taken := f.taken != nil
+	if taken do f, from, to = taken_instance(f, from, to)
 	ready_body(f)
-	note_called_ways(f, to)
+	if may_mix || taken do note_called_ways(f, to)
 	inst := find_instance(f, from, to)
 	if c.started_lets > 0 do needs(inst.name, f)
 	return inst
@@ -4719,14 +6984,14 @@ asks_expr :: proc(w: ^Asks_Walk, e: ^Expr, asking: bool) {
 	case List_Lit:
 		for item in v.items do asks_expr(w, item, asking)
 	case Field_Expr:
-		asks_expr(w, v.base, asking || v.optional)
+		asks_expr(w, v.base, asking || field_optional(v))
 	case Call:
 		if res, is_call := e.res.(Res_Call); is_call && res.f != nil {
 			for slot, j in res.slots do if at := walked_param(w, slot); at >= 0 do append(&w.handed, Handed_On{at, res.f, j})
 		}
 		asks_expr(w, v.callee, asking)
 		for arg in v.args do asks_expr(w, arg.value, asking)
-		asks_expr(w, v.trailing, asking)
+		asks_expr(w, call_trailing(v), asking)
 	case Record_Lit:
 		for field in v.fields do asks_expr(w, field.value, asking)
 	case With_Expr:
@@ -4745,7 +7010,7 @@ asks_expr :: proc(w: ^Asks_Walk, e: ^Expr, asking: bool) {
 	case If_Expr:
 		if at := walked_param(w, v.cond); at >= 0 && v.let_name != "" do w.folds |= 1 << uint(at)
 		asks_expr(w, v.cond, true)
-		for clause in v.clauses do asks_expr(w, clause.value, true)
+		for clause in if_clauses(v) do asks_expr(w, clause.value, true)
 		asks_block(w, v.then)
 		asks_expr(w, v.otherwise, asking)
 	case Match_Expr:
@@ -4814,9 +7079,11 @@ unasked_object :: proc(ct: ^C_Type, is_text: bool) -> string {
 	struct_name := strings.trim_suffix(ct.name, " *")
 	if is_text {
 		sbprintf(&g.protos, "static const SlString unasked_%d = SL_LITERAL(\"\");\n", id)
+		lab_const_note(&g, {name = aprintf("unasked_%d", id), kind = .No_Text})
 	} else {
 		// Its items are itself, as an address no list's items are at, and there's none to read.
 		sbprintf(&g.protos, "static const %s unasked_%d = {{%s, .items = (void *)&unasked_%d}};\n", struct_name, id, IMMORTAL_HEADER, id)
+		lab_const_note(&g, {name = aprintf("unasked_%d", id), kind = .No_Items, ct = ct})
 	}
 	name := aprintf("((%s)&unasked_%d)", ct.name, id)
 	g.unasked_objects[strings.clone(key)] = name
@@ -4949,7 +7216,7 @@ type_size :: proc(t: ^Type) -> int {
 		seen^ += 1
 		for arg in x.args do count(arg, seen)
 		for param in x.params do count(param, seen)
-		for member in x.members do count(member, seen)
+		for member in type_members(x) do count(member, seen)
 		if x.ret != nil do count(x.ret, seen)
 	}
 	seen := 0
@@ -5032,33 +7299,39 @@ find_instance :: proc(f: ^Fn_Info, from, to: []^Type) -> ^Instance {
 		made := specialized(f, concrete_all(to), g.at)
 		return find_instance(made, made_from(made), to)
 	}
-	concrete := make([]^Type, len(to))
+	if len(to) == 0 {
+		if existing, ok := g.plain_instances[f]; ok do return existing
+	}
 	quick := Instance_Key{f = f}
-	remembered := len(to) <= len(quick.ids)
+	buf: [len(quick.ids)]^Type
+	remembered := len(to) <= len(buf)
+	concrete := remembered ? buf[:len(to)] : make([]^Type, len(to))
 	for t, i in to {
 		concrete[i] = canon(t)
 		if !is_interned(concrete[i]) do remembered = false
 		else if remembered do quick.ids[i] = concrete[i].canon_id
 	}
-	if remembered {
+	if remembered && len(to) != 0 {
 		if existing, ok := g.instance_of[quick]; ok do return existing
 	}
 	// In C a variant is its union, so one instance does for both, unless the function can tell them apart: see `variant_part`.
 	parts := make([]string, len(concrete), context.temp_allocator)
 	of := f.specialization != nil ? f.specialization.template : f
 	for t, i in concrete do if t.kind == .Variant || (t.kind == .Named && len(t.args) > 0) do parts[i] = variant_part(of, t)
-	// With no type arguments `quick` is the whole key. Only a build needs the second entry for fixture hashes and `test --since`.
+	// With no type arguments `quick` is the whole key. Keep specializations
+	// in the second table too so `since_was_made` can find their templates.
 	key := ""
-	if !g.no_text || len(concrete) > 0 {
+	if len(concrete) > 0 || f.specialization != nil {
 		b := strings.builder_make(context.temp_allocator)
-		sbprintf(&b, "%p", f)
+		sbprintf(&b, "%d", uint(uintptr(f)))
 		for t, i in concrete do sbprintf(&b, ",%s%s", type_key(t), parts[i])
 		// Every function type is `fn` in a type's key, as each is a closure in C, but an instance can say which, as `nameOf` writes it out. Its
 		// C name says it only for the second of two that were one, which `content_id` tells apart, so a program that has none has the C it had.
 		for t in concrete do if has_a_fn_type(t) do sbprintf(&b, ";%s", described_name(t))
 		key = strings.to_string(b)
 		if existing, ok := g.instances[key]; ok {
-			if remembered do g.instance_of[quick] = existing
+			if len(to) == 0 do g.plain_instances[f] = existing
+			else if remembered do g.instance_of[quick] = existing
 			return existing
 		}
 	}
@@ -5074,6 +7347,7 @@ find_instance :: proc(f: ^Fn_Info, from, to: []^Type) -> ^Instance {
 		report_grown_call(file, pos, end, f.name, grew)
 	}
 	inst := new(Instance)
+	if len(to) <= len(buf) do concrete = slice.clone(concrete)
 	inst.f, inst.from, inst.to = f, from, concrete
 	inst.asked_in, inst.asked_by = g.file, g.emitting
 	if g.at != nil do inst.asked_at, inst.asked_end = g.at.pos, g.at.end
@@ -5089,25 +7363,27 @@ find_instance :: proc(f: ^Fn_Info, from, to: []^Type) -> ^Instance {
 		strings.write_string(&identity, given_apart(f, concrete))
 		inst.name = aprintf("fn_%d_%s", content_id("fn", strings.to_string(identity)), c_field(f.name)) // two generated in one place, such as an engine's queries, go in order
 	}
-	params := make([dynamic]^Type, 0, len(f.params) + (f.has_self ? 1 : 0))
+	offset := f.has_self ? 1 : 0
+	inst.params = make([]^Type, len(f.params) + offset)
 	if f.has_self {
 		if f.default_self != nil {
-			append(&params, canon_in(f.default_self, from, concrete)) // a default's, which is the type that took it
+			inst.params[0] = canon_in(f.default_self, from, concrete) // a default's, which is the type that took it
 		} else if f.owner.kind == .Prim {
-			append(&params, f.owner.self_type)
+			inst.params[0] = f.owner.self_type
 		} else {
 			self := new(Type)
 			self.kind, self.info = .Named, f.owner
 			self.args = make([]^Type, len(own_params(f)))
 			for p, i in own_params(f) do self.args[i] = canon_in(p, from, concrete)
-			append(&params, self)
+			inst.params[0] = self
 		}
 	}
-	for p in f.params do append(&params, canon_in(p.type, from, concrete))
-	inst.params = params[:]
+	for p, i in f.params do inst.params[i+offset] = canon_in(p.type, from, concrete)
 	inst.ret = canon_in(f.ret != nil ? f.ret : t_void, from, concrete)
 	if key != "" do g.instances[strings.clone(key)] = inst
-	if remembered do g.instance_of[quick] = inst
+	if g.lab_saving != nil do g.lab_saving.instances[inst.name] = inst
+	if len(to) == 0 do g.plain_instances[f] = inst
+	else if remembered do g.instance_of[quick] = inst
 	if grew == nil do append(&g.work, inst)
 	if g.no_text {
 		// Start borrow inference in the same order as a build, including through recursive calls.
@@ -5118,14 +7394,20 @@ find_instance :: proc(f: ^Fn_Info, from, to: []^Type) -> ^Instance {
 		return inst
 	}
 	for _, i in inst.params {
-		if param_borrowed(f, i) do inst.lent_name = strings.concatenate({inst.name, "_lent"})
+		if param_borrowed(f, i) {
+			inst.lent_name = strings.concatenate({inst.name, "_lent"})
+			break
+		}
 	}
 	// A call written out says where it is and calls this one. What calls through a pointer or a table, or what the language calls by itself,
 	// calls the other, which says the function's own declaration: see `emit_owned_entry`.
 	if about_caller(f) && inst.lent_name == "" do inst.lent_name = strings.concatenate({inst.name, "_lent"})
 
-	sbprintf(&g.protos, "%s;\n", instance_signature(inst, inst.name))
-	if inst.lent_name != "" do sbprintf(&g.protos, "%s;\n", instance_signature(inst, inst.lent_name))
+	declare_instance(inst)
+	if g.lab_split_size > 0 && lab_defer_entry(inst) {
+		inst.lab_entry = new(Lab_Entry)
+		inst.lab_entry.signature_bytes = len(instance_prototype(inst))
+	}
 	return inst
 }
 
@@ -5167,7 +7449,7 @@ has_a_fn_type :: proc(t: ^Type) -> bool {
 	if t == nil do return false
 	if t.kind == .Fn do return true
 	for a in t.args do if has_a_fn_type(a) do return true
-	for m in t.members do if has_a_fn_type(m) do return true
+	for m in type_members(t) do if has_a_fn_type(m) do return true
 	return false
 }
 
@@ -5331,16 +7613,45 @@ specialized :: proc(f: ^Fn_Info, types: []^Type, at: ^Expr) -> ^Fn_Info {
 }
 
 @(private = "file")
-instance_signature :: proc(inst: ^Instance, name: string) -> string {
-	sig := strings.builder_make(context.temp_allocator)
-	sbprintf(&sig, "static %s %s(", ctype(inst.ret).name, name)
-	for t, i in inst.params {
-		if i > 0 do strings.write_string(&sig, ", ")
-		sbprintf(&sig, "%s sl_a%d", declared_ctype(t), i)
+declare_instance :: proc(inst: ^Instance) {
+	// Request the layouts first: their helpers can write prototypes too.
+	ret := ctype(inst.ret).name
+	local: [16]string
+	n := len(inst.params)
+	params := n <= len(local) ? local[:n] : make([]string, n, context.temp_allocator)
+	for t, i in inst.params do params[i] = declared_ctype(t)
+	write :: proc(ret, name: string, params: []string) {
+		sbprintf(&g.protos, "static %s %s(", ret, name)
+		for t, i in params {
+			if i > 0 do strings.write_string(&g.protos, ", ")
+			sbprintf(&g.protos, "%s sl_a%d", t, i)
+		}
+		if len(params) == 0 do strings.write_string(&g.protos, "void")
+		strings.write_string(&g.protos, ");\n")
 	}
-	if len(inst.params) == 0 do strings.write_string(&sig, "void")
-	strings.write_string(&sig, ")")
-	return strings.to_string(sig)
+	inst.prototype[0] = strings.builder_len(g.protos)
+	write(ret, inst.name, params)
+	inst.prototype[1] = strings.builder_len(g.protos) - len(";\n")
+	if inst.lent_name != "" do write(ret, inst.lent_name, params)
+}
+
+// Fetch just before copying into the definition: discovery can grow g.protos.
+@(private = "file")
+instance_prototype :: proc(inst: ^Instance, owned := false) -> string {
+	from, end := inst.prototype[0], inst.prototype[1]
+	if !owned && inst.lent_name != "" {
+		size := end - from + len(inst.lent_name) - len(inst.name)
+		from = end + len(";\n")
+		end = from + size
+	}
+	return strings.to_string(g.protos)[from:end]
+}
+
+@(private = "file")
+fixture_signature :: proc(inst: ^Instance) -> string {
+	sig := instance_prototype(inst, owned = true)
+	at := strings.index_byte(sig, '(')
+	return tprintf("%s_setup%s", sig[:at], sig[at:])
 }
 
 @(private = "file")
@@ -5359,15 +7670,49 @@ emit_fixture_entry :: proc(inst: ^Instance) {
 	name := inst.name
 	ct := ctype(inst.ret)
 	zero := ct.zero == "{0}" ? zero_literal(ct) : ct.zero
-	sbprintf(&g.protos, "%s;\nstatic %s %s_value;\nstatic SlFixture %s_state;\n", instance_signature(inst, aprintf("%s_setup", name)), ct.name, name, name)
+	sbprintf(&g.protos, "%s;\nstatic %s %s_value;\nstatic SlFixture %s_state;\n", fixture_signature(inst), ct.name, name, name)
 	sbprintf(&g.funcs, "static void %s_drop(void) {{ %s }}\n\n", name, release_of(ct, aprintf("%s_value", name)))
 	sbprintf(&g.funcs, "static SlUnit %s_task(SlClosure *self) {{\n  %s result = %s_setup();\n  if (sl_fixture_returned(&%s_state)) {{ %s_value = result; sl_fixture_ready(&%s_state, true); }}\n  return 0;\n}}\n\n", name, ct.name, name, name, name, name)
 	sbprintf(&g.funcs, "static SlClosure %s_closure = {{{{{{1, SL_IMMORTAL}}, NULL}, (void *)%s_task}};\n\n", name, name)
-	sbprintf(&g.funcs, "%s {{\n  SlFixture *f = &%s_state;\n  if (!f->started) sl_fixture_start(f, %s, &%s_closure, %s_drop);\n  sl_fixture_wait(f);\n  %s value = %s;\n  if (!f->has_value) return value;\n  value = %s_value;\n  %s\n  return value;\n}}\n\n", instance_signature(inst, name), name, c_string(inst.f.name), name, name, ct.name, zero, name, retain_of(ct, "value"))
+	sbprintf(&g.funcs, "%s {{\n  SlFixture *f = &%s_state;\n  if (!f->started) sl_fixture_start(f, %s, &%s_closure, %s_drop);\n  sl_fixture_wait(f);\n  %s value = %s;\n  if (!f->has_value) return value;\n  value = %s_value;\n  %s\n  return value;\n}}\n\n", instance_prototype(inst, owned = true), name, c_string(inst.f.name), name, name, ct.name, zero, name, retain_of(ct, "value"))
+}
+
+@(private = "file")
+lab_owned_memory :: proc(inst: ^Instance) -> ^Lab_Function {
+	if !lab_con_wanted(&g) || about_caller(inst.f) do return nil
+	cts := make([]^C_Type, len(inst.params), context.temp_allocator)
+	for t, i in inst.params do cts[i] = ctype(t)
+	return lab_con_owned(&g, inst, ctype(inst.ret), cts)
 }
 
 // What calls through a pointer or a table expects: everything owned. It releases what the function it calls only borrowed.
 emit_owned_entry :: proc(inst: ^Instance) {
+	if inst.lab_entry != nil && !g.no_text && len(g.lab) != 0 && !about_caller(inst.f) &&
+	   len(inst.params) <= LAB_MAX_PARAMS {
+		// The prototype already requested every layout. For plain borrowed
+		// strings only, split_c can recreate the C entry from that prototype
+		// if a surviving caller takes its address. Keep its exact byte count.
+		ret := ctype(inst.ret).name
+		e := new(Lab_Entry)
+		e.adapt, e.result, e.symbol, e.argc = .Owned, ret, inst.lent_name, u8(len(inst.params))
+		bytes := len(instance_prototype(inst, owned = true)) + len(" {\n   out = ();\n  return out;\n}\n\n") + len(ret) + len(e.symbol)
+		for t, i in inst.params {
+			if i > 0 do bytes += len(", ")
+			width := len("sl_a") + (i < 10 ? 1 : 2)
+			bytes += width
+			if param_borrowed(inst.f, i) && t.prim == .String {
+				e.releases |= 1 << uint(i)
+				bytes += len("  sl_release();\n") + width
+			}
+		}
+		end := strings.builder_len(g.funcs)
+		if end > 0 && (len(g.cuts) == 0 || g.cuts[len(g.cuts)-1].end < end) {
+			append(&g.cuts, Cut{end = end, name = tprintf("before_%s", inst.name)})
+		}
+		append(&g.cuts, Cut{end = end, name = tprintf("owned_%s", inst.name), only_function = inst.name, lab_entry = e, memory = lab_owned_memory(inst)})
+		g.lab_deferred += bytes
+		return
+	}
 	args := strings.builder_make(context.temp_allocator)
 	releases := strings.builder_make(context.temp_allocator)
 	for t, i in inst.params {
@@ -5378,7 +7723,8 @@ emit_owned_entry :: proc(inst: ^Instance) {
 		}
 	}
 	// Asking for a type can write its helpers, which have to stay, so what's written first isn't part of what's cut out here.
-	signature, ret := instance_signature(inst, inst.name), ctype(inst.ret).name
+	ret := ctype(inst.ret).name
+	signature := instance_prototype(inst, owned = true)
 	append(&g.cuts, Cut{reached = {g.reached_from, len(g.reached)}, end = strings.builder_len(g.funcs), name = tprintf("before_%s", inst.name)})
 	// In a build for a debugger this is at the function's first line too, so stepping into a call through a pointer passes through here into it.
 	body := tprintf("  %s out = %s(%s);\n%s  return out;\n", ret, inst.lent_name, strings.to_string(args), strings.to_string(releases))
@@ -5390,7 +7736,106 @@ emit_owned_entry :: proc(inst: ^Instance) {
 	} else {
 		sbprintf(&g.funcs, "%s {{\n%s}}\n\n", signature, body)
 	}
-	append(&g.cuts, Cut{reached = {g.reached_from, len(g.reached)}, end = strings.builder_len(g.funcs), name = tprintf("owned_%s", inst.name), only_function = inst.name})
+	memory := lab_owned_memory(inst)
+	append(&g.cuts, Cut{reached = {g.reached_from, len(g.reached)}, end = strings.builder_len(g.funcs), name = tprintf("owned_%s", inst.name), only_function = inst.name, memory = memory})
+}
+
+// A direct entry has no conversions or ownership adjustments. A split
+// caller needs only its symbol. Count the original bytes for placement.
+Lab_Entry :: struct {
+	signature_bytes: int,
+	symbol, result: string,
+	params: []string,
+	adapt: enum u8 {Direct, Unit, Ref_Option, Owned},
+	argc: u8,
+	releases: u16,
+}
+
+@(private = "file")
+lab_defer_entry :: proc(inst: ^Instance) -> bool {
+	// Don't leave holes in a single-file build. These sections alone must
+	// already guarantee a split, even with an explicit partition size.
+	if (strings.builder_len(g.protos) + strings.builder_len(g.funcs)) / g.lab_split_size < 2 do return false
+	if inst.f.decl.is_fixture do return false
+	scalar :: proc(t: ^Type) -> bool {return t.kind == .Prim && (t.prim == .Int || t.prim == .Bool || t.prim == .String)}
+	if !scalar(inst.ret) do return false
+	for t in inst.params do if !scalar(t) do return false
+	return true
+}
+
+// Count even an unused entry for file and closure placement, as if the
+// splitter had discarded its text. LAB_MAX_PARAMS keeps indices under 100.
+lab_entry_size :: proc(e: ^Lab_Entry) -> (body, total: int) {
+	body = len("  extern  ();\n  return ();\n") + len(e.result) + 2 * len(e.symbol)
+	if len(e.params) == 0 do body += len("void")
+	for kind, i in e.params {
+		if i > 0 do body += 2 * len(", ")
+		body += len(lab_c_type(kind)) + len("sl_a") + (i < 10 ? 1 : 2)
+	}
+	return body, e.signature_bytes + len(" {\n}\n\n") + body
+}
+
+// Calls between lowered functions go directly to lab_<name>. Only the C
+// callers need this wrapper. Anything emitted during discovery (including
+// helpers for parameter types) must remain independent of that decision.
+@(private = "file")
+write_lab_entry :: proc(inst: ^Instance, ctx: ^Fn_Ctx) {
+	start := strings.builder_len(g.funcs)
+	reached := [2]int{g.reached_from, len(g.reached)}
+	if start > 0 && (len(g.cuts) == 0 || g.cuts[len(g.cuts)-1].end < start) {
+		append(&g.cuts, Cut{reached = reached, end = start, name = aprintf("helpers_%s", inst.name)})
+	}
+	name := inst.lent_name != "" ? inst.lent_name : inst.name
+	cut := Cut{reached = reached, name = inst.name, only_function = name, lab_entry = inst.lab_entry}
+	if inst.lab_entry == nil {
+		body: ^Lab_Function
+		#reverse for &fn in g.lab do if strings.has_prefix(fn.name, "lab_") && fn.name[4:] == inst.name {
+			body = &fn
+			break
+		}
+		cut.memory = lab_con_entry(&g, inst, name, body)
+	}
+	if e := inst.lab_entry; e != nil && e.signature_bytes != 0 {
+		body, total := lab_entry_size(e)
+		g.lab_wrappers += body
+		g.lab_deferred += total
+	} else {
+		sig := instance_prototype(inst)
+		write_function(sig, ctx, inst.f.decl.pos)
+		if e != nil do e.signature_bytes = len(sig)
+	}
+	cut.end = strings.builder_len(g.funcs)
+	append(&g.cuts, cut)
+}
+
+@(private = "file")
+borrow_walk :: proc(ctx, scratch: ^Fn_Ctx) {
+	ctx.frames, ctx.names = scratch.frames, scratch.names
+	ctx.lab_calls, ctx.lab_lent, ctx.lab_moves = scratch.lab_calls, scratch.lab_lent, scratch.lab_moves
+	ctx.lab_lambdas, ctx.lab_lambdas_by_type = scratch.lab_lambdas, scratch.lab_lambdas_by_type
+	ctx.lab_kept, ctx.lab_taken = scratch.lab_kept, scratch.lab_taken
+}
+
+// These tables are local to the ordinary walk and its lowering attempt.
+// Only the values, never the map storage, go into the published code.
+@(private = "file")
+recycle_walk :: proc(ctx, scratch: ^Fn_Ctx) {
+	reuse :: proc(m: $M) -> M {
+		// Don't clear a large table for every small body that follows.
+		if cap(m) > 128 do return nil
+		out := m
+		if len(out) != 0 do clear(&out)
+		return out
+	}
+	scratch.frames = ctx.frames
+	scratch.names = reuse(ctx.names)
+	scratch.lab_calls = reuse(ctx.lab_calls)
+	scratch.lab_lent = reuse(ctx.lab_lent)
+	scratch.lab_moves = reuse(ctx.lab_moves)
+	scratch.lab_lambdas = reuse(ctx.lab_lambdas)
+	scratch.lab_lambdas_by_type = reuse(ctx.lab_lambdas_by_type)
+	scratch.lab_kept = reuse(ctx.lab_kept)
+	scratch.lab_taken = reuse(ctx.lab_taken)
 }
 
 @(private = "file")
@@ -5407,26 +7852,40 @@ emit_instance :: proc(inst: ^Instance, scratch: ^Fn_Ctx) {
 	ret_ct := ctype(inst.ret)
 	parked := f.decl.is_fixture && !f.decl.fixture_run // one for each test; one for the whole run is a function that asks
 	if f.decl.is_fixture || f.decl.fixture_host do g.needs_tasks = true
-	sig := g.no_text ? "" : instance_signature(inst, parked ? aprintf("%s_setup", inst.name) : inst.lent_name != "" ? inst.lent_name : inst.name)
-	if is_user_fn(f) do sbprintf(&g.debug_functions, "'%s':'%s%s%s',\n", inst.name, f.owner != nil ? f.owner.name : "", f.owner != nil ? "." : "", f.name)
+	if !g.no_text && is_user_fn(f) do sbprintf(&g.debug_functions, "'%s':'%s%s%s',\n", inst.name, f.owner != nil ? f.owner.name : "", f.owner != nil ? "." : "", f.name)
+	if !g.no_text && g.lab_split_size > 0 do g.lab_written[inst.name] = inst
 	if inst.lent_name != "" do emit_owned_entry(inst)
-	if parked && g.tasks do emit_fixture_entry(inst)
+	if parked && g.tasks && !g.no_text do emit_fixture_entry(inst)
 
 	if f.decl.body == nil {
-		body, ok := builtin_body(inst)
+		choice: Builtin_Choice
+		body, ok := builtin_body(inst, &choice)
 		if !ok {
 			file, pos, end := nearest_users_place()
 			report(file, pos, end, tprintf("the code generator doesn't support `%s` yet", f.name))
 			return
 		}
-		if !g.no_text do sbprintf(&g.funcs, "%s {{\n%s}}\n\n", sig, body)
+		if !g.no_text {
+			start := strings.builder_len(g.funcs)
+			sbprintf(&g.funcs, "%s {{\n%s}}\n\n", instance_prototype(inst), body)
+			if g.lab_split_size > 0 {
+				made := len(g.lab_builtins)
+				if choice.forward != nil do lab_wire_forward(&g, inst, choice.forward, start)
+				else if f.owner == nil do lab_static_builtin(&g, inst, ret_ct, start, body, choice.truth)
+				else do lab_list_builtin(&g, inst, ret_ct, start)
+				if made == len(g.lab_builtins) && choice.forward == nil {
+					if made := lab_con_builtin(&g, inst, tprintf("%s.%s", f.owner != nil ? f.owner.name : "", f.name), ret_ct, choice); made != nil {
+						lab_con_cut(start, made.name, made)
+						g.lab_forwards.targets[inst.name] = {inst, len(g.cuts)-1}
+					}
+				}
+			}
+		}
 		return
 	}
 
 	if !g.no_text || f.check_moves do analyze_fn(f)
 	ctx := Fn_Ctx {
-		frames = scratch.frames,
-		names = scratch.names,
 		from = inst.from,
 		to   = inst.to,
 		ret  = inst.ret,
@@ -5436,15 +7895,37 @@ emit_instance :: proc(inst: ^Instance, scratch: ^Fn_Ctx) {
 		debug = is_user_fn(f),
 		fn_info = f,
 	}
+	borrow_walk(&ctx, scratch)
+	defer recycle_walk(&ctx, scratch)
 	if test_since {
 		ctx.shown = since_shown(f)
 		ctx.since_part = since_made_for_users(f)
 		if ctx.shown != "" do since_headers[inst.name] = since_header_hash(f)
 	}
-	ctx.b = strings.builder_make()
 	saved := g.fc
 	g.fc = &ctx
 	defer g.fc = saved
+	lab_fast := lab_enabled && lab_early && !g.no_text && !g.testing && !g.asked_in_a_build && !debug_lines
+	if lab_fast && len(inst.passed) == 0 {
+		if wrapper, ok := lab_try_direct(inst, ret_ct.name); ok {
+			g.lab_total += 1
+			g.lab_skipped += 1
+			g.lab_wrappers += strings.builder_len(wrapper)
+			ctx.b = wrapper
+			write_lab_entry(inst, &ctx)
+			return
+		}
+	}
+	// write_function copies the body into g.funcs, so the next instance can reuse its space.
+	ctx.b = scratch.b
+	strings.builder_reset(&ctx.b)
+	if lab_fast {
+		if scratch.lab_text == nil do scratch.lab_text = new(Lab_C_Text)
+		ctx.lab_text = scratch.lab_text
+		clear(&ctx.lab_text.lines)
+		clear(&ctx.lab_text.args)
+		ctx.lab_text.bytes = 0
+	}
 	push_frame()
 	if keeps_callers_place(f) {
 		// Kept before anything here can change it, as what it calls sets it and its task can park.
@@ -5474,20 +7955,111 @@ emit_instance :: proc(inst: ^Instance, scratch: ^Fn_Ctx) {
 	}
 	emit_block_stmts(f.decl.body)
 	pop_frame()
-	if !block_diverges_quiet(f.decl.body) {
-		w("return %s;", ret_ct.zero == "{0}" ? zero_literal(ret_ct) : ret_ct.zero)
+	if !block_diverges_quiet(f.decl.body) do write_zero_return(ret_ct)
+	scratch.b = ctx.b
+	// Default lab path and fallback for early discovery.
+	wrapped := false
+	if lab_enabled && !g.no_text {
+		g.lab_total += 1
+		// Measure the original bodies, before replacing any text. Counts
+		// alone overstate coverage when most eligible functions are small.
+		size := len(strings.to_string(ctx.b))
+		if ctx.lab_text != nil do size += ctx.lab_text.bytes
+		g.lab_bytes += size
+		gap: Lab_Gap
+		kept_key := g.lab_keeping != nil ? lab_body_key(&ctx, lab_kept_source(g.lab_keeping, g.file, f.decl.pos, f.decl.end), inst.params, inst.ret, g.reached_from) : 0
+		if g.lab_keeping != nil {
+			if at := f.decl.written_at; at != nil do kept_key = lab_kept_word(lab_kept_text(kept_key, path_at(g.file, at.offset)), u64(at.line))
+			kept_key = lab_kept_word(kept_key, inst.lab_entry != nil ? 1 : 0)
+		}
+		wrapper, lowered, reused := lab_reuse_instance(inst, kept_key)
+		if !reused {
+			if g.lab_saving != nil do lab_save_begin(&g)
+			wrapper, lowered = lab_lower(&g, inst, ret_ct.name, gap = lab_gaps ? &gap : nil)
+			if g.lab_saving != nil do lab_save_end(&g, kept_key, lowered, strings.to_string(wrapper), "", false, {}, 0)
+		}
+		if g.lab_keeping != nil do lab_keep_body(g.lab_keeping, inst.name, kept_key, lowered ? "lowered" : "refused", strings.to_string(wrapper), lab_entry_text(inst.lab_entry))
+		if lowered {
+			g.lab_replaced += size
+			g.lab_wrappers += len(strings.to_string(wrapper))
+			ctx.b = wrapper
+			wrapped = true
+		} else {
+			if ctx.lab_releases do lab_declare_releases()
+			if ctx.lab_end_check do lab_declare_end_checks()
+			lab_finish_text()
+			if lab_gaps do append(&g.lab_fallbacks, lab_fallback(g.file, inst, size, gap))
+		}
 	}
-	write_function(sig, &ctx, f.decl.pos)
-
-	scratch.frames = ctx.frames
-	// Don't clear a single unusually large function's map for every small function that follows.
-	if len(ctx.names) <= 64 {
-		clear(&ctx.names)
-		scratch.names = ctx.names
-	} else {
-		scratch.names = nil
-	}
+	if wrapped do write_lab_entry(inst, &ctx)
+	else if !g.no_text do write_function(parked ? fixture_signature(inst) : instance_prototype(inst), &ctx, f.decl.pos)
 }
+
+// What another build can change that a key doesn't have, as it's the same for every body.
+@(private = "file")
+lab_saving_settings :: proc() -> u64 {
+	return lab_kept_word(u64(g.lab_split_size), (positions_apart ? 1 : 0) | (debug_lines ? 2 : 0) | (lab_early ? 4 : 0) | (merge_closures ? 8 : 0))
+}
+
+@(private = "file")
+lab_reuse_instance :: proc(inst: ^Instance, key: u64) -> (wrapper: strings.Builder, lowered, ok: bool) {
+	if g.lab_saving == nil do return
+	it := lab_reuse(&g, key) or_return
+	if !it.lowered do return {}, false, true
+	fn := &g.lab[it.function]
+	at := 0
+	if inst.lab_entry != nil {
+		// Its callers already go to an entry, which it has to be good enough for, as it was.
+		if lab_forward_entry(&g, inst, fn) do return {}, true, true
+		inst.lab_entry = nil
+		at = 1
+	}
+	for ref_option in it.forward[at:max(at, it.forwards)] do lab_forward_entry(&g, inst, fn, ref_option)
+	wrapper = strings.builder_make(0, len(it.text) + 1)
+	strings.write_string(&wrapper, it.text)
+	return wrapper, true, true
+}
+
+@(private = "file")
+lab_reuse_lambda :: proc(ctx: ^Fn_Ctx, key: u64, prologue: int, pending: ^Lab_Callback_Entry) -> (entry: string, direct, ok: bool) {
+	if g.lab_saving == nil do return
+	it := lab_reuse(&g, key) or_return
+	if !it.lowered do return "", false, true
+	if it.entered == 1 do pending^ = it.callback
+	if it.entered == 2 do append(&g.lab_callbacks, it.callback)
+	if !it.direct {
+		resize(&ctx.b.buf, prologue)
+		strings.write_string(&ctx.b, it.text)
+	}
+	return it.symbol, it.direct, true
+}
+
+// Everything the walk wrote for a body, its own panic positions included, with what it takes and gives.
+@(private = "file")
+lab_body_key :: proc(ctx: ^Fn_Ctx, source: u64, params: []^Type, ret: ^Type, reached_from: int) -> u64 {
+	k := g.lab_keeping
+	strings.builder_reset(&k.notes) // of a body that was lowered without this walk
+	clear(&k.boxes)
+	h := lab_kept_text(lab_kept_text(source, ctx.name), strings.to_string(ctx.b))
+	h = lab_kept_word(h, u64(g.tasks ? 1 : 0) | (ctx.callers_place ? 2 : 0) | (ctx.lab_releases ? 4 : 0) | (ctx.lab_end_check ? 8 : 0))
+	for p in params do h = lab_kept_word(h, lab_kept_deep(k, p))
+	h = lab_kept_word(h, lab_kept_deep(k, ret))
+	h = lab_kept_word(h, lab_kept_calls(k, ctx.lab_calls))
+	h = lab_kept_word(h, lab_kept_reached(k, g.interned[:], g.reached[reached_from:]))
+	if text := ctx.lab_text; text != nil {
+		for line in text.lines {
+			h = lab_kept_word(h, u64(line.at) << 24 | u64(line.kind) << 16 | u64(line.argc))
+			h = lab_kept_text(lab_kept_text(lab_kept_text(h, line.type), line.name), line.value)
+		}
+		for arg in text.args do h = lab_kept_text(h, arg)
+	}
+	wheres: u64
+	for text, name in ctx.wheres do wheres += lab_kept_text(lab_kept_text(1, text), name)
+	return lab_kept_word(h, wheres)
+}
+
+@(private = "file")
+lab_entry_text :: proc(e: ^Lab_Entry) -> string {return e == nil ? "" : tprintf("%v", e^)}
 
 @(private = "file")
 block_diverges_quiet :: proc(b: ^Block) -> bool {
@@ -5513,7 +8085,7 @@ declare_owned :: proc(b: ^Binding, value: string) {
 		if !g.no_text do append(&top_frame().locals, Local{name, boxed})
 		return
 	}
-	w("%s %s = %s;", debug_lines ? declared_ctype(mono(b.type)) : ct.name, name, value)
+	write_init(debug_lines ? declared_ctype(mono(b.type)) : ct.name, name, value)
 	g.fc.names[b] = name
 	note_local(name, b, value)
 	if !g.no_text do append(&top_frame().locals, Local{name, ct})
@@ -5523,7 +8095,7 @@ declare_owned :: proc(b: ^Binding, value: string) {
 @(private = "file")
 declare_lent :: proc(b: ^Binding, value: string) {
 	name := local_name("v")
-	w("%s %s = %s;", declared_ctype(mono(b.type)), name, value)
+	write_init(declared_ctype(mono(b.type)), name, value)
 	g.fc.names[b] = name
 	note_local(name, b, value)
 }
@@ -5533,7 +8105,12 @@ declare_lent :: proc(b: ^Binding, value: string) {
 // same in memory, and the table says which it is. It never changes, so it holds only what was made before it, which keeps it off any cycle not through what it holds.
 @(private = "file")
 held_box :: proc(ct: ^C_Type) -> string {
+	lab_keep_box(g.lab_keeping, ct)
+	was := lab_ask_begin(&g)
+	defer if lab_ask_end(&g, was) do lab_ask_box(&g, ct)
 	if ct.held != "" do return ct.held
+	if g.lab_keeping != nil do g.lab_keeping.making += 1
+	defer if g.lab_keeping != nil do g.lab_keeping.making -= 1
 	name := aprintf("sl_Held%d", ct.id)
 	ct.held = name
 	sbprintf(&g.types, "typedef struct {{ SlObj h; %s v; }} %s;\n", ct.name, name)
@@ -5543,11 +8120,14 @@ held_box :: proc(ct: ^C_Type) -> string {
 	trace := ""
 	if v := visit_of(ct, ct.type, "x->v", `""`); v != "" do trace = tprintf("  %s\n", v)
 	ct.held_drop = define_drop({
+		plain_header = 16,
+		plain_fields = []^C_Type{ct},
 		own = name,
 		struct_name = name,
 		body = tprintf(" %s *x = (%s *)o; %s ", name, name, release_of(ct, "x->v")),
 		share = {struct_name = name, fields = []Share_Field{{ct, "x->v", ""}}},
 		trace = trace,
+		shape = {kind = .Fields, header = 16, slots = []Lab_Mem_Slot{lab_mem_slot_of(ct, ct.type, "v", "")}},
 		label = c_string(cycle_name(ct.type)),
 		layout = tprintf("held, %s", place_of(ct)),
 	})
@@ -5567,11 +8147,14 @@ box_type :: proc(ct: ^C_Type) -> string {
 	sbprintf(&g.types, "typedef struct {{ SlObj h; %s%s v; }} %s;\n", root ? "size_t sl_root; " : "", ct.name, name)
 	if debug_lines do sbprintf(&g.debug_types, "'%s':('box',''),\n", name)
 	g.box_drops[name] = define_drop({
+		plain_header = 16,
+		plain_fields = []^C_Type{ct},
 		own = name,
 		struct_name = name,
 		body = tprintf(" %s%s *x = (%s *)o; %s ", root ? "sl_cycle_forget(o); " : "", name, name, release_of(ct, "x->v")),
 		share = {struct_name = name, refuse = share_refuses("var")},
 		trace = root ? tprintf("  %s\n", visit_of(ct, ct.type, "x->v", `""`)) : "",
+		shape = {kind = .Fields, header = root ? 24 : 16, root = root, slots = []Lab_Mem_Slot{lab_mem_slot_of(ct, ct.type, "v", "")}},
 		label = `""`,
 		root = root,
 		layout = tprintf("box%s, %s", root ? ", root" : "", place_of(ct)),
@@ -5599,19 +8182,27 @@ emit_block_stmts :: proc(b: ^Block) {
 	}
 }
 
+// Only lexical block boundaries and the implicit unit return are free
+// in a callback. Never advance past an unaccounted effect.
+@(private = "file")
+write_boundary :: proc(line: string) {
+	if g.no_text do return
+	strings.write_string(&g.fc.b, line)
+}
+
 @(private = "file")
 emit_block :: proc(b: ^Block) {
-	w("{{")
+	write_boundary("{\n")
 	push_frame()
 	emit_block_stmts(b)
 	pop_frame()
-	w("}}")
+	write_boundary("}\n")
 }
 
 // A block whose last expression is its value, which goes into `result`.
 @(private = "file")
 emit_block_value :: proc(b: ^Block, result: string, type: ^Type) {
-	w("{{")
+	write_boundary("{\n")
 	push_frame()
 	for s, i in b.stmts {
 		if e, is_expr := s.v.(Expr_Stmt); is_expr && i == len(b.stmts) - 1 {
@@ -5627,7 +8218,7 @@ emit_block_value :: proc(b: ^Block, result: string, type: ^Type) {
 		}
 	}
 	pop_frame()
-	w("}}")
+	write_boundary("}\n")
 }
 
 // Evaluates an expression and stores it as `type`, unless it never finishes.
@@ -5656,7 +8247,10 @@ emit_discarded :: proc(e: ^Expr) {
 		emit_block(v.block)
 		return
 	}
+	before := g.fc.lab_discard
+	g.fc.lab_discard = e
 	gen_expr(e)
+	g.fc.lab_discard = before
 }
 
 @(private = "file")
@@ -5715,18 +8309,18 @@ emit_let_pattern :: proc(s: ^Stmt, v: Let_Stmt) {
 	name := local_name("t")
 	w("%s %s = %s;", ct.name, name, value)
 	if v.otherwise != nil {
-		w("if (!(%s)) {{", pattern_test(v.pattern, name, type))
+		w("if (!(%s)) {{", pattern_test(let_pattern(v), name, type))
 		if rel := release_of(ct, name); rel != "" do w("%s", rel)
 		emit_block(v.otherwise)
 		w("}}")
 	}
-	emit_pattern_bindings(v.pattern, name, type)
+	emit_pattern_bindings(let_pattern(v), name, type)
 	if rel := release_of(ct, name); rel != "" do w("%s", rel)
 }
 
 @(private = "file")
 emit_let :: proc(s: ^Stmt, v: Let_Stmt) {
-	if v.pattern != nil {
+	if let_pattern(v) != nil {
 		emit_let_pattern(s, v)
 		return
 	}
@@ -5744,7 +8338,7 @@ emit_let :: proc(s: ^Stmt, v: Let_Stmt) {
 	b := c.bindings[s]
 	// On a parameter the function was made without, which is `None`: only the `else`, as if it were written here, and as it leaves, nothing
 	// after it in this block is written.
-	if v.otherwise != nil && v.err_name == "" && reads_dropped(v.value) {
+	if v.otherwise != nil && let_err_name(v) == "" && reads_dropped(v.value) {
 		emit_block_stmts(v.otherwise)
 		g.fc.cut = true
 		return
@@ -5759,7 +8353,7 @@ emit_let :: proc(s: ^Stmt, v: Let_Stmt) {
 		is_option := value_type.info == option_info
 		w("if (%s%s.tag != 0) {{", unasked_guard(v.value), name)
 		push_frame()
-		if v.err_name != "" {
+		if let_err_name(v) != "" {
 			declare_owned(c.bindings[rawptr(uintptr(s) + 1)], tprintf("%s.as.v_f_Err.sl_p0", name))
 		} else if !is_option {
 			if rel := release_of(ctype(value_type.args[1]), tprintf("%s.as.v_f_Err.sl_p0", name)); rel != "" do w("%s", rel)
@@ -5822,6 +8416,7 @@ emit_assign :: proc(v: Assign_Stmt) {
 	// `total += x` only reads `x`, so a `Decimal` there is let go with the statement's other temporaries.
 	if v.op == .Set || !is_decimal_ct(ct) do take(value)
 	if v.op == .Set {
+		start := strings.builder_len(g.fc.b)
 		if ct.rc {
 			old := local_name("t")
 			w("%s %s = %s;", ct.name, old, place)
@@ -5890,7 +8485,7 @@ same_place :: proc(a, b: ^Expr) -> bool {
 		return is_ident && x.name == y.name && a_local && b_local && res_a.binding == res_b.binding
 	case Field_Expr:
 		y, is_field := b.v.(Field_Expr)
-		return is_field && !x.optional && !y.optional && x.name == y.name && same_place(x.base, y.base)
+		return is_field && !field_optional(x) && !field_optional(y) && x.name == y.name && same_place(x.base, y.base)
 	}
 	return false
 }
@@ -5949,8 +8544,7 @@ emit_return :: proc(s: ^Stmt, v: Return_Stmt) {
 			return
 		}
 		emit_unwind_all()
-		ret_ct := ctype(g.fc.ret)
-		w("return %s;", ret_ct.zero == "{0}" ? zero_literal(ret_ct) : ret_ct.zero)
+		write_zero_return(ctype(g.fc.ret))
 		return
 	}
 	if v.is_skip {
@@ -5966,7 +8560,7 @@ emit_return :: proc(s: ^Stmt, v: Return_Stmt) {
 		if g.fc.in_test {
 			w("return %s;", g.fc.failed != "" ? tprintf("!%s", g.fc.failed) : "true")
 		} else {
-			w("return %s;", ret_ct.zero == "{0}" ? zero_literal(ret_ct) : ret_ct.zero)
+			write_zero_return(ret_ct)
 		}
 		return
 	}
@@ -5974,18 +8568,19 @@ emit_return :: proc(s: ^Stmt, v: Return_Stmt) {
 	take(value)
 	// The value is worked out before the `defer`s run. One that panics, or calls what fails an `assert`, unwinds from there instead of returning, and the value
 	// is released on the way, as nothing else will. Only with tasks, where a panic unwinds at all, and only where there's a `defer` to run.
-	release := release_of(ret_ct, "$returning")
-	deferred := false
-	for f in g.fc.frames do deferred ||= len(f.defers) > 0
-	if g.tasks && deferred && release != "" {
-		kept := local_name("r")
-		w("%s %s = %s;", ret_ct.name, kept, value)
-		value = kept
-		g.fc.returning, _ = strings.replace_all(release, "$returning", kept)
+	if g.tasks && ret_ct.rc && !g.no_text {
+		for f in g.fc.frames {
+			if len(f.defers) == 0 do continue
+			kept := local_name("r")
+			write_init(ret_ct.name, kept, value)
+			value = kept
+			g.fc.returning = release_of(ret_ct, kept)
+			break
+		}
 	}
 	emit_unwind_all()
 	g.fc.returning = ""
-	w("return %s;", value)
+	write_parts("return ", value, ";\n")
 }
 
 // A `break` or a `continue`.
@@ -6010,7 +8605,7 @@ emit_jump :: proc(is_continue: bool) {
 @(private = "file")
 loop_bindings :: proc(s: ^Stmt, out: ^[dynamic]^Binding) {
 	v := s.v.(For_Stmt)
-	if v.index_name != "" && v.index_name != "_" do append(out, c.bindings[rawptr(uintptr(s) + 2)])
+	if for_index_name(v) != "" && for_index_name(v) != "_" do append(out, c.bindings[rawptr(uintptr(s) + 2)])
 	if !strings.has_prefix(v.name, "$item") {
 		if v.name != "_" do append(out, c.bindings[s])
 		return
@@ -6018,7 +8613,7 @@ loop_bindings :: proc(s: ^Stmt, out: ^[dynamic]^Binding) {
 	// The pattern is a `let` at the top of the body: see the parser.
 	let := v.body.stmts[0].v.(Let_Stmt)
 	keys := make([dynamic]rawptr, context.temp_allocator)
-	pattern_binding_keys(let.pattern, &keys)
+	pattern_binding_keys(let_pattern(let), &keys)
 	for key in keys {
 		b, ok := c.bindings[key]
 		if !ok || b.name == "_" || slice.contains(out[:], b) do continue
@@ -6086,7 +8681,11 @@ emit_assert_check :: proc(s: ^Stmt, v: Assert_Stmt, e: ^Expr) {
 	w("SlBuilder %s;", b)
 	w("sl_b_init(&%s);", b)
 	sides_shown := make([dynamic]string, context.temp_allocator)
+	lines: [dynamic]Lab_Assert_Line
 	if is_comparison && e == v.cond {
+		if lab_enabled {
+			append(&lines, Lab_Assert_Line{binary.left, left_type, "  left:  "}, Lab_Assert_Line{binary.right, right_type, "  right: "})
+		}
 		w("sl_b_text(&%s, \"  left:  \");", b)
 		w("%s", show_call(left_type, tprintf("&%s", b), left))
 		w("sl_b_text(&%s, \"\\n  right: \");", b)
@@ -6106,6 +8705,7 @@ emit_assert_check :: proc(s: ^Stmt, v: Assert_Stmt, e: ^Expr) {
 			if lit, is_text := side.v.(String_Lit); is_text && len(lit.parts) == 0 do continue
 			text := strings.join(strings.fields(g.file.text[side.pos.offset:side.end], context.temp_allocator), " ", context.temp_allocator)
 			append(&sides_shown, text)
+			if lab_enabled do append(&lines, Lab_Assert_Line{side, side_types[i], aprintf("  %s = ", text)})
 			w("sl_b_text(&%s, %s);", b, c_string(tprintf("  %s = ", text)))
 			w("%s", show_call(side_types[i], tprintf("&%s", b), side_values[i]))
 			w("sl_b_text(&%s, \"\\n\");", b)
@@ -6118,7 +8718,8 @@ emit_assert_check :: proc(s: ^Stmt, v: Assert_Stmt, e: ^Expr) {
 	if in_loop {
 		for l in g.fc.loops do loop_bindings(l.s, &names)
 	}
-	emit_assert_parts(tprintf("&%s", b), v.cond, is_comparison ? binary.left : nil, is_comparison ? binary.right : nil, names[:], sides_shown[:])
+	emit_assert_parts(tprintf("&%s", b), v.cond, is_comparison ? binary.left : nil, is_comparison ? binary.right : nil, names[:], sides_shown[:], &lines)
+	if lab_enabled do g.fc.lab_asserts[e] = lines[:]
 	for name, i in names {
 		w("sl_b_text(&%s, %s);", b, c_string(tprintf("%s%s = ", i == 0 ? "  case:  " : ", ", name.name)))
 		w("%s", show_call(canon(mono(name.type)), tprintf("&%s", b), g.fc.names[name]))
@@ -6147,7 +8748,7 @@ emit_assert_check :: proc(s: ^Stmt, v: Assert_Stmt, e: ^Expr) {
 // A line for each piece noted so far that's still there, once each, in the order written. Left out: the whole condition (it's false), the
 // sides of a comparison (they have lines of their own), and the loop variables a `case:` line shows.
 @(private = "file")
-emit_assert_parts :: proc(b: string, whole, left, right: ^Expr, loop_names: []^Binding, shown_already: []string = nil) {
+emit_assert_parts :: proc(b: string, whole, left, right: ^Expr, loop_names: []^Binding, shown_already: []string, lines: ^[dynamic]Lab_Assert_Line) {
 	parts := slice.clone(g.fc.parts[:], context.temp_allocator)
 	slice.stable_sort_by(parts, proc(a, b: Assert_Part) -> bool {
 		if a.e.pos.offset != b.e.pos.offset do return a.e.pos.offset < b.e.pos.offset
@@ -6162,6 +8763,7 @@ emit_assert_parts :: proc(b: string, whole, left, right: ^Expr, loop_names: []^B
 		text := strings.join(strings.fields(g.file.text[part.e.pos.offset:part.e.end], context.temp_allocator), " ", context.temp_allocator)
 		if text in shown do continue
 		shown[text] = true
+		if lab_enabled do append(lines, Lab_Assert_Line{part.e, part.type, aprintf("  %s = ", text)})
 		w("sl_b_text(%s, %s);", b, c_string(tprintf("  %s = ", text)))
 		w("%s", show_call(part.type, b, part.value))
 		w("sl_b_text(%s, \"\\n\");", b)
@@ -6346,6 +8948,10 @@ emit_while :: proc(s: ^Stmt, v: While_Stmt) {
 	w("}}")
 }
 
+mutset_changed :: proc() -> string {
+	return c_string("this `MutSet` changed while being looped over: loop over `set.toList()` to change it as you go")
+}
+
 @(private = "file")
 emit_for :: proc(s: ^Stmt, v: For_Stmt) {
 	t := canon(mono(v.iterable.type))
@@ -6406,7 +9012,7 @@ emit_for :: proc(s: ^Stmt, v: For_Stmt) {
 			if source != nil {
 				append(&g.fc.in_range, In_Range{source, b})
 				in_range = 1
-			} else if f, is_field := r.to.v.(Field_Expr); from_literal && is_field && !f.optional && f.name == "length" {
+			} else if f, is_field := r.to.v.(Field_Expr); from_literal && is_field && !field_optional(f) && f.name == "length" {
 				// A `MutList` too, where the body can't change it.
 				list := fixed_list(f.base)
 				if list == nil do list = read_once_list(f.base)
@@ -6459,7 +9065,7 @@ emit_for :: proc(s: ^Stmt, v: For_Stmt) {
 		w("for (int64_t %s = %s->f_from, %s = 0; %s < %s->f_text->len; %s = %s) {{", i, holder, after, i, holder, i, after)
 		g.fc.loop_frame = len(g.fc.frames)
 		push_frame()
-		if v.index_name != "" do declare_owned(c.bindings[rawptr(uintptr(s) + 2)], i)
+		if for_index_name(v) != "" do declare_owned(c.bindings[rawptr(uintptr(s) + 2)], i)
 		if t.info == graphemes_info do g.needs_unicode = true
 		declare_owned(b, tprintf("%s(%s->f_text, %s, &%s)", t.info == chars_info ? "sl_char_at" : "sl_grapheme_at", holder, i, after))
 		emit_block(v.body)
@@ -6478,7 +9084,7 @@ emit_for :: proc(s: ^Stmt, v: For_Stmt) {
 		w("for (int64_t %s = 0; %s < %s; %s++) {{", i, i, length, i)
 		g.fc.loop_frame = len(g.fc.frames)
 		push_frame()
-		if v.index_name != "" do declare_owned(c.bindings[rawptr(uintptr(s) + 2)], i)
+		if for_index_name(v) != "" do declare_owned(c.bindings[rawptr(uintptr(s) + 2)], i)
 		declare_owned(b, tprintf("(int64_t)(unsigned char)%s[%s]", at, i))
 		emit_block(v.body)
 		pop_frame()
@@ -6505,7 +9111,7 @@ emit_for :: proc(s: ^Stmt, v: For_Stmt) {
 			changes := local_name("c")
 			w("int64_t %s = %s->changes;", changes, holder)
 			w("for (int64_t %s = 0, %s = -1;; %s++) {{", slot, i, slot)
-			emit_failed_check(tprintf("%s->changes != %s", holder, changes), tprintf("sl_panic(%s, %s);", where_text(s.pos), c_string("this `MutSet` changed while being looped over: loop over `set.toList()` to change it as you go")))
+			emit_failed_check(tprintf("%s->changes != %s", holder, changes), tprintf("sl_panic(%s, %s);", where_text(s.pos), mutset_changed()))
 			w("if (%s >= %s) break;", slot, used)
 		} else {
 			w("for (int64_t %s = 0, %s = -1; %s < %s; %s++) {{", slot, i, slot, used, slot)
@@ -6526,7 +9132,7 @@ emit_for :: proc(s: ^Stmt, v: For_Stmt) {
 	push_frame()
 	// `i` in `for i, x in xs` is a position of `xs`.
 	in_range := 0
-	if v.index_name != "" {
+	if for_index_name(v) != "" {
 		index := c.bindings[rawptr(uintptr(s) + 2)]
 		declare_owned(index, i)
 		if list := fixed_list(v.iterable); list != nil && fixed && !is_table(t.info) && !index.is_var {
@@ -6559,27 +9165,29 @@ value_as :: proc(e: ^Expr, want: ^Type) -> string {
 @(private = "file")
 is_held_read :: proc(e: ^Expr) -> bool {
 	v, is_field := e.v.(Field_Expr)
-	if !is_field || v.optional || v.base.type == nil do return false
+	if !is_field || field_optional(v) || v.base.type == nil do return false
 	return reads_held(prune(v.base.type), v.name)
 }
 
 // Somewhere to read a value from without owning it, valid for the rest of this statement.
 @(private = "file")
 borrow :: proc(e: ^Expr) -> string {
-	reach(e)
+	// The fallback through gen_expr records its own dependency.
 	#partial switch v in e.v {
 	case Ident:
 		if res, is_local := e.res.(Res_Local); is_local {
+			reach(e)
 			place := local_place(g.fc, res.binding)
 			if g.fc.parts != nil do note_part(e, place, true)
 			return place
 		}
 	case Field_Expr:
-		if !v.optional && !chain_is_optional(e) {
+		if !field_optional(v) && !chain_is_optional(e) {
 			if _, is_static := e.res.(Res_Unit); !is_static {
 				_, is_fn := e.res.(Res_Fn)
 				_, is_const := e.res.(Res_Const)
 				if !is_fn && !is_const {
+					reach(e)
 					place := field_place(borrow(v.base), canon(mono(v.base.type)), v.name, e.pos)
 					if g.fc.parts != nil do note_part(e, place, true)
 					return place
@@ -6624,7 +9232,10 @@ field_place :: proc(base: string, t: ^Type, name: string, pos := Pos{}) -> strin
 	case .Named, .Variant:
 		// Worked out from its ends, as nothing stores it.
 		if t.info.is_prelude && t.info.name == "Range" && name == "length" do return tprintf("SL_RANGE_LENGTH(%s->f_from, %s->f_to, %s->f_inclusive, %s)", base, base, base, where_text(pos))
-		if t.info.kind == .Record do return tprintf("%s->%s", base, c_field(name))
+		if t.info.kind == .Record {
+			place := tprintf("%s->%s", base, c_field(name))
+			return place
+		}
 		if reads_held(t, name) do return base
 		if t.info.is_prelude && (t.info.name == "Bytes" || t.info.name == "MutBytes") && name == "length" do return tprintf("%s->len", base)
 		if t.kind == .Variant {
@@ -6655,9 +9266,9 @@ field_place :: proc(base: string, t: ^Type, name: string, pos := Pos{}) -> strin
 	case .Set:
 		b := strings.builder_make(context.temp_allocator)
 		strings.write_byte(&b, '(')
-		for m, i in t.members {
+		for m, i in type_members(t) {
 			inner := field_place(tprintf("%s.as.sl_m%d", base, i), m, name)
-			if i < len(t.members) - 1 {
+			if i < len(type_members(t)) - 1 {
 				sbprintf(&b, "%s.tag == %d ? %s : ", base, i, inner)
 			} else {
 				strings.write_string(&b, inner)
@@ -6671,8 +9282,10 @@ field_place :: proc(base: string, t: ^Type, name: string, pos := Pos{}) -> strin
 
 @(private = "file")
 new_owned_copy :: proc(ct: ^C_Type, place: string) -> string {
+	start := strings.builder_len(g.fc.b)
 	name := new_temp(ct, place)
-	if r := retain_of(ct, name); r != "" do w("%s", r)
+	if ct.rc && ct.heap do write_parts("sl_retain(", name, ");\n")
+	else if r := retain_of(ct, name); r != "" do w("%s", r)
 	return name
 }
 
@@ -6730,6 +9343,7 @@ gen_expr_value :: proc(e: ^Expr) -> string {
 	case If_Expr:
 		ct := ctype(mono(e.type))
 		result := local_name("t")
+		start := strings.builder_len(g.fc.b)
 		w("%s %s = %s;", ct.name, result, ct.zero)
 		emit_if(e, v, result, mono(e.type))
 		pend(result, ct)
@@ -6810,7 +9424,7 @@ first_byte_read :: proc(body: ^Block, index: ^Binding) -> (^Expr, ^Binding) {
 	if g.fc.debug && positions_apart do return nil, nil
 	if index == nil || index.is_var || index.boxed || len(body.stmts) == 0 do return nil, nil
 	let, bound := body.stmts[0].v.(Let_Stmt)
-	if !bound || let.value == nil || let.otherwise != nil || let.pattern != nil do return nil, nil
+	if !bound || let.value == nil || let.otherwise != nil || let_pattern(let) != nil do return nil, nil
 	if _, call := let.value.v.(Call); !call do return nil, nil
 	res, ok := let.value.res.(Res_Call)
 	if !ok || !immutable_byte_read(res.f) || len(res.slots) != 1 || run_local(res.slots[0]) != index do return nil, nil
@@ -6920,7 +9534,7 @@ leaves_lists_alone :: proc(b: ^Block, lists: ^[dynamic]^Binding) -> bool {
 	for s in b.stmts {
 		#partial switch v in s.v {
 		case Let_Stmt:
-			if v.otherwise != nil || v.pattern != nil || !leaves_lists_alone_expr(v.value, lists) do return false
+			if v.otherwise != nil || let_pattern(v) != nil || !leaves_lists_alone_expr(v.value, lists) do return false
 		case Assign_Stmt:
 			if !leaves_lists_alone_expr(v.target, lists) || !leaves_lists_alone_expr(v.value, lists) do return false
 		case Expr_Stmt:
@@ -6945,13 +9559,13 @@ leaves_lists_alone_expr :: proc(e: ^Expr, lists: ^[dynamic]^Binding) -> bool {
 		_, is_local := e.res.(Res_Local)
 		return is_local
 	case Field_Expr:
-		return !v.optional && leaves_lists_alone_expr(v.base, lists)
+		return !field_optional(v) && leaves_lists_alone_expr(v.base, lists)
 	case Binary:
 		return plain(e.type) && plain(v.left.type) && plain(v.right.type) && leaves_lists_alone_expr(v.left, lists) && leaves_lists_alone_expr(v.right, lists)
 	case Unary:
 		return plain(e.type) && leaves_lists_alone_expr(v.value, lists)
 	case If_Expr:
-		return v.let_name == "" && len(v.clauses) == 0 && leaves_lists_alone_expr(v.cond, lists) && leaves_lists_alone(v.then, lists) && leaves_lists_alone_expr(v.otherwise, lists)
+		return v.let_name == "" && len(if_clauses(v)) == 0 && leaves_lists_alone_expr(v.cond, lists) && leaves_lists_alone(v.then, lists) && leaves_lists_alone_expr(v.otherwise, lists)
 	case Block_Expr:
 		return leaves_lists_alone(v.block, lists)
 	case Call:
@@ -7041,8 +9655,9 @@ decimal_of :: proc(value: string, from: ^Type) -> string {
 @(private = "file")
 int_literal :: proc(text: string, t: ^Type, negative: bool) -> string {
 	if n := held_number(t); n.kind == .Prim && n.prim == .Decimal do return decimal_literal_c(text, negative)
-	digits := strip_underscores(text)
 	ct := ctype(t)
+	if discard_temps() do return "number"
+	digits := strip_underscores(text)
 	n := held_number(t)
 	suffix := "LL"
 	if n.kind == .Prim && n.prim == .U64 do suffix = "ULL"
@@ -7072,7 +9687,9 @@ gen_ident :: proc(e: ^Expr, v: Ident) -> string {
 	switch res in e.res {
 	case Res_Local:
 		if res.binding in g.fc.dropped do return local_place(g.fc, res.binding) // `None`, which has nothing to count
-		ct := ctype(mono(res.binding.type))
+		t := mono(res.binding.type)
+		ct := ctype(t)
+		if discard_temps() do return "local"
 		place := g.fc.names[res.binding]
 		if !ct.rc {
 			// A `var` can change before this value is used, so it's copied. Other locals never change.
@@ -7080,6 +9697,11 @@ gen_ident :: proc(e: ^Expr, v: Ident) -> string {
 			return place
 		}
 		if e.moves {
+			if lab_enabled && !g.no_text {
+				g.fc.lab_moves[e] = true
+				if lab_movable_owner(t) do g.fc.lab_db_moves[e] = true
+			}
+			start := strings.builder_len(g.fc.b)
 			name := new_temp(ct, place)
 			w("%s = %s;", place, zero_literal(ct))
 			if g.fc.parts != nil do append(&g.fc.moved, place)
@@ -7092,7 +9714,7 @@ gen_ident :: proc(e: ^Expr, v: Ident) -> string {
 		if res.binding.at_start != nil do return started_let(res.binding)
 		return constant_value(res.binding)
 	case Res_Fn:
-		return fn_value_closure(res)
+		return fn_value_closure(e, res)
 	case Res_Unit:
 		return gen_unit(e)
 	case Res_Call, Res_Variant_Call, Res_Conversion, Res_Value_Call, Res_Record, Res_Lambda:
@@ -7109,11 +9731,12 @@ constant_value :: proc(b: ^Binding) -> string {
 	if name, ok := g.constants[b]; ok do return name
 	t := canon(b.type)
 	ct := ctype(t)
-	data := constant_data(b.const_value, t)
+	data, made := constant_made(b.const_value, t)
 	name := data
 	if !ct.heap {
 		name = aprintf("const_%d", content_id("const", tprintf("%s = %s", ct.name, data)))
 		sbprintf(&g.protos, "static %s %s = %s;\n", ct.name, name, data)
+		lab_const_note(&g, {name = name, kind = .Value, ct = ct, value = made})
 	}
 	g.constants[b] = name
 	return name
@@ -7144,11 +9767,16 @@ enter_node :: proc(name: string) -> string {
 @(private = "file")
 needs :: proc(name: string, f: ^Fn_Info = nil) {
 	if g.node == "" || g.node == name do return
-	if g.node not_in g.needs do g.needs[g.node] = make([dynamic]string)
+	if s := g.lab_saving; s != nil && s.on && s.depth == 0 do lab_ask_need(&g, name, f == nil)
 	list := &g.needs[g.node]
+	if list == nil {
+		g.needs[g.node] = make([dynamic]string)
+		list = &g.needs[g.node]
+	}
 	if len(list) > 0 && list[len(list) - 1] == name do return
-	append(list, strings.clone(name))
-	if f != nil && name not_in g.node_names && f.library == "" && !f.decl.is_generated && (f.pkg == nil || f.pkg.lib == nil) {
+	// An instance owns its name. Helper names can be temporary.
+	append(list, f != nil ? name : strings.clone(name))
+	if f != nil && f.library == "" && !f.decl.is_generated && (f.pkg == nil || f.pkg.lib == nil) && name not_in g.node_names {
 		g.node_names[name] = f.owner != nil ? aprintf("%s.%s", f.owner.name, f.name) : f.name
 	}
 }
@@ -7165,6 +9793,7 @@ started_let :: proc(b: ^Binding) -> string {
 		append(&g.let_work, b)
 		append(&g.lets_reached, b)
 		sbprintf(&g.protos, "static %s %s;\n", ctype(canon(b.type)).name, name)
+		lab_const_note(&g, {name = name, kind = .Let, ct = ctype(canon(b.type))})
 	}
 	// Its own value read while it's worked out, as `let A = A + 1`, is a circle of one, which `needs` leaves out as a function calling itself.
 	if g.node == name {
@@ -7206,6 +9835,7 @@ emit_let_start :: proc(b: ^Binding) {
 	flush_temps()
 	w("%s = %s;", name, value)
 	pop_frame()
+	if lab_enabled && lab_con_wanted(&g) && !debug_lines && !test_since && emit_let_lowered(b, name, ctx.name, t) do return
 	if forever := share_of(ctype(t), name, &g.protos, &g.funcs); forever != "" {
 		g.needs_shares = true
 		w("sl_immortal_begin();")
@@ -7218,6 +9848,46 @@ emit_let_start :: proc(b: ^Binding) {
 	sbprintf(&g.protos, "%s;\n", signature)
 	write_function(signature, &ctx, d.pos)
 	append(&g.cuts, Cut{reached = {g.reached_from, len(g.reached)}, end = strings.builder_len(g.funcs), name = ctx.name})
+}
+
+// The same with its value made by IR, as a function of no arguments, if that can be. The walk above has asked for what it needs.
+@(private = "file")
+emit_let_lowered :: proc(b: ^Binding, let, name: string, t: ^Type) -> bool {
+	d := b.at_start
+	ret, body, decl, f, inst := new(Stmt), new(Block), new(Fn_Decl), new(Fn_Info), new(Instance)
+	ret^ = {pos = d.value.pos, end = d.value.end, v = Return_Stmt{value = d.value}}
+	body.pos, body.stmts = d.pos, make([]^Stmt, 1)
+	body.stmts[0] = ret
+	decl.name, decl.pos, decl.body = d.name, d.pos, body
+	f.pkg, f.name, f.decl, f.ret = b.pkg, d.name, decl, t
+	inst.f, inst.name, inst.ret = f, aprintf("fn_%s", let), t
+	saved := g.emitting
+	g.emitting = inst
+	defer g.emitting = saved
+	ct := ctype(t)
+	g.fc.ret = t
+	wrapper, lowered := lab_lower(&g, inst, ct.name)
+	g.fc.ret = t_void
+	if !lowered do return false
+	g.lab_startups += 1
+	inst.prototype[0] = strings.builder_len(g.protos)
+	sbprintf(&g.protos, "static %s %s(void);\n", ct.name, inst.name)
+	inst.prototype[1] = strings.builder_len(g.protos) - len(";\n")
+	g.lab_written[inst.name] = inst
+	made := Fn_Ctx{name = inst.name, ret = t, b = wrapper}
+	write_lab_entry(inst, &made)
+
+	forever := share_of(ct, let, &g.protos, &g.funcs)
+	if forever != "" do g.needs_shares = true
+	start := strings.builder_len(g.funcs)
+	sbprintf(&g.protos, "static %s %s(void);\n", ctype(t_void).name, name)
+	sbprintf(&g.funcs, "static %s %s(void) {{\n  %s value = %s();\n", ctype(t_void).name, name, ct.name, inst.name)
+	if g.tasks do strings.write_string(&g.funcs, "  if (sl_unwound()) return 0;\n")
+	sbprintf(&g.funcs, "  %s = value;\n", let)
+	if forever != "" do sbprintf(&g.funcs, "  sl_immortal_begin();\n  %s\n  sl_immortal_end();\n", forever)
+	strings.write_string(&g.funcs, "  return 0;\n}\n\n")
+	lab_con_cut(start, strings.clone(name), lab_con_let(&g, strings.clone(name), let, inst.name, ct, forever != ""))
+	return true
 }
 
 // What `main`, or the tests, start with: each let reached, after those it needs. One that needs itself, through whatever it calls, is an error
@@ -7301,8 +9971,13 @@ start_lets :: proc() -> string {
 	}
 	strings.write_string(&b, "  sl_starting = NULL;\n}\n\n")
 	sbprintf(&g.protos, "static void sl_start_lets(void);\n")
+	start := strings.builder_len(g.funcs)
 	strings.write_string(&g.funcs, strings.to_string(b))
-	append(&g.cuts, Cut{reached = {g.reached_from, len(g.reached)}, end = strings.builder_len(g.funcs), name = "sl_start_lets"})
+	if lab_con_wanted(&g) {
+		lets := make([][2]string, len(order), context.temp_allocator)
+		for let, i in order do lets[i] = {let.name, g.lets[let]}
+		lab_con_cut(start, "sl_start_lets", lab_con_start_lets(&g, lets))
+	} else do append(&g.cuts, Cut{reached = {g.reached_from, len(g.reached)}, end = strings.builder_len(g.funcs), name = "sl_start_lets"})
 	return "  sl_start_lets();\n"
 }
 
@@ -7310,40 +9985,59 @@ start_lets :: proc() -> string {
 // a conversion to be laid out is worked out at start instead, as the checker decides: see `laid_out_as`.
 @(private = "file")
 constant_data :: proc(e: ^Expr, want: ^Type) -> string {
+	text, _ := constant_made(e, want)
+	return text
+}
+
+// The same, and what it is for writing it without C: see backend_lab_constants.odin.
+@(private = "file")
+constant_made :: proc(e: ^Expr, want: ^Type) -> (string, Lab_Const) {
 	t := canon(want)
 	if t.kind == .Variant do t = parent_of(t)
 	ct := ctype(t)
-	object :: proc(ct: ^C_Type, body: string) -> string {
+	object :: proc(ct: ^C_Type, body: string, def: Lab_Const_Def) -> (string, Lab_Const) {
 		identity := tprintf("%s {%s", ct.name, body)
 		if g.sharing_data {
-			if name, ok := g.data_shared[identity]; ok do return name
+			if name, ok := g.data_shared[identity]; ok do return name, lab_const_leaf(name)
 		}
 		id := content_id("const", identity)
 		sbprintf(&g.protos, "static %s const_%d = {{%s%s}};\n", strings.trim_suffix(ct.name, " *"), id, IMMORTAL_HEADER, body)
 		name := aprintf("(&const_%d)", id)
 		if g.sharing_data do g.data_shared[strings.clone(identity)] = name
-		return name
+		def := def
+		def.name, def.ct = name[2:len(name)-1], ct
+		lab_const_note(&g, def)
+		return name, lab_const_leaf(name)
 	}
-	variant_of :: proc(t: ^Type, ct: ^C_Type, index: int, inside: string) -> string {
+	variant_of :: proc(t: ^Type, ct: ^C_Type, index: int, inside: string, parts: []Lab_Const_Part) -> (string, Lab_Const) {
 		name := t.info.variants[index].name
 		body := inside == "" ? tprintf(".tag = %d", index) : tprintf(".tag = %d, .as.%s = {{%s}}", index, c_variant(name), inside)
-		return is_by_value_union(t.info) ? aprintf("{{%s}}", body) : object(ct, tprintf(", %s", body))
+		made := Lab_Const{kind = .Union, index = index, parts = parts}
+		if is_by_value_union(t.info) do return aprintf("{{%s}}", body), made
+		return object(ct, tprintf(", %s", body), {kind = .Variant, value = made})
 	}
 	#partial switch v in e.v {
 	case List_Lit:
 		item := canon(t.args[0])
 		b := strings.builder_make(context.temp_allocator)
-		for value in v.items do sbprintf(&b, "%s, ", constant_data(value, item))
+		items := make([]Lab_Const, len(v.items))
+		for value, i in v.items {
+			text: string
+			text, items[i] = constant_made(value, item)
+			sbprintf(&b, "%s, ", text)
+		}
 		// Never a null pointer, even when empty, because copying it passes this to `memcpy`.
 		identity := tprintf("%s[%d]%s", ctype(item).name, len(v.items), strings.to_string(b))
 		if g.sharing_data {
-			if name, ok := g.data_shared[identity]; ok do return object(ct, tprintf(", .f_length = %d, .cap = %d, .items = %s", len(v.items), len(v.items), name))
+			if name, ok := g.data_shared[identity]; ok do return object(ct, tprintf(", .f_length = %d, .cap = %d, .items = %s", len(v.items), len(v.items), name), {kind = .List, count = len(v.items), value = {name = name}})
 		}
 		id := content_id("items", identity)
 		if g.sharing_data do g.data_shared[strings.clone(identity)] = aprintf("items_%d", id)
 		initial := len(v.items) > 0 ? tprintf(" = {{%s}}", strings.to_string(b)) : ""
 		sbprintf(&g.protos, "static %s items_%d[%d]%s;\n", ctype(item).name, id, max(len(v.items), 1), initial)
-		return object(ct, tprintf(", .f_length = %d, .cap = %d, .items = items_%d", len(v.items), len(v.items), id))
+		name := aprintf("items_%d", id)
+		lab_const_note(&g, {name = name, kind = .Items, ct = ctype(item), items = items})
+		return object(ct, tprintf(", .f_length = %d, .cap = %d, .items = items_%d", len(v.items), len(v.items), id), {kind = .List, count = len(v.items), value = {name = name}})
 	case Record_Lit:
 		res := e.res.(Res_Record)
 		// One the checker made as a constant, as an `@` path, is one object wherever it's written, and what's in it is shared with any the same,
@@ -7355,49 +10049,62 @@ constant_data :: proc(e: ^Expr, want: ^Type) -> string {
 			strings.write_string(&b, type_key(t))
 			literal_key(&b, e)
 			key = strings.to_string(b)
-			if name, ok := g.constants_laid_out[key]; ok do return name
+			if name, ok := g.constants_laid_out[key]; ok do return name, lab_const_leaf(name)
 			g.sharing_data = true
 		}
 		declared := res.variant >= 0 ? res.info.variants[res.variant].fields : res.info.fields
 		b := strings.builder_make(context.temp_allocator)
+		parts := make([dynamic]Lab_Const_Part, 0, len(v.fields))
 		for field in v.fields {
-			for f in declared {
+			for f, i in declared {
 				if f.name != field.name do continue
-				sbprintf(&b, ".%s = %s, ", c_field(f.name), constant_data(field.value, subst(f.type, t.info.params, t.args)))
+				text, part := constant_made(field.value, subst(f.type, t.info.params, t.args))
+				append(&parts, Lab_Const_Part{i, part})
+				sbprintf(&b, ".%s = %s, ", c_field(f.name), text)
 			}
 		}
-		name := res.variant >= 0 ? variant_of(t, ct, res.variant, strings.to_string(b)) : object(ct, tprintf(", %s", strings.to_string(b)))
+		name: string
+		made: Lab_Const
+		if res.variant >= 0 do name, made = variant_of(t, ct, res.variant, strings.to_string(b), parts[:])
+		else do name, made = object(ct, tprintf(", %s", strings.to_string(b)), {kind = .Record, value = {parts = parts[:]}})
 		g.sharing_data = saved_sharing
 		if key != "" do g.constants_laid_out[strings.clone(key)] = name
-		return name
+		return name, made
 	case Call:
 		#partial switch res in e.res {
 		case Res_Variant_Call:
 			b := strings.builder_make(context.temp_allocator)
+			parts := make([]Lab_Const_Part, len(res.slots))
 			for slot, i in res.slots {
-				sbprintf(&b, ".sl_p%d = %s, ", i, constant_data(slot, subst(res.info.variants[res.index].payload[i], t.info.params, t.args)))
+				text, part := constant_made(slot, subst(res.info.variants[res.index].payload[i], t.info.params, t.args))
+				parts[i] = {i, part}
+				sbprintf(&b, ".sl_p%d = %s, ", i, text)
 			}
-			return variant_of(t, ct, res.index, strings.to_string(b))
+			return variant_of(t, ct, res.index, strings.to_string(b), parts)
 		case Res_Conversion:
-			return constant_data(v.args[0].value, canon(v.args[0].value.type))
+			return constant_made(v.args[0].value, canon(v.args[0].value.type))
 		}
 	case Ident, Field_Expr, Dot_Name:
-		if held, is_field := e.v.(Field_Expr); is_field && is_held_read(e) do return constant_data(held.base, canon(held.base.type))
+		if held, is_field := e.v.(Field_Expr); is_field && is_held_read(e) do return constant_made(held.base, canon(held.base.type))
 		#partial switch res in e.res {
 		case Res_Const:
-			if !ct.heap do return constant_data(res.binding.const_value, t)
-			return constant_value(res.binding)
+			if !ct.heap do return constant_made(res.binding.const_value, t)
+			name := constant_value(res.binding)
+			return name, lab_const_leaf(name)
 		case Res_Unit:
-			if is_by_value_union(res.info) do return aprintf("{{.tag = %d}}", res.index)
-			return gen_unit(e)
+			if is_by_value_union(res.info) do return aprintf("{{.tag = %d}}", res.index), {kind = .Union, index = res.index}
+			name := gen_unit(e)
+			return name, lab_const_leaf(name)
 		}
 	}
-	return gen_expr(e)
+	text := gen_expr(e)
+	return text, lab_const_leaf(text)
 }
 
 // A top-level function used as a value: a closure with nothing captured, shared by everyone who uses it.
 @(private = "file")
-fn_value_closure :: proc(res: Res_Fn) -> string {
+fn_value_closure :: proc(e: ^Expr, res: Res_Fn) -> (value: string) {
+	defer if lab_enabled && !g.no_text && g.fc != nil && lab_closure_type(mono(e.type)) do g.fc.lab_thunks[e] = value
 	if res.f.decl.is_extern do return extern_value_closure(res.f)
 	note_zstd_level_value(res.f)
 	to := make([]^Type, len(res.to))
@@ -7419,8 +10126,11 @@ fn_value_closure :: proc(res: Res_Fn) -> string {
 	// Declared with its parameters, as `()` would conflict with a `bool` one, which C promotes in a call through an unprototyped name.
 	signature := strings.clone(strings.to_string(b), context.temp_allocator)
 	sbprintf(&b, " {{ return %s(%s); }}\n", inst.name, strings.to_string(args))
+	start := strings.builder_len(g.funcs)
 	strings.write_string(&g.funcs, strings.to_string(b))
+	if made := lab_con_value_thunk(&g, inst, id, by_pointer); made != nil do lab_con_cut(start, made.name, made)
 	sbprintf(&g.protos, "%s;\nstatic SlClosure closure_obj_%d = {{%s, (void *)closure_%d}};\n", signature, id, IMMORTAL_HEADER, id)
+	lab_const_note(&g, {name = aprintf("closure_obj_%d", id), kind = .Function, value = {name = aprintf("closure_%d", id)}})
 	name := aprintf("(&closure_obj_%d)", id)
 	g.thunks[inst.name] = name
 	return name
@@ -7468,6 +10178,7 @@ extern_value_closure :: proc(f: ^Fn_Info) -> string {
 	g.fc = saved
 	write_function(strings.to_string(signature), &ctx, {})
 	sbprintf(&g.protos, "%s;\nstatic SlClosure closure_obj_%d = {{%s, (void *)closure_%d}};\n", strings.to_string(signature), id, IMMORTAL_HEADER, id)
+	lab_const_note(&g, {name = aprintf("closure_obj_%d", id), kind = .Function, value = {name = aprintf("closure_%d", id)}})
 	name := aprintf("(&closure_obj_%d)", id)
 	g.thunks[key] = name
 	return name
@@ -7481,28 +10192,63 @@ gen_unit :: proc(e: ^Expr) -> string {
 		unsupported(e.pos, e.end, "this value")
 		return "0"
 	}
-	t := new(Type)
-	t.kind, t.info = .Named, res.info
-	t.args = make([]^Type, len(res.args))
-	for a, i in res.args do t.args[i] = mono(a)
-	ct := ctype(t)
+	// ctype interns (or copies) the shape. None is a common default,
+	// repeated at each call in every pass.
+	buf: [4]^Type
+	args := len(res.args) <= len(buf) ? buf[:len(res.args)] : make([]^Type, len(res.args), context.temp_allocator)
+	for a, i in res.args do args[i] = mono(a)
+	t := Type{kind = .Named, info = res.info, args = args}
+	ct := ctype(&t)
+	if discard_temps() do return "unit"
 	if is_by_value_union(res.info) {
-		return aprintf("((%s){{.tag = %d}})", ct.name, res.index)
+		value := aprintf("((%s){{.tag = %d}})", ct.name, res.index)
+		return value
 	}
 	return unit_object(ct, res.index)
 }
 
 // The one immortal object of a heap union's variant that holds nothing. A union that's all such variants is never counted (see `is_enum`), so
 // each of its values has to be one of these, however it's written: `.Red`, `Color.Red {}` or `color with {}`.
-@(private = "file")
 unit_object :: proc(ct: ^C_Type, index: int) -> string {
 	key := tprintf("%s.%d", ct.key, index)
 	if name, exists := g.units[key]; exists do return name
 	name := aprintf("(&unit_%d_%d)", ct.id, index)
 	struct_name := strings.trim_suffix(ct.name, " *")
 	sbprintf(&g.protos, "static %s unit_%s = {{%s, .tag = %d}};\n", struct_name, name[7:len(name) - 1], IMMORTAL_HEADER, index)
+	lab_const_note(&g, {name = name[2:len(name)-1], kind = .Variant, ct = ct, value = {index = index}})
+	// Only an all-empty heap union is uncounted. A unit of a mixed union
+	// still needs the full C object including space for its largest arm.
+	if g.lab_split_size > 0 && ct.heap && !ct.rc && !ct.root {
+		symbol := name[2:len(name)-1]
+		g.lab_unit_ids[symbol] = len(g.lab_units)
+		append(&g.lab_units, Lab_Unit{name = symbol, tag = index})
+	}
 	g.units[strings.clone(key)] = name
 	return name
+}
+
+Lab_Unit :: struct {
+	name, entry: string,
+	tag: int,
+}
+
+// Share the address between ordinary C and all backends. Neither the
+// spelling of a call alone nor a zero-argument constructor proves layout.
+lab_native_enum :: proc(call: ^Lab_Call) -> bool {
+	if call.deferred || call.no_release || !strings.has_prefix(call.instance, "fn_unit_") do return false
+	shape, ok := g.lab_shapes[call.instance]
+	if !ok || shape.op != .Unit || !lab_enum(shape.type) do return false
+	t := prune(shape.type)
+	ct := ctype(t)
+	if call.result != "obj" || len(call.params) != 0 || len(call.takes) != 0 || len(call.records) != 1 ||
+	   call.records[0] != lab_layout_id(ct.id) || shape.index < 0 || shape.index >= len(t.info.variants) {
+		return false
+	}
+	name := unit_object(ct, shape.index)
+	index, found := g.lab_unit_ids[name[2:len(name)-1]]
+	if !found || g.lab_units[index].entry != "" do return false
+	g.lab_units[index].entry = call.symbol
+	return true
 }
 
 @(private = "file")
@@ -7510,11 +10256,18 @@ gen_string :: proc(e: ^Expr, v: String_Lit) -> string {
 	reuse := g.reuse_text
 	g.reuse_text = false
 	if len(v.parts) == 0 do return string_literal(v.segments[0])
-	if known, is_known := names_only(v); is_known do return string_literal(known)
+	if known, is_known := names_only(v); is_known {
+		if lab_enabled && !g.no_text do g.fc.lab_names[e] = strings.clone(known)
+		return string_literal(known)
+	}
 	if !reuse {
-		if call, shown := shown_by_call(e, v); shown do return gen_expr(call)
+		if call, shown := shown_by_call(e, v); shown {
+			if lab_enabled && !g.no_text do g.fc.lab_shown[e] = call
+			return gen_expr(call)
+		}
 	}
 	b := local_name("b")
+	start := strings.builder_len(g.fc.b)
 	w("SlBuilder %s;", b)
 	if reuse {
 		place := g.fc.names[v.parts[0].res.(Res_Local).binding]
@@ -7525,15 +10278,25 @@ gen_string :: proc(e: ^Expr, v: String_Lit) -> string {
 	}
 	pend(b, &builder_ct)
 	for segment, i in v.segments {
-		if len(segment) > 0 do w("sl_b_bytes(&%s, %s, %d);", b, c_string(segment), len(segment))
+		if len(segment) > 0 {
+			start = strings.builder_len(g.fc.b)
+			w("sl_b_bytes(&%s, %s, %d);", b, c_string(segment), len(segment))
+		}
 		if i >= len(v.parts) || (reuse && i == 0) do continue
 		part := v.parts[i]
 		value := borrow(part)
+		start = strings.builder_len(g.fc.b)
 		w("%s", interpolate_call(mono(part.type), tprintf("&%s", b), value))
+		if lab_enabled && !g.no_text && (canon(mono(part.type)).kind != .Prim || is_decimal(mono(part.type)) ||
+		   g.emitting != nil && g.emitting.f.name == "$number" && lab_number_prim(mono(part.type))) {
+			g.fc.lab_parts[part] = true
+		}
 		if canon(mono(part.type)).kind != .Prim do emit_unwind_check() // a `toString` may be in there, at any depth
 	}
 	take(b)
-	return new_temp(ctype(t_string), tprintf("sl_b_finish(&%s)", b))
+	start = strings.builder_len(g.fc.b)
+	name := new_temp(ctype(t_string), tprintf("sl_b_finish(&%s)", b))
+	return name
 }
 
 // `nameOf<T>()`, which is text known once `T` is, so it's never called: see `finish_call`.
@@ -7586,7 +10349,7 @@ shown_by_call :: proc(e: ^Expr, v: String_Lit) -> (^Expr, bool) {
 	call := new(Expr)
 	call.pos, call.end, call.type = e.pos, e.end, e.type
 	call.v = Call{callee = callee}
-	call.res = Res_Call{f, from, to, make([]^Expr, len(f.params)), part, 0}
+	call.res = res_call_with(f, from, to, make([]^Expr, len(f.params)), part, 0)
 	return call, true
 }
 
@@ -7611,7 +10374,7 @@ gen_field :: proc(e: ^Expr, v: Field_Expr) -> string {
 	case Res_Unit:
 		return gen_unit(e)
 	case Res_Fn:
-		return fn_value_closure(res)
+		return fn_value_closure(e, res)
 	case Res_Const:
 		// A C constant is C's name where it's used, so a variable is read each time.
 		if res.binding.at_start != nil && res.binding.at_start.extern_const != nil do return gen_expr(res.binding.at_start.value)
@@ -7622,7 +10385,7 @@ gen_field :: proc(e: ^Expr, v: Field_Expr) -> string {
 	base_type := canon(mono(v.base.type))
 	// A type of one value is what it holds in memory, so `id.value` is `id`, as `int(id)` was.
 	if reads_held(base_type, v.name) do return gen_expr(v.base)
-	if base_type.kind == .Named && base_type.info == option_info && (v.optional || chain_is_optional(v.base)) {
+	if base_type.kind == .Named && base_type.info == option_info && (field_optional(v) || chain_is_optional(v.base)) {
 		// `a?.b`: empty stays empty, and otherwise it's the field, wrapped unless it's already optional.
 		base := borrow(v.base)
 		ct := ctype(mono(e.type))
@@ -7644,7 +10407,10 @@ gen_field :: proc(e: ^Expr, v: Field_Expr) -> string {
 		pend(result, ct)
 		return result
 	}
-	return new_owned_copy(ctype(mono(e.type)), field_place(borrow(v.base), base_type, v.name, e.pos))
+	ct := ctype(mono(e.type))
+	base := borrow(v.base)
+	place := field_place(base, base_type, v.name, e.pos)
+	return new_owned_copy(ct, place)
 }
 
 @(private = "file")
@@ -7734,7 +10500,12 @@ gen_expected :: proc(res: Res_Call) -> (string, bool) {
 	saved, saved_why := g.expected, g.expected_why
 	g.expected, g.expected_why = made, why
 	defer g.expected, g.expected_why = saved, saved_why
-	return gen_expr(made), true
+	value := gen_expr(made)
+	// Lowering sees the original Result receiver, not the unwrapped copy.
+	if lab_enabled && !g.no_text && g.fc != nil {
+		if site, ok := g.fc.lab_rules[made]; ok do g.fc.lab_rules[res.receiver] = site
+	}
+	return value, true
 }
 
 // The checker looks at this too, but only here is it known what a generic function's `T` turned out to be.
@@ -7871,14 +10642,16 @@ gen_fn_call :: proc(e: ^Expr, v: Call, res: Res_Call) -> string {
 
 	if f.decl.is_extern do return gen_extern_call(e, res)
 	// `build.files`, as the files it was given: see embedded.odin.
-	if v.made != nil do return gen_expr(v.made)
+	if call_made(v) != nil do return gen_expr(call_made(v))
 
 	to := concrete_all(res.to)
 	widen_handed(to, res.asks)
 	// A template's call is to what it's made into for these types, before anything asks what that lends.
 	if f.decl.reads_types && f.specialization == nil {
 		f = specialized(f, to, e)
-		res.f, res.from = f, made_from(f)
+		res = res_call_clone(res)
+		res.f = f
+		res_call_generics(res, made_from(f), res.to)
 	}
 	callee, _ := v.callee.v.(Field_Expr)
 	if goes_to_another_core(f, res.slots) do check_crossing(e, to, f.name)
@@ -7915,7 +10688,7 @@ gen_fn_call :: proc(e: ^Expr, v: Call, res: Res_Call) -> string {
 	if res.receiver != nil {
 		base_type := canon(mono(res.receiver.type))
 		// A method of the optional itself takes all of it: that's how `a?.toString()` works.
-		if base_type.kind == .Named && base_type.info == option_info && f.owner != option_info && (callee.optional || chain_is_optional(res.receiver)) {
+		if base_type.kind == .Named && base_type.info == option_info && f.owner != option_info && (field_optional(callee) || chain_is_optional(res.receiver)) {
 			base := borrow(res.receiver)
 			ct := ctype(mono(e.type))
 			result := local_name("t")
@@ -7961,22 +10734,10 @@ gen_fn_call :: proc(e: ^Expr, v: Call, res: Res_Call) -> string {
 @(private = "file")
 gen_extern_call :: proc(e: ^Expr, res: Res_Call) -> string {
 	f := res.f
-	// A handle's drop, called by hand: it closes the handle now, once, leaving nothing for the last release to do.
-	if len(f.params) == 1 && is_handle(f.params[0].type) && canon(f.params[0].type).info.drops == f {
+	if closes_handle(f) {
+		if lab_enabled && !g.no_text && g.fc != nil do g.fc.lab_extern_names[e] = c_fn_name(f)
 		note_extern(f)
-		value := borrow(res.slots[0])
-		ret := canon(f.ret)
-		if ret.kind == .Void {
-			w("if (%s->handle) {{ %s(%s->handle); %s->handle = NULL; }}", value, c_fn_name(f), value, value)
-			return "0"
-		}
-		// One that returns a number gives it back when it's called by hand, and 0 for a handle that was closed already.
-		c_type := f.decl.c_sig != nil && f.decl.c_sig.ret_c_type != "" ? f.decl.c_sig.ret_c_type : ctype(ret).name
-		r := local_name("r")
-		w("%s %s = 0;", c_type, r)
-		w("if (%s->handle) {{ %s = %s(%s->handle); %s->handle = NULL; }}", value, r, c_fn_name(f), value, value)
-		if f.decl.c_sig == nil || f.decl.c_sig.ret_c_type == "" do return r
-		return c_number_back(r, c_type, tprintf("`%s` returned it as a C `%s`", f.name, c_type), e.pos)
+		return extern_close(f, borrow(res.slots[0]), e.pos)
 	}
 	values := make([]string, len(res.slots), context.temp_allocator)
 	for slot, i in res.slots {
@@ -7984,7 +10745,30 @@ gen_extern_call :: proc(e: ^Expr, res: Res_Call) -> string {
 		// A handle is only lent to C, so it's only read here, without a reference of its own.
 		values[i] = is_handle(type) && is_handle(slot.type) ? borrow(slot) : value_as(slot, type)
 	}
-	return extern_call(f, values, e.pos)
+	value := extern_call(f, values, e.pos)
+	if lab_enabled && !g.no_text && g.fc != nil do g.fc.lab_extern_names[e] = c_fn_name(f)
+	return value
+}
+
+closes_handle :: proc(f: ^Fn_Info) -> bool {
+	return len(f.params) == 1 && is_handle(f.params[0].type) && canon(f.params[0].type).info.drops == f
+}
+
+// A handle's drop, called by hand: close once, leaving nothing for the last release to do.
+@(private = "file")
+extern_close :: proc(f: ^Fn_Info, value: string, pos: Pos) -> string {
+	ret := canon(f.ret)
+	if ret.kind == .Void {
+		w("if (%s->handle) {{ %s(%s->handle); %s->handle = NULL; }}", value, c_fn_name(f), value, value)
+		return "0"
+	}
+	// A numeric close returns zero if the handle was already closed.
+	c_type := f.decl.c_sig != nil && f.decl.c_sig.ret_c_type != "" ? f.decl.c_sig.ret_c_type : ctype(ret).name
+	r := local_name("r")
+	w("%s %s = 0;", c_type, r)
+	w("if (%s->handle) {{ %s = %s(%s->handle); %s->handle = NULL; }}", value, r, c_fn_name(f), value, value)
+	if f.decl.c_sig == nil || f.decl.c_sig.ret_c_type == "" do return r
+	return c_number_back(r, c_type, tprintf("`%s` returned it as a C `%s`", f.name, c_type), pos)
 }
 
 // What a call to this C function needs linked and started, and its library, if it's one of ours.
@@ -8009,7 +10793,6 @@ note_extern :: proc(f: ^Fn_Info) -> ^Library {
 }
 
 // `Bytes` or `Bytes?`, which C that isn't the runtime's own is given and gives back as an `SlBytes`.
-@(private = "file")
 is_c_bytes :: proc(t: ^Type) -> bool {
 	t := canon(t)
 	if t.kind == .Named && t.info == option_info do t = canon(t.args[0])
@@ -8191,22 +10974,100 @@ extern_call :: proc(f: ^Fn_Info, values: []string, pos: Pos) -> string {
 // Each `error` or `ignored` has clang copy all it knows of every warning, about 56 KB, and a setting for each check was 19 of them:
 // `examples/chat`'s C had 1,368, and clang took 179 MB for it, where it took 112 MB without them.
 @(private = "file")
-extern_checks :: proc() -> string {
-	parts: Extern_Parts
-	for &part in parts do part = strings.builder_make(context.temp_allocator)
-	count := 0
+extern_checks :: proc(apart: bool) -> string {
+	checks: [dynamic]Outside_Check
+	add :: proc(checks: ^[dynamic]Outside_Check, pkg: ^Package, d: ^Fn_Decl, apart: bool) {
+		if d.c_sig == nil || !d.c_sig.checked || !d.is_extern do return
+		append(checks, Outside_Check{pkg = pkg, decl = d, ask = apart ? outside_ask(d) : ""})
+	}
+	// A user's declaration is checked even when no call reaches it. Keep types
+	// and constants in the same list so fallback diagnostics stay in order.
 	for pkg in c.packages {
 		if pkg.ast == nil || is_compilers_own(pkg) do continue
 		for d in pkg.ast.types {
-			extern_number_check(&parts[.Plain], pkg, d, &count)
-			extern_struct_check(&parts[.Plain], pkg, d, &count)
-			extern_drop_check(&parts, pkg, d, &count)
+			if d.c_number != "" || d.c_struct != nil || d.kind == .Foreign && d.c_checked && d.drops.text != "" {
+				append(&checks, Outside_Check{pkg = pkg, type_decl = d})
+			}
 		}
-		for d in pkg.ast.fns do extern_check(&parts, pkg, d, &count)
+		for d in pkg.ast.fns do add(&checks, pkg, d, apart)
 	}
 	// A library's, the prelude's and SQL's are checked where a program calls them. Its header is there then, and a program doesn't
 	// pay for a comparison of what it doesn't use. The compiler's tests call them all between them.
-	for f in g.checks_reached do extern_check(&parts, f.pkg, f.decl, &count)
+	// A native build asks about most of them without writing them: see `outside_ask`.
+	for f in g.checks_reached do add(&checks, f.pkg, f.decl, apart)
+	if apart {
+		c_layout.outside = checks
+		return ""
+	}
+	return outside_text(checks[:])
+}
+
+// A check as one line for lab_outside_settle to answer: the C name, what it can return, what frees something of it, and each parameter after how
+// it's probed. These are what `extern_check` writes as C, which is still written for one that isn't plainly right.
+Outside_Check :: struct {
+	pkg:       ^Package,
+	decl:      ^Fn_Decl,
+	type_decl: ^Type_Decl,
+	ask:       string, // empty for checks only the C compiler can answer
+}
+
+@(private = "file")
+outside_ask :: proc(d: ^Fn_Decl) -> string {
+	sig := d.c_sig
+	if sig.is_const do return ""
+	// A user can supply C spellings. Keep the query to names, tags and
+	// our C number types, with optional const and trailing stars. Besides
+	// making a valid parameter, none can contain the query's separators.
+	plain :: proc(s: string) -> bool {
+		base := strings.trim_prefix(strings.trim_right(s, " *"), "const ")
+		if is_c_name(base) || is_c_number_name(base) do return true
+		for tag in ([]string{"struct ", "union ", "enum "}) do if strings.has_prefix(base, tag) do return is_c_name(base[len(tag):])
+		return false
+	}
+	name := d.c_name != "" ? d.c_name : d.name
+	if !is_c_name(name) do return ""
+	frees := make([dynamic]string, context.temp_allocator)
+	if sig.frees_fn != nil do append(&frees, c_fn_name(sig.frees_fn))
+	for x in sig.params do if x.frees_fn != nil do append(&frees, c_fn_name(x.frees_fn))
+	b := strings.builder_make()
+	for free in frees do if !is_c_name(free) do return ""
+	returns := c_spellings(sig.ret_resolved, sig.ret_c_type, sig.runtime)
+	for type in returns do if !plain(type) do return ""
+	sbprintf(&b, "?%s\t%s\t%s", name, strings.join(returns, "|", context.temp_allocator), strings.join(frees[:], "|", context.temp_allocator))
+	for x in sig.params {
+		type, probe := probe_type(sig, x)
+		if !plain(type) do return ""
+		how: rune
+		switch probe {
+		case .Typed: how = 'T'
+		case .Slot:  how = 'S'
+		case .Bytes: how = 'B'
+		case .Whole: how = 'W'
+		}
+		sbprintf(&b, "\t%c%s", how, type)
+	}
+	return strings.to_string(b)
+}
+
+// Those checks as C.
+outside_text :: proc(checks: []Outside_Check) -> string {
+	if len(checks) == 0 do return ""
+	parts: Extern_Parts
+	for &part in parts do part = strings.builder_make(context.temp_allocator)
+	count := 0
+	for it in checks {
+		if d := it.type_decl; d != nil {
+			extern_number_check(&parts[.Plain], it.pkg, d, &count)
+			extern_struct_check(&parts[.Plain], it.pkg, d, &count)
+			extern_drop_check(&parts, it.pkg, d, &count)
+		} else do extern_check(&parts, it.pkg, it.decl, &count)
+	}
+	return written_checks(&parts, count)
+}
+
+@(private = "file")
+written_checks :: proc(written: ^Extern_Parts, count: int) -> string {
+	parts := written^
 	out := strings.builder_make(context.temp_allocator)
 	strings.write_string(&out, strings.to_string(parts[.Plain]))
 	has :: proc(parts: ^Extern_Parts, part: Extern_Part) -> bool { return strings.builder_len(parts[part]) > 0 }
@@ -8438,7 +11299,6 @@ extern_lent_check :: proc(out: ^strings.Builder, pkg: ^Package, d: ^Type_Decl, i
 
 // What a call's check makes an error, where the C compiler would only warn, or say nothing: an argument that's converted and may not be the
 // same number after, a pointer to another type, and one that loses a `const`.
-@(private = "file")
 STRICT_CALL :: `#pragma GCC diagnostic error "-Wconversion"
 #pragma GCC diagnostic error "-Wsign-conversion"
 #pragma GCC diagnostic error "-Wfloat-conversion"
@@ -8454,7 +11314,6 @@ STRICT_CALL :: `#pragma GCC diagnostic error "-Wconversion"
 
 // And what the same call says nothing of, where it's written again only to ask what type it gives. A `__typeof__` is no different: only a
 // conversion that may change a number goes unsaid there, and the rest would be said twice.
-@(private = "file")
 QUIET_CALL :: `#pragma GCC diagnostic ignored "-Wconversion"
 #pragma GCC diagnostic ignored "-Wsign-conversion"
 #pragma GCC diagnostic ignored "-Wfloat-conversion"
@@ -8514,7 +11373,6 @@ probe_type :: proc(sig: ^Extern_Sig, x: Extern_Param) -> (string, Probe) {
 @(private = "file")
 extern_check :: proc(parts: ^Extern_Parts, pkg: ^Package, d: ^Fn_Decl, count: ^int) {
 	sig := d.c_sig
-	if sig == nil || !sig.checked || !d.is_extern do return
 	name := d.c_name != "" ? d.c_name : d.name
 	returns := c_spellings(sig.ret_resolved, sig.ret_c_type, sig.runtime)
 	line := check_line(pkg, d.pos)
@@ -8842,7 +11700,7 @@ extern_returned :: proc(f: ^Fn_Info, ret: ^Type, args: []string, arg_types: []st
 	if sig != nil && sig.is_const {
 		call = tprintf("(%s)", c_fn_name(f))
 	} else if f.decl.is_blocking && g.tasks {
-		call = blocking_extern_call(f, args[:], arg_types[:], ret.kind == .Void ? "" : ret_type, copied_string, frees, strict, returned_struct != nil && returned_struct.rest)
+		call = blocking_extern_call(f, args[:], arg_types[:], ret.kind == .Void ? "" : ret_type, copied_string, frees, strict, returned_struct != nil && returned_struct.rest, runtime)
 	} else {
 		call = tprintf("%s(%s)", c_fn_name(f), strings.join(args[:], ", ", context.temp_allocator))
 	}
@@ -8949,7 +11807,7 @@ extern_returned :: proc(f: ^Fn_Info, ret: ^Type, args: []string, arg_types: []st
 // its own makes the call from there, on the pool or right here if nothing else is waiting for the thread. A C string that comes back is copied
 // on the pool, as it could be one of that thread's own. Returns the call's result, or nothing for a `void` one.
 @(private = "file")
-blocking_extern_call :: proc(f: ^Fn_Info, args: []string, arg_types: []string, ret_type: string, copied_string: bool, frees: string, strict: bool, whole := false) -> string {
+blocking_extern_call :: proc(f: ^Fn_Info, args: []string, arg_types: []string, ret_type: string, copied_string: bool, frees: string, strict: bool, whole := false, runtime := false) -> string {
 	name := c_fn_name(f)
 	// By what it's given and gives back too, as two packages can each declare the same C function, and not the same way.
 	key := tprintf("blocking %s(%s)%s%s%s%s", name, strings.join(arg_types, ",", context.temp_allocator), ret_type, copied_string ? " copied" : "", frees, whole ? " whole" : "")
@@ -8976,11 +11834,18 @@ blocking_extern_call :: proc(f: ^Fn_Info, args: []string, arg_types: []string, r
 		case whole: body = tprintf("%s r = %s;\n  memcpy(&b->r, &r, sizeof r);", ret_type, strings.to_string(call))
 		case: body = tprintf("b->r = %s;", strings.to_string(call))
 		}
+		start := strings.builder_len(g.funcs)
 		// One that fills an `out` is held to the pointer's type, as a call made here is: see `STRICT_POINTERS`.
 		if strict do sbprintf(&g.funcs, "%s\n", STRICT_POINTERS)
 		sbprintf(&g.funcs, "static void blocking_%d(void *arg) {{\n  SlBlockingCall%d *b = arg;\n  (void)b;\n  %s\n}}\n", id, id, body)
 		sbprintf(&g.funcs, strict ? "_Pragma(\"GCC diagnostic pop\")\n\n" : "\n")
 		g.thunks[strings.clone(key)] = aprintf("%d", id)
+		if !strict && !whole && frees == "" {
+			made := aprintf("blocking_%d", id)
+			memory := lab_con_blocking(&g, made, f, name, copied_string, runtime)
+			lab_con_cut(start, made, memory)
+			if memory != nil do g.lab_blocking[f] = made
+		}
 	}
 	id := g.thunks[key]
 	b := local_name("b")
@@ -8989,6 +11854,17 @@ blocking_extern_call :: proc(f: ^Fn_Info, args: []string, arg_types: []string, r
 	w("SlBlockingCall%s %s = {{%s}};", id, b, strings.to_string(init))
 	w("sl_blocking_extern(blocking_%s, &%s);", id, b)
 	return ret_type == "" ? "(void)0" : tprintf("%s.r", b)
+}
+
+// finish_call folds this case before discovering a List<int> instance.
+// Copy on every invocation, even for zero bytes: Weak can see the lifetime.
+lab_bytes_literal :: proc(l: ^Lab_Lowering, e, arg: ^Expr) -> (int, bool) {
+	data, ok := literal_bytes(arg)
+	if !ok do return 0, false
+	name := aprintf("fn_bytes_copy_%s_%d", l.gen.fc.name, len(l.fn.calls))
+	l.globals[name] = aprintf("(sl_where = %s, sl_string_copy(%s, %d))", source_location(l.gen.file, e.pos), c_string(data), len(data))
+	call := Lab_Call{instance = name, result = "obj", records = slice.clone([]string{lab_record_key(lab_body_type(l, e))})}
+	return lab_text_call(l, e, call), true
 }
 
 // A literal byte sequence needs no temporary List<int>. Keep the ordinary
@@ -9013,6 +11889,71 @@ literal_bytes :: proc(arg: ^Expr) -> (string, bool) {
 }
 
 @(private = "file")
+lab_default_arg :: proc(e: ^Expr, t: ^Type, value: string) -> string {
+	// The prototype already converts a zero literal to the parameter type.
+	if value == "((int64_t)0LL)" || value == "((double)0.0)" do return "0"
+	// Pass a copy of the same empty variant rather than constructing a
+	// fresh compound literal at every call. Never take its address.
+	if unit, ok := e.res.(Res_Unit); ok && is_by_value_union(unit.info) {
+		ct := ctype(t)
+		if value != tprintf("((%s){{.tag = %d}})", ct.name, unit.index) do return value
+		name := aprintf("unit_%d_%d", ct.id, unit.index)
+		if name not_in g.units {
+			sbprintf(&g.protos, "static const %s %s = {{.tag = %d}};\n", ct.name, name, unit.index)
+			lab_const_note(&g, {name = name, kind = .Value, ct = ct, value = {kind = .Union, index = unit.index}})
+			g.units[name] = name
+		}
+		return name
+	}
+	return value
+}
+
+// Only the final ordinary call of a void callback can fall through on
+// unwind. Both paths release the same temporaries and locals in order.
+// A scope would cancel on early exit; defers can generate more callbacks.
+@(private = "file")
+lab_terminal_call :: proc(e: ^Expr) -> bool {
+	if g.fc.lab_tail != e || g.fc.returning != "" do return false
+	for frame in g.fc.frames {
+		if frame.scope != "" || frame.on_exit != "" || len(frame.defers) != 0 do return false
+	}
+	return true
+}
+
+// Borrowed operands are released in call order, unlike write_releases.
+// Keep only the final run adjacent to the task check.
+@(private = "file")
+Lab_Call_Releases :: [dynamic; 3]Local
+
+@(private = "file")
+lab_declare_end_checks :: proc() {
+	if !g.lab_ref_unwind {
+		g.lab_ref_unwind = true
+		g.lab_ref_runtime = .Shared
+		strings.write_string(&g.protos, `extern bool fn_0_end1(void *);
+extern bool fn_0_end2(void *, void *);
+extern bool fn_0_end3(void *, void *, void *);
+`)
+	}
+}
+
+@(private = "file")
+lab_release_unwind :: proc(batch: []Local) {
+	start := strings.builder_len(g.fc.b)
+	// Early discovery can bypass this entire walk. Don't let a discarded
+	// ordinary body request declarations or change split thresholds.
+	if g.fc.parent != nil do lab_declare_end_checks()
+	else do g.fc.lab_end_check = true
+	switch len(batch) {
+	case 1: w("if (fn_0_end1(%s)) {{", batch[0].name)
+	case 2: w("if (fn_0_end2(%s, %s)) {{", batch[0].name, batch[1].name)
+	case 3: w("if (fn_0_end3(%s, %s, %s)) {{", batch[0].name, batch[1].name, batch[2].name)
+	}
+	emit_unwind_out()
+	w("}}")
+}
+
+@(private = "file")
 finish_call :: proc(e: ^Expr, res: Res_Call, f: ^Fn_Info, to: []^Type, receiver, reuse: string, reuse_when := "") -> string {
 	f, res, to := f, res, to
 	// What's lent in place was decided by the callee as it was checked, and the walk before this one went by that too.
@@ -9024,7 +11965,9 @@ finish_call :: proc(e: ^Expr, res: Res_Call, f: ^Fn_Info, to: []^Type, receiver,
 	if f.owner != nil && f.owner.kind == .Interface && res.receiver != nil {
 		if own, own_from, own_to := bound_method(f, res.receiver, res.from, to); own != nil {
 			said = canon_in(f.ret, res.from, to)
-			res.f, res.from, res.to = own, own_from, own_to
+			res = res_call_clone(res)
+			res.f = own
+			res_call_generics(res, own_from, own_to)
 			f, to = own, own_to
 			// One that takes more than the interface says gets the rest from their defaults, below.
 			if len(own.params) > len(res.slots) {
@@ -9050,10 +11993,14 @@ finish_call :: proc(e: ^Expr, res: Res_Call, f: ^Fn_Info, to: []^Type, receiver,
 		if len(own_tparams(f)) > 0 {
 			iface := canon(named_type(f.owner, to[:min(len(f.owner.params), len(to))]))
 			through = dispatch(e, iface, f, method_args(f, res.from, to), params, ret)
+			if lab_enabled && !g.no_text && g.fc != nil {
+				g.fc.lab_dispatches[e] = {name = through, iface = iface, params = params, ret = ret,
+				                          result_ret = said != nil ? said : ret}
+			}
 			w("%s_made();", through)
 		}
 		args: []string
-		after := make([dynamic]string, context.temp_allocator)
+		after := make([dynamic]Local, context.temp_allocator)
 		if is_bound_call(lending) {
 			// A `T` that's the interface itself, where what's lent is still lent, and the table's method keeps a reference of its own.
 			lends := e.v.(Call)
@@ -9077,6 +12024,16 @@ finish_call :: proc(e: ^Expr, res: Res_Call, f: ^Fn_Info, to: []^Type, receiver,
 			for p in params do sbprintf(&fn_cast, ", %s", ctype(p).name)
 			strings.write_string(&fn_cast, "))")
 			sbprintf(&call, "((%s%s.vt[%d]))(%s.self", strings.to_string(fn_cast), receiver, index, receiver)
+			if lab_enabled && !g.no_text && g.fc != nil && res.receiver != nil {
+				iface := canon(mono(res.receiver.type))
+				if lab_interface_option(iface) && chain_is_optional(e) do iface = iface.args[0]
+				if lab_interface(iface) && iface.info == f.owner {
+					// Keep the exact slot and prototype, including inherited methods.
+					g.fc.lab_dispatches[e] = {fn_cast = strings.clone(strings.to_string(fn_cast)), slot = index,
+					                          iface = iface, params = params, ret = ret,
+					                          result_ret = said != nil ? said : ret}
+				}
+			}
 		}
 		take(receiver)
 		for a in args {
@@ -9085,7 +12042,7 @@ finish_call :: proc(e: ^Expr, res: Res_Call, f: ^Fn_Info, to: []^Type, receiver,
 		}
 		strings.write_string(&call, ")")
 		name := new_temp(ctype(ret), strings.to_string(call))
-		for a in after do w("%s", a)
+		for a in after do release_last_loan(a)
 		emit_unwind_check()
 		if said != nil do return convert(name, ret, said)
 		return name
@@ -9094,7 +12051,11 @@ finish_call :: proc(e: ^Expr, res: Res_Call, f: ^Fn_Info, to: []^Type, receiver,
 	g.at = e // what asked for it, if it's new
 	// `nameOf<T>()` is text known once `T` is, so it's that text where it's asked, as a literal is: a library that compares a name with
 	// `nameOf<http.HttpError>()` pays what comparing with the name spelled would, with no call and nothing to release.
-	if is_name_of(f) do return string_literal(described_name(canon(to[0])))
+	if is_name_of(f) {
+		text := described_name(canon(to[0]))
+		if lab_enabled && !g.no_text do g.fc.lab_names[e] = strings.clone(text)
+		return string_literal(text)
+	}
 	slots := res.slots
 	// An assertion may need the original list to show how it failed.
 	if f.owner == bytes_info && f.name == "new" && f.library == "prelude" && f.decl.body == nil && len(slots) == 1 && g.fc.parts == nil {
@@ -9109,7 +12070,8 @@ finish_call :: proc(e: ^Expr, res: Res_Call, f: ^Fn_Info, to: []^Type, receiver,
 	if had, _ := grew_params(f); had > 0 && !gives_past(slots, had) do f, slots = as_it_was(f, had), slots[:min(had, len(slots))]
 	// Only a function made without some parameters needs a slot's place mapped back to the call as written.
 	written := make([dynamic]int, context.temp_allocator)
-	if left := left_out(f, slots, res.from, to); left != 0 {
+	allowed := leavable(f, to)
+	if left := left_out(f, slots, res.from, to, allowed); left != 0 {
 		kept := make([dynamic]^Expr, context.temp_allocator)
 		for slot, i in slots do if i >= 64 || left & (1 << uint(i)) == 0 {
 			append(&kept, slot)
@@ -9117,44 +12079,72 @@ finish_call :: proc(e: ^Expr, res: Res_Call, f: ^Fn_Info, to: []^Type, receiver,
 		}
 		f, slots = without_params(f, left), kept[:]
 	}
-	inst := instance_called(f, res.from, to)
+	// No need to look up leavable again for a function with nothing
+	// to omit. A taken default can change the function and its types.
+	inst := instance_called(f, res.from, to, may_mix = allowed != 0)
 	offset := f.has_self ? 1 : 0
 	params := inst.params[offset:]
 	lends := e.v.(Call)
 	// What's lent in place is read at the call, after everything else here. `analyze_expr` has to walk them in this order too.
-	buf: [8]string
-	args := len(slots) <= len(buf) ? buf[:len(slots)] : make([]string, len(slots))
+	buf: [9]string
+	n := len(slots) + offset
+	all := n <= len(buf) ? buf[:n] : make([]string, n)
+	args := all[offset:]
+	// Remember the decision across the two walks. Wide calls can
+	// still ask again without allocating a second argument array.
+	lent := u64(0)
 	for slot, i in slots {
 		if !g.no_text do note_given(inst, i, slot, params[i])
 		at := len(written) > 0 ? written[i] : i
-		if lends_in_place(lends, lending, at + offset) do continue
+		if lends_in_place(lends, lending, at + offset) {
+			if i < 64 do lent |= 1 << uint(i)
+			if lab_enabled && !g.no_text && g.fc != nil && slot != nil do g.fc.lab_lent[slot] = true
+			continue
+		}
 		// A closure written in the call to a built-in that's only lent it can't outlive the call, so it goes on the stack, with nothing to allocate or free.
 		if slot != nil && f.decl.body == nil && !f.decl.is_extern && param_borrowed(f, i + offset) {
 			if lambda, is_lambda := &slot.v.(Lambda); is_lambda do lambda.on_stack = true
 		}
 		switch {
 		case slot != nil:
+			if g.lab_split_size > 0 && !g.no_text && inst.f == f && lab_call_only(f, i, slot, params[i]) &&
+			   types_equal(canon(mono(slot.type)), canon(params[i])) {
+				previous := g.fc.lab_child
+				g.fc.lab_child = slot
+				defer g.fc.lab_child = previous
+				args[i] = value_as(slot, params[i])
+				continue
+			}
 			args[i] = value_as(slot, params[i])
 		case f.decl.args[i].default != nil:
 			// It was checked with the callee's type parameters, which is what `E? = None` is written in terms of.
 			from_before, to_before := g.fc.from, g.fc.to
 			g.fc.from, g.fc.to = res.from, to
 			args[i] = value_as(f.decl.args[i].default, params[i])
+			if lab_enabled && !g.no_text && f.decl.body != nil {
+				args[i] = lab_default_arg(f.decl.args[i].default, params[i], args[i])
+			}
 			g.fc.from, g.fc.to = from_before, to_before
 		case:
 			args[i] = "0"
 		}
 	}
-	after := make([dynamic]string, context.temp_allocator)
-	for slot, i in slots {
-		at := len(written) > 0 ? written[i] : i
-		if lends_in_place(lends, lending, at + offset) do args[i] = lend_owned(slot, params[i], !param_borrowed(f, i + offset), &after)
+	after := make([dynamic]Local, context.temp_allocator)
+	if lent != 0 || len(slots) > 64 {
+		for slot, i in slots {
+			if i < 64 {
+				if lent & (1 << uint(i)) == 0 do continue
+			} else {
+				at := len(written) > 0 ? written[i] : i
+				if !lends_in_place(lends, lending, at + offset) do continue
+			}
+			args[i] = lend_owned(slot, params[i], !param_borrowed(f, i + offset), &after)
+		}
 	}
 	receiver := receiver
-	if f.has_self && lends_in_place(lends, lending, 0) do receiver = lend_owned(res.receiver, inst.params[0], !param_borrowed(f, 0), &after)
-	if discard_temps() && !g.tasks {
-		if said != nil do return convert("result", inst.ret, said)
-		return "result"
+	if f.has_self && lends_in_place(lends, lending, 0) {
+		if lab_enabled && !g.no_text && g.fc != nil && res.receiver != nil do g.fc.lab_lent[res.receiver] = true
+		receiver = lend_owned(res.receiver, inst.params[0], !param_borrowed(f, 0), &after)
 	}
 	in_place := ""
 	if len(g.fc.in_range) > 0 && reuse == "" && immutable_byte_read(f) && len(slots) == 1 && byte_in_range(res.receiver, slots[0]) {
@@ -9164,34 +12154,61 @@ finish_call :: proc(e: ^Expr, res: Res_Call, f: ^Fn_Info, to: []^Type, receiver,
 	} else if g.tasks && reuse == "" && f.has_self && param_borrowed(f, 0) {
 		in_place = checked_in_place(f, receiver, args, e.pos)
 	}
+	// In-place checks above visit their own defers. Other calls can
+	// unwind before the bound method's result conversion, just as below.
+	if discard_temps() {
+		if g.tasks && in_place == "" && !never_unwinds(f) do emit_unwind_check()
+		if said != nil do return convert("result", inst.ret, said)
+		return "result"
+	}
 	if in_place == "" && builtin_panics(f) do w("sl_where = %s;", where_text(e.pos))
+	if lab_enabled && !g.no_text && in_place == "" && (f == res.f || g.made_without[f].f == res.f || g.as_it_was[res.f] == f) &&
+	   (!builtin_panics(f) || lab_callers_place(f) || lab_text_location(f) || lab_duration_location(f) || lab_mutlist_checked(f) || lab_scope_checked(f) || lab_atom_write(inst) || lab_shared_checked(f) || lab_channel_send(inst) || lab_expect(f) || lab_bytes_checked(f) || lab_float_checked(f) || lab_decimal_builtin(f)) &&
+	   len(inst.params) == len(slots) + offset &&
+	   (said == nil || lab_bound_result(said, inst.ret) ||
+	    (lab_closure_type(said) && lab_closure_type(inst.ret)) ||
+	    (lab_reply_set(said) && lab_result_member(said, inst.ret) >= 0)) &&
+	   lab_call_target(f, inst) {
+		g.fc.lab_calls[e] = inst
+		if f != lending.f do g.fc.lab_kept[e] = slice.clone(slots)
+	}
 	// After the arguments, which can read the field or assign to it, and then this isn't what it holds now.
 	if reuse != "" do w("if (%s%s == %s) {{ %s = NULL; sl_release(%s); }}", reuse_when != "" ? tprintf("%s && ", reuse_when) : "", reuse, receiver, reuse, receiver)
-	call := strings.builder_make(context.temp_allocator)
-	sbprintf(&call, "%s(", inst.lent_name != "" ? inst.lent_name : inst.name)
-	first := true
-	if f.has_self {
-		if !param_borrowed(f, 0) do take(receiver)
-		strings.write_string(&call, receiver)
-		first = false
+	if f.has_self do all[0] = receiver
+	for a, i in all do if !param_borrowed(f, i) do take(a)
+	ct := ctype(inst.ret)
+	callee := inst.lent_name != "" ? inst.lent_name : inst.name
+	compact := g.lab_split_size > 0 && (g.fc.parent != nil || g.fc.fn_info != nil) && !g.no_text && g.fc.parts == nil
+	discard := compact && g.fc.lab_discard == e && inst.ret.kind == .Void && said == nil &&
+	           in_place == "" && reuse == "" && !chain_is_optional(e)
+	start := strings.builder_len(g.fc.b)
+	name := in_place != "" ? new_temp(ct, in_place) : new_call_temp(ct, callee, all, discard)
+	check := in_place == "" && !never_unwinds(f) && !(discard && lab_terminal_call(e))
+	releases: Lab_Call_Releases
+	batch: ^Lab_Call_Releases
+	if compact && check && g.tasks && positions_apart && len(after) == 0 &&
+	   g.lab_ref_runtime != .Inline && (strings.builder_len(g.protos) + strings.builder_len(g.funcs)) / g.lab_split_size >= 2 {
+		batch = &releases
 	}
-	for a, i in args {
-		if !first do strings.write_string(&call, ", ")
-		first = false
-		if !param_borrowed(f, i + offset) do take(a)
-		strings.write_string(&call, a)
-	}
-	strings.write_string(&call, ")")
-	name := new_temp(ctype(inst.ret), in_place != "" ? in_place : strings.to_string(call))
 	// Whatever was made to lend it is released now, as it would be in the function had that owned it, not at the end of the statement.
-	if f.has_self && param_borrowed(f, 0) do release_pending(receiver)
+	if f.has_self && param_borrowed(f, 0) do release_pending(receiver, batch)
 	for a, i in args {
-		if param_borrowed(f, i + offset) do release_pending(a)
+		if param_borrowed(f, i + offset) do release_pending(a, batch)
 	}
-	for a in after do w("%s", a)
-	if in_place == "" && !never_unwinds(f) do emit_unwind_check()
+	for a in after do release_last_loan(a)
+	if check && g.tasks {
+		if len(releases) != 0 do lab_release_unwind(releases[:])
+		else do emit_unwind_check()
+	}
 	if said != nil do return convert(name, inst.ret, said)
 	return name
+}
+
+@(private = "file")
+lab_call_target :: proc(f: ^Fn_Info, inst: ^Instance) -> bool {
+	return f.decl.body != nil && (len(inst.from) == 0 || lab_simple_instance(inst, caller = g.emitting)) ||
+	       lab_builtin_call(f) || lab_char_callee(inst) || lab_text_builtin(inst) || lab_private_builtin(g.emitting, inst) || lab_sql_any(g.emitting, inst) ||
+	       lab_pool_cast(g.emitting, inst) || lab_scope_checked(f) || lab_atom_write(inst) || lab_channel_send(inst) || lab_expect(f) || lab_decimal_builtin(f)
 }
 
 // `s.byteAt(i)`, `b.at(i)` and `b.set(i, byte)` of `Bytes` or `MutBytes`, written where they're called in a program with tasks, as `xs[i]` is, so a
@@ -9200,19 +12217,20 @@ finish_call :: proc(e: ^Expr, res: Res_Call, f: ^Fn_Info, to: []^Type, receiver,
 @(private = "file")
 checked_in_place :: proc(f: ^Fn_Info, receiver: string, args: []string, pos: Pos) -> string {
 	if f.decl.body != nil || f.owner == nil || f.library != "prelude" || len(args) == 0 do return ""
+	byte_at := f.owner.name == "string" && f.name == "byteAt"
+	at := (f.owner.name == "Bytes" || f.owner.name == "MutBytes") && f.name == "at"
+	set := f.owner.name == "MutBytes" && f.name == "set"
+	if !byte_at && !at && !set do return ""
 	out_of_range := tprintf("(uint64_t)%s >= (uint64_t)%s->len", args[0], receiver)
-	switch tprintf("%s.%s", f.owner.name, f.name) {
-	case "string.byteAt":
+	if byte_at {
 		emit_failed_check(out_of_range, tprintf("sl_where = %s; sl_string_byte_at(%s, %s);", where_text(pos), receiver, args[0]))
-	case "Bytes.at", "MutBytes.at":
+	} else {
 		emit_failed_check(out_of_range, tprintf("sl_bytes_index_unfit(%s, %s, %s->len);", where_text(pos), args[0], receiver))
-	case "MutBytes.set":
-		emit_failed_check(out_of_range, tprintf("sl_bytes_index_unfit(%s, %s, %s->len);", where_text(pos), args[0], receiver))
+	}
+	if set {
 		emit_failed_check(tprintf("(uint64_t)%s > 255", args[1]), tprintf("sl_byte_unfit(%s, %s);", where_text(pos), args[1]))
 		w("((char *)%s->bytes)[%s] = (char)%s;", receiver, args[0], args[1])
 		return "0"
-	case:
-		return ""
 	}
 	return tprintf("(int64_t)(unsigned char)%s->bytes[%s]", receiver, args[0])
 }
@@ -9265,7 +12283,7 @@ cant_fail :: proc(e: ^Expr) -> bool {
 		}
 	case Field_Expr:
 		// What a list, a map, a set, a string or `Bytes` holds its length in. A `Range` works its own out, and can panic.
-		if v.optional || v.name != "length" || !cant_fail(v.base) do return false
+		if field_optional(v) || v.name != "length" || !cant_fail(v.base) do return false
 		t := canon(v.base.type)
 		if t.kind == .Prim do return t.prim == .String
 		if t.kind != .Named || !t.info.is_prelude do return false
@@ -9274,7 +12292,7 @@ cant_fail :: proc(e: ^Expr) -> bool {
 			return true
 		}
 	case If_Expr:
-		if v.let_name != "" || len(v.clauses) > 0 || v.cond == nil || v.otherwise == nil || !cant_fail(v.cond) || !cant_fail_block(v.then) do return false
+		if v.let_name != "" || len(if_clauses(v)) > 0 || v.cond == nil || v.otherwise == nil || !cant_fail(v.cond) || !cant_fail_block(v.then) do return false
 		if b, is_block := v.otherwise.v.(Block_Expr); is_block do return cant_fail_block(b.block)
 		return cant_fail(v.otherwise)
 	}
@@ -9355,7 +12373,7 @@ refines_only :: proc(f: ^Fn_Info, args: []^Type, own_too := false) -> bool {
 			return false
 		}
 		if at >= len(args) do continue
-		for b in p.constraints {
+		for b in type_constraints(p) {
 			if satisfies(args[at], subst(b, f.owner_params, args)) != "" do return false
 		}
 	}
@@ -9367,11 +12385,11 @@ refines_only :: proc(f: ^Fn_Info, args: []^Type, own_too := false) -> bool {
 builtin_panics :: proc(f: ^Fn_Info) -> bool {
 	if about_caller(f) do return true
 	if f.owner == nil do return names_callers_place(f)
-	name := tprintf("%s.%s", f.owner.name, f.name)
 	// It's written in Sloppy, but all it can panic about is what it was called with, and it calls C that reads where it was called.
-	if name == "string.chars" || name == "string.graphemes" || name == "Scope.parallel" || name == "int.toString" do return true
+	if f.owner.name == "string" && (f.name == "chars" || f.name == "graphemes") do return true
+	if f.owner.name == "int" && f.name == "toString" do return true
 	// And where a task was started is what the watchdog says, if it holds its thread. `onEnd` on a scope that's ended names its line.
-	if name == "Scope.spawn" || name == "Scope.onEnd" do return true
+	if f.owner.name == "Scope" && (f.name == "parallel" || f.name == "spawn" || f.name == "onEnd") do return true
 	// These too, but only when the program calls them: inside the prelude, as when `update` calls `modify`, the call isn't the line to name.
 	if f.owner.is_prelude && f.owner.name == "Atom" && (f.name == "update" || f.name == "modify" || f.name == "set") do return g.file != c.prelude.file
 	// A send that puts what can't go to another core into a channel that has gone to one.
@@ -9379,13 +12397,18 @@ builtin_panics :: proc(f: ^Fn_Info) -> bool {
 	if f.owner.is_prelude && f.owner.name == "SharedMap" && (f.name == "update" || f.name == "put" || f.name == "remove") do return g.file != c.prelude.file
 	if names_callers_place(f) do return true
 	if f.decl.body != nil do return false
-	switch name {
-	case "Channel.bounded", "string.slice", "string.byteAt", "string.charAt", "string.toInt", "Bytes.new", "Bytes.at", "Bytes.slice", "float.fixed", "float.fromBits32", "float.roundToInt", "MutList.set", "MutList.insert", "MutList.remove", "Option.expect", "Result.expect", "Bytes.toMut", "MutBytes.empty", "MutBytes.zeroed", "MutBytes.truncate", "MutBytes.push", "MutBytes.pushAll", "MutBytes.at", "MutBytes.set", "MutBytes.slice":
-		return true
-	case "MutBytes.$withCapacity", "MutBytes.$push2", "MutBytes.$push4", "MutBytes.$push8":
-		return true
-	case "Decimal.fromFloat", "Decimal.round", "Decimal.divide", "Decimal.movePoint":
-		return true
+	switch f.owner.name {
+	case "Channel": return f.name == "bounded"
+	case "string": return f.name == "slice" || f.name == "byteAt" || f.name == "charAt" || f.name == "toInt"
+	case "Bytes": return f.name == "new" || f.name == "at" || f.name == "slice" || f.name == "toMut"
+	case "float": return f.name == "fixed" || f.name == "fromBits32" || f.name == "roundToInt"
+	case "MutList": return f.name == "set" || f.name == "insert" || f.name == "remove"
+	case "Option", "Result": return f.name == "expect"
+	case "MutBytes":
+		switch f.name {
+		case "empty", "zeroed", "truncate", "push", "pushAll", "at", "set", "slice", "$withCapacity", "$push2", "$push4", "$push8": return true
+		}
+	case "Decimal": return f.name == "fromFloat" || f.name == "round" || f.name == "divide" || f.name == "movePoint"
 	}
 	return false
 }
@@ -9399,7 +12422,6 @@ keeps_callers_place :: proc(f: ^Fn_Info) -> bool {
 }
 
 // Whether its body calls `panicAtCaller` or `callerPlace`, or the interface's default it took does.
-@(private = "file")
 about_caller :: proc(f: ^Fn_Info) -> bool {
 	return f.about_caller || f.taken != nil && f.taken.about_caller
 }
@@ -9411,10 +12433,10 @@ names_callers_place :: proc(f: ^Fn_Info) -> bool {
 	if f.library != "prelude" || f.decl.body == nil do return false
 	// What `any` panics about, as a rule it couldn't keep, is said at the test's line that asked for the value: `any` calls `panicAtCaller`.
 	if f.owner == nil do return strings.has_prefix(f.name, "$any")
-	if f.owner.name == "Choices" do return true
-	switch tprintf("%s.%s", f.owner.name, f.name) {
-	case "List.$item", "MutList.$item", "Duration.millis", "Duration.seconds", "Duration.minutes", "Duration.hours":
-		return true
+	switch f.owner.name {
+	case "Choices": return true
+	case "List", "MutList": return f.name == "$item"
+	case "Duration": return f.name == "millis" || f.name == "seconds" || f.name == "minutes" || f.name == "hours"
 	}
 	return false
 }
@@ -9434,6 +12456,7 @@ gen_variant_call :: proc(e: ^Expr, res: Res_Variant_Call) -> string {
 	values := make([]string, len(res.slots), context.temp_allocator)
 	for slot, i in res.slots do values[i] = value_as(slot, params[i])
 	if is_by_value_union(res.info) {
+		start := strings.builder_len(g.fc.b)
 		name := local_name("t")
 		w("%s %s = {{.tag = %d}};", ct.name, name, res.index)
 		for value, i in values {
@@ -9444,6 +12467,7 @@ gen_variant_call :: proc(e: ^Expr, res: Res_Variant_Call) -> string {
 		return name
 	}
 	struct_name := strings.trim_suffix(ct.name, " *")
+	start := strings.builder_len(g.fc.b)
 	name := new_temp(ct, object_alloc(ct, tprintf("sl_alloc(sizeof(%s), %s)", struct_name, drop_of(ct))))
 	w("%s->tag = %d;", name, res.index)
 	for value, i in values {
@@ -9522,6 +12546,12 @@ gen_rule_check :: proc(e: ^Expr, info: ^Named_Info, value: string, ct: ^C_Type, 
 		d := info.type_decl
 		why = tprintf("%s: %s", g.expected_why, d.rule_message != "" ? d.rule_message : why)
 	}
+	if lab_enabled && !g.no_text && (e == g.expected || info.kind == .Distinct || info.kind == .Record) {
+		if site, ok := g.fc.lab_rules[e]; ok && !g.fc.callers_place && g.written_at == nil {
+			site.why = strings.clone(why)
+			g.fc.lab_rules[e] = site
+		}
+	}
 	w("if (!%s) sl_panic(%s, %s);", ok, where_text(e.pos), c_string(why))
 	emit_unwind_check()
 }
@@ -9540,6 +12570,9 @@ asks_rule :: proc(e: ^Expr, info: ^Named_Info, value: string, ct: ^C_Type, of: ^
 		args = made.args
 	}
 	inst := instance(rule, rule.tparams, args)
+	if lab_enabled && !g.no_text && g.emitting != nil && (info.kind == .Record || info.kind == .Distinct) {
+		g.fc.lab_rules[e] = {instance = inst}
+	}
 	// Lent, where the rule only reads it, as a call written out would be. A literal's own check still gives it a reference, as it always has.
 	if lend && inst.lent_name != "" && param_borrowed(rule, 0) {
 		ok := new_temp(ctype(t_bool), tprintf("%s(%s)", inst.lent_name, value))
@@ -9572,7 +12605,7 @@ gen_value_call :: proc(e: ^Expr, v: Call, res: Res_Value_Call) -> string {
 	// `a?.run()`, where `run` is a field that holds a function: as with a method, the call only happens if there's a value.
 	if field, is_field := v.callee.v.(Field_Expr); is_field && field.base.type != nil {
 		base_type := canon(mono(field.base.type))
-		if base_type.kind == .Named && base_type.info == option_info && (field.optional || chain_is_optional(field.base)) {
+		if base_type.kind == .Named && base_type.info == option_info && (field_optional(field) || chain_is_optional(field.base)) {
 			base := borrow(field.base)
 			ct := ctype(mono(e.type))
 			nothing := canon(mono(e.type)).kind == .Void
@@ -9613,7 +12646,6 @@ gen_value_call :: proc(e: ^Expr, v: Call, res: Res_Value_Call) -> string {
 // work it out from the parameters' types alone, so they agree. It's the same on every target, though others have more registers, as the C a
 // program becomes doesn't depend on where it's compiled or for what, and a pointer costs them next to nothing. Every program without such a
 // function value has the C it had.
-@(private = "file")
 closure_takes_pointer :: proc(params: []^Type) -> []bool {
 	out := make([]bool, len(params), context.temp_allocator)
 	used := 1
@@ -9663,7 +12695,11 @@ gen_record :: proc(e: ^Expr, v: Record_Lit) -> string {
 
 	// What the checker made as a constant, as an `@` path, with nothing in it that's only known when the program runs (`@Order.lines[2]`, but
 	// not `@Order.lines[i]`), is laid out once, as a top-level `let`'s value is, so making one never allocates or counts.
-	if v.constant && resolved_data(e) do return constant_data(e, t)
+	if v.constant {
+		name := resolved_data(e) ? constant_data(e, t) : ""
+		if lab_enabled && !g.no_text && lab_field_path(t) do g.fc.lab_paths[e] = {t, name}
+		if name != "" do return name
+	}
 
 	if res.variant >= 0 && is_enum(res.info) do return unit_object(ct, res.variant)
 	declared: []Field = res.info.fields
@@ -9679,21 +12715,25 @@ gen_record :: proc(e: ^Expr, v: Record_Lit) -> string {
 		w("%s %s = &record_%d;", ct.name, name, id)
 		return name
 	}
-	values := make([]string, len(v.fields), context.temp_allocator)
+	discard := discard_temps()
+	values: []string
+	if !discard do values = make([]string, len(v.fields), context.temp_allocator)
 	for field, i in v.fields {
 		field_type := t_void
 		for f in declared {
 			if f.name == field.name do field_type = canon_in(f.type, res.info.params, t.args)
 		}
+		value: string
 		if field.from_default {
 			// It was checked with the type's own parameters, which is what `items: List<T> = []` is written in terms of.
 			from_before, to_before := g.fc.from, g.fc.to
 			g.fc.from, g.fc.to = res.info.params, t.args
-			values[i] = value_as(field.value, field_type)
+			value = value_as(field.value, field_type)
 			g.fc.from, g.fc.to = from_before, to_before
-			continue
+		} else {
+			value = value_as(field.value, field_type)
 		}
-		values[i] = value_as(field.value, field_type)
+		if !discard do values[i] = value
 	}
 
 	struct_name := strings.trim_suffix(ct.name, " *")
@@ -9701,14 +12741,18 @@ gen_record :: proc(e: ^Expr, v: Record_Lit) -> string {
 		unsupported(e.pos, e.end, "named fields in this union")
 		return "0"
 	}
-	name := new_temp(ct, object_alloc(ct, tprintf("sl_alloc(sizeof(%s), %s)", struct_name, drop_of(ct))))
-	if res.variant >= 0 do w("%s->tag = %d;", name, res.variant)
-	for field, i in v.fields {
-		take(values[i])
-		if res.variant >= 0 {
-			w("%s->as.%s.%s = %s;", name, c_variant(res.info.variants[res.variant].name), c_field(field.name), values[i])
-		} else {
-			w("%s->%s = %s;", name, c_field(field.name), values[i])
+	drop := drop_of(ct)
+	name := "record"
+	if !discard {
+		name = new_temp(ct, object_alloc(ct, tprintf("sl_alloc(sizeof(%s), %s)", struct_name, drop)))
+		if res.variant >= 0 do w("%s->tag = %d;", name, res.variant)
+		for field, i in v.fields {
+			take(values[i])
+			if res.variant >= 0 {
+				w("%s->as.%s.%s = %s;", name, c_variant(res.info.variants[res.variant].name), c_field(field.name), values[i])
+			} else {
+				w("%s->%s = %s;", name, c_field(field.name), values[i])
+			}
 		}
 	}
 	// Made through a type parameter, the type may have no rule, and then it's always `Ok`. A variant has none.
@@ -9825,7 +12869,7 @@ changes_one_of_its_fields :: proc(v: With_Expr) -> bool {
 	res, is_call := value.res.(Res_Call)
 	if !is_call || !makes_a_changed_copy(res) do return false
 	receiver, is_field := res.receiver.v.(Field_Expr)
-	return is_field && !receiver.optional && receiver.name == v.fields[0].name && same_place(receiver.base, v.base)
+	return is_field && !field_optional(receiver) && receiver.name == v.fields[0].name && same_place(receiver.base, v.base)
 }
 
 @(private = "file")
@@ -9905,7 +12949,17 @@ clone_fn :: proc(ct: ^C_Type, t: ^Type) -> string {
 		}
 	}
 	strings.write_string(&b, "  return out;\n}\n\n")
+	// The ordinary walk can request a clone before lowering replaces its
+	// caller. When it already starts at a cut, let the splitter follow it
+	// from surviving C (including a later lab replacement bridge).
+	start := strings.builder_len(g.funcs)
 	strings.write_string(&g.funcs, strings.to_string(b))
+	if made := lab_con_clone(&g, ct); made != nil {
+		lab_con_cut(start, made.name, made)
+	} else if g.lab_split_size > 0 && !g.no_text && (start == 0 || len(g.cuts) > 0 && g.cuts[len(g.cuts)-1].end == start) {
+		append(&g.cuts, Cut{reached = {g.reached_from, len(g.reached)}, end = strings.builder_len(g.funcs),
+		                    name = name, only_function = name})
+	}
 	return name
 }
 
@@ -9917,34 +12971,28 @@ closures are equal only if they're the same object, and the runtime finds a clos
 a backtrace, and a stripped build has none. A build that keeps them names each closure after the function it's in, for a backtrace and a debugger.
 */
 @(private = "file")
-gen_lambda :: proc(e: ^Expr, v: Lambda) -> string {
-	res := e.res.(Res_Lambda)
-	t := canon(mono(e.type))
-	// A `T` looks shareable to the checker, which doesn't know what it will be. Here it's known, however many generic calls it came through.
-	if prune(e.type).went_plain {
-		for b in res.captures {
-			if captured := mono(b.type); !is_shareable(captured) {
-				at, ok := captured_place(e, b.name)
-				if !ok do at = {e.pos, e.end}
-				report_crossing_here({at.pos, at.end, tprintf("this closure captures `%s`, which here is `%s` and can change, so it can't be used where a plain `fn` is expected", b.name, type_name(captured)), "", ok ? e : nil})
-			}
+lambda_environment :: proc(e: ^Expr, id: string, res: Res_Lambda, capture_cts: []^C_Type, lab_entry: bool) -> (string, string) {
+	if g.no_text {
+		// Reachability can diagnose an unbounded type, and visits can
+		// request the concrete layouts of fields. Keep both in order.
+		for b, i in res.captures {
+			value := mono(b.type)
+			if reaches_anything(value) && !b.boxed do _ = visit_of(capture_cts[i], value, "", "")
 		}
-	}
-	at := next_id()
-	id := aprintf("%s_%d", g.fc.name, at) // named after the function it's in, and its place there
-	ret_ct := ctype(t.ret)
-
-	// What it captures: copies of immutable values, and for a `var` the box it lives in.
-	capture_cts := make([]^C_Type, len(res.captures))
-	for b, i in res.captures {
-		value_ct := ctype(mono(b.type))
-		capture_cts[i] = b.boxed ? box_ct(value_ct) : value_ct
+		return "", "drop"
 	}
 	// Merged, see "Closures": its struct is named for what's in it, so closures that hold the same things are one struct.
 	env := aprintf("Env_%s", id)
 	fields := strings.builder_make(context.temp_allocator)
 	for ct, i in capture_cts do sbprintf(&fields, "  %s sl_c%d;\n", ct.name, i)
-	if merge_closures do env = aprintf("Env_%d", stable_id(tprintf("env %s", strings.to_string(fields))))
+	if merge_closures {
+		env = aprintf("Env_%d", stable_id(tprintf("env %s", strings.to_string(fields))))
+	} else if lab_entry {
+		// Share by exact field types. A leading zero keeps this private
+		// id space apart from adapted functions' unpadded Env_<stable_id>
+		// within the same reserved family of C names.
+		env = aprintf("Env_0%d", stable_id_in(strings.to_string(fields), &g.lab_env_ids))
+	}
 	if env not_in g.closures_made {
 		g.closures_made[env] = true
 		sbprintf(&g.types, "typedef struct {{\n  SlClosure c;\n%s}} %s;\n", strings.to_string(fields), env)
@@ -9961,9 +13009,12 @@ gen_lambda :: proc(e: ^Expr, v: Lambda) -> string {
 	}
 	// A closure is only reached through a `fn`, so it can only be on a cycle through what it captured if that could lead to one too.
 	trace := strings.builder_make(context.temp_allocator)
+	slots := make([]Lab_Mem_Slot, len(capture_cts), context.temp_allocator)
 	for b, i in res.captures {
 		value := mono(b.type)
+		slots[i] = {capture_cts[i], value, tprintf("sl_c%d", i), tprintf(" captures %s%s", b.boxed ? "var " : "", b.name), capture_cts[i].rc, .None}
 		if !reaches_anything(value) do continue
+		slots[i].visit = b.boxed ? .Object : lab_mem_slot_of(capture_cts[i], value, "", "").visit
 		label := c_string(tprintf(" captures %s%s", b.boxed ? "var " : "", b.name))
 		if b.boxed {
 			sbprintf(&trace, "  visit((SlObj *)x->sl_c%d, %s);\n", i, label)
@@ -9980,22 +13031,58 @@ gen_lambda :: proc(e: ^Expr, v: Lambda) -> string {
 	}
 	env_drop := define_drop({
 		own = tprintf("env_%s", id),
+		plain_header = 24,
+		plain_fields = capture_cts,
 		struct_name = env,
 		body = strings.to_string(drop),
-		share = {struct_name = env, fields = shared[:]},
+		share = {struct_name = env, fields = shared[:], plain_header = 24}, // SlClosure
 		trace = strings.to_string(trace),
+		shape = {kind = .Fields, header = 24, slots = slots},
 		label = position_string(c_string(tprintf("closure at %s:%d", path_at(g.file, e.pos.offset), e.pos.line))),
 		layout = strings.to_string(layout),
 	})
+	return env, env_drop
+}
+
+@(private = "file")
+gen_lambda :: proc(e: ^Expr, v: Lambda) -> string {
+	res := e.res.(Res_Lambda)
+	t := canon(mono(e.type))
+	// A `T` looks shareable to the checker, which doesn't know what it will be. Here it's known, however many generic calls it came through.
+	if prune(e.type).went_plain {
+		for b in res.captures {
+			if captured := mono(b.type); !is_shareable(captured) {
+				at, ok := captured_place(e, b.name)
+				if !ok do at = {e.pos, e.end}
+				report_crossing_here({at.pos, at.end, tprintf("this closure captures `%s`, which here is `%s` and can change, so it can't be used where a plain `fn` is expected", b.name, type_name(captured)), "", ok ? e : nil})
+			}
+		}
+	}
+	reached_from := max(g.reached_from, len(g.reached) - 1) // `reach` leaves out one that's the same as the last
+	at := next_id()
+	id := aprintf("%s_%d", g.fc.name, at) // named after the function it's in, and its place there
+	ret_ct := ctype(t.ret)
+
+	// What it captures: copies of immutable values, and for a `var` the box it lives in.
+	capture_cts := make([]^C_Type, len(res.captures))
+	for b, i in res.captures {
+		value_ct := ctype(mono(b.type))
+		capture_cts[i] = b.boxed ? box_ct(value_ct) : value_ct
+	}
+	lab_entry := lab_enabled && !g.no_text && !merge_closures && !test_cover && !debug_lines
+	env, env_drop := lambda_environment(e, id, res, capture_cts, lab_entry)
 
 	// What it takes, after its name. A merged one's name is only known once its C is.
 	takes := strings.builder_make(context.temp_allocator)
-	strings.write_string(&takes, "(SlClosure *self")
 	by_pointer := closure_takes_pointer(t.params)
-	for p, i in t.params do sbprintf(&takes, by_pointer[i] ? ", const %s *sl_p%d" : ", %s sl_a%d", declared_ctype(p), i)
-	strings.write_string(&takes, ")")
-	fn_name := aprintf("lambda_%s", id)
-	if !merge_closures do sbprintf(&g.protos, "static %s %s%s;\n", ret_ct.name, fn_name, strings.to_string(takes))
+	fn_name: string
+	if !g.no_text {
+		strings.write_string(&takes, "(SlClosure *self")
+		for p, i in t.params do sbprintf(&takes, by_pointer[i] ? ", const %s *sl_p%d" : ", %s sl_a%d", declared_ctype(p), i)
+		strings.write_string(&takes, ")")
+		fn_name = aprintf("lambda_%s", id)
+		if !merge_closures && !lab_entry do sbprintf(&g.protos, "static %s %s%s;\n", ret_ct.name, fn_name, strings.to_string(takes))
+	}
 
 	// The function itself, in its own context.
 	outer := g.fc
@@ -10009,25 +13096,41 @@ gen_lambda :: proc(e: ^Expr, v: Lambda) -> string {
 		shown  = outer.shown != "" ? tprintf("closure in %s", strings.trim_prefix(outer.shown, "closure in ")) : "",
 		since_part = outer.since_part,
 	}
-	ctx.b = strings.builder_make()
+	scratch := g.lambda_scratch
+	if scratch == nil {
+		scratch = new(Fn_Ctx)
+		scratch.b = strings.builder_make()
+	} else {
+		g.lambda_scratch = scratch.parent
+	}
+	borrow_walk(&ctx, scratch)
+	ctx.b = scratch.b
+	strings.builder_reset(&ctx.b)
 	g.fc = &ctx
 	push_frame()
-	sbprintf(&ctx.b, "%s *env = (%s *)self;\n", env, env)
-	for p, i in t.params {
-		if by_pointer[i] do sbprintf(&ctx.b, "%s sl_a%d = *sl_p%d;\n", declared_ctype(p), i, i)
+	if !g.no_text {
+		if !lab_entry || len(res.captures) != 0 do sbprintf(&ctx.b, "%s *env = (%s *)self;\n", env, env)
+		for p, i in t.params {
+			if by_pointer[i] do sbprintf(&ctx.b, "%s sl_a%d = *sl_p%d;\n", declared_ctype(p), i, i)
+		}
 	}
 	for b, i in res.captures {
 		ctx.names[b] = b.boxed ? aprintf("env->sl_c%d->v", i) : aprintf("env->sl_c%d", i)
 	}
+	before_fold := strings.builder_len(ctx.b)
 	unasked_captures(&ctx, res.captures, v.body)
+	prologue := strings.builder_len(ctx.b)
 	for b, i in res.params do declare_owned(b, tprintf("sl_a%d", i))
 
 	if block, is_block := v.body.v.(Block_Expr); is_block {
 		discard := canon(t.ret).kind == .Void
 		if discard {
+			if lab_entry && len(block.block.stmts) != 0 {
+				if stmt, ok := block.block.stmts[len(block.block.stmts)-1].v.(Expr_Stmt); ok do ctx.lab_tail = stmt.expr
+			}
 			emit_block(block.block)
 			pop_frame()
-			w("return 0;")
+			write_boundary("return 0;\n")
 		} else {
 			result := local_name("r")
 			w("%s %s = %s;", ret_ct.name, result, ret_ct.zero)
@@ -10036,11 +13139,12 @@ gen_lambda :: proc(e: ^Expr, v: Lambda) -> string {
 			w("return %s;", result)
 		}
 	} else if canon(t.ret).kind == .Void {
+		if lab_entry do ctx.lab_tail = v.body
 		mark_line(v.body.pos)
 		emit_discarded(v.body)
 		flush_temps()
 		pop_frame()
-		w("return 0;")
+		write_boundary("return 0;\n")
 	} else {
 		mark_line(v.body.pos)
 		value := value_as(v.body, t.ret)
@@ -10051,8 +13155,48 @@ gen_lambda :: proc(e: ^Expr, v: Lambda) -> string {
 		pop_frame()
 		w("return %s;", result)
 	}
-	write_it := true
-	if merge_closures {
+	write_it := !g.no_text
+	lowered_as := "" // the IR function that C enters
+	pending: Lab_Callback_Entry
+	if lab_entry {
+		g.lab_lambda_total += 1
+		gap: Lab_Gap
+		size := strings.builder_len(ctx.b)
+		kept_key: u64
+		if g.lab_keeping != nil {
+			kept_key = lab_body_key(&ctx, lab_kept_source(g.lab_keeping, g.file, e.pos, e.end), t.params, t.ret, reached_from)
+			for b in res.captures do kept_key = lab_kept_word(kept_key, lab_kept_deep(g.lab_keeping, mono(b.type)) ~ (b.boxed ? 1 : 0))
+			// Whether enough C has been written decides how it's entered: see `lab_callback_entry`.
+			split := g.lab_split_size > 0 && (strings.builder_len(g.protos) + strings.builder_len(g.funcs)) / g.lab_split_size >= 2
+			kept_key = lab_kept_word(kept_key, u64(prologue) << 2 | (v.on_stack ? 1 : 0) | (split ? 2 : 0))
+		}
+		entry, direct, reused := lab_reuse_lambda(&ctx, kept_key, prologue, &pending)
+		if !reused {
+			if g.lab_saving != nil do lab_save_begin(&g)
+			callbacks := len(g.lab_callbacks)
+			entry, direct = lab_lower_lambda(&g, e, v, res, t, by_pointer, prologue, fn_name, capture_cts, &pending, lab_gaps ? &gap : nil)
+			if g.lab_saving != nil {
+				callback, entered := pending, u8(pending.name != "" ? 1 : 0)
+				if len(g.lab_callbacks) > callbacks do callback, entered = g.lab_callbacks[callbacks], 2
+				lab_save_end(&g, kept_key, entry != "", direct || entry == "" ? "" : strings.to_string(ctx.b)[prologue:], entry, direct, callback, entered)
+			}
+		}
+		if g.lab_keeping != nil do lab_keep_body(g.lab_keeping, fn_name, kept_key, entry, direct ? "direct" : "typed", tprintf("%v", pending), strings.to_string(ctx.b))
+		if entry != "" {
+			g.lab_lambda_bodies += 1
+			if !direct do lowered_as = entry
+			if direct {
+				if entry != fn_name do g.lab_lambda_direct += 1
+				fn_name, write_it = entry, false
+			}
+		} else if lab_gaps {
+			if gap.pos.line == 0 do gap.pos = e.pos
+			if gap.reason == "" do gap.reason = "fallthrough"
+			append(&g.lab_fallbacks, Lab_Fallback{fn_name, path_at(g.file, gap.pos.offset), int(gap.pos.line), size, aprintf("lambda %s", gap.reason), strings.clone(gap.detail)})
+		}
+		sbprintf(&g.protos, "%s %s %s%s;\n", write_it ? "static" : "extern", ret_ct.name, fn_name, strings.to_string(takes))
+	}
+	if merge_closures && !g.no_text {
 		key := strings.builder_make(context.temp_allocator)
 		sbprintf(&key, "lambda %s%s\x00", ret_ct.name, strings.to_string(takes))
 		strings.write_string(&key, strings.to_string(ctx.b))
@@ -10064,16 +13208,76 @@ gen_lambda :: proc(e: ^Expr, v: Lambda) -> string {
 		}
 	}
 	if write_it {
+		start := strings.builder_len(g.funcs)
 		write_function(tprintf("static %s %s%s", ret_ct.name, fn_name, strings.to_string(takes)), &ctx, e.pos)
+		if pending.name != "" {
+			append(&g.lab_pending_callbacks, Lab_Pending_Callback{pending, {start, strings.builder_len(g.funcs)}})
+		}
 		// A place to cut too, as nothing else is half written now, so a function with many closures doesn't make one file much bigger than the rest.
-		append(&g.cuts, Cut{reached = {g.reached_from, len(g.reached)}, end = strings.builder_len(g.funcs), name = fn_name})
+		cut := Cut{reached = {g.reached_from, len(g.reached)}, end = strings.builder_len(g.funcs), name = fn_name}
+		indirect := false
+		for p in by_pointer do indirect ||= p
+		if lowered_as != "" && pending.name == "" && !indirect {
+			body: ^Lab_Function
+			#reverse for &fn in g.lab do if fn.name == lowered_as {
+				body = &fn
+				break
+			}
+			types := make([]^Type, len(res.captures), context.temp_allocator)
+			for b, i in res.captures do types[i] = mono(b.type)
+			cut.memory = lab_con_lambda(&g, fn_name, body, t, res.captures, capture_cts, ctx.names, types)
+		} else if lab_entry && lowered_as == "" && pending.name == "" && !indirect && !test_cover {
+			cut.memory = lab_con_idle(&g, fn_name, strings.to_string(ctx.b), t.params, ret_ct)
+		}
+		if cut.memory != nil {
+			// C's text has the closure before it, and what that needed.
+			if len(g.cuts) == 0 || g.cuts[len(g.cuts)-1].end < start do append(&g.cuts, Cut{reached = cut.reached, end = start, name = fn_name})
+			cut.only_function, cut.kept = fn_name, true
+		}
+		append(&g.cuts, cut)
 	}
 	g.fc = outer
+	recycle_walk(&ctx, scratch)
+	scratch.b, scratch.parent = ctx.b, g.lambda_scratch
+	g.lambda_scratch = scratch
+	if discard_temps() {
+		_ = ctype(t)
+		for b in res.captures do _ = local_place(outer, b)
+		return "temp"
+	}
+
+	capture_place :: proc(ctx: ^Fn_Ctx, b: ^Binding) -> string {
+		place := local_place(ctx, b)
+		// Capture the box itself, including inside another closure.
+		return b.boxed ? strings.trim_suffix(place, "->v") : place
+	}
+	// Only a guaranteed split links the optimized reference runtime. For
+	// empty and scalar-only captures there's no retain to offset another call.
+	compact, refs := false, false
+	if lab_entry && !v.on_stack && g.lab_split_size > 0 && g.lab_ref_runtime != .Inline &&
+	   (strings.builder_len(g.protos) + strings.builder_len(g.funcs)) / g.lab_split_size >= 2 {
+		n := 0
+		for ct in capture_cts do if ct.heap && ct.rc && ct.drop == "" do n += 1
+		compact = n > 0
+		refs = compact && n == len(capture_cts) && n <= 4
+	}
 
 	// Making the closure. One that can't outlive the call goes on the stack, immortal so nothing frees it, and releasing what it captured is left for later.
 	// Merged, its name is from its place in the function alone, so that function's C is the same wherever it is.
+	start := strings.builder_len(outer.b)
 	name: string
-	if v.on_stack {
+	// The ordinary C fallback can also keep small, uncounted environments
+	// locally. No drop or pending temporary is needed, even on failure.
+	local_child := lab_entry && outer.lab_child == e && !v.on_stack && len(capture_cts) <= 8
+	if local_child {
+		for ct in capture_cts do if ct.rc || ct.drop != "" || ct.name != "bool" && !lab_slot_word(ct) do local_child = false
+	}
+	if local_child {
+		name = local_name("t")
+		sbprintf(&outer.b, "%s e%s = {{{{%s, (void *)%s}}", env, name, IMMORTAL_HEADER, fn_name)
+		for b in res.captures do sbprintf(&outer.b, ", %s", capture_place(outer, b))
+		w("}};\nSlClosure *%s = &e%s.c;", name, name)
+	} else if v.on_stack {
 		local := merge_closures ? aprintf("env_%d", at) : aprintf("env_%s", id)
 		w("%s %s;", env, local)
 		w("%s.c.h.rc = 1; %s.c.h.flags = SL_IMMORTAL; %s.c.h.size_class = 0; %s.c.h.drop = NULL;", local, local, local, local)
@@ -10081,15 +13285,41 @@ gen_lambda :: proc(e: ^Expr, v: Lambda) -> string {
 		stack_ct^ = ctype(t)^
 		stack_ct.drop = env_drop
 		name = new_temp(stack_ct, tprintf("(%s)&%s", stack_ct.name, local))
+	} else if compact {
+		lab_env_helpers(&g)
+		if refs {
+			args := strings.builder_make(context.temp_allocator)
+			for b in res.captures do sbprintf(&args, ", %s", capture_place(outer, b))
+			name = new_temp(ctype(t), tprintf("fn_0_env%d(%s, (void *)%s%s)", len(capture_cts), env_drop, fn_name, strings.to_string(args)))
+		} else {
+			name = new_temp(ctype(t), tprintf("fn_0_env(sizeof(%s), %s, (void *)%s)", env, env_drop, fn_name))
+		}
 	} else {
 		name = new_temp(ctype(t), tprintf("sl_alloc(sizeof(%s), %s)", env, env_drop))
 	}
-	w("%s->fn = (void *)%s;", name, fn_name)
+	if lab_enabled && !g.no_text && lab_closure_type(t) {
+		// Record the physical layout here, where even a captured var has
+		// already been replaced by its actual box pointer.
+		closure := Lab_Closure{entry = fn_name, env = env, drop = env_drop, captures = len(capture_cts)}
+		for ct, i in capture_cts {
+			if i == len(closure.slots) do break
+			switch ct.name {
+			case "bool", "uint8_t", "int8_t":    closure.slots[i] = 1
+			case "uint16_t", "int16_t":          closure.slots[i] = 2
+			case "uint32_t", "int32_t", "float": closure.slots[i] = 4
+			case: closure.slots[i] = lab_slot_word(ct) ? 8 : g.lab_word_unions[ct] ? 16 : 0
+			}
+		}
+		outer.lab_lambdas[e] = closure
+		outer.lab_lambdas_by_type[strings.clone(tprintf("%p|%s", e, lab_signature_key(t)))] = closure
+	}
+	if refs || local_child do return name
+	if !compact do w("%s->fn = (void *)%s;", name, fn_name)
 	for b, i in res.captures {
-		place := local_place(outer, b)
-		if b.boxed {
-			// The box itself: `v12->v` minus the field. Inside another closure it's `env->c3->v`.
-			place = strings.trim_suffix(place, "->v")
+		place := capture_place(outer, b)
+		if compact && capture_cts[i].heap && capture_cts[i].rc && capture_cts[i].drop == "" {
+			w("((%s *)%s)->sl_c%d = lab_ref_get_obj(%s);", env, name, i, place)
+			continue
 		}
 		w("((%s *)%s)->sl_c%d = %s;", env, name, i, place)
 		if r := retain_of(capture_cts[i], place); r != "" do w("%s", r)
@@ -10161,7 +13391,7 @@ gen_binary :: proc(e: ^Expr, v: Binary) -> string {
 		right := gen_expr(v.right)
 		w("%s = %s;", result, right)
 		pop_frame()
-		w("}}")
+		write_boundary("}\n")
 		return result
 	case .Coalesce:
 		t := canon(mono(e.type))
@@ -10288,7 +13518,9 @@ gen_unary :: proc(e: ^Expr, v: Unary) -> string {
 	t := canon(mono(e.type))
 	switch v.op {
 	case .Not:
-		return aprintf("(!%s)", gen_expr(v.value))
+		value := gen_expr(v.value)
+		result := aprintf("(!%s)", value)
+		return result
 	case .Bit_Not:
 		return aprintf("((%s)~%s)", ctype(t).name, gen_expr(v.value))
 	case .Neg:
@@ -10389,7 +13621,7 @@ emit_if_clauses :: proc(v: If_Expr, result: string, type: ^Type) {
 	w("{{")
 	push_frame()
 	outer := len(g.fc.frames)
-	for clause in v.clauses {
+	for clause in if_clauses(v) {
 		if clause.pattern == nil {
 			w("if (%s) {{", gen_expr(clause.value))
 			push_frame()
@@ -10408,10 +13640,9 @@ emit_if_clauses :: proc(v: If_Expr, result: string, type: ^Type) {
 	}
 	for i := len(g.fc.frames) - 1; i >= outer; i -= 1 do emit_release_frame(&g.fc.frames[i], i)
 	w("goto if_%d;", id)
-	clear_frame()
-	pop(&g.fc.frames)
+	discard_frame()
 	w("}}")
-	for _ in 1 ..< len(v.clauses) {
+	for _ in 1 ..< len(if_clauses(v)) {
 		pop_frame()
 		w("}}")
 	}
@@ -10423,7 +13654,7 @@ emit_if_clauses :: proc(v: If_Expr, result: string, type: ^Type) {
 
 @(private = "file")
 emit_if :: proc(e: ^Expr, v: If_Expr, result: string, type: ^Type) {
-	if len(v.clauses) > 0 {
+	if len(if_clauses(v)) > 0 {
 		emit_if_clauses(v, result, type)
 		return
 	}
@@ -10431,6 +13662,7 @@ emit_if :: proc(e: ^Expr, v: If_Expr, result: string, type: ^Type) {
 	// costs nothing, not even the call.
 	if v.let_name == "" && result == "" {
 		if taken, known := known_condition(v.cond); known {
+			if lab_enabled && !g.no_text do g.fc.lab_taken[e] = taken
 			if taken {
 				w("{{")
 				push_frame()
@@ -10443,9 +13675,20 @@ emit_if :: proc(e: ^Expr, v: If_Expr, result: string, type: ^Type) {
 			return
 		}
 	}
+	// The map writers use both !$isType in a statement and $isType in a
+	// value. Record the concrete branch for IR, keeping ordinary discovery.
+	if lab_enabled && !g.no_text && v.let_name == "" && v.cond != nil {
+		cond := v.cond
+		unary, negated := cond.v.(Unary)
+		if negated && unary.op == .Not do cond = unary.value
+		if res, call := cond.res.(Res_Call); call && res.f != nil && res.f.name == "$isType" {
+			if taken, known := known_condition(cond); known do g.fc.lab_taken[e] = cond == v.cond ? taken : !taken
+		}
+	}
 	// `if let x = p` on a parameter the function was made without, which is `None`: only what's done otherwise, and an `else if` as if
 	// it were written where this is.
 	if v.let_name != "" && reads_dropped(v.cond) {
+		if lab_enabled && !g.no_text do g.fc.lab_taken[e] = false
 		if v.otherwise == nil do return
 		if nested, is_if := v.otherwise.v.(If_Expr); is_if {
 			emit_if(v.otherwise, nested, result, type)
@@ -10454,7 +13697,7 @@ emit_if :: proc(e: ^Expr, v: If_Expr, result: string, type: ^Type) {
 		}
 		return
 	}
-	w("{{")
+	write_boundary("{\n")
 	push_frame()
 	if v.let_name != "" {
 		value := borrow(v.cond)
@@ -10476,10 +13719,12 @@ emit_if :: proc(e: ^Expr, v: If_Expr, result: string, type: ^Type) {
 		emit_block_value(v.then, result, type)
 	}
 	pop_frame()
-	w("}}")
-	if v.otherwise != nil do emit_otherwise(v, "else {", result, type)
+	write_boundary("}\n")
+	if v.otherwise != nil {
+		emit_otherwise(v, "else {", result, type)
+	}
 	pop_frame()
-	w("}}")
+	write_boundary("}\n")
 }
 
 // What `$isType<A, B>()` or `$isVoid<T>()` comes to once `T` is settled, if that's the whole condition.
@@ -10501,7 +13746,8 @@ known_condition :: proc(cond: ^Expr) -> (taken, known: bool) {
 
 @(private = "file")
 emit_otherwise :: proc(v: If_Expr, open: string, result: string, type: ^Type) {
-	w("%s", open)
+	if open == "else {" do write_boundary("else {\n")
+	else do write_boundary("{\n")
 	push_frame()
 	if nested, is_if := v.otherwise.v.(If_Expr); is_if {
 		emit_if(v.otherwise, nested, result, type)
@@ -10509,7 +13755,7 @@ emit_otherwise :: proc(v: If_Expr, open: string, result: string, type: ^Type) {
 		emit_branch(v.otherwise, result, type)
 	}
 	pop_frame()
-	w("}}")
+	write_boundary("}\n")
 }
 
 @(private = "file")
@@ -10521,10 +13767,13 @@ emit_match :: proc(e: ^Expr, v: Match_Expr, result: string, type: ^Type) {
 	subject := borrow(v.subject)
 	for arm, i in v.arms {
 		if asks_for_no_type(arm.pattern, subject_type) {
+			if lab_enabled && !g.no_text do g.fc.lab_misses[arm.pattern] = true
 			w("if (0) {{}}")
 			continue
 		}
-		w("if (%s) {{", pattern_test(arm.pattern, subject, subject_type))
+		test := pattern_test(arm.pattern, subject, subject_type)
+		if lab_enabled && !g.no_text && test == "0" do g.fc.lab_misses[arm.pattern] = true
+		w("if (%s) {{", test)
 		push_frame()
 		emit_pattern_bindings(arm.pattern, subject, subject_type)
 		if arm.guard != nil {
@@ -10541,8 +13790,7 @@ emit_match :: proc(e: ^Expr, v: Match_Expr, result: string, type: ^Type) {
 		} else {
 			emit_branch(arm.body, result, type)
 			emit_release_frame(top_frame(), len(g.fc.frames) - 1)
-			clear_frame()
-			pop(&g.fc.frames)
+			discard_frame()
 			frame_exit(id)
 		}
 		w("}}")
@@ -10553,14 +13801,6 @@ emit_match :: proc(e: ^Expr, v: Match_Expr, result: string, type: ^Type) {
 	w("match_%d:;", id)
 	pop_frame()
 	w("}}")
-}
-
-@(private = "file")
-clear_frame :: proc() {
-	f := top_frame()
-	clear(&f.temps)
-	clear(&f.locals)
-	clear(&f.defers)
 }
 
 @(private = "file")
@@ -10607,7 +13847,7 @@ ctor_access :: proc(v: Pat_Ctor, place: string, t: ^Type) -> (Ctor_Access, bool)
 			return Ctor_Access{cond, base, variant.fields, variant.payload, t, false}, true
 		}
 	case .Set:
-		for m, i in t.members {
+		for m, i in type_members(t) {
 			inner, ok := ctor_access(v, tprintf("%s.as.sl_m%d", place, i), m)
 			if ok {
 				inner.cond = aprintf("(%s.tag == %d && %s)", place, i, inner.cond)
@@ -10649,7 +13889,7 @@ pattern_test :: proc(p: ^Pattern, place: string, t: ^Type) -> string {
 			}
 			b := strings.builder_make(context.temp_allocator)
 			strings.write_string(&b, "(0")
-			for m, i in t.members {
+			for m, i in type_members(t) {
 				if implements_here(m, target) do sbprintf(&b, " || %s.tag == %d", place, i)
 				// The table first, so that with no type that says both C sees a constant, and has nothing of the arm.
 				else if could_be_both(m, target) do sbprintf(&b, " || (%s(%s.as.sl_m%d.vt) != 0 && %s.tag == %d)", held_as(canon(m), target), place, i, place, i)
@@ -10750,23 +13990,35 @@ emit_pattern_bindings :: proc(p: ^Pattern, place: string, t: ^Type) {
 	case Pat_Typed:
 		target := canon(mono(c.pattern_types[p]))
 		binding := c.bindings[p]
+		// Save the actual lookup chosen here, including a dispatcher that
+		// ends up with no cases. Its definition waits for all the tables.
+		lab: Lab_Interface_Match
+		if lab_enabled && !g.no_text && lab_interface(target) do lab.target = target
 		switch {
 		case asking_for_interface(target, t):
 			// Each member that implements it gets there its own way. If none does, this arm's test is false, and it only has to compile.
 			declare_owned(binding, zero_literal(ctype(target)))
 			name := g.fc.names[binding]
 			if t.kind == .Set {
-				for m, i in t.members {
+				for m, i in type_members(t) {
 					if implements_here(m, target) {
-						w("if (%s.tag == %d) {{ %s }}", place, i, bind_as_interface(name, tprintf("%s.as.sl_m%d", place, i), m, target))
+						convert := conversion(m, target)
+						w("if (%s.tag == %d) {{ %s }}", place, i, bind_as_interface(name, tprintf("%s.as.sl_m%d", place, i), m, target, convert))
+						if lab.target != nil do append(&lab.cases, Lab_Interface_Case{i, convert, false})
 					} else if could_be_both(m, target) {
-						w("if (%s.tag == %d) {{ %s }}", place, i, bind_held_as(name, tprintf("%s.as.sl_m%d", place, i), canon(m), target))
+						through := held_as(canon(m), target)
+						w("if (%s.tag == %d) {{ %s }}", place, i, bind_held_as(name, tprintf("%s.as.sl_m%d", place, i), target, through))
+						if lab.target != nil do append(&lab.cases, Lab_Interface_Case{i, through, true})
 					}
 				}
 			} else if implements_here(t, target) {
-				w("%s", bind_as_interface(name, place, t, target))
+				w("%s", bind_as_interface(name, place, t, target, conversion(t, target)))
 			} else if could_be_both(t, target) {
-				w("%s", bind_held_as(name, place, t, target))
+				through := held_as(t, target)
+				w("%s", bind_held_as(name, place, target, through))
+				if lab.target != nil do append(&lab.cases, Lab_Interface_Case{-1, through, true})
+			} else {
+				lab.target = nil
 			}
 		case t.kind == .Set && has_member(t, target):
 			bind_copy(binding, tprintf("%s.as.sl_m%d", place, member_index(t, target)))
@@ -10783,6 +14035,7 @@ emit_pattern_bindings :: proc(p: ^Pattern, place: string, t: ^Type) {
 		case:
 			declare_owned(binding, zero_literal(ctype(target)))
 		}
+		if lab.target != nil do g.fc.lab_matches[p] = lab
 	case Pat_Ctor:
 		access, ok := ctor_access(v, place, t)
 		reach_type(t)
@@ -10938,7 +14191,7 @@ borrows_in_place :: proc(e: ^Expr) -> bool {
 		_, is_local := e.res.(Res_Local)
 		return is_local
 	case Field_Expr:
-		if v.optional || chain_is_optional(e) do return false
+		if field_optional(v) || chain_is_optional(e) do return false
 		#partial switch _ in e.res {
 		case Res_Unit, Res_Fn, Res_Const:
 			return false
@@ -10986,7 +14239,7 @@ analyze_stmt :: proc(s: ^Stmt, live: ^Live) {
 	switch v in s.v {
 	case Let_Stmt:
 		if b, ok := c.bindings[s]; ok do live_remove(live, b)
-		if v.pattern != nil do forget_pattern(v.pattern, live)
+		if let_pattern(v) != nil do forget_pattern(let_pattern(v), live)
 		if v.otherwise != nil {
 			branch := make(Live)
 			analyze_block(v.otherwise, &branch)
@@ -11087,7 +14340,7 @@ analyze_expr :: proc(e: ^Expr, live: ^Live) {
 		case Res_Call:
 			// An optional call's arguments only run if there's a value, so they're a branch.
 			callee, _ := v.callee.v.(Field_Expr)
-			optional := res.receiver != nil && (callee.optional || chain_is_optional(res.receiver))
+			optional := res.receiver != nil && (field_optional(callee) || chain_is_optional(res.receiver))
 			if optional {
 				branch := live_copy(live^)
 				analyze_exprs_reversed(res.slots, &branch)
@@ -11155,17 +14408,17 @@ analyze_expr :: proc(e: ^Expr, live: ^Live) {
 	case Try_Expr:
 		analyze_expr(v.value, live)
 	case If_Expr:
-		if len(v.clauses) > 0 {
+		if len(if_clauses(v)) > 0 {
 			lend_typed_clause(v)
 			// Each clause that fails goes to the `else`, and what it binds has only just been made.
 			otherwise := live_copy(live^)
 			if v.otherwise != nil do analyze_expr(v.otherwise, &otherwise)
 			current := live_copy(live^)
 			analyze_block(v.then, &current)
-			for i := len(v.clauses) - 1; i >= 0; i -= 1 {
-				if v.clauses[i].pattern != nil do forget_pattern(v.clauses[i].pattern, &current)
+			for i := len(if_clauses(v)) - 1; i >= 0; i -= 1 {
+				if if_clauses(v)[i].pattern != nil do forget_pattern(if_clauses(v)[i].pattern, &current)
 				live_union(&current, otherwise)
-				analyze_expr(v.clauses[i].value, &current)
+				analyze_expr(if_clauses(v)[i].value, &current)
 			}
 			live_union(live, current)
 			return
@@ -11273,6 +14526,16 @@ Read_Walk :: struct {
 	f:        ^Fn_Info,
 	id:       int, // which walk this is, as a parameter's binding says it's one of this walk's with it: see `walk_param`
 	consumed: []bool,
+	captures: ^[dynamic]^Expr,
+}
+
+// In source order, including reads which only lend their argument.
+lab_defer_reads :: proc(block: ^Block) -> [dynamic]^Expr {
+	reads: [dynamic]^Expr
+	read_walks += 1
+	walk := Read_Walk{id = read_walks, captures = &reads}
+	walk_block(&walk, block)
+	return reads
 }
 
 // A number for each walk, as one walk can start another, for a function the first one calls.
@@ -11336,12 +14599,12 @@ lend_loop_item :: proc(b: ^Binding, v: For_Stmt) {
 // `shape` holds it for as long as `x` is there, so `x` needs no reference of its own. It's what a union's JSON writer asks of each variant.
 @(private = "file")
 lend_typed_clause :: proc(v: If_Expr) {
-	if len(v.clauses) != 1 || v.clauses[0].pattern == nil do return
-	if _, is_typed := v.clauses[0].pattern.v.(Pat_Typed); !is_typed do return
-	x := c.bindings[v.clauses[0].pattern]
-	res, is_local := v.clauses[0].value.res.(Res_Local)
+	if len(if_clauses(v)) != 1 || if_clauses(v)[0].pattern == nil do return
+	if _, is_typed := if_clauses(v)[0].pattern.v.(Pat_Typed); !is_typed do return
+	x := c.bindings[if_clauses(v)[0].pattern]
+	res, is_local := if_clauses(v)[0].value.res.(Res_Local)
 	if x == nil || !is_local || x.boxed do return
-	if _, is_name := v.clauses[0].value.v.(Ident); !is_name do return
+	if _, is_name := if_clauses(v)[0].value.v.(Ident); !is_name do return
 	held := res.binding
 	if held.is_var || held.boxed do return
 	read_walks += 1
@@ -11404,7 +14667,9 @@ walk_expr :: proc(walk: ^Read_Walk, e: ^Expr, keeps: bool) {
 	case Int_Lit, Char_Lit, Float_Lit, Bool_Lit, Dot_Name, Path_Expr, Into_Expr: // a path is a `FieldPath` literal by now, and `into` a literal
 	case Lambda:
 		// It copies what it captures, which is a read like any other from here.
+		if walk.captures != nil do walk_expr(walk, v.body, true)
 	case Ident:
+		if walk.captures != nil do append(walk.captures, e)
 		if res, ok := e.res.(Res_Local); ok && keeps {
 			if b := res.binding; b.read_walk == walk.id do walk.consumed[b.read_index] = true
 		}
@@ -11434,7 +14699,7 @@ walk_expr :: proc(walk: ^Read_Walk, e: ^Expr, keeps: bool) {
 				return res.f.decl.is_extern || res.f == walk.f || lends_param(res, index)
 			}
 			if res.receiver != nil {
-				optional := callee.optional || chain_is_optional(res.receiver)
+				optional := field_optional(callee) || chain_is_optional(res.receiver)
 				walk_expr(walk, res.receiver, !optional && !lent(walk, res, 0))
 			}
 			for slot, i in res.slots do walk_expr(walk, slot, !lent(walk, res, i + offset))
@@ -11472,7 +14737,7 @@ walk_expr :: proc(walk: ^Read_Walk, e: ^Expr, keeps: bool) {
 	case Try_Expr:
 		walk_expr(walk, v.value, true)
 	case If_Expr:
-		for clause in v.clauses do walk_expr(walk, clause.value, clause.pattern == nil)
+		for clause in if_clauses(v) do walk_expr(walk, clause.value, clause.pattern == nil)
 		walk_expr(walk, v.cond, v.let_name == "")
 		walk_block(walk, v.then)
 		walk_expr(walk, v.otherwise, true)
@@ -11555,7 +14820,7 @@ only_reads :: proc(e: ^Expr) -> bool {
 			return true
 		}
 	case Field_Expr:
-		if v.optional do return false
+		if field_optional(v) do return false
 		#partial switch _ in e.res {
 		case Res_Fn, Res_Unit, Res_Const:
 			return false
@@ -11575,7 +14840,7 @@ only_reads :: proc(e: ^Expr) -> bool {
 			return only_reads(res.receiver) && changes_nothing(res.f)
 		}
 	case If_Expr:
-		if len(v.clauses) > 0 || v.let_name != "" do return false
+		if len(if_clauses(v)) > 0 || v.let_name != "" do return false
 		return only_reads(v.cond) && block_only_reads(v.then) && only_reads(v.otherwise)
 	case Block_Expr:
 		return block_only_reads(v.block)
@@ -11612,7 +14877,6 @@ is_simple :: proc(e: ^Expr) -> bool {
 
 // Whether what this names stays what it is as long as the local it starts from is held: nothing can replace a field that isn't `var`, and a `List` isn't
 // changed in place while something still holds it.
-@(private = "file")
 stays_put :: proc(e: ^Expr) -> bool {
 	#partial switch v in e.v {
 	case Ident:
@@ -11666,11 +14930,13 @@ lends_in_place :: proc(v: Call, res: Res_Call, index: int) -> bool {
 	arg := index < offset ? res.receiver : res.slots[index - offset]
 	if arg == nil || !lends_param(res, index) do return false
 	callee, _ := v.callee.v.(Field_Expr)
-	if res.receiver != nil && (callee.optional || chain_is_optional(res.receiver)) do return false
+	if res.receiver != nil && (field_optional(callee) || chain_is_optional(res.receiver)) do return false
 	if !is_place(arg) do return false
 	// While the function runs. One that runs no Sloppy can't change a thing, and otherwise it has to be something that can't change.
 	steady := stays_put(arg)
-	if _, leaf := builtin_lends(f); !leaf && !steady && !changes_nothing(f) do return false
+	if !steady {
+		if _, leaf := builtin_lends(f); !leaf && !changes_nothing(f) do return false
+	}
 	if steady && !order_matters(arg) do return true
 	// While what's beside it is worked out, since what's lent is read after that.
 	if res.receiver != nil && index >= offset && !is_simple(res.receiver) do return false
@@ -11699,7 +14965,7 @@ is_bound_call :: proc(res: Res_Call) -> bool {
 
 // What `lends_in_place` said could be read in place, given to a callee that keeps it (a bound's method can): it gets a reference of its own.
 @(private = "file")
-lend_owned :: proc(e: ^Expr, want: ^Type, owned: bool, after: ^[dynamic]string) -> string {
+lend_owned :: proc(e: ^Expr, want: ^Type, owned: bool, after: ^[dynamic]Local) -> string {
 	value := lend_in_place(e, want, after)
 	if !owned || conversion(mono(e.type), want) != "" do return value // a conversion made a copy already
 	return new_owned_copy(ctype(want), value)
@@ -11707,15 +14973,24 @@ lend_owned :: proc(e: ^Expr, want: ^Type, owned: bool, after: ^[dynamic]string) 
 
 // Reads what `lends_in_place` said could be read in place. If this was the local's last use, it's released after the call.
 @(private = "file")
-lend_in_place :: proc(e: ^Expr, want: ^Type, after: ^[dynamic]string) -> string {
+lend_in_place :: proc(e: ^Expr, want: ^Type, after: ^[dynamic]Local) -> string {
 	place: string
 	#partial switch v in e.v {
 	case Ident:
 		res := e.res.(Res_Local)
-		ct := ctype(mono(res.binding.type))
+		t := mono(res.binding.type)
+		ct := ctype(t)
+		db := lab_enabled && !g.no_text && lab_movable_owner(t)
+		if db do g.fc.lab_db_lent[e] = true
 		place = local_place(g.fc, res.binding)
 		// While an assert is noting what it's made of, the local stays where it is to the end of its block, so a failure can show it.
-		if ct.rc && e.moves && !(res.binding in g.fc.dropped) && !(g.fc.parts != nil && len(g.fc.frames) == g.fc.parts_depth) do append(after, aprintf("{{ %s old = %s; %s = %s; %s }}", ct.name, place, place, zero_literal(ct), release_of(ct, "old")))
+		if ct.rc && e.moves && !(res.binding in g.fc.dropped) && !(g.fc.parts != nil && len(g.fc.frames) == g.fc.parts_depth) {
+			if lab_enabled && !g.no_text {
+				g.fc.lab_moves[e] = true
+				if db do g.fc.lab_db_moves[e] = true
+			}
+			append(after, Local{place, ct})
+		}
 	case Field_Expr:
 		place = field_place(borrow(v.base), canon(mono(v.base.type)), v.name)
 	case Index_Expr:
@@ -11729,6 +15004,11 @@ lend_in_place :: proc(e: ^Expr, want: ^Type, after: ^[dynamic]string) -> string 
 	from := mono(e.type)
 	if conversion(from, want) != "" do return convert(new_owned_copy(ctype(from), place), from, want)
 	return place
+}
+
+@(private = "file")
+release_last_loan :: proc(a: Local) {
+	w("{{ %s old = %s; %s = %s; %s }}", a.ct.name, a.name, a.name, zero_literal(a.ct), release_of(a.ct, "old"))
 }
 
 // `$marshal<T>` and `$unmarshal<T>` are the same call for any `T`, and this is where each goes once `T` is known. It's the one thing
@@ -11873,27 +15153,38 @@ json_via :: proc(t: ^Type) -> ^Instance {
 // An unnamed union is whichever member it holds, with nothing on the wire to say so, so reading one goes by what's there: `$unionKind` looks, and each member takes what it can be read from.
 // The checker has made sure that's only one of them.
 @(private = "file")
-marshal_union :: proc(t: ^Type) -> string {
+marshal_union :: proc(t: ^Type, choice: ^Builtin_Choice) -> string {
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, "  switch (sl_a0.tag) {\n")
-	for m, i in t.members do sbprintf(&b, "  case %d: return %s(sl_a0.as.sl_m%d);\n", i, marshal_target_of(m, "$marshal").name, i)
+	arms := make([dynamic]Builtin_Arm)
+	for m, i in type_members(t) {
+		append(&arms, Builtin_Arm{i, i, marshal_target_of(m, "$marshal"), ""})
+		sbprintf(&b, "  case %d: return %s(sl_a0.as.sl_m%d);\n", i, arms[i].target.name, i)
+	}
+	choice.arms = arms[:]
 	strings.write_string(&b, "  }\n  __builtin_unreachable();\n")
 	return strings.clone(strings.to_string(b))
 }
 
 @(private = "file")
-unmarshal_union :: proc(inst: ^Instance, t: ^Type) -> string {
+unmarshal_union :: proc(inst: ^Instance, t: ^Type, choice: ^Builtin_Choice) -> string {
 	b := strings.builder_make(context.temp_allocator)
 	wire_ct, decoding_ct := ctype(inst.params[0]), ctype(inst.params[1])
 	takes: bit_set[Wire_Kind]
 	seen := make(map[^Named_Info]bool, context.temp_allocator)
-	for m in t.members do takes += wire_kinds(m, &seen)
-	sbprintf(&b, "  %s\n  %s\n  switch (%s(sl_a0, sl_a1, %d)) {{\n", retain_of(wire_ct, "sl_a0"), retain_of(decoding_ct, "sl_a1"), instance(marshal_helper("$unionKind"), nil, nil).name, transmute(u8)takes)
-	for m in t.members {
-		for kind in wire_kinds(m, &seen) do sbprintf(&b, "  case %d:\n", int(kind))
+	for m in type_members(t) do takes += wire_kinds(m, &seen)
+	choice.asks, choice.takes = instance(marshal_helper("$unionKind"), nil, nil).name, int(transmute(u8)takes)
+	sbprintf(&b, "  %s\n  %s\n  switch (%s(sl_a0, sl_a1, %d)) {{\n", retain_of(wire_ct, "sl_a0"), retain_of(decoding_ct, "sl_a1"), choice.asks, choice.takes)
+	arms := make([dynamic]Builtin_Arm)
+	for m in type_members(t) {
+		kinds := wire_kinds(m, &seen)
+		for kind in kinds do sbprintf(&b, "  case %d:\n", int(kind))
 		member := marshal_target_of(m, "$unmarshal")
-		sbprintf(&b, "    return %s(%s(sl_a0, sl_a1));\n", conversion(member.ret, inst.ret), member.name)
+		convert := conversion(member.ret, inst.ret)
+		for kind in kinds do append(&arms, Builtin_Arm{int(kind), -1, member, convert})
+		sbprintf(&b, "    return %s(%s(sl_a0, sl_a1));\n", convert, member.name)
 	}
+	choice.arms = arms[:]
 	sbprintf(&b, "  }}\n  %s\n  %s\n  return (%s)%s;\n", release_of(wire_ct, "sl_a0"), release_of(decoding_ct, "sl_a1"), ctype(inst.ret).name, "{.tag = 1}")
 	return strings.clone(strings.to_string(b))
 }
@@ -12003,7 +15294,7 @@ wire_target :: proc(inst: ^Instance) -> ^Instance {
 	if marshals {
 		// `Bytes` anywhere in what's shown is shown as `<3 bytes>` here: a log line has no use for a base64 payload, which can be large or secret.
 		seen := make(map[^Named_Info]bool, context.temp_allocator)
-		if holds_bytes(t, &seen) {
+		if holds_type(t, &seen, lab_bytes) {
 			f := marshal_helper("$wireShown")
 			return instance(f, f.tparams, inst.to)
 		}
@@ -12013,25 +15304,25 @@ wire_target :: proc(inst: ^Instance) -> ^Instance {
 	return instance(f, f.tparams, inst.to)
 }
 
-// Whether there's a `Bytes` anywhere in this type. It can say yes for one that's only in a field a type's own `marshal` leaves out.
+// Look through the stored values, including fields a custom marshal omits.
 @(private = "file")
-holds_bytes :: proc(t: ^Type, seen: ^map[^Named_Info]bool) -> bool {
+holds_type :: proc(t: ^Type, seen: ^map[^Named_Info]bool, matches: proc(^Type) -> bool) -> bool {
 	t := canon(t)
 	#partial switch t.kind {
 	case .Set:
-		for m in t.members do if holds_bytes(m, seen) do return true
+		for m in type_members(t) do if holds_type(m, seen, matches) do return true
 	case .Named, .Variant:
 		info := t.info
-		if info.is_prelude && info.name == "Bytes" do return true
-		for a in t.args do if holds_bytes(a, seen) do return true
+		if matches(t) do return true
+		for a in t.args do if holds_type(a, seen, matches) do return true
 		if info in seen do return false
 		seen[info] = true
-		for f in info.fields do if holds_bytes(subst(f.type, info.params, t.args), seen) do return true
+		for f in info.fields do if holds_type(subst(f.type, info.params, t.args), seen, matches) do return true
 		for v in info.variants {
-			for f in v.fields do if holds_bytes(subst(f.type, info.params, t.args), seen) do return true
-			for p in v.payload do if holds_bytes(subst(p, info.params, t.args), seen) do return true
+			for f in v.fields do if holds_type(subst(f.type, info.params, t.args), seen, matches) do return true
+			for p in v.payload do if holds_type(subst(p, info.params, t.args), seen, matches) do return true
 		}
-		if info.kind == .Distinct && info.base != nil do return holds_bytes(subst(info.base, info.params, t.args), seen)
+		if info.kind == .Distinct && info.base != nil do return holds_type(subst(info.base, info.params, t.args), seen, matches)
 	}
 	return false
 }
@@ -12041,12 +15332,20 @@ holds_bytes :: proc(t: ^Type, seen: ^map[^Named_Info]bool) -> bool {
 constant_strings :: proc(inst: ^Instance, names: []string) -> string {
 	ret_ct := ctype(inst.ret)
 	items := strings.builder_make(context.temp_allocator)
-	for name in names do sbprintf(&items, "%s, ", string_literal(name))
+	made := make([]Lab_Const, len(names))
+	for name, i in names {
+		literal := string_literal(name)
+		made[i] = lab_const_leaf(literal)
+		sbprintf(&items, "%s, ", literal)
+	}
 	item_ct := ctype(canon(inst.ret.args[0]))
 	id := content_id("items", tprintf("%s[%d]%s", item_ct.name, len(names), strings.to_string(items)))
 	sbprintf(&g.protos, "static %s items_%d[%d]%s;\n", item_ct.name, id, max(len(names), 1), len(names) > 0 ? tprintf(" = {{%s}}", strings.to_string(items)) : "")
 	list := content_id("const", tprintf("%s {%d items_%d", ret_ct.name, len(names), id))
 	sbprintf(&g.protos, "static %s const_%d = {{%s, .f_length = %d, .cap = %d, .items = items_%d}};\n", strings.trim_suffix(ret_ct.name, " *"), list, IMMORTAL_HEADER, len(names), len(names), id)
+	held := aprintf("items_%d", id)
+	lab_const_note(&g, {name = held, kind = .Items, ct = item_ct, items = made})
+	lab_const_note(&g, {name = aprintf("const_%d", list), kind = .List, ct = ret_ct, count = len(names), value = {name = held}})
 	return aprintf("  return (&const_%d);\n", list)
 }
 
@@ -12167,9 +15466,25 @@ push_bytes_body :: proc(n: int) -> string {
 	return strings.to_string(b)
 }
 
+// Preserve a concrete target or type comparison for split generation.
+Builtin_Choice :: struct {
+	forward: ^Instance,
+	truth: bool,
+	arms: []Builtin_Arm, // what each member of an unnamed union goes to
+	asks: string, // what says which, or nothing for the tag
+	takes: int, // what it's asked with
+}
+
+Builtin_Arm :: struct {
+	at: int, // the tag or the answer
+	member: int, // which member is passed, or -1 for what was given
+	target: ^Instance,
+	convert: string,
+}
+
 // C bodies for what the prelude declares without one. Every parameter is owned, so each releases what it doesn't keep.
 @(private = "file")
-builtin_body :: proc(inst: ^Instance) -> (string, bool) {
+builtin_body :: proc(inst: ^Instance, choice: ^Builtin_Choice) -> (string, bool) {
 	f := inst.f
 	owner := f.owner != nil ? f.owner.name : ""
 	key := tprintf("%s.%s", owner, f.name)
@@ -12211,38 +15526,42 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 		}
 		release := release_of(shown, "sl_a0")
 		return aprintf("  SlBuilder b;\n  sl_b_init(&b);\n  %s\n%s  return sl_b_finish(&b);\n", interpolate_call(inst.to[0], "&b", "sl_a0", inside = true), release != "" ? tprintf("  %s\n", release) : ""), true
-	case ".$isVoid":
-		return aprintf("  return %d;\n", inst.to[0].kind == .Void ? 1 : 0), true
-	case ".$isType":
-		return aprintf("  return %d;\n", types_equal(canon(inst.to[0]), canon(inst.to[1])) ? 1 : 0), true
+	case ".$isVoid", ".$isType":
+		choice.truth = f.name == "$isVoid" ? inst.to[0].kind == .Void : types_equal(canon(inst.to[0]), canon(inst.to[1]))
+		return choice.truth ? "  return 1;\n" : "  return 0;\n", true
 	case ".$asSame":
 		if types_equal(canon(inst.to[0]), canon(inst.to[1])) do return "  return sl_a0;\n", true
 		return aprintf("  sl_panic(\"__asSame\", \"`%s` isn't `%s`\");\n", type_name(inst.to[0]), type_name(inst.to[1])), true
 	case ".$wireOf":
-		return aprintf("  return %s(sl_a0);\n", wire_target(inst).name), true
+		choice.forward = wire_target(inst)
+		return aprintf("  return %s(sl_a0);\n", choice.forward.name), true
 	case ".$locals":
 		// One slot, per task if there are tasks. Without them it's here, so a program that uses this and no tasks doesn't link the scheduler.
 		if !g.tasks && !g.locals_declared {
 			g.locals_declared = true
 			strings.write_string(&g.protos, "static SlObj *sl_locals;\n")
+			lab_const_note(&g, {name = "sl_locals", kind = .Let, ct = &lab_con_pointer})
 		}
 		return aprintf("  SlObj *held = %s;\n  %s r = {{.tag = held ? 0 : 1}};\n  if (held) {{\n    sl_retain(held);\n    r.as.v_f_Some.sl_p0 = (void *)held;\n  }}\n  return r;\n", g.tasks ? "sl_task_locals()" : "sl_locals", r), true
 	case ".$setLocals":
 		if !g.tasks && !g.locals_declared {
 			g.locals_declared = true
 			strings.write_string(&g.protos, "static SlObj *sl_locals;\n")
+			lab_const_note(&g, {name = "sl_locals", kind = .Let, ct = &lab_con_pointer})
 		}
 		if g.tasks && !g.locals_declared {
 			g.locals_declared = true
 			frames_for_core()
 		}
-		return aprintf("  SlObj *next = sl_a0.tag == 0 ? (SlObj *)sl_a0.as.v_f_Some.sl_p0 : NULL;\n  %s\n  return 0;\n", g.tasks ? "sl_task_set_locals(next);" : "SlObj *was = sl_locals;\n  sl_locals = next;\n  sl_release(was);"), true
+		offered := g.tasks && g.lab_split_size > 0 ? "sl_frames_for_core = frames_for_core;\n  " : "" // instead of as the program starts, which only C can say
+		return aprintf("  SlObj *next = sl_a0.tag == 0 ? (SlObj *)sl_a0.as.v_f_Some.sl_p0 : NULL;\n  %s%s\n  return 0;\n", offered, g.tasks ? "sl_task_set_locals(next);" : "SlObj *was = sl_locals;\n  sl_locals = next;\n  sl_release(was);"), true
 	case ".$shownDepth":
 		// The task's own, as a type's `marshal` can wait while another task writes JSON. Without tasks there's only one, in a slot here.
 		if g.tasks do return "  return sl_task_shown(sl_a0);\n", true
 		if !g.shown_declared {
 			g.shown_declared = true
 			strings.write_string(&g.protos, "static int64_t sl_shown_depth;\n")
+			lab_const_note(&g, {name = "sl_shown_depth", kind = .Let, ct = ctype(t_int)})
 		}
 		return "  sl_shown_depth += sl_a0;\n  return sl_shown_depth;\n", true
 	case ".$absent", ".$isAbsent":
@@ -12251,33 +15570,50 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 			g.absent_declared = true
 			tree := f.name == "$absent" ? ret_ct : ctype(inst.params[0])
 			sbprintf(&g.protos, "static %s sl_absent = {{%s, .tag = 0}};\n", strings.trim_suffix(tree.name, " *"), IMMORTAL_HEADER)
+			lab_const_note(&g, {name = "sl_absent", kind = .Variant, ct = tree})
 		}
 		if f.name == "$absent" do return "  return &sl_absent;\n", true
 		return "  return sl_a0 == &sl_absent;\n", true // it only reads it: see `builtin_lends`
 	case ".$same":
 		return "  bool same = sl_a0 == sl_a1;\n  sl_release(sl_a0);\n  sl_release(sl_a1);\n  return same;\n", true
 	case ".$marshal":
-		if t := canon(inst.to[0]); t.kind == .Set do return marshal_union(t), true
-		return aprintf("  return %s(sl_a0);\n", marshal_target(inst, "$marshal").name), true
+		if t := canon(inst.to[0]); t.kind == .Set do return marshal_union(t, choice), true
+		choice.forward = marshal_target(inst, "$marshal")
+		return aprintf("  return %s(sl_a0);\n", choice.forward.name), true
 	case ".$unmarshal":
-		if t := canon(inst.to[0]); t.kind == .Set do return unmarshal_union(inst, t), true
-		return aprintf("  return %s(sl_a0, sl_a1);\n", marshal_target(inst, "$unmarshal").name), true
+		if t := canon(inst.to[0]); t.kind == .Set do return unmarshal_union(inst, t, choice), true
+		choice.forward = marshal_target(inst, "$unmarshal")
+		return aprintf("  return %s(sl_a0, sl_a1);\n", choice.forward.name), true
 	case ".$readJson":
-		if t := canon(inst.to[0]); t.kind == .Set do return aprintf("  return %s(sl_a0);\n", json_read_none(t).name), true
-		return aprintf("  return %s(sl_a0);\n", marshal_target(inst, "$readJson").name), true
+		if t := canon(inst.to[0]); t.kind == .Set {
+			choice.forward = json_read_none(t)
+			return aprintf("  return %s(sl_a0);\n", choice.forward.name), true
+		}
+		choice.forward = marshal_target(inst, "$readJson")
+		return aprintf("  return %s(sl_a0);\n", choice.forward.name), true
 	case ".$writeJson", ".$writeJsonSpelled":
 		name := f.name
 		if t := canon(inst.to[0]); t.kind == .Set {
 			b := strings.builder_make(context.temp_allocator)
 			strings.write_string(&b, "  switch (sl_a0.tag) {\n")
-			for m, i in t.members do sbprintf(&b, "  case %d: return %s(sl_a0.as.sl_m%d, sl_a1);\n", i, marshal_target_of(m, name).name, i)
+			arms := make([dynamic]Builtin_Arm)
+			for m, i in type_members(t) {
+				append(&arms, Builtin_Arm{i, i, marshal_target_of(m, name), ""})
+				sbprintf(&b, "  case %d: return %s(sl_a0.as.sl_m%d, sl_a1);\n", i, arms[i].target.name, i)
+			}
+			choice.arms = arms[:]
 			strings.write_string(&b, "  }\n  __builtin_unreachable();\n")
 			return strings.clone(strings.to_string(b)), true
 		}
-		return aprintf("  return %s(sl_a0, sl_a1);\n", marshal_target(inst, name).name), true
+		choice.forward = marshal_target(inst, name)
+		return aprintf("  return %s(sl_a0, sl_a1);\n", choice.forward.name), true
 	case ".$readJsonSpelled":
-		if t := canon(inst.to[0]); t.kind == .Set do return aprintf("  return %s(sl_a0);\n", json_read_none(t).name), true
-		return aprintf("  return %s(sl_a0);\n", marshal_target(inst, "$readJsonSpelled").name), true
+		if t := canon(inst.to[0]); t.kind == .Set {
+			choice.forward = json_read_none(t)
+			return aprintf("  return %s(sl_a0);\n", choice.forward.name), true
+		}
+		choice.forward = marshal_target(inst, "$readJsonSpelled")
+		return aprintf("  return %s(sl_a0);\n", choice.forward.name), true
 	case ".nameOf":
 		return aprintf("  return %s;\n", string_literal(described_name(inst.to[0]))), true
 	case ".nameOfValue":
@@ -12329,7 +15665,9 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 		return laid, true
 	case ".$mark":
 		// Its being in the program is all it does: made only when something reached calls it.
-		g.marks[strings.clone(mark_key(inst))] = true
+		key := strings.clone(mark_key(inst))
+		g.marks[key] = true
+		if key not_in marks_known do g.retry_known = true
 		return "  return 0;\n", true
 	case ".$marked":
 		return aprintf("  return %s;\n", mark_key(inst) in marks_known ? "true" : "false"), true
@@ -12490,11 +15828,11 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 			// `by` is a `Decimal | int`, and an `int` is made one, which is exact.
 			by := canon(inst.params[1])
 			whole, exact := "0", "0"
-			for m, i in by.members {
+			for m, i in type_members(by) {
 				if is_decimal(m) do exact = tprintf("sl_a1.as.sl_m%d", i)
 				else do whole = tprintf("sl_a1.as.sl_m%d", i)
 			}
-			for m, i in by.members do if is_decimal(m) do call = tprintf("sl_dec_divide(&r, sl_a0, sl_a1.tag == %d ? %s : sl_dec_from_int(%s), sl_a2, sl_a3->tag)", i, exact, whole)
+			for m, i in type_members(by) do if is_decimal(m) do call = tprintf("sl_dec_divide(&r, sl_a0, sl_a1.tag == %d ? %s : sl_dec_from_int(%s), sl_a2, sl_a3->tag)", i, exact, whole)
 		}
 		return aprintf("  SlDecimal r = {{0, 0}};\n  const char *why = %s;\n  if (why) sl_panic(sl_where, why);\n  return r;\n", call), true
 	case "Decimal.normalized":
@@ -12825,19 +16163,26 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 		k := ctype(self_type.args[0])
 		return aprintf("  return table_find_%d(sl_a0, sl_a1, table_hash_%d(sl_a0, sl_a1)) >= 0;\n", id, id), true
 	case "Map.put":
+		if g.lab_split_size > 0 do g.lab_table_uses[id] += {.Put, .Copy}
 		return aprintf("  if (!sl_is_unique(sl_a0)) {{\n    sl_T%d *c = table_copy_%d(sl_a0);\n    sl_release(sl_a0);\n    sl_a0 = c;\n  }}\n  table_put_%d(sl_a0, sl_a1, sl_a2);\n  return sl_a0;\n", id, id, id), true
 	case "Set.add":
+		if g.lab_split_size > 0 do g.lab_table_uses[id] += {.Put, .Copy}
 		return aprintf("  if (!sl_is_unique(sl_a0)) {{\n    sl_T%d *c = table_copy_%d(sl_a0);\n    sl_release(sl_a0);\n    sl_a0 = c;\n  }}\n  table_put_%d(sl_a0, sl_a1, 0);\n  return sl_a0;\n", id, id, id), true
 	case "MutMap.put":
+		if g.lab_split_size > 0 do g.lab_table_uses[id] += {.Put}
 		return aprintf("  table_put_%d(sl_a0, sl_a1, sl_a2);\n  return 0;\n", id), true
 	case "MutSet.add":
+		if g.lab_split_size > 0 do g.lab_table_uses[id] += {.Put}
 		return aprintf("  table_put_%d(sl_a0, sl_a1, 0);\n  return 0;\n", id), true
 	case "Map.remove", "Set.remove":
+		if g.lab_split_size > 0 do g.lab_table_uses[id] += {.Put, .Copy, .Take}
 		return aprintf("  if (!sl_is_unique(sl_a0)) {{\n    sl_T%d *c = table_copy_%d(sl_a0);\n    sl_release(sl_a0);\n    sl_a0 = c;\n  }}\n  int64_t at = table_find_%d(sl_a0, sl_a1, table_hash_%d(sl_a0, sl_a1));\n  %s\n  if (at >= 0) {{\n    %s\n    %s\n  }}\n  return sl_a0;\n", id, id, id, id, release_of(ctype(self_type.args[0]), "sl_a1"), table_entry_release(self_type, "at"), table_remove(self_type, "at")), true
 	case "MutMap.remove":
 		value := ctype(self_type.args[1])
+		if g.lab_split_size > 0 do g.lab_table_uses[id] += {.Take}
 		return aprintf("  %s r = {{.tag = 1}};\n  int64_t at = table_find_%d(sl_a0, sl_a1, table_hash_%d(sl_a0, sl_a1));\n  if (at >= 0) {{\n    r.tag = 0;\n    r.as.v_f_Some.sl_p0 = sl_a0->entries[at].v;\n    %s\n    %s\n  }}\n  return r;\n", r, id, id, release_of(ctype(self_type.args[0]), "sl_a0->entries[at].k"), table_remove(self_type, "at")), true
 	case "MutSet.remove":
+		if g.lab_split_size > 0 do g.lab_table_uses[id] += {.Take}
 		return aprintf("  int64_t at = table_find_%d(sl_a0, sl_a1, table_hash_%d(sl_a0, sl_a1));\n  if (at >= 0) {{\n    %s\n    %s\n  }}\n  return at >= 0;\n", id, id, table_entry_release(self_type, "at"), table_remove(self_type, "at")), true
 	case "MutMap.clear":
 		return aprintf("  for (int64_t i = 0; i < sl_a0->used; i++) {{\n    if (sl_a0->entries[i].hash & SL_ENTRY_DEAD) continue;\n    %s\n  }}\n  sl_a0->used = sl_a0->f_length = 0;\n  memset(sl_a0->index, sl_a0->keyed ? 0xfe : 0xff, sizeof(int32_t) * (size_t)sl_a0->index_cap);\n  if (sl_a0->fill) memset(sl_a0->fill, 0, SL_TABLE_FILL_BYTES(sl_a0->index_cap));\n  return 0;\n", table_entry_release(self_type, "i")), true
@@ -12846,8 +16191,10 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 		if f.name == "values" do field, item = "v", ctype(self_type.args[1])
 		return aprintf("  sl_T%d *out = list_new_%d(sl_a0->f_length);\n  for (int64_t i = 0; i < sl_a0->used; i++) {{\n    if (sl_a0->entries[i].hash & SL_ENTRY_DEAD) continue;\n    %s\n    list_push_%d(out, sl_a0->entries[i].%s);\n  }}\n  return out;\n", ret_ct.id, ret_ct.id, retain_of(item, tprintf("sl_a0->entries[i].%s", field)), ret_ct.id, field), true
 	case "MutSet.freeze":
+		if g.lab_split_size > 0 do g.lab_table_uses[id] += {.Put, .Copy}
 		return aprintf("  if (sl_is_unique(sl_a0)) return (%s)sl_a0;\n  sl_T%d *c = table_copy_%d(sl_a0);\n  sl_release(sl_a0);\n  return (%s)c;\n", r, id, id, r), true
 	case "MutMap.freeze":
+		if g.lab_split_size > 0 do g.lab_table_uses[id] += {.Put, .Copy}
 		return aprintf("  if (sl_is_unique(sl_a0)) return (%s)sl_a0;\n  sl_T%d *c = table_copy_%d(sl_a0);\n  sl_release(sl_a0);\n  return (%s)c;\n", r, id, id, r), true
 	case "Map.entries", "MutMap.entries":
 		entry_type := canon(inst.ret.args[0])
@@ -12881,6 +16228,7 @@ frames_for_core :: proc() {
 	key, value, rest := t.info.fields[0], t.info.fields[1], t.info.fields[2]
 	key_ct, value_ct, rest_ct := field_ctype(t, key.type), field_ctype(t, value.type), field_ctype(t, rest.type)
 	strings.write_string(&g.protos, "static SlObj *frames_for_core(SlObj *at, bool (*crosses)(SlObj *));\n")
+	start := strings.builder_len(g.funcs)
 	sbprintf(&g.funcs, `static SlObj *frames_for_core(SlObj *at, bool (*crosses)(SlObj *)) {{
   if (!at) return NULL;
   %s f = (%s)at;
@@ -12896,12 +16244,13 @@ frames_for_core :: proc() {
   return (SlObj *)n;
 }}
 
-__attribute__((constructor)) static void frames_for_core_offered(void) {{ sl_frames_for_core = frames_for_core; }}
-
 `, ct.name, ct.name, c_field(rest.name), c_field(rest.name), c_field(value.name), ct.name, object_alloc(ct, tprintf("sl_alloc(sizeof(%s), %s)", struct_name, drop_of(ct))),
 		c_field(key.name), c_field(key.name), retain_of(key_ct, tprintf("n->%s", c_field(key.name))),
 		c_field(value.name), c_field(value.name), retain_of(value_ct, tprintf("n->%s", c_field(value.name))),
 		c_field(rest.name), rest_ct.name, c_field(rest.name))
+	if g.lab_split_size == 0 {
+		strings.write_string(&g.funcs, "__attribute__((constructor)) static void frames_for_core_offered(void) { sl_frames_for_core = frames_for_core; }\n\n")
+	} else do lab_con_cut(start, "frames_for_core", lab_con_frames(&g, t, "frames_for_core"))
 }
 
 @(private = "file")
@@ -12937,6 +16286,17 @@ Rule_Root :: struct {
 }
 rule_roots: []Rule_Root
 rule_root_names: [dynamic]string
+
+// In a fork of the finished rules pass only. Lower after the full walk,
+// and keep the dispatch names the parent already put into its requests.
+generate_lab_rules :: proc() -> (string, bool) {
+	names := rule_root_names[:]
+	lab_enabled, positions_apart = true, true
+	source, made := generate_rules_c(g.file, rule_roots)
+	if !made || !c_layout.lab || len(names) != len(rule_root_names) do return "", false
+	for name, i in names do if name != rule_root_names[i] do return "", false
+	return source, true
+}
 
 // The C of a program that reads a line for each value, `name<tab>part<tab>part`, and answers with what `$ruleSaid` made of what its rule gave. Nothing if it can't be
 // made: a rule that needs tasks is left for when the program runs.
@@ -13082,23 +16442,49 @@ generate_c :: proc(file: ^Source_File, mode: Generate_Mode) -> string {
 	// the second pass reports them once, in full.
 	// The same for `$marked`: a pass takes only what an earlier one found to be marked, so a program with no `$mark` has nothing of what a
 	// branch on one holds, not even its types, and in one pass. One that has a mark is generated again knowing it.
+	lab_saving_anew = false
 	said := make(map[^Source_File]int, context.temp_allocator)
 	for source in files_with_errors(file) do said[source] = len(source.diagnostics)
 	marks_known = make(map[string]bool)
 	kept_both_ways = make(map[string]u64)
 	// A test program always has them, so it's never generated without them first, unless it measures: see `emit_test_main`.
 	tasks := mode == .Tests && !test_measures()
+	ahead := mode == .Program && passes_path != ""
 	for {
-		text := generate_pass(file, mode, tasks)
-		if !tasks && g.needs_tasks && (g.stopped_for_tasks || !program_has_errors(file)) {
-			// What this pass found marked goes in the next one too, so a server with a mark needn't have a third.
-			_ = marks_grew()
+		text: string
+		taken: bool
+		if ahead {
+			ahead = false
+			text, tasks, taken = generate_ahead(file)
+			for source in files_with_errors(file) do if !taken do resize(&source.diagnostics, said[source])
+		}
+		if !taken do text = generate_pass(file, mode, tasks)
+		// Take this pass's marks even on a restart for tasks, so a server with a mark needn't have a third pass.
+		grew := marks_grew()
+		if retry_for_tasks(file) {
 			tasks = true
-		} else if !marks_grew() {
+		} else if !grew {
+			if mode == .Program && !program_has_errors(file) {
+				remember_passes(tasks)
+				lab_keep_finish(g.lab_keeping)
+				if s := g.lab_saving; s != nil {
+					if os.get_env("SLOPPY_LAB_KEEP_SAY", context.temp_allocator) == "1" do lab_saving_say(s)
+					if !lab_saving_stands(s, g.shifted_ids) {
+						lab_saving_anew = true
+						for source in files_with_errors(file) do resize(&source.diagnostics, said[source])
+						continue
+					}
+					lab_saving_finish(&g, lab_kept_path)
+				}
+			}
 			return text
 		}
 		for source in files_with_errors(file) do resize(&source.diagnostics, said[source])
 	}
+}
+
+retry_for_tasks :: proc(file: ^Source_File) -> bool {
+	return !g.tasks && g.needs_tasks && (g.stopped_for_tasks || !program_has_errors(file))
 }
 
 // What the pass before found to be marked, which a pass takes `$marked` to say: see `generate_c`.
@@ -13112,6 +16498,7 @@ marks_grew :: proc() -> bool {
 		marks_known[strings.clone(mark)] = true
 		grew = true
 	}
+	assert(g.retry_known == grew)
 	return grew
 }
 
@@ -13232,7 +16619,7 @@ needs_of :: proc(cut: Cut, seen: []u32, mark: u32) -> []string {
 		append(out, ct.name[:end])
 		if ct.heap do return
 		for arg in t.args do add(arg, seen, mark, out)
-		for member in t.members do add(member, seen, mark, out)
+		for member in type_members(t) do add(member, seen, mark, out)
 	}
 	for id in g.reached[cut.reached[0]:cut.reached[1]] do add(g.interned[id - 1], seen, mark, &out)
 	return out[:]
@@ -13264,7 +16651,6 @@ runtime_include_line :: proc(name: string) -> string {
 	return path_exists(tprintf("%s/%s", root_package_dir(), name)) ? tprintf("#include <%s>\n", name) : tprintf("#include \"%s\"\n", name)
 }
 
-@(private = "file")
 generate_pass :: proc(file: ^Source_File, mode: Generate_Mode, tasks: bool) -> string {
 	before := enter_phase(.Generate)
 	defer enter_phase(before)
@@ -13277,6 +16663,28 @@ generate_pass :: proc(file: ^Source_File, mode: Generate_Mode, tasks: bool) -> s
 		no_text = mode == .Check || mode == .Check_Tests,
 		asked_in_a_build = mode == .Rules,
 	}
+	if lab_enabled && mode == .Program && !debug_lines && !test_cover {
+		size := c_split_size()
+		g.lab_split_size = size > 0 ? size : SPLIT_BYTES
+		// These wide arrays grow together on large programs. Reserve
+		// address space for roughly one body per declaration. A sparse
+		// build touches only the pages it actually publishes.
+		when ODIN_OS == .Linux {
+			if context.allocator.procedure == bump_allocator(nil).procedure {
+				n := 0
+				for pkg in c.packages do if pkg.ast != nil do n += len(pkg.ast.fns)
+				if n >= 1024 {
+					non_zero_reserve(&g.lab, n + n / 8)
+					non_zero_reserve(&g.cuts, n + n / 4)
+				}
+			}
+		}
+	}
+	if lab_enabled && mode == .Program && !g.no_text {
+		g.lab_keeping = lab_keep_start()
+		if lab_keep == .Reuse && !lab_gaps do g.lab_saving = lab_saving_start(lab_kept_path, lab_saving_settings())
+	}
+	if lab_enabled && mode == .Rules do g.lab_split_size = 1 // compile always splits these, even with only one code bucket
 	g.types = strings.builder_make()
 	g.protos = strings.builder_make()
 	g.funcs = strings.builder_make()
@@ -13288,27 +16696,37 @@ generate_pass :: proc(file: ^Source_File, mode: Generate_Mode, tasks: bool) -> s
 	g.debug_typedefs = strings.builder_make()
 
 	main_body := strings.builder_make()
-	drain :: proc(file: ^Source_File) {
+	drain :: proc(file: ^Source_File, mode: Generate_Mode) {
+		checking := mode == .Check || mode == .Check_Tests
 		// Each function leaves its frame stack empty and its locals out of scope. Reuse the space.
-		scratch: Fn_Ctx
+		scratch := Fn_Ctx{b = strings.builder_make()}
 		for {
 			if len(g.work) == 0 && len(g.let_work) == 0 {
 				// What a `dispatch` calls for the tables made so far can reach more, until it reaches nothing new.
 				if !cover_dispatches() do break
 				if len(g.work) == 0 && len(g.let_work) == 0 do continue
 			}
-			// With tasks it's all generated again, but `check` only wants this pass's messages.
-			if g.needs_tasks && !g.tasks && !g.no_text {
+			// Only `check` walks past this point. Even without text a build must restart here:
+			// the next function might reach a mark it wouldn't see with this pass's marks in effect.
+			if g.needs_tasks && !g.tasks && !checking {
 				g.stopped_for_tasks = true
 				return
 			}
+			// Finish discovery without writing more bodies, switching only between work items.
+			if mode == .Program && g.retry_known do g.no_text = true
 			if len(g.work) == 0 {
 				emit_let_start(pop(&g.let_work))
 				continue
 			}
 			inst := pop(&g.work)
 			emit_instance(inst, &scratch)
-			if !g.no_text do append(&g.cuts, Cut{reached = {g.reached_from, len(g.reached)}, end = strings.builder_len(g.funcs), name = inst.name})
+			end := strings.builder_len(g.funcs)
+			if !g.no_text && (len(g.cuts) == 0 || g.cuts[len(g.cuts)-1].end < end) {
+				if g.lab_split_size > 0 && !inst.f.decl.is_fixture && !inst.f.decl.is_extern {
+					g.lab_forwards.targets[inst.name] = {inst, len(g.cuts)}
+				}
+				append(&g.cuts, Cut{reached = {g.reached_from, len(g.reached)}, end = end, name = inst.name})
+			}
 		}
 		write_dispatches()
 		g.file = file
@@ -13328,17 +16746,19 @@ generate_pass :: proc(file: ^Source_File, mode: Generate_Mode, tasks: bool) -> s
 		emit_rules_main(&main_body)
 	case .Check:
 		emit_program_main(file, &main_body)
-		drain(file)
+		drain(file, mode)
 		if program_has_errors(file) || len(c.user_ast.tests) == 0 {
 			start_lets()
 			return ""
 		}
 		emit_test_main(file, &main_body)
 	}
-	drain(file)
+	drain(file, mode)
 	if g.stopped_for_tasks do return ""
 	starting := start_lets()
 	if g.no_text do return ""
+	// The last item can itself have made another pass necessary. Keep the diagnostics above but skip assembly.
+	if mode == .Program && (g.retry_known || retry_for_tasks(file)) do return ""
 
 	out := strings.builder_make()
 	// Before any header, as `sloppy_pg.h` waits differently in a program with tasks.
@@ -13398,7 +16818,19 @@ generate_pass :: proc(file: ^Source_File, mode: Generate_Mode, tasks: bool) -> s
 	if g.cut_used do strings.write_string(&out, CUT_C)
 	if g.test_includes do strings.write_string(&out, "#include <errno.h>\n#include <fcntl.h>\n#include <limits.h>\n#include <time.h>\n#include <unistd.h>\n#ifndef __wasi__\n#include <signal.h>\n#include <sys/mman.h>\n#include <sys/socket.h>\n#include <sys/un.h>\n#include <sys/wait.h>\n#endif\n")
 	strings.write_string(&out, "\n")
-	layout := C_Layout{includes_end = strings.builder_len(out)}
+	layout := C_Layout{includes_end = strings.builder_len(out), entry = g.entry, lab = len(g.lab) > 0}
+	main_apart := false
+	if len(g.lab) > 0 {
+		g.lab_in_bridges = true
+		lab_bridges(&g, &out, &layout)
+		lab_prune_tables()
+		lab_commit_builtins(&g, &layout)
+		lab_con_callers(&g)
+		if mode == .Program do main_apart = lab_write_main(&main_body, starting)
+	}
+	// Leave room after the functions for the tail, so appending it doesn't copy the whole program again.
+	size := strings.builder_len(out) + strings.builder_len(g.debug_typedefs) + strings.builder_len(g.types) + strings.builder_len(g.protos) + strings.builder_len(g.funcs)
+	non_zero_reserve(&out.buf, size + size / 8)
 	strings.write_string(&out, strings.to_string(g.debug_typedefs))
 	strings.write_string(&out, order_types(strings.to_string(g.types)))
 	strings.write_string(&out, "\n")
@@ -13410,21 +16842,37 @@ generate_pass :: proc(file: ^Source_File, mode: Generate_Mode, tasks: bool) -> s
 	}
 	strings.write_string(&out, "\n")
 	layout.funcs = strings.builder_len(out)
-	strings.write_string(&out, debug_lines ? mark_helpers(strings.to_string(g.funcs), g.cuts[:]) : strings.to_string(g.funcs))
+	if len(g.lab_forwards.omit) > 0 {
+		lab_write_forwards(&out, strings.to_string(g.funcs), g.cuts[:], &g.lab_forwards)
+	} else {
+		strings.write_string(&out, debug_lines ? mark_helpers(strings.to_string(g.funcs), g.cuts[:]) : strings.to_string(g.funcs))
+	}
 	layout.tail = strings.builder_len(out)
+	if len(g.lab_loads) + len(g.lab_variant_refs) + len(g.lab_makers) + len(g.lab_updates) + len(g.lab_walks) + len(layout.lab_lifetimes) + len(g.lab_tags) + len(g.lab_stores) > 0 do strings.write_string(&out, LAB_FIELD_ABI)
+	if len(g.lab_callbacks) + len(g.lab_walks) > 0 || g.lab_ref_envs do strings.write_string(&out, LAB_CALLBACK_ABI)
 	needs_seen := make([]u32, len(g.interned), context.temp_allocator)
-	for cut, i in g.cuts do append(&layout.cuts, Cut{end = layout.funcs + cut.end, name = cut.name, only_function = cut.only_function, needs = needs_of(cut, needs_seen, u32(i) + 1)})
+	layout.deferred = g.lab_deferred
+	layout.cuts = g.cuts
+	for &cut, i in layout.cuts {
+		// If no body lowered, split_c won't walk helper-to-helper edges
+		// (e.g. a live list_copy calling list_new). Keep the cuts as roots.
+		if g.lab_split_size > 0 && !layout.lab do cut.only_function = ""
+		cut.end += layout.funcs
+		cut.needs = needs_of(cut, needs_seen, u32(i) + 1)
+	}
 	c_layout = layout
 	program_embeds = g.embeds
+	lab_split := layout.lab && g.lab_split_size > 0 && layout.tail / g.lab_split_size >= 2
 	// Only where something could close a cycle, so a program where nothing can has none of the collector.
 	if g.has_roots && strings.builder_len(g.cycle_types) > 0 {
-		strings.write_string(&out, strings.to_string(g.trace_protos))
+		if !lab_split do strings.write_string(&out, strings.to_string(g.trace_protos))
 		strings.write_string(&out, "\n")
-		strings.write_string(&out, strings.to_string(g.traces))
-		sbprintf(&out, "static const SlCycleType sl_cycle_types[] = {{\n%s}};\n\n", strings.to_string(g.cycle_types))
-		strings.write_string(&out, "__attribute__((constructor)) static void sl_cycles_start(void) { sl_cycles_use(sl_cycle_types, sizeof sl_cycle_types / sizeof *sl_cycle_types); }\n\n")
+		if lab_split do lab_write_traces(&out)
+		else do strings.write_string(&out, strings.to_string(g.traces))
+		sbprintf(&out, "%sconst SlCycleType sl_cycle_types[] = {{\n%s}};\n\n", main_apart ? "" : "static ", strings.to_string(g.cycle_types))
+		if !main_apart do strings.write_string(&out, "__attribute__((constructor)) static void sl_cycles_start(void) { sl_cycles_use(sl_cycle_types, sizeof sl_cycle_types / sizeof *sl_cycle_types); }\n\n")
 	}
-	if g.needs_shares do write_shares(&out)
+	if g.needs_shares do write_shares(&out, lab_split, main_apart)
 	body := strings.to_string(main_body)
 	body, _ = strings.replace(body, LETS_GO_HERE, starting, 1)
 	if mode == .Tests {
@@ -13441,8 +16889,8 @@ generate_pass :: proc(file: ^Source_File, mode: Generate_Mode, tasks: bool) -> s
 		if len(c.run_fixtures) > 0 do body, _ = strings.replace(body, SINCE_NAMES_GO_HERE, since_names_table(), 1)
 	}
 	if debug_lines do write_debug_script(&out)
-	strings.write_string(&out, extern_checks())
-	strings.write_string(&out, body)
+	strings.write_string(&out, extern_checks(lab_split && lab_forward_native_supported() && !debug_lines && mode == .Program))
+	if !main_apart do strings.write_string(&out, body)
 	if debug_lines {
 		tail := mark_helpers(strings.clone(strings.to_string(out)[layout.tail:]), nil)
 		resize(&out.buf, layout.tail)
@@ -14223,7 +17671,7 @@ failed_text :: proc(t: ^Type, b, value: string) -> string {
 says_failed_as_text :: proc(t: ^Type) -> bool {
 	t := canon(t)
 	if t.kind == .Set {
-		for m in t.members do if !says_failed_as_text(m) do return false
+		for m in type_members(t) do if !says_failed_as_text(m) do return false
 		return true
 	}
 	return t.kind == .Prim || t.kind == .Named && t.info == error_info
@@ -14235,7 +17683,7 @@ failed_named :: proc(b: ^strings.Builder, t: ^Type, value, indent: string) {
 	t := canon(t)
 	if t.kind == .Set {
 		sbprintf(b, "%sswitch (%s.tag) {{\n", indent, value)
-		for m, i in t.members {
+		for m, i in type_members(t) {
 			sbprintf(b, "%scase %d:\n", indent, i)
 			failed_named(b, m, tprintf("%s.as.sl_m%d", value, i), tprintf("%s  ", indent))
 			sbprintf(b, "%s  break;\n", indent)
@@ -14274,7 +17722,10 @@ emit_program_main :: proc(file: ^Source_File, b: ^strings.Builder) {
 		report(file, Pos{0, 1, 1}, 1, "this program needs a `fn main()` to run", "`sloppy check` only checks it, and `sloppy test` runs its tests.")
 		return
 	}
+	reached := len(g.reached)
 	inst := instance(f, nil, nil)
+	g.entry = inst.name
+	defer g.lab_main = {inst, {reached, len(g.reached)}}
 	ret := canon(inst.ret)
 	if program_limited do strings.write_string(b, RULES_LIMITS + LIMITED_READS)
 	if ret.kind == .Named && ret.info == result_info && !says_failed_as_text(ret.args[1]) do strings.write_string(b, MAIN_NAMED)
@@ -14301,6 +17752,26 @@ emit_program_main :: proc(file: ^Source_File, b: ^strings.Builder) {
 	strings.write_string(b, "  fflush(stdout);\n")
 	strings.write_string(b, LEAK_CHECK)
 	strings.write_string(b, g.tasks ? "  return panicked ? 101 : 0;\n}\n" : "  return 0;\n}\n")
+}
+
+// C's `main` among the functions, where IR can have its place, and not after them. It gives the runtime the tables that a constructor would.
+@(private = "file")
+lab_write_main :: proc(body: ^strings.Builder, starting: string) -> bool {
+	inst := g.lab_main.inst
+	if inst == nil || program_limited || debug_lines || g.lab_ref_runtime != .Shared do return false
+	ends := make([dynamic]string, context.temp_allocator)
+	for lib in c.libraries do if lib.lib.at_end != "" && program_reaches_library(lib.lib) do append(&ends, lib.lib.at_end)
+	cycles := g.has_roots ? strings.count(strings.to_string(g.cycle_types), "\n") : 0
+	memory := lab_con_main(&g, inst, starting != "", cycles, ends[:])
+	if memory == nil do return false
+	uses := cycles > 0 ? tprintf("  extern const SlCycleType sl_cycle_types[];\n  sl_cycles_use(sl_cycle_types, %d);\n", cycles) : ""
+	if g.needs_shares do uses = tprintf("%s  extern const SlShareType sl_share_types[];\n  extern const int sl_share_count;\n  sl_shares_use(sl_share_types, sl_share_count);\n", uses)
+	text, _ := strings.replace(strings.to_string(body^), LETS_GO_HERE, tprintf("%s%s", uses, starting), 1)
+	start := strings.builder_len(g.funcs)
+	if start > 0 && (len(g.cuts) == 0 || g.cuts[len(g.cuts)-1].end < start) do append(&g.cuts, Cut{reached = g.lab_main.reached, end = start, name = "before_main"})
+	strings.write_string(&g.funcs, text)
+	append(&g.cuts, Cut{reached = g.lab_main.reached, end = strings.builder_len(g.funcs), name = "main", only_function = "main", memory = memory})
+	return true
 }
 
 @(private = "file")
@@ -14584,7 +18055,7 @@ fixture_hashes :: proc(program: string) -> string {
 	hosts := make(map[^Fn_Info]string, context.temp_allocator)
 	for f in c.run_fixtures {
 		hosts[f] = instance(f.pkg.fns[strings.trim_prefix(f.name, "$fixture_use_")], nil, nil).name
-		if asked, ok := g.instances[tprintf("%p", f)]; ok do asks[asked.name] = hosts[f]
+		if asked, ok := g.plain_instances[f]; ok do asks[asked.name] = hosts[f]
 	}
 	b := strings.builder_make()
 	for f in c.run_fixtures do sbprintf(&b, "%s, \"%x\", ", c_string(f.decl.fixture_key), c_closure_hash(definitions, hosts[f], asks))
@@ -14625,7 +18096,7 @@ hashes_by_function :: proc(definitions: map[string]string, stops: map[string]int
 	asks := make(map[string]string, context.temp_allocator)
 	for f in c.run_fixtures {
 		host := instance(f.pkg.fns[strings.trim_prefix(f.name, "$fixture_use_")], nil, nil).name
-		if asked, ok := g.instances[tprintf("%p", f)]; ok do asks[asked.name] = host
+		if asked, ok := g.plain_instances[f]; ok do asks[asked.name] = host
 	}
 	nodes := c_graph(definitions)
 	for asked, host in asks do if node, found := nodes[asked]; found do node.more = c_closure_hash(definitions, host, asks)
@@ -14646,6 +18117,7 @@ since_instance :: proc(f: ^Fn_Info) {
 
 // Whether the last pass made `f` for some types, which a generic function nothing calls never is.
 since_was_made :: proc(f: ^Fn_Info) -> bool {
+	if f in g.plain_instances do return true
 	for _, inst in g.instances do if inst.f == f || inst.f.specialization != nil && inst.f.specialization.template == f do return true
 	return false
 }
@@ -14743,7 +18215,7 @@ value_size :: proc(ct: ^C_Type) -> (size, align: int) {
 	if t == nil do return 8, 8
 	if t.kind == .Set {
 		body, body_align := 0, 1
-		for m in t.members {
+		for m in type_members(t) {
 			s, a := value_size(ctype(m))
 			body, body_align = max(body, s), max(body_align, a)
 		}
@@ -14768,7 +18240,7 @@ address_inside :: proc(ct: ^C_Type) -> bool {
 	t := ct.type
 	if t == nil || holds_address(ct) do return false
 	if t.kind == .Set {
-		for m in t.members {
+		for m in type_members(t) {
 			inner := ctype(m)
 			if holds_address(inner) || address_inside(inner) do return true
 		}
@@ -14861,11 +18333,11 @@ type_layout :: proc(type: ^Type) -> Type_Layout {
 		out.c_name = ct.name
 		append(&fields, Layout_Field{"tag", "tag", "which type it is", 0, 4, false, "", false})
 		body, body_align := 0, 1
-		for m in t.members {
+		for m in type_members(t) {
 			s, a := value_size(ctype(m))
 			body, body_align = max(body, s), max(body_align, a)
 		}
-		for m, i in t.members {
+		for m, i in type_members(t) {
 			inner := ctype(m)
 			s, _ := value_size(inner)
 			append(&fields, Layout_Field{"value", tprintf("as.sl_m%d", i), type_name(m), align_up(4, body_align), s, holds_address(inner), type_name(m), address_inside(inner)})

@@ -7,7 +7,13 @@ import "core:os"
 import "core:path/filepath"
 import "core:strings"
 
-RUNTIME_C := #load("../runtime/sloppy.c", string)
+// The runtime's C is these files, one after another. Each is in BUILT_IN_HASHES.
+RUNTIME_PARTS :: [?]string{SLOPPY_C, CUT_C, CUT_OUT_C}
+RUNTIME_C := SLOPPY_C + "\n#line 1 \"cut.c\"\n" + CUT_C + "\n#line 1 \"cut_out.c\"\n" + CUT_OUT_C
+@(private = "file")
+SLOPPY_C :: #load("../runtime/sloppy.c", string)
+@(private = "file")
+CUT_OUT_C :: #load("../runtime/cut_out.c", string)
 RUNTIME_H := #load("../runtime/sloppy.h", string)
 RUNTIME_PG_H := #load("../runtime/sloppy_pg.h", string)
 RUNTIME_SQLITE_H := #load("../runtime/sloppy_sqlite.h", string)

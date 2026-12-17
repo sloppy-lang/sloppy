@@ -1,6 +1,7 @@
 package sloppy
 
 import chash "core:crypto/hash"
+import "core:encoding/hex"
 import "core:fmt"
 import "core:os"
 import "core:path/filepath"
@@ -102,9 +103,7 @@ read_vendor_record :: proc(dir: string) -> ^Vendor_Record {
 
 sha256_hex :: proc(data: []u8) -> string {
 	digest := chash.hash_bytes(.SHA256, data, context.temp_allocator)
-	b := strings.builder_make()
-	for byte in digest do fmt.sbprintf(&b, "%02x", byte)
-	return strings.to_string(b)
+	return string(hex.encode(digest))
 }
 
 // Whether a vendored directory holds exactly what was installed; if not, the first difference, by name. Code that's right there invites an edit, and an edited

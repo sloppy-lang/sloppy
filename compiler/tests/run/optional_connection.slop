@@ -1,0 +1,111 @@
+// A connection in an option that changes, closed by a `defer` that reads it on the way out, and when each is closed: how many files this process has
+// open on the database says so.
+import std/fs
+import std/tasks { catchPanic }
+import std/sql { Db, DbError }
+
+schema sqlite {
+  create table notes (id integer primary key, body text not null);
+}
+
+fn files(): int { return (fs.list("/proc/self/fd") ?? []).length }
+
+// What's open besides what was when nothing here had a connection.
+mutable type Open = { before: int }
+fn Open.now(self): int { return files() - self.before }
+
+fn count(db: Db): int { return db.sql { select count(*) as n from notes } ?? -1 }
+
+// Closes it and gives nothing back, as a session does at its deadline.
+fn expire(held: Db?, why: string): Db? {
+  if let db = held {
+    print("expired ${why}: ${count(db)}")
+    db.close()
+  }
+  return None
+}
+
+fn pass(held: Db?): Db? { return held }
+
+fn session(path: string, steps: List<string>, open: Open): int {
+  var held: Db? = None
+  var ran = 0
+  defer {
+    print("leaving with ${if held.isSome() { "one" } else { "none" }} after ${ran}")
+    if let db = held { db.close() }
+  }
+  for step in steps {
+    ran += 1
+    if step == "expire" {
+      held = expire(held, "now")
+      print("after expire ${open.now()}")
+      continue
+    }
+    if step == "drop" {
+      held = None
+      print("after drop ${open.now()}")
+      continue
+    }
+    if step == "leave" { return ran }
+    let db = if let had = held { had } else {
+      match Db.open(path) {
+        Ok(db) => db
+        Err(_) => { return -1 }
+      }
+    }
+    if held.isNone() { held = Some(db) }
+    if step == "panic" { panic("at ${count(db)}") }
+    if step == "pass" { held = pass(held) }
+    print("${step} ${count(db)} ${open.now()}")
+  }
+  return ran
+}
+
+fn main() {
+  let dir = fs.createTempDir() else { return }
+  let path = "${dir}/notes.db"
+  let open = Open { before: files() }
+  let first = Db.open(path) else { return }
+  let _ = first.migrate()
+  let _ = first.sql { insert into notes (body) values ('a') }
+  first.close()
+  print("ready ${open.now()}")
+  let runs = [
+    ["ask", "pass", "ask"],
+    ["ask", "expire", "expire", "ask", "leave", "ask"],
+    ["ask", "drop", "ask", "drop"],
+    [],
+  ]
+  for steps in runs {
+    let ran = session(path, steps, open)
+    print("${ran} ${open.now()}")
+  }
+  let failed = catchPanic(() => session(path, ["ask", "panic"], open)).isErr()
+  print("${failed} ${open.now()}")
+  for name in fs.list(dir) ?? [] { let _ = fs.remove("${dir}/${name}") }
+  let _ = fs.remove(dir)
+  // expect: ready 0
+  // expect: ask 1 3
+  // expect: pass 1 3
+  // expect: ask 1 3
+  // expect: leaving with one after 3
+  // expect: 3 0
+  // expect: ask 1 3
+  // expect: expired now: 1
+  // expect: after expire 0
+  // expect: after expire 0
+  // expect: ask 1 3
+  // expect: leaving with one after 5
+  // expect: 5 0
+  // expect: ask 1 3
+  // expect: after drop 0
+  // expect: ask 1 3
+  // expect: after drop 0
+  // expect: leaving with none after 4
+  // expect: 4 0
+  // expect: leaving with none after 0
+  // expect: 0 0
+  // expect: ask 1 3
+  // expect: leaving with one after 2
+  // expect: true 0
+}

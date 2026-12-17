@@ -1,0 +1,51 @@
+// A closure that holds more values than fit in the registers and the short offsets of an entry, of every size, and one that holds a loop's float.
+type Named = { name: string }
+
+fn many(n: int, text: string, ratio: float, on: bool): List<string> {
+  let a = n + 1
+  let b = n * 2
+  let c = ratio * 2.0
+  let d = !on
+  let e = "${text}-e"
+  let f: int? = if on { Some(a) } else { None }
+  let g: string? = if on { None } else { Some("${text}-g") }
+  let h = Named { name: "${text}-h" }
+  let i = [a, b, n]
+  let j = u8(200.0)
+  let k = c + 0.5
+  let l = "${text}-l"
+  let m = a - b
+  var seen = 0
+  var said = "none"
+  let o = on && d
+  let p = 'p'
+  let all = () => {
+    seen += a + b + m
+    said = "${said}, ${e}"
+    return "${n} ${text} ${ratio} ${on} ${a} ${b} ${c} ${d} ${e} ${debug(f)} ${debug(g)} ${h.name} ${i.length} ${j} ${k} ${l} ${m} ${o} ${p} ${seen}"
+  }
+  let first = all()
+  return [first, all(), said]
+}
+
+fn shares(items: List<float>, total: float): List<string> {
+  let out: MutList<fn(): string> = MutList.empty()
+  for i, item in items {
+    if item <= 0.0 && i > 0 { continue }
+    out.push(() => "${i}: ${item / total}")
+  }
+  return out.freeze().map(say => say())
+}
+
+fn main() {
+  for line in many(3, "x", 1.25, on: true) { print(line) }
+  for line in many(-4, "y", -0.5, on: false) { print(line) }
+  print(shares([1.0, 0.0, 3.0, 4.0], 8.0).join(" "))
+  // expect: 3 x 1.25 true 4 6 2.5 false x-e Some(4) None x-h 3 200 3.0 x-l -2 false p 8
+  // expect: 3 x 1.25 true 4 6 2.5 false x-e Some(4) None x-h 3 200 3.0 x-l -2 false p 16
+  // expect: none, x-e, x-e
+  // expect: -4 y -0.5 false -3 -8 -1.0 true y-e None Some("y-g") y-h 3 200 -0.5 y-l 5 false p -6
+  // expect: -4 y -0.5 false -3 -8 -1.0 true y-e None Some("y-g") y-h 3 200 -0.5 y-l 5 false p -12
+  // expect: none, y-e, y-e
+  // expect: 0: 0.125 2: 0.375 3: 0.5
+}

@@ -1,0 +1,98 @@
+// What a closure keeps, in each width and order it can be stored in, and more of them than go in registers.
+type Row = { name: string }
+type Shade = | Light | Dark(string)
+
+fn words(n: int, s: string, r: Row): fn(): string {
+  return () => "${n} ${s} ${r.name}"
+}
+fn bytes(a: bool, b: bool, n: int, c: bool, s: string): fn(): string {
+  return () => "${a} ${b} ${n} ${c} ${s}"
+}
+fn last(s: string, a: bool): fn(): string {
+  return () => "${s} ${a}"
+}
+fn numbers(x: float, a: bool, y: float, n: int): fn(): string {
+  return () => "${x} ${a} ${y} ${n}"
+}
+fn maybe(a: bool, s: string?, r: Row?, n: int, t: string?): fn(): string {
+  return () => "${a} ${s ?? "none"} ${r?.name ?? "nobody"} ${n} ${t ?? "none"}"
+}
+fn many(a: int, b: bool, c: string, d: int, e: bool, f: string, g: bool, h: int, i: string, j: bool): fn(): string {
+  return () => "${a} ${b} ${c} ${d} ${e} ${f} ${g} ${h} ${i} ${j}"
+}
+fn mixed(a: int, b: int, c: bool, d: string?, e: bool, f: float, g: string?, h: bool): fn(): string {
+  return () => "${a} ${b} ${c} ${d ?? "none"} ${e} ${f} ${g ?? "none"} ${h}"
+}
+fn small(c: Char, n: int, u: int?): fn(): string {
+  return () => "${c} ${n} ${u ?? -1}"
+}
+fn shaded(s: Shade, on: bool): fn(): string {
+  return () => match s {
+    .Light => "light ${on}"
+    .Dark(name) => "${name} ${on}"
+  }
+}
+fn scalars(n: int, on: bool): fn(): int {
+  return () => if on { n } else { -n }
+}
+fn big(): int { return 9_000_000_000_000 }
+
+fn main() {
+  let (yes, no) = (big() > 0, big() < 0)
+  let far = big()
+  let name = "na${"me"}"
+  for f in [
+    words(far, name, Row { name: "row" }),
+    bytes(yes, no, -far, yes, name),
+    bytes(no, yes, 7, no, name),
+    last(name, yes),
+    last(name, no),
+    numbers(1.5, yes, -0.25, far),
+    maybe(yes, name, None, 3, None),
+    maybe(no, None, Row { name: "some" }, 4, name),
+    many(1, yes, name, 2, no, "${name}2", yes, 3, "${name}3", yes),
+    many(-1, no, name, -2, yes, "${name}4", no, -3, "${name}5", no),
+    mixed(1, 2, yes, None, no, 2.5, name, yes),
+    mixed(-1, -2, no, name, yes, -2.5, None, no),
+    small('x', far, None),
+    small('é', -1, 5),
+    shaded(Shade.Light, yes),
+    shaded(Shade.Dark(name), no),
+  ] {
+    print(f())
+    print(f())
+  }
+  // expect: 9000000000000 name row
+  // expect: 9000000000000 name row
+  // expect: true false -9000000000000 true name
+  // expect: true false -9000000000000 true name
+  // expect: false true 7 false name
+  // expect: false true 7 false name
+  // expect: name true
+  // expect: name true
+  // expect: name false
+  // expect: name false
+  // expect: 1.5 true -0.25 9000000000000
+  // expect: 1.5 true -0.25 9000000000000
+  // expect: true name nobody 3 none
+  // expect: true name nobody 3 none
+  // expect: false none some 4 name
+  // expect: false none some 4 name
+  // expect: 1 true name 2 false name2 true 3 name3 true
+  // expect: 1 true name 2 false name2 true 3 name3 true
+  // expect: -1 false name -2 true name4 false -3 name5 false
+  // expect: -1 false name -2 true name4 false -3 name5 false
+  // expect: 1 2 true none false 2.5 name true
+  // expect: 1 2 true none false 2.5 name true
+  // expect: -1 -2 false name true -2.5 none false
+  // expect: -1 -2 false name true -2.5 none false
+  // expect: x 9000000000000 -1
+  // expect: x 9000000000000 -1
+  // expect: é -1 5
+  // expect: é -1 5
+  // expect: light true
+  // expect: light true
+  // expect: name false
+  // expect: name false
+  print("${scalars(5, yes)()} ${scalars(5, no)()}") // expect: 5 -5
+}

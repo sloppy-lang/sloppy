@@ -1,0 +1,52 @@
+// Floats in a list that changes, and defaults that a call passes without writing them.
+
+type Size(float)
+
+type Face =
+  | Plain
+  | Sized(int)
+  | Scaled(float)
+
+type Place = { name: string, at: float }
+
+let HOME = Place { name: "home", at: -1.5 }
+let REACH = 2.25
+
+fn grown(xs: MutList<float>, i: int, by: float): float {
+  xs[i] = xs[i] + by
+  xs[i] += 0.25
+  xs[i] *= 2.0
+  return xs[i]
+}
+
+fn inside(xs: MutList<float>, i: int, reach: float = REACH, low: float = -0.75): bool {
+  return xs[i] > low && xs[i] <= reach
+}
+
+fn from(i: int, start: float? = None, face: Face = .Sized(13), place: Place = HOME): string {
+  let drawn = match face {
+    .Plain => "plain"
+    .Sized(n) => "sized ${n}"
+    .Scaled(f) => "scaled ${f}"
+  }
+  return "${i} ${start ?? place.at} ${drawn} ${place.name}"
+}
+
+fn scaled(face: Face = .Scaled(1.5)): Face { return face }
+
+fn main() {
+  let xs: MutList<float> = MutList.empty()
+  for i in 0..4 { xs.push(float(i) / 2.0) }
+  print("${grown(xs, 1, 0.125)} ${xs.freeze()}") // expect: 1.75 [0.0, 1.75, 1.0, 1.5]
+  xs[3] = 0.1
+  xs[0] -= 0.75
+  print("${xs[3]} ${xs[0]} ${xs.length}") // expect: 0.1 -0.75 4
+  print("${inside(xs, 0)} ${inside(xs, 1)} ${inside(xs, 1, reach: 1.5)} ${inside(xs, 0, low: -1.0)}") // expect: false true false true
+  print(from(1)) // expect: 1 -1.5 sized 13 home
+  print(from(2, start: 0.5, face: .Plain, place: Place { name: "away", at: 3.0 })) // expect: 2 0.5 plain away
+  print("${scaled()} ${scaled(face: .Scaled(0.1))}") // expect: Scaled(1.5) Scaled(0.1)
+  let sizes: MutList<Size> = MutList.empty()
+  sizes.push(Size(1.5))
+  sizes[0] = Size(2.75)
+  print("${sizes[0].value}") // expect: 2.75
+}

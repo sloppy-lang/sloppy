@@ -1,0 +1,14 @@
+// A list stores only the low bytes. Both debug paths pass a full integer
+// to the runtime, including when the element came from a callback.
+fn main() {
+  let small = [i8(-128), i8(-1), i8(0)]
+  let medium = [i16(-32768), i16(-3), i16(1)]
+  let mapped = [1, 2, 3].map(n => if n == 2 { i32(-23) } else { i32(4) })
+  print(debug(small)) // expect: [-128, -1, 0]
+  print(debug(small, items: 2)) // expect: [-128, -1, …]
+  print(debug(medium)) // expect: [-32768, -3, 1]
+  print(debug(medium, items: 2)) // expect: [-32768, -3, …]
+  print(debug(mapped)) // expect: [4, -23, 4]
+  print(debug(mapped, items: 2)) // expect: [4, -23, …]
+  print(debug([u32(4294967295)])) // expect: [4294967295]
+}

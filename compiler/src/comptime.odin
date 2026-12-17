@@ -102,7 +102,7 @@ comptime_header :: proc(e: ^Expr) -> (written: ^Type_Expr, over: Comptime_Over) 
 	call, is_call := e.v.(Call)
 	if !is_call do return nil, .Fields
 	name, is_name := call.callee.v.(Ident)
-	if !is_name || len(call.args) > 0 || call.trailing != nil do return nil, .Fields
+	if !is_name || len(call.args) > 0 || call_trailing(call) != nil do return nil, .Fields
 	if len(call.type_args) == 2 && name.name == "typeArgsOf" do return call.type_args[0], .Given
 	if len(call.type_args) != 1 do return nil, .Fields
 	switch name.name {
@@ -204,7 +204,7 @@ variants_of :: proc(t: ^Type) -> []int {
 		out[0] = t.variant
 		return out
 	}
-	out := make([]int, len(t.members) if t.kind == .Set else len(t.info.variants))
+	out := make([]int, len(type_members(t)) if t.kind == .Set else len(t.info.variants))
 	for _, i in out do out[i] = i
 	return out
 }
@@ -213,7 +213,7 @@ variants_of :: proc(t: ^Type) -> []int {
 // where that's needed, so the same union gives the same order however it was written.
 @(private = "file")
 members_of :: proc(t: ^Type) -> []^Type {
-	out := slice.clone(t.members)
+	out := slice.clone(type_members(t))
 	slice.sort_by(out, proc(a, b: ^Type) -> bool {return type_key(a) < type_key(b)})
 	return out
 }
@@ -295,7 +295,7 @@ check_inline_for :: proc(s: ^Stmt, v: For_Stmt) {
 			if text, known := f.specialization.values.lists[s.pos.offset]; known && unroll_values(s, v, text) do return
 		}
 		check_for_over(s, v, true)
-		if f != nil && f.specialization != nil do (&s.v.(For_Stmt)).is_inline = false
+		if f != nil && f.specialization != nil do for_extra_mut(&s.v.(For_Stmt)).is_inline = false
 		if f != nil && f.specialization == nil && !f.decl.is_generated do never_worked_out(s, v, f)
 		return
 	}
@@ -314,7 +314,7 @@ check_inline_for :: proc(s: ^Stmt, v: For_Stmt) {
 	// nothing checks this again: they're for an editor to read.
 	mark := mark_body()
 	push_scope()
-	if v.index_name != "" do c.bindings[rawptr(uintptr(s) + 2)] = declare(v.index_name, t_int, false, v.index_pos, v.index_pos.offset + len(v.index_name))
+	if for_index_name(v) != "" do c.bindings[rawptr(uintptr(s) + 2)] = declare(for_index_name(v), t_int, false, for_index_pos(v), for_index_pos(v).offset + len(for_index_name(v)))
 	b := declare(v.name, t_poison, false, v.name_pos, v.name_pos.offset + len(v.name))
 	// Once the header or the name has been said to be wrong, its uses say nothing more.
 	if written != nil && !strings.has_prefix(v.name, "$") do b.comptime = new_clone(Comptime_Binding{abstract = true, is_variant = over == .Variants, is_arg = over == .Args || over == .Given || over == .Union, owner = t})
@@ -381,8 +381,8 @@ unroll :: proc(s: ^Stmt, v: For_Stmt, written: ^Type_Expr, t: ^Type, over: Compt
 		said_elsewhere = {first, len(c.file.diagnostics)}
 		block := reparse_block(c.file, v.body)
 		push_scope()
-		if v.index_name != "" {
-			i := declare(v.index_name, t_int, false, v.index_pos, v.index_pos.offset + len(v.index_name))
+		if for_index_name(v) != "" {
+			i := declare(for_index_name(v), t_int, false, for_index_pos(v), for_index_pos(v).offset + len(for_index_name(v)))
 			i.used = true
 			i.comptime = new_clone(Comptime_Binding{is_index = true, index = k})
 		}
@@ -444,8 +444,8 @@ unroll_values :: proc(s: ^Stmt, v: For_Stmt, text: string) -> bool {
 		copy(stmts[1:], block.stmts)
 		block.stmts = stmts
 		push_scope()
-		if v.index_name != "" {
-			i := declare(v.index_name, t_int, false, v.index_pos, v.index_pos.offset + len(v.index_name))
+		if for_index_name(v) != "" {
+			i := declare(for_index_name(v), t_int, false, for_index_pos(v), for_index_pos(v).offset + len(for_index_name(v)))
 			i.used = true
 			i.comptime = new_clone(Comptime_Binding{is_index = true, index = k})
 		}
@@ -776,7 +776,7 @@ comptime_call :: proc(e: ^Expr, v: Call, callee: Field_Expr, b: ^Binding, expect
 		return check_expr(e, expected)
 	}
 	callee.base.res, callee.base.type = Res_Local{b}, t_poison
-	if callee.name != "get" || len(v.args) != 1 || v.args[0].name != "" || v.trailing != nil || len(v.type_args) > 0 {
+	if callee.name != "get" || len(v.args) != 1 || v.args[0].name != "" || call_trailing(v) != nil || len(v.type_args) > 0 {
 		for a in v.args do check_expr(a.value, nil)
 		keep_said(report(c.file, callee.name_pos, callee.name_end, fmt.tprintf("`%s.get(x)` is what a field can be called for, with the value to read it from, and what a `FieldPath` has, as `%s.under(outer)`", b.name, b.name), fmt.tprintf("`%s.name` is its name.", b.name)))
 		return t_poison
@@ -802,7 +802,7 @@ comptime_call :: proc(e: ^Expr, v: Call, callee: Field_Expr, b: ^Binding, expect
 @(private = "file")
 variant_call :: proc(e: ^Expr, v: Call, callee: Field_Expr, b: ^Binding, expected: ^Type) -> ^Type {
 	callee.base.res, callee.base.type = Res_Local{b}, t_poison
-	if callee.name != "of" || len(v.args) != 1 || v.args[0].name != "" || v.trailing != nil || len(v.type_args) > 0 {
+	if callee.name != "of" || len(v.args) != 1 || v.args[0].name != "" || call_trailing(v) != nil || len(v.type_args) > 0 {
 		for a in v.args do check_expr(a.value, nil)
 		keep_said(report(c.file, callee.name_pos, callee.name_end, fmt.tprintf("`%s.of(x)` is what a variant can be called for, with the value to ask", b.name), fmt.tprintf("`%s.name` is its name.", b.name)))
 		return t_poison
@@ -840,7 +840,7 @@ variant_of :: proc(b: ^Binding) -> ^Type {
 taken_apart :: proc(t: ^Type) -> ^Type {
 	p := prune(t)
 	if p == nil || p.kind != .Variant || p.taken_apart do return t
-	out := new_clone(p^)
+	out := type_clone(p^)
 	out.taken_apart = true
 	return out
 }
@@ -849,19 +849,19 @@ taken_apart :: proc(t: ^Type) -> ^Type {
 @(private = "file")
 variant_if_let :: proc(e: ^Expr, v: If_Expr) -> ^Expr {
 	// `if let y = ...` is parsed into `let_name`, but `if let _ = ...` stays a clause of its own.
-	name, at, asked := v.let_name, v.let_pos, v.cond
-	if len(v.clauses) == 1 && v.clauses[0].pattern != nil {
-		#partial switch p in v.clauses[0].pattern.v {
+	name, at, asked := v.let_name, if_let_pos(v), v.cond
+	if len(if_clauses(v)) == 1 && if_clauses(v)[0].pattern != nil {
+		#partial switch p in if_clauses(v)[0].pattern.v {
 		case Pat_Wild: name = "_"
 		case Pat_Bind: name = p.name
 		case: return nil
 		}
-		at, asked = v.clauses[0].pattern.pos, v.clauses[0].value
-	} else if len(v.clauses) > 0 || name == "" {
+		at, asked = if_clauses(v)[0].pattern.pos, if_clauses(v)[0].value
+	} else if len(if_clauses(v)) > 0 || name == "" {
 		return nil
 	}
 	call, is_call := asked.v.(Call)
-	if !is_call || len(call.args) != 1 || call.args[0].name != "" || call.trailing != nil || len(call.type_args) > 0 do return nil
+	if !is_call || len(call.args) != 1 || call.args[0].name != "" || call_trailing(call) != nil || len(call.type_args) > 0 do return nil
 	callee, is_field := call.callee.v.(Field_Expr)
 	if !is_field || callee.name != "of" do return nil
 	b := comptime_binding_of(callee.base)
@@ -873,7 +873,9 @@ variant_if_let :: proc(e: ^Expr, v: If_Expr) -> ^Expr {
 	clauses[0] = If_Clause{pattern = pattern, value = call.args[0].value}
 	out := new(Expr)
 	out^ = e^
-	out.v = If_Expr{then = v.then, otherwise = v.otherwise, clauses = clauses}
+	if_node := If_Expr{then = v.then, otherwise = v.otherwise}
+	if_set_clauses(&if_node, clauses)
+	out.v = if_node
 	return out
 }
 
@@ -905,7 +907,7 @@ comptime_length :: proc(e: ^Expr, written: ^Type_Expr, over: Comptime_Over, expe
 // only what `x` is. Nil for any other `if`, which is checked as written.
 decided_if :: proc(e: ^Expr, v: If_Expr) -> ^Expr {
 	if c.in_fn == nil || c.in_fn.specialization == nil do return nil
-	if v.let_name != "" || len(v.clauses) > 0 do return variant_if_let(e, v)
+	if v.let_name != "" || len(if_clauses(v)) > 0 do return variant_if_let(e, v)
 	asks := false
 	taken, known := known_in_pass(v.cond, &asks)
 	if !known || !asks do return nil
@@ -1135,11 +1137,15 @@ check_match_type :: proc(e: ^Expr, v: Match_Type, expected: ^Type, want_value: b
 			v.arms[i].taken, v.arms[i].taken_as = target, as
 		}
 		saved: Type
+		refined: Type_Extra
 		if target != nil {
 			saved = target^
 			c.next_var += 1
 			if as != nil do target^ = Type{kind = .Var, id = c.next_var, name = saved.name, bound = as}
-			else if tests[i].bound != nil do target.constraints = slice.concatenate([][]^Type{saved.constraints, {tests[i].bound}})
+			else if tests[i].bound != nil {
+				refined.constraints = slice.concatenate([][]^Type{type_constraints(&saved), {tests[i].bound}})
+				target.extra = &refined
+			}
 		}
 		got, clean := check_type_arm(arm, expected, want_value, undo = false)
 		if target != nil do target^ = saved
@@ -1293,9 +1299,9 @@ specialize :: proc(f: ^Fn_Info, types: []^Type, asked_in: ^Source_File, at: ^Exp
 	for t in types do fmt.sbprintf(&key, ",%s%s", type_key(t), variant_part(f, t))
 	// And for what a build worked out of the call's `comptime` arguments, if it did: every other call shares the one where its loops are loops.
 	values: ^Comptime_Values
-	if at != nil && at.comptime_values != nil && len(f.decl.value_loops) > 0 {
-		values = at.comptime_values
-		fmt.sbprintf(&key, "|%s", values.key)
+	if at != nil && len(f.decl.value_loops) > 0 {
+		if call, ok := at.v.(Call); ok do values = call_values(call)
+		if values != nil do fmt.sbprintf(&key, "|%s", values.key)
 	}
 	if made, ok := c.comptime.made[strings.to_string(key)]; ok do return made
 	sp := new(Specialization)
@@ -1339,7 +1345,8 @@ specialize :: proc(f: ^Fn_Info, types: []^Type, asked_in: ^Source_File, at: ^Exp
 	spec.tparams = make([]^Type, len(f.tparams))
 	for p, i in f.tparams {
 		c.next_var += 1
-		spec.tparams[i] = new_clone(Type{kind = .Var, id = c.next_var, name = p.name, constraints = p.constraints, bound = held + i < len(types) ? types[held + i] : t_poison})
+		spec.tparams[i] = new_clone(Type{kind = .Var, id = c.next_var, name = p.name, bound = held + i < len(types) ? types[held + i] : t_poison})
+		if c := type_constraints(p); len(c) > 0 do type_extra_mut(spec.tparams[i]).constraints = c
 	}
 	if held > 0 {
 		spec.owner_params = make([]^Type, held)
@@ -1350,7 +1357,8 @@ specialize :: proc(f: ^Fn_Info, types: []^Type, asked_in: ^Source_File, at: ^Exp
 				continue
 			}
 			c.next_var += 1
-			spec.owner_params[j] = new_clone(Type{kind = .Var, id = c.next_var, name = p.name, constraints = p.constraints, bound = j < len(types) ? types[j] : t_poison})
+			spec.owner_params[j] = new_clone(Type{kind = .Var, id = c.next_var, name = p.name, bound = j < len(types) ? types[j] : t_poison})
+			if c := type_constraints(p); len(c) > 0 do type_extra_mut(spec.owner_params[j]).constraints = c
 		}
 	}
 	from := slice.concatenate([][]^Type{owner_params, f.tparams})
@@ -1592,7 +1600,7 @@ check_each :: proc(e: ^Expr, v: Record_Lit, each: ^Each) -> ^Type {
 	if t.kind == .Named && t.info.kind == .Distinct {
 		append(&c.rewrites, Rewrite{e, e^})
 		e.v = Call{callee = v.target, args = slice.clone([]Call_Arg{{pos = values[0].pos, value = values[0]}})}
-		e.res = Res_Conversion{t.info, t.args}
+		e.res = new_res(Res_Conversion_Data{t.info, t.args})
 		if rule_of(t.info) != nil && !rule_skipped() {
 			(&e.v.(Call)).asks = true
 			return asked(t)
@@ -1619,19 +1627,19 @@ check_each :: proc(e: ^Expr, v: Record_Lit, each: ^Each) -> ^Type {
 		args := make([]Call_Arg, len(values))
 		for value, k in values do args[k] = Call_Arg{pos = value.pos, value = value}
 		e.v = Call{callee = v.target, args = args}
-		e.res = Res_Variant_Call{t.info, variant, t.args, values}
+		e.res = new_res(Res_Variant_Call_Data{t.info, variant, t.args, values})
 		if asks do return made_ok(e, t)
 		return t
 	}
 	// One with nothing in it is the one value it has, as `Shape.Dot` is, which nothing has to make.
 	if variant >= 0 && len(fields) == 0 {
 		e.v = Dot_Name{name = t.info.variants[variant].name}
-		e.res = Res_Unit{t.info, variant, t.args}
+		e.res = new_res(Res_Unit_Data{t.info, variant, t.args})
 		if asks do return made_ok(e, t)
 		return t
 	}
 	e.v = Record_Lit{target = v.target, fields = out, asks = asks}
-	e.res = Res_Record{t.info, variant, t.args}
+	e.res = new_res(Res_Record_Data{t.info, variant, t.args})
 	ask_type_bounds(e, t.info, t.args)
 	if asks do return asked(t)
 	if variant < 0 && rule_of(t.info) != nil do append(&c.rule_uses, Rule_Use{e, t.info, c.in_constant})
@@ -1659,7 +1667,7 @@ made_ok :: proc(e: ^Expr, t: ^Type) -> ^Type {
 	made.type = t
 	result := asked(t)
 	e.v = Call{callee = comptime_node(e, Ident{"Ok"}), args = slice.clone([]Call_Arg{{pos = e.pos, value = made}})}
-	e.res = Res_Variant_Call{result_info, 0, result.args, slice.clone([]^Expr{made})}
+	e.res = new_res(Res_Variant_Call_Data{result_info, 0, result.args, slice.clone([]^Expr{made})})
 	return result
 }
 

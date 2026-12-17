@@ -1,0 +1,17 @@
+// A library's C aliases don't apply to a user's functions. A `frees` function can live in the header alone.
+import std/tasks { catchPanic }
+
+link "extern_symbols.c"
+extern "extern_symbols.h" checked {
+  fn sl_ws_text(n: cint): cint
+  fn make_text(): string frees release_text
+  fn release_text(text: string?)
+}
+
+fn number(n: int): int { return sl_ws_text(n) }
+fn text(): string { return make_text() }
+
+fn main() {
+  print(debug(catchPanic(() => number(4)))) // expect: Ok(4)
+  print(debug(catchPanic(() => text()))) // expect: Ok("ok")
+}

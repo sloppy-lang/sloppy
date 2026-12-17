@@ -10,6 +10,7 @@ import "core:slice"
 import "core:strconv"
 import "core:strings"
 import "core:sys/posix"
+import "core:thread"
 import "core:time"
 
 USAGE :: `usage: sloppy check [--time] [--machine] [--stdin-as FILE] PATH
@@ -44,6 +45,7 @@ New to it? The compiler holds its own documentation, and needs nothing else to r
   sloppy doc NAME          one package or thing, with its signature and comment: time, time.Instant, string.slice`
 
 Options :: struct {
+	lab_emitter, lab_plugin: string,
 	release:   bool,
 	sanitize:  bool,
 	tsan:      bool, // ThreadSanitizer: a build of its own, since it can't be combined with the others
@@ -354,6 +356,13 @@ main :: proc() {
 		if !program_has_errors(file) do check_generated_code(file)
 	case "emit-c", "build", "run", "test", "debug", "loops":
 		check_program(file)
+		lab_supported := ODIN_OS == .Linux && ODIN_ARCH == .amd64 && cross_target == "" &&
+		                 !options.release && !options.symbols && !options.sanitize && !options.tsan && !options.static
+		if command == "build" && !program_limited {
+			options.lab_emitter = os.get_env("SLOPPY_LAB_EMITTER", context.allocator)
+			options.lab_plugin = os.get_env("SLOPPY_LAB_PLUGIN", context.allocator)
+			if lab_supported && options.lab_emitter == "" do rule_plugin = options.lab_plugin
+		}
 		run_pending_rules(file)
 		if command == "test" do note_rerun_inputs(path)
 		write_watch_inputs(path)
@@ -365,7 +374,31 @@ main :: proc() {
 		merge_closures = options.release && !options.symbols && !options.sanitize && !options.tsan
 		if command == "test" && since_identities_out != "" do since_write_identities(file, since_identities_out)
 		test_cover = command == "test" && (test_since || os.get_env("SLOPPY_TEST_SELECT", context.temp_allocator) != "")
+		if command == "build" && !program_limited {
+			if options.lab_emitter != "" && options.lab_plugin != "" {
+				fmt.eprintln("choose either SLOPPY_LAB_EMITTER or SLOPPY_LAB_PLUGIN")
+				os.exit(1)
+			}
+			if (options.lab_emitter != "" || options.lab_plugin != "") && !lab_supported {
+				fmt.eprintln("the backend lab requires an ordinary Linux x86-64 debug build")
+				os.exit(1)
+			}
+		}
+		lab_enabled = options.lab_emitter != "" || options.lab_plugin != ""
+		lab_early = options.lab_plugin != "" && os.get_env("SLOPPY_LAB_LATE", context.temp_allocator) != "1"
+		lab_gaps = lab_enabled && os.get_env("SLOPPY_LAB_GAPS", context.temp_allocator) == "1"
+		if options.lab_plugin != "" && os.get_env("SLOPPY_LAB_IN_TURN", context.temp_allocator) != "1" do passes_path = passes_path_of(path)
+		if options.lab_plugin != "" {
+			switch os.get_env("SLOPPY_LAB_KEEP", context.temp_allocator) {
+			case "off":
+			case "check": lab_keep, lab_kept_path = .Check, fmt.aprintf("%s-check", lab_kept_path_of(path))
+			case: lab_keep, lab_kept_path = .Reuse, lab_kept_path_of(path)
+			}
+		}
 		c_source := generate_c(file, command == "test" || emit_tests ? .Tests : .Program)
+		lab_enabled, lab_early, lab_gaps = false, false, false
+		passes_path = ""
+		lab_keep, lab_kept_path = .Off, ""
 		ask_instance_rules(file)
 		stop_on_errors(file)
 		if options.show_time do fmt.eprintfln("checked and generated in %v", time.tick_since(started))
@@ -385,6 +418,7 @@ main :: proc() {
 		}
 		enter_phase(.C_Compiler)
 		binary := compile(path, c_source, options)
+		lab_saving_wait()
 		enter_phase(.Other)
 		if options.show_time {
 			fmt.eprintfln("compiled in %v", time.tick_since(compile_started))
@@ -825,6 +859,35 @@ program_name :: proc(path: string) -> string {
 	return strings.trim_suffix(filepath.base(cleaned), ".slop")
 }
 
+// With _GNU_SOURCE, clang spends about half its frontend time on glibc's math.h for a tiny program.
+// Match only the plain preamble: an extern or library header can rely on math.h, as can the
+// generated C for float remainder and decimal conversion. Keep the newline for debug locations.
+DEBUG_HEADERS :: "#include <math.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include \"sloppy.h\"\n"
+DEBUG_ENDS :: "#define SL_LIBRARY_ENDS() do { } while (0)\n\n"
+
+single_debug_source :: proc(source, source_dir: string) -> string {
+	if source[:c_layout.includes_end] != DEBUG_HEADERS + DEBUG_ENDS || strings.contains(source, "fmod") || strings.contains(source, "isfinite") do return source
+	if len(c.user_ast.links) > 0 do return source
+	for pkg in c.packages do if pkg.ast == nil || len(pkg.ast.links) > 0 do return source
+	if !plain_debug_headers(source_dir, "") do return source
+	return source[len("#include <math.h>"):]
+}
+
+plain_debug_headers :: proc(source_dir, allowed: string) -> bool {
+	if os.get_env("CPATH", context.temp_allocator) != "" || os.get_env("C_INCLUDE_PATH", context.temp_allocator) != "" || len(c.libraries) > 0 do return false
+	// -I can also shadow indirect includes, e.g. string.h includes strings.h
+	// under _GNU_SOURCE. Don't try to enumerate libc's top-level headers.
+	entries, err := read_directory(source_dir, context.temp_allocator)
+	if err != nil do return false
+	for e in entries {
+		if strings.has_suffix(e.name, ".h") && e.name != allowed do return false
+		switch e.name {
+		case "bits", "sys", "gnu", "linux", "asm", "asm-generic": return false
+		}
+	}
+	return !path_exists(fmt.tprintf("%s/sloppy.h", root_package_dir()))
+}
+
 // Generated code is compiled on its own; the runtime is built once at -O2, so even -O0 programs get a fast one. `--release` compiles the runtime in with the
 // program instead, which takes longer and is bigger, but the two can then inline into each other.
 compile :: proc(path, c_source: string, options: Options) -> string {
@@ -940,11 +1003,25 @@ compile :: proc(path, c_source: string, options: Options) -> string {
 	// and still inlines the others' functions and the runtime's, which is one of the files. As one file, a program of dbui's size took
 	// a core nearly two minutes.
 	files := c_file_count(c_source, options.release)
+	c_source := c_source
+	write_checks :: proc(source: string, checks: []Outside_Check) -> string {
+		return strings.concatenate({source[:c_layout.tail], outside_text(checks), source[c_layout.tail:]})
+	}
+	if len(c_layout.outside) > 0 && (files <= 1 || !c_layout.lab || options.release) {
+		c_source = write_checks(c_source, c_layout.outside[:])
+		clear(&c_layout.outside)
+	}
 	// Even a small maker can compile alongside the runtime. The last
 	// file is only positions; give a checker two files of code, not one.
 	// Leave the split alone for a provider with C of its own: a header
 	// may have static state that shouldn't be copied into a second file.
 	if plain_mapper && files <= 2 do files += 1
+	// A rules program with one code file and an empty positions file is
+	// cheaper built as one translation unit: no empty C job, and one clang
+	// invocation instead of separate compile and link runs.
+	// Native rules need the splitter for hidden symbols and omitted bodies.
+	if options.rules && options.lab_plugin != "" do files = max(files, 2)
+	else if options.rules && files == 2 && c_split_size() == 0 do files = 1
 	thin := options.release && files > 1 && links_thin(cc, options)
 	if options.release && !thin do files = 1
 	if thin {
@@ -957,13 +1034,224 @@ compile :: proc(path, c_source: string, options: Options) -> string {
 		runtime_obj = fmt.aprintf("%s/sloppy-thin%s%s.o", cache, strip ? "-stripped" : "", program_uses_tasks() ? "" : "-no-tasks")
 		compile_once(cc_info, runtime_src, runtime_obj, runtime_flags[:])
 	}
+	shim: Lab_Small_Import
+	entry_source := ""
 	if files == 1 {
 		// Unused C still changes what gcc inlines in the rest of the file: with the atomic writes and temporary files in it, a plain server's code grew 320 bytes.
 		if options.release do write_atomic(generated, program_uses_tasks() ? "" : "#define SLOPPY_NO_TASKS\n", program_uses_atomic_or_temp() ? "" : "#define SL_NO_ATOMIC_OR_TEMP\n", runtime_include_line("sloppy.c"), c_source)
-		else do write_atomic(generated, c_source)
+		else if ODIN_OS == .Linux && cc == "clang" && !options.symbols && len(sanitize_flags) == 0 {
+			source := single_debug_source(c_source, source_dir)
+			// Only the form without math.h passed the plain preamble,
+			// library, link and header shadowing checks above.
+			plain_debug := len(source) < len(c_source)
+			if !plain_debug && options.lab_plugin != "" {
+				shim = lab_small_import(c_source, source_dir)
+			}
+			// The closed native entry only inspects this source in memory.
+			// Wait for that decision before publishing a C translation unit.
+			if options.lab_plugin != "" && (plain_debug || shim.name != "") {
+				entry_source = source
+			} else do write_atomic(generated, source)
+		} else do write_atomic(generated, c_source)
 	}
 	binary := options.output != "" ? options.output : fmt.aprintf("%s/%s%s", program_dir, name, options.release ? "-release" : "")
 	link_args := make([dynamic]string)
+	entry_object := ""
+	split: ^C_Split
+	writing: Lab_Writing
+	if options.lab_emitter != "" || options.lab_plugin != "" {
+		// A rules helper can share the application's name. Keep its dump
+		// and object distinct when enumerating the program cache for replay.
+		stem := options.rules ? "lab-rules" : "lab"
+		input, object := "in-memory", fmt.aprintf("%s/%s.o", program_dir, stem)
+		module, lowered, total := lab_module()
+		os.remove(object)
+		dump := os.get_env("SLOPPY_LAB_DUMP", context.temp_allocator) == "1"
+		if options.lab_emitter != "" || dump {
+			input = fmt.aprintf("%s/%s.json", program_dir, stem)
+			write_atomic(input, lab_json(module))
+		}
+		if options.lab_plugin != "" {
+			if len(module.functions) != 0 {
+				// Only the single-file plain driver below can still read the instructions.
+				small := entry_source != ""
+				// The rest of a big build only needs the names of what it writes.
+				beside := files > 1 && !options.release && len(c_source) >= SPLIT_BYTES &&
+				          context.allocator.procedure == bump_allocator(nil).procedure && os.get_processor_core_count() > 1
+				lab_direct = nil
+				if files > 1 do lab_use_direct()
+				writing.module, writing.plugin = module, options.lab_plugin
+				writing.show_time, writing.consume_code = options.show_time, !small
+				// A dump is for writing its object again and comparing the two, so there's one.
+				lab_write(&writing, object, one_object = dump, beside = beside)
+				if !beside do lab_written(&writing)
+				append(&link_args, ..writing.objects)
+				if small && lowered == total && len(c_source) <= SPLIT_BYTES &&
+				   os.get_env("SLOPPY_CC", context.temp_allocator) == "" && os.get_env("CCC_OVERRIDE_OPTIONS", context.temp_allocator) == "" {
+					entry := lab_small_object(module, c_source, shim)
+					if len(entry) != 0 && lab_plain_driver() {
+						if shim.name != "" do append(&link_args, lab_import_object(shim, cache, source_dir, program_dir))
+						entry_object = fmt.aprintf("%s/entry.o", program_dir)
+						write_atomic(entry_object, string(entry))
+					}
+				}
+			}
+		} else {
+			if !exec_c({options.lab_emitter, input, object}) do os.exit(1)
+			append(&link_args, object)
+		}
+		if files > 1 && c_layout.lab {
+			before := enter_phase(.Split)
+			when ODIN_OS == .Linux && ODIN_ARCH == .amd64 {
+				cc_includes, cc_dir, cc_plugin = "", program_dir, options.lab_plugin
+				if options.lab_plugin != "" && !options.sanitize && !options.symbols {
+					flags := make([dynamic]string)
+					append(&flags, fmt.aprintf("-iquote%s", root_package_dir()), fmt.aprintf("-I%s", cache), fmt.aprintf("-I%s", source_dir))
+					add_flags :: proc(flags: ^[dynamic]string, ast: ^File_AST) {
+						for link in ast.links do if strings.has_prefix(link.path, "pkg:") && link.path != "pkg:sqlite3" {
+							for arg in pkg_config({link.path[4:]}, pkg_config_needs(link.path[4:])) do if strings.has_prefix(arg, "-I") || strings.has_prefix(arg, "-D") do append(flags, arg)
+						}
+					}
+					add_flags(&flags, c.user_ast)
+					for pkg in c.packages do if pkg.lib == nil && pkg != c.root do add_flags(&flags, pkg.ast)
+					// build_library writes these too, but not before this reads them.
+					if program_uses_tasks() do write_once(fmt.aprintf("%s/tasks.h", cache), TASKS_LIB.h)
+					for lib in c.libraries do if lib.lib.h != "" do write_once(fmt.aprintf("%s/%s.h", cache, lib.lib.c_name), lib.lib.h)
+					cc_includes = cc_read_includes(cc_info, c_source[:c_layout.includes_end], flags[:])
+				}
+			}
+			when ODIN_OS == .Linux && ODIN_ARCH == .amd64 {
+				lab_drivers = cc_includes != "" ? lab_drivers_source(c_source[:c_layout.includes_end]) : ""
+				left := lab_outside_settle(c_layout.cuts[:], c_layout.outside[:], cc_includes, program_dir)
+				if len(left) > 0 do c_source = write_checks(c_source, left)
+				if lab_drivers != "" {
+					flags := make([dynamic]string)
+					for pkg in c.packages do if pkg.lib == nil do for link in pkg.ast.links do if link.path == "pkg:libpq" || link.path == "pkg:sqlite3" {
+						for arg in pkg_config({link.path[4:]}, pkg_config_needs(link.path[4:])) do if strings.has_prefix(arg, "-I") || strings.has_prefix(arg, "-D") do append(&flags, arg)
+					}
+					append(&link_args, lab_drivers_object(cc_info, flags[:]))
+				}
+				if os.get_env("SLOPPY_LAB_CC", context.temp_allocator) == "off" do cc_includes = ""
+			}
+			split = split_c(c_source, files)
+			when ODIN_OS == .Linux && ODIN_ARCH == .amd64 {
+				append(&link_args, ..cc_objects)
+				if options.show_time && cc_counts[1] > 0 do fmt.eprintfln("backend lab: %d of %d units of the C left compiled here, with %d of %d objects from before", cc_counts[0], cc_counts[1], cc_reused, len(cc_objects))
+				cc_includes, cc_objects, cc_counts = "", nil, {} // a rule's program can be split before the one it's for
+			}
+			positions := split.lab_positions
+			if len(positions) > 0 || len(c_layout.lab_places) > 0 {
+				path := fmt.aprintf("%s/lab-places.o", program_dir)
+				write_atomic(path, string(lab_adapter_object(nil, nil, nil, positions = positions, places = c_layout.lab_places)))
+				append(&link_args, path)
+			}
+			enter_phase(before)
+		}
+		if lab_shared_refs() {
+			assert(files > 1)
+			refs := "#include \"sloppy.h\"\n#include <stdlib.h>\n#pragma GCC visibility push(hidden)\n" +
+			        LAB_REFS + LAB_REF_LISTS + LAB_REF_ENVS + LAB_HELD_MAKERS + LAB_REF_UPDATES + LAB_REF_RELEASES
+			if program_uses_tasks() do refs = strings.concatenate({refs, LAB_REF_UNWIND})
+			append(&link_args, lab_runtime_object(cc_info, "refs", refs))
+		}
+		if len(c_layout.lab_literals) + len(c_layout.lab_c_strings) + len(c_layout.lab_units) > 0 {
+			assert(files > 1)
+			path := fmt.aprintf("%s/lab-literals.o", program_dir)
+			write_atomic(path, string(lab_adapter_object(nil, module.data, nil, c_names = c_layout.lab_literals,
+			                                     c_strings = c_layout.lab_c_strings, units = c_layout.lab_units)))
+			append(&link_args, path)
+		}
+		counts: []Lab_Count_Entry
+		if split != nil do counts = split.lab_counts[:]
+		// The small functions between conventions are IR too, but for a few
+		// that pass on arguments nobody counted.
+		memory := make([dynamic]Lab_Function)
+		left := lab_makers()
+		callbacks := make([dynamic]Lab_Callback_Entry)
+		if options.lab_plugin != "" && files > 1 {
+			append(&memory, ..lab_memory())
+			if split != nil do append(&memory, ..split.lab_memory[:])
+			left = lab_entries(&memory, left, lab_walks(), lab_updates(), counts, lab_stores(), lab_indices())
+			append(&callbacks, ..lab_callbacks())
+			if split != nil do append(&callbacks, ..split.lab_adapted[:])
+			append(&callbacks, ..lab_propagations())
+			for cb in callbacks do append(&memory, lab_callback_entry_of(cb))
+			} else if options.lab_emitter != "" && files > 1 {
+			fmt.eprintln("backend lab: a program this big needs SLOPPY_LAB_PLUGIN, as its small functions are IR for a plugin to write")
+			os.exit(1)
+		}
+		if len(left) > 0 {
+			assert(files > 1)
+			path := fmt.aprintf("%s/makers.o", program_dir)
+			write_atomic(path, string(lab_maker_object(left)))
+			append(&link_args, path)
+		}
+		if split != nil && len(split.lab_data) > 0 {
+			path := fmt.aprintf("%s/lab-constants.o", program_dir)
+			write_atomic(path, string(lab_data_object(split.lab_data[:])))
+			append(&link_args, path)
+		}
+		if len(memory) > 0 {
+			assert(files > 1 && options.lab_plugin != "")
+			path := fmt.aprintf("%s/lab-memory.o", program_dir)
+			lab_write_memory(memory[:], options.lab_plugin, path)
+			append(&link_args, path)
+			if options.show_time do fmt.eprintfln("backend lab: %d functions made from layouts", len(memory))
+			// The program's types, and what's claimed about them, for clang to read.
+			if os.get_env("SLOPPY_LAB_LAYOUTS", context.temp_allocator) == "check" {
+				claims := fmt.aprintf("%s/lab-layouts.c", program_dir)
+				write_atomic(claims, c_source[:c_layout.protos], lab_layout_claims())
+				if !exec_c({"clang", "-std=gnu11", "-w", "-D_GNU_SOURCE", "-fsyntax-only", fmt.aprintf("-I%s", cache), fmt.aprintf("-I%s", source_dir), fmt.aprintf("-iquote%s", root_package_dir()), claims}) do os.exit(1)
+			}
+		}
+		if len(c_layout.lab_shares) > 0 {
+			assert(files > 1)
+			path := fmt.aprintf("%s/lab-shares.o", program_dir)
+			write_atomic(path, string(lab_adapter_object(nil, nil, nil, shares = c_layout.lab_shares)))
+			append(&link_args, path)
+		}
+		if forwards := lab_forwards(); len(forwards) > 0 {
+			assert(files > 1)
+			entries := make([dynamic]Lab_Callback_Entry, 0, len(forwards))
+			for f in forwards {
+				append(&entries, Lab_Callback_Entry{name = f.symbol, target = f.target,
+				                                    unit = f.kind == .Zero_U8, u32 = f.kind == .Zero_U32})
+			}
+			path := fmt.aprintf("%s/lab-callbacks.o", program_dir)
+			write_atomic(path, string(lab_adapter_object(nil, nil, nil, callbacks = entries[:])))
+			append(&link_args, path)
+		}
+		if fields := lab_field_object(); len(fields) > 0 {
+			assert(files > 1)
+			path := fmt.aprintf("%s/lab-fields.o", program_dir)
+			write_atomic(path, string(fields))
+			append(&link_args, path)
+		}
+		// The positions bucket is already in lab-places.o. Give the single
+		// surviving C file to the linker driver, as with unsplit rules above.
+		if options.rules && files == 2 && split != nil && len(split.files) == 2 &&
+		   len(split.lab_positions) == len(split.files[1]) && c_split_size() == 0 {
+			write_atomic(generated, part_text(split, 0))
+			files = 1
+		}
+		if options.show_time {
+			fmt.eprintfln("backend lab: %d of %d function bodies; %s", lowered, total, input)
+			if bodies, lambdas, direct := lab_lambda_counts(); lambdas > 0 {
+				fmt.eprintfln("backend lab: %d of %d lambda bodies; %d direct entries", bodies, lambdas, direct)
+			}
+			if lab_skipped() == 0 {
+				replaced, total_bytes, wrappers := lab_body_bytes()
+				fmt.eprintfln("backend lab: %d of %d C body bytes replaced by %d wrapper bytes", replaced, total_bytes, wrappers)
+			}
+		}
+	}
+	if entry_source != "" {
+		if entry_object == "" || os.get_env("SLOPPY_LAB_DUMP", context.temp_allocator) == "1" {
+			write_atomic(generated, entry_source)
+		} else {
+			os.remove(generated) // an earlier edit may have needed the C fallback
+		}
+	}
 	// `link` is relative to the package that says it, and two packages naming the same thing only get it once. Every C file goes before every
 	// library, whatever order the lines are in: with `--as-needed`, or a static build's archives, the linker keeps only what's wanted by then.
 	linked := make(map[string]bool)
@@ -1091,7 +1379,9 @@ compile :: proc(path, c_source: string, options: Options) -> string {
 	append(&command, ..cc_words)
 	// A debug build keeps where each instruction came from, for a backtrace, a sanitizer's report or a profiler; `-g` adds the rest, for a debugger.
 	// `-g1` is that in both clang and gcc, while only clang knows `-gline-tables-only`.
-	debug_info := strip ? "-g0" : (options.release || options.symbols ? "-g" : "-g1")
+	// A rules program is a build-time helper, and nothing it does reads its
+	// own line tables; a backtrace still has its symbol names without them.
+	debug_info := strip || options.rules ? "-g0" : (options.release || options.symbols ? "-g" : "-g1")
 	if options.release && !strip && !thin do append(&command, "-DSL_TRACE") // the runtime's in this file, and has names to go by
 	// Each file is optimised at link time. lld keeps its result for a file whose own code and inlined code are unchanged, so a build
 	// after an edit only optimises what the edit reached. It drops the oldest past 1 GB.
@@ -1105,7 +1395,7 @@ compile :: proc(path, c_source: string, options: Options) -> string {
 	// Not `-w`, which would also silence what a `#pragma` in the program's C makes an error: a call with an `out`, and a `checked` block's
 	// comparisons. sloppy.h turns the warnings off instead, and nothing shows them unless the build fails.
 	// `#include "..."` looks through `-iquote` first, and `<...>` only through `-I`: the program's own headers are found first, and the runtime's in the cache.
-	append(&command, "-std=gnu11", debug_info, options.release ? "-O2" : "-O0", "-D_GNU_SOURCE", "-fwrapv", fmt.aprintf("-iquote%s", root_package_dir()), fmt.aprintf("-I%s", cache), fmt.aprintf("-I%s", source_dir))
+	if entry_object == "" do append(&command, "-std=gnu11", debug_info, options.release ? "-O2" : "-O0", "-D_GNU_SOURCE", "-fwrapv", fmt.aprintf("-iquote%s", root_package_dir()), fmt.aprintf("-I%s", cache), fmt.aprintf("-I%s", source_dir))
 	// The program's `main` is the first task's, and the runtime's own `main` is what every task's frames unwind to when it gives way: see tasks.c.
 	if wasm && program_uses_tasks() do append(&command, "-Dmain=sl_program_main")
 	if wasm {
@@ -1129,6 +1419,10 @@ compile :: proc(path, c_source: string, options: Options) -> string {
 	// A task's stack is small and has a guard below it, so a frame too big to touch every page could step over the guard.
 	if program_uses_tasks() && !wasm do append(&command, "-fstack-clash-protection")
 	if lld && !thin do append(&command, "-fuse-ld=lld")
+	if entry_object != "" {
+		append(&command, lab_small_runtime(cc_info), entry_object)
+		if options.show_time do fmt.eprintln("backend lab: shared entry")
+	}
 	objects: []string
 	if files > 1 {
 		// Literal and SQL checkers reuse their executable. A package maker
@@ -1136,7 +1430,7 @@ compile :: proc(path, c_source: string, options: Options) -> string {
 		// objects for small makers only, with the usual header checks.
 		keep: Keep_Parts = .All
 		if mapper_build do keep = plain_mapper && options.output == "" && len(c_source) <= SPLIT_BYTES ? .Objects : .None
-		objects = compile_parts(command[:], link_args[:], c_source, split_stem, files, options.sanitize, thin, keep)
+		objects = compile_parts(command[:], link_args[:], c_source, split_stem, files, options.sanitize, thin, keep, split)
 	} else {
 		compile_queued(nil)
 	}
@@ -1147,8 +1441,10 @@ compile :: proc(path, c_source: string, options: Options) -> string {
 	}
 	// The program's C compiled as it's linked says what it read too, for the next build: see `asks_cancelled`.
 	one_deps := fmt.aprintf("%s.one.d", split_stem)
-	if files == 1 do append(&command, "-MD", "-MF", one_deps)
-	append(&command, ..(files > 1 ? objects : []string{generated}))
+	one_c := files == 1 && entry_object == ""
+	if one_c do append(&command, "-MD", "-MF", one_deps, generated)
+	lab_written(&writing)
+	if files > 1 do append(&command, ..objects)
 	if !options.release || thin do append(&command, runtime_obj)
 	// Functions whose machine code came out the same are kept once, when nothing takes the address of any of them. Most are one generic function made
 	// for types that are the same to the machine, as `map` over two kinds of object: 1 to 4% of a program that has many. A build that keeps its names
@@ -1169,7 +1465,7 @@ compile :: proc(path, c_source: string, options: Options) -> string {
 	// C of the build's own that asks in a way nothing could read before it was compiled, as by a name it pastes together, is only found by the link
 	// that fails for it. Then it's linked again, with what answers. A one-file build's list of what it read finds a header's next time.
 	asked := false
-	linked_ok := exec_c(command[:], asks ? nil : &asked, files == 1 ? one_deps : "", cache)
+	linked_ok := exec_c(command[:], asks ? nil : &asked, one_c ? one_deps : "", cache)
 	if asked {
 		answer_cancelled(&link_args, tasks_at, tasks_end, cc_info, cache)
 		resize(&command, link_at)
@@ -1177,7 +1473,7 @@ compile :: proc(path, c_source: string, options: Options) -> string {
 		append(&command, ..ending[:])
 		linked_ok = exec_c(command[:])
 	}
-	if files == 1 {
+	if one_c {
 		if paths := deps_of(one_deps, program_dir); paths != nil do deps_list_write(fmt.aprintf("%s.one.deps", split_stem), paths)
 		os.remove(one_deps)
 		if mapper_build do os.remove(generated)
@@ -1191,6 +1487,34 @@ compile :: proc(path, c_source: string, options: Options) -> string {
 	publish(unfinished, binary)
 	let_go(building)
 	return binary
+}
+
+// Share only the checked interface. Use the same warning settings as the
+// application (compile_once's -w would turn off the checked comparisons).
+lab_import_object :: proc(shim: Lab_Small_Import, cache, dir, program: string) -> string {
+	seed := lab_import_seed(shim, dir)
+	stem := aprintf("%s/lab-import-%016x", cache, text_hash(seed))
+	d := C_Deps_Compile{
+		seed = seed, stem = aprintf("%s-", stem), list = aprintf("%s.deps", stem),
+		private = private_name(aprintf("%s.o", stem)), started = time.now(), cache = cache, program = program,
+	}
+	if paths := deps_list_read(d.list); len(paths) > 0 {
+		object := aprintf("%s%016x.o", d.stem, text_hash(strings.concatenate({seed, deps_states(paths)}, context.temp_allocator)))
+		if path_exists(object) do return object
+	}
+	source := aprintf("%s/.lab-import.c", program)
+	write_atomic(source, shim.source)
+	defer os.remove(source)
+	d.depfile = aprintf("%s.d", d.private)
+	if !exec_c({"clang", "-std=gnu11", "-g1", "-O0", "-D_GNU_SOURCE", "-fwrapv", aprintf("-iquote%s", dir),
+	            aprintf("-I%s", cache), aprintf("-I%s", dir), "-MD", "-MF", d.depfile, "-c", source, "-o", d.private}) {
+		os.remove(d.private)
+		os.remove(d.depfile)
+		os.exit(1)
+	}
+	finish_deps(&d)
+	append(&linked_private, d.private)
+	return d.private
 }
 
 // `exec`, for the C compiler's run that compiles what's left and links: a failure has what the compiler can say of it first. With `asked`, a link that
@@ -1572,9 +1896,10 @@ Keep_Parts :: enum {All, Objects, None}
 // them, so an edit only compiles the files it changed. What's linked is a hard link to each object, named for this process, so another
 // compiler building the same program can remove what it no longer uses without pulling it from under this one.
 @(private = "file")
-compile_parts :: proc(command, link_args: []string, c_source, stem: string, files: int, sanitize, release: bool, keep: Keep_Parts) -> []string {
+compile_parts :: proc(command, link_args: []string, c_source, stem: string, files: int, sanitize, release: bool, keep: Keep_Parts, prepared: ^C_Split) -> []string {
 	before_split := enter_phase(.Split)
-	parts := split_c(c_source, files, release)
+	parts := prepared
+	if parts == nil do parts = split_c(c_source, files, release)
 	flags := make([dynamic]string)
 	append(&flags, ..command)
 	// What pkg-config said a library's headers need, without what's only for linking.
@@ -1607,10 +1932,17 @@ compile_parts :: proc(command, link_args: []string, c_source, stem: string, file
 	list := fmt.aprintf("%s.deps", stem)
 	read := deps_list_read(list)
 	shared_hash := xxhash.XXH3_64(transmute([]u8)strings.concatenate({strings.to_string(shared), deps_states(read)}, context.temp_allocator))
-	objects := make([]string, len(parts.files))
+	// Keep the last bucket in the splitter (it distinguishes code from
+	// positions when selecting declarations), but need no C job for ELF.
+	count := len(parts.files)
+	if c_layout.lab && len(parts.lab_positions) == len(parts.files[count-1]) do count -= 1
+	objects := make([]string, count)
 	kept := make(map[string]bool, context.temp_allocator)
 	commands := make([dynamic][]string)
 	compiling := make([dynamic]int)
+	Part_Job :: struct {index, bytes: int}
+	order := make([dynamic]Part_Job, context.temp_allocator)
+	part := strings.builder_make()
 	for i in 0 ..< len(objects) {
 		key := part_key(parts, i, shared_hash)
 		name := fmt.aprintf("%s-%016x", stem, key)
@@ -1621,7 +1953,9 @@ compile_parts :: proc(command, link_args: []string, c_source, stem: string, file
 		if os.link(fmt.tprintf("%s.o", name), objects[i]) == nil do continue
 		// Kept beside its object, as that's what its debugging information and a sanitizer's reports point at.
 		source := fmt.aprintf("%s.c", name)
-		write_atomic(source, part_text(parts, i))
+		text := part_text(parts, i, scratch = &part)
+		write_atomic(source, text)
+		if c_layout.lab do append(&order, Part_Job{len(commands), len(text)})
 		one := make([dynamic]string)
 		append(&one, ..flags[:])
 		append(&one, "-MD", "-MF", fmt.aprintf("%s.d", objects[i]), "-c", source, "-o", objects[i])
@@ -1631,7 +1965,19 @@ compile_parts :: proc(command, link_args: []string, c_source, stem: string, file
 	c_files_compiled, c_files_total = len(commands), len(objects)
 	enter_phase(before_split)
 	// Counting the libraries an empty cache still has to compile, no more at once than there are cores: each clang takes a few hundred MB, and there can be twice that many files.
-	runs := compile_queued(commands[:], objects)
+	// A single large fallback body can leave one compiler running after
+	// the other cores have drained the queue. Start larger units first,
+	// but keep diagnostics, retries, publication and link order unchanged.
+	runs: []Child_Run
+	if len(order) > max(os.get_processor_core_count(), 1) {
+		slice.stable_sort_by(order[:], proc(a, b: Part_Job) -> bool {return a.bytes > b.bytes})
+		jobs := make([][]string, len(order), context.temp_allocator)
+		for job, i in order do jobs[i] = commands[job.index]
+		runs = make([]Child_Run, len(order))
+		for run, i in compile_queued(jobs, objects) do runs[order[i].index] = run
+	} else {
+		runs = compile_queued(commands[:], objects)
+	}
 	// A file gets only the name of a struct its code doesn't reach into, as the generator decides: see `needs_of`. If it missed a way in,
 	// the C compiler says so, and that file is compiled again with every type in full, as all were before. The compiler's own tests run
 	// with a `-debug` build, which stops here instead, so what was missed is found.
@@ -1641,7 +1987,7 @@ compile_parts :: proc(command, link_args: []string, c_source, stem: string, file
 		for run, j in runs {
 			if run.cant_start != "" || run.code == 0 || !strings.contains(string(run.stderr), "incomplete") do continue
 			command := commands[j]
-			write_atomic(command[len(command) - 3], part_text(parts, compiling[j], true))
+			write_atomic(command[len(command) - 3], part_text(parts, compiling[j], true, &part))
 			append(&again, command)
 			append(&which, j)
 		}

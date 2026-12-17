@@ -1,0 +1,42 @@
+link "support/ffi_helper.c"
+extern "support/ffi_helper.h" checked {
+  type Counter drops counter_free
+  fn counter_new(name: string): Counter
+  fn counter_free(c: Counter)
+  fn counter_add(c: Counter, n: cint)
+  fn counter_value(c: Counter): cint
+  fn counter_name(c: Counter): string
+  fn live_counters(): cint
+}
+
+// Lambdas that receive or give back a handle, and ones with a void parameter.
+fn describe(c: Counter, f: fn(Counter): string): string { return f(c) }
+fn feed(c: Counter, f: fn(Counter): int): int { return f(c) }
+fn pass(c: Counter, f: fn(Counter): Counter): Counter { return f(c) }
+fn factory(name: string): fn(): Counter { return () => counter_new(name) }
+fn viaF32(f: fn(): f32): float { return float(f()) }
+fn voidCall(f: fn(void): int, x: void): int { return f(x) }
+
+fn main() {
+  let prefix = "got "
+  print(describe(counter_new("named"), x => "${prefix}${counter_name(x)}")) // expect: got named
+  print("${live_counters()}") // expect: 0
+  let n = feed(counter_new("fed"), x => { counter_add(x, 4); return int(counter_value(x)) })
+  print("${n} ${live_counters()}") // expect: 4 0
+  let c = pass(counter_new("passed"), x => x)
+  print(counter_name(c)) // expect: passed
+  counter_free(c)
+  let make = factory("made")
+  let m = make()
+  print("${counter_name(m)} ${live_counters()}") // expect: made 1
+  counter_free(m)
+  print("${live_counters()}") // expect: 0
+  let a: fn(): f32 = () => f32(1.5)
+  let b = (): f32 => f32(3.5)
+  print("${viaF32(a)} ${float(b())}") // expect: 1.5 3.5
+  let r: Result<void, Error> = Ok()
+  if let Ok(v) = r {
+    let g = (x: void) => 11
+    print("${g(v)} ${voidCall(g, v)}") // expect: 11 11
+  }
+}

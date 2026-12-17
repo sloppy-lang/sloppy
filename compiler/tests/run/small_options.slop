@@ -1,0 +1,33 @@
+// Values of three bytes, which nothing reads or writes at once, kept in a variable that a closure sets. And a NaN written out.
+fn check(n: int): Result<bool, bool> {
+  if n < 0 { return Err(n < -1) }
+  return Ok(n > 1)
+}
+
+fn say(it: Result<bool, bool>?): string {
+  return match it {
+    None => "none"
+    Some(Ok(big)) => "ok ${big}"
+    Some(Err(big)) => "err ${big}"
+  }
+}
+
+fn main() {
+  var last: Result<bool, bool>? = None
+  let set = (n: int) => {
+    last = if n == 0 { None } else { Some(check(n)) }
+  }
+  print(say(last)) // expect: none
+  set(1)
+  print(say(last)) // expect: ok false
+  set(-1)
+  print(say(last)) // expect: err false
+  set(2)
+  print(say(last)) // expect: ok true
+  set(-2)
+  print(say(last)) // expect: err true
+  set(0)
+  print(say(last)) // expect: none
+  let nan = 0.0 / 0.0
+  print("${nan} ${nan == nan} ${[2.0, nan, 1.0].sortedBy((n) => n)}") // expect: nan false [1.0, 2.0, nan]
+}

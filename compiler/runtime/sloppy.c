@@ -2211,6 +2211,66 @@ static void sl_check_failed(const char *where, const char *why) {
 static const char sl_nowhere[] = "a built-in function";
 _Thread_local const char *sl_where = sl_nowhere;
 
+/* Whether too many places in a row are taken around one in a map's index: see SL_TABLE_BLOCK. */
+bool sl_table_long(const int32_t *index, int64_t cap, uint64_t at) {
+    uint64_t mask = (uint64_t)cap - 1, run = 1;
+    for (uint64_t b = (at - 1) & mask; index[b] >= 0 && run <= SL_TABLE_RUN; b = (b - 1) & mask) run++;
+    for (uint64_t a = (at + 1) & mask; index[a] >= 0 && run <= SL_TABLE_RUN; a = (a + 1) & mask) run++;
+    return run > SL_TABLE_RUN;
+}
+
+/* Fills a map's index from its entries, reading only their hashes, and says if too many in a row are taken. */
+bool sl_table_index(int32_t *index, int64_t cap, uint8_t *fill, bool keyed, const void *entries, int64_t used, size_t stride, size_t offset) {
+    memset(index, keyed ? 0xfe : 0xff, sizeof(int32_t) * (size_t)cap);
+    uint64_t mask = (uint64_t)cap - 1;
+    if (cap > SL_TABLE_SMALL) memset(fill, 0, SL_TABLE_FILL_BYTES(cap));
+    for (int64_t i = 0; i < used; i++) {
+        uint64_t hash;
+        memcpy(&hash, (const unsigned char *)entries + (size_t)i * stride + offset, sizeof hash);
+        if (hash & SL_ENTRY_DEAD) continue;
+        uint64_t at = hash & mask;
+        while (index[at] >= 0) at = (at + 1) & mask;
+        index[at] = (int32_t)i;
+        if (cap > SL_TABLE_SMALL) fill[at / SL_TABLE_BLOCK]++;
+    }
+    if (!keyed && cap > SL_TABLE_SMALL) {
+        for (int64_t b = 0; b < cap / SL_TABLE_BLOCK; b++) {
+            if (fill[b] == SL_TABLE_BLOCK && sl_table_long(index, cap, (uint64_t)b * SL_TABLE_BLOCK)) return true;
+        }
+    }
+    return false;
+}
+
+/* Puts numbers of values in the order of their keys. There are n + 1 keys of 8 bytes, then room for two lists of as many numbers, and what's given
+ * back is one of those lists. Two with the same key stay as they were, and NaN goes after every other number. */
+#define SL_SORT(T, BEFORE) do { \
+    T const *key = keys; \
+    for (int64_t width = 1; width < n; width *= 2) { \
+        for (int64_t lo = 0; lo < n; lo += 2 * width) { \
+            int64_t mid = lo + width < n ? lo + width : n, hi = lo + 2 * width < n ? lo + 2 * width : n; \
+            int64_t i = lo, j = mid, k = lo; \
+            while (i < mid && j < hi) { \
+                T const a = key[order[j]]; T const b = key[order[i]]; \
+                scratch[k++] = (BEFORE) ? order[j++] : order[i++]; \
+            } \
+            while (i < mid) scratch[k++] = order[i++]; \
+            while (j < hi) scratch[k++] = order[j++]; \
+        } \
+        int64_t *swap = order; order = scratch; scratch = swap; \
+    } \
+} while (0)
+
+int64_t *sl_sort_order(void *keys, int64_t n, SlSortKey by) {
+    int64_t *order = (int64_t *)keys + n + 1, *scratch = order + n + 1;
+    for (int64_t i = 0; i < n; i++) order[i] = i;
+    switch (by) {
+    case SL_SORT_INT: SL_SORT(int64_t, a < b); break;
+    case SL_SORT_FLOAT: SL_SORT(double, a < b || (a == a && b != b)); break;
+    case SL_SORT_STRING: SL_SORT(SlString *, sl_string_cmp(a, b) < 0); break;
+    }
+    return order;
+}
+
 void sl_index_unfit(const char *where, int64_t index, int64_t length) {
     char why[128];
     snprintf(why, sizeof why, "index %" PRId64 " is out of range for a list of %" PRId64 " item%s", index, length, length == 1 ? "" : "s");
@@ -2230,6 +2290,60 @@ int64_t sl_string_byte_at(const SlString *s, int64_t at) {
     sl_check_failed(sl_where, why);
     return 0;
 }
+
+/* For a program that's built without C, which can't have what the header writes out where it's called. */
+SlString *sl_out_base64(const SlString *data, bool url, bool padding) { return sl_bytes_base64(data, url, padding); }
+SlString *sl_out_base32(const SlString *data, bool padding) { return sl_bytes_base32(data, padding); }
+SlString *sl_out_hex(const SlString *data) { return sl_bytes_hex(data); }
+SlString *sl_out_unbase(const SlString *text, int64_t kind) { return sl_bytes_unbase(text, kind); }
+int64_t sl_out_unbase_fault(const SlString *text, int64_t kind) { return sl_bytes_unbase_fault(text, kind); }
+int64_t sl_out_div(int64_t a, int64_t b) { return a / b; } /* by neither 0 nor -1, which are seen to where it's called */
+int64_t sl_out_rem(int64_t a, int64_t b) { return a % b; }
+SlString *sl_out_env_name(int64_t at) { /* of one of the environment's variables, or NULL past the last */
+#ifdef __wasi__
+    (void)at;
+    return NULL;
+#else
+    extern char **environ;
+    for (int64_t i = 0; at >= 0 && environ && environ[i]; i++) {
+        if (i < at) continue;
+        const char *equals = strchr(environ[i], '=');
+        return sl_string_copy(environ[i], equals ? (int64_t)(equals - environ[i]) : 0);
+    }
+    return NULL;
+#endif
+}
+SlString *sl_out_quoted(const SlString *s) { return sl_string_quoted(s); }
+/* What `main` failed with, as `debug` wrote it, with the name of its type first: `sl_main_named`, where the program's own C has that. */
+void sl_out_named(SlBuilder *b, SlString *name, SlString *text) {
+    const char *rest = text->bytes;
+    int64_t length = text->len;
+    if (name) {
+        const char *end = memchr(name->bytes, '<', (size_t)name->len), *bare;
+        if (!end) end = name->bytes + name->len;
+        for (bare = end; bare > name->bytes && bare[-1] != '.';) bare--;
+        const int64_t n = end - bare;
+        sl_b_string(b, name);
+        if (length >= n && memcmp(rest, bare, (size_t)n) == 0 && (length == n || rest[n] == ' ' || rest[n] == '(')) rest += n, length -= n;
+        else sl_b_text(b, ": ");
+    }
+    sl_b_bytes(b, rest, length);
+    sl_release(text);
+}
+void sl_out_failed(SlString *why) { /* what `main` failed with */
+    fflush(stdout);
+    fprintf(stderr, "error: %.*s\n", (int)why->len, why->bytes);
+    sl_release(why);
+}
+int sl_out_end(bool panicked) {
+    fflush(stdout);
+    if (getenv("SLOPPY_CHECK_LEAKS") && sl_live_objects() != 0) {
+        sl_report_leaks();
+        return 99;
+    }
+    return panicked ? 101 : 0;
+}
+void sl_out_drop_cell(SlObj *cell) { sl_release(*(void **)(cell + 1)); } /* a header and one reference */
 
 uint32_t sl_string_char_at(const SlString *s, int64_t at) {
     char why[128];
