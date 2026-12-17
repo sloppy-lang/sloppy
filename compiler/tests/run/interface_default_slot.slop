@@ -1,0 +1,22 @@
+interface Pick<T> {
+  fn pick<U>(self, first: T, other: U): T { return first }
+  fn chosen<U>(self, other: U): T { return self.pick(self.stored(), other) }
+  fn stored(self): T
+}
+
+type Box<T>: Pick<T> = { value: T }
+fn Box.stored(self) { return self.value }
+
+interface Label for int {
+  fn label(self): string { return "number ${self}" }
+}
+
+fn main() {
+  let concrete = Box { value: "stored" }
+  print(concrete.pick("direct", 2)) // expect: direct
+  let box: Pick<string> = concrete
+  print(box.pick("chosen", 1)) // expect: chosen
+  print(box.chosen(1)) // expect: stored
+  let n: Label = 42
+  print(n.label()) // expect: number 42
+}

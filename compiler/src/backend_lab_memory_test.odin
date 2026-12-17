@@ -78,3 +78,22 @@ small_functions_are_valid :: proc(t: ^testing.T) {
 	append(&out, lab_callback_entry_of(callback))
 	for &f in out do testing.expectf(t, lab_verify_memory(&f) == "", "%s: %s", f.name, lab_verify_memory(&f))
 }
+
+@(test)
+adapted_entries_forward_parameters :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	unit := lab_adapted_entry_of(Lab_Adapted_Entry{name = "entry", target = "body", params = {"obj", "bool", "i64"}})
+	testing.expect_value(t, lab_verify_memory(&unit), "")
+	testing.expect_value(t, len(unit.params), 3)
+	testing.expect_value(t, len(unit.calls), 1)
+	testing.expect_value(t, len(unit.calls[0].args), 3)
+	testing.expect_value(t, unit.calls[0].params[0], "obj")
+	testing.expect_value(t, unit.calls[0].params[1], "bool")
+	testing.expect_value(t, unit.calls[0].params[2], "i64")
+	option := lab_adapted_entry_of(Lab_Adapted_Entry{name = "entry", target = "body", params = {"obj", "str"}, option = true})
+	testing.expect_value(t, lab_verify_memory(&option), "")
+	testing.expect_value(t, option.result, "optional")
+	testing.expect_value(t, len(option.calls[0].args), 2)
+	testing.expect_value(t, option.calls[0].result, "obj")
+	testing.expect_value(t, option.calls[0].params[1], "str")
+}

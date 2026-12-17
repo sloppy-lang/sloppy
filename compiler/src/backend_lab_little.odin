@@ -80,6 +80,9 @@ lab_con_little :: proc(g: ^Gen, call: ^Lab_Call, fn: Lab_Function, site: int, pl
 	if !lab_con_wanted(g) || g.lab_ref_runtime != .Shared do return nil
 	if call.deferred do return lab_con_little_defer(g, call)
 	c: Lab_Con
+	if g.ir_only != nil && (strings.has_prefix(name, "fn_f64_") || strings.has_prefix(name, "fn_f32_")) {
+		return lab_con_float_op(g, call, "")
+	}
 	if expr, ok := g.lab_float_ops[name]; ok do return lab_con_float_op(g, call, expr)
 	if message, ok := g.lab_same_panics[name]; ok {
 		if !lab_con_adapter(&c, g, call) do return nil
@@ -92,6 +95,46 @@ lab_con_little :: proc(g: ^Gen, call: ^Lab_Call, fn: Lab_Function, site: int, pl
 	if strings.has_prefix(name, "fn_atom_hold_") || strings.has_prefix(name, "fn_cancel_run_") do return lab_con_held_still(g, call)
 	if strings.has_prefix(name, "fn_sl_json_") do return lab_con_json(g, call)
 	if !lab_con_adapter(&c, g, call) do return nil
+	if g.ir_only != nil && strings.has_prefix(name, "fn_text_fixed_") {
+		lab_con_set_where(&c, lab_ir_site(fn, site))
+		return give(&c, call_floats(&c, "sl_float_fixed", {0, 1}, "f-", "i64"))
+	}
+	if g.ir_only != nil && strings.has_prefix(name, "fn_expect_") {
+		if len(call.records) != 3 || len(call.params) != 2 do return nil
+		ct := g.ir_only.layouts[call.records[1]]
+		if ct == nil || !lab_result_type(ct.type) && !lab_result_option(ct.type) do return nil
+		layout, ok := lab_mem_layout(g, ct)
+		if !ok do return nil
+		at := 16 + layout.payload
+		tag := lab_mem_op(&c.b, "read", "i64", 0, value = 16, width = 1)
+		bad := lab_mem_op(&c.b, "unless", "", lab_con_is(&c, tag, 0))
+		// Both inputs are borrowed. Copy the active payload into its IR
+		// representation before the caller releases the box.
+		lab_con_take(&c, 0, at, ct.type.args[0], call.result)
+		lab_mem_land(&c.b, bad)
+		if lab_result_option(ct.type) {
+			lab_con_words(&c, "lab_retain", {1})
+			lab_con_words(&c, g.tasks ? "sl_panic_string_soft" : "sl_panic_string", {lab_con_location(&c, lab_ir_site(fn, site)), 1})
+			lab_con_zero(&c)
+			return lab_con_end(&c)
+		}
+		b := builder(&c)
+		lab_con_words(&c, "sl_b_string", {b, 1})
+		lab_con_say(&c, b, ": ")
+		err := ct.type.args[1]
+		lab_con_show(&c, b, err, lab_con_load(&c, 0, at, lab_ir_layout(g, err)), inside = false, plain = true)
+		if g.tasks {
+			// A user toString may itself have panicked. Preserve that
+			// panic and discard the incomplete explanation.
+			fine := lab_mem_op(&c.b, "when", "", lab_con_is(&c, lab_con_unwinding(&c), 0))
+			lab_con_words(&c, "sl_b_free", {b})
+			lab_con_zero(&c)
+			lab_mem_land(&c.b, fine)
+		}
+		lab_con_words(&c, g.tasks ? "sl_panic_string_soft" : "sl_panic_string", {lab_con_location(&c, lab_ir_site(fn, site)), lab_con_words(&c, "sl_b_finish", {b}, "obj")})
+		lab_con_zero(&c)
+		return lab_con_end(&c)
+	}
 	if p, ok := passed[name]; ok {
 		args := make([]int, len(c.fn.params), context.temp_allocator)
 		for &a, i in args do a = i
@@ -195,7 +238,7 @@ lab_con_little :: proc(g: ^Gen, call: ^Lab_Call, fn: Lab_Function, site: int, pl
 	}
 	switch {
 	case strings.has_prefix(name, "fn_caller_site_"):
-		lab_con_set_where(&c, lab_con_site(fn, site))
+		lab_con_set_where(&c, g.ir_only != nil ? lab_ir_site(fn, site) : lab_con_site(fn, site))
 		return give(&c, num(&c, 0))
 	case strings.has_prefix(name, "fn_text_format_"):
 		b := builder(&c)
@@ -205,11 +248,16 @@ lab_con_little :: proc(g: ^Gen, call: ^Lab_Call, fn: Lab_Function, site: int, pl
 			else do lab_con_words(&c, kind == "str" ? "sl_b_string" : "sl_b_int", {b, i})
 		}
 		return built(&c, b)
-	case placed && strings.has_prefix(name, "fn_text_location_"):
-		set_where(&c, lab_con_place(&c, 1))
+	case (placed || g.ir_only != nil) && strings.has_prefix(name, "fn_text_location_"):
+		if g.ir_only != nil do lab_con_set_where(&c, lab_ir_site(fn, site))
+		else do set_where(&c, lab_con_place(&c, 1))
 		return give(&c, 0)
 	case placed && strings.has_prefix(name, "fn_text_slice_"):
-		set_where(&c, lab_con_place(&c, 4))
+		if g.ir_only != nil {
+			lab_con_set_where(&c, lab_ir_site(fn, site))
+		} else {
+			set_where(&c, lab_con_place(&c, 4))
+		}
 		to := lab_con_pick(&c, lab_con_is(&c, low(&c, 2), 0), num(&c, max(i64)), 3)
 		return give(&c, lab_con_words(&c, "sl_string_slice", {0, 1, to}, "i64"))
 	}
@@ -262,35 +310,38 @@ lab_con_little_defer :: proc(g: ^Gen, call: ^Lab_Call) -> ^Lab_Function {
 	return give(&c, num(&c, 0))
 }
 
-// Arithmetic on one or two floats, as `lab_float_call` was given it.
+// The operation is in the import name. Only legacy single literals need
+// the expression carried by the mixed path.
 @(private = "file")
 lab_con_float_op :: proc(g: ^Gen, call: ^Lab_Call, expr: string) -> ^Lab_Function {
-	Op :: struct {expr: string, op: i64, swap: bool}
+	Op :: struct {name: string, op: i64, swap: bool}
 	OPS :: [?]Op {
-		{"x0 + x1", 0, false}, {"x0 - x1", 1, false}, {"x0 * x1", 2, false}, {"x0 / x1", 3, false},
-		{"x0 < x1", 4, false}, {"x0 <= x1", 5, false}, {"x0 == x1", 6, false}, {"x0 != x1", 7, false},
-		{"x0 > x1", 4, true}, {"x0 >= x1", 5, true},
+		{"add", 0, false}, {"sub", 1, false}, {"mul", 2, false}, {"div", 3, false},
+		{"lt", 4, false}, {"le", 5, false}, {"eq", 6, false}, {"ne", 7, false},
+		{"gt", 4, true}, {"ge", 5, true},
 	}
 	single := strings.has_prefix(call.instance, "fn_f32_")
+	if !single && !strings.has_prefix(call.instance, "fn_f64_") do return nil
+	name := call.instance[len("fn_f64_"):]
 	size := single ? 4 : 8
 	c: Lab_Con
-	if single && len(call.params) == 0 do return lab_con_f32_literal(g, call, expr)
+	if single && len(call.params) == 0 && g.ir_only == nil do return lab_con_f32_literal(g, call, expr)
 	if !lab_con_adapter(&c, g, call) do return nil
 	done :: proc(c: ^Lab_Con, word: int, single: bool) -> ^Lab_Function {
 		return give(c, single ? lab_mem_op(&c.b, "extend", "i64", word, value = 0, width = 4) : word)
 	}
-	if expr == "-x0" && len(call.params) == 1 {
+	if name == "neg" && len(call.params) == 1 {
 		return done(&c, lab_mem_op(&c.b, "xor", "i64", 0, num(&c, single ? 1 << 31 : min(i64))), single)
 	}
 	if len(call.params) != 2 do return nil
-	if expr == "fmod(x0, x1)" {
+	if name == "rem" {
 		a, b := 0, 1
 		if single do a, b = lab_con_change(&c, 0, 2, 4, 8), lab_con_change(&c, 1, 2, 4, 8)
 		r := call_floats(&c, "fmod", {a, b}, "ff", "f64")
 		return done(&c, single ? lab_con_change(&c, r, 2, 8, 4) : r, single)
 	}
 	for op in OPS {
-		if op.expr != expr do continue
+		if op.name != name do continue
 		a, b := 0, 1
 		if op.swap do a, b = 1, 0
 		if (op.op >= 4) != (call.result == "bool") do return nil
@@ -369,9 +420,10 @@ lab_con_box :: proc(g: ^Gen, call: ^Lab_Call) -> ^Lab_Function {
 	name := strings.trim_prefix(call.instance, "fn_box_")
 	if len(name) < 5 || name[3] != '_' do return nil
 	meta, known := g.lab_boxes[name[4:]]
+	if !known do return nil
 	layout, ok := lab_mem_layout(g, meta.ct)
 	c: Lab_Con
-	if !known || !ok || layout.align > 8 || !lab_con_adapter(&c, g, call) do return nil
+	if !ok || layout.align > 8 || !lab_con_adapter(&c, g, call) do return nil
 	at := meta.root ? 24 : 16
 	pair := meta.rep == .Option
 	switch name[:3] {

@@ -74,7 +74,7 @@ lab_con_hashing :: proc(g: ^Gen, ct: ^C_Type, shape: Lab_Mem_Shape, identity, ke
 	switch {
 	case identity: // by where it is, or where an interface's is, and never keyed
 		out = call(&c, "sl_hash_int", x.words[0])
-	case is_string_ct(ct):
+	case is_string_ct(ct) || g.ir_only != nil && (lab_bytes(ct.type) || lab_string_wrapper(ct.type)):
 		if keyed {
 			self := object(&c, x.words[0])
 			bytes := lab_mem_op(&c.b, "read", "i64", self, value = 24, width = 8)
@@ -84,8 +84,10 @@ lab_con_hashing :: proc(g: ^Gen, ct: ^C_Type, shape: Lab_Mem_Shape, identity, ke
 		d := ct.name == "float" ? lab_con_change(&c, x.words[0], 2, 4, 8) : x.words[0]
 		zero := lab_mem_const(&c.b, 0) // -0.0 too
 		out = call(&c, number, lab_con_pick(&c, lab_mem_op(&c.b, "float", "bool", d, zero, LAB_FLOAT_EQ, 8), zero, d))
-	case ct.name == "SlDecimal": return nil // whose functions are only in a header, for C to write in
-	case ct.type.kind == .Prim:
+	case ct.name == "SlDecimal":
+		if g.ir_only == nil do return nil
+		out = lab_con_words(&c, keyed ? "sl_ir_dec_map_hash" : "sl_ir_dec_hash", {lab_con_room(&c, x)}, "i64")
+	case ct.type.kind == .Prim || g.ir_only != nil && lab_nominal_int(ct.type):
 		out = call(&c, number, whole(&c, x))
 	case by_value && !ct.heap, ct.heap && shape.kind == .Union:
 		base, tag_at, payload, tag_size, arms := 0, 0, 0, 4, shape.arms
@@ -168,7 +170,9 @@ lab_con_ordering :: proc(g: ^Gen, ct: ^C_Type) -> ^Lab_Function {
 	out := 0
 	less, more, same := lab_mem_const(&c.b, -1), lab_mem_const(&c.b, 1), lab_mem_const(&c.b, 0)
 	switch {
-	case ct.name == "SlDecimal": return nil
+	case ct.name == "SlDecimal":
+		if g.ir_only == nil do return nil
+		out = lab_con_words(&c, "sl_ir_dec_cmp", {lab_con_room(&c, x), lab_con_room(&c, y)}, "i64")
 	case is_string_ct(ct):
 		r, ok := lab_con_call(&c, "sl_string_cmp", {x, y}, lab_box_ctype(t_int))
 		if !ok do return nil
@@ -217,7 +221,7 @@ lab_con_order_parts :: proc(g: ^Gen, name: string, ct: ^C_Type, slots: []Lab_Mem
 }
 
 // cmp_vN, of a type with a `compare` of its own, which takes both.
-lab_con_order_method :: proc(g: ^Gen, name: string, ct: ^C_Type, method: string) -> ^Lab_Function {
+lab_con_order_method :: proc(g: ^Gen, name: string, ct: ^C_Type, method: string, body: ^Fn_Info = nil) -> ^Lab_Function {
 	if !lab_con_wanted(g) do return nil
 	c: Lab_Con
 	if !lab_con_begin(&c, g, name, {ct, ct}, lab_box_ctype(t_int)) do return nil
@@ -227,7 +231,7 @@ lab_con_order_method :: proc(g: ^Gen, name: string, ct: ^C_Type, method: string)
 		lab_mem_op(&c.b, "return", a = same)
 		lab_mem_land(&c.b, fine)
 	}
-	for v in c.params do lab_con_count(&c, v, true)
+	for v, i in c.params do if body == nil || !param_borrowed(body, i) do lab_con_count(&c, v, true)
 	r, ok := lab_con_call(&c, method, c.params, lab_box_ctype(t_int))
 	if !ok || !c.ok do return nil
 	out := lab_con_pick(&c, lab_mem_op(&c.b, "lt", "bool", same, r.words[0]), more, same)

@@ -128,7 +128,7 @@ lab_con_table_fn :: proc(g: ^Gen, self, key, value: ^C_Type, counted, odd: bool,
 	params: []^C_Type
 	switch fn {
 	case .Khash:
-		if odd do return nil // a key equal to nothing goes anywhere
+		if odd && g.ir_only == nil do return nil
 		params, ret = {key}, integer
 	case .Index_New: params, ret = {self, integer}, &lab_con_pointer
 	case .Index_Free, .Turn, .Index, .Rekey: params = {self}
@@ -144,6 +144,17 @@ lab_con_table_fn :: proc(g: ^Gen, self, key, value: ^C_Type, counted, odd: bool,
 	known: bool
 	if f.t, known = lab_con_table_of(g, self, key, value); !known do return nil
 	if fn == .Khash {
+		if odd {
+			// A key equal to nothing goes anywhere. Don't build a long
+			// probe chain out of distinct keys with identical NaN bits.
+			no := make([dynamic]int, context.temp_allocator)
+			lab_con_equal(&f.c, f.params[0], f.params[0], boolean, &no)
+			if !f.ok do return nil
+			same := lab_mem_op(&f.b, "jump")
+			for at in no do land(&f, at)
+			lab_mem_op(&f.b, "return", a = lab_con_words(&f.c, "sl_map_hash_unequal", {}, "i64"))
+			land(&f, same)
+		}
 		out, ok := lab_con_call(&f.c, aprintf("khash_%d", key.id), {f.params[0]}, integer)
 		if !ok do return nil
 		lab_con_return(&f.c, out)

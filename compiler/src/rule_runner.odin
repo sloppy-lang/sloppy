@@ -23,6 +23,10 @@ rule_plugin: string // only for a supported lab build, never for check, test or 
 answer_rules_by_running :: proc(path, c_source: string, requests: []string) -> (answers: []Rule_Answer, ok: bool) {
 	binary, built := rules_binary(path, c_source)
 	if !built do return nil, false
+	return answer_rules_binary(path, binary, requests)
+}
+
+answer_rules_binary :: proc(path, binary: string, requests: []string) -> (answers: []Rule_Answer, ok: bool) {
 	answers = make([]Rule_Answer, len(requests))
 	for request, i in requests {
 		if rules.state != .Running {

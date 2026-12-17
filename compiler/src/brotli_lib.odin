@@ -134,3 +134,13 @@ BROTLI_HASHES :: [?]u64 {
 	#load_hash("../lib/brotli/dec/state.c", "fnv64a"),
 	#load_hash("../lib/brotli/dec/static_init.c", "fnv64a"),
 }
+
+// A digest of all the vendored codec sources a prepared strict runtime carries,
+// in the same order prepare29.py concatenates them.
+brotli_sources_digest :: proc() -> string {
+	b := strings.builder_make()
+	for h in BROTLI_HEADERS do strings.write_string(&b, h[1])
+	for file in BROTLI_DECODER_C do strings.write_string(&b, file[1])
+	strings.write_string(&b, BROTLI_DICTIONARY_GZ)
+	return sha256_hex(transmute([]u8)strings.to_string(b))
+}

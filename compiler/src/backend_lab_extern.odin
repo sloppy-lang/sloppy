@@ -224,10 +224,28 @@ lab_extern_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call, sql: Lab_Sql_
 		return 0, false
 	}
 	name, reached := l.gen.fc.lab_extern_names[e]
+	if !reached && l.gen.ir_only != nil {
+		if lab_ir_bundle_signature(l.gen, f) {
+			// Only the query's counted owner crosses IR, never a raw DbRows.
+			rows := (sql == .Count || sql == .Run) && lab_sql_rows_option(f.ret)
+			if !l.gen.tasks && l.gen.needs_tasks || !rows && !lab_ir_require(l.gen, f.ret) do return 0, false
+			for p, i in f.params {
+				if i == 0 && l.sql_rows.binding != nil && f.pkg == l.sql_rows.pkg && types_equal(p.type, l.sql_rows.binding.type) do continue
+				if !lab_ir_require(l.gen, p.type) do return 0, false
+			}
+			l.gen.ir_only.imports[d] = c_fn_name(f)
+		} else if is_sql_pkg(f.pkg) do return 0, false
+		// A checked import reached by a path that lowers the call directly,
+		// such as `if let` on a nullable string, still uses its checked name.
+		if symbol := l.gen.ir_only.imports[f.decl]; symbol != "" {
+			name, reached = symbol, true
+			l.gen.fc.lab_extern_names[e] = symbol
+		}
+	}
 	if !reached do return 0, false
 	// User declarations can have no c_sig or extra slots for lengths and
 	// out parameters. Only the actual Sloppy arguments cross the IR boundary.
-	adapted := lab_adapted_extern(f)
+	adapted := lab_adapted_extern(f) || l.gen.ir_only != nil && !is_sql_pkg(f.pkg) && f.pkg.lib != nil && f.pkg.lib.lends_strings && lab_ir_bundled(f)
 	// Only lab_extern_abi reuses extern_call's blocking pool and unwind cleanup.
 	if !adapted && (d.is_blocking || sig == nil || !sig.checked || sig.is_const || sig.ret_c_type != "" ||
 	             sig.frees.text != "" || n != len(sig.params)) {
@@ -381,7 +399,8 @@ lab_extern_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call, sql: Lab_Sql_
 	}
 	call.instance = aprintf("fn_extern_%s_%d", l.gen.fc.name, len(l.fn.calls))
 	at := l.gen.written_at != nil ? l.gen.written_at^ : e.pos
-	l.externs[call.instance] = {f = f, name = name, location = source_location(l.gen.file, at), sql = mode, pos = at}
+	location := l.gen.ir_only != nil ? lab_sum_at(l.gen, at) : source_location(l.gen.file, at)
+	l.externs[call.instance] = {f = f, name = name, location = location, sql = mode, pos = at}
 	if mode == .Count {
 		call.symbol = call.instance
 		append(&l.fn.calls, call)

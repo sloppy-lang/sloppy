@@ -151,8 +151,12 @@ mapped_space :: proc(pkg: ^Package, d: ^Const_Decl) -> (space: ^Package, is_spac
 	}
 	// What two compilers share, which is everything but which compiler it is.
 	shared := os.get_env(RULES_DIR_VARIABLE, context.temp_allocator)
+	// The cross-compiler exchange uses source-only keys. A strict build
+	// must always load the copy validated against its own read manifest.
+	if ir_only_build do shared = ""
 	shared_key := hash.fnv64a(transmute([]u8)strings.concatenate(parts[:], context.temp_allocator))
 	said_by := fmt.tprintf("That's what `%s.%s` said.", qualifier.name, callee.name)
+	if ir_only_build && program_limited do return failed(pkg, d, "a restricted build can't start another package generator")
 	if !CAN_START_PROGRAMS {
 		if shared != "" {
 			there := fmt.tprintf("%s/%x", shared, shared_key)
@@ -165,6 +169,7 @@ mapped_space :: proc(pkg: ^Package, d: ^Const_Decl) -> (space: ^Package, is_spac
 		return failed(pkg, d, "this compiler can't run the function that makes it", "A package made when a program is built needs a compiler that can run a program, or whatever runs this one to make it.")
 	}
 	if identity := compiler_identity(); identity != "" do append(&parts, identity)
+	if ir_only_build do append(&parts, ir_checker_key())
 	// Named inputs still enter shared_key, checked with the read list.
 	owner, err := absolute_path(here == "" ? "." : here, context.temp_allocator)
 	if err != nil do return failed(pkg, d, "can't find the directory of the maker call")
@@ -194,7 +199,18 @@ mapped_space :: proc(pkg: ^Package, d: ^Const_Decl) -> (space: ^Package, is_spac
 		os.set_env(MAPPER_ROOT_VARIABLE, root)
 		os.set_env(MAPPER_READS_VARIABLE, told)
 		os.set_working_directory(here)
-		run := run_child({self, "run", "--limited", fmt.tprintf("%s/make.slop", dir)}, capture = true)
+		source := fmt.tprintf("%s/make.slop", dir)
+		run: Child_Run
+		if ir_only_build {
+			runner := private_name(fmt.tprintf("%s/make", dir))
+			defer os.remove(runner)
+			run = build_checker(self, source, runner)
+			if run.code == 0 && run.cant_start == "" {
+				run = run_child({runner}, capture = true, timeout_seconds = LIMITED_SECONDS)
+			}
+		} else {
+			run = run_child({self, "run", "--limited", source}, capture = true)
+		}
 		exit_if_told_to_stop()
 		os.set_working_directory(was_here)
 		os.set_env(MAPPER_READS_VARIABLE, was_reads)
@@ -203,7 +219,7 @@ mapped_space :: proc(pkg: ^Package, d: ^Const_Decl) -> (space: ^Package, is_spac
 		if run.code != 0 {
 			said := said_shortly(strings.trim_prefix(strings.trim_space(string(run.stderr)), "error: "))
 			help := said_by
-			if run.code == 128 + 14 { // SIGALRM, on Linux and macOS alike
+			if run.timed_out || run.code == 128 + 14 { // SIGALRM, on Linux and macOS alike
 				said = fmt.tprintf("`%s.%s` didn't finish in %d seconds", qualifier.name, callee.name, LIMITED_SECONDS)
 				help = "It's run when the program is built, and stopped if it takes longer, so a check can't hang on it."
 			} else if said == "" {
@@ -379,8 +395,28 @@ mapper_hash :: proc(data: []u8) -> u64 {
 	return len(data) == 0 ? 0x2d06800538d394c2 : xxhash.XXH3_64(data)
 }
 
+// A writer or prepared runtime may be replaced in place between builds.
+// The manifest identifies the whole object set, including the link recipe.
+@(private = "file")
+ir_checker_identity: string
+
+ir_checker_key :: proc() -> string {
+	if ir_checker_identity == "" {
+		plugin := os.get_env("SLOPPY_LAB_PLUGIN", context.temp_allocator)
+		runtime := os.get_env("SLOPPY_LAB_IR_ONLY", context.temp_allocator)
+		ir_checker_identity = fmt.aprintf("ir:%t:%s\x00%s\x00%s:%s:%s", ir_only_release, plugin, runtime,
+		                                 read_state(plugin), read_state(fmt.tprintf("%s/artifacts.sha256", runtime)),
+		                                 read_state(fmt.tprintf("%s/rules.id", runtime)))
+	}
+	return ir_checker_identity
+}
+
 // A batch changes the checker's input, not its program.
 build_checker :: proc(self, source, runner: string) -> (run: Child_Run) {
+	if ir_only_build {
+		if ir_only_release do return run_child({self, "build", "--limited", "--release", "-o", runner, source}, capture = true)
+		return run_child({self, "build", "--limited", "-o", runner, source}, capture = true)
+	}
 	if path_exists(runner) do return
 	_ = make_directories(filepath.dir(runner))
 	tmp := private_name(runner)

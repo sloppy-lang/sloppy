@@ -346,6 +346,9 @@ lab_range_length :: proc(l: ^Lab_Lowering, e: ^Expr, base_id: int, rtype: ^Type)
 	call := Lab_Call{instance = aprintf("fn_range_length_%s_%d", key, line), result = "i64",
 	                 params = slice.clone([]string{"obj"}), takes = make([]bool, 1),
 	                 records = slice.clone([]string{"", key}), args = slice.clone([]int{base_id})}
+	// The strict module shares helpers across files, including lines
+	// with the same number. An overflow must name the actual caller.
+	if l.gen.ir_only != nil do call.instance = aprintf("fn_range_length_%s_%d", l.gen.fc.name, line)
 	return lab_shape_call(l, {.RangeLength, rtype, line, 0, "", nil}, call, line)
 }
 
@@ -374,11 +377,10 @@ lab_record :: proc(l: ^Lab_Lowering, e: ^Expr, v: Record_Lit) -> (result: int, s
 		return 0, false
 	}
 	if v.on_stack {
-		// make_lazy already built and checked the renderer. Use the entry
-		// discovered by gen_lambda, keeping its captures alive through the
-		// call without evaluating any of the interpolations here.
+		// make_lazy already checked the renderer. In strict builds the
+		// record walk discovers the closure and its captures directly.
 		if l.early || t.info != template_info && t.info != html_template_info || len(v.fields) != 1 ||
-		   v.fields[0].value not_in l.gen.fc.lab_lambdas {
+		   l.gen.ir_only == nil && v.fields[0].value not_in l.gen.fc.lab_lambdas {
 			return 0, false
 		}
 	}
@@ -456,6 +458,10 @@ lab_plain_default :: proc(l: ^Lab_Lowering, e: ^Expr, t: ^Type) -> bool {
 	if lab_float_type(t) && lab_float_digits(e) != "" do return true
 	if ref, ok := e.res.(Res_Const); ok do return ref.binding.at_start == nil && types_equal(ref.binding.type, t)
 	if inst := l.gen.fc.lab_calls[e]; inst != nil do return len(inst.params) == 0 && types_equal(inst.ret, t)
+	return lab_literal_conversion(e)
+}
+
+lab_literal_conversion :: proc(e: ^Expr) -> bool {
 	call, ok := e.v.(Call)
 	if _, converts := e.res.(Res_Conversion); !ok || !converts || call.asks || len(call.args) != 1 || call.args[0].value == nil do return false
 	#partial switch v in call.args[0].value.v {
@@ -536,7 +542,7 @@ lab_make_record :: proc(l: ^Lab_Lowering, e: ^Expr, t: ^Type, fields: []Record_F
 	change := !l.early && lab_change_body(l.gen.emitting.f)
 	view := !l.early && lab_view_body(l.gen.emitting.f)
 	if t.kind != .Named || info.kind != .Record || info.is_opaque && !ordinary && info != chars_info && (l.private_owner == nil || !types_equal(t, l.private_owner)) ||
-	   !info.is_tuple && (info.type_decl == nil || info.type_decl.rule != nil && !asks && !e.rule_proved && !change && !l.gen.in_decoder && (info.kind != .Record || rule_of(info) == nil || l.gen.fc.lab_rules[e].why == "")) ||
+	   !info.is_tuple && (info.type_decl == nil || info.type_decl.rule != nil && !asks && !e.rule_proved && !change && !l.gen.in_decoder && (rule_of(info) == nil || l.gen.ir_only == nil && l.gen.fc.lab_rules[e].why == "")) ||
 	   c_struct_of(t) != nil && !external ||
 	   len(t.args) != len(info.params) {
 		return 0, false
@@ -631,11 +637,15 @@ lab_make_record :: proc(l: ^Lab_Lowering, e: ^Expr, t: ^Type, fields: []Record_F
 				if !lab_result_closed(field.value.type) do return 0, false
 				for item in x.items do if !lab_closed_list_default(item) do return 0, false
 			case Lambda:
-				if !lab_closure_type(ft) || field.value not_in l.gen.fc.lab_lambdas do return 0, false
+				if !lab_closure_type(ft) do return 0, false
+				if l.gen.ir_only != nil {
+					fn, ok := field.value.res.(Res_Lambda)
+					if !ok || len(fn.captures) != 0 || !lab_result_closed(field.value.type) do return 0, false
+				} else if field.value not_in l.gen.fc.lab_lambdas do return 0, false
 			case Ident, Field_Expr, Dot_Name:
 				if _, constant := field.value.res.(Res_Const); constant && lab_simple_type(ft) && types_equal(ft, field.value.type) do break
 				_, is_fn := field.value.res.(Res_Fn)
-				if is_fn && field.value in l.gen.fc.lab_thunks && lab_result_closed(field.value.type) {
+				if is_fn && (l.gen.ir_only != nil || field.value in l.gen.fc.lab_thunks) && lab_result_closed(field.value.type) {
 					break
 				}
 				unit, ok := field.value.res.(Res_Unit)
@@ -643,7 +653,17 @@ lab_make_record :: proc(l: ^Lab_Lowering, e: ^Expr, t: ^Type, fields: []Record_F
 				if unit.info == option_info && unit.index == 1 do break
 				if !lab_union(ft) && !lab_enum(ft) || ft.info != unit.info do return 0, false
 			case Call:
-				closed := false
+				closed := l.gen.ir_only != nil && types_equal(ft, field.value.type) && lab_empty_collection_default(field.value)
+				// In strict builds a default call inside a nested record isn't
+				// reached by the body's explicit calls first. Discover this
+				// closed nullary call here, with no template substitutions.
+				if l.gen.ir_only != nil && l.gen.fc.lab_calls[field.value] == nil {
+					if callee, ok := field.value.res.(Res_Call); ok && callee.f != nil && callee.f.decl != nil &&
+					   callee.f.decl.body != nil && !callee.f.decl.reads_types && !callee.f.has_self &&
+					   callee.receiver == nil && len(callee.from) == 0 && len(callee.to) == 0 && len(callee.slots) == 0 {
+						lab_ir_callee(l, field.value, callee)
+					}
+				}
 				// A closed nullary default has just one discovered instance,
 				// independent of the type arguments of the enclosing reader.
 				if callee := l.gen.fc.lab_calls[field.value]; callee != nil && len(callee.from) == 0 &&
@@ -711,6 +731,9 @@ lab_make_record :: proc(l: ^Lab_Lowering, e: ^Expr, t: ^Type, fields: []Record_F
 			if view {
 				call.args[index] = lab_derived_projection(l, field.value, kind) or_return
 			} else {
+				if l.gen.ir_only != nil {
+					if res, ok := field.value.res.(Res_Call); ok do lab_ir_callee(l, field.value, res)
+				}
 				inst := l.gen.fc.lab_calls[field.value]
 				if inst == nil || !lab_change_field(inst) do return 0, false
 				op := lab_call(l, field.value, false) or_return
@@ -869,7 +892,9 @@ lab_make_record :: proc(l: ^Lab_Lowering, e: ^Expr, t: ^Type, fields: []Record_F
 	if asks do return lab_check_rule(l, e, t, value)
 	// A ruled record literal keeps the ordinary constructor's panic check
 	// when its rule wasn't proved while the program was built.
-	if !change && !l.gen.in_decoder && !e.rule_proved && info.type_decl != nil && rule_of(info) != nil && l.gen.fc.lab_rules[e].why != "" {
+	if !change && !l.gen.in_decoder && !e.rule_proved && info.type_decl != nil && rule_of(info) != nil {
+		if l.gen.ir_only != nil do return lab_ir_check_value(l, e, t, value)
+		if l.gen.fc.lab_rules[e].why == "" do return 0, false
 		return lab_check_rule(l, e, t, value)
 	}
 	return value, true
@@ -1014,7 +1039,7 @@ lab_float_exchange :: proc(l: ^Lab_Lowering, v: Assign_Stmt, target: Field_Expr,
 	if name != "" {
 		// The right side may have changed this field. Read it only now.
 		old := lab_option_projection(l, v.target.pos, owner, base, index, t_float)
-		value = lab_float_call(l, v.target.pos, name, aprintf(format, "x0", "x1"), "i64", {old, value})
+		value = lab_float_call(l, v.target.pos, name, format, "i64", {old, value})
 	}
 	key := lab_record_key(base)
 	call := Lab_Call{
@@ -1111,6 +1136,15 @@ Lab_Field :: struct {
 	mutable: bool,
 }
 
+// A field projection reads the owner's concrete layout. Strict IR declares a
+// layout only when lowering requires it, so a record reached just as a
+// parameter (including a generic caller's substituted type) must be asked for
+// before its field key is handed to the emitter.
+lab_field_layout :: proc(l: ^Lab_Lowering, t: ^Type) -> bool {
+	if l.gen.ir_only == nil do return true
+	return lab_ir_require(l.gen, t)
+}
+
 Lab_Store_Entry :: struct {
 	symbol, location: string,
 	offset:           int,
@@ -1122,6 +1156,7 @@ lab_field :: proc(l: ^Lab_Lowering, e: ^Expr, v: Field_Expr, kind: string) -> (r
 	if lab_kind(base, l.private_owner) != "obj" do return 0, false
 	field, ok := find_field(base, v.name)
 	if !ok || !types_equal(field.type, lab_body_type(l, e)) do return 0, false
+	if !lab_field_layout(l, base) do return 0, false
 	a := lab_expr(l, v.base) or_return
 	get := Lab_Field{owner = lab_record_key(base), member = lab_member(v.name), result = kind, mutable = field.is_var}
 	if kind == "obj" do get.record = lab_record_key(field.type)
@@ -1140,6 +1175,9 @@ lab_option_field :: proc(l: ^Lab_Lowering, e: ^Expr, field: Field_Expr, tag_only
 	if lab_held_wrapper(base) && reads_held(base, field.name) && !field_optional(field) && !chain_is_optional(field.base) {
 		if tag_only || !types_equal(t, lab_wrapper_base(base)) do return 0, false
 		id := lab_expr(l, field.base) or_return
+		// A held wrapper stores both the option tag and its payload.
+		// The expression for the payload instead uses a nullable pointer.
+		if l.gen.ir_only != nil && lab_ref_option(t) do return lab_json_payload(l, id, base, t, e.pos)
 		return id, l.fn.code[id].kind == "obj"
 	}
 	base_type := base
@@ -1167,6 +1205,7 @@ lab_option_field :: proc(l: ^Lab_Lowering, e: ^Expr, field: Field_Expr, tag_only
 		}
 		// `union?` with a field every member has, as `either(true)?.name`.
 		if lab_set_option(base) && lab_ref_option(t) {
+			if l.gen.ir_only != nil do return lab_set_field(l, e, field, base)
 			inner := prune(base.args[0])
 			if inner.kind != .Set || !lab_reply_set(inner) do return 0, false
 			members := lab_result_members(inner)

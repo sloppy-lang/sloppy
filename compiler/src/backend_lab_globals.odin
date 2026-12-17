@@ -1,5 +1,19 @@
 package sloppy
 
+import "core:strconv"
+import "core:strings"
+import "core:slice"
+
+lab_ir_static :: proc(l: ^Lab_Lowering, e, value: ^Expr, t: ^Type) -> (int, bool) {
+	name, data, ok := lab_ir_const_make(l.gen, value, t, 0)
+	if !ok || name == "" || data.kind != .Name || data.add != 0 do return 0, false
+	l.gen.ir_only.const_objects[name] = true
+	call := Lab_Call{instance = aprintf("fn_static_%s_%d", l.gen.fc.name, len(l.fn.calls)),
+	                 result = "obj", records = slice.clone([]string{lab_record_key(t)})}
+	l.globals[call.instance] = name
+	return lab_text_call(l, e, call), true
+}
+
 // Read the same static the ordinary walk reached. That walk also records
 // the startup dependency graph: don't repeat a constructor, or turn a
 // reference to another package's let into a new initialization.
@@ -10,14 +24,35 @@ lab_global_literal :: proc(l: ^Lab_Lowering, e: ^Expr, b: ^Binding, kind: string
 		return lab_expr(l, b.at_start.value)
 	}
 	if !l.early && (b.at_start != nil || kind == "obj" || lab_string_wrapper(b.type)) {
-		if !types_equal(b.type, lab_body_type(l, e)) || lab_kind(b.type) != kind do return 0, false
+		if !types_equal(b.type, lab_body_type(l, e)) || lab_kind(b.type) != kind &&
+		   !(l.gen.ir_only != nil && kind == "obj" && (is_decimal(b.type) || lab_interface(b.type))) {return 0, false}
 		if b.at_start != nil && b.at_start.extern_const != nil {
 			if b.at_start.value == nil do return 0, false
 			return lab_expr(l, b.at_start.value)
 		}
 		name := l.gen.constants[b]
-		if b.at_start != nil {
+		if l.gen.ir_only != nil && b.at_start == nil {
+			// The literal instruction reads the SlString, not the address
+			// of the pointer slot used for static-data relocations.
+			if kind == "str" && lab_string_wrapper(b.type) && b.const_value != nil && b.const_value != e {
+				return lab_expr(l, b.const_value)
+			}
+			object, value, ok := lab_ir_const_binding(l.gen, b, 0)
+			if !ok || object == "" || value.kind != .Name || value.add != 0 {
+				if l.gap != nil && l.gap.reason == "" {
+					l.gap.pos, l.gap.reason = e.pos, "global constant"
+					l.gap.detail = aprintf("%s: %s", b.name, type_name(b.type))
+				}
+				return 0, false
+			}
+			name = object
+			l.gen.ir_only.const_objects[name] = true
+		} else if b.at_start != nil {
 			name = l.gen.lets[b]
+			if l.gen.ir_only != nil {
+				if b.pkg == nil || kind != "str" && kind != "i64" && kind != "bool" && kind != "obj" do return 0, false
+				name = lab_ir_global(b)
+			}
 		}
 		// A constant that names another constant shares its C static.
 		if name == "" && b.at_start == nil && b.const_value != nil && b.const_value != e {
@@ -55,4 +90,276 @@ lab_global_literal :: proc(l: ^Lab_Lowering, e: ^Expr, b: ^Binding, kind: string
 		if len(v.parts) == 0 do return lab_expr(l, value)
 	}
 	return 0, false
+}
+
+// Lay out immutable objects from checked expressions before writing globals.o.
+@(private = "file")
+lab_ir_const_add :: proc(g: ^Gen, def: Lab_Const_Def, what := "data") -> (string, bool) {
+	def := def
+	def.name = aprintf("lab_const_%s_%d", what, len(g.ir_only.const_data))
+	datum, fits := lab_const_layout(g, def)
+	if !fits do return "", false
+	append(&g.ir_only.const_data, datum)
+	return def.name, true
+}
+
+// One static Refusal per declaration, shared by all specializations.
+lab_ir_refusal :: proc(g: ^Gen, info: ^Named_Info) -> (string, bool) {
+	if name, known := g.refusals[info]; known do return name, true
+	t := named_type(refusal_info, nil)
+	if !lab_ir_require(g, t) do return "", false
+	text :: proc(g: ^Gen, s: string) -> Lab_Const {
+		id := lab_data_id(g, s)
+		return {kind = .Name, name = g.lab_data[id].symbol, add = 8}
+	}
+	d := info.type_decl
+	parts := make([]Lab_Const_Part, len(refusal_info.fields), context.temp_allocator)
+	for field, i in refusal_info.fields {
+		parts[i].index = i
+		switch field.name {
+		case "code": parts[i].value = text(g, d.rule_code != "" ? d.rule_code : "invalid")
+		case "message": parts[i].value = text(g, d.rule_message != "" ? d.rule_message : "this value isn't valid")
+		case "rule":
+			parts[i].value = {kind = .Union, index = 1}
+			if d.rule_message == "" {
+				payload := make([]Lab_Const_Part, 1, context.temp_allocator)
+				payload[0] = {0, text(g, lab_ir_rule_message(info))}
+				parts[i].value = {kind = .Union, index = 0, parts = payload}
+			}
+		case: return "", false
+		}
+	}
+	name, ok := lab_ir_const_add(g, {kind = .Record, ct = lab_ir_layout(g, t), value = {parts = parts}}, "refusal")
+	if ok do g.refusals[info] = name
+	return name, ok
+}
+
+@(private = "file")
+lab_ir_const_int :: proc(text: string, negative: bool) -> (i64, bool) {
+	digits, _ := strings.remove_all(text, "_")
+	if len(digits) == 0 do return 0, false
+	neg := negative
+	if strings.has_prefix(digits, "-") {
+		neg, digits = !neg, digits[1:]
+	}
+	if strings.has_prefix(digits, "0x") || strings.has_prefix(digits, "0X") {
+		n, ok := strconv.parse_u64_of_base(digits[2:], 16)
+		if !ok do return 0, false
+		word := transmute(i64)n
+		if neg do word = -word
+		return word, true
+	}
+	if len(digits) > 1 && digits[0] == '0' do return 0, false
+	if neg {
+		if n, ok := strconv.parse_i64(aprintf("-%s", digits)); ok do return n, true
+		if n, ok := strconv.parse_u64(digits); ok do return -transmute(i64)n, true
+		return 0, false
+	}
+	if n, ok := strconv.parse_i64(digits); ok do return n, true
+	if n, ok := strconv.parse_u64(digits); ok do return transmute(i64)n, true
+	return 0, false
+}
+
+@(private = "file")
+lab_ir_const_float :: proc(text: string, negative: bool) -> (f64, bool) {
+	digits, _ := strings.remove_all(text, "_")
+	if len(digits) == 0 do return 0, false
+	if strings.has_prefix(digits, "0x") || strings.has_prefix(digits, "0X") {
+		n, ok := lab_ir_const_int(digits, negative)
+		return f64(n), ok
+	}
+	return strconv.parse_f64(negative ? aprintf("-%s", digits) : digits)
+}
+
+@(private = "file")
+lab_ir_const_scalar :: proc(e: ^Expr, want: ^Type) -> (v: Lab_Const, ok: bool) {
+	t := prune(want)
+	if t == nil || t.kind != .Prim do return
+	lit, negative := e, false
+	if unary, is_unary := e.v.(Unary); is_unary {
+		if unary.op != .Neg || unary.value == nil do return
+		negative, lit = true, unary.value
+	}
+	#partial switch value in lit.v {
+	case Int_Lit:
+		if t.prim == .Decimal do return lab_ir_decimal_literal(value.text, negative)
+		if t.prim == .Float || t.prim == .F32 {
+			f, fits := lab_ir_const_float(value.text, negative)
+			if !fits do return
+			return {kind = .Float, float = f}, true
+		}
+		if t.prim == .Bool || t.prim == .String do return
+		n, fits := lab_ir_const_int(value.text, negative)
+		if !fits do return
+		return {kind = .Word, word = n}, true
+	case Float_Lit:
+		if t.prim == .Decimal do return lab_ir_decimal_literal(value.text, negative)
+		if t.prim != .Float && t.prim != .F32 do return
+		f, fits := lab_ir_const_float(value.text, negative)
+		if !fits do return
+		return {kind = .Float, float = f}, true
+	case Bool_Lit:
+		if negative || t.prim != .Bool do return
+		return {kind = .Word, word = value.value ? 1 : 0}, true
+	case Char_Lit:
+		if negative || t.prim == .Bool || t.prim == .String || t.prim == .Float || t.prim == .F32 || t.prim == .Decimal do return
+		return {kind = .Word, word = i64(value.value)}, true
+	}
+	return {}, false
+}
+
+lab_ir_const_unit :: proc(g: ^Gen, t: ^Type, index: int) -> string {
+	ct := lab_ir_layout(g, t)
+	name := aprintf("unit_%d_%d", ct.id, index)
+	for unit in g.lab_units do if unit.name == name do return name
+	append(&g.lab_units, Lab_Unit{name = name, tag = index})
+	return name
+}
+
+@(private = "file")
+lab_ir_const_binding :: proc(g: ^Gen, b: ^Binding, depth: int) -> (name: string, v: Lab_Const, ok: bool) {
+	// The binding, not its spelling, identifies a constant across packages.
+	if b == nil || b.at_start != nil || b.const_value == nil || b.pkg == nil || depth > 64 do return
+	if known, seen := g.ir_only.const_bindings[b]; seen {
+		name = known
+		v = {kind = .Name, name = known}
+		ok = true
+		return
+	}
+	made_name, made_value, made := lab_ir_const_make(g, b.const_value, b.type, depth + 1)
+	if !made do return
+	// Cache shared heap objects by their symbol. A string literal's symbol
+	// has an offset to the SlString object, so it isn't a cacheable object.
+	if made_name != "" && made_value.kind == .Name && made_value.add == 0 do g.ir_only.const_bindings[b] = made_name
+	name, v, ok = made_name, made_value, true
+	return
+}
+
+@(private = "file")
+lab_ir_const_make :: proc(g: ^Gen, e: ^Expr, want: ^Type, depth: int) -> (name: string, v: Lab_Const, ok: bool) {
+	if e == nil || want == nil || depth > 64 do return
+	t := canon(want)
+	if !lab_ir_require(g, t) do return
+	ct := lab_ir_layout(g, t)
+	t = ct.type
+	if value, fits := lab_ir_const_scalar(e, t); fits do return "", value, true
+
+	#partial switch node in e.v {
+	case String_Lit:
+		if len(node.parts) != 0 || len(node.segments) != 1 do return
+		if !types_equal(t, t_string) do return
+		id := lab_data_id(g, strings.clone(node.segments[0]))
+		symbol := g.lab_data[id].symbol
+		// The literal symbol is its pointer slot; the SlString object follows.
+		return symbol, {kind = .Name, name = symbol, add = 8}, true
+	case List_Lit:
+		if t.kind != .Named || !is_list(t.info) || len(t.args) != 1 do return
+		item_type := canon(t.args[0])
+		if !lab_ir_require(g, item_type) do return
+		item_ct := lab_ir_layout(g, item_type)
+		items := make([]Lab_Const, len(node.items))
+		for item, i in node.items {
+			_, value, fits := lab_ir_const_make(g, item, item_type, depth + 1)
+			if !fits do return
+			items[i] = value
+		}
+		items_name, fits := lab_ir_const_add(g, {kind = .Items, ct = item_ct, items = items})
+		if !fits do return
+		list_name, added := lab_ir_const_add(g, {kind = .List, ct = ct, count = len(node.items),
+			value = {kind = .Name, name = items_name}}, "list")
+		if !added do return
+		return list_name, {kind = .Name, name = list_name}, true
+	case Record_Lit:
+		res, is_record := e.res.(Res_Record)
+		if !is_record || node.asks || node.rest || t.kind != .Named || t.info != res.info do return
+		if !ct.heap do return
+		// A checked path written twice has one identity, including a path
+		// reached through a top-level constant.
+		key := ""
+		if node.constant && resolved_data(e) {
+			key = constant_record_key(t, e)
+			if obj, found := g.constants_laid_out[key]; found do return obj, {kind = .Name, name = obj}, true
+		}
+		declared := res.variant >= 0 ? t.info.variants[res.variant].fields : t.info.fields
+		parts := make([dynamic]Lab_Const_Part, 0, len(node.fields))
+		for field in node.fields {
+			if field.each != nil || field.value == nil do return
+			found := -1
+			field_type: ^Type
+			for f, i in declared {
+				if f.name == field.name {
+					found = i
+					field_type = subst(f.type, t.info.params, t.args)
+					break
+				}
+			}
+			if found < 0 || field_type == nil do return
+			_, value, fits := lab_ir_const_make(g, field.value, field_type, depth + 1)
+			if !fits do return
+			append(&parts, Lab_Const_Part{found, value})
+		}
+		if res.variant >= 0 {
+			object_name, added := lab_ir_const_add(g, {kind = .Variant, ct = ct,
+				value = {kind = .Union, index = res.variant, parts = parts[:]}}, "variant")
+			if !added do return
+			return object_name, {kind = .Name, name = object_name}, true
+		}
+		object_name, added := lab_ir_const_add(g, {kind = .Record, ct = ct, value = {parts = parts[:]}}, "record")
+		if !added do return
+		if key != "" do g.constants_laid_out[strings.clone(key)] = object_name
+		return object_name, {kind = .Name, name = object_name}, true
+	case Call:
+		if variant, is_variant := e.res.(Res_Variant_Call); is_variant {
+			if variant.info != t.info || variant.index < 0 || variant.index >= len(variant.info.variants) do return
+			parts := make([dynamic]Lab_Const_Part, 0, len(variant.slots))
+			payload := variant.info.variants[variant.index].payload
+			for slot, i in variant.slots {
+				if slot == nil || i >= len(payload) do return
+				field_type := subst(payload[i], t.info.params, t.args)
+				_, value, fits := lab_ir_const_make(g, slot, field_type, depth + 1)
+				if !fits do return
+				append(&parts, Lab_Const_Part{i, value})
+			}
+			if !ct.heap {
+				return "", {kind = .Union, index = variant.index, parts = parts[:]}, true
+			}
+			object_name, added := lab_ir_const_add(g, {kind = .Variant, ct = ct,
+				value = {kind = .Union, index = variant.index, parts = parts[:]}}, "variant")
+			if !added do return
+			return object_name, {kind = .Name, name = object_name}, true
+		}
+		if conv, is_conversion := e.res.(Res_Conversion); is_conversion {
+			if node.asks || len(node.args) != 1 || node.args[0].value == nil do return
+			// A one-value constructor wraps the same stored value. Keep
+			// the nominal slot, but lay out its literal at the base width.
+			if t.kind == .Named && conv.info == t.info && (lab_nominal_int(t) || lab_float_word(t) || lab_string_wrapper(t)) {
+				base := lab_wrapper_base(t)
+				if base == nil || !types_equal(base, node.args[0].value.type) do return
+				return lab_ir_const_make(g, node.args[0].value, base, depth + 1)
+			}
+			// Conversions of literal data are laid out as the target type.
+			if t.kind != .Prim do return
+			_, value, fits := lab_ir_const_make(g, node.args[0].value, t, depth + 1)
+			if !fits do return
+			return "", value, true
+		}
+		return
+	case Ident, Field_Expr, Dot_Name:
+		if field, is_field := e.v.(Field_Expr); is_field && !field_optional(field) && field.base.type != nil && reads_held(prune(field.base.type), field.name) {
+			return lab_ir_const_make(g, field.base, canon(field.base.type), depth + 1)
+		}
+		#partial switch res in e.res {
+		case Res_Const:
+			if res.binding == nil || res.binding.const_value == nil do return
+			if res.binding.const_value == e do return
+			if !ct.heap do return lab_ir_const_make(g, res.binding.const_value, t, depth + 1)
+			return lab_ir_const_binding(g, res.binding, depth + 1)
+		case Res_Unit:
+			if !ct.heap do return "", {kind = .Union, index = res.index}, true
+			if res.info != t.info do return
+			symbol := lab_ir_const_unit(g, t, res.index)
+			return symbol, {kind = .Name, name = symbol}, true
+		}
+	}
+	return "", {}, false
 }

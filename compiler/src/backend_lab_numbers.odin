@@ -95,6 +95,7 @@ lab_number_operand :: proc(l: ^Lab_Lowering, e: ^Expr, expected: ^Type) -> (resu
 lab_number_rule :: proc(l: ^Lab_Lowering, e: ^Expr, expected: ^Type, value: int) -> (result: int, success: bool) {
 	t := prune(expected)
 	if l.early || !lab_nominal_int(t) || rule_of(t.info) == nil || e.rule_proved || l.gen.in_decoder do return value, true
+	if l.gen.ir_only != nil do return lab_ir_check_value(l, e, t, value)
 	if l.gen.fc.lab_rules[e].why == "" do return 0, false
 	return lab_check_rule(l, e, t, value)
 }
@@ -121,7 +122,8 @@ lab_number_value :: proc(l: ^Lab_Lowering, e: ^Expr, expected: ^Type) -> (result
 		}
 	}
 	if lab_f32_type(expected) {
-		if literal := lab_float_digits(e); literal != "" {
+		if literal := lab_float_digits(e, l); literal != "" {
+			if l.gen.ir_only != nil do return lab_ir_real(l, literal, true)
 			return lab_single_call(l, e, aprintf("literal_%s", sha256_hex(transmute([]u8)literal)), literal, nil), true
 		}
 	}
@@ -137,6 +139,7 @@ lab_number_value :: proc(l: ^Lab_Lowering, e: ^Expr, expected: ^Type) -> (result
 			if b.at_start != nil {
 				if !types_equal(b.type, expected) do return 0, false
 				name := l.gen.lets[b]
+				if l.gen.ir_only != nil do name = lab_ir_global(b)
 				if name == "" do return 0, false
 				call := Lab_Call{instance = aprintf("fn_static_%s_%d", l.gen.fc.name, len(l.fn.calls)), result = "i64"}
 				l.globals[call.instance] = name
@@ -236,7 +239,7 @@ lab_number_value :: proc(l: ^Lab_Lowering, e: ^Expr, expected: ^Type) -> (result
 			if name == "" do return 0, false
 			a := lab_number_operand(l, v.left, expected) or_return
 			b := lab_number_operand(l, v.right, expected) or_return
-			return lab_single_call(l, e, name, aprintf(format, "x0", "x1"), {a, b}), true
+			return lab_single_call(l, e, name, format, {a, b}), true
 		}
 		if math_type.kind != .Prim || !is_int_prim(math_type.prim) do return 0, false
 		#partial switch v.op {
@@ -256,6 +259,7 @@ lab_number_value :: proc(l: ^Lab_Lowering, e: ^Expr, expected: ^Type) -> (result
 		if conv, ok := e.res.(Res_Conversion); ok do return lab_number_conversion(l, e, v, conv)
 		if res, ok := e.res.(Res_Value_Call); ok do return lab_indirect(l, e, v, res)
 		if res, ok := e.res.(Res_Call); ok && lab_expected_rule(l, res, expected) do return lab_ruled_value(l, res.receiver)
+		if res, ok := e.res.(Res_Call); ok && lab_ir_expecting(l, res) do return lab_ir_expect(l, e, res)
 		if res, ok := e.res.(Res_Call); ok && res.f.decl != nil && res.f.decl.is_extern {
 			if lab_u64_type(expected) {
 				if res.f.library == "prelude" && res.f.decl.c_sig != nil && res.f.decl.c_sig.checked {
@@ -266,6 +270,7 @@ lab_number_value :: proc(l: ^Lab_Lowering, e: ^Expr, expected: ^Type) -> (result
 			if lab_narrow_int(expected) || lab_f32_type(expected) do return lab_extern_call(l, e, res)
 			return 0, false
 		}
+		if res, ok := e.res.(Res_Call); ok && l.gen.ir_only != nil do lab_ir_callee(l, e, res)
 		op := lab_call(l, e, false) or_return
 		return lab_invoke(l, op), true
 	}

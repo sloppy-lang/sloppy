@@ -81,8 +81,13 @@ lab_for :: proc(l: ^Lab_Lowering, s: ^Stmt, v: For_Stmt) -> bool {
 		}
 		holder, ok = lab_expr(l, v.iterable)
 		if !ok do return false
-		key, ok = lab_list_key(iterable)
-		if !ok do return false
+		if bytes && l.gen.ir_only != nil {
+			if !lab_ir_require(l.gen, iterable) do return false
+			key = lab_record_key(iterable)
+		} else {
+			key, ok = lab_list_key(iterable)
+			if !ok do return false
+		}
 		// Keep even a temporary collection through every backedge. Both break
 		// and exhaustion reach its release; return and panic see it in owned.
 		lab_hold_local(l, holder)
@@ -111,7 +116,7 @@ lab_for :: proc(l: ^Lab_Lowering, s: ^Stmt, v: For_Stmt) -> bool {
 	// Check before exhaustion, even after the last item or a continue.
 	// A break jumps past this check and releases the holder directly.
 	if mutable_set {
-		at := source_location(l.gen.file, s.pos)
+		at := l.gen.ir_only != nil ? lab_sum_at(l.gen, s.pos) : source_location(l.gen.file, s.pos)
 		limit = lab_collection_load(l, {.SetUsed, key, at, nil}, "set_checked", "i64", s.pos, holder, changes)
 	}
 	i := lab_add(l, {op = "load", kind = "i64", a = slot})

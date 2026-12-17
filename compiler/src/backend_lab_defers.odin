@@ -1,0 +1,80 @@
+package sloppy
+
+import "core:slice"
+
+Lab_Defer_Option :: struct {
+	present, value: int, // cells holding the tag and word payload
+}
+
+// The cell owns the current value. All paths must see the same cell,
+// including when only one arm registers a cleanup, so make it at the let.
+lab_defer_cell :: proc(l: ^Lab_Lowering, b: ^Binding, e: ^Expr, id: int) -> bool {
+	kind := l.fn.code[id].kind
+	name, key: string
+	cells: ^map[^Binding]int
+	switch kind {
+	case "i64": name, cells = "fn_defer_i64", &l.defer_ints
+	case "bool": name, cells = "fn_sql_flag", &l.defer_bools
+	case "str": name, cells = "fn_defer_ref", &l.defer_refs
+	case "obj":
+		t := lab_binding_type(l, b)
+		if l.gen.ir_only == nil || !lab_ref_option(t) do return false
+		name, cells, key = "fn_defer_ref", &l.defer_refs, lab_record_key(t)
+	case: return false
+	}
+	cell := lab_text_call(l, e, {instance = name, result = "obj",
+	    params = slice.clone([]string{kind}), records = slice.clone([]string{lab_defer_key(), key}),
+	    takes = slice.clone([]bool{lab_reference(kind)}), args = slice.clone([]int{id})})
+	lab_take(l, cell)
+	append(&l.owned, cell)
+	cells^[b] = cell
+	return true
+}
+
+// A nullable reference has a layout key even when its cell is empty.
+lab_defer_ref_layout :: proc(l: ^Lab_Lowering, b: ^Binding) -> (kind, key: string) {
+	t := lab_binding_type(l, b)
+	if l.gen.ir_only != nil && types_equal(t, t_string) do return "str", ""
+	return "obj", lab_record_key(t)
+}
+
+// A cleanup borrows each cell once. Bind it as a cell, never as the
+// value, so even two cleanups that update the same variable see each
+// other's changes. Named numbers are immutable words here.
+lab_ir_defer_capture :: proc(l, cleanup: ^Lab_Lowering, b: ^Binding, args: ^[dynamic]int, keys: ^[dynamic]string) -> bool {
+	if b.boxed do return false
+	if opt, found := l.defer_options[b]; found {
+		if _, done := cleanup.defer_options[b]; done do return true
+		if len(args^) + 2 > LAB_MAX_ENTRY do return false
+		append(args, opt.present)
+		append(keys, lab_defer_key())
+		present := lab_argument(cleanup, "obj", false)
+		append(args, opt.value)
+		append(keys, lab_defer_key())
+		value := lab_argument(cleanup, "obj", false)
+		cleanup.defer_options[b] = {present, value}
+		return true
+	}
+	kind, key := "obj", lab_defer_key()
+	id: int
+	target: ^map[^Binding]int
+	switch {
+	case b in l.defer_ints: id, target = l.defer_ints[b], &cleanup.defer_ints
+	case b in l.defer_bools: id, target = l.defer_bools[b], &cleanup.defer_bools
+	case b in l.defer_refs: id, target = l.defer_refs[b], &cleanup.defer_refs
+	case b in l.numbers:
+		if b.is_var do return false
+		id, target = l.numbers[b], &cleanup.numbers
+		kind, key = "i64", ""
+	case:
+		// A binding declared inside the cleanup is lowered there. Never
+		// turn an outer mutable slot into a snapshot of its initial value.
+		return b not_in l.locals && b not_in l.options && b not_in l.floats && b not_in l.chars
+	}
+	if b in target^ do return true
+	if len(args^) >= LAB_MAX_ENTRY do return false
+	append(args, id)
+	append(keys, key)
+	target^[b] = lab_argument(cleanup, kind, false)
+	return true
+}

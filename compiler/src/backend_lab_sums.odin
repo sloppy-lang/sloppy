@@ -14,6 +14,7 @@ Lab_Sum :: struct {
 }
 
 lab_sum_at :: proc(gen: ^Gen, pos: Pos) -> string {
+	if gen.ir_only != nil do return aprintf("%s:%d", path_at(gen.file, pos.offset), pos.line)
 	if gen.no_text || gen.fc != nil && gen.fc.callers_place do return ""
 	return strings.clone(source_location(gen.file, gen.written_at != nil ? gen.written_at^ : pos))
 }
@@ -60,6 +61,21 @@ lab_con_sum :: proc(g: ^Gen, call: ^Lab_Call, sum: Lab_Sum) -> ^Lab_Function {
 	if !whole || len(call.params) != 2 do return nil
 	a, op := lab_con_cast(&c, 0, sum.to), ""
 	#partial switch sum.op {
+	case .Div, .Rem:
+		// The signed helpers check zero and min(i64)/-1. A narrow
+		// quotient can still overflow its own type after that check.
+		if g.ir_only == nil || sum.to == .U64 do return nil
+		b := lab_con_cast(&c, 1, sum.to)
+		fn := sum.op == .Div ? "lab_div" : "lab_rem"
+		made := lab_con_words(&c, fn, {lab_con_location(&c, sum.at), a, b}, "i64")
+		out := lab_con_cast(&c, made, sum.to)
+		if size < 8 && sum.op == .Div {
+			fits := lab_mem_op(&c.b, "when", "", lab_mem_op(&c.b, "eq", "bool", made, out))
+			lab_con_panic(&c, sum.at, "integer overflow in /")
+			lab_mem_land(&c.b, fits)
+		}
+		lab_mem_op(&c.b, "return", a = out)
+		return lab_con_end(&c)
 	case .Shl, .Shr:
 		_, sign, _ := lab_con_int(sum.to)
 		far := lab_mem_op(&c.b, "unless", "", lab_mem_op(&c.b, "ult", "bool", 1, lab_mem_const(&c.b, 8*size)))
@@ -243,7 +259,9 @@ lab_con_conversion :: proc(c: ^Lab_Con, sum: Lab_Sum) -> bool {
 lab_con_through :: proc(g: ^Gen, call: ^Lab_Call, signature: ^Type, list := "", boxed: ^C_Type = nil) -> ^Lab_Function {
 	t := lab_canon(signature)
 	if t.kind != .Fn || len(call.params) == 0 || call.params[0] != "obj" do return nil
-	for by_pointer in closure_takes_pointer(t.params) do if by_pointer do return nil
+	if g.ir_only == nil {
+		for by_pointer in closure_takes_pointer(t.params) do if by_pointer do return nil
+	}
 	ret := lab_box_ctype(t.ret)
 	nothing := prune(t.ret).kind == .Void
 	back := nothing ? Lab_Con_Rep.Word : lab_con_result_rep(g, t.ret, ret, call.result)

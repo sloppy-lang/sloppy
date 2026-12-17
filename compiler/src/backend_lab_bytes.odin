@@ -123,6 +123,9 @@ lab_bytes_load :: proc(l: ^Lab_Lowering, e: ^Expr, key: string, a: int, index :=
 	if index >= 0 {
 		call.params[1], call.args[1] = "i64", index
 		call.instance = aprintf("fn_bytes_at_%s_%d", l.gen.fc.name, len(l.fn.calls))
+	} else if l.gen.ir_only != nil {
+		// Bytes and MutBytes have different checked argument layouts.
+		call.instance = aprintf("fn_bytes_length_%s", key)
 	}
 	return lab_text_call(l, e, call)
 }

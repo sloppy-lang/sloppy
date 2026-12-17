@@ -57,7 +57,9 @@ lab_result_type :: proc(t: ^Type) -> bool {
 		for m in type_members(err) {
 			m := prune(m)
 			simple := lab_simple_type(m) || lab_interface(m) || lab_ref_option(m) || lab_nominal_int(m) || lab_string_wrapper(m)
-			if simple do continue
+			// Strict enums use the same tagged heap layout as other
+			// unions, including when held by an error set.
+			if simple || ir_only_build && lab_enum(m) do continue
 			if m.kind != .Named || !lab_reference(lab_kind(m)) || lab_enum(m) || c_struct_of(m) != nil do return false
 		}
 		return len(type_members(err)) > 1
@@ -289,7 +291,7 @@ lab_result_coerce :: proc(l: ^Lab_Lowering, e: ^Expr, box: int, target: ^Type) -
 	if lab_held_option(to) do return box, !l.early && lab_same_result(from, to)
 	if l.early || !lab_result_type(from) || !lab_result_type(to) do return 0, false
 	if lab_record_key(from) == lab_record_key(to) do return box, true
-	if !types_equal(from.args[0], to.args[0]) || !lab_error_fits(from.args[1], to.args[1]) do return 0, false
+	if !lab_same_literal_layout(from.args[0], to.args[0]) || !lab_error_fits(from.args[1], to.args[1]) do return 0, false
 	return lab_result_convert(l, e, box, to, .Widen), true
 }
 
@@ -416,6 +418,9 @@ lab_ruled_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bo
 				base := prune(made.args[0])
 				if lab_decimal_type(base) && conv.info == base.info && call_made(v) == nil && len(v.args) == 1 {
 					id := lab_decimal_operand(l, v.args[0].value) or_return
+					// An asking constructor produces a Result, even when
+					// the next operation will immediately expect its value.
+					if l.gen.ir_only != nil do return lab_check_rule(l, e, base, id)
 					return lab_decimal_rule(l, e, base, id)
 				}
 			}
@@ -453,6 +458,7 @@ lab_wrapper :: proc(l: ^Lab_Lowering, e: ^Expr, v: Call, conv: Res_Conversion) -
 	// that reports a bad field rather than panicking at construction.
 	if !v.asks {
 		if v.unchecked || l.gen.in_decoder || e.rule_proved || rule_of(t.info) == nil do return value, true
+		if l.gen.ir_only != nil do return lab_ir_check_value(l, e, t, value)
 		if l.gen.fc.lab_rules[e].why == "" do return 0, false
 	}
 	return lab_check_rule(l, e, t, value)
@@ -482,9 +488,9 @@ lab_check_rule :: proc(l: ^Lab_Lowering, e: ^Expr, made: ^Type, value: int) -> (
 	}
 	kind := l.fn.code[value].kind
 	key := kind == "obj" ? lab_record_key(made) : ""
-	borrow := inst.lent_name != "" && param_borrowed(inst.f, 0)
+	borrow := (l.gen.ir_only != nil || inst.lent_name != "") && param_borrowed(inst.f, 0)
 	take := lab_reference(kind) && !borrow
-	append(&l.fn.calls, Lab_Call{instance = inst.name, symbol = borrow ? inst.lent_name : inst.name,
+	append(&l.fn.calls, Lab_Call{instance = inst.name, symbol = borrow && inst.lent_name != "" ? inst.lent_name : inst.name,
 	                            result = "bool", params = slice.clone([]string{kind}), takes = slice.clone([]bool{take}),
 	                            no_release = borrow, records = slice.clone([]string{"", key}), args = slice.clone([]int{value})})
 	line := int(e.pos.line)
@@ -500,6 +506,10 @@ lab_check_rule :: proc(l: ^Lab_Lowering, e: ^Expr, made: ^Type, value: int) -> (
 	}
 	t := lab_body_type(l, e)
 	refusal, found := l.gen.refusals[made.info]
+	if l.gen.ir_only != nil {
+		if !lab_result_type(t) || t.args[1].info != refusal_info do return 0, false
+		refusal, found = lab_ir_refusal(l.gen, made.info)
+	}
 	if !found do return 0, false
 	dest := lab_record_key(t)
 	name := aprintf("fn_result_ruled_%s", dest)
@@ -561,6 +571,8 @@ lab_result_expr :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bo
 		if res.binding.is_var && l.fn.code[id].kind == "obj_slot" do return lab_local_read(l, id, "obj"), true
 		return id, !res.binding.is_var && l.fn.code[id].kind == "obj"
 	case Res_Call:
+		if lab_ir_expecting(l, res) do return lab_ir_expect(l, e, res)
+		if l.gen.ir_only != nil do lab_ir_callee(l, e, res)
 		if lab_same_cast(l, e, res) do return lab_result_expr(l, res.slots[0])
 		if site, found := l.gen.fc.lab_dispatches[e]; found do return lab_dispatch_call(l, e, site)
 		inst := l.gen.fc.lab_calls[e]
@@ -594,10 +606,10 @@ lab_result_expr :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bo
 		payload := prune(t.args[res.index])
 		if res.index == 0 && lab_json_decoder(l.gen.emitting) {
 			if box, ok := lab_decoded_local(l, arg, payload); ok do return lab_result_part(l, e, .Decoded, box), true
-			if lab_char_type(payload) {
-				id := lab_char_value(l, arg) or_return
-				return lab_result_part(l, e, .Ok, id), true
-			}
+		}
+		if res.index == 0 && lab_char_type(payload) && (l.gen.ir_only != nil || lab_json_decoder(l.gen.emitting)) {
+			id := lab_char_value(l, arg) or_return
+			return lab_result_part(l, e, .Ok, id), true
 		}
 		if res.index == 0 && lab_result_type(payload) {
 			id := lab_result_payload(l, arg, payload) or_return

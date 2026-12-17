@@ -455,6 +455,10 @@ lab_field_path :: proc(t: ^Type) -> bool {
 // or key computed at runtime instead constructs the steps in source order.
 lab_path_literal :: proc(l: ^Lab_Lowering, e: ^Expr, t: ^Type, v: Record_Lit) -> (int, bool) {
 	if l.early || !v.constant || v.asks || !lab_field_path(t) do return 0, false
+	if l.gen.ir_only != nil {
+		if !resolved_data(e) do return lab_make_record(l, e, t, v.fields, nil, false)
+		return lab_ir_static(l, e, e, t)
+	}
 	data, found := l.gen.fc.lab_paths[e]
 	if !found || !types_equal(t, data.type) do return 0, false
 	if data.name == "" do return lab_make_record(l, e, t, v.fields, nil, false)
@@ -535,6 +539,10 @@ lab_json_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result: int
 	   f.decl.c_name != "" || f.decl.c_sig == nil || !f.decl.c_sig.checked ||
 	   n != len(f.params) || !types_equal(f.ret, lab_body_type(l, e)) {
 		return 0, false
+	}
+	if l.gen.ir_only != nil {
+		if !lab_ir_bundle_signature(l.gen, f) || !lab_ir_require(l.gen, f.ret) do return 0, false
+		for p in f.params do if !lab_ir_require(l.gen, p.type) do return 0, false
 	}
 	if f.name == "sl_json_new" {
 		if n != 0 || !lab_json_out(f.ret) do return 0, false

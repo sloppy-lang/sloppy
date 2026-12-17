@@ -411,6 +411,7 @@ literal_answers :: proc(g: ^Literal_Group, facts: string) -> (lines: []string, f
 	// A standard checker is built entirely from the compiler's own sources.
 	// Share that executable, but keep answers (including reads) per caller.
 	append(&parts, compiler_identity(), program)
+	if ir_only_build do append(&parts, ir_checker_key())
 	if pkg.lib == nil {
 		append(&parts, c.project_root)
 		for dir in source_packages_from(pkg) {
@@ -504,11 +505,13 @@ run_literal_checker :: proc(dir, program, batch, facts: string) -> (answer, mani
 	if err != nil do return "", "", "can't find the compiler to build the literal checker"
 	source := fmt.aprintf("%s/check.slop", dir)
 	runner := fmt.aprintf("%s/check", dir)
+	if ir_only_build do runner = private_name(runner)
+	defer if ir_only_build do os.remove(runner)
 	if make_directories(dir) != nil do return "", "", "can't create the literal checker cache"
 	was_root := os.get_env(MAPPER_ROOT_VARIABLE, context.allocator)
 	os.set_env(MAPPER_ROOT_VARIABLE, c.project_root)
 	defer os.set_env(MAPPER_ROOT_VARIABLE, was_root)
-	if !path_exists(runner) do write_atomic(source, program)
+	if ir_only_build || !path_exists(runner) do write_atomic(source, program)
 	run := build_checker(self, source, runner)
 	told := private_name(fmt.aprintf("%s/told", dir))
 	_ = os.remove(told)

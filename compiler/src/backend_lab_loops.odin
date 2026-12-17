@@ -59,11 +59,11 @@ lab_assign :: proc(l: ^Lab_Lowering, v: Assign_Stmt) -> bool {
 		}
 		if cell, found := l.defer_refs[local.binding]; found {
 			if v.op != .Set do return false
-			value, ok := lab_expr(l, v.value)
-			if !ok || l.fn.code[value].kind != "obj" do return false
-			key := lab_record_key(lab_binding_type(l, local.binding))
+			value := lab_expr(l, v.value) or_return
+			kind, key := lab_defer_ref_layout(l, local.binding)
+			if l.fn.code[value].kind != kind do return false
 			lab_text_call(l, v.value, {instance = "fn_defer_ref_set", result = "i64",
-			    params = slice.clone([]string{"obj", "obj"}), records = slice.clone([]string{"", lab_defer_key(), key}),
+			    params = slice.clone([]string{"obj", kind}), records = slice.clone([]string{"", lab_defer_key(), key}),
 			    takes = slice.clone([]bool{false, true}), args = slice.clone([]int{cell, value})})
 			lab_end_expr(l)
 			return true
@@ -150,6 +150,19 @@ lab_assign :: proc(l: ^Lab_Lowering, v: Assign_Stmt) -> bool {
 			}
 		}
 		lab_add(l, {op = "store", a = slot, b = value})
+		lab_end_expr(l)
+		return true
+	}
+	if cells, found := l.defer_options[local.binding]; found {
+		if v.op != .Set do return false
+		value, valid := lab_option(l, v.value)
+		if !valid do return false
+		lab_text_call(l, v.value, {instance = "fn_sql_flag_set", result = "i64",
+		    params = slice.clone([]string{"obj", "bool"}), records = slice.clone([]string{"", lab_defer_key(), ""}),
+		    takes = make([]bool, 2), args = slice.clone([]int{cells.present, value.present})})
+		lab_text_call(l, v.value, {instance = "fn_defer_i64_set", result = "i64",
+		    params = slice.clone([]string{"obj", "i64"}), records = slice.clone([]string{"", lab_defer_key(), ""}),
+		    takes = make([]bool, 2), args = slice.clone([]int{cells.value, value.value})})
 		lab_end_expr(l)
 		return true
 	}
@@ -276,6 +289,9 @@ lab_loop_body :: proc(l: ^Lab_Lowering, loop: ^Lab_Loop, body: ^Block) -> bool {
 // Statement arms can rejoin. Only an arm that falls through needs a
 // jump over the else; never manufacture a predecessor after a return.
 lab_conditional :: proc(l: ^Lab_Lowering, e: ^Expr, v: If_Expr, loop: ^Lab_Loop) -> (falls, success: bool) {
+	if l.gen.ir_only != nil && v.let_name == "" && v.cond != nil {
+		if taken, known := lab_ir_condition(v.cond); known do l.gen.fc.lab_taken[e] = taken
+	}
 	if taken, known := l.gen.fc.lab_taken[e]; known {
 		if taken do return lab_sequence(l, v.then, loop, false)
 		if v.otherwise == nil do return true, true
@@ -379,6 +395,11 @@ lab_sequence :: proc(l: ^Lab_Lowering, block: ^Block, loop: ^Lab_Loop, implicit:
 			if !lab_assert(l, s, v) do return false, false
 		case Defer_Stmt:
 			if _, block_defer := v.expr.v.(Block_Expr); block_defer && (lab_atom(l.private_owner) || lab_shared_map(l.private_owner)) {
+				// Strict IR builds the held callback as an ordinary typed closure.
+				if l.gen.ir_only != nil {
+					if !lab_atom_unlock(l, v.expr) do return false, false
+					continue
+				}
 				return false, lab_atom_held(l, v.expr, block.stmts[i+1:])
 			}
 			op, ok := lab_defer_call(l, v.expr)
@@ -393,7 +414,12 @@ lab_sequence :: proc(l: ^Lab_Lowering, block: ^Block, loop: ^Lab_Loop, implicit:
 			}
 			binding := c.bindings[s]
 			if binding != nil && binding.boxed {
-				if !lab_let_boxed(l, v, binding) do return false, false
+				if !lab_let_boxed(l, v, binding) {
+					if l.gen.ir_only != nil && l.gap != nil && l.gap.reason == "" {
+						l.gap.pos, l.gap.reason, l.gap.detail = s.pos, "mutable capture", binding.name
+					}
+					return false, false
+				}
 				continue
 			}
 			if v.otherwise != nil && let_err_name(v) == "" {
@@ -404,6 +430,17 @@ lab_sequence :: proc(l: ^Lab_Lowering, block: ^Block, loop: ^Lab_Loop, implicit:
 				}
 			}
 			t := lab_body_type(l, v.value)
+			if match, ok := v.value.v.(Match_Expr); ok && l.gen.ir_only != nil && t.kind == .Never {
+				// A defaulted type parameter can still supply unit on the
+				// success edge. Other specializations leave only exits.
+				if v.is_var || v.otherwise != nil do return false, false
+				join := Lab_Match_Join{slot = lab_join_slot(l, "i64"), present = -1, kind = "i64", owned = len(l.owned), loop = loop}
+				if !lab_match(l, match, &join) do return false, false
+				if !join.falls do return false, true
+				if binding != nil do l.locals[binding] = lab_join_value(l, join.slot, join.kind)
+				lab_end_expr(l)
+				continue
+			}
 			if v.is_var && v.otherwise == nil && lab_pool_option(t) {
 				if !lab_pool_watch(l, binding, v.value) do return false, false
 				continue
@@ -481,13 +518,8 @@ lab_sequence :: proc(l: ^Lab_Lowering, block: ^Block, loop: ^Lab_Loop, implicit:
 			if binding != nil && lab_result_abi(target) {
 				id = lab_result_coerce(l, v.value, id, target) or_return
 			}
-			if v.is_var && binding != nil && l.defer_vars[binding] && l.fn.code[id].kind == "i64" {
-				cell := lab_text_call(l, v.value, {instance = "fn_defer_i64", result = "obj",
-				    params = slice.clone([]string{"i64"}), records = slice.clone([]string{lab_defer_key(), ""}),
-				    takes = make([]bool, 1), args = slice.clone([]int{id})})
-				lab_take(l, cell)
-				append(&l.owned, cell)
-				l.defer_ints[binding] = cell
+			if v.is_var && binding != nil && l.defer_vars[binding] && (l.gen.ir_only != nil || l.fn.code[id].kind == "i64") {
+				if !lab_defer_cell(l, binding, v.value, id) do return false, false
 				lab_end_expr(l)
 				continue
 			}
@@ -512,7 +544,7 @@ lab_sequence :: proc(l: ^Lab_Lowering, block: ^Block, loop: ^Lab_Loop, implicit:
 				      !(bt.kind == .Named && bt.info != nil && bt.info.name == "$DbStreamReader") &&
 				      !binding.no_move && !binding.boxed && !binding.is_var
 				moved := !l.early && binding != nil && binding in l.move_bindings &&
-				         lab_move_slot_type(target)
+				         (lab_move_slot_type(target) || l.gen.ir_only != nil && lab_interface_option(target))
 				if moved || db {
 					lab_take(l, id)
 					slot := lab_join_slot(l, kind)
@@ -552,7 +584,9 @@ lab_sequence :: proc(l: ^Lab_Lowering, block: ^Block, loop: ^Lab_Loop, implicit:
 			if nested, ok := v.expr.v.(Block_Expr); ok {
 				// The checker expands inline loops into a block of passes.
 				// Each pass has its own locals, owners and pending defers.
-				if l.early || prune(v.expr.type).kind != .Void && prune(v.expr.type).kind != .Never do return false, false
+				// The last expression in a void callback may also be a
+				// removal. Check it as a statement inside the nested scope.
+				if l.early || l.gen.ir_only == nil && prune(v.expr.type).kind != .Void && prune(v.expr.type).kind != .Never do return false, false
 				falls := lab_sequence(l, nested.block, loop, false) or_return
 				if !falls do return false, true
 				if prune(v.expr.type).kind == .Never do return false, false
@@ -584,6 +618,7 @@ lab_sequence :: proc(l: ^Lab_Lowering, block: ^Block, loop: ^Lab_Loop, implicit:
 					continue
 				}
 				if res, call := v.expr.res.(Res_Call); call && res.f.library == "prelude" && res.f.owner == nil && res.f.name == "exit" && len(res.slots) == 1 {
+					if l.gen.ir_only != nil do lab_ir_callee(l, v.expr, res)
 					inst := l.gen.fc.lab_calls[v.expr]
 					if inst == nil do return false, false
 					arg := lab_expr(l, res.slots[0]) or_return
@@ -663,7 +698,21 @@ lab_sequence :: proc(l: ^Lab_Lowering, block: ^Block, loop: ^Lab_Loop, implicit:
 					lab_end_expr(l)
 					continue
 				}
+				if l.gen.ir_only != nil && lab_body_type(l, v.expr).kind == .Void {
+					if _, valid := lab_expr(l, v.expr); !valid do return false, false
+					lab_end_expr(l)
+					continue
+				}
+				if l.gen.ir_only != nil {
+					if res, ok := v.expr.res.(Res_Call); ok do lab_ir_callee(l, v.expr, res)
+				}
 				inst := l.gen.fc.lab_calls[v.expr]
+				if l.gen.ir_only != nil && inst != nil && inst.ret.kind == .Never && lab_task_entry(inst) {
+					op := lab_call(l, v.expr, false) or_return
+					lab_invoke(l, op)
+					lab_dead_return(l)
+					return false, true
+				}
 				// A Task<void> can be left to its scope. Drop only the handle.
 				if inst == nil || inst.ret.kind != .Void && !is_droppable(v.expr) && !(lab_task(inst.ret) && inst.ret.args[0].kind == .Void) {
 					return false, false

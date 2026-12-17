@@ -64,6 +64,35 @@ Options :: struct {
 // Long enough for what anything here takes, under a sanitizer on a busy machine, and short enough that a hang gets noticed.
 DEFAULT_TEST_TIMEOUT_SECONDS :: 120
 
+// `run` keeps its executable out of the source directory. Serialize
+// publication through exec, when the program lock closes automatically.
+ir_run_path :: proc(path, runtime: string, options: Options) -> string {
+	base := cache_dir()
+	whole, err := absolute_path(path, context.allocator)
+	if base == "" || err != nil {
+		fmt.eprintln("IR-only run: can't locate the program or its cache")
+		os.exit(1)
+	}
+	cache := fmt.aprintf("%s/%x", base, cache_key("ir-only", runtime, "\x00", options.lab_plugin))
+	name := program_name(path)
+	dir := fmt.aprintf("%s/programs/%s-%x", cache, name, hash.fnv64a(transmute([]u8)whole))
+	if hold_cache_dir(cache) != nil || hold_cache_dir(dir) != nil || hold_program_dir(dir) < 0 {
+		fmt.eprintfln("IR-only run: can't lock %s", dir)
+		os.exit(1)
+	}
+	return fmt.aprintf("%s/%s%s", dir, name, options.release ? "-release" : "")
+}
+
+run_built :: proc(binary: string, args: []string) {
+	if watch_inputs_fd >= 0 {
+		tell_watcher_built(binary)
+		return
+	}
+	// The package maker's time limit starts after building, and survives exec.
+	if program_limited do posix.alarm(LIMITED_SECONDS)
+	os.exit(become_program(binary, args))
+}
+
 main :: proc() {
 	args := os.args[1:]
 	if len(args) < 1 do usage()
@@ -74,6 +103,12 @@ main :: proc() {
 	batch := command != "lsp" && command != "__test-broker" && command != "clean" && !slice.contains(args, "--watch")
 	context.allocator = batch ? bump_allocator(&bump) : context.allocator
 	context.temp_allocator = batch ? context.allocator : context.temp_allocator
+	ir_runtime := os.get_env("SLOPPY_LAB_IR_ONLY", context.allocator)
+	ir_only_build = ir_runtime != ""
+	if ir_only_build && command != "build" && command != "run" {
+		fmt.eprintln("IR-only mode requires `build` or `run`")
+		os.exit(1)
+	}
 	// Colour is for a terminal: a pipe, a file or an editor gets plain text, as does anyone who set NO_COLOR. FORCE_COLOR turns it on, as it does in
 	// `std/term`, for what reads it through a pipe and shows it on a terminal, as a dev stack does.
 	// Set at all, it decides, as in the runtime's `sl_colors_for`: `0` and `false` turn it off.
@@ -317,6 +352,18 @@ main :: proc() {
 		os.exit(1)
 	}
 	static_link = options.static
+	// Validate before starting the watcher or loading package makers.
+	// A watcher child doesn't forward unsupported instrumentation flags.
+	lab_supported := ODIN_OS == .Linux && ODIN_ARCH == .amd64 && cross_target == "" &&
+	                 (!options.release || ir_only_build) && !options.symbols && !options.sanitize && !options.tsan && !options.static
+	if ir_only_build || command == "build" && !program_limited {
+		options.lab_emitter = os.get_env("SLOPPY_LAB_EMITTER", context.allocator)
+		options.lab_plugin = os.get_env("SLOPPY_LAB_PLUGIN", context.allocator)
+		if ir_only_build && (!lab_supported || options.lab_plugin == "" || options.lab_emitter != "") {
+			fmt.eprintln("IR-only mode requires an ordinary Linux x86-64 build and SLOPPY_LAB_PLUGIN")
+			os.exit(1)
+		}
+	}
 	// Only the runs of itself this starts below, for a project's packages, should inherit it.
 	if path != "" && watch_inputs_fd >= 0 do posix.fcntl(watch_inputs_fd, .SETFD, posix.FD_CLOEXEC)
 	// Only `run_entry` says where an entry was typed. One that's set already is from a run further up, and would be wrong for this one.
@@ -326,6 +373,7 @@ main :: proc() {
 	if path != "" do path = program_path(path)
 	if since_rev != "" && command == "test" && since_identities_out == "" do since_find_commit(path != "" ? path : ".")
 	if watch {
+		if program_limited do command_needs(command, "`--watch` can't run a limited program")
 		if (command != "run" && command != "test") || (command == "run" && path == "") || machine do usage()
 		os.exit(run_watch(command, path, program_args, options))
 	}
@@ -341,6 +389,7 @@ main :: proc() {
 		options.output = start_loop_remarks()
 	}
 	options.tests = command == "test"
+	ir_only_release = ir_only_build && options.release
 	// A program built to run leaves its tests out, and so the scenarios of its `.feature` files.
 	features_bound = command == "check" || command == "test" || emit_tests
 	features_required = command == "test"
@@ -356,12 +405,22 @@ main :: proc() {
 		if !program_has_errors(file) do check_generated_code(file)
 	case "emit-c", "build", "run", "test", "debug", "loops":
 		check_program(file)
-		lab_supported := ODIN_OS == .Linux && ODIN_ARCH == .amd64 && cross_target == "" &&
-		                 !options.release && !options.symbols && !options.sanitize && !options.tsan && !options.static
-		if command == "build" && !program_limited {
-			options.lab_emitter = os.get_env("SLOPPY_LAB_EMITTER", context.allocator)
-			options.lab_plugin = os.get_env("SLOPPY_LAB_PLUGIN", context.allocator)
-			if lab_supported && options.lab_emitter == "" do rule_plugin = options.lab_plugin
+		if lab_supported && options.lab_emitter == "" do rule_plugin = options.lab_plugin
+		if ir_runtime != "" {
+			lab_ir_rules(file)
+			write_watch_inputs(path)
+			stop_on_errors(file)
+			output := options.output
+			if output == "" {
+				output = command == "run" ? ir_run_path(path, ir_runtime, options) : fmt.aprintf("./%s", program_name(path))
+			}
+			if err := lab_ir_build(file, ir_runtime, options.lab_plugin, output, options.show_time, options.release); err != "" {
+				fmt.eprintfln("IR-only build: %s", err)
+				os.exit(1)
+			}
+			if command == "run" do run_built(output, program_args)
+			else if options.output == "" do fmt.println(output)
+			return
 		}
 		run_pending_rules(file)
 		if command == "test" do note_rerun_inputs(path)
@@ -429,14 +488,10 @@ main :: proc() {
 		if built_here do fmt.println(options.output)
 		if command == "build" do return
 		if command == "loops" do os.exit(report_loops(c_source))
-		if command == "run" && watch_inputs_fd >= 0 {
-			tell_watcher_built(binary)
+		if command == "run" {
+			run_built(binary, program_args)
 			return
 		}
-		// A function that makes a package has a time limit for running, as a rule has, so a check never hangs on one that doesn't end. A pending
-		// alarm is kept through `execv`, and building isn't counted.
-		if command == "run" && program_limited do posix.alarm(LIMITED_SECONDS)
-		if command == "run" do os.exit(become_program(binary, program_args))
 		if command == "debug" do os.exit(debug_program(binary, program_args))
 		set_sloppy_variable()
 		set_test_dir(path)
@@ -891,6 +946,10 @@ plain_debug_headers :: proc(source_dir, allowed: string) -> bool {
 // Generated code is compiled on its own; the runtime is built once at -O2, so even -O0 programs get a fast one. `--release` compiles the runtime in with the
 // program instead, which takes longer and is bigger, but the two can then inline into each other.
 compile :: proc(path, c_source: string, options: Options) -> string {
+	if ir_only_build {
+		fmt.eprintln("IR-only build: attempted to invoke the C compiler")
+		os.exit(1)
+	}
 	cc := os.get_env("SLOPPY_CC", context.allocator)
 	wasm := wasm_target()
 	if wasm {
@@ -1173,9 +1232,9 @@ compile :: proc(path, c_source: string, options: Options) -> string {
 			if split != nil do append(&memory, ..split.lab_memory[:])
 			left = lab_entries(&memory, left, lab_walks(), lab_updates(), counts, lab_stores(), lab_indices())
 			append(&callbacks, ..lab_callbacks())
-			if split != nil do append(&callbacks, ..split.lab_adapted[:])
 			append(&callbacks, ..lab_propagations())
 			for cb in callbacks do append(&memory, lab_callback_entry_of(cb))
+			if split != nil do for a in split.lab_adapted do append(&memory, lab_adapted_entry_of(a))
 			} else if options.lab_emitter != "" && files > 1 {
 			fmt.eprintln("backend lab: a program this big needs SLOPPY_LAB_PLUGIN, as its small functions are IR for a plugin to write")
 			os.exit(1)

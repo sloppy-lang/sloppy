@@ -494,6 +494,7 @@ Lab_Writing :: struct {
 	module: Lab_Module,
 	plugin: string,
 	show_time, consume_code: bool,
+	release: bool,
 	buf: [LAB_PARTS-1]int,
 	cuts: int,
 	objects: []string,
@@ -545,7 +546,8 @@ lab_emit_object :: proc(w: ^Lab_Writing) -> (err: string) {
 		handle := posix.dlopen(strings.clone_to_cstring(plugin), {.NOW})
 		if handle == nil do return strings.clone(string(posix.dlerror()))
 		defer posix.dlclose(handle)
-		emit := Lab_Emit(posix.dlsym(handle, "lab_emit"))
+		emit := lab_writer_entry(handle, w.release)
+		if emit == nil && w.release do return "this writer does not implement lab_emit_release"
 		// The loader owns the message; even dlclose can invalidate it.
 		if emit == nil do return strings.clone(string(posix.dlerror()))
 		loaded := time.tick_now()
@@ -574,6 +576,16 @@ lab_emit_object :: proc(w: ^Lab_Writing) -> (err: string) {
 	}
 }
 
+// An optimized build must never silently use the debug entry point.
+lab_writer_entry :: proc(handle: posix.Symbol_Table, release: bool) -> Lab_Emit {
+	when ODIN_OS == .Linux && ODIN_ARCH == .amd64 {
+		if release do return Lab_Emit(posix.dlsym(handle, "lab_emit_release"))
+		return Lab_Emit(posix.dlsym(handle, "lab_emit"))
+	} else {
+		return nil
+	}
+}
+
 // The writer in a plugin, which stays loaded.
 lab_load_writer :: proc(plugin: string) -> Lab_Emit {
 	when ODIN_OS == .Linux && ODIN_ARCH == .amd64 {
@@ -585,11 +597,14 @@ lab_load_writer :: proc(plugin: string) -> Lab_Emit {
 
 // The functions made from layouts, in an object of their own.
 lab_write_memory :: proc(functions: []Lab_Function, plugin, object: string) {
-	fail :: proc(message: string) {
+	if message := lab_emit_memory(functions, plugin, object, false); message != "" {
 		fmt.eprintfln("backend lab: %s", message)
 		os.exit(1)
 	}
-	for &f in functions do if err := lab_verify_memory(&f); err != "" do fail(err)
+}
+
+lab_emit_memory :: proc(functions: []Lab_Function, plugin, object: string, release: bool) -> string {
+	for &f in functions do if err := lab_verify_memory(&f); err != "" do return err
 	when ODIN_OS == .Linux && ODIN_ARCH == .amd64 {
 		packed := make([]Lab_ABI_Fn, len(functions))
 		for &f, i in functions {
@@ -649,14 +664,15 @@ lab_write_memory :: proc(functions: []Lab_Function, plugin, object: string) {
 			}
 		}
 		handle := posix.dlopen(strings.clone_to_cstring(plugin), {.NOW})
-		if handle == nil do fail(string(posix.dlerror()))
+		if handle == nil do return strings.clone(string(posix.dlerror()))
 		defer posix.dlclose(handle)
-		emit := Lab_Emit(posix.dlsym(handle, "lab_emit"))
-		if emit == nil do fail(string(posix.dlerror()))
+		emit := lab_writer_entry(handle, release)
+		if emit == nil do return strings.clone(string(posix.dlerror()))
 		view := Lab_ABI_Module{LAB_ABI, size_of(Lab_ABI_Inst), packed}
 		message: [1024]u8
 		if emit(&view, strings.clone_to_cstring(object), raw_data(message[:]), len(message) - 1) != 0 {
-			fail(fmt.aprintf("%s failed: %s", plugin, string(cstring(raw_data(message[:])))))
+			return fmt.aprintf("%s failed: %s", plugin, string(cstring(raw_data(message[:]))))
 		}
 	}
+	return ""
 }

@@ -1,0 +1,17 @@
+// A captured heap amount outlives the call that parsed it. Its optional
+// result crosses the closure boundary even when the caller discards it.
+import std/decimal { Decimal }
+
+fn reader(text: string): fn(int): Decimal? {
+  let amount = Decimal.parse(text).expect("amount")
+  return places => if places < 0 { None } else { Some(amount.round(places, .HalfEven)) }
+}
+
+fn main() {
+  let read = reader("1234567890123456789012345678901234567890.125")
+  let discard: fn(int) = read
+  discard(2)
+  discard(-1)
+  print("${read(2) ?? 0} ${read(-1) ?? 0}") // expect: 1234567890123456789012345678901234567890.12 0
+  print("${Decimal.parse("bad").isErr()} ${Decimal.parse("1e40").isErr()}") // expect: true true
+}

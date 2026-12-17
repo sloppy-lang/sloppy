@@ -79,6 +79,22 @@ lab_weak_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result: int
 	return 0, false
 }
 
+// A factory can keep a weak reference out of sight of this caller. Move
+// a last argument even when the checker wraps the local in Some on the
+// way to a nullable parameter. The liveness walk excludes outer captures.
+lab_ir_callback_owner :: proc(l: ^Lab_Lowering, slot: ^Expr) {
+	if slot == nil do return
+	arg := slot
+	if some, ok := slot.res.(Res_Variant_Call); ok && some.info == option_info && len(some.slots) == 1 {
+		arg = some.slots[0]
+	}
+	if arg == nil || !arg.moves do return
+	local, ok := arg.res.(Res_Local)
+	if !ok || local.binding.boxed || local.binding.no_move do return
+	t := lab_binding_type(l, local.binding)
+	if lab_move_slot_type(t) || lab_interface_option(t) do l.move_bindings[local.binding] = true
+}
+
 // Ordinary references whose local can move on its last read. Aggregates
 // with their own ABI keep their existing lowering.
 lab_move_slot_type :: proc(t: ^Type) -> bool {

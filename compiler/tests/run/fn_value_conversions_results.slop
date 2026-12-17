@@ -1,0 +1,27 @@
+import std/tasks { catchPanic }
+
+// The discarded result needs caller-provided storage. Each arm owns a
+// reference, and the same closure must still be callable after a panic.
+type Missing = { what: string }
+type Broken = { code: int }
+
+fn lookup(s: string): Result<string, Missing | Broken> {
+  if s.length == 0 { panic("empty") }
+  print(s)
+  if s.length > 1 { return Err(Missing { what: "<${s}>" }) }
+  return Ok("${s}!")
+}
+
+fn fail(s: string): never { panic(s) }
+
+fn main() {
+  let f = lookup
+  let run: fn(string) = f
+  run("a") // expect: a
+  print("${catchPanic(() => run("")).isErr()}") // expect: true
+  run("bc") // expect: bc
+
+  let g = fail
+  let read: fn(string): Result<string, Missing | Broken> = g
+  print("${catchPanic(() => { let _ = read("bad") }).isErr()}") // expect: true
+}

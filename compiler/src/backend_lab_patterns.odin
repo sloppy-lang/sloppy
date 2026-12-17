@@ -89,7 +89,7 @@ lab_pattern_part :: proc(l: ^Lab_Lowering, owner: int, t: ^Type, i: int, pos: Po
 			if lab_json_opaque(item) do kind = "obj"
 			if lab_number_prim(item) do kind = "i64"
 		}
-		if kind == "" do return false
+		if kind == "" || !lab_field_layout(l, t) do return false
 		get := Lab_Field{owner = lab_record_key(t), member = lab_member(part.name), result = kind, mutable = part.is_var}
 		if kind == "obj" do get.record = lab_record_key(item)
 		id = lab_project(l, owner, get)
@@ -143,6 +143,8 @@ lab_pattern :: proc(l: ^Lab_Lowering, t: ^Type, id: int, p: ^Pattern, base: int,
 	case Pat_Bind:
 		return lab_pattern_bind(l, c.bindings[p], t, id, tag)
 	case Pat_Typed:
+		// A typed clause or nested pattern has no top-level match walk.
+		if l.gen.ir_only != nil && p not_in l.gen.fc.lab_matches && lab_ir_pattern_miss(p, t) do return false
 		if p in l.gen.fc.lab_matches do return lab_interface_pattern(l, t, p, id, base, final)
 		if t.kind == .Set do return lab_set_pattern(l, t, id, tag, p, base, final)
 		inst := l.gen.emitting
@@ -307,9 +309,25 @@ lab_pattern_match :: proc(l: ^Lab_Lowering, v: Match_Expr, join: ^Lab_Match_Join
 	append(&l.owned, ..l.temps[:])
 	clear(&l.temps)
 	base := len(l.owned)
-	for arm, i in v.arms {
+	// A generic handler may specialize to an infallible callback. Keep Ok
+	// even for never: a defaulted Marshal type uses the void decoder,
+	// which can succeed with a unit payload.
+	arms := v.arms
+	if l.gen.ir_only != nil && lab_result_type(t) && t.args[1].kind == .Never {
+		reachable := make([dynamic]Match_Arm, context.temp_allocator)
+		for arm in arms {
+			if ctor, ok := arm.pattern.v.(Pat_Ctor); ok && ctor.info == result_info && len(ctor.parts) > 0 {
+				name := ctor.parts[len(ctor.parts)-1]
+				if name == "Err" do continue
+			}
+			append(&reachable, arm)
+		}
+		arms = reachable[:]
+	}
+	for arm, i in arms {
 		start := len(l.fn.code)
-		final := i == len(v.arms)-1
+		final := i == len(arms)-1
+		if l.gen.ir_only != nil && lab_ir_pattern_miss(arm.pattern, t) do continue
 		if l.gen.fc.lab_misses[arm.pattern] do continue
 		if _, typed := arm.pattern.v.(Pat_Typed); typed && !final && arm.guard == nil {
 			// Sibling variants can share an instance. Even an exact match

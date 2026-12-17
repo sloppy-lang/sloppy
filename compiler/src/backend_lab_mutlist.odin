@@ -121,6 +121,7 @@ lab_mutlist_assign :: proc(l: ^Lab_Lowering, v: Assign_Stmt, target: Index_Expr)
 	index, valid := lab_expr(l, target.index)
 	if !valid do return false
 	pos := v.target.pos
+	location := l.gen.ir_only != nil ? lab_sum_at(l.gen, pos) : source_location(l.gen.file, pos)
 
 	if v.op != .Set {
 		value: int
@@ -154,7 +155,7 @@ lab_mutlist_assign :: proc(l: ^Lab_Lowering, v: Assign_Stmt, target: Index_Expr)
 		if floating {
 			name, format := lab_float_arithmetic(op)
 			if name == "" do return false
-			value = lab_float_call(l, pos, name, aprintf(format, "x0", "x1"), "i64", {old, value})
+			value = lab_float_call(l, pos, name, format, "i64", {old, value})
 		} else do #partial switch v.op {
 		case .Add, .Sub, .Mul:
 			name := op == .Add ? "add" : op == .Sub ? "sub" : "mul"
@@ -168,7 +169,7 @@ lab_mutlist_assign :: proc(l: ^Lab_Lowering, v: Assign_Stmt, target: Index_Expr)
 			records = slice.clone([]string{"", key, "", ""}),
 		}
 		call.instance = aprintf("fn_list_exchange_%s_%d", l.gen.fc.name, len(l.fn.calls))
-		lab_list_call(l, {.Exchange, key, source_location(l.gen.file, pos), list.args[0]}, call, int(pos.line))
+		lab_list_call(l, {.Exchange, key, location, list.args[0]}, call, int(pos.line))
 		if held {
 			pop(&l.owned)
 			append(&l.temps, base)
@@ -196,7 +197,7 @@ lab_mutlist_assign :: proc(l: ^Lab_Lowering, v: Assign_Stmt, target: Index_Expr)
 	}
 	call.records[0] = call.records[3]
 	call.instance = aprintf("fn_list_exchange_%s_%d", l.gen.fc.name, len(l.fn.calls))
-	lab_list_call(l, {.Exchange, key, source_location(l.gen.file, pos), list.args[0]}, call, int(pos.line))
+	lab_list_call(l, {.Exchange, key, location, list.args[0]}, call, int(pos.line))
 	lab_end_expr(l)
 	return true
 }

@@ -1,0 +1,21 @@
+import std/tasks { Atom, Counter, catchPanic }
+
+fn main() {
+  let text = Atom.new("before")
+  let snapshot = text.get()
+  let hits = Counter.new()
+  let total = Counter.new<float>()
+  text.set("after")
+  scope s {
+    s.spawn(() => text.update(old => {
+      hits.add(1)
+      total.add(0.5)
+      "${old}!"
+    }))
+  }
+  print("${snapshot} ${text.get()} ${hits.get()} ${total.get()}") // expect: before after! 1 0.5
+  let nested = catchPanic(() => text.update(old => { text.set("lost"); old }))
+  let waited = catchPanic(() => text.update(old => { yield(); old }))
+  print("${nested.isErr()} ${waited.isErr()} ${text.get()}") // expect: true true after!
+  print("${text == text} ${text == Atom.new(text.get())}") // expect: true false
+}

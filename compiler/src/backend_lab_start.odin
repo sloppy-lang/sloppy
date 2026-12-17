@@ -45,6 +45,24 @@ lab_con_start_lets :: proc(g: ^Gen, lets: [][2]string) -> ^Lab_Function {
 	return c.ok ? lab_con_end(&c) : nil
 }
 
+// Skip argv[0] and copy each remaining argument as valid UTF-8.
+lab_con_arguments :: proc(c: ^Lab_Con, ct, text: ^C_Type, argc, argv: int) -> int {
+	one := lab_mem_const(&c.b, 1)
+	list := lab_con_new_list(c, ct, argc)
+	at := lab_mem_op(&c.b, "slot", "slot", one)
+	head := lab_mem_op(&c.b, "loop")
+	i := lab_mem_op(&c.b, "load", "i64", at)
+	done := lab_mem_op(&c.b, "unless", "", lab_mem_op(&c.b, "lt", "bool", i, argc))
+	arg := lab_mem_op(&c.b, "read", "i64", lab_mem_op(&c.b, "offset", "obj", argv, i, 8), width = 8)
+	copied := lab_con_words(c, "sl_string_copy_valid", {arg, lab_con_words(c, "strlen", {arg}, "i64")}, "obj")
+	lab_con_push(c, list, ct, {ct = text, count = 1, room = -1, words = {copied, 0}})
+	lab_mem_op(&c.b, "store", "", at, lab_mem_op(&c.b, "offset", "i64", i, one, 1))
+	back := lab_mem_op(&c.b, "jump")
+	c.fn.code[back].target = head
+	lab_mem_land(&c.b, done)
+	return list
+}
+
 // C's `main`, around the program's. `ends` is what its libraries do last, and `cycles` how many rows sl_cycle_types has.
 lab_con_main :: proc(g: ^Gen, inst: ^Instance, lets: bool, cycles: int, ends: []string) -> ^Lab_Function {
 	if !lab_con_wanted(g) do return nil
@@ -63,19 +81,7 @@ lab_con_main :: proc(g: ^Gen, inst: ^Instance, lets: bool, cycles: int, ends: []
 	given: [1]Lab_Con_Value
 	if len(inst.params) == 1 {
 		ct := lab_box_ctype(inst.params[0])
-		one := lab_mem_const(&c.b, 1)
-		list := lab_con_new_list(&c, ct, argc)
-		at := lab_mem_op(&c.b, "slot", "slot", one)
-		head := lab_mem_op(&c.b, "loop")
-		i := lab_mem_op(&c.b, "load", "i64", at)
-		done := lab_mem_op(&c.b, "unless", "", lab_mem_op(&c.b, "lt", "bool", i, argc))
-		arg := lab_mem_op(&c.b, "read", "i64", lab_mem_op(&c.b, "offset", "obj", argv, i, 8), width = 8)
-		copied := lab_con_words(&c, "sl_string_copy_valid", {arg, lab_con_words(&c, "strlen", {arg}, "i64")}, "obj")
-		lab_con_push(&c, list, ct, {ct = text, count = 1, room = -1, words = {copied, 0}})
-		lab_mem_op(&c.b, "store", "", at, lab_mem_op(&c.b, "offset", "i64", i, one, 1))
-		back := lab_mem_op(&c.b, "jump")
-		c.fn.code[back].target = head
-		lab_mem_land(&c.b, done)
+		list := lab_con_arguments(&c, ct, text, argc, argv)
 		given[0] = {ct = ct, count = 1, room = -1, words = {list, 0}}
 	}
 	ret := canon(inst.ret)
@@ -89,20 +95,8 @@ lab_con_main :: proc(g: ^Gen, inst: ^Instance, lets: bool, cycles: int, ends: []
 		room := lab_con_room(&c, result)
 		fine := lab_mem_op(&c.b, "when", "", lab_con_is(&c, lab_mem_op(&c.b, "read", "i64", room, width = u.tag), 0))
 		failed := lab_con_load(&c, room, layout.payload, u.arms[1][0].ct)
-		b := lab_mem_op(&c.b, "room", "obj", value = LAB_BUILDER_SIZE)
-		lab_con_words(&c, "sl_b_init", {b})
+		said := lab_con_failed(&c, ret.args[1], failed)
 		if !c.ok do return nil
-		if lab_says_text(ret.args[1]) do lab_con_show(&c, b, ret.args[1], failed, inside = false, plain = true)
-		else {
-			name := lab_mem_op(&c.b, "slot", "slot", lab_mem_const(&c.b, 0))
-			lab_con_named(&c, name, ret.args[1], failed, failed = true)
-			shown := lab_mem_op(&c.b, "room", "obj", value = LAB_BUILDER_SIZE)
-			lab_con_words(&c, "sl_b_init", {shown})
-			lab_con_show(&c, shown, ret.args[1], failed, inside = true, plain = true)
-			lab_con_words(&c, "sl_out_named", {b, lab_mem_op(&c.b, "load", "i64", name), lab_con_words(&c, "sl_b_finish", {shown}, "obj")})
-		}
-		if !c.ok do return nil
-		said := lab_con_words(&c, "sl_b_finish", {b}, "obj")
 		start_stop(&c)
 		lab_con_words(&c, "sl_out_failed", {said})
 		lab_con_count(&c, failed, false)
@@ -119,14 +113,29 @@ lab_con_main :: proc(g: ^Gen, inst: ^Instance, lets: bool, cycles: int, ends: []
 	return c.ok ? lab_con_end(&c) : nil
 }
 
-@(private = "file")
+// Borrow the active error until its message is complete, including any
+// user method and the name of the active variant. See failed_text.
+lab_con_failed :: proc(c: ^Lab_Con, t: ^Type, failed: Lab_Con_Value) -> int {
+	b := lab_mem_op(&c.b, "room", "obj", value = LAB_BUILDER_SIZE)
+	lab_con_words(c, "sl_b_init", {b})
+	if lab_says_text(t) do lab_con_show(c, b, t, failed, inside = false, plain = true)
+	else {
+		name := lab_mem_op(&c.b, "slot", "slot", lab_mem_const(&c.b, 0))
+		lab_con_named(c, name, t, failed, failed = true)
+		shown := lab_mem_op(&c.b, "room", "obj", value = LAB_BUILDER_SIZE)
+		lab_con_words(c, "sl_b_init", {shown})
+		lab_con_show(c, shown, t, failed, inside = true, plain = true)
+		lab_con_words(c, "sl_out_named", {b, lab_mem_op(&c.b, "load", "i64", name), lab_con_words(c, "sl_b_finish", {shown}, "obj")})
+	}
+	return lab_con_words(c, "sl_b_finish", {b}, "obj")
+}
+
 start_static :: proc(c: ^Lab_Con, name: string) -> int {
 	append(&c.texts, name)
 	return lab_mem_op(&c.b, "symbol", "obj", len(c.texts) - 1)
 }
 
 // Nothing can be unwound to here.
-@(private = "file")
 start_stop :: proc(c: ^Lab_Con) {
 	if !c.g.tasks do return
 	fine := lab_mem_op(&c.b, "when", "", lab_con_is(c, lab_con_unwinding(c), 0))
