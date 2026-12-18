@@ -31,6 +31,10 @@ since_strict: bool
 // In the child that writes what each function is, the file to write.
 since_identities_out: string
 
+// In a strict build, what the test program linked, by its contents (`lab_kit_identity`): a kit prepared again can change what a test does
+// without changing a function in it. Its path is left out, so a kit moved elsewhere is the same.
+since_kit: string
+
 // A project's run gives each package's run this file, to say what its tests entered, so the report is one for the whole project.
 SINCE_REPORT :: "SLOPPY_SINCE_REPORT"
 // Where a fixture of the whole run's host says what it ran.
@@ -53,6 +57,12 @@ Since_Side :: struct {
 since_write_identities :: proc(file: ^Source_File, out: string) -> ! {
 	test_since, test_cover, since_everything = true, true, true
 	_ = generate_c(file, .Tests)
+	since_write_found(file, out)
+}
+
+// What a pass with every function someone wrote in it found, by `since_hashes` and `cover_places`, written for `since_identities` to read. A strict
+// build finds them from what it lowered: see `lab_cover_finish`.
+since_write_found :: proc(file: ^Source_File, out: string) -> ! {
 	b := strings.builder_make()
 	if dir := since_relative(program_dir(file.path)); dir != "" do fmt.sbprintf(&b, "package\t%s\n", machine_text(dir))
 	for pkg in c.packages {
@@ -357,7 +367,9 @@ since_identities :: proc(roots, projects: []string, options: Options, one_packag
 			then_next += 1
 			at := inside == "." ? tree : fmt.tprintf("%s/%s", tree, inside)
 			if inside in then.covered || !path_exists(at) do continue
-			key := fmt.tprintf("%s\n%s\n%v%v", inside, compiler_identity(), options.release, options.symbols)
+			// A strict build says what a function is from what it lowered, and stock from its C, so each keeps its own.
+			// And a strict build lowers with the facts of the kit's prepared C, so it's in the key too.
+			key := fmt.tprintf("%s\n%s\n%v%v%s%s", inside, compiler_identity(), options.release, options.symbols, ir_only_build ? "\nstrict" : "", since_kit)
 			file := fmt.aprintf("%s/%016x.fns", filepath.dir(tree), hash.fnv64a(transmute([]u8)key))
 			if read_identities(file, &then) do continue
 			if failed, err := os.read_entire_file(fmt.tprintf("%s.failed", file), context.allocator); err == nil {
@@ -453,11 +465,14 @@ SINCE_UNSEEN_PREFIXES :: []string{"SSH_", "KITTY_", "ALACRITTY_", "KONSOLE_", "W
 since_key :: proc(options: Options) -> string {
 	b := strings.builder_make()
 	fmt.sbprintf(&b, "%s\n%v %v %v %v\n%x\n", compiler_identity(), options.release, options.sanitize, options.tsan, options.symbols, since_inputs)
+	if since_kit != "" do fmt.sbprintf(&b, "kit %s\n", since_kit)
 	vars, _ := os.environ(context.allocator)
 	slice.sort(vars)
 	each: for v in vars {
 		name := v[:max(strings.index_byte(v, '='), 0)]
 		for unseen in SINCE_UNSEEN do if name == unseen do continue each
+		// Where the kit is: what's in it is `since_kit`.
+		if since_kit != "" && (name == "SLOPPY_LAB_IR_ONLY" || name == "SLOPPY_LAB_PLUGIN" || name == "SLOPPY_LAB_IR_PREPARED") do continue
 		for prefix in SINCE_UNSEEN_PREFIXES do if strings.has_prefix(name, prefix) do continue each
 		fmt.sbprintf(&b, "%s\n", v)
 	}

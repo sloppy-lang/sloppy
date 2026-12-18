@@ -69,14 +69,14 @@ lab_small_runtime :: proc(cc: C_Compiler) -> string {
 // operations on the record may escape into C.
 lab_small_record :: proc(call: Lab_Call, defs: map[string]string, offsets: ^map[string]int) -> bool {
 	n := len(call.params)
-	if n == 0 || n > 6 || call.result != "obj" || len(call.records) != n+1 do return false
+	if n == 0 || n > 6 || call.result != .Obj || len(call.records) != n+1 do return false
 	owner := call.records[0]
 	if call.instance != tprintf("fn_make_%s", owner) do return false
 	body := strings.trim_space(defs[call.symbol])
 	head := strings.builder_make()
 	sbprintf(&head, "void * %s(", call.symbol)
 	for p, i in call.params {
-		if p != "str" || !call.takes[i] do return false
+		if p != .Str || !call.takes[i] do return false
 		sbprintf(&head, "%sSlString * sl_a%d", i == 0 ? "" : ", ", i)
 	}
 	prefix := sbprintf(&head, ") {{ sl_%s * r = sl_alloc(sizeof(sl_%s), ", owner, owner)
@@ -132,7 +132,7 @@ lab_small_items :: proc(m: Lab_Module, source: string, shim: Lab_Small_Import) -
 	target := aprintf("lab_%s", entry)
 	direct: map[string]bool
 	for &fn in m.functions {
-		if fn.name == target && (len(fn.params) != 0 || fn.result != "i64") do return nil
+		if fn.name == target && (len(fn.params) != 0 || fn.result != .I64) do return nil
 		direct[fn.name] = true
 	}
 	if !direct[target] do return nil
@@ -174,7 +174,7 @@ lab_small_items :: proc(m: Lab_Module, source: string, shim: Lab_Small_Import) -
 				item.kind, item.target, item.arity = .Constructor, "lab_strings", len(call.params)
 			case strings.has_prefix(name, "fn_panic_string_"):
 				line := 0
-				for op in fn.code do if op.op == "call" && op.a == i do line = op.line
+				for op in fn.code do if op.op == .Call && op.a == i do line = op.line
 				if line == 0 || body != tprintf("int64_t %s(SlString * sl_a0) {{ sl_where = %s; sl_panic_string(sl_where, sl_a0); return 0; }}", call.symbol, lab_location(fn.file, line)) do return nil
 				item.kind, item.target, item.location = .Frame, "lab_fail", aprintf("%s:%d", fn.file, line)
 			case: return nil
@@ -187,7 +187,7 @@ lab_small_items :: proc(m: Lab_Module, source: string, shim: Lab_Small_Import) -
 	for &fn in m.functions {
 		for field in fn.fields {
 			name := tprintf("lab_field_%s_%s", field.owner, field.member)
-			if field.result != "str" || field.mutable || offsets[name] == 0 do return nil
+			if field.result != .Str || field.mutable || offsets[name] == 0 do return nil
 			if written[name] do continue
 			if strings.trim_space(defs[name]) != tprintf("SlString * %s(void *p) {{ return ((sl_%s *)p)->%s; }}", name, field.owner, field.member) do return nil
 			name = strings.clone(name)

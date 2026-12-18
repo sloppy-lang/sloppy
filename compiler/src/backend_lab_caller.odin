@@ -14,8 +14,8 @@ lab_callers_place :: proc(f: ^Fn_Info) -> bool {
 // that names a dynamic caller. Allow ordinary calls and known site-free
 // imports here. A nested about-caller call explicitly restores sl_at.
 lab_caller_safe :: proc(l: ^Lab_Lowering) -> bool {
-	for exit in l.exits do if !exit.bounded_step && l.fn.code[exit.at].op != "guard" do return false
-	for ins in l.fn.code do if ins.op == "div" || ins.op == "rem" do return false
+	for exit in l.exits do if !exit.bounded_step && l.fn.code[exit.at].op != .Guard do return false
+	for ins in l.fn.code do if ins.op == .Div || ins.op == .Rem do return false
 	for call in l.fn.calls {
 		name := call.instance
 		if name in l.caller_calls do continue
@@ -28,7 +28,7 @@ lab_caller_safe :: proc(l: ^Lab_Lowering) -> bool {
 			continue
 		}
 		switch name {
-		case "fn_text_char", "fn_text_float", "fn_text_compare", "fn_text_ne", "fn_bool_equal", "fn_ir_lab_print":
+		case "fn_text_char", "fn_text_float", "fn_text_compare", "fn_text_ne", "fn_bool_equal", "fn_ir_lab_print", LAB_COVER_ENTER:
 		case: return false
 		}
 	}

@@ -39,30 +39,30 @@ lab_con_adapter :: proc(c: ^Lab_Con, g: ^Gen, call: ^Lab_Call) -> bool {
 	if !lab_con_wanted(g) || g.lab_ref_runtime != .Shared || call.deferred || len(call.params) > LAB_MAX_PARAMS do return false
 	c.g, c.ok, c.into = g, true, -1
 	c.fn.name = call.symbol
-	switch call.result {
-	case "optional": c.fn.result = "optional"
-	case "obj", "str", "bool", "i64": c.fn.result = "i64"
+	#partial switch call.result {
+	case .Optional: c.fn.result = .Optional
+	case .Obj, .Str, .Bool, .I64: c.fn.result = .I64
 	case: return false
 	}
 	for p, i in call.params {
-		kind: string
-		switch p {
-		case "obj", "str": kind = "obj"
-		case "bool", "i64": kind = "i64"
+		kind: Lab_Kind
+		#partial switch p {
+		case .Obj, .Str: kind = .Obj
+		case .Bool, .I64: kind = .I64
 		case: return false
 		}
 		append(&c.fn.params, kind)
-		lab_mem_op(&c.b, "arg", kind, i)
+		lab_mem_op(&c.b, .Arg, kind, i)
 	}
 	return true
 }
 
 lab_con_null :: proc(c: ^Lab_Con, object: int) -> int {
-	if c.fn.code[object].kind != "obj" {
+	if c.fn.code[object].kind != .Obj {
 		c.ok = false
 		return lab_con_is(c, object, 0)
 	}
-	return lab_mem_op(&c.b, "eq", "bool", object, lab_mem_op(&c.b, "const", "obj"))
+	return lab_mem_op(&c.b, .Eq, .Bool, object, lab_mem_op(&c.b, .Const, .Obj))
 }
 
 // Keeps an argument where there are only zeros. A pair has whether it's there apart. What's in a box is copied, and gets an owner of its own.
@@ -73,25 +73,25 @@ lab_con_put :: proc(c: ^Lab_Con, base, at: int, t: ^Type, value: int, there := -
 		return
 	}
 	layout, ok := lab_mem_layout(c.g, ct)
-	reference := c.fn.params[value] == "obj"
+	reference := c.fn.params[value] == .Obj
 	if !ok || reference != (rep == .Nullable || rep == .Held || rep == .Boxed || ct.heap) || (there >= 0) != (rep == .Pair) {
 		c.ok = false
 		return
 	}
 	switch rep {
 	case .Unknown:
-	case .Word: lab_mem_op(&c.b, "write", "", base, value, i64(at), layout.size)
+	case .Word: lab_mem_op(&c.b, .Write, .Void, base, value, i64(at), layout.size)
 	case .Nullable:
-		lab_mem_op(&c.b, "write", "", base, lab_con_null(c, value), i64(at), 1)
-		lab_mem_op(&c.b, "write", "", base, value, i64(at + layout.payload), 8)
+		lab_mem_op(&c.b, .Write, .Void, base, lab_con_null(c, value), i64(at), 1)
+		lab_mem_op(&c.b, .Write, .Void, base, value, i64(at + layout.payload), 8)
 	case .Pair:
 		payload, known := lab_mem_layout(c.g, c.g.lab_mem_unions[ct].arms[0][0].ct)
 		if !known || payload.size == 0 {
 			c.ok = false
 			return
 		}
-		lab_mem_op(&c.b, "write", "", base, lab_con_is(c, lab_mem_op(&c.b, "and", "i64", there, lab_mem_const(&c.b, 0xff)), 0), i64(at), 1)
-		lab_mem_op(&c.b, "write", "", base, value, i64(at + layout.payload), payload.size)
+		lab_mem_op(&c.b, .Write, .Void, base, lab_con_is(c, lab_mem_op(&c.b, .And, .I64, there, lab_mem_const(&c.b, 0xff)), 0), i64(at), 1)
+		lab_mem_op(&c.b, .Write, .Void, base, value, i64(at + layout.payload), payload.size)
 	case .Held:
 		v := lab_con_load(c, value, 16, ct)
 		if !c.ok do return
@@ -100,8 +100,8 @@ lab_con_put :: proc(c: ^Lab_Con, base, at: int, t: ^Type, value: int, there := -
 	case .Boxed:
 		// This takes the box, as it does a reference.
 		inner := c.g.lab_mem_unions[ct].arms[0][0].ct
-		lab_mem_op(&c.b, "write", "", base, lab_con_null(c, value), i64(at), 1)
-		none := lab_mem_op(&c.b, "when", "", lab_con_null(c, value))
+		lab_mem_op(&c.b, .Write, .Void, base, lab_con_null(c, value), i64(at), 1)
+		none := lab_mem_op(&c.b, .When, .Void, lab_con_null(c, value))
 		v := lab_con_load(c, value, 16, inner)
 		if !c.ok do return
 		lab_con_store(c, base, at + layout.payload, v)
@@ -116,7 +116,7 @@ lab_con_put :: proc(c: ^Lab_Con, base, at: int, t: ^Type, value: int, there := -
 lab_con_decoded :: proc(c: ^Lab_Con, base, at: int, t: ^Type, held: ^C_Type, arg: int) {
 	option := lab_box_ctype(option_of(t))
 	layout, fits := lab_mem_layout(c.g, option)
-	if !fits || option.heap || arg >= len(c.fn.params) || c.fn.params[arg] != "obj" {
+	if !fits || option.heap || arg >= len(c.fn.params) || c.fn.params[arg] != .Obj {
 		c.ok = false
 		return
 	}
@@ -127,16 +127,16 @@ lab_con_decoded :: proc(c: ^Lab_Con, base, at: int, t: ^Type, held: ^C_Type, arg
 }
 
 // Returns what's kept in memory, with an owner of its own unless it's already moved out.
-lab_con_take :: proc(c: ^Lab_Con, base, at: int, t: ^Type, kind: string, moves := false) {
+lab_con_take :: proc(c: ^Lab_Con, base, at: int, t: ^Type, kind: Lab_Kind, moves := false) {
 	rep, ct := lab_con_kept_rep(c.g, t, true)
-	if rep == .Unknown || (kind == "optional") != (rep == .Pair) || (kind == "obj" || kind == "str") != (rep == .Nullable || rep == .Held || rep == .Boxed || ct != nil && ct.heap) {
+	if rep == .Unknown || (kind == .Optional) != (rep == .Pair) || (kind == .Obj || kind == .Str) != (rep == .Nullable || rep == .Held || rep == .Boxed || ct != nil && ct.heap) {
 		c.ok = false
 		return
 	}
 	if rep == .Boxed {
 		layout, _ := lab_mem_layout(c.g, ct)
-		some := lab_mem_op(&c.b, "when", "", lab_con_is(c, lab_mem_op(&c.b, "read", "i64", base, value = i64(at), width = 1), 0))
-		lab_mem_op(&c.b, "return", a = lab_mem_const(&c.b, 0))
+		some := lab_mem_op(&c.b, .When, .Void, lab_con_is(c, lab_mem_op(&c.b, .Read, .I64, base, value = i64(at), width = 1), 0))
+		lab_mem_op(&c.b, .Return, a = lab_mem_const(&c.b, 0))
 		lab_mem_land(&c.b, some)
 		v := lab_con_load(c, base, at + layout.payload, c.g.lab_mem_unions[ct].arms[0][0].ct)
 		if !c.ok do return
@@ -157,14 +157,14 @@ lab_con_location :: proc(c: ^Lab_Con, literal: string) -> int {
 	if c.g.ir_only == nil do raw, ok = lab_plain_location(literal)
 	c.ok &&= ok
 	append(&c.texts, strings.clone(raw))
-	return lab_mem_op(&c.b, "text", "i64", len(c.texts) - 1)
+	return lab_mem_op(&c.b, .Text, .I64, len(c.texts) - 1)
 }
 
 // One whose number in the table of them is an argument.
 lab_con_place :: proc(c: ^Lab_Con, number: int) -> int {
 	append(&c.texts, "fn_0_lab_places")
-	table := lab_mem_op(&c.b, "symbol", "obj", len(c.texts) - 1)
-	return lab_mem_op(&c.b, "read", "i64", lab_mem_op(&c.b, "offset", "obj", table, number, 8), width = 8)
+	table := lab_mem_op(&c.b, .Symbol, .Obj, len(c.texts) - 1)
+	return lab_mem_op(&c.b, .Read, .I64, lab_mem_op(&c.b, .Offset, .Obj, table, number, 8), width = 8)
 }
 
 // Calls the runtime's own with the same words. `gives` is how many of the result's bits it fills in.
@@ -174,32 +174,32 @@ lab_con_runtime :: proc(g: ^Gen, call: ^Lab_Call, symbol: string, at := "", give
 	if at != "" do lab_con_set_where(&c, at)
 	args := make([]int, len(c.fn.params), context.temp_allocator)
 	for &a, i in args do a = i
-	r := lab_con_words(&c, symbol, args, "i64")
-	if gives < 64 do r = lab_mem_op(&c.b, "extend", "i64", r, value = 0, width = gives / 8)
-	lab_mem_op(&c.b, "return", a = r)
+	r := lab_con_words(&c, symbol, args, .I64)
+	if gives < 64 do r = lab_mem_op(&c.b, .Extend, .I64, r, value = 0, width = gives / 8)
+	lab_mem_op(&c.b, .Return, a = r)
 	return lab_con_end(&c)
 }
 
 lab_con_set_where :: proc(c: ^Lab_Con, literal: string) -> int {
 	at := lab_con_location(c, literal)
 	append(&c.texts, "sl_where")
-	lab_mem_op(&c.b, "write", "", lab_mem_op(&c.b, "symbol", "obj", len(c.texts) - 1, value = 2), at, width = 8)
+	lab_mem_op(&c.b, .Write, .Void, lab_mem_op(&c.b, .Symbol, .Obj, len(c.texts) - 1, value = 2), at, width = 8)
 	return at
 }
 
 lab_con_zero :: proc(c: ^Lab_Con) {
 	zero := lab_mem_const(&c.b, 0)
-	if c.fn.result == "optional" do lab_mem_op(&c.b, "pair", "", lab_mem_const(&c.b, 1), zero)
-	else do lab_mem_op(&c.b, "return", a = zero)
+	if c.fn.result == .Optional do lab_mem_op(&c.b, .Pair, .Void, lab_mem_const(&c.b, 1), zero)
+	else do lab_mem_op(&c.b, .Return, a = zero)
 }
 
 lab_con_yes :: proc(c: ^Lab_Con, truth: int) {
-	lab_mem_op(&c.b, "return", a = lab_con_pick(c, truth, lab_mem_const(&c.b, 1), lab_mem_const(&c.b, 0)))
+	lab_mem_op(&c.b, .Return, a = lab_con_pick(c, truth, lab_mem_const(&c.b, 1), lab_mem_const(&c.b, 0)))
 }
 
 // Where a body is in its file, for a call it makes.
 lab_con_site :: proc(fn: Lab_Function, site: int) -> string {
-	for op in fn.code do if op.op == "call" && op.a == site do return lab_location(fn.file, op.line)
+	for op in fn.code do if op.op == .Call && op.a == site do return lab_location(fn.file, op.line)
 	return ""
 }
 
@@ -218,21 +218,21 @@ lab_con_panic_string :: proc(g: ^Gen, call: ^Lab_Call, at: string) -> ^Lab_Funct
 	place := lab_con_set_where(&c, at)
 	if len(call.params) == 2 {
 		// The caller's place is let go of first, so what's said is a copy.
-		if c.fn.params[1] != "obj" do return nil
-		copy := lab_mem_op(&c.b, "room", "obj", value = 1024)
-		slot := lab_mem_op(&c.b, "slot", "slot", place)
-		none := lab_mem_op(&c.b, "when", "", lab_con_null(&c, 1))
-		length := lab_mem_op(&c.b, "read", "i64", 1, value = 16, width = 8)
+		if c.fn.params[1] != .Obj do return nil
+		copy := lab_mem_op(&c.b, .Room, .Obj, value = 1024)
+		slot := lab_mem_op(&c.b, .Slot, .Slot, place)
+		none := lab_mem_op(&c.b, .When, .Void, lab_con_null(&c, 1))
+		length := lab_mem_op(&c.b, .Read, .I64, 1, value = 16, width = 8)
 		most := lab_mem_const(&c.b, 1023)
-		n := lab_con_pick(&c, lab_mem_op(&c.b, "lt", "bool", length, most), length, most)
-		lab_con_words(&c, "memcpy", {copy, lab_mem_op(&c.b, "read", "i64", 1, value = 24, width = 8), n}, "i64")
-		lab_mem_op(&c.b, "write", "", lab_mem_op(&c.b, "offset", "obj", copy, n, 1), lab_mem_const(&c.b, 0), 0, 1)
+		n := lab_con_pick(&c, lab_mem_op(&c.b, .Lt, .Bool, length, most), length, most)
+		lab_con_words(&c, "memcpy", {copy, lab_mem_op(&c.b, .Read, .I64, 1, value = 24, width = 8), n}, .I64)
+		lab_mem_op(&c.b, .Write, .Void, lab_mem_op(&c.b, .Offset, .Obj, copy, n, 1), lab_mem_const(&c.b, 0), 0, 1)
 		lab_con_words(&c, "lab_release", {1})
-		kept := lab_mem_op(&c.b, "room", "obj", value = 8)
-		lab_mem_op(&c.b, "write", "", kept, copy, 0, 8)
-		lab_mem_op(&c.b, "store", "", slot, lab_mem_op(&c.b, "read", "i64", kept, width = 8))
+		kept := lab_mem_op(&c.b, .Room, .Obj, value = 8)
+		lab_mem_op(&c.b, .Write, .Void, kept, copy, 0, 8)
+		lab_mem_op(&c.b, .Store, .Void, slot, lab_mem_op(&c.b, .Read, .I64, kept, width = 8))
 		lab_mem_land(&c.b, none)
-		place = lab_mem_op(&c.b, "load", "i64", slot)
+		place = lab_mem_op(&c.b, .Load, .I64, slot)
 	}
 	lab_con_words(&c, g.tasks ? "sl_panic_string_soft" : "sl_panic_string", {place, 0})
 	lab_con_zero(&c)
@@ -246,7 +246,7 @@ lab_con_static :: proc(g: ^Gen, call: ^Lab_Call, value: string) -> ^Lab_Function
 	if !strings.has_prefix(name, "const_") && !strings.has_prefix(name, "lit_") && !strings.has_prefix(name, "unit_") && !strings.has_prefix(name, "closure_obj_") || lab_verify_name(name, "") == false do return nil
 	c: Lab_Con
 	if !lab_con_adapter(&c, g, call) do return nil
-	lab_mem_op(&c.b, "return", a = lab_entry_symbol(&c.b, name))
+	lab_mem_op(&c.b, .Return, a = lab_entry_symbol(&c.b, name))
 	return lab_con_end(&c)
 }
 
@@ -304,8 +304,8 @@ lab_con_object :: proc(c: ^Lab_Con, ct: ^C_Type, shape: Lab_Mem_Shape) -> int {
 		c.ok = false
 		return 0
 	}
-	made := lab_con_words(c, "sl_alloc", {lab_mem_const(&c.b, lab_mem_round(size, 8)), lab_entry_symbol(&c.b, ct.drop_fn)}, "obj")
-	if ct.root do lab_con_words(c, "sl_cycle_root", {made}, "obj")
+	made := lab_con_words(c, "sl_alloc", {lab_mem_const(&c.b, lab_mem_round(size, 8)), lab_entry_symbol(&c.b, ct.drop_fn)}, .Obj)
+	if ct.root do lab_con_words(c, "sl_cycle_root", {made}, .Obj)
 	return made
 }
 
@@ -318,7 +318,7 @@ lab_con_union :: proc(g: ^Gen, call: ^Lab_Call, part: Lab_Union) -> ^Lab_Functio
 	if !lab_con_adapter(&c, g, call) do return nil
 	made := lab_con_object(&c, ct, shape)
 	if !c.ok do return nil
-	lab_mem_op(&c.b, "write", "", made, lab_mem_const(&c.b, part.index), i64(shape.header), 4)
+	lab_mem_op(&c.b, .Write, .Void, made, lab_mem_const(&c.b, part.index), i64(shape.header), 4)
 	variant := part.type.info.variants[part.index]
 	slots := shape.arms[part.index]
 	offsets := make([]int, len(slots), context.temp_allocator)
@@ -340,7 +340,7 @@ lab_con_union :: proc(g: ^Gen, call: ^Lab_Call, part: Lab_Union) -> ^Lab_Functio
 		arg += 1
 	}
 	if arg != len(call.params) do return nil
-	lab_mem_op(&c.b, "return", a = made)
+	lab_mem_op(&c.b, .Return, a = made)
 	return lab_con_end(&c)
 }
 
@@ -359,7 +359,7 @@ lab_con_shape :: proc(g: ^Gen, call: ^Lab_Call, shape: Lab_Shape, at: string) ->
 		layout, ok := lab_mem_layout(g, lab_box_ctype(shape.type.args[0]))
 		if !ok || ct.drop_fn == "" || !lab_con_adapter(&c, g, call) do return nil
 		lab_con_set_where(&c, at)
-		lab_mem_op(&c.b, "return", a = lab_con_words(&c, "sl_chan_new", {0, lab_mem_const(&c.b, layout.size), lab_entry_symbol(&c.b, ct.drop_fn)}, "obj"))
+		lab_mem_op(&c.b, .Return, a = lab_con_words(&c, "sl_chan_new", {0, lab_mem_const(&c.b, layout.size), lab_entry_symbol(&c.b, ct.drop_fn)}, .Obj))
 	case .Equal:
 		truth := lab_box_ctype(t_bool)
 		of := shape.type
@@ -367,10 +367,10 @@ lab_con_shape :: proc(g: ^Gen, call: ^Lab_Call, shape: Lab_Shape, at: string) ->
 		if nullable do of = prune(shape.type.args[0])
 		ct = lab_box_ctype(of)
 		if !nullable && !ct.heap && (ct.held == "" || !lab_result_abi(of) && !lab_interface(of)) || !lab_con_adapter(&c, g, call) do return nil
-		if len(c.fn.params) != 2 || c.fn.params[0] != "obj" || c.fn.params[1] != "obj" do return nil
+		if len(c.fn.params) != 2 || c.fn.params[0] != .Obj || c.fn.params[1] != .Obj do return nil
 		if nullable {
 			for side in 0 ..< 2 {
-				there := lab_mem_op(&c.b, "unless", "", lab_con_null(&c, side))
+				there := lab_mem_op(&c.b, .Unless, .Void, lab_con_null(&c, side))
 				lab_con_yes(&c, lab_con_null(&c, 1 - side))
 				lab_mem_land(&c.b, there)
 			}
@@ -380,7 +380,7 @@ lab_con_shape :: proc(g: ^Gen, call: ^Lab_Call, shape: Lab_Shape, at: string) ->
 		if !c.ok do return nil
 		r, ok := lab_con_call(&c, aprintf("eq_%d", ct.id), {x, y}, truth)
 		if !ok do return nil
-		lab_mem_op(&c.b, "return", a = lab_con_narrow(&c, truth, r.words[0]))
+		lab_mem_op(&c.b, .Return, a = lab_con_narrow(&c, truth, r.words[0]))
 	case .OptionField, .WrappedOptionField, .VariantField, .FloatField, .LiftField:
 		base := canon(shape.op == .LiftField ? prune(shape.type.args[0]) : shape.type)
 		if base.kind != .Named && base.kind != .Variant || !lab_box_ctype(base).heap do return nil
@@ -388,11 +388,11 @@ lab_con_shape :: proc(g: ^Gen, call: ^Lab_Call, shape: Lab_Shape, at: string) ->
 		layout, list := g.lab_list_layouts[key]
 		room, table := g.lab_table_rooms[key]
 		if shape.op == .LiftField && (list || table) {
-			if shape.index >= len(base.info.fields) || base.info.fields[shape.index].name != "length" || call.result != "optional" || !lab_con_adapter(&c, g, call) do return nil
-			there := lab_mem_op(&c.b, "unless", "", lab_con_null(&c, 0))
+			if shape.index >= len(base.info.fields) || base.info.fields[shape.index].name != "length" || call.result != .Optional || !lab_con_adapter(&c, g, call) do return nil
+			there := lab_mem_op(&c.b, .Unless, .Void, lab_con_null(&c, 0))
 			lab_con_zero(&c)
 			lab_mem_land(&c.b, there)
-			lab_mem_op(&c.b, "pair", "", lab_mem_const(&c.b, 0), lab_mem_op(&c.b, "read", "i64", 0, value = layout.room || room ? 24 : 16, width = 8))
+			lab_mem_op(&c.b, .Pair, .Void, lab_mem_const(&c.b, 0), lab_mem_op(&c.b, .Read, .I64, 0, value = layout.room || room ? 24 : 16, width = 8))
 			return lab_con_end(&c)
 		}
 		variant := shape.op == .VariantField || base.kind == .Variant
@@ -400,7 +400,7 @@ lab_con_shape :: proc(g: ^Gen, call: ^Lab_Call, shape: Lab_Shape, at: string) ->
 		f := variant ? lab_variant_part(base, shape.index) : base.info.fields[shape.index]
 		t := subst(f.type, base.info.params, base.args)
 		at, held, ok := lab_con_part(g, base, shape.index)
-		if !ok || !lab_con_adapter(&c, g, call) || len(c.fn.params) == 0 || c.fn.params[0] != "obj" do return nil
+		if !ok || !lab_con_adapter(&c, g, call) || len(c.fn.params) == 0 || c.fn.params[0] != .Obj do return nil
 		if shape.op != .LiftField {
 			if _, as := lab_con_kept_rep(g, t, true); as != held do return nil
 			lab_con_take(&c, 0, at, t, call.result)
@@ -412,12 +412,12 @@ lab_con_shape :: proc(g: ^Gen, call: ^Lab_Call, shape: Lab_Shape, at: string) ->
 			u, known := g.lab_mem_unions[oct]
 			layout, fits := lab_mem_layout(g, oct)
 			out := lab_con_zeros(&c, oct)
-			if !known || !fits || !c.ok || oct.held == "" || call.result != "obj" do return nil
-			lab_mem_op(&c.b, "write", "", out.room, lab_mem_const(&c.b, 1), 0, u.tag)
-			none := lab_mem_op(&c.b, "when", "", lab_con_null(&c, 0))
+			if !known || !fits || !c.ok || oct.held == "" || call.result != .Obj do return nil
+			lab_mem_op(&c.b, .Write, .Void, out.room, lab_mem_const(&c.b, 1), 0, u.tag)
+			none := lab_mem_op(&c.b, .When, .Void, lab_con_null(&c, 0))
 			v := lab_con_load(&c, 0, at, held)
 			if !c.ok do return nil
-			if held != oct do lab_mem_op(&c.b, "write", "", out.room, lab_mem_const(&c.b, 0), 0, u.tag)
+			if held != oct do lab_mem_op(&c.b, .Write, .Void, out.room, lab_mem_const(&c.b, 0), 0, u.tag)
 			lab_con_store(&c, out.room, held == oct ? 0 : layout.payload, v)
 			lab_mem_land(&c.b, none)
 			lab_con_give_ir(&c, lab_con_settle(&c, out), .Held)
@@ -425,14 +425,14 @@ lab_con_shape :: proc(g: ^Gen, call: ^Lab_Call, shape: Lab_Shape, at: string) ->
 		}
 		rep, as := lab_con_kept_rep(g, t)
 		if as != held do return nil
-		there := lab_mem_op(&c.b, "unless", "", lab_con_null(&c, 0))
+		there := lab_mem_op(&c.b, .Unless, .Void, lab_con_null(&c, 0))
 		lab_con_zero(&c)
 		lab_mem_land(&c.b, there)
 		if rep == .Word && !as.heap {
 			_, plain := lab_con_mask(as)
-			if !plain || call.result != "optional" || as.name == "double" || as.name == "float" do return nil
+			if !plain || call.result != .Optional || as.name == "double" || as.name == "float" do return nil
 			v := lab_con_load(&c, 0, at, as)
-			lab_mem_op(&c.b, "pair", "", lab_mem_const(&c.b, 0), lab_con_narrow(&c, as, v.words[0]))
+			lab_mem_op(&c.b, .Pair, .Void, lab_mem_const(&c.b, 0), lab_con_narrow(&c, as, v.words[0]))
 		} else do lab_con_take(&c, 0, at, t, call.result)
 	case .JsonWrap:
 		base := prune(shape.type.info.base)
@@ -457,24 +457,24 @@ lab_con_shape :: proc(g: ^Gen, call: ^Lab_Call, shape: Lab_Shape, at: string) ->
 		name := lab_json_in(shape.type) ? "sl_json_in_new" : "sl_json_new"
 		args := make([]int, len(c.fn.params), context.temp_allocator)
 		for &a, i in args do a = i
-		made := lab_con_words(&c, name, args, "i64")
-		fine := lab_mem_op(&c.b, "unless", "", lab_con_is(&c, made, 0))
+		made := lab_con_words(&c, name, args, .I64)
+		fine := lab_mem_op(&c.b, .Unless, .Void, lab_con_is(&c, made, 0))
 		lab_con_panic(&c, at, aprintf("%s returned NULL, but its `extern` declaration doesn't say it can be empty", name))
 		lab_mem_land(&c.b, fine)
-		h := lab_con_words(&c, "sl_alloc", {lab_mem_const(&c.b, 24), lab_entry_symbol(&c.b, ct.drop_fn)}, "obj")
-		lab_mem_op(&c.b, "write", "", h, made, 16, 8)
-		lab_mem_op(&c.b, "return", a = h)
+		h := lab_con_words(&c, "sl_alloc", {lab_mem_const(&c.b, 24), lab_entry_symbol(&c.b, ct.drop_fn)}, .Obj)
+		lab_mem_op(&c.b, .Write, .Void, h, made, 16, 8)
+		lab_mem_op(&c.b, .Return, a = h)
 	case .ClosureConvert:
 		adapter := lab_fn_conversion(shape.other, shape.type)
 		if len(call.params) != 1 || !lab_con_adapter(&c, g, call) do return nil
-		lab_mem_op(&c.b, "return", a = adapter == "" ? 0 : lab_con_words(&c, adapter, {0}, "i64"))
+		lab_mem_op(&c.b, .Return, a = adapter == "" ? 0 : lab_con_words(&c, adapter, {0}, .I64))
 	case .JsonHeld:
 		option := shape.type.info == option_info
 		t := option ? shape.type.args[0] : subst(shape.type.info.base, shape.type.info.params, shape.type.args)
-		if !lab_con_adapter(&c, g, call) || len(c.fn.params) != 1 || c.fn.params[0] != "obj" do return nil
+		if !lab_con_adapter(&c, g, call) || len(c.fn.params) != 1 || c.fn.params[0] != .Obj do return nil
 		if ct.heap {
 			lab_con_words(&c, "lab_retain", {0})
-			lab_mem_op(&c.b, "return", a = 0)
+			lab_mem_op(&c.b, .Return, a = 0)
 			break
 		}
 		at, held := 16, ct
@@ -489,38 +489,38 @@ lab_con_shape :: proc(g: ^Gen, call: ^Lab_Call, shape: Lab_Shape, at: string) ->
 	case .Compare:
 		name := lab_order_name(shape.type)
 		if name == "" || len(call.params) != 2 || !lab_con_adapter(&c, g, call) do return nil
-		lab_mem_op(&c.b, "return", a = lab_mem_op(&c.b, "extend", "i64", lab_con_words(&c, name, {0, 1}, "i64"), value = 1, width = 4))
+		lab_mem_op(&c.b, .Return, a = lab_mem_op(&c.b, .Extend, .I64, lab_con_words(&c, name, {0, 1}, .I64), value = 1, width = 4))
 	case .Detach, .Replace:
 		at, held, ok := lab_con_part(g, shape.type, shape.index)
-		if !ok || !held.heap || ct.id == 0 || !lab_con_adapter(&c, g, call) || c.fn.params[0] != "obj" do return nil
-		count := lab_mem_op(&c.b, "and", "i64", lab_mem_op(&c.b, "read", "i64", 0, width = 8), lab_mem_const(&c.b, 1 << 48 - 1))
+		if !ok || !held.heap || ct.id == 0 || !lab_con_adapter(&c, g, call) || c.fn.params[0] != .Obj do return nil
+		count := lab_mem_op(&c.b, .And, .I64, lab_mem_op(&c.b, .Read, .I64, 0, width = 8), lab_mem_const(&c.b, 1 << 48 - 1))
 		alone := lab_con_is(&c, count, 1) // sl_is_unique: one owner, and no flags
 		if shape.op == .Detach {
-			v := lab_mem_op(&c.b, "read", "i64", 0, value = i64(at), width = 8)
-			shared := lab_mem_op(&c.b, "unless", "", alone)
-			lab_mem_op(&c.b, "write", "", 0, lab_mem_const(&c.b, 0), i64(at), 8)
-			lab_mem_op(&c.b, "return", a = v)
+			v := lab_mem_op(&c.b, .Read, .I64, 0, value = i64(at), width = 8)
+			shared := lab_mem_op(&c.b, .Unless, .Void, alone)
+			lab_mem_op(&c.b, .Write, .Void, 0, lab_mem_const(&c.b, 0), i64(at), 8)
+			lab_mem_op(&c.b, .Return, a = v)
 			lab_mem_land(&c.b, shared)
 			lab_con_words(&c, "lab_retain", {v})
-			lab_mem_op(&c.b, "return", a = v)
+			lab_mem_op(&c.b, .Return, a = v)
 			break
 		}
-		if len(c.fn.params) != 2 || c.fn.params[1] != "obj" do return nil
-		shared := lab_mem_op(&c.b, "unless", "", alone)
-		lab_con_words(&c, "lab_release", {lab_mem_op(&c.b, "read", "i64", 0, value = i64(at), width = 8)})
-		lab_mem_op(&c.b, "write", "", 0, 1, i64(at), 8)
-		lab_mem_op(&c.b, "return", a = 0)
+		if len(c.fn.params) != 2 || c.fn.params[1] != .Obj do return nil
+		shared := lab_mem_op(&c.b, .Unless, .Void, alone)
+		lab_con_words(&c, "lab_release", {lab_mem_op(&c.b, .Read, .I64, 0, value = i64(at), width = 8)})
+		lab_mem_op(&c.b, .Write, .Void, 0, 1, i64(at), 8)
+		lab_mem_op(&c.b, .Return, a = 0)
 		lab_mem_land(&c.b, shared)
-		r := lab_con_words(&c, aprintf("clone_%d", ct.id), {0}, "obj")
+		r := lab_con_words(&c, aprintf("clone_%d", ct.id), {0}, .Obj)
 		lab_con_words(&c, "lab_release", {0})
-		lab_con_words(&c, "lab_release", {lab_mem_op(&c.b, "read", "i64", r, value = i64(at), width = 8)})
-		lab_mem_op(&c.b, "write", "", r, 1, i64(at), 8)
-		lab_mem_op(&c.b, "return", a = r)
+		lab_con_words(&c, "lab_release", {lab_mem_op(&c.b, .Read, .I64, r, value = i64(at), width = 8)})
+		lab_mem_op(&c.b, .Write, .Void, r, 1, i64(at), 8)
+		lab_mem_op(&c.b, .Return, a = r)
 	case .InterfaceStatic:
 		name := g.lab_iface_globals[call.instance]
 		if len(call.params) != 0 || !strings.has_prefix(name, "let_") || !lab_verify_name(name, "") || ct.held == "" || !lab_con_adapter(&c, g, call) do return nil
 		append(&c.texts, name)
-		v := lab_con_load(&c, lab_mem_op(&c.b, "symbol", "obj", len(c.texts) - 1), 0, ct)
+		v := lab_con_load(&c, lab_mem_op(&c.b, .Symbol, .Obj, len(c.texts) - 1), 0, ct)
 		if !c.ok do return nil
 		lab_con_count(&c, v, true)
 		lab_con_give_ir(&c, v, .Held)
@@ -528,15 +528,15 @@ lab_con_shape :: proc(g: ^Gen, call: ^Lab_Call, shape: Lab_Shape, at: string) ->
 		box := lab_result_box(shape.type)
 		u, known := g.lab_mem_unions[box]
 		layout, ok := lab_mem_layout(g, box)
-		if !known || !ok || len(u.arms) != 2 || len(u.arms[0]) != 1 || u.arms[0][0].ct.heap || call.result != "optional" || !lab_con_adapter(&c, g, call) || c.fn.params[0] != "obj" do return nil
+		if !known || !ok || len(u.arms) != 2 || len(u.arms[0]) != 1 || u.arms[0][0].ct.heap || call.result != .Optional || !lab_con_adapter(&c, g, call) || c.fn.params[0] != .Obj do return nil
 		item := u.arms[0][0].ct
 		if _, plain := lab_con_mask(item); !plain || item.name == "double" || item.name == "float" do return nil
-		some := lab_mem_op(&c.b, "when", "", lab_con_is(&c, lab_mem_op(&c.b, "read", "i64", 0, value = 16, width = u.tag), 0))
+		some := lab_mem_op(&c.b, .When, .Void, lab_con_is(&c, lab_mem_op(&c.b, .Read, .I64, 0, value = 16, width = u.tag), 0))
 		lab_con_zero(&c)
 		lab_mem_land(&c.b, some)
 		v := lab_con_load(&c, 0, 16 + layout.payload, item)
 		if !c.ok do return nil
-		lab_mem_op(&c.b, "pair", "", lab_mem_const(&c.b, 0), lab_con_narrow(&c, item, v.words[0]))
+		lab_mem_op(&c.b, .Pair, .Void, lab_mem_const(&c.b, 0), lab_con_narrow(&c, item, v.words[0]))
 	case .Tag, .FieldTag:
 		at: int
 		width := 4
@@ -550,15 +550,15 @@ lab_con_shape :: proc(g: ^Gen, call: ^Lab_Call, shape: Lab_Shape, at: string) ->
 			at, width = field_at, g.lab_mem_unions[held].tag
 			if width == 0 do return nil
 		}
-		if !lab_con_adapter(&c, g, call) || c.fn.params[0] != "obj" do return nil
-		lab_mem_op(&c.b, "return", a = lab_mem_op(&c.b, "read", "i64", 0, value = i64(at), width = width))
+		if !lab_con_adapter(&c, g, call) || c.fn.params[0] != .Obj do return nil
+		lab_mem_op(&c.b, .Return, a = lab_mem_op(&c.b, .Read, .I64, 0, value = i64(at), width = width))
 	case .Exchange, .OptionStoreRef, .OptionStoreInterface, .OptionStoreHeld, .OptionStorePair, .AtomStore, .PoolTokens:
 		base := canon(shape.type)
 		if base.kind != .Named || base.info.kind != .Record || shape.index >= len(base.info.fields) do return nil
 		t := subst(base.info.fields[shape.index].type, base.info.params, base.args)
 		at, held, ok := lab_con_part(g, base, shape.index)
 		rep, as := lab_con_kept_rep(g, t, shape.op == .OptionStoreInterface)
-		if !ok || as != held || !lab_con_adapter(&c, g, call) || len(c.fn.params) < 2 || c.fn.params[0] != "obj" do return nil
+		if !ok || as != held || !lab_con_adapter(&c, g, call) || len(c.fn.params) < 2 || c.fn.params[0] != .Obj do return nil
 		if shape.op == .OptionStorePair && rep != .Pair || shape.op == .Exchange && (rep == .Pair || rep == .Held) do return nil
 		old: Lab_Con_Value
 		if rep != .Pair do old = lab_con_load(&c, 0, at, held)
@@ -574,7 +574,7 @@ lab_con_shape :: proc(g: ^Gen, call: ^Lab_Call, shape: Lab_Shape, at: string) ->
 			lab_con_put(&c, 0, at, t, 1, 2)
 		} else do lab_con_put(&c, 0, at, t, 1)
 		if shape.op == .Exchange {
-			if (call.result == "obj" || call.result == "str") != (rep == .Nullable || held.heap) do return nil
+			if (call.result == .Obj || call.result == .Str) != (rep == .Nullable || held.heap) do return nil
 			if _, plain := lab_con_mask(held); rep == .Word && !plain do return nil
 			lab_con_give_ir(&c, old, rep)
 		} else {
@@ -638,11 +638,11 @@ lab_con_record :: proc(g: ^Gen, call: ^Lab_Call, shape: Lab_Shape) -> ^Lab_Funct
 			if types_equal(ft, t_string) {
 				empty := g.literals[""]
 				if !strings.has_prefix(empty, "(&lit_") do return nil
-				lab_mem_op(&c.b, "write", "", made, lab_entry_symbol(&c.b, empty[2:len(empty)-1]), i64(offsets[at]), 8)
+				lab_mem_op(&c.b, .Write, .Void, made, lab_entry_symbol(&c.b, empty[2:len(empty)-1]), i64(offsets[at]), 8)
 			} else {
 				tag := g.lab_mem_unions[held].tag
 				if held.heap || tag == 0 do return nil
-				lab_mem_op(&c.b, "write", "", made, lab_mem_const(&c.b, 1), i64(offsets[at]), tag)
+				lab_mem_op(&c.b, .Write, .Void, made, lab_mem_const(&c.b, 1), i64(offsets[at]), tag)
 			}
 			continue
 		}
@@ -657,7 +657,7 @@ lab_con_record :: proc(g: ^Gen, call: ^Lab_Call, shape: Lab_Shape) -> ^Lab_Funct
 		if !c.ok do return nil
 		i += 1
 	}
-	lab_mem_op(&c.b, "return", a = made)
+	lab_mem_op(&c.b, .Return, a = made)
 	return lab_con_end(&c)
 }
 
@@ -668,20 +668,20 @@ lab_con_result_body :: proc(g: ^Gen, call: ^Lab_Call, part: Lab_Result) -> ^Lab_
 	layout, ok := lab_mem_layout(g, ct)
 	c: Lab_Con
 	if !known && part.op != .Convert || !ok || !lab_con_adapter(&c, g, call) do return nil
-	tag :: proc(c: ^Lab_Con, width, at: int) -> int {return lab_mem_op(&c.b, "read", "i64", 0, value = i64(at), width = width)}
+	tag :: proc(c: ^Lab_Con, width, at: int) -> int {return lab_mem_op(&c.b, .Read, .I64, 0, value = i64(at), width = width)}
 	boxed :: proc(c: ^Lab_Con, v: Lab_Con_Value) -> ^Lab_Function {
-		if !c.ok || v.ct.held == "" || v.ct.rc && v.ct.held_drop == "" || c.fn.result != "i64" do return nil
+		if !c.ok || v.ct.held == "" || v.ct.rc && v.ct.held_drop == "" || c.fn.result != .I64 do return nil
 		box := make([dynamic]int, context.temp_allocator)
 		lab_con_to_ir(c, v, .Held, &box)
-		lab_mem_op(&c.b, "return", a = box[0])
+		lab_mem_op(&c.b, .Return, a = box[0])
 		return lab_con_end(c)
 	}
-	lent := len(c.fn.params) > 0 && c.fn.params[0] == "obj"
+	lent := len(c.fn.params) > 0 && c.fn.params[0] == .Obj
 	#partial switch part.op {
 	case .Set_Tag, .Is_Ok, .Is_Err:
 		if !lent do return nil
 		now := tag(&c, u.tag, 16)
-		if part.op == .Set_Tag do lab_mem_op(&c.b, "return", a = now)
+		if part.op == .Set_Tag do lab_mem_op(&c.b, .Return, a = now)
 		else do lab_con_yes(&c, lab_con_is(&c, now, part.op == .Is_Ok ? 0 : 1))
 		return lab_con_end(&c)
 	case .Is_Member, .Set_Value, .Value, .Error:
@@ -693,7 +693,7 @@ lab_con_result_body :: proc(g: ^Gen, call: ^Lab_Call, part: Lab_Result) -> ^Lab_
 		if part.op == .Is_Member {
 			inner, is_set := g.lab_mem_unions[held]
 			if !is_set do return nil
-			is_error := lab_mem_op(&c.b, "when", "", lab_con_is(&c, tag(&c, u.tag, 16), 1))
+			is_error := lab_mem_op(&c.b, .When, .Void, lab_con_is(&c, tag(&c, u.tag, 16), 1))
 			lab_con_zero(&c)
 			lab_mem_land(&c.b, is_error)
 			lab_con_yes(&c, lab_con_is(&c, tag(&c, inner.tag, at), part.member))
@@ -716,7 +716,7 @@ lab_con_result_body :: proc(g: ^Gen, call: ^Lab_Call, part: Lab_Result) -> ^Lab_
 		set, start := part.type, 16
 		if lab_set_option(set) {
 			// None has no initialized set tag. Only read it on Some.
-			some := lab_mem_op(&c.b, "when", "", lab_con_is(&c, tag(&c, u.tag, start), 0))
+			some := lab_mem_op(&c.b, .When, .Void, lab_con_is(&c, tag(&c, u.tag, start), 0))
 			lab_con_zero(&c)
 			lab_mem_land(&c.b, some)
 			set, start = set.args[0], start + layout.payload
@@ -735,8 +735,8 @@ lab_con_result_body :: proc(g: ^Gen, call: ^Lab_Call, part: Lab_Result) -> ^Lab_
 			if !ok do return nil
 			item := subst(m.info.fields[index].type, m.info.params, m.args)
 			if _, as := lab_con_kept_rep(g, item, true); as != held do return nil
-			other := lab_mem_op(&c.b, "unless", "", lab_con_is(&c, now, i))
-			lab_con_take(&c, lab_mem_op(&c.b, "read", "obj", 0, value = i64(start + layout.payload), width = 8), at, item, call.result)
+			other := lab_mem_op(&c.b, .Unless, .Void, lab_con_is(&c, now, i))
+			lab_con_take(&c, lab_mem_op(&c.b, .Read, .Obj, 0, value = i64(start + layout.payload), width = 8), at, item, call.result)
 			lab_mem_land(&c.b, other)
 		}
 		lab_con_zero(&c)
@@ -745,7 +745,7 @@ lab_con_result_body :: proc(g: ^Gen, call: ^Lab_Call, part: Lab_Result) -> ^Lab_
 		arm := part.op == .Err || part.op == .Err_Unit || part.op == .None ? 1 : 0
 		v := lab_con_zeros(&c, ct)
 		if !c.ok || arm >= len(u.arms) do return nil
-		lab_mem_op(&c.b, "write", "", v.room, lab_mem_const(&c.b, arm), 0, u.tag)
+		lab_mem_op(&c.b, .Write, .Void, v.room, lab_mem_const(&c.b, arm), 0, u.tag)
 		if part.op != .None && (len(call.params) != 0 || part.member >= 0) {
 			if len(u.arms[arm]) != 1 do return nil
 			at, held := layout.payload, u.arms[arm][0].ct
@@ -753,7 +753,7 @@ lab_con_result_body :: proc(g: ^Gen, call: ^Lab_Call, part: Lab_Result) -> ^Lab_
 				inner, is_set := g.lab_mem_unions[held]
 				inside, fits := lab_mem_layout(g, held)
 				if !is_set || !fits || part.member >= len(inner.arms) do return nil
-				lab_mem_op(&c.b, "write", "", v.room, lab_mem_const(&c.b, part.member), i64(at), inner.tag)
+				lab_mem_op(&c.b, .Write, .Void, v.room, lab_mem_const(&c.b, part.member), i64(at), inner.tag)
 				at += inside.payload
 				if len(inner.arms[part.member]) == 1 do held = inner.arms[part.member][0].ct
 				else if len(call.params) != 0 do return nil
@@ -794,15 +794,15 @@ lab_con_result_body :: proc(g: ^Gen, call: ^Lab_Call, part: Lab_Result) -> ^Lab_
 		if rep != .Word && !(g.ir_only != nil && rep == .Held && lab_decimal_type(item)) || as != u.arms[0][0].ct do return nil
 		v := lab_con_zeros(&c, ct)
 		if !c.ok do return nil
-		bad := lab_mem_op(&c.b, "when", "", lab_con_is(&c, lab_mem_op(&c.b, "and", "i64", 1, lab_mem_const(&c.b, 0xff)), 0))
+		bad := lab_mem_op(&c.b, .When, .Void, lab_con_is(&c, lab_mem_op(&c.b, .And, .I64, 1, lab_mem_const(&c.b, 0xff)), 0))
 		lab_con_put(&c, v.room, layout.payload, item, 0)
 		// Held payloads are copied from the incoming box, not moved.
 		if rep == .Held do lab_con_words(&c, "lab_release", {0})
-		done := lab_mem_op(&c.b, "jump")
+		done := lab_mem_op(&c.b, .Jump)
 		lab_mem_land(&c.b, bad)
 		if lent do lab_con_words(&c, "lab_release", {0})
-		lab_mem_op(&c.b, "write", "", v.room, lab_mem_const(&c.b, 1), 0, u.tag)
-		lab_mem_op(&c.b, "write", "", v.room, lab_entry_symbol(&c.b, refusal), i64(layout.payload), 8)
+		lab_mem_op(&c.b, .Write, .Void, v.room, lab_mem_const(&c.b, 1), 0, u.tag)
+		lab_mem_op(&c.b, .Write, .Void, v.room, lab_entry_symbol(&c.b, refusal), i64(layout.payload), 8)
 		lab_mem_land(&c.b, done)
 		return boxed(&c, v)
 	case .Set_Widen:
@@ -838,7 +838,7 @@ lab_con_result_body :: proc(g: ^Gen, call: ^Lab_Call, part: Lab_Result) -> ^Lab_
 		if !as_it_is do err, called = lab_con_call(&c, part.convert, {x}, u.arms[1][0].ct)
 		if !called do return nil
 		v := lab_con_zeros(&c, ct)
-		lab_mem_op(&c.b, "write", "", v.room, lab_mem_const(&c.b, 1), 0, u.tag)
+		lab_mem_op(&c.b, .Write, .Void, v.room, lab_mem_const(&c.b, 1), 0, u.tag)
 		lab_con_store(&c, v.room, layout.payload, err)
 		return boxed(&c, v)
 	case .Convert:
@@ -879,7 +879,7 @@ lab_con_propagated :: proc(g: ^Gen, name: string, err, ct: ^C_Type, convert: str
 	} else if u.arms[1][0].ct != err do return nil
 	v := lab_con_zeros(&c, ct)
 	if !c.ok do return nil
-	lab_mem_op(&c.b, "write", "", v.room, lab_mem_const(&c.b, 1), 0, u.tag)
+	lab_mem_op(&c.b, .Write, .Void, v.room, lab_mem_const(&c.b, 1), 0, u.tag)
 	lab_con_store(&c, v.room, layout.payload, x)
 	lab_con_give_ir(&c, v, .Held)
 	return lab_con_end(&c)
@@ -893,7 +893,7 @@ lab_con_list :: proc(g: ^Gen, call: ^Lab_Call, list: Lab_List, placed := false) 
 	case .PushNone: return lab_con_push_none(g, call, list.key, list.item)
 	case .PushHeld:
 		ct := lab_box_ctype(list.item)
-		if !lab_con_adapter(&c, g, call) || len(c.fn.params) != 2 || c.fn.params[1] != "obj" || !lab_verify_name(list.key, "") do return nil
+		if !lab_con_adapter(&c, g, call) || len(c.fn.params) != 2 || c.fn.params[1] != .Obj || !lab_verify_name(list.key, "") do return nil
 		v := lab_con_load(&c, 1, 16, ct)
 		if !c.ok do return nil
 		lab_con_count(&c, v, true)
@@ -906,18 +906,18 @@ lab_con_list :: proc(g: ^Gen, call: ^Lab_Call, list: Lab_List, placed := false) 
 		start := room ? 24 : 16
 		if list.op == .SetChanges || list.op == .SetUsed && list.at != "" {
 			if shape := g.lab_mem_shapes[tprintf("sl_%s", list.key)]; !shape.counts || shape.header != start do return nil
-			changes := lab_mem_op(&c.b, "read", "i64", 0, value = i64(start + 56), width = 8)
+			changes := lab_mem_op(&c.b, .Read, .I64, 0, value = i64(start + 56), width = 8)
 			if list.op == .SetChanges {
-				lab_mem_op(&c.b, "return", a = changes)
+				lab_mem_op(&c.b, .Return, a = changes)
 				return lab_con_end(&c)
 			}
-			same := lab_mem_op(&c.b, "when", "", lab_mem_op(&c.b, "eq", "bool", changes, 1))
+			same := lab_mem_op(&c.b, .When, .Void, lab_mem_op(&c.b, .Eq, .Bool, changes, 1))
 			lab_con_panic(&c, list.at, MUTSET_CHANGED)
 			lab_con_zero(&c)
 			lab_mem_land(&c.b, same)
 		}
 		if list.op == .SetUsed {
-			lab_mem_op(&c.b, "return", a = lab_mem_op(&c.b, "read", "i64", 0, value = i64(start + 8), width = 8))
+			lab_mem_op(&c.b, .Return, a = lab_mem_op(&c.b, .Read, .I64, 0, value = i64(start + 8), width = 8))
 			return lab_con_end(&c)
 		}
 		rep, key := lab_con_kept_rep(g, list.item)
@@ -925,8 +925,8 @@ lab_con_list :: proc(g: ^Gen, call: ^Lab_Call, list: Lab_List, placed := false) 
 		k, fits := lab_mem_layout(g, key)
 		if rep == .Unknown || !fits || k.size == 0 || k.align > 8 do return nil
 		hash_at := lab_mem_round(k.size + unit.size, 8)
-		entry := lab_mem_op(&c.b, "offset", "obj", lab_mem_op(&c.b, "read", "obj", 0, value = i64(start + 24), width = 8), 1, i64(hash_at + 8))
-		if list.op == .SetLive do lab_con_yes(&c, lab_mem_op(&c.b, "ult", "bool", lab_mem_op(&c.b, "read", "i64", entry, value = i64(hash_at), width = 8), lab_mem_const(&c.b, min(i64)))) // SL_ENTRY_DEAD is the top bit
+		entry := lab_mem_op(&c.b, .Offset, .Obj, lab_mem_op(&c.b, .Read, .Obj, 0, value = i64(start + 24), width = 8), 1, i64(hash_at + 8))
+		if list.op == .SetLive do lab_con_yes(&c, lab_mem_op(&c.b, .Ult, .Bool, lab_mem_op(&c.b, .Read, .I64, entry, value = i64(hash_at), width = 8), lab_mem_const(&c.b, min(i64)))) // SL_ENTRY_DEAD is the top bit
 		else do lab_con_take(&c, entry, 0, list.item, call.result)
 		return lab_con_end(&c)
 	}
@@ -935,20 +935,20 @@ lab_con_list :: proc(g: ^Gen, call: ^Lab_Call, list: Lab_List, placed := false) 
 	at := layout.room ? 24 : 16
 	#partial switch list.op {
 	case .Length:
-		lab_mem_op(&c.b, "return", a = lab_mem_op(&c.b, "read", "i64", 0, value = i64(at), width = 8))
+		lab_mem_op(&c.b, .Return, a = lab_mem_op(&c.b, .Read, .I64, 0, value = i64(at), width = 8))
 	case .Reserve:
 		made := lab_con_new_list(&c, layout.owner, 0)
-		lab_mem_op(&c.b, "return", a = made)
+		lab_mem_op(&c.b, .Return, a = made)
 	case .Index, .Exchange:
 		exchange := list.op == .Exchange
 		rep, as := lab_con_kept_rep(g, list.item, !exchange && g.ir_only != nil && lab_interface_option(list.item))
 		if as != layout.item || exchange && rep != .Word && rep != .Nullable || len(c.fn.params) < (exchange ? 3 : 2) do return nil
-		length := lab_mem_op(&c.b, "read", "i64", 0, value = i64(at), width = 8)
+		length := lab_mem_op(&c.b, .Read, .I64, 0, value = i64(at), width = 8)
 		outside := lab_con_outside(&c, 1, length)
 		place := lab_con_item(&c, 0, i64(at), 1, as)
 		if !c.ok do return nil
 		if exchange {
-			if _, plain := lab_con_mask(as); rep == .Word && !plain || (call.result == "obj" || call.result == "str") != (rep == .Nullable || as.heap) do return nil
+			if _, plain := lab_con_mask(as); rep == .Word && !plain || (call.result == .Obj || call.result == .Str) != (rep == .Nullable || as.heap) do return nil
 			old := lab_con_load(&c, place, 0, as)
 			lab_con_put(&c, place, 0, list.item, 2)
 			if !c.ok do return nil
@@ -957,7 +957,7 @@ lab_con_list :: proc(g: ^Gen, call: ^Lab_Call, list: Lab_List, placed := false) 
 		for branch in outside do lab_mem_land(&c.b, branch)
 		where_at := placed ? lab_con_place(&c, len(c.fn.params) - 1) : list.at != "" ? lab_con_location(&c, list.at) : lab_con_where(&c)
 		lab_con_words(&c, "sl_index_unfit", {where_at, 1, length})
-		if exchange do lab_mem_op(&c.b, "return", a = 2)
+		if exchange do lab_mem_op(&c.b, .Return, a = 2)
 		else do lab_con_zero(&c)
 	case .Make, .Append:
 		// An optional interface comes as its nullable box, which put takes.
@@ -979,7 +979,7 @@ lab_con_list :: proc(g: ^Gen, call: ^Lab_Call, list: Lab_List, placed := false) 
 			if !c.ok do return nil
 			lab_con_push(&c, made, layout.owner, v)
 		}
-		lab_mem_op(&c.b, "return", a = made)
+		lab_mem_op(&c.b, .Return, a = made)
 	case: return nil
 	}
 	return lab_con_end(&c)

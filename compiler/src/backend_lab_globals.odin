@@ -9,7 +9,7 @@ lab_ir_static :: proc(l: ^Lab_Lowering, e, value: ^Expr, t: ^Type) -> (int, bool
 	if !ok || name == "" || data.kind != .Name || data.add != 0 do return 0, false
 	l.gen.ir_only.const_objects[name] = true
 	call := Lab_Call{instance = aprintf("fn_static_%s_%d", l.gen.fc.name, len(l.fn.calls)),
-	                 result = "obj", records = slice.clone([]string{lab_record_key(t)})}
+	                 result = .Obj, records = slice.clone([]string{lab_record_key(t)})}
 	l.globals[call.instance] = name
 	return lab_text_call(l, e, call), true
 }
@@ -17,15 +17,15 @@ lab_ir_static :: proc(l: ^Lab_Lowering, e, value: ^Expr, t: ^Type) -> (int, bool
 // Read the same static the ordinary walk reached. That walk also records
 // the startup dependency graph: don't repeat a constructor, or turn a
 // reference to another package's let into a new initialization.
-lab_global_literal :: proc(l: ^Lab_Lowering, e: ^Expr, b: ^Binding, kind: string) -> (result: int, success: bool) {
+lab_global_literal :: proc(l: ^Lab_Lowering, e: ^Expr, b: ^Binding, kind: Lab_Kind) -> (result: int, success: bool) {
 	// A C constant is the synthetic extern read of C's name at each use.
 	if b.at_start != nil && b.at_start.extern_const != nil {
 		if l.early || !types_equal(b.type, lab_body_type(l, e)) || lab_kind(b.type) != kind do return 0, false
 		return lab_expr(l, b.at_start.value)
 	}
-	if !l.early && (b.at_start != nil || kind == "obj" || lab_string_wrapper(b.type)) {
+	if !l.early && (b.at_start != nil || kind == .Obj || lab_string_wrapper(b.type)) {
 		if !types_equal(b.type, lab_body_type(l, e)) || lab_kind(b.type) != kind &&
-		   !(l.gen.ir_only != nil && kind == "obj" && (is_decimal(b.type) || lab_interface(b.type) || lab_nullable(b.type))) {return 0, false}
+		   !(l.gen.ir_only != nil && kind == .Obj && (is_decimal(b.type) || lab_interface(b.type) || lab_nullable(b.type))) {return 0, false}
 		if b.at_start != nil && b.at_start.extern_const != nil {
 			if b.at_start.value == nil do return 0, false
 			return lab_expr(l, b.at_start.value)
@@ -34,7 +34,7 @@ lab_global_literal :: proc(l: ^Lab_Lowering, e: ^Expr, b: ^Binding, kind: string
 		if l.gen.ir_only != nil && b.at_start == nil {
 			// The literal instruction reads the SlString, not the address
 			// of the pointer slot used for static-data relocations.
-			if kind == "str" && lab_string_wrapper(b.type) && b.const_value != nil && b.const_value != e {
+			if kind == .Str && lab_string_wrapper(b.type) && b.const_value != nil && b.const_value != e {
 				return lab_expr(l, b.const_value)
 			}
 			object, value, ok := lab_ir_const_binding(l.gen, b, 0)
@@ -50,7 +50,7 @@ lab_global_literal :: proc(l: ^Lab_Lowering, e: ^Expr, b: ^Binding, kind: string
 		} else if b.at_start != nil {
 			name = l.gen.lets[b]
 			if l.gen.ir_only != nil {
-				if b.pkg == nil || kind != "str" && kind != "i64" && kind != "bool" && kind != "obj" do return 0, false
+				if b.pkg == nil || kind != .Str && kind != .I64 && kind != .Bool && kind != .Obj do return 0, false
 				name = lab_ir_global(b)
 			}
 		}
@@ -63,7 +63,7 @@ lab_global_literal :: proc(l: ^Lab_Lowering, e: ^Expr, b: ^Binding, kind: string
 		}
 		if name == "" do return 0, false
 		call := Lab_Call{instance = aprintf("fn_static_%s_%d", l.gen.fc.name, len(l.fn.calls)), result = kind}
-		if kind == "obj" {
+		if kind == .Obj {
 			call.records = make([]string, 1)
 			call.records[0] = lab_record_key(b.type)
 		}
@@ -72,7 +72,7 @@ lab_global_literal :: proc(l: ^Lab_Lowering, e: ^Expr, b: ^Binding, kind: string
 	}
 	value := b.const_value
 	if b.at_start != nil || value == nil || lab_kind(b.type) != kind || lab_kind(value.type) != kind do return 0, false
-	if kind == "i64" {
+	if kind == .I64 {
 		if _, binary := value.v.(Binary); binary do return lab_expr(l, value)
 	}
 	#partial switch v in value.v {
@@ -84,7 +84,7 @@ lab_global_literal :: proc(l: ^Lab_Lowering, e: ^Expr, b: ^Binding, kind: string
 	case Binary, Ident, Field_Expr:
 		// Scalar constants can be computed from other constants. Lower the
 		// original expression so checked arithmetic and its location match.
-		if kind == "i64" || kind == "bool" do return lab_expr(l, value)
+		if kind == .I64 || kind == .Bool do return lab_expr(l, value)
 	case String_Lit:
 		// Use the ordinary deferred discovery / late lookup for the string.
 		if len(v.parts) == 0 do return lab_expr(l, value)
@@ -96,6 +96,7 @@ lab_global_literal :: proc(l: ^Lab_Lowering, e: ^Expr, b: ^Binding, kind: string
 @(private = "file")
 lab_ir_const_add :: proc(g: ^Gen, def: Lab_Const_Def, what := "data") -> (string, bool) {
 	def := def
+	if !lab_ir_may_write() do return "", false
 	def.name = aprintf("lab_const_%s_%d", what, len(g.ir_only.const_data))
 	datum, fits := lab_const_layout(g, def)
 	if !fits do return "", false
@@ -212,7 +213,7 @@ lab_ir_const_unit :: proc(g: ^Gen, t: ^Type, index: int) -> string {
 	ct := lab_ir_layout(g, t)
 	name := aprintf("unit_%d_%d", ct.id, index)
 	for unit in g.lab_units do if unit.name == name do return name
-	append(&g.lab_units, Lab_Unit{name = name, tag = index})
+	if lab_ir_may_write() do append(&g.lab_units, Lab_Unit{name = name, tag = index})
 	return name
 }
 
@@ -230,7 +231,7 @@ lab_ir_const_binding :: proc(g: ^Gen, b: ^Binding, depth: int) -> (name: string,
 	if !made do return
 	// Cache shared heap objects by their symbol. A string literal's symbol
 	// has an offset to the SlString object, so it isn't a cacheable object.
-	if made_name != "" && made_value.kind == .Name && made_value.add == 0 do g.ir_only.const_bindings[b] = made_name
+	if made_name != "" && made_value.kind == .Name && made_value.add == 0 && lab_ir_may_write() do g.ir_only.const_bindings[b] = made_name
 	name, v, ok = made_name, made_value, true
 	return
 }

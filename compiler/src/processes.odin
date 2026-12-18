@@ -178,7 +178,8 @@ become :: proc "c" (arg: rawptr) -> c.int {
 // waits until it has exec'd or exited, as vfork's does. The caller has every signal blocked.
 @(private = "file")
 start_process :: proc(s: ^Starting) -> posix.pid_t {
-	when ODIN_OS == .Linux {
+	// The thread sanitizer can't follow a child that shares its memory, so a compiler built with it forks.
+	when ODIN_OS == .Linux && .Thread not_in ODIN_SANITIZER_FLAGS {
 		stack: [64 * 1024]u8 = ---
 		top := rawptr(uintptr(&stack[len(stack) - 1]) &~ 15)
 		return posix.pid_t(clone(become, top, CLONE_VM | CLONE_VFORK | c.int(posix.Signal.SIGCHLD), s))

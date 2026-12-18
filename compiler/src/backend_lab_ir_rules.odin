@@ -15,10 +15,10 @@ lab_ir_metadata :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result: i
 	switch name {
 	case "$mark":
 		lab_ir_mark(res)
-		return lab_add(l, {op = "const", kind = "i64"}), true
+		return lab_add(l, {op = .Const, kind = .I64}), true
 	case "$marked", "$isType", "$isVoid":
 		yes := lab_ir_condition(e) or_return
-		return lab_add(l, {op = "const", kind = "bool", value = yes ? 1 : 0}), true
+		return lab_add(l, {op = .Const, kind = .Bool, value = yes ? 1 : 0}), true
 	case "ruleOf", "literalsOf":
 		f := declaration_fact(lab_canon(t), name)
 		ready_body(f)

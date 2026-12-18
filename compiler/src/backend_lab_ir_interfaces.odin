@@ -28,7 +28,7 @@ Lab_IR_Table :: struct {
 lab_ir_interface :: proc(g: ^Gen, ct: ^C_Type) -> ^Lab_IR_Interface {
 	if it := g.ir_only.interfaces[ct]; it != nil do return it
 	it := new(Lab_IR_Interface)
-	g.ir_only.interfaces[ct] = it
+	if lab_ir_may_write() do g.ir_only.interfaces[ct] = it
 	return it
 }
 
@@ -47,6 +47,7 @@ lab_ir_lookup :: proc(g: ^Gen, from, target: ^Type) -> string {
 	src, dst := lab_ir_layout(g, from), lab_ir_layout(g, target)
 	it := lab_ir_interface(g, src)
 	for ask in it.lookups do if types_equal(ask.target, target) do return ask.name
+	if !lab_ir_may_write() do return ""
 	ask := new(Lab_IR_Lookup)
 	ask.target, ask.name = target, aprintf("lab_lookup_%d_%d", src.id, dst.id)
 	append(&it.lookups, ask)
@@ -133,6 +134,7 @@ lab_ir_fill_slot :: proc(g: ^Gen, table: Lab_IR_Table, slot: Lab_IR_Slot) -> boo
 	if inst == nil || len(inst.params) < 1+len(site.params) || !types_equal(inst.params[0], from) do return false
 	for t, i in site.params do if !types_equal(t, inst.params[i+1]) do return false
 	entry := aprintf("lab_method_%s", inst.name)
+	if !lab_ir_may_write() do return false
 	g.ir_only.methods[entry] = inst
 	self := lab_ir_layout(g, from)
 	if !self.heap || !types_equal(inst.ret, site.ret) || len(inst.params) > 1+len(site.params) {

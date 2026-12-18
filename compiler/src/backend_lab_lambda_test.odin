@@ -234,20 +234,20 @@ fn main() {
 	for fn in module.functions {
 		if !strings.has_prefix(fn.name, "lab_fn_lambda_") do continue
 		if strings.contains(fn.name, "_f_direct_") {
-			testing.expect(t, len(fn.params) == 3 && fn.params[0] == "obj" && !fn.takes[0] &&
-			               fn.params[1] == "bool" && fn.params[2] == "str" && fn.takes[2])
+			testing.expect(t, len(fn.params) == 3 && fn.params[0] == .Obj && !fn.takes[0] &&
+			               fn.params[1] == .Bool && fn.params[2] == .Str && fn.takes[2])
 			testing.expect(t, strings.contains(text, tprintf("extern SlString * %s(SlClosure *self", fn.name)))
 		} else if strings.contains(fn.name, "_f_paint_") {
-			testing.expect(t, len(fn.params) == 4 && fn.params[0] == "i64" && fn.params[1] == "i64" &&
-			               fn.params[2] == "str" && !fn.takes[2] && fn.params[3] == "str" && fn.takes[3])
+			testing.expect(t, len(fn.params) == 4 && fn.params[0] == .I64 && fn.params[1] == .I64 &&
+			               fn.params[2] == .Str && !fn.takes[2] && fn.params[3] == .Str && fn.takes[3])
 			testing.expect(t, strings.contains(text, "memcpy(&bits0, &env->sl_c0, sizeof bits0);"))
 			testing.expect(t, strings.contains(text, tprintf("return %s(bits0, env->sl_c1, env->sl_c2, sl_a0);", fn.name)))
 		} else if strings.contains(fn.name, "_f_leaf_") || strings.contains(fn.name, "_f_scaleBy_") {
-			testing.expect(t, len(fn.params) == 2 && fn.params[0] == "i64" && fn.params[1] == "i64")
+			testing.expect(t, len(fn.params) == 2 && fn.params[0] == .I64 && fn.params[1] == .I64)
 		} else if !strings.contains(fn.name, "_f_main_") {
 			testing.expect(t, strings.contains(fn.name, "_f_capture_"))
-			testing.expect(t, len(fn.params) == 2 && fn.params[0] == "str" && !fn.takes[0] &&
-			               fn.params[1] == "str" && fn.takes[1])
+			testing.expect(t, len(fn.params) == 2 && fn.params[0] == .Str && !fn.takes[0] &&
+			               fn.params[1] == .Str && fn.takes[1])
 			testing.expect(t, strings.contains(text, tprintf("return %s(env->sl_c0, sl_a0);", fn.name)))
 		}
 	}
@@ -287,8 +287,8 @@ fn main() {
 	for fn in module.functions {
 		if !strings.has_prefix(fn.name, "lab_fn_lambda_") do continue
 		testing.expect_value(t, len(fn.params), strings.contains(fn.name, "_f_adjust_") ? 2 : 1)
-		for kind, i in fn.params do testing.expect(t, kind == "i64" && !fn.takes[i])
-		testing.expect_value(t, fn.result, "i64")
+		for kind, i in fn.params do testing.expect(t, kind == .I64 && !fn.takes[i])
+		testing.expect_value(t, fn.result, .I64)
 	}
 	ir := lab_json(module)
 	lab_early = true

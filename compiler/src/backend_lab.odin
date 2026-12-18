@@ -19,6 +19,15 @@ Lab_Module :: struct {
 	tasks: bool,
 	functions: []Lab_Function,
 	data: []Lab_Data,
+	direct: ^map[string]Lab_Direct, // what the bodies do themselves rather than call, by the accessor's symbol: filled in before any thread packs
+}
+
+// An accessor that a body does itself instead of calling it.
+Lab_Direct :: struct {
+	kind:   enum u8 {Read, Read_Kept, Exchange, Const, Symbol, Indirect, Renamed},
+	width:  u8,
+	value:  i64, // an offset, or the constant
+	symbol: cstring,
 }
 
 // The symbol names a SlString *const in the application. Keep the bytes
@@ -32,9 +41,11 @@ Lab_Data :: struct {
 }
 
 Lab_Function :: struct {
-	name, result, file: string,
+	name: string,
+	result: Lab_Kind,
+	file: string,
 	line: int,
-	params: [dynamic]string,
+	params: [dynamic]Lab_Kind,
 	takes: [dynamic]bool, // true only for an owned reference
 	records: []string,
 	fields: [dynamic]Lab_Field,
@@ -51,8 +62,8 @@ Lab_Call :: struct {
 	instance: string,
 	symbol: string,
 	deferred: bool,
-	result: string,
-	params: []string,
+	result: Lab_Kind,
+	params: []Lab_Kind,
 	takes: []bool,
 	no_release: bool, // a generated check's C reads its argument without releasing it
 	immortal: bool, // its object is immortal: lent, and given away without a count
@@ -62,10 +73,104 @@ Lab_Call :: struct {
 }
 
 Lab_Op :: struct {
-	op, kind: string,
+	op: Lab_Opcode,
+	kind: Lab_Kind,
 	a, b, target: int,
 	value: i64,
 	line: int,
+	_: [24]u8, // as big as Lab_ABI_Inst, so packing can reuse its memory
+}
+
+// What an instruction does. `lab_op_names` has the text each is written as in dumps, kept bodies and messages.
+Lab_Opcode :: enum u8 {
+	Unset, Arg, Const, Literal, Field, Slot, Load, Store, Loop, Jump, Byte_At, Add, Sub, Mul, Div, Rem, Lt, Le, Gt, Ge,
+	Eq, Ne, When, Unless, Guard, Defer_Push, Call, Defer_Call, Payload, Panic, Retain, Release, Length, Equal, Contains,
+	Starts_With, Ends_With, Return, Some, None, Unwind, Trap, Offset, Read, Write, And, Or, Xor, Shl, Shr, Sar, Wmul, Ult,
+	Extend, Float, Convert, Room, Pair, Symbol, Text, Call_Ptr,
+}
+
+// What an instruction's value, a parameter or a result is. `lab_kind_names` has the text each is written as, as for `Lab_Opcode`.
+Lab_Kind :: enum u8 {Void, I64, Bool, Str, Obj, Slot, Str_Slot, Obj_Slot, Optional, F64, Stack, Pair_F64}
+
+@(rodata)
+lab_kind_names := [Lab_Kind]string{
+	.Void = "",
+	.I64 = "i64",
+	.Bool = "bool",
+	.Str = "str",
+	.Obj = "obj",
+	.Slot = "slot",
+	.Str_Slot = "str_slot",
+	.Obj_Slot = "obj_slot",
+	.Optional = "optional",
+	.F64 = "f64",
+	.Stack = "stack",
+	.Pair_F64 = "pair_f64",
+}
+
+@(rodata)
+lab_op_names := [Lab_Opcode]string{
+	.Unset = "",
+	.Arg = "arg",
+	.Const = "const",
+	.Literal = "literal",
+	.Field = "field",
+	.Slot = "slot",
+	.Load = "load",
+	.Store = "store",
+	.Loop = "loop",
+	.Jump = "jump",
+	.Byte_At = "byteAt",
+	.Add = "add",
+	.Sub = "sub",
+	.Mul = "mul",
+	.Div = "div",
+	.Rem = "rem",
+	.Lt = "lt",
+	.Le = "le",
+	.Gt = "gt",
+	.Ge = "ge",
+	.Eq = "eq",
+	.Ne = "ne",
+	.When = "when",
+	.Unless = "unless",
+	.Guard = "guard",
+	.Defer_Push = "defer_push",
+	.Call = "call",
+	.Defer_Call = "defer_call",
+	.Payload = "payload",
+	.Panic = "panic",
+	.Retain = "retain",
+	.Release = "release",
+	.Length = "length",
+	.Equal = "equal",
+	.Contains = "contains",
+	.Starts_With = "startsWith",
+	.Ends_With = "endsWith",
+	.Return = "return",
+	.Some = "some",
+	.None = "none",
+	.Unwind = "unwind",
+	.Trap = "trap",
+	.Offset = "offset",
+	.Read = "read",
+	.Write = "write",
+	.And = "and",
+	.Or = "or",
+	.Xor = "xor",
+	.Shl = "shl",
+	.Shr = "shr",
+	.Sar = "sar",
+	.Wmul = "wmul",
+	.Ult = "ult",
+	.Extend = "extend",
+	.Float = "float",
+	.Convert = "convert",
+	.Room = "room",
+	.Pair = "pair",
+	.Symbol = "symbol",
+	.Text = "text",
+	.Call_Ptr = "call_ptr",
 }
 
 Lab_Call_Convert :: struct {
@@ -90,7 +195,7 @@ Lab_Scratch :: struct {
 	code: [dynamic]Lab_Op,
 	calls: [dynamic]Lab_Call,
 	fields: [dynamic]Lab_Field,
-	params: [dynamic]string,
+	params: [dynamic]Lab_Kind,
 	takes: [dynamic]bool,
 	work: Lab_Workspace,
 }
@@ -185,6 +290,7 @@ Lab_Lowering :: struct {
 	gen: ^Gen,
 	gap: ^Lab_Gap,
 	fn: Lab_Function,
+	cover: string, // a lambda's byte, by what `lab_cover_lambda` knows it by
 	loop: ^Lab_Loop, // innermost enclosing runtime loop, for break/continue in value arms
 	byte_run: [2]^Binding, // the bytes and the counter of a loop that only runs where `bytes.at(i)` is in range: see lab_byte_run
 	early: bool,
@@ -217,6 +323,7 @@ Lab_Lowering :: struct {
 	formats: map[string]^Type,
 	assert_formats: map[string]^Type,
 	assert_values: ^map[^Expr]Lab_Option, // evaluated pieces; present = -1 for a single value
+	assert_still: bool, // working out the condition changed nothing, so a mutable field read for it is still there to show
 	lists: map[string]Lab_List,
 	unions: map[string]Lab_Union,
 	closures: map[string]Lab_Closure,
@@ -317,8 +424,78 @@ bool fn_0_end2(void *a, void *b) { fn_0_rel2(a, b); return sl_unwinding != 0; }
 bool fn_0_end3(void *a, void *b, void *c) { fn_0_rel3(a, b, c); return sl_unwinding != 0; }
 `
 
+// The module as it's written out, with each instruction and kind as its text. The fields are the same, in the same order.
+@(private = "file")
+Lab_Op_Text :: struct {
+	op, kind: string,
+	a, b, target: int,
+	value: i64,
+	line: int,
+}
+
+@(private = "file")
+Lab_Field_Text :: struct {
+	owner, member: string,
+	result, record: string,
+	mutable: bool,
+}
+
+@(private = "file")
+Lab_Call_Text :: struct {
+	instance: string,
+	symbol: string,
+	deferred: bool,
+	result: string,
+	params: []string,
+	takes: []bool,
+	no_release: bool,
+	immortal: bool,
+	lent: bool,
+	records: []string,
+	args: []int,
+}
+
+@(private = "file")
+Lab_Function_Text :: struct {
+	name, result, file: string,
+	line: int,
+	params: []string,
+	takes: [dynamic]bool,
+	records: []string,
+	fields: []Lab_Field_Text,
+	calls: []Lab_Call_Text,
+	code: []Lab_Op_Text,
+	outside: [dynamic]string,
+	widens: [dynamic]Lab_Widen,
+}
+
+// The text of each of the kinds.
+lab_kind_texts :: proc(kinds: []Lab_Kind, allocator := context.allocator) -> []string {
+	texts := make([]string, len(kinds), allocator)
+	for kind, i in kinds do texts[i] = lab_kind_names[kind]
+	return texts
+}
+
 lab_json :: proc(module: Lab_Module) -> string {
-	data, err := json.marshal(module)
+	// What's made to be written goes with the temporary allocator.
+	allocator := context.allocator
+	context.allocator = context.temp_allocator
+	functions := make([]Lab_Function_Text, len(module.functions))
+	for f, i in module.functions {
+		t := &functions[i]
+		t^ = {name = f.name, result = lab_kind_names[f.result], file = f.file, line = f.line, params = lab_kind_texts(f.params[:]),
+		      takes = f.takes, records = f.records, outside = f.outside, widens = f.widens}
+		t.fields = make([]Lab_Field_Text, len(f.fields))
+		for x, at in f.fields do t.fields[at] = {x.owner, x.member, lab_kind_names[x.result], x.record, x.mutable}
+		t.calls = make([]Lab_Call_Text, len(f.calls))
+		for c, at in f.calls {
+			t.calls[at] = {c.instance, c.symbol, c.deferred, lab_kind_names[c.result], lab_kind_texts(c.params), c.takes, c.no_release, c.immortal, c.lent, c.records, c.args}
+		}
+		t.code = make([]Lab_Op_Text, len(f.code))
+		for op, at in f.code do t.code[at] = {lab_op_names[op.op], lab_kind_names[op.kind], op.a, op.b, op.target, op.value, op.line}
+	}
+	text := struct {version: int, tasks: bool, functions: []Lab_Function_Text, data: []Lab_Data}{module.version, module.tasks, functions, module.data}
+	data, err := json.marshal(text, allocator = allocator)
 	if err != nil do fmt.panicf("backend lab: %v", err)
 	return string(data)
 }
@@ -329,44 +506,44 @@ lab_intrinsic :: proc(call: ^Lab_Call) -> string {
 	return lab_result_helper(call)
 }
 
-lab_kind :: proc(t: ^Type, private_owner: ^Type = nil) -> string {
+lab_kind :: proc(t: ^Type, private_owner: ^Type = nil) -> Lab_Kind {
 	t := prune(t)
-	if t == nil do return ""
+	if t == nil do return .Void
 	// As in canon_in, an unconstrained integer literal defaults to int.
-	if t.kind == .Var && t.literal == .Int do return "i64"
+	if t.kind == .Var && t.literal == .Int do return .I64
 	if t.kind == .Prim {
 		#partial switch t.prim {
-		case .Int: return "i64"
-		case .Bool: return "bool"
-		case .String: return "str"
+		case .Int: return .I64
+		case .Bool: return .Bool
+		case .String: return .Str
 		}
 	}
 	if t.kind != .Named {
-		if lab_closure_type(t) || lab_enum(t) || lab_union(t) do return "obj"
-		return ""
+		if lab_closure_type(t) || lab_enum(t) || lab_union(t) do return .Obj
+		return .Void
 	}
 	// Other options and Results need their own lowering, never a heap union.
-	if t.info == option_info do return lab_option_type(t) ? "optional" : ""
-	if t.info == result_info do return ""
+	if t.info == option_info do return lab_option_type(t) ? .Optional : .Void
+	if t.info == result_info do return .Void
 	// Ordinary records don't need the prelude's special representation checks.
-	if lab_heap_record(t) do return "obj"
-	if lab_string_wrapper(t) do return "str"
-	if lab_heap_wrapper(t) do return "obj"
+	if lab_heap_record(t) do return .Obj
+	if lab_string_wrapper(t) do return .Str
+	if lab_heap_wrapper(t) do return .Obj
 	// A concrete list is a counted holder even when a single element
 	// has no IR representation. Check element operations separately.
-	if is_list(t.info) && lab_result_closed(t) do return "obj"
-	if lab_bytes(t) || lab_mut_bytes(t) || lab_table(t) || lab_weak(t) || lab_wrapped_option(t) != nil do return "obj"
-	if lab_channel(t) || lab_atom(t) || lab_counter(t) || t.info == chars_info do return "obj"
-	if lab_task_handle(t) do return "obj"
-	if lab_json_in(t) || lab_json_out(t) || lab_decoding_record(t) do return "obj"
-	if lab_db_handle(t) || lab_extern_handle(t) || lab_pool_held(t) || lab_log_held(t) do return "obj"
+	if is_list(t.info) && lab_result_closed(t) do return .Obj
+	if lab_bytes(t) || lab_mut_bytes(t) || lab_table(t) || lab_weak(t) || lab_wrapped_option(t) != nil do return .Obj
+	if lab_channel(t) || lab_atom(t) || lab_counter(t) || t.info == chars_info do return .Obj
+	if lab_task_handle(t) do return .Obj
+	if lab_json_in(t) || lab_json_out(t) || lab_decoding_record(t) do return .Obj
+	if lab_db_handle(t) || lab_extern_handle(t) || lab_pool_held(t) || lab_log_held(t) do return .Obj
 	// A plain foreign pointer has no ownership wrapper or drop function.
 	// Carry its bits as a machine word and cast only at the C boundary.
-	if lab_raw_pointer(t) do return "i64"
-	if private_owner != nil && (lab_erased(t) || lab_atom_cell(t, private_owner) || lab_task_list(t, private_owner)) do return "obj"
-	if lab_wrapped_record(t) do return "obj"
-	if lab_enum(t) || lab_union(t) do return "obj"
-	return ""
+	if lab_raw_pointer(t) do return .I64
+	if private_owner != nil && (lab_erased(t) || lab_atom_cell(t, private_owner) || lab_task_list(t, private_owner)) do return .Obj
+	if lab_wrapped_record(t) do return .Obj
+	if lab_enum(t) || lab_union(t) do return .Obj
+	return .Void
 }
 
 lab_snapshot :: proc(buf: ^[dynamic]$T, values: []T) -> [2]int {
@@ -378,7 +555,7 @@ lab_snapshot :: proc(buf: ^[dynamic]$T, values: []T) -> [2]int {
 
 lab_add :: proc(l: ^Lab_Lowering, op: Lab_Op, returning := -1, after_defers := false) -> int {
 	at := len(l.fn.code)
-	if op.op == "add" || op.op == "sub" || op.op == "mul" || op.op == "guard" || op.op == "byteAt" {
+	if op.op == .Add || op.op == .Sub || op.op == .Mul || op.op == .Guard || op.op == .Byte_At {
 		exit := Lab_Exit{at = at, returning = returning}
 		exit.temps = lab_snapshot(&l.exit_ids, l.temps[:])
 		if len(l.owned) != 0 {
@@ -403,10 +580,14 @@ lab_data_id :: proc(g: ^Gen, text: string, record := "") -> int {
 		// Bytes, only in a strict build, named apart from a string with the same bytes.
 		symbol := aprintf("lab_bytes_%s", sha256_hex(transmute([]u8)text))
 		for d, i in g.lab_data do if d.symbol == symbol do return i
+		if !lab_ir_may_write() do return 0
 		append(&g.lab_data, Lab_Data{symbol = symbol, bytes = transmute([]u8)text, record = record})
 		return len(g.lab_data) - 1
 	}
 	if id, ok := g.lab_ids[text]; ok do return id
+	// A helper built off the main thread is built again if it adds a literal, as their order is the program's: see lab_ir_helpers.
+	// Until then it has the first.
+	if !lab_ir_may_write() do return 0
 	// Interpolation segments aren't standalone literals in the ordinary C.
 	if g.ir_only == nil && text not_in g.literals do lab_string_literal(text)
 	id := len(g.lab_data)
@@ -421,18 +602,18 @@ lab_literal :: proc(l: ^Lab_Lowering, text: string) -> int {
 	append(&l.literals, text)
 	append(&l.literal_ops, len(l.fn.code))
 	append(&l.literal_records, "")
-	return lab_add(l, {op = "literal", kind = "str", a = len(l.literals) - 1})
+	return lab_add(l, {op = .Literal, kind = .Str, a = len(l.literals) - 1})
 }
 
 lab_release_except :: proc(l: ^Lab_Lowering, values: []int, skip := -1) {
 	for i := len(values) - 1; i >= 0; i -= 1 {
 		id := values[i]
 		if id < 0 || id == skip do continue
-		if l.fn.code[id].op == "slot" {
-			kind := l.fn.code[id].kind == "str_slot" ? "str" : "obj"
-			id = lab_add(l, {op = "load", kind = kind, a = id})
+		if l.fn.code[id].op == .Slot {
+			kind := l.fn.code[id].kind == .Str_Slot ? Lab_Kind.Str : Lab_Kind.Obj
+			id = lab_add(l, {op = .Load, kind = kind, a = id})
 		}
-		lab_add(l, {op = "release", a = id})
+		lab_add(l, {op = .Release, a = id})
 	}
 }
 
@@ -452,15 +633,15 @@ lab_end_expr :: proc(l: ^Lab_Lowering) {
 // and the verifier lets it be given away without one.
 lab_immortal :: proc(l: ^Lab_Lowering, id: int) -> bool {
 	op := l.fn.code[id]
-	return op.op == "literal" || op.op == "call" && l.fn.calls[op.a].immortal
+	return op.op == .Literal || op.op == .Call && l.fn.calls[op.a].immortal
 }
 
 // A lent argument lives through every exit, as does its immutable field.
 // Stop at one field: retracing every prefix of a chain of aliases is quadratic.
 lab_hold_local :: proc(l: ^Lab_Lowering, id: int) {
 	op := l.fn.code[id]
-	if op.op == "field" && !l.fn.fields[op.b].mutable do op = l.fn.code[op.a]
-	if op.op == "literal" || op.op == "arg" && !l.fn.takes[op.a] || lab_immortal(l, id) do return
+	if op.op == .Field && !l.fn.fields[op.b].mutable do op = l.fn.code[op.a]
+	if op.op == .Literal || op.op == .Arg && !l.fn.takes[op.a] || lab_immortal(l, id) do return
 	lab_take(l, id)
 	append(&l.owned, id)
 }
@@ -475,7 +656,7 @@ lab_take :: proc(l: ^Lab_Lowering, id: int) {
 		}
 	}
 	if lab_immortal(l, id) do return
-	lab_add(l, {op = "retain", a = id})
+	lab_add(l, {op = .Retain, a = id})
 }
 
 // Pass the diagnostic site as an ordinary word for checks that would
@@ -498,11 +679,11 @@ lab_bridge_place :: proc(name: string, lists: map[string]Lab_List, externs: map[
 
 lab_invoke :: proc(l: ^Lab_Lowering, op: Lab_Op) -> int {
 	call := l.fn.calls[op.a]
-	if l.gen.ir_only == nil && op.op == "call" && lab_bridge_place(call.symbol, l.lists, l.externs) != .None {
+	if l.gen.ir_only == nil && op.op == .Call && lab_bridge_place(call.symbol, l.lists, l.externs) != .None {
 		// Resolve only after successful lowering, in module order.
-		at := lab_add(l, {op = "const", kind = "i64", line = op.line})
+		at := lab_add(l, {op = .Const, kind = .I64, line = op.line})
 		call.args = slice.concatenate([][]int{call.args, {at}})
-		call.params = slice.concatenate([][]string{call.params, {"i64"}})
+		call.params = slice.concatenate([][]Lab_Kind{call.params, {.I64}})
 		call.takes = slice.concatenate([][]bool{call.takes, {false}})
 		if len(call.records) != 0 do call.records = slice.concatenate([][]string{call.records, {""}})
 		l.fn.calls[op.a] = call
@@ -512,16 +693,16 @@ lab_invoke :: proc(l: ^Lab_Lowering, op: Lab_Op) -> int {
 	for id, i in call.args do if call.takes[i] do lab_take(l, id)
 	id := lab_add(l, op)
 	// Capture the second result before a guard can clobber return registers.
-	if call.result == "optional" do lab_add(l, {op = "payload", kind = "i64", a = id})
+	if call.result == .Optional do lab_add(l, {op = .Payload, kind = .I64, a = id})
 	if lab_reference(op.kind) && !lab_immortal(l, id) && !call.lent do append(&l.temps, id)
-	if l.gen.tasks && op.op == "call" do lab_add(l, {op = "guard"})
+	if l.gen.tasks && op.op == .Call do lab_add(l, {op = .Guard})
 	// The guard's cold edge already owes these temporaries. On success
 	// release them before evaluating even the next operand of this expression.
 	for db in l.sql_lends[op.a] {
 		lab_take(l, db)
-		lab_add(l, {op = "release", a = db})
+		lab_add(l, {op = .Release, a = db})
 	}
-	if op.op == "call" && !l.early {
+	if op.op == .Call && !l.early {
 		if conv, ok := l.call_conversions[op.a]; ok {
 			// A callee's concrete method can give a narrower function type or
 			// a member where a union or signature is expected here. Adapt it
@@ -529,7 +710,7 @@ lab_invoke :: proc(l: ^Lab_Lowering, op: Lab_Op) -> int {
 			if lab_closure_type(conv.from) && lab_closure_type(conv.to) {
 				key := lab_record_key(conv.to)
 				cop := Lab_Call{instance = aprintf("fn_closure_conv_%s_%d", l.gen.fc.name, len(l.fn.calls)),
-				                result = "obj", params = slice.clone([]string{"obj"}), takes = slice.clone([]bool{true}),
+				                result = .Obj, params = slice.clone([]Lab_Kind{.Obj}), takes = slice.clone([]bool{true}),
 				                records = slice.clone([]string{key, lab_record_key(conv.from)}), args = slice.clone([]int{id})}
 				id = lab_shape_call(l, {.ClosureConvert, conv.to, 0, 0, "", conv.from}, cop, op.line)
 			} else if lab_reply_set(conv.to) {
@@ -542,7 +723,7 @@ lab_invoke :: proc(l: ^Lab_Lowering, op: Lab_Op) -> int {
 	// A borrowed temporary argument is released straight after a call of
 	// ordinary generated C, as the ordinary walk does. Synthetic adapter
 	// calls model inline operations whose operands can be read again.
-	if op.op == "call" && !call.no_release && l.assert_values == nil && (strings.has_prefix(call.instance, "fn_weak_") ||
+	if op.op == .Call && !call.no_release && l.assert_values == nil && (strings.has_prefix(call.instance, "fn_weak_") ||
 	   strings.has_prefix(call.instance, "fn_") && strings.contains(call.instance, "_f_") ||
 	   l.gen.ir_only != nil && lab_ir_instance_name(call.instance)) {
 		for arg, i in call.args {
@@ -550,7 +731,7 @@ lab_invoke :: proc(l: ^Lab_Lowering, op: Lab_Op) -> int {
 			for v, ti in l.temps {
 				if v == arg {
 					ordered_remove(&l.temps, ti)
-					lab_add(l, {op = "release", a = arg})
+					lab_add(l, {op = .Release, a = arg})
 					break
 				}
 			}
@@ -590,7 +771,7 @@ lab_finish :: proc(l: ^Lab_Lowering, returning := -1) {
 	if rows != 0 {
 		if _, found := slice.linear_search(l.owned[:], rows); found {
 			skip = rows
-			lab_add(l, {op = "release", a = rows})
+			lab_add(l, {op = .Release, a = rows})
 		}
 	}
 	lab_deferred(l, l.defers[:])
@@ -602,9 +783,9 @@ lab_finish :: proc(l: ^Lab_Lowering, returning := -1) {
 			filtered := make([dynamic]int, 0, len(saved))
 			for id in saved do if id >= 0 && id != skip do append(&filtered, id)
 			l.owned = filtered
-			lab_add(l, {op = "guard"}, returning, after_defers = true)
+			lab_add(l, {op = .Guard}, returning, after_defers = true)
 			l.owned = saved
-		} else do lab_add(l, {op = "guard"}, returning, after_defers = true)
+		} else do lab_add(l, {op = .Guard}, returning, after_defers = true)
 	}
 	lab_release_except(l, l.owned[:], skip)
 }
@@ -629,10 +810,10 @@ lab_call :: proc(l: ^Lab_Lowering, e: ^Expr, deferred: bool, moving_self := fals
 			return {}, false
 		}
 		ret = res.f.ret
-		if lab_kind(ret) == "obj" do return {}, false
+		if lab_kind(ret) == .Obj do return {}, false
 		params = plain[:len(res.f.params)]
 		for p, i in res.f.params {
-			if lab_kind(p.type) == "obj" do return {}, false
+			if lab_kind(p.type) == .Obj do return {}, false
 			params[i] = p.type
 		}
 		append(&l.discovery, Lab_Discovery{e, -1})
@@ -681,57 +862,57 @@ lab_call :: proc(l: ^Lab_Lowering, e: ^Expr, deferred: bool, moving_self := fals
 	if lifted_self >= 0 {
 		// The chain wraps a plain result only after the call succeeds.
 		// An already optional result keeps its normal adapter.
-		if ref_result || interface_option_result || lab_result_abi(ret) || lab_decimal_type(ret) do kind = "obj"
-		if lab_char_type(ret) || lab_float_type(ret) || lab_duration(ret) || ret.kind == .Void do kind = "i64"
-		if kind == "" do return {}, false
+		if ref_result || interface_option_result || lab_result_abi(ret) || lab_decimal_type(ret) do kind = .Obj
+		if lab_char_type(ret) || lab_float_type(ret) || lab_duration(ret) || ret.kind == .Void do kind = .I64
+		if kind == .Void do return {}, false
 	} else if deferred {
 		if ret.kind != .Void do return {}, false
 	} else if change_field {
 		if !types_equal(ret, lab_body_type(l, e)) do return {}, false
-		kind = lab_float_type(ret) ? "i64" : "obj"
+		kind = lab_float_type(ret) ? .I64 : .Obj
 	} else if ref_result || interface_option_result || boxed_result || interface_result || !l.early && (lab_reply_set(ret) || lab_boxed_number(ret)) {
 		actual := lab_body_type(l, e)
 		same := types_equal(ret, actual) ||
 		        (ref_result || interface_option_result) && lab_nullable(actual) && lab_record_key(ret) == lab_record_key(actual)
 		if !same && !(lab_float_option(ret) && lab_float_option(actual)) do return {}, false
 		if interface_result || interface_option_result do lab_need_interface(l, ret)
-		kind = "obj"
+		kind = .Obj
 	} else if !l.early && lab_result_abi(ret) {
 		if !lab_same_result(ret, lab_body_type(l, e)) do return {}, false
-		kind = "obj"
+		kind = .Obj
 	} else if !l.early && lab_float_word(ret) {
 		if !types_equal(ret, lab_call_type(lab_body_type(l, e))) do return {}, false
-		kind = "i64"
+		kind = .I64
 	} else if lab_number_type(ret) || !l.early && lab_char_type(ret) {
 		if l.early && lab_f32_type(ret) do return {}, false
 		actual := lab_body_type(l, e)
 		if !lab_same_literal_layout(ret, actual) do return {}, false
-		kind = "i64"
+		kind = .I64
 	} else if !l.early && (ret.kind == .Void && (lab_body_type(l, e).kind == .Void || l.gen.ir_only != nil && lab_unit_param(lab_body_type(l, e))) ||
 	          l.gen.ir_only != nil && ret.kind == .Never && lab_task_entry(inst)) {
 		// SlUnit has one value. Widen zero to a machine word, as for
 		// other narrow scalars at the C boundary.
-		kind = "i64"
+		kind = .I64
 	} else if !l.early && res.f.library == "prelude" && res.f.name == "$parallelStart" &&
 	          lab_erased(ret) && types_equal(ret, lab_body_type(l, e)) {
 		// A server can discard the running handle and join via its scope.
-		kind = "obj"
+		kind = .Obj
 	} else {
 		actual := lab_call_type(lab_body_type(l, e))
 		if !l.early && lab_closure_type(ret) && lab_closure_type(actual) && !types_equal(ret, actual) {
-			kind = "obj"
+			kind = .Obj
 			convert_from, convert_to = ret, actual
 		} else if !l.early && lab_reply_set(actual) && !types_equal(ret, actual) && lab_result_member(actual, ret) >= 0 {
 			convert_from, convert_to = ret, actual
-		} else if kind == "" || l.early && kind == "optional" || kind != lab_kind(actual, l.private_owner) ||
-		          kind == "obj" && !lab_same_object(ret, actual) && !lab_schema_handle(ret, actual) && !(bound && lab_bound_result(ret, actual)) {
+		} else if kind == .Void || l.early && kind == .Optional || kind != lab_kind(actual, l.private_owner) ||
+		          kind == .Obj && !lab_same_object(ret, actual) && !lab_schema_handle(ret, actual) && !(bound && lab_bound_result(ret, actual)) {
 			return {}, false
 		}
 	}
 	n := lab_arity(params)
 	if n > LAB_MAX_PARAMS do return {}, false
 	info := Lab_Call{deferred = deferred, result = kind}
-	info.args, info.params, info.takes = make([]int, n), make([]string, n), make([]bool, n)
+	info.args, info.params, info.takes = make([]int, n), make([]Lab_Kind, n), make([]bool, n)
 	offset := res.f.has_self ? 1 : 0
 	if len(params) != len(res.slots) + offset do return {}, false
 	if res.f.has_self && res.receiver == nil do return {}, false
@@ -747,7 +928,7 @@ lab_call :: proc(l: ^Lab_Lowering, e: ^Expr, deferred: bool, moving_self := fals
 	}
 	if !l.early && !deferred && l.gen.ir_only == nil && res.f.name == "push" && lab_mutlist_builtin(res.f) &&
 	   len(params) == 2 && res.slots[0] != nil && !lab_unit_param(params[1]) &&
-	   (lab_collection_item(params[1]) == "" || lab_held_option(params[1]) || lab_json_box(params[1]) || lab_result_type(params[1])) {
+	   (lab_collection_item(params[1]) == .Void || lab_held_option(params[1]) || lab_json_box(params[1]) || lab_result_type(params[1])) {
 		if indirect, ok := res.slots[0].res.(Res_Value_Call); ok {
 			if op, pushed := lab_push_callback(l, e, res, inst, indirect); pushed do return op, true
 		}
@@ -755,12 +936,12 @@ lab_call :: proc(l: ^Lab_Lowering, e: ^Expr, deferred: bool, moving_self := fals
 	}
 	index := 0
 	db_lends: [dynamic]Lab_Db_Lend
-	option_adapter := kind == "optional" || ref_result || interface_option_result || interface_result || n != len(params) || lab_float_word(ret) || lab_f32_type(ret)
+	option_adapter := kind == .Optional || ref_result || interface_option_result || interface_result || n != len(params) || lab_float_word(ret) || lab_f32_type(ret)
 	debug_value := !l.early && !deferred && res.f.library == "prelude" && res.f.owner == nil && res.f.name == "debug"
 	expect := !l.early && lab_expect(res.f)
 	if expect {
 		if deferred || len(params) != 2 || param_borrowed(res.f, 0) || param_borrowed(res.f, 1) || !types_equal(params[1], t_string) do return {}, false
-		if ret.kind != .Void && !lab_instance_type(ret) && lab_kind(ret, l.private_owner) != "obj" && !lab_char_type(ret) && !lab_boxed_number(ret) && !lab_number_type(ret) && !lab_float_type(ret) &&
+		if ret.kind != .Void && !lab_instance_type(ret) && lab_kind(ret, l.private_owner) != .Obj && !lab_char_type(ret) && !lab_boxed_number(ret) && !lab_number_type(ret) && !lab_float_type(ret) &&
 		   !((res.f.owner == result_info || res.f.owner == option_info) && (lab_option_type(ret) || ref_result || interface_option_result || lab_held_option(ret))) &&
 		   !(lab_result_abi(params[0]) && lab_result_type(ret)) &&
 		   !(l.gen.ir_only != nil && lab_interface_option(params[0]) && interface_result) {
@@ -825,8 +1006,8 @@ lab_call :: proc(l: ^Lab_Lowering, e: ^Expr, deferred: bool, moving_self := fals
 			continue
 		}
 		if moving_self && i == 0 {
-			if offset != 1 || lab_kind(t) != "obj" || !types_equal(t, ret) || param_borrowed(res.f, i) do return {}, false
-			info.params[0], info.takes[0] = "obj", true
+			if offset != 1 || lab_kind(t) != .Obj || !types_equal(t, ret) || param_borrowed(res.f, i) do return {}, false
+			info.params[0], info.takes[0] = .Obj, true
 			index += 1
 			continue
 		}
@@ -850,14 +1031,14 @@ lab_call :: proc(l: ^Lab_Lowering, e: ^Expr, deferred: bool, moving_self := fals
 		if lab_keeper_scope(inst, i) {
 			local, ok := arg.res.(Res_Local)
 			if !ok || !types_equal(t, lab_body_type(l, arg)) || local.binding not_in l.locals do return {}, false
-			info.params[index], info.args[index], info.takes[index] = "obj", l.locals[local.binding], !param_borrowed(res.f, i)
+			info.params[index], info.args[index], info.takes[index] = .Obj, l.locals[local.binding], !param_borrowed(res.f, i)
 			index += 1
 			continue
 		}
 		if change_field && i == 1 {
 			if !types_equal(t, lab_body_type(l, arg)) do return {}, false
 			info.args[index] = lab_derived_projection(l, arg, kind) or_return
-			info.params[index], info.takes[index] = kind, kind == "obj" && !param_borrowed(res.f, i)
+			info.params[index], info.takes[index] = kind, kind == .Obj && !param_borrowed(res.f, i)
 			index += 1
 			continue
 		}
@@ -867,8 +1048,8 @@ lab_call :: proc(l: ^Lab_Lowering, e: ^Expr, deferred: bool, moving_self := fals
 			local, bound := arg.res.(Res_Local)
 			if !bound || !types_equal(lab_binding_type(l, local.binding), t) do return {}, false
 			id, found := l.locals[local.binding]
-			if !found || l.fn.code[id].kind != "obj" do return {}, false
-			info.params[index], info.args[index], info.takes[index] = "obj", id, !param_borrowed(res.f, i)
+			if !found || l.fn.code[id].kind != .Obj do return {}, false
+			info.params[index], info.args[index], info.takes[index] = .Obj, id, !param_borrowed(res.f, i)
 			index += 1
 			continue
 		}
@@ -878,7 +1059,7 @@ lab_call :: proc(l: ^Lab_Lowering, e: ^Expr, deferred: bool, moving_self := fals
 			if id >= 0 {
 				if lab_option_type(t) {
 					opt := lab_option_pair(l, id)
-					info.params[index], info.args[index] = "bool", opt.present
+					info.params[index], info.args[index] = .Bool, opt.present
 					index += 1
 					id = opt.value
 				}
@@ -892,7 +1073,7 @@ lab_call :: proc(l: ^Lab_Lowering, e: ^Expr, deferred: bool, moving_self := fals
 		}
 		if !deferred && lab_char_type(t) {
 			id := lab_char_value(l, arg) or_return
-			info.params[index], info.args[index] = "i64", id
+			info.params[index], info.args[index] = .I64, id
 			index += 1
 			continue
 		}
@@ -900,14 +1081,14 @@ lab_call :: proc(l: ^Lab_Lowering, e: ^Expr, deferred: bool, moving_self := fals
 		if lab_number_type(t) && (!deferred || !lab_f32_type(t) && types_equal(t, lab_body_type(l, arg))) {
 			id := lab_number_value(l, arg, t) or_return
 			if lab_f32_type(t) do option_adapter = true
-			info.params[index], info.args[index] = "i64", id
+			info.params[index], info.args[index] = .I64, id
 			index += 1
 			continue
 		}
 		if !l.early && !deferred && lab_float_word(t) {
 			if tag_box do return {}, false
 			id := lab_float_value(l, arg) or_return
-			info.params[index], info.args[index] = "i64", id
+			info.params[index], info.args[index] = .I64, id
 			index += 1
 			option_adapter = true
 			continue
@@ -930,7 +1111,7 @@ lab_call :: proc(l: ^Lab_Lowering, e: ^Expr, deferred: bool, moving_self := fals
 				if widen do id = lab_result_coerce(l, arg, id, t) or_return
 			}
 			// IR borrows the box. An owning C parameter gets a payload copy.
-			info.params[index], info.args[index] = "obj", id
+			info.params[index], info.args[index] = .Obj, id
 			option_adapter = true
 			index += 1
 			continue
@@ -951,9 +1132,9 @@ lab_call :: proc(l: ^Lab_Lowering, e: ^Expr, deferred: bool, moving_self := fals
 			saved := arg.moves
 			if bound && saved && param_borrowed(res.f, i) do arg.moves = false
 			id, ok := lab_expr(l, arg)
-			if bound && saved do arg.moves = saved
+			if bound && saved && !arg.moves do arg.moves = saved // only if it changed: see `lab_ir_analyze_walked`
 			if !ok do return {}, false
-			info.params[index], info.args[index], info.takes[index] = "obj", id, !param_borrowed(res.f, i)
+			info.params[index], info.args[index], info.takes[index] = .Obj, id, !param_borrowed(res.f, i)
 			index += 1
 			continue
 		}
@@ -970,7 +1151,7 @@ lab_call :: proc(l: ^Lab_Lowering, e: ^Expr, deferred: bool, moving_self := fals
 			if !lab_closure_type(at) do return {}, false
 			id := lab_expr(l, arg) or_return
 			if !types_equal(t, at) do id = lab_closure_convert(l, arg, id, at, t) or_return
-			info.params[index], info.args[index] = "obj", id
+			info.params[index], info.args[index] = .Obj, id
 			info.takes[index] = !param_borrowed(res.f, i)
 			index += 1
 			continue
@@ -981,32 +1162,32 @@ lab_call :: proc(l: ^Lab_Lowering, e: ^Expr, deferred: bool, moving_self := fals
 		// An uninhabited error binding can be canonicalized to SlUnit
 		// in the selected callee while the caller still sees never.
 		if !l.early && lab_unit_param(t) && lab_unit_param(actual) {
-			info.params[index] = "i64"
+			info.params[index] = .I64
 			info.args[index] = lab_expr(l, arg) or_return
 			index += 1
 			continue
 		}
 		// A supplied debug limit can be a plain int. Keep zero and
 		// negative limits distinct from an omitted (None) argument.
-		if debug_value && i > 0 && k == "optional" && lab_kind(actual) == "i64" && types_equal(t.args[0], t_int) {
-			info.params[index], info.args[index] = "bool", lab_add(l, {op = "const", kind = "bool", value = 1})
-			info.params[index+1] = "i64"
+		if debug_value && i > 0 && k == .Optional && lab_kind(actual) == .I64 && types_equal(t.args[0], t_int) {
+			info.params[index], info.args[index] = .Bool, lab_add(l, {op = .Const, kind = .Bool, value = 1})
+			info.params[index+1] = .I64
 			info.args[index+1] = lab_expr(l, arg) or_return
 			index += 2
 			continue
 		}
-		if k == "" || k != lab_kind(actual, l.private_owner) do return {}, false
-		if k == "optional" {
+		if k == .Void || k != lab_kind(actual, l.private_owner) do return {}, false
+		if k == .Optional {
 			if deferred || l.early do return {}, false
 			opt, ok := lab_option(l, arg)
 			if !ok do opt, ok = lab_auto_option(l, arg, t)
 			if !ok do return {}, false
-			info.params[index], info.args[index] = "bool", opt.present
-			info.params[index+1], info.args[index+1] = "i64", opt.value
+			info.params[index], info.args[index] = .Bool, opt.present
+			info.params[index+1], info.args[index+1] = .I64, opt.value
 			index += 2
 			continue
 		}
-		if k == "obj" && !lab_same_object(t, actual) &&
+		if k == .Obj && !lab_same_object(t, actual) &&
 		   !(l.gen.ir_only != nil && lab_heap_wrapper(actual) && lab_same_object(lab_wrapper_base(actual), t)) &&
 		   !(bound && i < offset && lab_bound_receiver(t, actual)) {
 			return {}, false
@@ -1037,7 +1218,7 @@ lab_call :: proc(l: ^Lab_Lowering, e: ^Expr, deferred: bool, moving_self := fals
 			}
 		}
 		id, arg_ok := lab_expr(l, arg)
-		if bound && saved_moves do arg.moves = saved_moves
+		if bound && saved_moves && !arg.moves do arg.moves = saved_moves // only if it changed: see `lab_ir_analyze_walked`
 		if !arg_ok do return {}, false
 		info.params[index], info.args[index] = k, id
 		info.takes[index] = lab_reference(k) && !borrowed
@@ -1061,7 +1242,7 @@ lab_call :: proc(l: ^Lab_Lowering, e: ^Expr, deferred: bool, moving_self := fals
 				lab_option_call(l, e, name, nil)
 			}
 		} else if lab_text_location(res.f) || lab_duration_location(res.f) {
-			if deferred || n != (res.f.has_self ? 2 : 1) || info.params[n-1] != "i64" do return {}, false
+			if deferred || n != (res.f.has_self ? 2 : 1) || info.params[n-1] != .I64 do return {}, false
 			name := aprintf("fn_text_location_%s_%d", l.gen.fc.name, len(l.fn.calls))
 			info.args[n-1] = lab_option_call(l, e, name, {info.args[n-1]})
 		}
@@ -1103,7 +1284,7 @@ lab_call :: proc(l: ^Lab_Lowering, e: ^Expr, deferred: bool, moving_self := fals
 	append(&l.fn.calls, info)
 	at := len(l.fn.calls) - 1
 	if convert_to != nil do l.call_conversions[at] = {convert_from, convert_to, e}
-	return {op = deferred ? "defer_call" : "call", kind = kind == "optional" ? "i64" : kind, a = at, line = int(e.pos.line)}, true
+	return {op = deferred ? .Defer_Call : .Call, kind = kind == .Optional ? .I64 : kind, a = at, line = int(e.pos.line)}, true
 }
 
 lab_integer :: proc(digits: string, negative := false) -> (i64, bool) {
@@ -1123,22 +1304,22 @@ lab_json_wrap :: proc(l: ^Lab_Lowering, e: ^Expr, v: Call, conv: Res_Conversion,
 	key := lab_record_key(t)
 	if lab_float_type(base) {
 		id := lab_float_value(l, arg) or_return
-		call := Lab_Call{instance = aprintf("fn_json_wrap_%s_%s", key, l.gen.fc.name), result = "obj",
-		                 params = slice.clone([]string{"i64"}), takes = make([]bool, 1),
+		call := Lab_Call{instance = aprintf("fn_json_wrap_%s_%s", key, l.gen.fc.name), result = .Obj,
+		                 params = slice.clone([]Lab_Kind{.I64}), takes = make([]bool, 1),
 		                 args = slice.clone([]int{id}), records = slice.clone([]string{key, ""})}
 		return lab_shape_call(l, {.JsonWrap, t, 1, 0, "", nil}, call, int(e.pos.line)), true
 	}
 	if lab_ref_option(base) {
 		id := lab_expr(l, arg) or_return
-		call := Lab_Call{instance = aprintf("fn_json_wrap_%s_%s", key, l.gen.fc.name), result = "obj",
-		                 params = slice.clone([]string{"obj"}), takes = make([]bool, 1),
+		call := Lab_Call{instance = aprintf("fn_json_wrap_%s_%s", key, l.gen.fc.name), result = .Obj,
+		                 params = slice.clone([]Lab_Kind{.Obj}), takes = make([]bool, 1),
 		                 args = slice.clone([]int{id}), records = slice.clone([]string{key, lab_record_key(base)})}
 		return lab_shape_call(l, {.JsonWrap, t, 0, 0, "", nil}, call, int(e.pos.line)), true
 	}
 	if lab_option_type(base) {
 		opt := lab_option(l, arg) or_return
-		call := Lab_Call{instance = aprintf("fn_json_wrap_%s_%s", key, l.gen.fc.name), result = "obj",
-		                 params = slice.clone([]string{"bool", "i64"}), takes = make([]bool, 2),
+		call := Lab_Call{instance = aprintf("fn_json_wrap_%s_%s", key, l.gen.fc.name), result = .Obj,
+		                 params = slice.clone([]Lab_Kind{.Bool, .I64}), takes = make([]bool, 2),
 		                 args = slice.clone([]int{opt.present, opt.value}), records = slice.clone([]string{key, "", ""})}
 		return lab_shape_call(l, {.JsonWrap, t, 0, 0, "", nil}, call, int(e.pos.line)), true
 	}
@@ -1171,7 +1352,7 @@ lab_expr :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool) {
 				value := lab_float_value(l, res.receiver) or_return
 				digits := lab_expr(l, res.slots[0]) or_return
 				name := aprintf("fn_text_fixed_%s_%d", l.gen.fc.name, len(l.fn.calls))
-				return lab_text_call(l, e, {instance = name, result = "str", params = slice.clone([]string{"i64", "i64"}),
+				return lab_text_call(l, e, {instance = name, result = .Str, params = slice.clone([]Lab_Kind{.I64, .I64}),
 				                            args = slice.clone([]int{value, digits}), takes = make([]bool, 2)}), true
 			}
 			lab_ir_callee(l, e, res)
@@ -1180,7 +1361,7 @@ lab_expr :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool) {
 	if v, is_call := e.v.(Call); is_call {
 		if res, parked := e.res.(Res_Call); parked && res.f.library == "prelude" && res.f.owner == nil &&
 		   res.f.name == "$askedInABuild" && res.f.decl != nil && res.f.decl.body == nil && len(res.slots) == 0 {
-			return lab_add(l, {op = "const", kind = "bool", value = l.gen.asked_in_a_build ? 1 : 0}), true
+			return lab_add(l, {op = .Const, kind = .Bool, value = l.gen.asked_in_a_build ? 1 : 0}), true
 		}
 	}
 	if _, ident := e.v.(Ident); ident {
@@ -1199,17 +1380,17 @@ lab_expr :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool) {
 			if cell, found := l.defer_refs[local.binding]; found {
 				kind, key := lab_defer_ref_layout(l, local.binding)
 				return lab_text_call(l, e, {instance = "fn_defer_ref_get", result = kind,
-				    params = slice.clone([]string{"obj"}), records = slice.clone([]string{key, lab_defer_key()}),
+				    params = slice.clone([]Lab_Kind{.Obj}), records = slice.clone([]string{key, lab_defer_key()}),
 				    takes = make([]bool, 1), args = slice.clone([]int{cell})}), true
 			}
 			if id, found := l.defer_bools[local.binding]; found {
-				return lab_text_call(l, e, {instance = "fn_sql_flag_get", result = "bool",
-				    params = slice.clone([]string{"obj"}), records = slice.clone([]string{"", lab_defer_key()}),
+				return lab_text_call(l, e, {instance = "fn_sql_flag_get", result = .Bool,
+				    params = slice.clone([]Lab_Kind{.Obj}), records = slice.clone([]string{"", lab_defer_key()}),
 				    takes = make([]bool, 1), args = slice.clone([]int{id})}), true
 			}
 			if id, found := l.defer_ints[local.binding]; found {
-				return lab_text_call(l, e, {instance = "fn_defer_i64_get", result = "i64",
-				    params = slice.clone([]string{"obj"}), records = slice.clone([]string{"", lab_defer_key()}),
+				return lab_text_call(l, e, {instance = "fn_defer_i64_get", result = .I64,
+				    params = slice.clone([]Lab_Kind{.Obj}), records = slice.clone([]string{"", lab_defer_key()}),
 				    takes = make([]bool, 1), args = slice.clone([]int{id})}), true
 			}
 		}
@@ -1229,10 +1410,10 @@ lab_expr :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool) {
 			op := lab_call(l, e, false) or_return
 			return lab_invoke(l, op), true
 		}
-		if v, ok := e.v.(Match_Expr); ok do return lab_match_value(l, v, "i64")
+		if v, ok := e.v.(Match_Expr); ok do return lab_match_value(l, v, .I64)
 		if local, ok := e.res.(Res_Local); ok && lab_binding_type(l, local.binding).kind == .Never {
-			if id, found := l.locals[local.binding]; found do return id, l.fn.code[id].kind == "i64"
-			return lab_add(l, {op = "const", kind = "i64"}), true
+			if id, found := l.locals[local.binding]; found do return id, l.fn.code[id].kind == .I64
+			return lab_add(l, {op = .Const, kind = .I64}), true
 		}
 	}
 	if !l.early && t != nil && t.kind == .Void {
@@ -1243,9 +1424,9 @@ lab_expr :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool) {
 			local, ok := e.res.(Res_Local)
 			if !ok || local.binding.boxed || local.binding.is_var || lab_binding_type(l, local.binding).kind != .Void do return 0, false
 			id, found := l.locals[local.binding]
-			return id, found && l.fn.code[id].kind == "i64"
-		case Match_Expr: return lab_match_value(l, v, "i64")
-		case If_Expr: return lab_if_value(l, e, v, "i64")
+			return id, found && l.fn.code[id].kind == .I64
+		case Match_Expr: return lab_match_value(l, v, .I64)
+		case If_Expr: return lab_if_value(l, e, v, .I64)
 		case Try_Expr: return lab_result_try(l, v.value)
 		case Call:
 			if res, ok := e.res.(Res_Value_Call); ok {
@@ -1284,13 +1465,13 @@ lab_expr :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool) {
 		}
 		if local, ok := e.res.(Res_Local); ok {
 			id, found := l.locals[local.binding]
-			return id, found && !local.binding.is_var && types_equal(lab_binding_type(l, local.binding), t) && l.fn.code[id].kind == "obj"
+			return id, found && !local.binding.is_var && types_equal(lab_binding_type(l, local.binding), t) && l.fn.code[id].kind == .Obj
 		}
 		return 0, false
 	}
 	if lab_handle_fallback(l, e) do return 0, false
 	kind := lab_kind(t, l.private_owner)
-	if block, ok := e.v.(Block_Expr); ok && !l.early && (kind == "obj" || kind == "str" || kind == "i64" || kind == "bool") {
+	if block, ok := e.v.(Block_Expr); ok && !l.early && (kind == .Obj || kind == .Str || kind == .I64 || kind == .Bool) {
 		outer := len(l.owned)
 		append(&l.owned, ..l.temps[:])
 		clear(&l.temps)
@@ -1303,12 +1484,12 @@ lab_expr :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool) {
 		resize(&l.owned, outer)
 		return lab_join_value(l, join.slot, join.kind), true
 	}
-	if !l.early && kind == "" && t != nil && lab_erased(t) {
-		if res, ok := e.res.(Res_Call); ok && res.f.name == "$parallelStart" do kind = "obj"
+	if !l.early && kind == .Void && t != nil && lab_erased(t) {
+		if res, ok := e.res.(Res_Call); ok && res.f.name == "$parallelStart" do kind = .Obj
 	}
-	if kind == "" || kind == "optional" do return 0, false
+	if kind == .Void || kind == .Optional do return 0, false
 	if res, ok := e.res.(Res_Const); ok do return lab_global_literal(l, e, res.binding, kind)
-	if !l.early && kind == "str" {
+	if !l.early && kind == .Str {
 		if text, known := l.gen.fc.lab_names[e]; known {
 			return lab_literal(l, text), true
 		}
@@ -1327,7 +1508,7 @@ lab_expr :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool) {
 			}
 			// A package-qualified function such as math.sqrt has no value base.
 			if base == nil || base.kind != .Named || base.info.kind != .Record || c_struct_of(base) != nil do return 0, false
-			return lab_field(l, e, field, "obj")
+			return lab_field(l, e, field, .Obj)
 		}
 		return lab_closure_value(l, e)
 	}
@@ -1355,30 +1536,30 @@ lab_expr :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool) {
 		if !ok do return 0, false
 		if slot, found := l.list_slots[local.binding]; found && types_equal(lab_binding_type(l, local.binding), t) {
 			item := lab_kind(t)
-			if lab_result_abi(t) || lab_interface(t) || lab_json_box(t) || lab_reply_set(t) do item = "obj"
-			if item != "" do return lab_list_index(l, slot.key, item, t, slot.holder, slot.index, e.pos), true
+			if lab_result_abi(t) || lab_interface(t) || lab_json_box(t) || lab_reply_set(t) do item = .Obj
+			if item != .Void do return lab_list_index(l, slot.key, item, t, slot.holder, slot.index, e.pos), true
 		}
 		id, found := l.locals[local.binding]
 		// A comparison or an extern may borrow even the last read. Move
 		// only where the ordinary walk actually zeroed the local.
 		if found && e.moves && lab_movable_owner(t) && slice.contains(l.owned[:], id) && (l.early || l.gen.fc.lab_db_moves[e]) {
-			if l.early || l.fn.code[id].kind != "obj_slot" do return 0, false
+			if l.early || l.fn.code[id].kind != .Obj_Slot do return 0, false
 			return lab_db_move(l, e, id, t), true
 		}
 		if found && !l.early && e in l.gen.fc.lab_moves && id+1 != l.updating &&
-		   (l.fn.code[id].kind == "obj_slot" || l.fn.code[id].kind == "str_slot") && l.fn.code[id].op == "slot" {
+		   (l.fn.code[id].kind == .Obj_Slot || l.fn.code[id].kind == .Str_Slot) && l.fn.code[id].op == .Slot {
 			return lab_move_slot_local(l, e, id, kind), true
 		}
-		if found && l.fn.code[id].op == "slot" {
+		if found && l.fn.code[id].op == .Slot {
 			return lab_local_read(l, id, kind), true
 		}
 		return id, found && l.fn.code[id].kind == kind
 	case Int_Lit:
 		n, ok := lab_integer(v.text)
-		if kind != "i64" || !ok || n < 0 do return 0, false
-		return lab_add(l, {op = "const", kind = kind, value = n}), true
+		if kind != .I64 || !ok || n < 0 do return 0, false
+		return lab_add(l, {op = .Const, kind = kind, value = n}), true
 	case Bool_Lit:
-		return lab_add(l, {op = "const", kind = kind, value = v.value ? 1 : 0}), true
+		return lab_add(l, {op = .Const, kind = kind, value = v.value ? 1 : 0}), true
 	case String_Lit:
 		if len(v.parts) != 0 do return lab_interpolate(l, e, v)
 		if len(v.segments) != 1 do return 0, false
@@ -1390,7 +1571,7 @@ lab_expr :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool) {
 		if field_optional(v) do return 0, false
 		if w := lab_wrapped_option(t); w != nil {
 			base := lab_body_type(l, v.base)
-			if base == nil || base.kind != .Named || base.info.kind != .Record || c_struct_of(base) != nil || lab_kind(base) != "obj" do return 0, false
+			if base == nil || base.kind != .Named || base.info.kind != .Record || c_struct_of(base) != nil || lab_kind(base) != .Obj do return 0, false
 			for f, i in base.info.fields {
 				if f.name != v.name || !types_equal(subst(f.type, base.info.params, base.args), t) do continue
 				owner := lab_expr(l, v.base) or_return
@@ -1399,17 +1580,17 @@ lab_expr :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool) {
 			return 0, false
 		}
 		base := lab_body_type(l, v.base)
-		if base != nil && (kind == "str" && lab_string_wrapper(base) || kind == "obj" && lab_wrapped_record(base)) && reads_held(base, v.name) {
+		if base != nil && (kind == .Str && lab_string_wrapper(base) || kind == .Obj && lab_wrapped_record(base)) && reads_held(base, v.name) {
 			return lab_expr(l, v.base)
 		}
-		if base := lab_body_type(l, v.base); kind == "obj" && lab_heap_wrapper(base) && reads_held(base, v.name) {
+		if base := lab_body_type(l, v.base); kind == .Obj && lab_heap_wrapper(base) && reads_held(base, v.name) {
 			if lab_record_key(t) != lab_record_key(base) do return 0, false
 			return lab_expr(l, v.base)
 		}
-		if base := lab_body_type(l, v.base); !l.early && kind == "str" && lab_json_opaque(base) && is_one_value(base) {
+		if base := lab_body_type(l, v.base); !l.early && kind == .Str && lab_json_opaque(base) && is_one_value(base) {
 			return lab_json_member(l, v, t, base, e.pos)
 		}
-		if kind == "i64" && base != nil && lab_nominal_int(base) {
+		if kind == .I64 && base != nil && lab_nominal_int(base) {
 			if reads_held(base, v.name) do return lab_number_value(l, v.base, base)
 			inner := prune(lab_wrapper_base(base))
 			if inner != nil && lab_nominal_int(inner) && reads_held(inner, v.name) {
@@ -1417,7 +1598,7 @@ lab_expr :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool) {
 			}
 		}
 		if lab_bytes(v.base.type) {
-			if kind == "str" && reads_held(prune(v.base.type), v.name) do return lab_bytes_cast(l, e, v.base)
+			if kind == .Str && reads_held(prune(v.base.type), v.name) do return lab_bytes_cast(l, e, v.base)
 			if v.name != "length" do return 0, false
 			return lab_bytes_read(l, e, v.base, nil)
 		}
@@ -1425,11 +1606,11 @@ lab_expr :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool) {
 			if v.name != "length" do return 0, false
 			return lab_bytes_read(l, e, v.base, nil)
 		}
-		if !l.early && is_decimal(base) && kind == "i64" && (v.name == "scale" || v.name == "sign") {
+		if !l.early && is_decimal(base) && kind == .I64 && (v.name == "scale" || v.name == "sign") {
 			id := lab_expr(l, v.base) or_return
-			return lab_decimal_call(l, e, {action = v.name == "scale" ? .Scale : .Sign}, {id}, "i64"), true
+			return lab_decimal_call(l, e, {action = v.name == "scale" ? .Scale : .Sign}, {id}, .I64), true
 		}
-		if !l.early && kind == "i64" && v.name == "length" && base != nil && base.kind == .Named && base.info == range_info {
+		if !l.early && kind == .I64 && v.name == "length" && base != nil && base.kind == .Named && base.info == range_info {
 			id := lab_expr(l, v.base) or_return
 			return lab_range_length(l, e, id, base), true
 		}
@@ -1438,25 +1619,25 @@ lab_expr :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool) {
 				base = bt
 			}
 		}
-		if lab_list_item(base) != "" || lab_float_list(base) {
+		if lab_list_item(base) != .Void || lab_float_list(base) {
 			if v.name != "length" do return 0, false
 			return lab_list_read(l, e, v.base, nil)
 		}
 		if !l.early && !field_optional(v) && !chain_is_optional(v.base) && lab_reply_set(base) do return lab_set_field(l, e, v, base)
-		if lab_kind(base, l.private_owner) == "obj" {
+		if lab_kind(base, l.private_owner) == .Obj {
 			if lab_union(base) do return lab_variant_field(l, e, v, base)
 			// Only reach into records already declared by the prototype.
-			if l.early && kind == "obj" do return 0, false
+			if l.early && kind == .Obj do return 0, false
 			return lab_field(l, e, v, kind)
 		}
-		if v.name != "length" || lab_kind(base) != "str" do return 0, false
+		if v.name != "length" || lab_kind(base) != .Str do return 0, false
 		a := lab_expr(l, v.base) or_return
-		return lab_add(l, {op = "length", kind = kind, a = a}), true
+		return lab_add(l, {op = .Length, kind = kind, a = a}), true
 	case Call:
 		// `build.files`, as the files it was given: see embedded.odin.
 		if made := call_made(v); made != nil && !l.early do return lab_expr(l, made)
 		if res, ok := e.res.(Res_Call); ok && res.f.pkg == c.prelude && res.f.owner == nil &&
-		   res.f.name == "callerName" && res.f.decl.body == nil && len(res.slots) == 0 && kind == "str" {
+		   res.f.name == "callerName" && res.f.decl.body == nil && len(res.slots) == 0 && kind == .Str {
 			if l.early do return 0, false
 			return lab_literal(l, lab_callers_name()), true
 		}
@@ -1490,22 +1671,22 @@ lab_expr :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool) {
 		if conv, ok := e.res.(Res_Conversion); ok && (lab_string_wrapper(t) || lab_heap_wrapper(t)) {
 			return lab_wrapper(l, e, v, conv)
 		}
-		if conv, ok := e.res.(Res_Conversion); ok && kind == "i64" do return lab_number_conversion(l, e, v, conv)
+		if conv, ok := e.res.(Res_Conversion); ok && kind == .I64 do return lab_number_conversion(l, e, v, conv)
 		if res, ok := e.res.(Res_Value_Call); ok do return lab_indirect(l, e, v, res)
 		res, ok := e.res.(Res_Call)
 		if !ok || l.early && call_made(v) != nil do return 0, false
 		if res.f.pkg == c.prelude && res.f.owner == nil && res.f.name == "$embed" do return lab_embed(l, e, v)
 		if res.f.library == "prelude" && res.f.owner == nil && res.f.name == "$askedInABuild" &&
-		   len(v.args) == 0 && kind == "bool" {
-			return lab_add(l, {op = "const", kind = "bool", value = l.gen.asked_in_a_build ? 1 : 0}), true
+		   len(v.args) == 0 && kind == .Bool {
+			return lab_add(l, {op = .Const, kind = .Bool, value = l.gen.asked_in_a_build ? 1 : 0}), true
 		}
 		if res.f.pkg == c.prelude && res.f.owner == nil && res.f.name == "callerPlace" && lab_callers_place(l.gen.emitting.f) {
-			return lab_text_call(l, e, {instance = "fn_caller_place", result = "str", params = slice.clone([]string{"i64"}),
+			return lab_text_call(l, e, {instance = "fn_caller_place", result = .Str, params = slice.clone([]Lab_Kind{.I64}),
 			                            takes = make([]bool, 1), args = slice.clone([]int{l.caller})}), true
 		}
 		if !l.early && res.f.name == "$path" && res.f.owner != nil && res.f.owner.kind == .Interface do return lab_located_path(l, e, res)
 		if !l.early && lab_enum_default(l.gen.emitting) do return lab_enum_default_value(l, res)
-		if !l.early && kind == "bool" && res.f.library == "prelude" && res.receiver != nil && len(res.slots) == 0 &&
+		if !l.early && kind == .Bool && res.f.library == "prelude" && res.receiver != nil && len(res.slots) == 0 &&
 		   (res.f.owner == option_info || res.f.owner == result_info) && param_borrowed(res.f, 0) {
 			if res.f.owner == option_info && (res.f.name == "isSome" || res.f.name == "isNone") {
 				if l.gen.ir_only != nil do return lab_tag_test(l, res.receiver, res.f.name == "isSome")
@@ -1518,11 +1699,11 @@ lab_expr :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool) {
 				if inst != nil && lab_option_tag_self(inst) && !lab_result_projection(res.receiver) {
 					present, ok := lab_tag_test(l, res.receiver, true)
 					if !ok do return 0, false
-					call := Lab_Call{instance = inst.name, symbol = inst.name, result = "bool",
-					                 params = slice.clone([]string{"bool"}), takes = make([]bool, 1),
+					call := Lab_Call{instance = inst.name, symbol = inst.name, result = .Bool,
+					                 params = slice.clone([]Lab_Kind{.Bool}), takes = make([]bool, 1),
 					                 args = slice.clone([]int{present})}
 					append(&l.fn.calls, call)
-					return lab_invoke(l, {op = "call", kind = "bool", a = len(l.fn.calls) - 1, line = int(e.pos.line)}), true
+					return lab_invoke(l, {op = .Call, kind = .Bool, a = len(l.fn.calls) - 1, line = int(e.pos.line)}), true
 				}
 				if e not_in l.gen.fc.lab_calls || lab_result_projection(res.receiver) || lab_held_option(lab_body_type(l, res.receiver)) {
 					return lab_tag_test(l, res.receiver, res.f.name == "isSome")
@@ -1556,10 +1737,10 @@ lab_expr :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool) {
 				return lab_expr(l, arg)
 			}
 			fk, tk := lab_kind(from, l.private_owner), lab_kind(to, l.private_owner)
-			if fk != "" && fk == tk && lab_box_ctype(from) == lab_box_ctype(to) &&
-			   (fk != "obj" || lab_record_key(from) == lab_record_key(to)) {
+			if fk != .Void && fk == tk && lab_box_ctype(from) == lab_box_ctype(to) &&
+			   (fk != .Obj || lab_record_key(from) == lab_record_key(to)) {
 				if local, bound := arg.res.(Res_Local); bound && !local.binding.is_var && arg.moves {
-					if id, found := l.locals[local.binding]; found && l.fn.code[id].op != "slot" {
+					if id, found := l.locals[local.binding]; found && l.fn.code[id].op != .Slot {
 						if _, was := lab_move_value(l, id); was do return id, true
 					}
 				}
@@ -1572,15 +1753,15 @@ lab_expr :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool) {
 				return id, true
 			}
 		}
-		if (kind == "str" || lab_bytes(t)) && lab_same_cast(l, e, res) do return lab_expr(l, res.slots[0])
+		if (kind == .Str || lab_bytes(t)) && lab_same_cast(l, e, res) do return lab_expr(l, res.slots[0])
 		if lab_same_cast(l, e, res) {
 			arg := res.slots[0]
-			if kind == "i64" && lab_number_type(t) do return lab_number_value(l, arg, t)
+			if kind == .I64 && lab_number_type(t) do return lab_number_value(l, arg, t)
 			id, ok := lab_expr(l, arg)
 			return id, ok && l.fn.code[id].kind == kind
 		}
 		if !l.early && res.f.library == "prelude" && res.f.owner == nil && res.f.name == "$asSame" &&
-		   len(res.slots) == 1 && res.slots[0] != nil && len(res.to) == 2 && kind != "" && kind != "optional" {
+		   len(res.slots) == 1 && res.slots[0] != nil && len(res.to) == 2 && kind != .Void && kind != .Optional {
 			arg := res.slots[0]
 			_ = lab_expr(l, arg) or_return
 			lab_end_expr(l)
@@ -1590,9 +1771,9 @@ lab_expr :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool) {
 			name := aprintf("fn_same_panic_%s_%d", l.gen.fc.name, len(l.fn.calls))
 			l.same_panics[name] = msg
 			call := Lab_Call{instance = name, symbol = name, result = kind}
-			if kind == "obj" do call.records = slice.clone([]string{lab_record_key(t)})
+			if kind == .Obj do call.records = slice.clone([]string{lab_record_key(t)})
 			append(&l.fn.calls, call)
-			return lab_invoke(l, {op = "call", kind = kind, a = len(l.fn.calls) - 1, line = int(e.pos.line)}), true
+			return lab_invoke(l, {op = .Call, kind = kind, a = len(l.fn.calls) - 1, line = int(e.pos.line)}), true
 		}
 		if res.f.decl != nil && res.f.decl.is_extern do return lab_extern_call(l, e, res)
 		if lab_channel(t) && res.f.name == "bounded" do return lab_bounded(l, e, res)
@@ -1602,21 +1783,21 @@ lab_expr :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool) {
 		   len(res.slots) == 1 && e not_in l.gen.fc.lab_calls {
 			return lab_bytes_literal(l, e, res.slots[0])
 		}
-		if !l.early && kind == "str" && lab_text_method(res) && res.f.name == "slice" {
+		if !l.early && kind == .Str && lab_text_method(res) && res.f.name == "slice" {
 			return lab_text_slice(l, e, res)
 		}
-		if !l.early && res.f.library == "prelude" && res.f.name == "byteLength" && kind == "i64" {
+		if !l.early && res.f.library == "prelude" && res.f.name == "byteLength" && kind == .I64 {
 			return lab_char_width(l, e, res)
 		}
 		// Direct string methods use dedicated ops, also when optional
 		// chaining recorded the same builtin instance for lifted calls.
-		if res.receiver != nil && res.f.decl.body == nil && lab_kind(res.receiver.type) == "str" && len(v.args) == 1 &&
+		if res.receiver != nil && res.f.decl.body == nil && lab_kind(res.receiver.type) == .Str && len(v.args) == 1 &&
 		   (res.f.name == "byteAt" || res.f.name == "contains" || res.f.name == "startsWith" || res.f.name == "endsWith") {
 			switch res.f.name {
 			case "byteAt":
-				if res.f.library != "prelude" || lab_kind(v.args[0].value.type) != "i64" || kind != "i64" do return 0, false
+				if res.f.library != "prelude" || lab_kind(v.args[0].value.type) != .I64 || kind != .I64 do return 0, false
 			case "contains", "startsWith", "endsWith":
-				if lab_kind(v.args[0].value.type) != "str" || kind != "bool" do return 0, false
+				if lab_kind(v.args[0].value.type) != .Str || kind != .Bool do return 0, false
 			}
 			a := lab_expr(l, res.receiver) or_return
 			if l.early {
@@ -1627,8 +1808,8 @@ lab_expr :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool) {
 				append(&l.discovery, Lab_Discovery{e, -1})
 			}
 			b := lab_expr(l, v.args[0].value) or_return
-			if res.f.name == "byteAt" do return lab_add(l, {op = "byteAt", kind = kind, a = a, b = b, line = int(e.pos.line)}), true
-			return lab_add(l, {op = res.f.name, kind = kind, a = a, b = b}), true
+			if res.f.name == "byteAt" do return lab_add(l, {op = .Byte_At, kind = kind, a = a, b = b, line = int(e.pos.line)}), true
+			return lab_add(l, {op = lab_text_check(res.f.name), kind = kind, a = a, b = b}), true
 		}
 		if l.early ? res.f.decl.body != nil : e in l.gen.fc.lab_calls {
 			op := lab_call(l, e, false) or_return
@@ -1638,22 +1819,22 @@ lab_expr :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool) {
 				self := l.fn.calls[op.a].args[0]
 				if at, moved := slice.linear_search(l.temps[:], self); moved {
 					ordered_remove(&l.temps, at)
-					lab_add(l, {op = "release", a = self})
+					lab_add(l, {op = .Release, a = self})
 				}
 			}
 			return id, true
 		}
 		return 0, false
 	case Unary:
-		if kind == "i64" do return lab_int_unary(l, e, v)
-		if !l.early && kind == "bool" && v.op == .Not {
+		if kind == .I64 do return lab_int_unary(l, e, v)
+		if !l.early && kind == .Bool && v.op == .Not {
 			id := lab_expr(l, v.value) or_return
 			return lab_not(l, id), true
 		}
 	case Is_Expr:
 		return lab_is(l, v)
 	case Try_Expr:
-		if kind == "i64" || kind == "bool" || lab_reference(kind) do return lab_result_try(l, v.value)
+		if kind == .I64 || kind == .Bool || lab_reference(kind) do return lab_result_try(l, v.value)
 	case If_Expr:
 		if !l.early do return lab_if_value(l, e, v, kind)
 	case Match_Expr:
@@ -1667,11 +1848,11 @@ lab_expr :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool) {
 		}
 		if v.op == .Coalesce && lab_reference(kind) && lab_ref_option(lab_body_type(l, v.left)) do return lab_ref_default(l, v, kind)
 		if !l.early && v.op == .Coalesce && lab_result_type(lab_body_type(l, v.left)) do return lab_result_default(l, v, kind)
-		if v.op == .Coalesce && (kind == "i64" || kind == "bool") do return lab_coalesce(l, v)
-		if l.assert_values != nil && kind == "bool" && lab_assert_late_read(l, v) do return 0, false
+		if v.op == .Coalesce && (kind == .I64 || kind == .Bool) do return lab_coalesce(l, v)
+		if l.assert_values != nil && kind == .Bool && lab_assert_late_read(l, v) do return 0, false
 		left := lab_body_type(l, v.left)
-		if kind == "bool" && (lab_float_word(left) || lab_f32_type(left)) do return lab_float_compare(l, e, v)
-		if !l.early && kind == "bool" && lab_decimal_type(left) do return lab_decimal_binary(l, e, v, "bool")
+		if kind == .Bool && (lab_float_word(left) || lab_f32_type(left)) do return lab_float_compare(l, e, v)
+		if !l.early && kind == .Bool && lab_decimal_type(left) do return lab_decimal_binary(l, e, v, .Bool)
 		if lab_char_type(left) {
 			return lab_char_compare(l, v)
 		}
@@ -1690,15 +1871,15 @@ lab_expr :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool) {
 		if (v.op == .Eq || v.op == .Ne) && lab_enum(left) && lab_same_object(left, lab_body_type(l, v.right)) {
 			a := lab_tag(l, v.left) or_return
 			b := lab_tag(l, v.right) or_return
-			return lab_add(l, {op = v.op == .Eq ? "eq" : "ne", kind = "bool", a = a, b = b}), true
+			return lab_add(l, {op = v.op == .Eq ? .Eq : .Ne, kind = .Bool, a = a, b = b}), true
 		}
 		if !l.early && (v.op == .Eq || v.op == .Ne) &&
-		   (lab_kind(left) == "obj" || lab_ref_option(left) || lab_result_abi(left) || lab_interface(left)) {
+		   (lab_kind(left) == .Obj || lab_ref_option(left) || lab_result_abi(left) || lab_interface(left)) {
 			return lab_object_equal(l, e, v)
 		}
 		if lab_string_wrapper(left) && (l.early || v.op != .Eq && v.op != .Ne) do return 0, false
 		a, b: int
-		if kind == "bool" && lab_number_type(left) {
+		if kind == .Bool && lab_number_type(left) {
 			a, b = lab_integer_pair(l, v, left) or_return
 		} else {
 			a = lab_expr(l, v.left) or_return
@@ -1706,51 +1887,51 @@ lab_expr :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool) {
 		}
 		t := l.fn.code[a].kind
 		if t != l.fn.code[b].kind do return 0, false
-		if t == "str" && v.op == .Eq do return lab_add(l, {op = "equal", kind = "bool", a = a, b = b}), true
-		if t == "str" && v.op == .Ne do return lab_text_ne(l, e, a, b), true
-		if !l.early && t == "bool" && (v.op == .Eq || v.op == .Ne) {
-			equal := lab_text_call(l, e, {instance = "fn_bool_equal", result = "bool",
-			    params = slice.clone([]string{"bool", "bool"}), takes = make([]bool, 2), args = slice.clone([]int{a, b})})
+		if t == .Str && v.op == .Eq do return lab_add(l, {op = .Equal, kind = .Bool, a = a, b = b}), true
+		if t == .Str && v.op == .Ne do return lab_text_ne(l, e, a, b), true
+		if !l.early && t == .Bool && (v.op == .Eq || v.op == .Ne) {
+			equal := lab_text_call(l, e, {instance = "fn_bool_equal", result = .Bool,
+			    params = slice.clone([]Lab_Kind{.Bool, .Bool}), takes = make([]bool, 2), args = slice.clone([]int{a, b})})
 			return v.op == .Eq ? equal : lab_not(l, equal), true
 		}
-		if !l.early && (t == "str" || t == "obj") && (v.op == .Lt || v.op == .Le || v.op == .Gt || v.op == .Ge) {
-			if t == "str" {
+		if !l.early && (t == .Str || t == .Obj) && (v.op == .Lt || v.op == .Le || v.op == .Gt || v.op == .Ge) {
+			if t == .Str {
 				a = lab_option_call(l, e, "fn_text_compare", {a, b})
 			} else {
 				if lab_assert_late_read(l, v) || !types_equal(lab_call_type(left), lab_call_type(lab_body_type(l, v.right))) do return 0, false
 				cmp := lab_order_name(left)
 				if cmp == "" do return 0, false
 				key := lab_record_key(left)
-				call := Lab_Call{instance = aprintf("fn_%s", cmp), result = "i64", records = slice.clone([]string{"", key, key}),
-				                 params = slice.clone([]string{"obj", "obj"}), args = slice.clone([]int{a, b}), takes = make([]bool, 2)}
+				call := Lab_Call{instance = aprintf("fn_%s", cmp), result = .I64, records = slice.clone([]string{"", key, key}),
+				                 params = slice.clone([]Lab_Kind{.Obj, .Obj}), args = slice.clone([]int{a, b}), takes = make([]bool, 2)}
 				a = lab_shape_call(l, {.Compare, left, 0, 0, "", nil}, call, int(e.pos.line))
 			}
-			b = lab_add(l, {op = "const", kind = "i64"})
-			t = "i64"
+			b = lab_add(l, {op = .Const, kind = .I64})
+			t = .I64
 		}
-		if t != "i64" do return 0, false
+		if t != .I64 do return 0, false
 		if (v.op == .Add || v.op == .Sub || v.op == .Mul) && !lab_local_site(l, e.pos) {
 			return lab_math_call(l, v.op, a, b, e.pos), true
 		}
-		op := ""
+		op: Lab_Opcode
 		#partial switch v.op {
-		case .Add: op = "add"
-		case .Sub: op = "sub"
+		case .Add: op = .Add
+		case .Sub: op = .Sub
 		case .Mul:
 			if l.gen.fc.callers_place && lab_duration_location(l.gen.emitting.f) {
 				return lab_option_call(l, e, "fn_duration_scale", {a, b}), true
 			}
-			op = "mul"
+			op = .Mul
 		case .Bit_And, .Bit_Or, .Bit_Xor, .Add_Wrap, .Sub_Wrap, .Mul_Wrap, .Div, .Rem, .Shl, .Shr:
-			if kind == "i64" do return lab_math_call(l, v.op, a, b, e.pos), true
-		case .Lt: op = "lt"
-		case .Le: op = "le"
-		case .Gt: op = "gt"
-		case .Ge: op = "ge"
-		case .Eq: op = "eq"
-		case .Ne: op = "ne"
+			if kind == .I64 do return lab_math_call(l, v.op, a, b, e.pos), true
+		case .Lt: op = .Lt
+		case .Le: op = .Le
+		case .Gt: op = .Gt
+		case .Ge: op = .Ge
+		case .Eq: op = .Eq
+		case .Ne: op = .Ne
 		}
-		if op != "" do return lab_add(l, {op = op, kind = kind, a = a, b = b, line = int(e.pos.line)}), true
+		if op != .Unset do return lab_add(l, {op = op, kind = kind, a = a, b = b, line = int(e.pos.line)}), true
 	}
 	return 0, false
 }
@@ -1773,9 +1954,9 @@ lab_branch :: proc(l: ^Lab_Lowering, e: ^Expr, on_true: bool) -> bool {
 	}
 	if v, ok := e.v.(Unary); ok && v.op == .Not do return lab_branch(l, v.value, !on_true)
 	id, ok := lab_expr(l, e)
-	if !ok || l.fn.code[id].kind != "bool" do return false
+	if !ok || l.fn.code[id].kind != .Bool do return false
 	lab_end_expr(l)
-	lab_add(l, {op = on_true ? "when" : "unless", a = id, target = -1})
+	lab_add(l, {op = on_true ? .When : .Unless, a = id, target = -1})
 	return true
 }
 
@@ -1799,8 +1980,8 @@ lab_return :: proc(l: ^Lab_Lowering, e: ^Expr) -> bool {
 	if e == nil {
 		if l.gen.emitting.ret.kind != .Void do return false
 		lab_finish(l)
-		zero := lab_add(l, {op = "const", kind = "i64"})
-		lab_add(l, {op = "return", a = zero})
+		zero := lab_add(l, {op = .Const, kind = .I64})
+		lab_add(l, {op = .Return, a = zero})
 		return true
 	}
 	if v, ok := e.v.(If_Expr); ok do return v.otherwise != nil && lab_if(l, e, v)
@@ -1809,11 +1990,11 @@ lab_return :: proc(l: ^Lab_Lowering, e: ^Expr) -> bool {
 	if res, call := e.res.(Res_Call); call && res.f.pkg == c.prelude && res.f.owner == nil && res.f.name == "panic" {
 		if about_caller(l.gen.emitting.f) do return false
 		kind := l.fn.result
-		id, ok := lab_panic_string(l, e, res, kind == "optional" ? "i64" : kind)
+		id, ok := lab_panic_string(l, e, res, kind == .Optional ? .I64 : kind)
 		if !ok do return false
 		lab_finish(l, lab_reference(kind) ? id : -1)
-		if kind == "optional" do lab_add(l, {op = "none"})
-		else do lab_add(l, {op = "return", a = id})
+		if kind == .Optional do lab_add(l, {op = .None})
+		else do lab_add(l, {op = .Return, a = id})
 		return true
 	}
 	if lab_float_word(l.gen.emitting.ret) || lab_char_type(l.gen.emitting.ret) {
@@ -1821,28 +2002,28 @@ lab_return :: proc(l: ^Lab_Lowering, e: ^Expr) -> bool {
 		id, ok := value(l, e)
 		if !ok do return false
 		lab_finish(l)
-		lab_add(l, {op = "return", a = id})
+		lab_add(l, {op = .Return, a = id})
 		return true
 	}
 	pair, binary := e.v.(Binary)
 	unary, single := e.v.(Unary)
 	if lab_ref_option(l.gen.fc.ret) || lab_interface_option(l.gen.fc.ret) do return lab_ref_return(l, e)
-	if l.fn.result == "bool" && (binary && (pair.op == .And || pair.op == .Or) || single && unary.op == .Not) {
+	if l.fn.result == .Bool && (binary && (pair.op == .And || pair.op == .Or) || single && unary.op == .Not) {
 		start := len(l.fn.code)
 		if !lab_branch(l, e, false) do return false
 		end := len(l.fn.code)
 		for value in ([2]i64{1, 0}) {
 			if value == 0 do lab_patch(l, start, end)
-			id := lab_add(l, {op = "const", kind = "bool", value = value})
+			id := lab_add(l, {op = .Const, kind = .Bool, value = value})
 			lab_finish(l)
-			lab_add(l, {op = "return", a = id})
+			lab_add(l, {op = .Return, a = id})
 		}
 		return true
 	}
-	if l.fn.result == "optional" {
+	if l.fn.result == .Optional {
 		if none, ok := e.res.(Res_Unit); ok && none.info == option_info && none.index == 1 {
 			lab_finish(l)
-			lab_add(l, {op = "none"})
+			lab_add(l, {op = .None})
 			return true
 		}
 		some, ok := e.res.(Res_Variant_Call)
@@ -1851,14 +2032,14 @@ lab_return :: proc(l: ^Lab_Lowering, e: ^Expr) -> bool {
 		id, valid := lab_some_word(l, some.slots[0])
 		if !valid do return false
 		lab_finish(l)
-		lab_add(l, {op = "some", a = id})
+		lab_add(l, {op = .Some, a = id})
 		return true
 	}
 	if ret := l.gen.fc.ret; lab_number_type(ret) {
 		id, ok := lab_number_value(l, e, ret)
 		if !ok do return false
 		lab_finish(l)
-		lab_add(l, {op = "return", a = id})
+		lab_add(l, {op = .Return, a = id})
 		return true
 	}
 	at, moved := lab_move_freeze(l, e)
@@ -1884,7 +2065,7 @@ lab_return :: proc(l: ^Lab_Lowering, e: ^Expr) -> bool {
 		if !ok do return false
 	}
 	lab_finish(l, lab_reference(l.fn.result) ? id : -1)
-	lab_add(l, {op = "return", a = id})
+	lab_add(l, {op = .Return, a = id})
 	return true
 }
 
@@ -2026,7 +2207,7 @@ lab_lower :: proc(g: ^Gen, inst: ^Instance, ret_name: string, early := false, ga
 	}
 	sql := !early && lab_sql_entry(inst)
 	special := f.decl.is_generated && !lab_generated_body(f) || f.decl.written_at != nil
-	if special && !sql && !evaluator || f.decl.is_fixture || f.decl.fixture_host ||
+	if special && !sql && !evaluator || (f.decl.is_fixture || f.decl.fixture_host) && !(g.ir_only != nil && lab_testing) ||
 	   early && f in g.made_without || len(f.bindings) + offset != len(inst.params) ||
 	   g.fc.callers_place && !lab_duration_scale(inst) && !lab_callers_place(f) {
 		if gap != nil do gap.reason = "special entry"
@@ -2049,11 +2230,11 @@ lab_lower :: proc(g: ^Gen, inst: ^Instance, ret_name: string, early := false, ga
 	l.fn.result = lab_kind(inst.ret, l.private_owner)
 	float_result := lab_float_word(inst.ret) || lab_f32_type(inst.ret)
 	if early && lab_f32_type(inst.ret) do return {}, false
-	if float_result do l.fn.result = "i64"
-	if !early && (inst.ret.kind == .Void || inst.ret.kind == .Never) do l.fn.result = "i64"
+	if float_result do l.fn.result = .I64
+	if !early && (inst.ret.kind == .Void || inst.ret.kind == .Never) do l.fn.result = .I64
 	result_tag := !early && lab_result_tag_self(inst)
 	project := result_tag && inst.ret.info == option_info
-	if project do l.fn.result = "bool"
+	if project do l.fn.result = .Bool
 	ref_option := !early && !project && lab_ref_option(inst.ret)
 	interface_option_result := !early && !project && lab_interface_option(inst.ret)
 	wrapped_result := !early && !project && lab_wrapped_option(inst.ret) != nil
@@ -2067,18 +2248,18 @@ lab_lower :: proc(g: ^Gen, inst: ^Instance, ret_name: string, early := false, ga
 	if task_wait {
 		// Only the slot projection and C entry see these payloads. Even
 		// a list with unrepresentable elements is one counted reference.
-		if inst.ret.kind == .Never do l.fn.result = "i64"
-		if inst.ret.kind == .Named && inst.ret.info == list_info do l.fn.result = "obj"
+		if inst.ret.kind == .Never do l.fn.result = .I64
+		if inst.ret.kind == .Named && inst.ret.info == list_info do l.fn.result = .Obj
 		if lab_task_held(inst.ret) do held_result = true
 	}
 	result_self := !early && !result_tag && lab_result_receiver(inst)
-	if ref_option || wrapped_result || held_result || interface_option_result do l.fn.result = "obj"
-	if lab_number_type(inst.ret) || !early && lab_char_type(inst.ret) do l.fn.result = "i64"
-	if l.fn.result == "" || lab_closure_type(inst.ret) && !lab_result_closed(inst.ret) {
+	if ref_option || wrapped_result || held_result || interface_option_result do l.fn.result = .Obj
+	if lab_number_type(inst.ret) || !early && lab_char_type(inst.ret) do l.fn.result = .I64
+	if l.fn.result == .Void || lab_closure_type(inst.ret) && !lab_result_closed(inst.ret) {
 		if gap != nil do gap.reason, gap.detail = "result", type_name(inst.ret)
 		return {}, false
 	}
-	if early && l.fn.result == "obj" {
+	if early && l.fn.result == .Obj {
 		// The prototype already requested the layout of this constructor.
 		// Other object results still rely on ordinary discovery.
 		body := f.decl.body.stmts
@@ -2091,20 +2272,20 @@ lab_lower :: proc(g: ^Gen, inst: ^Instance, ret_name: string, early := false, ga
 	for t, i in inst.params {
 		if gap != nil do gap.param = t
 		if tag_self {
-			l.locals[f.self_binding] = lab_argument(&l, "bool", false)
+			l.locals[f.self_binding] = lab_argument(&l, .Bool, false)
 			continue
 		}
 		if !early && i >= offset && lab_unit_param(t) {
 			b := f.bindings[i - offset]
 			if b == nil || b.boxed || b.is_var || !lab_unit_param(lab_binding_type(&l, b)) do return {}, false
-			l.locals[b] = lab_argument(&l, "i64", false)
+			l.locals[b] = lab_argument(&l, .I64, false)
 			continue
 		}
 		if lab_number_type(t) {
 			if early && lab_f32_type(t) do return {}, false
 			b := i < offset ? f.self_binding : f.bindings[i - offset]
 			if b == nil || b.boxed || b.is_var || !types_equal(lab_binding_type(&l, b), t) do return {}, false
-			l.numbers[b] = lab_argument(&l, "i64", false)
+			l.numbers[b] = lab_argument(&l, .I64, false)
 			// Inside its rule, bare self is the held int. self.value and
 			// calls on the wrapper still use the nominal binding.
 			if b.held && lab_nominal_int(t) do l.locals[b] = l.numbers[b]
@@ -2113,13 +2294,13 @@ lab_lower :: proc(g: ^Gen, inst: ^Instance, ret_name: string, early := false, ga
 		if lab_float_word(t) {
 			b := i < offset ? f.self_binding : f.bindings[i - offset]
 			if b == nil || b.boxed || b.is_var || !types_equal(t, lab_call_type(lab_binding_type(&l, b))) do return {}, false
-			l.floats[b] = lab_argument(&l, "i64", false)
+			l.floats[b] = lab_argument(&l, .I64, false)
 			continue
 		}
 		if lab_char_type(t) {
 			b := i < offset ? f.self_binding : f.bindings[i - offset]
 			if b == nil || b.boxed || b.is_var || !lab_char_type(lab_binding_type(&l, b)) do return {}, false
-			l.chars[b] = lab_argument(&l, "i64", false)
+			l.chars[b] = lab_argument(&l, .I64, false)
 			continue
 		}
 		opaque := !early && lab_json_param(inst, i) && lab_json_opaque(t)
@@ -2127,21 +2308,21 @@ lab_lower :: proc(g: ^Gen, inst: ^Instance, ret_name: string, early := false, ga
 			b := i < offset ? f.self_binding : f.bindings[i - offset]
 			if b == nil || b.boxed || b.is_var || !types_equal(lab_binding_type(&l, b), t) do return {}, false
 			if opaque && lab_item_type(t) == nil do return {}, false
-			l.locals[b] = lab_argument(&l, "obj", !(opaque && lab_json_box(t)) && !param_borrowed(f, i))
+			l.locals[b] = lab_argument(&l, .Obj, !(opaque && lab_json_box(t)) && !param_borrowed(f, i))
 			continue
 		}
 		if !early && lab_entry_box(inst, i) {
 			b := i < offset ? f.self_binding : f.bindings[i - offset]
 			if b == nil || b.boxed || b.is_var || !lab_same_aggregate(t, lab_binding_type(&l, b)) do return {}, false
-			l.locals[b] = lab_argument(&l, "obj", false)
+			l.locals[b] = lab_argument(&l, .Obj, false)
 			continue
 		}
 		kind := lab_kind(t, l.private_owner)
-		if !early && lab_keeper_scope(inst, i) do kind = "obj"
-		if !early && f.pkg == c.prelude && f.name == "$part" && i == 1 && lab_wrapped_record(t) do kind = "obj"
-		if i == 0 && result_self do kind = "obj"
-		if kind == "" do return {}, false
-		if i < offset && kind != "obj" && f.default_self == nil && f.owner != option_info &&
+		if !early && lab_keeper_scope(inst, i) do kind = .Obj
+		if !early && f.pkg == c.prelude && f.name == "$part" && i == 1 && lab_wrapped_record(t) do kind = .Obj
+		if i == 0 && result_self do kind = .Obj
+		if kind == .Void do return {}, false
+		if i < offset && kind != .Obj && f.default_self == nil && f.owner != option_info &&
 		   !lab_text_self(f, t) && !lab_string_wrapper(t) {
 			return {}, false
 		}
@@ -2150,10 +2331,10 @@ lab_lower :: proc(g: ^Gen, inst: ^Instance, ret_name: string, early := false, ga
 		   !types_equal(lab_binding_type(&l, binding), t)) {
 			return {}, false
 		}
-		if kind == "optional" {
+		if kind == .Optional {
 			if early || binding == nil || binding.boxed || binding.is_var || !types_equal(lab_binding_type(&l, binding), t) do return {}, false
-			present := lab_argument(&l, "bool", false)
-			value := lab_argument(&l, "i64", false)
+			present := lab_argument(&l, .Bool, false)
+			value := lab_argument(&l, .I64, false)
 			l.options[binding] = {present, value}
 			continue
 		}
@@ -2171,7 +2352,7 @@ lab_lower :: proc(g: ^Gen, inst: ^Instance, ret_name: string, early := false, ga
 			if at, ok := slice.linear_search(l.owned[:], id); ok {
 				if weak {
 					slot := lab_join_slot(&l, l.fn.code[id].kind)
-					lab_add(&l, {op = "store", a = slot, b = id})
+					lab_add(&l, {op = .Store, a = slot, b = id})
 					l.locals[b], l.owned[at] = slot, slot
 					continue
 				}
@@ -2182,13 +2363,14 @@ lab_lower :: proc(g: ^Gen, inst: ^Instance, ret_name: string, early := false, ga
 	}
 	if lab_callers_place(f) {
 		// Save before any callee can overwrite the thread's sl_where.
-		append(&l.fn.calls, Lab_Call{instance = "fn_caller_save", symbol = "fn_caller_save", result = "i64"})
-		l.caller = lab_invoke(&l, {op = "call", kind = "i64", a = 0, line = int(f.decl.pos.line)})
+		append(&l.fn.calls, Lab_Call{instance = "fn_caller_save", symbol = "fn_caller_save", result = .I64})
+		l.caller = lab_invoke(&l, {op = .Call, kind = .I64, a = 0, line = int(f.decl.pos.line)})
 	}
+	lab_cover_enter(&l, inst)
 	if result_tag {
 		present := l.locals[f.self_binding]
 		if f.name == "isErr" || f.name == "err" do present = lab_not(&l, present)
-		lab_add(&l, {op = "return", a = present})
+		lab_add(&l, {op = .Return, a = present})
 	} else if sql || !early && lab_sql_constraints(f) {
 		if !lab_sql_query(&l, inst) do return {}, false
 	} else if l.private_owner != nil && f.owner.name == "Cancel" && f.name == "run" {
@@ -2205,7 +2387,7 @@ lab_lower :: proc(g: ^Gen, inst: ^Instance, ret_name: string, early := false, ga
 		for binding, id in l.locals {
 			if binding == nil || binding.boxed do return {}, false
 			kind := l.fn.code[id].kind
-			if kind != "slot" && kind != lab_kind(binding.type) do return {}, false
+			if kind != .Slot && kind != lab_kind(binding.type) do return {}, false
 		}
 	}
 	l.fn.records = lab_records(inst, l.fn.params[:], l.fn.result)
@@ -2216,6 +2398,9 @@ lab_lower :: proc(g: ^Gen, inst: ^Instance, ret_name: string, early := false, ga
 	if lab_callers_place(f) && !lab_caller_safe(&l) do return {}, false
 	if early || leaf != nil do lab_discover(&l, leaf)
 	l.fn.name = aprintf("lab_%s", inst.name)
+	// A fixture for a test is its body, which the runner starts as a task of its own: see lab_ir_fixture_use.
+	if lab_parked_fixture(f) do l.fn.name = aprintf("lab_%s_setup", inst.name)
+	lab_cover_named(&l, inst)
 	if g.ir_only != nil do return {}, lab_ir_publish(&l)
 	if sql {
 		for &op in l.fn.code do if op.line != 0 do op.line = l.fn.line
@@ -2266,7 +2451,7 @@ lab_lower :: proc(g: ^Gen, inst: ^Instance, ret_name: string, early := false, ga
 	for kind, i in l.fn.params do sbprintf(&b, "%s%s", i > 0 ? ", " : "", lab_c_type(kind))
 	if len(l.fn.params) == 0 do strings.write_string(&b, "void")
 	raw_result := !early && lab_raw_pointer(inst.ret)
-	prefix := l.fn.result == "optional" ? "LabOptional r = " : ref_option ? "void *r = " : "return "
+	prefix := l.fn.result == .Optional ? "LabOptional r = " : ref_option ? "void *r = " : "return "
 	if wrapped_result || held_result || interface_option_result do prefix = "void *r = "
 	if project do prefix = "bool r = "
 	if float_result do prefix = "int64_t r = "
@@ -2292,7 +2477,7 @@ lab_lower :: proc(g: ^Gen, inst: ^Instance, ret_name: string, early := false, ga
 			sbprintf(&b, "sl_a%d.tag == 0 ? sl_a%d.as.v_f_Some.sl_p0 : NULL", i, i)
 		} else if w := lab_wrapped_option(t); w != nil {
 			sbprintf(&b, "sl_a%d.tag == 0 ? sl_a%d.as.v_f_Some.sl_p0 : NULL", i, i)
-		} else if lab_kind(t) == "optional" {
+		} else if lab_kind(t) == .Optional {
 			if lab_raw_pointer(t.args[0]) {
 				sbprintf(&b, "sl_a%d.tag == 0, sl_a%d.tag == 0 ? (int64_t)(uintptr_t)sl_a%d.as.v_f_Some.sl_p0 : 0", i, i, i)
 			} else do sbprintf(&b, "sl_a%d.tag == 0, sl_a%d.tag == 0 ? sl_a%d.as.v_f_Some.sl_p0 : 0", i, i, i)
@@ -2314,7 +2499,7 @@ lab_lower :: proc(g: ^Gen, inst: ^Instance, ret_name: string, early := false, ga
 				sbprintf(&b, "  sl_release(box%d);\n", i)
 			}
 		}
-		if !ref_option && !wrapped_result && !float_result && !held_result && !interface_option_result && !raw_result && l.fn.result != "optional" do strings.write_string(&b, "  return r;\n")
+		if !ref_option && !wrapped_result && !float_result && !held_result && !interface_option_result && !raw_result && l.fn.result != .Optional do strings.write_string(&b, "  return r;\n")
 	}
 	if lab_wrapped_interface(inst.ret) {
 		w := lab_wrapped_option(inst.ret)
@@ -2333,7 +2518,7 @@ lab_lower :: proc(g: ^Gen, inst: ^Instance, ret_name: string, early := false, ga
 	if raw_result do sbprintf(&b, "  return (%s)(uintptr_t)r;\n", lab_option_c_type(inst.ret))
 	if lab_float_type(inst.ret) do strings.write_string(&b, "  double out; memcpy(&out, &r, sizeof out); return out;\n")
 	if lab_f32_type(inst.ret) do strings.write_string(&b, "  uint32_t bits = (uint32_t)r; float out; memcpy(&out, &bits, sizeof out); return out;\n")
-	if l.fn.result == "optional" {
+	if l.fn.result == .Optional {
 		if lab_raw_pointer(inst.ret.args[0]) {
 			sbprintf(&b, "  %s out = {{.tag = r.tag}}; out.as.v_f_Some.sl_p0 = (void *)(uintptr_t)r.value; return out;\n", ret_name)
 		} else do sbprintf(&b, "  %s out = {{.tag = r.tag}}; out.as.v_f_Some.sl_p0 = r.value; return out;\n", ret_name)
@@ -2393,7 +2578,7 @@ lab_exit_tails :: proc(l: ^Lab_Lowering, from: int) -> int {
 	}
 	for node := roots; node >= 0; node = l.tails[node].sibling {
 		lab_write_tail(l, node)
-		lab_add(l, {op = "unwind"})
+		lab_add(l, {op = .Unwind})
 	}
 	return to
 }
@@ -2416,7 +2601,7 @@ lab_write_tail :: proc(l: ^Lab_Lowering, node: int) {
 	// Each piece but the last jumps here. Chain those jumps by their target.
 	jumps, fell := -1, false
 	piece :: proc(l: ^Lab_Lowering, jumps: ^int, fell: ^bool) {
-		if fell^ do jumps^ = lab_add(l, {op = "jump", target = jumps^})
+		if fell^ do jumps^ = lab_add(l, {op = .Jump, target = jumps^})
 		fell^ = true
 	}
 	for n := l.tails[node].child; n >= 0; n = l.tails[n].sibling {
@@ -2430,13 +2615,13 @@ lab_write_tail :: proc(l: ^Lab_Lowering, node: int) {
 		if rows != 0 {
 			if _, found := slice.linear_search(l.exit_ids[exit.owned[0]:exit.owned[1]], rows); !found do rows = 0
 		}
-		panics := op.op != "guard" && op.op != "byteAt"
+		panics := op.op != .Guard && op.op != .Byte_At
 		if !panics && rows == 0 && exit.temps[0] == exit.temps[1] && exit.defers[0] == exit.defers[1] do continue
 		piece(l, &jumps, &fell)
 		l.fn.code[exit.at].target = len(l.fn.code)
-		if panics do lab_add(l, {op = "panic", line = op.line, a = exit.at})
+		if panics do lab_add(l, {op = .Panic, line = op.line, a = exit.at})
 		lab_release(l, l.exit_ids[exit.temps[0]:exit.temps[1]])
-		if rows != 0 do lab_add(l, {op = "release", a = rows})
+		if rows != 0 do lab_add(l, {op = .Release, a = rows})
 		for j := exit.defers[1]-1; j >= exit.defers[0]; j -= 1 do lab_invoke(l, l.exit_defers[j])
 	}
 	here := len(l.fn.code)
@@ -2450,7 +2635,7 @@ lab_write_tail :: proc(l: ^Lab_Lowering, node: int) {
 	}
 	tail := l.tails[node]
 	if tail.parent >= 0 do lab_release(l, {tail.id})
-	else if tail.id >= 0 do lab_add(l, {op = "release", a = tail.id}) // the returned value
+	else if tail.id >= 0 do lab_add(l, {op = .Release, a = tail.id}) // the returned value
 }
 
 // Some sites request C types and helpers as they're published. A different order
@@ -2547,22 +2732,22 @@ lab_hand_over :: proc(f: ^Lab_Function) {
 	for op in code {
 		// An operation that may read a or b as a value counts as naming it.
 		// Counting one that doesn't only keeps a reference as it was.
-		switch op.op {
-		case "arg", "const", "literal", "call", "defer_push", "defer_call", "jump", "loop", "guard", "unwind", "none":
+		#partial switch op.op {
+		case .Arg, .Const, .Literal, .Call, .Defer_Push, .Defer_Call, .Jump, .Loop, .Guard, .Unwind, .None:
 		case: if op.a >= 0 && op.a < n do mentions[op.a] += 1
 		}
-		switch op.op {
-		case "retain", "release", "arg", "const", "literal", "call", "defer_push", "defer_call", "return", "jump", "loop",
-		     "when", "unless", "guard", "load", "payload", "unwind", "some", "none":
+		#partial switch op.op {
+		case .Retain, .Release, .Arg, .Const, .Literal, .Call, .Defer_Push, .Defer_Call, .Return, .Jump, .Loop,
+		     .When, .Unless, .Guard, .Load, .Payload, .Unwind, .Some, .None:
 		case: if op.b >= 0 && op.b < n do mentions[op.b] += 1
 		}
 		if op.target > 0 && op.target <= n do targeted[op.target] = true
-		if op.op == "retain" do retains += 1
+		if op.op == .Retain do retains += 1
 	}
 	if retains == 0 do return
 	for c in f.calls do for id in c.args do if id >= 0 && id < n do mentions[id] += 1
 	for r in 0 ..< n {
-		if code[r].op != "retain" do continue
+		if code[r].op != .Retain do continue
 		x := code[r].a
 		// The retain, the call and the release.
 		if x < 0 || x >= n || mentions[x] != 3 do continue
@@ -2570,12 +2755,12 @@ lab_hand_over :: proc(f: ^Lab_Function) {
 		for pc in r + 1 ..< n {
 			op := code[pc]
 			if targeted[pc] || op.target != 0 do break
-			switch op.op {
-			case "when", "unless", "jump", "loop", "guard", "unwind", "return", "some", "none", "panic", "defer_push", "defer_call":
-			case "release":
+			#partial switch op.op {
+			case .When, .Unless, .Jump, .Loop, .Guard, .Unwind, .Return, .Some, .None, .Panic, .Defer_Push, .Defer_Call:
+			case .Release:
 				if op.a != x do continue
 				if taker >= 0 do release = pc
-			case "call":
+			case .Call:
 				if taker >= 0 do continue
 				call := &f.calls[op.a]
 				for id, i in call.args do if id == x && i < len(call.takes) && call.takes[i] && slice.count(call.args, x) == 1 do taker = pc
@@ -2586,27 +2771,27 @@ lab_hand_over :: proc(f: ^Lab_Function) {
 			break
 		}
 		if taker < 0 || release < 0 do continue
-		code[r] = {op = "const", kind = "i64", line = code[r].line}
-		code[release] = {op = "const", kind = "i64", line = code[release].line}
+		code[r] = {op = .Const, kind = .I64, line = code[r].line}
+		code[release] = {op = .Const, kind = .I64, line = code[release].line}
 		mentions[x] = 0
 	}
 }
 
-lab_argument :: proc(l: ^Lab_Lowering, kind: string, takes: bool) -> int {
-	id := lab_add(l, {op = "arg", kind = kind, a = len(l.fn.params)})
+lab_argument :: proc(l: ^Lab_Lowering, kind: Lab_Kind, takes: bool) -> int {
+	id := lab_add(l, {op = .Arg, kind = kind, a = len(l.fn.params)})
 	append(&l.fn.params, kind)
 	append(&l.fn.takes, takes)
 	if takes do append(&l.owned, id)
 	return id
 }
 
-lab_c_type :: proc(kind: string) -> string {
-	switch kind {
-	case "str": return "SlString *"
-	case "obj": return "void *"
-	case "i64": return "int64_t"
-	case "optional": return "LabOptional"
-	case "bool": return "bool"
+lab_c_type :: proc(kind: Lab_Kind) -> string {
+	#partial switch kind {
+	case .Str: return "SlString *"
+	case .Obj: return "void *"
+	case .I64: return "int64_t"
+	case .Optional: return "LabOptional"
+	case .Bool: return "bool"
 	case: return "void"
 	}
 }
@@ -2644,8 +2829,8 @@ Lab_Bridge_Apart :: struct {
 lab_bridge_by_content :: proc(shared: ^Lab_Bridges, g: ^Gen, call: ^Lab_Call, start: int, params: ^int, reached: int) -> (again: bool) {
 	text := strings.to_string(g.funcs)
 	h := hash.fnv64a(transmute([]u8)text[params^:])
-	h = hash.fnv64a(transmute([]u8)call.result, h)
-	for p in call.params do h = hash.fnv64a(transmute([]u8)p, h ~ 1)
+	h = hash.fnv64a(transmute([]u8)lab_kind_names[call.result], h)
+	for p in call.params do h = hash.fnv64a(transmute([]u8)lab_kind_names[p], h ~ 1)
 	for t in call.takes do h = hash.fnv64a({t ? 2 : 3}, h)
 	for r in call.records do h = hash.fnv64a(transmute([]u8)r, h ~ 4)
 	h = hash.fnv64a({call.no_release ? 5 : 6}, h)
@@ -2900,7 +3085,7 @@ lab_bridges :: proc(g: ^Gen, types: ^strings.Builder, layout: ^C_Layout = nil) {
 			if place != .None {
 				last := len(call.args) - 1
 				arg := &fn.code[call.args[last]]
-				assert(arg.op == "const" && arg.kind == "i64")
+				assert(arg.op == .Const && arg.kind == .I64)
 				location: string
 				switch place {
 				case .Index: location = g.lab_lists[callee].at
@@ -2967,8 +3152,8 @@ lab_bridges :: proc(g: ^Gen, types: ^strings.Builder, layout: ^C_Layout = nil) {
 			if split && (place == .None || place == .Text) do shared.memory = lab_con_little(g, &call, fn, i, place == .Text)
 			if msg, ok := g.lab_same_panics[callee]; ok {
 				zero := "0"
-				if call.result == "str" || call.result == "obj" do zero = "NULL"
-				else if call.result == "bool" do zero = "false"
+				if call.result == .Str || call.result == .Obj do zero = "NULL"
+				else if call.result == .Bool do zero = "false"
 				sbprintf(out, "sl_panic(\"__asSame\", %s); return %s; }}\n", lab_c_string(msg), zero)
 				continue
 			}
@@ -3128,7 +3313,7 @@ lab_bridges :: proc(g: ^Gen, types: ^strings.Builder, layout: ^C_Layout = nil) {
 				if abi, ok := g.lab_option_abis[callee]; ok do shared.memory = lab_con_callee(g, &call, abi)
 				else do shared.memory = lab_con_deferred(g, &call, callee)
 			}
-			if call.result != "" do strings.write_string(out, "return ")
+			if call.result != .Void do strings.write_string(out, "return ")
 			sbprintf(out, "%s(", callee)
 			if inst, ok := g.lab_option_abis[callee]; ok {
 				lab_option_arguments(out, inst.params, inst)
@@ -3224,7 +3409,7 @@ lab_scan_defer_vars :: proc(l: ^Lab_Lowering, block: ^Block) {
 				local, ok := read.res.(Res_Local)
 				if !ok || local.binding == nil || !local.binding.is_var || local.binding.boxed do continue
 				t := lab_binding_type(l, local.binding)
-				if lab_kind(t) == "i64" && !lab_number_type(t) && !lab_duration(t) && !lab_char_type(t) ||
+				if lab_kind(t) == .I64 && !lab_number_type(t) && !lab_duration(t) && !lab_char_type(t) ||
 				   l.gen.ir_only != nil && (types_equal(t, t_bool) || types_equal(t, t_string) ||
 				                            lab_option_type(t) || lab_ref_option(t)) {
 					l.defer_vars[local.binding] = true

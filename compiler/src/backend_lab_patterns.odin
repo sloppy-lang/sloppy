@@ -41,8 +41,8 @@ lab_pattern_subject :: proc(l: ^Lab_Lowering, e: ^Expr, t: ^Type) -> (id, tag: i
 }
 
 lab_pattern_tag :: proc(l: ^Lab_Lowering, tag, index, base: int) {
-	want := lab_add(l, {op = "const", kind = "i64", value = i64(index)})
-	test := lab_add(l, {op = "eq", kind = "bool", a = tag, b = want})
+	want := lab_add(l, {op = .Const, kind = .I64, value = i64(index)})
+	test := lab_add(l, {op = .Eq, kind = .Bool, a = tag, b = want})
 	lab_clause_test(l, base, test, true)
 }
 
@@ -53,7 +53,7 @@ lab_pattern_bind :: proc(l: ^Lab_Lowering, b: ^Binding, t: ^Type, id: int, tag :
 	if lab_float_type(t) do l.floats[b] = id
 	else if lab_number_type(t) do l.numbers[b] = id
 	else if lab_option_type(t) && tag >= 0 do l.options[b] = {tag, id}
-	else do lab_bind_item(l, b, t, lab_option_type(t) ? "optional" : l.fn.code[id].kind, id)
+	else do lab_bind_item(l, b, t, lab_option_type(t) ? .Optional : l.fn.code[id].kind, id)
 	return true
 }
 
@@ -66,7 +66,7 @@ lab_pattern_part :: proc(l: ^Lab_Lowering, owner: int, t: ^Type, i: int, pos: Po
 	item := prune(subst(part.type, t.info.params, t.args))
 	id: int
 	if item.kind == .Void {
-		id = lab_add(l, {op = "const", kind = "i64"})
+		id = lab_add(l, {op = .Const, kind = .I64})
 	} else if variant {
 		ok: bool
 		id, ok = lab_variant_load(l, owner, t, i, item, pos)
@@ -75,8 +75,8 @@ lab_pattern_part :: proc(l: ^Lab_Lowering, owner: int, t: ^Type, i: int, pos: Po
 		id = lab_option_projection(l, pos, owner, t, i, item)
 	} else if !variant && (lab_float_type(item) || lab_f32_type(item)) && lab_heap_record(t) && c_struct_of(t) == nil {
 		key := lab_record_key(t)
-		call := Lab_Call{instance = aprintf("fn_float_field_%s_%d", key, i), result = "i64",
-		                 params = slice.clone([]string{"obj"}), takes = make([]bool, 1),
+		call := Lab_Call{instance = aprintf("fn_float_field_%s_%d", key, i), result = .I64,
+		                 params = slice.clone([]Lab_Kind{.Obj}), takes = make([]bool, 1),
 		                 records = slice.clone([]string{"", key}), args = slice.clone([]int{owner})}
 		id = lab_shape_call(l, {.FloatField, t, i, 0, "", nil}, call, int(pos.line))
 	} else if t.info == c.prelude.types["MapEntry"] && (lab_interface(item) || lab_json_box(item) || lab_float_type(item) || lab_f32_type(item)) {
@@ -84,14 +84,14 @@ lab_pattern_part :: proc(l: ^Lab_Lowering, owner: int, t: ^Type, i: int, pos: Po
 		id = lab_option_projection(l, pos, owner, t, i, item)
 	} else {
 		kind := lab_kind(item)
-		if lab_char_type(item) || lab_nominal_int(item) || lab_narrow_int(item) do kind = "i64"
+		if lab_char_type(item) || lab_nominal_int(item) || lab_narrow_int(item) do kind = .I64
 		if t.info == c.prelude.types["MapEntry"] {
-			if lab_json_opaque(item) do kind = "obj"
-			if lab_number_prim(item) do kind = "i64"
+			if lab_json_opaque(item) do kind = .Obj
+			if lab_number_prim(item) do kind = .I64
 		}
-		if kind == "" || !lab_field_layout(l, t) do return false
+		if kind == .Void || !lab_field_layout(l, t) do return false
 		get := Lab_Field{owner = lab_record_key(t), member = lab_member(part.name), result = kind, mutable = part.is_var}
-		if kind == "obj" do get.record = lab_record_key(item)
+		if kind == .Obj do get.record = lab_record_key(item)
 		id = lab_project(l, owner, get)
 	}
 	if p == nil do return lab_pattern_bind(l, b, item, id)
@@ -111,7 +111,7 @@ lab_pattern_test :: proc(l: ^Lab_Lowering, t: ^Type, id, tag: int, p: ^Pattern) 
 	if lit, literal := p.v.(Pat_Lit); literal {
 		if lab_float_type(t) {
 			other := lab_pattern_float(l, lit.value) or_return
-			return lab_float_call(l, p.pos, "fn_f64_eq", "x0 == x1", "bool", {id, other}), true
+			return lab_float_call(l, p.pos, "fn_f64_eq", "x0 == x1", .Bool, {id, other}), true
 		}
 		if lab_enum(t) {
 			named, ok := lit.value.res.(Res_Const)
@@ -123,9 +123,9 @@ lab_pattern_test :: proc(l: ^Lab_Lowering, t: ^Type, id, tag: int, p: ^Pattern) 
 			other := lab_tag(l, value) or_return
 			actual := tag
 			if actual < 0 do actual = lab_object_tag(l, t, id, int(p.pos.line))
-			return lab_add(l, {op = "eq", kind = "bool", a = actual, b = other}), true
+			return lab_add(l, {op = .Eq, kind = .Bool, a = actual, b = other}), true
 		}
-		if lab_pattern_record(t) || lab_union(t) || lab_list_item(t) != "" {
+		if lab_pattern_record(t) || lab_union(t) || lab_list_item(t) != .Void {
 			if _, named := lit.value.res.(Res_Const); !named || !lab_equal_layout(t, lab_body_type(l, lit.value)) do return 0, false
 			other := lab_expr(l, lit.value) or_return
 			return lab_shape_equal(l, t, id, other, p.pos), true
@@ -162,7 +162,7 @@ lab_pattern :: proc(l: ^Lab_Lowering, t: ^Type, id: int, p: ^Pattern, base: int,
 		} else {
 			if !types_equal(t, target) do return false
 			// A specialized clause still needs a miss edge to its else.
-			if !final do lab_clause_test(l, base, lab_add(l, {op = "const", kind = "bool", value = 1}), true)
+			if !final do lab_clause_test(l, base, lab_add(l, {op = .Const, kind = .Bool, value = 1}), true)
 		}
 		return v.name == "_" || lab_pattern_bind(l, c.bindings[p], target, id, tag)
 	case Pat_Alt:
@@ -218,7 +218,7 @@ lab_pattern_alt :: proc(l: ^Lab_Lowering, t: ^Type, id: int, alt: Pat_Alt, base:
 	pattern_binding_keys(alt.options[0], &keys)
 	Slot :: struct {
 		b: ^Binding,
-		kind: string,
+		kind: Lab_Kind,
 		value, present: int,
 	}
 	slots := make([dynamic]Slot, context.temp_allocator)
@@ -233,11 +233,11 @@ lab_pattern_alt :: proc(l: ^Lab_Lowering, t: ^Type, id: int, alt: Pat_Alt, base:
 		item := lab_binding_type(l, b)
 		kind := lab_kind(item)
 		present := -1
-		if kind == "optional" {
-			present, kind = lab_join_slot(l, "bool"), "i64"
-		} else if lab_nullable(item) || lab_aggregate_arg(item) do kind = "obj"
-		else if lab_number_type(item) || lab_char_type(item) || lab_float_type(item) do kind = "i64"
-		if kind == "" do return false
+		if kind == .Optional {
+			present, kind = lab_join_slot(l, .Bool), .I64
+		} else if lab_nullable(item) || lab_aggregate_arg(item) do kind = .Obj
+		else if lab_number_type(item) || lab_char_type(item) || lab_float_type(item) do kind = .I64
+		if kind == .Void do return false
 		append(&slots, Slot{b, kind, lab_join_slot(l, kind), present})
 	}
 	outer := len(l.owned)
@@ -257,7 +257,7 @@ lab_pattern_alt :: proc(l: ^Lab_Lowering, t: ^Type, id: int, alt: Pat_Alt, base:
 			if slot.present >= 0 {
 				opt, ok := l.options[b]
 				if !ok do return false
-				lab_join_store(l, slot.present, opt.present, "bool")
+				lab_join_store(l, slot.present, opt.present, .Bool)
 				value, found = opt.value, true
 			} else if !found {
 				item := lab_binding_type(l, b)
@@ -267,10 +267,10 @@ lab_pattern_alt :: proc(l: ^Lab_Lowering, t: ^Type, id: int, alt: Pat_Alt, base:
 			}
 			if !found do return false
 			actual_kind := l.fn.code[value].kind
-			if actual_kind == "obj_slot" || actual_kind == "str_slot" {
-				cell_kind := actual_kind == "obj_slot" ? "obj" : "str"
-				if l.fn.code[value].op != "slot" || cell_kind != slot.kind do return false
-				value = lab_add(l, {op = "load", kind = slot.kind, a = value})
+			if actual_kind == .Obj_Slot || actual_kind == .Str_Slot {
+				cell_kind := actual_kind == .Obj_Slot ? Lab_Kind.Obj : Lab_Kind.Str
+				if l.fn.code[value].op != .Slot || cell_kind != slot.kind do return false
+				value = lab_add(l, {op = .Load, kind = slot.kind, a = value})
 				append(&l.owned, value)
 				actual_kind = slot.kind
 			}
@@ -279,7 +279,7 @@ lab_pattern_alt :: proc(l: ^Lab_Lowering, t: ^Type, id: int, alt: Pat_Alt, base:
 		}
 		resize(&l.owned, inner)
 		if !last {
-			append(&hits, lab_add(l, {op = "jump"}))
+			append(&hits, lab_add(l, {op = .Jump}))
 			lab_patch(l, start, end)
 		}
 	}
@@ -288,7 +288,7 @@ lab_pattern_alt :: proc(l: ^Lab_Lowering, t: ^Type, id: int, alt: Pat_Alt, base:
 	resize(&l.owned, outer)
 	for slot in slots {
 		present := -1
-		if slot.present >= 0 do present = lab_join_value(l, slot.present, "bool")
+		if slot.present >= 0 do present = lab_join_value(l, slot.present, .Bool)
 		value := lab_join_value(l, slot.value, slot.kind)
 		if !lab_pattern_bind(l, slot.b, lab_binding_type(l, slot.b), value, present) do return false
 	}
@@ -363,7 +363,7 @@ lab_pattern_let :: proc(l: ^Lab_Lowering, s: ^Stmt, v: Let_Stmt, loop: ^Lab_Loop
 	if !ok || !lab_pattern(l, t, id, let_pattern(v), base, v.otherwise == nil, tag) do return false
 	lab_end_expr(l)
 	if v.otherwise == nil do return true
-	skip := lab_add(l, {op = "jump"})
+	skip := lab_add(l, {op = .Jump})
 	lab_patch(l, start, skip)
 	// The failing edge has already dropped any partial bindings.
 	bound := slice.clone(l.owned[base:])

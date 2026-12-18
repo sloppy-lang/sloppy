@@ -5,13 +5,13 @@ package sloppy
 lab_match_literal :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool) {
 	if _, named := e.res.(Res_Const); named {
 		kind := lab_kind(lab_body_type(l, e))
-		if kind != "str" && kind != "i64" do return 0, false
+		if kind != .Str && kind != .I64 do return 0, false
 		return lab_expr(l, e)
 	}
 	if _, char := e.v.(Char_Lit); char do return lab_char_value(l, e)
 	if _, text := e.v.(String_Lit); text do return lab_expr(l, e)
 	literal_type := lab_body_type(l, e)
-	if lab_kind(literal_type) != "i64" && !lab_narrow_int(literal_type) do return 0, false
+	if lab_kind(literal_type) != .I64 && !lab_narrow_int(literal_type) do return 0, false
 	value := e
 	unary, negative := e.v.(Unary)
 	if negative {
@@ -23,7 +23,7 @@ lab_match_literal :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: 
 	// Parse the sign too: the magnitude of min(int) alone doesn't fit.
 	n, parsed := lab_integer(lit.text, negative)
 	if !parsed do return 0, false
-	return lab_add(l, {op = "const", kind = "i64", value = n}), true
+	return lab_add(l, {op = .Const, kind = .I64, value = n}), true
 }
 
 // Like || in lab_branch: any earlier hit skips the remaining tests and
@@ -54,37 +54,37 @@ lab_match_test :: proc(l: ^Lab_Lowering, subject: int, p: ^Pattern, on_true: boo
 		// Exhaustiveness is checked before lowering. A last unguarded
 		// enum arm covers all remaining tags and has no failure edge.
 		if final do return true
-		id = lab_add(l, {op = "const", kind = "i64", value = i64(index)})
+		id = lab_add(l, {op = .Const, kind = .I64, value = i64(index)})
 	} else if span, ok := p.v.(Pat_Range); ok {
-		if kind != "i64" do return false
+		if kind != .I64 do return false
 		lo, lo_ok := lab_match_literal(l, span.from)
 		if !lo_ok || l.fn.code[lo].kind != kind do return false
 		hi, hi_ok := lab_match_literal(l, span.to)
 		if !hi_ok || l.fn.code[hi].kind != kind do return false
 		// In an earlier alternative, missing the lower bound skips only
 		// the upper test. In the last one, either miss skips the arm.
-		ge := lab_add(l, {op = "ge", kind = "bool", a = subject, b = lo})
-		miss := lab_add(l, {op = "unless", a = ge, target = -1})
-		le := lab_add(l, {op = "le", kind = "bool", a = subject, b = hi})
-		lab_add(l, {op = on_true ? "when" : "unless", a = le, target = -1})
+		ge := lab_add(l, {op = .Ge, kind = .Bool, a = subject, b = lo})
+		miss := lab_add(l, {op = .Unless, a = ge, target = -1})
+		le := lab_add(l, {op = .Le, kind = .Bool, a = subject, b = hi})
+		lab_add(l, {op = on_true ? .When : .Unless, a = le, target = -1})
 		if on_true do l.fn.code[miss].target = len(l.fn.code)
 		return true
 	} else {
 		lit, ok := p.v.(Pat_Lit)
 		if !ok do return false
-		if kind == "bool" {
+		if kind == .Bool {
 			b, valid := lit.value.v.(Bool_Lit)
 			if !valid do return false
-			if !final do lab_add(l, {op = on_true == b.value ? "when" : "unless", a = subject, target = -1})
+			if !final do lab_add(l, {op = on_true == b.value ? .When : .Unless, a = subject, target = -1})
 			return true
 		}
 		id, ok = lab_match_literal(l, lit.value)
 		if !ok || l.fn.code[id].kind != kind do return false
 	}
-	test := lab_add(l, {op = kind == "str" ? "equal" : "eq", kind = "bool", a = subject, b = id})
+	test := lab_add(l, {op = kind == .Str ? .Equal : .Eq, kind = .Bool, a = subject, b = id})
 	lab_release(l, l.temps[temps:])
 	resize(&l.temps, temps)
-	lab_add(l, {op = on_true ? "when" : "unless", a = test, target = -1})
+	lab_add(l, {op = on_true ? .When : .Unless, a = test, target = -1})
 	return true
 }
 
@@ -94,7 +94,7 @@ lab_match_test :: proc(l: ^Lab_Lowering, subject: int, p: ^Pattern, on_true: boo
 Lab_Match_Join :: struct {
 	slot, owned: int,
 	present: int, // second slot for a scalar option, -1 for a single value
-	kind: string,
+	kind: Lab_Kind,
 	result_type: ^Type, // destination layout for a held Result or interface
 	loop: ^Lab_Loop,
 	jumps: [dynamic]int,
@@ -121,11 +121,11 @@ lab_match_arm :: proc(l: ^Lab_Lowering, join: ^Lab_Match_Join, body: ^Expr, last
 	}
 	lab_release(l, l.owned[join.owned:])
 	join.falls = true
-	if !last do append(&join.jumps, lab_add(l, {op = "jump"}))
+	if !last do append(&join.jumps, lab_add(l, {op = .Jump}))
 	return true
 }
 
-lab_match_value :: proc(l: ^Lab_Lowering, v: Match_Expr, kind: string, present := -1, result_type: ^Type = nil) -> (result: int, success: bool) {
+lab_match_value :: proc(l: ^Lab_Lowering, v: Match_Expr, kind: Lab_Kind, present := -1, result_type: ^Type = nil) -> (result: int, success: bool) {
 	// A subject or guard may finish its own expression. Older call arguments
 	// must stay live across the match, including the failing edges.
 	owned := len(l.owned)
@@ -171,7 +171,7 @@ lab_match :: proc(l: ^Lab_Lowering, v: Match_Expr, join: ^Lab_Match_Join) -> boo
 	}
 	if lab_union(subject_type) || lab_pattern_record(subject_type) || lab_number_type(subject_type) || lab_string_wrapper(subject_type) ||
 	   is_one_value(subject_type) ||
-	   !l.early && (lab_enum(subject_type) || lab_list_item(subject_type) != "" || lab_float_type(subject_type) || is_decimal(subject_type) || lab_reply_set(subject_type)) ||
+	   !l.early && (lab_enum(subject_type) || lab_list_item(subject_type) != .Void || lab_float_type(subject_type) || is_decimal(subject_type) || lab_reply_set(subject_type)) ||
 	   lab_option_type(subject_type) || lab_ref_option(subject_type) || lab_result_abi(subject_type) {
 		return lab_pattern_match(l, v, join)
 	}
@@ -186,7 +186,7 @@ lab_match :: proc(l: ^Lab_Lowering, v: Match_Expr, join: ^Lab_Match_Join) -> boo
 	} else {
 		subject, ok = lab_expr(l, v.subject)
 	}
-	if !ok || l.fn.code[subject].kind != "i64" && l.fn.code[subject].kind != "str" && l.fn.code[subject].kind != "bool" do return false
+	if !ok || l.fn.code[subject].kind != .I64 && l.fn.code[subject].kind != .Str && l.fn.code[subject].kind != .Bool do return false
 	// Keep the subject and any bases it borrows from through every test.
 	// A guard ends its own expression, possibly before trying another arm.
 	owned := len(l.owned)
@@ -212,7 +212,7 @@ lab_match :: proc(l: ^Lab_Lowering, v: Match_Expr, join: ^Lab_Match_Join) -> boo
 		} else if !l.early && l.gen.fc.lab_misses[arm.pattern] {
 			continue
 		} else {
-			final = (info != nil || l.fn.code[subject].kind == "bool") && i == len(v.arms) - 1 && arm.guard == nil
+			final = (info != nil || l.fn.code[subject].kind == .Bool) && i == len(v.arms) - 1 && arm.guard == nil
 			if !lab_match_test(l, subject, arm.pattern, false, info, final) do return false
 		}
 		if arm.guard != nil && !lab_branch(l, arm.guard, false) do return false

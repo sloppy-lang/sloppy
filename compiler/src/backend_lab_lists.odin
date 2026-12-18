@@ -193,25 +193,25 @@ void fn_0_list_refs_drop(SlObj *o) { drop_refs(o, false); }
 
 // Keep the storage type on the C side: in particular, a Char occupies
 // four bytes in the list but travels as a word across the adapter.
-lab_list_item :: proc(t: ^Type, owner: ^Type = nil) -> string {
+lab_list_item :: proc(t: ^Type, owner: ^Type = nil) -> Lab_Kind {
 	t := prune(t)
 	if t != nil && is_one_value(t) do t = prune(lab_wrapper_leaf(t))
-	if t == nil || t.kind != .Named || t.info != list_info || len(t.args) != 1 do return ""
-	if lab_boxed_number(t.args[0]) do return "obj"
-	if lab_shared_map(owner) && lab_erased(t.args[0]) do return "obj"
+	if t == nil || t.kind != .Named || t.info != list_info || len(t.args) != 1 do return .Void
+	if lab_boxed_number(t.args[0]) do return .Obj
+	if lab_shared_map(owner) && lab_erased(t.args[0]) do return .Obj
 	return lab_collection_item(t.args[0])
 }
 
-lab_list_matches :: proc(list, actual: ^Type, item: string) -> bool {
+lab_list_matches :: proc(list, actual: ^Type, item: Lab_Kind) -> bool {
 	expected := prune(list).args[0]
 	if actual != nil && actual.kind == .Never || expected.kind == .Never || expected.kind == .Void || actual != nil && actual.kind == .Void do return true
-	if item == "optional" do return types_equal(expected, actual)
-	if item == "obj" {
+	if item == .Optional do return types_equal(expected, actual)
+	if item == .Obj {
 		if lab_reply_set(expected) && lab_result_member(expected, actual) >= 0 do return true
 		return lab_same_object(expected, actual)
 	}
-	if item == "i64" do return lab_kind(actual) == "i64" || lab_number_type(actual) || lab_char_type(actual)
-	if item == "str" do return lab_kind(actual) == "str" || lab_string_wrapper(actual)
+	if item == .I64 do return lab_kind(actual) == .I64 || lab_number_type(actual) || lab_char_type(actual)
+	if item == .Str do return lab_kind(actual) == .Str || lab_string_wrapper(actual)
 	if lab_char_type(expected) do return lab_char_type(actual)
 	if lab_float_type(expected) do return lab_float_type(actual)
 	return item == lab_kind(actual)
@@ -369,7 +369,7 @@ lab_ref_option_slot :: proc(g: ^Gen, t: ^Type, item: ^C_Type) -> bool {
 
 lab_native_list_make :: proc(g: ^Gen, call: ^Lab_Call) -> bool {
 	if !strings.has_prefix(call.instance, "fn_list_make_") || call.deferred || call.no_release ||
-	   g.lab_ref_runtime != .Shared || call.result != "obj" {
+	   g.lab_ref_runtime != .Shared || call.result != .Obj {
 		return false
 	}
 	list, known := g.lab_lists[call.instance]
@@ -392,7 +392,7 @@ lab_native_list_make :: proc(g: ^Gen, call: ^Lab_Call) -> bool {
 	for kind, i in call.params {
 		if !call.takes[i] do return false
 		if option {
-			if kind != "obj" || call.records[i+1] != lab_layout_id(item.id) do return false
+			if kind != .Obj || call.records[i+1] != lab_layout_id(item.id) do return false
 		} else if !lab_reference(kind) || !lab_forward_type(list.item, kind, call.records[i+1]) do return false
 	}
 	entry := aprintf("fn_0_list_%s_%d", option ? "opts" : "refs", n)
@@ -407,11 +407,11 @@ lab_native_list_read :: proc(g: ^Gen, call: ^Lab_Call) -> bool {
 	layout, ok := g.lab_list_layouts[list.key]
 	n := list.op == .Length ? 1 : 3
 	if !ok || len(call.params) != n || len(call.records) != n+1 || len(call.takes) != n ||
-	   call.params[0] != "obj" || call.records[1] != list.key || call.takes[0] {
+	   call.params[0] != .Obj || call.records[1] != list.key || call.takes[0] {
 		return false
 	}
 	if list.op == .Length {
-		if call.result != "i64" || call.records[0] != "" do return false
+		if call.result != .I64 || call.records[0] != "" do return false
 		append(&g.lab_loads, Lab_Field_Load{call.symbol, layout.room ? 24 : 16, false, false})
 		return true
 	}
@@ -426,7 +426,7 @@ lab_native_list_read :: proc(g: ^Gen, call: ^Lab_Call) -> bool {
 		return false
 	}
 	for i in 1..<3 {
-		if call.params[i] != "i64" || call.records[i+1] != "" || call.takes[i] do return false
+		if call.params[i] != .I64 || call.records[i+1] != "" || call.takes[i] do return false
 	}
 	append(&g.lab_indices, call.symbol)
 	return true
@@ -437,8 +437,8 @@ lab_list_call :: proc(l: ^Lab_Lowering, list: Lab_List, call: Lab_Call, line: in
 	site := call
 	site.symbol = site.instance
 	append(&l.fn.calls, site)
-	kind := site.result == "optional" ? "i64" : site.result
-	return lab_invoke(l, {op = "call", kind = kind, a = len(l.fn.calls) - 1, line = line})
+	kind := site.result == .Optional ? .I64 : site.result
+	return lab_invoke(l, {op = .Call, kind = kind, a = len(l.fn.calls) - 1, line = line})
 }
 
 lab_list_read :: proc(l: ^Lab_Lowering, e, base, index: ^Expr) -> (result: int, success: bool) {
@@ -452,18 +452,18 @@ lab_list_read :: proc(l: ^Lab_Lowering, e, base, index: ^Expr) -> (result: int, 
 	}
 	if list != nil && is_one_value(list) do list = prune(lab_wrapper_leaf(list))
 	item := lab_mutlist(list) ? lab_collection_item(list.args[0]) : lab_list_item(list, l.private_owner)
-	if !l.early && lab_float_array(list) && lab_float_type(list.args[0]) do item = "i64"
-	if !l.early && list.kind == .Named && is_list(list.info) && lab_boxed_number(list.args[0]) do item = "obj"
-	if lab_float_list(list) do item = "i64"
-	if item == "" do return 0, false
+	if !l.early && lab_float_array(list) && lab_float_type(list.args[0]) do item = .I64
+	if !l.early && list.kind == .Named && is_list(list.info) && lab_boxed_number(list.args[0]) do item = .Obj
+	if lab_float_list(list) do item = .I64
+	if item == .Void do return 0, false
 	a := lab_expr(l, base) or_return
 	key := lab_list_key(list) or_return
 	t := lab_body_type(l, e)
 	if index == nil {
-		if lab_kind(t) != "i64" do return 0, false
+		if lab_kind(t) != .I64 do return 0, false
 		return lab_list_length(l, key, a, e.pos), true
 	}
-	if lab_kind(lab_body_type(l, index)) != "i64" do return 0, false
+	if lab_kind(lab_body_type(l, index)) != .I64 do return 0, false
 	if lab_float_list(list) {
 		if !types_equal(t, list.args[0]) do return 0, false
 	} else if !lab_list_matches(list, t, item) do return 0, false
@@ -472,35 +472,35 @@ lab_list_read :: proc(l: ^Lab_Lowering, e, base, index: ^Expr) -> (result: int, 
 }
 
 lab_list_length :: proc(l: ^Lab_Lowering, key: string, a: int, pos: Pos) -> int {
-	return lab_collection_load(l, {.Length, key, "", nil}, "list_length", "i64", pos, a)
+	return lab_collection_load(l, {.Length, key, "", nil}, "list_length", .I64, pos, a)
 }
 
-lab_list_index :: proc(l: ^Lab_Lowering, key, item: string, t: ^Type, a, b: int, pos: Pos) -> int {
+lab_list_index :: proc(l: ^Lab_Lowering, key: string, item: Lab_Kind, t: ^Type, a, b: int, pos: Pos) -> int {
 	if lab_boxed_number(t) do append(&l.held_types, t)
 	at := l.gen.ir_only != nil ? lab_sum_at(l.gen, pos) : source_location(l.gen.file, pos)
 	if lab_callers_place(l.gen.emitting.f) {
 		// Keep the caller's line from the saved sl_at, just as the ordinary
 		// caller-place entry uses it for its index check.
 		at = ""
-		append(&l.fn.calls, Lab_Call{instance = "fn_caller_restore", symbol = "fn_caller_restore", result = "i64",
-		                             params = slice.clone([]string{"i64"}), takes = make([]bool, 1),
+		append(&l.fn.calls, Lab_Call{instance = "fn_caller_restore", symbol = "fn_caller_restore", result = .I64,
+		                             params = slice.clone([]Lab_Kind{.I64}), takes = make([]bool, 1),
 		                             args = slice.clone([]int{l.caller})})
-		lab_invoke(l, {op = "call", kind = "i64", a = len(l.fn.calls) - 1, line = int(pos.line)})
+		lab_invoke(l, {op = .Call, kind = .I64, a = len(l.fn.calls) - 1, line = int(pos.line)})
 	}
 	return lab_collection_load(l, {.Index, key, at, t}, "list_index", item, pos, a, b)
 }
 
 // Borrow one concrete holder and optionally pass a slot or change counter.
-lab_collection_load :: proc(l: ^Lab_Lowering, site: Lab_List, name, kind: string, pos: Pos, owner: int, word := -1) -> int {
+lab_collection_load :: proc(l: ^Lab_Lowering, site: Lab_List, name: string, kind: Lab_Kind, pos: Pos, owner: int, word := -1) -> int {
 	// Keep the source site distinct until publication. For index checks
 	// lab_invoke adds the location word before we share the adapter.
 	n := word < 0 ? 1 : 2
 	call := Lab_Call{instance = aprintf("fn_%s_%s", name, site.key), result = kind,
-	                 params = make([]string, n), takes = make([]bool, n), records = make([]string, n+1), args = make([]int, n)}
+	                 params = make([]Lab_Kind, n), takes = make([]bool, n), records = make([]string, n+1), args = make([]int, n)}
 	if site.at != "" do call.instance = aprintf("%s_%s_%d", call.instance, l.gen.fc.name, int(pos.line))
-	if kind == "obj" do call.records[0] = lab_record_key(site.item)
-	call.params[0], call.records[1], call.args[0] = "obj", site.key, owner
-	if word >= 0 do call.params[1], call.args[1] = "i64", word
+	if kind == .Obj do call.records[0] = lab_record_key(site.item)
+	call.params[0], call.records[1], call.args[0] = .Obj, site.key, owner
+	if word >= 0 do call.params[1], call.args[1] = .I64, word
 	return lab_list_call(l, site, call, int(pos.line))
 }
 
@@ -512,22 +512,22 @@ lab_list_literal :: proc(l: ^Lab_Lowering, e: ^Expr, v: List_Lit) -> (result: in
 	element := list.args[0]
 	item := lab_list_item(list)
 	floating := lab_float_word(element) || lab_f32_type(element)
-	if floating || lab_narrow_int(element) do item = "i64"
+	if floating || lab_narrow_int(element) do item = .I64
 	held := lab_interface(element)
 	aggregate := held || lab_result_inner(element)
 	if held do lab_need_interface(l, element)
 	// A strict build passes an optional interface as its nullable box, which the list keeps inline.
 	nullable := l.gen.ir_only != nil && lab_interface_option(element)
 	if nullable do lab_need_interface(l, element)
-	if aggregate || nullable do item = "obj"
+	if aggregate || nullable do item = .Obj
 	// An empty list needs no item operations, even for an item with no
 	// standalone IR representation (such as a generic one-value wrapper).
-	if item == "" && n != 0 do return 0, false
+	if item == .Void && n != 0 do return 0, false
 	key := lab_list_key(list) or_return
-	width := item == "optional" ? 2 : 1
+	width := item == .Optional ? 2 : 1
 	words := n * width
-	call := Lab_Call{instance = aprintf("fn_list_make_%s_%d", key, n), result = "obj",
-	                 params = make([]string, words), takes = make([]bool, words), args = make([]int, words),
+	call := Lab_Call{instance = aprintf("fn_list_make_%s_%d", key, n), result = .Obj,
+	                 params = make([]Lab_Kind, words), takes = make([]bool, words), args = make([]int, words),
 	                 records = make([]string, words + 1)}
 	call.records[0] = key
 	// As in gen_list, evaluate every item before transferring any references.
@@ -536,7 +536,7 @@ lab_list_literal :: proc(l: ^Lab_Lowering, e: ^Expr, v: List_Lit) -> (result: in
 		if nullable {
 			if !types_equal(element, lab_body_type(l, value)) do return 0, false
 			call.args[at] = lab_ref_value(l, value) or_return
-			call.params[at], call.takes[at], call.records[at+1] = "obj", true, lab_record_key(element)
+			call.params[at], call.takes[at], call.records[at+1] = .Obj, true, lab_record_key(element)
 			at += 1
 			continue
 		}
@@ -544,7 +544,7 @@ lab_list_literal :: proc(l: ^Lab_Lowering, e: ^Expr, v: List_Lit) -> (result: in
 			// List storage owns each pair inline, even if another element
 			// uses the same box. Transfer only after every operand succeeds.
 			call.args[at] = lab_maybe_interface(l, value, element) or_return
-			call.params[at], call.takes[at], call.records[at+1] = "obj", true, lab_record_key(element)
+			call.params[at], call.takes[at], call.records[at+1] = .Obj, true, lab_record_key(element)
 			at += 1
 			continue
 		}
@@ -554,7 +554,7 @@ lab_list_literal :: proc(l: ^Lab_Lowering, e: ^Expr, v: List_Lit) -> (result: in
 			id := lab_expr(l, value) or_return
 			if !types_equal(element, actual) do id = lab_closure_convert(l, value, id, actual, element) or_return
 			call.args[at] = id
-			call.params[at], call.takes[at], call.records[at+1] = "obj", true, lab_record_key(element)
+			call.params[at], call.takes[at], call.records[at+1] = .Obj, true, lab_record_key(element)
 			at += 1
 			continue
 		}
@@ -562,7 +562,7 @@ lab_list_literal :: proc(l: ^Lab_Lowering, e: ^Expr, v: List_Lit) -> (result: in
 			id := lab_expr(l, value) or_return
 			id = lab_set_coerce(l, value, id, element) or_return
 			call.args[at] = id
-			call.params[at], call.takes[at], call.records[at+1] = "obj", true, lab_record_key(element)
+			call.params[at], call.takes[at], call.records[at+1] = .Obj, true, lab_record_key(element)
 			at += 1
 			continue
 		}
@@ -570,7 +570,7 @@ lab_list_literal :: proc(l: ^Lab_Lowering, e: ^Expr, v: List_Lit) -> (result: in
 			if !types_equal(element, lab_body_type(l, value)) do return 0, false
 			append(&l.held_types, element)
 			call.args[at] = lab_expr(l, value) or_return
-			call.params[at], call.takes[at], call.records[at+1] = "obj", true, lab_record_key(element)
+			call.params[at], call.takes[at], call.records[at+1] = .Obj, true, lab_record_key(element)
 			at += 1
 			continue
 		}
@@ -595,19 +595,19 @@ lab_list_literal :: proc(l: ^Lab_Lowering, e: ^Expr, v: List_Lit) -> (result: in
 	if words <= 6 do return lab_list_call(l, {.Make, key, "", element}, call, line), true
 	// Keep each chunk in the six register arguments regardless of length.
 	// The first word transfers the private owner. Never split a pair.
-	size := lab_add(l, {op = "const", kind = "i64", value = i64(n)})
-	reserve := Lab_Call{instance = aprintf("fn_list_reserve_%s", key), result = "obj",
-	                    params = slice.clone([]string{"i64"}), takes = make([]bool, 1),
+	size := lab_add(l, {op = .Const, kind = .I64, value = i64(n)})
+	reserve := Lab_Call{instance = aprintf("fn_list_reserve_%s", key), result = .Obj,
+	                    params = slice.clone([]Lab_Kind{.I64}), takes = make([]bool, 1),
 	                    args = slice.clone([]int{size}), records = slice.clone([]string{key, ""})}
 	xs := lab_list_call(l, {.Reserve, key, "", nil}, reserve, line)
 	chunk := 5 / width * width
 	for start := 0; start < words; start += chunk {
 		end := min(words, start + chunk)
 		count := end - start
-		part := Lab_Call{instance = aprintf("fn_list_append_%s_%d", key, count), result = "obj",
-		                 params = make([]string, count+1), takes = make([]bool, count+1),
+		part := Lab_Call{instance = aprintf("fn_list_append_%s_%d", key, count), result = .Obj,
+		                 params = make([]Lab_Kind, count+1), takes = make([]bool, count+1),
 		                 args = make([]int, count+1), records = make([]string, count+2)}
-		part.args[0], part.params[0], part.takes[0] = xs, "obj", true
+		part.args[0], part.params[0], part.takes[0] = xs, .Obj, true
 		part.records[0], part.records[1] = key, key
 		copy(part.args[1:], call.args[start:end])
 		copy(part.params[1:], call.params[start:end])
@@ -641,7 +641,7 @@ lab_list_body :: proc(out: ^strings.Builder, list: Lab_List, call: Lab_Call) {
 	case .Index, .Exchange, .SetItem:
 		// On a failed exchange the guard owns the uninstalled reference.
 		// On success the old item moves out; a read takes its own copy.
-		pair, ref := call.result == "optional", lab_ref_option(list.item)
+		pair, ref := call.result == .Optional, lab_ref_option(list.item)
 		failed := pair ? "(LabOptional){1, 0}" : list.op == .Exchange ? "sl_a2" : "0"
 		sbprintf(out, "sl_%s *xs = sl_a0; ", list.key)
 		ct := pair || ref ? lab_option_c_type(list.item) : lab_c_type(call.result)

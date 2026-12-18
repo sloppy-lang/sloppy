@@ -275,13 +275,13 @@ fn main() {
 	seen: map[string]bool
 	for &f, i in m.functions {
 		for &op, pc in f.code {
-			if op.op != "call" do continue
+			if op.op != .Call do continue
 			site := &f.calls[op.a]
 			if !strings.has_prefix(site.instance, "fn_result_") do continue
 			name := string(packed.functions[i].code[pc].callee.name)
 			narrow := strings.has_suffix(f.name, "_f_small")
 			if (narrow || strings.has_suffix(f.name, "_f_nested")) && strings.has_prefix(site.instance, "fn_result_value_") {
-				testing.expect_value(t, site.result, narrow ? "i64" : "obj")
+				testing.expect_value(t, site.result, narrow ? .I64 : .Obj)
 				testing.expect_value(t, name, tprintf("lab_call_%s", site.instance))
 				seen[narrow ? "narrow" : "nested"] = true
 			}
@@ -303,10 +303,10 @@ fn main() {
 lab_result_read_contracts :: proc(t: ^testing.T) {
 	context.allocator = context.temp_allocator
 	m := Lab_Module{version = 2, functions = {{
-		name = "lab_fn_reads", params = {"obj"}, takes = {false}, records = {"T2", "T1"}, result = "obj",
+		name = "lab_fn_reads", params = {.Obj}, takes = {false}, records = {"T2", "T1"}, result = .Obj,
 		calls = {{instance = "fn_result_value_T1", symbol = "lab_intrinsic_fn_result_value_T1",
-		          params = {"obj"}, takes = {false}, records = {"T2", "T1"}, result = "obj", args = {0}}},
-		code = {{op = "arg", kind = "obj"}, {op = "call", kind = "obj"}, {op = "return", a = 1}},
+		          params = {.Obj}, takes = {false}, records = {"T2", "T1"}, result = .Obj, args = {0}}},
+		code = {{op = .Arg, kind = .Obj}, {op = .Call, kind = .Obj}, {op = .Return, a = 1}},
 	}}}
 	f := &m.functions[0]
 	testing.expect_value(t, lab_verify(m), "")

@@ -33,11 +33,11 @@ lab_forward_native_supported :: proc() -> bool {
 // Linux amd64 SysV passes a counted heap pointer exactly as void *, in
 // either direction. Require the concrete layout too. No integer extension,
 // aggregate packing or other conversion is implied by the alias.
-lab_forward_type :: proc(t: ^Type, kind, key: string) -> bool {
+lab_forward_type :: proc(t: ^Type, kind: Lab_Kind, key: string) -> bool {
 	ct := lab_box_ctype(t)
-	switch kind {
-	case "obj": return ct.heap && ct.rc && key != "" && key == lab_layout_key(t, ct)
-	case "str", "bool", "i64": return key == "" && ct.name == lab_c_type(kind)
+	#partial switch kind {
+	case .Obj: return ct.heap && ct.rc && key != "" && key == lab_layout_key(t, ct)
+	case .Str, .Bool, .I64: return key == "" && ct.name == lab_c_type(kind)
 	case: return false
 	}
 }
@@ -46,15 +46,15 @@ lab_forward_type :: proc(t: ^Type, kind, key: string) -> bool {
 // consumes the low 32 bits of the IR word in the same register or stack
 // slot. Never read a C word as wider than declared. For sub-32-bit types,
 // C may assume sign/zero extension through bit 31, even for returns.
-lab_forward_slot :: proc(t: ^Type, kind, key: string, from_ir: bool) -> bool {
+lab_forward_slot :: proc(t: ^Type, kind: Lab_Kind, key: string, from_ir: bool) -> bool {
 	if lab_forward_type(t, kind, key) do return true
 	if !lab_forward_native_supported() do return false
 	ct := lab_box_ctype(t)
-	if kind == "obj" {
+	if kind == .Obj {
 		// Enum objects are immortal, but still require the exact layout.
 		return ct.heap && key != "" && lab_enum(t) && key == lab_layout_key(t, ct)
 	}
-	if kind != "i64" || key != "" || !(lab_number_type(t) || lab_char_type(t)) do return false
+	if kind != .I64 || key != "" || !(lab_number_type(t) || lab_char_type(t)) do return false
 	return ct.name == "uint64_t" || from_ir && (ct.name == "int32_t" || ct.name == "uint32_t")
 }
 
@@ -94,11 +94,11 @@ lab_forward_entry :: proc(g: ^Gen, inst: ^Instance, fn: ^Lab_Function, ref_optio
 		if !lab_forward_native_supported() || len(inst.params) > 6 do return false
 		ct := lab_box_ctype(inst.ret)
 		if ref_option {
-			if fn.result != "obj" || !lab_ref_option(inst.ret) || g.lab_inline_sizes[ct] != 16 ||
+			if fn.result != .Obj || !lab_ref_option(inst.ret) || g.lab_inline_sizes[ct] != 16 ||
 			   g.lab_share_tags[ct] != 1 || lab_verify_key(fn.records, 0) != lab_layout_id(ct.id) {
 				return false
 			}
-		} else if fn.result != "i64" || ct.name != "SlUnit" || lab_verify_key(fn.records, 0) != "" do return false
+		} else if fn.result != .I64 || ct.name != "SlUnit" || lab_verify_key(fn.records, 0) != "" do return false
 		inst.lab_entry = new(Lab_Entry)
 		inst.lab_entry.adapt = ref_option ? .Ref_Option : .Unit
 	} else if !lab_forward_slot(inst.ret, fn.result, lab_verify_key(fn.records, 0), true) do return false
@@ -113,7 +113,7 @@ lab_forward_entry :: proc(g: ^Gen, inst: ^Instance, fn: ^Lab_Function, ref_optio
 // Every parameter still has to pass the forward call type and ownership
 // checks, and the six register arguments keep the wrapped call frame safe.
 lab_forward_narrow :: proc(inst: ^Instance, call: ^Lab_Call) -> (kind: Lab_Forward_Kind, ok: bool) {
-	if call.result != "i64" || len(inst.params) > 6 do return .Zero_U8, false
+	if call.result != .I64 || len(inst.params) > 6 do return .Zero_U8, false
 	switch lab_box_ctype(inst.ret).name {
 	case "SlUnit", "uint8_t": kind = .Zero_U8
 	case "uint32_t": kind = .Zero_U32

@@ -8,6 +8,9 @@ Lab_IR_Trace :: struct {
 // Generate both walks from exactly the same shape. The collector follows
 // edges through immutable objects too, but starts only at registered roots.
 lab_ir_drop :: proc(p: ^Lab_IR_Program, entries: ^[dynamic]Lab_Function, name, label: string, shape: Lab_Mem_Shape, refuse := "") -> bool {
+	// Off the main thread, a helper's rows are taken in order once it's built: see lab_ir_helpers.
+	traces, shares := &p.traces, &p.shares
+	if s := lab_ir_spec(); s != nil do traces, shares = &s.traces, &s.shares
 	drop, ok := lab_mem_function(p.gen, name, .Drop, shape)
 	if !ok do return false
 	append(entries, drop)
@@ -15,12 +18,12 @@ lab_ir_drop :: proc(p: ^Lab_IR_Program, entries: ^[dynamic]Lab_Function, name, l
 	// through acyclic aggregates. The runtime uses drop as the type key.
 	if p.gen.needs_shares {
 		if refuse != "" {
-			append(&p.shares, Lab_Share_Row{name, "", refuse})
+			append(shares, Lab_Share_Row{name, "", refuse})
 		} else {
 			share, made := lab_mem_function(p.gen, aprintf("share_%s", name), .Share, shape)
 			if !made do return false
 			append(entries, share)
-			append(&p.shares, Lab_Share_Row{name, share.name, ""})
+			append(shares, Lab_Share_Row{name, share.name, ""})
 		}
 	}
 	if !p.gen.has_roots do return true
@@ -31,7 +34,7 @@ lab_ir_drop :: proc(p: ^Lab_IR_Program, entries: ^[dynamic]Lab_Function, name, l
 	trace, made := lab_mem_function(p.gen, aprintf("trace_%s", name), .Trace, shape)
 	if !made do return false
 	append(entries, trace)
-	append(&p.traces, Lab_IR_Trace{name, trace.name, label, shape.root})
+	append(traces, Lab_IR_Trace{name, trace.name, label, shape.root})
 	return true
 }
 

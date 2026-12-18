@@ -26,9 +26,6 @@ fn main() { print(choose(true)); print(choose(false)) }
 	check_program(file)
 	if !testing.expectf(t, !program_has_errors(file), "%s", format_diagnostics(file)) do return
 	p: Lab_IR_Program
-	saved := lab_direct
-	lab_direct = nil
-	defer lab_direct = saved
 	if !testing.expect_value(t, lab_ir_program(file, &p), "") do return
 	defer p.gen^ = {}
 	entries: [dynamic]Lab_Function
@@ -40,7 +37,7 @@ fn main() { print(choose(true)); print(choose(false)) }
 		if !strings.has_prefix(fn.name, "lab_fn_cleanup_") do continue
 		cleanups += 1
 		testing.expect_value(t, len(fn.params), 2)
-		for kind, i in fn.params do testing.expect(t, kind == "obj" && !fn.takes[i])
+		for kind, i in fn.params do testing.expect(t, kind == .Obj && !fn.takes[i])
 	}
 	testing.expect_value(t, cleanups, 2)
 }

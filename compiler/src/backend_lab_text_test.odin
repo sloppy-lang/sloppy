@@ -293,9 +293,9 @@ fn main() { print(debug(saved("ok", yes: true))) }
 	parent, cleanup := false, false
 	for &f in module.functions {
 		if strings.has_prefix(f.name, "lab_fn_cleanup_") {
-			cleanup = len(f.params) == 2 && f.params[0] == "bool" && f.params[1] == "str"
+			cleanup = len(f.params) == 2 && f.params[0] == .Bool && f.params[1] == .Str
 		} else if strings.has_suffix(f.name, "_f_saved") {
-			parent = len(f.params) == 2 && f.params[0] == "str" && f.params[1] == "bool"
+			parent = len(f.params) == 2 && f.params[0] == .Str && f.params[1] == .Bool
 		}
 	}
 	testing.expect(t, parent && cleanup)

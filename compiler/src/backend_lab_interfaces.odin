@@ -30,7 +30,7 @@ lab_nullable :: proc(t: ^Type) -> bool {
 // borrowed aggregate convention as Results, including at lent C entries.
 lab_interface_param :: proc(inst: ^Instance, i: int) -> bool {
 	return lab_interface_option(inst.params[i]) && !(i == 0 && inst.f.has_self) &&
-	       (lab_kind(inst.ret) != "" || lab_ref_option(inst.ret) || lab_interface(inst.ret) || inst.ret.kind == .Void)
+	       (lab_kind(inst.ret) != .Void || lab_ref_option(inst.ret) || lab_interface(inst.ret) || inst.ret.kind == .Void)
 }
 
 lab_interface_payload :: proc(t: ^Type) -> ^Type {
@@ -68,11 +68,11 @@ lab_interface_coerce :: proc(l: ^Lab_Lowering, e: ^Expr, id: int, to: ^Type) -> 
 	if l.early || !lab_interface(to) do return 0, false
 	from := lab_body_type(l, e)
 	kind := l.fn.code[id].kind
-	if types_equal(from, to) do return id, kind == "obj"
+	if types_equal(from, to) do return id, kind == .Obj
 	want := lab_kind(from)
-	if lab_number_type(from) || lab_char_type(from) || lab_float_word(from) do want = "i64"
-	else if lab_result_inner(from) do want = "obj"
-	if !lab_result_closed(from) || lab_interface(from) || lab_db_handle(from) || kind != want || kind == "optional" || kind == "" {
+	if lab_number_type(from) || lab_char_type(from) || lab_float_word(from) do want = .I64
+	else if lab_result_inner(from) do want = .Obj
+	if !lab_result_closed(from) || lab_interface(from) || lab_db_handle(from) || kind != want || kind == .Optional || kind == .Void {
 		return 0, false
 	}
 	conv := lab_interface_conversion(from, to)
@@ -119,15 +119,15 @@ lab_interface_pattern :: proc(l: ^Lab_Lowering, from: ^Type, p: ^Pattern, subjec
 		ok: bool
 		box, ok = lab_interface_coerce(l, &e, subject, match.target)
 		if !ok do return false
-		if !final do lab_clause_test(l, base, lab_add(l, {op = "const", kind = "bool", value = 1}), true)
+		if !final do lab_clause_test(l, base, lab_add(l, {op = .Const, kind = .Bool, value = 1}), true)
 	} else {
 		if !lab_interface(from) && !lab_reply_set(from) do return false
 		key, target := lab_record_key(from), lab_record_key(match.target)
 		name := aprintf("fn_as_%s_%s", key, target)
 		l.dispatches[name] = {iface = from, ask = match}
 		append(&l.held_types, from, match.target)
-		box = lab_text_call(l, &e, {instance = name, result = "obj", records = slice.clone([]string{target, key}),
-		                            params = slice.clone([]string{"obj"}), takes = make([]bool, 1), args = slice.clone([]int{subject})})
+		box = lab_text_call(l, &e, {instance = name, result = .Obj, records = slice.clone([]string{target, key}),
+		                            params = slice.clone([]Lab_Kind{.Obj}), takes = make([]bool, 1), args = slice.clone([]int{subject})})
 		if !final do lab_clause_test(l, base, lab_ref_read(l, match.target, box, p.pos, true), true)
 	}
 	return p.v.(Pat_Typed).name == "_" || lab_pattern_bind(l, c.bindings[p], match.target, box)
@@ -136,9 +136,9 @@ lab_interface_pattern :: proc(l: ^Lab_Lowering, from: ^Type, p: ^Pattern, subjec
 lab_interface_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool) {
 	t := lab_body_type(l, e)
 	#partial switch v in e.v {
-	case If_Expr: return lab_if_value(l, e, v, "obj", result_type = t)
+	case If_Expr: return lab_if_value(l, e, v, .Obj, result_type = t)
 	case Field_Expr: return lab_option_field(l, e, v)
-	case Match_Expr: return lab_match_value(l, v, "obj", result_type = t)
+	case Match_Expr: return lab_match_value(l, v, .Obj, result_type = t)
 	case Try_Expr: return lab_result_try(l, v.value)
 	case Index_Expr:
 		if v.optional do return 0, false
@@ -150,14 +150,14 @@ lab_interface_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success
 		b := constant.binding
 		if b != nil && b.at_start != nil {
 			// Strict startup stores the owned box itself, not an inline pair.
-			if l.gen.ir_only != nil do return lab_global_literal(l, e, b, "obj")
+			if l.gen.ir_only != nil do return lab_global_literal(l, e, b, .Obj)
 			name := l.gen.lets[b]
 			if name == "" do return 0, false
 			if types_equal(b.type, t) {
 				lab_need_interface(l, t)
 				key := lab_record_key(t)
 				call := Lab_Call{instance = aprintf("fn_iface_static_%s_%d", l.gen.fc.name, len(l.fn.calls)),
-				                 result = "obj", records = slice.clone([]string{key})}
+				                 result = .Obj, records = slice.clone([]string{key})}
 				l.iface_globals[call.instance] = name
 				return lab_shape_call(l, {.InterfaceStatic, t, 0, 0, "", nil}, call, int(e.pos.line)), true
 			}
@@ -165,7 +165,7 @@ lab_interface_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success
 			key := lab_record_key(t)
 			inst := aprintf("fn_static_box_%s_%d", key, len(l.fn.calls))
 			l.static_loads[inst] = {t, name}
-			call := Lab_Call{instance = inst, result = "obj", records = slice.clone([]string{key})}
+			call := Lab_Call{instance = inst, result = .Obj, records = slice.clone([]string{key})}
 			return lab_text_call(l, e, call), true
 		}
 		if b != nil && b.const_value != nil && b.const_value != e && lab_interface(lab_body_type(l, b.const_value)) {
@@ -179,10 +179,10 @@ lab_interface_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success
 			// An immutable list stores the pair inline. A matched value
 			// can outlive this iteration, or even the list itself.
 			lab_need_interface(l, t)
-			return lab_list_index(l, slot.key, "obj", t, slot.holder, slot.index, e.pos), true
+			return lab_list_index(l, slot.key, .Obj, t, slot.holder, slot.index, e.pos), true
 		}
 		id, found := l.locals[b]
-		return id, found && !b.is_var && !b.boxed && types_equal(lab_binding_type(l, b), t) && l.fn.code[id].kind == "obj"
+		return id, found && !b.is_var && !b.boxed && types_equal(lab_binding_type(l, b), t) && l.fn.code[id].kind == .Obj
 	}
 	res, ok := e.res.(Res_Call)
 	if ok && e in l.gen.fc.lab_calls {
@@ -219,12 +219,12 @@ lab_dispatch_present :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call, site: La
 	if n > LAB_MAX_ENTRY do return 0, false
 	kind := lab_kind(site.ret)
 	if lab_interface(site.ret) || lab_result_type(site.ret) || lab_reply_set(site.ret) || lab_boxed_number(site.ret) || lab_held_option(site.ret) || lab_held_wrapper(site.ret) {
-		kind = "obj"
+		kind = .Obj
 		append(&l.held_types, site.ret)
 	} else if lab_ref_option(site.ret) || lab_closure_type(site.ret) {
-		kind = "obj"
+		kind = .Obj
 	} else if site.ret.kind == .Void || lab_float_word(site.ret) {
-		kind = "i64"
+		kind = .I64
 	} else if !lab_instance_type(site.ret) && !lab_option_type(site.ret) {
 		return 0, false
 	}
@@ -234,13 +234,13 @@ lab_dispatch_present :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call, site: La
 		name = aprintf("fn_dispatch_%s", site.name)
 		made := aprintf("%s_made", name)
 		l.dispatches[made] = site
-		lab_text_call(l, e, {instance = made, result = "i64"})
+		lab_text_call(l, e, {instance = made, result = .I64})
 	}
 	call := Lab_Call{result = kind, records = make([]string, n + 1),
-	                 params = make([]string, n), args = make([]int, n), takes = make([]bool, n)}
-	if kind == "obj" do call.records[0] = lab_record_key(site.ret)
+	                 params = make([]Lab_Kind, n), args = make([]int, n), takes = make([]bool, n)}
+	if kind == .Obj do call.records[0] = lab_record_key(site.ret)
 	call.records[1] = lab_record_key(site.iface)
-	call.params[0], call.args[0] = "obj", self
+	call.params[0], call.args[0] = .Obj, self
 	at := 1
 	for slot, i in res.slots {
 		p := site.params[i]
@@ -248,21 +248,22 @@ lab_dispatch_present :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call, site: La
 		if lab_interface(p) {
 			// The thunk consumes a copy of the pair, not the IR box.
 			lab_need_interface(l, p)
-			call.params[at], call.records[at+1] = "obj", lab_record_key(p)
+			call.params[at], call.records[at+1] = .Obj, lab_record_key(p)
 			call.args[at] = lab_maybe_interface(l, slot, p) or_return
 			at += 1
 			continue
 		}
 		if !lab_callback_value(p) && !lab_union(p) && !lab_float_word(p) do return 0, false
 		actual := lab_call_type(lab_body_type(l, slot))
-		if !types_equal(p, actual) && !(lab_union(p) && lab_same_object(p, actual)) do return 0, false
+		// `PathForm.Accessor` for a `PathForm` is a variant of it, which is the same value.
+		if !types_equal(p, actual) && !((lab_union(p) || lab_enum(p)) && lab_same_object(p, actual)) do return 0, false
 		offset := res.f != nil && res.f.has_self ? 1 : 0
 		borrowed := res.f != nil && param_borrowed(res.f, i + offset)
 		saved := slot.moves
 		if saved && borrowed do slot.moves = false
 		working: bool
 		at, working = lab_taken_argument(l, &call, at, p, slot, borrowed)
-		if saved do slot.moves = saved
+		if saved && !slot.moves do slot.moves = saved // only if it changed: see `lab_ir_analyze_walked`
 		if !working do return 0, false
 	}
 	// An argument can itself dispatch with a different prototype.

@@ -1,5 +1,6 @@
 package sloppy
 
+import base_runtime "base:runtime"
 import "core:fmt"
 import "core:hash"
 import "core:hash/xxhash"
@@ -396,7 +397,8 @@ mapper_hash :: proc(data: []u8) -> u64 {
 }
 
 // A writer or prepared runtime may be replaced in place between builds.
-// The manifest identifies the whole object set, including the link recipe.
+// The manifest identifies the whole object set, including the link recipe. By what they hold, not where, so a kit moved elsewhere is the same
+// kit. Kept for the process, past the program it was asked for.
 @(private = "file")
 ir_checker_identity: string
 
@@ -404,9 +406,8 @@ ir_checker_key :: proc() -> string {
 	if ir_checker_identity == "" {
 		plugin := os.get_env("SLOPPY_LAB_PLUGIN", context.temp_allocator)
 		runtime := os.get_env("SLOPPY_LAB_IR_ONLY", context.temp_allocator)
-		ir_checker_identity = fmt.aprintf("ir:%t:%s\x00%s\x00%s:%s:%s", ir_only_release, plugin, runtime,
-		                                 read_state(plugin), read_state(fmt.tprintf("%s/artifacts.sha256", runtime)),
-		                                 read_state(fmt.tprintf("%s/rules.id", runtime)))
+		ir_checker_identity = fmt.aprintf("ir-2:%t:%s:%s:%s", ir_only_release, read_state(plugin), read_state(fmt.tprintf("%s/artifacts.sha256", runtime)),
+		                                 read_state(fmt.tprintf("%s/rules.id", runtime)), allocator = base_runtime.heap_allocator())
 	}
 	return ir_checker_identity
 }

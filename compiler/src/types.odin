@@ -333,6 +333,8 @@ Fn_Info :: struct {
 	about_caller: bool,
 	// Where its body makes an interface's value of what's still a type parameter, which is checked for each instance: see `check_instance`.
 	boxes: [dynamic]Box_Use,
+	// Every value its body makes one of a type that holds an interface's value, which `walk_concrete` makes the tables of: see `note_made_value`.
+	made: [dynamic]Box_Use,
 }
 
 // A value given where an interface's value goes, with its type and the interface's as the body has them, and the file it's in.

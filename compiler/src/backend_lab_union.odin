@@ -38,7 +38,7 @@ lab_union_call :: proc(l: ^Lab_Lowering, part: Lab_Union, call: Lab_Call, line: 
 	site := call
 	site.symbol = site.instance
 	append(&l.fn.calls, site)
-	return lab_invoke(l, {op = "call", kind = site.result, a = len(l.fn.calls) - 1, line = line})
+	return lab_invoke(l, {op = .Call, kind = site.result, a = len(l.fn.calls) - 1, line = line})
 }
 
 lab_union_make :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Variant_Call) -> (result: int, success: bool) {
@@ -65,8 +65,8 @@ lab_union_construct :: proc(l: ^Lab_Lowering, e: ^Expr, t: ^Type, index: int, sl
 	}
 	if words > LAB_MAX_ENTRY do return 0, false
 	key := lab_record_key(t)
-	call := Lab_Call{instance = aprintf("fn_variant_%s_%d", key, index), result = "obj",
-	                 params = make([]string, words), takes = make([]bool, words), args = make([]int, words),
+	call := Lab_Call{instance = aprintf("fn_variant_%s_%d", key, index), result = .Obj,
+	                 params = make([]Lab_Kind, words), takes = make([]bool, words), args = make([]int, words),
 	                 records = make([]string, words + 1)}
 	call.records[0] = key
 	held := 0
@@ -85,18 +85,18 @@ lab_union_construct :: proc(l: ^Lab_Lowering, e: ^Expr, t: ^Type, index: int, sl
 			if j < 0 do return 0, false
 		} else do slot = slots[i]
 		item, at := items[j], positions[j]
-		if slot == nil || call.params[at] != "" do return 0, false
+		if slot == nil || call.params[at] != .Void do return 0, false
 		actual := lab_body_type(l, slot)
 		kind := lab_kind(item)
 		if !l.early && (lab_reflected_fields(l.gen.emitting.f) || lab_generated_reader(l.gen.emitting.f)) {
 			if !lab_decoded_argument(l, &call, at, slot, item) do return 0, false
-			if call.params[at] != "" {
-				if call.params[at] == "obj" do held |= 1 << uint(j)
+			if call.params[at] != .Void {
+				if call.params[at] == .Obj do held |= 1 << uint(j)
 				continue
 			}
 		}
 		if lab_result_inner(item) {
-			call.params[at], call.records[at+1] = "obj", lab_record_key(item)
+			call.params[at], call.records[at+1] = .Obj, lab_record_key(item)
 			if lab_interface(item) {
 				call.args[at] = lab_maybe_interface(l, slot, item) or_return
 			} else if lab_result_type(item) {
@@ -116,34 +116,34 @@ lab_union_construct :: proc(l: ^Lab_Lowering, e: ^Expr, t: ^Type, index: int, sl
 			continue
 		}
 		if item.kind == .Void && actual.kind == .Void {
-			call.params[at] = "i64"
+			call.params[at] = .I64
 			call.args[at] = lab_expr(l, slot) or_return
 			continue
 		}
 		if lab_float_type(item) {
 			if !lab_float_type(actual) do return 0, false
-			call.params[at] = "i64"
+			call.params[at] = .I64
 			call.args[at] = lab_float_value(l, slot) or_return
 			continue
 		}
 		if lab_duration(item) {
 			if !types_equal(item, actual) do return 0, false
-			call.params[at] = "i64"
+			call.params[at] = .I64
 			call.args[at] = lab_number_value(l, slot, item) or_return
 			continue
 		}
 		if lab_number_type(item) || lab_char_type(item) {
 			if !types_equal(item, actual) && !(lab_number_type(item) && lab_number_type(actual)) do return 0, false
-			call.params[at] = "i64"
+			call.params[at] = .I64
 			if lab_char_type(item) do call.args[at] = lab_char_value(l, slot) or_return
 			else do call.args[at] = lab_number_operand(l, slot, item) or_return
 			continue
 		}
-		if kind == "obj" {
+		if kind == .Obj {
 			if !lab_same_object(item, actual) do return 0, false
-		} else if lab_char_type(item) || lab_ref_option(item) || kind == "optional" {
+		} else if lab_char_type(item) || lab_ref_option(item) || kind == .Optional {
 			if !types_equal(item, actual) do return 0, false
-		} else if kind == "" || kind != lab_kind(actual) do return 0, false
+		} else if kind == .Void || kind != lab_kind(actual) do return 0, false
 		_ = lab_taken_argument(l, &call, at, item, slot) or_return
 	}
 	if held != 0 do call.instance = aprintf("%s_read_%d", call.instance, held)

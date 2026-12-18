@@ -23,7 +23,7 @@ lab_reply_set :: proc(t: ^Type) -> bool {
 lab_set_coerce :: proc(l: ^Lab_Lowering, e: ^Expr, id: int, to: ^Type) -> (int, bool) {
 	from := lab_body_type(l, e)
 	kind := l.fn.code[id].kind
-	if types_equal(from, to) do return id, kind == "obj"
+	if types_equal(from, to) do return id, kind == .Obj
 	if l.early do return 0, false
 	from_set := from.kind == .Set && to.kind == .Set && lab_reply_set(from) && lab_reply_set(to)
 	if !from_set && lab_result_member(to, from) < 0 do return 0, false
@@ -31,19 +31,19 @@ lab_set_coerce :: proc(l: ^Lab_Lowering, e: ^Expr, id: int, to: ^Type) -> (int, 
 	if lab_interface(from) {
 		// The converter needs the pair inside the box. As with any
 		// aggregate widening, lend it and retain the new active member.
-		if kind != "obj" || convert == "" do return 0, false
+		if kind != .Obj || convert == "" do return 0, false
 		return lab_result_convert(l, e, id, to, .Widen), true
 	}
 	if from_set {
 		// Widen one boxed closed set into another, moving its active owner.
-		if kind != "obj" || convert == "" do return 0, false
+		if kind != .Obj || convert == "" do return 0, false
 		key, target := lab_record_key(from), lab_record_key(to)
 		name := aprintf("fn_set_widen_%s_%s", key, target)
 		l.results[name] = {op = .Set_Widen, type = to, from = from, convert = convert}
-		append(&l.fn.calls, Lab_Call{instance = name, symbol = name, result = "obj",
-		                            params = slice.clone([]string{"obj"}), takes = slice.clone([]bool{true}),
+		append(&l.fn.calls, Lab_Call{instance = name, symbol = name, result = .Obj,
+		                            params = slice.clone([]Lab_Kind{.Obj}), takes = slice.clone([]bool{true}),
 		                            args = slice.clone([]int{id}), records = slice.clone([]string{target, key})})
-		return lab_invoke(l, {op = "call", kind = "obj", a = len(l.fn.calls) - 1, line = int(e.pos.line)}), true
+		return lab_invoke(l, {op = .Call, kind = .Obj, a = len(l.fn.calls) - 1, line = int(e.pos.line)}), true
 	}
 	from_kind := lab_result_value_kind(from)
 	if kind != from_kind || !lab_reference(kind) && !lab_simple_type(from) && !lab_number_type(from) && !lab_char_type(from) && !lab_float_word(from) do return 0, false
@@ -58,7 +58,7 @@ lab_set_expr :: proc(l: ^Lab_Lowering, e: ^Expr, to: ^Type) -> (result: int, suc
 	from := lab_body_type(l, e)
 	if types_equal(from, to) {
 		id, ok := lab_set_value(l, e)
-		return id, ok && l.fn.code[id].kind == "obj"
+		return id, ok && l.fn.code[id].kind == .Obj
 	}
 	id: int
 	ok: bool
@@ -77,15 +77,15 @@ lab_set_expr :: proc(l: ^Lab_Lowering, e: ^Expr, to: ^Type) -> (result: int, suc
 
 lab_set_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool) {
 	if lab_handle_fallback(l, e) do return 0, false
-	if v, ok := e.v.(If_Expr); ok do return lab_if_value(l, e, v, "obj", result_type = lab_body_type(l, e))
+	if v, ok := e.v.(If_Expr); ok do return lab_if_value(l, e, v, .Obj, result_type = lab_body_type(l, e))
 	if v, ok := e.v.(Field_Expr); ok do return lab_option_field(l, e, v)
-	if v, ok := e.v.(Match_Expr); ok do return lab_match_value(l, v, "obj", result_type = lab_body_type(l, e))
+	if v, ok := e.v.(Match_Expr); ok do return lab_match_value(l, v, .Obj, result_type = lab_body_type(l, e))
 	if v, ok := e.v.(Try_Expr); ok do return lab_result_try(l, v.value)
 	#partial switch res in e.res {
 	case Res_Local:
 		b := res.binding
 		id, found := l.locals[b]
-		return id, found && !b.boxed && !b.is_var && types_equal(lab_binding_type(l, b), lab_body_type(l, e)) && l.fn.code[id].kind == "obj"
+		return id, found && !b.boxed && !b.is_var && types_equal(lab_binding_type(l, b), lab_body_type(l, e)) && l.fn.code[id].kind == .Obj
 	case Res_Value_Call:
 		if v, call := e.v.(Call); call do return lab_indirect(l, e, v, res)
 	case Res_Call:
@@ -104,18 +104,18 @@ lab_set_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool
 // edge; the ordinary pattern cleanup then owns the extracted reference.
 lab_set_read :: proc(l: ^Lab_Lowering, t: ^Type, box: int, pos: Pos, member := -1) -> int {
 	key := lab_record_key(t)
-	read := Lab_Call{instance = aprintf("fn_set_tag_%s", key), result = "i64",
-	                 params = slice.clone([]string{"obj"}), takes = make([]bool, 1),
+	read := Lab_Call{instance = aprintf("fn_set_tag_%s", key), result = .I64,
+	                 params = slice.clone([]Lab_Kind{.Obj}), takes = make([]bool, 1),
 	                 records = slice.clone([]string{"", key}), args = slice.clone([]int{box})}
 	if member >= 0 {
 		item := lab_result_members(t)[member]
 		read.instance, read.result = aprintf("fn_set_value_%s_%d", key, member), lab_result_value_kind(item)
-		if read.result == "obj" do read.records[0] = lab_record_key(item)
+		if read.result == .Obj do read.records[0] = lab_record_key(item)
 	}
 	l.results[read.instance] = {op = member < 0 ? .Set_Tag : .Set_Value, type = t, member = member}
 	read.symbol = read.instance
 	append(&l.fn.calls, read)
-	return lab_invoke(l, {op = "call", kind = read.result, a = len(l.fn.calls) - 1, line = int(pos.line)})
+	return lab_invoke(l, {op = .Call, kind = read.result, a = len(l.fn.calls) - 1, line = int(pos.line)})
 }
 
 // The same member selection applies inside Err, where the reader can
@@ -149,9 +149,9 @@ lab_set_field :: proc(l: ^Lab_Lowering, e: ^Expr, field: Field_Expr, base: ^Type
 	kind := lab_result_value_kind(out)
 	if lab_set_option(base) {
 		if l.gen.ir_only == nil || !lab_ref_option(out) do return 0, false
-		t, set, kind = out.args[0], base.args[0], "obj"
+		t, set, kind = out.args[0], base.args[0], .Obj
 	}
-	if kind == "" || kind == "optional" do return 0, false
+	if kind == .Void || kind == .Optional do return 0, false
 	members := lab_result_members(set)
 	if len(members) == 0 do return 0, false
 	for m in members {
@@ -171,11 +171,11 @@ lab_set_field :: proc(l: ^Lab_Lowering, e: ^Expr, field: Field_Expr, base: ^Type
 	name := aprintf("fn_set_field_%s_%s", key, lab_member(field.name))
 	l.results[name] = {op = .Set_Field, type = base, field = field.name, field_type = t}
 	call := Lab_Call{instance = name, symbol = name, result = kind,
-	                 params = slice.clone([]string{"obj"}), takes = make([]bool, 1),
+	                 params = slice.clone([]Lab_Kind{.Obj}), takes = make([]bool, 1),
 	                 records = slice.clone([]string{"", key}), args = slice.clone([]int{owner})}
-	if kind == "obj" do call.records[0] = lab_record_key(out)
+	if kind == .Obj do call.records[0] = lab_record_key(out)
 	append(&l.fn.calls, call)
-	return lab_invoke(l, {op = "call", kind = kind, a = len(l.fn.calls) - 1, line = int(e.pos.line)}), true
+	return lab_invoke(l, {op = .Call, kind = kind, a = len(l.fn.calls) - 1, line = int(e.pos.line)}), true
 }
 
 lab_set_pattern :: proc(l: ^Lab_Lowering, t: ^Type, box, tag: int, p: ^Pattern, base: int, final: bool) -> bool {

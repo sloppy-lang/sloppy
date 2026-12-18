@@ -235,6 +235,7 @@ Lab_IR_Fact :: struct {
 // A `link "x.c"` that was prepared outside the build.
 Lab_IR_Prepared :: struct {
 	source, archive, archive_tasks, dir: string,
+	manifest: string, // the SHA-256 of its manifest.txt, which is this preparation
 	headers: []string,
 	facts: map[string]Lab_IR_Fact,
 	macros, exports: map[string]bool,
@@ -282,12 +283,6 @@ lab_ir_embedded_header :: proc(name: string) -> (string, bool) {
 	return "", false
 }
 
-lab_ir_file_digest :: proc(path: string) -> (string, bool) {
-	data, err := os.read_entire_file(path, context.temp_allocator)
-	if err != nil do return "", false
-	return sha256_hex(data), true
-}
-
 lab_ir_c_type :: proc(field: string) -> Lab_IR_C_Type {
 	spelled, _, canon := strings.partition(field, "|")
 	return {strings.clone(spelled), strings.clone(canon)}
@@ -295,7 +290,7 @@ lab_ir_c_type :: proc(field: string) -> Lab_IR_C_Type {
 
 // Load and validate a prepared link. Anything missing, changed or from
 // another configuration names the file and how to prepare it again.
-lab_ir_prepared :: proc(runtime: string, pkg: ^Package, l: Link_Decl, dir, root: string, headers: []string, system := false) -> (p: Lab_IR_Prepared, err: string) {
+lab_ir_prepared :: proc(runtime: string, pkg: ^Package, l: Link_Decl, dir, root: string, headers: []string, system := false, kit: ^Lab_Kit = nil) -> (p: Lab_IR_Prepared, err: string) {
 	source, _ := filepath.clean(tprintf("%s/%s", dir, l.path), context.allocator)
 	if whole, abs_err := absolute_path(source); abs_err == nil do source = whole
 	prepared := lab_ir_prepared_root(runtime)
@@ -318,6 +313,7 @@ lab_ir_prepared :: proc(runtime: string, pkg: ^Package, l: Link_Decl, dir, root:
 	if read_err != nil {
 		return p, lab_ir_import_error(pkg, l.pos, l.path, tprintf("not prepared for strict builds; prepare it once outside the build: %s", again))
 	}
+	p.manifest = strings.clone(sha256_hex(text))
 	lines := strings.split_lines(strings.trim_right(string(text), "\n"), context.temp_allocator)
 	if len(lines) == 0 || lines[0] != LAB_IR_PREPARED_FORMAT do return p, stale(pkg, l, "prepared by another version", again)
 	flags := make([dynamic]string, context.temp_allocator)
@@ -342,10 +338,10 @@ lab_ir_prepared :: proc(runtime: string, pkg: ^Package, l: Link_Decl, dir, root:
 			switch fields[0] {
 			case "source":
 				recorded = fields[1]
-				if digest, ok := lab_ir_file_digest(fields[1]); !ok || digest != fields[2] do return p, stale(pkg, l, "changed since it was prepared", again)
+				if digest, ok := lab_kit_file_digest(kit, fields[1]); !ok || digest != fields[2] do return p, stale(pkg, l, "changed since it was prepared", again)
 			case "header", "dep":
 				if fields[0] == "header" do append(&headers_seen, strings.clone(fields[1]))
-				if digest, ok := lab_ir_file_digest(fields[1]); !ok || digest != fields[2] {
+				if digest, ok := lab_kit_file_digest(kit, fields[1]); !ok || digest != fields[2] {
 					return p, stale(pkg, l, tprintf("`%s` changed since `%s` was prepared", fields[1], l.path), again)
 				}
 			case "runtime":
@@ -356,7 +352,7 @@ lab_ir_prepared :: proc(runtime: string, pkg: ^Package, l: Link_Decl, dir, root:
 				p.runtime = true
 			case "archive", "archive-tasks":
 				path := aprintf("%s/%s", p.dir, fields[1])
-				if digest, ok := lab_ir_file_digest(path); !ok || digest != fields[2] || !lab_ir_import_archive(path) {
+				if digest, ok := lab_kit_file_digest(kit, path); !ok || digest != fields[2] || !lab_ir_import_archive(path) {
 					return p, stale(pkg, l, "its prepared archive is missing or was changed after preparation", again)
 				}
 				if fields[0] == "archive" do p.archive = path
@@ -366,7 +362,7 @@ lab_ir_prepared :: proc(runtime: string, pkg: ^Package, l: Link_Decl, dir, root:
 			case "library":
 				// What the link recipe's -lc and -lm are, whose symbols a system header's functions are.
 				if !system do return p, stale(pkg, l, "invalid preparation manifest", again)
-				if digest, ok := lab_ir_file_digest(fields[1]); !ok || digest != fields[2] do return p, stale(pkg, l, tprintf("`%s` changed since it was prepared", fields[1]), again)
+				if digest, ok := lab_kit_file_digest(kit, fields[1]); !ok || digest != fields[2] do return p, stale(pkg, l, tprintf("`%s` changed since it was prepared", fields[1]), again)
 			}
 		case: return p, stale(pkg, l, "invalid preparation manifest", again)
 		}
@@ -754,7 +750,7 @@ lab_ir_struct_agrees :: proc(t: ^Type, given: Lab_IR_C_Type, how: Lab_IR_Lent, p
 // The C a package links from source and the declarations its prepared
 // headers cover. Returns which headers they are, by their name in the block.
 lab_ir_package_prepared :: proc(runtime: string, pkg: ^Package, dir, root: string, names: ^map[^Fn_Decl]string,
-                                ready: ^[dynamic]Lab_IR_Prepared, facts: ^Lab_IR_Facts) -> (covered: map[string]int, err: string) {
+                                ready: ^[dynamic]Lab_IR_Prepared, facts: ^Lab_IR_Facts, kit: ^Lab_Kit = nil) -> (covered: map[string]int, err: string) {
 	ast := pkg.ast
 	// The headers this package declares from, for the preparation command.
 	declared := make([dynamic]string, context.temp_allocator)
@@ -765,7 +761,7 @@ lab_ir_package_prepared :: proc(runtime: string, pkg: ^Package, dir, root: strin
 	first := len(ready)
 	for l in ast.links {
 		if (strings.has_suffix(l.path, ".c") || strings.has_suffix(l.path, ".h")) && !strings.has_prefix(l.path, "pkg:") {
-			p, why := lab_ir_prepared(runtime, pkg, l, dir, root, declared[:])
+			p, why := lab_ir_prepared(runtime, pkg, l, dir, root, declared[:], kit = kit)
 			if why != "" do return nil, why
 			p.read = facts
 			append(ready, p)
@@ -785,7 +781,7 @@ lab_ir_package_prepared :: proc(runtime: string, pkg: ^Package, dir, root: strin
 		if !path_exists(aprintf("%s/%s/manifest.txt", lab_ir_prepared_root(runtime), key)) do continue
 		at: Pos
 		for d in ast.fns do if d.is_extern && d.c_header == h do at = d.pos
-		p, why := lab_ir_prepared(runtime, pkg, Link_Decl{path = h, pos = at}, dir, root, declared[i:i + 1])
+		p, why := lab_ir_prepared(runtime, pkg, Link_Decl{path = h, pos = at}, dir, root, declared[i:i + 1], kit = kit)
 		if why != "" do return nil, why
 		p.read = facts
 		append(ready, p)
@@ -797,7 +793,7 @@ lab_ir_package_prepared :: proc(runtime: string, pkg: ^Package, dir, root: strin
 		if !path_exists(aprintf("%s/%s/manifest.txt", lab_ir_prepared_root(runtime), key)) do continue
 		at: Pos
 		for d in ast.fns do if d.is_extern && (d.c_header == h || d.c_header == "" && d.c_sig != nil && d.c_sig.header == h) do at = d.pos
-		p, why := lab_ir_prepared(runtime, pkg, Link_Decl{path = h, pos = at}, dir, root, nil, true)
+		p, why := lab_ir_prepared(runtime, pkg, Link_Decl{path = h, pos = at}, dir, root, nil, true, kit)
 		if why != "" do return nil, why
 		// It covers the name the block gives, wherever the sysroot has it.
 		p.headers = slice.clone(declared[i:i + 1])
@@ -864,7 +860,7 @@ lab_ir_package_prepared :: proc(runtime: string, pkg: ^Package, dir, root: strin
 // is the contract; the linker resolves symbols and the archive must honour it.
 // A `link "x.c"` uses what was prepared from it outside the build, with
 // header facts read independently of these declarations.
-lab_ir_imports :: proc(runtime := "") -> (names: map[^Fn_Decl]string, archives: []string, prepared: []Lab_IR_Prepared, err: string) {
+lab_ir_imports :: proc(runtime := "", kit: ^Lab_Kit = nil) -> (names: map[^Fn_Decl]string, archives: []string, prepared: []Lab_IR_Prepared, err: string) {
 	ast := c.user_ast
 	root, root_err := absolute_path(root_package_dir())
 	if root_err != nil do return nil, nil, nil, "cannot find the root package directory for IR imports"
@@ -886,7 +882,7 @@ lab_ir_imports :: proc(runtime := "") -> (names: map[^Fn_Decl]string, archives: 
 		if pkg == c.root do continue
 		dir, dir_err := absolute_path(pkg.dir)
 		if dir_err != nil do return nil, nil, nil, aprintf("cannot find the package directory %s", pkg.dir)
-		covered, why_not := lab_ir_package_prepared(runtime, pkg, dir, root, &names, &ready, facts)
+		covered, why_not := lab_ir_package_prepared(runtime, pkg, dir, root, &names, &ready, facts, kit)
 		if why_not != "" do return nil, nil, nil, why_not
 		why :: "prepare the C this package links, or put checked externs and archive links in the root package"
 		for d in pkg.ast.fns do if d.is_extern && d.c_header not_in covered do return nil, nil, nil, lab_ir_import_error(pkg, d.pos, d.name, why)
@@ -904,7 +900,7 @@ lab_ir_imports :: proc(runtime := "") -> (names: map[^Fn_Decl]string, archives: 
 	if list_err != nil do return nil, nil, nil, aprintf("cannot read IR imports in %s", dir)
 	regular := make(map[string]bool, context.temp_allocator)
 	for f in files do regular[f.name] = f.type == .Regular
-	covered, why_not := lab_ir_package_prepared(runtime, c.root, dir, root, &names, &ready, facts)
+	covered, why_not := lab_ir_package_prepared(runtime, c.root, dir, root, &names, &ready, facts, kit)
 	if why_not != "" do return nil, nil, nil, why_not
 	prepared = ready[:]
 	linked := make([dynamic]string)

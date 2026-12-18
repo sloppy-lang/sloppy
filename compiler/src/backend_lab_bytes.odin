@@ -37,7 +37,7 @@ lab_bytes_equal :: proc(l: ^Lab_Lowering, e: ^Expr, v: Binary) -> (result: int, 
 	a := lab_expr(l, v.left) or_return
 	b := lab_expr(l, v.right) or_return
 	key := lab_record_key(t)
-	call := Lab_Call{instance = "fn_bytes_equal", result = "bool", params = slice.clone([]string{"obj", "obj"}),
+	call := Lab_Call{instance = "fn_bytes_equal", result = .Bool, params = slice.clone([]Lab_Kind{.Obj, .Obj}),
 	                 args = slice.clone([]int{a, b}), takes = make([]bool, 2), records = slice.clone([]string{"", key, key})}
 	id := lab_text_call(l, e, call)
 	return v.op == .Ne ? lab_not(l, id) : id, true
@@ -56,7 +56,7 @@ lab_bytes_cast :: proc(l: ^Lab_Lowering, e, arg: ^Expr) -> (result: int, success
 		call.instance, call.records[1] = "fn_bytes_raw", lab_record_key(from)
 	} else do return 0, false
 	id := lab_expr(l, arg) or_return
-	call.result, call.params, call.args = lab_kind(to), slice.clone([]string{lab_kind(from)}), slice.clone([]int{id})
+	call.result, call.params, call.args = lab_kind(to), slice.clone([]Lab_Kind{lab_kind(from)}), slice.clone([]int{id})
 	return lab_text_call(l, e, call), true
 }
 
@@ -79,7 +79,7 @@ lab_embed :: proc(l: ^Lab_Lowering, e: ^Expr, v: Call) -> (result: int, success:
 	append(&l.literals, text)
 	append(&l.literal_ops, len(l.fn.code))
 	append(&l.literal_records, lab_record_key(to))
-	return lab_add(l, {op = "literal", kind = "obj", a = len(l.literals) - 1}), true
+	return lab_add(l, {op = .Literal, kind = .Obj, a = len(l.literals) - 1}), true
 }
 
 // These checked externs borrow their inputs. A failed decode returns
@@ -89,18 +89,18 @@ lab_bytes_codec :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result: i
 	n := len(res.slots)
 	kind := lab_kind(f.ret)
 	switch f.name {
-	case "sl_bytes_hex": if n != 1 || kind != "str" do return 0, false
-	case "sl_bytes_base32": if n != 2 || kind != "str" do return 0, false
-	case "sl_bytes_base64": if n != 3 || kind != "str" do return 0, false
-	case "sl_bytes_unbase_fault": if n != 2 || kind != "i64" do return 0, false
+	case "sl_bytes_hex": if n != 1 || kind != .Str do return 0, false
+	case "sl_bytes_base32": if n != 2 || kind != .Str do return 0, false
+	case "sl_bytes_base64": if n != 3 || kind != .Str do return 0, false
+	case "sl_bytes_unbase_fault": if n != 2 || kind != .I64 do return 0, false
 	case "sl_bytes_unbase":
 		if n != 2 || !lab_ref_option(f.ret) || !lab_bytes(f.ret.args[0]) do return 0, false
-		kind = "obj"
+		kind = .Obj
 	case: return 0, false
 	}
-	call := Lab_Call{instance = aprintf("fn_%s", f.name), result = kind, params = make([]string, n),
+	call := Lab_Call{instance = aprintf("fn_%s", f.name), result = kind, params = make([]Lab_Kind, n),
 	                 args = make([]int, n), takes = make([]bool, n)}
-	if kind == "obj" do call.records = slice.clone([]string{lab_record_key(f.ret), "", ""})
+	if kind == .Obj do call.records = slice.clone([]string{lab_record_key(f.ret), "", ""})
 	for arg, i in res.slots {
 		t := f.params[i].type
 		if arg == nil || !lab_simple_type(t) || !types_equal(t, lab_body_type(l, arg)) do return 0, false
@@ -114,14 +114,14 @@ lab_bytes_at :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (int, bool) {
 	if res.f.library != "prelude" || !res.f.has_self || res.f.decl.body != nil ||
 	   res.receiver == nil || !lab_bytes(res.receiver.type) && !lab_mut_bytes(res.receiver.type) ||
 	   len(res.from) != 0 || len(res.to) != 0 ||
-	   len(res.slots) != 1 || res.slots[0] == nil || lab_kind(res.slots[0].type) != "i64" {
+	   len(res.slots) != 1 || res.slots[0] == nil || lab_kind(res.slots[0].type) != .I64 {
 		return 0, false
 	}
 	return lab_bytes_read(l, e, res.receiver, res.slots[0])
 }
 
 lab_bytes_read :: proc(l: ^Lab_Lowering, e, base, index: ^Expr) -> (result: int, success: bool) {
-	if lab_kind(e.type) != "i64" do return 0, false
+	if lab_kind(e.type) != .I64 do return 0, false
 	key := lab_record_key(base.type)
 	if index == nil {
 		a := lab_expr(l, base) or_return
@@ -149,11 +149,11 @@ lab_bytes_read :: proc(l: ^Lab_Lowering, e, base, index: ^Expr) -> (result: int,
 
 lab_bytes_load :: proc(l: ^Lab_Lowering, e: ^Expr, key: string, a: int, index := -1, unchecked := false) -> int {
 	n := index < 0 ? 1 : 2
-	call := Lab_Call{instance = "fn_bytes_length", result = "i64", params = make([]string, n),
+	call := Lab_Call{instance = "fn_bytes_length", result = .I64, params = make([]Lab_Kind, n),
 	                 takes = make([]bool, n), records = make([]string, n + 1), args = make([]int, n)}
-	call.params[0], call.records[1], call.args[0] = "obj", key, a
+	call.params[0], call.records[1], call.args[0] = .Obj, key, a
 	if index >= 0 {
-		call.params[1], call.args[1] = "i64", index
+		call.params[1], call.args[1] = .I64, index
 		call.instance = unchecked ? "fn_bytes_byte" : aprintf("fn_bytes_at_%s_%d", l.gen.fc.name, len(l.fn.calls))
 	} else if l.gen.ir_only != nil {
 		// Bytes and MutBytes have different checked argument layouts.
@@ -172,14 +172,14 @@ lab_bytes_set :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result: int
 	   res.f.name != "set" || res.receiver == nil || !lab_mut_bytes(res.receiver.type) ||
 	   len(res.from) != 0 || len(res.to) != 0 || len(res.slots) != 2 ||
 	   res.slots[0] == nil || res.slots[1] == nil ||
-	   lab_kind(res.slots[0].type) != "i64" || lab_kind(res.slots[1].type) != "i64" {
+	   lab_kind(res.slots[0].type) != .I64 || lab_kind(res.slots[1].type) != .I64 {
 		return 0, false
 	}
 	a := lab_expr(l, res.receiver) or_return
 	at := lab_expr(l, res.slots[0]) or_return
 	value := lab_expr(l, res.slots[1]) or_return
-	call := Lab_Call{instance = aprintf("fn_bytes_set_%s_%d", l.gen.fc.name, len(l.fn.calls)), result = "i64",
-	                 params = slice.clone([]string{"obj", "i64", "i64"}), takes = make([]bool, 3),
+	call := Lab_Call{instance = aprintf("fn_bytes_set_%s_%d", l.gen.fc.name, len(l.fn.calls)), result = .I64,
+	                 params = slice.clone([]Lab_Kind{.Obj, .I64, .I64}), takes = make([]bool, 3),
 	                 records = slice.clone([]string{"", lab_record_key(res.receiver.type), "", ""}),
 	                 args = slice.clone([]int{a, at, value})}
 	return lab_text_call(l, e, call), true
@@ -213,7 +213,7 @@ lab_bytes_bridge :: proc(out: ^strings.Builder, fn: Lab_Function, site: int, tas
 	}
 	if strings.has_prefix(name, "fn_bytes_set_") {
 		for op in fn.code {
-			if op.op != "call" || op.a != site do continue
+			if op.op != .Call || op.a != site do continue
 			strings.write_string(out, "SlString *s = sl_a0; if ((uint64_t)sl_a1 >= (uint64_t)s->len) { ")
 			sbprintf(out, "sl_bytes_index_unfit(%s, sl_a1, s->len);%s return 0; } ", lab_location(fn.file, op.line), never_back)
 			strings.write_string(out, "if ((uint64_t)sl_a2 > 255) { ")
@@ -227,7 +227,7 @@ lab_bytes_bridge :: proc(out: ^strings.Builder, fn: Lab_Function, site: int, tas
 	// Each check has its own import. A pending task panic returns through
 	// lab_invoke's guard, which releases the receiver if it was a temporary.
 	for op in fn.code {
-		if op.op != "call" || op.a != site do continue
+		if op.op != .Call || op.a != site do continue
 		strings.write_string(out, "SlString *s = sl_a0; if ((uint64_t)sl_a1 < (uint64_t)s->len) return (unsigned char)s->bytes[sl_a1]; ")
 		sbprintf(out, "sl_bytes_index_unfit(%s, sl_a1, s->len);%s return 0; }}\n", lab_location(fn.file, op.line), never_back)
 		return true

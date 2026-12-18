@@ -22,7 +22,7 @@ bump_allocator :: proc(b: ^Bump) -> mem.Allocator {
 }
 
 @(private = "file")
-bump_proc :: proc(data: rawptr, mode: mem.Allocator_Mode, size, alignment: int, old_memory: rawptr, old_size: int, loc := #caller_location) -> ([]byte, mem.Allocator_Error) {
+bump_proc :: proc(data: rawptr, mode: mem.Allocator_Mode, size, alignment: int, old_memory: rawptr, old_size: int, loc := #caller_location) -> ([]byte, mem.Allocator_Error) #no_bounds_check {
 	b := (^Bump)(data)
 	switch mode {
 	case .Alloc, .Alloc_Non_Zeroed:
@@ -58,7 +58,9 @@ bump_proc :: proc(data: rawptr, mode: mem.Allocator_Mode, size, alignment: int, 
 	return nil, .Mode_Not_Implemented
 }
 
-bump_alloc :: proc(b: ^Bump, size, alignment: int, zeroed: bool) -> ([]byte, mem.Allocator_Error) {
+// Everything a run allocates comes through here, and each slice it hands out is in its block by the test before it, so it isn't checked
+// again.
+bump_alloc :: proc(b: ^Bump, size, alignment: int, zeroed: bool) -> ([]byte, mem.Allocator_Error) #no_bounds_check {
 	align := max(alignment, 1)
 	at := runtime.align_forward_int(int(uintptr(raw_data(b.block))) + b.used, align) - int(uintptr(raw_data(b.block)))
 	if b.block == nil || at + size > len(b.block) {

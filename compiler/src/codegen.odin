@@ -3,6 +3,7 @@ package sloppy
 import "base:intrinsics"
 import "core:fmt"
 import "core:hash"
+import "core:hash/xxhash"
 import "core:os"
 import "core:path/filepath"
 import "core:slice"
@@ -99,6 +100,7 @@ Fn_Ctx :: struct {
 	names:   map[^Binding]string,
 	parent:  ^Fn_Ctx,
 	name:    string, // the C function's, which what's only its own is named after
+	lab_top: string, // in a strict build's lambda, the name of the instance it's in, which names it: see `lab_ir_lambda`
 	next_local: int, // its own numbering, so its C doesn't depend on what came before it
 	wheres:  map[string]string, // where it can panic, by the text, in a debug build: see `where_text`
 	debug:   bool, // written by someone, in a build for a debugger, so its C says which line each statement came from: see `mark_line`
@@ -141,6 +143,7 @@ Read_Once :: struct {
 Test_Loop :: struct {
 	s:     ^Stmt,
 	frame: int,
+	lab:   rawptr, // the strict lowering it's in: see lab_test_loop_push
 }
 
 // A piece of an assert's condition, and where its value is until the end of the statement.
@@ -177,6 +180,7 @@ Instance :: struct {
 	says:      u64, // those of `folds` whose `NAME_givenN` the C reads, which is all that's declared
 	is:        [dynamic]Unasked,
 	passed:    [dynamic]Passed_On,
+	let_of:    ^Binding, // a top-level `let` whose value this is, worked out at start
 }
 
 // What a parameter `emit_unasked` folds is when nothing gives it anything else: a C constant, as `false`, `((sl_T5){.tag = 1})` for `None`,
@@ -245,6 +249,8 @@ Gen :: struct {
 	lab_math: map[string]string,
 	lab_sums: map[string]Lab_Sum,
 	lab_shown: map[string]^Type, // of lab_formats
+	lab_fixtures: [dynamic]^Instance, // a strict test program's fixtures for a test, whose bodies are lowered as `lab_NAME_setup`
+	lab_hosts: [dynamic]^Instance, // and the functions that host one for the whole run, with `--fixture KEY`
 	lab_written: map[string]^Instance, // those that have C, by its name
 	lab_float_ops: map[string]string,
 	lab_unions: map[string]Lab_Union,
@@ -307,6 +313,7 @@ Gen :: struct {
 	lab_ir_ids: [dynamic]Lab_IR_Id, // by `canon_id`: what `lab_ir_type_id` and `lab_ir_layout` found for it, in a strict pass
 	plain_instances: map[^Fn_Info]^Instance, // no type arguments: the declaration alone identifies it
 	instance_of: map[Instance_Key]^Instance, // what `instance` found, by the numbers of its concrete types
+	made_of:   map[Instance_Key]^Specialization, // what `specialize` found, the same way: see `specialized_for`
 	work:      [dynamic]^Instance,
 	literals:  map[string]string,
 	changes_nothing_of: map[^Fn_Info]bool, // what `changes_nothing` found
@@ -369,6 +376,9 @@ Gen :: struct {
 	test_skips:   bool, // a test says `skip`
 	fixture_runtime: bool, // FIXTURE_RUNTIME is written
 	cover_taken: map[int]string, // in a build for `--since`, which function has each coverage byte, so no two share one: see `write_function`
+	lab_cover: map[string]Lab_Cover_Fn, // in a strict build that records what tests enter, each function that has a byte, by its instance: see backend_lab_cover.odin
+	lab_cover_keys: map[string]string, // and which instance has each name, so two with the same are told apart
+	lab_cover_lambdas: map[string]int, // how many lambdas each of those has had lowered
 	test_includes: bool, // a test has a timeout or a fixture for the whole run, which need these
 	in_snapshot: bool, // the call to `snapshot` being written is the one its check is around
 	any_used:  bool, // something reached calls `any`, so the test program has runtime/any.c, and its `sim test`s shrink what fails
@@ -416,6 +426,7 @@ Gen :: struct {
 	reached_from: int, // where the work item being generated started in it
 	ids_taken: map[int]Taken_Id, // by `stable_id`, what each number was given to
 	contents:  map[u64]bool, // by `content_id`, hashes of what's been named
+	instance_ids: map[u64]u64, // by `instance_id`, the hashes that name instances, each with the other half of its instance's hash
 	laid_out:  map[^Fn_Info]string, // what a function returns as constant data, as `returned_data` lays it out once
 	constants_laid_out: map[string]string, // each literal the checker made as a constant, as an `@` path, laid out once, by its type and contents: see `gen_record`
 	sharing_data: bool, // laying one out, whose objects are shared with any the same: see `constant_data`
@@ -464,11 +475,21 @@ merge_closures: bool
 @(private = "file")
 g: Gen
 
+// The generator's state, kept and put back by what uses it on the way to something else: `walk_concrete`, for the types it interns and the
+// substitution `mono` reads while it walks an instance (see check_instances.odin), and a check that asks the rules strictly.
+keep_gen :: proc() -> ^Gen {return new_clone(g)}
+restore_gen :: proc(kept: ^Gen) {
+	g = kept^
+	free(kept)
+}
+walk_gen_fresh :: proc(file: ^Source_File) {g = Gen{file = file}}
+walk_gen_in :: proc(fc: ^Fn_Ctx, emitting: ^Instance, file: ^Source_File) {g.fc, g.emitting, g.file = fc, emitting, file}
+
 lab_module :: proc() -> (Lab_Module, int, int) {
 	// Generation may restart with task support. Publish only the final walk.
 	for gap in g.lab_fallbacks do lab_report_gap(gap)
 	// Count lambdas separately. Outlined defers belong to the enclosing body, and a top-level let has none of its own.
-	return {2, program_uses_tasks(), g.lab[:], g.lab_data[:]}, len(g.lab) - g.lab_cleanups - g.lab_startups - g.lab_lambda_bodies, g.lab_total
+	return {version = 2, tasks = program_uses_tasks(), functions = g.lab[:], data = g.lab_data[:]}, len(g.lab) - g.lab_cleanups - g.lab_startups - g.lab_lambda_bodies, g.lab_total
 }
 
 lab_lambda_counts :: proc() -> (int, int, int) {
@@ -553,29 +574,30 @@ when ODIN_OS != .WASI {
 
 // Has the bodies read and write memory themselves where there'd be a stub that
 // does nothing else, and leaves those stubs out. Once everything is generated.
-lab_use_direct :: proc() {
-	lab_direct = make(map[string]Lab_Direct, 2*(len(g.lab_loads) + len(g.lab_variant_refs)))
-	for l in g.lab_loads do lab_direct[l.symbol] = {kind = l.exchange ? .Exchange : .Read, width = l.boolean ? 1 : 8, value = i64(l.offset)}
+lab_use_direct :: proc() -> (direct: map[string]Lab_Direct) {
+	direct = make(map[string]Lab_Direct, 2*(len(g.lab_loads) + len(g.lab_variant_refs)))
+	for l in g.lab_loads do direct[l.symbol] = {kind = l.exchange ? .Exchange : .Read, width = l.boolean ? 1 : 8, value = i64(l.offset)}
 	clear(&g.lab_loads)
 	kept := 0
 	for ref in g.lab_variant_refs {
 		if ref.optional || ref.nullable_base {
 			g.lab_variant_refs[kept] = ref
 			kept += 1
-		} else do lab_direct[ref.symbol] = {kind = ref.raw ? .Read : .Read_Kept, width = 8, value = i64(ref.offset)}
+		} else do direct[ref.symbol] = {kind = ref.raw ? .Read : .Read_Kept, width = 8, value = i64(ref.offset)}
 	}
 	resize(&g.lab_variant_refs, kept)
-	for t in g.lab_tags do lab_direct[t.symbol] = {kind = .Read, width = 4, value = i64(t.offset)} // never negative
+	for t in g.lab_tags do direct[t.symbol] = {kind = .Read, width = 4, value = i64(t.offset)} // never negative
 	clear(&g.lab_tags)
-	for f in g.lab_floats do lab_direct[f.symbol] = {kind = .Const, value = transmute(i64)f.bits}
+	for f in g.lab_floats do direct[f.symbol] = {kind = .Const, value = transmute(i64)f.bits}
 	clear(&g.lab_floats)
-	for name in g.lab_indirects do lab_direct[name] = {kind = .Indirect}
+	for name in g.lab_indirects do direct[name] = {kind = .Indirect}
 	clear(&g.lab_indirects)
-	for symbol, name in g.lab_renamed do lab_direct[symbol] = {kind = .Renamed, symbol = strings.clone_to_cstring(name)}
+	for symbol, name in g.lab_renamed do direct[symbol] = {kind = .Renamed, symbol = strings.clone_to_cstring(name)}
 	for &u in g.lab_units do if u.entry != "" {
-		lab_direct[u.entry] = {kind = .Symbol, symbol = strings.clone_to_cstring(u.name)}
+		direct[u.entry] = {kind = .Symbol, symbol = strings.clone_to_cstring(u.name)}
 		u.entry = ""
 	}
+	return
 }
 
 } // the native plugin
@@ -600,7 +622,7 @@ lab_ordinary_body :: proc(f: ^Fn_Info, concrete := false) -> bool {
 	if f.taken != nil || !concrete && (f.default_of != nil || f.default_self != nil) ||
 	   f.state != .Done || !concrete && f.check_moves ||
 	   f.decl.body == nil || f.decl.is_generated && (!concrete || !lab_generated_body(f)) || f.decl.written_at != nil ||
-	   f.decl.is_fixture || f.decl.fixture_host || f.decl.is_extern || builtin_panics(f) && !(concrete && (keeps_callers_place(f) || lab_scope_checked(f) || lab_shared_checked(f))) {
+	   (f.decl.is_fixture || f.decl.fixture_host) && !lab_testing || f.decl.is_extern || builtin_panics(f) && !(concrete && (keeps_callers_place(f) || lab_scope_checked(f) || lab_shared_checked(f))) {
 		return false
 	}
 	return true
@@ -881,7 +903,7 @@ lab_ir_type_id :: proc(t: ^Type) -> int {
 	// The second word of an interface selects a table of typed slots.
 	// Maker<fn(int)> and Maker<fn(int): string> need different tables.
 	id := lab_interface(t) && has_a_fn_type(t) ? lab_ir_helper_id(t) : stable_id(tprintf("type %s", type_key(t)))
-	if known != nil do known.id = id + 1
+	if known != nil && lab_ir_keeps() do known.id = id + 1
 	return id
 }
 
@@ -907,7 +929,7 @@ lab_ir_layout_key :: proc(t: ^Type) -> string {
 	known := lab_ir_known(&g, t)
 	if known != nil && known.key != "" do return known.key
 	key := lab_layout_id(lab_ir_type_id(t))
-	if known != nil do known.key = key
+	if known != nil && lab_ir_keeps() do known.key = key
 	return key
 }
 
@@ -934,7 +956,7 @@ lab_ir_layout :: proc(g: ^Gen, t: ^Type) -> ^C_Type {
 	asked := g == lab_ir_gen() ? lab_ir_known(g, t) : nil
 	if asked != nil && asked.layout != nil do return asked.layout
 	ct := lab_ir_layout_of(g, t)
-	if asked != nil do asked.layout = ct
+	if asked != nil && lab_ir_keeps() do asked.layout = ct
 	return ct
 }
 
@@ -945,7 +967,7 @@ lab_ir_layout_of :: proc(g: ^Gen, t: ^Type) -> ^C_Type {
 	if lab_ir_alias(t) {
 		if base := lab_wrapper_base(t); base != nil {
 			ct := lab_ir_layout(g, base)
-			g.ir_only.layouts[lab_ir_layout_key(t)] = ct
+			if lab_ir_keeps() do g.ir_only.layouts[lab_ir_layout_key(t)] = ct
 			return ct
 		}
 	}
@@ -964,7 +986,8 @@ lab_ir_layout_of :: proc(g: ^Gen, t: ^Type) -> ^C_Type {
 		if base != nil do ct.name = PRIM_NAMES[base.prim]
 		else if lab_duration(t) do ct.name = "int64_t"
 	} else if t.kind == .Named && (t.info == error_info || t.info == bytes_info) do ct.heap, ct.rc = true, true
-	g.ir_only.layouts[key] = ct
+	// Off the main thread a layout is never made: the helper that asks is built again in order, and this one is only its own.
+	if lab_ir_may_write() do g.ir_only.layouts[key] = ct
 	return ct
 }
 
@@ -1043,18 +1066,111 @@ lab_assert_formatter_id :: proc(t: ^Type) -> int {
 // gen_comparison_sides borrows a place, not a snapshot. A right operand
 // that changes the place can affect both the comparison and its display.
 lab_assert_late_read :: proc(l: ^Lab_Lowering, v: Binary) -> bool {
-	if is_simple(v.right) do return false
+	if is_simple(v.right) || l.gen.ir_only != nil && lab_changes_nothing(v.right, chains = true) do return false
 	e := v.left
 	for {
 		field, ok := e.v.(Field_Expr)
 		if !ok {
 			local, bound := e.res.(Res_Local)
-			return bound && local.binding.is_var
+			if !bound || !local.binding.is_var do return false
+			// Strictly, a var that nothing outside this function can reach is changed in the right only where the right names it, as a
+			// block inside it can, so one the right doesn't name is read the same before it as after.
+			if l.gen.ir_only != nil && !local.binding.boxed do return lab_names_word(l.gen.file.text[v.right.pos.offset:v.right.end], local.binding.name)
+			return true
 		}
 		if field.base.type == nil do return false
 		t := prune(lab_body_type(l, field.base))
 		if t != nil && (t.kind == .Named || t.kind == .Variant) && (t.info.is_mutable || field_can_change(t, field.name)) do return true
 		e = field.base
+	}
+}
+
+// Whether working out `e` runs nothing that could change a place: literals, locals, fields, and variants made of those, as `Some("a")`.
+lab_changes_nothing :: proc(e: ^Expr, depth := 0, chains := false) -> bool {
+	#partial switch v in e.v {
+	case Int_Lit, Char_Lit, Float_Lit, Bool_Lit, Dot_Name:
+		return true
+	case Ident:
+		#partial switch res in e.res {
+		case Res_Local, Res_Unit: return true
+		case Res_Const: return lab_let_changes_nothing(res.binding, depth, chains)
+		}
+	case String_Lit:
+		for part in v.parts {
+			t := canon(mono(part.type))
+			if t.kind != .Prim || !lab_changes_nothing(part, depth, chains) do return false
+		}
+		return true
+	case List_Lit:
+		for item in v.items do if !lab_changes_nothing(item, depth, chains) do return false
+		return true
+	case Field_Expr:
+		// A field of what's held, as borrows_in_place has it, of anything else that changes nothing.
+		// `a?.b` only reads as well, which is all the right of a comparison is asked (`lab_assert_late_read`). What an assertion shows still leaves it out.
+		if !chains && (field_optional(v) || chain_is_optional(e)) do return false
+		#partial switch res in e.res {
+		case Res_Unit: return true // `Kind.Parted`
+		case Res_Const: return lab_let_changes_nothing(res.binding, depth, chains) // `pkg.NAME`
+		case Res_Fn: return false
+		}
+		return lab_changes_nothing(v.base, depth, chains)
+	case Binary:
+		// Not one a function of the program's works out.
+		if _, called := e.res.(Res_Call); called do return false
+		return lab_changes_nothing(v.left, depth, chains) && lab_changes_nothing(v.right, depth, chains)
+	case Unary:
+		if _, called := e.res.(Res_Call); called do return false
+		return lab_changes_nothing(v.value, depth, chains)
+	case Index_Expr:
+		// Reading an item can panic, and then nothing after it is shown.
+		return lab_changes_nothing(v.base, depth, chains) && lab_changes_nothing(v.index, depth, chains)
+	case Record_Lit:
+		// Not one with a rule, which is asked.
+		t := canon(mono(e.type))
+		if t.kind != .Named || (t.info.type_decl == nil ? !t.info.is_tuple : t.info.type_decl.rule != nil) do return false
+		for f in v.fields do if f.value != nil && !lab_changes_nothing(f.value, depth, chains) do return false
+		return true
+	case With_Expr:
+		// Not one that asks its rule.
+		if v.asks || !lab_changes_nothing(v.base, depth, chains) do return false
+		for f in v.fields do if f.value != nil && !lab_changes_nothing(f.value, depth, chains) do return false
+		return true
+	case Call:
+		#partial switch res in e.res {
+		case Res_Variant_Call:
+			for arg in v.args do if !lab_changes_nothing(arg.value, depth, chains) do return false
+			return true
+		case Res_Call:
+			// A function that only works out its result from what it's given: as only_reads has it, or one that only returns such a value.
+			if res.receiver != nil && !lab_changes_nothing(res.receiver, depth, chains) do return false
+			for slot in res.slots do if slot == nil || !lab_changes_nothing(slot, depth, chains) do return false
+			if changes_nothing(res.f) do return true
+			f := res.f
+			if depth >= 4 || f.decl == nil || f.decl.body == nil || f.decl.is_extern || len(f.decl.body.stmts) != 1 do return false
+			ret, returns := f.decl.body.stmts[0].v.(Return_Stmt)
+			return returns && !ret.is_skip && !ret.is_provide && ret.value != nil && lab_changes_nothing(ret.value, depth + 1, chains)
+		}
+	}
+	return false
+}
+
+// A top-level `let`: one worked out at start is read, and any other is its value written out where it's used.
+lab_let_changes_nothing :: proc(b: ^Binding, depth: int, chains: bool) -> bool {
+	if b.at_start != nil do return true
+	return b.const_value != nil && (is_literal_data(b.const_value) || depth < 4 && lab_changes_nothing(b.const_value, depth + 1, chains))
+}
+
+// Whether `word` is in `text` as a word of its own.
+lab_names_word :: proc(text, word: string) -> bool {
+	is_word :: proc(c: u8) -> bool {return c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'}
+	from := 0
+	for {
+		at := strings.index(text[from:], word)
+		if at < 0 do return false
+		at += from
+		end := at + len(word)
+		if (at == 0 || !is_word(text[at-1])) && (end == len(text) || !is_word(text[end])) do return true
+		from = at + 1
 	}
 }
 
@@ -1091,14 +1207,14 @@ lab_equal_layout :: proc(a, b: ^Type) -> bool {
 	if g.ir_only != nil {
 		if lab_ir_layout(&g, a) != lab_ir_layout(&g, b) do return false
 		return lab_interface(a) && types_equal(a, b) || lab_ref_option(a) && lab_ref_option(b) || lab_result_abi(a) && lab_result_abi(b) ||
-		       lab_kind(a) == "obj" && lab_kind(b) == "obj"
+		       lab_kind(a) == .Obj && lab_kind(b) == .Obj
 	}
 	ct := ctype(a)
 	if !ct.eq || ctype(b) != ct do return false
 	if lab_ref_option(a) do return lab_ref_option(b)
 	if lab_result_abi(a) do return lab_result_abi(b)
 	if lab_interface(a) do return types_equal(a, b)
-	return ct.heap && ct.rc && lab_kind(b) == "obj"
+	return ct.heap && ct.rc && lab_kind(b) == .Obj
 }
 
 lab_member :: proc(name: string) -> string {return c_field(name)}
@@ -1127,7 +1243,7 @@ lab_format_input :: proc(t: ^Type) -> string {
 		value = tprintf("((%s *)sl_a0)->v", lab_result_box(t).held)
 	} else if lab_ref_option(t) {
 		value = tprintf("(%s){{.tag = sl_a0 == NULL, .as.v_f_Some.sl_p0 = sl_a0}}", ctype(t).name)
-	} else if lab_kind(t) == "optional" {
+	} else if lab_kind(t) == .Optional {
 		value = tprintf("(%s){{.tag = !sl_a0, .as.v_f_Some.sl_p0 = sl_a1}}", ctype(t).name)
 	}
 	return tprintf("%s v = %s;", ctype(t).name, value)
@@ -1370,7 +1486,7 @@ lab_decimal_bridge :: proc(gen: ^Gen, site: Lab_Decimal) {
 	case .Sign: expr = "sl_dec_sign_of(x0)"
 	case .Abs, .Normalized, .MovePoint, .Round: unreachable() // IR-only sites
 	case .Binary:
-		if site.kind == "bool" {
+		if site.kind == .Bool {
 			#partial switch site.op {
 			case .Eq: expr = "sl_dec_eq(x0, x1)"
 			case .Ne: expr = "!sl_dec_eq(x0, x1)"
@@ -1386,7 +1502,7 @@ lab_decimal_bridge :: proc(gen: ^Gen, site: Lab_Decimal) {
 		expr = aprintf("({{ SlDecimal r = {{0}}; const char *why = sl_dec_divide(&r, x0, x1, sl_a2, sl_a3); if (why) sl_panic(%s, why); r; }})", where_text(site.pos))
 	}
 	if expr == "" do expr = arithmetic(site.op, "x0", "x1", t_decimal, site.pos)
-	if site.kind == "obj" {
+	if site.kind == .Obj {
 		sbprintf(&b, "SlDecimal v = %s; %s *box = sl_alloc(sizeof(*box), %s); box->v = v; box; ", expr, ct.held, ct.held_drop)
 	} else do sbprintf(&b, "%s; ", expr)
 	strings.write_string(&b, "})")
@@ -1979,6 +2095,9 @@ stable_id_in :: proc(identity: string, taken_ids: ^map[int]Taken_Id) -> int {
 	for {
 		taken, ok := taken_ids^[id]
 		if !ok {
+			// A helper built off the main thread only finds an id that's taken already: see lab_ir_helpers. One it would take is
+			// a number nothing else has; it's built again.
+			if !lab_ir_may_write() do return 100_000_000 + id
 			taken_ids^[id] = {whole, strings.clone(identity)}
 			if id != int(whole % 100_000_000) do g.shifted_ids += (whole ~ u64(id)) * 0x9E3779B97F4A7C15
 			return id
@@ -2012,6 +2131,82 @@ content_id :: proc(kind, text: string) -> int {
 		g.contents[whole] = true
 		return stable_id(identity)
 	}
+}
+
+// A strict build's name for an instance: `fn_` and a 64-bit hash, in base 62, of what it's made of, as the C names one (see
+// `find_instance`), so that an edit elsewhere leaves it, and every call to it, as it was. The pieces are `instance_identity`'s, which
+// `--since` keys a function by, and which function types are in each type argument, as `find_instance`'s key has them, which the identity
+// leaves out. They're hashed together, with no string made of them, as a build names every instance and only `--since` asks for
+// identities. The hash is 128 bits: the low half names it and the high half tells it apart. Two made of the same pieces, as two
+// generated in one place are, go in the order they're made. Two that only share the low half, which a program with a few thousand
+// instances has about once in 10^12, are told apart by the high half: the second one found takes the next name its own high half gives.
+@(private = "file")
+instance_id :: proc(f: ^Fn_Info, concrete: []^Type, key: string) -> string {
+	buf: [256]u8
+	pieces := strings.builder_from_bytes(buf[:])
+	if f.library == "prelude" {
+		strings.write_string(&pieces, "prelude:")
+	} else if f.library != "" {
+		strings.write_string(&pieces, f.library)
+		strings.write_string(&pieces, ":std")
+	} else {
+		if f.pkg != nil do strings.write_string(&pieces, f.pkg.path)
+		strings.write_byte(&pieces, ':')
+	}
+	strings.write_string(&pieces, f.owner != nil ? f.owner.name : f.default_of != nil ? f.default_of.name : "")
+	strings.write_byte(&pieces, '.')
+	strings.write_string(&pieces, f.name)
+	// `find_instance`'s key after the template's address: each type's key and part, then which function types are in them.
+	if len(concrete) > 0 do strings.write_string(&pieces, key[strings.index_any(key, ",;"):])
+	if had, apart := grew_params(f); had > 0 && len(f.params) > had do strings.write_string(&pieces, apart)
+	strings.write_string(&pieces, given_apart(f, concrete))
+	text := strings.to_string(pieces)
+	if len(text) == len(buf) {
+		// It didn't fit: the same again, on the heap.
+		whole := strings.builder_make(context.temp_allocator)
+		if f.library == "prelude" {
+			strings.write_string(&whole, "prelude:")
+		} else if f.library != "" {
+			strings.write_string(&whole, f.library)
+			strings.write_string(&whole, ":std")
+		} else {
+			if f.pkg != nil do strings.write_string(&whole, f.pkg.path)
+			strings.write_byte(&whole, ':')
+		}
+		strings.write_string(&whole, f.owner != nil ? f.owner.name : f.default_of != nil ? f.default_of.name : "")
+		strings.write_byte(&whole, '.')
+		strings.write_string(&whole, f.name)
+		if len(concrete) > 0 do strings.write_string(&whole, key[strings.index_any(key, ",;"):])
+		if had, apart := grew_params(f); had > 0 && len(f.params) > had do strings.write_string(&whole, apart)
+		strings.write_string(&whole, given_apart(f, concrete))
+		text = strings.to_string(whole)
+	}
+	both := xxhash.XXH3_128(transmute([]u8)text)
+	name, apart := u64(both), u64(both >> 64)
+	if stable_id_hash_bits < 64 do name &= (u64(1) << stable_id_hash_bits) - 1
+	for {
+		was, taken := g.instance_ids[name]
+		if !taken do break
+		// The same pieces again go to the next name; another instance with this name goes to the next its own high half gives.
+		name = was == apart ? (name ~ 1) * 0x9E3779B97F4A7C15 : (name ~ apart) * 0x9E3779B97F4A7C15
+	}
+	g.instance_ids[name] = apart
+	digits: [11]u8
+	return strings.concatenate({"fn_", name_digits(&digits, name)})
+}
+
+// `x` in base 62, in `digits`: 11 at most for 64 bits. The digits are letters and numbers only, so a name made of them never has a `_`
+// that a fixed name's prefix, as `fn_box_new_`, ends with.
+name_digits :: proc(digits: ^[11]u8, x: u64) -> string {
+	letters := "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	x, at := x, len(digits)
+	for {
+		at -= 1
+		digits[at] = letters[x % 62]
+		x /= 62
+		if x == 0 do break
+	}
+	return string(digits[at:])
 }
 
 @(private = "file")
@@ -2162,7 +2357,6 @@ canon :: #force_inline proc(t: ^Type) -> ^Type {
 }
 
 // `canon(subst(t, from, to))` in one walk, making nothing new for a type seen before.
-@(private = "file")
 canon_in :: proc(t: ^Type, from, to: []^Type) -> ^Type {
 	t := prune(t)
 	if t == nil do return intern(t_void^)
@@ -2173,14 +2367,14 @@ canon_in :: proc(t: ^Type, from, to: []^Type) -> ^Type {
 	if t.kind == .Prim {
 		if p := g.prim_types[t.prim]; p != nil && p.info == t.info do return p
 		p := intern(t^)
-		g.prim_types[t.prim] = p
+		if lab_ir_keeps() do g.prim_types[t.prim] = p
 		return p
 	}
 	if t.kind == .Named && len(t.args) == 0 && t.info.database == nil {
 		slot := (uintptr(t.info) >> 4) % len(g.named_leaves)
 		if p := g.named_leaves[slot]; p != nil && p.info == t.info do return p
 		p := intern(t^)
-		g.named_leaves[slot] = p
+		if lab_ir_keeps() do g.named_leaves[slot] = p
 		return p
 	}
 	return canon_other(t, from, to)
@@ -2221,7 +2415,7 @@ canon_other :: #force_no_inline proc(t: ^Type, from, to: []^Type) -> ^Type {
 			shape := t^
 			shape.args = args
 			p := intern(shape)
-			g.named_single[slot] = p
+			if lab_ir_keeps() do g.named_single[slot] = p
 			return p
 		}
 		shape := t^
@@ -2338,17 +2532,20 @@ intern :: proc(shape: Type) -> ^Type {
 		id, taken := g.intern_slots[h]
 		if !taken do break
 		if p := g.interned[id - 1]; same_shape(p, shape) {
-			g.recent_shapes[slot] = p
+			if lab_ir_keeps() do g.recent_shapes[slot] = p
 			return p
 		}
 		h += 1
 	}
 	out := type_clone(shape)
+	// A helper built off the main thread interns nothing: what it's given is a copy no one else has, and it's built again in order.
+	keep := lab_ir_may_write()
 	#partial switch shape.kind {
 	case .Named, .Variant: out.args = len(shape.args) > 0 ? slice.clone(shape.args) : nil
 	case .Fn: out.params = slice.clone(shape.params)
 	case .Set: out.extra.members = slice.clone(shape.extra.members)
 	}
+	if !keep do return out
 	append(&g.interned, out)
 	append(&g.interned_keys, "")
 	append(&g.ctype_of, nil)
@@ -2379,7 +2576,6 @@ same_shape :: proc(a: ^Type, b: Type) -> bool {
 	return true
 }
 
-@(private = "file")
 parent_of :: proc(t: ^Type) -> ^Type {
 	if is_interned(t) do return intern(Type{kind = .Named, info = t.info, args = t.args})
 	out := new(Type)
@@ -2408,6 +2604,7 @@ type_key :: proc(t: ^Type) -> string {
 	// The one copy of a concrete type keeps its key, as it's asked for often.
 	if is_interned(t) {
 		if key := g.interned_keys[t.canon_id - 1]; key != "" do return key
+		if !lab_ir_keeps() do return type_key_of(t)
 		key := strings.clone(type_key_of(t))
 		g.interned_keys[t.canon_id - 1] = key
 		return key
@@ -2961,7 +3158,7 @@ reachable :: proc(t: ^Type) -> map[string]^Type {
 	if known, ok := g.reachable[key]; ok do return known
 	key = strings.clone(key)
 	seen := make(map[string]^Type)
-	defer g.reachable[key] = seen
+	defer if lab_ir_keeps() do g.reachable[key] = seen
 	stack := make([dynamic]^Type, context.temp_allocator)
 	append(&stack, ..held_types(t))
 	for len(stack) > 0 {
@@ -3006,7 +3203,7 @@ on_cycle :: proc(t: ^Type) -> bool {
 			if !answer && u.kind == .Named && u.info.is_mutable && key in reachable(u) do answer = true
 		}
 	}
-	g.on_cycle[key] = answer
+	if lab_ir_keeps() do g.on_cycle[key] = answer
 	return answer
 }
 
@@ -4641,7 +4838,6 @@ cmp_fn :: proc(t: ^Type) -> string {
 
 // The method `${value}` calls, if its type has one. Numbers and strings don't: `int.toString` is written with `${self}`. With `name` as `debug`, it's the
 // form a type gives for `debug()` and inside other values instead, such as a URL's with its password as `***`, where its `toString` has to show it.
-@(private = "file")
 to_string_method :: proc(t: ^Type, name := "toString") -> ^Fn_Info {
 	if t.kind != .Named && t.kind != .Variant do return nil
 	f, ok := t.info.methods[name]
@@ -6331,7 +6527,6 @@ fn_adapter :: proc(from, to: ^Type) -> string {
 	return name
 }
 
-@(private = "file")
 member_index :: proc(set: ^Type, member: ^Type) -> int {
 	m := canon(member)
 	if m.kind == .Variant do m = parent_of(m)
@@ -6400,7 +6595,6 @@ could_be_both :: proc(held, iface: ^Type) -> bool {
 // Whether `p` asks a value held as an interface for another that no type of the program says both of, so no value takes it: what's in the arm isn't
 // written, and what only it calls isn't in the program, as an `http` server's error whose type isn't an `HttpError` and says where too is never asked
 // for its status. It's the arm's `if (0)`, with nothing in it.
-@(private = "file")
 asks_for_no_type :: proc(p: ^Pattern, t: ^Type) -> bool {
 	if _, typed := p.v.(Pat_Typed); !typed do return false
 	t := canon(t)
@@ -6856,7 +7050,6 @@ value_named :: proc(b: ^strings.Builder, t: ^Type, value, indent: string) {
 
 // `type_key`, with each variant in it told from its union, at any depth, and one that was handed from one that was meant (see `variant_part`).
 // For what's made for a set of types before it's known which method they're for, which keeps them apart if it can tell.
-@(private = "file")
 key_telling_variants :: proc(t: ^Type) -> string {
 	p := prune(t)
 	if p.kind != .Variant && !holds_variant(p) do return type_key(p)
@@ -7479,7 +7672,6 @@ report_grown_call :: proc(file: ^Source_File, pos: Pos, end: int, name: string, 
 
 // A method a type took from an interface's default is the default, made for that type: itself, what it says the interface is of, and the
 // method's own type parameters, as this instance of it has them. So it's the function a method written on the type would be.
-@(private = "file")
 taken_instance :: proc(f: ^Fn_Info, from, to: []^Type) -> (^Fn_Info, []^Type, []^Type) {
 	given := f.taken
 	self: ^Type
@@ -7553,22 +7745,20 @@ find_instance :: proc(f: ^Fn_Info, from, to: []^Type) -> ^Instance {
 	}
 
 	// `fn nest<T>(x: T) { nest([x]) }` asks for itself with a bigger type each time, and a function is made once for each type it's given.
+	// Said by `walk_concrete`, which comes to it first. Nothing is made of it, and nothing else that grows is said again.
 	grew: ^Type
 	for t in concrete do if too_big(t) do grew = t
-	if grew != nil && !g.grew_said {
-		g.grew_said = true
-		pos, end := f.decl.pos, f.decl.pos.offset
-		file := g.file
-		if g.at != nil do pos, end = g.at.pos, g.at.end
-		report_grown_call(file, pos, end, f.name, grew)
-	}
+	if grew != nil do g.grew_said = true
 	inst := new(Instance)
 	if len(to) <= len(buf) do concrete = slice.clone(concrete)
 	inst.f, inst.from, inst.to = f, from, concrete
 	inst.asked_in, inst.asked_by = g.file, g.emitting
 	if g.ir_only != nil && g.emitting != nil && g.emitting.name == "" do inst.asked_by = g.emitting.asked_by
 	if g.at != nil do inst.asked_at, inst.asked_end = g.at.pos, g.at.end
-	if g.no_text {
+	if g.ir_only != nil {
+		// A strict build's objects are kept by what's in them, so the name stays the same when what's made before it changes.
+		inst.name = instance_id(f, concrete, key)
+	} else if g.no_text {
 		// The dependency graph for top-level lets still needs a distinct node, but no name has to survive this pass.
 		inst.name = aprintf("fn_%d", content_id("fn", ""))
 	} else {
@@ -7629,6 +7819,23 @@ find_instance :: proc(f: ^Fn_Info, from, to: []^Type) -> ^Instance {
 	return inst
 }
 
+// What names an instance the same way whichever build it's in, as `find_instance` names it when it writes C: where its function is declared, and
+// what it's made for. Two can have the same, as two generated in one place do. A strict build's instances are numbered instead, and this is
+// what it records what a test entered by: see backend_lab_cover.odin.
+instance_identity :: proc(inst: ^Instance) -> string {
+	f := inst.f
+	of := f.specialization != nil ? f.specialization.template : f
+	identity := strings.builder_make()
+	sbprintf(&identity, "fn %s:%s.%s", f.library == "prelude" ? f.library : (f.library != "" ? tprintf("std/%s", f.library) : (f.pkg != nil ? since_package_id(f.pkg) : "")), f.owner != nil ? f.owner.name : f.default_of != nil ? f.default_of.name : "", f.name)
+	for t in inst.to {
+		part := t.kind == .Variant || (t.kind == .Named && len(t.args) > 0) ? variant_part(of, t) : ""
+		sbprintf(&identity, ",%s%s", type_key(t), part)
+	}
+	if had, apart := grew_params(f); had > 0 && len(f.params) > had do strings.write_string(&identity, apart)
+	strings.write_string(&identity, given_apart(f, inst.to))
+	return strings.to_string(identity)
+}
+
 // `type_key`, and which variant each type argument is when a method of `t`'s that a table or helper calls, those `iface` has or `method`, can tell
 // a variant from its union (see `variant_part`). `Box<Shape.Circle>`'s table calls other instances than `Box<Shape>`'s then, and otherwise it's
 // the same table. Which function types are in `t` are in it too, as in `find_instance`'s key, so `Box<fn(): int>`'s table isn't
@@ -7661,7 +7868,6 @@ key_apart :: proc(t: ^Type, iface: ^Type, method: ^Fn_Info = nil) -> string {
 }
 
 // Whether a function type is in `t`, which its key doesn't tell from another.
-@(private = "file")
 has_a_fn_type :: proc(t: ^Type) -> bool {
 	t := prune(t)
 	if t == nil do return false
@@ -7816,10 +8022,28 @@ widen_handed :: proc(to: []^Type, asks: u64) {
 	}
 }
 
+// `specialize`, found first by the numbers of up to four interned types, as `find_instance` finds an instance, which is what their key finds.
+// Not for a template whose loops are over a call's `comptime` arguments, which are part of its key.
+specialized_for :: proc(f: ^Fn_Info, types: []^Type, asked_in: ^Source_File, at: ^Expr, by: ^Instance) -> ^Specialization {
+	quick := Instance_Key{f = f}
+	remembered := len(types) <= len(quick.ids) && len(f.decl.value_loops) == 0
+	for t, i in types {
+		if !remembered do break
+		if !is_interned(t) do remembered = false
+		else do quick.ids[i] = t.canon_id
+	}
+	if remembered {
+		if made, ok := g.made_of[quick]; ok do return made
+	}
+	made := specialize(f, types, asked_in, at, by)
+	if remembered do g.made_of[quick] = made
+	return made
+}
+
 // A template, made for these types: see comptime.odin. Its checking messages are reported in each pass, as the first pass's are taken back.
 @(private = "file")
 specialized :: proc(f: ^Fn_Info, types: []^Type, at: ^Expr) -> ^Fn_Info {
-	made := specialize(f, types, g.file, at, g.emitting)
+	made := specialized_for(f, types, g.file, at, g.emitting)
 	if made not_in g.specializations_said {
 		g.specializations_said[made] = true
 		for s in made.said {
@@ -7962,7 +8186,7 @@ emit_owned_entry :: proc(inst: ^Instance) {
 Lab_Entry :: struct {
 	signature_bytes: int,
 	symbol, result: string,
-	params: []string,
+	params: []Lab_Kind,
 	adapt: enum u8 {Direct, Unit, Ref_Option, Owned},
 	argc: u8,
 	releases: u16,
@@ -8122,7 +8346,6 @@ emit_instance :: proc(inst: ^Instance, scratch: ^Fn_Ctx) {
 	saved := g.fc
 	g.fc = &ctx
 	defer g.fc = saved
-	check_instance(inst)
 	lab_fast := lab_enabled && lab_early && !g.no_text && !g.testing && !g.asked_in_a_build && !debug_lines
 	if lab_fast && len(inst.passed) == 0 {
 		if wrapper, ok := lab_try_direct(inst, ret_ct.name); ok {
@@ -8820,7 +9043,6 @@ emit_jump :: proc(is_continue: bool) {
 }
 
 // What a `for` names for each item: its position, if it has one, and then the item, or the names its pattern gives the pieces of it.
-@(private = "file")
 loop_bindings :: proc(s: ^Stmt, out: ^[dynamic]^Binding) {
 	v := s.v.(For_Stmt)
 	if for_index_name(v) != "" && for_index_name(v) != "_" do append(out, c.bindings[rawptr(uintptr(s) + 2)])
@@ -9177,7 +9399,7 @@ emit_for :: proc(s: ^Stmt, v: For_Stmt) {
 	saved_loop := g.fc.loop_frame
 	if g.fc.in_test {
 		// Every branch below has its loop's frame next.
-		append(&g.fc.loops, Test_Loop{s, len(g.fc.frames)})
+		append(&g.fc.loops, Test_Loop{s = s, frame = len(g.fc.frames)})
 	}
 	if t.kind == .Named && t.info == range_info {
 		// A range written here is never made. One that was kept is read once, before the first iteration, and only then is it known whether it
@@ -10081,6 +10303,7 @@ let_instance :: proc(b: ^Binding, let: string, t: ^Type) -> ^Instance {
 	decl.name, decl.pos, decl.body = d.name, d.pos, body
 	f.pkg, f.name, f.decl, f.ret = b.pkg, d.name, decl, t
 	inst.f, inst.name, inst.ret = f, aprintf("fn_%s", let), t
+	inst.let_of = b
 	return inst
 }
 
@@ -10116,8 +10339,7 @@ emit_let_lowered :: proc(b: ^Binding, let, name: string, t: ^Type) -> bool {
 	return true
 }
 
-// What `main`, or the tests, start with: each let reached, after those it needs. One that needs itself, through whatever it calls, is an error
-// naming what's in the circle and what it goes through.
+// What `main`, or the tests, start with: each let reached, after those it needs. One that needs itself is an error `walk_concrete` says.
 @(private = "file")
 ordered_lets :: proc() -> []^Binding {
 	if len(g.lets_reached) == 0 do return nil
@@ -10155,30 +10377,13 @@ ordered_lets :: proc() -> []^Binding {
 	order := make([dynamic]^Binding, context.temp_allocator)
 	state := make(map[^Binding]int, context.temp_allocator) // 1 while its needs are being ordered first, 2 once it's in `order`
 	path := make([dynamic]Step, context.temp_allocator)
-	// Each circle is reported once and the walk goes on, so every circle is found.
+	// A circle is left where it's met, and the walk goes on.
 	visit :: proc(b: ^Binding, direct: ^map[^Binding][dynamic]Step, state: ^map[^Binding]int, order: ^[dynamic]^Binding, path: ^[dynamic]Step) {
 		switch state[b] {
 		case 2:
 			return
 		case 1:
-			// The circle is the path from where it was first met.
-			from := 0
-			for step, i in path do if step.let == b do from = i
-			circle := path[from:]
-			text := strings.builder_make(context.temp_allocator)
-			for step, i in circle {
-				next := i + 1 < len(circle) ? circle[i + 1].let : b
-				if len(circle) == 1 do sbprintf(&text, "`%s` needs itself", next.name)
-				else if i == 0 do sbprintf(&text, "`%s` needs `%s`", step.let.name, next.name)
-				else do sbprintf(&text, ", which needs `%s`", next.name)
-				for need in direct[step.let] {
-					if need.let != next do continue
-					if need.through != "" do sbprintf(&text, " (through `%s`)", need.through)
-					break
-				}
-			}
-			first := circle[0].let
-			report(first.pkg.file, first.pos, first.end, strings.to_string(text), "Make one of them a function, or pass it to what needs it. Each top-level `let` is evaluated once before `main`, after the ones it needs.")
+			// A circle, which `walk_concrete` said, as it finds the same ones.
 			return
 		}
 		state[b] = 1
@@ -10470,7 +10675,7 @@ lab_native_enum :: proc(call: ^Lab_Call) -> bool {
 	if !ok || shape.op != .Unit || !lab_enum(shape.type) do return false
 	t := prune(shape.type)
 	ct := ctype(t)
-	if call.result != "obj" || len(call.params) != 0 || len(call.takes) != 0 || len(call.records) != 1 ||
+	if call.result != .Obj || len(call.params) != 0 || len(call.takes) != 0 || len(call.records) != 1 ||
 	   call.records[0] != lab_layout_id(ct.id) || shape.index < 0 || shape.index >= len(t.info.variants) {
 		return false
 	}
@@ -10530,7 +10735,6 @@ gen_string :: proc(e: ^Expr, v: String_Lit) -> string {
 }
 
 // `nameOf<T>()`, which is text known once `T` is, so it's never called: see `finish_call`.
-@(private = "file")
 is_name_of :: proc(f: ^Fn_Info) -> bool {
 	return f != nil && f.owner == nil && f.pkg == c.prelude && f.name == "nameOf" && f.decl.body == nil
 }
@@ -12024,7 +12228,7 @@ lab_bytes_literal :: proc(l: ^Lab_Lowering, e, arg: ^Expr) -> (int, bool) {
 	if !ok do return 0, false
 	name := aprintf("fn_bytes_copy_%s_%d", l.gen.fc.name, len(l.fn.calls))
 	l.globals[name] = aprintf("(sl_where = %s, sl_string_copy(%s, %d))", source_location(l.gen.file, e.pos), c_string(data), len(data))
-	call := Lab_Call{instance = name, result = "obj", records = slice.clone([]string{lab_record_key(lab_body_type(l, e))})}
+	call := Lab_Call{instance = name, result = .Obj, records = slice.clone([]string{lab_record_key(lab_body_type(l, e))})}
 	return lab_text_call(l, e, call), true
 }
 
@@ -12471,7 +12675,6 @@ cant_fail_block :: proc(b: ^Block) -> bool {
 // The method an interface's `f` is on what the receiver turned out to be, and the call's types for it, when it isn't the interface itself: a
 // call on a `T: Shown` in an instance where `T` is `Point`. Where `T` is another interface, it's that interface's method, as its table is laid
 // out by its own methods: `T: Sized` where `T` is `Measured`. `from` and `to` are the call's, which say what `f`'s own type parameters are.
-@(private = "file")
 bound_method :: proc(f: ^Fn_Info, receiver: ^Expr, from, to: []^Type) -> (^Fn_Info, []^Type, []^Type) {
 	t := canon(mono(receiver.type))
 	if t.kind == .Named && t.info == option_info && f.owner != option_info do t = canon(t.args[0]) // `x?.label()`
@@ -12494,7 +12697,6 @@ bound_method :: proc(f: ^Fn_Info, receiver: ^Expr, from, to: []^Type) -> (^Fn_In
 }
 
 // What a call gives a method's own type parameters, in order: `int` and `string` for `B` and `R` in `h.added<int, string>()`.
-@(private = "file")
 method_args :: proc(f: ^Fn_Info, from, to: []^Type) -> []^Type {
 	theirs := own_tparams(f)
 	given := make([]^Type, len(theirs))
@@ -12507,7 +12709,6 @@ method_args :: proc(f: ^Fn_Info, from, to: []^Type) -> []^Type {
 
 // Each of a method's type parameters, for an instance of it on a value with type arguments `args` whose own are `given`: one that names its
 // type's again is that type argument, and the rest are `given`, in order.
-@(private = "file")
 own_type_args :: proc(f: ^Fn_Info, args, given: []^Type) -> []^Type {
 	out := make([]^Type, len(f.tparams))
 	next := 0
@@ -15369,7 +15570,6 @@ can_be_written :: proc(t: ^Type) -> bool {
 
 // What a type is called from outside the program: `time.Instant`, `Page<User>`, `(int, string)`. It's the same text for the same type, and
 // different text for different ones, so `shape` keeps each named type under it.
-@(private = "file")
 described_name :: proc(t: ^Type) -> string {
 	t := canon(t)
 	if t.kind != .Named && t.kind != .Variant do return type_name(t)
@@ -15645,7 +15845,6 @@ declared_interfaces :: proc(t: ^Type) -> []string {
 @(private = "file")
 mark_key :: proc(inst: ^Instance) -> string {return marked_key(inst.to)}
 
-@(private = "file")
 marked_key :: proc(types: []^Type) -> string {
 	return tprintf("%s|%s", type_key(canon(mono(types[0]))), type_key(canon(mono(types[1]))))
 }
@@ -16542,6 +16741,8 @@ generate_c :: proc(file: ^Source_File, mode: Generate_Mode) -> string {
 	// The same for `$marked`: a pass takes only what an earlier one found to be marked, so a program with no `$mark` has nothing of what a
 	// branch on one holds, not even its types, and in one pass. One that has a mark is generated again knowing it.
 	lab_saving_anew = false
+	// What's wrong in what it reaches is found first, by the checker, and the C made of it says nothing more.
+	if mode == .Program || mode == .Tests do walk_concrete(file, mode == .Program, mode == .Tests)
 	said := make(map[^Source_File]int, context.temp_allocator)
 	for source in files_with_errors(file) do said[source] = len(source.diagnostics)
 	marks_known = make(map[string]bool)
@@ -16676,6 +16877,7 @@ check_generated_code :: proc(file: ^Source_File) {
 	f, ok := c.root.fns["main"]
 	has_main := ok && f.decl.body != nil && f.owner == nil
 	if !has_main && len(c.user_ast.tests) == 0 do return
+	walk_concrete(file)
 	// Again for each mark found, as a build does, so what a branch on one holds is checked once there's a mark for it.
 	marks_known = make(map[string]bool)
 	kept_both_ways = make(map[string]u64)
@@ -16931,11 +17133,32 @@ lab_ir_program :: proc(file: ^Source_File, program: ^Lab_IR_Program, roots: []Ru
 	}
 }
 
+// Analyzes each function the walk made an instance of that a strict pass would, in the order the walk made them, which starts at `main` as a
+// pass does, or at the tests. A strict build that guesses where discovery ends forks a copy to make sure (see `lab_ir_ahead`), and every page of the tree that
+// analysis writes to after that is copied first; done before, it's written once, and the passes find it done.
+lab_ir_analyze_walked :: proc(file: ^Source_File) {
+	kept := keep_gen()
+	defer restore_gen(kept)
+	walk_gen_fresh(file)
+	// A test program's pass starts from its tests' bodies, taking the last first, which the walk walks in place rather than as instances.
+	if lab_testing {
+		#reverse for root in lab_test_roots do if root.f.decl.body != nil do analyze_fn(root.f)
+	}
+	for inst in c.walked {
+		f := inst.f
+		if f.decl.body == nil || f.decl.is_generated && !lab_generated_body(f) && !lab_sql_entry(inst) || f.pkg == c.prelude && !lab_ir_prelude(f) ||
+		   f.taken != nil || f.default_of != nil && (len(inst.from) == 0 || inst.from[0] != f.default_self) ||
+		   f.decl.reads_types && f.specialization == nil || f.decl.is_fixture || f.decl.fixture_host {continue}
+		analyze_fn(f)
+	}
+}
+
 // For `check` without the C generator: what `main` reaches, lowered as a build lowers it and thrown away, for what's only said then. False
 // with no `main` to start from. A body that can't be lowered is passed over, so what comes after it is still come to.
 lower_to_check :: proc(file: ^Source_File) -> bool {
 	f, ok := c.root.fns["main"]
 	if !ok || f.decl.body == nil || f.owner != nil do return false
+	walk_concrete(file)
 	lowering_to_check = true
 	defer lowering_to_check = false
 	p: Lab_IR_Program
@@ -16954,7 +17177,7 @@ lowering_to_check: bool
 lab_ir_pass :: proc(file: ^Source_File, program: ^Lab_IR_Program, tasks: bool, roots: []Rule_Root) -> string {
 	main := c.root.fns["main"]
 	if len(roots) > 0 do main = roots[0].f
-	if main == nil || main.decl.body == nil || main.owner != nil || len(main.params) > 1 do return "expected a main function"
+	if !lab_testing && (main == nil || main.decl.body == nil || main.owner != nil || len(main.params) > 1) do return "expected a main function"
 	g = Gen{file = file, no_text = true, ir_only = program, lab_ref_runtime = .Shared, tasks = tasks}
 	program.gen = &g
 	c.generating = true
@@ -16970,17 +17193,19 @@ lab_ir_pass :: proc(file: ^Source_File, program: ^Lab_IR_Program, tasks: bool, r
 			else if !types_equal(inst.params[0], entry.params[0]) do return "bad evaluator input"
 			program.rule_entries[i] = aprintf("lab_%s", inst.name)
 		}
+	} else if lab_testing {
+		entry = lab_ir_test_seed(&g)
 	} else do entry = instance(main, nil, nil)
-	if len(roots) == 0 && entry.ret.kind != .Void {
+	if entry != nil && len(roots) == 0 && entry.ret.kind != .Void {
 		if !lab_ir_result(&g, entry.ret, true) || entry.ret.args[0].kind != .Void do return aprintf("unsupported main result: %s", type_name(entry.ret))
 		program.main_result = lab_ir_layout(&g, entry.ret)
 	}
-	if len(entry.params) == 1 {
+	if entry != nil && len(entry.params) == 1 {
 		key, ok := lab_ir_list(&g, entry.params[0])
 		if !ok || !types_equal(entry.params[0].args[0], t_string) do return "expected main(args: List<string>)"
 		program.argv = g.lab_list_layouts[key].owner
 	}
-	program.entry = aprintf("lab_%s", entry.name)
+	program.entry = entry != nil ? aprintf("lab_%s", entry.name) : ""
 	for len(g.work) != 0 || len(g.let_work) != 0 {
 		inst: ^Instance
 		if len(g.work) != 0 {
@@ -16997,7 +17222,7 @@ lab_ir_pass :: proc(file: ^Source_File, program: ^Lab_IR_Program, tasks: bool, r
 		if f.decl.body == nil || f.decl.is_generated && !lab_generated_body(f) && !evaluator && !lab_sql_entry(inst) || f.pkg == c.prelude && !lab_ir_prelude(f) ||
 		   f.taken != nil || f.default_of != nil && (len(inst.from) == 0 || inst.from[0] != f.default_self) ||
 		   f.decl.reads_types && f.specialization == nil ||
-		   f.decl.is_fixture || f.decl.fixture_host {
+		   (f.decl.is_fixture || f.decl.fixture_host) && !lab_test_fixture(&g, inst) {
 			if lowering_to_check do continue
 			return aprintf("unsupported function `%s`", f.name)
 		}
@@ -17008,8 +17233,8 @@ lab_ir_pass :: proc(file: ^Source_File, program: ^Lab_IR_Program, tasks: bool, r
 		// field diagnostics instead of trapping at the construction.
 		g.in_decoder = f.decl.is_generated && asks_rules_itself(f.name)
 		ctx := Fn_Ctx{from = inst.from, to = inst.to, ret = inst.ret, name = inst.name, fn_info = f, callers_place = about_caller(f)}
+		lab_ir_test_ctx(&ctx, f)
 		g.fc = &ctx
-		check_instance(inst)
 		gap := Lab_Gap{pos = f.decl.pos}
 		_, lowered := lab_lower(&g, inst, "", gap = &gap)
 		if !tasks && g.needs_tasks {
@@ -17027,7 +17252,7 @@ lab_ir_pass :: proc(file: ^Source_File, program: ^Lab_IR_Program, tasks: bool, r
 		}
 	}
 	program.starts = slice.clone(ordered_lets())
-	program.module = {2, tasks, g.lab[:], g.lab_data[:]}
+	program.module = {version = 2, tasks = tasks, functions = g.lab[:], data = g.lab_data[:]}
 	return ""
 }
 

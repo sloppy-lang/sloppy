@@ -78,7 +78,7 @@ lab_number_operand :: proc(l: ^Lab_Lowering, e: ^Expr, expected: ^Type) -> (resu
 	if types_equal(actual, expected) do return lab_number_value(l, e, expected)
 	base := lab_number_base(expected)
 	if lab_nominal_int(expected) && types_equal(actual, base) {
-		if lab_kind(base) == "i64" do return lab_expr(l, e)
+		if lab_kind(base) == .I64 do return lab_expr(l, e)
 		return lab_number_value(l, e, base)
 	}
 	// An untyped integer literal beside an Arithmetic wrapper keeps its
@@ -87,7 +87,7 @@ lab_number_operand :: proc(l: ^Lab_Lowering, e: ^Expr, expected: ^Type) -> (resu
 		lit := prune(actual)
 		_ = lit
 		id, ok := lab_expr(l, e)
-		return id, ok && l.fn.code[id].kind == "i64"
+		return id, ok && l.fn.code[id].kind == .I64
 	}
 	return 0, false
 }
@@ -128,10 +128,10 @@ lab_number_value :: proc(l: ^Lab_Lowering, e: ^Expr, expected: ^Type) -> (result
 		}
 	}
 	#partial switch v in e.v {
-	case If_Expr: return lab_if_value(l, e, v, "i64", result_type = expected)
-	case Match_Expr: return lab_match_value(l, v, "i64", result_type = expected)
+	case If_Expr: return lab_if_value(l, e, v, .I64, result_type = expected)
+	case Match_Expr: return lab_match_value(l, v, .I64, result_type = expected)
 	case Block_Expr:
-		if !l.early do return lab_block_value(l, e, v, "i64", result_type = prune(expected))
+		if !l.early do return lab_block_value(l, e, v, .I64, result_type = prune(expected))
 	case Ident:
 		if res, ok := e.res.(Res_Const); ok {
 			if l.early do return 0, false
@@ -141,7 +141,7 @@ lab_number_value :: proc(l: ^Lab_Lowering, e: ^Expr, expected: ^Type) -> (result
 				name := l.gen.lets[b]
 				if l.gen.ir_only != nil do name = lab_ir_global(b)
 				if name == "" do return 0, false
-				call := Lab_Call{instance = aprintf("fn_static_%s_%d", l.gen.fc.name, len(l.fn.calls)), result = "i64"}
+				call := Lab_Call{instance = aprintf("fn_static_%s_%d", l.gen.fc.name, len(l.fn.calls)), result = .I64}
 				l.globals[call.instance] = name
 				return lab_text_call(l, e, call), true
 			}
@@ -157,15 +157,15 @@ lab_number_value :: proc(l: ^Lab_Lowering, e: ^Expr, expected: ^Type) -> (result
 		if local.binding != nil && local.binding.boxed {
 			if _, lowered := l.box_locals[local.binding]; lowered {
 				id, read := lab_box_get(l, e, local.binding)
-				return id, read && l.fn.code[id].kind == "i64"
+				return id, read && l.fn.code[id].kind == .I64
 			}
 		}
 		id, bound := l.numbers[local.binding]
-		if bound && l.fn.code[id].op == "slot" do return lab_add(l, {op = "load", kind = "i64", a = id}), true
-		if !bound && (lab_number_type(expected) || lab_kind(expected) == "i64") {
+		if bound && l.fn.code[id].op == .Slot do return lab_add(l, {op = .Load, kind = .I64, a = id}), true
+		if !bound && (lab_number_type(expected) || lab_kind(expected) == .I64) {
 			// Some, Ok and loop bindings already have ordinary scalar IDs.
 			id, bound = l.locals[local.binding]
-			return id, bound && l.fn.code[id].kind == "i64"
+			return id, bound && l.fn.code[id].kind == .I64
 		}
 		return id, bound
 	case Try_Expr:
@@ -185,24 +185,24 @@ lab_number_value :: proc(l: ^Lab_Lowering, e: ^Expr, expected: ^Type) -> (result
 		}
 		if base != nil && lab_union(base) {
 			id, ok := lab_variant_field(l, e, v, base)
-			return id, ok && l.fn.code[id].kind == "i64"
+			return id, ok && l.fn.code[id].kind == .I64
 		}
 		if base == nil || base.kind != .Named || base.info.kind != .Record do return 0, false
 		if lab_f32_type(expected) {
 			if !lab_extern_struct(base) do return lab_option_field(l, e, v)
 			return lab_extern_float_field(l, e, v)
 		}
-		return lab_field(l, e, v, "i64")
+		return lab_field(l, e, v, .I64)
 	case Int_Lit:
 		// The checker range-checks a literal in its contextual type.
 		if lab_u64_type(math_type) {
 			if len(v.text) > 1 && v.text[0] == '0' && v.text[1] != 'x' do return 0, false
 			n := strconv.parse_u64(v.text) or_return
-			return lab_add(l, {op = "const", kind = "i64", value = i64(n)}), true
+			return lab_add(l, {op = .Const, kind = .I64, value = i64(n)}), true
 		}
 		n, ok := lab_integer(v.text)
 		if !ok || n < 0 || math_type.kind != .Prim || !is_int_prim(math_type.prim) do return 0, false
-		value := lab_add(l, {op = "const", kind = "i64", value = n})
+		value := lab_add(l, {op = .Const, kind = .I64, value = n})
 		if made do return lab_decimal_rule(l, e, expected, value)
 		if nominal do return lab_number_rule(l, e, expected, value)
 		return value, true
@@ -213,7 +213,7 @@ lab_number_value :: proc(l: ^Lab_Lowering, e: ^Expr, expected: ^Type) -> (result
 		}
 		if v.op == .Bit_Not && math_type.kind == .Prim && is_int_prim(math_type.prim) {
 			a := lab_number_operand(l, v.value, expected) or_return
-			mask := lab_add(l, {op = "const", kind = "i64", value = -1})
+			mask := lab_add(l, {op = .Const, kind = .I64, value = -1})
 			value := lab_math_call(l, .Bit_Xor, a, mask, e.pos, math_type)
 			if made do return lab_decimal_rule(l, e, expected, value)
 			if nominal do return lab_number_rule(l, e, expected, value)
@@ -223,9 +223,9 @@ lab_number_value :: proc(l: ^Lab_Lowering, e: ^Expr, expected: ^Type) -> (result
 		value: int
 		if literal, ok := v.value.v.(Int_Lit); ok {
 			n := lab_integer(literal.text, true) or_return
-			value = lab_add(l, {op = "const", kind = "i64", value = n})
+			value = lab_add(l, {op = .Const, kind = .I64, value = n})
 		} else {
-			a := lab_add(l, {op = "const", kind = "i64"})
+			a := lab_add(l, {op = .Const, kind = .I64})
 			b := lab_number_operand(l, v.value, expected) or_return
 			value = lab_math_call(l, .Sub, a, b, e.pos, math_type)
 		}
@@ -233,7 +233,7 @@ lab_number_value :: proc(l: ^Lab_Lowering, e: ^Expr, expected: ^Type) -> (result
 		if nominal do return lab_number_rule(l, e, expected, value)
 		return value, true
 	case Binary:
-		if !l.early && v.op == .Coalesce do return lab_result_default(l, v, "i64")
+		if !l.early && v.op == .Coalesce do return lab_result_default(l, v, .I64)
 		if lab_f32_type(expected) {
 			name, format := lab_float_arithmetic(v.op)
 			if name == "" do return 0, false
@@ -246,7 +246,7 @@ lab_number_value :: proc(l: ^Lab_Lowering, e: ^Expr, expected: ^Type) -> (result
 		case .Add, .Sub, .Mul, .Div, .Rem, .Add_Wrap, .Sub_Wrap, .Mul_Wrap, .Bit_And, .Bit_Or, .Bit_Xor, .Shl, .Shr:
 			a := lab_number_operand(l, v.left, expected) or_return
 			b: int
-			if (v.op == .Shl || v.op == .Shr) && lab_kind(lab_body_type(l, v.right)) == "i64" {
+			if (v.op == .Shl || v.op == .Shr) && lab_kind(lab_body_type(l, v.right)) == .I64 {
 				b = lab_expr(l, v.right) or_return
 			} else do b = lab_number_operand(l, v.right, expected) or_return
 			value := lab_math_call(l, v.op, a, b, e.pos, math_type)
@@ -283,7 +283,7 @@ lab_integer_pair :: proc(l: ^Lab_Lowering, v: Binary, t: ^Type) -> (a, b: int, s
 	a = lab_number_operand(l, v.left, t) or_return
 	b = lab_number_operand(l, v.right, t) or_return
 	if lab_u64_type(t) && v.op != .Eq && v.op != .Ne {
-		mask := lab_add(l, {op = "const", kind = "i64", value = min(i64)})
+		mask := lab_add(l, {op = .Const, kind = .I64, value = min(i64)})
 		a = lab_math_call(l, .Bit_Xor, a, mask, v.left.pos)
 		b = lab_math_call(l, .Bit_Xor, b, mask, v.right.pos)
 	}
@@ -316,12 +316,12 @@ lab_number_conversion :: proc(l: ^Lab_Lowering, e: ^Expr, v: Call, res: Res_Conv
 		actual := lab_body_type(l, arg)
 		if actual != nil && actual.kind == .Var && actual.literal == .Int do actual = t_int
 		if base != nil && types_equal(actual, base) {
-			if lab_kind(actual) == "i64" do return lab_expr(l, arg)
+			if lab_kind(actual) == .I64 do return lab_expr(l, arg)
 			return lab_number_value(l, arg, base)
 		}
-		if lab_kind(actual) == "i64" {
+		if lab_kind(actual) == .I64 {
 			id := lab_expr(l, arg) or_return
-			if base == nil || lab_kind(base) == "i64" do return id, true
+			if base == nil || lab_kind(base) == .I64 do return id, true
 			return lab_numeric_cast(l, e, id, .Int, base), true
 		}
 		if lab_number_type(actual) || lab_number_prim(actual) {
@@ -345,7 +345,7 @@ lab_number_conversion :: proc(l: ^Lab_Lowering, e: ^Expr, v: Call, res: Res_Conv
 		id = lab_number_value(l, arg, source) or_return
 		from = source.prim
 	} else {
-		if lab_kind(source) != "i64" do return 0, false
+		if lab_kind(source) != .I64 do return 0, false
 		id = lab_expr(l, arg) or_return
 		from = .Int
 	}
@@ -358,7 +358,7 @@ lab_numeric_cast :: proc(l: ^Lab_Lowering, e: ^Expr, id: int, from: Prim, target
 	// expression only after the whole body succeeds, just like lab_math_call.
 	name := aprintf("fn_convert_%s_%d", l.gen.fc.name, len(l.fn.calls))
 	append(&l.conversions, Lab_Conversion{name, from, target, e.pos})
-	call := Lab_Call{instance = name, symbol = name, result = "i64", params = slice.clone([]string{l.fn.code[id].kind}),
+	call := Lab_Call{instance = name, symbol = name, result = .I64, params = slice.clone([]Lab_Kind{l.fn.code[id].kind}),
 	                 takes = make([]bool, 1), args = slice.clone([]int{id})}
 	if from == .Decimal do call.records = slice.clone([]string{"", lab_record_key(t_decimal)})
 	return lab_text_call(l, e, call)

@@ -43,8 +43,8 @@ lab_tag_test :: proc(l: ^Lab_Lowering, e: ^Expr, first: bool) -> (result: int, s
 	}
 	if field, ok := e.v.(Field_Expr); ok && !field_optional(field) && !chain_is_optional(field.base) {
 		tag := lab_option_field(l, e, field, tag_only = true) or_return
-		want := lab_add(l, {op = "const", kind = "i64", value = first ? 0 : 1})
-		return lab_add(l, {op = "eq", kind = "bool", a = tag, b = want}), true
+		want := lab_add(l, {op = .Const, kind = .I64, value = first ? 0 : 1})
+		return lab_add(l, {op = .Eq, kind = .Bool, a = tag, b = want}), true
 	}
 	if lab_nullable(t) {
 		base := len(l.temps)
@@ -54,7 +54,7 @@ lab_tag_test :: proc(l: ^Lab_Lowering, e: ^Expr, first: bool) -> (result: int, s
 		// handle's `drops` can show.
 		if n := len(l.temps); l.gen.ir_only != nil && n > base && l.temps[n-1] == id && l.assert_values == nil {
 			pop(&l.temps)
-			lab_add(l, {op = "release", a = id})
+			lab_add(l, {op = .Release, a = id})
 		}
 		return first ? present : lab_not(l, present), true
 	}
@@ -73,7 +73,7 @@ lab_tag_test :: proc(l: ^Lab_Lowering, e: ^Expr, first: bool) -> (result: int, s
 	// operand. Both guards have already recorded its cleanup.
 	if n := len(l.temps); n > base && l.temps[n-1] == box && l.assert_values == nil {
 		pop(&l.temps)
-		lab_add(l, {op = "release", a = box})
+		lab_add(l, {op = .Release, a = box})
 	}
 
 	return test, true
@@ -96,24 +96,24 @@ lab_is_test :: proc(l: ^Lab_Lowering, t: ^Type, id: int, p: ^Pattern) -> (result
 		if ctor, ok := p.v.(Pat_Ctor); ok {
 			if !lab_is_tag_only(ctor) do return 0, false
 			index := lab_union_index(t, ctor) or_return
-			want := lab_add(l, {op = "const", kind = "i64", value = i64(index)})
-			return lab_add(l, {op = "eq", kind = "bool", a = id, b = want}), true
+			want := lab_add(l, {op = .Const, kind = .I64, value = i64(index)})
+			return lab_add(l, {op = .Eq, kind = .Bool, a = id, b = want}), true
 		}
 		info = t.info
-	} else if lab_kind(t) == "bool" {
+	} else if lab_kind(t) == .Bool {
 		lit, ok := p.v.(Pat_Lit)
 		if !ok do return 0, false
 		b, valid := lit.value.v.(Bool_Lit)
 		if !valid do return 0, false
 		return b.value ? id : lab_not(l, id), true
-	} else if lab_kind(t) != "i64" && !lab_narrow_int(t) && !types_equal(t, t_string) && !lab_char_type(t) do return 0, false
-	slot := lab_join_slot(l, "bool")
+	} else if lab_kind(t) != .I64 && !lab_narrow_int(t) && !types_equal(t, t_string) && !lab_char_type(t) do return 0, false
+	slot := lab_join_slot(l, .Bool)
 	start := len(l.fn.code)
 	if !lab_match_test(l, id, p, false, info, false) do return 0, false
-	one := lab_add(l, {op = "const", kind = "i64", value = 1})
-	lab_add(l, {op = "store", a = slot, b = one})
+	one := lab_add(l, {op = .Const, kind = .I64, value = 1})
+	lab_add(l, {op = .Store, a = slot, b = one})
 	lab_patch(l, start, one)
-	return lab_join_value(l, slot, "bool"), true
+	return lab_join_value(l, slot, .Bool), true
 }
 
 lab_is :: proc(l: ^Lab_Lowering, v: Is_Expr) -> (result: int, success: bool) {
@@ -127,12 +127,12 @@ lab_is :: proc(l: ^Lab_Lowering, v: Is_Expr) -> (result: int, success: bool) {
 		tag := lab_set_read(l, t, box, e.pos)
 		if n := len(l.temps); n > base && l.temps[n-1] == box {
 			pop(&l.temps)
-			lab_add(l, {op = "release", a = box})
+			lab_add(l, {op = .Release, a = box})
 		}
 		at := lab_pattern_member(l, t, v.pattern)
-		want := lab_add(l, {op = "const", kind = "i64", value = i64(at)})
-		if at < 0 do want = lab_add(l, {op = "const", kind = "i64", value = -1})
-		return lab_add(l, {op = "eq", kind = "bool", a = tag, b = want}), true
+		want := lab_add(l, {op = .Const, kind = .I64, value = i64(at)})
+		if at < 0 do want = lab_add(l, {op = .Const, kind = .I64, value = -1})
+		return lab_add(l, {op = .Eq, kind = .Bool, a = tag, b = want}), true
 	}
 	if t.kind != .Named || t.info != option_info && t.info != result_info {
 		id: int
@@ -147,6 +147,7 @@ lab_is :: proc(l: ^Lab_Lowering, v: Is_Expr) -> (result: int, success: bool) {
 	}
 	ctor, ok := v.pattern.v.(Pat_Ctor)
 	if !ok do return 0, false
+	if lab_is_by_match(l, t, e, ctor) do return lab_is_match(l, v)
 	index := lab_union_index(t, ctor) or_return
 	if lab_is_tag_only(ctor) do return lab_tag_test(l, e, index == 0)
 	test, box, value: int
@@ -169,8 +170,8 @@ lab_is :: proc(l: ^Lab_Lowering, v: Is_Expr) -> (result: int, success: bool) {
 	// edge alone; the subject and earlier call arguments survive the join.
 	payload := prune(t.args[index])
 	if payload.kind == .Set || payload.kind == .Void do return 0, false
-	slot := lab_join_slot(l, "bool")
-	miss := lab_add(l, {op = "unless", a = test})
+	slot := lab_join_slot(l, .Bool)
+	miss := lab_add(l, {op = .Unless, a = test})
 	start := len(l.temps)
 	if t.info == result_info {
 		value = lab_result_part(l, e, index == 0 ? .Value : .Error, box)
@@ -185,7 +186,47 @@ lab_is :: proc(l: ^Lab_Lowering, v: Is_Expr) -> (result: int, success: bool) {
 	hit := lab_is_test(l, payload, value, ctor.args[0]) or_return
 	lab_release(l, l.temps[start:])
 	resize(&l.temps, start)
-	lab_join_store(l, slot, hit, "bool")
+	lab_join_store(l, slot, hit, .Bool)
 	l.fn.code[miss].target = len(l.fn.code)
-	return lab_join_value(l, slot, "bool"), true
+	return lab_join_value(l, slot, .Bool), true
 }
+
+// Strictly, what the tests below don't read, as `r is Err(Duplicate { email: _ })` or `xs[1] is Ok(_)`, is what
+// `match r { Err(Duplicate { email: _ }) => true, _ => false }` says, and lowered as that match is.
+@(private = "file")
+lab_is_by_match :: proc(l: ^Lab_Lowering, t: ^Type, e: ^Expr, ctor: Pat_Ctor) -> bool {
+	if l.gen.ir_only == nil || t.info != result_info || !lab_result_abi(t) do return false
+	if _, index := e.v.(Index_Expr); index do return true
+	if lab_is_tag_only(ctor) || len(ctor.args) != 1 do return false
+	payload_pattern := ctor.args[0]
+	#partial switch _ in payload_pattern.v {
+	case Pat_Wild, Pat_Lit: return false
+	}
+	return true
+}
+
+@(private = "file")
+lab_is_match :: proc(l: ^Lab_Lowering, v: Is_Expr) -> (result: int, success: bool) {
+	e := v.value
+	// In an assertion its subject is a piece, which has to be there still when the assertion fails, as a match's own isn't: so it's worked
+	// out first and the match reads it.
+	subject := e
+	if l.assert_values != nil {
+		id := lab_expr(l, e) or_return
+		b := new(Binding)
+		b.name, b.type, b.pos = "$is", lab_body_type(l, e), e.pos
+		l.locals[b] = id
+		subject = new(Expr)
+		subject.pos, subject.end, subject.v, subject.type, subject.res = e.pos, e.end, Ident{name = b.name}, b.type, Res_Local{b}
+	}
+	yes, no := new(Expr), new(Expr)
+	yes.pos, yes.end, yes.v, yes.type = e.pos, e.end, Bool_Lit{value = true}, t_bool
+	no.pos, no.end, no.v, no.type = e.pos, e.end, Bool_Lit{value = false}, t_bool
+	rest := new(Pattern)
+	rest.pos, rest.end, rest.v = v.pattern.pos, v.pattern.end, Pat_Wild{}
+	arms := make([]Match_Arm, 2)
+	arms[0] = {pattern = v.pattern, body = yes}
+	arms[1] = {pattern = rest, body = no}
+	return lab_match_value(l, Match_Expr{subject = subject, arms = arms}, .Bool)
+}
+

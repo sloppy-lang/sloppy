@@ -105,20 +105,20 @@ Lab_Mem_Builder :: struct {
 	ok: bool,
 }
 
-lab_mem_op :: proc(b: ^Lab_Mem_Builder, op: string, kind := "", a := 0, c := 0, value: i64 = 0, width := 0) -> int {
+lab_mem_op :: proc(b: ^Lab_Mem_Builder, op: Lab_Opcode, kind := Lab_Kind.Void, a := 0, c := 0, value: i64 = 0, width := 0) -> int {
 	append(&b.fn.code, Lab_Op{op = op, kind = kind, a = a, b = c, value = value, line = width})
 	return len(b.fn.code) - 1
 }
 
 // The IR word is 64 bits even where the compiler's own indices are 32.
-lab_mem_const :: proc(b: ^Lab_Mem_Builder, #any_int value: i64) -> int {return lab_mem_op(b, "const", "i64", value = value)}
+lab_mem_const :: proc(b: ^Lab_Mem_Builder, #any_int value: i64) -> int {return lab_mem_op(b, .Const, .I64, value = value)}
 
 // A branch's target is filled in by lab_mem_land.
 lab_mem_land :: proc(b: ^Lab_Mem_Builder, branch: int) {b.fn.code[branch].target = len(b.fn.code)}
 
 lab_mem_text :: proc(b: ^Lab_Mem_Builder, text: string) -> int {
 	append(&b.texts, text)
-	return lab_mem_op(b, "text", "obj", len(b.texts) - 1)
+	return lab_mem_op(b, .Text, .Obj, len(b.texts) - 1)
 }
 
 // Whether the action has anything to do for a value of this type.
@@ -130,7 +130,7 @@ lab_mem_call :: proc(b: ^Lab_Mem_Builder, symbol: string, arg: int) {
 	args := make([]int, 1)
 	args[0] = arg
 	append(&b.fn.calls, Lab_Call{symbol = symbol, params = LAB_MEM_VISIT[:1], args = args})
-	lab_mem_op(b, "call", "", len(b.fn.calls) - 1)
+	lab_mem_op(b, .Call, .Void, len(b.fn.calls) - 1)
 }
 
 // SL_DEC_SCALE_BITS, all set in the high word of a Decimal that's a pointer to its heap form.
@@ -138,7 +138,7 @@ LAB_DEC_HEAP :: i64(0x3fff) << 49
 
 // Does the action to the object whose pointer is at `at`.
 lab_mem_child :: proc(b: ^Lab_Mem_Builder, base, at: int, label: string) {
-	child := lab_mem_op(b, "read", "obj", base, value = i64(at), width = 8)
+	child := lab_mem_op(b, .Read, .Obj, base, value = i64(at), width = 8)
 	switch b.action {
 	case .Share: lab_mem_call(b, "sl_share_add", child)
 	case .Drop:  lab_mem_call(b, "lab_release", child)
@@ -148,23 +148,23 @@ lab_mem_child :: proc(b: ^Lab_Mem_Builder, base, at: int, label: string) {
 		args := make([]int, 2)
 		args[0], args[1] = child, text
 		append(&b.fn.calls, Lab_Call{params = LAB_MEM_VISIT[:], args = args})
-		lab_mem_op(b, "call_ptr", "", 1, len(b.fn.calls) - 1)
+		lab_mem_op(b, .Call_Ptr, .Void, 1, len(b.fn.calls) - 1)
 	}
 }
 
 @(rodata)
-LAB_MEM_VISIT := [?]string{"obj", "obj"}
+LAB_MEM_VISIT := [?]Lab_Kind{.Obj, .Obj}
 
 lab_mem_slot :: proc(b: ^Lab_Mem_Builder, base, at: int, slot: Lab_Mem_Slot, label: string) {
 	if !b.ok || !lab_mem_wants(b, slot) do return
 	if b.action == .Drop && slot.ct.drop != "" {
-		lab_mem_call(b, slot.ct.drop, lab_mem_op(b, "read", "obj", base, value = i64(at), width = 8))
+		lab_mem_call(b, slot.ct.drop, lab_mem_op(b, .Read, .Obj, base, value = i64(at), width = 8))
 		return
 	}
 	if slot.ct.name == "SlDecimal" {
-		high := lab_mem_op(b, "read", "i64", base, value = i64(at + 8), width = 8)
-		mask := lab_mem_op(b, "const", "i64", value = LAB_DEC_HEAP)
-		other := lab_mem_op(b, "unless", "", lab_mem_op(b, "eq", "bool", lab_mem_op(b, "and", "i64", high, mask), mask))
+		high := lab_mem_op(b, .Read, .I64, base, value = i64(at + 8), width = 8)
+		mask := lab_mem_op(b, .Const, .I64, value = LAB_DEC_HEAP)
+		other := lab_mem_op(b, .Unless, .Void, lab_mem_op(b, .Eq, .Bool, lab_mem_op(b, .And, .I64, high, mask), mask))
 		lab_mem_child(b, base, at, label)
 		lab_mem_land(b, other)
 		return
@@ -190,16 +190,16 @@ lab_mem_arms :: proc(b: ^Lab_Mem_Builder, base, tag_at, payload, tag_size: int, 
 		wanted := false
 		for slot in arm do wanted ||= lab_mem_wants(b, slot)
 		if !wanted do continue
-		if tag < 0 do tag = lab_mem_op(b, "read", "i64", base, value = i64(tag_at), width = tag_size)
-		is := lab_mem_op(b, "eq", "bool", tag, lab_mem_const(b, i))
-		other := lab_mem_op(b, "unless", "", is)
+		if tag < 0 do tag = lab_mem_op(b, .Read, .I64, base, value = i64(tag_at), width = tag_size)
+		is := lab_mem_op(b, .Eq, .Bool, tag, lab_mem_const(b, i))
+		other := lab_mem_op(b, .Unless, .Void, is)
 		offsets := make([]int, len(arm), context.temp_allocator)
 		if _, _, ok := lab_mem_fields(b.g, arm, 0, offsets); !ok {
 			b.ok = false
 			return
 		}
 		for slot, j in arm do lab_mem_slot(b, base, payload + offsets[j], slot, inner ? label : slot.label)
-		append(&out, lab_mem_op(b, "jump"))
+		append(&out, lab_mem_op(b, .Jump))
 		lab_mem_land(b, other)
 	}
 	for jump in out do lab_mem_land(b, jump)
@@ -209,10 +209,10 @@ lab_mem_arms :: proc(b: ^Lab_Mem_Builder, base, tag_at, payload, tag_size: int, 
 lab_mem_function :: proc(g: ^Gen, name: string, action: Lab_Mem_Action, shape: Lab_Mem_Shape) -> (fn: Lab_Function, ok: bool) {
 	b := Lab_Mem_Builder{g = g, action = action, ok = true}
 	b.fn.name = name
-	append(&b.fn.params, "obj")
-	if action == .Trace do append(&b.fn.params, "obj")
-	object := lab_mem_op(&b, "arg", "obj", 0)
-	if action == .Trace do lab_mem_op(&b, "arg", "obj", 1) // what visits
+	append(&b.fn.params, .Obj)
+	if action == .Trace do append(&b.fn.params, .Obj)
+	object := lab_mem_op(&b, .Arg, .Obj, 0)
+	if action == .Trace do lab_mem_op(&b, .Arg, .Obj, 1) // what visits
 	if action != .Trace && shape.root do lab_mem_call(&b, "sl_cycle_forget", object)
 	switch shape.kind {
 	case .Unknown: return
@@ -233,35 +233,35 @@ lab_mem_function :: proc(g: ^Gen, name: string, action: Lab_Mem_Action, shape: L
 		if size == 0 || align > 8 do return
 		if action == .Drop {
 			// Until there's none left, when it frees what they were in.
-			room := lab_mem_op(&b, "room", "obj", value = i64(lab_mem_round(size, 8)))
-			head := lab_mem_op(&b, "loop")
-			append(&b.fn.calls, Lab_Call{symbol = "sl_chan_pop", result = "i64", params = LAB_MEM_VISIT[:], args = slice.clone([]int{object, room})})
-			got := lab_mem_op(&b, "and", "i64", lab_mem_op(&b, "call", "i64", len(b.fn.calls) - 1), lab_mem_const(&b, 0xff))
-			none := lab_mem_op(&b, "when", "", lab_mem_op(&b, "eq", "bool", got, lab_mem_const(&b, 0)))
+			room := lab_mem_op(&b, .Room, .Obj, value = i64(lab_mem_round(size, 8)))
+			head := lab_mem_op(&b, .Loop)
+			append(&b.fn.calls, Lab_Call{symbol = "sl_chan_pop", result = .I64, params = LAB_MEM_VISIT[:], args = slice.clone([]int{object, room})})
+			got := lab_mem_op(&b, .And, .I64, lab_mem_op(&b, .Call, .I64, len(b.fn.calls) - 1), lab_mem_const(&b, 0xff))
+			none := lab_mem_op(&b, .When, .Void, lab_mem_op(&b, .Eq, .Bool, got, lab_mem_const(&b, 0)))
 			lab_mem_slot(&b, room, 0, shape.slots[0], "")
-			back := lab_mem_op(&b, "jump")
+			back := lab_mem_op(&b, .Jump)
 			b.fn.code[back].target = head
 			lab_mem_land(&b, none)
 			break
 		}
 		// SlChan: its items, the room for them, how many there are, and where the first is.
-		items := lab_mem_op(&b, "read", "obj", object, value = 16, width = 8)
-		room := lab_mem_op(&b, "read", "i64", object, value = 24, width = 8)
-		count := lab_mem_op(&b, "read", "i64", object, value = 32, width = 8)
-		first := lab_mem_op(&b, "read", "i64", object, value = 40, width = 8)
-		next := lab_mem_op(&b, "slot", "slot", lab_mem_const(&b, 0))
-		head := lab_mem_op(&b, "loop")
-		i := lab_mem_op(&b, "load", "i64", next)
-		done := lab_mem_op(&b, "unless", "", lab_mem_op(&b, "lt", "bool", i, count))
-		at := lab_mem_op(&b, "offset", "i64", first, i, 1)
+		items := lab_mem_op(&b, .Read, .Obj, object, value = 16, width = 8)
+		room := lab_mem_op(&b, .Read, .I64, object, value = 24, width = 8)
+		count := lab_mem_op(&b, .Read, .I64, object, value = 32, width = 8)
+		first := lab_mem_op(&b, .Read, .I64, object, value = 40, width = 8)
+		next := lab_mem_op(&b, .Slot, .Slot, lab_mem_const(&b, 0))
+		head := lab_mem_op(&b, .Loop)
+		i := lab_mem_op(&b, .Load, .I64, next)
+		done := lab_mem_op(&b, .Unless, .Void, lab_mem_op(&b, .Lt, .Bool, i, count))
+		at := lab_mem_op(&b, .Offset, .I64, first, i, 1)
 		// Both are less than the room there is, so it's past the end once at most.
-		place := lab_mem_op(&b, "slot", "slot", at)
-		within := lab_mem_op(&b, "when", "", lab_mem_op(&b, "lt", "bool", at, room))
-		lab_mem_op(&b, "store", "", place, lab_mem_op(&b, "offset", "i64", at, room, -1))
+		place := lab_mem_op(&b, .Slot, .Slot, at)
+		within := lab_mem_op(&b, .When, .Void, lab_mem_op(&b, .Lt, .Bool, at, room))
+		lab_mem_op(&b, .Store, .Void, place, lab_mem_op(&b, .Offset, .I64, at, room, -1))
 		lab_mem_land(&b, within)
-		lab_mem_slot(&b, lab_mem_op(&b, "offset", "obj", items, lab_mem_op(&b, "load", "i64", place), i64(lab_mem_round(size, align))), 0, shape.slots[0], "")
-		lab_mem_op(&b, "store", "", next, lab_mem_op(&b, "offset", "i64", i, lab_mem_const(&b, 1), 1))
-		back := lab_mem_op(&b, "jump")
+		lab_mem_slot(&b, lab_mem_op(&b, .Offset, .Obj, items, lab_mem_op(&b, .Load, .I64, place), i64(lab_mem_round(size, align))), 0, shape.slots[0], "")
+		lab_mem_op(&b, .Store, .Void, next, lab_mem_op(&b, .Offset, .I64, i, lab_mem_const(&b, 1), 1))
+		back := lab_mem_op(&b, .Jump)
 		b.fn.code[back].target = head
 		lab_mem_land(&b, done)
 	case .Items, .Table:
@@ -278,31 +278,31 @@ lab_mem_function :: proc(g: ^Gen, name: string, action: Lab_Mem_Action, shape: L
 		if action != .Drop do break
 		// What they're kept in, after everything is let go of.
 		free :: proc(b: ^Lab_Mem_Builder, object, at: int) {
-			lab_mem_call(b, "sl_buf_free", lab_mem_op(b, "read", "obj", object, value = i64(at), width = 8))
+			lab_mem_call(b, "sl_buf_free", lab_mem_op(b, .Read, .Obj, object, value = i64(at), width = 8))
 		}
 		if !table {
 			// A short list's items come right after the list itself.
-			held := lab_mem_op(&b, "read", "obj", object, value = i64(shape.header + 16), width = 8)
-			inside := lab_mem_op(&b, "offset", "obj", object, lab_mem_const(&b, 1), i64(shape.header + 24))
-			same := lab_mem_op(&b, "when", "", lab_mem_op(&b, "eq", "bool", held, inside))
+			held := lab_mem_op(&b, .Read, .Obj, object, value = i64(shape.header + 16), width = 8)
+			inside := lab_mem_op(&b, .Offset, .Obj, object, lab_mem_const(&b, 1), i64(shape.header + 24))
+			same := lab_mem_op(&b, .When, .Void, lab_mem_op(&b, .Eq, .Bool, held, inside))
 			lab_mem_call(&b, "sl_buf_free", held)
 			lab_mem_land(&b, same)
 			break
 		}
 		free(&b, object, shape.header + 24) // entries
 		// A keyed map's index has 16 bytes before it.
-		index := lab_mem_op(&b, "read", "obj", object, value = i64(shape.header + 40), width = 8)
-		keyed := lab_mem_op(&b, "read", "i64", object, value = i64(shape.header + (shape.counts ? 64 : 56)), width = 1)
+		index := lab_mem_op(&b, .Read, .Obj, object, value = i64(shape.header + 40), width = 8)
+		keyed := lab_mem_op(&b, .Read, .I64, object, value = i64(shape.header + (shape.counts ? 64 : 56)), width = 1)
 		zero := lab_mem_const(&b, 0)
-		plain := lab_mem_op(&b, "when", "", lab_mem_op(&b, "eq", "bool", keyed, zero))
-		lab_mem_call(&b, "sl_buf_free", lab_mem_op(&b, "offset", "obj", index, lab_mem_const(&b, -1), 16))
-		over := lab_mem_op(&b, "jump")
+		plain := lab_mem_op(&b, .When, .Void, lab_mem_op(&b, .Eq, .Bool, keyed, zero))
+		lab_mem_call(&b, "sl_buf_free", lab_mem_op(&b, .Offset, .Obj, index, lab_mem_const(&b, -1), 16))
+		over := lab_mem_op(&b, .Jump)
 		lab_mem_land(&b, plain)
 		lab_mem_call(&b, "sl_buf_free", index)
 		lab_mem_land(&b, over)
 		free(&b, object, shape.header + 48) // fill
 	}
-	lab_mem_op(&b, "return")
+	lab_mem_op(&b, .Return)
 	b.fn.records = b.texts[:]
 	return b.fn, b.ok
 }
@@ -310,23 +310,23 @@ lab_mem_function :: proc(g: ^Gen, name: string, action: Lab_Mem_Action, shape: L
 // Each item of a list, or each key and value of a table that's still there.
 lab_mem_loop :: proc(b: ^Lab_Mem_Builder, object: int, shape: Lab_Mem_Shape, offsets: [2]int, size, hash: int) {
 	table := shape.kind == .Table
-	count := lab_mem_op(b, "read", "i64", object, value = i64(shape.header + (table ? 8 : 0)), width = 8)
-	items := lab_mem_op(b, "read", "obj", object, value = i64(shape.header + (table ? 24 : 16)), width = 8)
+	count := lab_mem_op(b, .Read, .I64, object, value = i64(shape.header + (table ? 8 : 0)), width = 8)
+	items := lab_mem_op(b, .Read, .Obj, object, value = i64(shape.header + (table ? 24 : 16)), width = 8)
 	zero, one := lab_mem_const(b, 0), lab_mem_const(b, 1)
-	index := lab_mem_op(b, "slot", "slot", zero)
-	head := lab_mem_op(b, "loop")
-	i := lab_mem_op(b, "load", "i64", index)
-	done := lab_mem_op(b, "when", "", lab_mem_op(b, "ge", "bool", i, count))
-	item := lab_mem_op(b, "offset", "obj", items, i, i64(size))
+	index := lab_mem_op(b, .Slot, .Slot, zero)
+	head := lab_mem_op(b, .Loop)
+	i := lab_mem_op(b, .Load, .I64, index)
+	done := lab_mem_op(b, .When, .Void, lab_mem_op(b, .Ge, .Bool, i, count))
+	item := lab_mem_op(b, .Offset, .Obj, items, i, i64(size))
 	hole := -1
 	if table {
-		bits := lab_mem_op(b, "read", "i64", item, value = i64(hash), width = 8)
-		hole = lab_mem_op(b, "when", "", lab_mem_op(b, "lt", "bool", bits, zero)) // SL_ENTRY_DEAD is the top bit
+		bits := lab_mem_op(b, .Read, .I64, item, value = i64(hash), width = 8)
+		hole = lab_mem_op(b, .When, .Void, lab_mem_op(b, .Lt, .Bool, bits, zero)) // SL_ENTRY_DEAD is the top bit
 	}
 	for slot, j in shape.slots do lab_mem_slot(b, item, offsets[j], slot, slot.label)
 	if hole >= 0 do lab_mem_land(b, hole)
-	lab_mem_op(b, "store", "", index, lab_mem_op(b, "offset", "i64", i, one, 1))
-	back := lab_mem_op(b, "jump")
+	lab_mem_op(b, .Store, .Void, index, lab_mem_op(b, .Offset, .I64, i, one, 1))
+	back := lab_mem_op(b, .Jump)
 	b.fn.code[back].target = head
 	lab_mem_land(b, done)
 }
@@ -335,7 +335,7 @@ lab_mem_loop :: proc(b: ^Lab_Mem_Builder, object: int, shape: Lab_Mem_Shape, off
 lab_verify_memory :: proc(f: ^Lab_Function) -> string {
 	n := len(f.code)
 	if n == 0 || n + len(f.params) > LAB_VERIFY_LIMIT do return "bad frame size"
-	if f.result != "" && f.result != "i64" && f.result != "f64" && f.result != "optional" && f.result != "pair_f64" || len(f.params) > LAB_MAX_PARAMS do return "bad memory signature"
+	if f.result != .Void && f.result != .I64 && f.result != .F64 && f.result != .Optional && f.result != .Pair_F64 || len(f.params) > LAB_MAX_PARAMS do return "bad memory signature"
 	words := lab_live_words(n)
 	live := make([]u64, words * (n+1), context.temp_allocator)
 	known := make([]bool, n+1, context.temp_allocator)
@@ -361,102 +361,102 @@ lab_verify_memory :: proc(f: ^Lab_Function) -> string {
 	for &op, pc in f.code {
 		if !known[pc] do return "unreachable instruction"
 		at := row(live, words, pc)
-		want :: proc(f: ^Lab_Function, at: []u64, id: int, kind: string) -> bool {
+		want :: proc(f: ^Lab_Function, at: []u64, id: int, kind: Lab_Kind) -> bool {
 			return id >= 0 && id < len(f.code) && has(at, id) && f.code[id].kind == kind
 		}
 		ok := true
-		kind := ""
+		kind: Lab_Kind
 		falls := true
 		switch {
 		case: ok = false
-		case op.op == "arg": ok, kind = op.a == pc && op.a < len(f.params) && (f.params[op.a] == op.kind || op.kind == "i64" && (f.params[op.a] == "f64" || f.params[op.a] == "stack")), op.kind
-		case op.op == "const": ok, kind = op.kind == "i64" || op.kind == "obj" && op.value == 0, op.kind // only null is an address
-		case op.op == "text": ok, kind = op.a >= 0 && op.a < len(f.records) && strings.index_byte(f.records[op.a], 0) < 0, op.kind
-			ok = ok && (kind == "obj" || kind == "i64")
-		case op.op == "symbol":
+		case op.op == .Arg: ok, kind = op.a == pc && op.a < len(f.params) && (f.params[op.a] == op.kind || op.kind == .I64 && (f.params[op.a] == .F64 || f.params[op.a] == .Stack)), op.kind
+		case op.op == .Const: ok, kind = op.kind == .I64 || op.kind == .Obj && op.value == 0, op.kind // only null is an address
+		case op.op == .Text: ok, kind = op.a >= 0 && op.a < len(f.records) && strings.index_byte(f.records[op.a], 0) < 0, op.kind
+			ok = ok && (kind == .Obj || kind == .I64)
+		case op.op == .Symbol:
 			// Of one that each thread has its own of, the value is 2, and what it gives is read through.
-			ok, kind = op.a >= 0 && op.a < len(f.records) && lab_verify_name(f.records[op.a], "") && (op.kind == "i64" && op.value == 0 || op.kind == "obj" && (op.value == 0 || op.value == 2)), op.kind
-		case op.op == "write":
-			ok = want(f, at, op.a, "obj") && op.value >= 0 && op.value <= 1 << 30
-			ok = ok && (want(f, at, op.b, "i64") && (op.line == 1 || op.line == 2 || op.line == 4 || op.line == 8) || want(f, at, op.b, "bool") && op.line == 1 || want(f, at, op.b, "obj") && op.line == 8)
-		case op.op == "slot": ok, kind = want(f, at, op.a, "i64"), "slot"
-		case op.op == "load": ok, kind = want(f, at, op.a, "slot"), "i64"
-		case op.op == "store": ok = want(f, at, op.a, "slot") && want(f, at, op.b, "i64")
-		case op.op == "read":
-			ok = want(f, at, op.a, "obj") && op.value >= 0 && op.value <= 1 << 30
-			ok = ok && (op.kind == "obj" && op.line == 8 || op.kind == "i64" && (op.line == 1 || op.line == 2 || op.line == 4 || op.line == 8))
+			ok, kind = op.a >= 0 && op.a < len(f.records) && lab_verify_name(f.records[op.a], "") && (op.kind == .I64 && op.value == 0 || op.kind == .Obj && (op.value == 0 || op.value == 2)), op.kind
+		case op.op == .Write:
+			ok = want(f, at, op.a, .Obj) && op.value >= 0 && op.value <= 1 << 30
+			ok = ok && (want(f, at, op.b, .I64) && (op.line == 1 || op.line == 2 || op.line == 4 || op.line == 8) || want(f, at, op.b, .Bool) && op.line == 1 || want(f, at, op.b, .Obj) && op.line == 8)
+		case op.op == .Slot: ok, kind = want(f, at, op.a, .I64), .Slot
+		case op.op == .Load: ok, kind = want(f, at, op.a, .Slot), .I64
+		case op.op == .Store: ok = want(f, at, op.a, .Slot) && want(f, at, op.b, .I64)
+		case op.op == .Read:
+			ok = want(f, at, op.a, .Obj) && op.value >= 0 && op.value <= 1 << 30
+			ok = ok && (op.kind == .Obj && op.line == 8 || op.kind == .I64 && (op.line == 1 || op.line == 2 || op.line == 4 || op.line == 8))
 			kind = op.kind
-		case op.op == "offset":
-			ok = (op.kind == "obj" || op.kind == "i64") && want(f, at, op.a, op.kind) && want(f, at, op.b, "i64") && (op.value > 0 && op.value <= 1 << 30 || op.value == -1 && op.kind == "i64") // -1 takes one from the other
+		case op.op == .Offset:
+			ok = (op.kind == .Obj || op.kind == .I64) && want(f, at, op.a, op.kind) && want(f, at, op.b, .I64) && (op.value > 0 && op.value <= 1 << 30 || op.value == -1 && op.kind == .I64) // -1 takes one from the other
 			kind = op.kind
-		case op.op == "eq" && want(f, at, op.a, "obj") && want(f, at, op.b, "obj"): kind = "bool"
-		case op.op == "and" || op.op == "or" || op.op == "xor" || op.op == "shl" || op.op == "shr" || op.op == "sar" || op.op == "wmul": ok, kind = want(f, at, op.a, "i64") && want(f, at, op.b, "i64"), "i64"
-		case op.op == "call":
+		case op.op == .Eq && want(f, at, op.a, .Obj) && want(f, at, op.b, .Obj): kind = .Bool
+		case op.op == .And || op.op == .Or || op.op == .Xor || op.op == .Shl || op.op == .Shr || op.op == .Sar || op.op == .Wmul: ok, kind = want(f, at, op.a, .I64) && want(f, at, op.b, .I64), .I64
+		case op.op == .Call:
 			ok = op.a >= 0 && op.a < len(f.calls)
 			if ok {
 				call := &f.calls[op.a]
 				ok = lab_verify_name(call.symbol, "") && len(call.args) == len(call.params) && len(call.args) <= LAB_MAX_PARAMS
 				kind = call.result
-				if kind == "optional" || kind == "pair_f64" {
-					kind = "i64"
-					ok = ok && pc+1 < n && f.code[pc+1].op == "payload"
-				} else if kind == "f64" do kind = "i64"
-				ok = ok && (kind == "" || kind == "i64" || kind == "obj")
+				if kind == .Optional || kind == .Pair_F64 {
+					kind = .I64
+					ok = ok && pc+1 < n && f.code[pc+1].op == .Payload
+				} else if kind == .F64 do kind = .I64
+				ok = ok && (kind == .Void || kind == .I64 || kind == .Obj)
 				if ok do for id, i in call.args {
 					p := call.params[i]
-					ok = ok && want(f, at, id, p == "f64" || p == "stack" ? "i64" : p)
+					ok = ok && want(f, at, id, p == .F64 || p == .Stack ? .I64 : p)
 				}
 			}
-		case op.op == "eq" || op.op == "ge" || op.op == "lt" || op.op == "ult": ok, kind = want(f, at, op.a, "i64") && want(f, at, op.b, "i64"), "bool"
-		case op.op == "extend": ok, kind = want(f, at, op.a, "i64") && (op.line == 1 || op.line == 2 || op.line == 4) && (op.value == 0 || op.value == 1), "i64"
-		case op.op == "float":
-			ok = want(f, at, op.a, "i64") && want(f, at, op.b, "i64") && (op.line == 4 || op.line == 8) && op.value >= 0 && op.value <= 7
-			kind = op.value < 4 ? "i64" : "bool"
-		case op.op == "convert":
-			ok, kind = want(f, at, op.a, "i64") && (op.line == 4 || op.line == 8) && (op.b == 4 || op.b == 8) && op.value >= 0 && op.value <= 2, "i64"
-		case op.op == "loop", op.op == "trap":
-		case op.op == "when" || op.op == "unless":
-			ok = want(f, at, op.a, "bool")
+		case op.op == .Eq || op.op == .Ge || op.op == .Lt || op.op == .Ult: ok, kind = want(f, at, op.a, .I64) && want(f, at, op.b, .I64), .Bool
+		case op.op == .Extend: ok, kind = want(f, at, op.a, .I64) && (op.line == 1 || op.line == 2 || op.line == 4) && (op.value == 0 || op.value == 1), .I64
+		case op.op == .Float:
+			ok = want(f, at, op.a, .I64) && want(f, at, op.b, .I64) && (op.line == 4 || op.line == 8) && op.value >= 0 && op.value <= 7
+			kind = op.value < 4 ? .I64 : .Bool
+		case op.op == .Convert:
+			ok, kind = want(f, at, op.a, .I64) && (op.line == 4 || op.line == 8) && (op.b == 4 || op.b == 8) && op.value >= 0 && op.value <= 2, .I64
+		case op.op == .Loop, op.op == .Trap:
+		case op.op == .When || op.op == .Unless:
+			ok = want(f, at, op.a, .Bool)
 			if err := edge(live, known, words, pc, op.target, false); err != "" do return err
-		case op.op == "jump":
+		case op.op == .Jump:
 			falls = false
 			if err := edge(live, known, words, pc, op.target, false); err != "" do return err
-		case op.op == "call_ptr":
-			ok = want(f, at, op.a, "obj") && op.b >= 0 && op.b < len(f.calls)
+		case op.op == .Call_Ptr:
+			ok = want(f, at, op.a, .Obj) && op.b >= 0 && op.b < len(f.calls)
 			if ok {
 				call := &f.calls[op.b]
 				ok = len(call.args) == len(call.params) && len(call.args) <= LAB_MAX_PARAMS
 				kind = call.result
-				if kind == "optional" || kind == "pair_f64" {
-					kind = "i64"
-					ok = ok && pc+1 < n && f.code[pc+1].op == "payload"
-				} else if kind == "f64" do kind = "i64"
-				ok = ok && (kind == "" || kind == "i64" || kind == "obj")
+				if kind == .Optional || kind == .Pair_F64 {
+					kind = .I64
+					ok = ok && pc+1 < n && f.code[pc+1].op == .Payload
+				} else if kind == .F64 do kind = .I64
+				ok = ok && (kind == .Void || kind == .I64 || kind == .Obj)
 				if ok do for id, i in call.args {
 					p := call.params[i]
-					ok = ok && want(f, at, id, p == "f64" || p == "stack" ? "i64" : p)
+					ok = ok && want(f, at, id, p == .F64 || p == .Stack ? .I64 : p)
 				}
 			}
-		case op.op == "return":
+		case op.op == .Return:
 			falls = false
 			// An object's address is a word like any other to who's called it.
-			ok = f.result == "" || f.result == "f64" && want(f, at, op.a, "i64") || f.result == "i64" && (want(f, at, op.a, "i64") || want(f, at, op.a, "obj"))
-		case op.op == "payload":
+			ok = f.result == .Void || f.result == .F64 && want(f, at, op.a, .I64) || f.result == .I64 && (want(f, at, op.a, .I64) || want(f, at, op.a, .Obj))
+		case op.op == .Payload:
 			// Both words are there right after the call.
-			ok, kind = op.a == pc-1 && pc > 0 && (f.code[pc-1].op == "call" || f.code[pc-1].op == "call_ptr"), "i64"
+			ok, kind = op.a == pc-1 && pc > 0 && (f.code[pc-1].op == .Call || f.code[pc-1].op == .Call_Ptr), .I64
 			if ok {
-				result := f.calls[f.code[pc-1].op == "call" ? f.code[pc-1].a : f.code[pc-1].b].result
-				ok = result == "optional" || result == "pair_f64"
+				result := f.calls[f.code[pc-1].op == .Call ? f.code[pc-1].a : f.code[pc-1].b].result
+				ok = result == .Optional || result == .Pair_F64
 			}
-		case op.op == "room": ok, kind = op.value > 0 && op.value <= 1 << 20 && op.value % 8 == 0, "obj"
-		case op.op == "pair": falls, ok = false, (f.result == "optional" || f.result == "pair_f64") && (want(f, at, op.a, "i64") || want(f, at, op.a, "obj")) && want(f, at, op.b, "i64")
-		case op.op == "some": falls, ok = false, f.result == "optional" && want(f, at, op.a, "i64")
-		case op.op == "none": falls, ok = false, f.result == "optional"
+		case op.op == .Room: ok, kind = op.value > 0 && op.value <= 1 << 20 && op.value % 8 == 0, .Obj
+		case op.op == .Pair: falls, ok = false, (f.result == .Optional || f.result == .Pair_F64) && (want(f, at, op.a, .I64) || want(f, at, op.a, .Obj)) && want(f, at, op.b, .I64)
+		case op.op == .Some: falls, ok = false, f.result == .Optional && want(f, at, op.a, .I64)
+		case op.op == .None: falls, ok = false, f.result == .Optional
 		}
-		if !ok || op.kind != kind do return aprintf("%s: bad %s at %d%s", f.name, op.op, pc, op.op == "call" && op.a >= 0 && op.a < len(f.calls) ? tprintf(" of `%s` %v %v", f.calls[op.a].symbol, f.calls[op.a].params, f.calls[op.a].args) : "")
+		if !ok || op.kind != kind do return aprintf("%s: bad %s at %d%s", f.name, lab_op_names[op.op], pc, op.op == .Call && op.a >= 0 && op.a < len(f.calls) ? tprintf(" of `%s` %v %v", f.calls[op.a].symbol, lab_kind_texts(f.calls[op.a].params, context.temp_allocator), f.calls[op.a].args) : "")
 		if !falls do continue
 		if pc+1 >= n do return "falls off the end"
-		if err := edge(live, known, words, pc, pc+1, kind != ""); err != "" do return err
+		if err := edge(live, known, words, pc, pc+1, kind != .Void); err != "" do return err
 	}
 	return ""
 }

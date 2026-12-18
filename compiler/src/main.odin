@@ -105,8 +105,9 @@ main :: proc() {
 	context.temp_allocator = batch ? context.allocator : context.temp_allocator
 	ir_runtime := os.get_env("SLOPPY_LAB_IR_ONLY", context.allocator)
 	ir_only_build = ir_runtime != ""
-	if ir_only_build && command != "build" && command != "run" {
-		fmt.eprintln("IR-only mode requires `build` or `run`")
+	// The broker a test run starts for its fixtures builds nothing, and neither does what empties the cache or prunes it.
+	if ir_only_build && command != "build" && command != "run" && command != "test" && command != "__test-broker" && command != "clean" && command != "__prune" {
+		fmt.eprintln("IR-only mode requires `build`, `run` or `test`")
 		os.exit(1)
 	}
 	// Colour is for a terminal: a pipe, a file or an editor gets plain text, as does anyone who set NO_COLOR. FORCE_COLOR turns it on, as it does in
@@ -412,11 +413,19 @@ main :: proc() {
 			lab_stage("check")
 			lab_ir_rules(file)
 			lab_stage("rules")
+			// What's wrong in what it reaches, which no lowering says. A test program starts from its tests, as stock's does.
+			if !program_has_errors(file) do walk_concrete(file, program = command != "test", tests = command == "test")
+			lab_stage("walk")
 			if remembered := passes_path_of(path); remembered != "" && os.get_env("SLOPPY_LAB_IN_TURN", context.temp_allocator) != "1" {
 				lab_ir_passes_path = fmt.aprintf("%s-strict", remembered)
 			}
+			if command == "test" do note_rerun_inputs(path)
 			write_watch_inputs(path)
 			stop_on_errors(file)
+			if command == "test" {
+				test_cover = test_since || os.get_env("SLOPPY_TEST_SELECT", context.temp_allocator) != ""
+				run_test_program(file, path, lab_ir_test_build(file, path, ir_runtime, options), options)
+			}
 			output := options.output
 			if output == "" {
 				output = command == "run" ? ir_run_path(path, ir_runtime, options) : fmt.aprintf("./%s", program_name(path))
@@ -500,47 +509,7 @@ main :: proc() {
 			return
 		}
 		if command == "debug" do os.exit(debug_program(binary, program_args))
-		set_sloppy_variable()
-		set_test_dir(path)
-		if !options.timeout_given {
-			for test in c.user_ast.tests do options.timeout += int((test.timeout_ms + 999) / 1000)
-			options.timeout *= max(test_repeat, 1)
-		}
-		name_test_run()
-		// When the run is stopped, in milliseconds since 1970, so shrinking what `any` made stops in time to say what it found.
-		if options.timeout > 0 do posix.setenv("SLOPPY_TEST_DEADLINE", strings.clone_to_cstring(fmt.tprintf("%d", time.now()._nsec / 1000000 + i64(options.timeout) * 1000)), true)
-		// Before the broker, which the hosts it starts take where to say what they ran from.
-		if test_since do since_prepare(path, options)
-		if len(c.run_fixtures) > 0 do start_test_broker()
-		// The program is told which of its tests to run, so it's the same program whichever they are.
-		chosen := make([dynamic]string)
-		append(&chosen, binary)
-		if test_filter != "" do append(&chosen, "--only", test_filter)
-		for name in test_files do append(&chosen, "--file", name)
-		for name in test_tags do append(&chosen, "--tag", name)
-		for name in test_except_tags do append(&chosen, "--except-tag", name)
-		if test_repeat > 1 do append(&chosen, "--repeat", fmt.aprintf("%d", test_repeat))
-		if test_cover {
-			leave, left, asked := select_tests(path, c.user_ast.tests[:], file)
-			if leave != "" do append(&chosen, "--leave", leave)
-			if left > 0 && !machine do fmt.printfln("%d of %d tests are as they were, with everything they use, and aren't run", left, asked)
-		}
-		if options.jobs > 1 {
-			code := run_test_shards(path, chosen[:], options)
-			os.exit(since_finish(path, run_fixtures_ended(code), options))
-		}
-		run := run_child(chosen[:], timeout_seconds = options.timeout)
-		exit_if_told_to_stop()
-		run.code = run_fixtures_ended(run.code)
-		if run.cant_start != "" {
-			fmt.eprintfln("sloppy: can't run %s: %s", binary, run.cant_start)
-			os.exit(1)
-		}
-		if run.timed_out {
-			fmt.eprintfln("sloppy: the tests in %s didn't finish in %d second%s, so they were stopped. Give them longer with `--timeout`, or `--timeout 0` for no limit.", path, options.timeout, options.timeout == 1 ? "" : "s")
-			os.exit(since_finish(path, 124, options))
-		}
-		os.exit(since_finish(path, run.code, options))
+		run_test_program(file, path, binary, options)
 	case:
 		usage()
 	}
@@ -549,6 +518,54 @@ main :: proc() {
 		print_phases()
 	}
 	stop_on_errors(file)
+}
+
+// Runs a built test program, as `sloppy test PATH` does whichever way it was built, and exits with what the run comes to.
+run_test_program :: proc(file: ^Source_File, path, binary: string, options: Options) -> ! {
+	options := options
+	set_sloppy_variable()
+	set_test_dir(path)
+	if !options.timeout_given {
+		for test in c.user_ast.tests do options.timeout += int((test.timeout_ms + 999) / 1000)
+		options.timeout *= max(test_repeat, 1)
+	}
+	name_test_run()
+	// When the run is stopped, in milliseconds since 1970, so shrinking what `any` made stops in time to say what it found.
+	if options.timeout > 0 do posix.setenv("SLOPPY_TEST_DEADLINE", strings.clone_to_cstring(fmt.tprintf("%d", time.now()._nsec / 1000000 + i64(options.timeout) * 1000)), true)
+	// Before the broker, which the hosts it starts take where to say what they ran from.
+	if test_since do since_prepare(path, options)
+	if len(c.run_fixtures) > 0 do start_test_broker()
+	// The program is told which of its tests to run, so it's the same program whichever they are.
+	chosen := make([dynamic]string)
+	append(&chosen, binary)
+	// Stock's program is built for `--machine`. The strict one is told, as a pair, as its other arguments are.
+	if machine && ir_only_build do append(&chosen, "--machine", "1")
+	if test_filter != "" do append(&chosen, "--only", test_filter)
+	for name in test_files do append(&chosen, "--file", name)
+	for name in test_tags do append(&chosen, "--tag", name)
+	for name in test_except_tags do append(&chosen, "--except-tag", name)
+	if test_repeat > 1 do append(&chosen, "--repeat", fmt.aprintf("%d", test_repeat))
+	if test_cover {
+		leave, left, asked := select_tests(path, c.user_ast.tests[:], file)
+		if leave != "" do append(&chosen, "--leave", leave)
+		if left > 0 && !machine do fmt.printfln("%d of %d tests are as they were, with everything they use, and aren't run", left, asked)
+	}
+	if options.jobs > 1 {
+		code := run_test_shards(path, chosen[:], options)
+		os.exit(since_finish(path, run_fixtures_ended(code), options))
+	}
+	run := run_child(chosen[:], timeout_seconds = options.timeout)
+	exit_if_told_to_stop()
+	run.code = run_fixtures_ended(run.code)
+	if run.cant_start != "" {
+		fmt.eprintfln("sloppy: can't run %s: %s", binary, run.cant_start)
+		os.exit(1)
+	}
+	if run.timed_out {
+		fmt.eprintfln("sloppy: the tests in %s didn't finish in %d second%s, so they were stopped. Give them longer with `--timeout`, or `--timeout 0` for no limit.", path, options.timeout, options.timeout == 1 ? "" : "s")
+		os.exit(since_finish(path, 124, options))
+	}
+	os.exit(since_finish(path, run.code, options))
 }
 
 // Ends the fixtures for the whole run, and gives the run's exit code: a failure if one of them failed while the tests were using it or as it ended, which it has said why.
@@ -1125,6 +1142,7 @@ compile :: proc(path, c_source: string, options: Options) -> string {
 	entry_object := ""
 	split: ^C_Split
 	writing: Lab_Writing
+	direct: map[string]Lab_Direct // what writing's bodies do themselves
 	if options.lab_emitter != "" || options.lab_plugin != "" {
 		// A rules helper can share the application's name. Keep its dump
 		// and object distinct when enumerating the program cache for replay.
@@ -1144,8 +1162,8 @@ compile :: proc(path, c_source: string, options: Options) -> string {
 				// The rest of a big build only needs the names of what it writes.
 				beside := files > 1 && !options.release && len(c_source) >= SPLIT_BYTES &&
 				          context.allocator.procedure == bump_allocator(nil).procedure && os.get_processor_core_count() > 1
-				lab_direct = nil
-				if files > 1 do lab_use_direct()
+				if files > 1 do direct = lab_use_direct()
+				module.direct = &direct
 				writing.module, writing.plugin = module, options.lab_plugin
 				writing.show_time, writing.consume_code = options.show_time, !small
 				// A dump is for writing its object again and comparing the two, so there's one.

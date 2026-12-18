@@ -1,0 +1,12 @@
+// What's only wrong once a generic function is made for a type is found where only a test makes it, as `sloppy check` checks the tests too.
+import std/tasks { Atom }
+fn kept<T>(v: T): Atom<T> { return Atom.new(v) } // error: an `Atom` can't hold `MutList<int>`, because it can change
+
+fn main() {
+  print("nothing here makes one")
+}
+
+test "keeps a list" {
+  let a = kept(MutList.empty<int>()) // related: `kept<MutList<int>>` is made for this call
+  assert a.get().length == 0
+}

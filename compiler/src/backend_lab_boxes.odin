@@ -13,7 +13,8 @@ Lab_Box :: struct {
 	name, drop, key: string,
 	type:            ^Type,
 	ct:              ^C_Type,
-	kind, layout:    string,
+	kind:            Lab_Kind,
+	layout:          string,
 	rep:             Lab_Box_Rep,
 	root:            bool,
 }
@@ -30,35 +31,36 @@ lab_box_meta :: proc(g: ^Gen, t: ^Type) -> (meta: Lab_Box, ok: bool) {
 	if lab_f32_type(t) || lab_decimal_type(t) do return
 
 	rep := Lab_Box_Rep.Word
-	kind, layout: string
+	kind: Lab_Kind
+	layout: string
 	ref_option := lab_ref_option(t)
 	option := lab_option_type(t) && !ref_option
 	switch {
 	case option:
-		kind, rep = "optional", .Option
+		kind, rep = .Optional, .Option
 	case ref_option:
-		kind, layout, rep = "obj", lab_record_key(t), .RefOption
+		kind, layout, rep = .Obj, lab_record_key(t), .RefOption
 	case lab_held_option(t):
-		kind, layout, rep = "obj", lab_record_key(t), .Held
+		kind, layout, rep = .Obj, lab_record_key(t), .Held
 	case lab_float_type(t):
-		kind, rep = "i64", .Float
+		kind, rep = .I64, .Float
 	case lab_char_type(t):
-		kind = "i64"
+		kind = .I64
 	case lab_number_type(t) || lab_duration(t):
-		kind = "i64"
+		kind = .I64
 	case lab_closure_type(t):
 		if !lab_result_closed(t) do return
-		kind, layout = "obj", lab_record_key(t)
+		kind, layout = .Obj, lab_record_key(t)
 	case:
 		k := lab_kind(t)
-		if k != "i64" && k != "bool" && k != "str" && k != "obj" do return
+		if k != .I64 && k != .Bool && k != .Str && k != .Obj do return
 		kind = k
-		if k == "obj" do layout = lab_record_key(t)
+		if k == .Obj do layout = lab_record_key(t)
 	}
 	name, drop, root, ct := lab_box_details(t)
 	if ct == nil do return
-	if !ref_option && rep != .Held && kind == "obj" && !ct.heap do return
-	if kind == "str" && !ct.heap do return
+	if !ref_option && rep != .Held && kind == .Obj && !ct.heap do return
+	if kind == .Str && !ct.heap do return
 	key := lab_layout_id(lab_stable_id(tprintf("lab box %s", name)))
 	meta = Lab_Box{
 		name = name, drop = drop, key = key, type = t, ct = ct,
@@ -91,7 +93,7 @@ lab_box_value :: proc(l: ^Lab_Lowering, e: ^Expr, meta: Lab_Box) -> (result: int
 	if meta.rep == .Held {
 		if local, ok := e.res.(Res_Local); ok && local.binding != nil && local.binding.boxed && local.binding in l.box_locals {
 			id, read := lab_box_get(l, e, local.binding)
-			return id, read && l.fn.code[id].kind == "obj"
+			return id, read && l.fn.code[id].kind == .Obj
 		}
 		return lab_field_value(l, e)
 	}
@@ -102,10 +104,10 @@ lab_box_new :: proc(l: ^Lab_Lowering, pos: Pos, meta: Lab_Box, value: int) -> in
 	name := aprintf("fn_box_new_%s", meta.name)
 	takes := make([]bool, 1)
 	takes[0] = lab_reference(meta.kind)
-	value_layout := meta.kind == "obj" ? meta.layout : ""
+	value_layout := meta.kind == .Obj ? meta.layout : ""
 	call := Lab_Call{
-		instance = name, symbol = name, result = "obj",
-		params = slice.clone([]string{meta.kind}), takes = takes,
+		instance = name, symbol = name, result = .Obj,
+		params = slice.clone([]Lab_Kind{meta.kind}), takes = takes,
 		records = slice.clone([]string{meta.key, value_layout}),
 		args = slice.clone([]int{value}),
 	}
@@ -117,10 +119,10 @@ lab_box_get :: proc(l: ^Lab_Lowering, e: ^Expr, b: ^Binding) -> (result: int, su
 	if !found || l.early do return 0, false
 	meta := local.meta
 	name := aprintf("fn_box_get_%s", meta.name)
-	result_layout := meta.kind == "obj" ? meta.layout : ""
+	result_layout := meta.kind == .Obj ? meta.layout : ""
 	call := Lab_Call{
 		instance = name, symbol = name, result = meta.kind,
-		params = slice.clone([]string{"obj"}), takes = make([]bool, 1),
+		params = slice.clone([]Lab_Kind{.Obj}), takes = make([]bool, 1),
 		records = slice.clone([]string{result_layout, meta.key}),
 		args = slice.clone([]int{local.id}),
 	}
@@ -132,10 +134,10 @@ lab_box_set :: proc(l: ^Lab_Lowering, pos: Pos, local: Lab_Box_Local, value: int
 	name := aprintf("fn_box_set_%s", meta.name)
 	takes := make([]bool, 2)
 	takes[1] = lab_reference(meta.kind)
-	value_layout := meta.kind == "obj" ? meta.layout : ""
+	value_layout := meta.kind == .Obj ? meta.layout : ""
 	call := Lab_Call{
-		instance = name, symbol = name, result = "i64",
-		params = slice.clone([]string{"obj", meta.kind}), takes = takes,
+		instance = name, symbol = name, result = .I64,
+		params = slice.clone([]Lab_Kind{.Obj, meta.kind}), takes = takes,
 		records = slice.clone([]string{"", meta.key, value_layout}),
 		args = slice.clone([]int{local.id, value}),
 	}
@@ -145,8 +147,8 @@ lab_box_set :: proc(l: ^Lab_Lowering, pos: Pos, local: Lab_Box_Local, value: int
 lab_box_new_option :: proc(l: ^Lab_Lowering, pos: Pos, meta: Lab_Box, opt: Lab_Option) -> int {
 	name := aprintf("fn_box_new_%s", meta.name)
 	call := Lab_Call{
-		instance = name, symbol = name, result = "obj",
-		params = slice.clone([]string{"bool", "i64"}), takes = make([]bool, 2),
+		instance = name, symbol = name, result = .Obj,
+		params = slice.clone([]Lab_Kind{.Bool, .I64}), takes = make([]bool, 2),
 		records = slice.clone([]string{meta.key, "", ""}), args = slice.clone([]int{opt.present, opt.value}),
 	}
 	return lab_call_at(l, pos, call)
@@ -157,8 +159,8 @@ lab_box_get_option :: proc(l: ^Lab_Lowering, e: ^Expr, b: ^Binding) -> (result: 
 	if !found || l.early || local.meta.rep != .Option do return {}, false
 	name := aprintf("fn_box_get_%s", local.meta.name)
 	call := Lab_Call{
-		instance = name, symbol = name, result = "optional",
-		params = slice.clone([]string{"obj"}), takes = make([]bool, 1),
+		instance = name, symbol = name, result = .Optional,
+		params = slice.clone([]Lab_Kind{.Obj}), takes = make([]bool, 1),
 		records = slice.clone([]string{"", local.meta.key}), args = slice.clone([]int{local.id}),
 	}
 	tag := lab_call_at(l, e.pos, call)
@@ -169,8 +171,8 @@ lab_box_set_option :: proc(l: ^Lab_Lowering, pos: Pos, local: Lab_Box_Local, opt
 	meta := local.meta
 	name := aprintf("fn_box_set_%s", meta.name)
 	call := Lab_Call{
-		instance = name, symbol = name, result = "i64",
-		params = slice.clone([]string{"obj", "bool", "i64"}), takes = make([]bool, 3),
+		instance = name, symbol = name, result = .I64,
+		params = slice.clone([]Lab_Kind{.Obj, .Bool, .I64}), takes = make([]bool, 3),
 		records = slice.clone([]string{"", meta.key, "", ""}),
 		args = slice.clone([]int{local.id, opt.present, opt.value}),
 	}
@@ -212,7 +214,7 @@ lab_box_assign :: proc(l: ^Lab_Lowering, v: Assign_Stmt, b: ^Binding) -> bool {
 		return true
 	}
 	if v.op != .Set {
-		if meta.kind != "i64" do return false
+		if meta.kind != .I64 do return false
 		value, valid := lab_box_value(l, v.value, meta)
 		if !valid do return false
 		old, read := lab_box_get(l, v.target, b)
@@ -224,15 +226,15 @@ lab_box_assign :: proc(l: ^Lab_Lowering, v: Assign_Stmt, b: ^Binding) -> bool {
 			lab_end_expr(l)
 			return true
 		}
-		op: string
+		op: Lab_Opcode
 		#partial switch v.op {
-		case .Add: op = "add"
-		case .Sub: op = "sub"
-		case .Mul: op = "mul"
+		case .Add: op = .Add
+		case .Sub: op = .Sub
+		case .Mul: op = .Mul
 		case:
 			return false
 		}
-		value = lab_add(l, {op = op, kind = "i64", a = old, b = value, line = int(v.target.pos.line)})
+		value = lab_add(l, {op = op, kind = .I64, a = old, b = value, line = int(v.target.pos.line)})
 		lab_box_set(l, v.target.pos, local, value)
 		lab_end_expr(l)
 		return true

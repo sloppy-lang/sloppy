@@ -70,7 +70,7 @@ fn main() {}
 	found := false
 	for &f in module.functions {
 		if !strings.contains(f.name, "_f_inBuild") do continue
-		for op in f.code do if op.op == "const" && op.kind == "bool" && op.value == 1 do found = true
+		for op in f.code do if op.op == .Const && op.kind == .Bool && op.value == 1 do found = true
 	}
 	testing.expect(t, found)
 }

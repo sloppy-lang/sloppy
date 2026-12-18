@@ -837,7 +837,7 @@ follow_c_entries :: proc(s: ^C_Split, units: []C_Unit, entries: []^Cut, named: [
 				named[id] = -1
 			}
 			for call in f.calls do use(s, call.symbol, named, by_name, &work)
-			for op in f.code do if op.op == "symbol" do use(s, f.records[op.a], named, by_name, &work)
+			for op in f.code do if op.op == .Symbol do use(s, f.records[op.a], named, by_name, &work)
 			continue
 		}
 		unit := units[i]

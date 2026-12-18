@@ -53,8 +53,8 @@ lab_duration_expr :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: 
 	case Binary:
 		if v.op != .Coalesce do return 0, false
 		return lab_coalesce(l, v)
-	case If_Expr: return lab_if_value(l, e, v, "i64")
-	case Match_Expr: return lab_match_value(l, v, "i64")
+	case If_Expr: return lab_if_value(l, e, v, .I64)
+	case Match_Expr: return lab_match_value(l, v, .I64)
 	}
 	return 0, false
 }

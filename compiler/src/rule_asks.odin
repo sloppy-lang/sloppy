@@ -174,8 +174,10 @@ run_pending_rules :: proc(file: ^Source_File, strict: ^Lab_IR_Runner = nil) {
 		when CAN_START_PROGRAMS {
 			answers, ok = answer_rules_binary(file.path, strict.binary, requests)
 			if !ok {strict.problem = "couldn't start IR rule evaluator"; return}
+			// `!` is what can't be worked out, as a part the evaluator can't read, and `?` what it has no rule for. A check takes each answer
+			// on its own, as below. A build can't leave a value for when the program runs yet.
 			for answer in answers {
-				if answer.answered && (answer.text == "!" || answer.text == "?") {
+				if !strict.checking && answer.answered && (answer.text == "!" || answer.text == "?") {
 					strict.problem = "unsupported: build-time rule input"
 					return
 				}

@@ -16,19 +16,19 @@ Lab_Update :: struct {
 
 lab_native_update :: proc(g: ^Gen, call: ^Lab_Call) -> bool {
 	if !strings.has_prefix(call.instance, "fn_with_T") || g.lab_ref_runtime != .Shared ||
-	   call.deferred || call.no_release || call.result != "obj" {
+	   call.deferred || call.no_release || call.result != .Obj {
 		return false
 	}
 	n := len(call.params)
 	if n < 2 || n > 4 || len(call.args) != n || len(call.takes) != n || len(call.records) != n+1 ||
-	   call.params[0] != "obj" || call.takes[0] || call.records[1] != call.records[0] {
+	   call.params[0] != .Obj || call.takes[0] || call.records[1] != call.records[0] {
 		return false
 	}
 	shape, ok := g.lab_shapes[call.instance]
 	if !ok || shape.op != .With || shape.index <= 0 do return false
 	t := shape.type
 	if !lab_heap_record(t) || t.info.is_mutable || c_struct_of(t) != nil || len(t.info.fields) > 63 ||
-	   shape.index >> uint(len(t.info.fields)) != 0 || !lab_forward_type(t, "obj", call.records[0]) {
+	   shape.index >> uint(len(t.info.fields)) != 0 || !lab_forward_type(t, .Obj, call.records[0]) {
 		return false
 	}
 	ct := lab_box_ctype(t)
@@ -58,12 +58,12 @@ lab_native_update :: proc(g: ^Gen, call: ^Lab_Call) -> bool {
 			kind, key := call.params[arg], call.records[arg+1]
 			if call.takes[arg] != lab_reference(kind) do return false
 			if option {
-				if kind != "obj" || key != lab_layout_id(f.id) do return false
+				if kind != .Obj || key != lab_layout_id(f.id) do return false
 			} else if f.name == "double" {
-				if !lab_float_type(ft) || kind != "i64" || key != "" do return false
+				if !lab_float_type(ft) || kind != .I64 || key != "" do return false
 			} else if unit {
-				if kind != "i64" || key != "" || !lab_unit_param(ft) do return false
-			} else if kind == "obj" && lab_enum(ft) {
+				if kind != .I64 || key != "" || !lab_unit_param(ft) do return false
+			} else if kind == .Obj && lab_enum(ft) {
 				// Immortal enum pointers have no reference count.
 				if key != lab_record_key(ft) do return false
 			} else if !lab_forward_type(ft, kind, key) do return false

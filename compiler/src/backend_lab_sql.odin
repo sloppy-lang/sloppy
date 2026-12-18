@@ -155,7 +155,7 @@ lab_sql_run :: proc(l: ^Lab_Lowering, tail: []^Stmt) -> bool {
 	if !valid do return false
 	opt := lab_option_pair(l, tag)
 	lab_end_expr(l)
-	pass := lab_add(l, {op = "when", a = opt.present})
+	pass := lab_add(l, {op = .When, a = opt.present})
 	falls, handled := lab_sequence(l, rows.otherwise, nil, false)
 	if !handled || falls do return false
 	l.fn.code[pass].target = len(l.fn.code)
@@ -165,7 +165,7 @@ lab_sql_run :: proc(l: ^Lab_Lowering, tail: []^Stmt) -> bool {
 	}
 	result := lab_result_part(l, ret.value, .Ok, opt.value)
 	lab_finish(l, result)
-	lab_add(l, {op = "return", a = result})
+	lab_add(l, {op = .Return, a = result})
 	return true
 }
 
@@ -271,7 +271,7 @@ lab_defer_call :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: Lab_Op, success: 
 	call := &l.fn.calls[op.a]
 	call.instance = aprintf("fn_sql_undo_%s", call.symbol)
 	call.symbol = call.instance
-	call.params = slice.clone([]string{"obj", "bool", "obj"})
+	call.params = slice.clone([]Lab_Kind{.Obj, .Bool, .Obj})
 	call.takes = make([]bool, 3)
 	call.records = slice.clone([]string{"", call.records[1], "", lab_defer_key()})
 	call.args = slice.clone([]int{call.args[0], call.args[1], id})
@@ -280,7 +280,7 @@ lab_defer_call :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: Lab_Op, success: 
 
 lab_sql_flag :: proc(l: ^Lab_Lowering, e: ^Expr, b: ^Binding) -> (result: int, success: bool) {
 	value := lab_expr(l, e) or_return
-	id := lab_text_call(l, e, {instance = "fn_sql_flag", result = "obj", params = slice.clone([]string{"bool"}),
+	id := lab_text_call(l, e, {instance = "fn_sql_flag", result = .Obj, params = slice.clone([]Lab_Kind{.Bool}),
 	                           records = slice.clone([]string{lab_defer_key(), ""}), takes = make([]bool, 1), args = slice.clone([]int{value})})
 	lab_take(l, id)
 	append(&l.owned, id)
@@ -301,15 +301,15 @@ lab_sql_defer_rows_done :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (r
 	local, bound := arg.res.(Res_Local)
 	if !bound || local.binding.is_var || local.binding.boxed || !types_equal(t, lab_body_type(l, arg)) do return
 	id, found := l.locals[local.binding]
-	if !found || l.fn.code[id].kind != "obj" do return
+	if !found || l.fn.code[id].kind != .Obj do return
 	at := l.gen.written_at != nil ? l.gen.written_at^ : e.pos
 	key := aprintf("fn_extern_%s_%d", l.gen.fc.name, len(l.fn.calls))
 	l.externs[key] = {f = f, name = name, location = source_location(l.gen.file, at), sql = .RowsDone, pos = at, deferred = true}
 	call := Lab_Call{instance = key, symbol = key, deferred = true,
-	                 params = slice.clone([]string{"obj"}), takes = make([]bool, 1),
+	                 params = slice.clone([]Lab_Kind{.Obj}), takes = make([]bool, 1),
 	                 records = slice.clone([]string{"", lab_record_key(t)}), args = slice.clone([]int{id})}
 	append(&l.fn.calls, call)
-	return {op = "defer_call", a = len(l.fn.calls) - 1, line = int(e.pos.line)}, true
+	return {op = .Defer_Call, a = len(l.fn.calls) - 1, line = int(e.pos.line)}, true
 }
 
 lab_sqlite_cut :: proc(l: ^Lab_Lowering, e: ^Expr, nested, flag: int) -> (result: Lab_Op, success: bool) {
@@ -328,17 +328,17 @@ lab_sqlite_cut :: proc(l: ^Lab_Lowering, e: ^Expr, nested, flag: int) -> (result
 	name := aprintf("fn_sql_cut_%s_%d", l.gen.fc.name, len(l.fn.calls))
 	l.externs[name] = {f = res.f, name = res.f.name, location = source_location(l.gen.file, e.pos), sql = .NotifyCut}
 	append(&l.fn.calls, Lab_Call{instance = name, symbol = name, deferred = true,
-	                            params = slice.clone([]string{"obj", "i64", "bool", "obj"}), takes = make([]bool, 4),
+	                            params = slice.clone([]Lab_Kind{.Obj, .I64, .Bool, .Obj}), takes = make([]bool, 4),
 	                            args = slice.clone([]int{handle, mark, nested, flag}),
 	                            records = slice.clone([]string{"", lab_record_key(db), "", "", lab_defer_key()})})
-	return {op = "defer_call", a = len(l.fn.calls)-1, line = int(e.pos.line)}, true
+	return {op = .Defer_Call, a = len(l.fn.calls)-1, line = int(e.pos.line)}, true
 }
 
 lab_sqlite_set_flag :: proc(l: ^Lab_Lowering, v: Assign_Stmt) -> bool {
 	if v.op != .Set || !types_equal(lab_body_type(l, v.value), t_bool) do return false
 	value, ok := lab_expr(l, v.value)
 	if !ok do return false
-	lab_text_call(l, v.value, {instance = "fn_sql_flag_set", result = "i64", params = slice.clone([]string{"obj", "bool"}),
+	lab_text_call(l, v.value, {instance = "fn_sql_flag_set", result = .I64, params = slice.clone([]Lab_Kind{.Obj, .Bool}),
 	                           records = slice.clone([]string{"", lab_defer_key(), ""}), takes = make([]bool, 2),
 	                           args = slice.clone([]int{l.sql_flag, value})})
 	lab_end_expr(l)
@@ -487,8 +487,8 @@ lab_sql_open :: proc(l: ^Lab_Lowering, b: ^Binding, v: Let_Stmt, loop: ^Lab_Loop
 	id, ok := lab_extern_call(l, v.value, res, .Open)
 	if !ok do return false
 	key := lab_record_key(db)
-	present := lab_text_call(l, v.value, {instance = aprintf("fn_ref_present_%s", key), result = "bool",
-	                         params = slice.clone([]string{"obj"}), takes = make([]bool, 1),
+	present := lab_text_call(l, v.value, {instance = aprintf("fn_ref_present_%s", key), result = .Bool,
+	                         params = slice.clone([]Lab_Kind{.Obj}), takes = make([]bool, 1),
 	                         records = slice.clone([]string{"", key}), args = slice.clone([]int{id})})
 	if !lab_option_pass(l, present, v.otherwise, loop) do return false
 	lab_take(l, id)
@@ -528,7 +528,7 @@ lab_sql_returning :: proc(l: ^Lab_Lowering, pkg: ^Package, binding: ^Binding, ro
 	append(&l.owned, id)
 	lab_end_expr(l)
 	present := lab_ref_present(l, rows.value, id)
-	pass := lab_add(l, {op = "when", a = present})
+	pass := lab_add(l, {op = .When, a = present})
 	falls, handled := lab_sequence(l, rows.otherwise, nil, false)
 	if !handled || falls do return false
 	l.fn.code[pass].target = len(l.fn.code)

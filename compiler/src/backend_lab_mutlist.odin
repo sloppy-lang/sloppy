@@ -7,7 +7,7 @@ import "core:slice"
 lab_mutlist :: proc(t: ^Type) -> bool {
 	t := prune(t)
 	if t == nil || t.kind != .Named || !t.info.is_prelude || t.info.name != "MutList" || len(t.args) != 1 do return false
-	return lab_collection_item(t.args[0]) != ""
+	return lab_collection_item(t.args[0]) != .Void
 }
 
 // Use the concrete prelude instances selected by finish_call. In
@@ -60,7 +60,7 @@ lab_push_value :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call, inst: ^Instanc
 	if ct == nil do return {}, false
 	xs := lab_expr(l, res.receiver) or_return
 	id := lab_expr(l, arg) or_return
-	if l.fn.code[id].kind != "obj" do return {}, false
+	if l.fn.code[id].kind != .Obj do return {}, false
 	return lab_push_boxed(l, e, inst, xs, id)
 }
 
@@ -69,9 +69,9 @@ lab_push_boxed :: proc(l: ^Lab_Lowering, e: ^Expr, inst: ^Instance, xs, id: int)
 	ct := lab_item_type(t)
 	if ct == nil do return {}, false
 	name := inst.lent_name != "" ? inst.lent_name : inst.name
-	call := Lab_Call{instance = inst.name, symbol = name, result = "i64",
-	                 params = make([]string, 2), args = make([]int, 2), takes = make([]bool, 2), records = make([]string, 3)}
-	call.params[0], call.args[0], call.records[1] = "obj", xs, lab_record_key(inst.params[0])
+	call := Lab_Call{instance = inst.name, symbol = name, result = .I64,
+	                 params = make([]Lab_Kind, 2), args = make([]int, 2), takes = make([]bool, 2), records = make([]string, 3)}
+	call.params[0], call.args[0], call.records[1] = .Obj, xs, lab_record_key(inst.params[0])
 	call.params[1], call.args[1] = l.fn.code[id].kind, id
 	if lab_float_type(t) {
 		l.option_abis[name] = inst
@@ -86,7 +86,7 @@ lab_push_boxed :: proc(l: ^Lab_Lowering, e: ^Expr, inst: ^Instance, xs, id: int)
 		}
 	}
 	append(&l.fn.calls, call)
-	return {op = "call", kind = "i64", a = len(l.fn.calls)-1, line = int(e.pos.line)}, true
+	return {op = .Call, kind = .I64, a = len(l.fn.calls)-1, line = int(e.pos.line)}, true
 }
 
 // Preserve finish_call's exact lent entry and set sl_where after the last
@@ -109,10 +109,10 @@ lab_mutlist_assign :: proc(l: ^Lab_Lowering, v: Assign_Stmt, target: Index_Expr)
 	}
 	list := lab_body_type(l, target.base)
 	floating := lab_float_list(list)
-	if !floating && !lab_mutlist(list) || lab_kind(lab_body_type(l, target.index)) != "i64" do return false
-	item := floating ? "i64" : lab_collection_item(list.args[0])
+	if !floating && !lab_mutlist(list) || lab_kind(lab_body_type(l, target.index)) != .I64 do return false
+	item := floating ? .I64 : lab_collection_item(list.args[0])
 	if floating ? !types_equal(list.args[0], lab_body_type(l, v.value)) : !lab_list_matches(list, lab_body_type(l, v.value), item) do return false
-	if v.op != .Set && item != "i64" do return false
+	if v.op != .Set && item != .I64 do return false
 	key, known := lab_list_key(list)
 	if !known do return false
 	base, found := -1, true
@@ -128,7 +128,7 @@ lab_mutlist_assign :: proc(l: ^Lab_Lowering, v: Assign_Stmt, target: Index_Expr)
 		ok: bool
 		if floating do value, ok = lab_float_value(l, v.value)
 		else do value, ok = lab_expr(l, v.value)
-		if !ok || l.fn.code[value].kind != "i64" do return false
+		if !ok || l.fn.code[value].kind != .I64 do return false
 		if deferred do base, found = lab_expr(l, target.base)
 		if !found do return false
 		// It's read and then written, so the read can't let go of the list.
@@ -155,16 +155,16 @@ lab_mutlist_assign :: proc(l: ^Lab_Lowering, v: Assign_Stmt, target: Index_Expr)
 		if floating {
 			name, format := lab_float_arithmetic(op)
 			if name == "" do return false
-			value = lab_float_call(l, pos, name, format, "i64", {old, value})
+			value = lab_float_call(l, pos, name, format, .I64, {old, value})
 		} else do #partial switch v.op {
 		case .Add, .Sub, .Mul:
-			name := op == .Add ? "add" : op == .Sub ? "sub" : "mul"
-			value = lab_add(l, {op = name, kind = "i64", a = old, b = value, line = int(pos.line)})
+			name := op == .Add ? Lab_Opcode.Add : op == .Sub ? Lab_Opcode.Sub : Lab_Opcode.Mul
+			value = lab_add(l, {op = name, kind = .I64, a = old, b = value, line = int(pos.line)})
 		case:
 			value = lab_math_call(l, op, old, value, pos)
 		}
 		call := Lab_Call{
-			result = item, params = slice.clone([]string{"obj", "i64", "i64"}),
+			result = item, params = slice.clone([]Lab_Kind{.Obj, .I64, .I64}),
 			takes = make([]bool, 3), args = slice.clone([]int{base, index, value}),
 			records = slice.clone([]string{"", key, "", ""}),
 		}
@@ -178,12 +178,12 @@ lab_mutlist_assign :: proc(l: ^Lab_Lowering, v: Assign_Stmt, target: Index_Expr)
 		return true
 	}
 
-	n := item == "optional" ? 4 : 3
+	n := item == .Optional ? 4 : 3
 	call := Lab_Call{
-		result = item, params = make([]string, n), takes = make([]bool, n),
+		result = item, params = make([]Lab_Kind, n), takes = make([]bool, n),
 		args = make([]int, n), records = make([]string, n+1),
 	}
-	call.params[0], call.params[1] = "obj", "i64"
+	call.params[0], call.params[1] = .Obj, .I64
 	call.args[1], call.records[1] = index, key
 	if deferred {
 		base, found = -1, true

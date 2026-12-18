@@ -236,7 +236,7 @@ fn main() { print("${has(Set.empty<Mode>(), .Fast)}") }
 			borrowed := Fn_Info{borrow_state = .Done, borrows = []bool{true}}
 			inst := Instance{f = &borrowed, ret = mode, params = []^Type{mode}}
 			key := call.records[2]
-			sig := Lab_Verify_Signature{"obj", []string{"obj"}, []bool{false}, []string{key, key}}
+			sig := Lab_Verify_Signature{.Obj, []Lab_Kind{.Obj}, []bool{false}, []string{key, key}}
 			testing.expect(t, lab_forward_signature(&inst, sig, .Call))
 			testing.expect(t, lab_forward_signature(&inst, sig, .Entry))
 			sig.takes[0] = true
@@ -265,7 +265,7 @@ lab_narrow_forwarders_guard_signature_and_records :: proc(t: ^testing.T) {
 
 	fn := Fn_Info{borrow_state = .Done}
 	inst := Instance{f = &fn, ret = t_void}
-	call := Lab_Call{result = "i64"}
+	call := Lab_Call{result = .I64}
 	kind, ok := lab_forward_narrow(&inst, &call)
 	testing.expect(t, ok && kind == .Zero_U8)
 	inst.ret = t_char
@@ -277,7 +277,7 @@ lab_narrow_forwarders_guard_signature_and_records :: proc(t: ^testing.T) {
 
 	// A uint32_t Char parameter narrows from the IR word at the same ABI slot.
 	inst = Instance{f = &fn, ret = t_void, params = []^Type{t_char}}
-	call = Lab_Call{result = "i64", params = []string{"i64"}, takes = []bool{false}}
+	call = Lab_Call{result = .I64, params = []Lab_Kind{.I64}, takes = []bool{false}}
 	kind, ok = lab_forward_narrow(&inst, &call)
 	testing.expect(t, ok && kind == .Zero_U8)
 
@@ -292,17 +292,17 @@ lab_narrow_forwarders_guard_signature_and_records :: proc(t: ^testing.T) {
 	testing.expect(t, lab_forward_signature(&inst, sig, .Call))
 	testing.expect(t, !lab_forward_signature(&inst, sig, .Entry))
 	inst = Instance{f = &fn, ret = t_char}
-	testing.expect(t, lab_forward_signature(&inst, {result = "i64"}, .Entry))
-	testing.expect(t, !lab_forward_signature(&inst, {result = "i64"}, .Call))
+	testing.expect(t, lab_forward_signature(&inst, {result = .I64}, .Entry))
+	testing.expect(t, !lab_forward_signature(&inst, {result = .I64}, .Call))
 
 	for name in ([]string{"i8", "u8", "i16", "u16", "i32", "u32", "u64", "f32"}) {
 		n := c.prims[name]
 		p := n.prim
-		testing.expect_value(t, lab_forward_slot(n, "i64", "", true), p == .I32 || p == .U32 || p == .U64)
-		testing.expect_value(t, lab_forward_slot(n, "i64", "", false), p == .U64)
-		testing.expect(t, !lab_forward_slot(n, "i64", "T1", true))
+		testing.expect_value(t, lab_forward_slot(n, .I64, "", true), p == .I32 || p == .U32 || p == .U64)
+		testing.expect_value(t, lab_forward_slot(n, .I64, "", false), p == .U64)
+		testing.expect(t, !lab_forward_slot(n, .I64, "T1", true))
 		inst = Instance{f = &fn, ret = n}
-		kind, ok = lab_forward_narrow(&inst, &Lab_Call{result = "i64"})
+		kind, ok = lab_forward_narrow(&inst, &Lab_Call{result = .I64})
 		testing.expect_value(t, ok, p == .U8 || p == .U32)
 		if ok do testing.expect_value(t, kind, p == .U8 ? Lab_Forward_Kind.Zero_U8 : Lab_Forward_Kind.Zero_U32)
 	}
@@ -310,7 +310,7 @@ lab_narrow_forwarders_guard_signature_and_records :: proc(t: ^testing.T) {
 	// A borrowed string must arrive as a borrowed IR reference.
 	borrowed := Fn_Info{borrow_state = .Done, borrows = []bool{true}}
 	inst = Instance{f = &borrowed, ret = t_void, params = []^Type{t_string}}
-	call = Lab_Call{result = "i64", params = []string{"str"}, takes = []bool{true}}
+	call = Lab_Call{result = .I64, params = []Lab_Kind{.Str}, takes = []bool{true}}
 	_, ok = lab_forward_narrow(&inst, &call)
 	testing.expect(t, !ok)
 	call.takes[0] = false
@@ -327,11 +327,11 @@ lab_narrow_forwarders_guard_signature_and_records :: proc(t: ^testing.T) {
 
 	// A framed call can't receive more than the six register arguments.
 	params := make([]^Type, 7)
-	args := make([]string, 7)
+	args := make([]Lab_Kind, 7)
 	takes := make([]bool, 7)
-	for i in 0 ..< 7 do params[i], args[i] = t_int, "i64"
+	for i in 0 ..< 7 do params[i], args[i] = t_int, .I64
 	inst = Instance{f = &fn, ret = t_void, params = params}
-	call = Lab_Call{result = "i64", params = args, takes = takes}
+	call = Lab_Call{result = .I64, params = args, takes = takes}
 	_, ok = lab_forward_narrow(&inst, &call)
 	testing.expect(t, !ok)
 }

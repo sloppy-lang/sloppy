@@ -163,6 +163,19 @@ note_input :: proc(kind: Input_Kind, path: string) -> (first_time: bool) {
 // For `--since`: the state of what's read that isn't source, added up.
 since_inputs: u64
 
+// The kit a strict test program linked, for a watcher to run every test again for when it's prepared again. `--since` goes by what's in it
+// instead, `since_kit`, and so it isn't added to `since_inputs`, which goes by paths.
+note_kit_inputs :: proc(paths: []string) {
+	if watch_inputs_fd < 0 do return
+	for path in paths {
+		key := fmt.aprintf("%v\t%s", Input_Kind.File, path)
+		if key in noted_paths do continue
+		noted_paths[key] = true
+		fmt.sbprintf(&noted, "%v\t%x\t%s\n", Input_Kind.File, input_stamp(.File, path), path)
+	}
+	write_noted()
+}
+
 @(private = "file")
 write_noted :: proc() {
 	write_all(strings.to_string(noted))
