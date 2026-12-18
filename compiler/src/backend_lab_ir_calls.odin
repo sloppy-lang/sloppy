@@ -10,6 +10,9 @@ ir_only_release: bool
 Lab_IR_Runner :: struct {
 	runtime, plugin, binary, problem: string,
 	release: bool,
+	// For a check, which builds nothing: an answer that can't be given leaves that value for when the program runs, and that loop a loop,
+	// as the C rule runner's does, and the rest are taken. A build refuses them all.
+	checking: bool,
 }
 
 // No text generator participates in this walk. A call must name a body,
@@ -51,8 +54,39 @@ Lab_IR_Program :: struct {
 	const_objects: map[string]bool,
 	const_data: [dynamic]Lab_Datum,
 	lambdas: map[string]Lab_IR_Lambda,
+	lambdas_in: map[u64]int, // how many of each function's with the same words have been made, which names the next: see `lab_ir_lambda`
+	blocks: map[Lab_IR_Block]i32, // where each block met in naming a lambda ends: see `lab_ir_block_end`
 	traces: [dynamic]Lab_IR_Trace,
 	shares: [dynamic]Lab_Share_Row,
+	direct: map[string]Lab_Direct, // what the bodies do themselves rather than call: see Lab_Module
+	helpers: [3]int, // how many helpers resolution built, how many of those off the main thread, and how many of those again on it
+}
+
+// A helper resolution builds off the main thread changes nothing shared: see lab_ir_helpers. Where it would, or where it reads what
+// another helper may have made before it, it's marked to be built again, in order, on the main thread, where it does what it does.
+Lab_IR_Spec :: struct {
+	tainted: bool,
+	traces:  [dynamic]Lab_IR_Trace, // rows for what it made, which the main thread adds to the program's in order
+	shares:  [dynamic]Lab_Share_Row,
+	const_data: [dynamic]Lab_Datum,
+}
+
+// The helper being built off the main thread, if this is such a thread. Its context says so.
+lab_ir_spec :: #force_inline proc() -> ^Lab_IR_Spec {
+	return (^Lab_IR_Spec)(context.user_ptr)
+}
+
+// Whether this is the main thread, which may keep what it works out for later.
+lab_ir_keeps :: #force_inline proc() -> bool {
+	return context.user_ptr == nil
+}
+
+// Whether what follows may change what's shared: on a thread building a helper it may not, and the helper is built again in order.
+lab_ir_may_write :: #force_inline proc() -> bool {
+	s := lab_ir_spec()
+	if s == nil do return true
+	s.tainted = true
+	return false
 }
 
 lab_ir_publish :: proc(l: ^Lab_Lowering) -> bool {
@@ -130,8 +164,8 @@ lab_ir_expect :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result: int
 		if !lab_ir_require(l.gen, t) do return
 	} else if !lab_ir_result(l.gen, t, false) do return
 	value := t.args[0]
-	kind := value.kind == .Void ? "i64" : lab_result_value_kind(value)
-	if kind == "" || value.kind == .Never do return
+	kind := value.kind == .Void ? .I64 : lab_result_value_kind(value)
+	if kind == .Void || value.kind == .Never do return
 	box: int
 	if nested do box = lab_field_value(l, res.receiver) or_return
 	else do box = lab_result_expr(l, res.receiver) or_return
@@ -139,10 +173,10 @@ lab_ir_expect :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result: int
 	// The adapter borrows both operands, but expect owns them in source.
 	if l.assert_values != nil do lab_ir_assert_taken(l, res, {t, t_string})
 	name := aprintf("fn_expect_%s_%d", l.gen.fc.name, len(l.fn.calls))
-	call := Lab_Call{instance = name, result = kind, params = slice.clone([]string{"obj", "str"}),
+	call := Lab_Call{instance = name, result = kind, params = slice.clone([]Lab_Kind{.Obj, .Str}),
 	                 args = slice.clone([]int{box, why}), takes = make([]bool, 2),
 	                 records = slice.clone([]string{"", lab_record_key(t), ""})}
-	if kind == "obj" do call.records[0] = lab_record_key(value)
+	if kind == .Obj do call.records[0] = lab_record_key(value)
 	return lab_text_call(l, e, call), true
 }
 
@@ -154,7 +188,7 @@ lab_ir_list :: proc(g: ^Gen, t: ^Type) -> (string, bool) {
 }
 
 lab_ir_site :: proc(fn: Lab_Function, site: int) -> string {
-	for op in fn.code do if op.op == "call" && op.a == site do return aprintf("%s:%d", fn.file, op.line)
+	for op in fn.code do if op.op == .Call && op.a == site do return aprintf("%s:%d", fn.file, op.line)
 	return ""
 }
 
@@ -252,6 +286,56 @@ lab_ir_move_argument :: proc(l: ^Lab_Lowering, arg: ^Expr) {
 	if local, ok := arg.res.(Res_Local); ok && local.binding in l.move_bindings do l.gen.fc.lab_moves[arg] = true
 }
 
+// What's lent in place is read at the call, after what's beside it, so the checker's last read can be one that's worked out first here, as
+// `d` is in `d.slice(d.length - 3)`. Moved then, what's beside it would read an empty slot, so it stays where it is when something beside it
+// names it. Alone, it's moved, and the call ends what owned it, as `Weak.new(item)` does in stock.
+@(private = "file")
+lab_ir_move_lent :: proc(l: ^Lab_Lowering, e: ^Expr, res, lending: Res_Call, arg: ^Expr, index: int) {
+	if arg == nil do return
+	call, _ := e.v.(Call)
+	local, is_local := arg.res.(Res_Local)
+	offset := lending.f.has_self ? 1 : 0
+	if is_local && local.binding != nil && (index < offset || index - offset < len(lending.slots)) && lends_in_place(call, lending, index) {
+		if index >= offset && res.receiver != nil && res.receiver != arg && lab_may_read(res.receiver, local.binding) do return
+		for other in res.slots do if other != nil && other != arg && lab_may_read(other, local.binding) do return
+	}
+	lab_ir_move_argument(l, arg)
+}
+
+// Whether working out `e` can read `b`: true for anything not looked into.
+@(private = "file")
+lab_may_read :: proc(e: ^Expr, b: ^Binding) -> bool {
+	if e == nil do return false
+	#partial switch v in e.v {
+	case Int_Lit, Char_Lit, Float_Lit, Bool_Lit, Dot_Name:
+		return false
+	case Ident:
+		local, ok := e.res.(Res_Local)
+		return !ok || local.binding == b
+	case String_Lit:
+		for part in v.parts do if lab_may_read(part, b) do return true
+		return false
+	case List_Lit:
+		for item in v.items do if lab_may_read(item, b) do return true
+		return false
+	case Field_Expr:
+		return lab_may_read(v.base, b)
+	case Index_Expr:
+		return lab_may_read(v.base, b) || lab_may_read(v.index, b)
+	case Binary:
+		return lab_may_read(v.left, b) || lab_may_read(v.right, b)
+	case Unary:
+		return lab_may_read(v.value, b)
+	case Call:
+		if res, ok := e.res.(Res_Call); ok {
+			if lab_may_read(res.receiver, b) do return true
+			for slot in res.slots do if lab_may_read(slot, b) do return true
+			return false
+		}
+	}
+	return true
+}
+
 lab_ir_callee :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) {
 	// The checker marked lends on the original declaration. An overload
 	// selected below can borrow differently and can add default arguments.
@@ -269,8 +353,9 @@ lab_ir_callee :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) {
 		}
 	}
 	if len(l.move_bindings) > 0 {
-		lab_ir_move_argument(l, res.receiver)
-		for arg in res.slots do lab_ir_move_argument(l, arg)
+		lab_ir_move_lent(l, e, res, lending, res.receiver, 0)
+		offset := lending.f.has_self ? 1 : 0
+		for arg, i in res.slots do lab_ir_move_lent(l, e, res, lending, arg, i + offset)
 	}
 	builtin := f.pkg == c.prelude && f.decl.body == nil
 	private_cell, database_cast, log_cast := false, false, false
@@ -314,7 +399,8 @@ lab_ir_callee :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) {
 		case ".$holdStill", "Scope.spawn", "Scope.onEnd", "Scope.cancel", "Channel.$send", "Channel.$sendIfOpen",
 		     ".$cancelNew", ".$cancelCancel", ".$cancelState", ".$cancelDue", ".$cancelRun", ".$cancelWatch", ".$cancelUnwatch", ".$cancelHeld",
 		     "Channel.$trySend", "Channel.recv", "Channel.close", "Channel.$isClosed", "Channel.$recvWithin",
-		     ".catchPanic", ".yield", ".sleep", ".$clockNanos", "program.stopping", "program.stop", "program.$stopSignal", "program.$waitForStop":
+		     ".catchPanic", ".yield", ".sleep", ".$clockNanos", "program.stopping", "program.stop", "program.$stopSignal", "program.$waitForStop",
+		     ".$fixtureUse", ".$fixtureHostGive", ".$fixtureHostSkip":
 			if f.name == "spawn" && len(res.slots) > 1 && res.slots[1] != nil do l.gen.needs_shares = true
 			l.gen.needs_tasks = true
 			if !l.gen.tasks do return
@@ -682,7 +768,8 @@ lab_ir_import_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result
 	f := res.f
 	if res.receiver != nil || res.asks != 0 do return 0, false
 	n := len(res.slots)
-	symbol, kind, param := "", "i64", "i64"
+	symbol := ""
+	kind, param := Lab_Kind.I64, Lab_Kind.I64
 	if lab_ir_bundled(f) do return lab_extern_call(l, e, res)
 	// The SQL prelude declares this runtime function alongside its pool
 	// helpers. It lives in the core runtime, not the SQLite bundle.
@@ -699,13 +786,13 @@ lab_ir_import_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result
 		switch f.name {
 		case "sl_string_quoted":
 			if n != 1 || !f.decl.is_extern do return 0, false
-			symbol, kind, param = "sl_out_quoted", "str", "str"
+			symbol, kind, param = "sl_out_quoted", .Str, .Str
 		case "print":
 			if n != 1 do return 0, false
-			symbol, param = "lab_print", "str"
+			symbol, param = "lab_print", .Str
 		case "$intRadix":
 			if n != 2 do return 0, false
-			symbol, kind = "sl_int_radix", "str"
+			symbol, kind = "sl_int_radix", .Str
 		case "debug":
 			if n == 0 || res.slots[0] == nil do return 0, false
 			for arg in res.slots[1:] do if arg != nil do return 0, false
@@ -732,7 +819,7 @@ lab_ir_import_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result
 		}
 	}
 	name := aprintf("fn_ir_%s", symbol)
-	call := Lab_Call{instance = name, result = kind, params = make([]string, n), takes = make([]bool, n), args = make([]int, n)}
+	call := Lab_Call{instance = name, result = kind, params = make([]Lab_Kind, n), takes = make([]bool, n), args = make([]int, n)}
 	for arg, i in res.slots[:n] {
 		if arg == nil do return 0, false
 		call.params[i] = param

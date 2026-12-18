@@ -40,7 +40,7 @@ lab_projection_call :: proc(l: ^Lab_Lowering, e: ^Expr, parent: ^Fn_Info = nil) 
 lab_projection_type :: proc(t: ^Type) -> bool {
 	return t == t_int || t == t_bool || t == t_string ||
 	       lab_heap_record(t) && !t.info.is_prelude && len(t.args) == 0 && c_struct_of(t) == nil &&
-	       lab_kind(t) == "obj" && !lab_handle_owner(t)
+	       lab_kind(t) == .Obj && !lab_handle_owner(t)
 }
 
 lab_projection_param :: proc(f: ^Fn_Info, b: ^Binding) -> bool {
@@ -77,7 +77,7 @@ lab_projection_expr :: proc(f: ^Fn_Info, e: ^Expr, budget: ^int, extra: ^Binding
 	case Binary:
 		#partial switch v.op {
 		case .Add, .Sub, .Mul, .Div, .Rem, .Lt, .Le, .Gt, .Ge, .Eq, .Ne:
-			return lab_kind(v.left.type) == "i64" && lab_kind(v.right.type) == "i64" &&
+			return lab_kind(v.left.type) == .I64 && lab_kind(v.right.type) == .I64 &&
 			       lab_projection_expr(f, v.left, budget, extra) && lab_projection_expr(f, v.right, budget, extra)
 		}
 	case If_Expr:
@@ -129,14 +129,14 @@ lab_project_float :: proc(l: ^Lab_Lowering, v: Binary) -> (id: int, success, app
 	defer lab_projection_end(l, f)
 	test, valid := lab_expr(l, cond)
 	if !valid do return
-	slot := lab_join_slot(l, "i64")
-	miss := lab_add(l, {op = reversed ? "when" : "unless", a = test})
-	if !lab_join_arm(l, slot, a.slots[0], "i64", t_float) do return
-	skip := lab_add(l, {op = "jump"})
+	slot := lab_join_slot(l, .I64)
+	miss := lab_add(l, {op = reversed ? .When : .Unless, a = test})
+	if !lab_join_arm(l, slot, a.slots[0], .I64, t_float) do return
+	skip := lab_add(l, {op = .Jump})
 	l.fn.code[miss].target = len(l.fn.code)
-	if !lab_join_arm(l, slot, v.right, "i64", t_float) do return
+	if !lab_join_arm(l, slot, v.right, .I64, t_float) do return
 	l.fn.code[skip].target = len(l.fn.code)
-	return lab_join_value(l, slot, "i64"), true, true
+	return lab_join_value(l, slot, .I64), true, true
 }
 
 // A single try relay may change the primitive success value but must
@@ -223,7 +223,7 @@ lab_project_result :: proc(l: ^Lab_Lowering, s: ^Stmt, v: Let_Stmt) -> (success,
 	for edge in edges[:len(m.arms)] {
 		test, valid := lab_expr(l, edge.cond)
 		if !valid do return
-		pass := lab_add(l, {op = "unless", a = test})
+		pass := lab_add(l, {op = .Unless, a = test})
 		base := len(l.owned)
 		id, read := lab_expr(l, edge.payload)
 		if !read do return

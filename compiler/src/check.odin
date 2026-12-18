@@ -261,6 +261,7 @@ Checker :: struct {
 	key_uses:     [dynamic]^Expr, // where maps and sets are made, whose keys have to hash, the same way
 	interface_values: [dynamic]Box_Use, // one interface's value made another's, said once everything's checked: see `note_interface_value`
 	in_fn:        ^Fn_Info, // the function whose body is being checked, if it's one
+	made_into:    ^[dynamic]Box_Use, // where what the body being checked makes an interface's value goes: see `note_made_value`
 	generic_uses: map[^Fn_Info][dynamic]^Expr, // by generic function, its calls of generic functions and uses of them as values: see `note_generic_use`
 	implicit_uses: map[^Fn_Info][dynamic]^Expr, // and what it shows or orders of a generic type: see `note_implicit_use`
 	// While a library's code is checked because the program called it: that call, which an error in it points at too. See `fn_return`.
@@ -307,6 +308,7 @@ Checker :: struct {
 	name_clashes: [dynamic]Name_Clash, // names declared in two files of a package, for `sloppy rename` to offer the second a name of its own
 	words_written: map[string]map[string]bool, // by the text of a file of a package, the words it writes: see `name_clash`
 	comptime:     Comptime_State, // templates, and what's been made of them: see comptime.odin
+	walked:       [dynamic]^Instance, // each instance `walk_concrete` made, in the order it made them
 	test_unsure:  bool, // something that isn't only for tests may use a `test` declaration, so `check_test_only` has to look: see `note_test_use`
 	declaring_test: bool, // the types being resolved are a `test` declaration's own
 	// What `sloppy fix` needs to make a function that fails with a rule's `Refusal` declare it: see `offer_refusal_fixes`.
@@ -2724,9 +2726,11 @@ check_const :: proc(d: ^Const_Decl) {
 	c.body, c.scope = &body, &scope
 	c.in_constant = true
 	errors_before := len(c.file.diagnostics)
-	saved_paths, saved_again := c.open_paths, c.can_pass_again
+	saved_paths, saved_again, saved_made := c.open_paths, c.can_pass_again, c.made_into
 	c.open_paths, c.can_pass_again = make([dynamic]^Expr), false
-	defer c.can_pass_again = saved_again
+	defer c.can_pass_again, c.made_into = saved_again, saved_made
+	// What it makes an interface's value is made at start, if it's worked out then.
+	c.made_into = &d.made
 	t := check_expr(d.value, declared)
 	c.in_constant = false
 	if declared != nil do coerce(t, declared, d.value)
@@ -2775,8 +2779,9 @@ check_started_let :: proc(b: ^Binding) {
 	d := b.at_start
 	saved_body, saved_scope, saved_depth, saved_constant := c.body, c.scope, c.lambda_depth, c.in_constant
 	saved_lets, saved_params, saved_frames, saved_component := c.lets, c.type_params, lambda_frames, c.in_component
-	saved_paths := c.open_paths
-	defer c.open_paths = saved_paths
+	saved_paths, saved_made := c.open_paths, c.made_into
+	defer c.open_paths, c.made_into = saved_paths, saved_made
+	c.made_into = &d.made
 	body := Body {
 		name        = d.name,
 		ret         = t_void,
@@ -5232,12 +5237,16 @@ wants_duration :: proc(t: ^Type) -> bool {
 // Reports a mismatch if `got` can't go where `want` is expected, with the most helpful explanation available. Not for what an error
 // has been said about already: a type with an error in it, or an expression with one inside, would only say that again.
 coerce :: proc(got, want: ^Type, at: ^Expr, what: string = "", may_lift := true, label_format := "") -> bool {
-	if may_lift && lift(at, got, want) do return true
+	if may_lift && lift(at, got, want) {
+		note_made_value(at, got, want)
+		return true
+	}
 	// A function by name that gives something, where one that gives nothing is wanted: a closure that drops what it gives, as C can't
 	// call one as the other.
 	if drops_its_result(at, got, want) && wrap_named_fn(at, got, want) do return true
 	if assignable(got, want) {
 		note_interface_value(at, got, want)
+		note_made_value(at, got, want)
 		return true
 	}
 	if wrap_named_fn(at, got, want) do return true
@@ -5674,7 +5683,7 @@ check_fn_body :: proc(f: ^Fn_Info) {
 	f.state = .Checking
 	saved_body, saved_scope, saved_depth := c.body, c.scope, c.lambda_depth
 	saved_lets, saved_params, saved_frames := c.lets, c.type_params, lambda_frames
-	saved_component, saved_fn := c.in_component, c.in_fn
+	saved_component, saved_fn, saved_made := c.in_component, c.in_fn, c.made_into
 	saved_binding, saved_paths, saved_again := c.next_binding, c.open_paths, c.can_pass_again
 	saved_generated, saved_generated_at := c.generated, c.generated_at
 	c.generated, c.generated_at = nil, nil
@@ -5684,11 +5693,14 @@ check_fn_body :: proc(f: ^Fn_Info) {
 		c.body, c.scope, c.lambda_depth = saved_body, saved_scope, saved_depth
 		c.lets, c.type_params, lambda_frames = saved_lets, saved_params, saved_frames
 		c.open_paths, c.can_pass_again = saved_paths, saved_again
-		c.in_component, c.in_fn = saved_component, saved_fn
+		c.in_component, c.in_fn, c.made_into = saved_component, saved_fn, saved_made
 		// Most programs never reach one of these, so it mustn't rename everything after it in their C. As with the prelude, names only have to differ within a function.
 		if f.decl.is_generated && (f.name == "$rule" || f.name == "$literals" || f.decl.rule_of != nil || strings.has_prefix(f.name, "$ruleRun_")) do c.next_binding = saved_binding
 	}
 	c.in_component, c.in_fn = f.decl.is_component, f
+	// A template's instance is a copy of it, made before it's checked, and makes values of its own.
+	f.made = {}
+	c.made_into = &f.made
 	// A nested check isn't inside the lambdas its caller is checking.
 	lambda_frames = nil
 	c.type_params = f.tparams
@@ -5814,6 +5826,7 @@ Body_Mark :: struct {
 	literals: int,
 	diagnostics, int_literals, rule_uses, channel_uses, bound_uses, key_uses, locals, rewrites, pattern_rewrites, widened_uses, next_binding, open_paths: int,
 	boxes, interface_values: int, // the first of the function being checked: see `note_interface_value`
+	made: int, // and of what it makes an interface's value: see `note_made_value`
 }
 
 Said :: struct {
@@ -5838,6 +5851,7 @@ mark_body :: proc() -> Body_Mark {
 		len(c.open_paths),
 		c.in_fn != nil ? len(c.in_fn.boxes) : 0,
 		len(c.interface_values),
+		c.made_into != nil ? len(c.made_into) : 0,
 	}
 }
 
@@ -5871,6 +5885,7 @@ forget_body :: proc(m: Body_Mark, from, to: int, said: ^map[Said]bool, undo := t
 	keep(&c.open_paths, m.open_paths, from, to, proc(e: ^Expr) -> int {return e.pos.offset})
 	if c.in_fn != nil do keep(&c.in_fn.boxes, min(m.boxes, len(c.in_fn.boxes)), from, to, proc(u: Box_Use) -> int {return u.at.pos.offset})
 	keep(&c.interface_values, m.interface_values, from, to, proc(u: Box_Use) -> int {return u.at.pos.offset})
+	if c.made_into != nil do keep(c.made_into, min(m.made, len(c.made_into)), from, to, proc(u: Box_Use) -> int {return u.at.pos.offset})
 	// An `inline for`'s body as written keeps its rewrites: it isn't checked again, and is only there for the editor to read. See comptime.odin.
 	if !undo do return
 	// Rewrites are undone last first, as one can be inside another.
@@ -6134,6 +6149,9 @@ check_test :: proc(d: ^Test_Decl) {
 	saved_test := checking_test
 	checking_test = d
 	defer checking_test = saved_test
+	saved_made := c.made_into
+	c.made_into = &d.made
+	defer c.made_into = saved_made
 	mark := mark_body()
 	said: map[Said]bool
 	for pass := 0; ; pass += 1 {

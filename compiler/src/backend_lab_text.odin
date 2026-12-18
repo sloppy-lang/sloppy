@@ -16,7 +16,7 @@ lab_heap_wrapper :: proc(t: ^Type) -> bool {
 	t := prune(t)
 	if t == nil || !is_one_value(t) do return false
 	base := lab_wrapper_base(t)
-	return base != nil && lab_kind(base) == "obj"
+	return base != nil && lab_kind(base) == .Obj
 }
 
 // Only Marshal conformance leaves the representation a plain string.
@@ -51,8 +51,18 @@ lab_string_wrapper :: proc(t: ^Type) -> bool {
 	       info.literal_checker == nil && types_equal(base, t_string)
 }
 
+// The instruction for a string method that has one.
+lab_text_check :: proc(name: string) -> Lab_Opcode {
+	switch name {
+	case "contains":   return .Contains
+	case "startsWith": return .Starts_With
+	case "endsWith":   return .Ends_With
+	}
+	panic("not a string check")
+}
+
 lab_text_method :: proc(res: Res_Call) -> bool {
-	return res.f.library == "prelude" && res.f.has_self && res.receiver != nil && lab_kind(res.receiver.type) == "str"
+	return res.f.library == "prelude" && res.f.has_self && res.receiver != nil && lab_kind(res.receiver.type) == .Str
 }
 
 // Primitive self and string wrappers such as log.Logger have no record
@@ -94,7 +104,7 @@ lab_text_builtin :: proc(inst: ^Instance) -> bool {
 	self := inst.params[0]
 	if f.owner == list_info && f.name == "join" {
 		item := lab_list_item(self)
-		return item == "str" || item == "i64" || item == "bool" || item == "obj"
+		return item == .Str || item == .I64 || item == .Bool || item == .Obj
 	}
 	if self != t_string do return false
 	switch f.name {
@@ -115,12 +125,12 @@ lab_call_at :: proc(l: ^Lab_Lowering, pos: Pos, call: Lab_Call) -> int {
 	site := call
 	site.symbol = site.instance
 	append(&l.fn.calls, site)
-	kind := site.result == "optional" ? "i64" : site.result
-	return lab_invoke(l, {op = "call", kind = kind, a = len(l.fn.calls) - 1, line = int(pos.line)})
+	kind := site.result == .Optional ? .I64 : site.result
+	return lab_invoke(l, {op = .Call, kind = kind, a = len(l.fn.calls) - 1, line = int(pos.line)})
 }
 
 lab_text_ne :: proc(l: ^Lab_Lowering, e: ^Expr, a, b: int) -> int {
-	return lab_text_call(l, e, {instance = "fn_text_ne", result = "bool", params = slice.clone([]string{"str", "str"}),
+	return lab_text_call(l, e, {instance = "fn_text_ne", result = .Bool, params = slice.clone([]Lab_Kind{.Str, .Str}),
 	                            takes = make([]bool, 2), args = slice.clone([]int{a, b})})
 }
 
@@ -132,7 +142,7 @@ lab_text_arg :: proc(res: Res_Call, i: int) -> ^Expr {
 }
 
 lab_text_slice :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result: int, success: bool) {
-	if len(res.slots) < 1 || len(res.slots) > 2 || res.slots[0] == nil || lab_kind(res.slots[0].type) != "i64" do return 0, false
+	if len(res.slots) < 1 || len(res.slots) > 2 || res.slots[0] == nil || lab_kind(res.slots[0].type) != .I64 do return 0, false
 	end := lab_text_arg(res, 1)
 	if end == nil do return 0, false
 	lent_receiver := res.receiver in l.gen.fc.lab_lent
@@ -150,7 +160,7 @@ lab_text_slice :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result: in
 		text = lab_expr(l, res.receiver) or_return
 	}
 	name := aprintf("fn_text_slice_%s_%d", l.gen.fc.name, len(l.fn.calls))
-	return lab_text_call(l, e, {instance = name, result = "str", params = slice.clone([]string{"str", "i64", "bool", "i64"}),
+	return lab_text_call(l, e, {instance = name, result = .Str, params = slice.clone([]Lab_Kind{.Str, .I64, .Bool, .I64}),
 	                            takes = make([]bool, 4), args = slice.clone([]int{text, from, to.present, to.value})}), true
 }
 
@@ -161,13 +171,13 @@ lab_text_slice_call :: proc(res: Res_Call) -> bool {
 
 // A lifted optional chain has already extracted its present receiver.
 lab_text_slice_present :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call, text: int) -> (result: int, success: bool) {
-	if len(res.slots) < 1 || len(res.slots) > 2 || res.slots[0] == nil || lab_kind(res.slots[0].type) != "i64" do return 0, false
+	if len(res.slots) < 1 || len(res.slots) > 2 || res.slots[0] == nil || lab_kind(res.slots[0].type) != .I64 do return 0, false
 	end := lab_text_arg(res, 1)
 	if end == nil do return 0, false
 	from := lab_expr(l, res.slots[0]) or_return
 	to := lab_option(l, end) or_return
 	name := aprintf("fn_text_slice_%s_%d", l.gen.fc.name, len(l.fn.calls))
-	return lab_text_call(l, e, {instance = name, result = "str", params = slice.clone([]string{"str", "i64", "bool", "i64"}),
+	return lab_text_call(l, e, {instance = name, result = .Str, params = slice.clone([]Lab_Kind{.Str, .I64, .Bool, .I64}),
 	                            takes = make([]bool, 4), args = slice.clone([]int{text, from, to.present, to.value})}), true
 }
 
@@ -184,24 +194,24 @@ lab_lifted_text_check :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> bool
 	if len(res.slots) != 1 || res.slots[0] == nil || !lab_bool_option(lab_body_type(l, e)) do return false
 	base := lab_body_type(l, res.receiver)
 	if !lab_ref_option(base) || !types_equal(prune(base.args[0]), t_string) do return false
-	return lab_kind(lab_body_type(l, res.slots[0])) == "str"
+	return lab_kind(lab_body_type(l, res.slots[0])) == .Str
 }
 
 lab_lifted_text_check_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result: Lab_Option, success: bool) {
 	receiver := lab_ref_value(l, res.receiver) or_return
 	present := lab_ref_present(l, res.receiver, receiver)
-	slot := lab_join_slot(l, "i64")
-	miss := lab_add(l, {op = "unless", a = present})
+	slot := lab_join_slot(l, .I64)
+	miss := lab_add(l, {op = .Unless, a = present})
 	start := len(l.temps)
 	text := lab_ref_get(l, res.receiver, receiver)
 	part := lab_expr(l, res.slots[0]) or_return
-	if l.fn.code[text].kind != "str" || l.fn.code[part].kind != "str" do return {}, false
-	hit := lab_add(l, {op = res.f.name, kind = "bool", a = text, b = part})
-	lab_join_store(l, slot, hit, "bool")
+	if l.fn.code[text].kind != .Str || l.fn.code[part].kind != .Str do return {}, false
+	hit := lab_add(l, {op = lab_text_check(res.f.name), kind = .Bool, a = text, b = part})
+	lab_join_store(l, slot, hit, .Bool)
 	lab_release(l, l.temps[start:])
 	resize(&l.temps, start)
 	l.fn.code[miss].target = len(l.fn.code)
-	return {present, lab_join_value(l, slot, "i64")}, true
+	return {present, lab_join_value(l, slot, .I64)}, true
 }
 
 // Format at the point of evaluation: a later part can mutate the object
@@ -209,16 +219,16 @@ lab_lifted_text_check_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) ->
 lab_format_value :: proc(l: ^Lab_Lowering, part: ^Expr, t: ^Type) -> (result: int, success: bool) {
 	if !l.gen.fc.lab_parts[part] && !lab_interface(t) && !lab_held_wrapper(t) do return 0, false
 	kind := lab_kind(t)
-	call := Lab_Call{result = "str"}
-	if kind == "optional" {
+	call := Lab_Call{result = .Str}
+	if kind == .Optional {
 		opt := lab_option(l, part) or_return
-		call.params = slice.clone([]string{"bool", "i64"})
+		call.params = slice.clone([]Lab_Kind{.Bool, .I64})
 		call.args = slice.clone([]int{opt.present, opt.value})
 	} else {
-		if lab_ref_option(t) || lab_result_type(t) || lab_sql_errors(t) || lab_reply_set(t) || lab_float_array(t) || lab_boxed_number(t) || lab_interface(t) || lab_nested_option(t) || lab_held_wrapper(t) do kind = "obj"
-		if l.gen.ir_only != nil && (lab_held_option(t) || lab_interface_option(t)) do kind = "obj"
-		if lab_number_type(t) || lab_unit_param(t) do kind = "i64"
-		if kind != "obj" && kind != "str" && kind != "i64" do return 0, false
+		if lab_ref_option(t) || lab_result_type(t) || lab_sql_errors(t) || lab_reply_set(t) || lab_float_array(t) || lab_boxed_number(t) || lab_interface(t) || lab_nested_option(t) || lab_held_wrapper(t) do kind = .Obj
+		if l.gen.ir_only != nil && (lab_held_option(t) || lab_interface_option(t)) do kind = .Obj
+		if lab_number_type(t) || lab_unit_param(t) do kind = .I64
+		if kind != .Obj && kind != .Str && kind != .I64 do return 0, false
 		id: int
 		if lab_float_array(t) {
 			id, success = lab_extern_array(l, part)
@@ -226,8 +236,8 @@ lab_format_value :: proc(l: ^Lab_Lowering, part: ^Expr, t: ^Type) -> (result: in
 		} else if lab_number_type(t) {
 			id = lab_number_value(l, part, t) or_return
 		} else do id = lab_expr(l, part) or_return
-		if kind == "obj" do call.records = slice.clone([]string{"", lab_record_key(t)})
-		call.params = slice.clone([]string{kind})
+		if kind == .Obj do call.records = slice.clone([]string{"", lab_record_key(t)})
+		call.params = slice.clone([]Lab_Kind{kind})
 		call.args = slice.clone([]int{id})
 	}
 	call.takes = make([]bool, len(call.args))
@@ -239,7 +249,7 @@ lab_format_value :: proc(l: ^Lab_Lowering, part: ^Expr, t: ^Type) -> (result: in
 // Evaluate parts in source order. The builder borrows its arguments, so a
 // later failure uses ordinary IR cleanup, including for earlier projections.
 lab_interpolate :: proc(l: ^Lab_Lowering, e: ^Expr, v: String_Lit, debug := false) -> (result: int, success: bool) {
-	if l.early || lab_kind(e.type) != "str" || len(v.segments) != len(v.parts) + 1 do return 0, false
+	if l.early || lab_kind(e.type) != .Str || len(v.segments) != len(v.parts) + 1 do return 0, false
 	if call := l.gen.fc.lab_shown[e]; call != nil && call in l.gen.fc.lab_calls do return lab_expr(l, call)
 	n := len(v.parts)
 	for segment in v.segments do if segment != "" do n += 1
@@ -288,7 +298,7 @@ lab_interpolate :: proc(l: ^Lab_Lowering, e: ^Expr, v: String_Lit, debug := fals
 			} else if t.kind != .Prim && t.info != error_info do return 0, false
 		}
 		kind := lab_kind(t)
-		if kind == "str" && (!lab_string_wrapper(t) || t.info == error_info) || kind == "i64" || kind == "bool" {
+		if kind == .Str && (!lab_string_wrapper(t) || t.info == error_info) || kind == .I64 || kind == .Bool {
 			args[at] = lab_expr(l, part) or_return
 		} else if l.gen.fc.lab_parts[part] || lab_interface(t) || lab_held_wrapper(t) {
 			args[at] = lab_format_value(l, part, t) or_return
@@ -307,7 +317,7 @@ lab_interpolate :: proc(l: ^Lab_Lowering, e: ^Expr, v: String_Lit, debug := fals
 				id = lab_number_value(l, part, t) or_return
 				name = lab_u64_type(t) ? "fn_text_uint" : "fn_text_f32"
 			} else do return 0, false
-			args[at] = lab_text_call(l, part, {instance = name, result = "str", params = slice.clone([]string{"i64"}),
+			args[at] = lab_text_call(l, part, {instance = name, result = .Str, params = slice.clone([]Lab_Kind{.I64}),
 			                                    takes = make([]bool, 1), args = slice.clone([]int{id})})
 		}
 		at += 1
@@ -324,25 +334,25 @@ lab_format_parts :: proc(l: ^Lab_Lowering, e: ^Expr, args: []int) -> int {
 		for &part, i in parts do part = lab_format_parts(l, e, args[i*6:min(n, i*6+6)])
 		return lab_format_parts(l, e, parts)
 	}
-	call := Lab_Call{result = "str", params = make([]string, n), takes = make([]bool, n), args = args}
+	call := Lab_Call{result = .Str, params = make([]Lab_Kind, n), takes = make([]bool, n), args = args}
 	for id, i in args do call.params[i] = l.fn.code[id].kind
-	call.instance = aprintf("fn_text_format_%s", strings.join(call.params, "_", context.temp_allocator))
+	call.instance = aprintf("fn_text_format_%s", strings.join(lab_kind_texts(call.params, context.temp_allocator), "_", context.temp_allocator))
 	return lab_text_call(l, e, call)
 }
 
 // Only for consumers that explicitly test the signed byte index for -1.
 // A missing index is not an ordinary Sloppy integer or a lab optional.
 lab_index_of :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool) {
-	if l.early || e == nil || lab_kind(e.type) != "optional" do return 0, false
+	if l.early || e == nil || lab_kind(e.type) != .Optional do return 0, false
 	res, ok := e.res.(Res_Call)
 	if !ok || !lab_text_method(res) || res.f.name != "indexOf" || len(res.slots) != 2 do return 0, false
 	start := lab_text_arg(res, 1)
 	if res.slots[0] == nil || start == nil do return 0, false
-	if lab_kind(res.slots[0].type) != "str" || lab_kind(start.type) != "i64" do return 0, false
+	if lab_kind(res.slots[0].type) != .Str || lab_kind(start.type) != .I64 do return 0, false
 	text := lab_expr(l, res.receiver) or_return
 	part := lab_expr(l, res.slots[0]) or_return
 	from := lab_expr(l, start) or_return
-	return lab_text_call(l, e, {instance = "fn_text_index_of", result = "i64", params = slice.clone([]string{"str", "str", "i64"}),
+	return lab_text_call(l, e, {instance = "fn_text_index_of", result = .I64, params = slice.clone([]Lab_Kind{.Str, .Str, .I64}),
 	                            takes = make([]bool, 3), args = slice.clone([]int{text, part, from})}), true
 }
 
@@ -350,7 +360,7 @@ lab_index_of :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool)
 // a C location through the object ABI.
 lab_set_location :: proc(out: ^strings.Builder, fn: Lab_Function, site: int) {
 	for op in fn.code {
-		if op.op == "call" && op.a == site {
+		if op.op == .Call && op.a == site {
 			sbprintf(out, "sl_where = %s; ", lab_location(fn.file, op.line))
 			return
 		}
@@ -376,7 +386,7 @@ lab_text_bridge :: proc(out: ^strings.Builder, call: Lab_Call) -> bool {
 		strings.write_string(out, "double x; memcpy(&x, &sl_a0, sizeof x); SlBuilder b; sl_b_init(&b); sl_b_float(&b, x); return sl_b_finish(&b); ")
 	case strings.has_prefix(call.instance, "fn_text_format_"):
 		strings.write_string(out, "SlBuilder b; sl_b_init(&b); ")
-		for kind, i in call.params do sbprintf(out, "sl_b_%s(&b, sl_a%d); ", kind == "str" ? "string" : kind == "bool" ? "bool" : "int", i)
+		for kind, i in call.params do sbprintf(out, "sl_b_%s(&b, sl_a%d); ", kind == .Str ? "string" : kind == .Bool ? "bool" : "int", i)
 		strings.write_string(out, "return sl_b_finish(&b); ")
 	case strings.has_prefix(call.instance, "fn_text_slice_"):
 		strings.write_string(out, "return sl_string_slice(sl_a0, sl_a1, sl_a2 ? sl_a3 : INT64_MAX); ")

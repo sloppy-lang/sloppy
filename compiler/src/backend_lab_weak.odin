@@ -26,13 +26,13 @@ lab_weak_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result: int
 		actual := lab_body_type(l, arg)
 		if !types_equal(t.args[0], actual) do return 0, false
 		kind := lab_kind(actual, l.private_owner)
-		if kind != "str" && kind != "obj" do return 0, false
+		if kind != .Str && kind != .Obj do return 0, false
 		id := lab_expr(l, arg) or_return
 		if l.fn.code[id].kind != kind do return 0, false
 		name := aprintf("fn_weak_new_%s_%d", l.gen.fc.name, len(l.fn.calls))
-		call := Lab_Call{instance = name, result = "obj", params = slice.clone([]string{kind}),
+		call := Lab_Call{instance = name, result = .Obj, params = slice.clone([]Lab_Kind{kind}),
 		                 takes = slice.clone([]bool{false}), args = slice.clone([]int{id}),
-		                 records = slice.clone([]string{lab_record_key(t), kind == "obj" ? lab_record_key(actual) : ""})}
+		                 records = slice.clone([]string{lab_record_key(t), kind == .Obj ? lab_record_key(actual) : ""})}
 		return lab_text_call(l, e, call), true
 	case "get":
 		if !res.f.has_self || res.receiver == nil || len(res.slots) != 0 || !lab_ref_option(t) || len(t.args) != 1 do return 0, false
@@ -46,15 +46,15 @@ lab_weak_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result: int
 		if !types_equal(t.args[0], weak.args[0]) do return 0, false
 		if !lifted {
 			id := lab_expr(l, res.receiver) or_return
-			if l.fn.code[id].kind != "obj" do return 0, false
+			if l.fn.code[id].kind != .Obj do return 0, false
 			return lab_weak_get(l, e, id, t, weak), true
 		}
 		// Optional chaining keeps the receiver alive on both edges.
 		recv := lab_ref_value(l, res.receiver) or_return
 		present := lab_ref_present(l, res.receiver, recv)
 		lab_take(l, recv)
-		slot := lab_join_slot(l, "obj")
-		miss := lab_add(l, {op = "unless", a = present})
+		slot := lab_join_slot(l, .Obj)
+		miss := lab_add(l, {op = .Unless, a = present})
 		// The receiver is no longer a temporary. Both successful arms
 		// release it below, but either getter can also unwind.
 		append(&l.owned, recv)
@@ -62,19 +62,19 @@ lab_weak_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result: int
 		arg := lab_ref_get(l, res.receiver, recv)
 		id := lab_weak_get(l, e, arg, t, weak)
 		lab_take(l, id)
-		lab_join_store(l, slot, id, "obj")
+		lab_join_store(l, slot, id, .Obj)
 		lab_release(l, l.temps[start:])
 		resize(&l.temps, start)
 		pop(&l.owned)
-		lab_add(l, {op = "release", a = recv})
-		done := lab_add(l, {op = "jump"})
+		lab_add(l, {op = .Release, a = recv})
+		done := lab_add(l, {op = .Jump})
 		l.fn.code[miss].target = len(l.fn.code)
-		lab_add(l, {op = "release", a = recv})
+		lab_add(l, {op = .Release, a = recv})
 		none := lab_ref_none(l, e, lab_record_key(t))
 		lab_take(l, none)
-		lab_join_store(l, slot, none, "obj")
+		lab_join_store(l, slot, none, .Obj)
 		l.fn.code[done].target = len(l.fn.code)
-		return lab_join_value(l, slot, "obj"), true
+		return lab_join_value(l, slot, .Obj), true
 	}
 	return 0, false
 }
@@ -104,21 +104,21 @@ lab_move_slot_type :: proc(t: ^Type) -> bool {
 	if lab_ref_option(t) do return !lab_interface_option(t)
 	if lab_interface(t) || lab_interface_option(t) || lab_aggregate_arg(t) || lab_result_type(t) do return false
 	kind := lab_kind(t)
-	return kind == "str" || kind == "obj"
+	return kind == .Str || kind == .Obj
 }
 
 // A last-use read moves the owned reference out of its local slot and leaves
 // an empty owner behind, matching the C walk's zeroed local.
-lab_move_slot_local :: proc(l: ^Lab_Lowering, e: ^Expr, slot: int, kind: string) -> int {
+lab_move_slot_local :: proc(l: ^Lab_Lowering, e: ^Expr, slot: int, kind: Lab_Kind) -> int {
 	empty: int
-	if kind == "str" {
-		empty = lab_text_call(l, e, {instance = "fn_str_none", result = "str"})
+	if kind == .Str {
+		empty = lab_text_call(l, e, {instance = "fn_str_none", result = .Str})
 	} else {
 		empty = lab_ref_none(l, e, lab_record_key(lab_body_type(l, e)))
 	}
 	lab_take(l, empty)
 	value := lab_join_value(l, slot, kind)
-	lab_add(l, {op = "store", a = slot, b = empty})
+	lab_add(l, {op = .Store, a = slot, b = empty})
 	return value
 }
 
@@ -138,7 +138,7 @@ lab_weak_bridge :: proc(out: ^strings.Builder, call: Lab_Call) -> bool {
 
 lab_weak_get :: proc(l: ^Lab_Lowering, e: ^Expr, id: int, t, weak: ^Type) -> int {
 	name := aprintf("fn_weak_get_%s_%d", l.gen.fc.name, len(l.fn.calls))
-	call := Lab_Call{instance = name, result = "obj", params = slice.clone([]string{"obj"}),
+	call := Lab_Call{instance = name, result = .Obj, params = slice.clone([]Lab_Kind{.Obj}),
 	                 takes = slice.clone([]bool{false}), args = slice.clone([]int{id}),
 	                 records = slice.clone([]string{lab_record_key(t), lab_record_key(weak)})}
 	return lab_text_call(l, e, call)

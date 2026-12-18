@@ -32,8 +32,8 @@ lab_tag_offset :: proc(ct: ^C_Type) -> int {return ct.root ? 24 : 16}
 
 // Read that word directly; no pointer payload is touched.
 lab_native_tag :: proc(g: ^Gen, call: ^Lab_Call) -> bool {
-	if !strings.has_prefix(call.instance, "fn_tag_T") || !lab_forward_native_supported() || call.deferred || call.no_release || call.result != "i64" ||
-	   len(call.params) != 1 || len(call.args) != 1 || call.params[0] != "obj" ||
+	if !strings.has_prefix(call.instance, "fn_tag_T") || !lab_forward_native_supported() || call.deferred || call.no_release || call.result != .I64 ||
+	   len(call.params) != 1 || len(call.args) != 1 || call.params[0] != .Obj ||
 	   len(call.takes) != 1 || call.takes[0] || len(call.records) != 2 {
 		return false
 	}
@@ -54,7 +54,7 @@ lab_native_tag :: proc(g: ^Gen, call: ^Lab_Call) -> bool {
 // payload. Both borrow the owner and return a separately owned reference.
 lab_native_reference_read :: proc(g: ^Gen, call: ^Lab_Call) -> bool {
 	if !lab_forward_native_supported() || call.deferred || call.no_release || !lab_reference(call.result) ||
-	   len(call.params) != 1 || len(call.args) != 1 || call.params[0] != "obj" ||
+	   len(call.params) != 1 || len(call.args) != 1 || call.params[0] != .Obj ||
 	   len(call.takes) != 1 || call.takes[0] || len(call.records) != 2 {
 		return false
 	}
@@ -72,7 +72,7 @@ lab_native_reference_read :: proc(g: ^Gen, call: ^Lab_Call) -> bool {
 		return true
 	}
 	if strings.has_prefix(call.instance, "fn_lift_field_T") {
-		if call.result != "obj" do return false
+		if call.result != .Obj do return false
 		shape, known := g.lab_shapes[call.instance]
 		if !known || shape.op != .LiftField || !lab_ref_option(shape.type) do return false
 		base := prune(shape.type.args[0])
@@ -82,7 +82,7 @@ lab_native_reference_read :: proc(g: ^Gen, call: ^Lab_Call) -> bool {
 			return false
 		}
 		owner := lab_record_key(base)
-		if !lab_forward_type(base, "obj", owner) do return false
+		if !lab_forward_type(base, .Obj, owner) do return false
 		field := base.info.fields[shape.index]
 		slot, ok := g.lab_slots[{owner, lab_member(field.name)}]
 		if !ok do return false
@@ -107,11 +107,11 @@ lab_native_reference_read :: proc(g: ^Gen, call: ^Lab_Call) -> bool {
 		}
 		return false
 	}
-	if !strings.has_prefix(call.instance, "fn_option_field_T") || call.result != "obj" do return false
+	if !strings.has_prefix(call.instance, "fn_option_field_T") || call.result != .Obj do return false
 	shape, known := g.lab_shapes[call.instance]
 	if !known || shape.op != .OptionField do return false
 	base, owner := shape.type, call.records[1]
-	if !lab_heap_record(base) || c_struct_of(base) != nil || !lab_forward_type(base, "obj", owner) ||
+	if !lab_heap_record(base) || c_struct_of(base) != nil || !lab_forward_type(base, .Obj, owner) ||
 	   shape.index < 0 || shape.index >= len(base.info.fields) {
 		return false
 	}
@@ -128,14 +128,14 @@ lab_native_reference_read :: proc(g: ^Gen, call: ^Lab_Call) -> bool {
 // plain word projection, never a boxed result or a nullable payload.
 lab_native_variant_read :: proc(g: ^Gen, call: ^Lab_Call) -> bool {
 	if !strings.has_prefix(call.instance, "fn_variant_field_") || call.deferred || call.no_release ||
-	   len(call.params) != 1 || len(call.args) != 1 || call.params[0] != "obj" ||
+	   len(call.params) != 1 || len(call.args) != 1 || call.params[0] != .Obj ||
 	   len(call.takes) != 1 || call.takes[0] || len(call.records) != 2 {
 		return false
 	}
 	shape, known := g.lab_shapes[call.instance]
 	if !known || shape.op != .VariantField do return false
 	base := shape.type
-	if base.kind != .Variant || !lab_union(base) || !lab_forward_type(base, "obj", call.records[1]) do return false
+	if base.kind != .Variant || !lab_union(base) || !lab_forward_type(base, .Obj, call.records[1]) do return false
 	ct := lab_box_ctype(base)
 	arms := g.lab_variant_slots[ct]
 	if base.variant < 0 || base.variant >= len(arms) do return false
@@ -160,10 +160,10 @@ lab_native_variant_read :: proc(g: ^Gen, call: ^Lab_Call) -> bool {
 	}
 	at = (at+7) &~ 7
 	if at > 0x7fff_ffff do return false
-	switch call.result {
-	case "i64":
+	#partial switch call.result {
+	case .I64:
 		append(&g.lab_loads, Lab_Field_Load{call.symbol, at, false, false})
-	case "obj", "str":
+	case .Obj, .Str:
 		if !field.ct.heap || !field.ct.rc || !(lab_heap_record(field.type) || lab_union(field.type) || field.ct.name == "SlString *") do return false
 		append(&g.lab_variant_refs, Lab_Variant_Ref{symbol = call.symbol, offset = at})
 	case: return false
@@ -175,14 +175,14 @@ lab_native_variant_read :: proc(g: ^Gen, call: ^Lab_Call) -> bool {
 // Do not advertise this slot as i64 to normal getters, exchanges or makers.
 lab_native_double_read :: proc(g: ^Gen, call: ^Lab_Call) -> bool {
 	if !strings.has_prefix(call.instance, "fn_option_field_") || call.deferred || call.no_release ||
-	   call.result != "i64" || len(call.params) != 1 || len(call.args) != 1 || call.params[0] != "obj" ||
+	   call.result != .I64 || len(call.params) != 1 || len(call.args) != 1 || call.params[0] != .Obj ||
 	   len(call.takes) != 1 || call.takes[0] || len(call.records) != 2 || call.records[0] != "" {
 		return false
 	}
 	shape, known := g.lab_shapes[call.instance]
 	if !known || shape.op != .OptionField do return false
 	base, owner := shape.type, call.records[1]
-	if !lab_heap_record(base) || c_struct_of(base) != nil || !lab_forward_type(base, "obj", owner) ||
+	if !lab_heap_record(base) || c_struct_of(base) != nil || !lab_forward_type(base, .Obj, owner) ||
 	   shape.index < 0 || shape.index >= len(base.info.fields) {
 		return false
 	}
@@ -201,25 +201,25 @@ lab_native_double_read :: proc(g: ^Gen, call: ^Lab_Call) -> bool {
 lab_native_exchange :: proc(g: ^Gen, call: ^Lab_Call) -> bool {
 	if !strings.has_prefix(call.instance, "fn_exchange_") || call.deferred || call.no_release ||
 	   len(call.params) != 2 || len(call.takes) != 2 || len(call.records) != 3 ||
-	   call.params[0] != "obj" || call.takes[0] || call.params[1] != call.result ||
+	   call.params[0] != .Obj || call.takes[0] || call.params[1] != call.result ||
 	   call.takes[1] != lab_reference(call.result) || call.records[0] != call.records[2] {
 		return false
 	}
 	shape, known := g.lab_shapes[call.instance]
 	if !known || shape.op != .Exchange do return false
 	owner := call.records[1]
-	if !lab_forward_type(shape.type, "obj", owner) do return false
+	if !lab_forward_type(shape.type, .Obj, owner) do return false
 	field := shape.type.info.fields[shape.index]
 	slot, ok := g.lab_slots[{owner, lab_member(field.name)}]
 	if !ok || !field.is_var do return false
 	t := subst(field.type, shape.type.info.params, shape.type.args)
 	if slot.result == "double" {
 		// A whole word either way: the setter exchanges a double's bits.
-		if call.result != "i64" || !lab_float_type(t) do return false
+		if call.result != .I64 || !lab_float_type(t) do return false
 		append(&g.lab_loads, Lab_Field_Load{call.symbol, slot.offset, false, true})
 		return true
 	}
-	if slot.result != call.result do return false
+	if slot.result != lab_kind_names[call.result] do return false
 	if lab_ref_option(t) || lab_wrapped_option(t) != nil || !lab_forward_type(t, call.result, call.records[0]) {
 		return false
 	}

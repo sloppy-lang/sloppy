@@ -28,7 +28,7 @@ lab_json_opaque :: proc(t: ^Type) -> bool {
 	if t.kind == .Prim do return t.prim == .Decimal
 	if t.kind == .Set do return len(lab_result_members(t)) > 1
 	if t.kind != .Named do return false
-	if is_one_value(t) do return !lab_nominal_int(t) && !lab_string_wrapper(t) && !lab_float_word(t) && !lab_char_type(t) && lab_kind(t) == ""
+	if is_one_value(t) do return !lab_nominal_int(t) && !lab_string_wrapper(t) && !lab_float_word(t) && !lab_char_type(t) && lab_kind(t) == .Void
 	return lab_field_option(t) || t.info.is_prelude && t.info.name == "Map" && !lab_table(t)
 }
 
@@ -66,7 +66,7 @@ lab_json_member :: proc(l: ^Lab_Lowering, field: Field_Expr, t, base: ^Type, pos
 	if _, local := field.base.res.(Res_Local); !local do return 0, false
 	if !reads_held(base, field.name) || !types_equal(t, subst(base.info.base, base.info.params, base.args)) do return 0, false
 	id := lab_field_value(l, field.base) or_return
-	if lab_kind(t) == "obj" || lab_json_opaque(t) {
+	if lab_kind(t) == .Obj || lab_json_opaque(t) {
 		// A wrapper around a pointer or a held box has the same layout.
 		return id, lab_record_key(t) == lab_record_key(base)
 	}
@@ -77,15 +77,15 @@ lab_json_member :: proc(l: ^Lab_Lowering, field: Field_Expr, t, base: ^Type, pos
 // reached only on the successful edge of lab_option_pass.
 lab_json_payload :: proc(l: ^Lab_Lowering, id: int, base, t: ^Type, pos: Pos) -> (result: int, success: bool) {
 	kind := lab_kind(t)
-	if lab_float_type(t) || lab_number_type(t) || lab_char_type(t) do kind = "i64"
-	if lab_ref_option(t) || lab_json_opaque(t) do kind = "obj"
-	if kind == "" do return 0, false
+	if lab_float_type(t) || lab_number_type(t) || lab_char_type(t) do kind = .I64
+	if lab_ref_option(t) || lab_json_opaque(t) do kind = .Obj
+	if kind == .Void do return 0, false
 	if lab_json_box(t) do append(&l.held_types, t)
 	key := lab_record_key(base)
 	call := Lab_Call{instance = aprintf("fn_json_held_%s_%d", l.gen.fc.name, len(l.fn.calls)), result = kind,
-	                 params = slice.clone([]string{"obj"}), takes = make([]bool, 1),
+	                 params = slice.clone([]Lab_Kind{.Obj}), takes = make([]bool, 1),
 	                 records = slice.clone([]string{"", key}), args = slice.clone([]int{id})}
-	if kind == "obj" do call.records[0] = lab_record_key(t)
+	if kind == .Obj do call.records[0] = lab_record_key(t)
 	return lab_shape_call(l, {.JsonHeld, base, 0, 0, "", nil}, call, int(pos.line)), true
 }
 
@@ -98,9 +98,9 @@ lab_json_value :: proc(l: ^Lab_Lowering, arg: ^Expr, t: ^Type) -> (result: int, 
 	if local, ok := arg.res.(Res_Local); ok {
 		if slot, found := l.list_slots[local.binding]; found && types_equal(lab_binding_type(l, local.binding), t) {
 			kind := lab_kind(t)
-			if number || lab_nominal_int(t) do kind = "i64"
-			if opaque do kind = "obj"
-			if kind == "" do return -1, true
+			if number || lab_nominal_int(t) do kind = .I64
+			if opaque do kind = .Obj
+			if kind == .Void do return -1, true
 			if lab_json_box(t) do append(&l.held_types, t)
 			return lab_list_index(l, slot.key, kind, t, slot.holder, slot.index, arg.pos), true
 		}
@@ -114,7 +114,7 @@ lab_json_value :: proc(l: ^Lab_Lowering, arg: ^Expr, t: ^Type) -> (result: int, 
 				if lab_json_box(t) do append(&l.held_types, t)
 				return lab_option_field(l, arg, field)
 			}
-			if opaque || number do return lab_field(l, arg, field, opaque ? "obj" : "i64")
+			if opaque || number do return lab_field(l, arg, field, opaque ? .Obj : .I64)
 		}
 	}
 	if lab_reply_set(t) do return lab_set_value(l, arg)
@@ -233,8 +233,8 @@ lab_field_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bo
 			if local.binding == l.cancel_out do return id, true
 			if local.binding != l.held_out do return id, false
 		}
-		if l.fn.code[id].kind == "obj_slot" do return lab_local_read(l, id, "obj"), true
-		return id, !local.binding.is_var && l.fn.code[id].kind == "obj"
+		if l.fn.code[id].kind == .Obj_Slot do return lab_local_read(l, id, .Obj), true
+		return id, !local.binding.is_var && l.fn.code[id].kind == .Obj
 	}
 	if t := lab_body_type(l, e); lab_held_option(t) {
 		if constant, ok := e.res.(Res_Const); ok {
@@ -253,15 +253,15 @@ lab_field_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bo
 		   types_equal(t, lab_body_type(l, v.left)) && types_equal(t, lab_body_type(l, v.right)) {
 			box := lab_field_value(l, v.left) or_return
 			present := lab_result_part(l, v.left, .Is_Ok, box)
-			slot := lab_join_slot(l, "obj")
-			miss := lab_add(l, {op = "unless", a = present})
-			lab_add(l, {op = "retain", a = box})
-			lab_join_store(l, slot, box, "obj")
-			skip := lab_add(l, {op = "jump"})
+			slot := lab_join_slot(l, .Obj)
+			miss := lab_add(l, {op = .Unless, a = present})
+			lab_add(l, {op = .Retain, a = box})
+			lab_join_store(l, slot, box, .Obj)
+			skip := lab_add(l, {op = .Jump})
 			l.fn.code[miss].target = len(l.fn.code)
-			if !lab_join_arm(l, slot, v.right, "obj") do return 0, false
+			if !lab_join_arm(l, slot, v.right, .Obj) do return 0, false
 			l.fn.code[skip].target = len(l.fn.code)
-			return lab_join_value(l, slot, "obj"), true
+			return lab_join_value(l, slot, .Obj), true
 		}
 		if v, ok := e.v.(Index_Expr); ok && !v.optional && lab_numeric_option(t) do return lab_list_read(l, e, v.base, v.index)
 		if field, ok := e.v.(Field_Expr); ok {
@@ -277,7 +277,7 @@ lab_field_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bo
 				return lab_indirect(l, e, v, call)
 			}
 		}
-	} else if branch, ok := e.v.(If_Expr); ok do return lab_if_value(l, e, branch, "obj")
+	} else if branch, ok := e.v.(If_Expr); ok do return lab_if_value(l, e, branch, .Obj)
 	// Decode failure is a real outer None. A JSON null instead reaches
 	// the Some constructor below with an absent inner option.
 	if none, ok := e.res.(Res_Unit); ok {
@@ -394,7 +394,7 @@ lab_decoded_local :: proc(l: ^Lab_Lowering, e: ^Expr, ft: ^Type) -> (int, bool) 
 lab_decoded_argument :: proc(l: ^Lab_Lowering, call: ^Lab_Call, at: int, e: ^Expr, t: ^Type) -> bool {
 	source, miss := lab_decoded_source(l, e, t)
 	if lab_char_type(t) {
-		call.params[at] = "i64"
+		call.params[at] = .I64
 		if source == nil {
 			id, ok := lab_char_value(l, e)
 			call.args[at] = id
@@ -410,7 +410,7 @@ lab_decoded_argument :: proc(l: ^Lab_Lowering, call: ^Lab_Call, at: int, e: ^Exp
 		box, bound = lab_field_value(l, source)
 		if !bound || !lab_option_pass(l, lab_result_part(l, source, .Is_Ok, box), miss, nil) do return false
 	}
-	if bound do call.params[at], call.args[at], call.records[at+1] = "obj", box, lab_record_key(option_of(t))
+	if bound do call.params[at], call.args[at], call.records[at+1] = .Obj, box, lab_record_key(option_of(t))
 	return true
 }
 
@@ -465,7 +465,7 @@ lab_path_literal :: proc(l: ^Lab_Lowering, e: ^Expr, t: ^Type, v: Record_Lit) ->
 	if !found || !types_equal(t, data.type) do return 0, false
 	if data.name == "" do return lab_make_record(l, e, t, v.fields, nil, false)
 	call := Lab_Call{instance = aprintf("fn_static_%s_%d", l.gen.fc.name, len(l.fn.calls)),
-	                 result = "obj", records = slice.clone([]string{lab_record_key(t)})}
+	                 result = .Obj, records = slice.clone([]string{lab_record_key(t)})}
 	l.globals[call.instance] = data.name
 	return lab_text_call(l, e, call), true
 }
@@ -488,8 +488,8 @@ lab_located_path :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (int, boo
 	if !found do return 0, false
 	lab_need_interface(l, iface)
 	key := lab_record_key(iface)
-	call := Lab_Call{instance = aprintf("fn_located_%s", key), result = "obj",
-	                 params = slice.clone([]string{"obj"}), takes = make([]bool, 1),
+	call := Lab_Call{instance = aprintf("fn_located_%s", key), result = .Obj,
+	                 params = slice.clone([]Lab_Kind{.Obj}), takes = make([]bool, 1),
 	                 args = slice.clone([]int{id}), records = slice.clone([]string{lab_record_key(t), key})}
 	return lab_shape_call(l, {.Path, iface, 0, 0, "", nil}, call, int(e.pos.line)), true
 }
@@ -528,7 +528,7 @@ lab_json_input :: proc(l: ^Lab_Lowering, arg: ^Expr, index: int) -> bool {
 	local, ok := arg.res.(Res_Local)
 	if !ok || local.binding == nil || local.binding != f.bindings[index] || local.binding.boxed || local.binding.is_var do return false
 	id, found := l.locals[local.binding]
-	return found && l.fn.code[id].op == "arg" && types_equal(lab_binding_type(l, local.binding), t_string)
+	return found && l.fn.code[id].op == .Arg && types_equal(lab_binding_type(l, local.binding), t_string)
 }
 
 // gen_extern_call has already reached these checked runtime declarations.
@@ -550,7 +550,7 @@ lab_json_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result: int
 		if n != 0 || !lab_json_out(f.ret) do return 0, false
 		line := int(e.pos.line)
 		call := Lab_Call{instance = aprintf("fn_json_new_%s_%d", l.gen.fc.name, len(l.fn.calls)),
-		                 result = "obj", records = slice.clone([]string{lab_record_key(f.ret)})}
+		                 result = .Obj, records = slice.clone([]string{lab_record_key(f.ret)})}
 		return lab_shape_call(l, {.JsonNew, f.ret, line, 0, "", nil}, call, line), true
 	}
 	if f.name == "sl_json_in_new" {
@@ -562,8 +562,8 @@ lab_json_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result: int
 		depth := lab_expr(l, res.slots[1]) or_return
 		line := int(e.pos.line)
 		call := Lab_Call{instance = aprintf("fn_json_in_new_%s_%d", l.gen.fc.name, len(l.fn.calls)),
-		                 result = "obj", records = slice.clone([]string{lab_record_key(f.ret), "", ""}),
-		                 params = slice.clone([]string{"str", "i64"}), args = slice.clone([]int{text, depth}), takes = make([]bool, 2)}
+		                 result = .Obj, records = slice.clone([]string{lab_record_key(f.ret), "", ""}),
+		                 params = slice.clone([]Lab_Kind{.Str, .I64}), args = slice.clone([]int{text, depth}), takes = make([]bool, 2)}
 		return lab_shape_call(l, {.JsonNew, f.ret, line, 0, "", nil}, call, line), true
 	}
 	if n < 1 || n > 4 do return 0, false
@@ -574,43 +574,43 @@ lab_json_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result: int
 		case "sl_json_in_finished", "sl_json_in_failed", "sl_json_in_object", "sl_json_in_array", "sl_json_in_key_is",
 		     "sl_json_in_key_spelled", "sl_json_in_tag_is", "sl_json_in_note", "sl_json_in_skip", "sl_json_in_null",
 		     "sl_json_in_bool", "sl_json_in_hidden":
-			if kind != "bool" do return 0, false
+			if kind != .Bool do return 0, false
 		case "sl_json_in_leave", "sl_json_in_resume_list", "sl_json_in_spell":
 			if f.ret.kind != .Void do return 0, false
 			if f.name == "sl_json_in_spell" && (n != 3 || !lab_json_input(l, res.slots[2], 2)) do return 0, false
-			kind = "i64"
+			kind = .I64
 		case "sl_json_in_text", "sl_json_in_number_or_text", "sl_json_in_tag_free":
 			// These return an owned SlString or NULL, exactly the reference
 			// option ABI. The verifier sees the option key, not the payload.
-			if !lab_ref_option(f.ret) || lab_kind(f.ret.args[0]) != "str" do return 0, false
-			kind = "obj"
+			if !lab_ref_option(f.ret) || lab_kind(f.ret.args[0]) != .Str do return 0, false
+			kind = .Obj
 		case "sl_json_in_last_key":
 			if n != 1 || !types_equal(f.ret, t_string) do return 0, false
 		case "sl_json_in_float":
 			if n != 1 || !lab_float_type(f.ret) do return 0, false
-			kind = "i64"
+			kind = .I64
 		case "sl_json_in_u64":
 			if n != 1 || !lab_u64_type(f.ret) do return 0, false
-			kind = "i64"
+			kind = .I64
 		case:
-			if !lab_json_int_op(f.name) || kind != "i64" do return 0, false
+			if !lab_json_int_op(f.name) || kind != .I64 do return 0, false
 		}
 	} else {
 		if !lab_json_out(f.params[0].type) do return 0, false
 		switch f.name {
 		case "sl_json_raw", "sl_json_text", "sl_json_int", "sl_json_spell", "sl_json_spells",
 		     "sl_json_numbers", "sl_json_sparse", "sl_json_none", "sl_json_decimal", "sl_json_key", "sl_json_take", "sl_json_base64":
-			if f.ret.kind == .Void do kind = "i64"
-			else if kind != "str" && kind != "bool" do return 0, false
+			if f.ret.kind == .Void do kind = .I64
+			else if kind != .Str && kind != .Bool do return 0, false
 		case "sl_json_tag":
 			if n != 4 || !lab_ref_option(f.ret) || !types_equal(f.ret.args[0], t_string) do return 0, false
-			kind = "obj"
+			kind = .Obj
 		case: return 0, false
 		}
 	}
-	call := Lab_Call{instance = aprintf("fn_%s", f.name), result = kind, params = make([]string, n),
+	call := Lab_Call{instance = aprintf("fn_%s", f.name), result = kind, params = make([]Lab_Kind, n),
 	                 args = make([]int, n), takes = make([]bool, n), records = make([]string, n + 1)}
-	if kind == "obj" do call.records[0] = lab_record_key(f.ret)
+	if kind == .Obj do call.records[0] = lab_record_key(f.ret)
 	call.records[1] = lab_record_key(f.params[0].type)
 	for arg, i in res.slots {
 		t := f.params[i].type
@@ -631,7 +631,7 @@ lab_json_bridge :: proc(out: ^strings.Builder, call: Lab_Call) -> bool {
 		         name == "sl_json_in_float" ? "double" : "uint64_t", name)
 		return true
 	}
-	unit := call.result == "i64" && !lab_json_int_op(name)
+	unit := call.result == .I64 && !lab_json_int_op(name)
 	if !unit do strings.write_string(out, "return ")
 	sbprintf(out, "%s(((SlHandle *)sl_a0)->handle", name)
 	for i in 1..<len(call.params) do sbprintf(out, ", sl_a%d", i)

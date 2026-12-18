@@ -11,7 +11,7 @@ lab_atom :: proc(t: ^Type) -> bool {
 		return false
 	}
 	item := prune(t.args[0])
-	if lab_direct_item(item) != "" do return true
+	if lab_direct_item(item) != .Void do return true
 	return lab_result_closed(item) && (lab_closure_type(item) || lab_ref_option(item) || lab_option_type(item) ||
 	       lab_result_option(item) || lab_set_option(item) || lab_float_type(item))
 }
@@ -70,7 +70,7 @@ lab_counter :: proc(t: ^Type) -> bool {
 		return false
 	}
 	item := prune(t.args[0])
-	return (lab_direct_item(item) != "" || lab_float_type(item) || lab_float_word(item)) && lab_result_closed(item)
+	return (lab_direct_item(item) != .Void || lab_float_type(item) || lab_float_word(item)) && lab_result_closed(item)
 }
 
 lab_counter_body :: proc(inst: ^Instance) -> ^Type {
@@ -139,8 +139,8 @@ lab_task_push :: proc(l: ^Lab_Lowering, e: ^Expr, inst: ^Instance) -> bool {
 	if !unit || none.info != option_info || none.index != 1 do return false
 	xs, found := lab_expr(l, res.receiver)
 	if !found do return false
-	call := Lab_Call{instance = aprintf("fn_task_empty_%s", inst.name), result = "i64",
-	                 params = slice.clone([]string{"obj"}), args = slice.clone([]int{xs}),
+	call := Lab_Call{instance = aprintf("fn_task_empty_%s", inst.name), result = .I64,
+	                 params = slice.clone([]Lab_Kind{.Obj}), args = slice.clone([]int{xs}),
 	                 takes = slice.clone([]bool{!param_borrowed(inst.f, 0)}),
 	                 records = slice.clone([]string{"", lab_record_key(inst.params[0])})}
 	entry := inst.lent_name != "" ? inst.lent_name : inst.name
@@ -177,15 +177,15 @@ lab_task_wait :: proc(l: ^Lab_Lowering, inst: ^Instance) -> bool {
 	message, valid := lab_expr(l, panic.slots[0])
 	if !valid do return false
 	name := aprintf("fn_task_result_%s", lab_record_key(list))
-	call := Lab_Call{instance = name, result = l.fn.result, params = slice.clone([]string{"obj", "i64", "str"}),
+	call := Lab_Call{instance = name, result = l.fn.result, params = slice.clone([]Lab_Kind{.Obj, .I64, .Str}),
 	                 takes = make([]bool, 3), args = slice.clone([]int{slot, l.caller, message}),
 	                 records = slice.clone([]string{"", lab_record_key(lab_body_type(l, view.slots[0])), "", ""})}
-	if call.result == "obj" do call.records[0] = lab_record_key(inst.ret)
+	if call.result == .Obj do call.records[0] = lab_record_key(inst.ret)
 	l.caller_calls[name] = true
 	id := lab_shape_call(l, {.TaskResult, list, 0, 0, "", nil}, call, int(loop.iterable.pos.line))
-	if call.result == "optional" do return lab_return_pair(l, lab_option_pair(l, id))
+	if call.result == .Optional do return lab_return_pair(l, lab_option_pair(l, id))
 	lab_finish(l, lab_reference(call.result) ? id : -1)
-	lab_add(l, {op = "return", a = id})
+	lab_add(l, {op = .Return, a = id})
 	return true
 }
 
@@ -325,20 +325,20 @@ lab_atom_store :: proc(l: ^Lab_Lowering, v: Assign_Stmt, target: Field_Expr, bas
 	key := lab_record_key(base)
 	pair := lab_option_type(t)
 	n := pair ? 3 : 2
-	call := Lab_Call{instance = aprintf("fn_atom_store_%s", key), result = "i64", params = make([]string, n),
+	call := Lab_Call{instance = aprintf("fn_atom_store_%s", key), result = .I64, params = make([]Lab_Kind, n),
 	                 takes = make([]bool, n), records = make([]string, n+1), args = make([]int, n)}
-	call.params[0], call.records[1], call.args[0] = "obj", key, owner
+	call.params[0], call.records[1], call.args[0] = .Obj, key, owner
 	if pair {
 		opt, valid := lab_option(l, v.value)
 		if !valid do return false
-		call.params[1], call.args[1] = "i64", opt.value
-		call.params[2], call.args[2] = "bool", opt.present
+		call.params[1], call.args[1] = .I64, opt.value
+		call.params[2], call.args[2] = .Bool, opt.present
 	} else if lab_float_type(t) {
-		call.params[1] = "i64"
+		call.params[1] = .I64
 		call.args[1], ok = lab_float_value(l, v.value)
 	} else {
 		if !lab_ref_option(t) && !lab_result_option(t) && !lab_set_option(t) do return false
-		call.params[1], call.records[2], call.takes[1] = "obj", lab_record_key(t), lab_ref_option(t)
+		call.params[1], call.records[2], call.takes[1] = .Obj, lab_record_key(t), lab_ref_option(t)
 		call.args[1], ok = lab_expr(l, v.value)
 	}
 	if !ok do return false
@@ -380,10 +380,10 @@ lab_atom_unlock :: proc(l: ^Lab_Lowering, e: ^Expr) -> bool {
 	key := lab_record_key(lab_body_type(l, res.slots[0]))
 	site, line := len(l.fn.calls), int(end.expr.pos.line)
 	append(&l.fn.calls, Lab_Call{instance = "fn_atom_unlock", symbol = "fn_atom_unlock", deferred = true,
-	                             params = slice.clone([]string{"bool", "obj"}), takes = make([]bool, 2),
+	                             params = slice.clone([]Lab_Kind{.Bool, .Obj}), takes = make([]bool, 2),
 	                             args = slice.clone([]int{shared, cell}), records = slice.clone([]string{"", "", key})})
-	lab_add(l, {op = "defer_push", a = site, line = line})
-	append(&l.defers, Lab_Op{op = "defer_call", a = site, line = line})
+	lab_add(l, {op = .Defer_Push, a = site, line = line})
+	append(&l.defers, Lab_Op{op = .Defer_Call, a = site, line = line})
 	return true
 }
 
@@ -402,7 +402,7 @@ lab_atom_held :: proc(l: ^Lab_Lowering, deferred: ^Expr, rest: []^Stmt) -> bool 
 		seen, binding := rest[0].v.(Let_Stmt)
 		if !binding || seen.is_var || seen.otherwise != nil || c.bindings[rest[0]] == nil do return false
 		id, valid := lab_expr(l, seen.value)
-		if !valid || l.fn.code[id].kind != "i64" do return false
+		if !valid || l.fn.code[id].kind != .I64 do return false
 		l.locals[c.bindings[rest[0]]] = id
 		lab_end_expr(l)
 	}
@@ -425,39 +425,39 @@ lab_atom_held :: proc(l: ^Lab_Lowering, deferred: ^Expr, rest: []^Stmt) -> bool 
 		if !empty || none.info != option_info || none.index != 1 do return false
 		n -= 1
 	}
-	call := Lab_Call{instance = name, symbol = name, result = "i64", params = make([]string, n), takes = make([]bool, n),
+	call := Lab_Call{instance = name, symbol = name, result = .I64, params = make([]Lab_Kind, n), takes = make([]bool, n),
 	                 args = make([]int, n), records = make([]string, n + 1)}
 	for b, i in lambda.captures[:n] {
 		value, found := l.locals[b]
 		if !found || b.is_var || b.boxed do return false
 		t := lab_binding_type(l, b)
 		kind := lab_kind(t, l.private_owner)
-		if kind == "" || l.fn.code[value].kind != kind do return false
+		if kind == .Void || l.fn.code[value].kind != kind do return false
 		call.params[i], call.args[i] = kind, value
-		if kind == "obj" do call.records[i+1] = lab_record_key(t)
+		if kind == .Obj do call.records[i+1] = lab_record_key(t)
 	}
 	if modify {
 		t := lab_binding_type(l, out)
 		env.atom_option = t
 		if lab_ref_option(t) {
-			call.result, call.records[0] = "obj", lab_record_key(t)
+			call.result, call.records[0] = .Obj, lab_record_key(t)
 		} else if lab_option_type(t) {
-			call.result = "optional"
+			call.result = .Optional
 		} else if lab_float_option(t) {
-			call.result, call.records[0] = "obj", lab_record_key(t)
+			call.result, call.records[0] = .Obj, lab_record_key(t)
 		} else do return false
 	}
 	l.closures[name] = env
 	append(&l.fn.calls, call)
-	result := lab_invoke(l, {op = "call", kind = call.result == "optional" ? "i64" : call.result,
+	result := lab_invoke(l, {op = .Call, kind = call.result == .Optional ? .I64 : call.result,
 	                         a = len(l.fn.calls)-1, line = int(stmt.expr.pos.line)})
 	if !modify do return lab_return(l, nil)
-	if call.result == "optional" {
+	if call.result == .Optional {
 		l.options[out] = lab_option_pair(l, result)
 	} else {
-		slot := lab_join_slot(l, "obj")
+		slot := lab_join_slot(l, .Obj)
 		lab_take(l, result)
-		lab_join_store(l, slot, result, "obj")
+		lab_join_store(l, slot, result, .Obj)
 		append(&l.owned, slot)
 		l.locals[out] = slot
 	}
@@ -469,7 +469,7 @@ lab_atom_held :: proc(l: ^Lab_Lowering, deferred: ^Expr, rest: []^Stmt) -> bool 
 lab_atom_hold_bridge :: proc(out: ^strings.Builder, env: Lab_Closure, call: Lab_Call) {
 	sbprintf(out, "%s e = {{.c.h = {{.rc = 1, .flags = SL_IMMORTAL}}, .c.fn = (void *)%s}}; ", env.env, env.entry)
 	for _, i in call.params do sbprintf(out, "e.sl_c%d = sl_a%d; ", i, i)
-	if call.result != "i64" {
+	if call.result != .I64 {
 		// Only this non-escaping closure can see the box. Use its actual
 		// layout and move the optional payload to the IR guard on return.
 		n := len(call.params)
@@ -477,15 +477,16 @@ lab_atom_hold_bridge :: proc(out: ^strings.Builder, env: Lab_Closure, call: Lab_
 	}
 	strings.write_string(out, "sl_hold_still(&e.c); ")
 	switch call.result {
-	case "i64": strings.write_string(out, "return 0; }\n")
-	case "optional": strings.write_string(out, "return (LabOptional){out.v.tag, out.v.tag ? 0 : out.v.as.v_f_Some.sl_p0}; }\n")
-	case "obj":
+	case .I64: strings.write_string(out, "return 0; }\n")
+	case .Optional: strings.write_string(out, "return (LabOptional){out.v.tag, out.v.tag ? 0 : out.v.as.v_f_Some.sl_p0}; }\n")
+	case .Obj:
 		if lab_float_option(env.atom_option) {
 			inner := lab_result_box(env.atom_option)
 			sbprintf(out, "%s *r = sl_alloc(sizeof(*r), %s); r->v = out.v; ", inner.held, inner.rc ? inner.held_drop : "NULL")
 			if inner.rc do sbprintf(out, "%s ", lab_box_retain(lab_box_ctype(env.atom_option), "r->v"))
 			strings.write_string(out, "return r; }\n")
 		} else do strings.write_string(out, "return out.v.tag ? NULL : out.v.as.v_f_Some.sl_p0; }\n")
+	case .Void, .Bool, .Str, .Slot, .Str_Slot, .Obj_Slot, .F64, .Stack, .Pair_F64:
 	}
 }
 
@@ -538,7 +539,7 @@ lab_cancel_run :: proc(l: ^Lab_Lowering, inst: ^Instance) -> bool {
 	l.closures[name] = env
 	keys := []string{"", lab_record_key(lab_body_type(l, state)), lab_record_key(inst.params[1]), lab_record_key(t)}
 	l.locals[why] = lab_text_call(l, run.value, {
-		instance = name, result = "i64", params = slice.clone([]string{"obj", "obj", "obj"}),
+		instance = name, result = .I64, params = slice.clone([]Lab_Kind{.Obj, .Obj, .Obj}),
 		takes = make([]bool, 3), args = slice.clone([]int{cancel, l.locals[work], box}), records = slice.clone(keys),
 	})
 	lab_end_expr(l)
@@ -577,13 +578,13 @@ lab_channel_send :: proc(inst: ^Instance) -> bool {
 lab_bounded :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result: int, success: bool) {
 	t := prune(lab_body_type(l, e))
 	if l.early || !l.gen.tasks || res.f.library != "prelude" || res.f.owner != t.info ||
-	   len(res.slots) != 1 || res.slots[0] == nil || lab_kind(res.slots[0].type) != "i64" {
+	   len(res.slots) != 1 || res.slots[0] == nil || lab_kind(res.slots[0].type) != .I64 {
 		return 0, false
 	}
 	capacity := lab_expr(l, res.slots[0]) or_return
 	name := aprintf("fn_channel_new_%s_%d", l.gen.fc.name, len(l.fn.calls))
-	call := Lab_Call{instance = name, result = "obj", args = slice.clone([]int{capacity}),
-	                 params = slice.clone([]string{"i64"}), takes = make([]bool, 1),
+	call := Lab_Call{instance = name, result = .Obj, args = slice.clone([]int{capacity}),
+	                 params = slice.clone([]Lab_Kind{.I64}), takes = make([]bool, 1),
 	                 records = slice.clone([]string{lab_record_key(t), ""})}
 	return lab_shape_call(l, {.Channel, t, 0, 0, "", nil}, call, int(e.pos.line)), true
 }
@@ -599,24 +600,24 @@ lab_scope :: proc(l: ^Lab_Lowering, b: ^Binding, v: Scope_Stmt, loop: ^Lab_Loop)
 	defer resize(&l.defers, pending)
 	key := lab_record_key(b.type)
 	line := int(v.name_pos.line)
-	make_scope := Lab_Call{instance = "fn_scope_new", symbol = "fn_scope_new", result = "obj", records = slice.clone([]string{key})}
+	make_scope := Lab_Call{instance = "fn_scope_new", symbol = "fn_scope_new", result = .Obj, records = slice.clone([]string{key})}
 	append(&l.fn.calls, make_scope)
-	scope := lab_invoke(l, {op = "call", kind = "obj", a = len(l.fn.calls)-1, line = line})
+	scope := lab_invoke(l, {op = .Call, kind = .Obj, a = len(l.fn.calls)-1, line = line})
 	lab_take(l, scope)
 	append(&l.owned, scope)
 	l.locals[b] = scope
 	end := Lab_Call{instance = "fn_scope_cancel", symbol = "fn_scope_cancel", deferred = true,
-	                params = slice.clone([]string{"obj"}), takes = make([]bool, 1),
+	                params = slice.clone([]Lab_Kind{.Obj}), takes = make([]bool, 1),
 	                args = slice.clone([]int{scope}), records = slice.clone([]string{"", key})}
 	append(&l.fn.calls, end)
 	site := len(l.fn.calls)-1
-	lab_add(l, {op = "defer_push", a = site, line = line})
-	append(&l.defers, Lab_Op{op = "defer_call", a = site, line = line})
+	lab_add(l, {op = .Defer_Push, a = site, line = line})
+	append(&l.defers, Lab_Op{op = .Defer_Call, a = site, line = line})
 	joins := lab_sequence(l, v.body, loop, false) or_return
 	if !joins do return false, true
-	end.instance, end.symbol, end.deferred, end.result = "fn_scope_wait", "fn_scope_wait", false, "i64"
+	end.instance, end.symbol, end.deferred, end.result = "fn_scope_wait", "fn_scope_wait", false, .I64
 	append(&l.fn.calls, end)
-	lab_invoke(l, {op = "call", kind = "i64", a = len(l.fn.calls)-1, line = line})
+	lab_invoke(l, {op = .Call, kind = .I64, a = len(l.fn.calls)-1, line = line})
 	lab_leave(l, owned, pending)
 	return true, true
 }

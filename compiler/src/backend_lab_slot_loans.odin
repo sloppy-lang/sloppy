@@ -28,8 +28,8 @@ lab_lend_slots :: proc(l: ^Lab_Lowering) {
 	for id in reads {
 		if id+3 >= len(code) do break
 		slot := code[id].a
-		if code[id+1].op != "retain" || code[id+1].a != id ||
-		   code[id+2].op != "store" || code[id+2].a != slot || code[id+2].b != id ||
+		if code[id+1].op != .Retain || code[id+1].a != id ||
+		   code[id+2].op != .Store || code[id+2].a != slot || code[id+2].b != id ||
 		   labels[id+1] != 0 || labels[id+2] != 0 {
 			continue
 		}
@@ -37,27 +37,27 @@ lab_lend_slots :: proc(l: ^Lab_Lowering) {
 		window: for pc := id+3; pc < min(len(code), id+24); pc += 1 {
 			if labels[pc] < 0 do break
 			op := code[pc]
-			switch op.op {
-			case "load":
+			#partial switch op.op {
+			case .Load:
 				if op.a == slot do break window
-			case "store":
+			case .Store:
 				if op.a == slot || op.b == id do break window
-			case "retain":
+			case .Retain:
 				if op.a == id do break window
-			case "call":
+			case .Call:
 				call := l.fn.calls[op.a]
 				for arg, i in call.args do if arg == id && call.takes[i] do break window
-			case "guard", "add", "sub", "mul", "byteAt":
+			case .Guard, .Add, .Sub, .Mul, .Byte_At:
 				if guard >= 0 || labels[pc] <= 0 do break window
 				guard = labels[pc]-1
-			case "release":
+			case .Release:
 				if op.a != id do continue
 				if guard >= 0 && !lab_lend_exit(l, guard, id, slot) do break window
 				code[pc] = code[id+2]
 				// Reuse the consumed prefix for the pairs to remove.
 				append(&l.slot_reads, id+1)
 				break window
-			case "const", "literal", "field", "payload", "length", "equal", "contains", "startsWith", "endsWith":
+			case .Const, .Literal, .Field, .Payload, .Length, .Equal, .Contains, .Starts_With, .Ends_With:
 			case:
 				break window
 			}
@@ -106,13 +106,13 @@ lab_compact_slots :: proc(l: ^Lab_Lowering) {
 	resize(&l.fn.code, n)
 	for &op in l.fn.code {
 		if op.a >= first {
-			switch op.op {
-			case "arg", "literal", "const", "call", "defer_push", "defer_call":
+			#partial switch op.op {
+			case .Arg, .Literal, .Const, .Call, .Defer_Push, .Defer_Call:
 			case:
 				op.a = ids[op.a]
 			}
 		}
-		if op.b >= first && op.op != "field" do op.b = ids[op.b]
+		if op.b >= first && op.op != .Field do op.b = ids[op.b]
 		if op.target > 0 do op.target = ids[op.target]
 	}
 	// Different calls may share arguments (e.g. scope wait and cancel).

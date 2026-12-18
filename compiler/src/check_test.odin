@@ -154,12 +154,12 @@ mistakes_get_the_right_errors :: proc(t: ^testing.T) {
 	fmt.printfln("checked %d deliberate mistakes", total)
 }
 
-// The same with no C written: the checker, and what `main` reaches lowered by the strict lowering and thrown away, as `check` is with no C
-// generator. A mistake the checker leaves to code generation has to be said by what both walks share, as `check_instance` is, not by C
-// written for it, or it's said only where there's C.
+// The same with no C written: the checker and its walk of what `main` and the tests reach (`walk_concrete`), and what `main` reaches lowered by
+// the strict lowering and thrown away, as `check` is with no C generator. A mistake the checker leaves to code generation has to be said by
+// that walk, not by C written for it, or it's said only where there's C.
 //
-// What a rule says of a value written out is left out: with no C, only the strict evaluator can ask it, which needs the runtime and object writer
-// a build is given, which tests don't have. So is what isn't come to without the C generator's walk yet: see `NOT_WITHOUT_C`.
+// What a rule says of a value written out is asked by the strict evaluator, as a strict build asks it, where there's a writer and a runtime for it
+// (`strict_kit`). Without them it's left out: see `NOT_WITHOUT_C`.
 @(test)
 mistakes_get_the_right_errors_without_c :: proc(t: ^testing.T) {
 	total := held_to_their_errors(t, true)
@@ -167,15 +167,12 @@ mistakes_get_the_right_errors_without_c :: proc(t: ^testing.T) {
 	fmt.printfln("checked %d deliberate mistakes with no C", total)
 }
 
-// What `mistakes_get_the_right_errors_without_c` doesn't hold to its errors, by name, and why.
+// What `mistakes_get_the_right_errors_without_c` doesn't hold to its errors with no writer and runtime to make a program of the rules, by name,
+// and why. With them, it's every program.
 @(private = "file")
 NOT_WITHOUT_C := [][2]string{
 	// Its value breaks its rule only as a build asks it, which takes a program of the rules.
 	{"build_in_a_build.slop", "a rule asked in a build"},
-	// `main` holds the interface's value in a `var`, which the strict lowering can't lower yet, so nothing past it is come to.
-	{"grows_into_an_interface.slop", "reached only through a body the strict lowering can't lower"},
-	// The strict lowering has `Total` need `G.get` itself, as it makes `Getter`'s table where it calls through it, and says the shorter circle.
-	{"top_level_let_circles.slop", "the strict lowering's let dependencies differ"},
 }
 
 // Holds each program in `tests/err` to the errors its lines ask for, after the checker and code generation, or with `without_c`, the strict
@@ -189,8 +186,9 @@ held_to_their_errors :: proc(t: ^testing.T, without_c: bool) -> int {
 	arena: virtual.Arena
 	testing.expect(t, virtual.arena_init_growing(&arena) == nil)
 	defer virtual.arena_destroy(&arena)
+	_, _, kit := strict_kit()
 	next: for path in paths {
-		if without_c {
+		if without_c && !kit {
 			for left in NOT_WITHOUT_C do if filepath.base(path) == left[0] do continue next
 		}
 		context.allocator = virtual.arena_allocator(&arena)
@@ -200,12 +198,11 @@ held_to_their_errors :: proc(t: ^testing.T, without_c: bool) -> int {
 		// Mistakes that only show once a generic function or a template is made for a type, as `sloppy check` reports them.
 		if !program_has_errors(file) {
 			if without_c {
-				// A rule's answer would take a program of the rules, so they wait for when the program runs, as they do where nothing can be built.
-				clear(&pending_rules)
-				clear(&comptime_uses)
-				lower_to_check(file)
-				clear(&pending_rules)
-				clear(&comptime_uses)
+				// The rules of what's written out, then what the walk comes to, and then the rules of what's in the instances it made, as `check`
+				// asks them. With nothing to make a program of the rules, they wait for when the program runs, as they do where nothing can be built.
+				ask_strictly(t, file, kit)
+				if !program_has_errors(file) do lower_to_check(file)
+				ask_strictly(t, file, kit)
 			} else {
 				check_generated_code(file)
 			}
@@ -6829,4 +6826,15 @@ a_value_shown_alone_is_its_to_string_call :: proc(t: ^testing.T) {
 	}
 	shown, called := emit("\"${w}\"", "\"${s}\""), emit("w.toString()", "s.toString()")
 	testing.expectf(t, shown == called && !strings.contains(shown, "sl_b_init"), "shown alone, it's the call:\n%s\n\ncalled:\n%s", shown, called)
+}
+
+// Asks the rules and loops waiting to be, with the strict evaluator as a check does, or with no `kit`, leaves them for when the program runs.
+@(private = "file")
+ask_strictly :: proc(t: ^testing.T, file: ^Source_File, kit: bool) {
+	if kit {
+		problem := check_rules_strictly(file)
+		testing.expectf(t, problem == "", "%s: the strict evaluator couldn't be asked: %s", file.path, problem)
+	}
+	clear(&pending_rules)
+	clear(&comptime_uses)
 }

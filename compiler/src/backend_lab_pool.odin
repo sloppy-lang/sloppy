@@ -40,7 +40,7 @@ lab_pool_tokens :: proc(l: ^Lab_Lowering, v: Assign_Stmt, target: Field_Expr, ba
 	if !ok do return false
 	value, valid := lab_ref_value(l, v.value)
 	if !valid do return false
-	call := Lab_Call{instance = "fn_pool_tokens", result = "i64", params = slice.clone([]string{"obj", "obj"}),
+	call := Lab_Call{instance = "fn_pool_tokens", result = .I64, params = slice.clone([]Lab_Kind{.Obj, .Obj}),
 	                 takes = slice.clone([]bool{false, true}), records = slice.clone([]string{"", lab_record_key(base), lab_record_key(t)}),
 	                 args = slice.clone([]int{owner, value})}
 	lab_shape_call(l, {.PoolTokens, base, index, 0, "", nil}, call, int(v.target.pos.line))
@@ -72,7 +72,7 @@ lab_pool_watch :: proc(l: ^Lab_Lowering, b: ^Binding, e: ^Expr) -> bool {
 	}
 	none, ok := e.res.(Res_Unit)
 	if !ok || none.info != option_info || none.index != 1 do return false
-	id := lab_text_call(l, e, {instance = "fn_pool_watch", result = "obj", records = slice.clone([]string{lab_watch_key()})})
+	id := lab_text_call(l, e, {instance = "fn_pool_watch", result = .Obj, records = slice.clone([]string{lab_watch_key()})})
 	lab_take(l, id)
 	append(&l.owned, id)
 	l.sql_watch, l.locals[b] = b, id
@@ -84,7 +84,7 @@ lab_pool_watch_set :: proc(l: ^Lab_Lowering, v: Assign_Stmt) -> bool {
 	if v.op != .Set || !types_equal(t, lab_body_type(l, v.value)) do return false
 	value, ok := lab_ref_value(l, v.value)
 	if !ok do return false
-	lab_text_call(l, v.value, {instance = "fn_pool_watch_set", result = "i64", params = slice.clone([]string{"obj", "obj"}),
+	lab_text_call(l, v.value, {instance = "fn_pool_watch_set", result = .I64, params = slice.clone([]Lab_Kind{.Obj, .Obj}),
 	                           records = slice.clone([]string{"", lab_watch_key(), lab_record_key(t)}), takes = slice.clone([]bool{false, true}),
 	                           args = slice.clone([]int{l.locals[l.sql_watch], value})})
 	lab_end_expr(l)
@@ -97,15 +97,15 @@ lab_pool_watch_set :: proc(l: ^Lab_Lowering, v: Assign_Stmt) -> bool {
 lab_defer_ref_new :: proc(l: ^Lab_Lowering, read: ^Expr, b: ^Binding) -> (int, bool) {
 	if l.early || b == nil || !b.is_var || b.boxed do return 0, false
 	slot, found := l.locals[b]
-	if !found || l.fn.code[slot].kind != "obj_slot" do return 0, false
+	if !found || l.fn.code[slot].kind != .Obj_Slot do return 0, false
 	at, owned := slice.linear_search(l.owned[:], slot)
 	if !owned do return 0, false
 	t := lab_binding_type(l, b)
 	key := lab_record_key(t)
-	value := lab_join_value(l, slot, "obj")
+	value := lab_join_value(l, slot, .Obj)
 	l.owned[at] = -1
-	cell := lab_text_call(l, read, {instance = "fn_defer_ref", result = "obj",
-	    params = slice.clone([]string{"obj"}), records = slice.clone([]string{lab_defer_key(), key}),
+	cell := lab_text_call(l, read, {instance = "fn_defer_ref", result = .Obj,
+	    params = slice.clone([]Lab_Kind{.Obj}), records = slice.clone([]string{lab_defer_key(), key}),
 	    takes = slice.clone([]bool{true}), args = slice.clone([]int{value})})
 	lab_take(l, cell)
 	ordered_remove(&l.owned, at)
@@ -127,7 +127,7 @@ lab_cleanup :: proc(l: ^Lab_Lowering, e: ^Expr, block: ^Block) -> (result: Lab_O
 	cleanup := new(Lab_Lowering)
 	cleanup.gen, cleanup.gap = l.gen, l.gap
 	if frame do cleanup.private_owner = l.private_owner
-	cleanup.fn = {name = aprintf("lab_%s", name), result = "i64", file = path_at(l.gen.file, e.pos.offset), line = int(e.pos.line)}
+	cleanup.fn = {name = aprintf("lab_%s", name), result = .I64, file = path_at(l.gen.file, e.pos.offset), line = int(e.pos.line)}
 	args: [dynamic]int
 	keys: [dynamic]string
 	append(&keys, "")
@@ -148,7 +148,7 @@ lab_cleanup :: proc(l: ^Lab_Lowering, e: ^Expr, block: ^Block) -> (result: Lab_O
 			if !made || len(args) >= LAB_MAX_ENTRY do return
 			append(&args, box.id)
 			append(&keys, box.meta.key)
-			cleanup.locals[b] = lab_argument(cleanup, "obj", false)
+			cleanup.locals[b] = lab_argument(cleanup, .Obj, false)
 			cleanup.box_locals[b] = Lab_Box_Local{cleanup.locals[b], box.meta}
 			cleanup.box_sites[box.meta.name] = box.meta
 			continue
@@ -163,7 +163,7 @@ lab_cleanup :: proc(l: ^Lab_Lowering, e: ^Expr, block: ^Block) -> (result: Lab_O
 		if !found do continue // a binding inside the block
 		t := lab_binding_type(l, b)
 		if len(args) >= LAB_MAX_ENTRY do return
-		if l.fn.code[id].kind == "obj_slot" && lab_db_handle(t) do return
+		if l.fn.code[id].kind == .Obj_Slot && lab_db_handle(t) do return
 		key := ""
 		kind := l.fn.code[id].kind
 		if b == l.sql_watch {
@@ -175,19 +175,19 @@ lab_cleanup :: proc(l: ^Lab_Lowering, e: ^Expr, block: ^Block) -> (result: Lab_O
 			if existing, made := l.defer_ints[b]; made {
 				id = existing
 				append(&ints, b)
-				kind, key = "obj", lab_defer_key()
+				kind, key = .Obj, lab_defer_key()
 			} else if f.pkg != nil && f.pkg == c.sql_pkg && (f.name == "$poolAcquire" || f.name == "$poolReady") &&
 			   l.sql_finished == nil && types_equal(t, t_bool) {
 				id = lab_sql_flag(l, read, b) or_return
 				append(&flags, b)
-				kind, key = "obj", lab_defer_key()
+				kind, key = .Obj, lab_defer_key()
 			} else if types_equal(t, t_bool) {
 				if existing, made := l.defer_bools[b]; made {
 					id = existing
 				} else {
 					value := lab_expr(l, read) or_return
-					id = lab_text_call(l, read, {instance = "fn_sql_flag", result = "obj",
-					    params = slice.clone([]string{"bool"}), records = slice.clone([]string{lab_defer_key(), ""}),
+					id = lab_text_call(l, read, {instance = "fn_sql_flag", result = .Obj,
+					    params = slice.clone([]Lab_Kind{.Bool}), records = slice.clone([]string{lab_defer_key(), ""}),
 					    takes = make([]bool, 1), args = slice.clone([]int{value})})
 					lab_take(l, id)
 					append(&l.owned, id)
@@ -195,22 +195,22 @@ lab_cleanup :: proc(l: ^Lab_Lowering, e: ^Expr, block: ^Block) -> (result: Lab_O
 					l.defer_bools[b] = id
 				}
 				append(&flags, b)
-				kind, key = "obj", lab_defer_key()
-			} else if !lab_db_handle(t) && !lab_movable_owner(t) && (lab_ref_option(t) || lab_kind(t) == "obj") {
+				kind, key = .Obj, lab_defer_key()
+			} else if !lab_db_handle(t) && !lab_movable_owner(t) && (lab_ref_option(t) || lab_kind(t) == .Obj) {
 				if existing, made := l.defer_refs[b]; made {
 					id = existing
 				} else {
 					id = lab_defer_ref_new(l, read, b) or_return
 				}
 				append(&refs, b)
-				kind, key = "obj", lab_defer_key()
-			} else if kind == "i64" && !lab_number_type(t) && !lab_duration(t) && !lab_char_type(t) {
+				kind, key = .Obj, lab_defer_key()
+			} else if kind == .I64 && !lab_number_type(t) && !lab_duration(t) && !lab_char_type(t) {
 				if existing, made := l.defer_ints[b]; made {
 					id = existing
 				} else {
 					value := lab_expr(l, read) or_return
-					id = lab_text_call(l, read, {instance = "fn_defer_i64", result = "obj",
-					    params = slice.clone([]string{"i64"}), records = slice.clone([]string{lab_defer_key(), ""}),
+					id = lab_text_call(l, read, {instance = "fn_defer_i64", result = .Obj,
+					    params = slice.clone([]Lab_Kind{.I64}), records = slice.clone([]string{lab_defer_key(), ""}),
 					    takes = make([]bool, 1), args = slice.clone([]int{value})})
 					lab_take(l, id)
 					append(&l.owned, id)
@@ -218,14 +218,14 @@ lab_cleanup :: proc(l: ^Lab_Lowering, e: ^Expr, block: ^Block) -> (result: Lab_O
 					l.defer_ints[b] = id
 				}
 				append(&ints, b)
-				kind, key = "obj", lab_defer_key()
+				kind, key = .Obj, lab_defer_key()
 			} else {
 				return
 			}
-		} else if kind == "obj" {
-			if lab_kind(t) != "obj" && !lab_ref_option(t) do return
+		} else if kind == .Obj {
+			if lab_kind(t) != .Obj && !lab_ref_option(t) do return
 			key = lab_record_key(t)
-		} else if kind != "i64" && kind != "bool" && kind != "str" do return
+		} else if kind != .I64 && kind != .Bool && kind != .Str do return
 		append(&args, id)
 		append(&keys, key)
 		cleanup.locals[b] = lab_argument(cleanup, kind, false)
@@ -235,8 +235,8 @@ lab_cleanup :: proc(l: ^Lab_Lowering, e: ^Expr, block: ^Block) -> (result: Lab_O
 	l.gen.fc.name = name
 	defer l.gen.fc.name = parent
 	for b in flags {
-		cleanup.locals[b] = lab_text_call(cleanup, e, {instance = "fn_sql_flag_get", result = "bool",
-			params = slice.clone([]string{"obj"}), records = slice.clone([]string{"", lab_defer_key()}),
+		cleanup.locals[b] = lab_text_call(cleanup, e, {instance = "fn_sql_flag_get", result = .Bool,
+			params = slice.clone([]Lab_Kind{.Obj}), records = slice.clone([]string{"", lab_defer_key()}),
 			takes = make([]bool, 1), args = slice.clone([]int{cleanup.locals[b]})})
 	}
 	for b in refs {
@@ -248,12 +248,12 @@ lab_cleanup :: proc(l: ^Lab_Lowering, e: ^Expr, block: ^Block) -> (result: Lab_O
 	if l.gen.ir_only != nil do lab_scan_defer_vars(cleanup, block)
 	falls := lab_sequence(cleanup, block, nil, false) or_return
 	if falls {
-		zero := lab_add(cleanup, {op = "const", kind = "i64"})
-		lab_add(cleanup, {op = "return", a = zero})
+		zero := lab_add(cleanup, {op = .Const, kind = .I64})
+		lab_add(cleanup, {op = .Return, a = zero})
 	}
 	if !lab_complete(cleanup) do return
 	append(&l.cleanups, cleanup)
 	append(&l.fn.calls, Lab_Call{instance = name, symbol = name, deferred = true, args = args[:],
 	                            params = cleanup.fn.params[:], takes = cleanup.fn.takes[:], records = keys[:]})
-	return {op = "defer_call", a = len(l.fn.calls)-1, line = int(e.pos.line)}, true
+	return {op = .Defer_Call, a = len(l.fn.calls)-1, line = int(e.pos.line)}, true
 }

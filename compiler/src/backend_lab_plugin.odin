@@ -5,6 +5,7 @@ import "core:fmt"
 import "core:os"
 import "core:strconv"
 import "core:strings"
+import "core:sync"
 import "core:sys/posix"
 import "core:thread"
 import "core:time"
@@ -24,17 +25,6 @@ Lab_ABI_Opcode :: enum u8 {
 	// Only while packing: lab_expand writes these as the operations above.
 	Nothing, Read_Kept, Exchange, Indirect,
 }
-
-// An accessor that a body does itself instead of calling it.
-Lab_Direct :: struct {
-	kind:   enum u8 {Read, Read_Kept, Exchange, Const, Symbol, Indirect, Renamed},
-	width:  u8,
-	value:  i64, // an offset, or the constant
-	symbol: cstring,
-}
-
-// By the accessor's symbol. Filled in before any thread packs.
-lab_direct: map[string]Lab_Direct
 
 Lab_ABI_Sig :: struct {
 	name: cstring,
@@ -69,23 +59,23 @@ when ODIN_OS == .Linux && ODIN_ARCH == .amd64 {
 	#assert(size_of(Lab_ABI_Fn) == 64 && size_of(Lab_ABI_Module) == 24)
 }
 
-lab_abi_kind :: proc(kind: string) -> Lab_ABI_Kind {
+lab_abi_kind :: proc(kind: Lab_Kind) -> Lab_ABI_Kind {
 	switch kind {
-	case "":         return .Void
-	case "bool":     return .Bool
-	case "i64":      return .I64
-	case "str":      return .Str
-	case "obj":      return .Obj
-	case "optional": return .Optional
-	case "f64":      return .F64
-	case "stack":    return .Stack
-	case "pair_f64": return .Pair_F64
-	case "slot", "str_slot", "obj_slot": return .Slot
+	case .Void:         return .Void
+	case .Bool:     return .Bool
+	case .I64:      return .I64
+	case .Str:      return .Str
+	case .Obj:      return .Obj
+	case .Optional: return .Optional
+	case .F64:      return .F64
+	case .Stack:    return .Stack
+	case .Pair_F64: return .Pair_F64
+	case .Slot, .Str_Slot, .Obj_Slot: return .Slot
 	}
 	panic("unknown lab type")
 }
 
-lab_abi_sig :: proc(name, result: string, params: []string) -> Lab_ABI_Sig {
+lab_abi_sig :: proc(name: string, result: Lab_Kind, params: []Lab_Kind) -> Lab_ABI_Sig {
 	sig := Lab_ABI_Sig{strings.clone_to_cstring(name), lab_abi_kind(result), u8(len(params)), {}}
 	for param, i in params do sig.params[i] = lab_abi_kind(param)
 	return sig
@@ -124,16 +114,16 @@ lab_pack :: proc(m: Lab_Module, consume_code := false, cuts: ..int) -> Lab_ABI_M
 		jobs: [LAB_PARTS]Lab_Pack_Job
 		workers: [LAB_PARTS]^thread.Thread
 		for i in 1 ..= len(cuts) {
-			jobs[i] = {src = lab_part(m.functions, cuts, i), dst = lab_part(functions, cuts, i), literals = literals}
+			jobs[i] = {src = lab_part(m.functions, cuts, i), dst = lab_part(functions, cuts, i), literals = literals, direct = m.direct}
 			workers[i] = thread.create_and_start_with_poly_data(&jobs[i], lab_pack_worker)
 		}
-		lab_pack_range(m.functions[:cuts[0]], functions[:cuts[0]], literals, true)
+		lab_pack_range(m.functions[:cuts[0]], functions[:cuts[0]], literals, true, m.direct)
 		for worker in workers[1:len(cuts)+1] {
 			thread.join(worker)
 			thread.destroy(worker)
 		}
 	} else {
-		lab_pack_range(m.functions, functions, literals, consume_code)
+		lab_pack_range(m.functions, functions, literals, consume_code, m.direct)
 	}
 	return {LAB_ABI, size_of(Lab_ABI_Inst), functions}
 }
@@ -143,6 +133,7 @@ Lab_Pack_Job :: struct {
 	src: []Lab_Function,
 	dst: []Lab_ABI_Fn,
 	literals: []cstring,
+	direct: ^map[string]Lab_Direct,
 	arena: Bump,
 }
 
@@ -150,11 +141,12 @@ Lab_Pack_Job :: struct {
 lab_pack_worker :: proc(job: ^Lab_Pack_Job) {
 	context.allocator = bump_allocator(&job.arena)
 	context.temp_allocator = context.allocator
-	lab_pack_range(job.src, job.dst, job.literals, true)
+	lab_pack_range(job.src, job.dst, job.literals, true, job.direct)
 }
 
 @(private = "file")
-lab_pack_range :: proc(src: []Lab_Function, functions: []Lab_ABI_Fn, literals: []cstring, consume_code: bool) {
+lab_pack_range :: proc(src: []Lab_Function, functions: []Lab_ABI_Fn, literals: []cstring, consume_code: bool, direct_of: ^map[string]Lab_Direct) {
+	direct_table := direct_of != nil && len(direct_of^) != 0 ? direct_of : nil
 	// Verification has already required every use of an import symbol
 	// to agree, including ownership and nominal layouts. Key by that
 	// symbol, not the shorter physical helper name. Direct calls often
@@ -179,7 +171,7 @@ lab_pack_range :: proc(src: []Lab_Function, functions: []Lab_ABI_Fn, literals: [
 		resize(&calls, len(f.calls))
 		resize(&direct, len(f.calls))
 		for &site, j in f.calls {
-			direct[j] = len(lab_direct) == 0 ? nil : &lab_direct[site.symbol]
+			direct[j] = direct_table == nil ? nil : &direct_table[site.symbol]
 			if d := direct[j]; d != nil && d.kind == .Renamed {
 				direct[j] = nil
 				calls[j] = new_clone(lab_abi_sig(string(d.symbol), site.result, site.params))
@@ -216,34 +208,34 @@ lab_pack_range :: proc(src: []Lab_Function, functions: []Lab_ABI_Fn, literals: [
 			many: [^]u16
 			dst.kind = lab_abi_kind(ins.kind)
 			dst.a, dst.b, dst.target, dst.value = u16(ins.a), u16(ins.b), u16(ins.target), ins.value
-			switch ins.op {
-			case "arg":        dst.op = .Arg
-			case "const":      dst.op = .Const
-			case "slot":       dst.op = .Slot
-			case "load":       dst.op = .Load
-			case "store":      dst.op = .Store
-			case "loop":       dst.op = .Loop
-			case "jump":       dst.op = .Jump
-			case "lt":         dst.op = .Lt
-			case "le":         dst.op = .Le
-			case "gt":         dst.op = .Gt
-			case "ge":         dst.op = .Ge
-			case "eq":         dst.op = .Eq
-			case "ne":         dst.op = .Ne
-			case "add":        dst.op = .Add
-			case "sub":        dst.op = .Sub
-			case "mul":        dst.op = .Mul
-			case "when":       dst.op = .When
-			case "unless":     dst.op = .Unless
-			case "defer_push": dst.op = .Defer_Push
-			case "return":     dst.op = .Return
-			case "some":       dst.op = .Some
-			case "none":       dst.op = .None
-			case "unwind":     dst.op = .Unwind
-			case "payload":    dst.op = .Payload
-			case "literal":
+			#partial switch ins.op {
+			case .Arg:        dst.op = .Arg
+			case .Const:      dst.op = .Const
+			case .Slot:       dst.op = .Slot
+			case .Load:       dst.op = .Load
+			case .Store:      dst.op = .Store
+			case .Loop:       dst.op = .Loop
+			case .Jump:       dst.op = .Jump
+			case .Lt:         dst.op = .Lt
+			case .Le:         dst.op = .Le
+			case .Gt:         dst.op = .Gt
+			case .Ge:         dst.op = .Ge
+			case .Eq:         dst.op = .Eq
+			case .Ne:         dst.op = .Ne
+			case .Add:        dst.op = .Add
+			case .Sub:        dst.op = .Sub
+			case .Mul:        dst.op = .Mul
+			case .When:       dst.op = .When
+			case .Unless:     dst.op = .Unless
+			case .Defer_Push: dst.op = .Defer_Push
+			case .Return:     dst.op = .Return
+			case .Some:       dst.op = .Some
+			case .None:       dst.op = .None
+			case .Unwind:     dst.op = .Unwind
+			case .Payload:    dst.op = .Payload
+			case .Literal:
 				dst.op, dst.text[0] = .Literal, literals[ins.a]
-			case "call", "defer_call":
+			case .Call, .Defer_Call:
 				if d := direct[ins.a]; d != nil {
 					args := f.calls[ins.a].args
 					dst.a, dst.b = 0, 0
@@ -259,7 +251,7 @@ lab_pack_range :: proc(src: []Lab_Function, functions: []Lab_ABI_Fn, literals: [
 					if many != nil do many[j] = u16(arg)
 					else do dst.few[j] = u16(arg)
 				}
-			case "guard":
+			case .Guard:
 				dst.op, dst.callee = .Guard, &lab_helpers.guard
 				// What a body does itself can't have failed.
 				if pc > 0 do #partial switch fn.code[pc-1].op {
@@ -267,7 +259,7 @@ lab_pack_range :: proc(src: []Lab_Function, functions: []Lab_ABI_Fn, literals: [
 					dst.op, dst.callee, dst.target = .Nothing, nil, 0
 					expands = true
 				}
-			case "byteAt", "div", "rem", "panic":
+			case .Byte_At, .Div, .Rem, .Panic:
 				if place == nil || last_line != ins.line {
 					buf: [24]u8
 					line := strconv.write_int(buf[:], i64(ins.line), 10)
@@ -275,11 +267,11 @@ lab_pack_range :: proc(src: []Lab_Function, functions: []Lab_ABI_Fn, literals: [
 					place, last_line = cstring(raw_data(text)), ins.line
 				}
 				dst.text[0] = place
-				if ins.op != "panic" {
-					switch ins.op {
-					case "byteAt": dst.op, dst.callee = .Byte_At, &lab_helpers.byte_at
-					case "div":    dst.op, dst.callee = .Call, &lab_helpers.div
-					case "rem":    dst.op, dst.callee = .Call, &lab_helpers.rem
+				if ins.op != .Panic {
+					#partial switch ins.op {
+					case .Byte_At: dst.op, dst.callee = .Byte_At, &lab_helpers.byte_at
+					case .Div:    dst.op, dst.callee = .Call, &lab_helpers.div
+					case .Rem:    dst.op, dst.callee = .Call, &lab_helpers.rem
 					}
 					dst.few[1], dst.few[2] = dst.a, dst.b
 				} else {
@@ -295,18 +287,18 @@ lab_pack_range :: proc(src: []Lab_Function, functions: []Lab_ABI_Fn, literals: [
 			case:
 				dst.op = .Call
 				dst.few[0], dst.few[1] = dst.a, dst.b
-				switch ins.op {
-				case "length":     dst.callee = &lab_helpers.length
-				case "equal":      dst.callee = &lab_helpers.equal
-				case "contains":   dst.callee = &lab_helpers.contains
-				case "startsWith": dst.callee = &lab_helpers.starts
-				case "endsWith":   dst.callee = &lab_helpers.ends
-				case "retain":     dst.callee = &lab_helpers.retain
-				case "release":    dst.callee = &lab_helpers.release
-				case "field":
+				#partial switch ins.op {
+				case .Length:     dst.callee = &lab_helpers.length
+				case .Equal:      dst.callee = &lab_helpers.equal
+				case .Contains:   dst.callee = &lab_helpers.contains
+				case .Starts_With: dst.callee = &lab_helpers.starts
+				case .Ends_With:   dst.callee = &lab_helpers.ends
+				case .Retain:     dst.callee = &lab_helpers.retain
+				case .Release:    dst.callee = &lab_helpers.release
+				case .Field:
 					field := f.fields[ins.b]
 					name := strings.concatenate({"lab_field_", field.owner, "_", field.member, "\x00"})
-					if d := len(lab_direct) == 0 ? nil : &lab_direct[name[:len(name)-1]]; d != nil {
+					if d := direct_table == nil ? nil : &direct_table[name[:len(name)-1]]; d != nil {
 						lab_pack_direct(dst, d, ins.a, 0)
 						break
 					}
@@ -490,6 +482,7 @@ Lab_Emit_Job :: struct {
 	src: []Lab_Function,
 	dst: []Lab_ABI_Fn,
 	literals: []cstring,
+	direct: ^map[string]Lab_Direct,
 	emit: Lab_Emit,
 	object: cstring,
 	arena: Bump,
@@ -506,7 +499,7 @@ lab_emit_parts :: proc(m: Lab_Module, cuts: []int, emit: Lab_Emit, objects: []st
 	run :: proc(job: ^Lab_Emit_Job) {
 		context.allocator = bump_allocator(&job.arena)
 		context.temp_allocator = context.allocator
-		lab_pack_range(job.src, job.dst, job.literals, true)
+		lab_pack_range(job.src, job.dst, job.literals, true, job.direct)
 		view := Lab_ABI_Module{LAB_ABI, size_of(Lab_ABI_Inst), job.dst}
 		job.failed = job.emit(&view, job.object, raw_data(job.message[:]), len(job.message) - 1) != 0
 	}
@@ -515,7 +508,7 @@ lab_emit_parts :: proc(m: Lab_Module, cuts: []int, emit: Lab_Emit, objects: []st
 	for d, i in m.data do literals[i] = strings.clone_to_cstring(d.symbol)
 	jobs := make([]Lab_Emit_Job, len(cuts)+1)
 	for &job, i in jobs {
-		job.src, job.dst, job.literals = lab_part(m.functions, cuts, i), lab_part(functions, cuts, i), literals
+		job.src, job.dst, job.literals, job.direct = lab_part(m.functions, cuts, i), lab_part(functions, cuts, i), literals, m.direct
 		job.emit, job.object = emit, strings.clone_to_cstring(objects[i])
 		if i > 0 do job.worker = thread.create_and_start_with_poly_data(&job, run)
 	}
@@ -536,6 +529,9 @@ Lab_Writing :: struct {
 	show_time, consume_code: bool,
 	release: bool,
 	early: ^Lab_Early_Verify, // bodies being verified already, if any
+	// With `wait`, what the bodies read in place isn't all known when writing starts: it's packed once `ready` is signalled.
+	wait: bool,
+	ready: sync.One_Shot_Event,
 	buf: [LAB_PARTS-1]int,
 	cuts: int,
 	objects: []string,
@@ -563,6 +559,15 @@ lab_write :: proc(w: ^Lab_Writing, object: string, one_object, beside: bool) {
 		context.temp_allocator = context.allocator
 		w.err = lab_emit_object(w)
 	})
+}
+
+// Lets a writer that waits go on, and waits for it, for when what it writes won't be used.
+lab_write_stop :: proc(w: ^Lab_Writing) {
+	if w.worker == nil do return
+	if w.wait do sync.one_shot_event_signal(&w.ready)
+	thread.join(w.worker)
+	thread.destroy(w.worker)
+	w.worker = nil
 }
 
 lab_written :: proc(w: ^Lab_Writing) {
@@ -593,6 +598,7 @@ lab_emit_object :: proc(w: ^Lab_Writing) -> (err: string) {
 		if emit == nil do return strings.clone(string(posix.dlerror()))
 		loaded := time.tick_now()
 		packed := loaded
+		if w.wait do sync.one_shot_event_wait(&w.ready)
 		// Packing writes over the instructions, whichever way it's done, and the bodies being kept are read from them.
 		lab_saving_wait()
 		if len(objects) > 1 {
@@ -675,48 +681,48 @@ lab_pack_memory :: proc(f: ^Lab_Function, packed: ^Lab_ABI_Fn) {
 		dst := &code[pc]
 		dst.kind = lab_abi_kind(op.kind)
 		dst.a, dst.b, dst.target, dst.value = u16(op.a), u16(op.b), u16(op.target), op.value
-		switch op.op {
-		case "arg":    dst.op = .Arg
-		case "const":  dst.op = .Const
-		case "slot":   dst.op = .Slot
-		case "load":   dst.op = .Load
-		case "store":  dst.op = .Store
-		case "loop":   dst.op = .Loop
-		case "trap":   dst.op = .Trap
-		case "jump":   dst.op = .Jump
-		case "eq":     dst.op = .Eq
-		case "ge":     dst.op = .Ge
-		case "lt":     dst.op = .Lt
-		case "when":   dst.op = .When
-		case "unless": dst.op = .Unless
-		case "return": dst.op = .Return
-		case "offset": dst.op = .Offset
-		case "read":   dst.op, dst.few[0] = .Read, u16(op.line)
-		case "and":    dst.op = .And
-		case "or":     dst.op = .Or
-		case "xor":    dst.op = .Xor
-		case "shl":    dst.op = .Shl
-		case "shr":    dst.op = .Shr
-		case "sar":    dst.op = .Sar
-		case "wmul":   dst.op = .Wmul
-		case "ult":    dst.op = .Ult
-		case "extend": dst.op, dst.few[0] = .Extend, u16(op.line)
-		case "float":  dst.op, dst.few[0] = .Float, u16(op.line)
-		case "convert": dst.op, dst.b, dst.few[0], dst.few[1] = .Convert, 0, u16(op.line), u16(op.b)
-		case "write":  dst.op, dst.few[0] = .Write, u16(op.line)
-		case "room":   dst.op = .Room
-		case "pair":   dst.op = .Pair
-		case "payload": dst.op = .Payload
-		case "some":   dst.op = .Some
-		case "none":   dst.op = .None
-		case "symbol": dst.op, dst.text[0] = .Symbol, strings.clone_to_cstring(f.records[op.a])
-		case "call":
+		#partial switch op.op {
+		case .Arg:    dst.op = .Arg
+		case .Const:  dst.op = .Const
+		case .Slot:   dst.op = .Slot
+		case .Load:   dst.op = .Load
+		case .Store:  dst.op = .Store
+		case .Loop:   dst.op = .Loop
+		case .Trap:   dst.op = .Trap
+		case .Jump:   dst.op = .Jump
+		case .Eq:     dst.op = .Eq
+		case .Ge:     dst.op = .Ge
+		case .Lt:     dst.op = .Lt
+		case .When:   dst.op = .When
+		case .Unless: dst.op = .Unless
+		case .Return: dst.op = .Return
+		case .Offset: dst.op = .Offset
+		case .Read:   dst.op, dst.few[0] = .Read, u16(op.line)
+		case .And:    dst.op = .And
+		case .Or:     dst.op = .Or
+		case .Xor:    dst.op = .Xor
+		case .Shl:    dst.op = .Shl
+		case .Shr:    dst.op = .Shr
+		case .Sar:    dst.op = .Sar
+		case .Wmul:   dst.op = .Wmul
+		case .Ult:    dst.op = .Ult
+		case .Extend: dst.op, dst.few[0] = .Extend, u16(op.line)
+		case .Float:  dst.op, dst.few[0] = .Float, u16(op.line)
+		case .Convert: dst.op, dst.b, dst.few[0], dst.few[1] = .Convert, 0, u16(op.line), u16(op.b)
+		case .Write:  dst.op, dst.few[0] = .Write, u16(op.line)
+		case .Room:   dst.op = .Room
+		case .Pair:   dst.op = .Pair
+		case .Payload: dst.op = .Payload
+		case .Some:   dst.op = .Some
+		case .None:   dst.op = .None
+		case .Symbol: dst.op, dst.text[0] = .Symbol, strings.clone_to_cstring(f.records[op.a])
+		case .Call:
 			call := &f.calls[op.a]
 			dst.op, dst.a, dst.callee = .Call, 0, new_clone(lab_abi_sig(call.symbol, call.result, call.params))
 			dst.args = len(call.args) > len(dst.few) ? make([^]u16, len(call.args)) : raw_data(dst.few[:])
 			for id, j in call.args do dst.args[j] = u16(id)
-		case "text":   dst.op, dst.text[0] = .Text, strings.clone_to_cstring(f.records[op.a])
-		case "call_ptr":
+		case .Text:   dst.op, dst.text[0] = .Text, strings.clone_to_cstring(f.records[op.a])
+		case .Call_Ptr:
 			call := &f.calls[op.b]
 			dst.op, dst.callee = .Call_Ptr, new_clone(lab_abi_sig("", call.result, call.params))
 			dst.args = len(call.args) > len(dst.few) ? make([^]u16, len(call.args)) : raw_data(dst.few[:])
@@ -771,8 +777,13 @@ lab_pack_memory_all :: proc(functions: []Lab_Function) -> ([]Lab_ABI_Fn, string)
 }
 
 // How many objects an optimized strict build writes. Which object a function
-// goes in depends only on its name and this, never on the machine.
-LAB_RELEASE_PARTS :: 48
+// goes in depends only on its name and this, never on the machine. An edit
+// writes again the part its function is in, on one thread, so the smaller the
+// parts, the sooner it's done: 96 halves that against 48, and the parts still
+// take no more time altogether.
+LAB_RELEASE_PARTS :: 96
+// How many an unoptimized build in parts writes (SLOPPY_LAB_DEBUG_PARTS).
+LAB_DEBUG_PARTS :: 48
 
 Lab_Emit_Parts :: proc "c" (module: ^Lab_ABI_Module, paths: [^]cstring, count: uintptr, cache: cstring, error: [^]u8, capacity: uintptr) -> i32
 
@@ -798,7 +809,7 @@ lab_release_parts_entry :: proc(plugin: string, entry: cstring = "lab_emit_relea
 }
 
 // An optimized build of the program and the functions made from layouts
-// together, as LAB_RELEASE_PARTS objects that the writer makes on threads, so
+// together, as the objects given, that the writer makes on threads, so
 // small functions can be inlined wherever they're called. With `cache`, the
 // writer keeps each object there under a hash of what it was made from.
 // `runtime` is "" or the prepared runtime's bitcode, which a writer whose

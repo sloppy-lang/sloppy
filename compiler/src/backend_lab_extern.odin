@@ -46,7 +46,11 @@ lab_adapted_extern :: proc(f: ^Fn_Info) -> bool {
 		return op == "array_count" || op == "array_next" || op == "array_end" || op == "array_quote"
 	}
 	// What gooey gives back as text or a handle, as a user's own library does.
-	if f.library == "gooey" do return f.decl.c_sig != nil && (!lab_simple_type(f.ret) || types_equal(f.ret, t_string)) && !lab_float_type(f.ret) && f.ret.kind != .Void
+	// And what a test drives it with: anything that takes a test's handle, which the adapter lends.
+	if f.library == "gooey" {
+		if f.decl.c_sig != nil && len(f.params) > 0 && lab_extern_handle(f.params[0].type) do return true
+		return f.decl.c_sig != nil && (!lab_simple_type(f.ret) || types_equal(f.ret, t_string)) && !lab_float_type(f.ret) && f.ret.kind != .Void
+	}
 	if f.library != "" do return false
 	// A user may redeclare a checked driver read. Its first argument
 	// still requires the driver's header, closed check and borrowed ABI.
@@ -77,6 +81,8 @@ lab_extern_handle :: proc(t: ^Type) -> bool {
 	if lib == "prelude" do return t.info.name == "$FsJob" && t.info.drops.name == "sl_fs_job_free"
 	if lib == "process" do return t.info.name == "Proc" && t.info.drops.name == "sl_process_free"
 	if lib == "dynamicsql" do return t.info.name == "DynamicHandle" && t.info.drops.name == "sl_dyn_free"
+	// Only what a test holds: a program that shows windows has none.
+	if lib == "gooey" do return t.info.name == "GooeyTest" && t.info.drops.name == "gooey_test_close"
 	switch lib {
 	case "", "fetch", "http", "crypto", "net", "archive", "brotli", "gzip", "zstd", "watch":
 		return true
@@ -122,11 +128,11 @@ lab_extern_borrow :: proc(l: ^Lab_Lowering, arg: ^Expr) -> (int, bool) {
 		   !types_equal(lab_binding_type(l, local.binding), lab_body_type(l, arg)) {
 			return 0, false
 		}
-		if l.fn.code[id].op == "slot" {
-			if l.fn.code[id].kind != "obj_slot" do return 0, false
-			id = lab_local_read(l, id, "obj")
+		if l.fn.code[id].op == .Slot {
+			if l.fn.code[id].kind != .Obj_Slot do return 0, false
+			id = lab_local_read(l, id, .Obj)
 		}
-		return id, l.fn.code[id].kind == "obj"
+		return id, l.fn.code[id].kind == .Obj
 	}
 	if _, field := arg.v.(Field_Expr); field && !stays_put(arg) do return 0, false
 	return lab_expr(l, arg)
@@ -149,11 +155,11 @@ lab_defer_extern :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result: 
 	id := lab_extern_borrow(l, arg) or_return
 	key := aprintf("fn_extern_%s_%d", l.gen.fc.name, len(l.fn.calls))
 	l.externs[key] = {f = f, name = name, pos = e.pos, deferred = true}
-	call := Lab_Call{instance = key, symbol = key, deferred = true, params = slice.clone([]string{lab_kind(t)}),
+	call := Lab_Call{instance = key, symbol = key, deferred = true, params = slice.clone([]Lab_Kind{lab_kind(t)}),
 	                 takes = make([]bool, 1), args = slice.clone([]int{id})}
 	call.records = slice.clone([]string{"", lab_record_key(t)})
 	append(&l.fn.calls, call)
-	return {op = "defer_call", a = len(l.fn.calls) - 1, line = int(e.pos.line)}, true
+	return {op = .Defer_Call, a = len(l.fn.calls) - 1, line = int(e.pos.line)}, true
 }
 
 // The IR carries the counted Sloppy record. Only the import sees the C
@@ -183,7 +189,7 @@ lab_extern_array :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: b
 	case Ident:
 		if lab_float_type(lab_body_type(l, e).args[0]) do return lab_expr(l, e)
 	case Field_Expr:
-		if !field_optional(v) && lab_extern_struct(lab_body_type(l, v.base)) do return lab_field(l, e, v, "obj")
+		if !field_optional(v) && lab_extern_struct(lab_body_type(l, v.base)) do return lab_field(l, e, v, .Obj)
 	}
 	return 0, false
 }
@@ -203,8 +209,8 @@ lab_extern_float_field :: proc(l: ^Lab_Lowering, e: ^Expr, v: Field_Expr) -> (re
 lab_float_field :: proc(l: ^Lab_Lowering, e: ^Expr, v: Field_Expr, base: ^Type, i: int) -> (result: int, success: bool) {
 	id := lab_expr(l, v.base) or_return
 	key := lab_record_key(base)
-	call := Lab_Call{instance = aprintf("fn_float_field_%s_%d", key, i), result = "i64",
-	                 params = slice.clone([]string{"obj"}), takes = make([]bool, 1),
+	call := Lab_Call{instance = aprintf("fn_float_field_%s_%d", key, i), result = .I64,
+	                 params = slice.clone([]Lab_Kind{.Obj}), takes = make([]bool, 1),
 	                 records = slice.clone([]string{"", key}), args = slice.clone([]int{id})}
 	return lab_shape_call(l, {.FloatField, base, i, 0, "", nil}, call, int(e.pos.line)), true
 }
@@ -263,27 +269,27 @@ lab_extern_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call, sql: Lab_Sql_
 	}
 	rows := l.sql_rows
 	if pool && name == "sl_db_pool_here" && n == 1 && lab_ref_option(ret) && lab_pool_held(ret.args[0]) {
-		kind = "obj"
+		kind = .Obj
 	} else if log && name == "sl_log_config" && n == 0 && lab_ref_option(ret) && lab_log_held(ret.args[0]) {
-		kind = "obj"
+		kind = .Obj
 	} else if mode == .Run || mode == .Open || mode == .Stream {
-		kind = "obj"
+		kind = .Obj
 	} else if rows.binding != nil && f.pkg == rows.pkg {
-		if _, length := lab_sql_driver(l, e, rows.pkg, "rows", 1); length && kind == "i64" {
+		if _, length := lab_sql_driver(l, e, rows.pkg, "rows", 1); length && kind == .I64 {
 			mode = .Length
 		} else if _, cell := lab_sql_driver(l, e, rows.pkg, "value", 3); cell && lab_ref_option(ret) && types_equal(ret.args[0], t_string) {
-			mode, kind = .Cell, "obj"
+			mode, kind = .Cell, .Obj
 		} else do return 0, false
 	} else if mode == .Count {
-		kind = "optional"
+		kind = .Optional
 	} else if mode == .MaybeText {
-		kind = "obj"
+		kind = .Obj
 	} else if mode == .ErrorText || mode == .Quote || lab_sql_error_text(l, f) {
 		mode = .ErrorText
-		kind = "str"
+		kind = .Str
 	} else if adapted && (lab_extern_handle(ret) || lab_extern_struct(ret)) ||
 	          (adapted || sig.runtime) && (lab_bytes(ret) || lab_mut_bytes(ret)) {
-		kind = "obj"
+		kind = .Obj
 	} else if adapted && ret.kind == .Named && ret.info.is_tuple {
 		// The normal tuple projections read the C result and out slots.
 		for raw in ret.args {
@@ -295,17 +301,17 @@ lab_extern_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call, sql: Lab_Sql_
 			}
 		}
 	} else if adapted && lab_option_type(ret) && lab_raw_pointer(ret.args[0]) {
-		kind = "optional"
+		kind = .Optional
 	} else if (adapted || sig.runtime) && types_equal(ret, t_string) {
 		// Either a copy made by the adapter or the runtime's owned string.
-		kind = "str"
+		kind = .Str
 	} else if (adapted || sig.runtime) && lab_ref_option(ret) &&
 	          (types_equal(ret.args[0], t_string) || adapted && lab_extern_handle(ret.args[0]) ||
 	           adapted && (lab_bytes(ret.args[0]) || (f.library == "crypto" || f.library == "process") && lab_mut_bytes(ret.args[0])) ||
 	           sig.runtime && (lab_bytes(ret.args[0]) || lab_mut_bytes(ret.args[0]))) {
-		kind = "obj"
+		kind = .Obj
 	} else if ret.kind == .Void || lab_float_type(ret) || lab_f32_type(ret) || adapted && (lab_narrow_int(ret) || lab_u64_type(ret)) || adapted && lab_raw_pointer(ret) {
-		kind = "i64"
+		kind = .I64
 		if l.sql_pkg != nil && f.pkg == l.sql_pkg && ret.kind == .Void {
 			if _, valid := lab_sql_driver(l, e, f.pkg, "param", 3); valid {
 				mode = .Param
@@ -313,12 +319,12 @@ lab_extern_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call, sql: Lab_Sql_
 				mode = .Deadline
 			}
 		}
-	} else if ret.kind != .Prim || kind != "i64" && kind != "bool" do return 0, false
+	} else if ret.kind != .Prim || kind != .I64 && kind != .Bool do return 0, false
 
 	// Strings and connections are lent, never transferred. Keep their owners
 	// live through all later arguments, the call itself and its task unwind guard.
-	call := Lab_Call{result = kind, params = make([]string, n), takes = make([]bool, n), args = make([]int, n)}
-	if kind == "obj" {
+	call := Lab_Call{result = kind, params = make([]Lab_Kind, n), takes = make([]bool, n), args = make([]int, n)}
+	if kind == .Obj {
 		call.records = make([]string, n + 1)
 		call.records[0] = lab_record_key(mode == .Open ? ret.args[0] : ret)
 	}
@@ -339,28 +345,28 @@ lab_extern_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call, sql: Lab_Sql_
 			if !ok || local.binding != rows.binding do return 0, false
 			if len(call.records) == 0 do call.records = make([]string, n + 1)
 			call.records[1] = rows.key
-			call.params[0], call.args[0] = "obj", rows.id
+			call.params[0], call.args[0] = .Obj, rows.id
 		} else if adapted && lab_db_handle(t) {
 			if len(call.records) == 0 do call.records = make([]string, n + 1)
 			call.records[i+1] = lab_record_key(t)
-			call.params[i] = "obj"
+			call.params[i] = .Obj
 			call.args[i] = lab_expr(l, arg) or_return
 		} else if adapted && (lab_extern_struct(t) || lab_extern_handle(t)) ||
 		          (adapted || sig.runtime) && (lab_bytes(t) || lab_mut_bytes(t)) {
 			if len(call.records) == 0 do call.records = make([]string, n + 1)
 			call.records[i+1] = lab_record_key(t)
-			call.params[i] = "obj"
+			call.params[i] = .Obj
 			if lab_extern_handle(t) {
 				call.args[i] = lab_extern_borrow(l, arg) or_return
 			} else do call.args[i] = lab_expr(l, arg) or_return
 		} else if pool && name == "sl_db_pool_keep" && n == 2 && i == 1 && lab_pool_held(t) && ret.kind == .Void {
 			call.records = slice.clone([]string{"", "", lab_record_key(t)})
-			call.params[i], call.takes[i] = "obj", true
+			call.params[i], call.takes[i] = .Obj, true
 			call.args[i] = lab_expr(l, arg) or_return
 		} else if log && name == "sl_log_install" && n == 2 && lab_log_held(t) && ret.kind == .Void {
 			if len(call.records) == 0 do call.records = make([]string, n + 1)
 			call.records[i+1] = lab_record_key(t)
-			call.params[i], call.takes[i] = "obj", true
+			call.params[i], call.takes[i] = .Obj, true
 			call.args[i] = lab_expr(l, arg) or_return
 		} else if !adapted && lab_db_handle(t) {
 			// Only the SQL driver's own connection, never rows, a stream
@@ -372,24 +378,24 @@ lab_extern_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call, sql: Lab_Sql_
 			}
 			if len(call.records) == 0 do call.records = make([]string, n + 1)
 			call.records[1] = lab_record_key(t)
-			call.params[i] = "obj"
+			call.params[i] = .Obj
 			// gen_extern_call uses borrow(), even on a last read. The
 			// owner stays in its frame through this call and its guard.
 			call.args[i] = lab_expr(l, arg) or_return
 		} else if adapted && lab_ref_option(t) || mode == .Param && i == 2 {
 			if !lab_ref_option(t) || !types_equal(t.args[0], t_string) do return 0, false
 			if len(call.records) == 0 do call.records = make([]string, n + 1)
-			call.params[i] = "obj"
+			call.params[i] = .Obj
 			call.records[i+1] = lab_record_key(t)
 			call.args[i] = lab_ref_value(l, arg) or_return
 		} else if lab_float_type(t) {
-			call.params[i] = "i64"
+			call.params[i] = .I64
 			call.args[i] = lab_float_value(l, arg) or_return
 		} else if lab_f32_type(t) || adapted && (lab_narrow_int(t) || lab_u64_type(t)) {
-			call.params[i] = "i64"
+			call.params[i] = .I64
 			call.args[i] = lab_number_value(l, arg, t) or_return
 		} else if adapted && lab_raw_pointer(t) {
-			call.params[i] = "i64"
+			call.params[i] = .I64
 			call.args[i] = lab_expr(l, arg) or_return
 		} else {
 			if !lab_simple_type(t) do return 0, false
@@ -404,7 +410,7 @@ lab_extern_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call, sql: Lab_Sql_
 	if mode == .Count {
 		call.symbol = call.instance
 		append(&l.fn.calls, call)
-		return lab_invoke(l, {op = "call", kind = "i64", a = len(l.fn.calls) - 1, line = int(at.line)}), true
+		return lab_invoke(l, {op = .Call, kind = .I64, a = len(l.fn.calls) - 1, line = int(at.line)}), true
 	}
 	return lab_text_call(l, e, call), true
 }

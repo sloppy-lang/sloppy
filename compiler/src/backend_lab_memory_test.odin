@@ -8,32 +8,32 @@ memory_functions_are_verified :: proc(t: ^testing.T) {
 	context.allocator = context.temp_allocator
 	make_fn :: proc(code: ..Lab_Op) -> Lab_Function {
 		f := Lab_Function{name = "walk"}
-		append(&f.params, "obj")
+		append(&f.params, .Obj)
 		append(&f.code, ..code)
 		return f
 	}
-	arg := Lab_Op{op = "arg", kind = "obj"}
-	read := Lab_Op{op = "read", kind = "i64", a = 0, value = 16, line = 8}
-	done := Lab_Op{op = "return"}
-	good := make_fn(arg, read, {op = "eq", kind = "bool", a = 1, b = 1}, {op = "when", a = 2, target = 4}, done)
+	arg := Lab_Op{op = .Arg, kind = .Obj}
+	read := Lab_Op{op = .Read, kind = .I64, a = 0, value = 16, line = 8}
+	done := Lab_Op{op = .Return}
+	good := make_fn(arg, read, {op = .Eq, kind = .Bool, a = 1, b = 1}, {op = .When, a = 2, target = 4}, done)
 	testing.expect_value(t, lab_verify_memory(&good), "")
 	bad := [?]Lab_Function {
 		make_fn(arg, read), // falls off the end
-		make_fn(arg, {op = "read", kind = "i64", a = 0, value = -8, line = 8}, done), // before the object
-		make_fn(arg, {op = "read", kind = "i64", a = 0, line = 3}, done), // not a width
-		make_fn(arg, {op = "read", kind = "obj", a = 0, line = 4}, done), // half a pointer
-		make_fn(arg, read, {op = "read", kind = "i64", a = 1, line = 8}, done), // through a number
-		make_fn(arg, {op = "when", a = 0, target = 2}, done), // not a bool
-		make_fn(arg, read, {op = "eq", kind = "bool", a = 1, b = 1}, {op = "when", a = 2, target = 9}, done), // out of the function
-		make_fn(arg, {op = "call", a = 0}, done), // no such call
-		make_fn(arg, read, {op = "write", a = 1, b = 1, line = 8}, done), // through a number
-		make_fn(arg, read, {op = "write", a = 0, b = 1, line = 3}, done), // not a width
-		make_fn(arg, {op = "const", kind = "obj", value = 8}, done), // an address from nowhere
-		make_fn(arg, read, {op = "write", a = 0, b = 1, value = -8, line = 8}, done), // before the object
-		make_fn(arg, {op = "symbol", kind = "i64", a = 0}, done), // no such name
-		make_fn(arg, read, {op = "some", a = 1}), // from a function that returns nothing
+		make_fn(arg, {op = .Read, kind = .I64, a = 0, value = -8, line = 8}, done), // before the object
+		make_fn(arg, {op = .Read, kind = .I64, a = 0, line = 3}, done), // not a width
+		make_fn(arg, {op = .Read, kind = .Obj, a = 0, line = 4}, done), // half a pointer
+		make_fn(arg, read, {op = .Read, kind = .I64, a = 1, line = 8}, done), // through a number
+		make_fn(arg, {op = .When, a = 0, target = 2}, done), // not a bool
+		make_fn(arg, read, {op = .Eq, kind = .Bool, a = 1, b = 1}, {op = .When, a = 2, target = 9}, done), // out of the function
+		make_fn(arg, {op = .Call, a = 0}, done), // no such call
+		make_fn(arg, read, {op = .Write, a = 1, b = 1, line = 8}, done), // through a number
+		make_fn(arg, read, {op = .Write, a = 0, b = 1, line = 3}, done), // not a width
+		make_fn(arg, {op = .Const, kind = .Obj, value = 8}, done), // an address from nowhere
+		make_fn(arg, read, {op = .Write, a = 0, b = 1, value = -8, line = 8}, done), // before the object
+		make_fn(arg, {op = .Symbol, kind = .I64, a = 0}, done), // no such name
+		make_fn(arg, read, {op = .Some, a = 1}), // from a function that returns nothing
 		// Made on only one of the ways to where it's used.
-		make_fn(arg, read, {op = "eq", kind = "bool", a = 1, b = 1}, {op = "when", a = 2, target = 5}, read, {op = "eq", kind = "bool", a = 4, b = 4}, done),
+		make_fn(arg, read, {op = .Eq, kind = .Bool, a = 1, b = 1}, {op = .When, a = 2, target = 5}, read, {op = .Eq, kind = .Bool, a = 4, b = 4}, done),
 	}
 	for &f, i in bad do testing.expectf(t, lab_verify_memory(&f) != "", "case %d was accepted", i)
 }
@@ -82,18 +82,18 @@ small_functions_are_valid :: proc(t: ^testing.T) {
 @(test)
 adapted_entries_forward_parameters :: proc(t: ^testing.T) {
 	context.allocator = context.temp_allocator
-	unit := lab_adapted_entry_of(Lab_Adapted_Entry{name = "entry", target = "body", params = {"obj", "bool", "i64"}})
+	unit := lab_adapted_entry_of(Lab_Adapted_Entry{name = "entry", target = "body", params = {.Obj, .Bool, .I64}})
 	testing.expect_value(t, lab_verify_memory(&unit), "")
 	testing.expect_value(t, len(unit.params), 3)
 	testing.expect_value(t, len(unit.calls), 1)
 	testing.expect_value(t, len(unit.calls[0].args), 3)
-	testing.expect_value(t, unit.calls[0].params[0], "obj")
-	testing.expect_value(t, unit.calls[0].params[1], "bool")
-	testing.expect_value(t, unit.calls[0].params[2], "i64")
-	option := lab_adapted_entry_of(Lab_Adapted_Entry{name = "entry", target = "body", params = {"obj", "str"}, option = true})
+	testing.expect_value(t, unit.calls[0].params[0], .Obj)
+	testing.expect_value(t, unit.calls[0].params[1], .Bool)
+	testing.expect_value(t, unit.calls[0].params[2], .I64)
+	option := lab_adapted_entry_of(Lab_Adapted_Entry{name = "entry", target = "body", params = {.Obj, .Str}, option = true})
 	testing.expect_value(t, lab_verify_memory(&option), "")
-	testing.expect_value(t, option.result, "optional")
+	testing.expect_value(t, option.result, .Optional)
 	testing.expect_value(t, len(option.calls[0].args), 2)
-	testing.expect_value(t, option.calls[0].result, "obj")
-	testing.expect_value(t, option.calls[0].params[1], "str")
+	testing.expect_value(t, option.calls[0].result, .Obj)
+	testing.expect_value(t, option.calls[0].params[1], .Str)
 }

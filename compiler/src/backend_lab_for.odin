@@ -9,19 +9,19 @@ Lab_List_Slot :: struct {
 
 // An item and each named part of a pattern live until the iteration exits,
 // even if the body removes them from the original collection.
-lab_bind_item :: proc(l: ^Lab_Lowering, b: ^Binding, t: ^Type, kind: string, id: int) {
+lab_bind_item :: proc(l: ^Lab_Lowering, b: ^Binding, t: ^Type, kind: Lab_Kind, id: int) {
 	id := id
 	if lab_reference(kind) {
 		lab_take(l, id)
 		moved := !l.early && b != nil && b in l.move_bindings && lab_move_slot_type(lab_binding_type(l, b))
 		if moved {
 			slot := lab_join_slot(l, kind)
-			lab_add(l, {op = "store", a = slot, b = id})
+			lab_add(l, {op = .Store, a = slot, b = id})
 			id = slot
-		} else if kind == "obj" do id = lab_db_slot(l, b, id)
+		} else if kind == .Obj do id = lab_db_slot(l, b, id)
 		append(&l.owned, id)
 	}
-	if kind == "optional" {
+	if kind == .Optional {
 		l.options[b] = lab_option_pair(l, id)
 	} else if lab_char_type(t) {
 		l.chars[b] = id
@@ -29,13 +29,15 @@ lab_bind_item :: proc(l: ^Lab_Lowering, b: ^Binding, t: ^Type, kind: string, id:
 }
 
 lab_for :: proc(l: ^Lab_Lowering, s: ^Stmt, v: For_Stmt) -> bool {
-	if for_is_inline(v) || for_table(v) != nil || v.iterable == nil do return false
+	// A test's `cases` table is a loop over the list of its rows, as stock generates it.
+	if for_is_inline(v) || for_table(v) != nil && l.gen.ir_only == nil || v.iterable == nil do return false
 	if t := prune(v.iterable.type); t != nil && t.kind == .Named && t.info == chars_info do return lab_for_chars(l, s, v)
 	binding := c.bindings[s]
 	if binding == nil || binding.boxed || binding.is_var do return false
 	pos := v.iterable.pos
 	first, limit, holder: int
-	key, item: string
+	key: string
+	item: Lab_Kind
 	by_slot := false
 	inclusive := false
 	dynamic_inclusive := -1
@@ -51,9 +53,9 @@ lab_for :: proc(l: ^Lab_Lowering, s: ^Stmt, v: For_Stmt) -> bool {
 	if r, ok := v.iterable.v.(Range_Expr); ok {
 		if for_index_name(v) != "" do return false
 		inclusive = r.inclusive
-		first, ok = lab_value_operand(l, r.from, "i64")
+		first, ok = lab_value_operand(l, r.from, .I64)
 		if !ok do return false
-		limit, ok = lab_value_operand(l, r.to, "i64")
+		limit, ok = lab_value_operand(l, r.to, .I64)
 		if !ok do return false
 		if !inclusive do run_data, run_read = lab_byte_run(l, v.body, binding)
 	} else if iterable.kind == .Named && iterable.info == range_info {
@@ -63,20 +65,20 @@ lab_for :: proc(l: ^Lab_Lowering, s: ^Stmt, v: For_Stmt) -> bool {
 		lab_hold_local(l, holder)
 		lab_end_expr(l)
 		rkey := lab_record_key(iterable)
-		first = lab_project(l, holder, {owner = rkey, member = lab_member("from"), result = "i64"})
-		limit = lab_project(l, holder, {owner = rkey, member = lab_member("to"), result = "i64"})
-		dynamic_inclusive = lab_project(l, holder, {owner = rkey, member = lab_member("inclusive"), result = "bool"})
+		first = lab_project(l, holder, {owner = rkey, member = lab_member("from"), result = .I64})
+		limit = lab_project(l, holder, {owner = rkey, member = lab_member("to"), result = .I64})
+		dynamic_inclusive = lab_project(l, holder, {owner = rkey, member = lab_member("inclusive"), result = .Bool})
 	} else {
 		if bytes {
-			if lab_kind(element) != "i64" do return false
-			item = "i64"
+			if lab_kind(element) != .I64 do return false
+			item = .I64
 		} else {
 			item = changing || set ? lab_collection_item(iterable.args[0]) : lab_list_item(iterable, l.private_owner)
 			// List.map moves the iteration binding straight into f. For a
 			// counted handle let the callback bridge take that one reference,
 			// rather than keeping a second owner through the rest of the body.
 			f := l.gen.emitting.f
-			if item == "" || f.owner == list_info && f.name == "map" && lab_extern_handle(element) {
+			if item == .Void || f.owner == list_info && f.name == "map" && lab_extern_handle(element) {
 				if l.early || iterable.kind != .Named || iterable.info != list_info do return false
 				if !lab_result_closed(iterable) || !types_equal(iterable.args[0], element) do return false
 				by_slot = true
@@ -95,19 +97,19 @@ lab_for :: proc(l: ^Lab_Lowering, s: ^Stmt, v: For_Stmt) -> bool {
 		// and exhaustion reach its release; return and panic see it in owned.
 		lab_hold_local(l, holder)
 		lab_end_expr(l)
-		first = lab_add(l, {op = "const", kind = "i64"})
+		first = lab_add(l, {op = .Const, kind = .I64})
 		if bytes {
 			limit = lab_bytes_load(l, v.iterable, key, holder)
 		} else if set {
 			if mutable_set {
-				changes = lab_collection_load(l, {.SetChanges, key, "", nil}, "set_changes", "i64", s.pos, holder)
-			} else do limit = lab_collection_load(l, {.SetUsed, key, "", nil}, "set_used", "i64", s.pos, holder)
-			if for_index_name(v) != "" do ordinal = lab_add(l, {op = "slot", kind = "slot", a = first})
+				changes = lab_collection_load(l, {.SetChanges, key, "", nil}, "set_changes", .I64, s.pos, holder)
+			} else do limit = lab_collection_load(l, {.SetUsed, key, "", nil}, "set_used", .I64, s.pos, holder)
+			if for_index_name(v) != "" do ordinal = lab_add(l, {op = .Slot, kind = .Slot, a = first})
 		} else if !changing do limit = lab_list_length(l, key, holder, pos)
 	}
 
-	one := lab_add(l, {op = "const", kind = "i64", value = 1})
-	slot := lab_add(l, {op = "slot", kind = "slot", a = first})
+	one := lab_add(l, {op = .Const, kind = .I64, value = 1})
+	slot := lab_add(l, {op = .Slot, kind = .Slot, a = first})
 	// Run only the valid prefix, as the ordinary C does: stop where the first read would fail, and fail there after the loop.
 	stop, run_bytes := -1, -1
 	if run_data != nil {
@@ -115,21 +117,21 @@ lab_for :: proc(l: ^Lab_Lowering, s: ^Stmt, v: For_Stmt) -> bool {
 		run_bytes = l.locals[run_data]
 		run_key := lab_record_key(lab_body_type(l, receiver))
 		length := lab_bytes_load(l, receiver, run_key, run_bytes)
-		zero := lab_add(l, {op = "const", kind = "i64"})
-		cut := lab_add(l, {op = "slot", kind = "slot", a = limit})
-		before := lab_add(l, {op = "when", a = lab_add(l, {op = "lt", kind = "bool", a = first, b = zero})})
-		short := lab_add(l, {op = "unless", a = lab_add(l, {op = "lt", kind = "bool", a = length, b = limit})})
-		lab_add(l, {op = "store", a = cut, b = length})
-		done := lab_add(l, {op = "jump"})
+		zero := lab_add(l, {op = .Const, kind = .I64})
+		cut := lab_add(l, {op = .Slot, kind = .Slot, a = limit})
+		before := lab_add(l, {op = .When, a = lab_add(l, {op = .Lt, kind = .Bool, a = first, b = zero})})
+		short := lab_add(l, {op = .Unless, a = lab_add(l, {op = .Lt, kind = .Bool, a = length, b = limit})})
+		lab_add(l, {op = .Store, a = cut, b = length})
+		done := lab_add(l, {op = .Jump})
 		l.fn.code[before].target = len(l.fn.code)
-		lab_add(l, {op = "store", a = cut, b = first})
+		lab_add(l, {op = .Store, a = cut, b = first})
 		l.fn.code[short].target = len(l.fn.code)
 		l.fn.code[done].target = len(l.fn.code)
-		stop = lab_add(l, {op = "load", kind = "i64", a = cut})
+		stop = lab_add(l, {op = .Load, kind = .I64, a = cut})
 	}
 	finished := -1
-	if inclusive || dynamic_inclusive >= 0 do finished = lab_join_slot(l, "bool")
-	loop := Lab_Loop{head = lab_add(l, {op = "loop"}), owned = len(l.owned), pending = len(l.defers)}
+	if inclusive || dynamic_inclusive >= 0 do finished = lab_join_slot(l, .Bool)
+	loop := Lab_Loop{head = lab_add(l, {op = .Loop}), owned = len(l.owned), pending = len(l.defers)}
 	// An alias can grow or shrink the list or bytes, even on a continue edge.
 	if changing {
 		if bytes do limit = lab_bytes_load(l, v.iterable, key, holder)
@@ -139,72 +141,72 @@ lab_for :: proc(l: ^Lab_Lowering, s: ^Stmt, v: For_Stmt) -> bool {
 	// A break jumps past this check and releases the holder directly.
 	if mutable_set {
 		at := l.gen.ir_only != nil ? lab_sum_at(l.gen, s.pos) : source_location(l.gen.file, s.pos)
-		limit = lab_collection_load(l, {.SetUsed, key, at, nil}, "set_checked", "i64", s.pos, holder, changes)
+		limit = lab_collection_load(l, {.SetUsed, key, at, nil}, "set_checked", .I64, s.pos, holder, changes)
 	}
-	i := lab_add(l, {op = "load", kind = "i64", a = slot})
-	if inclusive || dynamic_inclusive >= 0 do lab_add(l, {op = "when", a = lab_join_value(l, finished, "bool"), target = -1})
+	i := lab_add(l, {op = .Load, kind = .I64, a = slot})
+	if inclusive || dynamic_inclusive >= 0 do lab_add(l, {op = .When, a = lab_join_value(l, finished, .Bool), target = -1})
 	more := -1
 	if dynamic_inclusive >= 0 {
-		le := lab_add(l, {op = "le", kind = "bool", a = i, b = limit})
-		lt := lab_add(l, {op = "lt", kind = "bool", a = i, b = limit})
-		cond := lab_join_slot(l, "bool")
-		branch := lab_add(l, {op = "unless", a = dynamic_inclusive, target = -1})
-		lab_join_store(l, cond, le, "bool")
-		done := lab_add(l, {op = "jump"})
+		le := lab_add(l, {op = .Le, kind = .Bool, a = i, b = limit})
+		lt := lab_add(l, {op = .Lt, kind = .Bool, a = i, b = limit})
+		cond := lab_join_slot(l, .Bool)
+		branch := lab_add(l, {op = .Unless, a = dynamic_inclusive, target = -1})
+		lab_join_store(l, cond, le, .Bool)
+		done := lab_add(l, {op = .Jump})
 		l.fn.code[branch].target = len(l.fn.code)
-		lab_join_store(l, cond, lt, "bool")
+		lab_join_store(l, cond, lt, .Bool)
 		l.fn.code[done].target = len(l.fn.code)
-		more = lab_join_value(l, cond, "bool")
-	} else do more = lab_add(l, {op = inclusive ? "le" : "lt", kind = "bool", a = i, b = run_data != nil ? stop : limit})
+		more = lab_join_value(l, cond, .Bool)
+	} else do more = lab_add(l, {op = inclusive ? .Le : .Lt, kind = .Bool, a = i, b = run_data != nil ? stop : limit})
 	if run_data != nil {
 		// Out of the valid prefix but not the range: the read the body starts with fails here, with its own place.
-		go := lab_add(l, {op = "when", a = more})
-		lab_add(l, {op = "unless", a = lab_add(l, {op = "lt", kind = "bool", a = i, b = limit}), target = -1})
+		go := lab_add(l, {op = .When, a = more})
+		lab_add(l, {op = .Unless, a = lab_add(l, {op = .Lt, kind = .Bool, a = i, b = limit}), target = -1})
 		receiver := run_read.res.(Res_Call).receiver
 		lab_bytes_load(l, run_read, lab_record_key(lab_body_type(l, receiver)), run_bytes, i)
 		lab_end_expr(l)
-		lab_add(l, {op = "jump", target = -1})
+		lab_add(l, {op = .Jump, target = -1})
 		l.fn.code[go].target = len(l.fn.code)
-	} else do lab_add(l, {op = "unless", a = more, target = -1})
+	} else do lab_add(l, {op = .Unless, a = more, target = -1})
 	// Advance before the body so continue can jump directly to the head.
 	// Mark an inclusive endpoint spent without incrementing max(int).
 	endpoint := -1
 	if inclusive {
-		before := lab_add(l, {op = "lt", kind = "bool", a = i, b = limit})
-		advance := lab_add(l, {op = "when", a = before})
-		lab_add(l, {op = "store", a = finished, b = one})
-		endpoint = lab_add(l, {op = "jump"})
+		before := lab_add(l, {op = .Lt, kind = .Bool, a = i, b = limit})
+		advance := lab_add(l, {op = .When, a = before})
+		lab_add(l, {op = .Store, a = finished, b = one})
+		endpoint = lab_add(l, {op = .Jump})
 		l.fn.code[advance].target = len(l.fn.code)
 	} else if dynamic_inclusive >= 0 {
-		before := lab_add(l, {op = "lt", kind = "bool", a = i, b = limit})
-		not_incl := lab_add(l, {op = "unless", a = dynamic_inclusive})
-		before_skip := lab_add(l, {op = "when", a = before})
-		lab_add(l, {op = "store", a = finished, b = one})
-		endpoint = lab_add(l, {op = "jump"})
+		before := lab_add(l, {op = .Lt, kind = .Bool, a = i, b = limit})
+		not_incl := lab_add(l, {op = .Unless, a = dynamic_inclusive})
+		before_skip := lab_add(l, {op = .When, a = before})
+		lab_add(l, {op = .Store, a = finished, b = one})
+		endpoint = lab_add(l, {op = .Jump})
 		l.fn.code[not_incl].target = len(l.fn.code)
 		l.fn.code[before_skip].target = len(l.fn.code)
 	}
-	next := lab_add(l, {op = "add", kind = "i64", a = i, b = one, line = int(pos.line)})
+	next := lab_add(l, {op = .Add, kind = .I64, a = i, b = one, line = int(pos.line)})
 	// This is the compiler's increment, dominated by i < limit on
 	// both paths above. Its overflow exit cannot name a wrong caller.
 	l.exits[len(l.exits)-1].bounded_step = true
-	lab_add(l, {op = "store", a = slot, b = next})
+	lab_add(l, {op = .Store, a = slot, b = next})
 	if endpoint >= 0 do l.fn.code[endpoint].target = len(l.fn.code)
 	value := i
-	if item != "" || by_slot {
+	if item != .Void || by_slot {
 		if set {
 			// Skip a hole before advancing the user-visible index.
-			live := lab_collection_load(l, {.SetLive, key, "", iterable.args[0]}, "set_live", "bool", s.pos, holder, i)
-			lab_add(l, {op = "when", a = live, target = len(l.fn.code) + 2})
-			lab_add(l, {op = "jump", target = loop.head})
+			live := lab_collection_load(l, {.SetLive, key, "", iterable.args[0]}, "set_live", .Bool, s.pos, holder, i)
+			lab_add(l, {op = .When, a = live, target = len(l.fn.code) + 2})
+			lab_add(l, {op = .Jump, target = loop.head})
 		}
 		if for_index_name(v) != "" {
 			index := c.bindings[rawptr(uintptr(s) + 2)]
 			if index == nil || index.boxed || index.is_var do return false
 			if set {
-				n := lab_add(l, {op = "load", kind = "i64", a = ordinal})
-				after := lab_add(l, {op = "add", kind = "i64", a = n, b = one, line = int(pos.line)})
-				lab_add(l, {op = "store", a = ordinal, b = after})
+				n := lab_add(l, {op = .Load, kind = .I64, a = ordinal})
+				after := lab_add(l, {op = .Add, kind = .I64, a = n, b = one, line = int(pos.line)})
+				lab_add(l, {op = .Store, a = ordinal, b = after})
 				l.locals[index] = n
 			} else do l.locals[index] = i
 		}
@@ -245,8 +247,8 @@ lab_byte_run :: proc(l: ^Lab_Lowering, body: ^Block, index: ^Binding) -> (^Bindi
 	_, data_name := res.receiver.v.(Ident)
 	if !at_local || !at_name || at.binding != index || !data_local || !data_name do return nil, nil
 	b := data.binding
-	if b == nil || b.is_var || b.boxed || !lab_bytes(lab_binding_type(l, b)) || lab_kind(let.value.type) != "i64" do return nil, nil
+	if b == nil || b.is_var || b.boxed || !lab_bytes(lab_binding_type(l, b)) || lab_kind(let.value.type) != .I64 do return nil, nil
 	id, found := l.locals[b]
-	if !found || l.fn.code[id].kind != "obj" || l.fn.code[id].op == "slot" do return nil, nil
+	if !found || l.fn.code[id].kind != .Obj || l.fn.code[id].op == .Slot do return nil, nil
 	return b, let.value
 }

@@ -96,7 +96,7 @@ lab_variant_maker :: proc(g: ^Gen, call: ^Lab_Call) -> bool {
 	part, ok := g.lab_unions[call.instance]
 	n := len(call.params)
 	if !ok || part.held != 0 || n == 0 || n > 8 || len(call.args) != n || !lab_union(part.type) ||
-	   !lab_forward_type(part.type, "obj", call.records[0]) ||
+	   !lab_forward_type(part.type, .Obj, call.records[0]) ||
 	   call.instance != tprintf("fn_variant_%s_%d", call.records[0], part.index) {
 		return false
 	}
@@ -125,10 +125,10 @@ lab_variant_maker :: proc(g: ^Gen, call: ^Lab_Call) -> bool {
 				kind, key := call.params[i], call.records[i+1]
 				if f != lab_box_ctype(field.type) || f.drop != "" || call.takes[i] != lab_reference(kind) do return false
 				if size == 16 {
-					if kind != "obj" || key != lab_layout_id(f.id) || !lab_ref_option_slot(g, field.type, f) do return false
+					if kind != .Obj || key != lab_layout_id(f.id) || !lab_ref_option_slot(g, field.type, f) do return false
 					m.options |= 1 << uint(i)
 				} else if f.name == "double" {
-					if kind != "i64" || key != "" || !lab_float_type(field.type) do return false
+					if kind != .I64 || key != "" || !lab_float_type(field.type) do return false
 				} else if size == 4 || !lab_forward_type(field.type, kind, key) do return false
 				m.offsets[i] = i16(size == 1 ? -at : at)
 			}
@@ -148,7 +148,7 @@ lab_variant_maker :: proc(g: ^Gen, call: ^Lab_Call) -> bool {
 // but cannot change the retain. Preserve the canonical tag and copy the
 // active pointer, either into its own box or into another Err.
 lab_copy_set_maker :: proc(g: ^Gen, call: ^Lab_Call, part: Lab_Result) -> bool {
-	if g.lab_ref_runtime != .Shared || len(call.params) != 1 || call.params[0] != "obj" || len(call.args) != 1 ||
+	if g.lab_ref_runtime != .Shared || len(call.params) != 1 || call.params[0] != .Obj || len(call.args) != 1 ||
 	   len(call.takes) != 1 || call.takes[0] {
 		return false
 	}
@@ -176,17 +176,18 @@ lab_copy_set_maker :: proc(g: ^Gen, call: ^Lab_Call, part: Lab_Result) -> bool {
 
 // Match the typed bridge's bit copies, not numeric conversions of a
 // distinct value that happens to have floating-point storage.
-lab_held_word :: proc(item: ^Type, kind, key: string) -> bool {
-	if kind == "obj" do return lab_result_word(item, kind, key)
+lab_held_word :: proc(item: ^Type, kind: Lab_Kind, key: string) -> bool {
+	if kind == .Obj do return lab_result_word(item, kind, key)
 	if key != "" do return false
 	f := lab_box_ctype(item)
 	switch kind {
-	case "str": return lab_result_word(item, kind, key)
-	case "bool": return f.name == "bool"
-	case "i64":
+	case .Str: return lab_result_word(item, kind, key)
+	case .Bool: return f.name == "bool"
+	case .I64:
 		if f.name == "double" do return lab_float_type(item)
 		if f.name == "float" do return lab_f32_type(item)
 		return f.name == "int64_t" || f.name == "uint64_t" || f.name == "uint32_t" || f.name == "int32_t"
+	case .Void, .Obj, .Slot, .Str_Slot, .Obj_Slot, .Optional, .F64, .Stack, .Pair_F64:
 	}
 	return false
 }
@@ -226,7 +227,7 @@ lab_held_maker :: proc(g: ^Gen, call: ^Lab_Call, part: Lab_Result, ct: ^C_Type) 
 
 lab_native_maker :: proc(g: ^Gen, call: ^Lab_Call) -> bool {
 	n := len(call.params)
-	if call.deferred || call.no_release || call.result != "obj" || n > LAB_MAX_ENTRY || len(call.records) != n+1 || len(call.takes) != n do return false
+	if call.deferred || call.no_release || call.result != .Obj || n > LAB_MAX_ENTRY || len(call.records) != n+1 || len(call.takes) != n do return false
 	if strings.has_prefix(call.instance, "fn_variant_T") do return lab_variant_maker(g, call)
 	if strings.has_prefix(call.instance, "fn_make_") {
 		if !strings.has_prefix(call.instance, "fn_make_T") do return lab_closure_maker(g, call)
@@ -250,22 +251,22 @@ lab_native_maker :: proc(g: ^Gen, call: ^Lab_Call) -> bool {
 				// Eight arguments bound both the allocation immediate and
 				// the existing single-byte unwind advance, even for all None.
 				f := lab_box_ctype(ft)
-				if n > 8 || kind != "obj" || key != lab_layout_id(f.id) || !lab_ref_option_slot(g, ft, f) do return false
+				if n > 8 || kind != .Obj || key != lab_layout_id(f.id) || !lab_ref_option_slot(g, ft, f) do return false
 				m.options |= 1 << uint(i)
 				limit += 8
 			} else if slot.result == "double" {
-				if kind != "i64" || key != "" || !lab_float_type(ft) do return false
+				if kind != .I64 || key != "" || !lab_float_type(ft) do return false
 			} else if slot.result == "unit" {
-				if kind != "i64" || key != "" || !lab_unit_param(ft) do return false
-			} else if slot.result != kind {
+				if kind != .I64 || key != "" || !lab_unit_param(ft) do return false
+			} else if slot.result != lab_kind_names[kind] {
 				return false
-			} else if kind == "obj" && lab_enum(ft) {
+			} else if kind == .Obj && lab_enum(ft) {
 				// Immortal enum pointers have no reference count.
 				if key != lab_record_key(ft) do return false
 			} else if !lab_forward_type(ft, kind, key) {
 				return false
 			}
-			m.offsets[i] = i16(kind == "bool" || slot.result == "unit" ? -slot.offset : slot.offset)
+			m.offsets[i] = i16(kind == .Bool || slot.result == "unit" ? -slot.offset : slot.offset)
 			m.size = (slot.offset &~ 7) + (slot.result == "word_union" ? 16 : 8)
 		}
 		append(&g.lab_makers, m)

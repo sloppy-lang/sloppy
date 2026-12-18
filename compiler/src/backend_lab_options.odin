@@ -35,7 +35,7 @@ lab_expect :: proc(f: ^Fn_Info) -> bool {
 // the inactive union member. A direct lab-to-lab call needs no adapter.
 lab_option_adapter :: proc(out: ^strings.Builder, name: string, inst: ^Instance) {
 	lab_copy_result_args(out, inst.params, inst)
-	pair := lab_kind(inst.ret) == "optional"
+	pair := lab_kind(inst.ret) == .Optional
 	ref := lab_ref_option(inst.ret)
 	io := lab_interface_option(inst.ret)
 	lab_unpack_args(out, inst)
@@ -114,33 +114,33 @@ lab_value_argument :: proc(out: ^strings.Builder, t: ^Type, at: int) -> int {
 lab_taken_argument :: proc(l: ^Lab_Lowering, call: ^Lab_Call, at: int, t: ^Type, arg: ^Expr, borrowed := false) -> (next: int, success: bool) {
 	if lab_option_type(t) {
 		opt := lab_option(l, arg) or_return
-		call.params[at], call.args[at] = "bool", opt.present
-		call.params[at+1], call.args[at+1] = "i64", opt.value
+		call.params[at], call.args[at] = .Bool, opt.present
+		call.params[at+1], call.args[at+1] = .I64, opt.value
 		return at + 2, true
 	}
 	if lab_reply_set(t) {
-		call.params[at], call.records[at+1] = "obj", lab_record_key(t)
+		call.params[at], call.records[at+1] = .Obj, lab_record_key(t)
 		call.args[at] = lab_set_expr(l, arg, t) or_return
 		append(&l.held_types, t)
 	} else if lab_boxed_number(t) || lab_json_wrapper(t) || lab_held_option(t) || lab_json_box(t) || lab_result_type(t) {
 		// The typed adapter copies the payload. The IR keeps its box.
 		if l.early || !types_equal(t, lab_body_type(l, arg)) do return 0, false
 		if lab_held_union(t) || lab_reply_set(t) || lab_task_held(t) || lab_json_box(t) do append(&l.held_types, t)
-		call.params[at], call.records[at+1] = "obj", lab_record_key(t)
+		call.params[at], call.records[at+1] = .Obj, lab_record_key(t)
 		call.args[at] = lab_expr(l, arg) or_return
 	} else if lab_number_type(t) {
-		call.params[at] = "i64"
+		call.params[at] = .I64
 		call.args[at] = lab_number_value(l, arg, t) or_return
 	} else if lab_char_type(t) {
-		call.params[at] = "i64"
+		call.params[at] = .I64
 		call.args[at] = lab_char_value(l, arg) or_return
 	} else if lab_float_word(t) {
-		call.params[at] = "i64"
+		call.params[at] = .I64
 		call.args[at] = lab_float_value(l, arg) or_return
 	} else {
-		k := lab_ref_option(t) ? "obj" : lab_kind(t)
+		k := lab_ref_option(t) ? .Obj : lab_kind(t)
 		call.params[at], call.takes[at] = k, lab_reference(k) && !borrowed
-		if k == "obj" do call.records[at+1] = lab_record_key(t)
+		if k == .Obj do call.records[at+1] = lab_record_key(t)
 		local, bound := arg.res.(Res_Local)
 		saved := arg.moves
 		if bound && saved {
@@ -152,7 +152,7 @@ lab_taken_argument :: proc(l: ^Lab_Lowering, call: ^Lab_Call, at: int, t: ^Type,
 			}
 		}
 		id, ok := lab_expr(l, arg)
-		if bound && saved do arg.moves = saved
+		if bound && saved && !arg.moves do arg.moves = saved // only if it changed: see `lab_ir_analyze_walked`
 		if !ok do return 0, false
 		call.args[at] = id
 	}
@@ -163,7 +163,7 @@ lab_taken_argument :: proc(l: ^Lab_Lowering, call: ^Lab_Call, at: int, t: ^Type,
 // payload of Some(false) says nothing about presence.
 lab_option_word :: proc(t: ^Type) -> bool {
 	kind := lab_kind(t)
-	return kind == "i64" || kind == "bool" || lab_duration(t) || prune(t).kind == .Void
+	return kind == .I64 || kind == .Bool || lab_duration(t) || prune(t).kind == .Void
 }
 
 lab_bool_option :: proc(t: ^Type) -> bool {
@@ -178,16 +178,16 @@ lab_some_word :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool
 	if lab_char_type(t) do return lab_char_value(l, e)
 	if lab_number_type(t) do return lab_number_value(l, e, t)
 	id := lab_expr(l, e) or_return
-	if l.fn.code[id].kind == "bool" {
-		if l.fn.code[id].op == "const" do return lab_add(l, {op = "const", kind = "i64", value = l.fn.code[id].value}), true
-		return lab_join_value(l, lab_bool_slot(l, id), "i64"), true
+	if l.fn.code[id].kind == .Bool {
+		if l.fn.code[id].op == .Const do return lab_add(l, {op = .Const, kind = .I64, value = l.fn.code[id].value}), true
+		return lab_join_value(l, lab_bool_slot(l, id), .I64), true
 	}
-	return id, l.fn.code[id].kind == "i64"
+	return id, l.fn.code[id].kind == .I64
 }
 
 lab_unwrap_bool :: proc(l: ^Lab_Lowering, word: int) -> int {
-	zero := lab_add(l, {op = "const", kind = "i64"})
-	return lab_add(l, {op = "ne", kind = "bool", a = word, b = zero})
+	zero := lab_add(l, {op = .Const, kind = .I64})
+	return lab_add(l, {op = .Ne, kind = .Bool, a = word, b = zero})
 }
 
 lab_option_type :: proc(t: ^Type) -> bool {
@@ -221,11 +221,11 @@ lab_option_bridge :: proc(out: ^strings.Builder, name: string) -> bool {
 
 lab_option_call :: proc(l: ^Lab_Lowering, e: ^Expr, name: string, args: []int) -> int {
 	n := len(args)
-	call := Lab_Call{instance = name, symbol = name, args = slice.clone(args), result = "i64",
-	                 params = make([]string, n), takes = make([]bool, n)}
+	call := Lab_Call{instance = name, symbol = name, args = slice.clone(args), result = .I64,
+	                 params = make([]Lab_Kind, n), takes = make([]bool, n)}
 	for id, i in args do call.params[i] = l.fn.code[id].kind
 	append(&l.fn.calls, call)
-	return lab_invoke(l, {op = "call", kind = "i64", a = len(l.fn.calls) - 1, line = int(e.pos.line)})
+	return lab_invoke(l, {op = .Call, kind = .I64, a = len(l.fn.calls) - 1, line = int(e.pos.line)})
 }
 
 lab_char_width :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result: int, success: bool) {
@@ -236,8 +236,8 @@ lab_char_width :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result: in
 
 // lab_invoke captures the second word immediately after the tag.
 lab_option_pair :: proc(l: ^Lab_Lowering, tag: int) -> Lab_Option {
-	zero := lab_add(l, {op = "const", kind = "i64"})
-	return {lab_add(l, {op = "eq", kind = "bool", a = tag, b = zero}), tag + 1}
+	zero := lab_add(l, {op = .Const, kind = .I64})
+	return {lab_add(l, {op = .Eq, kind = .Bool, a = tag, b = zero}), tag + 1}
 }
 
 lab_option :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: Lab_Option, success: bool) {
@@ -249,28 +249,28 @@ lab_option :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: Lab_Option, success: 
 		inner := prune(t.args[0])
 		#partial switch v in e.v {
 		case Int_Lit:
-			if lab_kind(inner) == "i64" || lab_number_type(inner) {
+			if lab_kind(inner) == .I64 || lab_number_type(inner) {
 				if n, ok := lab_integer(v.text); ok && n >= 0 {
-					value := lab_add(l, {op = "const", kind = "i64", value = n})
-					return {lab_add(l, {op = "const", kind = "bool", value = 1}), value}, true
+					value := lab_add(l, {op = .Const, kind = .I64, value = n})
+					return {lab_add(l, {op = .Const, kind = .Bool, value = 1}), value}, true
 				}
 			}
 		case Bool_Lit:
 			if types_equal(inner, t_bool) {
-				value := lab_add(l, {op = "const", kind = "i64", value = v.value ? 1 : 0})
-				return {lab_add(l, {op = "const", kind = "bool", value = 1}), value}, true
+				value := lab_add(l, {op = .Const, kind = .I64, value = v.value ? 1 : 0})
+				return {lab_add(l, {op = .Const, kind = .Bool, value = 1}), value}, true
 			}
 		case Char_Lit:
 			if lab_char_type(inner) {
-				value := lab_add(l, {op = "const", kind = "i64", value = i64(v.value)})
-				return {lab_add(l, {op = "const", kind = "bool", value = 1}), value}, true
+				value := lab_add(l, {op = .Const, kind = .I64, value = i64(v.value)})
+				return {lab_add(l, {op = .Const, kind = .Bool, value = 1}), value}, true
 			}
 		case Unary:
 			if v.op == .Neg {
-				if lit, direct := v.value.v.(Int_Lit); direct && (lab_kind(inner) == "i64" || lab_number_type(inner)) {
+				if lit, direct := v.value.v.(Int_Lit); direct && (lab_kind(inner) == .I64 || lab_number_type(inner)) {
 					if n, ok := lab_integer(lit.text, true); ok {
-						value := lab_add(l, {op = "const", kind = "i64", value = n})
-						return {lab_add(l, {op = "const", kind = "bool", value = 1}), value}, true
+						value := lab_add(l, {op = .Const, kind = .I64, value = n})
+						return {lab_add(l, {op = .Const, kind = .Bool, value = 1}), value}, true
 					}
 				}
 			}
@@ -294,42 +294,42 @@ lab_option :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: Lab_Option, success: 
 			return lab_option_pair(l, id), true
 		}
 	case If_Expr:
-		present := lab_join_slot(l, "bool")
-		value := lab_if_value(l, e, v, "i64", present) or_return
-		return {lab_join_value(l, present, "bool"), value}, true
+		present := lab_join_slot(l, .Bool)
+		value := lab_if_value(l, e, v, .I64, present) or_return
+		return {lab_join_value(l, present, .Bool), value}, true
 	case Match_Expr:
-		present := lab_join_slot(l, "bool")
-		value := lab_match_value(l, v, "i64", present) or_return
-		return {lab_join_value(l, present, "bool"), value}, true
+		present := lab_join_slot(l, .Bool)
+		value := lab_match_value(l, v, .I64, present) or_return
+		return {lab_join_value(l, present, .Bool), value}, true
 	case Binary:
 		// `a ?? b` whose result is still optional preserves b's presence.
 		// Evaluate b only when a is absent, as the ordinary expression does.
 		if v.op != .Coalesce || !lab_option_type(lab_body_type(l, e)) do return {}, false
 		if outer := lab_body_type(l, v.left); lab_result_type(outer) && types_equal(outer.args[0], lab_body_type(l, e)) &&
-		   lab_result_value_kind(outer.args[0]) == "optional" {
+		   lab_result_value_kind(outer.args[0]) == .Optional {
 			// `result ?? None`: an Ok keeps its option, None included. The value is
 			// read only from an Ok, and an Err takes the right side.
 			start := len(l.temps)
 			box := lab_expr(l, v.left) or_return
 			ok := lab_result_part(l, v.left, .Is_Ok, box)
-			present := lab_join_slot(l, "bool")
-			value := lab_join_slot(l, "i64")
-			miss := lab_add(l, {op = "unless", a = ok})
+			present := lab_join_slot(l, .Bool)
+			value := lab_join_slot(l, .I64)
+			miss := lab_add(l, {op = .Unless, a = ok})
 			inner := lab_option_pair(l, lab_result_part(l, v.left, .Value, box))
 			lab_bool_store(l, present, inner.present)
-			lab_add(l, {op = "store", a = value, b = inner.value})
+			lab_add(l, {op = .Store, a = value, b = inner.value})
 			lab_release(l, l.temps[start:])
-			skip := lab_add(l, {op = "jump"})
+			skip := lab_add(l, {op = .Jump})
 			l.fn.code[miss].target = len(l.fn.code)
 			lab_release(l, l.temps[start:])
 			resize(&l.temps, start)
 			right := lab_option(l, v.right) or_return
 			lab_bool_store(l, present, right.present)
-			lab_add(l, {op = "store", a = value, b = right.value})
+			lab_add(l, {op = .Store, a = value, b = right.value})
 			lab_release(l, l.temps[start:])
 			resize(&l.temps, start)
 			l.fn.code[skip].target = len(l.fn.code)
-			return {lab_join_value(l, present, "bool"), lab_join_value(l, value, "i64")}, true
+			return {lab_join_value(l, present, .Bool), lab_join_value(l, value, .I64)}, true
 		}
 		start := len(l.temps)
 		left: Lab_Option
@@ -346,21 +346,21 @@ lab_option :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: Lab_Option, success: 
 		}
 		lab_release(l, l.temps[start:])
 		resize(&l.temps, start)
-		present := lab_join_slot(l, "bool")
-		value := lab_join_slot(l, "i64")
-		miss := lab_add(l, {op = "unless", a = outer_present})
+		present := lab_join_slot(l, .Bool)
+		value := lab_join_slot(l, .I64)
+		miss := lab_add(l, {op = .Unless, a = outer_present})
 		lab_bool_store(l, present, left.present)
-		lab_add(l, {op = "store", a = value, b = left.value})
-		skip := lab_add(l, {op = "jump"})
+		lab_add(l, {op = .Store, a = value, b = left.value})
+		skip := lab_add(l, {op = .Jump})
 		l.fn.code[miss].target = len(l.fn.code)
 		start = len(l.temps)
 		right := lab_option(l, v.right) or_return
 		lab_bool_store(l, present, right.present)
-		lab_add(l, {op = "store", a = value, b = right.value})
+		lab_add(l, {op = .Store, a = value, b = right.value})
 		lab_release(l, l.temps[start:])
 		resize(&l.temps, start)
 		l.fn.code[skip].target = len(l.fn.code)
-		return {lab_join_value(l, present, "bool"), lab_join_value(l, value, "i64")}, true
+		return {lab_join_value(l, present, .Bool), lab_join_value(l, value, .I64)}, true
 	}
 	if field, ok := e.v.(Field_Expr); ok {
 		if field_optional(field) || chain_is_optional(field.base) {
@@ -371,23 +371,23 @@ lab_option :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: Lab_Option, success: 
 			    inner != nil && inner.kind == .Named && inner.info == range_info) {
 				receiver := lab_ref_value(l, field.base) or_return
 				present := lab_ref_present(l, field.base, receiver)
-				slot := lab_join_slot(l, "i64")
-				miss := lab_add(l, {op = "unless", a = present})
+				slot := lab_join_slot(l, .I64)
+				miss := lab_add(l, {op = .Unless, a = present})
 				start := len(l.temps)
 				arg := lab_ref_get(l, field.base, receiver)
 				length: int
 				if inner != nil && inner.kind == .Named && inner.info == range_info {
 					length = lab_range_length(l, e, arg, inner)
 				} else if types_equal(inner, t_string) {
-					length = lab_add(l, {op = "length", kind = "i64", a = arg})
+					length = lab_add(l, {op = .Length, kind = .I64, a = arg})
 				} else {
 					length = lab_bytes_load(l, e, lab_record_key(inner), arg)
 				}
-				lab_join_store(l, slot, length, "i64")
+				lab_join_store(l, slot, length, .I64)
 				lab_release(l, l.temps[start:])
 				resize(&l.temps, start)
 				l.fn.code[miss].target = len(l.fn.code)
-				return {present, lab_join_value(l, slot, "i64")}, true
+				return {present, lab_join_value(l, slot, .I64)}, true
 			}
 		}
 		tag := lab_option_field(l, e, field) or_return
@@ -404,32 +404,32 @@ lab_option :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: Lab_Option, success: 
 			}
 		}
 		if local.binding in l.gen.fc.dropped {
-			return {lab_add(l, {op = "const", kind = "bool"}), lab_add(l, {op = "const", kind = "i64"})}, true
+			return {lab_add(l, {op = .Const, kind = .Bool}), lab_add(l, {op = .Const, kind = .I64})}, true
 		}
 		if cells, deferred := l.defer_options[local.binding]; deferred {
-			present := lab_text_call(l, e, {instance = "fn_sql_flag_get", result = "bool",
-			    params = slice.clone([]string{"obj"}), records = slice.clone([]string{"", lab_defer_key()}),
+			present := lab_text_call(l, e, {instance = "fn_sql_flag_get", result = .Bool,
+			    params = slice.clone([]Lab_Kind{.Obj}), records = slice.clone([]string{"", lab_defer_key()}),
 			    takes = make([]bool, 1), args = slice.clone([]int{cells.present})})
-			value := lab_text_call(l, e, {instance = "fn_defer_i64_get", result = "i64",
-			    params = slice.clone([]string{"obj"}), records = slice.clone([]string{"", lab_defer_key()}),
+			value := lab_text_call(l, e, {instance = "fn_defer_i64_get", result = .I64,
+			    params = slice.clone([]Lab_Kind{.Obj}), records = slice.clone([]string{"", lab_defer_key()}),
 			    takes = make([]bool, 1), args = slice.clone([]int{cells.value})})
 			return {present, value}, true
 		}
 		opt, found := l.options[local.binding]
-		if found && l.fn.code[opt.present].op == "slot" {
+		if found && l.fn.code[opt.present].op == .Slot {
 			// Snapshot both words, so a let never aliases mutable storage.
-			return {lab_join_value(l, opt.present, "bool"), lab_join_value(l, opt.value, "i64")}, true
+			return {lab_join_value(l, opt.present, .Bool), lab_join_value(l, opt.value, .I64)}, true
 		}
 		return opt, found
 	}
 	if none, ok := e.res.(Res_Unit); ok && none.info == option_info && none.index == 1 {
-		return {lab_add(l, {op = "const", kind = "bool"}), lab_add(l, {op = "const", kind = "i64"})}, true
+		return {lab_add(l, {op = .Const, kind = .Bool}), lab_add(l, {op = .Const, kind = .I64})}, true
 	}
 	if some, ok := e.res.(Res_Variant_Call); ok && some.info == option_info && some.index == 0 && len(some.slots) == 1 {
 		item := lab_body_type(l, some.slots[0])
 		if !lab_option_word(item) && !lab_char_type(item) do return {}, false
 		value := lab_some_word(l, some.slots[0]) or_return
-		return {lab_add(l, {op = "const", kind = "bool", value = 1}), value}, true
+		return {lab_add(l, {op = .Const, kind = .Bool, value = 1}), value}, true
 	}
 	if res, ok := e.res.(Res_Const); ok {
 		if res.binding.at_start == nil && res.binding.const_value != nil && res.binding.const_value != e && lab_option_type(lab_body_type(l, e)) {
@@ -462,9 +462,9 @@ lab_option :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: Lab_Option, success: 
 	}
 	// Optional chaining can lift an ordinary scalar result (e.g.
 	// c?.byteLength()). Only a concrete optional callee returns two words.
-	if inst := l.gen.fc.lab_calls[e]; inst != nil && lab_kind(inst.ret) == "optional" {
+	if inst := l.gen.fc.lab_calls[e]; inst != nil && lab_kind(inst.ret) == .Optional {
 		op := lab_call(l, e, false) or_return
-		if l.fn.calls[op.a].result != "optional" do return {}, false
+		if l.fn.calls[op.a].result != .Optional do return {}, false
 		return lab_option_pair(l, lab_invoke(l, op)), true
 	}
 	if res.f.library != "prelude" || res.receiver == nil do return {}, false
@@ -478,7 +478,7 @@ lab_option :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: Lab_Option, success: 
 	case "indexOf":
 		value = lab_index_of(l, e) or_return
 	case "peek":
-		if lab_kind(res.receiver.type) != "str" || len(res.slots) != 1 || lab_kind(res.slots[0].type) != "i64" do return {}, false
+		if lab_kind(res.receiver.type) != .Str || len(res.slots) != 1 || lab_kind(res.slots[0].type) != .I64 do return {}, false
 		text := lab_expr(l, res.receiver) or_return
 		at := lab_expr(l, res.slots[0]) or_return
 		value = lab_option_call(l, e, "fn_peek_char", {text, at})
@@ -492,8 +492,8 @@ lab_option :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: Lab_Option, success: 
 		return {opt.present, lab_option_call(l, e, "fn_char_width", {opt.value})}, true
 	case: return {}, false
 	}
-	zero := lab_add(l, {op = "const", kind = "i64"})
-	return {lab_add(l, {op = "ge", kind = "bool", a = value, b = zero}), value}, true
+	zero := lab_add(l, {op = .Const, kind = .I64})
+	return {lab_add(l, {op = .Ge, kind = .Bool, a = value, b = zero}), value}, true
 }
 
 // `bytes? .at(i)` keeps the index unevaluated when the bytes are absent.
@@ -501,53 +501,53 @@ lab_option :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: Lab_Option, success: 
 lab_lifted_bytes_at :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result: Lab_Option, success: bool) {
 	base := lab_body_type(l, res.receiver)
 	if !lab_ref_option(base) || !lab_bytes(base.args[0]) || len(res.slots) != 1 || res.slots[0] == nil do return {}, false
-	if lab_kind(lab_body_type(l, res.slots[0])) != "i64" do return {}, false
+	if lab_kind(lab_body_type(l, res.slots[0])) != .I64 do return {}, false
 	receiver := lab_ref_value(l, res.receiver) or_return
 	present := lab_ref_present(l, res.receiver, receiver)
-	slot := lab_join_slot(l, "i64")
-	miss := lab_add(l, {op = "unless", a = present})
+	slot := lab_join_slot(l, .I64)
+	miss := lab_add(l, {op = .Unless, a = present})
 	start := len(l.temps)
 	arg := lab_ref_get(l, res.receiver, receiver)
 	index := lab_expr(l, res.slots[0]) or_return
 	id := lab_bytes_load(l, e, lab_record_key(base.args[0]), arg, index)
-	lab_join_store(l, slot, id, "i64")
+	lab_join_store(l, slot, id, .I64)
 	lab_release(l, l.temps[start:])
 	resize(&l.temps, start)
 	l.fn.code[miss].target = len(l.fn.code)
-	return {present, lab_join_value(l, slot, "i64")}, true
+	return {present, lab_join_value(l, slot, .I64)}, true
 }
 
 // `string? .slice(from, to)` keeps the arguments unevaluated on a miss.
 lab_lifted_slice :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result: int, success: bool) {
 	base := lab_body_type(l, res.receiver)
-	if !lab_ref_option(base) || lab_kind(base.args[0]) != "str" || len(res.slots) != 2 || res.slots[0] == nil do return 0, false
-	if lab_kind(lab_body_type(l, res.slots[0])) != "i64" do return 0, false
+	if !lab_ref_option(base) || lab_kind(base.args[0]) != .Str || len(res.slots) != 2 || res.slots[0] == nil do return 0, false
+	if lab_kind(lab_body_type(l, res.slots[0])) != .I64 do return 0, false
 	end := lab_text_arg(res, 1)
 	if end == nil do return 0, false
 	t := lab_body_type(l, e)
-	slot := lab_join_slot(l, "obj")
+	slot := lab_join_slot(l, .Obj)
 	receiver := lab_ref_value(l, res.receiver) or_return
 	present := lab_ref_present(l, res.receiver, receiver)
-	miss := lab_add(l, {op = "unless", a = present})
+	miss := lab_add(l, {op = .Unless, a = present})
 	start := len(l.temps)
 	text := lab_ref_get(l, res.receiver, receiver)
 	from := lab_expr(l, res.slots[0]) or_return
 	to := lab_option(l, end) or_return
 	name := aprintf("fn_text_slice_%s_%d", l.gen.fc.name, len(l.fn.calls))
-	id := lab_text_call(l, e, {instance = name, result = "str", params = slice.clone([]string{"str", "i64", "bool", "i64"}),
+	id := lab_text_call(l, e, {instance = name, result = .Str, params = slice.clone([]Lab_Kind{.Str, .I64, .Bool, .I64}),
 	                           takes = make([]bool, 4), args = slice.clone([]int{text, from, to.present, to.value})})
 	id = lab_ref_some(l, e, t, id)
 	lab_take(l, id)
-	lab_join_store(l, slot, id, "obj")
+	lab_join_store(l, slot, id, .Obj)
 	lab_release(l, l.temps[start:])
 	resize(&l.temps, start)
-	done := lab_add(l, {op = "jump"})
+	done := lab_add(l, {op = .Jump})
 	l.fn.code[miss].target = len(l.fn.code)
 	none := lab_ref_none(l, e, lab_record_key(t))
 	lab_take(l, none)
-	lab_join_store(l, slot, none, "obj")
+	lab_join_store(l, slot, none, .Obj)
 	l.fn.code[done].target = len(l.fn.code)
-	return lab_join_value(l, slot, "obj"), true
+	return lab_join_value(l, slot, .Obj), true
 }
 
 lab_lifted :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> bool {
@@ -601,12 +601,12 @@ lab_lifted_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call, site := Lab_D
 	held := lab_held_option(t)
 	if held do append(&l.held_types, t)
 	nullable := held || lab_nullable(t)
-	kind := nullable ? "obj" : "i64"
+	kind := nullable ? Lab_Kind.Obj : Lab_Kind.I64
 	value := lab_join_slot(l, kind)
 	present := receiver.present
 	pair := lab_option_type(ret)
-	if pair do present = lab_join_slot(l, "bool")
-	miss := lab_add(l, {op = "unless", a = receiver.present})
+	if pair do present = lab_join_slot(l, .Bool)
+	miss := lab_add(l, {op = .Unless, a = receiver.present})
 	start := len(l.temps)
 	arg := receiver.value
 	if ref {
@@ -630,8 +630,8 @@ lab_lifted_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call, site := Lab_D
 	}
 	if pair {
 		opt := lab_option_pair(l, id)
-		lab_join_store(l, present, opt.present, "bool")
-		lab_join_store(l, value, opt.value, "i64")
+		lab_join_store(l, present, opt.present, .Bool)
+		lab_join_store(l, value, opt.value, .I64)
 	} else if nullable {
 		if held {
 			switch {
@@ -644,21 +644,21 @@ lab_lifted_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call, site := Lab_D
 			}
 		} else if !lab_ref_option(ret) do id = lab_ref_some(l, e, t, id)
 		lab_take(l, id)
-		lab_join_store(l, value, id, "obj")
+		lab_join_store(l, value, id, .Obj)
 	} else do lab_join_store(l, value, id, l.fn.code[id].kind)
 	lab_release(l, l.temps[start:])
 	resize(&l.temps, start)
 	done := -1
-	if nullable do done = lab_add(l, {op = "jump"})
+	if nullable do done = lab_add(l, {op = .Jump})
 	l.fn.code[miss].target = len(l.fn.code)
 	if nullable {
 		// Both predecessors must move one typed owner into the cell.
 		none := held ? lab_result_part(l, e, .None, -1) : lab_ref_none(l, e, lab_record_key(t))
 		lab_take(l, none)
-		lab_join_store(l, value, none, "obj")
+		lab_join_store(l, value, none, .Obj)
 		l.fn.code[done].target = len(l.fn.code)
 	}
-	if pair do present = lab_join_value(l, present, "bool")
+	if pair do present = lab_join_value(l, present, .Bool)
 	return {present, lab_join_value(l, value, kind)}, true
 }
 
@@ -697,8 +697,8 @@ lab_option_pattern :: proc(l: ^Lab_Lowering, t: ^Type, id, tag: int, ctor: Pat_C
 lab_option_equal :: proc(l: ^Lab_Lowering, e: ^Expr, v: Binary) -> (result: int, success: bool) {
 	a := lab_option(l, v.left) or_return
 	b := lab_option(l, v.right) or_return
-	equal := lab_text_call(l, e, {instance = "fn_option_equal", result = "bool",
-	    params = slice.clone([]string{"bool", "i64", "bool", "i64"}), takes = make([]bool, 4),
+	equal := lab_text_call(l, e, {instance = "fn_option_equal", result = .Bool,
+	    params = slice.clone([]Lab_Kind{.Bool, .I64, .Bool, .I64}), takes = make([]bool, 4),
 	    args = slice.clone([]int{a.present, a.value, b.present, b.value})})
 	return v.op == .Eq ? equal : lab_not(l, equal), true
 }
@@ -723,9 +723,9 @@ lab_require_payload :: proc(l: ^Lab_Lowering, v: Binary, panic_call: Res_Call, t
 		present, value = opt.present, opt.value
 	} else do return 0, false
 	if !types_equal(left.args[0], t) do return 0, false
-	pass := lab_add(l, {op = "when", a = present})
+	pass := lab_add(l, {op = .When, a = present})
 	start := len(l.temps)
-	_ = lab_panic_string(l, v.right, panic_call, "i64") or_return
+	_ = lab_panic_string(l, v.right, panic_call, .I64) or_return
 	lab_release(l, l.temps[start:])
 	resize(&l.temps, start)
 	l.fn.code[pass].target = len(l.fn.code)
@@ -737,27 +737,27 @@ lab_require_payload :: proc(l: ^Lab_Lowering, v: Binary, panic_call: Res_Call, t
 
 lab_coalesce :: proc(l: ^Lab_Lowering, v: Binary) -> (result: int, success: bool) {
 	right := lab_body_type(l, v.right)
-	if lab_kind(lab_body_type(l, v.left)) != "optional" || !lab_option_word(right) && !lab_char_type(right) do return 0, false
+	if lab_kind(lab_body_type(l, v.left)) != .Optional || !lab_option_word(right) && !lab_char_type(right) do return 0, false
 	opt := lab_option(l, v.left) or_return
 	if lab_bool_option(lab_body_type(l, v.left)) {
-		slot := lab_join_slot(l, "bool")
-		miss := lab_add(l, {op = "unless", a = opt.present})
-		lab_add(l, {op = "store", a = slot, b = opt.value})
-		skip := lab_add(l, {op = "jump"})
+		slot := lab_join_slot(l, .Bool)
+		miss := lab_add(l, {op = .Unless, a = opt.present})
+		lab_add(l, {op = .Store, a = slot, b = opt.value})
+		skip := lab_add(l, {op = .Jump})
 		l.fn.code[miss].target = len(l.fn.code)
-		if !lab_join_arm(l, slot, v.right, "bool") do return 0, false
+		if !lab_join_arm(l, slot, v.right, .Bool) do return 0, false
 		l.fn.code[skip].target = len(l.fn.code)
-		return lab_join_value(l, slot, "bool"), true
+		return lab_join_value(l, slot, .Bool), true
 	}
-	slot := lab_add(l, {op = "slot", kind = "slot", a = opt.value})
-	skip := lab_add(l, {op = "when", a = opt.present})
+	slot := lab_add(l, {op = .Slot, kind = .Slot, a = opt.value})
+	skip := lab_add(l, {op = .When, a = opt.present})
 	start := len(l.temps)
-	other := lab_value_operand(l, v.right, "i64", lab_char_type(right) ? right : nil) or_return
-	lab_add(l, {op = "store", a = slot, b = other})
+	other := lab_value_operand(l, v.right, .I64, lab_char_type(right) ? right : nil) or_return
+	lab_add(l, {op = .Store, a = slot, b = other})
 	lab_release(l, l.temps[start:])
 	resize(&l.temps, start)
 	l.fn.code[skip].target = len(l.fn.code)
-	return lab_add(l, {op = "load", kind = "i64", a = slot}), true
+	return lab_add(l, {op = .Load, kind = .I64, a = slot}), true
 }
 
 // A payload expression of the inner type goes where an optional is expected
@@ -772,7 +772,7 @@ lab_auto_option :: proc(l: ^Lab_Lowering, e: ^Expr, t: ^Type) -> (result: Lab_Op
 	if !lab_option_word(inner) && !lab_char_type(inner) do return {}, false
 	value, ok := lab_some_word(l, e)
 	if !ok do return {}, false
-	return {lab_add(l, {op = "const", kind = "bool", value = 1}), value}, true
+	return {lab_add(l, {op = .Const, kind = .Bool, value = 1}), value}, true
 }
 
 lab_bind_some :: proc(l: ^Lab_Lowering, b: ^Binding, value: int) -> bool {
@@ -793,7 +793,7 @@ lab_bind_some :: proc(l: ^Lab_Lowering, b: ^Binding, value: int) -> bool {
 lab_option_let :: proc(l: ^Lab_Lowering, b: ^Binding, v: Let_Stmt, loop: ^Lab_Loop) -> bool {
 	if b == nil || b.boxed || let_err_name(v) != "" do return false
 	if v.otherwise != nil && lab_db_handle(lab_binding_type(l, b)) do return lab_sql_open(l, b, v, loop)
-	if v.is_var && (v.otherwise != nil || lab_kind(lab_binding_type(l, b)) != "optional") do return false
+	if v.is_var && (v.otherwise != nil || lab_kind(lab_binding_type(l, b)) != .Optional) do return false
 	if v.otherwise != nil && lab_nullable(lab_body_type(l, v.value)) do return lab_ref_test(l, v.value, b, v.otherwise, loop)
 	if v.otherwise != nil && lab_field_box(l, lab_body_type(l, v.value)) do return lab_field_bind(l, v.value, b, v.otherwise, loop)
 	opt, ok := lab_option(l, v.value)
@@ -802,11 +802,11 @@ lab_option_let :: proc(l: ^Lab_Lowering, b: ^Binding, v: Let_Stmt, loop: ^Lab_Lo
 	if v.otherwise == nil {
 		if !lab_option_type(lab_binding_type(l, b)) do return false
 		if v.is_var && l.gen.ir_only != nil && l.defer_vars[b] {
-			present := lab_text_call(l, v.value, {instance = "fn_sql_flag", result = "obj",
-			    params = slice.clone([]string{"bool"}), records = slice.clone([]string{lab_defer_key(), ""}),
+			present := lab_text_call(l, v.value, {instance = "fn_sql_flag", result = .Obj,
+			    params = slice.clone([]Lab_Kind{.Bool}), records = slice.clone([]string{lab_defer_key(), ""}),
 			    takes = make([]bool, 1), args = slice.clone([]int{opt.present})})
-			value := lab_text_call(l, v.value, {instance = "fn_defer_i64", result = "obj",
-			    params = slice.clone([]string{"i64"}), records = slice.clone([]string{lab_defer_key(), ""}),
+			value := lab_text_call(l, v.value, {instance = "fn_defer_i64", result = .Obj,
+			    params = slice.clone([]Lab_Kind{.I64}), records = slice.clone([]string{lab_defer_key(), ""}),
 			    takes = make([]bool, 1), args = slice.clone([]int{opt.value})})
 			lab_take(l, present)
 			append(&l.owned, present)
@@ -817,12 +817,12 @@ lab_option_let :: proc(l: ^Lab_Lowering, b: ^Binding, v: Let_Stmt, loop: ^Lab_Lo
 		}
 		if v.is_var {
 			opt.present = lab_bool_slot(l, opt.present)
-			opt.value = lab_add(l, {op = "slot", kind = "slot", a = opt.value})
+			opt.value = lab_add(l, {op = .Slot, kind = .Slot, a = opt.value})
 		}
 		l.options[b] = opt
 		return true
 	}
-	skip := lab_add(l, {op = "when", a = opt.present})
+	skip := lab_add(l, {op = .When, a = opt.present})
 	falls, valid := lab_sequence(l, v.otherwise, loop, false)
 	if !valid || falls do return false
 	l.fn.code[skip].target = len(l.fn.code)
@@ -846,12 +846,12 @@ lab_condition_binding :: proc(l: ^Lab_Lowering, e: ^Expr, b: ^Binding) -> bool {
 	opt, ok := lab_option(l, e)
 	if !ok || !lab_bind_some(l, b, opt.value) do return false
 	lab_end_expr(l)
-	lab_add(l, {op = "unless", a = opt.present, target = -1})
+	lab_add(l, {op = .Unless, a = opt.present, target = -1})
 	return true
 }
 
 lab_option_return :: proc(l: ^Lab_Lowering, e: ^Expr) -> bool {
-	if lab_kind(lab_body_type(l, e)) != "optional" do return false
+	if lab_kind(lab_body_type(l, e)) != .Optional do return false
 	opt, ok := lab_option(l, e)
 	if !ok do return false
 	return lab_return_pair(l, opt)
@@ -859,9 +859,9 @@ lab_option_return :: proc(l: ^Lab_Lowering, e: ^Expr) -> bool {
 
 lab_return_pair :: proc(l: ^Lab_Lowering, opt: Lab_Option) -> bool {
 	lab_finish(l)
-	miss := lab_add(l, {op = "unless", a = opt.present})
-	lab_add(l, {op = "some", a = opt.value})
+	miss := lab_add(l, {op = .Unless, a = opt.present})
+	lab_add(l, {op = .Some, a = opt.value})
 	l.fn.code[miss].target = len(l.fn.code)
-	lab_add(l, {op = "none"})
+	lab_add(l, {op = .None})
 	return true
 }

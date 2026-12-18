@@ -321,6 +321,7 @@ Test_Decl :: struct {
 	from_feature: bool, // a scenario of a `.feature` file, each of whose statements is a line of it: see gherkin.odin
 	tags:         []string, // a scenario's tags, without `@`, which `--tag` chooses by
 	skipped:      string, // why a scenario tagged `@skip` isn't run: it's said as a skip, and it's still checked
+	made:         [dynamic]Box_Use, // what its body makes an interface's value: see `note_made_value`
 }
 
 // `step "a customer with {n} orders" (n: int) { ... }`, after `import std/gherkin`: a test function that lines of a `.feature` file call.
@@ -342,6 +343,7 @@ Const_Decl :: struct {
 	type:  ^Type_Expr,
 	value: ^Expr,
 	extern_const: ^Fn_Decl, // `const NAME: T` in an `extern` block: C's `NAME`, read where it's used and not kept
+	made:  [dynamic]Box_Use, // what its value, worked out at start, makes an interface's value: see `note_made_value`
 	literal_facts: string, // the file a package was made from, if its first argument names one
 }
 

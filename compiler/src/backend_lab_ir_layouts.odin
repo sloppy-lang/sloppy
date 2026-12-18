@@ -1,5 +1,8 @@
 package sloppy
 
+import "core:hash"
+import "core:slice"
+
 // The same concrete slots drive construction, projection, comparison and
 // destruction. Publish the pointer before walking a recursive record's fields.
 // No recursive edge may require the size of an unfinished inline value.
@@ -17,7 +20,7 @@ lab_ir_require :: proc(g: ^Gen, t: ^Type, depth := 0) -> bool {
 		return ready
 	}
 	t := ct.type
-	if !lab_result_closed(t) do return false
+	if !lab_result_closed(t) || !lab_ir_may_write() do return false
 	g.ir_only.ready[ct] = false
 	g.ir_only.active[ct] = true
 	defer delete_key(&g.ir_only.active, ct)
@@ -163,6 +166,7 @@ lab_ir_conversion :: proc(g: ^Gen, from, to: ^Type) -> string {
 	if dst.type.kind == .Set do id = lab_ir_type_id(concrete)
 	name := aprintf("conv_%d_%d", id, dst.id)
 	if name in g.ir_only.converters do return name
+	if !lab_ir_may_write() do return ""
 	if lab_interface(to) do return lab_ir_vtable(g, name, concrete, src, dst)
 	from, to := src.type, dst.type
 	if to.kind == .Set do from = concrete
@@ -219,8 +223,105 @@ lab_ir_value_shape :: proc(g: ^Gen, ct: ^C_Type) -> Lab_Mem_Shape {
 	return shape
 }
 
+// Odin seeds each map from the address of its storage, so a map is walked
+// in another order in each run. A walk that makes functions, literals or data
+// goes in order of the keys instead, so a program builds the same each time:
+// what it makes in that order reaches the objects.
+Lab_IR_Entry :: struct($K, $V: typeid) {
+	key:   K,
+	value: V,
+}
+
+lab_ir_names :: proc(m: map[string]$V) -> []Lab_IR_Entry(string, V) {
+	out := make([]Lab_IR_Entry(string, V), len(m), context.temp_allocator)
+	keys := make([]Lab_IR_Key, len(m), context.temp_allocator)
+	i := 0
+	for k, v in m {
+		out[i] = {k, v}
+		keys[i] = {hash.fnv64a(transmute([]u8)k), u32(i)}
+		i += 1
+	}
+	out = lab_ir_in_order(out, keys)
+	// Two names with the same hash go in the order of the names.
+	for j := 1; j < len(out); j += 1 {
+		for k := j; k > 0 && keys[k].key == keys[k - 1].key && out[k].key < out[k - 1].key; k -= 1 do out[k], out[k - 1] = out[k - 1], out[k]
+	}
+	return out
+}
+
+lab_ir_numbers :: proc(m: map[int]$V) -> []Lab_IR_Entry(int, V) {
+	out := make([]Lab_IR_Entry(int, V), len(m), context.temp_allocator)
+	keys := make([]Lab_IR_Key, len(m), context.temp_allocator)
+	i := 0
+	for k, v in m {
+		out[i] = {k, v}
+		keys[i] = {u64(k) ~ (1 << 63), u32(i)}
+		i += 1
+	}
+	return lab_ir_in_order(out, keys)
+}
+
+// By id, which is a hash of the type's key and never shared.
+lab_ir_ctypes :: proc(m: map[^C_Type]$V) -> []Lab_IR_Entry(^C_Type, V) {
+	out := make([]Lab_IR_Entry(^C_Type, V), len(m), context.temp_allocator)
+	keys := make([]Lab_IR_Key, len(m), context.temp_allocator)
+	i := 0
+	for k, v in m {
+		out[i] = {k, v}
+		keys[i] = {u64(k.id) ~ (1 << 63), u32(i)}
+		i += 1
+	}
+	return lab_ir_in_order(out, keys)
+}
+
+// `items` put in an order of their names, in place: by a hash of the name, and two with the same hash by the name.
+lab_ir_by_name :: proc(items: []$T, name: proc(item: T) -> string) {
+	keys := make([]Lab_IR_Key, len(items), context.temp_allocator)
+	for item, i in items do keys[i] = {hash.fnv64a(transmute([]u8)name(item)), u32(i)}
+	sorted := lab_ir_in_order(items, keys)
+	for j := 1; j < len(sorted); j += 1 {
+		for k := j; k > 0 && keys[k].key == keys[k - 1].key && name(sorted[k]) < name(sorted[k - 1]); k -= 1 do sorted[k], sorted[k - 1] = sorted[k - 1], sorted[k]
+	}
+	copy(items, sorted)
+}
+
+Lab_IR_Key :: struct {
+	key:   u64,
+	index: u32,
+}
+
+// `items` in the order of their keys, smallest first, and `keys` sorted with them. A radix sort, a byte a pass, which passes over a byte
+// every key has the same: core:slice's sort calls back for each comparison, which is slow for many items.
+lab_ir_in_order :: proc(items: []$T, keys: []Lab_IR_Key) -> []T {
+	if len(keys) <= 16 {
+		for j := 1; j < len(keys); j += 1 {
+			for k := j; k > 0 && keys[k].key < keys[k - 1].key; k -= 1 do keys[k], keys[k - 1] = keys[k - 1], keys[k]
+		}
+	} else {
+		other := make([]Lab_IR_Key, len(keys), context.temp_allocator)
+		from, to := keys, other
+		for shift := uint(0); shift < 64; shift += 8 {
+			counts: [257]int
+			for k in from do counts[(k.key >> shift) & 0xff + 1] += 1
+			if counts[(from[0].key >> shift) & 0xff + 1] == len(from) do continue
+			for b in 1 ..< len(counts) do counts[b] += counts[b - 1]
+			for k in from {
+				bucket := (k.key >> shift) & 0xff
+				to[counts[bucket]] = k
+				counts[bucket] += 1
+			}
+			from, to = to, from
+		}
+		if raw_data(from) != raw_data(keys) do copy(keys, from)
+	}
+	out := make([]T, len(items), context.temp_allocator)
+	for k, i in keys do out[i] = items[k.index]
+	return out
+}
+
 lab_ir_equality :: proc(g: ^Gen, ct: ^C_Type, entries: ^[dynamic]Lab_Function) -> bool {
 	if g.ir_only.equalities[ct] do return true
+	if !lab_ir_may_write() do return false
 	g.ir_only.equalities[ct] = true
 	shape := lab_ir_value_shape(g, ct)
 	// A TaskLocal is a key. Two keys with the same name can hash alike
@@ -261,12 +362,14 @@ lab_ir_hash :: proc(g: ^Gen, key: ^C_Type, hashed: ^map[^C_Type]bool, entries: ^
 // hashes are per key type, shared across maps with different values.
 lab_ir_tables :: proc(g: ^Gen, entries: ^[dynamic]Lab_Function) -> bool {
 	hashed: map[^C_Type]bool
-	for _, inst in g.ir_only.builtins {
+	for e in lab_ir_names(g.ir_only.builtins) {
+		name, inst := e.key, e.value
 		if inst.f.owner == nil && inst.f.name == "hashOf" {
 			if !lab_ir_hash(g, lab_ir_layout(g, inst.params[0]), &hashed, entries) do return false
 		}
 	}
-	for id in g.lab_table_rooms {
+	for e in lab_ir_names(g.lab_table_rooms) {
+		id := e.key
 		ct := g.ir_only.layouts[id]
 		shape, ok := lab_con_shape_of(g, ct)
 		if !ok || shape.kind != .Table do return false
@@ -294,6 +397,7 @@ lab_ir_order :: proc(g: ^Gen, t: ^Type) -> string {
 	ct := lab_ir_layout(g, t)
 	id := lab_ir_order_id(t)
 	if fn := g.ir_only.orders[id]; fn != nil do return fn.name
+	if !lab_ir_may_write() do return ""
 	t := lab_canon(t)
 	if t.kind == .Variant || lab_decimal_type(t) do t = ct.type
 	fn: ^Lab_Function

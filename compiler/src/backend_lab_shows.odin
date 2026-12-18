@@ -22,6 +22,8 @@ lab_ir_show :: proc(g: ^Gen, t: ^Type, seen: ^map[^Type]bool, inside := false) -
 	if !lab_ir_require(g, t) do return false
 	if seen[t] do return true
 	seen[t] = true
+	// It finds what's to show while lowering: a helper built off the main thread never does that.
+	if !lab_ir_may_write() do return false
 	if lab_interface(t) {
 		if !inside || !shows_what_it_holds(t) do return false
 		it := lab_ir_interface(g, lab_ir_layout(g, t))
@@ -65,7 +67,7 @@ lab_ir_show :: proc(g: ^Gen, t: ^Type, seen: ^map[^Type]bool, inside := false) -
 // Adds what's written to the builder at `b`, a word.
 lab_con_say :: proc(c: ^Lab_Con, b: int, text: string) {
 	append(&c.texts, strings.clone(text))
-	lab_con_words(c, "sl_b_text", {b, lab_mem_op(&c.b, "text", "i64", len(c.texts) - 1)})
+	lab_con_words(c, "sl_b_text", {b, lab_mem_op(&c.b, .Text, .I64, len(c.texts) - 1)})
 }
 
 @(private = "file")
@@ -125,8 +127,8 @@ lab_con_show :: proc(c: ^Lab_Con, b: int, t: ^Type, v: Lab_Con_Value, inside := 
 	busy := -1
 	if c.g.tasks {
 		append(&c.texts, "sl_unwinding")
-		unwinding := lab_mem_op(&c.b, "read", "i64", lab_mem_op(&c.b, "symbol", "obj", len(c.texts) - 1, value = 2), width = 1)
-		busy = lab_mem_op(&c.b, "unless", "", lab_con_is(c, unwinding, 0))
+		unwinding := lab_mem_op(&c.b, .Read, .I64, lab_mem_op(&c.b, .Symbol, .Obj, len(c.texts) - 1, value = 2), width = 1)
+		busy = lab_mem_op(&c.b, .Unless, .Void, lab_con_is(c, unwinding, 0))
 	}
 	if c.g.ir_only == nil || !param_borrowed(f, 0) do lab_con_count(c, v, true)
 	text := lab_box_ctype(t_string)
@@ -149,8 +151,8 @@ lab_con_show :: proc(c: ^Lab_Con, b: int, t: ^Type, v: Lab_Con_Value, inside := 
 		}
 		// The table is a word here, and it's read through.
 		table := lab_con_room(c, v)
-		methods := lab_mem_op(&c.b, "read", "obj", table, value = 8, width = 8)
-		shown = run(c, "", {pointer_to(v.words[0])}, text, lab_mem_op(&c.b, "read", "obj", methods, value = i64(8*index), width = 8))
+		methods := lab_mem_op(&c.b, .Read, .Obj, table, value = 8, width = 8)
+		shown = run(c, "", {pointer_to(v.words[0])}, text, lab_mem_op(&c.b, .Read, .Obj, methods, value = i64(8*index), width = 8))
 	} else {
 		if len(f.params) != 0 {
 			c.ok = false
@@ -159,7 +161,7 @@ lab_con_show :: proc(c: ^Lab_Con, b: int, t: ^Type, v: Lab_Con_Value, inside := 
 		shown = run(c, instance(f, own_params(f), t.args).name, {v}, text)
 	}
 	none := -1
-	if c.g.tasks do none = lab_mem_op(&c.b, "when", "", lab_con_is(c, shown.words[0], 0))
+	if c.g.tasks do none = lab_mem_op(&c.b, .When, .Void, lab_con_is(c, shown.words[0], 0))
 	run(c, "sl_b_string", {pointer_to(b), shown})
 	lab_con_words(c, "lab_release", {shown.words[0]})
 	if c.g.tasks {
@@ -170,31 +172,31 @@ lab_con_show :: proc(c: ^Lab_Con, b: int, t: ^Type, v: Lab_Con_Value, inside := 
 
 // Stops at a value that's already being shown, further out, and otherwise puts it with those that are. Returns what was, to put back.
 lab_con_showing :: proc(c: ^Lab_Con, b, self: int, k := -1) -> int {
-	c.fn.params[b], c.fn.code[b].kind = "obj", "obj"
-	first := lab_mem_op(&c.b, "read", "i64", b, value = SHOWING_AT, width = 8)
-	at := lab_mem_op(&c.b, "slot", "slot", first)
+	c.fn.params[b], c.fn.code[b].kind = .Obj, .Obj
+	first := lab_mem_op(&c.b, .Read, .I64, b, value = SHOWING_AT, width = 8)
+	at := lab_mem_op(&c.b, .Slot, .Slot, first)
 	// Each is where it is and then the next one out, on the stack of who's showing it.
-	head := lab_mem_op(&c.b, "loop")
-	now := lab_mem_op(&c.b, "load", "i64", at)
-	out := lab_mem_op(&c.b, "when", "", lab_con_is(c, now, 0))
-	from_null := lab_mem_op(&c.b, "offset", "obj", lab_mem_op(&c.b, "const", "obj"), now, 1)
-	other := lab_mem_op(&c.b, "unless", "", lab_mem_op(&c.b, "eq", "bool", lab_mem_op(&c.b, "read", "obj", from_null, width = 8), self))
+	head := lab_mem_op(&c.b, .Loop)
+	now := lab_mem_op(&c.b, .Load, .I64, at)
+	out := lab_mem_op(&c.b, .When, .Void, lab_con_is(c, now, 0))
+	from_null := lab_mem_op(&c.b, .Offset, .Obj, lab_mem_op(&c.b, .Const, .Obj), now, 1)
+	other := lab_mem_op(&c.b, .Unless, .Void, lab_mem_op(&c.b, .Eq, .Bool, lab_mem_op(&c.b, .Read, .Obj, from_null, width = 8), self))
 	if k >= 0 do lab_con_cut_say(c, b, k, "<cycle>")
 	else do lab_con_say(c, b, "<cycle>")
-	lab_mem_op(&c.b, "return", a = lab_mem_const(&c.b, 0))
+	lab_mem_op(&c.b, .Return, a = lab_mem_const(&c.b, 0))
 	lab_mem_land(&c.b, other)
-	lab_mem_op(&c.b, "store", "", at, lab_mem_op(&c.b, "read", "i64", from_null, value = 8, width = 8))
-	back := lab_mem_op(&c.b, "jump")
+	lab_mem_op(&c.b, .Store, .Void, at, lab_mem_op(&c.b, .Read, .I64, from_null, value = 8, width = 8))
+	back := lab_mem_op(&c.b, .Jump)
 	c.fn.code[back].target = head
 	lab_mem_land(&c.b, out)
-	here := lab_mem_op(&c.b, "room", "obj", value = 16)
-	lab_mem_op(&c.b, "write", "", here, self, 0, 8)
-	lab_mem_op(&c.b, "write", "", here, first, 8, 8)
-	lab_mem_op(&c.b, "write", "", b, here, SHOWING_AT, 8)
+	here := lab_mem_op(&c.b, .Room, .Obj, value = 16)
+	lab_mem_op(&c.b, .Write, .Void, here, self, 0, 8)
+	lab_mem_op(&c.b, .Write, .Void, here, first, 8, 8)
+	lab_mem_op(&c.b, .Write, .Void, b, here, SHOWING_AT, 8)
 	return first
 }
 
-lab_con_shown_again :: proc(c: ^Lab_Con, b, outer: int) {lab_mem_op(&c.b, "write", "", b, outer, SHOWING_AT, 8)}
+lab_con_shown_again :: proc(c: ^Lab_Con, b, outer: int) {lab_mem_op(&c.b, .Write, .Void, b, outer, SHOWING_AT, 8)}
 
 // The show and cut helpers receive the item's C type. The builder takes
 // a full 64-bit integer, so promote from the defined bytes of the argument.
@@ -213,7 +215,7 @@ lab_con_show_fn :: proc(g: ^Gen, ct: ^C_Type, t: ^Type, id: int, prim: string) -
 	self := -1
 	if ct.heap {
 		self = v.words[0]
-		c.fn.params[self], c.fn.code[self].kind = "obj", "obj"
+		c.fn.params[self], c.fn.code[self].kind = .Obj, .Obj
 	}
 	showing, inner := t.kind == .Named && t.info.is_mutable && t.info.kind != .Interface && !is_by_value_union(t.info), -1
 	if showing {
@@ -232,7 +234,7 @@ lab_con_show_fn :: proc(g: ^Gen, ct: ^C_Type, t: ^Type, id: int, prim: string) -
 		members := type_members(t)
 		if !known || !ok || len(u.arms) != len(members) do return nil
 		room := lab_con_room(&c, v)
-		arms(&c, lab_mem_op(&c.b, "read", "i64", room, width = u.tag), len(members), {room, layout.payload, b, u.arms, t, members}, proc(c: ^Lab_Con, i: int, d: Arms) {
+		arms(&c, lab_mem_op(&c.b, .Read, .I64, room, width = u.tag), len(members), {room, layout.payload, b, u.arms, t, members}, proc(c: ^Lab_Con, i: int, d: Arms) {
 			if len(d.slots[i]) != 1 {
 				c.ok = false
 				return
@@ -251,13 +253,13 @@ lab_con_show_fn :: proc(g: ^Gen, ct: ^C_Type, t: ^Type, id: int, prim: string) -
 				layout, ok := lab_mem_layout(g, ct)
 				if !known || !ok do return nil
 				base, at, slots = lab_con_room(&c, v), layout.payload, u.arms
-				tag = lab_mem_op(&c.b, "read", "i64", base, width = u.tag)
+				tag = lab_mem_op(&c.b, .Read, .I64, base, width = u.tag)
 			} else {
 				shape, ok := lab_con_shape_of(g, ct)
 				if !ok || shape.kind != .Union || self < 0 do return nil
 				if at, ok = lab_con_arms_at(g, shape); !ok do return nil
 				base, slots = self, shape.arms
-				tag = lab_mem_op(&c.b, "read", "i64", base, value = i64(shape.header), width = 4)
+				tag = lab_mem_op(&c.b, .Read, .I64, base, value = i64(shape.header), width = 4)
 			}
 			if len(slots) != len(t.info.variants) do return nil
 			arms(&c, tag, len(slots), {base, at, b, slots, t, nil}, show_variant)
@@ -265,16 +267,16 @@ lab_con_show_fn :: proc(g: ^Gen, ct: ^C_Type, t: ^Type, id: int, prim: string) -
 			list, ok := g.lab_list_layouts[lab_layout_id(ct.id)]
 			if !ok || self < 0 || list.item != lab_box_ctype(t.args[0]) do return nil
 			lab_con_say(&c, b, "[")
-			at := lab_mem_op(&c.b, "slot", "slot", lab_mem_const(&c.b, 0))
-			head := lab_mem_op(&c.b, "loop")
-			i := lab_mem_op(&c.b, "load", "i64", at)
-			done := lab_mem_op(&c.b, "unless", "", lab_mem_op(&c.b, "lt", "bool", i, lab_mem_op(&c.b, "read", "i64", self, value = list.room ? 24 : 16, width = 8)))
+			at := lab_mem_op(&c.b, .Slot, .Slot, lab_mem_const(&c.b, 0))
+			head := lab_mem_op(&c.b, .Loop)
+			i := lab_mem_op(&c.b, .Load, .I64, at)
+			done := lab_mem_op(&c.b, .Unless, .Void, lab_mem_op(&c.b, .Lt, .Bool, i, lab_mem_op(&c.b, .Read, .I64, self, value = list.room ? 24 : 16, width = 8)))
 			between(&c, b, i)
 			item := lab_con_load(&c, lab_con_item(&c, self, list.room ? 24 : 16, i, list.item), 0, list.item)
 			if !c.ok do return nil
 			lab_con_show(&c, b, t.args[0], item)
-			lab_mem_op(&c.b, "store", "", at, lab_mem_op(&c.b, "offset", "i64", i, lab_mem_const(&c.b, 1), 1))
-			back := lab_mem_op(&c.b, "jump")
+			lab_mem_op(&c.b, .Store, .Void, at, lab_mem_op(&c.b, .Offset, .I64, i, lab_mem_const(&c.b, 1), 1))
+			back := lab_mem_op(&c.b, .Jump)
 			c.fn.code[back].target = head
 			lab_mem_land(&c.b, done)
 			lab_con_say(&c, b, "]")
@@ -282,10 +284,10 @@ lab_con_show_fn :: proc(g: ^Gen, ct: ^C_Type, t: ^Type, id: int, prim: string) -
 			table, ok := lab_con_table_of(g, ct, lab_box_ctype(t.args[0]), lab_box_ctype(len(t.args) > 1 ? t.args[1] : t_void))
 			if !ok || self < 0 do return nil
 			lab_con_say(&c, b, "{")
-			count := lab_mem_op(&c.b, "slot", "slot", lab_mem_const(&c.b, 0))
+			count := lab_mem_op(&c.b, .Slot, .Slot, lab_mem_const(&c.b, 0))
 			walk := lab_con_walk(&c, table, self)
-			between(&c, b, lab_mem_op(&c.b, "load", "i64", count))
-			lab_mem_op(&c.b, "store", "", count, lab_mem_const(&c.b, 1))
+			between(&c, b, lab_mem_op(&c.b, .Load, .I64, count))
+			lab_mem_op(&c.b, .Store, .Void, count, lab_mem_const(&c.b, 1))
 			lab_con_show(&c, b, t.args[0], lab_con_load(&c, walk.entry, 0, table.key))
 			if len(t.args) > 1 {
 				lab_con_say(&c, b, ": ")
@@ -318,13 +320,13 @@ lab_con_show_fn :: proc(g: ^Gen, ct: ^C_Type, t: ^Type, id: int, prim: string) -
 	}
 	if !c.ok do return nil
 	if inner >= 0 do lab_con_shown_again(&c, b, inner)
-	lab_mem_op(&c.b, "return", a = lab_mem_const(&c.b, 0))
+	lab_mem_op(&c.b, .Return, a = lab_mem_const(&c.b, 0))
 	return lab_con_end(&c)
 }
 
 @(private = "file")
 between :: proc(c: ^Lab_Con, b, i: int) {
-	first := lab_mem_op(&c.b, "when", "", lab_con_is(c, i, 0))
+	first := lab_mem_op(&c.b, .When, .Void, lab_con_is(c, i, 0))
 	lab_con_say(c, b, ", ")
 	lab_mem_land(&c.b, first)
 }
@@ -341,10 +343,10 @@ Arms :: struct {
 arms :: proc(c: ^Lab_Con, tag, n: int, d: Arms, each: proc(c: ^Lab_Con, i: int, d: Arms)) {
 	ends := make([dynamic]int, context.temp_allocator)
 	for i in 0 ..< n {
-		other := lab_mem_op(&c.b, "unless", "", lab_con_is(c, tag, i))
+		other := lab_mem_op(&c.b, .Unless, .Void, lab_con_is(c, tag, i))
 		each(c, i, d)
 		if !c.ok do return
-		append(&ends, lab_mem_op(&c.b, "jump"))
+		append(&ends, lab_mem_op(&c.b, .Jump))
 		lab_mem_land(&c.b, other)
 	}
 	for jump in ends do lab_mem_land(&c.b, jump)
@@ -383,19 +385,19 @@ show_variant :: proc(c: ^Lab_Con, i: int, d: Arms) {
 // A value that a body puts in a string. See lab_format_bridge.
 lab_con_format :: proc(g: ^Gen, call: ^Lab_Call, t: ^Type) -> ^Lab_Function {
 	c: Lab_Con
-	if t == nil || !lab_con_adapter(&c, g, call) || call.result != "str" && call.result != "obj" do return nil
+	if t == nil || !lab_con_adapter(&c, g, call) || call.result != .Str && call.result != .Obj do return nil
 	ct := lab_box_ctype(t)
-	held := len(call.params) == 1 && call.params[0] == "obj" && !ct.heap && !lab_nullable(t)
+	held := len(call.params) == 1 && call.params[0] == .Obj && !ct.heap && !lab_nullable(t)
 	rep := lab_con_rep(g, t, ct, held)
 	if rep == .Boxed && (g.ir_only == nil || !lab_interface_option(t)) || !lab_con_agrees({rep}, call.params) do return nil
-	if rep != .Held && rep != .Boxed do for i in 0 ..< len(c.fn.params) do c.fn.params[i], c.fn.code[i].kind = "i64", "i64"
+	if rep != .Held && rep != .Boxed do for i in 0 ..< len(c.fn.params) do c.fn.params[i], c.fn.code[i].kind = .I64, .I64
 	v := lab_con_from_ir(&c, ct, rep, 0)
-	b := lab_mem_op(&c.b, "room", "obj", value = LAB_BUILDER_SIZE)
+	b := lab_mem_op(&c.b, .Room, .Obj, value = LAB_BUILDER_SIZE)
 	lab_con_words(&c, "sl_b_init", {b})
 	// From here on only its address matters.
-	place := lab_mem_op(&c.b, "room", "obj", value = 8)
-	lab_mem_op(&c.b, "write", "", place, b, 0, 8)
-	lab_con_show(&c, lab_mem_op(&c.b, "read", "i64", place, width = 8), t, v, inside = g.ir_only != nil && lab_interface(t), plain = true)
-	lab_mem_op(&c.b, "return", a = lab_con_words(&c, "sl_b_finish", {b}, "i64"))
+	place := lab_mem_op(&c.b, .Room, .Obj, value = 8)
+	lab_mem_op(&c.b, .Write, .Void, place, b, 0, 8)
+	lab_con_show(&c, lab_mem_op(&c.b, .Read, .I64, place, width = 8), t, v, inside = g.ir_only != nil && lab_interface(t), plain = true)
+	lab_mem_op(&c.b, .Return, a = lab_con_words(&c, "sl_b_finish", {b}, .I64))
 	return lab_con_end(&c)
 }

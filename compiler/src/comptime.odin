@@ -64,6 +64,8 @@ Comptime_State :: struct {
 	fields:   map[Said][]string, // while an instance is checked: the field or variant each thing it said was for, outermost first
 	at_call:  map[Said]bool, // what an instance says that's the caller's to answer for, such as a type no arm of a `match type` takes
 	tokens:   map[Template_Span][]Token, // each span of a template that's been parsed again, for an instance or a pass
+	trees:    map[^Fn_Decl]^Tree_Kept, // each template's tree as parsed again, for its instances to copy: see `tree_for_instance`
+	passes:   map[Template_Span]^Tree_Kept, // and each `inline for`'s body, for its passes: see `tree_for_pass`
 	in_place: []^Stmt, // what the statement just checked becomes in its block, if `put_in_place`: see `check_held_let`
 	put_in_place: bool,
 	typed_by: map[^Type_Expr]^Binding, // each `f.Type` of a template as it's written, and its `f`, for what reads the tree afterwards
@@ -379,7 +381,7 @@ unroll :: proc(s: ^Stmt, v: For_Stmt, written: ^Type_Expr, t: ^Type, over: Compt
 	first := len(c.file.diagnostics)
 	for k in 0 ..< count {
 		said_elsewhere = {first, len(c.file.diagnostics)}
-		block := reparse_block(c.file, v.body)
+		block := tree_for_pass(c.file, v.body)
 		push_scope()
 		if for_index_name(v) != "" {
 			i := declare(for_index_name(v), t_int, false, for_index_pos(v), for_index_pos(v).offset + len(for_index_name(v)))
@@ -431,7 +433,7 @@ unroll_values :: proc(s: ^Stmt, v: For_Stmt, text: string) -> bool {
 	c.pkg.pins[pin] = whole.args[0]
 	blocks := make([]^Block, len(list.items))
 	for item, k in list.items {
-		block := reparse_block(c.file, v.body)
+		block := tree_for_pass(c.file, v.body)
 		of := new(Type_Expr)
 		of.pos, of.end = v.name_pos, v.name_pos.offset + len(v.name)
 		of.v = Type_Name{parts = slice.clone([]string{pin})}
@@ -1332,7 +1334,7 @@ specialize :: proc(f: ^Fn_Info, types: []^Type, asked_in: ^Source_File, at: ^Exp
 	source := c.file
 	merged, is_merged := merged_sources[f.decl]
 	if is_merged do source = merged
-	spec.decl = reparse_fn(source, f.decl)
+	spec.decl = tree_for_instance(source, f.decl)
 	// And its positions are still in that text, which is what's read where checking looks at what was written.
 	if is_merged do merged_sources[spec.decl] = merged
 	spec.decl.written_at, spec.decl.is_generated = f.decl.written_at, f.decl.is_generated

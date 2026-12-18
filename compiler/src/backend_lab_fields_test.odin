@@ -53,10 +53,10 @@ lab_fields_require_known_prefix_and_matching_result :: proc(t: ^testing.T) {
 	unknown := C_Type{name = "SlDecimal"}
 	lab_record_slots(&gen, &owner, &Type{info = &info}, {&flag, &word, &word, &unknown, &word})
 	fn := Lab_Function{fields = {
-		{owner = "T7", member = "f_b", result = "i64"},
-		{owner = "T7", member = "f_a", result = "bool"},
-		{owner = "T7", member = "f_c", result = "obj"},
-		{owner = "T7", member = "f_e", result = "i64"},
+		{owner = "T7", member = "f_b", result = .I64},
+		{owner = "T7", member = "f_a", result = .Bool},
+		{owner = "T7", member = "f_c", result = .Obj},
+		{owner = "T7", member = "f_e", result = .I64},
 	}}
 	written: map[string]bool
 	reached := 0

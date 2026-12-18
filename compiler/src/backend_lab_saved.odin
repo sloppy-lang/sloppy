@@ -46,6 +46,8 @@ Lab_Saving :: struct {
 	arena:   Bump,
 	used:    [dynamic]struct {key: u64, at, size: int}, // what this build has taken from the file
 	names:   [dynamic]string, // what ops and kinds are called
+	opcodes: [dynamic]u8, // the instruction each of those names, once looked up: see `opcode_of`
+	kind_codes: [dynamic]u8, // and the kind: see `get_kind`
 	words:   [256]struct {text: string, at: u8},
 	instances: map[string]^Instance, // by their C names
 	externs: map[string]^Fn_Info,
@@ -398,7 +400,7 @@ lab_save_tables :: proc(l: ^Lab_Lowering) {
 	}
 	put_table(g, l.box_sites, proc(g: ^Gen, it: Lab_Box) {
 		s := g.lab_saving
-		put_text(s, it.name); put_text(s, it.drop); put_text(s, it.key); put_text(s, it.kind); put_text(s, it.layout)
+		put_text(s, it.name); put_text(s, it.drop); put_text(s, it.key); put_text(s, lab_kind_names[it.kind]); put_text(s, it.layout)
 		put_type(g, it.type); put_c_type(g, it.ct)
 		put(&s.body, it.rep); put(&s.body, it.root)
 	})
@@ -466,14 +468,14 @@ lab_save_code :: proc(s: ^Lab_Saving, w: ^Saved_Writer, f: ^Lab_Function, called
 	put_text(w, f.name)
 	put_text(w, f.file)
 	put(b, i32(f.line))
-	put(b, word(s, f.result))
+	put(b, word(s, lab_kind_names[f.result]))
 	put(b, u16(len(f.params)))
-	for p, i in f.params {put(b, word(s, p)); put(b, f.takes[i])}
+	for p, i in f.params {put(b, word(s, lab_kind_names[p])); put(b, f.takes[i])}
 	put(b, u16(len(f.records)))
 	for r in f.records do put_text(w, r)
 	put(b, u32(len(f.fields)))
 	for x in f.fields {
-		put_text(w, x.owner); put_text(w, x.member); put_text(w, x.result); put_text(w, x.record)
+		put_text(w, x.owner); put_text(w, x.member); put_text(w, lab_kind_names[x.result]); put_text(w, x.record)
 		put(b, x.mutable)
 	}
 	words, args, records := 0, 0, 0
@@ -481,10 +483,10 @@ lab_save_code :: proc(s: ^Lab_Saving, w: ^Saved_Writer, f: ^Lab_Function, called
 	put(b, u32(len(f.calls))); put(b, u32(words)); put(b, u32(args)); put(b, u32(records))
 	for c, i in f.calls {
 		put_text(w, called[i][0]); put_text(w, called[i][1])
-		put(b, word(s, c.result))
+		put(b, word(s, lab_kind_names[c.result]))
 		put(b, c.deferred); put(b, c.no_release); put(b, c.immortal); put(b, c.lent)
 		put(b, u8(len(c.params))); put(b, u8(len(c.takes))); put(b, u8(len(c.args))); put(b, u8(len(c.records)))
-		for p in c.params do put(b, word(s, p))
+		for p in c.params do put(b, word(s, lab_kind_names[p]))
 		for t in c.takes do put(b, t)
 		for a in c.args do put(b, i32(a))
 		for r in c.records do put_text(w, r)
@@ -502,19 +504,19 @@ lab_save_code :: proc(s: ^Lab_Saving, w: ^Saved_Writer, f: ^Lab_Function, called
 			value = places[0].value
 			for len(places) > 0 && places[0].op == i do places = places[1:]
 		}
-		it := Saved_Op{word(s, op.op), word(s, op.kind), value != 0, i32(op.a), i32(op.b), i32(op.target), i32(op.line)}
+		it := Saved_Op{word(s, lab_op_names[op.op]), word(s, lab_kind_names[op.kind]), value != 0, i32(op.a), i32(op.b), i32(op.target), i32(op.line)}
 		mem.copy_non_overlapping(&b[at + i * size_of(Saved_Op)], &it, size_of(Saved_Op))
 		if value != 0 {
 			valued += 1
 			append(values, value)
 		}
-		if op.op == "literal" do literals += 1
+		if op.op == .Literal do literals += 1
 	}
 	put(b, u32(valued))
 	for value in values do put(b, value)
 	clear(values)
 	put(b, u32(literals))
-	if literals > 0 do for op, i in f.code do if op.op == "literal" {put(b, u32(i)); put_text(w, string(s.data[op.a].bytes))}
+	if literals > 0 do for op, i in f.code do if op.op == .Literal {put(b, u32(i)); put_text(w, string(s.data[op.a].bytes))}
 }
 
 // Before `lab_bridges` changes a function's calls and the constants in them.
@@ -638,12 +640,47 @@ get_texts :: proc(r: ^Reader) -> bool {
 	return true
 }
 
+// The instruction a name in the file is, if it's one.
 @(private = "file")
-get_word :: #force_inline proc(s: ^Lab_Saving, r: ^Reader) -> string {
-	i := int(get(r, u8))
-	if i >= len(s.names) {r.bad = true; return ""}
-	return s.names[i]
+opcode_of :: proc(s: ^Lab_Saving, i: u8) -> (Lab_Opcode, bool) {
+	UNSEEN, NONE :: 0xfe, 0xff
+	for len(s.opcodes) < len(s.names) do append(&s.opcodes, UNSEEN)
+	if s.opcodes[i] == UNSEEN {
+		s.opcodes[i] = NONE
+		for name, code in lab_op_names do if name == s.names[i] {s.opcodes[i] = u8(code); break}
+	}
+	return Lab_Opcode(s.opcodes[i]), s.opcodes[i] != NONE
 }
+
+// The kind a name in the file is, if it's one.
+@(private = "file")
+kind_of :: proc(s: ^Lab_Saving, i: u8) -> (Lab_Kind, bool) {
+	UNSEEN, NONE :: 0xfe, 0xff
+	for len(s.kind_codes) < len(s.names) do append(&s.kind_codes, UNSEEN)
+	if s.kind_codes[i] == UNSEEN {
+		s.kind_codes[i] = NONE
+		for name, kind in lab_kind_names do if name == s.names[i] {s.kind_codes[i] = u8(kind); break}
+	}
+	return Lab_Kind(s.kind_codes[i]), s.kind_codes[i] != NONE
+}
+
+@(private = "file")
+get_kind :: proc(s: ^Lab_Saving, r: ^Reader) -> Lab_Kind {
+	i := get(r, u8)
+	if int(i) >= len(s.names) {r.bad = true; return .Void}
+	kind, ok := kind_of(s, i)
+	if !ok do r.bad = true
+	return kind
+}
+
+// A kind written as text.
+@(private = "file")
+text_kind :: proc(r: ^Reader, text: string) -> Lab_Kind {
+	for name, kind in lab_kind_names do if name == text do return kind
+	r.bad = true
+	return .Void
+}
+
 
 @(private = "file")
 get_type :: proc(r: ^Reader, types: []^Type) -> ^Type {
@@ -769,10 +806,10 @@ lab_reuse_function :: proc(g: ^Gen, said, r: ^Reader, types: []^Type) -> bool {
 	f: Lab_Function
 	cleanup := get(said, bool)
 	f.name, f.file, f.line = get_text(r), get_text(r), int(get(r, i32))
-	f.result = get_word(s, r)
+	f.result = get_kind(s, r)
 	n := int(get(r, u16))
-	f.params, f.takes = make([dynamic]string, n), make([dynamic]bool, n)
-	for i in 0 ..< n do f.params[i], f.takes[i] = get_word(s, r), get(r, bool)
+	f.params, f.takes = make([dynamic]Lab_Kind, n), make([dynamic]bool, n)
+	for i in 0 ..< n do f.params[i], f.takes[i] = get_kind(s, r), get(r, bool)
 	n = int(get(r, u16))
 	if n > 0 {
 		f.records = make([]string, n)
@@ -782,26 +819,27 @@ lab_reuse_function :: proc(g: ^Gen, said, r: ^Reader, types: []^Type) -> bool {
 	if r.bad || n > len(r.data) do return false
 	if n > 0 {
 		f.fields = make([dynamic]Lab_Field, n)
-		for &x in f.fields do x = {get_text(r), get_text(r), get_text(r), get_text(r), get(r, bool)}
+		for &x in f.fields do x = {get_text(r), get_text(r), text_kind(r, get_text(r)), get_text(r), get(r, bool)}
 	}
 	n = int(get(r, u32))
 	words, args, records := int(get(r, u32)), int(get(r, u32)), int(get(r, u32))
 	if r.bad || n + words + args + records > len(r.data) do return false
 	if n > 0 {
 		f.calls = make([dynamic]Lab_Call, n)
-		texts := make([]string, words + records)
+		kinds := make([]Lab_Kind, words)
+		texts := make([]string, records)
 		takes := make([]bool, words)
 		numbers := make([]int, args)
 		for &c in f.calls {
-			c.instance, c.symbol, c.result = get_text(r), get_text(r), get_word(s, r)
+			c.instance, c.symbol, c.result = get_text(r), get_text(r), get_kind(s, r)
 			c.deferred, c.no_release, c.immortal, c.lent = get(r, bool), get(r, bool), get(r, bool), get(r, bool)
 			np, nt, na, nr := int(get(r, u8)), int(get(r, u8)), int(get(r, u8)), int(get(r, u8))
-			if np + nr > len(texts) || nt > len(takes) || na > len(numbers) do return false
-			c.params, texts = texts[:np], texts[np:]
+			if np > len(kinds) || nr > len(texts) || nt > len(takes) || na > len(numbers) do return false
+			c.params, kinds = kinds[:np], kinds[np:]
 			c.records, texts = texts[:nr], texts[nr:]
 			c.takes, takes = takes[:nt], takes[nt:]
 			c.args, numbers = numbers[:na], numbers[na:]
-			for &p in c.params do p = get_word(s, r)
+			for &p in c.params do p = get_kind(s, r)
 			for &t in c.takes do t = get(r, bool)
 			for &a in c.args do a = int(get(r, i32))
 			for &x in c.records do x = get_text(r)
@@ -820,7 +858,9 @@ lab_reuse_function :: proc(g: ^Gen, said, r: ^Reader, types: []^Type) -> bool {
 		op: Saved_Op
 		mem.copy_non_overlapping(&op, &ops[i * size_of(Saved_Op)], size_of(Saved_Op))
 		if int(op.op) >= len(s.names) || int(op.kind) >= len(s.names) do return false
-		to = {s.names[op.op], s.names[op.kind], int(op.a), int(op.b), int(op.target), 0, int(op.line)}
+		code := opcode_of(s, op.op) or_return
+		kind := kind_of(s, op.kind) or_return
+		to = {op = code, kind = kind, a = int(op.a), b = int(op.b), target = int(op.target), line = int(op.line)}
 		if op.valued {
 			if values + 8 > r.at do return false
 			to.value = (^i64)(&r.data[values])^
@@ -927,7 +967,7 @@ lab_reuse_tables :: proc(g: ^Gen, r: ^Reader, types: []^Type) -> bool {
 	}
 	for left := count(r); left > 0; left -= 1 {
 		name := get_text(r)
-		it := Lab_Box{name = get_text(r), drop = get_text(r), key = get_text(r), kind = get_text(r), layout = get_text(r)}
+		it := Lab_Box{name = get_text(r), drop = get_text(r), key = get_text(r), kind = text_kind(r, get_text(r)), layout = get_text(r)}
 		it.type, it.ct = get_type(r, types), get_c_type(r, types)
 		it.rep, it.root = get(r, Lab_Box_Rep), get(r, bool)
 		if r.bad do return false

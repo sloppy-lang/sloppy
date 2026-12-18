@@ -14,6 +14,8 @@ lab_generated_body :: proc(f: ^Fn_Info) -> bool {
 		       (f.name == rule_fn_name(d.name) && types_equal(f.ret, t_bool) ||
 		        f.name == rule_why_name(d.name))
 	}
+	// What parse_fixture writes for a fixture for the whole run is ordinary code, which a strict test program lowers as any other.
+	if lab_testing && f.owner == nil && (strings.has_prefix(f.name, "$fixture_encode_") || strings.has_prefix(f.name, "$fixture_use_")) do return true
 	if f.owner == nil {
 		// tuple_marshal_source emits ordinary indexed fields and constructors.
 		return f.library == "prelude" && (strings.has_prefix(f.name, "$marshal$Tuple") ||
@@ -187,7 +189,7 @@ lab_simple_type :: proc(t: ^Type) -> bool {
 // Only ordinary one-word values. A named heap object keeps its concrete
 // layout key; special aggregate ABIs and closures aren't interchangeable.
 lab_instance_type :: proc(t: ^Type) -> bool {
-	return lab_simple_type(t) || lab_string_wrapper(t) || t != nil && t.kind == .Named && lab_kind(t) == "obj"
+	return lab_simple_type(t) || lab_string_wrapper(t) || t != nil && t.kind == .Named && lab_kind(t) == .Obj
 }
 
 // The checked tree is shared. Substitute through the entire type, including
@@ -568,7 +570,7 @@ lab_literal_default :: proc(l: ^Lab_Lowering, inst: ^Instance, i: int) -> ^Expr 
 	if none, ok := arg.res.(Res_Unit); ok && none.info == option_info && none.index == 1 && !l.early && lab_held_option(inst.params[i]) do return arg
 	if !lab_prelude_default(inst) && !lab_simple_instance(inst) && !(l.gen.ir_only != nil && lab_scope_checked(f)) do return nil
 	if unit, ok := arg.res.(Res_Unit); ok && unit.info == option_info && unit.index == 1 {
-		if lab_kind(inst.params[i]) == "optional" || lab_nullable(inst.params[i]) || lab_boxed_number(inst.params[i]) do return arg
+		if lab_kind(inst.params[i]) == .Optional || lab_nullable(inst.params[i]) || lab_boxed_number(inst.params[i]) do return arg
 		return nil
 	}
 	// Db.connect's default time zone is a lifted string literal. Keep
@@ -587,14 +589,14 @@ lab_literal_default :: proc(l: ^Lab_Lowering, inst: ^Instance, i: int) -> ^Expr 
 		if types_equal(actual, inner) || types_equal(actual, expected) {
 			#partial switch x in arg.v {
 			case Int_Lit:
-				if lab_kind(inner) == "i64" || lab_number_type(inner) do return arg
+				if lab_kind(inner) == .I64 || lab_number_type(inner) do return arg
 			case Bool_Lit:
 				if types_equal(inner, t_bool) do return arg
 			case Char_Lit:
 				if lab_char_type(inner) do return arg
 			case Unary:
 				if x.op == .Neg {
-					if _, literal := x.value.v.(Int_Lit); literal && (lab_kind(inner) == "i64" || lab_number_type(inner)) do return arg
+					if _, literal := x.value.v.(Int_Lit); literal && (lab_kind(inner) == .I64 || lab_number_type(inner)) do return arg
 				}
 			case String_Lit:
 				if len(x.parts) == 0 && types_equal(inner, t_string) do return arg
@@ -629,7 +631,7 @@ lab_literal_default :: proc(l: ^Lab_Lowering, inst: ^Instance, i: int) -> ^Expr 
 	if lab_char_type(concrete) {
 		if _, literal := arg.v.(Char_Lit); literal do return arg
 	}
-	if kind == "i64" && !float {
+	if kind == .I64 && !float {
 		if n, computed := lab_default_int_expr(arg); computed && n >= 0 {
 			lit := new(Expr)
 			lit.pos, lit.end = arg.pos, arg.end
@@ -639,14 +641,14 @@ lab_literal_default :: proc(l: ^Lab_Lowering, inst: ^Instance, i: int) -> ^Expr 
 		}
 	}
 	#partial switch v in arg.v {
-	case Int_Lit: if kind == "i64" || float do return arg
+	case Int_Lit: if kind == .I64 || float do return arg
 	case Unary:
-		if v.op == .Neg && (kind == "i64" || float) {
+		if v.op == .Neg && (kind == .I64 || float) {
 			if _, literal := v.value.v.(Int_Lit); literal do return arg
 		}
 	case Float_Lit: if float do return arg
-	case Bool_Lit: if kind == "bool" do return arg
-	case String_Lit: if kind == "str" && len(v.parts) == 0 do return arg
+	case Bool_Lit: if kind == .Bool do return arg
+	case String_Lit: if kind == .Str && len(v.parts) == 0 do return arg
 	}
 	return nil
 }

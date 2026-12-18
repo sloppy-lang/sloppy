@@ -70,17 +70,17 @@ lab_variant_field :: proc(l: ^Lab_Lowering, e: ^Expr, field: Field_Expr, base: ^
 		part, found := find_field(base, field.name)
 		if !found || !types_equal(t, part.type) do return 0, false
 		kind := lab_kind(t, l.private_owner)
-		if lab_number_type(t) do kind = "i64"
-		if kind == "" || kind == "optional" || lab_interface(t) || lab_result_type(t) ||
+		if lab_number_type(t) do kind = .I64
+		if kind == .Void || kind == .Optional || lab_interface(t) || lab_result_type(t) ||
 		   lab_ref_option(t) || lab_float_type(t) || lab_f32_type(t) || lab_held_option(t) || lab_held_wrapper(t) {
 			return 0, false
 		}
 		owner := lab_expr(l, field.base) or_return
 		key := lab_record_key(base)
 		call := Lab_Call{instance = aprintf("fn_union_field_%s_%s_%d", key, lab_member(field.name), len(l.fn.calls)),
-		                 result = kind, params = slice.clone([]string{"obj"}), takes = make([]bool, 1),
+		                 result = kind, params = slice.clone([]Lab_Kind{.Obj}), takes = make([]bool, 1),
 		                 records = slice.clone([]string{"", key}), args = slice.clone([]int{owner})}
-		if kind == "obj" do call.records[0] = lab_record_key(t)
+		if kind == .Obj do call.records[0] = lab_record_key(t)
 		return lab_shape_call(l, {.UnionField, base, 0, 0, field.name, t}, call, int(e.pos.line)), true
 	}
 	if base.kind != .Variant do return 0, false
@@ -99,15 +99,15 @@ lab_variant_load :: proc(l: ^Lab_Lowering, owner: int, base: ^Type, i: int, t: ^
 	kind := lab_kind(t)
 	if lab_result_inner(t) {
 		append(&l.held_types, t)
-		kind = "obj"
+		kind = .Obj
 	}
-	if lab_ref_option(t) do kind = "obj"
-	if lab_char_type(t) || lab_float_type(t) || lab_number_type(t) do kind = "i64"
-	if kind == "" || c_struct_of(t) != nil do return 0, false
+	if lab_ref_option(t) do kind = .Obj
+	if lab_char_type(t) || lab_float_type(t) || lab_number_type(t) do kind = .I64
+	if kind == .Void || c_struct_of(t) != nil do return 0, false
 	key := lab_record_key(base)
 	call := Lab_Call{instance = aprintf("fn_variant_field_%s_%d_%d", key, base.variant, i),
-	                 result = kind, params = slice.clone([]string{"obj"}), takes = make([]bool, 1),
+	                 result = kind, params = slice.clone([]Lab_Kind{.Obj}), takes = make([]bool, 1),
 	                 args = slice.clone([]int{owner}), records = slice.clone([]string{"", key})}
-	if kind == "obj" do call.records[0] = lab_record_key(t)
+	if kind == .Obj do call.records[0] = lab_record_key(t)
 	return lab_shape_call(l, {.VariantField, base, i, 0, "", nil}, call, int(pos.line)), true
 }

@@ -769,6 +769,9 @@ new_expr :: proc(pos: Pos, end: int, v: Expr_Variant) -> ^Expr {
 @(private = "file", thread_local)
 parsing_made: bool
 
+// Whether what's parsed now is marked as the compiler's, which a template's tree copied in place of parsing again is too: see `tree_copy.odin`.
+parsing_made_now :: proc() -> bool {return parsing_made}
+
 @(private = "file")
 new_type_expr :: proc() -> ^Type_Expr {
 	t := new(Type_Expr)

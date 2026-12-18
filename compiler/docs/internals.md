@@ -40,7 +40,7 @@ The parser marks on the tokens what `fmt` needs, in `Token`: where each item sta
 
 ## Reading a type's fields
 
-An instance of a template is the code written out by hand, and a test checks that its C is. A template's text is tokenized once for a whole program, and parsed again for each instance and each pass, as checking writes into the tree. A method of a generic type is made for its type's arguments as well as its own (`made_with_owner` in comptime.odin), which come first, as in a call's types. A program with no template pays a test of one flag for each call it generates.
+An instance of a template is the code written out by hand, and a test checks that its C is. A template's text is tokenized once for a whole program, and each instance has a tree of its own, as checking writes into the tree: the first is parsed again, and kept as bytes that later instances copy, with their pointers moved (`tree_copy.odin`). An `inline for`'s body is copied the same way for each pass. One whose tree can't be copied so is parsed again each time. A method of a generic type is made for its type's arguments as well as its own (`made_with_owner` in comptime.odin), which come first, as in a call's types. A program with no template pays a test of one flag for each call it generates.
 
 A `Marshal` type's plain JSON writer and reader and its tree are the prelude's, made with `inline for` for each type that's written or read. `a_records_json_writer_is_its_fields_written_out` and `a_unions_json_writer_is_its_variants_written_out` check their C. A program that only writes a type has none of its readers, which `a_records_readers_are_made_where_its_read` checks. A format's writer and reader, and a view's and a change's readers, are still written by `marshal_lower.odin`.
 

@@ -88,38 +88,38 @@ lab_table :: proc(t: ^Type) -> bool {
 	key := t.args[0]
 	switch t.info.name {
 	case "Map", "MutMap", "MapEntry":
-		return len(t.args) == 2 && (lab_collection_item(key) != "" || lab_string_wrapper(key) || t.info.name != "MapEntry" && lab_float_type(key)) &&
-		       (lab_collection_item(t.args[1]) != "" || t.info.name != "MapEntry" && lab_float_type(t.args[1]))
+		return len(t.args) == 2 && (lab_collection_item(key) != .Void || lab_string_wrapper(key) || t.info.name != "MapEntry" && lab_float_type(key)) &&
+		       (lab_collection_item(t.args[1]) != .Void || t.info.name != "MapEntry" && lab_float_type(t.args[1]))
 	case "SharedMap":
-		return len(t.args) == 2 && lab_collection_item(key) != "" && lab_collection_item(t.args[1]) != ""
+		return len(t.args) == 2 && lab_collection_item(key) != .Void && lab_collection_item(t.args[1]) != .Void
 	case "Set", "MutSet":
-		return len(t.args) == 1 && (lab_collection_item(key) != "" || lab_float_type(key))
+		return len(t.args) == 1 && (lab_collection_item(key) != .Void || lab_float_type(key))
 	}
 	return false
 }
 
-lab_collection_item :: proc(t: ^Type) -> string {
-	if lab_ref_option(t) do return "obj"
+lab_collection_item :: proc(t: ^Type) -> Lab_Kind {
+	if lab_ref_option(t) do return .Obj
 	// Strict IR passes an optional interface as its nullable box. The
 	// collection keeps it inline, which only an adapter that knows that reads.
-	if ir_only_build && lab_interface_option(t) do return "obj"
-	if lab_option_type(t) do return "optional"
-	if lab_boxed_number(t) || lab_json_wrapper(t) || lab_json_box(t) || lab_result_inner(t) do return "obj"
-	if lab_closure_type(t) && lab_result_closed(t) do return "obj"
+	if ir_only_build && lab_interface_option(t) do return .Obj
+	if lab_option_type(t) do return .Optional
+	if lab_boxed_number(t) || lab_json_wrapper(t) || lab_json_box(t) || lab_result_inner(t) do return .Obj
+	if lab_closure_type(t) && lab_result_closed(t) do return .Obj
 	return lab_direct_item(t)
 }
 
 // Only direct scalar and heap representations. A union such as json.Value
 // can contain this same collection: inspect its layout, never its payloads.
-lab_direct_item :: proc(t: ^Type) -> string {
+lab_direct_item :: proc(t: ^Type) -> Lab_Kind {
 	item := prune(t)
-	if lab_char_type(item) do return "i64"
-	if lab_nominal_int(item) do return "i64"
-	if item.kind == .Prim && is_int_prim(item.prim) do return "i64"
-	if item.kind == .Never || item.kind == .Void do return "i64"
-	if lab_string_wrapper(item) do return "str"
+	if lab_char_type(item) do return .I64
+	if lab_nominal_int(item) do return .I64
+	if item.kind == .Prim && is_int_prim(item.prim) do return .I64
+	if item.kind == .Never || item.kind == .Void do return .I64
+	if lab_string_wrapper(item) do return .Str
 	if item.kind == .Prim || item.kind == .Var do return lab_kind(item)
-	if item.kind != .Named && item.kind != .Variant do return ""
-	if lab_kind(item) == "obj" do return "obj"
-	return ""
+	if item.kind != .Named && item.kind != .Variant do return .Void
+	if lab_kind(item) == .Obj do return .Obj
+	return .Void
 }

@@ -1,6 +1,7 @@
 package sloppy
 
 import "core:fmt"
+import "core:slice"
 import "core:strings"
 
 /*
@@ -336,4 +337,859 @@ instance_boxes :: proc(w: ^Instance_Walk) {
 		for d in file.diagnostics do if d.message == text do said = true
 		if !said do report(file, pos, end, text, interface_sharing_help(from, to))
 	}
+}
+
+/*
+The program as it runs: every instance `main` and the tests reach, each checked with `check_instance` as it's come to, and the top-level `let`s they
+read, put in an order where each comes after those it needs. What's only wrong once it's known what a `T` is, what grows without end and a `let`
+that needs itself are all found here, by following what the checker resolved, with nothing lowered and no C. So `check`, a build through C and a
+strict build each say the same, in the same place, and lowering never says a mistake of the program's.
+
+It follows what generating it would: a call to the instance made for its types, a template made for them first (`specialize`), a method of a `T`'s
+bound to that type's own, and a value made an interface's to its type's table, whose methods are reached too, as is what a method with type
+parameters of its own is called with through an interface, for each table made (`walk_dispatch`). A branch on what's known of the types, as
+`$isType`, and an arm no value can take, are passed over, as they're never generated.
+*/
+walk_concrete :: proc(file: ^Source_File, program := true, tests := true) {
+	main, ok := c.root.fns["main"]
+	has_main := program && ok && main.decl.body != nil && main.owner == nil
+	with_tests := tests && len(c.user_ast.tests) > 0
+	if !has_main && !with_tests do return
+	// It's checking, for `--time`, as the templates it makes are.
+	phase := enter_phase(.Check)
+	defer enter_phase(phase)
+	kept_g, kept_marks, kept_generating := keep_gen(), marks_known, c.generating
+	defer {
+		restore_gen(kept_g)
+		marks_known, c.generating = kept_marks, kept_generating
+	}
+	c.generating = true
+	marks_known = make(map[string]bool)
+	// Again for each `$mark` found, as a branch on one is only taken once it's known there's one.
+	for {
+		w := Concrete_Walk{file = file}
+		walk_gen_fresh(file)
+		walk_pass(&w, has_main ? main : nil, with_tests)
+		c.walked = w.made_order
+		grew := false
+		for mark in w.marks {
+			if mark in marks_known do continue
+			marks_known[strings.clone(mark)] = true
+			grew = true
+		}
+		if program_has_errors(file) || !grew do break
+	}
+}
+
+// What `walk_concrete` has come to, and what's still to come to. Each table, `dispatch` and `let` is a node by a name of its own, as each instance
+// is, for which needs which.
+@(private = "file")
+Concrete_Walk :: struct {
+	file:         ^Source_File,
+	instances:    map[string]^Instance,
+	quick:        map[Walk_Key]^Instance, // the same, by `f` and the numbers of up to four interned types
+	work:         [dynamic]^Instance,
+	made_order:   [dynamic]^Instance, // each instance, as it's made
+	let_work:     [dynamic]^Binding,
+	lets:         map[^Binding]string,
+	let_of:       map[string]^Binding,
+	lets_reached: [dynamic]^Binding,
+	needs:        map[string][dynamic]string,
+	node_names:   map[string]string, // the program's own functions, by node, for saying what a circle goes through
+	tables:       map[string]string,
+	tables_of:    map[string][dynamic]Walk_Table, // by the interface's key
+	dispatches:   [dynamic]^Walk_Dispatch,
+	dispatch_of:  map[string]^Walk_Dispatch,
+	said:         map[^Specialization]bool,
+	marks:        map[string]bool,
+	shown:        map[string]bool, // each type shown, and whether inside another value
+	shows:        [dynamic]Walk_Shows, // each interface whose values are shown by what they hold
+	made:         map[^Expr][dynamic]Box_Use, // of the body being walked, by where it's made
+	// Where the walk is: the node, the file, the expression that asks for what's made, and the instance it's in, with what its type
+	// parameters are.
+	node:         string,
+	from, to:     []^Type,
+	in_file:      ^Source_File,
+	at:           ^Expr,
+	by:           ^Instance,
+}
+
+@(private = "file")
+Walk_Key :: struct {
+	f:   ^Fn_Info,
+	ids: [4]u32,
+}
+
+// A type's table for an interface, where it was made.
+@(private = "file")
+Walk_Table :: struct {
+	name:            string,
+	concrete, iface: ^Type,
+	at:              ^Expr,
+	file:            ^Source_File,
+	by:              ^Instance,
+}
+
+// An interface whose values are shown by what they hold, as each table of it has its type shown.
+@(private = "file")
+Walk_Shows :: struct {
+	iface:   ^Type,
+	covered: int,
+}
+
+// A method with type parameters of its own, called through an interface with these, which each table of the interface has made for them.
+@(private = "file")
+Walk_Dispatch :: struct {
+	name:    string,
+	iface:   ^Type,
+	method:  string,
+	given:   []^Type,
+	at:      ^Expr,
+	file:    ^Source_File,
+	by:      ^Instance,
+	covered: int,
+}
+
+// What a body makes a value of a type that can hold an interface's, kept for `walk_concrete`, which makes the tables, as only there is it known
+// what a `T` is.
+note_made_value :: proc(at: ^Expr, got, want: ^Type) {
+	if c.made_into == nil || at == nil || got == nil || want == nil do return
+	if !may_hold_interface(want, 0) do return
+	append(c.made_into, Box_Use{at, got, want, c.file})
+}
+
+@(private = "file")
+may_hold_interface :: proc(t: ^Type, depth: int) -> bool {
+	t := prune(t)
+	if t == nil || depth > 6 do return false
+	#partial switch t.kind {
+	case .Param, .Var:
+		return true
+	case .Named:
+		if t.info.kind == .Interface do return true
+		if t.info != option_info && t.info != result_info do return false
+	case .Set:
+		for m in type_members(t) do if may_hold_interface(m, depth + 1) do return true
+		return false
+	case:
+		return false
+	}
+	for a in t.args do if may_hold_interface(a, depth + 1) do return true
+	return false
+}
+
+@(private = "file")
+walk_pass :: proc(w: ^Concrete_Walk, main: ^Fn_Info, tests: bool) {
+	w.in_file = w.file
+	if main != nil {
+		walk_instance(w, main, nil, nil)
+		walk_drain(w)
+		if program_has_errors(w.file) || !tests {
+			walk_order_lets(w)
+			return
+		}
+	}
+	if tests {
+		for d in c.user_ast.tests {
+			w.node, w.by, w.in_file, w.at = "", nil, w.file, nil
+			walk_gen_in(nil, nil, w.file)
+			walk_collect(w, d.made[:])
+			walk_expr(w, d.timeout_value)
+			walk_block(w, d.body)
+		}
+		walk_drain(w)
+	}
+	walk_order_lets(w)
+}
+
+@(private = "file")
+walk_drain :: proc(w: ^Concrete_Walk) {
+	for {
+		if len(w.work) == 0 && len(w.let_work) == 0 {
+			if !walk_cover(w) do break
+			if len(w.work) == 0 && len(w.let_work) == 0 do continue
+		}
+		if len(w.work) == 0 {
+			walk_let(w, pop(&w.let_work))
+			continue
+		}
+		walk_body(w, pop(&w.work))
+	}
+	w.in_file = w.file
+}
+
+// What a body makes an interface's value, by where, so the walk makes the tables as it comes to them.
+@(private = "file")
+walk_collect :: proc(w: ^Concrete_Walk, made: []Box_Use) {
+	clear(&w.made)
+	for m in made {
+		list := &w.made[m.at]
+		if list == nil {
+			w.made[m.at] = make([dynamic]Box_Use, context.temp_allocator)
+			list = &w.made[m.at]
+		}
+		append(list, m)
+	}
+}
+
+@(private = "file")
+walk_body :: proc(w: ^Concrete_Walk, inst: ^Instance) {
+	f := inst.f
+	w.node, w.by, w.at = inst.name, inst, nil
+	if f.pkg != nil do w.in_file = f.pkg.file
+	walk_gen_in(nil, inst, w.in_file)
+	if f.decl.body == nil do return
+	check_instance(inst)
+	ctx := Fn_Ctx{from = inst.from, to = inst.to, ret = inst.ret, name = inst.name, fn_info = f}
+	walk_gen_in(&ctx, inst, w.in_file)
+	w.from, w.to = inst.from, inst.to
+	defer {
+		walk_gen_in(nil, nil, w.file)
+		w.from, w.to = nil, nil
+	}
+	walk_collect(w, f.made[:])
+	walk_block(w, f.decl.body)
+}
+
+@(private = "file")
+walk_let :: proc(w: ^Concrete_Walk, b: ^Binding) {
+	d := b.at_start
+	w.node, w.by, w.at = w.lets[b], nil, nil
+	if b.pkg != nil do w.in_file = b.pkg.file
+	ctx := Fn_Ctx{}
+	walk_gen_in(&ctx, nil, w.in_file)
+	defer walk_gen_in(nil, nil, w.file)
+	walk_collect(w, d.made[:])
+	walk_expr(w, d.value)
+}
+
+// A type in what's being walked, its type parameters replaced by what they are.
+@(private = "file")
+walk_type :: proc(w: ^Concrete_Walk, t: ^Type) -> ^Type {
+	return canon_in(t, w.from, w.to)
+}
+
+@(private = "file")
+walk_block :: proc(w: ^Concrete_Walk, b: ^Block) {
+	if b == nil do return
+	for s in b.stmts do walk_stmt(w, s)
+}
+
+@(private = "file")
+walk_stmt :: proc(w: ^Concrete_Walk, s: ^Stmt) {
+	switch v in s.v {
+	case Let_Stmt:
+		walk_expr(w, v.value)
+		walk_block(w, v.otherwise)
+	case Assign_Stmt:
+		walk_expr(w, v.target)
+		walk_expr(w, v.value)
+	case Expr_Stmt:
+		walk_expr(w, v.expr)
+	case Return_Stmt:
+		walk_expr(w, v.value)
+	case Jump_Stmt:
+	case While_Stmt:
+		walk_expr(w, v.cond)
+		walk_block(w, v.body)
+	case For_Stmt:
+		walk_expr(w, v.iterable)
+		walk_block(w, v.body)
+	case Defer_Stmt:
+		walk_expr(w, v.expr)
+	case Assert_Stmt:
+		walk_expr(w, v.cond)
+		walk_assert_parts(w, v.cond)
+	case Scope_Stmt:
+		walk_block(w, v.body)
+	}
+}
+
+// What a failed assertion shows: each side of a comparison, and each piece of its condition worth showing that's worked out in its own frame,
+// not in a closure, an `if`, a `match` or a block.
+@(private = "file")
+walk_assert_parts :: proc(w: ^Concrete_Walk, e: ^Expr) {
+	if e == nil do return
+	shown := false
+	#partial switch v in e.v {
+	case Ident:
+		_, shown = e.res.(Res_Local)
+	case Field_Expr:
+		#partial switch _ in e.res {
+		case Res_Unit, Res_Fn, Res_Const:
+		case:
+			shown = true
+		}
+		walk_assert_parts(w, v.base)
+	case Call:
+		#partial switch _ in e.res {
+		case Res_Call, Res_Value_Call, Res_Conversion:
+			shown = true
+		}
+		walk_assert_parts(w, v.callee)
+		for arg in v.args do walk_assert_parts(w, arg.value)
+		if res, is_call := e.res.(Res_Call); is_call do walk_assert_parts(w, res.receiver)
+	case String_Lit:
+		for part in v.parts do walk_assert_parts(w, part)
+	case List_Lit:
+		for item in v.items do walk_assert_parts(w, item)
+	case Record_Lit:
+		for f in v.fields do walk_assert_parts(w, f.value)
+	case With_Expr:
+		walk_assert_parts(w, v.base)
+		for f in v.fields do walk_assert_parts(w, f.value)
+	case Binary:
+		shown = true
+		walk_assert_parts(w, v.left)
+		walk_assert_parts(w, v.right)
+	case Unary:
+		walk_assert_parts(w, v.value)
+	case Try_Expr:
+		walk_assert_parts(w, v.value)
+	case Is_Expr:
+		shown = true
+		walk_assert_parts(w, v.value)
+	case Index_Expr:
+		shown = true
+		walk_assert_parts(w, v.base)
+		walk_assert_parts(w, v.index)
+	case Int_Lit, Float_Lit, Bool_Lit, Char_Lit, Dot_Name:
+	}
+	if !shown || e.type == nil do return
+	t := walk_type(w, e.type)
+	#partial switch t.kind {
+	case .Void, .Never, .Fn, .Poison, .Param, .Var:
+		return
+	}
+	walk_show(w, t, true)
+}
+
+// What `${value}` shows: text and a character as they are, and anything else as `walk_show` does, by itself.
+@(private = "file")
+walk_interpolated :: proc(w: ^Concrete_Walk, t: ^Type) {
+	t := shown_as(t, false)
+	if show_method(t, false) == nil && t.kind == .Prim && (t.prim == .String || t.prim == .Char) do return
+	walk_show(w, t, false)
+}
+
+// What showing a value of `t` calls: its type's `toString`, or `debug` inside another value, or what it's made of, each shown inside it. An
+// interface's value inside another is shown as what it holds is, for each type that's made one.
+@(private = "file")
+walk_show :: proc(w: ^Concrete_Walk, t: ^Type, inside: bool) {
+	t := shown_as(canon(t), inside)
+	if t.kind == .Variant do t = canon(parent_of(t))
+	key := fmt.tprintf("%s|%t", type_key(t), inside)
+	if key in w.shown do return
+	w.shown[strings.clone(key)] = true
+	if inside && shows_what_it_holds(t) {
+		append(&w.shows, Walk_Shows{iface = t})
+		return
+	}
+	f := show_method(t, inside)
+	if f == nil && hides_its_insides(t) do return
+	if f != nil {
+		if f.owner.kind != .Interface do walk_instance(w, f, own_params(f), t.args)
+		return
+	}
+	#partial switch t.kind {
+	case .Set:
+		for m in type_members(t) do walk_show(w, m, true)
+	case .Named:
+		switch {
+		case is_list(t.info) || is_table(t.info):
+			for a in t.args do walk_show(w, a, true)
+		case t.info.kind == .Interface:
+		case len(t.info.variants) > 0:
+			for variant in t.info.variants {
+				for field in variant.fields do walk_show(w, canon_in(field.type, t.info.params, t.args), true)
+				for p in variant.payload do walk_show(w, canon_in(p, t.info.params, t.args), true)
+			}
+		case:
+			for field in t.info.fields do walk_show(w, canon_in(field.type, t.info.params, t.args), true)
+		}
+	}
+}
+
+@(private = "file")
+walk_expr :: proc(w: ^Concrete_Walk, e: ^Expr) {
+	if e == nil do return
+	switch v in e.v {
+	case Int_Lit, Char_Lit, Float_Lit, Bool_Lit, Dot_Name:
+	case Ident:
+		walk_named(w, e)
+	case String_Lit:
+		for part in v.parts {
+			walk_expr(w, part)
+			walk_interpolated(w, walk_type(w, part.type))
+		}
+	case List_Lit:
+		for item in v.items do walk_expr(w, item)
+	case Field_Expr:
+		if !walk_named(w, e) do walk_expr(w, v.base)
+	case Call:
+		if made := call_made(v); made != nil {
+			walk_expr(w, made)
+			break
+		}
+		// What a method's called on, then the call, then what it's given, in the order they're made.
+		if res, ok := e.res.(Res_Call); ok {
+			walk_expr(w, res.receiver)
+			walk_call(w, e, res)
+		} else do walk_expr(w, v.callee)
+		for arg in v.args do walk_expr(w, arg.value)
+		walk_expr(w, call_trailing(v))
+	case Record_Lit:
+		for field in v.fields do if !field.from_default do walk_expr(w, field.value)
+	case With_Expr:
+		walk_expr(w, v.base)
+		for field in v.fields do walk_expr(w, field.value)
+	case Into_Expr:
+		walk_expr(w, v.base)
+		walk_expr(w, v.literal)
+	case Lambda:
+		walk_expr(w, v.body)
+	case Binary:
+		walk_expr(w, v.left)
+		walk_expr(w, v.right)
+	case Unary:
+		walk_expr(w, v.value)
+	case Try_Expr:
+		walk_expr(w, v.value)
+	case If_Expr:
+		// A branch on what's known of the types is only the branch taken.
+		if len(if_clauses(v)) == 0 {
+			if taken, known := lab_ir_condition(v.cond); known {
+				if taken do walk_block(w, v.then)
+				else do walk_expr(w, v.otherwise)
+				break
+			}
+		}
+		for clause in if_clauses(v) do walk_expr(w, clause.value)
+		walk_expr(w, v.cond)
+		walk_block(w, v.then)
+		walk_expr(w, v.otherwise)
+	case Match_Expr:
+		walk_expr(w, v.subject)
+		subject := walk_type(w, v.subject.type)
+		for arm in v.arms {
+			if asks_for_no_type(arm.pattern, subject) do continue
+			walk_expr(w, arm.guard)
+			walk_expr(w, arm.body)
+		}
+	case Match_Type:
+	// Only ever in a template, whose instances have the arm they take.
+	case Is_Expr:
+		walk_expr(w, v.value)
+	case Block_Expr:
+		walk_block(w, v.block)
+	case Range_Expr:
+		walk_expr(w, v.from)
+		walk_expr(w, v.to)
+	case Index_Expr:
+		walk_expr(w, v.base)
+		walk_expr(w, v.index)
+	case Path_Expr:
+		for s in v.steps do walk_expr(w, s.index)
+	}
+	if len(w.made) > 0 {
+		if made, ok := w.made[e]; ok {
+			w.at = e
+			for m in made do walk_made_value(w, walk_type(w, m.from), walk_type(w, m.to))
+		}
+	}
+}
+
+// A name that's a function, as a value, or a top-level `let` worked out at start. Whether it was one.
+@(private = "file")
+walk_named :: proc(w: ^Concrete_Walk, e: ^Expr) -> bool {
+	#partial switch res in e.res {
+	case Res_Fn:
+		if res.f == nil || res.f.decl.is_extern do return true
+		w.at = e
+		to := make([]^Type, len(res.to), context.temp_allocator)
+		for t, i in res.to do to[i] = walk_type(w, t)
+		widen_handed(to, res.asks)
+		walk_instance(w, res.f, res.from, to)
+		return true
+	case Res_Const:
+		b := res.binding
+		if b.at_start == nil do return true
+		if b.at_start.extern_const != nil {
+			walk_expr(w, b.at_start.value)
+			return true
+		}
+		walk_read_let(w, b)
+		return true
+	case Res_Unit:
+		return true
+	}
+	return false
+}
+
+@(private = "file")
+walk_call :: proc(w: ^Concrete_Walk, e: ^Expr, res: Res_Call) {
+	f := res.f
+	if f == nil || f.decl == nil || f.decl.is_extern || is_name_of(f) do return
+	to := make([]^Type, len(res.to))
+	for t, i in res.to do to[i] = walk_type(w, t)
+	widen_handed(to, res.asks)
+	from := res.from
+	w.at = e
+	// A template's call is to what it's made into for these types.
+	if f.decl.reads_types && f.specialization == nil {
+		f = walk_specialized(w, f, to)
+		from = made_from(f)
+	}
+	// A method of a `T`'s bound, where `T` is a type of its own: that type's method.
+	if f.owner != nil && f.owner.kind == .Interface && res.receiver != nil {
+		if own, own_from, own_to := bound_method(f, res.receiver, from, to); own != nil do f, from, to = own, own_from, own_to
+	}
+	if f.owner != nil && f.owner.kind == .Interface {
+		// Through the table. One with type parameters of its own is made for them for each table there is.
+		if len(own_tparams(f)) > 0 {
+			iface := canon(named_type(f.owner, to[:min(len(f.owner.params), len(to))]))
+			walk_dispatch(w, e, iface, f, method_args(f, from, to))
+		}
+		return
+	}
+	if f.decl.body == nil {
+		// Its being in the program is all a `$mark` does.
+		if f.pkg == c.prelude && f.owner == nil && f.name == "$mark" && len(to) == 2 do w.marks[strings.clone(marked_key(to))] = true
+		// What `debug` and a list's `join` show.
+		if f.pkg == c.prelude && f.owner == nil && f.name == "debug" && len(res.slots) > 0 && res.slots[0] != nil do walk_show(w, walk_type(w, res.slots[0].type), true)
+		if f.owner == list_info && f.name == "join" && res.receiver != nil {
+			if list := walk_type(w, res.receiver.type); list.kind == .Named && len(list.args) > 0 do walk_show(w, list.args[0], true)
+		}
+		return
+	}
+	walk_instance(w, f, from, to)
+}
+
+// The template `f` made for `types`, and what checking it said, once a pass.
+@(private = "file")
+walk_specialized :: proc(w: ^Concrete_Walk, f: ^Fn_Info, types: []^Type) -> ^Fn_Info {
+	made := specialized_for(f, types, w.in_file, w.at, w.by)
+	if made not_in w.said {
+		w.said[made] = true
+		for s in made.said {
+			if d := report(s.file, s.d.pos, s.d.end, s.d.message, s.d.help); d != nil do d.fix, d.related = s.d.fix, s.d.related
+		}
+	}
+	return made.f
+}
+
+// The instance of `f` for these types, which is come to once. Nothing's made for types that grow without end, which is said once, where it's asked.
+@(private = "file")
+walk_instance :: proc(w: ^Concrete_Walk, f: ^Fn_Info, from, to: []^Type) -> ^Instance {
+	f, from, to := f, from, to
+	if f.taken != nil do f, from, to = taken_instance(f, from, to)
+	ready_body(f)
+	if f.decl.reads_types && f.specialization == nil {
+		// A template reached other than by a call, as a function value is, is made for its type's arguments first, and what it isn't given is `never`.
+		given := to
+		if missing := len(made_from(f)) - len(to); missing > 0 {
+			given = make([]^Type, len(made_from(f)), context.temp_allocator)
+			for i in 0 ..< missing do given[i] = t_never
+			copy(given[missing:], to)
+		}
+		concrete := make([]^Type, len(given), context.temp_allocator)
+		for t, i in given do concrete[i] = canon(t)
+		made := walk_specialized(w, f, concrete)
+		return walk_instance(w, made, made_from(made), given)
+	}
+	// Found by the numbers of its concrete types first, as `find_instance` does, which is the same instance as its key finds.
+	quick := Walk_Key{f = f}
+	buf: [len(quick.ids)]^Type
+	remembered := len(to) <= len(buf)
+	concrete := remembered ? buf[:len(to)] : make([]^Type, len(to))
+	for t, i in to {
+		concrete[i] = canon(t)
+		if !is_interned(concrete[i]) do remembered = false
+		else if remembered do quick.ids[i] = concrete[i].canon_id
+	}
+	if remembered {
+		if inst, ok := w.quick[quick]; ok {
+			walk_needs(w, inst.name, f)
+			return inst
+		}
+	}
+	key := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&key, "%p", f)
+	of := f.specialization != nil ? f.specialization.template : f
+	for t, i in concrete {
+		part := t.kind == .Variant || (t.kind == .Named && len(t.args) > 0) ? variant_part(of, t) : ""
+		fmt.sbprintf(&key, ",%s%s", type_key(t), part)
+	}
+	for t in concrete do if has_a_fn_type(t) do fmt.sbprintf(&key, ";%s", described_name(t))
+	if inst, ok := w.instances[strings.to_string(key)]; ok {
+		if remembered do w.quick[quick] = inst
+		walk_needs(w, inst.name, f)
+		return inst
+	}
+	if len(to) <= len(buf) do concrete = slice.clone(concrete)
+	grew: ^Type
+	for t in concrete do if too_big(t) do grew = t
+	if grew != nil {
+		if grown_to_say() {
+			pos, end := f.decl.pos, f.decl.pos.offset
+			if w.at != nil do pos, end = w.at.pos, w.at.end
+			report_grown_call(w.in_file, pos, end, f.name, grew)
+		}
+		return nil
+	}
+	inst := new(Instance)
+	inst.f, inst.from, inst.to = f, from, concrete
+	inst.asked_in, inst.asked_by = w.in_file, w.by
+	if w.at != nil do inst.asked_at, inst.asked_end = w.at.pos, w.at.end
+	inst.name = fmt.aprintf("fn_%d", len(w.instances) + 1)
+	inst.ret = canon_in(f.ret != nil ? f.ret : t_void, from, concrete)
+	w.instances[strings.clone(strings.to_string(key))] = inst
+	if remembered do w.quick[quick] = inst
+	append(&w.work, inst)
+	append(&w.made_order, inst)
+	walk_needs(w, inst.name, f)
+	return inst
+}
+
+// A value of `from` made one of `to`, which makes `from`'s table for each interface it becomes, inside an option, a result or a union too.
+@(private = "file")
+walk_made_value :: proc(w: ^Concrete_Walk, from, to: ^Type) {
+	from, to := canon(from), canon(to)
+	if from == to do return
+	if from.kind == .Variant do from = canon(parent_of(from))
+	if to.kind == .Variant do to = canon(parent_of(to))
+	if from == to do return
+	switch {
+	case to.kind == .Named && to.info.kind == .Interface:
+		if from.kind == .Named && from.info.kind == .Interface do return
+		if from.kind != .Named && from.kind != .Prim do return
+		walk_table(w, from, to)
+	case to.kind == .Set && from.kind == .Set:
+		members := type_members(to)
+		for m in type_members(from) do if len(members) > 0 do walk_made_value(w, m, members[member_index(to, m)])
+	case to.kind == .Set:
+		if members := type_members(to); len(members) > 0 do walk_made_value(w, from, members[member_index(to, from)])
+	case to.kind == .Named && to.info == result_info && from.kind == .Named && from.info == result_info:
+		walk_made_value(w, from.args[0], to.args[0])
+		walk_made_value(w, from.args[1], to.args[1])
+	case to.kind == .Named && to.info == option_info && from.kind == .Named && from.info == option_info:
+		walk_made_value(w, from.args[0], to.args[0])
+	case to.kind == .Named && to.info == option_info && len(to.args) == 1:
+		walk_made_value(w, from, to.args[0])
+	}
+}
+
+// A type's table for an interface: each method it has, its own or the interface's default, but those with type parameters of their own.
+@(private = "file")
+walk_table :: proc(w: ^Concrete_Walk, concrete, iface: ^Type) {
+	key := fmt.tprintf("%s:%s", type_key(concrete), type_key(iface))
+	if name, ok := w.tables[key]; ok {
+		walk_needs(w, name)
+		return
+	}
+	name := fmt.aprintf("vt_%d", len(w.tables) + 1)
+	w.tables[strings.clone(key)] = name
+	iface_key := strings.clone(type_key(iface))
+	if iface_key not_in w.tables_of do w.tables_of[iface_key] = make([dynamic]Walk_Table)
+	append(&w.tables_of[iface_key], Walk_Table{name, concrete, iface, w.at, w.in_file, w.by})
+	walk_needs(w, name)
+	saved := w.node
+	w.node = name
+	defer w.node = saved
+	// In the order the interface declares them, and then any it doesn't, by name, as the table is made.
+	done := make(map[string]bool, context.temp_allocator)
+	if decl := iface.info.iface_decl; decl != nil {
+		for m in decl.methods {
+			if m.name not_in iface.info.methods || m.name in done do continue
+			done[m.name] = true
+			walk_thunk(w, concrete, iface, m.name, nil)
+		}
+	}
+	for method_name in sorted_methods(iface.info) {
+		if method_name in done do continue
+		done[method_name] = true
+		walk_thunk(w, concrete, iface, method_name, nil)
+	}
+}
+
+// The method a table holds for `method_name`, or for one with type parameters of its own, what `given` makes of it.
+@(private = "file")
+walk_thunk :: proc(w: ^Concrete_Walk, concrete, iface: ^Type, method_name: string, given: []^Type) {
+	declared := iface.info.methods[method_name]
+	if declared == nil || given == nil && len(own_tparams(declared)) > 0 do return
+	if declared.decl.is_generated && is_wire_method(method_name) do return
+	if concrete.info == nil do return
+	own := concrete.info.methods[method_name]
+	if own == nil do own = listed_default(concrete, iface, method_name)
+	if own == nil do return
+	from, to := own_params(own), concrete.args
+	iface_from, iface_to := iface.info.params, iface.args
+	if given != nil {
+		from = slice.concatenate([][]^Type{own_params(own), own.tparams}, context.temp_allocator)
+		to = slice.concatenate([][]^Type{concrete.args, own_type_args(own, concrete.args, given)}, context.temp_allocator)
+		iface_from = slice.concatenate([][]^Type{iface.info.params, own_tparams(declared)}, context.temp_allocator)
+		iface_to = slice.concatenate([][]^Type{iface.args, given}, context.temp_allocator)
+	}
+	inst := walk_instance(w, own, from, to)
+	if inst == nil || declared.ret == nil do return
+	// A method may give a narrower type than the interface says, which is made what it says.
+	walk_made_value(w, inst.ret, canon_in(declared.ret, iface_from, iface_to))
+}
+
+@(private = "file")
+walk_dispatch :: proc(w: ^Concrete_Walk, e: ^Expr, iface: ^Type, f: ^Fn_Info, given: []^Type) {
+	key := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&key, "%s.%s", type_key(iface), f.name)
+	for t in given do fmt.sbprintf(&key, ",%s", key_telling_variants(t))
+	d, made := w.dispatch_of[strings.to_string(key)]
+	if !made {
+		d = new(Walk_Dispatch)
+		d^ = {name = fmt.aprintf("dyn_%d", len(w.dispatches) + 1), iface = iface, method = f.name, given = slice.clone(given), at = e, file = w.in_file, by = w.by}
+		w.dispatch_of[strings.clone(strings.to_string(key))] = d
+		append(&w.dispatches, d)
+	}
+	walk_needs(w, d.name)
+}
+
+// Gives each dispatch what each table of its interface made since it last looked makes of its method. Whether there was any, as that can make more.
+@(private = "file")
+walk_cover :: proc(w: ^Concrete_Walk) -> bool {
+	added := false
+	saved_at, saved_file, saved_by, saved_node := w.at, w.in_file, w.by, w.node
+	defer w.at, w.in_file, w.by, w.node = saved_at, saved_file, saved_by, saved_node
+	walk_gen_in(nil, nil, w.file)
+	clear(&w.made)
+	for i := 0; i < len(w.shows); i += 1 {
+		iface_key := type_key(w.shows[i].iface)
+		for w.shows[i].covered < len(w.tables_of[iface_key]) {
+			table := w.tables_of[iface_key][w.shows[i].covered]
+			w.shows[i].covered += 1
+			w.at, w.in_file, w.by, w.node = table.at, table.file, table.by, table.name
+			walk_show(w, table.concrete, true)
+			added = true
+		}
+	}
+	for i := 0; i < len(w.dispatches); i += 1 {
+		d := w.dispatches[i]
+		w.node = d.name
+		iface_key := type_key(d.iface)
+		for d.covered < len(w.tables_of[iface_key]) {
+			table := w.tables_of[iface_key][d.covered]
+			d.covered += 1
+			// Made where the type became the interface's value, unless it's the call's types that grew.
+			w.at, w.in_file, w.by = table.at, table.file, table.by
+			for t in d.given do if type_size(t) > MAX_TYPE_SIZE / 2 || type_nesting(t, 0) > MAX_TYPE_NESTING / 2 do w.at, w.in_file, w.by = d.at, d.file, d.by
+			walk_thunk(w, table.concrete, table.iface, d.method, d.given)
+			walk_needs(w, table.name)
+			added = true
+		}
+	}
+	return added
+}
+
+// Reading a top-level `let` worked out at start. Its own value read while it's worked out is a circle of one.
+@(private = "file")
+walk_read_let :: proc(w: ^Concrete_Walk, b: ^Binding) {
+	name, known := w.lets[b]
+	if !known {
+		name = fmt.aprintf("let_%d", len(w.lets_reached) + 1)
+		w.lets[b] = name
+		w.let_of[name] = b
+		append(&w.let_work, b)
+		append(&w.lets_reached, b)
+	}
+	if w.node == name {
+		if name not_in w.needs do w.needs[name] = make([dynamic]string)
+		append(&w.needs[name], name)
+	}
+	walk_needs(w, name)
+}
+
+// Notes that the node being walked calls this function, or uses this table or `let`. A function of the program's own is noted by its name too.
+@(private = "file")
+walk_needs :: proc(w: ^Concrete_Walk, name: string, f: ^Fn_Info = nil) {
+	if c.started_lets == 0 || w.node == "" || w.node == name do return
+	list := &w.needs[w.node]
+	if list == nil {
+		w.needs[w.node] = make([dynamic]string)
+		list = &w.needs[w.node]
+	}
+	if len(list) > 0 && list[len(list) - 1] == name do return
+	append(list, name)
+	if f != nil && f.library == "" && !f.decl.is_generated && (f.pkg == nil || f.pkg.lib == nil) && name not_in w.node_names {
+		w.node_names[name] = f.owner != nil ? fmt.aprintf("%s.%s", f.owner.name, f.name) : f.name
+	}
+}
+
+// Each `let` reached needs whatever's read by anything it reaches, stopping at another `let`. One that needs itself, through whatever it calls, is
+// said, naming what's in the circle and what it goes through.
+@(private = "file")
+walk_order_lets :: proc(w: ^Concrete_Walk) {
+	if len(w.lets_reached) == 0 do return
+	Step :: struct {
+		let:     ^Binding,
+		through: string,
+	}
+	direct := make(map[^Binding][dynamic]Step, context.temp_allocator)
+	for b in w.lets_reached {
+		start := w.lets[b]
+		via := make(map[string]string, context.temp_allocator)
+		via[start] = ""
+		stack := make([dynamic]string, context.temp_allocator)
+		found := make([dynamic]Step, context.temp_allocator)
+		append(&stack, start)
+		for len(stack) > 0 {
+			at := pop(&stack)
+			reached, any := w.needs[at]
+			if !any do continue
+			for next in reached {
+				if next in via && next != start do continue
+				if other, is_let := w.let_of[next]; is_let {
+					via[next] = ""
+					append(&found, Step{other, via[at]})
+					continue
+				}
+				via[next] = via[at] != "" ? via[at] : w.node_names[next]
+				append(&stack, next)
+			}
+		}
+		direct[b] = found
+	}
+	Order :: struct {
+		direct: ^map[^Binding][dynamic]Step,
+		state:  map[^Binding]int, // 1 while its needs are being ordered first, 2 once they are
+		path:   [dynamic]Step,
+	}
+	visit :: proc(o: ^Order, b: ^Binding) {
+		switch o.state[b] {
+		case 2:
+			return
+		case 1:
+			from := 0
+			for step, i in o.path do if step.let == b do from = i
+			circle := o.path[from:]
+			text := strings.builder_make(context.temp_allocator)
+			for step, i in circle {
+				next := i + 1 < len(circle) ? circle[i + 1].let : b
+				if len(circle) == 1 do fmt.sbprintf(&text, "`%s` needs itself", next.name)
+				else if i == 0 do fmt.sbprintf(&text, "`%s` needs `%s`", step.let.name, next.name)
+				else do fmt.sbprintf(&text, ", which needs `%s`", next.name)
+				for need in o.direct[step.let] {
+					if need.let != next do continue
+					if need.through != "" do fmt.sbprintf(&text, " (through `%s`)", need.through)
+					break
+				}
+			}
+			first := circle[0].let
+			report(first.pkg.file, first.pos, first.end, strings.to_string(text), "Make one of them a function, or pass it to what needs it. Each top-level `let` is evaluated once before `main`, after the ones it needs.")
+			return
+		}
+		o.state[b] = 1
+		append(&o.path, Step{b, ""})
+		for step in o.direct[b] do visit(o, step.let)
+		pop(&o.path)
+		o.state[b] = 2
+	}
+	o := Order{direct = &direct, state = make(map[^Binding]int, context.temp_allocator), path = make([dynamic]Step, context.temp_allocator)}
+	for b in w.lets_reached do visit(&o, b)
 }

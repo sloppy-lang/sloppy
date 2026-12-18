@@ -10,26 +10,26 @@ import "core:testing"
 lab_ref_intrinsics_keep_logical_layouts :: proc(t: ^testing.T) {
 	context.allocator = context.temp_allocator
 	gen := Gen{lab = {{
-		name = "lab_fn_refs", params = {"str", "obj"}, takes = {true, true}, records = {"T5", "", "T2"}, result = "obj",
+		name = "lab_fn_refs", params = {.Str, .Obj}, takes = {true, true}, records = {"T5", "", "T2"}, result = .Obj,
 		calls = {
-			{instance = "fn_ref_some_T1", params = {"str"}, takes = {true}, result = "obj", records = {"T1", ""}, args = {0}},
-			{instance = "fn_ref_some_T3", params = {"obj"}, takes = {true}, result = "obj", records = {"T3", "T2"}, args = {1}},
-			{instance = "fn_ref_get_T1", params = {"obj"}, takes = {false}, result = "str", records = {"", "T1"}, args = {2}},
-			{instance = "fn_ref_get_T3", params = {"obj"}, takes = {false}, result = "obj", records = {"T2", "T3"}, args = {3}},
-			{instance = "fn_ref_present_T1", params = {"obj"}, takes = {false}, result = "bool", records = {"", "T1"}, args = {2}},
-			{instance = "fn_ref_cast_T4_T1", params = {"obj"}, takes = {false}, result = "obj", records = {"T4", "T1"}, args = {2}},
-			{instance = "fn_ref_none_T4", result = "obj", records = {"T4"}},
-			{instance = "fn_ref_none_T5", result = "obj", records = {"T5"}},
+			{instance = "fn_ref_some_T1", params = {.Str}, takes = {true}, result = .Obj, records = {"T1", ""}, args = {0}},
+			{instance = "fn_ref_some_T3", params = {.Obj}, takes = {true}, result = .Obj, records = {"T3", "T2"}, args = {1}},
+			{instance = "fn_ref_get_T1", params = {.Obj}, takes = {false}, result = .Str, records = {"", "T1"}, args = {2}},
+			{instance = "fn_ref_get_T3", params = {.Obj}, takes = {false}, result = .Obj, records = {"T2", "T3"}, args = {3}},
+			{instance = "fn_ref_present_T1", params = {.Obj}, takes = {false}, result = .Bool, records = {"", "T1"}, args = {2}},
+			{instance = "fn_ref_cast_T4_T1", params = {.Obj}, takes = {false}, result = .Obj, records = {"T4", "T1"}, args = {2}},
+			{instance = "fn_ref_none_T4", result = .Obj, records = {"T4"}},
+			{instance = "fn_ref_none_T5", result = .Obj, records = {"T5"}},
 		},
-		code = {{op = "arg", kind = "str"}, {op = "arg", kind = "obj", a = 1}},
+		code = {{op = .Arg, kind = .Str}, {op = .Arg, kind = .Obj, a = 1}},
 	}}}
 	f := &gen.lab[0]
 	for &site, i in f.calls {
 		site.symbol = site.instance
-		append(&f.code, Lab_Op{op = "call", kind = site.result, a = i})
+		append(&f.code, Lab_Op{op = .Call, kind = site.result, a = i})
 	}
-	for id in ([]int{2, 3, 4, 5, 7, 8}) do append(&f.code, Lab_Op{op = "release", a = id})
-	append(&f.code, Lab_Op{op = "return", a = 9})
+	for id in ([]int{2, 3, 4, 5, 7, 8}) do append(&f.code, Lab_Op{op = .Release, a = id})
+	append(&f.code, Lab_Op{op = .Return, a = 9})
 	out := strings.builder_make()
 	lab_bridges(&gen, &out)
 	m := Lab_Module{version = 2, functions = gen.lab[:]}
@@ -48,9 +48,9 @@ lab_ref_intrinsics_keep_logical_layouts :: proc(t: ^testing.T) {
 	m.tasks = false
 	// Each signature is legal on its own. The get must project the
 	// payload type previously transferred into this same optional layout.
-	f.calls[2].result, f.calls[2].records[0] = "obj", "T2"
+	f.calls[2].result, f.calls[2].records[0] = .Obj, "T2"
 	testing.expect(t, strings.contains(lab_verify(m), "inconsistent nullable payload"))
-	f.calls[2].result, f.calls[2].records[0] = "str", ""
+	f.calls[2].result, f.calls[2].records[0] = .Str, ""
 	for &site in f.calls[:6] {
 		site.takes[0] = !site.takes[0]
 		testing.expect(t, strings.contains(lab_verify(m), "bad bridge signature"))
@@ -68,7 +68,7 @@ lab_ref_intrinsics_keep_logical_layouts :: proc(t: ^testing.T) {
 	site.instance, site.symbol = "fn_unknown", "lab_intrinsic_fn_unknown"
 	testing.expect(t, lab_verify(m) != "")
 	site^ = saved
-	site.result = "bool"
+	site.result = .Bool
 	site.records = {"", "T1"}
 	testing.expect(t, strings.contains(lab_verify(m), "bad bridge signature"))
 }
@@ -77,9 +77,9 @@ lab_ref_intrinsics_keep_logical_layouts :: proc(t: ^testing.T) {
 lab_ref_omit_only_exact_adapters :: proc(t: ^testing.T) {
 	context.allocator = context.temp_allocator
 	gen := Gen{lab = {{calls = {
-		{instance = "fn_ref_none_T99999999", result = "obj", records = {"T99999999"}},
-		{instance = "fn_ref_none_T100000000", result = "obj", records = {"T100000000"}},
-		{instance = "fn_ref_present_T7", params = {"obj"}, takes = {false}, result = "bool",
+		{instance = "fn_ref_none_T99999999", result = .Obj, records = {"T99999999"}},
+		{instance = "fn_ref_none_T100000000", result = .Obj, records = {"T100000000"}},
+		{instance = "fn_ref_present_T7", params = {.Obj}, takes = {false}, result = .Bool,
 		 records = {"", "T7"}, args = {0}, no_release = true},
 	}}}}
 	for &site in gen.lab[0].calls do site.symbol = site.instance
@@ -100,9 +100,9 @@ lab_share_adapters_only_with_matching_sites_and_signatures :: proc(t: ^testing.T
 	site :: proc(name: string, line: int) -> Lab_Function {
 		key := aprintf("fn_caller_site_%s", name)
 		return {name = name, file = "example.slop",
-		        calls = {{instance = key, symbol = key, result = "i64", params = slice.clone([]string{"i64"}),
+		        calls = {{instance = key, symbol = key, result = .I64, params = slice.clone([]Lab_Kind{.I64}),
 		                  takes = make([]bool, 1), args = make([]int, 1)}},
-		        code = {{op = "call", line = line}}}
+		        code = {{op = .Call, line = line}}}
 	}
 	gen := Gen{lab = {site("a", 1), site("b", 1), site("c", 2), site("b", 1)}}
 	gen.lab[1].calls[0].args[0] = 3
@@ -111,8 +111,8 @@ lab_share_adapters_only_with_matching_sites_and_signatures :: proc(t: ^testing.T
 	for i in 0..<6 {
 		key := aprintf("fn_convert_%d", i)
 		gen.lab_math[key] = "sl_a0 != NULL"
-		append(&gen.lab[0].calls, Lab_Call{instance = key, symbol = key, result = "bool",
-		                                  params = slice.clone([]string{"obj"}), takes = slice.clone([]bool{i == 2}),
+		append(&gen.lab[0].calls, Lab_Call{instance = key, symbol = key, result = .Bool,
+		                                  params = slice.clone([]Lab_Kind{.Obj}), takes = slice.clone([]bool{i == 2}),
 		                                  records = slice.clone([]string{"", i == 1 ? "T2" : "T1"}),
 		                                  no_release = i == 3, deferred = i >= 4})
 	}
@@ -136,7 +136,7 @@ lab_shared_checks_keep_their_locations :: proc(t: ^testing.T) {
 	gen: Gen
 	for file, i in ([]string{"a.slop", "b.slop", "a.slop"}) {
 		l := Lab_Lowering{gen = &gen, fn = {file = file}}
-		arg := lab_add(&l, {op = "const", kind = "i64", value = 42})
+		arg := lab_add(&l, {op = .Const, kind = .I64, value = 42})
 		e := Expr{pos = {line = 12}}
 		lab_option_call(&l, &e, aprintf("fn_text_location_site%d", i), {arg})
 		append(&gen.lab, l.fn)
@@ -161,8 +161,8 @@ lab_split_adapters_carry_their_declarations :: proc(t: ^testing.T) {
 	context.allocator = context.temp_allocator
 	old := c_layout
 	defer c_layout = old
-	watch := Lab_Call{instance = "fn_pool_watch", symbol = "fn_pool_watch", result = "obj"}
-	begin := Lab_Call{instance = "fn_assert_begin", symbol = "fn_assert_begin", params = {"str"}, result = "obj"}
+	watch := Lab_Call{instance = "fn_pool_watch", symbol = "fn_pool_watch", result = .Obj}
+	begin := Lab_Call{instance = "fn_assert_begin", symbol = "fn_assert_begin", params = {.Str}, result = .Obj}
 	gen := Gen{tasks = true, lab = {
 		{name = "lab_a", calls = {watch}},
 		{name = "lab_b", calls = {begin, watch, {instance = "a", symbol = "a"}}},

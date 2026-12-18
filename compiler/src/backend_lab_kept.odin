@@ -270,14 +270,38 @@ lab_keep_note :: proc(l: ^Lab_Lowering) {
 	if k == nil || lab_keep != .Check do return
 	b := &k.notes
 	f := l.fn
-	fmt.sbprintf(b, "fn %s %s %s:%d params %v takes %v records %v\n", f.name, f.result, f.file, f.line, f.params[:], f.takes[:], f.records)
-	for field in f.fields do fmt.sbprintf(b, "field %v\n", field)
-	for call in f.calls do fmt.sbprintf(b, "call %v\n", call)
+	// The notes write each kind as its text. These are written as the lowering's own were, with the same names.
+	Lab_Field :: struct {
+		owner, member: string,
+		result: string,
+		record: string,
+		mutable: bool,
+	}
+	Lab_Call :: struct {
+		instance: string,
+		symbol: string,
+		deferred: bool,
+		result: string,
+		params: []string,
+		takes: []bool,
+		no_release: bool,
+		immortal: bool,
+		lent: bool,
+		records: []string,
+		args: []int,
+	}
+	fmt.sbprintf(b, "fn %s %s %s:%d params %v takes %v records %v\n", f.name, lab_kind_names[f.result], f.file, f.line,
+	             lab_kind_texts(f.params[:], context.temp_allocator), f.takes[:], f.records)
+	for x in f.fields do fmt.sbprintf(b, "field %v\n", Lab_Field{x.owner, x.member, lab_kind_names[x.result], x.record, x.mutable})
+	for c in f.calls {
+		fmt.sbprintf(b, "call %v\n", Lab_Call{c.instance, c.symbol, c.deferred, lab_kind_names[c.result], lab_kind_texts(c.params, context.temp_allocator),
+		                                         c.takes, c.no_release, c.immortal, c.lent, c.records, c.args})
+	}
 	for op, i in f.code {
 		// A default can be written outside the body, and be further down than it was. Where it can fail is in the body's C, and so in its
 		// key, and nothing else asks what line it's on.
 		outside := op.line < k.lines[0] || op.line > k.lines[1]
-		fmt.sbprintf(b, "%d %s %s %d %d %d %d :%d\n", i, op.op, op.kind, op.a, op.b, op.target, op.value, outside ? 0 : op.line)
+		fmt.sbprintf(b, "%d %s %s %d %d %d %d :%d\n", i, lab_op_names[op.op], lab_kind_names[op.kind], op.a, op.b, op.target, op.value, outside ? 0 : op.line)
 	}
 	for text in l.literals do fmt.sbprintf(b, "literal %q\n", text)
 	table :: proc(b: ^strings.Builder, file: ^Source_File, what: string, m: map[string]$T) {
@@ -340,6 +364,7 @@ lab_kept_dump :: proc(b: ^strings.Builder, file: ^Source_File, v: any) {
 		return
 	case Pos: fmt.sbprintf(b, "%s:%d", path_at(file, x.offset), x.line); return
 	case string: fmt.sbprintf(b, "%q", x); return
+	case Lab_Kind: fmt.sbprintf(b, "%q", lab_kind_names[x]); return
 	}
 	info := runtime.type_info_base(type_info_of(v.id))
 	#partial switch i in info.variant {

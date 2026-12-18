@@ -38,19 +38,20 @@ lab_con_int :: proc(p: Prim) -> (size: int, sign: bool, ok: bool) {
 @(private = "file")
 lab_con_cast :: proc(c: ^Lab_Con, v: int, p: Prim) -> int {
 	size, sign, _ := lab_con_int(p)
-	return size == 8 ? v : lab_mem_op(&c.b, "extend", "i64", v, value = sign ? 1 : 0, width = size)
+	return size == 8 ? v : lab_mem_op(&c.b, .Extend, .I64, v, value = sign ? 1 : 0, width = size)
 }
 
-lab_con_panic :: proc(c: ^Lab_Con, at, message: string) {
+// `quiet` is a test program's, where what failed has been said already.
+lab_con_panic :: proc(c: ^Lab_Con, at, message: string, quiet := false) {
 	place := lab_con_location(c, at)
 	append(&c.texts, message)
-	text := lab_mem_op(&c.b, "text", "i64", len(c.texts) - 1)
-	lab_con_words(c, c.g.tasks ? "sl_panic_soft" : "sl_panic", {place, text})
+	text := lab_mem_op(&c.b, .Text, .I64, len(c.texts) - 1)
+	lab_con_words(c, quiet && c.g.tasks ? "sl_panic_quiet" : c.g.tasks ? "sl_panic_soft" : "sl_panic", {place, text})
 }
 
 lab_con_sum :: proc(g: ^Gen, call: ^Lab_Call, sum: Lab_Sum) -> ^Lab_Function {
-	if call.result != "i64" || sum.at == "" do return nil
-	for p in call.params do if p != "i64" do return nil
+	if call.result != .I64 || sum.at == "" do return nil
+	for p in call.params do if p != .I64 do return nil
 	c: Lab_Con
 	if !lab_con_adapter(&c, g, call) do return nil
 	if sum.convert {
@@ -59,7 +60,7 @@ lab_con_sum :: proc(g: ^Gen, call: ^Lab_Call, sum: Lab_Sum) -> ^Lab_Function {
 	}
 	size, _, whole := lab_con_int(sum.to)
 	if !whole || len(call.params) != 2 do return nil
-	a, op := lab_con_cast(&c, 0, sum.to), ""
+	a, op := lab_con_cast(&c, 0, sum.to), Lab_Opcode.Unset
 	#partial switch sum.op {
 	case .Div, .Rem:
 		// The signed helpers check zero and min(i64)/-1. A narrow
@@ -67,47 +68,47 @@ lab_con_sum :: proc(g: ^Gen, call: ^Lab_Call, sum: Lab_Sum) -> ^Lab_Function {
 		if g.ir_only == nil || sum.to == .U64 do return nil
 		b := lab_con_cast(&c, 1, sum.to)
 		fn := sum.op == .Div ? "lab_div" : "lab_rem"
-		made := lab_con_words(&c, fn, {lab_con_location(&c, sum.at), a, b}, "i64")
+		made := lab_con_words(&c, fn, {lab_con_location(&c, sum.at), a, b}, .I64)
 		out := lab_con_cast(&c, made, sum.to)
 		if size < 8 && sum.op == .Div {
-			fits := lab_mem_op(&c.b, "when", "", lab_mem_op(&c.b, "eq", "bool", made, out))
+			fits := lab_mem_op(&c.b, .When, .Void, lab_mem_op(&c.b, .Eq, .Bool, made, out))
 			lab_con_panic(&c, sum.at, "integer overflow in /")
 			lab_mem_land(&c.b, fits)
 		}
-		lab_mem_op(&c.b, "return", a = out)
+		lab_mem_op(&c.b, .Return, a = out)
 		return lab_con_end(&c)
 	case .Shl, .Shr:
 		_, sign, _ := lab_con_int(sum.to)
-		far := lab_mem_op(&c.b, "unless", "", lab_mem_op(&c.b, "ult", "bool", 1, lab_mem_const(&c.b, 8*size)))
-		moved := lab_mem_op(&c.b, sum.op == .Shl ? "shl" : sign ? "sar" : "shr", "i64", a, 1)
-		lab_mem_op(&c.b, "return", a = lab_con_cast(&c, moved, sum.to))
+		far := lab_mem_op(&c.b, .Unless, .Void, lab_mem_op(&c.b, .Ult, .Bool, 1, lab_mem_const(&c.b, 8*size)))
+		moved := lab_mem_op(&c.b, sum.op == .Shl ? Lab_Opcode.Shl : sign ? Lab_Opcode.Sar : Lab_Opcode.Shr, .I64, a, 1)
+		lab_mem_op(&c.b, .Return, a = lab_con_cast(&c, moved, sum.to))
 		lab_mem_land(&c.b, far)
 		lab_con_panic(&c, sum.at, "a shift has to be by less than the type's width, and not negative")
 		lab_con_zero(&c)
 		return lab_con_end(&c)
-	case .Bit_And: op = "and"
-	case .Bit_Or: op = "or"
-	case .Bit_Xor: op = "xor"
-	case .Add, .Add_Wrap: op = "offset"
-	case .Sub, .Sub_Wrap: op = "offset"
-	case .Mul, .Mul_Wrap: op = "wmul"
+	case .Bit_And: op = .And
+	case .Bit_Or: op = .Or
+	case .Bit_Xor: op = .Xor
+	case .Add, .Add_Wrap: op = .Offset
+	case .Sub, .Sub_Wrap: op = .Offset
+	case .Mul, .Mul_Wrap: op = .Wmul
 	case: return nil
 	}
 	if size == 8 && (sum.op == .Add || sum.op == .Sub || sum.op == .Mul) {
-		lab_mem_op(&c.b, "return", a = lab_con_checked_sum(&c, sum.op, 0, 1, sum.to == .U64, sum.at))
+		lab_mem_op(&c.b, .Return, a = lab_con_checked_sum(&c, sum.op, 0, 1, sum.to == .U64, sum.at))
 		return lab_con_end(&c)
 	}
 	b := lab_con_cast(&c, 1, sum.to)
 	sub := sum.op == .Sub || sum.op == .Sub_Wrap
-	made := lab_mem_op(&c.b, op, "i64", a, b, op != "offset" ? 0 : sub ? -1 : 1)
+	made := lab_mem_op(&c.b, op, .I64, a, b, op != .Offset ? 0 : sub ? -1 : 1)
 	out := lab_con_cast(&c, made, sum.to)
 	if sum.op == .Add || sum.op == .Sub || sum.op == .Mul {
-		fits := lab_mem_op(&c.b, "when", "", lab_mem_op(&c.b, "eq", "bool", made, out))
+		fits := lab_mem_op(&c.b, .When, .Void, lab_mem_op(&c.b, .Eq, .Bool, made, out))
 		lab_con_panic(&c, sum.at, sub ? "integer overflow in -" : sum.op == .Add ? "integer overflow in +" : "integer overflow in *")
 		lab_con_zero(&c)
 		lab_mem_land(&c.b, fits)
 	}
-	lab_mem_op(&c.b, "return", a = out)
+	lab_mem_op(&c.b, .Return, a = out)
 	return lab_con_end(&c)
 }
 
@@ -117,29 +118,29 @@ lab_con_checked_sum :: proc(c: ^Lab_Con, op: Binary_Op, a, b: int, unsigned: boo
 	made, fits: int
 	#partial switch op {
 	case .Add, .Sub:
-		made = lab_mem_op(&c.b, "offset", "i64", a, b, op == .Add ? 1 : -1)
+		made = lab_mem_op(&c.b, .Offset, .I64, a, b, op == .Add ? 1 : -1)
 		if unsigned {
-			wrong := op == .Add ? lab_mem_op(&c.b, "ult", "bool", made, a) : lab_mem_op(&c.b, "ult", "bool", a, b)
-			fits = lab_mem_op(&c.b, "unless", "", wrong)
+			wrong := op == .Add ? lab_mem_op(&c.b, .Ult, .Bool, made, a) : lab_mem_op(&c.b, .Ult, .Bool, a, b)
+			fits = lab_mem_op(&c.b, .Unless, .Void, wrong)
 		} else {
 			// Its sign isn't either's, or for a difference, isn't the first's when the second's was the other.
-			one := lab_mem_op(&c.b, "xor", "i64", a, op == .Add ? made : b)
-			other := lab_mem_op(&c.b, "xor", "i64", op == .Add ? b : a, made)
-			fits = lab_mem_op(&c.b, "unless", "", lab_mem_op(&c.b, "lt", "bool", lab_mem_op(&c.b, "and", "i64", one, other), zero))
+			one := lab_mem_op(&c.b, .Xor, .I64, a, op == .Add ? made : b)
+			other := lab_mem_op(&c.b, .Xor, .I64, op == .Add ? b : a, made)
+			fits = lab_mem_op(&c.b, .Unless, .Void, lab_mem_op(&c.b, .Lt, .Bool, lab_mem_op(&c.b, .And, .I64, one, other), zero))
 		}
 	case .Mul:
 		// What's made is whole turns of 2^64 away from what it should be if it didn't fit, which floats are near enough to tell.
 		near :: proc(c: ^Lab_Con, v: int, unsigned: bool) -> int {
 			f := lab_con_change(c, v, 0, 8, 8)
 			if !unsigned do return f
-			turn := lab_con_pick(c, lab_mem_op(&c.b, "lt", "bool", v, lab_mem_const(&c.b, 0)), lab_con_double(c, 18446744073709551616.0), lab_con_double(c, 0))
-			return lab_mem_op(&c.b, "float", "i64", f, turn, LAB_FLOAT_ADD, 8)
+			turn := lab_con_pick(c, lab_mem_op(&c.b, .Lt, .Bool, v, lab_mem_const(&c.b, 0)), lab_con_double(c, 18446744073709551616.0), lab_con_double(c, 0))
+			return lab_mem_op(&c.b, .Float, .I64, f, turn, LAB_FLOAT_ADD, 8)
 		}
-		made = lab_mem_op(&c.b, "wmul", "i64", a, b)
-		far := lab_mem_op(&c.b, "float", "i64", near(c, a, unsigned), near(c, b, unsigned), 2, 8)
-		off := lab_mem_op(&c.b, "float", "i64", far, near(c, made, unsigned), LAB_FLOAT_SUB, 8)
-		off = lab_mem_op(&c.b, "and", "i64", off, lab_mem_const(&c.b, max(i64)))
-		fits = lab_mem_op(&c.b, "when", "", lab_mem_op(&c.b, "float", "bool", off, lab_con_double(c, f64(u64(1) << 63)), LAB_FLOAT_LT, 8))
+		made = lab_mem_op(&c.b, .Wmul, .I64, a, b)
+		far := lab_mem_op(&c.b, .Float, .I64, near(c, a, unsigned), near(c, b, unsigned), 2, 8)
+		off := lab_mem_op(&c.b, .Float, .I64, far, near(c, made, unsigned), LAB_FLOAT_SUB, 8)
+		off = lab_mem_op(&c.b, .And, .I64, off, lab_mem_const(&c.b, max(i64)))
+		fits = lab_mem_op(&c.b, .When, .Void, lab_mem_op(&c.b, .Float, .Bool, off, lab_con_double(c, f64(u64(1) << 63)), LAB_FLOAT_LT, 8))
 	case:
 		c.ok = false
 		return zero
@@ -152,10 +153,10 @@ lab_con_checked_sum :: proc(c: ^Lab_Con, op: Binary_Op, a, b: int, unsigned: boo
 // The same of a number that a cleanup sees, which is there for it even when that didn't fit.
 lab_con_defer_update :: proc(g: ^Gen, call: ^Lab_Call, sum: Lab_Sum) -> ^Lab_Function {
 	c: Lab_Con
-	if len(call.params) != 2 || !lab_con_adapter(&c, g, call) || c.fn.params[0] != "obj" do return nil
-	made := lab_con_checked_sum(&c, sum.op, lab_mem_op(&c.b, "read", "i64", 0, value = 16, width = 8), 1, false, sum.at)
-	lab_mem_op(&c.b, "write", "", 0, made, 16, 8)
-	lab_mem_op(&c.b, "return", a = made)
+	if len(call.params) != 2 || !lab_con_adapter(&c, g, call) || c.fn.params[0] != .Obj do return nil
+	made := lab_con_checked_sum(&c, sum.op, lab_mem_op(&c.b, .Read, .I64, 0, value = 16, width = 8), 1, false, sum.at)
+	lab_mem_op(&c.b, .Write, .Void, 0, made, 16, 8)
+	lab_mem_op(&c.b, .Return, a = made)
 	return c.ok ? lab_con_end(&c) : nil
 }
 
@@ -165,22 +166,22 @@ LAB_FLOAT_LT  :: 4
 LAB_FLOAT_LE  :: 5
 LAB_FLOAT_EQ  :: 6
 
-lab_con_double :: proc(c: ^Lab_Con, v: f64) -> int {return lab_mem_op(&c.b, "const", "i64", value = transmute(i64)v)}
+lab_con_double :: proc(c: ^Lab_Con, v: f64) -> int {return lab_mem_op(&c.b, .Const, .I64, value = transmute(i64)v)}
 
 // `how`: from a whole number, to one, or between floats.
-lab_con_change :: proc(c: ^Lab_Con, v, how, from, to: int) -> int {return lab_mem_op(&c.b, "convert", "i64", v, to, i64(how), from)}
+lab_con_change :: proc(c: ^Lab_Con, v, how, from, to: int) -> int {return lab_mem_op(&c.b, .Convert, .I64, v, to, i64(how), from)}
 
 @(private = "file")
 lab_con_conversion :: proc(c: ^Lab_Con, sum: Lab_Sum) -> bool {
 	unfit :: proc(c: ^Lab_Con, sum: Lab_Sum, value: int, name: string) {
 		place := lab_con_location(c, sum.at)
 		append(&c.texts, name)
-		text := lab_mem_op(&c.b, "text", "i64", len(c.texts) - 1)
-		kinds, args := make([]string, 3), make([]int, 3)
-		kinds[0], kinds[1], kinds[2] = "i64", "f64", "i64"
+		text := lab_mem_op(&c.b, .Text, .I64, len(c.texts) - 1)
+		kinds, args := make([]Lab_Kind, 3), make([]int, 3)
+		kinds[0], kinds[1], kinds[2] = .I64, .F64, .I64
 		args[0], args[1], args[2] = place, value, text
 		append(&c.fn.calls, Lab_Call{symbol = "sl_float_unfit", params = kinds, args = args})
-		lab_mem_op(&c.b, "call", "", len(c.fn.calls) - 1)
+		lab_mem_op(&c.b, .Call, .Void, len(c.fn.calls) - 1)
 	}
 	from_size, from_sign, from_whole := lab_con_int(sum.from)
 	size, sign, whole := lab_con_int(sum.to)
@@ -189,18 +190,18 @@ lab_con_conversion :: proc(c: ^Lab_Con, sum: Lab_Sum) -> bool {
 	if !from_whole && !whole {
 		if sum.from == sum.to do return false
 		if sum.from == .F32 {
-			lab_mem_op(&c.b, "return", a = lab_con_change(c, lab_con_cast(c, 0, .U32), 2, 4, 8))
+			lab_mem_op(&c.b, .Return, a = lab_con_change(c, lab_con_cast(c, 0, .U32), 2, 4, 8))
 			return true
 		}
 		// Only one that was finite is too big.
 		out := lab_con_change(c, 0, 2, 8, 4)
 		most, top := lab_mem_const(&c.b, 0x7ff0_0000_0000_0000), lab_mem_const(&c.b, 0x7f80_0000)
-		endless := lab_mem_op(&c.b, "when", "", lab_mem_op(&c.b, "eq", "bool", lab_mem_op(&c.b, "and", "i64", 0, most), most))
-		fits := lab_mem_op(&c.b, "unless", "", lab_mem_op(&c.b, "eq", "bool", lab_mem_op(&c.b, "and", "i64", out, top), top))
+		endless := lab_mem_op(&c.b, .When, .Void, lab_mem_op(&c.b, .Eq, .Bool, lab_mem_op(&c.b, .And, .I64, 0, most), most))
+		fits := lab_mem_op(&c.b, .Unless, .Void, lab_mem_op(&c.b, .Eq, .Bool, lab_mem_op(&c.b, .And, .I64, out, top), top))
 		unfit(c, sum, 0, "f32")
 		lab_mem_land(&c.b, endless)
 		lab_mem_land(&c.b, fits)
-		lab_mem_op(&c.b, "return", a = out)
+		lab_mem_op(&c.b, .Return, a = out)
 		return true
 	}
 	if from_whole && !whole {
@@ -208,27 +209,27 @@ lab_con_conversion :: proc(c: ^Lab_Con, sum: Lab_Sum) -> bool {
 		v := lab_con_cast(c, 0, sum.from)
 		if sum.from == .U64 {
 			// Half of it, rounded to odd, and then twice that.
-			small := lab_mem_op(&c.b, "unless", "", lab_mem_op(&c.b, "lt", "bool", v, lab_mem_const(&c.b, 0)))
+			small := lab_mem_op(&c.b, .Unless, .Void, lab_mem_op(&c.b, .Lt, .Bool, v, lab_mem_const(&c.b, 0)))
 			one := lab_mem_const(&c.b, 1)
-			half := lab_mem_op(&c.b, "or", "i64", lab_mem_op(&c.b, "shr", "i64", v, one), lab_mem_op(&c.b, "and", "i64", v, one))
+			half := lab_mem_op(&c.b, .Or, .I64, lab_mem_op(&c.b, .Shr, .I64, v, one), lab_mem_op(&c.b, .And, .I64, v, one))
 			less := lab_con_change(c, half, 0, 8, to)
-			lab_mem_op(&c.b, "return", a = lab_mem_op(&c.b, "float", "i64", less, less, LAB_FLOAT_ADD, to))
+			lab_mem_op(&c.b, .Return, a = lab_mem_op(&c.b, .Float, .I64, less, less, LAB_FLOAT_ADD, to))
 			lab_mem_land(&c.b, small)
 		}
-		lab_mem_op(&c.b, "return", a = lab_con_change(c, v, 0, 8, to))
+		lab_mem_op(&c.b, .Return, a = lab_con_change(c, v, 0, 8, to))
 		return true
 	}
 	if from_whole {
 		v := lab_con_cast(c, 0, sum.from)
 		out := lab_con_cast(c, v, sum.to)
-		wrong := lab_mem_op(&c.b, "unless", "", lab_mem_op(&c.b, "eq", "bool", v, out))
+		wrong := lab_mem_op(&c.b, .Unless, .Void, lab_mem_op(&c.b, .Eq, .Bool, v, out))
 		below := -1
-		if (sum.from == .U64) != (sum.to == .U64) do below = lab_mem_op(&c.b, "when", "", lab_mem_op(&c.b, "lt", "bool", v, lab_mem_const(&c.b, 0)))
-		lab_mem_op(&c.b, "return", a = out)
+		if (sum.from == .U64) != (sum.to == .U64) do below = lab_mem_op(&c.b, .When, .Void, lab_mem_op(&c.b, .Lt, .Bool, v, lab_mem_const(&c.b, 0)))
+		lab_mem_op(&c.b, .Return, a = out)
 		lab_mem_land(&c.b, wrong)
 		if below >= 0 do lab_mem_land(&c.b, below)
 		lab_con_panic(c, sum.at, "the value doesn't fit in the type it was converted to")
-		lab_mem_op(&c.b, "return", a = out)
+		lab_mem_op(&c.b, .Return, a = out)
 		return true
 	}
 	// A float is cut off towards zero before it's compared, so anything above one less than the lowest fits.
@@ -237,17 +238,17 @@ lab_con_conversion :: proc(c: ^Lab_Con, sum: Lab_Sum) -> bool {
 	high := f64(u64(1) << (bits - 1))
 	if !sign do high *= 2
 	low := sign ? -high : 0
-	above := size == 8 && sign ? lab_mem_op(&c.b, "float", "bool", lab_con_double(c, low), x, LAB_FLOAT_LE, 8) : lab_mem_op(&c.b, "float", "bool", lab_con_double(c, low - 1), x, LAB_FLOAT_LT, 8)
-	under := lab_mem_op(&c.b, "unless", "", above)
-	over := lab_mem_op(&c.b, "unless", "", lab_mem_op(&c.b, "float", "bool", x, lab_con_double(c, high), LAB_FLOAT_LT, 8))
+	above := size == 8 && sign ? lab_mem_op(&c.b, .Float, .Bool, lab_con_double(c, low), x, LAB_FLOAT_LE, 8) : lab_mem_op(&c.b, .Float, .Bool, lab_con_double(c, low - 1), x, LAB_FLOAT_LT, 8)
+	under := lab_mem_op(&c.b, .Unless, .Void, above)
+	over := lab_mem_op(&c.b, .Unless, .Void, lab_mem_op(&c.b, .Float, .Bool, x, lab_con_double(c, high), LAB_FLOAT_LT, 8))
 	if size == 8 && !sign {
 		half := lab_con_double(c, f64(u64(1) << 63))
-		small := lab_mem_op(&c.b, "when", "", lab_mem_op(&c.b, "float", "bool", x, half, LAB_FLOAT_LT, 8))
-		less := lab_con_change(c, lab_mem_op(&c.b, "float", "i64", x, half, LAB_FLOAT_SUB, 8), 1, 8, 8)
-		lab_mem_op(&c.b, "return", a = lab_mem_op(&c.b, "xor", "i64", less, lab_mem_const(&c.b, min(i64))))
+		small := lab_mem_op(&c.b, .When, .Void, lab_mem_op(&c.b, .Float, .Bool, x, half, LAB_FLOAT_LT, 8))
+		less := lab_con_change(c, lab_mem_op(&c.b, .Float, .I64, x, half, LAB_FLOAT_SUB, 8), 1, 8, 8)
+		lab_mem_op(&c.b, .Return, a = lab_mem_op(&c.b, .Xor, .I64, less, lab_mem_const(&c.b, min(i64))))
 		lab_mem_land(&c.b, small)
 	}
-	lab_mem_op(&c.b, "return", a = lab_con_change(c, x, 1, 8, 8))
+	lab_mem_op(&c.b, .Return, a = lab_con_change(c, x, 1, 8, 8))
 	lab_mem_land(&c.b, under)
 	lab_mem_land(&c.b, over)
 	unfit(c, sum, x, sum.name)
@@ -258,7 +259,7 @@ lab_con_conversion :: proc(c: ^Lab_Con, sum: Lab_Sum) -> bool {
 // Calls a closure the body has: see lab_callback_bridge. Its arguments are the closure's, so what's in a box gets an owner of its own.
 lab_con_through :: proc(g: ^Gen, call: ^Lab_Call, signature: ^Type, list := "", boxed: ^C_Type = nil) -> ^Lab_Function {
 	t := lab_canon(signature)
-	if t.kind != .Fn || len(call.params) == 0 || call.params[0] != "obj" do return nil
+	if t.kind != .Fn || len(call.params) == 0 || call.params[0] != .Obj do return nil
 	if g.ir_only == nil {
 		for by_pointer in closure_takes_pointer(t.params) do if by_pointer do return nil
 	}
@@ -268,7 +269,7 @@ lab_con_through :: proc(g: ^Gen, call: ^Lab_Call, signature: ^Type, list := "", 
 	// A push keeps the result in a box across the panic check, even for
 	// values such as f32 that other callers receive as a word of bits.
 	if boxed != nil {
-		if boxed != ret || call.result != "obj" || nothing do return nil
+		if boxed != ret || call.result != .Obj || nothing do return nil
 		back = lab_con_rep(g, t.ret, ret, true)
 	}
 	if back == .Unknown do return nil
@@ -283,7 +284,7 @@ lab_con_through :: proc(g: ^Gen, call: ^Lab_Call, signature: ^Type, list := "", 
 		// Only a box is read through here.
 		at := 1
 		for rep in reps {
-			if rep != .Held && rep != .Boxed do for j in 0 ..< (rep == .Pair ? 2 : 1) do c.fn.params[at+j], c.fn.code[at+j].kind = "i64", "i64"
+			if rep != .Held && rep != .Boxed do for j in 0 ..< (rep == .Pair ? 2 : 1) do c.fn.params[at+j], c.fn.code[at+j].kind = .I64, .I64
 			at += rep == .Pair ? 2 : 1
 		}
 	}
@@ -291,7 +292,7 @@ lab_con_through :: proc(g: ^Gen, call: ^Lab_Call, signature: ^Type, list := "", 
 	args[0] = {ct = &lab_con_pointer, count = 1, room = -1}
 	if list != "" {
 		layout, ok := g.lab_list_layouts[list]
-		if !ok || len(t.params) != 1 || len(call.params) != 3 || call.params[1] != "obj" || call.params[2] != "i64" || layout.item != lab_box_ctype(t.params[0]) do return nil
+		if !ok || len(t.params) != 1 || len(call.params) != 3 || call.params[1] != .Obj || call.params[2] != .I64 || layout.item != lab_box_ctype(t.params[0]) do return nil
 		v := lab_con_load(&c, lab_con_item(&c, 1, layout.room ? 24 : 16, 2, layout.item), 0, layout.item)
 		if !c.ok do return nil
 		lab_con_count(&c, v, true)
@@ -303,7 +304,7 @@ lab_con_through :: proc(g: ^Gen, call: ^Lab_Call, signature: ^Type, list := "", 
 			word += rep == .Pair ? 2 : 1
 		}
 	}
-	enter := lab_mem_op(&c.b, "read", "obj", 0, value = 16, width = 8)
+	enter := lab_mem_op(&c.b, .Read, .Obj, 0, value = 16, width = 8)
 	v, ok := lab_con_call(&c, "", args, ret, enter)
 	if !ok do return nil
 	if nothing do lab_con_zero(&c)

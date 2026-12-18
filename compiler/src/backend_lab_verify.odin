@@ -16,19 +16,7 @@ lab_verify :: proc(module: Lab_Module, cuts: ..int) -> string {
 // With `bodies_clean`, every body has been verified with nothing wrong already, by lab_verify_early_start.
 lab_verify_module :: proc(module: Lab_Module, bodies_clean: bool, cuts: []int) -> string {
 	if module.version != 2 do return "expected backend IR v2"
-	symbols: map[string]bool
-	defer delete(symbols)
-	for item in module.data {
-		// A string is UTF-8. Bytes, which only `build.files` makes, are any bytes and have their layout.
-		prefix := item.record != "" ? "lab_bytes_" : "lab_str_"
-		if item.record == "" && !utf8.valid_string(string(item.bytes)) do return "bad literal bytes"
-		digest := sha256_hex(item.bytes)
-		defer delete(digest)
-		if !strings.has_prefix(item.symbol, prefix) || item.symbol[len(prefix):] != digest || item.symbol in symbols {
-			return "bad or duplicate literal symbol"
-		}
-		symbols[item.symbol] = true
-	}
+	if err := lab_verify_literals(module.data, 0); err != "" do return err
 
 	// Functions and calls stay in place until verification is complete.
 	// Keep references instead of duplicating every slice in both tables.
@@ -43,12 +31,16 @@ lab_verify_module :: proc(module: Lab_Module, bodies_clean: bool, cuts: []int) -
 		if strings.index_byte(f.file, 0) >= 0 do return aprintf("%s: bad source file", f.name)
 		// Only the entry and branch targets need a saved incoming state.
 		// A fallthrough with no other predecessor uses the scratch row.
-		rows := 2
-		for &op in f.code do if op.target != 0 do rows += 1
-		rows = min(rows, len(f.code)+1)
-		for side < len(cuts) && i >= cuts[side] do side += 1
-		workspace[side] = max(workspace[side], len(f.code) * rows)
-		live_words[side] = max(live_words[side], lab_live_words(len(f.code)) * rows)
+		// Bodies verified already need no workspace, and reading every
+		// instruction again for it is most of this loop's time.
+		if !bodies_clean {
+			rows := 2
+			for &op in f.code do if op.target != 0 do rows += 1
+			rows = min(rows, len(f.code)+1)
+			for side < len(cuts) && i >= cuts[side] do side += 1
+			workspace[side] = max(workspace[side], len(f.code) * rows)
+			live_words[side] = max(live_words[side], lab_live_words(len(f.code)) * rows)
+		}
 		if !lab_verify_name(f.name, "lab_fn_") || f.name in definitions do return aprintf("bad or duplicate function %s", f.name)
 		sig := Lab_Verify_Signature{f.result, f.params[:], f.takes[:], f.records}
 		if err := lab_verify_signature(sig); err != "" do return aprintf("%s: %s", f.name, err)
@@ -76,6 +68,27 @@ lab_verify_module :: proc(module: Lab_Module, bodies_clean: bool, cuts: []int) -
 	}
 	if err := lab_verify_range(module, slice.max(workspace[:]), slice.max(live_words[:])); err != "" do return err
 	return first
+}
+
+// Each literal from `from` on is well formed and named apart from every one before it.
+lab_verify_literals :: proc(data: []Lab_Data, from: int) -> string {
+	if from >= len(data) do return ""
+	symbols: map[string]bool
+	defer delete(symbols)
+	for item, i in data {
+		if i >= from {
+			// A string is UTF-8. Bytes, which only `build.files` makes, are any bytes and have their layout.
+			prefix := item.record != "" ? "lab_bytes_" : "lab_str_"
+			if item.record == "" && !utf8.valid_string(string(item.bytes)) do return "bad literal bytes"
+			digest := sha256_hex(item.bytes)
+			defer delete(digest)
+			if !strings.has_prefix(item.symbol, prefix) || item.symbol[len(prefix):] != digest || item.symbol in symbols {
+				return "bad or duplicate literal symbol"
+			}
+		}
+		symbols[item.symbol] = true
+	}
+	return ""
 }
 
 // Without `identity`, a body the same as the one before but for what its calls are named is taken as verified too, since what they're
@@ -149,7 +162,7 @@ lab_verify_tables_in :: proc(functions: []Lab_Function, definitions: map[string]
 		for field in f.fields {
 			key := [2]string{field.owner, field.member}
 			prev, found := getters[key]
-			if !lab_verify_layout("obj", field.owner) || !lab_verify_name(field.member, "f_") ||
+			if !lab_verify_layout(.Obj, field.owner) || !lab_verify_name(field.member, "f_") ||
 			   !lab_verify_scalar(field.result) || !lab_verify_layout(field.result, field.record) || found && prev != field {
 				return i, aprintf("%s.%s: bad getter signature", field.owner, field.member)
 			}
@@ -160,7 +173,7 @@ lab_verify_tables_in :: proc(functions: []Lab_Function, definitions: map[string]
 			sig := Lab_Verify_Signature{call.result, call.params, call.takes, call.records}
 			if err := lab_verify_signature(sig); err != "" do return i, aprintf("%s: %s", symbol, err)
 			if len(call.args) != len(call.params) do return i, aprintf("%s: argument count", symbol)
-			if call.deferred != (call.result == "") || !call.deferred && !lab_verify_scalar(call.result) && call.result != "optional" {
+			if call.deferred != (call.result == .Void) || !call.deferred && !lab_verify_scalar(call.result) && call.result != .Optional {
 				return i, aprintf("%s: invalid call result", symbol)
 			}
 			if def, ok := definitions[symbol]; ok {
@@ -179,7 +192,7 @@ lab_verify_tables_in :: proc(functions: []Lab_Function, definitions: map[string]
 				// Result reads include both the arm and box key in the exact
 				// symbol, so repeated reads must agree on kind and payload key.
 				if found && !lab_verify_same_signature(prev, sig) || !bridge && lab_intrinsic(&call) == "" {
-					return i, aprintf("%s: bad bridge signature in %s for %s: %v vs %v", symbol, f.name, call.instance, sig, prev)
+					return i, aprintf("%s: bad bridge signature in %s for %s: %v vs %v", symbol, f.name, call.instance, lab_verify_signature_text(sig), lab_verify_signature_text(prev))
 				}
 				// Some and get are different imports, but have to agree on the
 				// payload of each optional layout. An empty payload key means str.
@@ -207,20 +220,20 @@ lab_verify_name :: proc(name, prefix: string) -> bool {
 	return true
 }
 
-lab_verify_scalar :: proc(kind: string) -> bool {
-	return kind == "i64" || kind == "bool" || lab_reference(kind)
+lab_verify_scalar :: proc(kind: Lab_Kind) -> bool {
+	return kind == .I64 || kind == .Bool || lab_reference(kind)
 }
 
-lab_verify_layout :: proc(kind, key: string) -> bool {
-	if kind != "obj" do return key == ""
+lab_verify_layout :: proc(kind: Lab_Kind, key: string) -> bool {
+	if kind != .Obj do return key == ""
 	if len(key) < 2 || len(key) > 9 || key[0] != 'T' do return false
 	for c in key[1:] do if c < '0' || c > '9' do return false
 	return true
 }
 
 Lab_Verify_Signature :: struct {
-	result: string,
-	params: []string,
+	result: Lab_Kind,
+	params: []Lab_Kind,
 	takes: []bool,
 	records: []string,
 }
@@ -239,6 +252,19 @@ lab_verify_signature :: proc(sig: Lab_Verify_Signature) -> string {
 		if !lab_verify_layout(kind, lab_verify_key(sig.records, i + 1)) do return "bad record signature"
 	}
 	return ""
+}
+
+// A signature as it's written in a message, with each kind as its text.
+lab_verify_signature_text :: proc(sig: Lab_Verify_Signature) -> any {
+	Lab_Verify_Signature :: struct {
+		result: string,
+		params: []string,
+		takes: []bool,
+		records: []string,
+	}
+	text := new(Lab_Verify_Signature, context.temp_allocator)
+	text^ = {lab_kind_names[sig.result], lab_kind_texts(sig.params, context.temp_allocator), sig.takes, sig.records}
+	return any{text, typeid_of(Lab_Verify_Signature)}
 }
 
 lab_verify_same_signature :: proc(a, b: Lab_Verify_Signature) -> bool {
@@ -272,12 +298,12 @@ lab_verify_same_body :: proc(prev, f: ^Lab_Function, identity := true) -> bool {
 		if ins.a != old.a || ins.b != old.b || ins.target != old.target do return false
 		// Only vary nonzero integer constants: a reference slot requires zero.
 		if ins.value != old.value {
-			if ins.op != "const" || ins.kind != "i64" || ins.value == 0 || old.value == 0 do return false
+			if ins.op != .Const || ins.kind != .I64 || ins.value == 0 || old.value == 0 do return false
 		}
 		// Panic sites require positive lines. Check every panic pair,
 		// even if only the originating arithmetic instruction moved.
 		if (ins.line > 0) != (old.line > 0) do return false
-		if ins.op == "panic" && ins.line != f.code[old.a].line do return false
+		if ins.op == .Panic && ins.line != f.code[old.a].line do return false
 	}
 	return true
 }
@@ -353,13 +379,13 @@ lab_verify_copy :: proc(dst, src: ^Lab_Verify_State) {
 lab_verify_body :: proc(v: ^Lab_Verifier, f: ^Lab_Function) -> string {
 	v.fn, v.pc = f, 0
 	n := len(f.code)
-	if !lab_verify_scalar(f.result) && f.result != "optional" do return "bad result"
+	if !lab_verify_scalar(f.result) && f.result != .Optional do return "bad result"
 	// Checking pc == a at each owned arg isn't enough: a branch in an
 	// earlier parameter's slot could skip the transfer on one path.
 	for i := len(f.takes)-1; i >= 0; i -= 1 {
 		if !f.takes[i] do continue
 		if i >= n do return "unbound argument"
-		for &ins in f.code[:i] do if ins.op != "arg" do return "owned arguments must be bound at entry"
+		for &ins in f.code[:i] do if ins.op != .Arg do return "owned arguments must be bound at entry"
 		break
 	}
 	v.loaded = {}
@@ -417,10 +443,10 @@ lab_verify_same_defers :: proc(a, b: ^Lab_Verify_Defer) -> bool {
 }
 
 lab_verify_edge :: proc(v: ^Lab_Verifier, dest: int, failed: bool, jump := false) -> string {
-	if uint(dest) >= uint(len(v.fn.code)) || dest <= v.pc && !(jump && v.seen[dest] && v.fn.code[dest].op == "loop") {
+	if uint(dest) >= uint(len(v.fn.code)) || dest <= v.pc && !(jump && v.seen[dest] && v.fn.code[dest].op == .Loop) {
 		return tprintf("invalid successor %d", dest)
 	}
-	if v.fn.code[dest].op == "payload" && (dest != v.pc + 1 || v.fn.code[v.pc].op != "call") {
+	if v.fn.code[dest].op == .Payload && (dest != v.pc + 1 || v.fn.code[v.pc].op != .Call) {
 		return "branch into call result"
 	}
 	prev, state := &v.incoming[dest], &v.state
@@ -454,14 +480,14 @@ lab_verify_edge :: proc(v: ^Lab_Verifier, dest: int, failed: bool, jump := false
 	return ""
 }
 
-lab_verify_use :: proc(v: ^Lab_Verifier, id: int, kind: string, record := "") -> string {
+lab_verify_use :: proc(v: ^Lab_Verifier, id: int, kind: Lab_Kind, record := "") -> string {
 	if uint(id) >= uint(len(v.fn.code)) || !lab_live(&v.state, id) || v.fn.code[id].kind != kind {
-		return tprintf("expected live %s value %%%d", kind, id)
+		return tprintf("expected live %s value %%%d", lab_kind_names[kind], id)
 	}
 	if record != "" && v.layouts[id] != record do return tprintf("wrong record layout for %%%d", id)
 	// An immutable field may outlive its parent only while retained.
 	parent := id
-	for v.state.owned[parent] == 0 && v.borrowed[parent] && v.fn.code[parent].op == "field" {
+	for v.state.owned[parent] == 0 && v.borrowed[parent] && v.fn.code[parent].op == .Field {
 		parent = v.fn.code[parent].a
 		if !lab_live(&v.state, parent) do return tprintf("expired field borrow from %%%d", parent)
 	}

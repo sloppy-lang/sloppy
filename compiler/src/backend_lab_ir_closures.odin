@@ -1,5 +1,7 @@
 package sloppy
 
+import "core:strings"
+
 // The box itself is one counted pointer in the environment. A value
 // that can reach an arbitrary closure could reach this box again.
 lab_ir_box_pointer := C_Type{heap = true, rc = true}
@@ -18,9 +20,9 @@ lab_ir_box :: proc(g: ^Gen, raw: ^Type) -> (box: Lab_Box, ok: bool) {
 	box = {name = ct.lab_id, type = t, ct = ct, kind = lab_kind(t), drop = aprintf("lab_drop_box_%s", ct.lab_id),
 	       key = lab_layout_id(lab_stable_id(tprintf("ir box %s", ct.lab_id)))}
 	if option {
-		box.kind, box.rep = "optional", .Option
+		box.kind, box.rep = .Optional, .Option
 		if lab_ref_option(t) {
-			box.kind, box.layout, box.rep = "obj", ct.lab_id, .RefOption
+			box.kind, box.layout, box.rep = .Obj, ct.lab_id, .RefOption
 			box.root = reaches_anything(t)
 			g.has_roots ||= box.root
 		}
@@ -29,12 +31,12 @@ lab_ir_box :: proc(g: ^Gen, raw: ^Type) -> (box: Lab_Box, ok: bool) {
 	// mutable cell and transfer counted, held copies across its accessors.
 	if held do box.rep = .Held
 	if held || ct.heap && !types_equal(t, t_string) {
-		box.kind, box.layout = "obj", ct.lab_id
+		box.kind, box.layout = .Obj, ct.lab_id
 		box.root = reaches_anything(t)
 		g.has_roots ||= box.root
 	}
-	if lab_number_type(t) || lab_char_type(t) do box.kind = "i64"
-	if lab_float_word(t) do box.kind, box.rep = "i64", .Float
+	if lab_number_type(t) || lab_char_type(t) do box.kind = .I64
+	if lab_float_word(t) do box.kind, box.rep = .I64, .Float
 	g.lab_boxes[box.name] = box
 	return box, true
 }
@@ -58,7 +60,7 @@ lab_ir_box_update :: proc(l: ^Lab_Lowering, v: Assign_Stmt, t: ^Type, old, value
 		name, _ := lab_float_arithmetic(op)
 		if name == "" do return 0, false
 		if lab_f32_type(t) do return lab_single_call(l, v.target, name, "", {old, value}), true
-		return lab_float_call(l, v.target.pos, name, "", "i64", {old, value}), true
+		return lab_float_call(l, v.target.pos, name, "", .I64, {old, value}), true
 	}
 	return lab_math_call(l, op, old, value, v.target.pos, types_equal(t, t_int) ? nil : t), true
 }
@@ -84,16 +86,16 @@ lab_ir_cancel_work :: proc(g: ^Gen, env: Lab_Closure) -> ^Lab_Function {
 	if !ok do return nil
 	c: Lab_Con
 	if !lab_con_begin(&c, g, env.entry, {&lab_con_pointer}, lab_ir_layout(g, t_void)) do return nil
-	c.fn.params[0], c.fn.code[0].kind = "obj", "obj"
-	box := lab_mem_op(&c.b, "read", "obj", 0, value = 24, width = 8)
-	work := lab_mem_op(&c.b, "read", "obj", 0, value = 32, width = 8)
-	entry := lab_mem_op(&c.b, "read", "obj", work, value = 16, width = 8)
+	c.fn.params[0], c.fn.code[0].kind = .Obj, .Obj
+	box := lab_mem_op(&c.b, .Read, .Obj, 0, value = 24, width = 8)
+	work := lab_mem_op(&c.b, .Read, .Obj, 0, value = 32, width = 8)
+	entry := lab_mem_op(&c.b, .Read, .Obj, work, value = 16, width = 8)
 	self := Lab_Con_Value{ct = &lab_con_pointer, count = 1, room = -1, words = {work, 0}}
 	result, done := lab_con_call(&c, "", {self}, lab_ir_layout(g, opt.type.args[0]), entry)
 	if !done do return nil
-	stop := lab_mem_op(&c.b, "unless", "", lab_con_is(&c, lab_con_unwinding(&c), 0))
+	stop := lab_mem_op(&c.b, .Unless, .Void, lab_con_is(&c, lab_con_unwinding(&c), 0))
 	lab_con_store(&c, box, 16 + layout.payload, result)
-	lab_mem_op(&c.b, "write", "", box, lab_mem_const(&c.b, 0), 16, 1)
+	lab_mem_op(&c.b, .Write, .Void, box, lab_mem_const(&c.b, 0), 16, 1)
 	lab_mem_land(&c.b, stop)
 	lab_con_zero(&c)
 	return lab_con_end(&c)
@@ -127,7 +129,30 @@ lab_ir_lambda :: proc(l: ^Lab_Lowering, e: ^Expr) -> (env: Lab_Closure, ok: bool
 	g := l.gen
 	t := lab_canon(lab_body_type(l, e))
 	if !lab_ir_signature(g, t) do return
-	id := aprintf("ir_%d", len(g.ir_only.lambdas))
+	// Named for the function it's in and its own code there, not for how many the program or that function has so far, so a lambda keeps
+	// its name, and what calls or makes it stays the same, when one elsewhere comes or goes. The function is the instance a nested lambda
+	// is in too, not the lambda around it, and the code leaves out its strings' and numbers' values and what's in the blocks inside it, a
+	// nested lambda's among them: see `lab_ir_lambda_code`. So changing a string or a number, or code inside a block, renames nothing, and
+	// changing a lambda's own code renames only it. Two with the same code in one function go in the order they're lowered, so adding one
+	// renames only those after it with the same code.
+	owner := g.fc == nil ? "top" : g.fc.lab_top != "" ? g.fc.lab_top : g.fc.name != "" ? g.fc.name : "top"
+	// A function the compiler wrote from a query or a binding is in a text of its own, where its positions are.
+	file := g.file
+	if g.emitting != nil && g.emitting.f != nil && g.emitting.f.decl != nil do file = merged_sources[g.emitting.f.decl] or_else g.file
+	h := u64(0xcbf29ce484222325)
+	for b in transmute([]u8)owner do h = (h ~ u64(b)) * 0x100000001b3
+	h = (h ~ 0xff) * 0x100000001b3
+	if file != nil && e.pos.offset >= 0 && e.pos.offset <= e.end && e.end <= len(file.text) do h = lab_ir_lambda_code(g.ir_only, h, file, e.pos.offset, e.end)
+	nth := g.ir_only.lambdas_in[h]
+	g.ir_only.lambdas_in[h] = nth + 1
+	if nth > 0 do h = (h ~ u64(nth)) * 0x9E3779B97F4A7C15
+	// The function isn't in the name, only in the number: a longer name costs every map it's looked up in.
+	// All 64 bits, in base 62: a few thousand lambdas share a number one program in 10^12 or so, and then the second takes the next free.
+	digits: [11]u8
+	id := strings.concatenate({"ir_", name_digits(&digits, h)})
+	for n := u64(1); (tprintf("lambda_%s", id) in g.ir_only.lambdas); n += 1 {
+		id = strings.concatenate({"ir_", name_digits(&digits, (h ~ n) * 0x9E3779B97F4A7C15)})
+	}
 	env.entry, env.drop = aprintf("lambda_%s", id), "NULL"
 	spec := Lab_IR_Lambda{signature = t, label = aprintf("closure at %s:%d", path_at(g.file, e.pos.offset), e.pos.line)}
 	e := e
@@ -199,6 +224,7 @@ lab_ir_lambda :: proc(l: ^Lab_Lowering, e: ^Expr) -> (env: Lab_Closure, ok: bool
 		g.ir_only.lambdas[env.entry] = spec
 		outer := g.fc
 		ctx := Fn_Ctx{from = outer.from, to = outer.to, parent = outer, name = id, ret = t.ret}
+		ctx.lab_top = outer.lab_top != "" ? outer.lab_top : outer.name
 		g.fc = &ctx
 		defer g.fc = outer
 		gap := Lab_Gap{pos = e.pos}
@@ -210,6 +236,106 @@ lab_ir_lambda :: proc(l: ^Lab_Lowering, e: ^Expr) -> (env: Lab_Closure, ok: bool
 	}
 	g.ir_only.lambdas[env.entry] = spec
 	return env, true
+}
+
+// `h` with the code of a lambda's text added: what's written at its body's own level, without spacing or comments, with each string or
+// character as its quote alone, each number as `0`, and each block inside the body as `{}`. The body's own level is inside its braces
+// when it is a block, `{ ... }` or `(x) => { ... }`, and otherwise the text's. The text is `file.text[from:to]`; a block inside it is passed over in one step,
+// so lambdas nested deep in one another don't each read what's inside the others.
+lab_ir_lambda_code :: proc(p: ^Lab_IR_Program, h: u64, file: ^Source_File, from, to: int) -> u64 {
+	h := h
+	text := file.text[:to]
+	is_space :: #force_inline proc(c: u8) -> bool { return c == ' ' || c == '\t' || c == '\n' || c == '\r' }
+	first := from
+	for first < len(text) && is_space(text[first]) do first += 1
+	level := 0
+	if first < len(text) && text[first] == '{' {
+		level = 1
+	} else if arrow := strings.index(text[from:], "=>"); arrow >= 0 {
+		i := from + arrow + 2
+		for i < len(text) && is_space(text[i]) do i += 1
+		if i < len(text) && text[i] == '{' do level = 1
+	}
+	depth := 0
+	for i := from; i < len(text); {
+		c := text[i]
+		next := i + 1
+		mark := c
+		switch {
+		case is_space(c):
+			mark = 0
+		case c == '/' && i + 1 < len(text) && text[i + 1] == '/':
+			for next < len(text) && text[next] != '\n' do next += 1
+			mark = 0
+		case c == '/' && i + 1 < len(text) && text[i + 1] == '*':
+			next, mark = sql_skip_comment(text, i), 0
+		case c == '"':
+			next, _ = skip_string(text, i)
+		case c == '`':
+			next, _ = skip_raw_string(text, i)
+			mark = '"'
+		case c == '\'':
+			next, _ = skip_char(text, i)
+		case c >= '0' && c <= '9' && !(i > from && lab_ir_word_byte(text[i - 1])):
+			// A number, which counts as `0` whatever it is, as a string counts as its quote: `12`, `1.5`, `0x1f`, `1_000`, but not `..`.
+			for next < len(text) && (lab_ir_word_byte(text[next]) || text[next] == '.' && next + 1 < len(text) && text[next + 1] >= '0' && text[next + 1] <= '9') do next += 1
+			mark = '0'
+		case c == '{' && depth == level:
+			// A block inside the body: `{}`, and on past its end.
+			next = lab_ir_block_end(p, file, i) + 1
+			h = (h ~ u64('{')) * 0x100000001b3
+			mark = '}'
+		case c == '{':
+			depth += 1
+		case c == '}':
+			depth -= 1
+		}
+		if mark != 0 do h = (h ~ u64(mark)) * 0x100000001b3
+		i = max(next, i + 1)
+	}
+	return h
+}
+
+lab_ir_word_byte :: #force_inline proc(c: u8) -> bool {
+	return c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_' || c >= 0x80
+}
+
+// Where the block whose `{` is at `at` in a file's text ends: at its `}`, or at the end of the text. Strings, characters and comments are
+// read as the lexer reads them. Each block met on the way is remembered too, so the lambdas nested in one another, each named by the
+// code at its own level, read the text inside them once between them.
+Lab_IR_Block :: struct {
+	file: ^Source_File,
+	at:   i32,
+}
+
+lab_ir_block_end :: proc(p: ^Lab_IR_Program, file: ^Source_File, at: int) -> int {
+	if end, ok := p.blocks[{file, i32(at)}]; ok do return int(end)
+	text := file.text
+	open := make([dynamic]int, 0, 16, context.temp_allocator)
+	for i := at; i < len(text); {
+		c := text[i]
+		next := i + 1
+		switch {
+		case c == '/' && i + 1 < len(text) && text[i + 1] == '/':
+			for next < len(text) && text[next] != '\n' do next += 1
+		case c == '/' && i + 1 < len(text) && text[i + 1] == '*':
+			next = sql_skip_comment(text, i)
+		case c == '"':
+			next, _ = skip_string(text, i)
+		case c == '`':
+			next, _ = skip_raw_string(text, i)
+		case c == '\'':
+			next, _ = skip_char(text, i)
+		case c == '{':
+			append(&open, i)
+		case c == '}':
+			p.blocks[{file, i32(pop(&open))}] = i32(i)
+			if len(open) == 0 do return i
+		}
+		i = max(next, i + 1)
+	}
+	for o in open do p.blocks[{file, i32(o)}] = i32(len(text))
+	return len(text)
 }
 
 lab_ir_closure_entry :: proc(p: ^Lab_IR_Program, call: ^Lab_Call, env: Lab_Closure,
@@ -232,7 +358,7 @@ lab_ir_closure_entry :: proc(p: ^Lab_IR_Program, call: ^Lab_Call, env: Lab_Closu
 	for ct, i in spec.layouts {
 		b := spec.captures[i]
 		if !b.boxed && lab_option_type(spec.types[i]) {
-			if bit >= len(call.params) || call.params[bit] != "bool" || fn.params[at] != "bool" do return nil
+			if bit >= len(call.params) || call.params[bit] != .Bool || fn.params[at] != .Bool do return nil
 			bit += 1
 			at += 1
 		}
@@ -259,7 +385,9 @@ lab_ir_closure_entry :: proc(p: ^Lab_IR_Program, call: ^Lab_Call, env: Lab_Closu
 		data := Lab_Datum{name = aprintf("lab_static_%s", env.entry), bytes = make([]u8, 24), fixed = true}
 		data.bytes[0], data.bytes[4] = 1, 2 // one owner, and SL_IMMORTAL
 		append(&data.refs, Lab_Datum_Ref{16, env.entry, 0})
-		append(&p.const_data, data)
+		// Off the main thread, taken in order once the helper is built: see lab_ir_helpers.
+		if s := lab_ir_spec(); s != nil do append(&s.const_data, data)
+		else do append(&p.const_data, data)
 		b := lab_entry_begin(call.symbol, 0)
 		made := new(Lab_Function)
 		made^ = lab_entry_end(&b, lab_entry_symbol(&b, data.name))
@@ -269,7 +397,7 @@ lab_ir_closure_entry :: proc(p: ^Lab_IR_Program, call: ^Lab_Call, env: Lab_Closu
 }
 
 lab_ir_closure_convert :: proc(g: ^Gen, call: ^Lab_Call, from, to: ^Type, entries: ^[dynamic]Lab_Function) -> ^Lab_Function {
-	if len(call.params) != 1 || call.params[0] != "obj" || len(call.takes) != 1 || !call.takes[0] || call.result != "obj" do return nil
+	if len(call.params) != 1 || call.params[0] != .Obj || len(call.takes) != 1 || !call.takes[0] || call.result != .Obj do return nil
 	if !lab_ir_signature(g, from) || !lab_ir_signature(g, to) || len(from.params) != len(to.params) do return nil
 	for arg, i in from.params do if lab_ir_layout(g, arg) != lab_ir_layout(g, to.params[i]) do return nil
 	source, target := lab_ir_layout(g, from.ret), lab_ir_layout(g, to.ret)
@@ -277,7 +405,7 @@ lab_ir_closure_convert :: proc(g: ^Gen, call: ^Lab_Call, from, to: ^Type, entrie
 	// A variant and its parent have the same layout. Never and void both give SlUnit.
 	if source == target || from.ret.kind == .Never && to.ret.kind == .Void {
 		if !lab_con_adapter(&c, g, call) do return nil
-		lab_mem_op(&c.b, "return", a = 0)
+		lab_mem_op(&c.b, .Return, a = 0)
 		return lab_con_end(&c)
 	}
 	if to.ret.kind != .Void && from.ret.kind != .Never do return nil
@@ -294,9 +422,9 @@ lab_ir_closure_convert :: proc(g: ^Gen, call: ^Lab_Call, from, to: ^Type, entrie
 	for t, i in to.params do params[i+1] = lab_ir_layout(g, t)
 	if !lab_con_begin(&c, g, env.entry, params, target) do return nil
 	self := c.params[0].words[0]
-	c.fn.params[self], c.fn.code[self].kind = "obj", "obj"
-	wrapped := lab_mem_op(&c.b, "read", "obj", self, value = 24, width = 8)
-	enter := lab_mem_op(&c.b, "read", "obj", wrapped, value = 16, width = 8)
+	c.fn.params[self], c.fn.code[self].kind = .Obj, .Obj
+	wrapped := lab_mem_op(&c.b, .Read, .Obj, self, value = 24, width = 8)
+	enter := lab_mem_op(&c.b, .Read, .Obj, wrapped, value = 16, width = 8)
 	c.params[0].words[0] = wrapped
 	out, ok := lab_con_call(&c, "", c.params, source, enter)
 	if !ok do return nil

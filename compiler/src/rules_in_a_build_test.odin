@@ -3,6 +3,7 @@ package sloppy
 
 import "core:fmt"
 import "core:os"
+import "core:slice"
 import "core:strconv"
 import "core:strings"
 import "core:testing"
@@ -72,11 +73,9 @@ fn main(args: List<string>): Result<void, Error> {
 	_ = os.remove_all(dir)
 }
 
-// A pattern written out for `format` is a `Pattern` of the type it's for, so the library's own rule is asked about it when the program is
-// built: every wrong one in the list is an error at its literal, in the list's words, and the right ones are none. There's no second copy of
-// the rules in the compiler to keep the same.
-@(test)
-a_pattern_thats_written_out_is_judged_when_the_program_is_built :: proc(t: ^testing.T) {
+// A program with a call of `format` for each pattern in the list that has a type to call it on, and the error each wrong one is, in order.
+@(private = "file")
+written_patterns :: proc(t: ^testing.T) -> (source: string, want: []Pattern_Want) {
 	patterns := read_time_patterns(t)
 	values := [][2]string{{"PlainDate", "date"}, {"PlainYearMonth", "month"}, {"PlainMonthDay", "day"}, {"PlainTime", "clock"}, {"PlainDateTime", "both"}, {"ZonedDateTime", "zoned"}, {"Instant", "instant"}}
 	b := strings.builder_make()
@@ -92,12 +91,7 @@ fn main() {
   let instant = time.Now.instant()
 `)
 	FIRST_LINE :: 11
-	Want :: struct {
-		line, col, length: int,
-		message:           string,
-		from:              int, // its line in the list
-	}
-	want := make([dynamic]Want)
+	wanted := make([dynamic]Pattern_Want)
 	line := FIRST_LINE
 	for p in patterns {
 		value := ""
@@ -106,12 +100,27 @@ fn main() {
 		prefix := fmt.tprintf("  print(%s.format(", value)
 		fmt.sbprintfln(&b, "%s\"%s\"))", prefix, p.pattern)
 		// The whole literal, quotes and all, counted in characters.
-		if p.message != "" do append(&want, Want{line, len(prefix) + 1, strings.rune_count(p.pattern) + 2, fmt.aprintf("this isn't a valid `time.Pattern<time.%s>`: %s", p.of, p.message), p.line})
+		if p.message != "" do append(&wanted, Pattern_Want{line, len(prefix) + 1, strings.rune_count(p.pattern) + 2, fmt.aprintf("this isn't a valid `time.Pattern<time.%s>`: %s", p.of, p.message), p.line})
 		line += 1
 	}
 	strings.write_string(&b, "}\n")
+	return strings.to_string(b), wanted[:]
+}
+
+Pattern_Want :: struct {
+	line, col, length: int,
+	message:           string,
+	from:              int, // its line in the list
+}
+
+// A pattern written out for `format` is a `Pattern` of the type it's for, so the library's own rule is asked about it when the program is
+// built: every wrong one in the list is an error at its literal, in the list's words, and the right ones are none. There's no second copy of
+// the rules in the compiler to keep the same.
+@(test)
+a_pattern_thats_written_out_is_judged_when_the_program_is_built :: proc(t: ^testing.T) {
+	source, want := written_patterns(t)
 	dir := "build/written_patterns"
-	write_program(t, dir, {{"a.slop", strings.to_string(b)}})
+	write_program(t, dir, {{"a.slop", source}})
 	cwd, _ := os.get_working_directory(context.allocator)
 	env := make([dynamic]string)
 	append(&env, fmt.aprintf("XDG_CACHE_HOME=%s/%s/cache", cwd, dir))
@@ -131,6 +140,37 @@ fn main() {
 		wanted := fmt.tprintf("%d:%d+%d %s", w.line, w.col, w.length, machine_text(w.message))
 		testing.expectf(t, got == wanted, "%s:%d:\n  %s\nand the list\n  %s", TIME_PATTERNS, w.from, got, wanted)
 	}
+	_ = os.remove_all(dir)
+}
+
+// The same with no C written: the strict evaluator asks the library's rule of each, and works out what `format`'s `inline for` goes over for the
+// right ones, as a check with no C generator would. A wrong one is the same error, and its loop stays a loop. Only where there's a writer and a
+// runtime to make a program of the rules with (`strict_kit`).
+@(test)
+a_pattern_thats_written_out_is_judged_with_no_c :: proc(t: ^testing.T) {
+	if _, _, kit := strict_kit(); !kit {
+		fmt.println("SKIPPED: no SLOPPY_LAB_PLUGIN and SLOPPY_LAB_IR_ONLY to ask the rules with")
+		return
+	}
+	source, want := written_patterns(t)
+	dir := "build/written_patterns_strict"
+	write_program(t, dir, {{"a.slop", source}})
+	file := load_file(fmt.tprintf("%s/a.slop", dir))
+	check_program(file)
+	if !program_has_errors(file) do testing.expect_value(t, check_rules_strictly(file), "")
+	if !program_has_errors(file) do lower_to_check(file)
+	testing.expect_value(t, check_rules_strictly(file), "")
+	said := file.diagnostics[:]
+	slice.stable_sort_by(said, proc(a, b: Diagnostic) -> bool {return a.pos.offset < b.pos.offset})
+	testing.expectf(t, len(said) == len(want), "%d errors, not %d:\n%s", len(said), len(want), format_diagnostics(file))
+	for w, i in want {
+		if i >= len(said) do break
+		d := said[i]
+		got := fmt.tprintf("%d:%d+%d %s", d.pos.line, d.pos.col, strings.rune_count(file.text[d.pos.offset:d.end]), d.message)
+		wanted := fmt.tprintf("%d:%d+%d %s", w.line, w.col, w.length, w.message)
+		testing.expectf(t, got == wanted, "%s:%d:\n  %s\nand the list\n  %s", TIME_PATTERNS, w.from, got, wanted)
+	}
+	pending_rules, comptime_uses = {}, {}
 	_ = os.remove_all(dir)
 }
 
@@ -1299,4 +1339,21 @@ fn main() {
 		testing.expectf(t, state.exit_code == 0 && string(stdout) == each.printed, "%s: exit %d:\n%s%s", each.entry, state.exit_code, string(stdout), string(stderr))
 	}
 	_ = os.remove_all(dir)
+}
+
+// The object writer and runtime a strict build is given, SLOPPY_LAB_PLUGIN and SLOPPY_LAB_IR_ONLY, as the gate runs the lab tests with them. A
+// test that needs a program of the rules with no C written is held to less without them.
+strict_kit :: proc() -> (runtime, plugin: string, ok: bool) {
+	plugin = os.get_env("SLOPPY_LAB_PLUGIN", context.allocator)
+	runtime = os.get_env("SLOPPY_LAB_IR_ONLY", context.allocator)
+	return runtime, plugin, plugin != "" && strings.has_prefix(runtime, "/")
+}
+
+// Asks what's waiting to be asked of the rules with the strict evaluator, as a check with no C would: what it can't work out is left for when the
+// program runs, and the rest is said. Gives what kept it from being asked.
+check_rules_strictly :: proc(file: ^Source_File) -> string {
+	runtime, plugin, _ := strict_kit()
+	lab_ir_rules(file)
+	if len(pending_rules) == 0 && len(comptime_uses) == 0 do return ""
+	return lab_ir_ask(file, runtime, plugin, false, checking = true)
 }
