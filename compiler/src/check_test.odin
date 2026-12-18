@@ -149,6 +149,39 @@ Found :: struct {
 // A migration or a settings file with a mistake in it is held to the same, from its own comments: `-- // error: text` in SQL.
 @(test)
 mistakes_get_the_right_errors :: proc(t: ^testing.T) {
+	total := held_to_their_errors(t, false)
+	testing.expect(t, total > 80, "there should be plenty of checked mistakes")
+	fmt.printfln("checked %d deliberate mistakes", total)
+}
+
+// The same with no C written: the checker, and what `main` reaches lowered by the strict lowering and thrown away, as `check` is with no C
+// generator. A mistake the checker leaves to code generation has to be said by what both walks share, as `check_instance` is, not by C
+// written for it, or it's said only where there's C.
+//
+// What a rule says of a value written out is left out: with no C, only the strict evaluator can ask it, which needs the runtime and object writer
+// a build is given, which tests don't have. So is what isn't come to without the C generator's walk yet: see `NOT_WITHOUT_C`.
+@(test)
+mistakes_get_the_right_errors_without_c :: proc(t: ^testing.T) {
+	total := held_to_their_errors(t, true)
+	testing.expect(t, total > 80, "there should be plenty of checked mistakes")
+	fmt.printfln("checked %d deliberate mistakes with no C", total)
+}
+
+// What `mistakes_get_the_right_errors_without_c` doesn't hold to its errors, by name, and why.
+@(private = "file")
+NOT_WITHOUT_C := [][2]string{
+	// Its value breaks its rule only as a build asks it, which takes a program of the rules.
+	{"build_in_a_build.slop", "a rule asked in a build"},
+	// `main` holds the interface's value in a `var`, which the strict lowering can't lower yet, so nothing past it is come to.
+	{"grows_into_an_interface.slop", "reached only through a body the strict lowering can't lower"},
+	// The strict lowering has `Total` need `G.get` itself, as it makes `Getter`'s table where it calls through it, and says the shorter circle.
+	{"top_level_let_circles.slop", "the strict lowering's let dependencies differ"},
+}
+
+// Holds each program in `tests/err` to the errors its lines ask for, after the checker and code generation, or with `without_c`, the strict
+// lowering instead. Gives how many were asked for.
+@(private = "file")
+held_to_their_errors :: proc(t: ^testing.T, without_c: bool) -> int {
 	paths := list_slop(TESTS_DIR + "/err")
 	testing.expect(t, len(paths) >= 8, "the mistakes should be there")
 	total := 0
@@ -156,13 +189,27 @@ mistakes_get_the_right_errors :: proc(t: ^testing.T) {
 	arena: virtual.Arena
 	testing.expect(t, virtual.arena_init_growing(&arena) == nil)
 	defer virtual.arena_destroy(&arena)
-	for path in paths {
+	next: for path in paths {
+		if without_c {
+			for left in NOT_WITHOUT_C do if filepath.base(path) == left[0] do continue next
+		}
 		context.allocator = virtual.arena_allocator(&arena)
 		defer free_all(context.allocator)
 		file := load_file(path)
 		check_program(file)
 		// Mistakes that only show once a generic function or a template is made for a type, as `sloppy check` reports them.
-		if !program_has_errors(file) do check_generated_code(file)
+		if !program_has_errors(file) {
+			if without_c {
+				// A rule's answer would take a program of the rules, so they wait for when the program runs, as they do where nothing can be built.
+				clear(&pending_rules)
+				clear(&comptime_uses)
+				lower_to_check(file)
+				clear(&pending_rules)
+				clear(&comptime_uses)
+			} else {
+				check_generated_code(file)
+			}
+		}
 		// Errors in code made from a query are shown at the query, as they are to a person.
 		move_to_queries(file)
 		// A mistake in a file that isn't Sloppy, as a migration, is said in that file, which says what it expects in a comment as well.
@@ -210,8 +257,7 @@ mistakes_get_the_right_errors :: proc(t: ^testing.T) {
 			}
 		}
 	}
-	testing.expect(t, total > 80, "there should be plenty of checked mistakes")
-	fmt.printfln("checked %d deliberate mistakes", total)
+	return total
 }
 
 // Pairs what a line asks for with what's on it, as many as can be, so one asking for less can't take what only a longer one fits. What's

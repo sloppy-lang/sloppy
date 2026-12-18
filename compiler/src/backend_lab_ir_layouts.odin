@@ -59,7 +59,7 @@ lab_ir_require :: proc(g: ^Gen, t: ^Type, depth := 0) -> bool {
 	case t.kind == .Named && (t.info == bytes_info || t.info == error_info):
 	case lab_mut_bytes(t), lab_weak(t), lab_string_wrapper(t):
 		ct.heap, ct.rc = true, true
-	case (lab_extern_handle(t) || lab_json_in(t) || lab_json_out(t) || lab_db_handle(t)) && lab_ir_bundle_signature(g, t.info.drops):
+	case (lab_extern_handle(t) || lab_json_in(t) || lab_json_out(t) || lab_db_handle(t)) && (lab_ir_bundle_signature(g, t.info.drops) || lab_ir_own_import(g, t.info.drops)):
 		ct.heap, ct.rc, ct.name = true, true, "SlHandle *"
 		ct.drop_fn = aprintf("lab_drop_%s", ct.lab_id)
 	case t.kind == .Set, t.kind == .Named && (t.info == option_info || t.info == result_info):
@@ -106,7 +106,9 @@ lab_ir_require :: proc(g: ^Gen, t: ^Type, depth := 0) -> bool {
 	case lab_heap_record(t) || lab_decoding_record(t) || lab_union(t) || lab_enum(t) || lab_atom(t) || lab_counter(t) || lab_task(t) || lab_shared_map(t) ||
 	     t.kind == .Named && (t.info == chars_info || t.info.is_prelude && t.info.name == "$AtomCell"):
 		info := t.info
-		if len(info.params) != len(t.args) || c_struct_of(t) != nil do return false
+		// A C struct is a record here. The import's adapter alone knows C's
+		// layout, which strict builds take from the prepared header facts.
+		if len(info.params) != len(t.args) || c_struct_of(t) != nil && c_struct_of(t).rest do return false
 		ct.root = is_cycle_root(t)
 		ct.heap, ct.rc = true, true
 		ct.name, ct.drop_fn = aprintf("sl_%s *", ct.lab_id), aprintf("lab_drop_%s", ct.lab_id)

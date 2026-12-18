@@ -26,6 +26,9 @@ Lab_Module :: struct {
 Lab_Data :: struct {
 	symbol: string,
 	bytes: []u8,
+	// The layout of `Bytes` for what `build.files` took in, which needn't be
+	// text: see lab_embed. Empty for a string, whose bytes are UTF-8.
+	record: string,
 }
 
 Lab_Function :: struct {
@@ -52,6 +55,8 @@ Lab_Call :: struct {
 	params: []string,
 	takes: []bool,
 	no_release: bool, // a generated check's C reads its argument without releasing it
+	immortal: bool, // its object is immortal: lent, and given away without a count
+	lent: bool, // its object is its first argument's, lent for as long as that's held
 	records: []string,
 	args: []int,
 }
@@ -110,6 +115,7 @@ Lab_Workspace :: struct {
 	cleanups: [dynamic]^Lab_Lowering,
 	literals: [dynamic]string,
 	literal_ops: [dynamic]int,
+	literal_records: [dynamic]string, // beside literals: a Bytes layout, or empty for a string
 	slot_reads: [dynamic]int, // reference reads in instruction order
 	loan_ids: [dynamic]int, // target marks, then instruction renumbering
 }
@@ -147,6 +153,7 @@ lab_recycle :: proc(l: ^Lab_Lowering, s: ^Lab_Scratch) {
 	clear(&w.cleanups)
 	clear(&w.literals)
 	clear(&w.literal_ops)
+	clear(&w.literal_records)
 	clear(&w.slot_reads)
 	// Map clearing costs capacity, including after a very large failed body.
 	if cap(w.locals) > 128 do w.locals = nil
@@ -179,6 +186,7 @@ Lab_Lowering :: struct {
 	gap: ^Lab_Gap,
 	fn: Lab_Function,
 	loop: ^Lab_Loop, // innermost enclosing runtime loop, for break/continue in value arms
+	byte_run: [2]^Binding, // the bytes and the counter of a loop that only runs where `bytes.at(i)` is in range: see lab_byte_run
 	early: bool,
 	settled: [32]struct{source, result: ^Type}, // only for this body's substitutions
 	caller: int, // saved sl_at, valid only when about_caller is set
@@ -390,14 +398,21 @@ lab_add :: proc(l: ^Lab_Lowering, op: Lab_Op, returning := -1, after_defers := f
 
 // Intern in first-use order for replay. Linkage depends only on the
 // contents, so adding a literal elsewhere doesn't rename this one.
-lab_data_id :: proc(g: ^Gen, text: string) -> int {
+lab_data_id :: proc(g: ^Gen, text: string, record := "") -> int {
+	if record != "" {
+		// Bytes, only in a strict build, named apart from a string with the same bytes.
+		symbol := aprintf("lab_bytes_%s", sha256_hex(transmute([]u8)text))
+		for d, i in g.lab_data do if d.symbol == symbol do return i
+		append(&g.lab_data, Lab_Data{symbol = symbol, bytes = transmute([]u8)text, record = record})
+		return len(g.lab_data) - 1
+	}
 	if id, ok := g.lab_ids[text]; ok do return id
 	// Interpolation segments aren't standalone literals in the ordinary C.
 	if g.ir_only == nil && text not_in g.literals do lab_string_literal(text)
 	id := len(g.lab_data)
 	bytes := transmute([]u8)text
 	symbol := aprintf("lab_str_%s", sha256_hex(bytes))
-	append(&g.lab_data, Lab_Data{symbol, bytes})
+	append(&g.lab_data, Lab_Data{symbol = symbol, bytes = bytes})
 	g.lab_ids[text] = id
 	return id
 }
@@ -405,6 +420,7 @@ lab_data_id :: proc(g: ^Gen, text: string) -> int {
 lab_literal :: proc(l: ^Lab_Lowering, text: string) -> int {
 	append(&l.literals, text)
 	append(&l.literal_ops, len(l.fn.code))
+	append(&l.literal_records, "")
 	return lab_add(l, {op = "literal", kind = "str", a = len(l.literals) - 1})
 }
 
@@ -429,12 +445,22 @@ lab_end_expr :: proc(l: ^Lab_Lowering) {
 	clear(&l.temps)
 }
 
+// Whether the value is an immortal object: a literal, or an enum's or a
+// union's unit, which the data object supplies with SL_IMMORTAL as the
+// ordinary C's static units have it. Changing its count does nothing, so it
+// is neither retained nor released, as the ordinary C passes &unit_ as is,
+// and the verifier lets it be given away without one.
+lab_immortal :: proc(l: ^Lab_Lowering, id: int) -> bool {
+	op := l.fn.code[id]
+	return op.op == "literal" || op.op == "call" && l.fn.calls[op.a].immortal
+}
+
 // A lent argument lives through every exit, as does its immutable field.
 // Stop at one field: retracing every prefix of a chain of aliases is quadratic.
 lab_hold_local :: proc(l: ^Lab_Lowering, id: int) {
 	op := l.fn.code[id]
 	if op.op == "field" && !l.fn.fields[op.b].mutable do op = l.fn.code[op.a]
-	if op.op == "literal" || op.op == "arg" && !l.fn.takes[op.a] do return
+	if op.op == "literal" || op.op == "arg" && !l.fn.takes[op.a] || lab_immortal(l, id) do return
 	lab_take(l, id)
 	append(&l.owned, id)
 }
@@ -448,6 +474,7 @@ lab_take :: proc(l: ^Lab_Lowering, id: int) {
 			return
 		}
 	}
+	if lab_immortal(l, id) do return
 	lab_add(l, {op = "retain", a = id})
 }
 
@@ -486,7 +513,7 @@ lab_invoke :: proc(l: ^Lab_Lowering, op: Lab_Op) -> int {
 	id := lab_add(l, op)
 	// Capture the second result before a guard can clobber return registers.
 	if call.result == "optional" do lab_add(l, {op = "payload", kind = "i64", a = id})
-	if lab_reference(op.kind) do append(&l.temps, id)
+	if lab_reference(op.kind) && !lab_immortal(l, id) && !call.lent do append(&l.temps, id)
 	if l.gen.tasks && op.op == "call" do lab_add(l, {op = "guard"})
 	// The guard's cold edge already owes these temporaries. On success
 	// release them before evaluating even the next operand of this expression.
@@ -516,7 +543,8 @@ lab_invoke :: proc(l: ^Lab_Lowering, op: Lab_Op) -> int {
 	// ordinary generated C, as the ordinary walk does. Synthetic adapter
 	// calls model inline operations whose operands can be read again.
 	if op.op == "call" && !call.no_release && l.assert_values == nil && (strings.has_prefix(call.instance, "fn_weak_") ||
-	   strings.has_prefix(call.instance, "fn_") && strings.contains(call.instance, "_f_")) {
+	   strings.has_prefix(call.instance, "fn_") && strings.contains(call.instance, "_f_") ||
+	   l.gen.ir_only != nil && lab_ir_instance_name(call.instance)) {
 		for arg, i in call.args {
 			if call.takes[i] || !lab_reference(call.params[i]) do continue
 			for v, ti in l.temps {
@@ -529,6 +557,15 @@ lab_invoke :: proc(l: ^Lab_Lowering, op: Lab_Op) -> int {
 		}
 	}
 	return id
+}
+
+// A strict build names an instance of the program's or the prelude's
+// functions `fn_N`, where the ordinary walk's names have `_f_`.
+lab_ir_instance_name :: proc(name: string) -> bool {
+	digits := strings.trim_suffix(strings.trim_prefix(name, "fn_"), "_lent")
+	if len(digits) == 0 || len(digits) == len(name) do return false
+	for b in transmute([]u8)digits do if b < '0' || b > '9' do return false
+	return true
 }
 
 lab_deferred :: proc(l: ^Lab_Lowering, pending: []Lab_Op) {
@@ -1416,6 +1453,8 @@ lab_expr :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool) {
 		a := lab_expr(l, v.base) or_return
 		return lab_add(l, {op = "length", kind = kind, a = a}), true
 	case Call:
+		// `build.files`, as the files it was given: see embedded.odin.
+		if made := call_made(v); made != nil && !l.early do return lab_expr(l, made)
 		if res, ok := e.res.(Res_Call); ok && res.f.pkg == c.prelude && res.f.owner == nil &&
 		   res.f.name == "callerName" && res.f.decl.body == nil && len(res.slots) == 0 && kind == "str" {
 			if l.early do return 0, false
@@ -1455,6 +1494,7 @@ lab_expr :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool) {
 		if res, ok := e.res.(Res_Value_Call); ok do return lab_indirect(l, e, v, res)
 		res, ok := e.res.(Res_Call)
 		if !ok || l.early && call_made(v) != nil do return 0, false
+		if res.f.pkg == c.prelude && res.f.owner == nil && res.f.name == "$embed" do return lab_embed(l, e, v)
 		if res.f.library == "prelude" && res.f.owner == nil && res.f.name == "$askedInABuild" &&
 		   len(v.args) == 0 && kind == "bool" {
 			return lab_add(l, {op = "const", kind = "bool", value = l.gen.asked_in_a_build ? 1 : 0}), true
@@ -1865,6 +1905,104 @@ lab_begin_body :: proc(l: ^Lab_Lowering, g: ^Gen, at: Pos, early := false) {
 	}
 }
 
+// Where the plan gave up, the IR walk keeps no C and so recorded no moves. Take the last reads the checker marked that give a call, a
+// constructor or a `with` the reference it keeps, as the ordinary C moves them, so the callee gets the only one: `MutMap.freeze` then keeps
+// its table instead of copying it. Only a `let` that's moved this way gets a slot; one only read, or moved where nothing keeps it, stays a
+// value released at the end of its block, which costs less than a slot. Parameters, assertions and closures keep their own handling.
+lab_ir_last_reads :: proc(l: ^Lab_Lowering, f: ^Fn_Info) {
+	if f.decl.body == nil || l.assert_values != nil do return
+	// An assertion reads its locals where they are, to show them: a body with one keeps the C walk's places.
+	moves: [dynamic]^Expr
+	defer delete(moves)
+	if !lab_kept_block(l, f, f.decl.body, &moves) do return
+	for e in moves {
+		l.move_bindings[e.res.(Res_Local).binding] = true
+		l.gen.fc.lab_moves[e] = true
+	}
+}
+
+@(private = "file")
+lab_kept_block :: proc(l: ^Lab_Lowering, f: ^Fn_Info, b: ^Block, moves: ^[dynamic]^Expr) -> bool {
+	if b == nil do return true
+	for s in b.stmts {
+		switch v in s.v {
+		case Let_Stmt:
+			lab_kept(l, f, v.value, true, moves) or_return
+			lab_kept_block(l, f, v.otherwise, moves) or_return
+		case Assign_Stmt: lab_kept(l, f, v.value, true, moves) or_return
+		case Expr_Stmt: lab_kept(l, f, v.expr, false, moves) or_return
+		case Return_Stmt: lab_kept(l, f, v.value, true, moves) or_return
+		case While_Stmt:
+			lab_kept(l, f, v.cond, false, moves) or_return
+			lab_kept_block(l, f, v.body, moves) or_return
+		case For_Stmt:
+			lab_kept(l, f, v.iterable, false, moves) or_return
+			lab_kept_block(l, f, v.body, moves) or_return
+		case Scope_Stmt: lab_kept_block(l, f, v.body, moves) or_return
+		case Assert_Stmt: return false
+		case Jump_Stmt, Defer_Stmt:
+		}
+	}
+	return true
+}
+
+// `keeps` says whatever receives this value keeps the reference.
+@(private = "file")
+lab_kept :: proc(l: ^Lab_Lowering, f: ^Fn_Info, e: ^Expr, keeps: bool, moves: ^[dynamic]^Expr) -> bool {
+	if e == nil do return true
+	#partial switch v in e.v {
+	case Ident:
+		if !keeps || !e.moves do return true
+		local, ok := e.res.(Res_Local)
+		if !ok || local.binding == nil || local.binding.boxed || local.binding.no_move || local.binding.is_var do return true
+		if local.binding == f.self_binding || slice.contains(f.bindings[:], local.binding) do return true
+		if !lab_move_slot_type(lab_binding_type(l, local.binding)) do return true
+		append(moves, e)
+	case Call:
+		#partial switch res in e.res {
+		case Res_Call:
+			if res.f == nil || res.f.decl == nil || res.f.decl.is_extern do return true
+			offset := res.f.has_self ? 1 : 0
+			if res.receiver != nil {
+				callee, _ := v.callee.v.(Field_Expr)
+				optional := field_optional(callee) || chain_is_optional(res.receiver)
+				lab_kept(l, f, res.receiver, !optional && res.f != f && !param_borrowed(res.f, 0), moves) or_return
+			}
+			for slot, i in res.slots do lab_kept(l, f, slot, res.f != f && !param_borrowed(res.f, i + offset), moves) or_return
+		case Res_Variant_Call:
+			for slot in res.slots do lab_kept(l, f, slot, true, moves) or_return
+		}
+	case Record_Lit:
+		for field in v.fields do lab_kept(l, f, field.value, true, moves) or_return
+	case With_Expr:
+		lab_kept(l, f, v.base, true, moves) or_return
+		for field in v.fields do lab_kept(l, f, field.value, true, moves) or_return
+	case List_Lit:
+		for item in v.items do lab_kept(l, f, item, true, moves) or_return
+	case Field_Expr: lab_kept(l, f, v.base, false, moves) or_return
+	case Index_Expr:
+		lab_kept(l, f, v.base, false, moves) or_return
+		lab_kept(l, f, v.index, false, moves) or_return
+	case Binary:
+		lab_kept(l, f, v.left, false, moves) or_return
+		lab_kept(l, f, v.right, false, moves) or_return
+	case Unary: lab_kept(l, f, v.value, false, moves) or_return
+	case Try_Expr: lab_kept(l, f, v.value, keeps, moves) or_return
+	case If_Expr:
+		lab_kept(l, f, v.cond, false, moves) or_return
+		lab_kept_block(l, f, v.then, moves) or_return
+		lab_kept(l, f, v.otherwise, false, moves) or_return
+	case Match_Expr:
+		lab_kept(l, f, v.subject, false, moves) or_return
+		for arm in v.arms {
+			lab_kept(l, f, arm.guard, false, moves) or_return
+			lab_kept(l, f, arm.body, false, moves) or_return
+		}
+	case Block_Expr: lab_kept_block(l, f, v.block, moves) or_return
+	}
+	return true
+}
+
 lab_publish_body :: proc(l: ^Lab_Lowering) -> ^Lab_Function {
 	for cleanup in l.cleanups {
 		lab_publish(cleanup)
@@ -1904,6 +2042,7 @@ lab_lower :: proc(g: ^Gen, inst: ^Instance, ret_name: string, early := false, ga
 	lab_begin_body(&l, g, at, early)
 	defer lab_recycle(&l, &g.lab_scratch)
 	if g.ir_only != nil do lab_ir_weak_slots(&l, f.decl.body)
+	if g.ir_only != nil && !early && len(g.fc.lab_moves) == 0 && !f.decl.is_generated do lab_ir_last_reads(&l, f)
 	l.gap = gap
 	if !early do l.private_owner = lab_private_owner(inst)
 	if !early do lab_scan_defer_vars(&l, f.decl.body)
@@ -2385,10 +2524,72 @@ lab_publish :: proc(l: ^Lab_Lowering, borrowed := false) -> ^Lab_Function {
 	lab_keep_note(l)
 	lab_save_function(l, !borrowed)
 	was := lab_ask_begin(g)
-	for id, i in l.literal_ops do l.fn.code[id].a = lab_data_id(g, l.literals[i])
+	for id, i in l.literal_ops do l.fn.code[id].a = lab_data_id(g, l.literals[i], l.literal_records[i])
 	lab_ask_end(g, was)
 	append(&g.lab, borrowed ? lab_freeze(l.fn) : l.fn)
 	return &g.lab[len(g.lab)-1]
+}
+
+// A reference retained only to be given to a call that takes it, and then
+// released, as when an owned argument becomes an option's payload, is given
+// away instead: the call takes the reference the release would have
+// dropped, as the ordinary C moves a last read. Only when nothing else
+// anywhere names the value, so nothing can read it after the call, and
+// nothing between the retain and the release branches or is branched to.
+// Both become unused constants, so no value is renumbered.
+lab_hand_over :: proc(f: ^Lab_Function) {
+	code := f.code[:]
+	n := len(code)
+	if n == 0 || n > 1 << 16 do return
+	mentions := make([]int, n, context.temp_allocator)
+	targeted := make([]bool, n + 1, context.temp_allocator)
+	retains := 0
+	for op in code {
+		// An operation that may read a or b as a value counts as naming it.
+		// Counting one that doesn't only keeps a reference as it was.
+		switch op.op {
+		case "arg", "const", "literal", "call", "defer_push", "defer_call", "jump", "loop", "guard", "unwind", "none":
+		case: if op.a >= 0 && op.a < n do mentions[op.a] += 1
+		}
+		switch op.op {
+		case "retain", "release", "arg", "const", "literal", "call", "defer_push", "defer_call", "return", "jump", "loop",
+		     "when", "unless", "guard", "load", "payload", "unwind", "some", "none":
+		case: if op.b >= 0 && op.b < n do mentions[op.b] += 1
+		}
+		if op.target > 0 && op.target <= n do targeted[op.target] = true
+		if op.op == "retain" do retains += 1
+	}
+	if retains == 0 do return
+	for c in f.calls do for id in c.args do if id >= 0 && id < n do mentions[id] += 1
+	for r in 0 ..< n {
+		if code[r].op != "retain" do continue
+		x := code[r].a
+		// The retain, the call and the release.
+		if x < 0 || x >= n || mentions[x] != 3 do continue
+		taker, release := -1, -1
+		for pc in r + 1 ..< n {
+			op := code[pc]
+			if targeted[pc] || op.target != 0 do break
+			switch op.op {
+			case "when", "unless", "jump", "loop", "guard", "unwind", "return", "some", "none", "panic", "defer_push", "defer_call":
+			case "release":
+				if op.a != x do continue
+				if taker >= 0 do release = pc
+			case "call":
+				if taker >= 0 do continue
+				call := &f.calls[op.a]
+				for id, i in call.args do if id == x && i < len(call.takes) && call.takes[i] && slice.count(call.args, x) == 1 do taker = pc
+				continue
+			case:
+				continue
+			}
+			break
+		}
+		if taker < 0 || release < 0 do continue
+		code[r] = {op = "const", kind = "i64", line = code[r].line}
+		code[release] = {op = "const", kind = "i64", line = code[release].line}
+		mentions[x] = 0
+	}
 }
 
 lab_argument :: proc(l: ^Lab_Lowering, kind: string, takes: bool) -> int {
@@ -2646,7 +2847,7 @@ lab_bridges :: proc(g: ^Gen, types: ^strings.Builder, layout: ^C_Layout = nil) {
 		extra := make([dynamic]Lab_Data, 0, len(g.literals) - len(g.lab_data))
 		for text, ref in g.literals {
 			if !strings.has_prefix(ref, "(&lit_") || text in g.lab_ids do continue
-			append(&extra, Lab_Data{ref[2:len(ref)-1], transmute([]u8)text})
+			append(&extra, Lab_Data{symbol = ref[2:len(ref)-1], bytes = transmute([]u8)text})
 		}
 		slice.sort_by(extra[:], proc(a, b: Lab_Data) -> bool {return a.symbol < b.symbol})
 		layout.lab_c_strings = extra[:]
@@ -2810,7 +3011,7 @@ lab_bridges :: proc(g: ^Gen, types: ^strings.Builder, layout: ^C_Layout = nil) {
 				if sum, plain := g.lab_sums[callee]; plain && split && place == .None do shared.memory = strings.has_prefix(callee, "fn_defer_update_") ? lab_con_defer_update(g, &call, sum) : lab_con_sum(g, &call, sum)
 				continue
 			}
-			if lab_bytes_bridge(out, fn, i) {
+			if lab_bytes_bridge(out, fn, i, g.tasks) {
 				if split && place == .None && strings.has_prefix(callee, "fn_bytes_at_") do shared.memory = lab_con_byte_at(g, &call, lab_con_site(fn, i))
 				if split && place == .None && strings.has_prefix(callee, "fn_bytes_set_") do shared.memory = lab_con_byte_set(g, &call, lab_con_site(fn, i))
 				continue

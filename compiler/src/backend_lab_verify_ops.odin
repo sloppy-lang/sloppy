@@ -34,7 +34,12 @@ lab_verify_op :: proc(v: ^Lab_Verifier) -> string {
 	case "literal":
 		if uint(a) >= uint(v.data_count) do return "invalid literal reference"
 		result = "str"
+		if record := v.data[a].record; record != "" {
+			result = "obj"
+			v.layouts[pc] = record
+		}
 		v.borrowed[pc] = true
+		v.immortal[pc] = true
 	case "field":
 		if uint(b) >= uint(len(f.fields)) do return "bad field index"
 		field := &f.fields[b]
@@ -140,7 +145,15 @@ lab_verify_op :: proc(v: ^Lab_Verifier) -> string {
 		}
 		if err := lab_verify_args(v, call); err != "" do return err
 		if result == "obj" do v.layouts[pc] = call.records[0]
-		if lab_reference(result) do state.owned[pc] = 1
+		if lab_reference(result) && call.immortal {
+			if result != "obj" || call.deferred do return "bad immortal result"
+			v.borrowed[pc], v.immortal[pc] = true, true
+		} else if lab_reference(result) && call.lent {
+			if result != "obj" || call.deferred || len(call.args) != 1 || call.takes[0] do return "bad lent result"
+			v.borrowed[pc] = true
+		} else if lab_reference(result) {
+			state.owned[pc] = 1
+		}
 		state.pending = v.tasks && !state.failed
 	case "payload":
 		if pc == 0 || a != pc - 1 || code[a].op != "call" || f.calls[code[a].a].result != "optional" {

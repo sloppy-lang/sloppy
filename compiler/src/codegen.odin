@@ -8,6 +8,7 @@ import "core:path/filepath"
 import "core:slice"
 import "core:strconv"
 import "core:strings"
+import "core:time"
 
 /*
 Generates C, one function per set of concrete type arguments, from what the checker recorded.
@@ -287,7 +288,6 @@ Gen :: struct {
 	lab_saving:  ^Lab_Saving,
 	shifted_ids: u64, // which numbers had to go to the next free one, added up: see `lab_saving_stands`
 	grew_said: bool, // a function asked for at a type too deep to make has been reported, once
-	rebox_said: map[string]bool, // one interface's value given where another's goes, reported once for each pair
 	file:      ^Source_File,
 	types:     strings.Builder,
 	protos:    strings.Builder,
@@ -304,6 +304,7 @@ Gen :: struct {
 	local_names: [128]string, // and sl_v for its bindings, including during discovery
 	interned_keys: [dynamic]string, // by `canon_id`: its `type_key`, once it's been asked for
 	ctype_of:  [dynamic]^C_Type, // by `canon_id`: what `ctype` found for it
+	lab_ir_ids: [dynamic]Lab_IR_Id, // by `canon_id`: what `lab_ir_type_id` and `lab_ir_layout` found for it, in a strict pass
 	plain_instances: map[^Fn_Info]^Instance, // no type arguments: the declaration alone identifies it
 	instance_of: map[Instance_Key]^Instance, // what `instance` found, by the numbers of its concrete types
 	work:      [dynamic]^Instance,
@@ -875,10 +876,39 @@ lab_enum :: proc(t: ^Type) -> bool {
 
 lab_ir_type_id :: proc(t: ^Type) -> int {
 	t := canon(t)
+	known := lab_ir_known(&g, t)
+	if known != nil && known.id != 0 do return known.id - 1
 	// The second word of an interface selects a table of typed slots.
 	// Maker<fn(int)> and Maker<fn(int): string> need different tables.
-	if lab_interface(t) && has_a_fn_type(t) do return lab_ir_helper_id(t)
-	return stable_id(tprintf("type %s", type_key(t)))
+	id := lab_interface(t) && has_a_fn_type(t) ? lab_ir_helper_id(t) : stable_id(tprintf("type %s", type_key(t)))
+	if known != nil do known.id = id + 1
+	return id
+}
+
+// What a strict pass found for one interned type: its number and the key
+// and layout that number spells. The number of a type's identity doesn't
+// change once given, so asking `stable_id` again would give the same.
+Lab_IR_Id :: struct {
+	id:     int, // plus one, or 0 for not yet asked
+	key:    string,
+	layout: ^C_Type,
+}
+
+lab_ir_gen :: #force_inline proc() -> ^Gen {return &g}
+
+lab_ir_known :: #force_inline proc(gen: ^Gen, t: ^Type) -> ^Lab_IR_Id {
+	if gen.ir_only == nil || gen.lab_saving != nil || !is_interned(t) do return nil
+	return &gen.lab_ir_ids[t.canon_id - 1]
+}
+
+// `lab_layout_id(lab_ir_type_id(t))`, spelled once for each type.
+lab_ir_layout_key :: proc(t: ^Type) -> string {
+	t := canon(t)
+	known := lab_ir_known(&g, t)
+	if known != nil && known.key != "" do return known.key
+	key := lab_layout_id(lab_ir_type_id(t))
+	if known != nil do known.key = key
+	return key
 }
 
 // A borrowed method can share the same representation for a union and
@@ -899,16 +929,28 @@ lab_ir_alias :: proc(t: ^Type) -> bool {
 // backend. Populate them directly, without defining a C type or a helper.
 lab_ir_layout :: proc(g: ^Gen, t: ^Type) -> ^C_Type {
 	t := canon(t)
+	// Only this proc writes `layouts`, and never over a key it has
+	// written, so a type's layout is the same each time it's asked.
+	asked := g == lab_ir_gen() ? lab_ir_known(g, t) : nil
+	if asked != nil && asked.layout != nil do return asked.layout
+	ct := lab_ir_layout_of(g, t)
+	if asked != nil do asked.layout = ct
+	return ct
+}
+
+@(private = "file")
+lab_ir_layout_of :: proc(g: ^Gen, t: ^Type) -> ^C_Type {
+	t := t
 	if t.kind == .Variant do t = parent_of(t)
 	if lab_ir_alias(t) {
 		if base := lab_wrapper_base(t); base != nil {
 			ct := lab_ir_layout(g, base)
-			g.ir_only.layouts[lab_layout_id(lab_ir_type_id(t))] = ct
+			g.ir_only.layouts[lab_ir_layout_key(t)] = ct
 			return ct
 		}
 	}
 	id := lab_ir_type_id(t)
-	key := lab_layout_id(id)
+	key := lab_ir_layout_key(t)
 	if ct, known := g.ir_only.layouts[key]; known do return ct
 	ct := new(C_Type)
 	ct.type, ct.id, ct.lab_id = t, id, key
@@ -931,7 +973,7 @@ lab_record_key :: proc(t: ^Type) -> string {
 		if lab_ir_alias(t) {
 			if base := lab_wrapper_base(t); base != nil do return lab_record_key(base)
 		}
-		return lab_layout_id(lab_ir_type_id(t))
+		return lab_ir_layout_key(t)
 	}
 	return lab_layout_key(t, ctype(t))
 }
@@ -1803,6 +1845,16 @@ gen_error :: proc(message: string) {
 	append(&g.errors, at)
 }
 
+// What `gen_error` kept, said once what was being made is done.
+@(private = "file")
+say_gen_errors :: proc() {
+	for e in g.errors {
+		d := report(e.file, e.pos, e.end, e.message)
+		if e.taker.label != "" do relate_taker(d, e.file, e.taker)
+	}
+	clear(&g.errors)
+}
+
 // What's wrong in code made for one type is said where the code is written, which for an interface's default is the interface's file: the
 // same for every type that takes it, and possibly a library's. So an error found while a default is made for a type, or in what that asked
 // for, also points at where the type took the default: its declaration, or the interface's list.
@@ -1820,8 +1872,11 @@ relate_taker :: proc(d: ^Diagnostic, file: ^Source_File, taker: Related) {
 
 // Where the type that a default is being made for, or what it asked for, took the default: its declaration, or the interface's list, with
 // the file that's in. An empty label when nothing being made is a default.
-default_taker :: proc() -> Related {
-	for by := g.emitting; by != nil; by = by.asked_by {
+default_taker :: proc() -> Related {return default_taker_of(g.emitting)}
+
+// The same for `inst` and what asked for it.
+default_taker_of :: proc(inst: ^Instance) -> Related {
+	for by := inst; by != nil; by = by.asked_by {
 		given := by.f
 		if given == nil || given.default_of == nil || len(by.to) == 0 do continue
 		taker := prune(by.to[0])
@@ -1844,14 +1899,16 @@ default_taker :: proc() -> Related {
 
 // Where in the program's own code what's being generated was asked for: the call that made this instance, or the call that made the one
 // that asked for it, and so on, past the prelude and libraries. The start of the file when there's none, as for `main` itself.
-nearest_users_place :: proc() -> (file: ^Source_File, pos: Pos, end: int) {
-	file, pos, end = g.file, Pos{0, 1, 1}, 1
-	if g.at != nil && is_users(g.file) do return g.file, g.at.pos, g.at.end
-	for by := g.emitting; by != nil; by = by.asked_by {
+nearest_users_place :: proc() -> (file: ^Source_File, pos: Pos, end: int) {return users_place_of(g.file, g.at, g.emitting)}
+
+// The same for `at`, in `file`, in what's being made for `inst`.
+users_place_of :: proc(file: ^Source_File, at: ^Expr, inst: ^Instance) -> (^Source_File, Pos, int) {
+	if at != nil && is_users(file) do return file, at.pos, at.end
+	for by := inst; by != nil; by = by.asked_by {
 		if is_users(by.asked_in) && by.asked_end > 0 do return by.asked_in, by.asked_at, by.asked_end
 	}
-	if g.emitting != nil && g.emitting.f.decl != nil && g.emitting.f.pkg != nil && is_users(g.emitting.f.pkg.file) do return g.emitting.f.pkg.file, g.emitting.f.decl.pos, g.emitting.f.decl.pos.offset + len(g.emitting.f.name)
-	return
+	if inst != nil && inst.f.decl != nil && inst.f.pkg != nil && is_users(inst.f.pkg.file) do return inst.f.pkg.file, inst.f.decl.pos, inst.f.decl.pos.offset + len(inst.f.name)
+	return file, Pos{0, 1, 1}, 1
 }
 
 // How an object that's never counted or freed starts.
@@ -2295,6 +2352,7 @@ intern :: proc(shape: Type) -> ^Type {
 	append(&g.interned, out)
 	append(&g.interned_keys, "")
 	append(&g.ctype_of, nil)
+	append(&g.lab_ir_ids, Lab_IR_Id{})
 	out.canon_id = u32(len(g.interned))
 	g.intern_slots[h] = out.canon_id
 	g.recent_shapes[slot] = out
@@ -6105,18 +6163,9 @@ conversion_of :: proc(from, to: ^Type) -> string {
 	}
 	name := aprintf("conv_%d_%d", from_id, to_ct.id)
 	g.convs[strings.clone(key)] = name
-	if to.kind == .Named && to.info.kind == .Interface do refuse_unshared_value(from, to)
-	// One interface's value where another's goes: a `T: Shown` can be a `Measured` and call its `label`, but making a `Shown` of it needs the
-	// methods of what it holds, which is only known when the program runs.
-	if to.kind == .Named && to.info.kind == .Interface && from.kind == .Named && from.info.kind == .Interface && from.info != to.info {
-		key := tprintf("%s to %s", type_key(from), type_key(to))
-		if key not_in g.rebox_said {
-			g.rebox_said[strings.clone(key)] = true
-			file, pos, end := nearest_users_place()
-			report(file, pos, end, tprintf("a `%s` can't become a `%s` here: it's a value of the interface `%s`, and what it holds is only known when the program runs", type_name(from), type_name(to), from.info.name), "Pass what it was made from, which has the methods themselves.")
-		}
-		return ""
-	}
+	// One interface's value can't become another's, and what can change can't be a plain interface's value: said where it's written, or for each
+	// instance, by `note_interface_value` and `check_instance`. There's nothing to make for the first.
+	if to.kind == .Named && to.info.kind == .Interface && from.kind == .Named && from.info.kind == .Interface && from.info != to.info do return ""
 	if c.started_lets > 0 do needs(name) // as when it's made already, so a let's start that makes it reaches the methods it boxes for
 	saved_node := enter_node(name)
 	defer g.node = saved_node
@@ -6280,17 +6329,6 @@ fn_adapter :: proc(from, to: ^Type) -> string {
 	sbprintf(&g.protos, "static SlClosure * %s(SlClosure * x);\n", name)
 	sbprintf(&g.funcs, "static SlClosure * %s(SlClosure * x) {{\n  SlClosure * r = sl_alloc(sizeof(%s), %s);\n  r->fn = (void *)%s;\n  ((%s *)r)->sl_c0 = x;\n  return r;\n}}\n\n", name, env, env_drop, fn_name, env)
 	return name
-}
-
-// A `T` looks shareable to the checker, which doesn't know what it will be, so a generic function can make what can change into a plain interface's value.
-// Here it's known, however many generic calls it came through, as it is for what a closure captures.
-@(private = "file")
-refuse_unshared_value :: proc(from, iface: ^Type) {
-	if iface.info.is_mutable || (from.kind != .Named && from.kind != .Variant) || from.info.kind == .Interface do return
-	part, _ := unshared_part(from)
-	if part == "" && !from.info.is_mutable do return
-	file, pos, end := nearest_users_place()
-	report(file, pos, end, tprintf("`%s` can't be a `%s` here: %s", type_name(from), type_name(iface), implements(from, iface)), interface_sharing_help(from, iface))
 }
 
 @(private = "file")
@@ -7401,6 +7439,13 @@ too_big :: proc(t: ^Type) -> bool {
 	return type_size(t) > MAX_TYPE_SIZE || type_nesting(t, 0) > MAX_TYPE_NESTING
 }
 
+// Whether what grows without end is still to be said, which it is once in a pass. Taken, as whoever asks says it: see `check_instance`.
+grown_to_say :: proc() -> bool {
+	if g.grew_said do return false
+	g.grew_said = true
+	return true
+}
+
 // `type Nest<T> = | Flat(T) | Deeper(Nest<List<T>>)` holds itself at a bigger type, so laying one out asks for the next, without end. Said once, at the
 // type that does it.
 @(private = "file")
@@ -7427,7 +7472,6 @@ grows_without_end :: proc(t: ^Type) -> bool {
 
 // What the call is given is past the limit itself. Half the limit is only how the argument that grows is told from the others, as what a
 // function is given is under the limit when what it gives on is over.
-@(private = "file")
 report_grown_call :: proc(file: ^Source_File, pos: Pos, end: int, name: string, given: ^Type) {
 	said := type_size(given) > MAX_TYPE_SIZE / 2 && type_nesting(given, 0) <= MAX_TYPE_NESTING / 2 ? tprintf("a type of over %d types here, which is bigger than any is made", MAX_TYPE_SIZE) : tprintf("a type %d deep here, which is deeper than any is made", MAX_TYPE_NESTING + 1)
 	report(file, pos, end, tprintf("`%s` is given %s", name, said), "Give it the same type again, or keep what grows in a list or a type that holds itself. A generic function is compiled once for each type it's given.")
@@ -7765,7 +7809,6 @@ tells_held :: proc(m: ^Fn_Info) -> bool {
 
 // A variant a call hands to a function that asks what a type is, as `asks` marks, is its union there, unless it's meant (see `taken_apart`).
 // The checker did this where it knew the type, and this is the same where it was still a type parameter.
-@(private = "file")
 widen_handed :: proc(to: []^Type, asks: u64) {
 	if asks == 0 do return
 	for t, i in to {
@@ -8079,6 +8122,7 @@ emit_instance :: proc(inst: ^Instance, scratch: ^Fn_Ctx) {
 	saved := g.fc
 	g.fc = &ctx
 	defer g.fc = saved
+	check_instance(inst)
 	lab_fast := lab_enabled && lab_early && !g.no_text && !g.testing && !g.asked_in_a_build && !debug_lines
 	if lab_fast && len(inst.passed) == 0 {
 		if wrapper, ok := lab_try_direct(inst, ret_ct.name); ok {
@@ -10696,49 +10740,6 @@ gen_expected :: proc(res: Res_Call) -> (string, bool) {
 	return value, true
 }
 
-// The checker looks at this too, but only here is it known what a generic function's `T` turned out to be.
-@(private = "file")
-check_crossing :: proc(e: ^Expr, to: []^Type, name: string) {
-	for problem in crossing_problems(e, to, name, proc(b: ^Binding) -> ^Type {return mono(b.type)}) do report_crossing_here(problem)
-}
-
-// What's found only once a generic function is made for a type is said with the call that made it, as that call is what chose the type,
-// and what the program can change. Inside the prelude or a library, it's said at that call instead, as their code isn't the program's.
-@(private = "file")
-report_crossing_here :: proc(problem: Crossing_Problem) {
-	problem := problem
-	file := g.file
-	if !is_users(file) {
-		file, problem.pos, problem.end = nearest_users_place()
-		// The prelude's own closures that capture a `T` are how `Atom.new` and the like look at what they're given, which has been said in
-		// the program's words when anything has.
-		if problem.closure != nil && program_has_errors(file) do return
-		problem.closure = nil
-		if problem.help == "" do problem.help = "The call that made this instance chose that type. Pass something there that can't change."
-	}
-	if problem.help == "" && g.emitting != nil do problem.help = "The call that made this instance chose that type. Pass something there that can't change, or have this function take or give a `mutable fn`."
-	// One capture is one mistake, whichever check came to it first, and both wordings name the type.
-	CAPTURES :: "this closure captures "
-	for d in file.diagnostics {
-		if d.pos.offset != problem.pos.offset || d.end != problem.end do continue
-		if d.message == problem.text do return
-		// `this closure captures `v`, which is `T`...`: the name and the type are the second and fourth pieces between backquotes.
-		said, saying := strings.split(d.message, "`", context.temp_allocator), strings.split(problem.text, "`", context.temp_allocator)
-		if strings.has_prefix(d.message, CAPTURES) && strings.has_prefix(problem.text, CAPTURES) && len(said) > 3 && len(saying) > 3 && said[1] == saying[1] && said[3] == saying[3] do return
-	}
-	before := len(file.diagnostics)
-	report_crossing(file, problem)
-	if len(file.diagnostics) == before || g.emitting == nil do return
-	d := &file.diagnostics[len(file.diagnostics) - 1]
-	for by := g.emitting; by != nil; by = by.asked_by {
-		if !is_users(by.asked_in) || by.asked_end <= 0 do continue
-		if by.asked_in != file || by.asked_at.offset != problem.pos.offset {
-			relate(d, by.asked_at, by.asked_end, tprintf("`%s` is made for this call", instance_label(by.f, by.to)), by.asked_in)
-		}
-		break
-	}
-}
-
 // The place `panic(why, at:)` names: C text, which `at`'s bytes are copied into, up to a length a place has, or where the panic is written
 // when `at` is `None`.
 @(private = "file")
@@ -10842,36 +10843,7 @@ gen_fn_call :: proc(e: ^Expr, v: Call, res: Res_Call) -> string {
 		res_call_generics(res, made_from(f), res.to)
 	}
 	callee, _ := v.callee.v.(Field_Expr)
-	if goes_to_another_core(f, res.slots) do check_crossing(e, to, f.name)
-	// As in gen_lambda: a `Channel<T>` looks fine to the checker until it's known what `T` is.
-	if f.owner != nil && f.owner.is_prelude && (f.owner.name == "Channel" && f.name == "bounded" || f.owner.name == "SharedMap" && f.name == "empty" || f.owner.name == "Atom" && (f.name == "new" || f.name == "leaf")) {
-		for t in to {
-			if !holds_connection(t) do continue
-			text, help := connection_problem(f.owner.name, t)
-			report(g.file, e.pos, e.end, text, help)
-			break
-		}
-	}
-	if f.owner != nil && f.owner.is_prelude && f.owner.name == "Channel" && f.name == "bounded" {
-		for t in to {
-			if !is_shareable(t) do report_crossing_here({e.pos, e.end, tprintf("a `Channel` can't carry `%s`, because it can change", type_name(t)), "Send a copy that can't change, such as `.freeze()` of a mutable collection. Messages cross between tasks.", nil})
-		}
-	}
-	if f.owner != nil && f.owner.is_prelude && f.owner.name == "SharedMap" && f.name == "empty" {
-		for t in to {
-			if !is_shareable(t) do report_crossing_here({e.pos, e.end, tprintf("a `SharedMap` can't hold `%s`, because it can change", type_name(t)), "Hold the immutable kind, as `Map` for `MutMap`, or `.freeze()` it. Its keys and values are shared, so they can't change.", nil})
-		}
-	}
-	if f.owner != nil && f.owner.is_prelude && f.owner.name == "Atom" && (f.name == "new" || f.name == "leaf") {
-		for t in to {
-			if !is_shareable(t) do report_crossing_here({e.pos, e.end, tprintf("an `Atom` can't hold `%s`, because it can change", type_name(t)), "Hold the immutable kind, as `Map` for `MutMap`, or `.freeze()` it. What it holds is shared and replaced whole, so it can't change.", nil})
-		}
-	}
-	// And a `TaskLocal` is inherited by every task spawned inside it.
-	if f.owner != nil && f.owner.is_prelude && f.owner.name == "TaskLocal" && (f.name == "holding" || f.name == "enter") && !is_shareable(to[0]) {
-		report_crossing_here({e.pos, e.end, tprintf("a `TaskLocal` can't hold `%s`, because it can change, and the tasks spawned inside would share it", type_name(to[0])), "Hold something immutable.", nil})
-	}
-
+	// What it's given that can't be what it is here was said when this instance was come to: see `check_instance`.
 	// `a?.method()`: the call only happens if there's a value.
 	if res.receiver != nil {
 		base_type := canon(mono(res.receiver.type))
@@ -13237,16 +13209,6 @@ lambda_environment :: proc(e: ^Expr, id: string, res: Res_Lambda, capture_cts: [
 gen_lambda :: proc(e: ^Expr, v: Lambda) -> string {
 	res := e.res.(Res_Lambda)
 	t := canon(mono(e.type))
-	// A `T` looks shareable to the checker, which doesn't know what it will be. Here it's known, however many generic calls it came through.
-	if prune(e.type).went_plain {
-		for b in res.captures {
-			if captured := mono(b.type); !is_shareable(captured) {
-				at, ok := captured_place(e, b.name)
-				if !ok do at = {e.pos, e.end}
-				report_crossing_here({at.pos, at.end, tprintf("this closure captures `%s`, which here is `%s` and can change, so it can't be used where a plain `fn` is expected", b.name, type_name(captured)), "", ok ? e : nil})
-			}
-		}
-	}
 	reached_from := max(g.reached_from, len(g.reached) - 1) // `reach` leaves out one that's the same as the last
 	at := next_id()
 	id := aprintf("%s_%d", g.fc.name, at) // named after the function it's in, and its place there
@@ -15743,15 +15705,6 @@ builtin_body :: proc(inst: ^Instance, choice: ^Builtin_Choice) -> (string, bool)
 
 	switch key {
 	case ".$as":
-		// What a pool holds is one engine's `Db` or the other's, as only those start with what `sloppy_db.h` asks of a connection.
-		named :: proc(t: ^Type) -> ^Named_Info {
-			t := canon(t)
-			return t.kind == .Named ? t.info : nil
-		}
-		if to := named(inst.to[1]); to != nil && to.name == "$DbAny" && is_sql_pkg(to.pkg) {
-			from := named(inst.to[0])
-			if from == nil || !(from.name == "$DbAny" || from.name == "Db" && is_sql_pkg(from.pkg)) do gen_error(aprintf("a `Pool` is for a database's connections, and its `open` makes a `%s`", type_name(inst.to[0])))
-		}
 		// Only a `TaskLocal`'s frames hold one type as another, and then it takes a cast.
 		if ctype(inst.to[0]) != ret_ct do return aprintf("  return (%s)sl_a0;\n", r), true
 		return "  return sl_a0;\n", true
@@ -16303,7 +16256,6 @@ builtin_body :: proc(inst: ^Instance, choice: ^Builtin_Choice) -> (string, bool)
 	case "Channel.close":
 		return "  sl_chan_close(sl_a0);\n  sl_release(sl_a0);\n  return 0;\n", true
 	case "Weak.new":
-		if !ctype(inst.to[0]).heap do gen_error(tprintf("a `Weak` can only refer to an object, and `%s` isn't one", type_name(inst.to[0])))
 		return aprintf("  return (%s)sl_weak_new((SlObj *)sl_a0);\n", r), true
 	case "Weak.get":
 		return aprintf("  %s r = {{.tag = 1}};\n  void *o = sl_weak_get(sl_a0);\n  if (o) {{\n    r.tag = 0;\n    r.as.v_f_Some.sl_p0 = o;\n  }}\n  return r;\n", r), true
@@ -16901,29 +16853,102 @@ lab_ir_mark :: proc(res: Res_Call) {
 	g.marks[strings.clone(marked_key(res.to))] = true
 }
 
+// `--time` on a strict build: wall time of each stage since the previous one.
+lab_stage_on: bool
+lab_stage_at: time.Tick
+
+lab_stage :: proc(name: string, detail := "") {
+	if !lab_stage_on do return
+	now := time.tick_now()
+	fmt.eprintfln("strict: %-10s %6.1f ms%s%s", name, time.duration_milliseconds(time.tick_diff(lab_stage_at, now)), detail == "" ? "" : "  ", detail)
+	lab_stage_at = now
+}
+
+// Where a strict build remembers the state its last pass started from: see `lab_ir_build`.
+lab_ir_passes_path: string
+
+// Where discovery starts and how far it goes. With `once`, a single pass from `tasks` and
+// `marks`, and `stable` says whether it was the last one. With `until`, the passes in turn,
+// stopping before the pass that would start from exactly that state, and `reached` says so.
+// `state` is what the last pass started from.
+Lab_IR_Start :: struct {
+	tasks:   bool,
+	marks:   []string,
+	once:    bool,
+	until:   string,
+	stable:  bool,
+	reached: bool,
+	state:   string,
+}
+
+// What a pass starts from, the same however it got there.
+lab_ir_state :: proc(tasks: bool) -> string {
+	lines := make([dynamic]string, context.temp_allocator)
+	for mark in marks_known do append(&lines, aprintf("mark %s\n", mark))
+	slice.sort(lines[:])
+	return strings.concatenate({tasks ? "tasks true\n" : "tasks false\n", strings.concatenate(lines[:], context.temp_allocator)})
+}
+
 // The checked tree is the input. Discover callees as their calls are
 // lowered, without asking for prototypes, C layouts or wrapper bodies.
-lab_ir_program :: proc(file: ^Source_File, program: ^Lab_IR_Program, roots: []Rule_Root = nil) -> string {
+lab_ir_program :: proc(file: ^Source_File, program: ^Lab_IR_Program, roots: []Rule_Root = nil, start: ^Lab_IR_Start = nil) -> string {
 	kept := marks_known
 	marks_known = make(map[string]bool)
 	defer marks_known = kept
 	tasks := false
+	if start != nil {
+		tasks = start.tasks
+		for key in start.marks do marks_known[key] = true
+	}
 	for {
+		if start != nil && start.until != "" && lab_ir_state(tasks) == start.until {
+			start.reached = true
+			return ""
+		}
+		state := start != nil ? lab_ir_state(tasks) : ""
 		problem := lab_ir_pass(file, program, tasks, roots)
 		if len(roots) > 0 && g.needs_tasks do return "build-time evaluator needs tasks"
 		retry := !tasks && g.needs_tasks
+		why := retry ? "tasks" : ""
 		tasks ||= g.needs_tasks
 		// A newly reachable $mark selects another branch, which may
 		// introduce marks of its own. Keep only a stable walk.
 		for key in g.marks {
 			if key in marks_known do continue
 			marks_known[key] = true
+			if !retry do why = aprintf("mark %s", key)
 			retry = true
+		}
+		if lab_stage_on do lab_stage("pass", aprintf("%d bodies%s%s", len(g.lab), why == "" ? "" : ", again for ", why))
+		if start != nil {
+			start.state, start.stable = state, !retry
+			if start.once do return problem
+			// Only a walk that gets there without a question or a diagnostic counts.
+			if start.until != "" && (len(pending_rules) != 0 || len(comptime_uses) != 0 || program_has_errors(file)) do return problem
 		}
 		if !retry do return problem
 		program^ = {imports = program.imports}
 	}
 }
+
+// For `check` without the C generator: what `main` reaches, lowered as a build lowers it and thrown away, for what's only said then. False
+// with no `main` to start from. A body that can't be lowered is passed over, so what comes after it is still come to.
+lower_to_check :: proc(file: ^Source_File) -> bool {
+	f, ok := c.root.fns["main"]
+	if !ok || f.decl.body == nil || f.owner != nil do return false
+	lowering_to_check = true
+	defer lowering_to_check = false
+	p: Lab_IR_Program
+	_ = lab_ir_program(file, &p)
+	// What the last pass kept to say, as a build's last pass says it. Nothing's being made after, which a report would point at.
+	say_gen_errors()
+	g.emitting, g.fc, g.at = nil, nil, nil
+	return true
+}
+
+// Set while `lower_to_check` walks, which goes on past what it can't lower.
+@(private = "file")
+lowering_to_check: bool
 
 @(private = "file")
 lab_ir_pass :: proc(file: ^Source_File, program: ^Lab_IR_Program, tasks: bool, roots: []Rule_Root) -> string {
@@ -16973,6 +16998,7 @@ lab_ir_pass :: proc(file: ^Source_File, program: ^Lab_IR_Program, tasks: bool, r
 		   f.taken != nil || f.default_of != nil && (len(inst.from) == 0 || inst.from[0] != f.default_self) ||
 		   f.decl.reads_types && f.specialization == nil ||
 		   f.decl.is_fixture || f.decl.fixture_host {
+			if lowering_to_check do continue
 			return aprintf("unsupported function `%s`", f.name)
 		}
 		analyze_fn(f)
@@ -16983,6 +17009,7 @@ lab_ir_pass :: proc(file: ^Source_File, program: ^Lab_IR_Program, tasks: bool, r
 		g.in_decoder = f.decl.is_generated && asks_rules_itself(f.name)
 		ctx := Fn_Ctx{from = inst.from, to = inst.to, ret = inst.ret, name = inst.name, fn_info = f, callers_place = about_caller(f)}
 		g.fc = &ctx
+		check_instance(inst)
 		gap := Lab_Gap{pos = f.decl.pos}
 		_, lowered := lab_lower(&g, inst, "", gap = &gap)
 		if !tasks && g.needs_tasks {
@@ -16990,11 +17017,12 @@ lab_ir_pass :: proc(file: ^Source_File, program: ^Lab_IR_Program, tasks: bool, r
 			// cleanup edges, including bodies already verified.
 			return ""
 		}
+		if !lowered && lowering_to_check do continue
 		if !lowered {
 			row := lab_fallback(g.file, inst, 0, gap)
 			return aprintf("%s:%d: can't lower `%s`: %s %s", row.file, row.line, f.name, row.reason, row.detail)
 		}
-		if len(pending_rules) != 0 || len(comptime_uses) != 0 {
+		if (len(pending_rules) != 0 || len(comptime_uses) != 0) && !lowering_to_check {
 			return "compile-time evaluations need IR"
 		}
 	}
@@ -17183,11 +17211,7 @@ generate_pass :: proc(file: ^Source_File, mode: Generate_Mode, tasks: bool) -> s
 		}
 		write_dispatches()
 		g.file = file
-		for e in g.errors {
-			d := report(e.file, e.pos, e.end, e.message)
-			if e.taker.label != "" do relate_taker(d, e.file, e.taker)
-		}
-		clear(&g.errors)
+		say_gen_errors()
 	}
 	switch mode {
 	case .Program:

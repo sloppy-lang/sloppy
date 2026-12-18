@@ -1,0 +1,29 @@
+// PostgreSQL alone, in a program with tasks: each task tries its own connection, which can't be made as there's no server in the directory
+// it's told to use, and says why. Nothing here needs a server.
+import std/sql { Db, DbError }
+
+schema {
+  create table item (id bigint primary key, name text not null);
+}
+
+fn count(url: string): Result<int, DbError> {
+  let db = try Db.connect(url)
+  let n: int = try db.sql { select count(*) from item }
+  db.close()
+  return Ok(n)
+}
+
+fn main() {
+  let urls = ["postgresql://u@/d?host=/nonexistent-sloppy-a&connect_timeout=2", "postgresql://u@/e?host=/nonexistent-sloppy-b&connect_timeout=2"]
+  scope s {
+    let tries = urls.map(url => s.parallel(() => count(url)))
+    var said: List<string> = []
+    for t in tries {
+      match t.wait() {
+        Ok(n) => { said = said.add("connected: ${n}") }
+        Err(e) => { said = said.add("${e.state} ${e.message.contains("/nonexistent-sloppy-")}") }
+      }
+    }
+    print(said.join(", ")) // expect: 08000 true, 08000 true
+  }
+}

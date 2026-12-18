@@ -366,7 +366,9 @@ lab_field_bind :: proc(l: ^Lab_Lowering, e: ^Expr, b: ^Binding, otherwise: ^Bloc
 		if b == nil || b.boxed || b.is_var || !types_equal(lab_binding_type(l, b), t) {
 			return false
 		}
-		if otherwise == nil && lab_nominal_int(t) {
+		// A scalar wrapper is copied out of the box, whether a miss jumps
+		// to the if's else or runs a let's else block, which exits.
+		if lab_nominal_int(t) && (otherwise == nil || !lab_json_decoder(l.gen.emitting)) {
 			l.numbers[b] = lab_result_part(l, e, .Value, box)
 		} else {
 			if otherwise == nil && !lab_json_decoder(l.gen.emitting) do return false

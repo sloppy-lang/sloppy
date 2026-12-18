@@ -164,6 +164,9 @@ lab_con_little :: proc(g: ^Gen, call: ^Lab_Call, fn: Lab_Function, site: int, pl
 	switch name {
 	case "fn_bytes_raw", "fn_bytes_wrap", "fn_option_recast": return give(&c, 0)
 	case "fn_bytes_length": return give(&c, lab_mem_op(&c.b, "read", "i64", 0, value = 16, width = 8))
+	case "fn_bytes_byte":
+		bytes := lab_mem_op(&c.b, "read", "obj", 0, value = 24, width = 8)
+		return give(&c, lab_mem_op(&c.b, "read", "i64", lab_mem_op(&c.b, "offset", "obj", bytes, 1, 1), width = 1))
 	case "fn_str_none": return give(&c, num(&c, 0))
 	case "fn_bool_equal":
 		lab_con_yes(&c, lab_mem_op(&c.b, "eq", "bool", low(&c, 0), low(&c, 1)))

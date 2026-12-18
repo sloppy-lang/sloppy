@@ -1,0 +1,29 @@
+// One program with a SQLite package and a PostgreSQL schema of its own, so both engines' drivers are in it, and each connection is
+// asked which engine it's for. The PostgreSQL connection can't be made, as there's no server in the directory it's told to use.
+import side
+import std/sql { Db, DbError }
+
+schema {
+  create table item (id bigint primary key, name text not null);
+}
+
+fn remote(url: string): Result<int, DbError> {
+  let db = try Db.connect(url)
+  let n: int = try db.sql { select count(*) from item }
+  db.close()
+  return Ok(n)
+}
+
+fn main() {
+  let s = side.open() else e {
+    print("no sidecar: ${e}")
+    return
+  }
+  print("${s.add("first") ?? -1} ${s.add("second") ?? -1}") // expect: 1 2
+  match remote("postgresql://u@/d?host=/nonexistent-sloppy-socket-dir&connect_timeout=2") {
+    Ok(n) => print("connected: ${n}")
+    Err(e) => print("${e.state} ${e.message.contains("/nonexistent-sloppy-socket-dir")}") // expect: 08000 true
+  }
+  print((s.bodies() ?? []).join(",")) // expect: first,second
+  s.close()
+}

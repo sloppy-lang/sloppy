@@ -1,5 +1,7 @@
 package sloppy
 
+import "core:hash/xxhash"
+import "core:os"
 import "core:slice"
 import "core:strings"
 
@@ -58,6 +60,28 @@ lab_bytes_cast :: proc(l: ^Lab_Lowering, e, arg: ^Expr) -> (result: int, success
 	return lab_text_call(l, e, call), true
 }
 
+// A file `build.files` took in, written by the compiler as `$embed(path, hash)`:
+// its bytes as immortal data, read now and checked against the hash the
+// checker took, so the program holds what was checked. See embedded.odin.
+lab_embed :: proc(l: ^Lab_Lowering, e: ^Expr, v: Call) -> (result: int, success: bool) {
+	if l.early || l.gen.ir_only == nil || len(v.args) != 2 do return 0, false
+	path, path_ok := v.args[0].value.v.(String_Lit)
+	want, hash_ok := v.args[1].value.v.(String_Lit)
+	if !path_ok || !hash_ok || len(path.segments) != 1 || len(want.segments) != 1 || len(path.parts) != 0 || len(want.parts) != 0 do return 0, false
+	to := lab_body_type(l, e)
+	if !lab_bytes(to) do return 0, false
+	text := ""
+	if want.segments[0] != EMPTY_FILE_HASH {
+		data, err := os.read_entire_file(path.segments[0], context.allocator)
+		if err != nil || len(data) == 0 || tprintf("%016x", xxhash.XXH3_64(data)) != want.segments[0] do return 0, false
+		text = string(data)
+	}
+	append(&l.literals, text)
+	append(&l.literal_ops, len(l.fn.code))
+	append(&l.literal_records, lab_record_key(to))
+	return lab_add(l, {op = "literal", kind = "obj", a = len(l.literals) - 1}), true
+}
+
 // These checked externs borrow their inputs. A failed decode returns
 // NULL; a successful empty decode returns an owned, non-null SlString.
 lab_bytes_codec :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result: int, success: bool) {
@@ -104,6 +128,14 @@ lab_bytes_read :: proc(l: ^Lab_Lowering, e, base, index: ^Expr) -> (result: int,
 		return lab_bytes_load(l, e, key, a), true
 	}
 	if l.early do append(&l.discovery, Lab_Discovery{e, -1})
+	unchecked := false
+	if !l.early && l.byte_run[0] != nil {
+		data, data_ok := base.res.(Res_Local)
+		at, at_ok := index.res.(Res_Local)
+		_, data_name := base.v.(Ident)
+		_, at_name := index.v.(Ident)
+		unchecked = data_ok && at_ok && data_name && at_name && data.binding == l.byte_run[0] && at.binding == l.byte_run[1]
+	}
 	a, b: int
 	if !l.early && base in l.gen.fc.lab_lent {
 		b = lab_expr(l, index) or_return
@@ -112,17 +144,17 @@ lab_bytes_read :: proc(l: ^Lab_Lowering, e, base, index: ^Expr) -> (result: int,
 		a = lab_expr(l, base) or_return
 		b = lab_expr(l, index) or_return
 	}
-	return lab_bytes_load(l, e, key, a, b), true
+	return lab_bytes_load(l, e, key, a, b, unchecked), true
 }
 
-lab_bytes_load :: proc(l: ^Lab_Lowering, e: ^Expr, key: string, a: int, index := -1) -> int {
+lab_bytes_load :: proc(l: ^Lab_Lowering, e: ^Expr, key: string, a: int, index := -1, unchecked := false) -> int {
 	n := index < 0 ? 1 : 2
 	call := Lab_Call{instance = "fn_bytes_length", result = "i64", params = make([]string, n),
 	                 takes = make([]bool, n), records = make([]string, n + 1), args = make([]int, n)}
 	call.params[0], call.records[1], call.args[0] = "obj", key, a
 	if index >= 0 {
 		call.params[1], call.args[1] = "i64", index
-		call.instance = aprintf("fn_bytes_at_%s_%d", l.gen.fc.name, len(l.fn.calls))
+		call.instance = unchecked ? "fn_bytes_byte" : aprintf("fn_bytes_at_%s_%d", l.gen.fc.name, len(l.fn.calls))
 	} else if l.gen.ir_only != nil {
 		// Bytes and MutBytes have different checked argument layouts.
 		call.instance = aprintf("fn_bytes_length_%s", key)
@@ -153,7 +185,9 @@ lab_bytes_set :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result: int
 	return lab_text_call(l, e, call), true
 }
 
-lab_bytes_bridge :: proc(out: ^strings.Builder, fn: Lab_Function, site: int) -> bool {
+lab_bytes_bridge :: proc(out: ^strings.Builder, fn: Lab_Function, site: int, tasks: bool) -> bool {
+	// As the ordinary C has it: without tasks a failed check never returns, so a loop of reads keeps no call that goes round again.
+	never_back := tasks ? "" : " __builtin_unreachable();"
 	name := fn.calls[site].instance
 	if name == "fn_bytes_equal" {
 		strings.write_string(out, "return sl_string_eq(sl_a0, sl_a1); }\n")
@@ -169,6 +203,10 @@ lab_bytes_bridge :: proc(out: ^strings.Builder, fn: Lab_Function, site: int) -> 
 		strings.write_string(out, "); }\n")
 		return true
 	}
+	if name == "fn_bytes_byte" {
+		strings.write_string(out, "return (unsigned char)((SlString *)sl_a0)->bytes[sl_a1]; }\n")
+		return true
+	}
 	if name == "fn_bytes_length" {
 		strings.write_string(out, "return ((SlString *)sl_a0)->len; }\n")
 		return true
@@ -177,9 +215,9 @@ lab_bytes_bridge :: proc(out: ^strings.Builder, fn: Lab_Function, site: int) -> 
 		for op in fn.code {
 			if op.op != "call" || op.a != site do continue
 			strings.write_string(out, "SlString *s = sl_a0; if ((uint64_t)sl_a1 >= (uint64_t)s->len) { ")
-			sbprintf(out, "sl_bytes_index_unfit(%s, sl_a1, s->len); return 0; } ", lab_location(fn.file, op.line))
+			sbprintf(out, "sl_bytes_index_unfit(%s, sl_a1, s->len);%s return 0; } ", lab_location(fn.file, op.line), never_back)
 			strings.write_string(out, "if ((uint64_t)sl_a2 > 255) { ")
-			sbprintf(out, "sl_byte_unfit(%s, sl_a2); return 0; } ", lab_location(fn.file, op.line))
+			sbprintf(out, "sl_byte_unfit(%s, sl_a2);%s return 0; } ", lab_location(fn.file, op.line), never_back)
 			strings.write_string(out, "((char *)s->bytes)[sl_a1] = (char)sl_a2; return 0; }\n")
 			return true
 		}
@@ -191,7 +229,7 @@ lab_bytes_bridge :: proc(out: ^strings.Builder, fn: Lab_Function, site: int) -> 
 	for op in fn.code {
 		if op.op != "call" || op.a != site do continue
 		strings.write_string(out, "SlString *s = sl_a0; if ((uint64_t)sl_a1 < (uint64_t)s->len) return (unsigned char)s->bytes[sl_a1]; ")
-		sbprintf(out, "sl_bytes_index_unfit(%s, sl_a1, s->len); return 0; }}\n", lab_location(fn.file, op.line))
+		sbprintf(out, "sl_bytes_index_unfit(%s, sl_a1, s->len);%s return 0; }}\n", lab_location(fn.file, op.line), never_back)
 		return true
 	}
 	panic("missing Bytes.at call site")

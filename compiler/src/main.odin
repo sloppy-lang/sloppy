@@ -394,7 +394,9 @@ main :: proc() {
 	features_bound = command == "check" || command == "test" || emit_tests
 	features_required = command == "test"
 
+	lab_stage_on, lab_stage_at = ir_runtime != "" && options.show_time, time.tick_now()
 	file := load_file(path)
+	lab_stage("load")
 	started := time.tick_now()
 	switch command {
 	case "parse":
@@ -407,7 +409,12 @@ main :: proc() {
 		check_program(file)
 		if lab_supported && options.lab_emitter == "" do rule_plugin = options.lab_plugin
 		if ir_runtime != "" {
+			lab_stage("check")
 			lab_ir_rules(file)
+			lab_stage("rules")
+			if remembered := passes_path_of(path); remembered != "" && os.get_env("SLOPPY_LAB_IN_TURN", context.temp_allocator) != "1" {
+				lab_ir_passes_path = fmt.aprintf("%s-strict", remembered)
+			}
 			write_watch_inputs(path)
 			stop_on_errors(file)
 			output := options.output

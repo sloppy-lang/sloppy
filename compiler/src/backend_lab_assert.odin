@@ -149,7 +149,7 @@ lab_assert_live :: proc(l: ^Lab_Lowering, id: int) -> bool {
 	if op.op == "field" && l.fn.fields[op.b].mutable do return false
 	if slice.contains(l.temps[:], id) || slice.contains(l.owned[:], id) do return true
 	if op.op == "field" do return lab_assert_live(l, op.a)
-	return op.op == "literal" || op.op == "arg" && !l.fn.takes[op.a]
+	return op.op == "literal" || op.op == "arg" && !l.fn.takes[op.a] || lab_immortal(l, id)
 }
 
 lab_assert_show :: proc(l: ^Lab_Lowering, builder: int, line: Lab_Assert_Line) -> bool {

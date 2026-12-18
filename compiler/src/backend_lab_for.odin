@@ -46,6 +46,8 @@ lab_for :: proc(l: ^Lab_Lowering, s: ^Stmt, v: For_Stmt) -> bool {
 	set := lab_table(iterable) && len(iterable.args) == 1
 	mutable_set := set && iterable.info.name == "MutSet"
 	changes, ordinal: int
+	run_data: ^Binding
+	run_read: ^Expr
 	if r, ok := v.iterable.v.(Range_Expr); ok {
 		if for_index_name(v) != "" do return false
 		inclusive = r.inclusive
@@ -53,6 +55,7 @@ lab_for :: proc(l: ^Lab_Lowering, s: ^Stmt, v: For_Stmt) -> bool {
 		if !ok do return false
 		limit, ok = lab_value_operand(l, r.to, "i64")
 		if !ok do return false
+		if !inclusive do run_data, run_read = lab_byte_run(l, v.body, binding)
 	} else if iterable.kind == .Named && iterable.info == range_info {
 		if for_index_name(v) != "" do return false
 		holder, ok = lab_expr(l, v.iterable)
@@ -105,6 +108,25 @@ lab_for :: proc(l: ^Lab_Lowering, s: ^Stmt, v: For_Stmt) -> bool {
 
 	one := lab_add(l, {op = "const", kind = "i64", value = 1})
 	slot := lab_add(l, {op = "slot", kind = "slot", a = first})
+	// Run only the valid prefix, as the ordinary C does: stop where the first read would fail, and fail there after the loop.
+	stop, run_bytes := -1, -1
+	if run_data != nil {
+		receiver := run_read.res.(Res_Call).receiver
+		run_bytes = l.locals[run_data]
+		run_key := lab_record_key(lab_body_type(l, receiver))
+		length := lab_bytes_load(l, receiver, run_key, run_bytes)
+		zero := lab_add(l, {op = "const", kind = "i64"})
+		cut := lab_add(l, {op = "slot", kind = "slot", a = limit})
+		before := lab_add(l, {op = "when", a = lab_add(l, {op = "lt", kind = "bool", a = first, b = zero})})
+		short := lab_add(l, {op = "unless", a = lab_add(l, {op = "lt", kind = "bool", a = length, b = limit})})
+		lab_add(l, {op = "store", a = cut, b = length})
+		done := lab_add(l, {op = "jump"})
+		l.fn.code[before].target = len(l.fn.code)
+		lab_add(l, {op = "store", a = cut, b = first})
+		l.fn.code[short].target = len(l.fn.code)
+		l.fn.code[done].target = len(l.fn.code)
+		stop = lab_add(l, {op = "load", kind = "i64", a = cut})
+	}
 	finished := -1
 	if inclusive || dynamic_inclusive >= 0 do finished = lab_join_slot(l, "bool")
 	loop := Lab_Loop{head = lab_add(l, {op = "loop"}), owned = len(l.owned), pending = len(l.defers)}
@@ -133,8 +155,17 @@ lab_for :: proc(l: ^Lab_Lowering, s: ^Stmt, v: For_Stmt) -> bool {
 		lab_join_store(l, cond, lt, "bool")
 		l.fn.code[done].target = len(l.fn.code)
 		more = lab_join_value(l, cond, "bool")
-	} else do more = lab_add(l, {op = inclusive ? "le" : "lt", kind = "bool", a = i, b = limit})
-	lab_add(l, {op = "unless", a = more, target = -1})
+	} else do more = lab_add(l, {op = inclusive ? "le" : "lt", kind = "bool", a = i, b = run_data != nil ? stop : limit})
+	if run_data != nil {
+		// Out of the valid prefix but not the range: the read the body starts with fails here, with its own place.
+		go := lab_add(l, {op = "when", a = more})
+		lab_add(l, {op = "unless", a = lab_add(l, {op = "lt", kind = "bool", a = i, b = limit}), target = -1})
+		receiver := run_read.res.(Res_Call).receiver
+		lab_bytes_load(l, run_read, lab_record_key(lab_body_type(l, receiver)), run_bytes, i)
+		lab_end_expr(l)
+		lab_add(l, {op = "jump", target = -1})
+		l.fn.code[go].target = len(l.fn.code)
+	} else do lab_add(l, {op = "unless", a = more, target = -1})
 	// Advance before the body so continue can jump directly to the head.
 	// Mark an inclusive endpoint spent without incrementing max(int).
 	endpoint := -1
@@ -189,8 +220,33 @@ lab_for :: proc(l: ^Lab_Lowering, s: ^Stmt, v: For_Stmt) -> bool {
 		} else do value = lab_list_index(l, key, item, element, holder, i, pos)
 	}
 	if !by_slot do lab_bind_item(l, binding, element, item, value)
+	saved_run := l.byte_run
+	if run_data != nil do l.byte_run = {run_data, binding}
+	defer l.byte_run = saved_run
 	if !lab_loop_body(l, &loop, v.body) do return false
 	// The ordinary generator keeps the loop's holder as a local of the
 	// enclosing frame, released when that block leaves, not at the loop end.
 	return true
+}
+
+// `for i in a..b` whose body starts `let x = bytes.at(i)`, of a `Bytes` that's a `let` and is a value here: the bytes and the read. The
+// loop then runs only where the read can't fail, and every `bytes.at(i)` in it needs no check (see lab_bytes_read).
+lab_byte_run :: proc(l: ^Lab_Lowering, body: ^Block, index: ^Binding) -> (^Binding, ^Expr) {
+	if l.early || index == nil || index.is_var || index.boxed || body == nil || len(body.stmts) == 0 do return nil, nil
+	let, bound := body.stmts[0].v.(Let_Stmt)
+	if !bound || let.value == nil || let.otherwise != nil || let_pattern(let) != nil do return nil, nil
+	if _, call := let.value.v.(Call); !call do return nil, nil
+	res, ok := let.value.res.(Res_Call)
+	if !ok || res.f == nil || res.f.library != "prelude" || res.f.owner != bytes_info || res.f.name != "at" || res.f.decl.body != nil do return nil, nil
+	if res.receiver == nil || len(res.slots) != 1 || res.slots[0] == nil || len(res.from) != 0 || len(res.to) != 0 do return nil, nil
+	at, at_local := res.slots[0].res.(Res_Local)
+	_, at_name := res.slots[0].v.(Ident)
+	data, data_local := res.receiver.res.(Res_Local)
+	_, data_name := res.receiver.v.(Ident)
+	if !at_local || !at_name || at.binding != index || !data_local || !data_name do return nil, nil
+	b := data.binding
+	if b == nil || b.is_var || b.boxed || !lab_bytes(lab_binding_type(l, b)) || lab_kind(let.value.type) != "i64" do return nil, nil
+	id, found := l.locals[b]
+	if !found || l.fn.code[id].kind != "obj" || l.fn.code[id].op == "slot" do return nil, nil
+	return b, let.value
 }

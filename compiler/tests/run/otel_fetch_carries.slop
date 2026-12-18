@@ -1,0 +1,23 @@
+// `import std/otel` replaces what `fetch` calls to send, and the replacement calls the extern it replaced, as tests/sql/otel_queries.slop's export
+// does: a request inside a span carries its `traceparent`, one outside carries none, and a request that can't connect fails the same either way.
+import std/fetch
+import std/http
+import std/otel
+
+fn main() {
+  let server = http.bind("127.0.0.1", 0).expect("it binds")
+  let sink = http.bind("127.0.0.1", 0).expect("it binds")
+  let telemetry = otel.exporter("carrying", endpoint: "http://127.0.0.1:${sink.port}")
+  let client = fetch.client()
+  let at = "http://127.0.0.1:${server.port}/"
+  scope s {
+    s.spawn(() => http.app().get("/", req => "${req.header("traceparent") != None}").serve(server))
+    s.spawn(() => http.app().post("/v1/traces", _ => http.rawJson("{}")).post("/v1/metrics", _ => http.rawJson("{}")).serve(sink))
+    let outside = client.get(at).map(r => r.text()) ?? "failed"
+    let inside = telemetry.run(() => otel.span(name: "asking") { client.get(at).map(r => r.text()) ?? "failed" })
+    let nowhere = telemetry.run(() => otel.span(name: "nowhere") { client.get("http://127.0.0.1:1/").isErr() })
+    print("${outside} ${inside} ${nowhere}") // expect: false true true
+    server.stop()
+    sink.stop()
+  }
+}

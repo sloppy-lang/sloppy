@@ -315,7 +315,7 @@ lab_shape_call :: proc(l: ^Lab_Lowering, shape: Lab_Shape, call: Lab_Call, line:
 
 lab_unit_type :: proc(l: ^Lab_Lowering, e: ^Expr, t: ^Type, unit: Res_Unit) -> int {
 	key := lab_record_key(t)
-	call := Lab_Call{instance = aprintf("fn_unit_%s_%d", key, unit.index), result = "obj", records = slice.clone([]string{key})}
+	call := Lab_Call{instance = aprintf("fn_unit_%s_%d", key, unit.index), result = "obj", records = slice.clone([]string{key}), immortal = true}
 	return lab_shape_call(l, {.Unit, t, unit.index, 0, "", nil}, call, int(e.pos.line))
 }
 
@@ -860,7 +860,7 @@ lab_make_record :: proc(l: ^Lab_Lowering, e: ^Expr, t: ^Type, fields: []Record_F
 			if unit, ok := field.value.res.(Res_Unit); ok && (lab_union(ft) || lab_enum(ft)) && unit.info == ft.info {
 				key := lab_record_key(ft)
 				unit_call := Lab_Call{instance = aprintf("fn_unit_%s_%d", key, unit.index), result = "obj",
-				                     records = slice.clone([]string{key})}
+				                     records = slice.clone([]string{key}), immortal = true}
 				id := lab_shape_call(l, {.Unit, ft, unit.index, 0, "", nil}, unit_call, int(field.value.pos.line))
 				call.params[index], call.args[index], call.takes[index] = "obj", id, true
 				call.records[index + 1] = key
@@ -1201,6 +1201,16 @@ lab_option_field :: proc(l: ^Lab_Lowering, e: ^Expr, field: Field_Expr, tag_only
 				                 result = "optional", params = slice.clone([]string{"obj"}), takes = make([]bool, 1),
 				                 args = slice.clone([]int{owner}), records = slice.clone([]string{"", key})}
 				return lab_shape_call(l, {.LiftHeld, base, 0, 0, "", nil}, call, int(e.pos.line)), true
+			}
+		}
+		// `Price?.value` for a one-value type over a decimal: both options are
+		// held boxes of the tag and the decimal, so the box is shared as the other.
+		if lab_held_option(base) && lab_held_option(t) {
+			inner := prune(base.args[0])
+			if !is_decimal(inner) && lab_decimal_type(inner) && reads_held(inner, field.name) &&
+			   types_equal(prune(t.args[0]), lab_wrapper_base(inner)) {
+				owner := lab_expr(l, field.base) or_return
+				return lab_ref_cast(l, e, base, t, owner), true
 			}
 		}
 		// `union?` with a field every member has, as `either(true)?.name`.

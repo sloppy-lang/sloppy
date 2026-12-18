@@ -941,7 +941,7 @@ lab_con_list :: proc(g: ^Gen, call: ^Lab_Call, list: Lab_List, placed := false) 
 		lab_mem_op(&c.b, "return", a = made)
 	case .Index, .Exchange:
 		exchange := list.op == .Exchange
-		rep, as := lab_con_kept_rep(g, list.item)
+		rep, as := lab_con_kept_rep(g, list.item, !exchange && g.ir_only != nil && lab_interface_option(list.item))
 		if as != layout.item || exchange && rep != .Word && rep != .Nullable || len(c.fn.params) < (exchange ? 3 : 2) do return nil
 		length := lab_mem_op(&c.b, "read", "i64", 0, value = i64(at), width = 8)
 		outside := lab_con_outside(&c, 1, length)
@@ -960,7 +960,8 @@ lab_con_list :: proc(g: ^Gen, call: ^Lab_Call, list: Lab_List, placed := false) 
 		if exchange do lab_mem_op(&c.b, "return", a = 2)
 		else do lab_con_zero(&c)
 	case .Make, .Append:
-		rep, as := lab_con_kept_rep(g, list.item)
+		// An optional interface comes as its nullable box, which put takes.
+		rep, as := lab_con_kept_rep(g, list.item, g.ir_only != nil && lab_interface_option(list.item))
 		if rep == .Unknown || as != layout.item do return nil
 		made, arg := 0, 1
 		step := rep == .Pair ? 2 : 1

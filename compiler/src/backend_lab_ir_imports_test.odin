@@ -30,7 +30,7 @@ fn main() {}
 	file := load_file(dir + "/main.slop")
 	check_program(file)
 	testing.expectf(t, !program_has_errors(file), "%s", format_diagnostics(file))
-	names, archives, err := lab_ir_imports()
+	names, archives, _, err := lab_ir_imports()
 	testing.expectf(t, err == "" && len(names) == 3, "%s", err)
 	for d in c.user_ast.fns do if d.is_extern do testing.expect(t, names[d] == d.name)
 	root, _ := absolute_path(dir)
@@ -45,12 +45,12 @@ fn main() {}
 		include + "int64_t native_bump(void);", good + "\x00", good + "int64_t native_bump(int64_t);",
 	}) {
 		testing.expect(t, os.write_entire_file(dir + "/api.h", header) == nil)
-		_, _, why := lab_ir_imports()
+		_, _, _, why := lab_ir_imports()
 		testing.expectf(t, strings.contains(why, "main.slop:2:"), "%s: %s", header, why)
 	}
 	testing.expect(t, os.write_entire_file(dir + "/api.h", good) == nil)
 	testing.expect(t, os.write_entire_file(dir + "/stdint.h", "typedef int int64_t;") == nil)
-	_, _, shadow := lab_ir_imports()
+	_, _, _, shadow := lab_ir_imports()
 	testing.expectf(t, strings.contains(shadow, "stdint.h"), "%s", shadow)
 }
 
@@ -77,7 +77,7 @@ lab_ir_imports_refuse_unsupported_declarations :: proc(t: ^testing.T) {
 		file := load_file(dir + "/main.slop")
 		check_program(file)
 		testing.expectf(t, !program_has_errors(file), "%s", format_diagnostics(file))
-		_, _, why := lab_ir_imports()
+		_, _, _, why := lab_ir_imports()
 		testing.expectf(t, decl == "" ? why == "" : strings.contains(why, "main.slop:1:"), "%s: %s", decl, why)
 	}
 }
@@ -98,7 +98,7 @@ fn main() {}
 	file := load_file(dir + "/main.slop")
 	check_program(file)
 	testing.expectf(t, !program_has_errors(file), "%s", format_diagnostics(file))
-	names, _, err := lab_ir_imports()
+	names, _, _, err := lab_ir_imports()
 	testing.expectf(t, err == "" && len(names) == 1, "%s", err)
 	for item in ([]struct {header, want: string}{
 		{"int64_t bump(int, int64_t);", "returns int64_t; expected int"},
@@ -107,7 +107,7 @@ fn main() {}
 		{"int bump(unsigned int, int64_t);", "expected #include <stdint.h>"},
 	}) {
 		testing.expect(t, os.write_entire_file(dir + "/api.h", tprintf("%s%s", head, item.header)) == nil)
-		_, _, why := lab_ir_imports()
+		_, _, _, why := lab_ir_imports()
 		testing.expectf(t, strings.contains(why, item.want), "%s -> %s", item.header, why)
 	}
 }
@@ -124,7 +124,7 @@ lab_ir_imports_reject_dependency_links :: proc(t: ^testing.T) {
 	file := load_file(dir + "/main.slop")
 	check_program(file)
 	testing.expectf(t, !program_has_errors(file), "%s", format_diagnostics(file))
-	_, _, why := lab_ir_imports()
+	_, _, _, why := lab_ir_imports()
 	testing.expectf(t, strings.contains(why, "lib.slop:1:") && strings.contains(why, "root package"), "%s", why)
 }
 
@@ -148,7 +148,7 @@ fn main() {}
 	file := load_file(dir + "/main.slop")
 	check_program(file)
 	testing.expectf(t, !program_has_errors(file), "%s", format_diagnostics(file))
-	names, _, err := lab_ir_imports()
+	names, _, _, err := lab_ir_imports()
 	testing.expectf(t, err == "" && len(names) == 4, "%s", err)
 	for d in c.user_ast.fns do if d.is_extern do testing.expect(t, names[d] == d.name)
 	head :: "#pragma once\n#include <stdint.h>\n"
@@ -168,7 +168,7 @@ fn main() {}
 	}
 	for item in bad {
 		testing.expect(t, os.write_entire_file(dir + "/api.h", item.header) == nil)
-		_, _, why := lab_ir_imports()
+		_, _, _, why := lab_ir_imports()
 		testing.expectf(t, strings.contains(why, item.want), "%s -> %s", item.header, why)
 	}
 	testing.expect(t, os.write_entire_file(dir + "/api.h", head + ok_clear + ok_explicit + ok_maybe + ok_text) == nil)

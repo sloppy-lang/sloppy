@@ -305,6 +305,32 @@ lab_option :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: Lab_Option, success: 
 		// `a ?? b` whose result is still optional preserves b's presence.
 		// Evaluate b only when a is absent, as the ordinary expression does.
 		if v.op != .Coalesce || !lab_option_type(lab_body_type(l, e)) do return {}, false
+		if outer := lab_body_type(l, v.left); lab_result_type(outer) && types_equal(outer.args[0], lab_body_type(l, e)) &&
+		   lab_result_value_kind(outer.args[0]) == "optional" {
+			// `result ?? None`: an Ok keeps its option, None included. The value is
+			// read only from an Ok, and an Err takes the right side.
+			start := len(l.temps)
+			box := lab_expr(l, v.left) or_return
+			ok := lab_result_part(l, v.left, .Is_Ok, box)
+			present := lab_join_slot(l, "bool")
+			value := lab_join_slot(l, "i64")
+			miss := lab_add(l, {op = "unless", a = ok})
+			inner := lab_option_pair(l, lab_result_part(l, v.left, .Value, box))
+			lab_bool_store(l, present, inner.present)
+			lab_add(l, {op = "store", a = value, b = inner.value})
+			lab_release(l, l.temps[start:])
+			skip := lab_add(l, {op = "jump"})
+			l.fn.code[miss].target = len(l.fn.code)
+			lab_release(l, l.temps[start:])
+			resize(&l.temps, start)
+			right := lab_option(l, v.right) or_return
+			lab_bool_store(l, present, right.present)
+			lab_add(l, {op = "store", a = value, b = right.value})
+			lab_release(l, l.temps[start:])
+			resize(&l.temps, start)
+			l.fn.code[skip].target = len(l.fn.code)
+			return {lab_join_value(l, present, "bool"), lab_join_value(l, value, "i64")}, true
+		}
 		start := len(l.temps)
 		left: Lab_Option
 		outer_present: int

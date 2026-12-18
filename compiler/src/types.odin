@@ -331,6 +331,15 @@ Fn_Info :: struct {
 	taken_as: ^Type,
 	// Its body calls `panicAtCaller` or `callerPlace`, so each call to it says where it is first, and its panics name that place: see `check_about_caller`.
 	about_caller: bool,
+	// Where its body makes an interface's value of what's still a type parameter, which is checked for each instance: see `check_instance`.
+	boxes: [dynamic]Box_Use,
+}
+
+// A value given where an interface's value goes, with its type and the interface's as the body has them, and the file it's in.
+Box_Use :: struct {
+	at:       ^Expr,
+	from, to: ^Type,
+	file:     ^Source_File,
 }
 
 // What a default's body gives its `self`'s type to that asks more of it than the interface does, as `json.Value.of(self)` asks that it's

@@ -130,6 +130,12 @@ lab_ir_lambda :: proc(l: ^Lab_Lowering, e: ^Expr) -> (env: Lab_Closure, ok: bool
 	id := aprintf("ir_%d", len(g.ir_only.lambdas))
 	env.entry, env.drop = aprintf("lambda_%s", id), "NULL"
 	spec := Lab_IR_Lambda{signature = t, label = aprintf("closure at %s:%d", path_at(g.file, e.pos.offset), e.pos.line)}
+	e := e
+	if named, found := e.res.(Res_Fn); found && named.f.decl != nil && named.f.decl.is_extern && !named.f.has_self {
+		// A C function used as a value is the closure `(a0, ...) => f(a0, ...)`, whose
+		// body goes there and back as a call does, `blocking` included.
+		e = lab_ir_extern_lambda(e, named.f, t) or_return
+	}
 	if named, found := e.res.(Res_Fn); found {
 		f := named.f
 		if f.decl == nil || f.has_self || f.decl.is_extern do return
@@ -210,6 +216,7 @@ lab_ir_closure_entry :: proc(p: ^Lab_IR_Program, call: ^Lab_Call, env: Lab_Closu
                             bodies: map[string]^Lab_Function, entries: ^[dynamic]Lab_Function) -> ^Lab_Function {
 	g := p.gen
 	if env.signature != nil {
+		if call.immortal do return nil
 		t := lab_canon(env.signature)
 		if !lab_ir_signature(g, t) do return nil
 		return lab_con_through(g, call, t, env.list, env.boxed)
@@ -246,6 +253,18 @@ lab_ir_closure_entry :: proc(p: ^Lab_IR_Program, call: ^Lab_Call, env: Lab_Closu
 	entry := lab_con_lambda(g, env.entry, fn, spec.signature, spec.captures, spec.layouts, nil, spec.types, spec.caller)
 	if entry == nil do return nil
 	append(entries, entry^)
+	if call.immortal {
+		// Nothing captured: an immortal object with the entry, which the maker gives as is.
+		if len(call.params) != 0 || env.drop != "NULL" do return nil
+		data := Lab_Datum{name = aprintf("lab_static_%s", env.entry), bytes = make([]u8, 24), fixed = true}
+		data.bytes[0], data.bytes[4] = 1, 2 // one owner, and SL_IMMORTAL
+		append(&data.refs, Lab_Datum_Ref{16, env.entry, 0})
+		append(&p.const_data, data)
+		b := lab_entry_begin(call.symbol, 0)
+		made := new(Lab_Function)
+		made^ = lab_entry_end(&b, lab_entry_symbol(&b, data.name))
+		return made
+	}
 	return lab_con_closure(g, call, env)
 }
 
@@ -293,4 +312,28 @@ lab_ir_closure_convert :: proc(g: ^Gen, call: ^Lab_Call, from, to: ^Type, entrie
 	if entry == nil do return nil
 	append(entries, entry^)
 	return lab_con_closure(g, call, env)
+}
+
+// The closure a C function used as a value stands for, as the checker would
+// have made it from `(a0, ...) => f(a0, ...)`. Each use makes its own.
+lab_ir_extern_lambda :: proc(e: ^Expr, f: ^Fn_Info, t: ^Type) -> (lambda: ^Expr, ok: bool) {
+	if len(t.params) != len(f.params) || !types_equal(t.ret, f.ret) do return
+	params := make([]^Binding, len(f.params))
+	slots := make([]^Expr, len(f.params))
+	args := make([]Call_Arg, len(f.params))
+	names := make([]Lambda_Param, len(f.params))
+	for p, i in f.params {
+		if !types_equal(t.params[i], p.type) do return
+		name := aprintf("$a%d", i)
+		params[i] = new_clone(Binding{name = name, type = t.params[i], pos = e.pos, used = true})
+		slots[i] = new_clone(Expr{pos = e.pos, end = e.end, v = Ident{name}, type = t.params[i], res = Res_Local{params[i]}})
+		args[i] = {pos = e.pos, value = slots[i]}
+		names[i] = {name = name, pos = e.pos}
+	}
+	callee := new_clone(Expr{pos = e.pos, end = e.end, v = Ident{f.name}, type = t, res = e.res})
+	call := new_clone(Expr{pos = e.pos, end = e.end, v = Call{callee = callee, args = args}, type = f.ret,
+	                       res = res_call_with(f, nil, nil, slots, nil, 0)})
+	lambda = new_clone(Expr{pos = e.pos, end = e.end, v = Lambda{params = names, body = call}, type = e.type,
+	                        res = new_res(Res_Lambda_Data{params = params})})
+	return lambda, true
 }

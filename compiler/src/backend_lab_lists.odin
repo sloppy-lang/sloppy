@@ -516,7 +516,10 @@ lab_list_literal :: proc(l: ^Lab_Lowering, e: ^Expr, v: List_Lit) -> (result: in
 	held := lab_interface(element)
 	aggregate := held || lab_result_inner(element)
 	if held do lab_need_interface(l, element)
-	if aggregate do item = "obj"
+	// A strict build passes an optional interface as its nullable box, which the list keeps inline.
+	nullable := l.gen.ir_only != nil && lab_interface_option(element)
+	if nullable do lab_need_interface(l, element)
+	if aggregate || nullable do item = "obj"
 	// An empty list needs no item operations, even for an item with no
 	// standalone IR representation (such as a generic one-value wrapper).
 	if item == "" && n != 0 do return 0, false
@@ -530,6 +533,13 @@ lab_list_literal :: proc(l: ^Lab_Lowering, e: ^Expr, v: List_Lit) -> (result: in
 	// As in gen_list, evaluate every item before transferring any references.
 	at := 0
 	for value in v.items {
+		if nullable {
+			if !types_equal(element, lab_body_type(l, value)) do return 0, false
+			call.args[at] = lab_ref_value(l, value) or_return
+			call.params[at], call.takes[at], call.records[at+1] = "obj", true, lab_record_key(element)
+			at += 1
+			continue
+		}
 		if held {
 			// List storage owns each pair inline, even if another element
 			// uses the same box. Transfer only after every operand succeeds.

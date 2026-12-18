@@ -423,6 +423,46 @@ lab_verify_parts :: proc(module: Lab_Module, cuts: []int, workspace, live_words:
 	return err
 }
 
+// The call and getter tables of each part on a thread. True only if every
+// part passes and they agree; otherwise lab_verify checks them in order.
+lab_verify_tables_parts :: proc(functions: []Lab_Function, definitions: map[string]^Lab_Function, cuts: []int) -> bool {
+	Job :: struct {
+		functions: []Lab_Function,
+		definitions: map[string]^Lab_Function,
+		tables: Lab_Tables,
+		failed: bool,
+		arena: Bump,
+		worker: ^thread.Thread,
+	}
+	check :: proc(job: ^Job) {
+		_, err := lab_verify_tables_in(job.functions, job.definitions, &job.tables)
+		job.failed = err != ""
+	}
+	jobs: [LAB_PARTS]Job
+	for &job, i in jobs[:len(cuts)+1] {
+		job.functions, job.definitions = lab_part(functions, cuts, i), definitions
+		if i > 0 {
+			job.worker = thread.create_and_start_with_poly_data(&job, proc(job: ^Job) {
+				context.allocator = bump_allocator(&job.arena)
+				context.temp_allocator = context.allocator
+				check(job)
+			})
+		}
+	}
+	check(&jobs[0])
+	parts: [LAB_PARTS]Lab_Tables
+	agreed := true
+	for &job, i in jobs[:len(cuts)+1] {
+		if i > 0 {
+			thread.join(job.worker)
+			thread.destroy(job.worker)
+		}
+		agreed = agreed && !job.failed
+		parts[i] = job.tables
+	}
+	return agreed && lab_tables_agree(parts[:len(cuts)+1])
+}
+
 lab_part :: proc(all: []$T, cuts: []int, i: int) -> []T {
 	return all[i > 0 ? cuts[i-1] : 0 : i < len(cuts) ? cuts[i] : len(all)]
 }
@@ -495,6 +535,7 @@ Lab_Writing :: struct {
 	plugin: string,
 	show_time, consume_code: bool,
 	release: bool,
+	early: ^Lab_Early_Verify, // bodies being verified already, if any
 	buf: [LAB_PARTS-1]int,
 	cuts: int,
 	objects: []string,
@@ -541,7 +582,7 @@ lab_emit_object :: proc(w: ^Lab_Writing) -> (err: string) {
 	when ODIN_OS == .Linux && ODIN_ARCH == .amd64 {
 		module, plugin, objects, cuts := w.module, w.plugin, w.objects, w.buf[:w.cuts]
 		start := time.tick_now()
-		if err = lab_verify(module, ..cuts); err != "" do return
+		if err = lab_verify_module(module, lab_verify_early_end(w.early), cuts); err != "" do return
 		verified := time.tick_now()
 		handle := posix.dlopen(strings.clone_to_cstring(plugin), {.NOW})
 		if handle == nil do return strings.clone(string(posix.dlerror()))
@@ -603,66 +644,93 @@ lab_write_memory :: proc(functions: []Lab_Function, plugin, object: string) {
 	}
 }
 
-lab_emit_memory :: proc(functions: []Lab_Function, plugin, object: string, release: bool) -> string {
-	for &f in functions do if err := lab_verify_memory(&f); err != "" do return err
-	when ODIN_OS == .Linux && ODIN_ARCH == .amd64 {
-		packed := make([]Lab_ABI_Fn, len(functions))
-		for &f, i in functions {
-			code := make([]Lab_ABI_Inst, len(f.code))
-			packed[i] = {lab_abi_sig(f.name, f.result, f.params[:]), code}
-			for op, pc in f.code {
-				dst := &code[pc]
-				dst.kind = lab_abi_kind(op.kind)
-				dst.a, dst.b, dst.target, dst.value = u16(op.a), u16(op.b), u16(op.target), op.value
-				switch op.op {
-				case "arg":    dst.op = .Arg
-				case "const":  dst.op = .Const
-				case "slot":   dst.op = .Slot
-				case "load":   dst.op = .Load
-				case "store":  dst.op = .Store
-				case "loop":   dst.op = .Loop
-				case "jump":   dst.op = .Jump
-				case "eq":     dst.op = .Eq
-				case "ge":     dst.op = .Ge
-				case "lt":     dst.op = .Lt
-				case "when":   dst.op = .When
-				case "unless": dst.op = .Unless
-				case "return": dst.op = .Return
-				case "offset": dst.op = .Offset
-				case "read":   dst.op, dst.few[0] = .Read, u16(op.line)
-				case "and":    dst.op = .And
-				case "or":     dst.op = .Or
-				case "xor":    dst.op = .Xor
-				case "shl":    dst.op = .Shl
-				case "shr":    dst.op = .Shr
-				case "sar":    dst.op = .Sar
-				case "wmul":   dst.op = .Wmul
-				case "ult":    dst.op = .Ult
-				case "extend": dst.op, dst.few[0] = .Extend, u16(op.line)
-				case "float":  dst.op, dst.few[0] = .Float, u16(op.line)
-				case "convert": dst.op, dst.b, dst.few[0], dst.few[1] = .Convert, 0, u16(op.line), u16(op.b)
-				case "write":  dst.op, dst.few[0] = .Write, u16(op.line)
-				case "room":   dst.op = .Room
-				case "pair":   dst.op = .Pair
-				case "payload": dst.op = .Payload
-				case "some":   dst.op = .Some
-				case "none":   dst.op = .None
-				case "symbol": dst.op, dst.text[0] = .Symbol, strings.clone_to_cstring(f.records[op.a])
-				case "call":
-					call := &f.calls[op.a]
-					dst.op, dst.a, dst.callee = .Call, 0, new_clone(lab_abi_sig(call.symbol, call.result, call.params))
-					dst.args = len(call.args) > len(dst.few) ? make([^]u16, len(call.args)) : raw_data(dst.few[:])
-					for id, j in call.args do dst.args[j] = u16(id)
-				case "text":   dst.op, dst.text[0] = .Text, strings.clone_to_cstring(f.records[op.a])
-				case "call_ptr":
-					call := &f.calls[op.b]
-					dst.op, dst.callee = .Call_Ptr, new_clone(lab_abi_sig("", call.result, call.params))
-					dst.args = len(call.args) > len(dst.few) ? make([^]u16, len(call.args)) : raw_data(dst.few[:])
-					for id, j in call.args do dst.args[j] = u16(id)
-				case: panic("unknown memory operation")
-				}
-			}
+// Verifies and packs functions made from layouts. Parts of a long list go to
+// threads; the first error in list order is the answer, as on one thread.
+@(private = "file")
+Lab_Memory_Job :: struct {
+	src: []Lab_Function,
+	dst: []Lab_ABI_Fn,
+	err: string,
+	arena: Bump,
+	worker: ^thread.Thread,
+}
+
+@(private = "file")
+lab_memory_part :: proc(job: ^Lab_Memory_Job) {
+	for &f, i in job.src {
+		if err := lab_verify_memory(&f); err != "" {
+			job.err = err
+			return
 		}
+		when ODIN_OS == .Linux && ODIN_ARCH == .amd64 do lab_pack_memory(&f, &job.dst[i])
+	}
+}
+
+when ODIN_OS == .Linux && ODIN_ARCH == .amd64 {
+@(private = "file")
+lab_pack_memory :: proc(f: ^Lab_Function, packed: ^Lab_ABI_Fn) {
+	code := make([]Lab_ABI_Inst, len(f.code))
+	packed^ = {lab_abi_sig(f.name, f.result, f.params[:]), code}
+	for op, pc in f.code {
+		dst := &code[pc]
+		dst.kind = lab_abi_kind(op.kind)
+		dst.a, dst.b, dst.target, dst.value = u16(op.a), u16(op.b), u16(op.target), op.value
+		switch op.op {
+		case "arg":    dst.op = .Arg
+		case "const":  dst.op = .Const
+		case "slot":   dst.op = .Slot
+		case "load":   dst.op = .Load
+		case "store":  dst.op = .Store
+		case "loop":   dst.op = .Loop
+		case "trap":   dst.op = .Trap
+		case "jump":   dst.op = .Jump
+		case "eq":     dst.op = .Eq
+		case "ge":     dst.op = .Ge
+		case "lt":     dst.op = .Lt
+		case "when":   dst.op = .When
+		case "unless": dst.op = .Unless
+		case "return": dst.op = .Return
+		case "offset": dst.op = .Offset
+		case "read":   dst.op, dst.few[0] = .Read, u16(op.line)
+		case "and":    dst.op = .And
+		case "or":     dst.op = .Or
+		case "xor":    dst.op = .Xor
+		case "shl":    dst.op = .Shl
+		case "shr":    dst.op = .Shr
+		case "sar":    dst.op = .Sar
+		case "wmul":   dst.op = .Wmul
+		case "ult":    dst.op = .Ult
+		case "extend": dst.op, dst.few[0] = .Extend, u16(op.line)
+		case "float":  dst.op, dst.few[0] = .Float, u16(op.line)
+		case "convert": dst.op, dst.b, dst.few[0], dst.few[1] = .Convert, 0, u16(op.line), u16(op.b)
+		case "write":  dst.op, dst.few[0] = .Write, u16(op.line)
+		case "room":   dst.op = .Room
+		case "pair":   dst.op = .Pair
+		case "payload": dst.op = .Payload
+		case "some":   dst.op = .Some
+		case "none":   dst.op = .None
+		case "symbol": dst.op, dst.text[0] = .Symbol, strings.clone_to_cstring(f.records[op.a])
+		case "call":
+			call := &f.calls[op.a]
+			dst.op, dst.a, dst.callee = .Call, 0, new_clone(lab_abi_sig(call.symbol, call.result, call.params))
+			dst.args = len(call.args) > len(dst.few) ? make([^]u16, len(call.args)) : raw_data(dst.few[:])
+			for id, j in call.args do dst.args[j] = u16(id)
+		case "text":   dst.op, dst.text[0] = .Text, strings.clone_to_cstring(f.records[op.a])
+		case "call_ptr":
+			call := &f.calls[op.b]
+			dst.op, dst.callee = .Call_Ptr, new_clone(lab_abi_sig("", call.result, call.params))
+			dst.args = len(call.args) > len(dst.few) ? make([^]u16, len(call.args)) : raw_data(dst.few[:])
+			for id, j in call.args do dst.args[j] = u16(id)
+		case: panic("unknown memory operation")
+		}
+	}
+}
+}
+
+lab_emit_memory :: proc(functions: []Lab_Function, plugin, object: string, release: bool) -> string {
+	packed, err := lab_pack_memory_all(functions)
+	if err != "" do return err
+	when ODIN_OS == .Linux && ODIN_ARCH == .amd64 {
 		handle := posix.dlopen(strings.clone_to_cstring(plugin), {.NOW})
 		if handle == nil do return strings.clone(string(posix.dlerror()))
 		defer posix.dlclose(handle)
@@ -675,4 +743,137 @@ lab_emit_memory :: proc(functions: []Lab_Function, plugin, object: string, relea
 		}
 	}
 	return ""
+}
+
+// Verifies and packs the functions made from layouts.
+lab_pack_memory_all :: proc(functions: []Lab_Function) -> ([]Lab_ABI_Fn, string) {
+	packed := make([]Lab_ABI_Fn, len(functions))
+	parts := len(functions) >= 1024 ? LAB_PARTS : 1
+	jobs: [LAB_PARTS]Lab_Memory_Job
+	for &job, i in jobs[:parts] {
+		from, to := len(functions) * i / parts, len(functions) * (i+1) / parts
+		job.src, job.dst = functions[from:to], packed[from:to]
+		if i > 0 {
+			job.worker = thread.create_and_start_with_poly_data(&job, proc(job: ^Lab_Memory_Job) {
+				context.allocator = bump_allocator(&job.arena)
+				context.temp_allocator = context.allocator
+				lab_memory_part(job)
+			})
+		}
+	}
+	lab_memory_part(&jobs[0])
+	for &job in jobs[1:parts] {
+		thread.join(job.worker)
+		thread.destroy(job.worker)
+	}
+	for job in jobs[:parts] do if job.err != "" do return nil, strings.clone(job.err)
+	return packed, ""
+}
+
+// How many objects an optimized strict build writes. Which object a function
+// goes in depends only on its name and this, never on the machine.
+LAB_RELEASE_PARTS :: 48
+
+Lab_Emit_Parts :: proc "c" (module: ^Lab_ABI_Module, paths: [^]cstring, count: uintptr, cache: cstring, error: [^]u8, capacity: uintptr) -> i32
+
+// What else goes in the link, for a writer with lab_emit_release_parts_with: see lab.h.
+Lab_ABI_Release :: struct {
+	runtime: cstring,
+	others: [^]cstring,
+	other_count: uintptr,
+}
+Lab_Emit_Parts_With :: proc "c" (module: ^Lab_ABI_Module, paths: [^]cstring, count: uintptr, cache: cstring, release: ^Lab_ABI_Release, error: [^]u8, capacity: uintptr) -> i32
+
+// Whether the writer can make an optimized build in parts, or with `entry`
+// lab_emit_debug_parts, an unoptimized one.
+lab_release_parts_entry :: proc(plugin: string, entry: cstring = "lab_emit_release_parts") -> bool {
+	when ODIN_OS == .Linux && ODIN_ARCH == .amd64 {
+		handle := posix.dlopen(strings.clone_to_cstring(plugin, context.temp_allocator), {.NOW})
+		if handle == nil do return false
+		defer posix.dlclose(handle)
+		return posix.dlsym(handle, entry) != nil
+	} else {
+		return false
+	}
+}
+
+// An optimized build of the program and the functions made from layouts
+// together, as LAB_RELEASE_PARTS objects that the writer makes on threads, so
+// small functions can be inlined wherever they're called. With `cache`, the
+// writer keeps each object there under a hash of what it was made from.
+// `runtime` is "" or the prepared runtime's bitcode, which a writer whose
+// `entry` has a `_with` form may inline from, and `others` the rest of what's
+// linked.
+lab_write_release_parts :: proc(program: Lab_Module, entries: []Lab_Function, plugin, cache: string, objects: []string, show_time: bool,
+                                entry: cstring = "lab_emit_release_parts", runtime := "", others: []string = nil) -> string {
+	Job :: struct {
+		entry: cstring,
+		program: Lab_Module,
+		entries: []Lab_Function,
+		plugin, cache, runtime: string,
+		objects, others: []string,
+		show_time: bool,
+		err: string,
+		arena: Bump,
+	}
+	job := Job{program = program, entries = entries, plugin = plugin, cache = cache, objects = objects, show_time = show_time, entry = entry, runtime = runtime, others = others}
+	worker := thread.create_and_start_with_poly_data(&job, proc(job: ^Job) {
+		context.allocator = bump_allocator(&job.arena)
+		context.temp_allocator = context.allocator
+		job.err = lab_emit_release_parts(job.program, job.entries, job.plugin, job.cache, job.objects, job.show_time, job.entry, job.runtime, job.others)
+	})
+	thread.join(worker)
+	thread.destroy(worker)
+	return strings.clone(job.err)
+}
+
+@(private = "file")
+lab_emit_release_parts :: proc(module: Lab_Module, entries: []Lab_Function, plugin, cache: string, objects: []string, show_time: bool, entry: cstring, runtime: string, others: []string) -> string {
+	when ODIN_OS == .Linux && ODIN_ARCH == .amd64 {
+		start := time.tick_now()
+		buf: [LAB_PARTS-1]int
+		cuts: []int
+		if cores := os.get_processor_core_count(); cores >= 3 do cuts = lab_cuts(module.functions, buf[:min(cores, LAB_PARTS)-1])
+		if err := lab_verify(module, ..cuts); err != "" do return err
+		made, err := lab_pack_memory_all(entries)
+		if err != "" do return err
+		handle := posix.dlopen(strings.clone_to_cstring(plugin), {.NOW})
+		if handle == nil do return strings.clone(string(posix.dlerror()))
+		defer posix.dlclose(handle)
+		emit := Lab_Emit_Parts(posix.dlsym(handle, entry))
+		if emit == nil do return fmt.aprintf("this writer does not implement %s", entry)
+		emit_with := Lab_Emit_Parts_With(posix.dlsym(handle, strings.clone_to_cstring(fmt.tprintf("%s_with", entry))))
+		// Packing writes over the instructions, and the bodies being kept are read from them.
+		lab_saving_wait()
+		view := lab_pack(module, true, ..cuts)
+		all := make([]Lab_ABI_Fn, len(view.functions) + len(made))
+		copy(all, view.functions)
+		copy(all[len(view.functions):], made)
+		view.functions = all
+		packed := time.tick_now()
+		paths := make([]cstring, len(objects))
+		for path, i in objects do paths[i] = strings.clone_to_cstring(path)
+		message: [1024]u8
+		kept: cstring = cache == "" ? nil : strings.clone_to_cstring(cache)
+		failed: i32
+		if emit_with != nil {
+			release := Lab_ABI_Release{runtime = runtime == "" ? nil : strings.clone_to_cstring(runtime), other_count = uintptr(len(others))}
+			named := make([]cstring, len(others))
+			for path, i in others do named[i] = strings.clone_to_cstring(path)
+			release.others = raw_data(named)
+			failed = emit_with(&view, raw_data(paths), uintptr(len(paths)), kept, &release, raw_data(message[:]), len(message) - 1)
+		} else {
+			failed = emit(&view, raw_data(paths), uintptr(len(paths)), kept, raw_data(message[:]), len(message) - 1)
+		}
+		if failed != 0 {
+			return fmt.aprintf("%s failed: %s", plugin, string(cstring(raw_data(message[:]))))
+		}
+		if show_time {
+			fmt.eprintfln("backend lab: %s parts=%d functions=%d verify_pack_ns=%d emit_ns=%d", entry == "lab_emit_release_parts" ? "release" : "debug", len(objects), len(all),
+				i64(time.tick_diff(start, packed)), i64(time.tick_diff(packed, time.tick_now())))
+		}
+		return ""
+	} else {
+		return "unsupported platform"
+	}
 }

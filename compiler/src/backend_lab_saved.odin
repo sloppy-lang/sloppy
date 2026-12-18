@@ -17,7 +17,7 @@ import "core:thread"
 // does a body that isn't what was written, which its hash says, as after a machine that stopped while the file was being written.
 
 @(private = "file")
-MAGIC :: 0x3330_5942_4c53 // "SLBY03"
+MAGIC :: 0x3530_5942_4c53 // "SLBY05"
 
 // What a body says, and the text it names.
 @(private = "file")
@@ -482,7 +482,7 @@ lab_save_code :: proc(s: ^Lab_Saving, w: ^Saved_Writer, f: ^Lab_Function, called
 	for c, i in f.calls {
 		put_text(w, called[i][0]); put_text(w, called[i][1])
 		put(b, word(s, c.result))
-		put(b, c.deferred); put(b, c.no_release)
+		put(b, c.deferred); put(b, c.no_release); put(b, c.immortal); put(b, c.lent)
 		put(b, u8(len(c.params))); put(b, u8(len(c.takes))); put(b, u8(len(c.args))); put(b, u8(len(c.records)))
 		for p in c.params do put(b, word(s, p))
 		for t in c.takes do put(b, t)
@@ -794,7 +794,7 @@ lab_reuse_function :: proc(g: ^Gen, said, r: ^Reader, types: []^Type) -> bool {
 		numbers := make([]int, args)
 		for &c in f.calls {
 			c.instance, c.symbol, c.result = get_text(r), get_text(r), get_word(s, r)
-			c.deferred, c.no_release = get(r, bool), get(r, bool)
+			c.deferred, c.no_release, c.immortal, c.lent = get(r, bool), get(r, bool), get(r, bool), get(r, bool)
 			np, nt, na, nr := int(get(r, u8)), int(get(r, u8)), int(get(r, u8)), int(get(r, u8))
 			if np + nr > len(texts) || nt > len(takes) || na > len(numbers) do return false
 			c.params, texts = texts[:np], texts[np:]

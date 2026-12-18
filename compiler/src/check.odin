@@ -259,6 +259,7 @@ Checker :: struct {
 	divisions:    map[^Type]Division, // each `T: Arithmetic` that its function divides
 	bound_decls:  [dynamic]Bound_Decl, // each `T: A + B`, checked once every interface's methods are known
 	key_uses:     [dynamic]^Expr, // where maps and sets are made, whose keys have to hash, the same way
+	interface_values: [dynamic]Box_Use, // one interface's value made another's, said once everything's checked: see `note_interface_value`
 	in_fn:        ^Fn_Info, // the function whose body is being checked, if it's one
 	generic_uses: map[^Fn_Info][dynamic]^Expr, // by generic function, its calls of generic functions and uses of them as values: see `note_generic_use`
 	implicit_uses: map[^Fn_Info][dynamic]^Expr, // and what it shows or orders of a generic type: see `note_implicit_use`
@@ -423,6 +424,7 @@ check_program :: proc(file: ^Source_File) {
 	offer_refusal_fixes()
 	refuse_library_c_names()
 	check_linked_defines()
+	say_interface_values(file)
 }
 
 // Reads a package and what it imports. Imports can't go in a circle, so each package is done before what needs it: a package is only ever
@@ -4470,7 +4472,8 @@ goes_to_another_core :: proc(f: ^Fn_Info, slots: []^Expr) -> bool {
 
 // What's wrong with a call that sends something to another core, given its type arguments. What a closure given as a value holds can't be seen from here; the walk that
 // marks it refuses the same things.
-crossing_problems :: proc(e: ^Expr, types: []^Type, name: string, captured_type: proc(b: ^Binding) -> ^Type = nil) -> []Crossing_Problem {
+// In an instance of a generic function, what a closure captures is of the instance's types, `made_from` replaced by `made_for`.
+crossing_problems :: proc(e: ^Expr, types: []^Type, name: string, made_from: []^Type = nil, made_for: []^Type = nil) -> []Crossing_Problem {
 	found := make([dynamic]Crossing_Problem, context.temp_allocator)
 	for t in types {
 		if !can_cross_threads(t) do append(&found, Crossing_Problem{e.pos, e.end, fmt.tprintf("`%s` can't use `%s`, because it can change or is only safe on the thread that made it", name, type_name(t)), "Pass a value that can't change, such as `.freeze()` of a mutable collection. What goes to another core or comes back has to be immutable.", nil})
@@ -4489,7 +4492,7 @@ crossing_problems :: proc(e: ^Expr, types: []^Type, name: string, captured_type:
 	// A `spawn` is checked so only for its `on:`, and without it would be fine.
 	if name == "spawn" do help = "`on:` can send it to another core, where only immutable values, and what's made to be shared, can go. Pass what it needs in, or leave `on:` out to run it on this core."
 	for b in lambda.captures {
-		t := captured_type != nil ? captured_type(b) : b.type
+		t := made_for != nil ? canon(subst(b.type, made_from, made_for)) : b.type
 		at, ok := captured_place(closure, b.name)
 		if !ok do at = {closure.pos, closure.end}
 		if !can_cross_threads(t) do append(&found, Crossing_Problem{at.pos, at.end, fmt.tprintf("this closure captures `%s`, which is `%s`, and that's only safe on the thread that made it", b.name, type_name(t)), help, ok ? closure : nil})
@@ -5233,7 +5236,10 @@ coerce :: proc(got, want: ^Type, at: ^Expr, what: string = "", may_lift := true,
 	// A function by name that gives something, where one that gives nothing is wanted: a closure that drops what it gives, as C can't
 	// call one as the other.
 	if drops_its_result(at, got, want) && wrap_named_fn(at, got, want) do return true
-	if assignable(got, want) do return true
+	if assignable(got, want) {
+		note_interface_value(at, got, want)
+		return true
+	}
 	if wrap_named_fn(at, got, want) do return true
 	if has_poison(got) || has_poison(want) || errors_within(at.pos, at.end) do return false
 	// Format the label only when there's a diagnostic to give.
@@ -5807,6 +5813,7 @@ check_fn_once :: proc(f: ^Fn_Info, inferring: bool) {
 Body_Mark :: struct {
 	literals: int,
 	diagnostics, int_literals, rule_uses, channel_uses, bound_uses, key_uses, locals, rewrites, pattern_rewrites, widened_uses, next_binding, open_paths: int,
+	boxes, interface_values: int, // the first of the function being checked: see `note_interface_value`
 }
 
 Said :: struct {
@@ -5829,6 +5836,8 @@ mark_body :: proc() -> Body_Mark {
 		len(c.widened_uses),
 		c.next_binding,
 		len(c.open_paths),
+		c.in_fn != nil ? len(c.in_fn.boxes) : 0,
+		len(c.interface_values),
 	}
 }
 
@@ -5860,6 +5869,8 @@ forget_body :: proc(m: Body_Mark, from, to: int, said: ^map[Said]bool, undo := t
 	keep(&c.locals, m.locals, from, to, proc(b: ^Binding) -> int {return b != nil && b not_in c.reached_by ? b.pos.offset : -1})
 	keep(&c.widened_uses, m.widened_uses, from, to, proc(e: ^Expr) -> int {return e.pos.offset})
 	keep(&c.open_paths, m.open_paths, from, to, proc(e: ^Expr) -> int {return e.pos.offset})
+	if c.in_fn != nil do keep(&c.in_fn.boxes, min(m.boxes, len(c.in_fn.boxes)), from, to, proc(u: Box_Use) -> int {return u.at.pos.offset})
+	keep(&c.interface_values, m.interface_values, from, to, proc(u: Box_Use) -> int {return u.at.pos.offset})
 	// An `inline for`'s body as written keeps its rewrites: it isn't checked again, and is only there for the editor to read. See comptime.odin.
 	if !undo do return
 	// Rewrites are undone last first, as one can be inside another.
@@ -10190,8 +10201,7 @@ is_library_cache :: proc(info: ^Named_Info) -> bool {
 	return info != nil && info.name == "Cache" && info.pkg != nil && info.pkg.lib != nil && info.pkg.path == "cache"
 }
 
-// What's made once and held by reference, which a `Weak` can refer to. A type parameter is checked where it's known.
-@(private = "file")
+// What's made once and held by reference, which a `Weak` can refer to. A type parameter is checked where it's known: see `check_instance`.
 is_object :: proc(t: ^Type) -> bool {
 	t := prune(t)
 	#partial switch t.kind {

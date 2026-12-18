@@ -51,8 +51,10 @@ enter :: proc(c: ^Lab_Con, name: string, args: []Passed, gives: string) -> int {
 	for a, i in args {
 		strings.write_byte(&says, a.how)
 		ids[i] = a.word
-		if a.how == 'd' || a.how == 's' {
-			kinds[i] = "f64"
+		if a.how == 'd' || a.how == 's' || a.how == 'f' {
+			kinds[i] = "f64" // `f` is a struct's eightbyte of floats
+		} else if a.how == 'k' {
+			kinds[i] = "stack" // and `k` one of a struct that's copied on the stack
 		} else {
 			kinds[i] = c.fn.code[a.word].kind
 		}
@@ -60,10 +62,12 @@ enter :: proc(c: ^Lab_Con, name: string, args: []Passed, gives: string) -> int {
 	// Those past the registers go on the stack, as the writers do for any call.
 	if len(args) > LAB_MAX_PARAMS || !lab_verify_name(name, "") do c.ok = false
 	append(&c.fn.outside, strings.to_string(says))
-	result := gives == "v" ? "" : gives == "d" || gives == "s" ? "f64" : "i64"
+	result := gives == "v" ? "" : gives == "d" || gives == "s" ? "f64" : gives == "o" ? "optional" : gives == "q" ? "pair_f64" : "i64"
 	append(&c.fn.calls, Lab_Call{symbol = strings.clone(name), result = result, params = kinds, args = ids})
 	r := lab_mem_op(&c.b, "call", gives == "v" ? "" : "i64", len(c.fn.calls) - 1)
 	switch gives {
+	case "o", "q":
+		// A struct in two registers. The caller reads the second word next, which has to come straight after the call.
 	case "b":  return lab_mem_op(&c.b, "and", "i64", r, lab_mem_const(&c.b, 0xff))
 	case "i8":
 		// C widens what the header says is narrower. See lab_outside_settle.
@@ -164,9 +168,33 @@ handle_of :: proc(c: ^Lab_Con, pointer: int, drop: string) -> int {
 C_Number :: struct {wide: int, signed: bool}
 
 @(private = "file")
-c_number :: proc(name: string) -> (n: C_Number, ok: bool) #optional_ok {
+c_number :: proc(name: string, facts: ^Lab_IR_Facts = nil) -> (n: C_Number, ok: bool) #optional_ok {
 	switch name {
 	case "signed char", "int8_t": return {1, true}, true
+	case "unsigned char", "uint8_t": return {1, false}, true
+	case "short", "int16_t": return {2, true}, true
+	case "unsigned short", "uint16_t": return {2, false}, true
+	case "int", "int32_t": return {4, true}, true
+	case "unsigned int", "unsigned", "uint32_t": return {4, false}, true
+	case "long", "long long", "int64_t", "ssize_t", "ptrdiff_t": return {8, true}, true
+	case "unsigned long", "unsigned long long", "size_t", "uint64_t": return {8, false}, true
+	}
+	// One a prepared header names, in a strict build, which is what that header says.
+	if facts != nil {
+		if canon, named := facts.c_numbers[name]; named && canon != name do return c_number(canon)
+	}
+	return {}, false
+}
+
+Lab_IR_Int :: struct {wide: int, signed: bool}
+
+Lab_IR_C_Type :: struct {
+	spelled, canon: string,
+}
+
+lab_ir_c_int :: proc(canon: string) -> (Lab_IR_Int, bool) {
+	switch canon {
+	case "char", "signed char", "int8_t": return {1, true}, true
 	case "unsigned char", "uint8_t": return {1, false}, true
 	case "short", "int16_t": return {2, true}, true
 	case "unsigned short", "uint16_t": return {2, false}, true
@@ -178,17 +206,435 @@ c_number :: proc(name: string) -> (n: C_Number, ok: bool) #optional_ok {
 	return {}, false
 }
 
+
+// What a strict import keeps in a slot for C to write: an `int` or one
+// of the fixed-size integers.
+lab_ir_slot_number :: proc(t: ^Type) -> bool {
+	if t == nil do return false
+	t := prune(t)
+	_, fixed := lab_ir_fixed(t)
+	return fixed || types_equal(t, t_int)
+}
+
+// What one strict build read from the prepared headers: what each number
+// type a header names is, as `typedef long long out_offset`, one name one
+// integer, and each C struct the program declares. Per build, never shared.
+Lab_IR_Facts :: struct {
+	c_numbers: map[string]string,
+	structs:   map[^Named_Info]Lab_IR_Struct_Use,
+}
+
+lab_ir_facts_of :: proc(g: ^Gen) -> ^Lab_IR_Facts {
+	return g != nil && g.ir_only != nil ? g.ir_only.facts : nil
+}
+
+// The width of one of Sloppy's own fixed-size integers.
+lab_ir_fixed :: proc(t: ^Type) -> (Lab_IR_Int, bool) {
+	t := prune(t)
+	if t == nil || t.kind != .Prim do return {}, false
+	#partial switch t.prim {
+	case .I8: return {1, true}, true
+	case .I16: return {2, true}, true
+	case .I32: return {4, true}, true
+	case .U8: return {1, false}, true
+	case .U16: return {2, false}, true
+	case .U32: return {4, false}, true
+	case .U64: return {8, false}, true
+	}
+	return {}, false
+}
+
+// A C struct as the facts prepared from its header lay it out.
+Lab_IR_Struct_Field :: struct {
+	name, kind: string, // kind is `field`, `bits` or `anonymous`
+	offset:     int,
+	type:       Lab_IR_C_Type, // of one item, for an array
+	bound:      string, // how many, for an array: `0` for none
+}
+
+Lab_IR_Struct :: struct {
+	key, at, tag: string,
+	size, align:  int,
+	fields:       []Lab_IR_Struct_Field,
+}
+
+// A C struct the program declares, by the record it is here: its facts,
+// every struct those headers lay out, and which field of C's each of the
+// record's is. Only what lab_ir_imports checked is here.
+Lab_IR_Struct_Use :: struct {
+	facts: ^Lab_IR_Struct,
+	all:   map[string]^Lab_IR_Struct,
+	named: []int,
+}
+
+lab_ir_struct_use :: proc(facts: ^Lab_IR_Facts, t: ^Type) -> (use: Lab_IR_Struct_Use, ok: bool) {
+	t := prune(t)
+	if facts == nil || t == nil || t.kind != .Named || c_struct_of(t) == nil do return {}, false
+	return facts.structs[t.info]
+}
+
+// How SysV passes an eightbyte.
+Lab_IR_Class :: enum u8 {None, Int, Sse}
+
+// One field's C type: its size and class, or the struct it is.
+lab_ir_leaf :: proc(all: map[string]^Lab_IR_Struct, canon: string) -> (size: int, class: Lab_IR_Class, nested: ^Lab_IR_Struct) {
+	if n, ok := lab_ir_c_int(canon); ok do return n.wide, .Int, nil
+	switch canon {
+	case "bool": return 1, .Int, nil
+	case "float": return 4, .Sse, nil
+	case "double": return 8, .Sse, nil
+	}
+	if strings.has_suffix(canon, "*") do return 8, .Int, nil
+	if s, ok := all[canon]; ok do return s.size, .None, s
+	return 0, .None, nil
+}
+
+lab_ir_bound :: proc(f: Lab_IR_Struct_Field) -> (count: int, ok: bool) {
+	if f.bound == "0" do return 1, true
+	n := 0
+	for b in transmute([]u8)f.bound {
+		if b < '0' || b > '9' || n > 1 << 20 do return 0, false
+		n = n*10 + int(b - '0')
+	}
+	return n, n > 0
+}
+
+// The class of each eightbyte of a struct of 16 bytes at most, from every
+// field C has, named here or not. False for what SysV puts in memory
+// whatever its size, as an unaligned field, and for what isn't known.
+lab_ir_struct_classes :: proc(all: map[string]^Lab_IR_Struct, s: ^Lab_IR_Struct, base: int, out: ^[2]Lab_IR_Class, depth := 0) -> bool {
+	if depth > 16 || s.tag != "struct" || s.size > 16 do return false
+	for f in s.fields {
+		if f.kind != "field" do return false
+		count := lab_ir_bound(f) or_return
+		size, class, nested := lab_ir_leaf(all, f.type.canon)
+		if size == 0 do return false
+		for k in 0 ..< count {
+			at := base + f.offset + k*size
+			if nested != nil {
+				lab_ir_struct_classes(all, nested, at, out, depth + 1) or_return
+				continue
+			}
+			if at % size != 0 || at + size > 16 do return false
+			if out[at/8] != .Int do out[at/8] = class
+		}
+	}
+	return true
+}
+
+// How a struct goes to C by value: the kind of each word, given the
+// registers left, or nothing where it can't. A struct of more than 16
+// bytes, or one with too few registers left, is copied on the stack.
+lab_ir_struct_words :: proc(use: Lab_IR_Struct_Use, ints, floats: ^int) -> (kinds: []u8, ok: bool) {
+	s := use.facts
+	count := (s.size + 7) / 8
+	if count == 0 || s.align > 8 do return nil, false
+	kinds = make([]u8, count, context.temp_allocator)
+	if s.size <= 16 {
+		classes: [2]Lab_IR_Class
+		lab_ir_struct_classes(use.all, s, 0, &classes) or_return
+		want := 0
+		for i in 0 ..< count do want += classes[i] == .Int ? 1 : 0
+		if want <= ints^ && count - want <= floats^ {
+			ints^ -= want
+			floats^ -= count - want
+			for i in 0 ..< count do kinds[i] = classes[i] == .Int ? 'i' : 'f'
+			return kinds, true
+		}
+	}
+	for &k in kinds do k = 'k'
+	return kinds, true
+}
+
+// How C gives one back: in memory it's handed first (`m`), in one word
+// (`i`, `f`), or in two (`o` for two integers, `q` for an integer and then
+// a double). Nothing has two doubles, or a double and then an integer.
+lab_ir_struct_result :: proc(use: Lab_IR_Struct_Use) -> (how: u8, ok: bool) {
+	s := use.facts
+	if s.size > 16 do return 'm', s.align <= 8
+	classes: [2]Lab_IR_Class
+	lab_ir_struct_classes(use.all, s, 0, &classes) or_return
+	if s.size <= 8 do return classes[0] == .Int ? 'i' : 'f', true
+	switch {
+	case classes[0] == .Int && classes[1] == .Int: return 'o', true
+	case classes[0] == .Int && classes[1] == .Sse: return 'q', true
+	}
+	return 0, false
+}
+
+// A number on its way to C as the C type it's declared, which it has to fit.
+@(private = "file")
+into_c :: proc(c: ^Lab_Con, s: Site, f: ^Fn_Info, x: Extern_Param, value: int) {
+	n, known := c_number(x.c_type, lab_ir_facts_of(c.g))
+	if !known {
+		c.ok = false
+		return
+	}
+	if n.wide == 8 && n.signed do return
+	whole := n.wide < 8 ? lab_mem_op(&c.b, "eq", "bool", value, lab_mem_op(&c.b, "extend", "i64", value, value = n.signed ? 1 : 0, width = n.wide)) : lab_mem_op(&c.b, "lt", "bool", lab_mem_const(&c.b, -1), value)
+	fits := lab_mem_op(&c.b, "when", "", whole)
+	unfit(c, s, "sl_c_unfit", value, aprintf("`%s` of `%s`, which is a C `%s`", x.name, f.name, x.c_type))
+	lab_mem_land(&c.b, fits)
+}
+
+// Where C leaves an `out` or `inout` number: room on the adapter's stack, which is the task's own.
+@(private = "file")
+Slot :: struct {room, param: int}
+
+@(private = "file")
+slot_number :: proc(x: Extern_Param, facts: ^Lab_IR_Facts) -> (n: C_Number, ok: bool) {
+	if x.c_type != "" do return c_number(x.c_type, facts)
+	t := prune(x.resolved)
+	if types_equal(t, t_int) do return {8, true}, true
+	fixed, is_fixed := lab_ir_fixed(t)
+	return {fixed.wide, fixed.signed}, is_fixed
+}
+
+@(private = "file")
+slot_of :: proc(c: ^Lab_Con, s: Site, f: ^Fn_Info, x: Extern_Param, arg: int) -> int {
+	_, known := slot_number(x, lab_ir_facts_of(c.g))
+	room := lab_mem_op(&c.b, "room", "obj", value = 8)
+	start := lab_mem_const(&c.b, 0)
+	if x.kind == .Inout {
+		if !known || arg < 0 || arg >= len(c.fn.params) || c.fn.params[arg] == "obj" {
+			c.ok = false
+			return room
+		}
+		if x.c_type != "" do into_c(c, s, f, x, arg)
+		start = arg
+	}
+	lab_mem_op(&c.b, "write", "", room, start, 0, 8)
+	return room
+}
+
+// What C left in one, as Sloppy has it.
+@(private = "file")
+slot_back :: proc(c: ^Lab_Con, s: Site, f: ^Fn_Info, x: Extern_Param, room: int) -> int {
+	n, known := slot_number(x, lab_ir_facts_of(c.g))
+	if !known {
+		c.ok = false
+		return 0
+	}
+	r := lab_mem_op(&c.b, "read", "i64", room, width = n.wide)
+	if n.wide < 8 do r = lab_mem_op(&c.b, "extend", "i64", r, value = n.signed ? 1 : 0, width = n.wide)
+	if n.wide == 8 && !n.signed && x.c_type != "" {
+		fits := lab_mem_op(&c.b, "unless", "", lab_mem_op(&c.b, "lt", "bool", r, lab_mem_const(&c.b, 0)))
+		unfit(c, s, "sl_c_unfit_back", r, aprintf("`%s` left it in `%s` as a C `%s`", f.name, x.name, x.c_type))
+		lab_mem_land(&c.b, fits)
+	}
+	return r
+}
+
+// A C struct's room on the adapter's stack, all zeros, so what the record doesn't name is.
+@(private = "file")
+struct_room :: proc(c: ^Lab_Con, use: Lab_IR_Struct_Use) -> int {
+	size := lab_mem_round(max(use.facts.size, 8), 8)
+	room := lab_mem_op(&c.b, "room", "obj", value = i64(size))
+	zero := lab_mem_const(&c.b, 0)
+	if size > 256 do lab_con_words(c, "memset", {room, zero, lab_mem_const(&c.b, i64(size))})
+	else do for at := 0; at < size; at += 8 do lab_mem_op(&c.b, "write", "", room, zero, i64(at), 8)
+	return room
+}
+
+// Where a record's fields are, and how wide each is.
+@(private = "file")
+record_fields :: proc(c: ^Lab_Con, t: ^Type) -> (offsets, widths: []int, ok: bool) {
+	shape, known := lab_con_shape_of(c.g, lab_box_ctype(t))
+	if !known || shape.kind != .Fields || len(shape.slots) != len(t.info.fields) do return nil, nil, false
+	offsets, widths = make([]int, len(shape.slots), context.temp_allocator), make([]int, len(shape.slots), context.temp_allocator)
+	_, _ = lab_mem_fields(c.g, shape.slots, shape.header, offsets) or_return
+	for slot, i in shape.slots {
+		layout := lab_mem_layout(c.g, slot.ct) or_return
+		widths[i] = layout.size
+	}
+	return offsets, widths, true
+}
+
+// A list's length and items, and how far apart and how wide they are.
+@(private = "file")
+list_items :: proc(c: ^Lab_Con, t: ^Type) -> (at: i64, stride: i64, width: int, layout: Lab_List_Layout, ok: bool) {
+	layout = c.g.lab_list_layouts[lab_layout_id(lab_box_ctype(t).id)] or_return
+	item := lab_mem_layout(c.g, layout.item) or_return
+	if item.size == 0 || item.align > 8 do return 0, 0, 0, layout, false
+	return layout.room ? 24 : 16, i64(lab_mem_round(item.size, item.align)), item.size, layout, true
+}
+
+// One number of a record's going where C has it, as stock's struct_into: one C has a type of its own for has to fit it.
+@(private = "file")
+number_into :: proc(c: ^Lab_Con, s: Site, c_type: string, value, room, at, width: int, what: string) {
+	if c_type != "" {
+		n, known := c_number(c_type, lab_ir_facts_of(c.g))
+		if !known {
+			c.ok = false
+			return
+		}
+		if n.wide < 8 || !n.signed {
+			whole := n.wide < 8 ? lab_mem_op(&c.b, "eq", "bool", value, lab_mem_op(&c.b, "extend", "i64", value, value = n.signed ? 1 : 0, width = n.wide)) : lab_mem_op(&c.b, "lt", "bool", lab_mem_const(&c.b, -1), value)
+			fits := lab_mem_op(&c.b, "when", "", whole)
+			unfit(c, s, "sl_c_unfit", value, what)
+			lab_mem_land(&c.b, fits)
+		}
+		lab_mem_op(&c.b, "write", "", room, value, i64(at), n.wide)
+		return
+	}
+	lab_mem_op(&c.b, "write", "", room, value, i64(at), width)
+}
+
+// And back, as stock's struct_back: one C has a type of its own for is extended from it, and an unsigned one of 64 bits has to fit an `int`.
+@(private = "file")
+number_back :: proc(c: ^Lab_Con, s: Site, c_type: string, room, at, width: int, what: string, check: bool) -> int {
+	if c_type == "" do return lab_mem_op(&c.b, "read", "i64", room, value = i64(at), width = width)
+	n, known := c_number(c_type, lab_ir_facts_of(c.g))
+	if !known {
+		c.ok = false
+		return 0
+	}
+	r := lab_mem_op(&c.b, "read", "i64", room, value = i64(at), width = n.wide)
+	if n.wide < 8 do r = lab_mem_op(&c.b, "extend", "i64", r, value = n.signed ? 1 : 0, width = n.wide)
+	if check && n.wide == 8 && !n.signed {
+		fits := lab_mem_op(&c.b, "unless", "", lab_mem_op(&c.b, "lt", "bool", r, lab_mem_const(&c.b, 0)))
+		unfit(c, s, "sl_c_unfit_back", r, what)
+		lab_mem_land(&c.b, fits)
+	}
+	return r
+}
+
+// What a record that's a C struct here holds, written where C has it in `room` from `base`.
+@(private = "file")
+struct_into :: proc(c: ^Lab_Con, s: Site, f: ^Fn_Info, t: ^Type, record, room, base: int, depth := 0) {
+	t := canon(t)
+	use, known := lab_ir_struct_use(lab_ir_facts_of(c.g), t)
+	in_c := c_struct_of(t)
+	offsets, widths, laid := record_fields(c, t)
+	if !known || !laid || depth > 16 || in_c.rest || len(in_c.lengths) != 0 {
+		c.ok = false
+		return
+	}
+	for field, i in t.info.fields {
+		ft := canon(field.type)
+		cf := in_c.fields[i]
+		fact := use.facts.fields[use.named[i]]
+		at := base + fact.offset
+		what := aprintf("`%s` of the `%s` given to `%s`", field.name, t.info.name, f.name)
+		switch {
+		case cf.pointer:
+			c.ok = false
+		case cf.count > 0:
+			list := lab_mem_op(&c.b, "read", "obj", record, value = i64(offsets[i]), width = 8)
+			head, stride, width, _, listed := list_items(c, ft)
+			size, _, _ := lab_ir_leaf(use.all, fact.type.canon)
+			if !listed || size == 0 {
+				c.ok = false
+				return
+			}
+			length := lab_mem_op(&c.b, "read", "i64", list, value = head, width = 8)
+			same := lab_mem_op(&c.b, "when", "", lab_mem_op(&c.b, "eq", "bool", length, lab_mem_const(&c.b, i64(cf.count))))
+			fail(c, s, aprintf("`%s` of a `%s` is an array of %d in C, and the list given to `%s` isn't that long", field.name, t.info.name, cf.count, f.name))
+			lab_con_zero(c)
+			lab_mem_land(&c.b, same)
+			items := lab_mem_op(&c.b, "read", "obj", list, value = head + 16, width = 8)
+			for k in 0 ..< cf.count {
+				v := lab_mem_op(&c.b, "read", "i64", items, value = i64(k)*stride, width = width)
+				number_into(c, s, cf.c_type, v, room, at + k*size, size, what)
+			}
+		case c_struct_of(ft) != nil:
+			struct_into(c, s, f, ft, lab_mem_op(&c.b, "read", "obj", record, value = i64(offsets[i]), width = 8), room, at, depth + 1)
+		case:
+			size, _, _ := lab_ir_leaf(use.all, fact.type.canon)
+			if size == 0 || cf.c_type == "" && size != widths[i] {
+				c.ok = false
+				return
+			}
+			v := lab_mem_op(&c.b, "read", "i64", record, value = i64(offsets[i]), width = widths[i])
+			number_into(c, s, cf.c_type, v, room, at, size, aprintf("%s, which is a C `%s`", what, cf.c_type))
+		}
+		if !c.ok do return
+	}
+}
+
+// What C left in a struct, as a new record. Each number is checked before
+// anything is made, so a panic leaves nothing behind.
+@(private = "file")
+struct_back :: proc(c: ^Lab_Con, s: Site, f: ^Fn_Info, t: ^Type, room, base: int, check: bool, depth := 0) -> int {
+	t := canon(t)
+	use, known := lab_ir_struct_use(lab_ir_facts_of(c.g), t)
+	in_c := c_struct_of(t)
+	offsets, widths, laid := record_fields(c, t)
+	if !known || !laid || depth > 16 || in_c.rest || len(in_c.lengths) != 0 {
+		c.ok = false
+		return 0
+	}
+	made := 0
+	if !check {
+		shape, _ := lab_con_shape_of(c.g, lab_box_ctype(t))
+		made = lab_con_object(c, lab_box_ctype(t), shape)
+	}
+	for field, i in t.info.fields {
+		ft := canon(field.type)
+		cf := in_c.fields[i]
+		fact := use.facts.fields[use.named[i]]
+		at := base + fact.offset
+		what := aprintf("`%s` left it in `%s` of a `%s` as a C `%s`", f.name, field.name, t.info.name, cf.c_type)
+		switch {
+		case cf.pointer:
+			c.ok = false
+		case cf.count > 0:
+			head, stride, width, layout, listed := list_items(c, ft)
+			size, _, _ := lab_ir_leaf(use.all, fact.type.canon)
+			if !listed || size == 0 {
+				c.ok = false
+				return 0
+			}
+			list, items: int
+			if !check {
+				list = lab_con_new_list(c, layout.owner, lab_mem_const(&c.b, i64(cf.count)))
+				lab_mem_op(&c.b, "write", "", list, lab_mem_const(&c.b, i64(cf.count)), head, 8)
+				items = lab_mem_op(&c.b, "read", "obj", list, value = head + 16, width = 8)
+			}
+			for k in 0 ..< cf.count {
+				v := number_back(c, s, cf.c_type, room, at + k*size, size, what, check)
+				if !check do lab_mem_op(&c.b, "write", "", items, v, i64(k)*stride, width)
+			}
+			if !check do lab_mem_op(&c.b, "write", "", made, list, i64(offsets[i]), 8)
+		case c_struct_of(ft) != nil:
+			inner := struct_back(c, s, f, ft, room, at, check, depth + 1)
+			if !check do lab_mem_op(&c.b, "write", "", made, inner, i64(offsets[i]), 8)
+		case:
+			size, _, _ := lab_ir_leaf(use.all, fact.type.canon)
+			if size == 0 || cf.c_type == "" && size != widths[i] {
+				c.ok = false
+				return 0
+			}
+			v := number_back(c, s, cf.c_type, room, at, size, what, check)
+			if !check do lab_mem_op(&c.b, "write", "", made, v, i64(offsets[i]), widths[i])
+		}
+		if !c.ok do return 0
+	}
+	return made
+}
+
 // Whether C is called with just what the caller passed, and gives back just what it returns.
 @(private = "file")
 plain :: proc(g: ^Gen, f: ^Fn_Info) -> bool {
 	d := f.decl
 	sig := d.c_sig
 	if sig == nil do return true
-	if sig.is_const || len(sig.params) != len(f.params) || (sig.ret_c_type != "" || sig.frees.text != "") && f.decl.is_blocking && g.tasks do return false
-	if _, known := c_number(sig.ret_c_type); sig.ret_c_type != "" && !known do return false
+	if sig.is_const || (sig.ret_c_type != "" || sig.frees.text != "") && f.decl.is_blocking && g.tasks do return false
+	if _, known := c_number(sig.ret_c_type, lab_ir_facts_of(g)); sig.ret_c_type != "" && !known do return false
 	if sig.frees.text != "" && sig.frees_fn == nil do return false
-	for x, i in sig.params do if x.kind != .Plain || x.arg != i || x.c_type != "" && (c_number(x.c_type).wide == 0 || f.decl.is_blocking && g.tasks) || x.pointer || x.length_of.text != "" || x.frees.text != "" do return false
-	return true
+	passed := 0
+	for x, i in sig.params {
+		strict_struct := g.ir_only != nil && c_struct_of(x.resolved) != nil && !f.decl.is_blocking
+		if x.c_type != "" && (c_number(x.c_type, lab_ir_facts_of(g)).wide == 0 || f.decl.is_blocking && g.tasks) || x.pointer && !strict_struct || x.frees.text != "" do return false
+		if x.arg >= 0 do passed += 1
+		if x.kind == .Plain && x.arg >= 0 && x.length_of.text == "" && (x.arg == i || g.ir_only != nil) do continue
+		// A strict import's `out` and `inout` numbers and the length of a string. See slot_of.
+		if g.ir_only == nil || f.decl.is_blocking do return false
+		if (x.kind == .Out || x.kind == .Inout) && x.length_of.text == "" && (lab_ir_slot_number(x.resolved) || strict_struct) do continue
+		if x.kind == .Length && x.arg < 0 && x.source >= 0 && types_equal(prune(sig.params[x.source].resolved), t_string) do continue
+		return false
+	}
+	return passed == len(f.params)
 }
 
 // Where a `blocking` one's arguments go in what it's handed on its task's stack, and then what it gives back. See blocking_extern_call.
@@ -220,7 +666,15 @@ lab_con_blocking :: proc(g: ^Gen, name: string, f: ^Fn_Info, calls: string, copi
 	inner := ret.kind == .Named && ret.info == option_info ? canon(ret.args[0]) : nil
 	outside := ret.kind == .Named && ret.info.kind == .Foreign || inner != nil && inner.kind == .Named && inner.info.kind == .Foreign
 	if c_struct_of(ret) != nil || inner != nil && c_struct_of(inner) != nil || ret.kind != .Void && ret.kind != .Prim && !copied && !outside do return nil
-	for p in f.params do if t := canon(p.type); t.kind != .Prim && !is_handle(t) && !runtime || c_struct_of(t) != nil do return nil
+	for p in f.params {
+		t := canon(p.type)
+		// An optional text or handle is a pointer or NULL by the time it's handed over.
+		if t.kind == .Named && t.info == option_info && len(t.args) == 1 {
+			inner := canon(t.args[0])
+			if inner.kind == .Prim && inner.prim == .String || is_handle(inner) do continue
+		}
+		if t.kind != .Prim && !is_handle(t) && !runtime || c_struct_of(t) != nil do return nil
+	}
 	at, width, size := blocking_fields(f)
 	c: Lab_Con
 	if size == 0 || !lab_con_begin(&c, g, name, {&lab_con_pointer}, nil) do return nil
@@ -275,7 +729,7 @@ lab_con_extern :: proc(g: ^Gen, call: ^Lab_Call, site: Lab_Extern) -> ^Lab_Funct
 	f := site.f
 	if f == nil || !plain(g, f) || !lab_con_wanted(g) || g.lab_ref_runtime != .Shared do return nil
 	c: Lab_Con
-	adapted := site.abi != "" || g.ir_only != nil && lab_ir_bundled(f)
+	adapted := site.abi != "" || g.ir_only != nil && (lab_ir_bundled(f) || lab_ir_own_import(g, f))
 	s := Site{site.location, adapted}
 	if call.deferred {
 		rows := site.sql == .RowsDone && len(f.params) == 1 && is_handle(canon(f.params[0].type))
@@ -325,7 +779,79 @@ lab_con_extern :: proc(g: ^Gen, call: ^Lab_Call, site: Lab_Extern) -> ^Lab_Funct
 		runtime = lib != nil && (lib.on_tasks || lib.lends_strings) || f.library == "prelude"
 	} else if f.decl.c_sig == nil do return nil
 	args := make([dynamic]Passed, context.temp_allocator)
-	for p, i in f.params {
+	sig := f.decl.c_sig
+	slots := make([dynamic]Slot, context.temp_allocator)
+	// A struct C returns in memory is written where it's handed first.
+	returned: Lab_IR_Struct_Use
+	returns_struct := false
+	gives_struct: u8
+	ret_room := -1
+	if sig != nil && sig.ret != nil && c_struct_of(sig.ret_resolved) != nil {
+		known: bool
+		returned, known = lab_ir_struct_use(lab_ir_facts_of(g), sig.ret_resolved)
+		if !known || thunk != "" || site.sql != .None do return nil
+		passable: bool
+		gives_struct, passable = lab_ir_struct_result(returned)
+		if !passable do return nil
+		returns_struct = true
+		ret_room = struct_room(&c, returned)
+		if gives_struct == 'm' do append(&args, Passed{ret_room, 'p'})
+	}
+	for ci in 0 ..< (sig != nil ? len(sig.params) : len(f.params)) {
+		i := ci
+		x: Extern_Param
+		if sig != nil {
+			x = sig.params[ci]
+			i = x.arg
+		}
+		if sig != nil && c_struct_of(x.resolved) != nil {
+			// A record that's a C struct here: copied into room of C's layout, which C is lent the address of, or which is passed by value.
+			use, known := lab_ir_struct_use(lab_ir_facts_of(g), x.resolved)
+			if !known || thunk != "" || site.sql != .None do return nil
+			room := struct_room(&c, use)
+			if x.kind != .Out {
+				if i < 0 || i >= len(c.fn.params) || c.fn.params[i] != "obj" do return nil
+				struct_into(&c, s, f, x.resolved, i, room, 0)
+			}
+			if !c.ok do return nil
+			switch {
+			case x.kind == .Out || x.kind == .Inout:
+				append(&slots, Slot{room, ci})
+				append(&args, Passed{room, 'p'})
+			case x.pointer:
+				append(&args, Passed{room, 'p'})
+			case:
+				ints, floats := 6, 8
+				for a in args {
+					switch a.how {
+					case 'd', 's', 'f': floats -= 1
+					case 'k':
+					case: ints -= 1
+					}
+				}
+				ints, floats = max(ints, 0), max(floats, 0)
+				kinds, passable := lab_ir_struct_words(use, &ints, &floats)
+				if !passable do return nil
+				for how, k in kinds do append(&args, Passed{lab_mem_op(&c.b, "read", "i64", room, value = i64(8*k), width = 8), how})
+			}
+			continue
+		}
+		if sig != nil && (x.kind == .Out || x.kind == .Inout) {
+			room := slot_of(&c, s, f, x, i)
+			if !c.ok do return nil
+			append(&slots, Slot{room, ci})
+			append(&args, Passed{room, 'p'})
+			continue
+		}
+		if i < 0 {
+			// The length of a string that's passed, as C's number.
+			if sig == nil || x.source < 0 || sig.params[x.source].arg < 0 || c.fn.params[sig.params[x.source].arg] != "obj" do return nil
+			length := lab_mem_op(&c.b, "read", "i64", sig.params[x.source].arg, value = 16, width = 8)
+			if x.c_type != "" do into_c(&c, s, f, x, length)
+			append(&args, Passed{length, 'i'})
+			continue
+		}
+		p := f.params[i]
 		t := canon(p.type)
 		object := c.fn.params[i] == "obj"
 		inner := t.kind == .Named && t.info == option_info ? canon(t.args[0]) : nil
@@ -368,15 +894,9 @@ lab_con_extern :: proc(g: ^Gen, call: ^Lab_Call, site: Lab_Extern) -> ^Lab_Funct
 			if !object do return nil
 			if f.library == "" do no_nul(&c, s, i, f.name)
 			append(&args, Passed{bytes_of(&c, i), 'p'})
-		case f.decl.c_sig != nil && f.decl.c_sig.params[i].c_type != "":
-			n, known := c_number(f.decl.c_sig.params[i].c_type)
-			if !known || object || how != 'i' do return nil
-			if n.wide < 8 || !n.signed {
-				whole := n.wide < 8 ? lab_mem_op(&c.b, "eq", "bool", i, lab_mem_op(&c.b, "extend", "i64", i, value = n.signed ? 1 : 0, width = n.wide)) : lab_mem_op(&c.b, "lt", "bool", lab_mem_const(&c.b, -1), i)
-				fits := lab_mem_op(&c.b, "when", "", whole)
-				unfit(&c, s, "sl_c_unfit", i, aprintf("`%s` of `%s`, which is a C `%s`", f.decl.c_sig.params[i].name, f.name, f.decl.c_sig.params[i].c_type))
-				lab_mem_land(&c.b, fits)
-			}
+		case sig != nil && x.c_type != "":
+			if object || how != 'i' do return nil
+			into_c(&c, s, f, x, i)
 			append(&args, Passed{i, how})
 		case:
 			append(&args, Passed{i, how})
@@ -391,7 +911,7 @@ lab_con_extern :: proc(g: ^Gen, call: ^Lab_Call, site: Lab_Extern) -> ^Lab_Funct
 	case f.library == "prelude" && name == "sl_string_quoted": name = "sl_out_quoted" // it's `static inline` in the runtime's
 	}
 	frees := f.decl.c_sig != nil && f.decl.c_sig.frees_fn != nil ? c_fn_name(f.decl.c_sig.frees_fn) : thunk != "" ? "free" : "" // of a string
-	ret_c, ret_is_c := c_number(f.decl.c_sig != nil ? f.decl.c_sig.ret_c_type : "")
+	ret_c, ret_is_c := c_number(f.decl.c_sig != nil ? f.decl.c_sig.ret_c_type : "", lab_ir_facts_of(g))
 	go :: proc(c: ^Lab_Con, thunk: string, f: ^Fn_Info, name: string, args: []Passed, gives: string) -> int {
 		return thunk != "" ? hand_over(c, thunk, f, args, gives) : enter(c, name, args, gives)
 	}
@@ -435,6 +955,80 @@ lab_con_extern :: proc(g: ^Gen, call: ^Lab_Call, site: Lab_Extern) -> ^Lab_Funct
 		return lab_con_end(&c)
 	}
 
+	if len(slots) > 0 || returns_struct {
+		// What C returned, if anything, and then what it left in each slot, as one value or a tuple.
+		if thunk != "" || site.sql != .None || sig == nil do return nil
+		parts := make([dynamic]int, context.temp_allocator)
+		objects := make([dynamic]bool, context.temp_allocator)
+		if returns_struct {
+			switch gives_struct {
+			case 'm': enter(&c, name, args[:], "p")
+			case 'i', 'f':
+				r := enter(&c, name, args[:], gives_struct == 'i' ? "p" : "d")
+				lab_mem_op(&c.b, "write", "", ret_room, r, 0, 8)
+			case 'o', 'q':
+				r := enter(&c, name, args[:], gives_struct == 'o' ? "o" : "q")
+				second := lab_mem_op(&c.b, "payload", "i64", r)
+				lab_mem_op(&c.b, "write", "", ret_room, r, 0, 8)
+				lab_mem_op(&c.b, "write", "", ret_room, second, 8, 8)
+			case: return nil
+			}
+			append(&parts, -1)
+			append(&objects, true)
+		} else if sig.ret != nil {
+			rt := canon(sig.ret_resolved)
+			if !lab_ir_slot_number(rt) do return nil
+			gives := gives_of(rt)
+			if ret_is_c do gives = aprintf("%s%d", ret_c.signed ? "i" : "u", ret_c.wide)
+			if gives == "" do return nil
+			r := enter(&c, name, args[:], gives)
+			if ret_is_c && ret_c.wide == 8 && !ret_c.signed {
+				fits := lab_mem_op(&c.b, "unless", "", lab_mem_op(&c.b, "lt", "bool", r, lab_mem_const(&c.b, 0)))
+				unfit(&c, s, "sl_c_unfit_back", r, aprintf("`%s` returned it as a C `%s`", f.decl.shown_as != "" ? f.decl.shown_as : f.name, sig.ret_c_type))
+				lab_mem_land(&c.b, fits)
+			}
+			append(&parts, r)
+			append(&objects, false)
+		} else do enter(&c, name, args[:], "v")
+		unwind(&c, s)
+		// Every number is checked before any record is made, so a panic leaves none behind.
+		if returns_struct do struct_back(&c, s, f, sig.ret_resolved, ret_room, 0, true)
+		for slot in slots {
+			x := sig.params[slot.param]
+			if c_struct_of(x.resolved) != nil {
+				struct_back(&c, s, f, x.resolved, slot.room, 0, true)
+				append(&parts, -1)
+				append(&objects, true)
+			} else {
+				append(&parts, slot_back(&c, s, f, x, slot.room))
+				append(&objects, false)
+			}
+		}
+		if returns_struct do parts[0] = struct_back(&c, s, f, sig.ret_resolved, ret_room, 0, false)
+		for slot, k in slots {
+			x := sig.params[slot.param]
+			at := k + (sig.ret != nil ? 1 : 0)
+			if c_struct_of(x.resolved) != nil do parts[at] = struct_back(&c, s, f, x.resolved, slot.room, 0, false)
+		}
+		if !c.ok do return nil
+		if len(parts) == 1 {
+			lab_mem_op(&c.b, "return", a = parts[0])
+			return lab_con_end(&c)
+		}
+		whole := lab_box_ctype(ret)
+		shape, known := lab_con_shape_of(g, whole)
+		if !known || shape.kind != .Fields || len(shape.slots) != len(parts) || call.result != "obj" do return nil
+		offsets := make([]int, len(shape.slots), context.temp_allocator)
+		if _, _, fits := lab_mem_fields(g, shape.slots, shape.header, offsets); !fits do return nil
+		made := lab_con_object(&c, whole, shape)
+		for part, k in parts {
+			layout, fits := lab_mem_layout(g, shape.slots[k].ct)
+			if !fits || shape.slots[k].ct.heap != objects[k] || layout.size == 0 || layout.size > 8 do return nil
+			lab_mem_op(&c.b, "write", "", made, part, i64(offsets[k]), layout.size)
+		}
+		lab_mem_op(&c.b, "return", a = made)
+		return lab_con_end(&c)
+	}
 	// An object it made is held before the task can stop.
 	switch {
 	case ret.kind == .Void:
@@ -468,8 +1062,11 @@ lab_con_extern :: proc(g: ^Gen, call: ^Lab_Call, site: Lab_Extern) -> ^Lab_Funct
 		               inner.kind == .Prim && inner.prim == .String
 		// The checked drop was registered with this handle's layout. A
 		// non-null result owns a fresh wrapper; NULL remains None.
+		// So does a handle the program's own prepared C gives, which its own `drops` closes.
 		strict_open := g.ir_only != nil && adapted && (site.sql == .Open && lab_db_handle(inner) ||
-		               runtime && site.sql == .None && lab_extern_handle(inner) && lab_ir_bundled(inner.info.drops))
+		               runtime && site.sql == .None && lab_extern_handle(inner) && lab_ir_bundled(inner.info.drops) ||
+		               !runtime && site.sql == .None && lab_extern_handle(inner) && lab_ir_own_import(g, f) &&
+		               inner.info.drops != nil && lab_ir_own_import(g, inner.info.drops))
 		if !strict_copy &&
 		   (site.abi == "" && !strict_open && site.sql != .MaybeText && (!runtime || is_handle(inner)) && !lab_pool_held(inner) ||
 		    !lab_ref_option(ret) && site.sql != .Open || c_struct_of(inner) != nil || !runtime && is_c_bytes(ret)) {
