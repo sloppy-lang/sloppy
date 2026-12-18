@@ -284,9 +284,11 @@ lab_lower_lambda :: proc(g: ^Gen, e: ^Expr, v: Lambda, res: Res_Lambda, t: ^Type
 		if gap != nil do gap.reason, gap.detail = "parameter", type_name(p)
 		if b == nil || b.boxed || b.is_var do return "", false
 		actual := lab_call_type(lab_binding_type(&l, b))
-		// Pool.use's signature has the engine Db; the checked binding still names the schema.
+		// Pool.use's signature has the engine Db; the checked binding still names the schema. A named schema's
+		// handle is its engine's, on PostgreSQL as on SQLite.
 		if !types_equal(actual, lab_call_type(p)) &&
-		   !(g.ir_only != nil && lab_schema_handle(p, actual) && p.info.pkg == c.sql_engines["sqlite"]) {
+		   !(g.ir_only != nil && lab_schema_handle(p, actual) &&
+		     (p.info.pkg == c.sql_engines["sqlite"] || p.info.pkg == c.sql_engines["postgres"])) {
 			return "", false
 		}
 		params[first+i] = p
@@ -740,6 +742,8 @@ lab_closure_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: 
 		call.params[i], call.args[i], call.takes[i] = kind, id, lab_reference(kind)
 	}
 	l.closures[name] = closure
+	// A lambda that captures nothing is one immortal object, as the ordinary C's static closure is: see lab_ir_closure_entry.
+	if _, lambda := e.res.(Res_Lambda); lambda && arity == 0 && l.gen.ir_only != nil do call.immortal = true
 	append(&l.fn.calls, call)
 	return lab_invoke(l, {op = "call", kind = "obj", a = len(l.fn.calls) - 1, line = int(e.pos.line)}), true
 }

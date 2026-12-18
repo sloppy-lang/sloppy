@@ -1,0 +1,31 @@
+// `freeze` and `toMut` reached through an optional chain: none gives none, and some gives a copy that later changes to the original don't reach,
+// as without the chain.
+type Relation = { schema: string, name: string }
+mutable type Catalog = { relations: MutList<Relation>, names: List<string> }
+
+fn inSchema(cat: Catalog?, schema: string): int {
+  return cat?.relations.freeze().filter(r => r.schema == schema).length ?? -1
+}
+
+fn frozen(cat: Catalog?): List<Relation>? {
+  return cat?.relations.freeze()
+}
+
+fn grown(cat: Catalog?): MutList<string>? {
+  return cat?.names.toMut()
+}
+
+fn main() {
+  let c = Catalog { relations: MutList.empty(), names: ["a"] }
+  c.relations.push(Relation { schema: "a", name: "x" })
+  c.relations.push(Relation { schema: "b", name: "y" })
+  c.relations.push(Relation { schema: "a", name: "z" })
+  print("${inSchema(Some(c), "a")} ${inSchema(Some(c), "c")} ${inSchema(None, "a")}") // expect: 2 0 -1
+  let before = frozen(Some(c)) ?? []
+  c.relations.push(Relation { schema: "c", name: "w" })
+  print("${before.length} ${c.relations.length} ${before.map(r => r.name).join(",")}") // expect: 3 4 x,y,z
+  print("${frozen(None)?.length ?? -1}") // expect: -1
+  let more = grown(Some(c)) else { return }
+  more.push("b")
+  print("${more.length} ${c.names.length} ${grown(None)?.length ?? -1}") // expect: 2 1 -1
+}

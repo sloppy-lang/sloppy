@@ -25,7 +25,7 @@ lab_global_literal :: proc(l: ^Lab_Lowering, e: ^Expr, b: ^Binding, kind: string
 	}
 	if !l.early && (b.at_start != nil || kind == "obj" || lab_string_wrapper(b.type)) {
 		if !types_equal(b.type, lab_body_type(l, e)) || lab_kind(b.type) != kind &&
-		   !(l.gen.ir_only != nil && kind == "obj" && (is_decimal(b.type) || lab_interface(b.type))) {return 0, false}
+		   !(l.gen.ir_only != nil && kind == "obj" && (is_decimal(b.type) || lab_interface(b.type) || lab_nullable(b.type))) {return 0, false}
 		if b.at_start != nil && b.at_start.extern_const != nil {
 			if b.at_start.value == nil do return 0, false
 			return lab_expr(l, b.at_start.value)

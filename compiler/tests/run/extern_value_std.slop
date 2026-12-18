@@ -1,0 +1,9 @@
+// A std function used as a value, as tests/run/extern_values.slop uses `math.sqrt`: a closure whose body is the call, kept, passed and mapped with.
+import std/math
+
+fn apply(f: fn(float): float, x: float): float { return f(x) }
+
+fn main() {
+  let root = math.sqrt
+  print("${root(16.0)} ${[4.0, 9.0].map(math.sqrt)} ${apply(math.floor, 2.5)}") // expect: 4.0 [2.0, 3.0] 2.0
+}

@@ -162,6 +162,9 @@ lab_con_byte_at :: proc(g: ^Gen, call: ^Lab_Call, at: string) -> ^Lab_Function {
 	lab_mem_op(&c.b, "return", a = lab_mem_op(&c.b, "read", "i64", lab_mem_op(&c.b, "offset", "obj", bytes, 1, 1), width = 1))
 	lab_mem_land(&c.b, outside)
 	lab_con_words(&c, "sl_bytes_index_unfit", {lab_con_location(&c, at), 1, length})
+	// Without tasks no soft panic hook is ever set, so the failed check never returns. Saying so lets a loop that reads bytes keep no call
+	// on any path that goes round again, so the length and the data can be read once before it.
+	if !g.tasks do lab_mem_op(&c.b, "trap")
 	lab_con_zero(&c)
 	return lab_con_end(&c)
 }

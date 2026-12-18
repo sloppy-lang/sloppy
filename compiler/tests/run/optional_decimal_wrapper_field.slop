@@ -1,0 +1,13 @@
+// What a one-value type over a decimal holds, through an optional chain on a list of optionals, as tests/sql/decimal_rows.slop reads a nullable
+// `numeric` column bound to such a type: the decimal when there's one, and `None` when there isn't, with digits too many to fit in place too.
+import std/decimal { Decimal }
+
+type Price(Decimal) where self >= 0
+
+fn main() {
+  let big: Decimal = 123456789012345678901234567890.125
+  let bound: List<Price?> = [Some(Price(big).expect("positive")), None, Some(Price(4.20))]
+  print("${bound[0]?.value ?? 0} ${bound[1]?.value ?? 7} ${bound[2]?.value ?? 0}") // expect: 123456789012345678901234567890.125 7 4.20
+  let first: Decimal? = bound[0]?.value
+  print("${first == Some(big)} ${bound[1]?.value == None} ${bound[1] == None}") // expect: true true true
+}

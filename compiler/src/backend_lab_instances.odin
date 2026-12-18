@@ -402,9 +402,25 @@ lab_default_factory :: proc(e: ^Expr) -> bool {
 	if !ok || call.receiver != nil || call.f == nil || call.f.decl == nil ||
 	   call.f.decl.body == nil || about_caller(call.f) || !lab_result_closed(e.type) {return false}
 	for t in call.to do if !lab_result_closed(t) do return false
-	for arg in call.slots {
-		if arg == nil || !lab_result_closed(arg.type) do return false
+	// A text with no interpolation is as plain as a number, as in `http.request("GET", "/")`,
+	// and so is a parameter the factory leaves to its own such default.
+	plain :: proc(e: ^Expr) -> bool {
+		if is_default_literal(e) do return true
+		if text, ok := e.v.(String_Lit); ok do return len(text.parts) == 0
+		if list, ok := e.v.(List_Lit); ok do return len(list.items) == 0
+		return false
+	}
+	for arg, i in call.slots {
+		if arg == nil && call.f.has_self do return false
+		if arg == nil {
+			if i >= len(call.f.decl.args) do return false
+			given := call.f.decl.args[i].default
+			if given == nil || !lab_result_closed(given.type) || !plain(given) do return false
+			continue
+		}
+		if !lab_result_closed(arg.type) do return false
 		if is_default_literal(arg) do continue
+		if text, ok := arg.v.(String_Lit); ok && len(text.parts) == 0 do continue
 		some, made := arg.res.(Res_Variant_Call)
 		if !made || some.info != option_info || some.index != 0 || len(some.slots) != 1 || !is_default_literal(some.slots[0]) do return false
 	}

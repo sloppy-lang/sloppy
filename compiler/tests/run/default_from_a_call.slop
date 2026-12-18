@@ -1,0 +1,19 @@
+// A parameter whose default is a call, with plain text for an argument and another left to that function's own default, as tests/sql/session.slop
+// passes `from: Request = http.request("GET", "/")`: the default is made at each call that leaves it out, and a call that gives one uses that.
+type Req = { method: string, path: string, headers: List<string> }
+
+fn request(method: string, path: string, headers: List<string> = []): Req {
+  return Req { method: method, path: path, headers: headers }
+}
+
+fn begin(user: string, from: Req = request("GET", "/")): Result<string> {
+  if user == "" { return Err(Error("nobody")) }
+  return Ok("${user} ${from.method} ${from.path} ${from.headers.length}")
+}
+
+fn main(): Result<void> {
+  print(try begin("ada")) // expect: ada GET / 0
+  print(try begin("bob", from: request("POST", "/b", headers: ["x"]))) // expect: bob POST /b 1
+  print("${begin("").isErr()}") // expect: true
+  return Ok()
+}

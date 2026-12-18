@@ -10,14 +10,21 @@ LAB_PARTS :: 4
 // This checks the compiler's in-memory IR, before a writer changes its shape.
 // `cuts` are where to divide the functions between threads, in order.
 lab_verify :: proc(module: Lab_Module, cuts: ..int) -> string {
+	return lab_verify_module(module, false, cuts)
+}
+
+// With `bodies_clean`, every body has been verified with nothing wrong already, by lab_verify_early_start.
+lab_verify_module :: proc(module: Lab_Module, bodies_clean: bool, cuts: []int) -> string {
 	if module.version != 2 do return "expected backend IR v2"
 	symbols: map[string]bool
 	defer delete(symbols)
 	for item in module.data {
-		if !utf8.valid_string(string(item.bytes)) do return "bad literal bytes"
+		// A string is UTF-8. Bytes, which only `build.files` makes, are any bytes and have their layout.
+		prefix := item.record != "" ? "lab_bytes_" : "lab_str_"
+		if item.record == "" && !utf8.valid_string(string(item.bytes)) do return "bad literal bytes"
 		digest := sha256_hex(item.bytes)
 		defer delete(digest)
-		if !strings.has_prefix(item.symbol, "lab_str_") || item.symbol[len("lab_str_"):] != digest || item.symbol in symbols {
+		if !strings.has_prefix(item.symbol, prefix) || item.symbol[len(prefix):] != digest || item.symbol in symbols {
 			return "bad or duplicate literal symbol"
 		}
 		symbols[item.symbol] = true
@@ -51,7 +58,11 @@ lab_verify :: proc(module: Lab_Module, cuts: ..int) -> string {
 	// Body verification indexes the call and getter tables. Check those
 	// in source order first. A bad table takes precedence over its own
 	// body, but not over a bad instruction in an earlier function.
-	end, first := lab_verify_tables(module.functions, definitions)
+	end, first := len(module.functions), ""
+	agreed := false
+	when ODIN_OS == .Linux && ODIN_ARCH == .amd64 do agreed = len(cuts) > 0 && lab_verify_tables_parts(module.functions, definitions, cuts)
+	if !agreed do end, first = lab_verify_tables(module.functions, definitions)
+	if bodies_clean do return first
 	module := module
 	module.functions = module.functions[:end]
 	when ODIN_OS == .Linux && ODIN_ARCH == .amd64 {
@@ -67,7 +78,9 @@ lab_verify :: proc(module: Lab_Module, cuts: ..int) -> string {
 	return first
 }
 
-lab_verify_range :: proc(module: Lab_Module, workspace, live_words: int) -> string {
+// Without `identity`, a body the same as the one before but for what its calls are named is taken as verified too, since what they're
+// named isn't read here: see lab_verify_early_start, which verifies while they're being named.
+lab_verify_range :: proc(module: Lab_Module, workspace, live_words: int, identity := true) -> string {
 	v := new(Lab_Verifier)
 	defer free(v)
 	available := make([]u64, live_words)
@@ -75,22 +88,60 @@ lab_verify_range :: proc(module: Lab_Module, workspace, live_words: int) -> stri
 	defer delete(available)
 	defer delete(owned)
 	v.available, v.owned = available, owned
-	v.tasks, v.data_count = module.tasks, len(module.data)
+	v.tasks, v.data_count, v.data = module.tasks, len(module.data), module.data
 	for &f in module.functions {
-		if v.fn != nil && lab_verify_same_body(v.fn, &f) do continue
+		if v.fn != nil && lab_verify_same_body(v.fn, &f, identity) do continue
 		if err := lab_verify_body(v, &f); err != "" do return aprintf("%s:%d: %s", f.name, v.pc, err)
 	}
 	return ""
 }
 
+// What the call and getter tables of the functions so far have said.
+Lab_Tables :: struct {
+	imports: map[string]^Lab_Call,
+	ref_payloads: map[string]string,
+	getters: map[[2]string]Lab_Field,
+}
+
 @(private = "file")
 lab_verify_tables :: proc(functions: []Lab_Function, definitions: map[string]^Lab_Function) -> (int, string) {
-	imports: map[string]^Lab_Call
-	ref_payloads: map[string]string
-	getters: map[[2]string]Lab_Field
-	defer delete(imports)
-	defer delete(ref_payloads)
-	defer delete(getters)
+	t: Lab_Tables
+	defer delete(t.imports)
+	defer delete(t.ref_payloads)
+	defer delete(t.getters)
+	return lab_verify_tables_in(functions, definitions, &t)
+}
+
+// Whether the tables of parts, each checked on its own, also agree with
+// each other. If they don't, check them in order to find the first error:
+// this may also refuse a few that would pass in order.
+lab_tables_agree :: proc(parts: []Lab_Tables) -> bool {
+	all := parts[0]
+	for &part in parts[1:] {
+		for symbol, call in part.imports {
+			prev, found := all.imports[symbol]
+			if !found {
+				all.imports[symbol] = call
+			} else if !lab_verify_same_signature({prev.result, prev.params, prev.takes, prev.records}, {call.result, call.params, call.takes, call.records}) {
+				return false
+			}
+		}
+		for option, payload in part.ref_payloads {
+			old, known := all.ref_payloads[option]
+			if known && old != payload do return false
+			all.ref_payloads[option] = payload
+		}
+		for key, field in part.getters {
+			prev, found := all.getters[key]
+			if found && prev != field do return false
+			all.getters[key] = field
+		}
+	}
+	return true
+}
+
+lab_verify_tables_in :: proc(functions: []Lab_Function, definitions: map[string]^Lab_Function, t: ^Lab_Tables) -> (int, string) {
+	imports, ref_payloads, getters := &t.imports, &t.ref_payloads, &t.getters
 	for &f, i in functions {
 		// A repeated table cannot add an import or change an existing
 		// signature. Compare lengths too, before indexing unchecked data.
@@ -206,7 +257,7 @@ lab_verify_same_signature :: proc(a, b: Lab_Verify_Signature) -> bool {
 // types, edges and local tables agree. The module still checks each import
 // and field above. Task mode and literals are shared. On any mismatch let
 // lab_verify_body report the usual first error.
-lab_verify_same_body :: proc(prev, f: ^Lab_Function) -> bool {
+lab_verify_same_body :: proc(prev, f: ^Lab_Function, identity := true) -> bool {
 	if len(prev.code) != len(f.code) || (prev.file == "") != (f.file == "") do return false
 	if !lab_verify_same_signature(
 		{prev.result, prev.params[:], prev.takes[:], prev.records},
@@ -214,7 +265,7 @@ lab_verify_same_body :: proc(prev, f: ^Lab_Function) -> bool {
 	) {
 		return false
 	}
-	if !lab_same_tables(prev, f) do return false
+	if !lab_same_tables(prev, f, identity) do return false
 	for &ins, i in f.code {
 		old := &prev.code[i]
 		if ins.op != old.op || ins.kind != old.kind do return false
@@ -232,12 +283,12 @@ lab_verify_same_body :: proc(prev, f: ^Lab_Function) -> bool {
 }
 
 @(private = "file")
-lab_same_tables :: proc(prev, f: ^Lab_Function) -> bool {
+lab_same_tables :: proc(prev, f: ^Lab_Function, identity := true) -> bool {
 	if len(prev.calls) != len(f.calls) || len(prev.fields) != len(f.fields) do return false
 	for &field, i in f.fields do if field != prev.fields[i] do return false
 	for &call, i in f.calls {
 		old := &prev.calls[i]
-		if call.symbol != old.symbol || call.instance != old.instance || call.deferred != old.deferred ||
+		if identity && (call.symbol != old.symbol || call.instance != old.instance) || call.deferred != old.deferred ||
 		   call.no_release != old.no_release || call.result != old.result || !slice.equal(call.args, old.args) ||
 		   !slice.equal(call.params, old.params) || !slice.equal(call.takes, old.takes) ||
 		   !slice.equal(call.records, old.records) {return false}
@@ -271,6 +322,7 @@ Lab_Verify_State :: struct {
 Lab_Verifier :: struct {
 	tasks: bool,
 	data_count: int,
+	data: []Lab_Data,
 	fn: ^Lab_Function,
 	pc, next: int,
 	state: Lab_Verify_State,
@@ -278,6 +330,7 @@ Lab_Verifier :: struct {
 	owned: []u16,
 	incoming: [LAB_VERIFY_LIMIT]Lab_Verify_State,
 	seen, queued, borrowed: [LAB_VERIFY_LIMIT]bool,
+	immortal: [LAB_VERIFY_LIMIT]bool, // a literal or an immortal call's result: given away without a count
 	layouts: [LAB_VERIFY_LIMIT]string,
 	pushes: [LAB_VERIFY_LIMIT]Lab_Verify_Defer,
 	loaded: [LAB_MAX_PARAMS]int, // pc + 1, or zero if not bound yet
@@ -313,6 +366,7 @@ lab_verify_body :: proc(v: ^Lab_Verifier, f: ^Lab_Function) -> string {
 	slice.fill(v.seen[:n], false)
 	slice.fill(v.queued[:n], false)
 	slice.fill(v.borrowed[:n], false)
+	slice.fill(v.immortal[:n], false)
 	slice.fill(v.layouts[:n], "")
 	words := lab_live_words(n)
 	row_at :: proc(v: ^Lab_Verifier, row, n, words: int) -> Lab_Verify_State {
@@ -415,6 +469,7 @@ lab_verify_use :: proc(v: ^Lab_Verifier, id: int, kind: string, record := "") ->
 }
 
 lab_verify_consume :: proc(v: ^Lab_Verifier, id: int) -> string {
+	if v.state.owned[id] == 0 && v.immortal[id] do return ""
 	if v.state.owned[id] == 0 do return tprintf("no ownership of %%%d", id)
 	v.state.owned[id] -= 1
 	if v.state.owned[id] == 0 && !v.borrowed[id] do v.state.available[id/64] &~= u64(1) << uint(id%64)

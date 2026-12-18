@@ -16,9 +16,11 @@ Lab_IR_Runner :: struct {
 // an intrinsic, a layout operation, or an independently checked import.
 Lab_IR_Program :: struct {
 	module: Lab_Module,
+	release: bool, // an optimized build: the count changes are inline, as sloppy.h's are
 	entry: string,
 	rule_entries: []string,
 	imports: map[^Fn_Decl]string,
+	facts: ^Lab_IR_Facts, // what the prepared headers say, for this build alone
 	symbols: map[string]string,
 	shapes: map[string]Lab_Shape,
 	gen: ^Gen,
@@ -100,7 +102,8 @@ lab_ir_publish :: proc(l: ^Lab_Lowering) -> bool {
 	for name, message in l.same_panics do g.lab_same_panics[name] = message
 	for name, t in l.assert_formats do g.lab_shown[name] = t
 	for name, shape in l.shapes do g.ir_only.shapes[name] = shape
-	for id, i in l.literal_ops do l.fn.code[id].a = lab_data_id(g, l.literals[i])
+	for id, i in l.literal_ops do l.fn.code[id].a = lab_data_id(g, l.literals[i], l.literal_records[i])
+	lab_hand_over(&l.fn)
 	append(&g.lab, lab_freeze(l.fn))
 	return true
 }
@@ -337,8 +340,15 @@ lab_ir_callee :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) {
 			if _, ok := lab_ir_list(l.gen, result); !ok do return
 		case "List.toMut", "MutList.freeze":
 			if res.receiver == nil do return
-			if _, ok := lab_ir_list(l.gen, lab_body_type(l, res.receiver)); !ok do return
-			if _, ok := lab_ir_list(l.gen, lab_body_type(l, e)); !ok do return
+			receiver, result := lab_body_type(l, res.receiver), lab_body_type(l, e)
+			// In an optional chain both are the chain's options; the
+			// method is instantiated for what they hold, as below.
+			if chain_is_optional(e) {
+				if p := prune(receiver); p != nil && p.kind == .Named && p.info == option_info && len(p.args) == 1 do receiver = p.args[0]
+				if lab_ref_option(result) do result = result.args[0]
+			}
+			if _, ok := lab_ir_list(l.gen, receiver); !ok do return
+			if _, ok := lab_ir_list(l.gen, result); !ok do return
 		case "Bytes.new":
 			if len(res.slots) != 1 || res.slots[0] == nil do return
 			if _, ok := lab_ir_list(l.gen, lab_body_type(l, res.slots[0])); !ok do return
@@ -458,13 +468,29 @@ lab_ir_callee :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) {
 	}
 }
 
+// The prepared driver for the program's SQL engines: SQLite, PostgreSQL or
+// both, where the shared header asks each connection for its engine.
+lab_ir_sql_driver :: proc() -> string {
+	pg, sqlite := c.sql_engines["postgres"] != nil, c.sql_engines["sqlite"] != nil
+	if len(c.sql_engines) != (pg ? 1 : 0) + (sqlite ? 1 : 0) do return ""
+	return pg && sqlite ? "pg-sqlite" : pg ? "pg" : sqlite ? "sqlite" : ""
+}
+
+// The engine whose part of dynamicsql a strict build links, or "".
+lab_ir_dynamic_engine :: proc() -> string {
+	if lab_ir_sql_driver() == "" || c.sql_engines[c.sql_engine] == nil do return ""
+	return c.sql_engine
+}
+
 // Only the bundled declarations can select a runtime ABI. Compare their
 // resolved types with independent header facts before emitting any objects.
 lab_ir_bundled :: proc(f: ^Fn_Info) -> bool {
 	if f == nil || f.pkg == nil || f.decl == nil || !f.decl.is_extern do return false
 	if f.library == "dynamicsql" {
-		sqlite := c.sql_engines["sqlite"]
-		if sqlite == nil || len(c.sql_engines) != 1 ||
+		// Its engine part is the program's first engine's, as in build_library.
+		engine := lab_ir_dynamic_engine()
+		primary := c.sql_engines[engine]
+		if primary == nil ||
 		   f.pkg.lib == nil || f.pkg.lib != find_library("dynamicsql") || f.decl.is_blocking ||
 		   f.decl.c_header != "sl_dynamicsql.h" || !strings.has_prefix(f.name, "sl_dyn_") {return false}
 		if f.decl.c_sig != nil && f.decl.c_sig.checked do return true
@@ -474,7 +500,7 @@ lab_ir_bundled :: proc(f: ^Fn_Info) -> bool {
 		case "sl_dyn_start", "sl_dyn_param", "sl_dyn_transaction", "sl_dyn_backend_pid", "sl_dyn_keep_notices", "sl_dyn_next_notice":
 			if len(f.params) == 0 do return false
 			db := prune(f.params[0].type)
-			return lab_db_handle(db) && db.info.pkg == sqlite && db.info.name == "Db"
+			return lab_db_handle(db) && db.info.pkg == primary && db.info.name == "Db"
 		}
 		return false
 	}
@@ -484,18 +510,23 @@ lab_ir_bundled :: proc(f: ^Fn_Info) -> bool {
 	if is_sql_pkg(f.pkg) {
 		// The shared driver's dispatch is for the engines it was built
 		// with. Never give a PostgreSQL connection to a SQLite-only copy.
-		sqlite := c.sql_engines["sqlite"]
-		if sqlite == nil || len(c.sql_engines) != 1 do return false
+		if lab_ir_sql_driver() == "" do return false
+		if f.pkg == c.sql_pkg do return f.decl.c_sig.header == "sloppy_db.h" && strings.has_prefix(f.name, "sl_db_")
 		// A library overlay can rename the original declaration to
 		// $previousN_... without changing the symbol it imports.
-		return f.pkg == sqlite && f.decl.c_sig.header == "sloppy_sqlite.h" && strings.has_prefix(c_fn_name(f), "sl_sqlite_") ||
-		       f.pkg == c.sql_pkg && f.decl.c_sig.header == "sloppy_db.h" && strings.has_prefix(f.name, "sl_db_")
+		for engine, pkg in c.sql_engines {
+			if f.pkg != pkg do continue
+			header := engine == "sqlite" ? "sloppy_sqlite.h" : "sloppy_pg.h"
+			return f.decl.c_sig.header == header && strings.has_prefix(c_fn_name(f), engine_c_prefix(engine))
+		}
+		return false
 	}
 	switch f.library {
 	case "notify":
-		return c.libraries_imported["notify"] && c.sql_engines["sqlite"] != nil && len(c.sql_engines) == 1 &&
-		       f.pkg.lib != nil && f.pkg.lib == find_library("notify") && f.decl.c_sig.header == "sloppy_sqlite.h" &&
-		       strings.has_prefix(f.name, "sl_sqlite_notify_")
+		if !c.libraries_imported["notify"] || len(c.sql_engines) != 1 || f.pkg.lib == nil || f.pkg.lib != find_library("notify") do return false
+		// PostgreSQL's part also reads a failed connection's state and gives one up after a fork.
+		if c.sql_engines["postgres"] != nil do return f.decl.c_sig.header == "sloppy_pg.h" && strings.has_prefix(f.name, "sl_pg_")
+		return c.sql_engines["sqlite"] != nil && f.decl.c_sig.header == "sloppy_sqlite.h" && strings.has_prefix(f.name, "sl_sqlite_notify_")
 	case "prelude":
 		return f.pkg == c.prelude && f.decl.c_sig.header == "sloppy.h" &&
 		       (lab_adapted_extern(f) || strings.has_prefix(f.name, "sl_json_") || strings.has_prefix(f.name, "sl_bytes_") ||
@@ -515,11 +546,14 @@ lab_ir_bundled :: proc(f: ^Fn_Info) -> bool {
 		return f.pkg.lib != nil && f.pkg.lib == find_library("http") && f.decl.c_sig.header == "http.h" &&
 		       (strings.has_prefix(f.name, "sl_http_") || strings.has_prefix(f.name, "sl_ws_"))
 	case "fetch":
+		// `import std/otel` replaces the calls that send, and the replaced extern
+		// keeps its symbol under the name `$previousN_...`.
 		return f.pkg.lib != nil && f.pkg.lib == find_library("fetch") && f.decl.c_sig.header == "fetch.h" &&
-		       strings.has_prefix(f.name, "sl_fetch_")
+		       strings.has_prefix(c_fn_name(f), "sl_fetch_")
 	case "math":
 		return f.pkg.lib != nil && f.pkg.lib == find_library("math") && f.decl.c_sig.header == "math.h"
-	case "process", "watch", "time", "regex", "binary", "gzip", "archive", "net", "mail", "term", "pgparse", "random", "zstd", "brotli":
+	case "process", "watch", "time", "regex", "binary", "gzip", "archive", "net", "mail", "term", "pgparse", "random", "zstd", "brotli", "gooey":
+		if f.library == "gooey" && f.decl.c_sig.header == "math.h" do return f.pkg.lib != nil && f.pkg.lib == find_library("gooey")
 		return f.pkg.lib != nil && f.pkg.lib == find_library(f.library) && f.decl.c_sig.header == tprintf("%s.h", f.pkg.lib.c_name)
 	}
 	return false
@@ -534,7 +568,11 @@ lab_ir_bundle_signature :: proc(g: ^Gen, f: ^Fn_Info) -> bool {
 		if t == t_int do return "int64_t"
 		if t == t_bool do return "bool"
 		if lib == "notify" {
-			if !result && lab_db_handle(t) && t.info.pkg == c.sql_engines["sqlite"] && t.info.name == "Db" do return "SlSqliteDb *"
+			if !result && lab_db_handle(t) && t.info.name == "Db" {
+				if t.info.pkg == c.sql_engines["sqlite"] do return "SlSqliteDb *"
+				if t.info.pkg == c.sql_engines["postgres"] do return "SlPgDb *"
+			}
+			if result && lab_float_type(t) && c.sql_engines["postgres"] != nil do return "double"
 			return t == t_string ? "const char *" : ""
 		}
 		if is_sql_pkg(f.pkg) {
@@ -542,18 +580,31 @@ lab_ir_bundle_signature :: proc(g: ^Gen, f: ^Fn_Info) -> bool {
 			if t.kind == .Named && t.info == option_info do t = prune(t.args[0])
 			if t == t_string do return "const char *"
 			if t.kind != .Named || t.info.pkg != f.pkg || t.info.kind != .Foreign do return ""
+			pg := f.pkg.engine == "postgres"
 			switch t.info.name {
-			case "Db": return "SlSqliteDb *"
-			case "DbRows": return "SlSqliteRows *"
+			case "Db": return pg ? "SlPgDb *" : "SlSqliteDb *"
+			case "DbRows": return pg ? "SlPgRows *" : "SlSqliteRows *"
 			case "$DbAny", "$PoolHeld": return "void *"
 			case "$DbStreamReader": return "SlDbReader *"
 			}
 			return ""
 		}
 		if lib == "time" do return t == t_string ? "const char *" : ""
+		if lib == "gooey" {
+			// Gooey takes and gives C strings, which the adapter copies,
+			// and its own opaque handles, which only its functions drop.
+			if lab_float_type(t) do return "double"
+			if result && lab_ref_option(t) && t.args[0] == t_string do return "const char *"
+			if t == t_string do return "const char *"
+			if t.kind == .Named && t.info.kind == .Foreign && t.info.pkg == f.pkg && t.info.drops != nil &&
+			   t.info.drops.library == "gooey" && t.info.drops.pkg == f.pkg {
+				return aprintf("%s *", t.info.name)
+			}
+			return ""
+		}
 		if lib == "math" do return types_equal(t, t_float) ? "double" : ""
 		if lib == "dynamicsql" && !result {
-			if lab_db_handle(t) && t.info.pkg == c.sql_engines["sqlite"] && t.info.name == "Db" do return "void *"
+			if lab_db_handle(t) && t.info.pkg == c.sql_engines[lab_ir_dynamic_engine()] && t.info.name == "Db" do return "void *"
 			if t == t_string do return "SlString *"
 			if lab_ref_option(t) && t.args[0] == t_string do return "const char *"
 		}
@@ -601,8 +652,10 @@ lab_ir_bundle_signature :: proc(g: ^Gen, f: ^Fn_Info) -> bool {
 		args[i] = abi(p.type, f, false)
 		if args[i] == "" do return false
 	}
-	key := is_sql_pkg(f.pkg) || f.library == "notify" ? "sqlite" : f.library
+	key := is_sql_pkg(f.pkg) || f.library == "notify" ? lab_ir_sql_driver() : f.library
 	if key == "grpc" do key = "http"
+	// Gooey's own `extern "math.h"` block is the system libm in the link recipe.
+	if key == "gooey" && f.decl.c_sig.header == "math.h" do key = "math"
 	if key == "log" && f.name == "sl_colors_for" {
 		if len(args) != 1 || args[0] != "int64_t" || f.decl.c_sig.params[0].c_type != "int" do return false
 		args[0], key = "int", "prelude"
@@ -662,10 +715,16 @@ lab_ir_import_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result
 	} else {
 		symbol = l.gen.ir_only.imports[f.decl]
 		if symbol == "" || n != len(f.params) do return 0, false
+		// A handle, also inside an option, needs its layout and drop.
+		ret := prune(f.ret)
+		if ret != nil && ret.kind == .Named && ret.info == option_info && len(ret.args) == 1 do ret = prune(ret.args[0])
+		if lab_extern_handle(ret) && !lab_ir_require(l.gen, ret) do return 0, false
+		for p in f.params do if lab_extern_handle(p.type) && !lab_ir_require(l.gen, p.type) do return 0, false
 		// Only int64_t throughout can go straight to the archive. The shared
-		// adapter range-checks cint arguments and sign-extends cint results.
+		// adapter range-checks cint arguments and sign-extends cint results,
+		// and hands a `blocking` one to the pool, as stock's call does.
 		sig := f.decl.c_sig
-		adapt := sig.ret_c_type != "" || sig.ret_resolved != t_int
+		adapt := sig.ret_c_type != "" || sig.ret_resolved != t_int || f.decl.is_blocking
 		for p in sig.params do adapt ||= p.c_type != "" || p.resolved != t_int
 		if adapt {
 			l.gen.fc.lab_extern_names[e] = symbol
@@ -683,4 +742,11 @@ lab_ir_import_call :: proc(l: ^Lab_Lowering, e: ^Expr, res: Res_Call) -> (result
 	}
 	l.gen.ir_only.symbols[name] = symbol
 	return lab_text_call(l, e, call), true
+}
+
+// A strict build's call into the program's own C, checked against the
+// header: it holds and closes its own handles and NULL checks results as
+// stock's extern_call does, with the actual C signature in c_sig.
+lab_ir_own_import :: proc(g: ^Gen, f: ^Fn_Info) -> bool {
+	return g.ir_only != nil && f.library == "" && f.decl != nil && f.decl.c_sig != nil && g.ir_only.imports[f.decl] != ""
 }

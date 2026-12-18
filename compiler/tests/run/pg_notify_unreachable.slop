@@ -1,0 +1,25 @@
+// `import std/notify` on PostgreSQL alone, with no server in the directory it's told to use: the hub's first connection fails and `connect` says why,
+// and a note can't be published on a connection that was never made. Nothing here needs a server; tests/sql/notify.slop has one.
+import std/notify
+import std/sql { Db, DbError }
+
+schema {}
+
+type Posted: Marshal = { id: int }
+
+let POSTED: notify.Topic<Posted> = notify.Topic { name: "pn_posted" }
+
+let URL = "postgresql://u@/d?host=/nonexistent-sloppy-notify&connect_timeout=2"
+
+fn main() {
+  scope s {
+    match notify.connect(s, () => Db.connect(URL)) {
+      Ok(_) => print("listening")
+      Err(e) => print("${e.state} ${e.message.contains("/nonexistent-sloppy-notify")}") // expect: 08000 true
+    }
+  }
+  match Db.connect(URL) {
+    Ok(db) => print("${notify.publish(db, POSTED, Posted { id: 1 }).isOk()}")
+    Err(e) => print("publish: ${e.state}") // expect: publish: 08000
+  }
+}

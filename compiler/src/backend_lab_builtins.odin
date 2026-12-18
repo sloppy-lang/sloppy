@@ -100,6 +100,9 @@ lab_table :: proc(t: ^Type) -> bool {
 
 lab_collection_item :: proc(t: ^Type) -> string {
 	if lab_ref_option(t) do return "obj"
+	// Strict IR passes an optional interface as its nullable box. The
+	// collection keeps it inline, which only an adapter that knows that reads.
+	if ir_only_build && lab_interface_option(t) do return "obj"
 	if lab_option_type(t) do return "optional"
 	if lab_boxed_number(t) || lab_json_wrapper(t) || lab_json_box(t) || lab_result_inner(t) do return "obj"
 	if lab_closure_type(t) && lab_result_closed(t) do return "obj"

@@ -602,11 +602,14 @@ merge_source :: proc(ast: ^File_AST, databases: []^Database, path, text: string,
 		for d in parsed.fns do if d.owner == db.owner do d.is_generated = true
 	}
 	// Positions in this text mean nothing to anyone, so a panic in one of these points at its query.
+	// Each query's names, spelled once. A later query with the same name wins, as it did when each was compared in turn.
+	query_of := make(map[string]^Sql_Query, 3 * len(ast.sql.queries), context.temp_allocator)
 	for q in ast.sql.queries {
 		name := fmt.tprintf("$sql_%d", q.id)
-		for d in parsed.fns {
-			if d.name == name || d.name == fmt.tprintf("%s_all", name) || d.name == fmt.tprintf("%s_some", name) do d.written_at = &q.pos
-		}
+		query_of[name], query_of[fmt.tprintf("%s_all", name)], query_of[fmt.tprintf("%s_some", name)] = q, q, q
+	}
+	for d in parsed.fns {
+		if q, named := query_of[d.name]; named do d.written_at = &q.pos
 	}
 	for d in parsed.fns {
 		if q, made := made_for[d.name]; made do d.written_at = &q.pos
@@ -3111,17 +3114,18 @@ lower_query :: proc(l: ^Lower, q: ^Sql_Query) -> (lowered: Lowered) {
 	for column, cell in result.columns {
 		name := camel_case(column.name)
 		if len(result.columns) > 1 || q.target != "" {
-			at, end := column_place(l, q, column.location, column.name)
+			// Where the column is named is found only for a mistake, as it counts lines from the start of the file.
+			problem, help := "", ""
 			if column.name == "?column?" {
-				report(l.file, at, end, "a column here has no name", "Name it with `as`, since it becomes a field.")
-				return
+				problem, help = "a column here has no name", "Name it with `as`, since it becomes a field."
+			} else if !valid_field_name(name) {
+				problem, help = fmt.tprintf("the column `%s` can't be a field name", column.name), "Rename it with `as`."
+			} else if seen_names[name] {
+				problem, help = fmt.tprintf("two columns here are called `%s`", column.name), "Rename one with `as`, since each becomes a field."
 			}
-			if !valid_field_name(name) {
-				report(l.file, at, end, fmt.tprintf("the column `%s` can't be a field name", column.name), "Rename it with `as`.")
-				return
-			}
-			if seen_names[name] {
-				report(l.file, at, end, fmt.tprintf("two columns here are called `%s`", column.name), "Rename one with `as`, since each becomes a field.")
+			if problem != "" {
+				at, end := column_place(l, q, column.location, column.name)
+				report(l.file, at, end, problem, help)
 				return
 			}
 			seen_names[name] = true

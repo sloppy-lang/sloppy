@@ -672,10 +672,13 @@ reader_name :: proc() -> string {return spelled_pass ? "$readJsonSpelled" : "$re
 @(private = "file")
 spelling_clash :: proc(d: ^Type_Decl) -> string {
 	clash :: proc(fields: []Field_Decl) -> string {
+		// Each field's spellings, made once rather than for every pair.
+		spellings := make([][len(CASINGS)]string, len(fields), context.temp_allocator)
+		for f, i in fields do for casing in 1 ..< len(CASINGS) do spellings[i][casing] = spell(key_of(f), casing)
 		for f, i in fields {
-			for g in fields[:i] {
+			for g, j in fields[:i] {
 				for casing in 1 ..< len(CASINGS) {
-					if spell(key_of(f), casing) == spell(key_of(g), casing) do return fmt.tprintf("`%s` and `%s` are both `%s` in %s, so a format can't write them", key_of(g), key_of(f), spell(key_of(f), casing), CASINGS[casing])
+					if spellings[i][casing] == spellings[j][casing] do return fmt.tprintf("`%s` and `%s` are both `%s` in %s, so a format can't write them", key_of(g), key_of(f), spellings[i][casing], CASINGS[casing])
 				}
 			}
 		}

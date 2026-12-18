@@ -1,0 +1,23 @@
+// A pool of a named PostgreSQL schema's connections, whose `use` hands the callback the schema's own handle, with no server in the directory it's told to
+// use: the connection can't be made and `use` says why. Nothing here needs a server; tests/sql/databases has one.
+import std/sql { Db, DbError, Pool }
+
+schema Orders {
+  create table pn_orders (id bigserial primary key, total int8 not null);
+}
+
+fn count(db: Orders): Result<int, DbError> {
+  return db.sql { select count(*) as n from pn_orders }
+}
+
+fn main() {
+  let url = "postgresql://u@/d?host=/nonexistent-sloppy-pool&connect_timeout=2"
+  scope s {
+    let pool = Pool.new(s, () => Orders.connect(url), max: 1)
+    defer pool.close()
+    match pool.use(db => count(db)) {
+      Ok(n) => print("${n}")
+      Err(e) => print("${e.state} ${e.message.contains("/nonexistent-sloppy-pool")}") // expect: 08000 true
+    }
+  }
+}

@@ -1,9 +1,14 @@
 #+build !wasi
 package sloppy
 
+import "core:fmt"
+import "core:hash"
 import "core:os"
+import "core:path/filepath"
+import "core:slice"
 import "core:strings"
 import "core:sys/posix"
+import "core:thread"
 
 lab_runtime_id :: proc() -> string {
 	// The optional debug cut library has its own stamp.
@@ -126,17 +131,21 @@ lab_ir_main :: proc(p: ^Lab_IR_Program, bodies: map[string]^Lab_Function, entrie
 }
 
 lab_ir_global_ref :: proc(t: ^Type) -> bool {
-	return lab_reference(lab_kind(t)) || is_decimal(t) || lab_interface(t)
+	return lab_reference(lab_kind(t)) || is_decimal(t) || lab_interface(t) || lab_nullable(t)
 }
 
 lab_ir_entries :: proc(p: ^Lab_IR_Program, entries: ^[dynamic]Lab_Function) -> string {
 	if !lab_ir_tables(p.gen, entries) do return "unsupported table layout"
-	if "sl_sqlite_clear" in p.bundles["sqlite"] {
-		// The query adapter stores a successful cursor in a SlHandle.
-		// Its last owner clears the rows with the checked driver call.
-		drop := lab_con_close(p.gen, "sl_out_sl_sqlite_drop_rows", "sl_sqlite_clear")
-		if drop == nil do return "unsupported SQLite row cleanup"
-		append(entries, drop^)
+	// The query adapter stores a successful cursor in a SlHandle. Its last
+	// owner clears the rows with the checked driver call of its engine.
+	if driver := lab_ir_sql_driver(); driver != "" {
+		for prefix in ([]string{"sl_sqlite_", "sl_pg_"}) {
+			clear := aprintf("%sclear", prefix)
+			if clear not_in p.bundles[driver] do continue
+			drop := lab_con_close(p.gen, aprintf("sl_out_%sdrop_rows", prefix), clear)
+			if drop == nil do return "unsupported row cleanup"
+			append(entries, drop^)
+		}
 	}
 	for _, order in p.orders do append(entries, order^)
 	for _, converter in p.converters do append(entries, converter^)
@@ -164,7 +173,7 @@ lab_ir_entries :: proc(p: ^Lab_IR_Program, entries: ^[dynamic]Lab_Function) -> s
 			if !lab_ir_drop(p, entries, ct.held_drop, "", {kind = .Fields, header = 16, slots = {slot}}) do return aprintf("unsupported box for `%s`", type_name(ct.type))
 			continue
 		}
-		if (lab_extern_handle(ct.type) || lab_json_in(ct.type) || lab_json_out(ct.type) || lab_db_handle(ct.type)) && lab_ir_bundled(ct.type.info.drops) {
+		if (lab_extern_handle(ct.type) || lab_json_in(ct.type) || lab_json_out(ct.type) || lab_db_handle(ct.type)) && (lab_ir_bundled(ct.type.info.drops) || lab_ir_own_import(p.gen, ct.type.info.drops)) {
 			drop := lab_con_close(p.gen, ct.drop_fn, ct.type.info.drops.name)
 			if drop == nil do return aprintf("unsupported handle cleanup for `%s`", type_name(ct.type))
 			append(entries, drop^)
@@ -215,12 +224,48 @@ lab_ir_entries :: proc(p: ^Lab_IR_Program, entries: ^[dynamic]Lab_Function) -> s
 	// but the runtime expects the caller to handle a null reference.
 	for name in ([]string{"retain", "release"}) {
 		b := lab_entry_begin(aprintf("lab_%s", name), 1, "")
-		empty := lab_mem_op(&b, "when", "", lab_mem_op(&b, "eq", "bool", 0, lab_mem_const(&b, 0)))
-		lab_entry_call(&b, aprintf("sl_%s_slow", name), {0}, "")
+		if !p.release {
+			empty := lab_mem_op(&b, "when", "", lab_mem_op(&b, "eq", "bool", 0, lab_mem_const(&b, 0)))
+			lab_entry_call(&b, aprintf("sl_%s_slow", name), {0}, "")
+			lab_mem_land(&b, empty)
+			append(entries, lab_entry_end(&b, 0))
+			continue
+		}
+		// An address, as its callers say, to read through.
+		b.fn.params[0], b.fn.code[0].kind = "obj", "obj"
+		empty := lab_mem_op(&b, "when", "", lab_mem_op(&b, "eq", "bool", 0, lab_mem_op(&b, "const", "obj")))
+		done := lab_ir_count_inline(&b, name == "release")
+		lab_entry_call_kinds(&b, aprintf("sl_%s_slow", name), LAB_ONE_ADDRESS[:], {0}, "")
 		lab_mem_land(&b, empty)
+		for branch in done do if branch != 0 do lab_mem_land(&b, branch)
 		append(entries, lab_entry_end(&b, 0))
 	}
 	return ""
+}
+
+@(rodata, private = "file")
+LAB_ONE_ADDRESS := [1]string{"obj"}
+
+// In an optimized build, an object with no flags has its count changed here,
+// as sloppy.h's sl_retain and sl_release do, and LLVM can inline that where
+// it's needed. Only one with flags goes on to the slow path that follows.
+// An SlObj starts with a 4-byte count and 2 bytes of flags. Gives the
+// branches that skip the slow path, for the caller to land after it.
+@(private = "file")
+lab_ir_count_inline :: proc(b: ^Lab_Mem_Builder, release: bool) -> (done: [2]int) {
+	flags := lab_mem_op(b, "read", "i64", 0, value = 4, width = 2)
+	slow := lab_mem_op(b, "unless", "", lab_mem_op(b, "eq", "bool", flags, lab_mem_const(b, 0)))
+	count := lab_mem_op(b, "read", "i64", 0, value = 0, width = 4)
+	changed := lab_mem_op(b, "offset", "i64", count, lab_mem_const(b, 1), value = release ? -1 : 1)
+	lab_mem_op(b, "write", "", 0, changed, 0, 4)
+	if release {
+		// Freed when that was the last owner.
+		done[1] = lab_mem_op(b, "unless", "", lab_mem_op(b, "eq", "bool", changed, lab_mem_const(b, 0)))
+		lab_entry_call_kinds(b, "sl_free", LAB_ONE_ADDRESS[:], {0}, "")
+	}
+	done[0] = lab_mem_op(b, "jump")
+	lab_mem_land(b, slow)
+	return
 }
 
 lab_ir_ref :: proc(name: string) -> Lab_Function {
@@ -398,8 +443,14 @@ lab_ir_resolve :: proc(p: ^Lab_IR_Program, entries: ^[dynamic]Lab_Function) -> s
 						helper = lab_con_format(p.gen, &call, t)
 					} else if ext, ok := p.gen.lab_externs[name]; ok {
 						if f := ext.f; f.decl.is_blocking && p.gen.tasks && f not_in p.gen.lab_blocking {
-							if !lab_ir_bundled(f) do return "unsupported blocking import"
-							thunk := lab_con_blocking(p.gen, aprintf("lab_blocking_%s", f.name), f, ext.name, false, f.pkg.lib.lends_strings)
+							own := lab_ir_own_import(p.gen, f)
+							if !lab_ir_bundled(f) && !own do return "unsupported blocking import"
+							// As blocking_extern_call: text C gives back is copied on the thread that called it.
+							runtime := !own && f.pkg.lib.lends_strings
+							ret := canon(f.ret)
+							copied := !runtime && (ret.kind == .Prim && ret.prim == .String ||
+							                       ret.kind == .Named && ret.info == option_info && canon(ret.args[0]).kind == .Prim)
+							thunk := lab_con_blocking(p.gen, aprintf("lab_blocking_%s", f.name), f, ext.name, copied, runtime)
 							if thunk == nil do return aprintf("unsupported blocking import `%s`", f.name)
 							append(entries, thunk^)
 							p.gen.lab_blocking[f] = thunk.name
@@ -460,7 +511,7 @@ lab_ir_resolve :: proc(p: ^Lab_IR_Program, entries: ^[dynamic]Lab_Function) -> s
 					          strings.has_prefix(name, "fn_sl_json_") || strings.has_prefix(name, "fn_sl_bytes_") ||
 					          strings.has_prefix(name, "fn_caller_") || name == "fn_str_none" ||
 					          name == "fn_scope_new" || name == "fn_scope_wait" || name == "fn_atom_panic_held" ||
-					          name == "fn_bytes_wrap" || name == "fn_bytes_equal" ||
+					          name == "fn_bytes_wrap" || name == "fn_bytes_equal" || name == "fn_bytes_byte" ||
 					          name == "fn_bytes_raw" || name == "fn_option_recast" || name == "fn_duration_scale" ||
 					          name == "fn_peek_char" || name == "fn_char_width" || strings.has_prefix(name, "fn_box_") ||
 					          name == "fn_bool_equal" || name == "fn_option_equal" ||
@@ -528,18 +579,226 @@ lab_ir_ask :: proc(file: ^Source_File, runtime, plugin: string, release: bool) -
 	template := strings.clone_to_cstring(aprintf("%s/sloppy-eval-XXXXXX", base))
 	if posix.mkdtemp(([^]u8)(rawptr(template))) == nil do return "can't create evaluator directory"
 	defer os.remove_all(string(template))
-	direct, names := lab_direct, rule_root_names
-	defer lab_direct, rule_root_names = direct, names
+	direct, names, staged := lab_direct, rule_root_names, lab_stage_on
+	defer lab_direct, rule_root_names, lab_stage_on = direct, names, staged
+	lab_stage_on = false
 	lab_direct = nil
 	runner := Lab_IR_Runner{runtime = runtime, plugin = plugin, release = release, binary = aprintf("%s/ask", string(template))}
 	run_pending_rules(file, &runner)
 	return runner.problem
 }
 
-lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_time, release: bool, roots: []Rule_Root = nil) -> string {
+// Discovery usually reaches the state the last build's final pass started
+// from. Start there, while a copy of this process makes the passes before it
+// from scratch. The pass counts only if it is stable and the copy reaches
+// exactly that state, without a question or a diagnostic on the way. Then it
+// is the pass a walk from scratch ends with. Otherwise it is dropped.
+// A stable pass is used at once, and `copy` says where the copy will answer:
+// lab_ir_confirm reads that answer before anything is linked.
+lab_ir_ahead :: proc(file: ^Source_File, p: ^Lab_IR_Program, copy: ^Lab_IR_Copy) -> (problem: string, taken: bool) {
+	data, err := os.read_entire_file(lab_ir_passes_path, context.temp_allocator)
+	if err != nil do return
+	remembered := string(data)
+	rest := remembered
+	start := Lab_IR_Start{once = true}
+	marks: [dynamic]string
+	first := strings.split_lines_iterator(&rest) or_return
+	switch first {
+	case "tasks true": start.tasks = true
+	case "tasks false":
+	case: return
+	}
+	for line in strings.split_lines_iterator(&rest) {
+		if !strings.has_prefix(line, "mark ") do return
+		append(&marks, line[len("mark "):])
+	}
+	start.marks = marks[:]
+	if len(pending_rules) != 0 || len(comptime_uses) != 0 || program_has_errors(file) do return
+	ends: [2]posix.FD
+	if posix.pipe(&ends) != .OK do return
+	pid := posix.fork()
+	if pid == 0 {
+		posix.close(ends[0])
+		if quiet := posix.open("/dev/null", {.WRONLY}); quiet >= 0 {
+			posix.dup2(quiet, 1)
+			posix.dup2(quiet, 2)
+		}
+		lab_stage_on = false
+		copy := Lab_IR_Program{imports = p.imports, facts = p.facts}
+		walk := Lab_IR_Start{until = remembered}
+		lab_ir_program(file, &copy, nil, &walk)
+		if walk.reached do posix.write(ends[1], raw_data(remembered), len(remembered))
+		posix._exit(0)
+	}
+	posix.close(ends[1])
+	if pid < 0 {
+		posix.close(ends[0])
+		return
+	}
+	posix.fcntl(ends[0], .SETFD, posix.FD_CLOEXEC)
+	problem = lab_ir_program(file, p, nil, &start)
+	taken = start.stable && start.state == remembered && len(pending_rules) == 0 && len(comptime_uses) == 0 && !program_has_errors(file)
+	if taken {
+		copy^ = {pid = pid, answer = ends[0], remembered = remembered}
+		return
+	}
+	posix.kill(pid, .SIGKILL)
+	for posix.waitpid(pid, nil, {}) < 0 && posix.errno() == .EINTR {}
+	posix.close(ends[0])
+	// Diagnostics from the dropped pass come again from scratch, as in
+	// generate_c. A question it raised stays and is asked as usual.
+	for source in files_with_errors(file) do resize(&source.diagnostics, 0)
+	lab_stage("dropped")
+	return "", false
+}
+
+// The copy of this process walking from scratch, whose answer is still to come.
+Lab_IR_Copy :: struct {
+	pid:        posix.pid_t,
+	answer:     posix.FD,
+	remembered: string,
+}
+
+// Whether the copy reached the state the pass was made from. Until it
+// says so, nothing made from that pass is linked or reported.
+lab_ir_confirm :: proc(copy: ^Lab_IR_Copy) -> bool {
+	if copy.pid <= 0 do return true
+	reached := make([dynamic]u8, context.temp_allocator)
+	buffer: [4096]u8
+	for {
+		n := posix.read(copy.answer, &buffer[0], len(buffer))
+		if n < 0 && posix.errno() == .EINTR do continue
+		if n <= 0 do break
+		append(&reached, ..buffer[:n])
+	}
+	for posix.waitpid(copy.pid, nil, {}) < 0 && posix.errno() == .EINTR {}
+	posix.close(copy.answer)
+	copy.pid = 0
+	if string(reached[:]) == copy.remembered {
+		posix.utimes(strings.clone_to_cstring(lab_ir_passes_path, context.temp_allocator), nil)
+		lab_stage("confirmed")
+		return true
+	}
+	lab_stage("dropped")
+	return false
+}
+
+// The copy didn't reach the state this build started from, after the build
+// went on as if it would. What was made from it is thrown away by building
+// again in a fresh process that walks from scratch, as a build that drops
+// the guess at once does; it remembers the state it ends with.
+lab_ir_start_over :: proc(dir: string) -> string {
+	if dir != "" do os.remove_all(dir)
+	argv := make([]cstring, len(os.args) + 1)
+	for arg, i in os.args do argv[i] = strings.clone_to_cstring(arg)
+	posix.setenv(LAB_IR_FROM_SCRATCH, "1", true)
+	posix.execv("/proc/self/exe", raw_data(argv))
+	return "can't build again from scratch"
+}
+
+// Set only for the process lab_ir_start_over starts.
+@(private = "file")
+LAB_IR_FROM_SCRATCH :: "SLOPPY_LAB_FROM_SCRATCH"
+
+// Keeps the state the final pass started from, for the next build.
+lab_ir_remember :: proc(state: string) {
+	if state == "tasks false\n" {
+		os.remove(lab_ir_passes_path)
+		return
+	}
+	if make_directories(filepath.dir(lab_ir_passes_path)) == nil do try_write_atomic(lab_ir_passes_path, state)
+}
+
+@(private = "file")
+lab_ir_sorting: []Lab_Function
+
+// core:slice's sort calls back for each comparison, which is slow for many keys.
+@(private = "file")
+lab_radix_sort :: proc(keys: []u64) {
+	other := make([]u64, len(keys), context.temp_allocator)
+	from, to := keys, other
+	for shift := uint(0); shift < 64; shift += 16 {
+		counts := make([]int, 1 << 16 + 1, context.temp_allocator)
+		for k in from do counts[(k >> shift) & 0xffff + 1] += 1
+		for i in 1 ..< len(counts) do counts[i] += counts[i-1]
+		for k in from {
+			bucket := (k >> shift) & 0xffff
+			to[counts[bucket]] = k
+			counts[bucket] += 1
+		}
+		from, to = to, from
+	}
+	// Four passes leave the result where it started.
+}
+
+// Where a linked evaluator is kept, or nothing without a cache. The key
+// covers the compiler, the writer and prepared runtime, the linker, each
+// argument, and the contents of each object and archive it reads.
+lab_ir_kept_link :: proc(command: []string, dir, output, linker, runtime: string, artifacts: map[string]string) -> string {
+	base, compiler := cache_dir(context.temp_allocator), compiler_identity()
+	if base == "" || compiler == "" do return ""
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, "strict-link-1\x00")
+	strings.write_string(&b, compiler)
+	strings.write_byte(&b, 0)
+	strings.write_string(&b, ir_checker_key())
+	info, err := os.stat(linker, context.temp_allocator)
+	if err != nil do return ""
+	fmt.sbprintf(&b, "\x00%d:%v", info.size, info.modification_time)
+	for arg in command {
+		strings.write_byte(&b, 0)
+		if arg == output {
+			strings.write_string(&b, "@OUTPUT@")
+			continue
+		}
+		// The objects of this build are in a directory with a new name each time.
+		strings.write_string(&b, strings.has_prefix(arg, dir) ? arg[len(dir):] : arg)
+		digest: string
+		if strings.has_prefix(arg, runtime) && len(arg) > len(runtime) && arg[len(runtime)] == '/' {
+			// Checked against the manifest earlier in this build.
+			digest = artifacts[arg[len(runtime)+1:]]
+		} else if strings.has_prefix(arg, dir) || strings.has_prefix(arg, "/") && (strings.has_suffix(arg, ".o") || strings.has_suffix(arg, ".a")) {
+			data, read_err := os.read_entire_file(arg, context.temp_allocator)
+			if read_err != nil do return ""
+			digest = sha256_hex(data)
+		} else do continue
+		if digest == "" do return ""
+		strings.write_byte(&b, ':')
+		strings.write_string(&b, digest)
+	}
+	return fmt.aprintf("%s/rule-runner/strict-%s", base, sha256_hex(transmute([]u8)strings.to_string(b))[:32])
+}
+
+// Copies an executable, through a name of its own so a reader never sees
+// part of one.
+lab_ir_copy :: proc(from, to: string) -> bool {
+	data, err := os.read_entire_file(from, context.temp_allocator)
+	if err != nil do return false
+	if make_directories(filepath.dir(to)) != nil do return false
+	unfinished := private_name(to)
+	if os.write_entire_file(unfinished, data) != nil do return false
+	if posix.chmod(strings.clone_to_cstring(unfinished, context.temp_allocator), {.IRUSR, .IWUSR, .IXUSR, .IRGRP, .IXGRP, .IROTH, .IXOTH}) != .OK || os.rename(unfinished, to) != nil {
+		os.remove(unfinished)
+		return false
+	}
+	posix.utimes(strings.clone_to_cstring(from, context.temp_allocator), nil)
+	return true
+}
+
+lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_time, release: bool, roots: []Rule_Root = nil) -> (problem: string) {
+	from_scratch := false
+	if len(roots) == 0 && os.get_env(LAB_IR_FROM_SCRATCH, context.temp_allocator) == "1" {
+		from_scratch = true
+		posix.unsetenv(LAB_IR_FROM_SCRATCH)
+	}
+	// Until the copy that walks from scratch agrees, a problem found since
+	// may be one a walk from scratch wouldn't have.
+	copy: Lab_IR_Copy
+	defer if copy.pid > 0 && !lab_ir_confirm(&copy) do problem = lab_ir_start_over("")
 	if len(roots) == 0 && (len(pending_rules) > 0 || len(comptime_uses) > 0) {
 		if why := lab_ir_ask(file, runtime, plugin, release); why != "" do return why
 		stop_on_errors(file)
+		lab_stage("ask")
 	}
 	if len(pending_rules) != 0 do return aprintf("unsupported: compile-time evaluations need IR: rule of `%s`", pending_rules[0].info.name)
 	if len(comptime_uses) != 0 do return aprintf("unsupported: compile-time evaluations need IR: inline for in `%s`", comptime_uses[0].f.name)
@@ -563,9 +822,10 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 	lines := strings.split_lines(strings.trim_space(string(text)))
 	if len(lines) == 0 || !strings.has_prefix(lines[0], "/") ||
 	   !(strings.has_suffix(lines[0], "/ld.lld") || strings.has_suffix(lines[0], "/ld")) {return "expected an absolute linker in link.txt"}
-	imports, archives, err := lab_ir_imports()
+	imports, archives, prepared, err := lab_ir_imports(runtime)
 	if err != "" do return aprintf("unsupported: %s", err)
-	p := Lab_IR_Program{imports = imports}
+	facts := len(prepared) > 0 ? prepared[0].read : nil
+	p := Lab_IR_Program{imports = imports, facts = facts}
 	if len(roots) > 0 || program_limited {
 		stamp, err := os.read_entire_file(aprintf("%s/rules.id", runtime), context.temp_allocator)
 		expected := aprintf("%s:%s:%s:%s", sha256_hex(transmute([]u8)RUNTIME_H), sha256_hex(transmute([]u8)RULES_LIMITS),
@@ -577,26 +837,188 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 	// a proved construction no longer needs a runtime predicate. Do
 	// not recursively evaluate an evaluator or repeat a question.
 	asked: map[^Expr]bool
+	lab_stage("stamps")
+	ahead := len(roots) == 0 && lab_ir_passes_path != "" && !from_scratch
 	for {
-		why := lab_ir_program(file, &p, roots)
+		why: string
+		taken := false
+		if ahead {
+			ahead = false
+			why, taken = lab_ir_ahead(file, &p, &copy)
+			if !taken do p = {imports = imports, facts = facts}
+		}
+		start: Lab_IR_Start
+		if !taken do why = lab_ir_program(file, &p, roots, &start)
 		if len(pending_rules) == 0 && len(comptime_uses) == 0 {
 			if why != "" do return aprintf("unsupported: %s", why)
+			if len(roots) == 0 && !taken do lab_ir_remember(start.state)
 			break
 		}
 		if len(roots) != 0 do return "unsupported: nested build-time evaluator"
 		site := len(pending_rules) > 0 ? pending_rules[0].expr : comptime_uses[0].e
 		if site in asked do return "unsupported: repeated build-time evaluation"
 		asked[site] = true
+		lab_stage("discover")
 		if problem := lab_ir_ask(file, runtime, plugin, release); problem != "" do return problem
 		stop_on_errors(file)
-		p = {imports = imports}
+		lab_stage("ask")
+		p = {imports = imports, facts = facts}
 	}
 	stop_on_errors(file)
+	lab_stage("discover")
+	// SLOPPY_LAB_DEBUG_PARTS=1 makes a debug build in parts too, with a writer
+	// that has lab_emit_debug_parts (LLVM unoptimized), to measure it.
+	debug_parts := !release && os.get_env("SLOPPY_LAB_DEBUG_PARTS", context.temp_allocator) != "" &&
+	               lab_release_parts_entry(plugin, "lab_emit_debug_parts")
+	parts := release && lab_release_parts_entry(plugin) || debug_parts
+	early: Lab_Early_Verify
+	if !parts do lab_verify_early_start(&early, p.module)
+	defer lab_verify_early_end(&early)
 	entries: [dynamic]Lab_Function
+	p.release = release
 	if why := lab_ir_resolve(&p, &entries); why != "" do return aprintf("unsupported: %s", why)
+	// Resolution walks maps keyed by addresses. Put what it made in an order
+	// of names, so the objects don't depend on where the heap was.
+	lab_ir_sorting = entries[:]
+	// By a hash of the name, which is quick to compare, with the index in
+	// the low bits. Two names with the same hash are put in order by name.
+	assert(len(entries) < 1 << 20)
+	order := make([]u64, len(entries))
+	for &f, i in entries do order[i] = hash.fnv64a(transmute([]u8)f.name) &~ (1 << 20 - 1) | u64(i)
+	lab_radix_sort(order)
+	for i in 1 ..< len(order) {
+		if order[i] >> 20 != order[i-1] >> 20 do continue
+		slice.sort_by(order, proc(a, b: u64) -> bool {
+			return a >> 20 < b >> 20 || a >> 20 == b >> 20 && lab_ir_sorting[a & (1 << 20 - 1)].name < lab_ir_sorting[b & (1 << 20 - 1)].name
+		})
+		break
+	}
+	sorted := make([dynamic]Lab_Function, len(entries))
+	for item, i in order do sorted[i] = entries[item & (1 << 20 - 1)]
+	entries = sorted
+	slice.sort_by(p.traces[:], proc(a, b: Lab_IR_Trace) -> bool {return a.drop < b.drop})
+	slice.sort_by(p.shares[:], proc(a, b: Lab_Share_Row) -> bool {return a.drop < b.drop})
+	lab_stage("resolve")
 	sqlite_driver := aprintf("sqlite%s%s", p.gen.tasks ? "-tasks" : "", c.libraries_imported["notify"] ? "-notify" : "")
 	// Entry construction can discover additional imports such as drops.
 	// Validate the complete set before either object reaches the writer.
+	if parts {
+		if why := lab_ir_stamps(&p, runtime, artifacts, sqlite_driver); why != "" do return why
+	}
+	// The entry for main may have interned error type and variant names.
+	p.module.data = p.gen.lab_data[:]
+
+	base := os.get_env("TMPDIR", context.temp_allocator)
+	if base == "" do base = "/tmp"
+	template := strings.clone_to_cstring(aprintf("%s/sloppy-ir-XXXXXX", base))
+	if posix.mkdtemp(([^]u8)(rawptr(template))) == nil {
+		if !parts {
+			if why := lab_ir_stamps(&p, runtime, artifacts, sqlite_driver); why != "" do return why
+		}
+		return "can't create a directory for IR objects"
+	}
+	dir := string(template)
+	defer os.remove_all(dir)
+	if parts do lab_stage("bundles")
+	objects: [dynamic]string
+	if parts {
+		// The program and the functions made from layouts go together, in
+		// parts that the writer makes on threads and may keep between builds.
+		// They're written once the rest of the link is known: see below.
+		for i in 0 ..< LAB_RELEASE_PARTS do append(&objects, aprintf("%s/part-%02d.o", dir, i))
+	} else {
+		append(&objects, aprintf("%s/program.o", dir), aprintf("%s/entries.o", dir))
+		// program.o is verified and packed in parts on threads and written on
+		// one, while this thread writes entries.o. Nothing reads the module's
+		// instructions after this, so packing may write over them.
+		w := Lab_Writing{module = p.module, plugin = plugin, show_time = show_time, release = release, consume_code = true, early = &early}
+		lab_write(&w, objects[0], true, true)
+		entries_err := lab_emit_memory(entries[:], plugin, objects[1], release)
+		lab_stage("entries.o")
+		// What's checked and written next doesn't read the module, so it's
+		// done while program.o is written, and its mistakes still come first.
+		stamps := lab_ir_stamps(&p, runtime, artifacts, sqlite_driver)
+		lab_stage("bundles")
+		later := ""
+		if stamps == "" {
+			later = lab_ir_data_objects(&p, dir, &objects)
+			lab_stage("data")
+			if later == "" do later = lab_ir_runtime_objects(&p, runtime, artifacts, prepared, sqlite_driver, release, len(roots) > 0, &objects)
+			lab_stage("hash")
+		}
+		thread.join(w.worker)
+		thread.destroy(w.worker)
+		lab_stage("program.o")
+		if stamps != "" do return stamps
+		if w.err != "" do return w.err
+		if entries_err != "" do return entries_err
+		if later != "" do return later
+	}
+	if parts {
+		if why := lab_ir_data_objects(&p, dir, &objects); why != "" do return why
+		lab_stage("data")
+		if why := lab_ir_runtime_objects(&p, runtime, artifacts, prepared, sqlite_driver, release, len(roots) > 0, &objects); why != "" do return why
+		lab_stage("hash")
+	}
+	append(&objects, ..archives)
+	if parts {
+		// The runtime as bitcode, when it was prepared so, lets an optimizing
+		// writer inline its small functions; the rest of the link says what
+		// must stay visible outside the part that defines it.
+		bitcode := ""
+		if digest, found := artifacts["runtime-release.bc"]; found && release {
+			bitcode = aprintf("%s/runtime-release.bc", runtime)
+			data, err := os.read_entire_file(bitcode, context.temp_allocator)
+			if err != nil || sha256_hex(data) != digest do return "missing or stale runtime-release.bc; run prepare29.py"
+		}
+		others: [dynamic]string
+		for path in objects[LAB_RELEASE_PARTS:] do if !strings.has_prefix(path, "-") do append(&others, path)
+		kept := ""
+		if base := cache_dir(context.temp_allocator); base != "" do kept = aprintf("%s/strict-objects", base)
+		if err := lab_write_release_parts(p.module, entries[:], plugin, kept, objects[:LAB_RELEASE_PARTS], show_time,
+		                                  release ? "lab_emit_release_parts" : "lab_emit_debug_parts", bitcode, others[:]); err != "" do return err
+		lab_stage("objects")
+	}
+	command: [dynamic]string
+	input, out := false, false
+	for line, i in lines {
+		switch line {
+		case "@OBJECTS@":
+			if input do return "duplicate @OBJECTS@ in link.txt"
+			append(&command, ..objects[:])
+			input = true
+		case "@OUTPUT@":
+			if out || lines[i-1] != "-o" do return "invalid @OUTPUT@ in link.txt"
+			append(&command, strings.has_prefix(output, "/") ? output : aprintf("./%s", output))
+			out = true
+		case:
+			if line == "" || strings.has_prefix(line, "@") do return "invalid linker argument"
+			append(&command, line)
+		}
+	}
+	if !input || !out do return "missing @OBJECTS@ or @OUTPUT@ in link.txt"
+	// As an ordinary release build does (see packs_relocations): pack relative relocations when lld links against a glibc that has
+	// GLIBC_ABI_DT_RELR, which lld then makes the program need, so an older glibc refuses to start it rather than run it wrong.
+	if release && strings.has_suffix(lines[0], "/ld.lld") && lab_libc_packs(lines) do append(&command, "-z", "pack-relative-relocs")
+	if !lab_ir_confirm(&copy) do return lab_ir_start_over(dir)
+	// A build-time evaluator is linked again on every build, though it
+	// rarely changes. Keep the linked evaluator under a hash of everything
+	// the link reads. It still runs on every build.
+	kept := len(roots) > 0 ? lab_ir_kept_link(command[:], dir, output, lines[0], runtime, artifacts) : ""
+	if kept == "" || !lab_ir_copy(kept, output) {
+		if !exec(command[:]) do return "link failed"
+		if kept != "" do lab_ir_copy(output, kept)
+	}
+	lab_stage("link")
+	// The watcher hands listening sockets to programs that reached HTTP,
+	// even though no C walk ran to record their library dependencies.
+	for key in p.bundles do p.gen.libraries_reached[key] = true
+	return ""
+}
+
+// Whether the prepared runtime has what this program's bundles need, as it was prepared from this compiler's sources.
+@(private = "file")
+lab_ir_stamps :: proc(p: ^Lab_IR_Program, runtime: string, artifacts: map[string]string, sqlite_driver: string) -> string {
 	if p.gen.tasks || len(p.bundles) != 0 {
 		expected := aprintf("%s:%s:%s:%s:%s", sha256_hex(transmute([]u8)RUNTIME_PARTS[0]),
 		                   sha256_hex(transmute([]u8)RUNTIME_H), sha256_hex(transmute([]u8)RUNTIME_VECTOR_H),
@@ -621,8 +1043,18 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 				}
 				found, problem := os.read_entire_file(aprintf("%s/%s.id", runtime, stamp), context.temp_allocator)
 				if problem != nil || string(found) != wanted do return aprintf("missing or stale %s runtime; run prepare29.py", stamp)
+			} else if key == "pg" || key == "pg-sqlite" {
+				stamp, wanted := key, lab_ir_sql_stamp(key, expected)
+				if key == "pg" && c.libraries_imported["notify"] {
+					// Its listening connection is only in the driver built with tasks and notify.
+					lib := find_library("notify")
+					stamp, abi = "pg-notify", "pg-tasks-notify"
+					wanted = aprintf("%s:%s:%s", wanted, sha256_hex(transmute([]u8)lib.slop), sha256_hex(transmute([]u8)lib.postgres))
+				}
+				found, problem := os.read_entire_file(aprintf("%s/%s.id", runtime, stamp), context.temp_allocator)
+				if problem != nil || string(found) != wanted do return aprintf("missing or stale %s runtime; run prepare29.py", stamp)
 			} else if key != "prelude" {
-				lib := find_library(key)
+				lib, stamp := find_library(key), key
 				wanted := aprintf("%s:%s:%s:%s", expected, sha256_hex(transmute([]u8)lib.slop),
 				                  sha256_hex(transmute([]u8)lib.c), sha256_hex(transmute([]u8)lib.h))
 				if key == "crypto" || key == "http" || key == "fetch" do wanted = aprintf("%s:%s", wanted, sha256_hex(transmute([]u8)SHA1_H))
@@ -641,17 +1073,20 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 				if key == "binary" || key == "gzip" do wanted = aprintf("%s:%s", wanted, sha256_hex(transmute([]u8)CRC32_H))
 				if key == "zstd" do wanted = aprintf("%s:%s", wanted, zstd_sources_digest())
 				if key == "brotli" do wanted = aprintf("%s:%s", wanted, brotli_sources_digest())
+				if key == "gooey" do wanted = aprintf("%s:%s", wanted, lab_gooey_sources_digest())
 				if key == "dynamicsql" {
-					wanted = aprintf("%s:%s:%s:%s", wanted, sha256_hex(transmute([]u8)lib.sqlite),
-					                 sha256_hex(transmute([]u8)lib.sqlite_c), sha256_hex(transmute([]u8)RUNTIME_SQLITE_H))
+					pg := lab_ir_dynamic_engine() == "postgres"
+					wanted = aprintf("%s:%s:%s:%s", wanted, sha256_hex(transmute([]u8)(pg ? lib.postgres : lib.sqlite)),
+					                 sha256_hex(transmute([]u8)(pg ? lib.postgres_c : lib.sqlite_c)), sha256_hex(transmute([]u8)(pg ? RUNTIME_PG_H : RUNTIME_SQLITE_H)))
+					if pg do stamp = "dynamicsql-postgres"
 				}
 				if key == "pgparse" {
 					digest := sha256_hex(transmute([]u8)PG_QUERY_A)
 					if artifacts["libpg_query_runtime.a"] != digest do return "missing or stale libpg_query_runtime.a; run prepare29.py"
 					wanted = aprintf("%s:%s", wanted, digest)
 				}
-				found, problem := os.read_entire_file(aprintf("%s/%s.id", runtime, key), context.temp_allocator)
-				if problem != nil || string(found) != wanted do return aprintf("missing or stale %s runtime; run prepare29.py", key)
+				found, problem := os.read_entire_file(aprintf("%s/%s.id", runtime, stamp), context.temp_allocator)
+				if problem != nil || string(found) != wanted do return aprintf("missing or stale %s runtime; run prepare29.py", stamp)
 			}
 			facts, read_err := os.read_entire_file(aprintf("%s/%s.abi", runtime, abi), context.temp_allocator)
 			if read_err != nil do return aprintf("missing %s.abi; run prepare29.py", abi)
@@ -679,25 +1114,16 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 		stamp, err := os.read_entire_file(aprintf("%s/decimal.id", runtime), context.temp_allocator)
 		if err != nil || string(stamp) != expected do return "missing or stale decimal runtime; run prepare29.py"
 	}
-	// The entry for main may have interned error type and variant names.
-	p.module.data = p.gen.lab_data[:]
+	return ""
+}
 
-	base := os.get_env("TMPDIR", context.temp_allocator)
-	if base == "" do base = "/tmp"
-	template := strings.clone_to_cstring(aprintf("%s/sloppy-ir-XXXXXX", base))
-	if posix.mkdtemp(([^]u8)(rawptr(template))) == nil do return "can't create a directory for IR objects"
-	dir := string(template)
-	defer os.remove_all(dir)
-	objects: [dynamic]string
-	append(&objects, aprintf("%s/program.o", dir), aprintf("%s/entries.o", dir))
-	w := Lab_Writing{module = p.module, plugin = plugin, show_time = show_time, release = release}
-	lab_write(&w, objects[0], true, false)
-	if w.err != "" do return w.err
-	if why := lab_emit_memory(entries[:], plugin, objects[1], release); why != "" do return why
+// literals.o and globals.o, in the order they're linked.
+@(private = "file")
+lab_ir_data_objects :: proc(p: ^Lab_IR_Program, dir: string, objects: ^[dynamic]string) -> string {
 	if len(p.module.data) != 0 || len(p.gen.lab_units) != 0 || len(p.shares) != 0 {
 		data := aprintf("%s/literals.o", dir)
 		if os.write_entire_file(data, lab_adapter_object(nil, p.module.data, nil, units = p.gen.lab_units[:], shares = p.shares[:])) != nil do return "can't write literal data"
-		append(&objects, data)
+		append(objects, data)
 	}
 	if len(p.starts) != 0 || len(p.traces) != 0 || len(p.const_data) != 0 {
 		data := aprintf("%s/globals.o", dir)
@@ -706,26 +1132,40 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 		for item in p.const_data do append(&slots, item)
 		lab_ir_trace_data(p.traces[:], &slots)
 		if os.write_entire_file(data, lab_data_object(slots[:])) != nil do return "can't write global data"
-		append(&objects, data)
+		append(objects, data)
 	}
-	first_runtime := len(objects)
-	append(&objects, aprintf("%s/%s", runtime, release ? "runtime-release.o" : "runtime.o"))
-	if len(roots) > 0 || program_limited do append(&objects, aprintf("%s/rules.o", runtime))
-	if p.unicode do append(&objects, aprintf("%s/unicode.o", runtime))
-	if p.gen.cut_used do append(&objects, aprintf("%s/cut.o", runtime))
-	if p.gen.uses_decimal do append(&objects, aprintf("%s/decimal.o", runtime))
+	return ""
+}
+
+// The prepared runtime's objects and libraries this program links, each checked against the manifest, then the program's own prepared C.
+@(private = "file")
+lab_ir_runtime_objects :: proc(p: ^Lab_IR_Program, runtime: string, artifacts: map[string]string, prepared: []Lab_IR_Prepared, sqlite_driver: string,
+                               release, evaluator: bool, objects: ^[dynamic]string) -> string {
+	first_runtime := len(objects^)
+	append(objects, aprintf("%s/%s", runtime, release ? "runtime-release.o" : "runtime.o"))
+	if evaluator || program_limited do append(objects, aprintf("%s/rules.o", runtime))
+	if p.unicode do append(objects, aprintf("%s/unicode.o", runtime))
+	if p.gen.cut_used do append(objects, aprintf("%s/cut.o", runtime))
+	if p.gen.uses_decimal do append(objects, aprintf("%s/decimal.o", runtime))
 	if "sqlite" in p.bundles {
-		append(&objects, aprintf("%s/%s%s.o", runtime, sqlite_driver, c.sqlite_decimal ? "-decimal" : ""))
-		if c.sqlite_decimal do append(&objects, aprintf("%s/sqlite-extension.o", runtime))
+		append(objects, aprintf("%s/%s%s.o", runtime, sqlite_driver, c.sqlite_decimal ? "-decimal" : ""))
+		if c.sqlite_decimal do append(objects, aprintf("%s/sqlite-extension.o", runtime))
 	}
-	if "dynamicsql" in p.bundles do append(&objects, aprintf("%s/dynamicsql-sqlite.o", runtime))
-	if "sqlite" in p.bundles || "dynamicsql" in p.bundles do append(&objects, "-lsqlite3")
+	for key in ([]string{"pg", "pg-sqlite"}) do if key in p.bundles do append(objects, ..lab_ir_sql_objects(key, runtime, p.gen.tasks))
+	dyn_engine := lab_ir_dynamic_engine()
+	if "dynamicsql" in p.bundles do append(objects, aprintf("%s/dynamicsql-%s.o", runtime, dyn_engine), dyn_engine == "postgres" ? "-lpq" : "-lsqlite3")
+	if "sqlite" in p.bundles do append(objects, "-lsqlite3")
 	// Only checked, reached bundles enter the link, in library order.
 	// math is the system libm already in the link recipe, with no object of its own.
 	for lib in LIBRARIES {
-		if lib.name in p.bundles && lib.name != "math" do append(&objects, aprintf("%s/%s.o", runtime, lib.name))
+		if lib.name in p.bundles && lib.name != "math" do append(objects, aprintf("%s/%s.o", runtime, lib.name))
 	}
-	if "pgparse" in p.bundles do append(&objects, aprintf("%s/libpg_query_runtime.a", runtime))
+	if "pgparse" in p.bundles do append(objects, aprintf("%s/libpg_query_runtime.a", runtime))
+	if "gooey" in p.bundles {
+		libs, why := lab_ir_gooey_libs(runtime, artifacts)
+		if why != "" do return why
+		append(objects, ..libs)
+	}
 	// TLS clients in fetch negotiate HTTP/2 even without an explicit
 	// plain HTTP/2 request. Both endpoints share the frame codecs.
 	server := p.bundles["http"]
@@ -737,51 +1177,45 @@ lab_ir_build :: proc(file: ^Source_File, runtime, plugin, output: string, show_t
 		if strings.has_prefix(symbol, "sl_http_h2_") && symbol != "sl_http_h2_offer" do server_h2 = true
 	}
 	client_h2 := client_tls || FETCH_H2_ENTRY in p.bundles["fetch"]
-	if server_h2 do append(&objects, aprintf("%s/http_h2.o", runtime))
-	if client_h2 do append(&objects, aprintf("%s/fetch_h2.o", runtime))
-	if server_h2 || client_h2 do append(&objects, aprintf("%s/h2.o", runtime), aprintf("%s/hpack.o", runtime))
-	if server_tls do append(&objects, aprintf("%s/http_tls.o", runtime))
-	if client_tls do append(&objects, aprintf("%s/fetch_tls.o", runtime))
-	if net_tls do append(&objects, aprintf("%s/sl_net_tls.o", runtime))
+	if server_h2 do append(objects, aprintf("%s/http_h2.o", runtime))
+	if client_h2 do append(objects, aprintf("%s/fetch_h2.o", runtime))
+	if server_h2 || client_h2 do append(objects, aprintf("%s/h2.o", runtime), aprintf("%s/hpack.o", runtime))
+	if server_tls do append(objects, aprintf("%s/http_tls.o", runtime))
+	if client_tls do append(objects, aprintf("%s/fetch_tls.o", runtime))
+	if net_tls do append(objects, aprintf("%s/sl_net_tls.o", runtime))
 	crypto := p.bundles["crypto"]
 	openssl := false
 	for symbol in crypto {
 		if strings.has_prefix(symbol, CRYPTO_OPENSSL_PREFIX) do openssl = true
 	}
-	if openssl do append(&objects, aprintf("%s/sl_crypto_openssl.o", runtime))
+	if openssl do append(objects, aprintf("%s/sl_crypto_openssl.o", runtime))
 	tls := server_tls || client_tls || net_tls
-	if tls do append(&objects, "-lssl")
-	if tls || openssl do append(&objects, "-lcrypto")
-	if p.gen.tasks do append(&objects, aprintf("%s/tasks.o", runtime))
-	if p.gen.tasks || "log" in p.bundles do append(&objects, "-lpthread")
-	for path in objects[first_runtime:] {
+	if tls do append(objects, "-lssl")
+	if tls || openssl do append(objects, "-lcrypto")
+	// C the program links that asks `sl_cancelled` is answered as stock's
+	// is: by tasks.c built with SL_BLOCKING_C, or a false one without tasks.
+	asks := lab_ir_prepared_asks_cancelled(prepared)
+	if p.gen.tasks do append(objects, aprintf("%s/%s", runtime, asks ? "tasks-blocking.o" : "tasks.o"))
+	else if asks do append(objects, aprintf("%s/cancelled.o", runtime))
+	if p.gen.tasks || "log" in p.bundles do append(objects, "-lpthread")
+	for path in objects^[first_runtime:] {
 		if strings.has_prefix(path, "-l") do continue
 		name := path[len(runtime)+1:]
 		data, err := os.read_entire_file(path, context.temp_allocator)
 		if err != nil || sha256_hex(data) != artifacts[name] do return aprintf("missing or stale %s; run prepare29.py", name)
 	}
-	append(&objects, ..archives)
-	command: [dynamic]string
-	input, out := false, false
-	for line, i in lines {
-		switch line {
-		case "@OBJECTS@":
-			if input do return "duplicate @OBJECTS@ in link.txt"
-			append(&command, ..objects[:])
-			input = true
-		case "@OUTPUT@":
-			if out || lines[i-1] != "-o" do return "invalid @OUTPUT@ in link.txt"
-			append(&command, strings.has_prefix(output, "/") ? output : aprintf("./%s", output))
-			out = true
-		case:
-			if line == "" || strings.has_prefix(line, "@") do return "invalid linker argument"
-			append(&command, line)
-		}
-	}
-	if !input || !out do return "missing @OBJECTS@ or @OUTPUT@ in link.txt"
-	if !exec(command[:]) do return "link failed"
-	// The watcher hands listening sockets to programs that reached HTTP,
-	// even though no C walk ran to record their library dependencies.
-	for key in p.bundles do p.gen.libraries_reached[key] = true
+	own, why := lab_ir_prepared_archives(prepared, p.gen.tasks)
+	if why != "" do return aprintf("unsupported: %s", why)
+	append(objects, ..own)
 	return ""
+}
+
+// Whether the libc.so.6 the link finds first on its -L paths has the version that packed relative relocations need.
+lab_libc_packs :: proc(lines: []string) -> bool {
+	for line in lines {
+		if !strings.has_prefix(line, "-L") do continue
+		data, err := os.read_entire_file(aprintf("%s/libc.so.6", line[2:]), context.temp_allocator)
+		if err == nil do return strings.contains(string(data), "GLIBC_ABI_DT_RELR\x00")
+	}
+	return false
 }

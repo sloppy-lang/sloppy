@@ -414,7 +414,7 @@ lab_verify_memory :: proc(f: ^Lab_Function) -> string {
 			kind = op.value < 4 ? "i64" : "bool"
 		case op.op == "convert":
 			ok, kind = want(f, at, op.a, "i64") && (op.line == 4 || op.line == 8) && (op.b == 4 || op.b == 8) && op.value >= 0 && op.value <= 2, "i64"
-		case op.op == "loop":
+		case op.op == "loop", op.op == "trap":
 		case op.op == "when" || op.op == "unless":
 			ok = want(f, at, op.a, "bool")
 			if err := edge(live, known, words, pc, op.target, false); err != "" do return err

@@ -569,7 +569,9 @@ lab_sequence :: proc(l: ^Lab_Lowering, block: ^Block, loop: ^Lab_Loop, implicit:
 			if !lab_for(l, s, v) do return false, false
 		case Scope_Stmt:
 			joins := lab_scope(l, c.bindings[s], v, loop) or_return
-			if !joins do return false, last
+			// The checker doesn't count a scope whose body returns as the end of the
+			// function, so a `return` may follow it that is never reached.
+			if !joins do return false, true
 		case Jump_Stmt:
 			if !last || loop == nil do return false, false
 			lab_leave(l, loop.owned, loop.pending)
@@ -602,7 +604,14 @@ lab_sequence :: proc(l: ^Lab_Lowering, block: ^Block, loop: ^Lab_Loop, implicit:
 				// A SQL write can discard its affected-row count. Propagate
 				// the error exactly as for a statement returning void.
 				if kind := prune(v.expr.type).kind; kind != .Void && kind != .Never {
-					query, call := attempt.value.res.(Res_Call)
+					inner := attempt.value
+					// Also through `.context(...)`, which keeps the count as it is.
+					if outer, method := inner.res.(Res_Call); method && outer.f.owner == result_info && outer.f.library == "prelude" &&
+					   outer.f.name == "context" {
+						inner = outer.receiver != nil ? outer.receiver : len(outer.slots) > 0 ? outer.slots[0] : nil
+					}
+					if inner == nil do return false, false
+					query, call := inner.res.(Res_Call)
 					if !call || query.f.pkg == nil || query.f.name not_in query.f.pkg.row_count_queries do return false, false
 				}
 				if _, valid := lab_result_try(l, attempt.value); !valid do return false, false

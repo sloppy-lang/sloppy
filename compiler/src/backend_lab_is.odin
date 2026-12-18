@@ -47,8 +47,15 @@ lab_tag_test :: proc(l: ^Lab_Lowering, e: ^Expr, first: bool) -> (result: int, s
 		return lab_add(l, {op = "eq", kind = "bool", a = tag, b = want}), true
 	}
 	if lab_nullable(t) {
+		base := len(l.temps)
 		id := lab_ref_borrow_value(l, e) or_return
 		present := lab_ref_present(l, e, id)
+		// As below: a fresh receiver goes before the next operand, which a
+		// handle's `drops` can show.
+		if n := len(l.temps); l.gen.ir_only != nil && n > base && l.temps[n-1] == id && l.assert_values == nil {
+			pop(&l.temps)
+			lab_add(l, {op = "release", a = id})
+		}
 		return first ? present : lab_not(l, present), true
 	}
 	box: int

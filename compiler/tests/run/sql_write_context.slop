@@ -1,0 +1,24 @@
+// A write whose count of rows is dropped, with `.context(...)` on its error, as a statement of its own: the count is left and the error says where it was.
+// tests/sql/session.slop clears its tables so on PostgreSQL.
+import std/sql { Db }
+
+schema sqlite {
+  create table wc_notes (id integer primary key, body text not null);
+}
+
+fn run(db: Db): Result<void> {
+  try db.sql { delete from wc_notes }.context("clearing")
+  try db.sql { insert into wc_notes (id, body) values (1, 'a') }.context("adding")
+  try db.sql { insert into wc_notes (id, body) values (1, 'b') }.context("adding again")
+  return Ok()
+}
+
+fn main() {
+  let db = Db.open(":memory:") ?? panic("no database")
+  if db.migrate().isErr() { panic("not migrated") }
+  match run(db) {
+    Ok(_) => print("ok")
+    Err(e) => print("${e.message.startsWith("adding again")}") // expect: true
+  }
+  print("${db.sql { select count(*) as n from wc_notes } ?? 0}") // expect: 1
+}

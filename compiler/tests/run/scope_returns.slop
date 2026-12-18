@@ -1,0 +1,30 @@
+// A `scope` whose body returns from a function that gives a `Result`, as tests/sql/dynamic.slop's cancelled task does, followed by the `return` the
+// checker asks for, which is never reached: the scope's tasks are cancelled and their defers run before the function returns.
+import std/time { Duration }
+
+type Failure = { why: string }
+
+fn early(n: int): Result<int, Failure> {
+  scope s {
+    s.spawn(() => {
+      defer print("task ${n} cleaned up")
+      while true { sleep(Duration.millis(1)) }
+    })
+    sleep(Duration.millis(20))
+    if n > 1 { return Err(Failure { why: "too many" }) }
+    return Ok(n * 10)
+  }
+  return Ok(0)
+}
+
+fn main() {
+  print("${early(1) ?? -1}")
+  // expect: task 1 cleaned up
+  // expect: 10
+  match early(2) {
+    Ok(n) => print("${n}")
+    Err(e) => print(e.why)
+  }
+  // expect: task 2 cleaned up
+  // expect: too many
+}

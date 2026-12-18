@@ -1,0 +1,24 @@
+// The SQLite side: a sidecar kept in memory, as dbui keeps its own.
+import std/sql { Db, DbError }
+
+schema sqlite {
+  create table note (id integer primary key, body text not null) strict;
+}
+
+pub mutable type Side = { db: Db }
+
+pub fn open(): Result<Side, DbError> {
+  let db = try Db.open(":memory:")
+  try db.migrate()
+  return Ok(Side { db })
+}
+
+pub fn Side.add(self, body: string): Result<int, DbError> {
+  return self.db.sql { insert into note (body) values (${body}) returning id }
+}
+
+pub fn Side.bodies(self): Result<List<string>, DbError> {
+  return self.db.sql { select body from note order by id }
+}
+
+pub fn Side.close(self) { self.db.close() }

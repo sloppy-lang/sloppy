@@ -57,7 +57,11 @@ lab_ref_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool
 		// Other paths must already carry a nullable pair.
 		#partial switch _ in e.res {
 		case Res_Local, Res_Unit, Res_Variant_Call, Res_Call, Res_Value_Call, Res_Const:
-		case: if _, field := e.v.(Field_Expr); !field do return 0, false
+		case:
+			_, field := e.v.(Field_Expr)
+			index, indexed := e.v.(Index_Expr)
+			// A strict list keeps it inline and its reader gives the box.
+			if !field && !(indexed && !index.optional && l.gen.ir_only != nil) do return 0, false
 		}
 		lab_need_interface(l, t)
 	}
@@ -90,6 +94,10 @@ lab_ref_value :: proc(l: ^Lab_Lowering, e: ^Expr) -> (result: int, success: bool
 	case Res_Const:
 		if res.binding.at_start == nil && res.binding.const_value != nil && res.binding.const_value != e && lab_nullable(t) {
 			return lab_ref_value(l, res.binding.const_value)
+		}
+		// A strict startup stores a nullable global as its pointer, or NULL for None.
+		if res.binding.at_start != nil && l.gen.ir_only != nil && lab_nullable(t) && types_equal(res.binding.type, t) {
+			return lab_global_literal(l, e, res.binding, "obj")
 		}
 		return 0, false
 	case Res_Local:
@@ -245,6 +253,17 @@ lab_ref_bind :: proc(l: ^Lab_Lowering, e: ^Expr, opt: int, b: ^Binding) -> bool 
 	if b == nil || b.boxed || b.is_var do return false
 	t := lab_binding_type(l, b)
 	if !types_equal(t, lab_body_type(l, e).args[0]) do return false
+	// An argument's option lives through every exit: its payload is lent for as long, as the ordinary C reads it in place.
+	if !l.early && l.fn.code[opt].op == "arg" && lab_kind(t) == "obj" && !lab_interface_option(lab_body_type(l, e)) && !lab_http_reader(l, t) && !lab_movable_owner(prune(t)) {
+		key := lab_record_key(lab_body_type(l, e))
+		name := aprintf("fn_ref_lend_%s", key)
+		append(&l.fn.calls, Lab_Call{instance = name, symbol = name, result = "obj", lent = true, records = slice.clone([]string{lab_record_key(t), key}),
+		                            params = slice.clone([]string{"obj"}), takes = make([]bool, 1), args = slice.clone([]int{opt})})
+		value := lab_invoke(l, {op = "call", kind = "obj", a = len(l.fn.calls) - 1, line = int(e.pos.line)})
+		lab_end_expr(l)
+		l.locals[b] = value
+		return true
+	}
 	value := lab_ref_get(l, e, opt)
 	lab_take(l, value)
 	lab_end_expr(l)
@@ -378,6 +397,7 @@ lab_ref_helper :: proc(call: ^Lab_Call) -> string {
 	}
 	if param != "obj" do return ""
 	if result == "bool" && strings.trim_prefix(name, "fn_ref_present_") == from do return "lab_ref_present"
+	if result == "obj" && call.lent && strings.trim_prefix(name, "fn_ref_lend_") == from do return "lab_ref_some_obj"
 	if strings.trim_prefix(name, "fn_ref_get_") == from {
 		if result == "obj" do return "lab_ref_get_obj"
 		if result == "str" do return "lab_ref_get_str"
@@ -397,7 +417,7 @@ lab_ref_bridge :: proc(out: ^strings.Builder, name: string) -> bool {
 	switch {
 	case strings.has_prefix(name, "fn_ref_present_"): strings.write_string(out, "return sl_a0 != NULL; }\n")
 	case strings.has_prefix(name, "fn_ref_none_"): strings.write_string(out, "return NULL; }\n")
-	case strings.has_prefix(name, "fn_ref_some_"): strings.write_string(out, "return sl_a0; }\n")
+	case strings.has_prefix(name, "fn_ref_some_"), strings.has_prefix(name, "fn_ref_lend_"): strings.write_string(out, "return sl_a0; }\n")
 	case strings.has_prefix(name, "fn_ref_get_"), strings.has_prefix(name, "fn_ref_cast_"):
 		strings.write_string(out, "sl_retain(sl_a0); return sl_a0; }\n")
 	case: return false

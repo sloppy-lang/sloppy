@@ -1,0 +1,27 @@
+// `??` through a Result whose value is optional, as tests/sql/drops.slop reads a nullable column: `r ?? None` keeps an Ok's option, None included,
+// and an Err, of either kind, takes the right side, which is evaluated only then.
+type Gone = { why: string }
+
+fn backend(n: int): Result<int?, Gone | Error> {
+  if n == 0 { return Err(Error("x")) }
+  if n < 0 { return Err(Gone { why: "minus ${n}" }) }
+  return Ok(if n > 1 { Some(n) } else { None })
+}
+
+fn pidOf(n: int): int {
+  return backend(n) ?? None ?? 0
+}
+
+fn fallback(): int? {
+  print("fallback")
+  return Some(4)
+}
+
+fn main() {
+  print("${pidOf(0)} ${pidOf(-3)} ${pidOf(1)} ${pidOf(5)}") // expect: 0 0 0 5
+  let kept = backend(7)
+  print("${kept ?? Some(9) ?? 0} ${backend(1) ?? fallback() ?? 0}") // expect: 7 0
+  print("${backend(-1) ?? fallback() ?? 0}")
+  // expect: fallback
+  // expect: 4
+}

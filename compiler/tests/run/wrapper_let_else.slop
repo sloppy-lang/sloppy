@@ -1,0 +1,32 @@
+// A type of one `int` taken out of an optional with `let ... else`, from a local and from a mutable record's field, keeps its value and its
+// methods, and the `else` runs when there's none. Gooey's `Stream` is one, read this way once a frame.
+type Ticket(int)
+
+fn Ticket.next(self): Ticket { return Ticket(self.value + 1) }
+fn Ticket.label(self): string { return "ticket ${self.value}" }
+fn issued(t: Ticket): int { return t.value * 10 }
+
+mutable type Queue = { var current: Ticket?, name: string }
+
+fn Queue.serve(self): string {
+  let ticket = self.current else { return "${self.name}: nobody" }
+  self.current = Some(ticket.next())
+  return "${self.name}: ${ticket.label()}, ${issued(ticket)}"
+}
+
+fn firstOf(tickets: List<Ticket>): int {
+  let first = tickets.first() else { return -1 }
+  return first.value
+}
+
+fn main() {
+  let maybe: Ticket? = Some(Ticket(4))
+  let t = maybe else { return }
+  print("${t.label()} | ${issued(t)} | ${t.next().value}") // expect: ticket 4 | 40 | 5
+  let q = Queue { current: Some(Ticket(7)), name: "desk" }
+  print(q.serve()) // expect: desk: ticket 7, 70
+  print(q.serve()) // expect: desk: ticket 8, 80
+  let empty = Queue { current: None, name: "door" }
+  print(empty.serve()) // expect: door: nobody
+  print("${firstOf([Ticket(3), Ticket(9)])} ${firstOf([])}") // expect: 3 -1
+}

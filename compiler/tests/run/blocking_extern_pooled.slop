@@ -1,0 +1,34 @@
+// A `blocking` C function that takes and gives only numbers goes to the pool in a program with tasks, so another task keeps running while it
+// waits, called directly or as a value; and one that takes and gives optional text gets back a copy, or None.
+import std/time { Duration }
+
+link "support/blocking_helper.c"
+
+extern "support/blocking_helper.h" {
+  blocking fn nap_ms(ms: int): int
+  blocking fn nap_then_maybe(text: string?): string?
+}
+
+// How many times a task that sleeps 5 ms at a time woke while `work` ran.
+fn ticksDuring(work: fn()): int {
+  let done: Channel<int> = Channel.bounded(1)
+  let ticks: Channel<int> = Channel.bounded(1)
+  scope s {
+    s.spawn(() => {
+      var count = 0
+      while done.recvWithin(Duration.millis(5)) is .TimedOut { count = count + 1 }
+      ticks.send(count)
+    })
+    s.spawn(() => {
+      work()
+      done.close()
+    })
+  }
+  return ticks.recv() ?? -1
+}
+
+fn main() {
+  let nap = nap_ms
+  print("${ticksDuring(() => { let _ = nap_ms(300) }) >= 10} ${ticksDuring(() => { let _ = nap(300) }) >= 10}") // expect: true true
+  print(debug([nap_then_maybe(Some("maybe")), nap_then_maybe(None)])) // expect: [Some("maybe"), None]
+}
